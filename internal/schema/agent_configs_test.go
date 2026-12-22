@@ -477,7 +477,7 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 				t.Fatalf("parse %s frontmatter: %v", claudeRel, err)
 			}
 			if !isMutating {
-				if claudeFM.PermissionMode != "plan" || !strings.Contains(claudeFM.DisallowedTools, "Edit") || !strings.Contains(claudeFM.DisallowedTools, "Write") {
+				if claudeFM.PermissionMode == "plan" || !strings.Contains(claudeFM.DisallowedTools, "Edit") || !strings.Contains(claudeFM.DisallowedTools, "Write") {
 					t.Errorf("%s read-only agent lost Claude read-only permissions: %+v", claudeRel, claudeFM)
 				}
 			} else if claudeFM.PermissionMode == "plan" {

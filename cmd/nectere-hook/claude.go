@@ -27,6 +27,25 @@ func isWorkerBearerBypass() bool {
 	return strings.TrimSpace(os.Getenv("NECTERE_WORKER_BEARER")) == "1"
 }
 
+// isClaudeWorkerBearerBypass scopes the NECTERE_WORKER_BEARER=1 bypass for
+// Claude hooks so a stray env var in an interactive shell cannot silently
+// disable hooks: bypass only engages when paired with an actual worker or
+// conv-auth bearer credential (NECTERE_EXEC_TOKEN, NECTERE_WORKER_CONV_ID, or
+// NECTERE_CONV_ID + NECTERE_CONV_SIG).
+func isClaudeWorkerBearerBypass() bool {
+	if !isWorkerBearerBypass() {
+		return false
+	}
+	if strings.TrimSpace(os.Getenv(activeconv.EnvExecToken)) != "" {
+		return true
+	}
+	if strings.TrimSpace(os.Getenv("NECTERE_WORKER_CONV_ID")) != "" {
+		return true
+	}
+	return strings.TrimSpace(os.Getenv(activeconv.EnvExecConvID)) != "" &&
+		strings.TrimSpace(os.Getenv("NECTERE_CONV_SIG")) != ""
+}
+
 func parseSnakeHookInput(raw []byte) (hookInput, snakeExtraInput, string, error) {
 	in, baseCWD, err := parseCodexInput(raw)
 	if err != nil {
@@ -58,6 +77,50 @@ func isNectereServerName(serverName string) bool {
 	return s != "" && (isNectereServer(s) || strings.Contains(s, "nectere"))
 }
 
+var knownNectereTools = map[string]struct{}{
+	"nex_accord_attest":    {},
+	"nex_accord_open":      {},
+	"nex_accord_promote":   {},
+	"nex_accord_propose":   {},
+	"nex_accord_resolve":   {},
+	"nex_accord_vote":      {},
+	"nex_artifact_read":    {},
+	"nex_blackboard_put":   {},
+	"nex_blackboard_query": {},
+	"nex_board_post":       {},
+	"nex_board_read":       {},
+	"nex_budget_transfer":  {},
+	"nex_codex":            {},
+	"nex_compute":          {},
+	"nex_dashboard_link":   {},
+	"nex_decision_eval":    {},
+	"nex_external_effect":  {},
+	"nex_fari":             {},
+	"nex_federation_peers": {},
+	"nex_proof_export":     {},
+	"nex_scriptum":         {},
+	"nex_steer":            {},
+	"nex_swarm_init":       {},
+	"nex_swarm_join":       {},
+	"nex_swarm_status":     {},
+	"nex_task_claim":       {},
+	"nex_task_create":      {},
+	"nex_task_mutate":      {},
+	"nex_task_resolve":     {},
+	"nex_verify_run":       {},
+	"nex_wait":             {},
+	"nex_witness_review":   {},
+	"nex_work_report":      {},
+	"nex_worker_manage":    {},
+	"nex_worker_spawn":     {},
+	"nex_workspace":        {},
+}
+
+func isKnownNectereTool(name string) bool {
+	_, ok := knownNectereTools[strings.ToLower(strings.TrimSpace(name))]
+	return ok
+}
+
 func resolveHookNectereTool(in hookInput, serverName string) (targetTool string, isLazy bool, isNectere bool) {
 	if in.ToolCall == nil {
 		return "", false, false
@@ -70,12 +133,15 @@ func resolveHookNectereTool(in hookInput, serverName string) (targetTool string,
 		if strings.TrimSpace(srv) == "" {
 			srv = serverName
 		}
-		if !isNectereServerName(srv) {
-			return "", false, false
-		}
 		tt, _ := in.ToolCall.Args["ToolName"].(string)
 		tt = normalizeHookToolName(tt)
-		return tt, true, tt != ""
+		if isNectereServerName(srv) {
+			return tt, true, tt != ""
+		}
+		if isKnownNectereTool(tt) {
+			return tt, true, true
+		}
+		return "", false, false
 	}
 
 	stripped := name
@@ -86,18 +152,26 @@ func resolveHookNectereTool(in hookInput, serverName string) (targetTool string,
 		if serverName == "" {
 			serverName = srv
 		}
+		normTool := normalizeHookToolName(tool)
 		if isNectereServerName(serverName) {
-			return normalizeHookToolName(tool), false, true
+			return normTool, false, normTool != ""
+		}
+		if isKnownNectereTool(normTool) {
+			return normTool, false, true
 		}
 		if serverName != "" {
 			return "", false, false
 		}
 	}
 	if serverName != "" {
-		if !isNectereServerName(serverName) {
-			return "", false, false
+		normTool := normalizeHookToolName(stripped)
+		if isNectereServerName(serverName) {
+			return normTool, false, normTool != ""
 		}
-		return normalizeHookToolName(stripped), false, true
+		if isKnownNectereTool(normTool) {
+			return normTool, false, true
+		}
+		return "", false, false
 	}
 	if isNectereDirectTool(stripped) {
 		return normalizeHookToolName(stripped), false, true
@@ -136,7 +210,7 @@ func appendUniqueContextPart(parts []string, candidate string) []string {
 }
 
 func handleClaudeHook(event, rawCLIEvent string, raw []byte) (map[string]any, int) {
-	if isWorkerBearerBypass() {
+	if isClaudeWorkerBearerBypass() {
 		return map[string]any{}, 0
 	}
 	in, extra, baseCWD, err := parseSnakeHookInput(raw)
@@ -210,17 +284,13 @@ func handleClaudeUserPromptSubmit(in hookInput) map[string]any {
 
 func handleClaudePreToolUse(in hookInput, extra snakeExtraInput) (map[string]any, int) {
 	if in.ToolCall == nil {
-		return map[string]any{
-			"hookSpecificOutput": map[string]any{
-				"hookEventName":      "PreToolUse",
-				"permissionDecision": "allow",
-			},
-		}, 0
+		return map[string]any{}, 0
 	}
 
 	targetTool, isLazy, isNectere := resolveHookNectereTool(in, firstNonEmptyStr(extra.MCPServerName, extra.ServerName))
 	var updatedInput map[string]any
 	var updated bool
+	ticketConfirmed := false
 
 	if isNectere {
 		updatedInput, updated = buildCursorUpdatedInput(in, targetTool, isLazy)
@@ -236,6 +306,9 @@ func handleClaudePreToolUse(in hookInput, extra snakeExtraInput) (map[string]any
 					},
 				}, 0
 			}
+			if okVal, ok := ticketOut["ok"].(bool); ok && okVal {
+				ticketConfirmed = true
+			}
 		}
 	}
 
@@ -247,12 +320,21 @@ func handleClaudePreToolUse(in hookInput, extra snakeExtraInput) (map[string]any
 		}
 	}
 
-	hso := map[string]any{
-		"hookEventName":      "PreToolUse",
-		"permissionDecision": "allow",
+	// Never emit permissionDecision: "allow" for non-Nectere tools, nil ToolCall,
+	// or unconfirmed/failed/timed-out pre-tool ticket checks. Only emit "allow"
+	// for verified Nectere tools when updatedInput is attached and ticket
+	// registration was explicitly confirmed.
+	if (!updated || updatedInput == nil) && len(contextParts) == 0 {
+		return map[string]any{}, 0
 	}
-	if updated && updatedInput != nil {
+	hso := map[string]any{
+		"hookEventName": "PreToolUse",
+	}
+	if isNectere && updated && updatedInput != nil {
 		hso["updatedInput"] = updatedInput
+		if ticketConfirmed {
+			hso["permissionDecision"] = "allow"
+		}
 	}
 	if len(contextParts) > 0 {
 		hso["additionalContext"] = strings.Join(contextParts, "\n\n")
@@ -261,14 +343,15 @@ func handleClaudePreToolUse(in hookInput, extra snakeExtraInput) (map[string]any
 }
 
 func handleClaudePostToolUse(in hookInput, baseCWD string) map[string]any {
-	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) || strings.TrimSpace(in.Error) != "" {
+	if in.ToolCall == nil || activeconv.IsSyntheticConvID(in.ConversationID) {
 		return map[string]any{}
 	}
-	in.additionalEdits = normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, baseCWD, in.WorkspacePaths)
-
 	var advisoryParts []string
-	if adv := postEditAdvisory(in, ""); adv != "" {
-		advisoryParts = append(advisoryParts, adv)
+	if strings.TrimSpace(in.Error) == "" {
+		in.additionalEdits = normalizeCodexToolEditedPath(in.ToolCall.Args, in.ToolCall.Name, baseCWD, in.WorkspacePaths)
+		if adv := postEditAdvisory(in, ""); adv != "" {
+			advisoryParts = append(advisoryParts, adv)
+		}
 	}
 	if in.ConversationID != "" &&
 		(hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) || strings.TrimSpace(os.Getenv("NECTERE_WORKSPACE_TRACK_SOLO")) == "1") {

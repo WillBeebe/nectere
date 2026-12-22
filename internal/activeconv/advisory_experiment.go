@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/faritext"
@@ -118,9 +117,9 @@ func isValidShadowRule(rule string) bool {
 }
 
 func openShadowLogFile(path string) (*os.File, os.FileInfo, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND|syscall.O_NOFOLLOW, 0o600)
+	f, err := openFileNoFollow(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
-		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+		if isSymlinkOpenErr(err) {
 			return nil, nil, fmt.Errorf("advisory_shadow path %q is a symlink", path)
 		}
 		return nil, nil, fmt.Errorf("open advisory_shadow log %q: %w", path, err)

@@ -108,6 +108,7 @@
     list.onclick = e => {
       const moreBtn = e.target.closest('[data-profiles-more]');
       if (moreBtn && moreBtn.dataset && 'profilesMore' in moreBtn.dataset) {
+        e.stopPropagation?.();
         if (filterTimer) { clearTimeout(filterTimer); filterTimer = null; }
         limit += OUTCOME_LIST_CAP;
         filter();
@@ -268,8 +269,8 @@
     }
     panel.onclick = e => {
       const more = e.target.closest?.('[data-routing-more]')?.dataset?.routingMore;
-      if (more === 'decisions') { decLimit += OUTCOME_LIST_CAP; renderRoutingBody(); }
-      else if (more === 'observations') { obsLimit += OUTCOME_LIST_CAP; renderRoutingBody(); }
+      if (more === 'decisions') { e.stopPropagation?.(); decLimit += OUTCOME_LIST_CAP; renderRoutingBody(); }
+      else if (more === 'observations') { e.stopPropagation?.(); obsLimit += OUTCOME_LIST_CAP; renderRoutingBody(); }
     };
     renderRoutingBody();
   }
@@ -354,8 +355,8 @@
       const target = e.target.closest('[data-work]');
       if (!target || sw.swarm_id !== current) return;
       switch (target.dataset.work) {
-        case 'more-deliveries': delivLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
-        case 'more-evidence': evidLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
+        case 'more-deliveries': e.stopPropagation?.(); delivLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
+        case 'more-evidence': e.stopPropagation?.(); evidLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
         case 'patch': await inspectPatch(sw, o, patch, target, body.querySelector('[data-patch]')); break;
         case 'attention': {
           qs('sw-outcome').close();

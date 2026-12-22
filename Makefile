@@ -189,7 +189,12 @@ test-runtime:
 	GOCACHE=$(GOCACHE) GOWORK=off go -C runtime vet -mod=readonly ./...
 	GOCACHE=$(GOCACHE) GOWORK=off go -C runtime test -mod=readonly -count=1 ./...
 
-test: test-runtime
+.PHONY: test-claude-tui
+test-claude-tui:
+	GOCACHE=$(GOCACHE) GOWORK=off go -C claude/tui vet -mod=readonly ./...
+	GOCACHE=$(GOCACHE) GOWORK=off go -C claude/tui test -mod=readonly -count=1 ./...
+
+test: test-runtime test-claude-tui
 	GOCACHE=$(GOCACHE) go test -timeout 45m -v ./...
 
 # Run before a demo that stops or kills the daemon.
@@ -199,6 +204,7 @@ restart-drill:
 
 test-race:
 	GOCACHE=$(GOCACHE) GOWORK=off go -C runtime test -race -mod=readonly -count=1 ./...
+	GOCACHE=$(GOCACHE) GOWORK=off go -C claude/tui test -race -mod=readonly -count=1 ./...
 	GOCACHE=$(GOCACHE) go test -race -timeout 45m -v ./...
 
 NECTERE_VERTEX_MAAS_LIVE_ITEST ?= 1
@@ -498,9 +504,9 @@ dist-claude: claude-agents dist-common-bins
 	rm -rf $(CLAUDE_DIST_STAGE) $(CLAUDE_DIST_TARBALL)
 	mkdir -p $(CLAUDE_DIST_STAGE)/bin
 	set -e; for cmd in $(DIST_COMMON_CMDS); do \
-		cp "$(DIST_COMMON_BIN_STAGE)/$$cmd" "$(CLAUDE_DIST_STAGE)/bin/$$cmd"; \
+		cp "$(DIST_COMMON_BIN_STAGE)/$$cmd" "$(CLAUDE_DIST_STAGE)/bin/$$cmd$(MCPB_BIN_EXT)"; \
 	done
-	cd claude/tui && CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(abspath $(GOCACHE)) go build -trimpath -ldflags="-s -w -X main.Version=$$(tr -d '[:space:]' < ../../.runtime_version)" -o $(abspath $(CLAUDE_DIST_STAGE))/bin/nectere-tui ./cmd/nectere-tui
+	cd claude/tui && CGO_ENABLED=0 GOOS=$(TARGET_OS) GOARCH=$(TARGET_ARCH) GOCACHE=$(abspath $(GOCACHE)) go build -trimpath -ldflags="-s -w -X main.Version=$$(tr -d '[:space:]' < ../../.runtime_version)" -o $(abspath $(CLAUDE_DIST_STAGE))/bin/nectere-tui$(MCPB_BIN_EXT) ./cmd/nectere-tui
 	chmod +x $(CLAUDE_DIST_STAGE)/bin/*
 	cp claude/.mcp.json claude/claude_desktop_config.example.json .runtime_version README.md $(CLAUDE_DIST_STAGE)/
 	cp -R claude/.claude-plugin claude/hooks claude/skills claude/agents claude/assets $(CLAUDE_DIST_STAGE)/

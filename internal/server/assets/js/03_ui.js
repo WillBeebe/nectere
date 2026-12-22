@@ -732,10 +732,37 @@
         }
       });
     }
+    const keepOpenSel = '.popover-anchor, .graph-controls, .legend-popover, .details-popover, dialog[open], #sw-outcome[open]';
     document.addEventListener('click', (e) => {
-      if (!e.target.closest('.popover-anchor, .graph-controls, .legend-popover, .details-popover')) {
-        closeAllPopovers();
+      const target = e?.target;
+      if (!target) return;
+      // Ignore clicks whose target was detached synchronously during handling
+      // (e.g. "Show more" re-rendering its list inside #start-profiles).
+      if (target.isConnected === false) return;
+      if (typeof e.composedPath === 'function') {
+        const path = e.composedPath();
+        if (Array.isArray(path) && path.some((node) =>
+          node && typeof node === 'object' && (
+            (typeof node.matches === 'function' && node.matches(keepOpenSel)) ||
+            (node.id === 'sw-outcome' && node.open) ||
+            (node.tagName && String(node.tagName).toLowerCase() === 'dialog' && node.open) ||
+            node.classList?.contains?.('details-popover') ||
+            node.classList?.contains?.('popover-anchor') ||
+            node.classList?.contains?.('legend-popover') ||
+            node.classList?.contains?.('graph-controls')
+          )
+        )) {
+          return;
+        }
       }
+      if (typeof target.closest === 'function' && target.closest(keepOpenSel)) {
+        return;
+      }
+      const openOutcome = qs('sw-outcome');
+      if (openOutcome?.open && (target === openOutcome || openOutcome.contains?.(target))) {
+        return;
+      }
+      closeAllPopovers();
     });
   }
 

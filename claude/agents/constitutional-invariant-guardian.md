@@ -3,7 +3,6 @@ name: constitutional-invariant-guardian
 description: Strictly read-only Wave-2 verifier auditing L0-L5 steering budgets, constitutional locks, separation-of-duties invariants, and sealed Accord rules without mutating repository state (Wave 2, RoleVerifier).
 model: inherit
 effort: medium
-permissionMode: plan
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
@@ -41,5 +40,5 @@ without ever modifying files or running shell commands.
 
 ## Claude Harness Runtime Note
 
-- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `permissionMode = "plan"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "verifier"`.
+- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "verifier"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (stdio via `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `nectere-hook --format=claude PreToolUse` HMAC signing and 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket` for interactive Claude Code sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` and `disableAllHooks: true` `settings.json` when spawned by `internal/harness/claude`).

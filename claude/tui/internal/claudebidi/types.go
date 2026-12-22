@@ -15,6 +15,8 @@ var (
 	ErrClosed = errors.New("claudebidi: session closed")
 	// ErrRootBypassDisallowed indicates bypassPermissions was requested while running as euid=0.
 	ErrRootBypassDisallowed = errors.New("claudebidi: --permission-mode bypassPermissions is disallowed when running as uid=0 (root); run as a non-root user or use acceptEdits, auto, dontAsk, or plan")
+	// ErrResumeRequiresSessionID indicates Resume was requested without a non-empty SessionID.
+	ErrResumeRequiresSessionID = errors.New("claudebidi: Resume requires a non-empty SessionID")
 )
 
 // BidiConfig configures StartBidiSession and BuildBidiCLIArgs.

@@ -14,9 +14,17 @@ func TestPrepareTUIConfigDirWorkspaceHeader(t *testing.T) {
 		want string
 	}{
 		{"absolute", "/mnt/c/Users/me/my project/", "/mnt/c/Users/me/my project"},
+		{"printable_ascii_bounds", "/tmp/ !~", "/tmp/ !~"},
 		{"empty", "", ""},
 		{"relative", "proj", ""},
 		{"placeholder", "/tmp/${HOME}", ""},
+		{"non_ascii_cjk", "/tmp/ws-日本", ""},
+		{"non_ascii_latin", "/tmp/ws-zoë", ""},
+		{"control_tab", "/tmp/a\tb", ""},
+		{"control_newline", "/tmp/a\nb", ""},
+		{"control_cr", "/tmp/a\rb", ""},
+		{"control_nul", "/tmp/a\x00b", ""},
+		{"control_del", "/tmp/a\x7fb", ""},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

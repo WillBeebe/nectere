@@ -67,3 +67,45 @@ func TestDiscoverRuntimePrefersNewerNamespacedPID(t *testing.T) {
 	got, _, err := DiscoverRuntime()
 	acReq(t, err == nil && got.Port == 41002 && got.Token == "new", "DiscoverRuntime=%+v err=%v", got, err)
 }
+
+func TestDetectHostFromEnv_ActiveBeforeAmbient(t *testing.T) {
+	mkLookup := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) {
+			v, ok := m[k]
+			return v, ok
+		}
+	}
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{"empty", map[string]string{}, ""},
+		{"codex_home_plus_claudecode", map[string]string{"CODEX_HOME": "/tmp/codex", "CLAUDECODE": "1"}, "claude"},
+		{"cursor_api_key_plus_claudecode", map[string]string{"CURSOR_API_KEY": "sk-cur", "CLAUDECODE": "1"}, "claude"},
+		{"cursor_cfg_plus_claude_plugin_root", map[string]string{"CURSOR_CONFIG_DIR": "/tmp/cur", "CLAUDE_PLUGIN_ROOT": "/tmp/plg"}, "claude"},
+		{"term_program_cursor_plus_claudecode", map[string]string{"TERM_PROGRAM": "cursor", "CLAUDECODE": "1"}, "claude"},
+		{"nectere_runtime_file_plus_claudecode", map[string]string{"NECTERE_RUNTIME_FILE": "/tmp/rt.json", "CLAUDECODE": "1"}, "claude"},
+		{"claude_cfg_plus_codex_thread", map[string]string{"CLAUDE_CONFIG_DIR": "/tmp/cl", "CODEX_THREAD_ID": "thr-1"}, "codex"},
+		{"codex_home_plus_cursor_agent", map[string]string{"CODEX_HOME": "/tmp/codex", "CURSOR_AGENT": "1"}, "cursor"},
+		{"codex_home_plus_opencode", map[string]string{"CODEX_HOME": "/tmp/codex", "OPENCODE": "1"}, "opencode"},
+		{"ambient_codex_home_alone", map[string]string{"CODEX_HOME": "/tmp/codex"}, "codex"},
+		{"ambient_cursor_api_key_alone", map[string]string{"CURSOR_API_KEY": "sk-cur"}, "cursor"},
+		{"ambient_claude_config_dir_alone", map[string]string{"CLAUDE_CONFIG_DIR": "/tmp/cl"}, "claude"},
+		{"ambient_term_program_cursor", map[string]string{"TERM_PROGRAM": "Cursor"}, "cursor"},
+		{"active_precedence_antigravity_over_codex", map[string]string{"ANTIGRAVITY_LS_ADDRESS": "127.0.0.1:1234", "CODEX_THREAD_ID": "t1", "CLAUDECODE": "1"}, AntigravityHostID},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := DetectHostFromEnv(mkLookup(tc.env)); got != tc.want {
+				t.Fatalf("DetectHostFromEnv(%v) = %q, want %q", tc.env, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestPluginRootEnvKeys(t *testing.T) {
+	acReq(t, slices.Equal(PluginRootEnvKeys("claude"), []string{"PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT"}), "claude keys=%v", PluginRootEnvKeys("claude"))
+	acReq(t, slices.Equal(PluginRootEnvKeys("cursor"), []string{"PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT"}), "cursor keys=%v", PluginRootEnvKeys("cursor"))
+	acReq(t, slices.Equal(PluginRootEnvKeys("opencode"), []string{"PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"}), "opencode keys=%v", PluginRootEnvKeys("opencode"))
+}

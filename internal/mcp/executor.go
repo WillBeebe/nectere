@@ -157,23 +157,139 @@ func (e *Executor) consumeCursorTicket(toolName string, args map[string]any) (Cu
 	return st.Consume(toolName, digest)
 }
 
+// HasWorkspaceURIs reports whether args contains a non-empty workspace_uris
+// value (at least one non-blank string entry). Missing, nil, empty slices, and
+// all-blank entries are treated as absent so schema defaults (e.g. [], null,
+// [""]) do not suppress trusted header or hook-ticket workspace injection.
+func HasWorkspaceURIs(args map[string]any) bool {
+	if len(args) == 0 {
+		return false
+	}
+	raw, exists := args["workspace_uris"]
+	if !exists || raw == nil {
+		return false
+	}
+	switch xs := raw.(type) {
+	case []string:
+		for _, s := range xs {
+			if strings.TrimSpace(s) != "" {
+				return true
+			}
+		}
+		return false
+	case []any:
+		for _, x := range xs {
+			if s, ok := x.(string); ok && strings.TrimSpace(s) != "" {
+				return true
+			}
+		}
+		return false
+	case string:
+		return strings.TrimSpace(xs) != ""
+	default:
+		return true
+	}
+}
+
+func isASCIIAlpha(b byte) bool {
+	return (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isWindowsDrivePath(s string) bool {
+	return len(s) >= 2 && isASCIIAlpha(s[0]) && s[1] == ':' && (len(s) == 2 || s[2] == '\\' || s[2] == '/')
+}
+
+// escapeFileURIPath percent-encodes characters that break RFC 8089 / net/url
+// parsing ('%', '#', '?', and ASCII control bytes) while keeping literal spaces
+// and UTF-8 bytes intact for round-trip compatibility with downstream POSIX
+// consumers that strip "file://" directly as well as url.Parse consumers.
+func escapeFileURIPath(p string) string {
+	const hexDigits = "0123456789ABCDEF"
+	needsEscape := false
+	for i := 0; i < len(p); i++ {
+		b := p[i]
+		if b == '%' || b == '#' || b == '?' || b < 0x20 || b == 0x7f {
+			needsEscape = true
+			break
+		}
+	}
+	if !needsEscape {
+		return p
+	}
+	var b strings.Builder
+	b.Grow(len(p) + 8)
+	for i := 0; i < len(p); i++ {
+		c := p[i]
+		if c == '%' || c == '#' || c == '?' || c < 0x20 || c == 0x7f {
+			b.WriteByte('%')
+			b.WriteByte(hexDigits[c>>4])
+			b.WriteByte(hexDigits[c&0x0f])
+		} else {
+			b.WriteByte(c)
+		}
+	}
+	return b.String()
+}
+
+// PathToFileURI converts a local filesystem path (POSIX, Windows drive path,
+// or Windows UNC path) into a file:// URI compatible with both net/url.Parse
+// and downstream workspace URI normalization. Existing valid file:// URIs are
+// preserved without double-escaping; malformed two-slash Windows drive URIs
+// (file://C:/...) are repaired to file:///C:/....
+func PathToFileURI(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if len(s) >= 7 && strings.EqualFold(s[:7], "file://") {
+		rest := s[7:]
+		if isWindowsDrivePath(rest) {
+			slash := strings.ReplaceAll(rest, "\\", "/")
+			if len(slash) == 2 {
+				slash += "/"
+			}
+			return "file:///" + escapeFileURIPath(slash)
+		}
+		return s
+	}
+	// Windows UNC path: \\server\share\path -> file://server/share/path.
+	if strings.HasPrefix(s, `\\`) && len(s) > 2 && s[2] != '\\' && s[2] != '/' {
+		slash := strings.ReplaceAll(s[2:], "\\", "/")
+		host, rest, hasPath := strings.Cut(slash, "/")
+		if host != "" {
+			if hasPath {
+				return "file://" + host + "/" + escapeFileURIPath(rest)
+			}
+			return "file://" + host
+		}
+	}
+	// Windows drive path: C:\repo or C:/repo -> file:///C:/repo.
+	if isWindowsDrivePath(s) {
+		slash := strings.ReplaceAll(s, "\\", "/")
+		if len(slash) == 2 {
+			slash += "/"
+		}
+		return "file:///" + escapeFileURIPath(slash)
+	}
+	// POSIX absolute path: /repo -> file:///repo.
+	if strings.HasPrefix(s, "/") {
+		return "file://" + escapeFileURIPath(s)
+	}
+	return "file:///" + escapeFileURIPath(s)
+}
+
 func maybeAttachTicketWorkspaceURIs(toolName string, args map[string]any, wsPaths []string) {
 	if (toolName != "nex_swarm_init" && toolName != "nex_workspace") || len(wsPaths) == 0 || args == nil {
 		return
 	}
-	if _, exists := args["workspace_uris"]; exists {
+	if HasWorkspaceURIs(args) {
 		return
 	}
 	uris := make([]string, 0, len(wsPaths))
 	for _, p := range wsPaths {
-		p = strings.TrimSpace(p)
-		if p == "" {
-			continue
+		if uri := PathToFileURI(p); uri != "" {
+			uris = append(uris, uri)
 		}
-		if !strings.HasPrefix(p, "file://") {
-			p = "file://" + p
-		}
-		uris = append(uris, p)
 	}
 	if len(uris) > 0 {
 		args["workspace_uris"] = uris

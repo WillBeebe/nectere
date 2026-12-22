@@ -16,6 +16,7 @@ import (
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
 	"github.com/WillBeebe/nectere/internal/buildbroker"
+	"github.com/WillBeebe/nectere/internal/daemon"
 	"github.com/WillBeebe/nectere/internal/decisions"
 	"github.com/WillBeebe/nectere/internal/harness"
 	"github.com/WillBeebe/nectere/internal/swarm"
@@ -314,19 +315,25 @@ func TestParseRunnerFlags_HostOptions(t *testing.T) {
 }
 
 func TestInferPluginRoot_EnvAndMarkers(t *testing.T) {
-	unsetTestEnvs(t, "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT")
+	unsetTestEnvs(t, "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT")
 
-	// Env precedence: PLUGIN_ROOT > CURSOR_PLUGIN_ROOT > CLAUDE_PLUGIN_ROOT.
+	// Host-prioritized env precedence: PLUGIN_ROOT > host-specific var > sibling vars.
 	t.Setenv("CLAUDE_PLUGIN_ROOT", "/tmp/claude-root")
-	drReq(t, inferPluginRoot("") == "/tmp/claude-root", "got %q", inferPluginRoot(""))
+	drReq(t, inferPluginRoot(harness.HostClaude, "") == "/tmp/claude-root", "got %q", inferPluginRoot(harness.HostClaude, ""))
 
+	// Stale CURSOR_PLUGIN_ROOT must not override CLAUDE_PLUGIN_ROOT on Claude,
+	// while Cursor prioritizes CURSOR_PLUGIN_ROOT over CLAUDE_PLUGIN_ROOT.
 	t.Setenv("CURSOR_PLUGIN_ROOT", "/tmp/cursor-root")
-	drReq(t, inferPluginRoot("") == "/tmp/cursor-root", "got %q", inferPluginRoot(""))
+	drReq(t, inferPluginRoot(harness.HostClaude, "") == "/tmp/claude-root", "claude got %q", inferPluginRoot(harness.HostClaude, ""))
+	drReq(t, inferPluginRoot(harness.HostCursor, "") == "/tmp/cursor-root", "cursor got %q", inferPluginRoot(harness.HostCursor, ""))
+
+	t.Setenv("OPENCODE_NECTERE_ROOT", "/tmp/opencode-root")
+	drReq(t, inferPluginRoot(harness.HostOpenCode, "") == "/tmp/opencode-root", "opencode got %q", inferPluginRoot(harness.HostOpenCode, ""))
 
 	t.Setenv("PLUGIN_ROOT", "/tmp/generic-root")
-	drReq(t, inferPluginRoot("") == "/tmp/generic-root", "got %q", inferPluginRoot(""))
+	drReq(t, inferPluginRoot(harness.HostClaude, "") == "/tmp/generic-root", "generic got %q", inferPluginRoot(harness.HostClaude, ""))
 
-	unsetTestEnvs(t, "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT")
+	unsetTestEnvs(t, "PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT")
 
 	// Marker-based discovery from binary path under <root>/bin/dag-runner.
 	markers := []string{
@@ -351,7 +358,7 @@ func TestInferPluginRoot_EnvAndMarkers(t *testing.T) {
 			drReq(t, os.WriteFile(target, []byte("{}\n"), 0o644) == nil, "write %s", target)
 		}
 		exePath := filepath.Join(root, "bin", "dag-runner")
-		got := inferPluginRoot(exePath)
+		got := inferPluginRoot(harness.HostAuto, exePath)
 		drReq(t, got == root, "marker %q: inferPluginRoot(%q) = %q, want %q", marker, exePath, got, root)
 	}
 }
@@ -360,9 +367,9 @@ func TestResolveRunnerPaths_PerHostDataAndAgents(t *testing.T) {
 	home := t.TempDir()
 	root := t.TempDir()
 	unsetTestEnvs(t,
-		"PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT",
+		"PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT",
 		"PLUGIN_DATA", "NECTERE_DATA_DIR", "ANTIGRAVITY_EXECUTABLE_DATA_DIR",
-		"CODEX_HOME", "CURSOR_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR",
+		"CODEX_HOME", "CURSOR_CONFIG_DIR", "CLAUDE_CONFIG_DIR", "CLAUDE_PLUGIN_DATA", "OPENCODE_CONFIG_DIR",
 		"XDG_DATA_HOME", "NECTERE_HOST",
 	)
 	t.Setenv("HOME", home)
@@ -407,6 +414,38 @@ func TestResolveRunnerPaths_PerHostDataAndAgents(t *testing.T) {
 	t.Setenv("PLUGIN_ROOT", plainRoot)
 	_, _, _, gotAgents = resolveRunnerPaths(harness.HostClaude, "")
 	drReq(t, gotAgents == filepath.Join(plainRoot, "agents"), "fallback agents=%q", gotAgents)
+}
+
+func TestClaudeDataDirResolverConsistency(t *testing.T) {
+	home := t.TempDir()
+	unsetTestEnvs(t,
+		"PLUGIN_DATA", "NECTERE_DATA_DIR", "ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+		"CLAUDE_PLUGIN_DATA", "CLAUDE_CONFIG_DIR", "NECTERE_HOST",
+	)
+	t.Setenv("HOME", home)
+
+	checkConsistent := func(label, want string) {
+		t.Helper()
+		_, runnerData, runnerPD, _ := resolveRunnerPaths(harness.HostClaude, "")
+		daemonData := daemon.ResolveDataDir(daemon.Options{Host: daemon.HostClaude})
+		acData := activeconv.ClaudeDataDir()
+		drReq(t, runnerData == want && runnerPD == want, "%s: resolveRunnerPaths=(%q, %q), want %q", label, runnerData, runnerPD, want)
+		drReq(t, daemonData == want, "%s: daemon.ResolveDataDir=%q, want %q", label, daemonData, want)
+		drReq(t, acData == want, "%s: activeconv.ClaudeDataDir=%q, want %q", label, acData, want)
+	}
+
+	// 1. Default ~/.claude/plugin_data/claude-nectere.
+	checkConsistent("default", filepath.Join(home, ".claude", "plugin_data", "claude-nectere"))
+
+	// 2. CLAUDE_CONFIG_DIR fallback.
+	claudeCfg := filepath.Join(t.TempDir(), "claude-cfg")
+	t.Setenv("CLAUDE_CONFIG_DIR", claudeCfg)
+	checkConsistent("claude_config_dir", filepath.Join(claudeCfg, "plugin_data", "claude-nectere"))
+
+	// 3. CLAUDE_PLUGIN_DATA takes precedence over CLAUDE_CONFIG_DIR across all resolvers.
+	claudePluginData := filepath.Join(t.TempDir(), "claude-plugin-data")
+	t.Setenv("CLAUDE_PLUGIN_DATA", claudePluginData)
+	checkConsistent("claude_plugin_data", claudePluginData)
 }
 
 func TestBuildDriverConfig_ApprovalPolicyOptionsAndExecTokenResolver(t *testing.T) {

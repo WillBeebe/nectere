@@ -3,7 +3,6 @@ name: sealed-veto-councilor
 description: Tier-0 Core-20 Agreement & Governance specialist (RoleVerifier domain-gated sealed ballot voter, ). Inspects pinned evidence_tasks read-only, casts sealed Paillier+CDS94 Accord ballots with evidence-backed vetoes, and blocks pre-tally leakage by forbidding nex_board_post.
 model: inherit
 effort: medium
-permissionMode: plan
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
@@ -41,5 +40,5 @@ board-posting tools by design.
 
 ## Claude Harness Runtime Note
 
-- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `permissionMode = "plan"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "verifier"`.
+- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "verifier"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (stdio via `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `nectere-hook --format=claude PreToolUse` HMAC signing and 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket` for interactive Claude Code sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` and `disableAllHooks: true` `settings.json` when spawned by `internal/harness/claude`).

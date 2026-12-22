@@ -15,7 +15,6 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -291,6 +290,9 @@ func StartBidiSession(ctx context.Context, cfg BidiConfig) (*BidiSession, error)
 			return nil, err
 		}
 	}
+	if cfg.Resume && strings.TrimSpace(cfg.SessionID) == "" {
+		return nil, ErrResumeRequiresSessionID
+	}
 
 	geteuid := cfg.GetEUID
 	if geteuid == nil {
@@ -311,7 +313,7 @@ func StartBidiSession(ctx context.Context, cfg BidiConfig) (*BidiSession, error)
 		cmd.Dir = wd
 	}
 	cmd.Env = BuildChildEnv(os.Environ(), cfg)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	configureProcAttr(cmd)
 
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
@@ -467,8 +469,21 @@ func (s *BidiSession) readStdout(r io.Reader) {
 				s.resolveAck(ack)
 			}
 			for _, ev := range events {
-				if ev.Type == "control_request" && ev.RequestID != "" {
-					s.recordPendingControl(ev.RequestID, ev.ToolInput)
+				if ev.Type == "control_request" {
+					if ev.Subtype == "can_use_tool" {
+						if ev.RequestID != "" {
+							s.recordPendingControl(ev.RequestID, ev.ToolInput)
+						}
+					} else {
+						if ev.RequestID != "" {
+							sub := ev.Subtype
+							if sub == "" {
+								sub = "unknown"
+							}
+							_ = s.respondControlError(ev.RequestID, fmt.Sprintf("unsupported control_request subtype %q", sub))
+						}
+						continue
+					}
 				}
 				if ev.Type == "result" {
 					s.cancelInterruptTimer("")
@@ -655,6 +670,25 @@ func (s *BidiSession) RespondControl(requestID string, decision ControlDecision)
 	return s.writeJSONLine(context.Background(), frame)
 }
 
+func (s *BidiSession) respondControlError(requestID, errMsg string) error {
+	if strings.TrimSpace(requestID) == "" {
+		return errors.New("claudebidi: request_id is required")
+	}
+	msg := strings.TrimSpace(errMsg)
+	if msg == "" {
+		msg = "unsupported control_request subtype"
+	}
+	frame := map[string]any{
+		"type": "control_response",
+		"response": map[string]any{
+			"subtype":    "error",
+			"request_id": requestID,
+			"error":      msg,
+		},
+	}
+	return s.writeJSONLine(context.Background(), frame)
+}
+
 func (s *BidiSession) sendControlRequest(ctx context.Context, subtype string, fields map[string]any) (string, chan *controlAck, error) {
 	reqID := s.nextRequestID()
 	reqBody := map[string]any{
@@ -736,7 +770,7 @@ func (s *BidiSession) startInterruptTimer(reqID string, ackCh chan *controlAck) 
 			s.cancelInterruptTimer(reqID)
 		case <-timer.C:
 			s.unregisterAckWaiter(reqID)
-			s.signalProcessGroup(syscall.SIGINT)
+			s.interruptProcessGroup()
 		}
 	}()
 }
@@ -756,16 +790,6 @@ func (s *BidiSession) cancelInterruptTimer(reqID string) {
 		s.interruptStopCh = nil
 	}
 	s.interruptReqID = ""
-}
-
-func (s *BidiSession) signalProcessGroup(sig syscall.Signal) {
-	if s == nil || s.cmd == nil || s.cmd.Process == nil || s.cmd.Process.Pid <= 0 {
-		return
-	}
-	pid := s.cmd.Process.Pid
-	if err := syscall.Kill(-pid, sig); err != nil && !errors.Is(err, syscall.ESRCH) {
-		_ = s.cmd.Process.Signal(sig)
-	}
 }
 
 // SetModel requests a live model change via control_request subtype `set_model`.
@@ -848,7 +872,7 @@ func (s *BidiSession) terminateProcessGroup(grace time.Duration) {
 	default:
 	}
 
-	s.signalProcessGroup(syscall.SIGTERM)
+	s.termProcessGroup()
 
 	timer := time.NewTimer(grace)
 	defer timer.Stop()
@@ -856,7 +880,7 @@ func (s *BidiSession) terminateProcessGroup(grace time.Duration) {
 	case <-s.doneCh:
 		return
 	case <-timer.C:
-		s.signalProcessGroup(syscall.SIGKILL)
+		s.killProcessGroup()
 		<-s.doneCh
 	}
 }

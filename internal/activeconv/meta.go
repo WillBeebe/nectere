@@ -21,7 +21,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"time"
 )
 
@@ -321,12 +320,12 @@ func checkRegularNonSymlink(path string) (bool, error) {
 // readRegularNonSymlinkFile opens and reads path with O_NOFOLLOW in a single
 // open+fstat+read sequence, avoiding extra Lstat/Stat syscalls on hot hook reads.
 func readRegularNonSymlinkFile(path, label string) ([]byte, bool, error) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := openFileNoFollow(path, os.O_RDONLY, 0)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, false, nil
 		}
-		if errors.Is(err, syscall.ELOOP) || errors.Is(err, syscall.EMLINK) {
+		if isSymlinkOpenErr(err) {
 			return nil, false, fmt.Errorf("%s path %q is a symlink", label, path)
 		}
 		return nil, false, fmt.Errorf("open %s %q: %w", label, path, err)
@@ -785,7 +784,7 @@ func DiscoverAntigravityRuntime() (*RuntimeInfo, string, error) {
 			lastErr = errors.New("invalid Antigravity daemon runtime")
 			continue
 		}
-		if (rt.PID > 0 && syscall.Kill(rt.PID, 0) == nil) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2) {
+		if isPIDAlive(rt.PID) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2) {
 			if bestLive == nil || rt.StartedAt.After(bestLive.StartedAt) {
 				cp := rt
 				bestLive, bestLivePath = &cp, p
@@ -870,7 +869,7 @@ func DiscoverRuntime() (*RuntimeInfo, string, error) {
 			lastErr = fmt.Errorf("invalid runtime.json at %q", p)
 			return false
 		}
-		if (rt.PID > 0 && syscall.Kill(rt.PID, 0) == nil) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2) {
+		if isPIDAlive(rt.PID) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2) {
 			if bestLive == nil || rt.StartedAt.After(bestLive.StartedAt) {
 				cp := rt
 				bestLive, bestLivePath = &cp, p
@@ -955,7 +954,7 @@ func LoadOrCreateHMACKey(dir string) (string, error) {
 
 func readHMACKey(path string) (string, error) {
 	// A FIFO must not block startup while we check its file type.
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	f, err := openReadOnlyNonBlocking(path)
 	if err != nil {
 		return "", fmt.Errorf("open hmac key: %w", err)
 	}

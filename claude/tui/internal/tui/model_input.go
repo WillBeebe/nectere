@@ -78,13 +78,20 @@ func (m *Model) handleCtrlC() (tea.Model, tea.Cmd) {
 		return m, m.denyCurrentControl("Interrupted by user")
 	}
 	if m.activeModal == ModalAttention {
-		m.activeModal = ModalNone
+		m.pendingAttention = nil
 		m.attnInput.Blur()
-		return m, nil
+		m.setToast("Attention deferred (still pending — press 'a' in Swarm tab)", false)
+		return m, m.advanceModalQueue()
 	}
 
 	if m.turnBusy && m.bidi != nil {
-		m.setToast("Interrupt sent — press Ctrl+C again to exit", false)
+		if len(m.promptQueue) > 0 {
+			dropped := len(m.promptQueue)
+			m.promptQueue = nil
+			m.setToast(fmt.Sprintf("Interrupt sent & cleared %d queued prompt(s) — press Ctrl+C again to exit", dropped), false)
+		} else {
+			m.setToast("Interrupt sent — press Ctrl+C again to exit", false)
+		}
 		return m, m.interruptCmd()
 	}
 
@@ -103,8 +110,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch m.activeModal {
 	case ModalCanUseTool:
 		if len(m.controlQueue) == 0 {
-			m.activeModal = ModalNone
-			return m, nil
+			return m, m.advanceModalQueue()
 		}
 		switch msg.String() {
 		case "y", "a":
@@ -135,11 +141,7 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "y", "q":
 			return m, m.performCleanExit()
 		case "n", "esc":
-			m.activeModal = ModalNone
-			if m.focus == PaneChat {
-				m.composer.Focus()
-			}
-			return m, nil
+			return m, m.advanceModalQueue()
 		case "left", "right", "tab":
 			m.modalBtnIdx = (m.modalBtnIdx + 1) % 2
 			return m, nil
@@ -147,28 +149,20 @@ func (m *Model) handleModalKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			if m.modalBtnIdx == 1 {
 				return m, m.performCleanExit()
 			}
-			m.activeModal = ModalNone
-			if m.focus == PaneChat {
-				m.composer.Focus()
-			}
-			return m, nil
+			return m, m.advanceModalQueue()
 		}
 
 	case ModalAttention:
 		ev := m.pendingAttention
 		if ev == nil {
-			m.activeModal = ModalNone
-			return m, nil
+			m.attnInput.Blur()
+			return m, m.advanceModalQueue()
 		}
 		if msg.Type == tea.KeyEsc {
-			m.handledAttnIDs[ev.presentationKey()] = true
-			m.activeModal = ModalNone
 			m.pendingAttention = nil
 			m.attnInput.Blur()
-			if m.focus == PaneChat {
-				m.composer.Focus()
-			}
-			return m, nil
+			m.setToast("Attention deferred (still pending — press 'a' in Swarm tab)", false)
+			return m, m.advanceModalQueue()
 		}
 		if len(ev.Questions) == 0 {
 			switch msg.String() {
@@ -442,11 +436,7 @@ func (m *Model) handleChatComposerKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if strings.HasPrefix(raw, "/") {
 			return m.handleSlashCommand(raw)
 		}
-		if m.bidi == nil {
-			m.setToast("Claude session unavailable", true)
-			return m, nil
-		}
-		return m, m.sendPromptCmd(raw, false)
+		return m, m.submitUserPrompt(raw)
 	}
 
 	var cmd tea.Cmd
@@ -504,9 +494,9 @@ func (m *Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		return m, m.setModelCmd(arg)
 
 	case "/effort":
+		eff := firstNonEmptyStr(m.cfg.Effort, "default")
 		if arg == "" {
-			eff := firstNonEmptyStr(m.cfg.Effort, "default")
-			m.appendSystemNote("Current effort: " + eff + " (valid: low, medium, high, xhigh, max)")
+			m.appendSystemNote("Startup effort: " + eff + " (Claude CLI --effort applies at startup only; restart with --effort <low|medium|high|xhigh|max> to change)")
 			return m, nil
 		}
 		norm := strings.ToLower(arg)
@@ -515,11 +505,11 @@ func (m *Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		}
 		switch norm {
 		case "low", "medium", "high", "xhigh", "max":
-			m.cfg.Effort = norm
-			m.setToast("Effort set to "+norm, false)
-			m.appendSystemNote("Reasoning effort set to " + norm)
+			msg := fmt.Sprintf("Claude CLI --effort applies at startup only (current startup effort: %s; restart with --effort %s)", eff, norm)
+			m.setToast(msg, false)
+			m.appendSystemNote(msg)
 		default:
-			m.setToast("Invalid effort (want low|medium|high|xhigh|max)", true)
+			m.setToast("Invalid effort (startup-only --effort accepts low|medium|high|xhigh|max)", true)
 		}
 		return m, nil
 
@@ -626,11 +616,14 @@ func (m *Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		return m, m.initiateQuit()
 
 	case "/help":
-		m.appendSystemNote("Commands: /swarm [id], /model <m>, /effort <lvl>, /mode <mode>, /interrupt, /board, /mesh, /proofs, /wakes [on|off|flush], /url, /clear, /quit\nKeys: Ctrl+B toggle Chat/Inspector | Ctrl+O toggle tool block | 1-4 tabs | Swarm: h hold, r resume, s skip, x cancel, k kill, f finish, a attention | Proofs: v verify, Enter transcript")
+		m.appendSystemNote("Commands: /swarm [id], /model <m>, /effort (startup-only), /mode <mode>, /interrupt, /board, /mesh, /proofs, /wakes [on|off|flush], /url, /clear, /quit (other /commands forward to Claude)\nKeys: Ctrl+B toggle Chat/Inspector | Ctrl+O toggle tool block | Ctrl+E toggle all | 1-4 tabs | Swarm: h hold, r resume, s skip, x cancel, k kill, f finish, a attention | Proofs: v verify, Enter transcript\nSelection: Hold Shift while dragging to select/copy text (or launch with --no-mouse)")
 		return m, nil
 
 	default:
-		m.setToast("Unknown command: "+cmdName+" (try /help)", true)
-		return m, nil
+		if m.bidi == nil {
+			m.setToast("Unknown command: "+cmdName+" (Claude session unavailable)", true)
+			return m, nil
+		}
+		return m, m.submitUserPrompt(raw)
 	}
 }

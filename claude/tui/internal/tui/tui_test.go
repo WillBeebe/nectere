@@ -38,6 +38,7 @@ type mockBidiClient struct {
 	doneCh   chan struct{}
 	closed   bool
 	err      error
+	sendErr  error
 	stderr   string
 	calls    []mockBidiCall
 }
@@ -66,11 +67,17 @@ func (m *mockBidiClient) snapshotCalls() []mockBidiCall {
 	return out
 }
 
+func (m *mockBidiClient) setSendErr(err error) {
+	m.mu.Lock()
+	m.sendErr = err
+	m.mu.Unlock()
+}
+
 func (m *mockBidiClient) SendUserMessage(_ context.Context, text string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.calls = append(m.calls, mockBidiCall{Kind: "user", Text: text})
-	return nil
+	return m.sendErr
 }
 
 func (m *mockBidiClient) RespondControl(requestID string, decision claudebidi.ControlDecision) error {
@@ -793,10 +800,7 @@ func TestDaemonClientDualSSEStreamsAndReconnect(t *testing.T) {
 		gotEvents := len(events)
 		gotWakes := len(wakes)
 		evMu.Unlock()
-		mu.Lock()
-		gotAcks := len(ackedIDs)
-		mu.Unlock()
-		if gotEvents >= 2 && gotWakes >= 2 && gotAcks >= 2 {
+		if gotEvents >= 2 && gotWakes >= 2 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -813,15 +817,30 @@ func TestDaemonClientDualSSEStreamsAndReconnect(t *testing.T) {
 		t.Fatalf("unexpected wake sequence: %+v", wakes)
 	}
 	mu.Lock()
+	gotLastEvents := append([]string(nil), lastEventIDs...)
+	gotLastWakes := append([]string(nil), lastWakeIDs...)
+	gotEarlyAcks := append([]string(nil), ackedIDs...)
+	mu.Unlock()
+	if len(gotLastEvents) < 3 || gotLastEvents[1] != "1" {
+		t.Fatalf("expected Last-Event-ID=1 on reconnect after recycle/evicted, got %v", gotLastEvents)
+	}
+	if len(gotLastWakes) < 2 || gotLastWakes[1] != "w-1" {
+		t.Fatalf("expected Last-Event-ID=w-1 on wake reconnect, got %v", gotLastWakes)
+	}
+	// RunWakeStream must NOT prematurely ACK wakes before delivery.
+	if len(gotEarlyAcks) != 0 {
+		t.Fatalf("expected RunWakeStream not to auto-ack wakes, got %v", gotEarlyAcks)
+	}
+	// Explicit AckWake succeeds once caller delivers each wake.
+	for _, wk := range wakes[:2] {
+		if err := dc.AckWake(context.Background(), wk.ConversationID, wk.EffectiveID()); err != nil {
+			t.Fatalf("AckWake(%s) failed: %v", wk.EffectiveID(), err)
+		}
+	}
+	mu.Lock()
 	defer mu.Unlock()
-	if len(lastEventIDs) < 3 || lastEventIDs[1] != "1" {
-		t.Fatalf("expected Last-Event-ID=1 on reconnect after recycle/evicted, got %v", lastEventIDs)
-	}
-	if len(lastWakeIDs) < 2 || lastWakeIDs[1] != "w-1" {
-		t.Fatalf("expected Last-Event-ID=w-1 on wake reconnect, got %v", lastWakeIDs)
-	}
 	if len(ackedIDs) < 2 {
-		t.Fatalf("expected at least 2 wake acks, got %v", ackedIDs)
+		t.Fatalf("expected 2 explicit wake acks, got %v", ackedIDs)
 	}
 }
 
@@ -1398,8 +1417,11 @@ func TestModelSlashCommands(t *testing.T) {
 	})
 
 	h.typeAndEnter("/effort high")
-	if h.model.cfg.Effort != "high" {
-		t.Fatalf("expected effort=high, got %q", h.model.cfg.Effort)
+	if h.model.cfg.Effort != "" {
+		t.Fatalf("expected /effort high not to mutate startup effort, got %q", h.model.cfg.Effort)
+	}
+	if !strings.Contains(h.model.toast, "startup") || !strings.Contains(h.model.toast, "--effort") {
+		t.Fatalf("expected honest startup-only /effort toast, got %q", h.model.toast)
 	}
 
 	h.typeAndEnter("/mode plan")

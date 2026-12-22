@@ -137,7 +137,11 @@ type (
 	BidiDoneMsg   struct{ Err error }
 	SSEEventMsg   struct{ Event SSEEvent }
 	SSEStatusMsg  struct{ Status string }
-	WakeMsg       struct{ Wake WakeEvent }
+	WakeMsg struct {
+		Wake   WakeEvent
+		ConvID string
+		AckID  string
+	}
 	WakeStatusMsg struct{ Status string }
 
 	SwarmListLoadedMsg struct {
@@ -239,7 +243,8 @@ type Model struct {
 	lastUsage     *claudebidi.TokenUsage
 	mcpServers    []claudebidi.MCPServerStatus
 
-	// Wake FIFO queue + deduplication.
+	// Prompt & wake FIFO queues + deduplication.
+	promptQueue     []string
 	wakeQueue       []WakeEvent
 	wakeHistory     []WakeEvent
 	seenWakeKeys    map[string]struct{}
@@ -360,7 +365,7 @@ func NewModel(cfg Config, bidi BidiClient, daemon *DaemonClient) *Model {
 // Init kicks off bidi event reading, SSE loops, initial daemon state load, and spinner.
 func (m *Model) Init() tea.Cmd {
 	var cmds []tea.Cmd
-	cmds = append(cmds, textarea.Blink, m.spinner.Tick)
+	cmds = append(cmds, textarea.Blink)
 
 	if m.bidi != nil {
 		cmds = append(cmds, m.waitNextBidiEventCmd())
@@ -435,12 +440,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinner.TickMsg:
+		if !m.turnBusy {
+			return m, nil
+		}
 		var cmd tea.Cmd
 		m.spinner, cmd = m.spinner.Update(msg)
-		if m.turnBusy {
-			return m, cmd
-		}
-		return m, nil
+		return m, cmd
 
 	case TurnEventMsg:
 		cmds = append(cmds, m.handleTurnEvent(msg.Event)...)
@@ -452,6 +457,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case BidiDoneMsg:
 		m.bidiEventsClosed = true
 		m.turnBusy = false
+		m.promptQueue = nil
 		m.bidiErr = msg.Err
 		if msg.Err != nil && !m.quitting {
 			m.appendChatItem(ChatItem{
@@ -480,7 +486,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case WakeMsg:
-		cmds = append(cmds, m.handleWake(msg.Wake)...)
+		cmds = append(cmds, m.handleWake(msg)...)
 		cmds = append(cmds, m.waitNextStreamMsgCmd())
 		return m, tea.Batch(cmds...)
 
@@ -607,38 +613,46 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case AttentionResolvedMsg:
 		if msg.Err != nil {
 			m.setToast("Attention error: "+msg.Err.Error(), true)
-			if m.daemon != nil && msg.Revision != "" && m.pendingAttention != nil && m.pendingAttention.Revision == msg.Revision {
+			if m.pendingAttention != nil && m.pendingAttention.ID == msg.EventID && (msg.Revision == "" || m.pendingAttention.Revision == msg.Revision) {
 				m.pendingAttention = nil
+				var errCmds []tea.Cmd
 				if m.activeModal == ModalAttention {
 					m.activeModal = ModalNone
 					m.attnInput.Blur()
+					if nextCmd := m.advanceModalQueue(); nextCmd != nil {
+						errCmds = append(errCmds, nextCmd)
+					}
 				}
-				return m, m.loadSwarmCmd(m.activeSwarmID)
+				if m.daemon != nil && m.activeSwarmID != "" {
+					errCmds = append(errCmds, m.loadSwarmCmd(m.activeSwarmID))
+				}
+				return m, tea.Batch(errCmds...)
 			}
-		} else {
-			if current := m.pendingAttention; current != nil && (current.ID != msg.EventID || current.Revision != msg.Revision) {
-				return m, nil
-			}
-			m.handledAttnIDs[AttentionEvent{ID: msg.EventID, Revision: msg.Revision}.presentationKey()] = true
-			if m.swarmDetail != nil && m.acceptSwarmUpdate(msg.Swarm) {
-				m.swarmDetail.Swarm = msg.Swarm
-				m.swarmDetail.Outcome = msg.Outcome
-				m.swarmDetail.EffectiveStats = msg.EffectiveStats
-			}
-			m.pendingAttention = nil
-			if m.activeModal == ModalAttention {
-				m.activeModal = ModalNone
-				m.attnInput.Blur()
-				m.advanceModalQueue()
-			}
-			verb := "denied"
-			if msg.Allow {
-				verb = "approved"
-			}
-			m.setToast("Attention "+verb, false)
-			m.refreshInspectorViewport()
+			return m, nil
 		}
-		return m, nil
+		if current := m.pendingAttention; current != nil && (current.ID != msg.EventID || current.Revision != msg.Revision) {
+			return m, nil
+		}
+		m.handledAttnIDs[AttentionEvent{ID: msg.EventID, Revision: msg.Revision}.presentationKey()] = true
+		if m.swarmDetail != nil && m.acceptSwarmUpdate(msg.Swarm) {
+			m.swarmDetail.Swarm = msg.Swarm
+			m.swarmDetail.Outcome = msg.Outcome
+			m.swarmDetail.EffectiveStats = msg.EffectiveStats
+		}
+		m.pendingAttention = nil
+		var nextCmd tea.Cmd
+		if m.activeModal == ModalAttention {
+			m.activeModal = ModalNone
+			m.attnInput.Blur()
+			nextCmd = m.advanceModalQueue()
+		}
+		verb := "denied"
+		if msg.Allow {
+			verb = "approved"
+		}
+		m.setToast("Attention "+verb, false)
+		m.refreshInspectorViewport()
+		return m, nextCmd
 
 	case StopGuardResultMsg:
 		m.checkingStop = false

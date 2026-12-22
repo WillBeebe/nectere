@@ -291,6 +291,18 @@ func (b *mcpBridge) autoDaemonEnabled() bool {
 	return shouldAutoStartDaemon()
 }
 
+func inferPluginRoot(host string) string {
+	if strings.TrimSpace(host) == "" {
+		host = daemon.ResolveHost("")
+	}
+	for _, k := range activeconv.PluginRootEnvKeys(host) {
+		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+			return filepath.Clean(v)
+		}
+	}
+	return ""
+}
+
 func (b *mcpBridge) ensureDaemonRunning() (*mcp.RuntimeInfo, error) {
 	if b == nil || b.ensureDaemon == nil {
 		return nil, errors.New("daemon auto-start unavailable")
@@ -298,35 +310,29 @@ func (b *mcpBridge) ensureDaemonRunning() (*mcp.RuntimeInfo, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	host := strings.TrimSpace(os.Getenv(envNectereHost))
-	normHost := strings.ToLower(host)
-	pluginRootKeys := []string{"PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT"}
-	switch normHost {
-	case daemon.HostClaude, "claude-code", "claude-cli":
-		pluginRootKeys = []string{"PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT"}
-	case daemon.HostOpenCode, "opencode-cli":
-		pluginRootKeys = []string{"PLUGIN_ROOT", "OPENCODE_NECTERE_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"}
-	}
-	var pluginRoot string
-	for _, k := range pluginRootKeys {
-		if v := strings.TrimSpace(os.Getenv(k)); v != "" {
-			pluginRoot = v
-			break
-		}
-	}
+	normHost := daemon.NormalizeHost(host)
 	dataDir := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
 	if dataDir == "" {
 		switch normHost {
-		case "", daemon.HostAuto, "default", daemon.HostClaude, "claude-code", "claude-cli":
+		case "", daemon.HostAuto:
+			if claudeData := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_DATA")); claudeData != "" {
+				dataDir = claudeData
+				host = daemon.HostClaude
+				normHost = daemon.HostClaude
+			}
+		case daemon.HostClaude:
 			dataDir = strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_DATA"))
 		}
 	}
+	resolvedHost := daemon.ResolveHost(host)
+	pluginRoot := inferPluginRoot(resolvedHost)
 	opts := daemon.Options{
 		Host:       host,
 		PluginRoot: pluginRoot,
 		DataDir:    dataDir,
 	}
-	switch strings.ToLower(opts.Host) {
-	case daemon.HostCodex, "openai-codex":
+	switch daemon.NormalizeHost(opts.Host) {
+	case daemon.HostCodex:
 		opts.RuntimeFile = strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_FILE"))
 	}
 	rt, _, err := b.ensureDaemon(ctx, opts)

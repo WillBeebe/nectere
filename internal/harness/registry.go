@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"sync"
+
+	"github.com/WillBeebe/nectere/internal/activeconv"
 )
 
 // Factory constructs a host Driver from Config.
@@ -156,59 +158,8 @@ func resolveHostWithLookup(explicit string, lookup func(string) (string, bool)) 
 			return envHost
 		}
 	}
-	if hasAnyEnv(lookup,
-		"ANTIGRAVITY_LS_ADDRESS",
-		"ANTIGRAVITY_CSRF_TOKEN",
-		"ANTIGRAVITY_SIDECAR_UI_TOKEN",
-		"ANTIGRAVITY_EXECUTABLE_DATA_DIR",
-		"NECTERE_RUNTIME_FILE",
-		"ANTIGRAVITY_DAG_RUNTIME_FILE",
-	) {
-		return HostAntigravity
-	}
-	if hasAnyEnv(lookup,
-		"CODEX_THREAD_ID",
-		"CODEX_SANDBOX",
-		"CODEX_APP_SERVER_URL",
-		"CODEX_CI",
-		"CODEX_MANAGED_BY_NPM",
-		"CODEX_HOME",
-	) {
-		return HostCodex
-	}
-	if hasAnyEnv(lookup,
-		"CURSOR_AGENT",
-		"CURSOR_CLI",
-		"CURSOR_TRACE_ID",
-		"CURSOR_CONFIG_DIR",
-		"CURSOR_INVOKED_AS",
-		"CURSOR_API_KEY",
-	) {
-		return HostCursor
-	}
-	if tp, ok := lookup("TERM_PROGRAM"); ok && strings.EqualFold(strings.TrimSpace(tp), "cursor") {
-		return HostCursor
-	}
-	if hasAnyEnv(lookup,
-		"CLAUDECODE",
-		"CLAUDE_CODE_ENTRYPOINT",
-		"CLAUDE_CONFIG_DIR",
-		"CLAUDE_PLUGIN_ROOT",
-		"CLAUDE_PLUGIN_DATA",
-		"CLAUDE_CODE_SESSION_ID",
-	) {
-		return HostClaude
-	}
-	if hasAnyEnv(lookup,
-		"OPENCODE",
-		"OPENCODE_CONFIG",
-		"OPENCODE_CONFIG_DIR",
-		"OPENCODE_CONFIG_CONTENT",
-		"OPENCODE_CLIENT",
-		"OPENCODE_SERVER_URL",
-		"OPENCODE_BIN_PATH",
-	) {
-		return HostOpenCode
+	if detected := activeconv.DetectHostFromEnv(lookup); detected != "" {
+		return NormalizeHost(detected)
 	}
 	if hasAnyEnv(lookup,
 		"NECTERE_VERTEX_MAAS_ENDPOINT",

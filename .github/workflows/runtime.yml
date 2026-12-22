@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - "runtime/**"
+      - "claude/tui/**"
       - ".github/workflows/runtime.yml"
       - "Makefile"
   push:
     branches: [main]
     paths:
       - "runtime/**"
+      - "claude/tui/**"
       - ".github/workflows/runtime.yml"
       - "Makefile"
 
@@ -61,10 +63,44 @@ jobs:
       - name: Run runtime tests with race detector
         run: go -C runtime test -mod=readonly -count=1 -race ./...
 
+  claude-tui-vet-and-unit:
+    name: Claude TUI vet and unit tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: claude/tui/go.mod
+          cache: false
+      - name: Run Claude TUI vet and unit tests
+        run: make test-claude-tui
+
+  claude-tui-race:
+    name: Claude TUI race tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: claude/tui/go.mod
+          cache: false
+      - name: Run Claude TUI tests with race detector
+        run: go -C claude/tui test -mod=readonly -count=1 -race ./...
+
   test:
     name: test
     if: always()
-    needs: [vet-and-unit, race]
+    needs: [vet-and-unit, race, claude-tui-vet-and-unit, claude-tui-race]
     runs-on: ubuntu-latest
     permissions: {}
     timeout-minutes: 5
@@ -73,12 +109,16 @@ jobs:
         env:
           VET_AND_UNIT_RESULT: ${{ needs.vet-and-unit.result }}
           RACE_RESULT: ${{ needs.race.result }}
+          CLAUDE_TUI_VET_AND_UNIT_RESULT: ${{ needs.claude-tui-vet-and-unit.result }}
+          CLAUDE_TUI_RACE_RESULT: ${{ needs.claude-tui-race.result }}
         run: |
           set -euo pipefail
           failed=0
           for pair in \
             "vet-and-unit:${VET_AND_UNIT_RESULT}" \
-            "race:${RACE_RESULT}"; do
+            "race:${RACE_RESULT}" \
+            "claude-tui-vet-and-unit:${CLAUDE_TUI_VET_AND_UNIT_RESULT}" \
+            "claude-tui-race:${CLAUDE_TUI_RACE_RESULT}"; do
             name="${pair%%:*}"
             result="${pair#*:}"
             echo "${name}: ${result}"

@@ -20,7 +20,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
@@ -264,69 +263,8 @@ func resolveHostWithAliasDataDir(explicit string) (string, string) {
 			return canonical, dataDir
 		}
 	}
-	for _, k := range []string{
-		"ANTIGRAVITY_LS_ADDRESS",
-		"ANTIGRAVITY_CSRF_TOKEN",
-		"ANTIGRAVITY_SIDECAR_UI_TOKEN",
-		"ANTIGRAVITY_EXECUTABLE_DATA_DIR",
-		"NECTERE_RUNTIME_FILE",
-		"ANTIGRAVITY_DAG_RUNTIME_FILE",
-	} {
-		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return HostAntigravity, ""
-		}
-	}
-	for _, k := range []string{
-		"CODEX_THREAD_ID",
-		"CODEX_SANDBOX",
-		"CODEX_APP_SERVER_URL",
-		"CODEX_CI",
-		"CODEX_MANAGED_BY_NPM",
-		"CODEX_HOME",
-	} {
-		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return HostCodex, ""
-		}
-	}
-	for _, k := range []string{
-		"CURSOR_AGENT",
-		"CURSOR_CLI",
-		"CURSOR_TRACE_ID",
-		"CURSOR_CONFIG_DIR",
-		"CURSOR_INVOKED_AS",
-		"CURSOR_API_KEY",
-	} {
-		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return HostCursor, ""
-		}
-	}
-	if strings.EqualFold(strings.TrimSpace(os.Getenv("TERM_PROGRAM")), "cursor") {
-		return HostCursor, ""
-	}
-	for _, k := range []string{
-		"CLAUDECODE",
-		"CLAUDE_CODE_ENTRYPOINT",
-		"CLAUDE_CONFIG_DIR",
-		"CLAUDE_PLUGIN_ROOT",
-		"CLAUDE_PLUGIN_DATA",
-		"CLAUDE_CODE_SESSION_ID",
-	} {
-		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return HostClaude, ""
-		}
-	}
-	for _, k := range []string{
-		"OPENCODE",
-		"OPENCODE_CONFIG",
-		"OPENCODE_CONFIG_DIR",
-		"OPENCODE_CONFIG_CONTENT",
-		"OPENCODE_CLIENT",
-		"OPENCODE_SERVER_URL",
-		"OPENCODE_BIN_PATH",
-	} {
-		if strings.TrimSpace(os.Getenv(k)) != "" {
-			return HostOpenCode, ""
-		}
+	if detected := activeconv.DetectHostFromEnv(os.LookupEnv); detected != "" {
+		return NormalizeHost(detected), ""
 	}
 	return HostAntigravity, ""
 }
@@ -340,13 +278,11 @@ func ResolveDataDir(opts Options) string {
 	return cfg.dataDir
 }
 
-func inferPluginRoot(runnerPath string) string {
-	for _, envKey := range []string{
-		"PLUGIN_ROOT",
-		"CURSOR_PLUGIN_ROOT",
-		"CLAUDE_PLUGIN_ROOT",
-		"OPENCODE_NECTERE_ROOT",
-	} {
+func inferPluginRoot(host, runnerPath string) string {
+	if strings.TrimSpace(host) == "" {
+		host = ResolveHost("")
+	}
+	for _, envKey := range activeconv.PluginRootEnvKeys(host) {
 		if envRoot := strings.TrimSpace(os.Getenv(envKey)); envRoot != "" {
 			return filepath.Clean(envRoot)
 		}
@@ -545,7 +481,7 @@ func resolveConfig(opts Options) (resolvedConfig, error) {
 	if pluginRoot != "" {
 		pluginRoot = filepath.Clean(pluginRoot)
 	} else {
-		pluginRoot = inferPluginRoot(opts.RunnerPath)
+		pluginRoot = inferPluginRoot(host, opts.RunnerPath)
 	}
 
 	dataDir := strings.TrimSpace(opts.DataDir)
@@ -773,12 +709,28 @@ func DashboardURL(rt *activeconv.RuntimeInfo, swarmID string) string {
 	return base + "?" + strings.Join(params, "&")
 }
 
-func isProcessAlive(pid int) bool {
-	if pid <= 0 {
-		return false
+func healthPIDMatches(rt *activeconv.RuntimeInfo, health map[string]any) bool {
+	if rt == nil || rt.PID <= 0 || rt.PIDNamespaced || health == nil {
+		return true
 	}
-	err := syscall.Kill(pid, 0)
-	return err == nil || errors.Is(err, syscall.EPERM)
+	raw, ok := health["pid"]
+	if !ok {
+		return true
+	}
+	var hpid int
+	switch v := raw.(type) {
+	case float64:
+		hpid = int(v)
+	case int:
+		hpid = v
+	case int64:
+		hpid = int(v)
+	case json.Number:
+		if n, err := v.Int64(); err == nil {
+			hpid = int(n)
+		}
+	}
+	return hpid <= 0 || hpid == rt.PID
 }
 
 func readRuntimeFile(path string) (*activeconv.RuntimeInfo, error) {
@@ -873,40 +825,6 @@ func findHealthyRuntime(ctx context.Context, cfg resolvedConfig) (rt *activeconv
 	return nil, "", nil, nil
 }
 
-func acquireFlock(ctx context.Context, lockPath string) (*os.File, error) {
-	if err := os.MkdirAll(filepath.Dir(lockPath), 0o700); err != nil {
-		return nil, fmt.Errorf("create lock dir: %w", err)
-	}
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, fmt.Errorf("open daemon lock %q: %w", lockPath, err)
-	}
-	for {
-		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			return f, nil
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EAGAIN) && !errors.Is(err, syscall.EINTR) {
-			_ = f.Close()
-			return nil, fmt.Errorf("flock %q: %w", lockPath, err)
-		}
-		select {
-		case <-ctx.Done():
-			_ = f.Close()
-			return nil, ctx.Err()
-		case <-time.After(15 * time.Millisecond):
-		}
-	}
-}
-
-func releaseFlock(f *os.File) {
-	if f == nil {
-		return
-	}
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
-	_ = f.Close()
-}
-
 func isExecutableFile(p string) bool {
 	info, err := os.Stat(p)
 	if err != nil || info.IsDir() {
@@ -971,12 +889,6 @@ func buildDaemonEnv(cfg resolvedConfig) []string {
 	switch cfg.host {
 	case HostCodex, HostCursor, HostClaude, HostOpenCode, HostAgentPlugins:
 		base = activeconv.SanitizedSubprocessEnv(base, nil)
-		base = stripEnvKeys(base, map[string]struct{}{
-			"CLAUDECODE":             {},
-			"CLAUDE_CODE_ENTRYPOINT": {},
-			"CLAUDE_CODE_SSE_PORT":   {},
-			"CLAUDE_CODE_SESSION_ID": {},
-		})
 	default:
 		// Never let stale runtime file overrides trap the spawned daemon's own path.
 		base = stripEnvKeys(base, map[string]struct{}{
@@ -984,6 +896,14 @@ func buildDaemonEnv(cfg resolvedConfig) []string {
 			"ANTIGRAVITY_DAG_RUNTIME_FILE": {},
 		})
 	}
+	// Unconditionally strip nested Claude Code session markers regardless of
+	// host so spawned daemons never inherit parent CLI session state.
+	base = stripEnvKeys(base, map[string]struct{}{
+		"CLAUDECODE":             {},
+		"CLAUDE_CODE_ENTRYPOINT": {},
+		"CLAUDE_CODE_SSE_PORT":   {},
+		"CLAUDE_CODE_SESSION_ID": {},
+	})
 	portVal := "0"
 	if cfg.port > 0 {
 		portVal = strconv.Itoa(cfg.port)
@@ -1022,7 +942,7 @@ func mergeEnv(base, overrides []string) []string {
 	return out
 }
 
-func removeStaleRuntimeFiles(cfg resolvedConfig) {
+func removeStaleRuntimeFiles(ctx context.Context, cfg resolvedConfig) {
 	paths := []string{cfg.runtimeFile}
 	if cfg.pluginDataDir != "" && cfg.pluginDataDir != cfg.dataDir {
 		paths = appendUniquePath(paths, filepath.Join(cfg.pluginDataDir, "runtime.json"))
@@ -1036,6 +956,10 @@ func removeStaleRuntimeFiles(cfg resolvedConfig) {
 			continue
 		}
 		if info.PID <= 0 || (!info.PIDNamespaced && !isProcessAlive(info.PID)) {
+			_ = os.Remove(p)
+			continue
+		}
+		if _, hErr := probeHealth(ctx, info, cfg.healthTimeout); hErr != nil {
 			_ = os.Remove(p)
 		}
 	}
@@ -1107,7 +1031,7 @@ func EnsureRunning(ctx context.Context, opts Options) (*activeconv.RuntimeInfo, 
 		return nil, false, err
 	}
 
-	removeStaleRuntimeFiles(cfg)
+	removeStaleRuntimeFiles(ctx, cfg)
 
 	if err := os.MkdirAll(filepath.Dir(cfg.logFile), 0o700); err != nil {
 		return nil, false, fmt.Errorf("create daemon log dir: %w", err)
@@ -1127,7 +1051,7 @@ func EnsureRunning(ctx context.Context, opts Options) (*activeconv.RuntimeInfo, 
 	}
 	cmd.Stdout = logF
 	cmd.Stderr = logF
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	setDetachedSysProcAttr(cmd)
 
 	spawnStart := time.Now().UTC()
 	if err := cmd.Start(); err != nil {
@@ -1192,13 +1116,13 @@ func EnsureRunning(ctx context.Context, opts Options) (*activeconv.RuntimeInfo, 
 
 		if ctx.Err() != nil {
 			if isProcessAlive(spawnedPID) {
-				_ = syscall.Kill(spawnedPID, syscall.SIGTERM)
+				_ = terminateProcess(spawnedPID)
 			}
 			return nil, false, ctx.Err()
 		}
 		if time.Now().After(deadline) {
 			if isProcessAlive(spawnedPID) {
-				_ = syscall.Kill(spawnedPID, syscall.SIGTERM)
+				_ = terminateProcess(spawnedPID)
 			}
 			return nil, false, fmt.Errorf("timed out after %s waiting for dag-runner health; see %s%s", cfg.startupTimeout, cfg.logFile, readLogTailSuffix(cfg.logFile))
 		}
@@ -1212,7 +1136,7 @@ func EnsureRunning(ctx context.Context, opts Options) (*activeconv.RuntimeInfo, 
 		case <-ctx.Done():
 			timer.Stop()
 			if isProcessAlive(spawnedPID) {
-				_ = syscall.Kill(spawnedPID, syscall.SIGTERM)
+				_ = terminateProcess(spawnedPID)
 			}
 			return nil, false, ctx.Err()
 		case <-timer.C:
@@ -1248,9 +1172,10 @@ func Status(ctx context.Context, opts Options) (*StatusReport, error) {
 		if !hostCompatible(cfg, rt) && !cfg.explicitScope {
 			continue
 		}
-		alive := rt.PID > 0 && (rt.PIDNamespaced || isProcessAlive(rt.PID))
 		healthMap, hErr := probeHealth(ctx, rt, cfg.healthTimeout)
 		healthy := hErr == nil
+		pidAlive := rt.PID > 0 && (rt.PIDNamespaced || isProcessAlive(rt.PID))
+		alive := pidAlive && (healthy || rt.PIDNamespaced || pidLooksLikeDaemon(rt.PID))
 
 		if rt.PID == 0 && !rt.PIDNamespaced && !healthy {
 			if firstStaleErr == "" && hErr != nil {
@@ -1260,10 +1185,14 @@ func Status(ctx context.Context, opts Options) (*StatusReport, error) {
 		}
 		if !alive && !healthy {
 			if firstStaleErr == "" {
+				reason := fmt.Sprintf("pid %d dead", rt.PID)
+				if pidAlive {
+					reason = fmt.Sprintf("pid %d reused or unhealthy", rt.PID)
+				}
 				if hErr != nil {
-					firstStaleErr = fmt.Sprintf("stale runtime at %s (pid %d dead): %v", cand, rt.PID, hErr)
+					firstStaleErr = fmt.Sprintf("stale runtime at %s (%s): %v", cand, reason, hErr)
 				} else {
-					firstStaleErr = fmt.Sprintf("stale runtime at %s (pid %d dead)", cand, rt.PID)
+					firstStaleErr = fmt.Sprintf("stale runtime at %s (%s)", cand, reason)
 				}
 			}
 			continue
@@ -1327,6 +1256,21 @@ func Stop(ctx context.Context, opts Options) (bool, error) {
 			cleanupRuntimeFilesForPID(cfg, cand, rt.PID)
 			continue
 		}
+		healthMap, hErr := probeHealth(ctx, rt, cfg.healthTimeout)
+		if hErr == nil {
+			if !healthPIDMatches(rt, healthMap) {
+				return false, fmt.Errorf("runtime file %q PID %d disagrees with healthy daemon PID; refusing to signal", cand, rt.PID)
+			}
+			targetRT = rt
+			targetPath = cand
+			break
+		}
+		// Health probe failed: only signal the recorded PID if we can verify it
+		// still belongs to a dag-runner process rather than an unrelated reused PID.
+		if rt.PIDNamespaced || !pidLooksLikeDaemon(rt.PID) {
+			cleanupRuntimeFilesForPID(cfg, cand, rt.PID)
+			continue
+		}
 		targetRT = rt
 		targetPath = cand
 		break
@@ -1338,8 +1282,8 @@ func Stop(ctx context.Context, opts Options) (bool, error) {
 		return false, fmt.Errorf("refusing to stop current process (pid %d)", targetRT.PID)
 	}
 
-	if err := syscall.Kill(targetRT.PID, syscall.SIGTERM); err != nil {
-		if errors.Is(err, syscall.ESRCH) {
+	if err := terminateProcess(targetRT.PID); err != nil {
+		if isProcessNotFoundErr(err) {
 			cleanupRuntimeFilesForPID(cfg, targetPath, targetRT.PID)
 			return false, nil
 		}
@@ -1350,7 +1294,7 @@ func Stop(ctx context.Context, opts Options) (bool, error) {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		if kErr := syscall.Kill(targetRT.PID, syscall.SIGKILL); kErr != nil && !errors.Is(kErr, syscall.ESRCH) {
+		if kErr := killProcess(targetRT.PID); kErr != nil && !isProcessNotFoundErr(kErr) {
 			return false, fmt.Errorf("send SIGKILL to daemon pid %d: %w", targetRT.PID, kErr)
 		}
 		if !waitForProcessExit(ctx, targetRT.PID, 500*time.Millisecond) {

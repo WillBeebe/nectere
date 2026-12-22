@@ -197,8 +197,11 @@ func parseRunnerFlags(args []string) (runnerOptions, bool, error) {
 	}
 }
 
-func inferPluginRoot(exePath string) string {
-	for _, envKey := range []string{"PLUGIN_ROOT", "CURSOR_PLUGIN_ROOT", "CLAUDE_PLUGIN_ROOT"} {
+func inferPluginRoot(host, exePath string) string {
+	if strings.TrimSpace(host) == "" {
+		host = harness.ResolveHost("")
+	}
+	for _, envKey := range activeconv.PluginRootEnvKeys(host) {
 		if envRoot := strings.TrimSpace(os.Getenv(envKey)); envRoot != "" {
 			return filepath.Clean(envRoot)
 		}
@@ -235,8 +238,8 @@ func inferPluginRoot(exePath string) string {
 }
 
 func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDir, agentsDir string) {
-	pluginRoot = inferPluginRoot(exePath)
 	resolvedHost := harness.ResolveHost(host)
+	pluginRoot = inferPluginRoot(resolvedHost, exePath)
 
 	pluginDataDir = strings.TrimSpace(os.Getenv("PLUGIN_DATA"))
 	dataDir = strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
@@ -263,7 +266,9 @@ func resolveRunnerPaths(host, exePath string) (pluginRoot, dataDir, pluginDataDi
 					dataDir = activeconv.DefaultCursorDataDir(home)
 				}
 			case harness.HostClaude:
-				if claudeCfg := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); claudeCfg != "" {
+				if claudePluginData := strings.TrimSpace(os.Getenv("CLAUDE_PLUGIN_DATA")); claudePluginData != "" {
+					dataDir = filepath.Clean(claudePluginData)
+				} else if claudeCfg := strings.TrimSpace(os.Getenv("CLAUDE_CONFIG_DIR")); claudeCfg != "" {
 					dataDir = filepath.Join(filepath.Clean(claudeCfg), "plugin_data", "claude-nectere")
 				} else {
 					home, _ := os.UserHomeDir()

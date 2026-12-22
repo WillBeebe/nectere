@@ -63,12 +63,6 @@ type sessionState struct {
 	turnGen       uint64
 }
 
-type streamedMsgState struct {
-	itemID           string
-	buf              strings.Builder
-	consolidatedText string
-}
-
 func newUUIDv4() (string, error) {
 	var b [16]byte
 	if _, err := rand.Read(b[:]); err != nil {
@@ -219,8 +213,10 @@ func (d *Driver) StartCascade(ctx context.Context, params lsclient.StartCascadeP
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
+	meta := st.toPersistedMeta()
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
+	d.saveSessionMeta(meta)
 	return sid, nil
 }
 
@@ -251,18 +247,37 @@ func (d *Driver) ForkCascade(ctx context.Context, parentID string, params lsclie
 	readOnly := d.isAgentReadOnly(params.AgentName, params.Tags)
 	swarmID, memberName := harness.ParseSwarmMemberTags(params.Tags)
 
+	var parentMeta *persistedSessionMeta
+	d.mu.Lock()
+	_, parentInMem := d.sessions[parent]
+	d.mu.Unlock()
+	if !parentInMem {
+		if m, ok := d.loadSessionMeta(parent); ok {
+			parentMeta = m
+		}
+	}
+
 	d.mu.Lock()
 	parentCLIID := parent
 	rootID := parent
 	inheritedWorkDir := ""
 	inheritedModel := ""
 	inheritedScopedMember := false
+	inheritedReadOnly := false
 	if pSt, ok := d.sessions[parent]; ok && pSt != nil {
 		parentCLIID = firstNonEmpty(pSt.cliSessionID, parent)
 		rootID = firstNonEmpty(pSt.rootID, parent)
 		inheritedWorkDir = pSt.workDir
 		inheritedModel = pSt.model
 		inheritedScopedMember = pSt.scopedMember
+		inheritedReadOnly = pSt.readOnly
+	} else if parentMeta != nil {
+		parentCLIID = firstNonEmpty(parentMeta.CLISessionID, parent)
+		rootID = firstNonEmpty(parentMeta.RootID, parent)
+		inheritedWorkDir = parentMeta.WorkDir
+		inheritedModel = parentMeta.Model
+		inheritedScopedMember = parentMeta.ScopedMember
+		inheritedReadOnly = parentMeta.ReadOnly
 	}
 	workDir := firstNonEmpty(reqWorkDir, inheritedWorkDir, d.cfg.WorkspaceDir)
 	model := firstNonEmpty(reqModel, inheritedModel)
@@ -278,7 +293,7 @@ func (d *Driver) ForkCascade(ctx context.Context, parentID string, params lsclie
 	st.agentName = firstNonEmpty(params.AgentName, st.agentName)
 	st.model = firstNonEmpty(model, st.model)
 	st.workDir = firstNonEmpty(workDir, st.workDir)
-	st.readOnly = readOnly
+	st.readOnly = readOnly || inheritedReadOnly
 	st.remoteOnly = harness.RemoteOnly(params.Tags)
 	st.scopedMember = inheritedScopedMember || hasScopedMemberTag(params.Tags)
 	st.fariScope = harness.FariTaskScope(params.Tags)
@@ -287,8 +302,10 @@ func (d *Driver) ForkCascade(ctx context.Context, parentID string, params lsclie
 	st.instructions = firstNonEmpty(instructions, st.instructions)
 	st.title = firstNonEmpty(params.Title, st.title)
 	st.updatedAt = time.Now().UTC().Format(time.RFC3339)
+	childMeta := st.toPersistedMeta()
 	d.notifyStateChangedLocked()
 	d.mu.Unlock()
+	d.saveSessionMeta(childMeta)
 
 	return childID, nil
 }
@@ -315,10 +332,15 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		promptText = "/swarm " + trimmed
 	}
 
+	// Rehydrate persisted session metadata or fail closed for unknown/restarted
+	// sessions before acquiring the per-session turn lock.
+	d.ensureSessionForSend(convID)
+
 	var remoteOnly bool
 	var scopedMember bool
 	var sessionReadOnly bool
 	var fariScope string
+	var sessionWorkDir string
 	// Per-session turn serialization: wait until any active turn on convID finishes.
 	for {
 		d.mu.Lock()
@@ -326,13 +348,19 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 			d.mu.Unlock()
 			return ErrClosed
 		}
-		st := d.getOrCreateSessionLocked(convID)
+		st := d.sessions[convID]
+		if st == nil {
+			d.mu.Unlock()
+			d.ensureSessionForSend(convID)
+			continue
+		}
 		if !st.turnBusy {
 			st.turnBusy = true
 			remoteOnly = st.remoteOnly
 			scopedMember = st.scopedMember
 			sessionReadOnly = st.readOnly
 			fariScope = st.fariScope
+			sessionWorkDir = st.workDir
 			d.mu.Unlock()
 			break
 		}
@@ -380,13 +408,16 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 	// nex_swarm_init. Never fall back to the sidecar token for scoped swarm
 	// members (e.g. after exec-token revocation) or read-only sessions.
 	convAuth := false
+	includeConvWorkspace := false
+	resolvedWorkDir := firstNonEmpty(sessionWorkDir, d.cfg.WorkspaceDir)
 	if execToken == "" && fariScope == "" && !remoteOnly && !scopedMember && !sessionReadOnly && !isStrictPolicy(d.cfg.ApprovalPolicy) && strings.TrimSpace(mcpURL) != "" {
-		if env := d.convAuthEnv(convID); env != nil {
+		if env := d.convAuthEnv(convID, resolvedWorkDir); env != nil {
 			extraEnv = env
 			convAuth = true
+			includeConvWorkspace = env[envConvWorkspace] != ""
 		}
 	}
-	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(convID, execToken, mcpURL, convAuth)
+	workerConfigDir, scopeErr := d.prepareWorkerConfigDir(convID, execToken, mcpURL, convAuth, includeConvWorkspace)
 	if scopeErr != nil {
 		releaseBusyOnErr()
 		return scopeErr
@@ -403,7 +434,11 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 		d.mu.Unlock()
 		return ErrClosed
 	}
-	st := d.getOrCreateSessionLocked(convID)
+	st := d.sessions[convID]
+	if st == nil {
+		d.mu.Unlock()
+		return ErrClosed
+	}
 	prevRunning, prevStatus := st.running, st.status
 	prevTurnID := st.activeTurnID
 
@@ -415,6 +450,11 @@ func (d *Driver) SendUserCascadeMessage(ctx context.Context, params lsclient.Sen
 
 	rawModel := firstNonEmpty(strings.TrimSpace(params.PlanModel), st.model)
 	reqModel, reqEffort := ParseModelAndEffort(rawModel)
+	if reqEffort == "" {
+		if eff, ok := normalizeEffort(optionStr(d.cfg.Options, "claude_effort")); ok {
+			reqEffort = eff
+		}
+	}
 	workDir := firstNonEmpty(st.workDir, d.cfg.WorkspaceDir)
 	readOnly := st.readOnly || isStrictPolicy(d.cfg.ApprovalPolicy)
 
@@ -751,6 +791,10 @@ func (d *Driver) pumpTurnStream(
 				}
 			}
 
+			// Persist started/reconciled session metadata BEFORE marking the
+			// session idle and notifying waiters so WaitForConversationFullyIdle
+			// always observes durable metadata already on disk.
+			var persistMeta *persistedSessionMeta
 			d.mu.Lock()
 			if st := d.sessions[convID]; st != nil && st.turnGen == turnGen {
 				if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !st.killed && !st.turnCanceled && st.lastError == "" {
@@ -759,7 +803,17 @@ func (d *Driver) pumpTurnStream(
 				if (errors.Is(err, io.EOF) && st.lastError == "") || sawInitOK || gotAssistantInTurn {
 					st.started = true
 					st.forkPending = false
+					m := st.toPersistedMeta()
+					persistMeta = &m
 				}
+			}
+			d.mu.Unlock()
+			if persistMeta != nil {
+				d.saveSessionMeta(*persistMeta)
+			}
+
+			d.mu.Lock()
+			if st := d.sessions[convID]; st != nil && st.turnGen == turnGen {
 				finalizeOpenStreams(st)
 				st.running = false
 				st.turnBusy = false
@@ -795,6 +849,7 @@ func (d *Driver) pumpTurnStream(
 		st.updatedAt = nowStr
 
 		var emitEv *harness.DriverTurnEvent
+		var initPersistMeta *persistedSessionMeta
 		switch ev.Type {
 		case "system":
 			if ev.TranscriptPath != "" {
@@ -862,6 +917,8 @@ func (d *Driver) pumpTurnStream(
 				if ev.SessionID != "" {
 					st.cliSessionID = ev.SessionID
 				}
+				m := st.toPersistedMeta()
+				initPersistMeta = &m
 				if !d.closed.Load() && !st.turnCanceled && !st.killed && !tracker.SawTerminal() {
 					out := d.newClaudeTurnEvent(convID, swarmID, memberName, turnID, harness.TurnEventSystem, workerBearer)
 					out.Subtype = "init"
@@ -1070,206 +1127,13 @@ func (d *Driver) pumpTurnStream(
 			d.notifyStateChangedLocked()
 		}
 		d.mu.Unlock()
+		if initPersistMeta != nil {
+			d.saveSessionMeta(*initPersistMeta)
+		}
 		if emitEv != nil {
 			d.emitTurnEvent(*emitEv)
 		}
 	}
-}
-
-func handleAssistantEvent(
-	st *sessionState,
-	turnGen uint64,
-	ev TurnEvent,
-	nowStr string,
-	streamedByMsgID map[string]*streamedMsgState,
-	activeAnon **streamedMsgState,
-	lastSegmentText *string,
-) bool {
-	return handleStreamableBlock(
-		st,
-		turnGen,
-		"asst",
-		"assistant",
-		"assistant",
-		ev,
-		nowStr,
-		streamedByMsgID,
-		activeAnon,
-		lastSegmentText,
-	)
-}
-
-func handleStreamableBlock(
-	st *sessionState,
-	turnGen uint64,
-	idPrefix string,
-	role string,
-	kind string,
-	ev TurnEvent,
-	nowStr string,
-	byMsgID map[string]*streamedMsgState,
-	activeAnon **streamedMsgState,
-	lastSegmentText *string,
-) bool {
-	isAssistant := kind != "thinking"
-
-	if ev.IsDelta {
-		if ev.Text == "" {
-			return false
-		}
-		var sm *streamedMsgState
-		if ev.ItemID != "" {
-			sm = byMsgID[ev.ItemID]
-			if sm == nil {
-				itemID := ev.ItemID
-				if !isAssistant {
-					itemID = ev.ItemID + ":think"
-				}
-				if _, exists := st.itemIndex[itemID]; exists {
-					itemID = fmt.Sprintf("%s-%d-%d", idPrefix, turnGen, len(st.items)+1)
-				}
-				sm = &streamedMsgState{itemID: itemID}
-				byMsgID[ev.ItemID] = sm
-			}
-		} else {
-			if *activeAnon == nil {
-				*activeAnon = &streamedMsgState{
-					itemID: fmt.Sprintf("%s-%d-%d", idPrefix, turnGen, len(st.items)+1),
-				}
-			}
-			sm = *activeAnon
-		}
-		sm.buf.WriteString(ev.Text)
-		if lastSegmentText != nil {
-			*lastSegmentText = sm.buf.String()
-		}
-		st.appendItemDelta(sm.itemID, role, kind, ev.Text)
-		return true
-	}
-
-	trimmedEv := strings.TrimSpace(ev.Text)
-
-	// 1. Keyed consolidated event matching an earlier streamed message_start/delta.
-	if ev.ItemID != "" {
-		if sm := byMsgID[ev.ItemID]; sm != nil {
-			if idx, ok := st.itemIndex[sm.itemID]; ok && idx >= 0 && idx < len(st.items) {
-				trimmedBuf := strings.TrimSpace(sm.buf.String())
-				if trimmedEv == trimmedBuf || trimmedEv == "" ||
-					(sm.consolidatedText != "" && trimmedEv == strings.TrimSpace(sm.consolidatedText)) {
-					st.items[idx].Status = firstNonEmpty(ev.Status, "completed")
-					if isAssistant && lastSegmentText != nil {
-						*lastSegmentText = st.items[idx].Text
-					}
-				} else if strings.HasPrefix(ev.Text, sm.buf.String()) {
-					st.items[idx].Text = ev.Text
-					st.items[idx].Status = firstNonEmpty(ev.Status, "completed")
-					if isAssistant {
-						st.lastReply = ev.Text
-						if lastSegmentText != nil {
-							*lastSegmentText = ev.Text
-						}
-					}
-					sm.buf.Reset()
-					sm.buf.WriteString(ev.Text)
-				} else {
-					st.items[idx].Status = "completed"
-					newID := fmt.Sprintf("%s-%d-%d", idPrefix, turnGen, len(st.items)+1)
-					st.upsertItem(harness.TranscriptItem{
-						ID:        newID,
-						Role:      role,
-						Kind:      kind,
-						Text:      ev.Text,
-						Status:    firstNonEmpty(ev.Status, "completed"),
-						Timestamp: nowStr,
-					})
-					if isAssistant && ev.Text != "" {
-						st.lastReply = ev.Text
-						if lastSegmentText != nil {
-							*lastSegmentText = ev.Text
-						}
-					}
-					sm.consolidatedText = ev.Text
-				}
-				return true
-			}
-		}
-	}
-
-	// 2. Unkeyed consolidated event matching an active anonymous delta buffer.
-	if ev.ItemID == "" && *activeAnon != nil && (*activeAnon).buf.Len() > 0 {
-		sm := *activeAnon
-		if idx, ok := st.itemIndex[sm.itemID]; ok && idx >= 0 && idx < len(st.items) {
-			trimmedBuf := strings.TrimSpace(sm.buf.String())
-			if trimmedEv == trimmedBuf || trimmedEv == "" {
-				st.items[idx].Status = firstNonEmpty(ev.Status, "completed")
-				if isAssistant && lastSegmentText != nil {
-					*lastSegmentText = st.items[idx].Text
-				}
-			} else if strings.HasPrefix(ev.Text, sm.buf.String()) {
-				st.items[idx].Text = ev.Text
-				st.items[idx].Status = firstNonEmpty(ev.Status, "completed")
-				if isAssistant {
-					st.lastReply = ev.Text
-					if lastSegmentText != nil {
-						*lastSegmentText = ev.Text
-					}
-				}
-			} else {
-				st.items[idx].Status = "completed"
-				newID := fmt.Sprintf("%s-%d-%d", idPrefix, turnGen, len(st.items)+1)
-				st.upsertItem(harness.TranscriptItem{
-					ID:        newID,
-					Role:      role,
-					Kind:      kind,
-					Text:      ev.Text,
-					Status:    firstNonEmpty(ev.Status, "completed"),
-					Timestamp: nowStr,
-				})
-				if isAssistant && ev.Text != "" {
-					st.lastReply = ev.Text
-					if lastSegmentText != nil {
-						*lastSegmentText = ev.Text
-					}
-				}
-			}
-		}
-		*activeAnon = nil
-		return true
-	}
-
-	if trimmedEv == "" {
-		return false
-	}
-	if lastSegmentText != nil && *lastSegmentText != "" && trimmedEv == strings.TrimSpace(*lastSegmentText) {
-		return true
-	}
-
-	itemID := firstNonEmpty(ev.ItemID, fmt.Sprintf("%s-%d-%d", idPrefix, turnGen, len(st.items)+1))
-	if !isAssistant && ev.ItemID != "" {
-		itemID = ev.ItemID + ":think"
-	}
-	if idx, exists := st.itemIndex[itemID]; exists && idx >= 0 && idx < len(st.items) {
-		if strings.TrimSpace(st.items[idx].Text) == trimmedEv {
-			st.items[idx].Status = firstNonEmpty(ev.Status, "completed")
-			return true
-		}
-		itemID = fmt.Sprintf("%s-%d-%d", idPrefix, turnGen, len(st.items)+1)
-	}
-	st.upsertItem(harness.TranscriptItem{
-		ID:        itemID,
-		Role:      role,
-		Kind:      kind,
-		Text:      ev.Text,
-		Status:    firstNonEmpty(ev.Status, "completed"),
-		Timestamp: nowStr,
-	})
-	if isAssistant {
-		st.lastReply = ev.Text
-		if lastSegmentText != nil {
-			*lastSegmentText = ev.Text
-		}
-	}
-	return true
 }
 
 // WaitForConversationFullyIdle blocks event-driven on stateCh until cascadeID
@@ -1395,7 +1259,12 @@ func (d *Driver) CancelCascadeInvocation(ctx context.Context, cascadeID string, 
 	}
 
 	d.mu.Lock()
-	st := d.getOrCreateSessionLocked(convID)
+	st := d.sessions[convID]
+	if st == nil {
+		d.mu.Unlock()
+		_ = tr.CancelSession(ctx, convID)
+		return nil
+	}
 	cancel := st.activeCancel
 	stream := st.activeStream
 	tracker := st.activeTracker

@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"strconv"
@@ -708,10 +709,15 @@ func TestResolveHostAndDataDir_Cursor(t *testing.T) {
 		t.Fatalf("ResolveDataDir(cursor with CURSOR_CONFIG_DIR) = %q, want %q", got, wantCursorCfg)
 	}
 
-	// Precedence: explicit > NECTERE_HOST > Antigravity > Codex > Cursor.
+	// Precedence: explicit > NECTERE_HOST > active launch markers (Antigravity > Codex > Cursor) > ambient config vars.
+	// Ambient CODEX_HOME must NOT override active CURSOR_AGENT.
 	t.Setenv("CODEX_HOME", filepath.Join(t.TempDir(), "codex"))
+	if got := ResolveHost("auto"); got != HostCursor {
+		t.Fatalf("ResolveHost(auto) with ambient CODEX_HOME+active CURSOR_AGENT = %q, want %q", got, HostCursor)
+	}
+	t.Setenv("CODEX_THREAD_ID", "thr-active-1")
 	if got := ResolveHost("auto"); got != HostCodex {
-		t.Fatalf("ResolveHost(auto) with CODEX_HOME+CURSOR_AGENT = %q, want %q", got, HostCodex)
+		t.Fatalf("ResolveHost(auto) with active CODEX_THREAD_ID+CURSOR_AGENT = %q, want %q", got, HostCodex)
 	}
 	t.Setenv("NECTERE_HOST", "cursor")
 	if got := ResolveHost("auto"); got != HostCursor {
@@ -729,11 +735,11 @@ func TestResolveHostAndDataDir_Cursor(t *testing.T) {
 	if !hasPluginMarker(cursorPlugin) {
 		t.Fatalf("expected hasPluginMarker(%q) = true", cursorPlugin)
 	}
-	if got := inferPluginRoot(filepath.Join(cursorPlugin, "bin", "dag-runner")); got != cursorPlugin {
+	if got := inferPluginRoot(HostCursor, filepath.Join(cursorPlugin, "bin", "dag-runner")); got != cursorPlugin {
 		t.Fatalf("inferPluginRoot(cursor bin) = %q, want %q", got, cursorPlugin)
 	}
 	t.Setenv("CURSOR_PLUGIN_ROOT", cursorPlugin)
-	if got := inferPluginRoot(""); got != cursorPlugin {
+	if got := inferPluginRoot(HostCursor, ""); got != cursorPlugin {
 		t.Fatalf("inferPluginRoot with CURSOR_PLUGIN_ROOT = %q, want %q", got, cursorPlugin)
 	}
 
@@ -959,19 +965,31 @@ func TestResolveHostAndDataDir_ClaudeAndOpenCode(t *testing.T) {
 		if !hasPluginMarker(root) {
 			t.Fatalf("expected hasPluginMarker(%q) for %s = true", root, rel)
 		}
-		if got := inferPluginRoot(filepath.Join(root, "bin", "dag-runner")); got != root {
+		if got := inferPluginRoot(HostClaude, filepath.Join(root, "bin", "dag-runner")); got != root {
 			t.Fatalf("inferPluginRoot(%s) = %q, want %q", rel, got, root)
 		}
 	}
 
 	clearHostEnv(t)
 	t.Setenv("CLAUDE_PLUGIN_ROOT", "/tmp/claude-plugin-root")
-	if got := inferPluginRoot(""); got != "/tmp/claude-plugin-root" {
+	if got := inferPluginRoot(HostClaude, ""); got != "/tmp/claude-plugin-root" {
 		t.Fatalf("inferPluginRoot(CLAUDE_PLUGIN_ROOT) = %q", got)
 	}
-	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+	// Host-prioritized plugin root: Claude prefers CLAUDE_PLUGIN_ROOT over stale CURSOR_PLUGIN_ROOT.
+	t.Setenv("CURSOR_PLUGIN_ROOT", "/tmp/stale-cursor-root")
+	if got := inferPluginRoot(HostClaude, ""); got != "/tmp/claude-plugin-root" {
+		t.Fatalf("inferPluginRoot(HostClaude with stale CURSOR_PLUGIN_ROOT) = %q, want /tmp/claude-plugin-root", got)
+	}
+	if got := inferPluginRoot(HostCursor, ""); got != "/tmp/stale-cursor-root" {
+		t.Fatalf("inferPluginRoot(HostCursor with CLAUDE_PLUGIN_ROOT) = %q, want /tmp/stale-cursor-root", got)
+	}
 	t.Setenv("OPENCODE_NECTERE_ROOT", "/tmp/opencode-plugin-root")
-	if got := inferPluginRoot(""); got != "/tmp/opencode-plugin-root" {
+	if got := inferPluginRoot(HostOpenCode, ""); got != "/tmp/opencode-plugin-root" {
+		t.Fatalf("inferPluginRoot(HostOpenCode) = %q, want /tmp/opencode-plugin-root", got)
+	}
+	t.Setenv("CLAUDE_PLUGIN_ROOT", "")
+	t.Setenv("CURSOR_PLUGIN_ROOT", "")
+	if got := inferPluginRoot("", ""); got != "/tmp/opencode-plugin-root" {
 		t.Fatalf("inferPluginRoot(OPENCODE_NECTERE_ROOT) = %q", got)
 	}
 
@@ -1098,5 +1116,170 @@ func TestEnsureRunning_ClaudeAndOpenCode_SanitizedEnvAndHostMismatch(t *testing.
 				t.Fatalf("Stop(%s): stopped=%v err=%v", tc.host, stopped, err)
 			}
 		})
+	}
+}
+
+func TestResolveHost_ActiveLaunchMarkersBeforeAmbientVars(t *testing.T) {
+	cases := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{
+			name: "codex_home_plus_claudecode",
+			env:  map[string]string{"CODEX_HOME": "/tmp/codex", "CLAUDECODE": "1"},
+			want: HostClaude,
+		},
+		{
+			name: "cursor_api_key_plus_claudecode",
+			env:  map[string]string{"CURSOR_API_KEY": "sk-cursor", "CLAUDECODE": "1"},
+			want: HostClaude,
+		},
+		{
+			name: "cursor_config_dir_plus_claude_plugin_root",
+			env:  map[string]string{"CURSOR_CONFIG_DIR": "/tmp/cursor-cfg", "CLAUDE_PLUGIN_ROOT": "/tmp/claude-plugin"},
+			want: HostClaude,
+		},
+		{
+			name: "term_program_cursor_plus_claudecode",
+			env:  map[string]string{"TERM_PROGRAM": "cursor", "CLAUDECODE": "1"},
+			want: HostClaude,
+		},
+		{
+			name: "nectere_runtime_file_plus_claudecode",
+			env:  map[string]string{"NECTERE_RUNTIME_FILE": "/tmp/rt.json", "CLAUDECODE": "1"},
+			want: HostClaude,
+		},
+		{
+			name: "claude_config_dir_plus_codex_thread",
+			env:  map[string]string{"CLAUDE_CONFIG_DIR": "/tmp/claude-cfg", "CODEX_THREAD_ID": "thr-1"},
+			want: HostCodex,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			clearHostEnv(t)
+			for k, v := range tc.env {
+				t.Setenv(k, v)
+			}
+			if got := ResolveHost(HostAuto); got != tc.want {
+				t.Fatalf("ResolveHost(auto) with %v = %q, want %q", tc.env, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBuildDaemonEnv_UnconditionallyStripsClaudeCodeVars(t *testing.T) {
+	for _, host := range []string{HostAntigravity, HostCodex, HostCursor, HostClaude, HostOpenCode, HostAgentPlugins} {
+		t.Run(host, func(t *testing.T) {
+			clearHostEnv(t)
+			t.Setenv("CLAUDECODE", "1")
+			t.Setenv("CLAUDE_CODE_ENTRYPOINT", "cli")
+			t.Setenv("CLAUDE_CODE_SSE_PORT", "12345")
+			t.Setenv("CLAUDE_CODE_SESSION_ID", "sess-parent")
+			env := buildDaemonEnv(resolvedConfig{
+				host:          host,
+				dataDir:       t.TempDir(),
+				pluginDataDir: t.TempDir(),
+			})
+			joined := "\n" + strings.Join(env, "\n") + "\n"
+			for _, forbidden := range []string{
+				"\nCLAUDECODE=",
+				"\nCLAUDE_CODE_ENTRYPOINT=",
+				"\nCLAUDE_CODE_SSE_PORT=",
+				"\nCLAUDE_CODE_SESSION_ID=",
+			} {
+				if strings.Contains(joined, forbidden) {
+					t.Fatalf("buildDaemonEnv(%s) leaked %q", host, strings.TrimSpace(forbidden))
+				}
+			}
+		})
+	}
+}
+
+func TestStaleReusedPID_DoesNotSignalUnrelatedProcessOrBlockRespawn(t *testing.T) {
+	clearHostEnv(t)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	sleepPath, err := exec.LookPath("sleep")
+	if err != nil {
+		t.Skip("sleep binary unavailable")
+	}
+
+	// Spawn a benign unrelated process whose live PID simulates OS PID reuse.
+	unrelated := exec.Command(sleepPath, "30")
+	if err := unrelated.Start(); err != nil {
+		t.Fatalf("start unrelated sleep process: %v", err)
+	}
+	unrelatedPID := unrelated.Process.Pid
+	t.Cleanup(func() {
+		_ = unrelated.Process.Kill()
+		_ = unrelated.Wait()
+	})
+
+	dataDir := t.TempDir()
+	rtPath := filepath.Join(dataDir, "runtime.json")
+	writeStale := func() {
+		staleRT := activeconv.RuntimeInfo{
+			Port:      59997,
+			Token:     "reused-pid-stale-tok",
+			Host:      HostClaude,
+			PID:       unrelatedPID,
+			StartedAt: time.Now().UTC(),
+		}
+		raw, _ := json.Marshal(staleRT)
+		if err := os.WriteFile(rtPath, raw, 0o600); err != nil {
+			t.Fatalf("write stale runtime.json: %v", err)
+		}
+	}
+	writeStale()
+
+	opts := Options{
+		Host:           HostClaude,
+		DataDir:        dataDir,
+		RunnerPath:     exe,
+		StartupTimeout: 10 * time.Second,
+		StopTimeout:    3 * time.Second,
+		HealthTimeout:  200 * time.Millisecond,
+		ExtraEnv:       []string{"NECTERE_DAEMON_TEST_HELPER=1"},
+	}
+	t.Cleanup(func() {
+		_, _ = Stop(context.Background(), opts)
+	})
+
+	// 1. Status must NOT report an unrelated reused PID as running.
+	st, err := Status(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if st.Running || st.Healthy || st.Error == "" {
+		t.Fatalf("expected stale non-running Status for reused PID %d, got %+v", unrelatedPID, st)
+	}
+
+	// 2. Stop must NOT signal the unrelated process, and must clean up stale runtime.json.
+	stopped, err := Stop(context.Background(), opts)
+	if err != nil || stopped {
+		t.Fatalf("Stop on reused PID: stopped=%v err=%v, want (false, nil)", stopped, err)
+	}
+	if !isProcessAlive(unrelatedPID) {
+		t.Fatalf("Stop killed unrelated process pid %d!", unrelatedPID)
+	}
+	if _, statErr := os.Stat(rtPath); !os.IsNotExist(statErr) {
+		t.Fatalf("expected stale runtime.json removed by Stop, stat err=%v", statErr)
+	}
+
+	// 3. EnsureRunning must clean up the stale reused-PID runtime.json and respawn a fresh daemon.
+	writeStale()
+	rt, started, err := EnsureRunning(context.Background(), opts)
+	if err != nil || !started {
+		t.Fatalf("EnsureRunning after reused PID: started=%v err=%v", started, err)
+	}
+	if rt.PID == unrelatedPID || rt.PID <= 0 || rt.Port == 59997 {
+		t.Fatalf("expected fresh daemon runtime, got %+v", rt)
+	}
+	if !isProcessAlive(unrelatedPID) {
+		t.Fatalf("EnsureRunning disturbed unrelated process pid %d!", unrelatedPID)
 	}
 }

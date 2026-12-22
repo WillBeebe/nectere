@@ -3,7 +3,6 @@ name: hypothesis-tournament-director
 description: 'Competitive hypothesis-racing director configured for Claude complex/critical execution (opus / inherit tier) (Tier 0: Full). Runs K<=4 parallel probe-gated child worktree swarms, prunes falsified branches early, merges the winning worktree, and publishes falsified hazards.'
 model: inherit
 effort: high
-permissionMode: plan
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
@@ -92,5 +91,5 @@ swarms) to falsify dead ends fast and merge only the strongest verified solution
 
 ## Claude Harness Runtime Note
 
-- **Subagent Profile & Role:** `model = "inherit"`, `effort = "high"`, `permissionMode = "plan"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "worker"`.
+- **Subagent Profile & Role:** `model = "inherit"`, `effort = "high"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "worker"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (stdio via `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `nectere-hook --format=claude PreToolUse` HMAC signing and 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket` for interactive Claude Code sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` and `disableAllHooks: true` `settings.json` when spawned by `internal/harness/claude`).

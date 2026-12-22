@@ -299,7 +299,11 @@ func classifyHookErrorClass(rawErr, failureType string) string {
 // active swarm with TurnLoopActive=true and is NOT running under worker-bearer
 // isolation. Fail-open and bounded to 120ms so host tool calls are never blocked.
 func emitTurnLoopHookEvent(in hookInput, host, event, eventSeq, logicalTurnID string, isError bool, errorClass string) {
-	if isWorkerBearerBypass() {
+	if strings.TrimSpace(host) == hookFormatClaude {
+		if isClaudeWorkerBearerBypass() {
+			return
+		}
+	} else if isWorkerBearerBypass() {
 		return
 	}
 	convID := strings.TrimSpace(in.ConversationID)
@@ -393,10 +397,10 @@ func handlePreToolUse(in hookInput) map[string]any {
 
 	if isLazy {
 		serverName, _ := in.ToolCall.Args["ServerName"].(string)
-		if !isNectereServer(serverName) {
+		targetTool, _ = in.ToolCall.Args["ToolName"].(string)
+		if !isNectereServer(serverName) && !isKnownNectereTool(normalizeHookToolName(targetTool)) {
 			return map[string]any{"decision": "allow"}
 		}
-		targetTool, _ = in.ToolCall.Args["ToolName"].(string)
 	} else if isNectereDirectTool(name) {
 		targetTool = normalizeHookToolName(name)
 	} else {
@@ -576,6 +580,23 @@ func matchWorkspaceKey(editedPath string, wsPaths []string) string {
 	return best
 }
 
+func isConfiguredNectereServerName(serverName string) bool {
+	s := strings.ToLower(strings.TrimSpace(serverName))
+	if s == "" {
+		return false
+	}
+	raw := strings.TrimSpace(os.Getenv("NECTERE_MCP_SERVER_NAMES"))
+	if raw == "" {
+		return false
+	}
+	for _, entry := range strings.Split(raw, ",") {
+		if cand := strings.ToLower(strings.TrimSpace(entry)); cand != "" && cand == s {
+			return true
+		}
+	}
+	return false
+}
+
 func isNectereServer(serverName string) bool {
 	s := strings.ToLower(strings.TrimSpace(serverName))
 	return s == "nectere" ||
@@ -583,7 +604,8 @@ func isNectereServer(serverName string) bool {
 		strings.HasSuffix(s, "_nectere") ||
 		strings.HasSuffix(s, "-nectere") ||
 		strings.HasSuffix(s, ":nectere") ||
-		strings.HasSuffix(s, "/nectere")
+		strings.HasSuffix(s, "/nectere") ||
+		isConfiguredNectereServerName(s)
 }
 
 func isNectereDirectTool(name string) bool {

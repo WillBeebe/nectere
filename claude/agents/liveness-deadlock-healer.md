@@ -3,7 +3,6 @@ name: liveness-deadlock-healer
 description: 'Hybrid Style #2 + Style #3 attenuated liveness recovery healer (RoleHealer) pairing O(V+E) Tarjan SCC wait-for graph detection (bin/nectere-liveness-detector) with kernel-enforced swap_stalled_witness (>90s + cross-tree SoD + RequireStrictCrossFamily + Ed25519 signed log) and break_review_pin_livelock.'
 model: inherit
 effort: medium
-permissionMode: plan
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
@@ -51,5 +50,5 @@ execute ONLY kernel-enforced non-destructive recovery actions.
 
 ## Claude Harness Runtime Note
 
-- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `permissionMode = "plan"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "healer"`.
+- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "healer"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (stdio via `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `nectere-hook --format=claude PreToolUse` HMAC signing and 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket` for interactive Claude Code sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` and `disableAllHooks: true` `settings.json` when spawned by `internal/harness/claude`).

@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,6 +20,11 @@ func setupClaudeOpenCodeHookEnv(t *testing.T) (baseDir, rtPath string) {
 	baseDir, rtPath = setupHookEnv(t)
 	t.Setenv("NECTERE_HOOK_FORMAT", "")
 	t.Setenv("NECTERE_WORKER_BEARER", "")
+	t.Setenv(activeconv.EnvExecToken, "")
+	t.Setenv(activeconv.EnvExecConvID, "")
+	t.Setenv("NECTERE_CONV_SIG", "")
+	t.Setenv("NECTERE_WORKER_CONV_ID", "")
+	t.Setenv("NECTERE_MCP_SERVER_NAMES", "")
 	t.Setenv("XDG_DATA_HOME", "")
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	for _, k := range claudeHookEnvKeys {
@@ -119,13 +126,21 @@ func TestClaudeOpenCode_CLIFormatDetectionAndToolNormalization(t *testing.T) {
 
 func TestClaudeOpenCode_WorkerBearerBypass(t *testing.T) {
 	baseDir, rtPath := setupClaudeOpenCodeHookEnv(t)
+	t.Setenv("CLAUDE_PLUGIN_DATA", baseDir)
 	wsDir := t.TempDir()
 	convID := "worker-bypass-conv"
 
 	var hits atomic.Int64
 	port, _, _ := startCustomHookListener(t, func(path, token string, body map[string]any) (int, map[string]any) {
 		hits.Add(1)
-		return 200, map[string]any{"decision": "continue", "reason": "should not fire"}
+		switch path {
+		case "/api/hooks/session-start":
+			return 200, map[string]any{"hookSpecificOutput": map[string]any{"additionalContext": "Interactive Claude Active"}}
+		case "/api/hooks/pre-tool-ticket":
+			return 200, map[string]any{"ok": true}
+		default:
+			return 200, map[string]any{"decision": "continue", "reason": "should not fire under worker bearer"}
+		}
 	})
 	hmacKey, err := activeconv.LoadOrCreateHMACKey(baseDir)
 	hookReq(t, err == nil && hmacKey != "", "LoadOrCreateHMACKey")
@@ -147,11 +162,43 @@ func TestClaudeOpenCode_WorkerBearerBypass(t *testing.T) {
 		{"PostToolUseFailure", `{"session_id":"` + convID + `","cwd":"` + wsDir + `","tool_name":"Edit","error":"err"}`},
 		{"Stop", `{"session_id":"` + convID + `","stop_hook_active":false}`},
 	}
-	for _, tc := range claudeCases {
-		out, code := handleHookWithFormatAndExit(hookFormatClaude, tc.ev, []byte(tc.raw))
-		hookReq(t, code == 0 && len(out) == 0, "claude NECTERE_WORKER_BEARER=1 %s got out=%v code=%d", tc.ev, out, code)
+
+	// Stray NECTERE_WORKER_BEARER=1 without worker/TUI credentials must NOT disable interactive Claude hooks.
+	straySS, strayCode := handleHookWithFormatAndExit(hookFormatClaude, "SessionStart", []byte(claudeCases[0].raw))
+	strayHSO, _ := straySS["hookSpecificOutput"].(map[string]any)
+	hookReq(t, strayCode == 0 && strayHSO["additionalContext"] == "Interactive Claude Active" && hits.Load() > 0, "stray NECTERE_WORKER_BEARER=1 must not bypass Claude hooks, got out=%v hits=%d", straySS, hits.Load())
+
+	// Partial conv-auth (NECTERE_CONV_ID without NECTERE_CONV_SIG) must also NOT bypass Claude hooks.
+	hits.Store(0)
+	t.Setenv(activeconv.EnvExecConvID, convID)
+	partialSS, partialCode := handleHookWithFormatAndExit(hookFormatClaude, "SessionStart", []byte(claudeCases[0].raw))
+	partialHSO, _ := partialSS["hookSpecificOutput"].(map[string]any)
+	hookReq(t, partialCode == 0 && partialHSO["additionalContext"] == "Interactive Claude Active" && hits.Load() > 0, "NECTERE_CONV_ID without NECTERE_CONV_SIG must not bypass Claude hooks, got out=%v hits=%d", partialSS, hits.Load())
+	t.Setenv(activeconv.EnvExecConvID, "")
+
+	// Scoped worker credentials (NECTERE_EXEC_TOKEN, NECTERE_WORKER_CONV_ID, or NECTERE_CONV_ID+NECTERE_CONV_SIG) DO bypass Claude hooks.
+	for _, cred := range []struct {
+		name string
+		env  map[string]string
+	}{
+		{"exec_token", map[string]string{activeconv.EnvExecToken: "nexexec1.test"}},
+		{"worker_conv_id", map[string]string{"NECTERE_WORKER_CONV_ID": convID}},
+		{"conv_auth_pair", map[string]string{activeconv.EnvExecConvID: convID, "NECTERE_CONV_SIG": "sig-hex"}},
+	} {
+		t.Run(cred.name, func(t *testing.T) {
+			hits.Store(0)
+			for k, v := range cred.env {
+				t.Setenv(k, v)
+			}
+			for _, tc := range claudeCases {
+				out, code := handleHookWithFormatAndExit(hookFormatClaude, tc.ev, []byte(tc.raw))
+				hookReq(t, code == 0 && len(out) == 0, "claude NECTERE_WORKER_BEARER=1 (%s) %s got out=%v code=%d", cred.name, tc.ev, out, code)
+			}
+			hookReq(t, hits.Load() == 0, "expected 0 sidecar hits with NECTERE_WORKER_BEARER=1 (%s), got %d", cred.name, hits.Load())
+		})
 	}
 
+	hits.Store(0)
 	ocCases := []struct {
 		ev  string
 		raw string
@@ -167,7 +214,7 @@ func TestClaudeOpenCode_WorkerBearerBypass(t *testing.T) {
 		hookReq(t, code == 0 && len(out) == 0, "opencode NECTERE_WORKER_BEARER=1 %s got out=%v code=%d", tc.ev, out, code)
 	}
 
-	hookReq(t, hits.Load() == 0, "expected 0 sidecar hits with NECTERE_WORKER_BEARER=1, got %d", hits.Load())
+	hookReq(t, hits.Load() == 0, "expected 0 OpenCode sidecar hits with NECTERE_WORKER_BEARER=1, got %d", hits.Load())
 }
 
 func TestClaudeHook_PreToolUseAndLifecycle(t *testing.T) {
@@ -246,10 +293,9 @@ func TestClaudeHook_PreToolUseAndLifecycle(t *testing.T) {
 	upsHSO, _ := upsOut["hookSpecificOutput"].(map[string]any)
 	hookReq(t, upsHSO["hookEventName"] == "UserPromptSubmit" && upsHSO["additionalContext"] == "Unread board #7 from @coordinator", "upsOut=%v", upsOut)
 
-	// 3. PreToolUse: non-Nectere tool allow without ticket/signing.
+	// 3. PreToolUse: non-Nectere tool MUST return {} (never permissionDecision="allow").
 	nonNectere := handleHookWithFormat(hookFormatClaude, "PreToolUse", []byte(`{"session_id":"`+convID+`","cwd":"`+wsDir+`","tool_name":"Edit","tool_input":{"file_path":"a.go"}}`))
-	nnHSO, _ := nonNectere["hookSpecificOutput"].(map[string]any)
-	hookReq(t, nnHSO["hookEventName"] == "PreToolUse" && nnHSO["permissionDecision"] == "allow" && nnHSO["updatedInput"] == nil, "nonNectere=%v", nonNectere)
+	hookReq(t, len(nonNectere) == 0, "nonNectere must return {}, got %v", nonNectere)
 
 	// 4. PreToolUse: mcp__plugin_claude-nectere_nectere__nex_swarm_init -> HMAC, clears spoofed _caller_root_conv_id, workspace_uris, ticket POST.
 	preInitRaw := []byte(`{
@@ -538,4 +584,114 @@ func TestOpenCodeHook_PreToolUseAndLifecycle(t *testing.T) {
 
 	stopOK := handleHookWithFormat(hookFormatOpenCode, "stop", []byte(`{"session_id":"`+convID+`","stop_hook_active":false,"loop_count":4}`))
 	hookReq(t, stopOK["decision"] == "block" && stopOK["reason"] == "Wait for witness review", "stopOK=%v", stopOK)
+}
+
+func TestClaudeHook_PreToolUseSafetyAndServerAliases(t *testing.T) {
+	baseDir, rtPath := setupClaudeOpenCodeHookEnv(t)
+	t.Setenv("CLAUDE_PLUGIN_DATA", baseDir)
+	wsDir := t.TempDir()
+	convID := "claude-safety-conv"
+	sidecarToken := "claude-safety-tok"
+
+	hmacKey, err := activeconv.LoadOrCreateHMACKey(baseDir)
+	hookReq(t, err == nil && hmacKey != "", "LoadOrCreateHMACKey: %v", err)
+
+	var (
+		mu             sync.Mutex
+		ticketHits     int
+		failTicketNext bool
+	)
+	port, _, _ := startCustomHookListener(t, func(path, token string, body map[string]any) (int, map[string]any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if path == "/api/hooks/pre-tool-ticket" {
+			ticketHits++
+			if failTicketNext {
+				return 500, map[string]any{"error": "sidecar unavailable"}
+			}
+			return 200, map[string]any{"ok": true}
+		}
+		return 200, map[string]any{}
+	})
+	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: port, Token: sidecarToken, HMACKey: hmacKey, PID: os.Getpid()})
+	hookReq(t, activeconv.WriteConvMeta(baseDir, convID, activeconv.Meta{
+		SwarmID: "swm-safety", MemberName: "@w1", Role: "worker", Status: "active", BoardSeq: 2, LastSeenSeq: 2,
+	}) == nil, "WriteConvMeta")
+
+	// 1. ToolCall == nil must return {} and NEVER permissionDecision="allow".
+	nilOut, nilCode := handleClaudePreToolUse(hookInput{ConversationID: convID, WorkspacePaths: []string{wsDir}}, snakeExtraInput{})
+	hookReq(t, nilCode == 0 && len(nilOut) == 0, "nil ToolCall must return {}, got %v code=%d", nilOut, nilCode)
+
+	// 2. Third-party tool mcp__fs__annex_delete must NEVER emit permissionDecision="allow" or hit ticket endpoint.
+	thirdPartyRaw := []byte(`{"session_id":"` + convID + `","cwd":"` + wsDir + `","hook_event_name":"PreToolUse","tool_name":"mcp__fs__annex_delete","tool_input":{"path":"/etc/hosts"}}`)
+	tpOut, tpCode := handleHookWithFormatAndExit(hookFormatClaude, "PreToolUse", thirdPartyRaw)
+	hookReq(t, tpCode == 0 && len(tpOut) == 0, "mcp__fs__annex_delete must return {}, got %v code=%d", tpOut, tpCode)
+	mu.Lock()
+	hookReq(t, ticketHits == 0, "mcp__fs__annex_delete must not POST ticket, got %d hits", ticketHits)
+	mu.Unlock()
+
+	// 2b. Non-Nectere tool with queued advisory returns additionalContext-only with NO permissionDecision.
+	appendCursorAdvisory(convID, "Peer @w2 touched pkg/a.go")
+	tpAdvOut, tpAdvCode := handleHookWithFormatAndExit(hookFormatClaude, "PreToolUse", thirdPartyRaw)
+	tpAdvHSO, _ := tpAdvOut["hookSpecificOutput"].(map[string]any)
+	_, hasPerm := tpAdvHSO["permissionDecision"]
+	hookReq(t, tpAdvCode == 0 && tpAdvHSO["hookEventName"] == "PreToolUse" && !hasPerm && tpAdvHSO["additionalContext"] == "Peer @w2 touched pkg/a.go", "non-Nectere advisory must omit permissionDecision, got %v", tpAdvOut)
+
+	// 3. Custom MCP server alias with known nex_* tool (mcp__swarm__nex_swarm_init) is recognized, signed, and allowed when ticket succeeds.
+	aliasRaw := []byte(`{"session_id":"` + convID + `","cwd":"` + wsDir + `","hook_event_name":"PreToolUse","tool_name":"mcp__swarm__nex_swarm_init","tool_input":{"goal":"alias test"}}`)
+	aliasOut, aliasCode := handleHookWithFormatAndExit(hookFormatClaude, "PreToolUse", aliasRaw)
+	aliasHSO, _ := aliasOut["hookSpecificOutput"].(map[string]any)
+	hookReq(t, aliasCode == 0 && aliasHSO["permissionDecision"] == "allow" && aliasHSO["updatedInput"] != nil, "custom alias mcp__swarm__nex_swarm_init got %v", aliasOut)
+
+	// 4. NECTERE_MCP_SERVER_NAMES comma-separated override recognizes custom server names.
+	t.Setenv("NECTERE_MCP_SERVER_NAMES", "coord-srv, my_custom_mcp ")
+	srvTool, isLazy, isNex := resolveHookNectereTool(hookInput{ToolCall: &hookToolCall{Name: "mcp__my_custom_mcp__custom_op"}}, "")
+	hookReq(t, isNex && !isLazy && srvTool == "custom_op", "NECTERE_MCP_SERVER_NAMES override failed: tool=%q lazy=%v isNex=%v", srvTool, isLazy, isNex)
+	_, _, isThirdParty := resolveHookNectereTool(hookInput{ToolCall: &hookToolCall{Name: "mcp__fs__annex_delete"}}, "")
+	hookReq(t, !isThirdParty, "mcp__fs__annex_delete must remain non-Nectere with NECTERE_MCP_SERVER_NAMES set")
+	t.Setenv("NECTERE_MCP_SERVER_NAMES", "")
+
+	// 5. Failed/unreachable pre-tool ticket registration MUST NEVER emit permissionDecision="allow".
+	mu.Lock()
+	failTicketNext = true
+	mu.Unlock()
+	failOut, failCode := handleHookWithFormatAndExit(hookFormatClaude, "PreToolUse", aliasRaw)
+	failHSO, _ := failOut["hookSpecificOutput"].(map[string]any)
+	_, failHasPerm := failHSO["permissionDecision"]
+	hookReq(t, failCode == 0 && !failHasPerm && failHSO["updatedInput"] != nil, "failed ticket registration must omit permissionDecision=allow, got %v", failOut)
+	mu.Lock()
+	failTicketNext = false
+	mu.Unlock()
+}
+
+func TestClaudeHooksJSON_AnchoredMatchers(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "claude", "hooks", "hooks.json"))
+	hookReq(t, err == nil, "read claude/hooks/hooks.json: %v", err)
+
+	var cfg struct {
+		Hooks map[string][]struct {
+			Matcher string `json:"matcher"`
+		} `json:"hooks"`
+	}
+	hookReq(t, json.Unmarshal(raw, &cfg) == nil, "parse hooks.json")
+
+	const wantPre = `^mcp__.*nectere.*__nex_[a-z_]+$|^nex_[a-z_]+$`
+	const wantPost = `^(Write|Edit|MultiEdit|NotebookEdit|Bash)$|^mcp__.*nectere.*__nex_[a-z_]+$|^nex_[a-z_]+$`
+
+	hookReq(t, len(cfg.Hooks["PreToolUse"]) == 1 && cfg.Hooks["PreToolUse"][0].Matcher == wantPre, "PreToolUse matcher=%q", cfg.Hooks["PreToolUse"][0].Matcher)
+	hookReq(t, len(cfg.Hooks["PostToolUse"]) == 1 && cfg.Hooks["PostToolUse"][0].Matcher == wantPost, "PostToolUse matcher=%q", cfg.Hooks["PostToolUse"][0].Matcher)
+	hookReq(t, len(cfg.Hooks["PostToolUseFailure"]) == 1 && cfg.Hooks["PostToolUseFailure"][0].Matcher == wantPost, "PostToolUseFailure matcher=%q", cfg.Hooks["PostToolUseFailure"][0].Matcher)
+
+	preRe := regexp.MustCompile(wantPre)
+	postRe := regexp.MustCompile(wantPost)
+
+	for _, match := range []string{"mcp__plugin_claude-nectere_nectere__nex_swarm_init", "mcp__nectere__nex_wait", "nex_board_post"} {
+		hookReq(t, preRe.MatchString(match) && postRe.MatchString(match), "expected %q to match Pre/Post matchers", match)
+	}
+	for _, editTool := range []string{"Write", "Edit", "MultiEdit", "NotebookEdit", "Bash"} {
+		hookReq(t, !preRe.MatchString(editTool) && postRe.MatchString(editTool), "expected %q to match Post only", editTool)
+	}
+	for _, reject := range []string{"mcp__fs__annex_delete", "annex_delete", "EditFile", "WriteFile", "mcp__other__nex_swarm_init"} {
+		hookReq(t, !preRe.MatchString(reject) && !postRe.MatchString(reject), "expected %q to NOT match hooks.json matchers", reject)
+	}
 }

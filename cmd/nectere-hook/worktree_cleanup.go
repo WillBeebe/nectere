@@ -3,11 +3,9 @@ package main
 import (
 	"encoding/json"
 	"io"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/WillBeebe/nectere/internal/activeconv"
@@ -22,7 +20,7 @@ const (
 
 func readWorktreeSeenMap(path string) map[string]string {
 	out := make(map[string]string)
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := openReadOnlyNoFollow(path)
 	if err != nil {
 		return out
 	}

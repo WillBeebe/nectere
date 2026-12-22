@@ -14,7 +14,10 @@ import (
 // daemon as mcp.HeaderBridgeSession:
 //
 //	unset / "auto" / "on" / "1"        → host session ID (GROK_SESSION_ID) or a
-//	                                     stable per-user, per-host bridge ID
+//	                                     fresh per-process random bridge ID
+//	"stable"                           → host session ID (GROK_SESSION_ID) or
+//	                                     legacy deterministic per-user, per-host
+//	                                     sha256(home+host) bridge ID
 //	"off" / "0" / "false" / "none"     → disabled (hooks-only identity)
 //	any other valid conversation ID    → used verbatim
 //
@@ -30,9 +33,12 @@ const envMCPSessionIdentity = "NECTERE_MCP_SESSION_IDENTITY"
 var hostSessionEnvVars = []string{"GROK_SESSION_ID"}
 
 func resolveBridgeSessionID() string {
+	stable := false
 	switch v := strings.TrimSpace(os.Getenv(envMCPSessionIdentity)); strings.ToLower(v) {
 	case "off", "0", "false", "no", "none", "disabled":
 		return ""
+	case "stable":
+		stable = true
 	case "", "auto", "on", "1", "true", "yes":
 	default:
 		return mcp.NormalizeBridgeSessionID(v)
@@ -42,28 +48,36 @@ func resolveBridgeSessionID() string {
 			return id
 		}
 	}
-	// Portable clients do not expose a standard session ID to MCP servers.
-	// Give each bridge process its own identity instead of sharing one across
-	// every portable client session on this machine.
-	if strings.EqualFold(strings.TrimSpace(os.Getenv(envNectereHost)), "agent-plugins") {
-		var id [16]byte
-		if _, err := rand.Read(id[:]); err != nil {
-			return ""
-		}
-		return "mcp-bridge-agent-plugins-" + hex.EncodeToString(id[:])
+	host := strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost)))
+	if stable {
+		return defaultBridgeSessionID(host)
 	}
-	return defaultBridgeSessionID(strings.ToLower(strings.TrimSpace(os.Getenv(envNectereHost))))
+	return randomBridgeSessionID(host)
 }
 
-// defaultBridgeSessionID derives a stable identity from the user's home
-// directory and host name so it survives MCP server restarts and plugin version
-// upgrades (the plugin root path is deliberately excluded).
+func bridgeSessionHostLabel(host string) string {
+	if host != "" && mcp.NormalizeBridgeSessionID(host) == host && len(host) <= 32 && !strings.Contains(host, ":") {
+		return host
+	}
+	return "auto"
+}
+
+// randomBridgeSessionID generates a fresh 128-bit per-process identity so
+// concurrent hook-less bridge processes (such as separate Claude Desktop chat
+// tabs) never collide into a single coordinator identity.
+func randomBridgeSessionID(host string) string {
+	var id [16]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return ""
+	}
+	return "mcp-bridge-" + bridgeSessionHostLabel(host) + "-" + hex.EncodeToString(id[:])
+}
+
+// defaultBridgeSessionID derives the legacy opt-in deterministic identity from
+// the user's home directory and host name so it survives MCP server restarts
+// and plugin version upgrades (the plugin root path is deliberately excluded).
 func defaultBridgeSessionID(host string) string {
 	home, _ := os.UserHomeDir()
 	sum := sha256.Sum256([]byte("nectere-mcp-bridge\x00" + home + "\x00" + host))
-	label := "auto"
-	if host != "" && mcp.NormalizeBridgeSessionID(host) == host && len(host) <= 32 && !strings.Contains(host, ":") {
-		label = host
-	}
-	return "mcp-bridge-" + label + "-" + hex.EncodeToString(sum[:8])
+	return "mcp-bridge-" + bridgeSessionHostLabel(host) + "-" + hex.EncodeToString(sum[:8])
 }

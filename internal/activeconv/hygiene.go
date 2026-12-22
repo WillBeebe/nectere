@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -267,7 +266,7 @@ func ReadReclaimRecords(baseDir string, max int) ([]ReclaimRecord, error) {
 	}
 	var out []ReclaimRecord
 	for _, name := range []string{ReclaimsLogName + ".1", ReclaimsLogName} {
-		f, err := os.OpenFile(filepath.Join(dir, name), os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+		f, err := openFileNoFollow(filepath.Join(dir, name), os.O_RDONLY, 0)
 		if err != nil {
 			continue
 		}

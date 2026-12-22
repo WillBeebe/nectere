@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -923,14 +924,38 @@ func readClaudeTranscriptFile(path string, limit int) ([]harness.TranscriptItem,
 
 func firstWorkspaceDir(uris []string, fallback string) string {
 	for _, u := range uris {
-		s := strings.TrimSpace(u)
-		if s == "" {
-			continue
-		}
-		s = strings.TrimPrefix(s, "file://")
-		if s != "" {
-			return s
+		if dir := parseWorkspaceURIOrPath(u); dir != "" {
+			return dir
 		}
 	}
-	return strings.TrimSpace(fallback)
+	return parseWorkspaceURIOrPath(fallback)
+}
+
+func parseWorkspaceURIOrPath(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(s), "file://") {
+		u, err := url.Parse(s)
+		if err != nil {
+			rest := strings.TrimSpace(s[len("file://"):])
+			return rest
+		}
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			return ""
+		}
+		if u.RawQuery != "" || u.Fragment != "" || u.Path == "" {
+			return ""
+		}
+		p := u.Path
+		// RFC 8089 Windows drive form: /C:/repo -> C:/repo.
+		if len(p) >= 4 && p[0] == '/' &&
+			((p[1] >= 'A' && p[1] <= 'Z') || (p[1] >= 'a' && p[1] <= 'z')) &&
+			p[2] == ':' && p[3] == '/' {
+			p = p[1:]
+		}
+		return p
+	}
+	return s
 }

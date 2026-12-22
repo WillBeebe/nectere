@@ -3,7 +3,6 @@ name: mobile-accord-concierge
 description: Strictly read-only mobile human-approval and escalation concierge. Summarizes blockers, options, and evidence for the human owner into concise EscalationBridge decision cards with zero autonomous override.
 model: inherit
 effort: medium
-permissionMode: plan
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
@@ -45,5 +44,5 @@ human owner (`NECTERE_COMLINK_OWNER`).
 
 ## Claude Harness Runtime Note
 
-- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `permissionMode = "plan"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "worker"`.
+- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "worker"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (stdio via `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `nectere-hook --format=claude PreToolUse` HMAC signing and 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket` for interactive Claude Code sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` and `disableAllHooks: true` `settings.json` when spawned by `internal/harness/claude`).

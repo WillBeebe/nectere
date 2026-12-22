@@ -19,8 +19,8 @@ import (
 var claudeManagedDirs = []string{".claude-plugin", "agents", "assets", "hooks", "mcpb", "skills"}
 
 const (
-	claudePreToolMatcher       = `mcp__.*nectere.*|.*nex_.*`
-	claudePostToolMatcher      = `Write|Edit|MultiEdit|NotebookEdit|Bash|mcp__.*nectere.*|.*nex_.*`
+	claudePreToolMatcher       = `^mcp__.*nectere.*__nex_[a-z_]+$|^nex_[a-z_]+$`
+	claudePostToolMatcher      = `^(Write|Edit|MultiEdit|NotebookEdit|Bash)$|^mcp__.*nectere.*__nex_[a-z_]+$|^nex_[a-z_]+$`
 	claudePostFailureMatcher   = claudePostToolMatcher
 	claudeReadOnlyDisallowList = "Edit, Write, NotebookEdit"
 )
@@ -462,7 +462,7 @@ func buildClaudeAgentBody(spec plugingen.AgentSpec, sections []string) string {
 	}
 	b.WriteString("\n\n## Claude Harness Runtime Note\n\n")
 	if !spec.HasMutatingTool {
-		fmt.Fprintf(&b, "- **Subagent Profile & Role:** `model = %q`, `effort = %q`, `permissionMode = \"plan\"`, `disallowedTools = %q`, `default_role = %q`",
+		fmt.Fprintf(&b, "- **Subagent Profile & Role:** `model = %q`, `effort = %q`, `disallowedTools = %q`, `default_role = %q`",
 			claudeAgentModel(spec), claudeAgentEffort(spec), claudeReadOnlyDisallowList, spec.DefaultRole)
 	} else {
 		fmt.Fprintf(&b, "- **Subagent Profile & Role:** `model = %q`, `effort = %q`, `readonly = false`, `default_role = %q`",
@@ -484,7 +484,6 @@ func renderClaudeAgentMD(spec plugingen.AgentSpec) ([]byte, error) {
 		Effort:      claudeAgentEffort(spec),
 	}
 	if !spec.HasMutatingTool {
-		fm.PermissionMode = "plan"
 		fm.DisallowedTools = claudeReadOnlyDisallowList
 	}
 
@@ -772,7 +771,7 @@ func adaptSkillForClaude(raw string) string {
 		if eIdx := strings.Index(body[sIdx:], step25Start); eIdx >= 0 {
 			claudeStep24 := `### 4. Claude Model Tiering & Comlink v3 Routing (` + "`model: \"auto\"`" + `)
 Coordinators spawn workers with ` + "`model`" + ` omitted, ` + "`model: \"auto\"`" + `, or ` + "`model: \"auto:<tier>\"`" + ` and reserve concrete ` + "`model`" + ` + ` + "`strict_model_pin: true`" + ` (or ` + "`allow_spillover: false`" + `; ` + "`strict_model_pin: true`" + ` + ` + "`allow_spillover: true`" + ` is rejected) for exact-model experiments; a bare concrete worker ` + "`model`" + ` is a soft starting hint (` + "`allow_spillover: true`" + ` implied), while concrete verifier models stay fixed. When running under Claude (` + "`internal/swarm/host_models.go`" + ` with ` + "`ModelProfile: \"claude\"`" + `, ` + "`CrossFamilyNative: false`" + `, ` + "`SupportsThreadFork: true`" + `), Nectere routes ` + "`DefaultClaudeEscalationLadder`" + ` (` + "`[\"haiku\", \"sonnet\", \"opus\"]`" + `) cleanly:
-- **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`micro-shard-scout`" + ` (` + "`haiku`" + `, ` + "`effort: low`" + `, ` + "`permissionMode: plan`" + `, ` + "`disallowedTools: Edit, Write, NotebookEdit`" + `) for ` + "`<=3`" + `-file read-only shards.
+- **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`micro-shard-scout`" + ` (` + "`haiku`" + `, ` + "`effort: low`" + `, ` + "`disallowedTools: Edit, Write, NotebookEdit`" + `) for ` + "`<=3`" + `-file read-only shards.
 - **Stage 2 Standard Execution (` + "`standard`" + `):** ` + "`sonnet`" + ` (` + "`effort: medium`" + `, ` + "`model: inherit`" + ` on subagent profiles).
 - **Stage 3 Complex Build & Synthesis (` + "`complex`" + `):** ` + "`opus`" + ` (` + "`effort: medium`" + `; ` + "`annealing_mode: \"balanced\"`" + ` and ` + "`auto_depth_decay: true`" + ` step child swarms down cleanly at ` + "`depth >= 3`" + `).
 - **Stage 4 Critical & Verification (` + "`critical`" + ` / verifiers):** ` + "`opus`" + ` (` + "`effort: high`" + `) for critical workers; standalone verifiers select distinct Claude checkpoints (` + "`haiku`" + ` / ` + "`sonnet`" + ` / ` + "`opus`" + ` via ` + "`InferClaudeCheckpoint`" + `) or route to Comlink v3 ` + "`verifier_farm`" + ` peers (` + "`antigravity`" + `, ` + "`opencode`" + `, ` + "`cursor`" + `, ` + "`codex`" + `) when ` + "`require_strict_cross_family: true`" + `.
@@ -827,7 +826,7 @@ Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for Claud
 
 ` + "`DefaultClaudeEscalationLadder = [\"haiku\", \"sonnet\", \"opus\"]`" + `:
 
-1. **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`haiku`" + ` (` + "`micro-shard-scout`" + ` / ` + "`context-compactor-reducer`" + ` use ` + "`model: haiku`" + `, ` + "`effort: low`" + `, ` + "`permissionMode: plan`" + `, ` + "`disallowedTools: Edit, Write, NotebookEdit`" + `) — atomic ` + "`<=3`" + `-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or critical witness verification here.
+1. **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`haiku`" + ` (` + "`micro-shard-scout`" + ` / ` + "`context-compactor-reducer`" + ` use ` + "`model: haiku`" + `, ` + "`effort: low`" + `, ` + "`disallowedTools: Edit, Write, NotebookEdit`" + `) — atomic ` + "`<=3`" + `-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or critical witness verification here.
 2. **Stage 2 Standard Execution (` + "`standard`" + ` & untagged non-read-only):** ` + "`sonnet`" + ` (` + "`effort: medium`" + `, ` + "`model: inherit`" + ` on ` + "`agents/*.md`" + `).
 3. **Stage 3 Complex Build & Synthesis (` + "`complex`" + `):** ` + "`opus`" + ` (` + "`effort: medium`" + `; ` + "`annealing_mode: \"balanced\"`" + ` and ` + "`auto_depth_decay: true`" + ` step child swarms down cleanly at ` + "`depth >= 3`" + `).
 4. **Stage 4 Critical & Verification (` + "`critical`" + ` / verifiers):** ` + "`opus`" + ` (` + "`effort: high`" + `) for critical workers; standalone verifiers pick distinct Claude checkpoints (` + "`haiku`" + ` / ` + "`sonnet`" + ` / ` + "`opus`" + ` via ` + "`InferClaudeCheckpoint`" + `) or escalate to remote cross-family Comlink v3 ` + "`verifier_farm`" + ` peers (` + "`antigravity`" + `, ` + "`opencode`" + `, ` + "`cursor`" + `, ` + "`codex`" + `) when ` + "`require_strict_cross_family: true`" + `.

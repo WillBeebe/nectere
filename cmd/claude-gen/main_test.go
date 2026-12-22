@@ -311,8 +311,13 @@ func TestGeneratedClaudeManifestsAndSchemas(t *testing.T) {
 			t.Fatalf("hooks.json missing entries for event %q", ev)
 		}
 		if ev == "PreToolUse" {
-			if len(groups) != 1 || len(groups[0].Hooks) != 1 || groups[0].Matcher != `mcp__.*nectere.*|.*nex_.*` {
-				t.Fatalf("PreToolUse must have a single matcher group with 1 hook matching %q, got %+v", `mcp__.*nectere.*|.*nex_.*`, groups)
+			if len(groups) != 1 || len(groups[0].Hooks) != 1 || groups[0].Matcher != claudePreToolMatcher {
+				t.Fatalf("PreToolUse must have a single matcher group with 1 hook matching %q, got %+v", claudePreToolMatcher, groups)
+			}
+		}
+		if ev == "PostToolUse" || ev == "PostToolUseFailure" {
+			if len(groups) != 1 || len(groups[0].Hooks) != 1 || groups[0].Matcher != claudePostToolMatcher {
+				t.Fatalf("%s must have a single matcher group with 1 hook matching %q, got %+v", ev, claudePostToolMatcher, groups)
 			}
 		}
 		for gIdx, grp := range groups {
@@ -517,7 +522,7 @@ func TestGeneratedClaudeAgents_MDsAndExecRegistry(t *testing.T) {
 	}
 
 	// Verify all 33 LLM .md agents have strict frontmatter keys:
-	// {name, description, model, effort} + {permissionMode, disallowedTools} for 24 RO roles.
+	// {name, description, model, effort} + {disallowedTools} for 24 RO roles.
 	allowedKeys := map[string]bool{
 		"name":            true,
 		"description":     true,
@@ -566,13 +571,13 @@ func TestGeneratedClaudeAgents_MDsAndExecRegistry(t *testing.T) {
 		default:
 			t.Fatalf("%s unexpected effort %q (want low|medium|high)", path, fm.Effort)
 		}
-		if fm.PermissionMode != "" {
-			if fm.PermissionMode != "plan" || fm.DisallowedTools != claudeReadOnlyDisallowList || len(fmMap) != 6 {
+		if fm.DisallowedTools != "" {
+			if fm.PermissionMode != "" || fm.DisallowedTools != claudeReadOnlyDisallowList || len(fmMap) != 5 {
 				t.Fatalf("%s invalid RO frontmatter: %+v (%v)", path, fm, fmMap)
 			}
 			roCount++
 		} else {
-			if fm.DisallowedTools != "" || len(fmMap) != 4 {
+			if fm.PermissionMode != "" || len(fmMap) != 4 {
 				t.Fatalf("%s invalid RW frontmatter: %+v (%v)", path, fm, fmMap)
 			}
 			rwCount++
@@ -593,7 +598,7 @@ func TestGeneratedClaudeAgents_MDsAndExecRegistry(t *testing.T) {
 	if bySlug["micro-shard-scout"].Model != "haiku" || bySlug["context-compactor-reducer"].Model != "haiku" {
 		t.Fatalf("expected micro-shard-scout and context-compactor-reducer to use model: haiku")
 	}
-	if bySlug["nexum-verifier"].PermissionMode != "plan" || bySlug["nexum-verifier"].DisallowedTools != claudeReadOnlyDisallowList {
+	if bySlug["nexum-verifier"].PermissionMode != "" || bySlug["nexum-verifier"].DisallowedTools != claudeReadOnlyDisallowList {
 		t.Fatalf("unexpected nexum-verifier frontmatter: %+v", bySlug["nexum-verifier"])
 	}
 	if bySlug["nexum-worker"].PermissionMode != "" || bySlug["nexum-worker"].DisallowedTools != "" {
@@ -694,20 +699,20 @@ func TestClaudeHooks_FailureMatcherParityAndSemantics(t *testing.T) {
 	for _, tool := range []string{
 		"Write", "Edit", "MultiEdit", "NotebookEdit", "Bash",
 		"mcp__nectere__nex_work_report", "mcp__custom-nectere__nex_task_claim",
-		"nex_board_post", "nectere_nex_wait",
+		"nex_board_post", "mcp__plugin_nectere_nectere__nex_wait",
 	} {
 		if !failExact.MatchString(tool) || !failSub.MatchString(tool) {
 			t.Fatalf("PostToolUseFailure matcher %q must match %q", fail[0].Matcher, tool)
 		}
 	}
-	for _, tool := range []string{"Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "Read", "Grep", "Glob", "mcp__github__list_issues"} {
+	for _, tool := range []string{"Write", "Edit", "MultiEdit", "NotebookEdit", "Bash", "Read", "Grep", "Glob", "mcp__github__list_issues", "mcp__fs__annex_delete"} {
 		if preExact.MatchString(tool) {
 			t.Fatalf("PreToolUse matcher %q must exclude %q", pre[0].Matcher, tool)
 		}
 	}
 	for _, skip := range []string{
 		"Read", "Grep", "Glob", "LS", "WebSearch", "WebFetch", "Agent",
-		"mcp__github__list_issues", "mcp__slack__post_message",
+		"mcp__github__list_issues", "mcp__slack__post_message", "mcp__fs__annex_delete",
 	} {
 		if failExact.MatchString(skip) || failSub.MatchString(skip) {
 			t.Fatalf("PostToolUseFailure matcher %q must exclude %q", fail[0].Matcher, skip)

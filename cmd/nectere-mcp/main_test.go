@@ -531,6 +531,26 @@ func TestShouldAutoStartDaemon_ClaudeAndOpenCode(t *testing.T) {
 	rt, err = b.ensureDaemonRunning()
 	mcpReq(t, err == nil && rt != nil && rt.Host == daemon.HostOpenCode, "ensureDaemonRunning(opencode) err=%v rt=%+v", err, rt)
 	mcpReq(t, gotOpts.Host == daemon.HostOpenCode && gotOpts.PluginRoot == "/tmp/opencode-nectere-bundle" && gotOpts.DataDir == "", "gotOpts(opencode)=%+v", gotOpts)
+
+	// Auto mode (NECTERE_HOST="" or "auto") with CLAUDE_PLUGIN_DATA sets opts.Host=claude
+	// and prioritizes CLAUDE_PLUGIN_ROOT ahead of stale CURSOR_PLUGIN_ROOT.
+	for _, rawHost := range []string{"", daemon.HostAuto, "default"} {
+		t.Setenv(envNectereHost, rawHost)
+		t.Setenv("PLUGIN_ROOT", "")
+		t.Setenv("NECTERE_DATA_DIR", "")
+		t.Setenv("CURSOR_PLUGIN_ROOT", "/tmp/stale-cursor-root")
+		t.Setenv("CLAUDE_PLUGIN_ROOT", "/tmp/claude-auto-root")
+		t.Setenv("CLAUDE_PLUGIN_DATA", "/tmp/claude-auto-data")
+		t.Setenv("OPENCODE_NECTERE_ROOT", "")
+		b.ensureDaemon = func(_ context.Context, opts daemon.Options) (*mcp.RuntimeInfo, bool, error) {
+			gotOpts = opts
+			return &mcp.RuntimeInfo{Port: 54324, Token: "tok-claude-auto", Host: daemon.HostClaude}, true, nil
+		}
+		rt, err = b.ensureDaemonRunning()
+		mcpReq(t, err == nil && rt != nil && rt.Host == daemon.HostClaude, "ensureDaemonRunning(auto=%q) err=%v rt=%+v", rawHost, err, rt)
+		mcpReq(t, gotOpts.Host == daemon.HostClaude && gotOpts.DataDir == "/tmp/claude-auto-data" && gotOpts.PluginRoot == "/tmp/claude-auto-root",
+			"auto=%q gotOpts=%+v", rawHost, gotOpts)
+	}
 }
 
 func TestForwardToolPayload_InvalidatesAndRetriesOnCallerIdentityRejection(t *testing.T) {

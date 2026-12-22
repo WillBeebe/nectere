@@ -894,3 +894,292 @@ func TestExecutor_TokenlessDashboardURLMeta(t *testing.T) {
 		t.Fatalf("empty DashboardBaseURL must omit _meta.dashboard_url, got %v", emptyBase.Meta["dashboard_url"])
 	}
 }
+
+func TestHasWorkspaceURIs(t *testing.T) {
+	cases := []struct {
+		name string
+		args map[string]any
+		want bool
+	}{
+		{"nil map", nil, false},
+		{"missing key", map[string]any{"title": "t"}, false},
+		{"nil value", map[string]any{"workspace_uris": nil}, false},
+		{"empty []any", map[string]any{"workspace_uris": []any{}}, false},
+		{"empty []string", map[string]any{"workspace_uris": []string{}}, false},
+		{"blank []any", map[string]any{"workspace_uris": []any{""}}, false},
+		{"whitespace and nil []any", map[string]any{"workspace_uris": []any{"  ", nil, "\t"}}, false},
+		{"blank []string", map[string]any{"workspace_uris": []string{"", "   "}}, false},
+		{"blank string", map[string]any{"workspace_uris": "   "}, false},
+		{"non-empty []any", map[string]any{"workspace_uris": []any{"file:///repo"}}, true},
+		{"mixed blank and non-empty []any", map[string]any{"workspace_uris": []any{"", "file:///repo"}}, true},
+		{"non-empty []string", map[string]any{"workspace_uris": []string{"file:///repo"}}, true},
+		{"non-empty string", map[string]any{"workspace_uris": "file:///repo"}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := mcp.HasWorkspaceURIs(tc.args); got != tc.want {
+				t.Fatalf("HasWorkspaceURIs(%#v) = %t, want %t", tc.args, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestWorkspacePathToFileURI_TableAndRoundTrip(t *testing.T) {
+	cases := []struct {
+		name           string
+		in             string
+		wantURI        string
+		wantHost       string
+		wantURLPath    string
+		wantNormKey    string // checked when non-empty
+		wantTrimPrefix string // checked when non-empty (POSIX compatibility)
+	}{
+		{
+			name:    "empty",
+			in:      "   ",
+			wantURI: "",
+		},
+		{
+			name:           "posix simple",
+			in:             "/repo",
+			wantURI:        "file:///repo",
+			wantURLPath:    "/repo",
+			wantNormKey:    "/repo",
+			wantTrimPrefix: "/repo",
+		},
+		{
+			name:           "posix with spaces stays compatible with TrimPrefix and url.Parse",
+			in:             "/mnt/c/Users/me/my project",
+			wantURI:        "file:///mnt/c/Users/me/my project",
+			wantURLPath:    "/mnt/c/Users/me/my project",
+			wantNormKey:    "/mnt/c/Users/me/my project",
+			wantTrimPrefix: "/mnt/c/Users/me/my project",
+		},
+		{
+			name:        "posix hash encoded so url.Parse keeps path",
+			in:          "/tmp/my#repo",
+			wantURI:     "file:///tmp/my%23repo",
+			wantURLPath: "/tmp/my#repo",
+			wantNormKey: "/tmp/my#repo",
+		},
+		{
+			name:        "posix percent encoded",
+			in:          "/tmp/100%done",
+			wantURI:     "file:///tmp/100%25done",
+			wantURLPath: "/tmp/100%done",
+			wantNormKey: "/tmp/100%done",
+		},
+		{
+			name:        "posix literal percent-hex preserved",
+			in:          "/tmp/foo%20bar",
+			wantURI:     "file:///tmp/foo%2520bar",
+			wantURLPath: "/tmp/foo%20bar",
+			wantNormKey: "/tmp/foo%20bar",
+		},
+		{
+			name:        "posix query mark encoded",
+			in:          "/tmp/a?b",
+			wantURI:     "file:///tmp/a%3Fb",
+			wantURLPath: "/tmp/a?b",
+			wantNormKey: "/tmp/a?b",
+		},
+		{
+			name:        "posix combined spaces hash percent query",
+			in:          "/tmp/my repo #1 50%?x",
+			wantURI:     "file:///tmp/my repo %231 50%25%3Fx",
+			wantURLPath: "/tmp/my repo #1 50%?x",
+			wantNormKey: "/tmp/my repo #1 50%?x",
+		},
+		{
+			name:           "posix utf8 preserved",
+			in:             "/tmp/ws-日本",
+			wantURI:        "file:///tmp/ws-日本",
+			wantURLPath:    "/tmp/ws-日本",
+			wantNormKey:    "/tmp/ws-日本",
+			wantTrimPrefix: "/tmp/ws-日本",
+		},
+		{
+			name:        "windows drive backslash",
+			in:          `C:\repo`,
+			wantURI:     "file:///C:/repo",
+			wantURLPath: "/C:/repo",
+		},
+		{
+			name:        "windows drive forward slash",
+			in:          "C:/repo",
+			wantURI:     "file:///C:/repo",
+			wantURLPath: "/C:/repo",
+		},
+		{
+			name:        "windows drive root",
+			in:          `C:\`,
+			wantURI:     "file:///C:/",
+			wantURLPath: "/C:/",
+		},
+		{
+			name:        "windows drive with spaces hash and percent",
+			in:          `c:\work\my repo\100% #1`,
+			wantURI:     "file:///c:/work/my repo/100%25 %231",
+			wantURLPath: "/c:/work/my repo/100% #1",
+		},
+		{
+			name:        "malformed two-slash windows file URI repaired",
+			in:          "file://C:/repo",
+			wantURI:     "file:///C:/repo",
+			wantURLPath: "/C:/repo",
+		},
+		{
+			name:        "malformed two-slash windows backslash file URI repaired",
+			in:          `file://C:\repo\a#b`,
+			wantURI:     "file:///C:/repo/a%23b",
+			wantURLPath: "/C:/repo/a#b",
+		},
+		{
+			name:        "windows UNC path",
+			in:          `\\server\share\my repo\a#1`,
+			wantURI:     "file://server/share/my repo/a%231",
+			wantHost:    "server",
+			wantURLPath: "/share/my repo/a#1",
+		},
+		{
+			name:        "existing file URI not double-escaped",
+			in:          "file:///tmp/already%23encoded",
+			wantURI:     "file:///tmp/already%23encoded",
+			wantURLPath: "/tmp/already#encoded",
+			wantNormKey: "/tmp/already#encoded",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := mcp.PathToFileURI(tc.in)
+			if got != tc.wantURI {
+				t.Fatalf("PathToFileURI(%q) = %q, want %q", tc.in, got, tc.wantURI)
+			}
+			if tc.wantURI == "" {
+				return
+			}
+			u, err := url.Parse(got)
+			if err != nil {
+				t.Fatalf("url.Parse(%q) failed: %v", got, err)
+			}
+			if u.Scheme != "file" || u.Host != tc.wantHost || u.Path != tc.wantURLPath || u.RawQuery != "" || u.Fragment != "" {
+				t.Fatalf("url.Parse(%q) = (scheme=%q host=%q path=%q query=%q frag=%q), want (file, %q, %q, \"\", \"\")",
+					got, u.Scheme, u.Host, u.Path, u.RawQuery, u.Fragment, tc.wantHost, tc.wantURLPath)
+			}
+			if tc.wantNormKey != "" {
+				if norm := activeconv.NormalizeWorkspaceKey(got); norm != tc.wantNormKey {
+					t.Fatalf("NormalizeWorkspaceKey(%q) = %q, want %q", got, norm, tc.wantNormKey)
+				}
+			}
+			if tc.wantTrimPrefix != "" {
+				if stripped := strings.TrimPrefix(got, "file://"); stripped != tc.wantTrimPrefix {
+					t.Fatalf("TrimPrefix(%q, file://) = %q, want %q", got, stripped, tc.wantTrimPrefix)
+				}
+			}
+		})
+	}
+}
+
+func TestExecutor_CursorTicketAuth_EmptyBlankWorkspaceURIsFallback(t *testing.T) {
+	now := time.Date(2026, 12, 12, 17, 0, 0, 0, time.UTC)
+	clock := func() time.Time { return now }
+
+	h := newMCPExtHarness(t, true, clock)
+	h.Exec.CursorTickets = mcp.NewCursorTicketStore(30*time.Second, 64, clock)
+	sidecarCtx := mcp.WithSidecarTokenAuth(context.Background())
+
+	wsDir := t.TempDir()
+	wantURI := mcp.PathToFileURI(wsDir)
+
+	emptyPayloads := []struct {
+		name string
+		json string
+	}{
+		{"missing", `{"title":"t-missing","goal_purpose":"g"}`},
+		{"null", `{"title":"t-null","goal_purpose":"g","workspace_uris":null}`},
+		{"empty_array", `{"title":"t-empty","goal_purpose":"g","workspace_uris":[]}`},
+		{"blank_element", `{"title":"t-blank","goal_purpose":"g","workspace_uris":[""]}`},
+		{"whitespace_elements", `{"title":"t-ws","goal_purpose":"g","workspace_uris":["  ",""]}`},
+	}
+
+	for i, tc := range emptyPayloads {
+		t.Run("swarm_init_"+tc.name, func(t *testing.T) {
+			var args map[string]any
+			if err := json.Unmarshal([]byte(tc.json), &args); err != nil {
+				t.Fatalf("unmarshal: %v", err)
+			}
+			convID := fmt.Sprintf("cursor-ws-fallback-%d", i)
+			if err := h.Exec.RegisterCursorTicket(mcp.CursorPreToolTicket{
+				ConversationID: convID,
+				ToolName:       "nex_swarm_init",
+				ArgsSHA256:     mcp.CanonicalArgsSHA256(args),
+				WorkspacePaths: []string{wsDir},
+			}); err != nil {
+				t.Fatalf("RegisterCursorTicket: %v", err)
+			}
+			res := h.Exec.Execute(sidecarCtx, "nex_swarm_init", args)
+			if res.IsError {
+				t.Fatalf("Execute(%s) failed: %s", tc.name, firstText(res))
+			}
+			snap, ok := res.StructuredContent.(*swarm.SwarmSnapshot)
+			if !ok || snap == nil {
+				t.Fatalf("unexpected structured content: %#v", res.StructuredContent)
+			}
+			if len(snap.WorkspaceURIs) != 1 || snap.WorkspaceURIs[0] != wantURI {
+				t.Fatalf("%s: snap.WorkspaceURIs = %v, want [%s]", tc.name, snap.WorkspaceURIs, wantURI)
+			}
+		})
+	}
+
+	t.Run("explicit_non_empty_preserved", func(t *testing.T) {
+		otherDir := t.TempDir()
+		otherURI := mcp.PathToFileURI(otherDir)
+		args := map[string]any{
+			"title":          "t-explicit",
+			"goal_purpose":   "g",
+			"workspace_uris": []any{otherURI},
+		}
+		if err := h.Exec.RegisterCursorTicket(mcp.CursorPreToolTicket{
+			ConversationID: "cursor-ws-explicit",
+			ToolName:       "nex_swarm_init",
+			ArgsSHA256:     mcp.CanonicalArgsSHA256(args),
+			WorkspacePaths: []string{wsDir},
+		}); err != nil {
+			t.Fatalf("RegisterCursorTicket: %v", err)
+		}
+		res := h.Exec.Execute(sidecarCtx, "nex_swarm_init", args)
+		if res.IsError {
+			t.Fatalf("Execute explicit failed: %s", firstText(res))
+		}
+		snap := res.StructuredContent.(*swarm.SwarmSnapshot)
+		if len(snap.WorkspaceURIs) != 1 || snap.WorkspaceURIs[0] != otherURI {
+			t.Fatalf("explicit workspace_uris overwritten: got %v, want [%s]", snap.WorkspaceURIs, otherURI)
+		}
+	})
+
+	t.Run("ticket_windows_drive_and_special_chars", func(t *testing.T) {
+		args := map[string]any{
+			"title":          "t-win-special",
+			"goal_purpose":   "g",
+			"workspace_uris": []string{""},
+		}
+		if err := h.Exec.RegisterCursorTicket(mcp.CursorPreToolTicket{
+			ConversationID: "cursor-ws-win",
+			ToolName:       "nex_swarm_init",
+			ArgsSHA256:     mcp.CanonicalArgsSHA256(args),
+			WorkspacePaths: []string{`C:\work\my repo`, `/tmp/a#1 50%`},
+		}); err != nil {
+			t.Fatalf("RegisterCursorTicket: %v", err)
+		}
+		res := h.Exec.Execute(sidecarCtx, "nex_swarm_init", args)
+		if res.IsError {
+			t.Fatalf("Execute win/special failed: %s", firstText(res))
+		}
+		snap := res.StructuredContent.(*swarm.SwarmSnapshot)
+		want := []string{"file:///C:/work/my repo", "file:///tmp/a%231 50%25"}
+		if len(snap.WorkspaceURIs) != len(want) || snap.WorkspaceURIs[0] != want[0] || snap.WorkspaceURIs[1] != want[1] {
+			t.Fatalf("snap.WorkspaceURIs = %v, want %v", snap.WorkspaceURIs, want)
+		}
+	})
+}

@@ -112,3 +112,147 @@ assert(!preview.open, 'opening another popover closes the panel');
 `
 	runJSHarness(t, "start_popovers", appJSFixtureAssets("format", "api", "ui"), false, prelude, body)
 }
+
+func TestStartPopoversCloseLikeOtherPopovers_ShowMoreAndDialogGuard(t *testing.T) {
+	prelude := jsDOMShim + `
+const els = {};
+const mk = (id, cls) => (els[id] ||= Object.assign(makeEl(id, cls), {
+  tagName: 'DIV',
+  children: [],
+  appendChild(c) { this.children.push(c); return c; },
+  focus() { this.focused = true; },
+  querySelector(q) { return els[id + '/' + q] || null; },
+}));
+['toast-region', 'freshness-btn', 'btn-swarm-switcher', 'btn-swarm-more', 'btn-sw-tokens'].forEach((id) => mk(id, ''));
+['freshness-popover', 'swarm-switcher-popover', 'swarm-more-menu', 'sw-tokens-popover'].forEach((id) => mk(id, 'popover hidden'));
+const goal = Object.assign(mk('start-goal', ''), { tagName: 'TEXTAREA', value: '', placeholder: 'Repair a failing test' });
+mk('btn-empty-start-swarm', '');
+mk('start-text', '');
+mk('start-note', '');
+mk('start-example', '');
+const sel = mk('start-selection', 'hidden');
+els['start-selection/span'] = mk('start-selection/span', '');
+els['start-selection/button'] = mk('start-selection/button', '');
+const profiles = Object.assign(mk('start-profiles', 'details-popover'), { open: false });
+els['start-profiles/summary'] = mk('start-profiles/summary', '');
+const preview = Object.assign(mk('start-preview', 'details-popover'), { open: false });
+const inventory = mk('start-inventory', '');
+const filterInput = Object.assign(mk('start-inventory/[data-filter]', ''), { value: '' });
+let activeMoreBtn = null;
+const listEl = mk('start-inventory/[data-profiles]', '');
+let listHtml = '';
+Object.defineProperty(listEl, 'innerHTML', {
+  get() { return listHtml; },
+  set(v) {
+    // Rewriting innerHTML detaches any previous child nodes (like the clicked Show more button).
+    if (activeMoreBtn) activeMoreBtn.isConnected = false;
+    listHtml = String(v || '');
+    if (listHtml.includes('data-profiles-more')) {
+      activeMoreBtn = {
+        isConnected: true,
+        dataset: { profilesMore: '1' },
+        closest(sel) {
+          if (sel.includes('[data-profiles-more]')) return this;
+          if (!this.isConnected) return null;
+          if (sel.includes('.details-popover')) return profiles;
+          return null;
+        },
+      };
+    } else {
+      activeMoreBtn = null;
+    }
+  },
+});
+els['start-inventory/[data-filter]'] = filterInput;
+els['start-inventory/[data-profiles]'] = listEl;
+const swOutcome = Object.assign(mk('sw-outcome', 'plan-dialog'), {
+  tagName: 'DIALOG',
+  open: false,
+  contains(node) { return Boolean(node && (node === this || node._parent === this)); },
+});
+const details = [profiles, preview];
+const docListeners = {};
+const openDetails = () => details.filter((d) => d.open);
+globalThis.document = {
+  documentElement: mk('html', ''),
+  getElementById: (id) => els[id] || null,
+  querySelector: (sel) => (sel.includes('.details-popover[open]') ? openDetails()[0] || null : null),
+  querySelectorAll: (sel) => (sel === '.details-popover[open]' ? openDetails() : []),
+  addEventListener: (type, fn) => { (docListeners[type] ||= []).push(fn); },
+  createElement: (tag) => mk('dyn-' + tag + Math.random(), ''),
+};
+globalThis.window.location = { search: '', href: 'http://127.0.0.1/', pathname: '/' };
+globalThis.window.addEventListener = () => {};
+globalThis.matchMedia = () => ({ matches: false, addEventListener() {} });
+globalThis.localStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+const fireDoc = (type, e) => (docListeners[type] || []).forEach((fn) => fn(e));
+const catalog = Array.from({ length: 55 }, (_, i) => ({
+  id: 'prof-' + i,
+  label: 'Profile ' + i,
+  role: 'worker',
+  status: 'ready',
+  available: true,
+  trusted: true,
+}));
+`
+	body := `
+runPromise((async () => {
+  const N = window.__nectere;
+  N._swarmInternals = { async handoff() { return true; } };
+  N.api.isSidecarHosted = () => false;
+  N.api.currentConvId = () => 'conv-1';
+  N.api.fetch = async (url) => {
+    assert(url === '/api/agents/inventory', 'unexpected fetch: ' + url);
+    return { profiles: catalog };
+  };
+  N.ui.bindPopovers();
+  N.outcome.bindStart();
+
+  profiles.open = true;
+  await profiles.ontoggle();
+  assert(activeMoreBtn && activeMoreBtn.isConnected, 'Show more button rendered for >50 profiles');
+  assert(listEl.innerHTML.includes('Show more (5 remaining)'), 'remaining count rendered');
+
+  // Click Show more: list.onclick re-renders (detaching activeMoreBtn) and calls stopPropagation.
+  const clickedBtn = activeMoreBtn;
+  let stopped = false;
+  const clickEv = {
+    target: clickedBtn,
+    stopPropagation() { stopped = true; },
+    composedPath() { return [clickedBtn, listEl, profiles]; },
+  };
+  listEl.onclick(clickEv);
+  if (!stopped) fireDoc('click', clickEv);
+  assert(stopped, 'Show more handler must stopPropagation');
+  assert(clickedBtn.isConnected === false, 'Show more button was detached by re-render');
+  assert(profiles.open, 'clicking Show more inside #start-profiles must keep it open');
+  assert(listEl.innerHTML.includes('prof-54') && !listEl.innerHTML.includes('data-profiles-more'), 'all 55 profiles shown');
+
+  // Defense in depth: even if a detached-target click reaches document, #start-profiles stays open.
+  fireDoc('click', {
+    target: { isConnected: false, closest: () => null },
+  });
+  assert(profiles.open, 'detached target click reaching document must not close #start-profiles');
+
+  // Defense in depth: composedPath containing .details-popover keeps #start-profiles open.
+  fireDoc('click', {
+    target: { isConnected: true, closest: () => null },
+    composedPath: () => [{}, profiles],
+  });
+  assert(profiles.open, 'composedPath inside .details-popover must keep #start-profiles open');
+
+  // Clicking inside an open <dialog id="sw-outcome"> must not dismiss popovers behind it.
+  swOutcome.open = true;
+  const dialogChild = { isConnected: true, _parent: swOutcome, closest: () => null };
+  fireDoc('click', { target: dialogChild });
+  assert(profiles.open, 'click inside open #sw-outcome must not dismiss #start-profiles');
+
+  // Once #sw-outcome is closed, a normal outside click dismisses #start-profiles.
+  swOutcome.open = false;
+  fireDoc('click', { target: { isConnected: true, closest: () => null } });
+  assert(!profiles.open, 'outside click with no open dialog closes #start-profiles');
+})());
+`
+	assets := append(appJSFixtureAssets("format", "api", "ui"), "assets/js/05_swarm_outcome.js")
+	runJSHarness(t, "start_popovers_show_more", assets, false, prelude, body)
+}

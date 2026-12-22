@@ -30,6 +30,7 @@ func TestParseAllCLIFlags(t *testing.T) {
 		"--extra-mcp-config", "/tmp/b.json",
 		"--disable-all-hooks",
 		"--no-wake",
+		"--no-mouse",
 		"--version",
 		"hello", "world",
 	}
@@ -53,8 +54,62 @@ func TestParseAllCLIFlags(t *testing.T) {
 	if !slices.Equal(opts.ExtraMCPConfigs, []string{"/tmp/a.json", "/tmp/b.json"}) {
 		t.Fatalf("unexpected ExtraMCPConfigs: %v", opts.ExtraMCPConfigs)
 	}
-	if !opts.DisableAllHooks || !opts.NoWake || !opts.Version || opts.InitialPrompt != "hello world" {
+	if !opts.DisableAllHooks || !opts.NoWake || !opts.NoMouse || !opts.Version || opts.InitialPrompt != "hello world" {
 		t.Fatalf("unexpected trailing flags: %+v", opts)
+	}
+}
+
+func TestParseRejectsBareResume(t *testing.T) {
+	cases := [][]string{
+		{"--resume"},
+		{"--resume=true"},
+		{"--resume", "hello world"},
+		{"--resume", "hello", "world"},
+	}
+	for _, args := range cases {
+		var stderr bytes.Buffer
+		opts, err := parseCLIOptions(args, &stderr)
+		if err == nil || opts != nil {
+			t.Fatalf("expected bare resume args %v to fail, got opts=%+v err=%v", args, opts, err)
+		}
+		if !strings.Contains(err.Error(), "session ID") || !strings.Contains(stderr.String(), "session ID") {
+			t.Fatalf("expected clear session ID error for %v, err=%v stderr=%q", args, err, stderr.String())
+		}
+	}
+
+	// Valid resume forms must still succeed.
+	validCases := []struct {
+		args      []string
+		wantSess  string
+		wantFork  string
+		wantResum bool
+	}{
+		{[]string{"--resume=sess-eq-1"}, "sess-eq-1", "", true},
+		{[]string{"--resume", "sess-pos-2"}, "sess-pos-2", "", true},
+		{[]string{"--resume", "--session-id", "sess-flag-3"}, "sess-flag-3", "", true},
+		{[]string{"--resume", "--fork-from", "sess-parent-4"}, "", "sess-parent-4", true},
+		{[]string{"--resume=false"}, "", "", false},
+	}
+	for _, tc := range validCases {
+		var stderr bytes.Buffer
+		opts, err := parseCLIOptions(tc.args, &stderr)
+		if err != nil {
+			t.Fatalf("expected valid args %v to succeed, got err=%v (%s)", tc.args, err, stderr.String())
+		}
+		if opts.Resume != tc.wantResum || opts.SessionID != tc.wantSess || opts.ForkFrom != tc.wantFork {
+			t.Fatalf("args %v parsed as %+v, want resume=%v sid=%q fork=%q", tc.args, opts, tc.wantResum, tc.wantSess, tc.wantFork)
+		}
+	}
+}
+
+func TestBuildProgramOptionsNoMouse(t *testing.T) {
+	defaultOpts := buildProgramOptions(&cliOptions{NoMouse: false})
+	if len(defaultOpts) != 2 {
+		t.Fatalf("expected 2 program options (alt screen + mouse) by default, got %d", len(defaultOpts))
+	}
+	noMouseOpts := buildProgramOptions(&cliOptions{NoMouse: true})
+	if len(noMouseOpts) != 1 {
+		t.Fatalf("expected 1 program option (alt screen only) with --no-mouse, got %d", len(noMouseOpts))
 	}
 }
 

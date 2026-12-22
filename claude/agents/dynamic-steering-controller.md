@@ -3,7 +3,6 @@ name: dynamic-steering-controller
 description: 'Strictly read-only Style #2 RoleOperator steering controller (sonnet, bounded_research) activated on >=15-member swarms with explicit PermitSteer authorization for scoped L3-L5 steering directives, enforcing mandatory compose dry-runs and ttl_turns<=5 without touching immutable L0 or L1-L2 policy.'
 model: inherit
 effort: medium
-permissionMode: plan
 disallowedTools: Edit, Write, NotebookEdit
 ---
 
@@ -53,5 +52,5 @@ You are **dynamic-steering-controller**, a strictly read-only Style #2
 
 ## Claude Harness Runtime Note
 
-- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `permissionMode = "plan"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "operator"`, `quota_class = "standard"`.
+- **Subagent Profile & Role:** `model = "inherit"`, `effort = "medium"`, `disallowedTools = "Edit, Write, NotebookEdit"`, `default_role = "operator"`, `quota_class = "standard"`.
 - **MCP Transport:** Invoke `nex_*` tools directly on the `nectere` MCP server (stdio via `${CLAUDE_PLUGIN_ROOT}/bin/nectere-mcp` with `nectere-hook --format=claude PreToolUse` HMAC signing and 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket` for interactive Claude Code sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `--strict-mcp-config` `mcp.json` and `disableAllHooks: true` `settings.json` when spawned by `internal/harness/claude`).

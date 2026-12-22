@@ -18,7 +18,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 )
 
@@ -57,6 +56,11 @@ type DaemonClient struct {
 	recycleBackoff   time.Duration
 	evictedBackoff   time.Duration
 
+	cfg              DaemonConfig
+	canRediscover    bool
+	dashboardSwarmID string
+	rediscoverMu     sync.Mutex
+
 	mu sync.RWMutex
 }
 
@@ -86,13 +90,32 @@ func NewDaemonClientWithURL(baseURL, token, hmacKey string, cfg DaemonConfig) (*
 	if strings.TrimSpace(hmacKey) == "" {
 		hmacKey = strings.TrimSpace(token)
 	}
+	trimmedTok := strings.TrimSpace(token)
+	swarmID := strings.TrimSpace(cfg.SwarmID)
+	dashURL := trimmed + "/?token=" + url.QueryEscape(trimmedTok)
+	if swarmID != "" {
+		dashURL += "&swarm=" + url.QueryEscape(swarmID)
+	}
+	resolvedHost := firstNonEmptyStr(cfg.Host, "claude")
+	savedCfg := DaemonConfig{
+		Host:             resolvedHost,
+		DataDir:          strings.TrimSpace(cfg.DataDir),
+		RuntimeFile:      strings.TrimSpace(cfg.RuntimeFile),
+		NoDaemon:         cfg.NoDaemon,
+		DagCtlBin:        strings.TrimSpace(cfg.DagCtlBin),
+		SwarmID:          swarmID,
+		EventBaseBackoff: cfg.EventBaseBackoff,
+		EventMaxBackoff:  cfg.EventMaxBackoff,
+		RecycleBackoff:   cfg.RecycleBackoff,
+		EvictedBackoff:   cfg.EvictedBackoff,
+	}
 	c := &DaemonClient{
 		baseURL:      trimmed,
-		dashboardURL: trimmed + "/?token=" + url.QueryEscape(token),
-		dataDir:      strings.TrimSpace(cfg.DataDir),
-		token:        strings.TrimSpace(token),
+		dashboardURL: dashURL,
+		dataDir:      savedCfg.DataDir,
+		token:        trimmedTok,
 		hmacKey:      strings.TrimSpace(hmacKey),
-		host:         firstNonEmptyStr(cfg.Host, "claude"),
+		host:         resolvedHost,
 		httpClient: &http.Client{
 			Transport: NewLoopbackTransport(),
 			Timeout:   30 * time.Second,
@@ -110,6 +133,9 @@ func NewDaemonClientWithURL(baseURL, token, hmacKey string, cfg DaemonConfig) (*
 		eventMaxBackoff:  defaultDuration(cfg.EventMaxBackoff, 12*time.Second),
 		recycleBackoff:   defaultDuration(cfg.RecycleBackoff, 300*time.Millisecond),
 		evictedBackoff:   defaultDuration(cfg.EvictedBackoff, 15*time.Second),
+		cfg:              savedCfg,
+		canRediscover:    savedCfg.RuntimeFile != "" || savedCfg.DataDir != "" || savedCfg.DagCtlBin != "",
+		dashboardSwarmID: swarmID,
 	}
 	if u, err := url.Parse(trimmed); err == nil {
 		if p, err := strconv.Atoi(u.Port()); err == nil {
@@ -189,6 +215,10 @@ func ConnectDaemon(ctx context.Context, cfg DaemonConfig) (*DaemonClient, error)
 	c, err := NewDaemonClientWithURL(baseURL, rt.Token, hmacKey, DaemonConfig{
 		Host:             resolvedHost,
 		DataDir:          dataDir,
+		RuntimeFile:      cfg.RuntimeFile,
+		NoDaemon:         cfg.NoDaemon,
+		DagCtlBin:        cfg.DagCtlBin,
+		SwarmID:          cfg.SwarmID,
 		EventBaseBackoff: cfg.EventBaseBackoff,
 		EventMaxBackoff:  cfg.EventMaxBackoff,
 		RecycleBackoff:   cfg.RecycleBackoff,
@@ -197,6 +227,7 @@ func ConnectDaemon(ctx context.Context, cfg DaemonConfig) (*DaemonClient, error)
 	if err != nil {
 		return nil, err
 	}
+	c.canRediscover = true
 	c.pid = rt.PID
 	c.port = rt.Port
 	if dashURL != "" {
@@ -347,7 +378,7 @@ func discoverRuntimeDirect(host, dataDir, runtimeFile string) (*RuntimeInfo, str
 			lastErr = fmt.Errorf("invalid runtime.json at %q", p)
 			continue
 		}
-		alive := (rt.PID > 0 && syscall.Kill(rt.PID, 0) == nil) || rt.PIDNamespaced || (rt.PID > 0 && rt.PID <= 2)
+		alive := isRuntimeAlive(rt, isProcessAlive)
 		if alive {
 			if bestLive == nil || rt.StartedAt.After(bestLive.StartedAt) {
 				cp := rt
@@ -390,8 +421,21 @@ func loadHMACKey(dataDir string, rt *RuntimeInfo) string {
 	return ""
 }
 
+func isRuntimeAlive(rt RuntimeInfo, checkPID func(int) bool) bool {
+	if rt.PIDNamespaced {
+		return rt.PID > 0
+	}
+	if rt.PID <= 2 {
+		return false
+	}
+	if checkPID == nil {
+		checkPID = isProcessAlive
+	}
+	return checkPID(rt.PID)
+}
+
 func readRegularSecretFile(path string) (string, bool) {
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	f, err := openRegularSecretFile(path)
 	if err != nil {
 		return "", false
 	}
@@ -427,29 +471,219 @@ func formatDashboardURL(rt *RuntimeInfo, swarmID string) string {
 }
 
 // Accessors for connection metadata.
-func (c *DaemonClient) BaseURL() string      { return c.baseURL }
-func (c *DaemonClient) MCPURL() string       { return c.baseURL + "/mcp" }
-func (c *DaemonClient) DashboardURL() string { return c.dashboardURL }
-func (c *DaemonClient) DataDir() string      { return c.dataDir }
-func (c *DaemonClient) Token() string        { return c.token }
-func (c *DaemonClient) HMACKey() string      { return c.hmacKey }
-func (c *DaemonClient) Host() string         { return c.host }
-func (c *DaemonClient) PID() int             { return c.pid }
-func (c *DaemonClient) Port() int            { return c.port }
+func (c *DaemonClient) BaseURL() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL
+}
+
+func (c *DaemonClient) MCPURL() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL + "/mcp"
+}
+
+func (c *DaemonClient) DashboardURL() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.dashboardURL
+}
+
+func (c *DaemonClient) DataDir() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.dataDir
+}
+
+func (c *DaemonClient) Token() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.token
+}
+
+func (c *DaemonClient) HMACKey() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.hmacKey
+}
+
+func (c *DaemonClient) Host() string {
+	if c == nil {
+		return ""
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.host
+}
+
+func (c *DaemonClient) PID() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.pid
+}
+
+func (c *DaemonClient) Port() int {
+	if c == nil {
+		return 0
+	}
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.port
+}
+
+func (c *DaemonClient) connectionSnapshot() (baseURL, token string) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.baseURL, c.token
+}
 
 // SetDashboardURL updates the cached dashboard URL (for example with a newly selected swarm).
 func (c *DaemonClient) SetDashboardURL(swarmID string) string {
-	if c == nil || c.baseURL == "" {
+	if c == nil {
 		return ""
 	}
-	u := c.baseURL + "/?token=" + url.QueryEscape(c.token)
-	if sid := strings.TrimSpace(swarmID); sid != "" {
-		u += "&swarm=" + url.QueryEscape(sid)
-	}
 	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.baseURL == "" {
+		return ""
+	}
+	c.dashboardSwarmID = strings.TrimSpace(swarmID)
+	u := c.baseURL + "/?token=" + url.QueryEscape(c.token)
+	if c.dashboardSwarmID != "" {
+		u += "&swarm=" + url.QueryEscape(c.dashboardSwarmID)
+	}
 	c.dashboardURL = u
-	c.mu.Unlock()
 	return u
+}
+
+func isRediscoverableTransportErr(method string, err error) bool {
+	if err == nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Op == "dial" {
+		return true
+	}
+	if method == http.MethodGet && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		return true
+	}
+	return false
+}
+
+// rediscover refreshes daemon connection metadata (port, token, hmacKey, dashboardURL)
+// after a 401 Unauthorized or dial failure caused by a daemon restart or token rotation.
+func (c *DaemonClient) rediscover(ctx context.Context, failedBaseURL, failedToken string) bool {
+	if c == nil || !c.canRediscover {
+		return false
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	c.rediscoverMu.Lock()
+	defer c.rediscoverMu.Unlock()
+
+	curBase, curTok := c.connectionSnapshot()
+	if curBase != failedBaseURL || curTok != failedToken {
+		return true
+	}
+
+	c.mu.RLock()
+	cfg := c.cfg
+	curDataDir := c.dataDir
+	curHost := c.host
+	curPID := c.pid
+	c.mu.RUnlock()
+
+	apply := func(newBaseURL, newDashURL, newDataDir, newHost string, rt *RuntimeInfo) bool {
+		if rt == nil || rt.Port <= 0 || strings.TrimSpace(rt.Token) == "" {
+			return false
+		}
+		trimmedBase := strings.TrimRight(strings.TrimSpace(newBaseURL), "/")
+		if !IsLoopbackURL(trimmedBase) {
+			return false
+		}
+		newTok := strings.TrimSpace(rt.Token)
+		if trimmedBase == failedBaseURL && newTok == failedToken && (rt.PID <= 0 || rt.PID == curPID) {
+			return false
+		}
+		newHMAC := loadHMACKey(newDataDir, rt)
+		c.mu.Lock()
+		c.baseURL = trimmedBase
+		c.token = newTok
+		c.hmacKey = newHMAC
+		if newDataDir != "" {
+			c.dataDir = newDataDir
+		}
+		if newHost != "" {
+			c.host = newHost
+		}
+		c.pid = rt.PID
+		c.port = rt.Port
+		if c.dashboardSwarmID != "" {
+			c.dashboardURL = trimmedBase + "/?token=" + url.QueryEscape(newTok) + "&swarm=" + url.QueryEscape(c.dashboardSwarmID)
+		} else if newDashURL != "" {
+			c.dashboardURL = newDashURL
+		} else {
+			c.dashboardURL = trimmedBase + "/?token=" + url.QueryEscape(newTok)
+		}
+		c.mu.Unlock()
+		return true
+	}
+
+	if rt, rtPath, err := discoverRuntimeDirect(curHost, firstNonEmptyStr(cfg.DataDir, curDataDir), cfg.RuntimeFile); err == nil && rt != nil {
+		newDataDir := firstNonEmptyStr(cfg.DataDir, filepath.Dir(rtPath), curDataDir)
+		newBase := fmt.Sprintf("http://127.0.0.1:%d", rt.Port)
+		newDash := formatDashboardURL(rt, cfg.SwarmID)
+		newHost := firstNonEmptyStr(rt.Host, curHost)
+		if apply(newBase, newDash, newDataDir, newHost, rt) {
+			return true
+		}
+	}
+
+	if !cfg.NoDaemon {
+		if ens, err := runDagCtlEnsure(ctx, cfg); err == nil && ens != nil {
+			rt := ens.Runtime
+			if rt == nil {
+				rt = &RuntimeInfo{Port: ens.Port, PID: ens.PID, Host: ens.Host}
+			}
+			if rt.Port <= 0 {
+				rt.Port = ens.Port
+			}
+			if rt.PID <= 0 {
+				rt.PID = ens.PID
+			}
+			newDataDir := firstNonEmptyStr(ens.DataDir, cfg.DataDir, curDataDir)
+			newBase := firstNonEmptyStr(strings.TrimSpace(ens.URL), fmt.Sprintf("http://127.0.0.1:%d", rt.Port))
+			newDash := firstNonEmptyStr(strings.TrimSpace(ens.DashboardURL), formatDashboardURL(rt, cfg.SwarmID))
+			newHost := firstNonEmptyStr(ens.Host, rt.Host, curHost)
+			if apply(newBase, newDash, newDataDir, newHost, rt) {
+				return true
+			}
+		}
+	}
+
+	return false
 }
 
 func (c *DaemonClient) doJSON(ctx context.Context, method, path string, body any, dst any) error {
@@ -459,48 +693,62 @@ func (c *DaemonClient) doJSON(ctx context.Context, method, path string, body any
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var reqBody io.Reader
+	var rawBody []byte
 	if body != nil {
-		raw, err := json.Marshal(body)
+		var err error
+		rawBody, err = json.Marshal(body)
 		if err != nil {
 			return fmt.Errorf("marshal %s %s: %w", method, path, err)
 		}
-		reqBody = bytes.NewReader(raw)
-	}
-	req, err := http.NewRequestWithContext(ctx, method, c.baseURL+path, reqBody)
-	if err != nil {
-		return err
-	}
-	req.Header.Set("X-Sidecar-Token", c.token)
-	if body != nil {
-		req.Header.Set("Content-Type", "application/json")
 	}
 
-	resp, err := c.httpClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
+	for attempt := 0; attempt < 2; attempt++ {
+		var reqBody io.Reader
+		if rawBody != nil {
+			reqBody = bytes.NewReader(rawBody)
+		}
+		baseURL, token := c.connectionSnapshot()
+		req, err := http.NewRequestWithContext(ctx, method, baseURL+path, reqBody)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("X-Sidecar-Token", token)
+		if rawBody != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 
-	rawResp, err := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
-	if err != nil {
-		return fmt.Errorf("read %s %s: %w", method, path, err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		var errEnv struct {
-			Error string `json:"error"`
+		resp, err := c.httpClient.Do(req)
+		if err != nil {
+			if attempt == 0 && ctx.Err() == nil && isRediscoverableTransportErr(method, err) && c.rediscover(ctx, baseURL, token) {
+				continue
+			}
+			return err
 		}
-		if json.Unmarshal(rawResp, &errEnv) == nil && strings.TrimSpace(errEnv.Error) != "" {
-			return fmt.Errorf("daemon %s %s (HTTP %d): %s", method, path, resp.StatusCode, errEnv.Error)
+		rawResp, readErr := io.ReadAll(io.LimitReader(resp.Body, 16<<20))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return fmt.Errorf("read %s %s: %w", method, path, readErr)
 		}
-		return fmt.Errorf("daemon %s %s returned HTTP %d", method, path, resp.StatusCode)
-	}
-	if dst != nil && len(bytes.TrimSpace(rawResp)) > 0 {
-		if err := json.Unmarshal(rawResp, dst); err != nil {
-			return fmt.Errorf("decode %s %s: %w", method, path, err)
+		if resp.StatusCode == http.StatusUnauthorized && attempt == 0 && ctx.Err() == nil && c.rediscover(ctx, baseURL, token) {
+			continue
 		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			var errEnv struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(rawResp, &errEnv) == nil && strings.TrimSpace(errEnv.Error) != "" {
+				return fmt.Errorf("daemon %s %s (HTTP %d): %s", method, path, resp.StatusCode, errEnv.Error)
+			}
+			return fmt.Errorf("daemon %s %s returned HTTP %d", method, path, resp.StatusCode)
+		}
+		if dst != nil && len(bytes.TrimSpace(rawResp)) > 0 {
+			if err := json.Unmarshal(rawResp, dst); err != nil {
+				return fmt.Errorf("decode %s %s: %w", method, path, err)
+			}
+		}
+		return nil
 	}
-	return nil
+	return fmt.Errorf("daemon %s %s failed after retry", method, path)
 }
 
 // Health queries GET /api/health.
@@ -876,18 +1124,20 @@ func readSSEFrames(ctx context.Context, r io.Reader, onFrame func(sseFrame) (sto
 	}
 }
 
-func (c *DaemonClient) openSSE(ctx context.Context, path, lastEventID string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.baseURL+path, nil)
+func (c *DaemonClient) openSSE(ctx context.Context, path, lastEventID string) (resp *http.Response, baseURL, token string, err error) {
+	baseURL, token = c.connectionSnapshot()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
 	if err != nil {
-		return nil, err
+		return nil, baseURL, token, err
 	}
 	req.Header.Set("Accept", "text/event-stream")
 	req.Header.Set("Cache-Control", "no-cache")
-	req.Header.Set("X-Sidecar-Token", c.token)
+	req.Header.Set("X-Sidecar-Token", token)
 	if strings.TrimSpace(lastEventID) != "" {
 		req.Header.Set("Last-Event-ID", lastEventID)
 	}
-	return c.sseClient.Do(req)
+	resp, err = c.sseClient.Do(req)
+	return resp, baseURL, token, err
 }
 
 func (c *DaemonClient) sseReconnectDelay(kind string, retryDelay time.Duration) (delay, nextRetry time.Duration) {
@@ -917,10 +1167,14 @@ func (c *DaemonClient) RunEventStream(ctx context.Context, onEvent func(SSEEvent
 		if onStatus != nil {
 			onStatus("connecting")
 		}
-		resp, err := c.openSSE(ctx, "/api/events?include_new=1", lastID)
+		resp, baseURL, token, err := c.openSSE(ctx, "/api/events?include_new=1", lastID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if c.rediscover(ctx, baseURL, token) {
+				retryDelay = c.eventBaseBackoff
+				continue
 			}
 			if onStatus != nil {
 				onStatus("polling")
@@ -934,6 +1188,10 @@ func (c *DaemonClient) RunEventStream(ctx context.Context, onEvent func(SSEEvent
 		ct := strings.ToLower(resp.Header.Get("Content-Type"))
 		if resp.StatusCode != http.StatusOK || !strings.Contains(ct, "text/event-stream") {
 			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusUnauthorized && ctx.Err() == nil && c.rediscover(ctx, baseURL, token) {
+				retryDelay = c.eventBaseBackoff
+				continue
+			}
 			if onStatus != nil {
 				if resp.StatusCode == http.StatusUnauthorized {
 					onStatus("unauthorized")
@@ -983,8 +1241,9 @@ func (c *DaemonClient) RunEventStream(ctx context.Context, onEvent func(SSEEvent
 }
 
 // RunWakeStream maintains the SSE subscription to GET /api/sessions/{conv_id}/wakes,
-// acknowledges delivered wakes via POST /api/sessions/{conv_id}/wakes/{id}/ack,
-// and handles recycle/evicted reconnect backoff until ctx is cancelled.
+// delivers wakes to onWake without prematurely acknowledging them (callers invoke
+// AckWake once delivery succeeds), and handles recycle/evicted reconnect backoff
+// until ctx is cancelled.
 func (c *DaemonClient) RunWakeStream(ctx context.Context, convID string, onWake func(WakeEvent), onStatus func(string)) {
 	if c == nil || strings.TrimSpace(convID) == "" {
 		return
@@ -997,10 +1256,14 @@ func (c *DaemonClient) RunWakeStream(ctx context.Context, convID string, onWake 
 		if onStatus != nil {
 			onStatus("connecting")
 		}
-		resp, err := c.openSSE(ctx, streamPath, lastID)
+		resp, baseURL, token, err := c.openSSE(ctx, streamPath, lastID)
 		if err != nil {
 			if ctx.Err() != nil {
 				return
+			}
+			if c.rediscover(ctx, baseURL, token) {
+				retryDelay = c.eventBaseBackoff
+				continue
 			}
 			if onStatus != nil {
 				onStatus("reconnecting")
@@ -1014,10 +1277,17 @@ func (c *DaemonClient) RunWakeStream(ctx context.Context, convID string, onWake 
 		ct := strings.ToLower(resp.Header.Get("Content-Type"))
 		if resp.StatusCode != http.StatusOK || !strings.Contains(ct, "text/event-stream") {
 			_ = resp.Body.Close()
+			if resp.StatusCode == http.StatusUnauthorized && ctx.Err() == nil && c.rediscover(ctx, baseURL, token) {
+				retryDelay = c.eventBaseBackoff
+				continue
+			}
 			if onStatus != nil {
-				if resp.StatusCode == http.StatusNotFound {
+				switch resp.StatusCode {
+				case http.StatusNotFound:
 					onStatus("unsupported")
-				} else {
+				case http.StatusUnauthorized:
+					onStatus("unauthorized")
+				default:
 					onStatus("reconnecting")
 				}
 			}
@@ -1052,11 +1322,6 @@ func (c *DaemonClient) RunWakeStream(ctx context.Context, convID string, onWake 
 			}
 			if wk.ConversationID == "" {
 				wk.ConversationID = convID
-			}
-			if ackID := wk.EffectiveID(); ackID != "" {
-				ackCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-				_ = c.AckWake(ackCtx, convID, ackID)
-				cancel()
 			}
 			if onWake != nil {
 				onWake(wk)

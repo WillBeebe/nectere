@@ -6,7 +6,7 @@ Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for Claud
 
 `DefaultClaudeEscalationLadder = ["haiku", "sonnet", "opus"]`:
 
-1. **Stage 1 Warm Recon (`trivial`):** `haiku` (`micro-shard-scout` / `context-compactor-reducer` use `model: haiku`, `effort: low`, `permissionMode: plan`, `disallowedTools: Edit, Write, NotebookEdit`) — atomic `<=3`-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or critical witness verification here.
+1. **Stage 1 Warm Recon (`trivial`):** `haiku` (`micro-shard-scout` / `context-compactor-reducer` use `model: haiku`, `effort: low`, `disallowedTools: Edit, Write, NotebookEdit`) — atomic `<=3`-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or critical witness verification here.
 2. **Stage 2 Standard Execution (`standard` & untagged non-read-only):** `sonnet` (`effort: medium`, `model: inherit` on `agents/*.md`).
 3. **Stage 3 Complex Build & Synthesis (`complex`):** `opus` (`effort: medium`; `annealing_mode: "balanced"` and `auto_depth_decay: true` step child swarms down cleanly at `depth >= 3`).
 4. **Stage 4 Critical & Verification (`critical` / verifiers):** `opus` (`effort: high`) for critical workers; standalone verifiers pick distinct Claude checkpoints (`haiku` / `sonnet` / `opus` via `InferClaudeCheckpoint`) or escalate to remote cross-family Comlink v3 `verifier_farm` peers (`antigravity`, `opencode`, `cursor`, `codex`) when `require_strict_cross_family: true`.

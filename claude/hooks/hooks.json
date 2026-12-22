@@ -3,7 +3,7 @@
   "hooks": {
     "PostToolUse": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|mcp__.*nectere.*|.*nex_.*",
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|Bash)$|^mcp__.*nectere.*__nex_[a-z_]+$|^nex_[a-z_]+$",
         "hooks": [
           {
             "type": "command",
@@ -15,7 +15,7 @@
     ],
     "PostToolUseFailure": [
       {
-        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|mcp__.*nectere.*|.*nex_.*",
+        "matcher": "^(Write|Edit|MultiEdit|NotebookEdit|Bash)$|^mcp__.*nectere.*__nex_[a-z_]+$|^nex_[a-z_]+$",
         "hooks": [
           {
             "type": "command",
@@ -27,7 +27,7 @@
     ],
     "PreToolUse": [
       {
-        "matcher": "mcp__.*nectere.*|.*nex_.*",
+        "matcher": "^mcp__.*nectere.*__nex_[a-z_]+$|^nex_[a-z_]+$",
         "hooks": [
           {
             "type": "command",

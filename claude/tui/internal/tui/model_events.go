@@ -200,8 +200,8 @@ func (m *Model) handleTurnEvent(ev claudebidi.TurnEvent) []tea.Cmd {
 				}
 			}
 		}
-		if ev.TotalCostUSD > 0 {
-			m.totalCostUSD += ev.TotalCostUSD
+		if ev.TotalCostUSD > m.totalCostUSD {
+			m.totalCostUSD = ev.TotalCostUSD
 		}
 		if ev.Usage != nil {
 			m.lastUsage = ev.Usage
@@ -232,11 +232,9 @@ func (m *Model) handleTurnEvent(ev claudebidi.TurnEvent) []tea.Cmd {
 		if m.daemon != nil {
 			cmds = append(cmds, m.loadInitialSwarmCmd())
 		}
-		// Auto-flush next wake from FIFO queue when idle.
-		if !m.cfg.NoWake && len(m.wakeQueue) > 0 && m.activeModal == ModalNone && m.bidi != nil {
-			next := m.wakeQueue[0]
-			m.wakeQueue = m.wakeQueue[1:]
-			cmds = append(cmds, m.injectWakeCmd(next))
+		// Auto-flush next queued user prompt (priority) or wake when idle.
+		if nextCmd := m.drainNextQueuedCmd(); nextCmd != nil {
+			cmds = append(cmds, nextCmd)
 		}
 	}
 	return cmds
@@ -289,7 +287,17 @@ func (m *Model) handleSSEEvent(ev SSEEvent) []tea.Cmd {
 	return nil
 }
 
-func (m *Model) handleWake(w WakeEvent) []tea.Cmd {
+func (m *Model) handleWake(msg WakeMsg) []tea.Cmd {
+	w := msg.Wake
+	convID := firstNonEmptyStr(msg.ConvID, w.ConversationID, m.cfg.ConvID)
+	ackID := firstNonEmptyStr(msg.AckID, w.EffectiveID())
+	if w.ConversationID == "" {
+		w.ConversationID = convID
+	}
+	if w.EffectiveID() == "" && ackID != "" {
+		w.ID = ackID
+	}
+
 	key := w.DedupKey()
 	if key != "" {
 		if _, dup := m.seenWakeKeys[key]; dup {
@@ -311,6 +319,9 @@ func (m *Model) handleWake(w WakeEvent) []tea.Cmd {
 
 	if m.cfg.NoWake {
 		m.setToast("[wake] "+trimRunes(w.EffectivePrompt(), 60)+" (toast-only)", false)
+		if cmd := m.ackWakeCmd(convID, ackID); cmd != nil {
+			return []tea.Cmd{cmd}
+		}
 		return nil
 	}
 
@@ -320,6 +331,21 @@ func (m *Model) handleWake(w WakeEvent) []tea.Cmd {
 	m.wakeQueue = append(m.wakeQueue, w)
 	m.setToast(fmt.Sprintf("[wake] queued (%d pending)", len(m.wakeQueue)), false)
 	return nil
+}
+
+func (m *Model) ackWakeCmd(convID, ackID string) tea.Cmd {
+	d := m.daemon
+	cid := strings.TrimSpace(convID)
+	aid := strings.TrimSpace(ackID)
+	if d == nil || cid == "" || aid == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = d.AckWake(ctx, cid, aid)
+		return nil
+	}
 }
 
 func (m *Model) injectWakeCmd(w WakeEvent) tea.Cmd {
@@ -336,7 +362,9 @@ func (m *Model) injectWakeCmd(w WakeEvent) tea.Cmd {
 		Timestamp: m.now(),
 	})
 	m.refreshChatViewport(true)
-	return m.sendPromptCmd(prompt, true)
+	convID := firstNonEmptyStr(w.ConversationID, m.cfg.ConvID)
+	ackID := w.EffectiveID()
+	return m.sendPromptInternal(prompt, true, convID, ackID)
 }
 
 func formatWakeBanner(w WakeEvent) string {
@@ -361,7 +389,42 @@ func formatWakeBanner(w WakeEvent) string {
 	return prefix + " — " + body
 }
 
+func (m *Model) submitUserPrompt(raw string) tea.Cmd {
+	if m.bidi == nil {
+		m.setToast("Claude session unavailable", true)
+		return nil
+	}
+	if m.turnBusy {
+		m.promptQueue = append(m.promptQueue, raw)
+		m.setToast(fmt.Sprintf("Prompt queued (%d pending)", len(m.promptQueue)), false)
+		return nil
+	}
+	return m.sendPromptCmd(raw, false)
+}
+
+func (m *Model) drainNextQueuedCmd() tea.Cmd {
+	if m.turnBusy || m.activeModal != ModalNone || m.bidi == nil {
+		return nil
+	}
+	if len(m.promptQueue) > 0 {
+		next := m.promptQueue[0]
+		m.promptQueue = m.promptQueue[1:]
+		return m.sendPromptCmd(next, false)
+	}
+	if !m.cfg.NoWake && len(m.wakeQueue) > 0 {
+		next := m.wakeQueue[0]
+		m.wakeQueue = m.wakeQueue[1:]
+		return m.injectWakeCmd(next)
+	}
+	return nil
+}
+
 func (m *Model) sendPromptCmd(text string, isWake bool) tea.Cmd {
+	return m.sendPromptInternal(text, isWake, "", "")
+}
+
+func (m *Model) sendPromptInternal(text string, isWake bool, ackConvID, ackID string) tea.Cmd {
+	wasBusy := m.turnBusy
 	m.turnBusy = true
 	if !isWake {
 		m.appendChatItem(ChatItem{
@@ -375,20 +438,29 @@ func (m *Model) sendPromptCmd(text string, isWake bool) tea.Cmd {
 		m.refreshChatViewport(true)
 	}
 	bidi := m.bidi
-	return func() tea.Msg {
+	daemon := m.daemon
+	sendCmd := func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		if err := bidi.SendUserMessage(ctx, text); err != nil {
 			return BidiDoneMsg{Err: err}
 		}
+		if isWake && daemon != nil && ackConvID != "" && ackID != "" {
+			ackCtx, ackCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = daemon.AckWake(ackCtx, ackConvID, ackID)
+			ackCancel()
+		}
 		return nil
 	}
+	if !wasBusy {
+		return tea.Batch(sendCmd, m.spinner.Tick)
+	}
+	return sendCmd
 }
 
 func (m *Model) allowCurrentControl(sessionAllow bool) tea.Cmd {
 	if len(m.controlQueue) == 0 {
-		m.activeModal = ModalNone
-		return nil
+		return m.advanceModalQueue()
 	}
 	ev := m.controlQueue[0]
 	m.controlQueue = m.controlQueue[1:]
@@ -402,14 +474,17 @@ func (m *Model) allowCurrentControl(sessionAllow bool) tea.Cmd {
 	if sessionAllow && len(ev.PermissionSuggestions) > 0 {
 		dec.UpdatedPermissions = ev.PermissionSuggestions
 	}
-	m.advanceModalQueue()
-	return m.respondControlCmd(ev.RequestID, dec)
+	nextCmd := m.advanceModalQueue()
+	respCmd := m.respondControlCmd(ev.RequestID, dec)
+	if nextCmd != nil {
+		return tea.Batch(respCmd, nextCmd)
+	}
+	return respCmd
 }
 
 func (m *Model) denyCurrentControl(reason string) tea.Cmd {
 	if len(m.controlQueue) == 0 {
-		m.activeModal = ModalNone
-		return nil
+		return m.advanceModalQueue()
 	}
 	ev := m.controlQueue[0]
 	m.controlQueue = m.controlQueue[1:]
@@ -418,24 +493,29 @@ func (m *Model) denyCurrentControl(reason string) tea.Cmd {
 		Message:   reason,
 		ToolUseID: ev.CallID,
 	}
-	m.advanceModalQueue()
-	return m.respondControlCmd(ev.RequestID, dec)
+	nextCmd := m.advanceModalQueue()
+	respCmd := m.respondControlCmd(ev.RequestID, dec)
+	if nextCmd != nil {
+		return tea.Batch(respCmd, nextCmd)
+	}
+	return respCmd
 }
 
-func (m *Model) advanceModalQueue() {
+func (m *Model) advanceModalQueue() tea.Cmd {
 	if len(m.controlQueue) > 0 {
 		m.activeModal = ModalCanUseTool
 		m.modalBtnIdx = 0
-		return
+		return nil
 	}
 	if m.pendingAttention != nil {
 		m.activeModal = ModalAttention
-		return
+		return nil
 	}
 	m.activeModal = ModalNone
 	if m.focus == PaneChat {
 		m.composer.Focus()
 	}
+	return m.drainNextQueuedCmd()
 }
 
 func (m *Model) maybePromptPendingAttention() {
@@ -513,7 +593,11 @@ func (m *Model) startStreamsOnce() {
 		})
 		if convID := strings.TrimSpace(m.cfg.ConvID); convID != "" {
 			go d.RunWakeStream(ctx, convID, func(wk WakeEvent) {
-				send(WakeMsg{Wake: wk})
+				send(WakeMsg{
+					Wake:   wk,
+					ConvID: firstNonEmptyStr(wk.ConversationID, convID),
+					AckID:  wk.EffectiveID(),
+				})
 			}, func(st string) {
 				send(WakeStatusMsg{Status: st})
 			})

@@ -909,7 +909,7 @@ func TestExistingHostManifests_NoUnsupportedEventsAndTruthfulGaps(t *testing.T) 
 	if err := json.Unmarshal(claudeRaw, &claudeDoc); err != nil {
 		t.Fatalf("parse claude/hooks/hooks.json: %v", err)
 	}
-	if pre := claudeDoc.Hooks["PreToolUse"]; len(pre) != 1 || pre[0].Matcher != `mcp__.*nectere.*|.*nex_.*` {
+	if pre := claudeDoc.Hooks["PreToolUse"]; len(pre) != 1 || pre[0].Matcher != `^mcp__.*nectere.*__nex_[a-z_]+$|^nex_[a-z_]+$` {
 		t.Fatalf("claude PreToolUse auth matcher unexpectedly changed: %+v", pre)
 	}
 

@@ -61,13 +61,20 @@ func SafeTUISlug(convID string) string {
 // workspaceHeaderValue returns the absolute, cleaned workspace directory to
 // send as X-Nectere-Workspace, or "" when dir is unusable as a header value.
 // Paths containing "${" are skipped because Claude expands that syntax in
-// mcp.json header values.
+// mcp.json header values. Any byte outside printable ASCII (0x20..0x7e) is
+// rejected so Node/undici fetch headers do not fail with ByteString errors.
 func workspaceHeaderValue(dir string) string {
 	dir = strings.TrimSpace(dir)
-	if dir == "" || !filepath.IsAbs(dir) || strings.Contains(dir, "${") || strings.ContainsAny(dir, "\r\n\x00") {
+	if dir == "" || !filepath.IsAbs(dir) || strings.Contains(dir, "${") {
 		return ""
 	}
-	return filepath.Clean(dir)
+	clean := filepath.Clean(dir)
+	for i := 0; i < len(clean); i++ {
+		if b := clean[i]; b < 0x20 || b > 0x7e {
+			return ""
+		}
+	}
+	return clean
 }
 
 // PrepareTUIConfigDir stages a 0700 <DataDir>/claude-tui/<slug>/ directory

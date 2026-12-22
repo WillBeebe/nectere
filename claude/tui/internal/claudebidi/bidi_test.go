@@ -97,6 +97,28 @@ func TestRejectsBypassPermissionsAsRoot(t *testing.T) {
 	}
 }
 
+func TestStartBidiSession_RejectsResumeWithoutSessionID(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name      string
+		sessionID string
+	}{
+		{"empty", ""},
+		{"whitespace", "   \t\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := StartBidiSession(ctx, BidiConfig{
+				Binary:    "/bin/true",
+				Resume:    true,
+				SessionID: tc.sessionID,
+			})
+			if !errors.Is(err, ErrResumeRequiresSessionID) {
+				t.Fatalf("expected ErrResumeRequiresSessionID, got %v", err)
+			}
+		})
+	}
+}
+
 func TestPrepareTUIConfigDirAndSymlinkGuards(t *testing.T) {
 	dataDir := filepath.Join(t.TempDir(), "data")
 	const rawSecret = "secret-sidecar-token-xyz"
@@ -343,6 +365,23 @@ func main() {
 						},
 					},
 				})
+			case content == "ask-unsupported-control":
+				emit(map[string]any{
+					"type":       "control_request",
+					"request_id": "ctrl-hook-1",
+					"request": map[string]any{
+						"subtype": "hook_callback",
+						"input": map[string]any{
+							"hook_event_name": "PreToolUse",
+						},
+					},
+				})
+			case content == "ask-empty-control":
+				emit(map[string]any{
+					"type":       "control_request",
+					"request_id": "ctrl-empty-1",
+					"request":    map[string]any{},
+				})
 			case content == "hang-for-interrupt":
 				emit(map[string]any{
 					"type": "stream_event",
@@ -409,6 +448,28 @@ func main() {
 		case "control_response":
 			respWrap, _ := frame["response"].(map[string]any)
 			reqID, _ := respWrap["request_id"].(string)
+			respSub, _ := respWrap["subtype"].(string)
+			if respSub == "error" {
+				errStr, _ := respWrap["error"].(string)
+				emit(map[string]any{
+					"type": "assistant",
+					"message": map[string]any{
+						"id": "ctrl-err-" + reqID,
+						"content": []any{
+							map[string]any{
+								"type": "text",
+								"text": fmt.Sprintf("CTRL_ERR|%s|%s|%s", reqID, respSub, errStr),
+							},
+						},
+					},
+				})
+				emit(map[string]any{
+					"type":    "result",
+					"subtype": "success",
+					"result":  "handled-error-" + reqID,
+				})
+				continue
+			}
 			inner, _ := respWrap["response"].(map[string]any)
 			behavior, _ := inner["behavior"].(string)
 			upd, _ := inner["updatedInput"].(map[string]any)
@@ -738,4 +799,64 @@ func TestStreamParser_ToolInputDeltaResultAndRateLimit(t *testing.T) {
 	if len(evs) != 1 || evs[0].Type != "rate_limit" || !evs[0].IsRateLimit || !evs[0].IsError {
 		t.Fatalf("expected rate_limit error event, got %+v", evs)
 	}
+}
+
+func TestBidiSession_AutoRepliesErrorOnUnhandledControlRequest(t *testing.T) {
+	stubBin := buildFakeClaudeStub(t)
+	ctx := context.Background()
+
+	sess, err := StartBidiSession(ctx, BidiConfig{
+		Binary:        stubBin,
+		SessionID:     "sess-ctrl-err",
+		ShutdownGrace: 300 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatalf("StartBidiSession: %v", err)
+	}
+	defer func() { _ = sess.Close() }()
+
+	_ = waitEvent(t, sess.Events(), func(ev TurnEvent) bool {
+		return ev.Type == "system" && ev.Subtype == "init"
+	})
+
+	// 1. Named unsupported subtype ("hook_callback").
+	if err := sess.SendUserMessage(ctx, "ask-unsupported-control"); err != nil {
+		t.Fatalf("SendUserMessage(ask-unsupported-control): %v", err)
+	}
+	errEv := waitEvent(t, sess.Events(), func(ev TurnEvent) bool {
+		return ev.Type == "assistant" && strings.HasPrefix(ev.Text, "CTRL_ERR|")
+	})
+	if !strings.HasPrefix(errEv.Text, "CTRL_ERR|ctrl-hook-1|error|") || !strings.Contains(errEv.Text, "hook_callback") {
+		t.Fatalf("unexpected CTRL_ERR response: %q", errEv.Text)
+	}
+	_ = waitEvent(t, sess.Events(), func(ev TurnEvent) bool {
+		return ev.Type == "result" && ev.Text == "handled-error-ctrl-hook-1"
+	})
+
+	// 2. Empty/missing subtype.
+	if err := sess.SendUserMessage(ctx, "ask-empty-control"); err != nil {
+		t.Fatalf("SendUserMessage(ask-empty-control): %v", err)
+	}
+	errEv2 := waitEvent(t, sess.Events(), func(ev TurnEvent) bool {
+		return ev.Type == "assistant" && strings.HasPrefix(ev.Text, "CTRL_ERR|ctrl-empty-1|")
+	})
+	if !strings.HasPrefix(errEv2.Text, "CTRL_ERR|ctrl-empty-1|error|") {
+		t.Fatalf("unexpected CTRL_ERR response for empty subtype: %q", errEv2.Text)
+	}
+	_ = waitEvent(t, sess.Events(), func(ev TurnEvent) bool {
+		return ev.Type == "result" && ev.Text == "handled-error-ctrl-empty-1"
+	})
+
+	// Verify pendingControls did not leak entries for unsupported control_request frames.
+	sess.pendingMu.Lock()
+	leaked := len(sess.pendingControls)
+	sess.pendingMu.Unlock()
+	if leaked != 0 {
+		t.Fatalf("expected 0 pendingControls entries, got %d", leaked)
+	}
+
+	if err := sess.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	<-sess.Done()
 }

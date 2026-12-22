@@ -90,6 +90,7 @@ type cliOptions struct {
 	ExtraMCPConfigs []string
 	DisableAllHooks bool
 	NoWake          bool
+	NoMouse         bool
 	Version         bool
 	InitialPrompt   string
 }
@@ -111,7 +112,7 @@ func parseCLIOptions(args []string, stderr io.Writer) (*cliOptions, error) {
 	fs.StringVar(&opts.RuntimeFile, "runtime-file", "", "Path to daemon runtime.json")
 	fs.BoolVar(&opts.NoDaemon, "no-daemon", false, "Do not spawn daemon via dag-ctl; read existing runtime.json or run offline")
 	fs.StringVar(&opts.SessionID, "session-id", "", "Explicit Claude session/conversation UUID")
-	fs.Var(&resumeVal, "resume", "Resume existing Claude session (boolean or --resume=<session-id>)")
+	fs.Var(&resumeVal, "resume", "Resume existing Claude session (requires session ID via --resume=<id>, --resume <id>, or --session-id <id>)")
 	fs.StringVar(&opts.ForkFrom, "fork-from", "", "Fork a new session from an existing Claude session ID")
 	fs.StringVar(&opts.SwarmID, "swarm", "", "Initial Nectere swarm ID to inspect")
 	fs.StringVar(&opts.Model, "model", "", "Claude model alias or full name")
@@ -123,6 +124,7 @@ func parseCLIOptions(args []string, stderr io.Writer) (*cliOptions, error) {
 	fs.Var(&extraMCP, "extra-mcp-config", "Additional --mcp-config file path (repeatable)")
 	fs.BoolVar(&opts.DisableAllHooks, "disable-all-hooks", false, "Stage settings.json with disableAllHooks=true")
 	fs.BoolVar(&opts.NoWake, "no-wake", false, "Show coordinator wakes as toasts without auto-injecting prompts")
+	fs.BoolVar(&opts.NoMouse, "no-mouse", false, "Disable terminal mouse capture so native text selection works without Shift-drag")
 	fs.BoolVar(&opts.Version, "version", false, "Print version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -143,7 +145,22 @@ func parseCLIOptions(args []string, stderr io.Writer) (*cliOptions, error) {
 			opts.InitialPrompt = strings.TrimSpace(strings.Join(rest, " "))
 		}
 	}
+	if opts.Resume && strings.TrimSpace(opts.SessionID) == "" && strings.TrimSpace(opts.ForkFrom) == "" {
+		err := fmt.Errorf("--resume requires a session ID (use --resume <session-id>, --resume=<session-id>, or --session-id <id>)")
+		if stderr != nil {
+			_, _ = fmt.Fprintf(stderr, "nectere-tui: %v\n", err)
+		}
+		return nil, err
+	}
 	return opts, nil
+}
+
+func buildProgramOptions(opts *cliOptions) []tea.ProgramOption {
+	progOpts := []tea.ProgramOption{tea.WithAltScreen()}
+	if opts == nil || !opts.NoMouse {
+		progOpts = append(progOpts, tea.WithMouseCellMotion())
+	}
+	return progOpts
 }
 
 func runMain(args []string, stdout, stderr io.Writer) int {
@@ -297,7 +314,7 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		InitialPrompt:  opts.InitialPrompt,
 	}, bidi, daemon)
 
-	prog := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
+	prog := tea.NewProgram(model, buildProgramOptions(opts)...)
 
 	sigCh := make(chan os.Signal, 2)
 	signal.Notify(sigCh, syscall.SIGTERM, syscall.SIGHUP)

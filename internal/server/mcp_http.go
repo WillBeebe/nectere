@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -404,15 +405,54 @@ const (
 	HeaderConvWorkspace = "X-Nectere-Workspace"
 )
 
+func isWindowsDriveAbs(p string) bool {
+	return len(p) >= 3 &&
+		((p[0] >= 'A' && p[0] <= 'Z') || (p[0] >= 'a' && p[0] <= 'z')) &&
+		p[1] == ':' &&
+		(p[2] == '\\' || p[2] == '/')
+}
+
+func cleanWindowsDriveAbs(p string) string {
+	return p[:2] + path.Clean(strings.ReplaceAll(p[2:], "\\", "/"))
+}
+
 // convWorkspaceHeader returns the cleaned absolute path from a single
-// X-Nectere-Workspace header, or "" when it is absent, repeated or malformed.
+// X-Nectere-Workspace header, or "" when it is absent, repeated, or malformed.
+// Accepts raw POSIX absolute paths, raw Windows drive absolute paths
+// (C:\... / C:/...), and local ASCII percent-encoded file:// URIs.
 func convWorkspaceHeader(r *http.Request) string {
 	vals := r.Header.Values(HeaderConvWorkspace)
 	if len(vals) != 1 {
 		return ""
 	}
 	p := strings.TrimSpace(vals[0])
-	if p == "" || len(p) > 4096 || strings.ContainsAny(p, "\r\n\x00") || !filepath.IsAbs(p) {
+	if p == "" || len(p) > 4096 || strings.ContainsAny(p, "\r\n\x00") {
+		return ""
+	}
+	if len(p) >= 7 && strings.EqualFold(p[:7], "file://") {
+		u, err := url.Parse(p)
+		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+			return ""
+		}
+		if u.Host != "" && !strings.EqualFold(u.Host, "localhost") {
+			return ""
+		}
+		decoded := u.Path
+		if decoded == "" || len(decoded) > 4096 || strings.ContainsAny(decoded, "\r\n\x00") {
+			return ""
+		}
+		if len(decoded) >= 4 && decoded[0] == '/' && isWindowsDriveAbs(decoded[1:]) {
+			return cleanWindowsDriveAbs(decoded[1:])
+		}
+		if !strings.HasPrefix(decoded, "/") {
+			return ""
+		}
+		return path.Clean(decoded)
+	}
+	if isWindowsDriveAbs(p) {
+		return cleanWindowsDriveAbs(p)
+	}
+	if !filepath.IsAbs(p) {
 		return ""
 	}
 	return filepath.Clean(p)
@@ -584,8 +624,10 @@ func (s *Server) bindConvHeaderToMCPArgs(r *http.Request, toolName string, rawAr
 	args[activeconv.CallerStepField] = 0
 	args[activeconv.CallerSigField] = activeconv.SignCaller(signKey, vc.ConvID, 0, normTool)
 	if vc.Workspace != "" && (normTool == "nex_swarm_init" || normTool == "nex_workspace") {
-		if _, exists := args["workspace_uris"]; !exists {
-			args["workspace_uris"] = []string{"file://" + filepath.ToSlash(vc.Workspace)}
+		if !mcp.HasWorkspaceURIs(args) {
+			if uri := mcp.PathToFileURI(vc.Workspace); uri != "" {
+				args["workspace_uris"] = []string{uri}
+			}
 		}
 	}
 	return args, ""

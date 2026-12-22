@@ -20,12 +20,31 @@ func TestResolveBridgeSessionID(t *testing.T) {
 		mcpReq(t, resolveBridgeSessionID() == "019b-grok-session", "got %q", resolveBridgeSessionID())
 	})
 
-	t.Run("stable per-host default without host session", func(t *testing.T) {
-		t.Setenv(envMCPSessionIdentity, "auto")
+	t.Run("fresh per-process random default for claude without host session", func(t *testing.T) {
 		t.Setenv("GROK_SESSION_ID", "")
 		t.Setenv(envNectereHost, "claude")
+		for _, mode := range []string{"", "auto", "on", "1"} {
+			t.Setenv(envMCPSessionIdentity, mode)
+			a, b := resolveBridgeSessionID(), resolveBridgeSessionID()
+			mcpReq(t, a != b, "mode=%q: expected distinct per-process IDs, got identical %q", mode, a)
+			for _, id := range []string{a, b} {
+				mcpReq(t, strings.HasPrefix(id, "mcp-bridge-claude-") && mcp.NormalizeBridgeSessionID(id) == id, "mode=%q: got %q", mode, id)
+				mcpReq(t, len(strings.TrimPrefix(id, "mcp-bridge-claude-")) == 32, "mode=%q: expected 32 hex chars in %q", mode, id)
+			}
+		}
+	})
+
+	t.Run("opt-in stable deterministic per-host fallback", func(t *testing.T) {
+		t.Setenv("GROK_SESSION_ID", "")
+		t.Setenv(envNectereHost, "claude")
+		t.Setenv(envMCPSessionIdentity, "stable")
 		a, b := resolveBridgeSessionID(), resolveBridgeSessionID()
 		mcpReq(t, a == b && strings.HasPrefix(a, "mcp-bridge-claude-") && mcp.NormalizeBridgeSessionID(a) == a, "got %q / %q", a, b)
+		mcpReq(t, len(strings.TrimPrefix(a, "mcp-bridge-claude-")) == 16, "expected 16 hex chars in %q", a)
+
+		t.Setenv(envMCPSessionIdentity, "STABLE")
+		mcpReq(t, resolveBridgeSessionID() == a, "stable mode should be case-insensitive")
+
 		t.Setenv(envNectereHost, "cursor")
 		c := resolveBridgeSessionID()
 		mcpReq(t, c != a && strings.HasPrefix(c, "mcp-bridge-cursor-"), "per-host ids must differ: %q vs %q", a, c)
@@ -37,6 +56,10 @@ func TestResolveBridgeSessionID(t *testing.T) {
 		t.Setenv(envNectereHost, "we ird/host")
 		got := resolveBridgeSessionID()
 		mcpReq(t, strings.HasPrefix(got, "mcp-bridge-auto-") && mcp.NormalizeBridgeSessionID(got) == got, "got %q", got)
+
+		t.Setenv(envMCPSessionIdentity, "stable")
+		stableA, stableB := resolveBridgeSessionID(), resolveBridgeSessionID()
+		mcpReq(t, stableA == stableB && strings.HasPrefix(stableA, "mcp-bridge-auto-") && mcp.NormalizeBridgeSessionID(stableA) == stableA, "got %q / %q", stableA, stableB)
 	})
 
 	t.Run("disabled", func(t *testing.T) {

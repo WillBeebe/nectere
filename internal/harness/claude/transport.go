@@ -314,12 +314,18 @@ func filterClaudeEnv(env []string) []string {
 // Plan mode prevents a leased worker from submitting its result. Only a
 // worker with a scoped MCP configuration and execution token gets reporting
 // tools. The daemon still checks the role and lease on each request.
-const readOnlyAllowedTools = "Read,Grep,Glob,LS," +
-	"mcp__nectere__nex_swarm_status,mcp__nectere__nex_board_read,mcp__nectere__nex_blackboard_query," +
-	"mcp__nectere__nex_artifact_read,mcp__nectere__nex_wait," +
-	"mcp__nectere__nex_work_report,mcp__nectere__nex_witness_review"
+const readOnlyAllowedTools = "Read,Grep,Glob," +
+	"mcp__nectere__nex_swarm_status,mcp__nectere__nex_board_read,mcp__nectere__nex_board_post," +
+	"mcp__nectere__nex_blackboard_query,mcp__nectere__nex_artifact_read,mcp__nectere__nex_wait," +
+	"mcp__nectere__nex_work_report,mcp__nectere__nex_witness_review,mcp__nectere__nex_verify_run," +
+	"mcp__nectere__nex_accord_vote,mcp__nectere__nex_accord_attest,mcp__nectere__nex_accord_propose," +
+	"mcp__nectere__nex_codex,mcp__nectere__nex_fari,mcp__nectere__nex_scriptum,mcp__nectere__nex_workspace"
 
-func resolveEffectivePermissionMode(req TurnRequest) (mode, disallowedTools, allowedTools string) {
+// rootDefaultWorkerAllowedTools is used with --permission-mode dontAsk when
+// running headless as uid=0 (where Claude CLI disallows bypassPermissions).
+const rootDefaultWorkerAllowedTools = "Bash,Edit,Write,NotebookEdit,Read,Grep,Glob,WebFetch,WebSearch,mcp__nectere"
+
+func resolveEffectivePermissionMode(req TurnRequest, euid int) (mode, disallowedTools, allowedTools string) {
 	if isStrictPolicy(req.ApprovalPolicy) {
 		return "plan", "Edit,Write,NotebookEdit", ""
 	}
@@ -334,9 +340,10 @@ func resolveEffectivePermissionMode(req TurnRequest) (mode, disallowedTools, all
 	if raw == "" {
 		// Headless workers can't answer permission prompts, so no mode means
 		// every write and MCP call is denied. Default to the documented yolo
-		// policy; root can't use bypassPermissions, so fall back to acceptEdits.
-		if os.Geteuid() == 0 {
-			return "acceptEdits", "", ""
+		// policy; root can't use bypassPermissions, so fall back to dontAsk
+		// with an explicit worker tool allowlist (including mcp__nectere).
+		if euid == 0 {
+			return "dontAsk", "", rootDefaultWorkerAllowedTools
 		}
 		return "bypassPermissions", "", ""
 	}
@@ -366,6 +373,10 @@ func validatePermissionForUID(mode string, euid int) error {
 // BuildCLIArgs constructs the argument vector for `claude -p`.
 // The prompt itself is piped via stdin by StartTurn rather than passed on argv.
 func BuildCLIArgs(req TurnRequest, extraArgs []string) []string {
+	return buildCLIArgs(req, extraArgs, os.Geteuid())
+}
+
+func buildCLIArgs(req TurnRequest, extraArgs []string, euid int) []string {
 	args := []string{
 		"-p",
 		"--output-format", "stream-json",
@@ -421,7 +432,7 @@ func BuildCLIArgs(req TurnRequest, extraArgs []string) []string {
 		args = append(args, "--effort", effort)
 	}
 
-	permMode, disallowed, allowed := resolveEffectivePermissionMode(req)
+	permMode, disallowed, allowed := resolveEffectivePermissionMode(req, euid)
 	if permMode != "" {
 		args = append(args, "--permission-mode", permMode)
 	}
@@ -450,12 +461,13 @@ func (c *CLITransport) StartTurn(ctx context.Context, req TurnRequest) (TurnStre
 		}
 	}
 
-	permMode, _, _ := resolveEffectivePermissionMode(req)
-	if err := validatePermissionForUID(permMode, c.geteuid()); err != nil {
+	euid := c.geteuid()
+	permMode, _, _ := resolveEffectivePermissionMode(req, euid)
+	if err := validatePermissionForUID(permMode, euid); err != nil {
 		return nil, err
 	}
 
-	args := BuildCLIArgs(req, c.cfg.Args)
+	args := buildCLIArgs(req, c.cfg.Args, euid)
 	cmd := exec.Command(c.cfg.Binary, args...)
 	if wd := firstNonEmpty(req.WorkDir, c.cfg.WorkDir); wd != "" {
 		cmd.Dir = wd

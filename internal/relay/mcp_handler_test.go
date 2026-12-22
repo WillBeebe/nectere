@@ -15,6 +15,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -1140,5 +1141,223 @@ func TestRelayMCPHandler_ProfileFilteringAndToolsListChangedSSE(t *testing.T) {
 	}
 	if !foundNotif {
 		t.Fatalf("expected notifications/tools/list_changed over relay SSE stream")
+	}
+}
+
+func TestGETMCPSSEMonotonicIDsAndLastEventIDReplay(t *testing.T) {
+	users := []UserRule{{
+		ID:       "alice",
+		Provider: "mock-oidc",
+		Sub:      "sub-alice",
+		Scopes:   []string{ScopeRead, ScopeCoord},
+		Peers:    []string{"alpha"},
+	}}
+	h := newRelayTestHarness(t, users, nil, true, time.Second)
+
+	tok, _, _ := completeOAuthFlow(t, h.httpClient, h.ts.URL, h.ts.URL+"/peers/alpha/mcp", "mcp:read mcp:coord", "idp-alice")
+	initResp, _ := doMCPPost(t, h.httpClient, h.ts.URL+"/peers/alpha/mcp", tok, "", mcpProtocolVersion20250618, "", map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "initialize",
+	})
+	sessID := initResp.Header.Get(headerMCPSessionID)
+	expectedConv := RelayConvID("alice", sessID)
+
+	type sseFrame struct {
+		id   uint64
+		data string
+	}
+	openSSE := func(lastEventID string) (*http.Response, <-chan sseFrame, context.CancelFunc) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, h.ts.URL+"/peers/alpha/mcp", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+tok)
+		req.Header.Set(headerMCPSessionID, sessID)
+		req.Header.Set("Accept", "text/event-stream")
+		if lastEventID != "" {
+			req.Header.Set("Last-Event-ID", lastEventID)
+		}
+		resp, err := h.httpClient.Do(req)
+		if err != nil {
+			cancel()
+			t.Fatalf("GET SSE failed: %v", err)
+		}
+		if resp.StatusCode != http.StatusOK {
+			cancel()
+			t.Fatalf("unexpected SSE status: %d", resp.StatusCode)
+		}
+		frames := make(chan sseFrame, 32)
+		go func() {
+			defer close(frames)
+			sc := bufio.NewScanner(resp.Body)
+			var curID uint64
+			for sc.Scan() {
+				line := sc.Text()
+				if strings.HasPrefix(line, "id: ") {
+					id, err := strconv.ParseUint(strings.TrimSpace(strings.TrimPrefix(line, "id: ")), 10, 64)
+					if err == nil {
+						curID = id
+					}
+				} else if strings.HasPrefix(line, "data: ") {
+					frames <- sseFrame{id: curID, data: strings.TrimPrefix(line, "data: ")}
+					curID = 0
+				}
+			}
+		}()
+		return resp, frames, cancel
+	}
+	nextFrame := func(ch <-chan sseFrame) sseFrame {
+		t.Helper()
+		select {
+		case f, ok := <-ch:
+			if !ok {
+				t.Fatalf("SSE stream closed unexpectedly")
+			}
+			return f
+		case <-time.After(3 * time.Second):
+			t.Fatalf("timed out waiting for SSE frame")
+			return sseFrame{}
+		}
+	}
+
+	// 1. Connect stream 1 and emit wake from swarm-A with high board seq (42).
+	resp1, frames1, cancel1 := openSSE("")
+	if err := h.op.emitWake(context.Background(), "alpha", swarm.MemberWakeNotification{
+		SwarmID:      "swm-a",
+		MemberName:   "alice",
+		ConvID:       expectedConv,
+		Peer:         "alpha",
+		HostKind:     ComlinkHostKind,
+		Seq:          42,
+		Reason:       "board_post",
+		ActionPrompt: "wake-1",
+	}); err != nil {
+		t.Fatalf("emitWake 1: %v", err)
+	}
+	f1 := nextFrame(frames1)
+	if f1.id != 1 {
+		t.Fatalf("expected monotonic SSE id=1 (not board seq 42), got id=%d data=%s", f1.id, f1.data)
+	}
+	if !strings.Contains(f1.data, `"swm-a"`) || !strings.Contains(f1.data, `"seq":42`) {
+		t.Fatalf("expected board seq 42 preserved in payload, got: %s", f1.data)
+	}
+
+	// 2. Disconnect stream 1; emit wakes from swarm-B (seq 3) and swarm-C (seq 100)
+	// plus a tools/list_changed notification during the disconnect gap.
+	cancel1()
+	resp1.Body.Close()
+
+	if err := h.op.emitWake(context.Background(), "alpha", swarm.MemberWakeNotification{
+		SwarmID:      "swm-b",
+		MemberName:   "alice",
+		ConvID:       expectedConv,
+		Peer:         "alpha",
+		HostKind:     ComlinkHostKind,
+		Seq:          3,
+		Reason:       "board_post",
+		ActionPrompt: "wake-2",
+	}); err != nil {
+		t.Fatalf("emitWake 2: %v", err)
+	}
+	if err := h.op.emitWake(context.Background(), "alpha", swarm.MemberWakeNotification{
+		SwarmID:      "swm-c",
+		MemberName:   "alice",
+		ConvID:       expectedConv,
+		Peer:         "alpha",
+		HostKind:     ComlinkHostKind,
+		Seq:          100,
+		Reason:       "board_post",
+		ActionPrompt: "wake-3",
+	}); err != nil {
+		t.Fatalf("emitWake 3: %v", err)
+	}
+	// Wait briefly for the async Comlink wake frames to be pumped into the session replay buffer.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		h.srv.mcp.sessMu.RLock()
+		s := h.srv.mcp.sessions[sessID]
+		h.srv.mcp.sessMu.RUnlock()
+		s.streamMu.Lock()
+		n := len(s.replay)
+		s.streamMu.Unlock()
+		if n >= 3 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for session replay buffer to record 3 wakes, got %d", n)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	h.srv.mcp.NotifyToolsListChanged()
+
+	// 3. Reconnect with Last-Event-ID: 1 and verify events 2, 3, 4 are replayed in monotonic order.
+	resp2, frames2, cancel2 := openSSE("1")
+	defer func() {
+		cancel2()
+		resp2.Body.Close()
+	}()
+
+	f2 := nextFrame(frames2)
+	f3 := nextFrame(frames2)
+	f4 := nextFrame(frames2)
+	if f2.id != 2 || f3.id != 3 || f4.id != 4 {
+		t.Fatalf("expected strictly monotonic replayed SSE IDs 2,3,4; got %d,%d,%d", f2.id, f3.id, f4.id)
+	}
+	if !strings.Contains(f2.data, `"swm-b"`) || !strings.Contains(f2.data, `"seq":3`) {
+		t.Fatalf("unexpected frame 2: %s", f2.data)
+	}
+	if !strings.Contains(f3.data, `"swm-c"`) || !strings.Contains(f3.data, `"seq":100`) {
+		t.Fatalf("unexpected frame 3: %s", f3.data)
+	}
+	if !strings.Contains(f4.data, `"notifications/tools/list_changed"`) {
+		t.Fatalf("unexpected frame 4: %s", f4.data)
+	}
+
+	// 4. Live wake after replay continues monotonic numbering at id=5.
+	if err := h.op.emitWake(context.Background(), "alpha", swarm.MemberWakeNotification{
+		SwarmID:      "swm-a",
+		MemberName:   "alice",
+		ConvID:       expectedConv,
+		Peer:         "alpha",
+		HostKind:     ComlinkHostKind,
+		Seq:          1,
+		Reason:       "board_post",
+		ActionPrompt: "wake-5",
+	}); err != nil {
+		t.Fatalf("emitWake 5: %v", err)
+	}
+	f5 := nextFrame(frames2)
+	if f5.id != 5 || !strings.Contains(f5.data, `"wake-5"`) || !strings.Contains(f5.data, `"seq":1`) {
+		t.Fatalf("unexpected live frame 5: id=%d data=%s", f5.id, f5.data)
+	}
+}
+
+func TestMCPSessionBoundedReplayEviction(t *testing.T) {
+	sess := &mcpSession{ID: "sess-bound", maxReplay: 3}
+	for i := uint64(1); i <= 5; i++ {
+		sess.publishEvent(sseEvent{ID: i, Data: []byte(fmt.Sprintf(`{"n":%d}`, i))})
+	}
+	subID, _, replay, ok := sess.attachStream(func() {}, 1, true)
+	if !ok {
+		t.Fatalf("expected attachStream to succeed")
+	}
+	defer sess.detachStream(subID)
+	if len(replay) != 3 {
+		t.Fatalf("expected bounded replay of 3 events, got %d", len(replay))
+	}
+	for i, wantID := range []uint64{3, 4, 5} {
+		if replay[i].ID != wantID {
+			t.Fatalf("replay[%d].ID = %d, want %d", i, replay[i].ID, wantID)
+		}
+	}
+	// Reconnecting at the latest ID replays nothing.
+	subID2, _, none, ok := sess.attachStream(func() {}, 5, true)
+	if !ok {
+		t.Fatalf("expected attachStream 2 to succeed")
+	}
+	defer sess.detachStream(subID2)
+	if len(none) != 0 {
+		t.Fatalf("expected 0 replayed events after latest ID, got %d", len(none))
 	}
 }

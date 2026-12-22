@@ -488,13 +488,17 @@ func TestBuildCLIArgsAndPermissionModes(t *testing.T) {
 	} {
 		req := scoped
 		test.change(&req)
-		if mode, _, allow := resolveEffectivePermissionMode(req); mode != "plan" || allow != "" {
+		if mode, _, allow := resolveEffectivePermissionMode(req, 1000); mode != "plan" || allow != "" {
 			t.Fatalf("%s: mode %q allowed %q", test.name, mode, allow)
 		}
 	}
-	wantTools := "Read,Grep,Glob,LS,mcp__nectere__nex_swarm_status,mcp__nectere__nex_board_read,mcp__nectere__nex_blackboard_query," +
-		"mcp__nectere__nex_artifact_read,mcp__nectere__nex_wait,mcp__nectere__nex_work_report,mcp__nectere__nex_witness_review"
-	if mode, deny, allow := resolveEffectivePermissionMode(scoped); mode != "dontAsk" || deny != "Bash,Edit,Write,NotebookEdit" || allow != wantTools {
+	wantTools := "Read,Grep,Glob," +
+		"mcp__nectere__nex_swarm_status,mcp__nectere__nex_board_read,mcp__nectere__nex_board_post," +
+		"mcp__nectere__nex_blackboard_query,mcp__nectere__nex_artifact_read,mcp__nectere__nex_wait," +
+		"mcp__nectere__nex_work_report,mcp__nectere__nex_witness_review,mcp__nectere__nex_verify_run," +
+		"mcp__nectere__nex_accord_vote,mcp__nectere__nex_accord_attest,mcp__nectere__nex_accord_propose," +
+		"mcp__nectere__nex_codex,mcp__nectere__nex_fari,mcp__nectere__nex_scriptum,mcp__nectere__nex_workspace"
+	if mode, deny, allow := resolveEffectivePermissionMode(scoped, 1000); mode != "dontAsk" || deny != "Bash,Edit,Write,NotebookEdit" || allow != wantTools {
 		t.Fatalf("scoped read-only mode %q denied %q allowed %q", mode, deny, allow)
 	}
 
@@ -657,7 +661,7 @@ func TestMCPScopeSymlinkGuardsAndCleanup(t *testing.T) {
 	defer func() { _ = symDrv.Close() }()
 	realTarget := t.TempDir()
 	if err := os.Symlink(realTarget, filepath.Join(symData, "claude-workers")); err == nil {
-		if _, err := symDrv.prepareWorkerConfigDir("c-sym", "tok", symDrv.cfg.MCPURL, false); err == nil {
+		if _, err := symDrv.prepareWorkerConfigDir("c-sym", "tok", symDrv.cfg.MCPURL, false, false); err == nil {
 			t.Fatal("expected symlink claude-workers root rejection")
 		}
 	}
@@ -672,7 +676,7 @@ func TestMCPScopeSymlinkGuardsAndCleanup(t *testing.T) {
 	decoy := filepath.Join(t.TempDir(), "decoy.json")
 	_ = os.WriteFile(decoy, []byte("{}"), 0o600)
 	if err := os.Symlink(decoy, filepath.Join(wDir, "mcp.json")); err == nil {
-		if _, err := fileSymDrv.prepareWorkerConfigDir("c-filesym", "tok", fileSymDrv.cfg.MCPURL, false); err == nil {
+		if _, err := fileSymDrv.prepareWorkerConfigDir("c-filesym", "tok", fileSymDrv.cfg.MCPURL, false, false); err == nil {
 			t.Fatal("expected symlink mcp.json rejection")
 		}
 	}

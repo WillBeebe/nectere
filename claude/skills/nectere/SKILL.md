@@ -20,11 +20,9 @@ You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere` (**`35` `
 > Extended references: [routing-and-cascades.md](references/routing-and-cascades.md) · [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md) · [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).
 
 ## Step 1 — Initialize & Show the Live Graph
-1. Call `nex_swarm_init(title=..., goal_purpose=..., auto_settle=true, auto_dispatch=true, default_witness_strategy="cross_family", default_witness_count=2, annealing_mode="balanced", auto_depth_decay=true)`.
-   - `PreToolUse` (`"${CLAUDE_PLUGIN_ROOT}/bin/nectere-hook" --format=claude PreToolUse`) automatically signs caller identity (`updatedInput` HMAC signing + 30s single-use `args_sha256` ticket fallback via `POST /api/hooks/pre-tool-ticket`) and attaches `workspace_uris`; spawned headless `claude -p` workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp` (with `disableAllHooks: true`).
-2. **Surface the live standalone graph and chat URL (`dag-ctl daemon url --host claude`):**
-   - Share `http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]` alongside inline SEP-1865 MCP Apps (`ui://nectere/*`) cards in Claude Desktop Chat (tokenless `_meta.dashboard_url` opens the browser dashboard; `GET /api/driver` and `GET /api/transcripts/{conv_id}` power the transcript viewer modal and distinguish `↩ superseded` and `bypassed` tasks cleanly from active failures).
-3. Optional: inspect models (`nex_worker_manage(action="models")`) or peers (`nex_federation_peers`).
+0. **Fast-Start:** If Turn-0 `<nectere_fast_start>` is present, **skip `nex_swarm_init`** and execute straight away. Else call eager `nex_swarm_init` on **Turn 1 BEFORE repo exploration**; **never** read MCP schema JSON files.
+1. `nex_swarm_init(title=..., goal_purpose=..., auto_settle=true, auto_dispatch=true, default_witness_strategy="cross_family", default_witness_count=2, annealing_mode="balanced", auto_depth_decay=true)` (`PreToolUse` signs identity/`workspace_uris`).
+2. Share `[Open Nectere graph](http://127.0.0.1:<port>/?token=<token>)` immediately (`↩ superseded`/`bypassed` stay distinct from failures). Optional: `nex_worker_manage(action="models")`, `nex_federation_peers`.
 
 ## Step 2 — Parallelism, Verification & Model Tiering
 ### 1. Parallel DAG, Greedy Compute & `owned_paths`
@@ -33,7 +31,7 @@ You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere` (**`35` `
 - Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning distinct Claude checkpoints (`haiku`/`sonnet`/`opus` via `InferClaudeCheckpoint`) or Comlink v3 `verifier_farm` peers (`antigravity`, `opencode`, `cursor`, `codex` when `require_strict_cross_family: true`), `default_witness_strategy: "cross_family"`, `default_witness_count: 2`, `1:2–4` ratio (`model: "auto"`, rotate past `>10` reviews).
 ### 4. Claude Model Tiering & Comlink v3 Routing (`model: "auto"`)
 Coordinators spawn workers with `model` omitted, `model: "auto"`, or `model: "auto:<tier>"` and reserve concrete `model` + `strict_model_pin: true` (or `allow_spillover: false`; `strict_model_pin: true` + `allow_spillover: true` is rejected) for exact-model experiments; a bare concrete worker `model` is a soft starting hint (`allow_spillover: true` implied), while concrete verifier models stay fixed. When running under Claude (`internal/swarm/host_models.go` with `ModelProfile: "claude"`, `CrossFamilyNative: false`, `SupportsThreadFork: true`), Nectere routes `DefaultClaudeEscalationLadder` (`["haiku", "sonnet", "opus"]`) cleanly:
-- **Stage 1 Warm Recon (`trivial`):** `micro-shard-scout` (`haiku`, `effort: low`, `permissionMode: plan`, `disallowedTools: Edit, Write, NotebookEdit`) for `<=3`-file read-only shards.
+- **Stage 1 Warm Recon (`trivial`):** `micro-shard-scout` (`haiku`, `effort: low`, `disallowedTools: Edit, Write, NotebookEdit`) for `<=3`-file read-only shards.
 - **Stage 2 Standard Execution (`standard`):** `sonnet` (`effort: medium`, `model: inherit` on subagent profiles).
 - **Stage 3 Complex Build & Synthesis (`complex`):** `opus` (`effort: medium`; `annealing_mode: "balanced"` and `auto_depth_decay: true` step child swarms down cleanly at `depth >= 3`).
 - **Stage 4 Critical & Verification (`critical` / verifiers):** `opus` (`effort: high`) for critical workers; standalone verifiers select distinct Claude checkpoints (`haiku` / `sonnet` / `opus` via `InferClaudeCheckpoint`) or route to Comlink v3 `verifier_farm` peers (`antigravity`, `opencode`, `cursor`, `codex`) when `require_strict_cross_family: true`.
@@ -62,10 +60,10 @@ Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exe
    - Resolve: `nex_task_resolve(task_name=..., outcome="accept", reason="...", auto_reclaim=true)` or `nex_task_resolve(accept_all_reviewed=true, reason="...")`.
 
 ## Step 5 — Accords (Public & Sealed Paillier)
-Use Nexum Accords for architecture/quality gates (full fields: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)):
+Architecture/quality gates ([workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)):
 - `nex_accord_open(gate_id=..., purpose=..., evidence_tasks=[...], voter_roles={...}, mandatory_roles=[...])`, `nex_accord_propose(gate_id=..., id=..., title=...)`, `nex_accord_vote(gate_id=..., option_id=..., rationale=..., veto_option_id=..., veto_evidence_ids=[...])`, `nex_accord_promote`, `nex_accord_resolve(gate_id=...)`, `nex_proof_export`.
 
 ## Step 6 — Closeout & Workspace Etiquette
 1. Merge worktrees (`action="merge_child"`), prune (`action="prune"`), finish (`nex_worker_manage(action="finish", status="completed", kill_members=true, cascade=true)`).
 2. **Remove merged scratch worktrees immediately.** Verify `git status`, run `git worktree remove <path> && git worktree prune`; never touch peer dirty paths or run `git add -A` when `nex_workspace` peers are active.
-3. Summarize verified deliverables and Accord outcomes in chat. Inspect evidence under **Progress** or **Result** on the graph. For offline verification, run `dag-ctl swarm verify --recursive <swarm_id>`.
+3. Summarize verified outcomes in chat (inspect **Progress**/**Result**; offline: `dag-ctl swarm verify --recursive <swarm_id>`).

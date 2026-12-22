@@ -134,11 +134,22 @@ func TestTurnLoopHooks_AllHostsFailureAbortPrivacyAndBearerBypass(t *testing.T) 
 		}
 	}
 
-	// Claude NECTERE_WORKER_BEARER=1 -> 0 HTTP requests (never duplicates driver stream).
+	// Stray Claude NECTERE_WORKER_BEARER=1 without worker credentials must NOT suppress turn-event.
 	resetReqs()
 	t.Setenv("NECTERE_WORKER_BEARER", "1")
+	t.Setenv(activeconv.EnvExecToken, "")
+	t.Setenv(activeconv.EnvExecConvID, "")
+	t.Setenv("NECTERE_CONV_SIG", "")
+	t.Setenv("NECTERE_WORKER_CONV_ID", "")
+	_, code = handleHookWithFormatAndExit(hookFormatClaude, "PostToolUseFailure", []byte(`{"session_id":"`+convID+`","tool_use_id":"tu-wb-stray","error":"boom"}`))
+	hookReq(t, code == 0 && len(snapReqs()) == 1, "stray NECTERE_WORKER_BEARER=1 without credentials must still emit turn-event, got %+v", snapReqs())
+
+	// Claude NECTERE_WORKER_BEARER=1 + NECTERE_EXEC_TOKEN -> 0 HTTP requests (never duplicates driver stream).
+	resetReqs()
+	t.Setenv(activeconv.EnvExecToken, "nexexec1.test")
 	_, code = handleHookWithFormatAndExit(hookFormatClaude, "PostToolUseFailure", []byte(`{"session_id":"`+convID+`","tool_use_id":"tu-wb","error":"boom"}`))
-	hookReq(t, code == 0 && len(snapReqs()) == 0, "expected 0 HTTP hits under NECTERE_WORKER_BEARER=1, got %+v", snapReqs())
+	hookReq(t, code == 0 && len(snapReqs()) == 0, "expected 0 HTTP hits under NECTERE_WORKER_BEARER=1 + NECTERE_EXEC_TOKEN, got %+v", snapReqs())
+	t.Setenv(activeconv.EnvExecToken, "")
 	t.Setenv("NECTERE_WORKER_BEARER", "")
 
 	// 2. Cursor: beforeSubmitPrompt emits pre-invocation; preToolUse does NOT emit bogus pre-invocation; postToolUseFailure emits turn-event.

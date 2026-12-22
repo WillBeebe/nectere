@@ -36,82 +36,17 @@ const (
 
 // MCPHandlerConfig configures Streamable HTTP /mcp and /peers/{peer}/mcp handling.
 type MCPHandlerConfig struct {
-	OAuth             *OAuthHandler
-	Policy            *PolicyStore
-	Upstream          Upstream
-	AllowedOrigins    []string
-	TrustedProxyCIDRs []string
-	KeepaliveInterval time.Duration
-	SessionTTL        time.Duration
-	ToolProfile       string
-	Logger            *AuditLogger
-	Now               func() time.Time
-}
-
-type mcpSession struct {
-	ID              string
-	UserID          string
-	ClientID        string
-	Resource        string
-	Peer            string
-	ProtocolVersion string
-	CreatedAt       time.Time
-	LastSeenAt      time.Time
-	ExpiresAt       time.Time
-
-	streamMu sync.Mutex
-	cancels  map[uint64]context.CancelFunc
-	toolsChs map[uint64]chan struct{}
-	nextSub  uint64
-}
-
-func (s *mcpSession) attachStream(cancel context.CancelFunc) (uint64, <-chan struct{}) {
-	s.streamMu.Lock()
-	defer s.streamMu.Unlock()
-	if s.cancels == nil {
-		s.cancels = make(map[uint64]context.CancelFunc)
-	}
-	if s.toolsChs == nil {
-		s.toolsChs = make(map[uint64]chan struct{})
-	}
-	s.nextSub++
-	id := s.nextSub
-	ch := make(chan struct{}, 1)
-	s.cancels[id] = cancel
-	s.toolsChs[id] = ch
-	return id, ch
-}
-
-func (s *mcpSession) detachStream(id uint64) {
-	s.streamMu.Lock()
-	delete(s.cancels, id)
-	delete(s.toolsChs, id)
-	s.streamMu.Unlock()
-}
-
-func (s *mcpSession) notifyToolsChanged() {
-	s.streamMu.Lock()
-	for _, ch := range s.toolsChs {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
-	s.streamMu.Unlock()
-}
-
-func (s *mcpSession) closeStreams() {
-	s.streamMu.Lock()
-	cancels := make([]context.CancelFunc, 0, len(s.cancels))
-	for id, fn := range s.cancels {
-		cancels = append(cancels, fn)
-		delete(s.cancels, id)
-		delete(s.toolsChs, id)
-	}
-	s.streamMu.Unlock()
-	for _, fn := range cancels {
-		fn()
-	}
+	OAuth              *OAuthHandler
+	Policy             *PolicyStore
+	Upstream           Upstream
+	AllowedOrigins     []string
+	TrustedProxyCIDRs  []string
+	KeepaliveInterval  time.Duration
+	SessionTTL         time.Duration
+	SessionReplayLimit int
+	ToolProfile        string
+	Logger             *AuditLogger
+	Now                func() time.Time
 }
 
 type jsonRPCRequest struct {
@@ -142,15 +77,16 @@ type jsonRPCResponse struct {
 // including CORS origin allowlisting, protocol version negotiation, session
 // audience binding, scope authorization, SEP-1865 resources, and SSE wakes.
 type MCPHandler struct {
-	oauth             *OAuthHandler
-	policy            *PolicyStore
-	upstream          Upstream
-	allowedOrigins    []string
-	trustedProxyCIDRs []string
-	keepalive         time.Duration
-	sessionTTL        time.Duration
-	logger            *AuditLogger
-	now               func() time.Time
+	oauth              *OAuthHandler
+	policy             *PolicyStore
+	upstream           Upstream
+	allowedOrigins     []string
+	trustedProxyCIDRs  []string
+	keepalive          time.Duration
+	sessionTTL         time.Duration
+	sessionReplayLimit int
+	logger             *AuditLogger
+	now                func() time.Time
 
 	sessMu   sync.RWMutex
 	sessions map[string]*mcpSession
@@ -181,6 +117,10 @@ func NewMCPHandler(cfg MCPHandlerConfig) (*MCPHandler, error) {
 	if sessionTTL <= 0 {
 		sessionTTL = defaultMCPSessionTTL
 	}
+	sessionReplayLimit := cfg.SessionReplayLimit
+	if sessionReplayLimit <= 0 {
+		sessionReplayLimit = defaultSessionReplayLimit
+	}
 	nowFn := cfg.Now
 	if nowFn == nil {
 		nowFn = time.Now
@@ -190,17 +130,18 @@ func NewMCPHandler(cfg MCPHandlerConfig) (*MCPHandler, error) {
 		logger = NewAuditLogger(nil)
 	}
 	return &MCPHandler{
-		oauth:             cfg.OAuth,
-		policy:            policy,
-		upstream:          cfg.Upstream,
-		allowedOrigins:    append([]string(nil), cfg.AllowedOrigins...),
-		trustedProxyCIDRs: append([]string(nil), cfg.TrustedProxyCIDRs...),
-		keepalive:         keepalive,
-		sessionTTL:        sessionTTL,
-		toolProfile:       strings.TrimSpace(cfg.ToolProfile),
-		logger:            logger,
-		now:               nowFn,
-		sessions:          make(map[string]*mcpSession),
+		oauth:              cfg.OAuth,
+		policy:             policy,
+		upstream:           cfg.Upstream,
+		allowedOrigins:     append([]string(nil), cfg.AllowedOrigins...),
+		trustedProxyCIDRs:  append([]string(nil), cfg.TrustedProxyCIDRs...),
+		keepalive:          keepalive,
+		sessionTTL:         sessionTTL,
+		sessionReplayLimit: sessionReplayLimit,
+		toolProfile:        strings.TrimSpace(cfg.ToolProfile),
+		logger:             logger,
+		now:                nowFn,
+		sessions:           make(map[string]*mcpSession),
 	}, nil
 }
 
@@ -246,7 +187,7 @@ func (h *MCPHandler) NotifyToolsListChanged() {
 	}
 	h.sessMu.RUnlock()
 	for _, s := range sessions {
-		s.notifyToolsChanged()
+		s.notifyToolsChanged(h.eventSeq.Add(1))
 	}
 }
 
@@ -464,13 +405,6 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 	streamCtx, streamCancel := context.WithCancel(r.Context())
 	defer streamCancel()
 
-	var attachedID uint64
-	var toolsChanged <-chan struct{}
-	if sess != nil {
-		attachedID, toolsChanged = sess.attachStream(streamCancel)
-		defer sess.detachStream(attachedID)
-	}
-
 	callCtx := CallContext{
 		UserID:              auth.UserID,
 		SessionID:           sessionID,
@@ -482,18 +416,49 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 		AllowedPeers:        auth.Peers,
 		EnforceAllowedPeers: true,
 	}
-	wakeCh, unsub, err := h.upstream.SubscribeWakes(streamCtx, callCtx)
-	if err != nil {
-		status := http.StatusServiceUnavailable
-		errCode := "upstream_unavailable"
-		if errors.Is(err, ErrPeerDenied) {
-			status = http.StatusForbidden
-			errCode = "peer_denied"
+
+	lastEventID, hasLastEventID := parseLastEventID(r.Header.Get("Last-Event-ID"))
+
+	var (
+		attachedID   uint64
+		eventCh      <-chan sseEvent
+		replayEvents []sseEvent
+		wakeCh       <-chan WakeEvent
+	)
+	if sess != nil {
+		if err := sess.ensureWakePump(h, callCtx, auth, canonicalResource, peer, clientIP); err != nil {
+			status := http.StatusServiceUnavailable
+			errCode := "upstream_unavailable"
+			if errors.Is(err, ErrPeerDenied) {
+				status = http.StatusForbidden
+				errCode = "peer_denied"
+			}
+			writeMCPErrorJSON(w, status, errCode, err.Error())
+			return
 		}
-		writeMCPErrorJSON(w, status, errCode, err.Error())
-		return
+		var ok bool
+		attachedID, eventCh, replayEvents, ok = sess.attachStream(streamCancel, lastEventID, hasLastEventID)
+		if !ok {
+			writeMCPErrorJSON(w, http.StatusNotFound, "session_not_found", "unknown or terminated Mcp-Session-Id")
+			return
+		}
+		defer sess.detachStream(attachedID)
+	} else {
+		var unsub func()
+		var err error
+		wakeCh, unsub, err = h.upstream.SubscribeWakes(streamCtx, callCtx)
+		if err != nil {
+			status := http.StatusServiceUnavailable
+			errCode := "upstream_unavailable"
+			if errors.Is(err, ErrPeerDenied) {
+				status = http.StatusForbidden
+				errCode = "peer_denied"
+			}
+			writeMCPErrorJSON(w, status, errCode, err.Error())
+			return
+		}
+		defer unsub()
 	}
-	defer unsub()
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
@@ -542,6 +507,21 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 		ClientIP:  clientIP,
 	})
 
+	var lastSentID uint64
+	if hasLastEventID {
+		lastSentID = lastEventID
+	}
+	for _, ev := range replayEvents {
+		if ev.ID <= lastSentID {
+			continue
+		}
+		if _, err := fmt.Fprintf(w, "id: %d\nevent: message\ndata: %s\n\n", ev.ID, ev.Data); err != nil {
+			return
+		}
+		lastSentID = ev.ID
+		flusher.Flush()
+	}
+
 	ticker := time.NewTicker(h.keepalive)
 	defer ticker.Stop()
 
@@ -549,11 +529,14 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 		select {
 		case <-streamCtx.Done():
 			return
-		case <-toolsChanged:
-			seq := h.eventSeq.Add(1)
-			if _, err := fmt.Fprintf(w, "id: %d\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\n", seq); err != nil {
+		case ev := <-eventCh:
+			if ev.ID <= lastSentID {
+				continue
+			}
+			if _, err := fmt.Fprintf(w, "id: %d\nevent: message\ndata: %s\n\n", ev.ID, ev.Data); err != nil {
 				return
 			}
+			lastSentID = ev.ID
 			flusher.Flush()
 		case <-ticker.C:
 			if _, err := io.WriteString(w, ": keepalive\n\n"); err != nil {
@@ -569,12 +552,10 @@ func (h *MCPHandler) handleGetSSE(w http.ResponseWriter, r *http.Request, auth A
 				continue
 			}
 			seq := h.eventSeq.Add(1)
-			if ev.Seq > 0 {
-				seq = ev.Seq
-			}
 			if _, err := fmt.Fprintf(w, "id: %d\nevent: message\ndata: %s\n\n", seq, payload); err != nil {
 				return
 			}
+			lastSentID = seq
 			flusher.Flush()
 			h.logger.Log(AuditEvent{
 				Event:     "sse_wake",
@@ -1005,6 +986,7 @@ func (h *MCPHandler) createSession(auth AuthContext, resource, peer, protoVer st
 		CreatedAt:       now,
 		LastSeenAt:      now,
 		ExpiresAt:       now.Add(h.sessionTTL),
+		maxReplay:       h.sessionReplayLimit,
 	}
 	var expiredStreams []*mcpSession
 	h.sessMu.Lock()

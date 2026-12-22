@@ -107,6 +107,10 @@ func (m *Model) renderTopBar(w int) string {
 	}
 	parts = append(parts, s.StatusPill.Render(wakeLabel))
 
+	if len(m.promptQueue) > 0 {
+		parts = append(parts, s.StatusPill.Render(fmt.Sprintf("queued:%d", len(m.promptQueue))))
+	}
+
 	if m.turnBusy {
 		parts = append(parts, s.StatusWarn.Render(m.spinner.View()+" thinking"))
 	}
