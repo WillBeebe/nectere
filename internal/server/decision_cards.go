@@ -135,13 +135,13 @@ func (r *evidenceStoreTurnLoopReader) TurnLoopTimeline(sinceSeq uint64, limit in
 // and the Revision 5 §8.2 card text without eager extra round-trips.
 type DecisionCardListItem struct {
 	evidence.CardSummary
-	HasUnknownChecks  bool                                        `json:"has_unknown_checks,omitempty"`
-	UnknownDimensions []contract.Dimension                        `json:"unknown_dimensions,omitempty"`
-	BlockedDimensions []contract.Dimension                        `json:"blocked_dimensions,omitempty"`
-	TotalBlockers     int                                         `json:"total_blockers"`
-	WhyNotExpanded    string                                      `json:"why_not_expanded,omitempty"`
-	RenderedText      string                                      `json:"rendered_text,omitempty"`
-	Deliberation      *evidence.DeliberationView                  `json:"deliberation,omitempty"`
+	HasUnknownChecks  bool                                            `json:"has_unknown_checks,omitempty"`
+	UnknownDimensions []contract.Dimension                            `json:"unknown_dimensions,omitempty"`
+	BlockedDimensions []contract.Dimension                            `json:"blocked_dimensions,omitempty"`
+	TotalBlockers     int                                             `json:"total_blockers"`
+	WhyNotExpanded    string                                          `json:"why_not_expanded,omitempty"`
+	RenderedText      string                                          `json:"rendered_text,omitempty"`
+	Deliberation      *evidence.DeliberationView                      `json:"deliberation,omitempty"`
 	BlockerOverlays   map[contract.Dimension]*contract.BlockerOverlay `json:"blocker_overlays,omitempty"`
 }
 
@@ -214,26 +214,27 @@ type DecisionRuntimeGapView struct {
 
 // DecisionCardsResponse is the read-only bounded AuxPane list/overview payload.
 type DecisionCardsResponse struct {
-	SchemaVersion     string                         `json:"schema_version"`
-	Available         bool                           `json:"available"`
-	UnavailableReason string                         `json:"unavailable_reason,omitempty"`
-	ReadOnly          bool                           `json:"read_only"`
-	SwarmCohort       string                         `json:"swarm_cohort"`
-	Revision          uint64                         `json:"revision"`
-	SinceSeq          uint64                         `json:"since_seq,omitempty"`
-	DeltaTruncated    bool                           `json:"delta_truncated,omitempty"`
-	TimelineTruncated bool                           `json:"timeline_truncated,omitempty"`
-	HistoryBounded    bool                           `json:"history_bounded"`
-	HistoryLimit      int                            `json:"history_limit"`
-	RetainedTurnCount int                            `json:"retained_turn_count"`
-	RetainedTurnCap   int                            `json:"retained_turn_cap"`
-	EvictedTurnCount  uint64                         `json:"evicted_turn_count,omitempty"`
-	LatestCard        *DecisionCardListItem          `json:"latest_card,omitempty"`
-	Cards             []DecisionCardListItem         `json:"cards"`
-	Timeline          []evidence.TimelinePoint       `json:"timeline"`
+	SchemaVersion       string                           `json:"schema_version"`
+	Available           bool                             `json:"available"`
+	UnavailableReason   string                           `json:"unavailable_reason,omitempty"`
+	ReadOnly            bool                             `json:"read_only"`
+	SwarmCohort         string                           `json:"swarm_cohort"`
+	Revision            uint64                           `json:"revision"`
+	SinceSeq            uint64                           `json:"since_seq,omitempty"`
+	DeltaTruncated      bool                             `json:"delta_truncated,omitempty"`
+	TimelineTruncated   bool                             `json:"timeline_truncated,omitempty"`
+	HistoryBounded      bool                             `json:"history_bounded"`
+	HistoryLimit        int                              `json:"history_limit"`
+	RetainedTurnCount   int                              `json:"retained_turn_count"`
+	RetainedTurnCap     int                              `json:"retained_turn_cap"`
+	EvictedTurnCount    uint64                           `json:"evicted_turn_count,omitempty"`
+	LatestCard          *DecisionCardListItem            `json:"latest_card,omitempty"`
+	Cards               []DecisionCardListItem           `json:"cards"`
+	Timeline            []evidence.TimelinePoint         `json:"timeline"`
 	MissedParallelism   *DecisionMissedParallelismView   `json:"missed_parallelism,omitempty"`
 	Pool                *DecisionPoolSummaryView         `json:"pool,omitempty"`
 	StarterMemoria      *evidence.StarterMemoriaStatus   `json:"starter_memoria,omitempty"`
+	CogitoOverlay       *CogitoOverlayView               `json:"cogito_overlay,omitempty"`
 	DeliberationMetrics *DecisionDeliberationMetricsView `json:"deliberation_metrics,omitempty"`
 	CoverageGaps        []DecisionRuntimeGapView         `json:"coverage_gaps,omitempty"`
 	ForecastsExcluded   uint64                           `json:"forecasts_excluded,omitempty"`
@@ -294,6 +295,7 @@ func projectDecisionCardsWithHooks(ctx context.Context, reader TurnLoopReader, o
 		HistoryLimit:   limit,
 		Cards:          []DecisionCardListItem{},
 		Timeline:       []evidence.TimelinePoint{},
+		CogitoOverlay:  buildRedactedCogitoOverlayView(),
 	}
 
 	if reader == nil {

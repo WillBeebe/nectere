@@ -1,0 +1,40 @@
+fari 2
+
+# Fail-closed provenance and admission gate for signed private Cogito weight
+# overlays (`nectere/cogito-overlay/v1`).
+#
+# Any missing check, symlink, digest mismatch, untrusted signature, expiration,
+# incompatible runtime environment, or invalid weight payload forces fallback to
+# the embedded public baselines (`fallback_builtin`).
+decision cogito_overlay_gate
+    input forced_builtin false
+    input file_present false
+    input is_symlink false
+    input schema_ok false
+    input digest_ok false
+    input provenance_ok false
+    input not_expired false
+    input env_ok false
+    input weights_valid false
+    verdict = match forced_builtin | file_present | is_symlink | schema_ok | digest_ok | provenance_ok | not_expired | env_ok | weights_valid
+        false | true | false | true | true | true | true | true | true -> "admit_overlay"
+        _     | _    | _     | _    | _    | _    | _    | _    | _    -> "fallback_builtin"
+    end
+    reason = match forced_builtin | file_present | is_symlink | schema_ok | digest_ok | provenance_ok | not_expired | env_ok | weights_valid
+        true  | _     | _     | _     | _     | _     | _     | _     | _     -> "forced_builtin"
+        false | _     | true  | _     | _     | _     | _     | _     | _     -> "symlink_rejected"
+        false | false | false | _     | _     | _     | _     | _     | _     -> "not_found"
+        false | true  | false | false | _     | _     | _     | _     | _     -> "schema_mismatch"
+        false | true  | false | true  | false | _     | _     | _     | _     -> "digest_mismatch"
+        false | true  | false | true  | true  | false | _     | _     | _     -> "untrusted_provenance"
+        false | true  | false | true  | true  | true  | false | _     | _     -> "expired"
+        false | true  | false | true  | true  | true  | true  | false | _     -> "env_mismatch"
+        false | true  | false | true  | true  | true  | true  | true  | false -> "invalid_weights"
+        false | true  | false | true  | true  | true  | true  | true  | true  -> "admitted"
+        _     | _     | _     | _     | _     | _     | _     | _     | _     -> "fallback_fail_closed"
+    end
+    v = a <say> $verdict
+    r = a <say> $reason
+    serve /verdict $v
+    serve /basis $r
+end

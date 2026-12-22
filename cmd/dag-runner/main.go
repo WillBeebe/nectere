@@ -25,6 +25,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/engine"
@@ -42,6 +43,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/metricmemory"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
 	"github.com/WillBeebe/nectere/v2/internal/server"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
@@ -504,6 +506,7 @@ func main() {
 	}
 
 	configureMemoryLimit()
+	_, _ = reloadCogitoRuntime("", "")
 	bootStart := time.Now()
 
 	portStr := os.Getenv("ANTIGRAVITY_SIDECAR_WEB_PORT")
@@ -916,6 +919,9 @@ func main() {
 	defer signal.Stop(hupCh)
 	go runComlinkSIGHUPWatcher(hupCh, shutdownDone, lc.triggerReconnect,
 		comlinkbridge.InvalidateNodeLabelsCache,
+		func() {
+			_, _ = reloadCogitoRuntime("", "")
+		},
 		func() {
 			wireRuntimePolicies(swarmMgr, dataDir)
 		},
@@ -1537,4 +1543,46 @@ func startPeriodicGitRefSweep(ctx context.Context, swarmMgr *swarm.Manager, inte
 			}
 		}
 	}()
+}
+
+// reloadCogitoRuntime atomically reloads Fari model tapers first and then
+// reloads and verifies the private signed Cogito weight overlay against the
+// resulting trust anchors. Any invalid taper or trust-anchor failure fails
+// closed back onto embedded public baselines.
+func reloadCogitoRuntime(taperPath, overlayPath string) (*overlay.Catalog, error) {
+	failClosed := func(label string, err error) (*overlay.Catalog, error) {
+		cat, _ := overlay.Reload(overlayPath, overlay.WithForceBuiltin(true))
+		log.Printf("[dag-runner] %s err=%v (forced builtin cogito overlay)", label, err)
+		return cat, err
+	}
+	if _, err := modeltaper.Reload(taperPath); err != nil {
+		return failClosed("cogito_taper_reload_failed", err)
+	}
+	pubkeyHex, keyID, pinSHA256, anchorErr := decisions.CogitoTrustAnchors()
+	if anchorErr != nil {
+		return failClosed("cogito_trust_anchors_invalid", anchorErr)
+	}
+	if strings.EqualFold(strings.TrimSpace(pinSHA256), "builtin") {
+		cat, err := overlay.Reload(overlayPath, overlay.WithForceBuiltin(true))
+		st := cat.Status()
+		log.Printf("[dag-runner] cogito_overlay_forced_builtin source=%s fallback=%s", st.Source, st.FallbackReason)
+		return cat, err
+	}
+	opts := []overlay.VerifyOption{overlay.WithForceBuiltin(false)}
+	if pubkeyHex != "" {
+		opts = append(opts, overlay.WithTrustedKeyHex(keyID, pubkeyHex))
+	}
+	if pinSHA256 != "" {
+		opts = append(opts, overlay.WithPinnedDigest(pinSHA256))
+	}
+	cat, err := overlay.Reload(overlayPath, opts...)
+	st := cat.Status()
+	if err != nil {
+		log.Printf("[dag-runner] cogito_overlay_fallback source=%s fallback=%s detail=%q", st.Source, st.FallbackReason, st.LastErrorRedacted)
+		return cat, err
+	}
+	if st.UsingOverlay {
+		log.Printf("[dag-runner] cogito_overlay_loaded source=%s version=%s digest=%s", st.Source, st.BundleVersion, st.BundleSHA256)
+	}
+	return cat, nil
 }

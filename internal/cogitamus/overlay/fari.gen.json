@@ -1,0 +1,10 @@
+{
+  "package": "overlay",
+  "programs": [
+    {
+      "source": "overlay.fari",
+      "func": "Eval",
+      "output": "overlay_gen.go"
+    }
+  ]
+}

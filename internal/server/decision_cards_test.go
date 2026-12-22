@@ -13,8 +13,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
@@ -975,5 +977,41 @@ func TestDecisionCardsProjection_DeliberationBlockerOverlayAndStarterMemoria(t *
 	}
 	if err := evidence.AuditPublicPayload(detResp); err != nil {
 		t.Fatalf("detail response failed public audit: %v", err)
+	}
+}
+
+func TestDecisionCardsCogitoOverlayRedacted(t *testing.T) {
+	prevTaper := modeltaper.Active()
+	t.Cleanup(func() {
+		if prevTaper != nil {
+			modeltaper.SetActive(prevTaper)
+		}
+	})
+
+	dir := t.TempDir()
+	t.Setenv("NECTERE_COGITO_TRUST_PUBKEY", strings.Repeat("ab", 32))
+	t.Setenv("NECTERE_COGITO_OVERLAY", filepath.Join(dir, "secret-overlay.json"))
+	t.Setenv(decisions.EnvReworkV2Mode, "shadow")
+	t.Setenv(decisions.EnvEvidenceCriticMode, "off")
+
+	resp, err := ProjectDecisionCardsResponse(context.Background(), nil, DecisionCardsQueryOpts{SwarmID: "swm-cards-cogito-1"})
+	if err != nil {
+		t.Fatalf("ProjectDecisionCardsResponse: %v", err)
+	}
+	if resp.CogitoOverlay == nil {
+		t.Fatalf("expected CogitoOverlay on DecisionCardsResponse")
+	}
+	if resp.CogitoOverlay.ReworkV2Mode != "shadow" || resp.CogitoOverlay.EvidenceCriticMode != "off" || !resp.CogitoOverlay.TrustKeyConfigured {
+		t.Fatalf("unexpected CogitoOverlay view: %+v", resp.CogitoOverlay)
+	}
+	raw, err := json.Marshal(resp)
+	if err != nil {
+		t.Fatalf("marshal DecisionCardsResponse: %v", err)
+	}
+	if strings.Contains(string(raw), dir) || strings.Contains(string(raw), strings.Repeat("ab", 32)) {
+		t.Fatalf("DecisionCardsResponse leaked path or pubkey: %s", string(raw))
+	}
+	if err := evidence.AuditPublicPayload(resp); err != nil {
+		t.Fatalf("DecisionCardsResponse failed public audit: %v", err)
 	}
 }

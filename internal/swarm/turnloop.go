@@ -403,7 +403,11 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 	}
 	ctrl.svc = svc
 	if evStore := svc.Evidence(); evStore != nil {
-		st := buildStarterMemoriaStatusForEvidence(starterOn, starterBundle, nil, experience.DualPin{}, normCfg.Clock.NowUTC())
+		var blendOpts []startermemoria.BlendConfig
+		if normCfg.StarterBlendConfig != nil {
+			blendOpts = append(blendOpts, *normCfg.StarterBlendConfig)
+		}
+		st := buildStarterMemoriaStatusForEvidence(starterOn, starterBundle, nil, experience.DualPin{}, normCfg.Clock.NowUTC(), blendOpts...)
 		_, _ = evStore.RecordStarterMemoriaStatus(ctx, st)
 	}
 

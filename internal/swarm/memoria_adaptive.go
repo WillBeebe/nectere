@@ -19,6 +19,8 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -252,10 +254,40 @@ func (m *Manager) EvaluateTaskReworkV2(swarmID, taskName string, canRaiseEffort 
 	return m.evaluateReworkV2Locked(ls, tk, canRaiseEffort), nil
 }
 
-func (m *Manager) evaluateReworkV2Locked(ls *liveSwarm, t *TaskRecord, canRaiseEffort bool) rework.ResultV2 {
-	if t == nil {
-		return rework.PredictV2(rework.TaskBriefFeatures{Abstain: true})
+func (m *Manager) evaluateReworkV2WithModeLocked(ls *liveSwarm, t *TaskRecord, canRaiseEffort bool) (res rework.ResultV2, rawAction string, mode taperpolicy.ModelMode) {
+	cfg, cat, cfgErr := activeCogitoOverlay()
+	mode = cfg.ReworkV2Mode
+	useOverlayModel := cat != nil && cfgErr == nil && cat.Status().UsingOverlay && cat.Status().HasReworkV2
+	rwModel := rework.DefaultModelV2()
+	modelVer := rework.VersionV2()
+	if useOverlayModel {
+		rwModel = cat.ReworkV2()
+		modelVer = ""
 	}
+	checklistBPS := uint64(cfg.ReworkV2ChecklistBps)
+	effortBPS := uint64(cfg.ReworkV2EffortBps)
+
+	if t == nil {
+		return rework.PredictV2WithModel(rwModel, modelVer, rework.TaskBriefFeatures{Abstain: true}), rework.ActionNormal, mode
+	}
+	if mode == taperpolicy.ModelModeOff {
+		if modelVer == "" {
+			if dig, err := rework.ModelV2Digest(rwModel); err == nil && dig != "" {
+				modelVer = dig
+			}
+		}
+		return rework.ResultV2{
+			Action:         rework.ActionNormal,
+			Basis:          "disabled_off",
+			ModelVersion:   modelVer,
+			PolicySHA256:   rework.PolicySHA256V2(),
+			ChecklistBPS:   checklistBPS,
+			EffortBPS:      effortBPS,
+			StarterContext: -1,
+			Abstained:      true,
+		}, rework.ActionNormal, mode
+	}
+
 	downstream := 0
 	if ls != nil && ls.aggregate.Hydrated() {
 		for _, tn := range ls.aggregate.TaskOrder() {
@@ -282,6 +314,8 @@ func (m *Manager) evaluateReworkV2Locked(ls *liveSwarm, t *TaskRecord, canRaiseE
 		RequiredAgent:        t.RequiredAgent,
 		CapabilityTags:       slices.Clone(t.CapabilityTags),
 		GraphDifficultyPrior: float64(t.GraphDifficultyPrior),
+		ChecklistBPS:         checklistBPS,
+		EffortBPS:            effortBPS,
 		OwnedPathCount:       len(t.OwnedPaths),
 		ReadPathCount:        len(t.ReadPaths),
 		UpstreamDeps:         len(t.PendingDeps),
@@ -293,17 +327,44 @@ func (m *Manager) evaluateReworkV2Locked(ls *liveSwarm, t *TaskRecord, canRaiseE
 		CanRaiseEffort:       canRaiseEffort,
 		HasGraphPrior:        t.GraphDifficultyPrior != 0,
 	}
-	if m != nil && m.memory != nil && m.memory.starterOn && m.memory.starterBundle != nil {
-		feats.StarterPrior = rework.StarterPriorFromBundle(
-			feats,
-			m.memory.starterBundle,
-			nil,
-			startermemoria.DefaultCompatEnv(),
-			time.Now().UTC().Unix(),
-			startermemoria.DefaultBlendConfig(),
-		)
+	var (
+		starterBundle *startermemoria.StarterBundle
+		blendCfg      = startermemoria.DefaultBlendConfig()
+	)
+	if !isBenchmarkJevEnv() {
+		starterMode, liveBundle, liveOpts := starterOptionsForOverlay(cfg, cat)
+		if starterMode == taperpolicy.ModelModeActive && liveBundle != nil && !liveOpts.DisableStarter {
+			starterBundle = liveBundle
+			blendCfg = liveOpts.Blend
+		}
 	}
-	return rework.PredictV2(feats)
+	res = rework.PredictV2WithModelAndStarter(
+		rwModel,
+		modelVer,
+		feats,
+		starterBundle,
+		nil,
+		startermemoria.DefaultCompatEnv(),
+		time.Now().UTC().Unix(),
+		blendCfg,
+	)
+	rawAction = res.Action
+	if mode == taperpolicy.ModelModeShadow {
+		res.Action = rework.ActionNormal
+		res.ChecklistRecommended = false
+		res.EffortRecommended = false
+		if res.Basis != "" {
+			res.Basis = "shadow:" + res.Basis
+		} else {
+			res.Basis = "shadow"
+		}
+	}
+	return res, rawAction, mode
+}
+
+func (m *Manager) evaluateReworkV2Locked(ls *liveSwarm, t *TaskRecord, canRaiseEffort bool) rework.ResultV2 {
+	res, _, _ := m.evaluateReworkV2WithModeLocked(ls, t, canRaiseEffort)
+	return res
 }
 
 func (m *Manager) annotateReworkV2AdvisoryLocked(ls *liveSwarm, t *TaskRecord, meta map[string]string) {
@@ -314,7 +375,14 @@ func (m *Manager) annotateReworkV2AdvisoryLocked(ls *liveSwarm, t *TaskRecord, m
 		(isBenchmarkSoakTitle(ls.aggregate.Title()) || m.classifySwarmDecisionTrafficLocked(ls) != DecisionTrafficSourceLive)) {
 		return
 	}
-	res := m.evaluateReworkV2Locked(ls, t, true)
+	res, rawAction, mode := m.evaluateReworkV2WithModeLocked(ls, t, true)
+	meta["rework_v2_config_mode"] = string(mode)
+	if mode == taperpolicy.ModelModeOff {
+		return
+	}
+	if mode == taperpolicy.ModelModeShadow && rawAction != "" {
+		meta["rework_v2_shadow_action"] = rawAction
+	}
 	meta["rework_v2_action"] = res.Action
 	meta["rework_v2_risk_bps"] = strconv.FormatUint(res.RiskBPS, 10)
 	meta["rework_v2_model"] = res.ModelVersion
@@ -410,7 +478,60 @@ func (m *Manager) EvaluateEvidenceCriticAdvisory(ctx context.Context, req PreSub
 		ReadOnly:            tk.ReadOnly,
 		HasHeldOutReference: req.HasHeldOutReference,
 	}
-	return critic.Evaluate(ctx, in)
+	res, _, _, evalErr := evaluateCriticPanelWithConfig(ctx, in)
+	return res, evalErr
+}
+
+func resolveCriticStageLocal(stage critic.ReviewStage) critic.ReviewStage {
+	if stage == "" {
+		return critic.StagePreSubmission
+	}
+	return stage
+}
+
+func evaluateCriticPanelWithConfig(ctx context.Context, in critic.SubmissionInput) (res critic.Result, rawVerdict critic.Verdict, mode taperpolicy.ModelMode, err error) {
+	cfg, cat, cfgErr := activeCogitoOverlay()
+	mode = cfg.EvidenceCriticMode
+	if in.CheckThresholdBPS == 0 && cfg.CriticCheckBps > 0 {
+		in.CheckThresholdBPS = uint64(cfg.CriticCheckBps)
+	}
+	if mode == taperpolicy.ModelModeOff {
+		return critic.Result{
+			TaskName:          in.TaskName,
+			Stage:             resolveCriticStageLocal(in.Stage),
+			Verdict:           critic.VerdictAbstain,
+			Basis:             "disabled_off",
+			PolicySHA256:      critic.PolicySHA256(),
+			CheckThresholdBPS: in.CheckThresholdBPS,
+			Abstained:         true,
+			CanAcceptTask:     false,
+			CanReplaceWitness: false,
+			UsedLLM:           false,
+		}, critic.VerdictAbstain, mode, nil
+	}
+
+	panel := critic.DefaultPanel()
+	if cat != nil && cfgErr == nil && cat.Status().UsingOverlay && cat.Status().HasEvidenceCritic {
+		if custom, pErr := critic.NewPanelWithWeights(cat.EvidenceCritic(), "", false); pErr == nil {
+			panel = custom
+		}
+	}
+	res, err = panel.Evaluate(ctx, in)
+	if err != nil {
+		return res, res.Verdict, mode, err
+	}
+	rawVerdict = res.Verdict
+	if mode == taperpolicy.ModelModeShadow {
+		res.RecommendedChecks = nil
+		res.Verdict = critic.VerdictAbstain
+		res.Abstained = true
+		if res.Basis != "" {
+			res.Basis = "shadow:" + res.Basis
+		} else {
+			res.Basis = "shadow"
+		}
+	}
+	return res, rawVerdict, mode, nil
 }
 
 // evaluatePreSubmissionReportCritic runs the live Pillar 3 Evidence Critic
@@ -449,7 +570,7 @@ func (m *Manager) evaluatePreSubmissionReportCritic(
 	)
 	headings := critic.ExtractMarkdownHeadings(body)
 	gen := max(uint64(1), task.Generation)
-	res, err := critic.Evaluate(ctx, critic.SubmissionInput{
+	res, rawVerdict, mode, err := evaluateCriticPanelWithConfig(ctx, critic.SubmissionInput{
 		TaskName:           task.Name,
 		Purpose:            task.Purpose,
 		AcceptanceCriteria: task.AcceptanceCriteria,
@@ -466,8 +587,11 @@ func (m *Manager) evaluatePreSubmissionReportCritic(
 		PriorReworkCount:   task.CodeReworkCount,
 		ReadOnly:           task.ReadOnly,
 	})
-	if err != nil {
+	if err != nil || mode == taperpolicy.ModelModeOff {
 		return critic.Result{}, false
+	}
+	if mode == taperpolicy.ModelModeShadow && rawVerdict != "" {
+		res.DisagreementReason = string(rawVerdict)
 	}
 	m.recordEvidenceCriticAdvisory(swarmID, task.Name, gen, res)
 	return res, true
@@ -502,7 +626,7 @@ func (m *Manager) evaluateWorkReportCriticAdvisory(ctx context.Context, swarmID 
 		true,
 	)
 	headings := critic.ExtractMarkdownHeadings(artifactBody)
-	res, err := critic.Evaluate(ctx, critic.SubmissionInput{
+	res, rawVerdict, mode, err := evaluateCriticPanelWithConfig(ctx, critic.SubmissionInput{
 		TaskName:           task.Name,
 		Purpose:            task.Purpose,
 		AcceptanceCriteria: task.AcceptanceCriteria,
@@ -519,8 +643,11 @@ func (m *Manager) evaluateWorkReportCriticAdvisory(ctx context.Context, swarmID 
 		PriorReworkCount:   task.CodeReworkCount,
 		ReadOnly:           task.ReadOnly,
 	})
-	if err != nil {
+	if err != nil || mode == taperpolicy.ModelModeOff {
 		return critic.Result{}, false
+	}
+	if mode == taperpolicy.ModelModeShadow && rawVerdict != "" {
+		res.DisagreementReason = string(rawVerdict)
 	}
 	m.recordEvidenceCriticAdvisory(swarmID, task.Name, gen, res)
 	return res, true
@@ -621,6 +748,11 @@ func receiptSummaryFromVerifyReceipt(vr ReportVerifyReceipt) critic.ReceiptSumma
 func annotateEvidenceCriticMeta(meta map[string]string, res critic.Result) {
 	if meta == nil {
 		return
+	}
+	mode := decisions.CogitoEvidenceCriticMode()
+	meta["evidence_critic_config_mode"] = string(mode)
+	if mode == taperpolicy.ModelModeShadow && res.DisagreementReason != "" {
+		meta["evidence_critic_shadow_verdict"] = res.DisagreementReason
 	}
 	meta["evidence_critic_stage"] = string(res.Stage)
 	meta["evidence_critic_verdict"] = string(res.Verdict)

@@ -1,6 +1,7 @@
 package modeltaper
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -22,9 +23,18 @@ func (s testSigner) SignDomain(domain string, v any) ([]byte, error) {
 }
 
 func TestCatalogParity(t *testing.T) {
-	catalog, err := Load(Builtin())
+	rawBuiltin := Builtin()
+	catalog, err := Load(rawBuiltin)
 	if err != nil {
 		t.Fatal(err)
+	}
+	encoded, err := json.MarshalIndent(catalog.Bundle(), "", "  ")
+	if err != nil {
+		t.Fatalf("marshal catalog bundle: %v", err)
+	}
+	encoded = append(encoded, '\n')
+	if !bytes.Equal(encoded, rawBuiltin) {
+		t.Fatal("stale internal/modeltaper/bundle.json (re-marshaled catalog.Bundle() differs from Builtin()); regenerate model tapers")
 	}
 	var aliases map[string][]string
 	data, err := os.ReadFile("tapers/catalog.json")

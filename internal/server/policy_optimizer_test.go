@@ -2,19 +2,28 @@ package server
 
 import (
 	"bytes"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/codevents"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	guidepolicy "github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 	"github.com/WillBeebe/nectere/v2/internal/policyopt"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
 )
 
 func TestPolicyOptimizerAndEventsAPI(t *testing.T) {
@@ -196,5 +205,190 @@ func TestPolicyOptimizerAndEventsAPI(t *testing.T) {
 	}
 	if guideRB.Entry.Kind != "rollback" {
 		t.Fatalf("expected guide rollback entry, got %+v", guideRB.Entry)
+	}
+}
+
+func makeSignedOverlayBundleForServerTest(t *testing.T, version, keyID string, priv ed25519.PrivateKey, bias float64) overlay.Bundle {
+	t.Helper()
+	rw := rework.DefaultModelV2()
+	rw.CalibrationBias = bias
+	now := time.Now().UTC().Unix()
+	b := overlay.Bundle{
+		Payload: overlay.Payload{
+			SchemaVersion: overlay.SchemaVersion,
+			BundleVersion: version,
+			Source:        overlay.SourceSignedLocalOverlay,
+			KeyID:         keyID,
+			CompatEnv:     startermemoria.DefaultCompatEnv(),
+			CreatedAtUnix: now,
+			ExpiresAtUnix: now + 86400,
+			ReworkV2:      &rw,
+		},
+	}
+	if err := overlay.SignBundle(&b, priv, keyID); err != nil {
+		t.Fatalf("overlay.SignBundle: %v", err)
+	}
+	return b
+}
+
+func TestCogitoOverlayEndpointsAndRedaction(t *testing.T) {
+	prevTaper := modeltaper.Active()
+	prevOverlay := overlay.Active()
+	t.Cleanup(func() {
+		_, _ = overlay.Reload("", overlay.WithForceBuiltin(false))
+		if prevTaper != nil {
+			modeltaper.SetActive(prevTaper)
+		}
+		if prevOverlay != nil {
+			overlay.SetActive(prevOverlay)
+		}
+	})
+
+	dataDir := t.TempDir()
+	taperPath := filepath.Join(dataDir, "model-tapers", "bundle.json")
+	overlayPath := filepath.Join(dataDir, "cogitos", "bundle.json")
+	t.Setenv("NECTERE_MODEL_TAPERS", taperPath)
+	t.Setenv(overlay.EnvOverlayPath, overlayPath)
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	pubHex := hex.EncodeToString(pub)
+
+	var taperBundle taperpolicy.Bundle
+	if err := json.Unmarshal(modeltaper.Builtin(), &taperBundle); err != nil {
+		t.Fatalf("unmarshal builtin taper: %v", err)
+	}
+	tp := taperBundle.Tapers["default"]
+	tp.Params.ReworkV2Mode = taperpolicy.ModelModeShadow
+	tp.Params.EvidenceCriticMode = taperpolicy.ModelModeActive
+	tp.Params.CogitoTrustPubkeyHex = pubHex
+	tp.Params.CogitoTrustKeyID = "srv-k1"
+	taperBundle.Tapers["default"] = tp
+	if _, taperCat, err := modeltaper.ApplyOverlay(taperPath, taperBundle, []string{"default"}, "test", "seed"); err != nil {
+		t.Fatalf("ApplyOverlay taper: %v", err)
+	} else {
+		modeltaper.SetActive(taperCat)
+	}
+
+	b1 := makeSignedOverlayBundleForServerTest(t, "srv-v1", "srv-k1", priv, 0.25)
+	b2 := makeSignedOverlayBundleForServerTest(t, "srv-v2", "srv-k1", priv, 0.55)
+	anchorOpt := overlay.WithTrustedKeyHex("srv-k1", pubHex)
+	if _, _, err := overlay.ApplyOverlay(overlayPath, b1, "op", "apply-v1", anchorOpt); err != nil {
+		t.Fatalf("ApplyOverlay v1: %v", err)
+	}
+	if _, cat2, err := overlay.ApplyOverlay(overlayPath, b2, "op", "apply-v2", anchorOpt); err != nil {
+		t.Fatalf("ApplyOverlay v2: %v", err)
+	} else {
+		overlay.SetActive(cat2)
+	}
+
+	h := newServerTestHarness(t, true, func(c *Config) {
+		c.Token = "cogito-tok"
+		c.DataDir = dataDir
+	})
+
+	// Unauthenticated requests must fail with 401.
+	for _, rt := range [][2]string{
+		{http.MethodGet, "/api/cogito-overlay/status"},
+		{http.MethodGet, "/api/cogito-overlay/history"},
+		{http.MethodPost, "/api/cogito-overlay/reload"},
+		{http.MethodPost, "/api/cogito-overlay/rollback"},
+	} {
+		req := httptest.NewRequest(rt[0], rt[1], bytes.NewReader([]byte(`{}`)))
+		rec := httptest.NewRecorder()
+		h.Handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauth %s %s = %d, want 401", rt[0], rt[1], rec.Code)
+		}
+	}
+
+	// Status & optimizer status expose redacted cogito_overlay with zero paths or raw pubkey.
+	for _, ep := range []string{"/api/cogito-overlay/status", "/api/telemetry/optimizer/status"} {
+		rec := h.doRec(http.MethodGet, ep, nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d body=%s", ep, rec.Code, rec.Body.String())
+		}
+		body := rec.Body.String()
+		if strings.Contains(body, dataDir) || strings.Contains(body, pubHex) {
+			t.Fatalf("%s leaked private path or pubkey hex: %s", ep, body)
+		}
+		var decoded struct {
+			CogitoOverlay *CogitoOverlayView `json:"cogito_overlay"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &decoded); err != nil {
+			t.Fatalf("decode %s: %v", ep, err)
+		}
+		if decoded.CogitoOverlay == nil || !decoded.CogitoOverlay.UsingOverlay || decoded.CogitoOverlay.BundleVersion != "srv-v2" {
+			t.Fatalf("unexpected %s cogito_overlay: %+v", ep, decoded.CogitoOverlay)
+		}
+		if !decoded.CogitoOverlay.TrustKeyConfigured || !decoded.CogitoOverlay.ConfigValid || decoded.CogitoOverlay.ReworkV2Mode != "shadow" {
+			t.Fatalf("unexpected config flags on %s: %+v", ep, decoded.CogitoOverlay)
+		}
+		if err := evidence.AuditPublicPayload(decoded.CogitoOverlay); err != nil {
+			t.Fatalf("AuditPublicPayload failed on %s: %v", ep, err)
+		}
+	}
+
+	// History endpoint returns verified chain with zero paths.
+	var histResp struct {
+		Verified bool                    `json:"verified"`
+		Count    int                     `json:"count"`
+		Entries  []overlay.SnapshotEntry `json:"entries"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/cogito-overlay/history", nil, &histResp); code != http.StatusOK {
+		t.Fatalf("GET /api/cogito-overlay/history = %d", code)
+	}
+	if !histResp.Verified || histResp.Count != 2 {
+		t.Fatalf("unexpected cogito history: %+v", histResp)
+	}
+	if err := evidence.AuditPublicPayload(histResp); err != nil {
+		t.Fatalf("AuditPublicPayload failed on history: %v", err)
+	}
+
+	// Rollback endpoint reverts to seq 1 (srv-v1) atomically.
+	var rbResp struct {
+		Entry         overlay.SnapshotEntry `json:"entry"`
+		CogitoOverlay *CogitoOverlayView    `json:"cogito_overlay"`
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/cogito-overlay/rollback", map[string]any{"seq": 1, "actor": "op", "reason": "revert_v2"}, &rbResp); code != http.StatusOK {
+		t.Fatalf("POST /api/cogito-overlay/rollback = %d", code)
+	}
+	if rbResp.Entry.Kind != "rollback" || rbResp.CogitoOverlay == nil || rbResp.CogitoOverlay.BundleVersion != "srv-v1" {
+		t.Fatalf("unexpected cogito rollback response: %+v", rbResp)
+	}
+
+	// Reload with force_builtin=true forces embedded public baseline; reload without reverts to overlay.
+	var reloadResp struct {
+		Reloaded      bool               `json:"reloaded"`
+		CogitoOverlay *CogitoOverlayView `json:"cogito_overlay"`
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/cogito-overlay/reload", map[string]any{"force_builtin": true}, &reloadResp); code != http.StatusOK {
+		t.Fatalf("POST reload force_builtin=true = %d", code)
+	}
+	if !reloadResp.Reloaded || reloadResp.CogitoOverlay == nil || reloadResp.CogitoOverlay.UsingOverlay || !reloadResp.CogitoOverlay.ForcedBuiltin {
+		t.Fatalf("expected forced builtin status, got %+v", reloadResp)
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/cogito-overlay/reload", map[string]any{"force_builtin": false}, &reloadResp); code != http.StatusOK {
+		t.Fatalf("POST reload force_builtin=false = %d", code)
+	}
+	if !reloadResp.Reloaded || !reloadResp.CogitoOverlay.UsingOverlay || reloadResp.CogitoOverlay.ForcedBuiltin {
+		t.Fatalf("expected restored overlay after force_builtin=false, got %+v", reloadResp)
+	}
+
+	// Invalid trust anchor fails closed on status and rejects rollback.
+	t.Setenv(decisions.EnvCogitoTrustPubkey, "not-hex")
+	var badStatus struct {
+		CogitoOverlay *CogitoOverlayView `json:"cogito_overlay"`
+	}
+	if code := h.recJSON(t, http.MethodGet, "/api/cogito-overlay/status", nil, &badStatus); code != http.StatusOK {
+		t.Fatalf("GET status with bad env = %d", code)
+	}
+	if badStatus.CogitoOverlay.ConfigValid || badStatus.CogitoOverlay.UsingOverlay {
+		t.Fatalf("broken anchor must fail closed to builtin: %+v", badStatus.CogitoOverlay)
+	}
+	if rec := h.doRec(http.MethodPost, "/api/cogito-overlay/rollback", map[string]any{"seq": 1}); rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 rollback on broken anchor, got %d", rec.Code)
 	}
 }

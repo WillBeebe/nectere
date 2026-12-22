@@ -5,8 +5,9 @@
 //
 // Zero external dependencies, zero SQLite, zero private transcripts.
 // Run:
-//   go run ./internal/cogitamus/cmd/train-targeted-cogitos          # write canonical artifact
-//   go run ./internal/cogitamus/cmd/train-targeted-cogitos --verify # bit-for-bit verification
+//
+//	go run ./internal/cogitamus/cmd/train-targeted-cogitos          # write canonical artifact
+//	go run ./internal/cogitamus/cmd/train-targeted-cogitos --verify # bit-for-bit verification
 package main
 
 import (
@@ -56,6 +57,19 @@ func run(args []string, defaultTarget string, stdout io.Writer) error {
 	seed := fs.Uint64("seed", training.DefaultBootstrapSeed, "deterministic SplitMix64 seed")
 	jsonOut := fs.Bool("json", false, "emit canonical JSON summary to stdout")
 
+	keygenPath := fs.String("keygen", "", "generate a 0600 Ed25519 Cogito overlay signing keyfile and print Fari trust config snippet")
+	force := fs.Bool("force", false, "overwrite existing non-symlink keyfile when --keygen is set")
+	fromDataDir := fs.String("from-data-dir", "", "local dag_runner/data directory for anonymized exposure-graded training")
+	signKeyPath := fs.String("sign-key", "", "Ed25519 keyfile path to sign emitted Cogito overlay bundle")
+	emitOverlay := fs.String("emit-overlay", "", "output bundle.json path for signed nectere/cogito-overlay/v1 weights")
+	keyID := fs.String("key-id", "", "Ed25519 signer key_id slug for --keygen, --emit-overlay, or --verify-overlay")
+	expiresDays := fs.Int("expires-days", defaultExpiresDays, "validity lifetime in days for emitted signed overlay bundle")
+	allowBaseline := fs.Bool("allow-baseline-export", false, "allow emitting a signed baseline overlay when local telemetry abstains or is omitted")
+	applyHistory := fs.Bool("apply-history", false, "atomically apply emitted overlay with hash-chained overlay-history.jsonl + snapshots/")
+	verifyOverlay := fs.String("verify-overlay", "", "verify an external nectere/cogito-overlay/v1 bundle offline")
+	trustPubkey := fs.String("trust-pubkey", "", "64-hex Ed25519 public key trust anchor for --verify-overlay")
+	pinSHA256 := fs.String("pin-sha256", "", "64-hex SHA-256 digest pin for --verify-overlay")
+
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -72,6 +86,77 @@ func run(args []string, defaultTarget string, stdout io.Writer) error {
 	outTrim := strings.TrimSpace(*outPath)
 	targetTrim := strings.TrimSpace(*targetPath)
 	datasetTrim := strings.TrimSpace(*datasetPath)
+	keygenTrim := strings.TrimSpace(*keygenPath)
+	fromDataTrim := strings.TrimSpace(*fromDataDir)
+	signKeyTrim := strings.TrimSpace(*signKeyPath)
+	emitOverlayTrim := strings.TrimSpace(*emitOverlay)
+	keyIDTrim := strings.TrimSpace(*keyID)
+	verifyOverlayTrim := strings.TrimSpace(*verifyOverlay)
+	trustPubkeyTrim := strings.TrimSpace(*trustPubkey)
+	pinSHA256Trim := strings.TrimSpace(*pinSHA256)
+
+	if keygenTrim != "" {
+		if *verify || verifyOverlayTrim != "" || fromDataTrim != "" || datasetTrim != "" ||
+			emitOverlayTrim != "" || signKeyTrim != "" || outTrim != "" || targetTrim != "" ||
+			*applyHistory || *allowBaseline || trustPubkeyTrim != "" || pinSHA256Trim != "" {
+			return errors.New("--keygen only accepts --key-id, --force, and --json")
+		}
+		return runKeygen(keygenTrim, keyIDTrim, *force, *jsonOut, stdout)
+	}
+
+	if verifyOverlayTrim != "" {
+		if *verify || outTrim != "" || targetTrim != "" || datasetTrim != "" ||
+			fromDataTrim != "" || emitOverlayTrim != "" || signKeyTrim != "" ||
+			*applyHistory || *allowBaseline || *force {
+			return errors.New("--verify-overlay only accepts --trust-pubkey, --pin-sha256, --key-id, and --json")
+		}
+		return runVerifyOverlay(verifyOverlayTrim, trustPubkeyTrim, pinSHA256Trim, keyIDTrim, *jsonOut, stdout)
+	}
+
+	if *force {
+		return errors.New("--force is only valid with --keygen")
+	}
+	if trustPubkeyTrim != "" || pinSHA256Trim != "" {
+		return errors.New("--trust-pubkey and --pin-sha256 require --verify-overlay")
+	}
+
+	if fromDataTrim != "" || emitOverlayTrim != "" || signKeyTrim != "" || *applyHistory || *allowBaseline {
+		if *verify || datasetTrim != "" || targetTrim != "" {
+			return errors.New("--from-data-dir and --emit-overlay cannot be combined with --verify, --target, or --dataset")
+		}
+		if emitOverlayTrim == "" && signKeyTrim != "" {
+			return errors.New("--sign-key requires --emit-overlay")
+		}
+		if emitOverlayTrim == "" && *applyHistory {
+			return errors.New("--apply-history requires --emit-overlay")
+		}
+		if emitOverlayTrim != "" && signKeyTrim == "" {
+			return errors.New("--emit-overlay requires --sign-key")
+		}
+		if emitOverlayTrim != "" && outTrim != "" {
+			return errors.New("--out cannot be combined with --emit-overlay")
+		}
+		if emitOverlayTrim != "" && fromDataTrim == "" && !*allowBaseline {
+			return errors.New("--emit-overlay without --from-data-dir requires --allow-baseline-export")
+		}
+		return runFromDataDirOverlay(localEmitParams{
+			dataDir:             fromDataTrim,
+			signKeyPath:         signKeyTrim,
+			emitOverlayPath:     emitOverlayTrim,
+			keyID:               keyIDTrim,
+			outPath:             outTrim,
+			expiresDays:         *expiresDays,
+			resamples:           *resamples,
+			seed:                *seed,
+			allowBaselineExport: *allowBaseline,
+			applyHistory:        *applyHistory,
+			jsonOut:             *jsonOut,
+		}, stdout)
+	}
+
+	if keyIDTrim != "" {
+		return errors.New("--key-id requires --keygen, --emit-overlay, or --verify-overlay")
+	}
 
 	// Reject incompatible verification/write flag combinations before dispatch.
 	if *verify && outTrim != "" {

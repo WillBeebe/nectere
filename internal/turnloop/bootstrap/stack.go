@@ -4,13 +4,19 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/brokeradapter"
@@ -301,6 +307,7 @@ func Start(ctx context.Context, swarmMgr *swarm.Manager, cfg Config) (*Stack, St
 	if sessionInc == "" {
 		sessionInc = fmt.Sprintf("%s-e%d", coord.Owner().PoolIncarnation(), coord.Owner().OwnerEpoch())
 	}
+	cogitoTurnCfg := resolveTurnLoopCogitoConfig(res.cfg)
 
 	ctrl, err := swarmMgr.EnableTurnLoop(ctx, swarm.TurnLoopConfig{
 		DBPath:                 res.turnloopDBPath,
@@ -322,10 +329,12 @@ func Start(ctx context.Context, swarmMgr *swarm.Manager, cfg Config) (*Stack, St
 		OnDecision:             stack.dispatchDecision,
 		PublishBoardDecisions:  res.cfg.PublishBoardDecisions,
 		DisableAutoHooks:       res.cfg.DisableAutoHooks,
-		StarterEnabled:         res.cfg.StarterEnabled,
+		StarterEnabled:         cogitoTurnCfg.starterEnabled,
+		StarterBundle:          cogitoTurnCfg.starterBundle,
+		StarterBlendConfig:     cogitoTurnCfg.starterBlend,
 		ChallengeDeadline:      res.cfg.ChallengeDeadline,
-		MaxDeliberationDepth:   res.cfg.MaxDeliberationDepth,
-		DisableDeliberation:    res.cfg.DisableDeliberation,
+		MaxDeliberationDepth:   cogitoTurnCfg.maxDeliberationDepth,
+		DisableDeliberation:    cogitoTurnCfg.disableDeliberation,
 		ProbeAllWakes:          res.cfg.ProbeAllWakes,
 	})
 	if err != nil {
@@ -482,6 +491,7 @@ func startReasoningOnly(ctx context.Context, swarmMgr *swarm.Manager, res resolv
 	if sessionInc == "" {
 		sessionInc = fmt.Sprintf("reasoning-%s-%d", sanitizeToken(res.cfg.RunnerID, 24), clk.NowUTC().UnixNano())
 	}
+	cogitoTurnCfg := resolveTurnLoopCogitoConfig(res.cfg)
 
 	ctrl, err := swarmMgr.EnableTurnLoop(ctx, swarm.TurnLoopConfig{
 		DBPath:                res.turnloopDBPath,
@@ -498,10 +508,12 @@ func startReasoningOnly(ctx context.Context, swarmMgr *swarm.Manager, res resolv
 		OnDecision:            stack.dispatchDecision,
 		PublishBoardDecisions: res.cfg.PublishBoardDecisions,
 		DisableAutoHooks:      res.cfg.DisableAutoHooks,
-		StarterEnabled:        res.cfg.StarterEnabled,
+		StarterEnabled:        cogitoTurnCfg.starterEnabled,
+		StarterBundle:         cogitoTurnCfg.starterBundle,
+		StarterBlendConfig:    cogitoTurnCfg.starterBlend,
 		ChallengeDeadline:     res.cfg.ChallengeDeadline,
-		MaxDeliberationDepth:  res.cfg.MaxDeliberationDepth,
-		DisableDeliberation:   res.cfg.DisableDeliberation,
+		MaxDeliberationDepth:  cogitoTurnCfg.maxDeliberationDepth,
+		DisableDeliberation:   cogitoTurnCfg.disableDeliberation,
 		ProbeAllWakes:         res.cfg.ProbeAllWakes,
 	})
 	if err != nil {
@@ -1162,5 +1174,104 @@ func sleepContext(ctx context.Context, d time.Duration) bool {
 		return false
 	case <-timer.C:
 		return true
+	}
+}
+
+type resolvedTurnLoopCogito struct {
+	starterEnabled       *bool
+	starterBundle        *startermemoria.StarterBundle
+	starterBlend         *startermemoria.BlendConfig
+	maxDeliberationDepth int
+	disableDeliberation  bool
+}
+
+func resolveTurnLoopCogitoConfig(cfg Config) resolvedTurnLoopCogito {
+	cogitoCfg, cfgErr := decisions.LoadCogitoConfig()
+	if cfgErr != nil {
+		// Fail closed on broken taper overlays or malformed trust anchors: keep
+		// bounded defaults/env overrides for mode knobs, but ignore private overlays.
+		cogitoCfg = decisions.CogitoConfigWithGetenv(os.Getenv)
+	}
+
+	delibMode := cfg.DeliberationMode
+	if delibMode == "" {
+		delibMode = cogitoCfg.DeliberationMode
+	}
+	if delibMode == "" {
+		delibMode = taperpolicy.ModelModeActive
+	}
+	disableDelib := cfg.DisableDeliberation || delibMode != taperpolicy.ModelModeActive
+
+	maxDepth := cfg.MaxDeliberationDepth
+	if maxDepth <= 0 {
+		maxDepth = cogitoCfg.MaxDeliberationDepth
+	}
+
+	starterMode := cfg.StarterMemoriaMode
+	if starterMode == "" {
+		if cfg.StarterEnabled != nil {
+			if *cfg.StarterEnabled {
+				starterMode = taperpolicy.ModelModeActive
+			} else {
+				starterMode = taperpolicy.ModelModeOff
+			}
+		} else if cogitoCfg.StarterMemoriaMode != "" {
+			starterMode = cogitoCfg.StarterMemoriaMode
+		} else {
+			starterMode = taperpolicy.ModelModeActive
+		}
+	}
+
+	starterEnabled := cfg.StarterEnabled
+	if starterMode != taperpolicy.ModelModeActive {
+		f := false
+		starterEnabled = &f
+	} else if starterEnabled == nil && cfg.StarterMemoriaMode == taperpolicy.ModelModeActive {
+		t := true
+		starterEnabled = &t
+	}
+
+	starterBundle := cfg.StarterBundle
+	starterBlend := cfg.StarterBlendConfig
+	if starterMode == taperpolicy.ModelModeActive {
+		priorWeight := cfg.StarterPriorWeight
+		if priorWeight <= 0 {
+			priorWeight = cogitoCfg.StarterPriorWeight
+		}
+		if starterBundle == nil && cfgErr == nil &&
+			!strings.EqualFold(strings.TrimSpace(cogitoCfg.OverlayPinSHA256), "builtin") &&
+			!overlay.IsForcedBuiltin() {
+			if cat := overlay.Active(); cat != nil && cat.Status().UsingOverlay && cat.Status().HasStarterMemoria {
+				if b := cat.StarterMemoria(); b != nil {
+					starterBundle = b
+					bc := startermemoria.DefaultBlendConfig()
+					bc.Trust = cat.StarterTrustAnchor()
+					if priorWeight > 0 {
+						bc.PriorWeight = float64(priorWeight)
+					}
+					starterBlend = &bc
+				}
+			}
+		}
+		if starterBlend == nil && priorWeight > 0 {
+			bc := startermemoria.DefaultBlendConfig()
+			bc.PriorWeight = float64(priorWeight)
+			starterBlend = &bc
+		} else if starterBlend != nil && cfg.StarterPriorWeight > 0 {
+			bc := *starterBlend
+			bc.PriorWeight = float64(cfg.StarterPriorWeight)
+			starterBlend = &bc
+		}
+	} else {
+		starterBundle = nil
+		starterBlend = nil
+	}
+
+	return resolvedTurnLoopCogito{
+		starterEnabled:       starterEnabled,
+		starterBundle:        starterBundle,
+		starterBlend:         starterBlend,
+		maxDeliberationDepth: maxDepth,
+		disableDeliberation:  disableDelib,
 	}
 }

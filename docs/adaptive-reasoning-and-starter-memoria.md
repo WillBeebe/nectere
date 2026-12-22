@@ -100,3 +100,84 @@ Independent out-of-fold cross-validation reference metrics from deterministic tr
 
 ### 3.5 Ablation D — Zero-Interference, Authority & 0-Duplicate Invariants
 - Pure-Go suite ([`internal/turnloop/replay/ablation/invariants.go`](../internal/turnloop/replay/ablation/invariants.go)) plus SQLite WAL runtime conformance ([`internal/turnloop/replay/adaptive_deliberation_test.go`](../internal/turnloop/replay/adaptive_deliberation_test.go)) verify: `skip_no_probe` non-veto when `Prober==nil`, `HasUnknown` & `PinProtected` preservation, `AuditAllPublicViews() == nil`, `FrontierIndex` & `runtime.Service` SQLite WAL idempotency across pre-commit interruptions and duplicate event deliveries with **0 duplicate actuator dispatches**, and zero SQLite / `database/sql` / `unsafe` imports in `cmd/adaptive-reasoning-replay`.
+
+---
+
+## 4. Operator Cookbook — Fari Cogito Overlay, Private Signed Weights & Hot-Reload (Option B)
+
+Option B lets operators keep embedded public Cogito baselines clean and reproducible while training, signing, pinning, and hot-reloading site-local private weight overlays (`nectere/cogito-overlay/v1`) governed by Fari 2 policy knobs (`internal/modeltaper/policy` -> `internal/decisions`).
+
+### 4.1 Generate an Ed25519 Signing Key (`--keygen`)
+
+```bash
+go run ./internal/cogitamus/cmd/train-targeted-cogitos \
+  --keygen ~/.config/nectere/keys/cogito.key \
+  --key-id local-ops-v1
+```
+
+- Writes the Ed25519 private key with `0600` permissions and **never** prints private key bytes.
+- Prints the 64-hex public key, `key_id`, and a ready-to-paste Fari trust-anchor snippet.
+
+### 4.2 Configure Fari Overlay Controls & Environment Precedence
+
+Fari `default` taper parameters (`internal/modeltaper/policy`, configured in `~/.config/nectere/model-tapers/bundle.json` or `NECTERE_MODEL_TAPERS`) control modes, bounded thresholds, and trust anchors:
+
+| Parameter / Knob | Valid Values / Bounds | Default | Environment Override (Highest Precedence) |
+|---|---|---|---|
+| `deliberation_mode` | `active` \| `shadow` \| `off` | `active` | `NECTERE_TURNLOOP_DISABLE_DELIBERATION` (`1`/`true` -> `off`, `0`/`false` -> `active`) |
+| `starter_memoria_mode` | `active` \| `shadow` \| `off` | `active` | `NECTERE_STARTER_MEMORIA` (`active` \| `shadow` \| `off` \| boolean `1`/`0`) |
+| `rework_v2_mode` | `active` \| `shadow` \| `off` | `active` | `NECTERE_REWORK_V2_MODE` (`active` \| `shadow` \| `off`) |
+| `evidence_critic_mode` | `active` \| `shadow` \| `off` | `active` | `NECTERE_EVIDENCE_CRITIC_MODE` (`active` \| `shadow` \| `off`) |
+| `starter_prior_weight` | `[1..24]` | `12` | — |
+| `rework_v2_checklist_bps` | `[500..9000]` | `4200` | — |
+| `rework_v2_effort_bps` | `[1000..9500]`, `> checklist_bps` | `6800` | — |
+| `critic_check_bps` | `[500..9000]` | `4500` | — |
+| `max_deliberation_depth` | `[1..2]` | `2` | — |
+| `cogito_trust_pubkey_hex` | `""` or 64-hex Ed25519 pubkey | `""` | `NECTERE_COGITO_TRUST_PUBKEY` |
+| `cogito_trust_key_id` | `""` or safe slug (`<=96` chars) | `""` | `NECTERE_COGITO_TRUST_KEY_ID` |
+| `cogito_overlay_pin_sha256` | `""` or 64-hex SHA-256 digest | `""` | `NECTERE_COGITO_OVERLAY_PIN_SHA256` |
+
+Overlay file path discovery (`overlay.DefaultPath()`):
+1. `NECTERE_COGITO_OVERLAY` (`"builtin"` forces embedded baselines; a directory path appends `bundle.json`).
+2. Sibling `<parent-of-NECTERE_MODEL_TAPERS>/cogitos/bundle.json` when `NECTERE_MODEL_TAPERS` is set.
+3. `~/.config/nectere/cogitos/bundle.json`.
+
+> [!IMPORTANT]
+> **Fail-Closed Trust & Precedence:** Non-empty environment variables always override Fari parameters. Any malformed mode env fails closed to `off`; any malformed trust anchor or invalid Fari taper overlay causes `decisions.LoadCogitoConfig()` and `decisions.CogitoTrustAnchors()` to reject private overlays and fall back strictly to embedded public baselines (`overlay.BuiltinCatalog()`).
+
+### 4.3 Train, Gate, Sign, and Verify Private Overlays (`--from-data-dir`)
+
+```bash
+go run ./internal/cogitamus/cmd/train-targeted-cogitos \
+  --from-data-dir ~/.local/share/nectere \
+  --sign-key ~/.config/nectere/keys/cogito.key \
+  --key-id local-ops-v1 \
+  --expires-days 30 \
+  --emit-overlay ~/.config/nectere/cogitos/bundle.json \
+  --apply-history
+```
+
+1. **Anonymized Pure-Go Extraction (`internal/cogitamus/training/extract_local.go`):** Reads local `events/events.jsonl`, `memoria/task-elapsed-v1/`, and `runs/*.json` with salted SHA-256 opaque IDs, symlink checks, bounded reads, and zero SQLite dependencies.
+2. **Anti-Regression Promotion Gate (`EvaluatePromotion`):** Requires sufficient observed roots/tasks (`>= 10` roots, `>= 30` tasks default), `>= 1000` bootstrap resamples, LogLoss 95% CI strictly `< 0`, and zero Brier regression before admitting promoted weights (pass `--allow-baseline-export` for shadow/baseline verification bundles when local sample volume is below threshold).
+3. **Offline Verification (`--verify-overlay`):**
+
+```bash
+go run ./internal/cogitamus/cmd/train-targeted-cogitos \
+  --verify-overlay ~/.config/nectere/cogitos/bundle.json \
+  --trust-pubkey <64-hex-pubkey> \
+  --pin-sha256 <64-hex-bundle-sha256>
+```
+
+### 4.4 Hot-Reload (`SIGHUP` / HTTP API), Rollback, and Redacted Status
+
+- **Process `SIGHUP` (`cmd/dag-runner`):** Startup and `SIGHUP` atomically reload `modeltaper.Reload("")` first (refreshing Fari modes, thresholds, and trust anchors) followed immediately by `overlay.Reload("", opts...)` without restarting the daemon:
+  ```bash
+  kill -HUP $(pgrep -x dag-runner)
+  ```
+- **Authenticated HTTP API (`internal/server`):** Mirrors the `/api/telemetry/{tapers,guides}/*` control plane and passes strict `evidence.AuditPublicPayload` redaction (zero host filesystem paths, secrets, or raw public key hex):
+  - `GET /api/cogito-overlay/status` — active redacted `cogito_overlay` state (`source`, `bundle_version`, `key_id`, `*_sha256` digests, active Fari modes/thresholds, `trust_key_configured`, `overlay_pin_configured`, `forced_builtin`, `config_valid`). Also embedded as `cogito_overlay` inside `GET /api/telemetry/optimizer/status` and `GET /api/swarms/{id}/decision-cards`.
+  - `GET /api/cogito-overlay/history` — verifies hash-chained `overlay-history.jsonl` and returns sanitized `SnapshotEntry` records.
+  - `POST /api/cogito-overlay/reload` — atomically reloads `modeltaper` and verified `cogito_overlay`; accepts optional `{"force_builtin": true|false}`.
+  - `POST /api/cogito-overlay/rollback` — rolls back to a prior verified `seq` (`{"seq": 1, "actor": "...", "reason": "..."}`) validated against active trust anchors.
+- **Emergency Builtin Kill-Switch:** For a live no-restart override, call `POST /api/cogito-overlay/reload` with `{"force_builtin": true}` (or edit/remove the on-disk overlay file under `~/.config/nectere/cogitos/bundle.json` or `~/.config/nectere/model-tapers/bundle.json` before sending `SIGHUP`); for an environment-pinned override across restarts, set `NECTERE_COGITO_OVERLAY=builtin` and restart `dag-runner`.
+

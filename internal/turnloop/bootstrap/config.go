@@ -6,22 +6,22 @@
 // hooks into one fail-closed lifecycle controller for cmd/dag-runner.
 //
 // Invariant at the visibility boundary:
-//   1. Default production posture on main is authoritative live activation
-//      (Revision 5 §8.4, NO shadow mode): provisioned Linux hosts with cgroup v2
-//      + systemd-run + bwrap activate full managed compute + every-turn native
-//      reasoning by default; hosts without Linux confinement default to
-//      authoritative every-turn reasoning-only mode with zero fake compute
-//      claims. Operators retain explicit single-gate rollback via
-//      NECTERE_TURNLOOP_ENABLE=0.
-//   2. When enabled, bootstrap is 100% authoritative for managed local work:
-//      shadow mode, advisory fallback, production test doubles, unsupported GPU
-//      advertising, unbounded envelopes, and overlapping legacy fabricaadmit or
-//      compute exchange inventories are rejected fail-closed before any state
-//      becomes visible.
-//   3. Startup is all-or-nothing: any error or interruption before full Stack
-//      visibility tears down every initialized subsystem (pump, managed broker,
-//      TurnLoopController, admission Coordinator, UDS listener, SQLite lock) so
-//      recovery leaves one consistent state.
+//  1. Default production posture on main is authoritative live activation
+//     (Revision 5 §8.4, NO shadow mode): provisioned Linux hosts with cgroup v2
+//     + systemd-run + bwrap activate full managed compute + every-turn native
+//     reasoning by default; hosts without Linux confinement default to
+//     authoritative every-turn reasoning-only mode with zero fake compute
+//     claims. Operators retain explicit single-gate rollback via
+//     NECTERE_TURNLOOP_ENABLE=0.
+//  2. When enabled, bootstrap is 100% authoritative for managed local work:
+//     shadow mode, advisory fallback, production test doubles, unsupported GPU
+//     advertising, unbounded envelopes, and overlapping legacy fabricaadmit or
+//     compute exchange inventories are rejected fail-closed before any state
+//     becomes visible.
+//  3. Startup is all-or-nothing: any error or interruption before full Stack
+//     visibility tears down every initialized subsystem (pump, managed broker,
+//     TurnLoopController, admission Coordinator, UDS listener, SQLite lock) so
+//     recovery leaves one consistent state.
 package bootstrap
 
 import (
@@ -41,7 +41,10 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/brokeradapter"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/commons"
@@ -164,18 +167,18 @@ type Config struct {
 	DataDir string
 
 	// Explicit durable SQLite paths (optional; derived from DataDir when empty).
-	CommonsDBPath       string
-	TurnLoopDBPath      string
-	ActionLedgerDBPath  string
-	SocketPath          string
-	PoolID              string
-	PoolIncarnation     string
-	PolicyRevision      string
-	SessionIncarnation  string
-	RunnerID            string
-	OperatorPrincipal   string
-	HostRuntime         contract.RuntimeKind
-	DriverHooksWired    bool
+	CommonsDBPath      string
+	TurnLoopDBPath     string
+	ActionLedgerDBPath string
+	SocketPath         string
+	PoolID             string
+	PoolIncarnation    string
+	PolicyRevision     string
+	SessionIncarnation string
+	RunnerID           string
+	OperatorPrincipal  string
+	HostRuntime        contract.RuntimeKind
+	DriverHooksWired   bool
 	// WiredDriverRuntimes optionally enumerates the live model driver runtimes
 	// whose spawned RoleWorker and RoleVerifier sessions have real TurnObserver
 	// hooks wired (ModeDriver). Interactive RoleCoordinator sessions always stay
@@ -257,6 +260,11 @@ type Config struct {
 
 	// Adaptive Reasoning Depth & Starter Memoria controls forwarded to TurnLoop.
 	StarterEnabled       *bool
+	StarterBundle        *startermemoria.StarterBundle
+	StarterBlendConfig   *startermemoria.BlendConfig
+	DeliberationMode     taperpolicy.ModelMode
+	StarterMemoriaMode   taperpolicy.ModelMode
+	StarterPriorWeight   int
 	ChallengeDeadline    time.Duration
 	MaxDeliberationDepth int
 	DisableDeliberation  bool
@@ -367,17 +375,31 @@ func ConfigFromEnv(opts EnvOptions) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("%w: %s: %v", ErrInvalidConfig, EnvPublishBoardDecisions, err)
 	}
-	disableDelib, err := parseOptionalBool(get(EnvDisableDeliberation))
+	cogitoCfg := decisions.CogitoConfigWithGetenv(get)
+
+	rawDisableDelib := strings.TrimSpace(get(EnvDisableDeliberation))
+	disableDelibEnv, err := parseOptionalBool(rawDisableDelib)
 	if err != nil {
 		return Config{}, fmt.Errorf("%w: %s: %v", ErrInvalidConfig, EnvDisableDeliberation, err)
 	}
-	var starterEnabledPtr *bool
-	if rawStarter := get(EnvStarterMemoria); rawStarter != "" {
-		v, sErr := parseOptionalBool(rawStarter)
-		if sErr != nil {
-			return Config{}, fmt.Errorf("%w: %s: %v", ErrInvalidConfig, EnvStarterMemoria, sErr)
+	delibMode := cogitoCfg.DeliberationMode
+	disableDelib := disableDelibEnv
+	if rawDisableDelib != "" {
+		if disableDelibEnv {
+			delibMode = taperpolicy.ModelModeOff
+		} else {
+			delibMode = taperpolicy.ModelModeActive
 		}
-		starterEnabledPtr = &v
+	} else {
+		if delibMode == "" {
+			delibMode = taperpolicy.ModelModeActive
+		}
+		disableDelib = delibMode != taperpolicy.ModelModeActive
+	}
+
+	starterMode, starterEnabledPtr, sErr := resolveStarterMemoriaConfigEnv(get(EnvStarterMemoria), cogitoCfg.StarterMemoriaMode)
+	if sErr != nil {
+		return Config{}, fmt.Errorf("%w: %s: %v", ErrInvalidConfig, EnvStarterMemoria, sErr)
 	}
 
 	poolID := get(EnvPoolID)
@@ -467,6 +489,10 @@ func ConfigFromEnv(opts EnvOptions) (Config, error) {
 			HostOS:                 runtime.GOOS,
 			PublishBoardDecisions:  publishBoard,
 			StarterEnabled:         starterEnabledPtr,
+			DeliberationMode:       delibMode,
+			StarterMemoriaMode:     starterMode,
+			StarterPriorWeight:     cogitoCfg.StarterPriorWeight,
+			MaxDeliberationDepth:   cogitoCfg.MaxDeliberationDepth,
 			DisableDeliberation:    disableDelib,
 		}, nil
 	}
@@ -623,6 +649,10 @@ func ConfigFromEnv(opts EnvOptions) (Config, error) {
 		AllowDisjointExchange:      allowDisjointExchange,
 		PublishBoardDecisions:      publishBoard,
 		StarterEnabled:             starterEnabledPtr,
+		DeliberationMode:           delibMode,
+		StarterMemoriaMode:         starterMode,
+		StarterPriorWeight:         cogitoCfg.StarterPriorWeight,
+		MaxDeliberationDepth:       cogitoCfg.MaxDeliberationDepth,
 		DisableDeliberation:        disableDelib,
 	}
 	return cfg, nil
@@ -1121,4 +1151,35 @@ func sanitizeToken(raw string, maxLen int) string {
 		return "local"
 	}
 	return out
+}
+
+func resolveStarterMemoriaConfigEnv(raw string, fariMode taperpolicy.ModelMode) (taperpolicy.ModelMode, *bool, error) {
+	trimmed := strings.ToLower(strings.TrimSpace(raw))
+	if trimmed != "" {
+		switch trimmed {
+		case "active":
+			v := true
+			return taperpolicy.ModelModeActive, &v, nil
+		case "shadow":
+			v := false
+			return taperpolicy.ModelModeShadow, &v, nil
+		default:
+			v, err := parseOptionalBool(trimmed)
+			if err != nil {
+				return "", nil, err
+			}
+			if v {
+				return taperpolicy.ModelModeActive, &v, nil
+			}
+			return taperpolicy.ModelModeOff, &v, nil
+		}
+	}
+	if fariMode == "" {
+		fariMode = taperpolicy.ModelModeActive
+	}
+	if fariMode != taperpolicy.ModelModeActive {
+		v := false
+		return fariMode, &v, nil
+	}
+	return fariMode, nil, nil
 }

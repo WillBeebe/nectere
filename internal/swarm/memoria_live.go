@@ -11,24 +11,89 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
 )
 
-// EnvStarterMemoria explicitly enables ("1", default) or disables ("0") Pillar 2
-// Per-Specialist Starter Memoria priors. Starter prior weight NEVER counts
-// toward real local Evidence >= 24 routing actuation thresholds.
-const EnvStarterMemoria = "NECTERE_STARTER_MEMORIA"
+// EnvStarterMemoria explicitly enables ("active"/"1", default), shadows
+// ("shadow"), or disables ("off"/"0") Pillar 2 Per-Specialist Starter Memoria
+// priors. Starter prior weight NEVER counts toward real local Evidence >= 24
+// routing actuation thresholds.
+const EnvStarterMemoria = decisions.EnvStarterMemoria
+
+func builtinOverlayCatalog() *overlay.Catalog {
+	cat, _ := overlay.BuiltinCatalog()
+	return cat
+}
+
+func activeCogitoOverlay() (decisions.CogitoConfig, *overlay.Catalog, error) {
+	cfg, err := decisions.LoadCogitoConfig()
+	if err != nil {
+		// Fail closed on broken taper overlays or malformed trust anchors: fall
+		// back to bounded defaults/env overrides for mode knobs while forcing
+		// embedded builtin weights.
+		return decisions.CogitoConfigWithGetenv(os.Getenv), builtinOverlayCatalog(), err
+	}
+	if strings.EqualFold(strings.TrimSpace(cfg.OverlayPinSHA256), "builtin") || overlay.IsForcedBuiltin() {
+		return cfg, builtinOverlayCatalog(), nil
+	}
+	cat := overlay.Active()
+	if cat == nil {
+		cat = builtinOverlayCatalog()
+	}
+	return cfg, cat, nil
+}
+
+func starterMemoriaMode() taperpolicy.ModelMode {
+	cfg, _, _ := activeCogitoOverlay()
+	if cfg.StarterMemoriaMode == "" {
+		return taperpolicy.ModelModeActive
+	}
+	return cfg.StarterMemoriaMode
+}
 
 func starterMemoriaEnabled() bool {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(EnvStarterMemoria))) {
-	case "", "1", "true", "on", "yes":
-		return true
-	case "0", "false", "off", "no":
-		return false
-	default:
-		return false
+	return starterMemoriaMode() != taperpolicy.ModelModeOff
+}
+
+func starterOptionsForOverlay(cfg decisions.CogitoConfig, cat *overlay.Catalog) (taperpolicy.ModelMode, *startermemoria.StarterBundle, experience.StarterOptions) {
+	mode := cfg.StarterMemoriaMode
+	if mode == "" {
+		mode = taperpolicy.ModelModeActive
 	}
+	blendCfg := startermemoria.DefaultBlendConfig()
+	if cfg.StarterPriorWeight > 0 {
+		blendCfg.PriorWeight = float64(cfg.StarterPriorWeight)
+	}
+	if mode == taperpolicy.ModelModeOff {
+		return mode, nil, experience.StarterOptions{
+			DisableStarter: true,
+			Blend:          blendCfg,
+		}
+	}
+	var bundle *startermemoria.StarterBundle
+	if cat != nil && cat.Status().UsingOverlay && cat.Status().HasStarterMemoria {
+		if b := cat.StarterMemoria(); b != nil {
+			bundle = b
+			blendCfg.Trust = cat.StarterTrustAnchor()
+		}
+	}
+	if bundle == nil {
+		if b, err := startermemoria.LoadEmbeddedStarterBundle(); err == nil {
+			bundle = b
+		} else {
+			log.Printf("cogitamus: starter memoria failed closed, continuing with local observations only: %v", err)
+		}
+	}
+	opts := experience.StarterOptions{
+		Bundle:         bundle,
+		Blend:          blendCfg,
+		DisableStarter: false,
+	}
+	return mode, bundle, opts
 }
 
 // Each manager has one publisher per data directory. Child readers share
@@ -53,19 +118,9 @@ func newSwarmMemory(dir string) *swarmMemory {
 		return nil
 	}
 	path := filepath.Join(dir, "memoria", experience.Room)
-	starterOn := starterMemoriaEnabled()
-	starterOpts := experience.StarterOptions{
-		DisableStarter: !starterOn,
-	}
-	var bundle *startermemoria.StarterBundle
-	if starterOn {
-		if b, err := startermemoria.LoadEmbeddedStarterBundle(); err == nil {
-			bundle = b
-			starterOpts.Bundle = b
-		} else {
-			log.Printf("cogitamus: starter memoria failed closed, continuing with local observations only: %v", err)
-		}
-	}
+	cfg, cat, _ := activeCogitoOverlay()
+	starterMode, bundle, starterOpts := starterOptionsForOverlay(cfg, cat)
+	starterOn := starterMode != taperpolicy.ModelModeOff
 	return &swarmMemory{
 		store:         experience.NewStore(path),
 		starterBundle: bundle,
@@ -107,15 +162,17 @@ func (m *Manager) pinSwarmMemory(ls *liveSwarm) {
 		m.classifySwarmDecisionTrafficLocked(ls) != DecisionTrafficSourceLive {
 		return
 	}
+	cfg, cat, _ := activeCogitoOverlay()
+	starterMode, liveBundle, liveOpts := starterOptionsForOverlay(cfg, cat)
 	root := memoryRoot(ls)
-	model, dualPin, err := m.memory.store.PinWithStarter(root, m.memory.starterOpts)
+	model, dualPin, err := m.memory.store.PinWithStarter(root, liveOpts)
 	if err != nil {
 		log.Print("cogitamus: cannot pin duration history, continuing without a forecast")
 		return
 	}
 	ls.taskMemory = model
 	if evStore := m.TurnLoopEvidence(); evStore != nil {
-		st := buildStarterMemoriaStatusForEvidence(m.memory.starterOn, m.memory.starterBundle, model, dualPin, time.Now().UTC())
+		st := buildStarterMemoriaStatusWithConfig(starterMode, liveBundle, liveOpts.Blend, model, dualPin, time.Now().UTC())
 		_, _ = evStore.RecordStarterMemoriaStatus(context.Background(), st)
 	}
 	if m.memory.trial {
@@ -176,7 +233,13 @@ func (m *Manager) annotateDurationLocked(ls *liveSwarm, t *TaskRecord, meta map[
 	}
 	m.annotateTrialLocked(ls, t, meta)
 	m.annotateReworkV2AdvisoryLocked(ls, t, meta)
-	if m.memory != nil && m.memory.starterOn && ls.taskMemory != nil {
+	cfg, _, _ := activeCogitoOverlay()
+	starterMode := cfg.StarterMemoriaMode
+	if starterMode == "" {
+		starterMode = taperpolicy.ModelModeActive
+	}
+	meta["starter_memoria_config_mode"] = string(starterMode)
+	if m.memory != nil && starterMode != taperpolicy.ModelModeOff && ls.taskMemory != nil {
 		sf := m.taskStarterForecastLocked(ls, t)
 		dp := ls.taskMemory.DualPin()
 		meta["starter_memoria_mode"] = string(sf.AdvisoryMode)
@@ -217,7 +280,7 @@ func (m *Manager) durationPriorLocked(ls *liveSwarm, t *TaskRecord, prior int) i
 	if m.memory == nil || m.memory.rework || !(m.memory.assist || (m.memory.trial && ls.memoryArm == experience.AssistArm)) || t.Generation != 0 {
 		return prior
 	}
-	if m.memory.starterOn && ls.taskMemory != nil && ls.taskMemory.HasStarter() {
+	if starterMemoriaMode() == taperpolicy.ModelModeActive && ls.taskMemory != nil && ls.taskMemory.HasStarter() {
 		sf := m.taskStarterForecastLocked(ls, t)
 		if !sf.MeetsMinEvidence(24) {
 			return prior
@@ -252,7 +315,28 @@ func buildStarterMemoriaStatusForEvidence(
 	model *experience.Model,
 	dp experience.DualPin,
 	now time.Time,
+	blendOpts ...startermemoria.BlendConfig,
 ) evidence.StarterMemoriaStatus {
+	mode := taperpolicy.ModelModeActive
+	if !enabled {
+		mode = taperpolicy.ModelModeOff
+	}
+	blendCfg := startermemoria.DefaultBlendConfig()
+	if len(blendOpts) > 0 {
+		blendCfg = blendOpts[0]
+	}
+	return buildStarterMemoriaStatusWithConfig(mode, bundle, blendCfg, model, dp, now)
+}
+
+func buildStarterMemoriaStatusWithConfig(
+	mode taperpolicy.ModelMode,
+	bundle *startermemoria.StarterBundle,
+	blendCfg startermemoria.BlendConfig,
+	model *experience.Model,
+	dp experience.DualPin,
+	now time.Time,
+) evidence.StarterMemoriaStatus {
+	enabled := mode != taperpolicy.ModelModeOff
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
@@ -272,7 +356,11 @@ func buildStarterMemoriaStatusForEvidence(
 	}
 	if !enabled {
 		status.Abstained = true
-		status.Detail = "starter memoria disabled by NECTERE_STARTER_MEMORIA=0"
+		if strings.TrimSpace(os.Getenv(EnvStarterMemoria)) != "" {
+			status.Detail = "starter memoria disabled by NECTERE_STARTER_MEMORIA=0"
+		} else {
+			status.Detail = "starter memoria disabled by config"
+		}
 		return evidence.SanitizeStarterMemoriaStatus(status)
 	}
 
@@ -306,7 +394,11 @@ func buildStarterMemoriaStatusForEvidence(
 	}
 
 	env := startermemoria.DefaultCompatEnv()
-	cfg := startermemoria.DefaultBlendConfig()
+	cfg := blendCfg
+	if cfg.PriorWeight <= 0 {
+		// Preserve caller Trust anchor and shift thresholds when only PriorWeight defaulted.
+		cfg.PriorWeight = startermemoria.DefaultBlendConfig().PriorWeight
+	}
 	nowUnix := now.Unix()
 	var localDur []float64
 	if model != nil {
@@ -368,7 +460,11 @@ func buildStarterMemoriaStatusForEvidence(
 		if status.AdvisoryMode == string(startermemoria.ModeAbstain) {
 			status.AdvisoryMode = string(startermemoria.ModeStarterActive)
 		}
-		status.Detail = "verified starter memoria advisory active; real local evidence tracked separately"
+		if mode == taperpolicy.ModelModeShadow {
+			status.Detail = "verified starter memoria shadow-only; actuation disabled"
+		} else {
+			status.Detail = "verified starter memoria advisory active; real local evidence tracked separately"
+		}
 	} else {
 		status.Abstained = true
 		status.AbstainReason = firstAbstain
