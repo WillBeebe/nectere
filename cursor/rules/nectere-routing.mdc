@@ -5,7 +5,7 @@ alwaysApply: false
 
 # Nectere Escalation & Routing Ladder
 
-Apply this decision ladder before spawning a Nectere Nexum Swarm (`nex_swarm_init`):
+Apply this decision ladder before spawning a Nectere Nexum Swarm (`nex_swarm_init`). If Turn-0 `<nectere_fast_start>` is already present, skip `nex_swarm_init` and proceed straight to execution; otherwise call eager `nex_swarm_init` on Turn 1 BEFORE repo exploration and never waste a turn reading `SKILL.md` or MCP schema JSON files first:
 
 ## 0. Explicit `/nectere` Carve-Out (Always Honor User-Invoked `/nectere`)
 - Whenever the user **explicitly invokes `/nectere`** — even for a single task or a 1–2 file edit — **always honor `/nectere`**.
