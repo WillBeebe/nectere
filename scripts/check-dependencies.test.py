@@ -153,6 +153,8 @@ class ScheduleAndRepoIntegrationTests(unittest.TestCase):
                 "revision": "c03d2f938b61fc55e1fb21789489b3be2d3a11ff",
                 "witness": entry.get("witness", False),
                 "capabilities": manifest["capabilities"],
+                "nectere": {"min": "1.29.0", "max_exclusive": "3.0.0"},
+                "nexum": {"min": "3.7.0", "max_exclusive": "4.0.0"},
             })
         check = cd.check_2_0_approvals
         self.assertEqual(check("v1.2.0", 3, packages), [])
@@ -162,9 +164,32 @@ class ScheduleAndRepoIntegrationTests(unittest.TestCase):
         for change in [
             {"name": "replacement"}, {"version": "1.0.0"}, {"revision": "a" * 40},
             {"witness": True}, {"capabilities": ["agent", "verifier/witness"]},
+            # All four changes still admit the current runtime or kernel.
+            {"nectere": {"min": "1.30.0", "max_exclusive": "3.0.0"}},
+            {"nectere": {"min": "1.29.0", "max_exclusive": "4.0.0"}},
+            {"nexum": {"min": "3.4.0", "max_exclusive": "4.0.0"}},
+            {"nexum": {"min": "3.7.0", "max_exclusive": "3.8.0"}},
         ]:
             with self.subTest(change=change):
                 self.assertTrue(check("v1.2.0", 3, [{**packages[0], **change}, *packages[1:]]))
+
+    def test_v2_preflight_scope(self) -> None:
+        root = SCRIPT_PATH.parent.parent
+        gomod = cd.parse_go_mod((root / "go.mod").read_text(encoding="utf-8"))
+        companion = next(r for r in gomod["requires"] if r["path"] == cd.EXTENSIONS_MODULE_PATH)
+        for runtime, version, required in [
+            ("2.0.0-rc.1", "v1.0.1", False),
+            ("2.0.0-rc.1", "v1.2.0", True),
+            ("2.0.0", "v1.0.1", True),
+            ("2.0.0", "v1.2.0", True),
+            ("2.0.1", "v1.2.0", False),
+        ]:
+            companion["version"] = version
+            with self.subTest(runtime=runtime, version=version), patch.object(
+                cd, "read_nectere_versions", return_value=(runtime, [])
+            ), patch.object(cd, "check_2_0_approvals", return_value=["review failed"]):
+                result = cd.check_extensions(root, gomod)
+                self.assertEqual("review failed" in result["errors"], required)
 
     def test_failed_base_graph_fallback_is_offline_only(self) -> None:
         mod = "module example.com/example\nrequire example.com/dep v1.0.0\n"

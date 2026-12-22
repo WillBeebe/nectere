@@ -11,6 +11,39 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/extension"
 )
 
+// Keep the reviewed selection in this opt-in release rehearsal. Normal
+// registry clients accept other releases within their declared ranges.
+func reviewedV2Candidate(m extension.Manifest) bool {
+	return m.Version == "1.2.0" && m.Revision == "c03d2f938b61fc55e1fb21789489b3be2d3a11ff" &&
+		m.Nectere == (extension.Range{Min: "1.29.0", Max: "3.0.0"}) &&
+		m.Nexum == (extension.Range{Min: "3.7.0", Max: "4.0.0"})
+}
+
+func TestReviewedV2Candidate(t *testing.T) {
+	reviewed := extension.Manifest{
+		Version: "1.2.0", Revision: "c03d2f938b61fc55e1fb21789489b3be2d3a11ff",
+		Nectere: extension.Range{Min: "1.29.0", Max: "3.0.0"},
+		Nexum:   extension.Range{Min: "3.7.0", Max: "4.0.0"},
+	}
+	if !reviewedV2Candidate(reviewed) {
+		t.Fatal("rejected reviewed release")
+	}
+	for name, edit := range map[string]func(*extension.Manifest){
+		"version":  func(m *extension.Manifest) { m.Version = "1.2.1" },
+		"revision": func(m *extension.Manifest) { m.Revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+		"nectere":  func(m *extension.Manifest) { m.Nectere.Min = "1.30.0" },
+		"nexum":    func(m *extension.Manifest) { m.Nexum.Max = "4.1.0" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := reviewed
+			edit(&m)
+			if reviewedV2Candidate(m) {
+				t.Error("accepted a different companion selection")
+			}
+		})
+	}
+}
+
 // Run only for a reviewed companion build. The host conformance checks execute
 // both native helpers. All signing, pinning and staging happen in t.TempDir.
 func TestV2ExtensionCandidates(t *testing.T) {
@@ -97,10 +130,11 @@ func TestV2ExtensionCandidates(t *testing.T) {
 	for i, m := range candidates {
 		old := current[i]
 		if m.Name != old.Name || m.Entry != old.Entry || m.Protocol != old.Protocol ||
-			!slices.Equal(m.Capabilities, old.Capabilities) || m.Revision != candidates[0].Revision ||
-			m.Nectere != (extension.Range{Min: "1.29.0", Max: "3.0.0"}) ||
-			m.Nexum != (extension.Range{Min: "3.7.0", Max: "4.0.0"}) {
-			t.Fatalf("unexpected approval or compatibility change for %s", m.Name)
+			!slices.Equal(m.Capabilities, old.Capabilities) {
+			t.Fatalf("unexpected approval change for %s", m.Name)
+		}
+		if !reviewedV2Candidate(m) {
+			t.Fatalf("%s: version, revision or compatibility differs from reviewed v1.2.0", m.Name)
 		}
 	}
 	for _, target := range []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64"} {

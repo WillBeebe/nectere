@@ -469,6 +469,10 @@ def check_2_0_approvals(
             errors.append(f"{name}: extension capabilities or witness assignment changed")
         if p["version"] != "1.2.0" or p.get("revision") != "c03d2f938b61fc55e1fb21789489b3be2d3a11ff":
             errors.append(f"{name}: extension version or revision differs from reviewed v1.2.0")
+        if p.get("nectere") != {"min": "1.29.0", "max_exclusive": "3.0.0"}:
+            errors.append(f"{name}: Nectere range differs from reviewed v1.2.0")
+        if p.get("nexum") != {"min": "3.7.0", "max_exclusive": "4.0.0"}:
+            errors.append(f"{name}: Nexum range differs from reviewed v1.2.0")
     return errors
 
 
@@ -650,7 +654,9 @@ def check_extensions(repo_root: Path, root_gomod: dict[str, Any]) -> dict[str, A
                 errors.append(f"extension {name}: {err}")
         package_reports.append(manifest_info)
 
-    if nectere_ver == "2.0.0":
+    # The RC can verify the old and incoming snapshots. Once its companion
+    # module advances, preflight the same approval set required at 2.0.0.
+    if nectere_ver == "2.0.0" or (nectere_ver == "2.0.0-rc.1" and ext_mod_ver == "v1.2.0"):
         errors.extend(check_2_0_approvals(ext_mod_ver, index_data.get("sequence"), package_reports))
 
     return {

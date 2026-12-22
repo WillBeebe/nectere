@@ -31,12 +31,15 @@ Clients already using the 1.29 voice API can keep their requests. Older clients 
 
 Registry sequence 2 supports 1.29.0 and the 2.0.0 release candidate under its exclusive upper bound. Stable 2.0.0 requires a new maintainer-signed snapshot. Keep the five existing approvals and both witness assignments. Sign the Darwin binaries with Developer ID before signing their [extension manifests](EXTENSIONS.md). Preserve all previously published objects so a 1.29.0 installation can still fetch its exact helpers.
 
-From a clean companion checkout, build the selected package set with `./build.sh /absolute/empty/output --nectere-v2`. Run the following from the Nectere checkout on a trusted build. This test executes the native helpers, uses an ephemeral signing key in temporary storage, checks that the built-in trust anchor rejects it and stages all four targets offline.
+From a clean companion checkout at `c03d2f938b61fc55e1fb21789489b3be2d3a11ff`, build the selected package set with `./build.sh /absolute/empty/output --nectere-v2`. Run the following from the Nectere checkout on a trusted build. This test executes the native helpers, uses an ephemeral signing key in temporary storage, checks that the built-in trust anchor rejects it and stages all four targets offline.
 
 ```sh
-NECTERE_V2_CANDIDATES=/absolute/empty/output go test -count=1 -race \
+GOWORK=off GOTOOLCHAIN=local GOPROXY=off GONOPROXY=none \
+  NECTERE_V2_CANDIDATES=/absolute/empty/output go test -mod=readonly -count=1 -race \
   -run '^TestV2ExtensionCandidates$' ./cmd/nectere-ext
 ```
+
+This offline rehearsal needs cached modules and loopback access. It checks all five packages for version `1.2.0`, the reviewed commit, Nectere `[1.29.0, 3.0.0)` and Nexum `[3.7.0, 4.0.0)` before launching any helper. Independently verify the build inputs and bytes first. A package label alone cannot establish provenance.
 
 ### Import the reviewed snapshot
 
@@ -56,12 +59,18 @@ Once the reviewed companion tag is published, run the following in that checkout
 go mod edit -require=github.com/WillBeebe/nectere-extensions@v1.2.0
 go mod tidy
 go mod verify
-python3 -B scripts/bump-version.py --version 2.0.0
 ```
 
-Update the [sibling schedule](dependencies.md) and [registry guide](EXTENSIONS.md) with the new compatibility ranges and sequence. Include the indirect `catena-kit/portus` and `catena-kit/speculum` entries. Render all host profiles before rebuilding the embedded inventory so it records the new package versions and profile digests. Review all five entries and both witness assignments.
+Update the [sibling schedule](dependencies.md) and [registry guide](EXTENSIONS.md) with the new compatibility ranges and sequence. Include the indirect `catena-kit/portus` and `catena-kit/speculum` entries. Run the offline static check before changing versions. With the companion pinned to `v1.2.0`, `2.0.0-rc.1` applies the same package, witness and exact compatibility checks as `2.0.0`. A failed check stops the upgrade.
 
 ```sh
+python3 -B scripts/check-dependencies.py --mode static
+```
+
+Once that passes, bump the version and render all host profiles before rebuilding the embedded inventory so it records the new package versions and profile digests. Review all five entries and both witness assignments.
+
+```sh
+python3 -B scripts/bump-version.py --version 2.0.0
 make dist-host-agents agent-plugins
 go generate ./internal/swarm/agent_inventory.go
 git diff -- internal/swarm/agent_inventory.json
