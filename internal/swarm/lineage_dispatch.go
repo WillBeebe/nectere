@@ -11,11 +11,11 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/lineage"
-	"github.com/WillBeebe/nectere/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lineage"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
 // --- Verifier Pool & Cross-Tree Witness Independence ---

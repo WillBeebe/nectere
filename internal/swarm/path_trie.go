@@ -1,8 +1,8 @@
 package swarm
 
 import (
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/swarm/workspace"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
 )
 
 const defaultWorkspaceTrieKey = workspace.DefaultTrieKey

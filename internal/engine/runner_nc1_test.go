@@ -3,8 +3,8 @@ package engine
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/schema"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestRoleForNodeWithRegistry_AttenuatedSubRolesAndQuotaClass(t *testing.T) {

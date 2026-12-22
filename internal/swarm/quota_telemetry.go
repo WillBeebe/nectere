@@ -10,8 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
 const (

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 const inboundRunnerModelOraclePath = "testdata/inbound_runner_model_oracle.json"

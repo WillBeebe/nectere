@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	cb "github.com/WillBeebe/nectere/internal/comlinkconfig"
+	cb "github.com/WillBeebe/nectere/v2/internal/comlinkconfig"
 )
 
 func setupHistoryPreview(t *testing.T) string {

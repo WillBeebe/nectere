@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/exthelper"
+	"github.com/WillBeebe/nectere/v2/exthelper"
 )
 
 // In-tree and extension engines share one wire format and CLI runner.

@@ -186,7 +186,7 @@ For each appeal, add an entry to the `appeals` array in the pins file. Set `case
 
 ## Publish and verify in Go
 
-The standalone package is `github.com/WillBeebe/nectere/fides`. Call `ComputeStanding(pins, receipts)` or `VerifyStanding(standing, pins, receipts)` with separately obtained `fides.Pins` and `fides.Receipts`. Bound untrusted inputs before decoding. The same evidence gives the same standing in any input order.
+The standalone package is `github.com/WillBeebe/nectere/v2/fides`. Call `ComputeStanding(pins, receipts)` or `VerifyStanding(standing, pins, receipts)` with separately obtained `fides.Pins` and `fides.Receipts`. Bound untrusted inputs before decoding. The same evidence gives the same standing in any input order.
 
 To reproduce `receipt_set_root` in another language, hash compact UTF-8 JSON with SHA-256. Use the following key order and spelling, substituting the verified IDs. Sort all hash arrays lexicographically. When links are present, append the field `"Bindings":["<binding hash>", ...]` after `Appeals`. Omit the field entirely otherwise to preserve the original v1 commitment. Use `null` for absent appeals and for an absent goal. When present, the goal object contains `goal_id` followed by `plan_head`.
 

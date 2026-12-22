@@ -15,8 +15,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/agentlisten"
-	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/agentlisten"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
 )
 
 func TestHostAndFixedCommand(t *testing.T) {

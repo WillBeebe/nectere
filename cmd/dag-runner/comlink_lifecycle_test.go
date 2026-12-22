@@ -19,8 +19,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/comlinkbridge"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestComlinkLifecycle_RetriesLiveHandsetConflict(t *testing.T) {

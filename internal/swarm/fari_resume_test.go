@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
 )
 
 func fariDrillAcked(t *testing.T, mgr *Manager, d *fariDrill, name, peer string) int {

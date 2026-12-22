@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // inMemoryPoolOwner is an isolated PoolOwner test double enforcing Package B's

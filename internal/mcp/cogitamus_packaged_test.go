@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Exercise real signed HTTP/MCP calls in an isolated daemon. The timed region

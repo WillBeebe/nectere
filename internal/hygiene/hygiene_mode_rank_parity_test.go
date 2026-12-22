@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 const hygieneModeRankOraclePath = "testdata/hygiene_mode_rank_oracle.json"

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/lessons/freeform/scoring"
-	ff "github.com/WillBeebe/nectere/internal/cogitamus/freeform"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/freeform/scoring"
+	ff "github.com/WillBeebe/nectere/v2/internal/cogitamus/freeform"
 )
 
 type judgment struct {

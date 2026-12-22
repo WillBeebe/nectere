@@ -3,8 +3,8 @@ package swarm
 import (
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 )
 
 func (m *Manager) onWakeObservation(o swarmruntime.WakeObservation) {

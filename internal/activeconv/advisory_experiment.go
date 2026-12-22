@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
 // AdvisoryMode controls rollout stage for an advisory experiment rule.

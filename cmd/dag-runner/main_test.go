@@ -14,12 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/daemon"
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/daemon"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func drReq(t *testing.T, ok bool, msg string, args ...any) {

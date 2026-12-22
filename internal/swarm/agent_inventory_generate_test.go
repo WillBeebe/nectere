@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/extension"
+	"github.com/WillBeebe/nectere/v2/internal/extension"
 )
 
 var updateAgentInventory = flag.Bool("update-agent-inventory", false, "regenerate the packaged agent inventory")

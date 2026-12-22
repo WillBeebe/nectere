@@ -3,7 +3,7 @@ package swarm
 import (
 	"errors"
 
-	"github.com/WillBeebe/nectere/fides"
+	"github.com/WillBeebe/nectere/v2/fides"
 )
 
 // AcceptFidesBinding countersigns a principal's proposal with an existing

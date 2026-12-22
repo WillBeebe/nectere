@@ -4,7 +4,7 @@ import (
 	"errors"
 	"net/http"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Use the same authenticated swarm target as other mutations. On stale or

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 func buildLocalCapacitySnapshot(capFn func() HostCapacity, hostLabel string, dualLane bool) HostCapacity {

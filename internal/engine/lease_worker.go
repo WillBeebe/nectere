@@ -10,10 +10,10 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/fabricaadmit"
-	"github.com/WillBeebe/nectere/internal/leaseworker"
-	"github.com/WillBeebe/nectere/internal/nexumledger"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

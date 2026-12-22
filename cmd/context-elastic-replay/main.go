@@ -16,8 +16,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
-	"github.com/WillBeebe/nectere/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
 )
 
 const cliUsage = `usage: context-elastic-replay <subcommand> [flags]

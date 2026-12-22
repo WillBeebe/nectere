@@ -15,8 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
-	m "github.com/WillBeebe/nectere/internal/metricmemory/frame"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	m "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
 )
 
 const (

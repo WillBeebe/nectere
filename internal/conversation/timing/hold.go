@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/voicegraph"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph"
 )
 
 var errDenied = errors.New("no current authorization for this final answer")

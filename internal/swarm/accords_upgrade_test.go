@@ -2,7 +2,7 @@ package swarm
 
 import (
 	"context"
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/v3"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/v3"
 	"strings"
 	"sync"
 	"testing"

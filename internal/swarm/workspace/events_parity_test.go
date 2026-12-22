@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 const eventsOraclePath = "testdata/events_oracle.json"

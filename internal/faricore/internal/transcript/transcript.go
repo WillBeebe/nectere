@@ -8,7 +8,7 @@ package transcript
 import (
 	"slices"
 
-	"github.com/WillBeebe/nectere/internal/faricore/grammar"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/grammar"
 	"github.com/WillBeebe/nexum/v3/decision"
 	"github.com/WillBeebe/nexum/v3/nex"
 )

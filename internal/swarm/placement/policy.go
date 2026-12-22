@@ -6,8 +6,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/faritext"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 const (

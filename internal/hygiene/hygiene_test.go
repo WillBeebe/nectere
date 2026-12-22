@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 func writeSized(t *testing.T, p string, n int, mtime time.Time) {

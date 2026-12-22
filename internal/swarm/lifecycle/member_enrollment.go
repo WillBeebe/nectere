@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // EnrollmentReservations fences a name until external member cleanup returns.

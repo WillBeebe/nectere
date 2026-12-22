@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 func TestSidecarHostResolution(t *testing.T) {

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func resolveSwarmDominantModel(snap *swarm.SwarmSnapshot) (display, enumHint string) {

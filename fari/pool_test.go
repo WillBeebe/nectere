@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/v2/fari"
 )
 
 func TestPoolConcurrentAndKeyedFIFO(t *testing.T) {

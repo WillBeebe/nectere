@@ -8,7 +8,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/graph/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/graph/internal/policy"
 )
 
 func TestFrozenFields(t *testing.T) {

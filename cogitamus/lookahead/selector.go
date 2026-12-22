@@ -1,6 +1,6 @@
 package lookahead
 
-import "github.com/WillBeebe/nectere/cogitamus/lookahead/internal/policy"
+import "github.com/WillBeebe/nectere/v2/cogitamus/lookahead/internal/policy"
 
 type outcome struct{ arm, hit int }
 

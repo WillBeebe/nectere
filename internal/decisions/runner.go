@@ -17,7 +17,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 // Config configures ShadowRunner, Transport, and SQLite Store behavior.

@@ -14,14 +14,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/engine"
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/server"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	turnloopbootstrap "github.com/WillBeebe/nectere/internal/turnloop/bootstrap"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/engine"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	turnloopbootstrap "github.com/WillBeebe/nectere/v2/internal/turnloop/bootstrap"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 // TestDagRunnerTurnLoop_RealLinuxSystemdBwrapRehearsal exercises the full

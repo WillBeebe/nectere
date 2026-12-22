@@ -9,9 +9,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/faritext"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

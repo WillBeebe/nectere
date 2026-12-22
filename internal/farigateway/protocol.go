@@ -11,7 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/v2/fari"
 )
 
 const (

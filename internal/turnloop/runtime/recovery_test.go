@@ -7,10 +7,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/collective"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/runtime"
 )
 
 // TestVisibilityBoundary_InterruptBeforeDecisionCommit proves the pre-visibility

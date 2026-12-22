@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 // shortSeedSHA abbreviates a validated commit SHA for log lines and prompt notes.

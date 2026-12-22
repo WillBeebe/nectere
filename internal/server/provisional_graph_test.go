@@ -6,8 +6,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestProvisionalGraphProjection(t *testing.T) {

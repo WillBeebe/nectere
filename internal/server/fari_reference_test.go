@@ -15,7 +15,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Set NECTERE_TEST_CHROME to run the reference controls in an isolated dashboard.

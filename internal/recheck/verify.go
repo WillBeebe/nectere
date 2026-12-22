@@ -3,8 +3,8 @@ package recheck
 import (
 	"errors"
 
-	"github.com/WillBeebe/nectere/internal/engine"
-	"github.com/WillBeebe/nectere/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/engine"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

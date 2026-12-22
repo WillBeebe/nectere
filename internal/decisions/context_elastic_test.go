@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
-	"github.com/WillBeebe/nectere/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
 )
 
 func testContextSnapshot(now time.Time, mode contextelastic.Mode, armID contextelastic.ArmID) contextelastic.ContextSnapshot {

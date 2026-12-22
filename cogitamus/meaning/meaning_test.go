@@ -1,7 +1,7 @@
 package meaning
 
 import (
-	"github.com/WillBeebe/nectere/cogitamus/meaning/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning/internal/rules"
 	"testing"
 )
 

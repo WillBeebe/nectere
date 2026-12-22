@@ -3,7 +3,7 @@ package swarm
 import (
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 // RecordGraphAck accepts at most one browser acknowledgment per kind from any

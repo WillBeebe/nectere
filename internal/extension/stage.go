@@ -186,6 +186,61 @@ func Materialize(root, out string, m Manifest) error {
 	return nil
 }
 
+// RefreshPin imports a reviewed snapshot without signing or running packages.
+// Only an existing selection can be refreshed. Approval changes require a
+// separate review. Use a disposable checkout for the multi-file update.
+func RefreshPin(registry, root string, sequence uint64, digest string, k ed25519.PublicKey) error {
+	prev, err := pinnedIndex(root, k)
+	if err != nil {
+		return err
+	}
+	if sequence <= prev.Sequence {
+		return fmt.Errorf("sequence %d must advance past %d", sequence, prev.Sequence)
+	}
+	data, err := checked(registry, "v1/index.json", digest)
+	if err != nil {
+		return err
+	}
+	next, err := parseIndex(data, k)
+	if err != nil {
+		return err
+	}
+	if next.Sequence != sequence {
+		return fmt.Errorf("expected sequence %d, got %d", sequence, next.Sequence)
+	}
+	current, err := manifests(filepath.Join(root, "extensions"), prev, k)
+	if err != nil {
+		return err
+	}
+	incoming, err := manifests(filepath.Join(registry, "v1"), next, k)
+	if err != nil {
+		return err
+	}
+	if len(current) != len(incoming) {
+		return errors.New("refresh changes the number of extensions")
+	}
+	for i, m := range current {
+		n := incoming[i]
+		if m.Name != n.Name || m.Entry != n.Entry || m.Protocol != n.Protocol ||
+			!slices.Equal(m.Capabilities, n.Capabilities) ||
+			!slices.EqualFunc(m.Files, n.Files, func(a, b File) bool {
+				return a.Path == b.Path && a.Target == b.Target
+			}) {
+			return fmt.Errorf("refresh changes approval or file layout for %s", m.Name)
+		}
+		for _, f := range m.Files {
+			if f.Target == "" {
+				if _, err := checked(root, f.Path, f.SHA256); err != nil {
+					return fmt.Errorf("refusing to overwrite a modified mirror: %w", err)
+				}
+			}
+		}
+	}
+	// Pin verifies the full object set, including all target binaries, before
+	// writing anything. Bind its second read to the independently supplied hash.
+	return Pin(registry, root, Lock{Index: digest, Packages: next.Packages}, k)
+}
+
 // Pin stores the small signed inputs needed by host generation in the checkout.
 // Large target-specific binaries remain in the content-addressed cache.
 func Pin(registry, root string, lock Lock, k ed25519.PublicKey) error {

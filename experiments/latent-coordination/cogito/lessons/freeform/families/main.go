@@ -9,9 +9,9 @@ import (
 	"os"
 	"slices"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/lessons/freeform/scoring"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/lessons/freeform/training"
-	"github.com/WillBeebe/nectere/internal/cogitamus/freeform"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/freeform/scoring"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/freeform/training"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/freeform"
 )
 
 type label struct {

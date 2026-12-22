@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/recheck"
+	"github.com/WillBeebe/nectere/v2/internal/recheck"
 	"github.com/WillBeebe/vestigium"
 )
 

@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
 )
 
 func TestExpMemoriaTrial(t *testing.T) {

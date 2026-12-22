@@ -18,8 +18,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
-	"github.com/WillBeebe/nectere/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 )
 
 func main() {

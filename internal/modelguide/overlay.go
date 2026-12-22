@@ -17,7 +17,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 )
 
 const (

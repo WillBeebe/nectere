@@ -13,11 +13,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/discovery"
-	"github.com/WillBeebe/nectere/internal/nodesched"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/discovery"
+	"github.com/WillBeebe/nectere/v2/internal/nodesched"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, callerConvID string, args map[string]any) (any, string, error) {

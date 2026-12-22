@@ -9,8 +9,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/memrouting/internal/rules"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/memrouting/internal/rules"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

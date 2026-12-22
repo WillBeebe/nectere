@@ -1,6 +1,6 @@
 # Dependency Policy, Pinned Sibling Schedule, and Verification
 
-Nectere depends on thirteen sibling modules in the root Go module ([go.mod](../go.mod)) and maintains a separate nested Go module for the Claude TUI ([claude/tui/go.mod](../claude/tui/go.mod)). This document defines the upgrade schedule, module ownership, extension compatibility recheck, and automated verification workflow implemented by [scripts/check-dependencies.py](../scripts/check-dependencies.py) and [.github/workflows/dependencies.yml](../.github/workflows/dependencies.yml).
+Nectere depends on fifteen sibling modules and a version of its own v1 helper interface in the root Go module ([go.mod](../go.mod)) and maintains a separate nested Go module for the Claude TUI ([claude/tui/go.mod](../claude/tui/go.mod)). This document defines the upgrade schedule, module ownership, extension compatibility recheck, and automated verification workflow implemented by [scripts/check-dependencies.py](../scripts/check-dependencies.py) and [.github/workflows/dependencies.yml](../.github/workflows/dependencies.yml).
 
 The optional [Linux decision view](decisions.md#optional-linux-view) uses its own [Go module](../tools/decisionfs/go.mod). Check its dependencies separately with `go mod verify`, `go mod tidy -diff` and `go test ./...` in that directory on Linux.
 
@@ -17,7 +17,7 @@ The optional [Linux decision view](decisions.md#optional-linux-view) uses its ow
 
 ## Pinned Sibling Modules (Root `go.mod`)
 
-[go.mod](../go.mod) selects thirteen sibling modules under `github.com/WillBeebe/`. Five use tagged releases (`comlink v1.6.0`, `eventum v0.1.0`, `instantia v0.1.0`, `nectere-extensions v1.0.1`, and `nexum/v3 v3.7.0`). Eight use pseudo-versions. The Fabrica revision includes strict grants used by the [Conspectus experiment](conspectus.md). Comlink and Nexum move together for the [obligation handoff](obligations.md).
+[go.mod](../go.mod) selects fifteen sibling modules under `github.com/WillBeebe/`. Seven use tagged releases (`catena-kit/portus v0.1.0`, `catena-kit/speculum v0.1.0`, `comlink v1.6.0`, `eventum v0.1.0`, `instantia v0.1.0`, `nectere-extensions v1.2.0`, and `nexum/v3 v3.7.0`). Eight use pseudo-versions. The Fabrica revision includes strict grants used by the [Conspectus experiment](conspectus.md). Comlink and Nexum move together for the [obligation handoff](obligations.md).
 
 `scripts/check-dependencies.py` validates that every `github.com/WillBeebe/*` requirement in `go.mod` matches this table so schedule metadata cannot silently drift from the pinned build.
 
@@ -25,15 +25,18 @@ The `obligation-handoff` suite runs the [two-way transfer and manager restart ch
 
 | Module | Pinned Version | Kind | Revision | Required Capability & Consumers | Coupled Modules | Owner | Next Review |
 | --- | --- | --- | --- | --- | --- | --- | --- |
+| `github.com/WillBeebe/catena-kit/portus` | `v0.1.0` | `tag` | `v0.1.0` | Indirect companion helper dependency for transfer verification | `nectere-extensions` | Release maintainer (extensions) | `2026-12-28` |
+| `github.com/WillBeebe/catena-kit/speculum` | `v0.1.0` | `tag` | `v0.1.0` | Indirect companion helper dependency for build verification | `nectere-extensions` | Release maintainer (extensions) | `2026-12-28` |
 | `github.com/WillBeebe/comlink` | `v1.6.0` | `tag` | `v1.6.0` | Encrypted obligation replication (`cmd/nectere-obligations` integration test) and public Comlink endpoint library (`delivery`, `introduction`, `actioncard`, and `//go:build !google3` `handset` with binary data-channel v2 framing and `BindBinaryCall`) (`internal/comlinkbridge`) | `nexum/v3` | Release maintainer (cooperation / comlink) | `2026-12-28` |
 | `github.com/WillBeebe/concordia` | `v0.0.0-20261213220600-37f632836c2d` | `pseudo-version` | `37f632836c2d` | Quorum-checked sample-weighted numerical aggregation (`internal/aggregation`, `internal/swarm`) | `nexum/v3` | Release maintainer (cooperation) | `2026-12-28` |
 | `github.com/WillBeebe/eventum` | `v0.1.0` | `tag` | `v0.1.0` | Durable review repair and wake recovery over the authenticated review port (`cmd/dag-runner`, `internal/server`, `internal/swarm`) | `nexum/v3`, `vestigium` | Release maintainer (orchestration) | `2026-12-28` |
 | `github.com/WillBeebe/fabrica` | `v0.1.1-0.20261218054245-8ce383d3c4ea` | `pseudo-version` | `8ce383d3c4ea` | Compute inventory, admission control, and budget accounting (`cmd/nectere-compute`, `internal/compute`, `internal/engine`, `internal/exchange`, `internal/fabricaadmit`, `internal/comlinkbridge`) | `pactum`, `nexum/v3` | Release maintainer (compute) | `2026-12-28` |
-| `github.com/WillBeebe/fari/wire` | `v0.0.0-20261221054337-6f0bf12bd22e` | `pseudo-version` | `6f0bf12bd22e` | [Fari 5 RC1](https://github.com/WillBeebe/fari/releases/tag/v5.0.0-rc.1) checked four-track conversations and worker receipts (`internal/conversation`, `internal/server`) | `comlink`, `nexum/v3` | Release maintainer (voice) | `2026-12-28` |
+| `github.com/WillBeebe/fari/wire` | `v0.0.0-20261221210300-1c2ec180d1ec` | `pseudo-version` | `1c2ec180d1ec` | [Fari 5](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) checked four-track conversations and worker receipts (`internal/conversation`, `internal/server`) | `comlink`, `nexum/v3` | Release maintainer (voice) | `2026-12-28` |
 | `github.com/WillBeebe/forum` | `v0.0.0-20261213220523-8840e4b6371b` | `pseudo-version` | `8840e4b6371b` | Signed peer capability discovery and directory filtering (`internal/discovery`, `internal/mcp`) | None | Release maintainer (cooperation) | `2026-12-28` |
 | `github.com/WillBeebe/instantia` | `v0.1.0` | `tag` | `v0.1.0` | Signed behavioral evidence and approved calendar replay (`internal/swarm`) | `nexum/v3` | Release maintainer (cooperation) | `2026-12-28` |
-| `github.com/WillBeebe/memoria` | `v0.0.0-20261221015217-0849937fa589` | `pseudo-version` | `0849937fa589` | [Consilium](../experiments/consilium/README.md) local peer selection and two-swarm replay and the [local metrics frame](metrics-history.md) (`internal/consilium`, `experiments/consilium`, `internal/metricmemory`) | None | Release maintainer (cooperation) | `2026-12-28` |
-| `github.com/WillBeebe/nectere-extensions` | `v1.0.1` | `tag` | `v1.0.1` | Zero-token helper implementations (`helpers`) and signed extension packages (`internal/execagents`, `internal/mcp`, `internal/swarm`, `extensions.lock.json`) | `nectere` `[1.8.0, 2.0.0)`, `nexum/v3` `[3.4.0, 4.0.0)` | Release maintainer (extensions) | `2026-12-28` |
+| `github.com/WillBeebe/memoria` | `v0.0.0-20261222023116-8b7bb8902531` | `pseudo-version` | `8b7bb8902531` | [Consilium](../experiments/consilium/README.md) local peer selection and two-swarm replay and the [local metrics frame](metrics-history.md) (`internal/consilium`, `experiments/consilium`, `internal/metricmemory`) | None | Release maintainer (cooperation) | `2026-12-28` |
+| `github.com/WillBeebe/nectere` | `v1.29.0` | `tag` | `v1.29.0` | Protocol v1 compatibility for in-process companion tests (`internal/exttest`) | Test dependency only | Release maintainer (extensions) | `2026-12-28` |
+| `github.com/WillBeebe/nectere-extensions` | `v1.2.0` | `tag` | `v1.2.0` | Zero-token helper implementations (`helpers`) and signed extension packages (`internal/execagents`, `internal/mcp`, `internal/swarm`, `extensions.lock.json`) | `nectere` `[1.29.0, 3.0.0)`, `nexum/v3` `[3.7.0, 4.0.0)` | Release maintainer (extensions) | `2026-12-28` |
 | `github.com/WillBeebe/nexum/v3` | `v3.7.0` | `tag` | `v3.7.0` | Durable obligations with verified snapshots and atomic suffix admission, private initiative, cryptographic agreement, `session` package, TaskLeases, ReviewSlot settlements, Accords, charge ledger, signed decision graphs, circuit types, `VerifyRequiredMethod`, resumable content-addressed `portus` artifact publication, and Phase 2 `contract/{trust,attest,execution}` (`internal/swarm`, `fides`, `internal/comlinkbridge`, `internal/compute`, `internal/exchange`, `internal/portusfetch`, `internal/reproduction`, `internal/mcp`, `cmd/dag-ctl`) | Kernel for `comlink`, `concordia`, `eventum`, `fabrica`, `nectere-extensions`, `pactum`, `speculum`, `vestigium` | Release maintainer (protocol / swarm) | `2026-12-28` |
 | `github.com/WillBeebe/pactum` | `v0.0.0-20261213220523-05fb0e462670` | `pseudo-version` | `05fb0e462670` | Signed compute reservation contracts and approval keys (`cmd/nectere-compute`, `internal/compute`, `internal/exchange`) | `fabrica`, `nexum/v3` | Release maintainer (compute) | `2026-12-28` |
 | `github.com/WillBeebe/speculum` | `v0.0.0-20261220232531-2d3527fc122b` | `pseudo-version` | `2d3527fc122b` | Signed reproducible build replies, two-operator witness challenges (`speculum/witness`, `speculum/tessera`), detached report sidecars (`speculum/reporter`), and compute evidence envelopes (`cmd/dag-ctl`, `cmd/nectere-compute`, `internal/compute`, `internal/reproduction`, `internal/swarm`) | `nexum/v3` | Release maintainer (cooperation / compute) | `2026-12-28` |
@@ -48,18 +51,18 @@ The `obligation-handoff` suite runs the [two-way transfer and manager restart ch
 
 ## Signed extension compatibility
 
-Nectere pins the companion module at `v1.0.1` and five signed packages at registry sequence 2 in [extensions.lock.json](../extensions.lock.json) and [extensions/index.json](../extensions/index.json).
+Nectere pins the companion module at `v1.2.0` and five signed packages at registry sequence 3 in [extensions.lock.json](../extensions.lock.json) and [extensions/index.json](../extensions/index.json).
 
-- `emergent-knowledge-crystallizer` (`1.0.1`, `agent`)
-- `federated-verifier-guild` (`1.0.1`, `agent`, `verifier/witness`)
-- `mobile-accord-concierge` (`1.0.1`, `agent`)
-- `throughput-pacer-daemon` (`1.0.0`, `zero-token-helper`)
-- `zero-token-gate-witness` (`1.0.0`, `zero-token-helper`, `verifier/witness`)
+- `emergent-knowledge-crystallizer` (`1.2.0`, `agent`)
+- `federated-verifier-guild` (`1.2.0`, `agent`, `verifier/witness`)
+- `mobile-accord-concierge` (`1.2.0`, `agent`)
+- `throughput-pacer-daemon` (`1.2.0`, `zero-token-helper`)
+- `zero-token-gate-witness` (`1.2.0`, `zero-token-helper`, `verifier/witness`)
 
-The three profiles record revision `58301d90fc7c`. The two helpers retain their `v1.0.0` revision, `27ebb9b19111`. All five manifests declare the same compatibility ranges.
+All five packages use the reviewed companion revision [`c03d2f938b61`](https://github.com/WillBeebe/nectere-extensions/commit/c03d2f938b61fc55e1fb21789489b3be2d3a11ff). Their manifests share these compatibility ranges.
 
-- `nectere`: `min: 1.8.0`, `max_exclusive: 2.0.0` (checked against `.runtime_version` and `internal/activeconv.BinaryVersion`)
-- `nexum`: `min: 3.4.0`, `max_exclusive: 4.0.0` (checked against the selected `github.com/WillBeebe/nexum/v3` version)
+- `nectere`: `min: 1.29.0`, `max_exclusive: 3.0.0` (checked against `.runtime_version` and `internal/activeconv.BinaryVersion`)
+- `nexum`: `min: 3.7.0`, `max_exclusive: 4.0.0` (checked against the selected `github.com/WillBeebe/nexum/v3` version)
 
 Compatibility verification (`scripts/check-dependencies.py`) checks:
 

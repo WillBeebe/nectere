@@ -15,7 +15,7 @@ import (
 	"time"
 	"weak"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Compile-time check that PeerSessions and FederationBridge satisfy swarm.RemoteControlBridge.

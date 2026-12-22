@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
 )
 
 // Wide embeds the corresponding deep episode in three more independent

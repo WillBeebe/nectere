@@ -4,10 +4,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
-	taperpolicy "github.com/WillBeebe/nectere/internal/modeltaper/policy"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 func syntheticShared3PProfile() modelprofile.Profile {

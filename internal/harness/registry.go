@@ -8,7 +8,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 // Factory constructs a host Driver from Config.

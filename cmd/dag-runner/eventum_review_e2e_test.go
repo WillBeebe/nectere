@@ -15,9 +15,9 @@ import (
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/eventum/contract"
 	"github.com/WillBeebe/eventum/reviewwatch"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/server"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -132,6 +132,11 @@ type e2eEnv struct {
 
 func setupReviewE2EEnv(t *testing.T) *e2eEnv {
 	t.Helper()
+	return setupReviewE2EEnvWithSettlement(t, true)
+}
+
+func setupReviewE2EEnvWithSettlement(t *testing.T, autoSettle bool) *e2eEnv {
+	t.Helper()
 	dataDir := t.TempDir()
 	fakeLS := newRecordingWakeLS()
 	mgr, err := swarm.NewManager(fakeLS, dataDir, dataDir, nil)
@@ -160,7 +165,7 @@ func setupReviewE2EEnv(t *testing.T) *e2eEnv {
 		Title:             "Eventum P2A/P2B/P3 E2E",
 		GoalPurpose:       "Verify stable review slots, Watch & Repair Port, and Eventum reconciler",
 		CoordinatorConvID: coordConv,
-		AutoSettle:        true,
+		AutoSettle:        autoSettle,
 	})
 	if err != nil {
 		t.Fatalf("InitSwarm: %v", err)
@@ -701,5 +706,136 @@ func TestEventumReviewE2E_SilenceNeverAuthorizesSwap(t *testing.T) {
 	}
 	if _, err := rogueClient.SnapshotReviews(ctx, evnectere.ReviewScope{SwarmID: env.swarmID}); contract.ErrorKindOf(err) != contract.ErrKindDenied {
 		t.Fatalf("expected ErrKindDenied for unlisted principal on daemon allowlist, got err=%v kind=%s", err, contract.ErrorKindOf(err))
+	}
+}
+
+// The first observer pass can run after rejection and auto-reclaim have
+// replaced the task's live slot. Both generations must still reach Eventum.
+func TestEventumReviewE2E_DelayedObserverPreservesRejectedGeneration(t *testing.T) {
+	env := setupReviewE2EEnvWithSettlement(t, false)
+	const task = "candidate"
+	if _, err := env.mgr.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: env.swarmID, CallerConvID: env.coord, Name: task, Purpose: "Review two generations",
+		Witnesses: []string{env.vA.Name},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := env.mgr.ClaimTask(swarm.ClaimTaskRequest{
+		SwarmID: env.swarmID, CallerConvID: env.coord, TaskName: task, Assignee: env.w1.Name,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for i, outcome := range []string{"reject", "accept"} {
+		if _, err := env.mgr.ReportWork(swarm.ReportWorkRequest{
+			SwarmID: env.swarmID, CallerConvID: env.w1.ConversationID, TaskName: task, Content: fmt.Sprintf("candidate %d", i+1),
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.mgr.WitnessReview(swarm.WitnessReviewRequest{
+			SwarmID: env.swarmID, CallerConvID: env.vA.ConversationID, TaskName: task, Dissent: i == 0, Assessment: outcome,
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := env.mgr.ResolveTask(swarm.ResolveTaskRequest{
+			SwarmID: env.swarmID, CallerConvID: env.coord, TaskName: task, Outcome: outcome, Reason: outcome, AutoReclaim: i == 0,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := t.Context()
+	scope := evnectere.ReviewScope{SwarmID: env.swarmID, CallerPrincipal: defaultEventumReviewPrincipal}
+	history, err := env.mgr.ReviewPort().ObserveReviews(ctx, scope, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rejected []evnectere.ReviewEvent
+	for _, e := range history.Events {
+		if e.Subject.Generation == 1 {
+			rejected = append(rejected, e)
+		}
+	}
+	if !completeReview(rejected) {
+		t.Fatalf("expected a retained rejection, got %d events", len(rejected))
+	}
+	if completeReview(rejected[1:]) || completeReview(rejected[:2]) {
+		t.Fatal("incomplete terminal history allowed")
+	}
+	if !validReviewPage(scope, 0, history) {
+		t.Fatal("valid page rejected")
+	}
+	bad := history
+	bad.Events = []evnectere.ReviewEvent{rejected[1], rejected[0], rejected[2]}
+	if validReviewPage(scope, 0, bad) || completeReview(bad.Events) {
+		t.Fatal("unordered page allowed")
+	}
+	bad.Events = []evnectere.ReviewEvent{rejected[0], rejected[1], rejected[0], rejected[2]}
+	if validReviewPage(scope, 0, bad) || completeReview(bad.Events) {
+		t.Fatal("a reopened slot was treated as settled")
+	}
+	bad.Events = []evnectere.ReviewEvent{rejected[0], rejected[1], rejected[1], rejected[2]}
+	if validReviewPage(scope, 0, bad) || completeReview(bad.Events) {
+		t.Fatal("duplicate review allowed")
+	}
+	invalid := append([]evnectere.ReviewEvent(nil), rejected...)
+	invalid[1].Subject.SubjectDigest = "different"
+	if completeReview(invalid) {
+		t.Fatal("mixed subject digests allowed")
+	}
+	for _, mode := range []string{"delayed", "interrupted"} {
+		t.Run(mode, func(t *testing.T) {
+			cfg := eventumReviewConfig{DataDir: t.TempDir(), BaseURL: env.ts.URL, BearerToken: env.token, HTTPClient: env.ts.Client(), SwarmMgr: env.mgr}
+			open := func() *eventumReviewReconciler {
+				t.Helper()
+				rec, err := newEventumReviewReconciler(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(rec.Stop)
+				return rec
+			}
+			if mode == "interrupted" {
+				rec := open()
+				if err := rec.store.SaveCursor(t.Context(), reviewwatch.ScopeKey(scope), "0", time.Now()); err != nil {
+					t.Fatal(err)
+				}
+				// Commit the processed-event marker for the dissent, then interrupt
+				// before the corresponding obligation update reaches SQLite.
+				injected := errors.New("interrupt after dissent marker")
+				key := rejected[1].SourceID + "|" + string(rejected[1].Cursor)
+				rec.store.SetCrashHook(func(_ context.Context, point reviewwatch.CrashPoint, k string) error {
+					if point == reviewwatch.CrashAfterEventIngest && k == key {
+						return injected
+					}
+					return nil
+				})
+				if _, err := rec.ReconcileSwarm(t.Context(), env.swarmID); !errors.Is(err, injected) {
+					t.Fatalf("expected interrupted write, got %v", err)
+				}
+				rec.Stop()
+			}
+			for pass := 1; pass <= 2; pass++ {
+				rec := open()
+				report, err := rec.ReconcileSwarm(t.Context(), env.swarmID)
+				if err != nil {
+					rec.Stop()
+					t.Fatal(err)
+				}
+				rows, err := rec.store.ListObligations(t.Context(), env.swarmID)
+				rec.Stop()
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := map[uint64]bool{}
+				for _, ob := range rows {
+					if ob.Subject.TaskName != task || !ob.Subject.Settled || len(ob.Verdicts) != 1 {
+						t.Fatalf("pass %d unexpected obligation %q gen=%d settled=%v verdicts=%d", pass, ob.Subject.TaskName, ob.Subject.Generation, ob.Subject.Settled, len(ob.Verdicts))
+					}
+					got[ob.Subject.Generation] = ob.Verdicts[0].Approve
+				}
+				if _, one := got[1]; !one || len(rows) != 2 || len(got) != 2 || got[1] || !got[2] || report.RepairsApplied != 0 {
+					t.Fatalf("pass %d: got approvals=%v repairs=%d, want 1:false 2:true and no repairs", pass, got, report.RepairsApplied)
+				}
+			}
+		})
 	}
 }

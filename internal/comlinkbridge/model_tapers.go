@@ -1,7 +1,7 @@
 package comlinkbridge
 
 import (
-	"github.com/WillBeebe/nectere/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 )
 
 // AttachTaperDigest stamps the active taper profile ID and source SHA-256 onto

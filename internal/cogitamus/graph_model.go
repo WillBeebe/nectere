@@ -12,7 +12,7 @@ import (
 	"sync"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/graphpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/graphpolicy"
 )
 
 // Rebuild with experiments/latent-coordination/cogito/lessons/train_graph.py.

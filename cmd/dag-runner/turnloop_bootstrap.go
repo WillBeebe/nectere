@@ -10,17 +10,17 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/comlinkbridge"
-	"github.com/WillBeebe/nectere/internal/exchange"
-	"github.com/WillBeebe/nectere/internal/fabricaadmit"
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/harness/antigravity"
-	"github.com/WillBeebe/nectere/internal/server"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	turnloopbootstrap "github.com/WillBeebe/nectere/internal/turnloop/bootstrap"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/v2/internal/exchange"
+	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/harness/antigravity"
+	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	turnloopbootstrap "github.com/WillBeebe/nectere/v2/internal/turnloop/bootstrap"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
 )
 
 // newDagRunnerTurnObserver returns the non-blocking harness.TurnEventSink

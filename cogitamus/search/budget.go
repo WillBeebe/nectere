@@ -6,7 +6,7 @@ import (
 	"errors"
 	"math"
 
-	"github.com/WillBeebe/nectere/cogitamus/search/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/search/internal/rules"
 )
 
 // Limits are in visits. Each turn receives at most Grant new visits plus any

@@ -9,7 +9,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/forgetting/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/forgetting/internal/rules"
 )
 
 type reference struct {

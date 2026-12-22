@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/fari"
+	"github.com/WillBeebe/nectere/v2/fari"
 )
 
 // A signed echo of the metadata proves the receiving author is online before

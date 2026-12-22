@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
 
 func TestFariPolicyDigestMatchesSource(t *testing.T) {
@@ -44,7 +44,7 @@ func TestZeroInternalDepsInProductionCode(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
-			if strings.HasPrefix(p, "github.com/WillBeebe/nectere") {
+			if strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2") {
 				t.Fatalf("%s must remain a leaf package with zero internal nectere deps, found %q", name, p)
 			}
 			if strings.Contains(p, "modernc.org/sqlite") || p == "unsafe" || p == "C" {

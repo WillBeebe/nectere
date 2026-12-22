@@ -7,7 +7,7 @@ import (
 	"io"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
 )
 
 func cmdRecording(args []string, out io.Writer) error {

@@ -8,8 +8,8 @@ import (
 	"log"
 	"os"
 
-	"github.com/WillBeebe/nectere/cogitamus/phrasing"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/scale/corpus"
+	"github.com/WillBeebe/nectere/v2/cogitamus/phrasing"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/scale/corpus"
 )
 
 const seed = 73142

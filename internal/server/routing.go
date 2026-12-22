@@ -3,7 +3,7 @@ package server
 import (
 	"net/http"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Catalog metadata is display-only. Keep the legacy descriptor endpoint intact.

@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/engine"
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/engine"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 type comlinkUIStubFederation struct {

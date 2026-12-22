@@ -9,8 +9,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

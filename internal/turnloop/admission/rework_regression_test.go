@@ -12,10 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/commons"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/commons"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 // --- Regression 1: Resolved EnforcementMode / HostOS Passed Consistently to Commons & Supervisor ---

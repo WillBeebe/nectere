@@ -2,12 +2,12 @@ package collaboration
 
 import (
 	"fmt"
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration/boardpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration/boardpolicy"
 	"slices"
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func NormalizeChannelName(raw string) string { return boardpolicy.NormalizeChannelName(raw) }

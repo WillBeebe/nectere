@@ -8,8 +8,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/fides"
-	"github.com/WillBeebe/nectere/internal/fidescli"
+	"github.com/WillBeebe/nectere/v2/fides"
+	"github.com/WillBeebe/nectere/v2/internal/fidescli"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

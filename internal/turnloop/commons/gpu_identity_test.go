@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	_ "modernc.org/sqlite"
 )
 

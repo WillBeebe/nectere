@@ -10,7 +10,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/roundtable"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/roundtable"
 )
 
 func TestFixtures(t *testing.T) {

@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/forum"
-	"github.com/WillBeebe/nectere/internal/discovery"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/discovery"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestFederationForumFilter(t *testing.T) {

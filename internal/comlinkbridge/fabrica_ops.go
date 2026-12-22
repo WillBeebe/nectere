@@ -14,10 +14,10 @@ import (
 	"weak"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/fabricaadmit"
-	"github.com/WillBeebe/nectere/internal/nexumledger"
-	"github.com/WillBeebe/nectere/internal/portusfetch"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/portusfetch"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

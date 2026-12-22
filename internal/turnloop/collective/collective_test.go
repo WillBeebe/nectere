@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func loadFixturesOrFail(t *testing.T) contract.GoldenFixtures {

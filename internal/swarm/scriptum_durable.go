@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/scriptum"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum"
 )
 
 // EnvScriptumDurable controls whether an active local Scriptum draft persists

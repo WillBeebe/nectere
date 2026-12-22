@@ -11,7 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 const fixtureToolReply = `{"content":[{"type":"text","text":"ok"}]}`

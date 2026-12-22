@@ -19,7 +19,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 var expectedFamilyOrderRules = map[string]struct {

@@ -6,7 +6,7 @@ import (
 	"testing"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func TestPhase3Guardrails_TruncateTextV3Purpose(t *testing.T) {

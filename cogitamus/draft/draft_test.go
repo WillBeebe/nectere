@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/draft/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/draft/internal/policy"
 )
 
 const dir = "../../experiments/latent-coordination/cogito/live/when/experts/adaptive/horizon/endurance/"

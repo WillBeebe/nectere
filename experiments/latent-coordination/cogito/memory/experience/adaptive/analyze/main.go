@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/adaptive/analyze/paired"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/adaptive/analyze/paired"
 )
 
 func run() error {

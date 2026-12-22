@@ -18,8 +18,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
 )
 
 const (

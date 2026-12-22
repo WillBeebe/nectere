@@ -3,9 +3,9 @@ package swarm
 import (
 	"log"
 
-	"github.com/WillBeebe/nectere/internal/modelguide"
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

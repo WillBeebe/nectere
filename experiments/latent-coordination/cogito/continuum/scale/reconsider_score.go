@@ -11,8 +11,8 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	rc "github.com/WillBeebe/nectere/cogitamus/reconsider"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	rc "github.com/WillBeebe/nectere/v2/cogitamus/reconsider"
 )
 
 type reviewLogits struct {

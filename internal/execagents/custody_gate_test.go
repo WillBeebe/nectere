@@ -19,9 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/release"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/release"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -1207,11 +1207,11 @@ func TestCustodyGate_HandleTurnApplyStatusAndNDJSON(t *testing.T) {
 	imports := mustParsedImports(t, "custody_gate.go")
 	for _, imp := range imports {
 		for _, forbidden := range []string{
-			"github.com/WillBeebe/nectere/internal/swarm",
-			"github.com/WillBeebe/nectere/internal/mcp",
-			"github.com/WillBeebe/nectere/internal/comlinkbridge",
-			"github.com/WillBeebe/nectere/internal/server",
-			"github.com/WillBeebe/nectere/internal/nexumledger",
+			"github.com/WillBeebe/nectere/v2/internal/swarm",
+			"github.com/WillBeebe/nectere/v2/internal/mcp",
+			"github.com/WillBeebe/nectere/v2/internal/comlinkbridge",
+			"github.com/WillBeebe/nectere/v2/internal/server",
+			"github.com/WillBeebe/nectere/v2/internal/nexumledger",
 		} {
 			check(t, imp != forbidden, "custody_gate.go must not import %s", imp)
 		}

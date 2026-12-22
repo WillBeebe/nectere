@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nexum/v3/chargeledger"
 )
 

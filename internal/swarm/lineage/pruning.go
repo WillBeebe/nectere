@@ -5,7 +5,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // OrderByDepthDesc sorts items bottom-up (deepest first, breaking ties by

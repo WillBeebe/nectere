@@ -13,14 +13,14 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/execauth"
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/turnloop/bootstrap"
-	"github.com/WillBeebe/nectere/internal/turnloop/brokeradapter"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/bootstrap"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/brokeradapter"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 func testVerifyProfiles() map[string]contract.ResourceProfile {

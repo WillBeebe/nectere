@@ -1,6 +1,6 @@
 package views
 
-import "github.com/WillBeebe/nectere/internal/swarm/views/progress"
+import "github.com/WillBeebe/nectere/v2/internal/swarm/views/progress"
 
 func BuildSwarmSummaryFromState(st *SwarmSnapshot, depth int) SwarmSummary {
 	return progress.BuildSwarmSummaryFromState(st, depth)

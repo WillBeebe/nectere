@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 func (f *PeerSessions) handleInboundPacketOp(ctx context.Context, peerNum, callID, rawText string, op remoteOpMessage) {

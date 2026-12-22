@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func makeVerifierScoringCandidate(peerID string, isLocal bool, role string, now time.Time) HostCandidate {

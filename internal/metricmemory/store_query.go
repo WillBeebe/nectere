@@ -6,7 +6,7 @@ import (
 	"math"
 	"time"
 
-	m "github.com/WillBeebe/nectere/internal/metricmemory/frame"
+	m "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
 )
 
 // A span is either one interval or a closed UTC-hour rollup. Never put boot,

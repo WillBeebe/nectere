@@ -9,9 +9,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/modelguide"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/resources"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
 )
 
 // ensureCodexClaimRouteLocked is shared by direct claims, work stealing, and

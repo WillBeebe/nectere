@@ -4,7 +4,7 @@ import (
 	"math"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/routing"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
 
 func TestCorrelateStartOutcome(t *testing.T) {

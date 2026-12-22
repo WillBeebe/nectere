@@ -10,11 +10,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/codevents"
-	"github.com/WillBeebe/nectere/internal/modelguide"
-	guidepolicy "github.com/WillBeebe/nectere/internal/modelguide/policy"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
-	"github.com/WillBeebe/nectere/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/codevents"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
+	guidepolicy "github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

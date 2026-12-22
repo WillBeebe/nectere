@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
 
 func TestFariPolicyDigestMatchesSource(t *testing.T) {
@@ -47,8 +47,8 @@ func TestZeroProviderOrRuntimeDeps(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
-			if strings.HasPrefix(p, "github.com/WillBeebe/nectere") &&
-				p != "github.com/WillBeebe/nectere/internal/turnloop/contract" {
+			if strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2") &&
+				p != "github.com/WillBeebe/nectere/v2/internal/turnloop/contract" {
 				t.Fatalf("%s must only depend on stdlib + turnloop/contract, found %q", name, p)
 			}
 			for _, forbidden := range []string{"net", "net/http", "modernc.org/sqlite", "unsafe", "C"} {

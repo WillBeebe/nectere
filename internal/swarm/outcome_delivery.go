@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/views/progress"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views/progress"
 	"github.com/WillBeebe/nexum/v3/adapter"
 	"github.com/WillBeebe/nexum/v3/nex"
 )

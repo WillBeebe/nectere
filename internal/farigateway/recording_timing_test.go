@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/agentlisten"
-	"github.com/WillBeebe/nectere/internal/farirecord"
-	"github.com/WillBeebe/nectere/internal/recordpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/agentlisten"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/recordpolicy"
 )
 
 // Exercise both signed ledgers through the private socket, queue, encrypted

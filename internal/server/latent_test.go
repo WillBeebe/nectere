@@ -7,8 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/latent"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/latent"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestTelemetryJevLatent_AuthProbeAndTaintEndpoints(t *testing.T) {

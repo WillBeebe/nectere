@@ -25,9 +25,10 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere-extensions/helpers"
-	"github.com/WillBeebe/nectere/internal/accordaction"
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/accordaction"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/exttest"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -209,7 +210,7 @@ func TestExecAgents_NDJSONProtocolAndCLI(t *testing.T) {
 		engine                              Engine
 		withRefresh                         bool
 	}{
-		{"nectere-pacer", `{"ready_tasks":8,"active_workers":2,"now_utc":"2026-12-09T04:00:00Z"}`, "increase", `{"ready_tasks":5,"active_workers":1}`, helpers.NewPacerEngine(), true},
+		{"nectere-pacer", `{"ready_tasks":8,"active_workers":2,"now_utc":"2026-12-09T04:00:00Z"}`, "increase", `{"ready_tasks":5,"active_workers":1}`, exttest.NewPacerEngine(), true},
 		{"nectere-actuator", actPayload, "verified_dry_run", "", NewActuatorEngine(), false},
 		{"nectere-mesh-broker", `{"now_utc":"2026-12-09T15:00:00Z","peers":[{"peer_num":"peer-01","state":"online","proto_version":2,"hello_verified":true,"free_slots":4,"updated_at_utc":"2026-12-09T14:59:30Z"}]}`, "select_peer", "", NewMeshBrokerEngine(), false},
 		{"nectere-event-sentinel", `{"now_utc":"2026-12-09T15:00:00Z","health":{"status":"ok","ls_connected":true,"active_sse_subscribers":2}}`, "healthy", "", NewEventSentinelEngine(), false},
@@ -244,16 +245,16 @@ func TestExecAgents_NDJSONProtocolAndCLI(t *testing.T) {
 			}
 		})
 	}
-	for _, eng := range []Engine{helpers.NewGateWitnessEngine(), NewBudgetTreasurerEngine(), NewLivenessDetectorEngine(), NewProofVerifierEngine(), helpers.NewPacerEngine()} {
+	for _, eng := range []Engine{exttest.NewGateWitnessEngine(), NewBudgetTreasurerEngine(), NewLivenessDetectorEngine(), NewProofVerifierEngine(), exttest.NewPacerEngine()} {
 		check(t, eng.Name() != "" && len(eng.Capabilities()) > 0, "empty engine metadata: %s", eng.Name())
 	}
 	envJSON := string(mustJSON(t, activeconv.ExecAuthEnvelope{SidecarURL: "http://127.0.0.1:19999", ExecToken: tok, SwarmID: "swm-env", MemberName: "m", Role: "worker", PublicID: "p"}))
-	r := NewRunner(helpers.NewPacerEngine()).WithGetenv(func(k string) string { return map[string]string{activeconv.EnvExecAuthEnvelope: envJSON}[k] }).
+	r := NewRunner(exttest.NewPacerEngine()).WithGetenv(func(k string) string { return map[string]string{activeconv.EnvExecAuthEnvelope: envJSON}[k] }).
 		WithClientFactory(func(activeconv.ExecAuthEnvelope) (SidecarClient, error) { return &mockSidecarClient{}, nil })
 	resp := r.RunOnce(context.Background(), []byte(`{"ready_tasks":2}`))
 	check(t, resp.OK && resp.ZeroLLMTokens, "RunOnce env bootstrap: %+v", resp)
 	var stdioOut bytes.Buffer
-	check(t, ServeStdio(context.Background(), helpers.NewPacerEngine(), strings.NewReader("{\"type\":\"refresh_token\"}\n{\"type\":\"bogus\"}\n"), &stdioOut) == nil, "ServeStdio failed")
+	check(t, ServeStdio(context.Background(), exttest.NewPacerEngine(), strings.NewReader("{\"type\":\"refresh_token\"}\n{\"type\":\"bogus\"}\n"), &stdioOut) == nil, "ServeStdio failed")
 	check(t, strings.Contains(stdioOut.String(), "exec_token is required") && strings.Contains(stdioOut.String(), "unsupported message type"), "ServeStdio unexpected output: %s", stdioOut.String())
 }
 
@@ -532,7 +533,7 @@ func TestFetchFromSidecar_RealServerSchemaParity(t *testing.T) {
 	auth := activeconv.ExecAuthEnvelope{SidecarURL: srv.URL, ExecToken: tok, SwarmID: "swm-live-1", MemberName: "daemon-1", Role: "worker", PublicID: "pub-daemon-1"}
 	cli := must[*HTTPClient](t)(NewHTTPClient(auth))
 	req := TurnRequest{SwarmID: "swm-live-1", Payload: json.RawMessage(`{"fetch_from_sidecar":true,"now_utc":"2026-12-09T04:10:00Z"}`)}
-	p := mustTurn(t, helpers.NewPacerEngine(), cli, auth, req).Data.(helpers.PacerDecision)
+	p := mustTurn(t, exttest.NewPacerEngine(), cli, auth, req).Data.(helpers.PacerDecision)
 	check(t, p.Action == "increase" && p.RecommendedConcurrency == 5 && p.RecommendedDispatchBatch == 4, "pacer sidecar: %+v", p)
 	b := mustTurn(t, NewBudgetTreasurerEngine(), cli, auth, req).Data.(BudgetTreasurerReport)
 	check(t, b.Status == "warn_80" && b.EffectiveUsedTokens == 85000 && b.TokenUtilizationPct == 85.0, "budget sidecar: %+v", b)

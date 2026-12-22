@@ -4,7 +4,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func (a *Aggregate) ApplyWitnessSwap(name string, token uint64, transition WitnessSwapTransition) (*model.TaskRecord, error) {

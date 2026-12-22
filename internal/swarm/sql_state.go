@@ -7,10 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	"github.com/WillBeebe/nectere/internal/swarm/state/backend"
-	"github.com/WillBeebe/nectere/internal/swarm/state/flatfile"
-	sqlstore "github.com/WillBeebe/nectere/internal/swarm/state/sql"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state/flatfile"
+	sqlstore "github.com/WillBeebe/nectere/v2/internal/swarm/state/sql"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

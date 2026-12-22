@@ -3,7 +3,7 @@ package swarm
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 )
 
 func TestEpochProjectionRejectsOutOfOrderAuthorityStatus(t *testing.T) {

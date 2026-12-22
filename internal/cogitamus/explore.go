@@ -7,9 +7,9 @@ import (
 	"math"
 	"sync"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	panel "github.com/WillBeebe/nectere/cogitamus/parallel"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	panel "github.com/WillBeebe/nectere/v2/cogitamus/parallel"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 // Three independently fitted readouts share the frozen Cogitamus encoder.

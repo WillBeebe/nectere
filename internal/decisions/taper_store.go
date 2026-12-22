@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 const taperTrialsSchema = `

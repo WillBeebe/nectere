@@ -8,7 +8,7 @@ import (
 	"io"
 	"os"
 
-	"github.com/WillBeebe/nectere/internal/crossover"
+	"github.com/WillBeebe/nectere/v2/internal/crossover"
 )
 
 func run(args []string, in io.Reader, out io.Writer) error {

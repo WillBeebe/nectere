@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
 const isolatedProbeTimeout = 15 * time.Second

@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/execauth"
-	"github.com/WillBeebe/nectere/internal/execruntime"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/execruntime"
 )
 
 func TestExecutableLaunchSpec_ShippedAndNegative(t *testing.T) {

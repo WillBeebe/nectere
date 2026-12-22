@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 const watchdogPermOraclePath = "testdata/watchdog_perm_oracle.json"

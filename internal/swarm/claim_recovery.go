@@ -4,16 +4,16 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 	"slices"
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/commitment"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/resources"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 )
 
 const claimOperationKind = "task_claim_v1"

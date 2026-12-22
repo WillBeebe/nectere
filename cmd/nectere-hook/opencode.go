@@ -4,7 +4,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 func handleOpenCodeHook(event, rawCLIEvent string, raw []byte) (map[string]any, int) {
@@ -54,7 +54,9 @@ func handleOpenCodeHook(event, rawCLIEvent string, raw []byte) (map[string]any, 
 func handleOpenCodeSessionStart(in hookInput) map[string]any {
 	var ctxText string
 	if hasActiveConvOrWorkspace(in.ConversationID, in.WorkspacePaths) {
-		resp := callSidecarHook("/api/hooks/session-start", in, 150*time.Millisecond)
+		// Leave 300 ms of the plugin's 1.5 s limit for process startup,
+		// discovery and output. The first commit can take over 600 ms.
+		resp := callSidecarHook("/api/hooks/session-start", in, 1200*time.Millisecond)
 		ctxText = extractHookAdditionalContext(resp)
 	}
 	ctxText = joinContextText(ctxText, sessionAdvisories(in, hookFormatOpenCode))

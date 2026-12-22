@@ -9,7 +9,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 var ErrRemoteOutcomeUnknown = errors.New("comlinkbridge: remote outcome unknown")

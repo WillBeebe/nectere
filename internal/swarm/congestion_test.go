@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 func testPlaceholderEnum(code string) string {

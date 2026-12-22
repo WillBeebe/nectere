@@ -16,7 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/concordia"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 const InputSchema = "nectere.concordia-input/v1"

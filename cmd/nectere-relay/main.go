@@ -16,9 +16,9 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/nectere/cmd/nectere-relay/decisions"
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/relay"
+	"github.com/WillBeebe/nectere/v2/cmd/nectere-relay/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/relay"
 )
 
 type stringListFlag []string

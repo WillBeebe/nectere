@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // TriggerNonTurn explicitly triggers one event-driven opportunity cycle between

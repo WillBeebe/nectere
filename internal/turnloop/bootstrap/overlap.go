@@ -11,8 +11,8 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/exchange"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/exchange"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // InventoryCheckReport records the verified preflight outcome for GPU-free

@@ -4,7 +4,7 @@ import (
 	"errors"
 	"math"
 
-	"github.com/WillBeebe/nectere/cogitamus/search/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/search/internal/rules"
 )
 
 // Outcomes records one independently assigned action per game and context.

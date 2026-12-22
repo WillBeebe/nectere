@@ -1,7 +1,7 @@
 package collaboration
 
 import (
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // AdvanceReadCursor atomically advances both cursors and clears a satisfied pending wake.

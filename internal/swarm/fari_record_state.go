@@ -5,7 +5,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
 )
 
 // Keep this projection an allowlist. In particular never marshal entire

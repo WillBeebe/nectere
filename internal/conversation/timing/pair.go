@@ -12,7 +12,7 @@ import (
 
 	"github.com/WillBeebe/fari/wire/fari4/media"
 	rt "github.com/WillBeebe/fari/wire/fari5/runtime"
-	"github.com/WillBeebe/nectere/internal/conversation/answered"
+	"github.com/WillBeebe/nectere/v2/internal/conversation/answered"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 

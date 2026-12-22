@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/concordia"
-	"github.com/WillBeebe/nectere/internal/aggregation"
+	"github.com/WillBeebe/nectere/v2/internal/aggregation"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

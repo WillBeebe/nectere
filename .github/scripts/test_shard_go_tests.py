@@ -25,7 +25,7 @@ class TestParseTestList(unittest.TestCase):
             "TestBeta_Sub",
             "FuzzTruncateTextV3Purpose",
             "ExampleUsage",
-            "ok  \tgithub.com/WillBeebe/nectere/internal/swarm\t0.250s",
+            "ok  \tgithub.com/WillBeebe/nectere/v2/internal/swarm\t0.250s",
         ])
         self.assertEqual(
             sgt.parse_test_list(raw),

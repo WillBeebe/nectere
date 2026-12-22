@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // ProposalDigest returns the canonical SHA-256 digest of a SplitJoinProposal

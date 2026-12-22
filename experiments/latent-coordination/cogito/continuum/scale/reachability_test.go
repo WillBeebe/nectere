@@ -1,7 +1,7 @@
 package main
 
 import (
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/scale/corpus"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/scale/corpus"
 	"testing"
 )
 

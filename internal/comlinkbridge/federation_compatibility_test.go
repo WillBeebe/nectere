@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 func readerFederationFixture(t *testing.T, dir, backend string, minimumReader int) FederationDurabilityState {

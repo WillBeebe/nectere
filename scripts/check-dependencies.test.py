@@ -58,7 +58,7 @@ class SemverAndPseudoVersionTests(unittest.TestCase):
 class GoModAndGraphTests(unittest.TestCase):
     def test_parse_go_mod_requires_and_replaces(self) -> None:
         sample = """
-module github.com/WillBeebe/nectere
+module github.com/WillBeebe/nectere/v2
 
 go 1.26.0
 
@@ -71,7 +71,7 @@ require (
 replace github.com/WillBeebe/nexum/v3 => ../nexum
 """
         parsed = cd.parse_go_mod(sample)
-        self.assertEqual(parsed["module"], "github.com/WillBeebe/nectere")
+        self.assertEqual(parsed["module"], "github.com/WillBeebe/nectere/v2")
         self.assertEqual(parsed["go"], "1.26.0")
         self.assertEqual(len(parsed["requires"]), 3)
         self.assertFalse(parsed["requires"][0]["indirect"])
@@ -81,7 +81,7 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
     def test_parse_go_list_and_diff(self) -> None:
         base_out = "\n".join(
             [
-                "github.com/WillBeebe/nectere",
+                "github.com/WillBeebe/nectere/v2",
                 "github.com/WillBeebe/fabrica v0.1.0",
                 "github.com/WillBeebe/nexum/v3 v3.4.0",
                 "gopkg.in/yaml.v3 v3.0.1",
@@ -89,7 +89,7 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
         )
         cur_out = "\n".join(
             [
-                "github.com/WillBeebe/nectere",
+                "github.com/WillBeebe/nectere/v2",
                 "github.com/WillBeebe/fabrica v0.1.0",
                 "github.com/WillBeebe/nectere-extensions v0.0.0-20261214172032-27ebb9b19111",
                 "github.com/WillBeebe/nexum/v3 v3.4.1-0.20261214060003-fcae66aee440",
@@ -97,8 +97,8 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
         )
         main_b, map_b, rep_b = cd.parse_go_list_m_all(base_out)
         main_c, map_c, rep_c = cd.parse_go_list_m_all(cur_out)
-        self.assertEqual(main_b, "github.com/WillBeebe/nectere")
-        self.assertEqual(main_c, "github.com/WillBeebe/nectere")
+        self.assertEqual(main_b, "github.com/WillBeebe/nectere/v2")
+        self.assertEqual(main_c, "github.com/WillBeebe/nectere/v2")
         self.assertEqual(rep_b, [])
         self.assertEqual(rep_c, [])
 
@@ -133,7 +133,7 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
 
     def test_parse_go_list_detects_replacements(self) -> None:
         raw = (
-            "github.com/WillBeebe/nectere\n"
+            "github.com/WillBeebe/nectere/v2\n"
             "github.com/WillBeebe/nexum/v3 v3.4.0 => ../nexum\n"
         )
         _, selected, replacements = cd.parse_go_list_m_all(raw)
@@ -142,6 +142,55 @@ replace github.com/WillBeebe/nexum/v3 => ../nexum
 
 
 class ScheduleAndRepoIntegrationTests(unittest.TestCase):
+    def test_stable_2_0_selection(self) -> None:
+        root = SCRIPT_PATH.parent.parent
+        packages = []
+        for entry in json.loads((root / "extensions.lock.json").read_bytes())["packages"]:
+            manifest = json.loads((root / "extensions/objects" / entry["manifest_sha256"]).read_bytes())
+            packages.append({
+                "name": entry["name"],
+                "version": "1.2.0",
+                "revision": "c03d2f938b61fc55e1fb21789489b3be2d3a11ff",
+                "witness": entry.get("witness", False),
+                "capabilities": manifest["capabilities"],
+                "nectere": {"min": "1.29.0", "max_exclusive": "3.0.0"},
+                "nexum": {"min": "3.7.0", "max_exclusive": "4.0.0"},
+            })
+        check = cd.check_2_0_approvals
+        self.assertEqual(check("v1.2.0", 3, packages), [])
+        self.assertTrue(check("v1.0.1", 3, packages))
+        self.assertTrue(check("v1.2.0", 2, packages))
+        self.assertTrue(check("v1.2.0", 3, packages[:-1]))
+        for change in [
+            {"name": "replacement"}, {"version": "1.0.0"}, {"revision": "a" * 40},
+            {"witness": True}, {"capabilities": ["agent", "verifier/witness"]},
+            # All four changes still admit the current runtime or kernel.
+            {"nectere": {"min": "1.30.0", "max_exclusive": "3.0.0"}},
+            {"nectere": {"min": "1.29.0", "max_exclusive": "4.0.0"}},
+            {"nexum": {"min": "3.4.0", "max_exclusive": "4.0.0"}},
+            {"nexum": {"min": "3.7.0", "max_exclusive": "3.8.0"}},
+        ]:
+            with self.subTest(change=change):
+                self.assertTrue(check("v1.2.0", 3, [{**packages[0], **change}, *packages[1:]]))
+
+    def test_v2_preflight_scope(self) -> None:
+        root = SCRIPT_PATH.parent.parent
+        gomod = cd.parse_go_mod((root / "go.mod").read_text(encoding="utf-8"))
+        companion = next(r for r in gomod["requires"] if r["path"] == cd.EXTENSIONS_MODULE_PATH)
+        for runtime, version, required in [
+            ("2.0.0-rc.1", "v1.0.1", False),
+            ("2.0.0-rc.1", "v1.2.0", True),
+            ("2.0.0", "v1.0.1", True),
+            ("2.0.0", "v1.2.0", True),
+            ("2.0.1", "v1.2.0", False),
+        ]:
+            companion["version"] = version
+            with self.subTest(runtime=runtime, version=version), patch.object(
+                cd, "read_nectere_versions", return_value=(runtime, [])
+            ), patch.object(cd, "check_2_0_approvals", return_value=["review failed"]):
+                result = cd.check_extensions(root, gomod)
+                self.assertEqual("review failed" in result["errors"], required)
+
     def test_failed_base_graph_fallback_is_offline_only(self) -> None:
         mod = "module example.com/example\nrequire example.com/dep v1.0.0\n"
         failure = {"exit_code": 1, "stderr": "download failed"}
@@ -362,7 +411,7 @@ class ScheduleAndRepoIntegrationTests(unittest.TestCase):
                 out_dir,
                 sample_manifest,
                 {
-                    "root": "github.com/WillBeebe/nectere\n",
+                    "root": "github.com/WillBeebe/nectere/v2\n",
                     "claude/tui": "github.com/WillBeebe/nectere/claude/tui\n",
                 },
                 report_md,

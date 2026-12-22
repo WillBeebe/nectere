@@ -81,7 +81,7 @@ Standalone Cursor sessions run Nectere via a flock-guarded self-managed daemon (
   - `inferPluginRoot` checks `PLUGIN_ROOT`, `CURSOR_PLUGIN_ROOT`, and parent markers including `.cursor-plugin/plugin.json` and `cursor/.cursor-plugin/plugin.json`.
   - `cursor/.mcp.json` launches `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor`, `NECTERE_AUTO_DAEMON=1`, and `PLUGIN_ROOT=${CURSOR_PLUGIN_ROOT}` so the daemon auto-starts on first MCP request.
 - **Runner Wiring (`cmd/dag-runner/main.go`):**
-  - Blank-imports `_ "github.com/WillBeebe/nectere/internal/harness/cursor"`, honors `NECTERE_CURSOR_BIN` and `NECTERE_CURSOR_APPROVAL_POLICY`, strips frontmatter when loading `<agentsDir>/<name>.md`, and binds `ExecTokenResolver` to `Manager.LookupExecTokenByConv`.
+  - Blank-imports `_ "github.com/WillBeebe/nectere/v2/internal/harness/cursor"`, honors `NECTERE_CURSOR_BIN` and `NECTERE_CURSOR_APPROVAL_POLICY`, strips frontmatter when loading `<agentsDir>/<name>.md`, and binds `ExecTokenResolver` to `Manager.LookupExecTokenByConv`.
 
 ---
 

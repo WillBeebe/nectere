@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/conversation/timing"
+	"github.com/WillBeebe/nectere/v2/internal/conversation/timing"
 )
 
 func main() {

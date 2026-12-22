@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 	"gopkg.in/yaml.v3"
 )
 

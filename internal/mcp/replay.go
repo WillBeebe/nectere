@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration"
 )
 
 // ToolReplayPolicy inspects a separate copy so argument normalization never

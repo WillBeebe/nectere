@@ -11,9 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/metricmemory"
-	m "github.com/WillBeebe/nectere/internal/metricmemory/frame"
-	"github.com/WillBeebe/nectere/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/metricmemory"
+	m "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
+	"github.com/WillBeebe/nectere/v2/internal/server"
 )
 
 // Exercise the production SQLite registration and recovery with a real process

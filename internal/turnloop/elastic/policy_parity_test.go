@@ -8,8 +8,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func TestFariPolicyDigestMatchesSource(t *testing.T) {
@@ -42,12 +42,12 @@ func TestPackageBoundaryNoDirectLaunchOrSwarmCycle(t *testing.T) {
 		"unsafe",
 		"C",
 		"modernc.org/sqlite",
-		"github.com/WillBeebe/nectere/internal/swarm\"",
-		"github.com/WillBeebe/nectere/internal/leaseworker",
-		"github.com/WillBeebe/nectere/internal/buildbroker",
-		"github.com/WillBeebe/nectere/internal/execruntime",
-		"github.com/WillBeebe/nectere/internal/harness",
-		"github.com/WillBeebe/nectere/internal/fabricaadmit",
+		"github.com/WillBeebe/nectere/v2/internal/swarm\"",
+		"github.com/WillBeebe/nectere/v2/internal/leaseworker",
+		"github.com/WillBeebe/nectere/v2/internal/buildbroker",
+		"github.com/WillBeebe/nectere/v2/internal/execruntime",
+		"github.com/WillBeebe/nectere/v2/internal/harness",
+		"github.com/WillBeebe/nectere/v2/internal/fabricaadmit",
 	}
 	fset := token.NewFileSet()
 	for _, entry := range entries {
@@ -62,7 +62,7 @@ func TestPackageBoundaryNoDirectLaunchOrSwarmCycle(t *testing.T) {
 		for _, imp := range f.Imports {
 			raw := imp.Path.Value
 			p := strings.Trim(raw, `"`)
-			if p == "github.com/WillBeebe/nectere/internal/swarm" {
+			if p == "github.com/WillBeebe/nectere/v2/internal/swarm" {
 				t.Fatalf("%s must not import internal/swarm (cycle risk)", name)
 			}
 			for _, bad := range forbidden {

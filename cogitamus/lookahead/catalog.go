@@ -1,6 +1,6 @@
 package lookahead
 
-import "github.com/WillBeebe/nectere/cogitamus/meaning"
+import "github.com/WillBeebe/nectere/v2/cogitamus/meaning"
 
 // Catalog holds only the alternatives permitted for a single request.
 // Each key is a canonical item kind. The caller must establish explicitly

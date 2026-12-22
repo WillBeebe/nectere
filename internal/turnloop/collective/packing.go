@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // PackingResult captures the exact jointly-feasible set of independent reviews

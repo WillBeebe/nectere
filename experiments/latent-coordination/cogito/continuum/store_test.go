@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/chat"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/chat"
 )
 
 const testHost = "127.0.0.1:8178"

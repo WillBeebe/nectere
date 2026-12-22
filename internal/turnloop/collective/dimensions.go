@@ -3,7 +3,7 @@ package collective
 import (
 	"fmt"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func (e *DeterministicEvaluator) evaluateProgress(snap contract.DecisionSnapshot, idxCtx indexContextSnapshot) contract.DimensionDisposition {

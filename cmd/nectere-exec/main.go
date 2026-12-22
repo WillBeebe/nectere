@@ -10,9 +10,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/extension"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/extension"
 )
 
 type execRoleSpec struct {

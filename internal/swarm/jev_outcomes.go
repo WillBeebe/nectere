@@ -5,7 +5,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 )
 
 func (st *jevHookState) handleAttentionResolved(p *jevAttentionResolvedPayload) {

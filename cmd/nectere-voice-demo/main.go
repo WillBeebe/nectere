@@ -12,8 +12,8 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/server"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func main() {

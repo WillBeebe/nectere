@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
+	"github.com/WillBeebe/nectere/v2/cmd/internal/plugingen"
 )
 
 // generateAgentPlugins renders the portable package. Binaries are added by

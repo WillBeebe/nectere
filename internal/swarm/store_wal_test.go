@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

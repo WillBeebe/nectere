@@ -7,9 +7,9 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
-	"github.com/WillBeebe/nectere/cmd/plugin-gen/decisions"
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/cmd/internal/plugingen"
+	"github.com/WillBeebe/nectere/v2/cmd/plugin-gen/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 var rePublicModelAlias = regexp.MustCompile(`\b(?:claude-[0-9.]+-opus-(?:low|medium|high|max)|flash-lite|flash-next|pro-next|pro-high|pro-max|opus-(?:low|medium|high|max)|anthropic-3p|google-flash-lite|google-flash|google-pro)\b`)

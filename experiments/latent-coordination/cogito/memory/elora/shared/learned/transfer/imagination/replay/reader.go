@@ -9,7 +9,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 )
 
 type pin struct{ Room, First, Version string }

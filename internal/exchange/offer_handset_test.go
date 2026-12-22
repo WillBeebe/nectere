@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/comlinkbridge"
-	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
 )
 
 // Exercise the answered-call offer, agreement and grant without requiring a

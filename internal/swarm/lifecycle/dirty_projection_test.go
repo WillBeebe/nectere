@@ -5,8 +5,8 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 func dirtyProjectionFixture(size int) *Aggregate {

@@ -1,6 +1,6 @@
 package comlinkbridge
 
-import "github.com/WillBeebe/nectere/internal/comlinkconfig"
+import "github.com/WillBeebe/nectere/v2/internal/comlinkconfig"
 
 const (
 	// EnvHistoryEnabled enables or disables shared run history sync over Comlink.

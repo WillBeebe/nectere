@@ -4,9 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	"github.com/WillBeebe/nectere/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 )
 
 var _ state.DurableSnapshotWriter = (*Store)(nil)

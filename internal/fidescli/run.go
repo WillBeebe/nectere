@@ -9,7 +9,7 @@ import (
 	"io"
 	"strconv"
 
-	"github.com/WillBeebe/nectere/fides"
+	"github.com/WillBeebe/nectere/v2/fides"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

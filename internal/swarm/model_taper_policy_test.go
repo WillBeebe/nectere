@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {

@@ -1,6 +1,6 @@
 package swarm
 
-import "github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+import "github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 
 // taskAnchorObservation binds an off-lock authority anchor to the task that
 // supplied its evidence. A valid historical checkpoint remains a valid result

@@ -5,9 +5,9 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
 )
 
 type BoardFilter struct {

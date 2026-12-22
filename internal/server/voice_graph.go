@@ -12,8 +12,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/voicegraph"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph"
 )
 
 const maxVoiceAudioBytes = 8 << 20 // 8 MiB max audio utterance upload

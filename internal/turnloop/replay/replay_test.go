@@ -14,7 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/replay"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/replay"
 )
 
 var (
@@ -229,10 +229,10 @@ func TestReplayPackageHygieneNoUnsafeOrLiveDaemonImports(t *testing.T) {
 	forbidden := []string{
 		"unsafe",
 		"C",
-		"github.com/WillBeebe/nectere/internal/daemon",
-		"github.com/WillBeebe/nectere/internal/server",
-		"github.com/WillBeebe/nectere/internal/swarm/engine",
-		"github.com/WillBeebe/nectere/internal/buildbroker",
+		"github.com/WillBeebe/nectere/v2/internal/daemon",
+		"github.com/WillBeebe/nectere/v2/internal/server",
+		"github.com/WillBeebe/nectere/v2/internal/swarm/engine",
+		"github.com/WillBeebe/nectere/v2/internal/buildbroker",
 	}
 	for _, ent := range entries {
 		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".go") || strings.HasSuffix(ent.Name(), "_test.go") {

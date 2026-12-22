@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
 func scopedInput(tag string, scopes ...leaseworker.WorkspaceScope) ReserveInput {

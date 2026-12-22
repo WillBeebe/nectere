@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/faricore/stream"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/stream"
 )
 
 // Measure resident idle readers, and a synchronized point in a real batch with

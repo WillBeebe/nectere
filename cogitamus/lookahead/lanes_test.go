@@ -6,7 +6,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
 )
 
 func laneFixture() Problem {

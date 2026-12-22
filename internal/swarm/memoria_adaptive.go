@@ -1,9 +1,9 @@
 package swarm
 
 import (
-	"github.com/WillBeebe/nectere/cogitamus/forgetting"
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
-	"github.com/WillBeebe/nectere/internal/cogitamus/rework"
+	"github.com/WillBeebe/nectere/v2/cogitamus/forgetting"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
 	"log"
 	"strconv"
 )

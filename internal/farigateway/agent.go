@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/fariagent"
-	"github.com/WillBeebe/nectere/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/fariagent"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 )
 
 // Agents enables single-turn, read-only Nectere workers. The wrapped receiver

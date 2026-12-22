@@ -11,8 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/cmd/internal/plugingen"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"gopkg.in/yaml.v3"
 )
 

@@ -12,8 +12,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/readers/frontier"
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/readers/frontier"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 type fixture struct{ ID, Correct, Broken, Brief string }

@@ -37,7 +37,7 @@ The full check also runs the [native Nectere suite](../experiments/latent-coordi
 | Decide when to speak | [turn](turn/README.md) | Supports a two-number correction grammar. Only one archived input supports independent audio timing checks. |
 | Forecast task time or rework | [experience](../internal/cogitamus/experience), [Memoria bridge](../internal/cogitamus/memoria) and [rework](../internal/cogitamus/rework) | These Nectere runtime adapters remain internal. On the flagged repairs rework fell from five rounds to three. [The study](../experiments/latent-coordination/cogito/memory/experience/rework/README.md) bundled two interventions. |
 
-Import the packages in this directory under `github.com/WillBeebe/nectere/cogitamus/`. The three modules keep independent release cycles. The local transfer test avoids dependencies on unpublished versions.
+Import the packages in this directory under `github.com/WillBeebe/nectere/v2/cogitamus/`. The three modules keep independent release cycles. The local transfer test avoids dependencies on unpublished versions.
 
 ### Draft routing
 

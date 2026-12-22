@@ -13,7 +13,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/nectere/exthelper"
+	"github.com/WillBeebe/nectere/v2/exthelper"
 )
 
 // The member pool intentionally hides process exit status and sends only

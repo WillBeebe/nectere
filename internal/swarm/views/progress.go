@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/views/progress"
-	"github.com/WillBeebe/nectere/internal/swarm/workspace"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views/progress"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
 )
 
 func IsTaskTerminalStatus(status string) bool {

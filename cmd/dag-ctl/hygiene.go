@@ -14,9 +14,9 @@ import (
 	"text/tabwriter"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/comlinkconfig"
-	"github.com/WillBeebe/nectere/internal/hygiene"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkconfig"
+	"github.com/WillBeebe/nectere/v2/internal/hygiene"
 )
 
 func cmdHygiene(args []string) {

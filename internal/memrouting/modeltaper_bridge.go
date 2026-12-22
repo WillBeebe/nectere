@@ -4,9 +4,9 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/memrouting/internal/rules"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
-	"github.com/WillBeebe/nectere/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/memrouting/internal/rules"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 )
 
 // CallerPolicy captures authoritative Nectere runtime constraints that Memoria

@@ -9,7 +9,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/forum"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 func TestDiscover(t *testing.T) {

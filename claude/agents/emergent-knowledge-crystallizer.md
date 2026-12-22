@@ -31,7 +31,7 @@ the `nectere` MCP tools (`nex_*`) directly using these exact `nex_*` signatures:
    `depth > 0` and the parent lease is active — NEVER on root (`depth == 0`)!
 2. **Evidence-Pinned Deduplication:** Every `nex_blackboard_put` MUST cite
    `evidence_ref` (accepted artifact SHA-256 or primary `file:line`). Mark
-   unverified chatter `status="open"` (only accepted `TaskHandoff` links use
+   unverified chatter `status="open"` (only accepted `TaskHandoffV3` links use
    `status="confirmed"`). Use `supersedes_id` to stay `<=32` active entries
    and `<=500` B/entry body.
 3. **Silent-Only & Non-Authoritative SoD:** Post ONLY with `silent=true` and

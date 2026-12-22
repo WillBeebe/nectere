@@ -6,8 +6,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/codevents"
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/codevents"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

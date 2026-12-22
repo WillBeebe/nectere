@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	_ "modernc.org/sqlite" // test-only SQLite driver registration for default SQLite WAL tests
 )
 

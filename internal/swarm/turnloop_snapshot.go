@@ -7,11 +7,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/collective"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/revision"
-	turnloopruntime "github.com/WillBeebe/nectere/internal/turnloop/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision"
+	turnloopruntime "github.com/WillBeebe/nectere/v2/internal/turnloop/runtime"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

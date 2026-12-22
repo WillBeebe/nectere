@@ -10,8 +10,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/cogitamus/graph"
-	"github.com/WillBeebe/nectere/cogitamus/recall/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/graph"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall/internal/policy"
 )
 
 // Edge is the entire content delivered in a lesson. Older revisions and

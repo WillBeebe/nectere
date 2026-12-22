@@ -4,8 +4,8 @@ import (
 	"errors"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
 var errStrictPinAndSpilloverConflict = errors.New("strict_model_pin and allow_spillover are mutually exclusive")

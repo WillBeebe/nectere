@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 )
 
 func TestUpwardCostTierOverride_Matrix(t *testing.T) {

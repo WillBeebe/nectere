@@ -85,7 +85,7 @@ func TestAdmissionZeroIODBLockImports(t *testing.T) {
 	}
 	for _, imp := range f.Imports {
 		p := strings.Trim(imp.Path.Value, `"`)
-		if forbidden[p] || strings.HasPrefix(p, "github.com/WillBeebe/nectere") {
+		if forbidden[p] || strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2") {
 			t.Fatalf("admission.go must remain pure zero-I/O zero-lock leaf, found import %q", p)
 		}
 	}

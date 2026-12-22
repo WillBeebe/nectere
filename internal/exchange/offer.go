@@ -12,7 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/internal/compute"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

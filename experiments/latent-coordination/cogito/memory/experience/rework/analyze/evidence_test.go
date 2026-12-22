@@ -2,7 +2,7 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/WillBeebe/nectere/internal/cogitamus/rework"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
 	"math"
 	"testing"
 )

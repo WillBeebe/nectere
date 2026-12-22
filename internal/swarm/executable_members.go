@@ -12,14 +12,14 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/execruntime"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execruntime"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // EnableExecutableRuntime is called after binding the loopback listener and loading

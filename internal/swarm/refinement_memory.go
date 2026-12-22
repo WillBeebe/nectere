@@ -4,7 +4,7 @@ import (
 	"os"
 	"regexp"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 )
 
 // Pin one read-only population before the first review. An invalid pin

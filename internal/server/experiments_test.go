@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 )
 
 func TestTelemetryExperiments_AuthEmptyNoCreateAndValidation(t *testing.T) {

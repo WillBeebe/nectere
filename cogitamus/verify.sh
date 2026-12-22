@@ -19,15 +19,12 @@ trap 'rm -rf "$work"' EXIT
 (
     cd "$work"
     go mod init local.test/transfer
-    for name in nectere memoria cogitamus; do
-        case "$name" in
-            nectere) dir=$root ;;
-            memoria) dir=$MEMORIA ;;
-            cogitamus) dir=$COGITAMUS ;;
-        esac
-        mod="github.com/WillBeebe/$name"
-        go mod edit "-require=$mod@v0.0.0" "-replace=$mod=$dir"
-    done
+    # The local Nectere module has a v2 import path. Its v1 dependency
+    # must keep resolving separately for legacy helper compatibility.
+    go mod edit \
+        -require=github.com/WillBeebe/nectere/v2@v2.0.0 "-replace=github.com/WillBeebe/nectere/v2=$root" \
+        -require=github.com/WillBeebe/memoria@v0.0.0 "-replace=github.com/WillBeebe/memoria=$MEMORIA" \
+        -require=github.com/WillBeebe/cogitamus@v0.0.0 "-replace=github.com/WillBeebe/cogitamus=$COGITAMUS"
     go test -mod=mod -count=1 "$root/cogitamus/testdata/transfer_test.go"
 )
 if [[ ${1:-} == --full ]]; then

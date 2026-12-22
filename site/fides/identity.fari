@@ -1,0 +1,656 @@
+fari 4
+export stylesheet site_fides_identity
+
+rule ".site[data-world=\"fides\"], .site[data-world=\"fides\"][data-page=\"guide\"], .site[data-world=\"fides\"][data-world-mode=\"native\"], .site[data-world=\"fides\"][data-page=\"guide\"][data-world-mode=\"native\"]"
+  color_scheme = "light"
+  token cid_bg = "#f2d1af"
+  token cid_surface = "#fae6cf"
+  token cid_surface_alt = "#e7be95"
+  token cid_ink = "#411e27"
+  token cid_ink_muted = "#663a42"
+  token cid_accent = "#932f29"
+  token cid_accent_2 = "#411e27"
+  token cid_accent_ink = "#fae6cf"
+  token cid_link = "#822520"
+  token cid_highlight = "#932f29"
+  token cid_border = "#7a4449"
+  token cid_border_strong = "#411e27"
+  token bg = "#f2d1af"
+  token raised = "#fae6cf"
+  token layer = "#e7be95"
+  token line = "#9a6967"
+  token ink = "#411e27"
+  token dim = "#663a42"
+  token accent_l = "#932f29"
+  token accent_d = "#e06d5c"
+  token second_l = "#411e27"
+  token second_d = "#f2d1af"
+  token accent = "#932f29"
+  token second = "#411e27"
+  token mint = "#2c5e42"
+  token warm = "#8e321a"
+  token opposite = "#fae6cf"
+  token bg_canvas = "#f2d1af"
+  token bg_panel = "#fae6cf"
+  token bg_card = "#fae6cf"
+  token bg_sec = "#e7be95"
+  token surface = "#fae6cf"
+  token paper = "#f2d1af"
+  token fg = "#411e27"
+  token fg_dim = "#663a42"
+  token fg_mute = "#663a42"
+  token ink_dim = "#663a42"
+  token ink_mute = "#663a42"
+  token line_hi = "#411e27"
+  token border = "#7a4449"
+  token cid_font_display = "Georgia, 'Times New Roman', serif"
+  token cid_font_body = "'Adwaita Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, Helvetica, sans-serif"
+  token cid_font_mono = "ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'Courier New', monospace"
+  token mono = "var(--cid-font-mono)"
+  token cid_display_weight = "400"
+  token cid_display_style = "italic"
+  token cid_display_tracking = "-0.03em"
+  background_color = "var(--cid-bg)"
+  color = "var(--cid-ink)"
+  font_family = "var(--cid-font-body)"
+  letter_spacing = "-0.005em"
+  min_height = "100svh"
+end
+
+rule ".site[data-world=\"fides\"][data-theme=\"dark\"]:not([data-world-mode=\"native\"]), .site[data-world=\"fides\"][data-page=\"guide\"][data-theme=\"dark\"]:not([data-world-mode=\"native\"]), :where(:root[data-theme=\"dark\"][data-cid-user-theme=\"true\"]) .site[data-world=\"fides\"]:not([data-world-mode=\"native\"]), :where(:root[data-theme=\"dark\"][data-cid-user-theme=\"true\"]) .site[data-world=\"fides\"][data-page=\"guide\"]:not([data-world-mode=\"native\"]), .site[data-world=\"fides\"][data-world-mode=\"alt\"], .site[data-world=\"fides\"][data-page=\"guide\"][data-world-mode=\"alt\"]"
+  color_scheme = "dark"
+  token cid_bg = "#241117"
+  token cid_surface = "#321820"
+  token cid_surface_alt = "#411e27"
+  token cid_ink = "#f2d1af"
+  token cid_ink_muted = "#d6b094"
+  token cid_accent = "#e06d5c"
+  token cid_accent_2 = "#f2d1af"
+  token cid_accent_ink = "#241117"
+  token cid_link = "#f28c7d"
+  token cid_highlight = "#f2d1af"
+  token cid_border = "#63323e"
+  token cid_border_strong = "#f2d1af"
+  token bg = "#241117"
+  token raised = "#321820"
+  token layer = "#411e27"
+  token line = "#63323e"
+  token ink = "#f2d1af"
+  token dim = "#d6b094"
+  token accent = "#e06d5c"
+  token second = "#f2d1af"
+  token mint = "#7fd4a8"
+  token warm = "#f2b46d"
+  token opposite = "#241117"
+  token bg_canvas = "#241117"
+  token bg_panel = "#321820"
+  token bg_card = "#321820"
+  token bg_sec = "#411e27"
+  token surface = "#321820"
+  token paper = "#241117"
+  token fg = "#f2d1af"
+  token fg_dim = "#d6b094"
+  token fg_mute = "#d6b094"
+  token ink_dim = "#d6b094"
+  token ink_mute = "#d6b094"
+  token line_hi = "#f2d1af"
+  token border = "#63323e"
+end
+
+rule ".site[data-world=\"fides\"] .rail"
+  background = "#0c0b1c"
+  border_bottom = "1px solid #2a2844"
+  color = "#b7b3d1"
+end
+
+rule ".site[data-world=\"fides\"] .rail nav"
+  padding_block = "6px"
+  align_items = "center"
+end
+
+rule ".site[data-world=\"fides\"] .rail a"
+  color = "#d7d4eb"
+end
+
+rule ".site[data-world=\"fides\"] .rail a:first-child"
+  color = "#f6f4ff"
+  font_weight = "700"
+end
+
+rule ".site[data-world=\"fides\"] .rail .engineering"
+  color = "#c6afff"
+end
+
+rule ".site[data-world=\"fides\"] .rail a:hover"
+  color = "#ffffff"
+end
+
+rule ".site[data-world=\"fides\"] .rail a:focus-visible, .site[data-world=\"fides\"] .cid-rail-toggle:focus-visible"
+  outline = "2px solid #c6afff"
+  outline_offset = "2px"
+end
+
+rule ".site[data-world=\"fides\"] .cid-rail-toggle"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  min_height = "30px"
+  padding = "0 11px"
+  border_radius = "999px"
+  border = "1px solid #3c385e"
+  background = "#171530"
+  color = "#e7e5f2"
+  font_family = "var(--cid-font-mono)"
+  font_size = "11.5px"
+  font_weight = "600"
+  letter_spacing = "0.02em"
+  white_space = "nowrap"
+end
+
+rule ".site[data-world=\"fides\"] .cid-rail-toggle:hover"
+  border_color = "#c6afff"
+  color = "#ffffff"
+  background = "#232046"
+end
+
+rule ".site[data-world=\"fides\"] header"
+  background = "var(--cid-surface)"
+  border_bottom = "1.5px solid var(--cid-border)"
+end
+
+rule ".site[data-world=\"fides\"] .brand"
+  font_family = "var(--cid-font-display)"
+  font_style = "italic"
+  font_weight = "400"
+  font_size = "27px"
+  letter_spacing = "-0.025em"
+  color = "var(--cid-ink)"
+  gap = "10px"
+end
+
+rule ".site[data-world=\"fides\"] .brand:hover"
+  color = "var(--cid-accent)"
+  text_decoration = "none"
+end
+
+rule ".site[data-world=\"fides\"] .brand-mark"
+  display = "block"
+  width = "34px"
+  height = "34px"
+  border_radius = "8px"
+  flex = "none"
+end
+
+rule ".site[data-world=\"fides\"][data-world-mode=\"alt\"] .brand-mark"
+  box_shadow = "0 0 0 1px rgba(242, 209, 175, 0.35)"
+end
+
+rule ".site[data-world=\"fides\"] .primary a"
+  color = "var(--cid-ink-muted)"
+  font_weight = "600"
+end
+
+rule ".site[data-world=\"fides\"] .primary a:is([aria-current], :hover)"
+  color = "var(--cid-accent)"
+  border_color = "var(--cid-accent)"
+end
+
+rule ".site[data-world=\"fides\"] .action, .site[data-world=\"fides\"] .small"
+  background = "var(--cid-accent)"
+  color = "var(--cid-accent-ink)"
+  border = "1px solid var(--cid-accent)"
+end
+
+rule ".site[data-world=\"fides\"] .action:hover, .site[data-world=\"fides\"] .small:hover"
+  color = "var(--cid-accent-ink)"
+  filter = "brightness(1.06)"
+  text_decoration = "none"
+end
+
+rule ".site[data-world=\"fides\"] .plain"
+  color = "var(--cid-link)"
+  font_weight = "600"
+end
+
+rule ".site[data-world=\"fides\"] h1, .site[data-world=\"fides\"] h2, .site[data-world=\"fides\"] .cid-title"
+  font_family = "var(--cid-font-display)"
+  font_weight = "var(--cid-display-weight)"
+  font_style = "var(--cid-display-style)"
+  letter_spacing = "var(--cid-display-tracking)"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] .features h3"
+  font_family = "var(--cid-font-display)"
+  font_style = "italic"
+  font_weight = "400"
+  font_size = "19px"
+  letter_spacing = "-0.02em"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] code, .site[data-world=\"fides\"] pre, .site[data-world=\"fides\"] .mono, .site[data-world=\"fides\"] .cid-mono"
+  font_family = "var(--cid-font-mono)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-hero a:not(.cid-btn), .site[data-world=\"fides\"] .foot a, .site[data-world=\"fides\"] .more, .site[data-world=\"fides\"] .notes a, .site[data-world=\"fides\"] .chapters-body a, .site[data-world=\"fides\"] .cid-noscript a, .site[data-world=\"fides\"] .see-node"
+  color = "var(--cid-link)"
+end
+
+rule ".site[data-world=\"fides\"] a:focus-visible, .site[data-world=\"fides\"] button:focus-visible, .site[data-world=\"fides\"] input:focus-visible, .site[data-world=\"fides\"] select:focus-visible, .site[data-world=\"fides\"] textarea:focus-visible, .site[data-world=\"fides\"] summary:focus-visible"
+  outline = "3px solid var(--cid-highlight)"
+  outline_offset = "3px"
+end
+
+rule ".site[data-world=\"fides\"] #standing"
+  padding_top = "clamp(18px, 2.8vw, 34px)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-hero"
+  background = "var(--cid-bg)"
+  color = "var(--cid-ink)"
+  padding = "clamp(24px, 3.4vw, 44px) 0 clamp(26px, 3.6vw, 46px)"
+  border_top = "3px solid var(--cid-accent)"
+  border_bottom = "3px solid var(--cid-accent-2)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-hero-in"
+  display = "grid"
+  grid_template_columns = "minmax(0, 1.02fr) minmax(0, 1.22fr)"
+  gap = "clamp(22px, 3.4vw, 46px)"
+  align_items = "start"
+end
+
+rule ".site[data-world=\"fides\"] .cid-eyebrow"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "10px"
+  margin = "0 0 14px"
+  font_family = "var(--cid-font-mono)"
+  font_size = "12px"
+  letter_spacing = "0.08em"
+  text_transform = "uppercase"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-pill"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "3px 10px"
+  border_radius = "999px"
+  border = "1px solid var(--cid-border-strong)"
+  background = "var(--cid-surface-alt)"
+  color = "var(--cid-ink)"
+  font_weight = "700"
+end
+
+rule ".site[data-world=\"fides\"] .cid-title"
+  margin = "0 0 18px"
+  font_size = "clamp(32px, 4.2vw, 54px)"
+  line_height = "1.05"
+  text_wrap = "balance"
+end
+
+rule ".site[data-world=\"fides\"] .cid-lead"
+  display = "grid"
+  gap = "11px"
+  margin = "0 0 18px"
+  max_width = "56ch"
+  font_size = "15.5px"
+  line_height = "1.58"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-lead p"
+  margin = "0"
+end
+
+rule ".site[data-world=\"fides\"] .cid-lead p:first-child"
+  border_left = "3px solid var(--cid-accent)"
+  padding_left = "14px"
+  color = "var(--cid-ink)"
+  font_family = "var(--cid-font-display)"
+  font_style = "italic"
+  font_size = "17.5px"
+  line_height = "1.45"
+end
+
+rule ".site[data-world=\"fides\"] .cid-lead p:nth-child(2)"
+  border_left = "3px solid var(--cid-accent-2)"
+  padding_left = "14px"
+  color = "var(--cid-ink)"
+  font_family = "var(--cid-font-display)"
+  font_style = "italic"
+  font_size = "17.5px"
+  line_height = "1.45"
+end
+
+rule ".site[data-world=\"fides\"] .cid-turn"
+  margin = "0 0 18px"
+  padding = "13px 16px"
+  border_left = "3px solid var(--cid-accent)"
+  border_radius = "0 8px 8px 0"
+  background = "var(--cid-surface)"
+  color = "var(--cid-ink)"
+  font_size = "14.5px"
+  line_height = "1.52"
+end
+
+rule ".site[data-world=\"fides\"] .cid-stage-card"
+  background = "var(--cid-surface)"
+  border = "2px solid var(--cid-border-strong)"
+  border_radius = "10px"
+  padding = "16px"
+end
+
+rule ".site[data-world=\"fides\"] .cid-stage-head"
+  display = "flex"
+  justify_content = "space-between"
+  align_items = "baseline"
+  gap = "12px"
+  flex_wrap = "wrap"
+  margin_bottom = "8px"
+end
+
+rule ".site[data-world=\"fides\"] .cid-stage-head h2"
+  margin = "0"
+  font_size = "21px"
+  line_height = "1.2"
+end
+
+rule ".site[data-world=\"fides\"] .cid-stage-tag"
+  font_family = "var(--cid-font-mono)"
+  font_size = "11.5px"
+  letter_spacing = "0.06em"
+  text_transform = "uppercase"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-stage-help"
+  margin = "0 0 12px"
+  font_size = "13.5px"
+  line_height = "1.48"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-stage"
+  width = "100%"
+  overflow = "hidden"
+  border_radius = "8px"
+  border = "1px solid var(--cid-border)"
+  background = "#f2d1af"
+  user_select = "none"
+  touch_action = "pan-y"
+  cursor = "pointer"
+end
+
+rule ".site[data-world=\"fides\"] .cid-stage svg"
+  display = "block"
+  width = "100%"
+  height = "auto"
+  aspect_ratio = "5 / 3"
+end
+
+rule ".site[data-world=\"fides\"] .cid-controls"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "8px"
+  margin_top = "14px"
+end
+
+rule ".site[data-world=\"fides\"] .cid-btn"
+  min_height = "44px"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  gap = "8px"
+  padding = "0 15px"
+  border = "1.5px solid var(--cid-border-strong)"
+  border_radius = "7px"
+  background = "var(--cid-surface-alt)"
+  color = "var(--cid-ink)"
+  font_family = "var(--cid-font-body)"
+  font_size = "14px"
+  font_weight = "600"
+  text_decoration = "none"
+  cursor = "pointer"
+  touch_action = "manipulation"
+end
+
+rule ".site[data-world=\"fides\"] .cid-btn:hover"
+  border_color = "var(--cid-accent)"
+  background = "var(--cid-bg)"
+  color = "var(--cid-ink)"
+  text_decoration = "none"
+end
+
+rule ".site[data-world=\"fides\"] .cid-btn[aria-pressed=\"true\"], .site[data-world=\"fides\"] .cid-btn.cid-btn-strong"
+  background = "var(--cid-accent)"
+  color = "var(--cid-accent-ink)"
+  border_color = "var(--cid-accent)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-btn-reset"
+  margin_left = "auto"
+  border_style = "dashed"
+  background = "transparent"
+end
+
+rule ".site[data-world=\"fides\"] .cid-reply"
+  margin = "14px 0 0"
+  padding = "12px 14px"
+  border_radius = "8px"
+  background = "var(--cid-surface-alt)"
+  border = "1px solid var(--cid-border)"
+  font_size = "15px"
+  line_height = "1.5"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-disclosure"
+  margin = "10px 0 0"
+  font_size = "12px"
+  line_height = "1.45"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-device-row"
+  display = "flex"
+  align_items = "center"
+  gap = "14px"
+  margin_top = "14px"
+  padding_top = "14px"
+  border_top = "1px solid var(--cid-border)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-device-mark"
+  display = "inline-flex"
+  align_items = "center"
+  flex = "none"
+end
+
+rule ".site[data-world=\"fides\"] .cid-device-mark svg, .site[data-world=\"fides\"] .cid-device-mark img"
+  display = "block"
+  width = "68px"
+  height = "auto"
+end
+
+rule ".site[data-world=\"fides\"] .cid-device-meta"
+  font_size = "13px"
+  line_height = "1.42"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-device-meta strong"
+  color = "var(--cid-ink)"
+  font_family = "var(--cid-font-display)"
+  font_style = "italic"
+  font_weight = "400"
+  font_size = "15px"
+end
+
+rule ".site[data-world=\"fides\"] .cid-noscript"
+  margin_top = "12px"
+  padding = "12px 14px"
+  border = "1px dashed var(--cid-border-strong)"
+  border_radius = "8px"
+  background = "var(--cid-surface-alt)"
+  color = "var(--cid-ink)"
+  font_size = "13.5px"
+  line_height = "1.5"
+end
+
+rule ".site[data-world=\"fides\"] .cid-section-intro"
+  margin_top = "clamp(26px, 3.4vw, 40px)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-section-intro h2"
+  font_size = "clamp(24px, 2.8vw, 34px)"
+  line_height = "1.15"
+  margin_top = "8px"
+end
+
+rule ".site[data-world=\"fides\"] .panel"
+  background = "var(--cid-surface)"
+  border = "1.5px solid var(--cid-border)"
+  border_radius = "10px"
+end
+
+rule ".site[data-world=\"fides\"] .bar"
+  background = "var(--cid-surface-alt)"
+  border_bottom = "1px solid var(--cid-border)"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] .map"
+  background_color = "var(--cid-bg)"
+  background_image = "radial-gradient(ellipse at center, color-mix(in srgb, var(--cid-accent) 12%, transparent), transparent 72%), radial-gradient(color-mix(in srgb, var(--cid-border-strong) 22%, transparent) 0.85px, transparent 1px)"
+end
+
+rule ".site[data-world=\"fides\"] .checks a"
+  background = "var(--cid-surface)"
+  border = "1px solid var(--cid-border)"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] .hub"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] .emblem"
+  background = "var(--cid-surface)"
+end
+
+rule ".site[data-world=\"fides\"] .outcome"
+  background = "var(--cid-surface)"
+  border_top = "1px solid var(--cid-border)"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] .features"
+  border_top = "1.5px solid var(--cid-border)"
+end
+
+rule ".site[data-world=\"fides\"] .timeline"
+  background = "var(--cid-surface-alt)"
+  border_right_color = "var(--cid-border)"
+end
+
+rule ".site[data-world=\"fides\"] .timeline a"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] .timeline a[aria-current], .site[data-world=\"fides\"] .timeline a:hover"
+  color = "var(--cid-accent)"
+  background = "var(--cid-surface)"
+end
+
+rule ".site[data-world=\"fides\"] .artifact, .site[data-world=\"fides\"] .commands"
+  background = "var(--cid-bg)"
+  border = "1px solid var(--cid-border)"
+end
+
+rule ".site[data-world=\"fides\"] .commands pre"
+  background = "transparent"
+  border = "0"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] textarea"
+  background = "var(--cid-surface)"
+  border = "1px solid var(--cid-border)"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] .chapters a"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] .chapters a[aria-current], .site[data-world=\"fides\"] .chapters a:hover"
+  color = "var(--cid-accent)"
+end
+
+rule ".site[data-world=\"fides\"] .chapters-body article"
+  background = "var(--cid-surface)"
+  border = "1px solid var(--cid-border)"
+end
+
+rule ".site[data-world=\"fides\"] details"
+  border_top_color = "var(--cid-border)"
+end
+
+rule ".site[data-world=\"fides\"] summary"
+  color = "var(--cid-ink)"
+end
+
+rule ".site[data-world=\"fides\"] footer"
+  border_top = "1.5px solid var(--cid-border)"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] footer .network a"
+  color = "var(--cid-ink-muted)"
+end
+
+rule ".site[data-world=\"fides\"] footer .network a:hover"
+  color = "var(--cid-accent)"
+end
+
+rule ".site[data-world=\"fides\"] .cid-footer-colophon"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "10px"
+end
+
+rule ".site[data-world=\"fides\"] .cid-footer-colophon .cid-device-mark svg, .site[data-world=\"fides\"] .cid-footer-colophon .cid-device-mark img"
+  width = "38px"
+end
+
+media "(max-width: 960px)"
+  rule ".site[data-world=\"fides\"] .cid-hero-in"
+    grid_template_columns = "minmax(0, 1fr)"
+  end
+end
+
+media "(max-width: 640px)"
+  rule ".site[data-world=\"fides\"] .cid-btn-reset"
+    margin_left = "0"
+  end
+end
+
+media "(pointer: coarse)"
+  rule ".site[data-world=\"fides\"] .cid-rail-toggle"
+    min_height = "44px"
+    padding = "0 14px"
+  end
+end
+
+media "(prefers-reduced-motion: reduce)"
+  rule ".site[data-world=\"fides\"] *, .site[data-world=\"fides\"] *::before, .site[data-world=\"fides\"] *::after"
+    animation = "none" important
+    transition = "none" important
+  end
+end
+end

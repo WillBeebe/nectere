@@ -4,9 +4,9 @@ import (
 	"fmt"
 	"slices"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/lookahead/worlds"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/lookahead/worlds"
 )
 
 const challengeSeed = 917561

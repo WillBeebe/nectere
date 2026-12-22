@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/reproduction"
+	"github.com/WillBeebe/nectere/v2/internal/reproduction"
 	"github.com/WillBeebe/nexum/v3/nex"
 	specwitness "github.com/WillBeebe/speculum/witness"
 )

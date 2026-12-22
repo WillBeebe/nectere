@@ -6,7 +6,7 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // ReplayPolicySummary summarizes one policy evaluator's decisions and latency

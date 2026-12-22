@@ -5,8 +5,8 @@ import (
 	"log"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/hygiene"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/hygiene"
 )
 
 // startHostHygiene runs a host hygiene census at boot and then every interval.

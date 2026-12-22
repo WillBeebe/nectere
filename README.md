@@ -48,6 +48,8 @@
 
 ---
 
+**Upgrading from 1.x?** Read the [Nectere 2 migration guide](docs/nectere-2.md) for Go imports, voice continuations and signed helper compatibility.
+
 ## Run Your First Local Task
 
 After [installing Nectere](#quick-start), open a project in your coding host. Explore the example graph by selecting a step. Describe your goal, review the request and start the plan. You can also start in chat.

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // --- Hook Summary & Delta Injection (-99% Bloat: SessionStart-only Full Summary, Delta/Repo/Audience-Filtered PreInvocation) ---

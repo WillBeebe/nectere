@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/exttest"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/exttest"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -32,8 +32,8 @@ func freeformPlugin(t *testing.T) string {
 		"internal/swarm/freeform_experiment.go": `package swarm
 
 import (
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/lessons/freeform/training"
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/freeform/training"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 var student, trainErr = training.Full()

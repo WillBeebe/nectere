@@ -4,7 +4,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // MemberIdentitySummary carries detached identity and fork-lineage fields for a

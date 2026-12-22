@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 func TestExecuteTelemetry_SuccessErrorAndClosedVocab(t *testing.T) {

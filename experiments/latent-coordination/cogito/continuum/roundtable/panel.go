@@ -11,9 +11,9 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
-	"github.com/WillBeebe/nectere/cogitamus/phrasing"
-	"github.com/WillBeebe/nectere/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/phrasing"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
 )
 
 // Score is the intent classifier's score, or zero when unavailable. It

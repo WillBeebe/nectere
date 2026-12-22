@@ -13,7 +13,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func syntheticPeerNumber(i int) string { return fmt.Sprintf("peer%0124d", i) }

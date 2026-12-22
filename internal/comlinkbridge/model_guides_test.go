@@ -3,8 +3,8 @@ package comlinkbridge
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 )
 
 func TestRemoteModelGuideBinding(t *testing.T) {

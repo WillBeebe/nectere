@@ -5,8 +5,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // SetOnTaskProgress installs or clears the OpTaskProgress callback on h.

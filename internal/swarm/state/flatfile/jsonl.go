@@ -11,7 +11,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func readJSONLLines[T any](path string, maxTokenBytes int, skipInvalid bool, cloneFn func(T) T) ([]T, error) {

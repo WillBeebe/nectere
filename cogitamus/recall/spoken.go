@@ -4,7 +4,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/meaning"
+	"github.com/WillBeebe/nectere/v2/cogitamus/meaning"
 )
 
 // SpokenSession supports naming an object, then giving its location as

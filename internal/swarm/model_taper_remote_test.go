@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func attachComlinkMemberForTest(f *swarmFixture, name, model, peer, convID string, mod ...func(*SpawnMemberRequest)) *MemberRecord {

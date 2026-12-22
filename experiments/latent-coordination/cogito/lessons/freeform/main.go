@@ -13,10 +13,10 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/lessons/freeform/scoring"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/lessons/freeform/training"
-	cg "github.com/WillBeebe/nectere/internal/cogitamus"
-	ff "github.com/WillBeebe/nectere/internal/cogitamus/freeform"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/freeform/scoring"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/freeform/training"
+	cg "github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	ff "github.com/WillBeebe/nectere/v2/internal/cogitamus/freeform"
 )
 
 type task = ff.Task

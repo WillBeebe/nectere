@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestGuidedScopeMCP_SchemaAndBuildInitSwarmRequest(t *testing.T) {

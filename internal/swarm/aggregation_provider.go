@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"errors"
 
-	"github.com/WillBeebe/nectere/internal/aggregation"
+	"github.com/WillBeebe/nectere/v2/internal/aggregation"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

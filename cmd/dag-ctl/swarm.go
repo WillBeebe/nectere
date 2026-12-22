@@ -11,8 +11,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

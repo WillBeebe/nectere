@@ -5,7 +5,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/routing"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
 
 func almostEq(a, b, tol float64) bool {

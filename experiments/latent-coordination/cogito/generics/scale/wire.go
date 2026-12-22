@@ -3,8 +3,8 @@ package main
 import (
 	"fmt"
 
-	paths "github.com/WillBeebe/nectere/cogitamus/graph"
-	"github.com/WillBeebe/nectere/fari"
+	paths "github.com/WillBeebe/nectere/v2/cogitamus/graph"
+	"github.com/WillBeebe/nectere/v2/fari"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

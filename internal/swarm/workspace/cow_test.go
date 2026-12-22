@@ -10,9 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/workspace"
-	"github.com/WillBeebe/nectere/internal/workspacecow"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
+	"github.com/WillBeebe/nectere/v2/internal/workspacecow"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 type cowRuntimeBridge struct {

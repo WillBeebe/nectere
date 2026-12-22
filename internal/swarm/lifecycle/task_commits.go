@@ -3,7 +3,7 @@ package lifecycle
 import (
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // These commands validate the reservation and receipt against canonical state,

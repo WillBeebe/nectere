@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
 )
 
 // FariTaskRole is an exec-token purpose. It is never a local member role.

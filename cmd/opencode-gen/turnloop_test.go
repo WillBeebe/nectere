@@ -16,11 +16,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/server"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	_ "modernc.org/sqlite"
 )
 
@@ -705,7 +705,14 @@ func TestOpenCodePluginToHookBinaryToTurnLoopEndToEnd(t *testing.T) {
 		HostKind:  "opencode",
 	})
 	defer srv.Close()
-	ts := httptest.NewServer(srv.Handler())
+	// The real client may exit before a slow handler finishes. Wait for each
+	// lifecycle request to complete before replaying another event or reading cards.
+	completed := make(chan string, len(emitted)+2)
+	handler := srv.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		completed <- r.URL.Path
+	}))
 	defer ts.Close()
 
 	parsedURL, err := url.Parse(ts.URL)
@@ -770,6 +777,22 @@ func TestOpenCodePluginToHookBinaryToTurnLoopEndToEnd(t *testing.T) {
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("nectere-hook --format=opencode %s failed: %v\nout=%s", event, err, string(out))
+		}
+		if workerBearer {
+			return
+		}
+		wantPath := "/api/hooks/turn-event"
+		switch event {
+		case "session-start", "pre-invocation", "stop":
+			wantPath = "/api/hooks/" + event
+		}
+		select {
+		case path := <-completed:
+			if path != wantPath {
+				t.Fatalf("nectere-hook %s completed %q, want %q", event, path, wantPath)
+			}
+		case <-time.After(10 * time.Second):
+			t.Fatalf("nectere-hook %s did not complete %q", event, wantPath)
 		}
 	}
 

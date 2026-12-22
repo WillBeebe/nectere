@@ -7,8 +7,8 @@ import (
 	"slices"
 	"time"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
 )
 
 type recordingAgents struct {

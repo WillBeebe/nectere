@@ -4,8 +4,8 @@ import (
 	"math"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/experience"
-	"github.com/WillBeebe/nectere/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 )
 
 func TestFittingFromPinnedCounts(t *testing.T) {

@@ -17,9 +17,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

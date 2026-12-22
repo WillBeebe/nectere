@@ -4,8 +4,8 @@ import (
 	"context"
 	"errors"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/turnloop/admission"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
 )
 
 type brokerLegacyGate struct {

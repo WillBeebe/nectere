@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/modelguide/policy"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide/policy"
 )
 
 // Replay is a comparison on past inputs. A changed score or brief is not an

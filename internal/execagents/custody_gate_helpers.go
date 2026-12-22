@@ -17,7 +17,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/release"
+	"github.com/WillBeebe/nectere/v2/internal/release"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

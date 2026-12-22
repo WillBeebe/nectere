@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 func TestMeshPopover_FreeBusyLocalAndRemoteLabels_JSRuntime(t *testing.T) {

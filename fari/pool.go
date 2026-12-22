@@ -3,7 +3,7 @@ package fari
 import (
 	"context"
 
-	"github.com/WillBeebe/nectere/internal/faricore/threadpool"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/threadpool"
 )
 
 // Pool and Future share the same scheduler as Fari actor programs.

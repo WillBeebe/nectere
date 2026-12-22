@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	"github.com/WillBeebe/nectere/cogitamus/recall"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	"github.com/WillBeebe/nectere/v2/cogitamus/recall"
 )
 
 func TestWideWorld(t *testing.T) {

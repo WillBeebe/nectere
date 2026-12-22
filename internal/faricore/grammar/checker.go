@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"maps"
 
-	"github.com/WillBeebe/nectere/internal/faricore/limits"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/limits"
 )
 
 // Both replicas validate frame grammar against their own admitted prefix.

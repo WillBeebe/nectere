@@ -10,10 +10,10 @@ import (
 	"time"
 
 	"github.com/WillBeebe/fari/wire/fari4/media"
-	"github.com/WillBeebe/nectere/internal/conversation/answered"
-	"github.com/WillBeebe/nectere/internal/conversation/timing"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/voicegraph/timingapi"
+	"github.com/WillBeebe/nectere/v2/internal/conversation/answered"
+	"github.com/WillBeebe/nectere/v2/internal/conversation/timing"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph/timingapi"
 )
 
 // Reserve capacity before dialing. A continuation is single-use, never

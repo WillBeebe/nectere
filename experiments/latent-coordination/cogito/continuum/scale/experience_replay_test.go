@@ -8,7 +8,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
 )
 
 func storedPredictions(t testing.TB, key, sha string, rows []probe) []audit {

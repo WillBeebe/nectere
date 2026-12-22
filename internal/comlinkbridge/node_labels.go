@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/nodesched"
+	"github.com/WillBeebe/nectere/v2/internal/nodesched"
 )
 
 // Node labels, taints, and selectors ("nectere node scheduling").

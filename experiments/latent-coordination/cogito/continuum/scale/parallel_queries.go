@@ -6,10 +6,10 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	mux "github.com/WillBeebe/nectere/cogitamus/parallel"
-	rc "github.com/WillBeebe/nectere/cogitamus/reconsider"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/scale/corpus"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	mux "github.com/WillBeebe/nectere/v2/cogitamus/parallel"
+	rc "github.com/WillBeebe/nectere/v2/cogitamus/reconsider"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/scale/corpus"
 )
 
 const parallelDir = "parallel/"

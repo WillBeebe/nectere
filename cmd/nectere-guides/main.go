@@ -10,7 +10,7 @@ import (
 	"os"
 	"path/filepath"
 
-	"github.com/WillBeebe/nectere/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 )
 
 func main() {

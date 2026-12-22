@@ -4,7 +4,7 @@ import (
 	"os"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/server/surfaces/tasksteps"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/tasksteps"
 )
 
 // Give the shared dashboard harness native move semantics and count actual

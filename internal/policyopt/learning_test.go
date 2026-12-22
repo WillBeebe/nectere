@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/modeltaper"
-	"github.com/WillBeebe/nectere/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 )
 
 func TestWilsonAndBetaIntervals(t *testing.T) {

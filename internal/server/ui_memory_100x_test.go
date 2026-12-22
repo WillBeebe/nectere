@@ -11,7 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // TestUIMemory100x_GoWireCacheBlackboardTranscriptVerifyAndChunks verifies

@@ -1,6 +1,6 @@
 package swarm
 
-import "github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+import "github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 
 // The reservation carries a detached copy for external cleanup. Before applying
 // its result we recheck both the held enrollment and the live record identity.

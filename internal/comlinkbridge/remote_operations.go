@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // RemoteOperations is the sole mutable owner of daemon-wide dispatch, child

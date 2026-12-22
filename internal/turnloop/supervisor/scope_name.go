@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 const (

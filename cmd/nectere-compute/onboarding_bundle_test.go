@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/exchange"
+	"github.com/WillBeebe/nectere/v2/internal/exchange"
 )
 
 func initTestHostAndCard(t *testing.T, root, id string, peerChar string, opts runOptions) (cfgPath string, cardFile string, card exchange.PeerCard) {

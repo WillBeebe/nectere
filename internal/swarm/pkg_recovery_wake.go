@@ -13,10 +13,10 @@ import (
 	"time"
 	"weak"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

@@ -8,14 +8,14 @@ without editing shared runtime wiring (which belongs to Package I).
 
 ## 1. Package Import, Boundary & Version Identity
 
-- **Go import path:** `github.com/WillBeebe/nectere/internal/turnloop/contract`
+- **Go import path:** `github.com/WillBeebe/nectere/v2/internal/turnloop/contract`
 - **Leaf-package invariant:** Production files in `contract` use **only the Go
   standard library** (enforced by `TestZeroInternalDepsInProductionCode`). No
   internal `nectere/*` package, SQLite driver, `unsafe`, or cgo import is
   permitted. This prevents import cycles across `harness`, `swarm`, `cogitamus`,
   `fabricaadmit`, `leaseworker`, `telemetry`, and `server`.
 - **`buildbroker` adapter note:** `internal/buildbroker` enforces
-  `TestZeroInternalDeps` (forbidding `github.com/WillBeebe/nectere/*` imports).
+  `TestZeroInternalDeps` (forbidding `github.com/WillBeebe/nectere/v2/*` imports).
   Package G exposes narrow admission/launch-gate hooks on `buildbroker.Config`,
   and Package I adapts `contract.PoolOwner` and `contract.LaunchGate` into
   `buildbroker.Config`.

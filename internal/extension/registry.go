@@ -383,27 +383,35 @@ func VerifyRegistry(root string, k ed25519.PublicKey) (Index, error) {
 	return idx, exact(root, names)
 }
 
-// Load authenticates the pinned metadata and portable inputs. Binaries are
-// checked separately at launch so a missing helper can resume after repair.
-func Load(root string, k ed25519.PublicKey) ([]Manifest, error) {
+func pinnedIndex(root string, k ed25519.PublicKey) (Index, error) {
 	b, err := read(root, "extensions.lock.json")
 	if err != nil {
-		return nil, err
+		return Index{}, err
 	}
 	var lock Lock
 	if err := decode(b, &lock); err != nil {
-		return nil, err
+		return Index{}, err
 	}
 	data, err := checked(root, "extensions/index.json", lock.Index)
 	if err != nil {
-		return nil, err
+		return Index{}, err
 	}
 	idx, err := parseIndex(data, k)
 	if err != nil {
-		return nil, err
+		return Index{}, err
 	}
 	if !slices.Equal(idx.Packages, lock.Packages) {
-		return nil, errors.New("extension lock does not match signed index")
+		return Index{}, errors.New("extension lock does not match signed index")
+	}
+	return idx, nil
+}
+
+// Load authenticates the pinned metadata and portable inputs. Binaries are
+// checked separately at launch so a missing helper can resume after repair.
+func Load(root string, k ed25519.PublicKey) ([]Manifest, error) {
+	idx, err := pinnedIndex(root, k)
+	if err != nil {
+		return nil, err
 	}
 	ms, err := manifests(filepath.Join(root, "extensions"), idx, k)
 	if err != nil {

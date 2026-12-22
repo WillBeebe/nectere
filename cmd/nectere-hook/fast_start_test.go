@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 func startDelayedHookListener(t *testing.T, delay time.Duration, resp map[string]any) (int, *atomic.Int32, *[]map[string]any, *sync.Mutex) {

@@ -5,7 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/telemetry"
+	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
 func TestEvidenceUsageCounters(t *testing.T) {

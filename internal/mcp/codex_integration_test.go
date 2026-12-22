@@ -7,9 +7,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/scriptum"
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestCodexSwarmSession(t *testing.T) {

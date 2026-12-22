@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	rc "github.com/WillBeebe/nectere/cogitamus/reconsider"
+	rc "github.com/WillBeebe/nectere/v2/cogitamus/reconsider"
 )
 
 func TestParallelStream(t *testing.T) {

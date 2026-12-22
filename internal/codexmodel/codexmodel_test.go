@@ -4,7 +4,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func TestSplitEffort(t *testing.T) {

@@ -5,9 +5,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/codevents"
-	"github.com/WillBeebe/nectere/internal/modelguide"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/codevents"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 )
 
 type optimizerRunReq struct {

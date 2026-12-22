@@ -5,9 +5,9 @@ import (
 	"os"
 	"sync"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	mux "github.com/WillBeebe/nectere/cogitamus/parallel"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/lookahead/worlds"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	mux "github.com/WillBeebe/nectere/v2/cogitamus/parallel"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/lookahead/worlds"
 )
 
 var limits = []int{32, 64, 128, 192}

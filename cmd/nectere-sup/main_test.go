@@ -23,9 +23,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/release"
-	"github.com/WillBeebe/nectere/internal/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/release"
+	"github.com/WillBeebe/nectere/v2/internal/supervisor"
 )
 
 func TestParseConfigDefaultsAndEnvPrecedence(t *testing.T) {

@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/leaseworker"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 func pgidFixtureGrant(t *testing.T, mode contract.EnforcementMode) (contract.ComputeGrant, *contract.FakeClock) {

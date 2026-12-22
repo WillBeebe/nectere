@@ -1,8 +1,8 @@
 package lifecycle
 
 import (
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/views/progress"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views/progress"
 )
 
 // Restore loads detached durable records at startup or hydration. A nil snapshot

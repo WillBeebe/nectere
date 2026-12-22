@@ -7,7 +7,7 @@ import (
 	"math"
 	"slices"
 
-	"github.com/WillBeebe/nectere/cogitamus/search/internal/rules"
+	"github.com/WillBeebe/nectere/v2/cogitamus/search/internal/rules"
 )
 
 // Probe holds home-player measurements available before asking for advice

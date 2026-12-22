@@ -9,8 +9,8 @@ import (
 	"fmt"
 
 	"github.com/WillBeebe/memoria/neighborhood/partners"
-	"github.com/WillBeebe/nectere/internal/scriptum/link"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 type endpoint struct{ id, owner string }

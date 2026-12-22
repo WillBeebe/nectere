@@ -14,11 +14,11 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
 
 const upstream = "github.com/WillBeebe/fari/wire"
-const local = "github.com/WillBeebe/nectere/internal/faricore"
+const local = "github.com/WillBeebe/nectere/v2/internal/faricore"
 
 var files = []string{
 	"limits/limits.go", "grammar/checker.go", "grammar/stream_policy_gen.go", "internal/schedule/schedule.go",
@@ -47,7 +47,7 @@ func main() {
 			log.Fatalf("expected module %s at %s", mod, dir)
 		}
 	}
-	requireModule(".", "github.com/WillBeebe/nectere")
+	requireModule(".", "github.com/WillBeebe/nectere/v2")
 	requireModule(*wire, upstream)
 	for _, name := range files {
 		src, err := os.ReadFile(filepath.Join(*wire, name))

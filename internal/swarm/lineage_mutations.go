@@ -1,6 +1,6 @@
 package swarm
 
-import "github.com/WillBeebe/nectere/internal/swarm/lifecycle"
+import "github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 
 // A child prune owns the parent's task operation across external teardown. The
 // child's signed lineage supplies the generation; a later generation is skipped.

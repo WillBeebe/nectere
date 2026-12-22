@@ -6,8 +6,8 @@ import (
 	"os"
 	"testing"
 
-	"github.com/WillBeebe/nectere/cogitamus/forgetting"
-	"github.com/WillBeebe/nectere/internal/cogitamus/rework/internal/pace"
+	"github.com/WillBeebe/nectere/v2/cogitamus/forgetting"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework/internal/pace"
 )
 
 func TestPacing(t *testing.T) {

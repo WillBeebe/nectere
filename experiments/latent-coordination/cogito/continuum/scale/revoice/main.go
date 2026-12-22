@@ -22,8 +22,8 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/quickvoice"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/voice"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/quickvoice"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/voice"
 )
 
 func main() {

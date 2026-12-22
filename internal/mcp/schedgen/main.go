@@ -11,8 +11,8 @@ import (
 	"maps"
 	"os"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
-	"github.com/WillBeebe/nectere/internal/mcp/internal/schedtext"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/mcp/internal/schedtext"
 )
 
 const source = "internal/mcp/node_sched_desc.fari"

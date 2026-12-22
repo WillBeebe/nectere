@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func (a *Aggregate) ReconcileGateTask(name, gate string, now time.Time) (GateDecision, error) {

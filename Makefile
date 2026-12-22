@@ -6,7 +6,7 @@ TARGET_OS ?= darwin
 TARGET_ARCH ?= $(DARWIN_ARCH)
 DIST_DIR := dist
 DIST_STAGE := $(DIST_DIR)/staging/nectere
-BUNDLE_DOCS := docs/fari.md docs/fari-gateway.md docs/model-guides.md docs/model-tapers.md docs/first-swarm.md docs/agent-catalog.md docs/ecosystem.md docs/obligations.md docs/images docs/FIDES.md docs/EXTENSIONS.md docs/nectere-extension.schema.json
+BUNDLE_DOCS := docs/fari.md docs/fari-gateway.md docs/model-guides.md docs/model-tapers.md docs/first-swarm.md docs/agent-catalog.md docs/ecosystem.md docs/obligations.md docs/images docs/FIDES.md docs/EXTENSIONS.md docs/nectere-extension.schema.json docs/nectere-2.md
 # Keep the editable public programs at the paths linked from the guide and taper manuals.
 GUIDES_DIR := internal/modelguide/guides
 TAPERS_DIR := internal/modeltaper/tapers
@@ -41,7 +41,7 @@ define run-faricss
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/base.css internal/mcp/styles/base.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/list.css internal/mcp/styles/list.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/style.css site/style.fari; \
-	for sheet in tokens shell blueprint; do \
+	for sheet in tokens shell blueprint identity fides/identity; do \
 		go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o "site/$$sheet.css" "site/$$sheet.fari"; \
 	done; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/fides/style.css site/fides/style.fari; \
@@ -265,6 +265,30 @@ DIST_HOST_AGENTS_USED := \
 	$(if $(filter dist-opencode dist-hosts,$(MAKECMDGOALS)),opencode-agents)
 
 dist-host-agents: codex-agents cursor-agents claude-agents opencode-agents
+
+# Check an imported snapshot without regenerating profiles or fetching helpers.
+# A stale inventory must remain visible even when a fresh render would fix it.
+.PHONY: verify-v2-extensions
+verify-v2-extensions: export GOWORK := off
+verify-v2-extensions: export GOTOOLCHAIN := local
+verify-v2-extensions: export GOPROXY := off
+verify-v2-extensions: export GONOPROXY := none
+verify-v2-extensions: export GOFLAGS := -mod=readonly
+verify-v2-extensions:
+	@test -d "$$NECTERE_EXT_CACHE" || { echo "Set NECTERE_EXT_CACHE to the reviewed v1/objects directory or a populated helper cache" >&2; exit 1; }
+	$(MAKE) version-check
+	python3 -B scripts/check-dependencies.py --mode static
+	$(MAKE) codex-check cursor-check claude-check opencode-check agent-plugins-check doc-counts-check
+	GOCACHE=$(GOCACHE) go test -count=1 ./internal/swarm -run '^TestAgentInventory'
+	@set -eu; \
+		work=$$(mktemp -d); \
+		trap 'rm -rf "$$work"' EXIT; \
+		GOCACHE=$(GOCACHE) go build -o "$$work/nectere-ext" ./cmd/nectere-ext; \
+		for platform in $(DIST_PLATFORMS); do \
+			target="$${platform%-*}/$${platform#*-}"; \
+			"$$work/nectere-ext" stage --offline --root . --out "$$work/$$platform" --target "$$target"; \
+			"$$work/nectere-ext" verify --plugin "$$work/$$platform" --target "$$target"; \
+		done
 
 dist-hosts: dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode dist-agent-plugins
 

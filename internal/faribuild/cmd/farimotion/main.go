@@ -15,7 +15,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/faribuild"
+	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
 
 const defaultOutput = "internal/server/assets/js/04_graph_motion_gen.js"

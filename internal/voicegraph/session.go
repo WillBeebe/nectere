@@ -9,8 +9,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/voicegraph/internal/turnpolicy"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph/internal/turnpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

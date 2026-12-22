@@ -8,8 +8,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func TestTypedWait_RequestFieldsDefaultsAndBackwardCompat(t *testing.T) {

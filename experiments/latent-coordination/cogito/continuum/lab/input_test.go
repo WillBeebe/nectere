@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/continuum/voice"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/continuum/voice"
 )
 
 func TestMicGainIsPacketIndependent(t *testing.T) {

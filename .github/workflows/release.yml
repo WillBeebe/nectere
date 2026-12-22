@@ -36,6 +36,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          python3 -B scripts/bump-version.py --check
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$(cat .runtime_version)" ]]; then
+            echo "::error::The release tag must match the checked-in runtime version"
+            exit 1
+          fi
           go test -count=1 -run '^TestCheckedIn.*BundleInSync$' ./cmd/{codex,cursor,claude,opencode}-gen
       - name: Verify deterministic Go test sharder unit tests
         shell: bash
@@ -182,7 +187,7 @@ jobs:
     permissions:
       contents: read
     with:
-      run_soak: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      run_soak: ${{ startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch' }}
 
   build-core:
     name: Build core ${{ matrix.os }}-${{ matrix.arch }}
@@ -310,6 +315,8 @@ jobs:
   checksums:
     name: Verify release set
     needs: [build-core, build-hosts]
+    outputs:
+      sha256: ${{ steps.manifest.outputs.sha256 }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -324,10 +331,12 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Generate checksums for all archives
+        id: manifest
         shell: bash
         run: |
           set -euo pipefail
           make dist-checksums
+          echo "sha256=$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-checksums
@@ -335,15 +344,73 @@ jobs:
           if-no-files-found: error
           overwrite: true
 
+  # Linux amd64 already exercises the uploaded core and host bundles above.
+  smoke-native-core:
+    name: Run packaged conversation on ${{ matrix.target }}
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [checksums]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15-intel, target: darwin-amd64 }
+          - { runner: macos-26, target: darwin-arm64 }
+    env:
+      TARGET: ${{ matrix.target }}
+      GOFLAGS: -mod=readonly
+      MANIFEST_SHA256: ${{ needs.checksums.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-core-${{ matrix.target }}
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-checksums
+          path: dist
+      - name: Verify the downloaded core and run a live four-track conversation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(go env GOHOSTOS)-$(go env GOHOSTARCH)" = "$TARGET"
+          archive="nectere-$TARGET.tar.gz"
+          (
+            cd dist
+            printf '%s  SHA256SUMS\n' "$MANIFEST_SHA256" | shasum -a 256 -c -
+            actual=$(shasum -a 256 "$archive")
+            test "$(awk -v file="$archive" '$2 == file' SHA256SUMS)" = "$actual"
+          )
+          make verify-dist-core TARGET_OS="${TARGET%-*}" TARGET_ARCH="${TARGET#*-}"
+          unpacked=$(mktemp -d "$RUNNER_TEMP/nectere.XXXXXX")
+          tar -xzf "dist/$archive" -C "$unpacked"
+          results="$RUNNER_TEMP/results-packaged.jsonl"
+          NECTERE_SMOKE_PLUGIN_ROOT="$unpacked/nectere" \
+            go test -count=1 -timeout 5m -json -run '^TestPackagedFari5Conversation$' ./internal/mcp \
+            | tee "$results" | jq -jr 'select(.Output) | .Output'
+          jq -es 'any(.[]; .Test == "TestPackagedFari5Conversation" and .Action == "pass")
+                  and all(.[]; .Action != "skip" and .Action != "fail")' "$results"
+
   release-dependencies:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     uses: ./.github/workflows/dependencies.yml
     permissions:
       contents: read
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: [test, live-crypto, release-dependencies, checksums, smoke-linux-amd64]
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [test, live-crypto, release-dependencies, checksums, smoke-linux-amd64, smoke-native-core]
     concurrency:
       group: publish-${{ github.ref }}
       cancel-in-progress: false
@@ -359,9 +426,12 @@ jobs:
           merge-multiple: true
       - name: Verify release downloads
         working-directory: dist
+        env:
+          MANIFEST_SHA256: ${{ needs.checksums.outputs.sha256 }}
         shell: bash
         run: |
           set -euo pipefail
+          printf '%s  SHA256SUMS\n' "$MANIFEST_SHA256" | sha256sum --check --strict -
           sha256sum --check --strict SHA256SUMS
           shopt -s nullglob
           published=(*.tar.gz *.mcpb)
@@ -380,10 +450,25 @@ jobs:
           find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort > "$all_list"
           printf '%s\n' "${published[@]}" "SHA256SUMS" | LC_ALL=C sort -u > "$expected_all_list"
           diff -u "$expected_all_list" "$all_list"
-      - name: Publish verified archives
+      # Keep v2 publication manual and bind the handoff to the verified bytes.
+      - name: Record verified inputs for release review
+        if: "!startsWith(github.ref, 'refs/tags/v1.')"
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo '## Release inputs verified'
+            echo 'Download the release-* artifacts from this run. Review the signed registry, native tests and distribution status before manual publication.'
+            echo "Source commit \`$GITHUB_SHA\`"
+            echo "Input SHA256SUMS digest \`$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)\`"
+            echo 'See docs/nectere-2.md for final verification.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish verified v1 archives
+        if: startsWith(github.ref, 'refs/tags/v1.')
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           fail_on_unmatched_files: true
+          prerelease: ${{ contains(github.ref_name, '-') }}
           files: |
             dist/*.tar.gz
             dist/*.mcpb

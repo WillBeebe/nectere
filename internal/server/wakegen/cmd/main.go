@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/WillBeebe/nectere/internal/server/wakegen"
+	"github.com/WillBeebe/nectere/v2/internal/server/wakegen"
 )
 
 func main() {

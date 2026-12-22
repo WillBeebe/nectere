@@ -6,8 +6,8 @@ import (
 	"os"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 )
 
 // CogitamusCostMode is independent of the planner and taper controller.

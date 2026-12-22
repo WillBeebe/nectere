@@ -3,8 +3,8 @@ package server
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/server/surfaces/memberfilter"
-	"github.com/WillBeebe/nectere/internal/server/surfaces/stylepicker"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/memberfilter"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/stylepicker"
 )
 
 func TestFariControls(t *testing.T) {

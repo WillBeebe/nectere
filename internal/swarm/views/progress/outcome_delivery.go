@@ -3,7 +3,7 @@ package progress
 import (
 	"fmt"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // Declarations preserve planning order. Observations are newest attempt

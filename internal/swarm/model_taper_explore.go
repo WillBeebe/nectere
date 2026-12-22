@@ -4,7 +4,7 @@ import (
 	"context"
 	"slices"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 // Snapshot declared dependency names before doing any inference. The lease

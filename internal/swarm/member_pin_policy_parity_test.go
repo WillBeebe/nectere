@@ -5,8 +5,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/modelprofile"
-	"github.com/WillBeebe/nectere/internal/swarm/placement"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
 // Exact pre-port Go decision logic kept as an independent oracle for Criterion 3 parity.

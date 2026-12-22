@@ -1,7 +1,7 @@
 package swarm
 
 import (
-	"github.com/WillBeebe/nectere/internal/swarm/commitment/identity"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/identity"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

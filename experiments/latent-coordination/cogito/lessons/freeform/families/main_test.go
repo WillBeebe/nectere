@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus/freeform"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/freeform"
 )
 
 func TestFoldsJoinByGoalAndPreserveTeacherOrder(t *testing.T) {

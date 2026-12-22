@@ -9,11 +9,11 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/codevents"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/modeltaper"
-	taperpolicy "github.com/WillBeebe/nectere/internal/modeltaper/policy"
-	"github.com/WillBeebe/nectere/internal/swarm/routing"
+	"github.com/WillBeebe/nectere/v2/internal/codevents"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
 
 // taperCacheEval carries the resolved candidate target, compaction choice, and

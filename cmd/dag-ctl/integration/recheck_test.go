@@ -15,11 +15,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/engine"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/recheck"
-	"github.com/WillBeebe/nectere/internal/server"
+	"github.com/WillBeebe/nectere/v2/internal/engine"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/recheck"
+	"github.com/WillBeebe/nectere/v2/internal/server"
 	"github.com/WillBeebe/vestigium"
 )
 

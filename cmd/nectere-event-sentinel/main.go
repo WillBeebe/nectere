@@ -6,7 +6,7 @@ package main
 import (
 	"os"
 
-	"github.com/WillBeebe/nectere/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
 )
 
 func main() {

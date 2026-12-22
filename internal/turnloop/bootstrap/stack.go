@@ -10,16 +10,16 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/turnloop/admission"
-	"github.com/WillBeebe/nectere/internal/turnloop/brokeradapter"
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/commons"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/evidence"
-	turnloopruntime "github.com/WillBeebe/nectere/internal/turnloop/runtime"
-	"github.com/WillBeebe/nectere/internal/turnloop/supervisor"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/brokeradapter"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/commons"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
+	turnloopruntime "github.com/WillBeebe/nectere/v2/internal/turnloop/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 )
 
 // StartReport summarizes the verified, fail-closed startup state of a live

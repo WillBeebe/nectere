@@ -1,8 +1,8 @@
 package lifecycle
 
 import (
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration/boardpolicy"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration/boardpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // Board policy uses these records synchronously under the aggregate lock.

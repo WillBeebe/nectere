@@ -13,9 +13,9 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/readers/evidence"
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/memory/experience/readers/frontier"
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/readers/evidence"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/memory/experience/readers/frontier"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 	_ "modernc.org/sqlite"
 )
 

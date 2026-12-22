@@ -14,8 +14,8 @@ import (
 	"time"
 
 	transfer "github.com/WillBeebe/comlink/obligations"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/obligations"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/obligations"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/initiative"
 	"github.com/WillBeebe/nexum/v3/nex"

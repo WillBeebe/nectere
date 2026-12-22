@@ -15,7 +15,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 type task = cogitamus.PlanTask

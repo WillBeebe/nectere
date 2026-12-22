@@ -6,7 +6,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cogitamus/reconsider/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/reconsider/internal/policy"
 )
 
 // Experts are text-only proposals. A caller must independently authorize the

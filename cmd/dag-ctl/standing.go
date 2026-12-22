@@ -4,8 +4,8 @@ import (
 	"errors"
 	"net/url"
 
-	"github.com/WillBeebe/nectere/fides"
-	"github.com/WillBeebe/nectere/internal/fidesjson"
+	"github.com/WillBeebe/nectere/v2/fides"
+	"github.com/WillBeebe/nectere/v2/internal/fidesjson"
 )
 
 // acceptSwarmBinding only sends public proposal data to the local Nectere

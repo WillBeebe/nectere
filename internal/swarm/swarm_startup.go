@@ -16,14 +16,14 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/resources"
-	"github.com/WillBeebe/nectere/internal/swarm/reviewpolicy"
-	statebackend "github.com/WillBeebe/nectere/internal/swarm/state/backend"
-	sqlstore "github.com/WillBeebe/nectere/internal/swarm/state/sql"
-	"github.com/WillBeebe/nectere/internal/swarm/views"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
+	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
+	sqlstore "github.com/WillBeebe/nectere/v2/internal/swarm/state/sql"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 type bootConvEntry struct {

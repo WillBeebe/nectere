@@ -14,7 +14,7 @@ import (
 	"testing"
 )
 
-const repositoryModule = "github.com/WillBeebe/nectere"
+const repositoryModule = "github.com/WillBeebe/nectere/v2"
 
 type ioPolicy int
 

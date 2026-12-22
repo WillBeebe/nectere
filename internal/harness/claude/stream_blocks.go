@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
 )
 
 type streamedMsgState struct {

@@ -28,9 +28,9 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/codexmodel"
-	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/codexmodel"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
 )
 
 const (

@@ -17,8 +17,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/provenance"
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/provenance"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

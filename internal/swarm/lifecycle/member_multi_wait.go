@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // MultiSwarmWait preserves the separate inspect/park decisions made while a

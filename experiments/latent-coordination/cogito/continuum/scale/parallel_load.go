@@ -5,8 +5,8 @@ import (
 	"os"
 	"runtime"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead"
-	mux "github.com/WillBeebe/nectere/cogitamus/parallel"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead"
+	mux "github.com/WillBeebe/nectere/v2/cogitamus/parallel"
 )
 
 // Large, mixed burst. A full cycle covers every pairing exactly once.

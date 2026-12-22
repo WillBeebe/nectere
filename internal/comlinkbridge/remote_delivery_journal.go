@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 )
 
 func (p *federationPersistence) journalEnabled() bool {

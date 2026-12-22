@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
 )
 
 const claudeSessionsSubdir = "claude-sessions"

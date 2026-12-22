@@ -23,20 +23,20 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/WillBeebe/nectere/fariui/surfaces/voicehud"
-	"github.com/WillBeebe/nectere/internal/buildbroker"
-	"github.com/WillBeebe/nectere/internal/codevents"
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/engine"
-	"github.com/WillBeebe/nectere/internal/farirecord"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	"github.com/WillBeebe/nectere/internal/mcp"
-	"github.com/WillBeebe/nectere/internal/policyopt"
-	"github.com/WillBeebe/nectere/internal/schema"
-	"github.com/WillBeebe/nectere/internal/server/surfaces/tasksteps"
-	"github.com/WillBeebe/nectere/internal/swarm"
-	"github.com/WillBeebe/nectere/internal/voicegraph"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/fariui/surfaces/voicehud"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/codevents"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/engine"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/policyopt"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/server/surfaces/tasksteps"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 var slowRPCLatencyThreshold = 500 * time.Millisecond
@@ -229,6 +229,8 @@ type (
 		convMeta           atomic.Pointer[convMetaCache]
 		dashboardMu        sync.Mutex
 		dashboardLinks     map[string]dashboardLaunch
+		hookTurnsCtx       context.Context
+		stopHookTurns      context.CancelFunc
 		hookUIOnce         sync.Once
 		hookUICache        *hookUICache
 		prefsMu            sync.RWMutex
@@ -281,6 +283,7 @@ func New(cfg Config) *Server {
 		staticAssets:  buildStaticAssets(),
 		worktrees:     cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
 	}
+	s.hookTurnsCtx, s.stopHookTurns = context.WithCancel(context.Background())
 	if cfg.BuildBroker != nil {
 		s.buildBroker.Store(cfg.BuildBroker)
 	}
@@ -384,6 +387,9 @@ func (s *Server) SetWorktreeManager(wm *worktree.Manager) {
 func (s *Server) Close() {
 	if s == nil {
 		return
+	}
+	if s.stopHookTurns != nil {
+		s.stopHookTurns()
 	}
 	s.timingCalls.close()
 	if s.events != nil {

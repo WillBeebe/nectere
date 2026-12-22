@@ -3,7 +3,7 @@ package backend
 import (
 	"runtime/metrics"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

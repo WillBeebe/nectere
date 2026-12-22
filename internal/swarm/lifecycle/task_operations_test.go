@@ -3,7 +3,7 @@ package lifecycle
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func TestTaskOperationsDurableHoldSurvivesInheritedCleanup(t *testing.T) {

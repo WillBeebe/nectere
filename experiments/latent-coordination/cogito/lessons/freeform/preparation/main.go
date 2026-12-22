@@ -3,7 +3,7 @@ package main
 
 import (
 	"encoding/json"
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 	"os"
 )
 

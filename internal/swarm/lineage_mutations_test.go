@@ -2,8 +2,8 @@ package swarm
 
 import (
 	"context"
-	"github.com/WillBeebe/nectere/internal/swarm/workspace"
-	"github.com/WillBeebe/nectere/internal/worktree"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"strings"
 	"testing"
 	"time"

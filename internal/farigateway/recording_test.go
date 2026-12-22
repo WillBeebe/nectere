@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/farirecord"
 )
 
 func TestAgentRecordingQueuedTimes(t *testing.T) {

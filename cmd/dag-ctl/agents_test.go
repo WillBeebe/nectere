@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func setTestRuntimeForServer(t *testing.T, ts *httptest.Server, token string) {

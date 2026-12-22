@@ -6,11 +6,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/collective"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/elastic"
-	"github.com/WillBeebe/nectere/internal/turnloop/replay"
-	"github.com/WillBeebe/nectere/internal/turnloop/revision"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/elastic"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/replay"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision"
 )
 
 func benchmarkScaleHotPath(b *testing.B, members int) {

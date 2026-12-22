@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"net/netip"
 
-	"github.com/WillBeebe/nectere/fides"
-	"github.com/WillBeebe/nectere/internal/fidesjson"
+	"github.com/WillBeebe/nectere/v2/fides"
+	"github.com/WillBeebe/nectere/v2/internal/fidesjson"
 )
 
 type fidesBindingRequest struct {

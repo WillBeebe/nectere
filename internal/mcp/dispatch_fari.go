@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/fari"
-	"github.com/WillBeebe/nectere/internal/execauth"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/execauth"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // A single-task credential never enters generic MCP dispatch, local

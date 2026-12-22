@@ -3,7 +3,7 @@ package routing_test
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/routing"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
 
 func TestComputeDAGMetrics(t *testing.T) {

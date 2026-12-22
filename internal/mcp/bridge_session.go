@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 // HeaderBridgeSession carries the stable caller identity minted by the stdio

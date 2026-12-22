@@ -97,7 +97,7 @@ func TestSandboxZeroInternalDeps(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
-			if strings.HasPrefix(p, "github.com/WillBeebe/nectere") {
+			if strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2") {
 				t.Fatalf("%s must have zero internal package deps, found %q", fname, p)
 			}
 			if strings.Contains(p, "modernc.org/sqlite") {

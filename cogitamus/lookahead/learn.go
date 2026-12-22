@@ -4,7 +4,7 @@ import (
 	"math"
 	"math/rand/v2"
 
-	"github.com/WillBeebe/nectere/cogitamus/lookahead/internal/policy"
+	"github.com/WillBeebe/nectere/v2/cogitamus/lookahead/internal/policy"
 )
 
 // Outcome is a completed rollout. Distance includes the next paid read.

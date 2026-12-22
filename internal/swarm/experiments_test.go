@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/decisions"
-	"github.com/WillBeebe/nectere/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 func TestExperimentHooks_StructLayoutAndNilRunnerZeroOp(t *testing.T) {

@@ -3,7 +3,7 @@ package server
 import (
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/engine"
+	"github.com/WillBeebe/nectere/v2/internal/engine"
 )
 
 func TestServer_EmbeddedSupersededLineageUIContracts(t *testing.T) {

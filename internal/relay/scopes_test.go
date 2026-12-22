@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 func TestScopes_AllToolsPlusDashboardLinkClassified(t *testing.T) {

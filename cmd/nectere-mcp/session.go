@@ -7,7 +7,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/WillBeebe/nectere/internal/mcp"
+	"github.com/WillBeebe/nectere/v2/internal/mcp"
 )
 
 // envMCPSessionIdentity controls the hook-less caller identity forwarded to the

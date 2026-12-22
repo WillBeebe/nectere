@@ -11,8 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/swarm/collaboration"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/collaboration"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 func initTestGitRepo(t *testing.T, dir, fileName, content string) {

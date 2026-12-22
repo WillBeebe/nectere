@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func TestOutcomePrettyUsesSameTextAndHandlesLegacy(t *testing.T) {

@@ -17,8 +17,8 @@ import (
 	"sync/atomic"
 	"syscall"
 
-	"github.com/WillBeebe/nectere/internal/activeconv"
-	"github.com/WillBeebe/nectere/internal/comlinkbridge"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
 	"gopkg.in/yaml.v3"
 )
 

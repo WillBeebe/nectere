@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/nodesched"
+	"github.com/WillBeebe/nectere/v2/internal/nodesched"
 )
 
 func nodeTestCandidates(now time.Time) (HostCandidate, HostCandidate, HostCandidate) {

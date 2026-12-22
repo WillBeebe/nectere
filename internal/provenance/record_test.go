@@ -9,8 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/nexumledger"
-	"github.com/WillBeebe/nectere/internal/provenance"
+	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
+	"github.com/WillBeebe/nectere/v2/internal/provenance"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/vestigium"
 )

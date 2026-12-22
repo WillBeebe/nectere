@@ -19,7 +19,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // HostClock implements contract.Clock using UTC wall time, a host boot
@@ -27,8 +27,8 @@ import (
 //
 // On Linux, NewHostClock reads /proc/sys/kernel/random/boot_id and queries
 // CLOCK_BOOTTIME (which includes system suspend time per Revision 5 §6:320).
-// On unsupported platforms, NewHostClock fails closed rather than fabricating
-// a synthetic boot identity.
+// macOS provides kern.bootsessionuuid and CLOCK_MONOTONIC_RAW. Unsupported
+// platforms fail closed without fabricating a boot identity.
 type HostClock struct {
 	bootID      string
 	nowUTCFn    func() time.Time
@@ -55,9 +55,13 @@ func NewHostClockFromSource(bootIDPath string, bootElapsedFn func() (time.Durati
 	if err != nil {
 		return nil, fmt.Errorf("%w: read boot_id %q: %v", contract.ErrClockJumpDetected, bootIDPath, err)
 	}
-	bootID := strings.TrimSpace(string(raw))
+	return newHostClock(string(raw), bootElapsedFn, nowUTCFn)
+}
+
+func newHostClock(bootID string, bootElapsedFn func() (time.Duration, error), nowUTCFn func() time.Time) (*HostClock, error) {
+	bootID = strings.TrimSpace(bootID)
 	if bootID == "" || strings.ContainsAny(bootID, "\r\n\x00") {
-		return nil, fmt.Errorf("%w: invalid boot_id in %q", contract.ErrClockJumpDetected, bootIDPath)
+		return nil, fmt.Errorf("%w: invalid boot_id", contract.ErrClockJumpDetected)
 	}
 	if bootElapsedFn == nil {
 		return nil, fmt.Errorf("%w: missing boot-elapsed clock source", contract.ErrClockJumpDetected)
@@ -124,8 +128,8 @@ func (c *HostClock) BootID() string {
 	return c.bootID
 }
 
-// BootElapsed returns monotonic elapsed duration since boot (including suspend
-// on Linux via CLOCK_BOOTTIME). If the underlying clock fails or regresses
+// BootElapsed returns monotonic elapsed duration since boot including suspend.
+// If the underlying clock fails or regresses
 // backwards, BootElapsed returns -1 so contract.ComputeGrant.CheckStartWindow
 // fails closed with contract.ErrClockJumpDetected.
 func (c *HostClock) BootElapsed() time.Duration {

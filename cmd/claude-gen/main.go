@@ -13,7 +13,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/WillBeebe/nectere/cmd/internal/plugingen"
+	"github.com/WillBeebe/nectere/v2/cmd/internal/plugingen"
 )
 
 var claudeManagedDirs = []string{".claude-plugin", "agents", "assets", "hooks", "mcpb", "skills"}

@@ -9,8 +9,8 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/experiments/latent-coordination/cogito/lessons/start/labels"
-	"github.com/WillBeebe/nectere/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/start/labels"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 )
 
 func TestPolicyGrid(t *testing.T) {

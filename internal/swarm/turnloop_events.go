@@ -10,13 +10,13 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/internal/execruntime"
-	"github.com/WillBeebe/nectere/internal/harness"
-	"github.com/WillBeebe/nectere/internal/lsclient"
-	swarmruntime "github.com/WillBeebe/nectere/internal/swarm/runtime"
-	"github.com/WillBeebe/nectere/internal/turnloop/cogito"
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	turnloopruntime "github.com/WillBeebe/nectere/internal/turnloop/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/execruntime"
+	"github.com/WillBeebe/nectere/v2/internal/harness"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	turnloopruntime "github.com/WillBeebe/nectere/v2/internal/turnloop/runtime"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

@@ -5,7 +5,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/schema"
 )
 
 func TestLoadAgentRegistry_ShippedAgents(t *testing.T) {

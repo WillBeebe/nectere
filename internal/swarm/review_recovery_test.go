@@ -5,10 +5,10 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/swarm/commitment"
-	"github.com/WillBeebe/nectere/internal/swarm/lifecycle"
-	"github.com/WillBeebe/nectere/internal/swarm/model"
-	"github.com/WillBeebe/nectere/internal/swarm/state"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

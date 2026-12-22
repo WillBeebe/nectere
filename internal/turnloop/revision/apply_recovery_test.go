@@ -7,8 +7,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/WillBeebe/nectere/internal/turnloop/contract"
-	"github.com/WillBeebe/nectere/internal/turnloop/revision"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 

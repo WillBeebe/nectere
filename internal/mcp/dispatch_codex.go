@@ -6,7 +6,7 @@ import (
 	"errors"
 	"unicode/utf8"
 
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 func (e *Executor) dispatchCodex(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {

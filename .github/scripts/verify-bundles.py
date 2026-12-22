@@ -36,7 +36,7 @@ BUNDLE_DOCS = (
     *(f"internal/modeltaper/tapers/{taper}.fari" for taper in
       json.loads(Path("internal/modeltaper/tapers/catalog.json").read_bytes())),
     "docs/agent-catalog.md", "docs/ecosystem.md", "docs/obligations.md",
-    "docs/nectere-extension.schema.json", "extensions.lock.json",
+    "docs/nectere-extension.schema.json", "docs/nectere-2.md", "extensions.lock.json",
     "fides/testdata/handoff.json", "fides/testdata/pins.json", "fides/testdata/standing.json",
     "fides/testdata/portable/proofs.json", "fides/testdata/portable/pins.json",
     "fides/testdata/portable/binding-a.json", "fides/testdata/portable/binding-b.json",
@@ -65,12 +65,17 @@ def verify_binary_path(binary_path, command, expected_settings):
     settings = {setting["Key"]: setting["Value"] for setting in info["Settings"]}
     if command == "dag-runner":
         deps = {dep["Path"]: dep for dep in info["Deps"]}
-        for name, version in (("comlink", "v1.6.0"), ("fari/wire", "v0.0.0-20261221054337-6f0bf12bd22e")):
+        for name, version in (
+            ("comlink", "v1.6.0"),
+            ("eventum", "v0.1.0"),
+            ("fari/wire", "v0.0.0-20261221210300-1c2ec180d1ec"),
+            ("nexum/v3", "v3.7.0"),
+        ):
             dep = deps.get(f"github.com/WillBeebe/{name}", {})
             if dep.get("Version") != version or dep.get("Replace"):
                 raise ValueError(f"{command} must link the reviewed {name} {version}")
     external = command in {"nectere-pacer", "nectere-gate-witness"}
-    module = "nectere-extensions" if external else "nectere"
+    module = "nectere-extensions" if external else "nectere/v2"
     if command == "nectere-tui":
         module = "nectere/claude/tui"
     if info["Path"] != f"github.com/WillBeebe/{module}/cmd/" + command:

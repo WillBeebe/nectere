@@ -11,9 +11,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/WillBeebe/nectere/exthelper"
-	"github.com/WillBeebe/nectere/internal/execagents"
-	"github.com/WillBeebe/nectere/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/exthelper"
+	"github.com/WillBeebe/nectere/v2/internal/execagents"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 // Run this test binary under a new basename as an out-of-process witness.
