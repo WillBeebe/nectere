@@ -674,20 +674,29 @@ func verifyDecisionCardsManifestParity(m fariManifestSnapshot, modules []string,
 	if iCards < 0 || iEvents < 0 || iCards >= iEvents {
 		return fmt.Errorf("fariui/manifest.json app_js_manifest ordering invalid: cards=%d events=%d", iCards, iEvents)
 	}
-	if len(m.AppJSChunks) != len(chunks) {
-		return fmt.Errorf("fariui/manifest.json app_js_chunks count=%d, want %d", len(m.AppJSChunks), len(chunks))
-	}
-	dcChunkHits := 0
+	wantChunks := make(map[string][]string, len(chunks))
 	for _, chunk := range chunks {
 		key := "/" + chunk.name
+		wantChunks[key] = stripAssets(chunk.modules)
+	}
+	for key := range m.AppJSChunks {
+		if _, ok := wantChunks[key]; !ok {
+			return fmt.Errorf("fariui/manifest.json unexpected chunk %q", key)
+		}
+	}
+	for _, chunk := range chunks {
+		key := "/" + chunk.name
+		wantMods := wantChunks[key]
 		gotMods, ok := m.AppJSChunks[key]
 		if !ok {
 			return fmt.Errorf("fariui/manifest.json missing chunk %q", key)
 		}
-		wantMods := stripAssets(chunk.modules)
 		if !slices.Equal(gotMods, wantMods) {
 			return fmt.Errorf("fariui/manifest.json chunk %q out of sync with assets.go", key)
 		}
+	}
+	dcChunkHits := 0
+	for key, gotMods := range m.AppJSChunks {
 		if slices.Contains(gotMods, "js/05_decision_cards.js") {
 			dcChunkHits++
 			if key != "/app-core.js" {
@@ -697,6 +706,9 @@ func verifyDecisionCardsManifestParity(m fariManifestSnapshot, modules []string,
 	}
 	if dcChunkHits != 1 {
 		return fmt.Errorf("js/05_decision_cards.js appeared in %d chunks, want exactly 1 (/app-core.js)", dcChunkHits)
+	}
+	if !slices.Contains(wantChunks["/app-core.js"], "js/05_decision_cards.js") {
+		return fmt.Errorf("assets.go /app-core.js chunk missing js/05_decision_cards.js")
 	}
 	if !slices.Contains(m.StaticAssets, "js/05_decision_cards.js") {
 		return fmt.Errorf("fariui/manifest.json static_assets missing js/05_decision_cards.js")

@@ -905,6 +905,19 @@ runPromise((async () => {
   const prevScripts = __appendedScripts.length;
   assert(N.chunks.isLoaded('workspace-graph') === true && await N.chunks.load('workspace-graph') === true, 'sentinel global marks chunk loaded');
   assert(__appendedScripts.length === prevScripts, 'sentinel skips script injection');
+
+  // Audio & playback lazy chunks register cleanly in N.chunks with singleflight + sentinel checks.
+  assert(N.chunks.isLoaded('audio') === false && N.chunks.isLoaded('playback') === false, 'audio & playback initially unloaded');
+  const pAud1 = N.chunks.load('audio');
+  const pAud2 = N.chunks.load('audio');
+  assert(pAud1 === pAud2, 'audio chunk load is singleflight');
+  assert(__appendedScripts[__appendedScripts.length - 1].src === '/app-audio.js', 'injected /app-audio.js');
+  __appendedScripts[__appendedScripts.length - 1].onload();
+  assert(await pAud1 === true && N.chunks.isLoaded('audio') === true, 'audio chunk marked loaded');
+  const pPb = N.chunks.load('playback');
+  assert(__appendedScripts[__appendedScripts.length - 1].src === '/app-playback.js', 'injected /app-playback.js');
+  __appendedScripts[__appendedScripts.length - 1].onload();
+  assert(await pPb === true && N.chunks.isLoaded('playback') === true, 'playback chunk marked loaded');
 })());
 `
 	runJSHarness(t, "store_scale_estimators_helpers_chunks_txrace", appJSFixtureAssets("store", "format", "api"), false, prelude, body)
@@ -1803,19 +1816,19 @@ runPromise((async () => {
   });
   stream.start();
   await flush(6);
-  const discTimer = __timers.find((t) => !t.cleared && !t.ran && t.ms === 180);
+  const discTimer = __timers.find((t) => !t.cleared && !t.ran && t.ms === 30);
   discTimer.ran = true; discTimer.fn();
   await flush(8);
   const sseBcs = () => __bcInstances.filter((c) => c.name.startsWith('nectere-sse-v1:'));
   assert(sseBcs().length === 1 && !sseBcs()[0].closed, 'single BroadcastChannel opened per origin');
 
-  // Swap filter (simulating child swarm spawn): must NOT close/reopen BroadcastChannel or re-run 180ms discovery!
+  // Swap filter (simulating child swarm spawn): must NOT close/reopen BroadcastChannel or re-run 30ms discovery!
   const timersBeforeSwap = __timers.length;
   filterKey = 'sw-1,sw-child';
   stream.setFilter({ swarmIds: ['sw-1', 'sw-child'], ws: '/repo', includeNew: false }, { immediate: true });
   await flush(8);
   assert(sseBcs().length === 1 && !sseBcs()[0].closed, 'filter swap reused single origin BroadcastChannel');
-  assert(!__timers.slice(timersBeforeSwap).some((t) => t.ms === 180), 'filter swap did not re-elect leader via 180ms discovery');
+  assert(!__timers.slice(timersBeforeSwap).some((t) => t.ms === 30), 'filter swap did not re-elect leader via 30ms discovery');
 
   // 401 stops direct SSE reconnect loop until nudge().
   stream.stop();
@@ -1823,7 +1836,7 @@ runPromise((async () => {
   __timers.length = 0;
   stream.start();
   await flush(6);
-  const disc401 = __timers.find((t) => !t.cleared && !t.ran && t.ms === 180);
+  const disc401 = __timers.find((t) => !t.cleared && !t.ran && t.ms === 30);
   disc401.ran = true; disc401.fn();
   await flush(10);
   assert(!__timers.some((t) => !t.cleared && !t.ran && t.ms >= 1500), '401 direct SSE must not schedule reconnect loop');
@@ -2022,4 +2035,204 @@ runPromise((async () => {
 	runJSHarness(t, "boot_teardown_adaptive_elapsed_bbcoalesce_modal",
 		appJSFixtureAssets("store", "format", "api", bootStub, "assets/js/07_boot.js"),
 		false, bootPrelude, bootBody)
+}
+
+func TestStoreScale_Layer2LowLatencyRefreshAndBoot(t *testing.T) {
+	// 1. 07_boot.js: parallel eventStream.start() + 0ms immediate refresh for unseen/swarm_init/board_seq<=2 SSE.
+	bootPrelude := storeScaleTestPrelude + `
+const __timeouts = [];
+let __tid = 1;
+globalThis.setTimeout = (fn, ms = 0) => { const e = { id: __tid++, fn, ms: Number(ms) || 0, cleared: false, ran: false }; __timeouts.push(e); return e.id; };
+globalThis.clearTimeout = (id) => { const e = __timeouts.find((x) => x.id === id); if (e) e.cleared = true; };
+globalThis.setInterval = (fn, ms = 0) => { return __tid++; };
+globalThis.clearInterval = () => {};
+globalThis.requestAnimationFrame = () => 1;
+globalThis.MutationObserver = function() { return { observe() {}, disconnect() {} }; };
+globalThis.ResizeObserver = function() { return { observe() {}, disconnect() {} }; };
+globalThis.fetch = async () => ({ ok: true, status: 200, headers: { get: () => 'application/json' }, json: async () => ({ ls_connected: true, models: [], swarms: [] }) });
+`
+	bootStub := `js:
+(function() {
+  const N = window.__nectere;
+  window.__l2Boot = {
+    started: false,
+    startedBeforeBootRefreshResolved: false,
+    bootRefreshResolved: false,
+    calls: [],
+    handlers: null,
+  };
+  let resolveBoot = null;
+  window.__resolveBootRefresh = () => {
+    window.__l2Boot.bootRefreshResolved = true;
+    resolveBoot && resolveBoot();
+  };
+  N.ui = {
+    bindStoreSubscriptions: () => {}, bindConfirmDialog: () => {}, bindPopovers: () => {},
+    bindEscapeHandler: () => {}, bindPrefsControls: () => {}, closeAllPopovers: () => {},
+    syncSheetBodyPadding: () => {}, updateFreshnessUI: () => {}, renderFederationMesh: () => {},
+    syncConnectionBanner: () => {}, applyUIScaleDOM: () => {}, syncUIScaleButtons: () => {},
+    syncGraphBgTextureUI: () => {},
+  };
+  N.graph = { isPlanDetailOpen: () => false };
+  N.swarm = {
+    bindEvents: () => {},
+    refresh: (opts) => {
+      window.__l2Boot.calls.push(opts || {});
+      if (opts && opts.priority === 'high') {
+        return new Promise((r) => { resolveBoot = r; });
+      }
+      return Promise.resolve();
+    },
+    refreshUsage: () => {}, renderSwitcherList: () => {}, renderMembers: () => {},
+    renderSubTab: () => {}, runVerify: () => {}, refreshBlackboard: () => {},
+    closeInspector: () => false, closeDetails: () => false, reflow: () => {},
+    onColdCachePrune: () => {}, onOutcomeClosed: () => {}, onOverlayClosed: () => {}, resetDetailWindows: () => {},
+  };
+  N.api.createEventStream = (h) => {
+    window.__l2Boot.handlers = h;
+    return {
+      start: () => {
+        window.__l2Boot.started = true;
+        if (!window.__l2Boot.bootRefreshResolved) window.__l2Boot.startedBeforeBootRefreshResolved = true;
+      },
+      stop: () => {}, nudge: () => {}, setFilter: () => {}, pause: () => {}, resume: () => {},
+    };
+  };
+})();
+`
+	bootBody := `
+runPromise((async () => {
+  const N = window.__nectere;
+  const st = window.__l2Boot;
+  assert(st.started === true, 'eventStream.start() called synchronously at boot');
+  assert(st.startedBeforeBootRefreshResolved === true, 'eventStream.start() ran in parallel before initial refresh resolved');
+  window.__resolveBootRefresh();
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+  // Seed a known swarm in store so we can test both unseen and known swarm SSE events.
+  N.store.dispatch(N.actions.swarmsLoaded([{ swarm_id: 'sw-known', title: 'Known', status: 'active', board_seq: 5, members: {}, tasks: {} }]));
+  N.store.dispatch(N.actions.swarmSelected('sw-known'));
+  st.calls.length = 0;
+
+  // (a) Unseen swarm (!isKnown) -> immediate refresh without sseTimers.swarm.
+  const tBeforeUnseen = __timeouts.length;
+  st.handlers.onEvent('swarm', { swarm_id: 'sw-unseen', board_seq: 4 });
+  assert(st.calls.length === 1 && st.calls[0].background === true && st.calls[0].immediate === true,
+    'unseen swarm SSE triggered immediate background refresh: ' + JSON.stringify(st.calls));
+  assert(!__timeouts.slice(tBeforeUnseen).some((t) => !t.cleared && t.ms >= 80),
+    'unseen swarm SSE bypassed sseJitterDelayMs');
+
+  // (b) Known swarm with action='swarm_init' -> immediate refresh.
+  st.calls.length = 0;
+  const tBeforeInit = __timeouts.length;
+  st.handlers.onEvent('swarm', { swarm_id: 'sw-known', action: 'swarm_init', board_seq: 6 });
+  assert(st.calls.length === 1 && st.calls[0].immediate === true, 'swarm_init triggered immediate refresh');
+  assert(!__timeouts.slice(tBeforeInit).some((t) => !t.cleared && t.ms >= 80), 'swarm_init bypassed sseJitterDelayMs');
+
+  // (c) Known swarm with board_seq <= 2 -> immediate refresh.
+  st.calls.length = 0;
+  const tBeforeSeq2 = __timeouts.length;
+  st.handlers.onEvent('swarm', { swarm_id: 'sw-known', board_seq: 2 });
+  assert(st.calls.length === 1 && st.calls[0].immediate === true, 'board_seq<=2 triggered immediate refresh');
+  assert(!__timeouts.slice(tBeforeSeq2).some((t) => !t.cleared && t.ms >= 80), 'board_seq<=2 bypassed sseJitterDelayMs');
+
+  // (d) Known swarm with board_seq >= 3 and no swarm_init -> coalesced via sseJitterDelayMs (>=80ms).
+  st.calls.length = 0;
+  const tBeforeSteady = __timeouts.length;
+  st.handlers.onEvent('swarm', { swarm_id: 'sw-known', board_seq: 5 });
+  assert(st.calls.length === 0, 'steady-state board_seq=5 did not immediately refresh');
+  assert(__timeouts.slice(tBeforeSteady).some((t) => !t.cleared && t.ms >= 80), 'steady-state scheduled sseJitterDelayMs');
+})());
+`
+	runJSHarness(t, "layer2_boot_parallel_stream_and_immediate_sse",
+		appJSFixtureAssets("store", "format", "api", bootStub, "assets/js/07_boot.js"),
+		false, bootPrelude, bootBody)
+
+	// 2. 05_swarm.js + 02_api.js: execRefreshSwarmView fetches conv swarm concurrently with /api/swarms,
+	// and ensureSharedWorker fallback timeout is <= 500ms (400ms).
+	swarmPrelude := storeScaleTestPrelude + `
+globalThis.window.location = { protocol: 'http:', origin: 'http://127.0.0.1:46599', search: '?conversationId=conv-l2&token=tok', href: 'http://127.0.0.1:46599/?conversationId=conv-l2', pathname: '/' };
+const __swTimers = [];
+let __swTid = 1;
+globalThis.setTimeout = (fn, ms = 0) => { const e = { id: __swTid++, fn, ms: Number(ms) || 0, cleared: false, ran: false }; __swTimers.push(e); return e.id; };
+globalThis.clearTimeout = (id) => { const e = __swTimers.find((x) => x.id === id); if (e) e.cleared = true; };
+globalThis.requestAnimationFrame = (fn) => { return __swTid++; };
+globalThis.cancelAnimationFrame = () => {};
+// Hanging SharedWorker forces ensureSharedWorker fallback timeout path cleanly.
+globalThis.SharedWorker = function() {
+  return { port: { start() {}, postMessage() {}, onmessage: null } };
+};
+const __reqs = [];
+let __resolveList = null;
+let __resolveConv = null;
+globalThis.fetch = (url) => {
+  const u = String(url);
+  __reqs.push(u);
+  if (u === '/api/swarms') {
+    return new Promise((r) => { __resolveList = r; });
+  }
+  if (u.startsWith('/api/conversations/conv-l2/swarm')) {
+    return new Promise((r) => { __resolveConv = r; });
+  }
+  return Promise.resolve({
+    ok: true, status: 200,
+    headers: { get: () => 'application/json' },
+    json: async () => ({}),
+  });
+};
+`
+	swarmBody := `
+runPromise((async () => {
+  const N = window.__nectere;
+  const C = window.__testSwarmC;
+  Object.assign(C, {
+    bindSwarmStoreSubscriptions: () => {},
+    renderSwarm: () => {},
+    renderSwarmChrome: () => {},
+    renderSwarmSwitcherList: () => {},
+    syncTabUrl: () => {},
+  });
+
+  // Trigger ensureSharedWorker via N.api.fetch({ etag: true }) -> assert fallback timeout <= 500ms (400ms).
+  const probeP = N.api.fetch('/api/swarms/sw-probe', { etag: true, priority: 'high' });
+  await Promise.resolve();
+  const swFallback = __swTimers.find((t) => !t.cleared && t.ms > 0 && t.ms <= 500);
+  assert(Boolean(swFallback) && swFallback.ms === 400,
+    'expected SharedWorker fallback timeout <= 500ms (400ms), got timers=' + JSON.stringify(__swTimers.map((t) => t.ms)));
+  swFallback.ran = true; swFallback.fn();
+  await probeP;
+
+  // Trigger high-priority refresh with ?conversationId=conv-l2 -> both /api/swarms and /api/conversations/conv-l2/swarm?view=ui start before either resolves.
+  __reqs.length = 0;
+  const refreshP = N.swarm.refresh({ priority: 'high' });
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+
+  assert(__reqs.includes('/api/swarms'), 'expected GET /api/swarms started: ' + JSON.stringify(__reqs));
+  assert(__reqs.some((u) => u.startsWith('/api/conversations/conv-l2/swarm?view=ui')),
+    'expected GET /api/conversations/conv-l2/swarm?view=ui started concurrently before /api/swarms resolved, got: ' + JSON.stringify(__reqs));
+
+  const swPayload = {
+    swarm_id: 'sw-conv-l2', title: 'Conv L2', status: 'active', board_seq: 1,
+    tasks: { cg_01_root: { name: 'cg_01_root', status: 'claimed', generation: 1 } },
+    members: { coord: { name: 'coord', role: 'coordinator' } },
+  };
+  __resolveList({
+    ok: true, status: 200,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ swarms: [swPayload] }),
+  });
+  __resolveConv({
+    ok: true, status: 200,
+    headers: { get: () => 'application/json' },
+    json: async () => ({ swarm: swPayload, ready_tasks: ['cg_01_root'], blackboard_count: 0 }),
+  });
+  await refreshP;
+
+  const st = N.store.getState();
+  assert(st.selection.selectedSwarmId === 'sw-conv-l2' && st.active.swarm?.swarm_id === 'sw-conv-l2',
+    'parallel refresh hydrated active conversation swarm cleanly');
+})());
+`
+	runJSHarness(t, "layer2_parallel_conv_fetch_and_shared_worker_timeout",
+		swarmScaleAssets(), false, swarmPrelude, swarmBody)
 }

@@ -180,7 +180,7 @@
   }
 
   // Lazy JS asset chunk loader (singleflight, zero-overhead when full /app.js is loaded).
-  const VALID_CHUNKS = new Set(['backdrop', 'celestial', 'workspace-graph', 'panels', 'example', 'fari']);
+  const VALID_CHUNKS = new Set(['backdrop', 'celestial', 'workspace-graph', 'panels', 'playback', 'audio', 'example', 'fari']);
   const loadedChunks = new Set();
   const chunkInFlight = new Map();
   function isChunkLoaded(name) {
@@ -201,6 +201,10 @@
         || (typeof N.swarm?.renderDetailInspector === 'function' && typeof N.outcome?.render === 'function'));
     } else if (clean === 'fari') {
       present = Boolean(N.fariSurface && N.fariControls && N._swarmInternals?.fariSteps);
+    } else if (clean === 'audio') {
+      present = Boolean(N.handoffs && N.listenAudio && N.soundPicker && N.narration && N.symphony);
+    } else if (clean === 'playback') {
+      present = Boolean(N.runPlayback && typeof N.runPlayback.bind === 'function' && N.playbackTimeline);
     } else if (clean === 'example') {
       present = Boolean(N.examplePlan && typeof N.examplePlan.show === 'function');
     }
@@ -312,7 +316,7 @@
         swBridge.worker = w;
         swBridge.port = port;
         if (!swBridge.clientId) swBridge.clientId = genTabId('swc');
-        const timeout = setTimeout(() => done(false), 4000);
+        const timeout = setTimeout(() => done(false), 400);
         w.onerror = () => {
           clearTimeout(timeout);
           if (settled) failSharedWorker();
@@ -543,7 +547,8 @@
       try {
         const cachedEntry = useEtag ? lruMapGet(etagCache, urlKey) : null;
         const hasExplicitInm = Boolean(forwardOpts.headers && readRespHeader(forwardOpts.headers, 'If-None-Match'));
-        if (useEtag && !hasExplicitInm && urlKey.startsWith('/') && canUseSharedWorker() && !forwardOpts.body) {
+        const hasHeadPrefetch = !cachedEntry && Boolean(window.sidecar?.hasPendingPrefetch?.(urlKey));
+        if (useEtag && !hasExplicitInm && !hasHeadPrefetch && urlKey.startsWith('/') && canUseSharedWorker() && !forwardOpts.body) {
           const workerOk = swBridge.ready || await ensureSharedWorker();
           if (workerOk && swBridge.ready) {
             const wRes = await workerFetchCached(urlKey, cachedEntry?.etag || '', forwardOpts.headers, signal, timeoutMs);
@@ -1554,7 +1559,7 @@
       clearLid();
       st.lastSeen = Date.now();
       postMsg({ type: 'hello', filter: serializeFilter(st.filter), ts: Date.now() });
-      setLater('disc', 180, () => { if (isLive() && !st.leader && !st.lid) becomeLeader(Date.now()); });
+      setLater('disc', 30, () => { if (isLive() && !st.leader && !st.lid) becomeLeader(Date.now()); });
     };
     const reconcileLeaderFilter = () => {
       if (!isLive() || !st.leader || st.authBlocked) return;

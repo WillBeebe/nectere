@@ -76,10 +76,11 @@ var ErrQueueEmpty = errors.New("no ready unclaimed tasks available")
 var stateTmpSeq atomic.Uint64
 
 type liveSwarm struct {
-	taskMemory  *experience.Model // immutable at registration
-	memoryArm   string            // root assignment, immutable after registration
-	graphLaunch time.Time         // immutable before registration; zero for restored swarms
-	graphAcks   uint8             // guarded by mu
+	taskMemory   *experience.Model // immutable at registration
+	memoryArm    string            // root assignment, immutable after registration
+	graphLaunch  time.Time         // immutable before registration; zero for restored swarms
+	promptSubmit time.Time         // immutable before registration; zero when unset or future
+	graphAcks    uint8             // guarded by mu
 	// Pointer-containing fields first so Go GC skips the scalar/mutex/atomic tail.
 	swarmID     string
 	rootSwarmID string

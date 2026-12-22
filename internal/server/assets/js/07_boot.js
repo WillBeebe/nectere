@@ -149,6 +149,60 @@
       return ok;
     });
   }
+  function syncPlaybackNow() {
+    if (typeof N.runPlayback?.sync !== 'function') return;
+    let v = null;
+    if (N.store && N.selectors) {
+      const st = N.store.getState();
+      const board = N.selectors.selectActiveBoard?.(st);
+      const selectedSwarmId = N.selectors.selectActiveSwarmId?.(st);
+      v = {
+        selectedSwarmId,
+        activeSwarm: N.selectors.selectActiveSwarm?.(st),
+        boardSwarmId: board?.loaded ? selectedSwarmId : '',
+        boardEntries: board?.entries || [],
+      };
+    } else if (S) {
+      v = S;
+    }
+    if (v?.activeSwarm) N.runPlayback.sync(v);
+  }
+  let playbackEnsureInFlight = null;
+  function ensurePlaybackChunks(onReady) {
+    const alreadyReady = (!N.chunks || (N.chunks.isLoaded('audio') && N.chunks.isLoaded('playback')))
+      && typeof N.runPlayback?.bind === 'function';
+    if (alreadyReady) {
+      if (!N.runPlayback._bound) {
+        N.runPlayback.bind();
+        N.runPlayback._bound = true;
+        syncPlaybackNow();
+      }
+      if (typeof onReady === 'function') onReady(true);
+      return Promise.resolve(true);
+    }
+    if (!N.chunks) return Promise.resolve(false);
+    if (!playbackEnsureInFlight) {
+      playbackEnsureInFlight = (async () => {
+        try {
+          if (!await N.chunks.load('audio')) return false;
+          if (!await N.chunks.load('playback')) return false;
+          if (typeof N.runPlayback?.bind === 'function' && !N.runPlayback._bound) {
+            N.runPlayback.bind();
+            N.runPlayback._bound = true;
+            syncPlaybackNow();
+          }
+          return Boolean(N.runPlayback);
+        } finally {
+          playbackEnsureInFlight = null;
+        }
+      })();
+    }
+    return playbackEnsureInFlight.then((ok) => {
+      if (ok && typeof onReady === 'function') onReady(true);
+      return ok;
+    });
+  }
+  N.ensurePlayback = ensurePlaybackChunks;
 
   // Historical section URLs open secondary records over the live plan.
   // The graph keeps its position and continues to receive updates.
@@ -653,6 +707,33 @@
   qs('btn-graph-scope-workspace')?.addEventListener('click', () => {
     if (N.chunks && !N.chunks.isLoaded('workspace-graph')) void ensureChunk('workspace-graph');
   });
+  let bootPlaybackReplayActive = false;
+  const wireLazyPlaybackControl = (id, eventType) => {
+    const ctrl = qs(id);
+    if (!ctrl || typeof ctrl.addEventListener !== 'function') return;
+    ctrl.addEventListener(eventType, (ev) => {
+      if (bootPlaybackReplayActive) return;
+      const isChange = eventType === 'change';
+      const hasHandler = isChange ? typeof ctrl.onchange === 'function' : typeof ctrl.onclick === 'function';
+      if (N.runPlayback?._bound || hasHandler) return;
+      const pendingVal = isChange ? ctrl.value : undefined;
+      void ensurePlaybackChunks(() => {
+        bootPlaybackReplayActive = true;
+        try {
+          if (isChange) {
+            if (pendingVal !== undefined) ctrl.value = pendingVal;
+            ctrl.onchange?.(ev);
+          } else {
+            ctrl.onclick?.(ev);
+          }
+        } finally {
+          bootPlaybackReplayActive = false;
+        }
+      });
+    });
+  };
+  ['replay-open', 'listen-live', 'listen-ada', 'record-live'].forEach((id) => wireLazyPlaybackControl(id, 'click'));
+  ['pref-sound-style', 'replay-sound-style'].forEach((id) => wireLazyPlaybackControl(id, 'change'));
   qs('btn-swarm-team')?.addEventListener('click', () => switchSubTab('members'));
   [
     ['btn-manual-sync', () => syncNow(true, { mesh: 'explicit' })],
@@ -850,12 +931,18 @@
         const inLin = Boolean(sid && ((lin && [lin.root_swarm_id, lin.parent_swarm_id, ...(lin.child_swarm_ids || [])].includes(sid))
           || (treeIds && treeIds.has(sid))));
         const isKnown = Boolean(sid && (summaryById ? summaryById[sid] : swarmsList?.some?.((s) => s.swarm_id === sid)));
+        const isNewSwarm = !isKnown || payload?.action === 'swarm_init' || Number(payload?.board_seq || 0) <= 2;
         const isRel = !sid || !selectedId || [selectedId, sw?.swarm_id || '', chatId || ''].includes(sid)
           || inLin || !isKnown;
         if (isRel) {
           if (sseTimers.unrelated) clearTimeout(sseTimers.unrelated);
           sseTimers.unrelated = null;
-          scheduleSse('swarm', sseJitterDelayMs(), () => N.swarm.refresh({ background: true }));
+          if (isNewSwarm) {
+            if (sseTimers.swarm) { clearTimeout(sseTimers.swarm); sseTimers.swarm = null; }
+            if (!isUiOccluded()) N.swarm.refresh({ background: true, immediate: true });
+          } else {
+            scheduleSse('swarm', sseJitterDelayMs(), () => N.swarm.refresh({ background: true }));
+          }
         } else if (!qs('swarm-switcher-popover')?.classList.contains('hidden') && !sseTimers.swarm) {
           scheduleSse('unrelated', 350, () => N.swarm.refresh({ background: true }));
         }
@@ -978,17 +1065,20 @@
   window.addEventListener('nectere:host-visibility', handleVisibilityChange);
   window.sidecar?.onHostVisibilityChange?.(handleVisibilityChange);
   if (wasOccluded) scheduleColdCacheShed();
-  N.runPlayback?.bind();
+  if (typeof N.runPlayback?.bind === 'function' && !N.runPlayback._bound) {
+    N.runPlayback.bind();
+    N.runPlayback._bound = true;
+  }
   void configureSurface();
   N.api.getDriver?.().catch(() => {});
   refreshHealth(true);
   loadModels();
   loadPrefs();
   if (deepLinkSubTab === 'board') switchSubTab('board');
+  eventStream.start();
   N.swarm.refresh({ priority: 'high' }).then(() => {
     void hydrateWorkspaceUrisFallback();
     if (detailTitles[deepLinkSubTab]) switchSubTab(deepLinkSubTab);
-    eventStream.start();
   });
   startBootTimers();
 })(window);

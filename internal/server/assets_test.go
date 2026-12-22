@@ -18,6 +18,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/WillBeebe/nectere/internal/mcp"
 )
 
 var expectedFamilyOrderRules = map[string]struct {
@@ -451,6 +453,8 @@ func TestAppJSChunkManifest_PartitionsAppJSModulesAndBuildsStaticAssets(t *testi
 		"app-celestial.js",
 		"app-workspace-graph.js",
 		"app-panels.js",
+		"app-playback.js",
+		"app-audio.js",
 		"app-example.js",
 	}
 	gotChunks := make([]string, 0, len(appJSChunkManifest))
@@ -475,6 +479,19 @@ func TestAppJSChunkManifest_PartitionsAppJSModulesAndBuildsStaticAssets(t *testi
 			t.Fatalf("%s must load only on opt-in", mod)
 		}
 	}
+	for _, mod := range []string{"assets/js/07_timeline.js", "assets/js/07_evidence.js", "assets/js/07_recording.js", "assets/js/07_flight.js", "assets/js/07_playback.js"} {
+		if seenMod[mod] != "app-playback.js" {
+			t.Fatalf("%s must live in app-playback.js, got %q", mod, seenMod[mod])
+		}
+	}
+	for _, mod := range []string{"assets/js/01_handoffs.js", "assets/js/01_narration.js", "assets/js/01_symphony.js", "assets/js/01_listen.js", "assets/js/03_sound_picker.js"} {
+		if seenMod[mod] != "app-audio.js" {
+			t.Fatalf("%s must live in app-audio.js, got %q", mod, seenMod[mod])
+		}
+	}
+	if seenMod["assets/js/05_decision_cards.js"] != "app-core.js" {
+		t.Fatalf("05_decision_cards.js must stay in app-core.js, got %q", seenMod["assets/js/05_decision_cards.js"])
+	}
 	if len(seenMod) != len(appJSModules) {
 		t.Fatalf("chunk partition count = %d, want %d", len(seenMod), len(appJSModules))
 	}
@@ -490,6 +507,28 @@ func TestAppJSChunkManifest_PartitionsAppJSModulesAndBuildsStaticAssets(t *testi
 	if _, hasApp := assets["app.js"]; hasApp {
 		t.Fatal("buildStaticAssets must not eagerly cache monolithic app.js")
 	}
+	coreAsset, _ := assets["app-core.js"]
+	playbackAsset, _ := assets["app-playback.js"]
+	audioAsset, _ := assets["app-audio.js"]
+	// Verify uncompressed /app-core.js reduction >= 140 KB on both the served minified bundle and raw source split.
+	coreMods, _ := appJSBundleModules("app-core.js")
+	playbackMods, _ := appJSBundleModules("app-playback.js")
+	audioMods, _ := appJSBundleModules("app-audio.js")
+	unsplitRaw := buildAppJSBundleFromFS(embeddedAssets, slices.Concat(coreMods, playbackMods, audioMods))
+	coreRaw := buildAppJSBundleFromFS(embeddedAssets, coreMods)
+	rawReduction := len(unsplitRaw) - len(coreRaw)
+	if rawReduction < 140*1024 {
+		t.Fatalf("app-core.js raw uncompressed reduction = %d bytes, want >= %d", rawReduction, 140*1024)
+	}
+	unsplitMin := minifyJS(unsplitRaw)
+	coreMin := assets["app-core.js"].rawBytes()
+	minReduction := len(unsplitMin) - len(coreMin)
+	if minReduction < 140*1024 {
+		t.Fatalf("app-core.js served minified reduction = %d bytes, want >= %d", minReduction, 140*1024)
+	}
+	t.Logf("app-core.js size reduction: served_minified=%d bytes (unsplit=%d -> core=%d), raw=%d bytes (unsplit=%d -> core=%d), lazy playback=%d, lazy audio=%d",
+		minReduction, len(unsplitMin), len(coreMin), rawReduction, len(unsplitRaw), len(coreRaw), len(playbackAsset.rawBytes()), len(audioAsset.rawBytes()))
+	_ = coreAsset
 	for _, key := range append(slices.Clone(wantChunks), "assets/shared-worker.js", "assets/styles.css") {
 		a, ok := assets[key]
 		if !ok || len(a.rawBytes()) == 0 || a.etag == "" || a.contentType == "" {
@@ -804,4 +843,567 @@ func TestStaticAssets_MinifiedJSParse(t *testing.T) {
 		t.Fatalf("%s minified JS parse check failed: %v\n%s", jsName, err, string(out))
 	}
 	t.Logf("verified %d minified JS bundles parse cleanly via %s", len(targets), jsName)
+}
+
+func TestAssets_HeadPrefetchConsumeOnceFallbackAndLazyTriggers(t *testing.T) {
+	idxRaw, err := fs.ReadFile(embeddedAssets, "assets/index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	idxHTML := string(idxRaw)
+	for _, want := range []string{`<link rel="preload" href="/app-core.js" as="script">`, `<script src="/preload.js"></script>`, `<script src="/app-core.js"></script>`} {
+		if !strings.Contains(idxHTML, want) {
+			t.Fatalf("index.html missing %q", want)
+		}
+	}
+
+	mkHarness := func(search string, failPrefetch bool) (string, string) {
+		failLit := "false"
+		if failPrefetch {
+			failLit = "true"
+		}
+		prelude := jsDOMShim + fmt.Sprintf(`
+const __docListeners = {};
+const __appendedScripts = [];
+globalThis.__fetchCalls = [];
+let __bindCalls = 0;
+let __replayClickCount = 0;
+let __soundChangeVal = '';
+globalThis.Headers = function Headers(init) {
+  const m = new Map(Object.entries(init || {}));
+  this.has = (k) => { for (const ek of m.keys()) if (ek.toLowerCase() === String(k).toLowerCase()) return true; return false; };
+  this.set = (k, v) => m.set(k, String(v));
+  this.get = (k) => { for (const [ek, ev] of m.entries()) if (ek.toLowerCase() === String(k).toLowerCase()) return ev; return null; };
+};
+globalThis.document = {
+  readyState: 'loading',
+  documentElement: { setAttribute: () => {}, style: { setProperty: () => {} } },
+  head: {
+    appendChild: (s) => {
+      __appendedScripts.push(s.src);
+      Promise.resolve().then(() => {
+        const N = (globalThis.__nectere = globalThis.__nectere || {});
+        if (s.src === '/app-audio.js') {
+          N.handoffs = {}; N.narration = {}; N.symphony = {}; N.listenAudio = {}; N.soundPicker = {};
+        } else if (s.src === '/app-playback.js') {
+          N.playbackTimeline = {};
+          N.runPlayback = {
+            bind: () => {
+              __bindCalls += 1;
+              const ro = globalThis.__controls['replay-open'];
+              const ps = globalThis.__controls['pref-sound-style'];
+              if (ro) ro.onclick = () => { __replayClickCount += 1; };
+              if (ps) ps.onchange = () => { __soundChangeVal = ps.value; };
+            },
+          };
+        }
+        s.onload && s.onload();
+      });
+    },
+  },
+  body: makeEl('__body', ''),
+  querySelector: (sel) => (sel.includes('/app-core.js') ? {} : null),
+  createElement: (tag) => ({ tagName: tag, dataset: {}, style: {} }),
+  addEventListener: (ev, fn) => { (__docListeners[ev] = __docListeners[ev] || []).push(fn); },
+};
+globalThis.__controls = {
+  'replay-open': { id: 'replay-open', dataset: {}, closest: (s) => (s.includes('#replay-open') ? globalThis.__controls['replay-open'] : null) },
+  'pref-sound-style': { id: 'pref-sound-style', value: 'symphony', dataset: {}, closest: (s) => (s.includes('#pref-sound-style') ? globalThis.__controls['pref-sound-style'] : null) },
+};
+globalThis.window.parent = { postMessage: () => {} };
+globalThis.window.addEventListener = () => {};
+globalThis.window.location = { search: %q, pathname: '/' };
+const __failFirst = %s;
+globalThis.fetch = async (url, opts = {}) => {
+  __fetchCalls.push({ url, method: opts.method || 'GET', tok: opts.headers?.get?.('X-Sidecar-Token'), ct: opts.headers?.get?.('Content-Type') });
+  if (opts.signal?.aborted) throw Object.assign(new Error('Aborted'), { name: 'AbortError' });
+  if (__failFirst && __fetchCalls.length <= 2) {
+    throw new Error('transient head error');
+  }
+  return { ok: true, status: 200, url, seq: __fetchCalls.length };
+};
+`, search, failLit)
+		return prelude, ""
+	}
+
+	// 1. Conversation mode prefetch, consume-once, bypass on history/If-None-Match, and lazy click/change load order.
+	p1, _ := mkHarness("?token=tok-h&conversationId=conv-123", false)
+	b1 := `
+runPromise((async () => {
+  assert(__fetchCalls.length === 2, 'expected 2 head prefetch GETs, got ' + __fetchCalls.length);
+  assert(__fetchCalls[0].url === '/api/conversations/conv-123/swarm?view=ui', 'conv prefetch url mismatch: ' + __fetchCalls[0].url);
+  assert(__fetchCalls[1].url === '/api/swarms', 'swarms list prefetch url mismatch: ' + __fetchCalls[1].url);
+  assert(__fetchCalls[0].tok === 'tok-h' && __fetchCalls[0].ct === null, 'prefetch sends token and no Content-Type');
+
+  // Consume-once on matching GET.
+  const rConv = await window.sidecar.fetch('/api/conversations/conv-123/swarm?view=ui');
+  assert(rConv.ok && rConv.seq === 1, 'first secureFetch reused prefetched conv response');
+  assert(__fetchCalls.length === 2, 'no duplicate network fetch on consumed prefetch');
+
+  // Second call to same URL fetches live.
+  const rConv2 = await window.sidecar.fetch('/api/conversations/conv-123/swarm?view=ui');
+  assert(rConv2.seq === 3, 'second call hit live fetch after consume-once');
+
+  // Conditional If-None-Match must NOT consume /api/swarms prefetch.
+  await window.sidecar.fetch('/api/swarms', { headers: { 'If-None-Match': '"abc"' } });
+  assert(__fetchCalls.length === 4, 'If-None-Match skipped prefetch cache');
+  const rSwarms = await window.sidecar.fetch('/api/swarms');
+  assert(rSwarms.seq === 2 && __fetchCalls.length === 4, 'first plain GET /api/swarms consumed prefetch');
+
+  // Delegated click on #replay-open loads /app-audio.js BEFORE /app-playback.js and replays click.
+  for (const fn of (__docListeners.click || [])) {
+    await fn({ type: 'click', target: __controls['replay-open'], preventDefault: () => {}, stopImmediatePropagation: () => {} });
+  }
+  assert(JSON.stringify(__appendedScripts) === JSON.stringify(['/app-audio.js', '/app-playback.js']), 'lazy scripts loaded in order: ' + JSON.stringify(__appendedScripts));
+  assert(__bindCalls === 1 && __replayClickCount === 1, 'bound playback and replayed click');
+
+  // Subsequent change on #pref-sound-style reuses loaded chunks without re-fetching scripts.
+  for (const fn of (__docListeners.change || [])) {
+    await fn({ type: 'change', target: __controls['pref-sound-style'], preventDefault: () => {}, stopImmediatePropagation: () => {} });
+  }
+  assert(__appendedScripts.length === 2, 'already-loaded lazy chunks not reloaded');
+})());
+`
+	runJSHarness(t, "preload_head_prefetch_conv", []string{"assets/preload.js"}, false, p1, b1)
+
+	// 2. Deep-linked ?swarm= prefetch + clean error/abort fallback.
+	p2, _ := mkHarness("?token=tok-d&swarm=swm-999", true)
+	b2 := `
+runPromise((async () => {
+  assert(__fetchCalls[0].url === '/api/swarms/swm-999?view=ui', 'deep-link swarm prefetch url mismatch: ' + __fetchCalls[0].url);
+  assert(__fetchCalls[1].url === '/api/swarms', 'deep-link also prefetched /api/swarms');
+
+  // Aborted caller signal rejects cleanly without returning failed response.
+  let abortedCaught = false;
+  try {
+    await window.sidecar.fetch('/api/swarms', { signal: { aborted: true, addEventListener: () => {}, removeEventListener: () => {} } });
+  } catch (e) {
+    abortedCaught = (e && e.name === 'AbortError');
+  }
+  assert(abortedCaught, 'aborted signal rejected with AbortError');
+
+  // Failed head prefetch transparently falls back to live fetch.
+  const rDeep = await window.sidecar.fetch('/api/swarms/swm-999?view=ui');
+  assert(rDeep.ok && rDeep.seq >= 3, 'failed head prefetch fell back cleanly to live fetch, seq=' + rDeep.seq);
+})());
+`
+	runJSHarness(t, "preload_head_prefetch_deeplink_fallback", []string{"assets/preload.js"}, false, p2, b2)
+
+	// 2b. Aborted-midflight signal on pending in-flight head prefetch rejects cleanly with AbortError.
+	p2b := strings.Replace(p2, "if (__failFirst && __fetchCalls.length <= 2) {\n    throw new Error('transient head error');\n  }", "if (__fetchCalls.length <= 2) return new Promise(() => {});", 1)
+	b2b := `
+runPromise((async () => {
+  const sigListeners = [];
+  const midSig = { aborted: false, addEventListener: (_e, fn) => sigListeners.push(fn), removeEventListener: () => {} };
+  const pMid = window.sidecar.fetch('/api/swarms', { signal: midSig });
+  midSig.aborted = true;
+  sigListeners.forEach((fn) => fn());
+  let midCaught = false;
+  try { await pMid; } catch (e) { midCaught = (e && e.name === 'AbortError'); }
+  assert(midCaught, 'midflight caller abort on pending prefetch rejected with AbortError');
+})());
+`
+	runJSHarness(t, "preload_head_prefetch_midflight_abort", []string{"assets/preload.js"}, false, p2b, b2b)
+
+	// 3. Cold #pref-sound-style change triggers lazy load + preserves selected sound style.
+	p3, _ := mkHarness("?token=tok-s&conversationId=conv-s", false)
+	b3 := `
+runPromise((async () => {
+  for (const fn of (__docListeners.change || [])) {
+    await fn({ type: 'change', target: __controls['pref-sound-style'], preventDefault: () => {}, stopImmediatePropagation: () => {} });
+  }
+  assert(JSON.stringify(__appendedScripts) === JSON.stringify(['/app-audio.js', '/app-playback.js']), 'change trigger loaded audio then playback chunks');
+  assert(__bindCalls === 1 && __soundChangeVal === 'symphony', 'preserved and dispatched selected sound style: ' + __soundChangeVal);
+})());
+`
+	runJSHarness(t, "preload_lazy_sound_style_change", []string{"assets/preload.js"}, false, p3, b3)
+
+	// 4. SharedWorker + 02_api.js integration: zero duplicate worker GETs, 404 consumed once, 503 falls back cleanly.
+	p4 := jsDOMShim + `
+const __fetchCalls = [];
+const __workerFetchMsgs = [];
+globalThis.Headers = function Headers(init) {
+  const m = new Map(Object.entries(init || {}));
+  this.has = (k) => { for (const ek of m.keys()) if (ek.toLowerCase() === String(k).toLowerCase()) return true; return false; };
+  this.set = (k, v) => m.set(k, String(v));
+  this.get = (k) => { for (const [ek, ev] of m.entries()) if (ek.toLowerCase() === String(k).toLowerCase()) return ev; return null; };
+};
+globalThis.SharedWorker = function MockSharedWorker(_url, _opts) {
+  const port = {
+    onmessage: null,
+    start() {},
+    close() {},
+    postMessage(msg) {
+      if (msg && msg.type === 'hello') {
+        Promise.resolve().then(() => port.onmessage && port.onmessage({ data: { type: 'welcome', status: 'sse' } }));
+      } else if (msg && msg.type === 'fetch') {
+        __workerFetchMsgs.push(msg.url);
+        Promise.resolve().then(() => port.onmessage && port.onmessage({
+          data: { type: 'fetch_result', reqId: msg.reqId, ok: true, status: 200, etag: '"w-etag"', data: { swarms: [{ swarm_id: 'from-worker' }] } },
+        }));
+      }
+    },
+  };
+  this.port = port;
+};
+globalThis.document = {
+  readyState: 'loading',
+  documentElement: { setAttribute: () => {}, style: { setProperty: () => {} } },
+  head: { appendChild: () => {} },
+  body: makeEl('__body', ''),
+  querySelector: (sel) => (sel.includes('/app-core.js') ? {} : null),
+  addEventListener: () => {},
+};
+globalThis.window.parent = { postMessage: () => {} };
+globalThis.window.addEventListener = () => {};
+globalThis.window.location = { protocol: 'http:', hostname: '127.0.0.1', search: '?token=tok-sw&conversationId=conv-sw', pathname: '/' };
+const mkResp = (status, body, etag) => ({
+  ok: status >= 200 && status < 300,
+  status,
+  headers: new Headers(etag ? { ETag: etag } : {}),
+  json: async () => body,
+});
+globalThis.fetch = async (url, _opts = {}) => {
+  __fetchCalls.push(url);
+  if (url === '/api/conversations/conv-sw/swarm?view=ui') return mkResp(404, { error: 'no swarm yet' }, '');
+  if (url === '/api/swarms') return mkResp(200, { swarms: [{ swarm_id: 'from-head' }] }, '"h-etag"');
+  return mkResp(200, { ok: true }, '');
+};
+`
+	b4 := `
+runPromise((async () => {
+  const N = window.__nectere;
+  assert(__fetchCalls.length === 2, 'head issued exactly 2 prefetches, got ' + __fetchCalls.length);
+  assert(window.sidecar.hasPendingPrefetch('/api/swarms') === true, 'exposes hasPendingPrefetch');
+
+  // N.api.fetch({ etag: true }) with SharedWorker enabled consumes head prefetch without worker GET.
+  const listData = await N.api.fetch('/api/swarms', { priority: 'high', etag: true });
+  assert(listData?.swarms?.[0]?.swarm_id === 'from-head', '02_api.js consumed head /api/swarms prefetch through SharedWorker bridge');
+  assert(__fetchCalls.length === 2 && __workerFetchMsgs.length === 0, 'zero duplicate network or worker GETs on /api/swarms');
+
+  // Normal 404 before swarm init is served once without triggering a duplicate retry GET.
+  let got404 = 0;
+  try {
+    await N.api.fetch('/api/conversations/conv-sw/swarm?view=ui', { priority: 'high', etag: true });
+  } catch (e) {
+    got404 = e?.status || 0;
+  }
+  assert(got404 === 404, '404 head prefetch surfaced directly, got ' + got404);
+  assert(__fetchCalls.length === 2 && __workerFetchMsgs.length === 0, '404 did NOT trigger duplicate HTTP or worker retry');
+
+  // Subsequent fetch after head prefetches are consumed routes normally through SharedWorker.
+  const second = await N.api.fetch('/api/swarms', { priority: 'high', etag: true });
+  assert(__workerFetchMsgs.length === 1 && second?.swarms?.[0]?.swarm_id === 'from-worker', 'subsequent etag GET routes through SharedWorker');
+})());
+`
+	runJSHarness(t, "preload_sharedworker_bridge_and_404_no_retry", []string{"assets/preload.js", "assets/js/01_format.js", "assets/js/02_api.js"}, false, p4, b4)
+
+	// 4b. 503 head prefetch falls back cleanly to live fetch (only 5xx/network error retries, never 404).
+	p4b := strings.Replace(p2, "if (__failFirst && __fetchCalls.length <= 2) {\n    throw new Error('transient head error');\n  }", "if (__fetchCalls.length === 1) return { ok: false, status: 503, url, seq: 1 };\n  if (__fetchCalls.length === 2) return { ok: false, status: 404, url, seq: 2 };", 1)
+	b4b := `
+runPromise((async () => {
+  const r503 = await window.sidecar.fetch('/api/swarms/swm-999?view=ui');
+  assert(r503.ok && r503.seq === 3, '503 head prefetch fell back to fresh live fetch, seq=' + r503.seq);
+  const r404 = await window.sidecar.fetch('/api/swarms');
+  assert(r404.status === 404 && r404.seq === 2 && __fetchCalls.length === 3, '404 head prefetch consumed once without duplicate retry');
+})());
+`
+	runJSHarness(t, "preload_head_prefetch_503_vs_404", []string{"assets/preload.js"}, false, p4b, b4b)
+
+	// 5. Standalone loopback boot: restores soundStyle, unhides #listen-ada, idle-preloads & syncs #record-live, handles #ada-agents, and avoids monolith double-bind.
+	p5 := jsDOMShim + `
+const __docLs = {};
+const __winLs = {};
+const __idleCbs = [];
+const __appendedScripts = [];
+let __bindCalls = 0;
+let __syncCalls = 0;
+const __els = {
+  'listen-ada': { id: 'listen-ada', hidden: true, dataset: {}, closest: (s) => (s.includes('#listen-ada') ? __els['listen-ada'] : null) },
+  'record-live': { id: 'record-live', hidden: true, dataset: {}, closest: (s) => (s.includes('#record-live') ? __els['record-live'] : null) },
+  'replay-open': { id: 'replay-open', dataset: {}, closest: (s) => (s.includes('#replay-open') ? __els['replay-open'] : null) },
+  'listen-live': { id: 'listen-live', dataset: {}, closest: (s) => (s.includes('#listen-live') ? __els['listen-live'] : null) },
+  'pref-sound-style': { id: 'pref-sound-style', value: 'classic', dataset: {}, closest: (s) => (s.includes('#pref-sound-style') ? __els['pref-sound-style'] : null) },
+  'replay-sound-style': { id: 'replay-sound-style', value: 'classic', dataset: {}, closest: (s) => (s.includes('#replay-sound-style') ? __els['replay-sound-style'] : null) },
+  'tape-read-label': { id: 'tape-read-label', hidden: true },
+  'tape-read-text': { id: 'tape-read-text', checked: true },
+};
+globalThis.localStorage = { getItem: (k) => (k === 'nectere.soundStyle' ? 'spoken' : null) };
+globalThis.requestIdleCallback = (fn) => { __idleCbs.push(fn); return 1; };
+globalThis.document = {
+  readyState: 'loading',
+  hidden: false,
+  documentElement: { setAttribute: () => {}, style: { setProperty: () => {} } },
+  head: {
+    appendChild: (s) => {
+      __appendedScripts.push(s.src);
+      Promise.resolve().then(() => {
+        const N = (globalThis.__nectere = globalThis.__nectere || {});
+        if (s.src === '/app-audio.js') {
+          N.handoffs = {}; N.narration = {}; N.symphony = {}; N.listenAudio = {}; N.soundPicker = {};
+        } else if (s.src === '/app-playback.js') {
+          N.playbackTimeline = {};
+          N.runPlayback = {
+            bind: () => {
+              __bindCalls += 1;
+              __els['replay-open'].onclick = () => {};
+              __els['listen-live'].onclick = () => {};
+            },
+            sync: (v) => {
+              __syncCalls += 1;
+              if (v?.activeSwarm?.swarm_id === 'sw-rec') __els['record-live'].hidden = false;
+            },
+          };
+        }
+        s.onload && s.onload();
+      });
+    },
+  },
+  body: makeEl('__body', ''),
+  getElementById: (id) => __els[id] || null,
+  createElement: (tag) => ({ tagName: tag, dataset: {}, style: {} }),
+  addEventListener: (ev, fn) => { (__docLs[ev] = __docLs[ev] || []).push(fn); },
+};
+globalThis.__nectere = { state: { activeSwarm: { swarm_id: 'sw-rec' } } };
+globalThis.window.top = globalThis.window;
+globalThis.window.parent = globalThis.window;
+globalThis.window.addEventListener = (ev, fn) => { (__winLs[ev] = __winLs[ev] || []).push(fn); };
+globalThis.window.location = { protocol: 'http:', hostname: '127.0.0.1', search: '', hash: '', pathname: '/' };
+globalThis.__NECTERE_DISABLE_HEAD_PREFETCH__ = true;
+`
+	b5 := `
+runPromise((async () => {
+  // DOMContentLoaded hydrates soundStyle + unhides #listen-ada immediately without eager chunk load.
+  for (const fn of (__docLs.DOMContentLoaded || [])) fn();
+  assert(__els['pref-sound-style'].value === 'spoken' && __els['replay-sound-style'].value === 'spoken', 'restored saved soundStyle before chunk load');
+  assert(__els['tape-read-label'].hidden === false && __els['tape-read-text'].checked === false, 'synced spoken caption controls');
+  assert(__els['listen-ada'].hidden === false, 'unhid #listen-ada on standalone loopback');
+  assert(__appendedScripts.length === 0, 'cold boot did not eagerly load lazy chunks');
+
+  // Post-load idle callback preloads chunks, binds once, and syncs active swarm so #record-live unhides.
+  for (const fn of (__winLs.load || [])) fn();
+  assert(__idleCbs.length === 1, 'scheduled idle preload on standalone loopback');
+  __idleCbs[0]();
+  await new Promise((r) => Promise.resolve().then(() => Promise.resolve().then(() => Promise.resolve().then(r))));
+  assert(JSON.stringify(__appendedScripts) === JSON.stringify(['/app-audio.js', '/app-playback.js']), 'idle preload loaded audio then playback');
+  assert(__bindCalls === 1 && __syncCalls === 1 && __els['record-live'].hidden === false, 'bound once and synced recording status');
+
+  // Clicking #replay-open after bind is a no-op in preload.js (never double-binds).
+  let prevented = false;
+  for (const fn of (__docLs.click || [])) {
+    await fn({ type: 'click', target: __els['replay-open'], preventDefault: () => { prevented = true; }, stopImmediatePropagation: () => {} });
+  }
+  assert(!prevented && __bindCalls === 1, 'click on already-bound control does not intercept or double-bind');
+})());
+`
+	runJSHarness(t, "preload_standalone_loopback_hydration", []string{"assets/preload.js"}, false, p5, b5)
+
+	// 5b. Standalone loopback #ada-agents deep-link loads immediately on DOMContentLoaded.
+	p5b := strings.Replace(p5, `hash: ''`, `hash: '#ada-agents'`, 1)
+	b5b := `
+runPromise((async () => {
+  for (const fn of (__docLs.DOMContentLoaded || [])) fn();
+  await new Promise((r) => Promise.resolve().then(() => Promise.resolve().then(() => Promise.resolve().then(r))));
+  assert(JSON.stringify(__appendedScripts) === JSON.stringify(['/app-audio.js', '/app-playback.js']), '#ada-agents immediately loaded lazy chunks');
+  assert(__bindCalls === 1, '#ada-agents invoked bind once');
+})());
+`
+	runJSHarness(t, "preload_standalone_ada_hash", []string{"assets/preload.js"}, false, p5b, b5b)
+
+	// 5c. Monolithic /app.js (already bound by 07_boot.js) must NEVER double-bind on first click.
+	p5c := p5 + `
+globalThis.document.readyState = 'complete';
+globalThis.__nectere = {
+  handoffs: {}, narration: {}, symphony: {}, listenAudio: {}, soundPicker: {}, playbackTimeline: {},
+  runPlayback: { bind: () => { __bindCalls += 1; } },
+};
+__els['replay-open'].onclick = () => {};
+__els['listen-live'].onclick = () => {};
+`
+	b5c := `
+runPromise((async () => {
+  let prevented = false;
+  for (const fn of (__docLs.click || [])) {
+    await fn({ type: 'click', target: __els['replay-open'], preventDefault: () => { prevented = true; }, stopImmediatePropagation: () => {} });
+  }
+  assert(!prevented && __bindCalls === 0 && __appendedScripts.length === 0, 'monolith /app.js click must not intercept or re-run bind()');
+})());
+`
+	runJSHarness(t, "preload_monolith_no_double_bind", []string{"assets/preload.js"}, false, p5c, b5c)
+
+	// 6. preload.js + 02_api.js end-to-end: cold-boot head prefetch bypasses SharedWorker
+	// startup completely on the first GET, then uses SharedWorker on the second GET.
+	p6 := `
+globalThis.window = globalThis;
+window.parent = window;
+window.top = window;
+window.addEventListener = () => {};
+window.removeEventListener = () => {};
+window.location = { protocol: 'http:', search: '?token=tok-api&swarm=swm-cold', hostname: '127.0.0.1', hash: '', origin: 'http://127.0.0.1:8080', href: 'http://127.0.0.1:8080/?token=tok-api&swarm=swm-cold' };
+globalThis.URLSearchParams = class URLSearchParams {
+  constructor(s = '') {
+    this._m = new Map();
+    const raw = String(s || '').replace(/^\?/, '');
+    if (raw) raw.split('&').forEach((kv) => { const [k, v = ''] = kv.split('='); this._m.set(decodeURIComponent(k), decodeURIComponent(v)); });
+  }
+  get(k) { return this._m.has(k) ? this._m.get(k) : null; }
+  has(k) { return this._m.has(k); }
+};
+globalThis.Headers = class Headers {
+  constructor(init = {}) {
+    this._m = new Map();
+    if (init instanceof Headers) init.forEach((v, k) => this._m.set(k.toLowerCase(), String(v)));
+    else if (init && typeof init === 'object') Object.entries(init).forEach(([k, v]) => this._m.set(k.toLowerCase(), String(v)));
+  }
+  get(k) { return this._m.has(String(k).toLowerCase()) ? this._m.get(String(k).toLowerCase()) : null; }
+  set(k, v) { this._m.set(String(k).toLowerCase(), String(v)); }
+  has(k) { return this._m.has(String(k).toLowerCase()); }
+  forEach(cb) { this._m.forEach((v, k) => cb(v, k)); }
+};
+const __fetches = [];
+globalThis.fetch = (url, opts = {}) => {
+  const u = String(url);
+  __fetches.push({ url: u, inm: opts.headers?.get?.('If-None-Match') || opts.headers?.['If-None-Match'] || '' });
+  return Promise.resolve({
+    ok: true, status: 200,
+    headers: new Headers({ 'ETag': '"e-cold-1"', 'Content-Type': 'application/json' }),
+    json: () => Promise.resolve(u.includes('swm-cold') ? { swarm: { swarm_id: 'swm-cold', board_seq: 1 } } : { swarms: [{ swarm_id: 'swm-cold' }] }),
+    text: () => Promise.resolve('{}'),
+  });
+};
+let __swConstructions = 0;
+let __swRequests = 0;
+globalThis.SharedWorker = function FakeSW() {
+  __swConstructions += 1;
+  const port = {
+    onmessage: null,
+    start() {},
+    postMessage(msg) {
+      if (msg && msg.type === 'hello') {
+        Promise.resolve().then(() => port.onmessage && port.onmessage({ data: { type: 'welcome', sseStatus: 'live' } }));
+      } else if (msg && msg.type === 'fetch') {
+        __swRequests += 1;
+        Promise.resolve().then(() => port.onmessage && port.onmessage({
+          data: { type: 'fetch_result', reqId: msg.reqId, ok: true, status: 200, etag: '"e-sw-2"', data: { swarms: [{ swarm_id: 'swm-cold' }] } },
+        }));
+      }
+    },
+  };
+  this.port = port;
+};
+globalThis.document = {
+  readyState: 'loading', hidden: false,
+  addEventListener() {},
+  getElementById() { return null; },
+  head: { appendChild() {} },
+  createElement() { return {}; },
+};
+globalThis.setTimeout = () => 1;
+globalThis.clearTimeout = () => {};
+globalThis.setInterval = () => 1;
+globalThis.clearInterval = () => {};
+globalThis.navigator = {};
+`
+	b6 := `
+runPromise((async () => {
+  const N = window.__nectere;
+  assert(window.sidecar.hasPendingPrefetch('/api/swarms') === true, 'head prefetch pending for /api/swarms');
+  assert(__fetches.length === 2, 'head issued 2 prefetches before 02_api.js');
+  const first = await N.api.fetch('/api/swarms', { etag: true });
+  assert(first.swarms?.[0]?.swarm_id === 'swm-cold', 'first N.api.fetch served head prefetch');
+  assert(__swConstructions === 0, 'first cold prefetched GET skipped SharedWorker startup completely, got ' + __swConstructions);
+  assert(__fetches.length === 2, 'no duplicate network GET issued for prefetched /api/swarms');
+  assert(window.sidecar.hasPendingPrefetch('/api/swarms') === false, 'prefetch consumed once');
+  const second = await N.api.fetch('/api/swarms', { etag: true });
+  assert(__swConstructions === 1 && __swRequests === 1, 'subsequent GET uses SharedWorker normally');
+  assert(second.swarms?.[0]?.swarm_id === 'swm-cold', 'second GET returned SharedWorker payload');
+})());
+`
+	runJSHarness(t, "preload_02_api_head_prefetch_skips_shared_worker", []string{"assets/preload.js", "assets/js/02_api.js"}, false, p6, b6)
+}
+
+func TestAssets_SwarmCardProvisionalSVGPreview(t *testing.T) {
+	res, err := mcp.ReadMCPAppResource(mcp.MCPAppSwarmCardURI)
+	if err != nil {
+		t.Fatalf("ReadMCPAppResource(swarm-card): %v", err)
+	}
+	if len(res.Text) > mcp.MCPAppMaxHTMLBytes-4096 {
+		t.Fatalf("composed swarm-card.html %d bytes leaves < 4096 B headroom below MCPAppMaxHTMLBytes (%d)", len(res.Text), mcp.MCPAppMaxHTMLBytes)
+	}
+	if strings.Contains(res.Text, ",fill=") {
+		t.Fatal("swarm-card.html contains malformed ,fill= SVG attribute")
+	}
+	if !strings.Contains(res.Text, `<path d="M 0.5 1 L 7.2 4 L 0.5 7 z" fill="var(--c-fg2)"/>`) {
+		t.Fatal("swarm-card.html missing well-formed provisional arrowhead marker path")
+	}
+	t.Logf("composed swarm-card.html size: %d / %d bytes (headroom=%d B)", len(res.Text), mcp.MCPAppMaxHTMLBytes, mcp.MCPAppMaxHTMLBytes-len(res.Text))
+
+	sStart := strings.LastIndex(res.Text, "<script>")
+	sEnd := strings.LastIndex(res.Text, "</script>")
+	if sStart < 0 || sEnd <= sStart {
+		t.Fatal("swarm-card.html missing <script> block")
+	}
+	swarmJS := res.Text[sStart+len("<script>") : sEnd]
+
+	script := `
+globalThis.window = globalThis;
+window.parent = { postMessage: () => {} };
+window.ResizeObserver = undefined;
+globalThis.setTimeout = () => 1;
+globalThis.clearTimeout = () => {};
+globalThis.setInterval = () => 1;
+globalThis.clearInterval = () => {};
+globalThis.requestAnimationFrame = (fn) => { fn(); return 1; };
+const mkEl = (id) => ({
+  id, value: "", textContent: "", innerHTML: "", hidden: false, disabled: false, style: {},
+  setAttribute: () => {}, getAttribute: () => null, addEventListener: () => {},
+  getBoundingClientRect: () => ({ height: 320 }), querySelector: () => null, querySelectorAll: () => [],
+});
+const elMap = { content: mkEl("content"), app: mkEl("app") };
+globalThis.document = {
+  documentElement: { style: {}, clientWidth: 640, getBoundingClientRect: () => ({ height: 320 }) },
+  body: { scrollHeight: 320 }, head: { appendChild: () => {} },
+  getElementById: (id) => elMap[id] || null, createElement: () => mkEl("dyn"),
+};
+let msgHandler = null;
+window.addEventListener = (ev, fn) => { if (ev === "message") msgHandler = fn; };
+` + swarmJS + `
+// 1. Minimal partial args without goal_purpose/title keeps Loading pill.
+msgHandler({ source: window.parent, data: { jsonrpc: "2.0", method: "ui/notifications/tool-input-partial", params: { arguments: { swarm_id: "swm-wait" } } } });
+assert(elMap.content.innerHTML.includes("Loading…"), "minimal args without title/goal_purpose renders Loading pill");
+
+// 2. Streaming tool-input-partial with goal_purpose renders provisional SVG DAG.
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-input-partial",
+    params: { arguments: { title: "Latency Cut", goal_purpose: "Audit boot path; Split lazy chunks and add provisional preview" } }
+  }
+});
+const h1 = elMap.content.innerHTML;
+assert(h1.includes('<svg class="graph-svg"'), "provisional render emits inline SVG DAG");
+assert(h1.includes("Provisional"), "provisional render labels nodes/header Provisional");
+assert(h1.includes("Goal") && h1.includes("Audit boot path") && h1.includes("Split lazy chunks"), "provisional DAG splits clauses from goal_purpose");
+assert(h1.includes('<path d="M 0.5 1 L 7.2 4 L 0.5 7 z" fill="var(--c-fg2)"/>'), "provisional SVG arrowhead uses well-formed fill attribute");
+assert(!/,[a-zA-Z0-9_-]+=/.test(h1) && !/"[a-zA-Z0-9_-]+=/.test(h1), "provisional SVG has zero malformed or concatenated attributes");
+
+// 3. Final tool-result cleanly replaces provisional preview.
+msgHandler({
+  source: window.parent,
+  data: {
+    jsonrpc: "2.0",
+    method: "ui/notifications/tool-result",
+    params: {
+      structuredContent: {
+        swarm: { swarm_id: "swm-final", title: "Latency Cut", status: "active", task_order: ["t1"], tasks: { t1: { name: "t1", status: "active" } }, members: {} },
+        ready_tasks: ["t1"]
+      }
+    }
+  }
+});
+const hFinal = elMap.content.innerHTML;
+assert(hFinal.includes('data-act="live-refresh"') && hFinal.includes('0/1 accepted') && !hFinal.includes("Provisional"), "tool-result cleanly replaces provisional preview");
+`
+	runJSHarness(t, "swarm_card_provisional_svg", nil, false, "", script)
 }

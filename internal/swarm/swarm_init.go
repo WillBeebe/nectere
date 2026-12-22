@@ -77,12 +77,18 @@ type InitSwarmRequest struct {
 	ThresholdT                  int                 `json:"threshold_t,omitempty"`
 	ThresholdN                  int                 `json:"threshold_n,omitempty"`
 	AuthorityMembers            []string            `json:"authority_members,omitempty"`
+	PromptSubmittedAt           time.Time           `json:"prompt_submitted_at,omitzero"`
+	FastStart                   bool                `json:"fast_start,omitempty"`
 }
 
 // InitSwarm creates a fresh encrypted Nexum GoalSpec and enrolls the caller conversation as @coordinator
 // (or sprouts a nested child swarm when called by an active leased parent RoleWorker).
 func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSnapshot, error) {
 	started := time.Now()
+	var promptSubmit time.Time
+	if !req.PromptSubmittedAt.IsZero() && !req.PromptSubmittedAt.After(started) {
+		promptSubmit = req.PromptSubmittedAt
+	}
 	if strings.TrimSpace(req.GoalPurpose) == "" {
 		return nil, errors.New("goal_purpose is required")
 	}
@@ -136,6 +142,10 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		if req.Planner != "" {
 			return nil, errors.New("automatic planning requires a local root swarm")
 		}
+		// Nested children never record root prompt-to-paint telemetry; clear
+		// optional fields before child payload hashing keeps upgrade hashes stable.
+		req.PromptSubmittedAt = time.Time{}
+		req.FastStart = false
 		snap, nErr := m.initNestedChildSwarm(ctx, req, parentID, pathLeaseMode, policy)
 		if nErr == nil {
 			if m.dynamicModel != nil && snap != nil {
@@ -401,10 +411,11 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 
 	tracker := m.getOrCreateTreeTracker(swarmID, rootPolicy, rootBudget)
 	ls := &liveSwarm{
-		graphLaunch: started,
-		swarmID:     swarmID,
-		depth:       0,
-		dir:         dir,
+		graphLaunch:  started,
+		promptSubmit: promptSubmit,
+		swarmID:      swarmID,
+		depth:        0,
+		dir:          dir,
 
 		vault:       vault,
 		artifacts:   arts,
@@ -454,6 +465,9 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 	m.enrollMemoryTrial(ls)
 	m.mu.Lock()
 	telemetry.Default().GraphLaunch.Start()
+	if !promptSubmit.IsZero() {
+		telemetry.Default().GraphLaunch.PromptToInit(time.Since(promptSubmit), req.FastStart)
+	}
 	m.swarms[swarmID] = ls
 	m.registerBlackboardAnnealHook(swarmID)
 	m.addConvMembershipLocked(req.CoordinatorConvID, ConvMembership{

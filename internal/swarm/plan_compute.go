@@ -5,9 +5,14 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"reflect"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"weak"
 )
 
 const (
@@ -21,7 +26,163 @@ const (
 	DefaultDAGPlanComputeFraction = 0.5
 
 	dagComputeMeshProbeTimeout = 250 * time.Millisecond
+	dagComputeMeshCacheTTL     = 10 * time.Second
 )
+
+type meshBudgetCacheEntry struct {
+	mu         sync.Mutex
+	disp       FederationPeerDirectory
+	meshFree   int
+	hasValue   bool
+	fetchedAt  time.Time
+	refreshing bool
+	gen        uint64
+}
+
+var (
+	meshBudgetCaches  sync.Map // weak.Pointer[Manager] -> *meshBudgetCacheEntry
+	meshBudgetClockFn atomic.Pointer[func() time.Time]
+)
+
+func nowMeshCache() time.Time {
+	if fn := meshBudgetClockFn.Load(); fn != nil && *fn != nil {
+		return (*fn)()
+	}
+	return time.Now()
+}
+
+func meshCacheForManager(m *Manager) *meshBudgetCacheEntry {
+	wp := weak.Make(m)
+	if v, ok := meshBudgetCaches.Load(wp); ok {
+		return v.(*meshBudgetCacheEntry)
+	}
+	entry := &meshBudgetCacheEntry{}
+	actual, loaded := meshBudgetCaches.LoadOrStore(wp, entry)
+	if !loaded {
+		runtime.AddCleanup(m, func(k weak.Pointer[Manager]) {
+			meshBudgetCaches.Delete(k)
+		}, wp)
+	}
+	return actual.(*meshBudgetCacheEntry)
+}
+
+func isNilPeerDirectory(dir FederationPeerDirectory) bool {
+	if dir == nil {
+		return true
+	}
+	rv := reflect.ValueOf(dir)
+	switch rv.Kind() {
+	case reflect.Ptr, reflect.Interface, reflect.Map, reflect.Slice, reflect.Chan, reflect.Func, reflect.UnsafePointer:
+		return rv.IsNil()
+	default:
+		return false
+	}
+}
+
+func samePeerDirectory(a, b FederationPeerDirectory) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	ta, tb := reflect.TypeOf(a), reflect.TypeOf(b)
+	if ta != tb || !ta.Comparable() {
+		return false
+	}
+	return any(a) == any(b)
+}
+
+func (m *Manager) cachedMeshFree() int {
+	m.mu.RLock()
+	disp := m.federationDispatcher
+	m.mu.RUnlock()
+
+	dir, ok := disp.(FederationPeerDirectory)
+	if !ok || isNilPeerDirectory(dir) {
+		wp := weak.Make(m)
+		if v, loaded := meshBudgetCaches.Load(wp); loaded {
+			entry := v.(*meshBudgetCacheEntry)
+			entry.mu.Lock()
+			entry.disp = nil
+			entry.meshFree = 0
+			entry.hasValue = false
+			entry.fetchedAt = time.Time{}
+			entry.refreshing = false
+			entry.gen++
+			entry.mu.Unlock()
+		}
+		return 0
+	}
+
+	entry := meshCacheForManager(m)
+	now := nowMeshCache()
+
+	entry.mu.Lock()
+	if !samePeerDirectory(entry.disp, dir) {
+		entry.disp = dir
+		entry.meshFree = 0
+		entry.hasValue = false
+		entry.fetchedAt = time.Time{}
+		entry.refreshing = false
+		entry.gen++
+	}
+	cached := entry.meshFree
+	fresh := entry.hasValue && now.Sub(entry.fetchedAt) < dagComputeMeshCacheTTL
+	if fresh {
+		entry.mu.Unlock()
+		return cached
+	}
+	shouldRefresh := !entry.refreshing
+	gen := entry.gen
+	if shouldRefresh {
+		entry.refreshing = true
+	}
+	entry.mu.Unlock()
+
+	if shouldRefresh {
+		launched := m.launchAsync(func() {
+			settled := false
+			defer func() {
+				if !settled {
+					entry.mu.Lock()
+					if entry.gen == gen {
+						entry.refreshing = false
+					}
+					entry.mu.Unlock()
+				}
+			}()
+			probeCtx, cancel := context.WithTimeout(context.Background(), dagComputeMeshProbeTimeout)
+			defer cancel()
+			peers, err := dir.ListFederationPeersForSwarm(probeCtx, FederationPeerQuery{})
+			sum := 0
+			if err == nil {
+				for _, p := range peers {
+					if (p.Online || strings.EqualFold(strings.TrimSpace(p.State), "online")) && p.FreeSlots > 0 {
+						sum += p.FreeSlots
+					}
+				}
+			}
+			doneAt := nowMeshCache()
+			entry.mu.Lock()
+			if entry.gen == gen {
+				entry.refreshing = false
+				if err == nil {
+					entry.meshFree = sum
+					entry.hasValue = true
+					entry.fetchedAt = doneAt
+				}
+			}
+			entry.mu.Unlock()
+			settled = true
+		})
+		if !launched {
+			entry.mu.Lock()
+			if entry.gen == gen {
+				entry.refreshing = false
+			}
+			entry.mu.Unlock()
+		}
+	}
+	return cached
+}
 
 // DAGComputeBudget summarizes live available compute across local and mesh
 // capacity and the greedy parallel width target for DAG planning/refinement.
@@ -90,7 +251,7 @@ func greedyParallelTargetForFraction(available int, fraction float64) int {
 // DAGComputeBudget snapshots currently available local + online mesh compute
 // slots and derives the greedy half-available parallelism target for DAG
 // planning and refinement.
-func (m *Manager) DAGComputeBudget(ctx context.Context) DAGComputeBudget {
+func (m *Manager) DAGComputeBudget(_ context.Context) DAGComputeBudget {
 	frac := DAGPlanComputeFraction()
 	if m == nil {
 		localMax := MaxLocalActiveFromEnv()
@@ -111,26 +272,7 @@ func (m *Manager) DAGComputeBudget(ctx context.Context) DAGComputeBudget {
 		localActive = m.localActive.Count()
 	}
 	localFree := max(0, localMax-localActive)
-
-	meshFree := 0
-	m.mu.RLock()
-	disp := m.federationDispatcher
-	m.mu.RUnlock()
-	if dir, ok := disp.(FederationPeerDirectory); ok {
-		probeCtx := ctx
-		if probeCtx == nil {
-			probeCtx = context.Background()
-		}
-		probeCtx, cancel := context.WithTimeout(probeCtx, dagComputeMeshProbeTimeout)
-		defer cancel()
-		if peers, err := dir.ListFederationPeersForSwarm(probeCtx, FederationPeerQuery{}); err == nil {
-			for _, p := range peers {
-				if (p.Online || strings.EqualFold(strings.TrimSpace(p.State), "online")) && p.FreeSlots > 0 {
-					meshFree += p.FreeSlots
-				}
-			}
-		}
-	}
+	meshFree := m.cachedMeshFree()
 
 	totalAvail := localFree + meshFree
 	return DAGComputeBudget{

@@ -1751,6 +1751,8 @@ func TestServer_UIMemoryRoutes_ChunksDetailsAccordsDeltaAndListCache(t *testing.
 		"/app-celestial.js",
 		"/app-workspace-graph.js",
 		"/app-panels.js",
+		"/app-playback.js",
+		"/app-audio.js",
 		"/app-example.js",
 		"/shared-worker.js",
 	} {

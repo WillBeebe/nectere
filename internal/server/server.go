@@ -301,8 +301,13 @@ func New(cfg Config) *Server {
 		cfg.Swarms.SetChangeListener(func(swarmID string, boardSeq uint64) {
 			s.snapshotCache.evictSwarmBefore(swarmID, boardSeq)
 			s.invalidateSwarmListCacheCoalesced(swarmID, boardSeq)
-			s.events.PublishSwarm(swarmID, boardSeq)
-			if sh := s.getSharedHistory(); sh != nil && !strings.HasPrefix(swarmID, "_") && !strings.HasPrefix(swarmID, "workspace:") {
+			isMeta := strings.HasPrefix(swarmID, "_") || strings.HasPrefix(swarmID, "workspace:")
+			if boardSeq <= 2 && !isMeta {
+				s.events.PublishSwarmImmediate(swarmID, boardSeq)
+			} else {
+				s.events.PublishSwarm(swarmID, boardSeq)
+			}
+			if sh := s.getSharedHistory(); sh != nil && !isMeta {
 				sh.NotifyLocalChange(swarmID)
 			}
 		})
@@ -503,6 +508,8 @@ func (s *Server) routes() {
 		{"GET /app-celestial.js", "app-celestial.js", "application/javascript; charset=utf-8"},
 		{"GET /app-workspace-graph.js", "app-workspace-graph.js", "application/javascript; charset=utf-8"},
 		{"GET /app-panels.js", "app-panels.js", "application/javascript; charset=utf-8"},
+		{"GET /app-playback.js", "app-playback.js", "application/javascript; charset=utf-8"},
+		{"GET /app-audio.js", "app-audio.js", "application/javascript; charset=utf-8"},
 		{"GET /app-example.js", "app-example.js", "application/javascript; charset=utf-8"},
 		{"GET /shared-worker.js", "assets/shared-worker.js", "application/javascript; charset=utf-8"},
 		{"GET /fari-audio-worklet.js", "assets/fari-audio-worklet.js", "application/javascript; charset=utf-8"},

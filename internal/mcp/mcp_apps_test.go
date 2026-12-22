@@ -25,6 +25,7 @@ func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 	}
 
 	wantEager := map[string]bool{
+		"nex_swarm_init":   true,
 		"nex_swarm_status": true,
 		"nex_wait":         true,
 		"nex_work_report":  true,
@@ -118,6 +119,18 @@ func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 	for name := range wantEager {
 		if !gotEager[name] {
 			t.Fatalf("expected %s to declare _meta[\"antigravity/alwaysLoad\"]=true", name)
+		}
+	}
+	for _, d := range defs {
+		if d.Name == "nex_swarm_init" {
+			raw, err := json.Marshal(d)
+			if err != nil {
+				t.Fatalf("marshal nex_swarm_init: %v", err)
+			}
+			if len(raw) > 8500 {
+				t.Fatalf("nex_swarm_init marshaled size = %d bytes, want <= 8500", len(raw))
+			}
+			t.Logf("nex_swarm_init marshaled size = %d bytes", len(raw))
 		}
 	}
 

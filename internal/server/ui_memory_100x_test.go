@@ -376,6 +376,8 @@ func TestUIMemory100x_GoWireCacheBlackboardTranscriptVerifyAndChunks(t *testing.
 		"/app-celestial.js",
 		"/app-workspace-graph.js",
 		"/app-panels.js",
+		"/app-playback.js",
+		"/app-audio.js",
 		"/app-example.js",
 		"/shared-worker.js",
 	} {
@@ -606,11 +608,11 @@ runPromise((async () => {
   const flushMicro = async () => { for (let i = 0; i < 16; i += 1) await Promise.resolve(); };
   await flushMicro();
 
-  // Real createEventStream opens BroadcastChannel and after 180ms discovery connects /api/events SSE.
+  // Real createEventStream opens BroadcastChannel and after 30ms discovery connects /api/events SSE.
   const openSseBc = () => __channels.filter((c) => c.name.startsWith('nectere-sse-v1:') && !c.closed);
   const openUsageBc = () => __channels.filter((c) => c.name.startsWith('nectere-usage-v1:') && !c.closed);
   assert(openSseBc().length === 1, 'expected 1 open SSE BroadcastChannel after boot, got ' + openSseBc().length);
-  for (const t of __timeouts.slice()) { if (!t.cleared && !t.ran && t.ms === 180) { t.ran = true; t.fn(); } }
+  for (const t of __timeouts.slice()) { if (!t.cleared && !t.ran && t.ms === 30) { t.ran = true; t.fn(); } }
   await flushMicro();
   assert(__sseConns.length === 1 && !__sseConns[0].signal.aborted && !__sseConns[0].cancelled, 'expected active /api/events SSE connection');
 
@@ -710,7 +712,7 @@ runPromise((async () => {
   window.dispatchEvent({ type: 'nectere:host-visibility', detail: { occluded: false } });
   await flushMicro();
   assert(openSseBc().length === 1, 'SSE BroadcastChannel reopened on un-occlusion');
-  for (const t of __timeouts.slice(tResume)) { if (!t.cleared && !t.ran && t.ms === 180) { t.ran = true; t.fn(); } }
+  for (const t of __timeouts.slice(tResume)) { if (!t.cleared && !t.ran && t.ms === 30) { t.ran = true; t.fn(); } }
   await flushMicro();
   assert(__sseConns.length >= 2 && !__sseConns[__sseConns.length - 1].signal.aborted, 'SSE stream reconnected on un-occlusion');
 

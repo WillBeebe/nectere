@@ -517,7 +517,12 @@ func (h *eventHub) publishJSON(key ssePendingKey, event string, payload any, tar
 	h.publish(key, sseEvent{Event: event, Frame: string(frame), Target: target, BoardSeq: boardSeq, Immediate: immediate})
 }
 
+func isMetaSSETarget(swarmID string) bool {
+	return swarmID == "_workspace" || swarmID == "_history" || strings.HasPrefix(swarmID, "workspace:")
+}
+
 // PublishSwarm enqueues a coalesced invalidation event for a swarm update.
+// New swarms (boardSeq <= 2, excluding meta targets) bypass SSE coalescing immediately.
 func (h *eventHub) PublishSwarm(swarmID string, boardSeq uint64) {
 	if h == nil || swarmID == "" || h.closedFlag.Load() {
 		return
@@ -530,6 +535,24 @@ func (h *eventHub) PublishSwarm(swarmID string, boardSeq uint64) {
 	}
 	h.publish(ssePendingKey{event: "swarm", target: swarmID}, sseEvent{
 		Event: "swarm", Target: swarmID, BoardSeq: boardSeq,
+		Immediate: boardSeq <= 2 && !isMetaSSETarget(swarmID),
+	})
+}
+
+// PublishSwarmImmediate enqueues an uncoalesced invalidation event for a swarm update.
+func (h *eventHub) PublishSwarmImmediate(swarmID string, boardSeq uint64) {
+	if h == nil || swarmID == "" || h.closedFlag.Load() {
+		return
+	}
+	if h.knownState.Load() != 0 {
+		h.noteKnownSwarm(swarmID)
+	}
+	if h.subCount.Load() == 0 {
+		return
+	}
+	h.publish(ssePendingKey{event: "swarm", target: swarmID}, sseEvent{
+		Event: "swarm", Target: swarmID, BoardSeq: boardSeq,
+		Immediate: !isMetaSSETarget(swarmID),
 	})
 }
 

@@ -62,12 +62,24 @@ func (s *Server) handleHookSessionStart(w http.ResponseWriter, r *http.Request) 
 func (s *Server) handleHookPreInvocation(w http.ResponseWriter, r *http.Request) {
 	out := map[string]any{}
 	if m := s.cfg.Swarms; m != nil {
-		var req hookPreInvReq
+		var req struct {
+			hookPreInvReq
+			LastUserInput         string `json:"lastUserInput,omitempty"`
+			ArtifactDirectoryPath string `json:"artifactDirectoryPath,omitempty"`
+			PromptSubmitUnixNano  int64  `json:"promptSubmitUnixNano,omitempty"`
+		}
 		if decodeJSON(r, &req) == nil {
-			if res := injectStepsMap(buildHookInjectSteps(
-				m.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum),
-				s.buildPreInvocationUISteps(req.ConversationID),
-			)); len(res) > 0 {
+			var res map[string]any
+			if !req.ContextOnly {
+				res = s.tryPreInvocationFastStart(r.Context(), m, req.hookPreInvReq, req.LastUserInput, req.ArtifactDirectoryPath, req.PromptSubmitUnixNano)
+			}
+			if len(res) == 0 {
+				res = injectStepsMap(buildHookInjectSteps(
+					m.BuildPreInvocationDeltaWithWorkspace(req.ConversationID, req.RootConversationID, req.WorkspacePaths, req.InvocationNum),
+					s.buildPreInvocationUISteps(req.ConversationID),
+				))
+			}
+			if len(res) > 0 {
 				out = res
 			}
 			if !req.ContextOnly {

@@ -56,5 +56,6 @@ func (s *Server) handleGraphPaint(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"unit": "ms", "measurement": "browser animation-frame render proxy",
 		"lifecycle": "server process lifetime", "metrics": metrics,
+		"prompt_to_graph": telemetry.Default().GraphLaunch.Snapshot(),
 	})
 }

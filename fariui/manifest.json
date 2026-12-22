@@ -52,6 +52,13 @@
     "js/07_boot.js"
   ],
   "app_js_chunks": {
+    "/app-audio.js": [
+      "js/01_handoffs.js",
+      "js/01_narration.js",
+      "js/01_symphony.js",
+      "js/01_listen.js",
+      "js/03_sound_picker.js"
+    ],
     "/app-backdrop.js": [
       "js/04_graph_motion_gen.js",
       "js/04_graph_atlas.js",
@@ -65,13 +72,8 @@
       "js/00_store_reducers.js",
       "js/00_store_selectors.js",
       "js/01_format.js",
-      "js/01_handoffs.js",
-      "js/01_narration.js",
-      "js/01_symphony.js",
-      "js/01_listen.js",
       "js/02_api.js",
       "js/03_ui.js",
-      "js/03_sound_picker.js",
       "js/03_ui_prefs.js",
       "js/04_graph.js",
       "js/04_graph_cathedral.js",
@@ -86,11 +88,6 @@
       "js/05_swarm_telemetry.js",
       "js/05_decision_cards.js",
       "js/05_swarm_events.js",
-      "js/07_timeline.js",
-      "js/07_evidence.js",
-      "js/07_recording.js",
-      "js/07_flight.js",
-      "js/07_playback.js",
       "js/07_boot.js"
     ],
     "/app-example.js": [
@@ -106,6 +103,13 @@
       "js/05_swarm_panels.js",
       "js/05_swarm_peers.js",
       "js/05_swarm_outcome.js"
+    ],
+    "/app-playback.js": [
+      "js/07_timeline.js",
+      "js/07_evidence.js",
+      "js/07_recording.js",
+      "js/07_flight.js",
+      "js/07_playback.js"
     ],
     "/app-workspace-graph.js": [
       "js/06_workspace_graph.js",

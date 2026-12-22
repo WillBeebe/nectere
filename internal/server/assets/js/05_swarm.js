@@ -1328,10 +1328,35 @@
       let curV = view();
       const syncV = () => (curV = view());
       const wantHistoryRefresh = Boolean(opts.refreshHistory) && (opts.forceHistory || (Date.now() - lastHistoryRefreshAt) >= 4000);
-      if (wantHistoryRefresh || !(opts.fastSwitch && curV.swarmsLoaded && (Date.now() - curV.lastSyncAt) < 5000)) {
+      const wantListFetch = wantHistoryRefresh || !(opts.fastSwitch && curV.swarmsLoaded && (Date.now() - curV.lastSyncAt) < 5000);
+      const convId = N.api.currentConvId();
+      const convFresh = !opts.fastSwitch && !(lastConvCheckAt > 0 && (Date.now() - lastConvCheckAt) < 15000);
+      const wantConvFetch = Boolean(convId && (curV.autoFollowConv || convFresh));
+      let listPromise = null;
+      if (wantListFetch) {
         if (wantHistoryRefresh) lastHistoryRefreshAt = Date.now();
         const listUrl = wantHistoryRefresh ? '/api/swarms?refresh_history=1' : '/api/swarms';
-        const listResp = await N.api.fetch(listUrl, { ...fetchOpts, etag: !wantHistoryRefresh });
+        listPromise = N.api.fetch(listUrl, { ...fetchOpts, etag: !wantHistoryRefresh });
+      }
+      let activeForConv = null;
+      let convPromise = null;
+      if (wantConvFetch) {
+        activeForConv = curV.activeSwarm;
+        const convSinceSeq = (
+          curV.autoFollowConv
+          && curV.chatSwarmId
+          && activeForConv?.swarm_id === curV.chatSwarmId
+          && Number(activeForConv.board_seq || 0) > 0
+        ) ? Number(activeForConv.board_seq) : 0;
+        const convUrl = `/api/conversations/${encodeURIComponent(convId)}/swarm?view=ui${convSinceSeq > 0 ? `&since_seq=${convSinceSeq}` : ''}`;
+        // Settle immediately so list errors or early aborts never emit unhandled rejections.
+        convPromise = N.api.fetch(convUrl, { ...fetchOpts, etag: true }).then(
+          (val) => ({ ok: true, val }),
+          (err) => ({ ok: false, err })
+        );
+      }
+      if (listPromise) {
+        const listResp = await listPromise;
         if (isAborted()) return;
         if (!listResp?._notModified) {
           const prevHistSig = sharedHistoryMeta ? `${sharedHistoryMeta.configured ? 1 : 0}:${sharedHistoryMeta.syncing ? 1 : 0}:${sharedHistoryMeta.truncated ? 1 : 0}:${sharedHistoryMeta.synced_at || ''}:${sharedHistoryMeta.online_peers || 0}:${sharedHistoryMeta.registry_online ? 1 : 0}` : '';
@@ -1353,28 +1378,20 @@
         }
         syncV();
       }
-      const convId = N.api.currentConvId();
       let matchedConv = false;
       let forceFullDetail = false;
       const curBeforeConv = curV;
-      const convFresh = !opts.fastSwitch && !(lastConvCheckAt > 0 && (Date.now() - lastConvCheckAt) < 15000);
       if (!convId) {
         if (curBeforeConv.chatSwarmId) {
           if (hasStore()) dispatch(N.actions.chatSwarmResolved(null, { follow: false }));
           else C.S.chatSwarmId = null;
           syncV();
         }
-      } else if (curBeforeConv.autoFollowConv || convFresh) {
+      } else if (convPromise) {
         try {
-          const activeForConv = curBeforeConv.activeSwarm;
-          const convSinceSeq = (
-            curBeforeConv.autoFollowConv
-            && curBeforeConv.chatSwarmId
-            && activeForConv?.swarm_id === curBeforeConv.chatSwarmId
-            && Number(activeForConv.board_seq || 0) > 0
-          ) ? Number(activeForConv.board_seq) : 0;
-          const convUrl = `/api/conversations/${encodeURIComponent(convId)}/swarm?view=ui${convSinceSeq > 0 ? `&since_seq=${convSinceSeq}` : ''}`;
-          const byConvRaw = await N.api.fetch(convUrl, { ...fetchOpts, etag: true });
+          const convSettled = await convPromise;
+          if (!convSettled.ok) throw convSettled.err;
+          const byConvRaw = convSettled.val;
           if (isAborted()) return;
           lastConvCheckAt = Date.now();
           const convNotMod = Boolean(byConvRaw && byConvRaw._notModified === true);

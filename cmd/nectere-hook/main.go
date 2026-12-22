@@ -133,6 +133,9 @@ func lookupHookFormatAlias(s string) string {
 // ModelProfile JSON pointed to by NECTERE_MODEL_PROFILE_FILE using only stdlib
 // JSON decoding so nectere-hook retains zero external/swarm dependencies.
 func registerProfileHostAliasesFromEnv() {
+	if norm, ok := normalizeBuiltinHookFormat(strings.ToLower(strings.TrimSpace(os.Getenv("NECTERE_HOST")))); ok && norm != hookFormatAuto {
+		return
+	}
 	profilePath := strings.TrimSpace(os.Getenv(envModelProfileFile))
 	if profilePath == "" {
 		return
@@ -157,27 +160,30 @@ type hookToolCall = struct {
 }
 
 type hookInput struct {
-	ConversationID       string        `json:"conversationId"`
-	RootConversationID   string        `json:"rootConversationId,omitempty"`
-	ParentConversationID string        `json:"parentConversationId,omitempty"`
-	WorkspacePaths       []string      `json:"workspacePaths"`
-	Host                 string        `json:"host,omitempty"`
-	EventSeq             string        `json:"eventSeq,omitempty"`
-	LogicalTurnID        string        `json:"logicalTurnId,omitempty"`
-	ContextOnly          bool          `json:"contextOnly,omitempty"`
-	StepIdx              int           `json:"stepIdx"`
-	InvocationNum        int           `json:"invocationNum"`
-	HookEventName        string        `json:"hookEventName"`
-	TerminationReason    string        `json:"terminationReason"`
-	ContinuationActive   bool          `json:"continuationActive"`
-	Result               string        `json:"result,omitempty"`
-	Error                string        `json:"error,omitempty"`
-	ReadOnly             bool          `json:"read_only,omitempty"`
-	ToolCall             *hookToolCall `json:"toolCall"`
-	additionalEdits      []string      // local size checks only, never forwarded to the sidecar
-	codex                bool
-	claude               bool
-	agentPlugins         bool
+	ConversationID        string        `json:"conversationId"`
+	RootConversationID    string        `json:"rootConversationId,omitempty"`
+	ParentConversationID  string        `json:"parentConversationId,omitempty"`
+	WorkspacePaths        []string      `json:"workspacePaths"`
+	Host                  string        `json:"host,omitempty"`
+	EventSeq              string        `json:"eventSeq,omitempty"`
+	LogicalTurnID         string        `json:"logicalTurnId,omitempty"`
+	ContextOnly           bool          `json:"contextOnly,omitempty"`
+	StepIdx               int           `json:"stepIdx"`
+	InvocationNum         int           `json:"invocationNum"`
+	HookEventName         string        `json:"hookEventName"`
+	TerminationReason     string        `json:"terminationReason"`
+	ContinuationActive    bool          `json:"continuationActive"`
+	Result                string        `json:"result,omitempty"`
+	Error                 string        `json:"error,omitempty"`
+	ReadOnly              bool          `json:"read_only,omitempty"`
+	ToolCall              *hookToolCall `json:"toolCall"`
+	LastUserInput         string        `json:"lastUserInput,omitempty"`
+	ArtifactDirectoryPath string        `json:"artifactDirectoryPath,omitempty"`
+	PromptSubmitUnixNano  int64         `json:"promptSubmitUnixNano,omitempty"`
+	additionalEdits       []string      // local size checks only, never forwarded to the sidecar
+	codex                 bool
+	claude                bool
+	agentPlugins          bool
 }
 
 func main() {
@@ -341,9 +347,17 @@ func handleHook(event string, in hookInput) map[string]any {
 		}
 		return resp
 	case "pre-invocation":
+		if isFastStartPreInvocation(in) {
+			if in.PromptSubmitUnixNano <= 0 {
+				in.PromptSubmitUnixNano = time.Now().UnixNano()
+			}
+			return callSidecarHook("/api/hooks/pre-invocation", in, 600*time.Millisecond)
+		}
 		if !needsPreInvocationHook(in.ConversationID, in.WorkspacePaths) {
 			return map[string]any{}
 		}
+		in.LastUserInput = ""
+		in.ArtifactDirectoryPath = ""
 		return callSidecarHook("/api/hooks/pre-invocation", in, 150*time.Millisecond)
 	case "post-tool-use":
 		return handlePostToolUse(in)
@@ -733,6 +747,30 @@ func hasActiveConvOrWorkspace(convID string, wsPaths []string) bool {
 		}
 	}
 	return false
+}
+
+func parseFastStartNecterePrompt(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	rest, ok := strings.CutPrefix(trimmed, "/nectere ")
+	if !ok {
+		return "", false
+	}
+	goal := strings.TrimSpace(rest)
+	if goal == "" {
+		return "", false
+	}
+	return goal, true
+}
+
+func isFastStartPreInvocation(in hookInput) bool {
+	if in.InvocationNum != 0 || activeconv.IsSyntheticConvID(in.ConversationID) {
+		return false
+	}
+	if _, ok := parseFastStartNecterePrompt(in.LastUserInput); !ok {
+		return false
+	}
+	_, enrolled := lookupActiveConv(in.ConversationID)
+	return !enrolled
 }
 
 func needsPreInvocationHook(convID string, wsPaths []string) bool {

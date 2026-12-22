@@ -165,6 +165,7 @@ var (
 		"conversationId", "rootConversationId", "parentConversationId",
 		"workspacePaths", "stepIdx", "invocationNum", "hookEventName",
 		"terminationReason", "continuationActive", "toolCall",
+		"lastUserInput", "artifactDirectoryPath", "promptSubmitUnixNano",
 	}
 	claudeHookEnvKeys = []string{
 		"CLAUDE_PROJECT_DIR",

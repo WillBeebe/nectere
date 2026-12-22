@@ -899,7 +899,13 @@
     sync(view());
   }
 
+  let unbindLifecycle = null;
+
   function bind() {
+    if (unbindLifecycle) {
+      unbindLifecycle();
+      unbindLifecycle = null;
+    }
     els = Object.create(null);
     prevNoteText = prevPlayText = prevLivePressed = prevLiveText = prevLiveHidden = prevCtrlDis = undefined;
     resetPaintCache();
@@ -988,10 +994,18 @@
         }
       }
     }
+    const onPageHide = () => { resumeLiveOnShow = false; hide(); };
     wasOccluded = isOccluded();
     document.addEventListener('visibilitychange', handleVisibility);
     root.addEventListener('nectere:host-visibility', handleVisibility);
-    root.addEventListener('pagehide', () => { resumeLiveOnShow = false; hide(); });
+    root.addEventListener('pagehide', onPageHide);
+    unbindLifecycle = () => {
+      dialog?.removeEventListener?.('close', close);
+      document.removeEventListener?.('visibilitychange', handleVisibility);
+      root.removeEventListener?.('nectere:host-visibility', handleVisibility);
+      root.removeEventListener?.('pagehide', onPageHide);
+    };
+    if (N.runPlayback) N.runPlayback._bound = true;
     if (root.location?.hash === '#ada-agents' && N.recording?.available()) open(N.recording.adaID);
   }
 

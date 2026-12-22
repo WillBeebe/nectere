@@ -427,3 +427,151 @@ func TestEventHub_CachedKnownSwarms(t *testing.T) {
 		t.Fatalf("expected reload after invalidate: ok=%v loads=%d", ok, loads.Load())
 	}
 }
+
+func TestEventHub_PublishNewSwarmImmediateAndZeroAlloc(t *testing.T) {
+	hub := newEventHub()
+	defer hub.Close()
+
+	if allocs := testing.AllocsPerRun(200, func() {
+		hub.PublishSwarm("swm-new", 1)
+		hub.PublishSwarmImmediate("swm-new", 1)
+	}); allocs != 0 {
+		t.Fatalf("zero-subscriber PublishSwarm/PublishSwarmImmediate allocs/op = %.2f, want 0", allocs)
+	}
+
+	sub, ok := hub.subscribe()
+	if !ok {
+		t.Fatal("subscribe failed")
+	}
+	defer hub.unsubscribe(sub)
+
+	drainPending := func() []sseEvent {
+		select {
+		case <-sub.urgent:
+		default:
+		}
+		select {
+		case <-sub.signal:
+		default:
+		}
+		return hub.drain(sub)
+	}
+
+	// Brand-new swarm events (boardSeq <= 2) must set Immediate=true and wake sub.urgent.
+	for _, seq := range []uint64{1, 2} {
+		hub.PublishSwarm("swm-fresh", seq)
+		select {
+		case <-sub.urgent:
+		default:
+			t.Fatalf("boardSeq=%d did not signal urgent", seq)
+		}
+		select {
+		case <-sub.signal:
+			t.Fatalf("boardSeq=%d unexpectedly signaled coalesced channel", seq)
+		default:
+		}
+		evs := drainPending()
+		if len(evs) != 1 || !evs[0].Immediate || evs[0].BoardSeq != seq {
+			t.Fatalf("boardSeq=%d drained = %+v, want Immediate=true", seq, evs)
+		}
+	}
+
+	// Meta targets remain coalesced even at boardSeq == 1.
+	for _, meta := range []string{"_workspace", "_history", "workspace:repo"} {
+		hub.PublishSwarm(meta, 1)
+		select {
+		case <-sub.signal:
+		default:
+			t.Fatalf("meta target %q should use coalesced signal", meta)
+		}
+		select {
+		case <-sub.urgent:
+			t.Fatalf("meta target %q must not bypass coalesce via urgent", meta)
+		default:
+		}
+		evs := drainPending()
+		if len(evs) != 1 || evs[0].Immediate {
+			t.Fatalf("meta target %q drained = %+v, want Immediate=false", meta, evs)
+		}
+	}
+
+	// Mature swarm updates (boardSeq >= 3) continue using coalesced signal unless Immediate requested.
+	hub.PublishSwarm("swm-mature", 3)
+	select {
+	case <-sub.signal:
+	default:
+		t.Fatal("boardSeq=3 should use coalesced signal")
+	}
+	evs := drainPending()
+	if len(evs) != 1 || evs[0].Immediate {
+		t.Fatalf("boardSeq=3 drained = %+v, want Immediate=false", evs)
+	}
+
+	hub.PublishSwarmImmediate("swm-mature", 5)
+	select {
+	case <-sub.urgent:
+	default:
+		t.Fatal("PublishSwarmImmediate should wake urgent")
+	}
+	evs = drainPending()
+	if len(evs) != 1 || !evs[0].Immediate || evs[0].BoardSeq != 5 {
+		t.Fatalf("PublishSwarmImmediate drained = %+v, want Immediate=true BoardSeq=5", evs)
+	}
+}
+
+func TestServer_NewSwarmSSENoCoalesce(t *testing.T) {
+	h := newServerTestHarness(t, false, func(c *Config) { c.Token = "tok-imm" })
+	h.Srv.events.mu.Lock()
+	h.Srv.events.coalesce = 5 * time.Second
+	h.Srv.events.ping = 30 * time.Second
+	h.Srv.events.ttl = 30 * time.Second
+	h.Srv.events.mu.Unlock()
+	ts := mustLiveServer(t, h.Handler)
+
+	resp, err := ts.Client().Get(ts.URL + "/api/events?token=tok-imm")
+	if err != nil {
+		t.Fatalf("GET /api/events: %v", err)
+	}
+	defer resp.Body.Close()
+
+	evCh := make(chan string, 8)
+	go func() {
+		buf := make([]byte, 4096)
+		var acc string
+		for {
+			n, err := resp.Body.Read(buf)
+			if n > 0 {
+				acc += string(buf[:n])
+				for idx := strings.Index(acc, "\n\n"); idx >= 0; idx = strings.Index(acc, "\n\n") {
+					frame := acc[:idx]
+					acc = acc[idx+2:]
+					if strings.HasPrefix(frame, "event: ") {
+						evCh <- frame
+					}
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	waitSub := time.Now().Add(time.Second)
+	for h.Srv.events.subCount.Load() == 0 && time.Now().Before(waitSub) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	start := time.Now()
+	h.Srv.events.PublishSwarmImmediate("swm-boot", 1)
+
+	select {
+	case frame := <-evCh:
+		if time.Since(start) >= time.Second {
+			t.Fatalf("immediate SSE waited for coalesce timer: %v", time.Since(start))
+		}
+		if !strings.Contains(frame, `"swarm_id":"swm-boot"`) || !strings.Contains(frame, `"board_seq":1`) {
+			t.Fatalf("unexpected frame: %q", frame)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for uncoalesced board_seq=1 SSE frame")
+	}
+}

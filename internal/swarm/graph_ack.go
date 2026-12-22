@@ -24,6 +24,9 @@ func (m *Manager) RecordGraphAck(id string, provisional bool) {
 	if ls.graphAcks&bit == 0 {
 		ls.graphAcks |= bit
 		telemetry.Default().GraphLaunch.Ack(time.Since(ls.graphLaunch), provisional, first)
+		if !ls.promptSubmit.IsZero() {
+			telemetry.Default().GraphLaunch.PromptToFirstAck(time.Since(ls.promptSubmit), first)
+		}
 	}
 	ls.mu.Unlock()
 }

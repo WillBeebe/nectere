@@ -7,7 +7,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/internal/cogitamus"
 )
@@ -159,4 +162,133 @@ func TestCogitamusRefinementGreedyParallelBatch(t *testing.T) {
 			"expected root parallel task %s unclaimed/ready: %+v", name, task)
 	}
 	wantTrue(t, f.verifyProofs(false).AllVerified, "signed proofs valid after multi-task parallel refinement")
+}
+
+type gatedMeshPeerStub struct {
+	cl1BaseFed
+	calls   atomic.Int32
+	entered atomic.Pointer[chan struct{}]
+	gate    atomic.Pointer[chan struct{}]
+	peers   atomic.Pointer[[]FederationPeerInfo]
+}
+
+func (s *gatedMeshPeerStub) ListFederationPeersForSwarm(ctx context.Context, _ FederationPeerQuery) ([]FederationPeerInfo, error) {
+	s.calls.Add(1)
+	if ep := s.entered.Load(); ep != nil && *ep != nil {
+		select {
+		case *ep <- struct{}{}:
+		default:
+		}
+	}
+	if gp := s.gate.Load(); gp != nil && *gp != nil {
+		select {
+		case <-*gp:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	if p := s.peers.Load(); p != nil {
+		return append([]FederationPeerInfo(nil), (*p)...), nil
+	}
+	return nil, nil
+}
+
+func TestManagerDAGComputeBudget_CachedMeshNonBlocking(t *testing.T) {
+	t.Setenv(EnvDAGPlanComputeFraction, "")
+
+	var clockMu sync.Mutex
+	curNow := time.Date(2026, 12, 21, 15, 0, 0, 0, time.UTC)
+	nowFn := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		curNow = curNow.Add(d)
+		clockMu.Unlock()
+	}
+	prevClock := meshBudgetClockFn.Swap(&nowFn)
+	t.Cleanup(func() { meshBudgetClockFn.Store(prevClock) })
+
+	h := newTestHarness(t)
+	h.mgr.SetMaxLocalActiveForTests(20)
+
+	stub := &gatedMeshPeerStub{}
+	initPeers := []FederationPeerInfo{
+		{Online: true, FreeSlots: 6},
+		{Online: false, State: "offline", FreeSlots: 10},
+		{State: "online", FreeSlots: 2},
+	}
+	stub.peers.Store(&initPeers)
+	entered1 := make(chan struct{}, 4)
+	stub.entered.Store(&entered1)
+	gate1 := make(chan struct{})
+	stub.gate.Store(&gate1)
+
+	h.mgr.mu.Lock()
+	h.mgr.federationDispatcher = stub
+	h.mgr.mu.Unlock()
+
+	// Cold miss: must return immediately (<50ms) with MeshFree=0 while probe runs async.
+	start := time.Now()
+	b1 := h.mgr.DAGComputeBudget(context.Background())
+	if elapsed := time.Since(start); elapsed >= 50*time.Millisecond {
+		t.Fatalf("cold DAGComputeBudget blocked %v waiting on mesh probe", elapsed)
+	}
+	wantEq(t, b1.LocalFree, 20, "cold local free")
+	wantEq(t, b1.MeshFree, 0, "cold non-blocking mesh free")
+
+	// Wait deterministically for the async probe to enter before testing coalescing.
+	select {
+	case <-entered1:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for async mesh probe to start")
+	}
+
+	// Second call while probe is still in flight coalesces without extra probe calls.
+	b2 := h.mgr.DAGComputeBudget(context.Background())
+	wantEq(t, b2.MeshFree, 0, "in-flight coalesced mesh free")
+	wantEq(t, int(stub.calls.Load()), 1, "single in-flight probe")
+
+	// Finish initial async probe; warm calls within TTL return cached count in <1ms.
+	close(gate1)
+	h.mgr.asyncWG.Wait()
+
+	advance(2 * time.Second)
+	warmGate := make(chan struct{}) // remains blocked to prove no probe runs on warm hit
+	stub.gate.Store(&warmGate)
+	bWarm := h.mgr.DAGComputeBudget(context.Background())
+	wantEq(t, bWarm.MeshFree, 8, "warm cached online mesh free slots (6+2)")
+	wantEq(t, bWarm.TotalAvailable, 28, "warm total available")
+	wantEq(t, bWarm.TargetParallelism, 14, "warm greedy parallelism")
+	wantEq(t, int(stub.calls.Load()), 1, "warm cache hit skips ListFederationPeersForSwarm")
+
+	// After TTL (>=10s), return stale cached value immediately and refresh asynchronously.
+	updatedPeers := []FederationPeerInfo{{Online: true, FreeSlots: 12}}
+	stub.peers.Store(&updatedPeers)
+	advance(dagComputeMeshCacheTTL + time.Second)
+
+	staleStart := time.Now()
+	bStale := h.mgr.DAGComputeBudget(context.Background())
+	if elapsed := time.Since(staleStart); elapsed >= 50*time.Millisecond {
+		t.Fatalf("stale DAGComputeBudget blocked %v waiting on refresh", elapsed)
+	}
+	wantEq(t, bStale.MeshFree, 8, "stale call serves previous cached mesh slots while refreshing")
+
+	close(warmGate)
+	h.mgr.asyncWG.Wait()
+	wantEq(t, int(stub.calls.Load()), 2, "stale call triggered one async refresh")
+
+	bFresh := h.mgr.DAGComputeBudget(context.Background())
+	wantEq(t, bFresh.MeshFree, 12, "updated cached mesh free slots after async refresh")
+	wantEq(t, bFresh.TotalAvailable, 32, "updated total available")
+	wantEq(t, bFresh.TargetParallelism, 16, "updated greedy parallelism")
+
+	// Clearing federationDispatcher invalidates cached mesh slots immediately.
+	h.mgr.mu.Lock()
+	h.mgr.federationDispatcher = nil
+	h.mgr.mu.Unlock()
+	bCleared := h.mgr.DAGComputeBudget(context.Background())
+	wantEq(t, bCleared.MeshFree, 0, "clearing federationDispatcher clears cached mesh free slots")
 }
