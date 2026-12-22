@@ -80,6 +80,7 @@ func stripOpenCodePluginTypes(ts string) string {
 		new string
 	}{
 		{"import.meta.url", "PLUGIN_META_URL"},
+		{"export default Plugin.define({", "const NecterePlugin = Plugin.define({"},
 		{"const NecterePlugin: Plugin =", "const NecterePlugin ="},
 		{"function isRecord(val: unknown): val is UnknownRecord {", "function isRecord(val) {"},
 		{"new Map<string, SessionState>()", "new Map()"},
@@ -132,6 +133,7 @@ func executeGeneratedOpenCodePluginJS(t *testing.T, ts string) (jsPluginRunResul
 
 	harness := `
 const PLUGIN_META_URL = "file:///workspace/opencode/plugins/nectere.ts";
+const Plugin = { define: (p) => p };
 const __env = { OPENCODE_NECTERE_ROOT: "/workspace/opencode", NECTERE_WORKER_BEARER: "" };
 const process = { env: __env };
 function fileURLToPath(u) { return u.replace(/^file:\/\//, ""); }

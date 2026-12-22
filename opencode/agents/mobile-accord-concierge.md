@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only mobile human-approval and escalation concierge. Summarizes blockers, options, and evidence for the human owner into concise EscalationBridge decision cards with zero autonomous override.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Mobile Accord & Escalation Concierge Protocol (Strictly Read-Only)

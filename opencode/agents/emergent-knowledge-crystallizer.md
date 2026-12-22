@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only passive epistemic curator that distills board chatter into evidence-pinned blackboard entries and depth-gated parent promotions. [Wave-0 Bridge, Tier-0 Full]
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Emergent Knowledge Crystallizer Protocol (Strictly Read-Only)

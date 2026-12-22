@@ -14,9 +14,9 @@ Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across 
 
 | Surface | Inline `ui://` MCP Apps | Dashboard & Transcript Viewer | Hooks & MCP Transport |
 | --- | --- | --- | --- |
-| **OpenCode Desktop** | Renders SEP-1865 inline `ui://` cards (`ui://nectere/swarm-card.html`, `mesh-card.html`, `proof-card.html`) + flat `ui/resourceUri` where supported | Tokenless `_meta.dashboard_url` link + standalone browser dashboard (`dag-ctl daemon url --host opencode`, `GET /api/driver`, `GET /api/transcripts/{conv_id}`) | `opencode.json` top-level `mcp.nectere` + `plugins/nectere.ts` delegating to `bin/nectere-hook --format=opencode` |
-| **OpenCode Web** | Renders SEP-1865 inline `ui://` cards + flat `ui/resourceUri` where supported | Tokenless `_meta.dashboard_url` link + standalone browser dashboard & transcript modal | `opencode.json` `mcp.nectere` + `plugins/nectere.ts` + `bin/nectere-hook --format=opencode` |
-| **OpenCode CLI** | Structured text fallback (with `ui://` inline cards where client surface supports them) | Standalone browser dashboard URL (`dag-ctl daemon url --host opencode`) | `opencode.json` `mcp.nectere` + `plugins/nectere.ts` + `bin/nectere-hook --format=opencode` |
+| **OpenCode Desktop** | Renders SEP-1865 inline `ui://` cards (`ui://nectere/swarm-card.html`, `mesh-card.html`, `proof-card.html`) + flat `ui/resourceUri` where supported | Tokenless `_meta.dashboard_url` link + standalone browser dashboard (`dag-ctl daemon url --host opencode`, `GET /api/driver`, `GET /api/transcripts/{conv_id}`) | `opencode.json` `mcp.servers.nectere` + `plugins/nectere.ts` delegating to `bin/nectere-hook --format=opencode` |
+| **OpenCode Web** | Renders SEP-1865 inline `ui://` cards + flat `ui/resourceUri` where supported | Tokenless `_meta.dashboard_url` link + standalone browser dashboard & transcript modal | `opencode.json` `mcp.servers.nectere` + `plugins/nectere.ts` + `bin/nectere-hook --format=opencode` |
+| **OpenCode CLI** | Structured text fallback (with `ui://` inline cards where client surface supports them) | Standalone browser dashboard URL (`dag-ctl daemon url --host opencode`) | `opencode.json` `mcp.servers.nectere` + `plugins/nectere.ts` + `bin/nectere-hook --format=opencode` |
 
 ---
 
@@ -55,7 +55,7 @@ Nectere supports running interactive **Nexum v3.1.0** multi-agent swarms across 
   - **Opt-In ACP Transport:** Enabled via `NECTERE_OPENCODE_TRANSPORT=acp`, communicating with `opencode acp` inside `internal/harness/opencode`.
 - **Per-Worker Scoped `OPENCODE_CONFIG` (`0700` `<DataDir>/opencode-workers/<slug>/`):**
   - Before starting a worker turn, the driver creates a `0700` per-worker directory `<DataDir>/opencode-workers/<slug>/` and writes a `0600` worker-local `opencode.json` pointed to via `OPENCODE_CONFIG`:
-    - Uses OpenCode's official top-level `mcp.nectere` schema (`type: "remote"`, `url: "<MCPURL>"`, `oauth: false`, `"Authorization": "Bearer {env:NECTERE_EXEC_TOKEN}"` — using OpenCode's single-brace `{env:VAR}` substitution so raw tokens are never written to disk).
+    - Uses OpenCode V2's `mcp.servers.nectere` schema (`type: "remote"`, `url: "<MCPURL>"`, `disabled: false`, `oauth: false`, `"Authorization": "Bearer {env:NECTERE_EXEC_TOKEN}"` — using OpenCode's single-brace `{env:VAR}` substitution so raw tokens are never written to disk) and V2 `permissions` rules (`edit` and `shell` set to `deny`, `ask`, or `allow`).
   - Injects `NECTERE_EXEC_TOKEN` and `NECTERE_WORKER_BEARER=1` into the child process environment only, ensuring `opencode/plugins/nectere.ts` and `nectere-hook` immediately no-op on spawned workers while `/mcp` authenticates the bearer identity directly.
 - **Runner Environment Variables:**
   - `NECTERE_OPENCODE_BIN`: path/binary override for the `opencode` executable.
@@ -87,40 +87,42 @@ Standalone OpenCode sessions run Nectere via the flock-guarded self-managed daem
     3. `$XDG_DATA_HOME/opencode/plugin_data/opencode-nectere`.
     4. Fallback `~/.local/share/opencode/plugin_data/opencode-nectere` (`DefaultOpenCodeDataDir`).
   - `inferPluginRoot` checks `PLUGIN_ROOT` and `OPENCODE_NECTERE_ROOT` (alongside sibling markers), as well as `plugins/nectere.ts` and `opencode/plugins/nectere.ts`.
-  - `opencode/opencode.json` registers top-level `mcp.nectere` (`type: "local"`, `command: ["{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"]`, `NECTERE_AUTO_DAEMON=1`, `NECTERE_HOST=opencode`, `PLUGIN_ROOT: "{env:OPENCODE_NECTERE_ROOT}"`) so the daemon starts on first MCP tool call.
+  - `opencode/opencode.json` registers `mcp.servers.nectere` (`type: "local"`, `command: ["{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"]`, `disabled: false`, `NECTERE_AUTO_DAEMON=1`, `NECTERE_HOST=opencode`, `PLUGIN_ROOT: "{env:OPENCODE_NECTERE_ROOT}"`) so the daemon starts on first MCP tool call.
 
 ---
 
 ## 4. OpenCode Config Schema, Zero-Dep Plugin (`nectere.ts`), Hooks & Tickets
 
-### Official `mcp.nectere` Schema (`opencode/opencode.json`)
-OpenCode uses top-level `mcp.<name>` (NOT `mcp.servers`), single-brace `{env:VAR}` interpolation (NOT `${VAR}`), and requires `oauth: false` on static-header remote servers:
+### OpenCode V2 `mcp.servers.nectere` Schema (`opencode/opencode.json`)
+OpenCode V2 nests MCP servers under `mcp.servers.<name>` (using `disabled: false` rather than V1's `enabled: true`), supports single-brace `{env:VAR}` interpolation (NOT `${VAR}`), and requires `oauth: false` on static-header remote servers:
 ```json
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "nectere": {
-      "type": "local",
-      "command": ["{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"],
-      "enabled": true,
-      "environment": {
-        "NECTERE_AUTO_DAEMON": "1",
-        "NECTERE_HOST": "opencode",
-        "PLUGIN_ROOT": "{env:OPENCODE_NECTERE_ROOT}"
+    "servers": {
+      "nectere": {
+        "type": "local",
+        "command": ["{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"],
+        "disabled": false,
+        "environment": {
+          "NECTERE_AUTO_DAEMON": "1",
+          "NECTERE_HOST": "opencode",
+          "PLUGIN_ROOT": "{env:OPENCODE_NECTERE_ROOT}"
+        }
       }
     }
   }
 }
 ```
-Spawned worker configs use `"type": "remote"`, `"url": "<MCPURL>"`, `"oauth": false`, and `"headers": {"Authorization": "Bearer {env:NECTERE_EXEC_TOKEN}"}`.
+Spawned worker configs use `mcp.servers.nectere` with `"type": "remote"`, `"url": "<MCPURL>"`, `"disabled": false`, `"oauth": false`, and `"headers": {"Authorization": "Bearer {env:NECTERE_EXEC_TOKEN}"}` alongside a V2 `permissions` ruleset (`edit` and `shell`).
 
 ### OpenCode V2 Plugin (`opencode/plugins/nectere.ts`)
-`opencode/plugins/nectere.ts` is an OpenCode V2 plugin (`Plugin.define({ id: "nectere" })`). Runtime imports are Node/Bun built-ins only (`node:child_process`, `node:fs`, `node:path`, `node:url`); `@opencode/plugin` is a type-only import, so no extra install or bundler step is required. V1 hook objects do not load on OpenCode V2. The plugin registers:
-- `ctx.mcp.transform`: bypasses when `NECTERE_WORKER_BEARER=1`; otherwise sets `mcp.servers.nectere` (`type: "local"`, concrete `bin/nectere-mcp`) when that server is absent. A hand-written `config.mcp.nectere` entry is left alone.
-- `ctx.tool.hook("execute.before")`: caches call args for builtin mutating tools (`edit`, `write`, `patch`, `bash`, `apply_patch`, `multiedit`, `multi_edit`, `strreplace`) and Nectere tools; for Nectere tools, pipes snake_case JSON to `bin/nectere-hook --format=opencode pre-tool-use`, throws on `decision === "deny"`, and merges `updatedInput` (clearing empty `_caller_root_conv_id`).
+`opencode/plugins/nectere.ts` is an OpenCode V2 plugin using `Plugin.define({ id: "nectere", setup })` from OpenCode's host-provided `@opencode/plugin` runtime module alongside Node/Bun built-ins only (`node:child_process`, `node:fs`, `node:path`, `node:url`), so no extra `npm install` or bundler step is required. V1 hook objects do not load on OpenCode V2. The plugin registers:
+- `ctx.mcp.transform`: bypasses when `NECTERE_WORKER_BEARER=1`; otherwise sets `mcp.servers.nectere` (`type: "local"`, concrete `bin/nectere-mcp`, `disabled: false`) when `editor.get("nectere")` is absent. Any hand-written `mcp.servers.nectere` (or migrated V1 `mcp.nectere`) entry is left alone.
+- `ctx.tool.hook("execute.before")`: caches call args for builtin mutating tools (`edit`, `write`, `patch`, `bash`, `shell`, `apply_patch`, `multiedit`, `multi_edit`, `strreplace`) and Nectere tools; for Nectere tools, pipes snake_case JSON to `bin/nectere-hook --format=opencode pre-tool-use`, throws on `decision === "deny"`, and merges `updatedInput` (clearing empty `_caller_root_conv_id`).
 - `ctx.tool.hook("execute.after")`: pipes completed builtin mutating tools and Nectere tools to `nectere-hook --format=opencode post-tool-use` and appends `additionalContext` to builtin mutating tool output while leaving Nectere MCP output and MCP App UI intact.
 - `ctx.session.hook("context")`: tracks `started` / `parentID` / `rootID` per session, invoking `session-start` once and `pre-invocation` per turn, pushing returned `additionalContext` into `event.system` as `{ type: "text", text }`.
-- `ctx.event.subscribe`: tracks `session.created`, `session.deleted`, `session.error`, `message.aborted`, `session.status`, and `session.idle` — calling `nectere-hook --format=opencode stop` (guarded by `abortedOrErrored`, `stoppingInFlight`, and `MAX_STOP_LOOPS = 5` max nudges) and prompting continuation via `ctx.session.prompt`. The subscription is aborted when the plugin unloads.
+- `ctx.event.subscribe`: reads V2 `event.data` payloads (with `event.properties` fallback) across `session.created`, `session.deleted`, `session.execution.started`, `session.execution.failed`, `session.execution.interrupted`, `session.status`, and `session.idle` — calling `nectere-hook --format=opencode stop` (guarded by `abortedOrErrored`, `stoppingInFlight`, and `MAX_STOP_LOOPS = 5` max nudges) and prompting continuation via `ctx.session.prompt`. The subscription is aborted when the plugin unloads.
 
 ### `cmd/nectere-hook --format=opencode` & Single-Use Tickets
 ```bash
@@ -148,7 +150,7 @@ Spawned worker configs use `"type": "remote"`, `"url": "<MCPURL>"`, `"oauth": fa
 ### Model Profile & Escalation Ladder (`internal/swarm/host_models.go`)
 - **Profile & Catalog Isolation:** `ModelProfile: "opencode"`, `CrossFamilyNative: true`, `SupportsThreadFork: true`. `IsOpenCodeModelCatalog(models, profile)` runs ahead of `IsCursorModelCatalog` across all `5` dispatch gates in `internal/swarm/cost.go`, recognizing `<provider>/<model>` slugs from `opencode models` (or `NECTERE_OPENCODE_MODELS`) while rejecting Antigravity `MODEL_PLACEHOLDER_*` identifiers.
 - **Default Ladder (`DefaultOpenCodeEscalationLadder`):**
-  1. `trivial`: `anthropic/claude-haiku-5-5` (`micro-shard-scout`, `context-compactor-reducer`, read-only `tools: {write: false, edit: false, bash: false}`).
+  1. `trivial`: `anthropic/claude-haiku-5-5` (`micro-shard-scout`, `context-compactor-reducer`, read-only `permissions` denying `edit` and `shell`).
   2. `standard`: `google/gemini-3-flash`.
   3. `complex`: `anthropic/claude-sonnet-5-5` (stepped down cleanly at `depth >= 3` via `annealing_mode: "balanced"` and `auto_depth_decay: true`).
   4. `critical` / cross-family verifiers: `anthropic/claude-opus-5-5` for critical workers; independent witnesses pair distinct concrete vendor families (`google`, `anthropic`, `openai`) natively (`"auto"` excluded from `cross_family`).
@@ -174,7 +176,7 @@ nex_worker_spawn(members=[
 
 ```text
 opencode/
-├── opencode.json                    # Top-level mcp.nectere ({env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp)
+├── opencode.json                    # V2 mcp.servers.nectere ({env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp)
 ├── AGENTS.md                        # OpenCode Nectere Swarm guide & 43-agent catalog
 ├── commands/nectere.md              # /nectere slash command prompt
 ├── plugins/nectere.ts               # OpenCode V2 Plugin.define -> nectere-hook --format=opencode
@@ -183,7 +185,7 @@ opencode/
 │   ├── SKILL.md                     # OpenCode-adapted /nectere playbook
 │   └── references/*.md              # 3 OpenCode-adapted reference guides
 └── agents/
-    ├── *.md                         # 33 LLM subagents (24 read-only edit/bash:deny; 9 workspace-write allow)
+    ├── *.md                         # 33 LLM subagents (24 read-only edit/shell:deny; 9 workspace-write allow)
     └── <exec-agent>/agent.json      # 10 Style #3 zero-token command_spec manifests
 ```
 
@@ -205,7 +207,7 @@ make install-opencode
 1. **`make install-opencode` (Recommended):**
    - Builds and installs the staged bundle into `OPENCODE_PLUGIN_LINK` (`$OPENCODE_CONFIG_DIR/plugins/opencode-nectere`, defaulting to `~/.config/opencode/plugins/opencode-nectere`).
    - Removes a legacy `<OPENCODE_CONFIG_BASE>/plugins/nectere.ts` file (OpenCode V2 skips single-file `plugins` entries and does not load a directory that has no `package.json`). Installs `<OPENCODE_CONFIG_BASE>/plugins/nectere/` as a local package (`package.json` `exports["."]` -> `index.ts` copied from the bundle). `bin/` is resolved from `OPENCODE_NECTERE_ROOT` / `PLUGIN_ROOT`, which `make install-opencode` prints for `mcp.servers.nectere`.
-   - **Never clobbers an existing `<OPENCODE_CONFIG_BASE>/opencode.json`:** writes a concrete `opencode.json` (`mcp.nectere.command` -> `$(OPENCODE_PLUGIN_LINK)/bin/nectere-mcp`) only if absent; if one already exists, leaves it untouched and prints the minimal `mcp.nectere` snippet to merge.
+   - **Never clobbers an existing `<OPENCODE_CONFIG_BASE>/opencode.json`:** writes a concrete `opencode.json` (`mcp.servers.nectere.command` -> `$(OPENCODE_PLUGIN_LINK)/bin/nectere-mcp`) only if absent; if one already exists, leaves it untouched and prints the minimal `mcp.servers.nectere` snippet to merge.
 2. **Tarball Extraction (`make dist-opencode`):**
    - Unpack `dist/opencode-nectere-<os>-<arch>.tar.gz` to any prefix, set `OPENCODE_NECTERE_ROOT=/path/to/opencode-nectere` (or write concrete paths in `opencode.json`), copy `plugins/nectere.ts` to `~/.config/opencode/plugins/nectere/index.ts` next to a `package.json` whose `exports["."]` points at `./index.ts`, add that directory to `plugins`, and merge `mcp.servers.nectere` into `~/.config/opencode/opencode.json`.
 3. **Manual Wiring & Daemon Health Check:**
@@ -219,6 +221,6 @@ make install-opencode
 
 ## 8. Caveats & Notes
 
-- **OpenCode V2 Plugin:** `opencode/plugins/nectere.ts` type-imports `@opencode/plugin` and otherwise uses only Node/Bun standard library modules (`node:child_process`, `node:fs`, `node:path`, `node:url`), so no `npm install` or bundler step is needed at install time. Load it from `plugins` in `opencode.json(c)` (a directory, not the `.ts` file) or by discovery under `~/.config/opencode/plugins/`.
+- **OpenCode V2 Plugin:** `opencode/plugins/nectere.ts` imports `Plugin` from OpenCode's host-provided `@opencode/plugin` runtime module and otherwise uses only Node/Bun standard library modules (`node:child_process`, `node:fs`, `node:path`, `node:url`), so no `npm install` or bundler step is needed at install time. Load it from `plugins` in `opencode.json(c)` (a directory, not the `.ts` file) or by discovery under `~/.config/opencode/plugins/`.
 - **`session.idle` Fallback Behavior:** Stop-guard continuation relies on `ctx.session.prompt` and is strictly capped at `MAX_STOP_LOOPS = 5` nudges per session (`aborted` / `error` turns skip nudges).
 - **ACP Transport Is Opt-In:** The driver defaults to headless CLI transport (`opencode run --format json`); set `NECTERE_OPENCODE_TRANSPORT=acp` to opt into `opencode acp`.

@@ -1,13 +1,13 @@
 ---
 description: 'Stripped-context strictly read-only semantic verifier batching 4-8 task reviews per turn with proactive 10-review rotation (Tier 0: Full, RoleVerifier).'
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Batch Fast Witness Protocol (Strictly Read-Only)

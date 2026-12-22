@@ -160,7 +160,7 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 	rvRaw := mustReadFile(t, filepath.Join(root, ".runtime_version"))
 	wantVer := strings.TrimSpace(string(rvRaw))
 
-	// 1. Validate opencode/opencode.json (top-level mcp.nectere, NOT mcp.servers / mcpServers).
+	// 1. Validate opencode/opencode.json (OpenCode V2 mcp.servers.nectere, NOT legacy top-level mcp.nectere / mcpServers).
 	cfgRaw := mustReadFile(t, filepath.Join(opencodeDir, "opencode.json"))
 	if bytes.Contains(cfgRaw, []byte(`\u0026`)) {
 		t.Fatalf("opencode/opencode.json should not HTML-escape '&'")
@@ -172,14 +172,25 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 		t.Fatalf("parse raw opencode.json: %v", err)
 	}
 	if _, hasLegacy := rawMap["mcpServers"]; hasLegacy {
-		t.Fatalf("opencode/opencode.json must NOT use mcpServers; expected top-level mcp.nectere")
+		t.Fatalf("opencode/opencode.json must NOT use mcpServers; expected mcp.servers.nectere")
 	}
 	mcpMap, ok := rawMap["mcp"].(map[string]any)
 	if !ok {
 		t.Fatalf("opencode/opencode.json missing top-level mcp object: %#v", rawMap)
 	}
-	if _, hasNestedServers := mcpMap["servers"]; hasNestedServers {
-		t.Fatalf("opencode/opencode.json must NOT nest mcp.servers; expected mcp.nectere directly")
+	if _, hasLegacyFlat := mcpMap["nectere"]; hasLegacyFlat {
+		t.Fatalf("opencode/opencode.json must NOT place nectere directly under mcp; expected V2 mcp.servers.nectere")
+	}
+	serversMap, ok := mcpMap["servers"].(map[string]any)
+	if !ok {
+		t.Fatalf("opencode/opencode.json missing V2 mcp.servers object: %#v", mcpMap)
+	}
+	rawNectere, ok := serversMap["nectere"].(map[string]any)
+	if !ok {
+		t.Fatalf("opencode/opencode.json missing mcp.servers.nectere: %#v", serversMap)
+	}
+	if _, hasLegacyEnabled := rawNectere["enabled"]; hasLegacyEnabled {
+		t.Fatalf("opencode/opencode.json mcp.servers.nectere must NOT use V1 enabled; use V2 disabled")
 	}
 
 	var cfg opencodeConfig
@@ -189,17 +200,17 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 	if cfg.Schema != "https://opencode.ai/config.json" {
 		t.Fatalf("unexpected $schema %q", cfg.Schema)
 	}
-	srv, ok := cfg.MCP["nectere"]
+	srv, ok := cfg.MCP.Servers["nectere"]
 	if !ok {
-		t.Fatalf("opencode/opencode.json missing mcp.nectere")
+		t.Fatalf("opencode/opencode.json missing mcp.servers.nectere")
 	}
 	if srv.Type != "local" ||
-		!srv.Enabled ||
+		srv.Disabled ||
 		!slices.Equal(srv.Command, []string{"{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"}) ||
 		srv.Environment["NECTERE_HOST"] != "opencode" ||
 		srv.Environment["NECTERE_AUTO_DAEMON"] != "1" ||
 		srv.Environment["PLUGIN_ROOT"] != "{env:OPENCODE_NECTERE_ROOT}" {
-		t.Fatalf("unexpected mcp.nectere entry: %+v", srv)
+		t.Fatalf("unexpected mcp.servers.nectere entry: %+v", srv)
 	}
 
 	// 2. Validate opencode/plugins/nectere.ts.
@@ -224,7 +235,7 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 	assertNoOpenCodeLeaks(t, "opencode/AGENTS.md", agentsMD)
 	for _, want := range []string{
 		"Nectere v" + wantVer,
-		"mcp.nectere",
+		"mcp.servers.nectere",
 		"NECTERE_HOST=opencode",
 		"NECTERE_WORKER_BEARER=1",
 		"DefaultOpenCodeEscalationLadder",
@@ -287,7 +298,7 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 func assertValidOpenCodePluginTS(t *testing.T, ts string) {
 	t.Helper()
 
-	// Runtime imports are Node built-ins only. @opencode/plugin is type-only.
+	// Runtime imports are Node built-ins and OpenCode's host-provided @opencode/plugin only.
 	for _, m := range tsImportRe.FindAllStringSubmatch(ts, -1) {
 		spec := strings.TrimSpace(m[1])
 		if strings.HasPrefix(spec, "node:") || spec == "@opencode/plugin" {
@@ -295,8 +306,11 @@ func assertValidOpenCodePluginTS(t *testing.T, ts string) {
 		}
 		t.Fatalf("opencode/plugins/nectere.ts must not import external dependency %q", spec)
 	}
-	if !strings.Contains(ts, `import type { Plugin } from "@opencode/plugin"`) {
-		t.Fatalf("opencode/plugins/nectere.ts must type-import @opencode/plugin")
+	if !strings.Contains(ts, `import { Plugin } from "@opencode/plugin"`) {
+		t.Fatalf("opencode/plugins/nectere.ts must import Plugin from @opencode/plugin")
+	}
+	if !strings.Contains(ts, "export default Plugin.define({") {
+		t.Fatalf("opencode/plugins/nectere.ts must export default Plugin.define({...})")
 	}
 	for _, m := range tsRequireRe.FindAllStringSubmatch(ts, -1) {
 		spec := strings.TrimSpace(m[1])
@@ -322,7 +336,8 @@ func assertValidOpenCodePluginTS(t *testing.T, ts string) {
 	requiredSnippets := []string{
 		"import.meta.url",
 		"NECTERE_WORKER_BEARER",
-		"config.mcp.nectere",
+		`editor.get("nectere")`,
+		"isRecord(event.data)",
 		`"execute.before"`,
 		`"execute.after"`,
 		`session.hook("context"`,
@@ -338,6 +353,9 @@ func assertValidOpenCodePluginTS(t *testing.T, ts string) {
 		`"stop"`,
 		"session.created",
 		"session.deleted",
+		"session.execution.started",
+		"session.execution.failed",
+		"session.execution.interrupted",
 		"session.idle",
 		"ctx.session.prompt",
 		"MAX_STOP_LOOPS = 5",
@@ -351,6 +369,7 @@ func assertValidOpenCodePluginTS(t *testing.T, ts string) {
 		`"write"`,
 		`"patch"`,
 		`"bash"`,
+		`"shell"`,
 	}
 	for _, snippet := range requiredSnippets {
 		if !strings.Contains(ts, snippet) {
@@ -434,12 +453,11 @@ func TestGeneratedOpenCodeAgents_MDsAndExecRegistry(t *testing.T) {
 		}
 	}
 
-	// Verify all 33 LLM .md agents have strict frontmatter keys {description, mode, tools, permission}.
+	// Verify all 33 LLM .md agents have strict OpenCode V2 frontmatter keys {description, mode, permissions}.
 	allowedKeys := map[string]bool{
 		"description": true,
 		"mode":        true,
-		"tools":       true,
-		"permission":  true,
+		"permissions": true,
 	}
 	var roCount, rwCount int
 	bySlug := make(map[string]opencodeAgentFrontmatter, len(llmSlugs))
@@ -469,17 +487,23 @@ func TestGeneratedOpenCodeAgents_MDsAndExecRegistry(t *testing.T) {
 		if strings.TrimSpace(fm.Description) == "" || fm.Mode != "subagent" {
 			t.Fatalf("%s invalid description/mode: %+v", path, fm)
 		}
-		if !fm.Tools.Write && !fm.Tools.Edit && !fm.Tools.Bash {
-			if fm.Permission.Edit != "deny" || fm.Permission.Bash != "deny" {
-				t.Fatalf("%s read-only role must set permission edit/bash=deny, got %+v", path, fm.Permission)
+		effects := make(map[string]string, len(fm.Permissions))
+		for _, rule := range fm.Permissions {
+			if rule.Resource != "*" {
+				t.Fatalf("%s unexpected permission resource %+v", path, rule)
 			}
+			effects[rule.Action] = rule.Effect
+		}
+		if len(fm.Permissions) != 2 || effects["edit"] == "" || effects["shell"] == "" || effects["edit"] != effects["shell"] {
+			t.Fatalf("%s inconsistent V2 permissions ruleset: %+v", path, fm.Permissions)
+		}
+		switch effects["edit"] {
+		case "deny":
 			roCount++
-		} else {
-			if !fm.Tools.Write || !fm.Tools.Edit || !fm.Tools.Bash ||
-				fm.Permission.Edit != "allow" || fm.Permission.Bash != "allow" {
-				t.Fatalf("%s writable role inconsistent tools/permission: %+v", path, fm)
-			}
+		case "allow":
 			rwCount++
+		default:
+			t.Fatalf("%s unexpected V2 permission effect %q", path, effects["edit"])
 		}
 		assertNoOpenCodeLeaks(t, path, fm.Description+"\n"+body)
 		bySlug[slug] = fm
@@ -488,8 +512,8 @@ func TestGeneratedOpenCodeAgents_MDsAndExecRegistry(t *testing.T) {
 	if roCount != 24 || rwCount != 9 {
 		t.Fatalf("readonly distribution ro=%d rw=%d, want 24/9", roCount, rwCount)
 	}
-	if bySlug["nexum-verifier"].Permission.Edit != "deny" || bySlug["nexum-worker"].Permission.Edit != "allow" {
-		t.Fatalf("unexpected permissions: verifier=%+v worker=%+v", bySlug["nexum-verifier"].Permission, bySlug["nexum-worker"].Permission)
+	if bySlug["nexum-verifier"].Permissions[0].Effect != "deny" || bySlug["nexum-worker"].Permissions[0].Effect != "allow" {
+		t.Fatalf("unexpected permissions: verifier=%+v worker=%+v", bySlug["nexum-verifier"].Permissions, bySlug["nexum-worker"].Permissions)
 	}
 	if !strings.Contains(string(mustReadFile(t, filepath.Join(opencodeAgentsDir, "nexum-worker.md"))), "## Peer Workspace Bus") {
 		t.Fatalf("nexum-worker.md missing Peer Workspace Bus section from agents_portable")

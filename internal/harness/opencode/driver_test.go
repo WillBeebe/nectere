@@ -419,7 +419,7 @@ func TestMCPScopePermissionsSymlinkGuardsAndCleanup(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
-	// 1. Worker (yolo) gets edit/write/bash = allow + scoped mcp.nectere.
+	// 1. Worker (yolo) gets V2 permissions (edit/shell = allow) + scoped V2 mcp.servers.nectere.
 	workerDir, err := drv.prepareWorkerConfigDir("ses_worker_1", drv.cfg.MCPURL, false)
 	if err != nil {
 		t.Fatalf("prepareWorkerConfigDir(worker) err = %v", err)
@@ -441,35 +441,57 @@ func TestMCPScopePermissionsSymlinkGuardsAndCleanup(t *testing.T) {
 		t.Fatalf("raw secret leaked to disk in opencode.json: %s", rawCfg)
 	}
 
+	type permRule struct {
+		Action   string `json:"action"`
+		Resource string `json:"resource"`
+		Effect   string `json:"effect"`
+	}
 	var parsed struct {
-		MCP struct {
-			Nectere struct {
-				Type    string            `json:"type"`
-				URL     string            `json:"url"`
-				Enabled bool              `json:"enabled"`
-				OAuth   *bool             `json:"oauth"`
-				Headers map[string]string `json:"headers"`
-			} `json:"nectere"`
+		Schema string `json:"$schema"`
+		MCP    struct {
+			Servers struct {
+				Nectere struct {
+					Type     string            `json:"type"`
+					URL      string            `json:"url"`
+					Disabled *bool             `json:"disabled"`
+					OAuth    *bool             `json:"oauth"`
+					Headers  map[string]string `json:"headers"`
+				} `json:"nectere"`
+			} `json:"servers"`
 		} `json:"mcp"`
-		Permission map[string]string `json:"permission"`
+		Permissions []permRule `json:"permissions"`
 	}
 	if err := json.Unmarshal(rawCfg, &parsed); err != nil {
 		t.Fatalf("unmarshal opencode.json: %v", err)
 	}
-	if parsed.MCP.Nectere.Type != "remote" ||
-		parsed.MCP.Nectere.URL != "http://127.0.0.1:44123/mcp" ||
-		!parsed.MCP.Nectere.Enabled ||
-		parsed.MCP.Nectere.OAuth == nil || *parsed.MCP.Nectere.OAuth ||
-		parsed.MCP.Nectere.Headers["Authorization"] != "Bearer {env:NECTERE_EXEC_TOKEN}" {
-		t.Fatalf("unexpected mcp.nectere block: %+v", parsed.MCP.Nectere)
+	if parsed.Schema != "https://opencode.ai/config.json" {
+		t.Fatalf("unexpected $schema %q", parsed.Schema)
 	}
-	for _, k := range []string{"edit", "write", "bash"} {
-		if parsed.Permission[k] != "allow" {
-			t.Fatalf("worker permission[%q] = %q, want allow", k, parsed.Permission[k])
+	if parsed.MCP.Servers.Nectere.Type != "remote" ||
+		parsed.MCP.Servers.Nectere.URL != "http://127.0.0.1:44123/mcp" ||
+		parsed.MCP.Servers.Nectere.Disabled == nil || *parsed.MCP.Servers.Nectere.Disabled ||
+		parsed.MCP.Servers.Nectere.OAuth == nil || *parsed.MCP.Servers.Nectere.OAuth ||
+		parsed.MCP.Servers.Nectere.Headers["Authorization"] != "Bearer {env:NECTERE_EXEC_TOKEN}" {
+		t.Fatalf("unexpected mcp.servers.nectere block: %+v", parsed.MCP.Servers.Nectere)
+	}
+	assertPermEffects := func(label string, rules []permRule, want string) {
+		t.Helper()
+		got := make(map[string]string, len(rules))
+		for _, r := range rules {
+			if r.Resource != "*" {
+				t.Fatalf("%s unexpected permission resource: %+v", label, r)
+			}
+			got[r.Action] = r.Effect
+		}
+		for _, action := range []string{"edit", "shell"} {
+			if got[action] != want {
+				t.Fatalf("%s permissions[%q] = %q, want %q (all=%+v)", label, action, got[action], want, rules)
+			}
 		}
 	}
+	assertPermEffects("worker", parsed.Permissions, "allow")
 
-	// 2. Read-only verifier gets edit/write/bash = deny.
+	// 2. Read-only verifier gets V2 permissions (edit/shell = deny).
 	roDir, err := drv.prepareWorkerConfigDir("ses_ver_1", drv.cfg.MCPURL, true)
 	if err != nil {
 		t.Fatalf("prepareWorkerConfigDir(ro) err = %v", err)
@@ -478,15 +500,11 @@ func TestMCPScopePermissionsSymlinkGuardsAndCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	parsed.Permission = nil
+	parsed.Permissions = nil
 	if err := json.Unmarshal(rawRO, &parsed); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"edit", "write", "bash"} {
-		if parsed.Permission[k] != "deny" {
-			t.Fatalf("readonly permission[%q] = %q, want deny", k, parsed.Permission[k])
-		}
-	}
+	assertPermEffects("readonly", parsed.Permissions, "deny")
 
 	// 3. Symlink guards: refuse symlink worker dir and symlink opencode.json.
 	symWorkerDir := filepath.Join(drv.workerConfigRoot(), safeWorkerDirSlug("ses_sym_dir"))
@@ -551,7 +569,13 @@ func TestSessionsForkReadOnlyTurnSerializationAndInstructions(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(pluginRoot, "opencode", "agents"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(pluginRoot, "opencode", "agents", "from-opencode.md"), []byte("---\npermission:\n  edit: deny\n  write: deny\n  bash: deny\n---\nFrom opencode/agents.\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(pluginRoot, "opencode", "agents", "from-opencode.md"), []byte("---\npermissions:\n  - action: edit\n    resource: \"*\"\n    effect: deny\n  - action: shell\n    resource: \"*\"\n    effect: deny\n---\nFrom opencode/agents.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginRoot, "opencode", "agents", "from-opencode-rw.md"), []byte("---\npermissions:\n  - action: edit\n    resource: \"*\"\n    effect: allow\n  - action: shell\n    resource: \"*\"\n    effect: allow\n---\nWritable V2 agent.\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(pluginRoot, "opencode", "agents", "from-opencode-legacy.md"), []byte("---\npermission:\n  edit: deny\n  write: deny\n  bash: deny\n---\nLegacy V1 read-only agent.\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(filepath.Join(pluginRoot, "agents", "from-agents-yaml"), 0o700); err != nil {
@@ -627,6 +651,15 @@ func TestSessionsForkReadOnlyTurnSerializationAndInstructions(t *testing.T) {
 		if got := drv.resolveAgentInstructions(name); got != want {
 			t.Fatalf("resolveAgentInstructions(%q) = %q, want %q", name, got, want)
 		}
+	}
+	if !drv.isAgentReadOnly("from-opencode", nil) {
+		t.Fatal("expected V2 permissions deny agent from-opencode to be read-only")
+	}
+	if drv.isAgentReadOnly("from-opencode-rw", nil) {
+		t.Fatal("expected V2 permissions allow agent from-opencode-rw to be writable")
+	}
+	if !drv.isAgentReadOnly("from-opencode-legacy", nil) {
+		t.Fatal("expected legacy V1 permission deny agent from-opencode-legacy to remain read-only")
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)

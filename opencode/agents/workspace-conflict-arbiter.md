@@ -1,13 +1,13 @@
 ---
 description: 'Strictly read-only Peer Workspace Bus and interface_reservation arbiter configured for OpenCode standard execution (google/gemini-3-flash tier) (Tier 0: Full). Coordinates concurrent repo edits, reserves shared interfaces, advises worktree escalation, and never mutates files or witness lists.'
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Workspace Conflict Arbiter Protocol

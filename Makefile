@@ -715,7 +715,7 @@ install-opencode:
 			'import json, os, sys' \
 			'cfg_path, plugin_root = sys.argv[1], os.path.abspath(sys.argv[2])' \
 			'os.makedirs(os.path.dirname(os.path.abspath(cfg_path)), exist_ok=True)' \
-			'doc = {"$$schema": "https://opencode.ai/config.json", "mcp": {"servers": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}}' \
+			'doc = {"$$schema": "https://opencode.ai/config.json", "mcp": {"servers": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "disabled": False, "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}}' \
 			'with open(cfg_path, "w", encoding="utf-8") as f:' \
 			'    json.dump(doc, f, indent=2)' \
 			'    f.write("\n")' \
@@ -726,7 +726,7 @@ install-opencode:
 		printf '%s\n' \
 			'import json, os, sys' \
 			'plugin_root = os.path.abspath(sys.argv[1])' \
-			'snippet = {"mcp": {"servers": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}}' \
+			'snippet = {"mcp": {"servers": {"nectere": {"type": "local", "command": [os.path.join(plugin_root, "bin", "nectere-mcp")], "disabled": False, "environment": {"NECTERE_AUTO_DAEMON": "1", "NECTERE_HOST": "opencode", "OPENCODE_NECTERE_ROOT": plugin_root, "PLUGIN_ROOT": plugin_root}}}}}' \
 			'print(json.dumps(snippet, indent=2))' \
 			| python3 - "$(OPENCODE_PLUGIN_LINK)"; \
 	fi

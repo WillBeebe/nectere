@@ -1,16 +1,18 @@
 {
   "$schema": "https://opencode.ai/config.json",
   "mcp": {
-    "nectere": {
-      "type": "local",
-      "command": [
-        "{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"
-      ],
-      "enabled": true,
-      "environment": {
-        "NECTERE_AUTO_DAEMON": "1",
-        "NECTERE_HOST": "opencode",
-        "PLUGIN_ROOT": "{env:OPENCODE_NECTERE_ROOT}"
+    "servers": {
+      "nectere": {
+        "type": "local",
+        "command": [
+          "{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"
+        ],
+        "disabled": false,
+        "environment": {
+          "NECTERE_AUTO_DAEMON": "1",
+          "NECTERE_HOST": "opencode",
+          "PLUGIN_ROOT": "{env:OPENCODE_NECTERE_ROOT}"
+        }
       }
     }
   }

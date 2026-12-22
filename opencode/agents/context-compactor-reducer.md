@@ -1,13 +1,13 @@
 ---
 description: 'Logarithmic fan-in map-reduce compactor folding <=8 bounded artifacts into SHA-256-indexed multi-slot digests and depth-gated parent blackboard contracts (Tier 0: Full, RoleWorker).'
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Context Compactor Reducer Protocol (Read-Only)

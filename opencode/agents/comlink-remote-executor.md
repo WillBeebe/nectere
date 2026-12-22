@@ -1,13 +1,13 @@
 ---
 description: E2EE Comlink v2 remote execution worker [Core-20 Tier-0 Explicit-Peer]. Runs sandboxed tasks in detached remote worktrees with code_sync_out and test_transcript deliverables.
 mode: subagent
-tools:
-  write: true
-  edit: true
-  bash: true
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: '*'
+    effect: allow
+  - action: shell
+    resource: '*'
+    effect: allow
 ---
 
 # Comlink Remote Executor Protocol (Sandboxed E2EE Worker)

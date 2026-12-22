@@ -1,13 +1,13 @@
 ---
 description: Autonomous Zero-HITL DAG supervisor and witness judge. Answers intercepted worker/swarm questions, resolves policy escalations, and evaluates node outputs against acceptance criteria to keep sessions moving until the goal is reached.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Autonomous DAG Coordinator & Witness Mandate

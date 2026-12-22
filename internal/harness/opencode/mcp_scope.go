@@ -20,22 +20,22 @@ func safeWorkerDirSlug(convID string) string {
 
 // prepareWorkerConfigDir creates a 0700 per-worker directory under
 // <DataDir>/opencode-workers/<slug>/ with symlink guards and atomically writes
-// a 0600 opencode.json containing top-level mcp.nectere (referencing
-// {env:NECTERE_EXEC_TOKEN}, never raw tokens on disk) and permission lockdown
-// (edit/write/bash deny for read-only vs allow for yolo).
+// a 0600 OpenCode V2 opencode.json containing mcp.servers.nectere (referencing
+// {env:NECTERE_EXEC_TOKEN}, never raw tokens on disk) and a V2 permissions
+// ruleset (edit/shell deny for read-only vs allow for yolo).
 func (d *Driver) prepareWorkerConfigDir(convID, mcpURL string, readOnly bool) (string, error) {
 	workerDir, err := harness.PrepareWorkerConfigDir(d.cfg, opencodeWorkersSubdir, convID)
 	if err != nil {
 		return "", fmt.Errorf("opencode: %w", err)
 	}
 
-	mcpMap := map[string]any{}
+	servers := map[string]any{}
 	if mcpURL = strings.TrimSpace(mcpURL); mcpURL != "" {
-		mcpMap["nectere"] = map[string]any{
-			"type":    "remote",
-			"url":     mcpURL,
-			"enabled": true,
-			"oauth":   false,
+		servers["nectere"] = map[string]any{
+			"type":     "remote",
+			"url":      mcpURL,
+			"disabled": false,
+			"oauth":    false,
 			"headers": map[string]any{
 				"Authorization": "Bearer {env:NECTERE_EXEC_TOKEN}",
 			},
@@ -50,11 +50,13 @@ func (d *Driver) prepareWorkerConfigDir(convID, mcpURL string, readOnly bool) (s
 	}
 
 	doc := map[string]any{
-		"mcp": mcpMap,
-		"permission": map[string]any{
-			"edit":  permValue,
-			"write": permValue,
-			"bash":  permValue,
+		"$schema": "https://opencode.ai/config.json",
+		"mcp": map[string]any{
+			"servers": servers,
+		},
+		"permissions": []map[string]any{
+			{"action": "edit", "resource": "*", "effect": permValue},
+			{"action": "shell", "resource": "*", "effect": permValue},
 		},
 	}
 

@@ -1,13 +1,13 @@
 ---
 description: 'Pipelined isolated-worktree patch integrator performing conflict-graph-ordered rebasing, bisect-safe batched testing, and atomic merge reporting (Tier 0: MVP, RoleOperator).'
 mode: subagent
-tools:
-  write: true
-  edit: true
-  bash: true
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: '*'
+    effect: allow
+  - action: shell
+    resource: '*'
+    effect: allow
 ---
 
 # Worktree Merge-Train Protocol

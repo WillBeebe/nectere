@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only Wave-2 verifier auditing L0-L5 steering budgets, constitutional locks, separation-of-duties invariants, and sealed Accord rules without mutating repository state (Wave 2, RoleVerifier).
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Constitutional Invariant Guardian Protocol (Wave 2, Strictly Read-Only)

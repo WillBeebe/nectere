@@ -1,13 +1,13 @@
 ---
 description: 'Competitive hypothesis-racing director configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier) (Tier 0: Full). Runs K<=4 parallel probe-gated child worktree swarms, prunes falsified branches early, merges the winning worktree, and publishes falsified hazards.'
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Hypothesis Tournament Director Protocol

@@ -1,13 +1,13 @@
 ---
 description: Experimentation lifecycle operator running periodic dag-ctl exp evaluate --json checks, safe --apply ramps/bakes/rollbacks/kills, mandatory human approval gates before graduation, bounded graduation /nectere coding swarms, dag-ctl exp epoch bump, and canary rolling hot-swap rollouts.
 mode: subagent
-tools:
-  write: true
-  edit: true
-  bash: true
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: '*'
+    effect: allow
+  - action: shell
+    resource: '*'
+    effect: allow
 ---
 
 # Experimentation Lifecycle Operator Protocol

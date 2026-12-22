@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only multi-repo release DAG and Peer Workspace Bus choreography conductor (Wave-0 Bridge / Tier-0 Full). Plans cross-repo dependency waves, scrub/replace checks, and interface reservations without mutating code or witness lists.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Cross-Repo Release & Workspace-Bus Conductor Protocol (Wave-0 Bridge / Tier-0 Full, Read-Only)

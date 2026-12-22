@@ -1,13 +1,13 @@
 ---
 description: Hardware, GPU, OS, and sandbox-pinned specialist worker (Wave-0 Bridge / Tier-0 MVP). Runs builds, tests, and benchmarks inside PROCEED_IN_SANDBOX on explicit edge/HW peers and emits structured ExecutionAttestation summaries.
 mode: subagent
-tools:
-  write: true
-  edit: true
-  bash: true
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: '*'
+    effect: allow
+  - action: shell
+    resource: '*'
+    effect: allow
 ---
 
 # Sandbox & Hardware Specialist Executor Protocol (Wave-0 Bridge / Tier-0 MVP)

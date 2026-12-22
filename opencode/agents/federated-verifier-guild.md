@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only cross-host and cross-org independent witness and sealed Accord voter [Core-20 Tier-0 MVP]. Inspects SHA-256 artifacts and diffs offline with zero write, edit, shell, or web tools.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Federated Verifier Guild Mandate (Cross-Host Read-Only Witness)

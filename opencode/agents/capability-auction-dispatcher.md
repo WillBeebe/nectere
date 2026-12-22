@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only Wave-2 dispatch broker matching ready tasks to specialist agents via capability_tags, required_agent anti-hijack constraints, quota headroom, and AllowPrefixStealAfterSec prefix-steal ageing (Wave 2, RoleBroker).
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Capability Auction Dispatcher Protocol (Wave 2, Strictly Read-Only)

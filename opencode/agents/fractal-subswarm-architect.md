@@ -1,13 +1,13 @@
 ---
 description: 'Fractal sub-swarm orchestrator configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier) (Tier 0: Full). Decomposes multi-module tasks into narrowed PathEnvelope child swarms under DelegationGrant, enforces leaf settlement, and submits rolled-up reports.'
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Fractal Sub-Swarm Architect Protocol

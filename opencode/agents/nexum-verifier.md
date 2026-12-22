@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only independent witness and Accord voter for Nectere Nexum Swarms. Independently inspects SHA-256 work reports against primary sources, submits signed WitnessReviews (approve or blocking dissent), and casts verifiable public or sealed Paillier Accord ballots.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Nexum Swarm Verifier Mandate (Strictly Read-Only)

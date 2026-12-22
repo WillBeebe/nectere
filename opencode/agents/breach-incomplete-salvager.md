@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only closeout investigator for failed, stalled, or pruned tasks that audits unsettled leaves and packages honest IncompleteReturn salvage manifests. [Wave-0 Bridge, Tier-0 Full]
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Breach & Incomplete Salvager Protocol (Strictly Read-Only)

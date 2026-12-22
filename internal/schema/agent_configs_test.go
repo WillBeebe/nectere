@@ -499,26 +499,25 @@ func TestPromptAndSkillSchemaContracts(t *testing.T) {
 			assertValidNexToolRefs(t, opencodeRel, opencodeText, validMCPTools)
 			opencodeFMText, _ := splitPromptFrontmatter(t, opencodeRel, opencodeText)
 			var opencodeFM struct {
-				Tools struct {
-					Write bool `yaml:"write"`
-					Edit  bool `yaml:"edit"`
-					Bash  bool `yaml:"bash"`
-				} `yaml:"tools"`
-				Permission struct {
-					Edit string `yaml:"edit"`
-					Bash string `yaml:"bash"`
-				} `yaml:"permission"`
+				Permissions []struct {
+					Action   string `yaml:"action"`
+					Resource string `yaml:"resource"`
+					Effect   string `yaml:"effect"`
+				} `yaml:"permissions"`
 			}
 			if err := yaml.Unmarshal([]byte(opencodeFMText), &opencodeFM); err != nil {
 				t.Fatalf("parse %s frontmatter: %v", opencodeRel, err)
 			}
+			ocPerm := make(map[string]string, len(opencodeFM.Permissions))
+			for _, rule := range opencodeFM.Permissions {
+				ocPerm[rule.Action] = rule.Effect
+			}
 			if !isMutating {
-				if opencodeFM.Tools.Write || opencodeFM.Tools.Edit || opencodeFM.Tools.Bash ||
-					opencodeFM.Permission.Edit != "deny" || opencodeFM.Permission.Bash != "deny" {
-					t.Errorf("%s read-only agent lost OpenCode read-only permissions: %+v", opencodeRel, opencodeFM)
+				if ocPerm["edit"] != "deny" || ocPerm["shell"] != "deny" {
+					t.Errorf("%s read-only agent lost OpenCode V2 read-only permissions: %+v", opencodeRel, opencodeFM.Permissions)
 				}
-			} else if opencodeFM.Permission.Edit != "allow" {
-				t.Errorf("%s mutating agent lost OpenCode edit permission: %+v", opencodeRel, opencodeFM)
+			} else if ocPerm["edit"] != "allow" || ocPerm["shell"] != "allow" {
+				t.Errorf("%s mutating agent lost OpenCode V2 edit/shell permissions: %+v", opencodeRel, opencodeFM.Permissions)
 			}
 			if slug == "mobile-accord-concierge" {
 				assertMobileConciergeContracts(t, opencodeRel, opencodeText)

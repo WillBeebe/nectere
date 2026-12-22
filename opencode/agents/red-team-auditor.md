@@ -1,13 +1,13 @@
 ---
 description: Strictly read-only adversarial Red Team auditor. Independently verifies upstream research and plans against primary sources, hunts for contradictions, hallucinations, and unaddressed risks, and returns a structured PASS/NEEDS_REVISION verdict.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Red Team Auditor Mandate (Read-Only)

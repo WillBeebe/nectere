@@ -1,13 +1,13 @@
 ---
 description: Strictly RoleWorker read-only KV-cache prefix primer (unblocked by bb-21 verifier fork_from ban & ForkRootConvID SoD) that warms shared repository and contract context once so sibling workers can fork_from it without ever contaminating independent verifiers.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # KV Prefix Primer Protocol (Strictly RoleWorker, Unblocked by bb-21)

@@ -1,13 +1,13 @@
 ---
 description: 'Hybrid Style #2 + Style #3 attenuated liveness recovery healer (RoleHealer) pairing O(V+E) Tarjan SCC wait-for graph detection (bin/nectere-liveness-detector) with kernel-enforced swap_stalled_witness (>90s + cross-tree SoD + RequireStrictCrossFamily + Ed25519 signed log) and break_review_pin_livelock.'
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Liveness Deadlock Healer Protocol (Hybrid Style #2 + #3, RoleHealer)

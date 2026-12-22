@@ -11,10 +11,10 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 ## OpenCode Runtime Architecture
 
 - **MCP Transport (Interactive vs. Spawned Workers):**
-  - Interactive OpenCode sessions connect via top-level `mcp.nectere` (`type: "local"`, `command: ["{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"]`, `NECTERE_HOST=opencode`, `NECTERE_AUTO_DAEMON=1`) in `opencode.json` or dynamically registered relative to `import.meta.url` by `plugins/nectere.ts`.
-  - Spawned headless `opencode run --format json` (and opt-in `opencode acp` via `NECTERE_OPENCODE_TRANSPORT=acp`) workers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) via per-worker `OPENCODE_CONFIG` (`type: "remote"`, `oauth: false`, `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}`) with `NECTERE_WORKER_BEARER=1` bypassing `plugins/nectere.ts`.
+  - Interactive OpenCode sessions connect via `mcp.servers.nectere` (`type: "local"`, `command: ["{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"]`, `disabled: false`, `NECTERE_HOST=opencode`, `NECTERE_AUTO_DAEMON=1`) in `opencode.json` or dynamically registered relative to `import.meta.url` by `plugins/nectere.ts`.
+  - Spawned headless `opencode run --format json` (and opt-in `opencode acp` via `NECTERE_OPENCODE_TRANSPORT=acp`) workers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) via per-worker `OPENCODE_CONFIG` (`mcp.servers.nectere` with `type: "remote"`, `disabled: false`, `oauth: false`, `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}`) with `NECTERE_WORKER_BEARER=1` bypassing `plugins/nectere.ts`.
 - **Zero-Build TypeScript Plugin (`opencode/plugins/nectere.ts`):**
-  - OpenCode V2 `Plugin.define` (`id: "nectere"`) with a type-only `@opencode/plugin` import. `ctx.mcp.transform` registers `mcp.servers.nectere` when absent; `ctx.tool.hook("execute.before"|"execute.after")`, `ctx.session.hook("context")`, and `ctx.event.subscribe` cover the old V1 `config` / `tool.execute.*` / `experimental.chat.system.transform` / `event` surface. `session.idle` stop nudges (max 5) continue via `ctx.session.prompt`. Delegates to `./bin/nectere-hook --format=opencode` with single-use `args_sha256` ticket registration via `POST /api/hooks/pre-tool-ticket`.
+  - OpenCode V2 `Plugin.define` (`id: "nectere"`) importing `Plugin` from the host-provided `@opencode/plugin` runtime module (no `npm install`). `ctx.mcp.transform` registers `mcp.servers.nectere` when absent; `ctx.tool.hook("execute.before"|"execute.after")`, `ctx.session.hook("context")`, and `ctx.event.subscribe` cover the old V1 `config` / `tool.execute.*` / `experimental.chat.system.transform` / `event` surface. `session.idle` stop nudges (max 5) continue via `ctx.session.prompt`. Delegates to `./bin/nectere-hook --format=opencode` with single-use `args_sha256` ticket registration via `POST /api/hooks/pre-tool-ticket`.
 - **Self-Managed Daemon (`dag-ctl daemon`):**
   - Commands: `dag-ctl daemon start|status|stop|url [--host opencode|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).
   - Data directory: `$OPENCODE_CONFIG_DIR/plugin_data/opencode-nectere`, `$XDG_DATA_HOME/opencode/plugin_data/opencode-nectere` (fallback `~/.local/share/opencode/plugin_data/opencode-nectere`), overridden by `NECTERE_DATA_DIR`.
@@ -33,39 +33,39 @@ You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm or
 
 | Agent | Default Role | Mode | Permissions | Artifact |
 | --- | --- | --- | --- | --- |
-| `accord-stage-architect` | `accord_compiler` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/accord-stage-architect.md` |
-| `batch-fast-witness` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/batch-fast-witness.md` |
-| `breach-incomplete-salvager` | `healer` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/breach-incomplete-salvager.md` |
-| `capability-auction-dispatcher` | `broker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/capability-auction-dispatcher.md` |
-| `comlink-remote-executor` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/comlink-remote-executor.md` |
-| `constitutional-invariant-guardian` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/constitutional-invariant-guardian.md` |
-| `context-compactor-reducer` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/context-compactor-reducer.md` |
-| `cross-repo-conductor` | `operator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/cross-repo-conductor.md` |
-| `dag-coordinator` | `coordinator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/dag-coordinator.md` |
-| `dynamic-steering-controller` | `operator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/dynamic-steering-controller.md` |
-| `emergent-knowledge-crystallizer` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/emergent-knowledge-crystallizer.md` |
-| `experimenter` | `operator` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/experimenter.md` |
-| `external-ci-incident-responder` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/external-ci-incident-responder.md` |
-| `federated-verifier-guild` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/federated-verifier-guild.md` |
-| `fractal-subswarm-architect` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/fractal-subswarm-architect.md` |
-| `hypothesis-tournament-director` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/hypothesis-tournament-director.md` |
-| `kv-prefix-primer` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/kv-prefix-primer.md` |
-| `liveness-deadlock-healer` | `healer` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/liveness-deadlock-healer.md` |
-| `micro-shard-scout` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/micro-shard-scout.md` |
-| `mobile-accord-concierge` | `worker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/mobile-accord-concierge.md` |
-| `nexum-verifier` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/nexum-verifier.md` |
-| `nexum-worker` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/nexum-worker.md` |
-| `red-team-auditor` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/red-team-auditor.md` |
-| `sandbox-hw-executor` | `actuator` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/sandbox-hw-executor.md` |
-| `sealed-veto-councilor` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/sealed-veto-councilor.md` |
-| `spec-defect-renegotiator` | `broker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/spec-defect-renegotiator.md` |
-| `speculative-hedge-racer` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/speculative-hedge-racer.md` |
-| `split-verdict-mediator` | `verifier` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/split-verdict-mediator.md` |
-| `swarm-researcher` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/swarm-researcher.md` |
-| `synthesizer` | `worker` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/synthesizer.md` |
-| `topology-dag-refactorer` | `operator` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/topology-dag-refactorer.md` |
-| `workspace-conflict-arbiter` | `broker` | `subagent` | read-only (`edit: deny`, `bash: deny`) | `agents/workspace-conflict-arbiter.md` |
-| `worktree-merge-train` | `operator` | `subagent` | workspace-write (`edit: allow`, `bash: allow`) | `agents/worktree-merge-train.md` |
+| `accord-stage-architect` | `accord_compiler` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/accord-stage-architect.md` |
+| `batch-fast-witness` | `verifier` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/batch-fast-witness.md` |
+| `breach-incomplete-salvager` | `healer` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/breach-incomplete-salvager.md` |
+| `capability-auction-dispatcher` | `broker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/capability-auction-dispatcher.md` |
+| `comlink-remote-executor` | `worker` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/comlink-remote-executor.md` |
+| `constitutional-invariant-guardian` | `verifier` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/constitutional-invariant-guardian.md` |
+| `context-compactor-reducer` | `worker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/context-compactor-reducer.md` |
+| `cross-repo-conductor` | `operator` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/cross-repo-conductor.md` |
+| `dag-coordinator` | `coordinator` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/dag-coordinator.md` |
+| `dynamic-steering-controller` | `operator` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/dynamic-steering-controller.md` |
+| `emergent-knowledge-crystallizer` | `worker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/emergent-knowledge-crystallizer.md` |
+| `experimenter` | `operator` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/experimenter.md` |
+| `external-ci-incident-responder` | `worker` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/external-ci-incident-responder.md` |
+| `federated-verifier-guild` | `verifier` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/federated-verifier-guild.md` |
+| `fractal-subswarm-architect` | `worker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/fractal-subswarm-architect.md` |
+| `hypothesis-tournament-director` | `worker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/hypothesis-tournament-director.md` |
+| `kv-prefix-primer` | `worker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/kv-prefix-primer.md` |
+| `liveness-deadlock-healer` | `healer` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/liveness-deadlock-healer.md` |
+| `micro-shard-scout` | `worker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/micro-shard-scout.md` |
+| `mobile-accord-concierge` | `worker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/mobile-accord-concierge.md` |
+| `nexum-verifier` | `verifier` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/nexum-verifier.md` |
+| `nexum-worker` | `worker` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/nexum-worker.md` |
+| `red-team-auditor` | `verifier` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/red-team-auditor.md` |
+| `sandbox-hw-executor` | `actuator` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/sandbox-hw-executor.md` |
+| `sealed-veto-councilor` | `verifier` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/sealed-veto-councilor.md` |
+| `spec-defect-renegotiator` | `broker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/spec-defect-renegotiator.md` |
+| `speculative-hedge-racer` | `worker` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/speculative-hedge-racer.md` |
+| `split-verdict-mediator` | `verifier` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/split-verdict-mediator.md` |
+| `swarm-researcher` | `worker` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/swarm-researcher.md` |
+| `synthesizer` | `worker` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/synthesizer.md` |
+| `topology-dag-refactorer` | `operator` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/topology-dag-refactorer.md` |
+| `workspace-conflict-arbiter` | `broker` | `subagent` | read-only (`edit: deny`, `shell: deny`) | `agents/workspace-conflict-arbiter.md` |
+| `worktree-merge-train` | `operator` | `subagent` | workspace-write (`edit: allow`, `shell: allow`) | `agents/worktree-merge-train.md` |
 
 ## Bundled Zero-Token Style #3 Exec Manifests (`opencode/agents/*/agent.json`, 10 Total)
 

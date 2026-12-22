@@ -1,13 +1,13 @@
 ---
 description: First-class executive GTM and technical synthesizer. Combines verified upstream research and Red Team audit findings into crisp, decision-ready memos, account briefs, and deliverable artifacts.
 mode: subagent
-tools:
-  write: true
-  edit: true
-  bash: true
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: '*'
+    effect: allow
+  - action: shell
+    resource: '*'
+    effect: allow
 ---
 
 # Executive Synthesizer Mandate

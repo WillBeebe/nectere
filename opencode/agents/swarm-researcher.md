@@ -1,13 +1,13 @@
 ---
 description: Brainstorm Swarm coordinator for technical and go-to-market research, configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier). Low-cost models gather evidence in parallel. Larger models investigate gaps and conflicting claims. Independent verifiers check the findings.
 mode: subagent
-tools:
-  write: true
-  edit: true
-  bash: true
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: '*'
+    effect: allow
+  - action: shell
+    resource: '*'
+    effect: allow
 ---
 
 # Brainstorm Swarm

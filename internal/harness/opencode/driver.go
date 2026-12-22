@@ -598,8 +598,13 @@ func readMarkdownReadOnlyFlag(path string) (bool, bool) {
 		return false, false
 	}
 	var meta struct {
-		ReadOnly   *bool  `yaml:"readonly"`
-		ReadSym    *bool  `yaml:"read_only"`
+		ReadOnly    *bool `yaml:"readonly"`
+		ReadSym     *bool `yaml:"read_only"`
+		Permissions []struct {
+			Action   string `yaml:"action"`
+			Resource string `yaml:"resource"`
+			Effect   string `yaml:"effect"`
+		} `yaml:"permissions"`
 		Permission any    `yaml:"permission"`
 		Tools      any    `yaml:"tools"`
 		Policy     string `yaml:"default_permission_policy"`
@@ -615,6 +620,47 @@ func readMarkdownReadOnlyFlag(path string) (bool, bool) {
 	}
 	if isStrictPolicy(meta.Policy) {
 		return true, true
+	}
+	if len(meta.Permissions) > 0 {
+		var editDenied, editAllowed, shellDenied, shellAllowed bool
+		for _, rule := range meta.Permissions {
+			action := strings.ToLower(strings.TrimSpace(rule.Action))
+			resource := strings.TrimSpace(rule.Resource)
+			effect := strings.ToLower(strings.TrimSpace(rule.Effect))
+			isWildcard := resource == "" || resource == "*"
+			switch action {
+			case "edit", "write", "patch", "apply_patch":
+				if effect == "deny" && isWildcard {
+					editDenied = true
+					editAllowed = false
+				} else if effect == "allow" || effect == "ask" {
+					editAllowed = true
+					editDenied = false
+				}
+			case "shell", "bash":
+				if effect == "deny" && isWildcard {
+					shellDenied = true
+					shellAllowed = false
+				} else if effect == "allow" || effect == "ask" {
+					shellAllowed = true
+					shellDenied = false
+				}
+			case "*":
+				if effect == "deny" && isWildcard {
+					editDenied, editAllowed = true, false
+					shellDenied, shellAllowed = true, false
+				} else if effect == "allow" || effect == "ask" {
+					editAllowed, editDenied = true, false
+					shellAllowed, shellDenied = true, false
+				}
+			}
+		}
+		if editAllowed || shellAllowed {
+			return false, true
+		}
+		if editDenied && shellDenied {
+			return true, true
+		}
 	}
 	if permMap, ok := meta.Permission.(map[string]any); ok && len(permMap) > 0 {
 		editPerm, _ := permMap["edit"].(string)
@@ -651,7 +697,7 @@ func readMarkdownReadOnlyFlag(path string) (bool, bool) {
 		}
 	case map[string]any:
 		if len(tools) > 0 {
-			for _, key := range []string{"write", "edit", "bash", "write_file", "edit_file", "run_command"} {
+			for _, key := range []string{"write", "edit", "bash", "shell", "write_file", "edit_file", "run_command"} {
 				if enabled, ok := tools[key].(bool); ok && enabled {
 					return false, true
 				}
@@ -707,7 +753,7 @@ func readAgentDirReadOnly(dir string) (bool, bool) {
 func hasMutatingTool(tools []string) bool {
 	return slices.ContainsFunc(tools, func(t string) bool {
 		switch strings.ToLower(strings.TrimSpace(t)) {
-		case "write", "edit", "bash", "patch", "apply_patch", "write_file", "edit_file", "run_command", "write_to_file", "replace_file_content", "multi_replace_file_content":
+		case "write", "edit", "bash", "shell", "patch", "apply_patch", "write_file", "edit_file", "run_command", "write_to_file", "replace_file_content", "multi_replace_file_content":
 			return true
 		default:
 			return false

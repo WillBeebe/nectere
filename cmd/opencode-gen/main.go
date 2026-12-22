@@ -24,33 +24,31 @@ type options struct {
 }
 
 type opencodeConfig struct {
-	Schema string                       `json:"$schema"`
-	MCP    map[string]opencodeMCPServer `json:"mcp"`
+	Schema string            `json:"$schema"`
+	MCP    opencodeMCPConfig `json:"mcp"`
+}
+
+type opencodeMCPConfig struct {
+	Servers map[string]opencodeMCPServer `json:"servers"`
 }
 
 type opencodeMCPServer struct {
 	Type        string            `json:"type"`
 	Command     []string          `json:"command"`
-	Enabled     bool              `json:"enabled"`
+	Disabled    bool              `json:"disabled"`
 	Environment map[string]string `json:"environment"`
 }
 
-type opencodeToolAccess struct {
-	Write bool `yaml:"write"`
-	Edit  bool `yaml:"edit"`
-	Bash  bool `yaml:"bash"`
-}
-
-type opencodePermission struct {
-	Edit string `yaml:"edit"`
-	Bash string `yaml:"bash"`
+type opencodePermissionRule struct {
+	Action   string `yaml:"action"`
+	Resource string `yaml:"resource"`
+	Effect   string `yaml:"effect"`
 }
 
 type opencodeAgentFrontmatter struct {
-	Description string             `yaml:"description"`
-	Mode        string             `yaml:"mode"`
-	Tools       opencodeToolAccess `yaml:"tools"`
-	Permission  opencodePermission `yaml:"permission"`
+	Description string                   `yaml:"description"`
+	Mode        string                   `yaml:"mode"`
+	Permissions []opencodePermissionRule `yaml:"permissions"`
 }
 
 type opencodeCommandFrontmatter struct {
@@ -206,15 +204,17 @@ func opencodeRewriteProfile() plugingen.RewriteProfile {
 func buildOpenCodeConfig() opencodeConfig {
 	return opencodeConfig{
 		Schema: "https://opencode.ai/config.json",
-		MCP: map[string]opencodeMCPServer{
-			"nectere": {
-				Type:    "local",
-				Command: []string{"{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"},
-				Enabled: true,
-				Environment: map[string]string{
-					"NECTERE_AUTO_DAEMON": "1",
-					"NECTERE_HOST":        "opencode",
-					"PLUGIN_ROOT":         "{env:OPENCODE_NECTERE_ROOT}",
+		MCP: opencodeMCPConfig{
+			Servers: map[string]opencodeMCPServer{
+				"nectere": {
+					Type:     "local",
+					Command:  []string{"{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp"},
+					Disabled: false,
+					Environment: map[string]string{
+						"NECTERE_AUTO_DAEMON": "1",
+						"NECTERE_HOST":        "opencode",
+						"PLUGIN_ROOT":         "{env:OPENCODE_NECTERE_ROOT}",
+					},
 				},
 			},
 		},
@@ -282,26 +282,18 @@ func buildOpenCodeAgentBody(spec plugingen.AgentSpec, sections []string) string 
 }
 
 func renderOpenCodeAgentMD(spec plugingen.AgentSpec) ([]byte, error) {
-	readOnly := !spec.HasMutatingTool
-	tools := opencodeToolAccess{
-		Write: !readOnly,
-		Edit:  !readOnly,
-		Bash:  !readOnly,
-	}
-	perms := opencodePermission{
-		Edit: "allow",
-		Bash: "allow",
-	}
-	if readOnly {
-		perms.Edit = "deny"
-		perms.Bash = "deny"
+	effect := "allow"
+	if !spec.HasMutatingTool {
+		effect = "deny"
 	}
 
 	fm := opencodeAgentFrontmatter{
 		Description: spec.Description,
 		Mode:        "subagent",
-		Tools:       tools,
-		Permission:  perms,
+		Permissions: []opencodePermissionRule{
+			{Action: "edit", Resource: "*", Effect: effect},
+			{Action: "shell", Resource: "*", Effect: effect},
+		},
 	}
 	sections := spec.RenderSections(translatePromptForOpenCode)
 	return plugingen.RenderMarkdownFrontmatter(fm, buildOpenCodeAgentBody(spec, sections))
@@ -343,10 +335,10 @@ func buildOpenCodeAgentsMarkdown(version string, agents []plugingen.AgentSpec) s
 	b.WriteString("- **Small-swarm cap:** On swarms with `<= 6` tasks or `< 8` members, cap active archetypes at `<= 4` and omit standing daemons.\n\n")
 	b.WriteString("## OpenCode Runtime Architecture\n\n")
 	b.WriteString("- **MCP Transport (Interactive vs. Spawned Workers):**\n")
-	b.WriteString("  - Interactive OpenCode sessions connect via top-level `mcp.nectere` (`type: \"local\"`, `command: [\"{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp\"]`, `NECTERE_HOST=opencode`, `NECTERE_AUTO_DAEMON=1`) in `opencode.json` or dynamically registered relative to `import.meta.url` by `plugins/nectere.ts`.\n")
-	b.WriteString("  - Spawned headless `opencode run --format json` (and opt-in `opencode acp` via `NECTERE_OPENCODE_TRANSPORT=acp`) workers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) via per-worker `OPENCODE_CONFIG` (`type: \"remote\"`, `oauth: false`, `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}`) with `NECTERE_WORKER_BEARER=1` bypassing `plugins/nectere.ts`.\n")
+	b.WriteString("  - Interactive OpenCode sessions connect via `mcp.servers.nectere` (`type: \"local\"`, `command: [\"{env:OPENCODE_NECTERE_ROOT}/bin/nectere-mcp\"]`, `disabled: false`, `NECTERE_HOST=opencode`, `NECTERE_AUTO_DAEMON=1`) in `opencode.json` or dynamically registered relative to `import.meta.url` by `plugins/nectere.ts`.\n")
+	b.WriteString("  - Spawned headless `opencode run --format json` (and opt-in `opencode acp` via `NECTERE_OPENCODE_TRANSPORT=acp`) workers connect directly to **Streamable HTTP MCP** (`POST|GET|DELETE http://127.0.0.1:<port>/mcp`) via per-worker `OPENCODE_CONFIG` (`mcp.servers.nectere` with `type: \"remote\"`, `disabled: false`, `oauth: false`, `Authorization: Bearer {env:NECTERE_EXEC_TOKEN}`) with `NECTERE_WORKER_BEARER=1` bypassing `plugins/nectere.ts`.\n")
 	b.WriteString("- **Zero-Build TypeScript Plugin (`opencode/plugins/nectere.ts`):**\n")
-	b.WriteString("  - OpenCode V2 `Plugin.define` (`id: \"nectere\"`) with a type-only `@opencode/plugin` import. `ctx.mcp.transform` registers `mcp.servers.nectere` when absent; `ctx.tool.hook(\"execute.before\"|\"execute.after\")`, `ctx.session.hook(\"context\")`, and `ctx.event.subscribe` cover the old V1 `config` / `tool.execute.*` / `experimental.chat.system.transform` / `event` surface. `session.idle` stop nudges (max 5) continue via `ctx.session.prompt`. Delegates to `./bin/nectere-hook --format=opencode` with single-use `args_sha256` ticket registration via `POST /api/hooks/pre-tool-ticket`.\n")
+	b.WriteString("  - OpenCode V2 `Plugin.define` (`id: \"nectere\"`) importing `Plugin` from the host-provided `@opencode/plugin` runtime module (no `npm install`). `ctx.mcp.transform` registers `mcp.servers.nectere` when absent; `ctx.tool.hook(\"execute.before\"|\"execute.after\")`, `ctx.session.hook(\"context\")`, and `ctx.event.subscribe` cover the old V1 `config` / `tool.execute.*` / `experimental.chat.system.transform` / `event` surface. `session.idle` stop nudges (max 5) continue via `ctx.session.prompt`. Delegates to `./bin/nectere-hook --format=opencode` with single-use `args_sha256` ticket registration via `POST /api/hooks/pre-tool-ticket`.\n")
 	b.WriteString("- **Self-Managed Daemon (`dag-ctl daemon`):**\n")
 	b.WriteString("  - Commands: `dag-ctl daemon start|status|stop|url [--host opencode|antigravity] [--json]` (`ensure` is accepted as an alias for `start`).\n")
 	b.WriteString("  - Data directory: `$OPENCODE_CONFIG_DIR/plugin_data/opencode-nectere`, `$XDG_DATA_HOME/opencode/plugin_data/opencode-nectere` (fallback `~/.local/share/opencode/plugin_data/opencode-nectere`), overridden by `NECTERE_DATA_DIR`.\n")
@@ -365,9 +357,9 @@ func buildOpenCodeAgentsMarkdown(version string, agents []plugingen.AgentSpec) s
 		if a.IsExecutable {
 			continue
 		}
-		permLabel := "read-only (`edit: deny`, `bash: deny`)"
+		permLabel := "read-only (`edit: deny`, `shell: deny`)"
 		if a.HasMutatingTool {
-			permLabel = "workspace-write (`edit: allow`, `bash: allow`)"
+			permLabel = "workspace-write (`edit: allow`, `shell: allow`)"
 		}
 		fmt.Fprintf(&b, "| `%s` | `%s` | `subagent` | %s | `agents/%s.md` |\n", a.Name, a.DefaultRole, permLabel, a.Name)
 	}
@@ -452,7 +444,7 @@ func adaptSkillForOpenCode(raw string) string {
 		if eIdx := strings.Index(body[sIdx:], step25Start); eIdx >= 0 {
 			opencodeStep24 := `### 4. OpenCode Multi-Provider Routing (` + "`model: \"auto\"`" + `)
 Coordinators spawn workers with ` + "`model`" + ` omitted, ` + "`model: \"auto\"`" + `, or ` + "`model: \"auto:<tier>\"`" + ` and reserve concrete ` + "`model`" + ` + ` + "`strict_model_pin: true`" + ` (or ` + "`allow_spillover: false`" + `; ` + "`strict_model_pin: true`" + ` + ` + "`allow_spillover: true`" + ` is rejected) for exact-model experiments; a bare concrete worker ` + "`model`" + ` is a soft starting hint (` + "`allow_spillover: true`" + ` implied), while concrete verifier models stay fixed. When running under OpenCode (` + "`internal/swarm/host_models.go`" + ` with ` + "`ModelProfile: \"opencode\"`" + ` and ` + "`CrossFamilyNative: true`" + `), Nectere discovers live ` + "`provider/model`" + ` slugs via ` + "`opencode models`" + ` and routes ` + "`DefaultOpenCodeEscalationLadder`" + ` without host placeholder IDs:
-- **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`micro-shard-scout`" + ` (` + "`anthropic/claude-haiku-5-5`" + `, ` + "`tools: {write: false, edit: false, bash: false}`" + `) for ` + "`<=3`" + `-file read-only shards.
+- **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`micro-shard-scout`" + ` (` + "`anthropic/claude-haiku-5-5`" + `, read-only ` + "`permissions`" + ` denying ` + "`edit`" + ` and ` + "`shell`" + `) for ` + "`<=3`" + `-file read-only shards.
 - **Stage 2 Standard Execution (` + "`standard`" + `):** ` + "`google/gemini-3-flash`" + `.
 - **Stage 3 Complex Build & Synthesis (` + "`complex`" + `):** ` + "`anthropic/claude-sonnet-5-5`" + ` (` + "`annealing_mode: \"balanced\"`" + ` and ` + "`auto_depth_decay: true`" + ` step down child ranks cleanly at ` + "`depth >= 3`" + `).
 - **Stage 4 Critical & Native Cross-Family Verification (` + "`critical`" + ` / verifiers):** ` + "`anthropic/claude-opus-5-5`" + ` for critical workers; independent verifiers route via ` + "`default_witness_strategy: \"cross_family\"`" + ` across distinct concrete vendor families (` + "`google`" + `, ` + "`anthropic`" + `, ` + "`openai`" + `; ` + "`\"auto\"`" + ` is excluded from ` + "`cross_family`" + ` witness pairing) and Comlink v3 ` + "`verifier_farm`" + ` / ` + "`preferred_host_kind`" + ` peers when configured.
@@ -505,7 +497,7 @@ func adaptSkillReferenceForOpenCode(name, raw string) string {
 			"**Comlink v2**", "**Comlink v3**",
 			"Comlink v2 federation peers", "Comlink v3 federation peers",
 			"`SessionStart` / `PreInvocation`", "`ctx.session.hook(\"context\")` (`session-start` / `pre-invocation`) / `ctx.tool.hook(\"execute.before\")`",
-			"`PostToolUse`", "`tool.execute.after`",
+			"`PostToolUse`", "`ctx.tool.hook(\"execute.after\")`",
 			"`include_offline`, `refresh_profiles`, `limit`", "`preferred_host_kind`, `required_host_kind`, `include_offline`, `refresh_profiles`, `limit`",
 		)
 		body = replacer.Replace(body)
@@ -521,7 +513,7 @@ Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for OpenC
 
 ## Default OpenCode Escalation Ladder (~bt~DefaultOpenCodeEscalationLadder~bt~)
 
-1. **Stage 1 Warm Recon (~bt~trivial~bt~):** ~bt~anthropic/claude-haiku-5-5~bt~ (~bt~micro-shard-scout~bt~ / ~bt~context-compactor-reducer~bt~, ~bt~tools: {write: false, edit: false, bash: false}~bt~, ~bt~permission: {edit: deny, bash: deny}~bt~) — atomic ~bt~<=3~bt~-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or witness verification here.
+1. **Stage 1 Warm Recon (~bt~trivial~bt~):** ~bt~anthropic/claude-haiku-5-5~bt~ (~bt~micro-shard-scout~bt~ / ~bt~context-compactor-reducer~bt~, read-only ~bt~permissions~bt~ denying ~bt~edit~bt~ and ~bt~shell~bt~) — atomic ~bt~<=3~bt~-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or witness verification here.
 2. **Stage 2 Standard Execution (~bt~standard~bt~ & untagged non-read-only):** ~bt~google/gemini-3-flash~bt~.
 3. **Stage 3 Complex Build & Synthesis (~bt~complex~bt~):** ~bt~anthropic/claude-sonnet-5-5~bt~ (~bt~annealing_mode: "balanced"~bt~ and ~bt~auto_depth_decay: true~bt~ step child swarms down cleanly at ~bt~depth >= 3~bt~).
 4. **Stage 4 Critical & Native Cross-Family Verification (~bt~critical~bt~ / verifiers):** ~bt~anthropic/claude-opus-5-5~bt~ for critical workers; tier-matched independent verifiers span distinct concrete vendor families (~bt~google~bt~, ~bt~anthropic~bt~, ~bt~openai~bt~).

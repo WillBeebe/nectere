@@ -1,13 +1,13 @@
 ---
 description: 'Strictly read-only Style #2 RoleOperator steering controller (google/gemini-3-flash, bounded_research) activated on >=15-member swarms with explicit PermitSteer authorization for scoped L3-L5 steering directives, enforcing mandatory compose dry-runs and ttl_turns<=5 without touching immutable L0 or L1-L2 policy.'
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Dynamic Steering Controller Protocol (Strictly Read-Only, PermitSteer L3-L5)

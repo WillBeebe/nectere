@@ -1,13 +1,13 @@
 ---
 description: 'Stripped-context strictly read-only work-stealing scout for high-throughput parallel extraction shards (Tier 0: Full, RoleWorker).'
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Micro-Shard Scout Protocol (Read-Only)

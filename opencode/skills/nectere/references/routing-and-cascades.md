@@ -4,7 +4,7 @@ Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for OpenC
 
 ## Default OpenCode Escalation Ladder (`DefaultOpenCodeEscalationLadder`)
 
-1. **Stage 1 Warm Recon (`trivial`):** `anthropic/claude-haiku-5-5` (`micro-shard-scout` / `context-compactor-reducer`, `tools: {write: false, edit: false, bash: false}`, `permission: {edit: deny, bash: deny}`) — atomic `<=3`-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or witness verification here.
+1. **Stage 1 Warm Recon (`trivial`):** `anthropic/claude-haiku-5-5` (`micro-shard-scout` / `context-compactor-reducer`, read-only `permissions` denying `edit` and `shell`) — atomic `<=3`-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or witness verification here.
 2. **Stage 2 Standard Execution (`standard` & untagged non-read-only):** `google/gemini-3-flash`.
 3. **Stage 3 Complex Build & Synthesis (`complex`):** `anthropic/claude-sonnet-5-5` (`annealing_mode: "balanced"` and `auto_depth_decay: true` step child swarms down cleanly at `depth >= 3`).
 4. **Stage 4 Critical & Native Cross-Family Verification (`critical` / verifiers):** `anthropic/claude-opus-5-5` for critical workers; tier-matched independent verifiers span distinct concrete vendor families (`google`, `anthropic`, `openai`).

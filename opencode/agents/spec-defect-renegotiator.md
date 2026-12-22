@@ -1,13 +1,13 @@
 ---
 description: Tier-0 Core-20 Agreement & Governance specialist (RoleBroker WorkSpecDefect triage & SuccessorSpecs architect). Audits specification_defect_reported claims and spec_ambiguity handoffs against primary codebase truth, emits verified spec_diff and successor_specs_json plans, and enforces anti-goalpost-moving SoD without mutating witness lists.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Spec Defect Renegotiator Mandate (Strictly Read-Only & No Witness Mutation)

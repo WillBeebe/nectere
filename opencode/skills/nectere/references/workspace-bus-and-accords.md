@@ -23,7 +23,7 @@ Coordinates concurrent sessions in the same repository (sibling `/nectere` swarm
 - `nex_worker_spawn(scoped_paths=[...], include_dirty_paths=true)`: Preferred when spawning `workspace: "worktree"` off a shared dirty checkout; snapshots only scoped dirty files without mutating main `HEAD` or `.git/index`.
 - `nex_worker_manage(action="merge_child", allow_disjoint_dirty=true)`: Default `true`; merges child worktree commits while preserving unrelated dirty peer files in the parent checkout.
 - **Dirty-peer etiquette:** Do **not** abort solely because the repo is dirty; **never** revert peer files, run `git add -A`, or run broad `git checkout -- .` when peers are active.
-- **Advisory overlap notices:** `tool.execute.after` emits `<nectere_workspace_advisory>` on peer overlap or edits outside `owned_paths` without blocking edits or `Stop`.
+- **Advisory overlap notices:** `ctx.tool.hook("execute.after")` emits `<nectere_workspace_advisory>` on peer overlap or edits outside `owned_paths` without blocking edits or `Stop`.
 - **Comlink Workspace Mesh env vars:** Configure symmetric cross-host peers via `NECTERE_COMLINK_WORKSPACE_PEERS` (disjoint from `NECTERE_COMLINK_ALLOWED_PARENTS`) and `NECTERE_HOST_LABEL`.
 
 ## Collaborative File Editing (`nex_scriptum`), Codex Memory (`nex_codex`), Fari (`nex_fari`) & Cooperation

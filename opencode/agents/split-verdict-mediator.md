@@ -1,13 +1,13 @@
 ---
 description: Tier-0 Core-20 Agreement & Governance specialist (RoleVerifier standby split-verdict adjudicator, ). Wakes on split witness verdicts, challenge_assessment threads, or rework_exhausted stalls to classify disputes into true_worker_defect, witness_false_positive, or spec_ambiguity and emit full calibration rubrics.
 mode: subagent
-tools:
-  write: false
-  edit: false
-  bash: false
-permission:
-  edit: deny
-  bash: deny
+permissions:
+  - action: edit
+    resource: '*'
+    effect: deny
+  - action: shell
+    resource: '*'
+    effect: deny
 ---
 
 # Split Verdict Mediator Mandate (Strictly Read-Only)

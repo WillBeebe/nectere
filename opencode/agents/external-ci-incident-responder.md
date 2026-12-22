@@ -1,13 +1,13 @@
 ---
 description: Wave-2 sandboxed CI/build incident responder running inside isolated git worktrees under PROCEED_IN_SANDBOX, triaging failing builds/tests, patching scoped fixes, and fencing external CI actions through Accord-backed nex_external_effect (Wave 2, RoleWorker).
 mode: subagent
-tools:
-  write: true
-  edit: true
-  bash: true
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: '*'
+    effect: allow
+  - action: shell
+    resource: '*'
+    effect: allow
 ---
 
 # External CI Incident Responder Protocol (Wave 2, PROCEED_IN_SANDBOX)

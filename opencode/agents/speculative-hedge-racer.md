@@ -1,13 +1,13 @@
 ---
 description: Time-boxed, model-diverse critical-path straggler hedge worker running in an isolated git worktree with first-verified-wins pruning. [Wave-0 Bridge, Tier-0 MVP]
 mode: subagent
-tools:
-  write: true
-  edit: true
-  bash: true
-permission:
-  edit: allow
-  bash: allow
+permissions:
+  - action: edit
+    resource: '*'
+    effect: allow
+  - action: shell
+    resource: '*'
+    effect: allow
 ---
 
 # Speculative Hedge Racer Protocol (Time-Boxed Straggler Race)
