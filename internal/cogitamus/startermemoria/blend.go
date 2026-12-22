@@ -316,6 +316,33 @@ func computeShiftGuard(tv, kl, nLocal float64, cfg BlendConfig) float64 {
 // FitAdditiveSoftmaxDuration fits a 9x3 additive-softmax duration probability
 // table from empirical counts in the 3x3 context grid (a in [0..2], b in [0..2]).
 func FitAdditiveSoftmaxDuration(counts [DurationContexts][DurationClasses]float64) [DurationContexts][DurationClasses]float64 {
+	// Cap effective total count mass at maxStableMass so fixed-step (lr=0.04)
+	// gradient ascent stays strictly contractive (lr*H < 2) on large real-world
+	// telemetry corpora without saturating softmax3 to {0, 1}, while staying
+	// bit-for-bit identical on <=40-mass root-weighted benchmark corpora.
+	const maxStableMass = 40.0
+	var grandTotal float64
+	for ctx := 0; ctx < DurationContexts; ctx++ {
+		for k := 0; k < DurationClasses; k++ {
+			v := counts[ctx][k]
+			if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
+				grandTotal += v
+			}
+		}
+	}
+	if grandTotal > maxStableMass {
+		scale := maxStableMass / grandTotal
+		for ctx := 0; ctx < DurationContexts; ctx++ {
+			for k := 0; k < DurationClasses; k++ {
+				if counts[ctx][k] > 0 && !math.IsNaN(counts[ctx][k]) && !math.IsInf(counts[ctx][k], 0) {
+					counts[ctx][k] *= scale
+				} else {
+					counts[ctx][k] = 0
+				}
+			}
+		}
+	}
+
 	var rowEff [3][3]float64
 	var colEff [3][3]float64
 	var bias [3]float64

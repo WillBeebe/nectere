@@ -678,6 +678,31 @@ func TestFitAdditiveSoftmaxDuration(t *testing.T) {
 	if mat[0][0] <= mat[8][0] || mat[8][2] <= mat[0][2] {
 		t.Fatalf("additive softmax failed to capture fast->slow gradient: row0=%v row8=%v", mat[0], mat[8])
 	}
+
+	// Regression: large real-world telemetry counts (1000x scale) must stay
+	// strictly inside (0, 1) without gradient explosion or softmax saturation.
+	var large [DurationContexts][DurationClasses]float64
+	for i := range counts {
+		for k := range counts[i] {
+			large[i][k] = counts[i][k] * 1000.0
+		}
+	}
+	largeMat := FitAdditiveSoftmaxDuration(large)
+	for i, row := range largeMat {
+		var sum float64
+		for _, v := range row {
+			if v <= 0 || v >= 1 || math.IsNaN(v) || math.IsInf(v, 0) {
+				t.Fatalf("large-corpus row %d invalid value %v", i, v)
+			}
+			sum += v
+		}
+		if math.Abs(sum-1.0) > 1e-9 {
+			t.Fatalf("large-corpus row %d sum=%v", i, sum)
+		}
+	}
+	if largeMat[0][0] <= largeMat[8][0] || largeMat[8][2] <= largeMat[0][2] {
+		t.Fatalf("large-corpus additive softmax lost gradient: row0=%v row8=%v", largeMat[0], largeMat[8])
+	}
 }
 
 func TestFariStarterAdvisoryGateParity(t *testing.T) {

@@ -547,7 +547,27 @@ func mergeDurationStarterTable(
 		return base
 	}
 	fitted := startermemoria.FitAdditiveSoftmaxDuration(priorAdded)
+	const minProb = 1e-4
 	for i := range fitted {
+		var sum float64
+		for k := range fitted[i] {
+			p := fitted[i][k]
+			if math.IsNaN(p) || math.IsInf(p, 0) || p < minProb {
+				p = minProb
+			}
+			if p > 1.0-minProb {
+				p = 1.0 - minProb
+			}
+			fitted[i][k] = p
+			sum += p
+		}
+		if sum <= 0 || math.IsNaN(sum) || math.IsInf(sum, 0) {
+			fitted[i] = base[i]
+			continue
+		}
+		for k := range fitted[i] {
+			fitted[i][k] /= sum
+		}
 		if startermemoria.CheckTie(fitted[i][:], startermemoria.TieEpsilon) {
 			fitted[i] = base[i]
 		}
