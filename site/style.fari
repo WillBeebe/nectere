@@ -44,6 +44,7 @@ rule ":root"
   token fr = "#f29a68"
   token fr_soft = "rgba(242, 154, 104, 0.14)"
   token fr_line = "rgba(242, 154, 104, 0.42)"
+  token fr_voice = "#59d4be"
   token nc = "#59d7b3"
   token nc_soft = "rgba(89, 215, 179, 0.14)"
   token nc_line = "rgba(89, 215, 179, 0.42)"
@@ -128,6 +129,7 @@ rule ":root[data-theme=\"light\"]"
   token fr = "#b8511e"
   token fr_soft = "rgba(184, 81, 30, 0.10)"
   token fr_line = "rgba(184, 81, 30, 0.35)"
+  token fr_voice = "#0b7365"
   token nc = "#0a7e6b"
   token nc_soft = "rgba(10, 126, 107, 0.10)"
   token nc_line = "rgba(10, 126, 107, 0.35)"
@@ -301,14 +303,14 @@ rule ".topbar"
 end
 
 rule ".topbar-inner"
-  max_width = "1280px"
+  max_width = "1360px"
   margin = "0 auto"
   padding = "9px 22px"
   display = "flex"
   flex_wrap = "wrap"
   align_items = "center"
   justify_content = "space-between"
-  gap = "10px 14px"
+  gap = "10px 12px"
 end
 
 rule ".brand-wrap"
@@ -375,8 +377,8 @@ end
 rule ".eco-rail-link"
   display = "inline-flex"
   align_items = "center"
-  gap = "6px"
-  padding = "5px 9px"
+  gap = "5px"
+  padding = "5px 8px"
   border_radius = "var(--radius-sm)"
   border = "1px solid transparent"
   font_size = "12.5px"
@@ -429,6 +431,14 @@ end
 
 rule ".eco-dot-cogitamus"
   background = "#ff8e55"
+end
+
+rule ".eco-dot-memoria"
+  background = "var(--fr-voice)"
+end
+
+rule ".eco-dot-eventum"
+  background = "var(--nc)"
 end
 
 rule ".eco-ctrl-btn"

@@ -65,8 +65,8 @@ class SiteLinks(unittest.TestCase):
 
         rail_match = re.search(r'<nav class="eco-rail"[^>]*>(.*?)</nav>', self.page, re.S)
         self.assertIsNotNone(rail_match)
-        rail_labels = re.findall(r'<span>(Catena|Comlink|Nexum|Fari|Nectere|Cogitamus)</span>', rail_match.group(1))
-        self.assertEqual(rail_labels, ["Catena", "Comlink", "Nexum", "Fari", "Nectere", "Cogitamus"])
+        rail_labels = re.findall(r'<span>(Catena|Nectere|Cogitamus|Fari|Comlink|Nexum|Memoria|Eventum)</span>', rail_match.group(1))
+        self.assertEqual(rail_labels, ["Catena", "Nectere", "Cogitamus", "Fari", "Comlink", "Nexum", "Memoria", "Eventum"])
 
         # Preserve hero overview band, KPI cards, 4-plate bridge, and all original interactive demos.
         for marker in (
