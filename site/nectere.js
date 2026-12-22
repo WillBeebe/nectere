@@ -1,7 +1,7 @@
 'use strict';
 /* ========================================================================= *
- * NECTERE — Verbatim AGY Plugin Elemental SVGs, 3D Gyro Atoms,              *
- * Living ASCII Plasma Flow-Field, and Interactive Sections 01–06.           *
+ * NECTERE homepage demos: task graph, badges, living background, shared      *
+ * checkout, paired machines, evidence and the run inside a chat.            *
  * Zero external dependencies.                                               *
  * ========================================================================= */
 (() => {
@@ -46,7 +46,7 @@
     { key: 'pro-next',   tone: 'pro',   kind: 'pro-next',   symbol: '✦',  atomicNum: '', name: 'Pro Next',   tag: 'pro',    role: 'Octagon Nova · BuildBroker' },
     { key: 'flash-next', tone: 'flash', kind: 'flash-next', symbol: '⚡', atomicNum: '', name: 'Flash Next', tag: 'flash',  role: 'Wide / Verifier sweep' },
     { key: 'flash-lite', tone: 'lite',  kind: 'flash-next', symbol: '⚡', atomicNum: '', name: 'Flash Lite', tag: 'lite',   role: 'Ultra-fast docs & triage' },
-    { key: '3p',         tone: '3p',    kind: '3p',         symbol: 'Op', atomicNum: '', name: 'Opus 5.5',   tag: 'opus',   role: 'Cross-family witness (3P)' },
+    { key: '3p',         tone: '3p',    kind: '3p',         symbol: 'Op', atomicNum: '', name: 'Opus 5.5',   tag: 'opus',   role: 'Independent reviewer' },
   ];
   const BY_KEY = Object.fromEntries(ELEMENT_CATALOG.map((x) => [x.key, x]));
 
@@ -1549,21 +1549,21 @@
   // =========================================================================
   // 6. SECTION 01: LIVE DYNAMIC GRAPHS & ALL 6 DAG SURGERY SCENARIOS
   // =========================================================================
-  const STRIPE = { ok: '#22c55e', running: '#4f8cff', waiting: '#f59e0b', sealed: '#a855f7', superseded: '#4b8a8e', waiting_hold: '#c96f0a' };
+  const STRIPE = { ok: '#00e08f', running: '#5b9bff', waiting: '#ffb51f', sealed: '#ff9ed2', superseded: '#5fb8a6', waiting_hold: '#ffb51f' };
   const GLYPH_FOR = { ok: 'g-ok', running: 'g-running', waiting: 'g-waiting', sealed: 'g-lock', superseded: 'g-superseded', waiting_hold: 'g-hold' };
 
   const HERO_GRAPHS = {
     live: {
-      metrics: '<span class="m-ok">3/7 done</span> · <span class="m-active">2 running</span> · <span class="m-warn">1 review</span><span class="v-sep"></span><span>48.2k tok</span><span class="v-sep"></span><span>3 hosts</span>',
-      segs: ['ok', 'ok', 'ok', 'work', 'work', 'blocked', 'sealed'],
+      metrics: '<span class="m-ok">2 of 6 done</span><span class="m-active">2 running</span><span class="m-warn">1 in review</span>',
+      segs: ['ok', 'ok', 'work', 'work', 'blocked', 'sealed', 'blocked'],
       nodes: [
-        { id: 'goal',   layer: 0, slot: 1,   title: 'GoalPlan · Rev #1', sub: '3 ready @ t=0',        bucket: 'ok',      model: 'ne',         host: 'coord',     tok: '0 tok', meta: 'rev 1',   paths: 'root coordinator',     pips: [],                       detail: 'Pinned goal spec dispatching 3 parallel tracks with exclusive owned_paths.' },
-        { id: 'auth',   layer: 1, slot: 0,   title: 'auth_tokens',       sub: 'Accepted · Gen 1',     bucket: 'ok',      model: 'h',          host: 'local',     tok: '14.2k', meta: '42s · g1', paths: 'internal/auth/**',     pips: ['approve', 'approve'],   detail: 'Approved by @ver-claude + @ver-google; write lease auto-downgraded to read.' },
-        { id: 'shards', layer: 1, slot: 1,   title: 'shard_index',       sub: 'Running · 84%',        bucket: 'running', model: 'flash-next', host: 'local',     tok: '8.7k',  meta: '1m 04s',   paths: 'internal/store/**',    pips: [],                       detail: 'Active worker editing sharded index in shared checkout (zero worktrees).' },
-        { id: 'mesh',   layer: 1, slot: 2,   title: 'mesh_bridge',       sub: 'In review · 1/2',      bucket: 'waiting', model: '3p',         host: 'linux-64c', tok: '11.4k', meta: '58s · g1', paths: 'internal/comlink/**',  pips: ['approve', 'pending'],   detail: 'Reported on remote Linux Build Box (fuse-overlayfs CoW); dual-family witnesses verifying.' },
-        { id: 'tests',  layer: 2, slot: 0.4, title: 'integ_auth_db',     sub: 'Running · Unblocked',  bucket: 'running', model: 'ti',         host: 'local',     tok: '6.1k',  meta: '24s · g1', paths: 'tests/integration/**', pips: [],                       detail: 'Unblocked immediately when auth_tokens downgraded its path lease on report.' },
-        { id: 'gate',   layer: 2, slot: 1.6, title: 'Accord Gate',       sub: 'Sealed Paillier 2/2',  bucket: 'sealed',  shape: 'hex', accord: 'sealed', model: 'ar', host: 'accord', tok: '0 tok', meta: '3072b', paths: 'read-only witnesses', pips: [], detail: 'Independent cross-family witnesses enforce workers ∩ witnesses = ∅.' },
-        { id: 'ship',   layer: 3, slot: 1,   title: 'release_bundle',    sub: 'Auto-dispatch ready',  bucket: 'ok',      model: 'kr',         host: 'local',     tok: '7.8k',  meta: 'g1',       paths: 'dist/**',              pips: ['approve', 'approve'],   detail: 'Auto-dispatches <5ms after upstream witnesses settle — Verified by Nexum.' },
+        { id: 'goal',   layer: 0, slot: 1,   title: 'The plan',         sub: 'Three tasks can start',  bucket: 'ok',      model: 'ne',         host: 'coordinator', tok: 'signed',  meta: 'version 1', paths: 'everything', pips: [], detail: 'The coordinator turned the goal into a signed plan. Three tasks were ready at once, and each one owns its own files.' },
+        { id: 'auth',   layer: 1, slot: 0,   title: 'Sign-in tokens',   sub: 'Accepted',               bucket: 'ok',      model: 'h',          host: 'local',       tok: '14.2k tokens', meta: '42 s', paths: 'internal/auth/**', pips: ['approve', 'approve'], detail: 'Two reviewers approved it. The agent gave its files back as soon as it reported, so the next task could start reading them.' },
+        { id: 'shards', layer: 1, slot: 1,   title: 'Search index',     sub: 'Running',                bucket: 'running', model: 'flash-next', host: 'local',       tok: '8.7k tokens',  meta: '64 s', paths: 'internal/store/**', pips: [], detail: 'An agent is editing the index in the shared checkout. Everyone else can already see its changes.' },
+        { id: 'mesh',   layer: 1, slot: 2,   title: 'Network bridge',   sub: 'In review',              bucket: 'waiting', model: '3p',         host: 'linux box',   tok: '11.4k tokens', meta: '58 s', paths: 'internal/comlink/**', pips: ['approve', 'pending'], detail: 'This one ran on a paired Linux machine. One reviewer has approved it and the other is still reading.' },
+        { id: 'tests',  layer: 2, slot: 0.4, title: 'Integration tests', sub: 'Running',               bucket: 'running', model: 'ti',         host: 'local',       tok: '6.1k tokens',  meta: '24 s', paths: 'tests/integration/**', pips: [], detail: 'It started the moment sign-in tokens gave up its lock on those files. It didn’t wait for the review.' },
+        { id: 'gate',   layer: 2, slot: 1.6, title: 'Sealed vote',      sub: 'Waiting for one review', bucket: 'sealed',  shape: 'hex', accord: 'sealed', model: 'ar', host: 'reviewers', tok: 'no tokens', meta: '', paths: 'reads only', pips: [], detail: 'Reviewers vote in secret and the total is opened together. Nobody who wrote the code can vote on it.' },
+        { id: 'ship',   layer: 3, slot: 1,   title: 'Release',          sub: 'Next, by itself',        bucket: 'waiting', model: 'kr',         host: 'local',       tok: 'not started',  meta: '', paths: 'dist/**', pips: [], detail: 'It starts by itself once the tests pass and the vote is in.' },
       ],
       edges: [
         { from: 'goal', to: 'auth', cls: '' }, { from: 'goal', to: 'shards', cls: 'is-feeding' }, { from: 'goal', to: 'mesh', cls: '' },
@@ -1573,16 +1573,16 @@
       ],
     },
     split: {
-      metrics: '<span class="m-ok">3/6 done</span> · <span class="m-active">2 split active</span> · <span class="m-warn">1 rewired</span><span class="v-sep"></span><span>PlanRevision #2</span><span class="v-sep"></span><span>&lt;4ms</span>',
-      segs: ['ok', 'work', 'work', 'blocked', 'ok', 'ok'],
+      metrics: '<span class="m-active">Search index split in two</span><span class="m-warn">1 task rewired</span>',
+      segs: ['ok', 'work', 'work', 'blocked', 'ok', 'blocked'],
       nodes: [
-        { id: 'goal',   layer: 0, slot: 1,    title: 'GoalPlan · Rev #2', sub: 'DAG Surgery · Split',  bucket: 'running',    model: 'ne',         host: 'coord',     tok: '<4ms',  meta: 'rev 2',    paths: 'PlanRevision #2',          pips: [],                     detail: 'Atomic nex_task_mutate(action="split") re-anchored without pausing running peers.' },
-        { id: 'old',    layer: 1, slot: 0,    title: 'shard_index',       sub: 'Superseded by 2',      bucket: 'superseded', model: 'flash-next', host: 'local',     tok: '0 tok', meta: 'split',    paths: 'superseded_by:[2]',        pips: [],                     detail: 'Original coarse task replaced mid-flight; dimmed ghost-teal & omitted from EffectiveTotal.' },
-        { id: 'sub1',   layer: 1, slot: 1,    title: 'shard_idx_read',    sub: 'New · readDB',         bucket: 'running',    model: 'h',          host: 'local',     tok: '5.2k',  meta: '19s · g1', paths: 'internal/store/read.go',   pips: [],                     detail: 'Replacement subtask #1 targeting zero-lock snapshot reads (Nexum readDB).' },
-        { id: 'sub2',   layer: 1, slot: 2,    title: 'shard_idx_wal',     sub: 'New · 64c Mesh',       bucket: 'running',    model: 'xe',         host: 'linux-64c', tok: '4.9k',  meta: '21s · g1', paths: 'internal/store/wal.go',    pips: [],                     detail: 'Flagged heavy_compute=true → Mode A ScoreHost routed to 64c box.' },
-        { id: 'tests',  layer: 2, slot: 0.65, title: 'integ_auth_db',     sub: 'Auto-rewired deps',    bucket: 'waiting',    model: '3p',         host: 'local',     tok: '7.3k',  meta: 'rewired',  paths: 'tests/integration/**',     pips: ['approve', 'pending'], detail: 'PendingDeps automatically rewired from shard_index → [shard_idx_read, shard_idx_wal].' },
-        { id: 'broker', layer: 2, slot: 1.75, title: 'nex_verify_run',    sub: 'Single-flight ✓',      bucket: 'ok',         model: 'pro-next',   host: 'local',     tok: '0 tok', meta: 'Ed25519',  paths: 'ExecutionReceipt Ed25519', pips: ['approve', 'approve'], detail: 'BuildBroker coalesced race tests across workers + witnesses on tree_sha256.' },
-        { id: 'ship',   layer: 3, slot: 1,    title: 'release_bundle',    sub: 'DFS acyclic ✓',        bucket: 'ok',         model: 'kr',         host: 'local',     tok: '6.4k',  meta: 'g1',       paths: 'dist/**',                  pips: ['approve'],            detail: 'Re-anchored PlanRevision verifies DFS acyclicity before dispatching downstream.' },
+        { id: 'goal',   layer: 0, slot: 1,    title: 'The plan',          sub: 'Splitting a task',      bucket: 'running',    model: 'ne',         host: 'coordinator', tok: 'signed', meta: 'version 2', paths: 'everything', pips: [], detail: 'The index turned out to be two jobs. The coordinator published version 2 of the plan and nothing else had to stop.' },
+        { id: 'old',    layer: 1, slot: 0,    title: 'Search index',      sub: 'Replaced by two tasks', bucket: 'superseded', model: 'flash-next', host: 'local',       tok: 'closed', meta: '',          paths: 'handed over', pips: [], detail: 'The old task stays on the graph so you can see what happened to it.' },
+        { id: 'sub1',   layer: 1, slot: 1,    title: 'Index: reading',    sub: 'New, running',          bucket: 'running',    model: 'h',          host: 'local',       tok: '5.2k tokens', meta: '19 s', paths: 'internal/store/read.go', pips: [], detail: 'The first half. It owns one file, so it can’t get in the way of the second half.' },
+        { id: 'sub2',   layer: 1, slot: 2,    title: 'Index: writing',    sub: 'New, running',          bucket: 'running',    model: 'xe',         host: 'linux box',   tok: '4.9k tokens', meta: '21 s', paths: 'internal/store/wal.go', pips: [], detail: 'The second half is heavy, so it was marked for the paired Linux machine.' },
+        { id: 'tests',  layer: 2, slot: 0.65, title: 'Integration tests', sub: 'Now waits for both',    bucket: 'waiting',    model: '3p',         host: 'local',       tok: 'not started', meta: '',     paths: 'tests/integration/**', pips: [], detail: 'It used to wait for the old task. Now it waits for both halves, and nobody had to edit it.' },
+        { id: 'broker', layer: 2, slot: 1.75, title: 'Shared test run',   sub: 'Signed result',         bucket: 'ok',         model: 'pro-next',   host: 'local',       tok: 'no tokens',   meta: '',     paths: 'reads only', pips: ['approve', 'approve'], detail: 'Several agents asked for the same test run. It ran once and everyone got the signed result.' },
+        { id: 'ship',   layer: 3, slot: 1,    title: 'Release',           sub: 'Waiting',               bucket: 'waiting',    model: 'kr',         host: 'local',       tok: 'not started', meta: '',     paths: 'dist/**', pips: [], detail: 'The new plan was checked for loops before it went live, so the release can still be reached.' },
       ],
       edges: [
         { from: 'goal', to: 'old', cls: 'is-recovery' }, { from: 'goal', to: 'sub1', cls: 'is-feeding' }, { from: 'goal', to: 'sub2', cls: 'is-feeding' },
@@ -1591,15 +1591,15 @@
       ],
     },
     gate: {
-      metrics: '<span class="m-ok">3/6 done</span> · <span style="color:var(--sealed-fg);font-weight:600">Accord PASS</span> · <span class="m-active">2 actuated</span><span class="v-sep"></span><span>3072-bit Paillier</span>',
+      metrics: '<span class="m-ok">3 of 5 done</span><span class="m-sealed">Vote passed</span><span class="m-active">2 started by the vote</span>',
       segs: ['ok', 'ok', 'ok', 'sealed', 'work', 'work'],
       nodes: [
-        { id: 'goal',   layer: 0, slot: 1,   title: 'GoalPlan · Gated', sub: 'Evidence-guarded',      bucket: 'ok',      model: 'ne',         host: 'coord',     tok: '0 tok', meta: 'plan',     paths: 'root coordinator',     pips: [],                     detail: 'Policy-gated rollout with cryptographic evidence preconditions.' },
-        { id: 'bench',  layer: 1, slot: 0.3, title: 'perf_benchmarks',  sub: 'Accepted · p99 4.2ms',  bucket: 'ok',      model: 'flash-next', host: 'linux-64c', tok: '9.8k',  meta: '31s · g1', paths: 'bench/**',             pips: ['approve', 'approve'], detail: 'SHA-256 benchmark report attached as AccordGate evidence.' },
-        { id: 'audit',  layer: 1, slot: 1.7, title: 'security_audit',   sub: 'Accepted · 0 findings', bucket: 'ok',      model: '3p',         host: 'local',     tok: '12.1k', meta: '54s · g1', paths: 'read-only audit',      pips: ['approve', 'approve'], detail: 'Red-team audit signed off with zero blocking advisories.' },
-        { id: 'accord', layer: 2, slot: 1,   title: 'Accord Gate',      sub: 'EvaluateGuards PASS',   bucket: 'sealed',  shape: 'hex', accord: 'sealed', model: 'ar', host: 'accord', tok: '0 tok', meta: '3072b', paths: 'auto_actuate_binding', pips: [], detail: 'Sealed Accord passed; automatically spawns gated successor tasks.' },
-        { id: 'canary', layer: 3, slot: 0.4, title: 'canary_deploy',    sub: 'Auto-actuated',         bucket: 'running', model: 'h',          host: 'local',     tok: '3.4k',  meta: '12s · g1', paths: 'deploy/canary/**',     pips: [],                     detail: 'Spawned automatically when AccordGate reached decided state.' },
-        { id: 'docs',   layer: 3, slot: 1.6, title: 'release_notes',    sub: 'Auto-actuated',         bucket: 'running', model: 'flash-lite', host: 'local',     tok: '2.9k',  meta: '9s · g1',  paths: 'CHANGELOG.md',         pips: [],                     detail: 'Drafts release notes grounded in verified benchmark + audit receipts.' },
+        { id: 'goal',   layer: 0, slot: 1,   title: 'The plan',        sub: 'Needs a vote',        bucket: 'ok',      model: 'ne',         host: 'coordinator', tok: 'signed', meta: 'version 1', paths: 'everything', pips: [], detail: 'This plan says nothing goes out until the evidence is in and the vote has passed.' },
+        { id: 'bench',  layer: 1, slot: 0.3, title: 'Speed test',      sub: 'Accepted',            bucket: 'ok',      model: 'flash-next', host: 'linux box',   tok: '9.8k tokens',  meta: '31 s', paths: 'bench/**', pips: ['approve', 'approve'], detail: 'The report is fingerprinted and attached to the vote, so every voter reads the same one.' },
+        { id: 'audit',  layer: 1, slot: 1.7, title: 'Security check',  sub: 'Accepted',            bucket: 'ok',      model: '3p',         host: 'local',       tok: '12.1k tokens', meta: '54 s', paths: 'reads only', pips: ['approve', 'approve'], detail: 'A read-only reviewer looked for problems and found none that should block the release.' },
+        { id: 'accord', layer: 2, slot: 1,   title: 'Sealed vote',     sub: 'Passed',              bucket: 'sealed',  shape: 'hex', accord: 'sealed', model: 'ar', host: 'reviewers', tok: 'no tokens', meta: '', paths: 'reads only', pips: [], detail: 'Both reports were in, the vote passed, and the two tasks behind it started by themselves.' },
+        { id: 'canary', layer: 3, slot: 0.4, title: 'Trial release',   sub: 'Started by the vote', bucket: 'running', model: 'h',          host: 'local',       tok: '3.4k tokens',  meta: '12 s', paths: 'deploy/canary/**', pips: [], detail: 'A small release first. It could not have started without the vote.' },
+        { id: 'docs',   layer: 3, slot: 1.6, title: 'Release notes',   sub: 'Started by the vote', bucket: 'running', model: 'flash-lite', host: 'local',       tok: '2.9k tokens',  meta: '9 s',  paths: 'CHANGELOG.md', pips: [], detail: 'A small, quick model writes the notes from the approved reports.' },
       ],
       edges: [
         { from: 'goal', to: 'bench', cls: '' }, { from: 'goal', to: 'audit', cls: '' },
@@ -1608,15 +1608,15 @@
       ],
     },
     tournament: {
-      metrics: '<span class="m-ok">Winner 3.8×</span> · <span style="color:var(--superseded-fg)">1 pruned (-62% tok)</span> · <span class="m-active">1 fuzzing</span><span class="v-sep"></span><span>Surgical Worktrees</span>',
-      segs: ['ok', 'ok', 'work', 'ok'],
-      cluster: { ids: ['childA', 'childB'], label: 'NESTED CHILD SWARMS · SURGICAL WORKTREES · BOUNDED BUDGET' },
+      metrics: '<span class="m-ok">Reuse buffers won</span><span class="m-sup">1 stopped early</span><span class="m-active">1 testing</span>',
+      segs: ['ok', 'ok', 'work', 'blocked'],
+      cluster: { ids: ['childA', 'childB'], label: 'Two small teams, each with its own copy and budget' },
       nodes: [
-        { id: 'goal',   layer: 0, slot: 1,   title: 'perf_architecture', sub: 'Sprouted 2 children',  bucket: 'running',    model: 'ne',         host: 'coord',     tok: '2 sub',  meta: 'race',     paths: 'internal/codec/**',    pips: [],                     detail: 'Competing child swarms racing on surgical scoped worktrees.' },
-        { id: 'childA', layer: 1, slot: 0.3, title: 'child: zero_copy',  sub: 'Winner · 3.8× faster', bucket: 'ok',         model: 'h',          host: 'linux-64c', tok: '18.4k',  meta: 'won',      paths: 'codec/zerocopy/**',    pips: ['approve', 'approve'], stack: true, detail: 'Passed benchmark + witness review first; merged cleanly via merge_child.' },
-        { id: 'childB', layer: 1, slot: 1.7, title: 'child: pool_v2',    sub: 'Pruned · saved 62%',   bucket: 'superseded', model: 'flash-next', host: 'local',     tok: 'pruned', meta: '-62%',     paths: 'tournament_eliminated', pips: [],                     stack: true, detail: 'Pruned early cleanly; partial artifacts archived, budget returned.' },
-        { id: 'verify', layer: 2, slot: 0.3, title: 'fuzz_regression',   sub: 'Running on winner',    bucket: 'running',    model: 'xe',         host: 'linux-64c', tok: '6.4k',   meta: '26s · g1', paths: 'codec/*_test.go',      pips: [],                     detail: 'Fuzzing winning branch over Mode A remote build box.' },
-        { id: 'ship',   layer: 3, slot: 1,   title: 'merge_codec_v3',    sub: 'Ready to land',        bucket: 'ok',         model: 'kr',         host: 'local',     tok: 'ready',  meta: 'g1',       paths: 'internal/codec/**',    pips: ['approve'],            detail: 'Lands winning architecture cleanly onto base checkout.' },
+        { id: 'goal',   layer: 0, slot: 1,   title: 'Make it faster',   sub: 'Two ideas, two teams',   bucket: 'running',    model: 'ne',         host: 'coordinator', tok: 'signed', meta: 'race', paths: 'internal/codec/**', pips: [], detail: 'Nobody knew which idea would work, so the coordinator started both and set a rule for picking a winner.' },
+        { id: 'childA', layer: 1, slot: 0.3, title: 'Reuse buffers',    sub: 'Won the race',           bucket: 'ok',         model: 'h',          host: 'linux box',   tok: '18.4k tokens', meta: 'won', paths: 'codec/zerocopy/**', pips: ['approve', 'approve'], stack: true, detail: 'It passed the speed test and the review first, so its changes were merged back.' },
+        { id: 'childB', layer: 1, slot: 1.7, title: 'Pool workers',     sub: 'Stopped early',          bucket: 'superseded', model: 'flash-next', host: 'local',       tok: 'stopped', meta: '', paths: 'archived', pips: [], stack: true, detail: 'Once the other idea had won, this one stopped spending tokens. What it learned is kept.' },
+        { id: 'verify', layer: 2, slot: 0.3, title: 'Stress test',      sub: 'Running on the winner',  bucket: 'running',    model: 'xe',         host: 'linux box',   tok: '6.4k tokens', meta: '26 s', paths: 'codec/*_test.go', pips: [], detail: 'Odd inputs are being thrown at the winning version on the paired Linux machine.' },
+        { id: 'ship',   layer: 3, slot: 1,   title: 'Merge the winner', sub: 'Waiting',                bucket: 'waiting',    model: 'kr',         host: 'local',       tok: 'not started', meta: '', paths: 'internal/codec/**', pips: [], detail: 'The winning change lands in the shared checkout when the stress test is done.' },
       ],
       edges: [
         { from: 'goal', to: 'childA', cls: '' }, { from: 'goal', to: 'childB', cls: 'is-recovery' },
@@ -1624,15 +1624,15 @@
       ],
     },
     hold: {
-      metrics: '<span class="m-warn">Swarm HOLD</span> · <span style="color:var(--superseded-fg)">1 remote cancel (&lt;20ms)</span> · <span class="m-active">1 continue</span>',
-      segs: ['ok', 'blocked', 'work', 'ok'],
+      metrics: '<span class="m-warn">Paused by you</span><span class="m-sup">1 cancelled</span><span class="m-active">1 still running</span>',
+      segs: ['ok', 'blocked', 'work', 'blocked'],
       nodes: [
-        { id: 'goal', layer: 0, slot: 1, title: 'GoalPlan · Hold',  sub: 'swarm_wide=true',     bucket: 'waiting_hold', model: 'ne',         host: 'coord',     tok: '0 tok',  meta: 'paused', paths: 'auto_dispatch=HOLD',     pips: [],                     detail: 'nex_task_mutate(action="hold", swarm_wide=true) freezes new claims cleanly.' },
-        { id: 'auth', layer: 1, slot: 0, title: 'auth_tokens',      sub: 'Accepted ✓',          bucket: 'ok',           model: 'h',          host: 'local',     tok: '14.2k',  meta: 'g1',     paths: 'internal/auth/**',       pips: ['approve', 'approve'], detail: 'Already settled — unaffected by swarm hold.' },
-        { id: 'rem',  layer: 1, slot: 1, title: 'remote_fuzz_v1',   sub: 'Cancelled · remote',  bucket: 'superseded',   model: 'flash-next', host: 'linux-64c', tok: '0 tok',  meta: '<20ms',  paths: 'lease freed <20ms',      pips: [],                     detail: 'Mode A RemoteTaskCanceler stopped remote worker over Comlink & freed owned_paths.' },
-        { id: 'held', layer: 1, slot: 2, title: 'db_migration',     sub: 'On hold · free path', bucket: 'waiting_hold', model: 'ti',         host: 'local',     tok: '0 tok',  meta: 'held',   paths: 'migrations/** (free)',   pips: [],                     detail: 'Held safely before claim; call resume to re-evaluate live deps & gates.' },
-        { id: 'cont', layer: 2, slot: 1, title: 'integ_smoke',      sub: 'on_skip="continue"',  bucket: 'running',      model: 'c',          host: 'local',     tok: '5.5k',   meta: '18s · g1', paths: 'tests/smoke/**',       pips: [],                     detail: 'Rewired with on_skip="continue" so cancelled optional fuzz never stalls the DAG.' },
-        { id: 'ship', layer: 3, slot: 1, title: 'release_bundle',   sub: 'Ready on resume',     bucket: 'ok',           model: 'kr',         host: 'local',     tok: 'queued', meta: 'g1',     paths: 'dist/**',                pips: [],                     detail: 'Cancelled & superseded tasks omitted cleanly from EffectiveTotal progress.' },
+        { id: 'goal', layer: 0, slot: 1, title: 'The plan',          sub: 'Paused',                 bucket: 'waiting_hold', model: 'ne',         host: 'coordinator', tok: 'signed', meta: 'paused', paths: 'everything', pips: [], detail: 'You asked the swarm to hold. No new task can be picked up until you say resume.' },
+        { id: 'auth', layer: 1, slot: 0, title: 'Sign-in tokens',    sub: 'Accepted',               bucket: 'ok',           model: 'h',          host: 'local',       tok: '14.2k tokens', meta: '42 s', paths: 'internal/auth/**', pips: ['approve', 'approve'], detail: 'It was already finished, so the pause doesn’t touch it.' },
+        { id: 'rem',  layer: 1, slot: 1, title: 'Stress test',       sub: 'Cancelled',              bucket: 'superseded',   model: 'flash-next', host: 'linux box',   tok: 'stopped', meta: '', paths: 'given back', pips: [], detail: 'The cancel went to the paired machine, which stopped the agent and gave its files back.' },
+        { id: 'held', layer: 1, slot: 2, title: 'Database change',   sub: 'On hold',                bucket: 'waiting_hold', model: 'ti',         host: 'local',       tok: 'not started', meta: '', paths: 'migrations/**', pips: [], detail: 'It was paused before anyone picked it up. After you resume, it is checked again before it starts.' },
+        { id: 'cont', layer: 2, slot: 1, title: 'Quick check',       sub: 'Carries on without it',  bucket: 'running',      model: 'c',          host: 'local',       tok: '5.5k tokens', meta: '18 s', paths: 'tests/smoke/**', pips: [], detail: 'The stress test was optional, so cancelling it doesn’t block this one.' },
+        { id: 'ship', layer: 3, slot: 1, title: 'Release',           sub: 'Waiting for resume',     bucket: 'waiting',      model: 'kr',         host: 'local',       tok: 'not started', meta: '', paths: 'dist/**', pips: [], detail: 'Cancelled work no longer counts toward the total, so progress stays honest.' },
       ],
       edges: [
         { from: 'goal', to: 'auth', cls: '' }, { from: 'goal', to: 'rem', cls: 'is-recovery' }, { from: 'goal', to: 'held', cls: 'is-gate' },
@@ -1640,15 +1640,15 @@
       ],
     },
     recover: {
-      metrics: '<span class="m-ok">Gen-2 Recovered</span> · <span style="color:var(--superseded-fg)">2 dimmed ghost</span> · <span class="m-active">1 verifying</span><span class="v-sep"></span><span>Immutable Lineage</span>',
-      segs: ['ok', 'ok', 'work', 'ok'],
+      metrics: '<span class="m-ok">Second try accepted</span><span class="m-sup">2 replaced</span><span class="m-active">1 testing</span>',
+      segs: ['ok', 'ok', 'work', 'blocked'],
       nodes: [
-        { id: 'goal',  layer: 0, slot: 1,    title: 'GoalPlan · Recovery', sub: 'Immutable lineage',   bucket: 'ok',         model: 'ne',         host: 'coord', tok: '0 tok', meta: 'rev 2',    paths: 'root coordinator',  pips: [],                     detail: 'History is never erased — superseded branches dim into calm ghost-teal.' },
-        { id: 'old1',  layer: 1, slot: 0.25, title: 'parser_v1',           sub: 'Superseded',          bucket: 'superseded', model: 'flash-next', host: 'local', tok: '0 tok', meta: 'closed',   paths: 'parser/v1 (closed)', pips: [],                    detail: 'Closed incomplete on edge case; superseded cleanly by parser_v2_fix.' },
-        { id: 'fix1',  layer: 1, slot: 1.75, title: 'parser_v2_fix',       sub: 'Accepted · Gen 2',    bucket: 'ok',         model: 'h',          host: 'local', tok: '10.6k', meta: '36s · g2', paths: 'internal/parser/**', pips: ['approve', 'approve'], detail: 'Clean replacement track verified by dual-family witnesses.' },
-        { id: 'old2',  layer: 2, slot: 0.25, title: 'old_downstream',      sub: 'Bypassed',            bucket: 'superseded', model: 'flash-lite', host: 'local', tok: '0 tok', meta: 'skipped',  paths: 'skipped cleanly',    pips: [],                    detail: 'Automatically marked bypassed rather than staining the dashboard red.' },
-        { id: 'integ', layer: 2, slot: 1.75, title: 'integ_verify',        sub: 'Running · Active',    bucket: 'running',    model: '3p',         host: 'local', tok: '5.1k',  meta: '17s · g1', paths: 'tests/parser/**',    pips: [],                    detail: 'Consumes verified parser_v2_fix handoff cleanly.' },
-        { id: 'ship',  layer: 3, slot: 1,    title: 'final_build',         sub: 'Unblocked ✓',         bucket: 'ok',         model: 'kr',         host: 'local', tok: 'ready', meta: 'g1',       paths: 'bin/**',             pips: ['approve'],           detail: 'Green path completes with full forensic lineage preserved.' },
+        { id: 'goal',  layer: 0, slot: 1,    title: 'The plan',            sub: 'Going another way',  bucket: 'ok',         model: 'ne',         host: 'coordinator', tok: 'signed', meta: 'version 2', paths: 'everything', pips: [], detail: 'One task failed. The coordinator added a new route around it and kept the old one on record.' },
+        { id: 'old1',  layer: 1, slot: 0.25, title: 'Parser, first try',   sub: 'Replaced',           bucket: 'superseded', model: 'flash-next', host: 'local',       tok: 'closed', meta: '',          paths: 'given back', pips: [], detail: 'It ran into a case it couldn’t handle and said so. That reason went into the next attempt.' },
+        { id: 'fix1',  layer: 1, slot: 1.75, title: 'Parser, second try',  sub: 'Accepted',           bucket: 'ok',         model: 'h',          host: 'local',       tok: '10.6k tokens', meta: '36 s', paths: 'internal/parser/**', pips: ['approve', 'approve'], detail: 'A fresh attempt, with what went wrong the first time in its brief. Two reviewers approved it.' },
+        { id: 'old2',  layer: 2, slot: 0.25, title: 'Old follow-up',       sub: 'Not needed',         bucket: 'superseded', model: 'flash-lite', host: 'local',       tok: 'skipped', meta: '',         paths: 'none', pips: [], detail: 'It depended on the first try, so it was closed along with it.' },
+        { id: 'integ', layer: 2, slot: 1.75, title: 'Integration tests',   sub: 'Running',            bucket: 'running',    model: '3p',         host: 'local',       tok: '5.1k tokens', meta: '17 s', paths: 'tests/parser/**', pips: [], detail: 'It reads only the approved second try.' },
+        { id: 'ship',  layer: 3, slot: 1,    title: 'Final build',         sub: 'Waiting',            bucket: 'waiting',    model: 'kr',         host: 'local',       tok: 'not started', meta: '', paths: 'bin/**', pips: [], detail: 'The build can go ahead when the tests pass. The failed attempt stays in the history.' },
       ],
       edges: [
         { from: 'goal', to: 'old1', cls: 'is-recovery' }, { from: 'goal', to: 'fix1', cls: '' },
@@ -1674,6 +1674,7 @@
     if (!bar) return;
     bar.setAttribute('data-progress-style', uiState.prog);
     bar.style.gridTemplateColumns = `repeat(${sc.segs.length}, minmax(0, 1fr))`;
+    bar.setAttribute('aria-valuenow', String(Math.round((sc.segs.filter((k) => k === 'ok').length / sc.segs.length) * 100)));
     bar.innerHTML = sc.segs.map((kind) => {
       const cls = kind === 'ok' ? 'is-ok' : (kind === 'work' ? 'is-work' : (kind === 'sealed' ? 'is-sealed' : 'is-blocked'));
       return `<div class="board-step-seg ${cls}">${segChildrenHtml(uiState.prog, kind)}</div>`;
@@ -1690,7 +1691,7 @@
     const nw = isTD ? 236 : 216;
     const nh = 74;
     svg.setAttribute('viewBox', `0 0 ${W} ${H}`);
-    svg.style.minWidth = isTD ? '680px' : '820px';
+    svg.style.minWidth = isTD ? '900px' : '1050px';
 
     if (!graph.nodes.find((n) => n.id === uiState.selectedNodeId)) {
       uiState.selectedNodeId = graph.nodes.find((n) => n.bucket === 'running')?.id || graph.nodes[0].id;
@@ -1707,7 +1708,7 @@
 
     svg.innerHTML = '';
     const defs = svgEl('defs');
-    defs.innerHTML = '<marker id="hero-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0.5 1 L7.2 4 L0.5 7 Z" fill="#9aa0a6"/></marker>';
+    defs.innerHTML = '<marker id="hero-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto" markerUnits="userSpaceOnUse"><path d="M0.5 1 L7.2 4 L0.5 7 Z" fill="#a9dccb"/></marker>';
     svg.appendChild(defs);
 
     // Optional child-swarm cluster container
@@ -1719,10 +1720,10 @@
       const maxY = Math.max(...boxes.map((b) => b.y + b.h)) + 16;
       svg.appendChild(svgEl('rect', {
         x: minX, y: minY, width: maxX - minX, height: maxY - minY, rx: 10,
-        fill: 'rgba(79,140,255,0.06)', stroke: 'rgba(79,140,255,0.44)', 'stroke-width': 1.25, 'stroke-dasharray': '6 5',
+        fill: 'rgba(91,155,255,0.1)', stroke: 'rgba(91,155,255,0.6)', 'stroke-width': 1.25, 'stroke-dasharray': '6 5',
       }));
       svg.appendChild(svgEl('text', {
-        x: minX + 12, y: minY + 17, fill: '#7cb0ff', 'font-size': 11, 'font-family': 'ui-monospace,monospace', 'font-weight': 600,
+        x: minX + 12, y: minY + 17, fill: '#a3c6ff', 'font-size': 13, 'font-family': 'Instrument Sans, sans-serif', 'font-weight': 600,
       }, graph.cluster.label));
     }
 
@@ -1764,6 +1765,7 @@
         'data-node-id': n.id,
         'data-bucket': n.bucket,
         'data-accord': n.accord || null,
+        tabindex: 0, role: 'button', 'aria-pressed': String(isSel), 'aria-label': `${n.title}. ${n.sub}`,
         transform: `translate(${b.x},${b.y})`,
       });
 
@@ -1773,18 +1775,18 @@
         g.appendChild(svgEl('polygon', { class: 'node-bg', points: pts }));
       } else {
         if (n.stack) {
-          g.appendChild(svgEl('rect', { x: 4, y: 4, width: b.w - 8, height: b.h, rx: 7, fill: '#141821', stroke: '#2a303d', 'stroke-width': 1 }));
+          g.appendChild(svgEl('rect', { x: 4, y: 4, width: b.w - 8, height: b.h, rx: 7, fill: '#00352e', stroke: '#12705e', 'stroke-width': 1 }));
         }
         const clipId = `hero-clip-${uiState.heroMode}-${n.id}`;
         const cp = svgEl('clipPath', { id: clipId });
         cp.appendChild(svgEl('rect', { width: b.w, height: b.h, rx: 7 }));
         g.appendChild(cp);
         g.appendChild(svgEl('rect', { class: 'node-bg', width: b.w, height: b.h, rx: 7 }));
-        g.appendChild(svgEl('rect', { x: 0, y: 0, width: 3.5, height: b.h, fill: STRIPE[n.bucket] || '#9aa0a6', 'clip-path': `url(#${clipId})` }));
+        g.appendChild(svgEl('rect', { x: 0, y: 0, width: 5, height: b.h, fill: STRIPE[n.bucket] || '#a9dccb', 'clip-path': `url(#${clipId})` }));
       }
 
       const leftPad = n.shape === 'hex' ? 18 : 12;
-      const gHost = svgEl('g', { transform: `translate(${leftPad},10)`, style: `color:${STRIPE[n.bucket] || '#9aa0a6'}` });
+      const gHost = svgEl('g', { transform: `translate(${leftPad},10)`, style: `color:${STRIPE[n.bucket] || '#a9dccb'}` });
       populateGlyphHost(gHost, GLYPH_FOR[n.bucket] || 'g-ok');
       g.appendChild(gHost);
 
@@ -1810,7 +1812,7 @@
         g.appendChild(svgEl('text', { class: 'node-footer-tok', x: 12, y: 64 }, n.tok));
         if (n.host && n.host !== 'local') {
           const hw = Math.max(44, n.host.length * 6.8 + 12);
-          const hp = svgEl('g', { transform: `translate(${12 + n.tok.length * 7.2 + 8},53)` });
+          const hp = svgEl('g', { transform: `translate(${12 + n.tok.length * 7.4 + 10},53)` });
           hp.appendChild(svgEl('rect', { class: 'node-host-bg', width: hw, height: 15, rx: 4 }));
           hp.appendChild(svgEl('text', { class: 'node-host-text', x: 6, y: 11.2 }, n.host));
           g.appendChild(hp);
@@ -1825,6 +1827,13 @@
         }
         renderHeroGraph();
       });
+      g.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter' && ev.key !== ' ') return;
+        ev.preventDefault();
+        uiState.selectedNodeId = n.id;
+        renderHeroGraph();
+        svg.querySelector(`[data-node-id="${n.id}"]`)?.focus();
+      });
       svg.appendChild(g);
     });
 
@@ -1837,23 +1846,16 @@
     const selItem = BY_KEY[sel.model] || BY_KEY.h;
     const insp = document.getElementById('hero-dag-inspector');
     if (insp) {
-      insp.style.setProperty('--stripe', STRIPE[sel.bucket] || '#4f8cff');
+      insp.style.setProperty('--stripe', STRIPE[sel.bucket] || '#5b9bff');
+      const glyph = GLYPH_FOR[sel.bucket] || 'g-ok';
       const pillCls = sel.bucket === 'ok' ? 'pill-ok'
         : (sel.bucket === 'sealed' ? 'pill-sealed'
           : (sel.bucket === 'superseded' ? 'pill-superseded'
             : (sel.bucket === 'waiting_hold' ? 'pill-hold' : 'pill-info')));
       insp.innerHTML = `
-        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <strong style="font-size:13.5px">${sel.title}</strong>
-          <span class="pill ${pillCls}">${glyphSvg(GLYPH_FOR[sel.bucket] || 'g-ok', 12)}${sel.sub}</span>
-          <span class="mono muted" style="font-size:11.5px">Model: ${selItem.name} (${selItem.symbol})</span>
-        </div>
-        <div style="font-size:12.5px;color:var(--ink-muted);margin-top:4px">${sel.detail}</div>
-        <div class="h-metrics mono tnum" style="margin-top:5px">
-          <span>paths: <strong style="color:var(--ink-fg)">${sel.paths}</strong></span>
-          <span>host: <strong style="color:var(--ink-fg)">${sel.host}</strong></span>
-          <span>usage: <strong style="color:var(--ink-fg)">${sel.tok}</strong></span>
-        </div>
+        <div class="insp-head"><strong>${sel.title}</strong><span class="pill ${pillCls}">${glyphSvg(glyph, 14)}${sel.sub}</span></div>
+        <p>${sel.detail}</p>
+        <dl class="insp-facts"><div><dt>Files</dt><dd>${sel.paths}</dd></div><div><dt>Machine</dt><dd>${sel.host === 'local' ? 'this one' : sel.host}</dd></div><div><dt>Model</dt><dd>${selItem.name}</dd></div></dl>
       `;
     }
 
@@ -1869,255 +1871,213 @@
   }
 
   // =========================================================================
-  // 7. SECTION 03: HYBRID WORKSPACE ENGINE (with OverlayFS CoW)
+  // 7. ONE SHARED CHECKOUT
   // =========================================================================
   function renderNc3() {
     const stage = document.getElementById('nc3-stage');
     const ctrls = document.getElementById('nc3-controls');
     if (!stage || !ctrls) return;
-    document.getElementById('nc3-mode-shared')?.classList.toggle('active', uiState.nc3Mode === 'shared');
-    document.getElementById('nc3-mode-wt')?.classList.toggle('active-err', uiState.nc3Mode === 'wt');
+    const shared = document.getElementById('nc3-mode-shared');
+    const copies = document.getElementById('nc3-mode-wt');
+    shared?.classList.toggle('active', uiState.nc3Mode === 'shared');
+    shared?.setAttribute('aria-pressed', String(uiState.nc3Mode === 'shared'));
+    copies?.classList.toggle('active-err', uiState.nc3Mode === 'wt');
+    copies?.setAttribute('aria-pressed', String(uiState.nc3Mode === 'wt'));
     ctrls.classList.toggle('hidden', uiState.nc3Mode === 'wt');
 
+    const row = (r) => `
+          <div class="stripe-card ${r.stripe} lease">
+            <div><code>${r.path}</code><p class="muted">${r.owner}</p></div>
+            <span class="pill ${r.pill}">${glyphSvg(r.glyph, 14)}${r.badge}</span>
+          </div>`;
+
     if (uiState.nc3Mode === 'wt') {
+      const cold = (path, owner) => row({ path, owner, badge: 'Cold start', glyph: 'g-warn', stripe: 'stripe-err', pill: 'pill-err' });
       stage.innerHTML = `
-        <div class="surface col-7 stack-sm mono" style="font-size:12px">
-          <div style="color:var(--err-fg);font-weight:600">${glyphSvg('g-err', 12)} BLANKET WORKTREE-PER-AGENT (12 FULL CLONES BY DEFAULT)</div>
-          <div class="grid-2" style="gap:10px">
-            <div class="stripe-card stripe-err">../wt-agent-1/ <span class="muted">· 1.8 GB cold build cache</span></div>
-            <div class="stripe-card stripe-err">../wt-agent-2/ <span class="muted">· blind to types changed in wt-1</span></div>
-            <div class="stripe-card stripe-err">../wt-agent-3/ <span class="muted">· duplicate go test thrashes CPU</span></div>
-            <div class="stripe-card stripe-err">../wt-swarm-B/ <span class="muted">· zero awareness of Swarm A edits</span></div>
-          </div>
+        <div class="surface col-7 stack-sm">
+          <div class="surface-head"><span class="err-text">Four agents, four copies</span></div>
+          ${cold('../copy-1/', 'Builds everything again from nothing')}
+          ${cold('../copy-2/', 'Can’t see the types that copy 1 just changed')}
+          ${cold('../copy-3/', 'Runs the same tests again and slows the machine down')}
+          ${cold('../copy-4/', 'Finds the conflicts at the very end, when it all has to merge')}
         </div>
-        <div class="surface col-5 stack-sm" style="font-size:13px">
-          <div class="mono" style="color:var(--err-fg);font-weight:600;font-size:12px">WHY BLANKET WORKTREES DON'T SCALE</div>
-          <ul style="margin:0;padding-left:18px;color:var(--ink-muted);display:flex;flex-direction:column;gap:7px">
-            <li>Every agent rebuilds cold Go / Rust / TS caches from scratch.</li>
-            <li>Workers can’t see sibling interface changes until a serial merge wall.</li>
-            <li>Use worktrees or CoW overlays surgically when files collide — not blindly for every agent.</li>
-          </ul>
+        <div class="surface col-5 aside">
+          <h3>Copies hide problems</h3>
+          <p>They feel safe because nobody gets in anybody’s way. The cost shows up later, in repeated builds and a merge at the end that no agent planned for.</p>
         </div>
       `;
       return;
     }
 
-    const rowsByStep = {
-      1: [
-        { path: 'internal/auth/**', owner: 'Swarm A · @coder-1 (workspace: "inherit")', badge: 'WRITE LEASE', glyph: 'g-running', stripe: 'stripe-active', pill: 'pill-info' },
-        { path: 'internal/store/**', owner: 'Swarm A · @coder-2 (enforced local task lease)', badge: 'WRITE LEASE', glyph: 'g-running', stripe: 'stripe-active', pill: 'pill-info' },
-        { path: 'cmd/server/**', owner: 'Swarm B · @api-1 (Peer Workspace Bus)', badge: 'SIBLING SWARM', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
-        { path: 'web/components/**', owner: 'Solo Chat · you (soft claim)', badge: 'SOLO SESSION', glyph: 'g-lock', stripe: 'stripe-sealed', pill: 'pill-sealed' },
-      ],
-      2: [
-        { path: 'internal/auth/**', owner: 'Swarm A · @coder-1 reported → @integ-1 UNLOCKED', badge: 'READ DOWNGRADE', glyph: 'g-superseded', stripe: 'stripe-sup', pill: 'pill-superseded' },
-        { path: 'internal/store/**', owner: 'Swarm A · @coder-2 still editing', badge: 'WRITE LEASE', glyph: 'g-running', stripe: 'stripe-active', pill: 'pill-info' },
-        { path: 'cmd/server/**', owner: 'Swarm B · @api-1 reads fresh auth types live', badge: 'LIVE VISIBILITY', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
-        { path: 'web/components/**', owner: 'Solo Chat · PostToolUse keeps paths disjoint', badge: 'ZERO CONFLICTS', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
-      ],
-      3: [
-        { path: 'go test -race ./... (6 concurrent callers)', owner: 'Swarm A + Swarm B + @ver-claude + @ver-google + Solo', badge: '1 COALESCED BUILD', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
-        { path: 'CPU Semaphore · GOMAXPROCS=4 -p 2', owner: 'Host BuildBroker prevents laptop thermal meltdown', badge: 'GOCACHE SHARED', glyph: 'g-running', stripe: 'stripe-active', pill: 'pill-info' },
-        { path: 'tree_sha256: 9a4e…c102 (LRU + SQLite WAL)', owner: 'Read-only witnesses verify receipt in 1.2ms', badge: 'ED25519 RECEIPT', glyph: 'g-ok', stripe: 'stripe-warn', pill: 'pill-warn' },
-        { path: 'Fail-Closed Command Guard', owner: 'Rejects -exec/-toolexec, path traversal & unsafe env', badge: 'FAIL-CLOSED', glyph: 'g-lock', stripe: 'stripe-sealed', pill: 'pill-sealed' },
-      ],
-      4: [
-        { path: 'internal/codec/frame.go (COLLISION DETECTED)', owner: 'Swarm A + Tournament Child B both need same file', badge: 'FALLBACK TRIGGERED', glyph: 'g-warn', stripe: 'stripe-warn', pill: 'pill-warn' },
-        { path: 'workspace: "worktree" · scoped_paths: ["internal/codec/**"]', owner: 'include_dirty_paths snapshots ONLY matching dirty files', badge: 'SURGICAL WORKTREE', glyph: 'g-lock', stripe: 'stripe-sealed', pill: 'pill-sealed' },
-        { path: 'Remote Linux fuse-overlayfs CoW', owner: 'Zero-copy instant isolated upperdir for remote mesh workers', badge: 'OVERLAYFS COW', glyph: 'g-running', stripe: 'stripe-active', pill: 'pill-info' },
-        { path: 'merge_child(allow_disjoint_dirty=true)', owner: 'Lands winner cleanly; ErrUnmergedChanges blocks accidental kill', badge: 'SAFE LANDING', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
-      ],
+    const LEASE = { badge: 'Editing', glyph: 'g-running', stripe: 'stripe-active', pill: 'pill-info' };
+    const steps = {
+      1: {
+        head: 'One checkout, nobody waiting', title: 'Reserve files',
+        note: 'Each agent reserves the files it will edit. Two swarms and your own chat can share the checkout, because none of them holds the same file.',
+        rows: [
+          { path: 'internal/auth/**', owner: 'Swarm A, first coder', ...LEASE },
+          { path: 'internal/store/**', owner: 'Swarm A, second coder', ...LEASE },
+          { path: 'cmd/server/**', owner: 'Swarm B', ...LEASE },
+          { path: 'web/components/**', owner: 'You, in your own chat', badge: 'Yours', glyph: 'g-lock', stripe: 'stripe-sealed', pill: 'pill-sealed' },
+        ],
+      },
+      2: {
+        head: 'One checkout, nobody waiting', title: 'Let go early',
+        note: 'When an agent reports, its lock drops to read-only right away. The next agent starts work while reviewers are still reading, and there is nothing to merge.',
+        rows: [
+          { path: 'internal/auth/**', owner: 'First coder has reported, so the tests can start', badge: 'Read only', glyph: 'g-superseded', stripe: 'stripe-sup', pill: 'pill-superseded' },
+          { path: 'internal/store/**', owner: 'Second coder is still working', ...LEASE },
+          { path: 'cmd/server/**', owner: 'Swarm B already sees the new sign-in types', badge: 'Up to date', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
+          { path: 'web/components/**', owner: 'You', badge: 'Yours', glyph: 'g-lock', stripe: 'stripe-sealed', pill: 'pill-sealed' },
+        ],
+      },
+      3: {
+        head: 'Five requests, one run', title: 'Share one build',
+        note: 'Coders and reviewers ask for the same tests at about the same time. Nectere runs them once and gives everyone the same signed result.',
+        rows: [
+          { path: 'go test -race ./...', owner: 'Asked for by two coders, two reviewers and you', badge: 'Ran once', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
+          { path: 'signed result', owner: 'Tied to a fingerprint of the exact files that were tested', badge: 'Signed', glyph: 'g-lock', stripe: 'stripe-sealed', pill: 'pill-sealed' },
+          { path: '-exec, -toolexec', owner: 'Flags that could run something else are refused', badge: 'Refused', glyph: 'g-err', stripe: 'stripe-err', pill: 'pill-err' },
+        ],
+      },
+      4: {
+        head: 'One checkout and one small copy', title: 'Handle a collision',
+        note: 'Sometimes two agents really do need the same file, or two ideas are racing. Then Nectere makes one small copy with only the files that matter, and merges the winner back.',
+        rows: [
+          { path: 'internal/codec/frame.go', owner: 'Two agents need this file at once', badge: 'Collision', glyph: 'g-warn', stripe: 'stripe-warn', pill: 'pill-warn' },
+          { path: 'internal/codec/**', owner: 'Copied for one of them, with its unfinished edits', badge: 'Separate copy', glyph: 'g-lock', stripe: 'stripe-sealed', pill: 'pill-sealed' },
+          { path: 'merge back', owner: 'Closing the copy is refused while it holds work nobody merged', badge: 'Merged', glyph: 'g-ok', stripe: 'stripe-ok', pill: 'pill-ok' },
+        ],
+      },
     };
-
-    const notesByStep = {
-      1: '90% of swarm work touches disjoint files. Nectere keeps Swarm A, Swarm B, and your solo Antigravity chat in ONE working tree with enforced local Nexum task leases — zero duplicate build caches, instant visibility.',
-      2: 'downgrade_to_read_on_report immediately drops @coder-1’s write lock to read-only on report, waking queued integrators while witnesses review. Zero branch merges needed.',
-      3: 'Phase 0B BuildBroker (nex_verify_run) is callable by BOTH workers and read-only verifiers: identical builds single-flight coalesce into 1 run and return an Ed25519-signed ExecutionReceipt.',
-      4: 'When two agents genuinely must edit the exact same file (or race competing implementations), Nectere spawns a surgical scoped worktree locally — or an instant zero-copy fuse-overlayfs CoW workspace on remote Linux — and lands winners cleanly via merge_child.',
-    };
-
-    const rightTitle = uiState.nc3Step === 4 ? 'SURGICAL WORKTREE + OVERLAYFS COW'
-      : (uiState.nc3Step === 3 ? 'PHASE 0B SINGLE-FLIGHT BUILD BROKER' : 'SHARED TREE + PEER WORKSPACE BUS');
+    const step = steps[uiState.nc3Step] || steps[1];
     stage.innerHTML = `
       <div class="surface col-7 stack-sm">
-        <div class="surface-head" style="margin-bottom:0">
-          <span class="muted">${uiState.nc3Step === 4 ? 'HYBRID · MAIN TREE + SCOPED WORKTREE / OVERLAYFS' : 'ONE WORKING TREE · /repos/app (0 extra worktrees)'}</span>
-          <span style="color:var(--ok-fg);font-weight:600">${uiState.nc3Step === 4 ? 'SCOPED ISOLATION' : 'WARM CACHE'}</span>
-        </div>
-        ${rowsByStep[uiState.nc3Step].map((r) => `
-          <div class="stripe-card ${r.stripe} row-between mono" style="font-size:12px">
-            <div>
-              <div style="color:var(--ink-fg);font-weight:600">${r.path}</div>
-              <div class="muted" style="margin-top:2px">${r.owner}</div>
-            </div>
-            <span class="pill ${r.pill}">${glyphSvg(r.glyph, 12)}${r.badge}</span>
-          </div>
-        `).join('')}
+        <div class="surface-head"><span>${step.head}</span></div>
+        ${step.rows.map(row).join('')}
       </div>
-      <div class="surface col-5 stack-md" style="justify-content:space-between">
-        <div class="stack-sm">
-          <div class="mono" style="color:var(--info-fg);font-size:12px;font-weight:600">${rightTitle}</div>
-          <p style="margin:0;font-size:13.5px;color:var(--ink-secondary);line-height:1.62">${notesByStep[uiState.nc3Step]}</p>
-        </div>
-        <div class="tray mono muted" style="font-size:12px">
-          <div style="color:var(--ink-fg);font-weight:600;margin-bottom:4px">Best of both worlds:</div>
-          Shared tree by default · surgical <span style="color:var(--sealed-fg)">worktree</span> &amp; <span style="color:var(--info-fg)">fuse-overlayfs</span> CoW on collision · <span style="color:var(--ok-fg)">ErrUnmergedChanges</span> kill guard.
-        </div>
+      <div class="surface col-5 aside">
+        <h3>${step.title}</h3>
+        <p>${step.note}</p>
       </div>
     `;
-
     document.querySelectorAll('[data-nc3-step]').forEach((b) => {
-      b.classList.toggle('active-ok', parseInt(b.dataset.nc3Step, 10) === uiState.nc3Step);
+      const on = parseInt(b.dataset.nc3Step, 10) === uiState.nc3Step;
+      b.classList.toggle('active-ok', on);
+      b.setAttribute('aria-pressed', String(on));
     });
   }
 
   // =========================================================================
-  // 8. SECTION 04: MODE A MESH-FIRST ROUTING & SCOREHOST
+  // 8. WORK ON THIS MACHINE OR A PAIRED ONE
   // =========================================================================
   function renderNc4() {
-    const isDormant = !uiState.nc4Live || uiState.nc4Policy === 'local_only';
+    const policy = uiState.nc4Policy;
+    const alone = !uiState.nc4Live || policy === 'local_only';
+    const heavy = uiState.nc4HeavySim;
     const lbl = document.getElementById('nc4-toggle-lbl');
-    if (lbl) {
-      lbl.textContent = isDormant ? 'DORMANT (0 EGRESS)' : `MODE A · ${uiState.nc4Policy.toUpperCase()}`;
-      lbl.style.color = isDormant ? 'var(--ink-muted)' : 'var(--ok-fg)';
-    }
+    if (lbl) lbl.textContent = alone ? 'off' : 'on';
+    document.getElementById('nc4-toggle')?.setAttribute('aria-pressed', String(!alone));
 
-    // Sync topbar freshness pill live with Mesh toggle!
-    const topDot = document.getElementById('top-fresh-dot');
-    const topHosts = document.getElementById('top-mesh-hosts');
-    if (topDot && topHosts) {
-      topDot.className = isDormant ? 'status-dot warn' : 'status-dot ok';
-      topHosts.textContent = isDormant ? 'local only' : '3 hosts';
-    }
-
-    const heavyTarget = isDormant ? 0 : 1;
     const hosts = [
       {
-        name: 'MacBook Pro · Local (8c)',
-        role: isDormant ? 'All local tasks (0 network egress)' : (uiState.nc4Policy === 'auto_resource' ? 'Coordinator + light UX / doc tasks' : (uiState.nc4Policy === 'mesh_only' ? 'Coordinator only (fail-closed remote)' : 'Coordinator + fallback only')),
-        score: isDormant ? 'LOCAL' : (uiState.nc4HeavySim ? 'ScoreHost: 41' : 'ScoreHost: 68'),
-        cpuIdle: uiState.nc4HeavySim && heavyTarget === 0 ? '12% idle (HOT)' : (isDormant ? '58% idle' : '89% idle · cool'),
-        mem: '25 GiB avail',
-        ping: '0ms local',
-        sync: 'fp: e60a5c23 · GoCache warm',
-        activeTask: uiState.nc4HeavySim && heavyTarget === 0 ? '⚡ go test -race ./... (throttling laptop)' : (isDormant ? '6 / 8 slots local' : '2 / 8 slots (UX + coord)'),
+        name: 'Your laptop',
+        state: 'Here',
+        job: alone ? 'Runs everything' : policy === 'mesh_only' ? 'Only coordinates' : policy === 'prefer_mesh' ? 'Coordinates, and helps if the others are full' : 'Coordinates and does the light work',
+        now: alone && heavy ? 'Running the heavy tests, and getting hot' : alone ? 'Six agents at work' : 'Two agents at work, staying cool',
+        hot: alone && heavy,
       },
       {
-        name: 'Linux Build Box · 64c',
-        role: 'Heavy Compute: Race Tests, Fuzz, Benchmarks',
-        score: isDormant ? 'OFFLINE' : 'ScoreHost: 97 ★',
-        cpuIdle: isDormant ? 'dormant' : (uiState.nc4HeavySim && heavyTarget === 1 ? '74% idle · running race' : '95% idle'),
-        mem: '96 GiB avail',
-        ping: isDormant ? 'dormant' : '11ms E2EE',
-        sync: isDormant ? 'sandbox: {}' : 'fuse-overlayfs CoW · warm',
-        activeTask: isDormant ? 'offline (opt-in)' : (uiState.nc4HeavySim && heavyTarget === 1 ? '⚡ AUTO-ROUTED: heavy_compute race test ✓' : '14 / 64 slots · ready'),
+        name: 'Linux build box',
+        state: alone ? 'Not paired' : 'Paired',
+        job: 'Heavy work: race tests, fuzzing, benchmarks',
+        now: alone ? 'Idle' : heavy ? 'Running the heavy tests for you' : 'Has the most room, so heavy work goes here first',
+        win: !alone && heavy,
       },
       {
-        name: 'Remote Host · GPU (16c)',
-        role: 'Verifier Farm + Parallel Integration Pool',
-        score: isDormant ? 'OFFLINE' : 'ScoreHost: 84',
-        cpuIdle: isDormant ? 'dormant' : '88% idle',
-        mem: '48 GiB avail',
-        ping: isDormant ? 'dormant' : '19ms E2EE',
-        sync: isDormant ? 'sandbox: {}' : 'OpWorkspaceLeaseDelta ✓',
-        activeTask: isDormant ? 'offline (opt-in)' : (uiState.nc4Policy === 'prefer_mesh' || uiState.nc4Policy === 'mesh_only' ? '8 / 16 slots · witnesses + integ' : '4 / 16 slots · standby'),
+        name: 'GPU machine',
+        state: alone ? 'Not paired' : 'Paired',
+        job: 'Reviews and integration tests',
+        now: alone ? 'Idle' : policy === 'prefer_mesh' || policy === 'mesh_only' ? 'Eight agents reviewing' : 'Standing by',
       },
     ];
-
     const rack = document.getElementById('nc4-rack');
     if (rack) {
       rack.innerHTML = hosts.map((h, i) => {
-        const lit = i === 0 || !isDormant;
-        const isWinner = !isDormant && uiState.nc4HeavySim && i === heavyTarget;
-        const stripeCls = isWinner ? 'stripe-ok' : (lit ? (i === 0 ? 'stripe-active' : 'stripe-ok') : '');
+        const lit = i === 0 || !alone;
+        const stripe = h.hot ? 'stripe-err' : h.win ? 'stripe-ok' : lit ? (i ? 'stripe-ok' : 'stripe-active') : '';
         return `
-          <div class="stripe-card ${stripeCls} stack-sm" style="background:var(--surface-card);padding:14px 14px 14px 17px;opacity:${lit ? '1' : '0.58'};${isWinner ? 'border-color:var(--ok-border);box-shadow:0 0 22px rgba(34,197,94,0.18);' : ''}">
-            <div class="space-between mono" style="font-size:12px">
-              <span style="display:inline-flex;align-items:center;gap:7px;font-weight:600;color:var(--ink-fg)">
-                <span class="status-dot ${lit ? 'ok' : ''}"></span>${h.name}
-              </span>
-              <span class="pill ${lit ? 'pill-ok' : ''}">${h.score}</span>
-            </div>
-            <div style="font-size:12.5px;color:var(--ink-muted)">${h.role}</div>
-            <div class="h-metrics mono tnum">
-              <span>${h.cpuIdle}</span>
-              <span>${h.mem}</span>
-              <span>${h.ping}</span>
-            </div>
-            <div class="tray space-between mono" style="padding:7px 9px;font-size:11.5px">
-              <span style="color:${isWinner ? 'var(--ok-fg)' : 'var(--ink-fg)'};font-weight:${isWinner ? '600' : '400'}">${h.activeTask}</span>
-              <span style="color:${lit ? 'var(--info-fg)' : 'var(--ink-muted)'}">${h.sync}</span>
-            </div>
-          </div>
-        `;
+          <div class="stripe-card ${stripe} host${lit ? '' : ' dim'}${h.win ? ' win' : ''}">
+            <strong><span class="status-dot ${h.hot ? 'warn' : lit ? 'ok' : ''}"></span>${h.name}</strong>
+            <span class="muted">${h.job}</span>
+            <span>${h.now}</span>
+            <span class="pill ${lit ? 'pill-ok' : ''}">${h.state}</span>
+          </div>`;
       }).join('');
     }
 
     const bar = document.getElementById('nc4-bar');
     if (bar) {
-      bar.innerHTML = isDormant
-        ? `<span class="muted">${glyphSvg('g-pending', 12)} Default sidecar ships with sandbox: {} and zero outbound network egress. Flip toggle or pick auto_resource to preview Mode A ScoreHost routing.</span>
-           <span class="pill pill-info">100% Opt-In</span>`
-        : `<span style="color:var(--ok-fg)">${glyphSvg('g-ok', 12)} MODE A (${uiState.nc4Policy}) · 30-worker cross-node stress verified · 16 OS telemetry signals · fuse-overlayfs CoW</span>
-           <span class="pill pill-sealed">${glyphSvg('g-lock', 12)} ActionCard (&lt;3.5 KB Ed25519): Approve Prod Cut</span>`;
+      const said = alone
+        ? 'Nothing leaves this machine. That is the default, and it stays that way until you pair another one.'
+        : policy === 'mesh_only' ? 'If no paired machine is free, the work waits. It never quietly falls back to your laptop.'
+          : policy === 'prefer_mesh' ? 'Paired machines get the work first. Your laptop helps only when they are full.'
+            : 'Nectere compares free processor time, memory and how warm each machine’s cache is, then picks one.';
+      bar.innerHTML = `<span>${said}</span><span class="pill ${alone ? 'pill-info' : 'pill-ok'}">${alone ? 'Local only' : 'Signed and encrypted'}</span>`;
     }
 
-    document.querySelectorAll('[data-nc4-policy]').forEach((b) => b.classList.toggle('active', b.dataset.nc4Policy === uiState.nc4Policy));
+    document.querySelectorAll('[data-nc4-policy]').forEach((b) => {
+      const on = b.dataset.nc4Policy === policy;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-pressed', String(on));
+    });
     const heavyBtn = document.getElementById('nc4-heavy-btn');
     if (heavyBtn) {
-      heavyBtn.classList.toggle('active-ok', uiState.nc4HeavySim);
-      heavyBtn.textContent = uiState.nc4HeavySim ? '✓ Heavy Race Test Offloaded (Reset)' : '⚡ Simulate heavy_compute Race Test';
+      heavyBtn.classList.toggle('active-ok', heavy);
+      heavyBtn.setAttribute('aria-pressed', String(heavy));
+      heavyBtn.textContent = heavy ? 'Stop the heavy test run' : 'Send a heavy test run';
     }
   }
 
   // =========================================================================
-  // 9. SECTION 05: TWO-PLANE CONVERGENCE COCKPIT (with Live Elemental Badges)
+  // 9. DISCUSSION AND EVIDENCE
   // =========================================================================
   const nc1Scenarios = {
     clean: {
-      btnCls: 'active-ok',
-      status: 'SETTLED <5ms',
-      pillCls: 'pill-ok',
-      glyph: 'g-ok',
+      btnCls: 'active-ok', status: 'Settled', pillCls: 'pill-ok', glyph: 'g-ok',
       disc: [
-        { model: 'h', who: '@coder-1', stripe: 'stripe-active', text: '[#task:auth] Patched token refresh race; unit tests green via nex_verify_run.' },
-        { model: '3p', who: '@ver-claude', stripe: 'stripe-ok', text: 'Verified edge cases + Ed25519 ExecutionReceipt — clean.' },
-        { model: 'flash-next', who: '@ver-google', stripe: 'stripe-ok', text: 'Verified diff & race test output — approved.' },
+        { model: 'h', who: '@coder', stripe: 'stripe-active', text: 'Fixed the race when a token is refreshed. Tests pass.' },
+        { model: '3p', who: '@reviewer-1', stripe: 'stripe-ok', text: 'I tried the edge cases and checked the signed test result. It’s good.' },
+        { model: 'flash-next', who: '@reviewer-2', stripe: 'stripe-ok', text: 'I read the diff and the race test output. Approved.' },
       ],
       comm: [
-        { stripe: 'stripe-ok', glyph: 'g-ok', text: 'WorkReport sha256:9f4c…e81 · Gen 1' },
-        { stripe: 'stripe-ok', glyph: 'g-ok', text: '2/2 Cross-Family Witnesses APPROVED (Opus 5.5 + Flash Next)' },
-        { stripe: 'stripe-ok', glyph: 'g-ok', text: 'auto_settle → TaskAccepted · downstream unblocked' },
+        { stripe: 'stripe-ok', glyph: 'g-ok', text: 'Work report, with a fingerprint of the exact changes' },
+        { stripe: 'stripe-ok', glyph: 'g-ok', text: 'Two approvals from two different model families' },
+        { stripe: 'stripe-ok', glyph: 'g-ok', text: 'Accepted, and the next task has started' },
       ],
     },
     dissent: {
-      btnCls: 'active-err',
-      status: 'BLOCK_FAST → GEN 2',
-      pillCls: 'pill-err',
-      glyph: 'g-err',
+      btnCls: 'active-err', status: 'Sent back once', pillCls: 'pill-err', glyph: 'g-err',
       disc: [
-        { model: 'h', who: '@coder-2', stripe: 'stripe-active', text: '[#task:cache] Submitted LRU eviction rewrite.' },
-        { model: '3p', who: '@ver-claude', stripe: 'stripe-err', text: 'BLOCKING: mutex released before pointer swap on line 84.' },
-        { model: 'ne', who: '@coordinator', stripe: 'stripe-warn', text: 'Cancelled idle sibling witness; injected calibration into Gen 2.' },
+        { model: 'h', who: '@coder', stripe: 'stripe-active', text: 'Rewrote how the cache drops old entries.' },
+        { model: '3p', who: '@reviewer-1', stripe: 'stripe-err', text: 'Blocking. The lock is released before the pointer is swapped, on line 84.' },
+        { model: 'ne', who: '@coordinator', stripe: 'stripe-warn', text: 'Stopped the second review and sent line 84 back to the coder.' },
       ],
       comm: [
-        { stripe: 'stripe-err', glyph: 'g-err', text: 'block_fast tripped on 1st dissent — zero wasted 2nd review tokens' },
-        { stripe: 'stripe-active', glyph: 'g-running', text: 'Auto-rework Gen 2 dispatched with exact line-84 fix brief' },
-        { stripe: 'stripe-ok', glyph: 'g-ok', text: 'Gen-2 approved by both families → settled cleanly' },
+        { stripe: 'stripe-err', glyph: 'g-err', text: 'One blocking review stops the task right away' },
+        { stripe: 'stripe-active', glyph: 'g-running', text: 'Second attempt, with the exact problem in its brief' },
+        { stripe: 'stripe-ok', glyph: 'g-ok', text: 'Both reviewers approve the second attempt' },
       ],
     },
     spec: {
-      btnCls: 'active',
-      status: 'SPEC RENEGOTIATED',
-      pillCls: 'pill-info',
-      glyph: 'g-superseded',
+      btnCls: 'active', status: 'Task rewritten', pillCls: 'pill-info', glyph: 'g-superseded',
       disc: [
-        { model: 'ti', who: '@coder-3', stripe: 'stripe-warn', text: '[#hazards] Acceptance criteria contradict live API schema.' },
-        { model: 'ne', who: '@coordinator', stripe: 'stripe-sealed', text: 'Updated PlanRevision #2 via nex_task_mutate with corrected contract.' },
+        { model: 'ti', who: '@coder', stripe: 'stripe-warn', text: 'The task asks for a field the live API doesn’t have.' },
+        { model: 'ne', who: '@coordinator', stripe: 'stripe-sealed', text: 'You’re right. I’ve published a new version of the plan with the correct field.' },
       ],
       comm: [
-        { stripe: 'stripe-active', glyph: 'g-warn', text: 'outcome: specification_defect_reported (no blind retry loop)' },
-        { stripe: 'stripe-sup', glyph: 'g-superseded', text: 'Prior task marked superseded; replacement task leased cleanly' },
+        { stripe: 'stripe-active', glyph: 'g-warn', text: 'Reported as a mistake in the task, so nobody retries it blindly' },
+        { stripe: 'stripe-sup', glyph: 'g-superseded', text: 'The old task is closed and its replacement has started' },
       ],
     },
   };
@@ -2132,10 +2092,10 @@
         card.className = `stripe-card ${entry.stripe} plane-entry`;
         const bSlot = document.createElement('div');
         bSlot.className = 'plane-badge-slot';
-        bSlot.appendChild(createHtmlBadge(entry.model, uiState.pack, 24, idx + 31));
+        bSlot.appendChild(createHtmlBadge(entry.model, uiState.pack, 26, idx + 31));
         const body = document.createElement('div');
-        body.className = 'plane-body mono';
-        body.innerHTML = `<strong style="color:var(--info-fg)">${entry.who}</strong> <span style="color:var(--ink-secondary)">${entry.text}</span>`;
+        body.className = 'plane-body';
+        body.innerHTML = `<strong class="info-text">${entry.who}</strong> ${entry.text}`;
         card.appendChild(bSlot);
         card.appendChild(body);
         discEl.appendChild(card);
@@ -2144,8 +2104,8 @@
     const commEl = document.getElementById('nc1-commitment');
     if (commEl) {
       commEl.innerHTML = s.comm.map((c) => `
-        <div class="stripe-card ${c.stripe}" style="display:flex;align-items:center;gap:8px">
-          ${glyphSvg(c.glyph, 13)}
+        <div class="stripe-card ${c.stripe} proof">
+          ${glyphSvg(c.glyph, 16)}
           <span>${c.text}</span>
         </div>
       `).join('');
@@ -2153,117 +2113,71 @@
     const st = document.getElementById('nc1-status');
     if (st) {
       st.className = `pill ${s.pillCls}`;
-      st.innerHTML = `${glyphSvg(s.glyph, 12)}${s.status}`;
+      st.innerHTML = `${glyphSvg(s.glyph, 14)}${s.status}`;
     }
     document.querySelectorAll('[data-nc1]').forEach((b) => {
       b.classList.remove('active', 'active-ok', 'active-err');
-      if (b.dataset.nc1 === uiState.nc1Scenario) b.classList.add(s.btnCls);
+      const on = b.dataset.nc1 === uiState.nc1Scenario;
+      if (on) b.classList.add(s.btnCls);
+      b.setAttribute('aria-pressed', String(on));
     });
   }
 
   // =========================================================================
-  // 10. SECTION 06: LIVE ANTIGRAVITY INLINE CHAT CARD (LOOPING SVG LIFECYCLE)
+  // 10. A RUN INSIDE THE CHAT
   // =========================================================================
+  const NC5_NODES = [
+    { id: 'plan', x: 205, y: 12,  w: 230, h: 52, title: 'The plan' },
+    { id: 'auth', x: 34,  y: 96,  w: 248, h: 56, title: 'Harden sign-in' },
+    { id: 'rate', x: 358, y: 96,  w: 248, h: 56, title: 'Rate limit tests' },
+    { id: 'sec',  x: 186, y: 182, w: 268, h: 52, title: 'Security review' },
+  ];
+  const NC5_MODELS = { plan: 'ne', auth: 'h', rate: 'flash-next', sec: '3p' };
+  const nc5Nodes = (state) => NC5_NODES.map((n) => ({ ...n, model: NC5_MODELS[n.id], sub: state[n.id][0], bucket: state[n.id][1], pips: state[n.id][2] || [] }));
+  const nc5Edges = (first, second) => [
+    { from: 'plan', to: 'auth', active: first }, { from: 'plan', to: 'rate', active: first },
+    { from: 'auth', to: 'sec', active: second }, { from: 'rate', to: 'sec', active: second },
+  ];
   const NC5_STAGES = [
     {
-      pill: 'Stage 1/4 · Dispatching',
-      pillCls: 'pill-info',
-      toolChip: 'nex_swarm_init · 4 tasks · shared tree',
-      dotCls: 'info',
-      cardBadge: 'DISPATCHING · 1/4',
-      cardBadgeCls: 'pill-info',
-      metrics: '<span>Graph TD</span><span>shared tree</span><span>0 worktrees</span><span>2 paths locked</span>',
+      pill: 'Step 1 of 4', pillCls: 'pill-info', toolChip: 'nex_swarm_init', dotCls: 'info',
+      cardBadge: 'Starting', cardBadgeCls: 'pill-info',
+      metrics: '<span>One shared checkout</span><span>2 sets of files reserved</span>',
       segs: ['ok', 'work', 'work', 'pending'],
-      footerLeft: 'owned_paths locked: internal/auth/** · tests/rate_limit/**',
-      footerRight: '0 worktrees needed',
-      reply: 'Initialized swarm <strong>auth-hardening</strong> — fanning out <code>auth_middleware</code> and <code>rate_limit_tests</code> in parallel inside your shared working tree.',
-      nodes: [
-        { id: 'plan', x: 205, y: 12,  w: 230, h: 52, title: 'GoalPlan · auth-hardening', sub: '2 parallel tracks ready', bucket: 'ok',      model: 'ne',         pips: [] },
-        { id: 'auth', x: 34,  y: 96,  w: 248, h: 56, title: 'auth_middleware',           sub: 'Claimed · internal/auth/**', bucket: 'running', model: 'h',          pips: [] },
-        { id: 'rate', x: 358, y: 96,  w: 248, h: 56, title: 'rate_limit_tests',          sub: 'Claimed · tests/rate_limit/**', bucket: 'running', model: 'flash-next', pips: [] },
-        { id: 'sec',  x: 186, y: 182, w: 268, h: 52, title: 'security_review · witness', sub: 'Queued · cross-family gate', bucket: 'pending', model: '3p',         pips: ['pending', 'pending'] },
-      ],
-      edges: [
-        { from: 'plan', to: 'auth', active: true },
-        { from: 'plan', to: 'rate', active: true },
-        { from: 'auth', to: 'sec',  active: false },
-        { from: 'rate', to: 'sec',  active: false },
-      ],
+      footerLeft: 'Reserved: internal/auth/** and tests/rate_limit/**', footerRight: 'No copies needed',
+      reply: 'I’ve started a swarm. Two agents are working side by side in your checkout, one on sign-in and one on the rate limit tests.',
+      nodes: nc5Nodes({ plan: ['Two tasks ready', 'ok'], auth: ['Picked up', 'running'], rate: ['Picked up', 'running'], sec: ['Waits for both', 'pending', ['pending', 'pending']] }),
+      edges: nc5Edges(true, false),
     },
     {
-      pill: 'Stage 2/4 · Parallel Build',
-      pillCls: 'pill-info',
-      toolChip: 'nex_verify_run · single-flight go test',
-      dotCls: 'info',
-      cardBadge: 'RUNNING · 2 ACTIVE',
-      cardBadgeCls: 'pill-info',
-      metrics: '<span>Graph TD</span><span>2 workers live</span><span>BuildBroker ✓</span><span>16.4k tok</span>',
+      pill: 'Step 2 of 4', pillCls: 'pill-info', toolChip: 'nex_verify_run', dotCls: 'info',
+      cardBadge: 'Two agents working', cardBadgeCls: 'pill-info',
+      metrics: '<span>2 working</span><span>1 shared test run</span><span>16.4k tokens</span>',
       segs: ['ok', 'work', 'work', 'pending'],
-      footerLeft: 'Single-flight BuildBroker: go test ./internal/auth/... PASS (1.4s)',
-      footerRight: 'workers ∩ witnesses = ∅',
-      reply: 'Both workers are editing disjoint paths live in the same checkout while <code>nex_verify_run</code> shares one compiled test build.',
-      nodes: [
-        { id: 'plan', x: 205, y: 12,  w: 230, h: 52, title: 'GoalPlan · auth-hardening', sub: 'Coordinator parked (0 tok)', bucket: 'ok',      model: 'ne',         pips: [] },
-        { id: 'auth', x: 34,  y: 96,  w: 248, h: 56, title: 'auth_middleware',           sub: 'Editing · 78% · 11.2k tok', bucket: 'running', model: 'h',          pips: [] },
-        { id: 'rate', x: 358, y: 96,  w: 248, h: 56, title: 'rate_limit_tests',          sub: 'Running tests · 5.2k tok',  bucket: 'running', model: 'flash-next', pips: [] },
-        { id: 'sec',  x: 186, y: 182, w: 268, h: 52, title: 'security_review · witness', sub: 'Waiting on SHA-256 reports', bucket: 'waiting', model: '3p',         pips: ['pending', 'pending'] },
-      ],
-      edges: [
-        { from: 'plan', to: 'auth', active: true },
-        { from: 'plan', to: 'rate', active: true },
-        { from: 'auth', to: 'sec',  active: false },
-        { from: 'rate', to: 'sec',  active: false },
-      ],
+      footerLeft: 'go test ./internal/auth/... passed in 1.4 s', footerRight: 'Shared by both agents',
+      reply: 'Both agents are editing different files in the same checkout. They share one test build.',
+      nodes: nc5Nodes({ plan: ['Waiting, no tokens used', 'ok'], auth: ['Editing', 'running'], rate: ['Running tests', 'running'], sec: ['Waits for both', 'waiting', ['pending', 'pending']] }),
+      edges: nc5Edges(true, false),
     },
     {
-      pill: 'Stage 3/4 · Witness Review',
-      pillCls: 'pill-warn',
-      toolChip: 'nex_witness_review · cross-family (Claude Opus)',
-      dotCls: 'warn',
-      cardBadge: 'VERIFYING · 3/4',
-      cardBadgeCls: 'pill-warn',
-      metrics: '<span>Graph TD</span><span>2 SHA-256 reports</span><span>cross_family</span><span>24.8k tok</span>',
+      pill: 'Step 3 of 4', pillCls: 'pill-warn', toolChip: 'nex_witness_review', dotCls: 'warn',
+      cardBadge: 'In review', cardBadgeCls: 'pill-warn',
+      metrics: '<span>2 reports in</span><span>Reviewer from another model family</span><span>24.8k tokens</span>',
       segs: ['ok', 'ok', 'ok', 'work'],
-      footerLeft: 'Witness @ver-opus inspecting sha256:9e4a… + sha256:41bc…',
-      footerRight: 'Ed25519 signing…',
-      reply: 'Workers submitted content-addressed SHA-256 reports. An independent Claude Opus witness is auditing the diff before settlement.',
-      nodes: [
-        { id: 'plan', x: 205, y: 12,  w: 230, h: 52, title: 'GoalPlan · auth-hardening', sub: '2/2 worker reports sealed', bucket: 'ok',      model: 'ne',         pips: [] },
-        { id: 'auth', x: 34,  y: 96,  w: 248, h: 56, title: 'auth_middleware',           sub: 'Reported · sha256:9e4a…',   bucket: 'ok',      model: 'h',          pips: ['approve'] },
-        { id: 'rate', x: 358, y: 96,  w: 248, h: 56, title: 'rate_limit_tests',          sub: 'Reported · 14/14 PASS',     bucket: 'ok',      model: 'flash-next', pips: ['approve'] },
-        { id: 'sec',  x: 186, y: 182, w: 268, h: 52, title: 'security_review · witness', sub: 'Auditing diff · 0 findings', bucket: 'running', model: '3p',         pips: ['approve', 'pending'] },
-      ],
-      edges: [
-        { from: 'plan', to: 'auth', active: false },
-        { from: 'plan', to: 'rate', active: false },
-        { from: 'auth', to: 'sec',  active: true },
-        { from: 'rate', to: 'sec',  active: true },
-      ],
+      footerLeft: 'The reviewer reads the exact files that were reported', footerRight: 'Then signs',
+      reply: 'Both reports are in. A reviewer from a different model family is reading the changes before anything is accepted.',
+      nodes: nc5Nodes({ plan: ['Both reports are in', 'ok'], auth: ['Reported', 'ok', ['approve']], rate: ['14 of 14 tests pass', 'ok', ['approve']], sec: ['Reading the changes', 'running', ['approve', 'pending']] }),
+      edges: nc5Edges(false, true),
     },
     {
-      pill: 'Stage 4/4 · Settled',
-      pillCls: 'pill-ok',
-      toolChip: 'nex_proof_export · Ed25519 verified',
-      dotCls: 'ok',
-      cardBadge: '4/4 SETTLED ✓',
-      cardBadgeCls: 'pill-ok',
-      metrics: '<span>Graph TD</span><span>0 conflicts</span><span>0 findings</span><span>28.1k tok · 48s</span>',
+      pill: 'Step 4 of 4', pillCls: 'pill-ok', toolChip: 'nex_proof_export', dotCls: 'ok',
+      cardBadge: 'Done', cardBadgeCls: 'pill-ok',
+      metrics: '<span>No conflicts</span><span>No findings</span><span>28.1k tokens, 48 s</span>',
       segs: ['ok', 'ok', 'ok', 'ok'],
-      footerLeft: 'Proof sealed: sha256:9e4a…c21f · offline verifiable (Nexum)',
-      footerRight: 'Ready to commit ✓',
-      reply: 'All 4 tasks settled with <strong>0 security findings</strong> and <strong>0 merge conflicts</strong>. Your working tree is tested, verified, and ready to commit.',
-      nodes: [
-        { id: 'plan', x: 205, y: 12,  w: 230, h: 52, title: 'GoalPlan · auth-hardening', sub: 'Settled · 48s total',        bucket: 'ok', model: 'ne',         pips: [] },
-        { id: 'auth', x: 34,  y: 96,  w: 248, h: 56, title: 'auth_middleware',           sub: 'Accepted · Gen 1',           bucket: 'ok', model: 'h',          pips: ['approve', 'approve'] },
-        { id: 'rate', x: 358, y: 96,  w: 248, h: 56, title: 'rate_limit_tests',          sub: 'Accepted · 14/14 PASS',      bucket: 'ok', model: 'flash-next', pips: ['approve', 'approve'] },
-        { id: 'sec',  x: 186, y: 182, w: 268, h: 52, title: 'security_review · witness', sub: 'Signed approve · 0 findings', bucket: 'ok', model: '3p',         pips: ['approve', 'approve'] },
-      ],
-      edges: [
-        { from: 'plan', to: 'auth', active: false },
-        { from: 'plan', to: 'rate', active: false },
-        { from: 'auth', to: 'sec',  active: false },
-        { from: 'rate', to: 'sec',  active: false },
-      ],
+      footerLeft: 'The proof is signed and can be checked offline', footerRight: 'Ready to commit',
+      reply: 'All four tasks are done, with <strong>no security findings</strong> and <strong>no merge conflicts</strong>. Your changes are tested, reviewed and ready to commit.',
+      nodes: nc5Nodes({ plan: ['Finished in 48 s', 'ok'], auth: ['Accepted', 'ok', ['approve', 'approve']], rate: ['Accepted', 'ok', ['approve', 'approve']], sec: ['Signed, no findings', 'ok', ['approve', 'approve']] }),
+      edges: nc5Edges(false, false),
     },
   ];
 
@@ -2299,7 +2213,7 @@
     const reply = document.getElementById('nc5-agent-reply');
     if (reply) reply.innerHTML = st.reply;
     const footer = document.getElementById('nc5-card-footer');
-    if (footer) footer.innerHTML = `<span>${st.footerLeft}</span><span style="color:var(--ok-fg)">${st.footerRight}</span>`;
+    if (footer) footer.innerHTML = `<span>${st.footerLeft}</span><span class="ok-text">${st.footerRight}</span>`;
 
     // Sync inline progress bar with page progress skin
     const bar = document.getElementById('nc5-step-bar');
@@ -2318,7 +2232,7 @@
     });
     const playBtn = document.getElementById('nc5-play-btn');
     if (playBtn) {
-      playBtn.textContent = nc5Playing ? '⏸ Playing' : '▶ Paused';
+      playBtn.textContent = nc5Playing ? 'Pause' : 'Play';
       playBtn.setAttribute('aria-pressed', String(nc5Playing));
       playBtn.classList.toggle('active', nc5Playing);
     }
@@ -2329,8 +2243,8 @@
     svg.innerHTML = '';
 
     const defs = svgEl('defs');
-    defs.innerHTML = '<marker id="nc5-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0.5 1 L7.2 4 L0.5 7 Z" fill="#9aa0a6"/></marker>'
-      + '<marker id="nc5-arr-act" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0.5 1 L7.2 4 L0.5 7 Z" fill="#4f8cff"/></marker>';
+    defs.innerHTML = '<marker id="nc5-arr" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0.5 1 L7.2 4 L0.5 7 Z" fill="#a9dccb"/></marker>'
+      + '<marker id="nc5-arr-act" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto" markerUnits="userSpaceOnUse"><path d="M0.5 1 L7.2 4 L0.5 7 Z" fill="#5b9bff"/></marker>';
     svg.appendChild(defs);
 
     const byId = new Map(st.nodes.map((n) => [n.id, n]));
@@ -2346,7 +2260,7 @@
       const eg = svgEl('g', { class: `g-edge${e.active ? ' is-feeding' : ''}` });
       eg.appendChild(svgEl('path', { d, 'marker-end': e.active ? 'url(#nc5-arr-act)' : 'url(#nc5-arr)' }));
       if (e.active && !prefersReducedMotion()) {
-        const pkt = svgEl('circle', { r: 2.8, fill: '#38bdf8' });
+        const pkt = svgEl('circle', { r: 3.4, fill: '#ffb51f' });
         const am = svgEl('animateMotion', { dur: `${1.35 + ei * 0.18}s`, repeatCount: 'indefinite', path: d });
         pkt.appendChild(am);
         eg.appendChild(pkt);
@@ -2355,7 +2269,7 @@
     });
 
     // Inline Card Task Nodes
-    const inlineStripe = { ok: '#22c55e', running: '#4f8cff', waiting: '#f59e0b', pending: '#64748b' };
+    const inlineStripe = { ok: '#00e08f', running: '#5b9bff', waiting: '#ffb51f', pending: '#5fb8a6' };
     const inlineGlyph = { ok: 'g-ok', running: 'g-running', waiting: 'g-waiting', pending: 'g-pending' };
     st.nodes.forEach((n, idx) => {
       const g = svgEl('g', {
@@ -2368,9 +2282,9 @@
       cp.appendChild(svgEl('rect', { width: n.w, height: n.h, rx: 7 }));
       g.appendChild(cp);
       g.appendChild(svgEl('rect', { class: 'node-bg', width: n.w, height: n.h, rx: 7 }));
-      g.appendChild(svgEl('rect', { x: 0, y: 0, width: 3.5, height: n.h, fill: inlineStripe[n.bucket] || '#64748b', 'clip-path': `url(#${clipId})` }));
+      g.appendChild(svgEl('rect', { x: 0, y: 0, width: 5, height: n.h, fill: inlineStripe[n.bucket] || '#5fb8a6', 'clip-path': `url(#${clipId})` }));
 
-      const gHost = svgEl('g', { transform: 'translate(11,10)', style: `color:${inlineStripe[n.bucket] || '#9aa0a6'}` });
+      const gHost = svgEl('g', { transform: 'translate(11,10)', style: `color:${inlineStripe[n.bucket] || '#a9dccb'}` });
       populateGlyphHost(gHost, inlineGlyph[n.bucket] || 'g-pending');
       g.appendChild(gHost);
 
@@ -2414,9 +2328,9 @@
       b.classList.toggle('active', on);
       b.setAttribute('aria-pressed', String(on));
     });
-    const labels = { elements: 'Elements', physics: 'Elemental (3D Gyro)', text: 'Text' };
+    const labels = { elements: 'Elements', physics: 'Elemental, in 3D', text: 'Text' };
     const pill = document.getElementById('hero-pack-pill');
-    if (pill) pill.textContent = `Pack: ${labels[uiState.pack]}`;
+    if (pill) pill.textContent = `Icons: ${labels[uiState.pack]}`;
     renderHeroGraph();
     renderNc1();
     renderNc5InlineCard();
@@ -2458,7 +2372,7 @@
     }
     document.querySelectorAll('[data-bg]').forEach((b) => b.classList.toggle('active', b.dataset.bg === uiState.bg));
     const pill = document.getElementById('hero-bg-pill');
-    if (pill) pill.textContent = `Grid: ${spec.label}`;
+    if (pill) pill.textContent = `Background: ${spec.label}`;
   }
 
   // Event bindings
@@ -2533,9 +2447,9 @@
       });
       demo.dataset.mode = mode.dataset.fariMode;
       const remote = demo.dataset.mode === 'remote';
-      document.getElementById('fari-host').textContent = remote ? 'paired host' : 'localhost';
+      document.getElementById('fari-host').textContent = remote ? 'paired machine' : 'this machine';
       note.textContent = remote
-        ? 'The hosts negotiate Fari in a signed Comlink handshake. Nectere checks the remote member’s access on every turn.'
+        ? 'The two machines agree to speak Fari in a signed Comlink handshake. Nectere checks the other agent’s access on every turn.'
         : localNote;
     }));
 
@@ -2579,78 +2493,10 @@
     });
   }
 
-  function initSiteTheme() {
-    var KEY = 'catena.siteTheme.v1';
-    var root = document.documentElement;
-    var btn = document.querySelector('[data-eco-theme-toggle]');
-    var meta = document.getElementById('theme-color-meta');
-    function getStored() {
-      try {
-        var v = window.localStorage.getItem(KEY);
-        return v === 'light' || v === 'dark' ? v : null;
-      } catch (_) {
-        return null;
-      }
-    }
-    function apply(theme, persist) {
-      var resolved = theme === 'light' ? 'light' : 'dark';
-      root.setAttribute('data-theme', resolved);
-      if (meta) meta.setAttribute('content', resolved === 'light' ? '#eef8f4' : '#081a1d');
-      if (btn) {
-        btn.setAttribute('aria-pressed', resolved === 'light' ? 'true' : 'false');
-        btn.textContent = resolved === 'light' ? 'Dark theme' : 'Light theme';
-      }
-      if (persist) {
-        try { window.localStorage.setItem(KEY, resolved); } catch (_) {}
-      }
-    }
-    var initial = getStored();
-    apply(initial || 'dark', false);
-    if (btn) {
-      btn.addEventListener('click', function () {
-        var isLight = root.getAttribute('data-theme') === 'light';
-        apply(isLight ? 'dark' : 'light', true);
-      });
-    }
-  }
-
-  initSiteTheme();
   initFariDemo();
   bindCopyButton('fari-copy', 'fari-args', 'fari-copy-status', 'JSON copied.');
   bindCopyButton('copy-install-btn', 'install-cmd', 'copy-install-status',
     'Copied. Run these commands from the download directory.');
-
-  // Keep section links clear of the sticky navigation when the tabs wrap.
-  const bar = document.querySelector('.topbar');
-  const syncBarHeight = () => document.documentElement.style.setProperty('--topbar-height', bar.offsetHeight + 'px');
-  syncBarHeight();
-  if (window.ResizeObserver) new window.ResizeObserver(syncBarHeight).observe(bar);
-  const navLinks = [...document.querySelectorAll('[data-nav-sec]')];
-  function highlightSection(id) {
-    navLinks.forEach((link) => {
-      const active = link.dataset.navSec === id;
-      link.classList.toggle('active', active);
-      if (active) link.setAttribute('aria-current', 'location');
-      else link.removeAttribute('aria-current');
-    });
-  }
-  navLinks.forEach((link) => link.addEventListener('click', () => highlightSection(link.dataset.navSec)));
-  if (window.IntersectionObserver) {
-    const io = new window.IntersectionObserver((entries) => {
-      for (const e of entries) {
-        if (e.isIntersecting) highlightSection(e.target.id);
-      }
-    }, { rootMargin: '-25% 0px -60% 0px' });
-    navLinks.forEach((link) => io.observe(document.getElementById(link.dataset.navSec)));
-  }
-  // The hero graph above the first deep link takes its final size during boot.
-  window.addEventListener('load', () => {
-    const id = window.location.hash.slice(1);
-    if (navLinks.some((link) => link.dataset.navSec === id)) {
-      document.getElementById(id).scrollIntoView({ block: 'start', behavior: 'instant' });
-      highlightSection(id);
-    }
-  });
 
   // Boot everything cleanly
   initLivingGrid();

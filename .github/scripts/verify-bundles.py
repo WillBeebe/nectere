@@ -67,7 +67,7 @@ def verify_binary_path(binary_path, command, expected_settings):
         deps = {dep["Path"]: dep for dep in info["Deps"]}
         for name, version in (
             ("comlink", "v1.6.0"),
-            ("eventum", "v0.1.0"),
+            ("eventum", "v0.1.1"),
             ("fari/wire", "v0.0.0-20261221210300-1c2ec180d1ec"),
             ("nexum/v3", "v3.7.0"),
         ):
