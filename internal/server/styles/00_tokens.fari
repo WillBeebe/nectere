@@ -4,6 +4,7 @@ export stylesheet base_tokens
 # Base root tokens, standalone fallbacks, and theme reset
 
 rule ":root"
+  color_scheme = "dark"
   token fb_bg = "#111318"
   token fb_content = "#151820"
   token fb_card = "#191d26"
@@ -87,6 +88,7 @@ end
 
 media "(prefers-color-scheme: light)"
   rule ":root"
+    color_scheme = "light"
     token fb_bg = "#ffffff"
     token fb_content = "#f6f7f9"
     token fb_card = "#ffffff"
@@ -97,6 +99,14 @@ media "(prefers-color-scheme: light)"
     token fb_primary = "#1a73e8"
     token fb_primary_fg = "#ffffff"
     token fb_border = "#d8dee4"
+  end
+end
+
+# Keep the default dark card fills visible when a dark-mode extension looks
+# for an explicit prefers-color-scheme: dark stylesheet.
+media "(prefers-color-scheme: dark)"
+  rule ":root"
+    color_scheme = "dark"
   end
 end
 
