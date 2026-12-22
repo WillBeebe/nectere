@@ -276,7 +276,7 @@ func TestGeneratedCodexManifestsAndSchemas(t *testing.T) {
 			t.Fatalf("codex SKILL.md must not contain host-only or broken link %q", forbidden)
 		}
 	}
-	for _, want := range []string{"nex_worker_manage(action=\"models\")", "Luna", "Terra", "Sol", "Astra", "xhigh",
+	for _, want := range []string{"dag-ctl daemon url --host codex", "nex_worker_manage(action=\"models\")", "Luna", "Terra", "Sol", "Astra", "xhigh",
 		"nex_swarm_init(host_peer=...)", "nex_worker_spawn(swarm_id=remote_id, transport=\"local\""} {
 		if !strings.Contains(bodyStr, want) {
 			t.Fatalf("generated skill missing Codex routing guidance %q", want)

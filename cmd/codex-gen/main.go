@@ -483,16 +483,16 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 			"   - `PreToolUse` (`./bin/nectere-hook --format=codex pre-tool-use`) automatically signs stdio caller identity and attaches `workspace_uris`; spawned `codex app-server` workers authenticate directly with `Authorization: Bearer nexexec1.*` on `/mcp`.",
 		},
 		{
-			"2. **Immediately share the clickable AuxPane link:**\n   - `[Open Nectere graph](sidecar://nectere/dag_runner/?view=aux)` — AuxPane distinguishes `↩ superseded` and `bypassed` tasks cleanly from active failures.",
-			"2. **Open the live graph.**\n   - Select **Open** on the swarm card to view the live plan and chat. For CLI sessions, run `dag-ctl daemon url --host codex` locally.",
+			"Share `[Open Nectere graph](sidecar://nectere/dag_runner/?view=aux)` immediately",
+			"Select **Open** on the swarm card to view the live graph, or run `dag-ctl daemon url --host codex` locally",
 		},
 		{
 			"2. **Park with `nex_wait` (never poll via `schedule` or `sleep`):**\n   - Call `nex_wait(swarm_id=\"all\", wake_mode=\"events\")` (modes: `\"mentions\"`, `\"events\"`, `\"any\"`) and **end your turn**. Pass explicit `swarm_id` on single-swarm calls when enrolled in `>1` swarm.",
 			"2. **Follow the swarm in the initiating chat.**\n   - Give launch updates as progress messages. Call `nex_swarm_status(swarm_id=..., status_digest=\"start\")` and act on reviews, blockers, or completed tasks. While workers are running, repeat with the latest `status_digest`, `after_seq` set to `swarm.board_seq` and `wait_seconds=20`. On `unchanged=true`, reuse the last full status. Omit `status_digest` if you need it again. Continue in this turn until the outcome is ready or the user needs to act.\n   - Background workers, verifiers, and child coordinators may park with `nex_wait` and end their turn.",
 		},
 		{
-			"Summarize verified deliverables and Accord outcomes in chat. Inspect evidence under **Progress** or **Result** on the graph. For offline verification, run `dag-ctl swarm verify --recursive <swarm_id>`.",
-			"**Deliver the final report in the initiating chat.** Read the workers’ outputs with `nex_artifact_read(task_names=[...])` before closeout. For exploration, give the concrete findings and supporting file paths. For edits, identify the changed files, what changed, and the checks run with their results. Mention unresolved items and distinguish a submitted report from an accepted one. For a read-only run, say whether files changed or checks ran.",
+			"Summarize verified outcomes in chat",
+			"**Deliver the final report in the initiating chat.** Read the workers’ outputs with `nex_artifact_read(task_names=[...])` before closeout. For exploration, give the concrete findings and supporting file paths. For edits, identify the changed files, what changed, and the checks run with their results. Mention unresolved items and distinguish a submitted report from an accepted one. For a read-only run, say whether files changed or checks ran",
 		},
 		{
 			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, `1:2–4` ratio, `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, optional `opus-max`; `model: \"auto\"`, rotate past `>10` reviews).",
@@ -511,14 +511,6 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 			catalogSummary,
 		},
 		{
-			"(full fields: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)):",
-			"(full fields in `skills/nectere/references/workspace-bus-and-accords.md`):",
-		},
-		{
-			"details: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)).",
-			"details in `skills/nectere/references/workspace-bus-and-accords.md`).",
-		},
-		{
 			"> Extended references: [routing-and-cascades.md](references/routing-and-cascades.md) · [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md) · [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).",
 			"> Repo references: `docs/CODEX_DRIVER.md` · `codex/AGENTS.md` · `skills/nectere/references/{routing-and-cascades,workspace-bus-and-accords,specialist-agents-and-scale}.md`.",
 		},
@@ -529,6 +521,10 @@ func adaptSkillForCodex(raw string, agents []agentSpec) string {
 		{
 			"Full 42-agent catalog (`32` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).",
 			catalogSummary,
+		},
+		{
+			"[workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)",
+			"`skills/nectere/references/workspace-bus-and-accords.md`",
 		},
 	}
 

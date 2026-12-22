@@ -22,7 +22,7 @@ You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere` (**`35` `
 ## Step 1 — Initialize & Show the Live Graph
 0. **Fast-Start:** If Turn-0 `<nectere_fast_start>` is present, **skip `nex_swarm_init`** and execute straight away. Else call eager `nex_swarm_init` on **Turn 1 BEFORE repo exploration**; **never** read MCP schema JSON files.
 1. `nex_swarm_init(title=..., goal_purpose=..., auto_settle=true, auto_dispatch=true, default_witness_strategy="cross_family", default_witness_count=2, annealing_mode="balanced", auto_depth_decay=true)` (`PreToolUse` signs identity/`workspace_uris`).
-2. Share `[Open Nectere graph](sidecar://nectere/dag_runner/?view=aux)` immediately (`↩ superseded`/`bypassed` stay distinct from failures). Optional: `nex_worker_manage(action="models")`, `nex_federation_peers`.
+2. Select **Open** on the swarm card to view the live graph, or run `dag-ctl daemon url --host codex` locally (`↩ superseded`/`bypassed` stay distinct from failures). Optional: `nex_worker_manage(action="models")`, `nex_federation_peers`.
 
 ## Step 2 — Parallelism, Verification & Model Tiering
 ### 1. Parallel DAG, Greedy Compute & `owned_paths`
@@ -62,7 +62,7 @@ Use `nex_swarm_init(host_peer=...)` to create the swarm on Antigravity. Pass the
 3. **Claim:** `nex_task_claim(task_name=...)`, `nex_task_claim(next_ready=true, task_prefix=..., include_upstream_artifacts=true)`, or `claims=[...]`.
 
 ## Step 4 — Coordinate, Park, Report & Settle
-1. **Board & Blackboard:** `nex_board_post(text=..., channel=..., intent=..., silent=..., notify=[...])`, `nex_board_read(unread_only=true, kinds=[...], format="compact")`, `nex_blackboard_put(...)`, `nex_blackboard_query(include_ancestors=true)` (`nex_fari`, `nex_codex`, `nex_scriptum`; details in `skills/nectere/references/workspace-bus-and-accords.md`).
+1. **Board & Blackboard:** `nex_board_post(text=..., channel=..., intent=..., silent=..., notify=[...])`, `nex_board_read(unread_only=true, kinds=[...], format="compact")`, `nex_blackboard_put(...)`, `nex_blackboard_query(include_ancestors=true)` (`nex_fari`, `nex_codex`, `nex_scriptum`; details: `skills/nectere/references/workspace-bus-and-accords.md`).
 2. **Follow the swarm in the initiating chat.**
    - Give launch updates as progress messages. Call `nex_swarm_status(swarm_id=..., status_digest="start")` and act on reviews, blockers, or completed tasks. While workers are running, repeat with the latest `status_digest`, `after_seq` set to `swarm.board_seq` and `wait_seconds=20`. On `unchanged=true`, reuse the last full status. Omit `status_digest` if you need it again. Continue in this turn until the outcome is ready or the user needs to act.
    - Background workers, verifiers, and child coordinators may park with `nex_wait` and end their turn.
@@ -72,10 +72,10 @@ Use `nex_swarm_init(host_peer=...)` to create the swarm on Antigravity. Pass the
    - Resolve: `nex_task_resolve(task_name=..., outcome="accept", reason="...", auto_reclaim=true)` or `nex_task_resolve(accept_all_reviewed=true, reason="...")`.
 
 ## Step 5 — Accords (Public & Sealed Paillier)
-Architecture/quality gates ([workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)):
+Architecture/quality gates (`skills/nectere/references/workspace-bus-and-accords.md`):
 - `nex_accord_open(gate_id=..., purpose=..., evidence_tasks=[...], voter_roles={...}, mandatory_roles=[...])`, `nex_accord_propose(gate_id=..., id=..., title=...)`, `nex_accord_vote(gate_id=..., option_id=..., rationale=..., veto_option_id=..., veto_evidence_ids=[...])`, `nex_accord_promote`, `nex_accord_resolve(gate_id=...)`, `nex_proof_export`.
 
 ## Step 6 — Closeout & Workspace Etiquette
 1. Merge worktrees (`action="merge_child"`), prune (`action="prune"`), finish (`nex_worker_manage(action="finish", status="completed", kill_members=true, cascade=true)`).
 2. **Remove merged scratch worktrees immediately.** Verify `git status`, run `git worktree remove <path> && git worktree prune`; never touch peer dirty paths or run `git add -A` when `nex_workspace` peers are active.
-3. Summarize verified outcomes in chat (inspect **Progress**/**Result**; offline: `dag-ctl swarm verify --recursive <swarm_id>`).
+3. **Deliver the final report in the initiating chat.** Read the workers’ outputs with `nex_artifact_read(task_names=[...])` before closeout. For exploration, give the concrete findings and supporting file paths. For edits, identify the changed files, what changed, and the checks run with their results. Mention unresolved items and distinguish a submitted report from an accepted one. For a read-only run, say whether files changed or checks ran (inspect **Progress**/**Result**; offline: `dag-ctl swarm verify --recursive <swarm_id>`).
