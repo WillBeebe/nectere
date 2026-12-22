@@ -48,6 +48,8 @@ Subcommands:
       Inspect or retrain the contextual bandit (LinUCB/Thompson) from jev_experiment_trials.
   memoria --dir DIR --room ROOM --version SHA256 --history ABC
       Read a pinned local Memoria forecast as JSON. No daemon or model required.
+  memoria-recall --reader PATH --snapshot PATH --scope SCOPE [--list]
+      Read local Memoria evidence for room selections on standard input (JSON lines).
   memoria-trial --data-dir DIR
       Compare assisted and forecast-only roots for the local routing trial.
 `
@@ -445,6 +447,8 @@ func runExp(args []string, stdout io.Writer, deps jevDeps) error {
 		return runExpBandit(rest, stdout, deps)
 	case "memoria":
 		return runExpMemoria(rest, stdout)
+	case "memoria-recall":
+		return runMemoriaRecall(rest, os.Stdin, stdout)
 	case "memoria-trial":
 		return runMemoriaTrial(rest, stdout)
 	default:
