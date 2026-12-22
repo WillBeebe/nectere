@@ -589,11 +589,12 @@ func (c *contextCompactController) maybeTriggerStepCompact(w *swarmPromptSupervi
 	if c == nil || c.mgr == nil || c.closed.Load() || target.activeTaskName == "" {
 		return
 	}
-	if c.mgr.JevRunner() == nil || activeconv.IsExecConvID(target.convID) {
+	if activeconv.IsExecConvID(target.convID) {
 		return
 	}
 	pol := c.policy()
-	if !isTaperEnabledMode(pol.Mode) && EffectiveContextElasticMode(pol) == contextelastic.ModeOff {
+	elasticMode := EffectiveContextElasticMode(pol)
+	if elasticMode == contextelastic.ModeOff && (c.mgr.JevRunner() == nil || !isTaperEnabledMode(pol.Mode)) {
 		return
 	}
 	var stepCount uint32
@@ -1077,8 +1078,9 @@ func (c *contextCompactController) canCompactOnSwitch(key taperTaskKey, gen uint
 	if pol.Mode == TaperModeOff && !elasticMode.CanMutate() {
 		return false
 	}
-	if elasticMode != contextelastic.ModeOff || pol.ElasticArm != "" {
-		effArm := EffectiveContextElasticArm(pol, key.swarmID, key.taskName)
+	var effArm contextelastic.ArmID
+	if elasticMode.CanMutate() || pol.ElasticArm != "" {
+		effArm = EffectiveContextElasticArm(pol, key.swarmID, key.taskName)
 		if ok, _ := CheckArmAllows(effArm, contextelastic.ActionCompact, true); !ok {
 			return false
 		}
@@ -1090,7 +1092,6 @@ func (c *contextCompactController) canCompactOnSwitch(key taperTaskKey, gen uint
 		el = c.elastic.Load()
 	}
 	if el != nil && el.gate != nil {
-		effArm := EffectiveContextElasticArm(pol, key.swarmID, key.taskName)
 		if ok, _ := el.gate.CanPiggybackCompact(ContextActionPreconditions{
 			SwarmID:     key.swarmID,
 			TaskName:    key.taskName,

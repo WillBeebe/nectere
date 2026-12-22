@@ -997,3 +997,441 @@ func TestContextElastic_PreInvocationDeltaPassiveDedupeAndObligations(t *testing
 		t.Fatalf("LastSeenPromptSeq (%d) must NEVER advance past earliest omitted obligation (%d)", w3Seen, firstObligSeq)
 	}
 }
+
+type faultInjectCompactLS struct {
+	*taperTestLS
+
+	fmu          sync.Mutex
+	sendErr      error
+	cancelErr    error
+	waitErr      error
+	waitTimedOut bool
+	compactSends int
+}
+
+func newFaultInjectCompactLS() *faultInjectCompactLS {
+	return &faultInjectCompactLS{taperTestLS: newTaperTestLS()}
+}
+
+func (f *faultInjectCompactLS) SendUserCascadeMessage(ctx context.Context, p lsclient.SendMessageParams) error {
+	f.fmu.Lock()
+	err := f.sendErr
+	if p.Compact {
+		f.compactSends++
+	}
+	f.fmu.Unlock()
+	if p.Compact && err != nil {
+		return err
+	}
+	return f.taperTestLS.SendUserCascadeMessage(ctx, p)
+}
+
+func (f *faultInjectCompactLS) CancelCascadeInvocation(ctx context.Context, cid string, killBackgroundTasks bool) error {
+	f.fmu.Lock()
+	err := f.cancelErr
+	f.fmu.Unlock()
+	if err != nil {
+		return err
+	}
+	return f.taperTestLS.CancelCascadeInvocation(ctx, cid, killBackgroundTasks)
+}
+
+func (f *faultInjectCompactLS) WaitForConversationFullyIdle(ctx context.Context, cid string, waitForIdle bool) (bool, error) {
+	f.fmu.Lock()
+	err := f.waitErr
+	timedOut := f.waitTimedOut
+	f.fmu.Unlock()
+	if err != nil || timedOut {
+		return timedOut, err
+	}
+	return f.taperTestLS.WaitForConversationFullyIdle(ctx, cid, waitForIdle)
+}
+
+func newFaultCompactHarness(t *testing.T) (*testHarness, *faultInjectCompactLS) {
+	t.Helper()
+	withSyntheticMultiBucketProfile(t)
+	t.Setenv(EnvMeshPlacementPolicy, "")
+	t.Setenv(EnvMaxLocalActive, "")
+	fls := newFaultInjectCompactLS()
+	healthyCatalog := makeCatalogWith(time.Now().UTC(), map[string]float64{
+		synthBucketLite:      85,
+		synthBucketFlashNext: 45,
+		synthBucketProNext:   90,
+		synthBucket3P:        85,
+	})
+	fls.setModels(healthyCatalog)
+	mgr := newCascadeMgr(t, fls)
+	mgr.bucketCtrl.UpdateFromModels(healthyCatalog)
+	mgr.SetTimingForTests(20*time.Millisecond, 10*time.Millisecond)
+	if mgr.dynamicModel != nil {
+		mgr.dynamicModel.safeStepGraceTimeout = 120 * time.Millisecond
+		mgr.dynamicModel.safeStepPollInterval = 15 * time.Millisecond
+		mgr.dynamicModel.waitIdleTimeout = 200 * time.Millisecond
+		mgr.dynamicModel.actionRPCTimeout = 200 * time.Millisecond
+	}
+	if mgr.contextCompact != nil {
+		mgr.contextCompact.safeStepGrace = 120 * time.Millisecond
+		mgr.contextCompact.safeStepPoll = 15 * time.Millisecond
+		mgr.contextCompact.waitIdleTimeout = 200 * time.Millisecond
+		mgr.contextCompact.actionRPCTime = 200 * time.Millisecond
+	}
+	return &testHarness{t: t, ctx: context.Background(), ls: fls.testFakeLS, mgr: mgr}, fls
+}
+
+func TestContextElastic_ModeShadowCompactionTimeoutRecoversWithoutEmergencyStop(t *testing.T) {
+	t.Run("local_send_timeout_recovers_and_retries_c1", func(t *testing.T) {
+		h, fls := newFaultCompactHarness(t)
+		pol := DefaultContextCompactPolicy()
+		pol.Mode = TaperModeActive
+		pol.TreatmentPct = 100
+		pol.ElasticMode = string(contextelastic.ModeShadow)
+		pol.ElasticArm = ""
+		pol.CooldownSec = 1
+		h.mgr.SetContextCompactPolicy(pol)
+
+		f := h.initSwarm("shadow-timeout-local", "Shadow Timeout Local", "Verify ModeShadow timeout does not trigger emergency stop or burn c1", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+		})
+		w := spawnTaperable(f, "w1", "pro-next")
+		f.task("t_timeout", "Task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"a.go"} })
+		claimAndWake(f, "t_timeout", w.Name)
+		conv := f.conv(w.Name)
+
+		fls.setSessionState(conv, lsclient.SessionState{
+			Status:               "CASCADE_RUN_STATUS_RUNNING",
+			StepCount:            20,
+			StepsSinceCheckpoint: 15,
+			Usage:                &lsclient.TokenUsage{LastCallContextTokens: 190_000, InputTokens: 20_000, CacheReadTokens: 170_000, ModelCalls: 4},
+		})
+
+		// 1. Inject transient RPC timeout on SendUserCascadeMessage in ModeShadow.
+		fls.fmu.Lock()
+		fls.sendErr = context.DeadlineExceeded
+		fls.fmu.Unlock()
+
+		_, ok1 := h.mgr.contextCompact.applyLocalCompaction(h.ctx, f.live(), f.id, conv, w.Name, "t_timeout", 1, synthCodeProNext, decisions.MeteringClassCall, 4, "mid_task", 1, 190_000, 0.92, "dec_shadow_to_1", pol)
+		if ok1 {
+			t.Fatal("expected first local compaction to fail on DeadlineExceeded")
+		}
+
+		gate := h.mgr.ContextElastic().Gate()
+		if _, _, stopped := gate.rollout.State(); stopped {
+			t.Fatal("ModeShadow compaction timeout must NOT trigger Manager-wide EmergencyStop")
+		}
+		if ok, reason := gate.CanPiggybackCompact(ContextActionPreconditions{
+			SwarmID:     "other-swarm",
+			TaskName:    "other-task",
+			Generation:  1,
+			IsPiggyback: true,
+		}); !ok {
+			t.Fatalf("other swarms must remain unblocked after ModeShadow timeout, got reason=%s", reason)
+		}
+
+		// 2. Clear transient error and retry in the SAME generation with seq=1 ("c1") — must succeed!
+		fls.fmu.Lock()
+		fls.sendErr = nil
+		fls.fmu.Unlock()
+
+		_, ok2 := h.mgr.contextCompact.applyLocalCompaction(h.ctx, f.live(), f.id, conv, w.Name, "t_timeout", 1, synthCodeProNext, decisions.MeteringClassCall, 4, "mid_task", 1, 190_000, 0.92, "dec_shadow_to_2", pol)
+		if !ok2 {
+			t.Fatal("retry after ModeShadow timeout must succeed (checkpoint key c1 must not be permanently burned)")
+		}
+		// 3. After confirmed commit, "c1" MUST remain permanently reserved.
+		if gate.ReserveCheckpointOnce(f.id, "t_timeout", 1, "c1") {
+			t.Fatal("confirmed checkpoint key c1 must remain reserved against duplicate emission")
+		}
+	})
+
+	t.Run("remote_rpc_timeout_recovers_and_retries_c1", func(t *testing.T) {
+		h, _ := newFaultCompactHarness(t)
+		pol := DefaultContextCompactPolicy()
+		pol.Mode = TaperModeActive
+		pol.TreatmentPct = 100
+		pol.ElasticMode = string(contextelastic.ModeShadow)
+		pol.ElasticArm = ""
+		pol.CooldownSec = 1
+		h.mgr.SetContextCompactPolicy(pol)
+
+		f := h.initSwarm("shadow-timeout-remote", "Shadow Timeout Remote", "Verify ModeShadow remote timeout recovers", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+			r.ParentMidTaskComlinkEnabled = boolPtr(true)
+		})
+		remConv := "comlink:peer-sh:rem-1"
+		wRem := attachComlinkMemberForTest(f, "w-rem", "pro-next", "peer-sh", remConv)
+		f.task("t_rem_to", "Remote task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"r.go"} })
+		f.claim("t_rem_to", wRem.Name)
+		ls := f.live()
+		ls.mu.Lock()
+		mutateMemberForTest(ls, wRem.Name, func(m *MemberRecord) { m.WaitingExplicit = false })
+		ls.mu.Unlock()
+
+		h.mgr.RecordRemoteTaskProgress(RemoteTaskProgressSnapshot{
+			SwarmID:          f.id,
+			MemberName:       wRem.Name,
+			TaskName:         "t_rem_to",
+			ConvID:           remConv,
+			Peer:             "peer-sh",
+			Status:           "CASCADE_RUN_STATUS_RUNNING",
+			CurrentModelEnum: synthCodeProNext,
+			Generation:       1,
+			StepCount:        20,
+			Usage:            &lsclient.TokenUsage{LastCallContextTokens: 190_000, InputTokens: 20_000, CacheReadTokens: 170_000, ModelCalls: 4},
+		})
+
+		var attempts atomic.Int32
+		h.mgr.SetRemoteMidTaskTaperFunc(func(_ context.Context, req RemoteMidTaskTaperRequest) (RemoteMidTaskTaperResult, error) {
+			if attempts.Add(1) == 1 {
+				return RemoteMidTaskTaperResult{}, context.DeadlineExceeded
+			}
+			return RemoteMidTaskTaperResult{Applied: true, ActualModelEnum: req.TargetModelEnum, StepCount: 20}, nil
+		})
+
+		_, ok1 := h.mgr.contextCompact.applyRemoteCompaction(h.ctx, ls, f.id, remConv, "peer-sh", wRem.Name, "t_rem_to", 1, synthCodeProNext, "Pro Next", decisions.MeteringClassCall, 4, "mid_task", 1, 190_000, 0.92, "dec_rem_to_1", pol)
+		if ok1 {
+			t.Fatal("expected first remote compaction to fail on timeout")
+		}
+		gate := h.mgr.ContextElastic().Gate()
+		if _, _, stopped := gate.rollout.State(); stopped {
+			t.Fatal("ModeShadow remote timeout must NOT trigger EmergencyStop")
+		}
+
+		_, ok2 := h.mgr.contextCompact.applyRemoteCompaction(h.ctx, ls, f.id, remConv, "peer-sh", wRem.Name, "t_rem_to", 1, synthCodeProNext, "Pro Next", decisions.MeteringClassCall, 4, "mid_task", 1, 190_000, 0.92, "dec_rem_to_2", pol)
+		if !ok2 || attempts.Load() != 2 {
+			t.Fatalf("retry remote compaction must succeed on c1, ok=%v attempts=%d", ok2, attempts.Load())
+		}
+		if gate.ReserveCheckpointOnce(f.id, "t_rem_to", 1, "c1") {
+			t.Fatal("confirmed remote checkpoint key c1 must remain reserved")
+		}
+	})
+
+	t.Run("mutating_mode_timeout_still_fences_and_keeps_c1_reserved", func(t *testing.T) {
+		h, fls := newFaultCompactHarness(t)
+		pol := activeExperimentCompactPolicy(contextelastic.ArmH, contextelastic.ModeExperiment)
+		h.mgr.SetContextCompactPolicy(pol)
+
+		f := h.initSwarm("exp-timeout-local", "Exp Timeout Local", "Verify ModeExperiment ambiguous RPC still trips emergency stop", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(false)
+		})
+		w := spawnTaperable(f, "w1", "pro-next")
+		f.task("t_exp_to", "Task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"e.go"} })
+		claimAndWake(f, "t_exp_to", w.Name)
+		conv := f.conv(w.Name)
+
+		fls.setSessionState(conv, lsclient.SessionState{
+			Status:               "CASCADE_RUN_STATUS_RUNNING",
+			StepCount:            20,
+			StepsSinceCheckpoint: 15,
+			Usage:                &lsclient.TokenUsage{LastCallContextTokens: 190_000, InputTokens: 20_000, CacheReadTokens: 170_000, ModelCalls: 4},
+		})
+		fls.fmu.Lock()
+		fls.sendErr = context.DeadlineExceeded
+		fls.fmu.Unlock()
+
+		_, ok := h.mgr.contextCompact.applyLocalCompaction(h.ctx, f.live(), f.id, conv, w.Name, "t_exp_to", 1, synthCodeProNext, decisions.MeteringClassCall, 4, "mid_task", 1, 190_000, 0.92, "dec_exp_to_1", pol)
+		if ok {
+			t.Fatal("expected failed compact on DeadlineExceeded")
+		}
+		gate := h.mgr.ContextElastic().Gate()
+		if _, _, stopped := gate.rollout.State(); !stopped {
+			t.Fatal("ModeExperiment ambiguous RPC timeout MUST trigger EmergencyStop")
+		}
+		if gate.ReserveCheckpointOnce(f.id, "t_exp_to", 1, "c1") {
+			t.Fatal("ambiguous RPC in mutating mode must keep c1 reserved until reconciled")
+		}
+	})
+}
+
+func TestContextElastic_PreSendFailureUnreservesCheckpointForRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		mode      contextelastic.Mode
+		arm       contextelastic.ArmID
+		cancelErr error
+		waitTO    bool
+	}{
+		{name: "shadow_cancel_err", mode: contextelastic.ModeShadow, cancelErr: errors.New("cancel failed")},
+		{name: "shadow_wait_idle_timeout", mode: contextelastic.ModeShadow, waitTO: true},
+		{name: "experiment_cancel_non_ambiguous", mode: contextelastic.ModeExperiment, arm: contextelastic.ArmH, cancelErr: errors.New("cancel rejected")},
+		{name: "experiment_wait_idle_timeout_nil_err", mode: contextelastic.ModeExperiment, arm: contextelastic.ArmH, waitTO: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, fls := newFaultCompactHarness(t)
+			pol := activeExperimentCompactPolicy(tc.arm, tc.mode)
+			h.mgr.SetContextCompactPolicy(pol)
+
+			f := h.initSwarm("presend-"+tc.name, "PreSend "+tc.name, "Verify pre-send failure unreserves c1", func(r *InitSwarmRequest) {
+				r.AutoDispatch = boolPtr(false)
+			})
+			w := spawnTaperable(f, "w1", "pro-next")
+			f.task("t_retry", "Task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"p.go"} })
+			claimAndWake(f, "t_retry", w.Name)
+			conv := f.conv(w.Name)
+
+			fls.setSessionState(conv, lsclient.SessionState{
+				Status:               "CASCADE_RUN_STATUS_RUNNING",
+				StepCount:            20,
+				StepsSinceCheckpoint: 15,
+				Usage:                &lsclient.TokenUsage{LastCallContextTokens: 190_000, InputTokens: 20_000, CacheReadTokens: 170_000, ModelCalls: 4},
+			})
+			fls.fmu.Lock()
+			fls.cancelErr = tc.cancelErr
+			fls.waitTimedOut = tc.waitTO
+			fls.fmu.Unlock()
+
+			_, ok1 := h.mgr.contextCompact.applyLocalCompaction(h.ctx, f.live(), f.id, conv, w.Name, "t_retry", 1, synthCodeProNext, decisions.MeteringClassCall, 4, "mid_task", 1, 190_000, 0.92, "dec_presend_1", pol)
+			if ok1 {
+				t.Fatal("expected pre-send failure on attempt 1")
+			}
+			if _, _, stopped := h.mgr.ContextElastic().Gate().rollout.State(); stopped {
+				t.Fatal("pre-send failure must not trigger EmergencyStop")
+			}
+
+			// Clear fault and verify retry in same generation succeeds using "c1".
+			fls.fmu.Lock()
+			fls.cancelErr = nil
+			fls.waitTimedOut = false
+			fls.fmu.Unlock()
+
+			_, ok2 := h.mgr.contextCompact.applyLocalCompaction(h.ctx, f.live(), f.id, conv, w.Name, "t_retry", 1, synthCodeProNext, decisions.MeteringClassCall, 4, "mid_task", 1, 190_000, 0.92, "dec_presend_2", pol)
+			if !ok2 {
+				t.Fatal("retry after pre-send failure must succeed with unreserved key c1")
+			}
+		})
+	}
+}
+
+func TestContextElastic_ModeShadowAllowsControlArmPiggybackAndStandaloneCompact(t *testing.T) {
+	h, _ := newFaultCompactHarness(t)
+	pol := DefaultContextCompactPolicy()
+	pol.Mode = TaperModeActive
+	pol.TreatmentPct = 0 // Forces EffectiveContextElasticArm -> ArmA when ElasticArm is empty.
+	pol.ElasticMode = string(contextelastic.ModeShadow)
+	pol.ElasticArm = ""
+	pol.CompactOnModelSwitch = true
+	h.mgr.SetContextCompactPolicy(pol)
+
+	f := h.initSwarm("shadow-ctrl-arm", "Shadow Control Arm", "Verify ModeShadow does not enforce ArmA on piggyback or standalone gates", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	w := spawnTaperable(f, "w1", "pro-next")
+	f.task("t_ctrl", "Task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"c.go"} })
+	claimAndWake(f, "t_ctrl", w.Name)
+
+	if eff := EffectiveContextElasticArm(pol, f.id, "t_ctrl"); eff != contextelastic.ArmA {
+		t.Fatalf("precondition: expected EffectiveContextElasticArm=ArmA at TreatmentPct=0, got %s", eff)
+	}
+	key := taperTaskKey{swarmID: f.id, taskName: "t_ctrl"}
+	if !h.mgr.contextCompact.canCompactOnSwitch(key, 1, pol) {
+		t.Fatal("ModeShadow without explicit ElasticArm must NOT block canCompactOnSwitch on control arm")
+	}
+	el := h.mgr.ContextElastic()
+	ticket, ok := el.acquireCompactExecutionGate(ActionOwnerCompact, contextelastic.ActionCompact, false, true, f.id, f.conv(w.Name), w.Name, "t_ctrl", RoleWorker, 1, "c1", "dec_ctrl", pol, f.live())
+	if !ok || ticket == nil {
+		t.Fatal("ModeShadow without explicit ElasticArm must NOT block acquireCompactExecutionGate on control arm")
+	}
+	el.Gate().Release(ticket)
+
+	// Contrast 1: explicit ElasticArm=A DOES enforce ArmA even in ModeShadow.
+	polExplicitA := pol
+	polExplicitA.ElasticArm = string(contextelastic.ArmA)
+	if h.mgr.contextCompact.canCompactOnSwitch(key, 1, polExplicitA) {
+		t.Fatal("explicit ElasticArm=A must block canCompactOnSwitch")
+	}
+	if tkt, ok := el.acquireCompactExecutionGate(ActionOwnerCompact, contextelastic.ActionCompact, false, true, f.id, f.conv(w.Name), w.Name, "t_ctrl", RoleWorker, 1, "c1", "dec_ctrl_a", polExplicitA, f.live()); ok || tkt != nil {
+		t.Fatal("explicit ElasticArm=A must block acquireCompactExecutionGate")
+	}
+
+	// Contrast 2: mutating ModeExperiment DOES enforce ArmA at TreatmentPct=0.
+	polExp := pol
+	polExp.ElasticMode = string(contextelastic.ModeExperiment)
+	if h.mgr.contextCompact.canCompactOnSwitch(key, 1, polExp) {
+		t.Fatal("ModeExperiment at TreatmentPct=0 (ArmA) must block canCompactOnSwitch")
+	}
+}
+
+func TestContextElastic_MaybeTriggerStepCompactProceedsWithoutJevRunnerInModeShadow(t *testing.T) {
+	h, fls := newFaultCompactHarness(t)
+	if h.mgr.JevRunner() != nil {
+		t.Fatal("precondition: expected JevRunner()==nil (NECTERE_JEV_MODE=off)")
+	}
+	pol := DefaultContextCompactPolicy()
+	pol.Mode = TaperModeActive
+	pol.TreatmentPct = 100
+	pol.ElasticMode = string(contextelastic.ModeShadow)
+	pol.ElasticArm = ""
+	pol.MinStepsSinceCheckpoint = 6
+	pol.CheckIntervalSteps = 1
+	h.mgr.SetContextCompactPolicy(pol)
+
+	f := h.initSwarm("step-no-jev", "Step Trigger No Jev", "Verify maybeTriggerStepCompact runs in ModeShadow with JevRunner==nil", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	w := spawnTaperable(f, "w1", "pro-next")
+	f.task("t_step", "Task", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"s.go"} })
+	claimAndWake(f, "t_step", w.Name)
+	conv := f.conv(w.Name)
+
+	fls.setSessionState(conv, lsclient.SessionState{
+		Status:               "CASCADE_RUN_STATUS_RUNNING",
+		StepCount:            20,
+		StepsSinceCheckpoint: 15,
+		Usage:                &lsclient.TokenUsage{LastCallContextTokens: 190_000, InputTokens: 20_000, CacheReadTokens: 170_000, ModelCalls: 4},
+	})
+
+	el := h.mgr.ContextElastic()
+	beforeEval := el.Stats().ResidentEvalCount
+	h.mgr.contextCompact.maybeTriggerStepCompact(nil, supervisedMember{
+		swarmID:        f.id,
+		memberName:     w.Name,
+		convID:         conv,
+		activeTaskName: "t_step",
+	}, lsclient.TrajectorySummary{
+		Status:    "CASCADE_RUN_STATUS_RUNNING",
+		StepCount: 20,
+	})
+
+	waitFor(t, 3*time.Second, "mid-task resident eval triggered without JevRunner in ModeShadow", func() bool {
+		return el.Stats().ResidentEvalCount > beforeEval
+	})
+	h.mgr.contextCompact.wg.Wait()
+
+	h.mgr.contextCompact.mu.Lock()
+	st := h.mgr.contextCompact.trials[taperTaskKey{swarmID: f.id, taskName: "t_step"}]
+	evCount := 0
+	if st != nil {
+		evCount = len(st.Events)
+	}
+	h.mgr.contextCompact.mu.Unlock()
+	if evCount < 1 {
+		t.Fatalf("expected recorded mid-task CompactEvalEvent without JevRunner in ModeShadow, got %d", evCount)
+	}
+
+	// Contrast: when ElasticMode==ModeOff and JevRunner==nil, maybeTriggerStepCompact must stay a no-op.
+	polOff := pol
+	polOff.ElasticMode = string(contextelastic.ModeOff)
+	h.mgr.SetContextCompactPolicy(polOff)
+	w2 := spawnTaperable(f, "w2", "pro-next")
+	f.task("t_step_off", "Task Off", func(r *CreateTaskRequest) { r.OwnedPaths = []string{"s2.go"} })
+	claimAndWake(f, "t_step_off", w2.Name)
+	conv2 := f.conv(w2.Name)
+	fls.setSessionState(conv2, lsclient.SessionState{
+		Status:               "CASCADE_RUN_STATUS_RUNNING",
+		StepCount:            20,
+		StepsSinceCheckpoint: 15,
+		Usage:                &lsclient.TokenUsage{LastCallContextTokens: 190_000, InputTokens: 20_000, CacheReadTokens: 170_000, ModelCalls: 4},
+	})
+	beforeOff := el.Stats().ResidentEvalCount
+	h.mgr.contextCompact.maybeTriggerStepCompact(nil, supervisedMember{
+		swarmID:        f.id,
+		memberName:     w2.Name,
+		convID:         conv2,
+		activeTaskName: "t_step_off",
+	}, lsclient.TrajectorySummary{
+		Status:    "CASCADE_RUN_STATUS_RUNNING",
+		StepCount: 20,
+	})
+	h.mgr.contextCompact.wg.Wait()
+	if afterOff := el.Stats().ResidentEvalCount; afterOff != beforeOff {
+		t.Fatalf("ModeOff with JevRunner==nil must not trigger eval, ResidentEvalCount went %d -> %d", beforeOff, afterOff)
+	}
+}

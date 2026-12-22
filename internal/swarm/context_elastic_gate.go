@@ -62,6 +62,7 @@ type ContextActionTicket struct {
 	DecisionID     string
 	IsPiggyback    bool
 	Pending        bool
+	CheckpointKey  string
 	AcquiredAt     time.Time
 
 	released atomic.Bool
@@ -426,6 +427,10 @@ func (g *ContextActionGate) VerifyCommitFence(ticket *ContextActionTicket, curre
 	return true, contextelastic.ReasonOK
 }
 
+func checkpointKey(swarmID, taskName string, gen uint64, stepKey string) string {
+	return fmt.Sprintf("%s:%s:g%d:%s", swarmID, sanitizeName(taskName), gen, strings.TrimSpace(stepKey))
+}
+
 // ReserveCheckpointOnce atomically claims an idempotency token for a
 // checkpoint so concurrent triggers cannot emit duplicate checkpoints on the
 // same (swarm, task, gen, stepKey). Returns false if already reserved.
@@ -433,7 +438,7 @@ func (g *ContextActionGate) ReserveCheckpointOnce(swarmID, taskName string, gen 
 	if g == nil {
 		return true
 	}
-	key := fmt.Sprintf("%s:%s:g%d:%s", swarmID, sanitizeName(taskName), gen, strings.TrimSpace(stepKey))
+	key := checkpointKey(swarmID, taskName, gen, stepKey)
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if _, dup := g.checkpointSeen[key]; dup {
@@ -443,9 +448,47 @@ func (g *ContextActionGate) ReserveCheckpointOnce(swarmID, taskName string, gen 
 	return true
 }
 
+// ReserveTicketCheckpoint atomically reserves a checkpoint idempotency token
+// bound to ticket. If ticket later releases without confirmation or ambiguity
+// (Release / EffectFailed), CommitAndRelease atomically unreserves the key so
+// transient failures do not permanently burn the sequence slot.
+func (g *ContextActionGate) ReserveTicketCheckpoint(ticket *ContextActionTicket, swarmID, taskName string, gen uint64, stepKey string) bool {
+	if g == nil {
+		return true
+	}
+	key := checkpointKey(swarmID, taskName, gen, stepKey)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if _, dup := g.checkpointSeen[key]; dup {
+		return false
+	}
+	g.checkpointSeen[key] = struct{}{}
+	if ticket != nil {
+		ticket.CheckpointKey = key
+	}
+	return true
+}
+
+// ReleaseTicketCheckpoint explicitly unreserves a checkpoint token bound to
+// ticket (for example, when a piggyback compaction was skipped while its parent
+// model switch succeeded).
+func (g *ContextActionGate) ReleaseTicketCheckpoint(ticket *ContextActionTicket) {
+	if g == nil || ticket == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ticket.CheckpointKey != "" {
+		delete(g.checkpointSeen, ticket.CheckpointKey)
+		ticket.CheckpointKey = ""
+	}
+}
+
 // CommitAndRelease releases ticket and records the final EffectReceipt.
 // If receipt.State == EffectUnknown (ambiguous RPC), further mutating actions on
 // the session remain fenced until ReconcileAmbiguousReceipt is called.
+// On EffectFailed or nil receipt (pre-commit abort), any checkpoint token bound
+// to ticket is atomically released so retries can reuse that sequence key.
 func (g *ContextActionGate) CommitAndRelease(ticket *ContextActionTicket, receipt *contextelastic.EffectReceipt) {
 	if ticket == nil || !ticket.released.CompareAndSwap(false, true) {
 		return
@@ -462,18 +505,27 @@ func (g *ContextActionGate) CommitAndRelease(ticket *ContextActionTicket, receip
 	if ticket.TaskKey != "" && g.leasesByTask[ticket.TaskKey] == ticket {
 		delete(g.leasesByTask, ticket.TaskKey)
 	}
+	keepCheckpoint := false
 	if receipt != nil {
 		cp := normalizeGateReceipt(*receipt, ticket)
 		if cp.State == contextelastic.EffectUnknown {
+			keepCheckpoint = true
 			if ticket.ScopeKey != "" {
 				g.unresolvedByConv[ticket.ScopeKey] = cp
 			}
 			if g.rollout != nil {
 				_, _, _ = g.rollout.TriggerEmergencyStop("ambiguous_rpc", []contextelastic.EffectReceipt{cp}, cp.RecordedAt)
 			}
-		} else if cp.State == contextelastic.EffectConfirmed && g.rollout != nil {
-			_ = g.rollout.RecordConfirmedEffect(cp)
+		} else if cp.State == contextelastic.EffectConfirmed {
+			keepCheckpoint = true
+			if g.rollout != nil {
+				_ = g.rollout.RecordConfirmedEffect(cp)
+			}
 		}
+	}
+	if !keepCheckpoint && ticket.CheckpointKey != "" {
+		delete(g.checkpointSeen, ticket.CheckpointKey)
+		ticket.CheckpointKey = ""
 	}
 }
 

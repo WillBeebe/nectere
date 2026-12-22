@@ -1329,7 +1329,11 @@ func (e *swarmContextElastic) acquireCompactExecutionGate(
 	if e == nil || e.gate == nil {
 		return nil, true
 	}
-	effArm := EffectiveContextElasticArm(pol, swarmID, canonTask)
+	elasticMode := EffectiveContextElasticMode(pol)
+	var effArm contextelastic.ArmID
+	if elasticMode.CanMutate() || pol.ElasticArm != "" {
+		effArm = EffectiveContextElasticArm(pol, swarmID, canonTask)
+	}
 	polRev, _ := e.gate.PolicyRevision()
 	pendingReviewOrVote := false
 	reported := false
@@ -1366,7 +1370,7 @@ func (e *swarmContextElastic) acquireCompactExecutionGate(
 	if err != nil || ticket == nil {
 		return nil, false
 	}
-	if seqKey != "" && !e.gate.ReserveCheckpointOnce(swarmID, canonTask, snapGen, seqKey) {
+	if seqKey != "" && !e.gate.ReserveTicketCheckpoint(ticket, swarmID, canonTask, snapGen, seqKey) {
 		e.gate.Release(ticket)
 		return nil, false
 	}
@@ -1385,10 +1389,11 @@ func (e *swarmContextElastic) releaseCompactExecutionGate(
 	if e == nil || e.gate == nil || ticket == nil {
 		return
 	}
+	mode := EffectiveContextElasticMode(pol)
 	state := contextelastic.EffectConfirmed
 	reason := contextelastic.ReasonOK
 	if !ok {
-		if rpcErr != nil && isAmbiguousCompactionError(rpcErr) && EffectiveContextElasticMode(pol) != contextelastic.ModeOff {
+		if rpcErr != nil && isAmbiguousCompactionError(rpcErr) && mode.CanMutate() {
 			state = contextelastic.EffectUnknown
 			reason = contextelastic.ReasonAmbiguousOutcome
 		} else {
@@ -1396,7 +1401,6 @@ func (e *swarmContextElastic) releaseCompactExecutionGate(
 			reason = contextelastic.ReasonUnsafeBoundary
 		}
 	}
-	mode := EffectiveContextElasticMode(pol)
 	e.gate.CommitAndRelease(ticket, &contextelastic.EffectReceipt{
 		SchemaVersion:      contextelastic.SchemaVersion,
 		DecisionID:         nonEmpty(decisionID, fmt.Sprintf("dec_%d", ticket.TicketID)),

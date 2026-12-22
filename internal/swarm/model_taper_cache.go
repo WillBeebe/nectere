@@ -560,9 +560,13 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 			ctx, key, in.snapGen, in.cat, in.cpGroup, in.tgtGroup, in.curLabel, in.curEnum, in.curRequested, in.target, ss.Usage, in.modelsSnap,
 		)
 		if remoteCompactNow && el != nil && el.gate != nil {
-			effArm := EffectiveContextElasticArm(compactPol, in.swarmID, in.canonTask)
-			if okArm, _ := CheckArmAllows(effArm, contextelastic.ActionCompact, true); !okArm ||
-				!el.gate.ReserveCheckpointOnce(in.swarmID, in.canonTask, in.snapGen, fmt.Sprintf("sw_s%d", in.switchesInGen+1)) {
+			armAllowed := true
+			if EffectiveContextElasticMode(compactPol).CanMutate() || compactPol.ElasticArm != "" {
+				effArm := EffectiveContextElasticArm(compactPol, in.swarmID, in.canonTask)
+				armAllowed, _ = CheckArmAllows(effArm, contextelastic.ActionCompact, true)
+			}
+			if !armAllowed ||
+				!el.gate.ReserveTicketCheckpoint(taperTicket, in.swarmID, in.canonTask, in.snapGen, fmt.Sprintf("sw_s%d", in.switchesInGen+1)) {
 				remoteCompactNow, remoteCkptModel = false, ""
 			}
 		}
@@ -611,6 +615,9 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 			return false, "", nil, strings.EqualFold(strings.TrimSpace(remoteRes.Reason), "unsafe_step_timeout")
 		}
 		if remoteRes.CompactSkipped {
+			if el != nil && el.gate != nil {
+				el.gate.ReleaseTicketCheckpoint(taperTicket)
+			}
 			remoteCompactNow, remoteCkptModel = false, ""
 		}
 	} else {
@@ -865,9 +872,13 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 			)
 		}
 		if compactNow && el != nil && el.gate != nil {
-			effArm := EffectiveContextElasticArm(compactPol, in.swarmID, in.canonTask)
-			if okArm, _ := CheckArmAllows(effArm, contextelastic.ActionCompact, true); !okArm ||
-				!el.gate.ReserveCheckpointOnce(in.swarmID, in.canonTask, in.snapGen, fmt.Sprintf("sw_s%d", in.switchesInGen+1)) {
+			armAllowed := true
+			if EffectiveContextElasticMode(compactPol).CanMutate() || compactPol.ElasticArm != "" {
+				effArm := EffectiveContextElasticArm(compactPol, in.swarmID, in.canonTask)
+				armAllowed, _ = CheckArmAllows(effArm, contextelastic.ActionCompact, true)
+			}
+			if !armAllowed ||
+				!el.gate.ReserveTicketCheckpoint(taperTicket, in.swarmID, in.canonTask, in.snapGen, fmt.Sprintf("sw_s%d", in.switchesInGen+1)) {
 				compactNow, ckptModel = false, ""
 			}
 		}
