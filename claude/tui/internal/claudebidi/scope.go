@@ -58,6 +58,18 @@ func SafeTUISlug(convID string) string {
 	return slug
 }
 
+// workspaceHeaderValue returns the absolute, cleaned workspace directory to
+// send as X-Nectere-Workspace, or "" when dir is unusable as a header value.
+// Paths containing "${" are skipped because Claude expands that syntax in
+// mcp.json header values.
+func workspaceHeaderValue(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" || !filepath.IsAbs(dir) || strings.Contains(dir, "${") || strings.ContainsAny(dir, "\r\n\x00") {
+		return ""
+	}
+	return filepath.Clean(dir)
+}
+
 // PrepareTUIConfigDir stages a 0700 <DataDir>/claude-tui/<slug>/ directory
 // containing an atomic 0600 mcp.json referencing ${NECTERE_SIDECAR_TOKEN},
 // ${NECTERE_CONV_ID}, and ${NECTERE_CONV_SIG} environment placeholders (never
@@ -88,14 +100,18 @@ func PrepareTUIConfigDir(opts ConfigDirOptions) (StagedConfigDir, error) {
 
 	mcpServers := map[string]any{}
 	if mcpURL := strings.TrimSpace(opts.MCPURL); mcpURL != "" {
+		headers := map[string]any{
+			"X-Sidecar-Token":    "${NECTERE_SIDECAR_TOKEN}",
+			"X-Nectere-Conv-ID":  "${NECTERE_CONV_ID}",
+			"X-Nectere-Conv-Sig": "${NECTERE_CONV_SIG}",
+		}
+		if ws := workspaceHeaderValue(opts.WorkspaceDir); ws != "" {
+			headers["X-Nectere-Workspace"] = ws
+		}
 		mcpServers["nectere"] = map[string]any{
-			"type": "http",
-			"url":  mcpURL,
-			"headers": map[string]any{
-				"X-Sidecar-Token":   "${NECTERE_SIDECAR_TOKEN}",
-				"X-Nectere-Conv-ID": "${NECTERE_CONV_ID}",
-				"X-Nectere-Conv-Sig": "${NECTERE_CONV_SIG}",
-			},
+			"type":    "http",
+			"url":     mcpURL,
+			"headers": headers,
 		}
 	}
 	mcpPayload, err := json.MarshalIndent(map[string]any{
