@@ -315,6 +315,8 @@ jobs:
   checksums:
     name: Verify release set
     needs: [build-core, build-hosts]
+    outputs:
+      sha256: ${{ steps.manifest.outputs.sha256 }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -329,16 +331,76 @@ jobs:
           path: dist
           merge-multiple: true
       - name: Generate checksums for all archives
+        id: manifest
         shell: bash
         run: |
           set -euo pipefail
           make dist-checksums
+          echo "sha256=$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-checksums
           path: dist/SHA256SUMS
           if-no-files-found: error
           overwrite: true
+
+  # Linux amd64 already exercises the uploaded core and host bundles above.
+  smoke-native-core:
+    name: Run packaged conversation on ${{ matrix.target }}
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    needs: [checksums]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15-intel, target: darwin-amd64 }
+          - { runner: macos-26, target: darwin-arm64 }
+    env:
+      TARGET: ${{ matrix.target }}
+      GOFLAGS: -mod=readonly
+      MANIFEST_SHA256: ${{ needs.checksums.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-core-${{ matrix.target }}
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-checksums
+          path: dist
+      - name: Verify the downloaded core and run a live four-track conversation
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(go env GOHOSTOS)-$(go env GOHOSTARCH)" = "$TARGET"
+          archive="nectere-$TARGET.tar.gz"
+          (
+            cd dist
+            printf '%s  SHA256SUMS\n' "$MANIFEST_SHA256" | shasum -a 256 -c -
+            actual=$(shasum -a 256 "$archive")
+            test "$(awk -v file="$archive" '$2 == file' SHA256SUMS)" = "$actual"
+          )
+          make verify-dist-core TARGET_OS="${TARGET%-*}" TARGET_ARCH="${TARGET#*-}"
+          unpacked=$(mktemp -d "$RUNNER_TEMP/nectere.XXXXXX")
+          tar -xzf "dist/$archive" -C "$unpacked"
+          results="$RUNNER_TEMP/results-packaged.jsonl"
+          NECTERE_SMOKE_PLUGIN_ROOT="$unpacked/nectere" \
+            go test -count=1 -timeout 5m -json -run '^TestPackagedFari5Conversation$' ./internal/mcp \
+            | tee "$results" | jq -jr 'select(.Output) | .Output'
+          jq -es 'any(.[]; .Test == "TestPackagedFari5Conversation" and .Action == "pass")
+                  and all(.[]; .Action != "skip" and .Action != "fail")' "$results"
 
   release-dependencies:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
@@ -348,7 +410,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
-    needs: [test, live-crypto, release-dependencies, checksums, smoke-linux-amd64]
+    needs: [test, live-crypto, release-dependencies, checksums, smoke-linux-amd64, smoke-native-core]
     concurrency:
       group: publish-${{ github.ref }}
       cancel-in-progress: false
@@ -364,9 +426,12 @@ jobs:
           merge-multiple: true
       - name: Verify release downloads
         working-directory: dist
+        env:
+          MANIFEST_SHA256: ${{ needs.checksums.outputs.sha256 }}
         shell: bash
         run: |
           set -euo pipefail
+          printf '%s  SHA256SUMS\n' "$MANIFEST_SHA256" | sha256sum --check --strict -
           sha256sum --check --strict SHA256SUMS
           shopt -s nullglob
           published=(*.tar.gz *.mcpb)

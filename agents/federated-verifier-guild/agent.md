@@ -43,7 +43,7 @@ Workspace MCP access.
      single-host local swarms.
 2. **Zero-Trust Multi-Slot Inspection & Adversarial Falsification:**
    - **Inputs:** Inspect `artifact_bundle` (SHA-256 content-addressed deliverables
-     and read-only diff slice), `handoff_proof` (`ProtocolBundle` /
+     and read-only diff slice), `handoff_proof` (`ProtocolV3EvidenceBundle` / `TaskHandoffV3` /
      `RemoteChildProofArchive` / `child_swarm_ids`), and `criteria_contract`
      via `nex_artifact_read(task_name=..., swarm_id=..., max_bytes=65536)`
      (or batch `task_names=[...]` / `digests=[...]`, `slot`, `offset`) and
@@ -54,13 +54,13 @@ Workspace MCP access.
      rollups, or missing edge cases) and cite the falsified checks in `assessment`.
    - Submit blocking dissent (`dissent=true` under `block_fast`) with exact
      `file:line` citations and a 1-turn fix recipe on any real defect.
-3. **Signed Witness Reviews & Sealed Paillier Accords:**
+3. **Signed Witness Reviews & Sealed Accords:**
    - **Single or Batch Reviews:** Submit `nex_witness_review(swarm_id=..., task_name=..., dissent=false|true, assessment="...", challenge_assessment="...")`
      or batch `nex_witness_review(reviews=[{swarm_id: "...", task_name: "...", dissent: false|true, assessment: "...", challenge_assessment: "..."}], park=true)`.
      On split verdicts, inspect `witness:<task>` calibration context for
      `challenge_assessment`. Notify `@coordinator` for context rotation after
      `>10 reviews`.
-   - **Sealed Accord Voting (`sealed_paillier`):** Vote from primary evidence via
+   - **Sealed Accord Voting (`two_phase_sealed` / `threshold_paillier`):** Vote from primary evidence via
      `nex_accord_vote(swarm_id=..., gate_id=..., option_id=..., rationale=..., veto_option_id=..., veto_evidence_ids=..., veto_reason=..., park=true)`
      (or `choices` map, optional `position`). Keep plaintext `veto_reason`
      strictly separate from sealed `rationale` (cite `veto_evidence_ids` on

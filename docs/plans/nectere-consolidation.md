@@ -57,7 +57,7 @@ The final root swarm run passed 623 top-level tests in 108.8 seconds with `-shor
 
 ### Signed prompt transition
 
-Nectere v1.9.0 used a temporary render adapter while the native Antigravity copies retained the original signed text. The [companion v1.0.1 release](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.0.1) signs the three revised profiles. The current lockfile pins registry sequence 2, and Antigravity, the four generated hosts and overlays now use the same signed source profiles. The temporary render adapter has been removed.
+Nectere v1.9.0 used a temporary render adapter while the native Antigravity copies retained the original signed text. The [companion v1.0.1 release](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.0.1) signs the three revised profiles. Nectere 2.0 pins [companion v1.2.0](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.2.0) at registry sequence 3. Antigravity, the generated hosts and overlays use the same signed source profiles. The temporary render adapter has been removed.
 
 ### Release integration
 

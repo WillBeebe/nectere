@@ -1,8 +1,8 @@
 # Upgrading to Nectere 2
 
-**Release status, 22 December 2026.** The 2.0 candidate uses [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) with Comlink 1.6.0. It includes the TurnLoop startup fix from `8d61a888`. Use 1.29.1 for the Catena 1.0 release. The 1.29.0 Mac build fails at TurnLoop startup and is unsuitable for rollback on macOS.
+**Nectere 2.0.0** uses [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) and Comlink 1.6.0. It pins [Nectere Extensions 1.2.0](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.2.0) at signed registry sequence 3. The five approvals and two witness assignments are unchanged. Apple Developer ID signing and notarization remain deferred.
 
-Nectere requires the existing publisher's signatures on the five extension manifests and the registry index. Stable 2.0.0 falls outside the current signed ranges. Remain on RC1 until the replacement snapshot has passed the import and approval checks. Apple Developer ID signing and notarization are separate distribution steps and remain deferred.
+Catena 1.0.0 pins Nectere 1.29.1. Keep that version and a matching store backup for a return to the previous major. The 1.29.0 Mac build fails at TurnLoop startup and is unsuitable for rollback on macOS.
 
 ## Plugin users
 
@@ -12,7 +12,7 @@ Four-track [Fari 5 calls](fari.md#run-a-four-track-fari-5-call) remain opt-in. T
 
 ## Go consumers
 
-The root module now uses `github.com/WillBeebe/nectere/v2`. For a published v2 tag, select that tag with `go get github.com/WillBeebe/nectere/v2@<tag>`, update imports, run `go mod tidy` and test the consuming module.
+The root module now uses `github.com/WillBeebe/nectere/v2`. Select the release with `go get github.com/WillBeebe/nectere/v2@v2.0.0`, update imports, run `go mod tidy` and test the consuming module.
 
 | Package | v2 import |
 | --- | --- |
@@ -29,75 +29,25 @@ Clients already using the 1.29 voice API can keep their requests. Older clients 
 
 ## Extension maintainers
 
-Sequence 2 accepts 1.29.1 and 2.0.0-rc.1. Its exclusive upper bound rejects 2.0.0. Keep the five existing approvals and both witness assignments. Preserve the objects and helper mirrors used by both earlier registry generations.
-
-The [publisher signature](EXTENSIONS.md) covers the final file hashes, including both helpers on each of the four targets. Use the exact reviewed bytes. If a later release adds Apple signatures, prepare those binaries before signing new manifests. Never change an existing digest-named object in place.
-
-Build from [the reviewed companion revision](https://github.com/WillBeebe/nectere-extensions/tree/c03d2f938b61fc55e1fb21789489b3be2d3a11ff) with Go 1.26.0 in a clean checkout using `./build.sh /absolute/empty/output --nectere-v2`. Run the following from the Nectere checkout on a trusted build. This test executes the native helpers, uses an ephemeral signing key in temporary storage, checks that the built-in trust anchor rejects it and stages all four targets offline.
-
-```sh
-GOWORK=off GOTOOLCHAIN=local GOPROXY=off GONOPROXY=none \
-  NECTERE_V2_CANDIDATES=/absolute/empty/output go test -mod=readonly -count=1 -race \
-  -run '^TestV2ExtensionCandidates$' ./cmd/nectere-ext
-```
-
-This offline rehearsal needs cached modules and loopback access. It checks all five packages for version `1.2.0`, the reviewed commit, Nectere `[1.29.0, 3.0.0)` and Nexum `[3.7.0, 4.0.0)` before launching any helper. Independently verify the build inputs and bytes first. A package label alone cannot establish provenance.
-
-### Prepare a signed snapshot locally
-
-On the publisher's workstation, verify the live index against the current lock and check that its sequence is still 2. Stop and reconcile any change. Review the five source manifests, profiles and helper hashes before signing. Use a fresh copy of the reviewed packages because the publisher fills in digests and signatures. Keep the signing key outside all working directories. Only its path goes in `PUBLISHER_KEY`.
-
-```sh
-set -eu
-umask 077
-WORK=$(mktemp -d)
-cp -R "${REVIEWED_PACKAGES:?}" "$WORK/packages"
-go build -mod=readonly -o "$WORK/nectere-ext" ./cmd/nectere-ext
-"$WORK/nectere-ext" publish --registry "$WORK/registry" --sequence 3 \
-  --key "${PUBLISHER_KEY:?}" --pin "$WORK/pin" "$WORK"/packages/*
-"$WORK/nectere-ext" verify --registry "$WORK/registry"
-```
-
-This writes a local snapshot. Verify the return independently against the built-in publisher identity, the reviewed package bytes and the exact five-package selection. Keep the pinned helper files unchanged through final packaging. Distribute only verified public artifacts.
+The [signed index](../extensions/index.json) has SHA-256 `cf9449668ee2dc8272b19d79e534a24c3b2dc6d4d11dd9a99f8f04d55dee1663`. It covers the [five reviewed packages](https://github.com/WillBeebe/nectere-extensions/tree/c03d2f938b61fc55e1fb21789489b3be2d3a11ff) for Nectere `[1.29.0, 3.0.0)` and Nexum `[3.7.0, 4.0.0)`. Only the verifier guild and gate witness carry witness authority.
 
 ### Import the reviewed snapshot
 
-Use a disposable clean checkout **before** bumping the release candidate to stable. The importer verifies both the current snapshot and its successor against the running checker's compatibility ranges. Sequence 2 excludes a stable 2.0.0 checker.
-
-After independently verifying the maintainer's return, set `REGISTRY` to the local snapshot directory containing `v1/`. Set `SEQUENCE` and `INDEX_SHA256` to the reviewed sequence and SHA-256 of the new index. Recheck the live registry before rollout. The command reads the local snapshot offline, requires the built-in public key and preserves previous objects. It needs no publisher credentials. Discard the checkout on any failure.
+On a disposable checkout, set `REGISTRY` to the reviewed registry directory and set `SEQUENCE` and `INDEX_SHA256` to the independently approved values. Use a trusted `nectere-ext` binary from before the update.
 
 ```sh
-go run -mod=readonly ./cmd/nectere-ext pin --root . --registry "$REGISTRY" \
-  --sequence "$SEQUENCE" --index-sha256 "$INDEX_SHA256"
-git diff -- extensions.lock.json extensions/index.json agents
-```
-
-Once the reviewed companion tag is published, run the following in that checkout with `GOWORK=off`.
-
-```sh
-go mod edit -require=github.com/WillBeebe/nectere-extensions@v1.2.0
-go mod tidy
-go mod verify
-```
-
-Update the [sibling schedule](dependencies.md) and [registry guide](EXTENSIONS.md) with the new compatibility ranges and sequence. Include the indirect `catena-kit/portus` and `catena-kit/speculum` entries. Run the offline static check before changing versions. With the companion pinned to `v1.2.0`, `2.0.0-rc.1` applies the same package, witness and exact compatibility checks as `2.0.0`. A failed check stops the upgrade.
-
-```sh
-python3 -B scripts/check-dependencies.py --mode static
-```
-
-Once that passes, bump the version and render all host profiles before rebuilding the embedded inventory so it records the new package versions and profile digests. Review all five entries and both witness assignments.
-
-```sh
-python3 -B scripts/bump-version.py --version 2.0.0
+nectere-ext pin --root "$PWD" --registry "$REGISTRY" --sequence "$SEQUENCE" --index-sha256 "$INDEX_SHA256" --json
 make dist-host-agents agent-plugins
 go generate ./internal/swarm/agent_inventory.go
-git diff -- internal/swarm/agent_inventory.json
 ```
+
+Sequence 2 excludes stable 2.0.0. The [migration procedure](https://github.com/WillBeebe/nectere/blob/17509d8c67ccfc0f10787ff73dc727166eb14e68/docs/nectere-2.md#extension-maintainers) used RC1 to verify both generations before changing the binary version. For a new update, start from the current trusted lock, use a higher sequence and verify both the existing and proposed snapshots with a compatible checker. Preserve earlier objects and mirrors for installed clients.
+
+The [publisher signature](EXTENSIONS.md) binds each file hash. Changes to either helper, including any later Apple signing, require new manifests and an updated signed index. Never replace a digest-named file with different bytes.
 
 ### Verify the imported extensions
 
-With the local Go toolchain and module cache ready, point `NECTERE_EXT_CACHE` at the reviewed snapshot's digest-named objects. For a rehearsal against the current candidate, use a cache containing both pinned helpers for every platform.
+With the local Go toolchain and module cache ready, point `NECTERE_EXT_CACHE` at the reviewed snapshot's digest-named objects. The cache must contain both pinned helpers for every platform.
 
 ```sh
 NECTERE_EXT_CACHE="$REGISTRY/v1/objects" make verify-v2-extensions
@@ -106,7 +56,7 @@ go test -mod=readonly -count=1 -race ./internal/extension ./cmd/nectere-ext
 
 The Make target checks version fields, dependencies, all five host renderers and the MCP documentation count. It runs `go test -count=1 ./internal/swarm -run '^TestAgentInventory'` to detect stale inventory entries. It then stages and verifies each Linux and macOS architecture offline in temporary directories using the built-in trust anchor. It leaves tracked files unchanged and never runs the staged helpers.
 
-For stable 2.0.0 the static check also compares all five package versions, revisions and approvals against reviewed companion commit `c03d2f938b61fc55e1fb21789489b3be2d3a11ff`. The current candidate can pass with sequence 2. Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
+For stable 2.0.0 the static check also compares all five package versions, revisions and approvals against reviewed companion commit `c03d2f938b61fc55e1fb21789489b3be2d3a11ff`. Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
 
 ## Release maintainers
 

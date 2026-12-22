@@ -12,7 +12,7 @@ require (
 	github.com/WillBeebe/instantia v0.1.0
 	github.com/WillBeebe/memoria v0.0.0-20261222023116-8b7bb8902531
 	github.com/WillBeebe/nectere v1.29.0
-	github.com/WillBeebe/nectere-extensions v1.0.1
+	github.com/WillBeebe/nectere-extensions v1.2.0
 	github.com/WillBeebe/nexum/v3 v3.7.0
 	github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670
 	github.com/WillBeebe/speculum v0.0.0-20261220232531-2d3527fc122b
@@ -23,6 +23,8 @@ require (
 )
 
 require (
+	github.com/WillBeebe/catena-kit/portus v0.1.0 // indirect
+	github.com/WillBeebe/catena-kit/speculum v0.1.0 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/jsonschema-go v0.4.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect
