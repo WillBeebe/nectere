@@ -34,7 +34,7 @@ var (
 	ErrTurnLoopAlreadyEnabled   = errors.New("swarm/turnloop: native turn-loop is already enabled on this Manager")
 	ErrTurnLoopFaultInjected    = errors.New("swarm/turnloop: injected visibility-boundary fault")
 	ErrTurnLoopInvalidConfig    = errors.New("swarm/turnloop: invalid turn-loop configuration")
-	ErrTurnLoopSwarmInactive    = errors.New("swarm/turnloop: target swarm is not active")
+	ErrTurnLoopSwarmInactive    = fmt.Errorf("swarm/turnloop: %w", turnloopruntime.ErrSwarmInactive)
 	ErrTurnLoopRecursionGuarded = errors.New("swarm/turnloop: recursive re-entry suppressed during actuation")
 )
 

@@ -32,6 +32,9 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 	}
 	ls, err := c.mgr.getLive(swarmID)
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "not found") {
+			return turnloopruntime.LiveSwarmState{}, fmt.Errorf("%w: %v", ErrTurnLoopSwarmInactive, err)
+		}
 		return turnloopruntime.LiveSwarmState{}, err
 	}
 	if err := c.mgr.lockHydrated(ls); err != nil {

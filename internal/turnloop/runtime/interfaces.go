@@ -22,6 +22,7 @@ var (
 	ErrActuatorMissing        = errors.New("turnloop/runtime: actuator is required")
 	ErrNonTurnTriggerRequired = errors.New("turnloop/runtime: non-turn trigger phase required")
 	ErrLookupUnsupported      = errors.New("turnloop/runtime: actuator does not support action-id reconciliation")
+	ErrSwarmInactive          = errors.New("turnloop/runtime: target swarm is not active")
 	ErrRebaseLimitExceeded    = errors.New("turnloop/runtime: exceeded bounded stale-decision rebase limit")
 	ErrInterruptedPreVisible  = errors.New("turnloop/runtime: interrupted before durable visibility commit")
 	ErrInterruptedPostVisible = errors.New("turnloop/runtime: interrupted after durable visibility commit")

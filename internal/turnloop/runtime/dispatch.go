@@ -218,6 +218,45 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 		// dispatching this action.
 		liveRevs, err := s.state.ReadLiveRevisions(ctx, dec.SwarmID)
 		if err != nil {
+			if errors.Is(err, ErrSwarmInactive) {
+				now := s.nowUTC(dec.Snapshot.ObservedAt)
+				for _, rem := range rows {
+					if rem.Status.IsTerminal() {
+						continue
+					}
+					if _, done := actionStatus[rem.ActionID]; done {
+						continue
+					}
+					res := contract.ActionResult{
+						DecisionID: dec.DecisionID,
+						ActionID:   rem.ActionID,
+						Status:     contract.ApplyStale,
+						Reason:     contract.ReasonStalePlanHead,
+						ReceiptRef: "swarm-inactive",
+						RecordedAt: now,
+					}
+					if pErr := s.persistAndRecordActionResultLocked(ctx, dec, rem.Action, res); pErr != nil {
+						return TurnCycleResult{}, pErr
+					}
+					actionStatus[rem.ActionID] = res.Status
+					results = append(results, res)
+				}
+				if uErr := s.outbox.UpdateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, now); uErr != nil {
+					return TurnCycleResult{}, uErr
+				}
+				return TurnCycleResult{
+					SwarmID:        dec.SwarmID,
+					TriggerEventID: triggerEv.EventID,
+					TriggerPhase:   triggerEv.Phase,
+					NonTurnTrigger: triggerEv.Phase.IsNonTurnTrigger(),
+					RebaseCount:    currentRebaseCount,
+					DecisionStatus: DecisionStaleExhausted,
+					Snapshot:       dec.Snapshot,
+					Batch:          dec.Batch,
+					ActionResults:  results,
+					StaleDetected:  true,
+				}, nil
+			}
 			return TurnCycleResult{}, err
 		}
 
@@ -344,6 +383,21 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 		s.staleRebases.Add(1)
 		rebasedRes, err := s.evaluateCommitAndDispatchLocked(ctx, triggerEv, currentRebaseCount+1, dec.DecisionID, nil)
 		if err != nil {
+			if errors.Is(err, ErrSwarmInactive) {
+				_ = s.outbox.UpdateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, s.nowUTC(dec.Snapshot.ObservedAt))
+				return TurnCycleResult{
+					SwarmID:        dec.SwarmID,
+					TriggerEventID: triggerEv.EventID,
+					TriggerPhase:   triggerEv.Phase,
+					NonTurnTrigger: triggerEv.Phase.IsNonTurnTrigger(),
+					RebaseCount:    currentRebaseCount,
+					DecisionStatus: DecisionStaleExhausted,
+					Snapshot:       dec.Snapshot,
+					Batch:          dec.Batch,
+					ActionResults:  results,
+					StaleDetected:  true,
+				}, nil
+			}
 			return rebasedRes, err
 		}
 		rebasedRes.StaleDetected = true

@@ -2,12 +2,14 @@ package swarm
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	turnloopruntime "github.com/WillBeebe/nectere/v2/internal/turnloop/runtime"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -352,5 +354,86 @@ func TestTurnLoop_SharedVerifiersDoNotOvercountAndLongTaskNamesKeepDistinctRevie
 		{vC.ConversationID, t2},
 	} {
 		fakeLS.waitSentContains(t, tc.convID, tc.taskName, 2*time.Second)
+	}
+}
+
+func TestTurnLoop_StartupRecoverySettlesCancelledSwarmOutboxWithoutFailing(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, dir := newTurnLoopTestManager(t, 16)
+	clk := contract.NewFakeClock(time.Date(2026, 12, 22, 13, 30, 0, 0, time.UTC), "boot-cancel-rec-1")
+	dbPath := filepath.Join(dir, "tl-cancel-rec.sqlite")
+
+	snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "cancel-outbox-recovery", false)
+	if _, err := mgr.CreateTask(CreateTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "t-cancel-1", Purpose: "Pending work before cancel",
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+
+	ctrl1, err := mgr.EnableTurnLoop(ctx, TurnLoopConfig{
+		DBPath:           dbPath,
+		Clock:            clk,
+		HostRuntime:      contract.RuntimeCodex,
+		DriverHooksWired: true,
+		MaxMemberSlots:   16,
+		DisableAutoHooks: true,
+		Faults: &TurnLoopFaultHooks{
+			Runtime: &turnloopruntime.FaultHooks{
+				AfterMarkDispatched: func(context.Context, string, contract.Action) error {
+					return errors.New("crash strictly after outbox mark dispatched before ExecuteAction")
+				},
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("EnableTurnLoop(1): %v", err)
+	}
+
+	// Commit a real decision into turnloop.sqlite, then interrupt before actuation
+	// so an incomplete outbox row remains persisted for snap.SwarmID.
+	_, _ = ctrl1.ObserveLogicalTurn(ctx, contract.TurnEvent{
+		EventID:       "turn-cancel-pre-crash",
+		Source:        contract.SourceDriver,
+		Runtime:       contract.RuntimeCodex,
+		SwarmID:       snap.SwarmID,
+		MemberName:    RoleCoordinator,
+		MemberRole:    contract.RoleCoordinator,
+		LogicalTurnID: "turn-cancel-pre-crash",
+		Phase:         contract.PhasePostTurn,
+		Progress:      contract.ProgressDelta{VerifiedCheckpoints: 1},
+	})
+	incBefore, err := ctrl1.svc.Outbox().LoadIncompleteDecisions(ctx, snap.SwarmID)
+	if err != nil || len(incBefore) == 0 {
+		t.Fatalf("expected >=1 incomplete outbox decision before crash/cancel, got len=%d err=%v", len(incBefore), err)
+	}
+
+	// Simulate daemon shutdown + swarm cancelled before restart.
+	if err := ctrl1.Close(); err != nil {
+		t.Fatalf("ctrl1.Close: %v", err)
+	}
+	mgr.turnLoop.Store(nil)
+	if _, err := mgr.FinishSwarm(snap.SwarmID, coordConv, SwarmStatusCancelled); err != nil {
+		t.Fatalf("FinishSwarm(cancelled): %v", err)
+	}
+
+	// Restart TurnLoop against the SAME SQLite DB: RecoverAll MUST settle the
+	// cancelled swarm's stale outbox rows without failing startup!
+	ctrl2, err := mgr.EnableTurnLoop(ctx, TurnLoopConfig{
+		DBPath:           dbPath,
+		Clock:            contract.NewFakeClock(time.Date(2026, 12, 22, 13, 31, 0, 0, time.UTC), "boot-cancel-rec-2"),
+		HostRuntime:      contract.RuntimeCodex,
+		DriverHooksWired: true,
+		MaxMemberSlots:   16,
+		DisableAutoHooks: true,
+	})
+	if err != nil {
+		t.Fatalf("EnableTurnLoop(2) must not fail closed on cancelled swarm outbox: %v", err)
+	}
+	incAfter, err := ctrl2.svc.Outbox().LoadIncompleteDecisions(ctx, "")
+	if err != nil {
+		t.Fatalf("LoadIncompleteDecisions(after): %v", err)
+	}
+	if len(incAfter) != 0 {
+		t.Fatalf("expected 0 incomplete decisions after settling cancelled swarm, got %d", len(incAfter))
 	}
 }
