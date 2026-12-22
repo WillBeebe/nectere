@@ -3,6 +3,7 @@ package tui
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -726,19 +727,32 @@ func wrapText(text string, width int) string {
 	return strings.Join(out, "\n")
 }
 
-// urlToken returns line when it is a single http(s) URL, else "".
+// urlToken returns line when it is a single OSC-8-safe http(s) URL, else "".
+// OSC 8 requires printable ASCII without whitespace or C0/C1 control bytes
+// (such as BEL \x07, ESC \x1b, CR \r, DEL \x7f, or 8-bit ST/OSC) so untrusted
+// text wrapped by wrapText cannot break out of or inject terminal escapes.
 func urlToken(line string) string {
-	if (strings.HasPrefix(line, "http://") || strings.HasPrefix(line, "https://")) && !strings.ContainsAny(line, " \t\x1b") {
-		return line
+	if !strings.HasPrefix(line, "http://") && !strings.HasPrefix(line, "https://") {
+		return ""
 	}
-	return ""
+	for i := 0; i < len(line); i++ {
+		if line[i] < 0x21 || line[i] > 0x7e {
+			return ""
+		}
+	}
+	u, err := url.Parse(line)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	return line
 }
 
-// hyperlink wraps text in an OSC 8 link to url so every hard-wrapped piece of
-// a long URL opens the full URL instead of only its first line.
-func hyperlink(url, text string) string {
-	if url == "" {
+// hyperlink wraps text in an OSC 8 link to rawURL so every hard-wrapped piece
+// of a long URL opens the full URL instead of only its first line.
+func hyperlink(rawURL, text string) string {
+	safeURL := urlToken(rawURL)
+	if safeURL == "" {
 		return text
 	}
-	return "\x1b]8;;" + url + "\x1b\\" + text + "\x1b]8;;\x1b\\"
+	return "\x1b]8;;" + safeURL + "\x1b\\" + text + "\x1b]8;;\x1b\\"
 }
