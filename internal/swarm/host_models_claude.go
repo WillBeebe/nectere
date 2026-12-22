@@ -201,6 +201,10 @@ func InferClaudeModelRank(label, enum, requested string) (int, bool) {
 
 func inferAnthropicCheckpointSlug(joined string, tok map[string]bool) string {
 	switch {
+	case containsAny(joined, "opus-5.6", "opus 5.6", "opus-5-6", "5.6-opus"):
+		return "claude-opus-5.6"
+	case containsAny(joined, "sonnet-5.6", "sonnet 5.6", "sonnet-5-6", "5.6-sonnet"):
+		return "claude-sonnet-5.6"
 	case containsAny(joined, "opus-5.5", "opus 5.5", "opus-5-5", "5.5-opus"):
 		return "claude-opus-5.5"
 	case containsAny(joined, "sonnet-5.5", "sonnet 5.5", "sonnet-5-5", "5.5-sonnet"):

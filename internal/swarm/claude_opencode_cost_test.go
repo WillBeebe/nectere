@@ -64,8 +64,8 @@ func makeOpenCodeCostTestCatalog(now time.Time) []lsclient.ModelInfo {
 	return []lsclient.ModelInfo{
 		{ModelEnum: "anthropic/claude-haiku-5-5", Label: "Claude Haiku 5.5", BucketID: "oc-anthropic", QuotaKnown: true, QuotaPct: 90, ResetTime: r, AliasHints: []string{"haiku", "trivial"}},
 		{ModelEnum: "google/gemini-3-flash", Label: "Gemini 3 Flash", BucketID: "oc-google", QuotaKnown: true, QuotaPct: 90, ResetTime: r, AliasHints: []string{"flash", "standard"}},
-		{ModelEnum: "anthropic/claude-sonnet-5-5", Label: "Claude Sonnet 5.5", BucketID: "oc-anthropic", QuotaKnown: true, QuotaPct: 90, ResetTime: r, IsDefault: true, AliasHints: []string{"sonnet", "complex"}},
-		{ModelEnum: "anthropic/claude-opus-5-5", Label: "Claude Opus 5.5", BucketID: "oc-anthropic", QuotaKnown: true, QuotaPct: 90, ResetTime: r, AliasHints: []string{"opus", "critical"}},
+		{ModelEnum: "anthropic/claude-sonnet-5-6", Label: "Claude Sonnet 5.6", BucketID: "oc-anthropic", QuotaKnown: true, QuotaPct: 90, ResetTime: r, IsDefault: true, AliasHints: []string{"sonnet", "complex"}},
+		{ModelEnum: "anthropic/claude-opus-5-6", Label: "Claude Opus 5.6", BucketID: "oc-anthropic", QuotaKnown: true, QuotaPct: 90, ResetTime: r, AliasHints: []string{"opus", "critical"}},
 		{ModelEnum: "openai/gpt-5.4", Label: "GPT-5.4", BucketID: "oc-openai", QuotaKnown: true, QuotaPct: 85, ResetTime: r, AliasHints: []string{"gpt-5.4"}},
 	}
 }
@@ -80,7 +80,7 @@ func TestClaudeModelIDCatalogRankCheckpointRoleTag(t *testing.T) {
 		}
 	}
 	for _, non := range []string{
-		"", "auto", "auto:trivial", "anthropic/claude-sonnet-5-5", "openai/gpt-5.4",
+		"", "auto", "auto:trivial", "anthropic/claude-sonnet-5-6", "openai/gpt-5.4",
 		"MODEL_SYNTH_OPUS_HIGH", "MODEL_CLAUDE_OPUS", "gpt-5.4", "composer-2-fast",
 		"gemini-3-flash", "opus-high", "flash-lite",
 	} {
@@ -203,8 +203,8 @@ func TestModelMetadataForAPI_IconAndAliases(t *testing.T) {
 
 func TestOpenCodeModelIDCatalogRankCheckpointRoleTag(t *testing.T) {
 	for _, id := range []string{
-		"anthropic/claude-haiku-5-5", "google/gemini-3-flash", "anthropic/claude-sonnet-5-5",
-		"anthropic/claude-opus-5-5", "openai/gpt-5.4",
+		"anthropic/claude-haiku-5-5", "google/gemini-3-flash", "anthropic/claude-sonnet-5-6",
+		"anthropic/claude-opus-5-6", "openai/gpt-5.4",
 		"openrouter/anthropic/claude-sonnet-4", "deepseek/deepseek-r1",
 	} {
 		if !IsOpenCodeModelID(id) {
@@ -247,8 +247,8 @@ func TestOpenCodeModelIDCatalogRankCheckpointRoleTag(t *testing.T) {
 		{"Claude Haiku 5.5", "anthropic/claude-haiku-5-5", "anthropic", 1, "claude-haiku-5.5", "trivial · opencode fast"},
 		{"Gemini 3 Flash", "google/gemini-3-flash", "google", 2, "gemini-3-flash", "standard · opencode"},
 		{"GPT-5.2 Codex", "openai/gpt-5.2-codex", "openai", 2, "gpt-5.2-codex", "standard · opencode"},
-		{"Claude Sonnet 5.5", "anthropic/claude-sonnet-5-5", "anthropic", 3, "claude-sonnet-5.5", "complex · opencode"},
-		{"Claude Opus 5.5", "anthropic/claude-opus-5-5", "anthropic", 4, "claude-opus-5.5", "critical · opencode"},
+		{"Claude Sonnet 5.6", "anthropic/claude-sonnet-5-6", "anthropic", 3, "claude-sonnet-5.6", "complex · opencode"},
+		{"Claude Opus 5.6", "anthropic/claude-opus-5-6", "anthropic", 4, "claude-opus-5.6", "critical · opencode"},
 		{"GPT-5.4", "openai/gpt-5.4", "openai", 4, "gpt-5.4", "critical · opencode"},
 		{"DeepSeek R1", "deepseek/deepseek-r1", "deepseek", 3, "deepseek-r1", "complex · opencode"},
 	} {
@@ -422,12 +422,12 @@ func TestOpenCodeCascadeRoutingLiteSpilloverAndFallback(t *testing.T) {
 		{"auto_default", CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, ModelProfile: "opencode", Now: now}, "google/gemini-3-flash", "google", ""},
 		{"auto_trivial", CascadeRequest{Requested: "auto:trivial", Role: RoleWorker, ModelProfile: "opencode", Now: now}, "anthropic/claude-haiku-5-5", "anthropic", ""},
 		{"auto_standard", CascadeRequest{Requested: "auto:standard", Role: RoleWorker, ModelProfile: "opencode", Now: now}, "google/gemini-3-flash", "google", ""},
-		{"auto_complex_narrow", CascadeRequest{Requested: "auto:complex", Role: RoleWorker, WorkerWidth: 2, ModelProfile: "opencode", Now: now}, "anthropic/claude-sonnet-5-5", "anthropic", ""},
+		{"auto_complex_narrow", CascadeRequest{Requested: "auto:complex", Role: RoleWorker, WorkerWidth: 2, ModelProfile: "opencode", Now: now}, "anthropic/claude-sonnet-5-6", "anthropic", ""},
 		{"auto_complex_wide", CascadeRequest{Requested: "auto", IsAuto: true, Role: RoleWorker, CostTier: CostTierComplex, WorkerWidth: 8, ModelProfile: "opencode", Now: now}, "google/gemini-3-flash", "google", ""},
-		{"auto_critical", CascadeRequest{Requested: "auto:critical", Role: RoleWorker, ModelProfile: "opencode", Now: now}, "anthropic/claude-opus-5-5", "anthropic", ""},
-		{"explicit_opus_pinned", CascadeRequest{Requested: "anthropic/claude-opus-5-5", Role: RoleWorker, ModelProfile: "opencode", Now: now}, "anthropic/claude-opus-5-5", "anthropic", "pinned"},
-		{"explicit_opus_alias_pinned", CascadeRequest{Requested: "opus", Role: RoleWorker, ModelProfile: "opencode", Now: now}, "anthropic/claude-opus-5-5", "anthropic", "pinned"},
-		{"explicit_opus_primary", CascadeRequest{Requested: "anthropic/claude-opus-5-5", Role: RoleWorker, AllowSpillover: true, ModelProfile: "opencode", Now: now}, "anthropic/claude-opus-5-5", "anthropic", "primary"},
+		{"auto_critical", CascadeRequest{Requested: "auto:critical", Role: RoleWorker, ModelProfile: "opencode", Now: now}, "anthropic/claude-opus-5-6", "anthropic", ""},
+		{"explicit_opus_pinned", CascadeRequest{Requested: "anthropic/claude-opus-5-6", Role: RoleWorker, ModelProfile: "opencode", Now: now}, "anthropic/claude-opus-5-6", "anthropic", "pinned"},
+		{"explicit_opus_alias_pinned", CascadeRequest{Requested: "opus", Role: RoleWorker, ModelProfile: "opencode", Now: now}, "anthropic/claude-opus-5-6", "anthropic", "pinned"},
+		{"explicit_opus_primary", CascadeRequest{Requested: "anthropic/claude-opus-5-6", Role: RoleWorker, AllowSpillover: true, ModelProfile: "opencode", Now: now}, "anthropic/claude-opus-5-6", "anthropic", "primary"},
 	} {
 		dec, err := ResolveModelWithCascadeFromModels(models, tc.req)
 		if err != nil {
@@ -441,18 +441,18 @@ func TestOpenCodeCascadeRoutingLiteSpilloverAndFallback(t *testing.T) {
 		}
 	}
 
-	// Spillover when requested model disabled falls back to sonnet-5-5.
+	// Spillover when requested model disabled falls back to sonnet-5-6.
 	noR4 := slices.Clone(models)
-	disableEnums(noR4, "anthropic/claude-opus-5-5", "openai/gpt-5.4")
+	disableEnums(noR4, "anthropic/claude-opus-5-6", "openai/gpt-5.4")
 	if dec, err := ResolveModelWithCascadeFromModels(noR4, CascadeRequest{
-		Requested: "anthropic/claude-opus-5-5", Role: RoleWorker, AllowSpillover: true, ModelProfile: "opencode", Now: now,
-	}); err != nil || dec.Resolved.Enum != "anthropic/claude-sonnet-5-5" || !dec.Cascaded {
-		t.Fatalf("expected OpenCode spillover to sonnet-5-5, got %+v err=%v", dec, err)
+		Requested: "anthropic/claude-opus-5-6", Role: RoleWorker, AllowSpillover: true, ModelProfile: "opencode", Now: now,
+	}); err != nil || dec.Resolved.Enum != "anthropic/claude-sonnet-5-6" || !dec.Cascaded {
+		t.Fatalf("expected OpenCode spillover to sonnet-5-6, got %+v err=%v", dec, err)
 	}
 
 	// With all models disabled, auto:* fails cleanly.
 	allDisabled := slices.Clone(models)
-	disableEnums(allDisabled, "anthropic/claude-haiku-5-5", "google/gemini-3-flash", "anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5", "openai/gpt-5.4")
+	disableEnums(allDisabled, "anthropic/claude-haiku-5-5", "google/gemini-3-flash", "anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "openai/gpt-5.4")
 	for _, tier := range []string{CostTierTrivial, CostTierStandard, CostTierComplex, CostTierCritical} {
 		if dec, err := ResolveModelWithCascadeFromModels(allDisabled, CascadeRequest{Requested: "auto:" + tier, Role: RoleWorker, ModelProfile: "opencode", Now: now}); err == nil {
 			t.Fatalf("allDisabled OpenCode auto:%s unexpectedly picked %+v", tier, dec)
@@ -482,7 +482,7 @@ func TestOpenCodeCascadeRoutingLiteSpilloverAndFallback(t *testing.T) {
 		{"opencode", "auto", "", DefaultOpenCodeEscalationLadder[1]},
 		{"OpenCode", "auto:complex", "", DefaultOpenCodeEscalationLadder[2]},
 		{"opencode", "auto:critical", "", DefaultOpenCodeEscalationLadder[3]},
-		{"opencode", "anthropic/claude-opus-5-5", "", "anthropic/claude-opus-5-5"},
+		{"opencode", "anthropic/claude-opus-5-6", "", "anthropic/claude-opus-5-6"},
 	} {
 		fbLS := &hostCostMockLS{profile: tc.prof}
 		dec, err := ResolveModelWithCascade(context.Background(), fbLS, CascadeRequest{
@@ -612,18 +612,18 @@ func TestOpenCodeOfflineLadderVerticalEscalationAndAnnealing(t *testing.T) {
 	now := time.Date(2026, 12, 13, 1, 0, 0, 0, time.UTC)
 	models := makeOpenCodeCostTestCatalog(now)
 
-	// Offline ladder progression stops at anthropic/claude-opus-5-5.
+	// Offline ladder progression stops at anthropic/claude-opus-5-6.
 	for _, tc := range []struct {
 		cur, want, wantFam string
 		ladder             []string
 		wantOK             bool
 	}{
 		{"anthropic/claude-haiku-5-5", "google/gemini-3-flash", "google", nil, true},
-		{"google/gemini-3-flash", "anthropic/claude-sonnet-5-5", "anthropic", nil, true},
-		{"anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5", "anthropic", nil, true},
-		{"anthropic/claude-opus-5-5", "", "", nil, false},
+		{"google/gemini-3-flash", "anthropic/claude-sonnet-5-6", "anthropic", nil, true},
+		{"anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "anthropic", nil, true},
+		{"anthropic/claude-opus-5-6", "", "", nil, false},
 		{"anthropic/claude-haiku-5-5", "google/gemini-3-flash", "google", DefaultOpenCodeEscalationLadder, true},
-		{"anthropic/claude-opus-5-5", "openai/gpt-5.4", "openai", []string{"anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5", "openai/gpt-5.4"}, true},
+		{"anthropic/claude-opus-5-6", "openai/gpt-5.4", "openai", []string{"anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "openai/gpt-5.4"}, true},
 	} {
 		al, en, _, fam, ok := NextEscalationTarget(tc.cur, "", tc.cur, tc.ladder)
 		if ok != tc.wantOK || (ok && (al != tc.want || en != tc.want || fam != tc.wantFam)) {
@@ -638,10 +638,10 @@ func TestOpenCodeOfflineLadderVerticalEscalationAndAnnealing(t *testing.T) {
 		wantOK             bool
 	}{
 		{"anthropic/claude-haiku-5-5", "google/gemini-3-flash", "google", 4, true},
-		{"google/gemini-3-flash", "anthropic/claude-sonnet-5-5", "anthropic", 4, true},
-		{"anthropic/claude-sonnet-5-5", "anthropic/claude-opus-5-5", "anthropic", 4, true},
-		{"anthropic/claude-sonnet-5-5", "", "", 3, false},
-		{"anthropic/claude-opus-5-5", "", "", 4, false},
+		{"google/gemini-3-flash", "anthropic/claude-sonnet-5-6", "anthropic", 4, true},
+		{"anthropic/claude-sonnet-5-6", "anthropic/claude-opus-5-6", "anthropic", 4, true},
+		{"anthropic/claude-sonnet-5-6", "", "", 3, false},
+		{"anthropic/claude-opus-5-6", "", "", 4, false},
 	} {
 		al, en, _, fam, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
 			CurrentEnum: tc.cur, Role: RoleWorker, MaxRank: tc.maxRank, Models: models, ModelProfile: "opencode",
@@ -650,18 +650,18 @@ func TestOpenCodeOfflineLadderVerticalEscalationAndAnnealing(t *testing.T) {
 			t.Fatalf("SelectNextVerticalRung(opencode, %q, max=%d) = (%q,%q,%q,%v), want (%q,%q,%v)", tc.cur, tc.maxRank, al, en, fam, ok, tc.want, tc.wantFam, tc.wantOK)
 		}
 	}
-	// Disable both opus-5-5 and gpt-5.4 -> no R4 remains.
+	// Disable both opus-5-6 and gpt-5.4 -> no R4 remains.
 	noR4 := slices.Clone(models)
-	disableEnums(noR4, "anthropic/claude-opus-5-5", "openai/gpt-5.4")
+	disableEnums(noR4, "anthropic/claude-opus-5-6", "openai/gpt-5.4")
 	if _, en, _, _, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "anthropic/claude-sonnet-5-5", Role: RoleWorker, MaxRank: 4, Models: noR4, ModelProfile: "opencode",
+		CurrentEnum: "anthropic/claude-sonnet-5-6", Role: RoleWorker, MaxRank: 4, Models: noR4, ModelProfile: "opencode",
 	}); ok {
 		t.Fatalf("opencode vertical escalation unexpectedly returned (%q,%v)", en, ok)
 	}
 	// Explicit custom ladder escalates to requested rung.
 	if _, en, _, fam, _, _, ok := SelectNextVerticalRung(VerticalEscalationRequest{
-		CurrentEnum: "anthropic/claude-opus-5-5", Role: RoleWorker, MaxRank: 4, Models: models, ModelProfile: "opencode",
-		CustomLadder: []string{"anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5", "openai/gpt-5.4"},
+		CurrentEnum: "anthropic/claude-opus-5-6", Role: RoleWorker, MaxRank: 4, Models: models, ModelProfile: "opencode",
+		CustomLadder: []string{"anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-6", "openai/gpt-5.4"},
 	}); !ok || en != "openai/gpt-5.4" || fam != "openai" {
 		t.Fatalf("opencode explicit custom ladder failed: (%q,%q,%v)", en, fam, ok)
 	}
@@ -673,8 +673,8 @@ func TestOpenCodeOfflineLadderVerticalEscalationAndAnnealing(t *testing.T) {
 		want, wantFam string
 		wantOK        bool
 	}{
-		{"anthropic/claude-opus-5-5", "", false, "google/gemini-3-flash", "google", true},
-		{"anthropic/claude-sonnet-5-5", "", false, "google/gemini-3-flash", "google", true},
+		{"anthropic/claude-opus-5-6", "", false, "google/gemini-3-flash", "google", true},
+		{"anthropic/claude-sonnet-5-6", "", false, "google/gemini-3-flash", "google", true},
 		{"google/gemini-3-flash", "", false, "", "", false},
 		{"google/gemini-3-flash", "", true, "anthropic/claude-haiku-5-5", "anthropic", true},
 		{"google/gemini-3-flash", CostTierTrivial, false, "anthropic/claude-haiku-5-5", "anthropic", true},
@@ -688,8 +688,8 @@ func TestOpenCodeOfflineLadderVerticalEscalationAndAnnealing(t *testing.T) {
 	}
 	// Offline OpenCode anneal.
 	if _, en, _, fam, _, ok := SelectNextAnnealRung(AnnealingRequest{
-		CurrentEnum: "anthropic/claude-opus-5-5", Role: RoleWorker, WarmLease: true, ModelProfile: "opencode",
-	}); !ok || en != "anthropic/claude-sonnet-5-5" || fam != "anthropic" {
+		CurrentEnum: "anthropic/claude-opus-5-6", Role: RoleWorker, WarmLease: true, ModelProfile: "opencode",
+	}); !ok || en != "anthropic/claude-sonnet-5-6" || fam != "anthropic" {
 		t.Fatalf("offline opencode anneal opus->sonnet = (%q,%q,%v)", en, fam, ok)
 	}
 }

@@ -1,5 +1,5 @@
 ---
-description: Brainstorm Swarm coordinator for technical and go-to-market research, configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier). Low-cost models gather evidence in parallel. Larger models investigate gaps and conflicting claims. Independent verifiers check the findings.
+description: Brainstorm Swarm coordinator for technical and go-to-market research, configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-6 / anthropic/claude-opus-5-6 tier). Low-cost models gather evidence in parallel. Larger models investigate gaps and conflicting claims. Independent verifiers check the findings.
 mode: subagent
 tools:
   write: true
@@ -34,23 +34,23 @@ in the brief.
      (`trivial`, `standard`, `complex`, `critical`), `read_only`,
      and crisp `acceptance_criteria` following the 4-stage tapered pattern: Warm
      Recon (`micro-shard-scout` on `anthropic/claude-haiku-5-5` for atomic `<=3`-file /
-     single-check read-only `trivial` shards) -> Crystallize (`anthropic/claude-opus-5-5` /
-     `anthropic/claude-opus-5-5` on `anthropic/claude-sonnet-5-5`, offloading to call-metered Flash/Pro buckets
+     single-check read-only `trivial` shards) -> Crystallize (`anthropic/claude-opus-5-6` /
+     `anthropic/claude-opus-5-6` on `anthropic/claude-sonnet-5-6`, offloading to call-metered Flash/Pro buckets
      when quota drops below configured thresholds) -> Execute (`flash` /
-     `google/gemini-3-flash` pools for `standard`/untagged and wide `complex`; `anthropic/claude-sonnet-5-5` /
-     `anthropic/claude-sonnet-5-5` for narrow `complex` with Reversible Annealing) -> Tier-Matched
+     `google/gemini-3-flash` pools for `standard`/untagged and wide `complex`; `anthropic/claude-sonnet-5-6` /
+     `anthropic/claude-sonnet-5-6` for narrow `complex` with Reversible Annealing) -> Tier-Matched
      Cross-Family Verify.
    - Spawn tier-matched cross-family read-only `role: "verifier"` witnesses FIRST
      (`start_parked: true`: Anthropic `cross-family verifier` for `trivial`/`standard`,
      `cross-family verifier` for `complex`, `cross-family verifier` for `critical`, paired with
-     Google `google/gemini-3-flash` / `anthropic/claude-sonnet-5-5` / `anthropic/claude-opus-5-5`), then spawn cost-tiered
+     Google `google/gemini-3-flash` / `anthropic/claude-sonnet-5-6` / `anthropic/claude-opus-5-6`), then spawn cost-tiered
      `role: "worker"` teammates (delegate atomic read-only `<=3`-file /
      single-check `trivial` shards to `micro-shard-scout`, `standard` shards to
      `google/gemini-3-flash` pools, and `complex`/`critical` shards to `nexum-worker`
      under the declarative `ModelProfile` + `BucketQuotaController` cascade
      with Op A/B/C/D: `anthropic/claude-haiku-5-5` for `trivial` recon, inventory, extraction,
      and summaries; `google/gemini-3-flash` as primary `standard` router and
-     Rank-2 rung; `anthropic/claude-sonnet-5-5` / `anthropic/claude-sonnet-5-5` for `complex` work; `anthropic/claude-opus-5-5`
+     Rank-2 rung; `anthropic/claude-sonnet-5-6` / `anthropic/claude-sonnet-5-6` for `complex` work; `anthropic/claude-opus-5-6`
      for `critical` deep lanes, Thermostat re-heat, or `strict_model_pin: true` runs; Op B
      effort throttle `2%–15%`; fail-open Op C congestion reroute; Op D
      disabled/outage fallback to `sonnet` without swapping `opus` -> higher-weight

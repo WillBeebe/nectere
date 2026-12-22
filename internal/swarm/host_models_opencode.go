@@ -15,8 +15,8 @@ import (
 var DefaultOpenCodeEscalationLadder = []string{
 	"anthropic/claude-haiku-5-5",
 	"google/gemini-3-flash",
-	"anthropic/claude-sonnet-5-5",
-	"anthropic/claude-opus-5-5",
+	"anthropic/claude-sonnet-5-6",
+	"anthropic/claude-opus-5-6",
 }
 
 var openCodeKnownProviders = map[string]string{
@@ -262,12 +262,16 @@ func openCodeCapabilityAffinity(m lsclient.ModelInfo) int {
 	s := strings.ToLower(strings.TrimSpace(m.ModelEnum + " " + m.Label))
 	score := 0
 	switch {
-	case containsAny(s, "claude-opus-5-5", "claude-opus-5.5", "claude-4.6-opus"):
+	case containsAny(s, "claude-opus-5-6", "claude-opus-5.6"):
 		score += 90
+	case containsAny(s, "claude-opus-5-5", "claude-opus-5.5", "claude-4.6-opus"):
+		score += 88
 	case containsAny(s, "gpt-5.4"):
 		score += 85
-	case containsAny(s, "claude-sonnet-5-5", "claude-sonnet-5.5", "claude-4.6-sonnet"):
+	case containsAny(s, "claude-sonnet-5-6", "claude-sonnet-5.6"):
 		score += 80
+	case containsAny(s, "claude-sonnet-5-5", "claude-sonnet-5.5", "claude-4.6-sonnet"):
+		score += 78
 	case containsAny(s, "gemini-3-flash", "gemini 3 flash"):
 		score += 75
 	case containsAny(s, "gemini-3.1-pro", "gemini 3.1 pro"):

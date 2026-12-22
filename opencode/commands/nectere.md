@@ -13,7 +13,7 @@ Load and follow the **nectere** skill (`skills/nectere/SKILL.md`) to evaluate an
 2. **Initialize & Surface Dashboard:**
    - Call `nex_swarm_init` (`auto_settle: true`, `auto_dispatch: true`, `default_witness_strategy: "cross_family"`, `default_witness_count: 2`) and share `dag-ctl daemon url --host opencode` alongside inline SEP-1865 `ui://nectere/*` cards when supported.
 3. **Route Cost-Tiered Workers & Verifiers (`model: "auto"`):**
-   - Pass `model: "auto"` on `nex_worker_spawn` (`anthropic/claude-haiku-5-5` -> `google/gemini-3-flash` -> `anthropic/claude-sonnet-5-5` -> `anthropic/claude-opus-5-5`).
+   - Pass `model: "auto"` on `nex_worker_spawn` (`anthropic/claude-haiku-5-5` -> `google/gemini-3-flash` -> `anthropic/claude-sonnet-5-6` -> `anthropic/claude-opus-5-6`).
 
 ## Task Request
 

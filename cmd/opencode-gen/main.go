@@ -182,8 +182,8 @@ func opencodeRewriteProfile() plugingen.RewriteProfile {
 		DefaultModelFallback: "opencode-tier-model",
 		TrivialModel:         "anthropic/claude-haiku-5-5",
 		StandardModel:        "google/gemini-3-flash",
-		ComplexModel:         "anthropic/claude-sonnet-5-5",
-		CriticalModel:        "anthropic/claude-opus-5-5",
+		ComplexModel:         "anthropic/claude-sonnet-5-6",
+		CriticalModel:        "anthropic/claude-opus-5-6",
 		VerifierModel:        "cross-family verifier",
 		VerifierQuotaPhrase:  "cross-family verifier quota",
 		CompoundPairs: []string{
@@ -223,16 +223,16 @@ func buildOpenCodeConfig() opencodeConfig {
 
 func rewriteDescriptionForOpenCode(desc string) string {
 	r := strings.NewReplacer(
-		"pinned by default to Gemini Pro (pro)", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier)",
-		"pinned by default to Gemini Pro Max", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier)",
-		"pinned by default to Gemini Pro Next", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier)",
-		"pinned to Gemini Pro (pro-high)", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier)",
-		"pinned to Gemini Pro (pro)", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier)",
+		"pinned by default to Gemini Pro (pro)", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-6 / anthropic/claude-opus-5-6 tier)",
+		"pinned by default to Gemini Pro Max", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-6 / anthropic/claude-opus-5-6 tier)",
+		"pinned by default to Gemini Pro Next", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-6 / anthropic/claude-opus-5-6 tier)",
+		"pinned to Gemini Pro (pro-high)", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-6 / anthropic/claude-opus-5-6 tier)",
+		"pinned to Gemini Pro (pro)", "configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-6 / anthropic/claude-opus-5-6 tier)",
 		"pinned by default to Gemini Flash Next", "configured for OpenCode standard verification (google/gemini-3-flash tier)",
 		"pinned to Gemini Flash Next", "configured for OpenCode standard execution (google/gemini-3-flash tier)",
 		"pinned by default to Gemini Flash", "configured for OpenCode standard verification (google/gemini-3-flash tier)",
 		"pinned to Gemini Flash", "configured for OpenCode standard execution (google/gemini-3-flash tier)",
-		"up to pro-max", "up to anthropic/claude-opus-5-5",
+		"up to pro-max", "up to anthropic/claude-opus-5-6",
 		"Antigravity", "host",
 	)
 	out := r.Replace(desc)
@@ -244,7 +244,7 @@ func translatePromptForOpenCode(agentName, text string) string {
 	if agentName == "dag-coordinator" {
 		if idx := strings.Index(text, "   Apply `BucketQuotaController`"); idx >= 0 {
 			text = strings.TrimRight(text[:idx], "\n") + "\n" +
-				"   Apply `host_models.go` OpenCode tier routing (`annealing_mode: \"balanced\"`, `auto_depth_decay: true`): route atomic read-only `<=3`-file `trivial` leaves to `micro-shard-scout` (`anthropic/claude-haiku-5-5`); `standard` shards to `google/gemini-3-flash`; `complex` shards to `anthropic/claude-sonnet-5-5`; and `critical` bottlenecks to `anthropic/claude-opus-5-5`. Enforce cross-family witness separation (`DefaultOpenCodeEscalationLadder`, `CrossFamilyNative: true`, `RequireStrictCrossFamily`, Comlink `verifier_farm` / `preferred_host_kind` when configured); see `docs/OPENCODE_DRIVER.md` and `skills/nectere/references/routing-and-cascades.md`."
+				"   Apply `host_models.go` OpenCode tier routing (`annealing_mode: \"balanced\"`, `auto_depth_decay: true`): route atomic read-only `<=3`-file `trivial` leaves to `micro-shard-scout` (`anthropic/claude-haiku-5-5`); `standard` shards to `google/gemini-3-flash`; `complex` shards to `anthropic/claude-sonnet-5-6`; and `critical` bottlenecks to `anthropic/claude-opus-5-6`. Enforce cross-family witness separation (`DefaultOpenCodeEscalationLadder`, `CrossFamilyNative: true`, `RequireStrictCrossFamily`, Comlink `verifier_farm` / `preferred_host_kind` when configured); see `docs/OPENCODE_DRIVER.md` and `skills/nectere/references/routing-and-cascades.md`."
 		}
 	}
 	if agentName == "swarm-researcher" {
@@ -252,7 +252,7 @@ func translatePromptForOpenCode(agentName, text string) string {
 		const endMarker = "\n2. **Primary-Source Rigor:**"
 		if sIdx := strings.Index(text, startMarker); sIdx >= 0 {
 			if eIdx := strings.Index(text[sIdx:], endMarker); eIdx >= 0 {
-				replacement := "   - Batch-declare orthogonal 2–5 min tasks (`nex_task_create(tasks=[...])` with `cost_tier`: `trivial`, `standard`, `complex`, `critical`, `depends_on`, `read_only`, crisp `acceptance_criteria`). Spawn tier-matched cross-family read-only verifiers FIRST (`start_parked: true`), then cost-tiered OpenCode workers (`micro-shard-scout` on `anthropic/claude-haiku-5-5` for `<=3`-file `trivial` recon; `google/gemini-3-flash` for `standard`; `anthropic/claude-sonnet-5-5` for `complex`; `anthropic/claude-opus-5-5` for `critical`). Honor `RequireStrictCrossFamily` / Comlink `verifier_farm` / `preferred_host_kind` routing (`docs/OPENCODE_DRIVER.md`). Give workers `<=200 lines` budget on `nex_work_report` with `park: true`."
+				replacement := "   - Batch-declare orthogonal 2–5 min tasks (`nex_task_create(tasks=[...])` with `cost_tier`: `trivial`, `standard`, `complex`, `critical`, `depends_on`, `read_only`, crisp `acceptance_criteria`). Spawn tier-matched cross-family read-only verifiers FIRST (`start_parked: true`), then cost-tiered OpenCode workers (`micro-shard-scout` on `anthropic/claude-haiku-5-5` for `<=3`-file `trivial` recon; `google/gemini-3-flash` for `standard`; `anthropic/claude-sonnet-5-6` for `complex`; `anthropic/claude-opus-5-6` for `critical`). Honor `RequireStrictCrossFamily` / Comlink `verifier_farm` / `preferred_host_kind` routing (`docs/OPENCODE_DRIVER.md`). Give workers `<=200 lines` budget on `nex_work_report` with `park: true`."
 				text = text[:sIdx] + replacement + text[sIdx+eIdx:]
 			}
 		}
@@ -323,7 +323,7 @@ Load and follow the **nectere** skill (~bt~skills/nectere/SKILL.md~bt~) to evalu
 2. **Initialize & Surface Dashboard:**
    - Call ~bt~nex_swarm_init~bt~ (~bt~auto_settle: true~bt~, ~bt~auto_dispatch: true~bt~, ~bt~default_witness_strategy: "cross_family"~bt~, ~bt~default_witness_count: 2~bt~) and share ~bt~dag-ctl daemon url --host opencode~bt~ alongside inline SEP-1865 ~bt~ui://nectere/*~bt~ cards when supported.
 3. **Route Cost-Tiered Workers & Verifiers (~bt~model: "auto"~bt~):**
-   - Pass ~bt~model: "auto"~bt~ on ~bt~nex_worker_spawn~bt~ (~bt~anthropic/claude-haiku-5-5~bt~ -> ~bt~google/gemini-3-flash~bt~ -> ~bt~anthropic/claude-sonnet-5-5~bt~ -> ~bt~anthropic/claude-opus-5-5~bt~).
+   - Pass ~bt~model: "auto"~bt~ on ~bt~nex_worker_spawn~bt~ (~bt~anthropic/claude-haiku-5-5~bt~ -> ~bt~google/gemini-3-flash~bt~ -> ~bt~anthropic/claude-sonnet-5-6~bt~ -> ~bt~anthropic/claude-opus-5-6~bt~).
 
 ## Task Request
 
@@ -353,7 +353,7 @@ func buildOpenCodeAgentsMarkdown(version string, agents []plugingen.AgentSpec) s
 	b.WriteString("- **Browser Dashboard, Transcript Viewer & SEP-1865 MCP Apps:**\n")
 	b.WriteString("  - Open `dag-ctl daemon url --host opencode` (`http://127.0.0.1:<port>/?token=<token>[&swarm=<swarm_id>]`) for the live Two-Plane Swarm Board, DAG inspector, proofs, and browser transcript viewer modal (`GET /api/driver`, `GET /api/transcripts/{conv_id}`), alongside inline `ui://nectere/*` cards where supported.\n")
 	b.WriteString("- **OpenCode Multi-Provider Routing (`internal/swarm/host_models.go`):**\n")
-	b.WriteString("  - Pass `model: \"auto\"` on `nex_worker_spawn`. Nectere discovers live `provider/model` slugs via `opencode models` (`ModelProfile: \"opencode\"`, `CrossFamilyNative: true`) and routes `DefaultOpenCodeEscalationLadder`: `trivial` -> `anthropic/claude-haiku-5-5`, `standard` -> `google/gemini-3-flash`, `complex` -> `anthropic/claude-sonnet-5-5`, and `critical` -> `anthropic/claude-opus-5-5`.\n\n")
+	b.WriteString("  - Pass `model: \"auto\"` on `nex_worker_spawn`. Nectere discovers live `provider/model` slugs via `opencode models` (`ModelProfile: \"opencode\"`, `CrossFamilyNative: true`) and routes `DefaultOpenCodeEscalationLadder`: `trivial` -> `anthropic/claude-haiku-5-5`, `standard` -> `google/gemini-3-flash`, `complex` -> `anthropic/claude-sonnet-5-6`, and `critical` -> `anthropic/claude-opus-5-6`.\n\n")
 	b.WriteString("## Core Nexum Protocol Rules\n\n")
 	b.WriteString("1. **Work Reports (`nex_work_report`):** Keep `content` `<= 200 lines` with cited `file:line` and test evidence; use `outcome=\"specification_defect_reported\"` when criteria contradict repo reality.\n")
 	b.WriteString("2. **Zero-Token Parking (`nex_wait`):** Park via `nex_wait(swarm_id=\"all\", wake_mode=\"mentions\"|\"events\"|\"any\")` and end your turn cleanly; never poll with `sleep` or timers.\n")
@@ -423,7 +423,7 @@ func adaptSkillForOpenCode(raw string) string {
 		},
 		{
 			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning Anthropic + Google (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, `1:2–4` ratio, `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`, optional `opus-max`; `model: \"auto\"`, rotate past `>10` reviews).",
-			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning distinct model families (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, enabled natively by OpenCode's multi-provider catalog via `CrossFamilyNative: true`, `1:2–4` ratio, `google/gemini-3-flash` + `anthropic/claude-sonnet-5-5` / `anthropic/claude-opus-5-5` across `anthropic`, `google`, `openai` families; `model: \"auto\"`, rotate past `>10` reviews).",
+			"- Start with 1 independent verifier (`nexum-verifier`, `start_parked: true`), scaling to `>=2` cross-family reviewers spanning distinct model families (`default_witness_strategy: \"cross_family\"`, `default_witness_count: 2`, enabled natively by OpenCode's multi-provider catalog via `CrossFamilyNative: true`, `1:2–4` ratio, `google/gemini-3-flash` + `anthropic/claude-sonnet-5-6` / `anthropic/claude-opus-5-6` across `anthropic`, `google`, `openai` families; `model: \"auto\"`, rotate past `>10` reviews).",
 		},
 		{
 			"Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md).",
@@ -454,8 +454,8 @@ func adaptSkillForOpenCode(raw string) string {
 Coordinators spawn workers with ` + "`model`" + ` omitted, ` + "`model: \"auto\"`" + `, or ` + "`model: \"auto:<tier>\"`" + ` and reserve concrete ` + "`model`" + ` + ` + "`strict_model_pin: true`" + ` (or ` + "`allow_spillover: false`" + `; ` + "`strict_model_pin: true`" + ` + ` + "`allow_spillover: true`" + ` is rejected) for exact-model experiments; a bare concrete worker ` + "`model`" + ` is a soft starting hint (` + "`allow_spillover: true`" + ` implied), while concrete verifier models stay fixed. When running under OpenCode (` + "`internal/swarm/host_models.go`" + ` with ` + "`ModelProfile: \"opencode\"`" + ` and ` + "`CrossFamilyNative: true`" + `), Nectere discovers live ` + "`provider/model`" + ` slugs via ` + "`opencode models`" + ` and routes ` + "`DefaultOpenCodeEscalationLadder`" + ` without host placeholder IDs:
 - **Stage 1 Warm Recon (` + "`trivial`" + `):** ` + "`micro-shard-scout`" + ` (` + "`anthropic/claude-haiku-5-5`" + `, ` + "`tools: {write: false, edit: false, bash: false}`" + `) for ` + "`<=3`" + `-file read-only shards.
 - **Stage 2 Standard Execution (` + "`standard`" + `):** ` + "`google/gemini-3-flash`" + `.
-- **Stage 3 Complex Build & Synthesis (` + "`complex`" + `):** ` + "`anthropic/claude-sonnet-5-5`" + ` (` + "`annealing_mode: \"balanced\"`" + ` and ` + "`auto_depth_decay: true`" + ` step down child ranks cleanly at ` + "`depth >= 3`" + `).
-- **Stage 4 Critical & Native Cross-Family Verification (` + "`critical`" + ` / verifiers):** ` + "`anthropic/claude-opus-5-5`" + ` for critical workers; independent verifiers route via ` + "`default_witness_strategy: \"cross_family\"`" + ` across distinct concrete vendor families (` + "`google`" + `, ` + "`anthropic`" + `, ` + "`openai`" + `; ` + "`\"auto\"`" + ` is excluded from ` + "`cross_family`" + ` witness pairing) and Comlink v3 ` + "`verifier_farm`" + ` / ` + "`preferred_host_kind`" + ` peers when configured.
+- **Stage 3 Complex Build & Synthesis (` + "`complex`" + `):** ` + "`anthropic/claude-sonnet-5-6`" + ` (` + "`annealing_mode: \"balanced\"`" + ` and ` + "`auto_depth_decay: true`" + ` step down child ranks cleanly at ` + "`depth >= 3`" + `).
+- **Stage 4 Critical & Native Cross-Family Verification (` + "`critical`" + ` / verifiers):** ` + "`anthropic/claude-opus-5-6`" + ` for critical workers; independent verifiers route via ` + "`default_witness_strategy: \"cross_family\"`" + ` across distinct concrete vendor families (` + "`google`" + `, ` + "`anthropic`" + `, ` + "`openai`" + `; ` + "`\"auto\"`" + ` is excluded from ` + "`cross_family`" + ` witness pairing) and Comlink v3 ` + "`verifier_farm`" + ` / ` + "`preferred_host_kind`" + ` peers when configured.
 - **Read-only verifier / mid-session switch:** Use ` + "`agent: \"synthesizer\"`" + ` + ` + "`permission_policy: \"bounded_research\"`" + ` while keeping ` + "`role: \"verifier\"`" + `; switch waiting models via ` + "`nex_worker_manage(action=\"switch_model\", name=..., model=...)`" + `.
 
 `
@@ -467,11 +467,11 @@ Coordinators spawn workers with ` + "`model`" + ` omitted, ` + "`model: \"auto\"
 
 	exampleReplacer := strings.NewReplacer(
 		`{"name": "ver-opus-low", "role": "verifier", "model": "cross-family verifier", "n": 1, "start_parked": true, "brief": "Tier-matched Anthropic witness (trivial/standard)"},`,
-		`{"name": "ver-claude", "role": "verifier", "model": "anthropic/claude-sonnet-5-5", "n": 1, "start_parked": true, "brief": "Cross-family Anthropic witness (trivial/standard)"},`,
+		`{"name": "ver-claude", "role": "verifier", "model": "anthropic/claude-sonnet-5-6", "n": 1, "start_parked": true, "brief": "Cross-family Anthropic witness (trivial/standard)"},`,
 		`{"name": "ver-flash", "role": "verifier", "model": "google/gemini-3-flash", "n": 1, "start_parked": true, "brief": "Tier-matched Google witness (trivial/standard)"},`,
 		`{"name": "ver-gemini", "role": "verifier", "model": "google/gemini-3-flash", "n": 1, "start_parked": true, "brief": "Cross-family Google witness (trivial/standard)"},`,
 		`{"name": "ver-opus-med", "role": "verifier", "model": "cross-family verifier", "n": 1, "start_parked": true, "brief": "Tier-matched Anthropic witness (complex)"},`,
-		`{"name": "ver-claude-max", "role": "verifier", "model": "anthropic/claude-opus-5-5", "n": 1, "start_parked": true, "brief": "Tier-matched Anthropic witness (complex)"},`,
+		`{"name": "ver-claude-max", "role": "verifier", "model": "anthropic/claude-opus-5-6", "n": 1, "start_parked": true, "brief": "Tier-matched Anthropic witness (complex)"},`,
 		`{"name": "ver-hydro", "role": "verifier", "model": "google/gemini-3-flash", "n": 1, "start_parked": true, "brief": "Tier-matched Google witness (complex)"},`,
 		`{"name": "ver-gemini-complex", "role": "verifier", "model": "google/gemini-3-flash", "n": 1, "start_parked": true, "brief": "Tier-matched Google witness (complex)"},`,
 		`"ver-opus-low"`, `"ver-claude"`,
@@ -523,8 +523,8 @@ Detailed routing reference supporting [SKILL.md](../SKILL.md) Step 2.4 for OpenC
 
 1. **Stage 1 Warm Recon (~bt~trivial~bt~):** ~bt~anthropic/claude-haiku-5-5~bt~ (~bt~micro-shard-scout~bt~ / ~bt~context-compactor-reducer~bt~, ~bt~tools: {write: false, edit: false, bash: false}~bt~, ~bt~permission: {edit: deny, bash: deny}~bt~) — atomic ~bt~<=3~bt~-file read-only extraction shards, symbol/URL inventories, JSON/YAML parsing, and single-check smoke validations. Never route multi-file refactors, concurrency/crypto reasoning, or witness verification here.
 2. **Stage 2 Standard Execution (~bt~standard~bt~ & untagged non-read-only):** ~bt~google/gemini-3-flash~bt~.
-3. **Stage 3 Complex Build & Synthesis (~bt~complex~bt~):** ~bt~anthropic/claude-sonnet-5-5~bt~ (~bt~annealing_mode: "balanced"~bt~ and ~bt~auto_depth_decay: true~bt~ step child swarms down cleanly at ~bt~depth >= 3~bt~).
-4. **Stage 4 Critical & Native Cross-Family Verification (~bt~critical~bt~ / verifiers):** ~bt~anthropic/claude-opus-5-5~bt~ for critical workers; tier-matched independent verifiers span distinct concrete vendor families (~bt~google~bt~, ~bt~anthropic~bt~, ~bt~openai~bt~).
+3. **Stage 3 Complex Build & Synthesis (~bt~complex~bt~):** ~bt~anthropic/claude-sonnet-5-6~bt~ (~bt~annealing_mode: "balanced"~bt~ and ~bt~auto_depth_decay: true~bt~ step child swarms down cleanly at ~bt~depth >= 3~bt~).
+4. **Stage 4 Critical & Native Cross-Family Verification (~bt~critical~bt~ / verifiers):** ~bt~anthropic/claude-opus-5-6~bt~ for critical workers; tier-matched independent verifiers span distinct concrete vendor families (~bt~google~bt~, ~bt~anthropic~bt~, ~bt~openai~bt~).
 
 ## Catalog Isolation
 
@@ -549,9 +549,9 @@ nex_task_create(tasks=[
   {"name": "t2_arch", "purpose": "Integrate & harden", "acceptance_criteria": "Verified cross-module invariants", "cost_tier": "complex", "depends_on": ["t1_impl"], "witnesses": ["ver-claude-max", "ver-gemini-complex"]}
 ])
 nex_worker_spawn(pools=[
-  {"name": "ver-claude", "role": "verifier", "model": "anthropic/claude-sonnet-5-5", "n": 1, "start_parked": true, "brief": "Cross-family Anthropic witness (trivial/standard)"},
+  {"name": "ver-claude", "role": "verifier", "model": "anthropic/claude-sonnet-5-6", "n": 1, "start_parked": true, "brief": "Cross-family Anthropic witness (trivial/standard)"},
   {"name": "ver-gemini", "role": "verifier", "model": "google/gemini-3-flash", "n": 1, "start_parked": true, "brief": "Cross-family Google witness (trivial/standard)"},
-  {"name": "ver-claude-max", "role": "verifier", "model": "anthropic/claude-opus-5-5", "n": 1, "start_parked": true, "brief": "Cross-family Anthropic witness (complex)"},
+  {"name": "ver-claude-max", "role": "verifier", "model": "anthropic/claude-opus-5-6", "n": 1, "start_parked": true, "brief": "Cross-family Anthropic witness (complex)"},
   {"name": "ver-gemini-complex", "role": "verifier", "model": "google/gemini-3-flash", "n": 1, "start_parked": true, "brief": "Cross-family Google witness (complex)"},
   {"name": "scout", "role": "worker", "agent": "micro-shard-scout", "model": "anthropic/claude-haiku-5-5", "n": 2, "task_prefix": "t0_", "brief": "Atomic <=3-file / single-check read-only trivial shards"},
   {"name": "std", "role": "worker", "model": "google/gemini-3-flash", "n": 2, "task_prefix": "t1_", "brief": "Standard OpenCode execution worker pool"},
@@ -570,7 +570,7 @@ nex_federation_peers(require_online=true, require_verified_profile=true)
 nex_worker_spawn(members=[
   {"name": "opus-architect", "role": "worker", "agent": "accord-stage-architect", "model": "opus", "required_host_kind": "claude", "brief": "Architecture planner on Claude peer"},
   {"name": "opencode-coder", "role": "worker", "agent": "nexum-worker", "model": "google/gemini-3-flash", "preferred_host_kind": "opencode", "brief": "Standard OpenCode implementation lane"},
-  {"name": "ver-anthropic", "role": "verifier", "model": "anthropic/claude-sonnet-5-5", "start_parked": true},
+  {"name": "ver-anthropic", "role": "verifier", "model": "anthropic/claude-sonnet-5-6", "start_parked": true},
   {"name": "ver-openai", "role": "verifier", "model": "openai/gpt-5.3-codex", "preferred_host_kind": "opencode", "start_parked": true}
 ])
 ~bt~~bt~~bt~
@@ -579,7 +579,7 @@ nex_worker_spawn(members=[
 
 ~bt~~bt~~bt~json
 nex_worker_spawn(pools=[
-  {"name": "planner-opus", "role": "worker", "model": "anthropic/claude-opus-5-5", "preferred_host_kind": "opencode", "n": 1, "task_prefix": "t0_plan_", "brief": "Opus contract author"},
+  {"name": "planner-opus", "role": "worker", "model": "anthropic/claude-opus-5-6", "preferred_host_kind": "opencode", "n": 1, "task_prefix": "t0_plan_", "brief": "Opus contract author"},
   {"name": "exec-opencode", "role": "worker", "model": "auto", "preferred_host_kind": "opencode", "n": 2, "task_prefix": "t1_oc_", "brief": "OpenCode standard/complex pool"},
   {"name": "exec-codex", "role": "worker", "model": "auto", "required_host_kind": "codex", "n": 1, "task_prefix": "t1_cx_", "brief": "Codex execution peer"},
   {"name": "ver-farm", "role": "verifier", "model": "auto", "preferred_host_kind": "opencode", "n": 2, "start_parked": true, "brief": "Cross-family remote verifier pool"}
