@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -260,7 +261,7 @@ func applyMCPCORSHeaders(w http.ResponseWriter, origin string) {
 	w.Header().Set("Access-Control-Allow-Origin", origin)
 	w.Header().Set("Vary", "Origin")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Sidecar-Token, X-Nectere-Exec-Token, X-Nectere-Swarm-ID, X-Nectere-Member, X-Nectere-Member-Sig, X-Nectere-Conv-ID, X-Nectere-Conv-Sig, Mcp-Session-Id, MCP-Protocol-Version")
+	w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Accept, X-Sidecar-Token, X-Nectere-Exec-Token, X-Nectere-Swarm-ID, X-Nectere-Member, X-Nectere-Member-Sig, X-Nectere-Conv-ID, X-Nectere-Conv-Sig, X-Nectere-Workspace, Mcp-Session-Id, MCP-Protocol-Version")
 	w.Header().Set("Access-Control-Expose-Headers", "Mcp-Session-Id, MCP-Protocol-Version")
 }
 
@@ -369,7 +370,8 @@ func (s *Server) authenticateMCPRequest(r *http.Request) (*http.Request, int, st
 				return r, http.StatusUnauthorized, "unauthorized"
 			}
 			ctx := context.WithValue(r.Context(), mcpConvCtxKey{}, verifiedMCPConv{
-				ConvID: hConv,
+				ConvID:    hConv,
+				Workspace: convWorkspaceHeader(r),
 			})
 			return r.WithContext(ctx), 0, ""
 		}
@@ -395,7 +397,26 @@ const (
 	HeaderConvID = "X-Nectere-Conv-ID"
 	// HeaderConvSig authenticates HeaderConvID via activeconv.SignCaller(..., "mcp_conv_header").
 	HeaderConvSig = "X-Nectere-Conv-Sig"
+	// HeaderConvWorkspace optionally carries the caller's absolute workspace
+	// directory on conv-header requests. Hook-less clients such as nectere-tui
+	// send it so nex_swarm_init and nex_workspace get workspace_uris, which the
+	// PreToolUse hook ticket supplies for hooked hosts.
+	HeaderConvWorkspace = "X-Nectere-Workspace"
 )
+
+// convWorkspaceHeader returns the cleaned absolute path from a single
+// X-Nectere-Workspace header, or "" when it is absent, repeated or malformed.
+func convWorkspaceHeader(r *http.Request) string {
+	vals := r.Header.Values(HeaderConvWorkspace)
+	if len(vals) != 1 {
+		return ""
+	}
+	p := strings.TrimSpace(vals[0])
+	if p == "" || len(p) > 4096 || strings.ContainsAny(p, "\r\n\x00") || !filepath.IsAbs(p) {
+		return ""
+	}
+	return filepath.Clean(p)
+}
 
 // isSidecarHeaderAuth reports whether r was authenticated directly via the
 // X-Sidecar-Token header (and not a member-scoped exec bearer token, query
@@ -423,7 +444,8 @@ func (s *Server) isSidecarHeaderAuth(r *http.Request) bool {
 type mcpConvCtxKey struct{}
 
 type verifiedMCPConv struct {
-	ConvID string
+	ConvID    string
+	Workspace string
 }
 
 func mcpConvFromRequest(r *http.Request) (verifiedMCPConv, bool) {
@@ -561,6 +583,11 @@ func (s *Server) bindConvHeaderToMCPArgs(r *http.Request, toolName string, rawAr
 	args[activeconv.CallerConvField] = vc.ConvID
 	args[activeconv.CallerStepField] = 0
 	args[activeconv.CallerSigField] = activeconv.SignCaller(signKey, vc.ConvID, 0, normTool)
+	if vc.Workspace != "" && (normTool == "nex_swarm_init" || normTool == "nex_workspace") {
+		if _, exists := args["workspace_uris"]; !exists {
+			args["workspace_uris"] = []string{"file://" + filepath.ToSlash(vc.Workspace)}
+		}
+	}
 	return args, ""
 }
 
