@@ -3,6 +3,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -230,19 +231,25 @@ func compare(p *panel.Panel, first, draws, wording int, checks string, cap int, 
 	return rows, nil
 }
 
-func report(out io.Writer) error {
+func report(out io.Writer, holdout bool) error {
 	p := panel.New()
 	if _, err := fmt.Fprintln(out, "panel,wording,checks,read_cap,round_cap,policy,queries,exact,gained_vs_equal,lost_vs_equal,parents,all_eight,reads,parent_rounds,child_rounds,escalated,unresolved,max_reads,max_rounds,gained_vs_shared,lost_vs_shared"); err != nil {
 		return err
 	}
-	for _, set := range []struct {
+	type series struct {
 		name         string
 		first, draws int
 		checks       []string
-	}{
+	}
+	sets := []series{
 		{"archive", 0, 1, []string{"matched", "absent", "shifted"}},
 		{"fresh", 1, 16, []string{"matched", "shifted"}},
-	} {
+	}
+	if holdout {
+		p = panel.Holdout()
+		sets = []series{{"holdout", 17, 1, []string{"matched", "shifted"}}}
+	}
+	for _, set := range sets {
 		for wording, label := range []string{"original", "reworded"} {
 			for _, checks := range set.checks {
 				for _, cap := range []int{32, 48, 64, 120} {
@@ -267,7 +274,9 @@ func report(out io.Writer) error {
 }
 
 func main() {
-	if err := report(os.Stdout); err != nil {
+	holdout := flag.Bool("holdout", false, "replay only the additional 128 disjoint root pairs")
+	flag.Parse()
+	if err := report(os.Stdout, *holdout); err != nil {
 		log.Fatal(err)
 	}
 }

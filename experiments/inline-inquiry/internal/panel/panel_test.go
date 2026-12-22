@@ -71,3 +71,29 @@ func TestRanks(t *testing.T) {
 		t.Fatal("accepted rank outside frontier")
 	}
 }
+
+func TestDisjointHoldout(t *testing.T) {
+	seen := make(map[int]bool)
+	p := New()
+	for i := range p.Queries() {
+		for _, id := range p.Truth(i) {
+			seen[id] = true
+		}
+	}
+	h := Holdout()
+	if len(h.Queries()) != 256 {
+		t.Fatal("incomplete holdout")
+	}
+	for i := 0; i < 256; i += 2 {
+		a, b := h.Truth(i), h.Truth(i+1)
+		if a[0] != b[0] {
+			t.Fatal("directions lost their shared root")
+		}
+		for _, id := range []int{a[0], a[1], a[2], b[1], b[2]} {
+			if seen[id] {
+				t.Fatal("target overlap", id)
+			}
+			seen[id] = true
+		}
+	}
+}

@@ -8,6 +8,8 @@ Nectere includes a SQLite-backed, layered experimentation platform covering dete
 
 See the [experiment register](../experiments/latent-coordination/cogito/PROMOTIONS.md) for the current baselines and rejected changes. With only one dependency left to visit the controller skips the vote, records observed rework and updates the same task-local memory.
 
+The [bounded inline Cogito experiment](../experiments/inline-inquiry/README.md) tests how eight readers share a parent budget. Its offline Go replay compares equal shares, evidence-driven escalation and a control that reassigns the same reads and rounds. Live turn handling is unchanged.
+
 ### Reading shared Memoria evidence
 
 The offline command `dag-ctl exp memoria --dir DIR --room ROOM --version SHA256 --history AB` reads a [Memoria](https://github.com/WillBeebe/memoria/blob/main/docs/usage.md) snapshot. The last two of two to six symbols from ABC select a context. The JSON response carries the room, version, writer count, evidence size, exact counts, smoothed probabilities and a null prediction on ties. It makes no network requests, updates no weights and never follows the current pointer. Share a trusted version pin and the room's event definition with each reader. The digest does not authenticate the publisher.

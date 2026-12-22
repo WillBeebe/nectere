@@ -11,16 +11,18 @@ import (
 )
 
 func TestReplay(t *testing.T) {
-	var got bytes.Buffer
-	if err := report(&got); err != nil {
-		t.Fatal(err)
-	}
-	want, err := os.ReadFile("results.csv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(got.Bytes(), want) {
-		t.Fatal("unexpected change to the recorded inquiry outcomes")
+	for _, file := range []string{"results.csv", "holdout.csv"} {
+		var got bytes.Buffer
+		if err := report(&got, file == "holdout.csv"); err != nil {
+			t.Fatal(err)
+		}
+		want, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(got.Bytes(), want) {
+			t.Fatal("unexpected change to", file)
+		}
 	}
 }
 

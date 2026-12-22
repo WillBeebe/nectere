@@ -1,4 +1,4 @@
-// Package panel reconstructs Memoria's 128 three-card searches from frozen
+// Package panel reconstructs Memoria's three-card searches from frozen
 // Qwen3 8B field scores. Clue handles and card addresses use different spaces.
 package panel
 
@@ -20,18 +20,25 @@ type choice struct {
 	cost int64
 }
 
+type graph struct {
+	ranks [2][cards][24]choice
+	next  [2][cards]int
+	lanes [cards]int
+}
+
 type Panel struct {
-	ranks   [2][cards][24]choice
-	next    [2][cards]int
-	lanes   [cards]int
+	*graph
 	queries []Query
 	truth   [][3]int
 }
 
-var frozen = sync.OnceValue(build)
+var frozen = sync.OnceValues(build)
 
 // New returns the shared read-only panel.
-func New() *Panel { return frozen() }
+func New() *Panel { p, _ := frozen(); return p }
+
+// Holdout shares the immutable graph but excludes all five earlier sets of targets.
+func Holdout() *Panel { _, p := frozen(); return p }
 
 func (p *Panel) Queries() []Query           { return slices.Clone(p.queries) }
 func (p *Panel) Next(id, direction int) int { return p.next[direction][id] }
@@ -94,8 +101,9 @@ func (r *rng) permutation() []int {
 	return values
 }
 
-func build() *Panel {
-	p := new(Panel)
+func build() (*Panel, *Panel) {
+	p := &Panel{graph: new(graph)}
+	holdout := &Panel{graph: p.graph}
 	links, lanes, noise, handles := rng(844319), rng(1480261), rng(1073337), rng(319807)
 	// All four recorded direction prompts selected the requested relation.
 	next := [2][]int{links.permutation(), links.permutation()}
@@ -110,7 +118,11 @@ func build() *Panel {
 	// Exclude the four earlier retrieval panels. The first allowed overlap
 	// between roots, but each individual pair had to contain five cards.
 	var used [cards]bool
-	for phase, seed := range []rng{78347, 829035, 655313, 512983, 927119} {
+	for phase, seed := range []rng{78347, 829035, 655313, 512983, 927119, 834709} {
+		dst, goal := p, 64
+		if phase == 5 {
+			dst, goal = holdout, 128
+		}
 		count := 0
 		for _, start := range seed.permutation() {
 			var paths [2][3]int
@@ -132,7 +144,7 @@ func build() *Panel {
 			for id := range union {
 				used[id] = true
 			}
-			if phase == 4 {
+			if phase >= 4 {
 				for d, path := range paths {
 					q := Query{Start: handle[start], Direction: d}
 					for i, id := range path {
@@ -141,15 +153,18 @@ func build() *Panel {
 							q.Hints[i] = (q.Hints[i] + 1 + noise.draw(7)) % 8
 						}
 					}
-					p.queries = append(p.queries, q)
-					p.truth = append(p.truth, path)
+					dst.queries = append(dst.queries, q)
+					dst.truth = append(dst.truth, path)
 				}
 			}
 			count++
-			if count == 64 {
+			if count == goal {
 				break
 			}
 		}
+		if count != goal {
+			panic("not enough distinct targets")
+		}
 	}
-	return p
+	return p, holdout
 }
