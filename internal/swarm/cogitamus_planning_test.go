@@ -404,7 +404,14 @@ func TestDefaultPlanStaysLocal(t *testing.T) {
 				defer mu.Unlock()
 				return len(requests)
 			}
-			req := InitSwarmRequest{CoordinatorConvID: "default-local", GoalPurpose: "Audit authorization and signature enforcement", DefaultPlanner: true}
+			// Q8 enables StartRoutingEnabled by default (which suppresses cost_router);
+			// disable start-routing here so this test exercises local cogitamus cost_router observations.
+			req := InitSwarmRequest{
+				CoordinatorConvID:  "default-local",
+				GoalPurpose:        "Audit authorization and signature enforcement",
+				DefaultPlanner:     true,
+				DynamicModelPolicy: testTaperPolicy(func(p *DynamicModelPolicy) { p.StartRoutingEnabled = false }),
+			}
 			s, err := h.mgr.InitSwarm(ctx, req)
 			noErr(t, err, "default root")
 			if n := countCalls(); n != 0 || len(s.Tasks) < 2 || len(s.Members) != 1 || s.AutoDispatch {

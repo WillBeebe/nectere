@@ -24,7 +24,11 @@ func TestMCPTaskCostTierRouting(t *testing.T) {
 			t.Setenv("NECTERE_COGITAMUS_COST_ROUTER", tc.mode)
 			h := newMCPTestHarness(t)
 			const coord = "cost-tier-coordinator"
-			options := map[string]any{}
+			options := map[string]any{
+				// Q8 enables StartRoutingEnabled by default (which suppresses cost_router);
+				// disable start-routing here to exercise resident cogitamus cost_router tiers.
+				"dynamic_model_policy": map[string]any{"start_routing_enabled": false},
+			}
 			if tc.cap != 0 {
 				options["recursion_policy"] = map[string]any{"max_depth": 3, "max_cost_tier_rank": tc.cap}
 			}

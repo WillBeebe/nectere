@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS action_outbox (
 CREATE INDEX IF NOT EXISTS idx_outbox_swarm_status
 	ON action_outbox(swarm_id, status, seq_order);
 
+CREATE INDEX IF NOT EXISTS idx_outbox_status
+	ON action_outbox(status, decision_id);
+
 CREATE TABLE IF NOT EXISTS swarm_cursors (
 	swarm_id         TEXT PRIMARY KEY,
 	last_decision_id TEXT NOT NULL DEFAULT '',
@@ -791,6 +794,45 @@ ORDER BY seq_order ASC`, decisionID)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("%w: iterate outbox actions: %v", ErrStorageFailure, err)
+	}
+	return out, nil
+}
+
+// LoadAllOutboxActions returns all persisted outbox actions grouped by
+// decision_id in execution order using a single scan (avoiding N+1 queries
+// during service startup rehydration).
+func (s *OutboxStore) LoadAllOutboxActions(ctx context.Context) (map[string][]OutboxActionRecord, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, ErrServiceClosed
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+SELECT decision_id, action_id, swarm_id, seq_order, action_json,
+	status, attempts, reason, receipt_ref, pending_launch_count,
+	resulting_plan_head, resulting_demand_rev, resulting_workforce_rev,
+	result_json, created_at_ns, updated_at_ns
+FROM action_outbox
+ORDER BY decision_id ASC, seq_order ASC`)
+	if err != nil {
+		return nil, wrapStorageErr("query all outbox actions", err)
+	}
+	defer rows.Close()
+
+	out := make(map[string][]OutboxActionRecord)
+	for rows.Next() {
+		rec, err := scanOutboxAction(rows)
+		if err != nil {
+			return nil, fmt.Errorf("%w: scan outbox action: %v", ErrStorageFailure, err)
+		}
+		out[rec.DecisionID] = append(out[rec.DecisionID], rec)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("%w: iterate all outbox actions: %v", ErrStorageFailure, err)
 	}
 	return out, nil
 }

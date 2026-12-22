@@ -658,18 +658,15 @@ func TestCircuitBreakerAndFallbackDecider(t *testing.T) {
 	}
 	defer func() { _ = r.Close() }()
 
-	if !slices.Equal(cfg.ActiveHooks, []string{HookCostRouter, HookDAGReflex}) {
-		t.Fatalf("expected DefaultConfig.ActiveHooks=[cost_router dag_reflex], got %v", cfg.ActiveHooks)
+	if len(cfg.ActiveHooks) != 0 {
+		t.Fatalf("expected DefaultConfig.ActiveHooks empty by default (Q7), got %v", cfg.ActiveHooks)
 	}
-	if !r.IsHookActive(HookCostRouter) || !r.IsHookActive(HookDAGReflex) {
-		t.Fatalf("expected cost_router and dag_reflex active by default")
-	}
-	for _, shadowHook := range []string{HookPlanLint, HookDissentTriage, HookBranchPrune, HookTaskStartRouter, HookModelTaper, HookContextCompact} {
+	for _, shadowHook := range []string{HookCostRouter, HookDAGReflex, HookPlanLint, HookDissentTriage, HookBranchPrune, HookTaskStartRouter, HookModelTaper, HookContextCompact} {
 		if r.IsHookActive(shadowHook) {
-			t.Fatalf("expected %s to remain shadow-only by default", shadowHook)
+			t.Fatalf("expected %s to remain shadow-only by default (Q7)", shadowHook)
 		}
 	}
-	// Verify zero-value ActiveHooks fallback in NewShadowRunner matches DefaultConfig.
+	// Verify zero-value ActiveHooks fallback in NewShadowRunner matches DefaultConfig (all shadow-only).
 	fallbackRunner, err := NewShadowRunner(Config{
 		Mode:      ModeShadow,
 		Transport: cfg.Transport,
@@ -679,11 +676,10 @@ func TestCircuitBreakerAndFallbackDecider(t *testing.T) {
 		t.Fatalf("NewShadowRunner default ActiveHooks fallback: %v", err)
 	}
 	defer func() { _ = fallbackRunner.Close() }()
-	if !fallbackRunner.IsHookActive(HookCostRouter) || !fallbackRunner.IsHookActive(HookDAGReflex) {
-		t.Fatalf("expected zero-value ActiveHooks fallback to activate cost_router and dag_reflex")
-	}
-	if fallbackRunner.IsHookActive(HookDissentTriage) {
-		t.Fatalf("expected dissent_triage to remain shadow-only in zero-value ActiveHooks fallback")
+	for _, shadowHook := range []string{HookCostRouter, HookDAGReflex, HookDissentTriage, HookBranchPrune} {
+		if fallbackRunner.IsHookActive(shadowHook) {
+			t.Fatalf("expected %s to remain shadow-only in zero-value ActiveHooks fallback (Q7)", shadowHook)
+		}
 	}
 	if r.DAGReflexMinConf() != DefaultDAGReflexMinConf || r.DissentRejectMinConf() != DefaultDissentRejectMinConf {
 		t.Fatalf("unexpected default advisory thresholds: dag=%v dissent=%v", r.DAGReflexMinConf(), r.DissentRejectMinConf())

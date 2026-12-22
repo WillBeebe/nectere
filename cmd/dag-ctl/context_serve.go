@@ -11,12 +11,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -194,6 +191,9 @@ type contextProviderConfig struct {
 	resolveTimeout time.Duration
 	maxConcurrent  int
 	persistent     bool
+	mode           contextProviderMode
+	scope          []string
+	scopeSet       map[string]bool
 }
 
 func newLoopbackContextTransport() *http.Transport {
@@ -220,24 +220,36 @@ func defaultContextProviderConfig() contextProviderConfig {
 		searchTimeout:  defaultContextSearchTimeout,
 		resolveTimeout: defaultContextResolveTimeout,
 		maxConcurrent:  defaultMaxConcurrentCtxRPCs,
-		persistent:     strings.TrimSpace(os.Getenv(persistentStdioRPCEnvVar)) == "1",
+		persistent:     isPersistentStdioRPCEnv(),
+		mode:           contextModeUniversal,
 	}
 }
 
 func cmdContextServe(args []string) {
 	fs := flag.NewFlagSet("context-serve", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	modeFlag := fs.String("mode", string(contextModeUniversal), "context provider mode: universal|plan|context")
+	scopeFlag := fs.String("scope", "", "comma-separated kind filter (e.g. swarm,task,accord)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			os.Exit(0)
 		}
 		os.Exit(2)
 	}
+	mode, err := parseContextMode(*modeFlag)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "dag-ctl context-serve: %v\n", err)
+		os.Exit(2)
+	}
+
+	cfg := defaultContextProviderConfig()
+	cfg.mode = mode
+	cfg.scope = parseScopeCSV(*scopeFlag)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
-	if err := serveContextProvider(ctx, os.Stdin, os.Stdout, defaultContextProviderConfig()); err != nil {
+	if err := serveContextProvider(ctx, os.Stdin, os.Stdout, cfg); err != nil {
 		fmt.Fprintf(os.Stderr, "dag-ctl context-serve: %v\n", err)
 		os.Exit(1)
 	}
@@ -249,11 +261,14 @@ type inFlightRPC struct {
 }
 
 type contextProviderServer struct {
-	cfg contextProviderConfig
+	cfg       contextProviderConfig
+	planCache *localPlanDraftCache
 
-	epMu        sync.RWMutex
-	cachedEP    sidecarEndpoint
-	hasCachedEP bool
+	epMu               sync.RWMutex
+	cachedEP           sidecarEndpoint
+	hasCachedEP        bool
+	federationDisabled bool
+	hasFederationFlag  bool
 }
 
 func (c contextProviderConfig) withDefaults() contextProviderConfig {
@@ -277,6 +292,17 @@ func (c contextProviderConfig) withDefaults() contextProviderConfig {
 	if c.maxConcurrent <= 0 {
 		c.maxConcurrent = defaultMaxConcurrentCtxRPCs
 	}
+	if c.mode == "" {
+		c.mode = contextModeUniversal
+	}
+	if len(c.scope) > 0 && len(c.scopeSet) == 0 {
+		c.scopeSet = make(map[string]bool, len(c.scope))
+		for _, k := range c.scope {
+			if canon := canonicalKindAlias(k); canon != "" {
+				c.scopeSet[canon] = true
+			}
+		}
+	}
 	return c
 }
 
@@ -287,7 +313,10 @@ func (c contextProviderConfig) withDefaults() contextProviderConfig {
 // requests drain before returning.
 func serveContextProvider(ctx context.Context, r io.Reader, w io.Writer, cfg contextProviderConfig) error {
 	cfg = cfg.withDefaults()
-	srv := &contextProviderServer{cfg: cfg}
+	srv := &contextProviderServer{
+		cfg:       cfg,
+		planCache: newLocalPlanDraftCache(),
+	}
 
 	br := bufio.NewReaderSize(r, 16*1024)
 	serveCtx, cancelSession := context.WithCancel(ctx)
@@ -555,6 +584,8 @@ func (s *contextProviderServer) invalidateEndpoint(stale sidecarEndpoint) {
 	if s.hasCachedEP && s.cachedEP == stale {
 		s.hasCachedEP = false
 		s.cachedEP = sidecarEndpoint{}
+		s.hasFederationFlag = false
+		s.federationDisabled = false
 	}
 	s.epMu.Unlock()
 }
@@ -566,18 +597,24 @@ func shouldRetryStaleEndpoint(ctx context.Context, status int, err error) bool {
 	return status == 0 || status == http.StatusUnauthorized || status == http.StatusForbidden
 }
 
-func (s *contextProviderServer) sidecarDecodeJSON(ctx context.Context, method, path string, body, out any) (int, error) {
+func (s *contextProviderServer) sidecarDecodeJSONWithEndpoint(ctx context.Context, method, path string, body, out any) (sidecarEndpoint, int, error) {
 	ep, err := s.resolveEndpoint()
 	if err != nil {
-		return 0, err
+		return sidecarEndpoint{}, 0, err
 	}
 	status, err := s.doSidecarDecodeJSON(ctx, ep, method, path, body, out)
 	if err != nil && strings.TrimSpace(s.cfg.baseURL) == "" && shouldRetryStaleEndpoint(ctx, status, err) {
 		ep2, discErr := s.resolveEndpoint()
 		if discErr == nil && ep2 != ep {
-			return s.doSidecarDecodeJSON(ctx, ep2, method, path, body, out)
+			status, err = s.doSidecarDecodeJSON(ctx, ep2, method, path, body, out)
+			return ep2, status, err
 		}
 	}
+	return ep, status, err
+}
+
+func (s *contextProviderServer) sidecarDecodeJSON(ctx context.Context, method, path string, body, out any) (int, error) {
+	_, status, err := s.sidecarDecodeJSONWithEndpoint(ctx, method, path, body, out)
 	return status, err
 }
 
@@ -693,10 +730,16 @@ func (s *contextProviderServer) handleProbe(ctx context.Context, req ProbeReques
 
 type rankedCandidate struct {
 	item       CandidateItem
-	tier       int // 0=active swarm, 1=online peer, 2=workspace, 3=dag, 4=recent swarm, 5=offline peer
+	tier       int // attention=0..2, activeSwarm=10, activeRun=15, activeSub=20, onlinePeer=30, workspace=40, dag=50, agent=55, recentSwarm=60, offlinePeer=70, inactiveSub=80
 	primaryOrd int64
 	updatedAt  time.Time
 	extraText  string
+	kind       string
+	status     string
+	swarmID    string
+	swarmTitle string
+	tags       []string
+	score      int
 }
 
 type swarmAPIItem struct {
@@ -1023,165 +1066,17 @@ func (w workspaceAPIItem) toCandidate() rankedCandidate {
 }
 
 func (s *contextProviderServer) handleSearch(ctx context.Context, req SearchRequest) SearchResponse {
-	searchCtx, cancel := context.WithTimeout(ctx, s.cfg.searchTimeout)
-	defer cancel()
-
-	ep, err := s.resolveEndpoint()
-	if err != nil {
-		return SearchResponse{
-			Ok:           false,
-			ErrorMessage: sidecarNotRunningMsg,
-			FailureKind:  contextFailureKindUnavailable,
-			UserHelp:     sidecarUserHelp,
-		}
-	}
-
-	type fetchResult struct {
-		items []rankedCandidate
-		err   error
-	}
-
-	results := make([]fetchResult, 4)
-	var wg sync.WaitGroup
-	wg.Add(4)
-
-	go func() {
-		defer wg.Done()
-		items, err := s.fetchSwarmCandidates(searchCtx, ep)
-		results[0] = fetchResult{items: items, err: err}
-	}()
-	go func() {
-		defer wg.Done()
-		items, err := s.fetchPeerCandidates(searchCtx, ep)
-		results[1] = fetchResult{items: items, err: err}
-	}()
-	go func() {
-		defer wg.Done()
-		items, err := s.fetchPipelineCandidates(searchCtx, ep)
-		results[2] = fetchResult{items: items, err: err}
-	}()
-	go func() {
-		defer wg.Done()
-		items, err := s.fetchWorkspaceCandidates(searchCtx, ep)
-		results[3] = fetchResult{items: items, err: err}
-	}()
-
-	wg.Wait()
-
-	successes := 0
-	var firstErr error
-	var all []rankedCandidate
-	for _, r := range results {
-		if r.err == nil {
-			successes++
-			all = append(all, r.items...)
-		} else if firstErr == nil {
-			firstErr = r.err
-		}
-	}
-
-	if successes == 0 {
-		msg := sidecarNotReachableMsg
-		if firstErr != nil {
-			msg = fmt.Sprintf("%s: %v", sidecarNotReachableMsg, firstErr)
-		}
-		return SearchResponse{
-			Ok:           false,
-			ErrorMessage: msg,
-			FailureKind:  contextFailureKindUnavailable,
-			UserHelp:     sidecarUserHelp,
-		}
-	}
-
-	tokens := strings.Fields(strings.ToLower(req.Query))
-	filtered := make([]rankedCandidate, 0, len(all))
-	for _, cand := range all {
-		if matchesSearchTokens(cand, tokens) {
-			filtered = append(filtered, cand)
-		}
-	}
-
-	sort.SliceStable(filtered, func(i, j int) bool {
-		a, b := filtered[i], filtered[j]
-		if a.tier != b.tier {
-			return a.tier < b.tier
-		}
-		if a.tier == 0 || a.tier == 4 {
-			if !a.updatedAt.Equal(b.updatedAt) {
-				return a.updatedAt.After(b.updatedAt)
-			}
-		} else if a.primaryOrd != b.primaryOrd {
-			return a.primaryOrd > b.primaryOrd
-		}
-		la := strings.ToLower(a.item.Label)
-		lb := strings.ToLower(b.item.Label)
-		if la != lb {
-			return la < lb
-		}
-		return a.item.URI < b.item.URI
-	})
-
-	offset := 0
-	if pt := strings.TrimSpace(req.effectivePageToken()); pt != "" {
-		if n, err := strconv.Atoi(pt); err == nil && n > 0 {
-			offset = n
-		}
-	}
-	if offset > len(filtered) {
-		offset = len(filtered)
-	}
-	end := offset + defaultContextSearchCap
-	nextToken := ""
-	if end < len(filtered) {
-		nextToken = strconv.Itoa(end)
-	} else {
-		end = len(filtered)
-	}
-
-	items := make([]CandidateItem, 0, end-offset)
-	for _, c := range filtered[offset:end] {
-		items = append(items, c.item)
-	}
-
-	return SearchResponse{
-		Ok:              true,
-		Items:           items,
-		CacheTtlSeconds: defaultContextCacheTTL,
-		NextPageToken:   nextToken,
+	switch s.cfg.mode {
+	case contextModePlan:
+		return s.handlePlanSearch(ctx, req)
+	case contextModeContext:
+		return s.handleContextSearch(ctx, req)
+	default:
+		return s.handleUniversalSearch(ctx, req)
 	}
 }
 
-func matchesSearchTokens(cand rankedCandidate, tokens []string) bool {
-	if len(tokens) == 0 {
-		return true
-	}
-	haystack := strings.ToLower(cand.item.Label + "\n" + cand.item.URI + "\n" + cand.item.Description + "\n" + cand.extraText)
-	for _, tok := range tokens {
-		if !strings.Contains(haystack, tok) {
-			return false
-		}
-	}
-	return true
-}
-
-func (s *contextProviderServer) fetchSwarmCandidates(ctx context.Context, ep sidecarEndpoint) ([]rankedCandidate, error) {
-	var resp struct {
-		Swarms []swarmAPIItem `json:"swarms"`
-	}
-	if _, err := s.doSidecarDecodeJSON(ctx, ep, http.MethodGet, "/api/swarms", nil, &resp); err != nil {
-		return nil, err
-	}
-	out := make([]rankedCandidate, 0, len(resp.Swarms))
-	for _, sw := range resp.Swarms {
-		if strings.TrimSpace(sw.SwarmID) == "" {
-			continue
-		}
-		out = append(out, sw.toCandidate())
-	}
-	return out, nil
-}
-
-func (s *contextProviderServer) fetchPeerCandidates(ctx context.Context, ep sidecarEndpoint) ([]rankedCandidate, error) {
+func (s *contextProviderServer) fetchPeerCandidates(ctx context.Context) ([]rankedCandidate, error) {
 	var callRes struct {
 		IsError           bool `json:"isError"`
 		StructuredContent struct {
@@ -1189,7 +1084,7 @@ func (s *contextProviderServer) fetchPeerCandidates(ctx context.Context, ep side
 			Peers      []federationPeerAPI `json:"peers"`
 		} `json:"structuredContent"`
 	}
-	if _, err := s.doSidecarDecodeJSON(ctx, ep, http.MethodPost, "/api/mcp/call", map[string]any{
+	if _, err := s.sidecarDecodeJSON(ctx, http.MethodPost, "/api/mcp/call", map[string]any{
 		"name":      "nex_federation_peers",
 		"arguments": map[string]any{"include_offline": true},
 	}, &callRes); err != nil {
@@ -1205,242 +1100,8 @@ func (s *contextProviderServer) fetchPeerCandidates(ctx context.Context, ep side
 	return out, nil
 }
 
-func (s *contextProviderServer) fetchPipelineCandidates(ctx context.Context, ep sidecarEndpoint) ([]rankedCandidate, error) {
-	var resp struct {
-		Pipelines []pipelineAPIItem `json:"pipelines"`
-	}
-	if _, err := s.doSidecarDecodeJSON(ctx, ep, http.MethodGet, "/api/pipelines", nil, &resp); err != nil {
-		return nil, err
-	}
-	out := make([]rankedCandidate, 0, len(resp.Pipelines))
-	for _, p := range resp.Pipelines {
-		if strings.TrimSpace(p.ID) == "" && strings.TrimSpace(p.Name) == "" {
-			continue
-		}
-		out = append(out, p.toCandidate())
-	}
-	return out, nil
-}
-
-func (s *contextProviderServer) fetchWorkspaceCandidates(ctx context.Context, ep sidecarEndpoint) ([]rankedCandidate, error) {
-	var resp struct {
-		Workspaces []workspaceAPIItem `json:"workspaces"`
-	}
-	if _, err := s.doSidecarDecodeJSON(ctx, ep, http.MethodGet, "/api/workspaces", nil, &resp); err != nil {
-		return nil, err
-	}
-	out := make([]rankedCandidate, 0, len(resp.Workspaces))
-	seenURIs := make(map[string]int, len(resp.Workspaces))
-	for _, w := range resp.Workspaces {
-		if strings.TrimSpace(w.WSKey) == "" && strings.TrimSpace(w.RepoFingerprint) == "" {
-			continue
-		}
-		cand := w.toCandidate()
-		if seenURIs[cand.item.URI] > 0 {
-			if fp := sanitizeURISegment(shortStr(w.RepoFingerprint, 8)); fp != "" {
-				cand.item.URI += "-" + fp
-			} else {
-				cand.item.URI += "-" + strconv.Itoa(seenURIs[cand.item.URI]+1)
-			}
-		}
-		seenURIs[cand.item.URI]++
-		out = append(out, cand)
-	}
-	return out, nil
-}
-
 func (s *contextProviderServer) handleResolveURI(ctx context.Context, req ResolveUriRequest) ResolveUriResponse {
-	rawURI := strings.TrimSpace(req.URI)
-	if rawURI == "" {
-		return ResolveUriResponse{
-			Ok:           false,
-			ErrorMessage: "not a Nectere URI",
-		}
-	}
-	u, err := url.Parse(rawURI)
-	if err != nil {
-		return ResolveUriResponse{
-			Ok:           false,
-			ErrorMessage: "not a Nectere URI",
-		}
-	}
-
-	resolveCtx, cancel := context.WithTimeout(ctx, s.cfg.resolveTimeout)
-	defer cancel()
-
-	scheme := strings.ToLower(u.Scheme)
-	host := strings.ToLower(u.Host)
-
-	switch scheme {
-	case "sidecar":
-		if host != "nectere" || (u.Path != "/dag_runner" && !strings.HasPrefix(u.Path, "/dag_runner/")) {
-			return ResolveUriResponse{
-				Ok:           false,
-				ErrorMessage: "not a Nectere URI",
-			}
-		}
-		return ResolveUriResponse{
-			Ok:   true,
-			Item: s.resolveSidecarURI(resolveCtx, rawURI, u),
-		}
-
-	case "nectere":
-		id := strings.TrimPrefix(u.Path, "/")
-		if id == "" || strings.ContainsAny(id, " \t\r\n") {
-			return ResolveUriResponse{
-				Ok:           false,
-				ErrorMessage: "not a Nectere URI",
-			}
-		}
-		switch host {
-		case "swarm":
-			return ResolveUriResponse{
-				Ok:   true,
-				Item: s.resolveSwarmURI(resolveCtx, rawURI, id),
-			}
-		case "peer":
-			return ResolveUriResponse{
-				Ok:   true,
-				Item: s.resolvePeerURI(resolveCtx, rawURI, id),
-			}
-		case "dag":
-			return ResolveUriResponse{
-				Ok:   true,
-				Item: s.resolveDAGURI(resolveCtx, rawURI, id),
-			}
-		case "workspace":
-			return ResolveUriResponse{
-				Ok:   true,
-				Item: s.resolveWorkspaceURI(resolveCtx, rawURI, id),
-			}
-		default:
-			return ResolveUriResponse{
-				Ok:           false,
-				ErrorMessage: "not a Nectere URI",
-			}
-		}
-
-	default:
-		return ResolveUriResponse{
-			Ok:           false,
-			ErrorMessage: "not a Nectere URI",
-		}
-	}
-}
-
-func (s *contextProviderServer) resolveSidecarURI(ctx context.Context, rawURI string, u *url.URL) *CandidateItem {
-	item := &CandidateItem{
-		URI:         rawURI,
-		Label:       "Nectere Sidecar UI",
-		Description: "Live Nexum Swarm & DAG dashboard",
-	}
-	if view := strings.TrimSpace(u.Query().Get("view")); view != "" {
-		item.Label = fmt.Sprintf("Nectere Sidecar (%s)", view)
-	}
-	if swarmID := strings.TrimSpace(u.Query().Get("swarm")); swarmID != "" {
-		item.Label = "Nectere Swarm " + swarmID
-	}
-
-	var h healthSnapshot
-	if _, err := s.sidecarDecodeJSON(ctx, http.MethodGet, "/api/health", nil, &h); err == nil {
-		item.Description = fmt.Sprintf("Live dashboard · %s · %s",
-			pluralCount(h.ActiveSwarms, "active swarm", "active swarms"),
-			pluralCount(h.ActiveRuns, "active run", "active runs"))
-	}
-	return item
-}
-
-func (s *contextProviderServer) resolveSwarmURI(ctx context.Context, rawURI, id string) *CandidateItem {
-	fallback := &CandidateItem{
-		URI:         rawURI,
-		Label:       id,
-		Description: "Nexum Swarm",
-	}
-	var resp struct {
-		Swarm swarmAPIItem `json:"swarm"`
-	}
-	if _, err := s.sidecarDecodeJSON(ctx, http.MethodGet, "/api/swarms/"+url.PathEscape(id), nil, &resp); err != nil || strings.TrimSpace(resp.Swarm.SwarmID) == "" {
-		return fallback
-	}
-	cand := resp.Swarm.toCandidate()
-	cand.item.URI = rawURI
-	return &cand.item
-}
-
-func (s *contextProviderServer) resolvePeerURI(ctx context.Context, rawURI, id string) *CandidateItem {
-	fallback := &CandidateItem{
-		URI:         rawURI,
-		Label:       id,
-		Description: "Comlink v2 peer",
-	}
-	var callRes struct {
-		IsError           bool `json:"isError"`
-		StructuredContent struct {
-			Peers []federationPeerAPI `json:"peers"`
-		} `json:"structuredContent"`
-	}
-	if _, err := s.sidecarDecodeJSON(ctx, http.MethodPost, "/api/mcp/call", map[string]any{
-		"name":      "nex_federation_peers",
-		"arguments": map[string]any{"include_offline": true},
-	}, &callRes); err != nil || callRes.IsError {
-		return fallback
-	}
-	for _, p := range callRes.StructuredContent.Peers {
-		if p.matchesID(id) {
-			cand := p.toCandidate()
-			cand.item.URI = rawURI
-			return &cand.item
-		}
-	}
-	return fallback
-}
-
-func (s *contextProviderServer) resolveDAGURI(ctx context.Context, rawURI, id string) *CandidateItem {
-	fallback := &CandidateItem{
-		URI:         rawURI,
-		Label:       id,
-		Description: "Nectere DAG pipeline",
-	}
-	var resp struct {
-		Pipelines []pipelineAPIItem `json:"pipelines"`
-	}
-	if _, err := s.sidecarDecodeJSON(ctx, http.MethodGet, "/api/pipelines", nil, &resp); err != nil {
-		return fallback
-	}
-	for _, p := range resp.Pipelines {
-		if strings.EqualFold(strings.TrimSpace(p.ID), id) || strings.EqualFold(strings.TrimSpace(p.Name), id) || strings.EqualFold(sanitizeURISegment(p.ID), id) {
-			cand := p.toCandidate()
-			cand.item.URI = rawURI
-			return &cand.item
-		}
-	}
-	return fallback
-}
-
-func (s *contextProviderServer) resolveWorkspaceURI(ctx context.Context, rawURI, id string) *CandidateItem {
-	fallback := &CandidateItem{
-		URI:         rawURI,
-		Label:       id,
-		Description: "Nectere workspace session",
-	}
-	var resp struct {
-		Workspaces []workspaceAPIItem `json:"workspaces"`
-	}
-	if _, err := s.sidecarDecodeJSON(ctx, http.MethodGet, "/api/workspaces", nil, &resp); err != nil {
-		return fallback
-	}
-	for _, w := range resp.Workspaces {
-		base := w.baseName()
-		if strings.EqualFold(base, id) ||
-			strings.EqualFold(sanitizeURISegment(base), id) ||
-			strings.EqualFold(strings.TrimSpace(w.WSKey), id) ||
-			strings.EqualFold(strings.TrimSpace(w.RepoFingerprint), id) {
-			cand := w.toCandidate()
-			cand.item.URI = rawURI
-			return &cand.item
-		}
-	}
-	return fallback
+	return s.handleRichResolveURI(ctx, req)
 }
 
 func firstNonEmpty(vals ...string) string {

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
 
 const (
@@ -43,35 +44,39 @@ type BanditStatusView struct {
 // them idempotently via decisions.Store.ClaimDueWake.
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type scheduledWakeManager struct {
-	mgr          *Manager
-	store        *decisions.Store
-	nowFn        func() time.Time
-	schedules    map[string]decisions.ScheduledWake
-	timers       map[string]*time.Timer
-	knownResets  map[string]time.Time
-	resetHistory map[string][]time.Time
-	stopCh       chan struct{}
-	doneCh       chan struct{}
+	mgr            *Manager
+	store          *decisions.Store
+	nowFn          func() time.Time
+	reconcileProbe func(context.Context) ([]lsclient.ModelInfo, error)
+	schedules      map[string]decisions.ScheduledWake
+	timers         map[string]*time.Timer
+	knownResets    map[string]time.Time
+	resetHistory   map[string][]time.Time
+	stopCh         chan struct{}
+	doneCh         chan struct{}
 
-	mu            sync.Mutex
-	wg            sync.WaitGroup
-	stopOnce      sync.Once
-	sweepInterval time.Duration
-	started       atomic.Bool
-	stopped       atomic.Bool
+	mu                   sync.Mutex
+	wg                   sync.WaitGroup
+	stopOnce             sync.Once
+	sweepInterval        time.Duration
+	reconcileMinInterval time.Duration
+	started              atomic.Bool
+	stopped              atomic.Bool
+	reconciling          atomic.Bool
 }
 
 func newScheduledWakeManager(mgr *Manager, store *decisions.Store) *scheduledWakeManager {
 	return &scheduledWakeManager{
-		mgr:           mgr,
-		store:         store,
-		schedules:     make(map[string]decisions.ScheduledWake),
-		timers:        make(map[string]*time.Timer),
-		knownResets:   make(map[string]time.Time),
-		resetHistory:  make(map[string][]time.Time),
-		stopCh:        make(chan struct{}),
-		doneCh:        make(chan struct{}),
-		sweepInterval: scheduledWakeSweepInterval,
+		mgr:                  mgr,
+		store:                store,
+		schedules:            make(map[string]decisions.ScheduledWake),
+		timers:               make(map[string]*time.Timer),
+		knownResets:          make(map[string]time.Time),
+		resetHistory:         make(map[string][]time.Time),
+		stopCh:               make(chan struct{}),
+		doneCh:               make(chan struct{}),
+		sweepInterval:        scheduledWakeSweepInterval,
+		reconcileMinInterval: defaultIdleReconcileInterval,
 	}
 }
 
@@ -194,6 +199,7 @@ func (swm *scheduledWakeManager) runSweep() {
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), scheduledWakeOpTimeout)
 			_ = swm.Reload(ctx)
+			swm.maybeReconcileIdleQuota(ctx)
 			cancel()
 		}
 	}
@@ -411,11 +417,50 @@ func (swm *scheduledWakeManager) OnResetAt(bucketID string, resetAt time.Time) {
 	}
 }
 
-// OnResetDetected handles the >=15% quota-jump reset fallback from
+func (swm *scheduledWakeManager) setReconcileProbe(probeFn func(context.Context) ([]lsclient.ModelInfo, error), minInterval time.Duration) {
+	if swm == nil {
+		return
+	}
+	swm.mu.Lock()
+	swm.reconcileProbe = probeFn
+	if minInterval > 0 {
+		swm.reconcileMinInterval = minInterval
+	}
+	swm.mu.Unlock()
+}
+
+func (swm *scheduledWakeManager) maybeReconcileIdleQuota(ctx context.Context) {
+	if swm == nil || swm.mgr == nil || swm.mgr.bucketCtrl == nil || swm.stopped.Load() {
+		return
+	}
+	if !swm.reconciling.CompareAndSwap(false, true) {
+		return
+	}
+	defer swm.reconciling.Store(false)
+
+	swm.mu.Lock()
+	probeFn := swm.reconcileProbe
+	minInterval := swm.reconcileMinInterval
+	swm.mu.Unlock()
+	if probeFn == nil {
+		probeFn, minInterval = swm.mgr.bucketCtrl.idleReconcileProbe()
+	}
+	if probeFn == nil {
+		return
+	}
+	_, _ = swm.mgr.bucketCtrl.ReconcileIdleQuotaCycles(ctx, swm.now(), minInterval, probeFn)
+}
+
+// OnResetDetected handles live quota rollover notifications from
 // BucketQuotaController, coalescing with any recent exact resetAt for the same
-// bucket so a timer fire and jump poll never double-fire the same cycle.
+// bucket so a timer fire and rollover poll never double-fire the same cycle.
+// Reconciled, imported, or backfilled cycle closes NEVER fire wakes or retrains.
 func (swm *scheduledWakeManager) OnResetDetected(bucketID string, summary decisions.QuotaCycleSummary) {
 	if swm == nil {
+		return
+	}
+	switch strings.ToLower(strings.TrimSpace(summary.EvidenceSource)) {
+	case "reconcile", "import", "imported", "backfill":
 		return
 	}
 	bid := strings.TrimSpace(bucketID)
@@ -427,7 +472,9 @@ func (swm *scheduledWakeManager) OnResetDetected(bucketID string, summary decisi
 	}
 	now := swm.now()
 	eventTime := now
-	if summary.CycleEndNs > 0 {
+	if summary.PrevResetAtNs > 0 {
+		eventTime = time.Unix(0, summary.PrevResetAtNs).UTC()
+	} else if summary.CycleEndNs > 0 {
 		eventTime = time.Unix(0, summary.CycleEndNs).UTC()
 	}
 
@@ -436,7 +483,10 @@ func (swm *scheduledWakeManager) OnResetDetected(bucketID string, summary decisi
 		swm.mu.Unlock()
 		return
 	}
-	dedupResetAtNs := summary.CycleEndNs
+	dedupResetAtNs := summary.PrevResetAtNs
+	if dedupResetAtNs <= 0 {
+		dedupResetAtNs = summary.CycleEndNs
+	}
 	if dedupResetAtNs <= 0 {
 		dedupResetAtNs = eventTime.UnixNano()
 	}
@@ -921,6 +971,30 @@ func (m *Manager) RetrainBandit(ctx context.Context, reason string) (BanditStatu
 		Snapshots: snaps,
 		Loaded:    model != nil,
 	}, nil
+}
+
+// SetIdleQuotaReconcileProbe configures the bounded metadata-only probe used
+// by scheduledWakeManager's idle sweep to reconcile overdue quota window resets
+// without LLM calls, wakes, or retrains.
+func (m *Manager) SetIdleQuotaReconcileProbe(probeFn func(context.Context) ([]lsclient.ModelInfo, error), minInterval time.Duration) {
+	if m == nil {
+		return
+	}
+	if m.bucketCtrl != nil {
+		m.bucketCtrl.setIdleReconcileProbe(probeFn, minInterval)
+	}
+	if swm := m.schedWakes.Load(); swm != nil {
+		swm.setReconcileProbe(probeFn, minInterval)
+	}
+}
+
+// ReconcileIdleQuotaCycles runs a bounded idle quota reconciliation pass using
+// probeFn (zero LLM calls, zero OnResetDetected wakes/retrains).
+func (m *Manager) ReconcileIdleQuotaCycles(ctx context.Context, probeFn func(context.Context) ([]lsclient.ModelInfo, error)) (QuotaIdleReconcileResult, error) {
+	if m == nil || m.bucketCtrl == nil {
+		return QuotaIdleReconcileResult{}, nil
+	}
+	return m.bucketCtrl.ReconcileIdleQuotaCycles(ctx, m.bucketCtrl.now(), defaultIdleReconcileInterval, probeFn)
 }
 
 // SelectBanditArm selects control or treatment for experimentID using the

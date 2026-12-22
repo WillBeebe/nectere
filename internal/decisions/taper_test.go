@@ -886,6 +886,7 @@ func TestTaperStore_SwitchTelemetryRoundTripAndOmitEmpty(t *testing.T) {
 		"cache_preserved", "context_tokens", "cache_bust_tokens", "canceled_calls",
 		"cache_cold_before", "deferred_for_planner", "is_single_jump",
 		"estimated_bust_usd", "estimated_savings_usd",
+		"direction", "switch_kind", "from_rank", "to_rank",
 	} {
 		if strings.Contains(string(rawEmpty), `"`+omitted+`"`) {
 			t.Fatalf("expected %q to be omitted from empty switch JSON: %s", omitted, rawEmpty)
@@ -908,9 +909,13 @@ func TestTaperStore_SwitchTelemetryRoundTripAndOmitEmpty(t *testing.T) {
 				Action:              "taper_thinking",
 				FromModel:           "MODEL_SYNTH_ALPHA_XHIGH",
 				ToModel:             "MODEL_SYNTH_ALPHA_MED",
+				Direction:           TaperDirectionDown,
+				SwitchKind:          TaperSwitchKindMidtaskTaper,
 				ContextTokens:       84_000,
 				CacheBustTokens:     84_000,
 				CanceledCalls:       1,
+				FromRank:            4,
+				ToRank:              2,
 				CacheColdBefore:     true,
 				DeferredForPlanner:  true,
 				IsSingleJump:        true,
@@ -945,6 +950,8 @@ func TestTaperStore_SwitchTelemetryRoundTripAndOmitEmpty(t *testing.T) {
 	sw0 := rows[0].Switches[0]
 	if sw0.CachePreserved == nil || *sw0.CachePreserved ||
 		sw0.ContextTokens != 84_000 || sw0.CacheBustTokens != 84_000 || sw0.CanceledCalls != 1 ||
+		sw0.Direction != TaperDirectionDown || sw0.SwitchKind != TaperSwitchKindMidtaskTaper ||
+		sw0.FromRank != 4 || sw0.ToRank != 2 ||
 		!sw0.CacheColdBefore || !sw0.DeferredForPlanner || !sw0.IsSingleJump ||
 		math.Abs(sw0.EstimatedBustUSD-0.0378) > 1e-9 || math.Abs(sw0.EstimatedSavingsUSD-0.125) > 1e-9 {
 		t.Fatalf("sw0 round-trip mismatch: %+v", sw0)

@@ -138,8 +138,12 @@ func newTrapRunner(t *testing.T, transportCalls *atomic.Int64) *ShadowRunner {
 
 func TestContextElasticDefaultModeAndRunnerNilAllSpecialists(t *testing.T) {
 	t.Setenv(EnvContextElasticMode, "")
+	if got := ContextElasticMode(); got != contextelastic.ModeShadow {
+		t.Fatalf("expected default mode shadow (Q10), got %q", got)
+	}
+	t.Setenv(EnvContextElasticMode, "off")
 	if got := ContextElasticMode(); got != contextelastic.ModeOff {
-		t.Fatalf("expected default mode off, got %q", got)
+		t.Fatalf("expected explicit mode off, got %q", got)
 	}
 	t.Setenv(EnvContextElasticMode, "bogus")
 	if got := ContextElasticMode(); got != contextelastic.ModeOff {
@@ -151,10 +155,12 @@ func TestContextElasticDefaultModeAndRunnerNilAllSpecialists(t *testing.T) {
 	}
 
 	now := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
+	t.Setenv(EnvContextElasticMode, "")
 	b := NewContextElasticBackend(nil, true)
-	if !b.Available() || b.Mode != contextelastic.ModeOff || b.Runner != nil {
+	if !b.Available() || b.Mode != contextelastic.ModeShadow || b.Runner != nil {
 		t.Fatalf("unexpected default backend: %+v", b)
 	}
+	b.Mode = contextelastic.ModeOff
 	// Give resident Fari calls headroom under -race and heavy parallel CI load;
 	// tight per-call timeout fallback is covered by TestContextElasticFaultInjectionAndZeroEvaluateSync.
 	b.CallTimeout = 2 * time.Second

@@ -867,7 +867,16 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 		m.dynamicModel.prepareClaimTask(ls, caller, req)
 	}
 	ls.mu.Lock()
+	origNextReady := req.NextReady && strings.TrimSpace(req.TaskName) == ""
 	claimReq := req
+	assigneeName := normalizeMemberName(claimReq.Assignee)
+	if assigneeName == "" {
+		assigneeName = caller
+	}
+	prevClaimModel := ""
+	if preMem := ls.aggregate.Member(assigneeName); preMem != nil {
+		prevClaimModel = nonEmpty(preMem.ModelEnum, nonEmpty(preMem.ModelRequested, preMem.ModelLabel))
+	}
 	if claimReq.NextReady && strings.TrimSpace(claimReq.TaskName) == "" {
 		assignee := normalizeMemberName(claimReq.Assignee)
 		if assignee == "" {
@@ -910,9 +919,27 @@ func (m *Manager) ClaimTask(req ClaimTaskRequest) (*TaskRecord, error) {
 		}
 	}
 	cp, wake, err := m.claimTaskLocked(ls, caller, claimReq, false, "", 0, false)
+	var claimRouteSnap RouteDecisionSnapshot
+	if err == nil && cp != nil && m.resolveTelemetryStore() != nil {
+		if curMem := ls.aggregate.Member(cp.Assignee); curMem != nil {
+			ep := RouteEntryExplicitClaim
+			if origNextReady {
+				ep = RouteEntryNextReady
+			}
+			usedMemArm := m.operationJournal == nil && caller != cp.Assignee && !claimReq.SuppressWake && curMem.Transport != TransportComlink && ls.memoryArm != ""
+			arm := ""
+			if usedMemArm {
+				arm = ls.memoryArm
+			}
+			claimRouteSnap = m.captureClaimRouteSnapshotLocked(ls, ep, cp, curMem, prevClaimModel, false, "", usedMemArm, "", arm)
+		}
+	}
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	if claimRouteSnap.EntryPoint != "" {
+		m.RecordRouteDecisionSnapshot(claimRouteSnap)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1019,6 +1046,10 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		}
 	}
 
+	prevNextModel := ""
+	if am != nil {
+		prevNextModel = nonEmpty(am.ModelEnum, nonEmpty(am.ModelRequested, am.ModelLabel))
+	}
 	quotaReservation, switched, blocked := m.acquireStartQuotaForDispatchLocked(ls, am, cand.Name, annealMinRank(cand.CostTier), false)
 	if blocked {
 		ls.mu.Unlock()
@@ -1062,8 +1093,15 @@ func (m *Manager) ClaimNextReady(req ClaimTaskRequest) (*ClaimTaskResult, error)
 		myRank = memberCostRank(am)
 	}
 	_, remaining := m.findNextReadyTaskLocked(ls, req.TaskPrefix, wsMode, myRank, am)
+	var nextReadySnap RouteDecisionSnapshot
+	if m.resolveTelemetryStore() != nil && cp != nil && am != nil {
+		nextReadySnap = m.captureClaimRouteSnapshotLocked(ls, RouteEntryNextReady, cp, am, prevNextModel, switched, "", false, "", "")
+	}
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	if nextReadySnap.EntryPoint != "" {
+		m.RecordRouteDecisionSnapshot(nextReadySnap)
+	}
 
 	m.scheduleActiveConvsSync()
 	if wake != nil {
@@ -1121,17 +1159,23 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 			m.dynamicModel.prepareClaimTask(ls, caller, r)
 		}
 	}
+	var batchRouteSnaps []RouteDecisionSnapshot
 	ls.mu.Lock()
 	for _, r := range reqs {
+		origBatchNextReady := r.NextReady && strings.TrimSpace(r.TaskName) == ""
 		claimReq := r
 		claimReq.SwarmID, claimReq.CallerConvID = ls.swarmID, callerConvID
+		bAssignee := normalizeMemberName(claimReq.Assignee)
+		if bAssignee == "" {
+			bAssignee = caller
+		}
+		prevBatchModel := ""
+		if pm := ls.aggregate.Member(bAssignee); pm != nil {
+			prevBatchModel = nonEmpty(pm.ModelEnum, nonEmpty(pm.ModelRequested, pm.ModelLabel))
+		}
 		if m.dynamicModel != nil {
 			if claimReq.NextReady && strings.TrimSpace(claimReq.TaskName) == "" {
-				assignee := normalizeMemberName(claimReq.Assignee)
-				if assignee == "" {
-					assignee = caller
-				}
-				if am := ls.aggregate.Member(assignee); am != nil {
+				if am := ls.aggregate.Member(bAssignee); am != nil {
 					if cand, _ := m.findNextReadyTaskLocked(ls, claimReq.TaskPrefix, nonEmpty(am.WorkspaceMode, WorkspaceInherit), memberCostRank(am), am); cand != nil {
 						claimReq.TaskName = cand.Name
 						claimReq.NextReady = false
@@ -1148,6 +1192,15 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 		if wk != nil {
 			wakes = append(wakes, *wk)
 		}
+		if m.resolveTelemetryStore() != nil && cp != nil {
+			if curMem := ls.aggregate.Member(cp.Assignee); curMem != nil {
+				ep := RouteEntryExplicitClaim
+				if origBatchNextReady {
+					ep = RouteEntryNextReady
+				}
+				batchRouteSnaps = append(batchRouteSnaps, m.captureClaimRouteSnapshotLocked(ls, ep, cp, curMem, prevBatchModel, false, "", false, "", ""))
+			}
+		}
 	}
 	if len(res.Claimed) > 0 {
 		m.scheduleDirtyFlushLocked(ls)
@@ -1155,6 +1208,9 @@ func (m *Manager) ClaimTasksBatch(swarmID, callerConvID string, reqs []ClaimTask
 	eff := ls.takePostUnlockEffectsLocked()
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	for _, snap := range batchRouteSnaps {
+		m.RecordRouteDecisionSnapshot(snap)
+	}
 
 	if len(res.Claimed) > 0 {
 		m.scheduleActiveConvsSync()

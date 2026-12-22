@@ -222,6 +222,7 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 			}
 		}
 	}
+	prevEnum, prevLabel, prevReq := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	now := time.Now().UTC()
 	newBucketID := ""
 	if m.bucketCtrl != nil {
@@ -232,6 +233,7 @@ func (m *Manager) SwitchModel(ctx context.Context, swarmID, callerConvID, target
 	if switchErr != nil {
 		return nil, switchErr
 	}
+	m.OnExperimentModelSwitchLocked(ls, nil, mem, prevEnum, prevLabel, prevReq, now)
 	_, _ = m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindSystem,
 		Action:   "model_switched",
@@ -447,6 +449,7 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 		}
 	}
 
+	prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, nonEmpty(mem.ModelEnum, "default")))
 	prevModelRef := nonEmpty(mem.ModelRequested, nonEmpty(mem.ModelEnum, prevLabel))
 	if codex {
@@ -462,6 +465,7 @@ func (m *Manager) tryAnnealMemberModelWithMinRankLocked(ls *liveSwarm, mem *Memb
 		return false, ""
 	}
 	*mem = *next
+	m.OnExperimentModelSwitchLocked(ls, ls.aggregate.Task(taskName), mem, prevEnumRaw, prevLabelRaw, prevReqRaw, now)
 	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkMember(mem.Name)
 
@@ -593,6 +597,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 			bucketBlocked := bc != nil && nextBid != "" &&
 				(bc.IsBucketFrozen(nextBid) || (!UsesVerifierReserve(mem.QuotaClass, mem.Role) && bc.IsVerifierReserveActive(nextBid)))
 			if !bucketBlocked && checkMemberModelGuideLocked(ls, mem, taskName, nextEnum, nextLabel, alias) == nil {
+				prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 				prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 				now := time.Now().UTC()
 				if manager != nil {
@@ -611,6 +616,9 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 					return "", false
 				}
 				*mem = *next
+				if manager != nil {
+					manager.OnExperimentModelSwitchLocked(ls, rec, mem, prevEnumRaw, prevLabelRaw, prevReqRaw, now)
+				}
 				ls.aggregate.Touch(now)
 				ls.dirtySet.MarkMember(memberName)
 				meta := map[string]string{
@@ -783,6 +791,7 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		return "", false
 	}
 
+	prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
 	now := time.Now().UTC()
@@ -810,6 +819,9 @@ func (manager *Manager) escalateMemberForTaskWithOptionsLocked(ls *liveSwarm, me
 		return "", false
 	}
 	*mem = *next
+	if manager != nil {
+		manager.OnExperimentModelSwitchLocked(ls, rec, mem, prevEnumRaw, prevLabelRaw, prevReqRaw, now)
+	}
 	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkMember(memberName)
 	meta := map[string]string{
@@ -895,6 +907,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		return false, ""
 	}
 	swarmID := ls.aggregate.SwarmID()
+	taskCtx := captureCascadeTaskContextLocked(ls, taskName, mem)
 	unitKey := swarmID
 	if strings.TrimSpace(taskName) != "" {
 		unitKey = swarmID + ":" + strings.TrimSpace(taskName)
@@ -907,13 +920,9 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 	if curBid != "" {
 		burn30m = m.bucketCtrl.RollingBurnPctPerHr(curBid, 30*time.Minute, now)
 	}
-	costTier := nonEmpty(mem.CostTier, func() string {
-		if t := ls.aggregate.Task(taskName); t != nil {
-			return t.CostTier
-		}
-		return ""
-	}())
-	dec, err := m.resolveMemberQuotaRecovery(mem, models, ls.maxCostTierRankLocked(), CascadeRequest{
+	costTier := nonEmpty(mem.CostTier, taskCtx.DeclaredCostTier)
+	prevModel := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelRequested, mem.ModelLabel))
+	recoveryReq := CascadeRequest{
 		Requested:                reqModel,
 		Role:                     mem.Role,
 		QuotaClass:               mem.QuotaClass,
@@ -934,9 +943,11 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		Buckets:                  m.bucketCtrl,
 		ModelProfile:             driverModelProfile(m.ls),
 		Congestion:               m.CongestionSnapshot(),
-	})
-	if err == nil && dec.Resolved.Enum != "" && (dec.Cascaded || paceEval.ExperimentID != "" || balEval.ExperimentID != "" || dec.TelemetryReason == "pace_shed") {
-		var expID, arm string
+	}
+	populateCascadePhase2Fields(&recoveryReq, m, swarmID, costTier, taskCtx)
+	dec, err := m.resolveMemberQuotaRecovery(mem, models, ls.maxCostTierRankLocked(), recoveryReq)
+	var expID, arm string
+	if err == nil && dec.Resolved.Enum != "" {
 		switch {
 		case dec.TelemetryReason == "pace_shed" && paceEval.ExperimentID != "":
 			expID, arm = paceEval.ExperimentID, paceEval.Arm
@@ -947,7 +958,12 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		case balEval.ExperimentID != "":
 			expID, arm = balEval.ExperimentID, balEval.Arm
 		}
-		m.RecordRoutingDecisionTelemetry(swarmID, taskName, mem.Name, mem.Role, costTier, reqModel, dec, expID, arm)
+		if dec.Cascaded || paceEval.ExperimentID != "" || balEval.ExperimentID != "" || dec.TelemetryReason == "pace_shed" {
+			m.RecordRoutingDecisionTelemetry(swarmID, taskName, mem.Name, mem.Role, costTier, reqModel, dec, expID, arm)
+		}
+		if m.resolveTelemetryStore() != nil {
+			m.RecordRouteDecisionSnapshot(m.captureRecoveryRouteSnapshotLocked(ls, mem, taskName, models, recoveryReq, dec, prevModel, curBid, paceOn, balOn, expID, arm))
+		}
 	}
 	if err != nil || dec.Resolved.Enum == "" || strings.EqualFold(dec.Resolved.Enum, mem.ModelEnum) {
 		return false, ""
@@ -970,6 +986,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		}
 	}
 
+	prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
 	now = m.nowForLineage().UTC()
@@ -983,6 +1000,7 @@ func (m *Manager) tryCascadeMemberModelLocked(ls *liveSwarm, mem *MemberRecord, 
 		return false, ""
 	}
 	*mem = *next
+	m.OnExperimentModelSwitchLocked(ls, ls.aggregate.Task(taskName), mem, prevEnumRaw, prevLabelRaw, prevReqRaw, now)
 	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkMember(mem.Name)
 	m.syncPoolVerifierLocked(ls, mem)

@@ -1,6 +1,6 @@
 # Dependency Policy, Pinned Sibling Schedule, and Verification
 
-Nectere depends on fifteen sibling modules and a version of its own v1 helper interface in the root Go module ([go.mod](../go.mod)) and maintains a separate nested Go module for the Claude TUI ([claude/tui/go.mod](../claude/tui/go.mod)). This document defines the upgrade schedule, module ownership, extension compatibility recheck, and automated verification workflow implemented by [scripts/check-dependencies.py](../scripts/check-dependencies.py) and [.github/workflows/dependencies.yml](../.github/workflows/dependencies.yml).
+Nectere depends on sixteen sibling modules and a version of its own v1 helper interface in the root Go module ([go.mod](../go.mod)) and maintains a separate nested Go module for the Claude TUI ([claude/tui/go.mod](../claude/tui/go.mod)). This document defines the upgrade schedule, module ownership, extension compatibility recheck, and automated verification workflow implemented by [scripts/check-dependencies.py](../scripts/check-dependencies.py) and [.github/workflows/dependencies.yml](../.github/workflows/dependencies.yml).
 
 The optional [Linux decision view](decisions.md#optional-linux-view) uses its own [Go module](../tools/decisionfs/go.mod). Check its dependencies separately with `go mod verify`, `go mod tidy -diff` and `go test ./...` in that directory on Linux.
 
@@ -17,7 +17,7 @@ The optional [Linux decision view](decisions.md#optional-linux-view) uses its ow
 
 ## Pinned Sibling Modules (Root `go.mod`)
 
-[go.mod](../go.mod) selects fifteen sibling modules under `github.com/WillBeebe/`. Seven use tagged releases (`catena-kit/portus v0.1.0`, `catena-kit/speculum v0.1.0`, `comlink v1.6.0`, `eventum v0.1.1`, `instantia v0.1.0`, `nectere-extensions v1.2.0`, and `nexum/v3 v3.7.0`). Eight use pseudo-versions. The Fabrica revision includes strict grants used by the [Conspectus experiment](conspectus.md). Comlink and Nexum move together for the [obligation handoff](obligations.md).
+[go.mod](../go.mod) selects sixteen sibling modules under `github.com/WillBeebe/`. Eight use tagged releases (`catena-kit/portus v0.1.0`, `catena-kit/speculum v0.1.0`, `comlink v1.6.0`, `eventum v0.1.1`, `instantia v0.1.0`, `mater v0.1.0`, `nectere-extensions v1.2.0`, and `nexum/v3 v3.7.0`). Eight use pseudo-versions. The Fabrica revision includes strict grants used by the [Conspectus experiment](conspectus.md). Comlink and Nexum move together for the [obligation handoff](obligations.md).
 
 `scripts/check-dependencies.py` validates that every `github.com/WillBeebe/*` requirement in `go.mod` matches this table so schedule metadata cannot silently drift from the pinned build.
 
@@ -34,6 +34,7 @@ The `obligation-handoff` suite runs the [two-way transfer and manager restart ch
 | `github.com/WillBeebe/fari/wire` | `v0.0.0-20261221210300-1c2ec180d1ec` | `pseudo-version` | `1c2ec180d1ec` | [Fari 5](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) checked four-track conversations and worker receipts (`internal/conversation`, `internal/server`) | `comlink`, `nexum/v3` | Release maintainer (voice) | `2026-12-28` |
 | `github.com/WillBeebe/forum` | `v0.0.0-20261213220523-8840e4b6371b` | `pseudo-version` | `8840e4b6371b` | Signed peer capability discovery and directory filtering (`internal/discovery`, `internal/mcp`) | None | Release maintainer (cooperation) | `2026-12-28` |
 | `github.com/WillBeebe/instantia` | `v0.1.0` | `tag` | `v0.1.0` | Signed behavioral evidence and approved calendar replay (`internal/swarm`) | `nexum/v3` | Release maintainer (cooperation) | `2026-12-28` |
+| `github.com/WillBeebe/mater` | `v0.1.0` | `tag` | `v0.1.0` | Restartable single-owner lifecycle loops, bounded decision caches, task polling, and verified effect recovery (`runtime/activity`, `runtime/decision`, `runtime/taskpoll`, `internal/turnloop/runtime`) | None | Release maintainer (orchestration) | `2026-12-28` |
 | `github.com/WillBeebe/memoria` | `v0.0.0-20261222173954-34139b8bc2d1` | `pseudo-version` | `34139b8bc2d1` | [Visual memory transfer](../cmd/nectere-live/transfer-study.md), [Consilium](../experiments/consilium/README.md) local peer selection and two-swarm replay, and the [local metrics frame](metrics-history.md) (`internal/consilium`, `experiments/consilium`, `internal/metricmemory`) | None | Release maintainer (cooperation) | `2026-12-28` |
 | `github.com/WillBeebe/nectere` | `v1.29.0` | `tag` | `v1.29.0` | Protocol v1 compatibility for in-process companion tests (`internal/exttest`) | Test dependency only | Release maintainer (extensions) | `2026-12-28` |
 | `github.com/WillBeebe/nectere-extensions` | `v1.2.0` | `tag` | `v1.2.0` | Zero-token helper implementations (`helpers`) and signed extension packages (`internal/execagents`, `internal/mcp`, `internal/swarm`, `extensions.lock.json`) | `nectere` `[1.29.0, 3.0.0)`, `nexum/v3` `[3.7.0, 4.0.0)` | Release maintainer (extensions) | `2026-12-28` |

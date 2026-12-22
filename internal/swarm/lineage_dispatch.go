@@ -1186,6 +1186,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 					if rErr != nil || dec.Resolved.Enum == "" || !Is3PQuotaFamily(dec.Family) || dec.FallbackFrom3P {
 						continue
 					}
+					prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 					prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "fallback"))
 					origModel := mem.OriginalModel
 					now := m.nowForLineage().UTC()
@@ -1197,6 +1198,7 @@ func (m *Manager) triggerDeferredDispatches(ctx context.Context) {
 						continue
 					}
 					mem = updated
+					m.OnExperimentModelSwitchLocked(ls, nil, mem, prevEnumRaw, prevLabelRaw, prevReqRaw, now)
 					ls.aggregate.Touch(now)
 					_, _ = m.appendBoardLocked(ls, BoardEntry{
 						Kind:   BoardKindSystem,

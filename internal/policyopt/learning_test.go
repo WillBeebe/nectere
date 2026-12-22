@@ -61,6 +61,7 @@ func TestUSDWeightingSteersConfidenceAndProposals(t *testing.T) {
 			Accepted:      10,
 			Gen1Accepted:  10,
 			CostValidN:    10,
+			SavingsValidN: 10,
 			TotalCostUSD:  0.10,
 			TotalSavedUSD: 0.50,
 		},
@@ -73,6 +74,7 @@ func TestUSDWeightingSteersConfidenceAndProposals(t *testing.T) {
 			Escalations:   6,
 			Dissents:      4,
 			CostValidN:    10,
+			SavingsValidN: 10,
 			TotalCostUSD:  40.00,
 			TotalSavedUSD: -15.00,
 		},
@@ -91,15 +93,18 @@ func TestUSDWeightingSteersConfidenceAndProposals(t *testing.T) {
 			byKey[p.Key] = p
 		}
 	}
-	for _, wantKey := range []string{"min_conf_thinking", "budget_tight_pct", "budget_critical_pct"} {
+	for _, wantKey := range []string{"base_rank", "budget_tight_pct", "budget_critical_pct", "quota_tight_pct", "quota_critical_pct"} {
 		if _, ok := byKey[wantKey]; !ok {
 			t.Fatalf("expected %s proposal under negative-USD failure weighting, got %+v", wantKey, byKey)
 		}
 	}
+	if _, leaked := byKey["min_conf_thinking"]; leaked {
+		t.Fatalf("global_default_only param min_conf_thinking must NOT be proposed on non-default profile flash")
+	}
 	base := cat.ParamsFor("flash")
-	baseMinConf, _ := base.Get("min_conf_thinking")
-	if got := byKey["min_conf_thinking"].NewValue; got == baseMinConf {
-		t.Fatalf("expected min_conf_thinking change, got %s", got)
+	baseTight, _ := base.Get("budget_tight_pct")
+	if got := byKey["budget_tight_pct"].NewValue; got == baseTight {
+		t.Fatalf("expected budget_tight_pct change, got %s", got)
 	}
 	ov, changed, err := BuildBundleOverlay(cat, nil, ProposalBundle{Params: props})
 	if err != nil {
@@ -109,24 +114,68 @@ func TestUSDWeightingSteersConfidenceAndProposals(t *testing.T) {
 		t.Fatalf("expected flash changed, got %v", changed)
 	}
 	gotParams := ov.Tapers["flash"].Params
-	if gotParams.MinConfThinking != base.MinConfThinking+modeltaper.MaxParamDeltaPerCycle {
-		t.Fatalf("expected +5 cost-exposed step on min_conf_thinking (%d -> %d), got %d",
-			base.MinConfThinking, base.MinConfThinking+modeltaper.MaxParamDeltaPerCycle, gotParams.MinConfThinking)
+	if gotParams.BudgetTightPct != base.BudgetTightPct+4 {
+		t.Fatalf("expected +4 budget_tight_pct step (%d -> %d), got %d",
+			base.BudgetTightPct, base.BudgetTightPct+4, gotParams.BudgetTightPct)
 	}
 	if err := gotParams.Validate(); err != nil {
 		t.Fatalf("overlay params invalid: %v", err)
 	}
 }
 
-func TestSuggestParamsCoversAll21ParamKeysAcrossRegimes(t *testing.T) {
+func TestParamAuditCoversAll21KeysAndTunesPerProfileLiveKeys(t *testing.T) {
+	if err := ValidateParamAudit(); err != nil {
+		t.Fatalf("ValidateParamAudit: %v", err)
+	}
+	audit := ParamAuditCatalog()
+	if len(audit) != len(policy.ParamKeys) {
+		t.Fatalf("ParamAuditCatalog len = %d, want %d", len(audit), len(policy.ParamKeys))
+	}
+	scopeCounts := make(map[ParamScope]int)
+	var perProfileKeys []string
+	var blockedKeys []string
+	for _, entry := range audit {
+		scopeCounts[entry.Scope]++
+		if entry.Scope == ParamScopePerProfileLive {
+			perProfileKeys = append(perProfileKeys, entry.Key)
+			if !AllowsLiveProfileMutation("flash", entry.Key) {
+				t.Fatalf("AllowsLiveProfileMutation(flash, %q) = false, want true", entry.Key)
+			}
+		} else {
+			blockedKeys = append(blockedKeys, entry.Key)
+			if AllowsLiveProfileMutation("flash", entry.Key) {
+				t.Fatalf("AllowsLiveProfileMutation(flash, %q) = true, want false for scope %s", entry.Key, entry.Scope)
+			}
+		}
+		if AllowsLiveProfileMutation("default", entry.Key) {
+			t.Fatalf("AllowsLiveProfileMutation(default, %q) must always be false", entry.Key)
+		}
+	}
+	if scopeCounts[ParamScopePerProfileLive] != 9 || scopeCounts[ParamScopeGlobalDefaultOnly] != 11 || scopeCounts[ParamScopeUnconsumed] != 1 {
+		t.Fatalf("unexpected scope counts: %+v", scopeCounts)
+	}
+
 	cat, err := modeltaper.BuiltinCatalog()
 	if err != nil {
 		t.Fatal(err)
 	}
 
+	// Verify BuildBundleOverlay rejects non-default live mutations for all default-only & unconsumed keys.
+	for _, k := range blockedKeys {
+		cur, _ := cat.ParamsFor("flash").Get(k)
+		if _, _, err := BuildBundleOverlay(cat, nil, ProposalBundle{
+			Params: []ParamProposal{{Profile: "flash", Key: k, OldValue: cur, NewValue: cur}},
+		}); err == nil {
+			t.Fatalf("BuildBundleOverlay allowed non-default live mutation for %q", k)
+		}
+	}
+
 	covered := make(map[string]bool)
 	recordKeys := func(props []ParamProposal) {
 		for _, p := range props {
+			if !AllowsLiveProfileMutation(p.Profile, p.Key) {
+				t.Fatalf("SuggestParams emitted non-live param %q on %q", p.Key, p.Profile)
+			}
 			covered[p.Key] = true
 		}
 	}
@@ -146,6 +195,7 @@ func TestSuggestParamsCoversAll21ParamKeysAcrossRegimes(t *testing.T) {
 			TotalCostUSD:   28.0,
 			TotalSavedUSD:  -6.0,
 			CostValidN:     28,
+			SavingsValidN:  28,
 		},
 		{
 			Profile:        "flash",
@@ -161,6 +211,7 @@ func TestSuggestParamsCoversAll21ParamKeysAcrossRegimes(t *testing.T) {
 			TotalCostUSD:   24.0,
 			TotalSavedUSD:  -8.0,
 			CostValidN:     24,
+			SavingsValidN:  24,
 		},
 	}
 	propsA := SuggestParams(cat, distressRows, nil, 12)
@@ -173,13 +224,12 @@ func TestSuggestParamsCoversAll21ParamKeysAcrossRegimes(t *testing.T) {
 		t.Fatalf("expected flash changed in Regime A, got %v", changedA)
 	}
 
-	// Regime B: apply Regime A overlay (where all 4 modes became shadow and kv=bust),
-	// then replay strong clean profitable shadow performance to promote modes/KV and relax thresholds.
+	// Regime B: apply Regime A overlay (where start/arbiter modes became shadow),
+	// then replay strong clean profitable shadow performance to promote modes and relax bounds.
 	catA, err := cat.WithOverlayBundle(ovA)
 	if err != nil {
 		t.Fatalf("WithOverlayBundle: %v", err)
 	}
-	// Also test positive short-tail performance on flash after Regime A.
 	recoveryRows := []modeltaper.Replay{
 		{
 			Profile:        "flash",
@@ -191,6 +241,7 @@ func TestSuggestParamsCoversAll21ParamKeysAcrossRegimes(t *testing.T) {
 			TotalCostUSD:   5.0,
 			TotalSavedUSD:  4.5,
 			CostValidN:     36,
+			SavingsValidN:  36,
 		},
 		{
 			Profile:        "flash",
@@ -203,6 +254,7 @@ func TestSuggestParamsCoversAll21ParamKeysAcrossRegimes(t *testing.T) {
 			TotalCostUSD:   4.0,
 			TotalSavedUSD:  4.0,
 			CostValidN:     36,
+			SavingsValidN:  36,
 		},
 	}
 	propsB := SuggestParams(catA, recoveryRows, nil, 12)
@@ -218,25 +270,14 @@ func TestSuggestParamsCoversAll21ParamKeysAcrossRegimes(t *testing.T) {
 		t.Fatalf("ovB.Index(): %v", err)
 	}
 
-	// Ensure min_conf_escalate ping-pong (high escalation, low dissent) and allow_lite_tail reset also work cleanly.
-	pingPongRows := []modeltaper.Replay{
-		{
-			Profile:       "pro",
-			State:         policy.State{Direction: "down", Category: "model_tier", ContextBin: "small", CacheState: "warm", RemainingBin: "short"},
-			Accepted:      20,
-			Gen1Accepted:  19,
-			Escalations:   10,
-			Dissents:      0,
-			TotalCostUSD:  12.0,
-			TotalSavedUSD: 1.0,
-			CostValidN:    20,
-		},
-	}
-	recordKeys(SuggestParams(cat, pingPongRows, nil, 12))
-
-	for _, k := range policy.ParamKeys {
+	for _, k := range perProfileKeys {
 		if !covered[k] {
-			t.Errorf("parameter key %q was never tuned across statistical regimes; covered=%v", k, covered)
+			t.Errorf("per_profile_live parameter key %q was never tuned across statistical regimes; covered=%v", k, covered)
+		}
+	}
+	for _, k := range blockedKeys {
+		if covered[k] {
+			t.Errorf("blocked parameter key %q leaked into non-default proposals", k)
 		}
 	}
 }
@@ -272,6 +313,7 @@ func TestBacktestTaperLearningLoopWithOverlayApplyAndMerge(t *testing.T) {
 			CostUSD:         0.20,
 			SavedUSD:        saved,
 			CostValid:       true,
+			SavingsValid:    true,
 			Generation:      2,
 			EscalationCount: esc,
 			Accepted:        true,
@@ -285,12 +327,13 @@ func TestBacktestTaperLearningLoopWithOverlayApplyAndMerge(t *testing.T) {
 		t.Fatalf("expected non-empty backtest proposals, got %+v", pb)
 	}
 
-	// Verify LLM Suggestion across extended bool/enum/int params merges cleanly and respects clamps/protections.
+	// Verify LLM Suggestion across audited live enum/int params merges cleanly and blocks default-only/unconsumed knobs.
 	mergeValidatedSuggestion(baseCat, &pb, Suggestion{
 		Params: []ParamPatch{
-			{Profile: "pro", Key: "allow_lite_tail", Value: 1, Reason: "test bool patch"},
+			{Profile: "pro", Key: "allow_lite_tail", Value: 1, Reason: "must ignore global_default_only"},
+			{Profile: "pro", Key: "kv_cache_preserved", RawValue: "preserve", Reason: "must ignore unconsumed"},
 			{Profile: "pro", Key: "arbiter_mode", RawValue: "shadow", Reason: "test enum patch"},
-			{Profile: "pro", Key: "switch_cooldown_sec", Value: 999, Reason: "test bounded int clamp"},
+			{Profile: "pro", Key: "cache_ttl_sec", Value: 999, Reason: "test bounded int clamp"},
 			{Profile: "default", Key: "base_rank", Value: 4, Reason: "must ignore default"},
 		},
 	})
@@ -316,14 +359,15 @@ func TestBacktestTaperLearningLoopWithOverlayApplyAndMerge(t *testing.T) {
 	}
 	proAfter := updatedCat.ParamsFor("pro")
 	proBefore := baseCat.ParamsFor("pro")
-	if proAfter.MinConfModel <= proBefore.MinConfModel {
-		t.Fatalf("expected MinConfModel tightened (%d -> %d)", proBefore.MinConfModel, proAfter.MinConfModel)
+	if proAfter.CacheMarginPct <= proBefore.CacheMarginPct {
+		t.Fatalf("expected CacheMarginPct raised (%d -> %d)", proBefore.CacheMarginPct, proAfter.CacheMarginPct)
 	}
-	if proAfter.SwitchCooldownSec-proBefore.SwitchCooldownSec > modeltaper.MaxParamDeltaPerCycle {
-		t.Fatalf("cooldown exceeded MaxParamDeltaPerCycle: %d -> %d", proBefore.SwitchCooldownSec, proAfter.SwitchCooldownSec)
+	if proAfter.CacheTTLSec-proBefore.CacheTTLSec > modeltaper.MaxParamDeltaPerCycle ||
+		proBefore.CacheTTLSec-proAfter.CacheTTLSec > modeltaper.MaxParamDeltaPerCycle {
+		t.Fatalf("CacheTTLSec exceeded MaxParamDeltaPerCycle: %d -> %d", proBefore.CacheTTLSec, proAfter.CacheTTLSec)
 	}
-	if !proAfter.AllowLiteTail || proAfter.ArbiterMode != policy.ModelModeShadow {
-		t.Fatalf("extended bool/enum LLM patches not applied: %+v", proAfter)
+	if proAfter.AllowLiteTail != proBefore.AllowLiteTail || proAfter.ArbiterMode != policy.ModelModeShadow {
+		t.Fatalf("unexpected param mutation result: %+v", proAfter)
 	}
 	if _, ok, err := modeltaper.LoadOverlayBundle(ovPath); err != nil || !ok {
 		t.Fatalf("LoadOverlayBundle failed (ok=%v): %v", ok, err)
@@ -334,4 +378,123 @@ func TestBacktestTaperLearningLoopWithOverlayApplyAndMerge(t *testing.T) {
 		t.Fatalf("updated bundle index invalid: %v", err)
 	}
 	_ = context.Background()
+}
+
+func TestSavingsValidGuard_MissingVsZeroVsNegative(t *testing.T) {
+	cat, err := modeltaper.BuiltinCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	hasBudgetProposal := func(props []ParamProposal) bool {
+		for _, p := range props {
+			if p.Key == "budget_tight_pct" || p.Key == "budget_critical_pct" {
+				return true
+			}
+		}
+		return false
+	}
+
+	// 1. Missing counterfactual savings (SavingsValid=false) MUST NEVER ratchet budget_tight_pct/budget_critical_pct,
+	// even when CostValid=true, Gen1 is low (40%), Escalations are high (50%), and bogus SavedUSD is negative.
+	var missingObs []modeltaper.Observation
+	for i := range 16 {
+		missingObs = append(missingObs, modeltaper.Observation{
+			Head:            "miss-" + string(rune('a'+i)),
+			Profile:         "flash",
+			ObservationKind: modeltaper.ObservationKindTaskOutcome,
+			Action:          policy.ActionKeep,
+			Outcome:         "accept",
+			State:           policy.State{Direction: "down", Category: "model_tier", ContextBin: "medium", CacheState: "cold", RemainingBin: "medium"},
+			CostUSD:         1.50,
+			SavedUSD:        -5.00, // invalid counterfactual must be ignored
+			CostValid:       true,
+			SavingsValid:    false,
+			Generation:      2,
+			EscalationCount: 1,
+			Accepted:        true,
+			Gen1Accepted:    i < 6,
+			Completed:       true,
+		})
+	}
+	pbMissing := ProposeBundle(cat, missingObs, 12, 3)
+	if hasBudgetProposal(pbMissing.Params) {
+		t.Fatalf("SavingsValid=false must NEVER trigger budget ratcheting, got %+v", pbMissing.Params)
+	}
+
+	// 2a. Measured zero savings (SavingsValid=true, SavedUSD=0) with healthy quality must NOT ratchet budget.
+	var zeroHealthyObs []modeltaper.Observation
+	for i := range 16 {
+		zeroHealthyObs = append(zeroHealthyObs, modeltaper.Observation{
+			Head:            "zgood-" + string(rune('a'+i)),
+			Profile:         "flash",
+			ObservationKind: modeltaper.ObservationKindTaskOutcome,
+			Action:          policy.ActionKeep,
+			Outcome:         "accept",
+			State:           policy.State{Direction: "down", Category: "model_tier", ContextBin: "medium", CacheState: "cold", RemainingBin: "medium"},
+			CostUSD:         1.00,
+			SavedUSD:        0.0,
+			CostValid:       true,
+			SavingsValid:    true,
+			Generation:      1,
+			Accepted:        true,
+			Gen1Accepted:    true,
+			Completed:       true,
+		})
+	}
+	pbZeroHealthy := ProposeBundle(cat, zeroHealthyObs, 12, 3)
+	if hasBudgetProposal(pbZeroHealthy.Params) {
+		t.Fatalf("measured zero savings with healthy quality must NOT ratchet budget, got %+v", pbZeroHealthy.Params)
+	}
+
+	// 2b. Measured zero savings (SavingsValid=true, SavedUSD=0) WITH quality/escalation distress DOES ratchet budget.
+	var zeroDistressedObs []modeltaper.Observation
+	for i := range 16 {
+		zeroDistressedObs = append(zeroDistressedObs, modeltaper.Observation{
+			Head:            "zbad-" + string(rune('a'+i)),
+			Profile:         "flash",
+			ObservationKind: modeltaper.ObservationKindTaskOutcome,
+			Action:          policy.ActionKeep,
+			Outcome:         "accept",
+			State:           policy.State{Direction: "down", Category: "model_tier", ContextBin: "medium", CacheState: "cold", RemainingBin: "medium"},
+			CostUSD:         1.00,
+			SavedUSD:        0.0,
+			CostValid:       true,
+			SavingsValid:    true,
+			Generation:      2,
+			EscalationCount: 1,
+			Accepted:        true,
+			Gen1Accepted:    i < 6,
+			Completed:       true,
+		})
+	}
+	pbZeroDistressed := ProposeBundle(cat, zeroDistressedObs, 12, 3)
+	if !hasBudgetProposal(pbZeroDistressed.Params) {
+		t.Fatalf("measured zero savings with low Gen1/escalations should ratchet budget, got %+v", pbZeroDistressed.Params)
+	}
+
+	// 3. Measured negative savings (SavingsValid=true, SavedUSD<0) triggers budget ratcheting even with clean quality.
+	var negHealthyObs []modeltaper.Observation
+	for i := range 16 {
+		negHealthyObs = append(negHealthyObs, modeltaper.Observation{
+			Head:            "neg-" + string(rune('a'+i)),
+			Profile:         "flash",
+			ObservationKind: modeltaper.ObservationKindTaskOutcome,
+			Action:          policy.ActionKeep,
+			Outcome:         "accept",
+			State:           policy.State{Direction: "down", Category: "model_tier", ContextBin: "medium", CacheState: "cold", RemainingBin: "medium"},
+			CostUSD:         1.00,
+			SavedUSD:        -0.25,
+			CostValid:       true,
+			SavingsValid:    true,
+			Generation:      1,
+			Accepted:        true,
+			Gen1Accepted:    true,
+			Completed:       true,
+		})
+	}
+	pbNegHealthy := ProposeBundle(cat, negHealthyObs, 12, 3)
+	if !hasBudgetProposal(pbNegHealthy.Params) {
+		t.Fatalf("measured negative savings must trigger budget ratcheting even when Gen1 is healthy, got %+v", pbNegHealthy.Params)
+	}
 }

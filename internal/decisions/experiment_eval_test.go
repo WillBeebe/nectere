@@ -463,8 +463,87 @@ func TestEvaluateExperiment_WTUConsumedEstPrimaryMetric(t *testing.T) {
 		func(int) bool { return true }, func(int) bool { return true }, func(int) int { return 0 },
 		func(int) float64 { return 0.5 }, func(int) int64 { return 1000 })
 	evNone, err := st.EvaluateExperiment(ctx, "e-wtu-unmeasured", t0.Add(time.Hour))
-	if err != nil || evNone.Action != ExperimentActionHold || evNone.Reason != "inconclusive" || evNone.PValues.WTUConsumedEst != 1.0 {
-		t.Fatalf("unmeasured wtu should hold with p=1: %+v err=%v", evNone, err)
+	if err != nil || evNone.Action != ExperimentActionHold || !strings.HasPrefix(evNone.Reason, "wtu_valid_gate_blocked:") || evNone.PValues.WTUConsumedEst != 1.0 {
+		t.Fatalf("unmeasured wtu should hold via wtu_valid gate with p=1: %+v err=%v", evNone, err)
+	}
+
+	// 6. Q12: wtu_valid >= 80% gate blocks promotion when valid ratio is 75% (30/40)
+	//    even though WTUValidN >= MinTrialsPerArm and savings are statistically significant.
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "e-wtu-gate-75", FlagKey: "f-wtu-gate-75", State: ExperimentStateRunning,
+		TreatmentPct: 50, PrimaryMetric: "wtu_consumed_est",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	seedWTU("e-wtu-gate-75", ArmControl, 30, "anthropic_opus", jitter(1.0, 0.05), false, 0)
+	seedUniformTrials(t, st, "e-wtu-gate-75", ArmControl, 10, 30, t0.UnixNano(), 1,
+		func(int) bool { return true }, func(int) bool { return true }, func(int) int { return 0 },
+		func(int) float64 { return 1.0 }, func(int) int64 { return 1000 })
+	seedWTU("e-wtu-gate-75", ArmTreatment, 40, "anthropic_opus", jitter(0.5, 0.05), false, 0.5)
+	evGate75, err := st.EvaluateExperiment(ctx, "e-wtu-gate-75", t0.Add(time.Hour))
+	if err != nil || evGate75.Action != ExperimentActionHold || !strings.HasPrefix(evGate75.Reason, "wtu_valid_gate_blocked:") {
+		t.Fatalf("75%% wtu_valid coverage must block promotion: %+v err=%v", evGate75, err)
+	}
+
+	// 7. Q12: wtu_valid >= 80% graduation gate blocks bake graduation at 75% valid
+	//    and allows graduation once bake treatment crosses >= 80% valid.
+	bakeStart := t0.Add(2 * time.Hour)
+	if _, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID: "e-wtu-bake-gate", FlagKey: "f-wtu-bake-gate", State: ExperimentStateBaking,
+		TreatmentPct: 100, PrimaryMetric: "wtu_consumed_est",
+		BakeStartedAtNs: bakeStart.UnixNano(),
+		Config: ExperimentConfig{
+			BakeHours:                  1,
+			BakeMinTrials:              20,
+			MinTrialsPerArm:            20,
+			RequireApprovalForGraduate: expBoolPtr(true),
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Pre-bake control arm with 100% valid WTU.
+	seedWTU("e-wtu-bake-gate", ArmControl, 20, "anthropic_opus", jitter(1.0, 0.05), false, 0)
+	// Bake treatment arm with 15 valid + 5 invalid = 75% (< 80%) -> must hold.
+	for i := range 15 {
+		if err := st.RecordExperimentTrial(ctx, ExperimentTrial{
+			TrialID: fmt.Sprintf("e-wtu-bake-gate-v-%d", i), ExperimentID: "e-wtu-bake-gate",
+			Arm: ArmTreatment, SwarmID: "swm-wtu", TaskName: fmt.Sprintf("bake-v-%d", i),
+			Accepted: true, Gen1Accepted: true, DurationMs: 1000,
+			BucketID: "anthropic_opus", WTUConsumedEst: 0.6, WTUValid: true,
+			CreatedAtNs: bakeStart.Add(time.Duration(i+1) * time.Minute).UnixNano(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 5 {
+		if err := st.RecordExperimentTrial(ctx, ExperimentTrial{
+			TrialID: fmt.Sprintf("e-wtu-bake-gate-inv-%d", i), ExperimentID: "e-wtu-bake-gate",
+			Arm: ArmTreatment, SwarmID: "swm-wtu", TaskName: fmt.Sprintf("bake-inv-%d", i),
+			Accepted: true, Gen1Accepted: true, DurationMs: 1000,
+			CreatedAtNs: bakeStart.Add(time.Duration(20+i) * time.Minute).UnixNano(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evBakeBlock, err := st.EvaluateExperiment(ctx, "e-wtu-bake-gate", bakeStart.Add(2*time.Hour))
+	if err != nil || evBakeBlock.Action != ExperimentActionHold || !strings.HasPrefix(evBakeBlock.Reason, "bake_wtu_valid_gate_blocked:") {
+		t.Fatalf("75%% bake wtu_valid must block graduation: %+v err=%v", evBakeBlock, err)
+	}
+	// Add 5 more valid bake trials -> 20/25 = 80.0% valid -> passes graduation gate!
+	for i := range 5 {
+		if err := st.RecordExperimentTrial(ctx, ExperimentTrial{
+			TrialID: fmt.Sprintf("e-wtu-bake-gate-v2-%d", i), ExperimentID: "e-wtu-bake-gate",
+			Arm: ArmTreatment, SwarmID: "swm-wtu", TaskName: fmt.Sprintf("bake-v2-%d", i),
+			Accepted: true, Gen1Accepted: true, DurationMs: 1000,
+			BucketID: "anthropic_opus", WTUConsumedEst: 0.6, WTUValid: true,
+			CreatedAtNs: bakeStart.Add(time.Duration(30+i) * time.Minute).UnixNano(),
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	evBakePass, err := st.EvaluateExperiment(ctx, "e-wtu-bake-gate", bakeStart.Add(2*time.Hour))
+	if err != nil || evBakePass.Action != ExperimentActionAwaitGraduationApproval || evBakePass.ToState != ExperimentStateAwaitingGraduationApproval {
+		t.Fatalf("80%% bake wtu_valid must clear graduation gate: %+v err=%v", evBakePass, err)
 	}
 }
 

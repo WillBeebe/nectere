@@ -429,29 +429,7 @@ func (s *Service) reconcileAmbiguousActionLocked(
 	row OutboxActionRecord,
 ) (contract.ActionResult, bool, error) {
 	lookedUp, found, err := s.actuator.LookupActionResult(ctx, dec.SwarmID, dec.DecisionID, row.ActionID)
-	if err != nil {
-		// Lookup unavailable/unsupported: NEVER blindly retry an ambiguous action!
-		unknownRes := contract.ActionResult{
-			DecisionID: dec.DecisionID,
-			ActionID:   row.ActionID,
-			Status:     contract.ApplyUnknown,
-			Reason:     contract.ReasonUnknownResult,
-			RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
-		}
-		if pErr := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, unknownRes); pErr != nil {
-			return contract.ActionResult{}, false, pErr
-		}
-		return unknownRes, true, nil
-	}
-	if found {
-		norm := normalizeActionResult(dec.DecisionID, row.ActionID, lookedUp, s.nowUTC(dec.Snapshot.ObservedAt))
-		if pErr := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, norm); pErr != nil {
-			return contract.ActionResult{}, false, pErr
-		}
-		return norm, true, nil
-	}
-	// Actuator authoritatively confirmed this ActionID never executed.
-	return contract.ActionResult{}, false, nil
+	return s.reconcileLookupWithMaterLocked(ctx, dec, row, lookedUp, found, err)
 }
 
 func (s *Service) reconcileSwarmLocked(ctx context.Context, swarmID string) (RecoverySummary, error) {

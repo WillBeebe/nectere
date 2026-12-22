@@ -9,13 +9,30 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
 type quotaBurnPostReq struct {
 	BucketID         string  `json:"bucket_id"`
+	Unit             string  `json:"unit,omitempty"`
 	RemainingPct     float64 `json:"remaining_pct"`
 	TotalDeltaPct    float64 `json:"total_delta_pct"`
 	TotalDeltaWTUEst float64 `json:"total_delta_wtu_est"`
+}
+
+type quotaTelemetryHealthProvider interface {
+	QuotaTelemetryHealth() swarm.QuotaTelemetryHealth
+}
+
+func (s *Server) quotaTelemetryHealth() *swarm.QuotaTelemetryHealth {
+	if s == nil || s.cfg.Swarms == nil {
+		return nil
+	}
+	if hp, ok := any(s.cfg.Swarms).(quotaTelemetryHealthProvider); ok {
+		h := hp.QuotaTelemetryHealth()
+		return &h
+	}
+	return nil
 }
 
 func parseTelemetryQueryWindow(q url.Values, defaultLimit int) (sinceNs int64, limit int, errMsg string) {
@@ -148,10 +165,13 @@ func (s *Server) handleTelemetryQuotaCycles(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	filter := decisions.QuotaCycleFilter{
-		BucketID: strings.TrimSpace(q.Get("bucket_id")),
-		Family:   strings.TrimSpace(q.Get("family")),
-		SinceNs:  sinceNs,
-		Limit:    limit,
+		BucketID:       strings.TrimSpace(q.Get("bucket_id")),
+		Family:         strings.TrimSpace(q.Get("family")),
+		ScopeKey:       strings.TrimSpace(q.Get("scope_key")),
+		EvidenceSource: strings.TrimSpace(q.Get("evidence_source")),
+		Confidence:     strings.TrimSpace(q.Get("confidence")),
+		SinceNs:        sinceNs,
+		Limit:          limit,
 	}
 	st, owned, err := s.resolveExperimentStore(false)
 	if err != nil {
@@ -162,9 +182,13 @@ func (s *Server) handleTelemetryQuotaCycles(w http.ResponseWriter, r *http.Reque
 		defer func() { _ = owned.Close() }()
 	}
 	if st == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"cycles": []decisions.QuotaCycleSummary{},
-		})
+		}
+		if h := s.quotaTelemetryHealth(); h != nil {
+			resp["health"] = h
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 	cycles, err := st.ListQuotaCycleSummaries(r.Context(), filter)
@@ -172,9 +196,13 @@ func (s *Server) handleTelemetryQuotaCycles(w http.ResponseWriter, r *http.Reque
 		writeExperimentStoreErr(w, "quota_cycles_list", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"cycles": nonNilSlice(cycles),
-	})
+	}
+	if h := s.quotaTelemetryHealth(); h != nil {
+		resp["health"] = h
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleTelemetryQuotaBurnList(w http.ResponseWriter, r *http.Request) {
@@ -198,9 +226,13 @@ func (s *Server) handleTelemetryQuotaBurnList(w http.ResponseWriter, r *http.Req
 		defer func() { _ = owned.Close() }()
 	}
 	if st == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
+		resp := map[string]any{
 			"ticks": []decisions.QuotaBurnTick{},
-		})
+		}
+		if h := s.quotaTelemetryHealth(); h != nil {
+			resp["health"] = h
+		}
+		writeJSON(w, http.StatusOK, resp)
 		return
 	}
 	ticks, err := st.ListQuotaBurnTicks(r.Context(), filter)
@@ -208,9 +240,13 @@ func (s *Server) handleTelemetryQuotaBurnList(w http.ResponseWriter, r *http.Req
 		writeExperimentStoreErr(w, "quota_burn_list", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"ticks": nonNilSlice(ticks),
-	})
+	}
+	if h := s.quotaTelemetryHealth(); h != nil {
+		resp["health"] = h
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleTelemetryQuotaBurnPost(w http.ResponseWriter, r *http.Request) {
@@ -256,13 +292,38 @@ func (s *Server) handleTelemetryQuotaBurnPost(w http.ResponseWriter, r *http.Req
 		return
 	}
 	nowNs := time.Now().UTC().UnixNano()
+	unit := strings.TrimSpace(req.Unit)
+	if unit == "" {
+		if strings.Contains(strings.ToLower(bucketID), "wtu") || req.TotalDeltaWTUEst != 0 {
+			unit = "WTU"
+		} else {
+			unit = "calls"
+		}
+	} else if strings.EqualFold(unit, "wtu") {
+		unit = "WTU"
+	} else {
+		unit = strings.ToLower(unit)
+	}
+	invalidityReason := "no_local_attribution"
+	if req.TotalDeltaPct > 0 {
+		invalidityReason = "reset_or_upward_delta"
+	}
+	signedResidual := 0.0
+	if unit == "WTU" {
+		signedResidual = req.TotalDeltaWTUEst
+	}
 	tick := decisions.QuotaBurnTick{
 		BucketID:                  bucketID,
+		Unit:                      unit,
+		InvalidityReason:          invalidityReason,
 		TsNs:                      nowNs,
 		RemainingPct:              req.RemainingPct,
 		TotalDeltaPct:             req.TotalDeltaPct,
 		TotalDeltaWTUEst:          req.TotalDeltaWTUEst,
-		UnattributedExternalDelta: req.TotalDeltaWTUEst,
+		KnownLocalDelta:           0,
+		SignedResidual:            signedResidual,
+		UnattributedExternalDelta: 0,
+		CoveragePct:               0,
 		CreatedAtNs:               nowNs,
 	}
 	if err := st.RecordQuotaBurnTick(r.Context(), tick); err != nil {

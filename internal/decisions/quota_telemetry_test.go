@@ -181,16 +181,24 @@ func TestQuotaTelemetry_OvershootsCyclesBurnAndCandidates(t *testing.T) {
 	}
 	approxEq(t, ovSum.TotalWTUEst, 1.4, 1e-9, "overshoot total wtu")
 
-	// 2. Cycle summaries.
+	// 2. Cycle summaries (including additive Phase 1A metadata + filters).
 	for _, cs := range []QuotaCycleSummary{
 		{
-			BucketID: "anthropic_opus", Family: "anthropic", CycleStartNs: 100, CycleEndNs: 1000,
+			BucketID: "anthropic-3p", Family: "anthropic", ScopeKey: "scope-a",
+			CycleStartNs: 100, CycleEndNs: 1000, PrevResetAtNs: 1000, ObservedRolloverNs: 1005,
+			EvidenceSource: "anchor_advance", Confidence: "confirmed", Unit: "WTU",
+			Capacity: 1000.0, CoveragePct: 98.5, SampleAgeSec: 12.0,
+			EpochKey: "scope-a|anthropic-3p|1000", SkippedEpochs: 0,
 			ExpiredUnusedPct: 12.5, ResetToPct: 100.0, MinutesAtOrBelowSoft: 45, MinutesFrozen: 10,
 			Peak5mBurnPct: 8.0, Peak1hBurnPct: 30.0, TimeToFirstFloorHr: 3.25, PaceAreaError: 4.5,
 			SampleCount: 120, CreatedAtNs: 1001,
 		},
 		{
-			BucketID: "google_pro", Family: "google", CycleStartNs: 200, CycleEndNs: 2000,
+			BucketID: "google-pro", Family: "google", ScopeKey: "scope-b",
+			CycleStartNs: 200, CycleEndNs: 2000, PrevResetAtNs: 2000, ObservedRolloverNs: 2010,
+			EvidenceSource: "provider_epoch", Confidence: "confirmed", Unit: "calls",
+			Capacity: 500.0, CoveragePct: 100.0, SampleAgeSec: 5.0,
+			EpochKey: "scope-b|google-pro|2000", SkippedEpochs: 1,
 			ExpiredUnusedPct: 35.0, ResetToPct: 100.0, TimeToFirstFloorHr: -1, SampleCount: 60, CreatedAtNs: 2001,
 		},
 	} {
@@ -198,30 +206,39 @@ func TestQuotaTelemetry_OvershootsCyclesBurnAndCandidates(t *testing.T) {
 			t.Fatalf("RecordQuotaCycleSummary: %v", err)
 		}
 	}
-	cycles, err := st.ListQuotaCycleSummaries(ctx, QuotaCycleFilter{SinceNs: 1500})
-	if err != nil || len(cycles) != 1 || cycles[0].BucketID != "google_pro" || cycles[0].TimeToFirstFloorHr != -1 {
+	cycles, err := st.ListQuotaCycleSummaries(ctx, QuotaCycleFilter{SinceNs: 1500, ScopeKey: "scope-b", Confidence: "confirmed"})
+	if err != nil || len(cycles) != 1 || cycles[0].BucketID != "google-pro" || cycles[0].TimeToFirstFloorHr != -1 ||
+		cycles[0].EvidenceSource != "provider_epoch" || cycles[0].Unit != "calls" || cycles[0].Capacity != 500.0 ||
+		cycles[0].SkippedEpochs != 1 || cycles[0].EpochKey != "scope-b|google-pro|2000" {
 		t.Fatalf("ListQuotaCycleSummaries: %+v err=%v", cycles, err)
 	}
 
-	// 3. Burn ticks.
+	// 3. Burn ticks (including additive native-unit residual fields).
 	for _, tick := range []QuotaBurnTick{
 		{
-			BucketID: "anthropic_opus", TsNs: 1000, RemainingPct: 80.0, TotalDeltaPct: -5.0, TotalDeltaWTUEst: 2.0,
+			BucketID: "anthropic-3p", TsNs: 1000, RemainingPct: 80.0, TotalDeltaPct: -5.0, TotalDeltaWTUEst: 2.0,
 			NectereWorkerWTUDelta: 0.5, NectereVerifierWTUDelta: 1.0, NectereCoordinatorWTUDelta: 0.2,
-			UnattributedExternalDelta: 0.3, ActiveWorkers: 2, ActiveVerifiers: 1, ActiveCoordinators: 1, CreatedAtNs: 1000,
+			UnattributedExternalDelta: 0.3, Unit: "WTU", KnownLocalDelta: 1.7, SignedResidual: 0.3,
+			PendingMembers: 1, ExecutingMembers: 3, InvalidityReason: "", CoveragePct: 95.0,
+			ActiveWorkers: 2, ActiveVerifiers: 1, ActiveCoordinators: 1, CreatedAtNs: 1000,
 		},
 		{
-			BucketID: "anthropic_opus", TsNs: 2000, RemainingPct: 75.0, TotalDeltaPct: -5.0, TotalDeltaWTUEst: 1.0,
+			BucketID: "anthropic-3p", TsNs: 2000, RemainingPct: 75.0, TotalDeltaPct: -5.0, TotalDeltaWTUEst: 1.0,
 			NectereWorkerWTUDelta: 0.8, NectereVerifierWTUDelta: 0.4, NectereCoordinatorWTUDelta: 0.0,
-			UnattributedExternalDelta: -0.2, ActiveWorkers: 1, ActiveVerifiers: 1, ActiveCoordinators: 1, CreatedAtNs: 2000,
+			UnattributedExternalDelta: -0.2, Unit: "WTU", KnownLocalDelta: 1.2, SignedResidual: -0.2,
+			PendingMembers: 0, ExecutingMembers: 2, InvalidityReason: "stale_usage", CoveragePct: 80.0,
+			ActiveWorkers: 1, ActiveVerifiers: 1, ActiveCoordinators: 1, CreatedAtNs: 2000,
 		},
 	} {
 		if err := st.RecordQuotaBurnTick(ctx, tick); err != nil {
 			t.Fatalf("RecordQuotaBurnTick: %v", err)
 		}
 	}
-	ticks, err := st.ListQuotaBurnTicks(ctx, QuotaBurnFilter{BucketID: "anthropic_opus", Limit: 1})
-	if err != nil || len(ticks) != 1 || ticks[0].TsNs != 2000 || ticks[0].UnattributedExternalDelta != -0.2 {
+	ticks, err := st.ListQuotaBurnTicks(ctx, QuotaBurnFilter{BucketID: "anthropic-3p", Limit: 1})
+	if err != nil || len(ticks) != 1 || ticks[0].TsNs != 2000 || ticks[0].UnattributedExternalDelta != -0.2 ||
+		ticks[0].Unit != "WTU" || ticks[0].KnownLocalDelta != 1.2 || ticks[0].SignedResidual != -0.2 ||
+		ticks[0].PendingMembers != 0 || ticks[0].ExecutingMembers != 2 || ticks[0].InvalidityReason != "stale_usage" ||
+		ticks[0].CoveragePct != 80.0 {
 		t.Fatalf("ListQuotaBurnTicks: %+v err=%v", ticks, err)
 	}
 

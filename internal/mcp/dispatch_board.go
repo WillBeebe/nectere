@@ -339,7 +339,7 @@ func parseArtifactDigestItems(raw any, defaultSwarmID string) []artifactDigestRe
 	return out
 }
 
-func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[string]any) (any, string, error) {
+func (e *Executor) dispatchArtifactRead(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {
 	slot := strArg(args, "slot")
 	maxBytes := DefaultArtifactReadMaxBytes
 	if rawMax, hasMax := args["max_bytes"]; hasMax && rawMax != nil {
@@ -367,6 +367,23 @@ func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[s
 	digestItems := parseArtifactDigestItems(args["digests"], explicitTop)
 	singleTask := strArg(args, "task_name")
 	singleDigest := strArg(args, "digest")
+	explicitURI := strArg(args, "uri")
+
+	rawURI := explicitURI
+	if rawURI != "" {
+		if singleTask != "" || singleDigest != "" || len(taskItems) > 0 || len(digestItems) > 0 {
+			return nil, "", errors.New("uri cannot be combined with digest, task_name, digests[], or task_names[]")
+		}
+	} else if len(taskItems) == 0 && len(digestItems) == 0 && singleTask == "" && strings.HasPrefix(strings.ToLower(singleDigest), "nectere://") {
+		rawURI = singleDigest
+	}
+	if rawURI != "" {
+		return e.dispatchArtifactURIRead(ctx, rawURI, offset, maxBytes)
+	}
+
+	if e.Swarms == nil {
+		return nil, "", errors.New("swarm manager unavailable")
+	}
 
 	if len(taskItems) > 0 || len(digestItems) > 0 {
 		if singleTask != "" {
@@ -519,6 +536,85 @@ func (e *Executor) dispatchArtifactRead(swarmID, callerConvID string, args map[s
 		txt += "\n" + formatArtifactDiffMarkdown(diffAtt)
 	}
 	return out, txt, nil
+}
+
+func (e *Executor) dispatchArtifactURIRead(ctx context.Context, rawURI string, offset, maxBytes int) (any, string, error) {
+	if err := validateSupportedArtifactURI(rawURI); err != nil {
+		return nil, "", err
+	}
+	if boundSwarm, isExecScoped := execBoundSwarmFromContext(ctx); isExecScoped {
+		scopedDigest, scopeErr := AuthorizeContextURIForExecToken(rawURI, boundSwarm)
+		if scopeErr != nil {
+			return nil, "", scopeErr
+		}
+		if scopedDigest != "" {
+			if e.Swarms == nil {
+				return nil, "", errors.New("swarm manager unavailable")
+			}
+			fullDigest, raw, err := e.Swarms.GetArtifactResolved(boundSwarm, scopedDigest)
+			if err != nil {
+				return nil, "", err
+			}
+			sliced, trunc := sliceArtifactBytes(raw, offset, maxBytes)
+			out := map[string]any{
+				"uri":        strings.TrimSpace(rawURI),
+				"kind":       "artifact",
+				"swarm_id":   boundSwarm,
+				"digest":     fullDigest,
+				"media_type": "text/markdown",
+				"total_size": len(raw),
+				"size":       len(sliced),
+				"offset":     offset,
+				"truncated":  trunc,
+				"content":    string(sliced),
+			}
+			header := fmt.Sprintf("Verified artifact `sha256:%s` (swarm=`%s`)", fullDigest, boundSwarm)
+			if offset > 0 || trunc {
+				header += fmt.Sprintf(" (%d/%d bytes, offset=%d, truncated=%t)", len(sliced), len(raw), offset, trunc)
+			} else {
+				header += fmt.Sprintf(" (%d bytes)", len(raw))
+			}
+			return out, fmt.Sprintf("%s:\n\n%s", header, string(sliced)), nil
+		}
+	}
+	if e.ContextResolver == nil {
+		return nil, "", errors.New("context URI resolver unavailable")
+	}
+	res, err := e.ContextResolver(ctx, strings.TrimSpace(rawURI))
+	if err != nil {
+		return nil, "", err
+	}
+	resolvedURI := nonEmpty(res.URI, strings.TrimSpace(rawURI))
+	raw := []byte(res.Content)
+	sliced, trunc := sliceArtifactBytes(raw, offset, maxBytes)
+	out := map[string]any{
+		"uri":        resolvedURI,
+		"total_size": len(raw),
+		"size":       len(sliced),
+		"offset":     offset,
+		"truncated":  trunc,
+		"content":    string(sliced),
+	}
+	if res.Kind != "" {
+		out["kind"] = res.Kind
+	}
+	if res.Title != "" {
+		out["title"] = res.Title
+	}
+	if res.MediaType != "" {
+		out["media_type"] = res.MediaType
+	}
+	if len(res.Meta) > 0 {
+		out["meta"] = res.Meta
+	}
+	label := nonEmpty(res.Title, resolvedURI)
+	header := fmt.Sprintf("Resolved context `%s` (%s)", resolvedURI, label)
+	if offset > 0 || trunc {
+		header += fmt.Sprintf(" (%d/%d bytes, offset=%d, truncated=%t)", len(sliced), len(raw), offset, trunc)
+	} else {
+		header += fmt.Sprintf(" (%d bytes)", len(raw))
+	}
+	return out, fmt.Sprintf("%s:\n\n%s", header, string(sliced)), nil
 }
 
 func readTaskDiffAttachment(mgr *swarm.Manager, swarmID, taskName string, maxBytes int) *swarm.ArtifactDiffAttachment {

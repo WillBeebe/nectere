@@ -21,6 +21,11 @@ bin/nectere-compute
 bin/nectere-obligations
 bin/nectere-decisions
 bin/decisionfs
+bin/nectere-voice
+bin/nectere-relay
+bin/nectere-tui
+bin/adaptive-reasoning-replay
+bin/train-targeted-cogitos
 dist/
 site/dist/
 

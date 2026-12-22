@@ -45,10 +45,10 @@ func TestResidentTaperOverrides(t *testing.T) {
 				policy := h.mgr.dynamicModel.effectivePolicyLocked(ls)
 				ls.mu.RUnlock()
 				if backend.Resident != tc.resident || (policy.Mode == TaperModeShadow) != tc.shadow ||
-					policy.StartRoutingEnabled || h.mgr.costRouterSuppressedByTaper(f.id) ||
+					!policy.StartRoutingEnabled || h.mgr.costRouterSuppressedByTaper(f.id) != !tc.shadow ||
 					decisions.CogitamusCostMode() != costMode || decisions.CogitamusShadowOnly() != (tc.controller == "shadow") ||
 					decisions.CogitamusEnabled() != (tc.controller == "1" || tc.controller == "shadow") {
-					t.Fatalf("planner=%q cost=%q %+v: resident=%t mode=%s", planner, cost, tc, backend.Resident, policy.Mode)
+					t.Fatalf("planner=%q cost=%q %+v: resident=%t mode=%s startRouting=%t suppressed=%t", planner, cost, tc, backend.Resident, policy.Mode, policy.StartRoutingEnabled, h.mgr.costRouterSuppressedByTaper(f.id))
 				}
 			}
 		}

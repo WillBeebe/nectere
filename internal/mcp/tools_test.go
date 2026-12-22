@@ -430,3 +430,160 @@ func TestCoWWire_MCPWorkerSpawnWorkspaceOption(t *testing.T) {
 		t.Fatalf("expected WorkspaceCoW member with isolated worktree projection, got %+v", mem)
 	}
 }
+
+func TestToolDefinitionsWithoutMeshUI_AndResourcesForMesh(t *testing.T) {
+	t.Parallel()
+
+	orig := ToolDefinitions()
+	stripped := ToolDefinitionsWithoutMeshUI(orig)
+	if len(stripped) != len(orig) {
+		t.Fatalf("ToolDefinitionsWithoutMeshUI len = %d, want %d", len(stripped), len(orig))
+	}
+
+	byName := func(defs []ToolDef) map[string]ToolDef {
+		m := make(map[string]ToolDef, len(defs))
+		for _, d := range defs {
+			m[d.Name] = d
+		}
+		return m
+	}
+
+	origMap := byName(orig)
+	strippedMap := byName(stripped)
+
+	// Verify ToolDefinitions() was not mutated.
+	origMesh := origMap["nex_federation_peers"]
+	if len(origMesh.Meta) != 5 {
+		t.Fatalf("ToolDefinitions() nex_federation_peers.Meta mutated: got %v", origMesh.Meta)
+	}
+
+	// Verify all five UI metadata keys were removed and Meta is nil/omitted in JSON.
+	strippedMesh := strippedMap["nex_federation_peers"]
+	if strippedMesh.Meta != nil {
+		t.Fatalf("stripped nex_federation_peers.Meta = %v, want nil", strippedMesh.Meta)
+	}
+	wireMesh, err := json.Marshal(strippedMesh)
+	if err != nil {
+		t.Fatalf("marshal stripped nex_federation_peers: %v", err)
+	}
+	var wireObj map[string]any
+	if err := json.Unmarshal(wireMesh, &wireObj); err != nil {
+		t.Fatalf("unmarshal stripped nex_federation_peers: %v", err)
+	}
+	if _, hasMeta := wireObj["_meta"]; hasMeta {
+		t.Fatalf("expected _meta omitted from stripped nex_federation_peers JSON, got %s", string(wireMesh))
+	}
+
+	// Nearest exception: non-UI metadata keys on nex_federation_peers are preserved without mutating input.
+	customTools := []ToolDef{{
+		Name: "nex_federation_peers",
+		Meta: map[string]any{
+			"ui":                         map[string]any{"resourceUri": MCPAppMeshCardURI},
+			"ui/resourceUri":             MCPAppMeshCardURI,
+			"openai/outputTemplate":      MCPAppMeshCardURI,
+			"openai/widgetAccessible":    true,
+			"openai/widgetPrefersBorder": true,
+			"custom/keep":                "preserved",
+		},
+	}}
+	customStripped := ToolDefinitionsWithoutMeshUI(customTools)
+	if customStripped[0].Meta["custom/keep"] != "preserved" || len(customStripped[0].Meta) != 1 {
+		t.Fatalf("expected only custom/keep preserved, got %v", customStripped[0].Meta)
+	}
+	if len(customTools[0].Meta) != 6 {
+		t.Fatalf("input customTools[0].Meta mutated: %v", customTools[0].Meta)
+	}
+
+	// Verify non-mesh UI tools remain intact.
+	for name, wantURI := range map[string]string{
+		"nex_swarm_init":   MCPAppSwarmCardURI,
+		"nex_proof_export": MCPAppProofCardURI,
+	} {
+		uiMap, _ := strippedMap[name].Meta["ui"].(map[string]any)
+		if uiMap["resourceUri"] != wantURI {
+			t.Fatalf("%s lost UI resourceUri: got %v, want %q", name, strippedMap[name].Meta, wantURI)
+		}
+	}
+
+	// Verify ToolDefinitionsListJSONWithOptions for all, coordinator, and worker profiles.
+	parseToolsList := func(raw json.RawMessage) map[string]map[string]any {
+		t.Helper()
+		var payload struct {
+			Tools []map[string]any `json:"tools"`
+		}
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			t.Fatalf("unmarshal tools/list JSON: %v", err)
+		}
+		out := make(map[string]map[string]any, len(payload.Tools))
+		for _, tool := range payload.Tools {
+			name, _ := tool["name"].(string)
+			out[name] = tool
+		}
+		return out
+	}
+
+	for _, profile := range []string{MCPProfileAll, MCPProfileCoordinator} {
+		withMesh := ToolDefinitionsListJSONWithOptions(profile, true)
+		if string(withMesh) != string(ToolDefinitionsListJSONForProfile(profile)) {
+			t.Fatalf("profile=%s includeMeshUI=true mismatch with ToolDefinitionsListJSONForProfile", profile)
+		}
+		withMeshMap := parseToolsList(withMesh)
+		if meta, ok := withMeshMap["nex_federation_peers"]["_meta"].(map[string]any); !ok || meta["ui/resourceUri"] != MCPAppMeshCardURI {
+			t.Fatalf("profile=%s includeMeshUI=true missing mesh UI meta: %v", profile, withMeshMap["nex_federation_peers"]["_meta"])
+		}
+
+		noMesh := ToolDefinitionsListJSONWithOptions(profile, false)
+		noMeshCached := ToolDefinitionsListJSONWithOptions(profile, false)
+		if string(noMesh) != string(noMeshCached) {
+			t.Fatalf("profile=%s includeMeshUI=false cache mismatch", profile)
+		}
+		noMeshMap := parseToolsList(noMesh)
+		if _, exists := noMeshMap["nex_federation_peers"]; !exists {
+			t.Fatalf("profile=%s includeMeshUI=false removed nex_federation_peers tool itself", profile)
+		}
+		if _, hasMeta := noMeshMap["nex_federation_peers"]["_meta"]; hasMeta {
+			t.Fatalf("profile=%s includeMeshUI=false retained _meta on nex_federation_peers: %v", profile, noMeshMap["nex_federation_peers"]["_meta"])
+		}
+		if meta, ok := noMeshMap["nex_swarm_init"]["_meta"].(map[string]any); !ok || meta["ui/resourceUri"] != MCPAppSwarmCardURI {
+			t.Fatalf("profile=%s includeMeshUI=false altered nex_swarm_init _meta: %v", profile, noMeshMap["nex_swarm_init"]["_meta"])
+		}
+	}
+
+	workerWithMesh := parseToolsList(ToolDefinitionsListJSONWithOptions(MCPProfileWorker, true))
+	workerNoMesh := parseToolsList(ToolDefinitionsListJSONWithOptions(MCPProfileWorker, false))
+	if len(workerWithMesh) != len(workerNoMesh) {
+		t.Fatalf("worker profile tool count changed when mesh UI disabled: %d vs %d", len(workerWithMesh), len(workerNoMesh))
+	}
+	if _, exists := workerNoMesh["nex_federation_peers"]; exists {
+		t.Fatalf("worker profile should not expose nex_federation_peers")
+	}
+
+	// Verify MCPAppResourceDefinitionsForMesh and MCPAppResourceDefinitionsListJSONForMesh.
+	allRes := MCPAppResourceDefinitionsForMesh(true)
+	noMeshRes := MCPAppResourceDefinitionsForMesh(false)
+	if len(allRes) != 3 || len(noMeshRes) != 2 {
+		t.Fatalf("unexpected resource counts: all=%d noMesh=%d", len(allRes), len(noMeshRes))
+	}
+	if string(MCPAppResourceDefinitionsListJSONForMesh(true)) != string(MCPAppResourceDefinitionsListJSON()) {
+		t.Fatalf("MCPAppResourceDefinitionsListJSONForMesh(true) != MCPAppResourceDefinitionsListJSON()")
+	}
+
+	var listNoMesh struct {
+		Resources []ResourceDef `json:"resources"`
+	}
+	if err := json.Unmarshal(MCPAppResourceDefinitionsListJSONForMesh(false), &listNoMesh); err != nil {
+		t.Fatalf("unmarshal noMesh resources JSON: %v", err)
+	}
+	if len(listNoMesh.Resources) != 2 {
+		t.Fatalf("noMesh resources JSON count = %d, want 2", len(listNoMesh.Resources))
+	}
+	for _, r := range listNoMesh.Resources {
+		if r.URI == MCPAppMeshCardURI {
+			t.Fatalf("noMesh resources JSON unexpectedly includes %q", MCPAppMeshCardURI)
+		}
+	}
+	// ReadMCPAppResource must continue serving mesh-card.html for historical conversations.
+	if res, err := ReadMCPAppResource(MCPAppMeshCardURI); err != nil || res.URI != MCPAppMeshCardURI || res.Text == "" {
+		t.Fatalf("ReadMCPAppResource(%q) failed: err=%v uri=%q len=%d", MCPAppMeshCardURI, err, res.URI, len(res.Text))
+	}
+}

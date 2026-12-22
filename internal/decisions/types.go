@@ -89,7 +89,8 @@ const (
 	TransportHTTP = "http"
 
 	// EnvActiveHooks selects comma-separated hooks allowed to actuate or emit live advisories
-	// (default: "cost_router,dag_reflex"). Set to "none" or "shadow" to keep
+	// (default: empty/shadow-only; dag_reflex, branch_prune, wake_router, and external
+	// cost_router are retired from defaults). Set to "none" or "shadow" to keep
 	// every hook strictly in shadow mode.
 	EnvActiveHooks = "NECTERE_JEV_ACTIVE_HOOKS"
 	// EnvDAGReflexMinConf overrides DefaultDAGReflexMinConf in (0, 1].

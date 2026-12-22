@@ -21,10 +21,18 @@ type CascadeRequest struct {
 	Role                     string
 	QuotaClass               string
 	CostTier                 string
+	DeclaredCostTier         string
 	ModelProfile             string
+	SwarmID                  string
+	TaskName                 string
+	StartV2Profile           string
+	Phase2Mode               string
+	Phase2ExperimentID       string
+	Phase2Arm                string
 	AvoidCheckpoints         []string
 	OwnedPaths               []string
 	ReadPaths                []string
+	WorkClassStats           []placement.WorkClassStats
 	TaskPurpose              string
 	TaskAcceptance           string
 	CurrentEnum              string
@@ -39,6 +47,9 @@ type CascadeRequest struct {
 	EstCtxTokens             int
 	GraphDifficultyPrior     int
 	DownstreamCount          int
+	QueueReady               int
+	Generation               int
+	DistinctPkgs             int
 	NoWidthDowngrade         bool
 	AllowSpillover           bool
 	StrictPin                bool // take the pinned fast-path even for logical lite aliases (when AllowSpillover is false)
@@ -50,6 +61,9 @@ type CascadeRequest struct {
 	PaceEnvelopeEnabled      bool
 	CallBalanceEnabled       bool
 	MidTaskTaper             bool // true only during post-edit mid-task downward tapering
+	OnCriticalCutVertex      bool
+	IsRework                 bool
+	Phase2E1TreatmentGranted bool
 }
 
 const (
@@ -323,8 +337,9 @@ func decisionFromModel(e *cascadeEvalContext, m lsclient.ModelInfo, alias, opera
 			}
 			if !bv.expired && !bv.resetAt.IsZero() {
 				hoursToReset = max(0.0, bv.resetAt.Sub(e.now).Hours())
-				hoursLeft := placement.ClampUrgencyHorizonHours(bv.resetAt, e.now)
-				targetPacePct = placement.TargetPaceRemainingPct(bv.freezeFloorPct, hoursLeft, DefaultUrgencyHorizonHours, 10.0)
+				windowHours := placement.ResolveWindowHours(bv.meta.Window)
+				hoursLeft := max(0.25, min(windowHours, hoursToReset))
+				targetPacePct = placement.TargetPaceRemainingPct(bv.freezeFloorPct, hoursLeft, windowHours, 10.0)
 			}
 		}
 	} else if m.QuotaKnown {
@@ -810,8 +825,9 @@ func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeP
 	if req.PaceEnvelopeEnabled && !req.RequireStrictCrossFamily &&
 		!strings.EqualFold(strings.TrimSpace(req.CostTier), CostTierCritical) &&
 		primBV != nil && primBV.quotaKnown && !primBV.expired && !primBV.resetAt.IsZero() {
-		hoursLeft := placement.ClampUrgencyHorizonHours(primBV.resetAt, eval.now)
-		targetPace := placement.TargetPaceRemainingPct(primBV.freezeFloorPct, hoursLeft, DefaultUrgencyHorizonHours, 10.0)
+		windowHours := placement.ResolveWindowHours(primBV.meta.Window)
+		hoursLeft := max(0.25, min(windowHours, primBV.resetAt.Sub(eval.now).Hours()))
+		targetPace := placement.TargetPaceRemainingPct(primBV.freezeFloorPct, hoursLeft, windowHours, 10.0)
 		sustainablePace := primBV.quotaPct / hoursLeft
 		behindPace := primBV.quotaPct < targetPace
 		burnSpike := req.Rolling30mBurnPctPerHr > 0 && req.Rolling30mBurnPctPerHr > 2.5*sustainablePace
@@ -961,6 +977,12 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			Note:            "quota_class=zero_token: executable agent bypasses LLM model cascade",
 		}, nil
 	}
+	origDeclaredTier := NormalizeCostTier(nonEmpty(req.DeclaredCostTier, req.CostTier))
+	if origDeclaredTier == "" && isAuto {
+		origDeclaredTier = NormalizeCostTier(effectiveTier)
+	}
+	origNoWidthDowngrade := req.NoWidthDowngrade
+	origHardPinned := req.StrictPin || (req.ExplicitConcreteModel && !req.AllowSpillover)
 	// Pre-claim task_start_router complexity evaluation runs BEFORE resolveCascadeProfile
 	// and Headroom x TTR scoring so strong complexity signals elevate tier and guard against
 	// width/quota demotion below rank 3 whenever primary headroom >= ComplexDemoteFloorPct().
@@ -1129,6 +1151,15 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		explicitCallBalanceOverride := req.CallBalanceEnabled && !hasExplicitTaskSignals && !req.NoWidthDowngrade
 		preserveComplexRank3 := !req.MidTaskTaper && !explicitCallBalanceOverride && isComplexOrCritical && !primDegraded &&
 			(!primBV.quotaKnown || primBV.quotaPct >= complexDemoteFloor) && primRank >= 3
+		p2Cfg := placement.LoadPhase2WindowPolicyConfig()
+		p2Arm := ""
+		if p2Cfg.Mode == placement.Phase2WindowModeCanary && p2Cfg.CanaryPct > 0 {
+			p2Arm = strings.TrimSpace(req.Phase2Arm)
+			if p2Arm == "" {
+				p2Arm = p2Cfg.AssignArm(req.SwarmID, req.TaskName).Arm
+			}
+		}
+		e1WinnerIdx, e1WinnerModel, e1WinnerAlias, e1WinnerReason := -1, lsclient.ModelInfo{}, "", ""
 		for idx := 1; idx < len(profile.opARungs); idx++ {
 			rung := profile.opARungs[idx]
 			cand, ok := eval.modelByEnum(rung.enum)
@@ -1144,7 +1175,12 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 				continue
 			}
 			candRank := prof.inferCostRank(cand.Label, cand.ModelEnum, rung.alias)
-			if preserveComplexRank3 && candRank > 0 && candRank < 3 {
+			candIsFlashNext := prof.isFlashNextBucket(candBV.meta.BucketID)
+			var e1Dec placement.E1ReliefDecision
+			if primIsProNext && candIsFlashNext {
+				e1Dec = evaluatePhase2E1CascadeGrant(eval, req, p2Cfg, p2Arm, origDeclaredTier, origNoWidthDowngrade, origHardPinned, startComp, primModel, primBV, cand, candBV, primRank)
+			}
+			if preserveComplexRank3 && candRank > 0 && candRank < 3 && !e1Dec.Granted {
 				continue
 			}
 			candIsNext := prof.isNextModelBucket(candBV.meta.BucketID)
@@ -1158,30 +1194,42 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 			if !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, candFloor, candRequireSoft, false) {
 				continue
 			}
+			effNoWidthDowngrade := req.NoWidthDowngrade
+			if e1Dec.Granted {
+				effNoWidthDowngrade = false
+			}
 			if !placement.AllowStep7Candidate(placement.Step7GuardInput{
-				PrimIsNext:       primIsNext,
-				PrimIsProNext:    primIsProNext,
-				PrimDegraded:     primDegraded,
-				PrimQuotaKnown:   primBV.quotaKnown,
-				PrimQuotaPct:     primBV.quotaPct,
-				PrimResetAt:      primBV.resetAt,
-				PrimRank:         primRank,
-				CandIsSecondary:  candIsSec,
-				CandIsFlashNext:  prof.isFlashNextBucket(candBV.meta.BucketID),
-				CandQuotaKnown:   candBV.quotaKnown,
-				CandQuotaPct:     candBV.quotaPct,
-				CandResetAt:      candBV.resetAt,
-				CandRank:         candRank,
-				LeadMarginPct:    leadMargin,
-				SoftFloorPct:     softFloor,
-				NoWidthDowngrade: req.NoWidthDowngrade,
-				Now:              eval.now,
+				PrimIsNext:                primIsNext,
+				PrimIsProNext:             primIsProNext,
+				PrimDegraded:              primDegraded,
+				PrimQuotaKnown:            primBV.quotaKnown,
+				PrimQuotaPct:              primBV.quotaPct,
+				PrimResetAt:               primBV.resetAt,
+				PrimRank:                  primRank,
+				CandIsSecondary:           candIsSec,
+				CandIsFlashNext:           candIsFlashNext,
+				CandQuotaKnown:            candBV.quotaKnown,
+				CandQuotaPct:              candBV.quotaPct,
+				CandResetAt:               candBV.resetAt,
+				CandRank:                  candRank,
+				LeadMarginPct:             leadMargin,
+				SoftFloorPct:              softFloor,
+				NoWidthDowngrade:          effNoWidthDowngrade,
+				Phase2E1FlashSurplusGrant: e1Dec.Granted,
+				Now:                       eval.now,
 			}) {
 				continue
+			}
+			if e1Dec.Granted && e1WinnerIdx < 0 {
+				e1WinnerIdx, e1WinnerModel, e1WinnerAlias, e1WinnerReason = idx, cand, rung.alias, e1Dec.Reason
 			}
 			if s := scoreCascadeCandidate(eval, cand, max(1, idx-sameBucketSkipped), req, primFull, primBV.meta.BucketID); s > bestScore {
 				bestScore, bestModel, bestAlias, bestIdx = s, cand, rung.alias, idx
 			}
+		}
+		if e1WinnerIdx > 0 {
+			return stickDecision(eval, req, profile, e1WinnerModel, e1WinnerAlias, "phase2_e1_flash_surplus", true, false,
+				fmt.Sprintf("Phase 2 E1 Flash Next surplus relief promoted %s (%s) over %s (%s)", e1WinnerModel.Label, e1WinnerAlias, primModel.Label, e1WinnerReason)), nil
 		}
 		if bestIdx > 0 {
 			return stickDecision(eval, req, profile, bestModel, bestAlias, "score", true, false,

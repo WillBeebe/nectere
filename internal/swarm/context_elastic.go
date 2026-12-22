@@ -1203,18 +1203,35 @@ func shouldActuateElasticStandalone(
 	conf float64,
 	pendingReviewOrVote bool,
 ) bool {
-	if elasticMode == contextelastic.ModeOff {
+	return shouldActuateElasticStandaloneForMetering(pol, elasticMode, effArm, decisions.MeteringClassCall, role, legacyArm, action, conf, pendingReviewOrVote)
+}
+
+func shouldActuateElasticStandaloneForMetering(
+	pol ContextCompactPolicy,
+	elasticMode contextelastic.Mode,
+	effArm contextelastic.ArmID,
+	metering, role, legacyArm, action string,
+	conf float64,
+	pendingReviewOrVote bool,
+) bool {
+	if pendingReviewOrVote {
+		return false
+	}
+	if elasticMode == contextelastic.ModeOff || elasticMode == contextelastic.ModeShadow {
 		if pol.ElasticArm != "" {
 			if ok, _ := CheckArmAllows(effArm, contextelastic.ActionCompact, false); !ok {
 				return false
 			}
 		}
-		return shouldActuateCompact(pol, role, legacyArm, action, conf)
+		return shouldActuateCompactForMetering(pol, metering, role, legacyArm, action, conf)
 	}
-	if !elasticMode.CanMutate() || pendingReviewOrVote {
+	if !elasticMode.CanMutate() {
 		return false
 	}
 	if role == RoleCoordinator && !pol.AllowCoordinatorActuate {
+		return false
+	}
+	if decisions.NormalizeMeteringClass(metering) == decisions.MeteringClassWTU && !pol.AllowWTUActuate {
 		return false
 	}
 	if ok, _ := CheckArmAllows(effArm, contextelastic.ActionCompact, false); !ok {

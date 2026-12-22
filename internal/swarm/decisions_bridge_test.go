@@ -127,8 +127,12 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 	gotEmpty := mgr.EvaluateCostTier(ctx, "sw-1", decisions.CostRouterInput{TaskName: "t0", CurrentTier: "complex"})
 	wantTrue(t, !gotEmpty.Applied && gotEmpty.Source == "fail_open" && gotEmpty.CostTier == CostTierComplex, "unconfigured mgr: %+v", gotEmpty)
 
-	// Local-first success skips remote evaluator.
+	// Local-first success skips remote evaluator (explicitly enable cost_router hook per Q7).
 	var remoteCalls atomic.Int32
+	enableCostRouter := func(c *decisions.Config) {
+		c.ActiveHooksSet = true
+		c.ActiveHooks = []string{decisions.HookCostRouter}
+	}
 	localRunner := newTestDecisionRunner(t, &mockDecisionTransport{
 		fn: func(context.Context, decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 			return choiceResp("cost_tier", "complex", 0.91, map[string]decisions.Answer{
@@ -136,7 +140,7 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 				"complexity":       {Confidence: 0.80, Score: &decisions.ScoreAnswer{Score: 3.0, MostLikelyLevel: 3}},
 			}), nil
 		},
-	}, nil)
+	}, enableCostRouter)
 	remoteEval := &mockRemoteDecisionEval{
 		fn: func(context.Context, string, decisions.PromptSpec, decisions.ShadowMeta) (decisions.SyncDecisionResult, string, error) {
 			remoteCalls.Add(1)
@@ -157,7 +161,7 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 		fn: func(context.Context, decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 			return decisions.CreateDecisionResponse{}, decisions.ErrDecisionsUnavailable
 		},
-	}, nil)
+	}, enableCostRouter)
 	mgr.SetDecisionsRunner(errRunner)
 	gotRemote := mgr.EvaluateCostTier(ctx, "sw-1", decisions.CostRouterInput{TaskName: "t2", Purpose: "Read README", CurrentTier: "standard"})
 	wantTrue(t, gotRemote.Applied && gotRemote.CostTier == CostTierTrivial && gotRemote.Source == "remote:peer-remote" && gotRemote.Peer == "peer-remote", "remote fallback: %+v", gotRemote)
@@ -168,7 +172,7 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 		fn: func(context.Context, decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 			return choiceResp("cost_tier", "galaxy_brain", 0.99, nil), nil
 		},
-	}, nil)
+	}, enableCostRouter)
 	mgr.SetDecisionsRunner(badChoiceRunner)
 	gotBad := mgr.EvaluateCostTier(ctx, "sw-1", decisions.CostRouterInput{TaskName: "t3", CurrentTier: "standard"})
 	wantTrue(t, !gotBad.Applied && gotBad.Source == "fail_open" && gotBad.CostTier == CostTierStandard, "invalid tier: %+v", gotBad)
@@ -180,6 +184,7 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 			return decisions.CreateDecisionResponse{}, callCtx.Err()
 		},
 	}, func(c *decisions.Config) {
+		enableCostRouter(c)
 		c.CostRouterTimeout = 60 * time.Millisecond
 	})
 	mgr.SetDecisionsRunner(slowRunner)
@@ -210,7 +215,7 @@ func TestDecisionsBridge_EvaluateCostTier_LocalRemoteAndFailOpen(t *testing.T) {
 	wantEq(t, shadowSeen.Load(), int32(1), "shadow request should still be submitted")
 
 	// Non-fast local transport (Stubby) delegates to remote when present, else shadow_only.
-	stubbyRunner := newTestDecisionRunner(t, decisions.NewStubbyTransport(decisions.StubbyConfig{StubbyBin: "/nonexistent-stubby"}), nil)
+	stubbyRunner := newTestDecisionRunner(t, decisions.NewStubbyTransport(decisions.StubbyConfig{StubbyBin: "/nonexistent-stubby"}), enableCostRouter)
 	mgr.SetDecisionsRunner(stubbyRunner)
 	gotStubbyRemote := mgr.EvaluateCostTier(ctx, "sw-1", decisions.CostRouterInput{TaskName: "t6", CurrentTier: "standard"})
 	wantTrue(t, gotStubbyRemote.Applied && gotStubbyRemote.CostTier == CostTierTrivial && gotStubbyRemote.Source == "remote:peer-remote", "stubby remote fallback: %+v", gotStubbyRemote)
@@ -247,6 +252,8 @@ func TestDecisionsBridge_TriggerDAGReflexAsync_GatingAndBoardAdvisory(t *testing
 			}), nil
 		},
 	}, func(c *decisions.Config) {
+		c.ActiveHooksSet = true
+		c.ActiveHooks = []string{decisions.HookDAGReflex}
 		c.DAGReflexMinConf = 0.70
 	})
 	f.mgr.SetDecisionsRunner(r)

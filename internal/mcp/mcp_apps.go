@@ -183,16 +183,33 @@ func defaultMCPAppMeta() map[string]any {
 	}
 }
 
+func marshalResourceListJSON(resources []ResourceDef) json.RawMessage {
+	raw, err := json.Marshal(struct {
+		Resources []ResourceDef `json:"resources"`
+	}{Resources: resources})
+	if err != nil {
+		return json.RawMessage(`{"resources":[]}`)
+	}
+	return json.RawMessage(raw)
+}
+
 var (
 	cachedMCPAppResourceDefs  = sync.OnceValue(buildMCPAppResourceDefinitions)
 	cachedMCPAppResourcesJSON = sync.OnceValue(func() json.RawMessage {
-		raw, err := json.Marshal(struct {
-			Resources []ResourceDef `json:"resources"`
-		}{Resources: cachedMCPAppResourceDefs()})
-		if err != nil {
-			return json.RawMessage(`{"resources":[]}`)
+		return marshalResourceListJSON(cachedMCPAppResourceDefs())
+	})
+	cachedMCPAppResourceDefsNoMesh = sync.OnceValue(func() []ResourceDef {
+		all := cachedMCPAppResourceDefs()
+		out := make([]ResourceDef, 0, len(all))
+		for _, r := range all {
+			if r.URI != MCPAppMeshCardURI {
+				out = append(out, r)
+			}
 		}
-		return json.RawMessage(raw)
+		return out
+	})
+	cachedMCPAppResourcesJSONNoMesh = sync.OnceValue(func() json.RawMessage {
+		return marshalResourceListJSON(cachedMCPAppResourceDefsNoMesh())
 	})
 )
 
@@ -204,6 +221,24 @@ func MCPAppResourceDefinitions() []ResourceDef {
 // MCPAppResourceDefinitionsListJSON returns the pre-marshaled {"resources":[...]} payload.
 func MCPAppResourceDefinitionsListJSON() json.RawMessage {
 	return cachedMCPAppResourcesJSON()
+}
+
+// MCPAppResourceDefinitionsForMesh returns SEP-1865 inline UI resources exposed
+// by nectere-mcp, omitting MCPAppMeshCardURI when includeMesh is false.
+func MCPAppResourceDefinitionsForMesh(includeMesh bool) []ResourceDef {
+	if includeMesh {
+		return cachedMCPAppResourceDefs()
+	}
+	return cachedMCPAppResourceDefsNoMesh()
+}
+
+// MCPAppResourceDefinitionsListJSONForMesh returns the pre-marshaled
+// {"resources":[...]} payload, omitting MCPAppMeshCardURI when includeMesh is false.
+func MCPAppResourceDefinitionsListJSONForMesh(includeMesh bool) json.RawMessage {
+	if includeMesh {
+		return cachedMCPAppResourcesJSON()
+	}
+	return cachedMCPAppResourcesJSONNoMesh()
 }
 
 func buildMCPAppResourceDefinitions() []ResourceDef {

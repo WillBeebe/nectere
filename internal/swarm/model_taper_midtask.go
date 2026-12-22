@@ -1260,11 +1260,8 @@ func (c *dynamicModelController) resolveMidTaskSwitchCompact(
 	}
 	effArm := EffectiveContextElasticArm(compactPol, key.swarmID, key.taskName)
 	piggybackArmAllowed := true
-	if elasticMode != contextelastic.ModeOff || compactPol.ElasticArm != "" {
+	if elasticMode.CanMutate() || compactPol.ElasticArm != "" {
 		piggybackArmAllowed, _ = CheckArmAllows(effArm, contextelastic.ActionCompact, true)
-		if elasticMode != contextelastic.ModeOff && !elasticMode.CanMutate() {
-			piggybackArmAllowed = false
-		}
 	}
 	if !piggybackArmAllowed {
 		return false, ""

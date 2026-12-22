@@ -173,7 +173,7 @@ func TestNexSwarmInit_DynamicModelPolicy_PartialPreservesDefaultsAndABMode(t *te
 	if dmp.TreatmentPct != 50 {
 		t.Fatalf("TreatmentPct = %d, want 50", dmp.TreatmentPct)
 	}
-	if !dmp.SafeStepGate || dmp.StartRoutingEnabled || !dmp.GraphPropagationEnabled || !dmp.ParentMidTaskComlinkEnabled ||
+	if !dmp.SafeStepGate || !dmp.StartRoutingEnabled || !dmp.GraphPropagationEnabled || !dmp.ParentMidTaskComlinkEnabled ||
 		!dmp.CacheBreakEvenGate || !dmp.SingleJumpOnCacheBust || !dmp.CrossTierEscalation || dmp.EscalationAllRoles {
 		t.Fatalf("expected default bools preserved, got safe_step_gate=%t start_routing=%t graph_propagation=%t parent_mid_task_comlink=%t cache_break_even=%t single_jump=%t cross_tier=%t escalation_all_roles=%t",
 			dmp.SafeStepGate, dmp.StartRoutingEnabled, dmp.GraphPropagationEnabled, dmp.ParentMidTaskComlinkEnabled,

@@ -185,6 +185,7 @@ Weighted token usage version 1 uses the quota sampler's input plus output tokens
 | `SoftP95DurationIncreasePct` | `25.0` | Soft guardrail: step down on >=25% p95 duration increase |
 | `MinWinCostSavedPct` | `2.0` | Minimum cost savings required for `trimmed_mean_cost_usd` win |
 | `MinWinAcceptLiftPP` | `0.02` | Minimum acceptance lift required for `accept_rate` / `gen1_accept_rate` win |
+| `MinWTUValidRatio` | `0.80` | Minimum `wtu_valid` trial coverage (`WTUValidN / N >= 80%`) required for WTU-primary experiments to promote or graduate |
 | `RequireApprovalForGraduate` | `true` | Gate `graduated` behind `awaiting_graduation_approval` human sign-off |
 
 ### Pure-Go Sequential Evaluation (`internal/decisions/experiment_eval.go`)
@@ -197,12 +198,12 @@ Weighted token usage version 1 uses the quota sampler's input plus output tokens
   1. Non-active states (`draft`, `paused`, `graduated`, `rolled_back`, `killed`) -> `hold`.
   2. Compute full `stats`, `srm`, mSPRT p-values (`accept_rate`, `gen1_accept_rate`, `cost_usd`, `duration_ms`, `wtu_consumed_est`), and `epoch_drift_warning` (`currentEpoch > exp.RuntimeEpoch || stats.MultiEpoch`).
   3. **Hard guardrails** (checked **before** cooldown once both arms `>= max(10, MinTrialsPerArm/2)`, or during baking vs. pre-bake control) -> immediate `kill` (`to_pct=0`, `to_state=killed`).
-  4. **Baking / awaiting_graduation_approval** (at `100%`): evaluates trials since `bake_started_at_ns`; checks hard guardrails; once elapsed `>= BakeHours` and `bakeStats.Treatment.N >= BakeMinTrials`, emits `await_graduation_approval` (when `RequireApprovalForGraduate=true`) or `graduate`.
+  4. **Baking / awaiting_graduation_approval** (at `100%`): evaluates trials since `bake_started_at_ns`; checks hard guardrails; once elapsed `>= BakeHours` and `bakeStats.Treatment.N >= BakeMinTrials`, enforces the `wtu_valid >= 80%` (`MinWTUValidRatio`) coverage gate for WTU-primary experiments (`bake_wtu_valid_gate_blocked` if below threshold), then emits `await_graduation_approval` (when `RequireApprovalForGraduate=true`) or `graduate`.
   5. **Cooldown hysteresis** (for `ramp_up`, `ramp_down`, `start_bake`; never blocks `kill`): returns `hold` (`cooldown_active`) if `now - last_transition_at < CooldownSec`.
   6. **Soft guardrails** (both arms `>= MinTrialsPerArm`): steps down one rung in `RampSteps` (`ramp_down`), or `roll_back` (`rolled_back`) if at or below lowest rung.
   7. **SRM block:** `srm.Detected` holds promotions (`srm_detected`).
   8. **Minimum sample gate:** `hold` (`insufficient_samples`) until both arms reach `MinTrialsPerArm`.
-  9. **Sequential promotion:** if `p < MSPRTAlpha` on `primary_metric` with positive lift/savings and no guardrail degradation, promotes to the next rung in `RampSteps` (`ramp_up`) or enters `baking` at `100%` (`start_bake`).
+  9. **Sequential promotion:** for WTU-primary experiments, first enforces `wtu_valid >= 80%` (`MinWTUValidRatio`) on both arms (`wtu_valid_gate_blocked` if below threshold); then if `p < MSPRTAlpha` on `primary_metric` with positive lift/savings and no guardrail degradation, promotes to the next rung in `RampSteps` (`ramp_up`) or enters `baking` at `100%` (`start_bake`).
   10. Otherwise -> `hold` (`inconclusive`).
 
 ---
@@ -224,19 +225,17 @@ go run ./internal/faribuild/cmd/farigen -auto -check \
   -manifest internal/decisions/experiment_schedule.fari.gen.json -v
 ```
 
-### Active & Staged Experiments (Only #1 Is Live)
-
-Currently **only `exp-3p-verifier-tiering` is live (`running` at `50%`)**; the remaining 6 experiments are staged in `draft` at `50%`:
+### Active, Promoted, Staged & Killed Experiments (v2.1.0 Q7–Q9)
 
 | Experiment ID | Flag Key | Layer (Mode) | Slice | Primary Metric | Scheduled State |
 |---|---|---|---|---|---|
-| `exp-3p-verifier-tiering` | `3p_verifier_tiering` | `verification` (`exclusive`) | `[0, 100)`* | `wtu_consumed_est` | **`running` (`50%`)** when `now_sec >= 1797552000` (2026-12-18T00:00:00Z), else `draft` |
-| `exp-wtu-ver-rotate-2` | `wtu_verifier_rotate_2` | `verifier_lifecycle` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | `draft` (`50%`) |
-| `exp-3p-pace-envelope` | `3p_pace_envelope` | `quota_pacing` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | `draft` (`50%`) |
-| `exp-gemini-call-balance` | `gemini_call_balance` | `cascade_scoring` (`orthogonal`) | `[0, 100)` | `trimmed_mean_cost_usd` | `draft` (`50%`) |
-| `exp-dual-google-verify-std` | `dual_google_verify_std` | `verification` (`exclusive`) | `[50, 100)` | `wtu_consumed_est` | `draft` (`50%`, exclusive with #1) |
-| `exp-free-flash-precheck` | `flash_precheck_witness` | `verify_staging` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | `draft` (`50%`) |
-| `exp-fari-candidate-emit` | `fari_candidate_telemetry` | `code_hygiene` (`orthogonal`) | `[0, 100)` | `trimmed_mean_cost_usd` | `draft` (`50%`) |
+| `exp-3p-verifier-tiering` | `3p_verifier_tiering` | `verification` (`exclusive`) | `[0, 100)`* | `wtu_consumed_est` | **`running` (`50%`)** held (Q9) when `now_sec >= 1797552000`, else `draft` |
+| `exp-wtu-ver-rotate-2` | `wtu_verifier_rotate_2` | `verifier_lifecycle` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | **`running` (`100%`)** promoted (Q8; threshold=2) when `now_sec >= 1797580800`, else `draft` |
+| `exp-3p-pace-envelope` | `3p_pace_envelope` | `quota_pacing` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | **`killed` (`0%`)** (Q7) |
+| `exp-gemini-call-balance` | `gemini_call_balance` | `cascade_scoring` (`orthogonal`) | `[0, 100)` | `trimmed_mean_cost_usd` | **`killed` (`0%`)** (Q7) |
+| `exp-dual-google-verify-std` | `dual_google_verify_std` | `verification` (`exclusive`) | `[50, 100)` | `wtu_consumed_est` | `draft` (`50%`, exclusive with #1; ready post-WTU fix, Q9) |
+| `exp-free-flash-precheck` | `flash_precheck_witness` | `verify_staging` (`orthogonal`) | `[0, 100)` | `wtu_consumed_est` | **`running` (`50%`)** held (Q9) when `now_sec >= 1797580800`, else `draft` |
+| `exp-fari-candidate-emit` | `fari_candidate_telemetry` | `code_hygiene` (`orthogonal`) | `[0, 100)` | `trimmed_mean_cost_usd` | **`running` (`100%`)** promoted (Q8) when `now_sec >= 1797580800`, else `draft` |
 
 *\*Exclusive-layer note: narrow `exp-3p-verifier-tiering` to `[0, 50)` before enabling `exp-dual-google-verify-std` (`[50, 100)`) concurrently.*
 

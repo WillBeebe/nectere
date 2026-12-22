@@ -157,6 +157,21 @@ func ToolDefinitionsListJSON() json.RawMessage {
 	return cachedToolsListJSON()
 }
 
+func cachedProfileToolListJSON(key string, build func() []ToolDef) json.RawMessage {
+	profileListJSONMu.RLock()
+	if raw, ok := profileListJSONCache[key]; ok {
+		profileListJSONMu.RUnlock()
+		return raw
+	}
+	profileListJSONMu.RUnlock()
+
+	raw := marshalToolListJSON(build())
+	profileListJSONMu.Lock()
+	profileListJSONCache[key] = raw
+	profileListJSONMu.Unlock()
+	return raw
+}
+
 // ToolDefinitionsListJSONForProfile returns the cached {"tools":[...]} JSON payload
 // filtered for the given NECTERE_MCP_PROFILE.
 func ToolDefinitionsListJSONForProfile(profile string) json.RawMessage {
@@ -164,18 +179,48 @@ func ToolDefinitionsListJSONForProfile(profile string) json.RawMessage {
 	if norm == MCPProfileAll {
 		return cachedToolsListJSON()
 	}
-	profileListJSONMu.RLock()
-	if raw, ok := profileListJSONCache[norm]; ok {
-		profileListJSONMu.RUnlock()
-		return raw
-	}
-	profileListJSONMu.RUnlock()
+	return cachedProfileToolListJSON(norm, func() []ToolDef {
+		return ToolDefinitionsForProfile(norm)
+	})
+}
 
-	raw := marshalToolListJSON(ToolDefinitionsForProfile(norm))
-	profileListJSONMu.Lock()
-	profileListJSONCache[norm] = raw
-	profileListJSONMu.Unlock()
-	return raw
+// ToolDefinitionsWithoutMeshUI returns a shallow copy of tools with inline MCP
+// App UI metadata stripped from nex_federation_peers when mesh is unconfigured.
+func ToolDefinitionsWithoutMeshUI(tools []ToolDef) []ToolDef {
+	out := make([]ToolDef, len(tools))
+	copy(out, tools)
+	for i := range out {
+		if out[i].Name != "nex_federation_peers" || len(out[i].Meta) == 0 {
+			continue
+		}
+		meta := make(map[string]any, len(out[i].Meta))
+		for k, v := range out[i].Meta {
+			switch k {
+			case "ui", "ui/resourceUri", "openai/outputTemplate", "openai/widgetAccessible", "openai/widgetPrefersBorder":
+				continue
+			}
+			meta[k] = v
+		}
+		if len(meta) == 0 {
+			out[i].Meta = nil
+		} else {
+			out[i].Meta = meta
+		}
+	}
+	return out
+}
+
+// ToolDefinitionsListJSONWithOptions returns the cached {"tools":[...]} payload
+// for profile, stripping nex_federation_peers MCP App UI metadata when
+// includeMeshUI is false.
+func ToolDefinitionsListJSONWithOptions(profile string, includeMeshUI bool) json.RawMessage {
+	if includeMeshUI {
+		return ToolDefinitionsListJSONForProfile(profile)
+	}
+	norm := NormalizeMCPProfile(profile)
+	return cachedProfileToolListJSON(norm+"|nomeshui", func() []ToolDef {
+		return ToolDefinitionsWithoutMeshUI(ToolDefinitionsForProfile(norm))
+	})
 }
 
 // ResolveSchemaNode resolves a JSON Schema node against root["$defs"], flattening
@@ -1135,12 +1180,13 @@ func buildToolDefinitions() []ToolDef {
 		},
 		{
 			Name:        "nex_artifact_read",
-			Description: "Read and SHA-256 verify one or a batch (task_names[]/digests[]) of task artifacts with optional slot and offset/max_bytes slicing.",
+			Description: "Read and SHA-256 verify one or a batch (task_names[]/digests[]) of task artifacts, or resolve a Nectere context/draft/entity URI (uri), with optional slot and offset/max_bytes slicing.",
 			InputSchema: obj(map[string]any{
 				"swarm_id":       str("Swarm ID"),
-				"digest":         str("64-hex SHA-256 digest or 12+ prefix"),
+				"digest":         str("64-hex SHA-256 digest, 12+ prefix, or nectere:// URI"),
 				"task_name":      str("Task name to read artifact for"),
 				"slot":           str("Output slot (default primary)"),
+				"uri":            str("Optional context/draft/entity URI (e.g. nectere://context/<swarm_id>/<tier>[@<seq>] or nectere://draft/<id>)"),
 				"task_names":     taskNameOrItemSchema,
 				"digests":        digestOrItemSchema,
 				"max_bytes":      intP("Max bytes per artifact (default 65536; -1 unbounded)"),

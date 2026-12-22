@@ -41,7 +41,10 @@ func TestDAGReflex_ReportWorkWitnessReviewAndBlackboard_PopulatesKahnDepthAndDDP
 		},
 	}
 
-	runner := newTestJevRunner(t, tr)
+	runner := newTestDecisionRunner(t, tr, func(c *decisions.Config) {
+		c.ActiveHooksSet = true
+		c.ActiveHooks = []string{decisions.HookCostRouter, decisions.HookDAGReflex}
+	})
 	defer func() { _ = runner.Close() }()
 
 	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
@@ -195,7 +198,10 @@ func TestDAGReflex_ChildSwarmKahnDepthDistinctFromLineageDepth(t *testing.T) {
 		},
 	}
 
-	runner := newTestJevRunner(t, tr)
+	runner := newTestDecisionRunner(t, tr, func(c *decisions.Config) {
+		c.ActiveHooksSet = true
+		c.ActiveHooks = []string{decisions.HookCostRouter, decisions.HookDAGReflex}
+	})
 	defer func() { _ = runner.Close() }()
 
 	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
@@ -306,6 +312,8 @@ func TestDAGReflex_ShouldMutateGating_SuppressesFalseAllowsTrueAndOmitted(t *tes
 			}
 		},
 	}, func(c *decisions.Config) {
+		c.ActiveHooksSet = true
+		c.ActiveHooks = []string{decisions.HookDAGReflex}
 		c.DAGReflexMinConf = 0.70
 	})
 	f.mgr.SetDecisionsRunner(r)

@@ -342,7 +342,7 @@
 
     const meshPolicy = effectiveMeshPlacementPolicy(getMeshPlacementPolicy());
 
-    if (!mesh.configured && !mesh.hasAuthError) {
+    if (!mesh.configured) {
       if (badge) {
         badge.className = 'mesh-badge tnum hidden';
         badge.textContent = '';

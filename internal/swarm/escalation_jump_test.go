@@ -429,6 +429,8 @@ func TestSpawn_MultiFileConcurrencyR3R4AndWidthNoDowngrade(t *testing.T) {
 			f := h.initSwarm("conv-spawn-"+name, "Spawn "+name, "Spawn width>=6 concurrency test", func(r *InitSwarmRequest) {
 				r.AutoSettle = true
 				r.AutoDispatch = boolPtr(false)
+				// Test static spawn-cascade width>=6 downgrade without Q8 task_start_router claim step-up.
+				r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) { p.StartRoutingEnabled = false })
 			})
 			f.tasks(
 				CreateTaskRequest{
@@ -444,7 +446,7 @@ func TestSpawn_MultiFileConcurrencyR3R4AndWidthNoDowngrade(t *testing.T) {
 					ReadPaths: []string{"internal/comlinkbridge/**"}, ReadOnly: true,
 				},
 				CreateTaskRequest{
-					Name: "cplx_nonconc", Purpose: "Refactor UI layout",
+					Name: "cplx_nonconc", Purpose: "Redesign UI layout",
 					CostTier: CostTierComplex, OwnedPaths: []string{"internal/ui/**"},
 				},
 				CreateTaskRequest{
@@ -516,6 +518,7 @@ func TestSpawn_MultiFileConcurrencyR3R4AndWidthNoDowngrade(t *testing.T) {
 			f2 := h.initSwarm("conv-spawn-ctl-"+name, "Spawn Ctl "+name, "Batch control", func(r *InitSwarmRequest) {
 				r.AutoSettle = true
 				r.AutoDispatch = boolPtr(false)
+				r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) { p.StartRoutingEnabled = false })
 			})
 			f2.tasks(
 				CreateTaskRequest{Name: "pconc_1", Purpose: "Consensus lock-free batch 1", OwnedPaths: []string{"pkg/c/**"}},

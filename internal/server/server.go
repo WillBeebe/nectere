@@ -202,6 +202,9 @@ type (
 		interactiveWakes   *InteractiveWakeHub
 		snapshotCache      *swarmSnapshotCache
 		swarmListCache     cachedSwarmList
+		contextIndexCache  contextIndexCacheState
+		contextIndexGen    atomic.Uint64
+		contextDraftCache  *contextPlanDraftCache
 		bbVersion          atomic.Uint64
 		healthStatsMu      sync.Mutex
 		healthStatsCached  bool
@@ -279,9 +282,31 @@ func New(cfg Config) *Server {
 	s := &Server{
 		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
 		events: newEventHub(), interactiveWakes: interactiveWakes,
-		snapshotCache: newSwarmSnapshotCache(defaultSwarmSnapshotCacheSize),
-		staticAssets:  buildStaticAssets(),
-		worktrees:     cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
+		snapshotCache:     newSwarmSnapshotCache(defaultSwarmSnapshotCacheSize),
+		contextDraftCache: newContextPlanDraftCache(),
+		staticAssets:      buildStaticAssets(),
+		worktrees:         cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
+	}
+	if m := s.cfg.MCP; m != nil && m.ContextResolver == nil {
+		m.ContextResolver = func(ctx context.Context, rawURI string) (mcp.ContextURIResolution, error) {
+			content, title, mediaType, meta, err := s.resolveContextURI(ctx, rawURI)
+			if err != nil {
+				return mcp.ContextURIResolution{}, err
+			}
+			kind, _ := meta["kind"].(string)
+			resolvedURI, _ := meta["uri"].(string)
+			if resolvedURI == "" {
+				resolvedURI = strings.TrimSpace(rawURI)
+			}
+			return mcp.ContextURIResolution{
+				URI:       resolvedURI,
+				Kind:      kind,
+				Title:     title,
+				MediaType: mediaType,
+				Content:   content,
+				Meta:      meta,
+			}, nil
+		}
 	}
 	s.hookTurnsCtx, s.stopHookTurns = context.WithCancel(context.Background())
 	if cfg.BuildBroker != nil {
@@ -302,6 +327,7 @@ func New(cfg Config) *Server {
 			cfg.Swarms.SetFariRecorder(s.recordings)
 		}
 		cfg.Swarms.SetChangeListener(func(swarmID string, boardSeq uint64) {
+			s.contextIndexGen.Add(1)
 			s.snapshotCache.evictSwarmBefore(swarmID, boardSeq)
 			s.invalidateSwarmListCacheCoalesced(swarmID, boardSeq)
 			isMeta := strings.HasPrefix(swarmID, "_") || strings.HasPrefix(swarmID, "workspace:")
@@ -319,7 +345,10 @@ func New(cfg Config) *Server {
 		}
 	}
 	if cfg.Manager != nil {
-		cfg.Manager.SetChangeListener(s.events.PublishRun)
+		cfg.Manager.SetChangeListener(func(runID, status string) {
+			s.contextIndexGen.Add(1)
+			s.events.PublishRun(runID, status)
+		})
 	}
 	s.routes()
 	return s
@@ -403,6 +432,10 @@ func (s *Server) Close() {
 	}
 	if s.snapshotCache != nil {
 		s.snapshotCache.clear()
+	}
+	s.invalidateContextIndexCache()
+	if s.contextDraftCache != nil {
+		s.contextDraftCache.clear()
 	}
 	s.invalidateSwarmListCache()
 	s.wtMu.Lock()
@@ -673,6 +706,7 @@ func (s *Server) routes() {
 				return nil, err
 			}
 			s.invalidateSwarmListCache()
+			s.invalidateContextIndexCache()
 			return swarmOutcomeResponse(m, out, r), nil
 		})},
 		{"POST /api/swarms/{id}/members/{name}/kill", swarmPostHandler(s, true, false, "", func(ctx context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req struct{ Force bool }) (any, error) {
@@ -691,6 +725,7 @@ func (s *Server) routes() {
 				return nil, err
 			}
 			s.invalidateSwarmListCache()
+			s.invalidateContextIndexCache()
 			return swarmOutcomeResponse(m, out, r), nil
 		})},
 		{"POST /api/swarms/{id}/tasks/{name}/skip", swarmPostHandler(s, true, true, "skip_task", func(_ context.Context, m *swarm.Manager, snap *swarm.SwarmSnapshot, r *http.Request, req skipTaskReq) (any, error) {
@@ -776,6 +811,11 @@ func (s *Server) routes() {
 				Branch: req.Branch, CommitSHA: req.CommitSHA, ArtifactRef: req.ArtifactRef,
 			})
 		})},
+		{"GET /api/context/index", s.handleContextIndex},
+		{"GET /api/context/plan-draft", s.handleContextPlanDrafts},
+		{"GET /api/context/plan-draft/{id}", s.handleContextPlanDraftByID},
+		{"GET /api/context/packages", s.handleContextPackagesList},
+		{"GET /api/context/packages/{swarm_id}/{tier}", s.handleContextPackageDetail},
 		{"POST /api/mcp/call", s.handleMCPCall},
 		{"POST /api/hooks/session-start", s.handleHookSessionStart},
 		{"POST /api/hooks/pre-invocation", s.handleHookPreInvocation},

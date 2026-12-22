@@ -107,7 +107,10 @@ func TestCreateTasksBatch_UntaggedCostRoutingStrictlyUpwardOnly(t *testing.T) {
 						}
 						return choiceResp("cost_tier", resolvePrediction(txt), 0.93, nil), nil
 					},
-				}, nil)
+				}, func(cfg *decisions.Config) {
+					cfg.ActiveHooksSet = true
+					cfg.ActiveHooks = []string{decisions.HookCostRouter}
+				})
 				h.mgr.SetDecisionsRunner(runner)
 			case "remote_evaluator":
 				h.mgr.SetRemoteDecisionEvaluator(&mockRemoteDecisionEval{
@@ -126,7 +129,10 @@ func TestCreateTasksBatch_UntaggedCostRoutingStrictlyUpwardOnly(t *testing.T) {
 					fn: func(context.Context, decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 						return decisions.CreateDecisionResponse{}, decisions.ErrDecisionsUnavailable
 					},
-				}, nil)
+				}, func(cfg *decisions.Config) {
+					cfg.ActiveHooksSet = true
+					cfg.ActiveHooks = []string{decisions.HookCostRouter}
+				})
 				h.mgr.SetDecisionsRunner(failRunner)
 				h.mgr.SetRemoteDecisionEvaluator(&mockRemoteDecisionEval{
 					fn: func(_ context.Context, _ string, _ decisions.PromptSpec, meta decisions.ShadowMeta) (decisions.SyncDecisionResult, string, error) {
@@ -271,6 +277,9 @@ func TestCreateTasksBatch_UntaggedCostRoutingPreservesModesAndEvaluateCostTierAP
 		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetDecisionsRunner(shadowRunner)
+		offPol := DefaultDynamicModelPolicy()
+		offPol.Mode = TaperModeOff
+		h.mgr.SetDynamicModelPolicy(&offPol)
 		f := h.initSwarm("conv-coord-cr-shadow", "Cost Routing Shadow Only", "Verify shadow-only mode does not apply tier")
 
 		created, err := h.mgr.CreateTasksBatch(f.id, f.coordConv, []CreateTaskRequest{
@@ -292,7 +301,10 @@ func TestCreateTasksBatch_UntaggedCostRoutingPreservesModesAndEvaluateCostTierAP
 			fn: func(context.Context, decisions.CreateDecisionRequest) (decisions.CreateDecisionResponse, error) {
 				return choiceResp("cost_tier", CostTierTrivial, 0.94, nil), nil
 			},
-		}, nil)
+		}, func(cfg *decisions.Config) {
+			cfg.ActiveHooksSet = true
+			cfg.ActiveHooks = []string{decisions.HookCostRouter}
+		})
 		h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 		defer h.mgr.Close()
 		h.mgr.SetDecisionsRunner(runner)

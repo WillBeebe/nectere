@@ -724,6 +724,7 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 						blockGen = curTask.Generation
 					}
 				}
+				prevEnumRaw, prevLabelRaw, prevReqRaw := curMem.ModelEnum, curMem.ModelLabel, curMem.ModelRequested
 				nextMem, adaptErr := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 					Expected:        lifecycle.ObserveMemberModel(curMem),
 					Kind:            kind,
@@ -740,6 +741,9 @@ func (c *dynamicModelController) commitMidTaskSwitch(
 				})
 				if adaptErr == nil && nextMem != nil {
 					curMem = nextMem
+					if c.mgr != nil {
+						c.mgr.OnExperimentModelSwitchLocked(ls, curTask, curMem, prevEnumRaw, prevLabelRaw, prevReqRaw, commitNow)
+					}
 					newTaperSwitches = curMem.TaperSwitches
 					ls.aggregate.Touch(commitNow)
 					ls.dirtySet.MarkMember(in.normMem)

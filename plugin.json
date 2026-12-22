@@ -1,7 +1,7 @@
 {
   "name": "nectere",
   "displayName": "Nectere",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "category": "agents",
   "description": "Run coordinated multi-agent swarms directly inside Antigravity. Launch parallel agents on dynamic graphs that rewrite mid-flight, collaborate in one shared codebase with surgical worktree fallback on file collisions, verify work with independent cross-family reviewers, and optionally stretch swarms across multiple machines over Comlink.",
   "author": {
@@ -43,13 +43,48 @@
             "context-serve"
           ],
           "persistent": true,
-          "debounceMs": 200,
+          "debounceMs": 100,
           "options": [
             "multi-word"
           ],
           "uriPatterns": [
-            "^nectere://(?:swarm|peer|dag|workspace)/[A-Za-z0-9._:/-]+$",
-            "^sidecar://nectere/dag_runner(?:/[^\\s]*)?$"
+            "^nectere://(?:swarm|task|accord|member|blackboard|artifact|peer|dag|run|workspace|worktree|agent)/[A-Za-z0-9._:/~%+@-]+(?:#[^\\s]*)?$",
+            "^sidecar://nectere/dag_runner(?:/[^\\s]*)?$",
+            "^http://(?:127\\.0\\.0\\.1|localhost):\\d+/\\?(?:[^\\s]*&)?swarm=[A-Za-z0-9._-]+(?:&[^\\s]*)?$"
+          ]
+        },
+        "nplan": {
+          "trigger": "nplan",
+          "label": "Nectere Plan",
+          "command": [
+            "${PLUGIN_ROOT}/bin/dag-ctl",
+            "context-serve",
+            "--mode=plan"
+          ],
+          "persistent": true,
+          "debounceMs": 100,
+          "options": [
+            "multi-word"
+          ],
+          "uriPatterns": [
+            "^nectere://draft/[A-Za-z0-9._:/~%+@-]+(?:#[^\\s]*)?$"
+          ]
+        },
+        "ncontext": {
+          "trigger": "ncontext",
+          "label": "Nectere Context",
+          "command": [
+            "${PLUGIN_ROOT}/bin/dag-ctl",
+            "context-serve",
+            "--mode=context"
+          ],
+          "persistent": true,
+          "debounceMs": 100,
+          "options": [
+            "multi-word"
+          ],
+          "uriPatterns": [
+            "^nectere://context/[A-Za-z0-9._:/~%+@-]+(?:#[^\\s]*)?$"
           ]
         }
       }

@@ -293,6 +293,15 @@ func (b *mcpBridge) autoDaemonEnabled() bool {
 	return shouldAutoStartDaemon()
 }
 
+func (b *mcpBridge) comlinkConfigured() bool {
+	cfgFn := comlinkbridge.ConfigFromEnv
+	if b != nil && b.comlinkConfigFn != nil {
+		cfgFn = b.comlinkConfigFn
+	}
+	_, ok := cfgFn()
+	return ok
+}
+
 func inferPluginRoot(host string) string {
 	if strings.TrimSpace(host) == "" {
 		host = daemon.ResolveHost("")
@@ -902,14 +911,14 @@ func (b *mcpBridge) handleRequestContext(ctx context.Context, req rpcRequest) rp
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  mcp.ToolDefinitionsListJSONForProfile(b.effectiveMCPProfile()),
+			Result:  mcp.ToolDefinitionsListJSONWithOptions(b.effectiveMCPProfile(), b.comlinkConfigured()),
 		}
 
 	case "resources/list":
 		return rpcResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  mcp.MCPAppResourceDefinitionsListJSON(),
+			Result:  mcp.MCPAppResourceDefinitionsListJSONForMesh(b.comlinkConfigured()),
 		}
 
 	case "resources/read":

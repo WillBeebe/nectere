@@ -742,7 +742,7 @@ smoke-package: validate
 	$(DIST_STAGE)/bin/fides --version
 	NECTERE_SMOKE_PLUGIN_ROOT="$(abspath $(DIST_STAGE))" GOCACHE=$(GOCACHE) go test -count=1 ./internal/mcp -run '^TestPackaged(Fari5Conversation|Witness(Review|PendingReviewResumesAfterRestart)|BrokeredVerifyWorkerLaunchAndRestart)$$'
 
-OVERLAY_BINS := dag-ctl fides nectere-guides nectere-tapers nectere-ext nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute nectere-obligations nectere-voice
+OVERLAY_BINS := dag-ctl fides nectere-guides nectere-tapers nectere-fari-gateway nectere-ext nectere-mcp nectere-hook nectere-gate-witness nectere-proof-verifier nectere-pacer nectere-budget-treasurer nectere-liveness-detector nectere-actuator nectere-mesh-broker nectere-event-sentinel nectere-exec nectere-compute nectere-obligations nectere-voice
 
 overlay-dev: build
 	@test -n "$(OVERLAY_DIR)" || { echo "ERROR: OVERLAY_DIR is required (e.g. make overlay-dev OVERLAY_DIR=/path/to/overlay)" >&2; exit 1; }

@@ -651,13 +651,20 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 	defer func() { _ = runner.Close() }()
 	// Keep async Jev hook telemetry on a separate runner so background SubmitPrompt
 	// calls from jevOnCreateTasksBatch cannot race with synchronous calls counting.
-	jevRunner := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
+	jevRunner := newTestDecisionRunner(t, defaultJevAnswerTransport(nil, nil), func(c *decisions.Config) {
+		c.ActiveHooksSet = true
+		c.ActiveHooks = []string{decisions.HookCostRouter, decisions.HookDAGReflex}
+	})
 	defer func() { _ = jevRunner.Close() }()
 
 	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
 	h.mgr.SetDecisionsRunner(runner)
 	h.mgr.SetJevRunner(jevRunner)
+	taperOff := DefaultDynamicModelPolicy()
+	taperOff.Mode = TaperModeOff
+	taperOff.StartRoutingEnabled = false
+	h.mgr.SetDynamicModelPolicy(&taperOff)
 	f := h.initSwarm("conv-coord-cr", "Active Cost Router", "Test active cost_router routing")
 	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true when taper off")
 
@@ -708,10 +715,17 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true when StartRoutingEnabled=false")
 
 	h.mgr.SetDynamicModelPolicy(nil)
-	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true after policy cleared")
+	// Q8: default DynamicModelPolicy has Mode=active and StartRoutingEnabled=true,
+	// so clearing back to defaults suppresses external cost_router.
+	wantTrue(t, !h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier false under Q8 default StartRoutingEnabled=true")
+	h.mgr.SetDynamicModelPolicy(&taperOff)
+	wantTrue(t, h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier true when taper explicitly off")
 
 	// 3. Slow transport (stubby without FallbackDecider) skips blocking sync calls.
-	slowRunner := newTestJevRunner(t, decisions.NewStubbyTransport(decisions.StubbyConfig{StubbyBin: "/nonexistent-stubby"}))
+	slowRunner := newTestDecisionRunner(t, decisions.NewStubbyTransport(decisions.StubbyConfig{StubbyBin: "/nonexistent-stubby"}), func(c *decisions.Config) {
+		c.ActiveHooksSet = true
+		c.ActiveHooks = []string{decisions.HookCostRouter}
+	})
 	defer func() { _ = slowRunner.Close() }()
 	h.mgr.SetJevRunner(slowRunner)
 	wantTrue(t, !h.mgr.CanJevRouteCostTier(f.id), "CanJevRouteCostTier false for slow transport without fallback")
@@ -740,6 +754,8 @@ func TestJevRouteCostTiers_ActiveFallbackSlowSkipAndTaperCoexistence(t *testing.
 	var fallbackCalls atomic.Int32
 	cfgFB := decisions.DefaultConfig(t.TempDir())
 	cfgFB.Mode = decisions.ModeShadow
+	cfgFB.ActiveHooksSet = true
+	cfgFB.ActiveHooks = []string{decisions.HookCostRouter}
 	cfgFB.DBPath = filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
 	cfgFB.ABSampleRate = 0
 	cfgFB.FallbackModel = cfgFB.Model

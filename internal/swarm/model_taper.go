@@ -362,8 +362,11 @@ func (m *Manager) taperBackendLocked(ls *liveSwarm) (decisions.TaperBackend, str
 	resident := decisions.UseResidentTaper((m.dynamicModel != nil && m.dynamicModel.residentDefault.Load()) ||
 		(ls != nil && ls.aggregate.Hydrated() && ls.aggregate.Planner() == PlannerCogitamus))
 	runner, source := m.taperRunnerLocked(ls)
-	if resident && source == "" {
+	if source == "" {
 		source = m.classifySwarmDecisionTrafficLocked(ls)
+	}
+	if isNonLiveDecisionSource(source) && runner == nil {
+		return decisions.TaperBackend{}, source
 	}
 	return decisions.TaperBackend{Resident: resident, Runner: runner}, source
 }

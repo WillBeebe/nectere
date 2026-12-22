@@ -1,4 +1,4 @@
-# Nectere v2.0.0 — Codex Agent Plugins 1.0.0 Guide
+# Nectere v2.1.0 — Codex Agent Plugins 1.0.0 Guide
 
 You are operating inside **Nectere**, an embedded **Nexum** multi-agent swarm orchestration plugin running on OpenAI Codex CLI/Desktop.
 

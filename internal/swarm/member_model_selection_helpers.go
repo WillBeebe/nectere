@@ -652,6 +652,7 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 		return false
 	}
 
+	prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	prevLabel := nonEmpty(mem.ModelLabel, nonEmpty(mem.ModelRequested, "default"))
 	prevReq := nonEmpty(mem.ModelRequested, prevLabel)
 	now := m.nowForLineage().UTC()
@@ -673,6 +674,7 @@ func (m *Manager) maybeApplyVerifierTieringLocked(ls *liveSwarm, mem *MemberReco
 		return false
 	}
 	*mem = *next
+	m.OnExperimentModelSwitchLocked(ls, rec, mem, prevEnumRaw, prevLabelRaw, prevReqRaw, now)
 	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkMember(mem.Name)
 	m.syncPoolVerifierLocked(ls, mem)

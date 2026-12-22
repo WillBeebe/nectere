@@ -43,6 +43,24 @@ type Replay struct {
 	TotalCostUSD    float64 `json:"total_cost_usd,omitempty"`
 	TotalSavedUSD   float64 `json:"total_saved_usd,omitempty"`
 	CostValidN      int     `json:"cost_valid_n,omitempty"`
+	SavingsValidN   int     `json:"savings_valid_n,omitempty"`
+}
+
+// SwitchReplay summarizes separated trial switch observations without
+// duplicating trial-level outcome or cost accounting.
+type SwitchReplay struct {
+	Profile        string  `json:"profile"`
+	Direction      string  `json:"direction"`
+	SwitchKind     string  `json:"switch_kind"`
+	Action         string  `json:"action"`
+	Pair           string  `json:"pair,omitempty"`
+	Category       string  `json:"category"`
+	CacheState     string  `json:"cache_state"`
+	Count          int     `json:"count"`
+	CachePreserved int     `json:"cache_preserved"`
+	CacheBusted    int     `json:"cache_busted"`
+	TotalCostUSD   float64 `json:"total_cost_usd,omitempty"`
+	TotalSavedUSD  float64 `json:"total_saved_usd,omitempty"`
 }
 
 // PairReplay summarizes warm KV-cache survival counts for one directional pair.
@@ -90,12 +108,105 @@ func (c *Catalog) ReplayDir(root, pin string) ([]Replay, []PairReplay, error) {
 	return c.ReplayObservations(obs), c.ReplayPairs(obs), nil
 }
 
-// ReplayObservations aggregates obs against c without mutating c.
+// PartitionObservations separates mixed observations into task-level outcomes
+// (including legacy combined receipts), switch events, and pure KV probes.
+func PartitionObservations(obs []Observation) (taskOutcomes, switches, kvProbes []Observation) {
+	for _, o := range obs {
+		switch {
+		case o.ObservationKind == ObservationKindSwitch:
+			switches = append(switches, o)
+		case o.ObservationKind == ObservationKindKV || o.Outcome == ObservationKindKV:
+			kvProbes = append(kvProbes, o)
+		default:
+			taskOutcomes = append(taskOutcomes, o)
+		}
+	}
+	return taskOutcomes, switches, kvProbes
+}
+
+// ReplayObservations aggregates task-outcome obs against c without mutating c.
 func (c *Catalog) ReplayObservations(obs []Observation) []Replay {
 	return c.ReplayObservationsWithMin(obs, MinimumSamples)
 }
 
-// ReplayObservationsWithMin aggregates obs using minSamples as the threshold.
+// ReplaySwitches aggregates separated switch observations by profile,
+// direction, switch_kind, action, pair, category, and cache_state.
+func (c *Catalog) ReplaySwitches(obs []Observation) []SwitchReplay {
+	type key struct {
+		profile, dir, switchKind, action, pair, cat, cacheState string
+	}
+	rows := make(map[key]*SwitchReplay)
+	var keys []key
+	for _, o := range obs {
+		if o.ObservationKind != ObservationKindSwitch {
+			continue
+		}
+		dir := o.State.Direction
+		if dir == "" {
+			dir = "unknown"
+		}
+		k := key{
+			profile:    o.Profile,
+			dir:        dir,
+			switchKind: o.SwitchKind,
+			action:     o.Action,
+			pair:       o.Pair,
+			cat:        o.State.Category,
+			cacheState: o.State.CacheState,
+		}
+		r := rows[k]
+		if r == nil {
+			r = &SwitchReplay{
+				Profile:    k.profile,
+				Direction:  k.dir,
+				SwitchKind: k.switchKind,
+				Action:     k.action,
+				Pair:       k.pair,
+				Category:   k.cat,
+				CacheState: k.cacheState,
+			}
+			rows[k] = r
+			keys = append(keys, k)
+		}
+		r.Count++
+		if o.CachePreserved != nil {
+			if *o.CachePreserved {
+				r.CachePreserved++
+			} else {
+				r.CacheBusted++
+			}
+		}
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		a, b := keys[i], keys[j]
+		if a.profile != b.profile {
+			return a.profile < b.profile
+		}
+		if a.dir != b.dir {
+			return a.dir < b.dir
+		}
+		if a.switchKind != b.switchKind {
+			return a.switchKind < b.switchKind
+		}
+		if a.action != b.action {
+			return a.action < b.action
+		}
+		if a.pair != b.pair {
+			return a.pair < b.pair
+		}
+		if a.cat != b.cat {
+			return a.cat < b.cat
+		}
+		return a.cacheState < b.cacheState
+	})
+	out := make([]SwitchReplay, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, *rows[k])
+	}
+	return out
+}
+
+// ReplayObservationsWithMin aggregates task-outcome obs using minSamples as the threshold.
 func (c *Catalog) ReplayObservationsWithMin(obs []Observation, minSamples int) []Replay {
 	if minSamples <= 0 {
 		minSamples = MinimumSamples
@@ -107,7 +218,8 @@ func (c *Catalog) ReplayObservationsWithMin(obs []Observation, minSamples int) [
 	rows := make(map[key]*Replay)
 	var ordered []*Replay
 	for _, o := range obs {
-		if o.Outcome == "kv_observed" || !o.State.Valid() {
+		if o.Outcome == ObservationKindKV || o.ObservationKind == ObservationKindKV ||
+			o.ObservationKind == ObservationKindSwitch || !o.State.Valid() {
 			continue
 		}
 		k := key{o.Profile, o.Revision, o.Action, o.State}
@@ -136,6 +248,9 @@ func (c *Catalog) ReplayObservationsWithMin(obs []Observation, minSamples int) [
 		if o.CostValid {
 			r.CostValidN++
 			r.TotalCostUSD += o.CostUSD
+		}
+		if o.SavingsValid {
+			r.SavingsValidN++
 			r.TotalSavedUSD += o.SavedUSD
 		}
 		switch {

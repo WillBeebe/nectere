@@ -234,3 +234,162 @@ func TestPerFamilyHardFloorAndReserveRamp(t *testing.T) {
 		t.Fatal("expected single 429 at 0.8% <= 1.0% to bypass stickiness")
 	}
 }
+
+func TestResolveWindowHours(t *testing.T) {
+	cases := []struct {
+		window string
+		want   float64
+	}{
+		{window: "20h", want: 20.0},
+		{window: "24h", want: 24.0},
+		{window: "12h", want: 12.0},
+		{window: " 30m ", want: 0.5},
+		{window: "1d", want: 24.0},
+		{window: "", want: DefaultUrgencyHorizonHours},
+		{window: "invalid", want: DefaultUrgencyHorizonHours},
+		{window: "0h", want: DefaultUrgencyHorizonHours},
+		{window: "-4h", want: DefaultUrgencyHorizonHours},
+	}
+	for _, tc := range cases {
+		if got := ResolveWindowHours(tc.window); math.Abs(got-tc.want) > 1e-9 {
+			t.Fatalf("ResolveWindowHours(%q) = %v, want %v", tc.window, got, tc.want)
+		}
+	}
+}
+
+func TestStep7GuardInput_StructLayoutAndPhase2E1Bypass(t *testing.T) {
+	t.Run("pointer before scalar layout", func(t *testing.T) {
+		var hasPtr func(reflect.Type) bool
+		hasPtr = func(typ reflect.Type) bool {
+			switch typ.Kind() {
+			case reflect.Pointer, reflect.UnsafePointer, reflect.Slice, reflect.Map, reflect.String, reflect.Chan, reflect.Func, reflect.Interface:
+				return true
+			case reflect.Array:
+				return hasPtr(typ.Elem())
+			case reflect.Struct:
+				for i := range typ.NumField() {
+					if hasPtr(typ.Field(i).Type) {
+						return true
+					}
+				}
+			}
+			return false
+		}
+		rt := reflect.TypeOf(Step7GuardInput{})
+		seenScalar := false
+		for i := range rt.NumField() {
+			f := rt.Field(i)
+			if !hasPtr(f.Type) {
+				seenScalar = true
+			} else if seenScalar {
+				t.Fatalf("Step7GuardInput field %s (%s) contains pointer after scalar field", f.Name, f.Type)
+			}
+		}
+	})
+
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	t.Run("default false preserves Guard 2 percentage veto", func(t *testing.T) {
+		in := Step7GuardInput{
+			PrimIsProNext:   true,
+			PrimQuotaKnown:  true,
+			PrimQuotaPct:    80,
+			PrimResetAt:     now.Add(10 * time.Hour),
+			PrimRank:        3,
+			CandIsFlashNext: true,
+			CandQuotaKnown:  true,
+			CandQuotaPct:    60,
+			CandResetAt:     now.Add(5 * time.Hour),
+			CandRank:        2,
+			SoftFloorPct:    4,
+			Now:             now,
+		}
+		if AllowStep7Candidate(in) {
+			t.Fatal("expected Guard 2 to block Pro Next -> Flash Next when Flash Next <= Pro Next and grant is false")
+		}
+	})
+
+	t.Run("grant bypasses only Guard 2 percentage veto outside near-reset window", func(t *testing.T) {
+		in := Step7GuardInput{
+			PrimIsProNext:             true,
+			PrimQuotaKnown:            true,
+			PrimQuotaPct:              80,
+			PrimResetAt:               now.Add(10 * time.Hour),
+			PrimRank:                  3,
+			CandIsFlashNext:           true,
+			CandQuotaKnown:            true,
+			CandQuotaPct:              60,
+			CandResetAt:               now.Add(5 * time.Hour),
+			CandRank:                  2,
+			SoftFloorPct:              4,
+			Now:                       now,
+			Phase2E1FlashSurplusGrant: true,
+		}
+		if !AllowStep7Candidate(in) {
+			t.Fatal("expected Phase2E1FlashSurplusGrant to bypass Guard 2 percentage veto outside near-reset window")
+		}
+	})
+
+	t.Run("grant preserves Pro near-reset protection", func(t *testing.T) {
+		in := Step7GuardInput{
+			PrimIsProNext:             true,
+			PrimQuotaKnown:            true,
+			PrimQuotaPct:              80,
+			PrimResetAt:               now.Add(2 * time.Hour),
+			PrimRank:                  3,
+			CandIsFlashNext:           true,
+			CandQuotaKnown:            true,
+			CandQuotaPct:              60,
+			CandResetAt:               now.Add(5 * time.Hour),
+			CandRank:                  2,
+			SoftFloorPct:              4,
+			Now:                       now,
+			Phase2E1FlashSurplusGrant: true,
+		}
+		if AllowStep7Candidate(in) {
+			t.Fatal("expected Pro Next near-reset protection (<=3h) to block despite Phase2E1FlashSurplusGrant")
+		}
+	})
+
+	t.Run("grant preserves Guard 3 NoWidthDowngrade", func(t *testing.T) {
+		in := Step7GuardInput{
+			PrimIsProNext:             true,
+			PrimQuotaKnown:            true,
+			PrimQuotaPct:              80,
+			PrimResetAt:               now.Add(10 * time.Hour),
+			PrimRank:                  3,
+			CandIsFlashNext:           true,
+			CandQuotaKnown:            true,
+			CandQuotaPct:              60,
+			CandResetAt:               now.Add(5 * time.Hour),
+			CandRank:                  2,
+			SoftFloorPct:              4,
+			NoWidthDowngrade:          true,
+			Now:                       now,
+			Phase2E1FlashSurplusGrant: true,
+		}
+		if AllowStep7Candidate(in) {
+			t.Fatal("expected NoWidthDowngrade to still block R3->R2 despite Phase2E1FlashSurplusGrant")
+		}
+	})
+
+	t.Run("grant preserves Guard 1 secondary veto", func(t *testing.T) {
+		in := Step7GuardInput{
+			PrimIsNext:                true,
+			PrimQuotaKnown:            true,
+			PrimQuotaPct:              80,
+			PrimResetAt:               now.Add(10 * time.Hour),
+			CandIsSecondary:           true,
+			CandQuotaKnown:            true,
+			CandQuotaPct:              60,
+			CandResetAt:               now.Add(10 * time.Hour),
+			LeadMarginPct:             5,
+			SoftFloorPct:              4,
+			Now:                       now,
+			Phase2E1FlashSurplusGrant: true,
+		}
+		if AllowStep7Candidate(in) {
+			t.Fatal("expected Guard 1 to still block secondary off healthy Next despite Phase2E1FlashSurplusGrant")
+		}
+	})
+}

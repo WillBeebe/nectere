@@ -61,7 +61,10 @@ func TestCreateTasksBatch_CostRouterTaperGuard(t *testing.T) {
 					calls.Add(1)
 					return choiceResp("cost_tier", CostTierCritical, 0.92, nil), nil
 				},
-			}, nil)
+			}, func(cfg *decisions.Config) {
+				cfg.ActiveHooksSet = true
+				cfg.ActiveHooks = []string{decisions.HookCostRouter}
+			})
 
 			h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 			defer h.mgr.Close()

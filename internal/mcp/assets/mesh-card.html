@@ -12,6 +12,10 @@
   .peer-slot-warn { color: var(--color-text-warning, var(--fb-warn-fg)); font-weight: 600; }
   .peer-slot-err { color: var(--color-text-danger, var(--fb-err-fg)); font-weight: 600; }
   .nc-note-err { color: var(--color-text-danger, var(--fb-err-fg)); font-size: 12px; }
+  .nc-card[data-configured="false"] > .nc-body { border-top: none; }
+  .nc-card[data-configured="false"] .h-metrics { gap: 8px; }
+  .nc-card[data-configured="false"] .h-metrics > .pill { padding: 1px 8px; border-right: 1px solid var(--c-bd2); }
+  .nc-card[data-configured="false"] .h-metrics > span:last-child { white-space: normal; }
 </style>
 </head>
 <body>
@@ -283,11 +287,13 @@
     }
 
     if (result.isError && (!sc || typeof sc !== "object")) {
+      lastRenderSig = "";
       syncAutoRefresh(false);
       appHost.contentEl.innerHTML = '<section class="nc-card"><div class="nc-body"><div class="alert-box err"><strong>Mesh Error</strong><div>' + esc(textFallback || "Peer query failed") + "</div></div></div></section>";
       return appHost.scheduleSizeReport();
     }
     if (!sc || typeof sc !== "object" || (!("configured" in sc) && !Array.isArray(sc.peers))) {
+      lastRenderSig = "";
       syncAutoRefresh(false);
       appHost.contentEl.innerHTML = textFallback
         ? '<section class="nc-card"><div class="nc-body"><pre class="text-fallback">' + esc(textFallback) + "</pre></div></section>"
@@ -311,9 +317,21 @@
     const liveActive = configured && bridgeState !== "unavailable";
     syncAutoRefresh(configured && bridgeState !== "unavailable");
     const peersSig = peers.slice(0, PEER_ROW_CAP).map((p) => p ? [p.peer_short_id || p.peer_number || "", p.state || "", p.online ? 1 : 0, p.eligible ? 1 : 0, p.free_slots || 0, p.rtt_ms || 0, p.ineligible_reason || ""].join(":") : "").join(",");
-    const renderSig = [configured ? 1 : 0, bridgeState, reconnectAttempt, lastError, totalCount, onlineCount, eligibleCount, sc.local_active_workers || 0, sc.local_free_slots ?? "", selectedPolicy, progressStyle, meshOpen ? 1 : 0, peersSig].join("|");
+    const renderSig = [configured ? 1 : 0, result.isError ? 1 : 0, result.isError ? textFallback : "", bridgeState, reconnectAttempt, lastError, totalCount, onlineCount, eligibleCount, sc.local_active_workers || 0, sc.local_free_slots ?? "", selectedPolicy, progressStyle, meshOpen ? 1 : 0, peersSig].join("|");
     if (renderSig === lastRenderSig && appHost.contentEl.firstChild) return;
     lastRenderSig = renderSig;
+
+    if (!configured) {
+      appHost.contentEl.innerHTML =
+        '<section class="nc-card" data-configured="false">' +
+        (result.isError && textFallback
+          ? '<div class="nc-body"><div class="alert-box err"><strong>Error</strong><div>' + esc(textFallback) + "</div></div></div>"
+          : "") +
+        '<div class="nc-body"><div class="h-metrics">' +
+        pillHTML("unconfigured", "") +
+        "<span>Comlink federation is not configured on this daemon (0 peers).</span></div></div></section>";
+      return appHost.scheduleSizeReport();
+    }
 
     let totalFree = 0, totalMax = 0, bestRTT = 0, gitRefCount = 0, freshCount = 0, staleCount = 0;
     const nowMs = Date.now();
@@ -493,6 +511,7 @@
     appName: "nectere-mesh-card",
     appVersion: "2.0.0",
     refreshTool: "nex_federation_peers",
+    minHeight: 40,
     getRefreshArgs: (_res, inp) => Object.assign({}, inp || {}),
     buildContextPayload,
     onRenderLoading: renderLoading,

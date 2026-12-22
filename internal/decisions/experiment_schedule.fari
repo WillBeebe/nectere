@@ -1,10 +1,9 @@
 fari 2
-# Cryptographically hash-pinned experiment schedule for Nectere.
-# exp-3p-verifier-tiering is live at 50% for now_sec >= 1797552000 (2026-12-18T00:00:00Z).
-# The 5 orthogonal experiments (exp-wtu-ver-rotate-2, exp-3p-pace-envelope,
-# exp-gemini-call-balance, exp-free-flash-precheck, exp-fari-candidate-emit) are live
-# at 50% for now_sec >= 1797580800 (2026-12-18T08:00:00Z).
-# exp-dual-google-verify-std remains staged in draft at 50%.
+# Cryptographically hash-pinned experiment schedule for Nectere (v2.1.0 Q7-Q9).
+# Q7 (Killed): exp-3p-pace-envelope and exp-gemini-call-balance killed at 0%.
+# Q8 (Promoted): exp-wtu-ver-rotate-2 and exp-fari-candidate-emit promoted to 100%.
+# Q9 (Held): exp-3p-verifier-tiering (50%, running), exp-free-flash-precheck (50%, running),
+# and exp-dual-google-verify-std (50%, draft, ready to expand post-WTU fix).
 #
 # Exclusive layer note: exp-3p-verifier-tiering currently occupies [0, 100) in the
 # exclusive "verification" layer. Narrow exp-3p-verifier-tiering to [0, 50) before
@@ -14,18 +13,16 @@ decision state_for
     input experiment_id ""
     input now_sec 0
     match experiment_id | now_sec
-        "exp-3p-verifier-tiering"    | >= 1797552000 -> grant "running" because "live window active since 2026-12-18T00:00:00Z"
+        "exp-3p-verifier-tiering"    | >= 1797552000 -> grant "running" because "Q9: held live at 50% since 2026-12-18T00:00:00Z"
         "exp-3p-verifier-tiering"    | _             -> grant "draft" because "before scheduled start window"
-        "exp-wtu-ver-rotate-2"       | >= 1797580800 -> grant "running" because "live window active since 2026-12-18T08:00:00Z"
+        "exp-wtu-ver-rotate-2"       | >= 1797580800 -> grant "running" because "Q8: promoted live at 100% since 2026-12-18T08:00:00Z"
         "exp-wtu-ver-rotate-2"       | _             -> grant "draft" because "before scheduled start window"
-        "exp-3p-pace-envelope"       | >= 1797580800 -> grant "running" because "live window active since 2026-12-18T08:00:00Z"
-        "exp-3p-pace-envelope"       | _             -> grant "draft" because "before scheduled start window"
-        "exp-gemini-call-balance"    | >= 1797580800 -> grant "running" because "live window active since 2026-12-18T08:00:00Z"
-        "exp-gemini-call-balance"    | _             -> grant "draft" because "before scheduled start window"
-        "exp-dual-google-verify-std" | _             -> grant "draft" because "staged draft exclusive with exp-3p-verifier-tiering"
-        "exp-free-flash-precheck"    | >= 1797580800 -> grant "running" because "live window active since 2026-12-18T08:00:00Z"
+        "exp-3p-pace-envelope"       | _             -> grant "killed" because "Q7: killed - superseded by Phase 2 quota policy"
+        "exp-gemini-call-balance"    | _             -> grant "killed" because "Q7: killed - superseded by Phase 2 cascade scoring"
+        "exp-dual-google-verify-std" | _             -> grant "draft" because "Q9: staged draft exclusive with exp-3p-verifier-tiering (ready post-WTU fix)"
+        "exp-free-flash-precheck"    | >= 1797580800 -> grant "running" because "Q9: held live at 50% since 2026-12-18T08:00:00Z"
         "exp-free-flash-precheck"    | _             -> grant "draft" because "before scheduled start window"
-        "exp-fari-candidate-emit"    | >= 1797580800 -> grant "running" because "live window active since 2026-12-18T08:00:00Z"
+        "exp-fari-candidate-emit"    | >= 1797580800 -> grant "running" because "Q8: promoted live at 100% since 2026-12-18T08:00:00Z"
         "exp-fari-candidate-emit"    | _             -> grant "draft" because "before scheduled start window"
         _                            | _             -> deny because "unknown experiment_id"
     end
@@ -35,13 +32,13 @@ decision pct_for
     input experiment_id ""
     input now_sec 0
     match experiment_id | now_sec
-        "exp-3p-verifier-tiering"    | _ -> grant "50" because "50% treatment allocation"
-        "exp-wtu-ver-rotate-2"       | _ -> grant "50" because "50% treatment allocation"
-        "exp-3p-pace-envelope"       | _ -> grant "50" because "50% treatment allocation"
-        "exp-gemini-call-balance"    | _ -> grant "50" because "50% treatment allocation"
-        "exp-dual-google-verify-std" | _ -> grant "50" because "50% staged treatment allocation"
-        "exp-free-flash-precheck"    | _ -> grant "50" because "50% treatment allocation"
-        "exp-fari-candidate-emit"    | _ -> grant "50" because "50% treatment allocation"
+        "exp-3p-verifier-tiering"    | _ -> grant "50" because "Q9: held at 50% treatment allocation"
+        "exp-wtu-ver-rotate-2"       | _ -> grant "100" because "Q8: promoted to 100% treatment allocation"
+        "exp-3p-pace-envelope"       | _ -> grant "0" because "Q7: killed at 0% allocation"
+        "exp-gemini-call-balance"    | _ -> grant "0" because "Q7: killed at 0% allocation"
+        "exp-dual-google-verify-std" | _ -> grant "50" because "Q9: 50% staged treatment allocation"
+        "exp-free-flash-precheck"    | _ -> grant "50" because "Q9: held at 50% treatment allocation"
+        "exp-fari-candidate-emit"    | _ -> grant "100" because "Q8: promoted to 100% treatment allocation"
         _                            | _ -> deny because "unknown experiment_id"
     end
 end

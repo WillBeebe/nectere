@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -14,6 +15,7 @@ func TestStartupAndCoalescing(t *testing.T) {
 	l := New()
 	l.Signal()
 	passes := 0
+	var armed atomic.Bool
 	err := l.Run(ctx, time.Hour, func(ctx context.Context, c Cause) {
 		if c != Changed {
 			t.Fatal("unexpected timer")
@@ -30,7 +32,14 @@ func TestStartupAndCoalescing(t *testing.T) {
 			}
 			wg.Wait()
 		case 2:
-			if len(l.pending) != 0 {
+			// All 100 concurrent signals during pass 1 must coalesce into this
+			// single pass; schedule one explicit wake after a brief quiet window.
+			time.AfterFunc(15*time.Millisecond, func() {
+				armed.Store(true)
+				l.Signal()
+			})
+		case 3:
+			if !armed.Load() {
 				t.Fatal("uncoalesced burst")
 			}
 			l.Signal()
@@ -39,7 +48,7 @@ func TestStartupAndCoalescing(t *testing.T) {
 			t.Fatal("pass after cancellation")
 		}
 	})
-	if !errors.Is(err, context.Canceled) || passes != 2 {
+	if !errors.Is(err, context.Canceled) || passes != 3 {
 		t.Fatalf("passes=%d err=%v", passes, err)
 	}
 }

@@ -1001,12 +1001,14 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	// Experiment #6 (flash_precheck_witness): on completed gen-1 reports with >=2
 	// required witnesses mixing >=1 non-3P (Google) witness and >=1 3P (anthropic) witness,
 	// defer the 3P wake until the non-3P pre-check witness approves (still keep in RequiredWitnesses).
+	// Record deferred counts cleanly and keep wtuAvoidedEst=0 (unmeasured) rather than
+	// summing dimensionless ModelWTUWeight multipliers as WTU.
+	var precheckDeferredCount int
 	if m != nil && workOutcome == nex.WorkCompleted && rec.Generation == 1 && !skipWitnessWakeOnInfraFailure && len(rec.RequiredWitnesses) >= 2 {
 		if precheckOn, precheckEval := m.IsExperimentEnabledFast("flash_precheck_witness", unitKey); precheckOn {
 			var (
 				hasNon3P      bool
 				deferredNames []string
-				wtuAvoidedEst float64
 			)
 			for _, wn := range rec.RequiredWitnesses {
 				if wn == caller || !slices.Contains(mentions, wn) {
@@ -1019,16 +1021,12 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				fam := witnessModelFamily(wm)
 				if Is3PQuotaFamily(fam) && !wm.FallbackFrom3P {
 					deferredNames = append(deferredNames, wn)
-					w := ModelWTUWeight(wm.ModelLabel, wm.ModelEnum, wm.ModelRequested)
-					if w <= 0 {
-						w = 1.0
-					}
-					wtuAvoidedEst += w
 				} else {
 					hasNon3P = true
 				}
 			}
 			if hasNon3P && len(deferredNames) > 0 {
+				precheckDeferredCount = len(deferredNames)
 				deferredSet := make(map[string]bool, len(deferredNames))
 				for _, dn := range deferredNames {
 					deferredSet[dn] = true
@@ -1036,7 +1034,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 				mentions = slices.DeleteFunc(mentions, func(wn string) bool {
 					return deferredSet[wn]
 				})
-				m.deferPrecheckWitnesses(swarmID, taskName, rec.Generation, deferredNames, wtuAvoidedEst, slot, artRef.Digest, int64(artRef.Size), []byte(req.Content), req.scriptum != nil, now)
+				m.deferPrecheckWitnesses(swarmID, taskName, rec.Generation, deferredNames, 0, slot, artRef.Digest, int64(artRef.Size), []byte(req.Content), req.scriptum != nil, now)
 				if m.bucketCtrl != nil {
 					var bid string
 					var bucketPct, hrsToReset float64
@@ -1053,6 +1051,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 						TelemetryReason: "flash_precheck_defer",
 						BucketPct:       bucketPct,
 						HoursToReset:    hrsToReset,
+						WTUAvoidedEst:   0,
 						Cascaded:        true,
 					}, precheckEval.ExperimentID, precheckEval.Arm)
 				}
@@ -1061,6 +1060,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 
 	reportMeta := map[string]string{"outcome": string(workOutcome), "slot": slot, "size": fmt.Sprintf("%d", artRef.Size), "channel": "task:" + taskName}
+	if precheckDeferredCount > 0 {
+		reportMeta["flash_precheck_deferred_count"] = strconv.Itoa(precheckDeferredCount)
+	}
 	if skipWitnessWakeOnInfraFailure {
 		reportMeta["infra_failure_skipped_witnesses"] = "true"
 	}

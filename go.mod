@@ -10,6 +10,7 @@ require (
 	github.com/WillBeebe/fari/wire v0.0.0-20261221210300-1c2ec180d1ec
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b
 	github.com/WillBeebe/instantia v0.1.0
+	github.com/WillBeebe/mater v0.1.0
 	github.com/WillBeebe/memoria v0.0.0-20261222173954-34139b8bc2d1
 	github.com/WillBeebe/nectere v1.29.0
 	github.com/WillBeebe/nectere-extensions v1.2.0

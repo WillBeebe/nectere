@@ -75,7 +75,10 @@ func DefaultConfig(dataDir string) Config {
 		StubbyTarget:             prof.DecisionsStubbyTarget,
 		HTTPBaseURL:              DefaultHTTPBaseURL,
 		DBPath:                   ResolveShadowDBPath(dataDir),
-		ActiveHooks:              []string{HookCostRouter, HookDAGReflex},
+		// Q7: dag_reflex, branch_prune, wake_router, and external cost_router are
+		// retired from default active hooks (task_start_router handles start routing
+		// natively). Explicit NECTERE_JEV_ACTIVE_HOOKS can still opt hooks in.
+		ActiveHooks:              nil,
 		ActiveHooksSet:           true,
 		MaxQPS:                   DefaultMaxQPS,
 		DAGReflexMinConf:         DefaultDAGReflexMinConf,
@@ -470,10 +473,7 @@ func NewShadowRunner(cfg Config) (*ShadowRunner, error) {
 		costRouterGateMinSamples = DefaultCostRouterMinSamples
 	}
 	activeHooks := make(map[string]bool)
-	if !cfg.ActiveHooksSet && len(cfg.ActiveHooks) == 0 {
-		activeHooks[HookCostRouter] = true
-		activeHooks[HookDAGReflex] = true
-	} else {
+	if cfg.ActiveHooksSet || len(cfg.ActiveHooks) > 0 {
 		for _, h := range cfg.ActiveHooks {
 			if norm := strings.ToLower(strings.TrimSpace(h)); norm != "" {
 				activeHooks[norm] = true

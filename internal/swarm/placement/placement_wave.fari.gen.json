@@ -27,6 +27,11 @@
       "func": "DecideCandidateHealthy",
       "route": "/healthy",
       "output": "candidate_healthy_gen.go"
+    },
+    {
+      "source": "window_guard.fari",
+      "func": "DecideWindowGuard",
+      "output": "window_guard_gen.go"
     }
   ]
 }

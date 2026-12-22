@@ -97,6 +97,7 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 						targetBlocked := m.bucketCtrl != nil && sBid != "" &&
 							(m.bucketCtrl.IsBucketFrozen(sBid) || (!UsesVerifierReserve(chosen.QuotaClass, chosen.Role) && m.bucketCtrl.IsVerifierReserveActive(sBid)))
 						if !targetBlocked && checkMemberModelGuideLocked(ls, chosen, taskName, sEnum, sLabel, spillAlias) == nil {
+							prevEnumRaw, prevLabelRaw, prevReqRaw := chosen.ModelEnum, chosen.ModelLabel, chosen.ModelRequested
 							prevLabel := nonEmpty(chosen.ModelLabel, nonEmpty(chosen.ModelRequested, "default"))
 							now := m.nowForLineage().UTC()
 							next, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
@@ -108,6 +109,7 @@ func (m *Manager) gateWorkerBucketForDispatchLocked(ls *liveSwarm, chosen *Membe
 								return bid, fam, switched, true
 							}
 							*chosen = *next
+							m.OnExperimentModelSwitchLocked(ls, ls.aggregate.Task(taskName), chosen, prevEnumRaw, prevLabelRaw, prevReqRaw, now)
 							ls.dirtySet.MarkMember(chosen.Name)
 							_, _ = m.appendBoardLocked(ls, BoardEntry{
 								Kind:     BoardKindSystem,
@@ -894,6 +896,7 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 
 		// Per-bucket AIMD quota gating (plus legacy FamilyQuotaController lockstep) + horizontal spillover
 		// + deferred start-router quota pre-acquisition (zero MemberRecord mutation prior to commit).
+		prevChosenModel := nonEmpty(chosen.ModelEnum, nonEmpty(chosen.ModelRequested, chosen.ModelLabel))
 		quotaReservation, switched, blocked := m.acquireStartQuotaForDispatchLocked(ls, chosen, t.Name, reqRank, true)
 		if blocked {
 			continue
@@ -917,11 +920,16 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 		if quotaReservation != nil {
 			m.taskResources.SetQuota(resources.Scope{SwarmID: ls.swarmID, TaskName: claimed.Name, Generation: claimed.Generation}, quotaReservation)
 		}
-		if curChosen := ls.aggregate.Member(chosenName); curChosen != nil && !switched && curChosen.HorizontalSwitches != 0 && memberUsesLocalAIMDQuota(curChosen) {
-			if next, rErr := ls.aggregate.ResetMemberHorizontalSwitches(lifecycle.ObserveMemberModel(curChosen)); rErr == nil {
-				*curChosen = *next
+		if curChosen := ls.aggregate.Member(chosenName); curChosen != nil {
+			if !switched && curChosen.HorizontalSwitches != 0 && memberUsesLocalAIMDQuota(curChosen) {
+				if next, rErr := ls.aggregate.ResetMemberHorizontalSwitches(lifecycle.ObserveMemberModel(curChosen)); rErr == nil {
+					*curChosen = *next
+				}
+				ls.dirtySet.MarkMember(chosenName)
 			}
-			ls.dirtySet.MarkMember(chosenName)
+			if m.resolveTelemetryStore() != nil {
+				m.RecordRouteDecisionSnapshot(m.captureClaimRouteSnapshotLocked(ls, RouteEntryAutoDispatch, claimed, curChosen, prevChosenModel, switched, "", false, "", ""))
+			}
 		}
 		busyWorkers[chosenName] = true
 		if chosenDW.bucket != nil {

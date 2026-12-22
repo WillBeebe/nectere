@@ -10,6 +10,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/routing"
 )
 
@@ -184,36 +185,49 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	}
 
 	var (
-		pol           DynamicModelPolicy
-		in            decisions.TaskStartRouterInput
-		cat           string
-		cpGroup       string
-		curEnum       string
-		curLabel      string
-		curRequested  string
-		curConvID     string
-		memRole       string
-		memQuotaClass string
-		memExplicit   bool
-		memAllowSpill bool
-		memScout      bool
-		taskGen       uint64
-		taskCostTier  string
-		isRework      bool
-		maxRank       int
-		modelsSnap    []lsclient.ModelInfo
-		depNames      []string
-		depSummaries  []string
-		ctxRefSummary []string
-		seededBB      []BlackboardEntry
-		readOnly      bool
-		ddpPrior      int
-		dagDepth      int
-		swarmDepth    int
-		critRemain    int
-		onCritPath    bool
-		fanOut        int
-		transFanOut   int
+		pol             DynamicModelPolicy
+		in              decisions.TaskStartRouterInput
+		cat             string
+		cpGroup         string
+		curEnum         string
+		curLabel        string
+		curRequested    string
+		curConvID       string
+		memRole         string
+		memQuotaClass   string
+		memExplicit     bool
+		memAllowSpill   bool
+		memScout        bool
+		taskGen         uint64
+		taskCostTier    string
+		isRework        bool
+		maxRank         int
+		modelsSnap      []lsclient.ModelInfo
+		depNames        []string
+		depSummaries    []string
+		ctxRefSummary   []string
+		seededBB        []BlackboardEntry
+		readOnly        bool
+		ddpPrior        int
+		dagDepth        int
+		swarmDepth      int
+		critRemain      int
+		onCritPath      bool
+		fanOut          int
+		transFanOut     int
+		queueSnap       RouteQueueBreakdown
+		liveWorkers     int
+		strictCF        bool
+		annealMode      string
+		memAgent        string
+		reqAgent        string
+		taskPurpose     string
+		rootSwarmIDPre  string
+		curBucketID     string
+		ownedCount      int
+		distinctPkgs    int
+		onCritCutVertex bool
+		noWidthDowngPre bool
 	)
 
 	ls.mu.RLock()
@@ -283,6 +297,9 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		TaskOrder: ls.aggregate.TaskOrder(),
 	}
 	dagDepth, swarmDepth, critRemain, onCritPath, fanOut, transFanOut = computeTaskStartDAGMetricsLocked(dagSnap, rec.Name)
+	rootSwarmIDPre = resolveRootSwarmIDLocked(ls)
+	onCritCutVertex = isTaskCriticalCutVertexLocked(dagSnap, rec.Name, critRemain, onCritPath, fanOut, transFanOut)
+	noWidthDowngPre = isTaskRecordMultiFileConcurrency(ls.swarmID, rec)
 
 	for _, d := range rec.PendingDeps {
 		upName := nonEmpty(d.TaskName, d.Input)
@@ -355,6 +372,16 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	compIn.CostTier = rec.CostTier
 	complexity := AssessTaskStartComplexity(compIn)
 	canonicalTaskName := rec.Name
+	queueSnap = c.mgr.computeRouteQueueBreakdownLocked(ls, mem)
+	liveWorkers, _ = ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
+	strictCF = ls.aggregate.RequireStrictCrossFamily()
+	annealMode = ls.aggregate.AnnealingMode()
+	memAgent = mem.Agent
+	reqAgent = rec.RequiredAgent
+	taskPurpose = rec.Purpose
+	ownedCount = len(rec.OwnedPaths)
+	distinctPkgs = countDistinctPathDirs(rec.OwnedPaths)
+	curBucketID = mem.BucketID
 	ls.mu.RUnlock()
 
 	if !backend.Resident {
@@ -429,6 +456,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	c.mu.Unlock()
 	arm, _ := AssignExperimentArmForExperiment(expID, swarmID+":"+canonicalTaskName, pol.TreatmentPct)
 	baseProfile := baselineStartProfileForModel(cat, cpGroup, curEnum, curLabel, curRequested)
+	p2Exp := c.mgr.ResolvePhase2Exposure(nonEmpty(rootSwarmIDPre, swarmID), canonicalTaskName)
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -452,11 +480,42 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		return nil, evalErr
 	}
 
+	preArbiterProfile := baseProfile
 	chosenProfile, chosenConf, hasChoice := res.ChoiceAnswer("start_profile")
+	postArbiterProfile := nonEmpty(chosenProfile, baseProfile)
 	curFam := inferModelFamily(curLabel, curEnum, curRequested)
 	primaryHeadroomOK := c.primaryRank3HeadroomOK(modelsSnap, driverModelProfile(c.mgr.ls), curFam, memQuotaClass, memRole)
+	evalNow := c.nowUTC()
+	if c.mgr != nil && c.mgr.bucketCtrl != nil {
+		evalNow = c.mgr.bucketCtrl.now().UTC()
+	}
+	rawStartProfile := nonEmpty(chosenProfile, baseProfile)
+	e1Dec := evaluatePhase2E1StartRelief(
+		p2Exp,
+		modelsSnap,
+		c.mgr.bucketCtrl,
+		c.mgr.CongestionSnapshot(),
+		driverModelProfile(c.mgr.ls),
+		evalNow,
+		queueSnap.Ready,
+		taskCostTier,
+		taskGen,
+		isRework,
+		memExplicit && !memAllowSpill,
+		strictCF,
+		noWidthDowngPre,
+		ddpPrior,
+		complexity,
+		onCritCutVertex,
+		ownedCount,
+		distinctPkgs,
+		rawStartProfile,
+		curFam,
+		memQuotaClass,
+		memRole,
+	)
 	if !hasChoice || chosenProfile == "" {
-		if complexity.HasStrongComplexitySignals && primaryHeadroomOK {
+		if complexity.HasStrongComplexitySignals && primaryHeadroomOK && !e1Dec.Granted {
 			chosenProfile = complexity.Profile
 		} else {
 			chosenProfile = baseProfile
@@ -465,6 +524,35 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	}
 	initDiff, _, _, _ := res.ScoreAnswer("initial_difficulty")
 	expectMidTaskTaper, _, _, _ := res.NoulAnswer("expect_mid_task_taper")
+
+	curRank := InferModelCostRank(curLabel, curEnum, curRequested)
+	floorRank := annealMinRank(taskCostTier)
+	rankFloorReason := "none"
+	if floorRank > 0 {
+		rankFloorReason = "cost_tier:" + taskCostTier
+	}
+	if memExplicit && !memAllowSpill {
+		floorRank = curRank
+		rankFloorReason = "hard_pinned"
+	} else if e1Dec.Granted {
+		rankFloorReason = placement.Phase2E1RankFloorReason
+	} else if complexity.HasStrongComplexitySignals && primaryHeadroomOK {
+		effMinRank := complexity.MinRank
+		if maxRank > 0 && effMinRank > maxRank {
+			effMinRank = maxRank
+		}
+		if effMinRank > floorRank {
+			floorRank = effMinRank
+			rankFloorReason = "complexity_signals"
+			if len(complexity.Signals) > 0 {
+				rankFloorReason += ":" + strings.Join(complexity.Signals, ",")
+			}
+		}
+	}
+	if isRework && curRank > floorRank {
+		floorRank = curRank
+		rankFloorReason = "rework_no_stepdown"
+	}
 
 	var target TaperRungDecision
 	shouldSwitch := false
@@ -479,27 +567,16 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 			Models:           modelsSnap,
 			Buckets:          c.mgr.bucketCtrl,
 			Congestion:       c.mgr.CongestionSnapshot(),
-			Now:              c.nowUTC(),
+			Now:              evalNow,
 			MaxCostTierRank:  maxRank,
 			ReadOnly:         readOnly,
 			AllowLiteTail:    pol.AllowLiteTail,
 		}
-		curRank := InferModelCostRank(curLabel, curEnum, curRequested)
-		floorRank := annealMinRank(taskCostTier)
 		// Pre-claim task_start_router complexity signals take precedence ahead of
 		// Headroom x TTR so genuinely complex/critical tasks start on rank >= 3
 		// whenever primary quota headroom >= ComplexDemoteFloorPct() (default 20%).
-		if complexity.HasStrongComplexitySignals && primaryHeadroomOK {
-			effMinRank := complexity.MinRank
-			if maxRank > 0 && effMinRank > maxRank {
-				effMinRank = maxRank
-			}
-			if effMinRank > floorRank {
-				floorRank = effMinRank
-			}
-			if isBelowRank3StartProfile(chosenProfile) {
-				chosenProfile = complexity.Profile
-			}
+		if complexity.HasStrongComplexitySignals && primaryHeadroomOK && !e1Dec.Granted && isBelowRank3StartProfile(chosenProfile) {
+			chosenProfile = complexity.Profile
 		}
 		if dec, ok := selectStartProfileRung(tReq, cat, cpGroup, chosenProfile, isRework, floorRank, curRank); ok &&
 			!strings.EqualFold(dec.Enum, curEnum) {
@@ -512,6 +589,7 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 			}
 		}
 	}
+	postRuleProfile := chosenProfile
 
 	notes := fmt.Sprintf("ddp_prior=%+d depth=%d/%d fan_out=%d", ddpPrior, dagDepth, swarmDepth, fanOut)
 	if len(complexity.Signals) > 0 {
@@ -526,35 +604,113 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		}
 	}
 	prep := &startRouterPrepared{
-		SwarmID:           swarmID,
-		TaskName:          canonicalTaskName,
-		MemberName:        normMem,
-		ExperimentID:      expID,
-		Category:          cat,
-		CheckpointGroup:   cpGroup,
-		Arm:               arm,
-		Mode:              pol.Mode,
-		Strategy:          strategyForCategory(cat),
-		StartProfile:      chosenProfile,
-		BaselineProfile:   baseProfile,
-		StartDecisionID:   res.DecisionID,
-		Notes:             notes,
-		Target:            target,
-		EvaluatedAt:       c.nowUTC(),
-		TaskGen:           taskGen,
-		InitialDifficulty: initDiff,
+		SwarmID:            swarmID,
+		TaskName:           canonicalTaskName,
+		MemberName:         normMem,
+		ExperimentID:       expID,
+		Category:           cat,
+		CheckpointGroup:    cpGroup,
+		Arm:                arm,
+		Mode:               pol.Mode,
+		Strategy:           strategyForCategory(cat),
+		StartProfile:       chosenProfile,
+		BaselineProfile:    baseProfile,
+		StartDecisionID:    res.DecisionID,
+		Notes:              notes,
+		Target:             target,
+		EvaluatedAt:        c.nowUTC(),
+		TaskGen:            taskGen,
+		InitialDifficulty:  initDiff,
 		StartConfidence:    chosenConf,
 		DurationDelta:      durationDelta,
 		ShouldSwitch:       shouldSwitch,
 		ExpectMidTaskTaper: expectMidTaskTaper,
 	}
 
+	c.mgr.recordPhase2PreparedE1(swarmID, canonicalTaskName, normMem, taskGen, e1Dec.Granted)
 	c.mu.Lock()
 	if c.preparedStarts == nil {
 		c.preparedStarts = make(map[taperStartKey]*startRouterPrepared)
 	}
 	c.preparedStarts[taperStartKey{swarmID: swarmID, taskName: canonicalTaskName, memberName: normMem}] = prep
 	c.mu.Unlock()
+
+	if c.mgr.resolveTelemetryStore() != nil {
+		nowEval := evalNow
+		baseModel := nonEmpty(curEnum, nonEmpty(curRequested, curLabel))
+		baseBucket := curBucketID
+		if baseBucket == "" && c.mgr.bucketCtrl != nil && baseModel != "" {
+			baseBucket = c.mgr.bucketCtrl.BucketForModel(baseModel, curLabel)
+		}
+		baseOp := "prepared_start_keep"
+		if shouldSwitch && target.Enum != "" {
+			baseModel = target.Enum
+			baseBucket = nonEmpty(target.BucketID, baseBucket)
+			baseOp = "prepared_start_switch"
+		}
+		cascReq := CascadeRequest{
+			Requested:                nonEmpty(curRequested, curEnum),
+			Role:                     memRole,
+			QuotaClass:               memQuotaClass,
+			CostTier:                 nonEmpty(complexity.EffectiveCostTier, taskCostTier),
+			DeclaredCostTier:         taskCostTier,
+			CurrentEnum:              curEnum,
+			CurrentLabel:             curLabel,
+			SwarmID:                  nonEmpty(rootSwarmIDPre, swarmID),
+			TaskName:                 canonicalTaskName,
+			WorkerWidth:              liveWorkers,
+			GraphDifficultyPrior:     ddpPrior,
+			StrictPin:                memExplicit && !memAllowSpill,
+			AllowSpillover:           memAllowSpill,
+			RequireStrictCrossFamily: strictCF,
+			Buckets:                  c.mgr.bucketCtrl,
+			ModelProfile:             driverModelProfile(c.mgr.ls),
+			Congestion:               c.mgr.CongestionSnapshot(),
+			Now:                      nowEval,
+		}
+		guideWork := modelGuideWork(RoleWorker, taskCostTier, readOnly, reqAgent, canonicalTaskName, taskPurpose)
+		elig, rej, buckets := BuildRouteCandidatesAndBuckets(modelsSnap, c.mgr.bucketCtrl, cascReq.Congestion, cascReq, &guideWork, floorRank, isRework, curRank, nowEval)
+		psSnap := RouteDecisionSnapshot{
+			CreatedAt:            nowEval,
+			EligibleCandidates:   elig,
+			RejectedCandidates:   rej,
+			Buckets:              buckets,
+			DecisionID:           nonEmpty(res.DecisionID, newRouteDecisionID(RouteEntryPreparedStart, nowEval)),
+			SwarmID:              swarmID,
+			TaskName:             canonicalTaskName,
+			MemberName:           normMem,
+			EntryPoint:           RouteEntryPreparedStart,
+			Role:                 memRole,
+			DeclaredCostTier:     taskCostTier,
+			EffectiveCostTier:    nonEmpty(complexity.EffectiveCostTier, taskCostTier),
+			PreArbiterProfile:    preArbiterProfile,
+			PostArbiterProfile:   postArbiterProfile,
+			PostRuleProfile:      postRuleProfile,
+			RankFloorReason:      rankFloorReason,
+			CurrentModel:         nonEmpty(curEnum, nonEmpty(curRequested, curLabel)),
+			BaselineModel:        baseModel,
+			BaselineBucket:       baseBucket,
+			BaselineOperator:     baseOp,
+			ExperimentID:         expID,
+			AssignedArm:          arm,
+			SpecialistIDs:        formatRouteSpecialistIDs(memAgent, reqAgent),
+			ResolvedFlags:        CollectAllowlistedRouteFlags(pol.Mode, annealMode, ShadowWindowPolicyEnabled(), false, false, strictCF, pol.StartRoutingEnabled),
+			Queue:                queueSnap,
+			Generation:           taskGen,
+			MemberRank:           curRank,
+			OwnedPathsCount:      ownedCount,
+			DistinctPkgs:         distinctPkgs,
+			WorkerWidth:          liveWorkers,
+			GraphDifficultyPrior: ddpPrior,
+			EffectiveRankFloor:   floorRank,
+			ReadOnly:             readOnly,
+			HardPinned:           memExplicit && !memAllowSpill,
+			IsRework:             isRework,
+			FlagActuallyRead:     expID != "",
+		}
+		ApplyPhase2ExposureToSnapshot(&psSnap, p2Exp, e1Dec.Granted)
+		c.mgr.RecordRouteDecisionSnapshot(psSnap)
+	}
 
 	return prep, nil
 }
@@ -593,6 +749,10 @@ func (c *dynamicModelController) resolveApplicablePreparedStartLocked(
 	c.mu.Unlock()
 	if prep == nil || prep.Applied || !prep.ShouldSwitch || prep.Arm != TaperArmTreatment ||
 		prep.MemberName != normAssignee || prep.TaskGen != rec.Generation {
+		return nil, nil, nil, 0, false
+	}
+	if c.mgr.isPhase2PreparedE1Locked(ls.aggregate.SwarmID(), rec.Name, normAssignee, rec.Generation) &&
+		placement.LoadPhase2WindowPolicyConfig().Mode != placement.Phase2WindowModeCanary {
 		return nil, nil, nil, 0, false
 	}
 
@@ -732,10 +892,11 @@ func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, cal
 		return
 	}
 	now := c.nowUTC()
+	prevEnumRaw, prevLabelRaw, prevReqRaw := mem.ModelEnum, mem.ModelLabel, mem.ModelRequested
 	prevEnum := nonEmpty(mem.ModelEnum, nonEmpty(mem.ModelRequested, mem.ModelLabel))
 	prevModel := nonEmpty(mem.ModelRequested, nonEmpty(mem.ModelEnum, mem.ModelLabel))
 	stepUp := isStartTaperStepUp(prep.Category, prep.CheckpointGroup, mem.ModelEnum, mem.ModelLabel, mem.ModelRequested, prep.Target)
-	if _, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
+	nextMem, err := ls.aggregate.AdaptMemberModel(lifecycle.AutomaticModelChange{
 		Expected:      lifecycle.ObserveMemberModel(mem),
 		Kind:          lifecycle.ModelTaperStart,
 		Requested:     prep.Target.Alias,
@@ -748,8 +909,12 @@ func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, cal
 		StepUp:        stepUp,
 		PreviousModel: prevModel,
 		Now:           now,
-	}); err != nil {
+	})
+	if err != nil {
 		return
+	}
+	if nextMem != nil && c.mgr != nil {
+		c.mgr.OnExperimentModelSwitchLocked(ls, ls.aggregate.Task(req.TaskName), nextMem, prevEnumRaw, prevLabelRaw, prevReqRaw, now)
 	}
 	ls.aggregate.Touch(now)
 	ls.dirtySet.MarkMember(mem.Name)
@@ -763,6 +928,76 @@ func (c *dynamicModelController) applyPreparedTaskStartLocked(ls *liveSwarm, cal
 	c.mu.Unlock()
 }
 
+func inferExplicitStartRank(prof *compiledProfile, label, enum, requested string) int {
+	combined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	if combined == "" {
+		return 0
+	}
+	if isLiteralLiteToken(label, enum, requested) {
+		return 1
+	}
+	if r, ok := InferClaudeModelRank(label, enum, requested); ok {
+		return r
+	}
+	if r, ok := InferOpenCodeModelRank(label, enum, requested); ok {
+		return r
+	}
+	if prof != nil {
+		if e, ok := prof.lookupAny(enum, requested, label); ok && e.rank > 0 {
+			return e.rank
+		}
+	}
+	if r, ok := InferCodexModelRank(label, enum, requested); ok {
+		return r
+	}
+	if r, ok := InferCursorModelRank(label, enum, requested); ok {
+		return r
+	}
+	for _, r := range publicRankRules {
+		if containsAny(combined, r.subs...) {
+			return r.rank
+		}
+	}
+	return 0
+}
+
+func classifyStartSwitchDirectionAndRanks(prep *startRouterPrepared) (dir, switchKind string, fromRank, toRank int) {
+	prof := currentCompiledProfile()
+	fromRank = inferExplicitStartRank(prof, "", prep.AppliedFromModel, prep.AppliedFromModel)
+	toRank = prep.Target.CostRank
+	if toRank <= 0 {
+		toRank = inferExplicitStartRank(prof, prep.Target.Label, prep.AppliedToModel, prep.Target.Alias)
+	}
+
+	if prep.Category == ModelExpCategoryThinkingEffort {
+		rungs := prof.thinkingEffortLadders[prep.CheckpointGroup]
+		fromEnum, _, _ := resolveTaperModelIdentityWithProfile(prof, "", prep.AppliedFromModel, prep.AppliedFromModel)
+		if fromEnum == "" {
+			fromEnum = strings.ToUpper(strings.TrimSpace(prep.AppliedFromModel))
+		}
+		toEnum, _, _ := resolveTaperModelIdentityWithProfile(prof, prep.Target.Label, prep.AppliedToModel, prep.Target.Alias)
+		if toEnum == "" {
+			toEnum = strings.ToUpper(strings.TrimSpace(prep.AppliedToModel))
+		}
+		curIdx := slices.IndexFunc(rungs, func(e string) bool { return strings.EqualFold(e, fromEnum) })
+		tgtIdx := slices.IndexFunc(rungs, func(e string) bool { return strings.EqualFold(e, toEnum) })
+		if curIdx >= 0 && tgtIdx >= 0 && curIdx != tgtIdx {
+			if tgtIdx < curIdx {
+				return decisions.TaperDirectionUp, decisions.TaperSwitchKindColdStartUpgrade, fromRank, toRank
+			}
+			return decisions.TaperDirectionDown, decisions.TaperSwitchKindColdStartDowngrade, fromRank, toRank
+		}
+	}
+
+	if fromRank > 0 && toRank > 0 && fromRank != toRank {
+		if toRank > fromRank {
+			return decisions.TaperDirectionUp, decisions.TaperSwitchKindColdStartUpgrade, fromRank, toRank
+		}
+		return decisions.TaperDirectionDown, decisions.TaperSwitchKindColdStartDowngrade, fromRank, toRank
+	}
+	return decisions.TaperDirectionUnknown, decisions.TaperSwitchKindUnknown, fromRank, toRank
+}
+
 func buildStartSwitchEvent(prep *startRouterPrepared, fallbackAt time.Time) (decisions.TaperSwitchEvent, bool) {
 	if prep == nil || !prep.Applied || prep.AppliedFromModel == "" || prep.AppliedToModel == "" ||
 		strings.EqualFold(prep.AppliedFromModel, prep.AppliedToModel) {
@@ -772,6 +1007,7 @@ func buildStartSwitchEvent(prep *startRouterPrepared, fallbackAt time.Time) (dec
 	if at.IsZero() {
 		at = fallbackAt
 	}
+	dir, switchKind, fromRank, toRank := classifyStartSwitchDirectionAndRanks(prep)
 	return decisions.TaperSwitchEvent{
 		At:         at,
 		Action:     taperActionStart,
@@ -779,7 +1015,11 @@ func buildStartSwitchEvent(prep *startRouterPrepared, fallbackAt time.Time) (dec
 		ToModel:    prep.AppliedToModel,
 		Reason:     prep.Target.Note,
 		DecisionID: prep.StartDecisionID,
+		Direction:  dir,
+		SwitchKind: switchKind,
 		Confidence: prep.StartConfidence,
+		FromRank:   fromRank,
+		ToRank:     toRank,
 	}, true
 }
 
@@ -815,6 +1055,7 @@ type TaskStartComplexity struct {
 	MinRank                    int
 	DistinctOwnedPackages      int
 	Score                      int
+	TechSignalMatches          int
 	ForceRank3                 bool
 	HasStrongComplexitySignals bool
 }
@@ -928,6 +1169,7 @@ func AssessTaskStartComplexity(in TaskStartComplexityInput) TaskStartComplexity 
 		Signals:                    signals,
 		DistinctOwnedPackages:      pkgCount,
 		Score:                      score,
+		TechSignalMatches:          techMatches,
 		HasStrongComplexitySignals: hasStrong,
 	}
 

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
@@ -35,6 +36,7 @@ func (m *Manager) deferPrecheckWitnesses(swarmID, taskName string, gen uint64, w
 		artDigest:     artDigest,
 		wtuAvoidedEst: max(0.0, wtuAvoidedEst),
 		artSize:       artSize,
+		deferredCount: len(witnessNames),
 		hasScriptum:   hasScriptum,
 	})
 }
@@ -51,6 +53,7 @@ func clonePrecheckDeferredEntry(ent *precheckDeferredEntry) *precheckDeferredEnt
 		artDigest:     ent.artDigest,
 		wtuAvoidedEst: ent.wtuAvoidedEst,
 		artSize:       ent.artSize,
+		deferredCount: ent.deferredCount,
 		hasScriptum:   ent.hasScriptum,
 	}
 }
@@ -121,11 +124,13 @@ func (m *Manager) markPrecheckCaught(swarmID, taskName string, wtuAvoided float6
 	}
 	key := expTaskMapKey(swarmID, taskName)
 	addWTU := max(0.0, wtuAvoided)
+	caughtCount := 1
 	if prev, ok := rt.precheckCaught.Load(key); ok {
 		pe := prev.(precheckCaughtEntry)
 		addWTU += pe.wtuAvoided
+		caughtCount += pe.caughtCount
 	}
-	rt.precheckCaught.Store(key, precheckCaughtEntry{wtuAvoided: addWTU, caught: true})
+	rt.precheckCaught.Store(key, precheckCaughtEntry{wtuAvoided: addWTU, caughtCount: caughtCount, caught: true})
 }
 
 func (m *Manager) verifierRotationThresholdForTaskLocked(mem *MemberRecord, unitKey string) (threshold int, ctxExceeded bool) {
@@ -208,6 +213,11 @@ func (m *Manager) EvalExperiment(ctx context.Context, flagKey, unitKey string) d
 	if err != nil {
 		return failClosed
 	}
+	if res.InSlice && decisions.IsOccupyingExperimentState(res.State) && strings.TrimSpace(res.ExperimentID) != "" {
+		if rt := m.expRuntime(); rt != nil {
+			rt.funnel.recordAssigned(unitKey, res.ExperimentID, res.Arm)
+		}
+	}
 	return res
 }
 
@@ -246,6 +256,441 @@ func (m *Manager) FlushExperiments(ctx context.Context) error {
 		return nil
 	}
 	return tr.flush(ctx)
+}
+
+func (m *Manager) resolveExperimentStore() *decisions.Store {
+	if m == nil {
+		return nil
+	}
+	runner := m.JevRunner()
+	if runner == nil {
+		return nil
+	}
+	return runner.Store()
+}
+
+func (m *Manager) enqueueUsageSegment(seg decisions.UsageSegment) {
+	m.enqueueUsageSegmentWithRefresh(seg, nil)
+}
+
+func (m *Manager) enqueueUsageSegmentWithRefresh(seg decisions.UsageSegment, refresh *expUsageSegmentRefresh) {
+	if m == nil || m.closing.Load() || strings.TrimSpace(seg.SegmentID) == "" {
+		return
+	}
+	st := m.resolveExperimentStore()
+	if st == nil {
+		return
+	}
+	tr := m.ensureExperimentTracker()
+	if tr == nil {
+		return
+	}
+	tr.enqueue(expAsyncEvent{
+		kind: expEvUsageSegment,
+		usageSeg: &expUsageSegmentPayload{
+			Store:   st,
+			Refresh: refresh,
+			Segment: seg,
+		},
+	})
+}
+
+// RecordQuota429Event asynchronously appends an individual HTTP 429 event to
+// jev_quota_429_events using the Manager's quota clock and bucket snapshot.
+func (m *Manager) RecordQuota429Event(swarmID, taskName, memberName, bucketID, family, modelID string) {
+	if m == nil || m.closing.Load() {
+		return
+	}
+	bid := strings.TrimSpace(bucketID)
+	fam := strings.TrimSpace(family)
+	pct := -1.0
+	if m.bucketCtrl != nil {
+		if bid == "" && strings.TrimSpace(modelID) != "" {
+			bid = m.bucketCtrl.BucketForModel(modelID, "")
+		}
+		if bid != "" {
+			if st, ok := m.bucketCtrl.Status(bid); ok {
+				if fam == "" {
+					fam = strings.ToLower(strings.TrimSpace(st.Family))
+				}
+				if st.QuotaKnown {
+					pct = st.QuotaPct
+				}
+			}
+		}
+	}
+	m.RecordQuota429EventAt(decisions.Quota429Event{
+		BucketID:    bid,
+		Family:      fam,
+		BucketPct:   pct,
+		SwarmID:     strings.TrimSpace(swarmID),
+		TaskName:    strings.TrimSpace(taskName),
+		MemberName:  strings.TrimSpace(memberName),
+		ModelID:     strings.TrimSpace(modelID),
+		CreatedAtNs: m.expQuotaNow().UnixNano(),
+	})
+}
+
+// RecordQuota429EventAt asynchronously appends ev to jev_quota_429_events off locks.
+func (m *Manager) RecordQuota429EventAt(ev decisions.Quota429Event) {
+	if m == nil || m.closing.Load() {
+		return
+	}
+	st := m.resolveExperimentStore()
+	if st == nil {
+		return
+	}
+	tr := m.ensureExperimentTracker()
+	if tr == nil {
+		return
+	}
+	if ev.CreatedAtNs <= 0 {
+		ev.CreatedAtNs = m.expQuotaNow().UnixNano()
+	}
+	tr.enqueue(expAsyncEvent{
+		kind: expEvQuota429,
+		quota429: &expQuota429Payload{
+			Store: st,
+			Event: ev,
+		},
+	})
+}
+
+func countTaskQuota429Events(ctx context.Context, st *decisions.Store, bucketID, swarmID, taskName string, sinceNs, untilNs int64) (matched int, hasBucketEvents bool) {
+	if st == nil || strings.TrimSpace(bucketID) == "" {
+		return 0, false
+	}
+	evs, err := st.ListQuota429Events(ctx, decisions.Quota429Filter{
+		BucketID: bucketID,
+		SinceNs:  sinceNs,
+		UntilNs:  untilNs,
+	})
+	if err != nil || len(evs) == 0 {
+		return 0, false
+	}
+	sw := strings.TrimSpace(swarmID)
+	tn := strings.TrimSpace(taskName)
+	for _, ev := range evs {
+		if ev.SwarmID != "" && sw != "" && ev.SwarmID != sw {
+			continue
+		}
+		if ev.TaskName != "" && tn != "" && ev.TaskName != tn {
+			continue
+		}
+		matched++
+	}
+	return matched, true
+}
+
+// experimentFunnelUnit tracks one physical task unit_key across all active experiments.
+// Pointer-containing fields precede scalar fields for GC efficiency.
+type experimentFunnelUnit struct {
+	experiments map[string]string
+	unitKey     string
+	swarmID     string
+	taskName    string
+	outcome     string
+	terminal    bool
+	accepted    bool
+}
+
+// experimentFunnelTracker maintains deduplicated assignment->outcome funnel state
+// keyed by canonical unit_key (swarm_id:task_name).
+// Pointer-containing fields precede scalar fields for GC efficiency.
+type experimentFunnelTracker struct {
+	units map[string]*experimentFunnelUnit
+	mu    sync.Mutex
+}
+
+func newExperimentFunnelTracker() *experimentFunnelTracker {
+	return &experimentFunnelTracker{
+		units: make(map[string]*experimentFunnelUnit),
+	}
+}
+
+func (f *experimentFunnelTracker) clear() {
+	if f == nil {
+		return
+	}
+	f.mu.Lock()
+	clear(f.units)
+	f.mu.Unlock()
+}
+
+func splitExperimentUnitKey(unitKey string) (swarmID, taskName string) {
+	if idx := strings.IndexByte(unitKey, ':'); idx > 0 {
+		return unitKey[:idx], unitKey[idx+1:]
+	}
+	return "", unitKey
+}
+
+func (f *experimentFunnelTracker) recordAssigned(unitKey, expID, arm string) {
+	if f == nil {
+		return
+	}
+	uk := strings.TrimSpace(unitKey)
+	eid := strings.TrimSpace(expID)
+	if uk == "" || eid == "" {
+		return
+	}
+	f.mu.Lock()
+	u := f.units[uk]
+	if u == nil {
+		sw, tn := splitExperimentUnitKey(uk)
+		u = &experimentFunnelUnit{
+			experiments: make(map[string]string),
+			unitKey:     uk,
+			swarmID:     sw,
+			taskName:    tn,
+		}
+		f.units[uk] = u
+	}
+	if _, exists := u.experiments[eid]; !exists {
+		u.experiments[eid] = strings.TrimSpace(arm)
+	}
+	f.mu.Unlock()
+}
+
+func (f *experimentFunnelTracker) recordTerminal(unitKey, outcome string, accepted bool, expIDs []string, armVec map[string]string) {
+	if f == nil {
+		return
+	}
+	uk := strings.TrimSpace(unitKey)
+	if uk == "" {
+		return
+	}
+	f.mu.Lock()
+	u := f.units[uk]
+	if u == nil {
+		sw, tn := splitExperimentUnitKey(uk)
+		u = &experimentFunnelUnit{
+			experiments: make(map[string]string, len(expIDs)),
+			unitKey:     uk,
+			swarmID:     sw,
+			taskName:    tn,
+		}
+		f.units[uk] = u
+	}
+	for _, eid := range expIDs {
+		if eid = strings.TrimSpace(eid); eid != "" {
+			if _, exists := u.experiments[eid]; !exists {
+				u.experiments[eid] = armVec[eid]
+			}
+		}
+	}
+	// Terminal settlement is idempotent; do not let duplicate finalize mutate outcome.
+	if !u.terminal {
+		u.terminal = true
+		u.accepted = accepted
+		u.outcome = strings.TrimSpace(outcome)
+	}
+	f.mu.Unlock()
+}
+
+// ExperimentFunnelBreakdown summarizes assignment->terminal/censored counts for one experiment.
+// Pointer-containing fields precede scalar fields for GC efficiency.
+type ExperimentFunnelBreakdown struct {
+	ExperimentID   string  `json:"experiment_id"`
+	CompletionRate float64 `json:"completion_rate"`
+	CensoredRate   float64 `json:"censored_rate"`
+	Assigned       int     `json:"assigned"`
+	Terminal       int     `json:"terminal"`
+	Accepted       int     `json:"accepted"`
+	NonAccepted    int     `json:"non_accepted"`
+	Censored       int     `json:"censored"`
+}
+
+// ExperimentFunnelSummary reports task-deduplicated assignment->outcome funnel
+// metrics across all active experiments without multi-experiment task multiplication.
+// Pointer-containing fields precede scalar fields for GC efficiency.
+type ExperimentFunnelSummary struct {
+	ByExperiment               map[string]ExperimentFunnelBreakdown `json:"by_experiment"`
+	DeduplicatedCostUSD        float64                              `json:"deduplicated_cost_usd"`
+	DeduplicatedWTU            float64                              `json:"deduplicated_wtu"`
+	CompletionRate             float64                              `json:"completion_rate"`
+	CensoredRate               float64                              `json:"censored_rate"`
+	DeduplicatedTokens         int64                                `json:"deduplicated_tokens"`
+	AssignedUnits              int                                  `json:"assigned_units"`
+	TerminalUnits              int                                  `json:"terminal_units"`
+	AcceptedUnits              int                                  `json:"accepted_units"`
+	NonAcceptedUnits           int                                  `json:"non_accepted_units"`
+	CensoredUnits              int                                  `json:"censored_units"`
+	RawTrialRows               int                                  `json:"raw_trial_rows"`
+	DeduplicatedBucket429s     int                                  `json:"deduplicated_bucket_429s"`
+	DeduplicatedPrecheckCaught int                                  `json:"deduplicated_precheck_caught"`
+}
+
+func canonicalTrialUnitKey(tr decisions.ExperimentTrial) string {
+	if uk := strings.TrimSpace(tr.UnitKey); uk != "" {
+		return uk
+	}
+	return strings.TrimSpace(tr.SwarmID) + ":" + strings.TrimSpace(tr.TaskName)
+}
+
+// DeduplicateExperimentTrialsByUnit collapses multi-experiment trial rows into
+// exactly one canonical ExperimentTrial per physical unit_key (swarm_id:task_name),
+// eliminating multi-experiment task multiplication when aggregating global resource totals.
+func DeduplicateExperimentTrialsByUnit(trials []decisions.ExperimentTrial) []decisions.ExperimentTrial {
+	if len(trials) == 0 {
+		return []decisions.ExperimentTrial{}
+	}
+	byUnit := make(map[string]decisions.ExperimentTrial, len(trials))
+	order := make([]string, 0, len(trials))
+	for _, tr := range trials {
+		uk := canonicalTrialUnitKey(tr)
+		if uk == "" || uk == ":" {
+			continue
+		}
+		if prev, exists := byUnit[uk]; !exists {
+			byUnit[uk] = tr
+			order = append(order, uk)
+		} else if (!prev.WTUValid && tr.WTUValid) ||
+			(!prev.CostValid && tr.CostValid) ||
+			(prev.WTUValid == tr.WTUValid && prev.CostValid == tr.CostValid && tr.TrialID < prev.TrialID) {
+			byUnit[uk] = tr
+		}
+	}
+	slices.Sort(order)
+	out := make([]decisions.ExperimentTrial, 0, len(order))
+	for _, uk := range order {
+		out = append(out, byUnit[uk])
+	}
+	return out
+}
+
+// ComputeExperimentFunnel reconciles live assigned/censored units and persisted
+// ExperimentTrials into a task-deduplicated assignment->outcome funnel summary
+// (plus per-experiment breakdowns) without multi-experiment task multiplication.
+func (m *Manager) ComputeExperimentFunnel(ctx context.Context, swarmID string) (ExperimentFunnelSummary, error) {
+	sum := ExperimentFunnelSummary{
+		ByExperiment: make(map[string]ExperimentFunnelBreakdown),
+	}
+	if m == nil {
+		return sum, nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	swFilter := strings.TrimSpace(swarmID)
+
+	type mergedUnit struct {
+		exps     map[string]struct{}
+		terminal bool
+		accepted bool
+	}
+	units := make(map[string]*mergedUnit)
+	ensureUnit := func(uk string) *mergedUnit {
+		u := units[uk]
+		if u == nil {
+			u = &mergedUnit{exps: make(map[string]struct{})}
+			units[uk] = u
+		}
+		return u
+	}
+
+	if rt := m.expRuntime(); rt != nil && rt.funnel != nil {
+		rt.funnel.mu.Lock()
+		for uk, fu := range rt.funnel.units {
+			if swFilter != "" && fu.swarmID != swFilter {
+				continue
+			}
+			mu := ensureUnit(uk)
+			for eid := range fu.experiments {
+				mu.exps[eid] = struct{}{}
+			}
+			if fu.terminal && !mu.terminal {
+				mu.terminal = true
+				mu.accepted = fu.accepted
+			}
+		}
+		rt.funnel.mu.Unlock()
+	}
+
+	if reg := m.ExperimentRegistry(); reg != nil {
+		trials, err := reg.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{SwarmID: swFilter})
+		if err != nil {
+			return sum, err
+		}
+		sum.RawTrialRows = len(trials)
+		for _, tr := range trials {
+			uk := canonicalTrialUnitKey(tr)
+			if uk == "" || uk == ":" {
+				continue
+			}
+			mu := ensureUnit(uk)
+			if tr.ExperimentID != "" {
+				mu.exps[tr.ExperimentID] = struct{}{}
+			}
+			for eid := range tr.ArmVector {
+				if eid != "" {
+					mu.exps[eid] = struct{}{}
+				}
+			}
+			if !mu.terminal {
+				mu.terminal = true
+				mu.accepted = tr.Accepted
+			}
+		}
+		for _, tr := range DeduplicateExperimentTrialsByUnit(trials) {
+			if tr.CostValid {
+				sum.DeduplicatedCostUSD += tr.CostUSD
+			}
+			if tr.WTUValid {
+				sum.DeduplicatedWTU += tr.WTUConsumedEst
+			}
+			sum.DeduplicatedTokens += tr.TotalTokens
+			sum.DeduplicatedBucket429s += tr.Bucket429Count
+			if tr.FlashPrecheckCaught {
+				sum.DeduplicatedPrecheckCaught++
+			}
+		}
+	}
+
+	byExp := make(map[string]*ExperimentFunnelBreakdown)
+	for _, mu := range units {
+		sum.AssignedUnits++
+		if mu.terminal {
+			sum.TerminalUnits++
+			if mu.accepted {
+				sum.AcceptedUnits++
+			} else {
+				sum.NonAcceptedUnits++
+			}
+		} else {
+			sum.CensoredUnits++
+		}
+		for eid := range mu.exps {
+			b := byExp[eid]
+			if b == nil {
+				b = &ExperimentFunnelBreakdown{ExperimentID: eid}
+				byExp[eid] = b
+			}
+			b.Assigned++
+			if mu.terminal {
+				b.Terminal++
+				if mu.accepted {
+					b.Accepted++
+				} else {
+					b.NonAccepted++
+				}
+			} else {
+				b.Censored++
+			}
+		}
+	}
+
+	if sum.AssignedUnits > 0 {
+		sum.CompletionRate = float64(sum.TerminalUnits) / float64(sum.AssignedUnits)
+		sum.CensoredRate = float64(sum.CensoredUnits) / float64(sum.AssignedUnits)
+	}
+	for eid, b := range byExp {
+		if b.Assigned > 0 {
+			b.CompletionRate = float64(b.Terminal) / float64(b.Assigned)
+			b.CensoredRate = float64(b.Censored) / float64(b.Assigned)
+		}
+		sum.ByExperiment[eid] = *b
+	}
+	return sum, nil
 }
 
 func (tr *experimentTracker) handlePersistSticky(p *expStickyPayload) {

@@ -118,17 +118,24 @@ func TestClampMonotonicTokenUsage_PreservesPostCompactDrop(t *testing.T) {
 }
 
 func TestShouldActuateCompact_Guards(t *testing.T) {
-	shadow := DefaultContextCompactPolicy()
-	if shadow.Mode != TaperModeShadow {
-		t.Fatalf("default mode must be shadow, got %q", shadow.Mode)
+	def := DefaultContextCompactPolicy()
+	if def.ExperimentID != "context-compact-v2-ab" || def.Mode != TaperModeActive || def.TreatmentPct != 100 || def.AllowCoordinatorActuate || def.AllowWTUActuate {
+		t.Fatalf("Q8 default policy mismatch: %+v", def)
 	}
+	shadow := def
+	shadow.Mode = TaperModeShadow
 	if shouldActuateCompact(shadow, RoleWorker, TaperArmTreatment, decisions.CompactActionCompactNow, 0.99) {
 		t.Fatal("shadow mode must never actuate")
 	}
-	active := shadow
-	active.Mode = TaperModeActive
+	active := def
 	if shouldActuateCompact(active, RoleCoordinator, TaperArmTreatment, decisions.CompactActionCompactNow, 0.99) {
 		t.Fatal("coordinator actuation must remain disabled by default")
+	}
+	if shouldActuateCompactForMetering(active, decisions.MeteringClassWTU, RoleWorker, TaperArmTreatment, decisions.CompactActionCompactNow, 0.99) {
+		t.Fatal("WTU actuation must remain disabled by default under call-metered Q8 policy")
+	}
+	if !shouldActuateCompactForMetering(active, decisions.MeteringClassCall, RoleWorker, TaperArmTreatment, decisions.CompactActionCompactNow, 0.85) {
+		t.Fatal("eligible active call-metered worker above confidence threshold should actuate")
 	}
 	if shouldActuateCompact(active, RoleWorker, TaperArmTreatment, decisions.CompactActionCompactNow, 0.50) {
 		t.Fatal("below-threshold confidence must not actuate")
@@ -139,6 +146,10 @@ func TestShouldActuateCompact_Guards(t *testing.T) {
 	active.AllowCoordinatorActuate = true
 	if !shouldActuateCompact(active, RoleCoordinator, TaperArmTreatment, decisions.CompactActionCompactNow, 0.85) {
 		t.Fatal("opted-in coordinator should actuate")
+	}
+	active.AllowWTUActuate = true
+	if !shouldActuateCompactForMetering(active, decisions.MeteringClassWTU, RoleWorker, TaperArmTreatment, decisions.CompactActionCompactNow, 0.85) {
+		t.Fatal("opted-in WTU worker should actuate")
 	}
 }
 
@@ -452,6 +463,7 @@ func TestContextCompactController_RemoteComlinkProgressAndCompaction(t *testing.
 	h.mgr.SetDynamicModelPolicy(testTaperPolicy(func(p *DynamicModelPolicy) { p.Mode = TaperModeShadow }))
 	h.mgr.SetContextCompactPolicy(ContextCompactPolicy{
 		Mode:                    TaperModeActive,
+		ElasticMode:             "off",
 		ExperimentID:            DefaultCompactExperimentID,
 		MinConfCompact:          0.72,
 		MinWTUCtxTokens:         64_000,
@@ -464,6 +476,7 @@ func TestContextCompactController_RemoteComlinkProgressAndCompaction(t *testing.
 		TreatmentPct:            100,
 		SyncTimeoutMs:           2000,
 		SafeStepGate:            true,
+		AllowWTUActuate:         true,
 		CompactOnModelSwitch:    true,
 		OffloadCheckpointModel:  true,
 	})

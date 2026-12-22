@@ -535,6 +535,31 @@ func nextRampRung(steps []int, curPct int) int {
 	return 100
 }
 
+func isWTUPrimaryMetric(metric string) bool {
+	switch strings.ToLower(strings.TrimSpace(metric)) {
+	case "wtu_consumed_est", "mean_wtu_consumed":
+		return true
+	default:
+		return false
+	}
+}
+
+func wtuValidRatio(arm ExperimentArmStats) float64 {
+	if arm.N <= 0 {
+		return 0
+	}
+	return float64(arm.WTUValidN) / float64(arm.N)
+}
+
+func wtuValidGateReason(prefix string, armName string, arm ExperimentArmStats, minRatio float64) (string, bool) {
+	ratio := wtuValidRatio(arm)
+	if ratio+evalFloatEps >= minRatio {
+		return "", true
+	}
+	return fmt.Sprintf("%swtu_valid_gate_blocked: %s wtu_valid=%.1f%% < %.1f%% (%d/%d)",
+		prefix, armName, ratio*100, minRatio*100, arm.WTUValidN, arm.N), false
+}
+
 func checkPrimaryMetricWin(eval ExperimentEvaluation, cfg ExperimentConfig) (bool, string) {
 	ctrl := eval.Stats.Control
 	treat := eval.Stats.Treatment
@@ -558,6 +583,8 @@ func checkPrimaryMetricWin(eval ExperimentEvaluation, cfg ExperimentConfig) (boo
 		}
 	case "wtu_consumed_est", "mean_wtu_consumed":
 		if ctrl.WTUValidN >= cfg.MinTrialsPerArm && treat.WTUValidN >= cfg.MinTrialsPerArm &&
+			wtuValidRatio(ctrl)+evalFloatEps >= cfg.MinWTUValidRatio &&
+			wtuValidRatio(treat)+evalFloatEps >= cfg.MinWTUValidRatio &&
 			eval.PValues.WTUConsumedEst < cfg.MSPRTAlpha && eval.WTUSavedPct+evalFloatEps >= cfg.MinWinCostSavedPct {
 			return true, fmt.Sprintf("primary_win: wtu_saved=%.2f%% (p=%.4f)", eval.WTUSavedPct, eval.PValues.WTUConsumedEst)
 		}
@@ -700,6 +727,18 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 				eval.BakeElapsedHours, cfg.BakeHours, bakeStats.Treatment.N, cfg.BakeMinTrials)
 			return eval, nil
 		}
+		if isWTUPrimaryMetric(exp.PrimaryMetric) {
+			if reason, ok := wtuValidGateReason("bake_", "treatment", bakeStats.Treatment, cfg.MinWTUValidRatio); !ok {
+				eval.Reason = reason
+				return eval, nil
+			}
+			if stats.Control.N > 0 {
+				if reason, ok := wtuValidGateReason("bake_", "control", stats.Control, cfg.MinWTUValidRatio); !ok {
+					eval.Reason = reason
+					return eval, nil
+				}
+			}
+		}
 		eval.ToPct = 100
 		if cfg.RequireApproval() {
 			eval.Action = ExperimentActionAwaitGraduationApproval
@@ -765,6 +804,16 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 	}
 
 	// 9. Promotion (ramp_up / start_bake).
+	if isWTUPrimaryMetric(exp.PrimaryMetric) {
+		if reason, ok := wtuValidGateReason("", "control", stats.Control, cfg.MinWTUValidRatio); !ok {
+			eval.Reason = reason
+			return eval, nil
+		}
+		if reason, ok := wtuValidGateReason("", "treatment", stats.Treatment, cfg.MinWTUValidRatio); !ok {
+			eval.Reason = reason
+			return eval, nil
+		}
+	}
 	if won, winReason := checkPrimaryMetricWin(eval, cfg); won {
 		if CogitamusEnabled() {
 			hold, receipt, err := cogitamusHoldPromotion(eval, cfg)

@@ -381,3 +381,148 @@ func mustRead(t *testing.T, p string) []byte {
 	}
 	return b
 }
+
+func TestPartitionObservationsReplaySwitchesAndSavingsGuard(t *testing.T) {
+	c, err := BuiltinCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, err := id.Public()
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer := testSigner{id: id}
+	dir := t.TempDir()
+
+	busted := false
+	preserved := true
+	proTaper, _ := c.Get("pro")
+
+	// Signed switch observation with Direction="unknown" must verify cleanly.
+	unkSwitch := Observation{
+		CachePreserved:  &busted,
+		Head:            "sw-unknown-1",
+		Profile:         "pro",
+		Revision:        proTaper.Digest,
+		ObservationKind: ObservationKindSwitch,
+		SwitchKind:      SwitchKindColdStartUnknown,
+		Action:          policy.ActionKeep,
+		Pair:            "custom-a->custom-b",
+		Outcome:         "accept",
+		State:           State{Direction: "unknown", Category: "model_tier", ContextBin: "medium", CacheState: "warm", RemainingBin: "medium"},
+		Generation:      1,
+		Accepted:        true,
+		Gen1Accepted:    true,
+		Completed:       true,
+	}
+	if err := Record(dir, unkSwitch, pub, signer); err != nil {
+		t.Fatalf("Record unknown-direction switch failed: %v", err)
+	}
+
+	// Task outcome with Direction="unknown" must be rejected by Verify().
+	badTask := unkSwitch
+	badTask.Head = "task-unknown-bad"
+	badTask.ObservationKind = ObservationKindTaskOutcome
+	if err := Record(dir, badTask, pub, signer); err == nil {
+		t.Fatal("expected Verification error for task_outcome with Direction=unknown")
+	}
+
+	obs := []Observation{
+		// 1. Task outcome with missing counterfactual savings (SavingsValid=false) and bogus SavedUSD=-99.
+		{
+			Head:            "task-1",
+			Profile:         "flash",
+			ObservationKind: ObservationKindTaskOutcome,
+			Action:          policy.ActionKeep,
+			Outcome:         "accept",
+			State:           State{Direction: "down", Category: "model_tier", ContextBin: "small", CacheState: "cold", RemainingBin: "short"},
+			CostUSD:         1.50,
+			SavedUSD:        -99.0,
+			CostValid:       true,
+			SavingsValid:    false,
+			Generation:      1,
+			Accepted:        true,
+			Gen1Accepted:    true,
+			Completed:       true,
+		},
+		// 2. Task outcome with measured zero savings (SavingsValid=true, SavedUSD=0).
+		{
+			Head:            "task-2",
+			Profile:         "flash",
+			ObservationKind: ObservationKindTaskOutcome,
+			Action:          policy.ActionKeep,
+			Outcome:         "accept",
+			State:           State{Direction: "down", Category: "model_tier", ContextBin: "small", CacheState: "cold", RemainingBin: "short"},
+			CostUSD:         2.00,
+			SavedUSD:        0.0,
+			CostValid:       true,
+			SavingsValid:    true,
+			Generation:      1,
+			Accepted:        true,
+			Gen1Accepted:    true,
+			Completed:       true,
+		},
+		// 3. Separate switch observation (must NOT inflate task outcome counts or duplicate costs).
+		{
+			CachePreserved:  &preserved,
+			Head:            "sw-up-1",
+			Profile:         "flash",
+			ObservationKind: ObservationKindSwitch,
+			SwitchKind:      SwitchKindColdStartUpgrade,
+			Action:          policy.ActionEscalate,
+			Pair:            "flash-next->pro-next",
+			Outcome:         "accept",
+			State:           State{Direction: "up", Category: "model_tier", ContextBin: "small", CacheState: "cold", RemainingBin: "long"},
+			CostUSD:         999.0, // ignored on ReplaySwitches & ReplayObservationsWithMin
+			SavedUSD:        999.0,
+			Generation:      1,
+			Accepted:        true,
+			Gen1Accepted:    true,
+			Completed:       true,
+		},
+		unkSwitch,
+		// 4. Pure KV probe.
+		{
+			CachePreserved:  &preserved,
+			Head:            "kv-1",
+			Profile:         "flash",
+			ObservationKind: ObservationKindKV,
+			Action:          "kv_probe",
+			Pair:            "flash->pro",
+			Outcome:         ObservationKindKV,
+			State:           State{Direction: "down", Category: "model_tier", ContextBin: "medium", CacheState: "warm", RemainingBin: "medium"},
+			Completed:       true,
+		},
+	}
+
+	tasks, switches, kvProbes := PartitionObservations(obs)
+	if len(tasks) != 2 || len(switches) != 2 || len(kvProbes) != 1 {
+		t.Fatalf("PartitionObservations = (%d, %d, %d), want (2, 2, 1)", len(tasks), len(switches), len(kvProbes))
+	}
+
+	rows := c.ReplayObservationsWithMin(obs, 1)
+	if len(rows) != 1 {
+		t.Fatalf("expected 1 Replay row from 2 identical-bucket task outcomes, got %d (%+v)", len(rows), rows)
+	}
+	r := rows[0]
+	if r.Accepted != 2 || r.Rejected != 0 || r.CostValidN != 2 || r.SavingsValidN != 1 {
+		t.Fatalf("unexpected Replay counts: %+v", r)
+	}
+	if r.TotalCostUSD != 3.50 || r.TotalSavedUSD != 0.0 {
+		t.Fatalf("TotalCostUSD=%.2f TotalSavedUSD=%.2f, want 3.50 and 0.00 (bogus SavedUSD leaked!)", r.TotalCostUSD, r.TotalSavedUSD)
+	}
+
+	swRows := c.ReplaySwitches(obs)
+	if len(swRows) != 2 {
+		t.Fatalf("expected 2 SwitchReplay rows, got %d (%+v)", len(swRows), swRows)
+	}
+	for _, sr := range swRows {
+		if sr.TotalCostUSD != 0 || sr.TotalSavedUSD != 0 {
+			t.Fatalf("SwitchReplay must never carry duplicated task costs: %+v", sr)
+		}
+	}
+}

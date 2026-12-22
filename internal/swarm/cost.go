@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"cmp"
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -12,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
@@ -86,7 +88,7 @@ const (
 	aimdDecreaseCooldown            = 2 * time.Second
 	aimdSuccessThreshold            = 4
 	VerifierRotationThreshold       = 10
-	WTUVerifierRotationThreshold    = 4
+	WTUVerifierRotationThreshold    = 2
 	EnvWTUVerifierRotationThreshold = "NECTERE_WTU_VERIFIER_ROTATION_THRESHOLD"
 )
 
@@ -684,10 +686,63 @@ func resolveVirtualBucketsWithProfile(models []lsclient.ModelInfo, prof *compile
 	return out
 }
 
-type FamilyQuotaController struct{ *resources.FamilyAdmission }
+type FamilyQuotaController struct {
+	*resources.FamilyAdmission
+	telemetry   *quotaTelemetryTracker
+	telemetryMu sync.Mutex
+}
 
 func NewFamilyQuotaController(maxLocal int) *FamilyQuotaController {
-	return &FamilyQuotaController{resources.NewFamilyAdmission(maxLocal)}
+	return &FamilyQuotaController{FamilyAdmission: resources.NewFamilyAdmission(maxLocal)}
+}
+
+func (c *FamilyQuotaController) ensureTelemetry() *quotaTelemetryTracker {
+	if c == nil {
+		return nil
+	}
+	c.telemetryMu.Lock()
+	defer c.telemetryMu.Unlock()
+	if c.telemetry == nil {
+		c.telemetry = newQuotaTelemetryTracker()
+	}
+	return c.telemetry
+}
+
+// SetTelemetryStore attaches or clears the SQLite store used for async family
+// 429 telemetry persistence on FamilyQuotaController.
+func (c *FamilyQuotaController) SetTelemetryStore(s *decisions.Store) {
+	if c == nil {
+		return
+	}
+	c.ensureTelemetry().setStore(s)
+}
+
+// FlushTelemetry drains pending async telemetry writes on FamilyQuotaController.
+func (c *FamilyQuotaController) FlushTelemetry(ctx context.Context) error {
+	if c == nil {
+		return nil
+	}
+	c.telemetryMu.Lock()
+	t := c.telemetry
+	c.telemetryMu.Unlock()
+	if t == nil {
+		return nil
+	}
+	return t.flush(ctx)
+}
+
+// CloseTelemetry stops the async telemetry worker on FamilyQuotaController.
+func (c *FamilyQuotaController) CloseTelemetry() {
+	if c == nil {
+		return
+	}
+	c.telemetryMu.Lock()
+	t := c.telemetry
+	c.telemetryMu.Unlock()
+	if t == nil {
+		return
+	}
+	t.close()
 }
 func (c *FamilyQuotaController) admission() *resources.FamilyAdmission {
 	if c == nil {
@@ -774,9 +829,21 @@ func isSingleBucketReserveFamily(family string) bool {
 	return err == nil && out == "yes"
 }
 
+// rawBucketTelemetryObs preserves the pre-expiry raw quota sample for a bucket
+// so placement.ClassifyQuotaWindow can distinguish pending/expired snapshots from
+// missing anchors without altering BucketAdmission's expired-zeroing contract.
+// Pointer-containing fields precede scalar fields for GC efficiency.
+type rawBucketTelemetryObs struct {
+	resetAt    time.Time
+	quotaPct   float64
+	quotaKnown bool
+	expired    bool
+}
+
 type aggregatedBuckets struct {
 	metaMap      map[string]BucketMeta
 	byBucket     map[string]*cascadeBucketView
+	rawObs       map[string]rawBucketTelemetryObs
 	modelBuckets map[string]string
 	labelBuckets map[string]string
 	live3PCount  int
@@ -795,6 +862,7 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 	res := aggregatedBuckets{
 		metaMap:      resolved,
 		byBucket:     make(map[string]*cascadeBucketView, len(resolved)),
+		rawObs:       make(map[string]rawBucketTelemetryObs, len(resolved)),
 		modelBuckets: make(map[string]string, len(models)),
 		labelBuckets: make(map[string]string, len(models)),
 	}
@@ -887,9 +955,16 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 		if bv.resetAt.IsZero() {
 			bv.resetAt = fallbackResets[bid]
 		}
+		rawObs := rawBucketTelemetryObs{
+			resetAt:    bv.resetAt,
+			quotaPct:   bv.quotaPct,
+			quotaKnown: bv.quotaKnown,
+		}
 		if !bv.disabledAll && !bv.resetAt.IsZero() && !now.Before(bv.resetAt) {
+			rawObs.expired = true
 			bv.expired, bv.resetAt, bv.quotaKnown = true, time.Time{}, false
 		}
+		res.rawObs[bid] = rawObs
 		hardFloor := HardQuotaFloorPctForFamily(bv.meta.Family)
 		if bv.meta.Has3PFamily() {
 			hardFloor = HardQuotaFloorPctForFamily("anthropic")
@@ -1104,7 +1179,30 @@ func (c *FamilyQuotaController) TryAcquire(family string) bool {
 func (c *FamilyQuotaController) Release(family string, was429 bool) {
 	c.admission().Release(family, was429)
 }
-func (c *FamilyQuotaController) Record429(family string)     { c.admission().Record429(family) }
+func (c *FamilyQuotaController) Record429(family string) {
+	if c == nil {
+		return
+	}
+	c.admission().Record429(family)
+	c.telemetryMu.Lock()
+	t := c.telemetry
+	c.telemetryMu.Unlock()
+	if t == nil {
+		return
+	}
+	fam := normalizeQuotaFamily(family)
+	if fam == "" {
+		fam = strings.ToLower(strings.TrimSpace(family))
+	}
+	t.enqueue(telemetryAsyncEvent{
+		kind: telemetryEv429,
+		ev429: &decisions.Quota429Event{
+			Family:      fam,
+			BucketPct:   -1,
+			CreatedAtNs: c.admission().Now().UTC().UnixNano(),
+		},
+	})
+}
 func (c *FamilyQuotaController) Window(family string) int    { return c.admission().Window(family) }
 func (c *FamilyQuotaController) InFlight(family string) int  { return c.admission().InFlight(family) }
 func (c *FamilyQuotaController) IsFrozen(family string) bool { return c.admission().IsFrozen(family) }
@@ -1130,7 +1228,38 @@ func (c *BucketQuotaController) ReleaseBucket(id string, was429 bool) {
 	c.admission().ReleaseBucket(id, was429)
 }
 func (c *BucketQuotaController) RecordBucket429(id string) int {
-	return c.admission().RecordBucket429(id)
+	return c.Record429(id, "", "", "", "", "")
+}
+
+// Record429 records an HTTP 429 on bucketID in the AIMD admission controller
+// and asynchronously emits an event-level record to jev_quota_429_events.
+func (c *BucketQuotaController) Record429(bucketID, family, swarmID, taskName, memberName, modelID string) int {
+	if c == nil {
+		return 0
+	}
+	count := c.admission().RecordBucket429(bucketID)
+	bid := strings.TrimSpace(bucketID)
+	fam := strings.ToLower(strings.TrimSpace(family))
+	pct := -1.0
+	if st, ok := c.Status(bid); ok {
+		if fam == "" {
+			fam = strings.ToLower(strings.TrimSpace(st.Family))
+		}
+		if st.QuotaKnown {
+			pct = st.QuotaPct
+		}
+	}
+	c.RecordQuota429Event(decisions.Quota429Event{
+		BucketID:    bid,
+		Family:      fam,
+		BucketPct:   pct,
+		SwarmID:     strings.TrimSpace(swarmID),
+		TaskName:    strings.TrimSpace(taskName),
+		MemberName:  strings.TrimSpace(memberName),
+		ModelID:     strings.TrimSpace(modelID),
+		CreatedAtNs: c.now().UTC().UnixNano(),
+	})
+	return count
 }
 func (c *BucketQuotaController) Recent429Count(id string) int {
 	return c.admission().Recent429Count(id)

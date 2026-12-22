@@ -9,6 +9,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -58,8 +59,19 @@ CREATE TABLE IF NOT EXISTS jev_quota_cycle_summaries (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	bucket_id TEXT NOT NULL DEFAULT '',
 	family TEXT NOT NULL DEFAULT '',
+	scope_key TEXT NOT NULL DEFAULT '',
 	cycle_start_ns INTEGER NOT NULL DEFAULT 0,
 	cycle_end_ns INTEGER NOT NULL DEFAULT 0,
+	prev_reset_at_ns INTEGER NOT NULL DEFAULT 0,
+	observed_rollover_ns INTEGER NOT NULL DEFAULT 0,
+	evidence_source TEXT NOT NULL DEFAULT '',
+	confidence TEXT NOT NULL DEFAULT '',
+	unit TEXT NOT NULL DEFAULT '',
+	capacity REAL NOT NULL DEFAULT 0,
+	coverage_pct REAL NOT NULL DEFAULT 0,
+	sample_age_sec REAL NOT NULL DEFAULT 0,
+	epoch_key TEXT NOT NULL DEFAULT '',
+	skipped_epochs INTEGER NOT NULL DEFAULT 0,
 	expired_unused_pct REAL NOT NULL DEFAULT 0,
 	reset_to_pct REAL NOT NULL DEFAULT 0,
 	minutes_at_or_below_soft REAL NOT NULL DEFAULT 0,
@@ -84,6 +96,13 @@ CREATE TABLE IF NOT EXISTS jev_quota_burn_ticks (
 	nectere_verifier_wtu_delta REAL NOT NULL DEFAULT 0,
 	nectere_coordinator_wtu_delta REAL NOT NULL DEFAULT 0,
 	unattributed_external_delta REAL NOT NULL DEFAULT 0,
+	unit TEXT NOT NULL DEFAULT '',
+	known_local_delta REAL NOT NULL DEFAULT 0,
+	signed_residual REAL NOT NULL DEFAULT 0,
+	pending_members INTEGER NOT NULL DEFAULT 0,
+	executing_members INTEGER NOT NULL DEFAULT 0,
+	invalidity_reason TEXT NOT NULL DEFAULT '',
+	coverage_pct REAL NOT NULL DEFAULT 0,
 	active_workers INTEGER NOT NULL DEFAULT 0,
 	active_verifiers INTEGER NOT NULL DEFAULT 0,
 	active_coordinators INTEGER NOT NULL DEFAULT 0,
@@ -111,7 +130,40 @@ CREATE TABLE IF NOT EXISTS jev_fari_candidates (
 CREATE INDEX IF NOT EXISTS idx_jev_fari_candidates_score_ts ON jev_fari_candidates(score DESC, created_at_ns DESC);
 `
 
-var quotaTelemetrySchemaReady sync.Map // map[string]struct{} keyed by fmt.Sprintf("%p|%s", writeDB, dbPath)
+const quotaTelemetryPostMigrationIndexes = `
+CREATE INDEX IF NOT EXISTS idx_jev_quota_cycles_epoch ON jev_quota_cycle_summaries(epoch_key);
+CREATE INDEX IF NOT EXISTS idx_jev_quota_cycles_scope_bucket ON jev_quota_cycle_summaries(scope_key, bucket_id, cycle_end_ns);
+CREATE INDEX IF NOT EXISTS idx_jev_quota_cycles_scope_bucket_epoch ON jev_quota_cycle_summaries(scope_key, bucket_id, epoch_key);
+`
+
+var quotaCycleSummaryMigratedCols = []struct{ name, def string }{
+	{"scope_key", "TEXT NOT NULL DEFAULT ''"},
+	{"prev_reset_at_ns", "INTEGER NOT NULL DEFAULT 0"},
+	{"observed_rollover_ns", "INTEGER NOT NULL DEFAULT 0"},
+	{"evidence_source", "TEXT NOT NULL DEFAULT ''"},
+	{"confidence", "TEXT NOT NULL DEFAULT ''"},
+	{"unit", "TEXT NOT NULL DEFAULT ''"},
+	{"capacity", "REAL NOT NULL DEFAULT 0"},
+	{"coverage_pct", "REAL NOT NULL DEFAULT 0"},
+	{"sample_age_sec", "REAL NOT NULL DEFAULT 0"},
+	{"epoch_key", "TEXT NOT NULL DEFAULT ''"},
+	{"skipped_epochs", "INTEGER NOT NULL DEFAULT 0"},
+}
+
+var quotaBurnTickMigratedCols = []struct{ name, def string }{
+	{"unit", "TEXT NOT NULL DEFAULT ''"},
+	{"known_local_delta", "REAL NOT NULL DEFAULT 0"},
+	{"signed_residual", "REAL NOT NULL DEFAULT 0"},
+	{"pending_members", "INTEGER NOT NULL DEFAULT 0"},
+	{"executing_members", "INTEGER NOT NULL DEFAULT 0"},
+	{"invalidity_reason", "TEXT NOT NULL DEFAULT ''"},
+	{"coverage_pct", "REAL NOT NULL DEFAULT 0"},
+}
+
+var (
+	quotaTelemetrySchemaReady sync.Map // map[string]struct{} keyed by fmt.Sprintf("%p|%s", writeDB, dbPath)
+	quotaTelemetryWriteErrors sync.Map // map[string]*atomic.Uint64 keyed by storeCounterKey(s)
+)
 
 // RoutingEvent records a single model routing, pacing, verifier tiering, or
 // pre-check decision in jev_routing_events.
@@ -202,6 +254,11 @@ type QuotaOvershootSummary struct {
 type QuotaCycleSummary struct {
 	BucketID             string  `json:"bucket_id"`
 	Family               string  `json:"family,omitempty"`
+	ScopeKey             string  `json:"scope_key,omitempty"`
+	EvidenceSource       string  `json:"evidence_source,omitempty"`
+	Confidence           string  `json:"confidence,omitempty"`
+	Unit                 string  `json:"unit,omitempty"`
+	EpochKey             string  `json:"epoch_key,omitempty"`
 	ExpiredUnusedPct     float64 `json:"expired_unused_pct"`
 	ResetToPct           float64 `json:"reset_to_pct"`
 	MinutesAtOrBelowSoft float64 `json:"minutes_at_or_below_soft"`
@@ -210,19 +267,28 @@ type QuotaCycleSummary struct {
 	Peak1hBurnPct        float64 `json:"peak_1h_burn_pct"`
 	TimeToFirstFloorHr   float64 `json:"time_to_first_floor_hr"`
 	PaceAreaError        float64 `json:"pace_area_error"`
+	Capacity             float64 `json:"capacity,omitempty"`
+	CoveragePct          float64 `json:"coverage_pct,omitempty"`
+	SampleAgeSec         float64 `json:"sample_age_sec,omitempty"`
 	ID                   int64   `json:"id"`
 	CycleStartNs         int64   `json:"cycle_start_ns"`
 	CycleEndNs           int64   `json:"cycle_end_ns"`
+	PrevResetAtNs        int64   `json:"prev_reset_at_ns,omitempty"`
+	ObservedRolloverNs   int64   `json:"observed_rollover_ns,omitempty"`
 	CreatedAtNs          int64   `json:"created_at_ns"`
 	SampleCount          int     `json:"sample_count"`
+	SkippedEpochs        int     `json:"skipped_epochs,omitempty"`
 }
 
 // QuotaCycleFilter scopes ListQuotaCycleSummaries queries.
 type QuotaCycleFilter struct {
-	BucketID string `json:"bucket_id,omitempty"`
-	Family   string `json:"family,omitempty"`
-	SinceNs  int64  `json:"since_ns,omitempty"`
-	Limit    int    `json:"limit,omitempty"`
+	BucketID       string `json:"bucket_id,omitempty"`
+	Family         string `json:"family,omitempty"`
+	ScopeKey       string `json:"scope_key,omitempty"`
+	EvidenceSource string `json:"evidence_source,omitempty"`
+	Confidence     string `json:"confidence,omitempty"`
+	SinceNs        int64  `json:"since_ns,omitempty"`
+	Limit          int    `json:"limit,omitempty"`
 }
 
 // QuotaBurnTick records a periodic quota-burn attribution sample breaking total
@@ -230,6 +296,8 @@ type QuotaCycleFilter struct {
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type QuotaBurnTick struct {
 	BucketID                   string  `json:"bucket_id"`
+	Unit                       string  `json:"unit,omitempty"`
+	InvalidityReason           string  `json:"invalidity_reason,omitempty"`
 	RemainingPct               float64 `json:"remaining_pct"`
 	TotalDeltaPct              float64 `json:"total_delta_pct"`
 	TotalDeltaWTUEst           float64 `json:"total_delta_wtu_est"`
@@ -237,12 +305,17 @@ type QuotaBurnTick struct {
 	NectereVerifierWTUDelta    float64 `json:"nectere_verifier_wtu_delta"`
 	NectereCoordinatorWTUDelta float64 `json:"nectere_coordinator_wtu_delta"`
 	UnattributedExternalDelta  float64 `json:"unattributed_external_delta"`
+	KnownLocalDelta            float64 `json:"known_local_delta,omitempty"`
+	SignedResidual             float64 `json:"signed_residual,omitempty"`
+	CoveragePct                float64 `json:"coverage_pct,omitempty"`
 	ID                         int64   `json:"id"`
 	TsNs                       int64   `json:"ts_ns"`
 	CreatedAtNs                int64   `json:"created_at_ns"`
 	ActiveWorkers              int     `json:"active_workers"`
 	ActiveVerifiers            int     `json:"active_verifiers"`
 	ActiveCoordinators         int     `json:"active_coordinators"`
+	PendingMembers             int     `json:"pending_members,omitempty"`
+	ExecutingMembers           int     `json:"executing_members,omitempty"`
 }
 
 // QuotaBurnFilter scopes ListQuotaBurnTicks queries.
@@ -297,6 +370,42 @@ func sanitizeNonNegFloat(v float64) float64 {
 	return v
 }
 
+func storeCounterKey(s *Store) string {
+	return fmt.Sprintf("%p|%p|%s", s, s.writeDB, s.dbPath)
+}
+
+func (s *Store) quotaWriteErrCounter() *atomic.Uint64 {
+	if s == nil {
+		return nil
+	}
+	key := storeCounterKey(s)
+	if v, ok := quotaTelemetryWriteErrors.Load(key); ok {
+		return v.(*atomic.Uint64)
+	}
+	ctr := &atomic.Uint64{}
+	actual, _ := quotaTelemetryWriteErrors.LoadOrStore(key, ctr)
+	return actual.(*atomic.Uint64)
+}
+
+func (s *Store) recordQuotaTelemetryWriteErr() {
+	if ctr := s.quotaWriteErrCounter(); ctr != nil {
+		ctr.Add(1)
+	}
+}
+
+func (s *Store) ensureQuotaTelemetryColumns(ctx context.Context) error {
+	if err := s.ensureExperimentColumns(ctx, "jev_quota_cycle_summaries", quotaCycleSummaryMigratedCols); err != nil {
+		return err
+	}
+	if err := s.ensureExperimentColumns(ctx, "jev_quota_burn_ticks", quotaBurnTickMigratedCols); err != nil {
+		return err
+	}
+	return retrySQLiteBusy(ctx, func() error {
+		_, execErr := s.writeDB.ExecContext(ctx, quotaTelemetryPostMigrationIndexes)
+		return execErr
+	})
+}
+
 func (s *Store) ensureQuotaTelemetrySchema(ctx context.Context) error {
 	if s == nil || s.closed.Load() || s.writeDB == nil {
 		return errNilStore
@@ -314,18 +423,36 @@ func (s *Store) ensureQuotaTelemetrySchema(ctx context.Context) error {
 	}); err != nil {
 		return fmt.Errorf("decisions: init quota telemetry schema: %w", err)
 	}
+	if err := retrySQLiteBusy(ctx, func() error {
+		_, execErr := s.writeDB.ExecContext(ctx, quotaTelemetryV2Schema)
+		return execErr
+	}); err != nil {
+		return fmt.Errorf("decisions: init quota telemetry v2 schema: %w", err)
+	}
+	if err := s.ensureQuotaTelemetryColumns(ctx); err != nil {
+		return err
+	}
 	quotaTelemetrySchemaReady.Store(key, struct{}{})
 	return nil
 }
 
 func (s *Store) prepareQuotaTelemetryOp(ctx context.Context, needRead bool) (context.Context, error) {
 	if s == nil || s.closed.Load() || s.writeDB == nil || (needRead && s.readDB == nil) {
+		if !needRead && s != nil {
+			s.recordQuotaTelemetryWriteErr()
+		}
 		return ctx, errNilStore
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	return ctx, s.ensureQuotaTelemetrySchema(ctx)
+	if err := s.ensureQuotaTelemetrySchema(ctx); err != nil {
+		if !needRead {
+			s.recordQuotaTelemetryWriteErr()
+		}
+		return ctx, err
+	}
+	return ctx, nil
 }
 
 // RecordRoutingEvent appends a routing event row to jev_routing_events.
@@ -369,6 +496,7 @@ func (s *Store) RecordRoutingEvent(ctx context.Context, ev RoutingEvent) error {
 		)
 		return execErr
 	}); err != nil {
+		s.recordQuotaTelemetryWriteErr()
 		return fmt.Errorf("decisions: record routing event: %w", err)
 	}
 	s.maybeMaintain(ctx)
@@ -535,6 +663,7 @@ func (s *Store) RecordQuotaOvershoot(ctx context.Context, ov QuotaOvershoot) err
 		)
 		return execErr
 	}); err != nil {
+		s.recordQuotaTelemetryWriteErr()
 		return fmt.Errorf("decisions: record quota overshoot: %w", err)
 	}
 	s.maybeMaintain(ctx)
@@ -658,15 +787,17 @@ func (s *Store) SummarizeQuotaOvershoots(ctx context.Context, filter QuotaOversh
 	return sum, nil
 }
 
-// RecordQuotaCycleSummary appends a completed quota cycle summary to
-// jev_quota_cycle_summaries.
-func (s *Store) RecordQuotaCycleSummary(ctx context.Context, cs QuotaCycleSummary) error {
-	ctx, err := s.prepareQuotaTelemetryOp(ctx, false)
-	if err != nil {
-		return err
-	}
+func normalizeQuotaCycleSummary(cs QuotaCycleSummary) QuotaCycleSummary {
 	cs.BucketID = strings.TrimSpace(cs.BucketID)
 	cs.Family = strings.TrimSpace(cs.Family)
+	cs.ScopeKey = strings.TrimSpace(cs.ScopeKey)
+	cs.EvidenceSource = strings.TrimSpace(cs.EvidenceSource)
+	cs.Confidence = strings.TrimSpace(cs.Confidence)
+	cs.Unit = strings.TrimSpace(cs.Unit)
+	cs.EpochKey = strings.TrimSpace(cs.EpochKey)
+	cs.Capacity = sanitizeNonNegFloat(cs.Capacity)
+	cs.CoveragePct = sanitizeNonNegFloat(cs.CoveragePct)
+	cs.SampleAgeSec = sanitizeNonNegFloat(cs.SampleAgeSec)
 	cs.ExpiredUnusedPct = sanitizeNonNegFloat(cs.ExpiredUnusedPct)
 	cs.ResetToPct = sanitizeNonNegFloat(cs.ResetToPct)
 	cs.MinutesAtOrBelowSoft = sanitizeNonNegFloat(cs.MinutesAtOrBelowSoft)
@@ -678,28 +809,47 @@ func (s *Store) RecordQuotaCycleSummary(ctx context.Context, cs QuotaCycleSummar
 	if cs.SampleCount < 0 {
 		cs.SampleCount = 0
 	}
+	if cs.SkippedEpochs < 0 {
+		cs.SkippedEpochs = 0
+	}
 	if cs.CreatedAtNs <= 0 {
 		cs.CreatedAtNs = time.Now().UTC().UnixNano()
 	}
 	if cs.CycleEndNs <= 0 {
 		cs.CycleEndNs = cs.CreatedAtNs
 	}
+	return cs
+}
+
+// RecordQuotaCycleSummary appends a completed quota cycle summary to
+// jev_quota_cycle_summaries.
+func (s *Store) RecordQuotaCycleSummary(ctx context.Context, cs QuotaCycleSummary) error {
+	ctx, err := s.prepareQuotaTelemetryOp(ctx, false)
+	if err != nil {
+		return err
+	}
+	cs = normalizeQuotaCycleSummary(cs)
 
 	const q = `INSERT INTO jev_quota_cycle_summaries (
-		bucket_id, family, cycle_start_ns, cycle_end_ns, expired_unused_pct,
-		reset_to_pct, minutes_at_or_below_soft, minutes_frozen, peak_5m_burn_pct,
+		bucket_id, family, scope_key, cycle_start_ns, cycle_end_ns,
+		prev_reset_at_ns, observed_rollover_ns, evidence_source, confidence, unit,
+		capacity, coverage_pct, sample_age_sec, epoch_key, skipped_epochs,
+		expired_unused_pct, reset_to_pct, minutes_at_or_below_soft, minutes_frozen, peak_5m_burn_pct,
 		peak_1h_burn_pct, time_to_first_floor_hr, pace_area_error, sample_count,
 		created_at_ns
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if err := retrySQLiteBusy(ctx, func() error {
 		_, execErr := s.writeDB.ExecContext(ctx, q,
-			cs.BucketID, cs.Family, cs.CycleStartNs, cs.CycleEndNs, cs.ExpiredUnusedPct,
-			cs.ResetToPct, cs.MinutesAtOrBelowSoft, cs.MinutesFrozen, cs.Peak5mBurnPct,
+			cs.BucketID, cs.Family, cs.ScopeKey, cs.CycleStartNs, cs.CycleEndNs,
+			cs.PrevResetAtNs, cs.ObservedRolloverNs, cs.EvidenceSource, cs.Confidence, cs.Unit,
+			cs.Capacity, cs.CoveragePct, cs.SampleAgeSec, cs.EpochKey, cs.SkippedEpochs,
+			cs.ExpiredUnusedPct, cs.ResetToPct, cs.MinutesAtOrBelowSoft, cs.MinutesFrozen, cs.Peak5mBurnPct,
 			cs.Peak1hBurnPct, cs.TimeToFirstFloorHr, cs.PaceAreaError, cs.SampleCount,
 			cs.CreatedAtNs,
 		)
 		return execErr
 	}); err != nil {
+		s.recordQuotaTelemetryWriteErr()
 		return fmt.Errorf("decisions: record quota cycle summary: %w", err)
 	}
 	s.maybeMaintain(ctx)
@@ -723,11 +873,22 @@ func (s *Store) ListQuotaCycleSummaries(ctx context.Context, filter QuotaCycleFi
 	if f := strings.TrimSpace(filter.Family); f != "" {
 		where, args = append(where, "family = ?"), append(args, f)
 	}
+	if sk := strings.TrimSpace(filter.ScopeKey); sk != "" {
+		where, args = append(where, "scope_key = ?"), append(args, sk)
+	}
+	if es := strings.TrimSpace(filter.EvidenceSource); es != "" {
+		where, args = append(where, "evidence_source = ?"), append(args, es)
+	}
+	if cf := strings.TrimSpace(filter.Confidence); cf != "" {
+		where, args = append(where, "confidence = ?"), append(args, cf)
+	}
 	if filter.SinceNs > 0 {
 		where, args = append(where, "cycle_end_ns >= ?"), append(args, filter.SinceNs)
 	}
-	q := `SELECT id, bucket_id, family, cycle_start_ns, cycle_end_ns, expired_unused_pct,
-		reset_to_pct, minutes_at_or_below_soft, minutes_frozen, peak_5m_burn_pct,
+	q := `SELECT id, bucket_id, family, scope_key, cycle_start_ns, cycle_end_ns,
+		prev_reset_at_ns, observed_rollover_ns, evidence_source, confidence, unit,
+		capacity, coverage_pct, sample_age_sec, epoch_key, skipped_epochs,
+		expired_unused_pct, reset_to_pct, minutes_at_or_below_soft, minutes_frozen, peak_5m_burn_pct,
 		peak_1h_burn_pct, time_to_first_floor_hr, pace_area_error, sample_count,
 		created_at_ns
 		FROM jev_quota_cycle_summaries`
@@ -753,8 +914,10 @@ func (s *Store) ListQuotaCycleSummaries(ctx context.Context, filter QuotaCycleFi
 	for rows.Next() {
 		var cs QuotaCycleSummary
 		if err := rows.Scan(
-			&cs.ID, &cs.BucketID, &cs.Family, &cs.CycleStartNs, &cs.CycleEndNs, &cs.ExpiredUnusedPct,
-			&cs.ResetToPct, &cs.MinutesAtOrBelowSoft, &cs.MinutesFrozen, &cs.Peak5mBurnPct,
+			&cs.ID, &cs.BucketID, &cs.Family, &cs.ScopeKey, &cs.CycleStartNs, &cs.CycleEndNs,
+			&cs.PrevResetAtNs, &cs.ObservedRolloverNs, &cs.EvidenceSource, &cs.Confidence, &cs.Unit,
+			&cs.Capacity, &cs.CoveragePct, &cs.SampleAgeSec, &cs.EpochKey, &cs.SkippedEpochs,
+			&cs.ExpiredUnusedPct, &cs.ResetToPct, &cs.MinutesAtOrBelowSoft, &cs.MinutesFrozen, &cs.Peak5mBurnPct,
 			&cs.Peak1hBurnPct, &cs.TimeToFirstFloorHr, &cs.PaceAreaError, &cs.SampleCount,
 			&cs.CreatedAtNs,
 		); err != nil {
@@ -775,6 +938,8 @@ func (s *Store) RecordQuotaBurnTick(ctx context.Context, tick QuotaBurnTick) err
 		return err
 	}
 	tick.BucketID = strings.TrimSpace(tick.BucketID)
+	tick.Unit = strings.TrimSpace(tick.Unit)
+	tick.InvalidityReason = strings.TrimSpace(tick.InvalidityReason)
 	tick.RemainingPct = sanitizeFiniteFloat(tick.RemainingPct, 0)
 	tick.TotalDeltaPct = sanitizeFiniteFloat(tick.TotalDeltaPct, 0)
 	tick.TotalDeltaWTUEst = sanitizeFiniteFloat(tick.TotalDeltaWTUEst, 0)
@@ -782,6 +947,9 @@ func (s *Store) RecordQuotaBurnTick(ctx context.Context, tick QuotaBurnTick) err
 	tick.NectereVerifierWTUDelta = sanitizeNonNegFloat(tick.NectereVerifierWTUDelta)
 	tick.NectereCoordinatorWTUDelta = sanitizeNonNegFloat(tick.NectereCoordinatorWTUDelta)
 	tick.UnattributedExternalDelta = sanitizeFiniteFloat(tick.UnattributedExternalDelta, 0)
+	tick.KnownLocalDelta = sanitizeFiniteFloat(tick.KnownLocalDelta, 0)
+	tick.SignedResidual = sanitizeFiniteFloat(tick.SignedResidual, 0)
+	tick.CoveragePct = sanitizeNonNegFloat(tick.CoveragePct)
 	if tick.ActiveWorkers < 0 {
 		tick.ActiveWorkers = 0
 	}
@@ -790,6 +958,12 @@ func (s *Store) RecordQuotaBurnTick(ctx context.Context, tick QuotaBurnTick) err
 	}
 	if tick.ActiveCoordinators < 0 {
 		tick.ActiveCoordinators = 0
+	}
+	if tick.PendingMembers < 0 {
+		tick.PendingMembers = 0
+	}
+	if tick.ExecutingMembers < 0 {
+		tick.ExecutingMembers = 0
 	}
 	if tick.CreatedAtNs <= 0 {
 		tick.CreatedAtNs = time.Now().UTC().UnixNano()
@@ -801,18 +975,23 @@ func (s *Store) RecordQuotaBurnTick(ctx context.Context, tick QuotaBurnTick) err
 	const q = `INSERT INTO jev_quota_burn_ticks (
 		bucket_id, ts_ns, remaining_pct, total_delta_pct, total_delta_wtu_est,
 		nectere_worker_wtu_delta, nectere_verifier_wtu_delta, nectere_coordinator_wtu_delta,
-		unattributed_external_delta, active_workers, active_verifiers, active_coordinators,
+		unattributed_external_delta, unit, known_local_delta, signed_residual,
+		pending_members, executing_members, invalidity_reason, coverage_pct,
+		active_workers, active_verifiers, active_coordinators,
 		created_at_ns
-	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+	) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 	if err := retrySQLiteBusy(ctx, func() error {
 		_, execErr := s.writeDB.ExecContext(ctx, q,
 			tick.BucketID, tick.TsNs, tick.RemainingPct, tick.TotalDeltaPct, tick.TotalDeltaWTUEst,
 			tick.NectereWorkerWTUDelta, tick.NectereVerifierWTUDelta, tick.NectereCoordinatorWTUDelta,
-			tick.UnattributedExternalDelta, tick.ActiveWorkers, tick.ActiveVerifiers, tick.ActiveCoordinators,
+			tick.UnattributedExternalDelta, tick.Unit, tick.KnownLocalDelta, tick.SignedResidual,
+			tick.PendingMembers, tick.ExecutingMembers, tick.InvalidityReason, tick.CoveragePct,
+			tick.ActiveWorkers, tick.ActiveVerifiers, tick.ActiveCoordinators,
 			tick.CreatedAtNs,
 		)
 		return execErr
 	}); err != nil {
+		s.recordQuotaTelemetryWriteErr()
 		return fmt.Errorf("decisions: record quota burn tick: %w", err)
 	}
 	s.maybeMaintain(ctx)
@@ -837,7 +1016,9 @@ func (s *Store) ListQuotaBurnTicks(ctx context.Context, filter QuotaBurnFilter) 
 	}
 	q := `SELECT id, bucket_id, ts_ns, remaining_pct, total_delta_pct, total_delta_wtu_est,
 		nectere_worker_wtu_delta, nectere_verifier_wtu_delta, nectere_coordinator_wtu_delta,
-		unattributed_external_delta, active_workers, active_verifiers, active_coordinators,
+		unattributed_external_delta, unit, known_local_delta, signed_residual,
+		pending_members, executing_members, invalidity_reason, coverage_pct,
+		active_workers, active_verifiers, active_coordinators,
 		created_at_ns
 		FROM jev_quota_burn_ticks`
 	if len(where) > 0 {
@@ -864,7 +1045,9 @@ func (s *Store) ListQuotaBurnTicks(ctx context.Context, filter QuotaBurnFilter) 
 		if err := rows.Scan(
 			&tick.ID, &tick.BucketID, &tick.TsNs, &tick.RemainingPct, &tick.TotalDeltaPct, &tick.TotalDeltaWTUEst,
 			&tick.NectereWorkerWTUDelta, &tick.NectereVerifierWTUDelta, &tick.NectereCoordinatorWTUDelta,
-			&tick.UnattributedExternalDelta, &tick.ActiveWorkers, &tick.ActiveVerifiers, &tick.ActiveCoordinators,
+			&tick.UnattributedExternalDelta, &tick.Unit, &tick.KnownLocalDelta, &tick.SignedResidual,
+			&tick.PendingMembers, &tick.ExecutingMembers, &tick.InvalidityReason, &tick.CoveragePct,
+			&tick.ActiveWorkers, &tick.ActiveVerifiers, &tick.ActiveCoordinators,
 			&tick.CreatedAtNs,
 		); err != nil {
 			return nil, err
@@ -943,6 +1126,7 @@ func (s *Store) RecordFariCandidate(ctx context.Context, cand FariCandidate) err
 		)
 		return execErr
 	}); err != nil {
+		s.recordQuotaTelemetryWriteErr()
 		return fmt.Errorf("decisions: record fari candidate: %w", err)
 	}
 	s.maybeMaintain(ctx)

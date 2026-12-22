@@ -105,6 +105,7 @@ await N.refreshHealth(true, { mesh: 'explicit' }); await settle();
 assert(fedCalls() === 2, 'explicit open issued second federation call');
 assert(N.meshDiscoveryReason() === 'error', 'first-check credential error keeps mesh error signal');
 assert(domIds['connection-banner'].classList.contains('hidden') && !domIds['btn-popover-refresh-creds'].classList.contains('hidden'), 'first-check credential error keeps banner hidden and offers popover refresh action');
+assertHiddenMesh('unconfigured first-check 401');
 
 // Recover to unconfigured before testing manual sync and retry buttons.
 meshReply = () => Promise.resolve({ isError: false, structuredContent: { configured: false, count: 0, eligible_count: 0, peers: [] } });
@@ -295,6 +296,15 @@ assert(fedCalls.length === 0, 'opening drawer without remote sessions does not q
 let html = domIds['peers-drawer-body'].innerHTML;
 assert(html.includes('data-peers-mesh') && html.includes('Comlink mesh not checked') && html.includes('data-peer-load-mesh'), 'drawer offers explicit mesh load: ' + html);
 
+// Before any mesh load, health reporting federation_configured:false hides the unchecked row reactively;
+// clearing health back to unknown restores the explicit load prompt consistently.
+store.dispatch(N.actions.healthLoaded({ ls_connected: true, federation_configured: false }));
+html = domIds['peers-drawer-body'].innerHTML;
+assert(!html.includes('data-peers-mesh'), 'health federation_configured:false hides initial unchecked mesh row reactively: ' + html);
+store.dispatch(N.actions.healthLoaded(null));
+html = domIds['peers-drawer-body'].innerHTML;
+assert(html.includes('data-peers-mesh') && html.includes('Comlink mesh not checked') && html.includes('data-peer-load-mesh'), 'unknown health restores explicit mesh load: ' + html);
+
 // Explicit load action.
 const clickLoad = () => (domIds['peers-drawer-body'].listeners.click || []).forEach((fn) => fn({
   target: { closest: (sel) => (sel === '[data-peer-load-mesh]' ? { dataset: { peerLoadMesh: '1' } } : null) }, stopPropagation: () => {} }));
@@ -330,10 +340,18 @@ store.dispatch(N.actions.meshLoaded({ configured: true, bridge_state: 'unavailab
 html = domIds['peers-drawer-body'].innerHTML;
 assert(html.includes('unavailable') && html.includes('relay refused') && html.includes('is-err') && !html.includes('not configured'), 'unavailable state rendered reactively: ' + html);
 
-// Unconfigured daemon is stated plainly.
+// Unconfigured daemon hides the mesh row reactively.
 store.dispatch(N.actions.meshLoaded({ configured: false, count: 0, eligible_count: 0, peers: [] }, '', sameTs + 1));
 html = domIds['peers-drawer-body'].innerHTML;
-assert(html.includes('Comlink federation is not configured on this daemon.'), 'unconfigured stated reactively: ' + html);
+assert(!html.includes('data-peers-mesh'), 'unconfigured hides mesh row reactively: ' + html);
+
+// On an unchecked store (null snapshot), health reporting federation_configured:false hides the mesh row reactively.
+store.dispatch(N.actions.meshLoaded(null, '', 0));
+html = domIds['peers-drawer-body'].innerHTML;
+assert(html.includes('data-peers-mesh'), 'null snapshot with unknown health renders mesh row before health check: ' + html);
+store.dispatch(N.actions.healthLoaded({ ls_connected: true, federation_configured: false }));
+html = domIds['peers-drawer-body'].innerHTML;
+assert(!html.includes('data-peers-mesh'), 'health federation_configured:false hides unchecked mesh row reactively: ' + html);
 
 // Remote Comlink sessions on an explicit refresh affect existing remote work.
 remotes = [{ session_id: 'mesh-probe', host_label: 'peer-hub', branch: 'main', kind: 'peer' }];
@@ -524,9 +542,20 @@ const send = (sc) => {
   return elMap.content.innerHTML;
 };
 
+const origAppRect = elMap.app.getBoundingClientRect;
+elMap.app.getBoundingClientRect = () => ({ height: 44 });
+const postedBeforeUnconfigured = posted.length;
 let html = send({ configured: false, count: 0, eligible_count: 0, peers: [] });
 assert(html.includes("unconfigured") && html.includes("Comlink federation is not configured on this daemon (0 peers)."), "unconfigured copy preserved: " + html);
+for (const forbidden of ["<svg", "step-bar", "mesh-policy-select", "mesh-open-board", "mesh-live-refresh"]) {
+  assert(!html.includes(forbidden), "unconfigured card must omit " + forbidden + ": " + html);
+}
+const sizeMsgs = posted.slice(postedBeforeUnconfigured).filter((m) => m && m.method === "ui/notifications/size-changed");
+const lastSize = sizeMsgs[sizeMsgs.length - 1];
+assert(lastSize && lastSize.params && lastSize.params.height > 0 && lastSize.params.height < 150,
+  "unconfigured card reports compact size-changed height (0 < h < 150): " + JSON.stringify(sizeMsgs));
 assert(activeTimers.size === 0, "unconfigured does not auto-refresh");
+elMap.app.getBoundingClientRect = origAppRect;
 
 html = send({ configured: true, bridge_state: "connecting", count: 0, eligible_count: 0, peers: [] });
 assert(html.includes("connecting") && html.includes("pill-info") && !html.includes("unconfigured"), "connecting state rendered: " + html);

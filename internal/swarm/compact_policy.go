@@ -11,12 +11,14 @@ import (
 )
 
 const (
-	// DefaultCompactExperimentID tags compaction shadow and A/B cohorts in jev_compact_trials.
-	DefaultCompactExperimentID = "context-compact-v1"
+	// DefaultCompactExperimentID tags compaction shadow and active cohorts in jev_compact_trials.
+	// Q8: promoted context-compact-v2-ab (call-metered active 100%, AllowCoordinatorActuate=false).
+	DefaultCompactExperimentID = "context-compact-v2-ab"
 
-	// Default ContextCompactPolicy thresholds. Defaults stay strictly in shadow mode so
-	// no live conversation is compacted until explicitly opted into ab or active mode.
-	DefaultCompactMode                    = TaperModeShadow
+	// Default ContextCompactPolicy thresholds.
+	// Q8 promotes call-metered worker compaction to active 100% while keeping
+	// AllowCoordinatorActuate=false and WTU compaction observational by default.
+	DefaultCompactMode                    = TaperModeActive
 	DefaultCompactMinWTUCtxTokens         = int64(64_000)
 	DefaultCompactMinCallCtxTokens        = int64(160_000)
 	DefaultCompactRotateBoundaryCtxTokens = int64(48_000)
@@ -25,7 +27,7 @@ const (
 	DefaultCompactCooldownSec             = 120
 	DefaultCompactMaxCompactionsPerGen    = 2
 	DefaultCompactCacheColdIdleSec        = 300
-	DefaultCompactTreatmentPct            = 50
+	DefaultCompactTreatmentPct            = 100
 	DefaultCompactSyncTimeoutMs           = 2500
 	DefaultCompactMinConfCompact          = 0.72
 	DefaultCompactMinConfRotate           = 0.78
@@ -35,6 +37,7 @@ const (
 	DefaultCompactSafeStepGate            = true
 	DefaultCompactAllowCoordinatorShadow  = true
 	DefaultCompactAllowCoordinatorActuate = false
+	DefaultCompactAllowWTUActuate         = false
 	DefaultCompactOnModelSwitch           = true
 	DefaultCompactOffloadCheckpoint       = true
 	DefaultCompactAdaptive                = true
@@ -58,6 +61,7 @@ const (
 	EnvCompactSafeStepGate            = "NECTERE_COMPACT_SAFE_STEP_GATE"
 	EnvCompactAllowCoordinatorShadow  = "NECTERE_COMPACT_ALLOW_COORDINATOR_SHADOW"
 	EnvCompactAllowCoordinatorActuate = "NECTERE_COMPACT_ALLOW_COORDINATOR_ACTUATE"
+	EnvCompactAllowWTUActuate         = "NECTERE_COMPACT_ALLOW_WTU_ACTUATE"
 	EnvCompactOnModelSwitch           = "NECTERE_COMPACT_ON_MODEL_SWITCH"
 	EnvCompactOffloadCheckpoint       = "NECTERE_COMPACT_OFFLOAD_CHECKPOINT"
 	EnvCompactCheckpointModel         = "NECTERE_COMPACT_CHECKPOINT_MODEL"
@@ -88,16 +92,19 @@ type ContextCompactPolicy struct {
 	SafeStepGate            bool    `json:"safe_step_gate"`
 	AllowCoordinatorShadow  bool    `json:"allow_coordinator_shadow"`
 	AllowCoordinatorActuate bool    `json:"allow_coordinator_actuate"`
+	AllowWTUActuate         bool    `json:"allow_wtu_actuate"`
 	CompactOnModelSwitch    bool    `json:"compact_on_model_switch"`
 	OffloadCheckpointModel  bool    `json:"offload_checkpoint_model"`
 	Adaptive                bool    `json:"adaptive"`
 }
 
-// DefaultContextCompactPolicy returns the conservative shadow-only default policy.
+// DefaultContextCompactPolicy returns the Q8/Q10 default compaction policy:
+// context-compact-v2-ab active at 100% for call-metered workers with
+// AllowCoordinatorActuate=false, AllowWTUActuate=false, and ElasticMode=shadow.
 func DefaultContextCompactPolicy() ContextCompactPolicy {
 	return ContextCompactPolicy{
 		Mode:                    DefaultCompactMode,
-		ElasticMode:             string(contextelastic.ModeOff),
+		ElasticMode:             string(decisions.DefaultContextElasticMode),
 		ExperimentID:            DefaultCompactExperimentID,
 		MinConfCompact:          DefaultCompactMinConfCompact,
 		MinConfRotate:           DefaultCompactMinConfRotate,
@@ -114,6 +121,7 @@ func DefaultContextCompactPolicy() ContextCompactPolicy {
 		SafeStepGate:            DefaultCompactSafeStepGate,
 		AllowCoordinatorShadow:  DefaultCompactAllowCoordinatorShadow,
 		AllowCoordinatorActuate: DefaultCompactAllowCoordinatorActuate,
+		AllowWTUActuate:         DefaultCompactAllowWTUActuate,
 		CompactOnModelSwitch:    DefaultCompactOnModelSwitch,
 		OffloadCheckpointModel:  DefaultCompactOffloadCheckpoint,
 		Adaptive:                DefaultCompactAdaptive,
@@ -185,6 +193,7 @@ func ContextCompactPolicyFromEnv() ContextCompactPolicy {
 	p.SafeStepGate = parseTaperEnvBool(p.SafeStepGate, EnvCompactSafeStepGate)
 	p.AllowCoordinatorShadow = parseTaperEnvBool(p.AllowCoordinatorShadow, EnvCompactAllowCoordinatorShadow)
 	p.AllowCoordinatorActuate = parseTaperEnvBool(p.AllowCoordinatorActuate, EnvCompactAllowCoordinatorActuate)
+	p.AllowWTUActuate = parseTaperEnvBool(p.AllowWTUActuate, EnvCompactAllowWTUActuate)
 	p.CompactOnModelSwitch = parseTaperEnvBool(p.CompactOnModelSwitch, EnvCompactOnModelSwitch)
 	p.Adaptive = parseTaperEnvBool(p.Adaptive, EnvCompactAdaptive)
 	p.OffloadCheckpointModel = parseTaperEnvBool(p.OffloadCheckpointModel, EnvCompactOffloadCheckpoint)
@@ -193,6 +202,8 @@ func ContextCompactPolicyFromEnv() ContextCompactPolicy {
 	}
 	if em := lookupFirstEnv(EnvContextElasticPolicyMode); em != "" {
 		p.ElasticMode = em
+	} else {
+		p.ElasticMode = string(decisions.ContextElasticMode())
 	}
 	if ea := lookupFirstEnv(EnvContextElasticPolicyArm); ea != "" {
 		p.ElasticArm = ea
@@ -324,6 +335,13 @@ func shouldActuateCompact(pol ContextCompactPolicy, role, arm, action string, co
 		return false
 	}
 	return conf >= pol.MinConfCompact
+}
+
+func shouldActuateCompactForMetering(pol ContextCompactPolicy, metering, role, arm, action string, conf float64) bool {
+	if decisions.NormalizeMeteringClass(metering) == decisions.MeteringClassWTU && !pol.AllowWTUActuate {
+		return false
+	}
+	return shouldActuateCompact(pol, role, arm, action, conf)
 }
 
 func isRecentlySwitched(lastSwitchAt, now time.Time, coldWindowSec int64) bool {

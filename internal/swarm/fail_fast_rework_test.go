@@ -218,6 +218,8 @@ func TestFailFastRework_AnnealedWorkerReheatsToTopRungOnce(t *testing.T) {
 		r.AutoDispatch = boolPtr(false)
 		r.AutoEscalate = boolPtr(true)
 		r.MaxAutoRework = 1
+		// Keep start-routing off so w1 stays on pro-max until explicit annealWorkerToFlashLite below.
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) { p.StartRoutingEnabled = false })
 	})
 	f.spawn("w1", RoleWorker, "pro-max", parked)
 	f.spawn("v1", RoleVerifier, "pro-max", parked)

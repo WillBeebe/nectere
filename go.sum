@@ -16,6 +16,8 @@ github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b h1:VtH4AwnlJt2JGyt
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b/go.mod h1:clRXgVVqr2Lj3qxqVHNawm1IVxPmW+lLBWF03X1IQU0=
 github.com/WillBeebe/instantia v0.1.0 h1:yBl+IAfYJFRf4NBKWPtxroackDu5p+OjkVtrNFyxq/s=
 github.com/WillBeebe/instantia v0.1.0/go.mod h1:geupxO6FvgfJi03bG2VprdwUBv3qZ3LNVY+S+qyZago=
+github.com/WillBeebe/mater v0.1.0 h1:sxPdm/OLHu5Wr5msgYE3RS6kJ5TTLdasqEJJ4KnF/eQ=
+github.com/WillBeebe/mater v0.1.0/go.mod h1:WunKY2clP0Gg+21lRbF5ikLtvwl4oBdN3toZSYBQ1Vs=
 github.com/WillBeebe/memoria v0.0.0-20261222173954-34139b8bc2d1 h1:OLiWJJUPO22yQxHCFf3OpywV997tbE7w4Qgv4GNWiy0=
 github.com/WillBeebe/memoria v0.0.0-20261222173954-34139b8bc2d1/go.mod h1:TfWytuMo+p6R+0d0Fd/tXbWElkLdm1F+NgFH6rNTPWY=
 github.com/WillBeebe/nectere v1.29.0 h1:b5kzm4q13eUQHo6YuuzKQK+kimu2RgySGXXCEn2sxvU=

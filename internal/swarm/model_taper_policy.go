@@ -35,7 +35,7 @@ const (
 	// Default DynamicModelPolicy values.
 	DefaultTaperMode                        = TaperModeActive
 	DefaultTaperSafeStepGate                = true
-	DefaultTaperStartRoutingEnabled         = false
+	DefaultTaperStartRoutingEnabled         = true
 	DefaultTaperGraphPropagationEnabled     = true
 	DefaultTaperParentMidTaskComlinkEnabled = true
 	DefaultTaperCacheBreakEvenGate          = true
@@ -96,8 +96,8 @@ func DefaultTreatmentPctForMode(mode string) int {
 
 // DefaultDynamicModelPolicy returns the default auto-taper policy seeded from
 // the live Fari 2 modeltaper catalog (hot-reloadable without cutting a release):
-// active mid-task tapering (100% treatment) with task_start_router disabled so
-// cost_router is not suppressed by default.
+// active mid-task tapering (100% treatment) with task_start_router enabled by
+// default (Q8; supersedes external cost_router).
 func DefaultDynamicModelPolicy() DynamicModelPolicy {
 	fp := modeltaper.ParamsFor("default")
 	minConfThink := DefaultTaperMinConfThinking

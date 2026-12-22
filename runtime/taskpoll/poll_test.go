@@ -7,7 +7,7 @@ import (
 
 func TestDeadlines(t *testing.T) {
 	start := time.Unix(1, 0)
-	limits := Limits{time.Minute, 10 * time.Minute}
+	limits := Limits{SilentMax: time.Minute, LiveMax: 10 * time.Minute}
 	var c Clock
 	if c.TimedOut(start, Progress{}, limits) {
 		t.Fatal("unstarted")

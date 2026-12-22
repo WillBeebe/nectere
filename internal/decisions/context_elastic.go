@@ -25,9 +25,14 @@ const (
 	HookContextElasticAffinity  = "context_elastic_affinity"
 	HookContextElasticArbiter   = "context_elastic_arbiter"
 
-	// EnvContextElasticMode configures explicit Context Elasticity opt-in.
-	// Unset or unknown values resolve fail-safe to contextelastic.ModeOff.
+	// EnvContextElasticMode configures Context Elasticity rollout mode.
+	// Unset/empty defaults to ModeShadow (Q10: observation-only shadow mode);
+	// explicit "off" or unknown values resolve fail-safe to contextelastic.ModeOff.
 	EnvContextElasticMode = "NECTERE_CONTEXT_ELASTIC_MODE"
+
+	// DefaultContextElasticMode is the default rollout mode when EnvContextElasticMode
+	// is unset (Q10: observation-only shadow mode with zero outbound mutations).
+	DefaultContextElasticMode = contextelastic.ModeShadow
 
 	// DefaultContextElasticMinConfidence is the minimum specialist probability
 	// required before falling back to the deterministic local reference.
@@ -61,9 +66,14 @@ var (
 )
 
 // ContextElasticMode resolves the Context Elasticity rollout mode from
-// NECTERE_CONTEXT_ELASTIC_MODE, defaulting fail-safe to contextelastic.ModeOff.
+// NECTERE_CONTEXT_ELASTIC_MODE, defaulting to ModeShadow when unset/empty (Q10)
+// and failing safe to contextelastic.ModeOff for unknown values.
 func ContextElasticMode() contextelastic.Mode {
-	raw := contextelastic.Mode(strings.ToLower(strings.TrimSpace(os.Getenv(EnvContextElasticMode))))
+	envVal := strings.ToLower(strings.TrimSpace(os.Getenv(EnvContextElasticMode)))
+	if envVal == "" {
+		return DefaultContextElasticMode
+	}
+	raw := contextelastic.Mode(envVal)
 	if !raw.Valid() {
 		return contextelastic.ModeOff
 	}
@@ -112,7 +122,7 @@ func warmContextElasticResidentOnce() {
 	})
 }
 
-// NewContextElasticBackend constructs a ContextElasticBackend defaulting to ModeOff.
+// NewContextElasticBackend constructs a ContextElasticBackend seeded from ContextElasticMode().
 func NewContextElasticBackend(runner *ShadowRunner, resident bool) ContextElasticBackend {
 	if resident {
 		warmContextElasticResidentOnce()
@@ -120,7 +130,7 @@ func NewContextElasticBackend(runner *ShadowRunner, resident bool) ContextElasti
 	return ContextElasticBackend{
 		Runner:        runner,
 		Resident:      resident,
-		Mode:          contextelastic.DefaultMode(),
+		Mode:          ContextElasticMode(),
 		MinConfidence: DefaultContextElasticMinConfidence,
 		CallTimeout:   DefaultContextElasticTimeout,
 		MaxBatch:      DefaultContextElasticMaxBatch,

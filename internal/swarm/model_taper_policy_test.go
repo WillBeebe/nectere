@@ -50,7 +50,7 @@ func TestDynamicModelPolicy_DefaultsLayoutNormalizeCloneAndEnv(t *testing.T) {
 	def := DefaultDynamicModelPolicy()
 	wantEq(t, def.Mode, TaperModeActive, "Mode")
 	wantEq(t, def.SafeStepGate, true, "SafeStepGate")
-	wantEq(t, def.StartRoutingEnabled, false, "StartRoutingEnabled")
+	wantEq(t, def.StartRoutingEnabled, true, "StartRoutingEnabled (Q8)")
 	wantEq(t, def.GraphPropagationEnabled, true, "GraphPropagationEnabled")
 	wantEq(t, def.MinModelCallsBeforeTaper, 2, "MinModelCallsBeforeTaper")
 	wantEq(t, def.MinStepsBeforeTaper, 6, "MinStepsBeforeTaper")

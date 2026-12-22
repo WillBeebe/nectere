@@ -172,12 +172,17 @@ func TestDecisionsIsolation_ReplayAndStressNeverConsumeLiveQueueQuotaOrBreaker(t
 		},
 	}
 	liveRunner := newTestDecisionRunner(t, liveTr, func(cfg *decisions.Config) {
+		cfg.ActiveHooksSet = true
+		cfg.ActiveHooks = []string{decisions.HookCostRouter, decisions.HookDAGReflex}
 		cfg.QueueCap = 8
 		cfg.CircuitBreakerFailures = 1
 	})
 
 	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
 	defer h.mgr.Close()
+	taperNoStart := DefaultDynamicModelPolicy()
+	taperNoStart.StartRoutingEnabled = false
+	h.mgr.SetDynamicModelPolicy(&taperNoStart)
 
 	h.mgr.SetJevRunner(liveRunner)
 	h.mgr.SetDecisionsRunner(liveRunner)

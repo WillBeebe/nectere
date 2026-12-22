@@ -243,7 +243,11 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 					}
 					lines = append(lines, fmt.Sprintf("- (+%d relevant omitted; call `nex_board_read(swarm_id=%q, since_seq=%d)`)", omitted, sid, sinceCursor))
 				}
-				if elasticMode != contextelastic.ModeOff && (!cursorAdvanceAllowed || earliestOmittedOblig > 0) {
+				// When Context Elasticity is mutating, respect both admitOut.CursorAdvanceAllowed
+				// and omitted mandatory obligations. In ModeShadow, EvaluateAdmission always returns
+				// CursorAdvanceAllowed=false (preview-only) while legacy maxDeltaEntries delivers
+				// the delta, so only clamp the live cursor when a mandatory obligation was omitted.
+				if elasticMode != contextelastic.ModeOff && (earliestOmittedOblig > 0 || (elasticMode.CanMutate() && !cursorAdvanceAllowed)) {
 					if earliestOmittedOblig > 0 && earliestOmittedOblig-1 > mem.LastSeenPromptSeq {
 						candidateSeenSeq = earliestOmittedOblig - 1
 					} else {

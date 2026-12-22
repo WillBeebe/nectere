@@ -5,11 +5,43 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/schema"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
+
+var (
+	dagEngineIDByMgr sync.Map // map[*Manager]string
+	dagEngineIDSeq   atomic.Uint64
+)
+
+func (m *Manager) dagEngineSwarmKey() string {
+	if m == nil {
+		return "dag-engine"
+	}
+	if raw, ok := dagEngineIDByMgr.Load(m); ok {
+		return raw.(string)
+	}
+	id := fmt.Sprintf("dag-engine-%d", dagEngineIDSeq.Add(1))
+	actual, _ := dagEngineIDByMgr.LoadOrStore(m, id)
+	return actual.(string)
+}
+
+func (m *Manager) resolveDAGNodePhase2Exposure() swarm.Phase2WindowExposure {
+	swarmKey := m.dagEngineSwarmKey()
+	var sm *swarm.Manager
+	if m != nil {
+		m.mu.Lock()
+		sm = m.swarms
+		m.mu.Unlock()
+	}
+	return sm.ResolvePhase2Exposure(swarmKey, "")
+}
 
 func (m *Manager) cascadeControllers() (*swarm.BucketQuotaController, swarm.CongestionSnapshot) {
 	m.mu.Lock()
@@ -294,6 +326,8 @@ func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, r
 		bc.UpdateFromModels(models)
 	}
 
+	p2Exp := m.resolveDAGNodePhase2Exposure()
+	swarmKey := m.dagEngineSwarmKey()
 	if attempt > 0 && strings.TrimSpace(prevEnum) != "" {
 		alias, nextEnum, nextLabel, _, rungNote, fb3P, ok := swarm.SelectNextVerticalRung(swarm.VerticalEscalationRequest{
 			CurrentEnum:      prevEnum,
@@ -314,7 +348,27 @@ func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, r
 					note = fmt.Sprintf("retry attempt %d vertical escalation -> %s (%s)", attempt+1, nextLabel, alias)
 				}
 			}
-			return lsclient.ResolvedModel{Enum: nextEnum, Label: nextLabel}, note, nil
+			resolved := lsclient.ResolvedModel{Enum: nextEnum, Label: nextLabel}
+			m.recordDAGNodeRouteTrace(ctx, models, bc, cong, swarm.CascadeRequest{
+				Requested:          effectiveReq,
+				Role:               role,
+				QuotaClass:         quotaClass,
+				CostTier:           costTier,
+				DeclaredCostTier:   costTier,
+				SwarmID:            swarmKey,
+				Phase2Mode:         p2Exp.Mode,
+				Phase2ExperimentID: p2Exp.ExperimentID,
+				Phase2Arm:          p2Exp.Arm,
+				CurrentEnum:        prevEnum,
+				CurrentLabel:       prevLabel,
+				Generation:         attempt + 1,
+				IsRework:           attempt > 0,
+				AllowSpillover:     true,
+				StrictPin:          explicitStrict,
+				Buckets:            bc,
+				Congestion:         cong,
+			}, resolved, alias, "", "vertical_escalation", attempt, prevEnum, prevLabel, explicitStrict, p2Exp)
+			return resolved, note, nil
 		}
 	}
 
@@ -323,17 +377,25 @@ func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, r
 	allowSpillover := isAuto || (!explicitStrict && swarm.IsLiteCascadeQuery(reqTrim)) || isFlashTrust || (is3P && bc != nil && bc.Is3PExhausted())
 	passIsAuto := strings.EqualFold(effectiveReq, "auto")
 
-	dec, cErr := swarm.ResolveModelWithCascadeFromModels(models, swarm.CascadeRequest{
-		Requested:      effectiveReq,
-		Role:           role,
-		QuotaClass:     quotaClass,
-		CostTier:       costTier,
-		AllowSpillover: allowSpillover,
-		IsAuto:         passIsAuto,
-		StrictPin:      explicitStrict,
-		Buckets:        bc,
-		Congestion:     cong,
-	})
+	cascReq := swarm.CascadeRequest{
+		Requested:          effectiveReq,
+		Role:               role,
+		QuotaClass:         quotaClass,
+		CostTier:           costTier,
+		DeclaredCostTier:   costTier,
+		SwarmID:            swarmKey,
+		Phase2Mode:         p2Exp.Mode,
+		Phase2ExperimentID: p2Exp.ExperimentID,
+		Phase2Arm:          p2Exp.Arm,
+		Generation:         attempt + 1,
+		IsRework:           attempt > 0,
+		AllowSpillover:     allowSpillover,
+		IsAuto:             passIsAuto,
+		StrictPin:          explicitStrict,
+		Buckets:            bc,
+		Congestion:         cong,
+	}
+	dec, cErr := swarm.ResolveModelWithCascadeFromModels(models, cascReq)
 	if cErr != nil {
 		if errors.Is(cErr, swarm.ErrStrictCrossFamilyExhausted) {
 			return lsclient.ResolvedModel{}, "", cErr
@@ -346,5 +408,96 @@ func (m *Manager) resolveModelWithCascadeQuota(ctx context.Context, requested, r
 	if note == "" && dec.Cascaded {
 		note = fmt.Sprintf("cascaded %s -> %s (%s)", nonEmpty(reqTrim, effectiveReq), dec.Resolved.Label, dec.Alias)
 	}
+	m.recordDAGNodeRouteTrace(ctx, models, bc, cong, cascReq, dec.Resolved, dec.Alias, dec.BucketID, nonEmpty(dec.Operator, "dag_node"), attempt, prevEnum, prevLabel, explicitStrict, p2Exp)
 	return dec.Resolved, note, nil
+}
+
+func (m *Manager) recordDAGNodeRouteTrace(
+	ctx context.Context,
+	models []lsclient.ModelInfo,
+	bc *swarm.BucketQuotaController,
+	cong swarm.CongestionSnapshot,
+	req swarm.CascadeRequest,
+	chosen lsclient.ResolvedModel,
+	alias, bucketID, operator string,
+	attempt int,
+	prevEnum, prevLabel string,
+	hardPinned bool,
+	p2Exp swarm.Phase2WindowExposure,
+) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	sm := m.swarms
+	jr := m.jevRunner
+	m.mu.Unlock()
+	if sm == nil && (jr == nil || jr.Store() == nil) {
+		return
+	}
+
+	now := time.Now().UTC()
+	chosenRank := swarm.InferModelCostRank(chosen.Label, chosen.Enum, alias)
+	curRank := chosenRank
+	if strings.TrimSpace(prevEnum) != "" || strings.TrimSpace(prevLabel) != "" {
+		curRank = swarm.InferModelCostRank(prevLabel, prevEnum, req.Requested)
+	}
+	isRework := attempt > 0
+	floorRank := swarm.AnnealMinRank(req.CostTier)
+	floorReason := "none"
+	switch {
+	case hardPinned:
+		floorRank = chosenRank
+		floorReason = "hard_pinned"
+	case isRework && curRank > floorRank:
+		floorRank = curRank
+		floorReason = "rework_no_stepdown"
+	case floorRank > 0:
+		floorReason = "cost_tier:" + req.CostTier
+	}
+
+	e1Granted := operator == "phase2_e1_flash_surplus"
+	if e1Granted {
+		floorRank = swarm.AnnealMinRank(req.CostTier)
+		floorReason = placement.Phase2E1RankFloorReason
+	}
+
+	bid := strings.TrimSpace(bucketID)
+	if bid == "" && bc != nil && (chosen.Enum != "" || chosen.Label != "") {
+		bid = bc.BucketForModel(nonEmpty(chosen.Enum, alias), chosen.Label)
+	}
+	profName := swarm.ResolveRouteCascadeProfileName(models, req)
+	elig, rej, buckets := swarm.BuildRouteCandidatesAndBuckets(models, bc, cong, req, nil, floorRank, isRework, curRank, now)
+	snap := swarm.RouteDecisionSnapshot{
+		CreatedAt:          now,
+		EligibleCandidates: elig,
+		RejectedCandidates: rej,
+		Buckets:            buckets,
+		SwarmID:            req.SwarmID,
+		EntryPoint:         swarm.RouteEntryDAGNode,
+		Role:               req.Role,
+		DeclaredCostTier:   req.CostTier,
+		EffectiveCostTier:  nonEmpty(req.CostTier, swarm.CostTierFromRank(chosenRank)),
+		PreArbiterProfile:  profName,
+		PostArbiterProfile: profName,
+		PostRuleProfile:    profName,
+		RankFloorReason:    floorReason,
+		CurrentModel:       nonEmpty(prevEnum, req.Requested),
+		BaselineModel:      nonEmpty(chosen.Enum, alias),
+		BaselineBucket:     bid,
+		BaselineOperator:   operator,
+		ResolvedFlags:      swarm.CollectAllowlistedRouteFlags("", "", swarm.ShadowWindowPolicyEnabled(), false, false, false, false),
+		Generation:         uint64(attempt + 1),
+		MemberRank:         curRank,
+		EffectiveRankFloor: floorRank,
+		HardPinned:         hardPinned,
+		IsRework:           isRework,
+		FlagActuallyRead:   false,
+	}
+	swarm.ApplyPhase2ExposureToSnapshot(&snap, p2Exp, e1Granted)
+	if sm != nil {
+		sm.RecordRouteDecisionSnapshot(snap)
+		return
+	}
+	swarm.RecordRouteDecisionSnapshotToStore(ctx, jr.Store(), snap)
 }

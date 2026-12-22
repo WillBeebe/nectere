@@ -75,14 +75,20 @@
     return { snap: st.federationMesh || null, error: st.federationError || '', updatedAt: st.federationUpdatedAt || 0 };
   }
 
+  function readHealthData() {
+    return N.store?.getState?.()?.health?.data || N.state?.health || null;
+  }
+
   function meshSectionSig() {
     const m = readMeshSlice();
     const snap = m.snap || null;
+    const health = readHealthData();
     return [
-      Boolean(snap?.configured), Number(snap?.count || 0), Number(snap?.eligible_count || 0),
+      Boolean(snap), Boolean(snap?.configured), Number(snap?.count || 0), Number(snap?.eligible_count || 0),
       String(snap?.bridge_state || ''), Number(snap?.reconnect_attempt || 0),
       String(snap?.last_error || ''), String(snap?.next_retry_at || ''),
       String(m.error || ''), Number(m.updatedAt || 0),
+      health?.federation_configured ?? null,
     ];
   }
 
@@ -93,7 +99,8 @@
       (st) => {
         const m = st?.mesh || {};
         const snap = m.snap || null;
-        return `${Boolean(snap?.configured)}|${Number(snap?.count || 0)}|${Number(snap?.eligible_count || 0)}|${String(snap?.bridge_state || '')}|${Number(snap?.reconnect_attempt || 0)}|${String(snap?.last_error || '')}|${String(snap?.next_retry_at || '')}|${String(m.error || '')}|${Number(m.updatedAt || 0)}`;
+        const fedConfigured = st?.health?.data?.federation_configured ?? null;
+        return `${Boolean(snap)}|${Boolean(snap?.configured)}|${Number(snap?.count || 0)}|${Number(snap?.eligible_count || 0)}|${String(snap?.bridge_state || '')}|${Number(snap?.reconnect_attempt || 0)}|${String(snap?.last_error || '')}|${String(snap?.next_retry_at || '')}|${String(m.error || '')}|${Number(m.updatedAt || 0)}|${String(fedConfigured)}`;
       },
       () => {
         if (view().wsPeersOpen) renderWorkspacePeersDrawer(false);
@@ -106,6 +113,10 @@
     const m = readMeshSlice();
     const snap = m.snap || null;
     const err = String(m.error || '').trim();
+    const health = readHealthData();
+    if (!err && !snap?.configured && (health?.federation_configured === false || (snap && !snap.configured))) {
+      return '';
+    }
     const checkedAt = Number(m.updatedAt || 0);
     const when = checkedAt > 0 ? formatShortTime(checkedAt) : '';
     const canLoad = typeof N.refreshFederationPeers === 'function';

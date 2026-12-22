@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"reflect"
 	"strings"
 	"sync"
@@ -397,47 +398,63 @@ func TestScheduledWakes_OnQuotaResetRolloverPreservesNextCycleTimer(t *testing.T
 
 func TestBucketQuotaController_ResetCallbacksInvokedOffLock(t *testing.T) {
 	withSyntheticMultiBucketProfile(t)
+	t0 := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	curNow := t0
 	ctrl := NewBucketQuotaController(4)
+	ctrl.SetClockForTests(func() time.Time { return curNow })
 	defer ctrl.CloseTelemetry()
 
 	var (
 		resetAtCalls  atomic.Int32
 		detectedCalls atomic.Int32
+		orderMu       sync.Mutex
+		callOrder     []string
 	)
 	ctrl.SetQuotaResetCallbacks(
 		func(bucketID string, resetAt time.Time) {
 			resetAtCalls.Add(1)
+			orderMu.Lock()
+			callOrder = append(callOrder, "resetAt")
+			orderMu.Unlock()
 			// Re-entering telemetry methods inside callback proves t.mu is NOT held!
-			_ = ctrl.KnownQuotaResetTimes(time.Now().UTC())
-			_ = ctrl.RollingBurnPctPerHr(bucketID, time.Hour, time.Now().UTC())
+			_ = ctrl.KnownQuotaResetTimes(curNow)
+			_ = ctrl.RollingBurnPctPerHr(bucketID, time.Hour, curNow)
 		},
 		func(bucketID string, summary decisions.QuotaCycleSummary) {
 			detectedCalls.Add(1)
-			_ = ctrl.KnownQuotaResetTimes(time.Now().UTC())
-			_ = ctrl.LastQuotaPollAge(bucketID, time.Now().UTC())
+			orderMu.Lock()
+			callOrder = append(callOrder, "detected")
+			orderMu.Unlock()
+			_ = ctrl.KnownQuotaResetTimes(curNow)
+			_ = ctrl.LastQuotaPollAge(bucketID, curNow)
 		},
 	)
 
-	t0 := time.Now().UTC()
 	r1 := t0.Add(2 * time.Hour)
 	ctrl.UpdateFromModels([]lsclient.ModelInfo{
 		makeWakeTestModel("anthropic/claude-opus", "Claude Opus", synthBucket3P, 10.0, r1),
 	})
 	wantEq(t, resetAtCalls.Load(), int32(1), "first future resetAt invokes callback once")
-	wantEq(t, detectedCalls.Load(), int32(0), "no jump yet")
+	wantEq(t, detectedCalls.Load(), int32(0), "no rollover yet")
 
 	// Same resetAt does NOT re-invoke onResetAt.
+	curNow = t0.Add(10 * time.Minute)
 	ctrl.UpdateFromModels([]lsclient.ModelInfo{
 		makeWakeTestModel("anthropic/claude-opus", "Claude Opus", synthBucket3P, 9.0, r1),
 	})
 	wantEq(t, resetAtCalls.Load(), int32(1), "unchanged resetAt must not re-fire")
 
-	// Jump >=15% + new resetAt invokes both callbacks off-lock.
+	// Advance clock past r1 and deliver new anchor r1+20h -> invokes onResetDetected strictly BEFORE onResetAt off-lock.
+	curNow = r1.Add(time.Minute)
 	ctrl.UpdateFromModels([]lsclient.ModelInfo{
-		makeWakeTestModel("anthropic/claude-opus", "Claude Opus", synthBucket3P, 95.0, t0.Add(7*time.Hour)),
+		makeWakeTestModel("anthropic/claude-opus", "Claude Opus", synthBucket3P, 95.0, r1.Add(20*time.Hour)),
 	})
-	wantEq(t, detectedCalls.Load(), int32(1), ">=15% jump invokes onResetDetected")
+	wantEq(t, detectedCalls.Load(), int32(1), "confirmed rollover invokes onResetDetected")
 	wantEq(t, resetAtCalls.Load(), int32(2), "changed future resetAt invokes onResetAt")
+	orderMu.Lock()
+	gotOrder := append([]string(nil), callOrder...)
+	orderMu.Unlock()
+	wantEq(t, strings.Join(gotOrder, ","), "resetAt,detected,resetAt", "callback order must invoke onResetDetected before onResetAt")
 }
 
 func TestScheduledWakes_TerminalAndMissingSwarmAutoDisable(t *testing.T) {
@@ -750,4 +767,130 @@ func TestScheduledWakes_EvaluateRetrainAndWakeConditionalTriggers(t *testing.T) 
 	noErr(t, err, "fire always wake")
 	wantTrue(t, strings.Contains(st5, "woke:@coordinator"), "st5=%q", st5)
 	_ = sink.waitOne(t, time.Second)
+}
+
+func TestScheduledWakes_ReconciledAndImportedNeverWakeOrRetrain(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	ctx := context.Background()
+	h := newTestHarness(t, withStoppedPromptSupervisor(), withIdleWait(true))
+	defer h.mgr.Close()
+	r := newTestJevRunner(t, defaultJevAnswerTransport(nil, nil))
+	defer func() { _ = r.Close() }()
+	h.mgr.SetJevRunner(r)
+
+	sink := newCapturedWakeSink()
+	h.mgr.waker.SetExternalWakeCallback(sink.handle)
+	f := h.initSwarm("conv-coord-reconcile", "Idle Reconcile", "Verify reconciled closes never wake or retrain")
+
+	_, err := h.mgr.ScheduleWake(ctx, decisions.ScheduledWake{
+		ScheduleID:  "reconcile-wake-member",
+		SwarmID:     f.id,
+		TriggerKind: decisions.WakeTriggerOnQuotaReset,
+		BucketID:    "*",
+		ActionKind:  decisions.WakeActionWakeMember,
+		Prompt:      "should not fire on reconcile",
+	})
+	noErr(t, err, "ScheduleWake member")
+	_, err = h.mgr.ScheduleWake(ctx, decisions.ScheduledWake{
+		ScheduleID:  "reconcile-eval-retrain",
+		SwarmID:     f.id,
+		TriggerKind: decisions.WakeTriggerOnQuotaReset,
+		BucketID:    "*",
+		ActionKind:  decisions.WakeActionEvaluateAndRetrain,
+	})
+	noErr(t, err, "ScheduleWake retrain")
+
+	// 1. Direct OnResetDetected with reconciled/imported/backfill evidence must be ignored.
+	swm := h.mgr.schedWakes.Load()
+	now := time.Date(2026, 12, 22, 20, 10, 0, 0, time.UTC)
+	for _, src := range []string{"reconcile", "import", "imported", "backfill"} {
+		swm.OnResetDetected(synthBucketProNext, decisions.QuotaCycleSummary{
+			BucketID:       synthBucketProNext,
+			EvidenceSource: src,
+			CycleEndNs:     now.UnixNano(),
+			PrevResetAtNs:  now.Add(-10 * time.Minute).UnixNano(),
+		})
+	}
+	time.Sleep(60 * time.Millisecond)
+	wantEq(t, sink.count(), 0, "reconciled/imported OnResetDetected must fire zero wakes")
+	snaps, err := r.Store().ListBanditSnapshots(ctx, 10)
+	noErr(t, err, "ListBanditSnapshots")
+	wantEq(t, len(snaps), 0, "reconciled/imported OnResetDetected must trigger zero retrains")
+
+	// 2. Bounded idle reconciliation closes an overdue anchor via RecordQuotaCycleSummaryIdempotent
+	// with EvidenceSource="reconcile", zero wakes, zero retrains, and honors cooldown.
+	t0 := time.Date(2026, 12, 22, 19, 50, 0, 0, time.UTC)
+	resetAt := time.Date(2026, 12, 22, 20, 0, 0, 0, time.UTC)
+	nextReset := resetAt.Add(20 * time.Hour)
+	var clockMu sync.Mutex
+	curNow := t0
+	getNow := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return curNow
+	}
+	setNow := func(ts time.Time) {
+		clockMu.Lock()
+		curNow = ts
+		clockMu.Unlock()
+	}
+	h.mgr.bucketCtrl.SetClockForTests(getNow)
+
+	// Observe pre-reset reliable anchor at 88.98%.
+	h.mgr.bucketCtrl.UpdateFromModels([]lsclient.ModelInfo{
+		makeWakeTestModel("google/gemini-pro", "Gemini Pro", synthBucketProNext, 88.98, resetAt),
+	})
+	noErr(t, h.mgr.bucketCtrl.FlushTelemetry(ctx), "flush pre-reset cursor")
+
+	// Advance past resetAt and run bounded idle reconciliation with metadata probe.
+	setNow(resetAt.Add(10 * time.Minute))
+	var probeCalls atomic.Int32
+	probe := func(context.Context) ([]lsclient.ModelInfo, error) {
+		probeCalls.Add(1)
+		return []lsclient.ModelInfo{
+			makeWakeTestModel("google/gemini-pro", "Gemini Pro", synthBucketProNext, 100.0, nextReset),
+		}, nil
+	}
+	res1, err := h.mgr.bucketCtrl.ReconcileIdleQuotaCycles(ctx, getNow(), 5*time.Minute, probe)
+	noErr(t, err, "ReconcileIdleQuotaCycles #1")
+	wantTrue(t, res1.Probed && !res1.SkippedCooldown, "res1=%+v", res1)
+	wantEq(t, len(res1.ClosedBuckets), 1, "closed 1 overdue bucket")
+	wantEq(t, res1.ClosedBuckets[0], synthBucketProNext, "closed pro-next")
+	wantEq(t, probeCalls.Load(), int32(1), "single metadata probe")
+
+	// Verify persisted cycle has EvidenceSource="reconcile" and ExpiredUnusedPct=88.98.
+	cycles, err := r.Store().ListQuotaCycleSummaries(ctx, decisions.QuotaCycleFilter{BucketID: synthBucketProNext})
+	noErr(t, err, "ListQuotaCycleSummaries reconciled")
+	wantEq(t, len(cycles), 1, "1 reconciled cycle persisted")
+	wantEq(t, cycles[0].EvidenceSource, "reconcile", "reconciled evidence_source")
+	wantTrue(t, math.Abs(cycles[0].ExpiredUnusedPct-88.98) < 1e-6, "reconciled expired_unused=%v", cycles[0].ExpiredUnusedPct)
+
+	// Second reconciliation call when no overdue buckets remain must skip probing.
+	res2, err := h.mgr.bucketCtrl.ReconcileIdleQuotaCycles(ctx, getNow(), 5*time.Minute, probe)
+	noErr(t, err, "ReconcileIdleQuotaCycles #2")
+	wantTrue(t, !res2.Probed && len(res2.PendingBuckets) == 0, "res2=%+v", res2)
+	wantEq(t, probeCalls.Load(), int32(1), "no extra probe when nothing overdue")
+
+	// Verify cooldown bounding when a bucket remains overdue (probe returns still-expired sample).
+	setNow(nextReset.Add(5 * time.Minute))
+	pendingProbe := func(context.Context) ([]lsclient.ModelInfo, error) {
+		probeCalls.Add(1)
+		return []lsclient.ModelInfo{
+			makeWakeTestModel("google/gemini-pro", "Gemini Pro", synthBucketProNext, 91.0, nextReset),
+		}, nil
+	}
+	res3, err := h.mgr.bucketCtrl.ReconcileIdleQuotaCycles(ctx, getNow(), 5*time.Minute, pendingProbe)
+	noErr(t, err, "ReconcileIdleQuotaCycles #3")
+	wantTrue(t, res3.Probed, "res3 probed")
+	res4, err := h.mgr.bucketCtrl.ReconcileIdleQuotaCycles(ctx, getNow().Add(time.Minute), 5*time.Minute, pendingProbe)
+	noErr(t, err, "ReconcileIdleQuotaCycles #4 cooldown")
+	wantTrue(t, !res4.Probed && res4.SkippedCooldown, "cooldown must bound idle probes: %+v", res4)
+	wantEq(t, probeCalls.Load(), int32(2), "cooldown prevented third probe")
+
+	// Zero wakes and zero retrains across the entire idle reconciliation sequence.
+	time.Sleep(60 * time.Millisecond)
+	wantEq(t, sink.count(), 0, "idle reconciliation must never fire wakes")
+	snapsAfter, err := r.Store().ListBanditSnapshots(ctx, 10)
+	noErr(t, err, "ListBanditSnapshots after reconcile")
+	wantEq(t, len(snapsAfter), 0, "idle reconciliation must never trigger bandit retrains")
 }

@@ -247,6 +247,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	swarmPlacementPolicy := ls.aggregate.PlacementPolicy()
 	maxRankCapPre := ls.maxCostTierRankLocked()
 	inferredTierPre, inferredReadOnlyPre, inferredMultiFileConcPre := ls.inferSpawnTaskRoutingLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags, req.ScopedPaths)
+	spawnTaskCtx := captureCascadeTaskContextLocked(ls, req.TaskName, nil)
 	guide := ls.spawnModelGuideLocked(req, role, effectiveQC, reqProviderFamily, inferredTierPre, inferredReadOnlyPre, maxRankCapPre)
 	spawnHeavyCompute, explicitLightOverride := ls.inferSpawnHeavyComputeLocked(req.TaskName, req.TaskPrefix, name, req.Brief, req.CapabilityTags)
 	isBrokeredVerifyTarget := ls.isBrokeredVerifySpawnTargetLocked(req.Agent, req.TaskName, req.TaskPrefix)
@@ -408,6 +409,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	var modelFamily, costTier string
 	var modelRank int
+	var spawnCascReq CascadeRequest
+	var spawnDec CascadeDecision
+	var hasSpawnDec bool
 	localModelDeferred := false
 	applyDeferredModel := func() {
 		localModelDeferred = true
@@ -525,7 +529,7 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					RequireStrictCrossFamily: requireStrictCrossFamily,
 					CodexCatalog:             codexCatalog,
 				})
-				dec, cErr := m.resolveSpawnCascade(liveModels, CascadeRequest{
+				spawnCascReq = CascadeRequest{
 					Requested:                requestedModel,
 					Role:                     role,
 					QuotaClass:               effectiveQC,
@@ -541,7 +545,12 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 					Buckets:                  m.bucketCtrl,
 					ModelProfile:             driverModelProfile(m.ls),
 					Congestion:               m.CongestionSnapshot(),
-				}, guide, isAuto && !explicitPin)
+				}
+				populateCascadePhase2Fields(&spawnCascReq, m, swarmID, inferredTierPre, spawnTaskCtx)
+				dec, cErr := m.resolveSpawnCascade(liveModels, spawnCascReq, guide, isAuto && !explicitPin)
+				if cErr == nil {
+					spawnDec, hasSpawnDec = dec, true
+				}
 				if cErr != nil {
 					if codexCatalog || errors.Is(cErr, ErrStrictCrossFamilyExhausted) || errors.Is(cErr, errNoGuideModel) {
 						return fmt.Errorf("resolve model %q: %w", requestedModel, cErr)
@@ -995,6 +1004,14 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 				cleanupWS()
 				return nil, fmt.Errorf("start conversation for @%s: %w", name, err)
 			}
+			// A brand-new un-forked StartCascade conversation is proven to start at
+			// zero prior calls/tokens before its first turn; record the fresh-zero
+			// proof in usageSegmentRegistry instead of seeding UsageTracker so
+			// SampleQuotaBurnAttribution still treats unpolled executing workers as
+			// missing_usage_counters rather than covered zero-burn.
+			if forkConvID == "" && convID != "" {
+				m.markFreshUnforkedConversation(convID)
+			}
 		} else {
 			convID = "offline-" + swarmID + "-" + name
 		}
@@ -1344,8 +1361,15 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 	}
 	coordinatorConvIDForExec := ls.aggregate.CoordinatorConvID()
 	cp := ls.aggregate.Member(name)
+	var spawnRouteSnap RouteDecisionSnapshot
+	if m.resolveTelemetryStore() != nil && cp != nil {
+		spawnRouteSnap = m.captureSpawnRouteSnapshotLocked(ls, req, cp, guide, spawnCascReq, spawnDec, hasSpawnDec, liveModels, inferredTierPre, costTier, inferredReadOnly, multiFileConc, width.workerWidth, explicitPin && !cp.AllowSpillover)
+	}
 	ls.mu.Unlock()
 	m.runPostUnlockEffects(eff)
+	if spawnRouteSnap.EntryPoint != "" {
+		m.RecordRouteDecisionSnapshot(spawnRouteSnap)
+	}
 
 	slotRes.Commit(swarmID, convID)
 	if wtInfo != nil {

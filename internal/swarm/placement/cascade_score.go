@@ -106,6 +106,31 @@ func ClampUrgencyHorizonHours(resetAt, now time.Time) float64 {
 	return max(0.25, min(DefaultUrgencyHorizonHours, resetAt.Sub(now).Hours()))
 }
 
+// ResolveWindowHours parses a quota window duration string (such as "20h" or
+// "24h") into positive hours, falling back to DefaultUrgencyHorizonHours when
+// empty, invalid, or non-positive.
+func ResolveWindowHours(window string) float64 {
+	s := strings.TrimSpace(strings.ToLower(window))
+	if s == "" {
+		return DefaultUrgencyHorizonHours
+	}
+	if strings.HasSuffix(s, "d") {
+		if days, err := strconv.ParseFloat(strings.TrimSuffix(s, "d"), 64); err == nil && !math.IsNaN(days) && !math.IsInf(days, 0) && days > 0 {
+			return days * 24.0
+		}
+		return DefaultUrgencyHorizonHours
+	}
+	d, err := time.ParseDuration(s)
+	if err != nil || d <= 0 {
+		return DefaultUrgencyHorizonHours
+	}
+	h := d.Hours()
+	if math.IsNaN(h) || math.IsInf(h, 0) || h <= 0 {
+		return DefaultUrgencyHorizonHours
+	}
+	return h
+}
+
 // EffectiveExpiringFloorPct linearly tapers baseFloorPct down to hardFloorPct
 // across [DefaultExpiringFloorReleaseHours, DefaultExpiringUrgencyHours] before
 // resetAt so expiring quota is not stranded unused. Returns baseFloorPct
@@ -251,29 +276,32 @@ func ScoreCascadeCandidate(in CascadeScoreInput) float64 {
 
 // Step7GuardInput holds detached facts for the Step-7 Headroom x TTR promotion guards.
 type Step7GuardInput struct {
-	PrimIsNext       bool
-	PrimIsProNext    bool
-	PrimDegraded     bool
-	PrimQuotaKnown   bool
-	PrimQuotaPct     float64
-	PrimResetAt      time.Time
-	PrimRank         int
-	CandIsSecondary  bool
-	CandIsFlashNext  bool
-	CandQuotaKnown   bool
-	CandQuotaPct     float64
-	CandResetAt      time.Time
-	CandRank         int
-	LeadMarginPct    float64
-	SoftFloorPct     float64
-	NoWidthDowngrade bool
-	Now              time.Time
+	PrimResetAt               time.Time
+	CandResetAt               time.Time
+	Now                       time.Time
+	PrimQuotaPct              float64
+	CandQuotaPct              float64
+	LeadMarginPct             float64
+	SoftFloorPct              float64
+	PrimRank                  int
+	CandRank                  int
+	PrimIsNext                bool
+	PrimIsProNext             bool
+	PrimDegraded              bool
+	PrimQuotaKnown            bool
+	CandIsSecondary           bool
+	CandIsFlashNext           bool
+	CandQuotaKnown            bool
+	NoWidthDowngrade          bool
+	Phase2E1FlashSurplusGrant bool
 }
 
 // AllowStep7Candidate evaluates the three Step-7 promotion guards:
 //  1. Secondary cannot steal off a healthy Next bucket unless ahead by > LeadMarginPct
 //     or expiring soon with >= 1.5x burn pace above SoftFloorPct.
-//  2. Healthy Pro Next is not downgraded onto Flash Next while Pro Next >= Flash Next %.
+//  2. Healthy Pro Next is not downgraded onto Flash Next while Pro Next >= Flash Next %,
+//     unless Phase2E1FlashSurplusGrant authorizes Flash Next surplus relief outside
+//     Pro Next's near-reset protection window.
 //  3. NoWidthDowngrade prevents demoting a healthy R3/R4 primary below R3.
 func AllowStep7Candidate(in Step7GuardInput) bool {
 	if in.PrimIsNext && in.CandIsSecondary && !in.PrimDegraded && in.CandQuotaKnown && in.CandQuotaPct <= in.PrimQuotaPct+in.LeadMarginPct {
@@ -287,8 +315,13 @@ func AllowStep7Candidate(in Step7GuardInput) bool {
 			return false
 		}
 	}
+	proNearReset := !in.PrimResetAt.IsZero() && !in.Now.IsZero() &&
+		in.PrimResetAt.Sub(in.Now) > 0 &&
+		in.PrimResetAt.Sub(in.Now) <= DefaultExpiringPrimaryProtectHours*time.Hour
 	if in.PrimIsProNext && in.CandIsFlashNext && !in.PrimDegraded && in.CandQuotaKnown && in.CandQuotaPct <= in.PrimQuotaPct {
-		return false
+		if !in.Phase2E1FlashSurplusGrant || proNearReset {
+			return false
+		}
 	}
 	if in.NoWidthDowngrade && !in.PrimDegraded && (!in.PrimQuotaKnown || in.PrimQuotaPct > in.SoftFloorPct) {
 		if in.PrimRank >= 3 && in.CandRank < 3 {

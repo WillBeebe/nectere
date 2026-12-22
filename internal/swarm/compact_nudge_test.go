@@ -15,21 +15,21 @@ import (
 func TestWTUVerifierRotationThreshold_HelpersAndEnv(t *testing.T) {
 	t.Setenv(EnvWTUVerifierRotationThreshold, "")
 	wantEq(t, VerifierRotationThreshold, 10, "default non-WTU threshold")
-	wantEq(t, WTUVerifierRotationThreshold, 4, "default WTU threshold")
+	wantEq(t, WTUVerifierRotationThreshold, 2, "default WTU threshold (Q8)")
 
-	wantEq(t, verifierRotationThresholdForModel("Claude Opus (Low)", "opus-low", "opus-low"), 4, "opus-low threshold")
-	wantEq(t, verifierRotationThresholdForModel("", "MODEL_CLAUDE_OPUS_HIGH", ""), 4, "MODEL_CLAUDE_OPUS_HIGH threshold")
+	wantEq(t, verifierRotationThresholdForModel("Claude Opus (Low)", "opus-low", "opus-low"), 2, "opus-low threshold")
+	wantEq(t, verifierRotationThresholdForModel("", "MODEL_CLAUDE_OPUS_HIGH", ""), 2, "MODEL_CLAUDE_OPUS_HIGH threshold")
 	t.Run("public_default_profile", func(t *testing.T) {
 		t.Cleanup(modelprofile.SetActiveForTest(modelprofile.PublicDefault()))
-		wantEq(t, verifierRotationThresholdForModel("Claude Opus (Low)", "opus-low", "opus-low"), 4, "public_default opus-low threshold")
-		wantEq(t, verifierRotationThresholdForModel("", "MODEL_CLAUDE_OPUS_HIGH", ""), 4, "public_default MODEL_CLAUDE_OPUS_HIGH threshold")
+		wantEq(t, verifierRotationThresholdForModel("Claude Opus (Low)", "opus-low", "opus-low"), 2, "public_default opus-low threshold")
+		wantEq(t, verifierRotationThresholdForModel("", "MODEL_CLAUDE_OPUS_HIGH", ""), 2, "public_default MODEL_CLAUDE_OPUS_HIGH threshold")
 		wantEq(t, verifierRotationThresholdForModel("Gemini Flash Next", "flash", "flash-next"), 10, "public_default flash-next threshold")
 	})
 	wantEq(t, verifierRotationThresholdForModel("Gemini Flash Next", "flash", "flash-next"), 10, "flash-next threshold")
 	wantEq(t, verifierRotationThresholdForModel("Gemini Pro", "pro", "pro"), 10, "pro threshold")
 
 	wantEq(t, verifierRotationThresholdForMember(nil), 10, "nil member threshold")
-	wantEq(t, verifierRotationThresholdForMember(&MemberRecord{BucketID: "anthropic-3p", ModelRequested: "opus-low"}), 4, "WTU member bucket threshold")
+	wantEq(t, verifierRotationThresholdForMember(&MemberRecord{BucketID: "anthropic-3p", ModelRequested: "opus-low"}), 2, "WTU member bucket threshold")
 	wantEq(t, verifierRotationThresholdForMember(&MemberRecord{
 		BucketID:       "google-flash",
 		ModelEnum:      "flash",
@@ -45,7 +45,7 @@ func TestWTUVerifierRotationThreshold_HelpersAndEnv(t *testing.T) {
 
 	for _, bad := range []string{"0", "-2", "not-an-int"} {
 		t.Setenv(EnvWTUVerifierRotationThreshold, bad)
-		wantEq(t, verifierRotationThresholdForModel("Claude Opus (Low)", "opus-low", "opus-low"), 4, "invalid/non-positive env falls back to default 4 for "+bad)
+		wantEq(t, verifierRotationThresholdForModel("Claude Opus (Low)", "opus-low", "opus-low"), 2, "invalid/non-positive env falls back to default 2 for "+bad)
 	}
 }
 
@@ -67,53 +67,53 @@ func TestWTUVerifierRotation_PoolAndReviewRecovery(t *testing.T) {
 		vg1 := s0.spawn("vg-1", RoleVerifier, "flash-next", parked)
 		w1 := s0.spawn("w-1", RoleWorker, "flash-next", parked)
 
-		// 3 reviews: neither WTU vo-1 nor non-WTU vg-1 needs rotation yet.
+		// 1 review: neither WTU vo-1 (threshold=2) nor non-WTU vg-1 (threshold=10) needs rotation yet.
 		ls0 := s0.live()
 		ls0.mu.Lock()
-		mutateMemberForTest(ls0, vo1.Name, func(m *MemberRecord) { m.ReviewsCompleted = 2 })
-		mutateMemberForTest(ls0, vg1.Name, func(m *MemberRecord) { m.ReviewsCompleted = 2 })
+		mutateMemberForTest(ls0, vo1.Name, func(m *MemberRecord) { m.ReviewsCompleted = 0 })
+		mutateMemberForTest(ls0, vg1.Name, func(m *MemberRecord) { m.ReviewsCompleted = 0 })
 		ls0.mu.Unlock()
 		ls0.treeTracker.UpsertPoolVerifier(s0.id, poolVerifierInfo{
 			Name: vo1.Name, ConvID: vo1.ConversationID, PublicID: vo1.PublicID,
 			ModelEnum: vo1.ModelEnum, ModelLabel: vo1.ModelLabel, ModelRequested: vo1.ModelRequested,
-			ModelFamily: vo1.ModelFamily, ReviewsCompleted: 2,
+			ModelFamily: vo1.ModelFamily, ReviewsCompleted: 0,
 		})
 		ls0.treeTracker.UpsertPoolVerifier(s0.id, poolVerifierInfo{
 			Name: vg1.Name, ConvID: vg1.ConversationID, PublicID: vg1.PublicID,
 			ModelEnum: vg1.ModelEnum, ModelLabel: vg1.ModelLabel, ModelRequested: vg1.ModelRequested,
-			ModelFamily: vg1.ModelFamily, ReviewsCompleted: 2,
+			ModelFamily: vg1.ModelFamily, ReviewsCompleted: 0,
 		})
 
-		s0.task("t_r3", "3rd review check", func(r *CreateTaskRequest) {
+		s0.task("t_r3", "1st review check", func(r *CreateTaskRequest) {
 			r.OwnedPaths = []string{"a.go"}
 			r.Witnesses = []string{vo1.Name, vg1.Name}
 		})
 		s0.claim("t_r3", w1.Name)
-		s0.report(w1.Name, "t_r3", "done 3")
-		s0.review(vo1.Name, "t_r3", false, "ok 3")
-		s0.review(vg1.Name, "t_r3", false, "ok 3")
+		s0.report(w1.Name, "t_r3", "done 1")
+		s0.review(vo1.Name, "t_r3", false, "ok 1")
+		s0.review(vg1.Name, "t_r3", false, "ok 1")
 
 		snap3 := s0.state()
-		wantEq(t, snap3.Members[vo1.Name].ReviewsCompleted, 3, "vo-1 reviews at 3")
-		wantTrue(t, !snap3.Members[vo1.Name].NeedsRotation, "WTU verifier must not rotate at 3 reviews")
-		wantEq(t, snap3.Members[vg1.Name].ReviewsCompleted, 3, "vg-1 reviews at 3")
-		wantTrue(t, !snap3.Members[vg1.Name].NeedsRotation, "Google verifier must not rotate at 3 reviews")
+		wantEq(t, snap3.Members[vo1.Name].ReviewsCompleted, 1, "vo-1 reviews at 1")
+		wantTrue(t, !snap3.Members[vo1.Name].NeedsRotation, "WTU verifier must not rotate at 1 review")
+		wantEq(t, snap3.Members[vg1.Name].ReviewsCompleted, 1, "vg-1 reviews at 1")
+		wantTrue(t, !snap3.Members[vg1.Name].NeedsRotation, "Google verifier must not rotate at 1 review")
 
-		// 4th review: WTU vo-1 marks NeedsRotation=true while Google vg-1 stays false.
-		s0.task("t_r4", "4th review check", func(r *CreateTaskRequest) {
+		// 2nd review: WTU vo-1 marks NeedsRotation=true (Q8 threshold=2) while Google vg-1 stays false.
+		s0.task("t_r4", "2nd review check", func(r *CreateTaskRequest) {
 			r.OwnedPaths = []string{"b.go"}
 			r.Witnesses = []string{vo1.Name, vg1.Name}
 		})
 		s0.claim("t_r4", w1.Name)
-		s0.report(w1.Name, "t_r4", "done 4")
-		s0.review(vo1.Name, "t_r4", false, "ok 4")
-		s0.review(vg1.Name, "t_r4", false, "ok 4")
+		s0.report(w1.Name, "t_r4", "done 2")
+		s0.review(vo1.Name, "t_r4", false, "ok 2")
+		s0.review(vg1.Name, "t_r4", false, "ok 2")
 
 		snap4 := s0.state()
-		wantEq(t, snap4.Members[vo1.Name].ReviewsCompleted, 4, "vo-1 reviews at 4")
-		wantTrue(t, snap4.Members[vo1.Name].NeedsRotation, "WTU verifier must mark NeedsRotation at 4 reviews")
-		wantEq(t, snap4.Members[vg1.Name].ReviewsCompleted, 4, "vg-1 reviews at 4")
-		wantTrue(t, !snap4.Members[vg1.Name].NeedsRotation, "Google verifier must NOT mark NeedsRotation at 4 reviews")
+		wantEq(t, snap4.Members[vo1.Name].ReviewsCompleted, 2, "vo-1 reviews at 2")
+		wantTrue(t, snap4.Members[vo1.Name].NeedsRotation, "WTU verifier must mark NeedsRotation at 2 reviews")
+		wantEq(t, snap4.Members[vg1.Name].ReviewsCompleted, 2, "vg-1 reviews at 2")
+		wantTrue(t, !snap4.Members[vg1.Name].NeedsRotation, "Google verifier must NOT mark NeedsRotation at 2 reviews")
 
 		// lineage_dispatch.go: attachLazyPoolVerifiersLocked marks inherited bloated WTU verifier NeedsRotation=true.
 		s0.task("t_parent", "delegate", func(r *CreateTaskRequest) {

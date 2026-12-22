@@ -663,3 +663,130 @@ func TestMCPHTTP_ProfileFilteringAndToolsListChangedSSE(t *testing.T) {
 		t.Fatalf("expected notifications/tools/list_changed over HTTP MCP SSE stream")
 	}
 }
+
+func TestMCPHTTP_FederationMeshUIGatedByComlinkStatus(t *testing.T) {
+	uiKeys := []string{
+		"ui",
+		"ui/resourceUri",
+		"openai/outputTemplate",
+		"openai/widgetAccessible",
+		"openai/widgetPrefersBorder",
+	}
+	for _, tc := range []struct {
+		name       string
+		configured bool
+	}{
+		{name: "unconfigured", configured: false},
+		{name: "configured", configured: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newMCPTestServer(t, true, func(c *Config) {
+				c.ComlinkStatus = func() swarm.FederationLifecycleStatus {
+					return swarm.FederationLifecycleStatus{Configured: tc.configured}
+				}
+			})
+			ts := mustLiveServer(t, h.Handler)
+			mcpURL := ts.URL + "/mcp"
+			hdrs := map[string]string{"X-Sidecar-Token": h.Token}
+
+			initResp, initBody := doMCPReq(t, mcpURL, http.MethodPost, hdrs, map[string]any{
+				"jsonrpc": "2.0", "id": 1, "method": "initialize",
+			})
+			if initResp.StatusCode != http.StatusOK {
+				t.Fatalf("initialize status=%d body=%s", initResp.StatusCode, initBody)
+			}
+			sid := initResp.Header.Get(mcpSessionHeader)
+			if sid == "" {
+				t.Fatalf("expected %s header", mcpSessionHeader)
+			}
+			sessHdrs := map[string]string{"X-Sidecar-Token": h.Token, mcpSessionHeader: sid}
+
+			toolsResp, toolsRaw := doMCPReq(t, mcpURL, http.MethodPost, sessHdrs, map[string]any{
+				"jsonrpc": "2.0", "id": 2, "method": "tools/list",
+			})
+			if toolsResp.StatusCode != http.StatusOK {
+				t.Fatalf("tools/list status=%d body=%s", toolsResp.StatusCode, toolsRaw)
+			}
+			var toolsOut struct {
+				Result struct {
+					Tools []mcp.ToolDef `json:"tools"`
+				} `json:"result"`
+				Error *mcpRPCError `json:"error"`
+			}
+			if err := json.Unmarshal(toolsRaw, &toolsOut); err != nil || toolsOut.Error != nil {
+				t.Fatalf("tools/list decode failed: err=%v rpcErr=%+v body=%s", err, toolsOut.Error, toolsRaw)
+			}
+			if len(toolsOut.Result.Tools) != len(mcp.AppToolDefinitions()) {
+				t.Fatalf("tools/list count=%d, want %d", len(toolsOut.Result.Tools), len(mcp.AppToolDefinitions()))
+			}
+
+			var peersTool *mcp.ToolDef
+			for i := range toolsOut.Result.Tools {
+				if toolsOut.Result.Tools[i].Name == "nex_federation_peers" {
+					peersTool = &toolsOut.Result.Tools[i]
+					break
+				}
+			}
+			if peersTool == nil {
+				t.Fatalf("tools/list missing nex_federation_peers")
+			}
+			if tc.configured {
+				if peersTool.Meta == nil {
+					t.Fatalf("expected non-nil Meta on nex_federation_peers when configured=true")
+				}
+				for _, k := range uiKeys {
+					if _, ok := peersTool.Meta[k]; !ok {
+						t.Fatalf("expected UI _meta key %q on nex_federation_peers when configured=true, meta=%v", k, peersTool.Meta)
+					}
+				}
+			} else {
+				for _, k := range uiKeys {
+					if _, ok := peersTool.Meta[k]; ok {
+						t.Fatalf("unexpected UI _meta key %q on nex_federation_peers when configured=false, meta=%v", k, peersTool.Meta)
+					}
+				}
+			}
+
+			resResp, resListRaw := doMCPReq(t, mcpURL, http.MethodPost, sessHdrs, map[string]any{
+				"jsonrpc": "2.0", "id": 3, "method": "resources/list",
+			})
+			if resResp.StatusCode != http.StatusOK {
+				t.Fatalf("resources/list status=%d body=%s", resResp.StatusCode, resListRaw)
+			}
+			var resOut struct {
+				Result struct {
+					Resources []struct {
+						URI string `json:"uri"`
+					} `json:"resources"`
+				} `json:"result"`
+				Error *mcpRPCError `json:"error"`
+			}
+			if err := json.Unmarshal(resListRaw, &resOut); err != nil || resOut.Error != nil {
+				t.Fatalf("resources/list decode failed: err=%v rpcErr=%+v body=%s", err, resOut.Error, resListRaw)
+			}
+			var hasMeshCard, hasSwarmCard bool
+			for _, res := range resOut.Result.Resources {
+				switch res.URI {
+				case mcp.MCPAppMeshCardURI:
+					hasMeshCard = true
+				case mcp.MCPAppSwarmCardURI:
+					hasSwarmCard = true
+				}
+			}
+			if !hasSwarmCard {
+				t.Fatalf("resources/list missing %q: %s", mcp.MCPAppSwarmCardURI, resListRaw)
+			}
+			if hasMeshCard != tc.configured {
+				t.Fatalf("resources/list hasMeshCard=%v, want %v: %s", hasMeshCard, tc.configured, resListRaw)
+			}
+
+			// resources/read still serves mesh-card.html cleanly in both states.
+			readResp, resReadRaw := doMCPReq(t, mcpURL, http.MethodPost, sessHdrs, map[string]any{
+				"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": map[string]any{"uri": mcp.MCPAppMeshCardURI},
+			})
+			if readResp.StatusCode != http.StatusOK || !strings.Contains(string(resReadRaw), "text/html;profile=mcp-app") {
+				t.Fatalf("resources/read mesh-card status=%d body=%s", readResp.StatusCode, resReadRaw)
+			}
+		})
+	}
+}

@@ -211,6 +211,8 @@ func TestInfraRetryBudget_ExhaustionEmitsDistinctBudgetAttention(t *testing.T) {
 	f := h.initSwarm("conv-coord-ex", "Exhaustion", "Verify distinct infra vs code budget exhaustion", func(r *InitSwarmRequest) {
 		r.AutoSettle = true
 		r.AutoDispatch = boolPtr(false)
+		// Keep start-routing off so w1 stays below top rung (flash) until infra budget exhaustion triggers final re-heat.
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) { p.StartRoutingEnabled = false })
 	})
 	f.spawn("w1", RoleWorker, "flash", parked)
 	f.spawn("v1", RoleVerifier, "pro", parked)

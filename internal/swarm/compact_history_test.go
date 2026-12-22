@@ -97,6 +97,8 @@ func TestCompactHistoryBypassesOnlyUnprofitableTreatment(t *testing.T) {
 	h.mgr.promptSupervisor.Stop()
 	p := DefaultContextCompactPolicy()
 	p.Mode, p.TreatmentPct = TaperModeActive, 100
+	p.ElasticMode = "off"
+	p.AllowWTUActuate = true
 	h.mgr.SetContextCompactPolicy(p)
 	f := h.initSwarm("coord-compact-history", "Compact history", "Check short task context", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
@@ -228,7 +230,7 @@ func TestCompactFailedSwitchRestartsWithoutCheckpoint(t *testing.T) {
 	h.mgr.SetContextCompactPolicy(DefaultContextCompactPolicy())
 	f := h.initSwarm("coord-compact-fallback", "Failed compact", "Verify switch retry", func(r *InitSwarmRequest) {
 		r.AutoDispatch = boolPtr(false)
-		r.DynamicModelPolicy = testTaperPolicy(nil)
+		r.DynamicModelPolicy = testTaperPolicy(func(p *DynamicModelPolicy) { p.StartRoutingEnabled = false })
 	})
 	w := spawnTaperable(f, "worker", "pro-next")
 	spawnParked(f, "verifier", RoleVerifier, "opus-high")

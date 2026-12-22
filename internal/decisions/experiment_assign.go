@@ -128,9 +128,16 @@ type ExperimentConfig struct {
 	SoftP95DurationIncreasePct float64 `json:"soft_p95_duration_increase_pct,omitempty"`
 	MinWinCostSavedPct         float64 `json:"min_win_cost_saved_pct,omitempty"`
 	MinWinAcceptLiftPP         float64 `json:"min_win_accept_lift_pp,omitempty"`
-	BakeMinTrials              int     `json:"bake_min_trials,omitempty"`
-	MinTrialsPerArm            int     `json:"min_trials_per_arm,omitempty"`
+	// MinWTUValidRatio is the minimum fraction of trials with wtu_valid=true
+	// required before a WTU-primary experiment may promote or graduate (Q12: default 0.80).
+	MinWTUValidRatio float64 `json:"min_wtu_valid_ratio,omitempty"`
+	BakeMinTrials    int     `json:"bake_min_trials,omitempty"`
+	MinTrialsPerArm  int     `json:"min_trials_per_arm,omitempty"`
 }
+
+// DefaultExperimentMinWTUValidRatio enforces Q12: WTU-primary experiments must
+// achieve at least 80% valid WTU telemetry coverage before promoting or graduating.
+const DefaultExperimentMinWTUValidRatio = 0.80
 
 func defaultExperimentRampSteps() []int { return []int{10, 25, 50, 75, 100} }
 
@@ -189,6 +196,9 @@ func (c ExperimentConfig) Normalize() ExperimentConfig {
 	out.SoftP95DurationIncreasePct = normalizePositiveFloat(out.SoftP95DurationIncreasePct, 25.0)
 	out.MinWinCostSavedPct = normalizePositiveFloat(out.MinWinCostSavedPct, 2.0)
 	out.MinWinAcceptLiftPP = normalizePositiveFloat(out.MinWinAcceptLiftPP, 0.02)
+	if math.IsNaN(out.MinWTUValidRatio) || math.IsInf(out.MinWTUValidRatio, 0) || out.MinWTUValidRatio <= 0 || out.MinWTUValidRatio > 1.0 {
+		out.MinWTUValidRatio = DefaultExperimentMinWTUValidRatio
+	}
 	reqApproval := true
 	if c.RequireApprovalForGraduate != nil {
 		reqApproval = *c.RequireApprovalForGraduate

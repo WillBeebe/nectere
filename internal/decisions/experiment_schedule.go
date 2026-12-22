@@ -606,6 +606,10 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 				continue
 			}
 
+			if !experimentDiffersFromSchedule(*existing, entry) {
+				continue
+			}
+
 			if !force {
 				if isProtectedTerminalScheduleState(existing.State) {
 					skipped = append(skipped, entry.ExperimentID)
@@ -618,6 +622,9 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 					if entry.State == ExperimentStateRunning {
 						entry.TreatmentPct = existing.TreatmentPct
 						entry.BucketStart, entry.BucketEnd = existing.BucketStart, existing.BucketEnd
+						if !experimentDiffersFromSchedule(*existing, entry) {
+							continue
+						}
 					} else {
 						skipped = append(skipped, entry.ExperimentID)
 						continue
@@ -627,10 +634,6 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 					skipped = append(skipped, entry.ExperimentID)
 					continue
 				}
-			}
-
-			if !experimentDiffersFromSchedule(*existing, entry) {
-				continue
 			}
 
 			next := *existing

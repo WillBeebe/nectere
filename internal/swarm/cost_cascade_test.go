@@ -12,6 +12,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
 const (
@@ -1361,4 +1362,102 @@ func TestQuotaDrainRouting_EnvExpiringAndStaggeredGuard1(t *testing.T) {
 	if sExp <= sNonExp*2.5 {
 		t.Fatalf("expected expiring rampWidth=1.0 score (%v) >> non-expiring rampWidth=3.0 score (%v) at 1%%", sExp, sNonExp)
 	}
+}
+
+func TestCascade_PaceShedUsesResolveWindowHours(t *testing.T) {
+	now := time.Date(2026, 12, 22, 12, 0, 0, 0, time.UTC)
+
+	runWithWindow := func(windowStr string, remPct float64, ttr time.Duration) CascadeDecision {
+		t.Helper()
+		prof := syntheticMultiBucketProfile()
+		for i := range prof.Buckets {
+			if prof.Buckets[i].BucketID == synthBucket3P {
+				prof.Buckets[i].Window = windowStr
+			}
+		}
+		cleanup := modelprofile.SetActiveForTest(prof)
+		defer cleanup()
+
+		models := makeFullCascadeTestCatalog(now)
+		setBucketQuota(models, synthBucket3P, remPct, now.Add(ttr))
+		setBucketQuota(models, synthBucketFlashNext, 90.0, now.Add(12*time.Hour))
+		setBucketQuota(models, synthBucketProNext, 90.0, now.Add(12*time.Hour))
+
+		dec, err := ResolveModelWithCascadeFromModels(models, CascadeRequest{
+			Requested:           "opus-low",
+			Role:                RoleVerifier,
+			QuotaClass:          QuotaClassVerifier,
+			CostTier:            CostTierStandard,
+			AllowSpillover:      true,
+			PaceEnvelopeEnabled: true,
+			Now:                 now,
+		})
+		noErr(t, err, "ResolveModelWithCascadeFromModels("+windowStr+")")
+		return dec
+	}
+
+	// 24h window with 22h remaining: targetPace = floor + (100-floor)*(22/24) - 10.
+	// With default 15% 3P verifier floor: 15 + 85*(22/24) - 10 = 82.917%.
+	// (Hardcoded 20h window would clamp to 20h -> targetPace = 90.0% and falsely shed at 85%!)
+	dec24Keep := runWithWindow("24h", 85.0, 22*time.Hour)
+	wantEq(t, dec24Keep.Family, "anthropic", "24h window at 85%% (above 82.92%% target) must keep 3P")
+	wantEq(t, dec24Keep.Operator, "primary", "24h window at 85%% must not pace_shed")
+	floor3P := Verifier3PFloorPct()
+	wantTarget24 := floor3P + (100.0-floor3P)*(22.0/24.0) - 10.0
+	if diff := dec24Keep.TargetPacePct - wantTarget24; diff < -1e-6 || diff > 1e-6 {
+		t.Fatalf("24h decision TargetPacePct = %.6f, want %.6f", dec24Keep.TargetPacePct, wantTarget24)
+	}
+
+	// 24h window at 75% (< 82.917% target) MUST trigger pace_shed.
+	dec24Shed := runWithWindow("24h", 75.0, 22*time.Hour)
+	wantEq(t, dec24Shed.Operator, "pace_shed", "24h window at 75%% (< 82.92%% target) must pace_shed")
+	wantEq(t, dec24Shed.Family, "google", "pace_shed falls back to google")
+
+	// 12h window with 10h remaining: targetPace = 15 + 85*(10/12) - 10 = 75.833%.
+	// (Hardcoded 20h window would compute targetPace = 47.5% and fail to shed at 60%!)
+	dec12Shed := runWithWindow("12h", 60.0, 10*time.Hour)
+	wantEq(t, dec12Shed.Operator, "pace_shed", "12h window at 60%% (< 75.83%% target) must pace_shed")
+	wantEq(t, dec12Shed.Family, "google", "12h pace_shed falls back to google")
+}
+
+func TestCostCascade_Phase2E1SurplusGrantRespectsGuards(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	now := time.Date(2026, 12, 22, 18, 0, 0, 0, time.UTC)
+	models := makePhase2SurplusCatalog(now, 85.0, 90*time.Minute, 90.0, 10*time.Hour)
+	bc := newBucketCtrlAt(now, models)
+
+	t.Setenv(placement.EnvPhase2WindowPolicyMode, placement.Phase2WindowModeCanary)
+	t.Setenv(placement.EnvPhase2WindowCanaryPct, "50")
+
+	baseReq := CascadeRequest{
+		Requested:        "auto",
+		IsAuto:           true,
+		Role:             RoleWorker,
+		CostTier:         CostTierStandard,
+		DeclaredCostTier: CostTierStandard,
+		SwarmID:          "swm-cc-e1",
+		TaskName:         "t-cc-e1",
+		StartV2Profile:   "fast_standard",
+		OwnedPaths:       []string{"p1/a.go", "p2/b.go", "p3/c.go"},
+		DistinctPkgs:     3,
+		Generation:       1,
+		WorkerWidth:      2,
+		AllowSpillover:   true,
+		Buckets:          bc,
+		Now:              now,
+	}
+
+	ctrlReq := baseReq
+	ctrlReq.Phase2Arm = placement.Phase2WindowArmControl
+	mustCascade(t, "e1_control_keeps_pro", models, ctrlReq, synthCodeProNext, "primary")
+
+	treatReq := baseReq
+	treatReq.Phase2Arm = placement.Phase2WindowArmTreatment
+	mustCascade(t, "e1_treatment_promotes_flash", models, treatReq, synthCodeFlashNext, "phase2_e1_flash_surplus")
+
+	// Pro Next near reset (2h <= 3h) blocks E1 grant cleanly.
+	nearModels := makePhase2SurplusCatalog(now, 85.0, 90*time.Minute, 90.0, 2*time.Hour)
+	nearReq := treatReq
+	nearReq.Buckets = newBucketCtrlAt(now, nearModels)
+	mustCascade(t, "e1_pro_near_reset_blocked", nearModels, nearReq, synthCodeProNext, "primary")
 }

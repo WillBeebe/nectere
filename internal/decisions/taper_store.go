@@ -70,6 +70,20 @@ var taperSchemaReady sync.Map // map[string]struct{} keyed by fmt.Sprintf("%p|%s
 // the median so a single extreme outlier cannot skew the estimator.
 const taperTrimmedMeanMinN = 10
 
+// TaperSwitchEvent direction and switch-kind classifications.
+const (
+	TaperDirectionUp      = "up"
+	TaperDirectionDown    = "down"
+	TaperDirectionUnknown = "unknown"
+
+	TaperSwitchKindColdStartUpgrade   = "cold_start_upgrade"
+	TaperSwitchKindColdStartDowngrade = "cold_start_downgrade"
+	TaperSwitchKindMidtaskTaper       = "midtask_taper"
+	TaperSwitchKindMidtaskEscalate    = "midtask_escalate"
+	TaperSwitchKindNoop               = "noop"
+	TaperSwitchKindUnknown            = "unknown"
+)
+
 // TaperSwitchEvent records a single mid-task model or thinking-level transition
 // (or shadow recommendation) during a dynamic tapering trial.
 // Pointer-containing fields are grouped before scalar fields for GC efficiency.
@@ -81,6 +95,8 @@ type TaperSwitchEvent struct {
 	ToModel             string    `json:"to_model"`
 	Reason              string    `json:"reason,omitempty"`
 	DecisionID          string    `json:"decision_id,omitempty"`
+	Direction           string    `json:"direction,omitempty"`
+	SwitchKind          string    `json:"switch_kind,omitempty"`
 	Confidence          float64   `json:"confidence"`
 	EstimatedBustUSD    float64   `json:"estimated_bust_usd,omitempty"`
 	EstimatedSavingsUSD float64   `json:"estimated_savings_usd,omitempty"`
@@ -89,6 +105,8 @@ type TaperSwitchEvent struct {
 	CacheBustTokens     int64     `json:"cache_bust_tokens,omitempty"`
 	ModelCalls          int       `json:"model_calls"`
 	CanceledCalls       int       `json:"canceled_calls,omitempty"`
+	FromRank            int       `json:"from_rank,omitempty"`
+	ToRank              int       `json:"to_rank,omitempty"`
 	StepCount           uint32    `json:"step_count"`
 	CacheColdBefore     bool      `json:"cache_cold_before,omitempty"`
 	DeferredForPlanner  bool      `json:"deferred_for_planner,omitempty"`

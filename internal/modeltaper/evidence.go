@@ -16,30 +16,51 @@ import (
 // Nexum signatures.
 const EvidenceDomain = "nectere/model-taper/outcome/v1"
 
-// Observation is a sanitized projection of a settled taper trial or observed
-// KV-cache transition. Prompts, answers, file paths, task titles, and internal
-// account identities are never retained.
+// ObservationKind identifies the semantic role of an Observation record.
+const (
+	ObservationKindTaskOutcome = "task_outcome"
+	ObservationKindSwitch      = "switch"
+	ObservationKindKV          = "kv_observed"
+
+	// SwitchKind classifies individual model or thinking-effort transitions.
+	SwitchKindColdStartUpgrade   = "cold_start_upgrade"
+	SwitchKindColdStartDowngrade = "cold_start_downgrade"
+	SwitchKindColdStartUnknown   = "cold_start_unknown"
+	SwitchKindMidTaskEscalate    = "mid_task_escalate"
+	SwitchKindMidTaskSingleJump  = "mid_task_single_jump"
+	SwitchKindMidTaskStep        = "mid_task_step"
+	SwitchKindMidTaskUnknown     = "mid_task_unknown"
+)
+
+// Observation is a sanitized projection of a settled taper trial, switch event,
+// or observed KV-cache transition. Prompts, answers, file paths, task titles, and
+// internal account identities are never retained.
+// Pointer-containing fields precede the scalar tail.
 type Observation struct {
-	CachePreserved  *bool   `json:"cache_preserved,omitempty"`
-	Head            string  `json:"head"`
-	Profile         string  `json:"profile"`
-	Revision        string  `json:"revision"`
-	Action          string  `json:"action"`
-	Pair            string  `json:"pair,omitempty"`
-	Outcome         string  `json:"outcome"`
-	State           State   `json:"state"`
-	CostUSD         float64 `json:"cost_usd,omitempty"`
-	SavedUSD        float64 `json:"saved_usd,omitempty"`
-	ContextTokens   int64   `json:"context_tokens,omitempty"`
-	IdleSec         int64   `json:"idle_sec,omitempty"`
-	Generation      uint64  `json:"generation"`
-	RemainingCalls  int     `json:"remaining_calls,omitempty"`
-	EscalationCount int     `json:"escalation_count,omitempty"`
-	DissentCount    int     `json:"dissent_count,omitempty"`
-	Accepted        bool    `json:"accepted"`
-	Gen1Accepted    bool    `json:"gen1_accepted"`
-	Completed       bool    `json:"completed"`
-	CostValid       bool    `json:"cost_valid,omitempty"`
+	CachePreserved   *bool   `json:"cache_preserved,omitempty"`
+	Head             string  `json:"head"`
+	Profile          string  `json:"profile"`
+	Revision         string  `json:"revision"`
+	ObservationKind  string  `json:"observation_kind,omitempty"`
+	SwitchKind       string  `json:"switch_kind,omitempty"`
+	Action           string  `json:"action"`
+	Pair             string  `json:"pair,omitempty"`
+	Outcome          string  `json:"outcome"`
+	State            State   `json:"state"`
+	CostUSD          float64 `json:"cost_usd,omitempty"`
+	SavedUSD         float64 `json:"saved_usd,omitempty"`
+	ContextTokens    int64   `json:"context_tokens,omitempty"`
+	IdleSec          int64   `json:"idle_sec,omitempty"`
+	ObservedAtUnixMs int64   `json:"observed_at_unix_ms,omitempty"`
+	Generation       uint64  `json:"generation"`
+	RemainingCalls   int     `json:"remaining_calls,omitempty"`
+	EscalationCount  int     `json:"escalation_count,omitempty"`
+	DissentCount     int     `json:"dissent_count,omitempty"`
+	Accepted         bool    `json:"accepted"`
+	Gen1Accepted     bool    `json:"gen1_accepted"`
+	Completed        bool    `json:"completed"`
+	CostValid        bool    `json:"cost_valid,omitempty"`
+	SavingsValid     bool    `json:"savings_valid,omitempty"`
 }
 
 // Evidence binds an Observation to a coordinator or daemon Nexum signature.
@@ -60,7 +81,12 @@ func (e Evidence) Verify() error {
 	if r.Head == "" || !policy.ValidID(r.Profile) || len(r.Revision) != 64 {
 		return fmt.Errorf("invalid taper observation header")
 	}
-	if !r.State.Valid() {
+	switch r.ObservationKind {
+	case "", ObservationKindTaskOutcome, ObservationKindSwitch, ObservationKindKV:
+	default:
+		return fmt.Errorf("invalid taper observation kind %q", r.ObservationKind)
+	}
+	if !validObservationState(r) {
 		return fmt.Errorf("invalid taper observation state")
 	}
 	if r.Pair != "" && !policy.ValidPair(r.Pair) {
@@ -77,6 +103,28 @@ func (e Evidence) Verify() error {
 		return fmt.Errorf("invalid taper observation outcome %q", r.Outcome)
 	}
 	return nex.Verify(e.Author, EvidenceDomain, r, e.Signature)
+}
+
+func validObservationState(r Observation) bool {
+	if r.State.Valid() {
+		return true
+	}
+	if r.ObservationKind != ObservationKindSwitch || r.State.Direction != "unknown" {
+		return false
+	}
+	return slicesContains(policy.Categories, r.State.Category) &&
+		slicesContains(policy.ContextBins, r.State.ContextBin) &&
+		slicesContains(policy.CacheStates, r.State.CacheState) &&
+		slicesContains(policy.RemainingBins, r.State.RemainingBin)
+}
+
+func slicesContains(vals []string, want string) bool {
+	for _, v := range vals {
+		if v == want {
+			return true
+		}
+	}
+	return false
 }
 
 // Record writes one immutable, signed receipt under <root>/model-tapers/.

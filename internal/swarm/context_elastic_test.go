@@ -41,8 +41,15 @@ func TestContextElastic_DefaultModeOffPreservesBaseline(t *testing.T) {
 	if el == nil {
 		t.Fatal("expected lazy swarmContextElastic")
 	}
+	// Q10: unset NECTERE_CONTEXT_ELASTIC_MODE defaults to observation-only ModeShadow.
+	if got := el.EffectiveMode(); got != contextelastic.ModeShadow {
+		t.Fatalf("default EffectiveMode = %q, want %q", got, contextelastic.ModeShadow)
+	}
+	// Explicit NECTERE_CONTEXT_ELASTIC_MODE=off preserves ModeOff baseline.
+	t.Setenv(EnvContextElasticMode, string(contextelastic.ModeOff))
+	h.mgr.SetContextCompactPolicy(ContextCompactPolicyFromEnv())
 	if got := el.EffectiveMode(); got != contextelastic.ModeOff {
-		t.Fatalf("default EffectiveMode = %q, want %q", got, contextelastic.ModeOff)
+		t.Fatalf("explicit off EffectiveMode = %q, want %q", got, contextelastic.ModeOff)
 	}
 	pol := h.mgr.ContextCompactPolicy()
 	if eff := EffectiveContextElasticArm(pol, "swm-off", "t1"); eff != contextelastic.ArmProductionRef {

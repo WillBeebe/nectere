@@ -1261,3 +1261,107 @@ func TestPollPoolOnce_ErrorPropagation_AndUnseededTaskGenerations_AndInvalidRole
 		}
 	})
 }
+
+type inactiveOverrideStateProvider struct {
+	runtime.StateProvider
+	inactiveSwarm string
+}
+
+func (p inactiveOverrideStateProvider) ReadSwarmState(ctx context.Context, swarmID string) (runtime.LiveSwarmState, error) {
+	if swarmID == p.inactiveSwarm {
+		return runtime.LiveSwarmState{}, errors.Join(errors.New("test swarm cancelled"), runtime.ErrSwarmInactive)
+	}
+	return p.StateProvider.ReadSwarmState(ctx, swarmID)
+}
+
+func (p inactiveOverrideStateProvider) ReadLiveRevisions(ctx context.Context, swarmID string) (contract.LiveRevisionState, error) {
+	if swarmID == p.inactiveSwarm {
+		return contract.LiveRevisionState{}, errors.Join(errors.New("test swarm cancelled"), runtime.ErrSwarmInactive)
+	}
+	return p.StateProvider.ReadLiveRevisions(ctx, swarmID)
+}
+
+// TestRecoverAll_InactiveSwarmSettlesStaleWithoutFailingStartup proves that
+// leftover pending outbox actions for a cancelled/terminal swarm settle cleanly
+// to stale/stale_exhausted on startup instead of failing RecoverAll closed.
+func TestRecoverAll_InactiveSwarmSettlesStaleWithoutFailingStartup(t *testing.T) {
+	ctx := context.Background()
+	tc := findFivePlusSixtyCase(t, 0)
+
+	h := newHarness(t)
+	h.seedFromSnapshot(tc.Snapshot)
+	dbPath := filepath.Join(t.TempDir(), "inactive_recover.db")
+
+	var committedID string
+	svc, err := runtime.OpenService(ctx, runtime.Config{
+		DBPath:        dbPath,
+		StateProvider: h,
+		Actuator:      h,
+		Clock:         h.clock,
+		Faults: &runtime.FaultHooks{
+			AfterDecisionCommit: func(_ context.Context, rec runtime.CommittedDecision) error {
+				committedID = rec.DecisionID
+				return errors.New("crash before dispatch")
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("OpenService: %v", err)
+	}
+	if _, err := svc.ObserveTurnWithResult(ctx, tc.Event); !errors.Is(err, runtime.ErrInterruptedPostVisible) {
+		t.Fatalf("expected ErrInterruptedPostVisible, got %v", err)
+	}
+	if committedID == "" {
+		t.Fatalf("expected committed decision ID")
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+
+	// Simulate swarm becoming cancelled/terminal before restart.
+	svc2, err := runtime.OpenService(ctx, runtime.Config{
+		DBPath:        dbPath,
+		StateProvider: inactiveOverrideStateProvider{StateProvider: h, inactiveSwarm: tc.Snapshot.SwarmID},
+		Actuator:      h,
+		Clock:         h.clock,
+	})
+	if err != nil {
+		t.Fatalf("reopen OpenService: %v", err)
+	}
+	defer svc2.Close()
+
+	summary, err := svc2.RecoverAll(ctx)
+	if err != nil {
+		t.Fatalf("RecoverAll must settle inactive swarm cleanly, got err: %v", err)
+	}
+	if summary.DecisionsReconciled != 1 || summary.ActionsMarkedStale == 0 || summary.ActionsDispatched != 0 {
+		t.Fatalf("unexpected recovery summary for inactive swarm: %+v", summary)
+	}
+	if h.totalExecutions() != 0 {
+		t.Fatalf("must not dispatch actions for inactive swarm, got %d executions", h.totalExecutions())
+	}
+
+	// Second RecoverAll must be a clean no-op (zero incomplete decisions remaining).
+	summary2, err := svc2.RecoverAll(ctx)
+	if err != nil {
+		t.Fatalf("second RecoverAll: %v", err)
+	}
+	if summary2.DecisionsReconciled != 0 {
+		t.Fatalf("expected 0 incomplete decisions on second RecoverAll, got %+v", summary2)
+	}
+
+	// Bulk action loader used during startup rehydration must return the settled rows.
+	allByDec, err := svc2.Outbox().LoadAllOutboxActions(ctx)
+	if err != nil {
+		t.Fatalf("LoadAllOutboxActions: %v", err)
+	}
+	rows := allByDec[committedID]
+	if len(rows) == 0 {
+		t.Fatalf("expected outbox rows for %s in LoadAllOutboxActions", committedID)
+	}
+	for _, r := range rows {
+		if r.Status != runtime.OutboxStale {
+			t.Fatalf("row %s status=%s, want stale", r.ActionID, r.Status)
+		}
+	}
+}

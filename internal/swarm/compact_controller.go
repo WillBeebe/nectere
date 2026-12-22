@@ -1026,7 +1026,7 @@ func (c *contextCompactController) evaluateMember(ctx context.Context, swarmID, 
 	current := c.trials[key] == st && !st.Finalized && st.Generation == snapGen &&
 		(triggerPoint != "mid_task" || !st.Reported)
 	c.mu.Unlock()
-	if current && pol == c.policy() && shouldActuateElasticStandalone(pol, elasticMode, effArm, role, arm, action, conf, pendingReviewOrVote) && (isRemote || c.mgr.ls != nil) {
+	if current && pol == c.policy() && shouldActuateElasticStandaloneForMetering(pol, elasticMode, effArm, metering, role, arm, action, conf, pendingReviewOrVote) && (isRemote || c.mgr.ls != nil) {
 		var (
 			overheadMs int64
 			ok         bool
@@ -1074,7 +1074,7 @@ func (c *contextCompactController) canCompactOnSwitch(key taperTaskKey, gen uint
 		return false
 	}
 	elasticMode := EffectiveContextElasticMode(pol)
-	if pol.Mode == TaperModeOff && elasticMode == contextelastic.ModeOff {
+	if pol.Mode == TaperModeOff && !elasticMode.CanMutate() {
 		return false
 	}
 	if elasticMode != contextelastic.ModeOff || pol.ElasticArm != "" {

@@ -1008,6 +1008,14 @@ func comlinkDualLaneFromEnv() bool {
 	}
 }
 
+func (s *Server) comlinkConfigured() bool {
+	if s != nil && s.cfg.ComlinkStatus != nil {
+		return s.cfg.ComlinkStatus().Configured
+	}
+	_, ok := comlinkbridge.ConfigFromEnv()
+	return ok
+}
+
 // NotifyMCPToolsListChanged signals all active Streamable HTTP MCP sessions
 // to emit a JSON-RPC notifications/tools/list_changed SSE event.
 func (s *Server) NotifyMCPToolsListChanged() {
@@ -1101,6 +1109,9 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 			}
 		} else {
 			tools = mcp.FilterToolsForProfile(tools, resolveMCPHTTPProfile(r))
+			if !s.comlinkConfigured() {
+				tools = mcp.ToolDefinitionsWithoutMeshUI(tools)
+			}
 		}
 		return mcpRPCResponse{
 			JSONRPC: "2.0",
@@ -1119,7 +1130,7 @@ func (s *Server) dispatchMCPHTTPMethodWithStatus(r *http.Request, req mcpRPCRequ
 		return mcpRPCResponse{
 			JSONRPC: "2.0",
 			ID:      req.ID,
-			Result:  map[string]any{"resources": mcp.MCPAppResourceDefinitions()},
+			Result:  map[string]any{"resources": mcp.MCPAppResourceDefinitionsForMesh(s.comlinkConfigured())},
 		}, false
 
 	case "resources/read":

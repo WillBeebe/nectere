@@ -1,0 +1,105 @@
+fari 2
+
+# Shadow quota-window switch guard for placement policy evaluation.
+# Enforces hard eligibility blockers, bucket health, native-unit matching,
+# and demand uncertainty bands (SpendableUnits > ForecastHighUnits).
+
+input candidate_present false
+input same_model false
+input quality_eligible false
+input same_window false
+input hard_pinned false
+input strict_family_blocked false
+input rank_floor_blocked false
+input rework_blocked false
+
+input bucket_present false
+input fresh false
+input known_deadline false
+input deadline_expired false
+input frozen false
+input degraded false
+input has_forecast false
+
+input bucket_unit ""
+input forecast_unit "calls"
+input spendable_milli 0
+input forecast_high_milli 0
+input stranded_milli 0
+
+norm_bucket_unit = lower trim bucket_unit
+norm_forecast_unit = lower trim forecast_unit
+
+if candidate_present == false
+    deny false because "no_candidate"
+else
+    if same_model == true
+        deny false because "already_baseline"
+    else
+        if hard_pinned == true
+            deny false because "hard_pinned"
+        else
+            if strict_family_blocked == true
+                deny false because "strict_family_blocked"
+            else
+                if rank_floor_blocked == true
+                    deny false because "rank_floor_blocked"
+                else
+                    if rework_blocked == true
+                        deny false because "rework_blocked"
+                    else
+                        if quality_eligible == false
+                            deny false because "no_eligible_work"
+                        else
+                            if bucket_present == false
+                                defer false because "missing_bucket_state"
+                            else
+                                if frozen == true
+                                    deny false because "bucket_frozen"
+                                else
+                                    if degraded == true
+                                        deny false because "bucket_degraded"
+                                    else
+                                        if fresh == false
+                                            defer false because "stale_bucket_telemetry"
+                                        else
+                                            if known_deadline == false
+                                                defer false because "unknown_window_deadline"
+                                            else
+                                                if deadline_expired == true
+                                                    deny false because "window_deadline_expired"
+                                                else
+                                                    if has_forecast == false
+                                                        defer false because "missing_demand_forecast"
+                                                    else
+                                                        if empty norm_bucket_unit or empty norm_forecast_unit
+                                                            deny false because "missing_unit"
+                                                        else
+                                                            if norm_bucket_unit != "calls" or norm_bucket_unit != norm_forecast_unit
+                                                                deny false because "native_unit_mismatch"
+                                                            else
+                                                                if stranded_milli == 0 or spendable_milli <= forecast_high_milli
+                                                                    defer false because "no_stranded_units_above_forecast_high"
+                                                                else
+                                                                    if same_window == true
+                                                                        grant true because "stranded_same_window_surplus"
+                                                                    else
+                                                                        grant true because "stranded_window_surplus"
+                                                                    end
+                                                                end
+                                                            end
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end

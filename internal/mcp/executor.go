@@ -96,11 +96,12 @@ type Executor struct {
 	HMACKey                string
 	PreviousToken          string
 	PreviousTokenExpiresAt time.Time
-	ExecAuth               *execauth.Issuer   // optional NC-2 Style #3 token issuer (falls back to Swarms.ExecAuthIssuer() or HMACKey/Token)
-	CursorTickets          *CursorTicketStore // optional bounded-LRU 30s single-use hook ticket store (lazily created when nil)
-	AllowUnverified        bool               // test-only override when hooks aren't attached
-	ComputeConfigPath      string             // optional path to NECTERE_COMPUTE_CONFIG for local nex_compute dispatch
-	ComputeClient          ComputeClient      // optional local-only compute.sock adapter injected by dag-runner
+	ExecAuth               *execauth.Issuer                                                       // optional NC-2 Style #3 token issuer (falls back to Swarms.ExecAuthIssuer() or HMACKey/Token)
+	CursorTickets          *CursorTicketStore                                                     // optional bounded-LRU 30s single-use hook ticket store (lazily created when nil)
+	AllowUnverified        bool                                                                   // test-only override when hooks aren't attached
+	ComputeConfigPath      string                                                                 // optional path to NECTERE_COMPUTE_CONFIG for local nex_compute dispatch
+	ComputeClient          ComputeClient                                                          // optional local-only compute.sock adapter injected by dag-runner
+	ContextResolver        func(ctx context.Context, rawURI string) (ContextURIResolution, error) // optional read-only context URI resolver injected by dag-runner
 
 	execIssuerMu    sync.Mutex
 	fallbackIssuer  *execauth.Issuer
@@ -624,6 +625,7 @@ func (e *Executor) executeArgs(ctx context.Context, toolName string, args map[st
 		if callerConvID == "" {
 			callerConvID = claims.ConversationID
 		}
+		ctx = withExecBoundSwarm(ctx, claims.SwarmID)
 		verified = true
 		callerRootConvID = ""
 	} else if verified {
@@ -828,6 +830,11 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		if name == "nex_compute" {
 			return e.dispatchCompute(ctx, args)
 		}
+		if name == "nex_artifact_read" {
+			if _, ok := artifactURIArg(args); ok {
+				return e.dispatchArtifactRead(ctx, "", callerConvID, args)
+			}
+		}
 		return nil, "", errors.New("swarm manager unavailable")
 	}
 	explicitSwarmID := strArg(args, "swarm_id")
@@ -855,7 +862,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 			needsTopLevelResolve = false
 		}
 	case "nex_artifact_read":
-		if hasNonEmptySliceArg(args, "task_names") || hasNonEmptySliceArg(args, "digests") {
+		if _, ok := artifactURIArg(args); ok || hasNonEmptySliceArg(args, "task_names") || hasNonEmptySliceArg(args, "digests") {
 			needsTopLevelResolve = false
 		}
 	}
@@ -927,7 +934,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 	case "nex_board_read":
 		return e.dispatchBoardRead(swarmID, callerConvID, args)
 	case "nex_artifact_read":
-		return e.dispatchArtifactRead(swarmID, callerConvID, args)
+		return e.dispatchArtifactRead(ctx, swarmID, callerConvID, args)
 	case "nex_wait":
 		return e.dispatchWait(explicitSwarmID, swarmID, callerConvID, args)
 	case "nex_blackboard_put":
@@ -1375,6 +1382,21 @@ func applyValidationErrorMetadata(res *CallResult, err error) {
 			res.Content[0].Text += suffix
 		}
 	}
+}
+
+type execBoundSwarmCtxKey struct{}
+
+func withExecBoundSwarm(ctx context.Context, swarmID string) context.Context {
+	return context.WithValue(ctx, execBoundSwarmCtxKey{}, swarmID)
+}
+
+func execBoundSwarmFromContext(ctx context.Context) (string, bool) {
+	if ctx == nil {
+		return "", false
+	}
+	sid, ok := ctx.Value(execBoundSwarmCtxKey{}).(string)
+	sid = strings.TrimSpace(sid)
+	return sid, ok && sid != ""
 }
 
 // enforceExecBatchSwarmScope rejects any per-item swarm_id inside batch MCP

@@ -9,8 +9,10 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 	"github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
 const (
@@ -296,6 +298,7 @@ type cohortStats struct {
 	totalCostUSD  float64
 	totalSavedUSD float64
 	costValidN    int
+	savingsValidN int
 	warmPreserved int
 	warmBusted    int
 	warmPresW     float64
@@ -334,7 +337,11 @@ func rowUSDMagnitude(r modeltaper.Replay) (float64, bool) {
 	if r.CostValidN <= 0 {
 		return 0, false
 	}
-	mag := (math.Abs(r.TotalCostUSD) + math.Abs(r.TotalSavedUSD)) / float64(r.CostValidN)
+	saved := 0.0
+	if r.SavingsValidN > 0 {
+		saved = math.Abs(r.TotalSavedUSD)
+	}
+	mag := (math.Abs(r.TotalCostUSD) + saved) / float64(r.CostValidN)
 	if mag <= 0 || math.IsNaN(mag) || math.IsInf(mag, 0) {
 		return 0, false
 	}
@@ -354,7 +361,7 @@ func rowUSDWeight(r modeltaper.Replay, baselineMag float64) float64 {
 	}
 	// Extra weight when rows show net dollar losses alongside failures, or
 	// substantial realized USD savings alongside clean passes.
-	if r.TotalCostUSD > 0 {
+	if r.TotalCostUSD > 0 && r.SavingsValidN > 0 {
 		if r.TotalSavedUSD < 0 && (r.Rejected+r.Escalations+r.Dissents) > 0 {
 			ratio = math.Min(4.0, ratio*1.25)
 		} else if r.TotalSavedUSD > r.TotalCostUSD*0.10 && r.Gen1Accepted == r.Accepted+r.Rejected {
@@ -411,8 +418,11 @@ func aggregateCohorts(rows []modeltaper.Replay, obs []modeltaper.Observation) ma
 		}
 		cs := get(r.Profile)
 		cs.totalCostUSD += r.TotalCostUSD
-		cs.totalSavedUSD += r.TotalSavedUSD
 		cs.costValidN += r.CostValidN
+		if r.SavingsValidN > 0 {
+			cs.totalSavedUSD += r.TotalSavedUSD
+			cs.savingsValidN += r.SavingsValidN
+		}
 		w := rowUSDWeight(r, cs.baselineMag)
 
 		if kvN > 0 && (r.State.CacheState == "warm" || r.State.CacheState == "") {
@@ -456,20 +466,25 @@ func aggregateCohorts(rows []modeltaper.Replay, obs []modeltaper.Observation) ma
 		if o.CachePreserved == nil {
 			continue
 		}
-		if o.Outcome != "kv_observed" && !o.State.Valid() {
+		isPureKV := o.Outcome == modeltaper.ObservationKindKV || o.ObservationKind == modeltaper.ObservationKindKV
+		isSwitch := o.ObservationKind == modeltaper.ObservationKindSwitch
+		if !isPureKV && !isSwitch {
 			continue
 		}
-		if o.Outcome != "kv_observed" && o.State.CacheState != "warm" {
+		if isPureKV && !o.State.Valid() {
 			continue
 		}
-		// Only incorporate pure KV observations when rows didn't already carry them.
-		if o.Outcome != "kv_observed" {
+		if o.State.CacheState != "warm" {
 			continue
 		}
 		cs := get(o.Profile)
 		w := 1.0
 		if o.CostValid && cs.baselineMag > 0 {
-			mag := math.Abs(o.CostUSD) + math.Abs(o.SavedUSD)
+			saved := 0.0
+			if o.SavingsValid {
+				saved = math.Abs(o.SavedUSD)
+			}
+			mag := math.Abs(o.CostUSD) + saved
 			if mag > 0 {
 				w = math.Max(0.25, math.Min(4.0, mag/cs.baselineMag))
 			}
@@ -503,6 +518,9 @@ func (cs *cohortStats) warmPreserveInterval() Interval {
 }
 
 func (cs *cohortStats) netSavingsRatio() float64 {
+	if cs.savingsValidN == 0 {
+		return 0
+	}
 	if cs.totalCostUSD <= 0 {
 		if cs.totalSavedUSD > 0 {
 			return 0.25
@@ -516,14 +534,17 @@ func (cs *cohortStats) netSavingsRatio() float64 {
 }
 
 func (cs *cohortStats) costExposureNegative() bool {
-	if cs.costValidN == 0 {
+	if cs.costValidN == 0 || cs.savingsValidN == 0 {
 		return false
 	}
 	return cs.totalSavedUSD < 0 || (cs.totalCostUSD > 0 && cs.totalSavedUSD == 0 && cs.all.escalations.count > 0 && cs.all.gen1.interval().Upper < 0.85)
 }
 
 func (cs *cohortStats) savingsHealthy(minCostSamples int) bool {
-	if cs.costValidN < minCostSamples {
+	if cs.savingsValidN == 0 {
+		return false
+	}
+	if cs.costValidN < minCostSamples || cs.savingsValidN < minCostSamples {
 		return cs.totalSavedUSD > 0
 	}
 	return cs.totalSavedUSD > 0 && cs.netSavingsRatio() >= 0.02
@@ -570,6 +591,9 @@ func SuggestParams(cat *modeltaper.Catalog, rows []modeltaper.Replay, obs []mode
 		netROI := cs.netSavingsRatio()
 
 		addInt := func(key string, cur, delta, lo, hi int, ci Interval, samples int, reason string) int {
+			if !AllowsLiveProfileMutation(id, key) {
+				return cur
+			}
 			next := clampBoundedInt(cur, cur+delta, lo, hi)
 			if next == cur {
 				return cur
@@ -590,6 +614,9 @@ func SuggestParams(cat *modeltaper.Catalog, rows []modeltaper.Replay, obs []mode
 			return next
 		}
 		addString := func(key, cur, next string, ci Interval, samples int, reason string) {
+			if !AllowsLiveProfileMutation(id, key) {
+				return
+			}
 			if next == cur || next == "" {
 				return
 			}
@@ -855,7 +882,8 @@ func SuggestParams(cat *modeltaper.Catalog, rows []modeltaper.Replay, obs []mode
 
 		// 18 & 19. budget_tight_pct [5, 80] and budget_critical_pct [1, min(50, tight-1)]
 		newBudgetTight := p.BudgetTightPct
-		if cs.costValidN >= max(4, minSamples/2) && cs.totalSavedUSD <= 0 && (gen1CI.Upper < 0.85 || escCI.Lower >= 0.14 || netROI < 0) {
+		if cs.costValidN >= max(4, minSamples/2) && cs.savingsValidN >= max(4, minSamples/2) &&
+			cs.totalSavedUSD <= 0 && (gen1CI.Upper < 0.85 || escCI.Lower >= 0.14 || netROI < 0) {
 			newBudgetTight = addInt("budget_tight_pct", p.BudgetTightPct, 4, 5, 80, gen1CI, cs.costValidN,
 				fmt.Sprintf("Raise budget_tight_pct guard on net negative USD exposure (%s n=%d).", usdTag, cs.costValidN))
 			addInt("budget_critical_pct", p.BudgetCriticalPct, 2, 1, min(50, newBudgetTight-1), gen1CI, cs.costValidN,
@@ -1010,6 +1038,9 @@ func BuildBundleOverlay(cat *modeltaper.Catalog, existing *policy.Bundle, pb Pro
 	}
 
 	for _, pm := range pb.Params {
+		if err := ValidateLiveParamMutation(pm.Profile, pm.Key); err != nil {
+			return policy.Bundle{}, nil, err
+		}
 		d, err := getDraft(pm.Profile)
 		if err != nil {
 			return policy.Bundle{}, nil, err
@@ -1179,4 +1210,276 @@ func sanitizeFariSingleLine(s string) string {
 		s = strings.TrimSpace(s[:500])
 	}
 	return s
+}
+
+func matchTrialProfile(cat *modeltaper.Catalog, names ...string) string {
+	if cat == nil {
+		return "default"
+	}
+	if prof := cat.Match(names...); prof != "default" {
+		return prof
+	}
+	mp := modelprofile.Active()
+	for _, raw := range names {
+		s := strings.TrimSpace(raw)
+		if s == "" {
+			continue
+		}
+		if spec, ok := mp.FindModel(s); ok {
+			if prof := cat.Match(spec.Alias, spec.Code, spec.Label); prof != "default" {
+				return prof
+			}
+		}
+		norm := strings.ToLower(s)
+		if cut, ok := strings.CutPrefix(norm, "model_synth_"); ok && cut != "" {
+			if prof := cat.Match(strings.ReplaceAll(cut, "_", "-")); prof != "default" {
+				return prof
+			}
+		}
+	}
+	return "default"
+}
+
+func isTrialCostValid(tr decisions.TaperTrial) bool {
+	if tr.CostValid != nil && !*tr.CostValid {
+		return false
+	}
+	if math.IsNaN(tr.CostEstimateUSD) || math.IsInf(tr.CostEstimateUSD, 0) || tr.CostEstimateUSD < 0 {
+		return false
+	}
+	if tr.Notes != "" {
+		for _, tok := range strings.Split(tr.Notes, ";") {
+			switch strings.TrimSpace(tok) {
+			case "remote_aggregate_only", "remote_total_tokens_only", "remote_tokens_unavailable":
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type modelPosition struct {
+	checkpoint string
+	ladderIdx  int
+	rank       int
+	effort     int
+}
+
+func resolveModelPosition(cat *modeltaper.Catalog, rawModel, catName, cpGroup string) modelPosition {
+	pos := modelPosition{ladderIdx: -1}
+	s := strings.TrimSpace(rawModel)
+	if s == "" {
+		return pos
+	}
+	mp := modelprofile.Active()
+	ladder := mp.EscalationLadder()
+	findLadderIdx := func(cand string) int {
+		for i, item := range ladder {
+			if strings.EqualFold(strings.TrimSpace(item), strings.TrimSpace(cand)) {
+				return i
+			}
+		}
+		return -1
+	}
+
+	pos.ladderIdx = findLadderIdx(s)
+	if spec, ok := mp.FindModel(s); ok {
+		if pos.ladderIdx < 0 {
+			pos.ladderIdx = findLadderIdx(spec.Alias)
+		}
+		if pos.ladderIdx < 0 {
+			pos.ladderIdx = findLadderIdx(spec.Code)
+		}
+		if spec.Rank > 0 {
+			pos.rank = spec.Rank
+		}
+		pos.checkpoint = strings.ToLower(strings.TrimSpace(spec.Checkpoint))
+	}
+
+	if cat != nil {
+		if id := cat.Match(s); id != "default" {
+			if pos.ladderIdx < 0 {
+				pos.ladderIdx = findLadderIdx(id)
+			}
+			if t, ok := cat.Get(id); ok && pos.rank == 0 && t.Params.BaseRank > 0 {
+				pos.rank = t.Params.BaseRank
+			}
+			if pos.checkpoint == "" && catName == "thinking_effort" {
+				pos.checkpoint = id
+			}
+		}
+	}
+
+	tokRank, tokEffort, tokCP := inferRankAndEffortFromName(s)
+	if pos.rank == 0 && tokRank > 0 {
+		pos.rank = tokRank
+	}
+	if pos.effort == 0 && tokEffort > 0 {
+		pos.effort = tokEffort
+	}
+	if pos.checkpoint == "" {
+		if tokCP != "" {
+			pos.checkpoint = tokCP
+		} else if catName == "thinking_effort" && cpGroup != "" {
+			pos.checkpoint = strings.ToLower(strings.TrimSpace(cpGroup))
+		}
+	}
+	if pos.ladderIdx < 0 && len(ladder) > 0 && pos.rank > 0 {
+		norm := strings.TrimPrefix(policy.Normalize(s), "model-synth-")
+		switch norm {
+		case "flash-lite", "lite":
+			pos.ladderIdx = findLadderIdx("flash-lite")
+		case "flash", "flash-next":
+			pos.ladderIdx = findLadderIdx("flash")
+		case "pro", "pro-high":
+			pos.ladderIdx = findLadderIdx("pro")
+		case "pro-max", "pro-next":
+			pos.ladderIdx = findLadderIdx("pro-max")
+		}
+	}
+	return pos
+}
+
+func inferRankAndEffortFromName(raw string) (rank int, effort int, checkpoint string) {
+	norm := strings.TrimPrefix(policy.Normalize(raw), "model-synth-")
+	if norm == "" {
+		return 0, 0, ""
+	}
+	if idx := strings.LastIndexByte(norm, '/'); idx >= 0 {
+		norm = norm[idx+1:]
+	}
+
+	// Tier-level checks take precedence so pro-max is treated as rank 4 rather than effort "max".
+	switch {
+	case strings.Contains(norm, "flash-lite") || norm == "lite":
+		rank = 1
+	case strings.Contains(norm, "pro-max") || strings.Contains(norm, "pro-next") || strings.Contains(norm, "frontier"):
+		rank = 4
+	case strings.Contains(norm, "flash"):
+		rank = 2
+	case norm == "pro" || strings.HasPrefix(norm, "pro-") || strings.Contains(norm, "gemini-pro"):
+		rank = 3
+	case strings.Contains(norm, "haiku"):
+		rank = 2
+		checkpoint = "haiku"
+	case strings.Contains(norm, "sonnet"):
+		rank = 3
+		checkpoint = "sonnet"
+	case strings.Contains(norm, "codex"):
+		rank = 3
+		checkpoint = "codex"
+	case strings.Contains(norm, "opus"):
+		rank = 4
+		checkpoint = "opus"
+	}
+
+	if checkpoint == "" {
+		for _, cp := range []string{"alpha", "beta", "peer2", "opus", "sonnet", "haiku"} {
+			if strings.Contains(norm, cp) {
+				checkpoint = cp
+				break
+			}
+		}
+	}
+
+	if rank != 4 || !strings.Contains(norm, "pro-max") {
+		parts := strings.Split(norm, "-")
+		if len(parts) > 0 {
+			switch parts[len(parts)-1] {
+			case "minimal":
+				effort = 1
+			case "low":
+				effort = 2
+			case "med", "medium":
+				effort = 3
+			case "high":
+				effort = 4
+			case "xhigh", "highest":
+				effort = 5
+			case "max":
+				effort = 6
+			}
+		}
+	}
+	if strings.Contains(norm, "opus") && effort > 0 {
+		switch effort {
+		case 2:
+			rank = 2
+		case 3:
+			rank = 3
+		case 4, 5, 6:
+			rank = 4
+		}
+	}
+	return rank, effort, checkpoint
+}
+
+func deriveSwitchDirectionAndKind(cat *modeltaper.Catalog, sw decisions.TaperSwitchEvent, catName, cpGroup string) (dir, switchKind, action string) {
+	fromPos := resolveModelPosition(cat, sw.FromModel, catName, cpGroup)
+	toPos := resolveModelPosition(cat, sw.ToModel, catName, cpGroup)
+
+	switch {
+	case fromPos.ladderIdx >= 0 && toPos.ladderIdx >= 0 && fromPos.ladderIdx != toPos.ladderIdx:
+		if toPos.ladderIdx > fromPos.ladderIdx {
+			dir = "up"
+		} else {
+			dir = "down"
+		}
+	case fromPos.rank > 0 && toPos.rank > 0 && fromPos.rank != toPos.rank:
+		if toPos.rank > fromPos.rank {
+			dir = "up"
+		} else {
+			dir = "down"
+		}
+	case fromPos.effort > 0 && toPos.effort > 0 && fromPos.effort != toPos.effort &&
+		(fromPos.checkpoint == "" || toPos.checkpoint == "" || fromPos.checkpoint == toPos.checkpoint):
+		if toPos.effort > fromPos.effort {
+			dir = "up"
+		} else {
+			dir = "down"
+		}
+	case sw.FromRank > 0 && sw.ToRank > 0 && sw.FromRank != sw.ToRank:
+		if sw.ToRank > sw.FromRank {
+			dir = "up"
+		} else {
+			dir = "down"
+		}
+	case strings.EqualFold(strings.TrimSpace(sw.Action), "escalate"):
+		dir = "up"
+	default:
+		dir = "unknown"
+	}
+
+	isStart := strings.EqualFold(strings.TrimSpace(sw.Action), "taper_start")
+	switch dir {
+	case "up":
+		action = policy.ActionEscalate
+		if isStart {
+			switchKind = modeltaper.SwitchKindColdStartUpgrade
+		} else {
+			switchKind = modeltaper.SwitchKindMidTaskEscalate
+		}
+	case "down":
+		if sw.IsSingleJump {
+			action = policy.ActionSingleJump
+		} else {
+			action = policy.ActionStep
+		}
+		if isStart {
+			switchKind = modeltaper.SwitchKindColdStartDowngrade
+		} else if sw.IsSingleJump {
+			switchKind = modeltaper.SwitchKindMidTaskSingleJump
+		} else {
+			switchKind = modeltaper.SwitchKindMidTaskStep
+		}
+	default:
+		dir = "unknown"
+		action = policy.ActionKeep
+		if isStart {
+			switchKind = modeltaper.SwitchKindColdStartUnknown
+		} else {
+			switchKind = modeltaper.SwitchKindMidTaskUnknown
+		}
+	}
+	return dir, switchKind, action
 }

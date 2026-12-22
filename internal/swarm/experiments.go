@@ -42,20 +42,23 @@ type precheckDeferredEntry struct {
 	artDigest     string
 	wtuAvoidedEst float64
 	artSize       int64
+	deferredCount int
 	hasScriptum   bool
 }
 
 type precheckCaughtEntry struct {
-	wtuAvoided float64
-	caught     bool
+	wtuAvoided  float64
+	caughtCount int
+	caught      bool
 }
 
 type claimTelemetrySnap struct {
-	usage     *experimentTaskUsage
-	bucketID  string
-	quotaPct  float64
-	count429  int
-	hasBucket bool
+	usage       *experimentTaskUsage
+	bucketID    string
+	quotaPct    float64
+	claimedAtNs int64
+	count429    int
+	hasBucket   bool
 }
 
 type expManagerRuntime struct {
@@ -65,6 +68,8 @@ type expManagerRuntime struct {
 	precheckCaught   sync.Map
 	claimTelemetry   sync.Map
 	reviewWindows    sync.Map
+	segReg           *usageSegmentRegistry
+	funnel           *experimentFunnelTracker
 	refreshing       atomic.Bool
 }
 
@@ -77,9 +82,16 @@ func (m *Manager) expRuntime() *expManagerRuntime {
 	if raw, ok := expRuntimeByManager.Load(m); ok {
 		return raw.(*expManagerRuntime)
 	}
-	rt := &expManagerRuntime{}
+	rt := &expManagerRuntime{
+		segReg: newUsageSegmentRegistry(),
+		funnel: newExperimentFunnelTracker(),
+	}
 	actual, _ := expRuntimeByManager.LoadOrStore(m, rt)
 	return actual.(*expManagerRuntime)
+}
+
+func (rt *expManagerRuntime) segments() *usageSegmentRegistry {
+	return rt.segReg
 }
 
 func expTaskMapKey(swarmID, taskName string) string {
@@ -118,6 +130,8 @@ func (m *Manager) clearExperimentCache() {
 		rt.precheckCaught.Clear()
 		rt.claimTelemetry.Clear()
 		rt.reviewWindows.Clear()
+		rt.segReg.clear()
+		rt.funnel.clear()
 	}
 }
 
@@ -303,8 +317,10 @@ func (m *Manager) IsExperimentEnabledFast(flagKey, unitKey string) (bool, decisi
 			prev.Sticky = true
 			prev.InSlice = true
 			prev.Enabled = prev.Arm == decisions.ArmTreatment
+			rt.funnel.recordAssigned(uk, prev.ExperimentID, prev.Arm)
 			return prev.Enabled, prev
 		}
+		rt.funnel.recordAssigned(uk, res.ExperimentID, res.Arm)
 		if reg := m.ExperimentRegistry(); reg != nil {
 			if tr := m.ensureExperimentTracker(); tr != nil {
 				tr.enqueue(expAsyncEvent{
@@ -363,6 +379,8 @@ const (
 	expEvFinalize
 	expEvPersistSticky
 	expEvScanFariCandidates
+	expEvUsageSegment
+	expEvQuota429
 )
 
 // expClaimSnapshot stores claim-time sticky experiment assignments and task
@@ -443,6 +461,8 @@ type expFinalizePayload struct {
 	ErrorCount          int
 	CompactModelRank    int
 	Bucket429Count      int
+	Claim429SinceNs     int64
+	Finalize429UntilNs  int64
 	CostValid           bool
 	WorkerValid         bool
 	VerifierValid       bool
@@ -474,12 +494,35 @@ type expScanFariPayload struct {
 	Now           time.Time
 }
 
+type expUsageSegmentRefresh struct {
+	Manager      *Manager
+	CloseState   usageSegmentCloseState
+	EndModelID   string
+	CloseReason  string
+	EndResetAt   time.Time
+	EndedAt      time.Time
+	CloseConvSeq uint64
+}
+
+type expUsageSegmentPayload struct {
+	Store   *decisions.Store
+	Refresh *expUsageSegmentRefresh
+	Segment decisions.UsageSegment
+}
+
+type expQuota429Payload struct {
+	Store *decisions.Store
+	Event decisions.Quota429Event
+}
+
 type expAsyncEvent struct {
 	barrier  chan struct{}
 	claim    *expClaimPayload
 	finalize *expFinalizePayload
 	sticky   *expStickyPayload
 	fariScan *expScanFariPayload
+	usageSeg *expUsageSegmentPayload
+	quota429 *expQuota429Payload
 	kind     expEventKind
 }
 
@@ -599,6 +642,22 @@ func (tr *experimentTracker) dispatch(ev expAsyncEvent) {
 		if ev.fariScan != nil {
 			tr.handleFariCandidateScan(ev.fariScan)
 		}
+	case expEvUsageSegment:
+		if ev.usageSeg != nil && ev.usageSeg.Store != nil {
+			seg := ev.usageSeg.Segment
+			if ref := ev.usageSeg.Refresh; ref != nil && ref.Manager != nil {
+				seg = ref.Manager.refreshClosedUsageSegmentOffLock(seg, ref)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), experimentTrackerOpTimout)
+			_ = ev.usageSeg.Store.RecordUsageSegment(ctx, seg)
+			cancel()
+		}
+	case expEvQuota429:
+		if ev.quota429 != nil && ev.quota429.Store != nil {
+			ctx, cancel := context.WithTimeout(context.Background(), experimentTrackerOpTimout)
+			_ = ev.quota429.Store.RecordQuota429Event(ctx, ev.quota429.Event)
+			cancel()
+		}
 	}
 }
 
@@ -653,6 +712,11 @@ func (tr *experimentTracker) handleClaim(p *expClaimPayload) {
 		if res.InSlice && decisions.IsOccupyingExperimentState(res.State) && strings.TrimSpace(res.ExperimentID) != "" {
 			active = append(active, res)
 			armVec[res.ExperimentID] = res.Arm
+			if tr.mgr != nil {
+				if rt := tr.mgr.expRuntime(); rt != nil {
+					rt.funnel.recordAssigned(p.UnitKey, res.ExperimentID, res.Arm)
+				}
+			}
 		}
 	}
 
@@ -911,6 +975,24 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			quotaPctAtClaim = snap.QuotaPctAtClaim
 		}
 	}
+	if p.Manager != nil && bucketID != "" {
+		if st := p.Manager.resolveExperimentStore(); st != nil {
+			if p.Manager.bucketCtrl != nil {
+				_ = p.Manager.bucketCtrl.FlushTelemetry(ctx)
+			}
+			since429 := p.Claim429SinceNs
+			if since429 <= 0 {
+				since429 = startedNs
+			}
+			until429 := p.Finalize429UntilNs
+			if until429 <= 0 {
+				until429 = completedNs
+			}
+			if evCount, hasBucketEvents := countTaskQuota429Events(ctx, st, bucketID, p.SwarmID, p.TaskName, since429, until429); hasBucketEvents {
+				bucket429Count = evCount
+			}
+		}
+	}
 	// If the tracker had no worker reading at report time, compact's
 	// final usage delta may have arrived later. Never reprice earlier work.
 	if !p.WorkerValid && p.HasCompact && p.Generation == 1 && p.InputTokens+p.OutputTokens > 0 {
@@ -970,6 +1052,15 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 		}
 		_ = p.Registry.RecordExperimentTrial(ctx, trial)
 	}
+	if tr.mgr != nil {
+		if rt := tr.mgr.expRuntime(); rt != nil {
+			expIDs := make([]string, 0, len(targets))
+			for _, tgt := range targets {
+				expIDs = append(expIDs, tgt.id)
+			}
+			rt.funnel.recordTerminal(p.UnitKey, p.Outcome, p.Accepted, expIDs, armVector)
+		}
+	}
 }
 
 // onExperimentTaskClaimedLocked snapshots claim-time metadata under ls.mu and
@@ -1018,13 +1109,29 @@ func (m *Manager) onExperimentTaskClaimedLocked(ls *liveSwarm, rec *TaskRecord, 
 	}
 	if rt := m.expRuntime(); rt != nil {
 		raw, _ := rt.claimTelemetry.LoadOrStore(expTaskMapKey(swarmID, rec.Name), claimTelemetrySnap{
-			usage:     &experimentTaskUsage{},
-			bucketID:  claimBucketID,
-			quotaPct:  quotaPctAtClaim,
-			count429:  claim429Count,
-			hasBucket: hasBucket,
+			usage:       &experimentTaskUsage{},
+			bucketID:    claimBucketID,
+			quotaPct:    quotaPctAtClaim,
+			claimedAtNs: m.expQuotaNow().UnixNano(),
+			count429:    claim429Count,
+			hasBucket:   hasBucket,
 		})
 		u := raw.(claimTelemetrySnap).usage
+		if u.worker != nil {
+			prevW := u.worker
+			u.worker = nil
+			prevMem := ls.aggregate.Member(prevW.memberName)
+			units, valid := m.endExperimentWindowWithReason(ls, rec, prevMem, prevW, UsageCloseHandoff, "", m.expQuotaNow())
+			u.workerWTU += units
+			u.missingWorker = u.missingWorker || !valid
+		}
+		for revName, rw := range u.reviews {
+			delete(u.reviews, revName)
+			revMem := ls.aggregate.Member(revName)
+			units, valid := m.endExperimentWindowWithReason(ls, rec, revMem, rw, UsageCloseHandoff, "", m.expQuotaNow())
+			u.verifierWTU += units
+			u.missingVerifier = u.missingVerifier || !valid
+		}
 		u.generation = rec.Generation
 		u.worker = m.startExperimentWindow(ls, rec, mem)
 		u.missingWorker = u.missingWorker || u.worker == nil
@@ -1072,18 +1179,23 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 	isRework := normOutcome == "reject" && autoReclaim
 	memberName := nonEmpty(priorAssignee, rec.Assignee)
 	mem := ls.aggregate.Member(memberName)
-	m.endExperimentWorkerLocked(ls, rec, mem)
+	workerCloseReason := UsageCloseCancel
+	if normOutcome == "accept" {
+		workerCloseReason = UsageCloseReport
+	}
+	m.endExperimentWorkerWithReasonLocked(ls, rec, mem, workerCloseReason)
 	_, usage := m.experimentUsageLocked(ls, rec)
 	if usage != nil {
 		// Early settlement can leave dispatched siblings without a review.
 		for name := range usage.reviews {
-			m.endExperimentReviewLocked(ls, rec, name)
+			m.endExperimentReviewWithReasonLocked(ls, rec, name, UsageCloseCancel)
 		}
 	}
 
 	var (
 		bucketID        string
 		quotaPctAtClaim = -1.0
+		claim429SinceNs int64
 		claim429Count   int
 		bucket429Delta  int
 		precheckCaught  bool
@@ -1102,6 +1214,7 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 			snap := rawClaim.(claimTelemetrySnap)
 			bucketID = snap.bucketID
 			quotaPctAtClaim = snap.quotaPct
+			claim429SinceNs = snap.claimedAtNs
 			claim429Count = snap.count429
 		}
 		if !isRework {
@@ -1183,6 +1296,8 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 		CurGenDissents:      curGenDissents,
 		MemberEscRung:       memberEscRung,
 		Bucket429Count:      bucket429Delta,
+		Claim429SinceNs:     claim429SinceNs,
+		Finalize429UntilNs:  m.expQuotaNow().UnixNano(),
 		Accepted:            normOutcome == "accept",
 		AutoReclaim:         autoReclaim,
 		IsRemote:            isRemote,

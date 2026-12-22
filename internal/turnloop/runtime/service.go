@@ -825,17 +825,17 @@ func (s *Service) rehydrateFromOutbox(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	actionsByDecision, err := s.outbox.LoadAllOutboxActions(ctx)
+	if err != nil {
+		return err
+	}
 	for _, dec := range decs {
 		_ = s.evidence.RecordDecision(ctx, dec.Snapshot, dec.Batch)
 		_ = s.index.SeedFromSnapshot(dec.Snapshot)
 		if dir := committedDirectionOf(dec.Batch.Actions); dir != "" {
 			s.index.RecordCommittedDirection(dec.SwarmID, dir, dec.Snapshot)
 		}
-		rows, err := s.outbox.LoadOutboxActions(ctx, dec.DecisionID)
-		if err != nil {
-			return err
-		}
-		for _, row := range rows {
+		for _, row := range actionsByDecision[dec.DecisionID] {
 			if row.Result != nil {
 				_ = s.evidence.RecordActionResult(ctx, *row.Result)
 				_ = s.index.ReconcileActionResult(dec.SwarmID, *row.Result)

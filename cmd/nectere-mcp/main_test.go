@@ -331,6 +331,8 @@ func TestComlinkProbe_ConfiguredQueriesSidecarCleanly(t *testing.T) {
 }
 
 func TestMCPResourcesAndEagerTools_ZeroSidecarDiscovery(t *testing.T) {
+	t.Setenv("NECTERE_COMLINK_HANDSET", "")
+	t.Setenv("NECTERE_COMLINK_STATE", "")
 	var discoveries atomic.Int64
 	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
 		discoveries.Add(1)
@@ -366,17 +368,20 @@ func TestMCPResourcesAndEagerTools_ZeroSidecarDiscovery(t *testing.T) {
 			}
 		}
 	}
-	for _, reqName := range []string{"nex_swarm_status", "nex_work_report", "nex_board_read", "nex_wait"} {
+	for _, reqName := range []string{"nex_swarm_status", "nex_work_report", "nex_board_read", "nex_wait", "nex_federation_peers"} {
 		mcpReq(t, eager[reqName], "missing tool %s", reqName)
 	}
 	mcpReq(t, uiTools["nex_swarm_init"] == mcp.MCPAppSwarmCardURI && uiTools["nex_swarm_status"] == "" &&
-		uiTools["nex_federation_peers"] == mcp.MCPAppMeshCardURI && uiTools["nex_proof_export"] == mcp.MCPAppProofCardURI, "uiTools=%v", uiTools)
+		uiTools["nex_federation_peers"] == "" && uiTools["nex_proof_export"] == mcp.MCPAppProofCardURI, "uiTools=%v", uiTools)
 
 	resListRaw, _ := json.Marshal(rpcResultMap(t, resps["3"])["resources"])
 	var resList []mcp.ResourceDef
-	mcpReq(t, json.Unmarshal(resListRaw, &resList) == nil && len(resList) == 3, "resList len=%d", len(resList))
+	mcpReq(t, json.Unmarshal(resListRaw, &resList) == nil && len(resList) == 2, "resList len=%d", len(resList))
+	expectedListed := []string{mcp.MCPAppSwarmCardURI, mcp.MCPAppProofCardURI}
+	for i, uri := range expectedListed {
+		mcpReq(t, resList[i].URI == uri && resList[i].MimeType == mcp.MCPAppMimeType, "resList[%d]=%+v", i, resList[i])
+	}
 	for i, uri := range []string{mcp.MCPAppSwarmCardURI, mcp.MCPAppMeshCardURI, mcp.MCPAppProofCardURI} {
-		mcpReq(t, resList[i].MimeType == mcp.MCPAppMimeType, "resList[%d]=%+v", i, resList[i])
 		cRaw, _ := json.Marshal(rpcResultMap(t, resps[strconv.Itoa(4+i)])["contents"])
 		var contents []mcp.ResourceContent
 		mcpReq(t, json.Unmarshal(cRaw, &contents) == nil && len(contents) == 1, "contents=%v", cRaw)
@@ -387,6 +392,45 @@ func TestMCPResourcesAndEagerTools_ZeroSidecarDiscovery(t *testing.T) {
 	}
 	mcpReq(t, resps["7"].Error != nil && resps["7"].Error.Code == -32002, "unknown uri err=%+v", resps["7"].Error)
 	mcpReq(t, resps["8"].Error != nil && resps["8"].Error.Code == -32602, "empty uri err=%+v", resps["8"].Error)
+}
+
+func TestMCPResourcesAndEagerTools_ConfiguredMeshIncludesUI(t *testing.T) {
+	var discoveries atomic.Int64
+	b := newTestBridge(func() (*mcp.RuntimeInfo, string, error) {
+		discoveries.Add(1)
+		t.Fatal("discover must not be called")
+		return nil, "", nil
+	}, func() (comlinkbridge.Config, bool) {
+		return comlinkbridge.Config{MaxCalls: 128}, true
+	})
+
+	resps, count := serveStdioRequests(t, b,
+		mcpRPC(1, "initialize", map[string]any{}),
+		mcpRPC(2, "tools/list", nil),
+		mcpRPC(3, "resources/list", nil),
+	)
+	mcpReq(t, count == 3 && discoveries.Load() == 0, "count=%d discoveries=%d", count, discoveries.Load())
+
+	toolsRaw, _ := json.Marshal(rpcResultMap(t, resps["2"])["tools"])
+	var tools []mcp.ToolDef
+	mcpReq(t, json.Unmarshal(toolsRaw, &tools) == nil, "unmarshal tools")
+	uiTools := map[string]string{}
+	for _, td := range tools {
+		if ui, _ := td.Meta["ui"].(map[string]any); ui != nil {
+			if uri, _ := ui["resourceUri"].(string); uri != "" {
+				uiTools[td.Name] = uri
+			}
+		}
+	}
+	mcpReq(t, uiTools["nex_swarm_init"] == mcp.MCPAppSwarmCardURI && uiTools["nex_swarm_status"] == "" &&
+		uiTools["nex_federation_peers"] == mcp.MCPAppMeshCardURI && uiTools["nex_proof_export"] == mcp.MCPAppProofCardURI, "uiTools=%v", uiTools)
+
+	resListRaw, _ := json.Marshal(rpcResultMap(t, resps["3"])["resources"])
+	var resList []mcp.ResourceDef
+	mcpReq(t, json.Unmarshal(resListRaw, &resList) == nil && len(resList) == 3, "resList len=%d", len(resList))
+	for i, uri := range []string{mcp.MCPAppSwarmCardURI, mcp.MCPAppMeshCardURI, mcp.MCPAppProofCardURI} {
+		mcpReq(t, resList[i].URI == uri && resList[i].MimeType == mcp.MCPAppMimeType, "resList[%d]=%+v", i, resList[i])
+	}
 }
 
 func TestShouldAutoStartDaemon_CursorAndInitializeUIExtension(t *testing.T) {
