@@ -260,6 +260,30 @@ DIST_HOST_AGENTS_USED := \
 
 dist-host-agents: codex-agents cursor-agents claude-agents opencode-agents
 
+# Check an imported snapshot without regenerating profiles or fetching helpers.
+# A stale inventory must remain visible even when a fresh render would fix it.
+.PHONY: verify-v2-extensions
+verify-v2-extensions: export GOWORK := off
+verify-v2-extensions: export GOTOOLCHAIN := local
+verify-v2-extensions: export GOPROXY := off
+verify-v2-extensions: export GONOPROXY := none
+verify-v2-extensions: export GOFLAGS := -mod=readonly
+verify-v2-extensions:
+	@test -d "$$NECTERE_EXT_CACHE" || { echo "Set NECTERE_EXT_CACHE to the reviewed v1/objects directory or a populated helper cache" >&2; exit 1; }
+	$(MAKE) version-check
+	python3 -B scripts/check-dependencies.py --mode static
+	$(MAKE) codex-check cursor-check claude-check opencode-check agent-plugins-check doc-counts-check
+	GOCACHE=$(GOCACHE) go test -count=1 ./internal/swarm -run '^TestAgentInventory'
+	@set -eu; \
+		work=$$(mktemp -d); \
+		trap 'rm -rf "$$work"' EXIT; \
+		GOCACHE=$(GOCACHE) go build -o "$$work/nectere-ext" ./cmd/nectere-ext; \
+		for platform in $(DIST_PLATFORMS); do \
+			target="$${platform%-*}/$${platform#*-}"; \
+			"$$work/nectere-ext" stage --offline --root . --out "$$work/$$platform" --target "$$target"; \
+			"$$work/nectere-ext" verify --plugin "$$work/$$platform" --target "$$target"; \
+		done
+
 dist-hosts: dist-codex dist-cursor dist-claude dist-claude-mcpb dist-opencode dist-agent-plugins
 
 # Core Antigravity bundle binaries built in parallel under `make -j` with

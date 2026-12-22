@@ -50,22 +50,35 @@ go run -mod=readonly ./cmd/nectere-ext pin --root . --registry "$REGISTRY" \
 git diff -- extensions.lock.json extensions/index.json agents
 ```
 
-Once the reviewed companion tag is published, run the following in that checkout with `GOWORK=off`. Review the [sibling schedule](dependencies.md) with the updated module graph. Include the indirect `catena-kit/portus` and `catena-kit/speculum` entries, the new compatibility ranges and sequence. Update the [registry guide](EXTENSIONS.md) as well.
+Once the reviewed companion tag is published, run the following in that checkout with `GOWORK=off`.
 
 ```sh
 go mod edit -require=github.com/WillBeebe/nectere-extensions@v1.2.0
 go mod tidy
 go mod verify
 python3 -B scripts/bump-version.py --version 2.0.0
-python3 -B scripts/bump-version.py --check
-# Update the schedule and registry guide before running the checks below.
-python3 -B scripts/check-dependencies.py --mode static
+```
+
+Update the [sibling schedule](dependencies.md) and [registry guide](EXTENSIONS.md) with the new compatibility ranges and sequence. Include the indirect `catena-kit/portus` and `catena-kit/speculum` entries. Render all host profiles before rebuilding the embedded inventory so it records the new package versions and profile digests. Review all five entries and both witness assignments.
+
+```sh
 make dist-host-agents agent-plugins
-make codex-check cursor-check claude-check opencode-check agent-plugins-check
+go generate ./internal/swarm/agent_inventory.go
+git diff -- internal/swarm/agent_inventory.json
+```
+
+### Verify the imported extensions
+
+With the local Go toolchain and module cache ready, point `NECTERE_EXT_CACHE` at the reviewed snapshot's digest-named objects. For a rehearsal against the current candidate, use a cache containing both pinned helpers for every platform.
+
+```sh
+NECTERE_EXT_CACHE="$REGISTRY/v1/objects" make verify-v2-extensions
 go test -mod=readonly -count=1 -race ./internal/extension ./cmd/nectere-ext
 ```
 
-The static check compares all five package versions, revisions and approvals against reviewed companion commit `c03d2f938b61fc55e1fb21789489b3be2d3a11ff`. The Go tests verify signatures against the built-in trust anchor. Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
+The Make target checks version fields, dependencies, all five host renderers and the MCP documentation count. It runs `go test -count=1 ./internal/swarm -run '^TestAgentInventory'` to detect stale inventory entries. It then stages and verifies each Linux and macOS architecture offline in temporary directories using the built-in trust anchor. It leaves tracked files unchanged and never runs the staged helpers.
+
+For stable 2.0.0 the static check also compares all five package versions, revisions and approvals against reviewed companion commit `c03d2f938b61fc55e1fb21789489b3be2d3a11ff`. The current candidate can pass with sequence 2. Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
 
 ## Release maintainers
 
