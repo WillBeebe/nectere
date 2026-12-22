@@ -15,6 +15,8 @@ Load and follow the **nectere** skill (`skills/nectere/SKILL.md`) to evaluate an
 3. **Route Cost-Tiered Workers & Verifiers (`model: "auto"`):**
    - Pass `model: "auto"` on `nex_worker_spawn` (`anthropic/claude-haiku-5-5` -> `google/gemini-3-flash` -> `anthropic/claude-sonnet-5-5` -> `anthropic/claude-opus-5-5`).
 
+OpenCode Code Mode has no timers. Never use `setTimeout` or sleep. Call `nex_swarm_status` separately after task creation and before retrying a failed script. For a bounded wait, pass the last `swarm.board_seq` as `after_seq` with `wait_seconds=20`.
+
 ## Task Request
 
 $ARGUMENTS

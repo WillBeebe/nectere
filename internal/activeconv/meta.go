@@ -722,6 +722,45 @@ func DiscoverClaudeRuntime() (*RuntimeInfo, string, error) {
 	return &rt, path, nil
 }
 
+// DiscoverOpenCodeRuntime keeps the bridge and hook on the same daemon.
+// A missing runtime must reach OpenCode auto-start instead of selecting an
+// unrelated host that happens to be running.
+func DiscoverOpenCodeRuntime() (*RuntimeInfo, string, error) {
+	path := strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_FILE"))
+	if path == "" {
+		dir := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR"))
+		if dir == "" {
+			if cfg := strings.TrimSpace(os.Getenv("OPENCODE_CONFIG_DIR")); cfg != "" {
+				dir = filepath.Join(cfg, "plugin_data", "opencode-nectere")
+			} else {
+				home, _ := os.UserHomeDir()
+				dir = DefaultOpenCodeDataDir(home)
+			}
+		}
+		if dir == "" {
+			dir = filepath.Join(os.TempDir(), "opencode-nectere")
+		}
+		path = filepath.Join(dir, "runtime.json")
+	}
+	crossHost := AllowCrossHostRuntime()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		if crossHost && errors.Is(err, os.ErrNotExist) {
+			return DiscoverRuntime()
+		}
+		return nil, path, err
+	}
+	var rt RuntimeInfo
+	if err := json.Unmarshal(raw, &rt); err != nil {
+		return nil, path, err
+	}
+	// Legacy files in the selected directory can omit the host.
+	if rt.Port <= 0 || (!crossHost && rt.Host != "" && rt.Host != "opencode" && rt.Host != "opencode-cli") {
+		return nil, path, errors.New("invalid OpenCode daemon runtime")
+	}
+	return &rt, path, nil
+}
+
 func isAntigravityRuntimeHost(host string) bool {
 	switch strings.ToLower(strings.TrimSpace(host)) {
 	case "", "antigravity", "agy", AntigravityHostID:

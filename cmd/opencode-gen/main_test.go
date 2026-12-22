@@ -274,6 +274,11 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 	if len(bodyStr) == 0 || len(bodyStr) > 25000 {
 		t.Fatalf("opencode SKILL.md body length %d out of bounds", len(bodyStr))
 	}
+	for _, text := range []string{bodyStr, string(mustReadFile(t, filepath.Join(opencodeDir, "commands", "nectere.md")))} {
+		if !strings.Contains(text, openCodeStatusGuidance) {
+			t.Fatal("missing OpenCode timer and status guidance")
+		}
+	}
 	routingRef := string(mustReadFile(t, skillFiles[1]))
 	for _, want := range []string{
 		"Catalog Isolation",

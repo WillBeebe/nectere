@@ -48,6 +48,9 @@ Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exe
 3. **Claim:** `nex_task_claim(task_name=...)`, `nex_task_claim(next_ready=true, task_prefix=..., include_upstream_artifacts=true)`, or `claims=[...]`.
 
 ## Step 4 — Coordinate, Park, Report & Settle
+
+OpenCode Code Mode has no timers. Never use `setTimeout` or sleep. Call `nex_swarm_status` separately after task creation and before retrying a failed script. For a bounded wait, pass the last `swarm.board_seq` as `after_seq` with `wait_seconds=20`.
+
 1. **Board & Blackboard:** `nex_board_post(text=..., channel=..., intent=..., silent=..., notify=[...])`, `nex_board_read(unread_only=true, kinds=[...], format="compact")`, `nex_blackboard_put(...)`, `nex_blackboard_query(include_ancestors=true)` (`nex_fari`, `nex_codex`, `nex_scriptum`; details: [workspace-bus-and-accords.md](references/workspace-bus-and-accords.md)).
 2. **Park with `nex_wait` (never poll via `schedule` or `sleep`):**
    - Call `nex_wait(swarm_id="all", wake_mode="events")` (modes: `"mentions"`, `"events"`, `"any"`) and **end your turn**. Pass explicit `swarm_id` on single-swarm calls when enrolled in `>1` swarm.

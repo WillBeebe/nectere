@@ -426,8 +426,26 @@ func TestClaudeHook_PreToolUseAndLifecycle(t *testing.T) {
 	hookReq(t, stopOut["decision"] == "block" && stopOut["reason"] == "Complete t5_hooks report first", "stopOut=%v", stopOut)
 }
 
+func TestOpenCodeHookRuntimeIsolation(t *testing.T) {
+	_, foreign := setupClaudeOpenCodeHookEnv(t)
+	t.Setenv("NECTERE_ALLOW_CROSS_HOST_RUNTIME", "")
+	t.Setenv("XDG_DATA_HOME", t.TempDir())
+	writeRuntimeJSON(t, foreign, activeconv.RuntimeInfo{Host: activeconv.AntigravityHostID, Port: 12345, PID: os.Getpid()})
+	in := hookInput{Host: hookFormatOpenCode}
+	if rt, path, err := in.discoverRuntime(); err == nil || rt != nil {
+		t.Fatalf("OpenCode hook picked an unexpected runtime at %q", path)
+	}
+	local := filepath.Join(t.TempDir(), "runtime.json")
+	t.Setenv("NECTERE_RUNTIME_FILE", local)
+	writeRuntimeJSON(t, local, activeconv.RuntimeInfo{Host: hookFormatOpenCode, Port: 12346, PID: os.Getpid()})
+	if rt, path, err := in.discoverRuntime(); err != nil || rt == nil || rt.Host != hookFormatOpenCode || path != local {
+		t.Fatalf("OpenCode hook discovery got path %q, error %v", path, err)
+	}
+}
+
 func TestOpenCodeHook_PreToolUseAndLifecycle(t *testing.T) {
 	baseDir, rtPath := setupClaudeOpenCodeHookEnv(t)
+	t.Setenv("NECTERE_DATA_DIR", baseDir)
 	wsDir := t.TempDir()
 	convID := "opencode-sess-1"
 	rootConvID := "opencode-root-1"

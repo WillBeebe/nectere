@@ -207,6 +207,8 @@ func newMCPBridge() *mcpBridge {
 		discover = activeconv.DiscoverCodexRuntime
 	case daemon.HostClaude, "claude-code", "claude-cli":
 		discover = activeconv.DiscoverClaudeRuntime
+	case daemon.HostOpenCode, "opencode-cli":
+		discover = activeconv.DiscoverOpenCodeRuntime
 	case daemon.HostAntigravity, "agy", "antigravity":
 		discover = activeconv.DiscoverAntigravityRuntime
 	case "":

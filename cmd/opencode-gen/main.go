@@ -299,6 +299,10 @@ func renderOpenCodeAgentMD(spec plugingen.AgentSpec) ([]byte, error) {
 	return plugingen.RenderMarkdownFrontmatter(fm, buildOpenCodeAgentBody(spec, sections))
 }
 
+const openCodeStatusGuidance = "OpenCode Code Mode has no timers. Never use `setTimeout` or sleep. " +
+	"Call `nex_swarm_status` separately after task creation and before retrying a failed script. " +
+	"For a bounded wait, pass the last `swarm.board_seq` as `after_seq` with `wait_seconds=20`."
+
 func buildOpenCodeCommandMD() ([]byte, error) {
 	fm := opencodeCommandFrontmatter{
 		Description: "Spin up or steer a coordinated multi-agent swarm in your shared codebase with independent cross-family verification",
@@ -316,6 +320,8 @@ Load and follow the **nectere** skill (~bt~skills/nectere/SKILL.md~bt~) to evalu
    - Call ~bt~nex_swarm_init~bt~ (~bt~auto_settle: true~bt~, ~bt~auto_dispatch: true~bt~, ~bt~default_witness_strategy: "cross_family"~bt~, ~bt~default_witness_count: 2~bt~) and share ~bt~dag-ctl daemon url --host opencode~bt~ alongside inline SEP-1865 ~bt~ui://nectere/*~bt~ cards when supported.
 3. **Route Cost-Tiered Workers & Verifiers (~bt~model: "auto"~bt~):**
    - Pass ~bt~model: "auto"~bt~ on ~bt~nex_worker_spawn~bt~ (~bt~anthropic/claude-haiku-5-5~bt~ -> ~bt~google/gemini-3-flash~bt~ -> ~bt~anthropic/claude-sonnet-5-5~bt~ -> ~bt~anthropic/claude-opus-5-5~bt~).
+
+`+openCodeStatusGuidance+`
 
 ## Task Request
 
@@ -472,6 +478,8 @@ Coordinators spawn workers with ` + "`model`" + ` omitted, ` + "`model: \"auto\"
 		`"ver-hydro"`, `"ver-gemini-complex"`,
 	)
 	body = exampleReplacer.Replace(body)
+	const step = "## Step 4 — Coordinate, Park, Report & Settle"
+	body = strings.Replace(body, step, step+"\n\n"+openCodeStatusGuidance+"\n", 1)
 
 	return "---\n" + strings.TrimSpace(fm) + "\n---\n\n" + strings.TrimSpace(body) + "\n"
 }

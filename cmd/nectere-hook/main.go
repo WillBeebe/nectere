@@ -476,6 +476,9 @@ func (in hookInput) discoverRuntime() (*activeconv.RuntimeInfo, string, error) {
 	if in.claude {
 		return activeconv.DiscoverClaudeRuntime()
 	}
+	if in.Host == hookFormatOpenCode {
+		return activeconv.DiscoverOpenCodeRuntime()
+	}
 	return activeconv.DiscoverRuntime()
 }
 
