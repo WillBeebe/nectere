@@ -1,8 +1,8 @@
 # Upgrading to Nectere 2
 
-**Release status, 21 December 2026.** The 2.0 candidate now uses [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) with Comlink 1.6.0. It includes the TurnLoop startup fix from `8d61a888`. Keep the release candidate for testing. The published 1.29.0 Mac build fails at TurnLoop startup and should not be used for rollback on macOS. Apple distribution work is deferred until a valid Developer ID Application identity is available.
+**Release status, 22 December 2026.** The 2.0 candidate uses [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) with Comlink 1.6.0. It includes the TurnLoop startup fix from `8d61a888`. Use 1.29.1 for the Catena 1.0 release. The 1.29.0 Mac build fails at TurnLoop startup and is unsuitable for rollback on macOS.
 
-Resume with a working identity and notarization profile. Sign the pacer and gate witness for both Mac architectures before the maintainer signs the five manifests and registry snapshot. The current release publishes all platforms together, so the final fourteen Mac archives still gate publication. Keep the candidate and existing downloads unchanged.
+Nectere requires the existing publisher's signatures on the five extension manifests and the registry index. Stable 2.0.0 falls outside the current signed ranges. Remain on RC1 until the replacement snapshot has passed the import and approval checks. Apple Developer ID signing and notarization are separate distribution steps and remain deferred.
 
 ## Plugin users
 
@@ -29,9 +29,11 @@ Clients already using the 1.29 voice API can keep their requests. Older clients 
 
 ## Extension maintainers
 
-Registry sequence 2 supports 1.29.0 and the 2.0.0 release candidate under its exclusive upper bound. Stable 2.0.0 requires a new maintainer-signed snapshot. Keep the five existing approvals and both witness assignments. Sign the Darwin binaries with Developer ID before signing their [extension manifests](EXTENSIONS.md). Preserve all previously published objects so a 1.29.0 installation can still fetch its exact helpers.
+Sequence 2 accepts 1.29.1 and 2.0.0-rc.1. Its exclusive upper bound rejects 2.0.0. Keep the five existing approvals and both witness assignments. Preserve the objects and helper mirrors used by both earlier registry generations.
 
-From a clean companion checkout at `c03d2f938b61fc55e1fb21789489b3be2d3a11ff`, build the selected package set with `./build.sh /absolute/empty/output --nectere-v2`. Run the following from the Nectere checkout on a trusted build. This test executes the native helpers, uses an ephemeral signing key in temporary storage, checks that the built-in trust anchor rejects it and stages all four targets offline.
+The [publisher signature](EXTENSIONS.md) covers the final file hashes, including both helpers on each of the four targets. Use the exact reviewed bytes. If a later release adds Apple signatures, prepare those binaries before signing new manifests. Never change an existing digest-named object in place.
+
+Build from [the reviewed companion revision](https://github.com/WillBeebe/nectere-extensions/tree/c03d2f938b61fc55e1fb21789489b3be2d3a11ff) with Go 1.26.0 in a clean checkout using `./build.sh /absolute/empty/output --nectere-v2`. Run the following from the Nectere checkout on a trusted build. This test executes the native helpers, uses an ephemeral signing key in temporary storage, checks that the built-in trust anchor rejects it and stages all four targets offline.
 
 ```sh
 GOWORK=off GOTOOLCHAIN=local GOPROXY=off GONOPROXY=none \
@@ -40,6 +42,23 @@ GOWORK=off GOTOOLCHAIN=local GOPROXY=off GONOPROXY=none \
 ```
 
 This offline rehearsal needs cached modules and loopback access. It checks all five packages for version `1.2.0`, the reviewed commit, Nectere `[1.29.0, 3.0.0)` and Nexum `[3.7.0, 4.0.0)` before launching any helper. Independently verify the build inputs and bytes first. A package label alone cannot establish provenance.
+
+### Prepare a signed snapshot locally
+
+On the publisher's workstation, verify the live index against the current lock and check that its sequence is still 2. Stop and reconcile any change. Review the five source manifests, profiles and helper hashes before signing. Use a fresh copy of the reviewed packages because the publisher fills in digests and signatures. Keep the signing key outside all working directories. Only its path goes in `PUBLISHER_KEY`.
+
+```sh
+set -eu
+umask 077
+WORK=$(mktemp -d)
+cp -R "${REVIEWED_PACKAGES:?}" "$WORK/packages"
+go build -mod=readonly -o "$WORK/nectere-ext" ./cmd/nectere-ext
+"$WORK/nectere-ext" publish --registry "$WORK/registry" --sequence 3 \
+  --key "${PUBLISHER_KEY:?}" --pin "$WORK/pin" "$WORK"/packages/*
+"$WORK/nectere-ext" verify --registry "$WORK/registry"
+```
+
+This writes a local snapshot. Verify the return independently against the built-in publisher identity, the reviewed package bytes and the exact five-package selection. Keep the pinned helper files unchanged through final packaging. Distribute only verified public artifacts.
 
 ### Import the reviewed snapshot
 
@@ -93,9 +112,9 @@ For stable 2.0.0 the static check also compares all five package versions, revis
 
 Upload each signed helper's digest-named object to the companion release matching the package version. Verify the same bytes at the registry and release mirror. Keep the previous versions available.
 
-The v2 tag workflow builds and tests the release inputs. It leaves the public release unpublished while the Darwin bundles go through Apple signing. From the successful tag run, download the `release-*` artifacts into one empty directory. Match the digest of `SHA256SUMS` against the job summary, then verify all 28 archives. Keep this input directory read-only.
+The v2 tag workflow builds and tests the release inputs. Publication is manual. From the successful tag run, download the `release-*` artifacts into one empty directory. Match the digest of `SHA256SUMS` against the job summary, then verify all 28 archives. Keep this input directory read-only.
 
-Sign and notarize all fourteen Darwin archives on a signing Mac. Preserve the two registry-signed helpers byte for byte. Check the expected team ID, accepted job receipts and native execution on both architectures. Combine the signed outputs with the original fourteen Linux archives in a separate directory and regenerate `SHA256SUMS`. Verify the complete set at the tagged source revision with `GITHUB_SHA` set to that commit.
+Verify the complete set at the tagged source revision with `GITHUB_SHA` set to that commit. Check the registry-signed helpers byte for byte and test the downloaded packages natively on each platform. State the actual Developer ID and notarization status in the release notes. Never claim Apple verification from a cross-build or a native execution test.
 
 ```sh
 set -eu
@@ -108,4 +127,4 @@ done
 (cd "$CANDIDATE" && shasum -a 256 -c SHA256SUMS)
 ```
 
-Publish only the final set and its regenerated checksums. Keep a release candidate marked as a prerelease. Fetch and verify the public downloads before changing installer pins.
+Publish only the approved set and its matching checksums. Keep a release candidate marked as a prerelease. Fetch and verify the public downloads before changing installer pins.

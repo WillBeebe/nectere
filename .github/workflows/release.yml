@@ -385,16 +385,15 @@ jobs:
           find . -mindepth 1 -printf '%P\n' | LC_ALL=C sort > "$all_list"
           printf '%s\n' "${published[@]}" "SHA256SUMS" | LC_ALL=C sort -u > "$expected_all_list"
           diff -u "$expected_all_list" "$all_list"
-      # A Linux cross-build lacks the final Developer ID signatures. Hand
-      # off its verified manifest so the signed set can be checked separately.
-      - name: Record inputs for macOS signing
+      # Keep v2 publication manual and bind the handoff to the verified bytes.
+      - name: Record verified inputs for release review
         if: "!startsWith(github.ref, 'refs/tags/v1.')"
         shell: bash
         run: |
           set -euo pipefail
           {
             echo '## Release inputs verified'
-            echo 'Download the release-* artifacts from this run. The Darwin archives require signing and notarization before publication.'
+            echo 'Download the release-* artifacts from this run. Review the signed registry, native tests and distribution status before manual publication.'
             echo "Source commit \`$GITHUB_SHA\`"
             echo "Input SHA256SUMS digest \`$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)\`"
             echo 'See docs/nectere-2.md for final verification.'
