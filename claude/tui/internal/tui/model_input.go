@@ -610,7 +610,7 @@ func (m *Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 			m.appendSystemNote("Dashboard URL unavailable (daemon offline)")
 		} else {
 			u := m.daemon.DashboardURL()
-			m.appendSystemNote("Dashboard URL: " + u)
+			m.appendSystemNote("Dashboard URL:\n" + u)
 			m.setToast("Dashboard URL: "+u, false)
 		}
 		return m, nil
