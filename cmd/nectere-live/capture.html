@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nectere · Live timing</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#091c21;color:#f3f6e9;font:17px/1.5 system-ui,sans-serif}
+main{width:min(96%,790px);margin:5vh auto;padding:24px}header,.row{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}
+header{letter-spacing:.13em;font-size:13px;color:#89edcc}h1{font-size:clamp(26px,5vw,43px);letter-spacing:-.04em;line-height:1.15;margin:18px 0}
+section{position:relative;overflow:hidden;border-radius:20px;background:#12363a;border:1px solid #346060}
+video{width:100%;height:clamp(190px,38vh,410px);display:block;object-fit:cover;transform:scaleX(-1)}
+#cue{position:absolute;inset:auto 0 0;padding:42px 18px 21px;background:linear-gradient(transparent,#07191bea);font-size:23px;font-weight:600}
+#meter{height:6px;background:#87f0c2;width:0}button{font:inherit;font-weight:600;border:1px solid #45706c;border-radius:30px;padding:12px 24px;color:inherit;background:transparent;cursor:pointer}
+#go{background:#92f3ce;color:#0d322e;border-color:transparent}button:disabled{opacity:.55;cursor:default}
+p{color:#c3d8d8}small{font-size:14px;color:#a9c4c1}#reply{font-size:20px;color:#96efcd}footer{margin-top:20px;border-top:1px solid #2f4d4f;padding-top:12px}
+</style>
+<main>
+<header>NECTERE &nbsp; / &nbsp; FARI 5 <span>MAC &nbsp; ↔ &nbsp; REMOTE</span></header>
+<h1>Does your voice match the motion?</h1>
+<p>Keep still and say <b>“together”</b> at the cue. When the prompt changes, lean to one side and go quiet. Or try <b>“apart”</b> for the opposite prediction.</p>
+<section><video id="cam" muted playsinline autoplay></video><div id="cue" role="status">Camera and microphone off</div><div id="meter"></div></section>
+<p id="reply" aria-live="polite">One turn takes about five seconds. Allow both devices when prompted.</p>
+<div class="row"><button id="go">Start a turn</button><button id="stop">End session</button></div>
+<footer><small>Reference still · Video pair · Microphone · Spoken caption<br>Three tiny grayscale images and a short audio clip travel over SSH to the other host for local speech recognition. Media stays in memory. A verified match holds one temporary test task. No work tasks are changed.</small></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id), cam=$('cam'), go=$('go'), stop=$('stop'), cue=$('cue'), reply=$('reply'), meter=$('meter');
+const key=location.hash.slice(1);history.replaceState(null,'',location.pathname);
+const send=(path,body)=>fetch(path,{method:'POST',headers:{'X-Session':key,'Content-Type':'application/json'},body:JSON.stringify(body),cache:'no-store',redirect:'error'});
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+let stream,ctx,ended=false,expire;
+const b64=a=>{let s='';for(let i=0;i<a.length;i+=8192)s+=String.fromCharCode(...a.subarray(i,i+8192));return btoa(s)};
+function release(){
+ clearTimeout(expire);
+ if(stream)stream.getTracks().forEach(t=>t.stop());stream=null;cam.srcObject=null;
+ if(ctx)ctx.close().catch(()=>{});ctx=null;meter.style.width='0';
+}
+function end(){
+ ended=true;release();go.disabled=stop.disabled=true;cue.textContent='Devices off';reply.textContent='Session ended.';
+ send('/close',{}).catch(()=>{});
+}
+stop.onclick=end;window.onpagehide=end;
+setTimeout(end,16*60*1000);
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&stream)end()});
+function speak(text){
+ if(!window.speechSynthesis)return;
+ const voice=speechSynthesis.getVoices().find(v=>v.localService&&v.lang.startsWith('en'));
+ if(voice){const u=new SpeechSynthesisUtterance(text);u.voice=voice;speechSynthesis.speak(u)}
+}
+if(window.speechSynthesis)speechSynthesis.getVoices();
+async function capture(){
+ ctx=new AudioContext({sampleRate:16000});await ctx.resume();
+ const s=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true},video:{facingMode:'user',width:{ideal:640},height:{ideal:360}}});
+ if(ended||document.hidden){s.getTracks().forEach(t=>t.stop());throw Error('cancelled')}
+ stream=s;expire=setTimeout(release,8000);
+ cam.srcObject=s;await cam.play();
+ const canvas=document.createElement('canvas');canvas.width=64;canvas.height=36;
+ const c=canvas.getContext('2d',{willReadFrequently:true});
+ function frame(){
+  if(!cam.videoWidth||s.getVideoTracks()[0].readyState!=='live')throw Error('Camera disconnected.');
+  c.drawImage(cam,0,0,64,36);
+  const a=c.getImageData(0,0,64,36).data;
+  return Uint8Array.from({length:2304},(_,i)=>(77*a[i*4]+150*a[i*4+1]+29*a[i*4+2])>>8);
+ }
+ cue.textContent='Get ready · stay still';await wait(1000);
+ const still=frame(),rate=ctx.sampleRate,src=ctx.createMediaStreamSource(s),proc=ctx.createScriptProcessor(1024,1,1);
+ const samples=[],frames=[];
+ proc.onaudioprocess=e=>{if(samples.length<4*rate)samples.push(...e.inputBuffer.getChannelData(0))};
+ src.connect(proc);proc.connect(ctx.destination);
+ cue.textContent='Say “together” or “apart” now';const begin=performance.now();
+ while(!ended&&stream&&performance.now()-begin<3500){
+  const elapsed=performance.now()-begin;
+  if(elapsed>1850)cue.textContent='Lean to one side · go quiet';
+  frames.push({at:Math.round(samples.length*16000/rate),data:frame()});
+  meter.style.width=(100*elapsed/3500)+'%';await wait(65);
+ }
+ proc.disconnect();src.disconnect();
+ if(!stream||ended||samples.length<2.8*rate||s.getAudioTracks()[0].readyState!=='live')throw Error('Capture interrupted. Check both devices and try again.');
+ const n=Math.floor(samples.length*16000/rate),pcm=new Uint8Array(2*n),view=new DataView(pcm.buffer);
+ for(let i=0;i<n;i++)view.setInt16(i*2,32767*Math.max(-1,Math.min(1,samples[Math.floor(i*rate/16000)])),true);
+ // Keep the strongest speech block in each interval, with its nearest actual video frame.
+ function pair(start,end){
+  let peak=-1,at;
+  for(let i=start;i+320<=end;i+=320){
+   let energy=0;for(let j=i;j<i+320;j++)energy+=view.getInt16(j*2,true)**2;
+   if(energy>peak){peak=energy;at=i}
+  }
+  const closest=frames.reduce((a,b)=>Math.abs(a.at-at)<Math.abs(b.at-at)?a:b);
+  if(Math.abs(closest.at-at)>3200)throw Error('Camera and microphone drifted. Keep this tab visible.');
+  return {at,data:b64(closest.data)};
+ }
+ const a=pair(1600,28000),b=pair(38400,n-1600);
+ return {Still:b64(still),Video:[a.data,b.data],Sample:[a.at,b.at],PCM:b64(pcm)};
+}
+go.onclick=async()=>{
+ go.disabled=true;if(window.speechSynthesis)speechSynthesis.cancel();
+ try{
+  cue.textContent='Waiting for permission…';reply.textContent='Face the camera and keep this tab visible.';
+  let packet;try{packet=await capture()}finally{release()}
+  if(ended)return;
+  cue.textContent='Devices off · checking the turn';reply.textContent='Waiting for the remote reply…';
+  const res=await send('/turn',packet);packet=null;
+  if(!res.ok)throw Error('The session expired or the remote host is busy.');
+  const r=await res.json();
+  if(ended)return;
+  if(r.Problem)throw Error(r.Problem);
+  if(!r.Verified||!r.Closed)throw Error('Check the remote task. Cleanup is unconfirmed.');
+  const text=r.Verdict==='yes'?'Yes, the timing matched your cue.':r.Verdict==='no'?'No, the timing was opposite to your cue.':'I could not distinguish the two moments.';
+  reply.textContent='I heard “'+r.Cue+'”. '+text;cue.textContent='Comlink confirmed · receipt '+r.Receipt+(r.Applied?' · one hold':' · no hold');speak(reply.textContent);
+ }catch(e){if(!ended){cue.textContent='Devices off';reply.textContent=e.name==='NotAllowedError'?'Allow the camera and microphone for this site, then try again.':e.message}}
+ finally{if(!ended){go.textContent='Try another turn';go.disabled=false}}
+};
+</script></html>
