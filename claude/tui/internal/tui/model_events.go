@@ -151,10 +151,19 @@ func (m *Model) handleTurnEvent(ev claudebidi.TurnEvent) []tea.Cmd {
 					Timestamp:  m.now(),
 				})
 			}
-			if !ev.IsError && m.daemon != nil && m.cfg.ConvID != "" {
-				if tc, ok := m.toolCallsByID[callID]; ok && isPostToolUseForwardable(tc.Name) {
-					m.stepIdx++
-					cmds = append(cmds, m.forwardPostToolUseCmd(callID, tc.Name, tc.Input, ev.Text, m.stepIdx))
+			if !ev.IsError && m.daemon != nil {
+				toolName := ev.ToolName
+				if tc, ok := m.toolCallsByID[callID]; ok {
+					if toolName == "" {
+						toolName = tc.Name
+					}
+					if m.cfg.ConvID != "" && isPostToolUseForwardable(tc.Name) {
+						m.stepIdx++
+						cmds = append(cmds, m.forwardPostToolUseCmd(callID, tc.Name, tc.Input, ev.Text, m.stepIdx))
+					}
+				}
+				if m.pinnedSwarmID == "" && isSwarmInitTool(toolName) {
+					cmds = append(cmds, m.loadInitialSwarmCmd())
 				}
 			}
 		}
@@ -174,6 +183,9 @@ func (m *Model) handleTurnEvent(ev claudebidi.TurnEvent) []tea.Cmd {
 					m.activeModal = ModalCanUseTool
 					m.modalBtnIdx = 0
 					m.composer.Blur()
+					if alertCmd := m.controlAlertCmd(ev); alertCmd != nil {
+						cmds = append(cmds, alertCmd)
+					}
 				}
 			}
 		}
@@ -266,14 +278,14 @@ func (m *Model) handleSSEEvent(ev SSEEvent) []tea.Cmd {
 		if payload.SwarmID == "_workspace" || strings.HasPrefix(payload.SwarmID, "workspace:") {
 			return []tea.Cmd{m.loadMeshCmd()}
 		}
-		if payload.SwarmID == "" || m.activeSwarmID == "" || payload.SwarmID == m.activeSwarmID {
-			if m.activeSwarmID == "" && payload.SwarmID != "" {
-				m.activeSwarmID = payload.SwarmID
-			}
-			if m.activeSwarmID != "" {
-				return []tea.Cmd{m.loadSwarmCmd(m.activeSwarmID), m.loadBoardCmd(m.activeSwarmID)}
-			}
+		if payload.SwarmID != "" && payload.SwarmID == m.activeSwarmID {
+			return []tea.Cmd{m.loadSwarmCmd(m.activeSwarmID), m.loadBoardCmd(m.activeSwarmID)}
+		}
+		if m.pinnedSwarmID == "" && (m.activeSwarmID == "" || !m.isActiveSwarmOwned() || payload.SwarmID == "") {
 			return []tea.Cmd{m.loadInitialSwarmCmd()}
+		}
+		if payload.SwarmID == "" && m.activeSwarmID != "" {
+			return []tea.Cmd{m.loadSwarmCmd(m.activeSwarmID), m.loadBoardCmd(m.activeSwarmID)}
 		}
 	case "blackboard":
 		var payload struct {
@@ -505,11 +517,11 @@ func (m *Model) advanceModalQueue() tea.Cmd {
 	if len(m.controlQueue) > 0 {
 		m.activeModal = ModalCanUseTool
 		m.modalBtnIdx = 0
-		return nil
+		return m.controlAlertCmd(m.controlQueue[0])
 	}
 	if m.pendingAttention != nil {
 		m.activeModal = ModalAttention
-		return nil
+		return m.attentionAlertCmd(*m.pendingAttention)
 	}
 	m.activeModal = ModalNone
 	if m.focus == PaneChat {
@@ -518,16 +530,86 @@ func (m *Model) advanceModalQueue() tea.Cmd {
 	return m.drainNextQueuedCmd()
 }
 
-func (m *Model) maybePromptPendingAttention() {
+func (m *Model) maybePromptPendingAttention() tea.Cmd {
 	if m.activeModal != ModalNone || m.swarmDetail == nil || m.swarmDetail.Swarm == nil {
-		return
+		return nil
 	}
 	for _, ev := range m.swarmDetail.Swarm.Attention {
 		if ev.Pending && ev.DecisionState == "" && !m.handledAttnIDs[ev.presentationKey()] {
 			m.openAttentionModal(ev)
-			return
+			return m.attentionAlertCmd(ev)
 		}
 	}
+	return nil
+}
+
+func (m *Model) emitDialogAlertCmd(key, title, body string) tea.Cmd {
+	key = strings.TrimSpace(key)
+	if key == "" {
+		return nil
+	}
+	if _, already := m.alertedDialogKeys[key]; already {
+		return nil
+	}
+	m.alertedDialogKeys[key] = struct{}{}
+	m.alertedDialogOrder = append(m.alertedDialogOrder, key)
+	for len(m.alertedDialogOrder) > maxAlertedDialogKeys {
+		evict := m.alertedDialogOrder[0]
+		m.alertedDialogOrder = m.alertedDialogOrder[1:]
+		delete(m.alertedDialogKeys, evict)
+	}
+	mode := m.cfg.NotifyMode
+	if mode == "" {
+		mode = NotifyBell
+	}
+	w := m.cfg.NotifyWriter
+	if mode == NotifyOff || w == nil {
+		return nil
+	}
+	seq := FormatTerminalAlert(mode, title, body, m.cfg.Getenv)
+	if seq == "" {
+		return nil
+	}
+	return func() tea.Msg {
+		m.notifyMu.Lock()
+		defer m.notifyMu.Unlock()
+		_, _ = w.Write([]byte(seq))
+		return nil
+	}
+}
+
+func (m *Model) controlAlertCmd(ev claudebidi.TurnEvent) tea.Cmd {
+	key := "control:" + firstNonEmptyStr(ev.RequestID, ev.CallID, ev.ToolName)
+	title := "Nectere: Tool Permission"
+	if strings.EqualFold(strings.TrimSpace(ev.ToolName), "AskUserQuestion") {
+		title = "Nectere: Question"
+	}
+	body := firstNonEmptyStr(ev.ToolName, "action")
+	if reason := strings.TrimSpace(ev.DecisionReason); reason != "" {
+		body += " — " + reason
+	} else if bp := strings.TrimSpace(ev.BlockedPath); bp != "" {
+		body += " (" + bp + ")"
+	}
+	return m.emitDialogAlertCmd(key, title, body)
+}
+
+func (m *Model) attentionAlertCmd(ev AttentionEvent) tea.Cmd {
+	key := "attn:" + ev.presentationKey()
+	title := "Nectere: Swarm Attention"
+	if len(ev.Questions) > 0 {
+		title = "Nectere: Swarm Question"
+	}
+	var parts []string
+	if ev.MemberName != "" {
+		parts = append(parts, "@"+ev.MemberName)
+	}
+	if ev.Kind != "" {
+		parts = append(parts, ev.Kind)
+	}
+	if ev.Summary != "" {
+		parts = append(parts, ev.Summary)
+	}
+	return m.emitDialogAlertCmd(key, title, strings.Join(parts, " · "))
 }
 
 func (ev AttentionEvent) presentationKey() string {
@@ -671,23 +753,120 @@ func (m *Model) loadDriverCmd() tea.Cmd {
 	}
 }
 
+func isSwarmInitTool(toolName string) bool {
+	name := strings.TrimSpace(toolName)
+	return name == "nex_swarm_init" || strings.HasSuffix(name, "__nex_swarm_init")
+}
+
+func isConversationSwarm(sw *SwarmSnapshot, convID string) bool {
+	cid := strings.TrimSpace(convID)
+	if sw == nil || cid == "" {
+		return false
+	}
+	if strings.TrimSpace(sw.CoordinatorConvID) == cid {
+		return true
+	}
+	for _, mem := range sw.Members {
+		if mem != nil && strings.TrimSpace(mem.ConversationID) == cid {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *Model) isActiveSwarmOwned() bool {
+	cid := strings.TrimSpace(m.cfg.ConvID)
+	if cid == "" {
+		return true
+	}
+	if m.swarmDetail != nil && m.swarmDetail.Swarm != nil && (m.activeSwarmID == "" || m.swarmDetail.Swarm.SwarmID == m.activeSwarmID) {
+		return isConversationSwarm(m.swarmDetail.Swarm, cid)
+	}
+	if m.activeSwarmID != "" {
+		for _, sw := range m.swarms {
+			if sw.SwarmID == m.activeSwarmID {
+				coord := strings.TrimSpace(sw.CoordinatorConvID)
+				if coord == "" {
+					return true
+				}
+				return coord == cid
+			}
+		}
+	}
+	return true
+}
+
+// selectPreferredSwarm picks the best swarm for convID:
+//  1. Active swarm coordinated by convID (newest UpdatedAt first)
+//  2. Any swarm coordinated by convID (newest UpdatedAt first)
+//  3. Fallback: active swarm (newest UpdatedAt first)
+//  4. Fallback: first swarm in list
+func selectPreferredSwarm(swarms []SwarmSummary, convID string) (swarmID string, owned bool) {
+	if len(swarms) == 0 {
+		return "", false
+	}
+	cid := strings.TrimSpace(convID)
+	pickNewest := func(match func(SwarmSummary) bool) (string, bool) {
+		var best SwarmSummary
+		found := false
+		for _, sw := range swarms {
+			if !match(sw) {
+				continue
+			}
+			if !found || sw.UpdatedAt.After(best.UpdatedAt) {
+				best = sw
+				found = true
+			}
+		}
+		return best.SwarmID, found
+	}
+	if cid != "" {
+		if id, ok := pickNewest(func(sw SwarmSummary) bool {
+			return strings.TrimSpace(sw.CoordinatorConvID) == cid && sw.Status == "active"
+		}); ok {
+			return id, true
+		}
+		if id, ok := pickNewest(func(sw SwarmSummary) bool {
+			return strings.TrimSpace(sw.CoordinatorConvID) == cid
+		}); ok {
+			return id, true
+		}
+	}
+	if id, ok := pickNewest(func(sw SwarmSummary) bool { return sw.Status == "active" }); ok {
+		return id, false
+	}
+	return swarms[0].SwarmID, false
+}
+
+func (m *Model) resetSwarmSelectionState() {
+	m.swarmDetail = nil
+	m.board = nil
+	m.blackboard = nil
+	m.proofReport = nil
+	m.swarmCursor = 0
+	m.memberCursor = 0
+	if m.activeModal != ModalAttention {
+		m.pendingAttention = nil
+	}
+}
+
 func (m *Model) loadInitialSwarmCmd() tea.Cmd {
 	d := m.daemon
-	explicitSwarm := strings.TrimSpace(m.activeSwarmID)
+	pinnedSwarm := strings.TrimSpace(m.pinnedSwarmID)
 	convID := strings.TrimSpace(m.cfg.ConvID)
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		if explicitSwarm != "" {
-			det, err := d.GetSwarm(ctx, explicitSwarm)
+		if pinnedSwarm != "" {
+			det, err := d.GetSwarm(ctx, pinnedSwarm)
 			if err == nil && det != nil && det.Swarm != nil {
-				return SwarmLoadedMsg{Detail: det}
+				return SwarmLoadedMsg{Detail: det, Switch: true}
 			}
 		}
 		if convID != "" {
 			det, err := d.GetSwarmByConversation(ctx, convID)
 			if err == nil && det != nil && det.Swarm != nil {
-				return SwarmLoadedMsg{Detail: det}
+				return SwarmLoadedMsg{Detail: det, Switch: true}
 			}
 		}
 		swarms, err := d.ListSwarms(ctx)
@@ -1038,7 +1217,14 @@ func surgeryToDetail(res *TaskSurgeryResponse) *SwarmDetailResponse {
 // A refresh from the previous selection or an older board revision must
 // never replace a decision the operator is already looking at.
 func (m *Model) acceptSwarmUpdate(s *SwarmSnapshot) bool {
-	if s == nil || (m.activeSwarmID != "" && s.SwarmID != m.activeSwarmID) {
+	return m.acceptSwarmUpdateWithSwitch(s, false)
+}
+
+func (m *Model) acceptSwarmUpdateWithSwitch(s *SwarmSnapshot, allowSwitch bool) bool {
+	if s == nil {
+		return false
+	}
+	if m.activeSwarmID != "" && s.SwarmID != m.activeSwarmID && !allowSwitch {
 		return false
 	}
 	return m.swarmDetail == nil || m.swarmDetail.Swarm == nil ||

@@ -91,6 +91,8 @@ type cliOptions struct {
 	DisableAllHooks bool
 	NoWake          bool
 	NoMouse         bool
+	NotifyFlag      string
+	NotifyMode      tui.NotifyMode
 	Version         bool
 	InitialPrompt   string
 }
@@ -125,6 +127,7 @@ func parseCLIOptions(args []string, stderr io.Writer) (*cliOptions, error) {
 	fs.BoolVar(&opts.DisableAllHooks, "disable-all-hooks", false, "Stage settings.json with disableAllHooks=true")
 	fs.BoolVar(&opts.NoWake, "no-wake", false, "Show coordinator wakes as toasts without auto-injecting prompts")
 	fs.BoolVar(&opts.NoMouse, "no-mouse", false, "Disable terminal mouse capture so native text selection works without Shift-drag")
+	fs.StringVar(&opts.NotifyFlag, "notify", "", "Dialog alert mode: off|bell|desktop (env NECTERE_TUI_NOTIFY, default bell)")
 	fs.BoolVar(&opts.Version, "version", false, "Print version and exit")
 
 	if err := fs.Parse(args); err != nil {
@@ -152,6 +155,14 @@ func parseCLIOptions(args []string, stderr io.Writer) (*cliOptions, error) {
 		}
 		return nil, err
 	}
+	notifyMode, err := tui.ResolveNotifyMode(opts.NotifyFlag, os.Getenv)
+	if err != nil {
+		if stderr != nil {
+			_, _ = fmt.Fprintf(stderr, "nectere-tui: %v\n", err)
+		}
+		return nil, err
+	}
+	opts.NotifyMode = notifyMode
 	return opts, nil
 }
 
@@ -310,6 +321,8 @@ func runMain(args []string, stdout, stderr io.Writer) int {
 		PermissionMode: permMode,
 		WorkDir:        cwd,
 		NoWake:         opts.NoWake,
+		NotifyMode:     opts.NotifyMode,
+		NotifyWriter:   stdout,
 		Version:        Version,
 		InitialPrompt:  opts.InitialPrompt,
 	}, bidi, daemon)

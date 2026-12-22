@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -48,9 +49,12 @@ type Config struct {
 	PermissionMode string
 	WorkDir        string
 	NoWake         bool
+	NotifyMode     NotifyMode
+	NotifyWriter   io.Writer
 	Version        string
 	InitialPrompt  string
 	GetEUID        func() int
+	Getenv         func(string) string
 	Now            func() time.Time
 }
 
@@ -150,6 +154,7 @@ type (
 	}
 	SwarmLoadedMsg struct {
 		Detail *SwarmDetailResponse
+		Switch bool
 		Err    error
 	}
 	BoardLoadedMsg struct {
@@ -252,7 +257,7 @@ type Model struct {
 	wakeStreamStat  string
 	eventStreamStat string
 
-	// Modals & permission memory.
+	// Modals, alerts & permission memory.
 	activeModal         ModalKind
 	controlQueue        []claudebidi.TurnEvent
 	modalBtnIdx         int
@@ -261,11 +266,15 @@ type Model struct {
 	attnQIdx            int
 	attnAnswers         []AttentionQuestionAnswer
 	handledAttnIDs      map[string]bool
+	alertedDialogKeys   map[string]struct{}
+	alertedDialogOrder  []string
+	notifyMu            sync.Mutex
 	stopGuardReason     string
 
 	// Daemon / Swarm / Inspector state.
 	driver         *DriverMeta
 	swarms         []SwarmSummary
+	pinnedSwarmID  string
 	activeSwarmID  string
 	swarmDetail    *SwarmDetailResponse
 	board          *BoardWindowResult
@@ -297,8 +306,14 @@ func NewModel(cfg Config, bidi BidiClient, daemon *DaemonClient) *Model {
 	if cfg.GetEUID == nil {
 		cfg.GetEUID = os.Geteuid
 	}
+	if cfg.Getenv == nil {
+		cfg.Getenv = os.Getenv
+	}
 	if cfg.Now == nil {
 		cfg.Now = time.Now
+	}
+	if cfg.NotifyMode == "" {
+		cfg.NotifyMode = NotifyBell
 	}
 	if cfg.Model == "" {
 		cfg.Model = "default"
@@ -342,7 +357,9 @@ func NewModel(cfg Config, bidi BidiClient, daemon *DaemonClient) *Model {
 		seenWakeKeys:        make(map[string]struct{}),
 		sessionAllowedTools: make(map[string]bool),
 		handledAttnIDs:      make(map[string]bool),
+		alertedDialogKeys:   make(map[string]struct{}),
 		transcripts:         make(map[string]*TranscriptPayload),
+		pinnedSwarmID:       strings.TrimSpace(cfg.SwarmID),
 		activeSwarmID:       strings.TrimSpace(cfg.SwarmID),
 		streamCtx:           streamCtx,
 		streamCancel:        streamCancel,
@@ -501,18 +518,36 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.swarms = msg.Swarms
-		if m.activeSwarmID == "" && len(msg.Swarms) > 0 {
-			for _, sw := range msg.Swarms {
-				if sw.Status == "active" {
-					m.activeSwarmID = sw.SwarmID
-					break
+		if m.pinnedSwarmID == "" && len(msg.Swarms) > 0 {
+			chosenID, owned := selectPreferredSwarm(msg.Swarms, m.cfg.ConvID)
+			shouldSwitch := false
+			switch {
+			case m.activeSwarmID == "":
+				shouldSwitch = chosenID != ""
+			case owned && chosenID != m.activeSwarmID:
+				// Current conversation's own swarm always supersedes a stale fallback.
+				shouldSwitch = true
+			case !owned && !m.isActiveSwarmOwned():
+				// If our previous fallback disappeared, pick the preferred fallback.
+				stillPresent := false
+				for _, sw := range msg.Swarms {
+					if sw.SwarmID == m.activeSwarmID {
+						stillPresent = true
+						break
+					}
+				}
+				if !stillPresent && chosenID != "" {
+					shouldSwitch = true
 				}
 			}
-			if m.activeSwarmID == "" {
-				m.activeSwarmID = msg.Swarms[0].SwarmID
-			}
-			if m.daemon != nil && m.activeSwarmID != "" {
-				m.daemon.SetDashboardURL(m.activeSwarmID)
+			if shouldSwitch {
+				if chosenID != m.activeSwarmID {
+					m.resetSwarmSelectionState()
+				}
+				m.activeSwarmID = chosenID
+				if m.daemon != nil && m.activeSwarmID != "" {
+					m.daemon.SetDashboardURL(m.activeSwarmID)
+				}
 			}
 		}
 		if m.activeSwarmID != "" && m.daemon != nil {
@@ -529,16 +564,34 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if msg.Detail != nil && msg.Detail.Swarm != nil {
-			if !m.acceptSwarmUpdate(msg.Detail.Swarm) {
+			sw := msg.Detail.Swarm
+			allowSwitch := msg.Switch && (m.pinnedSwarmID == "" || sw.SwarmID == m.pinnedSwarmID)
+			if !allowSwitch && m.pinnedSwarmID == "" && !m.isActiveSwarmOwned() && isConversationSwarm(sw, m.cfg.ConvID) {
+				allowSwitch = true
+			}
+			if !m.acceptSwarmUpdateWithSwitch(sw, allowSwitch) {
 				return m, nil
 			}
+			switched := m.activeSwarmID != "" && m.activeSwarmID != sw.SwarmID
+			if switched {
+				m.resetSwarmSelectionState()
+			}
 			m.swarmDetail = msg.Detail
-			m.activeSwarmID = msg.Detail.Swarm.SwarmID
+			m.activeSwarmID = sw.SwarmID
 			if m.daemon != nil {
 				m.daemon.SetDashboardURL(m.activeSwarmID)
 			}
-			m.maybePromptPendingAttention()
+			var loadedCmds []tea.Cmd
+			if attnCmd := m.maybePromptPendingAttention(); attnCmd != nil {
+				loadedCmds = append(loadedCmds, attnCmd)
+			}
+			if switched && m.daemon != nil {
+				loadedCmds = append(loadedCmds, m.loadBoardCmd(m.activeSwarmID))
+			}
 			m.refreshInspectorViewport()
+			if len(loadedCmds) > 0 {
+				return m, tea.Batch(loadedCmds...)
+			}
 		}
 		return m, nil
 

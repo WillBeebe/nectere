@@ -468,14 +468,29 @@ func (m *Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		m.focus = PaneInspector
 		m.composer.Blur()
 		if arg != "" {
+			if strings.EqualFold(arg, "auto") || strings.EqualFold(arg, "own") {
+				m.pinnedSwarmID = ""
+				m.resetSwarmSelectionState()
+				m.activeSwarmID = ""
+				if m.daemon != nil {
+					m.daemon.SetDashboardURL("")
+					return m, m.loadInitialSwarmCmd()
+				}
+				m.refreshInspectorViewport()
+				return m, nil
+			}
+			if m.activeSwarmID != arg {
+				m.resetSwarmSelectionState()
+			}
+			m.pinnedSwarmID = arg
 			m.activeSwarmID = arg
 			if m.daemon != nil {
 				m.daemon.SetDashboardURL(arg)
 				return m, tea.Batch(m.loadSwarmCmd(arg), m.loadBoardCmd(arg))
 			}
 		} else if m.daemon != nil {
-			if m.activeSwarmID != "" {
-				return m, tea.Batch(m.loadSwarmCmd(m.activeSwarmID), m.loadBoardCmd(m.activeSwarmID))
+			if m.pinnedSwarmID != "" {
+				return m, tea.Batch(m.loadSwarmCmd(m.pinnedSwarmID), m.loadBoardCmd(m.pinnedSwarmID))
 			}
 			return m, m.loadInitialSwarmCmd()
 		}
@@ -595,12 +610,34 @@ func (m *Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case "/notify":
+		if arg == "" {
+			mode := m.cfg.NotifyMode
+			if mode == "" {
+				mode = NotifyBell
+			}
+			m.appendSystemNote(fmt.Sprintf("Dialog alert mode: %s (valid: off, bell, desktop; env %s or --notify)", mode, EnvNotify))
+			return m, nil
+		}
+		mode, err := ParseNotifyMode(arg)
+		if err != nil {
+			m.setToast(err.Error(), true)
+			return m, nil
+		}
+		m.cfg.NotifyMode = mode
+		m.setToast("Dialog alerts set to "+string(mode), false)
+		return m, nil
+
 	case "/url":
 		if m.daemon == nil || m.daemon.DashboardURL() == "" {
 			m.appendSystemNote("Dashboard URL unavailable (daemon offline)")
 		} else {
 			u := m.daemon.DashboardURL()
-			m.appendSystemNote("Dashboard URL:\n" + u)
+			hdr := "Dashboard URL:"
+			if m.activeSwarmID != "" && !m.isActiveSwarmOwned() && m.pinnedSwarmID == "" {
+				hdr = "Dashboard URL (fallback — not owned by this session):"
+			}
+			m.appendSystemNote(hdr + "\n" + u)
 			m.setToast("Dashboard URL: "+u, false)
 		}
 		return m, nil
@@ -616,7 +653,7 @@ func (m *Model) handleSlashCommand(raw string) (tea.Model, tea.Cmd) {
 		return m, m.initiateQuit()
 
 	case "/help":
-		m.appendSystemNote("Commands: /swarm [id], /model <m>, /effort (startup-only), /mode <mode>, /interrupt, /board, /mesh, /proofs, /wakes [on|off|flush], /url, /clear, /quit (other /commands forward to Claude)\nKeys: Ctrl+B toggle Chat/Inspector | Ctrl+O toggle tool block | Ctrl+E toggle all | 1-4 tabs | Swarm: h hold, r resume, s skip, x cancel, k kill, f finish, a attention | Proofs: v verify, Enter transcript\nSelection: Hold Shift while dragging to select/copy text (or launch with --no-mouse)")
+		m.appendSystemNote("Commands: /swarm [id|auto], /model <m>, /effort (startup-only), /mode <mode>, /notify [off|bell|desktop], /interrupt, /board, /mesh, /proofs, /wakes [on|off|flush], /url, /clear, /quit (other /commands forward to Claude)\nKeys: Ctrl+B toggle Chat/Inspector | Ctrl+O toggle tool block | Ctrl+E toggle all | 1-4 tabs | Swarm: h hold, r resume, s skip, x cancel, k kill, f finish, a attention | Proofs: v verify, Enter transcript\nSelection: Hold Shift while dragging to select/copy text (or launch with --no-mouse)")
 		return m, nil
 
 	default:

@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/WillBeebe/nectere/claude/tui/internal/tui"
 )
 
 func TestParseAllCLIFlags(t *testing.T) {
@@ -31,6 +33,7 @@ func TestParseAllCLIFlags(t *testing.T) {
 		"--disable-all-hooks",
 		"--no-wake",
 		"--no-mouse",
+		"--notify", "desktop",
 		"--version",
 		"hello", "world",
 	}
@@ -54,8 +57,36 @@ func TestParseAllCLIFlags(t *testing.T) {
 	if !slices.Equal(opts.ExtraMCPConfigs, []string{"/tmp/a.json", "/tmp/b.json"}) {
 		t.Fatalf("unexpected ExtraMCPConfigs: %v", opts.ExtraMCPConfigs)
 	}
-	if !opts.DisableAllHooks || !opts.NoWake || !opts.NoMouse || !opts.Version || opts.InitialPrompt != "hello world" {
+	if !opts.DisableAllHooks || !opts.NoWake || !opts.NoMouse || opts.NotifyMode != tui.NotifyDesktop || !opts.Version || opts.InitialPrompt != "hello world" {
 		t.Fatalf("unexpected trailing flags: %+v", opts)
+	}
+}
+
+func TestParseNotifyFlagAndEnv(t *testing.T) {
+	t.Setenv(tui.EnvNotify, "")
+	var stderr bytes.Buffer
+	opts, err := parseCLIOptions(nil, &stderr)
+	if err != nil {
+		t.Fatalf("default parse failed: %v", err)
+	}
+	if opts.NotifyMode != tui.NotifyBell {
+		t.Fatalf("default NotifyMode = %q, want bell", opts.NotifyMode)
+	}
+
+	t.Setenv(tui.EnvNotify, "desktop")
+	opts, err = parseCLIOptions(nil, &stderr)
+	if err != nil || opts.NotifyMode != tui.NotifyDesktop {
+		t.Fatalf("env NotifyMode = (%q, %v), want (desktop, nil)", opts.NotifyMode, err)
+	}
+
+	opts, err = parseCLIOptions([]string{"--notify=off"}, &stderr)
+	if err != nil || opts.NotifyMode != tui.NotifyOff {
+		t.Fatalf("flag override NotifyMode = (%q, %v), want (off, nil)", opts.NotifyMode, err)
+	}
+
+	stderr.Reset()
+	if _, err := parseCLIOptions([]string{"--notify=invalid"}, &stderr); err == nil {
+		t.Fatalf("expected invalid --notify value to fail")
 	}
 }
 

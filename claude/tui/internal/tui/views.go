@@ -80,6 +80,9 @@ func (m *Model) renderTopBar(w int) string {
 			}
 		}
 		swLabel := fmt.Sprintf("swarm:%s %d/%d", trimRunes(sw.SwarmID, 18), done, total)
+		if !m.isActiveSwarmOwned() && m.pinnedSwarmID == "" {
+			swLabel = fmt.Sprintf("swarm:%s (not owned) %d/%d", trimRunes(sw.SwarmID, 18), done, total)
+		}
 		parts = append(parts, s.StatusPill.Render(swLabel))
 		attnCount := 0
 		for _, a := range sw.Attention {
@@ -91,7 +94,11 @@ func (m *Model) renderTopBar(w int) string {
 			parts = append(parts, s.StatusWarn.Render(fmt.Sprintf("ATTN:%d", attnCount)))
 		}
 	} else if m.activeSwarmID != "" {
-		parts = append(parts, s.StatusPill.Render("swarm:"+trimRunes(m.activeSwarmID, 18)))
+		swLabel := "swarm:" + trimRunes(m.activeSwarmID, 18)
+		if !m.isActiveSwarmOwned() && m.pinnedSwarmID == "" {
+			swLabel += " (not owned)"
+		}
+		parts = append(parts, s.StatusPill.Render(swLabel))
 	}
 
 	sseBadge := "SSE:" + firstNonEmptyStr(m.eventStreamStat, "off")
@@ -331,18 +338,33 @@ func (m *Model) renderSwarmTab() string {
 		var b strings.Builder
 		b.WriteString(s.PaneHeader.Render("Known Swarms") + "\n")
 		for _, sw := range m.swarms {
+			ownerTag := ""
+			if cid := strings.TrimSpace(m.cfg.ConvID); cid != "" && strings.TrimSpace(sw.CoordinatorConvID) != "" {
+				if strings.TrimSpace(sw.CoordinatorConvID) == cid {
+					ownerTag = " [this session]"
+				} else {
+					ownerTag = " [not owned]"
+				}
+			}
 			if sw.Outcome != "" {
-				fmt.Fprintf(&b, "- %s (%s) %s\n", sw.SwarmID, sw.Status, sw.Outcome)
+				fmt.Fprintf(&b, "- %s (%s)%s %s\n", sw.SwarmID, sw.Status, ownerTag, sw.Outcome)
 				continue
 			}
-			fmt.Fprintf(&b, "- %s (%s) %d/%d tasks\n", sw.SwarmID, sw.Status, sw.AcceptedTasks, max(sw.EffectiveTaskCount, sw.TaskCount))
+			fmt.Fprintf(&b, "- %s (%s)%s %d/%d tasks\n", sw.SwarmID, sw.Status, ownerTag, sw.AcceptedTasks, max(sw.EffectiveTaskCount, sw.TaskCount))
 		}
 		return b.String()
 	}
 
 	sw := m.swarmDetail.Swarm
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s  %s\n", s.PaneHeader.Render(firstNonEmptyStr(sw.Title, sw.SwarmID)), s.BadgeInfo.Render(sw.Status))
+	titleLine := fmt.Sprintf("%s  %s", s.PaneHeader.Render(firstNonEmptyStr(sw.Title, sw.SwarmID)), s.BadgeInfo.Render(sw.Status))
+	if !m.isActiveSwarmOwned() {
+		titleLine += "  " + s.BadgeWarn.Render("not owned")
+	}
+	b.WriteString(titleLine + "\n")
+	if !m.isActiveSwarmOwned() && m.pinnedSwarmID == "" {
+		b.WriteString(s.Muted.Render("Fallback swarm from another session (auto-switches once this session starts a swarm; /swarm <id> to pin).") + "\n")
+	}
 	wrapWidth := max(m.inspectorVP.Width-2, 20)
 	outcome := m.swarmDetail.Outcome
 	current := outcome != nil && outcome.Version == 1 && outcome.ViewRevision == sw.BoardSeq && outcome.Text != ""
