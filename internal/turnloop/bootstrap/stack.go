@@ -322,6 +322,11 @@ func Start(ctx context.Context, swarmMgr *swarm.Manager, cfg Config) (*Stack, St
 		OnDecision:             stack.dispatchDecision,
 		PublishBoardDecisions:  res.cfg.PublishBoardDecisions,
 		DisableAutoHooks:       res.cfg.DisableAutoHooks,
+		StarterEnabled:         res.cfg.StarterEnabled,
+		ChallengeDeadline:      res.cfg.ChallengeDeadline,
+		MaxDeliberationDepth:   res.cfg.MaxDeliberationDepth,
+		DisableDeliberation:    res.cfg.DisableDeliberation,
+		ProbeAllWakes:          res.cfg.ProbeAllWakes,
 	})
 	if err != nil {
 		rollbackPartial()
@@ -493,6 +498,11 @@ func startReasoningOnly(ctx context.Context, swarmMgr *swarm.Manager, res resolv
 		OnDecision:            stack.dispatchDecision,
 		PublishBoardDecisions: res.cfg.PublishBoardDecisions,
 		DisableAutoHooks:      res.cfg.DisableAutoHooks,
+		StarterEnabled:        res.cfg.StarterEnabled,
+		ChallengeDeadline:     res.cfg.ChallengeDeadline,
+		MaxDeliberationDepth:  res.cfg.MaxDeliberationDepth,
+		DisableDeliberation:   res.cfg.DisableDeliberation,
+		ProbeAllWakes:         res.cfg.ProbeAllWakes,
 	})
 	if err != nil {
 		return nil, StartReport{}, fmt.Errorf("enable swarm turnloop (reasoning-only): %w", err)

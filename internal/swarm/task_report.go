@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
@@ -652,6 +653,16 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	autoVerifyOwnedPaths := slices.Clone(rec.OwnedPaths)
 	autoVerifyReadOnly := rec.ReadOnly
 	slotInput := buildPreparedReviewSlotInputLocked(ls, rec, workerPub, callerMem)
+	preCriticTask := &TaskRecord{
+		Name:               rec.Name,
+		Purpose:            rec.Purpose,
+		AcceptanceCriteria: rec.AcceptanceCriteria,
+		CostTier:           rec.CostTier,
+		OwnedPaths:         slices.Clone(rec.OwnedPaths),
+		Generation:         rec.Generation,
+		CodeReworkCount:    rec.CodeReworkCount,
+		ReadOnly:           rec.ReadOnly,
+	}
 	if m.operationJournal != nil {
 		if err := ls.persistDurableProjectionLocked(); err != nil {
 			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
@@ -727,6 +738,35 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		diffCtx, diffCancel := context.WithTimeout(context.Background(), 3*time.Second)
 		wakeDiffSummary = ComputeScopedDiffSummary(diffCtx, autoVerifyWorkspace, autoVerifyBaseRef, autoVerifyOwnedPaths)
 		diffCancel()
+	}
+	var preCriticRes critic.Result
+	var preCriticOK bool
+	if ioErr == nil {
+		preCriticArtifacts := make(map[string]nex.ArtifactRef, len(reportArtifacts.StagedArtifacts)+len(extraTaskArtifacts))
+		for name, ref := range reportArtifacts.StagedArtifacts {
+			if name == slot {
+				continue
+			}
+			preCriticArtifacts[name] = ref
+		}
+		for name, ref := range extraTaskArtifacts {
+			preCriticArtifacts[name] = ref
+		}
+		criticCtx, criticCancel := context.WithTimeout(context.Background(), 2*time.Second)
+		preCriticRes, preCriticOK = m.evaluatePreSubmissionReportCritic(
+			criticCtx,
+			parentSwarmID,
+			preCriticTask,
+			slot,
+			req.Content,
+			nonEmpty(req.Summary, truncateText(req.Content, 240)),
+			workOutcome,
+			artRef,
+			preCriticArtifacts,
+			autoVerifyReceipt,
+			arts,
+		)
+		criticCancel()
 	}
 	if ioErr == nil {
 		commit := lifecycle.ReportCommit{
@@ -1034,6 +1074,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 	if wakeDiffSummary != "" {
 		reportMeta["scoped_diff_summary"] = wakeDiffSummary
+	}
+	if preCriticOK {
+		annotateEvidenceCriticMeta(reportMeta, preCriticRes)
 	}
 	entry, reportBoardErr := m.appendBoardLocked(ls, BoardEntry{
 		Kind:        BoardKindCommitment,

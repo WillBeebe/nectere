@@ -1,0 +1,58 @@
+fari 2
+
+# Starter Memoria fail-closed advisory gate compiled to policy_gen.go.
+# Every integrity, provenance, environment, staleness, and tie invariant
+# must hold before a starter prior may influence posterior blending.
+
+decision starter_advisory_gate
+    input digest_ok false
+    input schema_ok false
+    input source_trusted false
+    input env_ok false
+    input fresh_ok false
+    input tied_posterior false
+    input shift_bps 0
+    input local_evidence 0
+
+    allow = match digest_ok | schema_ok | source_trusted | env_ok | fresh_ok | tied_posterior
+        false | _     | _     | _     | _     | _     -> "false"
+        _     | false | _     | _     | _     | _     -> "false"
+        _     | _     | false | _     | _     | _     -> "false"
+        _     | _     | _     | false | _     | _     -> "false"
+        _     | _     | _     | _     | false | _     -> "false"
+        _     | _     | _     | _     | _     | true  -> "false"
+        true  | true  | true  | true  | true  | false -> "true"
+        _     | _     | _     | _     | _     | _     -> "false"
+    end
+
+    reason = match digest_ok | schema_ok | source_trusted | env_ok | fresh_ok | tied_posterior
+        false | _     | _     | _     | _     | _     -> "digest_mismatch"
+        _     | false | _     | _     | _     | _     -> "schema_mismatch"
+        _     | _     | false | _     | _     | _     -> "untrusted_source"
+        _     | _     | _     | false | _     | _     -> "env_mismatch"
+        _     | _     | _     | _     | false | _     -> "expired_or_stale"
+        _     | _     | _     | _     | _     | true  -> "tied_posterior"
+        true  | true  | true  | true  | true  | false -> "none"
+        _     | _     | _     | _     | _     | _     -> "digest_mismatch"
+    end
+
+    mode = match digest_ok | schema_ok | source_trusted | env_ok | fresh_ok | tied_posterior | shift_bps | local_evidence
+        false | _     | _     | _     | _     | _     | _       | _     -> "abstain"
+        _     | false | _     | _     | _     | _     | _       | _     -> "abstain"
+        _     | _     | false | _     | _     | _     | _       | _     -> "abstain"
+        _     | _     | _     | false | _     | _     | _       | _     -> "abstain"
+        _     | _     | _     | _     | false | _     | _       | _     -> "abstain"
+        _     | _     | _     | _     | _     | true  | _       | _     -> "abstain"
+        _     | _     | _     | _     | _     | _     | >= 3500 | _     -> "shift_damped"
+        _     | _     | _     | _     | _     | _     | _       | >= 24 -> "local_takeover"
+        _     | _     | _     | _     | _     | _     | _       | _     -> "starter_active"
+    end
+
+    out_allow = a <say> $allow
+    out_reason = a <say> $reason
+    out_mode = a <say> $mode
+
+    serve /allow $out_allow
+    serve /abstain_reason $out_reason
+    serve /advisory_mode $out_mode
+end

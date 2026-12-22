@@ -1489,3 +1489,287 @@ func (f fixedBatchEvaluator) Evaluate(_ context.Context, snap contract.DecisionS
 
 // Keep unused evidence import check satisfied cleanly.
 var _ *evidence.Store
+
+type staticTestProber struct {
+	mu    sync.Mutex
+	calls int
+	fn    func(snap contract.DecisionSnapshot, taskNames []string) ([]contract.CandidateEligibility, error)
+}
+
+func (p *staticTestProber) ProbeEligibility(_ context.Context, snap contract.DecisionSnapshot, taskNames []string) ([]contract.CandidateEligibility, error) {
+	p.mu.Lock()
+	p.calls++
+	fn := p.fn
+	p.mu.Unlock()
+	if fn != nil {
+		return fn(snap, taskNames)
+	}
+	return nil, nil
+}
+
+func (p *staticTestProber) Calls() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.calls
+}
+
+func TestServiceDeliberativeWiringSingleCommitSeparateCountersAndRestartRecovery(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), "delib_runtime.db")
+
+	h := newHarness(t)
+	env, err := contract.DerivePoolEnvelope("pool-delib-1", "inc-delib-1",
+		contract.ResourceVector{CPUMilli: 8000, MemoryMiB: 16384},
+		contract.ResourceVector{CPUMilli: 8000, MemoryMiB: 16384},
+	)
+	if err != nil {
+		t.Fatalf("DerivePoolEnvelope: %v", err)
+	}
+	planHead := strings.Repeat("d", 64)
+	snapSeed := contract.DecisionSnapshot{
+		SchemaVersion:     contract.SchemaVersion,
+		VocabularyVersion: contract.VocabularyVersion,
+		VocabularyDigest:  contract.VocabularyDigest(),
+		SnapshotID:        "snap-delib-seed",
+		TriggerEventID:    "ev-delib-seed",
+		TriggerPhase:      contract.PhasePostTurn,
+		ObservedAt:        h.clock.NowUTC(),
+		BootID:            h.clock.BootID(),
+		BootElapsed:       time.Second,
+		SwarmID:           "swm-delib-wiring",
+		RootSwarmID:       "swm-delib-wiring",
+		PlanHead:          planHead,
+		TaskGenerations:   map[string]uint64{"t_spec": 1},
+		WorkforceRev:      1,
+		DemandRev:         1,
+		PolicyVersion:     collective.DefaultDeliberativePolicyVersion,
+		PoolRev:           1,
+		CapabilityRev:     1,
+		QuotaRev:          1,
+		Workforce: contract.WorkforceCounts{
+			Desired: 1, Admitted: 0, Active: 0, Parked: 1, AdditionalOpenings: 1, MaxMemberSlots: 1,
+		},
+		Frontier: contract.FrontierSummary{
+			ReadyTasks: []contract.ReadyTaskView{{
+				TaskName:     "t_spec",
+				Generation:   1,
+				RequiredRole: contract.RoleWorker,
+				ProfileID:    "local-worker-default",
+				Vector:       contract.ResourceVector{CPUMilli: 1000, MemoryMiB: 1024},
+				CostTier:     "standard",
+			}},
+		},
+		Pool: contract.PoolCapacitySnapshot{
+			PoolID:          "pool-delib-1",
+			PoolIncarnation: "inc-delib-1",
+			OwnerEpoch:      1,
+			Envelope:        env.Effective,
+			Used:            contract.ResourceVector{CPUMilli: 1000, MemoryMiB: 1024},
+			Free:            contract.ResourceVector{CPUMilli: 7000, MemoryMiB: 15360},
+		},
+		Quota: contract.QuotaSnapshot{
+			QuotaRev:           1,
+			BudgetRemainingPct: 100,
+			QuotaRemainingPct:  100,
+		},
+		TrustedSource: true,
+	}
+	h.seedFromSnapshot(snapSeed)
+
+	// Force the wake action on Turn 1 to return a ZeroClaimNoOp without bumping workforceRev.
+	h.onExecute = func(swarmID, decisionID string, action contract.Action, entry *swarmStateEntry) (contract.ActionResult, bool, error) {
+		if action.Kind == contract.ActionWakeMember || action.Kind == contract.ActionAssignMember {
+			return contract.ActionResult{
+				DecisionID:         decisionID,
+				ActionID:           action.ActionID,
+				Status:             contract.ApplyApplied,
+				Reason:             contract.ReasonNoChange,
+				ReceiptRef:         "assign-idle:0:noop",
+				ActualClaimedCount: contract.ClaimCountPtr(0),
+				ZeroClaimNoOp:      true,
+				RejectionReasons: []contract.PairRejection{{
+					TaskName:   "t_spec",
+					MemberName: "w1",
+					Reason:     contract.EligibilityRejectAgentMismatch,
+					Detail:     "worker agent mismatch",
+				}},
+				RecordedAt: h.clock.NowUTC(),
+			}, true, nil
+		}
+		return contract.ActionResult{}, false, nil
+	}
+
+	prober := &staticTestProber{
+		fn: func(_ contract.DecisionSnapshot, taskNames []string) ([]contract.CandidateEligibility, error) {
+			out := make([]contract.CandidateEligibility, 0, len(taskNames))
+			for _, tn := range taskNames {
+				out = append(out, contract.CandidateEligibility{
+					TaskName: tn,
+					TaskGen:  1,
+					RejectedPairs: []contract.PairRejection{{
+						TaskName:   tn,
+						MemberName: "w1",
+						Reason:     contract.EligibilityRejectAgentMismatch,
+						Detail:     "worker agent mismatch",
+					}},
+				})
+			}
+			return out, nil
+		},
+	}
+
+	svc, err := runtime.OpenService(ctx, runtime.Config{
+		DBPath:            dbPath,
+		StateProvider:     h,
+		Actuator:          h,
+		EligibilityProber: prober,
+		Clock:             h.clock,
+		ChallengeDeadline: 250 * time.Millisecond,
+		DisableCoalescing: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenService: %v", err)
+	}
+
+	// Turn 1: Pass 1 proposes wake; actuator reports ZeroClaimNoOp -> recorded in FrontierIndex & SQLite.
+	ev1 := contract.TurnEvent{
+		SchemaVersion:      contract.SchemaVersion,
+		EventID:            "ev-delib-1",
+		Source:             contract.SourceDriver,
+		Runtime:            contract.RuntimeCodex,
+		SessionIncarnation: "inc-delib-1",
+		SwarmID:            "swm-delib-wiring",
+		RootSwarmID:        "swm-delib-wiring",
+		MemberName:         "coordinator",
+		MemberRole:         contract.RoleCoordinator,
+		LogicalTurnID:      "lt-delib-1",
+		Phase:              contract.PhasePostTurn,
+		MonotonicSeq:       1,
+		ObservedAt:         h.clock.NowUTC(),
+		BootElapsed:        time.Second,
+	}
+	res1, err := svc.ObserveTurnWithResult(ctx, ev1)
+	if err != nil {
+		t.Fatalf("Turn 1 ObserveTurnWithResult: %v", err)
+	}
+	if res1.Batch.Deliberation == nil || res1.Batch.Deliberation.Depth != 1 {
+		t.Fatalf("expected Turn 1 single-pass depth=1, got %+v", res1.Batch.Deliberation)
+	}
+	if prober.Calls() != 0 {
+		t.Fatalf("expected 0 prober calls on healthy Turn 1 fast path, got %d", prober.Calls())
+	}
+	if len(res1.Batch.Actions) == 0 || (res1.Batch.Actions[0].Kind != contract.ActionWakeMember && res1.Batch.Actions[0].Kind != contract.ActionAssignMember) {
+		t.Fatalf("expected Turn 1 to propose worker wake/assign, got actions=%+v", res1.Batch.Actions)
+	}
+	if _, hasPrior := svc.FrontierIndex().HasPriorZeroClaimWake("swm-delib-wiring", planHead, map[string]uint64{"t_spec": 1}); !hasPrior {
+		t.Fatalf("expected FrontierIndex to record ZeroClaimNoOp wake outcome after Turn 1")
+	}
+	stats1 := svc.Stats()
+	if stats1.DeliberationPasses != 1 || stats1.StaleRebases != 0 || stats1.ExtraInferenceCalls != 0 {
+		t.Fatalf("expected DeliberationPasses=1 StaleRebases=0 ExtraInferenceCalls=0, got %+v", stats1)
+	}
+
+	// Simulate restart: close and reopen Service from the SAME SQLite WAL DB and prove
+	// FrontierIndex rehydrates prior ZeroClaimNoOp so Turn 2 still runs Pass 2 Challenge.
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close before restart: %v", err)
+	}
+
+	// Inject pre-visibility interruption on Turn 2 first -> verify zero decision committed on failure.
+	failOnce := true
+	svc2, err := runtime.OpenService(ctx, runtime.Config{
+		DBPath:            dbPath,
+		StateProvider:     h,
+		Actuator:          h,
+		EligibilityProber: prober,
+		Clock:             h.clock,
+		ChallengeDeadline: 250 * time.Millisecond,
+		DisableCoalescing: true,
+		Faults: &runtime.FaultHooks{
+			BeforeDecisionCommit: func(_ context.Context, _ contract.DecisionSnapshot, _ contract.DecisionBatch) error {
+				if failOnce {
+					failOnce = false
+					return errors.New("simulated pre-commit crash")
+				}
+				return nil
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("reopen OpenService: %v", err)
+	}
+	defer svc2.Close()
+
+	if _, hasPrior := svc2.FrontierIndex().HasPriorZeroClaimWake("swm-delib-wiring", planHead, map[string]uint64{"t_spec": 1}); !hasPrior {
+		t.Fatalf("expected FrontierIndex to rehydrate prior ZeroClaimNoOp from SQLite WAL on restart")
+	}
+
+	// Turn 2a (unchanged WorkforceRev after ZeroClaimNoOp): damping_guard suppresses
+	// recursive wake self-trigger immediately in Pass 1 with 0 probes and 0 actions.
+	ev2Unchanged := ev1
+	ev2Unchanged.EventID = "ev-delib-2a"
+	ev2Unchanged.LogicalTurnID = "lt-delib-2a"
+	ev2Unchanged.MonotonicSeq = 2
+	ev2Unchanged.ObservedAt = h.clock.NowUTC().Add(time.Second)
+	ev2Unchanged.BootElapsed = 2 * time.Second
+
+	failOnce = false // allow Turn 2a to commit cleanly first
+	res2a, err := svc2.ObserveTurnWithResult(ctx, ev2Unchanged)
+	if err != nil {
+		t.Fatalf("Turn 2a ObserveTurnWithResult: %v", err)
+	}
+	if len(res2a.Batch.Actions) != 0 || prober.Calls() != 0 {
+		t.Fatalf("expected unchanged state after ZeroClaimNoOp to be dampened with 0 actions and 0 probes, got actions=%+v probes=%d", res2a.Batch.Actions, prober.Calls())
+	}
+
+	// Simulate an unrelated WorkforceRev bump (e.g. another peer parked) while
+	// t_spec remains ready at the same (planHead, gen=1). Now MaterialChange=true
+	// passes damping_guard, so rehydrated HasPriorZeroClaimWake MUST trigger Pass 2.
+	h.mu.Lock()
+	h.swarms["swm-delib-wiring"].live.WorkforceRev++
+	h.mu.Unlock()
+	failOnce = true
+
+	ev2 := ev1
+	ev2.EventID = "ev-delib-2b"
+	ev2.LogicalTurnID = "lt-delib-2b"
+	ev2.MonotonicSeq = 3
+	ev2.ObservedAt = h.clock.NowUTC().Add(2 * time.Second)
+	ev2.BootElapsed = 3 * time.Second
+
+	passesBeforeFault := svc2.Stats().DeliberationPasses
+	if _, err := svc2.ObserveTurnWithResult(ctx, ev2); !errors.Is(err, runtime.ErrInterruptedPreVisible) {
+		t.Fatalf("expected ErrInterruptedPreVisible on pre-commit fault, got %v", err)
+	}
+	decsBeforeRetry, err := svc2.Outbox().LoadAllDecisions(ctx)
+	if err != nil || len(decsBeforeRetry) != 2 {
+		t.Fatalf("pre-commit fault must leave only Turn 1 + Turn 2a decisions durable (want 2, got %d, err=%v)", len(decsBeforeRetry), err)
+	}
+	if svc2.Stats().DeliberationPasses != passesBeforeFault {
+		t.Fatalf("pre-commit fault must not count uncommitted deliberation passes (want %d, got %d)", passesBeforeFault, svc2.Stats().DeliberationPasses)
+	}
+
+	// Retry Turn 2b cleanly: Pass 2 Challenge runs EligibilityProber, suppresses redundant wake,
+	// commits ONCE atomically, and increments DeliberationPasses by 2 while StaleRebases stays 0!
+	res2, err := svc2.ObserveTurnWithResult(ctx, ev2)
+	if err != nil {
+		t.Fatalf("Turn 2b retry ObserveTurnWithResult: %v", err)
+	}
+	if res2.Batch.Deliberation == nil || res2.Batch.Deliberation.Depth != 2 || !res2.Batch.Deliberation.ChallengeChanged {
+		t.Fatalf("expected Turn 2b Pass 2 Challenge (Depth=2, ChallengeChanged=true), got %+v", res2.Batch.Deliberation)
+	}
+	if len(res2.Batch.Actions) != 0 {
+		t.Fatalf("expected Pass 2 eligibility challenge to suppress redundant zero-claim wake, got %+v", res2.Batch.Actions)
+	}
+	if prober.Calls() == 0 {
+		t.Fatalf("expected EligibilityProber invoked during Pass 2 challenge")
+	}
+	decsAfterRetry, err := svc2.Outbox().LoadAllDecisions(ctx)
+	if err != nil || len(decsAfterRetry) != 3 {
+		t.Fatalf("expected single atomic commit per turn (3 total decisions), got %d err=%v", len(decsAfterRetry), err)
+	}
+	stats2 := svc2.Stats()
+	if stats2.DeliberationPasses != passesBeforeFault+2 || stats2.StaleRebases != 0 || stats2.ExtraInferenceCalls != 0 {
+		t.Fatalf("expected DeliberationPasses=%d strictly separate from StaleRebases=0, got %+v", passesBeforeFault+2, stats2)
+	}
+}

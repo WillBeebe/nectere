@@ -1,0 +1,10 @@
+{
+  "package": "critic",
+  "programs": [
+    {
+      "source": "critic.fari",
+      "func": "CriticPolicy",
+      "output": "critic_gen.go"
+    }
+  ]
+}

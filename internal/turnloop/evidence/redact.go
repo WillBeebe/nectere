@@ -147,7 +147,7 @@ func SanitizeMetricLabel(raw string) string {
 	if !reSafeMetric.MatchString(s) {
 		return OtherLabel
 	}
-	if reUUID.MatchString(s) || hasCharRun(s, 16, isHexByte) || hasCharRun(s, 7, isDigitByte) {
+	if reUUID.MatchString(s) || reForbiddenKV.MatchString(s) || hasCharRun(s, 16, isHexByte) || hasCharRun(s, 7, isDigitByte) {
 		return OtherLabel
 	}
 	return s

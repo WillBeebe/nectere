@@ -75,6 +75,7 @@ type DimensionDisposition struct {
 	EvidenceRefs         []EvidenceRef     `json:"evidence_refs,omitempty"`
 	ReusedFromSnapshotID string            `json:"reused_from_snapshot_id,omitempty"`
 	Summary              string            `json:"summary,omitempty"`
+	BlockerOverlay       *BlockerOverlay   `json:"blocker_overlay,omitempty"`
 }
 
 // Validate enforces that d has a valid dimension, status, reason, and evidence
@@ -100,6 +101,11 @@ func (d DimensionDisposition) Validate(expected Dimension) error {
 	for i, ref := range d.EvidenceRefs {
 		if err := ref.Validate(); err != nil {
 			return fmt.Errorf("disposition.%s.evidence_refs[%d]: %w", d.Dimension, i, err)
+		}
+	}
+	if d.BlockerOverlay != nil {
+		if err := d.BlockerOverlay.Validate(); err != nil {
+			return fmt.Errorf("disposition.%s.blocker_overlay: %w", d.Dimension, err)
 		}
 	}
 	return nil
@@ -679,9 +685,10 @@ type DecisionBatch struct {
 	Actions                []Action          `json:"actions,omitempty"`
 	NoChangeReason         ReasonCode        `json:"no_change_reason,omitempty"`
 	NoChangeExplanation    string            `json:"no_change_explanation,omitempty"`
-	UnusedSlotsExplanation string            `json:"unused_slots_explanation,omitempty"`
-	EvaluatedAt            time.Time         `json:"evaluated_at"`
-	EvaluationLatency      time.Duration     `json:"evaluation_latency_ns"`
+	UnusedSlotsExplanation string               `json:"unused_slots_explanation,omitempty"`
+	Deliberation           *DeliberationSummary `json:"deliberation,omitempty"`
+	EvaluatedAt            time.Time            `json:"evaluated_at"`
+	EvaluationLatency      time.Duration        `json:"evaluation_latency_ns"`
 }
 
 // Validate enforces all eight dispositions, version compatibility, action
@@ -734,6 +741,11 @@ func (b DecisionBatch) Validate() error {
 			return err
 		}
 	}
+	if b.Deliberation != nil {
+		if err := b.Deliberation.Validate(); err != nil {
+			return fmt.Errorf("decision_batch.deliberation: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -771,6 +783,9 @@ type ActionResult struct {
 	ResultingDemandRev    uint64            `json:"resulting_demand_rev,omitempty"`
 	ResultingWorkforceRev uint64            `json:"resulting_workforce_rev,omitempty"`
 	PendingLaunchCount    int               `json:"pending_launch_count,omitempty"`
+	ActualClaimedCount    *int              `json:"actual_claimed_count,omitempty"`
+	ZeroClaimNoOp         bool              `json:"zero_claim_no_op,omitempty"`
+	RejectionReasons      []PairRejection   `json:"rejection_reasons,omitempty"`
 	RecordedAt            time.Time         `json:"recorded_at"`
 }
 
@@ -784,6 +799,17 @@ func (r ActionResult) Validate() error {
 	}
 	if r.PendingLaunchCount < 0 || r.RecordedAt.IsZero() {
 		return fmt.Errorf("%w: invalid pending_launch_count or recorded_at", ErrInvalidDecision)
+	}
+	if r.ActualClaimedCount != nil && *r.ActualClaimedCount < 0 {
+		return fmt.Errorf("%w: actual_claimed_count cannot be negative (%d)", ErrInvalidDecision, *r.ActualClaimedCount)
+	}
+	if r.ZeroClaimNoOp && r.ActualClaimedCount != nil && *r.ActualClaimedCount > 0 {
+		return fmt.Errorf("%w: zero_claim_no_op cannot be true when actual_claimed_count is %d", ErrInvalidDecision, *r.ActualClaimedCount)
+	}
+	for i, pr := range r.RejectionReasons {
+		if err := pr.Validate(); err != nil {
+			return fmt.Errorf("action_result.rejection_reasons[%d]: %w", i, err)
+		}
 	}
 	return nil
 }

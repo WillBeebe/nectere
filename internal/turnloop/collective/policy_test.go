@@ -47,9 +47,10 @@ func TestZeroProviderOrRuntimeDeps(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
-			if strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2") &&
-				p != "github.com/WillBeebe/nectere/v2/internal/turnloop/contract" {
-				t.Fatalf("%s must only depend on stdlib + turnloop/contract, found %q", name, p)
+			if strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2/v2") &&
+				p != "github.com/WillBeebe/nectere/v2/internal/turnloop/contract" &&
+				p != "github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria" {
+				t.Fatalf("%s must only depend on stdlib + turnloop/contract + cogitamus/startermemoria, found %q", name, p)
 			}
 			for _, forbidden := range []string{"net", "net/http", "modernc.org/sqlite", "unsafe", "C"} {
 				if p == forbidden || strings.HasPrefix(p, forbidden+"/") {

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic"
 	"github.com/WillBeebe/nectere/v2/internal/execruntime"
 	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
@@ -651,4 +652,178 @@ func TestTurnLoopIntegration_DefaultOffDuplicateDriverAndStaleRebase(t *testing.
 			t.Fatalf("expected StaleRebases>=1 and ExtraInferenceCalls==0, got ok=%v stats=%+v", ok, stats)
 		}
 	})
+}
+
+func TestTurnLoopIntegration_AdaptiveChallengeEliminatesZeroClaimChurnAndCriticStaysAdvisory(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, dir := newTurnLoopTestManager(t, 1)
+	clk := contract.NewFakeClock(time.Date(2026, 12, 20, 11, 0, 0, 0, time.UTC), "boot-int-delib")
+
+	ctrl, err := mgr.EnableTurnLoop(ctx, TurnLoopConfig{
+		DBPath:            filepath.Join(dir, "tl-int-delib.sqlite"),
+		Clock:             clk,
+		HostRuntime:       contract.RuntimeCodex,
+		DriverHooksWired:  true,
+		MaxMemberSlots:    1,
+		ChallengeDeadline: 250 * time.Millisecond,
+		DisableAutoHooks:  true,
+		DisableCoalescing: true,
+	})
+	if err != nil {
+		t.Fatalf("EnableTurnLoop: %v", err)
+	}
+
+	coordConv := "conv-int-delib-coord"
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Adaptive Deliberation Integration",
+		GoalPurpose:       "Verify Pass 2 eligibility challenge stops zero-claim wake churn and Evidence Critic stays advisory",
+		CoordinatorConvID: coordConv,
+		AutoDispatch:      boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "ver-int", Role: RoleVerifier, StartParked: true, Brief: "verifier",
+	}); err != nil {
+		t.Fatalf("SpawnMember(ver-int): %v", err)
+	}
+	// Spawn 1 parked worker bound to prefix "other_" while ready task is "backend_1"
+	// with MaxMemberSlots=1 (so expansion is capped and only wake would be proposed).
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w-other", Role: RoleWorker, TaskPrefix: "other_", StartParked: true, Brief: "other worker",
+	}); err != nil {
+		t.Fatalf("SpawnMember(w-other): %v", err)
+	}
+	if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{{
+		Name:               "backend_1",
+		Purpose:            "Implement backend feature",
+		AcceptanceCriteria: "1) go test -race -count=1 ./internal/swarm PASS.",
+		ReadOnly:           true,
+	}}); err != nil {
+		t.Fatalf("CreateTasksBatch: %v", err)
+	}
+
+	// Turn 1: Pass 1 proposes wake -> execWakeOrAssign tries w-other, gets ZeroClaimNoOp
+	// (no workforceRev bump), and records the outcome in FrontierIndex.
+	// Turn 2 (unchanged state): Layer 1 (damping_guard + no workforceRev bump) suppresses
+	// redundant wake in Pass 1 with 0 actions and 0 extra zero-claim executions.
+	// Turns 3..5: Simulate unrelated WorkforceRev changes (e.g. another peer parking)
+	// while backend_1 stays ready at the same (planHead, gen=1). Layer 2 (Pass 2
+	// challenge_prior_zero_claim via TurnLoopController.ProbeWakeEligibility) fires and
+	// suppresses redundant wakes cleanly!
+	zeroNoOpExecs := 0
+	dampenedUnchanged := 0
+	challengeSuppressed := 0
+	var wfRevAfterTurn1 uint64
+	for i := 1; i <= 5; i++ {
+		if i >= 3 {
+			// Organic unrelated WorkforceRev bump (another parked verifier joins) while
+			// backend_1 stays untouched at the same planHead and generation=1.
+			if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+				SwarmID: snap.SwarmID, CallerConvID: coordConv,
+				Name: fmt.Sprintf("ver-peer-%d", i), Role: RoleVerifier, StartParked: true, Brief: "peer verifier",
+			}); err != nil {
+				t.Fatalf("SpawnMember(ver-peer-%d): %v", i, err)
+			}
+			ctrl.bumpWorkforceRev(snap.SwarmID)
+		}
+		clk.Advance(time.Second)
+		cyc, err := ctrl.ObserveLogicalTurn(ctx, contract.TurnEvent{
+			EventID:       fmt.Sprintf("ev-int-delib-%d", i),
+			Source:        contract.SourceDriver,
+			Runtime:       contract.RuntimeCodex,
+			SwarmID:       snap.SwarmID,
+			MemberName:    RoleCoordinator,
+			MemberRole:    contract.RoleCoordinator,
+			LogicalTurnID: fmt.Sprintf("lt-int-delib-%d", i),
+			Phase:         contract.PhasePostTurn,
+			Progress:      contract.ProgressDelta{VerifiedCheckpoints: 1},
+		})
+		if err != nil {
+			t.Fatalf("ObserveLogicalTurn(%d): %v", i, err)
+		}
+		for _, ar := range cyc.ActionResults {
+			if ar.IsZeroClaimNoOp() {
+				zeroNoOpExecs++
+			}
+		}
+		switch {
+		case i == 1:
+			ctrl.mu.Lock()
+			wfRevAfterTurn1 = ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+			ctrl.mu.Unlock()
+		case i == 2:
+			ctrl.mu.Lock()
+			wfRevAfterTurn2 := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+			ctrl.mu.Unlock()
+			if wfRevAfterTurn2 != wfRevAfterTurn1 {
+				t.Fatalf("workforceRev churned from %d to %d despite zero claims", wfRevAfterTurn1, wfRevAfterTurn2)
+			}
+			if len(cyc.Batch.Actions) == 0 {
+				dampenedUnchanged++
+			}
+		default:
+			if cyc.Batch.Deliberation != nil && cyc.Batch.Deliberation.Depth == 2 &&
+				cyc.Batch.Deliberation.ChallengeChanged && len(cyc.Batch.Actions) == 0 {
+				challengeSuppressed++
+			}
+		}
+	}
+	if zeroNoOpExecs != 1 {
+		t.Fatalf("expected exactly 1 initial zero-claim no-op followed by suppression, got %d zero-claim executions", zeroNoOpExecs)
+	}
+	if dampenedUnchanged != 1 {
+		t.Fatalf("expected Turn 2 unchanged state to be dampened with 0 actions, got %d", dampenedUnchanged)
+	}
+	if challengeSuppressed != 3 {
+		t.Fatalf("expected Turns 3..5 to suppress redundant wakes via Pass 2 challenge, got %d/3", challengeSuppressed)
+	}
+	stats, ok := mgr.TurnLoopStats()
+	if !ok || stats.DeliberationPasses != 8 || stats.StaleRebases != 0 || stats.ExtraInferenceCalls != 0 {
+		t.Fatalf("expected DeliberationPasses=8 (1+1+3*2) strictly separate from StaleRebases=0, got ok=%v stats=%+v", ok, stats)
+	}
+	if st, ok := ctrl.Evidence().StarterMemoriaStatus(); !ok || st.AdvisoryMode == "" {
+		t.Fatalf("expected Evidence store to hold redacted StarterMemoriaStatus, got ok=%v st=%+v", ok, st)
+	}
+
+	// Verify Evidence Critic hook on work report remains strictly advisory (never accepts
+	// task or bypasses independent witness review).
+	backendWorker, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv,
+		Name: "w-backend", Role: RoleWorker, TaskPrefix: "backend_", StartParked: true, Brief: "backend worker",
+	})
+	if err != nil {
+		t.Fatalf("SpawnMember(w-backend): %v", err)
+	}
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: backendWorker.ConversationID, TaskName: "backend_1",
+	}); err != nil {
+		t.Fatalf("ClaimTask(backend_1): %v", err)
+	}
+	if _, err := mgr.ReportWork(ReportWorkRequest{
+		SwarmID:      snap.SwarmID,
+		CallerConvID: backendWorker.ConversationID,
+		TaskName:     "backend_1",
+		Content:      "Done. Everything looks fine.",
+		Summary:      "Implemented backend feature",
+	}); err != nil {
+		t.Fatalf("ReportWork(backend_1): %v", err)
+	}
+	afterReport, ok := mgr.GetSwarm(snap.SwarmID)
+	if !ok || afterReport.Tasks["backend_1"].Status != TaskStatusReported {
+		t.Fatalf("expected backend_1 to remain reported awaiting independent witness, got %+v", afterReport.Tasks["backend_1"])
+	}
+	adv, err := mgr.EvaluateEvidenceCriticAdvisory(ctx, PreSubmissionAdvisoryRequest{
+		SwarmID:      snap.SwarmID,
+		TaskName:     "backend_1",
+		ArtifactBody: "Done. Everything looks fine.",
+		Summary:      "Implemented backend feature",
+	})
+	if err != nil {
+		t.Fatalf("EvaluateEvidenceCriticAdvisory: %v", err)
+	}
+	if adv.Verdict != critic.VerdictRequestCheck || adv.CanAcceptTask || adv.CanReplaceWitness || adv.UsedLLM || adv.MissingCount == 0 {
+		t.Fatalf("expected advisory request_check Evidence Critic flag on weak report (no LLM/accept/witness bypass), got %+v", adv)
+	}
 }

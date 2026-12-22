@@ -18,6 +18,7 @@ const (
 	maxCachedBatchesPerSwarm    = 32
 	maxCommittedRecordsPerSwarm = 256
 	maxCachedPoliciesPerSwarm   = 4
+	maxWakeOutcomesPerSwarm     = 64
 )
 
 // FrontierDelta describes incremental per-turn mutations to one swarm's ready,
@@ -118,6 +119,95 @@ type FrontierStats struct {
 	LiveRevisions          contract.LiveRevisionState   `json:"live_revisions"`
 }
 
+// WakeOutcomeRecord summarizes the latest completed wake/assign attempt for a
+// canonical (plan_head, target task-generation set) signature. A prior
+// ZeroClaimNoOp record triggers an authoritative eligibility challenge on
+// subsequent turns — never a blind permanent veto.
+type WakeOutcomeRecord struct {
+	TaskGenerations   map[string]uint64        `json:"task_generations,omitempty"`
+	LastActualClaimed *int                     `json:"last_actual_claimed,omitempty"`
+	LastRejections    []contract.PairRejection `json:"last_rejections,omitempty"`
+	Signature         string                   `json:"signature"`
+	PlanHead          string                   `json:"plan_head"`
+	DecisionID        string                   `json:"decision_id,omitempty"`
+	ActionID          string                   `json:"action_id,omitempty"`
+	LastRecordedAt    time.Time                `json:"last_recorded_at,omitempty"`
+	ZeroClaimCount    int                      `json:"zero_claim_count"`
+	LastZeroClaimNoOp bool                     `json:"last_zero_claim_no_op"`
+}
+
+func (r WakeOutcomeRecord) clone() WakeOutcomeRecord {
+	cp := r
+	if r.TaskGenerations != nil {
+		cp.TaskGenerations = maps.Clone(r.TaskGenerations)
+	}
+	if r.LastActualClaimed != nil {
+		v := *r.LastActualClaimed
+		cp.LastActualClaimed = &v
+	}
+	if r.LastRejections != nil {
+		cp.LastRejections = slices.Clone(r.LastRejections)
+	}
+	return cp
+}
+
+// CanonicalWakeSignature computes a deterministic signature for a swarm's
+// (plan_head, target task-generation set) pair so ordering differences never
+// obscure repeated zero-claim wake attempts.
+func CanonicalWakeSignature(planHead string, taskGens map[string]uint64) string {
+	head := strings.TrimSpace(planHead)
+	if len(taskGens) == 0 {
+		return head + "|"
+	}
+	names := make([]string, 0, len(taskGens))
+	for tn := range taskGens {
+		if trimmed := strings.TrimSpace(tn); trimmed != "" {
+			names = append(names, trimmed)
+		}
+	}
+	slices.Sort(names)
+	var b strings.Builder
+	b.WriteString(head)
+	b.WriteByte('|')
+	for i, tn := range names {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		fmt.Fprintf(&b, "%s=%d", tn, taskGens[tn])
+	}
+	return b.String()
+}
+
+// WakeSignatureForTasks extracts the target task-generation map from snap for
+// taskNames (defaulting to all ready tasks in snap when taskNames is empty) and
+// returns its canonical wake signature alongside the resolved generation map.
+func WakeSignatureForTasks(snap contract.DecisionSnapshot, taskNames []string) (string, map[string]uint64) {
+	readyGens := make(map[string]uint64, len(snap.Frontier.ReadyTasks))
+	for _, rt := range snap.Frontier.ReadyTasks {
+		readyGens[rt.TaskName] = rt.Generation
+	}
+	targets := taskNames
+	if len(targets) == 0 && len(snap.Frontier.ReadyTasks) > 0 {
+		targets = make([]string, 0, len(snap.Frontier.ReadyTasks))
+		for _, rt := range snap.Frontier.ReadyTasks {
+			targets = append(targets, rt.TaskName)
+		}
+	}
+	gens := make(map[string]uint64, len(targets))
+	for _, tn := range targets {
+		tn = strings.TrimSpace(tn)
+		if tn == "" {
+			continue
+		}
+		gen := snap.TaskGenerations[tn]
+		if gen == 0 {
+			gen = readyGens[tn]
+		}
+		gens[tn] = gen
+	}
+	return CanonicalWakeSignature(snap.PlanHead, gens), gens
+}
+
 // CommittedDecisionRecord captures one decision that crossed the atomic
 // visibility boundary so retries and concurrent turns recover cleanly.
 type CommittedDecisionRecord struct {
@@ -205,6 +295,8 @@ type swarmIndex struct {
 	committedByDecision    map[string]CommittedDecisionRecord
 	committedByTrigger     map[string]string
 	committedOrder         []string
+	wakeOutcomes           map[string]WakeOutcomeRecord
+	wakeOutcomeOrder       []string
 }
 
 func newSwarmIndex(swarmID string) *swarmIndex {
@@ -225,6 +317,7 @@ func newSwarmIndex(swarmID string) *swarmIndex {
 		batchCache:          make(map[batchCacheKey]contract.DecisionBatch),
 		committedByDecision: make(map[string]CommittedDecisionRecord),
 		committedByTrigger:  make(map[string]string),
+		wakeOutcomes:        make(map[string]WakeOutcomeRecord),
 	}
 }
 
@@ -344,6 +437,10 @@ func (f *FrontierIndex) SeedFromSnapshot(snap contract.DecisionSnapshot) error {
 		s.committedByDecision = maps.Clone(prev.committedByDecision)
 		s.committedByTrigger = maps.Clone(prev.committedByTrigger)
 		s.committedOrder = slices.Clone(prev.committedOrder)
+		for k, v := range prev.wakeOutcomes {
+			s.wakeOutcomes[k] = v.clone()
+		}
+		s.wakeOutcomeOrder = slices.Clone(prev.wakeOutcomeOrder)
 	} else {
 		s.indexEpoch = 1
 	}
@@ -798,17 +895,203 @@ func (f *FrontierIndex) LookupCommittedByDecision(swarmID, decisionID string) (C
 	return rec, ok
 }
 
+// RecordWakeOutcome records a completed wake/assign ActionResult keyed by the
+// swarm's canonical (plan_head, target task-generation set) signature so
+// DeliberativeEvaluator can trigger targeted eligibility challenges after
+// repeated ZeroClaimNoOp receipts without ever turning them into hard vetoes.
+func (f *FrontierIndex) RecordWakeOutcome(
+	swarmID, planHead string,
+	taskGens map[string]uint64,
+	res contract.ActionResult,
+) error {
+	if f == nil {
+		return fmt.Errorf("%w: nil frontier index", contract.ErrInvalidSnapshot)
+	}
+	if strings.TrimSpace(swarmID) == "" || strings.TrimSpace(planHead) == "" {
+		return fmt.Errorf("%w: wake outcome requires swarm_id and plan_head", contract.ErrInvalidSnapshot)
+	}
+	if err := res.Validate(); err != nil {
+		return err
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	s := f.getOrCreateLocked(swarmID)
+	s.recordWakeOutcomeLocked(planHead, taskGens, res)
+	return nil
+}
+
+func (s *swarmIndex) recordWakeOutcomeLocked(planHead string, taskGens map[string]uint64, res contract.ActionResult) {
+	if res.Status != contract.ApplyApplied && res.Status != contract.ApplyRejected {
+		return
+	}
+	head := strings.TrimSpace(planHead)
+	if head == "" {
+		return
+	}
+	cleanGens := make(map[string]uint64, len(taskGens))
+	for tn, gen := range taskGens {
+		if trimmed := strings.TrimSpace(tn); trimmed != "" {
+			cleanGens[trimmed] = gen
+		}
+	}
+	sig := CanonicalWakeSignature(head, cleanGens)
+
+	var claimedCopy *int
+	if res.ActualClaimedCount != nil {
+		v := *res.ActualClaimedCount
+		claimedCopy = &v
+	}
+
+	if res.IsZeroClaimNoOp() {
+		rec, exists := s.wakeOutcomes[sig]
+		if exists && rec.LastZeroClaimNoOp &&
+			res.DecisionID != "" && res.ActionID != "" &&
+			rec.DecisionID == res.DecisionID && rec.ActionID == res.ActionID {
+			return
+		}
+		if !exists {
+			if len(s.wakeOutcomeOrder) >= maxWakeOutcomesPerSwarm {
+				evict := s.wakeOutcomeOrder[0]
+				s.wakeOutcomeOrder = s.wakeOutcomeOrder[1:]
+				delete(s.wakeOutcomes, evict)
+			}
+			s.wakeOutcomeOrder = append(s.wakeOutcomeOrder, sig)
+			rec = WakeOutcomeRecord{
+				Signature:       sig,
+				PlanHead:        head,
+				TaskGenerations: cleanGens,
+			}
+		} else {
+			rec.TaskGenerations = cleanGens
+		}
+		rec.DecisionID = res.DecisionID
+		rec.ActionID = res.ActionID
+		rec.ZeroClaimCount++
+		rec.LastActualClaimed = claimedCopy
+		rec.LastZeroClaimNoOp = true
+		rec.LastRejections = slices.Clone(res.RejectionReasons)
+		rec.LastRecordedAt = res.RecordedAt
+		s.wakeOutcomes[sig] = rec
+		s.indexEpoch++
+		return
+	}
+
+	if res.Status != contract.ApplyApplied {
+		return
+	}
+
+	// A completed wake with positive claims clears stale zero-claim flags for
+	// the exact signature and any prior zero-claim signature on the same plan
+	// head whose target tasks overlap the now-claimed set.
+	if rec, exists := s.wakeOutcomes[sig]; exists {
+		rec.DecisionID = res.DecisionID
+		rec.ActionID = res.ActionID
+		rec.ZeroClaimCount = 0
+		rec.LastActualClaimed = claimedCopy
+		rec.LastZeroClaimNoOp = false
+		rec.LastRejections = nil
+		rec.LastRecordedAt = res.RecordedAt
+		s.wakeOutcomes[sig] = rec
+	} else {
+		if len(s.wakeOutcomeOrder) >= maxWakeOutcomesPerSwarm {
+			evict := s.wakeOutcomeOrder[0]
+			s.wakeOutcomeOrder = s.wakeOutcomeOrder[1:]
+			delete(s.wakeOutcomes, evict)
+		}
+		s.wakeOutcomeOrder = append(s.wakeOutcomeOrder, sig)
+		s.wakeOutcomes[sig] = WakeOutcomeRecord{
+			Signature:         sig,
+			PlanHead:          head,
+			TaskGenerations:   cleanGens,
+			DecisionID:        res.DecisionID,
+			ActionID:          res.ActionID,
+			ZeroClaimCount:    0,
+			LastActualClaimed: claimedCopy,
+			LastZeroClaimNoOp: false,
+			LastRecordedAt:    res.RecordedAt,
+		}
+	}
+	if len(cleanGens) > 0 {
+		for k, prior := range s.wakeOutcomes {
+			if k == sig || prior.PlanHead != head || !prior.LastZeroClaimNoOp {
+				continue
+			}
+			for tn, gen := range cleanGens {
+				if pGen, ok := prior.TaskGenerations[tn]; ok && pGen == gen {
+					prior.LastZeroClaimNoOp = false
+					prior.ZeroClaimCount = 0
+					prior.LastRejections = nil
+					s.wakeOutcomes[k] = prior
+					break
+				}
+			}
+		}
+	}
+	s.indexEpoch++
+}
+
+// HasPriorZeroClaimWake reports whether swarmID has an active completed
+// ZeroClaimNoOp receipt matching the same plan_head and target task-generation
+// set (exact match first, then subset of a prior zero-claim on the same head).
+func (f *FrontierIndex) HasPriorZeroClaimWake(
+	swarmID, planHead string,
+	taskGens map[string]uint64,
+) (WakeOutcomeRecord, bool) {
+	if f == nil || strings.TrimSpace(swarmID) == "" || strings.TrimSpace(planHead) == "" {
+		return WakeOutcomeRecord{}, false
+	}
+	head := strings.TrimSpace(planHead)
+	cleanGens := make(map[string]uint64, len(taskGens))
+	for tn, gen := range taskGens {
+		if trimmed := strings.TrimSpace(tn); trimmed != "" {
+			cleanGens[trimmed] = gen
+		}
+	}
+	sig := CanonicalWakeSignature(head, cleanGens)
+
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	s, ok := f.swarms[swarmID]
+	if !ok {
+		return WakeOutcomeRecord{}, false
+	}
+	if rec, exists := s.wakeOutcomes[sig]; exists && rec.LastZeroClaimNoOp && rec.ZeroClaimCount > 0 {
+		return rec.clone(), true
+	}
+	if len(cleanGens) == 0 {
+		return WakeOutcomeRecord{}, false
+	}
+	for i := len(s.wakeOutcomeOrder) - 1; i >= 0; i-- {
+		rec, exists := s.wakeOutcomes[s.wakeOutcomeOrder[i]]
+		if !exists || rec.PlanHead != head || !rec.LastZeroClaimNoOp || rec.ZeroClaimCount <= 0 || len(rec.TaskGenerations) == 0 {
+			continue
+		}
+		allMatched := true
+		for tn, gen := range cleanGens {
+			if pGen, found := rec.TaskGenerations[tn]; !found || pGen != gen {
+				allMatched = false
+				break
+			}
+		}
+		if allMatched {
+			return rec.clone(), true
+		}
+	}
+	return WakeOutcomeRecord{}, false
+}
+
 // indexContextSnapshot is a read-only view pulled by evaluators under RLock.
 type indexContextSnapshot struct {
-	present            bool
-	indexEpoch         uint64
-	ownerConflictCount int
-	turnsSinceProgress int
-	missingEvents      uint64
-	latestEvent        *contract.TurnEvent
-	latestCogito       map[string]contract.CogitoObservation
-	lastDirection      string
-	lastMaterial       materialStateKey
+	latestEvent          *contract.TurnEvent
+	latestCogito         map[string]contract.CogitoObservation
+	lastDirection        string
+	lastMaterial         materialStateKey
+	indexEpoch           uint64
+	missingEvents        uint64
+	ownerConflictCount   int
+	turnsSinceProgress   int
+	present              bool
+	priorZeroClaimOnHead bool
 }
 
 func (f *FrontierIndex) readEvalContext(swarmID string) indexContextSnapshot {
@@ -821,18 +1104,33 @@ func (f *FrontierIndex) readEvalContext(swarmID string) indexContextSnapshot {
 	if !ok {
 		return indexContextSnapshot{}
 	}
+	priorZero := false
+	for _, rec := range s.wakeOutcomes {
+		if rec.PlanHead == s.planHead && rec.LastZeroClaimNoOp && rec.ZeroClaimCount > 0 {
+			priorZero = true
+			break
+		}
+	}
 	out := indexContextSnapshot{
-		present:            true,
-		indexEpoch:         s.indexEpoch,
-		ownerConflictCount: s.ownerConflictCount,
-		turnsSinceProgress: s.turnsSinceProgress,
-		missingEvents:      s.missingEvents,
-		latestCogito:       maps.Clone(s.latestCogito),
-		lastDirection:      s.lastDirection,
-		lastMaterial:       s.lastMaterial,
+		present:              true,
+		indexEpoch:           s.indexEpoch,
+		ownerConflictCount:   s.ownerConflictCount,
+		turnsSinceProgress:   s.turnsSinceProgress,
+		missingEvents:        s.missingEvents,
+		latestCogito:         maps.Clone(s.latestCogito),
+		lastDirection:        s.lastDirection,
+		lastMaterial:         s.lastMaterial,
+		priorZeroClaimOnHead: priorZero,
 	}
 	if s.latestEvent != nil {
 		ev := *s.latestEvent
+		if s.latestEvent.Cogito != nil {
+			c := *s.latestEvent.Cogito
+			c.SplitCandidates = slices.Clone(s.latestEvent.Cogito.SplitCandidates)
+			c.EvidenceRefs = slices.Clone(s.latestEvent.Cogito.EvidenceRefs)
+			ev.Cogito = &c
+		}
+		ev.EvidenceRefs = slices.Clone(s.latestEvent.EvidenceRefs)
 		out.latestEvent = &ev
 	}
 	return out
@@ -888,7 +1186,7 @@ func (f *FrontierIndex) lookupDimensionCache(swarmID, policyVersion string, dim 
 	if !ok || entry.inputDigest != inputDigest {
 		return "", contract.DimensionDisposition{}, false
 	}
-	return entry.snapshotID, entry.disposition, true
+	return entry.snapshotID, cloneDisposition(entry.disposition), true
 }
 
 func (f *FrontierIndex) storeDimensionCache(swarmID, policyVersion, snapshotID string, digests [8]string, disps contract.EightDispositions) {
@@ -913,7 +1211,7 @@ func (f *FrontierIndex) storeDimensionCache(swarmID, policyVersion, snapshotID s
 		if digests[i] == "" {
 			continue
 		}
-		disp := items[i]
+		disp := cloneDisposition(items[i])
 		// Preserve original validated snapshot ID when already reused.
 		origSnap := snapshotID
 		if disp.ReusedFromSnapshotID != "" {
@@ -954,8 +1252,26 @@ func (f *FrontierIndex) RecordCommittedDirection(swarmID, direction string, snap
 	s.indexEpoch++
 }
 
+func cloneDisposition(d contract.DimensionDisposition) contract.DimensionDisposition {
+	cp := d
+	cp.EvidenceRefs = slices.Clone(d.EvidenceRefs)
+	cp.BlockerOverlay = d.BlockerOverlay.Clone()
+	return cp
+}
+
 func cloneBatch(b contract.DecisionBatch) contract.DecisionBatch {
 	out := b
+	out.Dispositions = contract.EightDispositions{
+		Workforce:    cloneDisposition(b.Dispositions.Workforce),
+		Graph:        cloneDisposition(b.Dispositions.Graph),
+		Progress:     cloneDisposition(b.Dispositions.Progress),
+		Resources:    cloneDisposition(b.Dispositions.Resources),
+		Models:       cloneDisposition(b.Dispositions.Models),
+		Verification: cloneDisposition(b.Dispositions.Verification),
+		Cooperation:  cloneDisposition(b.Dispositions.Cooperation),
+		Completion:   cloneDisposition(b.Dispositions.Completion),
+	}
+	out.Deliberation = b.Deliberation.Clone()
 	if len(b.Actions) > 0 {
 		out.Actions = make([]contract.Action, len(b.Actions))
 		for i, a := range b.Actions {

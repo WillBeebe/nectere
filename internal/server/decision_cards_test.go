@@ -816,3 +816,164 @@ func TestDecisionCardsHandlers_HTTPMethodsETagAuthAndLiveTurnLoop(t *testing.T) 
 		t.Fatalf("read-only endpoints must incur 0 extra inference calls, got ok=%v stats=%+v", ok, stats)
 	}
 }
+
+func TestDecisionCardsProjection_DeliberationBlockerOverlayAndStarterMemoria(t *testing.T) {
+	ctx := context.Background()
+	store, _ := buildCleanDecisionFixtures(t)
+	baseUTC := time.Date(2026, 12, 20, 12, 30, 0, 0, time.UTC)
+
+	// Record redacted Starter Memoria status into evidence.Store.
+	validDigest := strings.Repeat("a", 64)
+	validPayload := strings.Repeat("b", 64)
+	_, err := store.RecordStarterMemoriaStatus(ctx, evidence.StarterMemoriaStatus{
+		ObservedAt:           baseUTC,
+		SchemaVersion:        "nectere/starter-memoria/v1",
+		BundleVersion:        "v1",
+		Source:               "embedded-pinned",
+		LocalRoom:            "duration-v1",
+		StarterBundleSHA256:  validDigest,
+		StarterPayloadSHA256: validPayload,
+		AdvisoryMode:         "starter_active",
+		Detail:               "verified starter memoria active",
+		LocalEvidenceCount:   4,
+		RequestedPriorWeight: 12.0,
+		EffectivePriorWeight: 10.5,
+		LocalTakeoverDecay:   0.72,
+		ShiftGuardFactor:     0.95,
+		Pinned:               true,
+		Usable:               true,
+		UsedStarter:          true,
+		ShiftDecayEnabled:    true,
+		Specialists: []evidence.StarterSpecialistStatus{{
+			Specialist:           "duration",
+			AdvisoryMode:         "starter_active",
+			LocalEvidenceCount:   4,
+			RequestedPriorWeight: 12.0,
+			EffectivePriorWeight: 10.5,
+			UsedStarter:          true,
+		}},
+	})
+	if err != nil {
+		t.Fatalf("RecordStarterMemoriaStatus: %v", err)
+	}
+
+	// Build a decision carrying DeliberationSummary, BlockerOverlay alongside DispositionUnknown,
+	// and a ZeroClaimNoOp wake action with typed PairRejection (including unsafe text to verify redaction).
+	snap, batch := makeCustomTestDecision("swm-cards-ar-1", "dec-ar-1", "cogitamus-deliberative/v1", 1, "", "deliberative challenge check", baseUTC)
+	batch.Dispositions.Progress = contract.DimensionDisposition{
+		Dimension: contract.DimProgress,
+		Status:    contract.DispositionUnknown,
+		Reason:    contract.ReasonMissingEvidence,
+		Summary:   "progress unknown due to scoped coverage gap while explicit blocker observed",
+		BlockerOverlay: &contract.BlockerOverlay{
+			Blocker:            contract.BlockerPermission,
+			Reason:             contract.ReasonWaitingInput,
+			MissingFactRef:     "permission-gate-1",
+			ScopedCoverageGap:  true,
+			EventCoverageKnown: false,
+		},
+	}
+	batch.Deliberation = &contract.DeliberationSummary{
+		Depth:            2,
+		TriggeredBy:      "challenge_prior_zero_claim",
+		StoppedBecause:   "stop_converged",
+		ChallengeChanged: true,
+		Passes: []contract.DeliberationPassTrace{
+			{PassIndex: 1, QuestionKind: "propose", CandidateHash: strings.Repeat("c", 64), LatencyNs: int64(250 * time.Microsecond)},
+			{PassIndex: 2, QuestionKind: "eligibility_probe", NewEvidenceRef: "probe-zero-claim", CandidateHash: strings.Repeat("d", 64), StopReason: "stop_converged", ChangedAction: true, LatencyNs: int64(400 * time.Microsecond)},
+		},
+	}
+	batch.Actions = []contract.Action{{
+		ActionID:      "act-wake-1",
+		Kind:          contract.ActionWakeMember,
+		Dimension:     contract.DimWorkforce,
+		AuthorityMode: contract.AuthorityAutoApply,
+		Reason:        contract.ReasonOK,
+		Params:        contract.ActionParams{AssignTaskNames: []string{"t1"}, ReuseIdleCount: 1},
+	}}
+	if err := store.RecordDecision(ctx, snap, batch); err != nil {
+		t.Fatalf("RecordDecision: %v", err)
+	}
+	if err := store.RecordActionResult(ctx, contract.ActionResult{
+		DecisionID:         "dec-ar-1",
+		ActionID:           "act-wake-1",
+		Status:             contract.ApplyApplied,
+		Reason:             contract.ReasonNoChange,
+		ReceiptRef:         "assign-idle:0:noop",
+		ActualClaimedCount: contract.ClaimCountPtr(0),
+		ZeroClaimNoOp:      true,
+		RejectionReasons: []contract.PairRejection{{
+			TaskName:   "t1",
+			MemberName: "w1",
+			Reason:     contract.EligibilityRejectAgentMismatch,
+			Detail:     "worker agent mismatch",
+		}},
+		RecordedAt: baseUTC.Add(time.Second),
+	}); err != nil {
+		t.Fatalf("RecordActionResult: %v", err)
+	}
+
+	// Add a foreign swarm turn to confirm cross-swarm DeliberationMetrics isolation.
+	snapForeign, batchForeign := makeCustomTestDecision("swm-cards-foreign-2", "dec-foreign-1", "cogitamus-deliberative/v1", 1, "", "foreign check", baseUTC.Add(2*time.Second))
+	batchForeign.Deliberation = &contract.DeliberationSummary{
+		Depth:          1,
+		TriggeredBy:    "single_pass",
+		StoppedBecause: "single_pass",
+		Passes:         []contract.DeliberationPassTrace{{PassIndex: 1, QuestionKind: "propose", CandidateHash: strings.Repeat("e", 64)}},
+	}
+	if err := store.RecordDecision(ctx, snapForeign, batchForeign); err != nil {
+		t.Fatalf("RecordDecision(foreign): %v", err)
+	}
+
+	reader := NewEvidenceTurnLoopReader(store)
+	listResp, err := ProjectDecisionCardsResponse(ctx, reader, DecisionCardsQueryOpts{SwarmID: "swm-cards-ar-1"})
+	if err != nil {
+		t.Fatalf("ProjectDecisionCardsResponse: %v", err)
+	}
+	if len(listResp.Cards) != 1 {
+		t.Fatalf("expected 1 cohort card, got %d", len(listResp.Cards))
+	}
+	card := listResp.Cards[0]
+	if card.DeliberationDepth != 2 || !card.ChallengeChanged || card.Deliberation == nil || len(card.Deliberation.Passes) != 2 {
+		t.Fatalf("expected surfaced redacted deliberation on list item, got %+v", card)
+	}
+	if !card.HasBlockerOverlay || card.BlockerOverlays[contract.DimProgress] == nil || card.BlockerOverlays[contract.DimProgress].Blocker != contract.BlockerPermission {
+		t.Fatalf("expected surfaced BlockerOverlay on Progress, got %+v", card.BlockerOverlays)
+	}
+	if card.Card.Dispositions.Progress.Status != contract.DispositionUnknown || card.Card.Dispositions.Progress.BlockerOverlay == nil {
+		t.Fatalf("expected DispositionUnknown preserved alongside BlockerOverlay, got %+v", card.Card.Dispositions.Progress)
+	}
+	if card.ZeroClaimNoOpCount != 1 {
+		t.Fatalf("expected ZeroClaimNoOpCount=1, got %d", card.ZeroClaimNoOpCount)
+	}
+	if listResp.StarterMemoria == nil || !listResp.StarterMemoria.UsedStarter || listResp.StarterMemoria.StarterBundleSHA256 != validDigest {
+		t.Fatalf("expected surfaced redacted StarterMemoria on list response, got %+v", listResp.StarterMemoria)
+	}
+	if listResp.DeliberationMetrics == nil || listResp.DeliberationMetrics.DeliberationTotal != 1 || listResp.DeliberationMetrics.DeliberationChallenged != 1 {
+		t.Fatalf("expected cohort-isolated DeliberationMetrics (total=1, challenged=1), got %+v", listResp.DeliberationMetrics)
+	}
+
+	// Verify lazy detail projection surfaces Deliberation, BlockerOverlay, ZeroClaimNoOp, RejectionReasons, and StarterMemoria.
+	detResp, err := ProjectDecisionCardDetailResponse(ctx, reader, "swm-cards-ar-1", "dec-ar-1")
+	if err != nil {
+		t.Fatalf("ProjectDecisionCardDetailResponse: %v", err)
+	}
+	if detResp.Detail.Deliberation == nil || detResp.Detail.Deliberation.Depth != 2 || detResp.Detail.Deliberation.Passes[0].CandidateDigest != strings.Repeat("c", 64) {
+		t.Fatalf("detail missing redacted Deliberation: %+v", detResp.Detail.Deliberation)
+	}
+	if detResp.Detail.StarterMemoria == nil || detResp.Detail.StarterMemoria.StarterBundleSHA256 != validDigest {
+		t.Fatalf("detail missing redacted StarterMemoria: %+v", detResp.Detail.StarterMemoria)
+	}
+	if detResp.Detail.Dispositions[2].BlockerOverlay == nil || detResp.Detail.Dispositions[2].BlockerOverlay.Blocker != contract.BlockerPermission {
+		t.Fatalf("detail missing Progress BlockerOverlay: %+v", detResp.Detail.Dispositions[2])
+	}
+	if len(detResp.Detail.Actions) != 1 || !detResp.Detail.Actions[0].ZeroClaimNoOp || detResp.Detail.Actions[0].ActualClaimedCount == nil || *detResp.Detail.Actions[0].ActualClaimedCount != 0 || len(detResp.Detail.Actions[0].RejectionReasons) != 1 {
+		t.Fatalf("detail missing ZeroClaimNoOp/RejectionReasons on action: %+v", detResp.Detail.Actions)
+	}
+	if err := evidence.AuditPublicPayload(listResp); err != nil {
+		t.Fatalf("list response failed public audit: %v", err)
+	}
+	if err := evidence.AuditPublicPayload(detResp); err != nil {
+		t.Fatalf("detail response failed public audit: %v", err)
+	}
+}

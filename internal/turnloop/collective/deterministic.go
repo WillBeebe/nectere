@@ -280,6 +280,18 @@ func (e *DeterministicEvaluator) evaluate(
 		}
 	}
 
+	// Guard against speculative/settlement actions emitted by custom arbitrators
+	// while any host/scoped coverage gap exists: re-evaluate Progress with
+	// proposedSpeculativeOrSettlement=true so HasUnknown() blocks them cleanly.
+	if dispositions.Progress.Status != contract.DispositionUnknown && hasSpeculativeOrSettlementAction(actions) {
+		cov := contract.AssessScopedCoverage(snap.TriggerPhase, idxCtx.latestEvent, snap.DriverCoverage)
+		hasVerified := eventHasVerifiedProgress(idxCtx)
+		if (cov.ScopedCoverageGap || cov.GlobalCoverageGap) &&
+			(!hasVerified || hasStrictSpeculationOrSettlementAction(actions)) {
+			dispositions.Progress = e.evaluateProgressWithScope(snap, idxCtx, cov, true)
+		}
+	}
+
 	actions = e.finalizeActions(snap, actions, withinBudget, fallback || dispositions.HasUnknown())
 
 	if e.cfg.Index != nil && !fallback {
@@ -459,7 +471,9 @@ func (e *DeterministicEvaluator) applyDimensionReuse(
 	dims := contract.AllDimensions()
 	for i, d := range dims {
 		if origSnap, cached, ok := e.cfg.Index.lookupDimensionCache(swarmID, policyVer, d, digests[i]); ok {
-			if cached.Status == items[i].Status && cached.Reason == items[i].Reason && cached.LimitingDimension == items[i].LimitingDimension {
+			if cached.Status == items[i].Status && cached.Reason == items[i].Reason &&
+				cached.LimitingDimension == items[i].LimitingDimension &&
+				blockerOverlayEqual(cached.BlockerOverlay, items[i].BlockerOverlay) {
 				items[i].ReusedFromSnapshotID = origSnap
 			}
 		}
@@ -474,6 +488,37 @@ func (e *DeterministicEvaluator) applyDimensionReuse(
 		Cooperation:  items[6],
 		Completion:   items[7],
 	}
+}
+
+func blockerOverlayEqual(a, b *contract.BlockerOverlay) bool {
+	if a == nil && b == nil {
+		return true
+	}
+	if a == nil || b == nil {
+		return false
+	}
+	return *a == *b
+}
+
+func hasSpeculativeOrSettlementAction(actions []contract.Action) bool {
+	for _, a := range actions {
+		if a.Params.Speculation != nil ||
+			a.Kind == contract.ActionSplitTask ||
+			a.Kind == contract.ActionMergeTasks ||
+			a.Kind == contract.ActionProposeSettlement {
+			return true
+		}
+	}
+	return false
+}
+
+func hasStrictSpeculationOrSettlementAction(actions []contract.Action) bool {
+	for _, a := range actions {
+		if a.Params.Speculation != nil || a.Kind == contract.ActionProposeSettlement {
+			return true
+		}
+	}
+	return false
 }
 
 func computeDimensionDigests(
@@ -513,16 +558,45 @@ func computeDimensionDigests(
 		snap.PlanHead, snap.Frontier.SplitCandidates, snap.Frontier.BlockedTasks,
 		snap.Frontier.SerialFrontier, idxCtx.ownerConflictCount,
 	})
+	var evRuntime contract.RuntimeKind
+	var evRole contract.MemberRole
+	var evMissingHook bool
+	var evVerified bool
+	var evBlocker contract.BlockerKind
+	var evBlockerReason contract.ReasonCode
+	var evMissingFact string
+	if idxCtx.latestEvent != nil {
+		evRuntime = idxCtx.latestEvent.Runtime
+		evRole = idxCtx.latestEvent.MemberRole
+		evMissingHook = idxCtx.latestEvent.MissingHook
+		evVerified = idxCtx.latestEvent.Progress.HasVerifiedProgress()
+		if idxCtx.latestEvent.Cogito != nil {
+			if idxCtx.latestEvent.Cogito.Progress.HasVerifiedProgress() {
+				evVerified = true
+			}
+			evBlocker = idxCtx.latestEvent.Cogito.Blocker
+			evBlockerReason = idxCtx.latestEvent.Cogito.BlockerReason
+			evMissingFact = idxCtx.latestEvent.Cogito.MissingFactRef
+		}
+	}
 	out[2] = hashCanonical(struct {
-		Phase   contract.TurnPhase
-		Blocked []contract.BlockedTaskView
-		Active  int
-		Cov     []contract.DriverCoverageStatus
-		Stall   int
-		Missing uint64
+		Phase       contract.TurnPhase
+		Blocked     []contract.BlockedTaskView
+		Active      int
+		Cov         []contract.DriverCoverageStatus
+		Stall       int
+		Missing     uint64
+		EvRuntime   contract.RuntimeKind
+		EvRole      contract.MemberRole
+		EvMissHook  bool
+		EvVerified  bool
+		EvBlocker   contract.BlockerKind
+		EvBReason   contract.ReasonCode
+		EvMissFact  string
 	}{
 		snap.TriggerPhase, snap.Frontier.BlockedTasks, len(snap.Frontier.ActiveLeases),
 		snap.DriverCoverage, idxCtx.turnsSinceProgress, idxCtx.missingEvents,
+		evRuntime, evRole, evMissingHook, evVerified, evBlocker, evBlockerReason, evMissingFact,
 	})
 	out[3] = hashCanonical(struct {
 		Pool    contract.PoolCapacitySnapshot

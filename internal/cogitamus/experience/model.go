@@ -2,8 +2,10 @@ package experience
 
 import (
 	"os"
+	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 )
 
 // Room is deliberately distinct from the planner verification and game rooms.
@@ -25,9 +27,23 @@ func Context(readOnly bool, owned, upstream int) (int, int) {
 // Model is frozen for the life of a swarm. Training consists of updating
 // sufficient statistics, with no retained task text or network requests.
 type Model struct {
-	version string
-	cells   [9][3]int
-	total   [3]int
+	version               string
+	starter               *startermemoria.StarterBundle
+	starterDigest         string
+	starterPayloadDigest  string
+	starterVersion        string
+	starterSource         string
+	starterSchemaVersion  string
+	starterEnv            startermemoria.CompatEnv
+	starterCfg            startermemoria.BlendConfig
+	starterErr            error
+	starterReason         startermemoria.AbstainReason
+	starterNow            time.Time
+	cells                 [9][3]int
+	total                 [3]int
+	starterDisabled       bool
+	starterShiftDecay     bool
+	starterSigned         bool
 }
 
 type Forecast struct {

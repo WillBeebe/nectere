@@ -77,6 +77,8 @@ const (
 	EnvPublishBoardDecisions = "NECTERE_TURNLOOP_PUBLISH_BOARD_DECISIONS"
 	EnvAllowDisjointExchange = "NECTERE_TURNLOOP_ALLOW_DISJOINT_EXCHANGE"
 	EnvShadowMode            = "NECTERE_TURNLOOP_SHADOW_MODE"
+	EnvDisableDeliberation   = "NECTERE_TURNLOOP_DISABLE_DELIBERATION"
+	EnvStarterMemoria        = "NECTERE_STARTER_MEMORIA"
 )
 
 const (
@@ -253,6 +255,13 @@ type Config struct {
 	PublishBoardDecisions bool
 	DisableAutoHooks      bool
 
+	// Adaptive Reasoning Depth & Starter Memoria controls forwarded to TurnLoop.
+	StarterEnabled       *bool
+	ChallengeDeadline    time.Duration
+	MaxDeliberationDepth int
+	DisableDeliberation  bool
+	ProbeAllWakes        bool
+
 	// StartFaults injects deterministic pre/post-visibility startup errors in tests.
 	StartFaults *StartFaultHooks
 }
@@ -358,6 +367,18 @@ func ConfigFromEnv(opts EnvOptions) (Config, error) {
 	if err != nil {
 		return Config{}, fmt.Errorf("%w: %s: %v", ErrInvalidConfig, EnvPublishBoardDecisions, err)
 	}
+	disableDelib, err := parseOptionalBool(get(EnvDisableDeliberation))
+	if err != nil {
+		return Config{}, fmt.Errorf("%w: %s: %v", ErrInvalidConfig, EnvDisableDeliberation, err)
+	}
+	var starterEnabledPtr *bool
+	if rawStarter := get(EnvStarterMemoria); rawStarter != "" {
+		v, sErr := parseOptionalBool(rawStarter)
+		if sErr != nil {
+			return Config{}, fmt.Errorf("%w: %s: %v", ErrInvalidConfig, EnvStarterMemoria, sErr)
+		}
+		starterEnabledPtr = &v
+	}
 
 	poolID := get(EnvPoolID)
 	if poolID == "" {
@@ -445,6 +466,8 @@ func ConfigFromEnv(opts EnvOptions) (Config, error) {
 			MaxMemberSlots:         maxSlots,
 			HostOS:                 runtime.GOOS,
 			PublishBoardDecisions:  publishBoard,
+			StarterEnabled:         starterEnabledPtr,
+			DisableDeliberation:    disableDelib,
 		}, nil
 	}
 
@@ -599,6 +622,8 @@ func ConfigFromEnv(opts EnvOptions) (Config, error) {
 		ComputeConfigPath:          strings.TrimSpace(opts.ComputeConfigPath),
 		AllowDisjointExchange:      allowDisjointExchange,
 		PublishBoardDecisions:      publishBoard,
+		StarterEnabled:             starterEnabledPtr,
+		DisableDeliberation:        disableDelib,
 	}
 	return cfg, nil
 }

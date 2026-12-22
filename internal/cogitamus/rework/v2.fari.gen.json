@@ -1,0 +1,10 @@
+{
+  "package": "rework",
+  "programs": [
+    {
+      "source": "v2_policy.fari",
+      "func": "DecideV2",
+      "output": "v2_policy_gen.go"
+    }
+  ]
+}

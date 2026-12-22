@@ -21,6 +21,7 @@ var (
 	_ turnloopruntime.SwarmLister      = (*TurnLoopController)(nil)
 	_ turnloopruntime.Actuator         = (*TurnLoopController)(nil)
 	_ turnloopruntime.ActionAuthorizer = (*TurnLoopController)(nil)
+	_ contract.EligibilityProber       = (*TurnLoopController)(nil)
 )
 
 // ReadSwarmState implements turnloopruntime.StateProvider against live Manager
@@ -1063,4 +1064,409 @@ func mapDissentPolicyToRevision(raw string) revision.DissentPolicy {
 	default:
 		return revision.DissentPolicyRecord
 	}
+}
+
+// ProbeEligibility implements contract.EligibilityProber by delegating to
+// strictly read-only ProbeWakeEligibility against live Manager state.
+func (c *TurnLoopController) ProbeEligibility(
+	ctx context.Context,
+	snap contract.DecisionSnapshot,
+	taskNames []string,
+) ([]contract.CandidateEligibility, error) {
+	targets := slices.Clone(taskNames)
+	if len(targets) == 0 {
+		for _, rt := range snap.Frontier.ReadyTasks {
+			targets = append(targets, rt.TaskName)
+		}
+	}
+	return c.ProbeWakeEligibility(ctx, snap.SwarmID, targets)
+}
+
+// ProbeWakeEligibility performs a strictly read-only authoritative eligibility
+// check for taskNames against live Manager state (leases, roles, prefixes,
+// agents, capability tags, obligations, model guide, hard pins, path conflicts,
+// quota/budget/local-active caps, and dependencies) without mutating leases,
+// bumping workforceRev, or waking members.
+func (c *TurnLoopController) ProbeWakeEligibility(
+	ctx context.Context,
+	swarmID string,
+	taskNames []string,
+) ([]contract.CandidateEligibility, error) {
+	if ctx != nil && ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if c == nil || c.mgr == nil {
+		return nil, ErrTurnLoopDisabled
+	}
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return nil, err
+	}
+	defer ls.mu.Unlock()
+
+	return c.probeWakeEligibilityLocked(ls, taskNames), nil
+}
+
+// RecordWakeOutcome records a completed worker wake/assign ActionResult into
+// the composed FrontierIndex so subsequent turns can trigger targeted
+// eligibility challenges after ZeroClaimNoOp outcomes.
+func (c *TurnLoopController) RecordWakeOutcome(
+	swarmID, planHead string,
+	taskGens map[string]uint64,
+	res contract.ActionResult,
+) error {
+	if c == nil || c.svc == nil || c.svc.FrontierIndex() == nil {
+		return ErrTurnLoopDisabled
+	}
+	return c.svc.FrontierIndex().RecordWakeOutcome(swarmID, planHead, taskGens, res)
+}
+
+func (c *TurnLoopController) recordActionWakeOutcomeInIndex(swarmID string, action contract.Action, res contract.ActionResult) {
+	if c == nil || c.svc == nil || c.svc.FrontierIndex() == nil {
+		return
+	}
+	if (action.Kind != contract.ActionWakeMember && action.Kind != contract.ActionAssignMember) ||
+		action.Subject.GroupID == "reviewers-main" || len(action.Params.ReviewTaskNames) > 0 {
+		return
+	}
+	planHead := strings.TrimSpace(action.Preconditions.ExpectedPlanHead)
+	targets := slices.Clone(action.Params.AssignTaskNames)
+	if len(targets) == 0 && action.Subject.TaskName != "" {
+		targets = []string{action.Subject.TaskName}
+	}
+	gens := make(map[string]uint64, len(targets))
+	if ls, err := c.mgr.getLive(swarmID); err == nil {
+		if lErr := c.mgr.lockHydrated(ls); lErr == nil {
+			if planHead == "" {
+				planHead = strings.TrimSpace(ls.aggregate.NexumPlanHead())
+				if planHead == "" {
+					planHead = strings.TrimSpace(ls.aggregate.NexumGoalID())
+				}
+				if planHead == "" {
+					planHead = "goal-" + redactedSwarmTag(swarmID)
+				}
+			}
+			if len(targets) == 0 {
+				for _, tn := range ls.aggregate.TaskOrder() {
+					if tk := ls.aggregate.Task(tn); tk != nil && tk.Status == TaskStatusUnclaimed && tk.PlanRegistered && ls.taskDepsAndGatesReadyLocked(tk) {
+						targets = append(targets, tn)
+					}
+				}
+			}
+			for _, tn := range targets {
+				if tk := ls.aggregate.Task(tn); tk != nil {
+					gens[tn] = max(uint64(1), tk.Generation)
+				} else {
+					gens[tn] = 1
+				}
+			}
+			ls.mu.Unlock()
+		}
+	}
+	if planHead == "" {
+		return
+	}
+	_ = c.svc.FrontierIndex().RecordWakeOutcome(swarmID, planHead, gens, res)
+}
+
+func (c *TurnLoopController) probeWakeEligibilityLocked(ls *liveSwarm, requested []string) []contract.CandidateEligibility {
+	c.mu.Lock()
+	var draining map[string]bool
+	if swSt, ok := c.swarms[ls.swarmID]; ok && len(swSt.drainingMembers) > 0 {
+		draining = make(map[string]bool, len(swSt.drainingMembers))
+		for k, v := range swSt.drainingMembers {
+			if v {
+				draining[k] = true
+			}
+		}
+	}
+	c.mu.Unlock()
+
+	busy := collectBusyWorkersLocked(ls)
+	var (
+		idleWorkers           []*MemberRecord
+		allLiveWorkerPrefixes []string
+		memberNames           []string
+	)
+	for name := range ls.aggregate.Members() {
+		memberNames = append(memberNames, name)
+	}
+	slices.Sort(memberNames)
+
+	for _, name := range memberNames {
+		mem := ls.aggregate.Member(name)
+		if mem == nil || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
+			continue
+		}
+		if IsDispatchableWorkerRole(mem.Role) && mem.TaskPrefix != "" && !slices.Contains(allLiveWorkerPrefixes, mem.TaskPrefix) {
+			allLiveWorkerPrefixes = append(allLiveWorkerPrefixes, mem.TaskPrefix)
+		}
+		if mem.Role == RoleCoordinator || !IsDispatchableWorkerRole(mem.Role) {
+			continue
+		}
+		if mem.State != MemberStateWaiting || busy[name] || mem.HasLeasedTask || draining[name] {
+			continue
+		}
+		idleWorkers = append(idleWorkers, mem)
+	}
+
+	var pathEnvelope []string
+	if lin := ls.aggregate.Lineage(); lin != nil {
+		pathEnvelope = lin.PathEnvelope
+	}
+	stealEnabled := ls.aggregate.AllowPrefixStealAfterSec() > 0
+	now := c.clk.NowUTC()
+
+	// Determine target task names deterministically without duplicates.
+	candidates := requested
+	if len(candidates) == 0 {
+		for _, tn := range ls.aggregate.TaskOrder() {
+			if tk := ls.aggregate.Task(tn); tk != nil && tk.Status == TaskStatusUnclaimed && tk.PlanRegistered && ls.taskDepsAndGatesReadyLocked(tk) {
+				candidates = append(candidates, tn)
+			}
+		}
+	}
+	seen := make(map[string]bool, len(candidates))
+	orderedTasks := make([]string, 0, len(candidates))
+	for _, rawName := range candidates {
+		tn := sanitizeName(rawName)
+		if tn == "" || seen[tn] {
+			continue
+		}
+		seen[tn] = true
+		orderedTasks = append(orderedTasks, tn)
+	}
+
+	swarmInactive := !ls.active.Load() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused()
+	treeQuotaBlocked := false
+	treeQuotaDetail := ""
+	if ls.treeTracker != nil {
+		if exceeded, _ := ls.treeTracker.IsBudgetExceeded(ls.swarmID, c.mgr.usageTracker); exceeded {
+			treeQuotaBlocked = true
+			treeQuotaDetail = "tree budget exceeded"
+		} else if lim := ls.treeTracker.ConcurrentActiveLimit(); lim > 0 && ls.treeTracker.ConcurrentActiveCount() >= lim {
+			treeQuotaBlocked = true
+			treeQuotaDetail = "tree concurrent active limit reached"
+		}
+	}
+
+	out := make([]contract.CandidateEligibility, 0, len(orderedTasks))
+	for _, tn := range orderedTasks {
+		tk := ls.aggregate.Task(tn)
+		if tk == nil {
+			out = append(out, contract.CandidateEligibility{
+				TaskName:         tn,
+				TaskGen:          0,
+				RaceWonElsewhere: true,
+				RejectedPairs: []contract.PairRejection{{
+					TaskName: tn,
+					Reason:   contract.EligibilityRejectRaceWonElsewhere,
+					Detail:   "task no longer present",
+				}},
+			})
+			continue
+		}
+		ce := contract.CandidateEligibility{
+			TaskName: tk.Name,
+			TaskGen:  max(uint64(1), tk.Generation),
+		}
+		if ls.aggregate.TaskOperationToken(tk.Name) != 0 {
+			ce.RaceWonElsewhere = true
+			ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectRaceWonElsewhere,
+				Detail:   "task claim in flight",
+			})
+			out = append(out, ce)
+			continue
+		}
+		switch tk.Status {
+		case TaskStatusActive, TaskStatusReported, TaskStatusReviewed,
+			TaskStatusAccepted, TaskStatusSuperseded, TaskStatusCancelled,
+			TaskStatusSkipped, TaskStatusBypassed:
+			ce.RaceWonElsewhere = true
+			ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectRaceWonElsewhere,
+				Detail:   "task already claimed or settled",
+			})
+			out = append(out, ce)
+			continue
+		case TaskStatusWaitingDeps, TaskStatusWaitingGate, TaskStatusWaitingHold, TaskStatusBlocked:
+			ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectDependencyUnmet,
+				Detail:   "task blocked on dependencies or gate",
+			})
+			out = append(out, ce)
+			continue
+		case TaskStatusWaitingPaths:
+			ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectPathConflict,
+				Detail:   "task waiting on owned path lease",
+			})
+			out = append(out, ce)
+			continue
+		}
+		if !tk.PlanRegistered || !ls.taskDepsAndGatesReadyLocked(tk) {
+			ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectDependencyUnmet,
+				Detail:   "dependencies or accord gate unmet",
+			})
+			out = append(out, ce)
+			continue
+		}
+		if swarmInactive {
+			ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectQuotaBlocked,
+				Detail:   "swarm inactive or paused",
+			})
+			out = append(out, ce)
+			continue
+		}
+		if treeQuotaBlocked {
+			ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectQuotaBlocked,
+				Detail:   treeQuotaDetail,
+			})
+			out = append(out, ce)
+			continue
+		}
+		if len(idleWorkers) == 0 {
+			ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectNoIdleWorker,
+				Detail:   "no idle dispatchable worker available",
+			})
+			out = append(out, ce)
+			continue
+		}
+
+		taskRequiresExec := false
+		if tk.RequiredAgent != "" {
+			if reg := c.mgr.AgentRegistry(); reg != nil {
+				if desc, ok := reg.Get(tk.RequiredAgent); ok && desc.CommandSpec != nil {
+					taskRequiresExec = true
+				}
+			}
+		}
+
+		for _, mem := range idleWorkers {
+			if reason, detail := c.checkWorkerTaskEligibilityLocked(
+				ls, tk, mem, taskRequiresExec, pathEnvelope, allLiveWorkerPrefixes, stealEnabled, now,
+			); reason != "" {
+				ce.RejectedPairs = append(ce.RejectedPairs, contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: mem.Name,
+					Reason:     reason,
+					Detail:     detail,
+				})
+				continue
+			}
+			ce.EligibleWorkers = append(ce.EligibleWorkers, mem.Name)
+		}
+		out = append(out, ce)
+	}
+	return out
+}
+
+func (c *TurnLoopController) checkWorkerTaskEligibilityLocked(
+	ls *liveSwarm,
+	tk *TaskRecord,
+	mem *MemberRecord,
+	taskRequiresExec bool,
+	pathEnvelope []string,
+	allLiveWorkerPrefixes []string,
+	stealEnabled bool,
+	now time.Time,
+) (contract.EligibilityRejectionReason, string) {
+	if mem == nil || mem.Role == RoleCoordinator || !IsDispatchableWorkerRole(mem.Role) {
+		return contract.EligibilityRejectRoleMismatch, "member role not dispatchable"
+	}
+	if slices.Contains(tk.RequiredWitnesses, mem.Name) {
+		return contract.EligibilityRejectRoleMismatch, "assigned witness cannot claim task"
+	}
+	if taskRequiresExec && mem.Transport != TransportExec {
+		return contract.EligibilityRejectRoleMismatch, "task requires exec runtime"
+	}
+	if !taskRequiresExec && mem.Transport == TransportExec {
+		return contract.EligibilityRejectRoleMismatch, "exec worker cannot claim llm task"
+	}
+
+	ownPfx := sanitizeName(mem.TaskPrefix)
+	if ownPfx != "" && !strings.HasPrefix(tk.Name, ownPfx) {
+		if !(stealEnabled && c.mgr.isPrefixTaskStealableLocked(ls, tk, now)) {
+			return contract.EligibilityRejectPrefixMismatch, "worker prefix mismatch"
+		}
+	} else if ownPfx == "" && stealEnabled && len(allLiveWorkerPrefixes) > 0 {
+		hasDedicated := false
+		for _, pfx := range allLiveWorkerPrefixes {
+			if strings.HasPrefix(tk.Name, pfx) {
+				hasDedicated = true
+				break
+			}
+		}
+		if hasDedicated && !c.mgr.isPrefixTaskStealableLocked(ls, tk, now) {
+			return contract.EligibilityRejectPrefixMismatch, "task reserved for dedicated prefix pool"
+		}
+	}
+
+	if reqAgent := normalizeAgentArchetype(tk.RequiredAgent); reqAgent != "" {
+		if normalizeAgentArchetype(mem.Agent) != reqAgent {
+			return contract.EligibilityRejectAgentMismatch, "worker agent mismatch"
+		}
+	}
+
+	if len(tk.CapabilityTags) > 0 && !memberMatchesTaskSpecialty(mem, tk) {
+		return contract.EligibilityRejectCapabilityMismatch, "worker capability tag mismatch"
+	}
+	if c.mgr.checkObligationLocked(ls, mem, tk) != nil {
+		return contract.EligibilityRejectCapabilityMismatch, "obligation policy mismatch"
+	}
+	if guideTaskClaimError(mem, tk) != nil {
+		return contract.EligibilityRejectCapabilityMismatch, "model guide excludes worker"
+	}
+
+	if normTier := NormalizeCostTier(tk.CostTier); normTier != "" {
+		reqRank := CostTierRank(normTier)
+		haveRank := memberCostRank(mem)
+		if reqRank > 0 && haveRank > 0 && haveRank < reqRank {
+			if isMemberHardPinnedFromTaper(mem) {
+				return contract.EligibilityRejectPinProtected, "worker hard-pinned below task tier"
+			}
+		}
+	}
+
+	if memberUsesLocalAIMDQuota(mem) {
+		frozen := (c.mgr.bucketCtrl != nil && mem.BucketID != "" && c.mgr.bucketCtrl.IsBucketFrozen(mem.BucketID)) ||
+			(c.mgr.quotaCtrl != nil && normalizeQuotaFamily(mem.ModelFamily) != "" && c.mgr.quotaCtrl.IsFrozen(mem.ModelFamily))
+		if frozen && isMemberHardPinnedFromTaper(mem) {
+			return contract.EligibilityRejectQuotaBlocked, "pinned worker model quota frozen"
+		}
+	}
+
+	if isLocalActiveConvEligible(mem.ConversationID, mem.Transport) && c.mgr.localActive != nil {
+		if maxLoc := c.mgr.maxLocalActiveLimit(); maxLoc > 0 && c.mgr.localActive.Count() >= maxLoc {
+			return contract.EligibilityRejectQuotaBlocked, "local active conversation cap reached"
+		}
+	}
+
+	wsMode := nonEmpty(mem.WorkspaceMode, WorkspaceInherit)
+	if _, _, pErr := ValidateTaskPathsAgainstEnvelope(
+		tk.Name, tk.OwnedPaths, tk.ReadPaths, tk.ReadOnly, ls.depth, pathEnvelope, wsMode, true,
+	); pErr != nil {
+		return contract.EligibilityRejectPathConflict, "task paths outside workspace envelope"
+	}
+	if c.mgr.findOwnedPathConflictForMemberLocked(ls, tk, mem, wsMode) != nil {
+		return contract.EligibilityRejectPathConflict, "owned path conflict with active lease"
+	}
+
+	return "", ""
 }

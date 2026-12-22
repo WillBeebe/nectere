@@ -20,6 +20,7 @@ type DimensionView struct {
 	Summary              string                     `json:"summary"`
 	ReusedFromSnapshotID string                     `json:"reused_from_snapshot_id,omitempty"`
 	EvidenceRefs         []contract.EvidenceRef     `json:"evidence_refs,omitempty"`
+	BlockerOverlay       *contract.BlockerOverlay   `json:"blocker_overlay,omitempty"`
 }
 
 // ActionView is the privacy-safe operator presentation of one ordered action in
@@ -35,6 +36,9 @@ type ActionView struct {
 	StatusReason       contract.ReasonCode        `json:"status_reason,omitempty"`
 	ReceiptRef         string                     `json:"receipt_ref,omitempty"`
 	PendingLaunchCount int                        `json:"pending_launch_count,omitempty"`
+	ActualClaimedCount *int                       `json:"actual_claimed_count,omitempty"`
+	ZeroClaimNoOp      bool                       `json:"zero_claim_no_op,omitempty"`
+	RejectionReasons   []PairRejectionView        `json:"rejection_reasons,omitempty"`
 	EvidenceRefs       []contract.EvidenceRef     `json:"evidence_refs,omitempty"`
 }
 
@@ -71,10 +75,15 @@ type CardSummary struct {
 	EligibleReviews   int                   `json:"eligible_review_count"`
 	TargetActive      int                   `json:"target_active"`
 	ActionCount       int                   `json:"action_count"`
-	NoChangeReason    contract.ReasonCode   `json:"no_change_reason,omitempty"`
-	OutcomeSummary    string                `json:"outcome_summary"`
-	EvaluatedAt       time.Time             `json:"evaluated_at"`
-	Card              contract.DecisionCard `json:"card"`
+	NoChangeReason     contract.ReasonCode   `json:"no_change_reason,omitempty"`
+	OutcomeSummary     string                `json:"outcome_summary"`
+	EvaluatedAt        time.Time             `json:"evaluated_at"`
+	Card               contract.DecisionCard `json:"card"`
+	DeliberationDepth  int                   `json:"deliberation_depth,omitempty"`
+	ChallengeChanged   bool                  `json:"challenge_changed,omitempty"`
+	RevertedToRule     bool                  `json:"reverted_to_rule,omitempty"`
+	HasBlockerOverlay  bool                  `json:"has_blocker_overlay,omitempty"`
+	ZeroClaimNoOpCount int                   `json:"zero_claim_no_op_count,omitempty"`
 }
 
 // TurnDetail is the full lazy-hydrated operator view returned when selecting a
@@ -88,6 +97,8 @@ type TurnDetail struct {
 	Dispositions        [8]DimensionView      `json:"dispositions"`
 	Actions             []ActionView          `json:"actions,omitempty"`
 	Outcomes            []OutcomeView         `json:"outcomes,omitempty"`
+	Deliberation        *DeliberationView     `json:"deliberation,omitempty"`
+	StarterMemoria      *StarterMemoriaStatus `json:"starter_memoria,omitempty"`
 	NoChangeReason      contract.ReasonCode   `json:"no_change_reason,omitempty"`
 	NoChangeExplanation string                `json:"no_change_explanation,omitempty"`
 	WhyNotExpanded      string                `json:"why_not_expanded,omitempty"`
@@ -103,8 +114,9 @@ type TurnDetail struct {
 // ProjectOptions controls optional metadata when projecting a decision into a
 // DecisionCard and TurnDetail.
 type ProjectOptions struct {
-	TurnSequence uint64
-	Seq          uint64
+	StarterMemoria *StarterMemoriaStatus
+	TurnSequence   uint64
+	Seq            uint64
 }
 
 // ProjectDecision projects a validated DecisionSnapshot + DecisionBatch into a
@@ -147,6 +159,9 @@ func ProjectDecision(snap contract.DecisionSnapshot, batch contract.DecisionBatc
 			}
 		}
 
+		cleanOverlay, overlayRedacted := SanitizeBlockerOverlay(d.BlockerOverlay)
+		redactedCount += overlayRedacted
+
 		cleanDisps[i] = contract.DimensionDisposition{
 			Dimension:            d.Dimension,
 			Status:               d.Status,
@@ -155,6 +170,7 @@ func ProjectDecision(snap contract.DecisionSnapshot, batch contract.DecisionBatc
 			EvidenceRefs:         cleanRefs,
 			ReusedFromSnapshotID: cleanReuse,
 			Summary:              cleanSummary,
+			BlockerOverlay:       cleanOverlay,
 		}
 		dispViews[i] = DimensionView{
 			Dimension:            d.Dimension,
@@ -164,6 +180,7 @@ func ProjectDecision(snap contract.DecisionSnapshot, batch contract.DecisionBatc
 			Summary:              cleanSummary,
 			ReusedFromSnapshotID: cleanReuse,
 			EvidenceRefs:         cleanRefs,
+			BlockerOverlay:       cleanOverlay.Clone(),
 		}
 	}
 
@@ -294,6 +311,16 @@ func ProjectDecision(snap contract.DecisionSnapshot, batch contract.DecisionBatc
 		return TurnDetail{}, fmt.Errorf("projected decision card failed public safety validation: %w", err)
 	}
 
+	delibView, delibRedacted := SanitizeDeliberationSummary(batch.Deliberation)
+	redactedCount += delibRedacted
+
+	var starterView *StarterMemoriaStatus
+	if opts.StarterMemoria != nil {
+		cleanStarter := SanitizeStarterMemoriaStatus(*opts.StarterMemoria)
+		redactedCount += cleanStarter.RedactedFields
+		starterView = &cleanStarter
+	}
+
 	detail := TurnDetail{
 		Seq:                 opts.Seq,
 		EvaluatedAt:         batch.EvaluatedAt,
@@ -301,6 +328,8 @@ func ProjectDecision(snap contract.DecisionSnapshot, batch contract.DecisionBatc
 		Card:                card,
 		Dispositions:        dispViews,
 		Actions:             actionViews,
+		Deliberation:        delibView,
+		StarterMemoria:      starterView,
 		NoChangeReason:      batch.NoChangeReason,
 		NoChangeExplanation: noChangeExpl,
 		WhyNotExpanded:      whyNotExpanded,
@@ -452,8 +481,11 @@ func refreshOutcomeSummary(detail *TurnDetail) {
 	if detail == nil {
 		return
 	}
-	applied, pending, rejected, stale, unknown := 0, 0, 0, 0, 0
+	applied, pending, rejected, stale, unknown, zeroClaimNoOps := 0, 0, 0, 0, 0, 0
 	for _, a := range detail.Actions {
+		if a.ZeroClaimNoOp {
+			zeroClaimNoOps++
+		}
 		switch a.Status {
 		case contract.ApplyApplied:
 			applied++
@@ -498,6 +530,9 @@ func refreshOutcomeSummary(detail *TurnDetail) {
 	case pending > 0:
 		summary = fmt.Sprintf("pending dispatch receipts (%d/%d pending, %d applied); not yet %d active",
 			pending, len(detail.Actions), applied, detail.Card.TargetActive)
+	case zeroClaimNoOps > 0:
+		summary = fmt.Sprintf("dispatch settled: applied=%d rejected=%d stale=%d unknown=%d zero_claim_no_op=%d; target %d active",
+			applied, rejected, stale, unknown, zeroClaimNoOps, detail.Card.TargetActive)
 	default:
 		summary = fmt.Sprintf("dispatch settled: applied=%d rejected=%d stale=%d unknown=%d; target %d active",
 			applied, rejected, stale, unknown, detail.Card.TargetActive)
@@ -567,14 +602,23 @@ func splitTagLine(line string) (string, string) {
 
 func cloneTurnDetail(d TurnDetail) TurnDetail {
 	out := d
+	out.Card.Dispositions = cloneEightDispositions(d.Card.Dispositions)
 	out.Card.BlockerCounts = maps.Clone(d.Card.BlockerCounts)
 	out.Card.ActionSummary = slices.Clone(d.Card.ActionSummary)
 	for i := range out.Dispositions {
 		out.Dispositions[i].EvidenceRefs = slices.Clone(d.Dispositions[i].EvidenceRefs)
+		if d.Dispositions[i].BlockerOverlay != nil {
+			out.Dispositions[i].BlockerOverlay = d.Dispositions[i].BlockerOverlay.Clone()
+		}
 	}
 	out.Actions = slices.Clone(d.Actions)
 	for i := range out.Actions {
 		out.Actions[i].EvidenceRefs = slices.Clone(d.Actions[i].EvidenceRefs)
+		if d.Actions[i].ActualClaimedCount != nil {
+			v := *d.Actions[i].ActualClaimedCount
+			out.Actions[i].ActualClaimedCount = &v
+		}
+		out.Actions[i].RejectionReasons = clonePairRejectionViews(d.Actions[i].RejectionReasons)
 	}
 	out.Outcomes = slices.Clone(d.Outcomes)
 	for i := range out.Outcomes {
@@ -584,5 +628,7 @@ func cloneTurnDetail(d TurnDetail) TurnDetail {
 			out.Outcomes[i].ObservedUsage = &u
 		}
 	}
+	out.Deliberation = cloneDeliberationView(d.Deliberation)
+	out.StarterMemoria = cloneStarterMemoriaStatus(d.StarterMemoria)
 	return out
 }

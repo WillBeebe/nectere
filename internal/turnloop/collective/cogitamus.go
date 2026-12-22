@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
@@ -38,8 +39,15 @@ type CollectiveFeatures struct {
 	BlockedSiblingSwarms int     `json:"blocked_sibling_swarms"`
 	WaitingSiblingSwarms int     `json:"waiting_sibling_swarms"`
 	OldestSiblingWaitSec float64 `json:"oldest_sibling_wait_sec"`
-	TurnsSinceProgress   int     `json:"turns_since_progress"`
-	MemoriaTrustedFresh  bool    `json:"memoria_trusted_fresh"`
+	TurnsSinceProgress        int     `json:"turns_since_progress"`
+	MemoriaTrustedFresh       bool    `json:"memoria_trusted_fresh"`
+	StarterPriorMode          string  `json:"starter_prior_mode,omitempty"`
+	StarterTaperProb          float64 `json:"starter_taper_prob,omitempty"`
+	StarterWakeSuccessProb    float64 `json:"starter_wake_success_prob,omitempty"`
+	StarterLongDurationProb   float64 `json:"starter_long_duration_prob,omitempty"`
+	StarterPriorWeight        float64 `json:"starter_prior_weight,omitempty"`
+	StarterLocalEvidenceCount int     `json:"starter_local_evidence_count,omitempty"`
+	StarterPriorActive        bool    `json:"starter_prior_active,omitempty"`
 }
 
 // InferenceAdvice is the bounded advisory output returned by an in-process
@@ -129,6 +137,13 @@ func (m *LocalLinearModel) Infer(ctx context.Context, f CollectiveFeatures) (Inf
 	if f.TurnsSinceProgress >= 2 {
 		taperLogit -= 0.4
 	}
+	// Optional fail-closed advisory nudge from verified Starter Memoria
+	// taper_cache posterior. Bounded to +/-0.4 logit so it never grants
+	// authority or overrides explicit pins, cordons, or Fari safety gates.
+	if f.StarterPriorActive && !math.IsNaN(f.StarterTaperProb) && !math.IsInf(f.StarterTaperProb, 0) &&
+		f.StarterTaperProb >= 0 && f.StarterTaperProb <= 1 {
+		taperLogit += 0.8 * (f.StarterTaperProb - 0.5)
+	}
 	taperProb := sigmoid(taperLogit)
 
 	// Suppress speculative splits when pool free memory is heavily constrained.
@@ -159,26 +174,39 @@ type EvaluatorMetrics struct {
 	InferenceSuccessCount uint64 `json:"inference_success_count"`
 	FallbackCount         uint64 `json:"fallback_count"`
 	MemoriaAbstainCount   uint64 `json:"memoria_abstain_count"`
+	StarterUsedCount      uint64 `json:"starter_used_count,omitempty"`
+	StarterAbstainCount   uint64 `json:"starter_abstain_count,omitempty"`
 	ExtraProviderCalls    uint64 `json:"extra_provider_calls"`
 }
 
 // CogitamusConfig configures CogitamusEvaluator.
 type CogitamusConfig struct {
 	Config
-	Model            InferenceModel
-	MinConfidence    float64
-	InferenceTimeout time.Duration
+	Model              InferenceModel
+	StarterBundle      *startermemoria.StarterBundle
+	StarterEnv         *startermemoria.CompatEnv
+	StarterBlendConfig *startermemoria.BlendConfig
+	StarterLocalCounts StarterLocalCountsFunc
+	StarterEnabled     bool
+	MinConfidence      float64
+	InferenceTimeout   time.Duration
 }
 
 // CogitamusEvaluator implements contract.NativeLoopEvaluator combining bounded
-// in-process inference (InferenceModel) with Fari 2 policy guardrails and
-// automatic deterministic fallback whenever inference fails, times out, panics,
-// or produces invalid/low-confidence output (Revision 5 §§2, 5, 8.3).
+// in-process inference (InferenceModel) with Fari 2 policy guardrails, optional
+// fail-closed Starter Memoria advisory priors, and automatic deterministic
+// fallback whenever inference fails, times out, panics, or produces
+// invalid/low-confidence output (Revision 5 §§2, 5, 8.3).
 type CogitamusEvaluator struct {
-	det              *DeterministicEvaluator
-	model            InferenceModel
-	minConfidence    float64
-	inferenceTimeout time.Duration
+	det                *DeterministicEvaluator
+	model              InferenceModel
+	starterBundle      *startermemoria.StarterBundle
+	starterLocalCounts StarterLocalCountsFunc
+	starterEnv         startermemoria.CompatEnv
+	starterBlendCfg    startermemoria.BlendConfig
+	minConfidence      float64
+	inferenceTimeout   time.Duration
+	starterConfigured  bool
 
 	mu      sync.Mutex
 	metrics EvaluatorMetrics
@@ -199,11 +227,20 @@ func NewCogitamusEvaluator(cfg CogitamusConfig) *CogitamusEvaluator {
 	if timeout <= 0 {
 		timeout = 2 * time.Millisecond
 	}
+	env := startermemoria.DefaultCompatEnv()
+	if cfg.StarterEnv != nil {
+		env = *cfg.StarterEnv
+	}
 	return &CogitamusEvaluator{
-		det:              NewDeterministicEvaluator(baseCfg),
-		model:            model,
-		minConfidence:    minConf,
-		inferenceTimeout: timeout,
+		det:                NewDeterministicEvaluator(baseCfg),
+		model:              model,
+		starterBundle:      cloneStarterBundle(cfg.StarterBundle),
+		starterLocalCounts: cfg.StarterLocalCounts,
+		starterEnv:         env,
+		starterBlendCfg:    cloneBlendConfig(cfg.StarterBlendConfig),
+		minConfidence:      minConf,
+		inferenceTimeout:   timeout,
+		starterConfigured:  cfg.StarterBundle != nil || cfg.StarterEnabled,
 	}
 }
 
@@ -218,6 +255,19 @@ func (c *CogitamusEvaluator) Metrics() EvaluatorMetrics {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	return c.metrics
+}
+
+// EvaluateStarterAdvisory evaluates the configured Starter Memoria bundle
+// fail-closed for snap without mutating state or granting authority.
+func (c *CogitamusEvaluator) EvaluateStarterAdvisory(snap contract.DecisionSnapshot, nowUTC time.Time) StarterAdvisorySnapshot {
+	if !c.starterConfigured {
+		return StarterAdvisorySnapshot{}
+	}
+	if nowUTC.IsZero() {
+		nowUTC = snap.ObservedAt
+	}
+	idxCtx := c.det.cfg.Index.readEvalContext(snap.SwarmID)
+	return evaluateStarterBundle(c.starterBundle, c.starterEnv, c.starterBlendCfg, c.starterLocalCounts, snap, idxCtx, nowUTC)
 }
 
 // Evaluate runs bounded in-process Cogitamus inference over snap and falls back
@@ -261,6 +311,16 @@ func (c *CogitamusEvaluator) evaluate(ctx context.Context, snap contract.Decisio
 	idxCtx := c.det.cfg.Index.readEvalContext(snap.SwarmID)
 	features := extractFeatures(snap, pack, idxCtx, !abstained)
 
+	var starterAdv StarterAdvisorySnapshot
+	if c.starterConfigured {
+		if _, isBuiltinLinear := c.model.(*LocalLinearModel); isBuiltinLinear {
+			starterAdv = evaluateStarterTaperOnly(c.starterBundle, c.starterEnv, c.starterBlendCfg, c.starterLocalCounts, snap, idxCtx, nowUTC)
+		} else {
+			starterAdv = evaluateStarterBundle(c.starterBundle, c.starterEnv, c.starterBlendCfg, c.starterLocalCounts, snap, idxCtx, nowUTC)
+		}
+		applyStarterFeatures(&features, starterAdv)
+	}
+
 	advice, inferErr := c.runBoundedInference(ctx, features, trace)
 	if ctx.Err() != nil {
 		return contract.DecisionBatch{}, ctx.Err()
@@ -278,6 +338,13 @@ func (c *CogitamusEvaluator) evaluate(ctx context.Context, snap contract.Decisio
 	c.metrics.TotalEvaluations++
 	if abstained {
 		c.metrics.MemoriaAbstainCount++
+	}
+	if starterAdv.Configured {
+		if starterAdv.Active {
+			c.metrics.StarterUsedCount++
+		} else if starterAdv.Abstained {
+			c.metrics.StarterAbstainCount++
+		}
 	}
 	if degraded {
 		c.metrics.FallbackCount++

@@ -1,0 +1,159 @@
+fari 2
+
+# Evidence Critic Cogito policy (Pillar 3).
+# Strictly read-only pre-submission and pre-review advisory gating.
+# The critic NEVER accepts tasks, NEVER replaces independent witnesses,
+# NEVER invokes language models, and NEVER consumes held-out answers.
+
+set valid_verdicts "pass_advisory request_check abstain"
+set permitted_checks "run_tests run_race_tests verify_fari_codegen check_hygiene_leaks attach_build_receipt verify_receipt_signature cite_evidence_ref add_report_section verify_schema_digest verify_build"
+
+# Single-reader or aggregate fail-closed advisory gate.
+decision gate
+    input authority_mode "advisory_only"
+    input held_out_detected false
+    input fail_closed false
+    input clause_count 0
+    input risk_bps 0
+    input check_threshold_bps 4500
+    input missing_clauses 0
+    input failed_receipts 0
+
+    verdict = match authority_mode | held_out_detected | fail_closed | check_threshold_bps | risk_bps | clause_count | failed_receipts | missing_clauses
+        "advisory_only" | false | false | 0                    | _       | _   | _   | _   -> "abstain"
+        "advisory_only" | false | false | > 10000              | _       | _   | _   | _   -> "abstain"
+        "advisory_only" | false | false | > 0                  | > 10000 | _   | _   | _   -> "abstain"
+        "advisory_only" | false | false | > 0                  | _       | 0   | _   | _   -> "abstain"
+        "advisory_only" | false | false | > 0                  | _       | > 0 | > 0 | _   -> "request_check"
+        "advisory_only" | false | false | > 0                  | _       | > 0 | 0   | > 0 -> "request_check"
+        "advisory_only" | false | false | > 0                  | >= check_threshold_bps | > 0 | 0 | 0 -> "request_check"
+        "advisory_only" | false | false | > 0                  | < check_threshold_bps  | > 0 | 0 | 0 -> "pass_advisory"
+        _               | _     | _     | _                    | _       | _   | _   | _   -> "abstain"
+    end
+
+    basis = match authority_mode | held_out_detected | fail_closed | check_threshold_bps | risk_bps | clause_count | failed_receipts | missing_clauses
+        "advisory_only" | true  | _     | _                    | _       | _   | _   | _   -> "held_out_forbidden"
+        "advisory_only" | false | true  | _                    | _       | _   | _   | _   -> "abstain_fail_closed"
+        "advisory_only" | false | false | 0                    | _       | _   | _   | _   -> "invalid_threshold"
+        "advisory_only" | false | false | > 10000              | _       | _   | _   | _   -> "invalid_threshold"
+        "advisory_only" | false | false | > 0                  | > 10000 | _   | _   | _   -> "invalid_risk_bps"
+        "advisory_only" | false | false | > 0                  | _       | 0   | _   | _   -> "no_acceptance_clauses"
+        "advisory_only" | false | false | > 0                  | _       | > 0 | > 0 | _   -> "failed_verification_receipt"
+        "advisory_only" | false | false | > 0                  | _       | > 0 | 0   | > 0 -> "missing_acceptance_evidence"
+        "advisory_only" | false | false | > 0                  | >= check_threshold_bps | > 0 | 0 | 0 -> "risk_above_threshold"
+        "advisory_only" | false | false | > 0                  | < check_threshold_bps  | > 0 | 0 | 0 -> "evidence_sufficient_advisory"
+        _               | _     | _     | _                    | _       | _   | _   | _   -> "authority_boundary_violation"
+    end
+
+    out_verdict = a <say> $verdict
+    out_basis = a <say> $basis
+    serve /verdict $out_verdict
+    serve /basis $out_basis
+end
+
+# Conditional 2-of-3 panel disagreement trigger.
+# Invokes the 3rd reader ONLY on material disagreement between reader 0 and reader 1:
+#   - different verdicts (verdict_split),
+#   - identical non-abstain verdicts with risk gap >= disagree_delta_bps (material_risk_gap),
+#   - both request_check with completely disjoint check recommendations (disjoint_checks).
+# Agreement (including agreed abstention) never invokes the 3rd reader.
+decision panel_disagreement
+    input verdict_a ""
+    input verdict_b ""
+    input risk_diff_bps 0
+    input disagree_delta_bps 1500
+    input disjoint_checks false
+
+    invoke_third = match verdict_a | verdict_b | disagree_delta_bps | risk_diff_bps | disjoint_checks
+        "abstain"       | "abstain"       | _     | _                    | _     -> "false"
+        "pass_advisory" | "pass_advisory" | 0     | _                    | _     -> "false"
+        "pass_advisory" | "pass_advisory" | > 0   | >= disagree_delta_bps | _    -> "true"
+        "pass_advisory" | "pass_advisory" | > 0   | < disagree_delta_bps  | _    -> "false"
+        "request_check" | "request_check" | _     | _                    | true  -> "true"
+        "request_check" | "request_check" | 0     | _                    | false -> "false"
+        "request_check" | "request_check" | > 0   | >= disagree_delta_bps | false -> "true"
+        "request_check" | "request_check" | > 0   | < disagree_delta_bps  | false -> "false"
+        in valid_verdicts | in valid_verdicts | _ | _                    | _     -> "true"
+        _               | _               | _     | _                    | _     -> "false"
+    end
+
+    reason = match verdict_a | verdict_b | disagree_delta_bps | risk_diff_bps | disjoint_checks
+        "abstain"       | "abstain"       | _     | _                    | _     -> "agreed_abstain"
+        "pass_advisory" | "pass_advisory" | 0     | _                    | _     -> "agreed_pass"
+        "pass_advisory" | "pass_advisory" | > 0   | >= disagree_delta_bps | _    -> "material_risk_gap"
+        "pass_advisory" | "pass_advisory" | > 0   | < disagree_delta_bps  | _    -> "agreed_pass"
+        "request_check" | "request_check" | _     | _                    | true  -> "disjoint_checks"
+        "request_check" | "request_check" | 0     | _                    | false -> "agreed_check"
+        "request_check" | "request_check" | > 0   | >= disagree_delta_bps | false -> "material_risk_gap"
+        "request_check" | "request_check" | > 0   | < disagree_delta_bps  | false -> "agreed_check"
+        in valid_verdicts | in valid_verdicts | _ | _                    | _     -> "verdict_split"
+        _               | _               | _     | _                    | _     -> "invalid_verdict_fail_closed"
+    end
+
+    out_invoke = a <say> $invoke_third
+    out_basis = a <say> $reason
+    serve /invoke_third $out_invoke
+    serve /basis $out_basis
+end
+
+# Conditional 2-of-3 panel quorum settlement.
+# Two agreeing readers settle immediately. On a 3-reader vote, 2-of-3 majority wins.
+# A three-way split or invalid vote fails closed to "abstain".
+decision panel_quorum
+    input calls 0
+    input verdict_a ""
+    input verdict_b ""
+    input verdict_c ""
+
+    verdict = match calls | verdict_a | verdict_b | verdict_c
+        2 | "pass_advisory"   | "pass_advisory"   | _                 -> "pass_advisory"
+        2 | "request_check"   | "request_check"   | _                 -> "request_check"
+        2 | "abstain"         | "abstain"         | _                 -> "abstain"
+        3 | "pass_advisory"   | "pass_advisory"   | in valid_verdicts -> "pass_advisory"
+        3 | "pass_advisory"   | in valid_verdicts | "pass_advisory"   -> "pass_advisory"
+        3 | in valid_verdicts | "pass_advisory"   | "pass_advisory"   -> "pass_advisory"
+        3 | "request_check"   | "request_check"   | in valid_verdicts -> "request_check"
+        3 | "request_check"   | in valid_verdicts | "request_check"   -> "request_check"
+        3 | in valid_verdicts | "request_check"   | "request_check"   -> "request_check"
+        3 | "abstain"         | "abstain"         | in valid_verdicts -> "abstain"
+        3 | "abstain"         | in valid_verdicts | "abstain"         -> "abstain"
+        3 | in valid_verdicts | "abstain"         | "abstain"         -> "abstain"
+        _ | _                 | _                 | _                 -> "abstain"
+    end
+
+    basis = match calls | verdict_a | verdict_b | verdict_c
+        2 | "pass_advisory"   | "pass_advisory"   | _                 -> "pair_agreement"
+        2 | "request_check"   | "request_check"   | _                 -> "pair_agreement"
+        2 | "abstain"         | "abstain"         | _                 -> "pair_abstain"
+        3 | "pass_advisory"   | "pass_advisory"   | "pass_advisory"   -> "unanimous_pass"
+        3 | "request_check"   | "request_check"   | "request_check"   -> "unanimous_check"
+        3 | "abstain"         | "abstain"         | "abstain"         -> "unanimous_abstain"
+        3 | "pass_advisory"   | "pass_advisory"   | in valid_verdicts -> "majority_ab"
+        3 | "pass_advisory"   | in valid_verdicts | "pass_advisory"   -> "majority_ac"
+        3 | in valid_verdicts | "pass_advisory"   | "pass_advisory"   -> "majority_bc"
+        3 | "request_check"   | "request_check"   | in valid_verdicts -> "majority_ab"
+        3 | "request_check"   | in valid_verdicts | "request_check"   -> "majority_ac"
+        3 | in valid_verdicts | "request_check"   | "request_check"   -> "majority_bc"
+        3 | "abstain"         | "abstain"         | in valid_verdicts -> "majority_ab_abstain"
+        3 | "abstain"         | in valid_verdicts | "abstain"         -> "majority_ac_abstain"
+        3 | in valid_verdicts | "abstain"         | "abstain"         -> "majority_bc_abstain"
+        3 | in valid_verdicts | in valid_verdicts | in valid_verdicts -> "three_way_split_abstain"
+        _ | _                 | _                 | _                 -> "invalid_quorum_fail_closed"
+    end
+
+    out_verdict = a <say> $verdict
+    out_basis = a <say> $basis
+    serve /verdict $out_verdict
+    serve /basis $out_basis
+end
+
+# Explicit allowlist for permitted read-only/verification check recommendations.
+# Authority-escalating actions (accept_task, replace_witness, mutate_workspace,
+# invoke_llm, read_held_out) are unconditionally denied.
+decision check_permitted
+    input check_kind ""
+    match check_kind
+        in permitted_checks -> grant "permitted" because "read-only verification check permitted"
+        _                   -> deny because "check kind not in permitted advisory allowlist"
+    end
+end

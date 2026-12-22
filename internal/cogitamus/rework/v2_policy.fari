@@ -1,0 +1,52 @@
+fari 2
+
+# Calibrated rework risk routing policy (Rework Predictor v2).
+# Explicitly separates three pre-claim actions:
+#   - "normal": low risk, abstained/fail-closed, or invalid inputs/thresholds
+#   - "checklist": moderate risk, or high risk when effort escalation is
+#     ineligible or unneeded on low-tier read-only tasks
+#   - "checklist_and_effort": high risk on an effort-eligible task
+#
+# Inputs:
+#   risk_bps         calibrated rework probability in [0, 10000]
+#   checklist_bps    minimum basis points to recommend a checklist (default 4200)
+#   effort_bps       minimum basis points to also request higher effort (default 6800)
+#   cost_rank        pre-claim tier rank: 0=unknown, 1=trivial, 2=standard, 3=complex, 4=critical
+#   read_only        whether the task only reads files
+#   can_raise_effort whether caller/runtime permits effort escalation
+#   fail_closed      fail-closed guard (abstained/invalid/unsupported/disabled input)
+decision route
+    input risk_bps 0
+    input checklist_bps 4200
+    input effort_bps 6800
+    input cost_rank 0
+    input read_only false
+    input can_raise_effort false
+    input fail_closed false
+    action = match fail_closed | checklist_bps | effort_bps       | risk_bps        | can_raise_effort | read_only | cost_rank
+        true  | _    | _                | _                | _     | _     | _    -> "normal"
+        false | 0    | _                | _                | _     | _     | _    -> "normal"
+        false | > 0  | < checklist_bps  | _                | _     | _     | _    -> "normal"
+        false | > 0  | >= checklist_bps | > 10000          | _     | _     | _    -> "normal"
+        false | > 0  | >= checklist_bps | >= effort_bps    | true  | false | _    -> "checklist_and_effort"
+        false | > 0  | >= checklist_bps | >= effort_bps    | true  | true  | >= 3 -> "checklist_and_effort"
+        false | > 0  | >= checklist_bps | >= checklist_bps | _     | _     | _    -> "checklist"
+        _     | _    | _                | _                | _     | _     | _    -> "normal"
+    end
+    basis = match fail_closed | checklist_bps | effort_bps       | risk_bps        | can_raise_effort | read_only | cost_rank
+        true  | _    | _                | _                | _     | _     | _    -> "abstain_fail_closed"
+        false | 0    | _                | _                | _     | _     | _    -> "invalid_thresholds"
+        false | > 0  | < checklist_bps  | _                | _     | _     | _    -> "invalid_thresholds"
+        false | > 0  | >= checklist_bps | > 10000          | _     | _     | _    -> "invalid_risk_bps"
+        false | > 0  | >= checklist_bps | >= effort_bps    | true  | false | _    -> "high_risk_mutating_escalate"
+        false | > 0  | >= checklist_bps | >= effort_bps    | true  | true  | >= 3 -> "high_risk_complex_readonly_escalate"
+        false | > 0  | >= checklist_bps | >= effort_bps    | false | _     | _    -> "high_risk_effort_ineligible_checklist"
+        false | > 0  | >= checklist_bps | >= effort_bps    | true  | true  | < 3  -> "high_risk_simple_readonly_checklist"
+        false | > 0  | >= checklist_bps | >= checklist_bps | _     | _     | _    -> "moderate_risk_checklist"
+        _     | _    | _                | _                | _     | _     | _    -> "low_risk_normal"
+    end
+    act = a <say> $action
+    why = a <say> $basis
+    serve /action $act
+    serve /basis $why
+end

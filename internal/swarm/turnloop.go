@@ -18,6 +18,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
@@ -137,21 +139,31 @@ type TurnLoopConfig struct {
 	ActorRole contract.MemberRole
 
 	// Optional Package B/C/D/E/H overrides forwarded directly into i_loop.
-	ContentionPolicy    *contract.ContentionPolicy
-	CogitoEvaluator     contract.CogitoEvaluator
-	Coverage            *cogito.CoverageRegistry
-	Evaluator           contract.NativeLoopEvaluator
-	WorkforceArbitrator contract.WorkforceArbitrator
-	GraphValidator      contract.GraphMutationValidator
-	InferenceModel      collective.InferenceModel
-	Evidence            *evidence.Store
-	Authorizer          turnloopruntime.ActionAuthorizer
-	PolicyVersion       string
-	MinConfidence       float64
-	InferenceTimeout    time.Duration
-	MaxRebases          int
-	DisableCoalescing   bool
-	OnGap               func(ctx context.Context, notice cogito.GapNotice)
+	ContentionPolicy     *contract.ContentionPolicy
+	CogitoEvaluator      contract.CogitoEvaluator
+	Coverage             *cogito.CoverageRegistry
+	Evaluator            contract.NativeLoopEvaluator
+	EligibilityProber    contract.EligibilityProber
+	WorkforceArbitrator  contract.WorkforceArbitrator
+	GraphValidator       contract.GraphMutationValidator
+	InferenceModel       collective.InferenceModel
+	Evidence             *evidence.Store
+	Authorizer           turnloopruntime.ActionAuthorizer
+	StarterBundle        *startermemoria.StarterBundle
+	StarterEnv           *startermemoria.CompatEnv
+	StarterBlendConfig   *startermemoria.BlendConfig
+	StarterLocalCounts   collective.StarterLocalCountsFunc
+	StarterEnabled       *bool
+	PolicyVersion        string
+	MinConfidence        float64
+	InferenceTimeout     time.Duration
+	ChallengeDeadline    time.Duration
+	MaxDeliberationDepth int
+	MaxRebases           int
+	DisableCoalescing    bool
+	DisableDeliberation  bool
+	ProbeAllWakes        bool
+	OnGap                func(ctx context.Context, notice cogito.GapNotice)
 
 	// OnDecision receives a redacted, public-safe evidence.TurnDetail after each
 	// committed decision so internal/server can push SSE updates to AuxPane
@@ -332,30 +344,57 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		rtFaults = normCfg.Faults.Runtime
 	}
 
+	prober := normCfg.EligibilityProber
+	if prober == nil {
+		prober = ctrl
+	}
+	starterOn := starterMemoriaEnabled()
+	if normCfg.StarterEnabled != nil {
+		starterOn = *normCfg.StarterEnabled
+	}
+	starterBundle := normCfg.StarterBundle
+	if starterOn && starterBundle == nil {
+		if m.memory != nil && m.memory.starterBundle != nil {
+			starterBundle = m.memory.starterBundle
+		} else if b, bErr := startermemoria.LoadEmbeddedStarterBundle(); bErr == nil {
+			starterBundle = b
+		}
+	}
+
 	svc, err := turnloopruntime.OpenService(ctx, turnloopruntime.Config{
-		DBPath:              normCfg.DBPath,
-		StateProvider:       ctrl,
-		Actuator:            ctrl,
-		SwarmLister:         ctrl,
-		PoolOwner:           normCfg.PoolOwner,
-		Clock:               normCfg.Clock,
-		ActorRole:           normCfg.ActorRole,
-		ContentionPolicy:    normCfg.ContentionPolicy,
-		CogitoEvaluator:     normCfg.CogitoEvaluator,
-		Coverage:            normCfg.Coverage,
-		Evaluator:           normCfg.Evaluator,
-		WorkforceArbitrator: normCfg.WorkforceArbitrator,
-		GraphValidator:      normCfg.GraphValidator,
-		InferenceModel:      normCfg.InferenceModel,
-		Evidence:            normCfg.Evidence,
-		Authorizer:          ctrl,
-		PolicyVersion:       normCfg.PolicyVersion,
-		MinConfidence:       normCfg.MinConfidence,
-		InferenceTimeout:    normCfg.InferenceTimeout,
-		MaxRebases:          normCfg.MaxRebases,
-		DisableCoalescing:   normCfg.DisableCoalescing,
-		OnGap:               normCfg.OnGap,
-		Faults:              rtFaults,
+		DBPath:               normCfg.DBPath,
+		StateProvider:        ctrl,
+		Actuator:             ctrl,
+		SwarmLister:          ctrl,
+		PoolOwner:            normCfg.PoolOwner,
+		Clock:                normCfg.Clock,
+		ActorRole:            normCfg.ActorRole,
+		ContentionPolicy:     normCfg.ContentionPolicy,
+		CogitoEvaluator:      normCfg.CogitoEvaluator,
+		Coverage:             normCfg.Coverage,
+		Evaluator:            normCfg.Evaluator,
+		EligibilityProber:    prober,
+		WorkforceArbitrator:  normCfg.WorkforceArbitrator,
+		GraphValidator:       normCfg.GraphValidator,
+		InferenceModel:       normCfg.InferenceModel,
+		Evidence:             normCfg.Evidence,
+		Authorizer:           ctrl,
+		StarterBundle:        starterBundle,
+		StarterEnv:           normCfg.StarterEnv,
+		StarterBlendConfig:   normCfg.StarterBlendConfig,
+		StarterLocalCounts:   normCfg.StarterLocalCounts,
+		StarterEnabled:       starterOn,
+		PolicyVersion:        normCfg.PolicyVersion,
+		MinConfidence:        normCfg.MinConfidence,
+		InferenceTimeout:     normCfg.InferenceTimeout,
+		ChallengeDeadline:    normCfg.ChallengeDeadline,
+		MaxDeliberationDepth: normCfg.MaxDeliberationDepth,
+		DisableDeliberation:  normCfg.DisableDeliberation,
+		ProbeAllWakes:        normCfg.ProbeAllWakes,
+		MaxRebases:           normCfg.MaxRebases,
+		DisableCoalescing:    normCfg.DisableCoalescing,
+		OnGap:                normCfg.OnGap,
+		Faults:               rtFaults,
 	})
 	if err != nil {
 		ingestCancel()
@@ -363,6 +402,10 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		return nil, fmt.Errorf("open turnloop runtime service: %w", err)
 	}
 	ctrl.svc = svc
+	if evStore := svc.Evidence(); evStore != nil {
+		st := buildStarterMemoriaStatusForEvidence(starterOn, starterBundle, nil, experience.DualPin{}, normCfg.Clock.NowUTC())
+		_, _ = evStore.RecordStarterMemoriaStatus(ctx, st)
+	}
 
 	if !m.turnLoop.CompareAndSwap(nil, ctrl) {
 		ingestCancel()

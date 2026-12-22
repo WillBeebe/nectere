@@ -131,6 +131,33 @@ func (o CogitoObservation) Validate() error {
 	return nil
 }
 
+// HasBlocker reports whether o carries an explicit non-none local blocker.
+func (o CogitoObservation) HasBlocker() bool {
+	return o.Blocker != "" && o.Blocker != BlockerNone
+}
+
+// ToBlockerOverlay projects o's explicit local blocker into a BlockerOverlay
+// annotated with scoped coverage flags, returning nil when no blocker is set.
+func (o CogitoObservation) ToBlockerOverlay(fallbackReason ReasonCode, scopedCoverageGap, eventCoverageKnown bool) *BlockerOverlay {
+	if !o.HasBlocker() || !o.Blocker.Valid() {
+		return nil
+	}
+	reason := o.BlockerReason
+	if !reason.Valid() {
+		reason = fallbackReason
+	}
+	if !reason.Valid() {
+		reason = ReasonMissingEvidence
+	}
+	return &BlockerOverlay{
+		Blocker:            o.Blocker,
+		Reason:             reason,
+		MissingFactRef:     o.MissingFactRef,
+		ScopedCoverageGap:  scopedCoverageGap,
+		EventCoverageKnown: eventCoverageKnown,
+	}
+}
+
 // TurnDedupeKey uniquely identifies an event emission for idempotent
 // deduplication by source and event ID (Revision 5 §5).
 type TurnDedupeKey struct {

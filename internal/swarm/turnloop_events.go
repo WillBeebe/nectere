@@ -893,6 +893,13 @@ func (m *Manager) onTurnLoopWorkReported(swarmID, memberName string, task *TaskR
 		})
 	}
 
+	if criticRes, ok := m.evaluateWorkReportCriticAdvisory(ctx, swarmID, task, outcome); ok {
+		refs = append(refs, contract.EvidenceRef{
+			Kind:  "evidence_critic",
+			RefID: fmt.Sprintf("critic-%s-%s-r%d-m%d", sanitizeTurnLoopToken(string(criticRes.Stage), 14), sanitizeTurnLoopToken(string(criticRes.Verdict), 14), criticRes.ReaderCalls, criticRes.MissingCount),
+		})
+	}
+
 	// Reporting a task releases the worker's active slot if it was draining.
 	ctrl.clearDrainingIfIdle(swarmID, memberName)
 

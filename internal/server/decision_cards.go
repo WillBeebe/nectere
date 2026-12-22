@@ -34,6 +34,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"net/http"
 	"slices"
 	"strings"
@@ -130,15 +131,32 @@ func (r *evidenceStoreTurnLoopReader) TurnLoopTimeline(sinceSeq uint64, limit in
 
 // DecisionCardListItem extends evidence.CardSummary with explicit UI badges so
 // AuxPane can render unknown vs zero states, blocker totals, "why not expanded"
-// answers, and the Revision 5 §8.2 card text without eager extra round-trips.
+// answers, redacted adaptive deliberation traces, explicit blocker overlays,
+// and the Revision 5 §8.2 card text without eager extra round-trips.
 type DecisionCardListItem struct {
 	evidence.CardSummary
-	HasUnknownChecks  bool                 `json:"has_unknown_checks,omitempty"`
-	UnknownDimensions []contract.Dimension `json:"unknown_dimensions,omitempty"`
-	BlockedDimensions []contract.Dimension `json:"blocked_dimensions,omitempty"`
-	TotalBlockers     int                  `json:"total_blockers"`
-	WhyNotExpanded    string               `json:"why_not_expanded,omitempty"`
-	RenderedText      string               `json:"rendered_text,omitempty"`
+	HasUnknownChecks  bool                                        `json:"has_unknown_checks,omitempty"`
+	UnknownDimensions []contract.Dimension                        `json:"unknown_dimensions,omitempty"`
+	BlockedDimensions []contract.Dimension                        `json:"blocked_dimensions,omitempty"`
+	TotalBlockers     int                                         `json:"total_blockers"`
+	WhyNotExpanded    string                                      `json:"why_not_expanded,omitempty"`
+	RenderedText      string                                      `json:"rendered_text,omitempty"`
+	Deliberation      *evidence.DeliberationView                  `json:"deliberation,omitempty"`
+	BlockerOverlays   map[contract.Dimension]*contract.BlockerOverlay `json:"blocker_overlays,omitempty"`
+}
+
+// DecisionDeliberationMetricsView surfaces redacted adaptive reasoning depth,
+// blocker-overlay, and zero-claim wake telemetry without leaking raw IDs,
+// paths, or cross-swarm data. Pointer-containing fields precede scalar fields.
+type DecisionDeliberationMetricsView struct {
+	BlockerOverlaysByKind      map[contract.BlockerKind]uint64                `json:"blocker_overlays_by_kind,omitempty"`
+	EligibilityRejections      map[contract.EligibilityRejectionReason]uint64 `json:"eligibility_rejections,omitempty"`
+	DeliberationTotal          uint64                                         `json:"deliberation_total"`
+	DeliberationChallenged     uint64                                         `json:"deliberation_challenged"`
+	DeliberationChallengeChgd  uint64                                         `json:"deliberation_challenge_changed"`
+	DeliberationRevertedToRule uint64                                         `json:"deliberation_reverted_to_rule"`
+	BlockerOverlayCount        uint64                                         `json:"blocker_overlay_count"`
+	ZeroClaimNoOps             uint64                                         `json:"zero_claim_no_ops"`
 }
 
 // DecisionMissedParallelismView separates exact missed task-seconds, bounded
@@ -213,11 +231,13 @@ type DecisionCardsResponse struct {
 	LatestCard        *DecisionCardListItem          `json:"latest_card,omitempty"`
 	Cards             []DecisionCardListItem         `json:"cards"`
 	Timeline          []evidence.TimelinePoint       `json:"timeline"`
-	MissedParallelism *DecisionMissedParallelismView `json:"missed_parallelism,omitempty"`
-	Pool              *DecisionPoolSummaryView       `json:"pool,omitempty"`
-	CoverageGaps      []DecisionRuntimeGapView       `json:"coverage_gaps,omitempty"`
-	ForecastsExcluded uint64                         `json:"forecasts_excluded,omitempty"`
-	HeldOutExcluded   uint64                         `json:"held_out_excluded,omitempty"`
+	MissedParallelism   *DecisionMissedParallelismView   `json:"missed_parallelism,omitempty"`
+	Pool                *DecisionPoolSummaryView         `json:"pool,omitempty"`
+	StarterMemoria      *evidence.StarterMemoriaStatus   `json:"starter_memoria,omitempty"`
+	DeliberationMetrics *DecisionDeliberationMetricsView `json:"deliberation_metrics,omitempty"`
+	CoverageGaps        []DecisionRuntimeGapView         `json:"coverage_gaps,omitempty"`
+	ForecastsExcluded   uint64                           `json:"forecasts_excluded,omitempty"`
+	HeldOutExcluded     uint64                           `json:"held_out_excluded,omitempty"`
 }
 
 // DecisionCardDetailResponse is the lazy-hydrated detail payload for one turn.
@@ -323,6 +343,7 @@ func projectDecisionCardsWithHooks(ctx context.Context, reader TurnLoopReader, o
 		hasForeignTurns         bool
 		cohortRetainedCount     int
 		cohortForecastsExcluded uint64
+		latestCohortStarter     *evidence.StarterMemoriaStatus
 		cohortAllCards          = make([]DecisionCardListItem, 0, len(allRetainedRaw))
 		filteredCards           = make([]DecisionCardListItem, 0, len(allRetainedRaw))
 		timelinePts             = make([]evidence.TimelinePoint, 0, len(allRetainedRaw))
@@ -339,6 +360,10 @@ func projectDecisionCardsWithHooks(ctx context.Context, reader TurnLoopReader, o
 		}
 		cohortRetainedCount++
 		cohortAllCards = append(cohortAllCards, item)
+		if detOK && det.StarterMemoria != nil {
+			cleanSt := evidence.SanitizeStarterMemoriaStatus(*det.StarterMemoria)
+			latestCohortStarter = &cleanSt
+		}
 		if detOK && det.ForecastsExcluded > 0 {
 			cohortForecastsExcluded += uint64(det.ForecastsExcluded)
 		}
@@ -432,6 +457,12 @@ func projectDecisionCardsWithHooks(ctx context.Context, reader TurnLoopReader, o
 	resp.Timeline = nonNilSlice(timelinePts)
 	resp.Pool = projectPoolSummaryView(overview.Pool)
 	resp.CoverageGaps = sanitizeCoverageMatrix(covMatrix, overview.Metrics.RuntimeCoverage)
+	if latestCohortStarter != nil {
+		resp.StarterMemoria = latestCohortStarter
+	} else if overview.Memoria.StarterMemoria != nil {
+		cleanSt := evidence.SanitizeStarterMemoriaStatus(*overview.Memoria.StarterMemoria)
+		resp.StarterMemoria = &cleanSt
+	}
 	if hasForeignTurns && cohortRetainedCount == 0 {
 		resp.DeltaTruncated = false
 		resp.TimelineTruncated = false
@@ -444,11 +475,13 @@ func projectDecisionCardsWithHooks(ctx context.Context, reader TurnLoopReader, o
 		resp.ForecastsExcluded = cohortForecastsExcluded
 		resp.HeldOutExcluded = 0
 		resp.MissedParallelism = projectMissedParallelismViewForCohort(overview.MissedParallelism, cohort, true, true)
+		resp.DeliberationMetrics = deriveCohortDeliberationMetrics(cohortAllCards)
 	} else {
 		resp.EvictedTurnCount = overview.EvictedTurnCount
 		resp.ForecastsExcluded = max(cohortForecastsExcluded, overview.Memoria.ForecastsRejected)
 		resp.HeldOutExcluded = overview.Memoria.HeldOutExcluded
 		resp.MissedParallelism = projectMissedParallelismView(overview.MissedParallelism)
+		resp.DeliberationMetrics = projectDeliberationMetricsView(overview.Metrics, cohortAllCards)
 	}
 
 	// === VISIBILITY BOUNDARY GATE ===
@@ -651,6 +684,8 @@ func sanitizeCardListItemFromDetail(raw evidence.CardSummary, det evidence.TurnD
 	var (
 		whyNotExpanded string
 		renderedText   string
+		cleanDelib     *evidence.DeliberationView
+		detZeroNoOps   int
 	)
 	if detOK {
 		if det.WhyNotExpanded != "" {
@@ -659,10 +694,47 @@ func sanitizeCardListItemFromDetail(raw evidence.CardSummary, det evidence.TurnD
 		if det.RenderedText != "" {
 			renderedText = sanitizeMultiLineCardText(det.RenderedText)
 		}
+		if det.Deliberation != nil {
+			cleanDelib = sanitizeDeliberationView(det.Deliberation)
+		}
+		for _, a := range det.Actions {
+			if a.ZeroClaimNoOp || (a.ActualClaimedCount != nil && *a.ActualClaimedCount == 0) {
+				detZeroNoOps++
+			}
+		}
 	}
 	if renderedText == "" {
 		renderedText = sanitizeMultiLineCardText(evidence.RenderCardText(cleanCard))
 	}
+
+	overlays := extractBlockerOverlays(cleanCard.Dispositions)
+	if detOK {
+		for _, dv := range det.Dispositions {
+			if dv.BlockerOverlay != nil {
+				if cleanOv, _ := evidence.SanitizeBlockerOverlay(dv.BlockerOverlay); cleanOv != nil {
+					if overlays == nil {
+						overlays = make(map[contract.Dimension]*contract.BlockerOverlay)
+					}
+					if _, exists := overlays[dv.Dimension]; !exists {
+						overlays[dv.Dimension] = cleanOv
+					}
+				}
+			}
+		}
+	}
+
+	delibDepth := raw.DeliberationDepth
+	challengeChanged := raw.ChallengeChanged
+	revertedToRule := raw.RevertedToRule
+	if cleanDelib != nil {
+		if cleanDelib.Depth > delibDepth {
+			delibDepth = cleanDelib.Depth
+		}
+		challengeChanged = challengeChanged || cleanDelib.ChallengeChanged
+		revertedToRule = revertedToRule || cleanDelib.RevertedToRule
+	}
+	hasOverlay := raw.HasBlockerOverlay || len(overlays) > 0
+	zeroNoOps := max(raw.ZeroClaimNoOpCount, detZeroNoOps)
 
 	totalBlockers := 0
 	for _, cnt := range cleanCard.BlockerCounts {
@@ -673,24 +745,29 @@ func sanitizeCardListItemFromDetail(raw evidence.CardSummary, det evidence.TurnD
 
 	outcomeSum, _ := evidence.SanitizePublicText(raw.OutcomeSummary, cleanCard.OutcomeSummary)
 	summary := evidence.CardSummary{
-		Seq:               raw.Seq,
-		DecisionID:        cleanCard.DecisionID,
-		TurnSequence:      raw.TurnSequence,
-		Phase:             raw.Phase,
-		PolicyVersion:     cleanCard.PolicyVersion,
-		Fallback:          raw.Fallback,
-		Active:            cleanCard.Workforce.Active,
-		PendingLaunches:   cleanCard.Workforce.Starting,
-		Draining:          cleanCard.Workforce.Draining,
-		AdditionalOpening: cleanCard.Workforce.AdditionalOpenings,
-		ReadyWorkCount:    cleanCard.ReadyWorkCount,
-		EligibleReviews:   cleanCard.EligibleReviewCount,
-		TargetActive:      cleanCard.TargetActive,
-		ActionCount:       raw.ActionCount,
-		NoChangeReason:    raw.NoChangeReason,
-		OutcomeSummary:    outcomeSum,
-		EvaluatedAt:       raw.EvaluatedAt,
-		Card:              cleanCard,
+		Seq:                raw.Seq,
+		DecisionID:         cleanCard.DecisionID,
+		TurnSequence:       raw.TurnSequence,
+		Phase:              raw.Phase,
+		PolicyVersion:      cleanCard.PolicyVersion,
+		Fallback:           raw.Fallback,
+		Active:             cleanCard.Workforce.Active,
+		PendingLaunches:    cleanCard.Workforce.Starting,
+		Draining:           cleanCard.Workforce.Draining,
+		AdditionalOpening:  cleanCard.Workforce.AdditionalOpenings,
+		ReadyWorkCount:     cleanCard.ReadyWorkCount,
+		EligibleReviews:    cleanCard.EligibleReviewCount,
+		TargetActive:       cleanCard.TargetActive,
+		ActionCount:        raw.ActionCount,
+		NoChangeReason:     raw.NoChangeReason,
+		OutcomeSummary:     outcomeSum,
+		EvaluatedAt:        raw.EvaluatedAt,
+		Card:               cleanCard,
+		DeliberationDepth:  delibDepth,
+		ChallengeChanged:   challengeChanged,
+		RevertedToRule:     revertedToRule,
+		HasBlockerOverlay:  hasOverlay,
+		ZeroClaimNoOpCount: zeroNoOps,
 	}
 
 	return DecisionCardListItem{
@@ -701,6 +778,8 @@ func sanitizeCardListItemFromDetail(raw evidence.CardSummary, det evidence.TurnD
 		TotalBlockers:     totalBlockers,
 		WhyNotExpanded:    whyNotExpanded,
 		RenderedText:      renderedText,
+		Deliberation:      cleanDelib,
+		BlockerOverlays:   overlays,
 	}, nil
 }
 
@@ -737,6 +816,10 @@ func sanitizeTurnDetail(raw evidence.TurnDetail, cohort string) (evidence.TurnDe
 		if dv.ReusedFromSnapshotID != "" {
 			reuse = evidence.SanitizeMetricLabel(dv.ReusedFromSnapshotID)
 		}
+		cleanOverlay, _ := evidence.SanitizeBlockerOverlay(dv.BlockerOverlay)
+		if cleanOverlay == nil {
+			cleanOverlay = cleanCard.Dispositions.Slice()[i].BlockerOverlay.Clone()
+		}
 		disps[i] = evidence.DimensionView{
 			Dimension:            dv.Dimension,
 			Status:               dv.Status,
@@ -745,6 +828,7 @@ func sanitizeTurnDetail(raw evidence.TurnDetail, cohort string) (evidence.TurnDe
 			Summary:              cleanSum,
 			ReusedFromSnapshotID: reuse,
 			EvidenceRefs:         refs,
+			BlockerOverlay:       cleanOverlay,
 		}
 	}
 
@@ -768,6 +852,12 @@ func sanitizeTurnDetail(raw evidence.TurnDetail, cohort string) (evidence.TurnDe
 		if a.ReceiptRef != "" {
 			recRef = evidence.SanitizeMetricLabel(a.ReceiptRef)
 		}
+		var claimedPtr *int
+		if a.ActualClaimedCount != nil {
+			v := max(0, *a.ActualClaimedCount)
+			claimedPtr = &v
+		}
+		cleanRejs := sanitizePairRejectionViews(a.RejectionReasons)
 		actions = append(actions, evidence.ActionView{
 			ActionID:           actID,
 			Kind:               a.Kind,
@@ -779,6 +869,9 @@ func sanitizeTurnDetail(raw evidence.TurnDetail, cohort string) (evidence.TurnDe
 			StatusReason:       a.StatusReason,
 			ReceiptRef:         recRef,
 			PendingLaunchCount: a.PendingLaunchCount,
+			ActualClaimedCount: claimedPtr,
+			ZeroClaimNoOp:      a.ZeroClaimNoOp,
+			RejectionReasons:   cleanRejs,
 			EvidenceRefs:       refs,
 		})
 	}
@@ -828,6 +921,13 @@ func sanitizeTurnDetail(raw evidence.TurnDetail, cohort string) (evidence.TurnDe
 		rendered = sanitizeMultiLineCardText(evidence.RenderCardText(cleanCard))
 	}
 
+	var cleanStarter *evidence.StarterMemoriaStatus
+	if raw.StarterMemoria != nil {
+		st := evidence.SanitizeStarterMemoriaStatus(*raw.StarterMemoria)
+		cleanStarter = &st
+	}
+	cleanDelib := sanitizeDeliberationView(raw.Deliberation)
+
 	out := evidence.TurnDetail{
 		Seq:                 raw.Seq,
 		EvaluatedAt:         raw.EvaluatedAt,
@@ -836,6 +936,8 @@ func sanitizeTurnDetail(raw evidence.TurnDetail, cohort string) (evidence.TurnDe
 		Dispositions:        disps,
 		Actions:             actions,
 		Outcomes:            outcomes,
+		Deliberation:        cleanDelib,
+		StarterMemoria:      cleanStarter,
 		NoChangeReason:      raw.NoChangeReason,
 		NoChangeExplanation: noChangeExpl,
 		WhyNotExpanded:      whyNot,
@@ -876,6 +978,7 @@ func sanitizeDecisionCard(raw contract.DecisionCard) (contract.DecisionCard, []c
 		if d.ReusedFromSnapshotID != "" {
 			reuse = evidence.SanitizeMetricLabel(d.ReusedFromSnapshotID)
 		}
+		cleanOverlay, _ := evidence.SanitizeBlockerOverlay(d.BlockerOverlay)
 		cleanDisps[i] = contract.DimensionDisposition{
 			Dimension:            d.Dimension,
 			Status:               d.Status,
@@ -884,6 +987,7 @@ func sanitizeDecisionCard(raw contract.DecisionCard) (contract.DecisionCard, []c
 			EvidenceRefs:         refs,
 			ReusedFromSnapshotID: reuse,
 			Summary:              cleanSum,
+			BlockerOverlay:       cleanOverlay,
 		}
 		if d.Status == contract.DispositionUnknown {
 			unknownDims = append(unknownDims, d.Dimension)
@@ -1096,7 +1200,195 @@ func cloneCardListItem(item DecisionCardListItem) DecisionCardListItem {
 	out.BlockedDimensions = slices.Clone(item.BlockedDimensions)
 	out.Card.BlockerCounts = maps.Clone(item.Card.BlockerCounts)
 	out.Card.ActionSummary = slices.Clone(item.Card.ActionSummary)
+	if item.Deliberation != nil {
+		cp := *item.Deliberation
+		if item.Deliberation.Passes != nil {
+			cp.Passes = slices.Clone(item.Deliberation.Passes)
+		}
+		out.Deliberation = &cp
+	}
+	if len(item.BlockerOverlays) > 0 {
+		out.BlockerOverlays = make(map[contract.Dimension]*contract.BlockerOverlay, len(item.BlockerOverlays))
+		for k, v := range item.BlockerOverlays {
+			out.BlockerOverlays[k] = v.Clone()
+		}
+	}
 	return out
+}
+
+func extractBlockerOverlays(disps contract.EightDispositions) map[contract.Dimension]*contract.BlockerOverlay {
+	var overlays map[contract.Dimension]*contract.BlockerOverlay
+	for _, d := range disps.Slice() {
+		if d.BlockerOverlay == nil {
+			continue
+		}
+		if cleanOv, _ := evidence.SanitizeBlockerOverlay(d.BlockerOverlay); cleanOv != nil {
+			if overlays == nil {
+				overlays = make(map[contract.Dimension]*contract.BlockerOverlay)
+			}
+			overlays[d.Dimension] = cleanOv
+		}
+	}
+	return overlays
+}
+
+func sanitizeDeliberationView(raw *evidence.DeliberationView) *evidence.DeliberationView {
+	if raw == nil {
+		return nil
+	}
+	trig, _ := evidence.SanitizePublicText(raw.TriggeredBy, "")
+	stopped, _ := evidence.SanitizePublicText(raw.StoppedBecause, "")
+	out := &evidence.DeliberationView{
+		TriggeredBy:      trig,
+		StoppedBecause:   stopped,
+		Depth:            max(0, raw.Depth),
+		TruncatedPasses:  max(0, raw.TruncatedPasses),
+		RevertedToRule:   raw.RevertedToRule,
+		ChallengeChanged: raw.ChallengeChanged,
+	}
+	if len(raw.Passes) > 0 {
+		limit := len(raw.Passes)
+		if limit > evidence.MaxProjectedDeliberationPasses {
+			out.TruncatedPasses += limit - evidence.MaxProjectedDeliberationPasses
+			limit = evidence.MaxProjectedDeliberationPasses
+		}
+		passes := make([]evidence.DeliberationPassView, 0, limit)
+		for _, p := range raw.Passes[:limit] {
+			evRef := ""
+			if p.NewEvidenceRef != "" {
+				evRef = evidence.SanitizeMetricLabel(p.NewEvidenceRef)
+			}
+			candDigest := ""
+			if p.CandidateDigest != "" {
+				trimmed := strings.TrimSpace(p.CandidateDigest)
+				if isLowerHexDigest64(trimmed) {
+					candDigest = trimmed
+				} else {
+					candDigest = evidence.SanitizeMetricLabel(trimmed)
+				}
+			}
+			stopReason := ""
+			if p.StopReason != "" {
+				stopReason = evidence.SanitizeMetricLabel(p.StopReason)
+			}
+			latMs := p.LatencyMs
+			if math.IsNaN(latMs) || math.IsInf(latMs, 0) || latMs < 0 {
+				latMs = 0
+			}
+			passes = append(passes, evidence.DeliberationPassView{
+				QuestionKind:    evidence.SanitizeMetricLabel(p.QuestionKind),
+				NewEvidenceRef:  evRef,
+				CandidateDigest: candDigest,
+				StopReason:      stopReason,
+				PassIndex:       max(1, p.PassIndex),
+				LatencyMs:       latMs,
+				ChangedAction:   p.ChangedAction,
+			})
+		}
+		out.Passes = passes
+	}
+	return out
+}
+
+func sanitizePairRejectionViews(raw []evidence.PairRejectionView) []evidence.PairRejectionView {
+	if len(raw) == 0 {
+		return nil
+	}
+	limit := min(len(raw), evidence.MaxProjectedPairRejections)
+	out := make([]evidence.PairRejectionView, 0, limit)
+	for _, r := range raw[:limit] {
+		reason := r.Reason
+		if !reason.Valid() {
+			reason = contract.EligibilityRejectUnknown
+		}
+		memberLabel := ""
+		if strings.TrimSpace(r.MemberLabel) != "" {
+			memberLabel = evidence.SanitizeMetricLabel(strings.TrimPrefix(strings.TrimSpace(r.MemberLabel), "@"))
+		}
+		detail := ""
+		if r.Detail != "" {
+			detail, _ = evidence.SanitizePublicText(r.Detail, "")
+		}
+		out = append(out, evidence.PairRejectionView{
+			TaskLabel:   evidence.SanitizeMetricLabel(r.TaskLabel),
+			MemberLabel: memberLabel,
+			Reason:      reason,
+			Detail:      detail,
+		})
+	}
+	return out
+}
+
+func projectDeliberationMetricsView(m evidence.OperationalMetricsSnapshot, cards []DecisionCardListItem) *DecisionDeliberationMetricsView {
+	if m.DeliberationTotal == 0 && m.BlockerOverlayCount == 0 && m.ZeroClaimNoOps == 0 && len(m.EligibilityRejections) == 0 {
+		return deriveCohortDeliberationMetrics(cards)
+	}
+	var byKind map[contract.BlockerKind]uint64
+	if len(m.BlockerOverlaysByKind) > 0 {
+		byKind = maps.Clone(m.BlockerOverlaysByKind)
+	}
+	var rejs map[contract.EligibilityRejectionReason]uint64
+	if len(m.EligibilityRejections) > 0 {
+		rejs = maps.Clone(m.EligibilityRejections)
+	}
+	return &DecisionDeliberationMetricsView{
+		BlockerOverlaysByKind:      byKind,
+		EligibilityRejections:      rejs,
+		DeliberationTotal:          m.DeliberationTotal,
+		DeliberationChallenged:     m.DeliberationChallenged,
+		DeliberationChallengeChgd:  m.DeliberationChallengeChgd,
+		DeliberationRevertedToRule: m.DeliberationRevertedToRule,
+		BlockerOverlayCount:        m.BlockerOverlayCount,
+		ZeroClaimNoOps:             m.ZeroClaimNoOps,
+	}
+}
+
+func deriveCohortDeliberationMetrics(cards []DecisionCardListItem) *DecisionDeliberationMetricsView {
+	var v DecisionDeliberationMetricsView
+	for _, c := range cards {
+		if c.DeliberationDepth > 0 || c.Deliberation != nil {
+			v.DeliberationTotal++
+			if c.DeliberationDepth >= 2 {
+				v.DeliberationChallenged++
+			}
+			if c.ChallengeChanged {
+				v.DeliberationChallengeChgd++
+			}
+			if c.RevertedToRule {
+				v.DeliberationRevertedToRule++
+			}
+		}
+		for _, ov := range c.BlockerOverlays {
+			if ov == nil {
+				continue
+			}
+			v.BlockerOverlayCount++
+			if v.BlockerOverlaysByKind == nil {
+				v.BlockerOverlaysByKind = make(map[contract.BlockerKind]uint64)
+			}
+			v.BlockerOverlaysByKind[ov.Blocker]++
+		}
+		if c.ZeroClaimNoOpCount > 0 {
+			v.ZeroClaimNoOps += uint64(c.ZeroClaimNoOpCount)
+		}
+	}
+	if v.DeliberationTotal == 0 && v.BlockerOverlayCount == 0 && v.ZeroClaimNoOps == 0 {
+		return nil
+	}
+	return &v
+}
+
+func isLowerHexDigest64(s string) bool {
+	if len(s) != 64 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return false
+		}
+	}
+	return true
 }
 
 func firstReasonCode(a, b contract.ReasonCode) contract.ReasonCode {

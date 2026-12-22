@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "primary": {
+    "name": "evidence_critic_primary_v1",
+    "weights": [
+      -2.85,
+      2.9,
+      1.85,
+      1.85,
+      2.6,
+      1.75,
+      0.65,
+      0.95,
+      0.55,
+      1.95,
+      1.9,
+      1.9,
+      0.95,
+      1.35,
+      1.65,
+      0.55
+    ],
+    "temperature": 1.25,
+    "calibration_bias": 0.0,
+    "check_threshold_bps": 4500,
+    "samples": 320,
+    "defects": 96
+  },
+  "tiebreaker": {
+    "name": "evidence_critic_tiebreaker_v1",
+    "weights": [
+      -2.6,
+      3.15,
+      1.65,
+      2.0,
+      2.9,
+      1.95,
+      0.75,
+      1.15,
+      0.45,
+      2.05,
+      1.95,
+      1.95,
+      0.35,
+      0.55,
+      1.85,
+      0.45
+    ],
+    "temperature": 1.3,
+    "calibration_bias": -0.15,
+    "check_threshold_bps": 5000,
+    "samples": 320,
+    "defects": 96
+  },
+  "disagree_delta_bps": 1500
+}

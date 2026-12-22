@@ -105,12 +105,13 @@ type TimelinePoint struct {
 // MemoriaBoundaryStatus surfaces read-only advisory/export posture to AuxPane
 // and status views without exposing raw private data or granting authority.
 type MemoriaBoundaryStatus struct {
-	LastAdvisoryCheck *AdvisoryCheckResult `json:"last_advisory_check,omitempty"`
-	LastExport        *ExportResult        `json:"last_export,omitempty"`
-	BufferedVerified  int                  `json:"buffered_verified_outcomes"`
-	ForecastsRejected uint64               `json:"forecasts_rejected"`
-	HeldOutExcluded   uint64               `json:"held_out_excluded"`
-	ApprovedRoomCount int                  `json:"approved_room_count"`
+	LastAdvisoryCheck *AdvisoryCheckResult  `json:"last_advisory_check,omitempty"`
+	LastExport        *ExportResult         `json:"last_export,omitempty"`
+	StarterMemoria    *StarterMemoriaStatus `json:"starter_memoria,omitempty"`
+	BufferedVerified  int                   `json:"buffered_verified_outcomes"`
+	ForecastsRejected uint64                `json:"forecasts_rejected"`
+	HeldOutExcluded   uint64                `json:"held_out_excluded"`
+	ApprovedRoomCount int                   `json:"approved_room_count"`
 }
 
 // UIOverview is the single compact read-only payload intended for AuxPane
@@ -289,8 +290,9 @@ type Store struct {
 	poolView OperatorPoolView
 
 	// Read-only Memoria advisory/export posture.
-	lastAdvisory *AdvisoryCheckResult
-	lastExport   *ExportResult
+	lastAdvisory  *AdvisoryCheckResult
+	lastExport    *ExportResult
+	starterStatus *StarterMemoriaStatus
 
 	// Optional unexported hooks for deterministic visibility-boundary tests.
 	beforeCommitHook func() error
@@ -328,6 +330,12 @@ func NewStore(cfg Config) *Store {
 // and TurnDetail, and atomically commits the card, timeline point, and
 // operational metrics (contract.EvidenceSink).
 func (s *Store) RecordDecision(ctx context.Context, snap contract.DecisionSnapshot, batch contract.DecisionBatch) error {
+	return s.RecordDecisionWithOptions(ctx, snap, batch, ProjectOptions{})
+}
+
+// RecordDecisionWithOptions validates snap + batch with explicit ProjectOptions
+// (such as a per-turn StarterMemoriaStatus snapshot) and commits atomically.
+func (s *Store) RecordDecisionWithOptions(ctx context.Context, snap contract.DecisionSnapshot, batch contract.DecisionBatch, opts ProjectOptions) error {
 	if err := checkCtx(ctx); err != nil {
 		return err
 	}
@@ -353,7 +361,7 @@ func (s *Store) RecordDecision(ctx context.Context, snap contract.DecisionSnapsh
 	}
 
 	// Prepare and validate full privacy-safe projection outside lock.
-	prepared, err := ProjectDecision(snap, batch, ProjectOptions{})
+	prepared, err := ProjectDecision(snap, batch, opts)
 	if err != nil {
 		return err
 	}
@@ -382,6 +390,9 @@ func (s *Store) RecordDecision(ctx context.Context, snap contract.DecisionSnapsh
 	prepared.Seq = s.seq
 	prepared.Card.TurnSequence = s.turnCounter
 	prepared.RenderedText = RenderCardText(prepared.Card)
+	if prepared.StarterMemoria == nil && s.starterStatus != nil {
+		prepared.StarterMemoria = cloneStarterMemoriaStatus(s.starterStatus)
+	}
 
 	s.seenDecisions.put(batch.DecisionID, batchDigest)
 	s.appendTurnLocked(batch.DecisionID, prepared)
@@ -427,6 +438,18 @@ func (s *Store) RecordActionResult(ctx context.Context, res contract.ActionResul
 	if res.ReceiptRef != "" {
 		cleanReceiptRef = SanitizeMetricLabel(res.ReceiptRef)
 	}
+	zeroClaim := res.IsZeroClaimNoOp()
+	var claimedCopy *int
+	if res.ActualClaimedCount != nil {
+		v := *res.ActualClaimedCount
+		claimedCopy = &v
+	}
+	cleanRejections, rejRedacted := SanitizePairRejections(res.RejectionReasons)
+	if len(cleanRejections) > 0 {
+		if err := AuditPublicPayload(cleanRejections); err != nil {
+			return fmt.Errorf("action rejection reasons audit failed: %w", err)
+		}
+	}
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -456,6 +479,10 @@ func (s *Store) RecordActionResult(ctx context.Context, res contract.ActionResul
 				turn.Actions[i].StatusReason = res.Reason
 				turn.Actions[i].ReceiptRef = cleanReceiptRef
 				turn.Actions[i].PendingLaunchCount = res.PendingLaunchCount
+				turn.Actions[i].ActualClaimedCount = claimedCopy
+				turn.Actions[i].ZeroClaimNoOp = zeroClaim
+				turn.Actions[i].RejectionReasons = clonePairRejectionViews(cleanRejections)
+				turn.RedactedFields += rejRedacted
 				break
 			}
 		}
@@ -819,6 +846,52 @@ func (s *Store) CheckMemoriaAdvisory(pin *contract.MemoriaPin, nowUTC time.Time)
 	return res
 }
 
+// RecordStarterMemoriaStatus sanitizes, audits, and atomically publishes the
+// read-only Pillar 2 Starter Memoria status for UI and diagnostic inspection.
+// Recording status never grants routing or capacity authority.
+func (s *Store) RecordStarterMemoriaStatus(ctx context.Context, status StarterMemoriaStatus) (StarterMemoriaStatus, error) {
+	if err := checkCtx(ctx); err != nil {
+		return StarterMemoriaStatus{}, err
+	}
+	if status.ObservedAt.IsZero() {
+		status.ObservedAt = s.nowUTC()
+	}
+	clean := SanitizeStarterMemoriaStatus(status)
+	if err := AuditPublicPayload(clean); err != nil {
+		return StarterMemoriaStatus{}, fmt.Errorf("starter memoria status audit failed: %w", err)
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.beforeCommitHook != nil {
+		if err := s.beforeCommitHook(); err != nil {
+			return StarterMemoriaStatus{}, err
+		}
+	}
+
+	// === VISIBILITY POINT ===
+	s.starterStatus = cloneStarterMemoriaStatus(&clean)
+	s.seq++
+
+	if s.afterCommitHook != nil {
+		if err := s.afterCommitHook(); err != nil {
+			return clean, err
+		}
+	}
+	return *cloneStarterMemoriaStatus(&clean), nil
+}
+
+// StarterMemoriaStatus returns a deep copy of the latest redacted Starter
+// Memoria status, if one has been recorded.
+func (s *Store) StarterMemoriaStatus() (StarterMemoriaStatus, bool) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.starterStatus == nil {
+		return StarterMemoriaStatus{}, false
+	}
+	return *cloneStarterMemoriaStatus(s.starterStatus), true
+}
+
 // ExportVerifiedOutcomes aggregates buffered observed, non-forecast,
 // non-held-out outcomes and publishes an atomic SHA-256 snapshot to room when
 // Store's MemoriaPolicy permits. When Memoria is missing or disallowed,
@@ -1021,6 +1094,11 @@ func (s *Store) AuditAllPublicViews() error {
 			}
 		}
 	}
+	if st, ok := s.StarterMemoriaStatus(); ok {
+		if err := AuditPublicPayload(st); err != nil {
+			return fmt.Errorf("starter memoria status audit: %w", err)
+		}
+	}
 	timeline, _, _ := s.Timeline(0, 0)
 	if err := AuditPublicPayload(timeline); err != nil {
 		return fmt.Errorf("timeline audit: %w", err)
@@ -1116,6 +1194,9 @@ func (s *Store) memoriaStatusLocked() MemoriaBoundaryStatus {
 		cp := *s.lastExport
 		st.LastExport = &cp
 	}
+	if s.starterStatus != nil {
+		st.StarterMemoria = cloneStarterMemoriaStatus(s.starterStatus)
+	}
 	return st
 }
 
@@ -1128,27 +1209,55 @@ func (s *Store) nowUTC() time.Time {
 
 func cardSummaryFromDetail(d TurnDetail) CardSummary {
 	cardCopy := d.Card
+	cardCopy.Dispositions = cloneEightDispositions(d.Card.Dispositions)
 	cardCopy.BlockerCounts = maps.Clone(d.Card.BlockerCounts)
 	cardCopy.ActionSummary = slices.Clone(d.Card.ActionSummary)
+
+	var delibDepth int
+	var challengeChanged, revertedToRule bool
+	if d.Deliberation != nil {
+		delibDepth = d.Deliberation.Depth
+		challengeChanged = d.Deliberation.ChallengeChanged
+		revertedToRule = d.Deliberation.RevertedToRule
+	}
+	hasBlockerOverlay := false
+	for _, dv := range d.Dispositions {
+		if dv.BlockerOverlay != nil {
+			hasBlockerOverlay = true
+			break
+		}
+	}
+	zeroClaimNoOpCount := 0
+	for _, av := range d.Actions {
+		if av.ZeroClaimNoOp {
+			zeroClaimNoOpCount++
+		}
+	}
+
 	return CardSummary{
-		Seq:               d.Seq,
-		DecisionID:        d.Card.DecisionID,
-		TurnSequence:      d.Card.TurnSequence,
-		Phase:             d.Card.Phase,
-		PolicyVersion:     d.Card.PolicyVersion,
-		Fallback:          d.Card.Fallback,
-		Active:            d.Card.Workforce.Active,
-		PendingLaunches:   d.Card.Workforce.Starting,
-		Draining:          d.Card.Workforce.Draining,
-		AdditionalOpening: d.Card.Workforce.AdditionalOpenings,
-		ReadyWorkCount:    d.Card.ReadyWorkCount,
-		EligibleReviews:   d.Card.EligibleReviewCount,
-		TargetActive:      d.Card.TargetActive,
-		ActionCount:       len(d.Actions),
-		NoChangeReason:    d.NoChangeReason,
-		OutcomeSummary:    d.Card.OutcomeSummary,
-		EvaluatedAt:       d.EvaluatedAt,
-		Card:              cardCopy,
+		Seq:                d.Seq,
+		DecisionID:         d.Card.DecisionID,
+		TurnSequence:       d.Card.TurnSequence,
+		Phase:              d.Card.Phase,
+		PolicyVersion:      d.Card.PolicyVersion,
+		Fallback:           d.Card.Fallback,
+		Active:             d.Card.Workforce.Active,
+		PendingLaunches:    d.Card.Workforce.Starting,
+		Draining:           d.Card.Workforce.Draining,
+		AdditionalOpening:  d.Card.Workforce.AdditionalOpenings,
+		ReadyWorkCount:     d.Card.ReadyWorkCount,
+		EligibleReviews:    d.Card.EligibleReviewCount,
+		TargetActive:       d.Card.TargetActive,
+		ActionCount:        len(d.Actions),
+		NoChangeReason:     d.NoChangeReason,
+		OutcomeSummary:     d.Card.OutcomeSummary,
+		EvaluatedAt:        d.EvaluatedAt,
+		Card:               cardCopy,
+		DeliberationDepth:  delibDepth,
+		ChallengeChanged:   challengeChanged,
+		RevertedToRule:     revertedToRule,
+		HasBlockerOverlay:  hasBlockerOverlay,
+		ZeroClaimNoOpCount: zeroClaimNoOpCount,
 	}
 }
 

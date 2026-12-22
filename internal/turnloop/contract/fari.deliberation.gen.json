@@ -1,0 +1,10 @@
+{
+  "package": "contract",
+  "programs": [
+    {
+      "source": "deliberation.fari",
+      "func": "DeliberationPolicy",
+      "output": "deliberation_gen.go"
+    }
+  ]
+}

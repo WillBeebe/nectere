@@ -2378,3 +2378,424 @@ func TestTurnLoop_SideBRetryIdempotency_ConsolidateHelperContractYield(t *testin
 		}
 	})
 }
+
+func TestTurnLoopAssignAllIdleWorkersZeroClaimNoOpAndReadOnlyProbe(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, dir := newTurnLoopTestManager(t, 8)
+	clk := contract.NewFakeClock(time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC), "boot-zero-claim")
+
+	ctrl, err := mgr.EnableTurnLoop(ctx, TurnLoopConfig{
+		DBPath:           filepath.Join(dir, "tl-zero-claim.sqlite"),
+		Clock:            clk,
+		HostRuntime:      contract.RuntimeCodex,
+		DriverHooksWired: true,
+		DisableAutoHooks: true,
+	})
+	if err != nil {
+		t.Fatalf("EnableTurnLoop: %v", err)
+	}
+
+	coordConv := "conv-zc-coord"
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Zero Claim Eligibility Test",
+		GoalPurpose:       "Verify full idle worker scan, read-only probe, and zero-claim no-op without workforceRev churn",
+		CoordinatorConvID: coordConv,
+		AutoDispatch:      boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+
+	// Spawn a verifier plus two parked workers:
+	// - "a-mismatched" sorts alphabetically FIRST, bound to prefix "other_"
+	// - "z-matching" sorts SECOND, bound to prefix "target_"
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "ver-1", Role: RoleVerifier, StartParked: true, Brief: "verifier",
+	}); err != nil {
+		t.Fatalf("SpawnMember(ver-1): %v", err)
+	}
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "a-mismatched", Role: RoleWorker, TaskPrefix: "other_", StartParked: true, Brief: "other lane",
+	}); err != nil {
+		t.Fatalf("SpawnMember(a-mismatched): %v", err)
+	}
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "z-matching", Role: RoleWorker, TaskPrefix: "target_", StartParked: true, Brief: "target lane",
+	}); err != nil {
+		t.Fatalf("SpawnMember(z-matching): %v", err)
+	}
+
+	if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
+		{Name: "target_task_1", Purpose: "Task matching z-matching prefix", ReadOnly: true},
+		{Name: "unmatched_task_2", Purpose: "Task matching neither worker prefix", ReadOnly: true, RequiredAgent: "custom-specialist"},
+	}); err != nil {
+		t.Fatalf("CreateTasksBatch: %v", err)
+	}
+
+	// 1. Read-only ProbeWakeEligibility evaluates ALL idle workers without mutating leases or workforceRev.
+	ctrl.mu.Lock()
+	wfRevBeforeProbe := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+
+	eligs, err := ctrl.ProbeWakeEligibility(ctx, snap.SwarmID, []string{"target_task_1", "unmatched_task_2"})
+	if err != nil {
+		t.Fatalf("ProbeWakeEligibility: %v", err)
+	}
+	if len(eligs) != 2 {
+		t.Fatalf("expected 2 eligibility entries, got %d", len(eligs))
+	}
+	if !slices.Equal(eligs[0].EligibleWorkers, []string{"z-matching"}) {
+		t.Fatalf("expected target_task_1 eligible=[z-matching], got %+v", eligs[0])
+	}
+	if len(eligs[0].RejectedPairs) != 1 || eligs[0].RejectedPairs[0].MemberName != "a-mismatched" || eligs[0].RejectedPairs[0].Reason != contract.EligibilityRejectPrefixMismatch {
+		t.Fatalf("expected a-mismatched rejected with prefix_mismatch, got %+v", eligs[0].RejectedPairs)
+	}
+	if len(eligs[1].EligibleWorkers) != 0 || len(eligs[1].RejectedPairs) != 2 {
+		t.Fatalf("expected unmatched_task_2 to reject both idle workers, got %+v", eligs[1])
+	}
+	ctrl.mu.Lock()
+	wfRevAfterProbe := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+	if wfRevAfterProbe != wfRevBeforeProbe {
+		t.Fatalf("ProbeWakeEligibility mutated workforceRev from %d to %d", wfRevBeforeProbe, wfRevAfterProbe)
+	}
+
+	// 2. assignTasksToIdleWorkers skips incompatible a-mismatched and claims target_task_1 on z-matching.
+	claimed, raceWon, rejs, err := ctrl.assignTasksToIdleWorkers(ctx, snap.SwarmID, coordConv, []string{"target_task_1"}, 1)
+	if err != nil {
+		t.Fatalf("assignTasksToIdleWorkers(target_task_1): %v", err)
+	}
+	if claimed != 1 || raceWon {
+		t.Fatalf("expected claimed=1 raceWon=false, got claimed=%d raceWon=%v rejs=%+v", claimed, raceWon, rejs)
+	}
+	if len(rejs) == 0 || rejs[0].Reason != contract.EligibilityRejectPrefixMismatch {
+		t.Fatalf("expected typed prefix_mismatch rejection for skipped worker, got %+v", rejs)
+	}
+
+	// 3. Re-assigning already-claimed target_task_1 reports raceWon=true, ZeroClaimNoOp=true, and NO workforceRev bump.
+	ctrl.mu.Lock()
+	wfRevBeforeRace := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+
+	raceRes, err := ctrl.execWakeOrAssign(ctx, snap.SwarmID, coordConv, contract.Action{
+		ActionID:      "act-race-noop",
+		Kind:          contract.ActionWakeMember,
+		Dimension:     contract.DimWorkforce,
+		AuthorityMode: contract.AuthorityAutoApply,
+		Reason:        contract.ReasonOK,
+		Params:        contract.ActionParams{AssignTaskNames: []string{"target_task_1"}, ReuseIdleCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("execWakeOrAssign(race): %v", err)
+	}
+	if raceRes.Status != contract.ApplyApplied || raceRes.Reason != contract.ReasonNoChange ||
+		!raceRes.ZeroClaimNoOp || raceRes.ActualClaimedCount == nil || *raceRes.ActualClaimedCount != 0 ||
+		raceRes.ResultingWorkforceRev != 0 {
+		t.Fatalf("expected ZeroClaimNoOp with ActualClaimedCount=0 ReasonNoChange and 0 ResultingWorkforceRev, got %+v", raceRes)
+	}
+	if len(raceRes.RejectionReasons) == 0 || raceRes.RejectionReasons[0].Reason != contract.EligibilityRejectRaceWonElsewhere {
+		t.Fatalf("expected race_won_elsewhere rejection, got %+v", raceRes.RejectionReasons)
+	}
+	ctrl.mu.Lock()
+	wfRevAfterRace := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+	if wfRevAfterRace != wfRevBeforeRace {
+		t.Fatalf("zero-claim race no-op bumped workforceRev from %d to %d", wfRevBeforeRace, wfRevAfterRace)
+	}
+
+	// 4. execWakeOrAssign on unmatched_task_2 (incompatible idle worker) returns ZeroClaimNoOp,
+	// typed rejection reasons, NO workforceRev bump, and records wake outcome in FrontierIndex via ExecuteAction.
+	ctrl.mu.Lock()
+	wfRevBeforeMismatch := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+
+	noopAct := contract.Action{
+		ActionID:      "act-mismatch-noop",
+		Kind:          contract.ActionWakeMember,
+		Dimension:     contract.DimWorkforce,
+		AuthorityMode: contract.AuthorityAutoApply,
+		Reason:        contract.ReasonOK,
+		Params:        contract.ActionParams{AssignTaskNames: []string{"unmatched_task_2"}, ReuseIdleCount: 1},
+	}
+	mismatchRes, err := ctrl.ExecuteAction(ctx, snap.SwarmID, "dec-mismatch-1", noopAct)
+	if err != nil {
+		t.Fatalf("ExecuteAction(mismatch): %v", err)
+	}
+	if !mismatchRes.ZeroClaimNoOp || mismatchRes.ActualClaimedCount == nil || *mismatchRes.ActualClaimedCount != 0 ||
+		mismatchRes.Reason != contract.ReasonNoChange || mismatchRes.ResultingWorkforceRev != 0 || len(mismatchRes.RejectionReasons) == 0 {
+		t.Fatalf("expected typed zero-claim no-op, got %+v", mismatchRes)
+	}
+	ctrl.mu.Lock()
+	wfRevAfterMismatch := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+	if wfRevAfterMismatch != wfRevBeforeMismatch {
+		t.Fatalf("zero-claim mismatch no-op bumped workforceRev from %d to %d", wfRevBeforeMismatch, wfRevAfterMismatch)
+	}
+
+	curSnap, ok := mgr.GetSwarm(snap.SwarmID)
+	if !ok {
+		t.Fatalf("GetSwarm(%s) not found", snap.SwarmID)
+	}
+	planHead := curSnap.NexumPlanHead
+	if planHead == "" {
+		planHead = curSnap.NexumGoalID
+	}
+	if _, recorded := ctrl.Service().FrontierIndex().HasPriorZeroClaimWake(snap.SwarmID, planHead, map[string]uint64{"unmatched_task_2": 1}); !recorded {
+		t.Fatalf("expected TurnLoopController to record zero-claim wake outcome in FrontierIndex")
+	}
+}
+
+func TestTurnLoopReviewerZeroWakeTypedRejectionsAndUnchangedRevision(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, dir := newTurnLoopTestManager(t, 8)
+	clk := contract.NewFakeClock(time.Date(2026, 12, 22, 5, 0, 0, 0, time.UTC), "boot-rev-zero-wake")
+
+	ctrl, err := mgr.EnableTurnLoop(ctx, TurnLoopConfig{
+		DBPath:           filepath.Join(dir, "tl-rev-zero-wake.sqlite"),
+		Clock:            clk,
+		HostRuntime:      contract.RuntimeCodex,
+		DriverHooksWired: true,
+		DisableAutoHooks: true,
+	})
+	if err != nil {
+		t.Fatalf("EnableTurnLoop: %v", err)
+	}
+
+	coordConv := "conv-rev-zw-coord"
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		Title:             "Reviewer Zero Wake Typed Rejections",
+		GoalPurpose:       "Verify reviewers-main zero wake returns typed rejections without bumping workforceRev",
+		CoordinatorConvID: coordConv,
+		AutoDispatch:      boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+
+	worker, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w-rev-author",
+		Role: RoleWorker, StartParked: true, Brief: "worker author",
+	})
+	if err != nil {
+		t.Fatalf("SpawnMember(worker): %v", err)
+	}
+	verDead, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "ver-dead",
+		Role: RoleVerifier, StartParked: true, Brief: "witness to kill",
+	})
+	if err != nil {
+		t.Fatalf("SpawnMember(ver-dead): %v", err)
+	}
+	verLive, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "ver-live",
+		Role: RoleVerifier, StartParked: true, Brief: "live witness",
+	})
+	if err != nil {
+		t.Fatalf("SpawnMember(ver-live): %v", err)
+	}
+
+	if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
+		{Name: "rev_no_idle", Purpose: "Reported task whose witness becomes unavailable", ReadOnly: true},
+		{Name: "rev_dispatched", Purpose: "Reported task whose witness is already dispatched", ReadOnly: true},
+		{Name: "rev_race_won", Purpose: "Reported task whose review completes", ReadOnly: true},
+	}); err != nil {
+		t.Fatalf("CreateTasksBatch: %v", err)
+	}
+
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, TaskName: "rev_no_idle",
+		Assignee: worker.Name, Witness: verDead.Name, AllowMultiLease: true,
+	}); err != nil {
+		t.Fatalf("ClaimTask(rev_no_idle): %v", err)
+	}
+	if _, err := mgr.ReportWork(ReportWorkRequest{
+		SwarmID: snap.SwarmID, CallerConvID: worker.ConversationID, TaskName: "rev_no_idle",
+		Content: "deliverable pending review", Summary: "done rev_no_idle", Outcome: nex.WorkCompleted,
+	}); err != nil {
+		t.Fatalf("ReportWork(rev_no_idle): %v", err)
+	}
+	if _, err := mgr.KillMember(ctx, snap.SwarmID, coordConv, verDead.Name, false); err != nil {
+		t.Fatalf("KillMember(ver-dead): %v", err)
+	}
+
+	ctrl.mu.Lock()
+	wfRevBeforeNoIdle := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+
+	// 1a. Pending review with no idle/available reviewer (explicit ReviewTaskNames).
+	noIdleRes, err := ctrl.execWakeOrAssign(ctx, snap.SwarmID, coordConv, contract.Action{
+		ActionID:      "act-rev-no-idle-explicit",
+		Kind:          contract.ActionWakeMember,
+		Dimension:     contract.DimVerification,
+		Subject:       contract.ActionSubject{GroupID: "reviewers-main"},
+		AuthorityMode: contract.AuthorityAutoApply,
+		Reason:        contract.ReasonOK,
+		Params:        contract.ActionParams{ReviewTaskNames: []string{"rev_no_idle"}, ReuseIdleCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("execWakeOrAssign(rev_no_idle): %v", err)
+	}
+	noIdleRes.DecisionID = "dec-rev-zw-1"
+	noIdleRes.ActionID = "act-rev-no-idle-explicit"
+	if vErr := noIdleRes.Validate(); vErr != nil {
+		t.Fatalf("noIdleRes.Validate(): %v", vErr)
+	}
+	if noIdleRes.Status != contract.ApplyApplied || noIdleRes.Reason != contract.ReasonNoChange ||
+		!noIdleRes.ZeroClaimNoOp || noIdleRes.ActualClaimedCount == nil || *noIdleRes.ActualClaimedCount != 0 ||
+		noIdleRes.ResultingWorkforceRev != 0 || noIdleRes.ReceiptRef != "wake-reviewers:0:noop" {
+		t.Fatalf("unexpected reviewer zero-wake result: %+v", noIdleRes)
+	}
+	if len(noIdleRes.RejectionReasons) != 1 ||
+		noIdleRes.RejectionReasons[0].TaskName != "rev_no_idle" ||
+		noIdleRes.RejectionReasons[0].MemberName != verDead.Name ||
+		noIdleRes.RejectionReasons[0].Reason != contract.EligibilityRejectNoIdleWorker {
+		t.Fatalf("expected typed no_idle_worker rejection for rev_no_idle, got %+v", noIdleRes.RejectionReasons)
+	}
+	ctrl.mu.Lock()
+	wfRevAfterNoIdle := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+	if wfRevAfterNoIdle != wfRevBeforeNoIdle {
+		t.Fatalf("reviewer zero-wake bumped workforceRev from %d to %d", wfRevBeforeNoIdle, wfRevAfterNoIdle)
+	}
+
+	// 1b. Pending review with GroupID=reviewers-main and omitted ReviewTaskNames also surfaces no_idle_worker.
+	omittedRes, err := ctrl.execWakeOrAssign(ctx, snap.SwarmID, coordConv, contract.Action{
+		ActionID:      "act-rev-no-idle-omitted",
+		Kind:          contract.ActionWakeMember,
+		Dimension:     contract.DimVerification,
+		Subject:       contract.ActionSubject{GroupID: "reviewers-main"},
+		AuthorityMode: contract.AuthorityAutoApply,
+		Reason:        contract.ReasonOK,
+		Params:        contract.ActionParams{ReuseIdleCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("execWakeOrAssign(omitted): %v", err)
+	}
+	if !omittedRes.ZeroClaimNoOp || len(omittedRes.RejectionReasons) != 1 ||
+		omittedRes.RejectionReasons[0].TaskName != "rev_no_idle" ||
+		omittedRes.RejectionReasons[0].Reason != contract.EligibilityRejectNoIdleWorker {
+		t.Fatalf("expected omitted ReviewTaskNames to surface rev_no_idle no_idle_worker, got %+v", omittedRes)
+	}
+
+	// 2. Pending review whose assigned witness was already dispatched returns race_won_elsewhere without bump.
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, TaskName: "rev_dispatched",
+		Assignee: worker.Name, Witness: verLive.Name, AllowMultiLease: true,
+	}); err != nil {
+		t.Fatalf("ClaimTask(rev_dispatched): %v", err)
+	}
+	if _, err := mgr.ReportWork(ReportWorkRequest{
+		SwarmID: snap.SwarmID, CallerConvID: worker.ConversationID, TaskName: "rev_dispatched",
+		Content: "deliverable dispatched", Summary: "done rev_dispatched", Outcome: nex.WorkCompleted,
+	}); err != nil {
+		t.Fatalf("ReportWork(rev_dispatched): %v", err)
+	}
+	firstWakeRes, err := ctrl.execWakeOrAssign(ctx, snap.SwarmID, coordConv, contract.Action{
+		ActionID:      "act-rev-wake-once",
+		Kind:          contract.ActionWakeMember,
+		Dimension:     contract.DimVerification,
+		Subject:       contract.ActionSubject{GroupID: "reviewers-main"},
+		AuthorityMode: contract.AuthorityAutoApply,
+		Reason:        contract.ReasonOK,
+		Params:        contract.ActionParams{ReviewTaskNames: []string{"rev_dispatched"}, ReuseIdleCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("execWakeOrAssign(first wake): %v", err)
+	}
+	if firstWakeRes.ActualClaimedCount == nil || *firstWakeRes.ActualClaimedCount != 1 || firstWakeRes.ZeroClaimNoOp || firstWakeRes.ResultingWorkforceRev == 0 {
+		t.Fatalf("expected 1 woken verifier on initial wake, got %+v", firstWakeRes)
+	}
+	ctrl.mu.Lock()
+	wfRevBeforeDupWake := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+	dupWakeRes, err := ctrl.execWakeOrAssign(ctx, snap.SwarmID, coordConv, contract.Action{
+		ActionID:      "act-rev-wake-dup",
+		Kind:          contract.ActionWakeMember,
+		Dimension:     contract.DimVerification,
+		Subject:       contract.ActionSubject{GroupID: "reviewers-main"},
+		AuthorityMode: contract.AuthorityAutoApply,
+		Reason:        contract.ReasonOK,
+		Params:        contract.ActionParams{ReviewTaskNames: []string{"rev_dispatched"}, ReuseIdleCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("execWakeOrAssign(dup wake): %v", err)
+	}
+	dupWakeRes.DecisionID = "dec-rev-zw-dup"
+	dupWakeRes.ActionID = "act-rev-wake-dup"
+	if vErr := dupWakeRes.Validate(); vErr != nil {
+		t.Fatalf("dupWakeRes.Validate(): %v", vErr)
+	}
+	if !dupWakeRes.ZeroClaimNoOp || dupWakeRes.ActualClaimedCount == nil || *dupWakeRes.ActualClaimedCount != 0 ||
+		dupWakeRes.Reason != contract.ReasonNoChange || dupWakeRes.ResultingWorkforceRev != 0 ||
+		dupWakeRes.ReceiptRef != "wake-reviewers:0:race-won" ||
+		len(dupWakeRes.RejectionReasons) != 1 ||
+		dupWakeRes.RejectionReasons[0].TaskName != "rev_dispatched" ||
+		dupWakeRes.RejectionReasons[0].MemberName != verLive.Name ||
+		dupWakeRes.RejectionReasons[0].Reason != contract.EligibilityRejectRaceWonElsewhere {
+		t.Fatalf("expected race_won_elsewhere zero-wake on already-dispatched witness, got %+v", dupWakeRes)
+	}
+	ctrl.mu.Lock()
+	wfRevAfterDupWake := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+	if wfRevAfterDupWake != wfRevBeforeDupWake {
+		t.Fatalf("duplicate reviewer zero-wake bumped workforceRev from %d to %d", wfRevBeforeDupWake, wfRevAfterDupWake)
+	}
+
+	// 3. Settled review also reports race_won_elsewhere without bumping workforceRev.
+	if _, err := mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, TaskName: "rev_race_won",
+		Assignee: worker.Name, Witness: verLive.Name, AllowMultiLease: true,
+	}); err != nil {
+		t.Fatalf("ClaimTask(rev_race_won): %v", err)
+	}
+	if _, err := mgr.ReportWork(ReportWorkRequest{
+		SwarmID: snap.SwarmID, CallerConvID: worker.ConversationID, TaskName: "rev_race_won",
+		Content: "deliverable race_won", Summary: "done rev_race_won", Outcome: nex.WorkCompleted,
+	}); err != nil {
+		t.Fatalf("ReportWork(rev_race_won): %v", err)
+	}
+	if _, err := mgr.WitnessReview(WitnessReviewRequest{
+		SwarmID: snap.SwarmID, CallerConvID: verLive.ConversationID, TaskName: "rev_race_won",
+		Dissent: false, Assessment: "Verified primary sources",
+	}); err != nil {
+		t.Fatalf("WitnessReview(rev_race_won): %v", err)
+	}
+
+	ctrl.mu.Lock()
+	wfRevBeforeRace := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+
+	raceRes, err := ctrl.execWakeOrAssign(ctx, snap.SwarmID, coordConv, contract.Action{
+		ActionID:      "act-rev-race-won",
+		Kind:          contract.ActionWakeMember,
+		Dimension:     contract.DimVerification,
+		Subject:       contract.ActionSubject{GroupID: "reviewers-main"},
+		AuthorityMode: contract.AuthorityAutoApply,
+		Reason:        contract.ReasonOK,
+		Params:        contract.ActionParams{ReviewTaskNames: []string{"rev_race_won"}, ReuseIdleCount: 1},
+	})
+	if err != nil {
+		t.Fatalf("execWakeOrAssign(rev_race_won): %v", err)
+	}
+	raceRes.DecisionID = "dec-rev-zw-2"
+	raceRes.ActionID = "act-rev-race-won"
+	if vErr := raceRes.Validate(); vErr != nil {
+		t.Fatalf("raceRes.Validate(): %v", vErr)
+	}
+	if raceRes.Status != contract.ApplyApplied || raceRes.Reason != contract.ReasonNoChange ||
+		!raceRes.ZeroClaimNoOp || raceRes.ActualClaimedCount == nil || *raceRes.ActualClaimedCount != 0 ||
+		raceRes.ResultingWorkforceRev != 0 || raceRes.ReceiptRef != "wake-reviewers:0:race-won" {
+		t.Fatalf("unexpected reviewer race-won zero-wake result: %+v", raceRes)
+	}
+	if len(raceRes.RejectionReasons) != 1 ||
+		raceRes.RejectionReasons[0].TaskName != "rev_race_won" ||
+		raceRes.RejectionReasons[0].Reason != contract.EligibilityRejectRaceWonElsewhere {
+		t.Fatalf("expected typed race_won_elsewhere rejection for rev_race_won, got %+v", raceRes.RejectionReasons)
+	}
+	ctrl.mu.Lock()
+	wfRevAfterRace := ctrl.ensureSwarmStateLocked(snap.SwarmID).workforceRev
+	ctrl.mu.Unlock()
+	if wfRevAfterRace != wfRevBeforeRace {
+		t.Fatalf("reviewer race zero-wake bumped workforceRev from %d to %d", wfRevBeforeRace, wfRevAfterRace)
+	}
+}

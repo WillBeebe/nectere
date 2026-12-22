@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
@@ -205,7 +206,7 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 				}
 				anyRejected = true
 			}
-			if err := s.persistAndRecordActionResultLocked(ctx, dec.SwarmID, res); err != nil {
+			if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
 				return TurnCycleResult{}, err
 			}
 			actionStatus[row.ActionID] = res.Status
@@ -229,7 +230,7 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 				Reason:     contract.ReasonAuthorityExceeded,
 				RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
 			}
-			if err := s.persistAndRecordActionResultLocked(ctx, dec.SwarmID, res); err != nil {
+			if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
 				return TurnCycleResult{}, err
 			}
 			actionStatus[row.ActionID] = res.Status
@@ -247,7 +248,7 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 				Reason:     reasonForPreconditionError(preErr),
 				RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
 			}
-			if err := s.persistAndRecordActionResultLocked(ctx, dec.SwarmID, res); err != nil {
+			if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
 				return TurnCycleResult{}, err
 			}
 			actionStatus[row.ActionID] = res.Status
@@ -299,7 +300,7 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 			}
 		}
 
-		if err := s.persistAndRecordActionResultLocked(ctx, dec.SwarmID, execRes); err != nil {
+		if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, execRes); err != nil {
 			return TurnCycleResult{}, err
 		}
 
@@ -383,14 +384,14 @@ func (s *Service) reconcileAmbiguousActionLocked(
 			Reason:     contract.ReasonUnknownResult,
 			RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
 		}
-		if pErr := s.persistAndRecordActionResultLocked(ctx, dec.SwarmID, unknownRes); pErr != nil {
+		if pErr := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, unknownRes); pErr != nil {
 			return contract.ActionResult{}, false, pErr
 		}
 		return unknownRes, true, nil
 	}
 	if found {
 		norm := normalizeActionResult(dec.DecisionID, row.ActionID, lookedUp, s.nowUTC(dec.Snapshot.ObservedAt))
-		if pErr := s.persistAndRecordActionResultLocked(ctx, dec.SwarmID, norm); pErr != nil {
+		if pErr := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, norm); pErr != nil {
 			return contract.ActionResult{}, false, pErr
 		}
 		return norm, true, nil
@@ -482,13 +483,37 @@ func (s *Service) reconcileSwarmLocked(ctx context.Context, swarmID string) (Rec
 	return summary, nil
 }
 
-func (s *Service) persistAndRecordActionResultLocked(ctx context.Context, swarmID string, res contract.ActionResult) error {
+func (s *Service) persistAndRecordActionResultLocked(ctx context.Context, dec CommittedDecision, action contract.Action, res contract.ActionResult) error {
 	if err := s.outbox.RecordActionOutcome(ctx, res, s.nowUTC(res.RecordedAt)); err != nil {
 		return err
 	}
-	_ = s.index.ReconcileActionResult(swarmID, res)
+	_ = s.index.ReconcileActionResult(dec.SwarmID, res)
+	s.recordWakeOutcomeInIndex(dec, action, res)
 	_ = s.evidence.RecordActionResult(ctx, res)
 	return nil
+}
+
+func (s *Service) recordWakeOutcomeInIndex(dec CommittedDecision, action contract.Action, res contract.ActionResult) {
+	if s.index == nil {
+		return
+	}
+	if (action.Kind != contract.ActionWakeMember && action.Kind != contract.ActionAssignMember) ||
+		action.Subject.GroupID == "reviewers-main" || len(action.Params.ReviewTaskNames) > 0 {
+		return
+	}
+	planHead := strings.TrimSpace(dec.Batch.ExpectedPlanHead)
+	if planHead == "" {
+		planHead = strings.TrimSpace(dec.Snapshot.PlanHead)
+	}
+	if planHead == "" {
+		return
+	}
+	targets := action.Params.AssignTaskNames
+	if len(targets) == 0 && action.Subject.TaskName != "" {
+		targets = []string{action.Subject.TaskName}
+	}
+	_, gens := collective.WakeSignatureForTasks(dec.Snapshot, targets)
+	_ = s.index.RecordWakeOutcome(dec.SwarmID, planHead, gens, res)
 }
 
 func (s *Service) authorizeActionLocked(

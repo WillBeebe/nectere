@@ -220,6 +220,7 @@ func (c *TurnLoopController) ExecuteAction(
 	if err := c.ledger.SealResult(ctx, swarmID, decisionID, action.Kind, res, c.clk.NowUTC()); err != nil {
 		return contract.ActionResult{}, err
 	}
+	c.recordActionWakeOutcomeInIndex(swarmID, action, res)
 
 	if faults != nil && faults.AfterLedgerBeforeReturn != nil {
 		if fErr := faults.AfterLedgerBeforeReturn(ctx, swarmID, decisionID, action, res); fErr != nil {
@@ -385,29 +386,69 @@ func (c *TurnLoopController) execWakeOrAssign(
 	action contract.Action,
 ) (contract.ActionResult, error) {
 	if action.Subject.GroupID == "reviewers-main" || len(action.Params.ReviewTaskNames) > 0 {
-		woken, err := c.wakeIdleReviewersForTasks(swarmID, action.Params.ReviewTaskNames, max(1, action.Params.ReuseIdleCount))
+		reviewTargets := action.Params.ReviewTaskNames
+		if len(reviewTargets) == 0 && action.Subject.TaskName != "" {
+			reviewTargets = []string{action.Subject.TaskName}
+		}
+		woken, raceWon, rejections, err := c.wakeIdleReviewersForTasks(swarmID, reviewTargets, max(1, action.Params.ReuseIdleCount))
 		if err != nil {
 			return contract.ActionResult{Status: contract.ApplyRejected, Reason: reasonForManagerActionErr(err), RecordedAt: c.clk.NowUTC()}, nil
+		}
+		if woken == 0 {
+			receipt := "wake-reviewers:0:noop"
+			if raceWon {
+				receipt = "wake-reviewers:0:race-won"
+			}
+			return contract.ActionResult{
+				Status:             contract.ApplyApplied,
+				Reason:             contract.ReasonNoChange,
+				ReceiptRef:         receipt,
+				ActualClaimedCount: contract.ClaimCountPtr(0),
+				ZeroClaimNoOp:      true,
+				RejectionReasons:   rejections,
+				RecordedAt:         c.clk.NowUTC(),
+			}, nil
 		}
 		wfRev := c.bumpWorkforceRev(swarmID)
 		return contract.ActionResult{
 			Status:                contract.ApplyApplied,
 			Reason:                contract.ReasonOK,
 			ReceiptRef:            fmt.Sprintf("wake-reviewers:%d", woken),
+			ActualClaimedCount:    contract.ClaimCountPtr(woken),
+			RejectionReasons:      rejections,
 			ResultingWorkforceRev: wfRev,
 			RecordedAt:            c.clk.NowUTC(),
 		}, nil
 	}
 
-	claimed, err := c.assignTasksToIdleWorkers(ctx, swarmID, coordConv, action.Params.AssignTaskNames, action.Params.ReuseIdleCount)
+	claimed, raceWon, rejections, err := c.assignTasksToIdleWorkers(ctx, swarmID, coordConv, action.Params.AssignTaskNames, action.Params.ReuseIdleCount)
 	if err != nil {
 		return contract.ActionResult{Status: contract.ApplyRejected, Reason: reasonForManagerActionErr(err), RecordedAt: c.clk.NowUTC()}, nil
+	}
+	if claimed == 0 {
+		// Zero-claim no-op: do NOT bump workforceRev so unchanged snapshots stay
+		// coalesced instead of causing repeated wake retry churn.
+		receipt := "assign-idle:0:noop"
+		if raceWon {
+			receipt = "assign-idle:0:race-won"
+		}
+		return contract.ActionResult{
+			Status:             contract.ApplyApplied,
+			Reason:             contract.ReasonNoChange,
+			ReceiptRef:         receipt,
+			ActualClaimedCount: contract.ClaimCountPtr(0),
+			ZeroClaimNoOp:      true,
+			RejectionReasons:   rejections,
+			RecordedAt:         c.clk.NowUTC(),
+		}, nil
 	}
 	wfRev := c.bumpWorkforceRev(swarmID)
 	return contract.ActionResult{
 		Status:                contract.ApplyApplied,
 		Reason:                contract.ReasonOK,
 		ReceiptRef:            fmt.Sprintf("assign-idle:%d", claimed),
+		ActualClaimedCount:    contract.ClaimCountPtr(claimed),
+		RejectionReasons:      rejections,
 		ResultingWorkforceRev: wfRev,
 		RecordedAt:            c.clk.NowUTC(),
 	}, nil
@@ -426,7 +467,7 @@ func (c *TurnLoopController) execExpand(
 	// Step 2: Reuse any remaining idle parked workers first (wake-before-spawn).
 	reused := 0
 	if len(remainingTasks) > 0 {
-		n, err := c.assignTasksToIdleWorkers(ctx, swarmID, coordConv, remainingTasks, len(remainingTasks))
+		n, _, _, err := c.assignTasksToIdleWorkers(ctx, swarmID, coordConv, remainingTasks, len(remainingTasks))
 		if err == nil {
 			reused = n
 			remainingTasks = c.filterAssignableReadyTasks(swarmID, remainingTasks)
@@ -509,7 +550,7 @@ func (c *TurnLoopController) execStartVerification(
 	// Wake each task's assigned witnesses. The planner's reviewer slot budget
 	// (spawn + reuse) caps the number of DISTINCT verifiers woken; 0 = no cap.
 	maxTotal := action.Params.SpawnBatchCount + action.Params.ReuseIdleCount
-	woken, err := c.wakeIdleReviewersForTasks(swarmID, reviewTasks, maxTotal)
+	woken, _, rejections, err := c.wakeIdleReviewersForTasks(swarmID, reviewTasks, maxTotal)
 	if err != nil {
 		return contract.ActionResult{
 			Status:     contract.ApplyRejected,
@@ -524,10 +565,13 @@ func (c *TurnLoopController) execStartVerification(
 	// assigned witness is the healer's SwapStalledWitness responsibility.
 	if woken == 0 {
 		return contract.ActionResult{
-			Status:     contract.ApplyApplied,
-			Reason:     contract.ReasonNoChange,
-			ReceiptRef: "verify:woken=0,spawned=0",
-			RecordedAt: c.clk.NowUTC(),
+			Status:             contract.ApplyApplied,
+			Reason:             contract.ReasonNoChange,
+			ReceiptRef:         "verify:woken=0,spawned=0",
+			ActualClaimedCount: contract.ClaimCountPtr(0),
+			ZeroClaimNoOp:      true,
+			RejectionReasons:   rejections,
+			RecordedAt:         c.clk.NowUTC(),
 		}, nil
 	}
 
@@ -536,6 +580,8 @@ func (c *TurnLoopController) execStartVerification(
 		Status:                contract.ApplyApplied,
 		Reason:                contract.ReasonOK,
 		ReceiptRef:            fmt.Sprintf("verify:woken=%d,spawned=0", woken),
+		ActualClaimedCount:    contract.ClaimCountPtr(woken),
+		RejectionReasons:      rejections,
 		ResultingWorkforceRev: wfRev,
 		RecordedAt:            c.clk.NowUTC(),
 	}, nil
@@ -1284,12 +1330,13 @@ func (c *TurnLoopController) reconcileInFlightAction(_ context.Context, row ledg
 			}
 			if claimed > 0 {
 				return contract.ActionResult{
-					DecisionID: row.DecisionID,
-					ActionID:   row.ActionID,
-					Status:     contract.ApplyApplied,
-					Reason:     contract.ReasonOK,
-					ReceiptRef: fmt.Sprintf("reconciled-assign:%d", claimed),
-					RecordedAt: now,
+					DecisionID:         row.DecisionID,
+					ActionID:           row.ActionID,
+					Status:             contract.ApplyApplied,
+					Reason:             contract.ReasonOK,
+					ReceiptRef:         fmt.Sprintf("reconciled-assign:%d", claimed),
+					ActualClaimedCount: contract.ClaimCountPtr(claimed),
+					RecordedAt:         now,
 				}, true, nil
 			}
 		}
@@ -1407,62 +1454,131 @@ func (c *TurnLoopController) filterAssignableReadyTasks(swarmID string, requeste
 	return out
 }
 
+const maxActionPairRejections = 32
+
 func (c *TurnLoopController) assignTasksToIdleWorkers(
-	_ context.Context,
+	ctx context.Context,
 	swarmID, coordConv string,
 	taskNames []string,
 	maxAssign int,
-) (int, error) {
-	ls, err := c.mgr.getLive(swarmID)
+) (int, bool, []contract.PairRejection, error) {
+	eligs, err := c.ProbeWakeEligibility(ctx, swarmID, taskNames)
 	if err != nil {
-		return 0, err
+		return 0, false, nil, err
 	}
-	if err := c.mgr.lockHydrated(ls); err != nil {
-		return 0, err
+	if len(eligs) == 0 {
+		return 0, false, nil, nil
 	}
-	busy := collectBusyWorkersLocked(ls)
-	var idleWorkers []string
-	for name, mem := range ls.aggregate.Members() {
-		if mem == nil || mem.State != MemberStateWaiting || !IsDispatchableWorkerRole(mem.Role) || busy[name] {
-			continue
-		}
-		idleWorkers = append(idleWorkers, name)
-	}
-	slices.Sort(idleWorkers)
-	if len(taskNames) == 0 {
-		for _, tn := range ls.aggregate.TaskOrder() {
-			if tk := ls.aggregate.Task(tn); tk != nil && tk.Status == TaskStatusUnclaimed && tk.PlanRegistered && ls.taskDepsAndGatesReadyLocked(tk) {
-				taskNames = append(taskNames, tn)
-			}
-		}
-	}
-	ls.mu.Unlock()
 
-	if len(idleWorkers) == 0 || len(taskNames) == 0 {
-		return 0, nil
+	var (
+		claimed      int
+		raceWonCount int
+		rejections   []contract.PairRejection
+	)
+	appendRej := func(pr contract.PairRejection) {
+		if len(rejections) >= maxActionPairRejections {
+			return
+		}
+		if pr.Validate() == nil {
+			rejections = append(rejections, pr)
+		}
 	}
-	limit := min(len(idleWorkers), len(taskNames))
-	if maxAssign > 0 && maxAssign < limit {
-		limit = maxAssign
-	}
-	claimed := 0
-	workerIdx := 0
-	for _, tn := range taskNames {
-		if claimed >= limit || workerIdx >= len(idleWorkers) {
+
+	usedWorkers := make(map[string]bool)
+	for _, ce := range eligs {
+		if maxAssign > 0 && claimed >= maxAssign {
 			break
 		}
-		_, claimErr := c.mgr.ClaimTask(ClaimTaskRequest{
-			SwarmID:      swarmID,
-			CallerConvID: coordConv,
-			TaskName:     tn,
-			Assignee:     idleWorkers[workerIdx],
-		})
-		if claimErr == nil {
-			claimed++
-			workerIdx++
+		if ce.RaceWonElsewhere {
+			raceWonCount++
+			for _, pr := range ce.RejectedPairs {
+				appendRej(pr)
+			}
+			continue
+		}
+		for _, pr := range ce.RejectedPairs {
+			appendRej(pr)
+		}
+		if len(ce.EligibleWorkers) == 0 {
+			continue
+		}
+
+		taskClaimed := false
+		triedAny := false
+		for _, workerName := range ce.EligibleWorkers {
+			if usedWorkers[workerName] {
+				continue
+			}
+			triedAny = true
+			_, claimErr := c.mgr.ClaimTask(ClaimTaskRequest{
+				SwarmID:      swarmID,
+				CallerConvID: coordConv,
+				TaskName:     ce.TaskName,
+				Assignee:     workerName,
+			})
+			if claimErr == nil {
+				claimed++
+				usedWorkers[workerName] = true
+				taskClaimed = true
+				break
+			}
+			reason, detail := classifyClaimRejectionErr(claimErr)
+			appendRej(contract.PairRejection{
+				TaskName:   ce.TaskName,
+				MemberName: workerName,
+				Reason:     reason,
+				Detail:     detail,
+			})
+			if reason == contract.EligibilityRejectRaceWonElsewhere {
+				raceWonCount++
+				break
+			}
+		}
+		if !taskClaimed && !triedAny {
+			appendRej(contract.PairRejection{
+				TaskName: ce.TaskName,
+				Reason:   contract.EligibilityRejectNoIdleWorker,
+				Detail:   "eligible idle workers exhausted",
+			})
 		}
 	}
-	return claimed, nil
+
+	return claimed, raceWonCount > 0, rejections, nil
+}
+
+func classifyClaimRejectionErr(err error) (contract.EligibilityRejectionReason, string) {
+	if err == nil {
+		return contract.EligibilityRejectUnknown, "unknown claim failure"
+	}
+	msg := strings.ToLower(err.Error())
+	switch {
+	case strings.Contains(msg, "already holds active task lease"), strings.Contains(msg, "already has an in-flight claim"):
+		return contract.EligibilityRejectNoIdleWorker, "worker busy with active lease"
+	case strings.Contains(msg, "terminal status"), strings.Contains(msg, "not found"),
+		strings.Contains(msg, "operation in flight"), strings.Contains(msg, "already claimed"),
+		strings.Contains(msg, "is not unclaimed"):
+		return contract.EligibilityRejectRaceWonElsewhere, "task claim race won elsewhere"
+	case strings.Contains(msg, "requires agent"):
+		return contract.EligibilityRejectAgentMismatch, "worker agent mismatch"
+	case strings.Contains(msg, "capability_tags"), strings.Contains(msg, "model guide"), strings.Contains(msg, "obligation"):
+		return contract.EligibilityRejectCapabilityMismatch, "worker capability mismatch"
+	case strings.Contains(msg, "prefix"):
+		return contract.EligibilityRejectPrefixMismatch, "worker prefix mismatch"
+	case strings.Contains(msg, "path"), strings.Contains(msg, "conflict"), strings.Contains(msg, "overlap"), strings.Contains(msg, "envelope"):
+		return contract.EligibilityRejectPathConflict, "owned path conflict"
+	case strings.Contains(msg, "pin"):
+		return contract.EligibilityRejectPinProtected, "worker model pin protected"
+	case strings.Contains(msg, "budget"), strings.Contains(msg, "quota"),
+		strings.Contains(msg, "local active conversation cap"), strings.Contains(msg, "tree concurrent active limit"),
+		strings.Contains(msg, "unavailable"), strings.Contains(msg, "paused"):
+		return contract.EligibilityRejectQuotaBlocked, "capacity or quota blocked"
+	case strings.Contains(msg, "dependencies"), strings.Contains(msg, "accordgate"), strings.Contains(msg, "waiting_hold"), strings.Contains(msg, "on hold"):
+		return contract.EligibilityRejectDependencyUnmet, "dependencies or gate unmet"
+	case strings.Contains(msg, "independence violation"), strings.Contains(msg, "only coordinator"), strings.Contains(msg, "role"):
+		return contract.EligibilityRejectRoleMismatch, "worker role mismatch"
+	default:
+		return contract.EligibilityRejectUnknown, "claim rejected"
+	}
 }
 
 func (c *TurnLoopController) collectPendingReviewTasks(swarmID string, requested []string) []string {
@@ -1548,22 +1664,109 @@ func (c *TurnLoopController) collectPendingReviewTasks(swarmID string, requested
 //     second wake;
 //   - killed or missing assigned witnesses are left pending for healer swap.
 //
-// It returns the number of distinct local verifiers woken.
-func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames []string, maxWakes int) (int, error) {
+// It returns the number of distinct local verifiers woken, whether a review
+// race was already won elsewhere/settled, and bounded task-specific typed
+// rejection reasons.
+func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames []string, maxWakes int) (int, bool, []contract.PairRejection, error) {
 	ls, err := c.mgr.getLive(swarmID)
 	if err != nil {
-		return 0, err
+		return 0, false, nil, err
 	}
 	if err := c.mgr.lockHydrated(ls); err != nil {
-		return 0, err
+		return 0, false, nil, err
 	}
 	boardSeq := ls.aggregate.BoardSeq()
 
+	var (
+		rejections   []contract.PairRejection
+		raceWonCount int
+	)
+	appendRej := func(pr contract.PairRejection) {
+		if len(rejections) >= maxActionPairRejections {
+			return
+		}
+		if pr.Validate() == nil {
+			rejections = append(rejections, pr)
+		}
+	}
+
+	var orderedTasks []string
+	seenTasks := make(map[string]bool, len(taskNames))
+	for _, rawName := range taskNames {
+		tn := strings.TrimSpace(rawName)
+		if tn == "" || seenTasks[tn] {
+			continue
+		}
+		seenTasks[tn] = true
+		orderedTasks = append(orderedTasks, tn)
+	}
+	if len(orderedTasks) == 0 {
+		for _, tn := range ls.aggregate.TaskOrder() {
+			if tk := ls.aggregate.Task(tn); tk != nil && tk.Status == TaskStatusReported {
+				orderedTasks = append(orderedTasks, tn)
+			}
+		}
+		if len(orderedTasks) == 0 {
+			for _, tn := range ls.aggregate.TaskOrder() {
+				if tk := ls.aggregate.Task(tn); tk != nil && tk.Status == TaskStatusReviewed {
+					orderedTasks = append(orderedTasks, tn)
+				}
+			}
+		}
+	}
+
 	var tasks []*TaskRecord
 	witnesses := make(map[string]*MemberRecord)
-	for _, tn := range taskNames {
+	for _, tn := range orderedTasks {
 		tk := ls.aggregate.Task(tn)
-		if tk == nil || tk.Status != TaskStatusReported {
+		if tk == nil {
+			raceWonCount++
+			appendRej(contract.PairRejection{
+				TaskName: tn,
+				Reason:   contract.EligibilityRejectRaceWonElsewhere,
+				Detail:   "review task no longer present",
+			})
+			continue
+		}
+		if tk.Status != TaskStatusReported {
+			switch tk.Status {
+			case TaskStatusWaitingDeps, TaskStatusWaitingGate, TaskStatusWaitingHold:
+				appendRej(contract.PairRejection{
+					TaskName: tk.Name,
+					Reason:   contract.EligibilityRejectDependencyUnmet,
+					Detail:   "review task waiting on dependency or gate",
+				})
+			case TaskStatusWaitingPaths:
+				appendRej(contract.PairRejection{
+					TaskName: tk.Name,
+					Reason:   contract.EligibilityRejectPathConflict,
+					Detail:   "review task waiting on owned path lease",
+				})
+			default:
+				raceWonCount++
+				appendRej(contract.PairRejection{
+					TaskName: tk.Name,
+					Reason:   contract.EligibilityRejectRaceWonElsewhere,
+					Detail:   "task already reviewed or settled",
+				})
+			}
+			continue
+		}
+		if ls.aggregate.TaskOperationToken(tk.Name) != 0 {
+			raceWonCount++
+			appendRej(contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectRaceWonElsewhere,
+				Detail:   "review task state transition in flight",
+			})
+			continue
+		}
+		if len(tk.RequiredWitnesses) == 0 {
+			appendRej(contract.PairRejection{
+				TaskName: tk.Name,
+				Reason:   contract.EligibilityRejectNoIdleWorker,
+				Detail:   "no idle assigned reviewer available",
+			})
 			continue
 		}
 		tasks = append(tasks, cloneTask(tk))
@@ -1584,31 +1787,83 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 	for _, tk := range tasks {
 		for _, wn := range tk.RequiredWitnesses {
 			if wn == tk.Assignee {
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectRoleMismatch,
+					Detail:     "task author cannot witness own task",
+				})
 				continue
 			}
 			if slices.ContainsFunc(tk.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+				raceWonCount++
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectRaceWonElsewhere,
+					Detail:     "witness review already submitted",
+				})
 				continue
 			}
 			v := witnesses[wn]
-			if v == nil || v.State == MemberStateKilled {
+			if v == nil || v.State == MemberStateKilled || v.State == MemberStateMCPDetached {
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectNoIdleWorker,
+					Detail:     "assigned reviewer unavailable or inactive",
+				})
 				continue
 			}
 			if c.reviewWitnessDispatched(swarmID, tk.Name, tk.Generation, wn) {
+				raceWonCount++
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectRaceWonElsewhere,
+					Detail:     "witness already dispatched for task generation",
+				})
 				continue
 			}
 			if !isTurnLoopManagedLocalVerifier(v) {
 				// ReportWork wakes non-verifier, Comlink, and exec assigned witnesses directly.
 				c.markReviewWitnessDispatched(swarmID, tk.Name, tk.Generation, wn)
+				raceWonCount++
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectRaceWonElsewhere,
+					Detail:     "witness wake handled directly",
+				})
 				continue
 			}
 			if v.ConversationID == "" {
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectNoIdleWorker,
+					Detail:     "assigned reviewer missing conversation",
+				})
 				continue
 			}
 			needsSlot := v.State != MemberStateWorking
 			if needsSlot && !wokenSlotVerifiers[wn] && maxWakes > 0 && len(wokenSlotVerifiers) >= maxWakes {
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectQuotaBlocked,
+					Detail:     "reviewer wake budget exhausted",
+				})
 				continue
 			}
 			if !c.markReviewWitnessDispatched(swarmID, tk.Name, tk.Generation, wn) {
+				raceWonCount++
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectRaceWonElsewhere,
+					Detail:     "witness dispatch race won elsewhere",
+				})
 				continue
 			}
 			wokenVerifiers[wn] = true
@@ -1634,7 +1889,7 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 			c.mgr.waker.ScheduleEvent(wk)
 		}
 	}
-	return len(wokenVerifiers), nil
+	return len(wokenVerifiers), raceWonCount > 0, rejections, nil
 }
 
 func reasonForManagerActionErr(err error) contract.ReasonCode {

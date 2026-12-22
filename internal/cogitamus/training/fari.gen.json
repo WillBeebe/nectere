@@ -1,0 +1,10 @@
+{
+  "package": "training",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "TrainingPolicy",
+      "output": "policy_gen.go"
+    }
+  ]
+}

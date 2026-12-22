@@ -1,0 +1,107 @@
+fari 2
+
+# Pillar 3 Exposure-Graded Training Admission & Defect Separation Policy.
+# Enforces Proposal -> Arbitration -> ActualExposure -> IndependentOutcome
+# discipline, rejects hindsight self-credit labels and duplicate task grades,
+# and separates operational/infra retries from true witness defects.
+
+set hindsight_label_sources "hindsight retrospective post_hoc_escalation inferred_from_failure self_credit author_self predicted_action"
+set witness_defect_reasons "witness_dissent witness_incomplete evidence_defect verification_failed"
+set infra_retry_reasons "infra_lease_expiry worker_crash daemon_restart quota_preemption witness_replacement cancellation network_timeout"
+
+decision exposure_record_admissible
+    input has_proposal false
+    input has_arbitration false
+    input has_actual_exposure false
+    input has_independent_outcome false
+    input hindsight_self_credit false
+    input unapplied_self_credit false
+    input label_source ""
+    input self_certified false
+    input held_out_leaked false
+    input duplicate_task false
+    input has_root_weight false
+
+    allow = match hindsight_self_credit | unapplied_self_credit | label_source | self_certified | held_out_leaked | duplicate_task | has_proposal | has_arbitration | has_actual_exposure | has_independent_outcome | has_root_weight
+        true  | _     | _                            | _     | _     | _     | _     | _     | _     | _     | _     -> "false"
+        _     | true  | _                            | _     | _     | _     | _     | _     | _     | _     | _     -> "false"
+        _     | _     | in hindsight_label_sources   | _     | _     | _     | _     | _     | _     | _     | _     -> "false"
+        _     | _     | _                            | true  | _     | _     | _     | _     | _     | _     | _     -> "false"
+        _     | _     | _                            | _     | true  | _     | _     | _     | _     | _     | _     -> "false"
+        _     | _     | _                            | _     | _     | true  | _     | _     | _     | _     | _     -> "false"
+        false | false | _                            | false | false | false | true  | true  | true  | true  | true  -> "true"
+        _     | _     | _                            | _     | _     | _     | _     | _     | _     | _     | _     -> "false"
+    end
+
+    basis = match hindsight_self_credit | unapplied_self_credit | label_source | self_certified | held_out_leaked | duplicate_task | has_proposal | has_arbitration | has_actual_exposure | has_independent_outcome | has_root_weight
+        true  | _     | _                            | _     | _     | _     | _     | _     | _     | _     | _     -> "reject_hindsight_self_credit"
+        _     | _     | in hindsight_label_sources   | _     | _     | _     | _     | _     | _     | _     | _     -> "reject_hindsight_self_credit"
+        _     | true  | _                            | _     | _     | _     | _     | _     | _     | _     | _     -> "reject_unapplied_self_credit"
+        _     | _     | _                            | true  | _     | _     | _     | _     | _     | _     | _     -> "reject_self_certified_outcome"
+        _     | _     | _                            | _     | true  | _     | _     | _     | _     | _     | _     -> "reject_held_out_leak"
+        _     | _     | _                            | _     | _     | true  | _     | _     | _     | _     | _     -> "reject_duplicate_task_grade"
+        _     | _     | _                            | _     | _     | _     | false | _     | _     | _     | _     -> "reject_missing_proposal"
+        _     | _     | _                            | _     | _     | _     | true  | false | _     | _     | _     -> "reject_missing_arbitration"
+        _     | _     | _                            | _     | _     | _     | true  | true  | false | _     | _     -> "reject_missing_actual_exposure"
+        _     | _     | _                            | _     | _     | _     | true  | true  | true  | false | _     -> "reject_missing_independent_outcome"
+        _     | _     | _                            | _     | _     | _     | true  | true  | true  | true  | false -> "reject_missing_root_weight"
+        false | false | _                            | false | false | false | true  | true  | true  | true  | true  -> "admitted_exposure_graded"
+        _     | _     | _                            | _     | _     | _     | _     | _     | _     | _     | _     -> "reject_invalid_record"
+    end
+
+    out_allow = a <say> $allow
+    out_basis = a <say> $basis
+    serve /allow $out_allow
+    serve /basis $out_basis
+end
+
+decision retry_defect_classify
+    input retry_reason ""
+    input independent_rejected false
+    input first_gen_accepted false
+    input claimed_defect false
+
+    counts_as_defect = match retry_reason | independent_rejected | first_gen_accepted | claimed_defect
+        in witness_defect_reasons | true  | _     | _     -> "true"
+        in witness_defect_reasons | false | _     | _     -> "invalid"
+        in infra_retry_reasons    | true  | _     | _     -> "true"
+        in infra_retry_reasons    | false | _     | true  -> "invalid"
+        in infra_retry_reasons    | false | _     | false -> "false"
+        "none"                    | true  | false | _     -> "true"
+        "none"                    | true  | true  | _     -> "invalid"
+        "none"                    | false | true  | true  -> "invalid"
+        "none"                    | false | true  | false -> "false"
+        "none"                    | false | false | _     -> "invalid"
+        _                         | _     | _     | _     -> "invalid"
+    end
+
+    category = match retry_reason | independent_rejected | first_gen_accepted | claimed_defect
+        in witness_defect_reasons | true  | _     | _     -> "witness_defect"
+        in witness_defect_reasons | false | _     | _     -> "invalid_defect_claim"
+        in infra_retry_reasons    | true  | _     | _     -> "witness_defect_after_recovery"
+        in infra_retry_reasons    | false | _     | true  -> "mislabel_infra_as_defect"
+        in infra_retry_reasons    | false | _     | false -> "operational_retry"
+        "none"                    | true  | false | _     -> "witness_defect"
+        "none"                    | false | true  | false -> "clean_first_gen"
+        _                         | _     | _     | _     -> "invalid_outcome_state"
+    end
+
+    basis = match retry_reason | independent_rejected | first_gen_accepted | claimed_defect
+        in witness_defect_reasons | true  | _     | _     -> "independent_witness_defect"
+        in witness_defect_reasons | false | _     | _     -> "witness_defect_without_witness_rejection"
+        in infra_retry_reasons    | true  | _     | _     -> "independent_witness_rejection_on_retried_task"
+        in infra_retry_reasons    | false | _     | true  -> "infra_retry_mislabeled_as_defect"
+        in infra_retry_reasons    | false | _     | false -> "operational_recovery_excluded_from_defects"
+        "none"                    | true  | false | _     -> "independent_witness_rejected_submission"
+        "none"                    | false | true  | false -> "clean_first_gen_acceptance"
+        "none"                    | false | true  | true  -> "clean_acceptance_mislabeled_as_defect"
+        _                         | _     | _     | _     -> "invalid_outcome_classification"
+    end
+
+    out_defect = a <say> $counts_as_defect
+    out_cat = a <say> $category
+    out_basis = a <say> $basis
+    serve /counts_as_defect $out_defect
+    serve /category $out_cat
+    serve /basis $out_basis
+end

@@ -6,18 +6,64 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
-func (e *DeterministicEvaluator) evaluateProgress(snap contract.DecisionSnapshot, idxCtx indexContextSnapshot) contract.DimensionDisposition {
-	missingEvidence := false
-	for _, dc := range snap.DriverCoverage {
-		if dc.CoverageGap {
-			missingEvidence = true
-			break
+func (e *DeterministicEvaluator) willProposeSpeculativeOrSettlement(
+	snap contract.DecisionSnapshot,
+	cov contract.ScopedCoverageAssessment,
+	hasVerified bool,
+) bool {
+	noReady := len(snap.Frontier.ReadyTasks) == 0
+	noReviews := len(snap.Frontier.EligibleReviews) == 0
+	noBlocked := len(snap.Frontier.BlockedTasks) == 0
+	noActive := len(snap.Frontier.ActiveLeases) == 0 && snap.Workforce.Active == 0 &&
+		snap.Workforce.Starting == 0 && snap.Workforce.Draining == 0 && snap.Frontier.PendingLaunches == 0
+	if noReady && noReviews && noBlocked && noActive {
+		// Swarm-wide settlement always requires complete swarm coverage.
+		return true
+	}
+	if snap.Pool.Contention.CoalescableWorkHint {
+		return true
+	}
+	// Speculative graph splits/merges without verified progress require full
+	// coverage; once verified progress is recorded on the turn, authorized
+	// GraphValidator-checked splits/merges proceed while settlement and
+	// explicit Speculation specs remain blocked under any coverage gap.
+	if !hasVerified {
+		if e.cfg.CandidateSplits != nil && len(e.cfg.CandidateSplits(snap)) > 0 {
+			return true
+		}
+		if e.cfg.CandidateMerges != nil && len(e.cfg.CandidateMerges(snap)) > 0 {
+			return true
 		}
 	}
-	if idxCtx.latestEvent != nil && idxCtx.latestEvent.MissingHook {
-		missingEvidence = true
-	}
+	return false
+}
 
+func eventHasVerifiedProgress(idxCtx indexContextSnapshot) bool {
+	if idxCtx.latestEvent == nil {
+		return false
+	}
+	if idxCtx.latestEvent.Progress.HasVerifiedProgress() {
+		return true
+	}
+	return idxCtx.latestEvent.Cogito != nil && idxCtx.latestEvent.Cogito.Progress.HasVerifiedProgress()
+}
+
+func (e *DeterministicEvaluator) evaluateProgress(snap contract.DecisionSnapshot, idxCtx indexContextSnapshot) contract.DimensionDisposition {
+	cov := contract.AssessScopedCoverage(snap.TriggerPhase, idxCtx.latestEvent, snap.DriverCoverage)
+	hasVerified := eventHasVerifiedProgress(idxCtx)
+	proposedSpecOrSettle := false
+	if cov.ScopedCoverageGap || cov.GlobalCoverageGap {
+		proposedSpecOrSettle = e.willProposeSpeculativeOrSettlement(snap, cov, hasVerified)
+	}
+	return e.evaluateProgressWithScope(snap, idxCtx, cov, proposedSpecOrSettle)
+}
+
+func (e *DeterministicEvaluator) evaluateProgressWithScope(
+	snap contract.DecisionSnapshot,
+	idxCtx indexContextSnapshot,
+	cov contract.ScopedCoverageAssessment,
+	proposedSpeculativeOrSettlement bool,
+) contract.DimensionDisposition {
 	hasVerified := false
 	if idxCtx.latestEvent != nil {
 		hasVerified = idxCtx.latestEvent.Progress.HasVerifiedProgress()
@@ -30,13 +76,15 @@ func (e *DeterministicEvaluator) evaluateProgress(snap contract.DecisionSnapshot
 	blockerReason := contract.ReasonOK
 	blockerKind := contract.BlockerNone
 	var missingFactRef string
+	var blockerOverlay *contract.BlockerOverlay
 
 	if idxCtx.latestEvent != nil && idxCtx.latestEvent.Cogito != nil {
 		c := idxCtx.latestEvent.Cogito
-		if c.Blocker != "" && c.Blocker != contract.BlockerNone {
+		if c.HasBlocker() {
 			blockerPresent = true
 			blockerKind = c.Blocker
 			blockerReason = mapBlockerToReason(c.Blocker, c.BlockerReason)
+			blockerOverlay = c.ToBlockerOverlay(blockerReason, cov.ScopedCoverageGap, cov.EventCoverageKnown)
 		}
 		if c.MissingFactRef != "" {
 			missingFactRef = c.MissingFactRef
@@ -44,9 +92,18 @@ func (e *DeterministicEvaluator) evaluateProgress(snap contract.DecisionSnapshot
 	}
 	if !blockerPresent && len(snap.Frontier.ActiveLeases) == 0 && len(snap.Frontier.ReadyTasks) == 0 &&
 		len(snap.Frontier.EligibleReviews) == 0 && len(snap.Frontier.BlockedTasks) > 0 {
-		blockerPresent = true
-		blockerKind = snap.Frontier.BlockedTasks[0].Blocker
-		blockerReason = snap.Frontier.BlockedTasks[0].Reason
+		bt := snap.Frontier.BlockedTasks[0]
+		if bt.Blocker.Valid() && bt.Blocker != contract.BlockerNone {
+			blockerPresent = true
+			blockerKind = bt.Blocker
+			blockerReason = mapBlockerToReason(bt.Blocker, bt.Reason)
+			blockerOverlay = &contract.BlockerOverlay{
+				Blocker:            blockerKind,
+				Reason:             blockerReason,
+				ScopedCoverageGap:  cov.ScopedCoverageGap,
+				EventCoverageKnown: cov.EventCoverageKnown,
+			}
+		}
 	}
 
 	failedOrInterrupted := snap.TriggerPhase == contract.PhaseFailed || snap.TriggerPhase == contract.PhaseInterrupted
@@ -58,43 +115,66 @@ func (e *DeterministicEvaluator) evaluateProgress(snap contract.DecisionSnapshot
 		stalledChatter = true
 	}
 
-	fariRes, _ := CollectivePolicyProgressDisposition(CollectivePolicyProgressDispositionInput{
-		MissingEvidence:     missingEvidence && !hasVerified,
-		HasVerifiedProgress: hasVerified,
-		BlockerPresent:      blockerPresent,
-		FailedOrInterrupted: failedOrInterrupted,
-		StalledChatter:      stalledChatter,
+	scopedDec, err := contract.EvaluateScopedProgressStatus(contract.DeliberationPolicyScopedProgressStatusInput{
+		IsNonTurnTrigger:                cov.IsNonTurnTrigger,
+		EventCoverageKnown:              cov.EventCoverageKnown,
+		ScopedCoverageGap:               cov.ScopedCoverageGap,
+		GlobalCoverageGap:               cov.GlobalCoverageGap,
+		ProposedSpeculativeOrSettlement: proposedSpeculativeOrSettlement,
+		HasVerifiedProgress:             hasVerified,
+		BlockerPresent:                  blockerPresent,
+		FailedOrInterrupted:             failedOrInterrupted,
+		StalledChatter:                  stalledChatter,
 	})
+	if err != nil {
+		// Fail closed to unknown while preserving any explicit local blocker overlay.
+		return contract.DimensionDisposition{
+			Dimension:      contract.DimProgress,
+			Status:         contract.DispositionUnknown,
+			Reason:         contract.ReasonMissingEvidence,
+			Summary:        "progress policy unavailable; abstaining from speculative changes",
+			BlockerOverlay: blockerOverlay.Clone(),
+		}
+	}
 
-	switch fariRes.Value {
-	case "unknown":
-		reason := contract.ReasonMissingEvidence
-		for _, dc := range snap.DriverCoverage {
-			if dc.CoverageGap && dc.GapReason.Valid() {
-				reason = dc.GapReason
-				break
-			}
+	gapReason := cov.GapReason
+	if !gapReason.Valid() {
+		gapReason = contract.ReasonMissingEvidence
+	}
+
+	switch scopedDec.Outcome {
+	case contract.ScopedProgressUnknownWithBlocker:
+		summary := "driver hook coverage gap or missing turn evidence; abstaining from speculative changes"
+		if blockerOverlay != nil {
+			summary = fmt.Sprintf("driver hook coverage gap with explicit local blocker %s (%s) preserved in overlay; abstaining from speculative changes",
+				blockerOverlay.Blocker, blockerOverlay.Reason)
 		}
-		if reason == contract.ReasonMissingEvidence && idxCtx.latestEvent != nil && idxCtx.latestEvent.CoverageGapReason.Valid() {
-			reason = idxCtx.latestEvent.CoverageGapReason
+		return contract.DimensionDisposition{
+			Dimension:      contract.DimProgress,
+			Status:         contract.DispositionUnknown,
+			Reason:         gapReason,
+			Summary:        summary,
+			BlockerOverlay: blockerOverlay.Clone(),
 		}
+	case contract.ScopedProgressUnknown:
 		return contract.DimensionDisposition{
 			Dimension: contract.DimProgress,
 			Status:    contract.DispositionUnknown,
-			Reason:    reason,
+			Reason:    gapReason,
 			Summary:   "driver hook coverage gap or missing turn evidence; abstaining from speculative changes",
 		}
-	case "blocked":
+	case contract.ScopedProgressBlocked:
 		if blockerPresent {
 			summary := fmt.Sprintf("progress blocked by %s (%s)", blockerKind, blockerReason)
 			if missingFactRef != "" {
 				summary = fmt.Sprintf("progress blocked by %s; one missing fact identified", blockerKind)
 			}
 			return contract.DimensionDisposition{
-				Dimension: contract.DimProgress,
-				Status:    contract.DispositionBlocked,
-				Reason:    blockerReason,
-				Summary:   summary,
+				Dimension:      contract.DimProgress,
+				Status:         contract.DispositionBlocked,
+				Reason:         blockerReason,
+				Summary:        summary,
+				BlockerOverlay: blockerOverlay.Clone(),
 			}
 		}
 		if failedOrInterrupted {

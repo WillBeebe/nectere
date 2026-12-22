@@ -10,6 +10,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
@@ -66,11 +67,12 @@ type Service struct {
 	faults     *FaultHooks
 
 	// Real composed C / D / E / H modules (zero duplicated decision logic).
-	observer  *cogito.Observer
-	index     *collective.FrontierIndex
-	evaluator contract.NativeLoopEvaluator
-	cogitamus *collective.CogitamusEvaluator
-	evidence  *evidence.Store
+	observer     *cogito.Observer
+	index        *collective.FrontierIndex
+	evaluator    contract.NativeLoopEvaluator
+	deliberative *collective.DeliberativeEvaluator
+	cogitamus    *collective.CogitamusEvaluator
+	evidence     *evidence.Store
 
 	// One serialized writer per swarm; distinct swarms run concurrently.
 	writersMu sync.Mutex
@@ -85,9 +87,12 @@ type Service struct {
 	closed   bool
 
 	// Diagnostic counters. ExtraInferenceCalls is structurally invariant at 0.
+	// deliberationPasses tracks bounded Propose/Challenge passes strictly
+	// separately from staleRebases.
 	turnsProcessed       atomic.Uint64
 	nonTurnTriggers      atomic.Uint64
 	duplicatesSuppressed atomic.Uint64
+	deliberationPasses   atomic.Uint64
 	staleRebases         atomic.Uint64
 	partialFailures      atomic.Uint64
 	outboxRecoveries     atomic.Uint64
@@ -181,20 +186,40 @@ func OpenService(ctx context.Context, cfg Config) (*Service, error) {
 		})
 	}
 
-	// Compose real Package D-collective (collective.CogitamusEvaluator) wired
-	// directly to real FrontierIndex, Package E Arbitrator, and Package D-graph
-	// Validator. Zero extra external provider calls.
+	// Compose real Package D-collective (collective.DeliberativeEvaluator wrapping
+	// collective.CogitamusEvaluator) wired directly to real FrontierIndex,
+	// EligibilityProber, Package E Arbitrator, and Package D-graph Validator.
+	// Zero extra external provider calls.
+	prober := cfg.EligibilityProber
+	if prober == nil {
+		if ep, ok := cfg.StateProvider.(contract.EligibilityProber); ok {
+			prober = ep
+		}
+	}
 	if cfg.Evaluator != nil {
 		svc.evaluator = cfg.Evaluator
-		if ce, ok := cfg.Evaluator.(*collective.CogitamusEvaluator); ok {
+		if de, ok := cfg.Evaluator.(*collective.DeliberativeEvaluator); ok {
+			svc.deliberative = de
+			svc.cogitamus = de.Base()
+		} else if ce, ok := cfg.Evaluator.(*collective.CogitamusEvaluator); ok {
 			svc.cogitamus = ce
 		}
 	} else {
+		starterBundle := cfg.StarterBundle
+		if cfg.StarterEnabled && starterBundle == nil {
+			if b, bErr := startermemoria.LoadEmbeddedStarterBundle(); bErr == nil {
+				starterBundle = b
+			}
+		}
+		delibPolicy := strings.TrimSpace(cfg.PolicyVersion)
+		if delibPolicy == "" {
+			delibPolicy = collective.DefaultDeliberativePolicyVersion
+		}
 		ce := collective.NewCogitamusEvaluator(collective.CogitamusConfig{
 			Config: collective.Config{
 				ActorRole:           actorRole,
 				Clock:               clk,
-				PolicyVersion:       cfg.PolicyVersion,
+				PolicyVersion:       delibPolicy,
 				ContentionPolicy:    policy,
 				WorkforceArbitrator: workforceArb,
 				GraphValidator:      graphVal,
@@ -203,11 +228,28 @@ func OpenService(ctx context.Context, cfg Config) (*Service, error) {
 				CandidateSplits:     svc.candidateSplitsForSnap,
 				CandidateMerges:     svc.candidateMergesForSnap,
 			},
-			Model:            cfg.InferenceModel,
-			MinConfidence:    cfg.MinConfidence,
-			InferenceTimeout: cfg.InferenceTimeout,
+			Model:              cfg.InferenceModel,
+			MinConfidence:      cfg.MinConfidence,
+			InferenceTimeout:   cfg.InferenceTimeout,
+			StarterBundle:      starterBundle,
+			StarterEnv:         cfg.StarterEnv,
+			StarterBlendConfig: cfg.StarterBlendConfig,
+			StarterLocalCounts: cfg.StarterLocalCounts,
+			StarterEnabled:     cfg.StarterEnabled,
 		})
-		svc.evaluator = ce
+		de := collective.NewDeliberativeEvaluator(collective.DeliberativeConfig{
+			Base:                ce,
+			Index:               svc.index,
+			Prober:              prober,
+			Clock:               clk,
+			PolicyVersion:       delibPolicy,
+			ChallengeDeadline:   cfg.ChallengeDeadline,
+			MaxDepth:            cfg.MaxDeliberationDepth,
+			DisableDeliberation: cfg.DisableDeliberation,
+			ProbeAllWakes:       cfg.ProbeAllWakes,
+		})
+		svc.evaluator = de
+		svc.deliberative = de
 		svc.cogitamus = ce
 	}
 
@@ -263,6 +305,12 @@ func (s *Service) FrontierIndex() *collective.FrontierIndex {
 	return s.index
 }
 
+// Deliberative exposes the composed Package D adaptive DeliberativeEvaluator,
+// or nil if the caller injected a custom non-deliberative evaluator.
+func (s *Service) Deliberative() *collective.DeliberativeEvaluator {
+	return s.deliberative
+}
+
 // Outbox exposes the durable SQLite WAL OutboxStore for inspection.
 func (s *Service) Outbox() *OutboxStore {
 	return s.outbox
@@ -275,18 +323,25 @@ func (s *Service) DriverCoverage() []contract.DriverCoverageStatus {
 }
 
 // Stats returns aggregated runtime, Package C cogito, and Package D collective
-// counters. ExtraInferenceCalls is structurally invariant at 0.
+// + adaptive deliberation counters. ExtraInferenceCalls is structurally
+// invariant at 0, and DeliberationPasses is strictly separate from StaleRebases.
 func (s *Service) Stats() ServiceStats {
 	var colMetrics collective.EvaluatorMetrics
 	if s.cogitamus != nil {
 		colMetrics = s.cogitamus.Metrics()
 	}
+	var delibMetrics collective.DeliberationMetrics
+	if s.deliberative != nil {
+		delibMetrics = s.deliberative.Metrics()
+	}
 	return ServiceStats{
 		Observer:             s.observer.Stats(),
 		Collective:           colMetrics,
+		Deliberation:         delibMetrics,
 		TurnsProcessed:       s.turnsProcessed.Load(),
 		NonTurnTriggers:      s.nonTurnTriggers.Load(),
 		DuplicatesSuppressed: s.duplicatesSuppressed.Load(),
+		DeliberationPasses:   s.deliberationPasses.Load(),
 		StaleRebases:         s.staleRebases.Load(),
 		PartialFailures:      s.partialFailures.Load(),
 		OutboxRecoveries:     s.outboxRecoveries.Load(),
@@ -549,6 +604,9 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 	if err != nil {
 		return TurnCycleResult{}, err
 	}
+	if created && committed.Batch.Deliberation != nil && committed.Batch.Deliberation.Depth > 0 {
+		s.deliberationPasses.Add(uint64(committed.Batch.Deliberation.Depth))
+	}
 
 	// Post-visibility fault hook (decision & pending outbox rows ARE durable on
 	// disk; simulates crash before evidence projection / actuation / reply).
@@ -781,6 +839,7 @@ func (s *Service) rehydrateFromOutbox(ctx context.Context) error {
 			if row.Result != nil {
 				_ = s.evidence.RecordActionResult(ctx, *row.Result)
 				_ = s.index.ReconcileActionResult(dec.SwarmID, *row.Result)
+				s.recordWakeOutcomeInIndex(dec, row.Action, *row.Result)
 			}
 		}
 	}

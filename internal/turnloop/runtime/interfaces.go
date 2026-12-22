@@ -5,6 +5,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/cogito"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/collective"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
@@ -187,11 +188,19 @@ type Config struct {
 	CogitoEvaluator     contract.CogitoEvaluator
 	Coverage            *cogito.CoverageRegistry
 	Evaluator           contract.NativeLoopEvaluator
+	EligibilityProber   contract.EligibilityProber
 	WorkforceArbitrator contract.WorkforceArbitrator
 	GraphValidator      contract.GraphMutationValidator
 	InferenceModel      collective.InferenceModel
 	Evidence            *evidence.Store
 	Authorizer          ActionAuthorizer
+
+	// Optional Pillar 2 Starter Memoria wiring forwarded to collective.CogitamusEvaluator.
+	StarterBundle      *startermemoria.StarterBundle
+	StarterEnv         *startermemoria.CompatEnv
+	StarterBlendConfig *startermemoria.BlendConfig
+	StarterLocalCounts collective.StarterLocalCountsFunc
+	StarterEnabled     bool
 
 	// PolicyVersion optionally overrides the collective evaluator policy label.
 	PolicyVersion string
@@ -200,6 +209,13 @@ type Config struct {
 	// Evaluator is nil.
 	MinConfidence    float64
 	InferenceTimeout time.Duration
+
+	// Adaptive Reasoning Depth tuning forwarded to collective.DeliberativeEvaluator
+	// when Evaluator is nil (defaults: MaxDepth=2, ChallengeDeadline=3ms).
+	ChallengeDeadline    time.Duration
+	MaxDeliberationDepth int
+	DisableDeliberation  bool
+	ProbeAllWakes        bool
 
 	// MaxRebases bounds automatic stale-decision rebases within a single turn or
 	// recovery pass. Defaults to 2.
@@ -333,15 +349,18 @@ type PoolPollResult struct {
 }
 
 // ServiceStats aggregates read-only runtime, Package C cogito, and Package D
-// cogitamus counters. ExtraInferenceCalls is structurally invariant at 0.
+// cogitamus + adaptive deliberation counters. ExtraInferenceCalls is structurally
+// invariant at 0, and DeliberationPasses is tracked strictly separately from StaleRebases.
 type ServiceStats struct {
-	Observer             cogito.ObserverStats        `json:"observer"`
-	Collective           collective.EvaluatorMetrics `json:"collective"`
-	TurnsProcessed       uint64                      `json:"turns_processed"`
-	NonTurnTriggers      uint64                      `json:"non_turn_triggers"`
-	DuplicatesSuppressed uint64                      `json:"duplicates_suppressed"`
-	StaleRebases         uint64                      `json:"stale_rebases"`
-	PartialFailures      uint64                      `json:"partial_failures"`
-	OutboxRecoveries     uint64                      `json:"outbox_recoveries"`
-	ExtraInferenceCalls  uint64                      `json:"extra_inference_calls"`
+	Observer             cogito.ObserverStats           `json:"observer"`
+	Collective           collective.EvaluatorMetrics    `json:"collective"`
+	Deliberation         collective.DeliberationMetrics `json:"deliberation"`
+	TurnsProcessed       uint64                         `json:"turns_processed"`
+	NonTurnTriggers      uint64                         `json:"non_turn_triggers"`
+	DuplicatesSuppressed uint64                         `json:"duplicates_suppressed"`
+	DeliberationPasses   uint64                         `json:"deliberation_passes"`
+	StaleRebases         uint64                         `json:"stale_rebases"`
+	PartialFailures      uint64                         `json:"partial_failures"`
+	OutboxRecoveries     uint64                         `json:"outbox_recoveries"`
+	ExtraInferenceCalls  uint64                         `json:"extra_inference_calls"`
 }

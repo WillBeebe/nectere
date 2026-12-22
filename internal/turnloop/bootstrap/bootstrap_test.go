@@ -1019,3 +1019,78 @@ func TestStart_AllowsExchangeBooleanMatrix(t *testing.T) {
 		}
 	})
 }
+
+func TestConfigFromEnvDeliberationAndStarterControls(t *testing.T) {
+	ctx := context.Background()
+	dataDir := t.TempDir()
+
+	// Invalid NECTERE_STARTER_MEMORIA fails closed.
+	_, err := ConfigFromEnv(EnvOptions{
+		DataDir: dataDir,
+		Getenv: func(k string) string {
+			switch k {
+			case EnvReasoningEnable:
+				return "1"
+			case EnvStarterMemoria:
+				return "maybe"
+			default:
+				return ""
+			}
+		},
+	})
+	if !errors.Is(err, ErrInvalidConfig) {
+		t.Fatalf("expected ErrInvalidConfig for invalid NECTERE_STARTER_MEMORIA, got %v", err)
+	}
+
+	// Valid NECTERE_STARTER_MEMORIA=0 + NECTERE_TURNLOOP_DISABLE_DELIBERATION=1 propagate cleanly.
+	cfg, err := ConfigFromEnv(EnvOptions{
+		DataDir: dataDir,
+		Getenv: func(k string) string {
+			switch k {
+			case EnvReasoningEnable:
+				return "1"
+			case EnvStarterMemoria:
+				return "0"
+			case EnvDisableDeliberation:
+				return "1"
+			default:
+				return ""
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConfigFromEnv: %v", err)
+	}
+	if cfg.StarterEnabled == nil || *cfg.StarterEnabled || !cfg.DisableDeliberation {
+		t.Fatalf("expected StarterEnabled=false and DisableDeliberation=true, got %+v", cfg)
+	}
+
+	// Start in reasoning-only mode with defaults (StarterEnabled=nil -> active, Deliberation enabled)
+	// and verify DeliberativeEvaluator + StarterMemoriaStatus are wired cleanly.
+	cfgDefault, err := ConfigFromEnv(EnvOptions{
+		DataDir: filepath.Join(t.TempDir(), "default"),
+		Getenv: func(k string) string {
+			if k == EnvReasoningEnable {
+				return "1"
+			}
+			return ""
+		},
+	})
+	if err != nil {
+		t.Fatalf("ConfigFromEnv default: %v", err)
+	}
+	cfgDefault.Clock = testClock(t)
+	sm := testSwarmManager(t, cfgDefault.DataDir)
+	stack, _, err := Start(ctx, sm, cfgDefault)
+	if err != nil {
+		t.Fatalf("Start reasoning-only: %v", err)
+	}
+	defer func() { _ = stack.Close(context.Background()) }()
+
+	if stack.TurnLoop() == nil || stack.TurnLoop().Service() == nil || stack.TurnLoop().Service().Deliberative() == nil {
+		t.Fatalf("expected bootstrap Stack to wire DeliberativeEvaluator into runtime.Service")
+	}
+	if st, ok := stack.Evidence().StarterMemoriaStatus(); !ok || st.AdvisoryMode == "" {
+		t.Fatalf("expected bootstrap Stack to record initial redacted StarterMemoriaStatus, got ok=%v st=%+v", ok, st)
+	}
+}

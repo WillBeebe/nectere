@@ -333,6 +333,14 @@ type OperationalMetricsSnapshot struct {
 	OutcomesByPolicyVersion    map[string]uint64                                            `json:"outcomes_by_policy_version,omitempty"`
 	ForecastsRejected          uint64                                                       `json:"forecasts_rejected,omitempty"`
 	HeldOutExcluded            uint64                                                       `json:"held_out_excluded,omitempty"`
+	DeliberationTotal          uint64                                                       `json:"deliberation_total,omitempty"`
+	DeliberationChallenged     uint64                                                       `json:"deliberation_challenged,omitempty"`
+	DeliberationChallengeChgd  uint64                                                       `json:"deliberation_challenge_changed,omitempty"`
+	DeliberationRevertedToRule uint64                                                       `json:"deliberation_reverted_to_rule,omitempty"`
+	BlockerOverlayCount        uint64                                                       `json:"blocker_overlay_count,omitempty"`
+	BlockerOverlaysByKind      map[contract.BlockerKind]uint64                              `json:"blocker_overlays_by_kind,omitempty"`
+	ZeroClaimNoOps             uint64                                                       `json:"zero_claim_no_ops,omitempty"`
+	EligibilityRejections      map[contract.EligibilityRejectionReason]uint64               `json:"eligibility_rejections,omitempty"`
 }
 
 type coverageKey struct {
@@ -375,8 +383,17 @@ type metricsCollector struct {
 	outcomeClass  map[contract.WorkClass]uint64
 	outcomePolicy map[string]uint64
 
-	forecastsRejected uint64
-	heldOutExcluded   uint64
+	blockerOverlays       map[contract.BlockerKind]uint64
+	eligibilityRejections map[contract.EligibilityRejectionReason]uint64
+
+	forecastsRejected          uint64
+	heldOutExcluded            uint64
+	deliberationTotal          uint64
+	deliberationChallenged     uint64
+	deliberationChallengeChgd  uint64
+	deliberationRevertedToRule uint64
+	blockerOverlayCount        uint64
+	zeroClaimNoOps             uint64
 }
 
 func newMetricsCollector(maxLatencySamples, maxPolicyLabels int) *metricsCollector {
@@ -403,8 +420,10 @@ func newMetricsCollector(maxLatencySamples, maxPolicyLabels int) *metricsCollect
 		actionKinds:         make(map[contract.ActionKind]uint64),
 		actionResults:       make(map[contract.ActionApplyStatus]uint64),
 		outcomeStatus:       make(map[contract.OutcomeStatus]uint64),
-		outcomeClass:        make(map[contract.WorkClass]uint64),
-		outcomePolicy:       make(map[string]uint64),
+		outcomeClass:          make(map[contract.WorkClass]uint64),
+		outcomePolicy:         make(map[string]uint64),
+		blockerOverlays:       make(map[contract.BlockerKind]uint64),
+		eligibilityRejections: make(map[contract.EligibilityRejectionReason]uint64),
 	}
 }
 
@@ -492,6 +511,22 @@ func (m *metricsCollector) recordDecision(snap contract.DecisionSnapshot, batch 
 		if d.Reason.Valid() {
 			m.reasons[d.Reason]++
 		}
+		if d.BlockerOverlay != nil && d.BlockerOverlay.Blocker.Valid() && d.BlockerOverlay.Blocker != contract.BlockerNone {
+			m.blockerOverlayCount++
+			m.blockerOverlays[d.BlockerOverlay.Blocker]++
+		}
+	}
+	if batch.Deliberation != nil && batch.Deliberation.Depth > 0 {
+		m.deliberationTotal++
+		if batch.Deliberation.Depth >= 2 {
+			m.deliberationChallenged++
+		}
+		if batch.Deliberation.ChallengeChanged {
+			m.deliberationChallengeChgd++
+		}
+		if batch.Deliberation.RevertedToRule {
+			m.deliberationRevertedToRule++
+		}
 	}
 	for _, a := range batch.Actions {
 		m.actionKinds[a.Kind]++
@@ -515,6 +550,14 @@ func (m *metricsCollector) recordActionResult(res contract.ActionResult) {
 	m.actionResults[res.Status]++
 	if res.Reason.Valid() {
 		m.reasons[res.Reason]++
+	}
+	if res.IsZeroClaimNoOp() {
+		m.zeroClaimNoOps++
+	}
+	for _, pr := range res.RejectionReasons {
+		if pr.Reason.Valid() {
+			m.eligibilityRejections[pr.Reason]++
+		}
 	}
 }
 
@@ -709,6 +752,12 @@ func (m *metricsCollector) snapshot() OperationalMetricsSnapshot {
 		Quality:                    m.quality,
 		ForecastsRejected:          m.forecastsRejected,
 		HeldOutExcluded:            m.heldOutExcluded,
+		DeliberationTotal:          m.deliberationTotal,
+		DeliberationChallenged:     m.deliberationChallenged,
+		DeliberationChallengeChgd:  m.deliberationChallengeChgd,
+		DeliberationRevertedToRule: m.deliberationRevertedToRule,
+		BlockerOverlayCount:        m.blockerOverlayCount,
+		ZeroClaimNoOps:             m.zeroClaimNoOps,
 	}
 
 	if len(m.coverage) > 0 {
@@ -746,6 +795,12 @@ func (m *metricsCollector) snapshot() OperationalMetricsSnapshot {
 	}
 	if len(m.outcomePolicy) > 0 {
 		out.OutcomesByPolicyVersion = maps.Clone(m.outcomePolicy)
+	}
+	if len(m.blockerOverlays) > 0 {
+		out.BlockerOverlaysByKind = maps.Clone(m.blockerOverlays)
+	}
+	if len(m.eligibilityRejections) > 0 {
+		out.EligibilityRejections = maps.Clone(m.eligibilityRejections)
 	}
 	return out
 }

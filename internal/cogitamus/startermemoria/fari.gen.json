@@ -1,0 +1,10 @@
+{
+  "package": "startermemoria",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "Eval",
+      "output": "policy_gen.go"
+    }
+  ]
+}

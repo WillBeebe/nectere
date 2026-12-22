@@ -452,6 +452,39 @@ func (f *FrontierIndex) ReconcileActionResult(swarmID string, res contract.Actio
 			s.pendingLaunches = res.PendingLaunchCount
 		}
 	}
+	if rec, ok := s.committedByDecision[res.DecisionID]; ok {
+		for _, a := range rec.Batch.Actions {
+			if a.ActionID != res.ActionID {
+				continue
+			}
+			if (a.Kind == contract.ActionWakeMember || a.Kind == contract.ActionAssignMember) &&
+				a.Subject.GroupID != "reviewers-main" && len(a.Params.ReviewTaskNames) == 0 {
+				planHead := rec.Batch.ExpectedPlanHead
+				if planHead == "" {
+					planHead = s.planHead
+				}
+				targets := a.Params.AssignTaskNames
+				if len(targets) == 0 && a.Subject.TaskName != "" {
+					targets = []string{a.Subject.TaskName}
+				}
+				gens := make(map[string]uint64, len(targets))
+				for _, tn := range targets {
+					gens[tn] = s.taskGens[tn]
+				}
+				if len(gens) == 0 {
+					for tn, rt := range s.ready {
+						gen := s.taskGens[tn]
+						if gen == 0 {
+							gen = rt.Generation
+						}
+						gens[tn] = gen
+					}
+				}
+				s.recordWakeOutcomeLocked(planHead, gens, res)
+			}
+			break
+		}
+	}
 	s.indexEpoch++
 	return nil
 }

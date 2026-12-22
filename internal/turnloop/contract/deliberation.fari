@@ -1,0 +1,104 @@
+fari 2
+# Versioned Fari 2 adaptive deliberation and scoped progress policy for Pillar 1
+# (Adaptive Reasoning Depth: Propose -> Challenge -> Single Commit).
+# Pure deterministic policy decisions shared by the turn-loop contract,
+# collective evaluator, and runtime. No Fari decision grants authority on its
+# own; Nectere and Nexum validate live leases, epochs, fences, and scopes.
+
+set valid_eligibility_rejections "race_won_elsewhere no_idle_worker role_mismatch prefix_mismatch agent_mismatch path_conflict quota_blocked pin_protected dependency_unmet capability_mismatch unknown"
+
+# Closed vocabulary check for typed candidate eligibility rejection reasons.
+decision eligibility_rejection_valid
+    input reason ""
+    match reason
+        in valid_eligibility_rejections -> grant true because "known eligibility rejection reason"
+        _                               -> deny because "unknown eligibility rejection reason"
+    end
+end
+
+# Adaptive deliberation trigger policy: keep one normal pass; spend a targeted
+# second (Challenge) pass only on a specific unanswered question before a costly
+# or suspect action, and commit once. Never treat a prior zero-claim receipt as
+# a permanent veto; use it to ask eligibility why. Never spend a second pass on
+# empty non-turn capacity releases, degraded fallback, or disabled deliberation.
+decision deliberation_trigger
+    input enabled false
+    input fallback false
+    input is_empty_capacity_release false
+    input has_suspect_wake_or_assign false
+    input prior_zero_claim_same_head false
+    input has_eligibility_probe false
+    input has_blocker_conflict false
+    input has_competing_candidates false
+    match enabled | fallback | is_empty_capacity_release | has_suspect_wake_or_assign | prior_zero_claim_same_head | has_eligibility_probe | has_blocker_conflict | has_competing_candidates
+        false | _     | _     | _     | _     | _     | _     | _     -> grant "skip_disabled"              because "adaptive deliberation disabled; keep single pass"
+        true  | true  | _     | _     | _     | _     | _     | _     -> grant "skip_fallback"              because "degraded fallback keeps single deterministic pass"
+        true  | false | true  | _     | _     | _     | _     | _     -> grant "skip_empty_release"         because "empty non-turn capacity release skips second pass"
+        true  | false | false | true  | true  | true  | _     | _     -> grant "challenge_prior_zero_claim" because "prior zero-claim receipt on same head triggers eligibility challenge, never a veto"
+        true  | false | false | true  | false | true  | _     | _     -> grant "challenge_eligibility"      because "suspect wake or assign triggers targeted eligibility challenge"
+        true  | false | false | _     | _     | _     | true  | _     -> grant "challenge_blocker"          because "material blocker conflict warrants targeted challenge pass"
+        true  | false | false | _     | _     | _     | false | true  -> grant "challenge_alternatives"     because "distinct competing candidates warrant bounded read-only comparison"
+        true  | false | false | true  | true  | false | false | false -> grant "skip_no_probe"              because "prior zero-claim without eligibility probe keeps single pass rather than vetoing"
+        _     | _     | _     | _     | _     | _     | _     | _     -> grant "single_pass"                because "ordinary clean turn completes in one pass"
+    end
+end
+
+# Adaptive deliberation stop policy for both live Propose -> Challenge -> Single
+# Commit and offline bounded multi-candidate search. Stops immediately on
+# deadline, budget, max depth, race already won elsewhere, repeated candidate,
+# no admissible alternative, or unchanged evidence without distinct alternatives.
+decision deliberation_stop
+    input deadline_exceeded false
+    input budget_exhausted false
+    input max_depth_reached false
+    input race_won_elsewhere false
+    input unchanged_evidence false
+    input repeated_candidate false
+    input no_admissible_alternative false
+    input has_new_evidence false
+    input has_distinct_alternative false
+    match deadline_exceeded | budget_exhausted | max_depth_reached | race_won_elsewhere | unchanged_evidence | repeated_candidate | no_admissible_alternative | has_new_evidence | has_distinct_alternative
+        true  | _     | _     | _     | _     | _     | _     | _     | _     -> grant "stop_deadline"           because "deliberation deadline exceeded; commit best valid candidate"
+        false | true  | _     | _     | _     | _     | _     | _     | _     -> grant "stop_budget"             because "deliberation pass budget exhausted"
+        false | false | true  | _     | _     | _     | _     | _     | _     -> grant "stop_max_depth"          because "configured maximum deliberation depth reached"
+        false | false | false | true  | _     | _     | _     | _     | _     -> grant "stop_race_won_elsewhere" because "task race already won elsewhere; skip redundant challenge"
+        false | false | false | false | _     | true  | _     | _     | _     -> grant "stop_repeated_candidate" because "candidate hash repeated; stop deliberation"
+        false | false | false | false | _     | false | true  | _     | _     -> grant "stop_no_alternative"     because "no admissible alternative candidate exists"
+        false | false | false | false | true  | false | false | _     | false -> grant "stop_unchanged_evidence" because "unchanged evidence with no distinct alternative"
+        false | false | false | false | false | false | false | true  | _     -> grant "continue"                because "new authoritative evidence available for next pass"
+        false | false | false | false | _     | false | false | _     | true  -> grant "continue"                because "distinct admissible alternative remains to evaluate"
+        _     | _     | _     | _     | _     | _     | _     | _     | _     -> grant "stop_unchanged_evidence" because "no new evidence or distinct alternative remains"
+    end
+end
+
+# Event-, role-, and action-scoped progress classification.
+# Preserves unknown (and carries explicit local blockers via BlockerOverlay when
+# returning unknown_with_blocker) under scoped coverage gaps or speculative /
+# settlement proposals with incomplete swarm coverage, without letting unrelated
+# host driver gaps mask covered turns or non-turn capacity releases. A missing
+# failure hook alone is never proof of failure.
+decision scoped_progress_status
+    input is_non_turn_trigger false
+    input event_coverage_known false
+    input scoped_coverage_gap false
+    input global_coverage_gap false
+    input proposed_speculative_or_settlement false
+    input has_verified_progress false
+    input blocker_present false
+    input failed_or_interrupted false
+    input stalled_chatter false
+    match is_non_turn_trigger | event_coverage_known | scoped_coverage_gap | global_coverage_gap | proposed_speculative_or_settlement | has_verified_progress | blocker_present | failed_or_interrupted | stalled_chatter
+        _     | _     | true  | _     | _     | false | true  | _     | _     -> grant "unknown_with_blocker" because "scoped coverage gap with explicit local blocker preserved in overlay"
+        _     | _     | true  | _     | _     | false | false | _     | _     -> grant "unknown"              because "scoped coverage gap or missing hook; abstain without inferring failure"
+        _     | _     | true  | _     | true  | _     | true  | _     | _     -> grant "unknown_with_blocker" because "scoped coverage gap blocks speculative change or settlement; preserve blocker in overlay"
+        _     | _     | true  | _     | true  | _     | false | _     | _     -> grant "unknown"              because "scoped coverage gap blocks speculative change or settlement"
+        _     | _     | _     | true  | true  | _     | true  | _     | _     -> grant "unknown_with_blocker" because "incomplete swarm coverage blocks speculative change or settlement; preserve blocker in overlay"
+        _     | _     | _     | true  | true  | _     | false | _     | _     -> grant "unknown"              because "incomplete swarm coverage blocks speculative change or settlement"
+        false | false | false | true  | false | false | true  | _     | _     -> grant "unknown_with_blocker" because "unmatched turn coverage under host gap; preserve local blocker in overlay"
+        false | false | false | true  | false | false | false | _     | _     -> grant "unknown"              because "unmatched turn coverage under host gap; abstain from speculative changes"
+        _     | _     | _     | _     | _     | _     | true  | _     | _     -> grant "blocked"              because "explicit progress blocker reported"
+        _     | _     | _     | _     | _     | false | false | true  | _     -> grant "blocked"              because "turn failed or interrupted without verified progress"
+        _     | _     | _     | _     | _     | false | false | false | true  -> grant "blocked"              because "repeated retries or chatter without verified progress"
+        _     | _     | _     | _     | _     | _     | _     | _     | _     -> grant "keep"                 because "scoped progress tracking healthy"
+    end
+end

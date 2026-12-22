@@ -17,8 +17,10 @@ import (
 // One publisher per daemon data directory. All swarms under that manager
 // share a writer. Neither inference nor board calls acquire the writer lock.
 type Store struct {
-	dir string
-	mu  sync.Mutex
+	dir           string
+	beforePinHook func() error
+	afterPinHook  func() error
+	mu            sync.Mutex
 }
 
 func NewStore(dir string) *Store { return &Store{dir: dir} }
@@ -122,11 +124,11 @@ func (s *Store) Pin(id string) (*Model, error) {
 	defer s.mu.Unlock()
 	path := filepath.Join(s.dir, "pins", digest([]byte(id)))
 	if raw, err := os.ReadFile(path); err == nil {
-		var pin *string
-		if json.Unmarshal(raw, &pin) != nil || pin == nil {
-			return nil, errors.New("experience: invalid saved pin")
+		dp, _, err := parseSavedPin(raw)
+		if err != nil {
+			return nil, err
 		}
-		return Load(s.dir, *pin)
+		return Load(s.dir, dp.LocalRoomSHA256)
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
