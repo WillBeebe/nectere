@@ -83,7 +83,6 @@ var publicVocabularyAllowlist = map[string]map[string]int{
 	"internal/server/assets/js/03_ui.js":          {"hydrogen": 1, "neon": 1},
 	"internal/server/assets/js/04_graph.js":       {"hydrogen": 1, "neon": 1, "electron": 4},
 	"internal/server/assets/js/04_graph_atlas.js": {"hydrogen": 1, "neon": 1},
-	"internal/server/assets/logo.svg":             {"neon": 2},
 	"internal/server/prefs.go":                    {"hydrogen": 1, "neon": 1},
 	"internal/server/prefs_test.go":               {"hydrogen": 4, "neon": 1},
 	"internal/server/store_test.go":               {"neon": 2},
