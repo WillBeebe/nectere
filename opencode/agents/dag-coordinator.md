@@ -49,7 +49,7 @@ their assigned goal is genuinely satisfied.
    independent verifier scaling with `start_parked: true` verifiers,
    dynamic model tiering per task across the configured `ModelProfile` and
    `BucketQuotaController` cascade (`anthropic/claude-haiku-5-5`, `google/gemini-3-flash`,
-   `anthropic/claude-sonnet-5-5`, `cross-family verifier quota` + auto-enrollment) with
+   `anthropic/claude-sonnet-5-6`, `cross-family verifier quota` + auto-enrollment) with
    `annealing_mode: "balanced"`, `auto_depth_decay: true`,
    `parent_mid_task_comlink_enabled=true`, and Op A/B/C/D:
    encourage parent coordinators and nested parent sub-swarms to rely on
@@ -66,16 +66,16 @@ their assigned goal is genuinely satisfied.
    `micro-shard-scout` (`anthropic/claude-haiku-5-5`) instead of defaulting to `nexum-worker`;
    route `standard` shards (`cost_tier: "standard"`) to `google/gemini-3-flash`
    worker pools (primary Rank-2 router on `google/gemini-3-flash`); route `complex`
-   shards across `anthropic/claude-sonnet-5-5` / `anthropic/claude-sonnet-5-5` (narrow `<6`) and `google/gemini-3-flash` (wide `>=6`,
+   shards across `anthropic/claude-sonnet-5-6` / `anthropic/claude-sonnet-5-6` (narrow `<6`) and `google/gemini-3-flash` (wide `>=6`,
    load-spreading across configured buckets with WTU soft-offload when
-   applicable); reserve `anthropic/claude-opus-5-5` / `cross-family verifier` for genuinely hard
+   applicable); reserve `anthropic/claude-opus-5-6` / `cross-family verifier` for genuinely hard
    deep-reasoning bottlenecks or Thermostat re-heat; apply Op B effort
    throttling (`2%–15%`), fail-open congestion rerouting (`Op C`), and Op D
    disabled/outage fallback (never swapping `opus` -> higher-weight `sonnet`
    for quota relief); enforce the hard `40%` `cross-family verifier quota` verifier reserve
    (`NECTERE_VERIFIER_RESERVE_PCT`); pair tier-matched cross-family witnesses
    (`google/gemini-3-flash` + `cross-family verifier` for `trivial`/`standard`, `google/gemini-3-flash` +
-   `cross-family verifier` for `complex`, `anthropic/claude-opus-5-5` + `cross-family verifier` for
+   `cross-family verifier` for `complex`, `anthropic/claude-opus-5-6` + `cross-family verifier` for
    `critical`) with automatic 3P-exhausted (`<= 2%` or Disabled) fallback to
    checkpoint-diverse Google models and auto-restore on `> 2%` recovery
    (unless `require_strict_cross_family: true`; spawn workers with omitted

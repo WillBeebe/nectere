@@ -215,7 +215,7 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 	if err := yaml.Unmarshal([]byte(cmdFM), &cmdMeta); err != nil || strings.TrimSpace(cmdMeta.Description) == "" {
 		t.Fatalf("invalid opencode/commands/nectere.md frontmatter: %v (%+v)", err, cmdMeta)
 	}
-	if !strings.Contains(cmdBody, "$ARGUMENTS") || !strings.Contains(cmdBody, "anthropic/claude-opus-5-5") {
+	if !strings.Contains(cmdBody, "$ARGUMENTS") || !strings.Contains(cmdBody, "anthropic/claude-opus-5-6") {
 		t.Fatalf("opencode/commands/nectere.md missing $ARGUMENTS or escalation ladder")
 	}
 
@@ -228,7 +228,7 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 		"NECTERE_HOST=opencode",
 		"NECTERE_WORKER_BEARER=1",
 		"DefaultOpenCodeEscalationLadder",
-		"anthropic/claude-opus-5-5",
+		"anthropic/claude-opus-5-6",
 		"nexum-worker",
 		"zero-token-gate-witness",
 	} {
@@ -266,7 +266,7 @@ func TestGeneratedOpenCodeManifestsAndSchemas(t *testing.T) {
 	routingRef := string(mustReadFile(t, skillFiles[1]))
 	for _, want := range []string{
 		"Catalog Isolation",
-		"anthropic/claude-opus-5-5",
+		"anthropic/claude-opus-5-6",
 		"preferred_host_kind",
 		"required_host_kind",
 		"nex_federation_peers",

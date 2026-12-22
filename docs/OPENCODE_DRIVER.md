@@ -150,8 +150,8 @@ Spawned worker configs use `"type": "remote"`, `"url": "<MCPURL>"`, `"oauth": fa
 - **Default Ladder (`DefaultOpenCodeEscalationLadder`):**
   1. `trivial`: `anthropic/claude-haiku-5-5` (`micro-shard-scout`, `context-compactor-reducer`, read-only `tools: {write: false, edit: false, bash: false}`).
   2. `standard`: `google/gemini-3-flash`.
-  3. `complex`: `anthropic/claude-sonnet-5-5` (stepped down cleanly at `depth >= 3` via `annealing_mode: "balanced"` and `auto_depth_decay: true`).
-  4. `critical` / cross-family verifiers: `anthropic/claude-opus-5-5` for critical workers; independent witnesses pair distinct concrete vendor families (`google`, `anthropic`, `openai`) natively (`"auto"` excluded from `cross_family`).
+  3. `complex`: `anthropic/claude-sonnet-5-6` (stepped down cleanly at `depth >= 3` via `annealing_mode: "balanced"` and `auto_depth_decay: true`).
+  4. `critical` / cross-family verifiers: `anthropic/claude-opus-5-6` for critical workers; independent witnesses pair distinct concrete vendor families (`google`, `anthropic`, `openai`) natively (`"auto"` excluded from `cross_family`).
 
 ### Comlink v3 "Opus plans -> OpenCode / Antigravity codes" Recipes
 Pair OpenCode's multi-provider fleet with Claude (`opus` planning) or Antigravity/Codex peers via `preferred_host_kind` / `required_host_kind` on `nex_worker_spawn` and `nex_federation_peers` (`HostKinds` in `internal/comlinkbridge`; full examples in `opencode/skills/nectere/SKILL.md` and `opencode/skills/nectere/references/routing-and-cascades.md`):
@@ -161,7 +161,7 @@ nex_federation_peers(require_online=true, require_verified_profile=true)
 nex_worker_spawn(members=[
   {"name": "opus-architect", "role": "worker", "agent": "accord-stage-architect", "model": "opus", "required_host_kind": "claude", "brief": "Architecture planner on Claude peer"},
   {"name": "opencode-coder", "role": "worker", "agent": "nexum-worker", "model": "google/gemini-3-flash", "preferred_host_kind": "opencode", "brief": "Standard OpenCode implementation lane"},
-  {"name": "ver-anthropic", "role": "verifier", "model": "anthropic/claude-sonnet-5-5", "start_parked": true},
+  {"name": "ver-anthropic", "role": "verifier", "model": "anthropic/claude-sonnet-5-6", "start_parked": true},
   {"name": "ver-openai", "role": "verifier", "model": "openai/gpt-5.3-codex", "preferred_host_kind": "opencode", "start_parked": true}
 ])
 ```

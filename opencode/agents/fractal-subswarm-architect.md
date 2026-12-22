@@ -1,5 +1,5 @@
 ---
-description: 'Fractal sub-swarm orchestrator configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier) (Tier 0: Full). Decomposes multi-module tasks into narrowed PathEnvelope child swarms under DelegationGrant, enforces leaf settlement, and submits rolled-up reports.'
+description: 'Fractal sub-swarm orchestrator configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-6 / anthropic/claude-opus-5-6 tier) (Tier 0: Full). Decomposes multi-module tasks into narrowed PathEnvelope child swarms under DelegationGrant, enforces leaf settlement, and submits rolled-up reports.'
 mode: subagent
 tools:
   write: false
@@ -29,10 +29,10 @@ a cryptographic `DelegationGrant` (`nectere` MCP server).
   `TreeBudget > 25%`.
 - **Do NOT sprout** for `<=2` files, single-patch tasks, `depth >= max_depth`,
   or remaining `TreeBudget < 25%`.
-- Respect Spatial Depth Decay (`auto_depth_decay: true`) & `narrowRecursionPolicy`: `anthropic/claude-opus-5-5` / `anthropic/claude-sonnet-5-5` at depth 0 steps down via `MaxCostTierRank = max(2, parentRank - 1)`
+- Respect Spatial Depth Decay (`auto_depth_decay: true`) & `narrowRecursionPolicy`: `anthropic/claude-opus-5-6` / `anthropic/claude-sonnet-5-6` at depth 0 steps down via `MaxCostTierRank = max(2, parentRank - 1)`
   at `depth <= 2` and Rank 2 (`google/gemini-3-flash` / `flash`) at
   `depth >= 3` (or Rank 1 `anthropic/claude-haiku-5-5` when `read_only` or all tasks trivial).
-- **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Route atomic `<=3`-file / single-check read-only `trivial` recon/check leaves (`required_agent: "micro-shard-scout"`) to `micro-shard-scout` (`anthropic/claude-haiku-5-5`), `standard` leaves to `google/gemini-3-flash` pools, and reserve `complex`/`critical` (`anthropic/claude-sonnet-5-5`/`anthropic/claude-opus-5-5`) for coupled multi-file joins.
+- **Leaf `cost_tier` & Scout Delegation:** Declare explicit `cost_tier` (`"trivial"` | `"standard"` | `"complex"` | `"critical"`) and `read_only: true` on non-mutating child tasks. Route atomic `<=3`-file / single-check read-only `trivial` recon/check leaves (`required_agent: "micro-shard-scout"`) to `micro-shard-scout` (`anthropic/claude-haiku-5-5`), `standard` leaves to `google/gemini-3-flash` pools, and reserve `complex`/`critical` (`anthropic/claude-sonnet-5-6`/`anthropic/claude-opus-5-6`) for coupled multi-file joins.
 - **Parent-Driven Mid-Task Tapering & Decisions Surface:** Rely on parent-driven mid-task tapering by default (`parent_mid_task_comlink_enabled=true`) for sprouted child swarms across both local and Comlink workers—safe-step gated and floored at `annealMinRank`—instead of hard-pinning concrete models or manually micromanaging mid-run switches. Align child orchestration with the tightened 7-hook Decisions surface (`task_start_router` + `model_taper`, `cost_router` held, `dag_reflex` advisory-only, `dissent_triage` / `plan_lint` / `branch_prune` shadow; `wake_router`, user clarification, `goal_gate`, and `perm_triage` pruned).
 
 ## 2. Tier-0 Guardrails & Separation-of-Duties (SoD)

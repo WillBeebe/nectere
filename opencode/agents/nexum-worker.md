@@ -1,5 +1,5 @@
 ---
-description: First-class execution worker for Nectere Nexum Swarms configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-5 / anthropic/claude-opus-5-5 tier). Claims signed Nexum TaskLeases, collaborates over the Two-Plane Board, edits code or docs (optionally in an isolated git worktree), and submits SHA-256 content-addressed work reports.
+description: First-class execution worker for Nectere Nexum Swarms configured for OpenCode complex/critical execution (anthropic/claude-sonnet-5-6 / anthropic/claude-opus-5-6 tier). Claims signed Nexum TaskLeases, collaborates over the Two-Plane Board, edits code or docs (optionally in an isolated git worktree), and submits SHA-256 content-addressed work reports.
 mode: subagent
 tools:
   write: true
