@@ -1,0 +1,290 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nectere · Camera conversation</title>
+<style>
+:root{font-family:system-ui,sans-serif;color:#193731;background:#f7f7f2;font-size:16px;--muted:#506660;--green:#164e40}
+*{box-sizing:border-box}
+body{margin:0}
+main{max-width:1240px;margin:auto;padding:0 clamp(20px,5vw,72px)}
+header,footer,.strip,.controls,.state{display:flex;align-items:center;justify-content:space-between;gap:16px}
+header{padding:26px 0 22px;border-bottom:1px solid #ced7cf}
+.brand{display:flex;align-items:center;gap:10px;font-weight:720;font-size:22px;letter-spacing:-.8px}
+.brand svg{width:31px;color:var(--green)}
+.brand span{font-size:14px;letter-spacing:0;font-weight:500;padding-left:14px;margin-left:6px;border-left:1px solid #ccdad4;color:var(--muted)}
+button{cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:10px;border:0;border-radius:40px;background:transparent;color:inherit;padding:10px 15px;font:600 14px system-ui}
+button:disabled{opacity:.5;cursor:default}
+button:focus-visible{outline:3px solid #e3a060;outline-offset:4px}
+button:hover:not(:disabled){filter:brightness(1.15)}
+#end{background:#ffebe4;color:#973923}
+svg{width:19px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.layout{display:grid;grid-template-columns:1.38fr 1fr;gap:clamp(24px,4vw,66px);padding:clamp(24px,4vh,56px) 0 18px}
+.view{position:relative;aspect-ratio:16/11;overflow:hidden;border-radius:24px;background:radial-gradient(ellipse at 42% 5%,#265848,#0e312b 78%);color:white}
+video{position:absolute;width:100%;height:100%;object-fit:contain;transform:scaleX(-1)}
+.state{position:absolute;left:20px;top:18px;border-radius:18px;background:#0d261fac;padding:6px 11px;font-size:13px;gap:8px}
+#dot{height:7px;width:7px;background:#b8d2c8;border-radius:10px}
+.active #dot{background:#ff926e}
+#intro{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;pointer-events:none;padding:40px 12%}
+#intro svg{width:68px;color:#a0dfbc;stroke-width:1.35}
+h1{font-size:clamp(24px,2.8vw,37px);letter-spacing:-1.3px;font-weight:520;margin:16px 0 8px}
+#intro p{margin:0;max-width:315px;line-height:1.5;font-size:15px;color:#c9dfd6}
+.active #intro{display:none}
+#level{position:absolute;bottom:0;height:6px;background:#8be9b9;transition:width 60ms}
+.controls{margin:20px 0 10px;justify-content:center;flex-wrap:wrap;gap:12px}
+#start{background:var(--green);color:white;font-size:17px;padding:16px 30px;min-width:190px}
+#start.record{background:#a13d26}
+#cancel,#mute,#replay{border:1px solid #ccdad4;padding:13px 17px}
+[hidden]{display:none!important}
+small,#status,footer{font-size:14px;line-height:1.5;color:var(--muted)}
+#status{text-align:center;margin:6px auto;max-width:480px;min-height:44px}
+aside{display:flex;flex-direction:column;min-height:0}
+.strip{border-bottom:1px solid #ced7cf;padding-bottom:14px}
+h2{margin:0;font-weight:600;font-size:21px;letter-spacing:-.6px}
+#clear{padding:5px;color:#44685d}
+#log{max-height:56vh;min-height:180px;overflow:auto;padding:18px 4px 0 0;scrollbar-width:thin}
+#empty{margin-top:10px;line-height:1.5;color:var(--muted)}
+#empty p{font-size:18px;margin:12px 0 24px;color:#25493d}
+.line{margin-bottom:22px;overflow-wrap:anywhere;white-space:pre-wrap;font-size:17px;line-height:1.55}
+.line b{display:block;font-size:13px;color:#32725a;margin-bottom:6px}
+.line.you{border-radius:17px;background:#e9efe9;padding:14px 18px}
+.line.you b{color:#52645b}
+.comparison{display:grid;grid-template-columns:1fr 1fr;gap:11px;margin-bottom:22px}
+.comparison .line{margin:0;background:white;border:1px solid #ced7cf;border-radius:16px;padding:14px;font-size:16px;min-width:0}
+.comparison .luna{border-color:#8dadb8}
+.comparison .luna b{color:#2a647a}
+.comparison small{display:block;margin:6px 0 12px;white-space:normal;font-variant-numeric:tabular-nums}
+.comparison .grade{display:flex;flex-wrap:wrap;margin-top:10px;gap:5px}
+.comparison .grade button{padding:5px 9px;border:1px solid #ced7cf;font-size:12px}
+.comparison .grade button[aria-pressed=true]{color:white;background:var(--green)}
+#comparisonSummary{font-size:13px;color:var(--muted);margin:10px 0 0;line-height:1.5}
+[data-compare=true] .layout{grid-template-columns:1fr 1.25fr}
+@media(max-width:780px){[data-compare=true] .layout{grid-template-columns:1fr}}
+@media(max-width:420px){.comparison{grid-template-columns:1fr}}
+footer{border-top:1px solid #ced7cf;padding:20px 0 36px;align-items:start}
+footer span{max-width:740px}
+@media(max-width:780px){.layout{grid-template-columns:1fr;gap:24px}.view{aspect-ratio:16/10}header{padding:18px 0}.brand span{display:none}#intro svg{width:42px}#intro p{font-size:13px}#intro h1{margin-top:10px}.state{top:10px;left:10px}#log{max-height:42vh}.controls{gap:7px}#start{min-width:156px;font-size:15px;padding:14px 20px}footer{flex-wrap:wrap}}
+</style>
+<main data-compare="false">
+<header>
+ <div class="brand"><svg viewBox="0 0 32 32" aria-hidden="true"><path stroke-width="4" d="M4 22V10a3 3 0 0 1 5-2l14 16a3 3 0 0 0 5-2V10M4 15l4 5a4 4 0 0 0 6 0l5-8a4 4 0 0 1 6 0l3 4"/></svg>Nectere<span>Camera conversation</span></div>
+ <button id="end">End session</button>
+</header>
+<div class="layout">
+<section>
+ <div class="view" id="view">
+  <video muted autoplay playsinline id="video"></video>
+  <div id="intro">
+   <svg viewBox="0 0 48 48" aria-hidden="true"><rect x="4" y="12" width="29" height="24" rx="6"/><path d="m33 20 10-5v18l-10-5M13 22v4m5-9v14m5-11v8"/></svg>
+   <h1 id="title">Show me what you see</h1>
+   <p id="hint">Start a turn and ask a question out loud. You can follow up in the next turn.</p>
+  </div>
+  <div class="state"><i id="dot"></i><span id="state">Camera and mic off</span></div>
+  <div id="level"></div>
+ </div>
+ <div class="controls">
+  <button id="start"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2m-7 9v3m-3 0h6"/></svg><span id="action">Start a turn</span></button>
+  <button id="cancel" hidden>Discard</button>
+  <button id="replay" hidden>Replay</button>
+  <button id="mute" aria-pressed="false">Voice on</button>
+ </div>
+ <p id="status" role="status">Allow camera and microphone access. Pause to send, or click Send now. Each turn lasts up to 15 seconds.</p>
+</section>
+<aside>
+ <div class="strip"><h2 id="conversationTitle">Conversation</h2><button id="clear" disabled>Clear history</button></div>
+ <div id="comparisonSummary" hidden></div>
+ <div id="log" role="log" aria-live="polite">
+  <div id="empty">Try showing an object to the camera and asking
+   <p>“What am I holding, and what color is it?”</p>
+   Then move it and ask
+   <p>“What changed since the last turn?”</p>
+  </div>
+ </div>
+</aside>
+</div>
+<footer><span id="privacy">The Mac sends three camera samples and your voice over SSH. The receiver transcribes and answers locally. Memoria keeps only coded visual estimates for this call. No graph edits.</span><span>Mac ↔ Remote host</span></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id), video=$('video'), start=$('start'), log=$('log'), reset=$('clear');
+const compare=document.querySelector('main').dataset.compare==='true';
+const grades={Qwen:{correct:0,total:0},Luna:{correct:0,total:0}};
+if(compare){
+ document.title='Nectere · Qwen and Luna';
+ $('conversationTitle').textContent='Qwen & Luna';
+ $('hint').textContent='Ask one question out loud. Both Cogitos will see the same three camera images.';
+ $('privacy').textContent='The receiver transcribes your speech and runs Qwen locally. On vision turns, Luna receives the same three images and transcribed question through OpenAI. Memoria keeps independent coded estimates for each Cogito in this call.';
+ $('comparisonSummary').hidden=false;
+ showGrades();
+}
+const key=location.hash.slice(1);history.replaceState(null,'',location.pathname);
+let closed=false, mode='idle', cancel=false, submit=false, stream, audio, guard, muted=false;
+const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+function post(path,data){
+ return fetch(path,{method:'POST',headers:{'X-Session':key,'Content-Type':'application/json'},body:JSON.stringify(data),cache:'no-store',redirect:'error',keepalive:path==='/close'});
+}
+function stage(next,title,hint,status){
+ mode=next;
+ $('title').textContent=title;$('hint').textContent=hint;$('status').textContent=status;
+ const live=mode==='record';
+ start.disabled=closed||!['idle','record'].includes(mode);
+ $('cancel').hidden=!live;
+ $('view').classList.toggle('active',live);start.classList.toggle('record',live);
+ $('action').textContent=live?'Send now':log.querySelector('.line')?'Ask another':'Start a turn';
+ $('state').textContent=live?'Listening':'Camera and mic off';
+ reset.disabled=closed||mode!=='idle'||!log.querySelector('.line');
+}
+function stopDevices(){
+ clearTimeout(guard);
+ if(stream)stream.getTracks().forEach(track=>track.stop());
+ stream=null;video.srcObject=null;
+ if(audio)audio.close().catch(()=>{});audio=null;
+ $('level').style.width='0';
+}
+let playing, ticket='';
+const replay=$('replay');
+function quiet(){
+ if(playing)playing.abort();
+ playing=null;replay.textContent='Replay';
+}
+function forgetVoice(){
+ quiet();ticket='';replay.hidden=true;
+}
+function finish(){
+ if(closed)return;
+ closed=cancel=true;stopDevices();forgetVoice();log.replaceChildren();
+ stage('end','Session ended','The camera and microphone are off.','Start a new session from the receiver to talk again.');
+ $('end').disabled=$('mute').disabled=true;
+ post('/close',{}).catch(()=>{});
+}
+$('end').onclick=finish;window.onpagehide=finish;setTimeout(finish,16*60*1000);
+function discard(){cancel=true;stopDevices()}
+$('cancel').onclick=discard;
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&(stream||audio))discard()});
+function append(who,text){
+ if($('empty'))$('empty').remove();
+ const row=document.createElement('div'),name=document.createElement('b');
+ row.className='line'+(who==='You'?' you':'');name.textContent=who;row.append(name,document.createTextNode(text));log.append(row);
+ while(log.children.length>10)log.firstChild.remove();
+ log.scrollTop=log.scrollHeight;
+}
+function showGrades(){
+ $('comparisonSummary').textContent='Your ratings · '+Object.entries(grades).map(([name,g])=>name+' '+g.correct+'/'+g.total).join(' · ');
+}
+function clearGrades(){
+ for(const g of Object.values(grades)){g.correct=g.total=0}
+ showGrades();
+}
+function estimate(v){return v?['object','color','position','action'].map(k=>v[k]).filter(Boolean).join(' · '):''}
+function appendComparison(models){
+ const pair=document.createElement('div');pair.className='comparison';
+ for(const model of models){
+  const row=document.createElement('article'),name=document.createElement('b'),text=document.createElement('div'),detail=document.createElement('small');
+  row.className='line '+model.Model.toLowerCase();name.textContent=model.Model;
+  text.textContent=model.Problem||model.Response||'No answer';
+  const details=[model.Memory?'Memoria recall':'Vision', (model.ElapsedMS/1000).toFixed(2)+'s'];
+  if(estimate(model.Focus))details.push('Stored: '+estimate(model.Focus));
+  if(estimate(model.Previous))details.push('Recalled: '+estimate(model.Previous));
+  detail.textContent=details.join('\n');detail.style.whiteSpace='pre-line';row.append(name,detail,text);
+  if(!model.Problem&&grades[model.Model]){
+   const group=document.createElement('div');group.className='grade';let selected=null;
+   for(const [label,good] of [['Correct',true],['Incorrect',false]]){
+    const button=document.createElement('button');button.type='button';button.textContent=label;button.setAttribute('aria-pressed','false');
+    button.onclick=()=>{const g=grades[model.Model];if(selected===null)g.total++;else if(selected)g.correct--;selected=good;if(good)g.correct++;for(const b of group.children)b.setAttribute('aria-pressed',String(b===button));showGrades()};
+    group.append(button);
+   }
+   row.append(group);
+  }
+  pair.append(row);
+ }
+ log.append(pair);while(log.children.length>10)log.firstChild.remove();log.scrollTop=log.scrollHeight;
+}
+async function speak(){
+ if(muted||closed||mode!=='idle'||!ticket||playing)return;
+ const controller=new AbortController();playing=controller;
+ replay.textContent='Stop voice';
+ try{
+  const r=await fetch('/play',{method:'POST',headers:{'X-Session':key,'X-Playback':ticket},signal:controller.signal,cache:'no-store',redirect:'error'});
+  if(!r.ok)throw Error();
+ }catch{
+  if(!controller.signal.aborted)$('status').textContent='Voice unavailable. Read the reply in Conversation or try Replay.';
+ }finally{
+  if(playing===controller){playing=null;replay.textContent='Replay'}
+ }
+}
+replay.onclick=()=>playing?quiet():speak();
+$('mute').onclick=()=>{muted=!muted;quiet();replay.disabled=muted;$('mute').textContent=muted?'Voice off':'Voice on';$('mute').setAttribute('aria-pressed',String(muted))};
+reset.onclick=async()=>{
+ forgetVoice();stage('wait','Clearing history','Clearing the Mac transcript and visual estimates.','');
+ try{
+  const r=await post('/turn',{Reset:true});if(!r.ok||(await r.json()).Problem)throw Error();
+  if(closed)return;
+  log.replaceChildren();if(compare)clearGrades();stage('idle','Ready to talk','Ask a new question.','History cleared.');
+ }catch{if(!closed)stage('idle','Could not clear history','End the session to disconnect.','Check the connection.')}
+};
+function encode(array){
+ let s='';for(let i=0;i<array.length;i+=8192)s+=String.fromCharCode(...array.subarray(i,i+8192));
+ return btoa(s)
+}
+async function capture(){
+ audio=new AudioContext({sampleRate:16000});await audio.resume();
+ const s=await navigator.mediaDevices.getUserMedia({audio:{channelCount:1,echoCancellation:true,noiseSuppression:true},video:{facingMode:'user',width:{ideal:960},height:{ideal:540}}});
+ if(closed||cancel||document.hidden){s.getTracks().forEach(t=>t.stop());throw Error('Capture cancelled.')}
+ stream=s;guard=setTimeout(discard,20000);
+ video.srcObject=stream;await video.play();await sleep(350);
+ if(cancel||!video.videoWidth)throw Error('Camera unavailable.');
+ const scale=Math.min(640/video.videoWidth,480/video.videoHeight,1);
+ const canvas=document.createElement('canvas');canvas.width=Math.floor(video.videoWidth*scale);canvas.height=Math.floor(video.videoHeight*scale);
+ const cx=canvas.getContext('2d');
+ function frame(){
+  if(!stream||!video.videoWidth||s.getTracks().some(t=>t.readyState!=='live'))throw Error('Camera or microphone disconnected.');
+  cx.drawImage(video,0,0,canvas.width,canvas.height);
+  return canvas.toDataURL('image/jpeg',0.78).split(',')[1]
+ }
+ const rate=audio.sampleRate,src=audio.createMediaStreamSource(stream),proc=audio.createScriptProcessor(1024,1,1);
+ const samples=[],images=[frame()];
+ let last=0,voiced=0;
+ proc.onaudioprocess=e=>{
+  const a=e.inputBuffer.getChannelData(0);
+  if(samples.length>=rate*15.2)return;
+  samples.push(...a);let energy=0;for(const x of a)energy+=x*x;
+  const level=Math.sqrt(energy/a.length);
+  $('level').style.width=Math.min(100,level*1150)+'%';
+  if(level>.017){last=samples.length;voiced+=a.length}
+ };
+ src.connect(proc);proc.connect(audio.destination);
+ stage('record','','','Ask your question. Pause to send or click Send now.');
+ const now=performance.now();
+ while(!cancel&&performance.now()-now<15000){
+  await sleep(250);if(cancel)break;
+  images.push(frame());
+  $('state').textContent='Listening · '+Math.max(0,Math.ceil(15-(performance.now()-now)/1000))+'s';
+  if(submit||(voiced>rate*.25&&samples.length-last>rate*1.35))break;
+ }
+ proc.disconnect();src.disconnect();
+ if(cancel)throw Error('Turn discarded.');
+ if(samples.length<rate*.5||images.length<3)throw Error('Please speak a little longer.');
+ const n=Math.floor(samples.length*16000/rate),pcm=new Uint8Array(n*2),view=new DataView(pcm.buffer);
+ for(let i=0;i<n;i++)view.setInt16(i*2,32767*Math.max(-1,Math.min(1,samples[Math.floor(i*rate/16000)])),true);
+ return {Still:images[0],Video:[images[Math.floor(images.length/2)],images.at(-1)],PCM:encode(pcm)}
+}
+start.onclick=async()=>{
+ if(mode==='record'){submit=true;return}
+ if(mode!=='idle'||closed)return;
+ forgetVoice();cancel=submit=false;
+ stage('opening','Getting ready','Allow camera and microphone access.','Wait for the listening indicator before speaking.');
+ try{
+  let q;try{q=await capture()}finally{stopDevices()}
+  if(closed||cancel)return;
+  stage('wait','Thinking…','Your devices are off while the remote host answers.','Transcribing your question and checking the camera samples.');
+  const response=await post('/turn',q);q=null;
+  if(!response.ok)throw Error('The call could not complete. Check your connection.');
+  const a=await response.json();if(closed)return;
+  if(a.Problem)throw Error(a.Problem);
+  append('You',a.Heard);if(a.Models?.length)appendComparison(a.Models);else append('Nectere',a.Response);
+  stage('idle','Ready for a follow-up','Show something else or ask about the last answer.','Start another turn to interrupt the spoken reply.');
+  ticket=response.headers.get('X-Playback');replay.hidden=!ticket;
+  speak();
+ }catch(e){if(!closed)stage('idle','Ready to talk','Start a turn when you’re ready.',cancel?'Turn discarded.':e.name==='NotAllowedError'?'Enable camera and microphone access for this page.':e.message)}
+};
+</script>
+</html>

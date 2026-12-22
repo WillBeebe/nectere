@@ -1,0 +1,1042 @@
+[
+  {
+    "ID": 1,
+    "Views": [
+      {
+        "Turn": 1,
+        "Prompt": "What object is immediately to the left of the apple? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "mug",
+          "color": "red",
+          "position": "left",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h1-v1-f1.jpg",
+          "../frames/h1-v1-f2.jpg",
+          "../frames/h1-v1-f3.jpg"
+        ],
+        "Hashes": [
+          "aa734c62c23c3f6d7894a6a666d4768c0d5c41cf884eca6ec6991140a7a77f50",
+          "aa734c62c23c3f6d7894a6a666d4768c0d5c41cf884eca6ec6991140a7a77f50",
+          "aa734c62c23c3f6d7894a6a666d4768c0d5c41cf884eca6ec6991140a7a77f50"
+        ]
+      },
+      {
+        "Turn": 2,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "book",
+          "color": "blue",
+          "position": "right",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h1-v2-f1.jpg",
+          "../frames/h1-v2-f2.jpg",
+          "../frames/h1-v2-f3.jpg"
+        ],
+        "Hashes": [
+          "81820e51191638fd36e0bf851cd8861f7454bea33980de0ba5ce37eb7a8878df",
+          "46dd7d28c973bd1919b860a7602ad2b0f17519b54088364cb2437a2598c23da5",
+          "14f291ed9be3e674347eab1873f56e326719d27fb0f23ca9426a8e326b78cdd7"
+        ]
+      },
+      {
+        "Turn": 3,
+        "Prompt": "What object is immediately to the right of the apple? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "mug",
+          "color": "green",
+          "position": "right",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h1-v3-f1.jpg",
+          "../frames/h1-v3-f2.jpg",
+          "../frames/h1-v3-f3.jpg"
+        ],
+        "Hashes": [
+          "9a33355b360904ceed590dfb6ccd720da40da6ad4c455a3a9410ce84d7562b51",
+          "9a33355b360904ceed590dfb6ccd720da40da6ad4c455a3a9410ce84d7562b51",
+          "9a33355b360904ceed590dfb6ccd720da40da6ad4c455a3a9410ce84d7562b51"
+        ]
+      },
+      {
+        "Turn": 4,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "bottle",
+          "color": "yellow",
+          "position": "left",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h1-v4-f1.jpg",
+          "../frames/h1-v4-f2.jpg",
+          "../frames/h1-v4-f3.jpg"
+        ],
+        "Hashes": [
+          "ab03fff1a066cc395f5d16571f14d4d13b2305d9c6b469c9102956b3ab529a6f",
+          "d5b88d83b9ad9ce2ac3aab79bc50b6e52f847de5e5f2594079683a96c65b50d5",
+          "4079cfa8e66299f2f6791ccfa350eae1954264564a8d833dc0fe564304a7d6b9"
+        ]
+      },
+      {
+        "Turn": 5,
+        "Prompt": "Which object is between the other two objects? Describe it, its color and its position.",
+        "Truth": {
+          "object": "book",
+          "color": "purple",
+          "position": "center",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h1-v5-f1.jpg",
+          "../frames/h1-v5-f2.jpg",
+          "../frames/h1-v5-f3.jpg"
+        ],
+        "Hashes": [
+          "b8691b5f08ca025204bdcf7d760aafb3fa54d16ec14837d356b81b7fe7a3bcd6",
+          "b8691b5f08ca025204bdcf7d760aafb3fa54d16ec14837d356b81b7fe7a3bcd6",
+          "b8691b5f08ca025204bdcf7d760aafb3fa54d16ec14837d356b81b7fe7a3bcd6"
+        ]
+      },
+      {
+        "Turn": 6,
+        "Prompt": "What object is immediately to the left of the mug? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "ball",
+          "color": "orange",
+          "position": "left",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h1-v6-f1.jpg",
+          "../frames/h1-v6-f2.jpg",
+          "../frames/h1-v6-f3.jpg"
+        ],
+        "Hashes": [
+          "7c599d891bcedd3a024fc383d3b1110c67b94d4c99b10e30077150bdf450e8b6",
+          "7c599d891bcedd3a024fc383d3b1110c67b94d4c99b10e30077150bdf450e8b6",
+          "7c599d891bcedd3a024fc383d3b1110c67b94d4c99b10e30077150bdf450e8b6"
+        ]
+      }
+    ],
+    "Probes": [
+      {
+        "Question": "What color was the focus object in observation 2?",
+        "Expected": "blue",
+        "Sources": [
+          2
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Which object was the focus in observation 5?",
+        "Expected": "book",
+        "Sources": [
+          5
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Where was the focus object in the final frame of observation 4?",
+        "Expected": "left",
+        "Sources": [
+          4
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Was the focus in observation 1 still or moving?",
+        "Expected": "still",
+        "Sources": [
+          1
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "What color was the mug the most recent time it was the focus?",
+        "Expected": "green",
+        "Sources": [
+          3
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Where was the book in the final frame the first time it was the focus?",
+        "Expected": "right",
+        "Sources": [
+          2
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Which object was the focus immediately after the first time the mug was the focus?",
+        "Expected": "book",
+        "Sources": [
+          1,
+          2
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the focus immediately before the most recent time the book was the focus?",
+        "Expected": "yellow",
+        "Sources": [
+          4,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "Were the focus objects in observations 2 and 5 in the same position in their final images?",
+        "Expected": "no",
+        "Sources": [
+          2,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the guitar when it was the focus?",
+        "Expected": "unknown",
+        "Sources": [],
+        "Kind": "absent"
+      }
+    ]
+  },
+  {
+    "ID": 2,
+    "Views": [
+      {
+        "Turn": 1,
+        "Prompt": "What object is immediately to the right of the box? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "book",
+          "color": "green",
+          "position": "right",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h2-v1-f1.jpg",
+          "../frames/h2-v1-f2.jpg",
+          "../frames/h2-v1-f3.jpg"
+        ],
+        "Hashes": [
+          "adc6d8fe532f5b4c7e2fc9729246053b4ef8702895ea6aa2cbb32c87613409fc",
+          "adc6d8fe532f5b4c7e2fc9729246053b4ef8702895ea6aa2cbb32c87613409fc",
+          "adc6d8fe532f5b4c7e2fc9729246053b4ef8702895ea6aa2cbb32c87613409fc"
+        ]
+      },
+      {
+        "Turn": 2,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "bottle",
+          "color": "yellow",
+          "position": "left",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h2-v2-f1.jpg",
+          "../frames/h2-v2-f2.jpg",
+          "../frames/h2-v2-f3.jpg"
+        ],
+        "Hashes": [
+          "ab03fff1a066cc395f5d16571f14d4d13b2305d9c6b469c9102956b3ab529a6f",
+          "d5b88d83b9ad9ce2ac3aab79bc50b6e52f847de5e5f2594079683a96c65b50d5",
+          "4079cfa8e66299f2f6791ccfa350eae1954264564a8d833dc0fe564304a7d6b9"
+        ]
+      },
+      {
+        "Turn": 3,
+        "Prompt": "What object is immediately to the left of the box? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "book",
+          "color": "purple",
+          "position": "left",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h2-v3-f1.jpg",
+          "../frames/h2-v3-f2.jpg",
+          "../frames/h2-v3-f3.jpg"
+        ],
+        "Hashes": [
+          "f170115004a9fb86a313c458effc6105fe495990143a282d3014e6df9c14d2da",
+          "f170115004a9fb86a313c458effc6105fe495990143a282d3014e6df9c14d2da",
+          "f170115004a9fb86a313c458effc6105fe495990143a282d3014e6df9c14d2da"
+        ]
+      },
+      {
+        "Turn": 4,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "ball",
+          "color": "orange",
+          "position": "right",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h2-v4-f1.jpg",
+          "../frames/h2-v4-f2.jpg",
+          "../frames/h2-v4-f3.jpg"
+        ],
+        "Hashes": [
+          "97f439d3eb17e1cf63e4b6e7234a29dfcbcf86e06b4d2251324c7232b02472f4",
+          "eeb3b3c11dba6827b92b1dc1a402a020c1c668c1906a18064266704f550a6b2b",
+          "eaf9c3a330288568ce9eccdbf74c86da6fe3a5a12ce1baf753b85fc8debe91a0"
+        ]
+      },
+      {
+        "Turn": 5,
+        "Prompt": "Which object is between the other two objects? Describe it, its color and its position.",
+        "Truth": {
+          "object": "bottle",
+          "color": "teal",
+          "position": "center",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h2-v5-f1.jpg",
+          "../frames/h2-v5-f2.jpg",
+          "../frames/h2-v5-f3.jpg"
+        ],
+        "Hashes": [
+          "6bcc8f09a51ba2b9e94eb1f9bae594930e14be74201621233dfbb9945bf547b3",
+          "6bcc8f09a51ba2b9e94eb1f9bae594930e14be74201621233dfbb9945bf547b3",
+          "6bcc8f09a51ba2b9e94eb1f9bae594930e14be74201621233dfbb9945bf547b3"
+        ]
+      },
+      {
+        "Turn": 6,
+        "Prompt": "What object is immediately to the right of the book? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "apple",
+          "color": "red",
+          "position": "right",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h2-v6-f1.jpg",
+          "../frames/h2-v6-f2.jpg",
+          "../frames/h2-v6-f3.jpg"
+        ],
+        "Hashes": [
+          "06239cf96c6a484be3a9bc07804e7bb7ad2c6b0de3ee92f7734380248a6f8ea6",
+          "06239cf96c6a484be3a9bc07804e7bb7ad2c6b0de3ee92f7734380248a6f8ea6",
+          "06239cf96c6a484be3a9bc07804e7bb7ad2c6b0de3ee92f7734380248a6f8ea6"
+        ]
+      }
+    ],
+    "Probes": [
+      {
+        "Question": "What color was the focus object in observation 2?",
+        "Expected": "yellow",
+        "Sources": [
+          2
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Which object was the focus in observation 5?",
+        "Expected": "bottle",
+        "Sources": [
+          5
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Where was the focus object in the final frame of observation 4?",
+        "Expected": "right",
+        "Sources": [
+          4
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Was the focus in observation 1 still or moving?",
+        "Expected": "still",
+        "Sources": [
+          1
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "What color was the book the most recent time it was the focus?",
+        "Expected": "purple",
+        "Sources": [
+          3
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Where was the bottle in the final frame the first time it was the focus?",
+        "Expected": "left",
+        "Sources": [
+          2
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Which object was the focus immediately after the first time the book was the focus?",
+        "Expected": "bottle",
+        "Sources": [
+          1,
+          2
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the focus immediately before the most recent time the bottle was the focus?",
+        "Expected": "orange",
+        "Sources": [
+          4,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "Were the focus objects in observations 2 and 5 in the same position in their final images?",
+        "Expected": "no",
+        "Sources": [
+          2,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the guitar when it was the focus?",
+        "Expected": "unknown",
+        "Sources": [],
+        "Kind": "absent"
+      }
+    ]
+  },
+  {
+    "ID": 3,
+    "Views": [
+      {
+        "Turn": 1,
+        "Prompt": "What object is immediately to the left of the bowl? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "bottle",
+          "color": "purple",
+          "position": "left",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h3-v1-f1.jpg",
+          "../frames/h3-v1-f2.jpg",
+          "../frames/h3-v1-f3.jpg"
+        ],
+        "Hashes": [
+          "eaa03a4361df8475245757104efd8221c543a9f7b5c6e84213aeb1bdc1de47ed",
+          "eaa03a4361df8475245757104efd8221c543a9f7b5c6e84213aeb1bdc1de47ed",
+          "eaa03a4361df8475245757104efd8221c543a9f7b5c6e84213aeb1bdc1de47ed"
+        ]
+      },
+      {
+        "Turn": 2,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "ball",
+          "color": "orange",
+          "position": "right",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h3-v2-f1.jpg",
+          "../frames/h3-v2-f2.jpg",
+          "../frames/h3-v2-f3.jpg"
+        ],
+        "Hashes": [
+          "97f439d3eb17e1cf63e4b6e7234a29dfcbcf86e06b4d2251324c7232b02472f4",
+          "eeb3b3c11dba6827b92b1dc1a402a020c1c668c1906a18064266704f550a6b2b",
+          "eaf9c3a330288568ce9eccdbf74c86da6fe3a5a12ce1baf753b85fc8debe91a0"
+        ]
+      },
+      {
+        "Turn": 3,
+        "Prompt": "What object is immediately to the right of the bowl? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "bottle",
+          "color": "teal",
+          "position": "right",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h3-v3-f1.jpg",
+          "../frames/h3-v3-f2.jpg",
+          "../frames/h3-v3-f3.jpg"
+        ],
+        "Hashes": [
+          "c1491861be7e73f2aaf2a22da58c66a133efb79e5b886a29d3bcfe14a5374bc8",
+          "c1491861be7e73f2aaf2a22da58c66a133efb79e5b886a29d3bcfe14a5374bc8",
+          "c1491861be7e73f2aaf2a22da58c66a133efb79e5b886a29d3bcfe14a5374bc8"
+        ]
+      },
+      {
+        "Turn": 4,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "apple",
+          "color": "red",
+          "position": "left",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h3-v4-f1.jpg",
+          "../frames/h3-v4-f2.jpg",
+          "../frames/h3-v4-f3.jpg"
+        ],
+        "Hashes": [
+          "1afae56ab133170a4012118861b98926c06a9961ee787a42510fafb59bf61bdd",
+          "dd962dbbcb7cd839b82c5196f20cc1c87c8810e15f0389b5532926e74ce30b6b",
+          "e1c83c5c5a43039302e25229b242bdb8a6b945eefac943870e70f24f4c01ac46"
+        ]
+      },
+      {
+        "Turn": 5,
+        "Prompt": "Which object is between the other two objects? Describe it, its color and its position.",
+        "Truth": {
+          "object": "ball",
+          "color": "blue",
+          "position": "center",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h3-v5-f1.jpg",
+          "../frames/h3-v5-f2.jpg",
+          "../frames/h3-v5-f3.jpg"
+        ],
+        "Hashes": [
+          "0097e4ffc263660d601f9c814d2ddbbd4dbee7bbd0c9e870e3899dab537f6797",
+          "0097e4ffc263660d601f9c814d2ddbbd4dbee7bbd0c9e870e3899dab537f6797",
+          "0097e4ffc263660d601f9c814d2ddbbd4dbee7bbd0c9e870e3899dab537f6797"
+        ]
+      },
+      {
+        "Turn": 6,
+        "Prompt": "What object is immediately to the left of the bottle? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "box",
+          "color": "green",
+          "position": "left",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h3-v6-f1.jpg",
+          "../frames/h3-v6-f2.jpg",
+          "../frames/h3-v6-f3.jpg"
+        ],
+        "Hashes": [
+          "e588136e780da047618f013da90f8c0dc324daec544402befd991ef763269b00",
+          "e588136e780da047618f013da90f8c0dc324daec544402befd991ef763269b00",
+          "e588136e780da047618f013da90f8c0dc324daec544402befd991ef763269b00"
+        ]
+      }
+    ],
+    "Probes": [
+      {
+        "Question": "What color was the focus object in observation 2?",
+        "Expected": "orange",
+        "Sources": [
+          2
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Which object was the focus in observation 5?",
+        "Expected": "ball",
+        "Sources": [
+          5
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Where was the focus object in the final frame of observation 4?",
+        "Expected": "left",
+        "Sources": [
+          4
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Was the focus in observation 1 still or moving?",
+        "Expected": "still",
+        "Sources": [
+          1
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "What color was the bottle the most recent time it was the focus?",
+        "Expected": "teal",
+        "Sources": [
+          3
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Where was the ball in the final frame the first time it was the focus?",
+        "Expected": "right",
+        "Sources": [
+          2
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Which object was the focus immediately after the first time the bottle was the focus?",
+        "Expected": "ball",
+        "Sources": [
+          1,
+          2
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the focus immediately before the most recent time the ball was the focus?",
+        "Expected": "red",
+        "Sources": [
+          4,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "Were the focus objects in observations 2 and 5 in the same position in their final images?",
+        "Expected": "no",
+        "Sources": [
+          2,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the guitar when it was the focus?",
+        "Expected": "unknown",
+        "Sources": [],
+        "Kind": "absent"
+      }
+    ]
+  },
+  {
+    "ID": 4,
+    "Views": [
+      {
+        "Turn": 1,
+        "Prompt": "What object is immediately to the right of the mug? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "ball",
+          "color": "teal",
+          "position": "right",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h4-v1-f1.jpg",
+          "../frames/h4-v1-f2.jpg",
+          "../frames/h4-v1-f3.jpg"
+        ],
+        "Hashes": [
+          "6e7e7dc15b2a37896f80190171e475d8f5b7fb5176628694f1d9fbf30715521c",
+          "6e7e7dc15b2a37896f80190171e475d8f5b7fb5176628694f1d9fbf30715521c",
+          "6e7e7dc15b2a37896f80190171e475d8f5b7fb5176628694f1d9fbf30715521c"
+        ]
+      },
+      {
+        "Turn": 2,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "apple",
+          "color": "red",
+          "position": "left",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h4-v2-f1.jpg",
+          "../frames/h4-v2-f2.jpg",
+          "../frames/h4-v2-f3.jpg"
+        ],
+        "Hashes": [
+          "1afae56ab133170a4012118861b98926c06a9961ee787a42510fafb59bf61bdd",
+          "dd962dbbcb7cd839b82c5196f20cc1c87c8810e15f0389b5532926e74ce30b6b",
+          "e1c83c5c5a43039302e25229b242bdb8a6b945eefac943870e70f24f4c01ac46"
+        ]
+      },
+      {
+        "Turn": 3,
+        "Prompt": "What object is immediately to the left of the mug? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "ball",
+          "color": "blue",
+          "position": "left",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h4-v3-f1.jpg",
+          "../frames/h4-v3-f2.jpg",
+          "../frames/h4-v3-f3.jpg"
+        ],
+        "Hashes": [
+          "6c6a992dd64ba7ba438eec1009f5f33c2d36e1b35aa93b07f06e1991105f406b",
+          "6c6a992dd64ba7ba438eec1009f5f33c2d36e1b35aa93b07f06e1991105f406b",
+          "6c6a992dd64ba7ba438eec1009f5f33c2d36e1b35aa93b07f06e1991105f406b"
+        ]
+      },
+      {
+        "Turn": 4,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "box",
+          "color": "green",
+          "position": "right",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h4-v4-f1.jpg",
+          "../frames/h4-v4-f2.jpg",
+          "../frames/h4-v4-f3.jpg"
+        ],
+        "Hashes": [
+          "a3b7035a7f539f0b61292408f712a212e64e6f782d39ce9995490fe629c54568",
+          "882cc4885399b6bed39c0bf41100098de3a0dd3f16ee0a5016da5aededd79f2e",
+          "0dc19151427489c61486945a28ea0ab02d7b22d42c7d46c1b1435a8fe3d40aa0"
+        ]
+      },
+      {
+        "Turn": 5,
+        "Prompt": "Which object is between the other two objects? Describe it, its color and its position.",
+        "Truth": {
+          "object": "apple",
+          "color": "yellow",
+          "position": "center",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h4-v5-f1.jpg",
+          "../frames/h4-v5-f2.jpg",
+          "../frames/h4-v5-f3.jpg"
+        ],
+        "Hashes": [
+          "401b616320033c2538b8f24f97bd8dcdc7eb03455c73f1d1684a85ac326e0a44",
+          "401b616320033c2538b8f24f97bd8dcdc7eb03455c73f1d1684a85ac326e0a44",
+          "401b616320033c2538b8f24f97bd8dcdc7eb03455c73f1d1684a85ac326e0a44"
+        ]
+      },
+      {
+        "Turn": 6,
+        "Prompt": "What object is immediately to the right of the ball? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "bowl",
+          "color": "purple",
+          "position": "right",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h4-v6-f1.jpg",
+          "../frames/h4-v6-f2.jpg",
+          "../frames/h4-v6-f3.jpg"
+        ],
+        "Hashes": [
+          "e3702d49c38bce7fa28bc96e6872ae25a3b6bb9f3ce6b5a32ce3436d49848143",
+          "e3702d49c38bce7fa28bc96e6872ae25a3b6bb9f3ce6b5a32ce3436d49848143",
+          "e3702d49c38bce7fa28bc96e6872ae25a3b6bb9f3ce6b5a32ce3436d49848143"
+        ]
+      }
+    ],
+    "Probes": [
+      {
+        "Question": "What color was the focus object in observation 2?",
+        "Expected": "red",
+        "Sources": [
+          2
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Which object was the focus in observation 5?",
+        "Expected": "apple",
+        "Sources": [
+          5
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Where was the focus object in the final frame of observation 4?",
+        "Expected": "right",
+        "Sources": [
+          4
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Was the focus in observation 1 still or moving?",
+        "Expected": "still",
+        "Sources": [
+          1
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "What color was the ball the most recent time it was the focus?",
+        "Expected": "blue",
+        "Sources": [
+          3
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Where was the apple in the final frame the first time it was the focus?",
+        "Expected": "left",
+        "Sources": [
+          2
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Which object was the focus immediately after the first time the ball was the focus?",
+        "Expected": "apple",
+        "Sources": [
+          1,
+          2
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the focus immediately before the most recent time the apple was the focus?",
+        "Expected": "green",
+        "Sources": [
+          4,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "Were the focus objects in observations 2 and 5 in the same position in their final images?",
+        "Expected": "no",
+        "Sources": [
+          2,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the guitar when it was the focus?",
+        "Expected": "unknown",
+        "Sources": [],
+        "Kind": "absent"
+      }
+    ]
+  },
+  {
+    "ID": 5,
+    "Views": [
+      {
+        "Turn": 1,
+        "Prompt": "What object is immediately to the left of the book? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "apple",
+          "color": "blue",
+          "position": "left",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h5-v1-f1.jpg",
+          "../frames/h5-v1-f2.jpg",
+          "../frames/h5-v1-f3.jpg"
+        ],
+        "Hashes": [
+          "a045696e99b083a99ca9a21668dc807cb23ff88da48bc6b5cab5f8cd67f2a199",
+          "a045696e99b083a99ca9a21668dc807cb23ff88da48bc6b5cab5f8cd67f2a199",
+          "a045696e99b083a99ca9a21668dc807cb23ff88da48bc6b5cab5f8cd67f2a199"
+        ]
+      },
+      {
+        "Turn": 2,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "box",
+          "color": "green",
+          "position": "right",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h5-v2-f1.jpg",
+          "../frames/h5-v2-f2.jpg",
+          "../frames/h5-v2-f3.jpg"
+        ],
+        "Hashes": [
+          "a3b7035a7f539f0b61292408f712a212e64e6f782d39ce9995490fe629c54568",
+          "882cc4885399b6bed39c0bf41100098de3a0dd3f16ee0a5016da5aededd79f2e",
+          "0dc19151427489c61486945a28ea0ab02d7b22d42c7d46c1b1435a8fe3d40aa0"
+        ]
+      },
+      {
+        "Turn": 3,
+        "Prompt": "What object is immediately to the right of the book? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "apple",
+          "color": "yellow",
+          "position": "right",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h5-v3-f1.jpg",
+          "../frames/h5-v3-f2.jpg",
+          "../frames/h5-v3-f3.jpg"
+        ],
+        "Hashes": [
+          "7b7e2465796bba4ec24d2f758646362155e26be255d652979432446149471dc8",
+          "7b7e2465796bba4ec24d2f758646362155e26be255d652979432446149471dc8",
+          "7b7e2465796bba4ec24d2f758646362155e26be255d652979432446149471dc8"
+        ]
+      },
+      {
+        "Turn": 4,
+        "Prompt": "Which object changes position across the three images? Describe that object, its color and its location in the final image.",
+        "Truth": {
+          "object": "bowl",
+          "color": "purple",
+          "position": "left",
+          "action": "moving"
+        },
+        "Frames": [
+          "../frames/h5-v4-f1.jpg",
+          "../frames/h5-v4-f2.jpg",
+          "../frames/h5-v4-f3.jpg"
+        ],
+        "Hashes": [
+          "9b26924b5261880202c12d03d0e4ddc79e3d010003d93a1badae92028d2d7868",
+          "d4c85bb755093cd9bfff138efde09b394714b3180b507bc233659f475a4bd193",
+          "a74a5cd506a5ffbe9b30aeb35c87a3eff2eced260e10605c553d72a05a7d2f22"
+        ]
+      },
+      {
+        "Turn": 5,
+        "Prompt": "Which object is between the other two objects? Describe it, its color and its position.",
+        "Truth": {
+          "object": "box",
+          "color": "orange",
+          "position": "center",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h5-v5-f1.jpg",
+          "../frames/h5-v5-f2.jpg",
+          "../frames/h5-v5-f3.jpg"
+        ],
+        "Hashes": [
+          "249f68b790bce87345a4d4df0ffb6f169d36417059d9f51c657b50e34d3b7e79",
+          "249f68b790bce87345a4d4df0ffb6f169d36417059d9f51c657b50e34d3b7e79",
+          "249f68b790bce87345a4d4df0ffb6f169d36417059d9f51c657b50e34d3b7e79"
+        ]
+      },
+      {
+        "Turn": 6,
+        "Prompt": "What object is immediately to the left of the apple? Describe the requested object, its color and its position.",
+        "Truth": {
+          "object": "mug",
+          "color": "teal",
+          "position": "left",
+          "action": "still"
+        },
+        "Frames": [
+          "../frames/h5-v6-f1.jpg",
+          "../frames/h5-v6-f2.jpg",
+          "../frames/h5-v6-f3.jpg"
+        ],
+        "Hashes": [
+          "1135e8ec618e45ecad0f2225a2f667956d168fe1738b54a909b540ee515ea3a1",
+          "1135e8ec618e45ecad0f2225a2f667956d168fe1738b54a909b540ee515ea3a1",
+          "1135e8ec618e45ecad0f2225a2f667956d168fe1738b54a909b540ee515ea3a1"
+        ]
+      }
+    ],
+    "Probes": [
+      {
+        "Question": "What color was the focus object in observation 2?",
+        "Expected": "green",
+        "Sources": [
+          2
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Which object was the focus in observation 5?",
+        "Expected": "box",
+        "Sources": [
+          5
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Where was the focus object in the final frame of observation 4?",
+        "Expected": "left",
+        "Sources": [
+          4
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "Was the focus in observation 1 still or moving?",
+        "Expected": "still",
+        "Sources": [
+          1
+        ],
+        "Kind": "direct"
+      },
+      {
+        "Question": "What color was the apple the most recent time it was the focus?",
+        "Expected": "yellow",
+        "Sources": [
+          3
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Where was the box in the final frame the first time it was the focus?",
+        "Expected": "right",
+        "Sources": [
+          2
+        ],
+        "Kind": "lookup"
+      },
+      {
+        "Question": "Which object was the focus immediately after the first time the apple was the focus?",
+        "Expected": "box",
+        "Sources": [
+          1,
+          2
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the focus immediately before the most recent time the box was the focus?",
+        "Expected": "purple",
+        "Sources": [
+          4,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "Were the focus objects in observations 2 and 5 in the same position in their final images?",
+        "Expected": "no",
+        "Sources": [
+          2,
+          5
+        ],
+        "Kind": "join"
+      },
+      {
+        "Question": "What color was the guitar when it was the focus?",
+        "Expected": "unknown",
+        "Sources": [],
+        "Kind": "absent"
+      }
+    ]
+  }
+]

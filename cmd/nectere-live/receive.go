@@ -40,6 +40,11 @@ func cue(text string) string {
 }
 
 func transcribe(ctx context.Context, pcm []byte) (string, error) {
+	text, err := speechText(ctx, pcm)
+	return cue(text), err
+}
+
+func speechText(ctx context.Context, pcm []byte) (string, error) {
 	var form bytes.Buffer
 	writer := multipart.NewWriter(&form)
 	file, err := writer.CreateFormFile("file", "turn.wav")
@@ -73,13 +78,14 @@ func transcribe(ctx context.Context, pcm []byte) (string, error) {
 	if resp.StatusCode != 200 || json.NewDecoder(io.LimitReader(resp.Body, 16384)).Decode(&out) != nil {
 		return "", errors.New("transcription unavailable")
 	}
-	return cue(out.Text), nil
+	return strings.TrimSpace(out.Text), nil
 }
 
 type state struct {
 	Swarm struct {
-		Title string
-		Tasks map[string]struct{ Status string }
+		Title  string
+		Status string
+		Tasks  map[string]struct{ Status string }
 	}
 }
 

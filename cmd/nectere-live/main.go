@@ -54,18 +54,56 @@ func load() (*daemon, error) {
 	if json.Unmarshal(raw, d) != nil || d.Port < 1 || d.Port > 65535 || d.Token == "" || d.Key == "" {
 		return nil, errors.New("invalid runtime")
 	}
-	var z struct {
-		Status string
-		Bridge string `json:"comlink_bridge_state"`
-	}
-	if d.api("health", nil, &z) != nil || z.Status != "ok" || z.Bridge != "connected" {
-		return nil, errors.New("Comlink unavailable")
+	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
+	defer cancel()
+	if err := d.connect(ctx); err != nil {
+		return nil, err
 	}
 	return d, nil
 }
 
+// An operator starting a new call may wake a parked handset once. A
+// reconnect is never a reason to retry a media turn or a graph mutation.
+func (d *daemon) connect(ctx context.Context) error {
+	attempted := false
+	for {
+		var z struct {
+			Status string
+			Bridge string `json:"comlink_bridge_state"`
+		}
+		if err := d.request(ctx, "health", nil, &z); err != nil {
+			return fmt.Errorf("Nectere health: %w", err)
+		}
+		if z.Status == "ok" && z.Bridge == "connected" {
+			return nil
+		}
+		switch z.Bridge {
+		case "unavailable":
+			if !attempted {
+				attempted = true
+				var ack struct{ Triggered bool }
+				if d.request(ctx, "comlink/reconnect", obj{}, &ack) != nil || !ack.Triggered {
+					return errors.New("handset wake declined")
+				}
+			}
+		case "connecting", "reconnecting", "starting", "retrying", "connected":
+		default:
+			return fmt.Errorf("Comlink is %q", z.Bridge)
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("Comlink connection timed out")
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
 func (d *daemon) base() string { return fmt.Sprintf("http://127.0.0.1:%d", d.Port) }
 func (d *daemon) api(path string, in, out any) error {
+	return d.request(context.Background(), path, in, out)
+}
+
+func (d *daemon) request(ctx context.Context, path string, in, out any) error {
 	var body io.Reader
 	method := "GET"
 	if in != nil {
@@ -76,7 +114,7 @@ func (d *daemon) api(path string, in, out any) error {
 		body = bytes.NewReader(raw)
 		method = "POST"
 	}
-	req, err := http.NewRequest(method, d.base()+"/api/"+path, body)
+	req, err := http.NewRequestWithContext(ctx, method, d.base()+"/api/"+path, body)
 	if err != nil {
 		return err
 	}
@@ -87,7 +125,7 @@ func (d *daemon) api(path string, in, out any) error {
 		return err
 	}
 	defer res.Body.Close()
-	if res.StatusCode != 200 {
+	if res.StatusCode != 200 && !(path == "comlink/reconnect" && res.StatusCode == http.StatusAccepted) {
 		return fmt.Errorf("HTTP %d", res.StatusCode)
 	}
 	return json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(out)
@@ -227,7 +265,7 @@ func confirms(st obj, id, nonce, want string) bool {
 	return swarm["swarm_id"] == id && swarm["title"] == label+nonce && len(tasks) == 2 && spec["status"] == want
 }
 
-func camera(ctx context.Context, d *daemon, peer string) error {
+func camera(ctx context.Context, d *daemon, peer string, talk, compare bool) error {
 	// The sender must have a live duplex SSH pipe. Never print media on a terminal.
 	for _, f := range []*os.File{os.Stdin, os.Stdout} {
 		info, err := f.Stat()
@@ -257,18 +295,41 @@ func camera(ctx context.Context, d *daemon, peer string) error {
 		}
 		return r
 	}
+	document := page
+	var session *conversation
+	if talk {
+		document = chatPage
+		if compare {
+			document = bytes.Replace(chatPage, []byte(`data-compare="false"`), []byte(`data-compare="true"`), 1)
+		}
+		var err error
+		session, err = d.openConversation(peer)
+		if err != nil {
+			return err
+		}
+		defer session.finish(d)
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; media-src blob:; frame-ancestors 'none'; base-uri 'none'")
-		w.Write(page)
+		w.Write(document)
 	})
+	if talk {
+		mux.HandleFunc("POST /play", func(w http.ResponseWriter, r *http.Request) {
+			session.voice.play(w, r, systemVoice)
+		})
+	}
 	mux.HandleFunc("POST /turn", func(w http.ResponseWriter, r *http.Request) {
 		if !mu.TryLock() {
 			http.Error(w, "busy", 409)
 			return
 		}
 		defer mu.Unlock()
+		if talk {
+			session.ask(w, r, enc, dec)
+			return
+		}
 		var m media
 		reader := json.NewDecoder(http.MaxBytesReader(w, r.Body, 220000))
 		reader.DisallowUnknownFields()
@@ -289,7 +350,9 @@ func camera(ctx context.Context, d *daemon, peer string) error {
 		}
 		w.WriteHeader(204)
 	})
-	server := http.Server{ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	playCtx, stopPlayback := context.WithCancel(ctx)
+	defer stopPlayback()
+	server := http.Server{BaseContext: func(net.Listener) context.Context { return playCtx }, ReadTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		if r.Host != addr || r.Method != "GET" && (r.Header.Get("Origin") != origin || r.Header.Get("X-Session") != key) {
@@ -310,16 +373,27 @@ func camera(ctx context.Context, d *daemon, peer string) error {
 	case err := <-errs:
 		return err
 	}
+	stopPlayback()
 	shutdown, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	return server.Shutdown(shutdown)
 }
 
-func dial(ctx context.Context, d *daemon, host, peer string) error {
+func dial(ctx context.Context, d *daemon, host, peer string, talk, compare bool) error {
 	if !regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9.@_-]*$`).MatchString(host) || !regexp.MustCompile(`^[a-f0-9]{10,64}$`).MatchString(peer) {
 		return errors.New("supply -mac and -peer")
 	}
-	c := exec.CommandContext(ctx, "ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10", host, ".local/bin/nectere-live", "-camera", "-peer", peer)
+	helper := ".local/bin/nectere-live"
+	if compare {
+		helper += "-compare"
+	}
+	c := exec.CommandContext(ctx, "ssh", "-T", "-o", "StrictHostKeyChecking=yes", "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ConnectTimeout=10", host, helper, "-camera", "-peer", peer)
+	if talk {
+		c.Args = append(c.Args, "-talk")
+	}
+	if compare {
+		c.Args = append(c.Args, "-compare")
+	}
 	c.Stderr = os.Stderr
 	in, err := c.StdinPipe()
 	if err != nil {
@@ -334,8 +408,25 @@ func dial(ctx context.Context, d *daemon, host, peer string) error {
 		return err
 	}
 	sc := bufio.NewScanner(out)
-	sc.Buffer(nil, 240000)
+	limit := 240000
+	session := conversation{compare: compare}
+	if talk {
+		limit = maxTurnBytes
+	}
+	sc.Buffer(nil, limit)
 	for sc.Scan() {
+		if talk {
+			started := time.Now()
+			a := session.answer(ctx, d, sc.Bytes())
+			clear(sc.Bytes())
+			if json.NewEncoder(in).Encode(a) != nil {
+				c.Process.Kill()
+				c.Wait()
+				return errors.New("camera disconnected")
+			}
+			fmt.Printf("dialogue turns=%d elapsed=%s success=%t %s\n", session.count, time.Since(started).Round(time.Millisecond), a.Problem == "", a.Problem)
+			continue
+		}
 		var t turn
 		res := fail("Malformed turn.")
 		if json.Unmarshal(sc.Bytes(), &t) == nil {
@@ -361,7 +452,12 @@ func run() error {
 	mac := flag.String("mac", "", "SSH destination of the operator Mac")
 	peer := flag.String("peer", "", "SHA-256 prefix of this host's allowed Comlink handset on the Mac")
 	cam := flag.Bool("camera", false, "serve the Mac capture page over the SSH session")
+	talk := flag.Bool("talk", false, "ask open questions using local speech and vision, with no task edits")
+	compare := flag.Bool("compare", false, "compare Qwen and Luna with independent memories; sends images and transcript to OpenAI")
 	flag.Parse()
+	if *compare {
+		*talk = true
+	}
 	d, err := load()
 	if err != nil {
 		return err
@@ -377,9 +473,9 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		return camera(ctx, d, p)
+		return camera(ctx, d, p, *talk, *compare)
 	}
-	return dial(ctx, d, *mac, *peer)
+	return dial(ctx, d, *mac, *peer, *talk, *compare)
 }
 
 func main() {

@@ -1,0 +1,76 @@
+{
+  "Writers": [
+    {
+      "Model": "qwen",
+      "Object": 27,
+      "Color": 29,
+      "Position": 20,
+      "Action": 23,
+      "All": 15,
+      "Views": 30,
+      "Failures": 0
+    },
+    {
+      "Model": "luna",
+      "Object": 27,
+      "Color": 29,
+      "Position": 24,
+      "Action": 25,
+      "All": 17,
+      "Views": 30,
+      "Failures": 0
+    }
+  ],
+  "Readers": [
+    {
+      "Memory": "qwen",
+      "Correct": 14,
+      "Cited": 12,
+      "Direct": 7,
+      "Lookup": 1,
+      "Join": 1,
+      "Absent": 5,
+      "Failures": 0,
+      "Total": 50
+    },
+    {
+      "Memory": "luna",
+      "Correct": 16,
+      "Cited": 10,
+      "Direct": 8,
+      "Lookup": 1,
+      "Join": 2,
+      "Absent": 5,
+      "Failures": 0,
+      "Total": 50
+    },
+    {
+      "Memory": "oracle",
+      "Correct": 23,
+      "Cited": 16,
+      "Direct": 10,
+      "Lookup": 1,
+      "Join": 7,
+      "Absent": 5,
+      "Failures": 0,
+      "Total": 50
+    },
+    {
+      "Memory": "empty",
+      "Correct": 5,
+      "Cited": 5,
+      "Direct": 0,
+      "Lookup": 0,
+      "Join": 0,
+      "Absent": 5,
+      "Failures": 0,
+      "Total": 50
+    }
+  ],
+  "Paired": {
+    "LunaOnly": 2,
+    "QwenOnly": 0,
+    "Both": 14,
+    "Neither": 34
+  }
+}

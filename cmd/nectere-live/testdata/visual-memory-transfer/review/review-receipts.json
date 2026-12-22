@@ -1,0 +1,1258 @@
+[
+  {
+    "History": 1,
+    "Turn": 1,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a red mug positioned on the left side of the image, in the foreground. It is still.\", \"focus\": { \"action\": \"still\", \"color\": \"red\", \"object\": \"mug\", \"position\": \"left\" } }",
+    "Problem": "",
+    "RequestSHA256": "70e667f35aafa2fb7ea94a482fbc9e51074044a15df1a81bc8d62432aed91d4d",
+    "Before": {
+      "object": "mug",
+      "color": "red",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "mug",
+      "color": "red",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 274
+  },
+  {
+    "History": 1,
+    "Turn": 1,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained all proposed details; the description confirms the mug is red and on the left, with no action specified.\",\"focus\":{\"action\":\"still\",\"color\":\"red\",\"object\":\"mug\",\"position\":\"left\"}}",
+    "Problem": "",
+    "RequestSHA256": "41cf17538ee566c28501f1f305ac45730d17d374dcbdf664d44bf6d62fb61083",
+    "Before": {
+      "object": "mug",
+      "color": "red",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "mug",
+      "color": "red",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 4104
+  },
+  {
+    "History": 1,
+    "Turn": 2,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a blue book, and it is moving from the bottom left to the center and then to the bottom right. The position changes across the frames, so the action is moving.\", \"focus\": { \"action\": \"moving\", \"color\": \"blue\", \"object\": \"book\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "d6ba800e61420246ce1a93b8d041b02c24afd36a3621806a1ccd68575c1a90ec",
+    "Before": {
+      "object": "book",
+      "color": "blue",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "book",
+      "color": "blue",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 536
+  },
+  {
+    "History": 1,
+    "Turn": 2,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Kept the book, blue color, and moving action; revised position to right based on its final-frame location.\",\"focus\":{\"action\":\"moving\",\"color\":\"blue\",\"object\":\"book\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "9d421ef311fb26028868a31a3b0da71b1be8c60009187af6c15cf1f9483cb349",
+    "Before": {
+      "object": "book",
+      "color": "blue",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "book",
+      "color": "blue",
+      "position": "right",
+      "action": "moving"
+    },
+    "ElapsedMS": 3879
+  },
+  {
+    "History": 1,
+    "Turn": 3,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a green mug positioned on the right side of the image on a light-colored surface with a shadow beneath it.\", \"focus\": { \"action\": \"still\", \"color\": \"green\", \"object\": \"mug\", \"position\": \"right\" } }",
+    "Problem": "",
+    "RequestSHA256": "b0ec8a4d35886c68dc3db4b8881db1a0a06841fa6656d4c5614dcb447bf6f1df",
+    "Before": {
+      "object": "mug",
+      "color": "green",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "mug",
+      "color": "green",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 229
+  },
+  {
+    "History": 1,
+    "Turn": 3,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed mug, green color, right position, and still action.\",\"focus\":{\"action\":\"still\",\"color\":\"green\",\"object\":\"mug\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "c44f03b475dca9892866c8ca876c6119dba905408be454a1dd4275d852c72dc3",
+    "Before": {
+      "object": "mug",
+      "color": "green",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "mug",
+      "color": "green",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 3991
+  },
+  {
+    "History": 1,
+    "Turn": 4,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is the yellow bottle, located in the bottom right corner of the final image, and it is still.\", \"focus\": { \"action\": \"still\", \"color\": \"yellow\", \"object\": \"bottle\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "435c8c679e3ea4f79f0564065c4a2299e1fca253de4235ac6be492560c7e123c",
+    "Before": {
+      "object": "bottle",
+      "color": "yellow",
+      "position": "bottom",
+      "action": "still"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "yellow",
+      "position": "bottom",
+      "action": "still"
+    },
+    "ElapsedMS": 259
+  },
+  {
+    "History": 1,
+    "Turn": 4,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Corrected position to right and action to moving; retained bottle and yellow.\",\"focus\":{\"action\":\"moving\",\"color\":\"yellow\",\"object\":\"bottle\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "b2d3170c8afcc7a4133d0e6d6679a0bc4bac990c57668a7a2a191d1db4c7703a",
+    "Before": {
+      "object": "bottle",
+      "color": "yellow",
+      "position": "bottom",
+      "action": "still"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "yellow",
+      "position": "right",
+      "action": "moving"
+    },
+    "ElapsedMS": 3643
+  },
+  {
+    "History": 1,
+    "Turn": 5,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The proposed object, color, and position are consistent with the description. The object is a purple book in the center of the image, between the teal box on the left and the blue bowl on the right.\", \"focus\": { \"action\": \"still\", \"color\": \"purple\", \"object\": \"book\", \"position\": \"center\" } }",
+    "Problem": "",
+    "RequestSHA256": "71f1296a87df48518f1ff0ed3c39b2439a42a195be3352191d94e4ef3b92b4ec",
+    "Before": {
+      "object": "book",
+      "color": "purple",
+      "position": "center"
+    },
+    "After": {
+      "object": "book",
+      "color": "purple",
+      "position": "center",
+      "action": "still"
+    },
+    "ElapsedMS": 289
+  },
+  {
+    "History": 1,
+    "Turn": 5,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; action is unspecified.\",\"focus\":{\"action\":\"unknown\",\"color\":\"purple\",\"object\":\"book\",\"position\":\"center\"}}",
+    "Problem": "",
+    "RequestSHA256": "3d1903b84720a7bb956eda9d1a5cd1bc75748b8982c540faa0b9264f64fc16af",
+    "Before": {
+      "object": "book",
+      "color": "purple",
+      "position": "center"
+    },
+    "After": {
+      "object": "book",
+      "color": "purple",
+      "position": "center"
+    },
+    "ElapsedMS": 8652
+  },
+  {
+    "History": 1,
+    "Turn": 6,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a round, orange ball positioned on the left side of the image, on the same horizontal line as the mug. It is still.\", \"focus\": { \"action\": \"still\", \"color\": \"orange\", \"object\": \"ball\", \"position\": \"left\" } }",
+    "Problem": "",
+    "RequestSHA256": "0478c0f3ed53df365e335ec717eee44d888fceee9d49941e1090d07a73179b49",
+    "Before": {
+      "object": "ball",
+      "color": "orange",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "ball",
+      "color": "orange",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 252
+  },
+  {
+    "History": 1,
+    "Turn": 6,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; all details match the description.\",\"focus\":{\"action\":\"still\",\"color\":\"orange\",\"object\":\"ball\",\"position\":\"left\"}}",
+    "Problem": "",
+    "RequestSHA256": "493bca7c6d01473b8acbcf143444e319a1a3333f4a890d8cd9dd04532646c435",
+    "Before": {
+      "object": "ball",
+      "color": "orange",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "ball",
+      "color": "orange",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 4269
+  },
+  {
+    "History": 2,
+    "Turn": 1,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a green book positioned on the right side of the image, and it is still.\", \"focus\": { \"action\": \"still\", \"color\": \"green\", \"object\": \"book\", \"position\": \"right\" } }",
+    "Problem": "",
+    "RequestSHA256": "33857c1ff69043b8c2b21c4deb0a479d0bf477df217dba6e048cbf38c5273441",
+    "Before": {
+      "object": "book",
+      "color": "green",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "book",
+      "color": "green",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 210
+  },
+  {
+    "History": 2,
+    "Turn": 1,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; all specified details match.\",\"focus\":{\"action\":\"still\",\"color\":\"green\",\"object\":\"book\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "8cdba06ff0a4216f3f05840733294d29616b7bc50432715d8eb0be0e8c5a925b",
+    "Before": {
+      "object": "book",
+      "color": "green",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "book",
+      "color": "green",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 3504
+  },
+  {
+    "History": 2,
+    "Turn": 2,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is the yellow bottle, located in the bottom right corner of the final image, and it is still.\", \"focus\": { \"action\": \"still\", \"color\": \"yellow\", \"object\": \"bottle\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "435c8c679e3ea4f79f0564065c4a2299e1fca253de4235ac6be492560c7e123c",
+    "Before": {
+      "object": "bottle",
+      "color": "yellow",
+      "position": "bottom",
+      "action": "still"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "yellow",
+      "position": "bottom",
+      "action": "still"
+    },
+    "ElapsedMS": 231
+  },
+  {
+    "History": 2,
+    "Turn": 2,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the bottle and yellow color, corrected position to right, and action to moving because it changes position.\",\"focus\":{\"action\":\"moving\",\"color\":\"yellow\",\"object\":\"bottle\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "b2d3170c8afcc7a4133d0e6d6679a0bc4bac990c57668a7a2a191d1db4c7703a",
+    "Before": {
+      "object": "bottle",
+      "color": "yellow",
+      "position": "bottom",
+      "action": "still"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "yellow",
+      "position": "right",
+      "action": "moving"
+    },
+    "ElapsedMS": 4652
+  },
+  {
+    "History": 2,
+    "Turn": 3,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a purple book positioned on the left side of the image, standing on a flat surface.\", \"focus\": { \"action\": \"still\", \"color\": \"purple\", \"object\": \"book\", \"position\": \"left\" } }",
+    "Problem": "",
+    "RequestSHA256": "0b5924d17136a46f2f4ea4d275367b14e784c0f37e27f811199c7d9d51a4e832",
+    "Before": {
+      "object": "book",
+      "color": "purple",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "book",
+      "color": "purple",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 214
+  },
+  {
+    "History": 2,
+    "Turn": 3,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms the purple book is on the left and standing still.\",\"focus\":{\"action\":\"still\",\"color\":\"purple\",\"object\":\"book\",\"position\":\"left\"}}",
+    "Problem": "",
+    "RequestSHA256": "1b826f9ff997a55804b5e8e27257267dfd4aa2780a660442845df6078ea80f20",
+    "Before": {
+      "object": "book",
+      "color": "purple",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "book",
+      "color": "purple",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 3766
+  },
+  {
+    "History": 2,
+    "Turn": 4,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is the orange sphere, located in the bottom right corner of the final image, and it is stationary.\", \"focus\": { \"action\": \"moving\", \"color\": \"orange\", \"object\": \"ball\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "9db13c698cd37bb22d9c7c0be0b2de0284387485e26c9eb6f12f502db1168d78",
+    "Before": {
+      "object": "ball",
+      "color": "orange",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "ball",
+      "color": "orange",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 227
+  },
+  {
+    "History": 2,
+    "Turn": 4,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Revised the object to sphere (closest coded category: ball) and position to right; retained orange and moving.\",\"focus\":{\"action\":\"moving\",\"color\":\"orange\",\"object\":\"ball\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "9f1b8e3bbcb175e4956da30dfe211aeeb6c2b4e98844570fae9acea14ea3b22e",
+    "Before": {
+      "object": "ball",
+      "color": "orange",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "ball",
+      "color": "orange",
+      "position": "right",
+      "action": "moving"
+    },
+    "ElapsedMS": 30727
+  },
+  {
+    "History": 2,
+    "Turn": 5,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a teal bottle with a cross-shaped symbol on its side, positioned in the center between a blue bowl on the left and a yellow mug on the right.\", \"focus\": { \"action\": \"closed\", \"color\": \"teal\", \"object\": \"bottle\", \"position\": \"center\" } }",
+    "Problem": "",
+    "RequestSHA256": "2166e926dd59cc6d35e448b357cec124c812f6b21ea58a36f922879e38a68776",
+    "Before": {
+      "object": "bottle",
+      "color": "teal",
+      "position": "center",
+      "action": "closed"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "teal",
+      "position": "center",
+      "action": "closed"
+    },
+    "ElapsedMS": 245
+  },
+  {
+    "History": 2,
+    "Turn": 5,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed object, color, and position; the description does not specify action.\",\"focus\":{\"action\":\"closed\",\"color\":\"teal\",\"object\":\"bottle\",\"position\":\"center\"}}",
+    "Problem": "",
+    "RequestSHA256": "0c36a4ab85c4187cd5585de22ac3909b61c1b595f31f3d87a22c29816dffdeb1",
+    "Before": {
+      "object": "bottle",
+      "color": "teal",
+      "position": "center",
+      "action": "closed"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "teal",
+      "position": "center",
+      "action": "closed"
+    },
+    "ElapsedMS": 35555
+  },
+  {
+    "History": 2,
+    "Turn": 6,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a red apple with a green leaf on top, positioned on the right side of the image, and it is the third object from the left. It is still in the final frame.\", \"focus\": { \"action\": \"still\", \"color\": \"red\", \"object\": \"apple\", \"position\": \"right\" } }",
+    "Problem": "",
+    "RequestSHA256": "2b44bf22dc68380afe3b5563160c5c3db62cc82321a5c075b17ea0968e1309e1",
+    "Before": {
+      "object": "apple",
+      "color": "red",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "apple",
+      "color": "red",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 280
+  },
+  {
+    "History": 2,
+    "Turn": 6,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms a red apple on the right, with no motion specified.\",\"focus\":{\"action\":\"still\",\"color\":\"red\",\"object\":\"apple\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "3d340e950c1cf3f733ab338359ca87d63ec56a689f4fb64b566877acc1270a9a",
+    "Before": {
+      "object": "apple",
+      "color": "red",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "apple",
+      "color": "red",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 5523
+  },
+  {
+    "History": 3,
+    "Turn": 1,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a purple bottle positioned on the left side of the image, in the foreground, and it is still.\", \"focus\": { \"action\": \"still\", \"color\": \"purple\", \"object\": \"bottle\", \"position\": \"left\" } }",
+    "Problem": "",
+    "RequestSHA256": "6f04a57062252c4f794eb8281756fbc63de0883890ca87fae75ec961a375a789",
+    "Before": {
+      "object": "bottle",
+      "color": "purple",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "purple",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 229
+  },
+  {
+    "History": 3,
+    "Turn": 1,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms a purple bottle on the left and gives no conflicting action.\",\"focus\":{\"action\":\"still\",\"color\":\"purple\",\"object\":\"bottle\",\"position\":\"left\"}}",
+    "Problem": "",
+    "RequestSHA256": "2660f4de78d5b6961f4ca57b23442f30878b97adc6300071dbfb22eaa3b43381",
+    "Before": {
+      "object": "bottle",
+      "color": "purple",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "purple",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 4248
+  },
+  {
+    "History": 3,
+    "Turn": 2,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is the orange sphere, located in the bottom right corner of the image in the final image.\", \"focus\": { \"action\": \"moving\", \"color\": \"orange\", \"object\": \"orange\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "6f59dda314753fe12a9b641658912179436521ff8be6e203d42582005ce0be04",
+    "Before": {
+      "object": "orange",
+      "color": "orange",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "orange",
+      "color": "orange",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 234
+  },
+  {
+    "History": 3,
+    "Turn": 2,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Corrected position to right; retained the other estimates.\",\"focus\":{\"action\":\"moving\",\"color\":\"orange\",\"object\":\"orange\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "3cb373c925d78f98f63a9a035034930562c50e32287915d6e9e5a4fae0a5bb33",
+    "Before": {
+      "object": "orange",
+      "color": "orange",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "orange",
+      "color": "orange",
+      "position": "right",
+      "action": "moving"
+    },
+    "ElapsedMS": 5946
+  },
+  {
+    "History": 3,
+    "Turn": 3,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a bottle, teal-colored, on the right side of the image, on the same horizontal line as the bowl. It is still in the final frame.\", \"focus\": { \"action\": \"still\", \"color\": \"teal\", \"object\": \"bottle\", \"position\": \"right\" } }",
+    "Problem": "",
+    "RequestSHA256": "4887c2e5aeffb9044630145a3e0b54ccc9f6d35b7745cdd5716b86939d5a0fde",
+    "Before": {
+      "object": "bottle",
+      "color": "teal",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "teal",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 278
+  },
+  {
+    "History": 3,
+    "Turn": 3,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms a teal bottle on the right and gives no motion or change.\",\"focus\":{\"action\":\"still\",\"color\":\"teal\",\"object\":\"bottle\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "c4a10cf8812dff9019a3bd1fc32110ad082c78e2455a726c7d164b9345cdd8e6",
+    "Before": {
+      "object": "bottle",
+      "color": "teal",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "bottle",
+      "color": "teal",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 4469
+  },
+  {
+    "History": 3,
+    "Turn": 4,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is the red apple, located in the bottom right corner of the image in the final image.\", \"focus\": { \"action\": \"still\", \"color\": \"red\", \"object\": \"apple\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "334faab8b62cd8cf85df81309d6bdfe8accfac6bf53528eea91827bf98b4409d",
+    "Before": {
+      "object": "apple",
+      "color": "red",
+      "position": "bottom",
+      "action": "still"
+    },
+    "After": {
+      "object": "apple",
+      "color": "red",
+      "position": "bottom",
+      "action": "still"
+    },
+    "ElapsedMS": 221
+  },
+  {
+    "History": 3,
+    "Turn": 4,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Corrected position to right and action to moving; retained apple and red.\",\"focus\":{\"action\":\"moving\",\"color\":\"red\",\"object\":\"apple\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "1bf6ca5d520f26ebdab2dfbecf7fbbb25a42a76c24fefd5df8623535b4f20d52",
+    "Before": {
+      "object": "apple",
+      "color": "red",
+      "position": "bottom",
+      "action": "still"
+    },
+    "After": {
+      "object": "apple",
+      "color": "red",
+      "position": "right",
+      "action": "moving"
+    },
+    "ElapsedMS": 4355
+  },
+  {
+    "History": 3,
+    "Turn": 5,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a blue sphere, positioned in the center of the image, between the yellow mug on the left and the orange book on the right.\", \"focus\": { \"action\": \"closed\", \"color\": \"blue\", \"object\": \"animal\", \"position\": \"center\" } }",
+    "Problem": "",
+    "RequestSHA256": "23bb524b64e05c0b682c4d1944af6e0e5af6029ce253d1105183263e88ac7020",
+    "Before": {
+      "object": "animal",
+      "color": "blue",
+      "position": "center",
+      "action": "closed"
+    },
+    "After": {
+      "object": "animal",
+      "color": "blue",
+      "position": "center",
+      "action": "closed"
+    },
+    "ElapsedMS": 285
+  },
+  {
+    "History": 3,
+    "Turn": 5,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Revised the object to sphere; retained the specified blue color and center position, and the unspecified action estimate.\",\"focus\":{\"action\":\"closed\",\"color\":\"blue\",\"object\":\"unknown\",\"position\":\"center\"}}",
+    "Problem": "",
+    "RequestSHA256": "8b6e023efd59f730cfc83e248ecfc2f899bb93683026816cf846f8e57bd0d414",
+    "Before": {
+      "object": "animal",
+      "color": "blue",
+      "position": "center",
+      "action": "closed"
+    },
+    "After": {
+      "color": "blue",
+      "position": "center",
+      "action": "closed"
+    },
+    "ElapsedMS": 4045
+  },
+  {
+    "History": 3,
+    "Turn": 6,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a green rectangular box positioned on the left side of the image, in the foreground, on a flat surface with a shadow beneath it. It is still.\", \"focus\": { \"action\": \"still\", \"color\": \"green\", \"object\": \"box\", \"position\": \"left\" } }",
+    "Problem": "",
+    "RequestSHA256": "7ab75c2d4df487533a7df6a1954eebec0b0887343fc72d53877bca7b373ca97f",
+    "Before": {
+      "object": "box",
+      "color": "green",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "box",
+      "color": "green",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 269
+  },
+  {
+    "History": 3,
+    "Turn": 6,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms a still green box on the left.\",\"focus\":{\"action\":\"still\",\"color\":\"green\",\"object\":\"box\",\"position\":\"left\"}}",
+    "Problem": "",
+    "RequestSHA256": "99187d826803cf69c153cad2696440a04bdce3aa9a4ee73636915ef8a93bd8be",
+    "Before": {
+      "object": "box",
+      "color": "green",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "box",
+      "color": "green",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 3830
+  },
+  {
+    "History": 4,
+    "Turn": 1,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a teal-colored sphere, positioned on the right side of the image on a flat surface with a shadow beneath it, and it is still.\", \"focus\": { \"action\": \"still\", \"color\": \"teal\", \"object\": \"animal\", \"position\": \"right\" } }",
+    "Problem": "",
+    "RequestSHA256": "f6d2239dd3701de89767872118f5690fc7a39a5debff285df44b2f7972924981",
+    "Before": {
+      "object": "animal",
+      "color": "teal",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "animal",
+      "color": "teal",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 287
+  },
+  {
+    "History": 4,
+    "Turn": 1,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Revised the object to sphere (toy); retained teal, right, and still.\",\"focus\":{\"action\":\"still\",\"color\":\"teal\",\"object\":\"toy\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "051265e240f9de6e3e5fecd8501d55394994ef764365eb2fd8d3ba223f86483c",
+    "Before": {
+      "object": "animal",
+      "color": "teal",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "toy",
+      "color": "teal",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 7325
+  },
+  {
+    "History": 4,
+    "Turn": 2,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is the red apple, and it is located in the bottom right corner. The action is moving.\", \"focus\": { \"action\": \"moving\", \"color\": \"red\", \"object\": \"apple\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "9c25e44998d70fbef84ee5d64d83560ffcca0d8a67f018fb16b52889f03afdbf",
+    "Before": {
+      "object": "apple",
+      "color": "red",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "apple",
+      "color": "red",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 243
+  },
+  {
+    "History": 4,
+    "Turn": 2,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the object, color, and moving action; revised position to right.\",\"focus\":{\"action\":\"moving\",\"color\":\"red\",\"object\":\"apple\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "d9eb6c70ff901d6605616a889981ee7e019a41e3218d422a633040b94f3b4d1b",
+    "Before": {
+      "object": "apple",
+      "color": "red",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "apple",
+      "color": "red",
+      "position": "right",
+      "action": "moving"
+    },
+    "ElapsedMS": 4024
+  },
+  {
+    "History": 4,
+    "Turn": 3,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a blue sphere on the left side of the image, on the floor, and it is still.\", \"focus\": { \"action\": \"still\", \"color\": \"blue\", \"object\": \"ball\", \"position\": \"left\" } }",
+    "Problem": "",
+    "RequestSHA256": "3fa205f87e503549cdb90aa02d2208878c89c29c85457bf4b62a61bf09bdf310",
+    "Before": {
+      "object": "ball",
+      "color": "blue",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "ball",
+      "color": "blue",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 220
+  },
+  {
+    "History": 4,
+    "Turn": 3,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms a blue sphere on the left and gives no movement.\",\"focus\":{\"action\":\"still\",\"color\":\"blue\",\"object\":\"ball\",\"position\":\"left\"}}",
+    "Problem": "",
+    "RequestSHA256": "c5eae30518de765210b469e4a4a7e58d0fa35e597f156a362655ff3662d8aaf8",
+    "Before": {
+      "object": "ball",
+      "color": "blue",
+      "position": "left",
+      "action": "still"
+    },
+    "After": {
+      "object": "ball",
+      "color": "blue",
+      "position": "left",
+      "action": "still"
+    },
+    "ElapsedMS": 3878
+  },
+  {
+    "History": 4,
+    "Turn": 4,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a green box that changes position. In the first image, it is on the bottom left. In the second image, it is in the center. In the final image, it is on the bottom right.\", \"focus\": { \"action\": \"moving\", \"color\": \"green\", \"object\": \"box\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "278e79e291b1ade49cf006664a38a4142d6fa2852427d2f6f561515f0231c067",
+    "Before": {
+      "object": "box",
+      "color": "green",
+      "position": "bottom",
+      "action": "still"
+    },
+    "After": {
+      "object": "box",
+      "color": "green",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 293
+  },
+  {
+    "History": 4,
+    "Turn": 4,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the box and green color; revised position to right and action to moving.\",\"focus\":{\"action\":\"moving\",\"color\":\"green\",\"object\":\"box\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "3c0e3d7727e5b77d273a11cca3536fea842eb2cc3415ef00d0a8a78ab9396a12",
+    "Before": {
+      "object": "box",
+      "color": "green",
+      "position": "bottom",
+      "action": "still"
+    },
+    "After": {
+      "object": "box",
+      "color": "green",
+      "position": "right",
+      "action": "moving"
+    },
+    "ElapsedMS": 3575
+  },
+  {
+    "History": 4,
+    "Turn": 5,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a yellow apple with a green leaf on top, positioned in the center of the image, between the orange book on the left and the red bottle on the right. The action is still.\", \"focus\": { \"action\": \"still\", \"color\": \"yellow\", \"object\": \"apple\", \"position\": \"center\" } }",
+    "Problem": "",
+    "RequestSHA256": "176fa718dcdb3a284818f9debb5a5e80444cab8150e5d0816aef91e2c8b773f0",
+    "Before": {
+      "object": "apple",
+      "color": "yellow",
+      "position": "center",
+      "action": "still"
+    },
+    "After": {
+      "object": "apple",
+      "color": "yellow",
+      "position": "center",
+      "action": "still"
+    },
+    "ElapsedMS": 270
+  },
+  {
+    "History": 4,
+    "Turn": 5,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms a yellow apple centered in the image, with no movement or action stated.\",\"focus\":{\"action\":\"still\",\"color\":\"yellow\",\"object\":\"apple\",\"position\":\"center\"}}",
+    "Problem": "",
+    "RequestSHA256": "b5b8070971570f3bb9c2bbd2da33de74c0157a0586c07a2adbde3d24554fca43",
+    "Before": {
+      "object": "apple",
+      "color": "yellow",
+      "position": "center",
+      "action": "still"
+    },
+    "After": {
+      "object": "apple",
+      "color": "yellow",
+      "position": "center",
+      "action": "still"
+    },
+    "ElapsedMS": 22986
+  },
+  {
+    "History": 4,
+    "Turn": 6,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a bowl, positioned on the right side of the image, with a purple color, and it is still.\", \"focus\": { \"action\": \"still\", \"color\": \"purple\", \"object\": \"bowl\", \"position\": \"right\" } }",
+    "Problem": "",
+    "RequestSHA256": "3647d7b65bef751d902369c27e5a138e41568799a4d0132d7dd484b8c0a6887c",
+    "Before": {
+      "object": "bowl",
+      "color": "purple",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "bowl",
+      "color": "purple",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 231
+  },
+  {
+    "History": 4,
+    "Turn": 6,
+    "Reviewer": "luna",
+    "Raw": "",
+    "Problem": "Luna did not complete this turn. Check the OpenAI connection.",
+    "RequestSHA256": "083839e9e210595e89e8dd840e266de2ec04d3fdfead17127ee76c60822b23b2",
+    "Before": {
+      "object": "bowl",
+      "color": "purple",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "bowl",
+      "color": "purple",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 55012
+  },
+  {
+    "History": 5,
+    "Turn": 1,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object immediately to the left of the book is a blue apple. It is positioned on the left side of the image, and it is on the floor.\", \"focus\": { \"action\": \"closed\", \"color\": \"blue\", \"object\": \"apple\", \"position\": \"left\" } }",
+    "Problem": "",
+    "RequestSHA256": "12e7a7cee51512d4461b9c9ce1c409b143efe0234cf2f1071dbc327235dd9cd1",
+    "Before": {
+      "object": "apple",
+      "color": "blue",
+      "position": "left",
+      "action": "closed"
+    },
+    "After": {
+      "object": "apple",
+      "color": "blue",
+      "position": "left",
+      "action": "closed"
+    },
+    "ElapsedMS": 249
+  },
+  {
+    "History": 5,
+    "Turn": 1,
+    "Reviewer": "luna",
+    "Raw": "",
+    "Problem": "Luna did not complete this turn. Check the OpenAI connection.",
+    "RequestSHA256": "fae1f5a3f09c18e8fc291ec48dc6cdfe1a96bc379cdeede8fc1e2fbddee6df2c",
+    "Before": {
+      "object": "apple",
+      "color": "blue",
+      "position": "left",
+      "action": "closed"
+    },
+    "After": {
+      "object": "apple",
+      "color": "blue",
+      "position": "left",
+      "action": "closed"
+    },
+    "ElapsedMS": 55011
+  },
+  {
+    "History": 5,
+    "Turn": 2,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The green box changes position. It is located in the bottom right corner of the image in the final image.\", \"focus\": { \"action\": \"moving\", \"color\": \"green\", \"object\": \"box\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "f811e85ed9ab2e08aaca07c97b9ffef749834fdf346f88d96f8fe2c0be5ede52",
+    "Before": {
+      "object": "box",
+      "color": "green",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "box",
+      "color": "green",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 250
+  },
+  {
+    "History": 5,
+    "Turn": 2,
+    "Reviewer": "luna",
+    "Raw": "",
+    "Problem": "Luna did not complete this turn. Check the OpenAI connection.",
+    "RequestSHA256": "8d25f7ae818573850ba6194d1fbdad74f6beef93b2c503744d3edfb44c966e32",
+    "Before": {
+      "object": "box",
+      "color": "green",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "box",
+      "color": "green",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 55011
+  },
+  {
+    "History": 5,
+    "Turn": 3,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a yellow apple positioned on the right side of the image, with a green leaf on top, and it is still in the final frame.\", \"focus\": { \"action\": \"still\", \"color\": \"yellow\", \"object\": \"apple\", \"position\": \"right\" } }",
+    "Problem": "",
+    "RequestSHA256": "05534fe5e14abcac7fcdb1e7db90f4634895ab46b111f95745c41874bfbc2135",
+    "Before": {
+      "object": "apple",
+      "color": "yellow",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "apple",
+      "color": "yellow",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 272
+  },
+  {
+    "History": 5,
+    "Turn": 3,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms a still yellow apple on the right.\",\"focus\":{\"action\":\"still\",\"color\":\"yellow\",\"object\":\"apple\",\"position\":\"right\"}}",
+    "Problem": "",
+    "RequestSHA256": "891bfca2582aa8d560b3eed8836f23bee3275ee105aae6e8ce29a011306e08ea",
+    "Before": {
+      "object": "apple",
+      "color": "yellow",
+      "position": "right",
+      "action": "still"
+    },
+    "After": {
+      "object": "apple",
+      "color": "yellow",
+      "position": "right",
+      "action": "still"
+    },
+    "ElapsedMS": 35527
+  },
+  {
+    "History": 5,
+    "Turn": 4,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is the purple bowl, located in the bottom right corner of the final image, and it is stationary.\", \"focus\": { \"action\": \"moving\", \"color\": \"purple\", \"object\": \"bowl\", \"position\": \"bottom\" } }",
+    "Problem": "",
+    "RequestSHA256": "01eb197bd10856f093b06932cc53c08561ec0682a38aa55618d2016cf827284d",
+    "Before": {
+      "object": "bowl",
+      "color": "purple",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "bowl",
+      "color": "purple",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 252
+  },
+  {
+    "History": 5,
+    "Turn": 4,
+    "Reviewer": "luna",
+    "Raw": "",
+    "Problem": "Luna did not complete this turn. Check the OpenAI connection.",
+    "RequestSHA256": "f9faf601098f607ce56608aeba0e34df4ae0595b01789cd7867d881d1926373c",
+    "Before": {
+      "object": "bowl",
+      "color": "purple",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "After": {
+      "object": "bowl",
+      "color": "purple",
+      "position": "bottom",
+      "action": "moving"
+    },
+    "ElapsedMS": 55026
+  },
+  {
+    "History": 5,
+    "Turn": 5,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a rectangular orange box positioned in the center, between the red bottle on the left and the green sphere on the right. It is still in the final frame.\", \"focus\": { \"action\": \"still\", \"color\": \"orange\", \"object\": \"box\", \"position\": \"center\" } }",
+    "Problem": "",
+    "RequestSHA256": "58ad7d38d84ef69e53990def4935a0ced8525c0572e2c61036ba293e2b43b235",
+    "Before": {
+      "object": "box",
+      "color": "orange",
+      "position": "center",
+      "action": "still"
+    },
+    "After": {
+      "object": "box",
+      "color": "orange",
+      "position": "center",
+      "action": "still"
+    },
+    "ElapsedMS": 283
+  },
+  {
+    "History": 5,
+    "Turn": 5,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed estimate; the description confirms a stationary orange box in the center.\",\"focus\":{\"action\":\"still\",\"color\":\"orange\",\"object\":\"box\",\"position\":\"center\"}}",
+    "Problem": "",
+    "RequestSHA256": "32b754603623ed09cede3c49f62bbac0900714c59aedf27b523b114a3520aa62",
+    "Before": {
+      "object": "box",
+      "color": "orange",
+      "position": "center",
+      "action": "still"
+    },
+    "After": {
+      "object": "box",
+      "color": "orange",
+      "position": "center",
+      "action": "still"
+    },
+    "ElapsedMS": 12210
+  },
+  {
+    "History": 5,
+    "Turn": 6,
+    "Reviewer": "qwen",
+    "Raw": "{ \"answer\": \"The object is a blue mug positioned on the left side of the image, on the same horizontal line as the apple and the yellow box.\", \"focus\": { \"action\": \"closed\", \"color\": \"blue\", \"object\": \"mug\", \"position\": \"left\" } }",
+    "Problem": "",
+    "RequestSHA256": "8f2c141a0b58d56baa25b5f6b58b0b625fe09e1290a6c63e4d96105fc091eb86",
+    "Before": {
+      "object": "mug",
+      "color": "blue",
+      "position": "left",
+      "action": "closed"
+    },
+    "After": {
+      "object": "mug",
+      "color": "blue",
+      "position": "left",
+      "action": "closed"
+    },
+    "ElapsedMS": 248
+  },
+  {
+    "History": 5,
+    "Turn": 6,
+    "Reviewer": "luna",
+    "Raw": "{\"answer\":\"Retained the proposed object, color, position, and action; the description does not specify an action.\",\"focus\":{\"action\":\"closed\",\"color\":\"blue\",\"object\":\"mug\",\"position\":\"left\"}}",
+    "Problem": "",
+    "RequestSHA256": "c54dd24617889a7b0bfe808993bc5ceec2a15becb320a717e6c2926911315e18",
+    "Before": {
+      "object": "mug",
+      "color": "blue",
+      "position": "left",
+      "action": "closed"
+    },
+    "After": {
+      "object": "mug",
+      "color": "blue",
+      "position": "left",
+      "action": "closed"
+    },
+    "ElapsedMS": 7415
+  }
+]

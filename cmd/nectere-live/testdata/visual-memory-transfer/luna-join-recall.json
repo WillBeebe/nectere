@@ -1,0 +1,665 @@
+[
+  {
+    "History": 1,
+    "Probe": 7,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "book",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3185,
+    "RequestSHA256": "4b4389ed82822661fa53667ca3d7e0eba0bb09aa3f157902ab11a2cad855c54c"
+  },
+  {
+    "History": 1,
+    "Probe": 7,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "book",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3276,
+    "RequestSHA256": "40b39cb65403612838f5e66c66be04544faac1f6981879a0b46cb4816f18f1c8"
+  },
+  {
+    "History": 1,
+    "Probe": 7,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "book",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3340,
+    "RequestSHA256": "1ab240fc8479563dfc190aa24cb90db4ee25d6a50f13ca8cd55e7751577346c1"
+  },
+  {
+    "History": 1,
+    "Probe": 8,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "yellow",
+      "Sources": [
+        4,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3325,
+    "RequestSHA256": "3cdc5e1c10117877bc19f01df526cf6c597ca3b58ceb20ae75f7167df36cf3e7"
+  },
+  {
+    "History": 1,
+    "Probe": 8,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "yellow",
+      "Sources": [
+        4,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3299,
+    "RequestSHA256": "995d4872940af0c9ee09f12a209100f4e93302dea2636409c39d51741e917af4"
+  },
+  {
+    "History": 1,
+    "Probe": 8,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "yellow",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3205,
+    "RequestSHA256": "830e1bee455497079105c59de5a40206c61e03c2476aeffd0be45f18dc3a35ca"
+  },
+  {
+    "History": 1,
+    "Probe": 9,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3263,
+    "RequestSHA256": "6ad53a7d58688499dde58d57a2be86fc536859f427a8a78b6ceb8fa2dc5a6a59"
+  },
+  {
+    "History": 1,
+    "Probe": 9,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3469,
+    "RequestSHA256": "cae0fae46a7fb31c82d2bf493e826633d8f2026c6ed24e57118658b3eb97171a"
+  },
+  {
+    "History": 1,
+    "Probe": 9,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3260,
+    "RequestSHA256": "2310847682dcff615f2c36726d6014ef1e74fb2eb57168988a83bce3d123da63"
+  },
+  {
+    "History": 2,
+    "Probe": 7,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "bottle",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 4013,
+    "RequestSHA256": "f8a8d7b1049ad7bfc9c41b26fea9fdb653a02a2ae5fe509fd737c2e22c5a716b"
+  },
+  {
+    "History": 2,
+    "Probe": 7,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "bottle",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3494,
+    "RequestSHA256": "62f1c23fbccac8a5c74f9887bf5d4b05970b4086a3f644159748c901024ab59e"
+  },
+  {
+    "History": 2,
+    "Probe": 7,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "bottle",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3606,
+    "RequestSHA256": "62f1c23fbccac8a5c74f9887bf5d4b05970b4086a3f644159748c901024ab59e"
+  },
+  {
+    "History": 2,
+    "Probe": 8,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "orange",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3248,
+    "RequestSHA256": "289325c3ea2bab06e844a10c4836c4939a6c3610de67e3ddf7b915aa6d1cae32"
+  },
+  {
+    "History": 2,
+    "Probe": 8,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "orange",
+      "Sources": [
+        4,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3689,
+    "RequestSHA256": "cf9815ab5561d007df67252f42c77eef63b35bd2cb60279bbb5fcdeff4c9fc24"
+  },
+  {
+    "History": 2,
+    "Probe": 8,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "orange",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3253,
+    "RequestSHA256": "cf9815ab5561d007df67252f42c77eef63b35bd2cb60279bbb5fcdeff4c9fc24"
+  },
+  {
+    "History": 2,
+    "Probe": 9,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3533,
+    "RequestSHA256": "a4c9c3a50f21e846e58467c79357c836383441d6a3d1b97b8c5f0cd998b803c2"
+  },
+  {
+    "History": 2,
+    "Probe": 9,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3430,
+    "RequestSHA256": "7d2b693314b0fc560d104742274ba1979855dd629029ebd8161c7cc8715cc9f9"
+  },
+  {
+    "History": 2,
+    "Probe": 9,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3087,
+    "RequestSHA256": "7d2b693314b0fc560d104742274ba1979855dd629029ebd8161c7cc8715cc9f9"
+  },
+  {
+    "History": 3,
+    "Probe": 7,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "orange",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3018,
+    "RequestSHA256": "f2c6e3dc463a136ccc352552dc007e30fedcd117708bc60d724b57104397b84c"
+  },
+  {
+    "History": 3,
+    "Probe": 7,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "ball",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3157,
+    "RequestSHA256": "1fae725ecaa5927b781f883cbf0945340a0d155a288a9f3d7518c6fe1e61c5e6"
+  },
+  {
+    "History": 3,
+    "Probe": 7,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "ball",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3048,
+    "RequestSHA256": "1fae725ecaa5927b781f883cbf0945340a0d155a288a9f3d7518c6fe1e61c5e6"
+  },
+  {
+    "History": 3,
+    "Probe": 8,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "unknown",
+      "Sources": []
+    },
+    "Problem": "",
+    "ElapsedMS": 3859,
+    "RequestSHA256": "4491b115d1bdbbfc89b20109b5655534f55528d8023f0895b188b2e7c806fe37"
+  },
+  {
+    "History": 3,
+    "Probe": 8,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "red",
+      "Sources": [
+        4,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 29392,
+    "RequestSHA256": "6d6244ac8340edd7ccef1f703313ab8d623596782cfdfc2eef60a504112cfe36"
+  },
+  {
+    "History": 3,
+    "Probe": 8,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "red",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 4206,
+    "RequestSHA256": "6d6244ac8340edd7ccef1f703313ab8d623596782cfdfc2eef60a504112cfe36"
+  },
+  {
+    "History": 3,
+    "Probe": 9,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 5080,
+    "RequestSHA256": "732a38a3c6fd7da584807808544bf9703f6fbe5e6d71eacae059fbbbb06488c7"
+  },
+  {
+    "History": 3,
+    "Probe": 9,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3286,
+    "RequestSHA256": "9fe51ce56bb43062b98f46e127a81333a1bf0743b5a7811727a8894f278ed3e0"
+  },
+  {
+    "History": 3,
+    "Probe": 9,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3653,
+    "RequestSHA256": "9fe51ce56bb43062b98f46e127a81333a1bf0743b5a7811727a8894f278ed3e0"
+  },
+  {
+    "History": 4,
+    "Probe": 7,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "box",
+      "Sources": [
+        3,
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3030,
+    "RequestSHA256": "14be58732d4a1c0efc57fce0412f6d7f92aeb57f0b6c68e5e2a8d49133760a0f"
+  },
+  {
+    "History": 4,
+    "Probe": 7,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "apple",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3643,
+    "RequestSHA256": "f80ead06bebcb39c90c40efdd1a85fa2041763daf7cd4c4e7840e937eee317f6"
+  },
+  {
+    "History": 4,
+    "Probe": 7,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "apple",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3102,
+    "RequestSHA256": "f80ead06bebcb39c90c40efdd1a85fa2041763daf7cd4c4e7840e937eee317f6"
+  },
+  {
+    "History": 4,
+    "Probe": 8,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "green",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 4375,
+    "RequestSHA256": "a14791f3ebe22e77cd249f5d0a73e3ba40abb2d7e14d34b14fb63127bf6e7529"
+  },
+  {
+    "History": 4,
+    "Probe": 8,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "green",
+      "Sources": [
+        4,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3486,
+    "RequestSHA256": "96e5611a45ea4014e50ba068cd57bab1b6a066e5060ae4e8067cd4f370a2c3ad"
+  },
+  {
+    "History": 4,
+    "Probe": 8,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "green",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3364,
+    "RequestSHA256": "96e5611a45ea4014e50ba068cd57bab1b6a066e5060ae4e8067cd4f370a2c3ad"
+  },
+  {
+    "History": 4,
+    "Probe": 9,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3138,
+    "RequestSHA256": "15219623b870f54003047aa2c678ba5cb1576f7e38f8f9a2ec10f5a554e09b33"
+  },
+  {
+    "History": 4,
+    "Probe": 9,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3164,
+    "RequestSHA256": "fbdf9fbdd36fcf1977821fcfcb71a321c6f3d5c1ebff4ad48263f228bf217346"
+  },
+  {
+    "History": 4,
+    "Probe": 9,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3939,
+    "RequestSHA256": "fbdf9fbdd36fcf1977821fcfcb71a321c6f3d5c1ebff4ad48263f228bf217346"
+  },
+  {
+    "History": 5,
+    "Probe": 7,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "box",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 12377,
+    "RequestSHA256": "69c71bd20ffb5192838f8167a654b893a8372160a0ed5c379c12b73e5554463a"
+  },
+  {
+    "History": 5,
+    "Probe": 7,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "box",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 30636,
+    "RequestSHA256": "aef13cc7baa3d9d7fc4d75cb27a1928ceb8f784e27bfccfd1cbcb2247ae19ef1"
+  },
+  {
+    "History": 5,
+    "Probe": 7,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "box",
+      "Sources": [
+        1,
+        2
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3192,
+    "RequestSHA256": "ea8b23e4ac923de3baf5953525e832093a4d421c05bec9e5e06a902ca06def5c"
+  },
+  {
+    "History": 5,
+    "Probe": 8,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "purple",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3162,
+    "RequestSHA256": "b8bb12e02d9bcb5bdda38c4b00fc2c91743ec44382122d709009aeab724b5e64"
+  },
+  {
+    "History": 5,
+    "Probe": 8,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "purple",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3016,
+    "RequestSHA256": "df96c16f2960f3da797545fa1ae31fcc82967a86e6579e4448542875bca64bce"
+  },
+  {
+    "History": 5,
+    "Probe": 8,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "purple",
+      "Sources": [
+        4
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3009,
+    "RequestSHA256": "a1338cef894de1ba1b4059e977b0ea39232d4d28ee474b1d3abc5167006f0404"
+  },
+  {
+    "History": 5,
+    "Probe": 9,
+    "Memory": "qwen",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3363,
+    "RequestSHA256": "621cdf475468ce04ec0f34b0b84a32f4335ecec57bccbbb884152f6764b92445"
+  },
+  {
+    "History": 5,
+    "Probe": 9,
+    "Memory": "luna",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 4095,
+    "RequestSHA256": "66f4248c58be6a1d99e7dcb7dc7d7a20ed65257caf1864a659d02a990ec738c1"
+  },
+  {
+    "History": 5,
+    "Probe": 9,
+    "Memory": "oracle",
+    "Response": {
+      "Answer": "no",
+      "Sources": [
+        2,
+        5
+      ]
+    },
+    "Problem": "",
+    "ElapsedMS": 3322,
+    "RequestSHA256": "e404930705ccf0ff65611259879fc55623ddc1b031d28852e5a631bb146aaab6"
+  }
+]

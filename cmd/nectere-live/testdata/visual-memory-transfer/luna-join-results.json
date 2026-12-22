@@ -1,0 +1,50 @@
+[
+  {
+    "Reader": "qwen",
+    "Memory": "qwen",
+    "Correct": 3,
+    "Cited": 3,
+    "Failures": 0,
+    "Total": 15
+  },
+  {
+    "Reader": "qwen",
+    "Memory": "luna",
+    "Correct": 7,
+    "Cited": 5,
+    "Failures": 0,
+    "Total": 15
+  },
+  {
+    "Reader": "qwen",
+    "Memory": "oracle",
+    "Correct": 7,
+    "Cited": 5,
+    "Failures": 0,
+    "Total": 15
+  },
+  {
+    "Reader": "luna",
+    "Memory": "qwen",
+    "Correct": 12,
+    "Cited": 9,
+    "Failures": 0,
+    "Total": 15
+  },
+  {
+    "Reader": "luna",
+    "Memory": "luna",
+    "Correct": 15,
+    "Cited": 14,
+    "Failures": 0,
+    "Total": 15
+  },
+  {
+    "Reader": "luna",
+    "Memory": "oracle",
+    "Correct": 15,
+    "Cited": 10,
+    "Failures": 0,
+    "Total": 15
+  }
+]
