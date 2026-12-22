@@ -12,8 +12,8 @@ github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b h1:VtH4AwnlJt2JGyt
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b/go.mod h1:clRXgVVqr2Lj3qxqVHNawm1IVxPmW+lLBWF03X1IQU0=
 github.com/WillBeebe/instantia v0.1.0 h1:yBl+IAfYJFRf4NBKWPtxroackDu5p+OjkVtrNFyxq/s=
 github.com/WillBeebe/instantia v0.1.0/go.mod h1:geupxO6FvgfJi03bG2VprdwUBv3qZ3LNVY+S+qyZago=
-github.com/WillBeebe/memoria v0.0.0-20261221205543-0139fa8a004d h1:VfV6JdqnZ/PohgH1Th9Y52ksz60OF3XZI/K1OcRy5d8=
-github.com/WillBeebe/memoria v0.0.0-20261221205543-0139fa8a004d/go.mod h1:TfWytuMo+p6R+0d0Fd/tXbWElkLdm1F+NgFH6rNTPWY=
+github.com/WillBeebe/memoria v0.0.0-20261222023116-8b7bb8902531 h1:p1miH2DkWq0hMCJ+c3mz4hg7X2otZRHwSD3woz82uJ8=
+github.com/WillBeebe/memoria v0.0.0-20261222023116-8b7bb8902531/go.mod h1:TfWytuMo+p6R+0d0Fd/tXbWElkLdm1F+NgFH6rNTPWY=
 github.com/WillBeebe/nectere v1.29.0 h1:b5kzm4q13eUQHo6YuuzKQK+kimu2RgySGXXCEn2sxvU=
 github.com/WillBeebe/nectere v1.29.0/go.mod h1:0iPpOuCSy6nHXzPT0gfAli3Q/rbcaJNxxFKrZ2ivYpU=
 github.com/WillBeebe/nectere-extensions v1.0.1 h1:WKDg7tiS5CjKqYprkzvEm6TDdaX4qgVnePbxqitDD4c=
