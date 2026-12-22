@@ -22,13 +22,44 @@ import (
 )
 
 type recordingWakeLS struct {
-	mu      sync.Mutex
-	nextSeq int
-	wakes   map[string][]string
+	mu        sync.Mutex
+	nextSeq   int
+	wakes     map[string][]string
+	statuses  map[string]string
+	killed    map[string]bool
+	snapshots map[string]*lsclient.TrajectorySnapshot
 }
 
 func newRecordingWakeLS() *recordingWakeLS {
-	return &recordingWakeLS{wakes: make(map[string][]string)}
+	return &recordingWakeLS{
+		wakes:     make(map[string][]string),
+		statuses:  make(map[string]string),
+		killed:    make(map[string]bool),
+		snapshots: make(map[string]*lsclient.TrajectorySnapshot),
+	}
+}
+
+func (f *recordingWakeLS) setStatus(convID, status string) {
+	f.mu.Lock()
+	f.statuses[convID] = status
+	f.mu.Unlock()
+}
+
+func (f *recordingWakeLS) setKilled(convID string, killed bool) {
+	f.mu.Lock()
+	f.killed[convID] = killed
+	f.mu.Unlock()
+}
+
+func (f *recordingWakeLS) setSnapshot(convID string, snap *lsclient.TrajectorySnapshot) {
+	f.mu.Lock()
+	if snap == nil {
+		delete(f.snapshots, convID)
+	} else {
+		cp := *snap
+		f.snapshots[convID] = &cp
+	}
+	f.mu.Unlock()
 }
 
 func (f *recordingWakeLS) wakeCount(convID string) int {
@@ -90,9 +121,33 @@ func (f *recordingWakeLS) WaitForConversationFullyIdle(context.Context, string, 
 	return true, nil
 }
 func (f *recordingWakeLS) GetAllCascadeTrajectories(context.Context) (map[string]lsclient.TrajectorySummary, error) {
-	return map[string]lsclient.TrajectorySummary{}, nil
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	out := make(map[string]lsclient.TrajectorySummary, len(f.statuses)+len(f.killed))
+	for cid, st := range f.statuses {
+		out[cid] = lsclient.TrajectorySummary{
+			CascadeID: cid,
+			Status:    st,
+			Killed:    f.killed[cid],
+		}
+	}
+	for cid, k := range f.killed {
+		if _, ok := out[cid]; !ok {
+			out[cid] = lsclient.TrajectorySummary{
+				CascadeID: cid,
+				Killed:    k,
+			}
+		}
+	}
+	return out, nil
 }
-func (f *recordingWakeLS) GetCascadeTrajectory(context.Context, string) (*lsclient.TrajectorySnapshot, error) {
+func (f *recordingWakeLS) GetCascadeTrajectory(_ context.Context, cid string) (*lsclient.TrajectorySnapshot, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if s := f.snapshots[cid]; s != nil {
+		cp := *s
+		return &cp, nil
+	}
 	return &lsclient.TrajectorySnapshot{}, nil
 }
 func (f *recordingWakeLS) HandleAskQuestion(context.Context, string, string, uint32, []lsclient.AskQuestionEntry) error {
@@ -837,5 +892,124 @@ func TestEventumReviewE2E_DelayedObserverPreservesRejectedGeneration(t *testing.
 				}
 			}
 		})
+	}
+}
+
+func TestEventumReviewE2E_ProbeHookAndAttentionSurfacing(t *testing.T) {
+	env := setupReviewE2EEnv(t)
+	ctx := context.Background()
+
+	if _, err := env.mgr.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: env.swarmID, CallerConvID: env.coord, Name: "t_probe_e2e",
+		Purpose:   "Verify Eventum ProbeHook re-wake, LS killed -> P2A repair, and attention surfacing",
+		Witnesses: []string{env.vA.Name, env.vB.Name},
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := env.mgr.ClaimTask(swarm.ClaimTaskRequest{
+		SwarmID: env.swarmID, CallerConvID: env.coord, TaskName: "t_probe_e2e", Assignee: env.w1.Name,
+	}); err != nil {
+		t.Fatalf("ClaimTask: %v", err)
+	}
+	if _, err := env.mgr.ReportWork(swarm.ReportWorkRequest{
+		SwarmID: env.swarmID, CallerConvID: env.w1.ConversationID, TaskName: "t_probe_e2e",
+		Content: "deliverable for Eventum ProbeHook E2E verification",
+	}); err != nil {
+		t.Fatalf("ReportWork: %v", err)
+	}
+	waitForCondition(t, 2*time.Second, "initial wakes to ver-a and ver-b", func() bool {
+		return env.fakeLS.wakeCount(env.vA.ConversationID) >= 1 && env.fakeLS.wakeCount(env.vB.ConversationID) >= 1
+	})
+
+	// ver-a is actively RUNNING; ver-b is IDLE (silent).
+	env.fakeLS.setStatus(env.vA.ConversationID, "CASCADE_RUN_STATUS_RUNNING")
+	env.fakeLS.setStatus(env.vB.ConversationID, "CASCADE_RUN_STATUS_IDLE")
+	wakesABefore := env.fakeLS.wakeCount(env.vA.ConversationID)
+	wakesBBefore := env.fakeLS.wakeCount(env.vB.ConversationID)
+	wakesCBefore := env.fakeLS.wakeCount(env.vC.ConversationID)
+	wakesCoordBefore := env.fakeLS.wakeCount(env.coord)
+
+	clk := newE2EFakeClock(time.Now().UTC())
+	rec, err := newEventumReviewReconciler(eventumReviewConfig{
+		DataDir:     env.dataDir,
+		BaseURL:     env.ts.URL,
+		BearerToken: env.token,
+		HTTPClient:  env.ts.Client(),
+		Clock:       clk,
+		SwarmMgr:    env.mgr,
+	})
+	if err != nil {
+		t.Fatalf("newEventumReviewReconciler: %v", err)
+	}
+	defer rec.Stop()
+
+	// Initial ingest (zero probes yet) + advance past first probe window.
+	if _, err := rec.ReconcileSwarm(ctx, env.swarmID); err != nil {
+		t.Fatalf("ReconcileSwarm(init): %v", err)
+	}
+	clk.Advance(10 * time.Minute)
+	rep1, err := rec.ReconcileSwarm(ctx, env.swarmID)
+	if err != nil {
+		t.Fatalf("ReconcileSwarm(probe1): %v", err)
+	}
+	if rep1.ProbesSent == 0 || rep1.RepairsApplied != 0 {
+		t.Fatalf("expected probe sent with 0 repairs, got probes=%d repairs=%d", rep1.ProbesSent, rep1.RepairsApplied)
+	}
+	waitForCondition(t, 2*time.Second, "probe re-wake delivered to idle ver-b", func() bool {
+		return env.fakeLS.wakeCount(env.vB.ConversationID) == wakesBBefore+1
+	})
+	time.Sleep(40 * time.Millisecond)
+	if gotA := env.fakeLS.wakeCount(env.vA.ConversationID); gotA != wakesABefore {
+		t.Fatalf("RUNNING verifier ver-a must NOT receive probe re-wake: before=%d after=%d", wakesABefore, gotA)
+	}
+
+	// Now LS reports ver-b Killed -> next probe records objective confirmed_terminal_loss,
+	// and the subsequent reconcile repairs slot-2 in-place to ver-c (gen stays 1)!
+	env.fakeLS.setKilled(env.vB.ConversationID, true)
+	clk.Advance(15 * time.Minute)
+	if _, err := rec.ReconcileSwarm(ctx, env.swarmID); err != nil {
+		t.Fatalf("ReconcileSwarm(probe-killed): %v", err)
+	}
+	repRepair, err := rec.ReconcileSwarm(ctx, env.swarmID)
+	if err != nil {
+		t.Fatalf("ReconcileSwarm(repair): %v", err)
+	}
+	if repRepair.RepairsApplied != 1 {
+		t.Fatalf("expected 1 in-place P2A slot repair after LS killed probe, got %d (decisions=%+v)", repRepair.RepairsApplied, repRepair.Decisions)
+	}
+	waitForCondition(t, 2*time.Second, "repaired slot wake to ver-c", func() bool {
+		return env.fakeLS.wakeCount(env.vC.ConversationID) > wakesCBefore
+	})
+	if gotA := env.fakeLS.wakeCount(env.vA.ConversationID); gotA != wakesABefore {
+		t.Fatalf("RUNNING sibling ver-a must stay untouched across slot-2 repair: before=%d after=%d", wakesABefore, gotA)
+	}
+	// Replacement ver-c approves slot-2 cleanly so only slot-1 (ver-a) remains pending.
+	if _, err := env.mgr.WitnessReview(swarm.WitnessReviewRequest{
+		SwarmID: env.swarmID, CallerConvID: env.vC.ConversationID, TaskName: "t_probe_e2e",
+		Dissent: false, Assessment: "slot-2 replacement approved",
+	}); err != nil {
+		t.Fatalf("WitnessReview(ver-c): %v", err)
+	}
+
+	// Exhaust ver-a's probe budget while RUNNING -> reconcileOne must NOT false-alarm @coordinator.
+	for i := 0; i < 4; i++ {
+		clk.Advance(15 * time.Minute)
+		rec.reconcileOne(ctx, env.swarmID)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if gotCoord := env.fakeLS.wakeCount(env.coord); gotCoord != wakesCoordBefore {
+		t.Fatalf("must not wake coordinator while ver-a is RUNNING: before=%d after=%d", wakesCoordBefore, gotCoord)
+	}
+
+	// Now ver-a goes IDLE -> reconcileOne surfaces attention and wakes @coordinator ONCE (deduped).
+	env.fakeLS.setStatus(env.vA.ConversationID, "CASCADE_RUN_STATUS_IDLE")
+	rec.reconcileOne(ctx, env.swarmID)
+	waitForCondition(t, 2*time.Second, "coordinator attention wake for idle exhausted ver-a", func() bool {
+		return env.fakeLS.wakeCount(env.coord) == wakesCoordBefore+1
+	})
+	rec.reconcileOne(ctx, env.swarmID)
+	time.Sleep(40 * time.Millisecond)
+	if gotCoord := env.fakeLS.wakeCount(env.coord); gotCoord != wakesCoordBefore+1 {
+		t.Fatalf("expected deduplicated coordinator attention wake, before=%d after=%d", wakesCoordBefore, gotCoord)
 	}
 }

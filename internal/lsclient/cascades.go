@@ -436,10 +436,12 @@ func (c *Client) GetCascadeTrajectory(ctx context.Context, cascadeID string) (*T
 		return nil, err
 	}
 	snap := &TrajectorySnapshot{
-		CascadeID:    cascadeID,
-		TrajectoryID: resp.Trajectory.TrajectoryID,
-		Status:       resp.Status,
-		StepCount:    int32(len(resp.Trajectory.Steps)),
+		CascadeID:              cascadeID,
+		TrajectoryID:           resp.Trajectory.TrajectoryID,
+		Status:                 resp.Status,
+		StepCount:              int32(len(resp.Trajectory.Steps)),
+		LastErrorStepIndex:     -1,
+		LastToolErrorStepIndex: -1,
 	}
 	if int32(resp.NumTotalSteps) > snap.StepCount {
 		snap.StepCount = int32(resp.NumTotalSteps)
@@ -449,18 +451,44 @@ func (c *Client) GetCascadeTrajectory(ctx context.Context, cascadeID string) (*T
 			snap.WaitingSteps = append(snap.WaitingSteps, parseWaitingStep(cascadeID, snap.TrajectoryID, uint32(idx), step))
 		}
 	}
+	now := time.Now().UTC()
+	seenPlannerAfter := false
+	seenUserInput := false
+	seenToolSuccessAfter := false
 	for i := len(resp.Trajectory.Steps) - 1; i >= 0; i-- {
 		step := resp.Trajectory.Steps[i]
 		tp := strVal(step["type"])
-		if tp == "CORTEX_STEP_TYPE_ERROR_MESSAGE" && snap.LastError == "" && snap.LastReply == "" {
-			if em, ok := step["errorMessage"].(map[string]any); ok {
-				if inner, ok := em["error"].(map[string]any); ok {
-					snap.LastError = strings.TrimSpace(strVal(inner["userErrorMessage"]))
+		if tp == "CORTEX_STEP_TYPE_USER_INPUT" {
+			seenUserInput = true
+			continue
+		}
+		if tp == "CORTEX_STEP_TYPE_ERROR_MESSAGE" && !seenUserInput && !seenPlannerAfter && snap.LastError == "" && snap.LastErrorRaw == "" && snap.LastReply == "" {
+			userMsg, raw, errAt, quotaEx, resetAt := extractErrorStepDetails(step, now)
+			snap.LastError = userMsg
+			snap.LastErrorRaw = raw
+			snap.LastErrorStepIndex = int32(i)
+			snap.LastErrorAt = errAt
+			snap.QuotaExhausted = quotaEx
+			snap.QuotaResetAt = resetAt
+			continue
+		}
+		if !seenUserInput && (tp == "CORTEX_STEP_TYPE_MCP_TOOL" || strings.HasSuffix(tp, "_TOOL")) {
+			st := strings.ToUpper(strings.TrimSpace(strVal(step["status"])))
+			if errText := extractToolStepError(step); errText != "" {
+				if !seenToolSuccessAfter && snap.LastToolError == "" {
+					snap.LastToolError = errText
+					snap.LastToolErrorStepIndex = int32(i)
 				}
+			} else if st == "CORTEX_STEP_STATUS_DONE" {
+				seenToolSuccessAfter = true
 			}
 			continue
 		}
 		if tp != "CORTEX_STEP_TYPE_PLANNER_RESPONSE" {
+			continue
+		}
+		seenPlannerAfter = true
+		if snap.LastReply != "" {
 			continue
 		}
 		pr, _ := step["plannerResponse"].(map[string]any)
@@ -469,10 +497,10 @@ func (c *Client) GetCascadeTrajectory(ctx context.Context, cascadeID string) (*T
 		}
 		if mod := strings.TrimSpace(strVal(pr["modifiedResponse"])); mod != "" {
 			snap.LastReply = mod
-			break
-		}
-		if text := strings.TrimSpace(strVal(pr["response"])); text != "" {
+		} else if text := strings.TrimSpace(strVal(pr["response"])); text != "" {
 			snap.LastReply = text
+		}
+		if seenUserInput {
 			break
 		}
 	}

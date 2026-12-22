@@ -109,6 +109,7 @@ type WakeRequest struct {
 	Generation   uint64
 	Dissenter    string
 	Peer         string
+	DeliveryKey  string
 }
 
 type wakeTarget struct {
@@ -119,6 +120,7 @@ type wakeTarget struct {
 	reasons       []string
 	actionPrompts []string
 	latestSeq     uint64
+	deliveryKey   string
 	commitment    bool
 	freshStatus   bool
 	urgent        bool
@@ -496,7 +498,7 @@ func (w *WakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 	key := swarmID + ":" + memberName
 	canceled := false
 	w.mu.Lock()
-	if t, ok := w.pending[key]; ok && t.latestSeq <= readSeq {
+	if t, ok := w.pending[key]; ok && t.latestSeq <= readSeq && (t.deliveryKey == "" || readSeq == ^uint64(0)) {
 		if timer, exists := w.timers[key]; exists {
 			timer.Stop()
 			delete(w.timers, key)
@@ -749,7 +751,7 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 	}
 
 	now := w.clock.Now()
-	if w.isPrecondBackedOff(convID, req.Seq, now) {
+	if strings.TrimSpace(req.DeliveryKey) == "" && w.isPrecondBackedOff(convID, req.Seq, now) {
 		w.mu.Unlock()
 		return
 	}
@@ -776,6 +778,7 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 			convID:        req.ConvID,
 			modelEnum:     req.ModelEnum,
 			latestSeq:     req.Seq,
+			deliveryKey:   strings.TrimSpace(req.DeliveryKey),
 			commitment:    req.Commitment,
 			freshStatus:   req.FreshStatus,
 			urgent:        req.Urgent,
@@ -792,6 +795,10 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		}
 		if req.Seq > t.latestSeq {
 			t.latestSeq = req.Seq
+		}
+		if dk := strings.TrimSpace(req.DeliveryKey); dk != "" {
+			t.deliveryKey = dk
+			t.retryCount = 0
 		}
 		if req.ModelEnum != "" {
 			t.modelEnum = req.ModelEnum
@@ -1051,6 +1058,9 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 		if target.latestSeq > existing.latestSeq {
 			existing.latestSeq = target.latestSeq
 		}
+		if existing.deliveryKey == "" && target.deliveryKey != "" {
+			existing.deliveryKey = target.deliveryKey
+		}
 		existing.commitment = existing.commitment || target.commitment
 		existing.urgent = existing.urgent || target.urgent
 		existing.urgentPeer = existing.urgentPeer || target.urgentPeer
@@ -1229,6 +1239,9 @@ func (w *WakeRouter) flush(key string) {
 	prompt := PrepareWakePrompt(target.swarmID, target.latestSeq, reasonSummary, target.actionPrompts, prefixes)
 
 	msgID := fmt.Sprintf("nectere-wake-%s-%s-%d", target.swarmID, target.memberName, target.latestSeq)
+	if dk := strings.TrimSpace(target.deliveryKey); dk != "" {
+		msgID = fmt.Sprintf("nectere-wake-%s-%s-%d-%s", target.swarmID, target.memberName, target.latestSeq, dk)
+	}
 	// A cached retry or watchdog replay of this board sequence is the same host message.
 	if ctx.Err() != nil {
 		return

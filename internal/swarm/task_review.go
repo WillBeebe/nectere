@@ -1084,8 +1084,10 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 	var extraPrecheck []deferredPrecheckWakeExtra
 	ls.mu.Lock()
 	var priorStatus string
+	var reviewedGen uint64
 	if prev := ls.aggregate.Task(sanitizeName(req.TaskName)); prev != nil {
 		priorStatus = prev.Status
+		reviewedGen = prev.Generation
 	}
 	cp, wakes, affectedSwarms, siblingCancels, decEv, err := m.witnessReviewLocked(ls, caller, req, false, &extraPrecheck)
 	shouldPostDispatch := err == nil && cp != nil && ls.aggregate.AutoSettle() && ls.aggregate.AutoDispatch() && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed)
@@ -1116,7 +1118,7 @@ func (m *Manager) WitnessReview(req WitnessReviewRequest) (*TaskRecord, error) {
 	}
 	m.dispatchDeferredPrecheckExtras(extraPrecheck)
 	m.RecordMCPActivity(req.CallerConvID)
-	m.onTurnLoopWitnessReviewed(ls.swarmID, caller, cp, req.Dissent || decEv.effectiveDissent)
+	m.onTurnLoopWitnessReviewed(ls.swarmID, caller, cp, reviewedGen, req.Dissent || decEv.effectiveDissent)
 	return cp, nil
 }
 
@@ -1146,8 +1148,10 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 	for _, r := range req.Reviews {
 		r.SwarmID, r.CallerConvID = ls.swarmID, req.CallerConvID
 		var priorStatus string
+		var reviewedGen uint64
 		if prev := ls.aggregate.Task(sanitizeName(r.TaskName)); prev != nil {
 			priorStatus = prev.Status
+			reviewedGen = prev.Generation
 		}
 		cp, wks, aff, cancels, decEv, rErr := m.witnessReviewLocked(ls, caller, r, true, &extraPrecheck)
 		if rErr != nil {
@@ -1156,8 +1160,9 @@ func (m *Manager) WitnessReviewBatch(req WitnessReviewBatchRequest) (*WitnessRev
 		}
 		res.Reviewed = append(res.Reviewed, cp)
 		reviewedOutcomes = append(reviewedOutcomes, turnLoopWitnessReviewOutcome{
-			task:    cp,
-			dissent: r.Dissent || decEv.effectiveDissent,
+			task:        cp,
+			reviewedGen: reviewedGen,
+			dissent:     r.Dissent || decEv.effectiveDissent,
 		})
 		if cp != nil && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed) {
 			anySettled = true

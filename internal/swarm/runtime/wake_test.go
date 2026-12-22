@@ -217,3 +217,40 @@ func TestWakeReplacementSeparatesQueueAndLateRetry(t *testing.T) {
 		t.Fatal("old in-flight retry revived replaced session")
 	}
 }
+
+func TestWakeRequeueRetryPreservesDeliveryKey(t *testing.T) {
+	c := newFakeClock()
+	h := &wakeHostFake{status: "IDLE"}
+	w := NewWakeRouter(h, time.Second, nil, 64, c)
+	defer w.Stop()
+	var observations []WakeObservation
+	w.SetObserver(func(o WakeObservation) { observations = append(observations, o) })
+
+	// Non-keyed board wake arrives while a delivery-keyed recovery wake is being requeued.
+	w.ScheduleEvent(WakeRequest{SwarmID: "s", MemberName: "m", ConvID: "c1", Seq: 5, Reason: "board chat", Debounce: time.Second})
+	recoveryRetry := &wakeTarget{
+		swarmID:       "s",
+		memberName:    "m",
+		convID:        "c1",
+		latestSeq:     5,
+		deliveryKey:   "probe-prb123",
+		commitment:    true,
+		urgent:        true,
+		reasons:       []string{"eventum review probe"},
+		actionPrompts: []string{"- [EVENTUM PROBE prb123]"},
+		retryCount:    1,
+	}
+	w.requeueRetry("s:m", recoveryRetry, 50*time.Millisecond)
+	c.advance(100 * time.Millisecond)
+
+	if len(h.sent) != 1 {
+		t.Fatalf("expected 1 merged delivery, got %d", len(h.sent))
+	}
+	wantID := "nectere-wake-s-m-5-probe-prb123"
+	if h.sent[0].ClientMessageID != wantID {
+		t.Fatalf("ClientMessageID=%q want %q", h.sent[0].ClientMessageID, wantID)
+	}
+	if len(observations) != 1 || observations[0].DeliveryKey != "probe-prb123" {
+		t.Fatalf("expected observation DeliveryKey=probe-prb123, got %+v", observations)
+	}
+}

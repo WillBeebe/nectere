@@ -18,9 +18,14 @@ import (
 )
 
 const (
-	defaultEventumReviewPrincipal = "eventum-reconciler"
-	defaultEventumSweepInterval   = 15 * time.Second
+	defaultEventumReviewPrincipal         = "eventum-reconciler"
+	defaultEventumSweepInterval           = 15 * time.Second
+	defaultEventumMaxDecisionLogsPerSwarm = 500
 )
+
+type decisionLogPruner interface {
+	PruneDecisionLogs(ctx context.Context, maxPerSwarm int) (int64, error)
+}
 
 type eventumReviewConfig struct {
 	DataDir         string
@@ -50,6 +55,9 @@ type eventumReviewReconciler struct {
 	swarmMgr      *swarm.Manager
 	principal     string
 	sweepInterval time.Duration
+
+	lastAttMu           sync.Mutex
+	lastLoggedAttention map[string]int
 
 	mu       sync.Mutex
 	started  bool
@@ -111,10 +119,50 @@ func newEventumReviewReconciler(cfg eventumReviewConfig) (*eventumReviewReconcil
 	if err != nil {
 		return nil, fmt.Errorf("open eventum reviewwatch SQLite (%s): %w", dbPath, err)
 	}
+	if pruner, ok := any(store).(decisionLogPruner); ok {
+		pCtx, pCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		if deleted, pErr := pruner.PruneDecisionLogs(pCtx, defaultEventumMaxDecisionLogsPerSwarm); pErr != nil {
+			log.Printf("[dag-runner] warning: prune eventum decision_logs: %v", pErr)
+		} else if deleted > 0 {
+			log.Printf("[dag-runner] eventum_reviewwatch pruned %d historical decision_logs row(s)", deleted)
+		}
+		pCancel()
+	}
+	var probeHook func(ctx context.Context, ob reviewwatch.ReviewObligation, probeID string) error
+	if cfg.SwarmMgr != nil {
+		mgr := cfg.SwarmMgr
+		probeHook = func(ctx context.Context, ob reviewwatch.ReviewObligation, probeID string) error {
+			reviewer := ob.Slot.PinnedReviewer
+			if ob.CurrentAssignment != nil && ob.CurrentAssignment.Reviewer.MemberName != "" {
+				reviewer = ob.CurrentAssignment.Reviewer.MemberName
+			}
+			res, pErr := mgr.ProbeSilentReviewSlot(
+				ctx,
+				ob.Subject.SwarmID,
+				ob.Subject.TaskName,
+				ob.Slot.SlotID,
+				reviewer,
+				ob.Subject.Generation,
+				ob.Epoch,
+				probeID,
+			)
+			if pErr != nil {
+				log.Printf("[dag-runner] eventum_probe swarm=%s task=%s slot=%s reviewer=%s probe=%s err=%v",
+					ob.Subject.SwarmID, ob.Subject.TaskName, ob.Slot.SlotID, reviewer, probeID, pErr)
+				return pErr
+			}
+			if res.Action != "" && res.Action != "noop_not_pending" && res.Action != "running_ok" {
+				log.Printf("[dag-runner] eventum_probe swarm=%s task=%s slot=%s reviewer=%s probe=%s action=%s",
+					ob.Subject.SwarmID, ob.Subject.TaskName, ob.Slot.SlotID, res.Reviewer, probeID, res.Action)
+			}
+			return nil
+		}
+	}
 	reconciler, err := reviewwatch.NewReconciler(reviewwatch.Config{
-		Clock: clk,
-		Store: store,
-		Port:  port,
+		Clock:     clk,
+		Store:     store,
+		Port:      port,
+		ProbeHook: probeHook,
 	})
 	if err != nil {
 		_ = store.Close()
@@ -122,16 +170,17 @@ func newEventumReviewReconciler(cfg eventumReviewConfig) (*eventumReviewReconcil
 	}
 
 	return &eventumReviewReconciler{
-		port:          port,
-		clock:         clk,
-		recovered:     make(map[string]bool),
-		store:         store,
-		reconciler:    reconciler,
-		swarmMgr:      cfg.SwarmMgr,
-		principal:     principal,
-		sweepInterval: sweep,
-		pending:       make(map[string]struct{}),
-		wakeCh:        make(chan struct{}, 1),
+		port:                port,
+		clock:               clk,
+		recovered:           make(map[string]bool),
+		store:               store,
+		reconciler:          reconciler,
+		swarmMgr:            cfg.SwarmMgr,
+		principal:           principal,
+		sweepInterval:       sweep,
+		lastLoggedAttention: make(map[string]int),
+		pending:             make(map[string]struct{}),
+		wakeCh:              make(chan struct{}, 1),
 	}, nil
 }
 
@@ -279,16 +328,35 @@ func (r *eventumReviewReconciler) sweepActiveSwarms(ctx context.Context) {
 	if r.swarmMgr == nil {
 		return
 	}
-	for sid := range collectActiveSwarmIDs(r.swarmMgr) {
+	active := collectActiveSwarmIDs(r.swarmMgr)
+	for sid := range active {
 		if ctx.Err() != nil {
 			return
 		}
 		r.reconcileOne(ctx, sid)
 	}
+	r.lastAttMu.Lock()
+	for sid := range r.lastLoggedAttention {
+		if !active[sid] {
+			delete(r.lastLoggedAttention, sid)
+		}
+	}
+	r.lastAttMu.Unlock()
+	r.reconcileMu.Lock()
+	for sid := range r.recovered {
+		if !active[sid] {
+			delete(r.recovered, sid)
+		}
+	}
+	r.reconcileMu.Unlock()
+
+	recCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	r.swarmMgr.RecoverQuotaAndGhostMembers(recCtx, r.clock.Now().UTC())
+	cancel()
 }
 
 func (r *eventumReviewReconciler) reconcileOne(ctx context.Context, swarmID string) {
-	reqCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	reqCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	rep, err := r.ReconcileSwarm(reqCtx, swarmID)
 	if err != nil {
@@ -297,9 +365,48 @@ func (r *eventumReviewReconciler) reconcileOne(ctx context.Context, swarmID stri
 		}
 		return
 	}
-	if rep.RepairsApplied > 0 || len(rep.AttentionRows) > 0 {
-		log.Printf("[dag-runner] eventum_reviewwatch swarm=%s events=%d snapshot=%v repairs_applied=%d attention=%d",
-			swarmID, rep.EventsConsumed, rep.SnapshotUsed, rep.RepairsApplied, len(rep.AttentionRows))
+	surfaced := 0
+	if r.swarmMgr != nil && len(rep.AttentionRows) > 0 {
+		reviewerBySlot := make(map[string]string, len(rep.Obligations))
+		for _, ob := range rep.Obligations {
+			if ob.CurrentAssignment != nil && ob.CurrentAssignment.Reviewer.MemberName != "" {
+				k := fmt.Sprintf("%s|%s|%d|%d", ob.Subject.TaskName, ob.Slot.SlotID, ob.Subject.Generation, ob.Epoch)
+				reviewerBySlot[k] = ob.CurrentAssignment.Reviewer.MemberName
+			}
+		}
+		items := make([]swarm.EventumAttentionItem, 0, len(rep.AttentionRows))
+		for _, row := range rep.AttentionRows {
+			k := fmt.Sprintf("%s|%s|%d|%d", row.TaskName, row.SlotID, row.ExpectedSubject.Generation, row.Epoch)
+			reviewer := row.Pins.PinnedReviewer
+			if assigned := reviewerBySlot[k]; assigned != "" {
+				reviewer = assigned
+			}
+			items = append(items, swarm.EventumAttentionItem{
+				TaskName:      row.TaskName,
+				SlotID:        row.SlotID,
+				Generation:    row.ExpectedSubject.Generation,
+				Epoch:         row.Epoch,
+				State:         string(row.State),
+				ReviewerName:  reviewer,
+				BlockedReason: row.BlockedReason,
+				NextAction:    row.NextSafeAction,
+			})
+		}
+		surfaced = r.swarmMgr.SurfaceEventumAttention(reqCtx, swarmID, items)
+	}
+
+	attCount := len(rep.AttentionRows)
+	r.lastAttMu.Lock()
+	prevAtt, seen := r.lastLoggedAttention[swarmID]
+	attChanged := (!seen && attCount > 0) || (seen && prevAtt != attCount)
+	if attCount > 0 || seen {
+		r.lastLoggedAttention[swarmID] = attCount
+	}
+	r.lastAttMu.Unlock()
+
+	if rep.RepairsApplied > 0 || rep.ProbesSent > 0 || surfaced > 0 || attChanged || (rep.EventsConsumed > 0 && attCount > 0) {
+		log.Printf("[dag-runner] eventum_reviewwatch swarm=%s events=%d snapshot=%v probes=%d repairs_applied=%d attention=%d surfaced=%d",
+			swarmID, rep.EventsConsumed, rep.SnapshotUsed, rep.ProbesSent, rep.RepairsApplied, attCount, surfaced)
 	}
 }
 

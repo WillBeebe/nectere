@@ -16,8 +16,9 @@ type WakeObservation struct {
 	SwarmID, MemberName, ConversationID, ModelEnum string
 	Seq                                            uint64
 	Reason                                         string
+	DeliveryKey                                    string
 }
 
 func (t *wakeTarget) observation(kind WakeObservationKind, reason string) WakeObservation {
-	return WakeObservation{Kind: kind, SwarmID: t.swarmID, MemberName: t.memberName, ConversationID: t.convID, ModelEnum: t.modelEnum, Seq: t.latestSeq, Reason: reason}
+	return WakeObservation{Kind: kind, SwarmID: t.swarmID, MemberName: t.memberName, ConversationID: t.convID, ModelEnum: t.modelEnum, Seq: t.latestSeq, Reason: reason, DeliveryKey: t.deliveryKey}
 }

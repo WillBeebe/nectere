@@ -88,7 +88,7 @@ func (m *Manager) sendRecordedHostWake(ctx context.Context, rec state.OperationR
 	ls.mu.RLock()
 	mem := ls.aggregate.Member(rec.Actor)
 	valid := ls.aggregate.Status() == SwarmStatusActive && mem != nil && mem.State != MemberStateKilled && p.Enrollment.Equal(mem.CreatedAt) && mem.ConversationID == o.ConversationID
-	read := valid && o.Seq != 0 && mem.LastReadSeq >= o.Seq
+	read := valid && o.Seq != 0 && o.DeliveryKey == "" && mem.LastReadSeq >= o.Seq
 	ls.mu.RUnlock()
 	if !valid {
 		return o, errors.New("host wake enrollment expired")

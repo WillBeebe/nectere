@@ -220,6 +220,7 @@ type Manager struct {
 	waker                     *wakeRouter
 	promptSupervisor          *swarmPromptSupervisor
 	stranded                  *strandedSwarmTracker
+	recovery                  *quotaGhostRecoveryState
 	pathIndex                 *pathLeaseIndex
 	wsBus                     *workspaceBus
 	usageTracker              *UsageTracker
@@ -712,6 +713,7 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 		wt:                worktree.NewManager(filepath.Join(pluginDataDir, "worktrees")),
 		pathIndex:         newPathLeaseIndex(),
 		stranded:          newStrandedSwarmTracker(),
+		recovery:          newQuotaGhostRecoveryState(),
 		usageTracker:      NewUsageTracker(),
 		routing:           newRoutingLedger(pluginDataDir),
 		storeRegistry:     statebackend.NewRegistry(backend, statebackend.RegistryOptions{PerSwarmCacheBytes: nexumCacheBudgetBytesFromEnv(), TotalCacheBytes: nexumTotalCacheBudgetBytesFromEnv()}),

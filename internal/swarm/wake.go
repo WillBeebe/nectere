@@ -58,6 +58,7 @@ type wakeRequest struct {
 	generation   uint64
 	dissenter    string
 	peer         string
+	deliveryKey  string
 }
 type wakeRouter struct {
 	*swarmruntime.WakeRouter
@@ -115,6 +116,7 @@ func (r wakeRequest) runtimeRequest() swarmruntime.WakeRequest {
 		Generation:   r.generation,
 		Dissenter:    r.dissenter,
 		Peer:         r.peer,
+		DeliveryKey:  r.deliveryKey,
 	}
 }
 

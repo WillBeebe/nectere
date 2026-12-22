@@ -6,8 +6,8 @@ github.com/WillBeebe/comlink v1.6.0 h1:8v+SeOWKPdHELku5+s73vtM642RBg/c78RYlTmwei
 github.com/WillBeebe/comlink v1.6.0/go.mod h1:Pz6LlZYhOY9GRdL+yw5g+CIJxmrWZWI/rNBZgOjrkUs=
 github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d h1:voQ0IUJhxHu8L02zgyj1fIltHAxPhK7zslOEeErpmZM=
 github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d/go.mod h1:shSv0a2NPv6U9QF0Paof9zXBInGIyVn2KpnLntYFA9w=
-github.com/WillBeebe/eventum v0.1.0 h1:Z9FIHszclaNhZsBt8dnu7WgfezBPjRdFmV6ixRDIQoc=
-github.com/WillBeebe/eventum v0.1.0/go.mod h1:1KW7p9IVloBhfyN8RoSqeVJHCqr6FWVyPSoe4C0dbmA=
+github.com/WillBeebe/eventum v0.1.1 h1:HO78M31CT9m1isXhX/2jB5+tDRHVrAszuG+wln25XYk=
+github.com/WillBeebe/eventum v0.1.1/go.mod h1:1KW7p9IVloBhfyN8RoSqeVJHCqr6FWVyPSoe4C0dbmA=
 github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea h1:bzYqRyCceshDSKrlBXo5zAjOjZX+4PDrw7krfI8u2lc=
 github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea/go.mod h1:JKr+G17zHJnKh/2QgMzLgXZzB5+HQron/HIQHDCv1lY=
 github.com/WillBeebe/fari/wire v0.0.0-20261221210300-1c2ec180d1ec h1:hPlUJtD9rs1HtP5gYrWl6sdAAJbB3fSnVCki0sT4hts=

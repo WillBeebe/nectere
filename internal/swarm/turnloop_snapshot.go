@@ -195,6 +195,7 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 	taskGens := make(map[string]uint64, len(taskOrder))
 	waitingReadyNames := make(map[string]bool)
 	claimedWorkingWitness := make(map[string]bool)
+	budgetedReviewWitness := make(map[string]bool)
 
 	for _, tn := range taskOrder {
 		t := ls.aggregate.Task(tn)
@@ -299,7 +300,7 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 			}
 			if len(t.RequiredWitnesses) > 0 {
 				activeW := len(t.Reviews)
-				wakeableMissing := 0
+				var missingWitnesses []string
 				deadMissing := 0
 				for _, wn := range t.RequiredWitnesses {
 					if wn == t.Assignee || slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
@@ -307,6 +308,9 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 					}
 					wKey := fmt.Sprintf("%s:%d:%s", tn, t.Generation, wn)
 					if dispatchedWitnessCopy[wKey] {
+						if wm := ls.aggregate.Member(wn); wm != nil && wm.State == MemberStateWorking {
+							claimedWorkingWitness[wn] = true
+						}
 						activeW++
 						continue
 					}
@@ -323,28 +327,44 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 					if deferredWitnessCopy[wKey] {
 						// ReportWork deferred waking this local verifier to TurnLoop, so it
 						// has not been notified for task@gen even if currently Working.
-						wakeableMissing++
+						missingWitnesses = append(missingWitnesses, wn)
 						continue
 					}
 					if wm.State == MemberStateWorking && !claimedWorkingWitness[wn] {
 						claimedWorkingWitness[wn] = true
 						activeW++
 					} else {
-						wakeableMissing++
+						missingWitnesses = append(missingWitnesses, wn)
 					}
 				}
-				if wakeableMissing > 0 {
-					eligibleReviews = append(eligibleReviews, contract.EligibleReviewView{
-						ReviewID:        fmt.Sprintf("rev-%s-g%d", sanitizeTurnLoopToken(tn, 32), gen),
-						TaskName:        tn,
-						Generation:      gen,
-						AuthorMember:    t.Assignee,
-						ProfileID:       c.cfg.DefaultReviewProfileID,
-						Vector:          c.cfg.DefaultReviewVector.Clone(),
-						RequiredWitness: activeW + wakeableMissing,
-						ActiveWitness:   activeW,
-					})
-				} else if deadMissing > 0 {
+				// Deduplicate shared verifiers across multiple reported tasks in the
+				// same snapshot so PackFrontier budgets exact distinct verifier slots.
+				newDistinct := 0
+				for _, wn := range missingWitnesses {
+					if !budgetedReviewWitness[wn] {
+						budgetedReviewWitness[wn] = true
+						newDistinct++
+					}
+				}
+				if newDistinct > 0 {
+					tag := turnLoopNameTag(tn)
+					for slotIdx := 0; slotIdx < newDistinct; slotIdx++ {
+						revID := fmt.Sprintf("rev-%s-%s-g%d", sanitizeTurnLoopToken(tn, 24), tag, gen)
+						if newDistinct > 1 {
+							revID = fmt.Sprintf("rev-%s-%s-g%d-w%d", sanitizeTurnLoopToken(tn, 20), tag, gen, slotIdx+1)
+						}
+						eligibleReviews = append(eligibleReviews, contract.EligibleReviewView{
+							ReviewID:        revID,
+							TaskName:        tn,
+							Generation:      gen,
+							AuthorMember:    t.Assignee,
+							ProfileID:       c.cfg.DefaultReviewProfileID,
+							Vector:          c.cfg.DefaultReviewVector.Clone(),
+							RequiredWitness: activeW + len(missingWitnesses),
+							ActiveWitness:   activeW + slotIdx,
+						})
+					}
+				} else if len(missingWitnesses) == 0 && deadMissing > 0 {
 					blockedTasks = append(blockedTasks, contract.BlockedTaskView{
 						TaskName: tn,
 						Blocker:  contract.BlockerEvidence,
@@ -356,16 +376,24 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 				revKey := fmt.Sprintf("%s:%d", tn, t.Generation)
 				activeW := len(t.Reviews) + dispatchedRevCopy[revKey]
 				if activeW < reqW {
-					eligibleReviews = append(eligibleReviews, contract.EligibleReviewView{
-						ReviewID:        fmt.Sprintf("rev-%s-g%d", sanitizeTurnLoopToken(tn, 32), gen),
-						TaskName:        tn,
-						Generation:      gen,
-						AuthorMember:    t.Assignee,
-						ProfileID:       c.cfg.DefaultReviewProfileID,
-						Vector:          c.cfg.DefaultReviewVector.Clone(),
-						RequiredWitness: reqW,
-						ActiveWitness:   activeW,
-					})
+					missing := reqW - activeW
+					tag := turnLoopNameTag(tn)
+					for slotIdx := 0; slotIdx < missing; slotIdx++ {
+						revID := fmt.Sprintf("rev-%s-%s-g%d", sanitizeTurnLoopToken(tn, 24), tag, gen)
+						if missing > 1 {
+							revID = fmt.Sprintf("rev-%s-%s-g%d-w%d", sanitizeTurnLoopToken(tn, 20), tag, gen, slotIdx+1)
+						}
+						eligibleReviews = append(eligibleReviews, contract.EligibleReviewView{
+							ReviewID:        revID,
+							TaskName:        tn,
+							Generation:      gen,
+							AuthorMember:    t.Assignee,
+							ProfileID:       c.cfg.DefaultReviewProfileID,
+							Vector:          c.cfg.DefaultReviewVector.Clone(),
+							RequiredWitness: reqW,
+							ActiveWitness:   activeW + slotIdx,
+						})
+					}
 				}
 			}
 

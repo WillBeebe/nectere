@@ -921,7 +921,9 @@ func (m *Manager) onTurnLoopWorkReported(swarmID, memberName string, task *TaskR
 
 // onTurnLoopWitnessReviewed normalizes an independent witness review as a
 // logical post-turn completion carrying verified acceptance or dissent progress.
-func (m *Manager) onTurnLoopWitnessReviewed(swarmID, witnessName string, task *TaskRecord, dissent bool) {
+// reviewedGen MUST be captured before auto-settle/auto-reclaim bumps task.Generation
+// so a gen-N dissent never collides with gen-(N+1)'s EventID.
+func (m *Manager) onTurnLoopWitnessReviewed(swarmID, witnessName string, task *TaskRecord, reviewedGen uint64, dissent bool) {
 	if task == nil {
 		return
 	}
@@ -942,18 +944,22 @@ func (m *Manager) onTurnLoopWitnessReviewed(swarmID, witnessName string, task *T
 		progress.Retries = 1
 	}
 
+	gen := reviewedGen
+	if gen == 0 {
+		gen = max(uint64(1), task.Generation)
+	}
 	rt := m.memberRuntimeKind(swarmID, witnessName, ctrl.hostRT)
 	_, _ = ctrl.ObserveLogicalTurn(ctx, contract.TurnEvent{
-		EventID:        fmt.Sprintf("mgr-review-%s-%s-g%d-%s-%s", redactedSwarmTag(swarmID), sanitizeTurnLoopToken(task.Name, 20), max(uint64(1), task.Generation), sanitizeTurnLoopToken(witnessName, 16), turnLoopNameTag(task.Name, witnessName)),
+		EventID:        fmt.Sprintf("mgr-review-%s-%s-g%d-%s-%s", redactedSwarmTag(swarmID), sanitizeTurnLoopToken(task.Name, 20), gen, sanitizeTurnLoopToken(witnessName, 16), turnLoopNameTag(task.Name, witnessName)),
 		Source:         contract.SourceDriver,
 		Runtime:        rt,
 		SwarmID:        swarmID,
 		MemberName:     witnessName,
 		MemberRole:     contract.RoleVerifier,
-		LogicalTurnID:  fmt.Sprintf("review-%s-%s-g%d", sanitizeTurnLoopToken(task.Name, 24), turnLoopNameTag(task.Name, witnessName), max(uint64(1), task.Generation)),
+		LogicalTurnID:  fmt.Sprintf("review-%s-%s-g%d", sanitizeTurnLoopToken(task.Name, 24), turnLoopNameTag(task.Name, witnessName), gen),
 		Phase:          contract.PhasePostTurn,
 		TaskName:       task.Name,
-		TaskGeneration: max(uint64(1), task.Generation),
+		TaskGeneration: gen,
 		Progress:       progress,
 		EvidenceRefs: []contract.EvidenceRef{
 			{Kind: "witness_review", RefID: sanitizeTurnLoopToken(task.Name, 32)},
@@ -962,8 +968,9 @@ func (m *Manager) onTurnLoopWitnessReviewed(swarmID, witnessName string, task *T
 }
 
 type turnLoopWitnessReviewOutcome struct {
-	task    *TaskRecord
-	dissent bool
+	task        *TaskRecord
+	reviewedGen uint64
+	dissent     bool
 }
 
 func (m *Manager) onTurnLoopWitnessBatchReviewed(swarmID, witnessName string, reviewed []turnLoopWitnessReviewOutcome) {
@@ -971,7 +978,7 @@ func (m *Manager) onTurnLoopWitnessBatchReviewed(swarmID, witnessName string, re
 		if item.task == nil {
 			continue
 		}
-		m.onTurnLoopWitnessReviewed(swarmID, witnessName, item.task, item.dissent)
+		m.onTurnLoopWitnessReviewed(swarmID, witnessName, item.task, item.reviewedGen, item.dissent)
 	}
 }
 

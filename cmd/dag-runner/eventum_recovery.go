@@ -69,7 +69,7 @@ func (r *eventumReviewReconciler) recoverSettledReviews(ctx context.Context, sco
 	for _, row := range replayed.Obligations {
 		if !row.Subject.Settled || len(row.Verdicts) != 1 ||
 			(row.Verdicts[0].Approve && row.State != reviewwatch.StateNoOpTerminal) ||
-			(!row.Verdicts[0].Approve && row.State != reviewwatch.StateSafetyHold) {
+			(!row.Verdicts[0].Approve && row.State != reviewwatch.StateSafetyHold && row.State != reviewwatch.StateSuperseded) {
 			continue
 		}
 		old, found, err := r.store.GetObligation(ctx, row.SlotKey)

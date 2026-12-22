@@ -276,7 +276,14 @@ func (c *TurnLoopController) prepareActionPlan(swarmID, decisionID string, actio
 	case contract.ActionStartVerification:
 		// Verification only wakes each task's assigned RequiredWitnesses; it
 		// never spawns (see execStartVerification), so no spawn names are planned.
-		plan.ReviewTasks = slices.Clone(action.Params.ReviewTaskNames)
+		// Include any additional reported tasks whose unwoken verifiers are
+		// already covered by the requested tasks' witness set (zero extra slots).
+		planned := c.collectPendingReviewTasksLocked(ls, action.Params.ReviewTaskNames, true)
+		if len(planned) > 0 {
+			plan.ReviewTasks = planned
+		} else {
+			plan.ReviewTasks = slices.Clone(action.Params.ReviewTaskNames)
+		}
 
 	case contract.ActionWakeMember, contract.ActionAssignMember:
 		plan.ClaimTasks = slices.Clone(action.Params.AssignTaskNames)
@@ -537,7 +544,11 @@ func (c *TurnLoopController) execStartVerification(
 	action contract.Action,
 	plan actionExecPlan,
 ) (contract.ActionResult, error) {
-	reviewTasks := c.collectPendingReviewTasks(swarmID, action.Params.ReviewTaskNames)
+	reqTasks := plan.ReviewTasks
+	if len(reqTasks) == 0 {
+		reqTasks = action.Params.ReviewTaskNames
+	}
+	reviewTasks := c.collectPendingReviewTasks(swarmID, reqTasks)
 	if len(reviewTasks) == 0 {
 		return contract.ActionResult{
 			Status:     contract.ApplyApplied,
@@ -1379,7 +1390,12 @@ func (c *TurnLoopController) reconcileReviewDispatchLocked(ls *liveSwarm, row le
 		return contract.ActionResult{}, false
 	}
 	covered := 0
+	seen := make(map[string]bool, len(row.Plan.ReviewTasks))
 	for _, tn := range row.Plan.ReviewTasks {
+		if seen[tn] {
+			continue
+		}
+		seen[tn] = true
 		tk := ls.aggregate.Task(tn)
 		if tk == nil || tk.Status != TaskStatusReported {
 			covered++
@@ -1590,7 +1606,11 @@ func (c *TurnLoopController) collectPendingReviewTasks(swarmID string, requested
 		return nil
 	}
 	defer ls.mu.Unlock()
+	return c.collectPendingReviewTasksLocked(ls, requested, true)
+}
 
+func (c *TurnLoopController) collectPendingReviewTasksLocked(ls *liveSwarm, requested []string, includeSharedWitnessTasks bool) []string {
+	swarmID := ls.swarmID
 	c.mu.Lock()
 	dispatched := make(map[string]int)
 	dispatchedW := make(map[string]bool)
@@ -1606,12 +1626,30 @@ func (c *TurnLoopController) collectPendingReviewTasks(swarmID string, requested
 	}
 	c.mu.Unlock()
 
+	missingLocalVerifiers := func(tk *TaskRecord) []string {
+		var missing []string
+		for _, wn := range tk.RequiredWitnesses {
+			if wn == tk.Assignee || slices.ContainsFunc(tk.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+				continue
+			}
+			if dispatchedW[fmt.Sprintf("%s:%d:%s", tk.Name, tk.Generation, wn)] {
+				continue
+			}
+			if !isTurnLoopManagedLocalVerifier(ls.aggregate.Member(wn)) {
+				continue
+			}
+			missing = append(missing, wn)
+		}
+		return missing
+	}
+
 	candidates := requested
 	if len(candidates) == 0 {
 		candidates = ls.aggregate.TaskOrder()
 	}
 	var out []string
 	seen := make(map[string]bool, len(candidates))
+	targetWitnesses := make(map[string]bool)
 	for _, tn := range candidates {
 		if seen[tn] {
 			continue
@@ -1622,23 +1660,12 @@ func (c *TurnLoopController) collectPendingReviewTasks(swarmID string, requested
 			continue
 		}
 		if len(tk.RequiredWitnesses) > 0 {
-			needsWake := false
-			for _, wn := range tk.RequiredWitnesses {
-				if wn == tk.Assignee || slices.ContainsFunc(tk.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
-					continue
-				}
-				if dispatchedW[fmt.Sprintf("%s:%d:%s", tn, tk.Generation, wn)] {
-					continue
-				}
-				wm := ls.aggregate.Member(wn)
-				if !isTurnLoopManagedLocalVerifier(wm) {
-					continue
-				}
-				needsWake = true
-				break
-			}
-			if needsWake {
+			missing := missingLocalVerifiers(tk)
+			if len(missing) > 0 {
 				out = append(out, tn)
+				for _, wn := range missing {
+					targetWitnesses[wn] = true
+				}
 			}
 			continue
 		}
@@ -1646,6 +1673,34 @@ func (c *TurnLoopController) collectPendingReviewTasks(swarmID string, requested
 		activeW := len(tk.Reviews) + dispatched[fmt.Sprintf("%s:%d", tn, tk.Generation)]
 		if activeW < reqW {
 			out = append(out, tn)
+		}
+	}
+	// Piggyback any other reported task whose unwoken local verifiers are all
+	// already targeted by this verification wave (zero additional verifier slots).
+	if includeSharedWitnessTasks && len(requested) > 0 && len(targetWitnesses) > 0 {
+		for _, tn := range ls.aggregate.TaskOrder() {
+			if seen[tn] {
+				continue
+			}
+			tk := ls.aggregate.Task(tn)
+			if tk == nil || tk.Status != TaskStatusReported || len(tk.RequiredWitnesses) == 0 {
+				continue
+			}
+			missing := missingLocalVerifiers(tk)
+			if len(missing) == 0 {
+				continue
+			}
+			allCovered := true
+			for _, wn := range missing {
+				if !targetWitnesses[wn] {
+					allCovered = false
+					break
+				}
+			}
+			if allCovered {
+				seen[tn] = true
+				out = append(out, tn)
+			}
 		}
 	}
 	return out

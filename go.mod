@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/WillBeebe/comlink v1.6.0
 	github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d
-	github.com/WillBeebe/eventum v0.1.0
+	github.com/WillBeebe/eventum v0.1.1
 	github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea
 	github.com/WillBeebe/fari/wire v0.0.0-20261221210300-1c2ec180d1ec
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b

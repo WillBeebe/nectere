@@ -46,6 +46,7 @@ type testFakeLS struct {
 	modelsErr         error
 	trajErr           error
 	replyQueue        map[string][]string
+	snapshots         map[string]*lsclient.TrajectorySnapshot
 	usageByConv       map[string]*lsclient.TokenUsage
 	trajs             map[string]lsclient.TrajectorySummary
 	perConv           map[string]int
@@ -69,6 +70,7 @@ func newTestFakeLS() *testFakeLS {
 		waitingSteps:     make(map[string][]lsclient.WaitingStep),
 		failNextSend:     make(map[string]int),
 		replyQueue:       make(map[string][]string),
+		snapshots:        make(map[string]*lsclient.TrajectorySnapshot),
 		usageByConv:      make(map[string]*lsclient.TokenUsage),
 		perConv:          make(map[string]int),
 		defaultStepCount: 4,
@@ -117,6 +119,16 @@ func (f *testFakeLS) setModelsErr(err error) { f.locked(func() { f.modelsErr = e
 func (f *testFakeLS) setTrajErr(err error)   { f.locked(func() { f.trajErr = err }) }
 func (f *testFakeLS) enqueueReplies(cid string, replies ...string) {
 	f.locked(func() { f.replyQueue[cid] = append(f.replyQueue[cid], replies...) })
+}
+func (f *testFakeLS) setSnapshot(cid string, snap *lsclient.TrajectorySnapshot) {
+	f.locked(func() {
+		if snap == nil {
+			delete(f.snapshots, cid)
+			return
+		}
+		cp := *snap
+		f.snapshots[cid] = &cp
+	})
 }
 
 func (f *testFakeLS) setStepCount(convID string, steps uint32) {
@@ -282,6 +294,21 @@ func (f *testFakeLS) GetAllCascadeTrajectories(context.Context) (map[string]lscl
 func (f *testFakeLS) GetCascadeTrajectory(_ context.Context, cid string) (*lsclient.TrajectorySnapshot, error) {
 	reply := `{"answers":[{"question_index":0,"selected_option_ids":["opt1"],"write_in_response":"Proceed autonomously"}]}`
 	f.mu.Lock()
+	if snap := f.snapshots[cid]; snap != nil {
+		cp := *snap
+		if cp.CascadeID == "" {
+			cp.CascadeID = cid
+		}
+		if cp.StepCount == 0 {
+			if sc := int32(f.stepCounts[cid]); sc > 0 {
+				cp.StepCount = sc
+			} else {
+				cp.StepCount = f.defaultStepCount
+			}
+		}
+		f.mu.Unlock()
+		return &cp, nil
+	}
 	if q := f.replyQueue[cid]; len(q) > 0 {
 		reply = q[0]
 		f.replyQueue[cid] = q[1:]

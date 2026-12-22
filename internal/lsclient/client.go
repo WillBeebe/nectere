@@ -129,13 +129,20 @@ type TrajectorySummary struct {
 
 // TrajectorySnapshot holds extracted output & step metadata for a conversation.
 type TrajectorySnapshot struct {
-	CascadeID    string
-	TrajectoryID string
-	Status       string
-	StepCount    int32
-	LastReply    string
-	LastError    string
-	WaitingSteps []WaitingStep
+	CascadeID          string
+	TrajectoryID       string
+	Status             string
+	StepCount          int32
+	LastReply          string
+	LastError              string
+	LastErrorRaw           string
+	LastErrorStepIndex     int32
+	LastErrorAt            time.Time
+	LastToolError          string
+	LastToolErrorStepIndex int32
+	QuotaExhausted         bool
+	QuotaResetAt           time.Time
+	WaitingSteps       []WaitingStep
 }
 
 // TokenUsage holds aggregated per-call token counters plus latest-call context
