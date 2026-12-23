@@ -271,6 +271,41 @@ func TestOpenAICompatAdapter(t *testing.T) {
 	if _, err := adapter.Invoke(context.Background(), bigInv); !errors.Is(err, ErrRequestTooLarge) {
 		t.Fatalf("oversized request err = %v, want ErrRequestTooLarge", err)
 	}
+
+	// BaseURL path normalization: /v1 and /v1/ must not double /v1.
+	mode = "valid-json"
+	urlCases := []struct {
+		baseURL  string
+		wantPath string
+	}{
+		{srv.URL, "/v1/chat/completions"},
+		{srv.URL + "/", "/v1/chat/completions"},
+		{srv.URL + "/v1", "/v1/chat/completions"},
+		{srv.URL + "/v1/", "/v1/chat/completions"},
+		{srv.URL + "/v1/chat/completions", "/v1/chat/completions"},
+		{srv.URL + "/v1/chat/completions/", "/v1/chat/completions"},
+		{srv.URL + "/proxy/v1", "/proxy/v1/chat/completions"},
+		{srv.URL + "/proxy", "/proxy/v1/chat/completions"},
+	}
+	for _, tc := range urlCases {
+		gotPath = ""
+		a, err := NewOpenAICompatAdapter(OpenAICompatConfig{
+			BaseURL:          tc.baseURL,
+			ModelID:          "m-openai",
+			Provider:         "provider-openai",
+			MaxResponseBytes: 4096,
+			Clock:            func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatalf("NewOpenAICompatAdapter(%q): %v", tc.baseURL, err)
+		}
+		if _, err := a.Invoke(context.Background(), inv); err != nil {
+			t.Fatalf("Invoke(%q): %v", tc.baseURL, err)
+		}
+		if gotPath != tc.wantPath {
+			t.Fatalf("BaseURL %q routed to %q, want %q", tc.baseURL, gotPath, tc.wantPath)
+		}
+	}
 }
 
 type fakeRemoteTransport struct {
@@ -457,6 +492,111 @@ func TestComlinkRemoteAdapterLoopbackAndVerification(t *testing.T) {
 	if _, err := tamperAdapter.Invoke(context.Background(), inv); err == nil {
 		t.Fatal("expected error when reply text is tampered")
 	}
+
+	// 4) Inner adapter omitting Provider: ComlinkHTTPHandlerConfig.Provider populates it
+	// before sealing ReceiptDigest, and ComlinkRemoteAdapter verifies without post-mutating.
+	detNoProvider, err := NewDeterministicAdapter(DeterministicConfig{
+		ModelID:      "m-comlink",
+		Clock:        func() time.Time { return now },
+		FallbackRule: &ScriptedRule{ReplyText: "handler-filled-provider"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlerWithProvider, err := NewComlinkHTTPHandler(ComlinkHTTPHandlerConfig{
+		Inner:          detNoProvider,
+		PeerIdentity:   peerID,
+		PeerCredential: peerCred,
+		ModelID:        "m-comlink",
+		Provider:       "provider-comlink",
+		CardDigest:     cardDig,
+		Pricing:        card.Pricing,
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvWithProvider := httptest.NewServer(handlerWithProvider)
+	defer srvWithProvider.Close()
+	tWithProvider, err := NewLoopbackComlinkHTTPTransport(srvWithProvider.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterWithProvider, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		Provider:           "provider-comlink",
+		CardDigest:         cardDig,
+		ExpectedCredential: peerCred,
+		ComlinkMotherRoots: auth.roots,
+		Transport:          tWithProvider,
+		Clock:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	repProv, err := adapterWithProvider.Invoke(context.Background(), inv)
+	if err != nil {
+		t.Fatalf("Invoke with handler-populated Provider failed: %v", err)
+	}
+	if repProv.Provider != "provider-comlink" {
+		t.Fatalf("repProv.Provider = %q, want provider-comlink", repProv.Provider)
+	}
+	if err := VerifyReplyDigests(inv, repProv); err != nil {
+		t.Fatalf("VerifyReplyDigests(repProv): %v", err)
+	}
+	audProv, err := NewAuditedInvoker(adapterWithProvider, &card, AuditPolicy{RequireAdapterAttestation: true}, WithAuditClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := audProv.Invoke(context.Background(), inv); err != nil {
+		t.Fatalf("AuditedInvoker over ComlinkRemoteAdapter failed: %v", err)
+	}
+
+	// 5) Missing Provider on both Inner and Handler must fail closed (never mutate post-verify).
+	handlerNoProvider, err := NewComlinkHTTPHandler(ComlinkHTTPHandlerConfig{
+		Inner:          detNoProvider,
+		PeerIdentity:   peerID,
+		PeerCredential: peerCred,
+		ModelID:        "m-comlink",
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srvNoProvider := httptest.NewServer(handlerNoProvider)
+	defer srvNoProvider.Close()
+	tNoProvider, err := NewLoopbackComlinkHTTPTransport(srvNoProvider.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterExpectProvider, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		Provider:           "provider-comlink",
+		ExpectedCredential: peerCred,
+		Transport:          tNoProvider,
+		Clock:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapterExpectProvider.Invoke(context.Background(), inv); !errors.Is(err, ErrInvalidRemotePeer) {
+		t.Fatalf("missing remote provider err = %v, want ErrInvalidRemotePeer", err)
+	}
+
+	// 6) Mismatched Provider on remote reply fails closed.
+	adapterWrongProvider, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		Provider:           "provider-different",
+		ExpectedCredential: peerCred,
+		Transport:          tWithProvider,
+		Clock:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := adapterWrongProvider.Invoke(context.Background(), inv); !errors.Is(err, ErrInvalidRemotePeer) {
+		t.Fatalf("mismatched remote provider err = %v, want ErrInvalidRemotePeer", err)
+	}
 }
 
 func TestEndToEndFourLayerOrchestration(t *testing.T) {
@@ -466,14 +606,16 @@ func TestEndToEndFourLayerOrchestration(t *testing.T) {
 	peerID, peerCred := mintPeerIdentity(t, auth.motherID, "r")
 
 	// Start loopback Comlink peer and OpenAI-compat HTTP mock.
+	var gotOAPath string
 	oaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotOAPath = r.URL.Path
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"id":"c1","model":"oa","choices":[{"message":{"role":"assistant","content":"oa-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
 	}))
 	defer oaSrv.Close()
 
 	cardA := makeSampleCard("m-oa", auth.issuerID, 1, now, FailureDomain{
-		Provider: "provider-a", ServiceEndpoint: oaSrv.URL, ModelFamily: "family-a", HostCluster: "cluster-a",
+		Provider: "provider-a", ServiceEndpoint: oaSrv.URL + "/v1", ModelFamily: "family-a", HostCluster: "cluster-a",
 	}, nil)
 	signedA, err := SignModelCard(cardA, auth.forumPriv, nil)
 	if err != nil {
@@ -482,7 +624,6 @@ func TestEndToEndFourLayerOrchestration(t *testing.T) {
 
 	detRemote, _ := NewDeterministicAdapter(DeterministicConfig{
 		ModelID:      "m-remote",
-		Provider:     "provider-b",
 		Clock:        func() time.Time { return now },
 		FallbackRule: &ScriptedRule{ReplyText: "comlink-ok"},
 	})
@@ -491,6 +632,7 @@ func TestEndToEndFourLayerOrchestration(t *testing.T) {
 		PeerIdentity:   peerID,
 		PeerCredential: peerCred,
 		ModelID:        "m-remote",
+		Provider:       "provider-b",
 		Clock:          func() time.Time { return now },
 	})
 	if err != nil {
@@ -577,6 +719,15 @@ func TestEndToEndFourLayerOrchestration(t *testing.T) {
 	}
 	if r1.Text != "oa-ok" || r2.Text != "comlink-ok" {
 		t.Fatalf("unexpected outputs: r1=%q r2=%q", r1.Text, r2.Text)
+	}
+	if gotOAPath != "/v1/chat/completions" {
+		t.Fatalf("OpenAI /v1 endpoint routed to %q, want /v1/chat/completions", gotOAPath)
+	}
+	if err := VerifyReplyDigests(inv1, r1); err != nil {
+		t.Fatalf("VerifyReplyDigests(inv1, r1): %v", err)
+	}
+	if err := VerifyReplyDigests(inv2, r2); err != nil {
+		t.Fatalf("VerifyReplyDigests(inv2, r2): %v", err)
 	}
 
 	// Record r1 and r2 into ReplayAdapter and verify deterministic replay through AuditedInvoker.

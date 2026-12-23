@@ -304,7 +304,9 @@ func (a *AuditedInvoker) Invoke(ctx context.Context, inv Invocation) (AttestedRe
 
 	replyCopy := reply.Clone()
 	if replyCopy.ModelID == "" {
-		replyCopy.ModelID = invCopy.ModelID
+		if replyCopy.ReceiptDigest == "" {
+			replyCopy.ModelID = invCopy.ModelID
+		}
 	} else if invCopy.ModelID != "" && replyCopy.ModelID != invCopy.ModelID {
 		return a.recordPostFailure(start, finished, invCopy.ModelID, inDig, replyCopy, 0,
 			fmt.Errorf("%w: reply model_id %q != %q", ErrInvalidReply, replyCopy.ModelID, invCopy.ModelID))

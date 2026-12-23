@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -638,4 +639,62 @@ func TestModelDirectoryConcurrentRace(t *testing.T) {
 
 	// Sanity check unused sha256 import guard doesn't trigger if used cleanly.
 	_ = sha256.Size
+}
+
+func TestModelDirectoryRequirementValidation(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	auth := newTestAuthority(t, "issuer-req")
+	dir, err := NewModelDirectory(auth.trustStore(t, nil), WithClock(func() time.Time { return now }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := makeSampleCard("m-req", auth.issuerID, 1, now, FailureDomain{
+		Provider: "p-req", ServiceEndpoint: "https://req.example.com/v1", ModelFamily: "f-req", HostCluster: "c-req",
+	}, nil)
+	signed, err := SignModelCard(card, auth.forumPriv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := dir.RegisterSigned(signed); err != nil {
+		t.Fatal(err)
+	}
+
+	nan := math.NaN()
+	posInf := math.Inf(1)
+	negInf := math.Inf(-1)
+	neg := -0.01
+
+	badReqs := []ModelRequirement{
+		{MaxInputPerMillionUSD: &nan},
+		{MaxInputPerMillionUSD: &posInf},
+		{MaxInputPerMillionUSD: &negInf},
+		{MaxInputPerMillionUSD: &neg},
+		{MaxOutputPerMillionUSD: &nan},
+		{MaxOutputPerMillionUSD: &posInf},
+		{MaxOutputPerMillionUSD: &negInf},
+		{MaxOutputPerMillionUSD: &neg},
+		{MinContextTokens: -1},
+		{MinMaxOutputTokens: -1},
+	}
+	for i, req := range badReqs {
+		if _, err := dir.Select(req); !errors.Is(err, ErrInvalidModelCard) {
+			t.Fatalf("badReqs[%d] Select err = %v, want ErrInvalidModelCard", i, err)
+		}
+		if _, err := dir.SelectAll(req); !errors.Is(err, ErrInvalidModelCard) {
+			t.Fatalf("badReqs[%d] SelectAll err = %v, want ErrInvalidModelCard", i, err)
+		}
+		if _, err := dir.SelectDiverseSet(req, 1); !errors.Is(err, ErrInvalidModelCard) {
+			t.Fatalf("badReqs[%d] SelectDiverseSet err = %v, want ErrInvalidModelCard", i, err)
+		}
+	}
+
+	// Valid finite bounds filter properly.
+	okCap := 1.5
+	if _, err := dir.Select(ModelRequirement{MaxInputPerMillionUSD: &okCap}); err != nil {
+		t.Fatalf("valid MaxInputPerMillionUSD failed: %v", err)
+	}
+	tightCap := 1.0
+	if _, err := dir.Select(ModelRequirement{MaxInputPerMillionUSD: &tightCap}); !errors.Is(err, ErrNoEligibleModel) {
+		t.Fatalf("tight MaxInputPerMillionUSD err = %v, want ErrNoEligibleModel", err)
+	}
 }

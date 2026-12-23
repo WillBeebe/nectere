@@ -119,6 +119,8 @@ func NewComlinkRemoteAdapter(cfg ComlinkRemoteConfig) (*ComlinkRemoteAdapter, er
 		clock = time.Now
 	}
 	cp := cfg
+	cp.ModelID = strings.TrimSpace(cfg.ModelID)
+	cp.Provider = strings.TrimSpace(cfg.Provider)
 	if len(cfg.ComlinkMotherRoots) > 0 {
 		cp.ComlinkMotherRoots = make(map[string]string, len(cfg.ComlinkMotherRoots))
 		for k, v := range cfg.ComlinkMotherRoots {
@@ -183,9 +185,6 @@ func (a *ComlinkRemoteAdapter) Invoke(ctx context.Context, inv Invocation) (Atte
 	}
 
 	reply := respEnv.Reply.Clone()
-	if reply.Provider == "" {
-		reply.Provider = a.cfg.Provider
-	}
 	if reply.Latency == 0 {
 		reply.Latency = a.clock().UTC().Sub(start)
 	}
@@ -233,6 +232,9 @@ func (a *ComlinkRemoteAdapter) verifyRemoteReply(inv Invocation, inDig string, r
 	}
 	if req.ModelID != "" && resp.Reply.ModelID != req.ModelID {
 		return fmt.Errorf("%w: reply.model_id %q != %q", ErrInvalidRemotePeer, resp.Reply.ModelID, req.ModelID)
+	}
+	if a.cfg.Provider != "" && resp.Reply.Provider != a.cfg.Provider {
+		return fmt.Errorf("%w: reply.provider %q != %q", ErrInvalidRemotePeer, resp.Reply.Provider, a.cfg.Provider)
 	}
 	if a.cfg.CardDigest != "" && resp.Reply.CardDigest != "" && resp.Reply.CardDigest != a.cfg.CardDigest {
 		return fmt.Errorf("%w: reply.card_digest %q != %q", ErrDigestMismatch, resp.Reply.CardDigest, a.cfg.CardDigest)
@@ -359,6 +361,7 @@ type ComlinkHTTPHandlerConfig struct {
 	PeerIdentity         circuit.Identity
 	PeerCredential       circuit.Credential
 	ModelID              string
+	Provider             string
 	CardDigest           string
 	Pricing              Pricing
 	RequireSignedRequest bool
@@ -407,8 +410,11 @@ func NewComlinkHTTPHandler(cfg ComlinkHTTPHandlerConfig) (*ComlinkHTTPHandler, e
 			allowed[n] = struct{}{}
 		}
 	}
+	cp := cfg
+	cp.ModelID = strings.TrimSpace(cfg.ModelID)
+	cp.Provider = strings.TrimSpace(cfg.Provider)
 	return &ComlinkHTTPHandler{
-		cfg:          cfg,
+		cfg:          cp,
 		allowedPeers: allowed,
 		clock:        clock,
 		maxBodyBytes: maxBody,
@@ -493,6 +499,7 @@ func (h *ComlinkHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	replyCopy := reply.Clone()
 	replyCopy.ModelID = firstNonEmpty(req.ModelID, replyCopy.ModelID, h.cfg.ModelID)
+	replyCopy.Provider = firstNonEmpty(replyCopy.Provider, h.cfg.Provider)
 	replyCopy.Adapter = "comlink_remote"
 	replyCopy.PeerNumber = h.cfg.PeerCredential.Number
 	if replyCopy.CardDigest == "" {

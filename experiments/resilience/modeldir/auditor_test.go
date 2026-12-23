@@ -323,3 +323,95 @@ func TestAuditedInvokerCapabilitiesSchemaExpiryAndLedger(t *testing.T) {
 		t.Fatalf("expected ErrLedgerTampered after ledger mutation, got %v", err)
 	}
 }
+
+func TestAuditedInvokerPreservesPreSealedEmptyModelIDReceiptDigest(t *testing.T) {
+	clockNow := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	card := makeSampleCard("m-sealed", "issuer", 1, clockNow, FailureDomain{
+		Provider: "p1", ServiceEndpoint: "https://e1", ModelFamily: "f1", HostCluster: "c1",
+	}, nil)
+
+	// Inner seals ReceiptDigest with reply.ModelID == "" while card binds invCopy.ModelID = "m-sealed".
+	preSealedEmptyModel := &countingTestInvoker{
+		fn: func(ctx context.Context, inv Invocation) (AttestedReply, error) {
+			rep := AttestedReply{
+				ModelID:  "",
+				Adapter:  "stub",
+				Text:     "ok",
+				Usage:    TokenUsage{InputTokens: 4, OutputTokens: 2, TotalTokens: 6},
+				IssuedAt: clockNow,
+			}
+			if err := ComputeReplyDigests(inv, &rep); err != nil {
+				return AttestedReply{}, err
+			}
+			return rep, nil
+		},
+	}
+	aud, err := NewAuditedInvoker(preSealedEmptyModel, &card, AuditPolicy{RequireAdapterAttestation: true}, WithAuditClock(func() time.Time { return clockNow }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inv := Invocation{Messages: []Message{{Role: "user", Content: "hi"}}}
+	rep, err := aud.Invoke(context.Background(), inv)
+	if err != nil {
+		t.Fatalf("Invoke with pre-sealed empty ModelID failed: %v", err)
+	}
+	if rep.ModelID != "" {
+		t.Fatalf("rep.ModelID mutated post-sealing: got %q, want empty", rep.ModelID)
+	}
+	expectedInv := inv.Clone()
+	expectedInv.ModelID = card.Identity.ModelID
+	if err := VerifyReplyDigests(expectedInv, rep); err != nil {
+		t.Fatalf("VerifyReplyDigests: %v", err)
+	}
+	if err := aud.VerifyLedger(); err != nil {
+		t.Fatalf("VerifyLedger: %v", err)
+	}
+	ledger := aud.Ledger()
+	if len(ledger) != 1 || ledger[0].ModelID != card.Identity.ModelID {
+		t.Fatalf("unexpected ledger entry: %+v", ledger)
+	}
+
+	// Unsealed reply with empty ModelID gets ModelID populated before sealing.
+	unsealedEmptyModel := &countingTestInvoker{
+		fn: func(ctx context.Context, inv Invocation) (AttestedReply, error) {
+			return AttestedReply{
+				Adapter:  "stub",
+				Text:     "ok",
+				Usage:    TokenUsage{InputTokens: 4, OutputTokens: 2, TotalTokens: 6},
+				IssuedAt: clockNow,
+			}, nil
+		},
+	}
+	audUnsealed, err := NewAuditedInvoker(unsealedEmptyModel, &card, AuditPolicy{}, WithAuditClock(func() time.Time { return clockNow }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep2, err := audUnsealed.Invoke(context.Background(), inv)
+	if err != nil {
+		t.Fatalf("Invoke unsealed failed: %v", err)
+	}
+	if rep2.ModelID != card.Identity.ModelID {
+		t.Fatalf("rep2.ModelID = %q, want %q", rep2.ModelID, card.Identity.ModelID)
+	}
+	if err := VerifyReplyDigests(expectedInv, rep2); err != nil {
+		t.Fatalf("VerifyReplyDigests(rep2): %v", err)
+	}
+
+	// Mismatched non-empty reply ModelID still fails closed.
+	wrongModelInner := &countingTestInvoker{
+		fn: func(ctx context.Context, inv Invocation) (AttestedReply, error) {
+			return AttestedReply{
+				ModelID: "m-other",
+				Adapter: "stub",
+				Text:    "ok",
+			}, nil
+		},
+	}
+	audWrong, err := NewAuditedInvoker(wrongModelInner, &card, AuditPolicy{}, WithAuditClock(func() time.Time { return clockNow }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := audWrong.Invoke(context.Background(), inv); !errors.Is(err, ErrInvalidReply) {
+		t.Fatalf("wrong reply ModelID err = %v, want ErrInvalidReply", err)
+	}
+}

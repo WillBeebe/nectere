@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -723,11 +724,17 @@ func (d *ModelDirectory) eligibleLocked(req ModelRequirement, now time.Time) []M
 		if req.MinMaxOutputTokens > 0 && c.MaxOutputTokens < req.MinMaxOutputTokens {
 			continue
 		}
-		if req.MaxInputPerMillionUSD != nil && c.Pricing.InputPerMillionUSD > *req.MaxInputPerMillionUSD {
-			continue
+		if req.MaxInputPerMillionUSD != nil {
+			maxIn := *req.MaxInputPerMillionUSD
+			if math.IsNaN(maxIn) || math.IsInf(maxIn, 0) || maxIn < 0 || c.Pricing.InputPerMillionUSD > maxIn {
+				continue
+			}
 		}
-		if req.MaxOutputPerMillionUSD != nil && c.Pricing.OutputPerMillionUSD > *req.MaxOutputPerMillionUSD {
-			continue
+		if req.MaxOutputPerMillionUSD != nil {
+			maxOut := *req.MaxOutputPerMillionUSD
+			if math.IsNaN(maxOut) || math.IsInf(maxOut, 0) || maxOut < 0 || c.Pricing.OutputPerMillionUSD > maxOut {
+				continue
+			}
 		}
 		if req.CostUnit != "" && c.CostUnit != req.CostUnit {
 			continue
@@ -785,6 +792,21 @@ func compareEntries(a, b ModelEntry) int {
 func validateRequirement(req ModelRequirement) error {
 	if req.MinAvailability != "" && !req.MinAvailability.Valid() {
 		return fmt.Errorf("%w: invalid min_availability %q", ErrInvalidModelCard, req.MinAvailability)
+	}
+	if req.MinContextTokens < 0 || req.MinMaxOutputTokens < 0 {
+		return fmt.Errorf("%w: negative token requirement", ErrInvalidModelCard)
+	}
+	if req.MaxInputPerMillionUSD != nil {
+		v := *req.MaxInputPerMillionUSD
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return fmt.Errorf("%w: invalid max_input_per_million_usd %v", ErrInvalidModelCard, v)
+		}
+	}
+	if req.MaxOutputPerMillionUSD != nil {
+		v := *req.MaxOutputPerMillionUSD
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+			return fmt.Errorf("%w: invalid max_output_per_million_usd %v", ErrInvalidModelCard, v)
+		}
 	}
 	for i, c := range req.Capabilities {
 		norm := c.Normalize()

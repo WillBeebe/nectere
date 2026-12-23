@@ -61,10 +61,16 @@ func NewOpenAICompatAdapter(cfg OpenAICompatConfig) (*OpenAICompatAdapter, error
 		return nil, fmt.Errorf("%w: invalid base_url %q", ErrInvalidInvocation, cfg.BaseURL)
 	}
 	path := strings.TrimRight(u.Path, "/")
-	if !strings.HasSuffix(path, "/v1/chat/completions") {
+	switch {
+	case strings.HasSuffix(path, "/v1/chat/completions"):
+		// already points to /v1/chat/completions
+	case strings.HasSuffix(path, "/v1"):
+		path += "/chat/completions"
+	default:
 		path += "/v1/chat/completions"
 	}
 	u.Path = path
+	u.RawPath = ""
 	if err := cfg.Pricing.Validate(); err != nil {
 		return nil, err
 	}
