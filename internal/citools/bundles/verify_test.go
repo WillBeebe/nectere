@@ -223,13 +223,8 @@ func fakeBundleDeps(t *testing.T) Deps {
 				)
 			}
 			if cmd == "dag-runner" {
-				for _, p := range []struct{ name, ver string }{
-					{"comlink", "v1.6.0"},
-					{"eventum", "v0.1.1"},
-					{"fari/wire", "v0.0.0-20261223010157-3c7ceace12a8"},
-					{"nexum/v3", "v3.8.0"},
-				} {
-					info.Deps = append(info.Deps, BuildDep{Path: "github.com/WillBeebe/" + p.name, Version: p.ver})
+				for _, p := range reviewedDeps {
+					info.Deps = append(info.Deps, BuildDep{Path: "github.com/WillBeebe/" + p.name, Version: p.version})
 				}
 			}
 			return info, nil
@@ -238,6 +233,8 @@ func fakeBundleDeps(t *testing.T) Deps {
 }
 
 func TestVerifyBundlesCoreAndFailureCases(t *testing.T) {
+	// GitHub sets GITHUB_SHA on every job, but this fake repository has no commits.
+	t.Setenv("GITHUB_SHA", "")
 	repo, _, docs := setupFakeBundleRepo(t)
 	dist := t.TempDir()
 	deps := fakeBundleDeps(t)
@@ -311,5 +308,26 @@ func TestVerifyCodexAgentPluginsAndMCPB(t *testing.T) {
 	writeTarGz(t, filepath.Join(dist, "codex-nectere-linux-amd64.tar.gz"), "codex-nectere", codexFiles, nil)
 	if err := VerifyArchive(repo, dist, "codex-nectere", "linux", "amd64", "", "", 2, docs, manifests, badDeps, &mu, &out); err == nil || !strings.Contains(err.Error(), "reviewed comlink v1.6.0") {
 		t.Fatalf("expected pinned dep error, got %v", err)
+	}
+}
+
+// A version bump that misses reviewedDeps otherwise only shows up after every
+// bundle has been built, as "dag-runner must link the reviewed ...".
+func TestReviewedDepsMatchGoMod(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	selected := map[string]string{}
+	for line := range strings.Lines(string(raw)) {
+		fields := strings.Fields(strings.TrimPrefix(strings.TrimSpace(line), "require "))
+		if len(fields) >= 2 && strings.HasPrefix(fields[1], "v") {
+			selected[fields[0]] = fields[1]
+		}
+	}
+	for _, p := range reviewedDeps {
+		if got := selected["github.com/WillBeebe/"+p.name]; got != p.version {
+			t.Errorf("%s: go.mod selects %q, reviewedDeps pins %q", p.name, got, p.version)
+		}
 	}
 }
