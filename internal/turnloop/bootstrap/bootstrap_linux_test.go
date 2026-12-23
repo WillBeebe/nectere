@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/mater"
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
 	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
@@ -184,6 +185,7 @@ func TestLinuxSystemdBackend_StrictCutoverRollbackAndFailClosedUnprovenCleanup(t
 	}
 	defer func() { _ = stack.Close(context.Background()) }()
 
+	assertRecoveryState(t, stack, mater.StateReady, 0)
 	if startRep.EnforcementMode != contract.EnforcementCgroupV2SystemdBwrap || !startRep.Cutover.LegacyPaused || !startRep.Cutover.LegacyDrained {
 		t.Fatalf("unexpected strict Linux StartReport: %+v", startRep)
 	}
@@ -250,6 +252,8 @@ func TestLinuxSystemdBackend_StrictCutoverRollbackAndFailClosedUnprovenCleanup(t
 		t.Fatalf("diagnostics must stay available while cordoned: diag=%+v err=%v", diag, dErr)
 	}
 
+	assertRecoveryState(t, stack, mater.StateReady, 0)
+
 	// New submission while cordoned MUST be refused.
 	_, err = stack.Broker().Run(ctx, buildbroker.RunRequest{
 		WorkspaceDir: wsDir,
@@ -280,6 +284,8 @@ func TestLinuxSystemdBackend_StrictCutoverRollbackAndFailClosedUnprovenCleanup(t
 	if sm.TurnLoop() != nil {
 		t.Fatalf("expected TurnLoop detached after proven rollback")
 	}
+
+	assertRecoveryState(t, stack, mater.StateStopped, 1)
 
 	// Repeat rollback is idempotent and does not double-restore legacy gate.
 	rbDup, err := stack.Rollback(ctx)

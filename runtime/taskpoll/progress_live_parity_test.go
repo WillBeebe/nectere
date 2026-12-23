@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	matertaskpoll "github.com/WillBeebe/mater/taskpoll"
 )
 
 const progressLiveOraclePath = "testdata/progress_live_oracle.json"
@@ -65,6 +67,24 @@ func TestProgressLiveOracleAndParity(t *testing.T) {
 		}
 		if got, want := p.Live(), origProgressLive(p); got != want {
 			t.Fatalf("parity[%d] %+v: got %v, want %v", i, p, got, want)
+		}
+	}
+}
+
+func TestDecideProgressLiveWrapperParity(t *testing.T) {
+	for _, in := range []DecideProgressLiveInput{
+		DefaultDecideProgressLiveInput(),
+		{Streaming: []uint16{1}},
+		{FirstTokenAt: "ready"},
+		{Streaming: []uint16{16}},
+		{Streaming: make([]uint16, 4097)},
+		{FirstTokenAt: "\xff"},
+		{FirstTokenAt: strings.Repeat("t", 4097)},
+	} {
+		got, err := DecideProgressLive(in)
+		want, wantErr := matertaskpoll.DecideProgressLive(in)
+		if got != want || (err == nil) != (wantErr == nil) || err != nil && err.Error() != wantErr.Error() {
+			t.Fatalf("DecideProgressLive = %q, %v; want %q, %v", got, err, want, wantErr)
 		}
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/mater/activity"
 	m "github.com/WillBeebe/nectere/v2/internal/metricmemory/frame"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
@@ -29,6 +30,8 @@ type Service struct {
 	cancel                        context.CancelFunc
 	done                          chan struct{}
 	hints                         chan string
+	loopOnce                      sync.Once
+	rootLoop                      *activity.Loop
 	mu                            sync.RWMutex // pins the open store for the duration of a reader
 	store                         *Store
 	failures, conflicts, deferred atomic.Uint64
@@ -57,11 +60,17 @@ func Start(dir string, roots Roots) *Service {
 	return s
 }
 
+func (s *Service) recoveryLoop() *activity.Loop {
+	s.loopOnce.Do(func() { s.rootLoop = activity.New() })
+	return s.rootLoop
+}
+
 // Notify is deliberately lossy. The persisted eligibility marker, not this
 // channel, is the durable source for the periodic and startup scans.
 func (s *Service) Notify(id string) {
 	select {
 	case s.hints <- id:
+		s.recoveryLoop().Signal()
 	default:
 		s.deferred.Add(1)
 	}
@@ -219,27 +228,28 @@ func (s *Service) recoverRoots(ctx context.Context, dir string, key []byte, root
 			return ctx.Err()
 		}
 	}
-	sweep := func() {
+	startup := true
+	scanCtx, stop := context.WithCancel(ctx)
+	defer stop()
+	_ = s.recoveryLoop().Run(scanCtx, 5*time.Minute, func(ctx context.Context, cause activity.Cause) {
 		if !enabled() {
+			stop()
 			return
 		}
-		if err := roots.Walk(ctx, dir, key, emit); err != nil && ctx.Err() == nil {
-			s.deferred.Add(1)
+		if startup || cause == activity.Reconcile {
+			startup = false
+			if err := roots.Walk(ctx, dir, key, emit); err != nil && ctx.Err() == nil {
+				s.deferred.Add(1)
+			}
 		}
-	}
-	tick := time.NewTicker(5 * time.Minute)
-	defer tick.Stop()
-	sweep()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			sweep()
-		case id := <-s.hints:
-			if !enabled() {
+		// Snapshot the queue depth. New arrivals signal another pass, so a
+		// steady stream of hints cannot starve the periodic sweep.
+		for range len(s.hints) {
+			if ctx.Err() != nil || !enabled() {
+				stop()
 				return
 			}
+			id := <-s.hints
 			op, cancel := context.WithTimeout(ctx, 2*time.Second)
 			r, ok, err := roots.Read(op, dir, id, key)
 			cancel()
@@ -251,7 +261,7 @@ func (s *Service) recoverRoots(ctx context.Context, dir string, key []byte, root
 				return
 			}
 		}
-	}
+	})
 }
 
 // Query never samples the live counters. Keep errors and local identifiers out

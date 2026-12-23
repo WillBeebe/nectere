@@ -14,6 +14,7 @@ import (
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/eventum/contract"
 	"github.com/WillBeebe/eventum/reviewwatch"
+	"github.com/WillBeebe/mater/activity"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
@@ -63,7 +64,7 @@ type eventumReviewReconciler struct {
 	started  bool
 	stopped  bool
 	pending  map[string]struct{}
-	wakeCh   chan struct{}
+	loop     *activity.Loop
 	cancelFn context.CancelFunc
 	doneCh   chan struct{}
 }
@@ -180,7 +181,7 @@ func newEventumReviewReconciler(cfg eventumReviewConfig) (*eventumReviewReconcil
 		sweepInterval:       sweep,
 		lastLoggedAttention: make(map[string]int),
 		pending:             make(map[string]struct{}),
-		wakeCh:              make(chan struct{}, 1),
+		loop:                activity.New(),
 	}, nil
 }
 
@@ -221,10 +222,7 @@ func (r *eventumReviewReconciler) NotifySwarm(swarmID string) {
 	r.pending[sid] = struct{}{}
 	r.mu.Unlock()
 
-	select {
-	case r.wakeCh <- struct{}{}:
-	default:
-	}
+	r.loop.Signal()
 }
 
 // ReconcileSwarm runs one synchronous reconciliation pass for swarmID against
@@ -283,44 +281,27 @@ func (r *eventumReviewReconciler) Stop() {
 
 func (r *eventumReviewReconciler) run(ctx context.Context) {
 	defer close(r.doneCh)
-	ticker := time.NewTicker(r.sweepInterval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-r.wakeCh:
-			r.drainPending(ctx)
-		case <-ticker.C:
+	_ = r.loop.Run(ctx, r.sweepInterval, func(ctx context.Context, cause activity.Cause) {
+		if cause == activity.Reconcile {
 			r.sweepActiveSwarms(ctx)
+		} else {
+			r.drainPending(ctx)
 		}
-	}
+	})
 }
 
 func (r *eventumReviewReconciler) drainPending(ctx context.Context) {
-	for {
+	// New arrivals queue a follow-up pass. Return to the loop between batches
+	// so a steady stream of notifications cannot starve periodic sweeps.
+	r.mu.Lock()
+	batch := r.pending
+	r.pending = make(map[string]struct{})
+	r.mu.Unlock()
+	for sid := range batch {
 		if ctx.Err() != nil {
 			return
 		}
-		r.mu.Lock()
-		if len(r.pending) == 0 {
-			r.mu.Unlock()
-			return
-		}
-		batch := make([]string, 0, len(r.pending))
-		for sid := range r.pending {
-			batch = append(batch, sid)
-			delete(r.pending, sid)
-		}
-		r.mu.Unlock()
-
-		for _, sid := range batch {
-			if ctx.Err() != nil {
-				return
-			}
-			r.reconcileOne(ctx, sid)
-		}
+		r.reconcileOne(ctx, sid)
 	}
 }
 

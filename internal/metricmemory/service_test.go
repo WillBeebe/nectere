@@ -178,3 +178,53 @@ func TestServiceUnsafeDirectoryStops(t *testing.T) {
 		t.Fatal("unexpected writes or retries on unsafe path")
 	}
 }
+
+func TestRootLoopDrainsCoalescedHintsAndCancels(t *testing.T) {
+	t.Setenv("NECTERE_MEMORIA_METRICS", "local")
+	t.Setenv("NECTERE_TELEMETRY_DISABLED", "")
+	t.Setenv("ANTIGRAVITY_TELEMETRY_DISABLED", "")
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	s := &Service{hints: make(chan string, 4)}
+	s.Notify("before")
+	s.Notify("coalesced")
+	calls := make(chan string, 5)
+	roots := Roots{
+		Walk: func(context.Context, string, []byte, func(m.Root) error) error {
+			calls <- "startup"
+			return nil
+		},
+		Read: func(ctx context.Context, _, id string, _ []byte) (m.Root, bool, error) {
+			calls <- id
+			if id == "blocked" {
+				<-ctx.Done()
+				return m.Root{}, false, ctx.Err()
+			}
+			return m.Root{}, false, nil
+		},
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.recoverRoots(ctx, "", nil, roots, nil)
+	}()
+	for _, want := range []string{"startup", "before", "coalesced", "blocked"} {
+		if want == "blocked" {
+			s.Notify(want)
+		}
+		select {
+		case got := <-calls:
+			if got != want {
+				t.Fatalf("got %q, want %q", got, want)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing %q", want)
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("root read did not stop on cancellation")
+	}
+}

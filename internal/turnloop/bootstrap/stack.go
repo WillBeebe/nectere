@@ -12,6 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/mater"
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
@@ -96,6 +97,7 @@ type DiagnosticsReport struct {
 	InventoryCheck         InventoryCheckReport         `json:"inventory_check"`
 	PumpCycles             uint64                       `json:"pump_cycles"`
 	LastPumpError          string                       `json:"last_pump_error,omitempty"`
+	RecoveryState          string                       `json:"recovery_state,omitempty"`
 }
 
 // forwardingTurnObserver breaks the circular construction boundary between
@@ -103,7 +105,8 @@ type DiagnosticsReport struct {
 // swarm.Manager.EnableTurnLoop (which accepts contract.PoolOwner and produces
 // the live *turnloopruntime.Service TurnObserver).
 type forwardingTurnObserver struct {
-	target atomic.Pointer[turnloopruntime.Service]
+	target   atomic.Pointer[turnloopruntime.Service]
+	recovery atomic.Pointer[turnloopruntime.MaterRecoveryAdapter]
 }
 
 func (f *forwardingTurnObserver) Bind(svc *turnloopruntime.Service) {
@@ -115,7 +118,13 @@ func (f *forwardingTurnObserver) ObserveTurn(ctx context.Context, ev contract.Tu
 	if svc == nil {
 		return nil
 	}
-	return svc.ObserveTurn(ctx, ev)
+	err := svc.ObserveTurn(ctx, ev)
+	if err != nil {
+		if recovery := f.recovery.Load(); recovery != nil {
+			recovery.Signal()
+		}
+	}
+	return err
 }
 
 func (f *forwardingTurnObserver) DriverCoverage() []contract.DriverCoverageStatus {
@@ -150,6 +159,9 @@ type Stack struct {
 	rolledBack    bool
 	lastRollback  RollbackReport
 	wiredRuntimes []contract.RuntimeKind
+
+	recovery       *turnloopruntime.MaterRecoveryAdapter
+	cancelRecovery context.CancelFunc
 
 	pumpCancel context.CancelFunc
 	pumpDone   chan struct{}
@@ -453,6 +465,11 @@ func Start(ctx context.Context, swarmMgr *swarm.Manager, cfg Config) (*Stack, St
 	stack.broker = managedBroker
 	stack.startReport = report
 
+	if err := stack.startRecovery(ctx); err != nil {
+		rollbackPartial()
+		return nil, StartReport{}, fmt.Errorf("start turnloop recovery: %w", err)
+	}
+
 	// Step 5: Launch non-polling WaitForEvent -> TurnLoopController.PollPoolOnce
 	// event pump tied strictly to Stack lifetime.
 	pumpCtx, pumpCancel := context.WithCancel(context.Background())
@@ -544,7 +561,72 @@ func startReasoningOnly(ctx context.Context, swarmMgr *swarm.Manager, res resolv
 	}
 	stack.ctrl = ctrl
 	stack.startReport = report
+	if err := stack.startRecovery(ctx); err != nil {
+		forwardObs.Bind(nil)
+		_ = swarmMgr.DisableTurnLoop()
+		return nil, StartReport{}, fmt.Errorf("start turnloop recovery (reasoning-only): %w", err)
+	}
 	return stack, report, nil
+}
+
+// startRecovery joins the initial SQLite ownership check before publishing the
+// Stack. In particular, an immediate Close must never race Run's registration.
+func (s *Stack) startRecovery(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ready := make(chan struct{})
+	a, err := turnloopruntime.NewMaterRecoveryAdapter(s.ctrl.Service(), "nectere", "", mater.Limits{
+		MaxItems: 64, MaxBytes: 256 << 10, PassTimeout: 10 * time.Second,
+		Reconcile: 30 * time.Second, Yield: 100 * time.Millisecond, StaleRetries: 2,
+	}, mater.Options{OnTransition: func(state mater.LifecycleState) {
+		if state == mater.StateReady {
+			close(ready)
+		}
+	}})
+	if err != nil {
+		return err
+	}
+	runCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() { done <- a.Run(runCtx) }()
+	select {
+	case <-ready:
+		if ctx.Err() == nil {
+			s.recovery, s.cancelRecovery = a, cancel
+			s.forwardObserver.recovery.Store(a)
+			return nil
+		}
+	case err := <-done:
+		cancel()
+		return err
+	case <-ctx.Done():
+	}
+	cancel()
+	<-done
+	return ctx.Err()
+}
+
+// drainRecovery runs under lifecycleMu. A timed-out Drain does not revoke
+// ownership: cancel host I/O and join Release before closing the SQLite store.
+func (s *Stack) drainRecovery(ctx context.Context) error {
+	if s.cancelRecovery == nil {
+		return nil
+	}
+	s.forwardObserver.recovery.Store(nil)
+	err := s.recovery.Drain(ctx)
+	s.cancelRecovery()
+	s.cancelRecovery = nil
+	if ctx.Err() != nil {
+		_ = s.recovery.Drain(context.Background())
+	}
+	return err
+}
+
+func (s *Stack) signalRecovery(result turnloopruntime.TurnCycleResult, err error) {
+	if s.recovery != nil && (err != nil || result.Recovered || result.PartialFailure) {
+		s.recovery.Signal()
+	}
 }
 
 // registerWiredModelDriverCoverage registers truthful ModeDriver coverage ONLY
@@ -806,7 +888,9 @@ func (s *Stack) ObserveDriverEvent(ctx context.Context, id cogito.StreamIdentity
 	if s == nil || s.ctrl == nil {
 		return cogito.NormalizeResult{}, turnloopruntime.TurnCycleResult{}, ErrStackClosed
 	}
-	return s.ctrl.ObserveDriverEvent(ctx, id, raw)
+	normalized, result, err := s.ctrl.ObserveDriverEvent(ctx, id, raw)
+	s.signalRecovery(result, err)
+	return normalized, result, err
 }
 
 // ObserveLogicalTurn evaluates one normalized logical turn event on the
@@ -815,7 +899,9 @@ func (s *Stack) ObserveLogicalTurn(ctx context.Context, ev contract.TurnEvent) (
 	if s == nil || s.ctrl == nil {
 		return turnloopruntime.TurnCycleResult{}, ErrStackClosed
 	}
-	return s.ctrl.ObserveLogicalTurn(ctx, ev)
+	result, err := s.ctrl.ObserveLogicalTurn(ctx, ev)
+	s.signalRecovery(result, err)
+	return result, err
 }
 
 // TriggerBetweenTurnEvent evaluates one non-turn opportunity trigger (zero
@@ -824,7 +910,9 @@ func (s *Stack) TriggerBetweenTurnEvent(ctx context.Context, swarmID string, pha
 	if s == nil || s.ctrl == nil {
 		return turnloopruntime.TurnCycleResult{}, ErrStackClosed
 	}
-	return s.ctrl.TriggerBetweenTurnEvent(ctx, swarmID, phase, taskName, taskGen, refs)
+	result, err := s.ctrl.TriggerBetweenTurnEvent(ctx, swarmID, phase, taskName, taskGen, refs)
+	s.signalRecovery(result, err)
+	return result, err
 }
 
 // SetPressure updates live host pressure signals on Commons (may pause starts,
@@ -855,7 +943,7 @@ func (s *Stack) SetPressure(ctx context.Context, p contract.ResourcePressure) er
 	if s.ctrl != nil && s.swarmMgr != nil {
 		for _, sum := range s.swarmMgr.ListSwarmSummaries() {
 			if sum.Status == swarm.SwarmStatusActive && sum.SwarmID != "" {
-				_, _ = s.ctrl.TriggerBetweenTurnEvent(ctx, sum.SwarmID, contract.PhasePressureChange, "", 0, []contract.EvidenceRef{
+				_, _ = s.TriggerBetweenTurnEvent(ctx, sum.SwarmID, contract.PhasePressureChange, "", 0, []contract.EvidenceRef{
 					{Kind: "pool_pressure", RefID: fmt.Sprintf("pause-%t", p.PauseStarts)},
 				})
 			}
@@ -882,6 +970,10 @@ func (s *Stack) Recover(ctx context.Context) (RecoveryReport, error) {
 	}
 	s.lifecycleMu.Unlock()
 
+	// Preserve the synchronous recovery report, then rescan for outstanding work.
+	if s.recovery != nil {
+		defer s.recovery.Signal()
+	}
 	if !s.managedCompute || s.coord == nil {
 		outboxRep, outboxErr := s.ctrl.Reconcile(ctx)
 		return RecoveryReport{Outbox: outboxRep}, outboxErr
@@ -964,7 +1056,12 @@ func (s *Stack) Diagnostics(ctx context.Context) (DiagnosticsReport, error) {
 		roleMatrix = s.swarmMgr.TurnLoopRoleCoverageMatrix()
 	}
 
+	var recoveryState string
+	if s.recovery != nil {
+		recoveryState = s.recovery.State().String()
+	}
 	return DiagnosticsReport{
+		RecoveryState:          recoveryState,
 		ReasoningActive:        !rolledBack,
 		ManagedComputeEnrolled: s.managedCompute,
 		HostRuntime:            s.startReport.HostRuntime,
@@ -1024,16 +1121,17 @@ func (s *Stack) Rollback(ctx context.Context) (RollbackReport, error) {
 
 	if !s.managedCompute || s.coord == nil {
 		var report RollbackReport
+		drainErr := s.drainRecovery(ctx)
 		if s.swarmMgr != nil {
 			s.forwardObserver.Bind(nil)
 			if err := s.swarmMgr.DisableTurnLoop(); err != nil {
-				return report, err
+				return report, errors.Join(drainErr, err)
 			}
 			report.TurnLoopClosed = true
 		}
 		s.rolledBack = true
 		s.lastRollback = report
-		return report, nil
+		return report, drainErr
 	}
 
 	var report RollbackReport
@@ -1061,6 +1159,7 @@ func (s *Stack) Rollback(ctx context.Context) (RollbackReport, error) {
 	// Step 4: Cleanup proven and Commons epoch sealed -> finalize shutdown of
 	// pump, managed BuildBroker, and TurnLoopController.
 	s.stopPump()
+	drainErr := s.drainRecovery(ctx)
 	if s.broker != nil {
 		_ = s.broker.Close()
 		report.BrokerClosed = true
@@ -1072,7 +1171,7 @@ func (s *Stack) Rollback(ctx context.Context) (RollbackReport, error) {
 	}
 	s.rolledBack = true
 	s.lastRollback = report
-	return report, nil
+	return report, drainErr
 }
 
 // Close performs ordered, idempotent graceful shutdown without restoring a
@@ -1098,6 +1197,9 @@ func (s *Stack) Close(ctx context.Context) error {
 	s.stopPump()
 
 	var errs []error
+	if err := s.drainRecovery(ctx); err != nil {
+		errs = append(errs, err)
+	}
 	if s.adapter != nil {
 		s.adapter.CancelAll(ctx, contract.ReasonPoolCordoned)
 	}
@@ -1147,6 +1249,9 @@ func (s *Stack) waitBrokerFlightsDrained(ctx context.Context, timeout time.Durat
 }
 
 func (s *Stack) setLastPumpErr(msg string) {
+	if msg != "" && s.recovery != nil {
+		s.recovery.Signal()
+	}
 	s.pumpErrMu.Lock()
 	s.lastPumpErr = msg
 	s.pumpErrMu.Unlock()
