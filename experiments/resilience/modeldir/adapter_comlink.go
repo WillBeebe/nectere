@@ -142,13 +142,10 @@ func (a *ComlinkRemoteAdapter) Invoke(ctx context.Context, inv Invocation) (Atte
 		return AttestedReply{}, err
 	}
 	invCopy := inv.Clone()
-	if invCopy.ModelID == "" {
-		invCopy.ModelID = a.cfg.ModelID
-	}
 	if err := invCopy.Validate(); err != nil {
 		return AttestedReply{}, err
 	}
-	if a.cfg.ModelID != "" && invCopy.ModelID != a.cfg.ModelID {
+	if a.cfg.ModelID != "" && invCopy.ModelID != "" && invCopy.ModelID != a.cfg.ModelID {
 		return AttestedReply{}, fmt.Errorf("%w: invocation model_id %q != adapter %q", ErrInvalidInvocation, invCopy.ModelID, a.cfg.ModelID)
 	}
 	inDig, err := InputDigest(invCopy)
@@ -165,7 +162,7 @@ func (a *ComlinkRemoteAdapter) Invoke(ctx context.Context, inv Invocation) (Atte
 		Schema:      ComlinkInvokeSchemaV1,
 		Nonce:       nonce,
 		IssuedAt:    start,
-		ModelID:     invCopy.ModelID,
+		ModelID:     firstNonEmpty(invCopy.ModelID, a.cfg.ModelID),
 		CardDigest:  a.cfg.CardDigest,
 		Invocation:  invCopy,
 		InputDigest: inDig,
@@ -201,7 +198,7 @@ func (a *ComlinkRemoteAdapter) verifyRemoteReply(inv Invocation, inDig string, r
 	if req.ModelID != "" && resp.ModelID != req.ModelID {
 		return fmt.Errorf("%w: reply model_id %q != request %q", ErrInvalidRemotePeer, resp.ModelID, req.ModelID)
 	}
-	if a.cfg.CardDigest != "" && resp.CardDigest != "" && resp.CardDigest != a.cfg.CardDigest {
+	if a.cfg.CardDigest != "" && resp.CardDigest != a.cfg.CardDigest {
 		return fmt.Errorf("%w: reply card_digest %q != expected %q", ErrInvalidRemotePeer, resp.CardDigest, a.cfg.CardDigest)
 	}
 	if resp.InputDigest != inDig {
@@ -236,7 +233,7 @@ func (a *ComlinkRemoteAdapter) verifyRemoteReply(inv Invocation, inDig string, r
 	if a.cfg.Provider != "" && resp.Reply.Provider != a.cfg.Provider {
 		return fmt.Errorf("%w: reply.provider %q != %q", ErrInvalidRemotePeer, resp.Reply.Provider, a.cfg.Provider)
 	}
-	if a.cfg.CardDigest != "" && resp.Reply.CardDigest != "" && resp.Reply.CardDigest != a.cfg.CardDigest {
+	if a.cfg.CardDigest != "" && resp.Reply.CardDigest != a.cfg.CardDigest {
 		return fmt.Errorf("%w: reply.card_digest %q != %q", ErrDigestMismatch, resp.Reply.CardDigest, a.cfg.CardDigest)
 	}
 	if err := VerifyReplyDigests(inv, resp.Reply); err != nil {
@@ -459,6 +456,14 @@ func (h *ComlinkHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "model_id mismatch", http.StatusBadRequest)
 		return
 	}
+	if h.cfg.ModelID != "" && req.Invocation.ModelID != "" && req.Invocation.ModelID != h.cfg.ModelID {
+		http.Error(w, "invocation model_id mismatch", http.StatusBadRequest)
+		return
+	}
+	if req.ModelID != "" && req.Invocation.ModelID != "" && req.Invocation.ModelID != req.ModelID {
+		http.Error(w, "invocation model_id does not match request model_id", http.StatusBadRequest)
+		return
+	}
 	if h.cfg.CardDigest != "" && req.CardDigest != "" && req.CardDigest != h.cfg.CardDigest {
 		http.Error(w, "card_digest mismatch", http.StatusBadRequest)
 		return
@@ -498,7 +503,7 @@ func (h *ComlinkHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	replyCopy := reply.Clone()
-	replyCopy.ModelID = firstNonEmpty(req.ModelID, replyCopy.ModelID, h.cfg.ModelID)
+	replyCopy.ModelID = firstNonEmpty(req.ModelID, req.Invocation.ModelID, replyCopy.ModelID, h.cfg.ModelID)
 	replyCopy.Provider = firstNonEmpty(replyCopy.Provider, h.cfg.Provider)
 	replyCopy.Adapter = "comlink_remote"
 	replyCopy.PeerNumber = h.cfg.PeerCredential.Number

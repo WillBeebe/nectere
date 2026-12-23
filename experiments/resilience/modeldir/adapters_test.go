@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -752,5 +753,320 @@ func TestEndToEndFourLayerOrchestration(t *testing.T) {
 	}
 	if err := aud2.VerifyLedger(); err != nil {
 		t.Fatalf("aud2 VerifyLedger: %v", err)
+	}
+}
+
+func TestDeterministicAdapterConfigValidation(t *testing.T) {
+	badPricings := []struct {
+		name    string
+		pricing Pricing
+	}{
+		{"negative input", Pricing{InputPerMillionUSD: -10, OutputPerMillionUSD: 1}},
+		{"negative output", Pricing{InputPerMillionUSD: 1, OutputPerMillionUSD: -0.01}},
+		{"nan input", Pricing{InputPerMillionUSD: math.NaN(), OutputPerMillionUSD: 1}},
+		{"nan output", Pricing{InputPerMillionUSD: 1, OutputPerMillionUSD: math.NaN()}},
+		{"pos inf input", Pricing{InputPerMillionUSD: math.Inf(1), OutputPerMillionUSD: 1}},
+		{"neg inf output", Pricing{InputPerMillionUSD: 1, OutputPerMillionUSD: math.Inf(-1)}},
+	}
+
+	for _, tc := range badPricings {
+		_, err := NewDeterministicAdapter(DeterministicConfig{
+			ModelID:      "m",
+			Pricing:      tc.pricing,
+			FallbackRule: &ScriptedRule{ReplyText: "ok"},
+		})
+		if !errors.Is(err, ErrInvalidModelCard) {
+			t.Fatalf("%s: NewDeterministicAdapter err = %v, want ErrInvalidModelCard", tc.name, err)
+		}
+	}
+
+	// Trims whitespace from ModelID/Provider and works with omitted inv.ModelID.
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	det, err := NewDeterministicAdapter(DeterministicConfig{
+		ModelID:      "  m-det-trimmed  ",
+		Provider:     "  local-det  ",
+		Pricing:      Pricing{InputPerMillionUSD: 1.0, OutputPerMillionUSD: 2.0},
+		Clock:        func() time.Time { return now },
+		FallbackRule: &ScriptedRule{ReplyText: "ok"},
+	})
+	if err != nil {
+		t.Fatalf("NewDeterministicAdapter trimmed: %v", err)
+	}
+	inv := Invocation{Messages: []Message{{Role: "user", Content: "hi"}}}
+	rep, err := det.Invoke(context.Background(), inv)
+	if err != nil {
+		t.Fatalf("det.Invoke: %v", err)
+	}
+	if rep.ModelID != "m-det-trimmed" || rep.Provider != "local-det" {
+		t.Fatalf("got ModelID=%q Provider=%q, want trimmed values", rep.ModelID, rep.Provider)
+	}
+	if err := VerifyReplyDigests(inv, rep); err != nil {
+		t.Fatalf("VerifyReplyDigests: %v", err)
+	}
+}
+
+func TestComlinkRemoteAdapterOmittedModelIDAndCardPinning(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	auth := newTestAuthority(t, "issuer-rework")
+	peerID, peerCred := mintPeerIdentity(t, auth.motherID, "p")
+
+	card := makeSampleCard("m-comlink", auth.issuerID, 1, now, FailureDomain{
+		Provider:        "provider-comlink",
+		ServiceEndpoint: "https://127.0.0.1:0/invoke",
+		ModelFamily:     "family-remote",
+		HostCluster:     "cluster-remote",
+	}, &peerCred)
+	cardDig := CardDigest(card)
+
+	detInner, err := NewDeterministicAdapter(DeterministicConfig{
+		ModelID:      "m-comlink",
+		Provider:     "provider-comlink",
+		CardDigest:   cardDig,
+		Pricing:      card.Pricing,
+		Clock:        func() time.Time { return now },
+		FallbackRule: &ScriptedRule{ReplyText: "ok"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler, err := NewComlinkHTTPHandler(ComlinkHTTPHandlerConfig{
+		Inner:          detInner,
+		PeerIdentity:   peerID,
+		PeerCredential: peerCred,
+		ModelID:        "m-comlink",
+		Provider:       "provider-comlink",
+		CardDigest:     cardDig,
+		Pricing:        card.Pricing,
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	comlinkSrv := httptest.NewServer(handler)
+	defer comlinkSrv.Close()
+
+	oaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c1","model":"upstream","choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`))
+	}))
+	defer oaSrv.Close()
+
+	oaAdapter, err := NewOpenAICompatAdapter(OpenAICompatConfig{
+		BaseURL:    oaSrv.URL,
+		ModelID:    "m-comlink",
+		Provider:   "provider-comlink",
+		CardDigest: cardDig,
+		Pricing:    card.Pricing,
+		Clock:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	transport, err := NewLoopbackComlinkHTTPTransport(comlinkSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	comlinkAdapter, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		Provider:           "provider-comlink",
+		CardDigest:         cardDig,
+		ExpectedCredential: peerCred,
+		ComlinkMotherRoots: auth.roots,
+		Transport:          transport,
+		Pricing:            card.Pricing,
+		Clock:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Sibling parity when inv.ModelID is omitted: direct VerifyReplyDigests and cardless AuditedInvoker must pass.
+	omittedInv := Invocation{Messages: []Message{{Role: "user", Content: "hi"}}}
+	for _, tc := range []struct {
+		name    string
+		invoker ModelInvoker
+	}{
+		{"deterministic", detInner},
+		{"openai_compat", oaAdapter},
+		{"comlink_remote", comlinkAdapter},
+	} {
+		rep, err := tc.invoker.Invoke(context.Background(), omittedInv)
+		if err != nil {
+			t.Fatalf("%s direct Invoke(omitted ModelID): %v", tc.name, err)
+		}
+		if rep.ModelID != "m-comlink" {
+			t.Fatalf("%s rep.ModelID = %q, want m-comlink", tc.name, rep.ModelID)
+		}
+		if err := VerifyReplyDigests(omittedInv, rep); err != nil {
+			t.Fatalf("%s VerifyReplyDigests(omitted ModelID): %v", tc.name, err)
+		}
+
+		aud, err := NewAuditedInvoker(tc.invoker, nil, AuditPolicy{RequireAdapterAttestation: true}, WithAuditClock(func() time.Time { return now }))
+		if err != nil {
+			t.Fatal(err)
+		}
+		audRep, err := aud.Invoke(context.Background(), omittedInv)
+		if err != nil {
+			t.Fatalf("%s cardless AuditedInvoker.Invoke(omitted ModelID): %v", tc.name, err)
+		}
+		if err := VerifyReplyDigests(omittedInv, audRep); err != nil {
+			t.Fatalf("%s cardless AuditedInvoker VerifyReplyDigests: %v", tc.name, err)
+		}
+		if err := aud.VerifyLedger(); err != nil {
+			t.Fatalf("%s cardless AuditedInvoker VerifyLedger: %v", tc.name, err)
+		}
+	}
+
+	// ComlinkRemoteAdapter with omitted cfg.ModelID also preserves omitted inv.ModelID digest.
+	unpinnedModelAdapter, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		Provider:           "provider-comlink",
+		CardDigest:         cardDig,
+		ExpectedCredential: peerCred,
+		ComlinkMotherRoots: auth.roots,
+		Transport:          transport,
+		Clock:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpinnedRep, err := unpinnedModelAdapter.Invoke(context.Background(), omittedInv)
+	if err != nil {
+		t.Fatalf("unpinnedModelAdapter.Invoke: %v", err)
+	}
+	if err := VerifyReplyDigests(omittedInv, unpinnedRep); err != nil {
+		t.Fatalf("unpinnedModelAdapter VerifyReplyDigests: %v", err)
+	}
+
+	// ComlinkHTTPHandler.ServeHTTP enforces req.Invocation.ModelID against h.cfg.ModelID and req.ModelID.
+	unpinnedDetInner, err := NewDeterministicAdapter(DeterministicConfig{
+		Clock:        func() time.Time { return now },
+		FallbackRule: &ScriptedRule{ReplyText: "ok"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpinnedHandler, err := NewComlinkHTTPHandler(ComlinkHTTPHandlerConfig{
+		Inner:          unpinnedDetInner,
+		PeerIdentity:   peerID,
+		PeerCredential: peerCred,
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unpinnedSrv := httptest.NewServer(unpinnedHandler)
+	defer unpinnedSrv.Close()
+	unpinnedTransport, err := NewLoopbackComlinkHTTPTransport(unpinnedSrv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	badInv := Invocation{ModelID: "m-other", Messages: []Message{{Role: "user", Content: "hi"}}}
+	badInDig, err := InputDigest(badInv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handlerMismatchCases := []struct {
+		name      string
+		transport RemoteTransport
+		envModel  string
+	}{
+		{"req.Invocation.ModelID vs h.cfg.ModelID with empty req.ModelID", transport, ""},
+		{"req.Invocation.ModelID vs h.cfg.ModelID and req.ModelID", transport, "m-comlink"},
+		{"req.Invocation.ModelID vs req.ModelID with empty h.cfg.ModelID", unpinnedTransport, "m-comlink"},
+	}
+	for _, tc := range handlerMismatchCases {
+		_, err := tc.transport.InvokeRemote(context.Background(), RemoteInvocationEnvelope{
+			Schema:      ComlinkInvokeSchemaV1,
+			Nonce:       "nonce-mismatch-check",
+			IssuedAt:    now,
+			ModelID:     tc.envModel,
+			Invocation:  badInv,
+			InputDigest: badInDig,
+		})
+		if !errors.Is(err, ErrUpstreamHTTP) {
+			t.Fatalf("%s: InvokeRemote err = %v, want ErrUpstreamHTTP", tc.name, err)
+		}
+	}
+
+	// Fail-closed CardDigest pinning: stripping resp.CardDigest or resp.Reply.CardDigest (even with valid re-signature) must fail.
+	baseInv := Invocation{ModelID: "m-comlink", Messages: []Message{{Role: "user", Content: "hi"}}}
+	pinCases := []struct {
+		name    string
+		mutate  func(*RemoteReplyEnvelope)
+		wantErr error
+	}{
+		{
+			name: "strip envelope CardDigest",
+			mutate: func(env *RemoteReplyEnvelope) {
+				env.CardDigest = ""
+				env.Signature = ed25519.Sign(peerID.Signing, canonicalRemoteReplyBytes(*env))
+			},
+			wantErr: ErrInvalidRemotePeer,
+		},
+		{
+			name: "strip reply CardDigest and re-seal",
+			mutate: func(env *RemoteReplyEnvelope) {
+				env.Reply.CardDigest = ""
+				if err := ComputeReplyDigests(baseInv, &env.Reply); err != nil {
+					t.Fatal(err)
+				}
+				env.Signature = ed25519.Sign(peerID.Signing, canonicalRemoteReplyBytes(*env))
+			},
+			wantErr: ErrDigestMismatch,
+		},
+		{
+			name: "strip both CardDigests and re-seal",
+			mutate: func(env *RemoteReplyEnvelope) {
+				env.CardDigest = ""
+				env.Reply.CardDigest = ""
+				if err := ComputeReplyDigests(baseInv, &env.Reply); err != nil {
+					t.Fatal(err)
+				}
+				env.Signature = ed25519.Sign(peerID.Signing, canonicalRemoteReplyBytes(*env))
+			},
+			wantErr: ErrInvalidRemotePeer,
+		},
+		{
+			name: "wrong CardDigest and re-seal",
+			mutate: func(env *RemoteReplyEnvelope) {
+				env.CardDigest = "wrong-digest"
+				env.Reply.CardDigest = "wrong-digest"
+				if err := ComputeReplyDigests(baseInv, &env.Reply); err != nil {
+					t.Fatal(err)
+				}
+				env.Signature = ed25519.Sign(peerID.Signing, canonicalRemoteReplyBytes(*env))
+			},
+			wantErr: ErrInvalidRemotePeer,
+		},
+	}
+	for _, tc := range pinCases {
+		mutTransport := &fakeRemoteTransport{
+			fn: func(ctx context.Context, req RemoteInvocationEnvelope) (RemoteReplyEnvelope, error) {
+				env, err := transport.InvokeRemote(ctx, req)
+				if err != nil {
+					return env, err
+				}
+				tc.mutate(&env)
+				return env, nil
+			},
+		}
+		pinned, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+			ModelID:            "m-comlink",
+			Provider:           "provider-comlink",
+			CardDigest:         cardDig,
+			ExpectedCredential: peerCred,
+			ComlinkMotherRoots: auth.roots,
+			Transport:          mutTransport,
+			Clock:              func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pinned.Invoke(context.Background(), baseInv); !errors.Is(err, tc.wantErr) {
+			t.Fatalf("%s: Invoke err = %v, want %v", tc.name, err, tc.wantErr)
+		}
 	}
 }

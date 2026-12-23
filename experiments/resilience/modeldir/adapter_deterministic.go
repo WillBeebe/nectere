@@ -59,11 +59,16 @@ func NewDeterministicAdapter(cfg DeterministicConfig) (*DeterministicAdapter, er
 	if cfg.FallbackRule != nil && cfg.FallbackRule.SimulatedLatency < 0 {
 		return nil, fmt.Errorf("%w: fallback rule latency must be >= 0", ErrInvalidInvocation)
 	}
+	if err := cfg.Pricing.Validate(); err != nil {
+		return nil, err
+	}
 	clock := cfg.Clock
 	if clock == nil {
 		clock = time.Now
 	}
 	cp := cfg
+	cp.ModelID = strings.TrimSpace(cfg.ModelID)
+	cp.Provider = strings.TrimSpace(cfg.Provider)
 	cp.Rules = append([]ScriptedRule(nil), cfg.Rules...)
 	if cfg.FallbackRule != nil {
 		fb := *cfg.FallbackRule
