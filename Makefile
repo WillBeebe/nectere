@@ -247,13 +247,13 @@ dist-checksums:
 		fi > SHA256SUMS.tmp && mv SHA256SUMS.tmp SHA256SUMS
 
 verify-dist-platform:
-	python3 .github/scripts/verify-bundles.py "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-ci verify-bundles "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
 
 verify-dist-core:
-	python3 .github/scripts/verify-bundles.py --only core "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-ci verify-bundles --only core "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
 
 verify-dist-hosts:
-	python3 .github/scripts/verify-bundles.py --only hosts "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-ci verify-bundles --only hosts "$(DIST_DIR)" "$(TARGET_OS)" "$(TARGET_ARCH)"
 
 # Sequence requested host generators before Go compilation stages so tracked
 # generated directories are never rewritten concurrently with Go VCS stamping
@@ -277,7 +277,7 @@ verify-v2-extensions: export GOFLAGS := -mod=readonly
 verify-v2-extensions:
 	@test -d "$$NECTERE_EXT_CACHE" || { echo "Set NECTERE_EXT_CACHE to the reviewed v1/objects directory or a populated helper cache" >&2; exit 1; }
 	$(MAKE) version-check
-	python3 -B scripts/check-dependencies.py --mode static
+	GOCACHE=$(GOCACHE) go run ./cmd/depcheck --mode static
 	$(MAKE) codex-check cursor-check claude-check opencode-check agent-plugins-check doc-counts-check
 	GOCACHE=$(GOCACHE) go test -count=1 ./internal/swarm -run '^TestAgentInventory'
 	@set -eu; \
@@ -472,7 +472,7 @@ dist-codex: codex-agents dist-common-bins
 
 install-codex:
 	$(MAKE) dist-codex TARGET_OS=$$(go env GOOS) TARGET_ARCH=$$(go env GOARCH)
-	python3 scripts/install-codex.py "$(CODEX_DIST_STAGE)" "$(CODEX_PLUGIN_LINK)"
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-ci install-codex "$(CODEX_DIST_STAGE)" "$(CODEX_PLUGIN_LINK)"
 
 CURSOR_PLUGIN_LINK ?= $(if $(CURSOR_CONFIG_DIR),$(CURSOR_CONFIG_DIR)/plugins/local/cursor-nectere,$(HOME)/.cursor/plugins/local/cursor-nectere)
 CURSOR_DIST_STAGE := $(DIST_DIR)/staging/cursor-nectere
@@ -764,9 +764,9 @@ overlay-dev: build
 
 bump-version:
 	@test -n "$(VERSION)" || { echo "ERROR: VERSION is required (e.g. make bump-version VERSION=1.4.0)" >&2; exit 1; }
-	python3 scripts/bump-version.py --version "$(VERSION)"$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-ci bump-version --version "$(VERSION)"$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
 	$(MAKE) codex-agents cursor-agents claude-agents opencode-agents agent-plugins
-	python3 scripts/bump-version.py --check$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-ci bump-version --check$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
 
 version-check:
-	python3 scripts/bump-version.py --check$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-ci bump-version --check$(if $(OVERLAY_DIR), --overlay-dir "$(OVERLAY_DIR)")

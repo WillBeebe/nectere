@@ -1,0 +1,30 @@
+fari 2
+# Dependency verification release scope & approval gate policy for Nectere depcheck.
+
+decision release_scope
+    input major_version 0
+    input is_tag false
+    input extensions_mode ""
+
+    match major_version | is_tag | extensions_mode
+        >= 2 | true | _       -> grant "v2_release" because "v2+ tagged release requires full preflight and approval checks"
+        >= 2 | _    | "compat" -> grant "v2_preflight" because "v2 compat mode checks extensions and release readiness"
+        >= 2 | _    | _       -> grant "v2_basic" because "v2 non-tag check without extension compat mode"
+        _    | _    | _       -> grant "legacy_v1" because "pre-2.0 release scope"
+    end
+end
+
+decision approval_gate
+    input mode ""
+    input release_scope ""
+    input has_v2_approvals false
+
+    match mode | release_scope | has_v2_approvals
+        "static"      | _            | _     -> grant "allow" because "static verification mode checks manifests without live go builds or tags"
+        "offline"     | "v2_release" | false -> deny because "stable 2.0+ tagged release requires explicit 2.0.0 approval sign-off"
+        "clean-cache" | "v2_release" | false -> deny because "stable 2.0+ tagged release requires explicit 2.0.0 approval sign-off"
+        "full"        | "v2_release" | false -> deny because "stable 2.0+ tagged release requires explicit 2.0.0 approval sign-off"
+        "graph"       | "v2_release" | false -> deny because "2.0+ release graph verification requires explicit 2.0.0 approval sign-off"
+        _             | _            | _     -> grant "allow" because "approval gate satisfied for requested verification mode"
+    end
+end

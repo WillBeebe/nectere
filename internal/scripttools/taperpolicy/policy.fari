@@ -1,0 +1,67 @@
+fari 2
+# Taper v2 A/B promotion, KV cache break-even, model rank, and rule-of-three policies.
+
+decision promotion_verdict
+    input arm_complete false
+    input srm_detected false
+    input gen1_severe_drop false
+    input cost_regressed false
+    input gen1_within_keep false
+    input cost_saved_ok false
+
+    match arm_complete | srm_detected | gen1_severe_drop | cost_regressed | gen1_within_keep | cost_saved_ok
+        false | _    | _    | _    | _    | _    -> grant "INSUFFICIENT_DATA" because "minimum trials per arm not yet reached"
+        _     | true | _    | _    | _    | _    -> grant "TOSS" because "sample ratio mismatch (SRM p < 0.001) invalidates cohort comparison"
+        _     | _    | true | _    | _    | _    -> grant "TOSS" because "gen-1 acceptance drop exceeds max allowed threshold"
+        _     | _    | _    | true | _    | _    -> grant "TOSS" because "treatment cost regressed relative to control"
+        _     | _    | _    | _    | true | true -> grant "KEEP" because "cost savings meet target while gen-1 acceptance holds within tolerance"
+        _     | _    | _    | _    | _    | _    -> grant "TUNE" because "neither keep criteria nor toss triggers were hit; tune thresholds or collect more data"
+    end
+end
+
+decision cache_break_even_verdict
+    input is_escalation false
+    input has_savings false
+    input breaks_even false
+
+    match is_escalation | has_savings | breaks_even
+        true | _     | _    -> grant "escalation_never_blocked" because "upward escalation is never blocked by KV cache break-even gate"
+        _    | false | _    -> grant "no_expected_savings" because "no expected remaining savings to justify cache bust"
+        _    | true  | true -> grant "cache_break_even_passed" because "expected remaining call savings exceed cache rebuild cost"
+        _    | _     | _    -> grant "cache_bust_exceeds_expected_savings" because "estimated KV cache rebuild cost exceeds expected savings"
+    end
+end
+
+decision rule_of_three_status
+    input sample_count 0
+    input has_failures false
+
+    match has_failures | sample_count
+        true | _      -> grant "observed_failures" because "failures observed directly; binomial rate applies"
+        _    | >= 300 -> grant "supported_300_plus" because "zero failures at n>=300 supports <1% failure upper bound"
+        _    | >= 60  -> grant "warn_60_to_299" because "zero failures at 60<=n<300 supports <5% bound but cannot claim <1%"
+        _    | _      -> grant "insufficient_under_60" because "zero failures with n<60 cannot statistically support <5% claim"
+    end
+end
+
+decision model_rank_class
+    input explicit_rank 0
+    input descriptor ""
+
+    set opus_tokens "opus claude-opus"
+    set pro_sonnet_tokens "sonnet pro-next pro_next gemini-2.5-pro gemini-3-pro"
+    set flash_haiku_tokens "haiku flash-next flash_next gemini-2.5-flash gemini-3-flash flash_trust"
+    set lite_tokens "lite flash-lite flash_lite flash-lite-preview"
+
+    match explicit_rank | descriptor
+        == 4 | _                      -> grant "rank_4" because "explicit profile pricing rank 4 (opus)"
+        == 3 | _                      -> grant "rank_3" because "explicit profile pricing rank 3 (sonnet/pro)"
+        == 2 | _                      -> grant "rank_2" because "explicit profile pricing rank 2 (haiku/flash)"
+        == 1 | _                      -> grant "rank_1" because "explicit profile pricing rank 1 (lite)"
+        _    | contains opus_tokens        -> grant "rank_4" because "descriptor matches opus tier"
+        _    | contains pro_sonnet_tokens  -> grant "rank_3" because "descriptor matches sonnet/pro tier"
+        _    | contains lite_tokens        -> grant "rank_1" because "descriptor matches lite tier"
+        _    | contains flash_haiku_tokens -> grant "rank_2" because "descriptor matches haiku/flash tier"
+        _    | _                           -> grant "unknown" because "unrecognized model rank"
+    end
+end

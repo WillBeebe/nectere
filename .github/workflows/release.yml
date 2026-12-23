@@ -36,17 +36,17 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B scripts/bump-version.py --check
+          go run ./cmd/nectere-ci bump-version --check
           if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$(cat .runtime_version)" ]]; then
             echo "::error::The release tag must match the checked-in runtime version"
             exit 1
           fi
           go test -count=1 -run '^TestCheckedIn.*BundleInSync$' ./cmd/{codex,cursor,claude,opencode}-gen
-      - name: Verify deterministic Go test sharder unit tests
+      - name: Verify Go CI tooling and deterministic test sharder unit tests
         shell: bash
         run: |
           set -euo pipefail
-          python3 -B -m unittest discover -s .github/scripts -p 'test_*.py' -v
+          go test -count=1 ./internal/citools/... ./cmd/nectere-ci ./cmd/nectere-site
 
   test-swarm:
     name: Test internal/swarm (shard ${{ matrix.shard }}/6)
@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           run_pattern_file="$RUNNER_TEMP/shard-pattern.txt"
-          python3 -B .github/scripts/shard_go_tests.py tests \
+          go run ./cmd/nectere-ci shard tests \
             --pkg ./internal/swarm \
             --race \
             --shard "$SHARD_INDEX" \
@@ -125,7 +125,7 @@ jobs:
         run: |
           set -euo pipefail
           pkg_list="$RUNNER_TEMP/shard-packages.txt"
-          python3 -B .github/scripts/shard_go_tests.py packages \
+          go run ./cmd/nectere-ci shard packages \
             --exclude ./internal/swarm \
             --race \
             --shard "$SHARD_INDEX" \

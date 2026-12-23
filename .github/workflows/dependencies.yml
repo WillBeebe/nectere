@@ -14,8 +14,8 @@ on:
       - "extensions.lock.json"
       - "extensions/**"
       - "docs/dependencies.md"
-      - "scripts/check-dependencies.*"
-      - "scripts/dependency_versions.py"
+      - "cmd/depcheck/**"
+      - "internal/scripttools/depcheck/**"
       - ".github/workflows/dependencies.yml"
   schedule:
     # Weekly Monday review check for the release maintainer.
@@ -56,8 +56,15 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            claude/tui/go.sum
       - name: Run dependency checker unit tests
-        run: python3 -B scripts/check-dependencies.test.py
+        run: GOWORK=off go test -count=1 ./internal/scripttools/depcheck/... ./cmd/depcheck/...
       - name: Run static dependency & extension manifest checks
         env:
           COMPARE_BASE: ${{ inputs.compare_base || github.event.pull_request.base.sha || github.event.before }}
@@ -69,7 +76,7 @@ jobs:
             COMPARE_BASE=$(git describe --tags --abbrev=0 --match 'v*' || git rev-parse HEAD)
           fi
           base=$(git rev-parse --verify --end-of-options "${COMPARE_BASE}^{commit}")
-          python3 -B scripts/check-dependencies.py --mode static --compare-base "$base"
+          GOWORK=off go run ./cmd/depcheck --mode static --compare-base "$base"
 
   verify:
     strategy:
@@ -113,7 +120,7 @@ jobs:
             COMPARE_BASE=$(git describe --tags --abbrev=0 --match 'v*' || git rev-parse HEAD)
           fi
           base=$(git rev-parse --verify --end-of-options "${COMPARE_BASE}^{commit}")
-          python3 -B scripts/check-dependencies.py --mode "$MODE" --compare-base "$base" --out-dir "$RUNNER_TEMP/deps"
+          GOWORK=off go run ./cmd/depcheck --mode "$MODE" --compare-base "$base" --out-dir "$RUNNER_TEMP/deps"
           (cd "$RUNNER_TEMP/deps" && sha256sum --check --strict SHA256SUMS)
       - name: Summarize dependency changes
         if: always()

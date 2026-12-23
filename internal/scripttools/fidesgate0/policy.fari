@@ -1,0 +1,27 @@
+fari 2
+# Fides Gate-0 audit verdict and confidence bucket policy for Nectere fidesaudit.
+
+decision gate0_verdict
+    input has_eligible_cells false
+    input sparse_coverage false
+    input unstable_labels false
+
+    match has_eligible_cells | sparse_coverage | unstable_labels
+        false | _    | _    -> grant "INSUFFICIENT_DATA" because "no (hook, task_family) cells meet minimum sample attempts"
+        _     | true | _    -> grant "KILL_EARLY" because "held-out coverage below F1 kill threshold (0.30)"
+        _     | _    | true -> grant "KILL_EARLY" because "label flip rate exceeds F5 kill threshold (0.05)"
+        _     | _    | _    -> grant "PASS_TO_E_T08_1" because "all Gate-0 sparsity and label-stability checks passed"
+    end
+end
+
+decision confidence_bucket
+    input conf_bps 0
+
+    match conf_bps
+        <= 2500 -> grant "[0.00, 0.25]" because "first quartile confidence bucket"
+        <= 5000 -> grant "(0.25, 0.50]" because "second quartile confidence bucket"
+        <= 7500 -> grant "(0.50, 0.75]" because "third quartile confidence bucket"
+        <= 9000 -> grant "(0.75, 0.90]" because "fourth confidence bucket"
+        _       -> grant "(0.90, 1.00]" because "top decile confidence bucket"
+    end
+end

@@ -1,0 +1,137 @@
+fari 4
+# Exhaustive verification, installation, sharding, and site audit policies for Nectere CI tools.
+
+choice BundleHost
+    HostNectere
+    HostCodex
+    HostCursor
+    HostClaudeTar
+    HostClaudeMcpb
+    HostOpenCode
+    HostAgentPlugins
+end
+
+choice CommandRole
+    RoleStandard
+    RoleDagRunner
+    RoleExternal
+    RoleTUI
+end
+
+choice ModuleKind
+    ModNectereV2
+    ModNectereExt
+    ModClaudeTUI
+end
+
+choice MarketplaceState
+    MarketMissing
+    MarketMatches
+    MarketConflict
+end
+
+choice CodexInstallAction
+    ActionCopyOnly
+    ActionInitAndInstall
+    ActionRefreshInstall
+    ActionRejectConflict
+end
+
+choice SvgBannerStatus
+    SvgValid
+    SvgBadRootOrViewBox
+    SvgDuplicateID
+    SvgActiveContent
+    SvgUnsafeAttr
+    SvgPrivateOrExternalRef
+end
+
+choice TimingMode
+    TimingBoth
+    TimingNonRace
+    TimingRace
+end
+
+record BundlePolicy
+    needs_sidecar_runner : Bool
+    needs_bin_dag_runner : Bool
+    needs_tui            : Bool
+    checks_portable      : Bool
+    checks_codex_hooks   : Bool
+    checks_mcpb_manifest : Bool
+    checks_flat_agents   : Bool
+    agent_toml           : Bool
+end
+
+record CommandPolicy
+    module_kind        : ModuleKind
+    needs_pinned_deps  : Bool
+    needs_external_rev : Bool
+end
+
+record CodexInstallInput
+    copy_only : Bool
+    market    : MarketplaceState
+end
+
+record SvgCheckInput
+    valid_root_viewbox  : Bool
+    has_duplicate_id    : Bool
+    has_active_tag      : Bool
+    has_unsafe_attr     : Bool
+    has_private_ext_ref : Bool
+end
+
+record TimingModePlan
+    run_non_race : Bool
+    run_race     : Bool
+end
+
+decision resolve_bundle_policy(host: BundleHost) -> BundlePolicy ! {}
+    return match host
+        HostNectere      -> BundlePolicy { needs_sidecar_runner: true,  needs_bin_dag_runner: false, needs_tui: false, checks_portable: false, checks_codex_hooks: false, checks_mcpb_manifest: false, checks_flat_agents: false, agent_toml: false }
+        HostCodex        -> BundlePolicy { needs_sidecar_runner: false, needs_bin_dag_runner: true,  needs_tui: false, checks_portable: false, checks_codex_hooks: true,  checks_mcpb_manifest: false, checks_flat_agents: true,  agent_toml: true  }
+        HostCursor       -> BundlePolicy { needs_sidecar_runner: false, needs_bin_dag_runner: true,  needs_tui: false, checks_portable: false, checks_codex_hooks: false, checks_mcpb_manifest: false, checks_flat_agents: true,  agent_toml: false }
+        HostClaudeTar    -> BundlePolicy { needs_sidecar_runner: false, needs_bin_dag_runner: true,  needs_tui: true,  checks_portable: false, checks_codex_hooks: false, checks_mcpb_manifest: false, checks_flat_agents: true,  agent_toml: false }
+        HostClaudeMcpb   -> BundlePolicy { needs_sidecar_runner: false, needs_bin_dag_runner: true,  needs_tui: false, checks_portable: false, checks_codex_hooks: false, checks_mcpb_manifest: true,  checks_flat_agents: true,  agent_toml: false }
+        HostOpenCode     -> BundlePolicy { needs_sidecar_runner: false, needs_bin_dag_runner: true,  needs_tui: false, checks_portable: false, checks_codex_hooks: false, checks_mcpb_manifest: false, checks_flat_agents: true,  agent_toml: false }
+        HostAgentPlugins -> BundlePolicy { needs_sidecar_runner: false, needs_bin_dag_runner: true,  needs_tui: false, checks_portable: true,  checks_codex_hooks: false, checks_mcpb_manifest: false, checks_flat_agents: false, agent_toml: false }
+    end
+end
+
+decision resolve_command_policy(role: CommandRole) -> CommandPolicy ! {}
+    return match role
+        RoleStandard  -> CommandPolicy { module_kind: ModNectereV2,  needs_pinned_deps: false, needs_external_rev: false }
+        RoleDagRunner -> CommandPolicy { module_kind: ModNectereV2,  needs_pinned_deps: true,  needs_external_rev: false }
+        RoleExternal  -> CommandPolicy { module_kind: ModNectereExt, needs_pinned_deps: false, needs_external_rev: true  }
+        RoleTUI       -> CommandPolicy { module_kind: ModClaudeTUI,  needs_pinned_deps: false, needs_external_rev: false }
+    end
+end
+
+decision resolve_codex_install(in: CodexInstallInput) -> CodexInstallAction ! {}
+    return match in.copy_only | in.market
+        true  | _             -> ActionCopyOnly
+        false | MarketMissing -> ActionInitAndInstall
+        false | MarketMatches -> ActionRefreshInstall
+        false | MarketConflict -> ActionRejectConflict
+    end
+end
+
+decision judge_svg_banner(in: SvgCheckInput) -> SvgBannerStatus ! {}
+    return match in.valid_root_viewbox | in.has_duplicate_id | in.has_active_tag | in.has_unsafe_attr | in.has_private_ext_ref
+        false | _    | _    | _    | _    -> SvgBadRootOrViewBox
+        true  | true | _    | _    | _    -> SvgDuplicateID
+        true  | _    | true | _    | _    -> SvgActiveContent
+        true  | _    | _    | true | _    -> SvgUnsafeAttr
+        true  | _    | _    | _    | true -> SvgPrivateOrExternalRef
+        true  | false | false | false | false -> SvgValid
+    end
+end
+
+decision resolve_timing_mode(mode: TimingMode) -> TimingModePlan ! {}
+    return match mode
+        TimingBoth    -> TimingModePlan { run_non_race: true,  run_race: true  }
+        TimingNonRace -> TimingModePlan { run_non_race: true,  run_race: false }
+        TimingRace    -> TimingModePlan { run_non_race: false, run_race: true  }
+    end
+end
