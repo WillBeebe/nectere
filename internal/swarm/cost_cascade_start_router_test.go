@@ -383,7 +383,7 @@ func TestStartRouter_Phase2E1TreatmentVsControl(t *testing.T) {
 			p.StartRoutingEnabled = true
 		})
 	})
-	cfg := placement.LoadPhase2WindowPolicyConfig()
+	cfg := loadPhase2WindowPolicyConfig()
 	ctrlTask := findPhase2TaskForArm(t, cfg, f.id, "t_sr_ctrl", placement.Phase2WindowArmControl)
 	treatTask := findPhase2TaskForArm(t, cfg, f.id, "t_sr_treat", placement.Phase2WindowArmTreatment)
 	owned := []string{"internal/p1/a.go", "internal/p2/b.go", "internal/p3/c.go"}

@@ -280,7 +280,7 @@ func CollectAllowlistedRouteFlags(
 	taperMode, annealMode string,
 	shadowOn, paceOn, callBalOn, strictCF, startRoutingOn bool,
 ) RouteResolvedFlags {
-	p2Cfg := placement.LoadPhase2WindowPolicyConfig()
+	p2Cfg := loadPhase2WindowPolicyConfig()
 	return RouteResolvedFlags{
 		TaperMode:             strings.TrimSpace(taperMode),
 		AnnealingMode:         strings.TrimSpace(annealMode),
@@ -855,7 +855,7 @@ func (m *Manager) RecordRouteDecisionSnapshot(snap RouteDecisionSnapshot) string
 		decisionID = newRouteDecisionID(snap.EntryPoint, snap.CreatedAt)
 	}
 	snap.DecisionID = decisionID
-	p2Cfg := placement.LoadPhase2WindowPolicyConfig()
+	p2Cfg := loadPhase2WindowPolicyConfig()
 	shadowOn := EffectiveShadowWindowPolicy(p2Cfg, ShadowWindowPolicyEnabled())
 	if p2Cfg.Mode != placement.Phase2WindowModeOff && strings.TrimSpace(snap.ResolvedFlags.Phase2ExperimentID) == "" {
 		p2Exp := m.resolvePhase2ExposureWithConfig(p2Cfg, ShadowWindowPolicyEnabled(), snap.SwarmID, snap.TaskName)
@@ -898,7 +898,7 @@ func RecordRouteDecisionSnapshotToStore(ctx context.Context, st *decisions.Store
 		decisionID = newRouteDecisionID(snap.EntryPoint, snap.CreatedAt)
 	}
 	snap.DecisionID = decisionID
-	p2Cfg := placement.LoadPhase2WindowPolicyConfig()
+	p2Cfg := loadPhase2WindowPolicyConfig()
 	shadowOn := EffectiveShadowWindowPolicy(p2Cfg, ShadowWindowPolicyEnabled())
 	if p2Cfg.Mode != placement.Phase2WindowModeOff && strings.TrimSpace(snap.ResolvedFlags.Phase2ExperimentID) == "" {
 		var mNil *Manager

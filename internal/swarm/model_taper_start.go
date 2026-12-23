@@ -752,7 +752,7 @@ func (c *dynamicModelController) resolveApplicablePreparedStartLocked(
 		return nil, nil, nil, 0, false
 	}
 	if c.mgr.isPhase2PreparedE1Locked(ls.aggregate.SwarmID(), rec.Name, normAssignee, rec.Generation) &&
-		placement.LoadPhase2WindowPolicyConfig().Mode != placement.Phase2WindowModeCanary {
+		loadPhase2WindowPolicyConfig().Mode != placement.Phase2WindowModeCanary {
 		return nil, nil, nil, 0, false
 	}
 

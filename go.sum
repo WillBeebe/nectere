@@ -10,8 +10,8 @@ github.com/WillBeebe/eventum v0.1.1 h1:HO78M31CT9m1isXhX/2jB5+tDRHVrAszuG+wln25X
 github.com/WillBeebe/eventum v0.1.1/go.mod h1:1KW7p9IVloBhfyN8RoSqeVJHCqr6FWVyPSoe4C0dbmA=
 github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea h1:bzYqRyCceshDSKrlBXo5zAjOjZX+4PDrw7krfI8u2lc=
 github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea/go.mod h1:JKr+G17zHJnKh/2QgMzLgXZzB5+HQron/HIQHDCv1lY=
-github.com/WillBeebe/fari/wire v0.0.0-20261222183225-56c6a7a8bbb2 h1:RARB3KweWPgAgWCDmnNY0/jQCB2tF1/WfGW/GCv4iG4=
-github.com/WillBeebe/fari/wire v0.0.0-20261222183225-56c6a7a8bbb2/go.mod h1:hE32/XLUPPYP0sz+V3yTOlc4DESM2O0VEGo4ap8x5lw=
+github.com/WillBeebe/fari/wire v0.0.0-20261223010157-3c7ceace12a8 h1:rQRyCIVNJX/6/A109S5QicG0MsHcJ+rptYLfOoz8JCE=
+github.com/WillBeebe/fari/wire v0.0.0-20261223010157-3c7ceace12a8/go.mod h1:hE32/XLUPPYP0sz+V3yTOlc4DESM2O0VEGo4ap8x5lw=
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b h1:VtH4AwnlJt2JGytFgcefWlINwpRdfreAOOk0ACldYEI=
 github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b/go.mod h1:clRXgVVqr2Lj3qxqVHNawm1IVxPmW+lLBWF03X1IQU0=
 github.com/WillBeebe/instantia v0.1.0 h1:yBl+IAfYJFRf4NBKWPtxroackDu5p+OjkVtrNFyxq/s=

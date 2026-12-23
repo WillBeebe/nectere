@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -9,6 +10,11 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
+
+// Read the environment at the routing boundary so placement stays pure.
+func loadPhase2WindowPolicyConfig() placement.Phase2WindowPolicyConfig {
+	return placement.LoadPhase2WindowPolicyConfigWithLookup(os.Getenv)
+}
 
 // Phase2WindowExposure captures the resolved Phase 2 E0/E1 policy and sticky arm
 // at a routing boundary. Pointer-containing fields precede scalar fields for GC efficiency.
@@ -83,7 +89,7 @@ func EffectiveShadowWindowPolicy(cfg placement.Phase2WindowPolicyConfig, shadowE
 // boundary call (supporting instant rollback when NECTERE_PHASE2_WINDOW_POLICY_MODE=off)
 // and persists sticky rootSwarmID:taskName arm assignments across retries and rework.
 func (m *Manager) ResolvePhase2Exposure(rootSwarmID, taskName string) Phase2WindowExposure {
-	cfg := placement.LoadPhase2WindowPolicyConfig()
+	cfg := loadPhase2WindowPolicyConfig()
 	return m.resolvePhase2ExposureWithConfig(cfg, ShadowWindowPolicyEnabled(), rootSwarmID, taskName)
 }
 

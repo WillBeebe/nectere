@@ -57,17 +57,22 @@ func (*offlineRecheckModel) GetCascadeTrajectory(_ context.Context, id string) (
 }
 
 func TestRecheckThroughSidecar(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
-	defer cancel()
 	root := repoRoot(t)
 	work := t.TempDir()
 	cli := filepath.Join(work, "dag-ctl")
-	build := exec.CommandContext(ctx, "go", "build", "-o", cli, "./cmd/dag-ctl")
+	// A cold non-race CLI build cannot reuse the race detector's object cache.
+	// Bound it separately so compilation cannot exhaust the sidecar deadline.
+	buildCtx, cancelBuild := context.WithTimeout(t.Context(), 2*time.Minute)
+	build := exec.CommandContext(buildCtx, "go", "build", "-o", cli, "./cmd/dag-ctl")
 	build.Dir = root
-	if out, err := build.CombinedOutput(); err != nil {
+	out, err := build.CombinedOutput()
+	cancelBuild()
+	if err != nil {
 		t.Fatalf("build dag-ctl: %v\n%s", err, out)
 	}
 
+	ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+	defer cancel()
 	now := time.Now().UTC()
 	graphPath, config := makeRecheckGraph(t, work, now)
 	reviseSource(t, graphPath, now)
