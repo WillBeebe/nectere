@@ -16,7 +16,7 @@ const eventumProbeRPCTimeout = 3 * time.Second
 // ProbeSilentReviewResult summarizes the outcome of a single bounded,
 // deduplicated Eventum silence probe against a pending review slot.
 type ProbeSilentReviewResult struct {
-	Action       string    // "noop_not_pending" | "running_ok" | "confirmed_loss" | "quota_waiting" | "rewoken" | "skipped_remote" | "ls_error"
+	Action       string // "noop_not_pending" | "running_ok" | "confirmed_loss" | "quota_waiting" | "rewoken" | "redispatched_remote" | "skipped_remote" | "unknown_remote_status" | "ls_error"
 	Reviewer     string
 	QuotaResetAt time.Time
 }
@@ -82,6 +82,9 @@ func resolvePendingProbeTargetLocked(
 		for _, sl := range rec.ReviewSlotState.Slots {
 			if sl.SlotID == slotID {
 				if epoch > 0 && sl.CurrentEpoch != epoch {
+					return probeSlotTarget{reviewer: target}, "noop_not_pending"
+				}
+				if target != "" && sl.CurrentMember != "" && target != sl.CurrentMember {
 					return probeSlotTarget{reviewer: target}, "noop_not_pending"
 				}
 				if sl.CurrentMember != "" {
@@ -156,6 +159,11 @@ func (m *Manager) ProbeSilentReviewSlot(
 	}
 	if err := m.rlockHydrated(ls); err != nil {
 		return ProbeSilentReviewResult{Action: "noop_not_pending"}, nil
+	}
+	if memberRequiresRemoteComlinkHandlingLocked(ls, slotID, reviewerName, ls.aggregate.Task(sanitizeName(taskName))) {
+		cand := resolveRemoteComlinkProbeLocked(m, ls, swarmID, taskName, slotID, reviewerName, generation, epoch)
+		ls.mu.RUnlock()
+		return m.probeRemoteComlinkReviewSlot(ctx, ls, cand, probeID)
 	}
 	info, skipAction := resolvePendingProbeTargetLocked(ls, taskName, slotID, reviewerName, generation, epoch)
 	ls.mu.RUnlock()
