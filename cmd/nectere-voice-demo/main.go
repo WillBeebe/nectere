@@ -14,6 +14,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/server"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/voicegraph"
 )
 
 func main() {
@@ -81,6 +82,15 @@ func main() {
 		defer cancel()
 		_ = httpSrv.Shutdown(ctx)
 	}()
+
+	if ada := voicegraph.NewAdaClient(voicegraph.AdaConfig{}); ada.IsLocalSTT() {
+		go func() {
+			t0 := time.Now()
+			if err := ada.WarmLocalSTT(context.Background()); err == nil {
+				log.Printf("local STT warmed (%s) in %dms", ada.AudioBaseURL(), time.Since(t0).Milliseconds())
+			}
+		}()
+	}
 
 	log.Printf("Fari 4 Voice-Graph Demo live at http://%s/voice", *addr)
 	if err := httpSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {

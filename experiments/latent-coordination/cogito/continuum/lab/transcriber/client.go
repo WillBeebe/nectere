@@ -60,10 +60,14 @@ func New(endpoint, token, model string) (*Client, error) {
 	if u.Scheme != "https" && !(u.Scheme == "http" && local) {
 		return nil, errConfig
 	}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.MaxIdleConnsPerHost = 8
+	tr.DisableCompression = true
 	return &Client{
 		endpoint: endpoint, token: token, model: model,
 		http: &http.Client{
-			Timeout: 15 * time.Second,
+			Timeout:   15 * time.Second,
+			Transport: tr,
 			CheckRedirect: func(*http.Request, []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
@@ -84,7 +88,14 @@ func (c *Client) Transcribe(ctx context.Context, pcm []byte) (string, error) {
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if len(bytes.Trim(pcm, "\x00")) == 0 {
+	silent := true
+	for _, b := range pcm {
+		if b != 0 {
+			silent = false
+			break
+		}
+	}
+	if silent {
 		return "", nil
 	}
 	var body bytes.Buffer

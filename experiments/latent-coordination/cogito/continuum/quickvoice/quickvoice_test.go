@@ -62,7 +62,7 @@ func TestSynthesis(t *testing.T) {
 	bySpeaker := map[string][]byte{}
 	var elapsed []time.Duration
 	for round := range 4 {
-		for _, mind := range []string{"atlas", "lumen", "nova"} {
+		for _, mind := range []string{"atlas", "lumen", "nova", "orion", "vega", "lyra", "cyrus", "echo", "solis", "kepler", "mira", "zenith"} {
 			phrase := []string{"Your keys are in the green bag.", "Your keys are in the green bag.", "I don't know that yet.", "Sam took the green bag to the station."}[round]
 			start := time.Now()
 			b, err := Speak(context.Background(), phrase, mind)
