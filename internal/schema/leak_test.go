@@ -64,8 +64,8 @@ var (
 // publicVocabularyAllowlist is the complete list of places where a dictionary
 // word that collides with an internal codename is legitimate public
 // vocabulary: the periodic-table graph background themes (krypton, hydrogen,
-// neon, titanium, argon), the Bohr-model logo artwork, and the orbital
-// "electron" animation helper.
+// neon, titanium, argon), the Bohr-model logo artwork, the orbital
+// "electron" animation helper, and the public Kokoro voice name "bm_fable".
 //
 // Entries are file -> word -> exact number of lines mentioning that word. The
 // count is pinned on purpose: a new mention in an allowlisted file fails
@@ -74,6 +74,8 @@ var (
 // Codenames used in a model context (effort suffix, model-family prefix or
 // MODEL_* enum) are reported as internal_model_codename even in these files.
 var publicVocabularyAllowlist = map[string]map[string]int{
+	"experiments/latent-coordination/cogito/continuum/voice/train_silence.py": {"fable": 1},
+
 	"internal/mcp/executor.go":                    {"hydrogen": 1, "neon": 1},
 	"internal/mcp/mcp_apps_test.go":               {"hydrogen": 2},
 	"internal/mcp/prefs.go":                       {"hydrogen": 6, "neon": 6},
