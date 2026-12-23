@@ -148,8 +148,8 @@ func (v *ShadowParityVerifier) Report() ShadowParityReport {
 }
 
 // reconcileLookupWithMaterLocked routes TurnLoop's ambiguous OutboxDispatched
-// recovery decision through mater/effect.Recover and shadow-verifies parity
-// via mater/effect.Compare before persisting any outcome or permitting retry.
+// recovery decision through mater/effect.Recover. Parity checks stay off the
+// execution path: only Mater authorizes a retry after a proven absence.
 func (s *Service) reconcileLookupWithMaterLocked(
 	ctx context.Context,
 	dec CommittedDecision,
@@ -167,13 +167,7 @@ func (s *Service) reconcileLookupWithMaterLocked(
 		DurableDeduplication: false,
 	}
 	lookup := MapLookupToMaterEffect(lookedUp, found, lookupErr)
-	disposition := ClassifyTurnLoopRecovery(lookup, replay)
-	if cmp := CompareTurnLoopLookupParity(lookedUp, found, lookupErr, replay, "turnloop_reconcile"); !cmp.Match {
-		// Fail closed on any shadow parity disagreement.
-		disposition = effect.Hold
-	}
-
-	switch disposition {
+	switch effect.Recover(lookup, replay) {
 	case effect.RetrySame:
 		// Authoritatively proven absent: fall through to live revision,
 		// authority, and precondition verification before re-dispatching.
@@ -265,6 +259,7 @@ func DecideTurnLoopRecovery(snap TurnLoopRecoverySnapshot) (TurnLoopRecoveryPlan
 type MaterAdapterStats struct {
 	OwnerEpoch          uint64
 	Revision            uint64
+	PassesStarted       int // Includes empty reads and failed attempts.
 	PassesCommitted     int
 	DecisionsReconciled int
 	ActionsReconciledID int
@@ -380,6 +375,7 @@ func (h *materRecoveryHost) Next(ctx context.Context, owner mater.Owner, limits 
 		h.mu.Unlock()
 		return zero, false, errors.New("turnloop/mater: stale owner")
 	}
+	h.stats.PassesStarted++
 	rev := h.revision
 	step := h.step + 1
 	h.mu.Unlock()
