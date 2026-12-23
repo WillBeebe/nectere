@@ -1,0 +1,605 @@
+package modeldir
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestReplayAdapter(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	inv := Invocation{
+		ModelID:      "m-replay",
+		SystemPrompt: "Be exact.",
+		Messages:     []Message{{Role: "user", Content: "ping"}},
+	}
+	rec, err := NewReplayRecord(inv, AttestedReply{
+		Provider:     "p-replay",
+		Text:         "pong",
+		FinishReason: "stop",
+		Usage:        TokenUsage{InputTokens: 3, OutputTokens: 1, TotalTokens: 4},
+		IssuedAt:     now,
+	}, "card-digest-1")
+	if err != nil {
+		t.Fatalf("NewReplayRecord: %v", err)
+	}
+
+	archBytes, err := json.Marshal(ReplayArchive{
+		Schema:  ReplayArchiveSchemaV1,
+		Records: []ReplayRecord{rec},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	adapter, err := NewReplayAdapterFromJSON(archBytes, "card-digest-1")
+	if err != nil {
+		t.Fatalf("NewReplayAdapterFromJSON: %v", err)
+	}
+
+	got, err := adapter.Invoke(context.Background(), inv)
+	if err != nil {
+		t.Fatalf("ReplayAdapter.Invoke hit failed: %v", err)
+	}
+	if got.Text != "pong" || got.Adapter != "replay" {
+		t.Fatalf("unexpected replay reply: %+v", got)
+	}
+	if err := VerifyReplyDigests(inv, got); err != nil {
+		t.Fatalf("VerifyReplyDigests: %v", err)
+	}
+
+	// Miss on modified prompt fails closed.
+	missInv := inv.Clone()
+	missInv.Messages[0].Content = "pong?"
+	if _, err := adapter.Invoke(context.Background(), missInv); !errors.Is(err, ErrReplayMiss) {
+		t.Fatalf("miss err = %v, want ErrReplayMiss", err)
+	}
+
+	// Model ID mismatch fails closed.
+	wrongModel := inv.Clone()
+	wrongModel.ModelID = "m-other"
+	if _, err := adapter.Invoke(context.Background(), wrongModel); !errors.Is(err, ErrReplayMiss) {
+		t.Fatalf("different ModelID changes InputDigest -> want ErrReplayMiss, got %v", err)
+	}
+	// Empty ModelID invokes matching record by digest only if ModelID empty; wrong card digest fails at load or invoke.
+	if _, err := NewReplayAdapterFromJSON(archBytes, "wrong-card-digest"); !errors.Is(err, ErrReplayMismatch) {
+		t.Fatalf("wrong card digest err = %v, want ErrReplayMismatch", err)
+	}
+
+	// Tampered archive reply text fails closed.
+	tampered := rec
+	tampered.Reply.Text = "forged"
+	if _, err := NewReplayAdapter(tampered); !errors.Is(err, ErrDigestMismatch) {
+		t.Fatalf("tampered archive err = %v, want ErrDigestMismatch", err)
+	}
+}
+
+func TestDeterministicAdapter(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	det, err := NewDeterministicAdapter(DeterministicConfig{
+		ModelID:  "m-det",
+		Provider: "local-det",
+		Pricing:  Pricing{InputPerMillionUSD: 10, OutputPerMillionUSD: 20},
+		Clock:    func() time.Time { return now },
+		Rules: []ScriptedRule{
+			{
+				Name:      "fault",
+				Contains:  "trigger-fault",
+				Err:       ErrSimulatedFault,
+			},
+			{
+				Name:             "slow",
+				Contains:         "slow",
+				ReplyText:        "slow-ok",
+				SimulatedLatency: 80 * time.Millisecond,
+			},
+			{
+				Name:           "json-rule",
+				Contains:       "json",
+				ReplyText:      `{"answer":42}`,
+				StructuredJSON: json.RawMessage(`{"answer":42}`),
+			},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rule hit with attested digests.
+	rep, err := det.Invoke(context.Background(), Invocation{
+		ModelID:  "m-det",
+		Messages: []Message{{Role: "user", Content: "return json please"}},
+	})
+	if err != nil {
+		t.Fatalf("Invoke(json): %v", err)
+	}
+	if rep.Adapter != "deterministic" || rep.Text != `{"answer":42}` || rep.Usage.EstimatedCostUSD <= 0 {
+		t.Fatalf("unexpected deterministic reply: %+v", rep)
+	}
+	if err := VerifyReplyDigests(Invocation{ModelID: "m-det", Messages: []Message{{Role: "user", Content: "return json please"}}}, rep); err != nil {
+		t.Fatalf("VerifyReplyDigests: %v", err)
+	}
+
+	// Fault injection rule returns injected error.
+	if _, err := det.Invoke(context.Background(), Invocation{
+		ModelID:  "m-det",
+		Messages: []Message{{Role: "user", Content: "trigger-fault"}},
+	}); !errors.Is(err, ErrSimulatedFault) {
+		t.Fatalf("fault rule err = %v, want ErrSimulatedFault", err)
+	}
+
+	// Latency interrupted by context cancellation.
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Millisecond)
+	defer cancel()
+	if _, err := det.Invoke(ctx, Invocation{
+		ModelID:  "m-det",
+		Messages: []Message{{Role: "user", Content: "slow"}},
+	}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("slow rule cancel err = %v, want context.DeadlineExceeded", err)
+	}
+
+	// Unmatched rule fails closed.
+	if _, err := det.Invoke(context.Background(), Invocation{
+		ModelID:  "m-det",
+		Messages: []Message{{Role: "user", Content: "unmatched"}},
+	}); !errors.Is(err, ErrNoMatchingRule) {
+		t.Fatalf("unmatched rule err = %v, want ErrNoMatchingRule", err)
+	}
+}
+
+func TestOpenAICompatAdapter(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	var mode string
+	var gotAuth, gotCustomHeader, gotPath string
+	var gotReqBody []byte
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotAuth = r.Header.Get("Authorization")
+		gotCustomHeader = r.Header.Get("X-Custom")
+		gotReqBody, _ = io.ReadAll(r.Body)
+
+		w.Header().Set("Content-Type", "application/json")
+		switch mode {
+		case "valid-json":
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-1","model":"upstream-slug","choices":[{"index":0,"message":{"role":"assistant","content":"{\"verdict\":\"pass\",\"score\":99}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":10,"total_tokens":30}}`))
+		case "bad-schema":
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-2","model":"upstream-slug","choices":[{"index":0,"message":{"role":"assistant","content":"{\"verdict\":\"invalid\",\"extra\":1}"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+		case "oversized":
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-3","choices":[{"message":{"content":"` + strings.Repeat("a", 512) + `"}}]}`))
+		case "empty-choices":
+			_, _ = w.Write([]byte(`{"id":"chatcmpl-4","choices":[]}`))
+		case "http-500":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"error":{"message":"upstream down"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	adapter, err := NewOpenAICompatAdapter(OpenAICompatConfig{
+		BaseURL:          srv.URL,
+		ModelID:          "m-openai",
+		RemoteModelName:  "upstream-slug",
+		Provider:         "provider-openai",
+		CardDigest:       "card-digest-oa",
+		APIKey:           "super-secret-api-key",
+		Pricing:          Pricing{InputPerMillionUSD: 2.0, OutputPerMillionUSD: 6.0},
+		MaxRequestBytes:  4096,
+		MaxResponseBytes: 384,
+		Headers:          map[string]string{"X-Custom": "yes"},
+		Clock:            func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	schema := json.RawMessage(`{
+		"type":"object",
+		"required":["verdict","score"],
+		"properties":{
+			"verdict":{"type":"string","enum":["pass","fail"]},
+			"score":{"type":"integer","minimum":0,"maximum":100}
+		},
+		"additionalProperties":false
+	}`)
+	inv := Invocation{
+		ModelID:        "m-openai",
+		SystemPrompt:   "Audit input.",
+		ResponseSchema: schema,
+		Messages: []Message{
+			{
+				Role:    "user",
+				Content: "evaluate",
+				Media:   []MediaInput{{Kind: "image", MIMEType: "image/png", Data: []byte{1, 2, 3}}},
+			},
+		},
+	}
+
+	mode = "valid-json"
+	rep, err := adapter.Invoke(context.Background(), inv)
+	if err != nil {
+		t.Fatalf("OpenAICompatAdapter valid-json err: %v", err)
+	}
+	if gotPath != "/v1/chat/completions" || gotAuth != "Bearer super-secret-api-key" || gotCustomHeader != "yes" {
+		t.Fatalf("unexpected HTTP request metadata: path=%q auth=%q custom=%q", gotPath, gotAuth, gotCustomHeader)
+	}
+	if !strings.Contains(string(gotReqBody), `"type":"json_schema"`) || !strings.Contains(string(gotReqBody), `"model":"upstream-slug"`) {
+		t.Fatalf("unexpected request body: %s", gotReqBody)
+	}
+	if rep.Adapter != "openai_compat" || rep.Usage.Total() != 30 || len(rep.StructuredJSON) == 0 {
+		t.Fatalf("unexpected OpenAI reply: %+v", rep)
+	}
+	if err := VerifyReplyDigests(inv, rep); err != nil {
+		t.Fatalf("VerifyReplyDigests: %v", err)
+	}
+
+	// Schema failure fails closed.
+	mode = "bad-schema"
+	if _, err := adapter.Invoke(context.Background(), inv); !errors.Is(err, ErrSchemaValidation) {
+		t.Fatalf("bad-schema err = %v, want ErrSchemaValidation", err)
+	}
+
+	// Oversized response fails closed.
+	mode = "oversized"
+	if _, err := adapter.Invoke(context.Background(), inv); !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("oversized err = %v, want ErrResponseTooLarge", err)
+	}
+
+	// Empty choices fails closed.
+	mode = "empty-choices"
+	if _, err := adapter.Invoke(context.Background(), inv); !errors.Is(err, ErrInvalidReply) {
+		t.Fatalf("empty-choices err = %v, want ErrInvalidReply", err)
+	}
+
+	// Upstream 500 fails closed without leaking APIKey.
+	mode = "http-500"
+	_, err = adapter.Invoke(context.Background(), inv)
+	if !errors.Is(err, ErrUpstreamHTTP) || strings.Contains(err.Error(), "super-secret-api-key") {
+		t.Fatalf("http-500 err = %v (must wrap ErrUpstreamHTTP without secret)", err)
+	}
+
+	// Request byte cap enforced before HTTP call.
+	bigInv := inv.Clone()
+	bigInv.Messages[0].Content = strings.Repeat("x", 5000)
+	if _, err := adapter.Invoke(context.Background(), bigInv); !errors.Is(err, ErrRequestTooLarge) {
+		t.Fatalf("oversized request err = %v, want ErrRequestTooLarge", err)
+	}
+}
+
+type fakeRemoteTransport struct {
+	fn func(context.Context, RemoteInvocationEnvelope) (RemoteReplyEnvelope, error)
+}
+
+func (f *fakeRemoteTransport) InvokeRemote(ctx context.Context, req RemoteInvocationEnvelope) (RemoteReplyEnvelope, error) {
+	return f.fn(ctx, req)
+}
+
+func TestComlinkRemoteAdapterLoopbackAndVerification(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	auth := newTestAuthority(t, "issuer-comlink")
+	peerID, peerCred := mintPeerIdentity(t, auth.motherID, "p")
+	callerID, callerCred := mintPeerIdentity(t, auth.motherID, "c")
+	otherPeerID, otherPeerCred := mintPeerIdentity(t, auth.motherID, "x")
+
+	card := makeSampleCard("m-comlink", auth.issuerID, 1, now, FailureDomain{
+		Provider:        "provider-comlink",
+		ServiceEndpoint: "https://127.0.0.1:0/invoke",
+		ModelFamily:     "family-remote",
+		HostCluster:     "cluster-remote",
+	}, &peerCred)
+	cardDig := CardDigest(card)
+
+	detInner, err := NewDeterministicAdapter(DeterministicConfig{
+		ModelID:    "m-comlink",
+		Provider:   "provider-comlink",
+		CardDigest: cardDig,
+		Clock:      func() time.Time { return now },
+		Rules: []ScriptedRule{
+			{ReplyText: "verified-remote-reply"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	handler, err := NewComlinkHTTPHandler(ComlinkHTTPHandlerConfig{
+		Inner:                detInner,
+		PeerIdentity:         peerID,
+		PeerCredential:       peerCred,
+		ModelID:              "m-comlink",
+		CardDigest:           cardDig,
+		Pricing:              card.Pricing,
+		RequireSignedRequest: true,
+		AllowedCallerRoots:   auth.roots,
+		AllowedCallerNumbers: []string{callerCred.Number},
+		Clock:                func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewComlinkHTTPHandler: %v", err)
+	}
+
+	srv := httptest.NewServer(handler)
+	defer srv.Close()
+
+	// Non-loopback URL must fail closed on NewLoopbackComlinkHTTPTransport.
+	if _, err := NewLoopbackComlinkHTTPTransport("https://remote.example.com/invoke"); !errors.Is(err, ErrNonLoopbackEndpoint) {
+		t.Fatalf("non-loopback err = %v, want ErrNonLoopbackEndpoint", err)
+	}
+
+	transport, err := NewLoopbackComlinkHTTPTransport(srv.URL)
+	if err != nil {
+		t.Fatalf("NewLoopbackComlinkHTTPTransport: %v", err)
+	}
+
+	remoteAdapter, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		Provider:           "provider-comlink",
+		CardDigest:         cardDig,
+		ExpectedCredential: peerCred,
+		ComlinkMotherRoots: auth.roots,
+		CallerIdentity:     &callerID,
+		CallerCredential:   &callerCred,
+		Transport:          transport,
+		Pricing:            card.Pricing,
+		MaxReplySkew:       time.Minute,
+		Clock:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewComlinkRemoteAdapter: %v", err)
+	}
+
+	inv := Invocation{
+		ModelID:  "m-comlink",
+		Messages: []Message{{Role: "user", Content: "hello peer"}},
+	}
+	rep, err := remoteAdapter.Invoke(context.Background(), inv)
+	if err != nil {
+		t.Fatalf("ComlinkRemoteAdapter loopback Invoke failed: %v", err)
+	}
+	if rep.Adapter != "comlink_remote" || rep.PeerNumber != peerCred.Number || len(rep.PeerSignature) != ed25519.SignatureSize {
+		t.Fatalf("unexpected remote reply metadata: %+v", rep)
+	}
+	if err := VerifyReplyDigests(inv, rep); err != nil {
+		t.Fatalf("VerifyReplyDigests: %v", err)
+	}
+
+	// Un-allowlisted caller rejected by handler (HTTP 403 -> ErrUpstreamHTTP).
+	badCallerAdapter, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		ExpectedCredential: peerCred,
+		CallerIdentity:     &otherPeerID,
+		CallerCredential:   &otherPeerCred,
+		Transport:          transport,
+		Clock:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := badCallerAdapter.Invoke(context.Background(), inv); !errors.Is(err, ErrUpstreamHTTP) {
+		t.Fatalf("un-allowlisted caller err = %v, want ErrUpstreamHTTP", err)
+	}
+
+	// Adversarial transport tampering tests:
+	// 1) Peer impersonation (valid Mother-minted credential for wrong peer number).
+	impersonatedTransport := &fakeRemoteTransport{
+		fn: func(ctx context.Context, req RemoteInvocationEnvelope) (RemoteReplyEnvelope, error) {
+			env, err := transport.InvokeRemote(ctx, req)
+			if err != nil {
+				return env, err
+			}
+			env.PeerCredential = otherPeerCred
+			env.Reply.PeerNumber = otherPeerCred.Number
+			env.Signature = ed25519.Sign(otherPeerID.Signing, canonicalRemoteReplyBytes(env))
+			return env, nil
+		},
+	}
+	impAdapter, _ := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		ExpectedCredential: peerCred,
+		CallerIdentity:     &callerID,
+		CallerCredential:   &callerCred,
+		Transport:          impersonatedTransport,
+		Clock:              func() time.Time { return now },
+	})
+	if _, err := impAdapter.Invoke(context.Background(), inv); !errors.Is(err, ErrInvalidRemotePeer) {
+		t.Fatalf("peer impersonation err = %v, want ErrInvalidRemotePeer", err)
+	}
+
+	// 2) Replayed/wrong Nonce fails closed.
+	replayNonceTransport := &fakeRemoteTransport{
+		fn: func(ctx context.Context, req RemoteInvocationEnvelope) (RemoteReplyEnvelope, error) {
+			env, err := transport.InvokeRemote(ctx, req)
+			if err != nil {
+				return env, err
+			}
+			env.Nonce = "stale-nonce"
+			return env, nil
+		},
+	}
+	nonceAdapter, _ := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		ExpectedCredential: peerCred,
+		CallerIdentity:     &callerID,
+		CallerCredential:   &callerCred,
+		Transport:          replayNonceTransport,
+		Clock:              func() time.Time { return now },
+	})
+	if _, err := nonceAdapter.Invoke(context.Background(), inv); !errors.Is(err, ErrInvalidRemotePeer) {
+		t.Fatalf("stale nonce err = %v, want ErrInvalidRemotePeer", err)
+	}
+
+	// 3) Tampered reply body or forged signature fails closed.
+	tamperBodyTransport := &fakeRemoteTransport{
+		fn: func(ctx context.Context, req RemoteInvocationEnvelope) (RemoteReplyEnvelope, error) {
+			env, err := transport.InvokeRemote(ctx, req)
+			if err != nil {
+				return env, err
+			}
+			env.Reply.Text = "tampered!"
+			return env, nil
+		},
+	}
+	tamperAdapter, _ := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            "m-comlink",
+		ExpectedCredential: peerCred,
+		CallerIdentity:     &callerID,
+		CallerCredential:   &callerCred,
+		Transport:          tamperBodyTransport,
+		Clock:              func() time.Time { return now },
+	})
+	if _, err := tamperAdapter.Invoke(context.Background(), inv); err == nil {
+		t.Fatal("expected error when reply text is tampered")
+	}
+}
+
+func TestEndToEndFourLayerOrchestration(t *testing.T) {
+	now := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	auth := newTestAuthority(t, "issuer-e2e")
+	ts := auth.trustStore(t, nil)
+	peerID, peerCred := mintPeerIdentity(t, auth.motherID, "r")
+
+	// Start loopback Comlink peer and OpenAI-compat HTTP mock.
+	oaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"c1","model":"oa","choices":[{"message":{"role":"assistant","content":"oa-ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`))
+	}))
+	defer oaSrv.Close()
+
+	cardA := makeSampleCard("m-oa", auth.issuerID, 1, now, FailureDomain{
+		Provider: "provider-a", ServiceEndpoint: oaSrv.URL, ModelFamily: "family-a", HostCluster: "cluster-a",
+	}, nil)
+	signedA, err := SignModelCard(cardA, auth.forumPriv, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	detRemote, _ := NewDeterministicAdapter(DeterministicConfig{
+		ModelID:      "m-remote",
+		Provider:     "provider-b",
+		Clock:        func() time.Time { return now },
+		FallbackRule: &ScriptedRule{ReplyText: "comlink-ok"},
+	})
+	comlinkHandler, err := NewComlinkHTTPHandler(ComlinkHTTPHandlerConfig{
+		Inner:          detRemote,
+		PeerIdentity:   peerID,
+		PeerCredential: peerCred,
+		ModelID:        "m-remote",
+		Clock:          func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	comlinkSrv := httptest.NewServer(comlinkHandler)
+	defer comlinkSrv.Close()
+
+	cardB := makeSampleCard("m-remote", auth.issuerID, 1, now, FailureDomain{
+		Provider: "provider-b", ServiceEndpoint: comlinkSrv.URL, ModelFamily: "family-b", HostCluster: "cluster-b",
+	}, &peerCred)
+	signedB, err := SignModelCard(cardB, auth.forumPriv, &peerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Layer 2: Verify + select diverse pair.
+	dir, err := NewModelDirectory(ts, WithClock(func() time.Time { return now }), WithComlinkMotherRoots(auth.roots))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dir.IngestForumDirectory(BuildForumDirectoryDocument(signedA, signedB)); err != nil {
+		t.Fatal(err)
+	}
+	sel1, sel2, err := dir.SelectDiversePair(ModelRequirement{Capabilities: []Capability{CapChat}})
+	if err != nil {
+		t.Fatalf("SelectDiversePair: %v", err)
+	}
+
+	// Layer 4 + Layer 3: Wrap both selected models in AuditedInvoker.
+	oaAdapter, err := NewOpenAICompatAdapter(OpenAICompatConfig{
+		BaseURL:    sel1.Card.Identity.Domain.ServiceEndpoint,
+		ModelID:    sel1.Card.Identity.ModelID,
+		Provider:   sel1.Card.Identity.Domain.Provider,
+		CardDigest: sel1.CardDigest,
+		Pricing:    sel1.Card.Pricing,
+		Clock:      func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sel1.Card.Identity.ModelID != "m-oa" {
+		// Deterministic tie-breaker picks m-oa before m-remote; handle swap cleanly if costs changed.
+		oaAdapter, err = NewOpenAICompatAdapter(OpenAICompatConfig{
+			BaseURL: oaSrv.URL, ModelID: cardA.Identity.ModelID, Provider: cardA.Identity.Domain.Provider,
+			CardDigest: CardDigest(cardA), Clock: func() time.Time { return now },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sel1, sel2 = sel2, sel1
+	}
+
+	loopTransport, err := NewLoopbackComlinkHTTPTransport(sel2.Card.Identity.Domain.ServiceEndpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteAdapter, err := NewComlinkRemoteAdapter(ComlinkRemoteConfig{
+		ModelID:            sel2.Card.Identity.ModelID,
+		Provider:           sel2.Card.Identity.Domain.Provider,
+		CardDigest:         sel2.CardDigest,
+		ExpectedCredential: *sel2.Card.Identity.Credential,
+		ComlinkMotherRoots: auth.roots,
+		Transport:          loopTransport,
+		Clock:              func() time.Time { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	aud1, _ := NewAuditedInvoker(oaAdapter, &sel1.Card, AuditPolicy{MaxCalls: 2, MaxTotalTokens: 100, RequireAdapterAttestation: true}, WithAuditClock(func() time.Time { return now }))
+	aud2, _ := NewAuditedInvoker(remoteAdapter, &sel2.Card, AuditPolicy{MaxCalls: 2, MaxTotalTokens: 100, RequireAdapterAttestation: true}, WithAuditClock(func() time.Time { return now }))
+
+	inv1 := Invocation{ModelID: sel1.Card.Identity.ModelID, Messages: []Message{{Role: "user", Content: "check"}}}
+	inv2 := Invocation{ModelID: sel2.Card.Identity.ModelID, Messages: []Message{{Role: "user", Content: "check"}}}
+
+	r1, err := aud1.Invoke(context.Background(), inv1)
+	if err != nil {
+		t.Fatalf("aud1.Invoke: %v", err)
+	}
+	r2, err := aud2.Invoke(context.Background(), inv2)
+	if err != nil {
+		t.Fatalf("aud2.Invoke: %v", err)
+	}
+	if r1.Text != "oa-ok" || r2.Text != "comlink-ok" {
+		t.Fatalf("unexpected outputs: r1=%q r2=%q", r1.Text, r2.Text)
+	}
+
+	// Record r1 and r2 into ReplayAdapter and verify deterministic replay through AuditedInvoker.
+	rec1, err := NewReplayRecord(inv1, r1, sel1.CardDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec2, err := NewReplayRecord(inv2, r2, sel2.CardDigest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replay, err := NewReplayAdapter(rec1, rec2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := replay.Invoke(context.Background(), inv2)
+	if err != nil || replayed.ReceiptDigest != r2.ReceiptDigest {
+		t.Fatalf("replay mismatch: err=%v rep=%+v", err, replayed)
+	}
+	if err := aud1.VerifyLedger(); err != nil {
+		t.Fatalf("aud1 VerifyLedger: %v", err)
+	}
+	if err := aud2.VerifyLedger(); err != nil {
+		t.Fatalf("aud2 VerifyLedger: %v", err)
+	}
+}
