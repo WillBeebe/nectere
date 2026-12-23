@@ -297,7 +297,10 @@ func TestTamperEvidentGenerationLedger(t *testing.T) {
 		}
 	}
 
-	// 1. Wrong expected signer fails.
+	// 1. Wrong or empty expected signer fails.
+	if err := VerifyLedgerEntries(entries, nex.Public{}); !errors.Is(err, ErrLedgerTampered) {
+		t.Fatalf("empty signer: want ErrLedgerTampered, got %v", err)
+	}
 	otherID, _ := nex.NewIdentity()
 	otherPub, _ := otherID.Public()
 	if err := VerifyLedgerEntries(entries, otherPub); !errors.Is(err, ErrLedgerTampered) {
@@ -1038,6 +1041,9 @@ func TestSubprocessMemoriaCoordinatorReplacement(t *testing.T) {
 	if err := run1.Finish(ctx); err != nil {
 		t.Fatalf("run1.Finish: %v", err)
 	}
+	if !run1.FinishedAcked() {
+		t.Fatalf("expected run1.FinishedAcked() == true")
+	}
 	_ = sess1.Close()
 	if err := cmd1.Wait(); err != nil {
 		t.Fatalf("Gen-1 subprocess exit: %v", err)
@@ -1080,9 +1086,130 @@ func TestSubprocessMemoriaCoordinatorReplacement(t *testing.T) {
 	if err := run2.Finish(ctx); err != nil {
 		t.Fatalf("run2.Finish: %v", err)
 	}
+	if !run2.FinishedAcked() {
+		t.Fatalf("expected run2.FinishedAcked() == true")
+	}
 	_ = sess2.Close()
 	if err := cmd2.Wait(); err != nil {
 		t.Fatalf("Gen-2 subprocess exit: %v", err)
+	}
+}
+
+func TestInFlightWorkerRetirementAndOutOfOrderRollbackInvariants(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// Part A: Pre-admitted in-flight write from a worker that is retired before
+	// commit MUST fail closed with ErrStaleOwner.
+	clk := testBaseClock()
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var hookOnce sync.Once
+	c, err := NewCluster(ClusterConfig{
+		ManualClock:     clk,
+		InitialWorkers:  2,
+		InitialReplicas: 2,
+		SeedFacts:       []SeedFact{{ID: "f-seed", Room: "alpha", Text: "seed"}},
+		BeforeCommitHook: func(_ context.Context, op, factID string) {
+			if op == "commit" && factID == "f-worker-inflight" {
+				hookOnce.Do(func() {
+					close(entered)
+					<-release
+				})
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCluster Part A: %v", err)
+	}
+	defer c.Close()
+
+	oldW := c.ActiveWorkers()[0]
+	oldRep := c.ActiveReplicas()[0]
+	writeErrCh := make(chan error, 1)
+	go func() {
+		_, wErr := oldW.ProposeWrite(ctx, "f-worker-inflight", "alpha", "must fence on retirement")
+		writeErrCh <- wErr
+	}()
+	<-entered
+
+	newW, err := c.ReplaceWorker(ctx, oldW.ID())
+	if err != nil {
+		close(release)
+		t.Fatalf("ReplaceWorker: %v", err)
+	}
+	if newW.Generation() != 2 || oldW.State() != StateRetired {
+		close(release)
+		t.Fatalf("unexpected worker states: newGen=%d oldState=%s", newW.Generation(), oldW.State())
+	}
+
+	close(release)
+	if err := <-writeErrCh; !errors.Is(err, ErrStaleOwner) {
+		t.Fatalf("expected ErrStaleOwner for worker retired mid-write, got %v", err)
+	}
+	snap := c.Store().Snapshot()
+	for _, f := range snap.Active {
+		if f.ID == "f-worker-inflight" {
+			t.Fatalf("retired worker write unexpectedly committed: %+v", f)
+		}
+	}
+
+	// Verify concurrent retired SyncFrom and AllInstances do not invert locks.
+	if _, err := c.ReplaceReplica(ctx, oldRep.ID(), 2); err != nil {
+		t.Fatalf("ReplaceReplica: %v", err)
+	}
+	var lockWG sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		lockWG.Add(2)
+		go func() {
+			defer lockWG.Done()
+			for j := 0; j < 20; j++ {
+				_ = oldRep.SyncFrom(snap, c.CurrentEpoch())
+			}
+		}()
+		go func() {
+			defer lockWG.Done()
+			for j := 0; j < 20; j++ {
+				_ = c.AllInstances()
+			}
+		}()
+	}
+	lockWG.Wait()
+
+	// Part B: Out-of-order replacement (NectereCoordinator replaced to Gen 2 while
+	// MemoriaCoordinator remains Gen 1) followed by Rollback and CommitFact
+	// preserves VerifyInvariants and linearizable single-owner-per-epoch logs.
+	clk2 := testBaseClock()
+	c2, err := NewCluster(ClusterConfig{
+		ManualClock:     clk2,
+		InitialWorkers:  2,
+		InitialReplicas: 2,
+		SeedFacts:       []SeedFact{{ID: "f-base", Room: "alpha", Text: "baseline"}},
+	})
+	if err != nil {
+		t.Fatalf("NewCluster Part B: %v", err)
+	}
+	defer c2.Close()
+
+	cp, err := c2.ActiveNectereCoordinator().CreateCheckpoint(ctx, "cp-pre-ooo")
+	if err != nil {
+		t.Fatalf("CreateCheckpoint: %v", err)
+	}
+	nc2, err := c2.ReplaceNectereCoordinator(ctx, 2)
+	if err != nil {
+		t.Fatalf("ReplaceNectereCoordinator(2): %v", err)
+	}
+	if _, err := nc2.CommitFact(ctx, "f-spec-ooo", "alpha", "speculative before rollback"); err != nil {
+		t.Fatalf("CommitFact speculative: %v", err)
+	}
+	if _, err := nc2.Rollback(ctx, cp.LogSeq, "rollback while MC still gen 1"); err != nil {
+		t.Fatalf("Rollback under split-gen coords: %v", err)
+	}
+	if _, err := nc2.CommitFact(ctx, "f-after-ooo-rb", "alpha", "post rollback commit"); err != nil {
+		t.Fatalf("CommitFact post-rollback: %v", err)
+	}
+	if err := c2.VerifyInvariants(); err != nil {
+		t.Fatalf("VerifyInvariants after out-of-order rollback: %v", err)
 	}
 }
 

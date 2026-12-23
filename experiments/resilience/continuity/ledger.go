@@ -293,6 +293,9 @@ func (l *GenerationLedger) Verify(expectedSigner nex.Public) error {
 // and fails closed with ErrLedgerTampered on any mutation, signature failure,
 // sequence/hash mismatch, illegal instance resurrection, or population mismatch.
 func VerifyLedgerEntries(entries []LedgerEntry, expectedSigner nex.Public) error {
+	if len(expectedSigner.Signing) == 0 {
+		return fmt.Errorf("%w: missing expected signer", ErrLedgerTampered)
+	}
 	prevDigest := strings.Repeat("0", 64)
 	var prevTS time.Time
 	var prevEpoch uint64
@@ -321,7 +324,7 @@ func VerifyLedgerEntries(entries []LedgerEntry, expectedSigner nex.Public) error
 		if e.EntryDigest != wantDigest {
 			return fmt.Errorf("%w: entry[%d] entry_digest %q != %q", ErrLedgerTampered, i, e.EntryDigest, wantDigest)
 		}
-		if len(expectedSigner.Signing) > 0 && !bytes.Equal(e.Signer.Signing, expectedSigner.Signing) {
+		if len(expectedSigner.Signing) == 0 || !bytes.Equal(e.Signer.Signing, expectedSigner.Signing) {
 			return fmt.Errorf("%w: entry[%d] signer mismatch", ErrLedgerTampered, i)
 		}
 		if err := nex.Verify(e.Signer, ledgerSignDomain, e.unsigned(), e.Signature); err != nil {

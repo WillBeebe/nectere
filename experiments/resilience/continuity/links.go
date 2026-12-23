@@ -337,6 +337,11 @@ func (c *Cluster) refreshRecallLinkUnlocked(ctx context.Context) error {
 	}
 
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		closeRecallLink(ctx, newLink)
+		return ErrClusterClosed
+	}
 	oldLink = c.recallLink
 	c.recallLink = newLink
 	mc.mu.Lock()

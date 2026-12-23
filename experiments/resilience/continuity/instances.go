@@ -442,11 +442,12 @@ func (h *ReplicaHandle) SyncFrom(snap StoreSnapshot, epoch uint64) error {
 		return ErrStaleOwner
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.state == StateRetired {
+		h.mu.Unlock()
 		h.cluster.recordStaleAttempt(TierReplica, h.id, h.gen, "sync onto retired replica")
 		return fmt.Errorf("%w: replica %s is retired", ErrStaleOwner, h.id)
 	}
+	defer h.mu.Unlock()
 	grant, ok := BuildGrantFromSnapshot(h.cluster.scope, maxU64(snap.LogSeq, 1), snap)
 	var router *memread.Router
 	if ok {

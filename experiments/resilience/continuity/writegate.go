@@ -16,6 +16,9 @@ type writeTicket struct {
 	id         uint64
 	epoch      uint64
 	gen        uint64
+	actorTier  Tier
+	actorID    string
+	actorGen   uint64
 	admittedAt time.Time
 	ctrlLink   *coordCtrlLink
 	ncID       string
@@ -129,6 +132,9 @@ func (c *Cluster) admitWrite(tier Tier, actorID string, actorGen, actorEpoch uin
 		id:         tid,
 		epoch:      c.currentEpoch,
 		gen:        c.activeMC.gen,
+		actorTier:  tier,
+		actorID:    actorID,
+		actorGen:   actorGen,
 		admittedAt: c.now(),
 		ctrlLink:   c.ctrlLink,
 		ncID:       c.activeNC.id,
@@ -218,12 +224,13 @@ func (c *Cluster) executeCommit(ctx context.Context, ticket writeTicket, factID,
 	}
 
 	c.mu.Lock()
-	if c.fencedEpochs[ticket.epoch] || ticket.epoch != c.currentEpoch || c.closed {
+	if c.fencedEpochs[ticket.epoch] || ticket.epoch != c.currentEpoch || c.closed ||
+		c.retiredIDs[ticket.actorID] || c.retiredIDs[ticket.ncID] || c.retiredIDs[ticket.mcID] {
 		c.releaseInFlightLocked(ticket.id)
 		curEpoch := c.currentEpoch
 		c.mu.Unlock()
-		c.recordStaleAttempt(TierNectereCoordinator, ticket.ncID, ticket.gen, fmt.Sprintf("late commit fenced (ticket=%d cur=%d)", ticket.epoch, curEpoch))
-		return CommitRecord{}, fmt.Errorf("%w: ticket epoch %d fenced (current=%d)", ErrStaleOwner, ticket.epoch, curEpoch)
+		c.recordStaleAttempt(ticket.actorTier, ticket.actorID, ticket.actorGen, fmt.Sprintf("late commit fenced (ticket=%d cur=%d)", ticket.epoch, curEpoch))
+		return CommitRecord{}, fmt.Errorf("%w: ticket epoch %d or owner %s fenced (current=%d)", ErrStaleOwner, ticket.epoch, ticket.actorID, curEpoch)
 	}
 
 	now := c.now()
@@ -293,12 +300,13 @@ func (c *Cluster) withdrawFactAs(ctx context.Context, nc *NectereCoordinatorHand
 	}
 
 	c.mu.Lock()
-	if c.fencedEpochs[ticket.epoch] || ticket.epoch != c.currentEpoch || c.closed {
+	if c.fencedEpochs[ticket.epoch] || ticket.epoch != c.currentEpoch || c.closed ||
+		c.retiredIDs[ticket.actorID] || c.retiredIDs[ticket.ncID] || c.retiredIDs[ticket.mcID] {
 		c.releaseInFlightLocked(ticket.id)
 		curEpoch := c.currentEpoch
 		c.mu.Unlock()
-		c.recordStaleAttempt(TierNectereCoordinator, ticket.ncID, ticket.gen, fmt.Sprintf("late withdraw fenced (ticket=%d cur=%d)", ticket.epoch, curEpoch))
-		return CommitRecord{}, fmt.Errorf("%w: ticket epoch %d fenced", ErrStaleOwner, ticket.epoch)
+		c.recordStaleAttempt(ticket.actorTier, ticket.actorID, ticket.actorGen, fmt.Sprintf("late withdraw fenced (ticket=%d cur=%d)", ticket.epoch, curEpoch))
+		return CommitRecord{}, fmt.Errorf("%w: ticket epoch %d or owner %s fenced", ErrStaleOwner, ticket.epoch, ticket.actorID)
 	}
 	now := c.now()
 	rec, err := c.store.Withdraw(factID, reason, ticket.mcID, ticket.ncID, ticket.gen, ticket.epoch, ticket.admittedAt, now)
@@ -396,12 +404,13 @@ func (c *Cluster) rollbackAs(ctx context.Context, nc *NectereCoordinatorHandle, 
 	}
 
 	c.mu.Lock()
-	if c.fencedEpochs[ticket.epoch] || ticket.epoch != c.currentEpoch || c.closed {
+	if c.fencedEpochs[ticket.epoch] || ticket.epoch != c.currentEpoch || c.closed ||
+		c.retiredIDs[ticket.actorID] || c.retiredIDs[ticket.ncID] || c.retiredIDs[ticket.mcID] {
 		c.releaseInFlightLocked(ticket.id)
 		curEpoch := c.currentEpoch
 		c.mu.Unlock()
-		c.recordStaleAttempt(TierNectereCoordinator, ticket.ncID, ticket.gen, fmt.Sprintf("late rollback fenced (ticket=%d cur=%d)", ticket.epoch, curEpoch))
-		return CommitRecord{}, fmt.Errorf("%w: ticket epoch %d fenced", ErrStaleOwner, ticket.epoch)
+		c.recordStaleAttempt(ticket.actorTier, ticket.actorID, ticket.actorGen, fmt.Sprintf("late rollback fenced (ticket=%d cur=%d)", ticket.epoch, curEpoch))
+		return CommitRecord{}, fmt.Errorf("%w: ticket epoch %d or owner %s fenced", ErrStaleOwner, ticket.epoch, ticket.actorID)
 	}
 
 	oldEpoch := c.currentEpoch
@@ -416,7 +425,7 @@ func (c *Cluster) rollbackAs(ctx context.Context, nc *NectereCoordinatorHandle, 
 	c.activeMC.mu.Unlock()
 
 	now := c.now()
-	rec, err := c.store.RollbackTo(targetLogSeq, reason, ticket.mcID, ticket.ncID, c.currentGen, newEpoch, ticket.admittedAt, now)
+	rec, err := c.store.RollbackTo(targetLogSeq, reason, ticket.mcID, ticket.ncID, ticket.gen, newEpoch, ticket.admittedAt, now)
 	if err != nil {
 		c.releaseInFlightLocked(ticket.id)
 		c.mu.Unlock()
@@ -430,7 +439,7 @@ func (c *Cluster) rollbackAs(ctx context.Context, nc *NectereCoordinatorHandle, 
 	c.metrics.recordRollback()
 	_, _ = c.ledger.Append(LedgerEntry{
 		Timestamp:  now,
-		Generation: c.currentGen,
+		Generation: nc.gen,
 		Epoch:      newEpoch,
 		EventKind:  EventRollbackExecuted,
 		Tier:       TierNectereCoordinator,
@@ -538,6 +547,13 @@ func (c *Cluster) suspendAndDrain(ctx context.Context, reason string, targetTier
 		var fallbackCh <-chan time.Time
 		if c.clockChanged != nil {
 			changedCh = c.clockChanged()
+			// Re-check clock after subscribing to avoid missing an Advance/Set
+			// that occurred before Changed() was registered.
+			now = c.now()
+			if !now.Before(deadline) {
+				c.handleDrainTimeout(now, fromGen, targetTier)
+				return ErrDrainTimeout
+			}
 		} else {
 			rem := deadline.Sub(now)
 			if rem < time.Millisecond {

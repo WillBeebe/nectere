@@ -1132,6 +1132,11 @@ func (c *Cluster) replaceCoordinator(ctx context.Context, tier Tier, targetGen u
 		return err
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		closeCtrlLink(ctx, newCtrl)
+		return ErrClusterClosed
+	}
 	c.ctrlLink = newCtrl
 	mc.mu.Lock()
 	mc.lastCtrlSess = newCtrl.peerSess
