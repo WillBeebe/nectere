@@ -42,7 +42,7 @@ func TestAuditedInvokerDeadlines(t *testing.T) {
 	audited, err := NewAuditedInvoker(slowDet, &card, AuditPolicy{
 		DefaultDeadline: 25 * time.Millisecond,
 		MaxDeadline:     40 * time.Millisecond,
-	})
+	}, WithAuditClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestAuditedInvokerDeadlines(t *testing.T) {
 
 	// Already cancelled caller context fails before reaching inner invoker.
 	counting := &countingTestInvoker{fn: slowDet.Invoke}
-	auditedCount, err := NewAuditedInvoker(counting, &card, AuditPolicy{})
+	auditedCount, err := NewAuditedInvoker(counting, &card, AuditPolicy{}, WithAuditClock(func() time.Time { return now }))
 	if err != nil {
 		t.Fatal(err)
 	}
