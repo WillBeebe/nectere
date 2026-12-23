@@ -339,6 +339,19 @@
 .tools a:hover {
   text-decoration: underline 2px;
 }
+@media (max-width: 1240px) {
+  .hero .tx, .hero .intro {
+    position: static;
+    width: auto;
+    padding: 16px var(--pad) 0;
+  }
+  .hero .intro {
+    max-width: 44rem;
+  }
+  .hero .art {
+    margin-top: -4vw;
+  }
+}
 @media (max-width: 1080px) {
   #more .parts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -351,11 +364,6 @@
   }
 }
 @media (max-width: 900px) {
-  .hero .tx, .hero .intro {
-    position: static;
-    width: auto;
-    padding: 16px var(--pad) 0;
-  }
   .hero .art {
     height: 400px;
     margin-top: -10px;

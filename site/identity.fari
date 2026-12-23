@@ -340,6 +340,19 @@ export stylesheet nectere_site_identity
   rule ".tools a:hover"
     text_decoration = "underline 2px"
   end
+  media "(max-width: 1240px)"
+    rule ".hero .tx, .hero .intro"
+      position = "static"
+      width = "auto"
+      padding = "16px var(--pad) 0"
+    end
+    rule ".hero .intro"
+      max_width = "44rem"
+    end
+    rule ".hero .art"
+      margin_top = "-4vw"
+    end
+  end
   media "(max-width: 1080px)"
     rule "#more .parts"
       grid_template_columns = "repeat(2, minmax(0, 1fr))"
@@ -352,11 +365,6 @@ export stylesheet nectere_site_identity
     end
   end
   media "(max-width: 900px)"
-    rule ".hero .tx, .hero .intro"
-      position = "static"
-      width = "auto"
-      padding = "16px var(--pad) 0"
-    end
     rule ".hero .art"
       height = "400px"
       margin_top = "-10px"
