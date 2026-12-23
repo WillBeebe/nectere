@@ -205,233 +205,62 @@ type banditModelJSONView struct {
 // NormalizeBanditAlgorithm validates and canonicalizes an algorithm name.
 // Empty defaults to BanditAlgorithmLinUCB.
 func NormalizeBanditAlgorithm(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", BanditAlgorithmLinUCB:
-		return BanditAlgorithmLinUCB, nil
-	case BanditAlgorithmThompson:
-		return BanditAlgorithmThompson, nil
-	default:
+	t, err := TryF5NormalizeBanditAlgorithm(decFariNorm(raw, 32))
+	if err != nil || !t.F1 {
 		return "", fmt.Errorf("%w: %q (want %q or %q)", ErrInvalidBanditAlgorithm, raw, BanditAlgorithmLinUCB, BanditAlgorithmThompson)
 	}
-}
-
-func normalizeBanditCostTier(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case banditCostTierTrivial:
-		return banditCostTierTrivial
-	case banditCostTierComplex:
-		return banditCostTierComplex
-	case banditCostTierCritical:
-		return banditCostTierCritical
-	default:
-		return banditCostTierStandard
-	}
-}
-
-func normalizeBanditRole(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case banditRoleWorker:
-		return banditRoleWorker
-	case banditRoleVerifier:
-		return banditRoleVerifier
-	case banditRoleCoordinator:
-		return banditRoleCoordinator
-	default:
-		return banditRoleOther
-	}
-}
-
-func binBanditHeadroom(quotaPct float64) string {
-	if math.IsNaN(quotaPct) || math.IsInf(quotaPct, 0) || quotaPct < 0 {
-		// Unknown quota (-1 in jev_experiment_trials) maps to the neutral mid-range bin.
-		return banditHeadroomBin40_75
-	}
-	switch {
-	case quotaPct < 15.0:
-		return banditHeadroomBin0_15
-	case quotaPct < 40.0:
-		return banditHeadroomBin15_40
-	case quotaPct < 75.0:
-		return banditHeadroomBin40_75
-	default:
-		return banditHeadroomBin75_100
-	}
-}
-
-func binBanditHoursToReset(hoursToReset float64) string {
-	if math.IsNaN(hoursToReset) || math.IsInf(hoursToReset, 0) || hoursToReset < 0 {
-		// Unknown time-to-reset maps to the neutral mid-range bin.
-		return banditTTRBin3_8h
-	}
-	switch {
-	case hoursToReset < 1.0:
-		return banditTTRBin0_1h
-	case hoursToReset < 3.0:
-		return banditTTRBin1_3h
-	case hoursToReset < 8.0:
-		return banditTTRBin3_8h
-	default:
-		return banditTTRBin8_20h
-	}
-}
-
-func binBanditCtxTokens(ctxTokens int64) string {
-	switch {
-	case ctxTokens < 16_000:
-		return banditCtxBin0_16k
-	case ctxTokens < 48_000:
-		return banditCtxBin16_48k
-	case ctxTokens < 96_000:
-		return banditCtxBin48_96k
-	default:
-		return banditCtxBin96kP
-	}
+	return t.F0, nil
 }
 
 // BinBanditContext converts raw routing telemetry inputs into a canonical
 // categorical BanditContext. Negative or non-finite quotaPct / hoursToReset
 // values map to neutral mid-range bins.
 func BinBanditContext(costTier, role string, quotaPct, hoursToReset float64, ctxTokens int64) BanditContext {
-	return BanditContext{
-		CostTier:          normalizeBanditCostTier(costTier),
-		Role:              normalizeBanditRole(role),
-		BucketHeadroomBin: binBanditHeadroom(quotaPct),
-		HoursToResetBin:   binBanditHoursToReset(hoursToReset),
-		CtxBin:            binBanditCtxTokens(ctxTokens),
+	o, err := TryF5BinBanditContext(decFariNorm(costTier, 32), decFariNorm(role, 32), quotaPct, hoursToReset, ctxTokens)
+	if err != nil {
+		return BanditContext{CostTier: banditCostTierStandard, Role: banditRoleOther, BucketHeadroomBin: banditHeadroomBin40_75, HoursToResetBin: banditTTRBin3_8h, CtxBin: banditCtxBin0_16k}
 	}
+	return BanditContext{CostTier: o.CostTier, Role: o.Role, BucketHeadroomBin: o.BucketHeadroomBin, HoursToResetBin: o.HoursToResetBin, CtxBin: o.CtxBin}
 }
 
 // EncodeBanditContext maps bctx into a fixed d=21 one-hot feature vector with a
-// leading bias term:
-//   - [0]: bias (1.0)
-//   - [1..4]: cost_tier (trivial, standard, complex, critical)
-//   - [5..8]: role (worker, verifier, coordinator, other)
-//   - [9..12]: bucket_headroom_bin (0-15, 15-40, 40-75, 75-100)
-//   - [13..16]: hours_to_reset_bin (0-1h, 1-3h, 3-8h, 8-20h)
-//   - [17..20]: ctx_bin (0-16k, 16-48k, 48-96k, 96k+)
+// leading bias term.
 func EncodeBanditContext(bctx BanditContext) [BanditFeatureDim]float64 {
 	var x [BanditFeatureDim]float64
-	x[0] = 1.0
-
-	switch strings.ToLower(strings.TrimSpace(bctx.CostTier)) {
-	case banditCostTierTrivial:
-		x[1] = 1.0
-	case banditCostTierComplex:
-		x[3] = 1.0
-	case banditCostTierCritical:
-		x[4] = 1.0
-	default:
-		x[2] = 1.0 // standard
+	vec, err := TryF5EncodeBanditContext(F5BanditContextData{
+		CostTier: decFariNorm(bctx.CostTier, 32), Role: decFariNorm(bctx.Role, 32),
+		BucketHeadroomBin: decFariNorm(bctx.BucketHeadroomBin, 32), HoursToResetBin: decFariNorm(bctx.HoursToResetBin, 32),
+		CtxBin: decFariNorm(bctx.CtxBin, 32),
+	})
+	if err == nil && len(vec) == BanditFeatureDim {
+		copy(x[:], vec)
 	}
-
-	switch strings.ToLower(strings.TrimSpace(bctx.Role)) {
-	case banditRoleWorker:
-		x[5] = 1.0
-	case banditRoleVerifier:
-		x[6] = 1.0
-	case banditRoleCoordinator:
-		x[7] = 1.0
-	default:
-		x[8] = 1.0 // other
-	}
-
-	switch strings.ToLower(strings.TrimSpace(bctx.BucketHeadroomBin)) {
-	case banditHeadroomBin0_15:
-		x[9] = 1.0
-	case banditHeadroomBin15_40:
-		x[10] = 1.0
-	case banditHeadroomBin75_100:
-		x[12] = 1.0
-	default:
-		x[11] = 1.0 // 40-75
-	}
-
-	switch strings.ToLower(strings.TrimSpace(bctx.HoursToResetBin)) {
-	case banditTTRBin0_1h:
-		x[13] = 1.0
-	case banditTTRBin1_3h:
-		x[14] = 1.0
-	case banditTTRBin8_20h:
-		x[16] = 1.0
-	default:
-		x[15] = 1.0 // 3-8h
-	}
-
-	switch strings.ToLower(strings.TrimSpace(bctx.CtxBin)) {
-	case banditCtxBin16_48k:
-		x[18] = 1.0
-	case banditCtxBin48_96k:
-		x[19] = 1.0
-	case banditCtxBin96kP:
-		x[20] = 1.0
-	default:
-		x[17] = 1.0 // 0-16k
-	}
-
 	return x
 }
 
-// ComputeBanditReward computes the scalar reward clamped to [-2, 1] for trial tr:
-//
-//	r = acceptedFloat - alpha*wtuNorm - beta*durNorm - gamma*errFloat
-//
-// where wtuNorm = min(2.0, wtuEst / 1_000_000.0) (falling back to
-// min(2.0, costUSD / 0.50) when wtuEst == 0 && costValid) and
-// durNorm = min(2.0, float64(durationMs) / 120_000.0).
+// ComputeBanditReward computes the scalar reward clamped to [-2, 1] for trial tr.
 func ComputeBanditReward(tr ExperimentTrial) float64 {
-	var acceptedFloat float64
-	if tr.Accepted {
-		acceptedFloat = 1.0
+	v, err := TryF5ComputeBanditReward(tr.Accepted, tr.WTUConsumedEst, tr.CostValid, tr.CostUSD, tr.DurationMs, int64(tr.ErrorCount))
+	if err != nil {
+		return 0
 	}
-
-	var wtuNorm float64
-	if tr.WTUConsumedEst > 0 && !math.IsNaN(tr.WTUConsumedEst) && !math.IsInf(tr.WTUConsumedEst, 0) {
-		wtuNorm = math.Min(banditNormCap, tr.WTUConsumedEst/banditWTUNormScale)
-	} else if tr.CostValid && tr.CostUSD > 0 && !math.IsNaN(tr.CostUSD) && !math.IsInf(tr.CostUSD, 0) {
-		wtuNorm = math.Min(banditNormCap, tr.CostUSD/banditCostNormScale)
-	}
-
-	var durNorm float64
-	if tr.DurationMs > 0 {
-		durNorm = math.Min(banditNormCap, float64(tr.DurationMs)/banditDurNormScaleMs)
-	}
-
-	var errFloat float64
-	if tr.ErrorCount > 0 {
-		errFloat = 1.0
-	}
-
-	r := acceptedFloat - DefaultBanditAlpha*wtuNorm - DefaultBanditBeta*durNorm - DefaultBanditGamma*errFloat
-	return clampBanditReward(r)
+	return v
 }
 
 func clampBanditReward(r float64) float64 {
-	if math.IsNaN(r) {
+	v, err := TryF5ClampBanditReward(r)
+	if err != nil {
 		return 0
 	}
-	if r < banditRewardMin {
-		return banditRewardMin
-	}
-	if r > banditRewardMax {
-		return banditRewardMax
-	}
-	return r
+	return v
 }
 
 func newBanditArmState(lambda float64) *BanditArmState {
-	if math.IsNaN(lambda) || math.IsInf(lambda, 0) || lambda <= 0 {
-		lambda = DefaultBanditLambda
+	o, err := TryF5NewBanditArmState(lambda)
+	if err != nil {
+		return &BanditArmState{AInv: make([]float64, BanditFeatureDim*BanditFeatureDim), B: make([]float64, BanditFeatureDim), Theta: make([]float64, BanditFeatureDim)}
 	}
-	invLambda := 1.0 / lambda
-	aInv := make([]float64, BanditFeatureDim*BanditFeatureDim)
-	for i := range BanditFeatureDim {
-		aInv[i*BanditFeatureDim+i] = invLambda
-	}
-	return &BanditArmState{
-		AInv:  aInv,
-		B:     make([]float64, BanditFeatureDim),
-		Theta: make([]float64, BanditFeatureDim),
-	}
+	return &BanditArmState{AInv: o.AInv, B: o.B, Theta: o.Theta, SumReward: o.SumReward, MeanReward: o.MeanReward, Count: int(o.Count)}
 }
 
 func newBanditExperimentState(experimentID string, lambda float64) *BanditExperimentState {
@@ -443,80 +272,28 @@ func newBanditExperimentState(experimentID string, lambda float64) *BanditExperi
 }
 
 func (a *BanditArmState) updateShermanMorrison(x [BanditFeatureDim]float64, reward float64, recompute bool) {
-	var v [BanditFeatureDim]float64
-	var quad float64
-	for i := range BanditFeatureDim {
-		rowOff := i * BanditFeatureDim
-		var sum float64
-		for j := range BanditFeatureDim {
-			if x[j] != 0 {
-				sum += a.AInv[rowOff+j] * x[j]
-			}
-		}
-		v[i] = sum
-		quad += x[i] * sum
+	o, err := TryF5BanditUpdateShermanMorrison(
+		F5BanditArmData{AInv: a.AInv, B: a.B, Theta: a.Theta, SumReward: a.SumReward, MeanReward: a.MeanReward, Count: int64(a.Count)},
+		x[:], reward, recompute,
+	)
+	if err != nil {
+		return
 	}
-	denom := 1.0 + quad
-	if denom < banditSPDDenomFloor {
-		denom = banditSPDDenomFloor
-	}
-	invDenom := 1.0 / denom
-	for i := range BanditFeatureDim {
-		vi := v[i] * invDenom
-		rowOff := i * BanditFeatureDim
-		for j := i; j < BanditFeatureDim; j++ {
-			val := a.AInv[rowOff+j] - vi*v[j]
-			a.AInv[rowOff+j] = val
-			if j != i {
-				a.AInv[j*BanditFeatureDim+i] = val
-			}
-		}
-	}
-	for i := range BanditFeatureDim {
-		if x[i] != 0 {
-			a.B[i] += reward * x[i]
-		}
-	}
-	a.Count++
-	a.SumReward += reward
-	a.MeanReward = a.SumReward / float64(a.Count)
-	if recompute {
-		a.recomputeTheta()
-	}
+	a.AInv, a.B, a.Theta, a.SumReward, a.MeanReward, a.Count = o.AInv, o.B, o.Theta, o.SumReward, o.MeanReward, int(o.Count)
 }
 
 func (a *BanditArmState) recomputeTheta() {
-	for i := range BanditFeatureDim {
-		rowOff := i * BanditFeatureDim
-		var sum float64
-		for j := range BanditFeatureDim {
-			sum += a.AInv[rowOff+j] * a.B[j]
-		}
-		a.Theta[i] = sum
+	if th, err := TryF5BanditRecomputeTheta(a.AInv, a.B); err == nil && len(th) == BanditFeatureDim {
+		a.Theta = th
 	}
 }
 
 func (a *BanditArmState) meanAndStd(x [BanditFeatureDim]float64) (mean, std float64) {
-	var quad float64
-	for i := range BanditFeatureDim {
-		xi := x[i]
-		if xi == 0 {
-			continue
-		}
-		mean += a.Theta[i] * xi
-		rowOff := i * BanditFeatureDim
-		var rowDot float64
-		for j := range BanditFeatureDim {
-			if x[j] != 0 {
-				rowDot += a.AInv[rowOff+j] * x[j]
-			}
-		}
-		quad += xi * rowDot
+	t, err := TryF5BanditMeanAndStd(a.AInv, a.Theta, x[:])
+	if err != nil {
+		return 0, 0
 	}
-	if quad < 0 || math.IsNaN(quad) {
-		quad = 0
-	}
-	return mean, math.Sqrt(quad)
+	return t.F0, t.F1
 }
 
 func validateBanditArmState(a *BanditArmState) error {
@@ -532,25 +309,22 @@ func validateBanditArmState(a *BanditArmState) error {
 	if len(a.Theta) != BanditFeatureDim {
 		return fmt.Errorf("theta length %d != %d", len(a.Theta), BanditFeatureDim)
 	}
-	if a.Count < 0 {
+	code, err := TryF5ValidateBanditArmState(a.AInv, a.B, a.Theta, int64(a.Count))
+	if err != nil {
+		return err
+	}
+	switch code {
+	case "":
+		return nil
+	case "negative_count":
 		return fmt.Errorf("negative arm count %d", a.Count)
+	case "non_finite_a_inv":
+		return errors.New("non-finite value in a_inv")
+	case "non_finite_b":
+		return errors.New("non-finite value in b")
+	default:
+		return errors.New("non-finite value in theta")
 	}
-	for _, v := range a.AInv {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return errors.New("non-finite value in a_inv")
-		}
-	}
-	for _, v := range a.B {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return errors.New("non-finite value in b")
-		}
-	}
-	for _, v := range a.Theta {
-		if math.IsNaN(v) || math.IsInf(v, 0) {
-			return errors.New("non-finite value in theta")
-		}
-	}
-	return nil
 }
 
 // NewBanditModel allocates an empty thread-safe BanditModel with default

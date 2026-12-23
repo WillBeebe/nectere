@@ -1,9 +1,6 @@
 package routing
 
-import (
-	"fmt"
-	"strings"
-)
+import "fmt"
 
 // DecisionOutcome is the pure correlated outcome label for a start-router or
 // mid-task taper decision. Pointer-containing fields precede the scalar tail.
@@ -75,125 +72,95 @@ type UsageDelta struct {
 	HasDelta             bool
 }
 
-func firstNonEmpty(a, b string) string {
-	if a != "" {
-		return a
+func toF5Usage(u TokenUsage) F5TokenUsage {
+	return F5TokenUsage{
+		InputTokens:      u.InputTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		OutputTokens:     u.OutputTokens,
+		ThinkingTokens:   u.ThinkingTokens,
+		ModelCalls:       int64(u.ModelCalls),
 	}
-	return b
 }
 
-// CorrelateStartOutcome calculates the actual label and success bit for a
-// task_start_router decision. Unapplied predictions (shadow, control, or blocked
-// start switch) never self-credit StartProfile on clean gen-1 acceptance.
+func fromF5Usage(u F5TokenUsage) TokenUsage {
+	return TokenUsage{
+		InputTokens:      u.InputTokens,
+		CacheReadTokens:  u.CacheReadTokens,
+		CacheWriteTokens: u.CacheWriteTokens,
+		OutputTokens:     u.OutputTokens,
+		ThinkingTokens:   u.ThinkingTokens,
+		ModelCalls:       int(u.ModelCalls),
+	}
+}
+
+func fromF5Delta(d F5UsageDelta) UsageDelta {
+	return UsageDelta{
+		Delta:                fromF5Usage(d.Delta),
+		NextLastAccounted:    fromF5Usage(d.NextLastAccounted),
+		CostUSD:              d.CostUsd,
+		BillableOutputTokens: d.BillableOutputTokens,
+		PricingRank:          int(d.PricingRank),
+		HeavyCalls:           int(d.HeavyCalls),
+		LightCalls:           int(d.LightCalls),
+		AggregateOnlyRemote:  d.AggregateOnlyRemote,
+		HasDelta:             d.HasDelta,
+	}
+}
+
+// CorrelateStartOutcome calculates the actual label and success bit via Fari 5.
 func CorrelateStartOutcome(in StartOutcomeInput) DecisionOutcome {
-	baseProfile := firstNonEmpty(in.BaselineProfile, ProfileReasoningHigh)
-	actualProfile := baseProfile
-	if in.StartSwitched {
-		actualProfile = firstNonEmpty(in.StartProfile, baseProfile)
-	}
-	startSuccess := in.Accepted
-	switch {
-	case in.IsNonWorkTerminal:
-		actualProfile = ""
-		startSuccess = false
-	case !in.Gen1Accepted || in.EscalationCount > 0:
-		actualProfile = ProfileFrontierHeavy
-		startSuccess = false
-	case in.Accepted && in.MidSwitchCount > 0 && in.EscalationCount == 0:
-		actualProfile = ProfileFastStandard
-	}
+	res := AppCorrelateStartOutcome(F5StartOutcomeInput{
+		StartProfile:      clampStr(in.StartProfile, 64),
+		BaselineProfile:   clampStr(in.BaselineProfile, 64),
+		EscalationCount:   int64(in.EscalationCount),
+		MidSwitchCount:    int64(in.MidSwitchCount),
+		StartSwitched:     in.StartSwitched,
+		Accepted:          in.Accepted,
+		Gen1Accepted:      in.Gen1Accepted,
+		IsNonWorkTerminal: in.IsNonWorkTerminal,
+	})
 	return DecisionOutcome{
 		DecisionID:    in.DecisionID,
-		BaselineLabel: baseProfile,
-		ActualLabel:   actualProfile,
-		Success:       startSuccess,
+		BaselineLabel: res.BaselineLabel,
+		ActualLabel:   res.ActualLabel,
+		Success:       res.Success,
 		Notes:         fmt.Sprintf("outcome=%s gen=%d switches=%d start_switched=%t", in.Outcome, in.Generation, in.MidSwitchCount, in.StartSwitched),
 	}
 }
 
-// CorrelateMidTaperOutcome calculates the actual label and success bit for a
-// mid-task model_taper decision. Unapplied predictions (shadow, control, or
-// blocked/low-confidence decisions with Actuated=false) never self-credit on
-// clean gen-1 acceptance (matching CorrelateStartOutcome), and keep decisions
-// made before a later actuated step-down in the same generation leave
-// ActualLabel empty when the task later fails or escalates because the
-// pre-taper counterfactual is unobserved.
+// CorrelateMidTaperOutcome calculates the actual label and success bit via Fari 5.
 func CorrelateMidTaperOutcome(in MidTaperOutcomeInput) DecisionOutcome {
-	baseAct := firstNonEmpty(in.BaselineAction, ActionKeep)
-	actualAct := baseAct
-	okAct := in.Accepted
-	failedOrEscalated := !in.Accepted || !in.Gen1Accepted || in.EscalationCount > 0
-
-	switch {
-	case in.IsNonWorkTerminal:
-		actualAct = ""
-		okAct = false
-	case in.Action == ActionKeep:
-		if !failedOrEscalated {
-			actualAct = ActionKeep
-			okAct = true
-		} else if in.SubsequentActuatedTaper {
-			actualAct = ""
-			okAct = false
-		} else {
-			actualAct = ActionEscalate
-			okAct = false
-		}
-	case in.Action == ActionTaperThinking || in.Action == ActionTaperModel:
-		if failedOrEscalated {
-			actualAct = ActionEscalate
-			okAct = false
-		} else if in.Actuated {
-			actualAct = in.Action
-			okAct = true
-		} else {
-			actualAct = baseAct
-			okAct = true
-		}
-	case in.Action == ActionEscalate:
-		if in.Actuated {
-			actualAct = ActionEscalate
-			okAct = in.Accepted
-		} else if failedOrEscalated {
-			actualAct = ActionEscalate
-			okAct = false
-		} else {
-			actualAct = baseAct
-			okAct = true
-		}
-	}
-
+	res := AppCorrelateMidTaperOutcome(F5MidTaperOutcomeInput{
+		Action:                  clampStr(in.Action, 64),
+		BaselineAction:          clampStr(in.BaselineAction, 64),
+		EscalationCount:         int64(in.EscalationCount),
+		Actuated:                in.Actuated,
+		SubsequentActuatedTaper: in.SubsequentActuatedTaper,
+		Accepted:                in.Accepted,
+		Gen1Accepted:            in.Gen1Accepted,
+		IsNonWorkTerminal:       in.IsNonWorkTerminal,
+	})
 	notes := fmt.Sprintf("outcome=%s gen=%d %s->%s actuated=%t", in.Outcome, in.Generation, in.FromModel, in.ToModel, in.Actuated)
 	if in.SubsequentActuatedTaper {
 		notes += " subsequent_taper=true"
 	}
 	return DecisionOutcome{
 		DecisionID:    in.DecisionID,
-		BaselineLabel: baseAct,
-		ActualLabel:   actualAct,
-		Success:       okAct,
+		BaselineLabel: res.BaselineLabel,
+		ActualLabel:   res.ActualLabel,
+		Success:       res.Success,
 		Notes:         notes,
 	}
 }
 
-// OutcomeToTrialStatus maps a task resolution outcome to its canonical trial status.
+// OutcomeToTrialStatus maps a task resolution outcome to its canonical trial status via Fari 5.
 func OutcomeToTrialStatus(outcome string) string {
-	switch strings.ToLower(strings.TrimSpace(outcome)) {
-	case "accept":
-		return StatusAccepted
-	case "reject":
-		return StatusRejected
-	case "incomplete":
-		return StatusIncomplete
-	case "skip":
-		return StatusSkipped
-	case "supersede":
-		return StatusSuperseded
-	case "cancel":
-		return StatusCancelled
-	default:
-		return outcome
+	mapped := AppOutcomeToTrialStatus(lowerClamp(outcome, 64))
+	if mapped != "" {
+		return mapped
 	}
+	return outcome
 }
 
 // IsNonWorkTerminalOutcome reports whether an outcome terminated a task without
@@ -204,82 +171,27 @@ func IsNonWorkTerminalOutcome(outcome string) bool {
 	}
 	res, err := DecideNonWorkTerminal(DecideNonWorkTerminalInput{Outcome: outcome})
 	if err != nil {
-		// Non-printable ASCII / invalid UTF-8 cannot equal "accept", "reject", or "incomplete".
 		return true
 	}
 	return res == "yes"
 }
 
-// ClampMonotonicTokenUsage returns the element-wise maximum of cur and prev.
+// ClampMonotonicTokenUsage returns the element-wise maximum of cur and prev via Fari 5.
 func ClampMonotonicTokenUsage(cur, prev TokenUsage) TokenUsage {
-	return TokenUsage{
-		InputTokens:      max(cur.InputTokens, prev.InputTokens),
-		CacheReadTokens:  max(cur.CacheReadTokens, prev.CacheReadTokens),
-		CacheWriteTokens: max(cur.CacheWriteTokens, prev.CacheWriteTokens),
-		OutputTokens:     max(cur.OutputTokens, prev.OutputTokens),
-		ThinkingTokens:   max(cur.ThinkingTokens, prev.ThinkingTokens),
-		ModelCalls:       max(cur.ModelCalls, prev.ModelCalls),
-	}
+	return fromF5Usage(AppClampMonotonicTokenUsage(toF5Usage(cur), toF5Usage(prev)))
 }
 
-// EstimateSegmentCostUSD uses approximate per-rank prices. Cache writes cost
-// 1.25 times the input rate. Output and thinking tokens are treated as disjoint;
-// use EstimateModelSegmentCostUSD for checkpoint-aware pricing or when
-// OutputTokens already includes ThinkingTokens.
+// EstimateSegmentCostUSD uses approximate per-rank prices via Fari 5.
 func EstimateSegmentCostUSD(rank int, dIn, dCache, dCacheWrite, dOut, dThink int64, dCalls int) float64 {
-	return estimateSegmentCostForRank(rank, dIn, dCache, dCacheWrite, dOut, dThink, dCalls, false)
+	return AppEstimateSegmentCostForRank(int64(rank), dIn, dCache, dCacheWrite, dOut, dThink, int64(dCalls), false)
 }
 
-// ComputeUsageDelta computes the monotonic token delta, heavy/light call split,
-// and cost estimate between prev and cur usage snapshots. Remote aggregate-only
-// token reports (input tokens only, zero split fields) contribute 0 USD so cost
-// comparisons are never inflated by unsplit peer totals.
+// ComputeUsageDelta computes the monotonic token delta, heavy/light call split, and cost via Fari 5.
 func ComputeUsageDelta(prev, cur TokenUsage, rank int, isRemote bool) UsageDelta {
-	return computeUsageDeltaForRank(prev, cur, rank, isRemote, false)
+	return fromF5Delta(AppComputeUsageDeltaForRank(toF5Usage(prev), toF5Usage(cur), int64(rank), isRemote, false))
 }
 
-// ComputeModelUsageDelta computes the monotonic token delta, heavy/light call
-// split, and checkpoint-aware cost estimate between prev and cur snapshots.
-// When thinkIncludedInOutput is true, ThinkingTokens are not added on top of
-// OutputTokens.
+// ComputeModelUsageDelta computes checkpoint-aware delta and cost via Fari 5.
 func ComputeModelUsageDelta(prev, cur TokenUsage, pricing CheckpointPricingInput, isRemote, thinkIncludedInOutput bool) UsageDelta {
-	return computeUsageDeltaForRank(prev, cur, CheckpointPricingRank(pricing), isRemote, thinkIncludedInOutput)
-}
-
-func computeUsageDeltaForRank(prev, cur TokenUsage, rank int, isRemote, thinkIncludedInOutput bool) UsageDelta {
-	dIn := max(int64(0), cur.InputTokens-prev.InputTokens)
-	dCache := max(int64(0), cur.CacheReadTokens-prev.CacheReadTokens)
-	dCacheWrite := max(int64(0), cur.CacheWriteTokens-prev.CacheWriteTokens)
-	dOut := max(int64(0), cur.OutputTokens-prev.OutputTokens)
-	dThink := max(int64(0), cur.ThinkingTokens-prev.ThinkingTokens)
-	dCalls := max(0, cur.ModelCalls-prev.ModelCalls)
-
-	if dIn == 0 && dCache == 0 && dCacheWrite == 0 && dOut == 0 && dThink == 0 && dCalls == 0 {
-		return UsageDelta{NextLastAccounted: prev}
-	}
-
-	out := UsageDelta{
-		Delta: TokenUsage{
-			InputTokens:      dIn,
-			CacheReadTokens:  dCache,
-			CacheWriteTokens: dCacheWrite,
-			OutputTokens:     dOut,
-			ThinkingTokens:   dThink,
-			ModelCalls:       dCalls,
-		},
-		NextLastAccounted:    ClampMonotonicTokenUsage(cur, prev),
-		BillableOutputTokens: BillableOutputTokens(dOut, dThink, thinkIncludedInOutput),
-		PricingRank:          normalizePricingRank(rank),
-		HasDelta:             true,
-	}
-	if rank >= 3 {
-		out.HeavyCalls = dCalls
-	} else {
-		out.LightCalls = dCalls
-	}
-	out.AggregateOnlyRemote = isRemote && dIn > 0 && dCache == 0 && dCacheWrite == 0 && dOut == 0 && dThink == 0
-	if !out.AggregateOnlyRemote {
-		out.CostUSD = estimateSegmentCostForRank(rank, dIn, dCache, dCacheWrite, dOut, dThink, dCalls, thinkIncludedInOutput)
-	}
-	return out
+	return fromF5Delta(AppComputeModelUsageDelta(toF5Usage(prev), toF5Usage(cur), toF5Pricing(pricing), isRemote, thinkIncludedInOutput))
 }

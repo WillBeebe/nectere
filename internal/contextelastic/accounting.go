@@ -2,10 +2,39 @@ package contextelastic
 
 import (
 	"fmt"
-	"math"
-	"slices"
 	"strings"
 )
+
+func toFariModelPricing(mp ModelPricing) F5ModelPricingIn {
+	return F5ModelPricingIn{
+		Model: fariUtf8(mp.Model, 128), Metering: fariUtf8(string(mp.Metering), 32),
+		UncachedInputPer1m: mp.UncachedInputPer1M, CacheReadPer1m: mp.CacheReadPer1M,
+		CacheWritePer1m: mp.CacheWritePer1M, OutputPer1m: mp.OutputPer1M,
+		ThinkingPer1m: mp.ThinkingPer1M, CallFloorUsd: mp.CallFloorUSD, PerCallUnitUsd: mp.PerCallUnitUSD,
+	}
+}
+
+func optI64(p *int64) F5Option[int64] {
+	if p == nil {
+		return F5Option[int64]{}
+	}
+	return F5Option[int64]{Some: true, Val: *p}
+}
+
+func optBool(p *bool) F5Option[bool] {
+	if p == nil {
+		return F5Option[bool]{}
+	}
+	return F5Option[bool]{Some: true, Val: *p}
+}
+
+func toFariCursor(c cumulativeCursor) F5UsageCursorVals {
+	return F5UsageCursorVals{
+		Prompt: optI64(c.prompt), Uncached: optI64(c.uncached), CacheRead: optI64(c.cacheRead),
+		CacheWrite: optI64(c.cacheWrite), Completion: optI64(c.completion), VisibleOut: optI64(c.visibleOut),
+		Thinking: optI64(c.thinking), Calls: optI64(c.calls), Prefix: optI64(c.prefix),
+	}
+}
 
 // NormalizationRuleVersion identifies the deterministic counter-normalization
 // version attached to every NormalizedUsage record.
@@ -182,46 +211,19 @@ type PriceSchedule struct {
 // EstimateCost computes estimated USD for n without mixing incompatible units.
 // Missing pricing or unknown metering returns (0, false, false).
 func (ps *PriceSchedule) EstimateCost(n NormalizedUsage) (usd float64, floorApplied bool, known bool) {
-	if ps == nil || n.Anomalous || n.Metering == MeteringUnknown || n.Metering == "" {
+	if ps == nil {
 		return 0, false, false
 	}
-	mp, ok := ps.Models[n.Model]
-	if !ok {
+	mp, hasMP := ps.Models[n.Model]
+	o, err := TryF5EstimateUsageCost(
+		hasMP, toFariModelPricing(mp), fariUtf8(string(n.Metering), 32), n.Anomalous,
+		n.UncachedInputTokens, n.CacheReadTokens, n.CacheWriteTokens,
+		n.VisibleOutputTokens, n.ThinkingTokens, n.Calls, n.BillableCalls,
+	)
+	if err != nil {
 		return 0, false, false
 	}
-	if mp.Metering != "" && mp.Metering != n.Metering {
-		return 0, false, false
-	}
-	for _, rate := range []float64{
-		mp.UncachedInputPer1M, mp.CacheReadPer1M, mp.CacheWritePer1M,
-		mp.OutputPer1M, mp.ThinkingPer1M, mp.CallFloorUSD, mp.PerCallUnitUSD,
-	} {
-		if math.IsNaN(rate) || math.IsInf(rate, 0) || rate < 0 {
-			return 0, false, false
-		}
-	}
-	if n.Metering == MeteringCall {
-		if mp.PerCallUnitUSD <= 0 {
-			// Call-metered quota units are distinct from dollars when no unit fee exists.
-			return 0, false, false
-		}
-		return float64(n.BillableCalls) * mp.PerCallUnitUSD, false, true
-	}
-	// Token-metered pricing (with optional per-call minimum floor).
-	thinkRate := mp.ThinkingPer1M
-	if thinkRate == 0 {
-		thinkRate = mp.OutputPer1M
-	}
-	tokenCost := (float64(n.UncachedInputTokens)*mp.UncachedInputPer1M +
-		float64(n.CacheReadTokens)*mp.CacheReadPer1M +
-		float64(n.CacheWriteTokens)*mp.CacheWritePer1M +
-		float64(n.VisibleOutputTokens)*mp.OutputPer1M +
-		float64(n.ThinkingTokens)*thinkRate) / 1_000_000.0
-	floorCost := float64(n.Calls) * mp.CallFloorUSD
-	if mp.CallFloorUSD > 0 && n.Calls > 0 && floorCost > tokenCost {
-		return floorCost, true, true
-	}
-	return tokenCost, false, true
+	return o.Usd, o.FloorApplied, o.Known
 }
 
 type cumulativeCursor struct {
@@ -258,281 +260,60 @@ func (n *UsageNormalizer) Normalize(u UsageCounter) (NormalizedUsage, error) {
 	if err := u.Validate(); err != nil {
 		return NormalizedUsage{}, err
 	}
-	ruleVer := u.RuleVersion
-	if ruleVer == "" {
-		ruleVer = NormalizationRuleVersion
-	}
-	metering := u.Metering
-	if metering == "" {
-		metering = MeteringUnknown
-	}
-
-	delta := u
-	resetDetected := u.ProviderCounterReset
+	var prev cumulativeCursor
+	var hasPrev bool
 	if u.IsCumulative {
 		key := u.ScopeID + "\x00" + u.SessionIncarnation
-		prev, seen := n.cursors[key]
-		if seen && !resetDetected {
-			if counterDecreased(prev.prompt, u.PromptTokens) ||
-				counterDecreased(prev.uncached, u.UncachedInputTokens) ||
-				counterDecreased(prev.cacheRead, u.CacheReadTokens) ||
-				counterDecreased(prev.cacheWrite, u.CacheWriteTokens) ||
-				counterDecreased(prev.completion, u.CompletionTokens) ||
-				counterDecreased(prev.visibleOut, u.VisibleOutputTokens) ||
-				counterDecreased(prev.thinking, u.ThinkingTokens) ||
-				counterDecreased(prev.calls, u.CallCount) ||
-				counterDecreased(prev.prefix, u.UntrackedProviderPrefixTokens) {
-				resetDetected = true
-			}
-		}
-		if seen && !resetDetected {
-			delta.PromptTokens = diffPtr(prev.prompt, u.PromptTokens)
-			delta.UncachedInputTokens = diffPtr(prev.uncached, u.UncachedInputTokens)
-			delta.CacheReadTokens = diffPtr(prev.cacheRead, u.CacheReadTokens)
-			delta.CacheWriteTokens = diffPtr(prev.cacheWrite, u.CacheWriteTokens)
-			delta.CompletionTokens = diffPtr(prev.completion, u.CompletionTokens)
-			delta.VisibleOutputTokens = diffPtr(prev.visibleOut, u.VisibleOutputTokens)
-			delta.ThinkingTokens = diffPtr(prev.thinking, u.ThinkingTokens)
-			delta.CallCount = diffPtr(prev.calls, u.CallCount)
-			delta.UntrackedProviderPrefixTokens = diffPtr(prev.prefix, u.UntrackedProviderPrefixTokens)
-		}
+		prev, hasPrev = n.cursors[key]
 		n.cursors[key] = cumulativeCursor{
-			prompt:     cloneInt64Ptr(u.PromptTokens),
-			uncached:   cloneInt64Ptr(u.UncachedInputTokens),
-			cacheRead:  cloneInt64Ptr(u.CacheReadTokens),
-			cacheWrite: cloneInt64Ptr(u.CacheWriteTokens),
-			completion: cloneInt64Ptr(u.CompletionTokens),
-			visibleOut: cloneInt64Ptr(u.VisibleOutputTokens),
-			thinking:   cloneInt64Ptr(u.ThinkingTokens),
-			calls:      cloneInt64Ptr(u.CallCount),
-			prefix:     cloneInt64Ptr(u.UntrackedProviderPrefixTokens),
+			prompt: cloneInt64Ptr(u.PromptTokens), uncached: cloneInt64Ptr(u.UncachedInputTokens),
+			cacheRead: cloneInt64Ptr(u.CacheReadTokens), cacheWrite: cloneInt64Ptr(u.CacheWriteTokens),
+			completion: cloneInt64Ptr(u.CompletionTokens), visibleOut: cloneInt64Ptr(u.VisibleOutputTokens),
+			thinking: cloneInt64Ptr(u.ThinkingTokens), calls: cloneInt64Ptr(u.CallCount),
+			prefix: cloneInt64Ptr(u.UntrackedProviderPrefixTokens),
 		}
 	}
-
-	out := NormalizedUsage{
-		RuleVersion:        ruleVer,
-		ScopeID:            u.ScopeID,
-		SessionIncarnation: u.SessionIncarnation,
-		Model:              u.Model,
-		Metering:           metering,
-		ResetDetected:      resetDetected,
-		SavingsKnown:       true,
-		Raw:                u,
-	}
-	var unknowns []string
-	addUnknown := func(field string) {
-		if !slices.Contains(unknowns, field) {
-			unknowns = append(unknowns, field)
-		}
-	}
-
-	if metering == MeteringUnknown {
-		addUnknown("metering_class")
-		out.SavingsKnown = false
-	}
-
-	// Reconcile input/cache tokens without double-counting.
-	reconcileInput(&delta, &out, addUnknown)
-
-	// Reconcile output/thinking tokens without double-counting.
-	reconcileOutput(&delta, &out, addUnknown)
-
-	if delta.UntrackedProviderPrefixTokens != nil {
-		if *delta.UntrackedProviderPrefixTokens < 0 {
-			out.Anomalous = true
-			out.SavingsKnown = false
-			addUnknown("untracked_provider_prefix_tokens")
-		} else {
-			out.UntrackedPrefixTokens = *delta.UntrackedProviderPrefixTokens
-		}
-	}
-
-	if delta.CallCount != nil {
-		out.Calls = *delta.CallCount
-	} else {
-		out.Calls = 1
-		if u.IsCumulative {
-			addUnknown("call_count")
-		}
-	}
-	if out.Metering == MeteringCall {
-		out.BillableCalls = out.Calls
-	}
-
-	var err error
-	out.ProcessedTokens, err = safeAddInt64(out.TotalInputTokens, out.TotalOutputTokens)
-	if err != nil {
-		return NormalizedUsage{}, err
-	}
-
-	if out.Anomalous || len(unknowns) > 0 {
-		out.SavingsKnown = false
-	}
+	var hasMP bool
+	var mp ModelPricing
 	if n.pricing != nil {
-		usd, floorApplied, priceKnown := n.pricing.EstimateCost(out)
-		out.EstimatedCostUSD = usd
-		out.CallFloorApplied = floorApplied
-		if !priceKnown {
-			addUnknown("pricing")
-			out.SavingsKnown = false
-		}
-	} else {
-		addUnknown("pricing")
-		out.SavingsKnown = false
+		mp, hasMP = n.pricing.Models[u.Model]
 	}
-	slices.Sort(unknowns)
-	out.UnknownFields = unknowns
-	return out, nil
-}
-
-func reconcileInput(d *UsageCounter, out *NormalizedUsage, addUnknown func(string)) {
-	var cacheRead, cacheWrite int64
-	if d.CacheReadTokens != nil {
-		cacheRead = *d.CacheReadTokens
-	} else {
-		addUnknown("cache_read_tokens")
+	in := F5NormalizeUsageInput{
+		RuleVersion: fariUtf8(u.RuleVersion, 64), Metering: fariUtf8(string(u.Metering), 32),
+		IsCumulative: u.IsCumulative, ProviderCounterReset: u.ProviderCounterReset,
+		HasPrev: hasPrev, Prev: toFariCursor(prev),
+		Curr: F5UsageCursorVals{
+			Prompt: optI64(u.PromptTokens), Uncached: optI64(u.UncachedInputTokens),
+			CacheRead: optI64(u.CacheReadTokens), CacheWrite: optI64(u.CacheWriteTokens),
+			Completion: optI64(u.CompletionTokens), VisibleOut: optI64(u.VisibleOutputTokens),
+			Thinking: optI64(u.ThinkingTokens), Calls: optI64(u.CallCount), Prefix: optI64(u.UntrackedProviderPrefixTokens),
+		},
+		TotalsIncludeCached: optBool(u.TotalsIncludeCached), TotalsIncludeThinking: optBool(u.TotalsIncludeThinking),
+		HasPricing: hasMP, Pricing: toFariModelPricing(mp),
 	}
-	if d.CacheWriteTokens != nil {
-		cacheWrite = *d.CacheWriteTokens
-	} else {
-		addUnknown("cache_write_tokens")
+	o, err := TryF5NormalizeUsageStep(in)
+	if err != nil {
+		return NormalizedUsage{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	out.CacheReadTokens = cacheRead
-	out.CacheWriteTokens = cacheWrite
-	cacheTotal := cacheRead + cacheWrite
-
-	if d.PromptTokens == nil {
-		if d.UncachedInputTokens != nil {
-			out.UncachedInputTokens = *d.UncachedInputTokens
-			out.TotalInputTokens = out.UncachedInputTokens + cacheTotal
-		} else {
-			addUnknown("prompt_tokens")
-			out.TotalInputTokens = cacheTotal
-			out.SavingsKnown = false
-		}
-		return
+	if o.Overflow {
+		return NormalizedUsage{}, ErrOverflow
 	}
-
-	prompt := *d.PromptTokens
-	switch {
-	case d.TotalsIncludeCached != nil && *d.TotalsIncludeCached:
-		if prompt < cacheTotal {
-			out.Anomalous = true
-			out.SavingsKnown = false
-			addUnknown("prompt_cache_reconcile")
-			out.TotalInputTokens = max(prompt, cacheTotal)
-			return
-		}
-		uncached := prompt - cacheTotal
-		if d.UncachedInputTokens != nil && *d.UncachedInputTokens != uncached {
-			out.Anomalous = true
-			out.SavingsKnown = false
-			addUnknown("prompt_cache_reconcile")
-			out.UncachedInputTokens = *d.UncachedInputTokens
-			out.TotalInputTokens = *d.UncachedInputTokens + cacheTotal
-			return
-		}
-		out.UncachedInputTokens = uncached
-		out.TotalInputTokens = prompt
-
-	case d.TotalsIncludeCached != nil && !*d.TotalsIncludeCached:
-		// PromptTokens already excludes cached tokens.
-		if d.UncachedInputTokens != nil && *d.UncachedInputTokens != prompt {
-			out.Anomalous = true
-			out.SavingsKnown = false
-			addUnknown("prompt_cache_reconcile")
-			out.UncachedInputTokens = *d.UncachedInputTokens
-			out.TotalInputTokens = *d.UncachedInputTokens + cacheTotal
-			return
-		}
-		out.UncachedInputTokens = prompt
-		out.TotalInputTokens = prompt + cacheTotal
-
-	default:
-		// Inclusion rule unknown: use explicit UncachedInputTokens if supplied,
-		// otherwise preserve PromptTokens without speculative addition.
-		addUnknown("totals_include_cached")
-		out.SavingsKnown = false
-		if d.UncachedInputTokens != nil {
-			out.UncachedInputTokens = *d.UncachedInputTokens
-			out.TotalInputTokens = *d.UncachedInputTokens + cacheTotal
-		} else if d.CacheReadTokens == nil && d.CacheWriteTokens == nil {
-			out.UncachedInputTokens = prompt
-			out.TotalInputTokens = prompt
-		} else {
-			out.TotalInputTokens = max(prompt, cacheTotal)
-		}
+	var unks []string
+	if len(o.UnknownFields) > 0 {
+		unks = o.UnknownFields
 	}
-}
-
-func reconcileOutput(d *UsageCounter, out *NormalizedUsage, addUnknown func(string)) {
-	var thinking int64
-	if d.ThinkingTokens != nil {
-		thinking = *d.ThinkingTokens
-	} else {
-		addUnknown("thinking_tokens")
-	}
-	out.ThinkingTokens = thinking
-
-	if d.CompletionTokens == nil {
-		if d.VisibleOutputTokens != nil {
-			out.VisibleOutputTokens = *d.VisibleOutputTokens
-			out.TotalOutputTokens = out.VisibleOutputTokens + thinking
-		} else {
-			addUnknown("completion_tokens")
-			out.TotalOutputTokens = thinking
-			out.SavingsKnown = false
-		}
-		return
-	}
-
-	comp := *d.CompletionTokens
-	switch {
-	case d.TotalsIncludeThinking != nil && *d.TotalsIncludeThinking:
-		if comp < thinking {
-			out.Anomalous = true
-			out.SavingsKnown = false
-			addUnknown("completion_thinking_reconcile")
-			out.TotalOutputTokens = max(comp, thinking)
-			return
-		}
-		visible := comp - thinking
-		if d.VisibleOutputTokens != nil && *d.VisibleOutputTokens != visible {
-			out.Anomalous = true
-			out.SavingsKnown = false
-			addUnknown("completion_thinking_reconcile")
-			out.VisibleOutputTokens = *d.VisibleOutputTokens
-			out.TotalOutputTokens = *d.VisibleOutputTokens + thinking
-			return
-		}
-		out.VisibleOutputTokens = visible
-		out.TotalOutputTokens = comp
-
-	case d.TotalsIncludeThinking != nil && !*d.TotalsIncludeThinking:
-		if d.VisibleOutputTokens != nil && *d.VisibleOutputTokens != comp {
-			out.Anomalous = true
-			out.SavingsKnown = false
-			addUnknown("completion_thinking_reconcile")
-			out.VisibleOutputTokens = *d.VisibleOutputTokens
-			out.TotalOutputTokens = *d.VisibleOutputTokens + thinking
-			return
-		}
-		out.VisibleOutputTokens = comp
-		out.TotalOutputTokens = comp + thinking
-
-	default:
-		addUnknown("totals_include_thinking")
-		out.SavingsKnown = false
-		if d.VisibleOutputTokens != nil {
-			out.VisibleOutputTokens = *d.VisibleOutputTokens
-			out.TotalOutputTokens = *d.VisibleOutputTokens + thinking
-		} else if d.ThinkingTokens == nil {
-			out.VisibleOutputTokens = comp
-			out.TotalOutputTokens = comp
-		} else {
-			out.TotalOutputTokens = max(comp, thinking)
-		}
-	}
+	return NormalizedUsage{
+		RuleVersion: o.RuleVersion, ScopeID: u.ScopeID, SessionIncarnation: u.SessionIncarnation,
+		Model: u.Model, Metering: MeteringClass(o.Metering),
+		UncachedInputTokens: o.UncachedInputTokens, CacheReadTokens: o.CacheReadTokens,
+		CacheWriteTokens: o.CacheWriteTokens, TotalInputTokens: o.TotalInputTokens,
+		VisibleOutputTokens: o.VisibleOutputTokens, ThinkingTokens: o.ThinkingTokens,
+		TotalOutputTokens: o.TotalOutputTokens, ProcessedTokens: o.ProcessedTokens,
+		UntrackedPrefixTokens: o.UntrackedPrefixTokens, Calls: o.Calls, BillableCalls: o.BillableCalls,
+		EstimatedCostUSD: o.EstimatedCostUsd, CallFloorApplied: o.CallFloorApplied,
+		ResetDetected: o.ResetDetected, Anomalous: o.Anomalous, SavingsKnown: o.SavingsKnown,
+		UnknownFields: unks, Raw: u,
+	}, nil
 }
 
 // AggregateNormalizedUsage sums distinct per-request NormalizedUsage entries once
@@ -541,51 +322,46 @@ func AggregateNormalizedUsage(items []NormalizedUsage) NormalizedUsage {
 	if len(items) == 0 {
 		return NormalizedUsage{RuleVersion: NormalizationRuleVersion, Metering: MeteringUnknown}
 	}
-	agg := NormalizedUsage{
-		RuleVersion:  items[0].RuleVersion,
-		Metering:     items[0].Metering,
-		SavingsKnown: true,
-	}
-	unknownSet := make(map[string]bool)
-	for _, it := range items {
-		agg.UncachedInputTokens += it.UncachedInputTokens
-		agg.CacheReadTokens += it.CacheReadTokens
-		agg.CacheWriteTokens += it.CacheWriteTokens
-		agg.TotalInputTokens += it.TotalInputTokens
-		agg.VisibleOutputTokens += it.VisibleOutputTokens
-		agg.ThinkingTokens += it.ThinkingTokens
-		agg.TotalOutputTokens += it.TotalOutputTokens
-		agg.ProcessedTokens += it.ProcessedTokens
-		agg.UntrackedPrefixTokens += it.UntrackedPrefixTokens
-		agg.Calls += it.Calls
-		agg.BillableCalls += it.BillableCalls
-		agg.EstimatedCostUSD += it.EstimatedCostUSD
-		if it.CallFloorApplied {
-			agg.CallFloorApplied = true
-		}
-		if it.ResetDetected {
-			agg.ResetDetected = true
-		}
-		if it.Anomalous {
-			agg.Anomalous = true
-		}
-		if !it.SavingsKnown {
-			agg.SavingsKnown = false
-		}
-		if it.Metering != agg.Metering {
-			agg.Metering = MeteringUnknown
-			unknownSet["mixed_metering_cohorts"] = true
-			agg.SavingsKnown = false
-		}
-		for _, uf := range it.UnknownFields {
-			unknownSet[uf] = true
+	toItem := func(it NormalizedUsage) F5AggregateUsageItem {
+		return F5AggregateUsageItem{
+			RuleVersion: fariUtf8(it.RuleVersion, 64), Metering: fariUtf8(string(it.Metering), 32),
+			UncachedInputTokens: it.UncachedInputTokens, CacheReadTokens: it.CacheReadTokens,
+			CacheWriteTokens: it.CacheWriteTokens, TotalInputTokens: it.TotalInputTokens,
+			VisibleOutputTokens: it.VisibleOutputTokens, ThinkingTokens: it.ThinkingTokens,
+			TotalOutputTokens: it.TotalOutputTokens, ProcessedTokens: it.ProcessedTokens,
+			UntrackedPrefixTokens: it.UntrackedPrefixTokens, Calls: it.Calls, BillableCalls: it.BillableCalls,
+			EstimatedCostUsd: it.EstimatedCostUSD, CallFloorApplied: it.CallFloorApplied,
+			ResetDetected: it.ResetDetected, Anomalous: it.Anomalous, SavingsKnown: it.SavingsKnown,
+			UnknownFields: fariUtf8Slice(it.UnknownFields, 64, 64),
 		}
 	}
-	for uf := range unknownSet {
-		agg.UnknownFields = append(agg.UnknownFields, uf)
+	var acc F5AggregateUsageItem
+	for off := 0; off < len(items); off += 2047 {
+		end := min(len(items), off+2047)
+		chunk := make([]F5AggregateUsageItem, 0, end-off+1)
+		if off > 0 {
+			chunk = append(chunk, acc)
+		}
+		for _, it := range items[off:end] {
+			chunk = append(chunk, toItem(it))
+		}
+		acc, _ = TryF5AggregateNormalizedUsage(chunk)
 	}
-	slices.Sort(agg.UnknownFields)
-	return agg
+	var unks []string
+	if len(acc.UnknownFields) > 0 {
+		unks = acc.UnknownFields
+	}
+	return NormalizedUsage{
+		RuleVersion: acc.RuleVersion, Metering: MeteringClass(acc.Metering),
+		UncachedInputTokens: acc.UncachedInputTokens, CacheReadTokens: acc.CacheReadTokens,
+		CacheWriteTokens: acc.CacheWriteTokens, TotalInputTokens: acc.TotalInputTokens,
+		VisibleOutputTokens: acc.VisibleOutputTokens, ThinkingTokens: acc.ThinkingTokens,
+		TotalOutputTokens: acc.TotalOutputTokens, ProcessedTokens: acc.ProcessedTokens,
+		UntrackedPrefixTokens: acc.UntrackedPrefixTokens, Calls: acc.Calls, BillableCalls: acc.BillableCalls,
+		EstimatedCostUSD: acc.EstimatedCostUsd, CallFloorApplied: acc.CallFloorApplied,
+		ResetDetected: acc.ResetDetected, Anomalous: acc.Anomalous, SavingsKnown: acc.SavingsKnown,
+		UnknownFields: unks,
+	}
 }
 
 // AmplificationLedger tracks visible input amplification relative to unique
@@ -636,45 +412,26 @@ func (l *AmplificationLedger) RecordRequest(n NormalizedUsage) error {
 	if l == nil {
 		return fmt.Errorf("%w: nil amplification ledger", ErrInvalidRecord)
 	}
-	visInput := n.TotalInputTokens - n.UntrackedPrefixTokens
-	if visInput < 0 {
-		visInput = 0
+	res, err := TryF5RecordAmpRequest(l.VisibleInputSum, l.UntrackedPrefixSum, l.CumulativeProcessedSum, n.TotalInputTokens, n.UntrackedPrefixTokens, n.ProcessedTokens)
+	if err != nil || !res.Ok {
+		return ErrOverflow
 	}
-	var err error
-	l.VisibleInputSum, err = safeAddInt64(l.VisibleInputSum, visInput)
-	if err != nil {
-		return err
-	}
-	l.UntrackedPrefixSum, err = safeAddInt64(l.UntrackedPrefixSum, n.UntrackedPrefixTokens)
-	if err != nil {
-		return err
-	}
-	l.CumulativeProcessedSum, err = safeAddInt64(l.CumulativeProcessedSum, n.ProcessedTokens)
-	return err
+	l.VisibleInputSum = res.Val.VisibleInputSum
+	l.UntrackedPrefixSum = res.Val.UntrackedPrefixSum
+	l.CumulativeProcessedSum = res.Val.CumulativeProcessedSum
+	return nil
 }
 
 // Ratio returns VisibleInputSum / UniqueFirstIncluded when UniqueFirstIncluded > 0.
 func (l *AmplificationLedger) Ratio() (float64, bool) {
-	if l == nil || l.UniqueFirstIncluded <= 0 {
+	if l == nil {
 		return 0, false
 	}
-	return float64(l.VisibleInputSum) / float64(l.UniqueFirstIncluded), true
-}
-
-func counterDecreased(prev, curr *int64) bool {
-	return prev != nil && curr != nil && *curr < *prev
-}
-
-func diffPtr(prev, curr *int64) *int64 {
-	if curr == nil {
-		return nil
+	t, err := TryF5AmpRatio(l.VisibleInputSum, l.UniqueFirstIncluded)
+	if err != nil {
+		return 0, false
 	}
-	if prev == nil {
-		v := *curr
-		return &v
-	}
-	v := *curr - *prev
-	return &v
+	return t.F0, t.F1
 }
 
 func cloneInt64Ptr(p *int64) *int64 {
@@ -686,8 +443,9 @@ func cloneInt64Ptr(p *int64) *int64 {
 }
 
 func safeAddInt64(a, b int64) (int64, error) {
-	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
+	res, err := TryF5SafeAddI64(a, b)
+	if err != nil || !res.Ok {
 		return 0, ErrOverflow
 	}
-	return a + b, nil
+	return res.Val, nil
 }

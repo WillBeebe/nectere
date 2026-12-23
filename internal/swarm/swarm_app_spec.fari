@@ -1,0 +1,21 @@
+generator pct_vals
+    kind int_range
+    output Int64
+    min_int -5
+    max_int 105
+end
+
+property swarm_policy_and_dag_width_hold
+    forall pct: Int64 from pct_vals
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_verify_swarm_app(pct) == true
+end
+
+scenario swarm_sanity
+    entry spec_verify_swarm_app
+    seed 42
+    given pct 50
+    at 0ms spec_verify_swarm_app
+    expect swarm_ok spec_verify_swarm_app(pct) == true "taper norm, traffic source, congestion penalty, and DAG width hold"
+end

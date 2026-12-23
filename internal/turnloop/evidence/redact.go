@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
@@ -49,7 +50,6 @@ var (
 	reForbiddenKV  = regexp.MustCompile(`(?i)\b(prompt|transcript|system_prompt|user_message|chain_of_thought|deliberation|secret|password|api_key)\s*[:=]\s*[^\n;]*`)
 	reBearerToken  = regexp.MustCompile(`(?i)\bbearer\s+[A-Za-z0-9._~+/=-]{8,}`)
 	reLongHexToken = regexp.MustCompile(`(?i)\b[0-9a-f]{32,}\b`)
-	reSafeMetric   = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._:-]{0,63}$`)
 )
 
 // SanitizePublicText scrubs host paths, raw swarm/conversation IDs, UUIDs,
@@ -129,28 +129,10 @@ func SanitizePublicText(raw, fallback string) (string, bool) {
 	return s, redacted
 }
 
-// SanitizeMetricLabel enforces Revision 5 §8.5:402 ("Keep IDs in private
-// traces, not metric labels"). Any path, email, swarm ID, UUID, long hex
-// token, 7+ digit numeric ID, or overlong string maps to "other".
+// SanitizeMetricLabel enforces Revision 5 §8.5:402 via Fari 5 AppSanitizeMetricLabel.
 func SanitizeMetricLabel(raw string) string {
-	s := strings.TrimSpace(raw)
-	if s == "" || len(s) > MaxMetricLabelBytes {
-		return OtherLabel
-	}
-	if strings.ContainsAny(s, " \t\r\n/\\@") || strings.Contains(s, "..") {
-		return OtherLabel
-	}
-	lower := strings.ToLower(s)
-	if strings.Contains(lower, "swm-") || strings.Contains(lower, "conv:") {
-		return OtherLabel
-	}
-	if !reSafeMetric.MatchString(s) {
-		return OtherLabel
-	}
-	if reUUID.MatchString(s) || reForbiddenKV.MatchString(s) || hasCharRun(s, 16, isHexByte) || hasCharRun(s, 7, isDigitByte) {
-		return OtherLabel
-	}
-	return s
+	s := trimUTF8ToBytes(raw, 256)
+	return AppSanitizeMetricLabel(s, evLowerClampStr(s, 256))
 }
 
 // OpaqueSwarmKey maps a raw swarm identifier to a deterministic, non-reversible
@@ -330,29 +312,16 @@ func replaceCaseInsensitive(s, needle, replacement string) string {
 }
 
 func trimUTF8ToBytes(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "!")
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(s) <= maxBytes {
 		return s
 	}
 	cut := maxBytes
-	// Step back off any UTF-8 continuation byte (10xxxxxx).
-	for cut > 0 && (s[cut]&0xc0) == 0x80 {
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
 	return strings.TrimSpace(s[:cut])
-}
-
-func isDigitByte(c byte) bool { return c >= '0' && c <= '9' }
-func isHexByte(c byte) bool {
-	return isDigitByte(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
-}
-
-func hasCharRun(s string, minLen int, pred func(byte) bool) bool {
-	for i, run := 0, 0; i < len(s); i++ {
-		if !pred(s[i]) {
-			run = 0
-		} else if run++; run >= minLen {
-			return true
-		}
-	}
-	return false
 }

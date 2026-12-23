@@ -253,17 +253,22 @@ type RotationPreconditions struct {
 }
 
 func (p RotationPreconditions) checkFenced(handoff SessionHandoff) error {
-	if !p.SupportedAtomicBind || !p.ReversibleRoute {
-		return fmt.Errorf("%w: atomic rebind or reversible recovery route unsupported", ErrUnsupportedAction)
+	out, err := TryF5CheckRotationFenced(F5RotationFenceIn{
+		SupportedAtomicBind: p.SupportedAtomicBind, ReversibleRoute: p.ReversibleRoute,
+		AlreadyReassigned: p.AlreadyReassigned, AtIdleBoundary: p.AtIdleBoundary,
+		Streaming: p.Streaming, PendingReport: p.PendingReport,
+		PendingReviewOrVote: p.PendingReviewOrVote, OtherActiveLeases: p.OtherActiveLeases,
+		CurrentPlanHead: fariUtf8(p.CurrentPlanHead, 128), HandoffPlanHead: fariUtf8(handoff.PlanHead, 128),
+		CurrentEpoch: p.CurrentEpoch, HandoffEpoch: handoff.AuthorityEpoch,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPolicyDenied, err)
 	}
-	if p.AlreadyReassigned {
-		return fmt.Errorf("%w: task already reassigned; abandon rotation", ErrPolicyDenied)
-	}
-	if !p.AtIdleBoundary || p.Streaming || p.PendingReport || p.PendingReviewOrVote || p.OtherActiveLeases {
-		return fmt.Errorf("%w: rotation requires clean idle fenced boundary without active leases, reviews, or ballots", ErrPolicyDenied)
-	}
-	if p.CurrentPlanHead != handoff.PlanHead || p.CurrentEpoch != handoff.AuthorityEpoch {
-		return fmt.Errorf("%w: plan_head or authority_epoch drifted since handoff", ErrPolicyDenied)
+	if !out.Ok {
+		if out.ErrKind == "unsupported" {
+			return fmt.Errorf("%w: %s", ErrUnsupportedAction, out.Message)
+		}
+		return fmt.Errorf("%w: %s", ErrPolicyDenied, out.Message)
 	}
 	return nil
 }

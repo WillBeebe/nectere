@@ -157,16 +157,9 @@ const (
 	BlockerWorkspaceConflict BlockerKind = "workspace_conflict"
 )
 
-// Valid reports whether b is a supported blocker category.
+// Valid reports whether b is a supported blocker category via Fari 5.
 func (b BlockerKind) Valid() bool {
-	switch b {
-	case BlockerNone, BlockerCompute, BlockerEvidence, BlockerDependency,
-		BlockerPermission, BlockerStrategy, BlockerInput, BlockerQuota,
-		BlockerWorkspaceConflict:
-		return true
-	default:
-		return false
-	}
+	return AppBlockerKindValid(contractClampStr(string(b), 64))
 }
 
 // PriorityBand defines the ordered contention priority bands frozen in v1.
@@ -208,22 +201,9 @@ func (b PriorityBand) Valid() bool {
 	return err == nil
 }
 
-// Rank returns the 0-based order index of b, or -1 if invalid.
+// Rank returns the 0-based order index of b, or -1 if invalid, via Fari 5.
 func (b PriorityBand) Rank() int {
-	switch b {
-	case PriorityLow:
-		return 0
-	case PriorityNormal:
-		return 1
-	case PriorityHigh:
-		return 2
-	case PriorityCritical:
-		return 3
-	case PriorityUrgent:
-		return 4
-	default:
-		return -1
-	}
+	return int(AppPriorityBandRank(contractClampStr(string(b), 32)))
 }
 
 // EnforcementMode identifies how the trusted supervisor enforces resource and
@@ -245,14 +225,9 @@ func AllEnforcementModes() []EnforcementMode {
 	}
 }
 
-// Valid reports whether m is a known enforcement mode.
+// Valid reports whether m is a known enforcement mode via Fari 5.
 func (m EnforcementMode) Valid() bool {
-	switch m {
-	case EnforcementCgroupV2SystemdBwrap, EnforcementProcessGroupBounded, EnforcementTestDouble:
-		return true
-	default:
-		return false
-	}
+	return AppEnforcementModeValid(contractClampStr(string(m), 64))
 }
 
 // CheckEnforcementAllowed evaluates the Fari non-Linux fail-closed policy.
@@ -282,14 +257,9 @@ const (
 	WorkClassLeaseWorker  WorkClass = "lease_worker"
 )
 
-// Valid reports whether c is a supported execution work class.
+// Valid reports whether c is a supported execution work class via Fari 5.
 func (c WorkClass) Valid() bool {
-	switch c {
-	case WorkClassBuild, WorkClassTest, WorkClassVerification, WorkClassExecWorker, WorkClassLeaseWorker:
-		return true
-	default:
-		return false
-	}
+	return AppWorkClassValid(contractClampStr(string(c), 32))
 }
 
 // MemberRole identifies a swarm member's role for authority checks.
@@ -302,14 +272,9 @@ const (
 	RoleExec        MemberRole = "exec"
 )
 
-// Valid reports whether r is a valid member role.
+// Valid reports whether r is a valid member role via Fari 5.
 func (r MemberRole) Valid() bool {
-	switch r {
-	case RoleCoordinator, RoleWorker, RoleVerifier, RoleExec:
-		return true
-	default:
-		return false
-	}
+	return AppMemberRoleValid(contractClampStr(string(r), 32))
 }
 
 // RuntimeKind identifies the driver or execution adapter emitting a TurnEvent.
@@ -327,16 +292,9 @@ const (
 	RuntimeFake        RuntimeKind = "fake"
 )
 
-// Valid reports whether r is a supported runtime kind.
+// Valid reports whether r is a supported runtime kind via Fari 5.
 func (r RuntimeKind) Valid() bool {
-	switch r {
-	case RuntimeAntigravity, RuntimeClaude, RuntimeCodex, RuntimeCursor,
-		RuntimeOpenCode, RuntimeVertexMaaS, RuntimeExec, RuntimeLeaseWorker,
-		RuntimeFake:
-		return true
-	default:
-		return false
-	}
+	return AppRuntimeKindValid(contractClampStr(string(r), 32))
 }
 
 // EventSource identifies which runtime layer emitted a TurnEvent.
@@ -352,15 +310,9 @@ const (
 	SourceClock       EventSource = "clock"
 )
 
-// Valid reports whether s is a supported event source.
+// Valid reports whether s is a supported event source via Fari 5.
 func (s EventSource) Valid() bool {
-	switch s {
-	case SourceDriver, SourceHook, SourceExec, SourceLeaseWorker,
-		SourceWakeRouter, SourcePoolOwner, SourceClock:
-		return true
-	default:
-		return false
-	}
+	return AppEventSourceValid(contractClampStr(string(s), 32))
 }
 
 // TurnPhase identifies the lifecycle boundary at which evaluation triggers.
@@ -380,29 +332,14 @@ const (
 	PhaseCancellation    TurnPhase = "cancellation"
 )
 
-// Valid reports whether p is a known turn or event trigger phase.
+// Valid reports whether p is a known turn or event trigger phase via Fari 5.
 func (p TurnPhase) Valid() bool {
-	switch p {
-	case PhaseStartup, PhasePreTurn, PhaseCheckpoint, PhasePostTurn,
-		PhaseFailed, PhaseInterrupted, PhaseCapacityRelease,
-		PhaseDemandChange, PhaseDeadlineAging, PhasePressureChange,
-		PhaseCancellation:
-		return true
-	default:
-		return false
-	}
+	return AppTurnPhaseValid(contractClampStr(string(p), 32))
 }
 
-// IsNonTurnTrigger reports whether p is a capacity/lifecycle trigger that can
-// reconsider parked swarms without minting a model turn.
+// IsNonTurnTrigger reports whether p is a capacity/lifecycle trigger via Fari 5.
 func (p TurnPhase) IsNonTurnTrigger() bool {
-	switch p {
-	case PhaseCapacityRelease, PhaseDemandChange, PhaseDeadlineAging,
-		PhasePressureChange, PhaseCancellation:
-		return true
-	default:
-		return false
-	}
+	return AppTurnPhaseNonTurn(contractClampStr(string(p), 32))
 }
 
 // AuthorityMode indicates whether an action may auto-apply or requires approval.
@@ -555,14 +492,5 @@ func canonicalSHA256(v any) (string, error) {
 }
 
 func isLowerHex64(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return AppIsLowerHex64(contractClampStr(s, 128))
 }

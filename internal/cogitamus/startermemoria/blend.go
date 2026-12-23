@@ -2,44 +2,31 @@ package startermemoria
 
 import (
 	"math"
+	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria/internal/starterf5"
 )
 
 // ClampPriorWeight normalizes a caller-provided weight into [MinPriorWeight, MaxPriorWeight].
 // Zero or non-finite values resolve to DefaultPriorWeight (12.0).
 func ClampPriorWeight(w float64) float64 {
-	if w == 0 || math.IsNaN(w) || math.IsInf(w, 0) {
-		return DefaultPriorWeight
-	}
-	if w < MinPriorWeight {
-		return MinPriorWeight
-	}
-	if w > MaxPriorWeight {
-		return MaxPriorWeight
-	}
-	return w
+	return starterf5.ClampPriorWeight(w)
 }
 
 func normalizeConfig(cfg BlendConfig) BlendConfig {
-	def := DefaultBlendConfig()
-	cfg.PriorWeight = ClampPriorWeight(cfg.PriorWeight)
-	if cfg.MaxAge == 0 {
-		cfg.MaxAge = def.MaxAge
-	}
-	if cfg.ShiftTVThreshold <= 0 || math.IsNaN(cfg.ShiftTVThreshold) || math.IsInf(cfg.ShiftTVThreshold, 0) {
-		cfg.ShiftTVThreshold = def.ShiftTVThreshold
-	}
-	if cfg.ShiftKLThreshold <= 0 || math.IsNaN(cfg.ShiftKLThreshold) || math.IsInf(cfg.ShiftKLThreshold, 0) {
-		cfg.ShiftKLThreshold = def.ShiftKLThreshold
-	}
-	if cfg.ShiftDecayRate <= 0 || math.IsNaN(cfg.ShiftDecayRate) || math.IsInf(cfg.ShiftDecayRate, 0) {
-		cfg.ShiftDecayRate = def.ShiftDecayRate
-	}
-	if cfg.ShiftConfidenceHalfLife <= 0 || math.IsNaN(cfg.ShiftConfidenceHalfLife) || math.IsInf(cfg.ShiftConfidenceHalfLife, 0) {
-		cfg.ShiftConfidenceHalfLife = def.ShiftConfidenceHalfLife
-	}
-	if cfg.TieEpsilon <= 0 || math.IsNaN(cfg.TieEpsilon) || math.IsInf(cfg.TieEpsilon, 0) {
-		cfg.TieEpsilon = def.TieEpsilon
-	}
+	out := starterf5.NormalizeBlendConfig(
+		cfg.PriorWeight, int64(cfg.MaxAge),
+		cfg.ShiftTVThreshold, cfg.ShiftKLThreshold,
+		cfg.ShiftDecayRate, cfg.ShiftConfidenceHalfLife, cfg.TieEpsilon,
+	)
+	cfg.PriorWeight = out.PriorWeight
+	cfg.MaxAge = time.Duration(out.MaxAgeNs)
+	cfg.ShiftTVThreshold = out.ShiftTvThreshold
+	cfg.ShiftKLThreshold = out.ShiftKlThreshold
+	cfg.ShiftDecayRate = out.ShiftDecayRate
+	cfg.ShiftConfidenceHalfLife = out.ShiftConfidenceHalfLife
+	cfg.TieEpsilon = out.TieEpsilon
 	return cfg
 }
 
@@ -117,11 +104,7 @@ func BlendPosterior(
 	res.ShiftGuardFactor = shiftGuard
 
 	wEff := cfg.PriorWeight * shiftGuard
-	takeoverDecay := 0.0
-	if wEff+nLocal > 0 {
-		takeoverDecay = wEff / (wEff + nLocal)
-	}
-	res.LocalTakeoverDecay = takeoverDecay
+	res.LocalTakeoverDecay = starterf5.ComputeTakeoverDecay(wEff, nLocal)
 
 	var candidateBlended []float64
 	tied := false
@@ -130,10 +113,7 @@ func BlendPosterior(
 		tied = CheckTie(starterRow, cfg.TieEpsilon) || CheckTie(candidateBlended, cfg.TieEpsilon)
 	}
 
-	shiftBps := uint64(0)
-	if shiftGuard < 1.0 {
-		shiftBps = uint64(math.Round((1.0 - shiftGuard) * 10000.0))
-	}
+	shiftBps := starterf5.ComputeShiftBps(shiftGuard)
 
 	gateIn := EvalStarterAdvisoryGateInput{
 		DigestOk:      digestOK,
@@ -183,89 +163,36 @@ func BlendPosterior(
 }
 
 func floorLocalEvidence(nLocal float64) int {
-	if nLocal <= 0 || math.IsNaN(nLocal) || math.IsInf(nLocal, 0) {
-		return 0
-	}
-	f := math.Floor(nLocal)
-	if f >= float64(math.MaxInt) {
-		return 0
-	}
-	return int(f)
+	return int(starterf5.FloorLocalEvidence(nLocal))
 }
 
 func expectedClasses(spec SpecialistID) (int, bool) {
-	switch spec {
-	case SpecialistDuration:
-		return DurationClasses, true
-	case SpecialistReworkRisk:
-		return ReworkRiskClasses, true
-	case SpecialistEligibilityWake:
-		return EligibilityWakeClasses, true
-	case SpecialistTaperCache:
-		return TaperCacheClasses, true
-	default:
+	if len(spec) > 32 || !utf8.ValidString(string(spec)) {
 		return 0, false
 	}
+	n := int(starterf5.ExpectedClasses(string(spec)))
+	return n, n > 0
 }
 
 func summarizeLocal(spec SpecialistID, localCounts []float64) (clean []float64, total float64, probs []float64, valid bool) {
-	wantClasses, specOK := expectedClasses(spec)
-	if !specOK {
+	if len(spec) > 32 || !utf8.ValidString(string(spec)) || len(localCounts) > 16 {
 		return nil, 0, nil, false
 	}
-	if len(localCounts) == 0 {
-		return nil, 0, nil, true
-	}
-	if len(localCounts) != wantClasses {
+	out := starterf5.SummarizeLocal(string(spec), localCounts)
+	if !out.Valid {
 		return nil, 0, nil, false
 	}
-	clean = make([]float64, len(localCounts))
-	for i, c := range localCounts {
-		if math.IsNaN(c) || math.IsInf(c, 0) || c < 0 {
-			return nil, 0, nil, false
-		}
-		if c > 0 {
-			clean[i] = c
-			total += c
-			if math.IsNaN(total) || math.IsInf(total, 0) || total >= float64(math.MaxInt) {
-				return nil, 0, nil, false
-			}
-		}
+	if len(out.Clean) == 0 {
+		out.Clean = nil
 	}
-	if total <= 0 {
-		return clean, 0, nil, true
+	if len(out.Probs) == 0 {
+		out.Probs = nil
 	}
-	probs = make([]float64, len(clean))
-	var probSum float64
-	for i, c := range clean {
-		p := c / total
-		if math.IsNaN(p) || math.IsInf(p, 0) {
-			return nil, 0, nil, false
-		}
-		probs[i] = p
-		probSum += p
-	}
-	if math.IsNaN(probSum) || math.IsInf(probSum, 0) || math.Abs(probSum-1.0) > rowSumEps {
-		return nil, 0, nil, false
-	}
-	return clean, total, probs, true
+	return out.Clean, out.Total, out.Probs, true
 }
 
 func mixPriorAndLocal(starter []float64, localCounts []float64, wEff, nLocal float64) []float64 {
-	out := make([]float64, len(starter))
-	denom := wEff + nLocal
-	if denom <= 0 {
-		copy(out, starter)
-		return out
-	}
-	for i, p := range starter {
-		var loc float64
-		if i < len(localCounts) {
-			loc = localCounts[i]
-		}
-		out[i] = (loc + wEff*p) / denom
-	}
-	return out
+	return starterf5.MixPriorAndLocal(starter, localCounts, wEff, nLocal)
 }
 
 // ComputeDivergence computes Total Variation distance TV(local || prior) in [0, 1]
@@ -274,10 +201,17 @@ func ComputeDivergence(localProbs, priorProbs []float64) (tv, kl float64) {
 	if len(localProbs) == 0 || len(localProbs) != len(priorProbs) {
 		return 0, 0
 	}
-	var sumAbs float64
+	if len(localProbs) <= 16 {
+		tv = starterf5.ComputeTvDistance(localProbs, priorProbs)
+	} else {
+		var sumAbs float64
+		for i, q := range localProbs {
+			sumAbs += math.Abs(q - priorProbs[i])
+		}
+		tv = 0.5 * sumAbs
+	}
 	for i, q := range localProbs {
 		p := priorProbs[i]
-		sumAbs += math.Abs(q - p)
 		if q > 0 && p > 0 {
 			kl += q * math.Log(q/p)
 		}
@@ -285,62 +219,31 @@ func ComputeDivergence(localProbs, priorProbs []float64) (tv, kl float64) {
 	if kl < 0 {
 		kl = 0
 	}
-	return 0.5 * sumAbs, kl
+	return tv, kl
 }
 
 func computeShiftGuard(tv, kl, nLocal float64, cfg BlendConfig) float64 {
-	if nLocal <= 0 {
+	expArg := starterf5.ComputeShiftExponent(
+		tv, kl, nLocal,
+		cfg.ShiftTVThreshold, cfg.ShiftKLThreshold,
+		cfg.ShiftDecayRate, cfg.ShiftConfidenceHalfLife,
+	)
+	if expArg <= 0 {
 		return 1.0
 	}
-	excess := 0.0
-	if tv > cfg.ShiftTVThreshold {
-		excess += tv - cfg.ShiftTVThreshold
-	}
-	if kl > cfg.ShiftKLThreshold {
-		excess += kl - cfg.ShiftKLThreshold
-	}
-	if excess <= 0 {
-		return 1.0
-	}
-	conf := nLocal / (nLocal + cfg.ShiftConfidenceHalfLife)
-	guard := math.Exp(-cfg.ShiftDecayRate * conf * excess)
-	if guard < 0 {
-		return 0
-	}
-	if guard > 1 {
-		return 1
-	}
-	return guard
+	return starterf5.ClampUnitFloat(math.Exp(-expArg))
 }
 
 // FitAdditiveSoftmaxDuration fits a 9x3 additive-softmax duration probability
 // table from empirical counts in the 3x3 context grid (a in [0..2], b in [0..2]).
 func FitAdditiveSoftmaxDuration(counts [DurationContexts][DurationClasses]float64) [DurationContexts][DurationClasses]float64 {
-	// Cap effective total count mass at maxStableMass so fixed-step (lr=0.04)
-	// gradient ascent stays strictly contractive (lr*H < 2) on large real-world
-	// telemetry corpora without saturating softmax3 to {0, 1}, while staying
-	// bit-for-bit identical on <=40-mass root-weighted benchmark corpora.
-	const maxStableMass = 40.0
-	var grandTotal float64
+	flat := make([]float64, 0, DurationContexts*DurationClasses)
 	for ctx := 0; ctx < DurationContexts; ctx++ {
-		for k := 0; k < DurationClasses; k++ {
-			v := counts[ctx][k]
-			if v > 0 && !math.IsNaN(v) && !math.IsInf(v, 0) {
-				grandTotal += v
-			}
-		}
+		flat = append(flat, counts[ctx][:]...)
 	}
-	if grandTotal > maxStableMass {
-		scale := maxStableMass / grandTotal
-		for ctx := 0; ctx < DurationContexts; ctx++ {
-			for k := 0; k < DurationClasses; k++ {
-				if counts[ctx][k] > 0 && !math.IsNaN(counts[ctx][k]) && !math.IsInf(counts[ctx][k], 0) {
-					counts[ctx][k] *= scale
-				} else {
-					counts[ctx][k] = 0
-				}
-			}
-		}
+	scaled := starterf5.ScaleDurationCounts(flat)
+	for ctx := 0; ctx < DurationContexts; ctx++ {
+		copy(counts[ctx][:], scaled[ctx*DurationClasses:(ctx+1)*DurationClasses])
 	}
 
 	var rowEff [3][3]float64

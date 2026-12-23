@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -56,11 +57,7 @@ type CostV2Result struct {
 
 // TierName returns the canonical cost tier string.
 func (r CostV2Result) TierName() string {
-	tiers := [...]string{"trivial", "standard", "complex", "critical"}
-	if r.Tier < 0 || r.Tier >= len(tiers) {
-		return "standard"
-	}
-	return tiers[r.Tier]
+	return routingf5.CostV2TierName(int64(r.Tier))
 }
 
 type costV2Network struct {
@@ -83,51 +80,6 @@ var (
 	})
 )
 
-func detectCostSignals(text string) (conc, sec, recon bool) {
-	low := strings.ToLower(text)
-	for _, kw := range []string{"race", "deadlock", "livelock", "concurrent", "concurrency", "lock", "mutex", "atomic", "distributed", "replication", "partition", "raft", "consensus", "backpressure", "goroutine"} {
-		if strings.Contains(low, kw) {
-			conc = true
-			break
-		}
-	}
-	for _, kw := range []string{"cryptograph", "signature", "authentication", "authorization", "rbac", "tenant isolation", "key custody", "key rotation", "privilege", "seccomp", "sandbox", "vulnerability", "tamper", "hmac", "ed25519", "tls", "injection", "traversal", "access control", "security boundary"} {
-		if strings.Contains(low, kw) {
-			sec = true
-			break
-		}
-	}
-	for _, kw := range []string{"list files", "print version", "check version", "fix typo", "spelling typo", "rename local", "count matching", "locate config", "find function", "read readme", "sort import", "unused import"} {
-		if strings.Contains(low, kw) {
-			recon = true
-			break
-		}
-	}
-	return conc, sec, recon
-}
-
-func binNBConf(conf float64, hits int) uint16 {
-	if hits < 2 {
-		return 0
-	}
-	switch {
-	case conf < 0.45:
-		return 1
-	case conf < 0.55:
-		return 2
-	case conf < 0.65:
-		return 3
-	case conf < 0.75:
-		return 4
-	case conf < 0.85:
-		return 5
-	case conf < 0.93:
-		return 6
-	default:
-		return 7
-	}
-}
-
 // CostV2Features extracts quantized lexical + structural tokens for CostV2.
 func CostV2Features(in CostV2Input) ([]uint16, error) {
 	m, err := costV2Lexical()
@@ -145,7 +97,6 @@ func CostV2Features(in CostV2Input) ([]uint16, error) {
 	if len(ids) > maxCostWords {
 		ids = ids[:maxCostWords]
 	}
-
 	nbBest, nbRunner, nbConf := 1, 2, 0.25
 	if len(ids) >= 2 {
 		var scores [4]float64
@@ -172,104 +123,22 @@ func CostV2Features(in CostV2Input) ([]uint16, error) {
 		}
 		nbConf = 1 / sum
 	}
-
-	var nbHitsBin uint16
-	switch {
-	case len(ids) < 2:
-		nbHitsBin = 0
-	case len(ids) == 2:
-		nbHitsBin = 1
-	case len(ids) <= 4:
-		nbHitsBin = 2
-	default:
-		nbHitsBin = 3
-	}
-
-	ownedBin := uint16(min(4, max(0, in.OwnedPathCount)))
-	if in.HasDirGlob {
-		ownedBin = 4
-	}
-	depsBin := uint16(min(3, max(0, in.DependsOnCount)))
-	autoConc, autoSec, autoRecon := detectCostSignals(in.Text)
-	sigConc := in.HasConcurrency || autoConc
-	sigSec := in.HasSecurity || autoSec
-	sigRecon := in.HasRecon || autoRecon
-
-	var sigMask uint16
-	if sigConc {
-		sigMask |= 1
-	}
-	if sigSec {
-		sigMask |= 2
-	}
-	if sigRecon {
-		sigMask |= 4
-	}
-
-	// Refuse unsupported tasks when neither lexical terms nor structural signals apply.
-	strongStruct := sigSec ||
-		(!in.ReadOnly && ownedBin >= 3 && sigConc) ||
-		(!in.ReadOnly && ownedBin >= 4 && depsBin >= 2)
-	if nbHitsBin == 0 && !strongStruct {
+	opt := routingf5.BuildCostV2Tokens(
+		int64(nbBest), nbConf, int64(len(ids)), int64(nbRunner),
+		in.ReadOnly, int64(in.OwnedPathCount), in.HasDirGlob, int64(in.DependsOnCount),
+		in.HasConcurrency, in.HasSecurity, in.HasRecon,
+		fitRoutingUTF8(strings.ToLower(in.Text), 16384), int64(len(strings.TrimSpace(in.Text))),
+	)
+	if !opt.Some {
 		return nil, ErrUnsupportedCostV2Task
 	}
-
-	var ro uint16
-	if in.ReadOnly {
-		ro = 1
-	}
-	var lenBin uint16
-	switch l := len(strings.TrimSpace(in.Text)); {
-	case l < 40:
-		lenBin = 0
-	case l < 160:
-		lenBin = 1
-	case l < 450:
-		lenBin = 2
-	default:
-		lenBin = 3
-	}
-	return []uint16{
-		uint16(nbBest),
-		binNBConf(nbConf, len(ids)),
-		nbHitsBin,
-		uint16(nbRunner),
-		ro,
-		ownedBin,
-		depsBin,
-		sigMask,
-		lenBin,
-	}, nil
+	return opt.Val, nil
 }
 
 func validateCostV2Tokens(tokens []uint16) error {
-	if len(tokens) != 9 {
-		return errors.New("cogitamus: invalid cost_v2 token length")
-	}
-	if tokens[0] > 3 || tokens[1] > 7 || tokens[2] > 3 || tokens[3] > 3 ||
-		tokens[4] > 1 || tokens[5] > 4 || tokens[6] > 3 || tokens[7] > 7 || tokens[8] > 3 {
-		return errors.New("cogitamus: invalid cost_v2 token range")
-	}
-	return nil
-}
-
-func encodeCostV2Tokens(t []uint16) [25]float32 {
-	var x [25]float32
-	x[t[0]] = 1
-	x[4+t[1]] = 1
-	x[12] = float32(t[2]) / 3
-	x[13+t[3]] = 1
-	x[17] = float32(t[4])
-	x[18] = float32(t[5]) / 4
-	x[19] = float32(t[6]) / 3
-	for b := 0; b < 3; b++ {
-		x[20+b] = float32((t[7] >> b) & 1)
-	}
-	x[23] = float32(t[8]) / 3
-	if t[5] >= 3 {
-		x[24] = 1
-	}
-	return x
+	return checkF5Tokens(tokens, routingf5.ValidateCostV2Tokens,
+		"cogitamus: invalid cost_v2 token length",
+		"cogitamus: invalid cost_v2 token range")
 }
 
 func predictCostV2(tokens []uint16) ([]uint16, error) {
@@ -280,10 +149,10 @@ func predictCostV2(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded cost_v2 weights")
 	}
-	x := encodeCostV2Tokens(tokens)
+	x := f64ToF32(routingf5.EncodeCostV2Tokens(tokens))
 	var h1 [32]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [24]float32
 	for i := range net.W2 {
@@ -309,13 +178,7 @@ func predictCostV2(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []uint16{
-		costV2Op,
-		uint16(tier),
-		uint16(tierConf*65535 + 0.5),
-		uint16(escProb*65535 + 0.5),
-		uint16(comp),
-	}, nil
+	return []uint16{costV2Op, uint16(tier), routingf5.ProbToQ16(tierConf), routingf5.ProbToQ16(escProb), uint16(comp)}, nil
 }
 
 // CostV2 consults the lexical+structural cost-tier specialist over a signed
@@ -340,7 +203,7 @@ func CostV2FromTokens(feats []uint16) (CostV2Result, error) {
 	if err != nil {
 		return CostV2Result{}, err
 	}
-	if len(f.Tokens) != 5 || f.Tokens[0] != costV2Op || f.Tokens[1] > 3 || f.Tokens[4] > 4 {
+	if !f5ReplyOK(costV2Op, f.Tokens, routingf5.ValidateCostV2Reply) {
 		return CostV2Result{}, errors.New("cogitamus: invalid cost_v2 reply")
 	}
 	escProb := float64(f.Tokens[3]) / 65535

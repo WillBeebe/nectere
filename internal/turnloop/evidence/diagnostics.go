@@ -2,10 +2,10 @@ package evidence
 
 import (
 	"math"
-	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
@@ -19,7 +19,31 @@ const (
 	MaxProjectedStarterSpecialists = 8
 )
 
-var reSafeSchemaVersion = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}/[a-z0-9][a-z0-9._-]{0,31}/v[0-9]{1,4}$`)
+func evClampStr(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "!")
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func evLowerClampStr(s string, maxBytes int) string {
+	return evClampStr(strings.ToLower(strings.TrimSpace(s)), maxBytes)
+}
+
+func evFiniteFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
 
 // DeliberationPassView is the privacy-safe operator projection of one bounded
 // adaptive deliberation pass (Propose -> Challenge -> Single Commit).
@@ -110,91 +134,66 @@ type StarterMemoriaStatus struct {
 }
 
 // SanitizeDeliberationSummary projects a contract.DeliberationSummary into a
-// bounded, privacy-safe DeliberationView and counts redacted fields.
+// bounded, privacy-safe DeliberationView via Fari 5 AppSanitizeDeliberationSummary.
 func SanitizeDeliberationSummary(raw *contract.DeliberationSummary) (*DeliberationView, int) {
 	if raw == nil {
 		return nil, 0
 	}
-	redacted := 0
 	trig, trigRedacted := SanitizePublicText(raw.TriggeredBy, "")
-	if trigRedacted {
-		redacted++
-	}
 	stopped, stopRedacted := SanitizePublicText(raw.StoppedBecause, "")
-	if stopRedacted {
-		redacted++
+	limit := min(len(raw.Passes), MaxProjectedDeliberationPasses)
+	inPasses := make([]F5DelibPassIn, 0, limit)
+	for _, p := range raw.Passes[:limit] {
+		chTrim := strings.TrimSpace(p.CandidateHash)
+		inPasses = append(inPasses, F5DelibPassIn{
+			QKind:         evClampStr(p.QuestionKind, 256),
+			QKindLow:      evLowerClampStr(p.QuestionKind, 256),
+			EvRef:         evClampStr(p.NewEvidenceRef, 256),
+			EvRefLow:      evLowerClampStr(p.NewEvidenceRef, 256),
+			CandHash:      evClampStr(p.CandidateHash, 256),
+			CandHashLow:   evLowerClampStr(chTrim, 256),
+			CandIsHex64:   isLowerHex64(chTrim),
+			StopReason:    evClampStr(p.StopReason, 256),
+			StopReasonLow: evLowerClampStr(p.StopReason, 256),
+			PassIndex:     int64(p.PassIndex),
+			LatencyNs:     p.LatencyNs,
+			ChangedAction: p.ChangedAction,
+		})
 	}
-
-	depth := raw.Depth
-	if depth < 0 {
-		depth = 0
-		redacted++
-	}
-
+	res := AppSanitizeDeliberationSummary(F5DelibIn{
+		CleanTriggeredBy:    evClampStr(trig, 512),
+		TrigRedacted:        trigRedacted,
+		CleanStoppedBecause: evClampStr(stopped, 512),
+		StopRedacted:        stopRedacted,
+		Depth:               int64(raw.Depth),
+		RevertedToRule:      raw.RevertedToRule,
+		ChallengeChanged:    raw.ChallengeChanged,
+		TotalPasses:         int64(len(raw.Passes)),
+		Passes:              inPasses,
+	})
 	view := &DeliberationView{
-		TriggeredBy:      trig,
-		StoppedBecause:   stopped,
-		Depth:            depth,
-		RevertedToRule:   raw.RevertedToRule,
-		ChallengeChanged: raw.ChallengeChanged,
+		TriggeredBy:      res.TriggeredBy,
+		StoppedBecause:   res.StoppedBecause,
+		Depth:            int(res.Depth),
+		TruncatedPasses:  int(res.TruncatedPasses),
+		RevertedToRule:   res.RevertedToRule,
+		ChallengeChanged: res.ChallengeChanged,
 	}
-
-	if len(raw.Passes) > 0 {
-		limit := len(raw.Passes)
-		if limit > MaxProjectedDeliberationPasses {
-			view.TruncatedPasses = limit - MaxProjectedDeliberationPasses
-			limit = MaxProjectedDeliberationPasses
-		}
-		passes := make([]DeliberationPassView, 0, limit)
-		for _, p := range raw.Passes[:limit] {
-			qKind := SanitizeMetricLabel(p.QuestionKind)
-			if qKind != strings.TrimSpace(p.QuestionKind) {
-				redacted++
-			}
-			var evRef string
-			if p.NewEvidenceRef != "" {
-				evRef = SanitizeMetricLabel(p.NewEvidenceRef)
-				if evRef != strings.TrimSpace(p.NewEvidenceRef) {
-					redacted++
-				}
-			}
-			var candDigest string
-			if p.CandidateHash != "" {
-				trimmed := strings.TrimSpace(p.CandidateHash)
-				if isLowerHex64(trimmed) {
-					candDigest = trimmed
-				} else {
-					candDigest = SanitizeMetricLabel(trimmed)
-					if candDigest != trimmed {
-						redacted++
-					}
-				}
-			}
-			var stopReason string
-			if p.StopReason != "" {
-				stopReason = SanitizeMetricLabel(p.StopReason)
-				if stopReason != strings.TrimSpace(p.StopReason) {
-					redacted++
-				}
-			}
-			latNs := p.LatencyNs
-			if latNs < 0 {
-				latNs = 0
-			}
-			passes = append(passes, DeliberationPassView{
-				QuestionKind:    qKind,
-				NewEvidenceRef:  evRef,
-				CandidateDigest: candDigest,
-				StopReason:      stopReason,
-				PassIndex:       p.PassIndex,
-				LatencyMs:       float64(latNs) / float64(time.Millisecond),
+	if len(res.Passes) > 0 {
+		view.Passes = make([]DeliberationPassView, len(res.Passes))
+		for i, p := range res.Passes {
+			view.Passes[i] = DeliberationPassView{
+				QuestionKind:    p.QKind,
+				NewEvidenceRef:  p.EvRef,
+				CandidateDigest: p.CandDigest,
+				StopReason:      p.StopReason,
+				PassIndex:       int(p.PassIndex),
+				LatencyMs:       p.LatencyMs,
 				ChangedAction:   p.ChangedAction,
-			})
+			}
 		}
-		view.Passes = passes
 	}
-
-	return view, redacted
+	return view, int(res.RedactedFields)
 }
 
 // SanitizeBlockerOverlay scrubs any unsafe MissingFactRef token on a
@@ -218,275 +217,166 @@ func SanitizeBlockerOverlay(raw *contract.BlockerOverlay) (*contract.BlockerOver
 	return &cp, redacted
 }
 
-// SanitizePairRejections projects contract.PairRejection entries into bounded,
-// privacy-safe PairRejectionView values and returns the number of redacted fields.
+// SanitizePairRejections projects contract.PairRejection entries via Fari 5 AppSanitizePairRejectionItem.
 func SanitizePairRejections(raw []contract.PairRejection) ([]PairRejectionView, int) {
 	if len(raw) == 0 {
 		return nil, 0
 	}
-	limit := len(raw)
-	if limit > MaxProjectedPairRejections {
-		limit = MaxProjectedPairRejections
-	}
+	limit := min(len(raw), MaxProjectedPairRejections)
 	out := make([]PairRejectionView, 0, limit)
 	redacted := 0
 	for _, pr := range raw[:limit] {
-		taskTrim := strings.TrimSpace(pr.TaskName)
-		taskLabel := SanitizeMetricLabel(taskTrim)
-		if taskLabel != taskTrim {
-			redacted++
-		}
-		memberLabel := ""
-		if rawMember := strings.TrimSpace(pr.MemberName); rawMember != "" {
-			trimmedMember := strings.TrimPrefix(rawMember, "@")
-			memberLabel = SanitizeMetricLabel(trimmedMember)
-			if memberLabel != trimmedMember {
-				redacted++
-			}
-		}
-		reason := pr.Reason
-		if !reason.Valid() {
-			reason = contract.EligibilityRejectUnknown
-			redacted++
-		}
-		detail := ""
+		var cleanDetail string
+		var detRed bool
 		if pr.Detail != "" {
-			cleanDetail, wasRedacted := SanitizePublicText(pr.Detail, "")
-			if wasRedacted {
-				redacted++
-			}
-			detail = cleanDetail
+			cleanDetail, detRed = SanitizePublicText(pr.Detail, "")
 		}
+		tTrim := strings.TrimSpace(evClampStr(pr.TaskName, 256))
+		mTrim := strings.TrimSpace(evClampStr(pr.MemberName, 256))
+		res := AppSanitizePairRejectionItem(F5PairRejectIn{
+			TaskName:       tTrim,
+			TaskNameLow:    evLowerClampStr(tTrim, 256),
+			MemberName:     mTrim,
+			MemberNameLow:  evLowerClampStr(mTrim, 256),
+			ReasonCode:     evClampStr(string(pr.Reason), 64),
+			ReasonValid:    pr.Reason.Valid(),
+			CleanDetail:    evClampStr(cleanDetail, 512),
+			DetailRedacted: detRed,
+		})
+		redacted += int(res.RedactedDelta)
 		out = append(out, PairRejectionView{
-			TaskLabel:   taskLabel,
-			MemberLabel: memberLabel,
-			Reason:      reason,
-			Detail:      detail,
+			TaskLabel:   res.TaskLabel,
+			MemberLabel: res.MemberLabel,
+			Reason:      contract.EligibilityRejectionReason(res.ReasonCode),
+			Detail:      res.Detail,
 		})
 	}
 	return out, redacted
 }
 
-// SanitizeStarterMemoriaStatus scrubs all string, digest, schema, room, and
-// numeric fields of a StarterMemoriaStatus and enforces fail-closed invariants
-// so it always passes AuditPublicPayload without leaking private paths or IDs.
+// SanitizeStarterMemoriaStatus scrubs all fields via Fari 5 AppSanitizeStarterStatus.
 func SanitizeStarterMemoriaStatus(in StarterMemoriaStatus) StarterMemoriaStatus {
+	var cleanDetail string
+	var detRed bool
+	if in.Detail != "" {
+		cleanDetail, detRed = SanitizePublicText(in.Detail, "")
+	}
+	spLimit := min(len(in.Specialists), MaxProjectedStarterSpecialists)
+	spIn := make([]F5SpecialistIn, 0, spLimit)
+	for _, sp := range in.Specialists[:spLimit] {
+		var spDet string
+		var spDetRed bool
+		if sp.Detail != "" {
+			spDet, spDetRed = SanitizePublicText(sp.Detail, "")
+		}
+		spTrim := evClampStr(sp.Specialist, 256)
+		spIn = append(spIn, F5SpecialistIn{
+			Specialist:         spTrim,
+			SpecialistLow:      evLowerClampStr(spTrim, 256),
+			AdvisoryMode:       evClampStr(sp.AdvisoryMode, 64),
+			AbstainReason:      evClampStr(sp.AbstainReason, 64),
+			CleanDetail:        evClampStr(spDet, 512),
+			DetailRedacted:     spDetRed,
+			LocalEvidenceCount: int64(sp.LocalEvidenceCount),
+			ReqPriorW:          evFiniteFloat(sp.RequestedPriorWeight),
+			EffPriorW:          evFiniteFloat(sp.EffectivePriorWeight),
+			LocalTakeoverDecay: evFiniteFloat(sp.LocalTakeoverDecay),
+			ShiftGuardFactor:   evFiniteFloat(sp.ShiftGuardFactor),
+			TotalVariation:     evFiniteFloat(sp.TotalVariation),
+			KlDivergence:       evFiniteFloat(sp.KLDivergence),
+			UsedStarter:        sp.UsedStarter,
+			Abstained:          sp.Abstained,
+			ShiftDecayEnabled:  sp.ShiftDecayEnabled,
+		})
+	}
+	res := AppSanitizeStarterStatus(F5StarterIn{
+		SchemaVersion:      evClampStr(in.SchemaVersion, 128),
+		SchemaLow:          evLowerClampStr(in.SchemaVersion, 128),
+		BundleVersion:      evClampStr(in.BundleVersion, 256),
+		BundleVersionLow:   evLowerClampStr(in.BundleVersion, 256),
+		Source:             evClampStr(in.Source, 256),
+		SourceLow:          evLowerClampStr(in.Source, 256),
+		LocalRoom:          evClampStr(in.LocalRoom, 256),
+		LocalRoomLow:       evLowerClampStr(in.LocalRoom, 256),
+		LocalRoomValid:     in.LocalRoom != "" && validateRoomName(in.LocalRoom) == nil,
+		LocalRoomSha256:    evClampStr(in.LocalRoomSHA256, 128),
+		RoomShaHex64:       in.LocalRoomSHA256 != "" && isLowerHex64(in.LocalRoomSHA256),
+		BundleSha256:       evClampStr(in.StarterBundleSHA256, 128),
+		BundleShaHex64:     in.StarterBundleSHA256 != "" && isLowerHex64(in.StarterBundleSHA256),
+		PayloadSha256:      evClampStr(in.StarterPayloadSHA256, 128),
+		PayloadShaHex64:    in.StarterPayloadSHA256 != "" && isLowerHex64(in.StarterPayloadSHA256),
+		AdvisoryMode:       evClampStr(in.AdvisoryMode, 64),
+		AbstainReason:      evClampStr(in.AbstainReason, 64),
+		CleanDetail:        evClampStr(cleanDetail, 512),
+		DetailRedacted:     detRed,
+		LocalEvidenceCount: int64(in.LocalEvidenceCount),
+		ReqPriorW:          evFiniteFloat(in.RequestedPriorWeight),
+		EffPriorW:          evFiniteFloat(in.EffectivePriorWeight),
+		LocalTakeoverDecay: evFiniteFloat(in.LocalTakeoverDecay),
+		ShiftGuardFactor:   evFiniteFloat(in.ShiftGuardFactor),
+		TotalVariation:     evFiniteFloat(in.TotalVariation),
+		KlDivergence:       evFiniteFloat(in.KLDivergence),
+		Pinned:             in.Pinned,
+		Usable:             in.Usable,
+		UsedStarter:        in.UsedStarter,
+		Abstained:          in.Abstained,
+		Tampered:           in.Tampered,
+		ShiftDecayEnabled:  in.ShiftDecayEnabled,
+		Specialists:        spIn,
+	})
 	out := StarterMemoriaStatus{
 		ObservedAt:           in.ObservedAt,
-		LocalEvidenceCount:   max(0, in.LocalEvidenceCount),
-		RequestedPriorWeight: sanitizeNonNegFloat(in.RequestedPriorWeight),
-		EffectivePriorWeight: sanitizeNonNegFloat(in.EffectivePriorWeight),
-		LocalTakeoverDecay:   sanitizeNonNegFloat(in.LocalTakeoverDecay),
-		ShiftGuardFactor:     sanitizeNonNegFloat(in.ShiftGuardFactor),
-		TotalVariation:       sanitizeNonNegFloat(in.TotalVariation),
-		KLDivergence:         sanitizeNonNegFloat(in.KLDivergence),
-		Pinned:               in.Pinned,
-		Usable:               in.Usable,
-		UsedStarter:          in.UsedStarter,
-		Abstained:            in.Abstained,
-		Tampered:             in.Tampered,
-		ShiftDecayEnabled:    in.ShiftDecayEnabled,
+		SchemaVersion:        res.SchemaVersion,
+		BundleVersion:        res.BundleVersion,
+		Source:               res.Source,
+		LocalRoom:            res.LocalRoom,
+		LocalRoomSHA256:      res.LocalRoomSha256,
+		StarterBundleSHA256:  res.BundleSha256,
+		StarterPayloadSHA256: res.PayloadSha256,
+		AdvisoryMode:         res.AdvisoryMode,
+		AbstainReason:        res.AbstainReason,
+		Detail:               res.Detail,
+		LocalEvidenceCount:   int(res.LocalEvidenceCount),
+		RequestedPriorWeight: res.ReqPriorW,
+		EffectivePriorWeight: res.EffPriorW,
+		LocalTakeoverDecay:   res.LocalTakeoverDecay,
+		ShiftGuardFactor:     res.ShiftGuardFactor,
+		TotalVariation:       res.TotalVariation,
+		KLDivergence:         res.KlDivergence,
+		RedactedFields:       int(res.RedactedFields),
+		Pinned:               res.Pinned,
+		Usable:               res.Usable,
+		UsedStarter:          res.UsedStarter,
+		Abstained:            res.Abstained,
+		Tampered:             res.Tampered,
+		ShiftDecayEnabled:    res.ShiftDecayEnabled,
 	}
-	redacted := 0
-
-	if in.SchemaVersion != "" {
-		cleanSchema, wasRedacted := sanitizeStarterSchemaVersion(in.SchemaVersion)
-		out.SchemaVersion = cleanSchema
-		if wasRedacted {
-			redacted++
-		}
-	}
-	if in.BundleVersion != "" {
-		clean := SanitizeMetricLabel(in.BundleVersion)
-		if clean != strings.TrimSpace(in.BundleVersion) {
-			redacted++
-		}
-		out.BundleVersion = clean
-	}
-	if in.Source != "" {
-		clean := SanitizeMetricLabel(in.Source)
-		if clean != strings.TrimSpace(in.Source) {
-			redacted++
-		}
-		out.Source = clean
-	}
-	if in.LocalRoom != "" {
-		if err := validateRoomName(in.LocalRoom); err == nil {
-			out.LocalRoom = in.LocalRoom
-		} else {
-			out.LocalRoom = SanitizeMetricLabel(in.LocalRoom)
-			redacted++
-		}
-	}
-
-	if in.LocalRoomSHA256 != "" {
-		if isLowerHex64(in.LocalRoomSHA256) {
-			out.LocalRoomSHA256 = in.LocalRoomSHA256
-		} else {
-			redacted++
-			out.Tampered = true
-		}
-	}
-	if in.StarterBundleSHA256 != "" {
-		if isLowerHex64(in.StarterBundleSHA256) {
-			out.StarterBundleSHA256 = in.StarterBundleSHA256
-		} else {
-			redacted++
-			out.Tampered = true
-		}
-	}
-	if in.StarterPayloadSHA256 != "" {
-		if isLowerHex64(in.StarterPayloadSHA256) {
-			out.StarterPayloadSHA256 = in.StarterPayloadSHA256
-		} else {
-			redacted++
-			out.Tampered = true
-		}
-	}
-
-	mode, modeRedacted := sanitizeStarterAdvisoryMode(in.AdvisoryMode)
-	out.AdvisoryMode = mode
-	if modeRedacted {
-		redacted++
-	}
-	reason, reasonRedacted := sanitizeStarterAbstainReason(in.AbstainReason)
-	out.AbstainReason = reason
-	if reasonRedacted {
-		redacted++
-	}
-	if in.Detail != "" {
-		cleanDetail, detailRedacted := SanitizePublicText(in.Detail, "")
-		out.Detail = cleanDetail
-		if detailRedacted {
-			redacted++
-		}
-	}
-
-	// Enforce fail-closed lock: tampered, unusable, abstained, or non-empty abstain reason
-	// must never advertise starter usage or non-zero effective prior weight.
-	if out.Tampered || out.Abstained || !out.Usable || out.AbstainReason != "" || out.AdvisoryMode == "abstain" {
-		out.Usable = false
-		out.UsedStarter = false
-		out.Abstained = true
-		out.AdvisoryMode = "abstain"
-		out.EffectivePriorWeight = 0
-		out.LocalTakeoverDecay = 0
-		if out.Tampered && out.AbstainReason == "" {
-			out.AbstainReason = "digest_mismatch"
-		}
-	}
-
 	if len(in.Specialists) > 0 {
-		limit := len(in.Specialists)
-		if limit > MaxProjectedStarterSpecialists {
-			limit = MaxProjectedStarterSpecialists
+		out.Specialists = make([]StarterSpecialistStatus, 0, len(res.Specialists))
+		for _, sp := range res.Specialists {
+			out.Specialists = append(out.Specialists, StarterSpecialistStatus{
+				Specialist:           sp.Specialist,
+				AdvisoryMode:         sp.AdvisoryMode,
+				AbstainReason:        sp.AbstainReason,
+				Detail:               sp.Detail,
+				LocalEvidenceCount:   int(sp.LocalEvidenceCount),
+				RequestedPriorWeight: sp.ReqPriorW,
+				EffectivePriorWeight: sp.EffPriorW,
+				LocalTakeoverDecay:   sp.LocalTakeoverDecay,
+				ShiftGuardFactor:     sp.ShiftGuardFactor,
+				TotalVariation:       sp.TotalVariation,
+				KLDivergence:         sp.KlDivergence,
+				UsedStarter:          sp.UsedStarter,
+				Abstained:            sp.Abstained,
+				ShiftDecayEnabled:    sp.ShiftDecayEnabled,
+			})
 		}
-		specs := make([]StarterSpecialistStatus, 0, limit)
-		for _, sp := range in.Specialists[:limit] {
-			if out.Tampered {
-				sp.Abstained = true
-				sp.UsedStarter = false
-				sp.AdvisoryMode = "abstain"
-				if sp.AbstainReason == "" {
-					sp.AbstainReason = "digest_mismatch"
-				}
-			}
-			cleanSpec, spRedacted := sanitizeStarterSpecialistStatus(sp)
-			redacted += spRedacted
-			specs = append(specs, cleanSpec)
-		}
-		out.Specialists = specs
 	}
-
-	out.RedactedFields = redacted
 	return out
 }
 
-func sanitizeStarterSpecialistStatus(in StarterSpecialistStatus) (StarterSpecialistStatus, int) {
-	redacted := 0
-	name := SanitizeMetricLabel(in.Specialist)
-	if name != strings.TrimSpace(in.Specialist) {
-		redacted++
-	}
-	mode, modeRedacted := sanitizeStarterAdvisoryMode(in.AdvisoryMode)
-	if modeRedacted {
-		redacted++
-	}
-	reason, reasonRedacted := sanitizeStarterAbstainReason(in.AbstainReason)
-	if reasonRedacted {
-		redacted++
-	}
-	detail := ""
-	if in.Detail != "" {
-		cleanDetail, detailRedacted := SanitizePublicText(in.Detail, "")
-		detail = cleanDetail
-		if detailRedacted {
-			redacted++
-		}
-	}
-	out := StarterSpecialistStatus{
-		Specialist:           name,
-		AdvisoryMode:         mode,
-		AbstainReason:        reason,
-		Detail:               detail,
-		LocalEvidenceCount:   max(0, in.LocalEvidenceCount),
-		RequestedPriorWeight: sanitizeNonNegFloat(in.RequestedPriorWeight),
-		EffectivePriorWeight: sanitizeNonNegFloat(in.EffectivePriorWeight),
-		LocalTakeoverDecay:   sanitizeNonNegFloat(in.LocalTakeoverDecay),
-		ShiftGuardFactor:     sanitizeNonNegFloat(in.ShiftGuardFactor),
-		TotalVariation:       sanitizeNonNegFloat(in.TotalVariation),
-		KLDivergence:         sanitizeNonNegFloat(in.KLDivergence),
-		UsedStarter:          in.UsedStarter,
-		Abstained:            in.Abstained,
-		ShiftDecayEnabled:    in.ShiftDecayEnabled,
-	}
-	if out.Abstained || out.AbstainReason != "" || out.AdvisoryMode == "abstain" {
-		out.UsedStarter = false
-		out.Abstained = true
-		out.AdvisoryMode = "abstain"
-		out.EffectivePriorWeight = 0
-		out.LocalTakeoverDecay = 0
-	}
-	return out, redacted
-}
-
-func sanitizeStarterSchemaVersion(raw string) (string, bool) {
-	s := strings.TrimSpace(raw)
-	lower := strings.ToLower(s)
-	if reSafeSchemaVersion.MatchString(s) && !strings.Contains(s, "..") &&
-		!strings.Contains(lower, "swm-") && !strings.Contains(lower, "conv:") {
-		return s, s != raw
-	}
-	return OtherLabel, true
-}
-
-func sanitizeStarterAdvisoryMode(raw string) (string, bool) {
-	switch strings.TrimSpace(raw) {
-	case "", "abstain":
-		return "abstain", false
-	case "starter_active", "shift_damped", "local_takeover":
-		return strings.TrimSpace(raw), false
-	default:
-		return "abstain", true
-	}
-}
-
-func sanitizeStarterAbstainReason(raw string) (string, bool) {
-	switch strings.TrimSpace(raw) {
-	case "", "none":
-		return "", false
-	case "digest_mismatch", "schema_mismatch", "env_mismatch", "expired_or_stale", "tied_posterior", "untrusted_source":
-		return strings.TrimSpace(raw), false
-	default:
-		return "digest_mismatch", true
-	}
-}
-
 func sanitizeNonNegFloat(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-		return 0
-	}
-	return v
+	return AppSanitizeNonNegFloat(evFiniteFloat(v))
 }
 
 func cloneDeliberationView(v *DeliberationView) *DeliberationView {

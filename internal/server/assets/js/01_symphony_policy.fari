@@ -1,0 +1,89 @@
+fari 5
+export application symphony_policy
+
+profile
+    name "nectere_symphony_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export pure fn chord_note(chord_idx: Int32, deg: Int32) -> Int32
+    let notes: Seq<Int32, 0, 8> = match chord_idx
+        0i32 -> [38i32, 57i32, 62i32, 64i32, 66i32, 69i32, 74i32]
+        1i32 -> [35i32, 54i32, 59i32, 62i32, 66i32, 69i32, 71i32]
+        2i32 -> [31i32, 55i32, 59i32, 62i32, 66i32, 69i32, 74i32]
+        _    -> [33i32, 52i32, 57i32, 61i32, 64i32, 69i32, 71i32]
+    end
+    unwrap_or(seq_get(notes, deg as UInt64), 62i32)
+end
+
+export pure fn cadence_index(kind: Utf8<0, 32>, bar: Int32) -> Int32
+    match kind
+        "running"   -> 0i32
+        "waiting"   -> 2i32
+        "blocked"   -> 3i32
+        "failed"    -> 1i32
+        "cancelled" -> 1i32
+        "skipped"   -> 3i32
+        "completed" -> 0i32
+        _           -> (bar / 2i32) % 4i32
+    end
+end
+
+export pure fn figure_degrees(kind: Utf8<0, 32>) -> Seq<Int32, 0, 8>
+    match kind
+        "running"   -> [0i32, 1i32, 3i32]
+        "waiting"   -> [3i32, 2i32]
+        "blocked"   -> [0i32, 2i32, 1i32]
+        "failed"    -> [4i32, 2i32, 1i32, 0i32]
+        "cancelled" -> [3i32, 0i32]
+        "skipped"   -> [2i32, 3i32]
+        "completed" -> [1i32, 3i32, 4i32, 5i32]
+        _           -> []
+    end
+end
+
+export pure fn voice_partials(inst: Utf8<0, 16>) -> Seq<Float64, 0, 12>
+    match inst
+        "strings" -> [0.76, 0.27, 0.17, 0.09, 0.045, 0.04, 0.026, 0.017]
+        "cello"   -> [0.72, 0.38, 0.14, 0.12, 0.06, 0.025]
+        "flute"   -> [0.93, 0.08, 0.035]
+        "horn"    -> [0.86, 0.29, 0.11, 0.025]
+        "harp"    -> [0.89, 0.19, 0.09, 0.045]
+        _         -> [0.89, 0.19, 0.09, 0.045]
+    end
+end
+
+export pure fn solo_instrument(role: Utf8<0, 32>, bar: Int32) -> Utf8<0, 16>
+    match role
+        "ada"        -> "flute"
+        "gateway"    -> "horn"
+        "reader"     -> "strings"
+        "calculator" -> "harp"
+        _            -> if (bar % 2i32) != 0i32 then "flute" else "horn" end
+    end
+end
+
+export pure fn fallback_phrase_steps(seconds: Float64) -> Int32
+    let x: Float64 = (seconds / 0.128) + 0.5
+    let t: Int32 = x as Int32
+    let r: Int32 = if (t as Float64) > x then t - 1i32 else t end
+    if r < 1i32 then 1i32 else if r > 4i32 then 4i32 else r end end
+end
+
+export pure fn hash_symbol_degree(syms: Seq<Int32, 0, 512>, s_start: Int32, s_end: Int32, step_i: Int32, bar: Int32) -> Int32
+    let h_final: UInt64 = repeat max_iters 512 with j: Int32 = s_start, h: UInt64 = 2166136261u64
+        if j >= s_end then
+            break h
+        end
+        let sym: UInt64 = (unwrap_or(seq_get(syms, j as UInt64), 0i32) as Int64) as UInt64
+        let next_h: UInt64 = ((h ^ sym) * 16777619u64) & 4294967295u64
+        continue(j + 1i32, next_h)
+    end
+    let sum: Int64 = (h_final as Int64) + (step_i as Int64) + (bar as Int64)
+    (sum % 5i64) as Int32
+end

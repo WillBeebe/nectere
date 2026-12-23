@@ -8,6 +8,7 @@ import (
 	"unicode"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/lessonpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -51,57 +52,31 @@ func CaptureDraft(tasks []PlanTask) []PlanTask {
 	return out
 }
 
-var digestPattern = regexp.MustCompile("^[0-9a-f]{64}$")
-
 func (l GraphLesson) Valid() bool {
 	e := l.Edit
-	if !digestPattern.MatchString(l.ID) || !digestPattern.MatchString(l.Context) || !digestPattern.MatchString(l.Example) || e.Base < 2 || e.Base > 12 {
-		return false
-	}
-	if e.Veto {
-		return e == (correction{Base: e.Base, Veto: true})
-	}
-	if e.Count < e.Base || e.Count > 12 {
-		return false
-	}
-	var sources, consumed uint16
+	nodes := make([]planf5.LessonNodeSpec, len(e.Nodes))
 	for i, n := range e.Nodes {
-		if i >= int(e.Count) {
-			if n != (lessonNode{}) {
-				return false
-			}
-			continue
-		}
-		if n.Inputs >= 1<<i {
-			return false
-		}
-		consumed |= n.Inputs
-		if n.Source != 0 {
-			if n.Action != "" || n.Source > e.Base || sources&(1<<(n.Source-1)) != 0 {
-				return false
-			}
-			sources |= 1 << (n.Source - 1)
-		} else if !allowedAddition(n.Action) {
-			return false
+		nodes[i] = planf5.LessonNodeSpec{
+			Source:        n.Source,
+			ActionEmpty:   n.Action == "",
+			ActionAllowed: n.Source == 0 && allowedAddition(n.Action),
+			Inputs:        n.Inputs,
 		}
 	}
-	return sources == (1<<e.Base)-1 && consumed == (1<<(e.Count-1))-1
+	return planf5.ValidateGraphLessonStruct(
+		fitRoutingUTF8(l.ID, 128),
+		fitRoutingUTF8(l.Context, 128),
+		fitRoutingUTF8(l.Example, 128),
+		e.Base, e.Count, e.Veto, nodes,
+	)
 }
 
 func allowedAddition(key string) bool {
-	switch key {
-	case "missing", "clarify", "left", "right", "":
+	if len(key) > 32 {
 		return false
 	}
-	if _, ok := graphActions[key]; ok {
-		return true
-	}
-	for _, d := range deliverables {
-		if d.name == key {
-			return true
-		}
-	}
-	return false
+	_, known := graphActions[key]
+	return planf5.AllowedAdditionKey(fitRoutingUTF8(key, 32), known)
 }
 
 func knownBrief(text string) string {
@@ -244,12 +219,12 @@ func MakeLesson(swarmID, goal, constraints string, workspace []string, before, a
 	if ctx == "" {
 		return GraphLesson{}, false
 	}
-	if !digestPattern.MatchString(before[0].Purpose) {
+	if !planf5.IsLowerHex64(fitRoutingUTF8(before[0].Purpose, 128)) {
 		before = CaptureDraft(before)
 	}
 	original := make(map[string]PlanTask)
 	for _, t := range before {
-		if t.Name == "" || original[t.Name].Name != "" || !digestPattern.MatchString(t.Purpose) || !digestPattern.MatchString(t.Acceptance) {
+		if t.Name == "" || original[t.Name].Name != "" || !planf5.IsLowerHex64(fitRoutingUTF8(t.Purpose, 128)) || !planf5.IsLowerHex64(fitRoutingUTF8(t.Acceptance, 128)) {
 			return GraphLesson{}, false
 		}
 		original[t.Name] = t
@@ -291,6 +266,15 @@ func sameInputs(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
 	}
+	if len(a) <= 16 {
+		na := make([]string, len(a))
+		nb := make([]string, len(b))
+		for i := range a {
+			na[i] = fitRoutingUTF8(a[i], 64)
+			nb[i] = fitRoutingUTF8(b[i], 64)
+		}
+		return planf5.SameInputsSet(na, nb)
+	}
 	for _, d := range a {
 		if !slices.Contains(b, d) {
 			return false
@@ -302,13 +286,14 @@ func sameInputs(a, b []string) bool {
 // Canonicalize independent nodes by base position or action, independent of
 // task IDs, declaration order or the order of the incoming edges.
 func encodeCorrection(base, after, submitted []PlanTask) (correction, bool) {
-	edit := correction{Base: uint8(len(base))}
-	keys := map[string]lessonNode{}
+	nameIdx := make(map[string]int, len(submitted))
 	used := map[lessonNode]bool{}
+	keys := make([]lessonNode, len(submitted))
 	for i, t := range submitted {
-		if _, dup := keys[t.Name]; dup || t.Name == "" {
+		if _, dup := nameIdx[t.Name]; dup || t.Name == "" {
 			return correction{}, false
 		}
+		nameIdx[t.Name] = i
 		var n lessonNode
 		for j, b := range base {
 			if b.Purpose == t.Purpose && b.Acceptance == t.Acceptance {
@@ -326,76 +311,56 @@ func encodeCorrection(base, after, submitted []PlanTask) (correction, bool) {
 			return correction{}, false
 		}
 		used[n] = true
-		keys[t.Name] = n
+		keys[i] = n
 	}
 	for j := range base {
 		if !used[lessonNode{Source: uint8(j + 1)}] {
 			return correction{}, false
 		}
 	}
-	assigned := map[string]uint16{}
-	changed := len(after) != len(base)
-	for len(assigned) < len(after) {
-		var chosen string
-		var next lessonNode
-		for _, t := range after {
-			if assigned[t.Name] != 0 {
-				continue
-			}
-			node := keys[t.Name]
-			ready := true
-			for _, d := range t.DependsOn {
-				bit := assigned[d]
-				if bit == 0 {
-					ready = false
-					break
-				}
-				if node.Inputs&bit != 0 {
-					return correction{}, false
-				}
-				node.Inputs |= bit
-			}
-			if ready && (chosen == "" || node.less(next)) {
-				chosen, next = t.Name, node
+	baseInputs := make([]uint16, len(base))
+	for i, b := range base {
+		for j, prev := range base {
+			if slices.Contains(b.DependsOn, prev.Name) {
+				baseInputs[i] |= 1 << j
 			}
 		}
-		if chosen == "" {
-			return correction{}, false
-		}
-		if !changed {
-			var inputs uint16
-			for j, b := range base {
-				if slices.Contains(base[edit.Count].DependsOn, b.Name) {
-					inputs |= 1 << j
-				}
+	}
+	corrIn := make([]planf5.CorrNodeIn, len(after))
+	for i, t := range after {
+		var depMask uint16
+		hasDup := false
+		for _, d := range t.DependsOn {
+			di, ok := nameIdx[d]
+			if !ok {
+				return correction{}, false
 			}
-			changed = next.Source != edit.Count+1 || inputs != next.Inputs
+			bit := uint16(1) << di
+			if depMask&bit != 0 {
+				hasDup = true
+			}
+			depMask |= bit
 		}
-		edit.Nodes[edit.Count] = next
-		assigned[chosen] = 1 << edit.Count
-		edit.Count++
+		corrIn[i] = planf5.CorrNodeIn{
+			Source:    keys[i].Source,
+			Action:    fitRoutingUTF8(keys[i].Action, 32),
+			DepMask:   depMask,
+			HasDupDep: hasDup,
+		}
 	}
-	if !changed {
-		return correction{Base: edit.Base, Veto: true}, true
+	res := planf5.EncodeCorrectionTopo(int64(len(base)), baseInputs, corrIn)
+	if !res.Ok {
+		return correction{}, false
 	}
-	// Coordinator side branches can finish independently. Make the otherwise
-	// implicit reconciliation explicit if there is room for one final task.
-	var leaves uint16 = (1 << edit.Count) - 1
-	for _, n := range edit.Nodes {
-		leaves &^= n.Inputs
-	}
-	if leaves&(leaves-1) != 0 && edit.Count < 12 {
-		edit.Nodes[edit.Count] = lessonNode{Action: "synthesize", Inputs: leaves}
-		edit.Count++
+	edit := correction{Base: res.Base, Count: res.Count, Veto: res.Veto}
+	for i, nd := range res.Nodes {
+		edit.Nodes[i] = lessonNode{Source: nd.Source, Action: nd.Action, Inputs: nd.Inputs}
 	}
 	return edit, true
 }
 
 func (n lessonNode) less(other lessonNode) bool {
-	if n.Source == 0 {
-		return other.Source == 0 && n.Action < other.Action
-	}
-	return other.Source == 0 || n.Source < other.Source
+	return planf5.LessonNodeLess(n.Source, fitRoutingUTF8(n.Action, 32), other.Source, fitRoutingUTF8(other.Action, 32))
 }
 
 // PlanWithLessons keeps the baseline on missing, isolated or disputed evidence.
@@ -437,7 +402,12 @@ func bindCorrection(base []PlanTask, goal, constraints string, candidate correct
 	return result
 }
 
-func taskName(index int, role string) string { return fmt.Sprintf("cg_%02d_%s", index, role) }
+func taskName(index int, role string) string {
+	if index >= 1 && index <= 12 && len(role) <= 32 {
+		return planf5.FormatTaskName(int64(index), fitRoutingUTF8(role, 32))
+	}
+	return fmt.Sprintf("cg_%02d_%s", index, role)
+}
 
 func lessonVote(examples []GraphLesson, ctx string) (correction, LessonDecision) {
 	var candidate correction

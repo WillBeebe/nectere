@@ -171,28 +171,15 @@ func (c *HostCapabilities) MarkUnknown(flag CapabilityFlag) error {
 
 // RequiredCapabilitiesForAction returns the capability flags required to perform action.
 func RequiredCapabilitiesForAction(action ActionKind) []CapabilityFlag {
-	switch action {
-	case ActionKeep, ActionDefer, ActionBlock, ActionEscalate:
+	raw, err := TryF5RequiredCapabilitiesForAction(fariUtf8(string(action), 32))
+	if err != nil || len(raw) == 0 {
 		return nil
-	case ActionAdmit:
-		return []CapabilityFlag{CapAdmitOwned, CapRestoreRef}
-	case ActionDemote:
-		return []CapabilityFlag{CapProjectMessages, CapRestoreRef}
-	case ActionProject:
-		return []CapabilityFlag{CapProjectMessages, CapVerifyEffect, CapRestoreRef}
-	case ActionRestore:
-		return []CapabilityFlag{CapRestoreRef}
-	case ActionCompact:
-		return []CapabilityFlag{CapNativeCompact}
-	case ActionRotate:
-		return []CapabilityFlag{CapFreshSession, CapAtomicRebind}
-	case ActionChangeEffort, ActionChangeModel:
-		return []CapabilityFlag{CapObserveTurn}
-	case ActionJointTransition:
-		return []CapabilityFlag{CapObserveTurn, CapProjectMessages, CapVerifyEffect}
-	default:
-		return []CapabilityFlag{CapVerifyEffect}
 	}
+	out := make([]CapabilityFlag, len(raw))
+	for i, s := range raw {
+		out[i] = CapabilityFlag(s)
+	}
+	return out
 }
 
 // SupportsAction reports whether c satisfies all capability flags required by action.

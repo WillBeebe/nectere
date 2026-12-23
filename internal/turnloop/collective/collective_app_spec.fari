@@ -1,0 +1,21 @@
+generator open_vals
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 8
+end
+
+property collective_pack_holds
+    forall op: Int64 from open_vals
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_verify_collective_pack(op) == true
+end
+
+scenario collective_pack_sanity
+    entry spec_verify_collective_pack
+    seed 42
+    given op 4
+    at 0ms spec_verify_collective_pack
+    expect pack_ok spec_verify_collective_pack(op) == true "effective openings and multidimensional wildcard packing hold"
+end

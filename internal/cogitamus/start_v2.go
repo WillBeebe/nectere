@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -46,11 +47,7 @@ type StartV2Result struct {
 
 // ProfileName returns the canonical Nectere start_profile choice string.
 func (r StartV2Result) ProfileName() string {
-	profiles := [...]string{"lite_mechanical", "fast_standard", "reasoning_high", "frontier_heavy"}
-	if r.Profile < 0 || r.Profile >= len(profiles) {
-		return "fast_standard"
-	}
-	return profiles[r.Profile]
+	return routingf5.StartV2ProfileName(int64(r.Profile))
 }
 
 type startV2Network struct {
@@ -71,40 +68,9 @@ var startV2Model = sync.OnceValue(func() *startV2Network {
 })
 
 func validateStartV2Tokens(tokens []uint16) error {
-	if len(tokens) != 11 {
-		return errors.New("cogitamus: invalid start_v2 token length")
-	}
-	if tokens[0] > 4 || tokens[1] > 4 || tokens[2] > 4 || tokens[3] > 4 ||
-		tokens[4] > 4 || tokens[5] > 1 || tokens[6] > 1 || tokens[7] > 1 ||
-		tokens[8] > 3 || tokens[9] > 5 || tokens[10] > 3 {
-		return errors.New("cogitamus: invalid start_v2 token range")
-	}
-	return nil
-}
-
-func encodeStartV2Tokens(t []uint16) [26]float32 {
-	var x [26]float32
-	x[t[0]] = 1
-	x[5] = (float32(t[1]) - 2) / 2
-	x[6] = float32(t[2]) / 4
-	x[7] = float32(t[3]) / 4
-	x[8] = float32(t[4]) / 4
-	x[9] = float32(t[5])
-	x[10] = float32(t[6])
-	x[11] = float32(t[7])
-	x[12] = float32(t[8]) / 3
-	x[13+t[9]] = 1
-	x[19+t[10]] = 1
-	if t[1] == 4 {
-		x[23] = 1
-	}
-	if t[0] == 4 {
-		x[24] = 1
-	}
-	if t[9] >= 3 || t[10] >= 2 {
-		x[25] = 1
-	}
-	return x
+	return checkF5Tokens(tokens, routingf5.ValidateStartV2Tokens,
+		"cogitamus: invalid start_v2 token length",
+		"cogitamus: invalid start_v2 token range")
 }
 
 func predictStartV2(tokens []uint16) ([]uint16, error) {
@@ -115,10 +81,10 @@ func predictStartV2(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded start_v2 weights")
 	}
-	x := encodeStartV2Tokens(tokens)
+	x := f64ToF32(routingf5.EncodeStartV2Tokens(tokens))
 	var h1 [32]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [24]float32
 	for i := range net.W2 {
@@ -132,14 +98,7 @@ func predictStartV2(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Hard safety floor: rework always starts at least reasoning_high (2);
-	// critical rank (4) never starts below reasoning_high (2).
-	if tokens[6] == 1 && prof < 2 {
-		prof = 2
-	}
-	if tokens[0] == 4 && prof < 3 {
-		prof = 3
-	}
+	prof = int(routingf5.ApplyStartV2Safety(int64(tokens[0]), int64(tokens[6]), int64(prof)))
 	tapProb, err := sigmoidF32(dot(net.WTap[0][:], h2[:], net.BTap[0]))
 	if err != nil {
 		return nil, err
@@ -152,55 +111,26 @@ func predictStartV2(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []uint16{
-		startV2Op,
-		uint16(prof),
-		uint16(profConf*65535 + 0.5),
-		uint16(tapProb*65535 + 0.5),
-		uint16(initDiff),
-	}, nil
+	return []uint16{startV2Op, uint16(prof), routingf5.ProbToQ16(profConf), routingf5.ProbToQ16(tapProb), uint16(initDiff)}, nil
 }
 
 // StartV2 evaluates the budget- and DAG-aware start-router specialist over a
 // signed in-process Fari v1 stream.
 func StartV2(in StartV2Input) (StartV2Result, error) {
-	if in.CostRank < 0 || in.CostRank > 4 ||
-		in.Prior < -2 || in.Prior > 2 ||
-		in.Owned < 0 || in.Upstream < 0 || in.Downstream < 0 ||
-		in.DAGDepthBin < 0 || in.DAGDepthBin > 3 ||
-		in.BudgetBin < 0 || in.BudgetBin > 5 ||
-		in.QuotaBin < 0 || in.QuotaBin > 3 {
+	q := routingf5.PackStartV2Query(
+		startV2Op, int64(in.CostRank), int64(in.Prior), int64(in.Owned),
+		int64(in.Upstream), int64(in.Downstream), int64(in.DAGDepthBin),
+		int64(in.BudgetBin), int64(in.QuotaBin),
+		in.ReadOnly, in.Rework, in.OnCriticalPath,
+	)
+	if !q.Some {
 		return StartV2Result{}, errors.New("cogitamus: invalid start_v2 features")
 	}
-	var ro, rw, cp uint16
-	if in.ReadOnly {
-		ro = 1
-	}
-	if in.Rework {
-		rw = 1
-	}
-	if in.OnCriticalPath {
-		cp = 1
-	}
-	query := []uint16{
-		startV2Op,
-		uint16(in.CostRank),
-		uint16(in.Prior + 2),
-		uint16(min(4, in.Owned)),
-		uint16(min(4, in.Upstream)),
-		uint16(min(4, in.Downstream)),
-		ro,
-		rw,
-		cp,
-		uint16(in.DAGDepthBin),
-		uint16(in.BudgetBin),
-		uint16(in.QuotaBin),
-	}
-	f, err := consult(0, query)
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return StartV2Result{}, err
 	}
-	if len(f.Tokens) != 5 || f.Tokens[0] != startV2Op || f.Tokens[1] > 3 || f.Tokens[4] > 4 {
+	if !f5ReplyOK(startV2Op, f.Tokens, routingf5.ValidateStartV2Reply) {
 		return StartV2Result{}, errors.New("cogitamus: invalid start_v2 reply")
 	}
 	tapProb := float64(f.Tokens[3]) / 65535

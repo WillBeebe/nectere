@@ -5,7 +5,35 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"unicode/utf8"
 )
+
+func custodyClampUTF8(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "!")
+	for len(s) > maxBytes {
+		_, sz := utf8.DecodeLastRuneInString(s)
+		if sz <= 0 {
+			return s[:maxBytes]
+		}
+		s = s[:len(s)-sz]
+	}
+	return s
+}
+
+func custodyErrFromCode(code string) error {
+	switch code {
+	case BlockerUnsupportedPrivacyMode:
+		return ErrUnsupportedPrivacyMode
+	case BlockerProviderNotRegistered:
+		return ErrProviderNotRegistered
+	case BlockerProviderWidthUnsupported:
+		return ErrProviderWidthUnsupported
+	case "provider_not_reviewed", BlockerProviderUnreviewed:
+		return ErrProviderNotReviewed
+	default:
+		return nil
+	}
+}
 
 // EnvFariCustody controls the Fari 4 custody execution posture (`off|shadow|enforce`).
 // All three modes stay on native V3; the setting controls Fari custody enforcement,
@@ -21,19 +49,13 @@ const (
 	ModeEnforce RuntimeMode = "enforce"
 )
 
-// ParseRuntimeMode strictly parses NECTERE_FARI_CUSTODY. Empty defaults to
-// ModeOff; any unknown value fails closed.
+// ParseRuntimeMode strictly parses NECTERE_FARI_CUSTODY via Fari 5.
 func ParseRuntimeMode(raw string) (RuntimeMode, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", string(ModeOff):
-		return ModeOff, nil
-	case string(ModeShadow):
-		return ModeShadow, nil
-	case string(ModeEnforce):
-		return ModeEnforce, nil
-	default:
+	res := AppParseRuntimeMode(custodyClampUTF8(strings.ToLower(strings.TrimSpace(raw)), 64))
+	if !res.Ok {
 		return "", ErrInvalidCustodyMode
 	}
+	return RuntimeMode(res.Mode), nil
 }
 
 // RuntimeModeFromEnv reads and strictly validates NECTERE_FARI_CUSTODY.
@@ -41,18 +63,9 @@ func RuntimeModeFromEnv() (RuntimeMode, error) {
 	return ParseRuntimeMode(os.Getenv(EnvFariCustody))
 }
 
-// modeRank orders runtime enforcement strictness: off(0) < shadow(1) < enforce(2).
+// modeRank orders runtime enforcement strictness via Fari 5.
 func modeRank(m RuntimeMode) int {
-	switch m {
-	case ModeOff:
-		return 0
-	case ModeShadow:
-		return 1
-	case ModeEnforce:
-		return 2
-	default:
-		return -1
-	}
+	return int(AppModeRank(custodyClampUTF8(string(m), 32)))
 }
 
 // PrivacyMode identifies the native V3 Accord privacy mode.
@@ -238,8 +251,11 @@ func (id ProviderIdentity) IsZero() bool {
 }
 
 func (id ProviderIdentity) Valid() bool {
-	return id.ID != "" && id.Revision != "" &&
-		(id.Profile == ProviderProfileReferenceUnreviewed || id.Profile == ProviderProfileHardenedCTReviewed)
+	return AppProviderIdentityValid(
+		custodyClampUTF8(id.ID, 128),
+		custodyClampUTF8(id.Revision, 128),
+		custodyClampUTF8(string(id.Profile), 64),
+	)
 }
 
 func (id ProviderIdentity) Equal(other ProviderIdentity) bool { return id == other }
@@ -268,43 +284,18 @@ type ProviderRequirement struct {
 	RuntimeMode       RuntimeMode
 }
 
-// RequiredSecretOps derives the required secret-bearing HE operations.
-// Pure public and external zero-secret threshold modes require zero secret ops;
-// retired V2 (`sealed_paillier`) and unknown modes fail closed.
+// RequiredSecretOps derives the required secret-bearing HE operations via Fari 5.
 func (req ProviderRequirement) RequiredSecretOps() (SecretOp, error) {
-	switch req.Privacy {
-	case PrivacyPublic:
-		if req.RequiredOps != 0 {
-			return 0, ErrUnsupportedPrivacyMode
-		}
-		return 0, nil
-	case PrivacyTwoPhaseSealed:
-		if req.RequiredOps != 0 {
-			return req.RequiredOps, nil
-		}
-		var ops SecretOp
-		if req.LocalCustody {
-			ops |= OpPaillierKeyGen | OpPaillierDecryptAndProve
-		}
-		if req.LocalVoterEncrypt {
-			ops |= OpPaillierEncrypt | OpPaillierProveBit
-		}
-		return ops, nil
-	case PrivacyThresholdPaillier:
-		if req.RequiredOps != 0 {
-			return req.RequiredOps, nil
-		}
-		var ops SecretOp
-		if req.LocalCustody {
-			ops |= OpThresholdKeyGen | OpThresholdShareVerify | OpThresholdPartialDecrypt
-		}
-		if req.LocalVoterEncrypt {
-			ops |= OpPaillierEncrypt | OpPaillierProveBit
-		}
-		return ops, nil
-	default:
+	res := AppRequiredSecretOps(
+		custodyClampUTF8(string(req.Privacy), 64),
+		req.LocalCustody,
+		req.LocalVoterEncrypt,
+		uint64(req.RequiredOps),
+	)
+	if !res.Ok {
 		return 0, ErrUnsupportedPrivacyMode
 	}
+	return SecretOp(res.Ops), nil
 }
 
 // ProviderGate validates HE backend capabilities and independent constant-time
@@ -330,51 +321,33 @@ func ReferenceProviderIdentity() ProviderIdentity {
 	}
 }
 
-// ReferenceProviderGate implements the default fail-closed provider review gate:
-// public and external zero-secret modes succeed without a private provider,
-// off/shadow allow the unreviewed reference backend for isolated testing, and
-// enforce fails closed with ErrProviderNotReviewed for any secret-bearing op.
+// ReferenceProviderGate implements the default fail-closed provider review gate via Fari 5.
 func ReferenceProviderGate() ProviderGate {
 	return ProviderGateFunc(func(providerID string, req ProviderRequirement) (ProviderReadiness, error) {
 		plat := runtime.GOOS + "/" + runtime.GOARCH
-		ops, err := req.RequiredSecretOps()
-		if err != nil {
-			return ProviderReadiness{BlockerCode: BlockerUnsupportedPrivacyMode, Platform: plat}, err
-		}
-		if ops == 0 {
-			return ProviderReadiness{EnforceEligible: true, Platform: plat}, nil
-		}
-		id := strings.TrimSpace(providerID)
-		if id != "" && id != ProviderIDReferenceMathBig {
-			return ProviderReadiness{BlockerCode: BlockerProviderNotRegistered, Platform: plat}, ErrProviderNotRegistered
-		}
-		readiness := ProviderReadiness{
-			Identity:            ReferenceProviderIdentity(),
-			EnforceEligible:     false,
-			BlockerCode:         BlockerProviderUnreviewed,
-			MinModulusBits:      int(custodyMinModulusBits),
-			MaxModulusBits:      int(custodyMaxModulusBits),
-			MaxThresholdParties: int(custodyMaxAuthorities),
+		res := AppValidateReferenceReadiness(
+			custodyClampUTF8(providerID, 128),
+			custodyClampUTF8(string(req.Privacy), 64),
+			req.LocalCustody,
+			req.LocalVoterEncrypt,
+			uint64(req.RequiredOps),
+			int64(req.ModulusBits),
+			int64(req.Threshold),
+			int64(req.Total),
+			custodyClampUTF8(string(req.RuntimeMode), 32),
+		)
+		out := ProviderReadiness{
+			EnforceEligible:     res.EnforceEligible,
+			BlockerCode:         res.BlockerCode,
+			MinModulusBits:      int(res.MinModulusBits),
+			MaxModulusBits:      int(res.MaxModulusBits),
+			MaxThresholdParties: int(res.MaxThresholdParties),
 			Platform:            plat,
 		}
-		bits := req.ModulusBits
-		if bits == 0 {
-			bits = int(custodyMinModulusBits)
+		if res.SetRefIdentity {
+			out.Identity = ReferenceProviderIdentity()
 		}
-		if bits < int(custodyMinModulusBits) || bits > int(custodyMaxModulusBits) || bits%2 != 0 {
-			readiness.BlockerCode = BlockerProviderWidthUnsupported
-			return readiness, ErrProviderWidthUnsupported
-		}
-		if req.Privacy == PrivacyThresholdPaillier && req.LocalCustody {
-			if req.Threshold < int(custodyMinAuthorities) || req.Threshold > req.Total || req.Total > int(custodyMaxAuthorities) {
-				readiness.BlockerCode = BlockerProviderWidthUnsupported
-				return readiness, ErrProviderWidthUnsupported
-			}
-		}
-		if req.RuntimeMode == ModeEnforce {
-			return readiness, ErrProviderNotReviewed
-		}
-		return readiness, nil
+		return out, custodyErrFromCode(res.ErrCode)
 	})
 }
 
@@ -389,20 +362,20 @@ type GatePin struct {
 	Provider       ProviderIdentity `json:"provider,omitempty"`
 }
 
-// Validate checks that pin is structurally complete and matches the compiled driver ABI.
+// Validate checks that pin is structurally complete and matches the compiled driver ABI via Fari 5.
 func (p GatePin) Validate() error {
-	if _, err := ParseRuntimeMode(string(p.RuntimeMode)); err != nil || p.RuntimeMode == "" {
-		return ErrPinMismatch
-	}
-	if p.CustodyABI != CustodyABI || p.CustodyProfile != CustodyProfile || p.SourceSHA256 != SourceSHA256 {
-		return ErrPinMismatch
-	}
-	switch p.Privacy {
-	case PrivacyPublic, PrivacyTwoPhaseSealed, PrivacyThresholdPaillier:
-	default:
-		return ErrPinMismatch
-	}
-	if p.LocalCustody && !p.Provider.Valid() {
+	ok := AppValidateGatePin(
+		custodyClampUTF8(strings.ToLower(strings.TrimSpace(string(p.RuntimeMode))), 32),
+		custodyClampUTF8(p.CustodyABI, 64), CustodyABI,
+		custodyClampUTF8(p.CustodyProfile, 64), CustodyProfile,
+		custodyClampUTF8(p.SourceSHA256, 128), SourceSHA256,
+		custodyClampUTF8(string(p.Privacy), 64),
+		p.LocalCustody,
+		custodyClampUTF8(p.Provider.ID, 128),
+		custodyClampUTF8(p.Provider.Revision, 128),
+		custodyClampUTF8(string(p.Provider.Profile), 64),
+	)
+	if !ok {
 		return ErrPinMismatch
 	}
 	return nil

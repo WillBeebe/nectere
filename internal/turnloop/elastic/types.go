@@ -387,16 +387,7 @@ func sanitizeActionToken(s string) string {
 }
 
 func reasonForLimitingDimension(limiting string) contract.ReasonCode {
-	switch {
-	case limiting == "cpu_milli":
-		return contract.ReasonWaitingCPU
-	case limiting == "memory_mib":
-		return contract.ReasonWaitingMemory
-	case limiting == "accelerator" || strings.HasPrefix(limiting, "accelerator:"):
-		return contract.ReasonWaitingAccelerator
-	default:
-		return contract.ReasonWaitingCapacity
-	}
+	return contract.ReasonCode(AppReasonForLimitingDim(elasticClamp(limiting, 160)))
 }
 
 func uniqueSortedStrings(in []string) []string {

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	cg "github.com/WillBeebe/nectere/v2/internal/cogitamus"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 )
 
 func words(s string) []string {
@@ -91,7 +92,7 @@ func extract(goal, limits string, base []cg.PlanTask) features {
 		}
 	}
 	for _, v := range append(w, words(limits)...) {
-		if len(v) < 4 || strings.Contains(" your their those with they have that this from about when could would please what just these into want need like some been here ", " "+v+" ") {
+		if len(v) <= 128 && utf8.ValidString(v) && planf5.FreeformLexStop(v) {
 			continue
 		}
 		if len(v) > 5 {
@@ -104,13 +105,8 @@ func extract(goal, limits string, base []cg.PlanTask) features {
 	return f
 }
 func cosine(a, b []float64) float64 {
-	var aa, bb, ab float64
-	for i, x := range a {
-		aa += x * x
-		bb += b[i] * b[i]
-		ab += x * b[i]
-	}
-	return ab / math.Sqrt(max(1, aa*bb))
+	d := planf5.FreeformCosineDots(a, b)
+	return d.Ab / math.Sqrt(max(1, d.Aa*d.Bb))
 }
 func kernel(a, b features) float64 {
 	count := 0
@@ -120,8 +116,7 @@ func kernel(a, b features) float64 {
 		}
 	}
 	lex := float64(count) / math.Sqrt(float64(max(1, len(a.lex)*len(b.lex))))
-	intent := cosine(a.signal[:], b.signal[:])
-	return .18 + .52*intent + .15*intent*intent + .13*cosine(a.roles[:], b.roles[:]) + .16*lex
+	return planf5.FreeformKernelScore(cosine(a.signal[:], b.signal[:]), cosine(a.roles[:], b.roles[:]), lex)
 }
 
 func clean(s string) string {

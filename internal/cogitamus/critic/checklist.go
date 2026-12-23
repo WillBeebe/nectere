@@ -4,8 +4,9 @@ import (
 	"context"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic/internal/criticf5"
 )
 
 // EvaluateChecklist runs the deterministic checklist baseline against SubmissionInput
@@ -51,6 +52,31 @@ type evidenceCorpus struct {
 	hasAnyValidDigest  bool
 }
 
+func normalizeRefsForF5(refs []EvidenceRef) []criticf5.RefNorm {
+	n := min(len(refs), MaxEvidenceRefs)
+	out := make([]criticf5.RefNorm, n)
+	for i := 0; i < n; i++ {
+		ref := refs[i]
+		out[i] = criticf5.RefNorm{
+			KindLow:       fitCriticUTF8(strings.ToLower(ref.Kind), 128),
+			KindNonEmpty:  strings.TrimSpace(ref.Kind) != "",
+			RefIdNonEmpty: strings.TrimSpace(ref.RefID) != "",
+			Digest:        fitCriticUTF8(ref.Digest, 128),
+			CombinedLow:   fitCriticUTF8(strings.ToLower(ref.Kind+" "+ref.RefID+" "+ref.Slot+" "+ref.Note), 1024),
+		}
+	}
+	return out
+}
+
+func fitKeywordsForF5(keywords []string) []string {
+	n := min(len(keywords), 24)
+	out := make([]string, n)
+	for i := 0; i < n; i++ {
+		out[i] = fitCriticUTF8(keywords[i], 256)
+	}
+	return out
+}
+
 func buildEvidenceCorpus(in SubmissionInput, headings []string) evidenceCorpus {
 	maxR := min(len(in.Receipts), MaxReceipts)
 	maxE := min(len(in.EvidenceRefs), MaxEvidenceRefs)
@@ -64,33 +90,22 @@ func buildEvidenceCorpus(in SubmissionInput, headings []string) evidenceCorpus {
 	for i, h := range headings {
 		c.headingsLower[i] = strings.ToLower(h)
 	}
-	for _, r := range c.receipts {
-		if r.ExitCode == 0 {
-			c.passingReceipts++
-		} else {
-			c.failedReceipts++
-		}
-		if !r.SignatureVerified {
-			c.unverifiedReceipts++
-		}
-		if isLowerHex64(r.TreeSHA256) || isLowerHex64(r.StdoutSHA256) {
-			c.hasAnyValidDigest = true
+	rIn := make([]criticf5.ReceiptTallyIn, maxR)
+	for i, r := range c.receipts {
+		rIn[i] = criticf5.ReceiptTallyIn{
+			ExitCode:          int64(r.ExitCode),
+			SignatureVerified: r.SignatureVerified,
+			TreeSha256:        fitCriticUTF8(r.TreeSHA256, 128),
+			StdoutSha256:      fitCriticUTF8(r.StdoutSHA256, 128),
 		}
 	}
-	for _, ref := range c.refs {
-		kindOK := strings.TrimSpace(ref.Kind) != ""
-		idOK := strings.TrimSpace(ref.RefID) != ""
-		digestValid := ref.Digest == "" || isLowerHex64(ref.Digest)
-		if !digestValid {
-			c.invalidDigestRefs++
-		}
-		if kindOK && idOK && digestValid {
-			c.validRefs++
-			if isLowerHex64(ref.Digest) {
-				c.hasAnyValidDigest = true
-			}
-		}
-	}
+	tally := criticf5.TallyEvidenceCorpus(rIn, normalizeRefsForF5(c.refs))
+	c.passingReceipts = int(tally.PassingReceipts)
+	c.failedReceipts = int(tally.FailedReceipts)
+	c.unverifiedReceipts = int(tally.UnverifiedReceipts)
+	c.validRefs = int(tally.ValidRefs)
+	c.invalidDigestRefs = int(tally.InvalidDigestRefs)
+	c.hasAnyValidDigest = tally.HasAnyValidDigest
 	return c
 }
 
@@ -122,37 +137,27 @@ func evaluateChecklistParsed(
 		}
 	}
 
-	// Deterministic, monotonic checklist risk in [0, 10000].
-	n := float64(len(clauses))
-	risk := (float64(missingCount)/n)*8000.0 + (float64(weakCount)/n)*4000.0
-	if missingCount > 0 && corpus.passingReceipts == 0 && corpus.validRefs == 0 {
-		risk += 1200.0
-	}
-	if corpus.failedReceipts > 0 {
-		risk += 2500.0
-	}
-	if len(corpus.receipts) > 0 && corpus.unverifiedReceipts == len(corpus.receipts) && supportedCount < len(clauses) {
-		risk += 1000.0
-	}
-	if corpus.invalidDigestRefs > 0 {
-		risk += 600.0
-	}
+	var maxActionableSev uint64
 	for _, mc := range missing {
-		if isActionableVerificationGap(mc) && float64(mc.SeverityBPS) > risk {
-			risk = float64(mc.SeverityBPS)
+		if isActionableVerificationGap(mc) && mc.SeverityBPS > maxActionableSev {
+			maxActionableSev = mc.SeverityBPS
 		}
 	}
-	if risk > 9600.0 {
-		risk = 9600.0
-	}
-	riskBPS := uint64(risk + 0.5)
-
-	// Coverage BPS gives full credit to supported clauses and half credit to weak clauses.
-	cov := ((float64(supportedCount) + 0.5*float64(weakCount)) / n) * 10000.0
-	if cov > 10000.0 {
-		cov = 10000.0
-	}
-	coverageBPS := uint64(cov + 0.5)
+	scores := criticf5.ComputeChecklistScores(
+		int64(len(clauses)),
+		int64(supportedCount),
+		int64(weakCount),
+		int64(missingCount),
+		int64(corpus.passingReceipts),
+		int64(corpus.failedReceipts),
+		int64(len(corpus.receipts)),
+		int64(corpus.unverifiedReceipts),
+		int64(corpus.validRefs),
+		int64(corpus.invalidDigestRefs),
+		maxActionableSev,
+	)
+	riskBPS := scores.RiskBps
+	coverageBPS := scores.CoverageBps
 
 	gateRes, err := CriticPolicyGate(CriticPolicyGateInput{
 		AuthorityMode:     AuthorityModeAdvisoryOnly,
@@ -213,14 +218,19 @@ func assessClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingClause, Cl
 }
 
 func isActionableVerificationGap(mc MissingClause) bool {
-	if mc.Status == ClauseMissing {
-		return true
+	return criticf5.IsActionableVerificationGap(
+		fitCriticUTF8(string(mc.Status), 32),
+		fitCriticUTF8(string(mc.Category), 32),
+		fitCriticUTF8(string(mc.GapReason), 64),
+	)
+}
+
+func clauseAssessToGo(cl AcceptanceClause, out criticf5.ClauseAssessOut) (MissingClause, ClauseStatus) {
+	if out.Supported {
+		return MissingClause{}, ClauseSupported
 	}
-	switch mc.Category {
-	case ClauseCategoryTest, ClauseCategoryFari, ClauseCategoryHygiene, ClauseCategoryBuild:
-		return true
-	}
-	return mc.GapReason == GapMissingDigest || mc.GapReason == GapUnverifiedReceiptSignature
+	st := ClauseStatus(out.Status)
+	return makeMissing(cl, st, GapReason(out.GapReason), CheckKind(out.RecommendedCheck), out.SeverityBps), st
 }
 
 func assessTestClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingClause, ClauseStatus) {
@@ -279,46 +289,13 @@ func assessTestClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingClause
 		}
 	}
 
-	failCheck := CheckRunTests
-	if cl.RequiresRace {
-		failCheck = CheckRunRaceTests
-	}
-	if hasFailed {
-		return makeMissing(cl, ClauseMissing, GapFailedReceipt, failCheck, 9500), ClauseMissing
-	}
-	if hasFullVerified {
-		return MissingClause{}, ClauseSupported
-	}
-	if hasUnverifiedFullMatch {
-		sev := uint64(5200)
-		if cl.RequiresRace {
-			sev = 5400
-		}
-		return makeMissing(cl, ClauseWeakEvidence, GapUnverifiedReceiptSignature, CheckVerifyReceiptSignature, sev), ClauseWeakEvidence
-	}
-	if hasPassingMissingRace {
-		return makeMissing(cl, ClauseWeakEvidence, GapMissingRaceFlag, CheckRunRaceTests, 6200), ClauseWeakEvidence
-	}
-	if hasFilteredPassing {
-		return makeMissing(cl, ClauseMissing, GapMissingTestReceipt, failCheck, 8200), ClauseMissing
-	}
-
-	if !hasAnyRelevant {
-		if hasDigestVerifiedRefMatching(corpus.refs, []string{"test", "receipt", "verification", "build_receipt"}, cl.Keywords, cl.RequiresRace) {
-			return MissingClause{}, ClauseSupported
-		}
-	}
-
-	if hasHeadingMatch(corpus.headingsLower, cl.Keywords, []string{"test", "verification", "race"}) ||
-		hasTextOverlap(corpus.summaryLower, cl.Keywords, 2) {
-		ck := CheckAttachBuildReceipt
-		if cl.RequiresRace {
-			ck = CheckRunRaceTests
-		}
-		return makeMissing(cl, ClauseWeakEvidence, GapMissingTestReceipt, ck, 5800), ClauseWeakEvidence
-	}
-
-	return makeMissing(cl, ClauseMissing, GapMissingTestReceipt, failCheck, 8800), ClauseMissing
+	digestRefOK := !hasAnyRelevant && hasDigestVerifiedRefMatching(corpus.refs, []string{"test", "receipt", "verification", "build_receipt"}, cl.Keywords, cl.RequiresRace)
+	headingOrTextOK := hasHeadingMatch(corpus.headingsLower, cl.Keywords, []string{"test", "verification", "race"}) ||
+		hasTextOverlap(corpus.summaryLower, cl.Keywords, 2)
+	return clauseAssessToGo(cl, criticf5.AssessTestClauseOutcome(
+		hasFailed, hasFullVerified, hasUnverifiedFullMatch, hasPassingMissingRace,
+		hasFilteredPassing, hasAnyRelevant, digestRefOK, headingOrTextOK, cl.RequiresRace,
+	))
 }
 
 func assessFariClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingClause, ClauseStatus) {
@@ -359,30 +336,12 @@ func assessFariClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingClause
 		}
 	}
 
-	if hasFailed {
-		return makeMissing(cl, ClauseMissing, GapFailedReceipt, CheckVerifyFariCodegen, 9200), ClauseMissing
-	}
-	if hasFullVerified {
-		return MissingClause{}, ClauseSupported
-	}
-	if hasUnverifiedFullMatch {
-		return makeMissing(cl, ClauseWeakEvidence, GapUnverifiedReceiptSignature, CheckVerifyReceiptSignature, 5400), ClauseWeakEvidence
-	}
-	if hasPartialPassing {
-		return makeMissing(cl, ClauseWeakEvidence, GapMissingFariCheck, CheckVerifyFariCodegen, 5800), ClauseWeakEvidence
-	}
-
-	if !hasAnyRelevant {
-		if hasDigestVerifiedRefMatching(corpus.refs, []string{"fari", "fari_codegen", "receipt", "build_receipt"}, cl.Keywords, false) {
-			return MissingClause{}, ClauseSupported
-		}
-	}
-
-	if hasHeadingMatch(corpus.headingsLower, cl.Keywords, []string{"fari", "farigen", "policy"}) {
-		return makeMissing(cl, ClauseWeakEvidence, GapMissingFariCheck, CheckVerifyFariCodegen, 5600), ClauseWeakEvidence
-	}
-
-	return makeMissing(cl, ClauseMissing, GapMissingFariCheck, CheckVerifyFariCodegen, 8600), ClauseMissing
+	digestRefOK := !hasAnyRelevant && hasDigestVerifiedRefMatching(corpus.refs, []string{"fari", "fari_codegen", "receipt", "build_receipt"}, cl.Keywords, false)
+	headingOK := hasHeadingMatch(corpus.headingsLower, cl.Keywords, []string{"fari", "farigen", "policy"})
+	return clauseAssessToGo(cl, criticf5.AssessFariClauseOutcome(
+		hasFailed, hasFullVerified, hasUnverifiedFullMatch, hasPartialPassing,
+		hasAnyRelevant, digestRefOK, headingOK,
+	))
 }
 
 func assessHygieneClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingClause, ClauseStatus) {
@@ -447,27 +406,12 @@ func assessHygieneClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingCla
 			}
 		}
 
-		if hasFailed {
-			return makeMissing(cl, ClauseMissing, GapFailedReceipt, CheckHygieneLeaks, 9500), ClauseMissing
-		}
-		if hasFullVerified {
-			return MissingClause{}, ClauseSupported
-		}
-		if hasUnverifiedMatching {
-			return makeMissing(cl, ClauseWeakEvidence, GapUnverifiedReceiptSignature, CheckVerifyReceiptSignature, 5400), ClauseWeakEvidence
-		}
-		if hasFilteredHygiene {
-			return makeMissing(cl, ClauseMissing, GapMissingHygieneCheck, CheckHygieneLeaks, 8500), ClauseMissing
-		}
-		if !hasAnyRelevant {
-			if hasDigestVerifiedRefMatching(corpus.refs, []string{"hygiene", "leak_test", "audit", "receipt", "test_receipt"}, cl.Keywords, false) {
-				return MissingClause{}, ClauseSupported
-			}
-		}
-		if hasHeadingMatch(corpus.headingsLower, cl.Keywords, []string{"hygiene", "leak", "security", "audit"}) {
-			return makeMissing(cl, ClauseWeakEvidence, GapMissingHygieneCheck, CheckHygieneLeaks, 5600), ClauseWeakEvidence
-		}
-		return makeMissing(cl, ClauseMissing, GapMissingHygieneCheck, CheckHygieneLeaks, 8500), ClauseMissing
+		digestRefOK := !hasAnyRelevant && hasDigestVerifiedRefMatching(corpus.refs, []string{"hygiene", "leak_test", "audit", "receipt", "test_receipt"}, cl.Keywords, false)
+		headingOK := hasHeadingMatch(corpus.headingsLower, cl.Keywords, []string{"hygiene", "leak", "security", "audit"})
+		return clauseAssessToGo(cl, criticf5.AssessHygieneClauseOutcome(
+			hasFailed, hasFullVerified, hasUnverifiedMatching, hasFilteredHygiene,
+			hasAnyRelevant, digestRefOK, headingOK,
+		))
 	}
 
 	// Architectural / invariant hygiene clause (e.g., "strictly read-only, zero LLM calls").
@@ -508,58 +452,21 @@ func assessBuildClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingClaus
 			hasUnverifiedMatching = true
 		}
 	}
-	if hasFailed {
-		return makeMissing(cl, ClauseMissing, GapFailedReceipt, CheckVerifyBuild, 9200), ClauseMissing
-	}
-	if hasFullVerified {
-		return MissingClause{}, ClauseSupported
-	}
-	if hasUnverifiedMatching {
-		return makeMissing(cl, ClauseWeakEvidence, GapUnverifiedReceiptSignature, CheckVerifyReceiptSignature, 5200), ClauseWeakEvidence
-	}
-	if !hasAnyRelevant {
-		if hasDigestVerifiedRefMatching(corpus.refs, []string{"build", "build_receipt", "receipt", "verification"}, cl.Keywords, false) {
-			return MissingClause{}, ClauseSupported
-		}
-	}
-	return makeMissing(cl, ClauseMissing, GapMissingBuildReceipt, CheckVerifyBuild, 8200), ClauseMissing
+	digestRefOK := !hasAnyRelevant && hasDigestVerifiedRefMatching(corpus.refs, []string{"build", "build_receipt", "receipt", "verification"}, cl.Keywords, false)
+	return clauseAssessToGo(cl, criticf5.AssessBuildClauseOutcome(
+		hasFailed, hasFullVerified, hasUnverifiedMatching, hasAnyRelevant, digestRefOK,
+	))
 }
 
 func assessGeneralOrArtifactClause(cl AcceptanceClause, corpus evidenceCorpus) (MissingClause, ClauseStatus) {
-	if cl.RequiresDigest && !corpus.hasAnyValidDigest {
-		return makeMissing(cl, ClauseWeakEvidence, GapMissingDigest, CheckVerifySchemaDigest, 6000), ClauseWeakEvidence
-	}
-
 	headingMatched := hasHeadingMatch(corpus.headingsLower, cl.Keywords, nil)
 	refMatched := hasRefKeywordMatch(corpus.refs, cl.Keywords)
 	textMatched := hasTextOverlap(corpus.summaryLower, cl.Keywords, 2) || hasTextOverlap(corpus.bodyLower, cl.Keywords, 2)
 	hasVerifiedSupport := corpus.validRefs > 0 || (corpus.passingReceipts > 0 && corpus.unverifiedReceipts < len(corpus.receipts))
-
-	if refMatched && (headingMatched || textMatched || hasVerifiedSupport) {
-		return MissingClause{}, ClauseSupported
-	}
-	if headingMatched && hasVerifiedSupport {
-		return MissingClause{}, ClauseSupported
-	}
-	if headingMatched && !hasVerifiedSupport {
-		return makeMissing(cl, ClauseWeakEvidence, GapMissingEvidenceRef, CheckCiteEvidenceRef, 5000), ClauseWeakEvidence
-	}
-	if textMatched {
-		if cl.Category == ClauseCategoryArtifact {
-			return makeMissing(cl, ClauseWeakEvidence, GapMissingArtifactHeading, CheckAddReportSection, 4800), ClauseWeakEvidence
-		}
-		if hasVerifiedSupport {
-			// Behavioral clause addressed in body/summary alongside verified receipts/refs,
-			// but missing an explicit section heading for witness traceability.
-			return makeMissing(cl, ClauseWeakEvidence, GapMissingArtifactHeading, CheckAddReportSection, 4200), ClauseWeakEvidence
-		}
-		return makeMissing(cl, ClauseWeakEvidence, GapMissingEvidenceRef, CheckCiteEvidenceRef, 5400), ClauseWeakEvidence
-	}
-
-	if cl.Category == ClauseCategoryArtifact {
-		return makeMissing(cl, ClauseMissing, GapMissingArtifactHeading, CheckAddReportSection, 7200), ClauseMissing
-	}
-	return makeMissing(cl, ClauseMissing, GapUnmatchedClause, CheckCiteEvidenceRef, 7600), ClauseMissing
+	return clauseAssessToGo(cl, criticf5.AssessGeneralOrArtifactOutcome(
+		cl.RequiresDigest, corpus.hasAnyValidDigest, headingMatched, refMatched, textMatched,
+		hasVerifiedSupport, cl.Category == ClauseCategoryArtifact,
+	))
 }
 
 func makeMissing(cl AcceptanceClause, status ClauseStatus, reason GapReason, ck CheckKind, severityBPS uint64) MissingClause {
@@ -592,211 +499,50 @@ type parsedArgv struct {
 	malformedFlags   bool
 }
 
-var goValueFlags = map[string]bool{
-	"timeout": true, "parallel": true, "cpu": true,
-	"bench": true, "benchtime": true, "fuzz": true, "fuzztime": true,
-	"coverprofile": true, "covermode": true, "coverpkg": true,
-	"tags": true, "o": true, "p": true, "ldflags": true, "gcflags": true,
-	"mod": true, "exec": true, "outputdir": true, "vet": true,
-	"shuffle": true, "cpuprofile": true, "memprofile": true,
-	"blockprofile": true, "mutexprofile": true, "trace": true,
-	"benchmem": false,
-}
-
 func parseCommandArgv(argv []string) parsedArgv {
-	var p parsedArgv
-	lower := make([]string, len(argv))
-	for i, a := range argv {
-		lower[i] = strings.ToLower(strings.TrimSpace(a))
-		tok := lower[i]
-		if tok == "farigen" || tok == "faric" || strings.HasSuffix(tok, "/farigen") || strings.HasSuffix(tok, "/faric") {
-			p.isFari = true
-		}
-		if tok == "-build" || tok == "--build" {
-			p.hasBuild = true
-		}
-		if tok == "-check" || tok == "--check" {
-			p.hasCheck = true
-		}
+	n := min(len(argv), 64)
+	raw := make([]string, n)
+	low := make([]string, n)
+	for i := 0; i < n; i++ {
+		tr := fitCriticUTF8(strings.TrimSpace(argv[i]), 512)
+		raw[i] = tr
+		low[i] = fitCriticUTF8(strings.ToLower(tr), 512)
 	}
-
-	argsStart := -1
-	for i := 0; i+1 < len(lower); i++ {
-		if lower[i] == "go" || strings.HasSuffix(lower[i], "/go") {
-			switch lower[i+1] {
-			case "test":
-				p.isGoTest = true
-				argsStart = i + 2
-			case "build":
-				p.isGoBuild = true
-				argsStart = i + 2
-			case "vet":
-				p.isGoVet = true
-				argsStart = i + 2
-			}
-			if argsStart >= 0 {
-				break
-			}
-		}
+	out := criticf5.ParseCommandArgv(raw, low)
+	return parsedArgv{
+		pkgTokens:        out.PkgTokens,
+		runPattern:       out.RunPattern,
+		skipPattern:      out.SkipPattern,
+		isGoTest:         out.IsGoTest,
+		isGoBuild:        out.IsGoBuild,
+		isGoVet:          out.IsGoVet,
+		isFari:           out.IsFari,
+		hasRace:          out.HasRace,
+		hasBuild:         out.HasBuild,
+		hasCheck:         out.HasCheck,
+		hasRunFlag:       out.HasRunFlag,
+		hasSkipFlag:      out.HasSkipFlag,
+		nonExecutingTest: out.NonExecutingTest,
+		malformedFlags:   out.MalformedFlags,
 	}
-	if argsStart < 0 {
-		return p
-	}
-
-	for j := argsStart; j < len(argv); j++ {
-		rawTok := strings.TrimSpace(argv[j])
-		lowTok := lower[j]
-		if rawTok == "" {
-			continue
-		}
-		if lowTok == "-args" || lowTok == "--" {
-			break
-		}
-		if !strings.HasPrefix(rawTok, "-") {
-			p.pkgTokens = append(p.pkgTokens, lowTok)
-			continue
-		}
-
-		// Strip leading '-' or '--'.
-		trimmed := strings.TrimPrefix(lowTok, "--")
-		if trimmed == lowTok {
-			trimmed = strings.TrimPrefix(lowTok, "-")
-		}
-		rawTrimmed := strings.TrimPrefix(rawTok, "--")
-		if rawTrimmed == rawTok {
-			rawTrimmed = strings.TrimPrefix(rawTok, "-")
-		}
-
-		name, val, hasEq := strings.Cut(trimmed, "=")
-		rawName, rawVal, _ := strings.Cut(rawTrimmed, "=")
-
-		switch {
-		case rawName == "c":
-			// Lowercase -c compiles test binary without executing tests.
-			if !hasEq || val == "true" || val == "1" {
-				p.nonExecutingTest = true
-			}
-		case rawName == "C":
-			// Uppercase -C <dir> changes directory before running.
-			if !hasEq && j+1 < len(argv) {
-				j++
-			}
-		case name == "n" || name == "i":
-			// -n (print commands) and -i (install only) do not run tests.
-			if !hasEq || val == "true" || val == "1" {
-				p.nonExecutingTest = true
-			}
-		case name == "count":
-			var countStr string
-			if hasEq {
-				countStr = strings.TrimSpace(val)
-			} else if j+1 < len(argv) {
-				j++
-				countStr = strings.TrimSpace(argv[j])
-			} else {
-				p.malformedFlags = true
-				break
-			}
-			n, err := strconv.Atoi(countStr)
-			if err != nil || n <= 0 {
-				p.nonExecutingTest = true
-			}
-		case name == "list":
-			var listPat string
-			if hasEq {
-				listPat = strings.TrimSpace(rawVal)
-			} else if j+1 < len(argv) {
-				j++
-				listPat = strings.TrimSpace(argv[j])
-			} else {
-				p.malformedFlags = true
-				break
-			}
-			if listPat != "" {
-				p.nonExecutingTest = true
-			}
-		case name == "race":
-			if !hasEq || val == "true" || val == "1" {
-				p.hasRace = true
-			} else if val == "false" || val == "0" {
-				p.hasRace = false
-			}
-		case name == "run":
-			p.hasRunFlag = true
-			if hasEq {
-				p.runPattern = rawVal
-			} else if j+1 < len(argv) {
-				j++
-				p.runPattern = strings.TrimSpace(argv[j])
-			} else {
-				p.malformedFlags = true
-			}
-		case name == "skip":
-			p.hasSkipFlag = true
-			if hasEq {
-				p.skipPattern = rawVal
-			} else if j+1 < len(argv) {
-				j++
-				p.skipPattern = strings.TrimSpace(argv[j])
-			} else {
-				p.malformedFlags = true
-			}
-		default:
-			if !hasEq && goValueFlags[name] && j+1 < len(argv) {
-				j++
-			}
-		}
-	}
-	return p
 }
 
 func goTestPkgMatches(parsed parsedArgv, reqPkg string) bool {
-	req := strings.ToLower(strings.TrimSpace(reqPkg))
-	reqTrim := strings.TrimPrefix(req, "./")
-	for _, p := range parsed.pkgTokens {
-		if p == "./..." || p == "..." {
-			return true
-		}
-		if strings.HasSuffix(p, "/...") {
-			prefix := strings.TrimSuffix(p, "...")
-			prefixTrim := strings.TrimPrefix(prefix, "./")
-			if strings.HasPrefix(req, prefix) || strings.HasPrefix(reqTrim, prefixTrim) {
-				return true
-			}
-		}
-		if p == req || p == reqTrim || strings.HasSuffix(p, "/"+reqTrim) {
-			return true
-		}
-	}
-	return false
+	return criticf5.GoTestPkgMatches(parsed.pkgTokens, fitCriticUTF8(strings.ToLower(strings.TrimSpace(reqPkg)), 256))
 }
 
 func receiptMatchesAllPkgs(r ReceiptSummary, parsed parsedArgv, requiredPkgs []string) bool {
-	if len(requiredPkgs) == 0 {
-		return true
+	n := min(len(requiredPkgs), 16)
+	reqs := make([]string, n)
+	for i := 0; i < n; i++ {
+		reqs[i] = fitCriticUTF8(requiredPkgs[i], 256)
 	}
-	if parsed.isGoTest || parsed.isGoBuild || parsed.isGoVet {
-		if len(parsed.pkgTokens) > 0 {
-			for _, pkg := range requiredPkgs {
-				if !goTestPkgMatches(parsed, pkg) {
-					return false
-				}
-			}
-			return true
-		}
-	}
-	// Fallback when no explicit package args appeared in CommandArgv (e.g. go test with Scope).
-	scope := strings.ToLower(strings.TrimSpace(r.Scope))
-	if scope == "./..." {
-		return true
-	}
-	for _, pkg := range requiredPkgs {
-		pkgTrim := strings.TrimPrefix(pkg, "./")
-		if scope != pkg && scope != pkgTrim {
-			return false
-		}
-	}
-	return true
+	return criticf5.ReceiptMatchesAllPkgs(
+		parsed.isGoTest || parsed.isGoBuild || parsed.isGoVet,
+		parsed.pkgTokens,
+		fitCriticUTF8(strings.ToLower(strings.TrimSpace(r.Scope)), 256),
+		reqs,
+	)
 }
 
 func goTestExecutesAllTargets(parsed parsedArgv, targets ...string) bool {
@@ -853,81 +599,38 @@ func goTestFilterAllowsTarget(parsed parsedArgv, targetTest string) bool {
 }
 
 func hasDigestVerifiedRefMatching(refs []EvidenceRef, kindHints []string, keywords []string, requireRace bool) bool {
-	for _, ref := range refs {
-		if !isLowerHex64(ref.Digest) {
-			continue
-		}
-		kindLower := strings.ToLower(ref.Kind)
-		kindOK := false
-		for _, h := range kindHints {
-			if strings.Contains(kindLower, h) {
-				kindOK = true
-				break
-			}
-		}
-		if !kindOK {
-			continue
-		}
-		combined := strings.ToLower(ref.Kind + " " + ref.RefID + " " + ref.Slot + " " + ref.Note)
-		if requireRace && !strings.Contains(combined, "race") {
-			continue
-		}
-		if len(keywords) == 0 || keywordHits(combined, keywords) >= 1 {
-			return true
-		}
+	hn := min(len(kindHints), 8)
+	hints := make([]string, hn)
+	for i := 0; i < hn; i++ {
+		hints[i] = fitCriticUTF8(kindHints[i], 64)
 	}
-	return false
+	return criticf5.HasDigestVerifiedRefMatching(normalizeRefsForF5(refs), hints, fitKeywordsForF5(keywords), requireRace)
 }
 
 func hasRefKeywordMatch(refs []EvidenceRef, keywords []string) bool {
-	for _, ref := range refs {
-		if strings.TrimSpace(ref.Kind) == "" || strings.TrimSpace(ref.RefID) == "" {
-			continue
-		}
-		if ref.Digest != "" && !isLowerHex64(ref.Digest) {
-			continue
-		}
-		combined := strings.ToLower(ref.Kind + " " + ref.RefID + " " + ref.Slot + " " + ref.Note)
-		if keywordHits(combined, keywords) >= 1 {
-			return true
-		}
-	}
-	return false
+	return criticf5.HasRefKeywordMatch(normalizeRefsForF5(refs), fitKeywordsForF5(keywords))
 }
 
 func hasHeadingMatch(headingsLower []string, keywords []string, categoryAliases []string) bool {
-	for _, h := range headingsLower {
-		if keywordHits(h, keywords) >= 1 {
-			return true
-		}
-		for _, alias := range categoryAliases {
-			if strings.Contains(h, alias) {
-				return true
-			}
-		}
+	hn := min(len(headingsLower), MaxHeadings)
+	hs := make([]string, hn)
+	for i := 0; i < hn; i++ {
+		hs[i] = fitCriticUTF8(headingsLower[i], 1024)
 	}
-	return false
+	an := min(len(categoryAliases), 8)
+	as := make([]string, an)
+	for i := 0; i < an; i++ {
+		as[i] = fitCriticUTF8(categoryAliases[i], 64)
+	}
+	return criticf5.HasHeadingMatch(hs, fitKeywordsForF5(keywords), as)
 }
 
 func hasTextOverlap(textLower string, keywords []string, minHits int) bool {
-	if textLower == "" || len(keywords) == 0 {
-		return false
-	}
-	needed := minHits
-	if len(keywords) < needed {
-		needed = len(keywords)
-	}
-	return keywordHits(textLower, keywords) >= needed
+	return criticf5.HasTextOverlap(fitCriticUTF8(textLower, MaxBodyBytes), fitKeywordsForF5(keywords), int64(minHits))
 }
 
 func keywordHits(haystack string, keywords []string) int {
-	hits := 0
-	for _, kw := range keywords {
-		if len(kw) >= 3 && strings.Contains(haystack, kw) {
-			hits++
-		}
-	}
-	return hits
+	return int(criticf5.KeywordHits(fitCriticUTF8(haystack, MaxBodyBytes), fitKeywordsForF5(keywords)))
 }
 
 func buildRecommendations(
@@ -995,35 +698,11 @@ func buildRecommendations(
 }
 
 func advisoryCommandHint(ck CheckKind, ownedPaths []string) string {
-	pkg := "./..."
-	if len(ownedPaths) > 0 && strings.TrimSpace(ownedPaths[0]) != "" {
-		p := strings.TrimPrefix(strings.TrimSpace(ownedPaths[0]), "./")
-		pkg = "./" + p
+	firstOwned := ""
+	if len(ownedPaths) > 0 {
+		firstOwned = fitCriticUTF8(strings.TrimSpace(ownedPaths[0]), 256)
 	}
-	switch ck {
-	case CheckRunTests:
-		return "go test -count=1 " + pkg
-	case CheckRunRaceTests:
-		return "go test -race -count=1 " + pkg
-	case CheckVerifyFariCodegen:
-		return "go run ./internal/faribuild/cmd/farigen -build -check -v"
-	case CheckHygieneLeaks:
-		return "go test -count=1 ./internal/schema -run TestNoInternalLeaks"
-	case CheckAttachBuildReceipt:
-		return "nex_verify_run (attach signed BuildBroker receipt)"
-	case CheckVerifyReceiptSignature:
-		return "verify Ed25519 BuildBroker ExecutionReceipt signature"
-	case CheckCiteEvidenceRef:
-		return "attach SHA-256 EvidenceRef matching acceptance clause"
-	case CheckAddReportSection:
-		return "add markdown section heading covering missing clause"
-	case CheckVerifySchemaDigest:
-		return "verify 64-char lowercase SHA-256 digest on evidence refs"
-	case CheckVerifyBuild:
-		return "go build " + pkg
-	default:
-		return ""
-	}
+	return criticf5.AdvisoryCommandHint(fitCriticUTF8(string(ck), 64), firstOwned)
 }
 
 // ChecklistReader adapts the deterministic checklist baseline to the panel Reader interface.
@@ -1062,16 +741,5 @@ func (r ChecklistReader) Evaluate(ctx context.Context, snap ParsedSnapshot) (Rea
 }
 
 func confidenceFromRisk(riskBPS, thresholdBPS uint64) uint64 {
-	var dist uint64
-	if riskBPS >= thresholdBPS {
-		dist = riskBPS - thresholdBPS
-	} else {
-		dist = thresholdBPS - riskBPS
-	}
-	// Scale distance from boundary into [5000, 10000].
-	c := 5000 + dist
-	if c > 10000 {
-		c = 10000
-	}
-	return c
+	return criticf5.ConfidenceFromRisk(riskBPS, thresholdBPS)
 }

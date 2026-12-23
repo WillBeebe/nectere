@@ -1,0 +1,666 @@
+fari 5
+export application collective_app
+
+profile
+    max_loop_steps 2097152
+    max_alloc_bytes 4194304
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5PackAccelReq
+    model: Utf8<0, 128>
+    count: Int64
+    min_vram_mib: Int64
+end
+
+export record F5PackVector
+    cpu_milli: Int64
+    memory_mib: Int64
+    accelerators: Seq<F5PackAccelReq, 0, 16>
+end
+
+export record F5PackReviewIn
+    orig_idx: Int64
+    has_profile: Bool
+    vector: F5PackVector
+end
+
+export record F5PackTaskIn
+    orig_idx: Int64
+    has_profile: Bool
+    vector: F5PackVector
+end
+
+export record F5PackInput
+    active: Int64
+    starting: Int64
+    additional_openings: Int64
+    max_member_slots: Int64
+    pending_launches: Int64
+    pool_cordoned: Bool
+    pool_cordon_reason: Utf8<0, 64>
+    pressure_pause_starts: Bool
+    pool_free: F5PackVector
+    pool_envelope: F5PackVector
+    eligible_reviews: Seq<F5PackReviewIn, 0, 1024>
+    ready_tasks: Seq<F5PackTaskIn, 0, 1024>
+end
+
+export record F5PackResult
+    effective_openings: Int64
+    eligible_demand_count: Int64
+    fitting_review_idxs: Seq<Int64, 0, 1024>
+    fitting_task_idxs: Seq<Int64, 0, 1024>
+    impossible_review_idxs: Seq<Int64, 0, 1024>
+    impossible_task_idxs: Seq<Int64, 0, 1024>
+    deferred_review_count: Int64
+    deferred_task_count: Int64
+    limiting_dimension: Utf8<0, 128>
+    limiting_reason: Utf8<0, 64>
+    remaining_free: F5PackVector
+    primary_task_orig_idx: Int64
+    primary_review_orig_idx: Int64
+    pool_blocked: Bool
+    has_impossible_profiles: Bool
+end
+
+record PackAccelPool
+    model: Utf8<0, 128>
+    free: Int64
+    vram: Int64
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn str_lt(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na <= nb then na else nb end
+    repeat max_iters 129 with idx: UInt64 = 0u64
+        if idx >= lim then
+            break na < nb
+        end
+        let ba: UInt8 = a.byte_at(idx).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(idx).unwrap_or(0u8)
+        if ba != bb then
+            break ba < bb
+        end
+        continue(idx + 1u64)
+    end
+end
+
+pure fn vector_is_zero(v: F5PackVector) -> Bool
+    v.cpu_milli == 0i64 && v.memory_mib == 0i64 && v.accelerators.len() == 0u64
+end
+
+pure fn vector_size_key(v: F5PackVector) -> Int64
+    v.cpu_milli + v.memory_mib
+end
+
+pure fn limiting_dim_to_reason(dim: Utf8<0, 128>) -> Utf8<0, 64>
+    if dim.eq("cpu_milli") then
+        return "waiting_cpu"
+    end
+    if dim.eq("memory_mib") then
+        return "waiting_memory"
+    end
+    if dim.eq("accelerator") || dim.starts_with("accelerator:") then
+        return "waiting_accelerator"
+    end
+    if dim.eq("pool_cordoned") then
+        return "pool_cordoned"
+    end
+    if dim.eq("impossible_profile") then
+        return "impossible_profile"
+    end
+    if dim.eq("budget") then
+        return "budget_exhausted"
+    end
+    if dim.eq("quota") then
+        return "quota_exhausted"
+    end
+    "waiting_capacity"
+end
+
+pure fn seq_has_str(xs: Seq<Utf8<0, 128>, 0, 128>, target: Utf8<0, 128>) -> Bool
+    fold xs init false max_steps 128 |acc, x|
+        if x.eq(target) then fold_break(true) else fold_continue(acc) end
+    end
+end
+
+pure fn append_str128(xs: Seq<Utf8<0, 128>, 0, 128>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 128>
+    let r: Result<Seq<Utf8<0, 128>, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn append_i64_128(xs: Seq<Int64, 0, 128>, v: Int64) -> Seq<Int64, 0, 128>
+    let r: Result<Seq<Int64, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn append_i64_16(xs: Seq<Int64, 0, 16>, v: Int64) -> Seq<Int64, 0, 16>
+    let r: Result<Seq<Int64, 0, 16>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn set_i64_16(xs: Seq<Int64, 0, 16>, pos: Int64, v: Int64) -> Seq<Int64, 0, 16>
+    let empty_s: Seq<Int64, 0, 16> = []
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 17 with k: Int64 = 0i64, out: Seq<Int64, 0, 16> = empty_s
+        if k >= n then
+            break out
+        end
+        let item: Int64 = if k == pos then v else xs.get(k as UInt64).unwrap_or(0i64) end
+        continue(k + 1i64, append_i64_16(out, item))
+    end
+end
+
+pure fn append_pool16(xs: Seq<PackAccelPool, 0, 16>, v: PackAccelPool) -> Seq<PackAccelPool, 0, 16>
+    let r: Result<Seq<PackAccelPool, 0, 16>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn set_pool_free16(xs: Seq<PackAccelPool, 0, 16>, pos: Int64, new_free: Int64) -> Seq<PackAccelPool, 0, 16>
+    let empty_s: Seq<PackAccelPool, 0, 16> = []
+    let d: PackAccelPool = PackAccelPool { model: "", free: 0i64, vram: 0i64 }
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 17 with k: Int64 = 0i64, out: Seq<PackAccelPool, 0, 16> = empty_s
+        if k >= n then
+            break out
+        end
+        let cur: PackAccelPool = xs.get(k as UInt64).unwrap_or(d)
+        let item: PackAccelPool = if k == pos then PackAccelPool { ..cur, free: new_free } else cur end
+        continue(k + 1i64, append_pool16(out, item))
+    end
+end
+
+pure fn append_accel16(xs: Seq<F5PackAccelReq, 0, 16>, v: F5PackAccelReq) -> Seq<F5PackAccelReq, 0, 16>
+    let r: Result<Seq<F5PackAccelReq, 0, 16>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn wild_lt(a: F5PackAccelReq, b: F5PackAccelReq) -> Bool
+    if a.min_vram_mib != b.min_vram_mib then
+        return a.min_vram_mib > b.min_vram_mib
+    end
+    a.count > b.count
+end
+
+pure fn insert_wild_sorted(xs: Seq<F5PackAccelReq, 0, 16>, item: F5PackAccelReq) -> Seq<F5PackAccelReq, 0, 16>
+    let empty_a: Seq<F5PackAccelReq, 0, 16> = []
+    let st: (Seq<F5PackAccelReq, 0, 16>, Bool) = fold xs init (empty_a, false) max_steps 16 |acc, x|
+        if !acc.1 && wild_lt(item, x) then
+            let s1: Seq<F5PackAccelReq, 0, 16> = append_accel16(acc.0, item)
+            fold_continue((append_accel16(s1, x), true))
+        else
+            fold_continue((append_accel16(acc.0, x), acc.1))
+        end
+    end
+    if !st.1 then append_accel16(st.0, item) else st.0 end
+end
+
+pure fn insert_pool_order(order: Seq<Int64, 0, 16>, idx: Int64, pools: Seq<PackAccelPool, 0, 16>) -> Seq<Int64, 0, 16>
+    let d: PackAccelPool = PackAccelPool { model: "", free: 0i64, vram: 0i64 }
+    let p_new: PackAccelPool = pools.get(idx as UInt64).unwrap_or(d)
+    let empty_o: Seq<Int64, 0, 16> = []
+    let st: (Seq<Int64, 0, 16>, Bool) = fold order init (empty_o, false) max_steps 16 |acc, oi|
+        let p_old: PackAccelPool = pools.get(oi as UInt64).unwrap_or(d)
+        let lt: Bool = if p_new.vram != p_old.vram then p_new.vram < p_old.vram else str_lt(p_new.model, p_old.model) end
+        if !acc.1 && lt then
+            let s1: Seq<Int64, 0, 16> = append_i64_16(acc.0, idx)
+            fold_continue((append_i64_16(s1, oi), true))
+        else
+            fold_continue((append_i64_16(acc.0, oi), acc.1))
+        end
+    end
+    if !st.1 then append_i64_16(st.0, idx) else st.0 end
+end
+
+pure fn try_deduct_vector(avail: F5PackVector, req: F5PackVector) -> (Bool, Utf8<0, 128>, F5PackVector)
+    if req.cpu_milli > avail.cpu_milli then
+        return (false, "cpu_milli", avail)
+    end
+    if req.memory_mib > avail.memory_mib then
+        return (false, "memory_mib", avail)
+    end
+    if req.accelerators.len() == 0u64 then
+        let nv: F5PackVector = F5PackVector {
+            cpu_milli: avail.cpu_milli - req.cpu_milli,
+            memory_mib: avail.memory_mib - req.memory_mib,
+            accelerators: avail.accelerators
+        }
+        return (true, "", nv)
+    end
+    let empty_pools: Seq<PackAccelPool, 0, 16> = []
+    let pools0: Seq<PackAccelPool, 0, 16> = fold avail.accelerators init empty_pools max_steps 16 |acc, a|
+        fold_continue(append_pool16(acc, PackAccelPool { model: a.model, free: a.count, vram: a.min_vram_mib }))
+    end
+    let d_pool: PackAccelPool = PackAccelPool { model: "", free: 0i64, vram: 0i64 }
+    let empty_w: Seq<F5PackAccelReq, 0, 16> = []
+    let exact_st: (Bool, Utf8<0, 128>, Seq<PackAccelPool, 0, 16>, Seq<F5PackAccelReq, 0, 16>) = fold req.accelerators init (true, "", pools0, empty_w) max_steps 16 |st, r|
+        if !st.0 then
+            fold_break(st)
+        end
+        if r.model.eq("") then
+            fold_continue((true, "", st.2, insert_wild_sorted(st.3, r)))
+        else
+            let pn: Int64 = st.2.len() as Int64
+            let hit_idx: Int64 = repeat max_iters 17 with k: Int64 = 0i64
+                if k >= pn then
+                    break -1i64
+                end
+                let p: PackAccelPool = st.2.get(k as UInt64).unwrap_or(d_pool)
+                if p.model.eq(r.model) then
+                    break k
+                end
+                continue(k + 1i64)
+            end
+            if hit_idx < 0i64 then
+                let dim_cat: Result<Utf8<0, 128>, Unit> = ("accelerator:").concat(r.model)
+                let lim: Utf8<0, 128> = match dim_cat
+                    Ok(s) -> s
+                    Err(_) -> "accelerator"
+                end
+                fold_break((false, lim, st.2, st.3))
+            else
+                let hp: PackAccelPool = st.2.get(hit_idx as UInt64).unwrap_or(d_pool)
+                if hp.free < r.count || (r.min_vram_mib > 0i64 && hp.vram < r.min_vram_mib) then
+                    let dim_cat2: Result<Utf8<0, 128>, Unit> = ("accelerator:").concat(r.model)
+                    let lim2: Utf8<0, 128> = match dim_cat2
+                        Ok(s) -> s
+                        Err(_) -> "accelerator"
+                    end
+                    fold_break((false, lim2, st.2, st.3))
+                else
+                    let np: Seq<PackAccelPool, 0, 16> = set_pool_free16(st.2, hit_idx, hp.free - r.count)
+                    fold_continue((true, "", np, st.3))
+                end
+            end
+        end
+    end
+    if !exact_st.0 then
+        return (false, exact_st.1, avail)
+    end
+    let wilds: Seq<F5PackAccelReq, 0, 16> = exact_st.3
+    let nw: Int64 = wilds.len() as Int64
+    let final_pools_pair: (Bool, Seq<PackAccelPool, 0, 16>) = if nw == 0i64 then
+        (true, exact_st.2)
+    else
+        let pn: Int64 = exact_st.2.len() as Int64
+        let empty_ord: Seq<Int64, 0, 16> = []
+        let pool_order: Seq<Int64, 0, 16> = repeat max_iters 17 with i: Int64 = 0i64, ord: Seq<Int64, 0, 16> = empty_ord
+            if i >= pn then
+                break ord
+            end
+            continue(i + 1i64, insert_pool_order(ord, i, exact_st.2))
+        end
+        let empty_ch: Seq<Int64, 0, 16> = []
+        let init_ch: Seq<Int64, 0, 16> = repeat max_iters 17 with i: Int64 = 0i64, ch: Seq<Int64, 0, 16> = empty_ch
+            if i >= nw then
+                break ch
+            end
+            continue(i + 1i64, append_i64_16(ch, -1i64))
+        end
+        let d_req: F5PackAccelReq = F5PackAccelReq { model: "", count: 0i64, min_vram_mib: 0i64 }
+        repeat max_iters 4096 with idx: Int64 = 0i64, ch: Seq<Int64, 0, 16> = init_ch, pls: Seq<PackAccelPool, 0, 16> = exact_st.2
+            if idx >= nw then
+                break (true, pls)
+            end
+            let w: F5PackAccelReq = wilds.get(idx as UInt64).unwrap_or(d_req)
+            let cur_p: Int64 = ch.get(idx as UInt64).unwrap_or(-1i64)
+            let next_p: Int64 = repeat max_iters 17 with p: Int64 = cur_p + 1i64
+                if p >= pn then
+                    break -1i64
+                end
+                let po: Int64 = pool_order.get(p as UInt64).unwrap_or(0i64)
+                let cand_p: PackAccelPool = pls.get(po as UInt64).unwrap_or(d_pool)
+                if cand_p.free >= w.count && (w.min_vram_mib == 0i64 || cand_p.vram >= w.min_vram_mib) then
+                    break p
+                end
+                continue(p + 1i64)
+            end
+            if next_p >= 0i64 then
+                let po: Int64 = pool_order.get(next_p as UInt64).unwrap_or(0i64)
+                let cand_p: PackAccelPool = pls.get(po as UInt64).unwrap_or(d_pool)
+                let pls2: Seq<PackAccelPool, 0, 16> = set_pool_free16(pls, po, cand_p.free - w.count)
+                let ch2: Seq<Int64, 0, 16> = set_i64_16(ch, idx, next_p)
+                continue(idx + 1i64, ch2, pls2)
+            end
+            if idx == 0i64 then
+                break (false, exact_st.2)
+            end
+            let ch2: Seq<Int64, 0, 16> = set_i64_16(ch, idx, -1i64)
+            let prev_idx: Int64 = idx - 1i64
+            let prev_p: Int64 = ch2.get(prev_idx as UInt64).unwrap_or(0i64)
+            let prev_po: Int64 = pool_order.get(prev_p as UInt64).unwrap_or(0i64)
+            let prev_w: F5PackAccelReq = wilds.get(prev_idx as UInt64).unwrap_or(d_req)
+            let prev_pool: PackAccelPool = pls.get(prev_po as UInt64).unwrap_or(d_pool)
+            let pls2: Seq<PackAccelPool, 0, 16> = set_pool_free16(pls, prev_po, prev_pool.free + prev_w.count)
+            continue(prev_idx, ch2, pls2)
+        end
+    end
+    if !final_pools_pair.0 then
+        return (false, "accelerator", avail)
+    end
+    let empty_out_a: Seq<F5PackAccelReq, 0, 16> = []
+    let next_accels: Seq<F5PackAccelReq, 0, 16> = fold final_pools_pair.1 init empty_out_a max_steps 16 |acc, p|
+        if p.free > 0i64 then
+            fold_continue(append_accel16(acc, F5PackAccelReq { model: p.model, count: p.free, min_vram_mib: p.vram }))
+        else
+            fold_continue(acc)
+        end
+    end
+    let nv: F5PackVector = F5PackVector {
+        cpu_milli: avail.cpu_milli - req.cpu_milli,
+        memory_mib: avail.memory_mib - req.memory_mib,
+        accelerators: next_accels
+    }
+    (true, "", nv)
+end
+
+export pure fn app_effective_additional_openings(
+    active: Int64,
+    starting: Int64,
+    additional_openings: Int64,
+    max_member_slots: Int64,
+    pending_launches: Int64
+) -> Int64
+    let pending: Int64 = max_i64(starting, pending_launches)
+    let occupied: Int64 = active + pending
+    let openings0: Int64 = if pending_launches > starting then
+        let unacc: Int64 = pending_launches - starting
+        if unacc >= additional_openings then 0i64 else additional_openings - unacc end
+    else
+        additional_openings
+    end
+    let openings1: Int64 = if max_member_slots > 0i64 then
+        let headroom: Int64 = max_i64(0i64, max_member_slots - occupied)
+        min_i64(openings0, headroom)
+    else
+        openings0
+    end
+    max_i64(0i64, openings1)
+end
+
+pure fn append_i64_1024(xs: Seq<Int64, 0, 1024>, v: Int64) -> Seq<Int64, 0, 1024>
+    let r: Result<Seq<Int64, 0, 1024>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+export pure fn app_pack_frontier(in_p: F5PackInput) -> F5PackResult
+    let pending: Int64 = max_i64(in_p.starting, in_p.pending_launches)
+    let openings: Int64 = app_effective_additional_openings(in_p.active, in_p.starting, in_p.additional_openings, in_p.max_member_slots, in_p.pending_launches)
+
+    let reviews: Seq<F5PackReviewIn, 0, 1024> = in_p.eligible_reviews
+    let tasks: Seq<F5PackTaskIn, 0, 1024> = in_p.ready_tasks
+
+    let total_runnable: Int64 = (reviews.len() as Int64) + (tasks.len() as Int64)
+    let unassigned_demand: Int64 = max_i64(0i64, total_runnable - pending)
+
+    let empty_i: Seq<Int64, 0, 1024> = []
+
+    if in_p.pool_cordoned then
+        let rsn: Utf8<0, 64> = if !in_p.pool_cordon_reason.eq("") then in_p.pool_cordon_reason else "pool_cordoned" end
+        return F5PackResult {
+            effective_openings: openings, eligible_demand_count: unassigned_demand,
+            fitting_review_idxs: empty_i, fitting_task_idxs: empty_i,
+            impossible_review_idxs: empty_i, impossible_task_idxs: empty_i,
+            deferred_review_count: reviews.len() as Int64, deferred_task_count: tasks.len() as Int64,
+            limiting_dimension: "pool_cordoned", limiting_reason: rsn,
+            remaining_free: in_p.pool_free, primary_task_orig_idx: -1i64, primary_review_orig_idx: -1i64,
+            pool_blocked: true, has_impossible_profiles: false
+        }
+    end
+    if in_p.pressure_pause_starts then
+        return F5PackResult {
+            effective_openings: openings, eligible_demand_count: unassigned_demand,
+            fitting_review_idxs: empty_i, fitting_task_idxs: empty_i,
+            impossible_review_idxs: empty_i, impossible_task_idxs: empty_i,
+            deferred_review_count: reviews.len() as Int64, deferred_task_count: tasks.len() as Int64,
+            limiting_dimension: "pressure_pause", limiting_reason: "waiting_capacity",
+            remaining_free: in_p.pool_free, primary_task_orig_idx: -1i64, primary_review_orig_idx: -1i64,
+            pool_blocked: true, has_impossible_profiles: false
+        }
+    end
+    if unassigned_demand == 0i64 || openings == 0i64 then
+        return F5PackResult {
+            effective_openings: openings, eligible_demand_count: unassigned_demand,
+            fitting_review_idxs: empty_i, fitting_task_idxs: empty_i,
+            impossible_review_idxs: empty_i, impossible_task_idxs: empty_i,
+            deferred_review_count: 0i64, deferred_task_count: 0i64,
+            limiting_dimension: "", limiting_reason: "",
+            remaining_free: in_p.pool_free, primary_task_orig_idx: -1i64, primary_review_orig_idx: -1i64,
+            pool_blocked: false, has_impossible_profiles: false
+        }
+    end
+
+    let slot_budget: Int64 = min_i64(openings, unassigned_demand)
+    let rev_len: Int64 = reviews.len() as Int64
+    let r_pack: (Seq<Int64, 0, 1024>, Int64, Seq<Int64, 0, 1024>, Utf8<0, 128>, F5PackVector, Int64, Int64) = fold reviews init (empty_i, 0i64, empty_i, "", in_p.pool_free, -1i64, 0i64) max_steps 1024 |st, rv|
+        let tot_fit: Int64 = st.0.len() as Int64
+        if tot_fit >= slot_budget then
+            fold_break((st.0, st.1 + (rev_len - st.6), st.2, st.3, st.4, st.5, rev_len))
+        else
+            let next_i: Int64 = st.6 + 1i64
+            if !vector_is_zero(rv.vector) then
+                let env_chk: (Bool, Utf8<0, 128>, F5PackVector) = try_deduct_vector(in_p.pool_envelope, rv.vector)
+                if !env_chk.0 then
+                    let next_dim: Utf8<0, 128> = if st.3.eq("") then "impossible_profile" else st.3 end
+                    fold_continue((st.0, st.1 + 1i64, append_i64_1024(st.2, rv.orig_idx), next_dim, st.4, st.5, next_i))
+                else
+                    let ded: (Bool, Utf8<0, 128>, F5PackVector) = try_deduct_vector(st.4, rv.vector)
+                    if !ded.0 then
+                        let next_dim2: Utf8<0, 128> = if st.3.eq("") && !ded.1.eq("") then ded.1 else st.3 end
+                        fold_continue((st.0, st.1 + 1i64, st.2, next_dim2, st.4, st.5, next_i))
+                    else
+                        let next_prof: Int64 = if st.5 < 0i64 && rv.has_profile then rv.orig_idx else st.5 end
+                        fold_continue((append_i64_1024(st.0, rv.orig_idx), st.1, st.2, st.3, ded.2, next_prof, next_i))
+                    end
+                end
+            else
+                let next_prof2: Int64 = if st.5 < 0i64 && rv.has_profile then rv.orig_idx else st.5 end
+                fold_continue((append_i64_1024(st.0, rv.orig_idx), st.1, st.2, st.3, st.4, next_prof2, next_i))
+            end
+        end
+    end
+
+    let rev_fit_cnt: Int64 = r_pack.0.len() as Int64
+    let task_len: Int64 = tasks.len() as Int64
+    let t_pack: (Seq<Int64, 0, 1024>, Int64, Seq<Int64, 0, 1024>, Utf8<0, 128>, F5PackVector, Int64, Int64) = fold tasks init (empty_i, 0i64, empty_i, r_pack.3, r_pack.4, -1i64, 0i64) max_steps 1024 |st, rt|
+        let tot_fit: Int64 = rev_fit_cnt + (st.0.len() as Int64)
+        if tot_fit >= slot_budget then
+            fold_break((st.0, st.1 + (task_len - st.6), st.2, st.3, st.4, st.5, task_len))
+        else
+            let next_i: Int64 = st.6 + 1i64
+            if !vector_is_zero(rt.vector) then
+                let env_chk: (Bool, Utf8<0, 128>, F5PackVector) = try_deduct_vector(in_p.pool_envelope, rt.vector)
+                if !env_chk.0 then
+                    let next_dim: Utf8<0, 128> = if st.3.eq("") then "impossible_profile" else st.3 end
+                    fold_continue((st.0, st.1 + 1i64, append_i64_1024(st.2, rt.orig_idx), next_dim, st.4, st.5, next_i))
+                else
+                    let ded: (Bool, Utf8<0, 128>, F5PackVector) = try_deduct_vector(st.4, rt.vector)
+                    if !ded.0 then
+                        let next_dim2: Utf8<0, 128> = if st.3.eq("") && !ded.1.eq("") then ded.1 else st.3 end
+                        fold_continue((st.0, st.1 + 1i64, st.2, next_dim2, st.4, st.5, next_i))
+                    else
+                        let next_prof: Int64 = if st.5 < 0i64 && rt.has_profile then rt.orig_idx else st.5 end
+                        fold_continue((append_i64_1024(st.0, rt.orig_idx), st.1, st.2, st.3, ded.2, next_prof, next_i))
+                    end
+                end
+            else
+                let next_prof2: Int64 = if st.5 < 0i64 && rt.has_profile then rt.orig_idx else st.5 end
+                fold_continue((append_i64_1024(st.0, rt.orig_idx), st.1, st.2, st.3, st.4, next_prof2, next_i))
+            end
+        end
+    end
+
+    let final_dim: Utf8<0, 128> = t_pack.3
+    let final_reason: Utf8<0, 64> = if !final_dim.eq("") then limiting_dim_to_reason(final_dim) else "" end
+    let has_imp: Bool = r_pack.2.len() > 0u64 || t_pack.2.len() > 0u64
+
+    F5PackResult {
+        effective_openings: openings,
+        eligible_demand_count: unassigned_demand,
+        fitting_review_idxs: r_pack.0,
+        fitting_task_idxs: t_pack.0,
+        impossible_review_idxs: r_pack.2,
+        impossible_task_idxs: t_pack.2,
+        deferred_review_count: r_pack.1,
+        deferred_task_count: t_pack.1,
+        limiting_dimension: final_dim,
+        limiting_reason: final_reason,
+        remaining_free: t_pack.4,
+        primary_task_orig_idx: t_pack.5,
+        primary_review_orig_idx: r_pack.5,
+        pool_blocked: false,
+        has_impossible_profiles: has_imp
+    }
+end
+
+export pure fn app_taper_cache_context16(quota_cfg: Bool, budget_pct: Int64, quota_pct: Int64, turns_since_prog: Int64, active: Int64) -> Int64
+    let min_pct: Int64 = min_i64(budget_pct, quota_pct)
+    let q_bin: Int64 = if !quota_cfg then
+        0i64
+    else
+        if min_pct <= 10i64 then 3i64 else if min_pct <= 25i64 then 2i64 else if min_pct <= 50i64 then 1i64 else 0i64 end end end
+    end
+    let p_bin: Int64 = if turns_since_prog >= 2i64 then
+        3i64
+    else
+        if turns_since_prog == 1i64 then 2i64 else if active > 4i64 then 1i64 else 0i64 end end
+    end
+    q_bin * 4i64 + p_bin
+end
+
+export pure fn app_eligibility_wake_context8(prior_zero_claim: Bool, owner_conflicts: Int64, blocked_len: Int64, parked: Int64, ready_len: Int64) -> Int64
+    let b4: Int64 = if prior_zero_claim then 4i64 else 0i64 end
+    let b2: Int64 = if owner_conflicts > 0i64 || blocked_len > 0i64 then 2i64 else 0i64 end
+    let b1: Int64 = if parked == 0i64 || ready_len > parked then 1i64 else 0i64 end
+    b4 + b2 + b1
+end
+
+export pure fn app_duration_context9(ready_len: Int64, active_leases: Int64, blocked_len: Int64) -> Int64
+    let scope_bin: Int64 = if ready_len <= 1i64 && active_leases <= 2i64 then 0i64 else if ready_len <= 6i64 then 1i64 else 2i64 end end
+    let dep_bin: Int64 = if blocked_len == 0i64 then 0i64 else if blocked_len <= 2i64 then 1i64 else 2i64 end end
+    scope_bin * 3i64 + dep_bin
+end
+
+export pure fn app_resource_disp_meta(
+    val: Utf8<0, 32>,
+    cordon_reason: Utf8<0, 64>,
+    cordon_valid: Bool,
+    lim_dim: Utf8<0, 128>,
+    lim_reason: Utf8<0, 64>,
+    lim_reason_valid: Bool
+) -> (Utf8<0, 16>, Utf8<0, 64>, Utf8<0, 128>, Utf8<0, 128>)
+    if val.eq("blocked_cordoned") then
+        let r: Utf8<0, 64> = if cordon_valid then cordon_reason else "pool_cordoned" end
+        return ("blocked", r, "pool_cordoned", "pool cordoned pending reconciliation; new physical starts stopped")
+    end
+    if val.eq("blocked_pressure") then
+        return ("blocked", "waiting_capacity", "pressure_pause", "host resource pressure paused new starts without enlarging envelope")
+    end
+    if val.eq("blocked_budget") then
+        return ("blocked", "budget_exhausted", "budget", "swarm budget exhausted; blocking new billable launches")
+    end
+    if val.eq("blocked_quota") then
+        return ("blocked", "quota_exhausted", "quota", "model quota exhausted; blocking new billable launches")
+    end
+    if val.eq("blocked_impossible") then
+        return ("blocked", "impossible_profile", "impossible_profile", "__fmt_impossible")
+    end
+    if val.eq("blocked_capacity") then
+        let d: Utf8<0, 128> = if lim_dim.eq("") then "capacity" else lim_dim end
+        let r: Utf8<0, 64> = if lim_reason_valid then lim_reason else "waiting_capacity" end
+        return ("blocked", r, d, "__fmt_capacity")
+    end
+    if val.eq("blocked_partial") then
+        let r: Utf8<0, 64> = if lim_reason_valid then lim_reason else "waiting_capacity" end
+        return ("blocked", r, lim_dim, "__fmt_partial")
+    end
+    if val.eq("act_fit") then
+        return ("act", "ok", "", "__fmt_act_fit")
+    end
+    ("keep", "ok", "", "capacity fits")
+end
+
+export pure fn app_verification_disp_meta(
+    elig_len: Int64,
+    contracting: Bool,
+    started_verify: Bool,
+    fit_len: Int64,
+    pool_blocked: Bool,
+    def_rev: Int64,
+    res_lim_dim: Utf8<0, 128>,
+    res_lim_reason: Utf8<0, 64>,
+    res_lim_valid: Bool
+) -> (Utf8<0, 16>, Utf8<0, 64>, Utf8<0, 128>, Utf8<0, 128>)
+    if elig_len == 0i64 then
+        return ("keep", "no_change", "", "no pending reviews")
+    end
+    if contracting then
+        return ("keep", "no_change", "", "contraction active; deferring new reviewer launches")
+    end
+    if started_verify || fit_len > 0i64 then
+        return ("act", "ok", "", "__fmt_start_rev")
+    end
+    if pool_blocked || def_rev > 0i64 then
+        let r: Utf8<0, 64> = if res_lim_valid && !res_lim_reason.eq("ok") then res_lim_reason else "waiting_capacity" end
+        return ("blocked", r, res_lim_dim, "__fmt_def_rev")
+    end
+    ("keep", "no_change", "", "eligible reviews already covered by pending starts")
+end
+
+export pure fn spec_verify_collective_pack(openings: Int64) -> Bool
+    let eff: Int64 = app_effective_additional_openings(2i64, 1i64, openings, 6i64, 3i64)
+    let free_v: F5PackVector = F5PackVector {
+        cpu_milli: 8000i64,
+        memory_mib: 16384i64,
+        accelerators: [F5PackAccelReq { model: "nvidia-l4", count: 2i64, min_vram_mib: 24576i64 }]
+    }
+    let pk: F5PackResult = app_pack_frontier(F5PackInput {
+        active: 0i64, starting: 0i64, additional_openings: 4i64, max_member_slots: 4i64, pending_launches: 0i64,
+        pool_cordoned: false, pool_cordon_reason: "", pressure_pause_starts: false,
+        pool_free: free_v, pool_envelope: free_v,
+        eligible_reviews: [],
+        ready_tasks: [
+            F5PackTaskIn {
+                orig_idx: 0i64, has_profile: true,
+                vector: F5PackVector { cpu_milli: 4000i64, memory_mib: 8192i64, accelerators: [F5PackAccelReq { model: "", count: 1i64, min_vram_mib: 16384i64 }] }
+            },
+            F5PackTaskIn {
+                orig_idx: 1i64, has_profile: true,
+                vector: F5PackVector { cpu_milli: 2000i64, memory_mib: 4096i64, accelerators: [] }
+            }
+        ]
+    })
+    eff >= 0i64 && pk.fitting_task_idxs.len() == 2u64 && pk.remaining_free.cpu_milli == 2000i64 && app_taper_cache_context16(true, 10i64, 80i64, 2i64, 1i64) == 15i64 && app_eligibility_wake_context8(true, 1i64, 0i64, 0i64, 2i64) == 7i64 && app_duration_context9(1i64, 1i64, 0i64) == 0i64
+end

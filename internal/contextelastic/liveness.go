@@ -30,11 +30,11 @@ func (e ConsumerEdge) key() string {
 }
 
 func (e ConsumerEdge) keepsLive() bool {
-	return (e.Active && !e.Finished) ||
-		e.PendingReview ||
-		e.DissentActive ||
-		e.ParallelLeaseActive ||
-		e.RetryPending
+	ok, err := TryF5EdgeKeepsLive(F5ConsumerEdgeIn{
+		Active: e.Active, Finished: e.Finished, PendingReview: e.PendingReview,
+		DissentActive: e.DissentActive, ParallelLeaseActive: e.ParallelLeaseActive, RetryPending: e.RetryPending,
+	})
+	return err == nil && ok
 }
 
 // Validate checks opaque identifiers and generation >= 1.
@@ -468,14 +468,15 @@ func (idx *LivenessIndex) SummaryStatus(summaryID string) (SummaryNode, bool) {
 // CanDemote reports whether blockID has complete coverage, dormant liveness,
 // zero outstanding consumers/challenges, and an authorized restore route.
 func (idx *LivenessIndex) CanDemote(blockID string) bool {
-	if idx == nil || !idx.coverageComplete {
+	if idx == nil {
 		return false
 	}
 	e, ok := idx.entries[blockID]
-	if !ok || e == nil || e.Pinned || !e.RestoreAvailable {
+	if !ok || e == nil {
 		return false
 	}
-	return e.Liveness == LivenessDormant || e.Liveness == LivenessSuperseded
+	res, err := TryF5CanDemoteBlock(idx.coverageComplete, true, e.Pinned, e.RestoreAvailable, fariUtf8(string(e.Liveness), 32))
+	return err == nil && res
 }
 
 func (idx *LivenessIndex) rescoreBlocks(blockIDs []string) {
@@ -491,31 +492,35 @@ func (idx *LivenessIndex) rescoreBlocks(blockIDs []string) {
 			continue
 		}
 		rescored = append(rescored, bid)
-
-		var liveConsumers, challenges int
-		for _, edge := range idx.edgesByBlock[bid] {
-			if edge.Active && !edge.Finished {
-				liveConsumers++
-			}
-			if edge.PendingReview || edge.DissentActive || edge.ParallelLeaseActive || edge.RetryPending {
-				challenges++
-			}
+		edgeMap := idx.edgesByBlock[bid]
+		in := make([]F5ConsumerEdgeIn, 0, len(edgeMap))
+		for _, edge := range edgeMap {
+			in = append(in, F5ConsumerEdgeIn{
+				Active: edge.Active, Finished: edge.Finished, PendingReview: edge.PendingReview,
+				DissentActive: edge.DissentActive, ParallelLeaseActive: edge.ParallelLeaseActive, RetryPending: edge.RetryPending,
+			})
 		}
-		entry.LiveConsumerCount = liveConsumers
-		entry.OutstandingChallenges = challenges
-
-		switch {
-		case entry.Pinned:
-			entry.Liveness = LivenessPinned
-		case !idx.coverageComplete:
-			entry.Liveness = LivenessUnknown
-		case liveConsumers > 0 || challenges > 0:
-			entry.Liveness = LivenessLive
-		case entry.Superseded:
-			entry.Liveness = LivenessSuperseded
-		default:
-			entry.Liveness = LivenessDormant
+		var out F5BlockLivenessOut
+		for off := 0; off < len(in) || off == 0; off += 1024 {
+			c, _ := TryF5ClassifyBlockLiveness(entry.Pinned, idx.coverageComplete, entry.Superseded, in[off:min(len(in), off+1024)])
+			out.LiveConsumers += c.LiveConsumers
+			out.OutstandingChallenges += c.OutstandingChallenges
+			out.Liveness = c.Liveness
 		}
+		if len(in) > 1024 {
+			var synth []F5ConsumerEdgeIn
+			if out.LiveConsumers > 0 {
+				synth = append(synth, F5ConsumerEdgeIn{Active: true})
+			}
+			if out.OutstandingChallenges > 0 {
+				synth = append(synth, F5ConsumerEdgeIn{PendingReview: true})
+			}
+			final, _ := TryF5ClassifyBlockLiveness(entry.Pinned, idx.coverageComplete, entry.Superseded, synth)
+			out.Liveness = final.Liveness
+		}
+		entry.LiveConsumerCount = int(out.LiveConsumers)
+		entry.OutstandingChallenges = int(out.OutstandingChallenges)
+		entry.Liveness = Liveness(out.Liveness)
 	}
 	sort.Strings(rescored)
 	idx.lastRescored = rescored

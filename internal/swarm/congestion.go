@@ -787,13 +787,30 @@ func (s CongestionSnapshot) PoolOverlap(enumA, labelA, enumB, labelB string) flo
 	if !okA || !okB {
 		return 0
 	}
-	overlap := 0.0
-	for pool, wA := range pA.ArmWeights {
-		if wB := pB.ArmWeights[pool]; wA > 0 && wB > 0 {
-			overlap += min(wA, wB)
+	if len(pA.ArmWeights) <= 64 && len(pB.ArmWeights) <= 64 {
+		toArms := func(m map[string]float64) []F5PoolArmWeight {
+			if len(m) == 0 {
+				return nil
+			}
+			out := make([]F5PoolArmWeight, 0, len(m))
+			for k, v := range m {
+				out = append(out, F5PoolArmWeight{Pool: swarmClampUTF8(k, 128), Weight: swarmFiniteFloat(v)})
+			}
+			return out
+		}
+		if v, err := TryAppCongestionArmOverlap(toArms(pA.ArmWeights), toArms(pB.ArmWeights)); err == nil {
+			return v
 		}
 	}
-	return min(overlap, 1.0)
+	var sum float64
+	for k, wa := range pA.ArmWeights {
+		if wa > 0 {
+			if wb := pB.ArmWeights[k]; wb > 0 {
+				sum += min(wa, wb)
+			}
+		}
+	}
+	return min(sum, 1.0)
 }
 
 func (s CongestionSnapshot) Penalty(enumOrShort, label string) float64 {
@@ -801,14 +818,16 @@ func (s CongestionSnapshot) Penalty(enumOrShort, label string) float64 {
 	if !ok {
 		return 0
 	}
-	penalty := p.DegradedArmShare * 1.5
-	if isPosFinite(p.ErrPct) {
-		penalty += min(*p.ErrPct/100.0, 1.0)
+	var errPct, turnMeanS float64
+	hasErr := isPosFinite(p.ErrPct)
+	if hasErr {
+		errPct = *p.ErrPct
 	}
-	if p.Is3P && isPosFinite(p.TurnMeanS) {
-		penalty += min(*p.TurnMeanS/100.0, 0.25)
+	hasTurn := isPosFinite(p.TurnMeanS)
+	if hasTurn {
+		turnMeanS = *p.TurnMeanS
 	}
-	return penalty
+	return AppCongestionPenalty(swarmFiniteFloat(p.DegradedArmShare), hasErr, errPct, p.Is3P, hasTurn, turnMeanS)
 }
 
 // sanitizeJSONNonFinite replaces bare NaN, Infinity, -Infinity, and +Infinity

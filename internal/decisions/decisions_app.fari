@@ -1,0 +1,3244 @@
+fari 5
+export application decisions_app
+
+profile
+  name "nectere_decisions_app_v1"
+  max_loop_steps 4194304
+  max_alloc_bytes 268435456
+  max_call_depth 32
+  max_type_nodes 524288
+  allow_float64 true
+  float_nan canonical
+  float_inf allow
+  float_rounding half_even
+end
+
+# =============================================================================
+# Shared Numeric & Statistical Primitives (IEEE-754 sqrt, ln, exp_neg, erfc)
+# =============================================================================
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+  if a >= b then a else b end
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+  if a <= b then a else b end
+end
+
+pure fn max_f64(a: Float64, b: Float64) -> Float64
+  if a >= b then a else b end
+end
+
+pure fn min_f64(a: Float64, b: Float64) -> Float64
+  if a <= b then a else b end
+end
+
+pure fn is_finite(v: Float64) -> Bool
+  !is_nan(v) && !is_inf(v)
+end
+
+pure fn floor_i64(x: Float64) -> Int64
+  let t: Int64 = x as Int64
+  if (t as Float64) > x then t - 1i64 else t end
+end
+
+pure fn ceil_i64(x: Float64) -> Int64
+  let f: Int64 = floor_i64(x)
+  if (f as Float64) < x then f + 1i64 else f end
+end
+
+export pure fn f5_clamp_unit_prob(p: Float64) -> Float64
+  if is_nan(p) || p >= 1.0 then
+    return 1.0
+  end
+  if p <= 0.0 then
+    return 0.0
+  end
+  p
+end
+
+export pure fn f5_norm_pos_f64(v: Float64, def: Float64) -> Float64
+  if !is_finite(v) || v <= 0.0 then def else v end
+end
+
+export pure fn f5_norm_unit_open_f64(v: Float64, def: Float64) -> Float64
+  if !is_finite(v) || v <= 0.0 || v >= 1.0 then def else v end
+end
+
+export pure fn f5_sqrt_f64(x: Float64) -> Float64
+  if is_nan(x) || x <= 0.0 then
+    return 0.0
+  end
+  if is_inf(x) then
+    return x
+  end
+  let red: (Float64, Int64) = repeat max_iters 1200 with m: Float64 = x, k: Int64 = 0i64
+    if m >= 2.0 then
+      continue(m * 0.25, k + 1i64)
+    end
+    if m < 0.5 then
+      continue(m * 4.0, k - 1i64)
+    end
+    break (m, k)
+  end
+  let m0: Float64 = red.0
+  let k0: Int64 = red.1
+  let root_m: Float64 = repeat max_iters 12 with g: Float64 = 0.5 * (m0 + 1.0), i: Int64 = 0i64
+    if i >= 10i64 then
+      break g
+    end
+    continue(0.5 * (g + m0 / g), i + 1i64)
+  end
+  if k0 >= 0i64 then
+    repeat max_iters 1200 with acc: Float64 = root_m, rem: Int64 = k0
+      if rem <= 0i64 then
+        break acc
+      end
+      continue(acc * 2.0, rem - 1i64)
+    end
+  else
+    repeat max_iters 1200 with acc: Float64 = root_m, rem: Int64 = 0i64 - k0
+      if rem <= 0i64 then
+        break acc
+      end
+      continue(acc * 0.5, rem - 1i64)
+    end
+  end
+end
+
+export pure fn f5_ln_f64(x: Float64) -> Float64
+  if is_nan(x) || x <= 0.0 then
+    return 0.0
+  end
+  let ln2: Float64 = 0.693147180559945309417232121458176568
+  let hi_cut: Float64 = 1.4142135623730950488
+  let lo_cut: Float64 = 0.7071067811865475244
+  let red: (Float64, Int64) = repeat max_iters 2400 with m: Float64 = x, e: Int64 = 0i64
+    if m > hi_cut then
+      continue(m * 0.5, e + 1i64)
+    end
+    if m < lo_cut then
+      continue(m * 2.0, e - 1i64)
+    end
+    break (m, e)
+  end
+  let m: Float64 = red.0
+  let e: Int64 = red.1
+  let t: Float64 = (m - 1.0) / (m + 1.0)
+  let t2: Float64 = t * t
+  let s15: Float64 = 1.0 / 15.0
+  let s13: Float64 = 1.0 / 13.0 + t2 * s15
+  let s11: Float64 = 1.0 / 11.0 + t2 * s13
+  let s9: Float64 = 1.0 / 9.0 + t2 * s11
+  let s7: Float64 = 1.0 / 7.0 + t2 * s9
+  let s5: Float64 = 1.0 / 5.0 + t2 * s7
+  let s3: Float64 = 1.0 / 3.0 + t2 * s5
+  let s1: Float64 = 1.0 + t2 * s3
+  2.0 * t * s1 + (e as Float64) * ln2
+end
+
+export pure fn f5_exp_neg_f64(x: Float64) -> Float64
+  if is_nan(x) || x <= 0.0 then
+    return 1.0
+  end
+  if is_inf(x) || x >= 745.0 then
+    return 0.0
+  end
+  let ln2: Float64 = 0.693147180559945309417232121458176568
+  let k: Int64 = floor_i64(x / ln2)
+  let r: Float64 = x - (k as Float64) * ln2
+  let nr: Float64 = 0.0 - r
+  let poly: (Float64, Float64) = repeat max_iters 24 with sum: Float64 = 1.0, term: Float64 = 1.0, i: Int64 = 1i64
+    if i > 20i64 then
+      break (sum, term)
+    end
+    let nt: Float64 = term * nr / (i as Float64)
+    continue(sum + nt, nt, i + 1i64)
+  end
+  repeat max_iters 1200 with acc: Float64 = poly.0, rem: Int64 = k
+    if rem <= 0i64 then
+      break acc
+    end
+    continue(acc * 0.5, rem - 1i64)
+  end
+end
+
+export pure fn f5_erfc_f64(x: Float64) -> Float64
+  if is_nan(x) then
+    return 1.0
+  end
+  if x <= 0.0 then
+    return 1.0
+  end
+  if is_inf(x) || x >= 27.3 then
+    return 0.0
+  end
+  let inv_sqrt_pi: Float64 = 0.564189583547756286948079451560772586
+  let ex2: Float64 = f5_exp_neg_f64(x * x)
+  if x <= 2.0 then
+    # Non-alternating positive-term series: erf(x) = (2/sqrt(pi))*x*exp(-x^2)*sum((2*x^2)^k / (2k+1)!!)
+    let two_x2: Float64 = 2.0 * x * x
+    let res: (Float64, Float64) = repeat max_iters 48 with sum: Float64 = 1.0, term: Float64 = 1.0, k: Int64 = 1i64
+      if k > 44i64 then
+        break (sum, term)
+      end
+      let nt: Float64 = term * two_x2 / ((2i64 * k + 1i64) as Float64)
+      continue(sum + nt, nt, k + 1i64)
+    end
+    let erf_v: Float64 = 2.0 * inv_sqrt_pi * x * ex2 * res.0
+    return f5_clamp_unit_prob(1.0 - erf_v)
+  end
+  # Laplace continued fraction for x > 2.0: erfc(x) = exp(-x^2) / (sqrt(pi) * cf)
+  let cf: Float64 = repeat max_iters 70 with acc: Float64 = x, k: Int64 = 64i64
+    if k <= 0i64 then
+      break acc
+    end
+    continue(x + ((k as Float64) * 0.5) / acc, k - 1i64)
+  end
+  f5_clamp_unit_prob((ex2 * inv_sqrt_pi) / cf)
+end
+
+pure fn seq_append_f64_8192(xs: Seq<Float64, 0, 8192>, v: Float64) -> Seq<Float64, 0, 8192>
+  let r: Result<Seq<Float64, 0, 8192>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+export pure fn f5_percentile_f64(vals: Seq<Float64, 0, 8192>, p: Float64) -> Float64
+  let n: UInt64 = vals.len()
+  if n == 0u64 then
+    return 0.0
+  end
+  let cp: Seq<Float64, 0, 8192> = vals.sort()
+  if n == 1u64 || p <= 0.0 then
+    return cp.get(0u64).unwrap_or(0.0)
+  end
+  if p >= 1.0 then
+    return cp.get(n - 1u64).unwrap_or(0.0)
+  end
+  let pos: Float64 = p * ((n - 1u64) as Float64)
+  let lo: Int64 = floor_i64(pos)
+  let hi: Int64 = ceil_i64(pos)
+  let lo_v: Float64 = cp.get(lo as UInt64).unwrap_or(0.0)
+  if lo == hi then
+    return lo_v
+  end
+  let hi_v: Float64 = cp.get(hi as UInt64).unwrap_or(0.0)
+  let frac: Float64 = pos - (lo as Float64)
+  lo_v + frac * (hi_v - lo_v)
+end
+
+export pure fn f5_trimmed_mean_10_f64(vals: Seq<Float64, 0, 8192>) -> Float64
+  let n: Int64 = vals.len() as Int64
+  if n == 0i64 then
+    return 0.0
+  end
+  if n < 10i64 then
+    return f5_percentile_f64(vals, 0.50)
+  end
+  let cp: Seq<Float64, 0, 8192> = vals.sort()
+  let k: Int64 = n / 10i64
+  let hi_ex: Int64 = n - k
+  let acc: (Float64, Int64) = fold cp init (0.0, 0i64) max_steps 8192 |st, v, idx|
+    let i: Int64 = idx as Int64
+    if i >= k && i < hi_ex then
+      fold_continue((st.0 + v, st.1 + 1i64))
+    else
+      fold_continue(st)
+    end
+  end
+  if acc.1 <= 0i64 then 0.0 else acc.0 / (acc.1 as Float64) end
+end
+
+# =============================================================================
+# Section 1: scorecard.go - Labels, Polarity, Evaluation Summary & Verdict
+# =============================================================================
+
+export record F5ScorecardThresholds
+  min_samples: Int64
+  max_error_rate_for_keep: Float64
+  max_error_rate_for_tune: Float64
+  min_accuracy_for_keep: Float64
+  min_accuracy_for_toss: Float64
+  min_hi_conf_prec_keep: Float64
+  max_brier_for_keep: Float64
+  max_brier_for_toss: Float64
+  max_ece_for_keep: Float64
+  max_false_accept_keep: Float64
+  max_false_accept_toss: Float64
+  max_p95_latency_ms_toss: Float64
+end
+
+export record F5ScoreEvalIn
+  latency_ms: Int64
+  input_tokens: Int64
+  blocked: Bool
+  has_error: Bool
+  has_outcome: Bool
+  question_type: Utf8<0, 32>
+  confidence: Float64
+  predicted_prob: Float64
+  pred_label_norm: Utf8<0, 128>
+  pred_bool: Option<Bool>
+  base_label_norm: Utf8<0, 128>
+  base_bool: Option<Bool>
+  actual_label_norm: Utf8<0, 128>
+  actual_bool: Option<Bool>
+end
+
+export record F5ECEBinOut
+  bin_index: Int64
+  lower: Float64
+  upper: Float64
+  count: Int64
+  avg_confidence: Float64
+  accuracy: Float64
+end
+
+export record F5DisagreementFlag
+  eval_idx: Int64
+  use_baseline_target: Bool
+  confidence: Float64
+end
+
+export record F5ScoreSummaryOut
+  n: Int64
+  error_count: Int64
+  blocked_count: Int64
+  matched_baseline_count: Int64
+  agreement_count: Int64
+  matched_outcome_count: Int64
+  outcome_correct_count: Int64
+  hi_conf_count: Int64
+  hi_conf_correct_count: Int64
+  false_accept_count: Int64
+  false_deny_count: Int64
+  actual_pos: Int64
+  actual_neg: Int64
+  calib_count: Int64
+  brier_sum: Float64
+  error_rate: Float64
+  error_rate_pct: Float64
+  p50_latency_ms: Float64
+  p95_latency_ms: Float64
+  p50_tokens: Float64
+  p95_tokens: Float64
+  agreement_pct: Float64
+  outcome_accuracy_pct: Float64
+  precision_hi_conf: Float64
+  precision_hi_conf_pct: Float64
+  false_accept_rate: Float64
+  false_deny_rate: Float64
+  brier: Float64
+  ece: Float64
+  ece_bins: Seq<F5ECEBinOut, 0, 10>
+  disagreements: Seq<F5DisagreementFlag, 0, 4096>
+end
+
+export record F5ScoreVerdictIn
+  n: Int64
+  error_rate: Float64
+  matched_outcome_count: Int64
+  outcome_accuracy_pct: Float64
+  matched_baseline_count: Int64
+  agreement_pct: Float64
+  hi_conf_count: Int64
+  precision_hi_conf: Float64
+  brier: Float64
+  ece: Float64
+  false_accept_rate: Float64
+  p95_latency_ms: Float64
+  include_baseline_fallback: Bool
+end
+
+export record F5ScoreVerdictOut
+  verdict: Utf8<0, 32>
+  code: Utf8<0, 64>
+  acc_src: Utf8<0, 32>
+  acc_pct: Float64
+  eval_count: Int64
+  observed_outcomes: Int64
+  tune_error_rate: Bool
+  tune_accuracy: Bool
+  tune_hi_conf: Bool
+  tune_brier: Bool
+  tune_ece: Bool
+  tune_false_accept: Bool
+end
+
+export pure fn f5_resolve_hi_conf(v: Float64) -> Float64
+  if v <= 0.0 || v > 1.0 || is_nan(v) then 0.80 else v end
+end
+
+export pure fn f5_normalize_scorecard_thresholds(t: F5ScorecardThresholds) -> F5ScorecardThresholds
+  F5ScorecardThresholds {
+    min_samples: if t.min_samples <= 0i64 then 10i64 else t.min_samples end,
+    max_error_rate_for_keep: if t.max_error_rate_for_keep <= 0.0 then 0.05 else t.max_error_rate_for_keep end,
+    max_error_rate_for_tune: if t.max_error_rate_for_tune <= 0.0 then 0.25 else t.max_error_rate_for_tune end,
+    min_accuracy_for_keep: if t.min_accuracy_for_keep <= 0.0 then 85.0 else t.min_accuracy_for_keep end,
+    min_accuracy_for_toss: if t.min_accuracy_for_toss <= 0.0 then 55.0 else t.min_accuracy_for_toss end,
+    min_hi_conf_prec_keep: if t.min_hi_conf_prec_keep <= 0.0 then 0.90 else t.min_hi_conf_prec_keep end,
+    max_brier_for_keep: if t.max_brier_for_keep <= 0.0 then 0.15 else t.max_brier_for_keep end,
+    max_brier_for_toss: if t.max_brier_for_toss <= 0.0 then 0.35 else t.max_brier_for_toss end,
+    max_ece_for_keep: if t.max_ece_for_keep <= 0.0 then 0.08 else t.max_ece_for_keep end,
+    max_false_accept_keep: if t.max_false_accept_keep <= 0.0 then 0.10 else t.max_false_accept_keep end,
+    max_false_accept_toss: if t.max_false_accept_toss <= 0.0 then 0.30 else t.max_false_accept_toss end,
+    max_p95_latency_ms_toss: if t.max_p95_latency_ms_toss <= 0.0 then 5000.0 else t.max_p95_latency_ms_toss end
+  }
+end
+
+export pure fn f5_classify_ab_arm(model_lower: Utf8<0, 128>, ab_group_lower: Utf8<0, 64>, fallback_used: Bool) -> Utf8<0, 32>
+  if model_lower.contains("v4xs") then
+    if fallback_used && ab_group_lower.eq("v5xs") then
+      return "v4xs_fallback"
+    end
+    return "v4xs"
+  end
+  if model_lower.contains("v5xs") || ab_group_lower.eq("v5xs") then
+    return "v5xs"
+  end
+  if ab_group_lower.eq("v4xs") then
+    return "v4xs"
+  end
+  ""
+end
+
+export pure fn f5_effective_confidence(confidence: Float64, predicted_prob: Float64, question_type: Utf8<0, 32>) -> Float64
+  let mut c: Float64 = confidence
+  if c <= 0.0 && predicted_prob > 0.0 then
+    if question_type.eq("noul") then
+      c = max_f64(predicted_prob, 1.0 - predicted_prob)
+    else
+      c = predicted_prob
+    end
+  end
+  if is_nan(c) || c < 0.0 then
+    return 0.0
+  end
+  if c > 1.0 then
+    return 1.0
+  end
+  c
+end
+
+export pure fn f5_is_explicit_bool_token(norm: Utf8<0, 128>) -> Bool
+  norm.eq("true") || norm.eq("false") || norm.eq("yes") || norm.eq("no") || norm.eq("1") || norm.eq("0") || norm.eq("t") || norm.eq("f") || norm.eq("y") || norm.eq("n")
+end
+
+export pure fn f5_label_polarity(norm: Utf8<0, 128>, explicit: Option<Bool>) -> (Bool, Bool)
+  if norm.eq("") || f5_is_explicit_bool_token(norm) then
+    match explicit
+      Some(b) ->
+        return (b, true)
+      end
+      None ->
+        let _u: Int64 = 0i64
+      end
+    end
+  end
+  if norm.eq("true") || norm.eq("yes") || norm.eq("1") || norm.eq("t") || norm.eq("y") || norm.eq("allow") || norm.eq("allow_once") || norm.eq("allow_conversation") || norm.eq("accept") || norm.eq("override_accept") || norm.eq("approve") || norm.eq("approved") || norm.eq("keep") || norm.eq("pass") || norm.eq("passed") || norm.eq("ok") || norm.eq("none") || norm.eq("plan_sound") || norm.eq("recoverable") || norm.eq("safe") || norm.eq("skip_continue") || norm.eq("should_prune") || norm.eq("prune") || norm.eq("prune_lost") || norm.eq("prune_stalled") then
+    return (true, true)
+  end
+  if norm.eq("false") || norm.eq("no") || norm.eq("0") || norm.eq("f") || norm.eq("n") || norm.eq("deny") || norm.eq("denied") || norm.eq("reject") || norm.eq("reject_or_abort") || norm.eq("block") || norm.eq("blocked") || norm.eq("fail") || norm.eq("failed") || norm.eq("fail_fast") || norm.eq("abort") || norm.eq("unsafe") || norm.eq("unrecoverable") then
+    return (false, true)
+  end
+  if norm.eq("") then
+    match explicit
+      Some(b) ->
+        return (b, true)
+      end
+      None ->
+        return (false, false)
+      end
+    end
+  end
+  (false, false)
+end
+
+export pure fn f5_accept_deny_polarity(norm: Utf8<0, 128>, explicit: Option<Bool>) -> (Bool, Bool)
+  if norm.eq("") || f5_is_explicit_bool_token(norm) then
+    match explicit
+      Some(b) ->
+        return (b, true)
+      end
+      None ->
+        let _u: Int64 = 0i64
+      end
+    end
+  end
+  if norm.eq("true") || norm.eq("yes") || norm.eq("1") || norm.eq("t") || norm.eq("y") || norm.eq("allow") || norm.eq("allow_once") || norm.eq("allow_conversation") || norm.eq("accept") || norm.eq("override_accept") || norm.eq("approve") || norm.eq("approved") || norm.eq("keep") || norm.eq("pass") || norm.eq("passed") || norm.eq("none") || norm.eq("skip_continue") then
+    return (true, true)
+  end
+  if norm.eq("false") || norm.eq("no") || norm.eq("0") || norm.eq("f") || norm.eq("n") || norm.eq("deny") || norm.eq("denied") || norm.eq("reject") || norm.eq("reject_or_abort") || norm.eq("continue") || norm.eq("rework") || norm.eq("block") || norm.eq("blocked") || norm.eq("fail") || norm.eq("failed") || norm.eq("fail_fast") || norm.eq("abort") || norm.eq("prune") || norm.eq("prune_lost") || norm.eq("prune_stalled") then
+    return (false, true)
+  end
+  (false, false)
+end
+
+export pure fn f5_predictions_match(p_norm: Utf8<0, 128>, p_bool: Option<Bool>, t_norm: Utf8<0, 128>, t_bool: Option<Bool>) -> Bool
+  let p_exp: Bool = f5_is_explicit_bool_token(p_norm)
+  let t_exp: Bool = f5_is_explicit_bool_token(t_norm)
+  if !p_norm.eq("") && !t_norm.eq("") && !p_exp && !t_exp then
+    return p_norm.eq(t_norm)
+  end
+  match p_bool
+    Some(pb) ->
+      match t_bool
+        Some(tb) ->
+          return pb == tb
+        end
+        None ->
+          let _u: Int64 = 0i64
+        end
+      end
+    end
+    None ->
+      let _u: Int64 = 0i64
+    end
+  end
+  if !p_norm.eq("") && !t_norm.eq("") && p_norm.eq(t_norm) then
+    return true
+  end
+  if is_some(p_bool) || is_some(t_bool) || p_exp || t_exp then
+    let pr: (Bool, Bool) = f5_label_polarity(p_norm, p_bool)
+    let tr: (Bool, Bool) = f5_label_polarity(t_norm, t_bool)
+    if pr.1 && tr.1 then
+      return pr.0 == tr.0
+    end
+  end
+  false
+end
+
+record BinAcc10
+  c0: Int64  c1: Int64  c2: Int64  c3: Int64  c4: Int64  c5: Int64  c6: Int64  c7: Int64  c8: Int64  c9: Int64
+  sc0: Float64 sc1: Float64 sc2: Float64 sc3: Float64 sc4: Float64 sc5: Float64 sc6: Float64 sc7: Float64 sc8: Float64 sc9: Float64
+  sa0: Float64 sa1: Float64 sa2: Float64 sa3: Float64 sa4: Float64 sa5: Float64 sa6: Float64 sa7: Float64 sa8: Float64 sa9: Float64
+end
+
+pure fn add_bin10(b: BinAcc10, idx: Int64, conf: Float64, y: Float64) -> BinAcc10
+  if idx == 0i64 then
+    BinAcc10 { ..b, c0: b.c0 + 1i64, sc0: b.sc0 + conf, sa0: b.sa0 + y }
+  else
+    if idx == 1i64 then
+      BinAcc10 { ..b, c1: b.c1 + 1i64, sc1: b.sc1 + conf, sa1: b.sa1 + y }
+    else
+      if idx == 2i64 then
+        BinAcc10 { ..b, c2: b.c2 + 1i64, sc2: b.sc2 + conf, sa2: b.sa2 + y }
+      else
+        if idx == 3i64 then
+          BinAcc10 { ..b, c3: b.c3 + 1i64, sc3: b.sc3 + conf, sa3: b.sa3 + y }
+        else
+          if idx == 4i64 then
+            BinAcc10 { ..b, c4: b.c4 + 1i64, sc4: b.sc4 + conf, sa4: b.sa4 + y }
+          else
+            if idx == 5i64 then
+              BinAcc10 { ..b, c5: b.c5 + 1i64, sc5: b.sc5 + conf, sa5: b.sa5 + y }
+            else
+              if idx == 6i64 then
+                BinAcc10 { ..b, c6: b.c6 + 1i64, sc6: b.sc6 + conf, sa6: b.sa6 + y }
+              else
+                if idx == 7i64 then
+                  BinAcc10 { ..b, c7: b.c7 + 1i64, sc7: b.sc7 + conf, sa7: b.sa7 + y }
+                else
+                  if idx == 8i64 then
+                    BinAcc10 { ..b, c8: b.c8 + 1i64, sc8: b.sc8 + conf, sa8: b.sa8 + y }
+                  else
+                    BinAcc10 { ..b, c9: b.c9 + 1i64, sc9: b.sc9 + conf, sa9: b.sa9 + y }
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+pure fn make_ece_bin(idx: Int64, cnt: Int64, sum_c: Float64, sum_a: Float64) -> F5ECEBinOut
+  let avg_c: Float64 = if cnt > 0i64 then sum_c / (cnt as Float64) else 0.0 end
+  let acc_v: Float64 = if cnt > 0i64 then sum_a / (cnt as Float64) else 0.0 end
+  F5ECEBinOut {
+    bin_index: idx,
+    lower: (idx as Float64) * 0.1,
+    upper: ((idx + 1i64) as Float64) * 0.1,
+    count: cnt,
+    avg_confidence: avg_c,
+    accuracy: acc_v
+  }
+end
+
+pure fn seq_append_dis(xs: Seq<F5DisagreementFlag, 0, 4096>, v: F5DisagreementFlag) -> Seq<F5DisagreementFlag, 0, 4096>
+  let r: Result<Seq<F5DisagreementFlag, 0, 4096>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+record ScoreCountsAcc
+  error_count: Int64
+  blocked_count: Int64
+  matched_baseline: Int64
+  agreement_count: Int64
+  matched_outcome: Int64
+  outcome_correct: Int64
+  hi_conf_count: Int64
+  hi_conf_correct: Int64
+  false_accept: Int64
+  false_deny: Int64
+  actual_pos: Int64
+  actual_neg: Int64
+  calib_count: Int64
+  brier_sum: Float64
+end
+
+export pure fn f5_summarize_evaluations(
+  evals: Seq<F5ScoreEvalIn, 0, 4096>,
+  hi_conf: Float64,
+  collect_disagreements: Bool,
+  include_baseline_fallback: Bool
+) -> F5ScoreSummaryOut
+  let n: Int64 = evals.len() as Int64
+  let zero_out: F5ScoreSummaryOut = F5ScoreSummaryOut {
+    n: n, error_count: 0i64, blocked_count: 0i64, matched_baseline_count: 0i64, agreement_count: 0i64,
+    matched_outcome_count: 0i64, outcome_correct_count: 0i64, hi_conf_count: 0i64, hi_conf_correct_count: 0i64,
+    false_accept_count: 0i64, false_deny_count: 0i64, actual_pos: 0i64, actual_neg: 0i64, calib_count: 0i64, brier_sum: 0.0,
+    error_rate: 0.0, error_rate_pct: 0.0, p50_latency_ms: 0.0, p95_latency_ms: 0.0, p50_tokens: 0.0, p95_tokens: 0.0,
+    agreement_pct: 0.0, outcome_accuracy_pct: 0.0, precision_hi_conf: 0.0, precision_hi_conf_pct: 0.0,
+    false_accept_rate: 0.0, false_deny_rate: 0.0, brier: 0.0, ece: 0.0, ece_bins: [], disagreements: []
+  }
+  if n == 0i64 then
+    return zero_out
+  end
+  let zc: ScoreCountsAcc = ScoreCountsAcc {
+    error_count: 0i64, blocked_count: 0i64, matched_baseline: 0i64, agreement_count: 0i64,
+    matched_outcome: 0i64, outcome_correct: 0i64, hi_conf_count: 0i64, hi_conf_correct: 0i64,
+    false_accept: 0i64, false_deny: 0i64, actual_pos: 0i64, actual_neg: 0i64, calib_count: 0i64, brier_sum: 0.0
+  }
+  let zb: BinAcc10 = BinAcc10 {
+    c0: 0i64, c1: 0i64, c2: 0i64, c3: 0i64, c4: 0i64, c5: 0i64, c6: 0i64, c7: 0i64, c8: 0i64, c9: 0i64,
+    sc0: 0.0, sc1: 0.0, sc2: 0.0, sc3: 0.0, sc4: 0.0, sc5: 0.0, sc6: 0.0, sc7: 0.0, sc8: 0.0, sc9: 0.0,
+    sa0: 0.0, sa1: 0.0, sa2: 0.0, sa3: 0.0, sa4: 0.0, sa5: 0.0, sa6: 0.0, sa7: 0.0, sa8: 0.0, sa9: 0.0
+  }
+  let init_st: (ScoreCountsAcc, BinAcc10, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<F5DisagreementFlag, 0, 4096>) = (zc, zb, [], [], [], [])
+  let folded: (ScoreCountsAcc, BinAcc10, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<F5DisagreementFlag, 0, 4096>) = fold evals init init_st max_steps 4096 |st, ev, idx|
+    let c0: ScoreCountsAcc = st.0
+    let all_lat: Seq<Float64, 0, 8192> = seq_append_f64_8192(st.3, ev.latency_ms as Float64)
+    let blk_inc: Int64 = if ev.blocked then 1i64 else 0i64 end
+    if ev.has_error then
+      let c1: ScoreCountsAcc = ScoreCountsAcc { ..c0, blocked_count: c0.blocked_count + blk_inc, error_count: c0.error_count + 1i64 }
+      fold_continue((c1, st.1, st.2, all_lat, st.4, st.5))
+    else
+      let ok_lat: Seq<Float64, 0, 8192> = seq_append_f64_8192(st.2, ev.latency_ms as Float64)
+      let toks: Seq<Float64, 0, 8192> = if ev.input_tokens > 0i64 || !ev.blocked then seq_append_f64_8192(st.4, ev.input_tokens as Float64) else st.4 end
+      if ev.blocked || !ev.has_outcome then
+        let c1: ScoreCountsAcc = ScoreCountsAcc { ..c0, blocked_count: c0.blocked_count + blk_inc }
+        fold_continue((c1, st.1, ok_lat, all_lat, toks, st.5))
+      else
+        let has_base: Bool = !ev.base_label_norm.eq("") || is_some(ev.base_bool)
+        let has_act: Bool = !ev.actual_label_norm.eq("") || is_some(ev.actual_bool)
+        let base_m: Bool = if has_base then f5_predictions_match(ev.pred_label_norm, ev.pred_bool, ev.base_label_norm, ev.base_bool) else false end
+        let act_m: Bool = if has_act then f5_predictions_match(ev.pred_label_norm, ev.pred_bool, ev.actual_label_norm, ev.actual_bool) else false end
+        let has_target: Bool = has_act || (include_baseline_fallback && has_base)
+        let t_lbl: Utf8<0, 128> = if has_act then ev.actual_label_norm else ev.base_label_norm end
+        let t_bool: Option<Bool> = if has_act then ev.actual_bool else ev.base_bool end
+        let t_m: Bool = if has_act then act_m else base_m end
+        if !has_target then
+          let c1: ScoreCountsAcc = ScoreCountsAcc {
+            ..c0,
+            blocked_count: c0.blocked_count + blk_inc,
+            matched_baseline: c0.matched_baseline + (if has_base then 1i64 else 0i64 end),
+            agreement_count: c0.agreement_count + (if has_base && base_m then 1i64 else 0i64 end),
+            matched_outcome: c0.matched_outcome + (if has_act then 1i64 else 0i64 end),
+            outcome_correct: c0.outcome_correct + (if has_act && act_m then 1i64 else 0i64 end)
+          }
+          fold_continue((c1, st.1, ok_lat, all_lat, toks, st.5))
+        else
+          let conf: Float64 = f5_effective_confidence(ev.confidence, ev.predicted_prob, ev.question_type)
+          let y: Float64 = if t_m then 1.0 else 0.0 end
+          let raw_bin: Int64 = floor_i64(conf * 10.0)
+          let bin: Int64 = if raw_bin < 0i64 then 0i64 else if raw_bin >= 10i64 then 9i64 else raw_bin end end
+          let next_b: BinAcc10 = add_bin10(st.1, bin, conf, y)
+          let p_pol: (Bool, Bool) = f5_accept_deny_polarity(ev.pred_label_norm, ev.pred_bool)
+          let t_pol: (Bool, Bool) = f5_accept_deny_polarity(t_lbl, t_bool)
+          let both_pol: Bool = p_pol.1 && t_pol.1
+          let add_pos: Int64 = if both_pol && t_pol.0 then 1i64 else 0i64 end
+          let add_neg: Int64 = if both_pol && !t_pol.0 then 1i64 else 0i64 end
+          let add_fd: Int64 = if both_pol && t_pol.0 && !p_pol.0 then 1i64 else 0i64 end
+          let add_fa: Int64 = if both_pol && !t_pol.0 && p_pol.0 then 1i64 else 0i64 end
+          let c1: ScoreCountsAcc = ScoreCountsAcc {
+            error_count: c0.error_count,
+            blocked_count: c0.blocked_count + blk_inc,
+            matched_baseline: c0.matched_baseline + (if has_base then 1i64 else 0i64 end),
+            agreement_count: c0.agreement_count + (if has_base && base_m then 1i64 else 0i64 end),
+            matched_outcome: c0.matched_outcome + (if has_act then 1i64 else 0i64 end),
+            outcome_correct: c0.outcome_correct + (if has_act && act_m then 1i64 else 0i64 end),
+            hi_conf_count: c0.hi_conf_count + (if conf >= hi_conf then 1i64 else 0i64 end),
+            hi_conf_correct: c0.hi_conf_correct + (if conf >= hi_conf && t_m then 1i64 else 0i64 end),
+            false_accept: c0.false_accept + add_fa,
+            false_deny: c0.false_deny + add_fd,
+            actual_pos: c0.actual_pos + add_pos,
+            actual_neg: c0.actual_neg + add_neg,
+            calib_count: c0.calib_count + 1i64,
+            brier_sum: c0.brier_sum + (conf - y) * (conf - y)
+          }
+          let is_dis: Bool = collect_disagreements && (!t_m || (has_base && !base_m))
+          let next_dis: Seq<F5DisagreementFlag, 0, 4096> = if is_dis then
+            let use_base: Bool = !has_act || (has_base && !base_m && has_act && act_m)
+            seq_append_dis(st.5, F5DisagreementFlag { eval_idx: idx as Int64, use_baseline_target: use_base, confidence: conf })
+          else
+            st.5
+          end
+          fold_continue((c1, next_b, ok_lat, all_lat, toks, next_dis))
+        end
+      end
+    end
+  end
+
+  let sc: ScoreCountsAcc = folded.0
+  let ba: BinAcc10 = folded.1
+  let ok_lat: Seq<Float64, 0, 8192> = folded.2
+  let all_lat: Seq<Float64, 0, 8192> = folded.3
+  let toks: Seq<Float64, 0, 8192> = folded.4
+  let lat_src: Seq<Float64, 0, 8192> = if ok_lat.len() > 0u64 then ok_lat else all_lat end
+  let err_rate: Float64 = (sc.error_count as Float64) / (n as Float64)
+  let prec_hc: Float64 = if sc.hi_conf_count > 0i64 then (sc.hi_conf_correct as Float64) / (sc.hi_conf_count as Float64) else 0.0 end
+  let bins: Seq<F5ECEBinOut, 0, 10> = if sc.calib_count > 0i64 then
+    [
+      make_ece_bin(0i64, ba.c0, ba.sc0, ba.sa0),
+      make_ece_bin(1i64, ba.c1, ba.sc1, ba.sa1),
+      make_ece_bin(2i64, ba.c2, ba.sc2, ba.sa2),
+      make_ece_bin(3i64, ba.c3, ba.sc3, ba.sa3),
+      make_ece_bin(4i64, ba.c4, ba.sc4, ba.sa4),
+      make_ece_bin(5i64, ba.c5, ba.sc5, ba.sa5),
+      make_ece_bin(6i64, ba.c6, ba.sc6, ba.sa6),
+      make_ece_bin(7i64, ba.c7, ba.sc7, ba.sa7),
+      make_ece_bin(8i64, ba.c8, ba.sc8, ba.sa8),
+      make_ece_bin(9i64, ba.c9, ba.sc9, ba.sa9)
+    ]
+  else
+    []
+  end
+  let ece_v: Float64 = if sc.calib_count > 0i64 then
+    let cf: Float64 = sc.calib_count as Float64
+    fold bins init 0.0 max_steps 10 |acc, b, idx|
+      if b.count > 0i64 then
+        fold_continue(acc + ((b.count as Float64) / cf) * abs(b.accuracy - b.avg_confidence))
+      else
+        fold_continue(acc)
+      end
+    end
+  else
+    0.0
+  end
+  F5ScoreSummaryOut {
+    n: n, error_count: sc.error_count, blocked_count: sc.blocked_count,
+    matched_baseline_count: sc.matched_baseline, agreement_count: sc.agreement_count,
+    matched_outcome_count: sc.matched_outcome, outcome_correct_count: sc.outcome_correct,
+    hi_conf_count: sc.hi_conf_count, hi_conf_correct_count: sc.hi_conf_correct,
+    false_accept_count: sc.false_accept, false_deny_count: sc.false_deny,
+    actual_pos: sc.actual_pos, actual_neg: sc.actual_neg, calib_count: sc.calib_count, brier_sum: sc.brier_sum,
+    error_rate: err_rate, error_rate_pct: err_rate * 100.0,
+    p50_latency_ms: f5_percentile_f64(lat_src, 0.50), p95_latency_ms: f5_percentile_f64(lat_src, 0.95),
+    p50_tokens: f5_percentile_f64(toks, 0.50), p95_tokens: f5_percentile_f64(toks, 0.95),
+    agreement_pct: if sc.matched_baseline > 0i64 then 100.0 * (sc.agreement_count as Float64) / (sc.matched_baseline as Float64) else 0.0 end,
+    outcome_accuracy_pct: if sc.matched_outcome > 0i64 then 100.0 * (sc.outcome_correct as Float64) / (sc.matched_outcome as Float64) else 0.0 end,
+    precision_hi_conf: prec_hc, precision_hi_conf_pct: prec_hc * 100.0,
+    false_accept_rate: if sc.actual_neg > 0i64 then (sc.false_accept as Float64) / (sc.actual_neg as Float64) else 0.0 end,
+    false_deny_rate: if sc.actual_pos > 0i64 then (sc.false_deny as Float64) / (sc.actual_pos as Float64) else 0.0 end,
+    brier: if sc.calib_count > 0i64 then sc.brier_sum / (sc.calib_count as Float64) else 0.0 end,
+    ece: ece_v, ece_bins: bins, disagreements: folded.5
+  }
+end
+
+export pure fn f5_evaluate_scorecard_verdict(sc: F5ScoreVerdictIn, th: F5ScorecardThresholds) -> F5ScoreVerdictOut
+  let base: F5ScoreVerdictOut = F5ScoreVerdictOut {
+    verdict: "INSUFFICIENT_DATA", code: "", acc_src: "outcome_accuracy", acc_pct: sc.outcome_accuracy_pct,
+    eval_count: sc.matched_outcome_count, observed_outcomes: sc.matched_outcome_count,
+    tune_error_rate: false, tune_accuracy: false, tune_hi_conf: false, tune_brier: false, tune_ece: false, tune_false_accept: false
+  }
+  if sc.n < th.min_samples then
+    return F5ScoreVerdictOut { ..base, verdict: "INSUFFICIENT_DATA", code: "insufficient_observations" }
+  end
+  if sc.error_rate > th.max_error_rate_for_tune then
+    return F5ScoreVerdictOut { ..base, verdict: "TOSS", code: "error_rate" }
+  end
+  let mut eval_count: Int64 = sc.matched_outcome_count
+  let mut acc_pct: Float64 = sc.outcome_accuracy_pct
+  let mut acc_src: Utf8<0, 32> = "outcome_accuracy"
+  if eval_count < th.min_samples then
+    if sc.include_baseline_fallback && sc.matched_baseline_count >= th.min_samples then
+      eval_count = sc.matched_baseline_count
+      acc_pct = sc.agreement_pct
+      acc_src = "baseline_agreement"
+    else
+      let obs: Int64 = if sc.include_baseline_fallback then max_i64(sc.matched_outcome_count, sc.matched_baseline_count) else sc.matched_outcome_count end
+      return F5ScoreVerdictOut { ..base, verdict: "INSUFFICIENT_DATA", code: "insufficient_outcomes", observed_outcomes: obs }
+    end
+  end
+  let cur: F5ScoreVerdictOut = F5ScoreVerdictOut { ..base, acc_src: acc_src, acc_pct: acc_pct, eval_count: eval_count }
+  if acc_pct < th.min_accuracy_for_toss then
+    return F5ScoreVerdictOut { ..cur, verdict: "TOSS", code: "accuracy_toss" }
+  end
+  if sc.brier > th.max_brier_for_toss then
+    return F5ScoreVerdictOut { ..cur, verdict: "TOSS", code: "brier_toss" }
+  end
+  if sc.false_accept_rate > th.max_false_accept_toss then
+    return F5ScoreVerdictOut { ..cur, verdict: "TOSS", code: "false_accept_toss" }
+  end
+  if sc.p95_latency_ms > th.max_p95_latency_ms_toss then
+    return F5ScoreVerdictOut { ..cur, verdict: "TOSS", code: "latency_toss" }
+  end
+  let te: Bool = sc.error_rate > th.max_error_rate_for_keep
+  let ta: Bool = acc_pct < th.min_accuracy_for_keep
+  let thc: Bool = sc.hi_conf_count > 0i64 && sc.precision_hi_conf < th.min_hi_conf_prec_keep
+  let tb: Bool = sc.brier > th.max_brier_for_keep
+  let tece: Bool = sc.ece > th.max_ece_for_keep
+  let tfa: Bool = sc.false_accept_rate > th.max_false_accept_keep
+  if te || ta || thc || tb || tece || tfa then
+    return F5ScoreVerdictOut {
+      ..cur, verdict: "TUNE", code: "tune",
+      tune_error_rate: te, tune_accuracy: ta, tune_hi_conf: thc, tune_brier: tb, tune_ece: tece, tune_false_accept: tfa
+    }
+  end
+  F5ScoreVerdictOut { ..cur, verdict: "KEEP", code: "healthy" }
+end
+
+# =============================================================================
+# Section 2: taper_store.go - Thresholds, Arm Stats, Deltas, Verdicts
+# =============================================================================
+
+export record F5TaperThresholds
+  min_trials_per_arm: Int64
+  max_gen1_drop_for_keep_pct: Float64
+  max_gen1_drop_for_toss_pct: Float64
+  min_cost_saved_for_keep_pct: Float64
+  min_heavy_call_cut_for_keep_pct: Float64
+  min_thinking_token_cut_for_keep_pct: Float64
+  max_cost_increase_for_toss_pct: Float64
+end
+
+export record F5TaperTrialIn
+  accepted: Bool
+  gen1_accepted: Bool
+  outcome_accepted: Bool
+  generation: Int64
+  dissent_count: Int64
+  rework_count: Int64
+  escalation_count: Int64
+  cost_valid_flag: Option<Bool>
+  cost_estimate_usd: Float64
+  invalid_cost_note: Bool
+  heavy_model_calls: Int64
+  total_model_calls: Int64
+  thinking_tokens: Int64
+  total_tokens: Int64
+  input_tokens: Int64
+  duration_ms: Int64
+  effective_switches: Int64
+  interrupt_overhead_ms: Int64
+  cache_observed_count: Int64
+  cache_preserved_count: Int64
+  cache_bust_tokens: Int64
+  deferred_switch_count: Int64
+  canceled_call_count: Int64
+  sum_heavy_calls: Int64
+  sum_valid_total_calls: Int64
+  sum_total_calls: Int64
+  sum_thinking_tokens: Int64
+  sum_total_tokens: Int64
+  sum_duration_ms: Int64
+  sum_switches: Int64
+  sum_interrupt_ms: Int64
+  sum_dissents: Int64
+  sum_reworks: Int64
+  escalated_trials: Int64
+end
+
+export record F5TaperArmStatsOut
+  n: Int64
+  cost_valid_count: Int64
+  accepted_count: Int64
+  gen1_accepted_count: Int64
+  accept_rate_pct: Float64
+  gen1_accept_rate_pct: Float64
+  total_cost_usd: Float64
+  mean_cost_usd: Float64
+  median_cost_usd: Float64
+  trimmed_mean_cost_usd: Float64
+  mean_heavy_calls: Float64
+  mean_total_calls: Float64
+  heavy_call_share_pct: Float64
+  mean_thinking_tokens: Float64
+  mean_total_tokens: Float64
+  median_input_tokens: Float64
+  mean_duration_ms: Float64
+  p50_duration_ms: Float64
+  p95_duration_ms: Float64
+  mean_switches: Float64
+  mean_interrupt_overhead_ms: Float64
+  mean_dissents: Float64
+  mean_reworks: Float64
+  escalation_rate_pct: Float64
+  cache_hit_pct: Float64
+  total_cache_bust_tokens: Int64
+  cache_preserved_count: Int64
+  cache_observed_count: Int64
+  deferred_switch_count: Int64
+  canceled_call_count: Int64
+  sum_heavy_calls: Int64
+  sum_valid_total_calls: Int64
+  sum_total_calls: Int64
+  sum_thinking_tokens: Int64
+  sum_total_tokens: Int64
+  sum_duration_ms: Int64
+  sum_switches: Int64
+  sum_interrupt_ms: Int64
+  sum_dissents: Int64
+  sum_reworks: Int64
+  escalated_trials: Int64
+end
+
+export record F5TaperDeltasOut
+  cost_saved_pct: Float64
+  median_cost_saved_pct: Float64
+  trimmed_cost_saved_pct: Float64
+  heavy_call_reduction_pct: Float64
+  thinking_token_saved_pct: Float64
+  gen1_accept_delta_pct: Float64
+  duration_delta_pct: Float64
+end
+
+export record F5TaperArmVerdictOut
+  verdict: Utf8<0, 32>
+  code: Utf8<0, 64>
+  cost_metric_label: Utf8<0, 32>
+  robust_cost_saved_pct: Float64
+  accept_delta: Float64
+  quality_ok: Bool
+  savings_ok: Bool
+end
+
+export pure fn f5_normalize_taper_thresholds(t: F5TaperThresholds) -> F5TaperThresholds
+  F5TaperThresholds {
+    min_trials_per_arm: if t.min_trials_per_arm <= 0i64 then 5i64 else t.min_trials_per_arm end,
+    max_gen1_drop_for_keep_pct: if t.max_gen1_drop_for_keep_pct <= 0.0 then 2.0 else t.max_gen1_drop_for_keep_pct end,
+    max_gen1_drop_for_toss_pct: if t.max_gen1_drop_for_toss_pct <= 0.0 then 10.0 else t.max_gen1_drop_for_toss_pct end,
+    min_cost_saved_for_keep_pct: if t.min_cost_saved_for_keep_pct <= 0.0 then 10.0 else t.min_cost_saved_for_keep_pct end,
+    min_heavy_call_cut_for_keep_pct: if t.min_heavy_call_cut_for_keep_pct <= 0.0 then 15.0 else t.min_heavy_call_cut_for_keep_pct end,
+    min_thinking_token_cut_for_keep_pct: if t.min_thinking_token_cut_for_keep_pct <= 0.0 then 15.0 else t.min_thinking_token_cut_for_keep_pct end,
+    max_cost_increase_for_toss_pct: if t.max_cost_increase_for_toss_pct <= 0.0 then 5.0 else t.max_cost_increase_for_toss_pct end
+  }
+end
+
+export pure fn f5_compute_taper_trial_cost_valid(cost_usd: Float64, invalid_note: Bool) -> Bool
+  is_finite(cost_usd) && cost_usd > 0.0 && !invalid_note
+end
+
+export pure fn f5_is_taper_trial_cost_valid(cost_valid_flag: Option<Bool>, cost_usd: Float64, invalid_note: Bool) -> Bool
+  let flag_ok: Bool = match cost_valid_flag
+    Some(v) -> v
+    None -> true
+  end
+  flag_ok && is_finite(cost_usd) && cost_usd >= 0.0 && !invalid_note
+end
+
+record TaperSumsAcc
+  cost_valid: Int64
+  accepted: Int64
+  gen1_accepted: Int64
+  sum_cost: Float64
+  sum_heavy_calls: Int64
+  sum_valid_total_calls: Int64
+  sum_total_calls: Int64
+  sum_thinking_tokens: Int64
+  sum_total_tokens: Int64
+  sum_duration_ms: Int64
+  sum_switches: Int64
+  sum_interrupt_ms: Int64
+  sum_dissents: Int64
+  sum_reworks: Int64
+  escalated_trials: Int64
+  cache_observed: Int64
+  cache_preserved: Int64
+  cache_bust_tokens: Int64
+  deferred_switches: Int64
+  canceled_calls: Int64
+end
+
+export pure fn f5_summarize_taper_arm(trials: Seq<F5TaperTrialIn, 0, 4096>) -> F5TaperArmStatsOut
+  let n: Int64 = trials.len() as Int64
+  let zero_out: F5TaperArmStatsOut = F5TaperArmStatsOut {
+    n: n, cost_valid_count: 0i64, accepted_count: 0i64, gen1_accepted_count: 0i64,
+    accept_rate_pct: 0.0, gen1_accept_rate_pct: 0.0, total_cost_usd: 0.0, mean_cost_usd: 0.0,
+    median_cost_usd: 0.0, trimmed_mean_cost_usd: 0.0, mean_heavy_calls: 0.0, mean_total_calls: 0.0,
+    heavy_call_share_pct: 0.0, mean_thinking_tokens: 0.0, mean_total_tokens: 0.0, median_input_tokens: 0.0,
+    mean_duration_ms: 0.0, p50_duration_ms: 0.0, p95_duration_ms: 0.0, mean_switches: 0.0,
+    mean_interrupt_overhead_ms: 0.0, mean_dissents: 0.0, mean_reworks: 0.0, escalation_rate_pct: 0.0,
+    cache_hit_pct: 0.0, total_cache_bust_tokens: 0i64, cache_preserved_count: 0i64,
+    cache_observed_count: 0i64, deferred_switch_count: 0i64, canceled_call_count: 0i64,
+    sum_heavy_calls: 0i64, sum_valid_total_calls: 0i64, sum_total_calls: 0i64, sum_thinking_tokens: 0i64,
+    sum_total_tokens: 0i64, sum_duration_ms: 0i64, sum_switches: 0i64, sum_interrupt_ms: 0i64,
+    sum_dissents: 0i64, sum_reworks: 0i64, escalated_trials: 0i64
+  }
+  if n == 0i64 then
+    return zero_out
+  end
+  let z: TaperSumsAcc = TaperSumsAcc {
+    cost_valid: 0i64, accepted: 0i64, gen1_accepted: 0i64, sum_cost: 0.0,
+    sum_heavy_calls: 0i64, sum_valid_total_calls: 0i64, sum_total_calls: 0i64,
+    sum_thinking_tokens: 0i64, sum_total_tokens: 0i64, sum_duration_ms: 0i64,
+    sum_switches: 0i64, sum_interrupt_ms: 0i64, sum_dissents: 0i64, sum_reworks: 0i64,
+    escalated_trials: 0i64, cache_observed: 0i64, cache_preserved: 0i64,
+    cache_bust_tokens: 0i64, deferred_switches: 0i64, canceled_calls: 0i64
+  }
+  let init_st: (TaperSumsAcc, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = (z, [], [], [])
+  let folded: (TaperSumsAcc, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = fold trials init init_st max_steps 4096 |st, t, idx|
+    let a: TaperSumsAcc = st.0
+    let acc_ok: Bool = t.accepted || t.gen1_accepted || t.outcome_accepted
+    let g1_ok: Bool = t.gen1_accepted || (acc_ok && t.generation == 1i64 && t.dissent_count == 0i64 && t.rework_count == 0i64 && t.escalation_count == 0i64)
+    let cv_ok: Bool = f5_is_taper_trial_cost_valid(t.cost_valid_flag, t.cost_estimate_usd, t.invalid_cost_note)
+    let next_a: TaperSumsAcc = TaperSumsAcc {
+      cost_valid: a.cost_valid + (if cv_ok then 1i64 else 0i64 end),
+      accepted: a.accepted + (if acc_ok then 1i64 else 0i64 end),
+      gen1_accepted: a.gen1_accepted + (if g1_ok then 1i64 else 0i64 end),
+      sum_cost: a.sum_cost + (if cv_ok then t.cost_estimate_usd else 0.0 end),
+      sum_heavy_calls: a.sum_heavy_calls + (if cv_ok then t.heavy_model_calls else 0i64 end),
+      sum_valid_total_calls: a.sum_valid_total_calls + (if cv_ok then t.total_model_calls else 0i64 end),
+      sum_total_calls: a.sum_total_calls + t.total_model_calls,
+      sum_thinking_tokens: a.sum_thinking_tokens + t.thinking_tokens,
+      sum_total_tokens: a.sum_total_tokens + t.total_tokens,
+      sum_duration_ms: a.sum_duration_ms + t.duration_ms,
+      sum_switches: a.sum_switches + t.effective_switches,
+      sum_interrupt_ms: a.sum_interrupt_ms + t.interrupt_overhead_ms,
+      sum_dissents: a.sum_dissents + t.dissent_count,
+      sum_reworks: a.sum_reworks + t.rework_count,
+      escalated_trials: a.escalated_trials + (if t.escalation_count > 0i64 then 1i64 else 0i64 end),
+      cache_observed: a.cache_observed + t.cache_observed_count,
+      cache_preserved: a.cache_preserved + t.cache_preserved_count,
+      cache_bust_tokens: a.cache_bust_tokens + t.cache_bust_tokens,
+      deferred_switches: a.deferred_switches + t.deferred_switch_count,
+      canceled_calls: a.canceled_calls + t.canceled_call_count
+    }
+    let next_vc: Seq<Float64, 0, 8192> = if cv_ok then seq_append_f64_8192(st.1, t.cost_estimate_usd) else st.1 end
+    let next_in: Seq<Float64, 0, 8192> = seq_append_f64_8192(st.2, t.input_tokens as Float64)
+    let next_dur: Seq<Float64, 0, 8192> = seq_append_f64_8192(st.3, t.duration_ms as Float64)
+    fold_continue((next_a, next_vc, next_in, next_dur))
+  end
+  let s: TaperSumsAcc = folded.0
+  let nf: Float64 = n as Float64
+  let has_cv: Bool = s.cost_valid > 0i64
+  let cvf: Float64 = if has_cv then s.cost_valid as Float64 else 1.0 end
+  F5TaperArmStatsOut {
+    n: n, cost_valid_count: s.cost_valid, accepted_count: s.accepted, gen1_accepted_count: s.gen1_accepted,
+    accept_rate_pct: 100.0 * (s.accepted as Float64) / nf,
+    gen1_accept_rate_pct: 100.0 * (s.gen1_accepted as Float64) / nf,
+    total_cost_usd: s.sum_cost,
+    mean_cost_usd: if has_cv then s.sum_cost / cvf else 0.0 end,
+    median_cost_usd: if has_cv then f5_percentile_f64(folded.1, 0.50) else 0.0 end,
+    trimmed_mean_cost_usd: if has_cv then f5_trimmed_mean_10_f64(folded.1) else 0.0 end,
+    mean_heavy_calls: if has_cv then (s.sum_heavy_calls as Float64) / cvf else 0.0 end,
+    mean_total_calls: (s.sum_total_calls as Float64) / nf,
+    heavy_call_share_pct: if s.sum_valid_total_calls > 0i64 then 100.0 * (s.sum_heavy_calls as Float64) / (s.sum_valid_total_calls as Float64) else 0.0 end,
+    mean_thinking_tokens: (s.sum_thinking_tokens as Float64) / nf,
+    mean_total_tokens: (s.sum_total_tokens as Float64) / nf,
+    median_input_tokens: f5_percentile_f64(folded.2, 0.50),
+    mean_duration_ms: (s.sum_duration_ms as Float64) / nf,
+    p50_duration_ms: f5_percentile_f64(folded.3, 0.50),
+    p95_duration_ms: f5_percentile_f64(folded.3, 0.95),
+    mean_switches: (s.sum_switches as Float64) / nf,
+    mean_interrupt_overhead_ms: (s.sum_interrupt_ms as Float64) / nf,
+    mean_dissents: (s.sum_dissents as Float64) / nf,
+    mean_reworks: (s.sum_reworks as Float64) / nf,
+    escalation_rate_pct: 100.0 * (s.escalated_trials as Float64) / nf,
+    cache_hit_pct: if s.cache_observed > 0i64 then 100.0 * (s.cache_preserved as Float64) / (s.cache_observed as Float64) else 0.0 end,
+    total_cache_bust_tokens: s.cache_bust_tokens,
+    cache_preserved_count: s.cache_preserved,
+    cache_observed_count: s.cache_observed,
+    deferred_switch_count: s.deferred_switches,
+    canceled_call_count: s.canceled_calls,
+    sum_heavy_calls: s.sum_heavy_calls,
+    sum_valid_total_calls: s.sum_valid_total_calls,
+    sum_total_calls: s.sum_total_calls,
+    sum_thinking_tokens: s.sum_thinking_tokens,
+    sum_total_tokens: s.sum_total_tokens,
+    sum_duration_ms: s.sum_duration_ms,
+    sum_switches: s.sum_switches,
+    sum_interrupt_ms: s.sum_interrupt_ms,
+    sum_dissents: s.sum_dissents,
+    sum_reworks: s.sum_reworks,
+    escalated_trials: s.escalated_trials
+  }
+end
+
+export pure fn f5_merge_taper_chunks(chunks: Seq<F5TaperArmStatsOut, 0, 256>) -> F5TaperArmStatsOut
+  let z: F5TaperArmStatsOut = f5_summarize_taper_arm([])
+  if chunks.len() == 0u64 then
+    return z
+  end
+  let m: F5TaperArmStatsOut = fold chunks init z max_steps 256 |a, c, idx|
+    fold_continue(F5TaperArmStatsOut {
+      ..a,
+      n: a.n + c.n, cost_valid_count: a.cost_valid_count + c.cost_valid_count,
+      accepted_count: a.accepted_count + c.accepted_count, gen1_accepted_count: a.gen1_accepted_count + c.gen1_accepted_count,
+      total_cost_usd: a.total_cost_usd + c.total_cost_usd,
+      total_cache_bust_tokens: a.total_cache_bust_tokens + c.total_cache_bust_tokens,
+      cache_preserved_count: a.cache_preserved_count + c.cache_preserved_count,
+      cache_observed_count: a.cache_observed_count + c.cache_observed_count,
+      deferred_switch_count: a.deferred_switch_count + c.deferred_switch_count,
+      canceled_call_count: a.canceled_call_count + c.canceled_call_count,
+      sum_heavy_calls: a.sum_heavy_calls + c.sum_heavy_calls,
+      sum_valid_total_calls: a.sum_valid_total_calls + c.sum_valid_total_calls,
+      sum_total_calls: a.sum_total_calls + c.sum_total_calls,
+      sum_thinking_tokens: a.sum_thinking_tokens + c.sum_thinking_tokens,
+      sum_total_tokens: a.sum_total_tokens + c.sum_total_tokens,
+      sum_duration_ms: a.sum_duration_ms + c.sum_duration_ms,
+      sum_switches: a.sum_switches + c.sum_switches,
+      sum_interrupt_ms: a.sum_interrupt_ms + c.sum_interrupt_ms,
+      sum_dissents: a.sum_dissents + c.sum_dissents,
+      sum_reworks: a.sum_reworks + c.sum_reworks,
+      escalated_trials: a.escalated_trials + c.escalated_trials
+    })
+  end
+  if m.n == 0i64 then
+    return m
+  end
+  let nf: Float64 = m.n as Float64
+  let has_cv: Bool = m.cost_valid_count > 0i64
+  let cvf: Float64 = if has_cv then m.cost_valid_count as Float64 else 1.0 end
+  F5TaperArmStatsOut {
+    ..m,
+    accept_rate_pct: 100.0 * (m.accepted_count as Float64) / nf,
+    gen1_accept_rate_pct: 100.0 * (m.gen1_accepted_count as Float64) / nf,
+    mean_cost_usd: if has_cv then m.total_cost_usd / cvf else 0.0 end,
+    mean_heavy_calls: if has_cv then (m.sum_heavy_calls as Float64) / cvf else 0.0 end,
+    mean_total_calls: (m.sum_total_calls as Float64) / nf,
+    heavy_call_share_pct: if m.sum_valid_total_calls > 0i64 then 100.0 * (m.sum_heavy_calls as Float64) / (m.sum_valid_total_calls as Float64) else 0.0 end,
+    mean_thinking_tokens: (m.sum_thinking_tokens as Float64) / nf,
+    mean_total_tokens: (m.sum_total_tokens as Float64) / nf,
+    mean_duration_ms: (m.sum_duration_ms as Float64) / nf,
+    mean_switches: (m.sum_switches as Float64) / nf,
+    mean_interrupt_overhead_ms: (m.sum_interrupt_ms as Float64) / nf,
+    mean_dissents: (m.sum_dissents as Float64) / nf,
+    mean_reworks: (m.sum_reworks as Float64) / nf,
+    escalation_rate_pct: 100.0 * (m.escalated_trials as Float64) / nf,
+    cache_hit_pct: if m.cache_observed_count > 0i64 then 100.0 * (m.cache_preserved_count as Float64) / (m.cache_observed_count as Float64) else 0.0 end
+  }
+end
+
+export pure fn f5_apply_taper_control_deltas(ctrl: F5TaperArmStatsOut, treat: F5TaperArmStatsOut) -> F5TaperDeltasOut
+  if ctrl.n == 0i64 || treat.n == 0i64 then
+    return F5TaperDeltasOut {
+      cost_saved_pct: 0.0, median_cost_saved_pct: 0.0, trimmed_cost_saved_pct: 0.0,
+      heavy_call_reduction_pct: 0.0, thinking_token_saved_pct: 0.0, gen1_accept_delta_pct: 0.0, duration_delta_pct: 0.0
+    }
+  end
+  let both_cv: Bool = ctrl.cost_valid_count > 0i64 && treat.cost_valid_count > 0i64
+  let mean_saved: Float64 = if both_cv && ctrl.mean_cost_usd > 0.0 then 100.0 * (ctrl.mean_cost_usd - treat.mean_cost_usd) / ctrl.mean_cost_usd else 0.0 end
+  let med_saved: Float64 = if both_cv && ctrl.median_cost_usd > 0.0 then 100.0 * (ctrl.median_cost_usd - treat.median_cost_usd) / ctrl.median_cost_usd else 0.0 end
+  let trim_saved: Float64 = if both_cv then
+    if ctrl.cost_valid_count >= 10i64 && treat.cost_valid_count >= 10i64 then
+      if ctrl.trimmed_mean_cost_usd > 0.0 then 100.0 * (ctrl.trimmed_mean_cost_usd - treat.trimmed_mean_cost_usd) / ctrl.trimmed_mean_cost_usd else 0.0 end
+    else
+      med_saved
+    end
+  else
+    0.0
+  end
+  let heavy_red: Float64 = if both_cv && ctrl.mean_heavy_calls > 0.0 then 100.0 * (ctrl.mean_heavy_calls - treat.mean_heavy_calls) / ctrl.mean_heavy_calls else 0.0 end
+  let think_saved: Float64 = if ctrl.mean_thinking_tokens > 0.0 then 100.0 * (ctrl.mean_thinking_tokens - treat.mean_thinking_tokens) / ctrl.mean_thinking_tokens else 0.0 end
+  let dur_delta: Float64 = if ctrl.mean_duration_ms > 0.0 then 100.0 * (treat.mean_duration_ms - ctrl.mean_duration_ms) / ctrl.mean_duration_ms else 0.0 end
+  F5TaperDeltasOut {
+    cost_saved_pct: mean_saved,
+    median_cost_saved_pct: med_saved,
+    trimmed_cost_saved_pct: trim_saved,
+    heavy_call_reduction_pct: heavy_red,
+    thinking_token_saved_pct: think_saved,
+    gen1_accept_delta_pct: treat.gen1_accept_rate_pct - ctrl.gen1_accept_rate_pct,
+    duration_delta_pct: dur_delta
+  }
+end
+
+export pure fn f5_evaluate_taper_arm_verdict(
+  category: Utf8<0, 32>,
+  ctrl_n: Int64,
+  ctrl_cv: Int64,
+  ctrl_acc_rate: Float64,
+  treat_n: Int64,
+  treat_cv: Int64,
+  treat_acc_rate: Float64,
+  deltas: F5TaperDeltasOut,
+  th: F5TaperThresholds
+) -> F5TaperArmVerdictOut
+  let use_trim: Bool = ctrl_cv >= 10i64 && treat_cv >= 10i64
+  let robust: Float64 = if use_trim then deltas.trimmed_cost_saved_pct else deltas.median_cost_saved_pct end
+  let mlabel: Utf8<0, 32> = if use_trim then "trimmed_cost_saved" else "median_cost_saved" end
+  let acc_delta: Float64 = treat_acc_rate - ctrl_acc_rate
+  if ctrl_n < th.min_trials_per_arm || treat_n < th.min_trials_per_arm then
+    return F5TaperArmVerdictOut {
+      verdict: "INSUFFICIENT_DATA", code: "insufficient", cost_metric_label: mlabel,
+      robust_cost_saved_pct: robust, accept_delta: acc_delta, quality_ok: false, savings_ok: false
+    }
+  end
+  if deltas.gen1_accept_delta_pct < (0.0 - th.max_gen1_drop_for_toss_pct) || acc_delta < (0.0 - th.max_gen1_drop_for_toss_pct) then
+    return F5TaperArmVerdictOut {
+      verdict: "TOSS", code: "quality_regression", cost_metric_label: mlabel,
+      robust_cost_saved_pct: robust, accept_delta: acc_delta, quality_ok: false, savings_ok: false
+    }
+  end
+  if robust < (0.0 - th.max_cost_increase_for_toss_pct) && deltas.heavy_call_reduction_pct <= 0.0 && deltas.thinking_token_saved_pct <= 0.0 then
+    return F5TaperArmVerdictOut {
+      verdict: "TOSS", code: "cost_regression", cost_metric_label: mlabel,
+      robust_cost_saved_pct: robust, accept_delta: acc_delta, quality_ok: true, savings_ok: false
+    }
+  end
+  let q_ok: Bool = deltas.gen1_accept_delta_pct >= (0.0 - th.max_gen1_drop_for_keep_pct) && acc_delta >= (0.0 - th.max_gen1_drop_for_keep_pct)
+  let s_ok: Bool = if category.eq("thinking_effort") then
+    robust >= th.min_cost_saved_for_keep_pct || deltas.thinking_token_saved_pct >= th.min_thinking_token_cut_for_keep_pct
+  else
+    robust >= th.min_cost_saved_for_keep_pct
+  end
+  if q_ok && s_ok then
+    return F5TaperArmVerdictOut {
+      verdict: "KEEP", code: "promoted", cost_metric_label: mlabel,
+      robust_cost_saved_pct: robust, accept_delta: acc_delta, quality_ok: true, savings_ok: true
+    }
+  end
+  F5TaperArmVerdictOut {
+    verdict: "TUNE", code: "tune", cost_metric_label: mlabel,
+    robust_cost_saved_pct: robust, accept_delta: acc_delta, quality_ok: q_ok, savings_ok: s_ok
+  }
+end
+
+export pure fn f5_summarize_taper_cohort_verdict(ctrl_n: Int64, verdicts: Seq<Utf8<0, 32>, 0, 256>) -> (Utf8<0, 32>, Int64)
+  if verdicts.len() == 0u64 then
+    return ("INSUFFICIENT_DATA", -1i64)
+  end
+  if ctrl_n == 0i64 then
+    return ("INSUFFICIENT_DATA", -2i64)
+  end
+  let keep_idx: Int64 = fold verdicts init -1i64 max_steps 256 |acc, v, idx|
+    if v.eq("KEEP") then fold_break(idx as Int64) else fold_continue(acc) end
+  end
+  if keep_idx >= 0i64 then
+    return ("KEEP", keep_idx)
+  end
+  let tune_idx: Int64 = fold verdicts init -1i64 max_steps 256 |acc, v, idx|
+    if v.eq("TUNE") then fold_break(idx as Int64) else fold_continue(acc) end
+  end
+  if tune_idx >= 0i64 then
+    return ("TUNE", tune_idx)
+  end
+  let toss_idx: Int64 = fold verdicts init -1i64 max_steps 256 |acc, v, idx|
+    if v.eq("TOSS") then fold_break(idx as Int64) else fold_continue(acc) end
+  end
+  if toss_idx >= 0i64 then
+    return ("TOSS", toss_idx)
+  end
+  ("INSUFFICIENT_DATA", 0i64)
+end
+
+# =============================================================================
+# Section 3: compact_store.go - Metering, Arm Summary & Verdict
+# =============================================================================
+
+export record F5CompactTrialIn
+  accepted: Bool
+  gen1_accepted: Bool
+  eval_count: Int64
+  switch_compacts: Int64
+  predicted_keeps: Int64
+  skipped_decision_calls: Int64
+  shadow_compact_count: Int64
+  shadow_rotate_count: Int64
+  applied_compact_count: Int64
+  baseline_compact_count: Int64
+  peak_ctx_tokens: Int64
+  cost_estimate_usd: Float64
+  cache_read_tokens: Int64
+  read_steps: Int64
+  counterfactual_saved_usd: Float64
+  counterfactual_saved_tokens: Int64
+  interrupt_overhead_ms: Int64
+end
+
+export record F5CompactArmStatsOut
+  n: Int64
+  accepted_count: Int64
+  gen1_accepted_count: Int64
+  accept_rate_pct: Float64
+  gen1_accept_rate_pct: Float64
+  total_evals: Int64
+  cost_valid_count: Int64
+  total_switch_compacts: Int64
+  total_predicted_keeps: Int64
+  total_skipped_decision_calls: Int64
+  total_shadow_compacts: Int64
+  total_shadow_rotates: Int64
+  total_applied_compacts: Int64
+  total_baseline_compacts: Int64
+  mean_peak_ctx_tokens: Float64
+  mean_cache_read_tokens: Float64
+  mean_read_steps: Float64
+  mean_cost_usd: Float64
+  total_cost_usd: Float64
+  total_counterfactual_saved_usd: Float64
+  total_counterfactual_saved_tokens: Int64
+  mean_overhead_ms: Float64
+  sum_peak: Float64
+  sum_cache: Float64
+  sum_reads: Float64
+  sum_overhead: Float64
+end
+
+export record F5CompactTreatVerdictOut
+  verdict: Utf8<0, 32>
+  code: Utf8<0, 32>
+  cost_saved_pct: Float64
+  cache_read_saved_pct: Float64
+  gen1_accept_delta_pct: Float64
+end
+
+export pure fn f5_normalize_metering_class(norm: Utf8<0, 32>) -> Utf8<0, 16>
+  if norm.eq("wtu") then
+    "wtu"
+  else
+    if norm.eq("call") then "call" else "unknown" end
+  end
+end
+
+export pure fn f5_summarize_compact_arm(trials: Seq<F5CompactTrialIn, 0, 4096>) -> F5CompactArmStatsOut
+  let n: Int64 = trials.len() as Int64
+  let z: F5CompactArmStatsOut = F5CompactArmStatsOut {
+    n: n, accepted_count: 0i64, gen1_accepted_count: 0i64, accept_rate_pct: 0.0, gen1_accept_rate_pct: 0.0,
+    total_evals: 0i64, cost_valid_count: 0i64, total_switch_compacts: 0i64, total_predicted_keeps: 0i64,
+    total_skipped_decision_calls: 0i64, total_shadow_compacts: 0i64, total_shadow_rotates: 0i64,
+    total_applied_compacts: 0i64, total_baseline_compacts: 0i64, mean_peak_ctx_tokens: 0.0,
+    mean_cache_read_tokens: 0.0, mean_read_steps: 0.0, mean_cost_usd: 0.0, total_cost_usd: 0.0,
+    total_counterfactual_saved_usd: 0.0, total_counterfactual_saved_tokens: 0i64, mean_overhead_ms: 0.0,
+    sum_peak: 0.0, sum_cache: 0.0, sum_reads: 0.0, sum_overhead: 0.0
+  }
+  if n == 0i64 then
+    return z
+  end
+  let init_st: (F5CompactArmStatsOut, Float64, Float64, Float64, Float64) = (z, 0.0, 0.0, 0.0, 0.0)
+  let folded: (F5CompactArmStatsOut, Float64, Float64, Float64, Float64) = fold trials init init_st max_steps 4096 |st, tr, idx|
+    let a: F5CompactArmStatsOut = st.0
+    let cv: Bool = tr.cost_estimate_usd > 0.0
+    let next_a: F5CompactArmStatsOut = F5CompactArmStatsOut {
+      ..a,
+      accepted_count: a.accepted_count + (if tr.accepted then 1i64 else 0i64 end),
+      gen1_accepted_count: a.gen1_accepted_count + (if tr.gen1_accepted then 1i64 else 0i64 end),
+      total_evals: a.total_evals + tr.eval_count,
+      cost_valid_count: a.cost_valid_count + (if cv then 1i64 else 0i64 end),
+      total_switch_compacts: a.total_switch_compacts + tr.switch_compacts,
+      total_predicted_keeps: a.total_predicted_keeps + tr.predicted_keeps,
+      total_skipped_decision_calls: a.total_skipped_decision_calls + tr.skipped_decision_calls,
+      total_shadow_compacts: a.total_shadow_compacts + tr.shadow_compact_count,
+      total_shadow_rotates: a.total_shadow_rotates + tr.shadow_rotate_count,
+      total_applied_compacts: a.total_applied_compacts + tr.applied_compact_count,
+      total_baseline_compacts: a.total_baseline_compacts + tr.baseline_compact_count,
+      total_cost_usd: a.total_cost_usd + (if cv then tr.cost_estimate_usd else 0.0 end),
+      total_counterfactual_saved_usd: a.total_counterfactual_saved_usd + tr.counterfactual_saved_usd,
+      total_counterfactual_saved_tokens: a.total_counterfactual_saved_tokens + tr.counterfactual_saved_tokens
+    }
+    let next_cache: Float64 = st.2 + (if cv then tr.cache_read_tokens as Float64 else 0.0 end)
+    fold_continue((next_a, st.1 + (tr.peak_ctx_tokens as Float64), next_cache, st.3 + (tr.read_steps as Float64), st.4 + (tr.interrupt_overhead_ms as Float64)))
+  end
+  let s: F5CompactArmStatsOut = folded.0
+  let fn_v: Float64 = n as Float64
+  let has_cv: Bool = s.cost_valid_count > 0i64
+  let cvf: Float64 = if has_cv then s.cost_valid_count as Float64 else 1.0 end
+  F5CompactArmStatsOut {
+    ..s,
+    accept_rate_pct: 100.0 * (s.accepted_count as Float64) / fn_v,
+    gen1_accept_rate_pct: 100.0 * (s.gen1_accepted_count as Float64) / fn_v,
+    mean_peak_ctx_tokens: folded.1 / fn_v,
+    mean_cache_read_tokens: if has_cv then folded.2 / cvf else 0.0 end,
+    mean_read_steps: folded.3 / fn_v,
+    mean_cost_usd: if has_cv then s.total_cost_usd / cvf else 0.0 end,
+    mean_overhead_ms: folded.4 / fn_v,
+    sum_peak: folded.1,
+    sum_cache: folded.2,
+    sum_reads: folded.3,
+    sum_overhead: folded.4
+  }
+end
+
+export pure fn f5_merge_compact_chunks(chunks: Seq<F5CompactArmStatsOut, 0, 256>) -> F5CompactArmStatsOut
+  let z: F5CompactArmStatsOut = f5_summarize_compact_arm([])
+  if chunks.len() == 0u64 then
+    return z
+  end
+  let m: F5CompactArmStatsOut = fold chunks init z max_steps 256 |a, c, idx|
+    fold_continue(F5CompactArmStatsOut {
+      ..a,
+      n: a.n + c.n, accepted_count: a.accepted_count + c.accepted_count, gen1_accepted_count: a.gen1_accepted_count + c.gen1_accepted_count,
+      total_evals: a.total_evals + c.total_evals, cost_valid_count: a.cost_valid_count + c.cost_valid_count,
+      total_switch_compacts: a.total_switch_compacts + c.total_switch_compacts, total_predicted_keeps: a.total_predicted_keeps + c.total_predicted_keeps,
+      total_skipped_decision_calls: a.total_skipped_decision_calls + c.total_skipped_decision_calls,
+      total_shadow_compacts: a.total_shadow_compacts + c.total_shadow_compacts, total_shadow_rotates: a.total_shadow_rotates + c.total_shadow_rotates,
+      total_applied_compacts: a.total_applied_compacts + c.total_applied_compacts, total_baseline_compacts: a.total_baseline_compacts + c.total_baseline_compacts,
+      total_cost_usd: a.total_cost_usd + c.total_cost_usd,
+      total_counterfactual_saved_usd: a.total_counterfactual_saved_usd + c.total_counterfactual_saved_usd,
+      total_counterfactual_saved_tokens: a.total_counterfactual_saved_tokens + c.total_counterfactual_saved_tokens,
+      sum_peak: a.sum_peak + c.sum_peak, sum_cache: a.sum_cache + c.sum_cache, sum_reads: a.sum_reads + c.sum_reads, sum_overhead: a.sum_overhead + c.sum_overhead
+    })
+  end
+  if m.n == 0i64 then
+    return m
+  end
+  let fn_v: Float64 = m.n as Float64
+  let has_cv: Bool = m.cost_valid_count > 0i64
+  let cvf: Float64 = if has_cv then m.cost_valid_count as Float64 else 1.0 end
+  F5CompactArmStatsOut {
+    ..m,
+    accept_rate_pct: 100.0 * (m.accepted_count as Float64) / fn_v,
+    gen1_accept_rate_pct: 100.0 * (m.gen1_accepted_count as Float64) / fn_v,
+    mean_peak_ctx_tokens: m.sum_peak / fn_v,
+    mean_cache_read_tokens: if has_cv then m.sum_cache / cvf else 0.0 end,
+    mean_read_steps: m.sum_reads / fn_v,
+    mean_cost_usd: if has_cv then m.total_cost_usd / cvf else 0.0 end,
+    mean_overhead_ms: m.sum_overhead / fn_v
+  }
+end
+
+export pure fn f5_evaluate_compact_treatment(
+  mode: Utf8<0, 32>,
+  ctrl_cv: Int64,
+  ctrl_gen1: Float64,
+  ctrl_mean_cost: Float64,
+  ctrl_mean_cache: Float64,
+  treat_cv: Int64,
+  treat_gen1: Float64,
+  treat_mean_cost: Float64,
+  treat_mean_cache: Float64
+) -> F5CompactTreatVerdictOut
+  if mode.eq("shadow") || mode.eq("off") then
+    return F5CompactTreatVerdictOut { verdict: "INSUFFICIENT_DATA", code: "observational", cost_saved_pct: 0.0, cache_read_saved_pct: 0.0, gen1_accept_delta_pct: 0.0 }
+  end
+  if ctrl_cv < 5i64 || treat_cv < 5i64 then
+    return F5CompactTreatVerdictOut { verdict: "INSUFFICIENT_DATA", code: "insufficient_priced", cost_saved_pct: 0.0, cache_read_saved_pct: 0.0, gen1_accept_delta_pct: 0.0 }
+  end
+  let g1_delta: Float64 = treat_gen1 - ctrl_gen1
+  let cost_saved: Float64 = if ctrl_mean_cost > 0.0 then 100.0 * (ctrl_mean_cost - treat_mean_cost) / ctrl_mean_cost else 0.0 end
+  let cache_saved: Float64 = if ctrl_mean_cache > 0.0 then 100.0 * (ctrl_mean_cache - treat_mean_cache) / ctrl_mean_cache else 0.0 end
+  if g1_delta < -10.0 || cost_saved < -5.0 then
+    return F5CompactTreatVerdictOut { verdict: "TOSS", code: "toss", cost_saved_pct: cost_saved, cache_read_saved_pct: cache_saved, gen1_accept_delta_pct: g1_delta }
+  end
+  if g1_delta >= -2.0 && (cost_saved >= 10.0 || cache_saved >= 15.0) then
+    return F5CompactTreatVerdictOut { verdict: "KEEP", code: "keep", cost_saved_pct: cost_saved, cache_read_saved_pct: cache_saved, gen1_accept_delta_pct: g1_delta }
+  end
+  F5CompactTreatVerdictOut { verdict: "TUNE", code: "tune", cost_saved_pct: cost_saved, cache_read_saved_pct: cache_saved, gen1_accept_delta_pct: g1_delta }
+end
+
+export pure fn f5_summarize_compact_cohort_verdict(verdicts: Seq<Utf8<0, 32>, 0, 256>) -> (Utf8<0, 32>, Int64)
+  if verdicts.len() == 0u64 then
+    return ("INSUFFICIENT_DATA", -1i64)
+  end
+  let keep_idx: Int64 = fold verdicts init -1i64 max_steps 256 |acc, v, idx|
+    if v.eq("KEEP") then fold_break(idx as Int64) else fold_continue(acc) end
+  end
+  if keep_idx >= 0i64 then
+    return ("KEEP", keep_idx)
+  end
+  let toss_idx: Int64 = fold verdicts init -1i64 max_steps 256 |acc, v, idx|
+    if v.eq("TOSS") then fold_break(idx as Int64) else fold_continue(acc) end
+  end
+  if toss_idx >= 0i64 then
+    return ("TOSS", toss_idx)
+  end
+  (verdicts.get(0u64).unwrap_or("INSUFFICIENT_DATA"), 0i64)
+end
+
+# =============================================================================
+# Section 4: experiment_assign.go - States, Config Normalization, Bucketing
+# =============================================================================
+
+export record F5ExperimentConfigData
+  require_approval_for_graduate: Option<Bool>
+  ramp_steps: Seq<Int64, 0, 128>
+  cooldown_sec: Int64
+  bake_hours: Float64
+  srm_alpha: Float64
+  msprt_alpha: Float64
+  msprt_tau: Float64
+  hard_accept_drop_pp: Float64
+  hard_error_spike_pp: Float64
+  soft_gen1_drop_pp: Float64
+  soft_cost_increase_pct: Float64
+  soft_p95_duration_increase_pct: Float64
+  min_win_cost_saved_pct: Float64
+  min_win_accept_lift_pp: Float64
+  min_wtu_valid_ratio: Float64
+  bake_min_trials: Int64
+  min_trials_per_arm: Int64
+end
+
+export record F5SpecScalarOut
+  ok: Bool
+  err_code: Utf8<0, 32>
+  layer_mode: Utf8<0, 32>
+  state: Utf8<0, 64>
+  primary_metric: Utf8<0, 128>
+  bucket_start: Int64
+  bucket_end: Int64
+end
+
+export record F5BucketAssignOut
+  arm: Utf8<0, 16>
+  in_slice: Bool
+  assigned: Bool
+end
+
+export pure fn f5_is_valid_experiment_state(s: Utf8<0, 64>) -> Bool
+  s.eq("draft") || s.eq("running") || s.eq("paused") || s.eq("baking") || s.eq("awaiting_graduation_approval") || s.eq("graduated") || s.eq("rolled_back") || s.eq("killed")
+end
+
+export pure fn f5_is_occupying_experiment_state(s: Utf8<0, 64>) -> Bool
+  s.eq("running") || s.eq("paused") || s.eq("baking") || s.eq("awaiting_graduation_approval")
+end
+
+export pure fn f5_is_active_experiment_state(s: Utf8<0, 64>) -> Bool
+  s.eq("running") || s.eq("baking") || s.eq("awaiting_graduation_approval")
+end
+
+export pure fn f5_is_valid_layer_mode(m: Utf8<0, 32>) -> Bool
+  m.eq("orthogonal") || m.eq("exclusive")
+end
+
+export pure fn f5_clamp_experiment_pct(v: Int64) -> Int64
+  if v < 0i64 then 0i64 else if v > 100i64 then 100i64 else v end end
+end
+
+pure fn seq_append_i64_128(xs: Seq<Int64, 0, 128>, v: Int64) -> Seq<Int64, 0, 128>
+  let r: Result<Seq<Int64, 0, 128>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+export pure fn f5_normalize_experiment_config(c: F5ExperimentConfigData) -> F5ExperimentConfigData
+  let filtered: Seq<Int64, 0, 128> = fold c.ramp_steps init [] max_steps 128 |acc, step, idx|
+    if step >= 1i64 && step <= 100i64 then fold_continue(seq_append_i64_128(acc, step)) else fold_continue(acc) end
+  end
+  let sorted: Seq<Int64, 0, 128> = filtered.sort()
+  let dedup: Seq<Int64, 0, 128> = fold sorted init [] max_steps 128 |acc, step, idx|
+    let l: UInt64 = acc.len()
+    if l > 0u64 && acc.get(l - 1u64).unwrap_or(-1i64) == step then
+      fold_continue(acc)
+    else
+      fold_continue(seq_append_i64_128(acc, step))
+    end
+  end
+  let steps: Seq<Int64, 0, 128> = if dedup.len() == 0u64 then [10i64, 25i64, 50i64, 75i64, 100i64] else dedup end
+  let wtu_r: Float64 = if !is_finite(c.min_wtu_valid_ratio) || c.min_wtu_valid_ratio <= 0.0 || c.min_wtu_valid_ratio > 1.0 then 0.80 else c.min_wtu_valid_ratio end
+  let req_app: Bool = match c.require_approval_for_graduate
+    Some(v) -> v
+    None -> true
+  end
+  F5ExperimentConfigData {
+    require_approval_for_graduate: Some(req_app),
+    ramp_steps: steps,
+    cooldown_sec: if c.cooldown_sec <= 0i64 then 1800i64 else c.cooldown_sec end,
+    bake_hours: f5_norm_pos_f64(c.bake_hours, 6.0),
+    srm_alpha: f5_norm_unit_open_f64(c.srm_alpha, 0.001),
+    msprt_alpha: f5_norm_unit_open_f64(c.msprt_alpha, 0.05),
+    msprt_tau: f5_norm_pos_f64(c.msprt_tau, 0.1),
+    hard_accept_drop_pp: f5_norm_pos_f64(c.hard_accept_drop_pp, 0.10),
+    hard_error_spike_pp: f5_norm_pos_f64(c.hard_error_spike_pp, 0.08),
+    soft_gen1_drop_pp: f5_norm_pos_f64(c.soft_gen1_drop_pp, 0.05),
+    soft_cost_increase_pct: f5_norm_pos_f64(c.soft_cost_increase_pct, 10.0),
+    soft_p95_duration_increase_pct: f5_norm_pos_f64(c.soft_p95_duration_increase_pct, 25.0),
+    min_win_cost_saved_pct: f5_norm_pos_f64(c.min_win_cost_saved_pct, 2.0),
+    min_win_accept_lift_pp: f5_norm_pos_f64(c.min_win_accept_lift_pp, 0.02),
+    min_wtu_valid_ratio: wtu_r,
+    bake_min_trials: if c.bake_min_trials <= 0i64 then 20i64 else c.bake_min_trials end,
+    min_trials_per_arm: if c.min_trials_per_arm <= 0i64 then 20i64 else c.min_trials_per_arm end
+  }
+end
+
+export pure fn f5_normalize_experiment_spec_scalars(
+  layer_mode_norm: Utf8<0, 32>,
+  state_norm: Utf8<0, 64>,
+  primary_metric_trim: Utf8<0, 128>,
+  treatment_pct: Int64,
+  bucket_start: Int64,
+  bucket_end: Int64
+) -> F5SpecScalarOut
+  let lm: Utf8<0, 32> = if layer_mode_norm.eq("") then "orthogonal" else layer_mode_norm end
+  if !f5_is_valid_layer_mode(lm) then
+    return F5SpecScalarOut { ok: false, err_code: "invalid_layer_mode", layer_mode: lm, state: "", primary_metric: "", bucket_start: 0i64, bucket_end: 0i64 }
+  end
+  let st: Utf8<0, 64> = if state_norm.eq("") then "draft" else state_norm end
+  if !f5_is_valid_experiment_state(st) then
+    return F5SpecScalarOut { ok: false, err_code: "invalid_state", layer_mode: lm, state: st, primary_metric: "", bucket_start: 0i64, bucket_end: 0i64 }
+  end
+  let pm: Utf8<0, 128> = if primary_metric_trim.eq("") then "trimmed_mean_cost_usd" else primary_metric_trim end
+  if treatment_pct < 0i64 || treatment_pct > 100i64 then
+    return F5SpecScalarOut { ok: false, err_code: "invalid_treatment_pct", layer_mode: lm, state: st, primary_metric: pm, bucket_start: 0i64, bucket_end: 0i64 }
+  end
+  let be: Int64 = if lm.eq("orthogonal") && bucket_start == 0i64 && bucket_end == 0i64 then 100i64 else bucket_end end
+  if bucket_start < 0i64 || be > 100i64 || bucket_start > be then
+    return F5SpecScalarOut { ok: false, err_code: "invalid_bucket_range", layer_mode: lm, state: st, primary_metric: pm, bucket_start: bucket_start, bucket_end: be }
+  end
+  F5SpecScalarOut { ok: true, err_code: "", layer_mode: lm, state: st, primary_metric: pm, bucket_start: bucket_start, bucket_end: be }
+end
+
+export pure fn f5_effective_experiment_salt(salt_trim: Utf8<0, 256>, layer_mode_lower: Utf8<0, 32>, layer_trim: Utf8<0, 128>, id_trim: Utf8<0, 128>) -> Utf8<0, 256>
+  if !salt_trim.eq("") then
+    return salt_trim
+  end
+  if layer_mode_lower.eq("exclusive") then
+    let l: Utf8<0, 128> = if layer_trim.eq("") then "default" else layer_trim end
+    return str_concat("layer:", l)
+  end
+  id_trim
+end
+
+export pure fn f5_assign_experiment_bucket(
+  layer_mode_lower: Utf8<0, 32>,
+  bucket: Int64,
+  arm_bucket: Int64,
+  bucket_start: Int64,
+  bucket_end: Int64,
+  treatment_pct: Int64
+) -> F5BucketAssignOut
+  let pct: Int64 = f5_clamp_experiment_pct(treatment_pct)
+  if layer_mode_lower.eq("exclusive") then
+    if bucket < bucket_start || bucket >= bucket_end then
+      return F5BucketAssignOut { arm: "control", in_slice: false, assigned: false }
+    end
+    let arm: Utf8<0, 16> = if arm_bucket < pct then "treatment" else "control" end
+    return F5BucketAssignOut { arm: arm, in_slice: true, assigned: true }
+  end
+  let arm: Utf8<0, 16> = if bucket < pct then "treatment" else "control" end
+  F5BucketAssignOut { arm: arm, in_slice: true, assigned: true }
+end
+
+# =============================================================================
+# Section 5: experiment_eval.go - SRM, mSPRT, Guardrails & Lifecycle Evaluator
+# =============================================================================
+
+export record F5SRMResultOut
+  chi2: Float64
+  p_value: Float64
+  alpha: Float64
+  expected_control: Float64
+  expected_treatment: Float64
+  control_n: Int64
+  treatment_n: Int64
+  treatment_pct: Int64
+  checked: Bool
+  detected: Bool
+end
+
+export record F5ExpArmStatsIn
+  n: Int64
+  accepted: Int64
+  gen1_accepted: Int64
+  cost_valid_n: Int64
+  wtu_valid_n: Int64
+  accept_rate: Float64
+  gen1_accept_rate: Float64
+  error_rate: Float64
+  mean_cost_usd: Float64
+  cost_std_dev_usd: Float64
+  trimmed_mean_cost_usd: Float64
+  mean_duration_ms: Float64
+  duration_std_dev_ms: Float64
+  p95_duration_ms: Float64
+  mean_wtu_consumed: Float64
+  wtu_std_dev: Float64
+end
+
+export record F5HardGuardrailOut
+  accept_drop_breach: Bool
+  accept_drop: Float64
+  accept_p: Float64
+  error_spike_breach: Bool
+  error_spike: Float64
+end
+
+export record F5PrimaryWinOut
+  won: Bool
+  metric_code: Utf8<0, 32>
+  value: Float64
+  p_value: Float64
+end
+
+export record F5LifecycleEvalIn
+  state: Utf8<0, 64>
+  primary_metric_lower: Utf8<0, 128>
+  treatment_pct: Int64
+  bake_started_at_ns: Int64
+  last_transition_at_ns: Int64
+  now_ns: Int64
+  srm_detected: Bool
+  srm_control_n: Int64
+  srm_treatment_n: Int64
+  has_bake_stats: Bool
+  ctrl: F5ExpArmStatsIn
+  treat: F5ExpArmStatsIn
+  bake_treat: F5ExpArmStatsIn
+  cfg: F5ExperimentConfigData
+end
+
+export record F5LifecycleEvalOut
+  p_accept_rate: Float64
+  p_gen1_accept_rate: Float64
+  p_cost_usd: Float64
+  p_duration_ms: Float64
+  p_wtu_consumed_est: Float64
+  accept_delta_pp: Float64
+  gen1_accept_delta_pp: Float64
+  error_delta_pp: Float64
+  cost_saved_pct: Float64
+  wtu_saved_pct: Float64
+  duration_saved_pct: Float64
+  p95_duration_delta_pct: Float64
+  bake_elapsed_hours: Float64
+  action: Utf8<0, 64>
+  to_state: Utf8<0, 64>
+  to_pct: Int64
+  stage_code: Utf8<0, 64>
+  hard_guard: F5HardGuardrailOut
+  soft_gen1_breach: Bool
+  soft_gen1_drop: Float64
+  soft_cost_breach: Bool
+  soft_cost_inc_pct: Float64
+  soft_p95_breach: Bool
+  win: F5PrimaryWinOut
+  wtu_gate_arm: Utf8<0, 16>
+  wtu_gate_ratio: Float64
+end
+
+export pure fn f5_check_srm(control_n: Int64, treatment_n: Int64, treatment_pct: Int64, alpha_in: Float64) -> F5SRMResultOut
+  let alpha: Float64 = f5_norm_unit_open_f64(alpha_in, 0.001)
+  let total: Int64 = control_n + treatment_n
+  if control_n < 0i64 || treatment_n < 0i64 || total == 0i64 || treatment_pct <= 0i64 || treatment_pct >= 100i64 then
+    return F5SRMResultOut {
+      chi2: 0.0, p_value: 1.0, alpha: alpha, expected_control: 0.0, expected_treatment: 0.0,
+      control_n: control_n, treatment_n: treatment_n, treatment_pct: treatment_pct, checked: false, detected: false
+    }
+  end
+  let exp_treat: Float64 = (total as Float64) * (treatment_pct as Float64) / 100.0
+  let exp_ctrl: Float64 = (total as Float64) * ((100i64 - treatment_pct) as Float64) / 100.0
+  let diff_c: Float64 = (control_n as Float64) - exp_ctrl
+  let diff_t: Float64 = (treatment_n as Float64) - exp_treat
+  let chi2: Float64 = (diff_c * diff_c) / exp_ctrl + (diff_t * diff_t) / exp_treat
+  let p_val: Float64 = f5_erfc_f64(f5_sqrt_f64(chi2 / 2.0))
+  F5SRMResultOut {
+    chi2: chi2, p_value: p_val, alpha: alpha, expected_control: exp_ctrl, expected_treatment: exp_treat,
+    control_n: control_n, treatment_n: treatment_n, treatment_pct: treatment_pct, checked: true, detected: p_val < alpha
+  }
+end
+
+export pure fn f5_msprt_continuous(n1: Int64, mean1: Float64, var1: Float64, n2: Int64, mean2: Float64, var2: Float64, tau2: Float64) -> Float64
+  if n1 < 2i64 || n2 < 2i64 then
+    return 1.0
+  end
+  if !is_finite(mean1) || !is_finite(mean2) || !is_finite(var1) || !is_finite(var2) || !is_finite(tau2) || var1 < 0.0 || var2 < 0.0 || tau2 <= 0.0 then
+    return 1.0
+  end
+  let v: Float64 = var1 / (n1 as Float64) + var2 / (n2 as Float64)
+  if !is_finite(v) || v <= 0.0 then
+    return 1.0
+  end
+  let v_plus_tau: Float64 = v + tau2
+  if !is_finite(v_plus_tau) || v_plus_tau <= 0.0 then
+    return 1.0
+  end
+  let diff: Float64 = mean2 - mean1
+  let log_lambda: Float64 = 0.5 * f5_ln_f64(v / v_plus_tau) + (tau2 * diff * diff) / (2.0 * v * v_plus_tau)
+  if is_nan(log_lambda) || log_lambda <= 0.0 then
+    return 1.0
+  end
+  if log_lambda > 745.0 then
+    return 0.0
+  end
+  f5_clamp_unit_prob(f5_exp_neg_f64(log_lambda))
+end
+
+export pure fn f5_msprt_proportion(n1: Int64, k1: Int64, n2: Int64, k2: Int64, tau2: Float64) -> Float64
+  if n1 < 2i64 || n2 < 2i64 || k1 < 0i64 || k1 > n1 || k2 < 0i64 || k2 > n2 then
+    return 1.0
+  end
+  let p1: Float64 = (k1 as Float64) / (n1 as Float64)
+  let p2: Float64 = (k2 as Float64) / (n2 as Float64)
+  f5_msprt_continuous(n1, p1, p1 * (1.0 - p1), n2, p2, p2 * (1.0 - p2), tau2)
+end
+
+export pure fn f5_metric_prior_scale(ctrl_mean: Float64, ctrl_std: Float64, treat_std: Float64) -> Float64
+  if ctrl_mean > 0.0 && is_finite(ctrl_mean) then
+    return ctrl_mean
+  end
+  let s: Float64 = max_f64(ctrl_std, treat_std)
+  if s > 0.0 && is_finite(s) then s else 1.0 end
+end
+
+export pure fn f5_prev_ramp_rung(steps: Seq<Int64, 0, 128>, cur_pct: Int64) -> Int64
+  fold steps init 0i64 max_steps 128 |prev, r, idx|
+    if r < cur_pct && r > prev then fold_continue(r) else fold_continue(prev) end
+  end
+end
+
+export pure fn f5_next_ramp_rung(steps: Seq<Int64, 0, 128>, cur_pct: Int64) -> Int64
+  fold steps init 100i64 max_steps 128 |acc, r, idx|
+    if r > cur_pct then fold_break(r) else fold_continue(acc) end
+  end
+end
+
+export pure fn f5_is_wtu_primary_metric(metric_lower: Utf8<0, 128>) -> Bool
+  metric_lower.eq("wtu_consumed_est") || metric_lower.eq("mean_wtu_consumed")
+end
+
+export pure fn f5_wtu_valid_ratio(n: Int64, wtu_valid_n: Int64) -> Float64
+  if n <= 0i64 then 0.0 else (wtu_valid_n as Float64) / (n as Float64) end
+end
+
+export pure fn f5_check_hard_guardrails(ctrl: F5ExpArmStatsIn, treat: F5ExpArmStatsIn, cfg: F5ExperimentConfigData) -> F5HardGuardrailOut
+  let eps: Float64 = 0.000000000001
+  let hard_min_n: Int64 = max_i64(10i64, cfg.min_trials_per_arm / 2i64)
+  if ctrl.n < hard_min_n || treat.n < hard_min_n then
+    return F5HardGuardrailOut { accept_drop_breach: false, accept_drop: 0.0, accept_p: 1.0, error_spike_breach: false, error_spike: 0.0 }
+  end
+  let accept_drop: Float64 = ctrl.accept_rate - treat.accept_rate
+  let p_acc: Float64 = f5_msprt_proportion(ctrl.n, ctrl.accepted, treat.n, treat.accepted, cfg.msprt_tau * cfg.msprt_tau)
+  let total_collapse: Bool = ctrl.accepted == ctrl.n && treat.accepted == 0i64
+  let acc_breach: Bool = accept_drop + eps >= cfg.hard_accept_drop_pp && (p_acc < 0.05 || total_collapse)
+  let err_spike: Float64 = treat.error_rate - ctrl.error_rate
+  let err_breach: Bool = err_spike + eps >= cfg.hard_error_spike_pp
+  F5HardGuardrailOut {
+    accept_drop_breach: acc_breach, accept_drop: accept_drop, accept_p: p_acc,
+    error_spike_breach: err_breach, error_spike: err_spike
+  }
+end
+
+export pure fn f5_check_primary_metric_win(
+  metric_lower: Utf8<0, 128>,
+  ctrl: F5ExpArmStatsIn,
+  treat: F5ExpArmStatsIn,
+  cfg: F5ExperimentConfigData,
+  p_acc: Float64,
+  p_gen1: Float64,
+  p_cost: Float64,
+  p_dur: Float64,
+  p_wtu: Float64,
+  acc_delta: Float64,
+  gen1_delta: Float64,
+  cost_saved_pct: Float64,
+  dur_saved_pct: Float64,
+  wtu_saved_pct: Float64
+) -> F5PrimaryWinOut
+  let eps: Float64 = 0.000000000001
+  if metric_lower.eq("") || metric_lower.eq("trimmed_mean_cost_usd") || metric_lower.eq("cost_usd") then
+    if ctrl.cost_valid_n >= cfg.min_trials_per_arm && treat.cost_valid_n >= cfg.min_trials_per_arm && p_cost < cfg.msprt_alpha && cost_saved_pct + eps >= cfg.min_win_cost_saved_pct then
+      return F5PrimaryWinOut { won: true, metric_code: "cost_saved", value: cost_saved_pct, p_value: p_cost }
+    end
+  end
+  if metric_lower.eq("accept_rate") then
+    if p_acc < cfg.msprt_alpha && acc_delta + eps >= cfg.min_win_accept_lift_pp then
+      return F5PrimaryWinOut { won: true, metric_code: "accept_lift", value: acc_delta, p_value: p_acc }
+    end
+  end
+  if metric_lower.eq("gen1_accept_rate") then
+    if p_gen1 < cfg.msprt_alpha && gen1_delta + eps >= cfg.min_win_accept_lift_pp then
+      return F5PrimaryWinOut { won: true, metric_code: "gen1_accept_lift", value: gen1_delta, p_value: p_gen1 }
+    end
+  end
+  if metric_lower.eq("duration_ms") || metric_lower.eq("mean_duration_ms") then
+    if p_dur < cfg.msprt_alpha && dur_saved_pct > 0.0 then
+      return F5PrimaryWinOut { won: true, metric_code: "duration_saved", value: dur_saved_pct, p_value: p_dur }
+    end
+  end
+  if metric_lower.eq("wtu_consumed_est") || metric_lower.eq("mean_wtu_consumed") then
+    if ctrl.wtu_valid_n >= cfg.min_trials_per_arm && treat.wtu_valid_n >= cfg.min_trials_per_arm && f5_wtu_valid_ratio(ctrl.n, ctrl.wtu_valid_n) + eps >= cfg.min_wtu_valid_ratio && f5_wtu_valid_ratio(treat.n, treat.wtu_valid_n) + eps >= cfg.min_wtu_valid_ratio && p_wtu < cfg.msprt_alpha && wtu_saved_pct + eps >= cfg.min_win_cost_saved_pct then
+      return F5PrimaryWinOut { won: true, metric_code: "wtu_saved", value: wtu_saved_pct, p_value: p_wtu }
+    end
+  end
+  F5PrimaryWinOut { won: false, metric_code: "", value: 0.0, p_value: 1.0 }
+end
+
+export pure fn f5_evaluate_experiment_lifecycle(in: F5LifecycleEvalIn) -> F5LifecycleEvalOut
+  let eps: Float64 = 0.000000000001
+  let tau2_prop: Float64 = in.cfg.msprt_tau * in.cfg.msprt_tau
+  let p_acc: Float64 = f5_msprt_proportion(in.ctrl.n, in.ctrl.accepted, in.treat.n, in.treat.accepted, tau2_prop)
+  let p_gen1: Float64 = f5_msprt_proportion(in.ctrl.n, in.ctrl.gen1_accepted, in.treat.n, in.treat.gen1_accepted, tau2_prop)
+  let cost_tau: Float64 = in.cfg.msprt_tau * f5_metric_prior_scale(in.ctrl.mean_cost_usd, in.ctrl.cost_std_dev_usd, in.treat.cost_std_dev_usd)
+  let p_cost: Float64 = f5_msprt_continuous(in.ctrl.cost_valid_n, in.ctrl.mean_cost_usd, in.ctrl.cost_std_dev_usd * in.ctrl.cost_std_dev_usd, in.treat.cost_valid_n, in.treat.mean_cost_usd, in.treat.cost_std_dev_usd * in.treat.cost_std_dev_usd, cost_tau * cost_tau)
+  let dur_tau: Float64 = in.cfg.msprt_tau * f5_metric_prior_scale(in.ctrl.mean_duration_ms, in.ctrl.duration_std_dev_ms, in.treat.duration_std_dev_ms)
+  let p_dur: Float64 = f5_msprt_continuous(in.ctrl.n, in.ctrl.mean_duration_ms, in.ctrl.duration_std_dev_ms * in.ctrl.duration_std_dev_ms, in.treat.n, in.treat.mean_duration_ms, in.treat.duration_std_dev_ms * in.treat.duration_std_dev_ms, dur_tau * dur_tau)
+  let wtu_tau: Float64 = in.cfg.msprt_tau * f5_metric_prior_scale(in.ctrl.mean_wtu_consumed, in.ctrl.wtu_std_dev, in.treat.wtu_std_dev)
+  let p_wtu: Float64 = f5_msprt_continuous(in.ctrl.wtu_valid_n, in.ctrl.mean_wtu_consumed, in.ctrl.wtu_std_dev * in.ctrl.wtu_std_dev, in.treat.wtu_valid_n, in.treat.mean_wtu_consumed, in.treat.wtu_std_dev * in.treat.wtu_std_dev, wtu_tau * wtu_tau)
+
+  let both_n: Bool = in.ctrl.n > 0i64 && in.treat.n > 0i64
+  let acc_delta: Float64 = if both_n then in.treat.accept_rate - in.ctrl.accept_rate else 0.0 end
+  let gen1_delta: Float64 = if both_n then in.treat.gen1_accept_rate - in.ctrl.gen1_accept_rate else 0.0 end
+  let err_delta: Float64 = if both_n then in.treat.error_rate - in.ctrl.error_rate else 0.0 end
+  let dur_saved: Float64 = if both_n && in.ctrl.mean_duration_ms > 0.0 then 100.0 * (in.ctrl.mean_duration_ms - in.treat.mean_duration_ms) / in.ctrl.mean_duration_ms else 0.0 end
+  let p95_delta: Float64 = if both_n && in.ctrl.p95_duration_ms > 0.0 then 100.0 * (in.treat.p95_duration_ms - in.ctrl.p95_duration_ms) / in.ctrl.p95_duration_ms else 0.0 end
+  let cost_saved: Float64 = if in.ctrl.cost_valid_n > 0i64 && in.treat.cost_valid_n > 0i64 && in.ctrl.trimmed_mean_cost_usd > 0.0 then 100.0 * (in.ctrl.trimmed_mean_cost_usd - in.treat.trimmed_mean_cost_usd) / in.ctrl.trimmed_mean_cost_usd else 0.0 end
+  let wtu_saved: Float64 = if in.ctrl.wtu_valid_n > 0i64 && in.treat.wtu_valid_n > 0i64 && in.ctrl.mean_wtu_consumed > 0.0 then 100.0 * (in.ctrl.mean_wtu_consumed - in.treat.mean_wtu_consumed) / in.ctrl.mean_wtu_consumed else 0.0 end
+  let no_hard: F5HardGuardrailOut = F5HardGuardrailOut { accept_drop_breach: false, accept_drop: 0.0, accept_p: 1.0, error_spike_breach: false, error_spike: 0.0 }
+  let no_win: F5PrimaryWinOut = F5PrimaryWinOut { won: false, metric_code: "", value: 0.0, p_value: 1.0 }
+  let base: F5LifecycleEvalOut = F5LifecycleEvalOut {
+    p_accept_rate: p_acc, p_gen1_accept_rate: p_gen1, p_cost_usd: p_cost, p_duration_ms: p_dur, p_wtu_consumed_est: p_wtu,
+    accept_delta_pp: acc_delta, gen1_accept_delta_pp: gen1_delta, error_delta_pp: err_delta,
+    cost_saved_pct: cost_saved, wtu_saved_pct: wtu_saved, duration_saved_pct: dur_saved, p95_duration_delta_pct: p95_delta,
+    bake_elapsed_hours: 0.0, action: "hold", to_state: in.state, to_pct: in.treatment_pct, stage_code: "inconclusive",
+    hard_guard: no_hard, soft_gen1_breach: false, soft_gen1_drop: 0.0, soft_cost_breach: false, soft_cost_inc_pct: 0.0, soft_p95_breach: false,
+    win: no_win, wtu_gate_arm: "", wtu_gate_ratio: 0.0
+  }
+
+  # 3. Hard guardrails (checked BEFORE cooldown).
+  let hg: F5HardGuardrailOut = f5_check_hard_guardrails(in.ctrl, in.treat, in.cfg)
+  if hg.accept_drop_breach || hg.error_spike_breach then
+    return F5LifecycleEvalOut { ..base, action: "kill", to_state: "killed", to_pct: 0i64, stage_code: "hard_guardrail", hard_guard: hg }
+  end
+
+  # 4. Baking / awaiting_graduation_approval.
+  let in_bake: Bool = in.state.eq("baking") || in.state.eq("awaiting_graduation_approval")
+  if in_bake && in.has_bake_stats then
+    let bhg: F5HardGuardrailOut = f5_check_hard_guardrails(in.ctrl, in.bake_treat, in.cfg)
+    if bhg.accept_drop_breach || bhg.error_spike_breach then
+      return F5LifecycleEvalOut { ..base, action: "kill", to_state: "killed", to_pct: 0i64, stage_code: "bake_hard_guardrail", hard_guard: bhg }
+    end
+    let elapsed_h: Float64 = if in.bake_started_at_ns > 0i64 && in.now_ns > in.bake_started_at_ns then ((in.now_ns - in.bake_started_at_ns) as Float64) / 3600000000000.0 else 0.0 end
+    let bbase: F5LifecycleEvalOut = F5LifecycleEvalOut { ..base, bake_elapsed_hours: elapsed_h }
+    if elapsed_h + eps < in.cfg.bake_hours || in.bake_treat.n < in.cfg.bake_min_trials then
+      return F5LifecycleEvalOut { ..bbase, stage_code: "baking_in_progress" }
+    end
+    if f5_is_wtu_primary_metric(in.primary_metric_lower) then
+      let tr_r: Float64 = f5_wtu_valid_ratio(in.bake_treat.n, in.bake_treat.wtu_valid_n)
+      if tr_r + eps < in.cfg.min_wtu_valid_ratio then
+        return F5LifecycleEvalOut { ..bbase, stage_code: "bake_wtu_blocked", wtu_gate_arm: "treatment", wtu_gate_ratio: tr_r }
+      end
+      if in.ctrl.n > 0i64 then
+        let cr_r: Float64 = f5_wtu_valid_ratio(in.ctrl.n, in.ctrl.wtu_valid_n)
+        if cr_r + eps < in.cfg.min_wtu_valid_ratio then
+          return F5LifecycleEvalOut { ..bbase, stage_code: "bake_wtu_blocked", wtu_gate_arm: "control", wtu_gate_ratio: cr_r }
+        end
+      end
+    end
+    let req_app: Bool = match in.cfg.require_approval_for_graduate
+      Some(v) -> v
+      None -> true
+    end
+    if req_app then
+      return F5LifecycleEvalOut { ..bbase, action: "await_graduation_approval", to_state: "awaiting_graduation_approval", to_pct: 100i64, stage_code: "bake_complete_awaiting_approval" }
+    else
+      return F5LifecycleEvalOut { ..bbase, action: "graduate", to_state: "graduated", to_pct: 100i64, stage_code: "bake_complete_auto_graduate" }
+    end
+  end
+
+  # 5. Cooldown hysteresis.
+  if in.last_transition_at_ns > 0i64 && (in.now_ns - in.last_transition_at_ns) < (in.cfg.cooldown_sec * 1000000000i64) then
+    return F5LifecycleEvalOut { ..base, stage_code: "cooldown_active" }
+  end
+
+  # 6. Soft guardrails.
+  if in.ctrl.n >= in.cfg.min_trials_per_arm && in.treat.n >= in.cfg.min_trials_per_arm then
+    let g1_drop: Float64 = in.ctrl.gen1_accept_rate - in.treat.gen1_accept_rate
+    let sg1: Bool = g1_drop + eps >= in.cfg.soft_gen1_drop_pp
+    let can_cost: Bool = in.ctrl.cost_valid_n >= in.cfg.min_trials_per_arm && in.treat.cost_valid_n >= in.cfg.min_trials_per_arm && in.ctrl.trimmed_mean_cost_usd > 0.0
+    let cost_inc: Float64 = if can_cost then 100.0 * (in.treat.trimmed_mean_cost_usd - in.ctrl.trimmed_mean_cost_usd) / in.ctrl.trimmed_mean_cost_usd else 0.0 end
+    let scost: Bool = can_cost && cost_inc + eps >= in.cfg.soft_cost_increase_pct
+    let sp95: Bool = in.ctrl.p95_duration_ms > 0.0 && p95_delta + eps >= in.cfg.soft_p95_duration_increase_pct
+    if sg1 || scost || sp95 then
+      let prev_r: Int64 = f5_prev_ramp_rung(in.cfg.ramp_steps, in.treatment_pct)
+      if prev_r == 0i64 then
+        return F5LifecycleEvalOut {
+          ..base, action: "roll_back", to_state: "rolled_back", to_pct: 0i64, stage_code: "soft_guardrail",
+          soft_gen1_breach: sg1, soft_gen1_drop: g1_drop, soft_cost_breach: scost, soft_cost_inc_pct: cost_inc, soft_p95_breach: sp95
+        }
+      else
+        return F5LifecycleEvalOut {
+          ..base, action: "ramp_down", to_state: "running", to_pct: prev_r, stage_code: "soft_guardrail",
+          soft_gen1_breach: sg1, soft_gen1_drop: g1_drop, soft_cost_breach: scost, soft_cost_inc_pct: cost_inc, soft_p95_breach: sp95
+        }
+      end
+    end
+  end
+
+  # 7. SRM block.
+  if in.srm_detected then
+    return F5LifecycleEvalOut { ..base, stage_code: "srm_detected" }
+  end
+
+  # 8. Require fresh enrollment before advancing.
+  let stage_sparse: Bool = in.treatment_pct > 0i64 && in.treatment_pct < 100i64 && (in.srm_control_n < in.cfg.min_trials_per_arm || in.srm_treatment_n < in.cfg.min_trials_per_arm)
+  if in.ctrl.n < in.cfg.min_trials_per_arm || in.treat.n < in.cfg.min_trials_per_arm || stage_sparse then
+    return F5LifecycleEvalOut { ..base, stage_code: "insufficient_samples" }
+  end
+
+  # 9. WTU valid ratio gate + promotion.
+  if f5_is_wtu_primary_metric(in.primary_metric_lower) then
+    let cr: Float64 = f5_wtu_valid_ratio(in.ctrl.n, in.ctrl.wtu_valid_n)
+    if cr + eps < in.cfg.min_wtu_valid_ratio then
+      return F5LifecycleEvalOut { ..base, stage_code: "wtu_blocked", wtu_gate_arm: "control", wtu_gate_ratio: cr }
+    end
+    let tr: Float64 = f5_wtu_valid_ratio(in.treat.n, in.treat.wtu_valid_n)
+    if tr + eps < in.cfg.min_wtu_valid_ratio then
+      return F5LifecycleEvalOut { ..base, stage_code: "wtu_blocked", wtu_gate_arm: "treatment", wtu_gate_ratio: tr }
+    end
+  end
+  let win: F5PrimaryWinOut = f5_check_primary_metric_win(in.primary_metric_lower, in.ctrl, in.treat, in.cfg, p_acc, p_gen1, p_cost, p_dur, p_wtu, acc_delta, gen1_delta, cost_saved, dur_saved, wtu_saved)
+  if win.won then
+    let next_r: Int64 = f5_next_ramp_rung(in.cfg.ramp_steps, in.treatment_pct)
+    if next_r >= 100i64 then
+      return F5LifecycleEvalOut { ..base, action: "start_bake", to_state: "baking", to_pct: 100i64, stage_code: "primary_win", win: win }
+    else
+      return F5LifecycleEvalOut { ..base, action: "ramp_up", to_state: "running", to_pct: next_r, stage_code: "primary_win", win: win }
+    end
+  end
+  base
+end
+
+# =============================================================================
+# Section 6: experiment_bandit.go - Context Binning, Reward & LinUCB Math
+# =============================================================================
+
+export record F5BanditContextData
+  cost_tier: Utf8<0, 32>
+  role: Utf8<0, 32>
+  bucket_headroom_bin: Utf8<0, 32>
+  hours_to_reset_bin: Utf8<0, 32>
+  ctx_bin: Utf8<0, 32>
+end
+
+export record F5BanditArmData
+  a_inv: Seq<Float64, 0, 441>
+  b: Seq<Float64, 0, 21>
+  theta: Seq<Float64, 0, 21>
+  sum_reward: Float64
+  mean_reward: Float64
+  count: Int64
+end
+
+export pure fn f5_normalize_bandit_algorithm(norm: Utf8<0, 32>) -> (Utf8<0, 16>, Bool)
+  if norm.eq("") || norm.eq("linucb") then
+    return ("linucb", true)
+  end
+  if norm.eq("thompson") then
+    return ("thompson", true)
+  end
+  ("", false)
+end
+
+export pure fn f5_bin_bandit_context(cost_tier_lower: Utf8<0, 32>, role_lower: Utf8<0, 32>, quota_pct: Float64, hours_to_reset: Float64, ctx_tokens: Int64) -> F5BanditContextData
+  let ct: Utf8<0, 32> = if cost_tier_lower.eq("trivial") then
+    "trivial"
+  else
+    if cost_tier_lower.eq("complex") then
+      "complex"
+    else
+      if cost_tier_lower.eq("critical") then "critical" else "standard" end
+    end
+  end
+  let rl: Utf8<0, 32> = if role_lower.eq("worker") then
+    "worker"
+  else
+    if role_lower.eq("verifier") then
+      "verifier"
+    else
+      if role_lower.eq("coordinator") then "coordinator" else "other" end
+    end
+  end
+  let hr: Utf8<0, 32> = if !is_finite(quota_pct) || quota_pct < 0.0 then
+    "40-75"
+  else
+    if quota_pct < 15.0 then
+      "0-15"
+    else
+      if quota_pct < 40.0 then
+        "15-40"
+      else
+        if quota_pct < 75.0 then "40-75" else "75-100" end
+      end
+    end
+  end
+  let ttr: Utf8<0, 32> = if !is_finite(hours_to_reset) || hours_to_reset < 0.0 then
+    "3-8h"
+  else
+    if hours_to_reset < 1.0 then
+      "0-1h"
+    else
+      if hours_to_reset < 3.0 then
+        "1-3h"
+      else
+        if hours_to_reset < 8.0 then "3-8h" else "8-20h" end
+      end
+    end
+  end
+  let cb: Utf8<0, 32> = if ctx_tokens < 16000i64 then
+    "0-16k"
+  else
+    if ctx_tokens < 48000i64 then
+      "16-48k"
+    else
+      if ctx_tokens < 96000i64 then "48-96k" else "96k+" end
+    end
+  end
+  F5BanditContextData { cost_tier: ct, role: rl, bucket_headroom_bin: hr, hours_to_reset_bin: ttr, ctx_bin: cb }
+end
+
+export pure fn f5_encode_bandit_context(b: F5BanditContextData) -> Seq<Float64, 0, 21>
+  let ct1: Float64 = if b.cost_tier.eq("trivial") then 1.0 else 0.0 end
+  let ct3: Float64 = if b.cost_tier.eq("complex") then 1.0 else 0.0 end
+  let ct4: Float64 = if b.cost_tier.eq("critical") then 1.0 else 0.0 end
+  let ct2: Float64 = if ct1 == 0.0 && ct3 == 0.0 && ct4 == 0.0 then 1.0 else 0.0 end
+  let r5: Float64 = if b.role.eq("worker") then 1.0 else 0.0 end
+  let r6: Float64 = if b.role.eq("verifier") then 1.0 else 0.0 end
+  let r7: Float64 = if b.role.eq("coordinator") then 1.0 else 0.0 end
+  let r8: Float64 = if r5 == 0.0 && r6 == 0.0 && r7 == 0.0 then 1.0 else 0.0 end
+  let h9: Float64 = if b.bucket_headroom_bin.eq("0-15") then 1.0 else 0.0 end
+  let h10: Float64 = if b.bucket_headroom_bin.eq("15-40") then 1.0 else 0.0 end
+  let h12: Float64 = if b.bucket_headroom_bin.eq("75-100") then 1.0 else 0.0 end
+  let h11: Float64 = if h9 == 0.0 && h10 == 0.0 && h12 == 0.0 then 1.0 else 0.0 end
+  let t13: Float64 = if b.hours_to_reset_bin.eq("0-1h") then 1.0 else 0.0 end
+  let t14: Float64 = if b.hours_to_reset_bin.eq("1-3h") then 1.0 else 0.0 end
+  let t16: Float64 = if b.hours_to_reset_bin.eq("8-20h") then 1.0 else 0.0 end
+  let t15: Float64 = if t13 == 0.0 && t14 == 0.0 && t16 == 0.0 then 1.0 else 0.0 end
+  let c18: Float64 = if b.ctx_bin.eq("16-48k") then 1.0 else 0.0 end
+  let c19: Float64 = if b.ctx_bin.eq("48-96k") then 1.0 else 0.0 end
+  let c20: Float64 = if b.ctx_bin.eq("96k+") then 1.0 else 0.0 end
+  let c17: Float64 = if c18 == 0.0 && c19 == 0.0 && c20 == 0.0 then 1.0 else 0.0 end
+  [1.0, ct1, ct2, ct3, ct4, r5, r6, r7, r8, h9, h10, h11, h12, t13, t14, t15, t16, c17, c18, c19, c20]
+end
+
+export pure fn f5_clamp_bandit_reward(r: Float64) -> Float64
+  if is_nan(r) then
+    return 0.0
+  end
+  if r < -2.0 then
+    return -2.0
+  end
+  if r > 1.0 then
+    return 1.0
+  end
+  r
+end
+
+export pure fn f5_compute_bandit_reward(accepted: Bool, wtu_est: Float64, cost_valid: Bool, cost_usd: Float64, duration_ms: Int64, error_count: Int64) -> Float64
+  let acc_f: Float64 = if accepted then 1.0 else 0.0 end
+  let wtu_norm: Float64 = if wtu_est > 0.0 && is_finite(wtu_est) then
+    min_f64(2.0, wtu_est / 1000000.0)
+  else
+    if cost_valid && cost_usd > 0.0 && is_finite(cost_usd) then min_f64(2.0, cost_usd / 0.50) else 0.0 end
+  end
+  let dur_norm: Float64 = if duration_ms > 0i64 then min_f64(2.0, (duration_ms as Float64) / 120000.0) else 0.0 end
+  let err_f: Float64 = if error_count > 0i64 then 1.0 else 0.0 end
+  f5_clamp_bandit_reward(acc_f - 0.25 * wtu_norm - 0.10 * dur_norm - 0.50 * err_f)
+end
+
+pure fn seq_append_f64_441(xs: Seq<Float64, 0, 441>, v: Float64) -> Seq<Float64, 0, 441>
+  let r: Result<Seq<Float64, 0, 441>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn seq_append_f64_21(xs: Seq<Float64, 0, 21>, v: Float64) -> Seq<Float64, 0, 21>
+  let r: Result<Seq<Float64, 0, 21>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+export pure fn f5_new_bandit_arm_state(lambda_in: Float64) -> F5BanditArmData
+  let lam: Float64 = f5_norm_pos_f64(lambda_in, 1.0)
+  let inv_lam: Float64 = 1.0 / lam
+  let a_inv: Seq<Float64, 0, 441> = repeat max_iters 450 with acc: Seq<Float64, 0, 441> = [], idx: Int64 = 0i64
+    if idx >= 441i64 then
+      break acc
+    end
+    let r: Int64 = idx / 21i64
+    let c: Int64 = idx % 21i64
+    let v: Float64 = if r == c then inv_lam else 0.0 end
+    continue(seq_append_f64_441(acc, v), idx + 1i64)
+  end
+  let z21: Seq<Float64, 0, 21> = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+  F5BanditArmData { a_inv: a_inv, b: z21, theta: z21, sum_reward: 0.0, mean_reward: 0.0, count: 0i64 }
+end
+
+export pure fn f5_bandit_recompute_theta(a_inv: Seq<Float64, 0, 441>, b: Seq<Float64, 0, 21>) -> Seq<Float64, 0, 21>
+  repeat max_iters 24 with out: Seq<Float64, 0, 21> = [], i: Int64 = 0i64
+    if i >= 21i64 then
+      break out
+    end
+    let row_off: Int64 = i * 21i64
+    let sum: Float64 = repeat max_iters 24 with s: Float64 = 0.0, j: Int64 = 0i64
+      if j >= 21i64 then
+        break s
+      end
+      let aij: Float64 = a_inv.get((row_off + j) as UInt64).unwrap_or(0.0)
+      let bj: Float64 = b.get(j as UInt64).unwrap_or(0.0)
+      continue(s + aij * bj, j + 1i64)
+    end
+    continue(seq_append_f64_21(out, sum), i + 1i64)
+  end
+end
+
+export pure fn f5_bandit_update_sherman_morrison(arm: F5BanditArmData, x: Seq<Float64, 0, 21>, reward: Float64, recompute: Bool) -> F5BanditArmData
+  let v_quad: (Seq<Float64, 0, 21>, Float64) = repeat max_iters 24 with v: Seq<Float64, 0, 21> = [], quad: Float64 = 0.0, i: Int64 = 0i64
+    if i >= 21i64 then
+      break (v, quad)
+    end
+    let row_off: Int64 = i * 21i64
+    let sum: Float64 = repeat max_iters 24 with s: Float64 = 0.0, j: Int64 = 0i64
+      if j >= 21i64 then
+        break s
+      end
+      let xj: Float64 = x.get(j as UInt64).unwrap_or(0.0)
+      let add: Float64 = if xj != 0.0 then arm.a_inv.get((row_off + j) as UInt64).unwrap_or(0.0) * xj else 0.0 end
+      continue(s + add, j + 1i64)
+    end
+    let xi: Float64 = x.get(i as UInt64).unwrap_or(0.0)
+    continue(seq_append_f64_21(v, sum), quad + xi * sum, i + 1i64)
+  end
+  let v: Seq<Float64, 0, 21> = v_quad.0
+  let raw_denom: Float64 = 1.0 + v_quad.1
+  let denom: Float64 = if raw_denom < 0.000000001 then 0.000000001 else raw_denom end
+  let inv_denom: Float64 = 1.0 / denom
+  let next_a: Seq<Float64, 0, 441> = repeat max_iters 450 with acc: Seq<Float64, 0, 441> = [], idx: Int64 = 0i64
+    if idx >= 441i64 then
+      break acc
+    end
+    let r: Int64 = idx / 21i64
+    let c: Int64 = idx % 21i64
+    let lo: Int64 = if r <= c then r else c end
+    let hi: Int64 = if r <= c then c else r end
+    let base_v: Float64 = arm.a_inv.get((lo * 21i64 + hi) as UInt64).unwrap_or(0.0)
+    let vlo: Float64 = v.get(lo as UInt64).unwrap_or(0.0) * inv_denom
+    let vhi: Float64 = v.get(hi as UInt64).unwrap_or(0.0)
+    continue(seq_append_f64_441(acc, base_v - vlo * vhi), idx + 1i64)
+  end
+  let next_b: Seq<Float64, 0, 21> = repeat max_iters 24 with acc: Seq<Float64, 0, 21> = [], i: Int64 = 0i64
+    if i >= 21i64 then
+      break acc
+    end
+    let bi: Float64 = arm.b.get(i as UInt64).unwrap_or(0.0)
+    let xi: Float64 = x.get(i as UInt64).unwrap_or(0.0)
+    let nb: Float64 = if xi != 0.0 then bi + reward * xi else bi end
+    continue(seq_append_f64_21(acc, nb), i + 1i64)
+  end
+  let next_cnt: Int64 = arm.count + 1i64
+  let next_sum: Float64 = arm.sum_reward + reward
+  let next_theta: Seq<Float64, 0, 21> = if recompute then f5_bandit_recompute_theta(next_a, next_b) else arm.theta end
+  F5BanditArmData {
+    a_inv: next_a, b: next_b, theta: next_theta,
+    sum_reward: next_sum, mean_reward: next_sum / (next_cnt as Float64), count: next_cnt
+  }
+end
+
+export pure fn f5_bandit_mean_and_std(a_inv: Seq<Float64, 0, 441>, theta: Seq<Float64, 0, 21>, x: Seq<Float64, 0, 21>) -> (Float64, Float64)
+  let mq: (Float64, Float64) = repeat max_iters 24 with mean: Float64 = 0.0, quad: Float64 = 0.0, i: Int64 = 0i64
+    if i >= 21i64 then
+      break (mean, quad)
+    end
+    let xi: Float64 = x.get(i as UInt64).unwrap_or(0.0)
+    let dm: Float64 = if xi == 0.0 then 0.0 else theta.get(i as UInt64).unwrap_or(0.0) * xi end
+    let dq: Float64 = if xi == 0.0 then
+      0.0
+    else
+      let row_off: Int64 = i * 21i64
+      let rdot: Float64 = repeat max_iters 24 with s: Float64 = 0.0, j: Int64 = 0i64
+        if j >= 21i64 then
+          break s
+        end
+        let xj: Float64 = x.get(j as UInt64).unwrap_or(0.0)
+        let add: Float64 = if xj != 0.0 then a_inv.get((row_off + j) as UInt64).unwrap_or(0.0) * xj else 0.0 end
+        continue(s + add, j + 1i64)
+      end
+      xi * rdot
+    end
+    continue(mean + dm, quad + dq, i + 1i64)
+  end
+  let q: Float64 = if mq.1 < 0.0 || is_nan(mq.1) then 0.0 else mq.1 end
+  (mq.0, f5_sqrt_f64(q))
+end
+
+export pure fn f5_validate_bandit_arm_state(a_inv: Seq<Float64, 0, 441>, b: Seq<Float64, 0, 21>, theta: Seq<Float64, 0, 21>, count: Int64) -> Utf8<0, 64>
+  if a_inv.len() != 441u64 then
+    return "bad_a_inv_len"
+  end
+  if b.len() != 21u64 then
+    return "bad_b_len"
+  end
+  if theta.len() != 21u64 then
+    return "bad_theta_len"
+  end
+  if count < 0i64 then
+    return "negative_count"
+  end
+  let bad_a: Bool = fold a_inv init false max_steps 441 |acc, v, idx|
+    if !is_finite(v) then fold_break(true) else fold_continue(acc) end
+  end
+  if bad_a then
+    return "non_finite_a_inv"
+  end
+  let bad_b: Bool = fold b init false max_steps 21 |acc, v, idx|
+    if !is_finite(v) then fold_break(true) else fold_continue(acc) end
+  end
+  if bad_b then
+    return "non_finite_b"
+  end
+  let bad_t: Bool = fold theta init false max_steps 21 |acc, v, idx|
+    if !is_finite(v) then fold_break(true) else fold_continue(acc) end
+  end
+  if bad_t then
+    return "non_finite_theta"
+  end
+  ""
+end
+
+# =============================================================================
+# Section 7: hedge.go - Probability Validation & Best-Take Scoring
+# =============================================================================
+
+export record F5HedgeChoiceEntry
+  key_raw: Utf8<0, 128>
+  key_lower: Utf8<0, 128>
+  take_idx: Int64
+  prob: Float64
+end
+
+export record F5HedgeScoreOut
+  ok: Bool
+  err_code: Utf8<0, 64>
+  err_key: Utf8<0, 128>
+  err_val: Float64
+  take_probs: Seq<Float64, 0, 64>
+  none_prob: Float64
+  best_index: Int64
+  best_is_none: Bool
+end
+
+export pure fn f5_is_valid_unit_prob(v: Float64) -> Bool
+  is_finite(v) && v >= 0.0 && v <= 1.0
+end
+
+export pure fn f5_is_none_option_key(norm: Utf8<0, 128>) -> Bool
+  norm.eq("none_of_the_above") || norm.eq("none_of_above") || norm.eq("none")
+end
+
+pure fn seq_append_f64_64(xs: Seq<Float64, 0, 64>, v: Float64) -> Seq<Float64, 0, 64>
+  let r: Result<Seq<Float64, 0, 64>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+export pure fn f5_score_hedge_round(
+  take_count: Int64,
+  sound_probs: Seq<Float64, 0, 64>,
+  entries: Seq<F5HedgeChoiceEntry, 0, 128>,
+  explicit_none: Option<Float64>,
+  raw_choice_lower: Utf8<0, 128>
+) -> F5HedgeScoreOut
+  let fail: F5HedgeScoreOut = F5HedgeScoreOut { ok: false, err_code: "", err_key: "", err_val: 0.0, take_probs: [], none_prob: 0.0, best_index: -1i64, best_is_none: false }
+  let bad_entry: (Bool, Utf8<0, 128>, Float64) = fold entries init (false, "", 0.0) max_steps 128 |acc, e, idx|
+    if !f5_is_valid_unit_prob(e.prob) then fold_break((true, e.key_raw, e.prob)) else fold_continue(acc) end
+  end
+  if bad_entry.0 then
+    return F5HedgeScoreOut { ..fail, err_code: "bad_prob", err_key: bad_entry.1, err_val: bad_entry.2 }
+  end
+  let init_t: (Seq<Float64, 0, 64>, Float64, Int64) = ([], 0.0, 0i64)
+  let built: (Seq<Float64, 0, 64>, Float64, Int64) = repeat max_iters 70 with acc: (Seq<Float64, 0, 64>, Float64, Int64) = init_t, i: Int64 = 0i64
+    if i >= take_count then
+      break acc
+    end
+    let found: (Bool, Float64) = fold entries init (false, 0.0) max_steps 128 |fa, e, idx|
+      if e.take_idx == i then fold_break((true, e.prob)) else fold_continue(fa) end
+    end
+    let next_tp: Seq<Float64, 0, 64> = seq_append_f64_64(acc.0, found.1)
+    let next_sum: Float64 = acc.1 + (if found.0 then found.1 else 0.0 end)
+    let next_cnt: Int64 = acc.2 + (if found.0 then 1i64 else 0i64 end)
+    continue((next_tp, next_sum, next_cnt), i + 1i64)
+  end
+  let take_probs: Seq<Float64, 0, 64> = built.0
+  let sum_known: Float64 = built.1
+  let found_known: Int64 = built.2
+  if found_known == 0i64 && !is_some(explicit_none) then
+    return F5HedgeScoreOut { ..fail, err_code: "missing_take_or_none" }
+  end
+  let none_prob: Float64 = match explicit_none
+    Some(en) -> en
+    None -> max_f64(0.0, 1.0 - sum_known)
+  end
+  let best: (Int64, Float64) = fold take_probs init (0i64, -1.0) max_steps 64 |acc, p, idx|
+    let i: Int64 = idx as Int64
+    let cur_sp: Float64 = sound_probs.get(i as UInt64).unwrap_or(0.0)
+    let best_sp: Float64 = sound_probs.get(acc.0 as UInt64).unwrap_or(0.0)
+    if p > acc.1 || (p == acc.1 && cur_sp > best_sp) then
+      fold_continue((i, p))
+    else
+      fold_continue(acc)
+    end
+  end
+  let best_is_none: Bool = none_prob > best.1 || f5_is_none_option_key(raw_choice_lower)
+  let best_index: Int64 = if best_is_none then -1i64 else best.0 end
+  F5HedgeScoreOut {
+    ok: true, err_code: "", err_key: "", err_val: 0.0,
+    take_probs: take_probs, none_prob: none_prob, best_index: best_index, best_is_none: best_is_none
+  }
+end
+
+# =============================================================================
+# Section 8: P7 Properties & Scenarios
+# =============================================================================
+
+export pure fn f5_prop_clamp_pct_bounds(v: Int64) -> Bool
+  let c: Int64 = f5_clamp_experiment_pct(v)
+  c >= 0i64 && c <= 100i64
+end
+
+export pure fn f5_prop_srm_balanced_zero(n_half: Int64) -> Bool
+  let n: Int64 = if n_half <= 0i64 then 10i64 else n_half end
+  let r: F5SRMResultOut = f5_check_srm(n, n, 50i64, 0.001)
+  r.checked && !r.detected && abs(r.chi2) < 0.000000001 && abs(r.p_value - 1.0) < 0.000000001
+end
+
+export pure fn f5_scenario_decisions_smoke(tick: Int64) -> Bool
+  let erfc0: Bool = abs(f5_erfc_f64(0.0) - 1.0) < 0.000000000001
+  let erfc1: Bool = abs(f5_erfc_f64(1.0) - 0.15729920705028513) < 0.000000000001
+  let erfc3: Bool = abs(f5_erfc_f64(3.0) - 0.00002209049699858544) < 0.000000000001
+  let srm: F5SRMResultOut = f5_check_srm(900i64, 100i64, 10i64, 0.001)
+  let srm_ok: Bool = srm.checked && !srm.detected && abs(srm.chi2) < 0.000000001
+  let msprt: Float64 = f5_msprt_proportion(100i64, 90i64, 100i64, 50i64, 0.01)
+  let msprt_ok: Bool = msprt >= 0.0 && msprt < 0.001
+  let arm: F5BanditArmData = f5_new_bandit_arm_state(1.0)
+  let x: Seq<Float64, 0, 21> = f5_encode_bandit_context(f5_bin_bandit_context("standard", "worker", 50.0, 4.0, 20000i64))
+  let arm2: F5BanditArmData = f5_bandit_update_sherman_morrison(arm, x, 0.8, true)
+  let ms: (Float64, Float64) = f5_bandit_mean_and_std(arm2.a_inv, arm2.theta, x)
+  let band_ok: Bool = arm2.count == 1i64 && ms.0 > 0.0 && ms.1 > 0.0
+  let p_ok: Bool = f5_predictions_match("allow", None<Bool>, "allow", None<Bool>) && !f5_predictions_match("allow", None<Bool>, "prune", None<Bool>)
+  let cv: (Utf8<0, 32>, Int64) = f5_summarize_compact_cohort_verdict(["INSUFFICIENT_DATA", "TOSS", "TOSS"])
+  let cv_ok: Bool = cv.0.eq("TOSS") && cv.1 == 1i64
+  let hs: F5HedgeScoreOut = f5_score_hedge_round(
+    2i64,
+    [0.8, 0.7],
+    [
+      F5HedgeChoiceEntry { key_raw: "take_0", key_lower: "take_0", take_idx: 0i64, prob: 0.2 },
+      F5HedgeChoiceEntry { key_raw: "take_1", key_lower: "take_1", take_idx: 1i64, prob: 0.1 },
+      F5HedgeChoiceEntry { key_raw: "none_of_the_above", key_lower: "none_of_the_above", take_idx: -1i64, prob: 0.7 }
+    ],
+    Some(0.7),
+    ""
+  )
+  let hs_ok: Bool = hs.ok && hs.best_is_none && hs.best_index == -1i64
+  let t_ok: Bool = tick >= 0i64
+  erfc0 && erfc1 && erfc3 && srm_ok && msprt_ok && band_ok && p_ok && cv_ok && hs_ok && t_ok
+end
+
+# =============================================================================
+# Section 9: Scorecard Chunk Merger
+# =============================================================================
+
+pure fn seq_append_ece10(xs: Seq<F5ECEBinOut, 0, 10>, v: F5ECEBinOut) -> Seq<F5ECEBinOut, 0, 10>
+  let r: Result<Seq<F5ECEBinOut, 0, 10>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+export pure fn f5_merge_scorecard_chunks(chunks: Seq<F5ScoreSummaryOut, 0, 256>) -> F5ScoreSummaryOut
+  let z: F5ScoreSummaryOut = f5_summarize_evaluations([], 0.80, false, false)
+  if chunks.len() == 0u64 then
+    return z
+  end
+  let m: F5ScoreSummaryOut = fold chunks init z max_steps 256 |a, c, idx|
+    fold_continue(F5ScoreSummaryOut {
+      ..a,
+      n: a.n + c.n, error_count: a.error_count + c.error_count, blocked_count: a.blocked_count + c.blocked_count,
+      matched_baseline_count: a.matched_baseline_count + c.matched_baseline_count, agreement_count: a.agreement_count + c.agreement_count,
+      matched_outcome_count: a.matched_outcome_count + c.matched_outcome_count, outcome_correct_count: a.outcome_correct_count + c.outcome_correct_count,
+      hi_conf_count: a.hi_conf_count + c.hi_conf_count, hi_conf_correct_count: a.hi_conf_correct_count + c.hi_conf_correct_count,
+      false_accept_count: a.false_accept_count + c.false_accept_count, false_deny_count: a.false_deny_count + c.false_deny_count,
+      actual_pos: a.actual_pos + c.actual_pos, actual_neg: a.actual_neg + c.actual_neg,
+      calib_count: a.calib_count + c.calib_count, brier_sum: a.brier_sum + c.brier_sum
+    })
+  end
+  if m.n == 0i64 then
+    return m
+  end
+  let err_r: Float64 = (m.error_count as Float64) / (m.n as Float64)
+  let agr_pct: Float64 = if m.matched_baseline_count > 0i64 then 100.0 * (m.agreement_count as Float64) / (m.matched_baseline_count as Float64) else 0.0 end
+  let acc_pct: Float64 = if m.matched_outcome_count > 0i64 then 100.0 * (m.outcome_correct_count as Float64) / (m.matched_outcome_count as Float64) else 0.0 end
+  let hi_p: Float64 = if m.hi_conf_count > 0i64 then (m.hi_conf_correct_count as Float64) / (m.hi_conf_count as Float64) else 0.0 end
+  let fa_r: Float64 = if m.actual_neg > 0i64 then (m.false_accept_count as Float64) / (m.actual_neg as Float64) else 0.0 end
+  let fd_r: Float64 = if m.actual_pos > 0i64 then (m.false_deny_count as Float64) / (m.actual_pos as Float64) else 0.0 end
+  let brier: Float64 = if m.calib_count > 0i64 then m.brier_sum / (m.calib_count as Float64) else 0.0 end
+  let ece_res: (Seq<F5ECEBinOut, 0, 10>, Float64) = if m.calib_count > 0i64 then
+    repeat max_iters 12 with bins: Seq<F5ECEBinOut, 0, 10> = [], ece_acc: Float64 = 0.0, bi: Int64 = 0i64
+      if bi >= 10i64 then
+        break (bins, ece_acc)
+      end
+      let agg: (Int64, Float64, Float64) = fold chunks init (0i64, 0.0, 0.0) max_steps 256 |ba, ch, cidx|
+        let inner: (Int64, Float64, Float64) = fold ch.ece_bins init ba max_steps 10 |bb, eb, eidx|
+          if eb.bin_index == bi then
+            let cnt_f: Float64 = eb.count as Float64
+            fold_continue((bb.0 + eb.count, bb.1 + eb.avg_confidence * cnt_f, bb.2 + eb.accuracy * cnt_f))
+          else
+            fold_continue(bb)
+          end
+        end
+        fold_continue(inner)
+      end
+      let avg_c: Float64 = if agg.0 > 0i64 then agg.1 / (agg.0 as Float64) else 0.0 end
+      let avg_a: Float64 = if agg.0 > 0i64 then agg.2 / (agg.0 as Float64) else 0.0 end
+      let d_ece: Float64 = if agg.0 > 0i64 then ((agg.0 as Float64) / (m.calib_count as Float64)) * abs(avg_a - avg_c) else 0.0 end
+      let b_out: F5ECEBinOut = F5ECEBinOut { bin_index: bi, lower: (bi as Float64) * 0.1, upper: ((bi + 1i64) as Float64) * 0.1, count: agg.0, avg_confidence: avg_c, accuracy: avg_a }
+      continue(seq_append_ece10(bins, b_out), ece_acc + d_ece, bi + 1i64)
+    end
+  else
+    ([], 0.0)
+  end
+  F5ScoreSummaryOut {
+    ..m,
+    error_rate: err_r, error_rate_pct: err_r * 100.0,
+    agreement_pct: agr_pct, outcome_accuracy_pct: acc_pct,
+    precision_hi_conf: hi_p, precision_hi_conf_pct: hi_p * 100.0,
+    false_accept_rate: fa_r, false_deny_rate: fd_r,
+    brier: brier, ece: ece_res.1, ece_bins: ece_res.0
+  }
+end
+
+# =============================================================================
+# Section 10: scheduled_wakes.go - Cron Parser & Wake Classifiers
+# =============================================================================
+
+export pure fn f5_is_valid_wake_trigger_kind(norm: Utf8<0, 64>) -> Bool
+  norm.eq("once_at") || norm.eq("cron") || norm.eq("on_quota_reset")
+end
+
+export pure fn f5_is_valid_wake_action_kind(norm: Utf8<0, 64>) -> Bool
+  norm.eq("wake_member") || norm.eq("evaluate_and_retrain") || norm.eq("evaluate_retrain_and_wake")
+end
+
+export pure fn f5_cron_day_match(dom_mask: UInt64, dow_mask: UInt64, dom_wild: Bool, dow_wild: Bool, day: Int64, weekday: Int64) -> Bool
+  let dom_ok: Bool = (dom_mask & (1u64 << (day as UInt64))) != 0u64
+  let dow_ok: Bool = (dow_mask & (1u64 << (weekday as UInt64))) != 0u64
+  if dom_wild && dow_wild then
+    return true
+  end
+  if dom_wild then
+    return dow_ok
+  end
+  if dow_wild then
+    return dom_ok
+  end
+  dom_ok || dow_ok
+end
+
+pure fn parse_nonneg_dec_u8(s: Utf8<0, 256>) -> (Bool, Int64)
+  let n: UInt64 = s.byte_len()
+  if n == 0u64 || n > 12u64 then
+    return (false, 0i64)
+  end
+  repeat max_iters 16 with ok: Bool = true, acc: Int64 = 0i64, i: UInt64 = 0u64
+    if !ok || i >= n then
+      break (ok, acc)
+    end
+    let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+    if b < 48u8 || b > 57u8 then
+      break (false, 0i64)
+    end
+    continue(true, acc * 10i64 + ((b - 48u8) as Int64), i + 1u64)
+  end
+end
+
+export record F5CronFieldOut
+  ok: Bool
+  mask: UInt64
+  err_msg: Utf8<0, 128>
+end
+
+export record F5CronExprOut
+  ok: Bool
+  min_mask: UInt64
+  hour_mask: UInt64
+  dom_mask: UInt64
+  month_mask: UInt64
+  dow_mask: UInt64
+  dom_wild: Bool
+  dow_wild: Bool
+  err_msg: Utf8<0, 128>
+end
+
+export pure fn f5_parse_cron_field(raw: Utf8<0, 256>, min_val: Int64, max_val: Int64, wrap_seven: Bool) -> F5CronFieldOut
+  if raw.eq("") then
+    return F5CronFieldOut { ok: false, mask: 0u64, err_msg: "empty cron field" }
+  end
+  let parts: Seq<Utf8<0, 256>, 0, 257> = raw.split(",")
+  let res: (Bool, UInt64, Utf8<0, 128>) = fold parts init (true, 0u64, "") max_steps 257 |acc, part, idx|
+    if !acc.0 then
+      fold_continue(acc)
+    else
+      if part.eq("") then
+        fold_continue((false, 0u64, "empty list item"))
+      else
+        let slash_parts: Seq<Utf8<0, 256>, 0, 257> = part.split("/")
+        let slen: UInt64 = slash_parts.len()
+        if slen > 2u64 then
+          fold_continue((false, 0u64, "multiple '/' in cron item"))
+        else
+          let base: Utf8<0, 256> = slash_parts.get(0u64).unwrap_or("")
+          let has_step: Bool = slen == 2u64
+          let step_res: (Bool, Int64) = if has_step then parse_nonneg_dec_u8(slash_parts.get(1u64).unwrap_or("")) else (true, 1i64) end
+          if !step_res.0 || step_res.1 <= 0i64 then
+            fold_continue((false, 0u64, "invalid step in cron item"))
+          else
+            let step: Int64 = step_res.1
+            let rng: (Bool, Int64, Int64, Utf8<0, 128>) = if base.eq("*") then
+              (true, min_val, max_val, "")
+            else
+              let dash_parts: Seq<Utf8<0, 256>, 0, 257> = base.split("-")
+              let dlen: UInt64 = dash_parts.len()
+              if dlen > 2u64 then
+                (false, 0i64, 0i64, "invalid range in cron item")
+              else
+                if dlen == 2u64 then
+                  let pa: (Bool, Int64) = parse_nonneg_dec_u8(dash_parts.get(0u64).unwrap_or(""))
+                  let pb: (Bool, Int64) = parse_nonneg_dec_u8(dash_parts.get(1u64).unwrap_or(""))
+                  if !pa.0 || !pb.0 then
+                    (false, 0i64, 0i64, "non-numeric range in cron item")
+                  else
+                    if pa.1 < min_val || pa.1 > max_val || pb.1 < min_val || pb.1 > max_val || pa.1 > pb.1 then
+                      (false, 0i64, 0i64, "range out of bounds")
+                    else
+                      (true, pa.1, pb.1, "")
+                    end
+                  end
+                else
+                  let pv: (Bool, Int64) = parse_nonneg_dec_u8(base)
+                  if !pv.0 then
+                    (false, 0i64, 0i64, "non-numeric value in cron item")
+                  else
+                    if pv.1 < min_val || pv.1 > max_val then
+                      (false, 0i64, 0i64, "value out of bounds")
+                    else
+                      (true, pv.1, if has_step then max_val else pv.1 end, "")
+                    end
+                  end
+                end
+              end
+            end
+            if !rng.0 then
+              fold_continue((false, 0u64, rng.3))
+            else
+              let next_mask: UInt64 = repeat max_iters 64 with m: UInt64 = acc.1, v: Int64 = rng.1
+                if v > rng.2 then
+                  break m
+                end
+                let bit: Int64 = if wrap_seven && v == 7i64 then 0i64 else v end
+                continue(m | (1u64 << (bit as UInt64)), v + step)
+              end
+              fold_continue((true, next_mask, ""))
+            end
+          end
+        end
+      end
+    end
+  end
+  if !res.0 then
+    return F5CronFieldOut { ok: false, mask: 0u64, err_msg: res.2 }
+  end
+  if res.1 == 0u64 then
+    return F5CronFieldOut { ok: false, mask: 0u64, err_msg: "cron field matches no values" }
+  end
+  F5CronFieldOut { ok: true, mask: res.1, err_msg: "" }
+end
+
+export pure fn f5_parse_cron_expr(f0: Utf8<0, 256>, f1: Utf8<0, 256>, f2: Utf8<0, 256>, f3: Utf8<0, 256>, f4: Utf8<0, 256>) -> F5CronExprOut
+  let fail: F5CronExprOut = F5CronExprOut { ok: false, min_mask: 0u64, hour_mask: 0u64, dom_mask: 0u64, month_mask: 0u64, dow_mask: 0u64, dom_wild: false, dow_wild: false, err_msg: "" }
+  let m0: F5CronFieldOut = f5_parse_cron_field(f0, 0i64, 59i64, false)
+  if !m0.ok then
+    return F5CronExprOut { ..fail, err_msg: m0.err_msg }
+  end
+  let m1: F5CronFieldOut = f5_parse_cron_field(f1, 0i64, 23i64, false)
+  if !m1.ok then
+    return F5CronExprOut { ..fail, err_msg: m1.err_msg }
+  end
+  let m2: F5CronFieldOut = f5_parse_cron_field(f2, 1i64, 31i64, false)
+  if !m2.ok then
+    return F5CronExprOut { ..fail, err_msg: m2.err_msg }
+  end
+  let m3: F5CronFieldOut = f5_parse_cron_field(f3, 1i64, 12i64, false)
+  if !m3.ok then
+    return F5CronExprOut { ..fail, err_msg: m3.err_msg }
+  end
+  let m4: F5CronFieldOut = f5_parse_cron_field(f4, 0i64, 7i64, true)
+  if !m4.ok then
+    return F5CronExprOut { ..fail, err_msg: m4.err_msg }
+  end
+  F5CronExprOut {
+    ok: true, min_mask: m0.mask, hour_mask: m1.mask, dom_mask: m2.mask, month_mask: m3.mask, dow_mask: m4.mask,
+    dom_wild: f2.eq("*"), dow_wild: f4.eq("*"), err_msg: ""
+  }
+end
+
+# =============================================================================
+# Section 11: types.go - Sanitizers & Defaults
+# =============================================================================
+
+export pure fn f5_default_scorecard_thresholds() -> F5ScorecardThresholds
+  F5ScorecardThresholds {
+    min_samples: 10i64, max_error_rate_for_keep: 0.05, max_error_rate_for_tune: 0.25,
+    min_accuracy_for_keep: 85.0, min_accuracy_for_toss: 55.0, min_hi_conf_prec_keep: 0.90,
+    max_brier_for_keep: 0.15, max_brier_for_toss: 0.35, max_ece_for_keep: 0.08,
+    max_false_accept_keep: 0.10, max_false_accept_toss: 0.30, max_p95_latency_ms_toss: 5000.0
+  }
+end
+
+pure fn is_safe_qid_byte(c: UInt8) -> Bool
+  (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8
+end
+
+pure fn is_safe_opt_byte(c: UInt8) -> Bool
+  is_safe_qid_byte(c) || c == 46u8 || c == 58u8
+end
+
+pure fn cat_u64(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Utf8<0, 64>
+  let r: Result<Utf8<0, 64>, Unit> = a.concat(b)
+  match r Ok(out) -> out Err(_) -> a end
+end
+
+pure fn cat_u128(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Utf8<0, 128>
+  let r: Result<Utf8<0, 128>, Unit> = a.concat(b)
+  match r Ok(out) -> out Err(_) -> a end
+end
+
+pure fn bslice_u256_1(s: Utf8<0, 256>, i: UInt64) -> Utf8<0, 64>
+  let r: Result<Utf8<0, 64>, Unit> = s.byte_slice(i, i + 1u64)
+  match r Ok(out) -> out Err(_) -> "_" end
+end
+
+pure fn bslice_u512_1(s: Utf8<0, 512>, i: UInt64) -> Utf8<0, 128>
+  let r: Result<Utf8<0, 128>, Unit> = s.byte_slice(i, i + 1u64)
+  match r Ok(out) -> out Err(_) -> "_" end
+end
+
+pure fn bslice_u128(s: Utf8<0, 128>, n: UInt64) -> Utf8<0, 128>
+  let r: Result<Utf8<0, 128>, Unit> = s.byte_slice(0u64, n)
+  match r Ok(out) -> out Err(_) -> s end
+end
+
+export pure fn f5_sanitize_question_id(trimmed: Utf8<0, 256>) -> Utf8<0, 64>
+  let n: UInt64 = trimmed.byte_len()
+  let lim: UInt64 = if n < 64u64 then n else 64u64 end
+  let out: Utf8<0, 64> = repeat max_iters 68 with acc: Utf8<0, 64> = "", i: UInt64 = 0u64
+    if i >= lim then
+      break acc
+    end
+    let c: UInt8 = trimmed.byte_at(i).unwrap_or(0u8)
+    let ch: Utf8<0, 64> = if is_safe_qid_byte(c) then bslice_u256_1(trimmed, i) else "_" end
+    continue(cat_u64(acc, ch), i + 1u64)
+  end
+  if out.eq("") then "q" else out end
+end
+
+export pure fn f5_sanitize_option_id(trimmed: Utf8<0, 512>) -> Utf8<0, 128>
+  let n: UInt64 = trimmed.byte_len()
+  if n == 0u64 then
+    return "opt"
+  end
+  let out: Utf8<0, 128> = repeat max_iters 516 with acc: Utf8<0, 128> = "", i: UInt64 = 0u64
+    if i >= n || acc.byte_len() >= 128u64 then
+      break acc
+    end
+    let c: UInt8 = trimmed.byte_at(i).unwrap_or(0u8)
+    let ch: Utf8<0, 128> = if is_safe_opt_byte(c) then bslice_u512_1(trimmed, i) else if c < 128u8 then "_" else "" end end
+    continue(cat_u128(acc, ch), i + 1u64)
+  end
+  if out.eq("") then "opt" else out end
+end
+
+pure fn digit_utf8(d: Int64) -> Utf8<0, 128>
+  if d == 0i64 then "0" else if d == 1i64 then "1" else if d == 2i64 then "2" else if d == 3i64 then "3" else if d == 4i64 then "4" else if d == 5i64 then "5" else if d == 6i64 then "6" else if d == 7i64 then "7" else if d == 8i64 then "8" else "9" end end end end end end end end end
+end
+
+pure fn suffix_tag_u128(n: Int64) -> Utf8<0, 128>
+  if n < 10i64 then
+    cat_u128("_", digit_utf8(n))
+  else
+    cat_u128(cat_u128("_", digit_utf8(n / 10i64)), digit_utf8(n % 10i64))
+  end
+end
+
+pure fn set_add_opt128(s: Set<Utf8<0, 128>, 128>, v: Utf8<0, 128>) -> Set<Utf8<0, 128>, 128>
+  let r: Result<Set<Utf8<0, 128>, 128>, Unit> = s.add(v)
+  match r Ok(out) -> out Err(_) -> s end
+end
+
+pure fn seq_append_opt128(xs: Seq<Utf8<0, 128>, 0, 64>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 64>
+  let r: Result<Seq<Utf8<0, 128>, 0, 64>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+export pure fn f5_dedupe_sanitized_option_ids(raw_keys: Seq<Utf8<0, 512>, 0, 64>) -> Seq<Utf8<0, 128>, 0, 64>
+  let empty_u: Set<Utf8<0, 128>, 128> = set_new<Utf8<0, 128>, 128>()
+  let res: (Seq<Utf8<0, 128>, 0, 64>, Set<Utf8<0, 128>, 128>) = fold raw_keys init ([], empty_u) max_steps 64 |acc, rk, idx|
+    let base: Utf8<0, 128> = f5_sanitize_option_id(rk.trim())
+    let cand: Utf8<0, 128> = repeat max_iters 70 with c: Utf8<0, 128> = base, suf: Int64 = 2i64
+      if !acc.1.has(c) then
+        break c
+      end
+      let tag: Utf8<0, 128> = suffix_tag_u128(suf)
+      let keep: UInt64 = if 128u64 > tag.byte_len() then 128u64 - tag.byte_len() else 1u64 end
+      let pref: Utf8<0, 128> = if base.byte_len() > keep then bslice_u128(base, keep) else base end
+      continue(cat_u128(pref, tag), suf + 1i64)
+    end
+    fold_continue((seq_append_opt128(acc.0, cand), set_add_opt128(acc.1, cand)))
+  end
+  res.0
+end
+
+# =============================================================================
+# Section 12: experiment_trials.go - Arm Trial Aggregator
+# =============================================================================
+
+export record F5ExpTrialIn
+  accepted: Bool
+  gen1: Bool
+  cost_usd: Float64
+  cost_valid: Bool
+  duration_ms: Int64
+  peak_ctx: Int64
+  dissent: Int64
+  rework: Int64
+  escalation: Int64
+  err_count: Int64
+  wtu_consumed: Float64
+  wtu_valid: Bool
+  bucket_429: Int64
+  flash_caught: Bool
+  wtu_avoided: Float64
+end
+
+export record F5ExpArmAggOut
+  n: Int64
+  accepted: Int64
+  gen1_accepted: Int64
+  error_tasks: Int64
+  cost_valid_n: Int64
+  total_bucket_429s: Int64
+  flash_precheck_caught: Int64
+  total_wtu_avoided_est: Float64
+  wtu_valid_n: Int64
+  total_wtu_consumed: Float64
+  total_dissent: Int64
+  total_rework: Int64
+  total_escalations: Int64
+  sum_peak: Float64
+  accept_rate: Float64
+  gen1_accept_rate: Float64
+  error_rate: Float64
+  avg_peak_ctx_tokens: Float64
+  mean_duration_ms: Float64
+  duration_std_dev_ms: Float64
+  p95_duration_ms: Float64
+  mean_cost_usd: Float64
+  cost_std_dev_usd: Float64
+  median_cost_usd: Float64
+  trimmed_mean_cost_usd: Float64
+  mean_wtu_consumed: Float64
+  wtu_std_dev: Float64
+end
+
+export pure fn f5_mean_and_sample_stddev(vals: Seq<Float64, 0, 8192>) -> (Float64, Float64)
+  let n: Int64 = vals.len() as Int64
+  if n == 0i64 then
+    return (0.0, 0.0)
+  end
+  let sum: Float64 = fold vals init 0.0 max_steps 8192 |acc, v, idx|
+    fold_continue(acc + v)
+  end
+  let mean: Float64 = sum / (n as Float64)
+  if n < 2i64 then
+    return (mean, 0.0)
+  end
+  let sq: Float64 = fold vals init 0.0 max_steps 8192 |acc, v, idx|
+    let d: Float64 = v - mean
+    fold_continue(acc + d * d)
+  end
+  (mean, f5_sqrt_f64(sq / ((n - 1i64) as Float64)))
+end
+
+export pure fn f5_summarize_experiment_arm(trials: Seq<F5ExpTrialIn, 0, 4096>) -> F5ExpArmAggOut
+  let n: Int64 = trials.len() as Int64
+  let z: F5ExpArmAggOut = F5ExpArmAggOut {
+    n: n, accepted: 0i64, gen1_accepted: 0i64, error_tasks: 0i64, cost_valid_n: 0i64,
+    total_bucket_429s: 0i64, flash_precheck_caught: 0i64, total_wtu_avoided_est: 0.0,
+    wtu_valid_n: 0i64, total_wtu_consumed: 0.0, total_dissent: 0i64, total_rework: 0i64, total_escalations: 0i64,
+    sum_peak: 0.0, accept_rate: 0.0, gen1_accept_rate: 0.0, error_rate: 0.0, avg_peak_ctx_tokens: 0.0,
+    mean_duration_ms: 0.0, duration_std_dev_ms: 0.0, p95_duration_ms: 0.0,
+    mean_cost_usd: 0.0, cost_std_dev_usd: 0.0, median_cost_usd: 0.0, trimmed_mean_cost_usd: 0.0,
+    mean_wtu_consumed: 0.0, wtu_std_dev: 0.0
+  }
+  if n == 0i64 then
+    return z
+  end
+  let init_st: (F5ExpArmAggOut, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = (z, [], [], [])
+  let folded: (F5ExpArmAggOut, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = fold trials init init_st max_steps 4096 |st, t, idx|
+    let a: F5ExpArmAggOut = st.0
+    let c_ok: Bool = t.cost_valid && is_finite(t.cost_usd) && t.cost_usd >= 0.0
+    let w_ok: Bool = t.wtu_valid && t.wtu_consumed >= 0.0 && !is_inf(t.wtu_consumed)
+    let av_ok: Bool = is_finite(t.wtu_avoided) && t.wtu_avoided > 0.0
+    let next_a: F5ExpArmAggOut = F5ExpArmAggOut {
+      ..a,
+      accepted: a.accepted + (if t.accepted then 1i64 else 0i64 end),
+      gen1_accepted: a.gen1_accepted + (if t.gen1 then 1i64 else 0i64 end),
+      error_tasks: a.error_tasks + (if t.err_count > 0i64 then 1i64 else 0i64 end),
+      cost_valid_n: a.cost_valid_n + (if c_ok then 1i64 else 0i64 end),
+      total_bucket_429s: a.total_bucket_429s + (if t.bucket_429 > 0i64 then t.bucket_429 else 0i64 end),
+      flash_precheck_caught: a.flash_precheck_caught + (if t.flash_caught then 1i64 else 0i64 end),
+      total_wtu_avoided_est: a.total_wtu_avoided_est + (if av_ok then t.wtu_avoided else 0.0 end),
+      wtu_valid_n: a.wtu_valid_n + (if w_ok then 1i64 else 0i64 end),
+      total_wtu_consumed: a.total_wtu_consumed + (if w_ok then t.wtu_consumed else 0.0 end),
+      total_dissent: a.total_dissent + t.dissent,
+      total_rework: a.total_rework + t.rework,
+      total_escalations: a.total_escalations + t.escalation,
+      sum_peak: a.sum_peak + (t.peak_ctx as Float64)
+    }
+    let nc: Seq<Float64, 0, 8192> = if c_ok then seq_append_f64_8192(st.1, t.cost_usd) else st.1 end
+    let nd: Seq<Float64, 0, 8192> = seq_append_f64_8192(st.2, t.duration_ms as Float64)
+    let nw: Seq<Float64, 0, 8192> = if w_ok then seq_append_f64_8192(st.3, t.wtu_consumed) else st.3 end
+    fold_continue((next_a, nc, nd, nw))
+  end
+  let s: F5ExpArmAggOut = folded.0
+  let nf: Float64 = n as Float64
+  let dm: (Float64, Float64) = f5_mean_and_sample_stddev(folded.2)
+  let cm: (Float64, Float64) = f5_mean_and_sample_stddev(folded.1)
+  let wm: (Float64, Float64) = f5_mean_and_sample_stddev(folded.3)
+  let trim_c: Float64 = if folded.1.len() >= 10u64 then f5_trimmed_mean_10_f64(folded.1) else cm.0 end
+  F5ExpArmAggOut {
+    ..s,
+    accept_rate: (s.accepted as Float64) / nf,
+    gen1_accept_rate: (s.gen1_accepted as Float64) / nf,
+    error_rate: (s.error_tasks as Float64) / nf,
+    avg_peak_ctx_tokens: s.sum_peak / nf,
+    mean_duration_ms: dm.0, duration_std_dev_ms: dm.1, p95_duration_ms: f5_percentile_f64(folded.2, 0.95),
+    mean_cost_usd: cm.0, cost_std_dev_usd: cm.1,
+    median_cost_usd: if folded.1.len() > 0u64 then f5_percentile_f64(folded.1, 0.50) else 0.0 end,
+    trimmed_mean_cost_usd: trim_c,
+    mean_wtu_consumed: wm.0, wtu_std_dev: wm.1
+  }
+end
+
+# =============================================================================
+# Section 13: context_elastic.go - Specialist Classifiers & Binners
+# =============================================================================
+
+export pure fn f5_ce_effective_min_conf(min_conf: Float64, default_conf: Float64) -> (Float64, Bool)
+  if min_conf == 0.0 then
+    return (default_conf, true)
+  end
+  if !f5_is_valid_unit_prob(min_conf) then
+    return (0.0, false)
+  end
+  (min_conf, true)
+end
+
+export pure fn f5_ce_classify_specialist_error(msg_lower: Utf8<0, 512>) -> Utf8<0, 32>
+  if msg_lower.contains("invalid") && msg_lower.contains("features") then
+    return "invalid_input"
+  end
+  if msg_lower.contains("non-finite") then
+    return "non_finite"
+  end
+  "bad_frame"
+end
+
+export pure fn f5_ce_validate_specialist_common(receipt_ok: Bool, bounds_ok: Bool, conf: Float64, min_conf: Float64, probs: Seq<Float64, 0, 64>) -> Utf8<0, 32>
+  if !receipt_ok || !bounds_ok then
+    return "bad_frame"
+  end
+  let bad_p: Bool = fold probs init false max_steps 64 |acc, p, idx|
+    if !f5_is_valid_unit_prob(p) then fold_break(true) else fold_continue(acc) end
+  end
+  if bad_p || !f5_is_valid_unit_prob(conf) then
+    return "non_finite"
+  end
+  if conf < min_conf then
+    return "low_confidence"
+  end
+  ""
+end
+
+export pure fn f5_ce_effective_mode_admission(backend_mode: Utf8<0, 32>, policy_mode: Utf8<0, 32>, snap_mode: Utf8<0, 32>, policy_valid: Bool, snap_valid: Bool, default_mode: Utf8<0, 32>) -> Utf8<0, 32>
+  if backend_mode.eq("off") || policy_mode.eq("off") || snap_mode.eq("off") then
+    return "off"
+  end
+  if policy_valid && !policy_mode.eq("") then
+    return policy_mode
+  end
+  if snap_valid && !snap_mode.eq("") then
+    return snap_mode
+  end
+  default_mode
+end
+
+export pure fn f5_ce_effective_mode_snapshot(backend_mode: Utf8<0, 32>, snap_mode: Utf8<0, 32>, snap_valid: Bool, default_mode: Utf8<0, 32>) -> Utf8<0, 32>
+  if backend_mode.eq("off") || snap_mode.eq("off") then
+    return "off"
+  end
+  if snap_valid && !snap_mode.eq("") then
+    return snap_mode
+  end
+  default_mode
+end
+
+export pure fn f5_ce_bin_context_pressure(total: Int64, elastic: Int64, hard: Int64) -> Int64
+  if hard > 0i64 && total >= hard then
+    return 3i64
+  end
+  if elastic > 0i64 then
+    if total >= elastic then
+      return 2i64
+    end
+    if total * 4i64 >= elastic * 3i64 then
+      return 1i64
+    end
+    return 0i64
+  end
+  let s: Int64 = total / 8i64
+  if s <= 512i64 then 0i64 else if s <= 2048i64 then 1i64 else if s <= 8192i64 then 2i64 else 3i64 end end end
+end
+
+export pure fn f5_ce_encode_source_kind(norm: Utf8<0, 64>) -> Int64
+  if norm.eq("") || norm.eq("unknown") then
+    return 0i64
+  end
+  if norm.eq("build_success") || norm.eq("build") || norm.eq("build_ok") then
+    return 1i64
+  end
+  if norm.eq("failed_test") || norm.eq("test") || norm.eq("test_fail") || norm.eq("test_result") then
+    return 2i64
+  end
+  if norm.eq("unchanged_read") || norm.eq("read") || norm.eq("file_read") then
+    return 3i64
+  end
+  if norm.eq("board_delta") || norm.eq("board") || norm.eq("nexum") then
+    return 4i64
+  end
+  5i64
+end
+
+export pure fn f5_ce_encode_trust_class(t: Utf8<0, 32>) -> Int64
+  if t.eq("authoritative") then 3i64 else if t.eq("verified") then 2i64 else if t.eq("observed") then 1i64 else 0i64 end end end
+end
+
+export pure fn f5_ce_derive_stakes_bin(cost_rank: Int64, role: Utf8<0, 32>, ddp_prior: Int64) -> Int64
+  if cost_rank == 4i64 || ddp_prior >= 2i64 then
+    return 3i64
+  end
+  if cost_rank == 3i64 then
+    return 2i64
+  end
+  if cost_rank == 1i64 || role.eq("coordinator") then
+    return 0i64
+  end
+  1i64
+end
+
+export pure fn f5_ce_clamp_unit(v: Float64) -> Float64
+  if is_nan(v) || v <= 0.0 then
+    return 0.0
+  end
+  if v >= 1.0 then
+    return 1.0
+  end
+  v
+end
+
+# =============================================================================
+# Section 14: Experiment Arm Chunk Merger, Observation Extraction, Types & Runner Config
+# =============================================================================
+
+export pure fn f5_merge_experiment_arm_chunks(chunks: Seq<F5ExpArmAggOut, 0, 256>) -> F5ExpArmAggOut
+  let z: F5ExpArmAggOut = f5_summarize_experiment_arm([])
+  if chunks.len() == 0u64 then
+    return z
+  end
+  let m: F5ExpArmAggOut = fold chunks init z max_steps 256 |a, c, idx|
+    fold_continue(F5ExpArmAggOut {
+      ..a,
+      n: a.n + c.n, accepted: a.accepted + c.accepted, gen1_accepted: a.gen1_accepted + c.gen1_accepted,
+      error_tasks: a.error_tasks + c.error_tasks, cost_valid_n: a.cost_valid_n + c.cost_valid_n,
+      total_bucket_429s: a.total_bucket_429s + c.total_bucket_429s, flash_precheck_caught: a.flash_precheck_caught + c.flash_precheck_caught,
+      total_wtu_avoided_est: a.total_wtu_avoided_est + c.total_wtu_avoided_est,
+      wtu_valid_n: a.wtu_valid_n + c.wtu_valid_n, total_wtu_consumed: a.total_wtu_consumed + c.total_wtu_consumed,
+      total_dissent: a.total_dissent + c.total_dissent, total_rework: a.total_rework + c.total_rework,
+      total_escalations: a.total_escalations + c.total_escalations, sum_peak: a.sum_peak + c.sum_peak
+    })
+  end
+  if m.n == 0i64 then
+    return m
+  end
+  let nf: Float64 = m.n as Float64
+  F5ExpArmAggOut {
+    ..m,
+    accept_rate: (m.accepted as Float64) / nf,
+    gen1_accept_rate: (m.gen1_accepted as Float64) / nf,
+    error_rate: (m.error_tasks as Float64) / nf,
+    avg_peak_ctx_tokens: m.sum_peak / nf
+  }
+end
+
+export pure fn f5_question_type(has_noul: Bool, has_choice: Bool, has_score: Bool) -> Utf8<0, 16>
+  if has_noul then
+    "noul"
+  else
+    if has_choice then
+      "choice"
+    else
+      if has_score then "score" else "" end
+    end
+  end
+end
+
+export pure fn f5_prompt_feedback_is_blocked(has_fb: Bool, block_reason_upper_trim: Utf8<0, 64>) -> Bool
+  has_fb && !block_reason_upper_trim.eq("") && !block_reason_upper_trim.eq("BLOCK_REASON_UNSPECIFIED") && !block_reason_upper_trim.eq("NONE")
+end
+
+export record F5ObsAnswerIn
+  ans_confidence: Float64
+  ans_applicability: Float64
+  ans_abstention_ll: Float64
+  kind: Utf8<0, 16>
+  noul_val: Bool
+  noul_prob: Float64
+  noul_true_prob: Float64
+  choice_prob_exists: Bool
+  choice_prob: Float64
+  score_prob_exists: Bool
+  score_prob: Float64
+end
+
+export record F5ObsAnswerOut
+  question_type: Utf8<0, 16>
+  confidence: Float64
+  applicability: Float64
+  has_pred_bool: Bool
+  pred_bool: Bool
+  pred_prob: Float64
+  use_choice_label: Bool
+  use_score_label: Bool
+end
+
+export pure fn f5_extract_observation_answer(in: F5ObsAnswerIn) -> F5ObsAnswerOut
+  let app: Float64 = if in.ans_applicability > 0.0 || in.ans_abstention_ll != 0.0 then in.ans_applicability else 1.0 end
+  if in.kind.eq("noul") then
+    let p: Float64 = if in.noul_prob == 0.0 && in.noul_true_prob > 0.0 then in.noul_true_prob else in.noul_prob end
+    let conf: Float64 = if in.ans_confidence == 0.0 && p > 0.0 then max_f64(p, 1.0 - p) else in.ans_confidence end
+    return F5ObsAnswerOut {
+      question_type: "noul", confidence: conf, applicability: app,
+      has_pred_bool: true, pred_bool: in.noul_val, pred_prob: p, use_choice_label: false, use_score_label: false
+    }
+  end
+  if in.kind.eq("choice") then
+    let p: Float64 = if in.choice_prob_exists then in.choice_prob else 0.0 end
+    let conf: Float64 = if in.choice_prob_exists && in.ans_confidence == 0.0 then p else in.ans_confidence end
+    return F5ObsAnswerOut {
+      question_type: "choice", confidence: conf, applicability: app,
+      has_pred_bool: false, pred_bool: false, pred_prob: p, use_choice_label: true, use_score_label: false
+    }
+  end
+  if in.kind.eq("score") then
+    let p: Float64 = if in.score_prob_exists then in.score_prob else 0.0 end
+    let conf: Float64 = if in.ans_confidence == 0.0 then p else in.ans_confidence end
+    return F5ObsAnswerOut {
+      question_type: "score", confidence: conf, applicability: app,
+      has_pred_bool: false, pred_bool: false, pred_prob: p, use_choice_label: false, use_score_label: true
+    }
+  end
+  F5ObsAnswerOut {
+    question_type: "", confidence: in.ans_confidence, applicability: app,
+    has_pred_bool: false, pred_bool: false, pred_prob: 0.0, use_choice_label: false, use_score_label: false
+  }
+end
+
+export pure fn f5_resolve_transport_kind(raw_lower: Utf8<0, 32>, has_http_url: Bool) -> Utf8<0, 16>
+  if !raw_lower.eq("") then
+    if raw_lower.eq("http") then
+      return "http"
+    end
+    if raw_lower.eq("stubby") then
+      return "stubby"
+    end
+    return "auto"
+  end
+  if has_http_url then "http" else "auto" end
+end
+
+export pure fn f5_is_disabled_env_token(raw_lower: Utf8<0, 32>) -> Bool
+  raw_lower.eq("off") || raw_lower.eq("none") || raw_lower.eq("disabled") || raw_lower.eq("false") || raw_lower.eq("0")
+end
+
+export record F5RunnerEnvScalarsIn
+  def_ab_rate: Float64
+  has_ab_rate: Bool
+  ab_rate: Float64
+  def_max_qps: Float64
+  has_max_qps: Bool
+  max_qps: Float64
+  def_max_conc: Int64
+  has_max_conc: Bool
+  max_conc: Int64
+  def_queue_cap: Int64
+  has_queue_cap: Bool
+  queue_cap: Int64
+  def_timeout_ms: Int64
+  has_timeout_ms: Bool
+  timeout_ms: Int64
+  def_cr_timeout_ms: Int64
+  has_cr_timeout_ms: Bool
+  cr_timeout_ms: Int64
+  def_dag_min_conf: Float64
+  has_dag_min_conf: Bool
+  dag_min_conf: Float64
+  def_dissent_min_conf: Float64
+  has_dissent_min_conf: Bool
+  dissent_min_conf: Float64
+  def_cr_min_acc: Float64
+  has_cr_min_acc: Bool
+  cr_min_acc: Float64
+  def_cr_window_hr: Float64
+  has_cr_window_hr: Bool
+  cr_window_hr: Float64
+  def_cr_min_samples: Int64
+  has_cr_min_samples: Bool
+  cr_min_samples: Int64
+  def_cb_failures: Int64
+  has_cb_failures: Bool
+  cb_failures: Int64
+  def_cb_cooldown_ms: Int64
+  has_cb_cooldown_ms: Bool
+  cb_cooldown_ms: Int64
+end
+
+export record F5RunnerEnvScalarsOut
+  ab_rate: Float64
+  max_qps: Float64
+  max_conc: Int64
+  queue_cap: Int64
+  timeout_ms: Int64
+  cr_timeout_ms: Int64
+  dag_min_conf: Float64
+  dissent_min_conf: Float64
+  cr_min_acc: Float64
+  cr_gate_disabled: Bool
+  cr_window_hr: Float64
+  cr_min_samples: Int64
+  cb_failures: Int64
+  cb_cooldown_ms: Int64
+end
+
+export pure fn f5_resolve_runner_env_scalars(in: F5RunnerEnvScalarsIn) -> F5RunnerEnvScalarsOut
+  let cr_ok: Bool = in.has_cr_min_acc && is_finite(in.cr_min_acc) && in.cr_min_acc >= 0.0 && in.cr_min_acc <= 100.0
+  F5RunnerEnvScalarsOut {
+    ab_rate: if in.has_ab_rate && is_finite(in.ab_rate) then max_f64(0.0, min_f64(1.0, in.ab_rate)) else in.def_ab_rate end,
+    max_qps: if in.has_max_qps && is_finite(in.max_qps) && in.max_qps > 0.0 then in.max_qps else in.def_max_qps end,
+    max_conc: if in.has_max_conc && in.max_conc > 0i64 then in.max_conc else in.def_max_conc end,
+    queue_cap: if in.has_queue_cap && in.queue_cap > 0i64 then in.queue_cap else in.def_queue_cap end,
+    timeout_ms: if in.has_timeout_ms && in.timeout_ms > 0i64 then in.timeout_ms else in.def_timeout_ms end,
+    cr_timeout_ms: if in.has_cr_timeout_ms && in.cr_timeout_ms > 0i64 then in.cr_timeout_ms else in.def_cr_timeout_ms end,
+    dag_min_conf: if in.has_dag_min_conf && is_finite(in.dag_min_conf) && in.dag_min_conf > 0.0 && in.dag_min_conf <= 1.0 then in.dag_min_conf else in.def_dag_min_conf end,
+    dissent_min_conf: if in.has_dissent_min_conf && is_finite(in.dissent_min_conf) && in.dissent_min_conf > 0.0 && in.dissent_min_conf <= 1.0 then in.dissent_min_conf else in.def_dissent_min_conf end,
+    cr_min_acc: if cr_ok then in.cr_min_acc else in.def_cr_min_acc end,
+    cr_gate_disabled: cr_ok && in.cr_min_acc == 0.0,
+    cr_window_hr: if in.has_cr_window_hr && is_finite(in.cr_window_hr) && in.cr_window_hr > 0.0 then in.cr_window_hr else in.def_cr_window_hr end,
+    cr_min_samples: if in.has_cr_min_samples && in.cr_min_samples > 0i64 then in.cr_min_samples else in.def_cr_min_samples end,
+    cb_failures: if in.has_cb_failures then in.cb_failures else in.def_cb_failures end,
+    cb_cooldown_ms: if in.has_cb_cooldown_ms && in.cb_cooldown_ms > 0i64 then in.cb_cooldown_ms else in.def_cb_cooldown_ms end
+  }
+end

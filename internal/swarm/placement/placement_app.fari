@@ -1,0 +1,1345 @@
+fari 5
+export application placement_app
+
+profile
+    max_loop_steps 4096
+    max_alloc_bytes 262144
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5WindowAnchor
+    reset_at_ns: Int64
+    observed_at_ns: Int64
+    has_reset_at: Bool
+    has_observed_at: Bool
+    provider_epoch_id: Utf8<0, 128>
+    rem_pct: Float64<reject, reject, half_even>
+    known: Bool
+end
+
+export record F5WindowSample
+    reset_at_ns: Int64
+    observed_at_ns: Int64
+    has_reset_at: Bool
+    has_observed_at: Bool
+    provider_epoch_id: Utf8<0, 128>
+    rem_pct: Float64<reject, reject, half_even>
+    known: Bool
+    expired: Bool
+    stale: Bool
+end
+
+export record F5WindowRollover
+    evidence_source: Utf8<0, 32>
+    confidence: Utf8<0, 32>
+    expired_unused_pct: Float64<reject, reject, half_even>
+    reset_to_pct: Float64<reject, reject, half_even>
+    skipped_epochs: Int64
+    has_observed_rollover: Bool
+    observed_rollover_ns: Int64
+    confirmed: Bool
+    pending: Bool
+    provisional: Bool
+    partial: Bool
+end
+
+export record F5WorkClassStat
+    median_calls: Float64<reject, reject, half_even>
+    p90_calls: Float64<reject, reject, half_even>
+    arrival_rate_per_hr: Float64<reject, reject, half_even>
+    sample_count: Int64
+end
+
+export record F5DemandForecast
+    natural_calls_low: Float64<reject, reject, half_even>
+    natural_calls_mid: Float64<reject, reject, half_even>
+    natural_calls_high: Float64<reject, reject, half_even>
+    pooled_fallback: Bool
+end
+
+export record F5BucketEconResult
+    spendable: Float64<reject, reject, half_even>
+    stranded: Float64<reject, reject, half_even>
+    req_rate: Float64<reject, reject, half_even>
+    expired: Bool
+    unit_ok: Bool
+    spendable_milli: UInt64
+    forecast_high_milli: UInt64
+    stranded_milli: UInt64
+end
+
+export record F5EvaluatedShadowCand
+    index: Int64
+    model_id: Utf8<0, 128>
+    bucket_id: Utf8<0, 128>
+    rank: Int64
+    quality_eligible: Bool
+    same_window: Bool
+    same_model: Bool
+    same_bucket: Bool
+    guard_ruling: Utf8<0, 32>
+    guard_value: Bool
+    guard_reason: Utf8<0, 128>
+    spendable_units: Float64<reject, reject, half_even>
+    stranded_units: Float64<reject, reject, half_even>
+    required_rate_per_hr: Float64<reject, reject, half_even>
+    has_bucket: Bool
+    unit_matches: Bool
+end
+
+export record F5ShadowSelection
+    recommended_model: Utf8<0, 128>
+    recommended_bucket: Utf8<0, 128>
+    reason: Utf8<0, 128>
+    guard_ruling: Utf8<0, 32>
+    stranded_units: Float64<reject, reject, half_even>
+    spendable_units: Float64<reject, reject, half_even>
+    required_rate_per_hr: Float64<reject, reject, half_even>
+    differs: Bool
+    used_default_guard: Bool
+    has_baseline_eval: Bool
+end
+
+export record F5E1GateInput
+    mode_low: Utf8<0, 32>
+    arm_low: Utf8<0, 32>
+    declared_cost_tier_low: Utf8<0, 32>
+    generation: Int64
+    rework: Bool
+    hard_pinned: Bool
+    strict_family_blocked: Bool
+    no_width_downgrade: Bool
+    graph_difficulty_prior: Int64
+    tech_signal_matches: Int64
+    on_critical_cut_vertex: Bool
+    owned_path_count: Int64
+    max_owned_paths: Int64
+    distinct_pkg_count: Int64
+    max_pkgs: Int64
+    start_v2_profile_low: Utf8<0, 64>
+    pro_next_degraded: Bool
+    pro_near_reset: Bool
+    flash_next_degraded: Bool
+    flash_next_quota_known: Bool
+    flash_next_quota_pct: Float64<reject, reject, half_even>
+    flash_next_hard_floor_pct: Float64<reject, reject, half_even>
+end
+
+export record F5TargetTierReq
+    requested_low: Utf8<0, 128>
+    cost_tier_low: Utf8<0, 64>
+    role_low: Utf8<0, 64>
+    quota_class_tier: Utf8<0, 32>
+    worker_width: Int64
+    allow_width_downgrade: Bool
+    is_lite_cascade: Bool
+    canonical_rank: Int64
+    host_model_rank: Int64
+end
+
+export record F5ModelCandidate
+    index: Int64
+    enum_str: Utf8<0, 128>
+    rank: Int64
+    healthy_strict: Bool
+    healthy_degraded: Bool
+    quota_effective: Float64<reject, reject, half_even>
+    affinity: Int64
+    avoid: Bool
+    excluded: Bool
+end
+
+export record F5LiteCandidate
+    index: Int64
+    disabled: Bool
+    is_lite: Bool
+    is_next_gen: Bool
+    family_gen: Int64
+    thinking_score: Int64
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+end
+
+export record F5FallbackCandidate
+    index: Int64
+    rank: Int64
+    disabled: Bool
+    frozen: Bool
+    recent_429s: Int64
+    avoid: Bool
+    degraded: Bool
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+    is_wtu: Bool
+end
+
+export record F5Step7Input
+    prim_hours: Float64<reject, reject, half_even>
+    cand_hours: Float64<reject, reject, half_even>
+    cand_has_reset: Bool
+    pro_near_reset: Bool
+    prim_quota_pct: Float64<reject, reject, half_even>
+    cand_quota_pct: Float64<reject, reject, half_even>
+    lead_margin_pct: Float64<reject, reject, half_even>
+    soft_floor_pct: Float64<reject, reject, half_even>
+    prim_rank: Int64
+    cand_rank: Int64
+    prim_is_next: Bool
+    prim_is_pro_next: Bool
+    prim_degraded: Bool
+    prim_quota_known: Bool
+    cand_is_secondary: Bool
+    cand_is_flash_next: Bool
+    cand_quota_known: Bool
+    no_width_downgrade: Bool
+    phase2_e1_grant: Bool
+end
+
+pure fn min_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a <= b then a else b end
+end
+
+pure fn max_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a >= b then a else b end
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+export pure fn app_clamp_pct(v: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    max_f64(0.0, min_f64(100.0, v))
+end
+
+export pure fn app_sanitize_non_neg(v: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if v <= 0.0 then 0.0 else v end
+end
+
+export pure fn app_units_to_milli_round(v: Float64<reject, reject, half_even>) -> UInt64
+    if v <= 0.0 then
+        return 0u64
+    end
+    let scaled: Float64<reject, reject, half_even> = v * 1000.0
+    if scaled >= 4611686018427387904.0 then
+        9223372036854775807u64
+    else
+        scaled as UInt64
+    end
+end
+
+export pure fn app_classify_quota_window(
+    prev: F5WindowAnchor,
+    sample: F5WindowSample,
+    period_ns_in: Int64,
+    now_ns_in: Int64,
+    has_now: Bool
+) -> F5WindowRollover
+    let period_ns: Int64 = if period_ns_in <= 0i64 then 72000000000000i64 else period_ns_in end
+    let ref_now_set: Bool = has_now || sample.has_observed_at
+    let ref_now_ns: Int64 = if has_now then now_ns_in else sample.observed_at_ns end
+    let obs_set: Bool = sample.has_observed_at || ref_now_set
+    let obs_ns: Int64 = if sample.has_observed_at then sample.observed_at_ns else ref_now_ns end
+
+    let prev_epoch: Utf8<0, 128> = prev.provider_epoch_id.trim()
+    let cur_epoch: Utf8<0, 128> = sample.provider_epoch_id.trim()
+
+    if !prev.known || !sample.known then
+        return F5WindowRollover {
+            evidence_source: "none",
+            confidence: "ignored",
+            expired_unused_pct: 0.0,
+            reset_to_pct: 0.0,
+            skipped_epochs: 0i64,
+            has_observed_rollover: false,
+            observed_rollover_ns: 0i64,
+            confirmed: false,
+            pending: false,
+            provisional: false,
+            partial: false
+        }
+    end
+
+    let prev_pct: Float64<reject, reject, half_even> = app_clamp_pct(prev.rem_pct)
+    let cur_pct: Float64<reject, reject, half_even> = app_clamp_pct(sample.rem_pct)
+    let nine_hundred_s: Int64 = 900000000000i64
+    let period_div8: Int64 = period_ns / 8i64
+    let skew_tol: Int64 = if nine_hundred_s <= period_div8 then nine_hundred_s else period_div8 end
+
+    let strictly_past_anchor: Bool = prev.has_reset_at && ref_now_set && ref_now_ns >= prev.reset_at_ns
+    let anchor_elapsed_skew: Bool = prev.has_reset_at && (!ref_now_set || (ref_now_ns + skew_tol >= prev.reset_at_ns))
+    let anchor_known: Bool = prev.has_reset_at && sample.has_reset_at
+    let epoch_changed: Bool = !prev_epoch.eq("") && !cur_epoch.eq("") && !prev_epoch.eq(cur_epoch)
+
+    let anchor_jump: Int64 = if anchor_known then sample.reset_at_ns - prev.reset_at_ns else 0i64 end
+    let anchor_advanced: Bool = anchor_known && anchor_jump >= (period_ns / 2i64) && anchor_elapsed_skew
+
+    let obs_regressed: Bool = obs_set && prev.has_observed_at && obs_ns < prev.observed_at_ns
+    let anchor_regressed: Bool = anchor_known && anchor_jump < (0i64 - skew_tol)
+    let reset_eq: Bool = (prev.has_reset_at == sample.has_reset_at) && (!prev.has_reset_at || sample.reset_at_ns == prev.reset_at_ns)
+    let obs_eq: Bool = sample.has_observed_at && prev.has_observed_at && sample.observed_at_ns == prev.observed_at_ns
+    let exact_dup: Bool = !epoch_changed && reset_eq && abs(cur_pct - prev_pct) < 0.000000001 && (obs_eq || (anchor_known && strictly_past_anchor))
+
+    if sample.stale || obs_regressed || anchor_regressed || (exact_dup && (strictly_past_anchor || sample.expired)) then
+        let pend: Bool = strictly_past_anchor || sample.expired
+        return F5WindowRollover {
+            evidence_source: "none",
+            confidence: if pend then "pending" else "ignored" end,
+            expired_unused_pct: 0.0,
+            reset_to_pct: 0.0,
+            skipped_epochs: 0i64,
+            has_observed_rollover: false,
+            observed_rollover_ns: 0i64,
+            confirmed: false,
+            pending: pend,
+            provisional: false,
+            partial: false
+        }
+    end
+
+    if prev_pct > 99.9 && cur_pct > 99.9 then
+        return F5WindowRollover {
+            evidence_source: "none",
+            confidence: "ignored",
+            expired_unused_pct: 0.0,
+            reset_to_pct: 0.0,
+            skipped_epochs: 0i64,
+            has_observed_rollover: false,
+            observed_rollover_ns: 0i64,
+            confirmed: false,
+            pending: false,
+            provisional: false,
+            partial: false
+        }
+    end
+
+    if epoch_changed || anchor_advanced then
+        let ev: Utf8<0, 32> = if epoch_changed then "provider_epoch" else "anchor_advance" end
+        if anchor_known && period_ns > 0i64 && anchor_jump > period_ns + (period_ns / 2i64) then
+            let half_p: Int64 = period_ns / 2i64
+            let epochs_raw: Int64 = if anchor_jump <= 9223372036854775807i64 - half_p then
+                (anchor_jump + half_p) / period_ns
+            else
+                anchor_jump / period_ns
+            end
+            let epochs: Int64 = max_i64(2i64, epochs_raw)
+            return F5WindowRollover {
+                evidence_source: ev,
+                confidence: "partial",
+                expired_unused_pct: prev_pct,
+                reset_to_pct: cur_pct,
+                skipped_epochs: epochs - 1i64,
+                has_observed_rollover: obs_set,
+                observed_rollover_ns: obs_ns,
+                confirmed: false,
+                pending: false,
+                provisional: false,
+                partial: true
+            }
+        end
+        return F5WindowRollover {
+            evidence_source: ev,
+            confidence: "confirmed",
+            expired_unused_pct: prev_pct,
+            reset_to_pct: cur_pct,
+            skipped_epochs: 0i64,
+            has_observed_rollover: obs_set,
+            observed_rollover_ns: obs_ns,
+            confirmed: true,
+            pending: false,
+            provisional: false,
+            partial: false
+        }
+    end
+
+    if anchor_known then
+        let pend: Bool = strictly_past_anchor || sample.expired
+        return F5WindowRollover {
+            evidence_source: "none",
+            confidence: if pend then "pending" else "ignored" end,
+            expired_unused_pct: 0.0,
+            reset_to_pct: 0.0,
+            skipped_epochs: 0i64,
+            has_observed_rollover: false,
+            observed_rollover_ns: 0i64,
+            confirmed: false,
+            pending: pend,
+            provisional: false,
+            partial: false
+        }
+    end
+
+    if !exact_dup && (cur_pct - prev_pct) >= 15.0 then
+        return F5WindowRollover {
+            evidence_source: "jump_fallback",
+            confidence: "provisional",
+            expired_unused_pct: prev_pct,
+            reset_to_pct: cur_pct,
+            skipped_epochs: 0i64,
+            has_observed_rollover: obs_set,
+            observed_rollover_ns: obs_ns,
+            confirmed: false,
+            pending: false,
+            provisional: true,
+            partial: false
+        }
+    end
+
+    let pend: Bool = strictly_past_anchor || sample.expired
+    F5WindowRollover {
+        evidence_source: "none",
+        confidence: if pend then "pending" else "ignored" end,
+        expired_unused_pct: 0.0,
+        reset_to_pct: 0.0,
+        skipped_epochs: 0i64,
+        has_observed_rollover: false,
+        observed_rollover_ns: 0i64,
+        confirmed: false,
+        pending: pend,
+        provisional: false,
+        partial: false
+    }
+end
+
+pure fn finalize_demand_forecast(low_in: Float64<reject, reject, half_even>, mid_in: Float64<reject, reject, half_even>, high_in: Float64<reject, reject, half_even>, pooled_fb: Bool) -> F5DemandForecast
+    let low: Float64<reject, reject, half_even> = app_sanitize_non_neg(low_in)
+    let mid: Float64<reject, reject, half_even> = max_f64(low, app_sanitize_non_neg(mid_in))
+    let high: Float64<reject, reject, half_even> = max_f64(mid, app_sanitize_non_neg(high_in))
+    F5DemandForecast {
+        natural_calls_low: low,
+        natural_calls_mid: mid,
+        natural_calls_high: high,
+        pooled_fallback: pooled_fb
+    }
+end
+
+record DemandAgg
+    total_samples: Int64
+    total_rate: Float64<reject, reject, half_even>
+    rate_w_med: Float64<reject, reject, half_even>
+    rate_w_p90: Float64<reject, reject, half_even>
+    sample_w_sum: Float64<reject, reject, half_even>
+    sample_w_med: Float64<reject, reject, half_even>
+    sample_w_p90: Float64<reject, reject, half_even>
+    future_low: Float64<reject, reject, half_even>
+    future_mid: Float64<reject, reject, half_even>
+    future_high: Float64<reject, reject, half_even>
+end
+
+export pure fn app_estimate_demand_forecast(
+    hours_left: Float64<reject, reject, half_even>,
+    queued_eligible: Int64,
+    class_stats: Seq<F5WorkClassStat, 0, 64>,
+    pooled_median_calls: Float64<reject, reject, half_even>,
+    pooled_p90_calls: Float64<reject, reject, half_even>
+) -> F5DemandForecast
+    let h: Float64<reject, reject, half_even> = app_sanitize_non_neg(hours_left)
+    let q: Int64 = max_i64(0i64, queued_eligible)
+    let p_med: Float64<reject, reject, half_even> = app_sanitize_non_neg(pooled_median_calls)
+    let p_p90: Float64<reject, reject, half_even> = max_f64(p_med, app_sanitize_non_neg(pooled_p90_calls))
+
+    if class_stats.len() == 0u64 then
+        let q_med: Float64<reject, reject, half_even> = (q as Float64<reject, reject, half_even>) * p_med
+        let q_high: Float64<reject, reject, half_even> = (q as Float64<reject, reject, half_even>) * p_p90
+        return finalize_demand_forecast(0.5 * q_med, q_med, q_high, true)
+    end
+
+    let init_agg: DemandAgg = DemandAgg {
+        total_samples: 0i64,
+        total_rate: 0.0,
+        rate_w_med: 0.0,
+        rate_w_p90: 0.0,
+        sample_w_sum: 0.0,
+        sample_w_med: 0.0,
+        sample_w_p90: 0.0,
+        future_low: 0.0,
+        future_mid: 0.0,
+        future_high: 0.0
+    }
+    let agg: DemandAgg = fold class_stats init init_agg max_steps 64 |acc, cs|
+        let n: Int64 = max_i64(0i64, cs.sample_count)
+        let nf: Float64<reject, reject, half_even> = n as Float64<reject, reject, half_even>
+        let w: Float64<reject, reject, half_even> = nf / (nf + 5.0)
+        let cls_med: Float64<reject, reject, half_even> = app_sanitize_non_neg(cs.median_calls)
+        let cls_p90: Float64<reject, reject, half_even> = max_f64(cls_med, app_sanitize_non_neg(cs.p90_calls))
+        let shrunk_med: Float64<reject, reject, half_even> = w * cls_med + (1.0 - w) * p_med
+        let shrunk_p90: Float64<reject, reject, half_even> = max_f64(shrunk_med, w * cls_p90 + (1.0 - w) * p_p90)
+        let rate: Float64<reject, reject, half_even> = app_sanitize_non_neg(cs.arrival_rate_per_hr)
+        let mut n_tot_rate: Float64<reject, reject, half_even> = acc.total_rate
+        let mut n_rw_med: Float64<reject, reject, half_even> = acc.rate_w_med
+        let mut n_rw_p90: Float64<reject, reject, half_even> = acc.rate_w_p90
+        let mut n_f_low: Float64<reject, reject, half_even> = acc.future_low
+        let mut n_f_mid: Float64<reject, reject, half_even> = acc.future_mid
+        let mut n_f_high: Float64<reject, reject, half_even> = acc.future_high
+        if rate > 0.0 then
+            n_tot_rate = n_tot_rate + rate
+            n_rw_med = n_rw_med + rate * shrunk_med
+            n_rw_p90 = n_rw_p90 + rate * shrunk_p90
+            let arr_mid: Float64<reject, reject, half_even> = h * rate * shrunk_med
+            n_f_low = n_f_low + 0.5 * arr_mid
+            n_f_mid = n_f_mid + arr_mid
+            n_f_high = n_f_high + h * rate * shrunk_p90
+        end
+        fold_continue(DemandAgg {
+            total_samples: acc.total_samples + n,
+            total_rate: n_tot_rate,
+            rate_w_med: n_rw_med,
+            rate_w_p90: n_rw_p90,
+            sample_w_sum: acc.sample_w_sum + nf,
+            sample_w_med: acc.sample_w_med + nf * shrunk_med,
+            sample_w_p90: acc.sample_w_p90 + nf * shrunk_p90,
+            future_low: n_f_low,
+            future_mid: n_f_mid,
+            future_high: n_f_high
+        })
+    end
+
+    let mut mix_med: Float64<reject, reject, half_even> = p_med
+    let mut mix_p90: Float64<reject, reject, half_even> = p_p90
+    if agg.total_rate > 0.0 then
+        mix_med = agg.rate_w_med / agg.total_rate
+        mix_p90 = max_f64(mix_med, agg.rate_w_p90 / agg.total_rate)
+    else
+        if agg.sample_w_sum > 0.0 then
+            mix_med = agg.sample_w_med / agg.sample_w_sum
+            mix_p90 = max_f64(mix_med, agg.sample_w_p90 / agg.sample_w_sum)
+        end
+    end
+    let q_mid: Float64<reject, reject, half_even> = (q as Float64<reject, reject, half_even>) * mix_med
+    let q_low: Float64<reject, reject, half_even> = 0.5 * q_mid
+    let q_high: Float64<reject, reject, half_even> = (q as Float64<reject, reject, half_even>) * mix_p90
+    finalize_demand_forecast(q_low + agg.future_low, q_mid + agg.future_mid, q_high + agg.future_high, agg.total_samples == 0i64)
+end
+
+export pure fn app_compute_bucket_economics(
+    bucket_unit_low: Utf8<0, 32>,
+    rem_units: Float64<reject, reject, half_even>,
+    reserve_units: Float64<reject, reject, half_even>,
+    commit_units: Float64<reject, reject, half_even>,
+    known_deadline: Bool,
+    has_reset_at: Bool,
+    hours_until_reset: Float64<reject, reject, half_even>,
+    forecast_high_calls: Float64<reject, reject, half_even>,
+    has_forecast: Bool
+) -> F5BucketEconResult
+    let unit_ok: Bool = bucket_unit_low.trim().eq("calls")
+    let rem: Float64<reject, reject, half_even> = app_sanitize_non_neg(rem_units)
+    let reserve: Float64<reject, reject, half_even> = app_sanitize_non_neg(reserve_units)
+    let committed: Float64<reject, reject, half_even> = app_sanitize_non_neg(commit_units)
+    let spendable: Float64<reject, reject, half_even> = max_f64(0.0, rem - reserve - committed)
+    let mut expired: Bool = false
+    let mut hours_left: Float64<reject, reject, half_even> = 0.0
+    if known_deadline then
+        if !has_reset_at || hours_until_reset <= 0.0 then
+            expired = true
+        else
+            hours_left = hours_until_reset
+        end
+    end
+    let sp_milli: UInt64 = if unit_ok then app_units_to_milli_round(spendable) else 0u64 end
+    let fc_milli: UInt64 = if unit_ok then app_units_to_milli_round(forecast_high_calls) else 0u64 end
+    let st_milli: UInt64 = if unit_ok && sp_milli > fc_milli then sp_milli - fc_milli else 0u64 end
+    if !unit_ok || !has_forecast then
+        return F5BucketEconResult {
+            spendable: spendable,
+            stranded: 0.0,
+            req_rate: 0.0,
+            expired: expired,
+            unit_ok: unit_ok,
+            spendable_milli: sp_milli,
+            forecast_high_milli: fc_milli,
+            stranded_milli: st_milli
+        }
+    end
+    let high_band: Float64<reject, reject, half_even> = app_sanitize_non_neg(forecast_high_calls)
+    let stranded: Float64<reject, reject, half_even> = max_f64(0.0, spendable - high_band)
+    let req_rate: Float64<reject, reject, half_even> = if stranded > 0.0 && hours_left > 0.0 then stranded / hours_left else 0.0 end
+    F5BucketEconResult {
+        spendable: spendable,
+        stranded: stranded,
+        req_rate: req_rate,
+        expired: expired,
+        unit_ok: true,
+        spendable_milli: sp_milli,
+        forecast_high_milli: fc_milli,
+        stranded_milli: st_milli
+    }
+end
+
+pure fn prefer_granted_cand(a: F5EvaluatedShadowCand, b: F5EvaluatedShadowCand) -> Bool
+    if abs(a.stranded_units - b.stranded_units) > 0.000001 then
+        a.stranded_units > b.stranded_units
+    else
+        if a.same_window != b.same_window then
+            a.same_window
+        else
+            if a.rank != b.rank then
+                a.rank < b.rank
+            else
+                a.index < b.index
+            end
+        end
+    end
+end
+
+pure fn prefer_blocked_cand(a: F5EvaluatedShadowCand, b: F5EvaluatedShadowCand) -> Bool
+    if a.unit_matches != b.unit_matches then
+        a.unit_matches
+    else
+        if abs(a.stranded_units - b.stranded_units) > 0.000001 then
+            a.stranded_units > b.stranded_units
+        else
+            a.quality_eligible && !b.quality_eligible
+        end
+    end
+end
+
+record ShadowPickAcc
+    best_grant: Option<F5EvaluatedShadowCand>
+    best_non_grant: Option<F5EvaluatedShadowCand>
+    baseline_eval: Option<F5EvaluatedShadowCand>
+end
+
+export pure fn app_select_shadow_window_decision(
+    cands: Seq<F5EvaluatedShadowCand, 0, 64>,
+    baseline_model: Utf8<0, 128>,
+    baseline_bucket: Utf8<0, 128>
+) -> F5ShadowSelection
+    let init_acc: ShadowPickAcc = ShadowPickAcc {
+        best_grant: None<F5EvaluatedShadowCand>,
+        best_non_grant: None<F5EvaluatedShadowCand>,
+        baseline_eval: None<F5EvaluatedShadowCand>
+    }
+    let acc: ShadowPickAcc = fold cands init init_acc max_steps 64 |st, raw_c|
+        if raw_c.same_model then
+            let nb: Option<F5EvaluatedShadowCand> = match st.baseline_eval
+                None -> Some(raw_c)
+                Some(prev_b) -> if raw_c.stranded_units > prev_b.stranded_units then Some(raw_c) else st.baseline_eval end
+            end
+            fold_continue(ShadowPickAcc { ..st, baseline_eval: nb })
+        else
+            let c: F5EvaluatedShadowCand = if raw_c.same_bucket && raw_c.guard_ruling.eq("grant") && raw_c.guard_value then
+                F5EvaluatedShadowCand { ..raw_c, guard_ruling: "deny", guard_value: false, guard_reason: "same_bucket_as_baseline" }
+            else
+                raw_c
+            end
+            if !raw_c.same_bucket && c.guard_ruling.eq("grant") && c.guard_value then
+                let ng: Option<F5EvaluatedShadowCand> = match st.best_grant
+                    None -> Some(c)
+                    Some(prev_g) -> if prefer_granted_cand(c, prev_g) then Some(c) else st.best_grant end
+                end
+                fold_continue(ShadowPickAcc { ..st, best_grant: ng })
+            else
+                let nng: Option<F5EvaluatedShadowCand> = match st.best_non_grant
+                    None -> Some(c)
+                    Some(prev_ng) -> if prefer_blocked_cand(c, prev_ng) then Some(c) else st.best_non_grant end
+                end
+                fold_continue(ShadowPickAcc { ..st, best_non_grant: nng })
+            end
+        end
+    end
+    match acc.best_grant
+        Some(bg) -> F5ShadowSelection {
+            recommended_model: bg.model_id,
+            recommended_bucket: bg.bucket_id,
+            reason: bg.guard_reason,
+            guard_ruling: bg.guard_ruling,
+            stranded_units: bg.stranded_units,
+            spendable_units: bg.spendable_units,
+            required_rate_per_hr: bg.required_rate_per_hr,
+            differs: true,
+            used_default_guard: false,
+            has_baseline_eval: false
+        }
+        None -> match acc.best_non_grant
+            Some(bng) -> F5ShadowSelection {
+                recommended_model: baseline_model,
+                recommended_bucket: baseline_bucket,
+                reason: bng.guard_reason,
+                guard_ruling: bng.guard_ruling,
+                stranded_units: bng.stranded_units,
+                spendable_units: bng.spendable_units,
+                required_rate_per_hr: bng.required_rate_per_hr,
+                differs: false,
+                used_default_guard: false,
+                has_baseline_eval: false
+            }
+            None -> match acc.baseline_eval
+                Some(be) -> F5ShadowSelection {
+                    recommended_model: baseline_model,
+                    recommended_bucket: baseline_bucket,
+                    reason: "",
+                    guard_ruling: "",
+                    stranded_units: be.stranded_units,
+                    spendable_units: be.spendable_units,
+                    required_rate_per_hr: be.required_rate_per_hr,
+                    differs: false,
+                    used_default_guard: true,
+                    has_baseline_eval: true
+                }
+                None -> F5ShadowSelection {
+                    recommended_model: baseline_model,
+                    recommended_bucket: baseline_bucket,
+                    reason: "",
+                    guard_ruling: "",
+                    stranded_units: 0.0,
+                    spendable_units: 0.0,
+                    required_rate_per_hr: 0.0,
+                    differs: false,
+                    used_default_guard: true,
+                    has_baseline_eval: false
+                }
+            end
+        end
+    end
+end
+
+export pure fn app_evaluate_e1_pre_gate(in: F5E1GateInput) -> Utf8<0, 64>
+    if !in.mode_low.trim().eq("canary") then
+        return "mode_not_canary"
+    end
+    if !in.arm_low.trim().eq("treatment") then
+        return "arm_not_treatment"
+    end
+    if !in.declared_cost_tier_low.trim().eq("standard") then
+        return "cost_tier_not_standard"
+    end
+    if in.generation < 0i64 || in.generation > 1i64 then
+        return "generation_gt_1"
+    end
+    if in.rework then
+        return "rework_blocked"
+    end
+    if in.hard_pinned then
+        return "hard_pinned"
+    end
+    if in.strict_family_blocked then
+        return "strict_family_blocked"
+    end
+    if in.no_width_downgrade then
+        return "no_width_downgrade"
+    end
+    if in.graph_difficulty_prior >= 1i64 then
+        return "ddp_ge_1"
+    end
+    if in.tech_signal_matches != 0i64 then
+        return "tech_signal_nonzero"
+    end
+    if in.on_critical_cut_vertex then
+        return "critical_cut_vertex"
+    end
+    let max_paths: Int64 = if in.max_owned_paths <= 0i64 then 6i64 else in.max_owned_paths end
+    if in.owned_path_count < 0i64 || in.owned_path_count > max_paths then
+        return "owned_paths_exceeded"
+    end
+    let max_pkgs: Int64 = if in.max_pkgs <= 0i64 then 4i64 else in.max_pkgs end
+    if in.distinct_pkg_count < 0i64 || in.distinct_pkg_count > max_pkgs then
+        return "distinct_pkgs_exceeded"
+    end
+    if !in.start_v2_profile_low.trim().eq("fast_standard") then
+        return "start_v2_profile_not_fast_standard"
+    end
+    if !in.pro_next_degraded && in.pro_near_reset then
+        return "pro_near_reset_protected"
+    end
+    if in.flash_next_degraded then
+        return "flash_next_degraded"
+    end
+    if in.flash_next_quota_known && in.flash_next_quota_pct <= in.flash_next_hard_floor_pct then
+        return "flash_next_below_hard_floor"
+    end
+    "ok"
+end
+
+export pure fn app_cost_tier_from_rank_num(rank: Int64) -> Utf8<0, 16>
+    if rank <= 1i64 then
+        "trivial"
+    else
+        if rank == 2i64 then
+            "standard"
+        else
+            if rank == 3i64 then
+                "complex"
+            else
+                "critical"
+            end
+        end
+    end
+end
+
+export pure fn app_normalize_cost_tier(low: Utf8<0, 128>) -> Utf8<0, 128>
+    let t: Utf8<0, 128> = low.trim()
+    if t.eq("") || t.eq("auto") then
+        return ""
+    end
+    if t.eq("trivial") || t.eq("cheap") || t.eq("low") || t.eq("lite") || t.eq("mechanical") || t.eq("t0") || t.eq("tier1") || t.eq("explore") || t.eq("exploratory") || t.eq("scout") || t.eq("summary") || t.eq("summarize") || t.eq("extract") || t.eq("triage") || t.eq("fast") || t.eq("simple") || t.eq("boilerplate") || t.eq("lint") then
+        return "trivial"
+    end
+    if t.eq("standard") || t.eq("medium") || t.eq("normal") || t.eq("med") || t.eq("t1") || t.eq("tier2") then
+        return "standard"
+    end
+    if t.eq("complex") || t.eq("high") || t.eq("hard") || t.eq("t2") || t.eq("tier3") then
+        return "complex"
+    end
+    if t.eq("critical") || t.eq("big") || t.eq("pro") || t.eq("max") || t.eq("top") || t.eq("frontier") || t.eq("t3") || t.eq("tier4") then
+        return "critical"
+    end
+    t
+end
+
+export pure fn app_tier_rank_order(norm_tier: Utf8<0, 32>) -> Seq<Int64, 0, 4>
+    if norm_tier.eq("trivial") then
+        [1i64, 2i64, 3i64, 4i64]
+    else
+        if norm_tier.eq("complex") then
+            [3i64, 4i64, 2i64, 1i64]
+        else
+            if norm_tier.eq("critical") then
+                [4i64, 3i64, 2i64, 1i64]
+            else
+                [2i64, 3i64, 1i64, 4i64]
+            end
+        end
+    end
+end
+
+export pure fn app_parse_auto_request(requested_low: Utf8<0, 128>, cost_tier_low: Utf8<0, 128>, is_auto: Bool) -> (Bool, Utf8<0, 128>)
+    let req_t: Utf8<0, 128> = requested_low.trim()
+    let mut eff_tier: Utf8<0, 128> = app_normalize_cost_tier(cost_tier_low)
+    let mut auto: Bool = is_auto || req_t.eq("") || req_t.eq("auto")
+    if req_t.starts_with("auto:") then
+        auto = true
+        if eff_tier.eq("") then
+            let suffix: Utf8<0, 128> = req_t.byte_slice(5u64, req_t.byte_len())
+            eff_tier = app_normalize_cost_tier(suffix)
+        end
+    end
+    (auto, eff_tier)
+end
+
+export pure fn app_infer_target_tier(req: F5TargetTierReq) -> Utf8<0, 128>
+    let wide_worker: Bool = req.allow_width_downgrade && req.role_low.eq("worker") && req.worker_width >= 6i64
+    let ct: Utf8<0, 128> = app_normalize_cost_tier(req.cost_tier_low)
+    if !ct.eq("") then
+        if wide_worker && ct.eq("complex") then
+            return "standard"
+        end
+        return ct
+    end
+    let low: Utf8<0, 128> = req.requested_low.trim()
+    if low.starts_with("auto:") then
+        let suffix: Utf8<0, 128> = low.byte_slice(5u64, low.byte_len())
+        let t: Utf8<0, 128> = app_normalize_cost_tier(suffix)
+        if !t.eq("") then
+            return t
+        end
+    end
+    if req.is_lite_cascade then
+        return "trivial"
+    end
+    if req.canonical_rank > 0i64 then
+        let t: Utf8<0, 32> = app_cost_tier_from_rank_num(req.canonical_rank)
+        if wide_worker && t.eq("complex") then
+            return "standard"
+        end
+        return t
+    end
+    if req.host_model_rank > 0i64 then
+        return app_cost_tier_from_rank_num(req.host_model_rank)
+    end
+    if !req.quota_class_tier.eq("") then
+        if wide_worker && req.quota_class_tier.eq("complex") then
+            return "standard"
+        end
+        return req.quota_class_tier
+    end
+    let rl: Utf8<0, 64> = req.role_low.trim()
+    if rl.eq("coordinator") then
+        return "critical"
+    end
+    if rl.eq("verifier") then
+        return "complex"
+    end
+    "standard"
+end
+
+pure fn str_lt(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na <= nb then na else nb end
+    repeat max_iters 129 with idx: UInt64 = 0u64
+        if idx >= lim then
+            break na < nb
+        end
+        let ba: UInt8 = a.byte_at(idx).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(idx).unwrap_or(0u8)
+        if ba != bb then
+            break ba < bb
+        end
+        continue(idx + 1u64)
+    end
+end
+
+export pure fn app_pick_best_at_rank_no_extra(cands: Seq<F5ModelCandidate, 0, 64>, target_rank: Int64, respect_avoid: Bool, disallow_degraded: Bool) -> Option<F5ModelCandidate>
+    fold cands init None<F5ModelCandidate> max_steps 64 |best_opt, c|
+        if c.excluded || c.rank != target_rank then
+            fold_continue(best_opt)
+        else
+            let healthy: Bool = if disallow_degraded then c.healthy_strict else c.healthy_degraded end
+            if !healthy || (respect_avoid && c.avoid) then
+                fold_continue(best_opt)
+            else
+                match best_opt
+                    None -> fold_continue(Some(c))
+                    Some(b) -> if c.affinity != b.affinity then
+                        if c.affinity > b.affinity then fold_continue(Some(c)) else fold_continue(best_opt) end
+                    else
+                        if c.quota_effective != b.quota_effective then
+                            if c.quota_effective > b.quota_effective then fold_continue(Some(c)) else fold_continue(best_opt) end
+                        else
+                            if str_lt(c.enum_str, b.enum_str) then fold_continue(Some(c)) else fold_continue(best_opt) end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn app_anneal_target_ranks(cur_rank: Int64, task_tier_low: Utf8<0, 64>, quota_class_low: Utf8<0, 64>, read_only: Bool, allow_lite_floor: Bool) -> (Seq<Int64, 0, 4>, Int64)
+    let empty: Seq<Int64, 0, 4> = [; cap 4]
+    if cur_rank <= 1i64 then
+        return (empty, 1i64)
+    end
+    let norm_tier: Utf8<0, 128> = app_normalize_cost_tier(task_tier_low)
+    let allow_trivial: Bool = allow_lite_floor || read_only || norm_tier.eq("trivial") || (norm_tier.eq("") && quota_class_low.trim().eq("trivial"))
+    let min_rank: Int64 = if allow_trivial then 1i64 else 2i64 end
+    if cur_rank <= min_rank then
+        return (empty, min_rank)
+    end
+    if cur_rank >= 4i64 then
+        if allow_trivial then
+            ([2i64, 3i64, 1i64], min_rank)
+        else
+            ([2i64, 3i64], min_rank)
+        end
+    else
+        if allow_trivial && cur_rank == 2i64 then
+            ([1i64], min_rank)
+        else
+            if allow_trivial then
+                ([2i64, 1i64], min_rank)
+            else
+                ([2i64], min_rank)
+            end
+        end
+    end
+end
+
+pure fn bool_i64(b: Bool) -> Int64
+    if b then 1i64 else 0i64 end
+end
+
+export pure fn app_select_highest_lite(cands: Seq<F5LiteCandidate, 0, 64>, floor_pct: Float64<reject, reject, half_even>) -> Option<F5LiteCandidate>
+    fold cands init None<F5LiteCandidate> max_steps 64 |best_opt, c|
+        if c.disabled || !c.is_lite || (c.quota_known && c.quota_pct <= floor_pct) then
+            fold_continue(best_opt)
+        else
+            match best_opt
+                None -> fold_continue(Some(c))
+                Some(b) -> do
+                    let d_ng: Int64 = bool_i64(c.is_next_gen) - bool_i64(b.is_next_gen)
+                    let better: Bool = if d_ng != 0i64 then
+                        d_ng > 0i64
+                    else
+                        if c.family_gen != b.family_gen then
+                            c.family_gen > b.family_gen
+                        else
+                            if c.thinking_score != b.thinking_score then
+                                c.thinking_score > b.thinking_score
+                            else
+                                c.quota_pct > b.quota_pct
+                            end
+                        end
+                    end
+                    if better then fold_continue(Some(c)) else fold_continue(best_opt) end
+                end
+            end
+        end
+    end
+end
+
+pure fn pick_fallback_from(cands: Seq<F5FallbackCandidate, 0, 64>, target_rank: Int64, soft_floor_pct: Float64<reject, reject, half_even>, no_avoid: Bool, no_degraded: Bool) -> Option<F5FallbackCandidate>
+    let mut best: Option<F5FallbackCandidate> = None<F5FallbackCandidate>
+    let mut best_score: Float64<reject, reject, half_even> = -1000000000.0
+    let n: Int64 = cands.len() as Int64
+    repeat max_iters 64 with idx: Int64 = 0i64, cur_best: Option<F5FallbackCandidate> = best, cur_score: Float64<reject, reject, half_even> = best_score
+        if idx >= n then
+            break cur_best
+        end
+        let c: F5FallbackCandidate = cands.get(idx as UInt64).unwrap_or(F5FallbackCandidate {
+            index: -1i64, rank: 0i64, disabled: true, frozen: true, recent_429s: 0i64, avoid: true, degraded: true, quota_known: false, quota_pct: 0.0, is_wtu: false
+        })
+        let skip: Bool = c.disabled || c.frozen || c.recent_429s >= 2i64 || (no_avoid && c.avoid) || (no_degraded && c.degraded)
+        let next_pair: (Option<F5FallbackCandidate>, Float64<reject, reject, half_even>) = if skip then
+            (cur_best, cur_score)
+        else
+            let quota: Float64<reject, reject, half_even> = if c.quota_known then c.quota_pct else 100.0 end
+            let mut score: Float64<reject, reject, half_even> = quota - (idx as Float64<reject, reject, half_even>) * 5.0
+            if c.rank == target_rank then
+                score = score + 25.0
+            end
+            if c.is_wtu && quota <= soft_floor_pct then
+                score = score - 20.0
+            end
+            if !cur_best.is_some() || score > cur_score then
+                (Some(c), score)
+            else
+                (cur_best, cur_score)
+            end
+        end
+        continue(idx + 1i64, next_pair.0, next_pair.1)
+    end
+end
+
+export pure fn app_select_google_fallback_for_3p(primary: Seq<F5FallbackCandidate, 0, 64>, backup: Seq<F5FallbackCandidate, 0, 64>, target_rank: Int64, soft_floor_pct: Float64<reject, reject, half_even>) -> Option<F5FallbackCandidate>
+    let p1: Option<F5FallbackCandidate> = pick_fallback_from(primary, target_rank, soft_floor_pct, true, true)
+    if p1.is_some() then
+        return p1
+    end
+    let p2: Option<F5FallbackCandidate> = pick_fallback_from(primary, target_rank, soft_floor_pct, true, false)
+    if p2.is_some() then
+        return p2
+    end
+    let p3: Option<F5FallbackCandidate> = pick_fallback_from(primary, target_rank, soft_floor_pct, false, true)
+    if p3.is_some() then
+        return p3
+    end
+    let p4: Option<F5FallbackCandidate> = pick_fallback_from(backup, target_rank, soft_floor_pct, true, true)
+    if p4.is_some() then
+        return p4
+    end
+    let p5: Option<F5FallbackCandidate> = pick_fallback_from(primary, target_rank, soft_floor_pct, false, false)
+    if p5.is_some() then
+        return p5
+    end
+    pick_fallback_from(backup, target_rank, soft_floor_pct, false, false)
+end
+
+export pure fn app_prefer_two_to_one_anthropic(num_verifiers: Int64, has_anth: Bool, has_google: Bool, anth_ema: Float64<reject, reject, half_even>, google_ema: Float64<reject, reject, half_even>) -> Bool
+    num_verifiers >= 3i64 && has_anth && has_google && anth_ema > 1.8 * google_ema
+end
+
+export pure fn app_verifier_family_for_slot(verifier_slot: Int64, prefer_two_to_one: Bool) -> Utf8<0, 16>
+    if (prefer_two_to_one && (verifier_slot % 3i64) != 2i64) || (!prefer_two_to_one && (verifier_slot % 2i64) == 0i64) then
+        "anthropic"
+    else
+        "google"
+    end
+end
+
+export pure fn app_clamp_urgency_horizon_hours(has_reset: Bool, rem_hours: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if !has_reset then
+        20.0
+    else
+        max_f64(0.25, min_f64(20.0, rem_hours))
+    end
+end
+
+export pure fn app_effective_expiring_floor_pct(base_floor: Float64<reject, reject, half_even>, hard_floor: Float64<reject, reject, half_even>, has_reset: Bool, rem_hours: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    let hard: Float64<reject, reject, half_even> = max_f64(0.0, hard_floor)
+    let base: Float64<reject, reject, half_even> = max_f64(hard, base_floor)
+    if base <= hard || !has_reset then
+        return base
+    end
+    if rem_hours >= 6.0 then
+        return base
+    end
+    if rem_hours <= 1.0 then
+        return hard
+    end
+    let frac: Float64<reject, reject, half_even> = (rem_hours - 1.0) / 5.0
+    hard + (base - hard) * frac
+end
+
+export pure fn app_target_pace_remaining_pct(floor_pct: Float64<reject, reject, half_even>, hours_left: Float64<reject, reject, half_even>, window_hours_in: Float64<reject, reject, half_even>, slack_pct_in: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    let floor: Float64<reject, reject, half_even> = app_clamp_pct(floor_pct)
+    let window_hours: Float64<reject, reject, half_even> = if window_hours_in <= 0.0 then 20.0 else window_hours_in end
+    let clamped_hours: Float64<reject, reject, half_even> = max_f64(0.0, min_f64(window_hours, hours_left))
+    let slack_pct: Float64<reject, reject, half_even> = if slack_pct_in < 0.0 then 0.0 else slack_pct_in end
+    let target: Float64<reject, reject, half_even> = floor + (100.0 - floor) * (clamped_hours / window_hours) - slack_pct
+    max_f64(floor, target)
+end
+
+export pure fn app_cascade_penalties(
+    rung_idx: Int64,
+    is_wtu: Bool,
+    worker_width: Int64,
+    est_ctx_tokens: Int64,
+    quota_pct: Float64<reject, reject, half_even>,
+    prim_quota_pct: Float64<reject, reject, half_even>,
+    prim_calls_rem: Float64<reject, reject, half_even>,
+    cand_calls_rem: Float64<reject, reject, half_even>,
+    prim_is_next: Bool,
+    cand_is_next: Bool,
+    prim_is_pro_next: Bool,
+    prim_is_flash_next: Bool,
+    cand_is_pro_next: Bool,
+    cand_is_flash_next: Bool,
+    call_balance_enabled: Bool
+) -> Float64<reject, reject, half_even>
+    let mut tier_fit_pen: Float64<reject, reject, half_even> = 0.0
+    if rung_idx > 0i64 then
+        let mut next_to_sec: Float64<reject, reject, half_even> = 0.40
+        let mut pro_to_flash: Float64<reject, reject, half_even> = 0.55
+        if call_balance_enabled && !is_wtu then
+            if quota_pct > 60.0 && prim_quota_pct > 0.0 && prim_quota_pct < 40.0 then
+                next_to_sec = 0.0
+                pro_to_flash = 0.0
+            else
+                if cand_calls_rem > prim_calls_rem && prim_calls_rem > 0.0 then
+                    let scale: Float64<reject, reject, half_even> = prim_calls_rem / cand_calls_rem
+                    next_to_sec = next_to_sec * scale
+                    pro_to_flash = pro_to_flash * scale
+                end
+            end
+        end
+        if prim_is_next && !cand_is_next then
+            tier_fit_pen = next_to_sec + ((rung_idx - 1i64) as Float64<reject, reject, half_even>) * 0.25
+        else
+            if !prim_is_next && cand_is_next then
+                tier_fit_pen = -0.40 + ((rung_idx - 1i64) as Float64<reject, reject, half_even>) * 0.10
+            else
+                if prim_is_pro_next && cand_is_flash_next then
+                    tier_fit_pen = pro_to_flash
+                else
+                    if prim_is_flash_next && cand_is_pro_next then
+                        tier_fit_pen = 0.35
+                    else
+                        tier_fit_pen = 0.40 + ((rung_idx - 1i64) as Float64<reject, reject, half_even>) * 0.30
+                    end
+                end
+            end
+        end
+    end
+    let mut wtu_pen: Float64<reject, reject, half_even> = 0.0
+    if is_wtu then
+        if worker_width >= 6i64 then
+            wtu_pen = wtu_pen + 0.60
+        end
+        if est_ctx_tokens >= 64000i64 then
+            wtu_pen = wtu_pen + 0.40 * min_f64(1.5, (est_ctx_tokens as Float64<reject, reject, half_even>) / 128000.0)
+        end
+        if rung_idx > 0i64 then
+            wtu_pen = wtu_pen + 0.20
+        end
+    end
+    tier_fit_pen + wtu_pen
+end
+
+export pure fn app_allow_step7_candidate(in: F5Step7Input) -> Bool
+    if in.prim_is_next && in.cand_is_secondary && !in.prim_degraded && in.cand_quota_known && in.cand_quota_pct <= in.prim_quota_pct + in.lead_margin_pct then
+        let prim_pace: Float64<reject, reject, half_even> = in.prim_quota_pct / in.prim_hours
+        let cand_pace: Float64<reject, reject, half_even> = max_f64(0.0, in.cand_quota_pct - in.lead_margin_pct) / in.cand_hours
+        let expiring_bypass: Bool = in.cand_has_reset && in.cand_hours <= 6.0 && in.cand_quota_pct > in.soft_floor_pct && cand_pace >= prim_pace * 1.5
+        if !expiring_bypass then
+            return false
+        end
+    end
+    if in.prim_is_pro_next && in.cand_is_flash_next && !in.prim_degraded && in.cand_quota_known && in.cand_quota_pct <= in.prim_quota_pct then
+        if !in.phase2_e1_grant || in.pro_near_reset then
+            return false
+        end
+    end
+    if in.no_width_downgrade && !in.prim_degraded && (!in.prim_quota_known || in.prim_quota_pct > in.soft_floor_pct) then
+        if in.prim_rank >= 3i64 && in.cand_rank < 3i64 then
+            return false
+        end
+    end
+    true
+end
+
+export pure fn app_operator_stickiness_bonus(op: Utf8<0, 64>) -> Float64<reject, reject, half_even>
+    if op.eq("op_b") || op.eq("orchestrator_offload") then
+        0.80
+    else
+        if op.eq("wtu_soft_offload") then
+            2.50
+        else
+            0.0
+        end
+    end
+end
+
+export pure fn spec_verify_slot_family(slot: Int64) -> Bool
+    let f: Utf8<0, 16> = app_verifier_family_for_slot(slot, true)
+    f.eq("anthropic") || f.eq("google")
+end
+
+export pure fn spec_verify_rank1_trivial(rank: Int64) -> Bool
+    app_cost_tier_from_rank_num(rank).eq("trivial") && app_normalize_cost_tier("cheap").eq("trivial")
+end
+
+export pure fn app_evaluate_stickiness(
+    op: Utf8<0, 64>,
+    uses_ver_res: Bool,
+    cur_disabled: Bool,
+    cur_has_bucket: Bool,
+    cur_bucket_is_3p: Bool,
+    cur_bucket_frozen: Bool,
+    cur_bucket_disabled_all: Bool,
+    cur_recent_429s: Int64,
+    cur_quota_known: Bool,
+    cur_quota_pct: Float64<reject, reject, half_even>,
+    cur_hard_unavail: Bool,
+    horiz_switches: Int64,
+    has_last_switch: Bool,
+    cooldown_sec: Int64,
+    cand_found: Bool,
+    same_family: Bool,
+    cur_base_score: Float64<reject, reject, half_even>,
+    cand_base_score: Float64<reject, reject, half_even>,
+    hard_floor_pct: Float64<reject, reject, half_even>,
+    hard_floor_set: Bool
+) -> (Bool, Utf8<0, 32>, Float64<reject, reject, half_even>, Float64<reject, reject, half_even>, Float64<reject, reject, half_even>)
+    if op.eq("3p_google_fallback") then
+        let eff_floor: Float64<reject, reject, half_even> = if hard_floor_set then app_clamp_pct(hard_floor_pct) else 2.0 end
+        let rl429: Bool = cur_recent_429s >= 2i64 || (cur_recent_429s >= 1i64 && cur_quota_known && cur_quota_pct <= 1.0)
+        let keep3p: Bool = !uses_ver_res && !cur_disabled && cur_has_bucket && cur_bucket_is_3p && !cur_bucket_frozen && !cur_bucket_disabled_all && !rl429 && (!cur_quota_known || cur_quota_pct > eff_floor)
+        if keep3p then
+            return (true, "3p_hard_floor", eff_floor, 0.0, 0.0)
+        end
+        return (false, "", eff_floor, 0.0, 0.0)
+    end
+    if cur_disabled || cur_hard_unavail then
+        return (false, "", 0.0, 0.0, 0.0)
+    end
+    if horiz_switches >= 2i64 then
+        return (true, "max_switches", 0.0, 0.0, 0.0)
+    end
+    if has_last_switch && cooldown_sec < 90i64 then
+        return (true, "cooldown", 0.0, 0.0, 0.0)
+    end
+    if !cand_found then
+        return (false, "", 0.0, 0.0, 0.0)
+    end
+    let delta: Float64<reject, reject, half_even> = (cand_base_score + app_operator_stickiness_bonus(op)) - (cur_base_score + 0.25)
+    let req_delta: Float64<reject, reject, half_even> = if same_family then 0.20 else 0.35 end
+    if delta < req_delta then
+        return (true, "score_delta", 0.0, delta, req_delta)
+    end
+    (false, "", 0.0, delta, req_delta)
+end
+
+export pure fn app_normalize_phase2_config(
+    raw_mode_low: Utf8<0, 32>,
+    has_pct: Bool,
+    pct_ok: Bool,
+    pct: Int64,
+    has_paths: Bool,
+    paths_ok: Bool,
+    max_paths: Int64,
+    has_pkgs: Bool,
+    pkgs_ok: Bool,
+    max_pkgs: Int64
+) -> (Utf8<0, 16>, Int64, Int64, Int64, Utf8<0, 64>)
+    let mode_ok: Bool = raw_mode_low.eq("") || raw_mode_low.eq("off") || raw_mode_low.eq("shadow") || raw_mode_low.eq("aa") || raw_mode_low.eq("canary")
+    if !mode_ok then
+        return ("off", 0i64, 6i64, 4i64, "")
+    end
+    let mode: Utf8<0, 16> = if raw_mode_low.eq("") then "off" else if raw_mode_low.eq("shadow") then "shadow" else if raw_mode_low.eq("aa") then "aa" else if raw_mode_low.eq("canary") then "canary" else "off" end end end end
+    if has_pct && (!pct_ok || pct < 0i64) then
+        return ("off", 0i64, 6i64, 4i64, "")
+    end
+    let eff_pct0: Int64 = if !has_pct || mode.eq("off") then 0i64 else if pct > 50i64 then 50i64 else pct end end
+    if has_paths && (!paths_ok || max_paths <= 0i64) then
+        return ("off", 0i64, 6i64, 4i64, "")
+    end
+    let eff_paths: Int64 = if has_paths then max_paths else 6i64 end
+    if has_pkgs && (!pkgs_ok || max_pkgs <= 0i64) then
+        return ("off", 0i64, eff_paths, 4i64, "")
+    end
+    let eff_pkgs: Int64 = if has_pkgs then max_pkgs else 4i64 end
+    let def_exp: Utf8<0, 64> = if mode.eq("shadow") || mode.eq("aa") then
+        "exp-phase2-window-exposure-v1"
+    else
+        if mode.eq("canary") then "exp-phase2-flash-next-lift-v1" else "" end
+    end
+    (mode, eff_pct0, eff_paths, eff_pkgs, def_exp)
+end
+
+export pure fn app_assign_phase2_arm_decision(canary_pct: Int64, bucket: UInt64, has_sticky_key: Bool, has_task: Bool) -> (Utf8<0, 16>, Int64, Bool)
+    let eff_pct: Int64 = if canary_pct < 0i64 then 0i64 else if canary_pct > 50i64 then 50i64 else canary_pct end end
+    let arm: Utf8<0, 16> = if eff_pct > 0i64 && has_sticky_key && bucket < (eff_pct as UInt64) then "treatment" else "control" end
+    (arm, eff_pct, !has_task)
+end
+
+export pure fn app_evaluate_e1_post_shadow(
+    shadow_differs: Bool,
+    shadow_grant: Bool,
+    model_match: Bool,
+    bucket_match: Bool,
+    stranded: Float64<reject, reject, half_even>,
+    has_forecast: Bool,
+    spendable: Float64<reject, reject, half_even>,
+    forecast_high: Float64<reject, reject, half_even>
+) -> (Bool, Utf8<0, 64>)
+    if !shadow_differs || !shadow_grant then
+        return (false, "shadow_window_denied")
+    end
+    if !model_match || !bucket_match then
+        return (false, "shadow_target_not_flash_next")
+    end
+    if stranded <= 0.0 then
+        return (false, "no_stranded_surplus")
+    end
+    if !has_forecast || spendable <= app_sanitize_non_neg(forecast_high) then
+        return (false, "not_above_natural_calls_high")
+    end
+    (true, "phase2_e1_flash_surplus_retained")
+end
+
+pure fn cross_family_pair(fam: Utf8<0, 32>) -> Utf8<0, 32>
+    if fam.eq("google") then
+        return "anthropic"
+    end
+    if fam.eq("anthropic") || fam.eq("xai") || fam.eq("openai") then
+        return "google"
+    end
+    ""
+end
+
+export pure fn app_select_spillover_target(cur_low: Utf8<0, 32>, pref_low: Utf8<0, 32>, pref_frozen: Bool, cur_frozen: Bool) -> Utf8<0, 32>
+    if !pref_low.eq("") && pref_frozen then
+        return cross_family_pair(pref_low)
+    end
+    if !pref_low.eq("") && !pref_low.eq(cur_low) then
+        return pref_low
+    end
+    if cur_frozen then
+        return cross_family_pair(cur_low)
+    end
+    ""
+end
+
+export pure fn app_effort_level_score(has_max: Bool, has_xhigh: Bool, has_high: Bool, has_med: Bool, has_low: Bool) -> Int64
+    if has_max then 5i64 else if has_xhigh then 4i64 else if has_high then 3i64 else if has_med then 2i64 else if has_low then 1i64 else 0i64 end end end end end
+end
+
+export pure fn app_lite_thinking_score(has_highest: Bool, has_max: Bool, has_xhigh: Bool, has_high: Bool, has_med: Bool, has_low: Bool) -> Int64
+    if has_highest then 6i64 else if has_max then 5i64 else if has_xhigh then 4i64 else if has_high then 3i64 else if has_med then 1i64 else if has_low then 0i64 else 2i64 end end end end end end
+end
+
+export pure fn spec_verify_placement_sanity(pct: Float64<reject, reject, half_even>) -> Bool
+    let c: Float64<reject, reject, half_even> = app_clamp_pct(pct)
+    let sp: Utf8<0, 32> = app_select_spillover_target("google", "", false, true)
+    let arm: (Utf8<0, 16>, Int64, Bool) = app_assign_phase2_arm_decision(75i64, 10u64, true, true)
+    c >= 0.0 && c <= 100.0 && app_normalize_cost_tier("cheap").eq("trivial") && app_verifier_family_for_slot(0i64, false).eq("anthropic") && sp.eq("anthropic") && arm.0.eq("treatment") && arm.1 == 50i64
+end

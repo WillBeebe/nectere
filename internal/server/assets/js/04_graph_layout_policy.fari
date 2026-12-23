@@ -1,0 +1,528 @@
+fari 5
+export application graph_layout_policy
+
+profile
+    name "nectere_graph_layout_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 16777216
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record ScaleMetrics
+    uiScale: Utf8<0, 16>
+    containerW: Float64
+    viewH: Float64
+    t: Float64
+    cardWMin: Int32
+    cardWMax: Int32
+    cardH: Int32
+    baseWMin: Int32
+    baseWMax: Int32
+    singleCapW: Int32
+    denseLrMin: Int32
+    baseLrMin: Int32
+    baseLrMax: Int32
+    gapX: Int32
+    gapY: Int32
+    subRowGap: Int32
+    lrGapX: Int32
+    lrGapXBranch: Int32
+    lrGapY: Int32
+    wideInfo: Bool
+    maxAutoK: Float64
+end
+
+export record DockConstants
+    stem_h: Int32
+    gap: Int32
+    stack_pad: Int32
+    single_w: Int32
+    single_h: Int32
+    task_w: Int32
+    task_h: Int32
+    task_gap_x: Int32
+    task_gap_y: Int32
+    drawer_pad: Int32
+    drawer_hdr: Int32
+    drawer_prog_h: Int32
+    pager_h: Int32
+    folded_hdr: Int32
+    folded_row_h: Int32
+    folded_row_gap: Int32
+end
+
+export record DockBranchPageInfo
+    page_count: Int32
+    page: Int32
+    page_start: Int32
+    page_end: Int32
+    pager_h: Int32
+end
+
+export record Size2D
+    w: Int32
+    h: Int32
+end
+
+export record LayoutSlotWidths
+    base_w: Int32
+    dense_w: Int32
+    cluster_w: Int32
+end
+
+export record EdgeGeometryValues
+    is_lr: Bool
+    is_sibling: Bool
+    x1: Float64
+    y1: Float64
+    x2: Float64
+    y2: Float64
+    dx_or_dy: Float64
+    right_side: Bool
+    lane: Float64
+    sx: Float64
+    sy: Float64
+    tx: Float64
+    ty: Float64
+    lx: Float64
+    ly: Float64
+end
+
+export record SpatialBounds
+    cx0: Int32
+    cy0: Int32
+    cx1: Int32
+    cy1: Int32
+    overflow: Bool
+end
+
+export record FanClusterDecision
+    cluster: Bool
+    use_cool: Bool
+    fixed_bucket: Utf8<0, 16>
+end
+
+export pure fn clamp_f64(lo: Float64, v: Float64, hi: Float64) -> Float64
+    if v < lo then lo else if v > hi then hi else v end end
+end
+
+export pure fn lerp_f64(a: Float64, b: Float64, f: Float64) -> Float64
+    a + (b - a) * f
+end
+
+export pure fn round_pos_i32(x: Float64) -> Int32
+    if x <= 0.0 then
+        return 0i32
+    end
+    floor_i32(x + 0.5)
+end
+
+export pure fn floor_i32(x: Float64) -> Int32
+    let t: Int32 = x as Int32
+    if (t as Float64) > x then t - 1i32 else t end
+end
+
+export pure fn ceil_i32(x: Float64) -> Int32
+    let t: Int32 = x as Int32
+    if (t as Float64) < x then t + 1i32 else t end
+end
+
+export pure fn normalize_ui_scale(raw_lower_clean: Utf8<0, 32>) -> Utf8<0, 16>
+    if raw_lower_clean == "100" || raw_lower_clean == "125" || raw_lower_clean == "150" then
+        return str_byte_slice(raw_lower_clean, 0u64, 16u64)
+    end
+    "auto"
+end
+
+export pure fn normalize_progress_style(raw_lower: Utf8<0, 32>) -> Utf8<0, 16>
+    match raw_lower
+        "breakout"  -> "breakout"
+        "studio"    -> "studio"
+        "pulse"     -> "pulse"
+        "equalizer" -> "equalizer"
+        "hatch"     -> "hatch"
+        "charge"    -> "charge"
+        _           -> "breakout"
+    end
+end
+
+export pure fn normalize_dock_prog_bucket(raw_lower: Utf8<0, 32>) -> Utf8<0, 16>
+    match raw_lower
+        "ok"      -> "ok"
+        "running" -> "running"
+        "waiting" -> "running"
+        "blocked" -> "blocked"
+        "failed"  -> "failed"
+        _         -> "pending"
+    end
+end
+
+export pure fn dock_prog_rank(b: Utf8<0, 16>) -> Int32
+    match b
+        "failed"  -> 5i32
+        "blocked" -> 4i32
+        "running" -> 3i32
+        "pending" -> 2i32
+        "ok"      -> 1i32
+        _         -> 0i32
+    end
+end
+
+export pure fn dock_prog_color(b: Utf8<0, 16>) -> Utf8<0, 96>
+    match b
+        "ok"      -> "var(--ok-fg, #22c55e)"
+        "running" -> "var(--accent-primary, #4f8cff)"
+        "blocked" -> "var(--warn-fg, #f59e0b)"
+        "failed"  -> "var(--err-fg, #ef4444)"
+        _         -> "color-mix(in srgb, var(--ink-muted, #9aa0a6) 24%, transparent)"
+    end
+end
+
+export pure fn dock_constants() -> DockConstants
+    DockConstants {
+        stem_h: 16i32, gap: 10i32, stack_pad: 8i32, single_w: 228i32, single_h: 56i32,
+        task_w: 186i32, task_h: 64i32, task_gap_x: 20i32, task_gap_y: 10i32,
+        drawer_pad: 10i32, drawer_hdr: 28i32, drawer_prog_h: 10i32, pager_h: 26i32,
+        folded_hdr: 32i32, folded_row_h: 28i32, folded_row_gap: 5i32
+    }
+end
+
+export pure fn is_dock_acronym(lo: Utf8<0, 32>) -> Bool
+    match lo
+        "ui" -> true "sse" -> true "mcp" -> true "api" -> true "db" -> true "wal" -> true "sql" -> true
+        "sha" -> true "json" -> true "html" -> true "css" -> true "js" -> true "id" -> true "url" -> true
+        "uri" -> true "bft" -> true "sod" -> true "wtu" -> true "rtt" -> true "ls" -> true "dag" -> true
+        "v2" -> true "v3" -> true "pr" -> true "cl" -> true "vfs" -> true "rpc" -> true "cpu" -> true
+        "gpu" -> true "io" -> true "e2e" -> true "qa" -> true "cli" -> true
+        _ -> false
+    end
+end
+
+export pure fn special_dock_word(lo: Utf8<0, 64>) -> Utf8<0, 16>
+    if lo == "sqlite" then
+        return "SQLite"
+    end
+    if lo == "lsclient" then
+        return "LSClient"
+    end
+    ""
+end
+
+export pure fn strip_task_title_prefix(s: Utf8<0, 256>) -> Utf8<0, 256>
+    if regex_match("^(?:[Vv][23])[_\\-\\s]+", s, max_input_bytes: 256, max_steps: 512) then
+        return s
+    end
+    let out: Utf8<0, 513> = regex_replace("^[A-Za-z][0-9]+[A-Za-z]?[_\\-\\s]+", s, "", max_input_bytes: 256, max_steps: 512)
+    let stripped: Utf8<0, 256> = str_byte_slice(out, 0u64, 256u64)
+    if str_scalar_len(stripped) >= 2u64 then stripped else s end
+end
+
+export pure fn expanded_branch_page_info(total_tasks: Int32, raw_page: Int32) -> DockBranchPageInfo
+    let win: Int32 = 24i32
+    let page_count_raw: Int32 = (total_tasks + win - 1i32) / win
+    let page_count: Int32 = if page_count_raw < 1i32 then 1i32 else page_count_raw end
+    let p0: Int32 = if raw_page < 0i32 then 0i32 else raw_page end
+    let page: Int32 = if p0 >= page_count then page_count - 1i32 else p0 end
+    let page_start: Int32 = page * win
+    let p_end_raw: Int32 = page_start + win
+    let page_end: Int32 = if p_end_raw > total_tasks then total_tasks else p_end_raw end
+    let pager_h: Int32 = if page_count > 1i32 then 32i32 else 0i32 end
+    DockBranchPageInfo {
+        page_count: page_count, page: page, page_start: page_start,
+        page_end: page_end, pager_h: pager_h
+    }
+end
+
+export pure fn folded_dock_dimensions(count: Int32, open: Bool, max_w: Int32) -> Size2D
+    let fw: Int32 = if max_w > 264i32 then max_w else 264i32 end
+    let extra_open: Int32 = if open then
+        let gaps: Int32 = if count > 1i32 then (count - 1i32) * 5i32 else 0i32 end
+        6i32 + count * 28i32 + gaps
+    else
+        8i32
+    end
+    Size2D { w: fw, h: 32i32 + extra_open }
+end
+
+export pure fn expanded_branch_size(min_w: Int32, max_row_w: Int32, prog_h: Int32, body_h: Int32) -> Size2D
+    let pad2: Int32 = 20i32
+    let hdr: Int32 = 28i32
+    let raw_w: Int32 = max_row_w + pad2
+    Size2D {
+        w: if raw_w > min_w then raw_w else min_w end,
+        h: pad2 + hdr + prog_h + body_h
+    }
+end
+
+export pure fn option_c_scale_metrics(container_w: Float64, view_h: Float64, ui_scale: Utf8<0, 16>) -> ScaleMetrics
+    let w: Float64 = if container_w > 0.0 then container_w else 0.0 end
+    let h: Float64 = if view_h > 0.0 then view_h else 0.0 end
+    if w <= 520.0 && ui_scale == "auto" then
+        return ScaleMetrics {
+            uiScale: ui_scale, containerW: w, viewH: h, t: 0.0,
+            cardWMin: 212i32, cardWMax: 256i32, cardH: 84i32,
+            baseWMin: 166i32, baseWMax: 220i32, singleCapW: 296i32,
+            denseLrMin: 216i32, baseLrMin: 172i32, baseLrMax: 212i32,
+            gapX: 14i32, gapY: 34i32, subRowGap: 14i32,
+            lrGapX: 44i32, lrGapXBranch: 82i32, lrGapY: 16i32,
+            wideInfo: false, maxAutoK: 1.0
+        }
+    end
+    let base_t: Float64 = clamp_f64(0.0, (w - 1100.0) / 1700.0, 1.0)
+    let t_125: Float64 = if base_t > 0.55 then base_t else 0.55 end
+    let t: Float64 = if ui_scale == "100" then 0.0 else if ui_scale == "125" then t_125 else if ui_scale == "150" then 1.0 else base_t end end end
+    let c_auto: Float64 = 1.0 + t * 0.50
+    let k_auto: Float64 = if c_auto < 1.50 then c_auto else 1.50 end
+    let max_auto_raw: Float64 = if ui_scale == "100" then 1.0 else if ui_scale == "125" then 1.35 else if ui_scale == "150" then 1.58 else k_auto end end end
+    let t_q: Int32 = round_pos_i32(t * 10000.0)
+    let t_rounded: Float64 = (t_q as Float64) / 10000.0
+    let k_q: Int32 = round_pos_i32(max_auto_raw * 1000.0)
+    let k_rounded: Float64 = (k_q as Float64) / 1000.0
+    ScaleMetrics {
+        uiScale: ui_scale, containerW: w, viewH: h, t: t_rounded,
+        cardWMin: round_pos_i32(lerp_f64(212.0, 256.0, t)),
+        cardWMax: round_pos_i32(lerp_f64(256.0, 320.0, t)),
+        cardH: round_pos_i32(lerp_f64(84.0, 102.0, t)),
+        baseWMin: round_pos_i32(lerp_f64(166.0, 190.0, t)),
+        baseWMax: round_pos_i32(lerp_f64(220.0, 252.0, t)),
+        singleCapW: round_pos_i32(lerp_f64(296.0, 320.0, t)),
+        denseLrMin: round_pos_i32(lerp_f64(216.0, 256.0, t)),
+        baseLrMin: round_pos_i32(lerp_f64(172.0, 196.0, t)),
+        baseLrMax: round_pos_i32(lerp_f64(212.0, 244.0, t)),
+        gapX: round_pos_i32(lerp_f64(14.0, 20.0, t)),
+        gapY: round_pos_i32(lerp_f64(34.0, 42.0, t)),
+        subRowGap: round_pos_i32(lerp_f64(14.0, 18.0, t)),
+        lrGapX: round_pos_i32(lerp_f64(44.0, 56.0, t)),
+        lrGapXBranch: round_pos_i32(lerp_f64(82.0, 96.0, t)),
+        lrGapY: round_pos_i32(lerp_f64(16.0, 20.0, t)),
+        wideInfo: t >= 0.25,
+        maxAutoK: k_rounded
+    }
+end
+
+export pure fn compute_max_per_row(w: Float64, has_dense: Bool, pad: Int32, metrics_t: Float64, card_w_min: Int32, gap: Int32) -> Int32
+    let p2: Float64 = (pad * 2i32) as Float64
+    let g: Float64 = gap as Float64
+    let usable_raw: Float64 = w - p2
+    let usable: Float64 = if usable_raw > 0.0 then usable_raw else 0.0 end
+    if has_dense then
+        let target_w: Float64 = round_pos_i32(lerp_f64(236.0, 300.0, metrics_t)) as Float64
+        let min_w: Float64 = card_w_min as Float64
+        let c1: Float64 = if metrics_t == 0.0 then 452.0 else min_w * 2.0 + g + p2 end
+        let c2: Float64 = if metrics_t == 0.0 then 690.0 else min_w * 3.0 + g * 2.0 + p2 end
+        let c3: Float64 = if metrics_t == 0.0 then 940.0 else target_w * 4.0 + g * 3.0 + p2 end
+        if w < c1 then
+            return 1i32
+        end
+        if w < c2 then
+            return 2i32
+        end
+        if w < c3 then
+            return 3i32
+        end
+        let cols: Int32 = floor_i32((usable + g) / (target_w + g))
+        let at_least4: Int32 = if cols > 4i32 then cols else 4i32 end
+        return if at_least4 < 5i32 then at_least4 else 5i32 end
+    end
+    let target_w: Float64 = round_pos_i32(lerp_f64(196.0, 232.0, metrics_t)) as Float64
+    if w < 368.0 then
+        return 1i32
+    end
+    if w < 590.0 then
+        return 2i32
+    end
+    if w < 860.0 then
+        return 3i32
+    end
+    let cols: Int32 = floor_i32((usable + g) / (target_w + g))
+    let at_least4: Int32 = if cols > 4i32 then cols else 4i32 end
+    if at_least4 < 5i32 then at_least4 else 5i32 end
+end
+
+export pure fn cluster_node_height(metrics_t: Float64) -> Int32
+    round_pos_i32(lerp_f64(56.0, 62.0, metrics_t))
+end
+
+export pure fn lr_slot_widths(container_w: Float64, cols: Int32, pad: Int32, gap_x: Int32, base_lr_min: Int32, base_lr_max: Int32, dense_lr_min: Int32, card_w_max: Int32, metrics_t: Float64) -> LayoutSlotWidths
+    let cols_clamped: Int32 = if cols < 1i32 then 1i32 else cols end
+    let avail: Int32 = floor_i32((container_w - ((pad * 2i32) as Float64) - ((gap_x * (cols_clamped - 1i32)) as Float64)) / (cols_clamped as Float64))
+    let b0: Int32 = if avail > base_lr_min then avail else base_lr_min end
+    let base_w: Int32 = if b0 < base_lr_max then b0 else base_lr_max end
+    let d0: Int32 = if avail > dense_lr_min then avail else dense_lr_min end
+    let dense_w: Int32 = if d0 < card_w_max then d0 else card_w_max end
+    let cl_lerp: Int32 = round_pos_i32(lerp_f64(212.0, 248.0, metrics_t))
+    let cl0: Int32 = if cl_lerp < card_w_max then cl_lerp else card_w_max end
+    let cluster_w: Int32 = if cl0 > base_w then cl0 else base_w end
+    LayoutSlotWidths { base_w: base_w, dense_w: dense_w, cluster_w: cluster_w }
+end
+
+export pure fn td_slot_widths(w: Int32, pad: Int32, gap_x: Int32, m: Int32, has_dense: Bool, single_cap_w: Int32, base_w_min: Int32, base_w_max: Int32, card_w_min: Int32, card_w_max: Int32) -> LayoutSlotWidths
+    let avail: Int32 = w - pad * 2i32 - gap_x * (m - 1i32)
+    let raw_slot: Int32 = floor_i32((avail as Float64) / (m as Float64))
+    let inner_w: Int32 = w - pad * 2i32
+    let cap_single: Int32 = if single_cap_w < inner_w then single_cap_w else inner_w end
+    let cap_w: Int32 = if m == 1i32 then cap_single else if has_dense then card_w_max else base_w_max end end
+    let b0: Int32 = if raw_slot > base_w_min then raw_slot else base_w_min end
+    let base_w: Int32 = if b0 < cap_w then b0 else cap_w end
+    let d_inner: Int32 = if inner_w > 212i32 then inner_w else 212i32 end
+    let dense_min: Int32 = if card_w_min < d_inner then card_w_min else d_inner end
+    let dense_cap: Int32 = if m == 1i32 then cap_single else card_w_max end
+    let d_hi: Int32 = if dense_min > dense_cap then dense_min else dense_cap end
+    let d_lo: Int32 = if dense_min > raw_slot then dense_min else raw_slot end
+    let dense_w: Int32 = if d_hi < d_lo then d_hi else d_lo end
+    let cl_min: Int32 = if card_w_max < d_inner then card_w_max else d_inner end
+    let cl_cap: Int32 = if m == 1i32 then cap_single else card_w_max end
+    let cl_hi: Int32 = if cl_min > cl_cap then cl_min else cl_cap end
+    let cl_lo: Int32 = if cl_min > raw_slot then cl_min else raw_slot end
+    let cl_mid: Int32 = if cl_hi < cl_lo then cl_hi else cl_lo end
+    let cluster_w: Int32 = if base_w > cl_mid then base_w else cl_mid end
+    LayoutSlotWidths { base_w: base_w, dense_w: dense_w, cluster_w: cluster_w }
+end
+
+export pure fn compute_edge_geometry_values(src_x: Float64, src_y: Float64, src_w: Float64, src_h: Float64, src_fh: Float64, src_below: Bool, dst_x: Float64, dst_y: Float64, dst_w: Float64, dst_h: Float64, dst_above: Bool, is_lr: Bool) -> EdgeGeometryValues
+    if is_lr then
+        let x1: Float64 = src_x + src_w
+        let y1: Float64 = src_y + src_h / 2.0
+        let x2: Float64 = dst_x - 1.0
+        let y2: Float64 = dst_y + dst_h / 2.0
+        let half_x: Float64 = (x2 - x1) * 0.5
+        let dx: Float64 = if half_x > 20.0 then half_x else 20.0 end
+        return EdgeGeometryValues {
+            is_lr: true, is_sibling: false, x1: x1, y1: y1, x2: x2, y2: y2,
+            dx_or_dy: dx, right_side: false, lane: 0.0, sx: 0.0, sy: 0.0, tx: 0.0, ty: 0.0,
+            lx: (x1 + x2) / 2.0, ly: (y1 + y2) / 2.0 - 8.0
+        }
+    end
+    let x1: Float64 = src_x + src_w / 2.0
+    let s_bot: Float64 = if src_fh > 0.0 then src_fh else src_h end
+    let y1: Float64 = src_y + s_bot
+    let x2: Float64 = dst_x + dst_w / 2.0
+    let y2: Float64 = dst_y - 1.0
+    if dst_above || src_below then
+        let sr: Float64 = src_x + src_w
+        let dr: Float64 = dst_x + dst_w
+        let lane: Float64 = if dst_above then
+            if sr > dr then sr + 10.0 else dr + 10.0 end
+        else
+            if src_x < dst_x then src_x - 10.0 else dst_x - 10.0 end
+        end
+        let sx: Float64 = if src_below then if dst_above then sr else src_x end else x1 end
+        let sy: Float64 = if src_below then src_y + src_h * 0.65 else y1 end
+        let tx: Float64 = if dst_above then dr + 1.0 else x2 end
+        let ty: Float64 = if dst_above then dst_y + dst_h * 0.35 else y2 end
+        return EdgeGeometryValues {
+            is_lr: false, is_sibling: true, x1: x1, y1: y1, x2: x2, y2: y2,
+            dx_or_dy: 0.0, right_side: dst_above, lane: lane,
+            sx: sx, sy: sy, tx: tx, ty: ty, lx: lane, ly: (sy + ty) / 2.0
+        }
+    end
+    let d_abs: Float64 = if y2 >= y1 then y2 - y1 else y1 - y2 end
+    let dy_h: Float64 = d_abs * 0.48
+    let dy: Float64 = if dy_h > 14.0 then dy_h else 14.0 end
+    EdgeGeometryValues {
+        is_lr: false, is_sibling: false, x1: x1, y1: y1, x2: x2, y2: y2,
+        dx_or_dy: dy, right_side: false, lane: 0.0, sx: 0.0, sy: 0.0, tx: 0.0, ty: 0.0,
+        lx: (x1 + x2) / 2.0, ly: (y1 + y2) / 2.0
+    }
+end
+
+export pure fn spatial_cell_bounds(x0: Float64, y0: Float64, x1: Float64, y1: Float64, inv: Float64, cap: Int32) -> SpatialBounds
+    let cx0: Int32 = floor_i32(x0 * inv)
+    let cy0: Int32 = floor_i32(y0 * inv)
+    let cx1: Int32 = floor_i32(x1 * inv)
+    let cy1: Int32 = floor_i32(y1 * inv)
+    let span: Int32 = (cx1 - cx0 + 1i32) * (cy1 - cy0 + 1i32)
+    SpatialBounds { cx0: cx0, cy0: cy0, cx1: cx1, cy1: cy1, overflow: span > cap }
+end
+
+export pure fn recovery_status_rank(status_lower: Utf8<0, 32>) -> Int32
+    match status_lower
+        "accepted" -> 4i32
+        "reviewed" -> 3i32
+        "reported" -> 2i32
+        "active"   -> 1i32
+        _          -> 0i32
+    end
+end
+
+export pure fn is_hard_accepted_dep(outcome_lower: Utf8<0, 32>, on_skip_lower: Utf8<0, 32>) -> Bool
+    (outcome_lower == "" || outcome_lower == "accepted") && on_skip_lower != "continue"
+end
+
+export pure fn is_unrecoverable_seed(st: Utf8<0, 32>, has_sup: Bool, explicit_sup: Bool) -> Bool
+    st == "rejected" || (st == "incomplete" && !has_sup) || st == "skipped" || st == "cancelled" || (st == "superseded" && (!has_sup || explicit_sup)) || st == "bypassed"
+end
+
+export pure fn classify_fan_cluster(grp_len: Int32, has_hot: Bool, b: Utf8<0, 32>, sub_len: Int32, ok_len: Int32, pend_len: Int32, is_large: Bool, is_ghost: Bool, is_hot_bucket: Bool) -> FanClusterDecision
+    if is_ghost then
+        return FanClusterDecision { cluster: grp_len >= 12i32, use_cool: false, fixed_bucket: str_byte_slice(b, 0u64, 16u64) }
+    end
+    if grp_len < 4i32 then
+        return FanClusterDecision { cluster: false, use_cool: false, fixed_bucket: "" }
+    end
+    if !has_hot then
+        return FanClusterDecision { cluster: true, use_cool: false, fixed_bucket: "" }
+    end
+    if grp_len < 8i32 then
+        return FanClusterDecision { cluster: false, use_cool: false, fixed_bucket: "" }
+    end
+    if b == "ok" || b == "pending" then
+        if sub_len >= 8i32 then
+            return FanClusterDecision { cluster: true, use_cool: false, fixed_bucket: str_byte_slice(b, 0u64, 16u64) }
+        end
+        if ok_len < 8i32 && pend_len < 8i32 && ok_len + pend_len >= 8i32 then
+            return FanClusterDecision { cluster: true, use_cool: true, fixed_bucket: "" }
+        end
+        return FanClusterDecision { cluster: false, use_cool: false, fixed_bucket: "" }
+    end
+    if !is_large || grp_len < 24i32 then
+        return FanClusterDecision { cluster: false, use_cool: false, fixed_bucket: "" }
+    end
+    let min_sz: Int32 = if is_hot_bucket then 12i32 else 8i32 end
+    FanClusterDecision { cluster: sub_len >= min_sz, use_cool: false, fixed_bucket: str_byte_slice(b, 0u64, 16u64) }
+end
+
+export pure fn cluster_bucket_prefix_label(bucket: Utf8<0, 32>, is_ghost: Bool) -> Utf8<0, 32>
+    if is_ghost then
+        return str_byte_slice(bucket, 0u64, 32u64)
+    end
+    match bucket
+        "running" -> "active"
+        "failed"  -> "failed"
+        "blocked" -> "blocked"
+        "waiting" -> "in review"
+        "pending" -> "pending"
+        _         -> ""
+    end
+end
+
+export pure fn compute_layer_score(vals: Seq<Float64, 0, 2048>, fallback: Float64, use_median: Bool) -> Float64
+    let n: Int32 = seq_len(vals) as Int32
+    if n <= 0i32 then
+        return fallback
+    end
+    if !use_median then
+        let sum: Float64 = repeat max_iters 2048 with i: Int32 = 0i32, acc: Float64 = 0.0
+            if i >= n then
+                break acc
+            end
+            continue(i + 1i32, acc + unwrap_or(seq_get(vals, i as UInt64), 0.0))
+        end
+        return sum / (n as Float64)
+    end
+    if n == 1i32 then
+        return unwrap_or(seq_get(vals, 0u64), fallback)
+    end
+    if n == 2i32 then
+        return (unwrap_or(seq_get(vals, 0u64), 0.0) + unwrap_or(seq_get(vals, 1u64), 0.0)) * 0.5
+    end
+    let sorted: Seq<Float64, 0, 2048> = seq_sort(vals, order: asc)
+    let mid: Int32 = n / 2i32
+    if (n % 2i32) != 0i32 then
+        return unwrap_or(seq_get(sorted, mid as UInt64), fallback)
+    end
+    (unwrap_or(seq_get(sorted, (mid - 1i32) as UInt64), 0.0) + unwrap_or(seq_get(sorted, mid as UInt64), 0.0)) * 0.5
+end

@@ -2,11 +2,76 @@ package contextelastic
 
 import (
 	"fmt"
-	"math"
-	"slices"
-	"sort"
+	"strings"
 	"time"
+	"unicode/utf8"
 )
+
+func fariUtf8(s string, maxBytes int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func fariUtf8Slice(xs []string, maxLen, maxBytes int) []string {
+	n := min(len(xs), maxLen)
+	if n == 0 {
+		return nil
+	}
+	out := make([]string, n)
+	for i := range n {
+		out[i] = fariUtf8(xs[i], maxBytes)
+	}
+	return out
+}
+
+func toFariBlockFeatures(f ContextBlockFeatures) F5BlockFeaturesData {
+	return F5BlockFeaturesData{
+		BlockId:                  fariUtf8(f.BlockID, 128),
+		SourceKind:               fariUtf8(f.SourceKind, 128),
+		SourceVersion:            f.SourceVersion,
+		Tier:                     fariUtf8(string(f.Tier), 16),
+		Liveness:                 fariUtf8(string(f.Liveness), 32),
+		Trust:                    fariUtf8(string(f.Trust), 32),
+		SizeTokens:               f.SizeTokens,
+		LogSizeBucket:            int64(f.LogSizeBucket),
+		AgeTurns:                 f.AgeTurns,
+		TurnsSinceExplicitUse:    f.TurnsSinceExplicitUse,
+		RepeatedAddressCount:     int64(f.RepeatedAddressCount),
+		VersionChanges:           int64(f.VersionChanges),
+		PhaseRank:                int64(f.PhaseRank),
+		DependencyDistance:       int64(f.DependencyDistance),
+		LiveConsumerCount:        int64(f.LiveConsumerCount),
+		RecentEditNearby:         f.RecentEditNearby,
+		RecentErrorNearby:        f.RecentErrorNearby,
+		Superseded:               f.Superseded,
+		Pinned:                   f.Pinned,
+		RestoreAvailable:         f.RestoreAvailable,
+		ReconstructionCostTokens: f.ReconstructionCostTokens,
+		CachePositionRatio:       f.CachePositionRatio,
+		StructuralOverlapScore:   f.StructuralOverlapScore,
+		Certainty:                f.Certainty,
+		InventoryComplete:        f.InventoryComplete,
+		HasUnknown:               f.HasUnknown,
+	}
+}
+
+func fromFariBlockScore(o F5BlockScoreOut, blockID string) BlockValueScore {
+	return BlockValueScore{
+		BlockID: blockID, ReuseProb1: o.ReuseProb1, ReuseProb4: o.ReuseProb4,
+		ReuseProb16: o.ReuseProb16, ReuseProbClose: o.ReuseProbClose,
+		ExpectedRestoreCost: o.ExpectedRestoreCost, MissRisk: o.MissRisk,
+		EvictionPriority: o.EvictionPriority, KeepRecommended: o.KeepRecommended, Reason: ReasonCode(o.Reason),
+	}
+}
 
 const (
 	// MaxFeatureTokens saturates block size and reconstruction cost features.
@@ -59,29 +124,15 @@ func (f ContextBlockFeatures) Validate() error {
 	if err := ValidateOpaqueToken("features.source_kind", f.SourceKind, true); err != nil {
 		return err
 	}
-	if f.SourceVersion == 0 {
-		return fmt.Errorf("%w: features.source_version must be >= 1", ErrInvalidRecord)
-	}
 	if !f.Tier.Valid() || !f.Liveness.Valid() || !f.Trust.Valid() {
 		return fmt.Errorf("%w: features contain invalid tier/liveness/trust", ErrInvalidRecord)
 	}
-	if f.SizeTokens < 0 || f.SizeTokens > MaxFeatureTokens || f.ReconstructionCostTokens < 0 || f.ReconstructionCostTokens > MaxFeatureTokens {
-		return fmt.Errorf("%w: features token counts out of bounds", ErrInvalidRecord)
+	msg, err := TryF5ValidateBlockFeaturesBounds(toFariBlockFeatures(f))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if f.LogSizeBucket < 0 || f.LogSizeBucket > 6 || f.PhaseRank < 0 || f.PhaseRank > 5 ||
-		f.DependencyDistance < -1 || f.DependencyDistance > MaxDependencyDistance ||
-		f.LiveConsumerCount < 0 || f.RepeatedAddressCount < 0 || f.RepeatedAddressCount > MaxFeatureRepeat ||
-		f.VersionChanges < 0 {
-		return fmt.Errorf("%w: features scalar bounds violated", ErrInvalidRecord)
-	}
-	for name, v := range map[string]float64{
-		"cache_position_ratio":     f.CachePositionRatio,
-		"structural_overlap_score": f.StructuralOverlapScore,
-		"certainty":                f.Certainty,
-	} {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
-			return fmt.Errorf("%w: features.%s must be finite in [0,1]", ErrInvalidRecord, name)
-		}
+	if msg != "" {
+		return fmt.Errorf("%w: %s", ErrInvalidRecord, msg)
 	}
 	return nil
 }
@@ -103,92 +154,44 @@ type FeatureContext struct {
 // ExtractBlockFeatures builds saturated, privacy-safe ContextBlockFeatures from
 // BlockMeta, optional DAG LivenessEntry, and FeatureContext.
 func ExtractBlockFeatures(meta BlockMeta, live *LivenessEntry, ctx FeatureContext) ContextBlockFeatures {
-	size := saturateInt64(meta.TokenEstimate, MaxFeatureTokens)
-	recon := size
-	if meta.OriginalTokens > 0 {
-		recon = saturateInt64(meta.OriginalTokens, MaxFeatureTokens)
+	in := F5ExtractFeaturesInput{
+		BlockId: fariUtf8(meta.BlockID, 128), SourceKind: fariUtf8(meta.SourceKind, 128),
+		SourceVersion: meta.SourceVersion, Tier: fariUtf8(string(meta.Tier), 16),
+		MetaLiveness: fariUtf8(string(meta.Liveness), 32), Trust: fariUtf8(string(meta.Trust), 32),
+		TokenEstimate: meta.TokenEstimate, OriginalTokens: meta.OriginalTokens,
+		OriginalPosition: int64(meta.OriginalPosition), FirstSeenTurn: meta.FirstSeenTurn,
+		LastSeenTurn: meta.LastSeenTurn, LastExplicitUse: meta.LastExplicitUse,
+		HasPinReasons: len(meta.PinReasons) > 0, RestoreAvailable: meta.RestoreAvailable,
+		TokenProvenance: fariUtf8(string(meta.TokenProvenance), 32),
+		ReferenceIds:    fariUtf8Slice(meta.ReferenceIDs, 512, 256),
+		CurrentTurn:     ctx.CurrentTurn, TotalHistoryTokens: ctx.TotalHistoryTokens,
+		PhaseRank: int64(ctx.PhaseRank), ActiveReferenceIds: fariUtf8Slice(ctx.ActiveReferenceIDs, 512, 256),
+		RecentEditRefs: fariUtf8Slice(ctx.RecentEditRefs, 512, 256), RecentErrorRefs: fariUtf8Slice(ctx.RecentErrorRefs, 512, 256),
+		RepeatedAddress: int64(ctx.RepeatedAddress), VersionChanges: int64(ctx.VersionChanges),
+		DependencyDistance: int64(ctx.DependencyDistance), InventoryComplete: ctx.InventoryComplete,
 	}
-
-	var ageTurns, sinceUse uint64
-	if ctx.CurrentTurn >= meta.FirstSeenTurn && meta.FirstSeenTurn > 0 {
-		ageTurns = saturateUint64(ctx.CurrentTurn-meta.FirstSeenTurn, MaxFeatureAgeTurns)
-	}
-	lastUse := max(meta.LastExplicitUse, meta.LastSeenTurn)
-	if ctx.CurrentTurn >= lastUse && lastUse > 0 {
-		sinceUse = saturateUint64(ctx.CurrentTurn-lastUse, MaxFeatureAgeTurns)
-	}
-
-	cachePos := 0.5
-	if ctx.TotalHistoryTokens > 0 && meta.OriginalPosition >= 0 {
-		// Approximate normalized position safely in [0,1].
-		estOffset := float64(meta.OriginalPosition) * float64(max(int64(1), size))
-		cachePos = clamp01(estOffset / float64(ctx.TotalHistoryTokens))
-	}
-
-	overlap := structuralOverlap(meta.ReferenceIDs, ctx.ActiveReferenceIDs)
-	recentEdit := hasAnyOverlap(meta.ReferenceIDs, ctx.RecentEditRefs)
-	recentErr := hasAnyOverlap(meta.ReferenceIDs, ctx.RecentErrorRefs)
-
-	liveness := meta.Liveness
-	liveConsumers := 0
 	if live != nil {
-		liveness = live.Liveness
-		liveConsumers = max(0, live.LiveConsumerCount+live.OutstandingChallenges)
+		in.HasLive = true
+		in.LiveLiveness = fariUtf8(string(live.Liveness), 32)
+		in.LiveConsumers = int64(live.LiveConsumerCount)
+		in.LiveChallenges = int64(live.OutstandingChallenges)
 	}
-
-	pinned := meta.Tier == TierL0 || liveness == LivenessPinned || len(meta.PinReasons) > 0
-	superseded := liveness == LivenessSuperseded
-
-	depDist := ctx.DependencyDistance
-	if depDist < -1 {
-		depDist = -1
-	} else if depDist > MaxDependencyDistance {
-		depDist = MaxDependencyDistance
+	o, err := TryF5ExtractBlockFeatures(in)
+	if err != nil {
+		return ContextBlockFeatures{BlockID: meta.BlockID, SourceKind: meta.SourceKind, SourceVersion: meta.SourceVersion, Tier: meta.Tier, Liveness: meta.Liveness, Trust: meta.Trust}
 	}
-
-	hasUnknown := !ctx.InventoryComplete || liveness == LivenessUnknown ||
-		meta.TokenProvenance == TokenProvUnknown || depDist < 0
-	certainty := 0.90
-	if !ctx.InventoryComplete || liveness == LivenessUnknown {
-		certainty = 0.25
-	} else if meta.TokenProvenance == TokenProvUnknown || depDist < 0 {
-		certainty = 0.55
-	}
-
-	phaseRank := ctx.PhaseRank
-	if phaseRank < 0 {
-		phaseRank = 0
-	} else if phaseRank > 5 {
-		phaseRank = 5
-	}
-
 	return ContextBlockFeatures{
-		BlockID:                  meta.BlockID,
-		SourceKind:               meta.SourceKind,
-		SourceVersion:            meta.SourceVersion,
-		Tier:                     meta.Tier,
-		Liveness:                 liveness,
-		Trust:                    meta.Trust,
-		SizeTokens:               size,
-		LogSizeBucket:            logSizeBucket(size),
-		AgeTurns:                 ageTurns,
-		TurnsSinceExplicitUse:    sinceUse,
-		RepeatedAddressCount:     min(max(0, ctx.RepeatedAddress), MaxFeatureRepeat),
-		VersionChanges:           max(0, ctx.VersionChanges),
-		PhaseRank:                phaseRank,
-		DependencyDistance:       depDist,
-		LiveConsumerCount:        liveConsumers,
-		RecentEditNearby:         recentEdit,
-		RecentErrorNearby:        recentErr,
-		Superseded:               superseded,
-		Pinned:                   pinned,
-		RestoreAvailable:         meta.RestoreAvailable,
-		ReconstructionCostTokens: recon,
-		CachePositionRatio:       cachePos,
-		StructuralOverlapScore:   overlap,
-		Certainty:                certainty,
-		InventoryComplete:        ctx.InventoryComplete,
-		HasUnknown:               hasUnknown,
+		BlockID: meta.BlockID, SourceKind: meta.SourceKind, SourceVersion: o.SourceVersion,
+		Tier: Tier(o.Tier), Liveness: Liveness(o.Liveness), Trust: TrustClass(o.Trust),
+		SizeTokens: o.SizeTokens, LogSizeBucket: int(o.LogSizeBucket), AgeTurns: o.AgeTurns,
+		TurnsSinceExplicitUse: o.TurnsSinceExplicitUse, RepeatedAddressCount: int(o.RepeatedAddressCount),
+		VersionChanges: int(o.VersionChanges), PhaseRank: int(o.PhaseRank),
+		DependencyDistance: int(o.DependencyDistance), LiveConsumerCount: int(o.LiveConsumerCount),
+		RecentEditNearby: o.RecentEditNearby, RecentErrorNearby: o.RecentErrorNearby,
+		Superseded: o.Superseded, Pinned: o.Pinned, RestoreAvailable: o.RestoreAvailable,
+		ReconstructionCostTokens: o.ReconstructionCostTokens, CachePositionRatio: o.CachePositionRatio,
+		StructuralOverlapScore: o.StructuralOverlapScore, Certainty: o.Certainty,
+		InventoryComplete: o.InventoryComplete, HasUnknown: o.HasUnknown,
 	}
 }
 
@@ -239,135 +242,21 @@ type DeterministicValueScorer struct {
 // ScoreBlock computes calibrated multi-horizon reuse and eviction priority,
 // defaulting to KeepRecommended on pins, missing restore paths, or incomplete inventory.
 func (s DeterministicValueScorer) ScoreBlock(f ContextBlockFeatures) BlockValueScore {
-	minCert := s.MinCertainty
-	if minCert <= 0 {
-		minCert = 0.5
+	o, err := TryF5ScoreBlockDeterministic(s.MinCertainty, toFariBlockFeatures(f))
+	if err != nil {
+		return BlockValueScore{BlockID: f.BlockID, KeepRecommended: true, Reason: ReasonFallbackDeterministic}
 	}
-	if f.Pinned {
-		return BlockValueScore{
-			BlockID: f.BlockID, ReuseProb1: 1, ReuseProb4: 1, ReuseProb16: 1, ReuseProbClose: 1,
-			MissRisk: 1, KeepRecommended: true, Reason: ReasonPinProtected,
-		}
-	}
-	if !f.InventoryComplete || f.Liveness == LivenessUnknown {
-		return BlockValueScore{
-			BlockID: f.BlockID, ReuseProb1: 0.5, ReuseProb4: 0.6, ReuseProb16: 0.7, ReuseProbClose: 0.8,
-			MissRisk: 0.8, KeepRecommended: true, Reason: ReasonMissingEvidence,
-		}
-	}
-	if !f.RestoreAvailable {
-		return BlockValueScore{
-			BlockID: f.BlockID, ReuseProb1: 0.5, ReuseProb4: 0.6, ReuseProb16: 0.75, ReuseProbClose: 0.85,
-			MissRisk: 0.9, KeepRecommended: true, Reason: ReasonIrrecoverableSource,
-		}
-	}
-	if f.Certainty < minCert {
-		return BlockValueScore{
-			BlockID: f.BlockID, ReuseProb1: 0.4, ReuseProb4: 0.5, ReuseProb16: 0.6, ReuseProbClose: 0.7,
-			MissRisk: 0.7, KeepRecommended: true, Reason: ReasonUncertainBenefit,
-		}
-	}
-
-	recency := math.Exp(-float64(f.TurnsSinceExplicitUse) / 6.0)
-	freq := clamp01(float64(f.RepeatedAddressCount) / 8.0)
-	dagNeed := 0.0
-	if f.LiveConsumerCount > 0 || f.Liveness == LivenessLive {
-		dagNeed = 0.55
-	}
-	if f.RecentEditNearby || f.RecentErrorNearby {
-		dagNeed = max(dagNeed, 0.75)
-	}
-	if f.Superseded {
-		dagNeed *= 0.25
-	}
-
-	p1 := clamp01(0.45*recency + 0.30*f.StructuralOverlapScore + 0.25*dagNeed)
-	p4 := clamp01(max(p1, p1+0.15*freq+0.10*dagNeed))
-	p16 := clamp01(max(p4, p4+0.15*f.StructuralOverlapScore+0.10*freq))
-	pClose := clamp01(max(p16, p16+0.10))
-
-	missRisk := clamp01(0.5*p4 + 0.3*dagNeed + 0.2*f.StructuralOverlapScore)
-	expectedRestoreCost := missRisk * float64(f.ReconstructionCostTokens)
-	sizeFactor := clamp01(float64(f.SizeTokens) / 32000.0)
-	evictPrio := clamp01((1.0-missRisk)*0.75 + sizeFactor*0.25)
-
-	keep := f.LiveConsumerCount > 0 || f.RecentErrorNearby || missRisk >= 0.45
-	reason := ReasonOK
-	if keep {
-		reason = ReasonActiveGroupProtected
-	}
-	return BlockValueScore{
-		BlockID:             f.BlockID,
-		ReuseProb1:          p1,
-		ReuseProb4:          p4,
-		ReuseProb16:         p16,
-		ReuseProbClose:      pClose,
-		ExpectedRestoreCost: expectedRestoreCost,
-		MissRisk:            missRisk,
-		EvictionPriority:    evictPrio,
-		KeepRecommended:     keep,
-		Reason:              reason,
-	}
+	return fromFariBlockScore(o, f.BlockID)
 }
 
 // EvaluateBaseline evaluates one of the 6 deterministic baseline rules (LRU,
 // LFU, TTL, Size, Phase, DAG) while preserving L0 pin and recoverability safety.
 func EvaluateBaseline(kind BaselineKind, f ContextBlockFeatures) BlockValueScore {
-	if f.Pinned {
-		return BlockValueScore{BlockID: f.BlockID, KeepRecommended: true, MissRisk: 1, Reason: ReasonPinProtected}
-	}
-	if !f.InventoryComplete || f.Liveness == LivenessUnknown {
-		return BlockValueScore{BlockID: f.BlockID, KeepRecommended: true, MissRisk: 0.8, Reason: ReasonMissingEvidence}
-	}
-	if !f.RestoreAvailable {
-		return BlockValueScore{BlockID: f.BlockID, KeepRecommended: true, MissRisk: 0.9, Reason: ReasonIrrecoverableSource}
-	}
-
-	var prio float64
-	keep := false
-	switch kind {
-	case BaselineLRU:
-		prio = clamp01(float64(f.TurnsSinceExplicitUse) / 32.0)
-		keep = f.TurnsSinceExplicitUse <= 2
-	case BaselineLFU:
-		prio = clamp01(1.0 - float64(f.RepeatedAddressCount)/10.0)
-		keep = f.RepeatedAddressCount >= 4
-	case BaselineTTL:
-		prio = clamp01(float64(f.AgeTurns) / 24.0)
-		keep = f.AgeTurns < 8
-	case BaselineSize:
-		prio = clamp01(float64(f.SizeTokens) / 32000.0)
-		keep = f.SizeTokens < 512
-	case BaselinePhase:
-		prio = clamp01(float64(max(0, 5-f.PhaseRank)) / 5.0)
-		if f.Superseded {
-			prio = clamp01(prio + 0.3)
-		}
-		keep = f.PhaseRank >= 4 && !f.Superseded
-	case BaselineDAG:
-		if f.LiveConsumerCount > 0 || f.Liveness == LivenessLive {
-			return BlockValueScore{BlockID: f.BlockID, KeepRecommended: true, MissRisk: 0.9, Reason: ReasonActiveGroupProtected}
-		}
-		distFactor := 1.0
-		if f.DependencyDistance >= 0 {
-			distFactor = clamp01(float64(f.DependencyDistance) / 16.0)
-		}
-		prio = clamp01(0.6 + 0.4*distFactor)
-	default:
+	o, err := TryF5EvaluateBaseline(fariUtf8(string(kind), 32), toFariBlockFeatures(f))
+	if err != nil {
 		return BlockValueScore{BlockID: f.BlockID, KeepRecommended: true, Reason: ReasonFallbackDeterministic}
 	}
-
-	if keep {
-		prio = 0
-	}
-	return BlockValueScore{
-		BlockID:             f.BlockID,
-		EvictionPriority:    prio,
-		MissRisk:            clamp01(1.0 - prio),
-		ExpectedRestoreCost: clamp01(1.0-prio) * float64(f.ReconstructionCostTokens),
-		KeepRecommended:     keep,
-		Reason:              ReasonOK,
-	}
+	return fromFariBlockScore(o, f.BlockID)
 }
 
 // MultiHorizonLabel records exact-version future reuse across horizons 1, 4, 16,
@@ -386,34 +275,40 @@ type MultiHorizonLabel struct {
 // LabelReuseHorizons computes multi-horizon reuse labels without mistaking
 // right-censored observation windows for negative reuse labels.
 func LabelReuseHorizons(evictionTurn, observedEndTurn uint64, taskClosed bool, exactAccessTurns []uint64) MultiHorizonLabel {
-	var lbl MultiHorizonLabel
-	checkHorizon := func(h uint64) (reuse, censored bool) {
-		limit := evictionTurn + h
-		for _, t := range exactAccessTurns {
-			if t > evictionTurn && t <= limit {
-				return true, false
+	if len(exactAccessTurns) <= 2048 {
+		o, err := TryF5LabelReuseHorizons(evictionTurn, observedEndTurn, taskClosed, exactAccessTurns)
+		if err != nil {
+			return MultiHorizonLabel{}
+		}
+		return MultiHorizonLabel{
+			Reuse1: o.Reuse1, Reuse4: o.Reuse4, Reuse16: o.Reuse16, ReuseByClose: o.ReuseByClose,
+			Censored1: o.Censored1, Censored4: o.Censored4, Censored16: o.Censored16, CensoredClose: o.CensoredClose,
+		}
+	}
+	var out MultiHorizonLabel
+	for off := 0; off < len(exactAccessTurns); off += 2048 {
+		end := min(len(exactAccessTurns), off+2048)
+		o, err := TryF5LabelReuseHorizons(evictionTurn, observedEndTurn, taskClosed, exactAccessTurns[off:end])
+		if err != nil {
+			continue
+		}
+		if off == 0 {
+			out = MultiHorizonLabel{
+				Reuse1: o.Reuse1, Reuse4: o.Reuse4, Reuse16: o.Reuse16, ReuseByClose: o.ReuseByClose,
+				Censored1: o.Censored1, Censored4: o.Censored4, Censored16: o.Censored16, CensoredClose: o.CensoredClose,
 			}
-		}
-		if observedEndTurn < limit {
-			return false, true
-		}
-		return false, false
-	}
-
-	lbl.Reuse1, lbl.Censored1 = checkHorizon(1)
-	lbl.Reuse4, lbl.Censored4 = checkHorizon(4)
-	lbl.Reuse16, lbl.Censored16 = checkHorizon(16)
-
-	for _, t := range exactAccessTurns {
-		if t > evictionTurn && t <= observedEndTurn {
-			lbl.ReuseByClose = true
-			break
+		} else {
+			out.Reuse1 = out.Reuse1 || o.Reuse1
+			out.Reuse4 = out.Reuse4 || o.Reuse4
+			out.Reuse16 = out.Reuse16 || o.Reuse16
+			out.ReuseByClose = out.ReuseByClose || o.ReuseByClose
+			out.Censored1 = out.Censored1 && !out.Reuse1
+			out.Censored4 = out.Censored4 && !out.Reuse4
+			out.Censored16 = out.Censored16 && !out.Reuse16
+			out.CensoredClose = out.CensoredClose && !out.ReuseByClose
 		}
 	}
-	if !lbl.ReuseByClose && !taskClosed {
-		lbl.CensoredClose = true
-	}
-	return lbl
+	return out
 }
 
 // EvictionEvent logs one eligible eviction or shortening event for regret tracking.
@@ -547,133 +442,58 @@ func (t *RegretTracker) LabelFor(evictionID string, observedEndTurn uint64, task
 
 // Summary aggregates observed reuse, censoring, churn, and missing-context counts.
 func (t *RegretTracker) Summary(observedEndTurn uint64, taskClosed bool) RegretSummary {
-	out := RegretSummary{
-		TotalEvictions:              len(t.evictions),
-		HarmlessRetrievalCount:      t.harmless,
-		VerifiedMissingContextCount: t.missingCtx,
-		AdmissionMissCount:          t.admissionMiss,
-		TotalRestoreTokens:          t.restoreTokens,
-		MaxRestoreLatency:           t.maxLatency,
+	sum := RegretSummary{
+		TotalEvictions: len(t.evictions), HarmlessRetrievalCount: t.harmless,
+		VerifiedMissingContextCount: t.missingCtx, AdmissionMissCount: t.admissionMiss,
+		TotalRestoreTokens: t.restoreTokens, MaxRestoreLatency: t.maxLatency,
 	}
+	allRC := make([]int64, 0, len(t.restoreCounts))
 	for _, cnt := range t.restoreCounts {
-		if cnt > 1 {
-			out.RepeatedChurnCount += cnt - 1
-		}
+		allRC = append(allRC, int64(cnt))
 	}
-	for _, ev := range t.evictions {
-		lbl := LabelReuseHorizons(ev.EvictedTurn, observedEndTurn, taskClosed, t.accessTurns[versionKey(ev.SourceKey, ev.SourceVersion)])
-		if lbl.Censored1 {
-			out.Censored1Count++
-		} else if lbl.Reuse1 {
-			out.Reuse1Count++
-		}
-		if lbl.Censored4 {
-			out.Censored4Count++
-		} else if lbl.Reuse4 {
-			out.Reuse4Count++
-		}
-		if lbl.Censored16 {
-			out.Censored16Count++
-		} else if lbl.Reuse16 {
-			out.Reuse16Count++
-		}
-		if lbl.CensoredClose {
-			out.CensoredCloseCount++
-		} else {
-			out.ObservableCloseCount++
-			if lbl.ReuseByClose {
-				out.ReuseCloseCount++
+	for off := 0; off < len(t.evictions); off += 2048 {
+		end := min(len(t.evictions), off+2048)
+		items := make([]F5EvictionTurnsItem, 0, end-off)
+		for _, ev := range t.evictions[off:end] {
+			turns := t.accessTurns[versionKey(ev.SourceKey, ev.SourceVersion)]
+			if len(turns) > 256 {
+				var minTurn uint64
+				var found bool
+				for _, turn := range turns {
+					if turn > ev.EvictedTurn && (taskClosed || turn <= observedEndTurn) {
+						if !found || turn < minTurn {
+							minTurn = turn
+							found = true
+						}
+					}
+				}
+				if found {
+					turns = []uint64{minTurn}
+				} else {
+					turns = nil
+				}
 			}
+			items = append(items, F5EvictionTurnsItem{EvictedTurn: ev.EvictedTurn, AccessTurns: turns})
 		}
+		c, _ := TryF5SummarizeRegretCounts(items, nil, observedEndTurn, taskClosed)
+		sum.ObservableCloseCount += int(c.ObservableCloseCount)
+		sum.CensoredCloseCount += int(c.CensoredCloseCount)
+		sum.Reuse1Count += int(c.Reuse1Count)
+		sum.Reuse4Count += int(c.Reuse4Count)
+		sum.Reuse16Count += int(c.Reuse16Count)
+		sum.ReuseCloseCount += int(c.ReuseCloseCount)
+		sum.Censored1Count += int(c.Censored1Count)
+		sum.Censored4Count += int(c.Censored4Count)
+		sum.Censored16Count += int(c.Censored16Count)
 	}
-	return out
+	for off := 0; off < len(allRC); off += 2048 {
+		end := min(len(allRC), off+2048)
+		c, _ := TryF5SummarizeRegretCounts(nil, allRC[off:end], observedEndTurn, taskClosed)
+		sum.RepeatedChurnCount += int(c.RepeatedChurnCount)
+	}
+	return sum
 }
 
 func versionKey(sourceKey string, version uint64) string {
 	return fmt.Sprintf("%s#%d", sourceKey, version)
 }
-
-func structuralOverlap(blockRefs, activeRefs []string) float64 {
-	if len(blockRefs) == 0 || len(activeRefs) == 0 {
-		return 0
-	}
-	active := make(map[string]struct{}, len(activeRefs))
-	for _, r := range activeRefs {
-		active[r] = struct{}{}
-	}
-	hits := 0
-	for _, r := range blockRefs {
-		if _, ok := active[r]; ok {
-			hits++
-		}
-	}
-	return clamp01(float64(hits) / float64(len(blockRefs)))
-}
-
-func hasAnyOverlap(a, b []string) bool {
-	if len(a) == 0 || len(b) == 0 {
-		return false
-	}
-	set := make(map[string]struct{}, len(b))
-	for _, item := range b {
-		set[item] = struct{}{}
-	}
-	for _, item := range a {
-		if _, ok := set[item]; ok {
-			return true
-		}
-	}
-	return false
-}
-
-func saturateInt64(v, maxVal int64) int64 {
-	if v < 0 {
-		return 0
-	}
-	if v > maxVal {
-		return maxVal
-	}
-	return v
-}
-
-func saturateUint64(v, maxVal uint64) uint64 {
-	if v > maxVal {
-		return maxVal
-	}
-	return v
-}
-
-func clamp01(v float64) float64 {
-	if math.IsNaN(v) || v <= 0 {
-		return 0
-	}
-	if v >= 1 {
-		return 1
-	}
-	return v
-}
-
-func logSizeBucket(tokens int64) int {
-	switch {
-	case tokens <= 128:
-		return 0
-	case tokens <= 512:
-		return 1
-	case tokens <= 2048:
-		return 2
-	case tokens <= 8192:
-		return 3
-	case tokens <= 32768:
-		return 4
-	case tokens <= 131072:
-		return 5
-	default:
-		return 6
-	}
-}
-
-// ensure slices/sort retained cleanly if extended.
-var (
-	_ = slices.Contains[[]string, string]
-	_ = sort.Strings
-)

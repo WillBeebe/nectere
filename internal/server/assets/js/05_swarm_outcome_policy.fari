@@ -1,0 +1,127 @@
+fari 5
+export application swarm_outcome_policy
+
+profile
+    name "nectere_swarm_outcome_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record StartActionCopy
+    button_text: Utf8<0, 32>
+    note_text: Utf8<0, 128>
+end
+
+export pure fn is_actionable_kind(kind_lower: Utf8<0, 64>) -> Bool
+    kind_lower != "question_answered" && (kind_lower == "pending_permission" || str_contains(kind_lower, "question"))
+end
+
+export pure fn readable_key(raw: Utf8<0, 128>) -> Utf8<0, 512>
+    if raw == "" then
+        return "unknown"
+    end
+    let rep: Result<Utf8<0, 512>, Unit> = regex_replace("_", raw, " ", max_input_bytes: 128, max_steps: 256)
+    match rep
+        Ok(v) -> v
+        Err(_) -> str_concat("", raw)
+    end
+end
+
+export pure fn display_outcome_summary(summary: Utf8<0, 512>, action_count: Int32, work_lower: Utf8<0, 128>) -> Utf8<0, 560>
+    if !str_starts_with(summary, "Needs attention · ") || action_count > 0i32 then
+        return str_concat("", summary)
+    end
+    if work_lower == "completed" then
+        return "Work completed."
+    end
+    let rw: Utf8<0, 512> = readable_key(work_lower)
+    let pfx: Utf8<0, 520> = str_concat("Work ", rw)
+    str_concat(pfx, ".")
+end
+
+export pure fn draw_outcome_label(action_count: Int32, delivery: Utf8<0, 32>, work: Utf8<0, 128>, acceptance: Utf8<0, 128>) -> Utf8<0, 512>
+    if action_count > 0i32 then
+        return "Needs your input"
+    end
+    if delivery == "partial" then
+        return "Partial delivery"
+    end
+    if work == acceptance then
+        return "Work summary"
+    end
+    readable_key(work)
+end
+
+export pure fn toggle_outcome_label(action_count: Int32, work: Utf8<0, 64>, acceptance: Utf8<0, 64>) -> Utf8<0, 32>
+    if action_count > 0i32 then
+        return "Needs input"
+    end
+    if work == "completed" || acceptance == "accepted" then
+        return "Result"
+    end
+    "Progress"
+end
+
+export pure fn first_request_text(goal_trimmed: Utf8<0, 2048>, profile_id_json: Utf8<0, 512>, has_profile: Bool) -> Utf8<0, 4096>
+    if goal_trimmed == "" then
+        return ""
+    end
+    let hdr: Utf8<0, 2064> = str_concat("/nectere ", goal_trimmed)
+    let body: Utf8<0, 512> = "\nStart a local swarm with guided_review=true. Enroll one worker and an independent parked verifier, using the role defaults. Preserve any stronger requirements.\nPin the verifier in witnesses, check the result and show the outcome with evidence. If independent review is unavailable, leave the task open."
+    let base: Utf8<0, 2600> = str_concat(hdr, body)
+    if !has_profile then
+        return str_concat("", base)
+    end
+    let p1: Utf8<0, 560> = str_concat("\nConsider the profile ", profile_id_json)
+    let p2: Utf8<0, 768> = str_concat(p1, " for its stated role. Check availability, scope and consent before use. Ask before substituting another profile.")
+    str_concat(base, p2)
+end
+
+export pure fn compute_start_mode(is_hosted: Bool, ls_connected: Bool) -> Utf8<0, 16>
+    if is_hosted then
+        return "host"
+    end
+    if ls_connected then "start" else "copy" end
+end
+
+export pure fn start_action_copy(action: Utf8<0, 16>, busy: Bool, sent_matches: Bool) -> StartActionCopy
+    let btn_txt: Utf8<0, 32> = if busy then
+        "Preparing…"
+    else
+        match action
+            "host"  -> "Send to chat"
+            "start" -> "Start plan"
+            _       -> "Copy request"
+        end
+    end
+    let note_txt: Utf8<0, 128> = if sent_matches then
+        "Check your coding chat for the request."
+    else
+        match action
+            "host"  -> "Your coding host handles the request and any approvals."
+            "start" -> "Starts a new chat and requests a worker and verifier."
+            _       -> "Paste the request in your coding chat to begin."
+        end
+    end
+    StartActionCopy { button_text: btn_txt, note_text: note_txt }
+end
+
+export pure fn is_outcome_enabled(version: Int32, scope: Utf8<0, 32>, pending_deep_link: Bool) -> Bool
+    version == 1i32 && scope != "workspace" && !pending_deep_link
+end
+
+export pure fn is_patch_inspectable(has_report_ref: Bool, has_inspect_action: Bool, has_verified_handoff: Bool, has_patch_diff_ref: Bool) -> Bool
+    has_report_ref && has_inspect_action && has_verified_handoff && has_patch_diff_ref
+end
+
+export pure fn should_enable_suggest_decline(has_suggested_id: Bool, has_required_agent: Bool) -> Bool
+    has_suggested_id && !has_required_agent
+end
+
+export pure fn routing_discuss_label(is_hosted: Bool) -> Utf8<0, 32>
+    if is_hosted then "Discuss in chat" else "Copy profile request" end
+end

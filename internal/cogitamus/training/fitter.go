@@ -14,6 +14,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training/internal/trainingf5"
 )
 
 //go:embed targeted_cogitos_v1.json
@@ -458,22 +459,12 @@ func FitCalibratedLogistic(samples []LogisticSample, cfg LogisticFitConfig) (Cal
 }
 
 func normalizeLogisticConfig(cfg LogisticFitConfig) LogisticFitConfig {
-	def := DefaultLogisticFitConfig()
-	if cfg.L2Lambda <= 0 {
-		cfg.L2Lambda = def.L2Lambda
-	}
-	if cfg.CalL2 <= 0 {
-		cfg.CalL2 = def.CalL2
-	}
-	if cfg.CVFolds <= 0 {
-		cfg.CVFolds = def.CVFolds
-	}
-	if cfg.MaxIRLS <= 0 {
-		cfg.MaxIRLS = def.MaxIRLS
-	}
-	if cfg.MaxCalIters <= 0 {
-		cfg.MaxCalIters = def.MaxCalIters
-	}
+	out := trainingf5.NormalizeLogisticConfig(cfg.L2Lambda, cfg.CalL2, int64(cfg.CVFolds), int64(cfg.MaxIRLS), int64(cfg.MaxCalIters))
+	cfg.L2Lambda = out.L2Lambda
+	cfg.CalL2 = out.CalL2
+	cfg.CVFolds = int(out.CvFolds)
+	cfg.MaxIRLS = int(out.MaxIrls)
+	cfg.MaxCalIters = int(out.MaxCalIters)
 	return cfg
 }
 
@@ -573,32 +564,9 @@ func fitPlattCalibration(samples []LogisticSample, rawLogits []float64, cfg Logi
 			hAB += hv * rawLogits[i]
 			hBB += hv
 		}
-		gA += cfg.CalL2 * (a - 1.0)
-		gB += cfg.CalL2 * b
-		hAA += cfg.CalL2 + 1e-4
-		hBB += cfg.CalL2 + 1e-4
-
-		det := hAA*hBB - hAB*hAB
-		if math.Abs(det) < 1e-12 {
-			break
-		}
-		dA := (hBB*gA - hAB*gB) / det
-		dB := (hAA*gB - hAB*gA) / det
-		a -= 0.75 * dA
-		b -= 0.75 * dB
-		if a < 1.0/calibrationTempMax {
-			a = 1.0 / calibrationTempMax
-		}
-		if a > 1.0/calibrationTempMin {
-			a = 1.0 / calibrationTempMin
-		}
-		if b < calibrationBiasMin {
-			b = calibrationBiasMin
-		}
-		if b > calibrationBiasMax {
-			b = calibrationBiasMax
-		}
-		if math.Abs(dA) < 1e-8 && math.Abs(dB) < 1e-8 {
+		step := trainingf5.PlattNewtonStep(a, b, gA, gB, hAA, hAB, hBB, cfg.CalL2)
+		a, b = step.NextA, step.NextB
+		if step.Stop {
 			break
 		}
 	}
@@ -676,16 +644,8 @@ func normalizeBinaryRows(dst, src [][2]float64) {
 }
 
 func smoothBinaryRow(c [2]float64) [2]float64 {
-	c0 := math.Max(0, c[0]) + starterSmoothLaplace
-	c1 := math.Max(0, c[1]) + starterSmoothLaplace
-	p0 := c0 / (c0 + c1)
-	if p0 < starterMinProb {
-		p0 = starterMinProb
-	}
-	if p0 > 1.0-starterMinProb {
-		p0 = 1.0 - starterMinProb
-	}
-	return [2]float64{p0, 1.0 - p0}
+	pair := trainingf5.SmoothBinaryRow(c[0], c[1])
+	return [2]float64{pair.A, pair.B}
 }
 
 // EvaluateExternalDataset validates an arbitrary external Dataset via PrepareTrainingSet
@@ -922,10 +882,6 @@ func evaluateStarterDurationBootstrap(ts TrainingSet, counts [9][3]float64, resa
 }
 
 func statsFromTrainingSet(ts TrainingSet) DatasetStats {
-	rate := 0.0
-	if ts.TotalWeight > 0 {
-		rate = ts.TotalDefectWeight / ts.TotalWeight
-	}
 	return DatasetStats{
 		DatasetID:          ts.DatasetID,
 		PolicySHA256:       ts.PolicySHA256,
@@ -935,7 +891,7 @@ func statsFromTrainingSet(ts TrainingSet) DatasetStats {
 		WitnessDefects:     ts.TotalWitnessDefects,
 		OperationalRetries: ts.TotalOperationalRetries,
 		TotalWeight:        ts.TotalWeight,
-		WeightedDefectRate: rate,
+		WeightedDefectRate: trainingf5.WeightedDefectRate(ts.TotalDefectWeight, ts.TotalWeight),
 	}
 }
 
@@ -949,6 +905,9 @@ func computeDatasetsDigest(datasets ...Dataset) (string, error) {
 }
 
 func dotSlice(w, x []float64) float64 {
+	if len(w) <= MaxFeatureDim && len(x) <= MaxFeatureDim {
+		return trainingf5.DotSlice64(w, x)
+	}
 	var sum float64
 	for i := 0; i < len(w) && i < len(x); i++ {
 		sum += w[i] * x[i]
@@ -966,14 +925,5 @@ func sigmoid(z float64) float64 {
 }
 
 func clampFloat(v, lo, hi float64) float64 {
-	if isInvalidFloat(v) {
-		return lo
-	}
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
+	return trainingf5.ClampFloat(v, lo, hi)
 }

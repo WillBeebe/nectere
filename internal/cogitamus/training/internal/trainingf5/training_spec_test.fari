@@ -1,0 +1,48 @@
+scenario training_invariants
+  entry clean_text_code_i64
+  seed 42
+  given s "clean_task_01"
+  at 0ms clean_text_code_i64
+  expect clean_ok clean_text_code_i64("clean_task_01") == 0 "clean identifier accepted"
+  expect path_bad clean_text_code_i64("leak /usr/local/bin") == 2 "host path rejected"
+  expect swarm_bad clean_text_code_i64("swm-20261223-abc") == 2 "raw swarm id rejected"
+  expect email_bad clean_text_code_i64("owner alice@example.com") == 3 "email rejected"
+  expect kind_ok cogito_kind_valid("rework_v2") == true "rework_v2 valid"
+  expect kind_bad cogito_kind_valid("unknown_model") == false "unknown cogito rejected"
+  expect op_retry retry_reason_is_operational("infra_lease_expiry") == true "infra lease expiry is operational"
+  expect def_retry retry_reason_is_witness_defect("witness_dissent") == true "witness dissent is defect"
+  expect self_cert is_self_certified_role("witness", "agent_a", "agent_a") == true "author cannot witness own task"
+  expect indep_ok is_self_certified_role("witness", "verifier_1", "worker_1") == false "independent witness allowed"
+  expect unapplied_hit is_unapplied_self_credit("keep", "keep", "escalate", true) == true "retrospective claim rejected"
+  expect hindsight_hit is_hindsight_source("post_hoc_escalation") == true "hindsight source rejected"
+  expect metric_ok bootstrap_metric_valid("log_loss") == true "log_loss valid"
+  expect metric_bad bootstrap_metric_valid("auc") == false "unknown metric rejected"
+end
+
+generator gen_p_bps
+  kind int_range
+  output Int64
+  min_int -100
+  max_int 10100
+end
+
+property ece_bin_always_0_to_9
+  forall p_bps: Int64 from gen_p_bps
+  max_cases 32
+  shrink_max_steps 8
+  expect ece_bin_in_bounds(p_bps) == true
+end
+
+generator gen_sample_n
+  kind int_range
+  output Int64
+  min_int 1
+  max_int 5000
+end
+
+property quantile_always_in_range
+  forall n: Int64 from gen_sample_n
+  max_cases 24
+  shrink_max_steps 8
+  expect quantile_idx_in_bounds(n) == true
+end

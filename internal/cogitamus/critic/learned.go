@@ -9,6 +9,8 @@ import (
 	"math"
 	"slices"
 	"strings"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic/internal/criticf5"
 )
 
 //go:embed weights.json
@@ -102,21 +104,17 @@ func LoadModelJSON(raw []byte) (PanelModel, error) {
 
 // Validate checks that a HeadModel has finite parameters and valid threshold bounds.
 func (h HeadModel) Validate() error {
-	for i, w := range h.Weights {
-		if isInvalidFloat(w) {
-			return fmt.Errorf("%w: head %q weight[%d] is non-finite", ErrInvalidModel, h.Name, i)
-		}
-	}
-	if isInvalidFloat(h.Temperature) || h.Temperature <= 0 {
+	chk := criticf5.ValidateHeadModel(h.Weights[:], h.Temperature, h.CalibrationBias, h.CheckThresholdBPS, int64(h.Samples), int64(h.Defects))
+	switch chk.Code {
+	case 1:
+		return fmt.Errorf("%w: head %q weight[%d] is non-finite", ErrInvalidModel, h.Name, chk.BadWeightIdx)
+	case 2:
 		return fmt.Errorf("%w: head %q temperature must be finite and > 0", ErrInvalidModel, h.Name)
-	}
-	if isInvalidFloat(h.CalibrationBias) {
+	case 3:
 		return fmt.Errorf("%w: head %q calibration_bias must be finite", ErrInvalidModel, h.Name)
-	}
-	if h.CheckThresholdBPS == 0 || h.CheckThresholdBPS > 10000 {
+	case 4:
 		return fmt.Errorf("%w: head %q check_threshold_bps must be in [1, 10000]", ErrInvalidModel, h.Name)
-	}
-	if h.Samples < 0 || h.Defects < 0 || h.Defects > h.Samples {
+	case 5:
 		return fmt.Errorf("%w: head %q invalid sample/defect counts (%d/%d)", ErrInvalidModel, h.Name, h.Defects, h.Samples)
 	}
 	return nil
@@ -145,93 +143,31 @@ func ExtractFeatures(snap ParsedSnapshot) Features {
 	clauses := snap.Clauses
 	ch := snap.Checklist
 	in := snap.Input
-
-	n := float64(len(clauses))
-	if n == 0 {
+	if len(clauses) == 0 {
 		return Features{1.0}
 	}
 
-	missingRatio := clamp01(float64(ch.MissingCount) / n)
-	weakRatio := clamp01(float64(ch.WeakCount) / n)
-
-	// Count receipt-requiring clauses and specific category gaps from missing clauses.
-	reqReceiptTotal := 0
-	for _, cl := range clauses {
-		if cl.RequiresReceipt {
-			reqReceiptTotal++
+	cn := min(len(clauses), MaxClauses)
+	cFlags := make([]criticf5.ClauseFlagsIn, cn)
+	for i := 0; i < cn; i++ {
+		cFlags[i] = criticf5.ClauseFlagsIn{
+			RequiresReceipt: clauses[i].RequiresReceipt,
+			RequiresRace:    clauses[i].RequiresRace,
+			RequiresFari:    clauses[i].RequiresFari,
+			RequiresHygiene: clauses[i].RequiresHygiene,
 		}
 	}
-	unmetReceipt := 0
-	raceGap := 0.0
-	fariGap := 0.0
-	hygieneGap := 0.0
-	headingGapCount := 0
-
-	for _, mc := range ch.MissingClauses {
-		switch mc.GapReason {
-		case GapMissingTestReceipt, GapMissingBuildReceipt, GapFailedReceipt, GapMissingFariCheck, GapMissingHygieneCheck:
-			unmetReceipt++
-		case GapMissingRaceFlag:
-			unmetReceipt++
-			raceGap = 1.0
-		case GapUnverifiedReceiptSignature:
-			unmetReceipt++
-		case GapMissingArtifactHeading:
-			headingGapCount++
-		}
-		if mc.GapReason == GapMissingFariCheck {
-			fariGap = 1.0
-		}
-		if mc.GapReason == GapMissingHygieneCheck {
-			hygieneGap = 1.0
-		}
-		if mc.Status != ClauseSupported && mc.ClauseIndex >= 0 && mc.ClauseIndex < len(clauses) {
-			cl := clauses[mc.ClauseIndex]
-			if cl.RequiresRace {
-				raceGap = 1.0
-			}
-			if cl.RequiresFari {
-				fariGap = 1.0
-			}
-			if cl.RequiresHygiene {
-				hygieneGap = 1.0
-			}
+	mn := min(len(ch.MissingClauses), MaxClauses)
+	mGaps := make([]criticf5.MissingGapIn, mn)
+	for i := 0; i < mn; i++ {
+		mGaps[i] = criticf5.MissingGapIn{
+			Status:      fitCriticUTF8(string(ch.MissingClauses[i].Status), 32),
+			GapReason:   fitCriticUTF8(string(ch.MissingClauses[i].GapReason), 64),
+			ClauseIndex: int64(ch.MissingClauses[i].ClauseIndex),
 		}
 	}
-	receiptGap := 0.0
-	if reqReceiptTotal > 0 {
-		receiptGap = clamp01(float64(unmetReceipt) / float64(reqReceiptTotal))
-	}
+	tally := criticf5.TallyMissingClauseGaps(cFlags, mGaps)
 
-	failedSig := 0.0
-	if ch.FailedReceipts > 0 {
-		failedSig = 1.0
-	}
-
-	totalReceipts := len(in.Receipts)
-	if totalReceipts > MaxReceipts {
-		totalReceipts = MaxReceipts
-	}
-	unverifiedRatio := 0.0
-	if totalReceipts > 0 {
-		unverifiedRatio = clamp01(float64(ch.UnverifiedReceipt) / float64(totalReceipts))
-	}
-
-	refDeficit := clamp01(1.0 - float64(ch.ValidEvidenceRefs)/n)
-
-	invalidDigestSig := 0.0
-	if ch.InvalidDigestRefs > 0 {
-		invalidDigestSig = 1.0
-	} else {
-		for _, mc := range ch.MissingClauses {
-			if mc.GapReason == GapMissingDigest {
-				invalidDigestSig = 1.0
-				break
-			}
-		}
-	}
-
-	// Heading coverage gap across all clauses.
 	headingsLower := make([]string, len(snap.Headings))
 	for i, h := range snap.Headings {
 		headingsLower[i] = strings.ToLower(h)
@@ -242,53 +178,35 @@ func ExtractFeatures(snap ParsedSnapshot) Features {
 			unheaded++
 		}
 	}
-	if headingGapCount > unheaded {
-		unheaded = headingGapCount
-	}
-	headingGap := clamp01(float64(unheaded) / n)
-
-	mutatingComplexity := 0.0
-	if !in.ReadOnly {
-		costNorm := costTierNorm(in.CostTier)
-		ownedNorm := clamp01(float64(len(in.OwnedPaths)) / 5.0)
-		clauseNorm := clamp01(float64(len(clauses)) / 8.0)
-		mutatingComplexity = clamp01(0.25*costNorm + 0.35*ownedNorm + 0.40*clauseNorm)
-	}
-
-	priorReworkNorm := 0.0
-	if in.PriorReworkCount > 0 {
-		priorReworkNorm = clamp01(float64(in.PriorReworkCount) / 3.0)
-	}
-
-	nonCompleted := 0.0
-	outcomeLower := strings.ToLower(strings.TrimSpace(in.Outcome))
-	if outcomeLower != "" && outcomeLower != "completed" {
-		nonCompleted = 1.0
-	}
-
-	sparseReport := 0.0
-	if len(snap.Headings) == 0 && len(strings.TrimSpace(in.Summary)) < 20 {
-		sparseReport = 1.0
-	}
-
-	return Features{
-		1.0,
-		missingRatio,
-		weakRatio,
-		receiptGap,
-		failedSig,
-		unverifiedRatio,
-		refDeficit,
-		invalidDigestSig,
-		headingGap,
-		raceGap,
-		fariGap,
-		hygieneGap,
-		mutatingComplexity,
-		priorReworkNorm,
-		nonCompleted,
-		sparseReport,
-	}
+	totalReceipts := min(len(in.Receipts), MaxReceipts)
+	vec := criticf5.ExtractLearnedFeatures(
+		int64(len(clauses)),
+		int64(ch.MissingCount),
+		int64(ch.WeakCount),
+		tally.ReqReceiptTotal,
+		tally.UnmetReceipt,
+		int64(ch.FailedReceipts),
+		int64(totalReceipts),
+		int64(ch.UnverifiedReceipt),
+		int64(ch.ValidEvidenceRefs),
+		int64(ch.InvalidDigestRefs),
+		tally.HasMissingDigestGap,
+		int64(unheaded),
+		tally.HeadingGapCount,
+		tally.RaceGap,
+		tally.FariGap,
+		tally.HygieneGap,
+		in.ReadOnly,
+		fitCriticUTF8(strings.ToLower(strings.TrimSpace(in.CostTier)), 64),
+		int64(len(in.OwnedPaths)),
+		int64(in.PriorReworkCount),
+		fitCriticUTF8(strings.ToLower(strings.TrimSpace(in.Outcome)), 64),
+		int64(len(snap.Headings)),
+		int64(len(strings.TrimSpace(in.Summary))),
+	)
+	var out Features
+	copy(out[:], vec)
+	return out
 }
 
 // Score computes raw logistic probability, temperature+Platt calibrated probability,
@@ -424,26 +342,11 @@ func learnedRecommendedChecks(snap ParsedSnapshot) []CheckKind {
 }
 
 func costTierNorm(tier string) float64 {
-	switch strings.ToLower(strings.TrimSpace(tier)) {
-	case "trivial":
-		return 0.15
-	case "standard":
-		return 0.40
-	case "complex":
-		return 0.75
-	case "critical":
-		return 1.00
-	default:
-		return 0.35
-	}
+	return criticf5.CostTierNorm(fitCriticUTF8(strings.ToLower(strings.TrimSpace(tier)), 64))
 }
 
 func dotFeatures(w, x Features) float64 {
-	sum := 0.0
-	for i := 0; i < FeatureCount; i++ {
-		sum += w[i] * x[i]
-	}
-	return sum
+	return criticf5.DotFeatures16(w[:], x[:])
 }
 
 func sigmoid(z float64) float64 {
@@ -456,29 +359,13 @@ func sigmoid(z float64) float64 {
 }
 
 func probToBPS(p float64) uint64 {
-	if isInvalidFloat(p) || p <= 0 {
-		return 0
-	}
-	if p >= 1 {
-		return 10000
-	}
-	v := uint64(math.Round(p * 10000.0))
-	if v > 10000 {
-		return 10000
-	}
-	return v
+	return criticf5.ProbToBps(p)
 }
 
 func clamp01(v float64) float64 {
-	if isInvalidFloat(v) || v <= 0 {
-		return 0
-	}
-	if v >= 1 {
-		return 1
-	}
-	return v
+	return criticf5.Clamp01(v)
 }
 
 func isInvalidFloat(v float64) bool {
-	return math.IsNaN(v) || math.IsInf(v, 0)
+	return criticf5.IsInvalidFloat(v)
 }

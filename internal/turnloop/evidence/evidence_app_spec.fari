@@ -1,0 +1,21 @@
+generator ev_vals
+    kind int_range
+    output Int64
+    min_int -2
+    max_int 10
+end
+
+property starter_tamper_abstains
+    forall ev: Int64 from ev_vals
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_verify_metric_label_and_starter(ev) == true
+end
+
+scenario evidence_sanity
+    entry spec_verify_metric_label_and_starter
+    seed 42
+    given ev 5
+    at 0ms spec_verify_metric_label_and_starter
+    expect ev_ok spec_verify_metric_label_and_starter(ev) == true "metric redaction and tamper-abstain lock hold"
+end

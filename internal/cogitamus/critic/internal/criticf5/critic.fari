@@ -1,0 +1,1495 @@
+fari 5
+
+export application cogitamus_critic
+
+profile
+    name "cogitamus_critic_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record RefNorm
+    kind_low: Utf8<0, 128>
+    kind_non_empty: Bool
+    ref_id_non_empty: Bool
+    digest: Utf8<0, 128>
+    combined_low: Utf8<0, 1024>
+end
+
+export record ReceiptTallyIn
+    exit_code: Int64
+    signature_verified: Bool
+    tree_sha256: Utf8<0, 128>
+    stdout_sha256: Utf8<0, 128>
+end
+
+export record CorpusTallyOut
+    passing_receipts: Int64
+    failed_receipts: Int64
+    unverified_receipts: Int64
+    valid_refs: Int64
+    invalid_digest_refs: Int64
+    has_any_valid_digest: Bool
+end
+
+export record ParsedArgvOut
+    pkg_tokens: Seq<Utf8<0, 256>, 0, 64>
+    run_pattern: Utf8<0, 512>
+    skip_pattern: Utf8<0, 512>
+    is_go_test: Bool
+    is_go_build: Bool
+    is_go_vet: Bool
+    is_fari: Bool
+    has_race: Bool
+    has_build: Bool
+    has_check: Bool
+    has_run_flag: Bool
+    has_skip_flag: Bool
+    non_executing_test: Bool
+    malformed_flags: Bool
+end
+
+export record ClauseAssessOut
+    supported: Bool
+    status: Utf8<0, 32>
+    gap_reason: Utf8<0, 64>
+    recommended_check: Utf8<0, 64>
+    severity_bps: UInt64
+end
+
+export record ChecklistScoresOut
+    risk_bps: UInt64
+    coverage_bps: UInt64
+end
+
+export record ClauseClassOut
+    category: Utf8<0, 32>
+    required_commands: Seq<Utf8<0, 256>, 0, 16>
+    requires_receipt: Bool
+    requires_race: Bool
+    requires_fari: Bool
+    requires_hygiene: Bool
+    requires_digest: Bool
+end
+
+export record HeadCheckOut
+    code: Int64
+    bad_weight_idx: Int64
+end
+
+export record ClauseFlagsIn
+    requires_receipt: Bool
+    requires_race: Bool
+    requires_fari: Bool
+    requires_hygiene: Bool
+end
+
+export record MissingGapIn
+    status: Utf8<0, 32>
+    gap_reason: Utf8<0, 64>
+    clause_index: Int64
+end
+
+export record MissingGapTallyOut
+    req_receipt_total: Int64
+    unmet_receipt: Int64
+    heading_gap_count: Int64
+    race_gap: Bool
+    fari_gap: Bool
+    hygiene_gap: Bool
+    has_missing_digest_gap: Bool
+end
+
+export record CutOut
+    left: Utf8<0, 512>
+    right: Utf8<0, 512>
+    found: Bool
+end
+
+export record HeadingLineOut
+    in_fence: Bool
+    fence_char: UInt8
+    title: Utf8<0, 1024>
+end
+
+pure fn f64_at16(xs: Seq<Float64, 0, 16>, idx: Int64) -> Float64
+    xs.get(idx as UInt64).unwrap_or(0.0)
+end
+
+pure fn push_u256_64(xs: Seq<Utf8<0, 256>, 0, 64>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 64>
+    let r: Result<Seq<Utf8<0, 256>, 0, 64>, Unit> = xs.append(v)
+    match r
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_u256_24(xs: Seq<Utf8<0, 256>, 0, 24>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 24>
+    let r: Result<Seq<Utf8<0, 256>, 0, 24>, Unit> = xs.append(v)
+    match r
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_u256_16(xs: Seq<Utf8<0, 256>, 0, 16>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 16>
+    let r: Result<Seq<Utf8<0, 256>, 0, 16>, Unit> = xs.append(v)
+    match r
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_u16k_64(xs: Seq<Utf8<0, 16384>, 0, 64>, v: Utf8<0, 16384>) -> Seq<Utf8<0, 16384>, 0, 64>
+    let r: Result<Seq<Utf8<0, 16384>, 0, 64>, Unit> = xs.append(v)
+    match r
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn seq_has_u256_64(xs: Seq<Utf8<0, 256>, 0, 64>, needle: Utf8<0, 256>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 65 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then
+            break found
+        end
+        let item: Utf8<0, 256> = xs.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, item == needle)
+    end
+end
+
+pure fn seq_has_u256_16(xs: Seq<Utf8<0, 256>, 0, 16>, needle: Utf8<0, 256>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 17 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then
+            break found
+        end
+        let item: Utf8<0, 256> = xs.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, item == needle)
+    end
+end
+
+pure fn seq_has_u256_24(xs: Seq<Utf8<0, 256>, 0, 24>, needle: Utf8<0, 256>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 25 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then
+            break found
+        end
+        let item: Utf8<0, 256> = xs.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, item == needle)
+    end
+end
+
+pure fn seq_has_u64_16(xs: Seq<Utf8<0, 64>, 0, 16>, needle: Utf8<0, 64>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 17 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then
+            break found
+        end
+        let item: Utf8<0, 64> = xs.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, item == needle)
+    end
+end
+
+pure fn slice_u512(s: Utf8<0, 512>, lo: Int64, hi: Int64) -> Utf8<0, 512>
+    let r: Result<Utf8<0, 512>, Unit> = s.byte_slice(lo as UInt64, hi as UInt64)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+pure fn slice_u256(s: Utf8<0, 256>, lo: Int64, hi: Int64) -> Utf8<0, 256>
+    let r: Result<Utf8<0, 256>, Unit> = s.byte_slice(lo as UInt64, hi as UInt64)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+pure fn slice_u16k(s: Utf8<0, 16384>, lo: Int64, hi: Int64) -> Utf8<0, 16384>
+    let r: Result<Utf8<0, 16384>, Unit> = s.byte_slice(lo as UInt64, hi as UInt64)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+pure fn slice_u16k_to_256(s: Utf8<0, 16384>, lo: Int64, hi: Int64) -> Utf8<0, 256>
+    let clamped_hi: Int64 = if hi - lo > 256i64 then lo + 256i64 else hi end
+    let r: Result<Utf8<0, 256>, Unit> = s.byte_slice(lo as UInt64, clamped_hi as UInt64)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+pure fn narrow_512_to_256(s: Utf8<0, 512>) -> Utf8<0, 256>
+    let n: Int64 = s.byte_len() as Int64
+    let hi: Int64 = if n > 256i64 then 256i64 else n end
+    let r: Result<Utf8<0, 256>, Unit> = s.byte_slice(0u64, hi as UInt64)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+export pure fn is_invalid_float(v: Float64) -> Bool
+    is_nan(v) || is_inf(v)
+end
+
+export pure fn clamp_01(v: Float64) -> Float64
+    if is_invalid_float(v) || v <= 0.0 then
+        return 0.0
+    end
+    if v >= 1.0 then
+        return 1.0
+    end
+    v
+end
+
+pure fn floor_pos_i64(x: Float64) -> Int64
+    let r: Int64 = x as Int64
+    if (r as Float64) > x then
+        return r - 1i64
+    end
+    r
+end
+
+export pure fn prob_to_bps(p: Float64) -> UInt64
+    if is_invalid_float(p) || p <= 0.0 then
+        return 0u64
+    end
+    if p >= 1.0 then
+        return 10000u64
+    end
+    let scaled: Float64 = p * 10000.0 + 0.5
+    if scaled <= 0.0 then
+        return 0u64
+    end
+    if scaled >= 10000.0 then
+        return 10000u64
+    end
+    floor_pos_i64(scaled) as UInt64
+end
+
+export pure fn verdict_valid(v: Utf8<0, 32>) -> Bool
+    v == "pass_advisory" || v == "request_check" || v == "abstain"
+end
+
+export pure fn resolve_stage(s: Utf8<0, 32>) -> Utf8<0, 32>
+    if s == "pre_review" then
+        return "pre_review"
+    end
+    "pre_submission"
+end
+
+export pure fn validate_submission_input(prior_rework: Int64, check_thresh: UInt64, disagree_delta: UInt64, stage: Utf8<0, 32>) -> Int64
+    if prior_rework < 0i64 then
+        return 1i64
+    end
+    if check_thresh > 10000u64 then
+        return 2i64
+    end
+    if disagree_delta > 10000u64 then
+        return 3i64
+    end
+    if stage != "" && stage != "pre_submission" && stage != "pre_review" then
+        return 4i64
+    end
+    0i64
+end
+
+export pure fn is_lower_hex_64(s: Utf8<0, 128>) -> Bool
+    if (s.byte_len() as Int64) != 64i64 then
+        return false
+    end
+    repeat max_iters 65 with i: Int64 = 0i64, ok: Bool = true
+        if i >= 64i64 || !ok then
+            break ok
+        end
+        let b: UInt8 = s.byte_at(i as UInt64).unwrap_or(0u8)
+        let valid: Bool = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+        continue(i + 1i64, ok && valid)
+    end
+end
+
+export pure fn contains_held_out_marker(low_trimmed: Utf8<0, 4096>) -> Bool
+    if low_trimmed == "" then
+        return false
+    end
+    low_trimmed.contains("held_out") || low_trimmed.contains("held-out") || low_trimmed.contains("heldout") || low_trimmed.contains("hidden_test") || low_trimmed.contains("hidden-test") || low_trimmed.contains("answer_key") || low_trimmed.contains("answer-key") || low_trimmed.contains("ground_truth") || low_trimmed.contains("ground-truth") || low_trimmed.contains("secret_eval") || low_trimmed.contains("secret-eval") || low_trimmed.contains("gold_answer") || low_trimmed.contains("gold-answer") || low_trimmed.contains("reference_solution") || low_trimmed.contains("reference-solution")
+end
+
+export pure fn has_behavioral_cue(low: Utf8<0, 16384>) -> Bool
+    low.contains("output") || low.contains("parse") || low.contains("vote") || low.contains("voting") || low.contains("panel") || low.contains("critic") || low.contains("threshold") || low.contains("fail-closed") || low.contains("fail closed") || low.contains("abstain") || low.contains("invariant") || low.contains("api") || low.contains("contract") || low.contains("calibrated") || low.contains("risk") || low.contains("bps") || low.contains("recommend") || low.contains("determinis") || low.contains("replay") || low.contains("blend") || low.contains("decay") || low.contains("eligibility") || low.contains("deliberat") || low.contains("quorum") || low.contains("disagree")
+end
+
+pure fn is_cli_flag_boundary(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 96u8 || b == 34u8 || b == 39u8 || b == 40u8 || b == 41u8 || b == 44u8 || b == 59u8 || b == 46u8
+end
+
+pure fn match_flag_at(low: Utf8<0, 16384>, pos: Int64, flag: Utf8<0, 32>, flen: Int64) -> Bool
+    repeat max_iters 33 with j: Int64 = 0i64, ok: Bool = true
+        if j >= flen || !ok then
+            break ok
+        end
+        let hb: UInt8 = low.byte_at((pos + j) as UInt64).unwrap_or(0u8)
+        let fb: UInt8 = flag.byte_at(j as UInt64).unwrap_or(0u8)
+        continue(j + 1i64, ok && hb == fb)
+    end
+end
+
+export pure fn has_cli_flag(low: Utf8<0, 16384>, flag: Utf8<0, 32>) -> Bool
+    let flen: Int64 = flag.byte_len() as Int64
+    let hlen: Int64 = low.byte_len() as Int64
+    if flen == 0i64 || flen > hlen || !low.contains(flag) then
+        return false
+    end
+    let f0: UInt8 = flag.byte_at(0u64).unwrap_or(0u8)
+    let lim: Int64 = hlen - flen
+    repeat max_iters 16385 with pos: Int64 = 0i64, found: Bool = false
+        if pos > lim || found then
+            break found
+        end
+        let hb: UInt8 = low.byte_at(pos as UInt64).unwrap_or(0u8)
+        let hit: Bool = if hb == f0 && match_flag_at(low, pos, flag, flen) then
+            let before_ok: Bool = pos == 0i64 || is_cli_flag_boundary(low.byte_at((pos - 1i64) as UInt64).unwrap_or(0u8))
+            let end_pos: Int64 = pos + flen
+            let after_b: UInt8 = low.byte_at(end_pos as UInt64).unwrap_or(0u8)
+            let after_ok: Bool = end_pos == hlen || is_cli_flag_boundary(after_b) || after_b == 61u8
+            before_ok && after_ok
+        else
+            false
+        end
+        continue(pos + 1i64, hit)
+    end
+end
+
+export pure fn split_semicolons_outside_backticks(s: Utf8<0, 16384>) -> Seq<Utf8<0, 16384>, 0, 64>
+    let n: Int64 = s.byte_len() as Int64
+    let empty: Seq<Utf8<0, 16384>, 0, 64> = []
+    let st: (Int64, Seq<Utf8<0, 16384>, 0, 64>) = repeat max_iters 16385 with i: Int64 = 0i64, start: Int64 = 0i64, in_code: Bool = false, out: Seq<Utf8<0, 16384>, 0, 64> = empty
+        if i >= n then
+            break (start, out)
+        end
+        let b: UInt8 = s.byte_at(i as UInt64).unwrap_or(0u8)
+        if b == 96u8 then
+            continue(i + 1i64, start, !in_code, out)
+        end
+        if b == 59u8 && !in_code then
+            let seg: Utf8<0, 16384> = slice_u16k(s, start, i)
+            continue(i + 1i64, i + 1i64, in_code, push_u16k_64(out, seg))
+        end
+        continue(i + 1i64, start, in_code, out)
+    end
+    let tail: Utf8<0, 16384> = slice_u16k(s, st.0, n)
+    push_u16k_64(st.1, tail)
+end
+
+pure fn append_unique_cmd(xs: Seq<Utf8<0, 256>, 0, 16>, cmd: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 16>
+    if cmd == "" || seq_has_u256_16(xs, cmd) then
+        return xs
+    end
+    push_u256_16(xs, cmd)
+end
+
+export pure fn classify_clause_core(low: Utf8<0, 16384>, pkgs: Seq<Utf8<0, 256>, 0, 16>) -> ClauseClassOut
+    let has_test: Bool = low.contains("go test") || low.contains("unit test") || low.contains("integration test") || low.contains("regression test") || low.contains("call-count test") || low.contains("parity test") || low.contains("benchmark") || low.contains("-race") || low.contains("test pass") || low.contains("tests pass")
+    let has_race: Bool = low.contains("-race") || low.contains("race detector") || low.contains("race-free") || low.contains("data race")
+    let has_fari: Bool = low.contains("farigen") || low.contains(".fari") || low.contains("fari 2") || low.contains("fari2") || low.contains("faric") || low.contains("fari.gen.json")
+    let has_hygiene_cue: Bool = low.contains("testnointernalleaks") || low.contains("internal leak") || low.contains("leak_test") || low.contains("zero cgo") || low.contains("no cgo") || low.contains("zero unsafe") || low.contains("zero sqlite") || low.contains("hygiene") || low.contains("read-only") || low.contains("held-out") || low.contains("zero llm")
+    let has_build: Bool = low.contains("go build") || low.contains("go vet") || low.contains("compiles") || low.contains("build receipt") || low.contains("executionreceipt") || low.contains("buildbroker")
+    let has_digest: Bool = low.contains("sha256") || low.contains("sha-256") || low.contains("digest") || low.contains("self-pinned") || low.contains("signature")
+    let has_artifact: Bool = low.contains("heading") || low.contains("report") || low.contains("summary") || low.contains("section") || low.contains("document") || low.contains("markdown") || low.contains("schema")
+    let req_hygiene: Bool = low.contains("testnointernalleaks") || low.contains("internal leak") || low.contains("leak_test") || low.contains("hygiene")
+
+    let c0: Seq<Utf8<0, 256>, 0, 16> = []
+    let c1: Seq<Utf8<0, 256>, 0, 16> = if low.contains("go test") then append_unique_cmd(c0, "go test") else c0 end
+    let c2: Seq<Utf8<0, 256>, 0, 16> = if has_race then append_unique_cmd(c1, "-race") else c1 end
+    let c3: Seq<Utf8<0, 256>, 0, 16> = if low.contains("farigen") then
+        append_unique_cmd(c2, "farigen")
+    else
+        if low.contains("faric") then append_unique_cmd(c2, "faric") else c2 end
+    end
+    let c4: Seq<Utf8<0, 256>, 0, 16> = if has_fari && has_cli_flag(low, "-build") then append_unique_cmd(c3, "-build") else c3 end
+    let c5: Seq<Utf8<0, 256>, 0, 16> = if has_fari && has_cli_flag(low, "-check") then append_unique_cmd(c4, "-check") else c4 end
+    let c6: Seq<Utf8<0, 256>, 0, 16> = if low.contains("testnointernalleaks") then append_unique_cmd(c5, "TestNoInternalLeaks") else c5 end
+    let c7: Seq<Utf8<0, 256>, 0, 16> = if low.contains("go build") then append_unique_cmd(c6, "go build") else c6 end
+    let pn: Int64 = pkgs.len() as Int64
+    let cmds: Seq<Utf8<0, 256>, 0, 16> = repeat max_iters 17 with i: Int64 = 0i64, acc: Seq<Utf8<0, 256>, 0, 16> = c7
+        if i >= pn then
+            break acc
+        end
+        let p: Utf8<0, 256> = pkgs.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, append_unique_cmd(acc, p))
+    end
+
+    let cat: Utf8<0, 32> = if has_test then
+        "test_verification"
+    else
+        if has_fari then
+            "fari_codegen"
+        else
+            if has_hygiene_cue then
+                "hygiene_security"
+            else
+                if has_build then
+                    "build_compilation"
+                else
+                    if has_artifact then
+                        "artifact_section"
+                    else
+                        if has_behavioral_cue(low) then "behavioral_contract" else "general" end
+                    end
+                end
+            end
+        end
+    end
+    let req_receipt: Bool = if has_test || has_fari then
+        true
+    else
+        if has_hygiene_cue then
+            req_hygiene
+        else
+            has_build
+        end
+    end
+    ClauseClassOut {
+        category: cat,
+        required_commands: cmds,
+        requires_receipt: req_receipt,
+        requires_race: has_race,
+        requires_fari: has_fari,
+        requires_hygiene: req_hygiene,
+        requires_digest: has_digest
+    }
+end
+
+export pure fn is_stop_word(tok: Utf8<0, 256>) -> Bool
+    tok == "a" || tok == "an" || tok == "and" || tok == "any" || tok == "are" || tok == "as" || tok == "at" || tok == "be" || tok == "by" || tok == "can" || tok == "for" || tok == "from" || tok == "has" || tok == "have" || tok == "in" || tok == "into" || tok == "is" || tok == "it" || tok == "its" || tok == "may" || tok == "must" || tok == "no" || tok == "not" || tok == "of" || tok == "on" || tok == "only" || tok == "or" || tok == "per" || tok == "run" || tok == "runs" || tok == "set" || tok == "should" || tok == "that" || tok == "the" || tok == "their" || tok == "this" || tok == "to" || tok == "use" || tok == "using" || tok == "via" || tok == "vs" || tok == "when" || tok == "with" || tok == "without" || tok == "all" || tok == "zero" || tok == "never" || tok == "always" || tok == "each" || tok == "every" || tok == "pass" || tok == "passes" || tok == "passing"
+end
+
+export pure fn dedupe_strings_64(xs: Seq<Utf8<0, 256>, 0, 64>) -> Seq<Utf8<0, 256>, 0, 64>
+    let n: Int64 = xs.len() as Int64
+    let empty: Seq<Utf8<0, 256>, 0, 64> = []
+    repeat max_iters 65 with i: Int64 = 0i64, out: Seq<Utf8<0, 256>, 0, 64> = empty
+        if i >= n then
+            break out
+        end
+        let s: Utf8<0, 256> = xs.get(i as UInt64).unwrap_or("")
+        let next: Seq<Utf8<0, 256>, 0, 64> = if s != "" && !seq_has_u256_64(out, s) then push_u256_64(out, s) else out end
+        continue(i + 1i64, next)
+    end
+end
+
+pure fn is_kw_trim_byte(b: UInt8) -> Bool
+    b == 95u8 || b == 45u8 || b == 46u8 || b == 47u8
+end
+
+pure fn is_kw_char_byte(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || is_kw_trim_byte(b) || b >= 128u8
+end
+
+pure fn trim_kw_token(s: Utf8<0, 256>) -> Utf8<0, 256>
+    let n: Int64 = s.byte_len() as Int64
+    let lo: Int64 = repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n || !is_kw_trim_byte(s.byte_at(i as UInt64).unwrap_or(0u8)) then
+            break i
+        end
+        continue(i + 1i64)
+    end
+    let hi: Int64 = repeat max_iters 257 with j: Int64 = n
+        if j <= lo || !is_kw_trim_byte(s.byte_at((j - 1i64) as UInt64).unwrap_or(0u8)) then
+            break j
+        end
+        continue(j - 1i64)
+    end
+    slice_u256(s, lo, hi)
+end
+
+pure fn add_kw(acc: Seq<Utf8<0, 256>, 0, 24>, raw: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 24>
+    if (acc.len() as Int64) >= 24i64 then
+        return acc
+    end
+    let tok: Utf8<0, 256> = trim_kw_token(raw)
+    if (tok.byte_len() as Int64) < 3i64 || is_stop_word(tok) || seq_has_u256_24(acc, tok) then
+        return acc
+    end
+    push_u256_24(acc, tok)
+end
+
+pure fn add_compound_subparts(acc: Seq<Utf8<0, 256>, 0, 24>, tok: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 24>
+    let n: Int64 = tok.byte_len() as Int64
+    let st: (Int64, Seq<Utf8<0, 256>, 0, 24>) = repeat max_iters 257 with i: Int64 = 0i64, start: Int64 = 0i64, out: Seq<Utf8<0, 256>, 0, 24> = acc
+        if i >= n then
+            break (start, out)
+        end
+        let b: UInt8 = tok.byte_at(i as UInt64).unwrap_or(0u8)
+        if is_kw_trim_byte(b) then
+            let next_out: Seq<Utf8<0, 256>, 0, 24> = if i > start then add_kw(out, slice_u256(tok, start, i)) else out end
+            continue(i + 1i64, i + 1i64, next_out)
+        end
+        continue(i + 1i64, start, out)
+    end
+    if n > st.0 then
+        return add_kw(st.1, slice_u256(tok, st.0, n))
+    end
+    st.1
+end
+
+export pure fn extract_keywords(low: Utf8<0, 16384>) -> Seq<Utf8<0, 256>, 0, 24>
+    let n: Int64 = low.byte_len() as Int64
+    let empty: Seq<Utf8<0, 256>, 0, 24> = []
+    let pass1: (Int64, Seq<Utf8<0, 256>, 0, 24>) = repeat max_iters 16385 with i: Int64 = 0i64, start: Int64 = -1i64, out: Seq<Utf8<0, 256>, 0, 24> = empty
+        if i >= n then
+            break (start, out)
+        end
+        let b: UInt8 = low.byte_at(i as UInt64).unwrap_or(0u8)
+        if is_kw_char_byte(b) then
+            let ns: Int64 = if start < 0i64 then i else start end
+            continue(i + 1i64, ns, out)
+        end
+        let next_out: Seq<Utf8<0, 256>, 0, 24> = if start >= 0i64 then add_kw(out, slice_u16k_to_256(low, start, i)) else out end
+        continue(i + 1i64, -1i64, next_out)
+    end
+    let base: Seq<Utf8<0, 256>, 0, 24> = if pass1.0 >= 0i64 then add_kw(pass1.1, slice_u16k_to_256(low, pass1.0, n)) else pass1.1 end
+    let base_len: Int64 = base.len() as Int64
+    repeat max_iters 25 with i: Int64 = 0i64, out: Seq<Utf8<0, 256>, 0, 24> = base
+        if i >= base_len || (out.len() as Int64) >= 24i64 then
+            break out
+        end
+        let tok: Utf8<0, 256> = base.get(i as UInt64).unwrap_or("")
+        let next: Seq<Utf8<0, 256>, 0, 24> = if tok.contains("_") || tok.contains("-") || tok.contains("/") || tok.contains(".") then add_compound_subparts(out, tok) else out end
+        continue(i + 1i64, next)
+    end
+end
+
+export pure fn is_go_value_flag(name: Utf8<0, 64>) -> Bool
+    name == "timeout" || name == "parallel" || name == "cpu" || name == "bench" || name == "benchtime" || name == "fuzz" || name == "fuzztime" || name == "coverprofile" || name == "covermode" || name == "coverpkg" || name == "tags" || name == "o" || name == "p" || name == "ldflags" || name == "gcflags" || name == "mod" || name == "exec" || name == "outputdir" || name == "vet" || name == "shuffle" || name == "cpuprofile" || name == "memprofile" || name == "blockprofile" || name == "mutexprofile" || name == "trace"
+end
+
+export pure fn cut_first_eq(s: Utf8<0, 512>) -> CutOut
+    let n: Int64 = s.byte_len() as Int64
+    let idx: Int64 = repeat max_iters 513 with i: Int64 = 0i64, found: Int64 = -1i64
+        if i >= n || found >= 0i64 then
+            break found
+        end
+        let b: UInt8 = s.byte_at(i as UInt64).unwrap_or(0u8)
+        let nf: Int64 = if b == 61u8 then i else -1i64 end
+        continue(i + 1i64, nf)
+    end
+    if idx < 0i64 then
+        return CutOut { left: s, right: "", found: false }
+    end
+    CutOut {
+        left: slice_u512(s, 0i64, idx),
+        right: slice_u512(s, idx + 1i64, n),
+        found: true
+    }
+end
+
+pure fn strip_leading_dashes(s: Utf8<0, 512>) -> Utf8<0, 512>
+    let n: Int64 = s.byte_len() as Int64
+    if s.starts_with("--") then
+        return slice_u512(s, 2i64, n)
+    end
+    if s.starts_with("-") then
+        return slice_u512(s, 1i64, n)
+    end
+    s
+end
+
+pure fn parse_positive_int_ok(s: Utf8<0, 512>) -> Bool
+    let trimmed: Utf8<0, 512> = s.trim()
+    let n: Int64 = trimmed.byte_len() as Int64
+    if n == 0i64 || n > 12i64 then
+        return false
+    end
+    let first: UInt8 = trimmed.byte_at(0u64).unwrap_or(0u8)
+    let start: Int64 = if first == 43u8 then 1i64 else 0i64 end
+    if first == 45u8 || start >= n then
+        return false
+    end
+    let res: (Bool, Int64) = repeat max_iters 13 with i: Int64 = start, ok: Bool = true, acc: Int64 = 0i64
+        if i >= n || !ok then
+            break (ok, acc)
+        end
+        let b: UInt8 = trimmed.byte_at(i as UInt64).unwrap_or(0u8)
+        if b < 48u8 || b > 57u8 then
+            continue(i + 1i64, false, acc)
+        end
+        let d: Int64 = (b - 48u8) as Int64
+        continue(i + 1i64, ok, acc * 10i64 + d)
+    end
+    res.0 && res.1 > 0i64
+end
+
+pure fn narrow_512_to_64(s: Utf8<0, 512>) -> Utf8<0, 64>
+    let n: Int64 = s.byte_len() as Int64
+    let hi: Int64 = if n > 64i64 then 64i64 else n end
+    let r: Result<Utf8<0, 64>, Unit> = s.byte_slice(0u64, hi as UInt64)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+pure fn argv_with_pkg(st: ParsedArgvOut, tok: Utf8<0, 256>) -> ParsedArgvOut
+    ParsedArgvOut { pkg_tokens: push_u256_64(st.pkg_tokens, tok), run_pattern: st.run_pattern, skip_pattern: st.skip_pattern, is_go_test: st.is_go_test, is_go_build: st.is_go_build, is_go_vet: st.is_go_vet, is_fari: st.is_fari, has_race: st.has_race, has_build: st.has_build, has_check: st.has_check, has_run_flag: st.has_run_flag, has_skip_flag: st.has_skip_flag, non_executing_test: st.non_executing_test, malformed_flags: st.malformed_flags }
+end
+
+pure fn argv_with_non_exec(st: ParsedArgvOut, non_ex: Bool) -> ParsedArgvOut
+    ParsedArgvOut { pkg_tokens: st.pkg_tokens, run_pattern: st.run_pattern, skip_pattern: st.skip_pattern, is_go_test: st.is_go_test, is_go_build: st.is_go_build, is_go_vet: st.is_go_vet, is_fari: st.is_fari, has_race: st.has_race, has_build: st.has_build, has_check: st.has_check, has_run_flag: st.has_run_flag, has_skip_flag: st.has_skip_flag, non_executing_test: non_ex, malformed_flags: st.malformed_flags }
+end
+
+pure fn argv_with_malformed(st: ParsedArgvOut) -> ParsedArgvOut
+    ParsedArgvOut { pkg_tokens: st.pkg_tokens, run_pattern: st.run_pattern, skip_pattern: st.skip_pattern, is_go_test: st.is_go_test, is_go_build: st.is_go_build, is_go_vet: st.is_go_vet, is_fari: st.is_fari, has_race: st.has_race, has_build: st.has_build, has_check: st.has_check, has_run_flag: st.has_run_flag, has_skip_flag: st.has_skip_flag, non_executing_test: st.non_executing_test, malformed_flags: true }
+end
+
+pure fn argv_with_race(st: ParsedArgvOut, hr: Bool) -> ParsedArgvOut
+    ParsedArgvOut { pkg_tokens: st.pkg_tokens, run_pattern: st.run_pattern, skip_pattern: st.skip_pattern, is_go_test: st.is_go_test, is_go_build: st.is_go_build, is_go_vet: st.is_go_vet, is_fari: st.is_fari, has_race: hr, has_build: st.has_build, has_check: st.has_check, has_run_flag: st.has_run_flag, has_skip_flag: st.has_skip_flag, non_executing_test: st.non_executing_test, malformed_flags: st.malformed_flags }
+end
+
+pure fn argv_with_run(st: ParsedArgvOut, pat: Utf8<0, 512>, mal: Bool) -> ParsedArgvOut
+    ParsedArgvOut { pkg_tokens: st.pkg_tokens, run_pattern: pat, skip_pattern: st.skip_pattern, is_go_test: st.is_go_test, is_go_build: st.is_go_build, is_go_vet: st.is_go_vet, is_fari: st.is_fari, has_race: st.has_race, has_build: st.has_build, has_check: st.has_check, has_run_flag: true, has_skip_flag: st.has_skip_flag, non_executing_test: st.non_executing_test, malformed_flags: mal }
+end
+
+pure fn argv_with_skip(st: ParsedArgvOut, pat: Utf8<0, 512>, mal: Bool) -> ParsedArgvOut
+    ParsedArgvOut { pkg_tokens: st.pkg_tokens, run_pattern: st.run_pattern, skip_pattern: pat, is_go_test: st.is_go_test, is_go_build: st.is_go_build, is_go_vet: st.is_go_vet, is_fari: st.is_fari, has_race: st.has_race, has_build: st.has_build, has_check: st.has_check, has_run_flag: st.has_run_flag, has_skip_flag: true, non_executing_test: st.non_executing_test, malformed_flags: mal }
+end
+
+export pure fn parse_command_argv(raw_argv: Seq<Utf8<0, 512>, 0, 64>, low_argv: Seq<Utf8<0, 512>, 0, 64>) -> ParsedArgvOut
+    let n: Int64 = raw_argv.len() as Int64
+    let fari_flags: (Bool, Bool, Bool) = repeat max_iters 65 with i: Int64 = 0i64, is_f: Bool = false, has_b: Bool = false, has_c: Bool = false
+        if i >= n then
+            break (is_f, has_b, has_c)
+        end
+        let tok: Utf8<0, 512> = low_argv.get(i as UInt64).unwrap_or("")
+        let nf: Bool = is_f || tok == "farigen" || tok == "faric" || tok.ends_with("/farigen") || tok.ends_with("/faric")
+        let nb: Bool = has_b || tok == "-build" || tok == "--build"
+        let nc: Bool = has_c || tok == "-check" || tok == "--check"
+        continue(i + 1i64, nf, nb, nc)
+    end
+
+    let go_hdr: (Int64, Bool, Bool, Bool) = repeat max_iters 65 with i: Int64 = 0i64, start: Int64 = -1i64, is_t: Bool = false, is_b: Bool = false, is_v: Bool = false
+        if i + 1i64 >= n || start >= 0i64 then
+            break (start, is_t, is_b, is_v)
+        end
+        let cur: Utf8<0, 512> = low_argv.get(i as UInt64).unwrap_or("")
+        let nxt: Utf8<0, 512> = low_argv.get((i + 1i64) as UInt64).unwrap_or("")
+        if cur == "go" || cur.ends_with("/go") then
+            if nxt == "test" then
+                continue(i + 1i64, i + 2i64, true, false, false)
+            end
+            if nxt == "build" then
+                continue(i + 1i64, i + 2i64, false, true, false)
+            end
+            if nxt == "vet" then
+                continue(i + 1i64, i + 2i64, false, false, true)
+            end
+        end
+        continue(i + 1i64, start, is_t, is_b, is_v)
+    end
+
+    let empty_pkgs: Seq<Utf8<0, 256>, 0, 64> = []
+    if go_hdr.0 < 0i64 then
+        return ParsedArgvOut { pkg_tokens: empty_pkgs, run_pattern: "", skip_pattern: "", is_go_test: false, is_go_build: false, is_go_vet: false, is_fari: fari_flags.0, has_race: false, has_build: fari_flags.1, has_check: fari_flags.2, has_run_flag: false, has_skip_flag: false, non_executing_test: false, malformed_flags: false }
+    end
+
+    let init_state: ParsedArgvOut = ParsedArgvOut { pkg_tokens: empty_pkgs, run_pattern: "", skip_pattern: "", is_go_test: go_hdr.1, is_go_build: go_hdr.2, is_go_vet: go_hdr.3, is_fari: fari_flags.0, has_race: false, has_build: fari_flags.1, has_check: fari_flags.2, has_run_flag: false, has_skip_flag: false, non_executing_test: false, malformed_flags: false }
+
+    repeat max_iters 65 with j: Int64 = go_hdr.0, st: ParsedArgvOut = init_state
+        if j >= n then
+            break st
+        end
+        let raw_tok: Utf8<0, 512> = raw_argv.get(j as UInt64).unwrap_or("").trim()
+        let low_tok: Utf8<0, 512> = low_argv.get(j as UInt64).unwrap_or("")
+        if raw_tok == "" then
+            continue(j + 1i64, st)
+        end
+        if low_tok == "-args" || low_tok == "--" then
+            break st
+        end
+        if !raw_tok.starts_with("-") then
+            continue(j + 1i64, argv_with_pkg(st, narrow_512_to_256(low_tok)))
+        end
+        let c_low: CutOut = cut_first_eq(strip_leading_dashes(low_tok))
+        let c_raw: CutOut = cut_first_eq(strip_leading_dashes(raw_tok))
+        let name: Utf8<0, 512> = c_low.left
+        let val: Utf8<0, 512> = c_low.right
+        let has_eq: Bool = c_low.found
+        let raw_name: Utf8<0, 512> = c_raw.left
+        let raw_val: Utf8<0, 512> = c_raw.right
+
+        if raw_name == "c" then
+            continue(j + 1i64, argv_with_non_exec(st, st.non_executing_test || (!has_eq || val == "true" || val == "1")))
+        end
+        if raw_name == "C" then
+            let step: Int64 = if !has_eq && j + 1i64 < n then 2i64 else 1i64 end
+            continue(j + step, st)
+        end
+        if name == "n" || name == "i" then
+            continue(j + 1i64, argv_with_non_exec(st, st.non_executing_test || (!has_eq || val == "true" || val == "1")))
+        end
+        if name == "count" then
+            if has_eq then
+                continue(j + 1i64, argv_with_non_exec(st, st.non_executing_test || !parse_positive_int_ok(val)))
+            end
+            if j + 1i64 < n then
+                let cnt_s: Utf8<0, 512> = raw_argv.get((j + 1i64) as UInt64).unwrap_or("")
+                continue(j + 2i64, argv_with_non_exec(st, st.non_executing_test || !parse_positive_int_ok(cnt_s)))
+            end
+            continue(j + 1i64, argv_with_malformed(st))
+        end
+        if name == "list" then
+            if has_eq then
+                continue(j + 1i64, argv_with_non_exec(st, st.non_executing_test || raw_val.trim() != ""))
+            end
+            if j + 1i64 < n then
+                let lp: Utf8<0, 512> = raw_argv.get((j + 1i64) as UInt64).unwrap_or("").trim()
+                continue(j + 2i64, argv_with_non_exec(st, st.non_executing_test || lp != ""))
+            end
+            continue(j + 1i64, argv_with_malformed(st))
+        end
+        if name == "race" then
+            let hr: Bool = if !has_eq || val == "true" || val == "1" then
+                true
+            else
+                if val == "false" || val == "0" then false else st.has_race end
+            end
+            continue(j + 1i64, argv_with_race(st, hr))
+        end
+        if name == "run" then
+            if has_eq then
+                continue(j + 1i64, argv_with_run(st, raw_val, st.malformed_flags))
+            end
+            if j + 1i64 < n then
+                let rp: Utf8<0, 512> = raw_argv.get((j + 1i64) as UInt64).unwrap_or("").trim()
+                continue(j + 2i64, argv_with_run(st, rp, st.malformed_flags))
+            end
+            continue(j + 1i64, argv_with_run(st, st.run_pattern, true))
+        end
+        if name == "skip" then
+            if has_eq then
+                continue(j + 1i64, argv_with_skip(st, raw_val, st.malformed_flags))
+            end
+            if j + 1i64 < n then
+                let sp: Utf8<0, 512> = raw_argv.get((j + 1i64) as UInt64).unwrap_or("").trim()
+                continue(j + 2i64, argv_with_skip(st, sp, st.malformed_flags))
+            end
+            continue(j + 1i64, argv_with_skip(st, st.skip_pattern, true))
+        end
+        let skip_val: Int64 = if !has_eq && is_go_value_flag(narrow_512_to_64(name)) && j + 1i64 < n then 2i64 else 1i64 end
+        continue(j + skip_val, st)
+    end
+end
+
+pure fn trim_dot_slash(s: Utf8<0, 256>) -> Utf8<0, 256>
+    let n: Int64 = s.byte_len() as Int64
+    if s.starts_with("./") then
+        return slice_u256(s, 2i64, n)
+    end
+    s
+end
+
+pure fn trim_dots_suffix(s: Utf8<0, 256>) -> Utf8<0, 256>
+    let n: Int64 = s.byte_len() as Int64
+    if n >= 3i64 && s.ends_with("...") then
+        return slice_u256(s, 0i64, n - 3i64)
+    end
+    s
+end
+
+export pure fn go_test_pkg_matches(pkg_tokens: Seq<Utf8<0, 256>, 0, 64>, req_low_trimmed: Utf8<0, 256>) -> Bool
+    let req_trim: Utf8<0, 256> = trim_dot_slash(req_low_trimmed)
+    let slash_req_r: Result<Utf8<0, 260>, Unit> = "/".concat(req_trim)
+    let slash_req: Utf8<0, 260> = match slash_req_r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+    let n: Int64 = pkg_tokens.len() as Int64
+    repeat max_iters 65 with i: Int64 = 0i64, matched: Bool = false
+        if i >= n || matched then
+            break matched
+        end
+        let p: Utf8<0, 256> = pkg_tokens.get(i as UInt64).unwrap_or("")
+        let exact_wild: Bool = p == "./..." || p == "..."
+        let sub_wild: Bool = if p.ends_with("/...") then
+            let pref: Utf8<0, 256> = trim_dots_suffix(p)
+            let pref_trim: Utf8<0, 256> = trim_dot_slash(pref)
+            req_low_trimmed.starts_with(pref) || req_trim.starts_with(pref_trim)
+        else
+            false
+        end
+        let direct: Bool = p == req_low_trimmed || p == req_trim || (slash_req != "" && p.ends_with(slash_req))
+        continue(i + 1i64, exact_wild || sub_wild || direct)
+    end
+end
+
+export pure fn receipt_matches_all_pkgs(is_go_cmd: Bool, pkg_tokens: Seq<Utf8<0, 256>, 0, 64>, scope_low_trimmed: Utf8<0, 256>, req_pkgs: Seq<Utf8<0, 256>, 0, 16>) -> Bool
+    let rn: Int64 = req_pkgs.len() as Int64
+    if rn == 0i64 then
+        return true
+    end
+    if is_go_cmd && (pkg_tokens.len() as Int64) > 0i64 then
+        return repeat max_iters 17 with i: Int64 = 0i64, ok: Bool = true
+            if i >= rn || !ok then
+                break ok
+            end
+            let pkg: Utf8<0, 256> = req_pkgs.get(i as UInt64).unwrap_or("")
+            continue(i + 1i64, ok && go_test_pkg_matches(pkg_tokens, pkg))
+        end
+    end
+    if scope_low_trimmed == "./..." then
+        return true
+    end
+    repeat max_iters 17 with i: Int64 = 0i64, ok: Bool = true
+        if i >= rn || !ok then
+            break ok
+        end
+        let pkg: Utf8<0, 256> = req_pkgs.get(i as UInt64).unwrap_or("")
+        let pkg_trim: Utf8<0, 256> = trim_dot_slash(pkg)
+        continue(i + 1i64, ok && (scope_low_trimmed == pkg || scope_low_trimmed == pkg_trim))
+    end
+end
+
+export pure fn keyword_hits(haystack: Utf8<0, 65536>, keywords: Seq<Utf8<0, 256>, 0, 24>) -> Int64
+    let n: Int64 = keywords.len() as Int64
+    repeat max_iters 25 with i: Int64 = 0i64, hits: Int64 = 0i64
+        if i >= n then
+            break hits
+        end
+        let kw: Utf8<0, 256> = keywords.get(i as UInt64).unwrap_or("")
+        let add: Int64 = if (kw.byte_len() as Int64) >= 3i64 && haystack.contains(kw) then 1i64 else 0i64 end
+        continue(i + 1i64, hits + add)
+    end
+end
+
+pure fn keyword_hits_1k(haystack: Utf8<0, 1024>, keywords: Seq<Utf8<0, 256>, 0, 24>) -> Int64
+    let n: Int64 = keywords.len() as Int64
+    repeat max_iters 25 with i: Int64 = 0i64, hits: Int64 = 0i64
+        if i >= n then
+            break hits
+        end
+        let kw: Utf8<0, 256> = keywords.get(i as UInt64).unwrap_or("")
+        let add: Int64 = if (kw.byte_len() as Int64) >= 3i64 && haystack.contains(kw) then 1i64 else 0i64 end
+        continue(i + 1i64, hits + add)
+    end
+end
+
+export pure fn has_text_overlap(text_low: Utf8<0, 65536>, keywords: Seq<Utf8<0, 256>, 0, 24>, min_hits: Int64) -> Bool
+    let kn: Int64 = keywords.len() as Int64
+    if text_low == "" || kn == 0i64 then
+        return false
+    end
+    let needed: Int64 = if kn < min_hits then kn else min_hits end
+    keyword_hits(text_low, keywords) >= needed
+end
+
+export pure fn has_heading_match(headings_low: Seq<Utf8<0, 1024>, 0, 64>, keywords: Seq<Utf8<0, 256>, 0, 24>, aliases: Seq<Utf8<0, 64>, 0, 8>) -> Bool
+    let hn: Int64 = headings_low.len() as Int64
+    let an: Int64 = aliases.len() as Int64
+    repeat max_iters 65 with i: Int64 = 0i64, found: Bool = false
+        if i >= hn || found then
+            break found
+        end
+        let h: Utf8<0, 1024> = headings_low.get(i as UInt64).unwrap_or("")
+        let kw_ok: Bool = keyword_hits_1k(h, keywords) >= 1i64
+        let al_ok: Bool = if kw_ok then
+            true
+        else
+            repeat max_iters 9 with j: Int64 = 0i64, af: Bool = false
+                if j >= an || af then
+                    break af
+                end
+                let al: Utf8<0, 64> = aliases.get(j as UInt64).unwrap_or("")
+                continue(j + 1i64, al != "" && h.contains(al))
+            end
+        end
+        continue(i + 1i64, kw_ok || al_ok)
+    end
+end
+
+export pure fn has_ref_keyword_match(refs: Seq<RefNorm, 0, 128>, keywords: Seq<Utf8<0, 256>, 0, 24>) -> Bool
+    let rn: Int64 = refs.len() as Int64
+    repeat max_iters 129 with i: Int64 = 0i64, found: Bool = false
+        if i >= rn || found then
+            break found
+        end
+        let ref: RefNorm = refs.get(i as UInt64).unwrap_or(RefNorm { kind_low: "", kind_non_empty: false, ref_id_non_empty: false, digest: "", combined_low: "" })
+        let ok: Bool = ref.kind_non_empty && ref.ref_id_non_empty && (ref.digest == "" || is_lower_hex_64(ref.digest)) && keyword_hits_1k(ref.combined_low, keywords) >= 1i64
+        continue(i + 1i64, ok)
+    end
+end
+
+export pure fn has_digest_verified_ref_matching(refs: Seq<RefNorm, 0, 128>, kind_hints: Seq<Utf8<0, 64>, 0, 8>, keywords: Seq<Utf8<0, 256>, 0, 24>, require_race: Bool) -> Bool
+    let rn: Int64 = refs.len() as Int64
+    let hn: Int64 = kind_hints.len() as Int64
+    let kn: Int64 = keywords.len() as Int64
+    repeat max_iters 129 with i: Int64 = 0i64, found: Bool = false
+        if i >= rn || found then
+            break found
+        end
+        let ref: RefNorm = refs.get(i as UInt64).unwrap_or(RefNorm { kind_low: "", kind_non_empty: false, ref_id_non_empty: false, digest: "", combined_low: "" })
+        let ok: Bool = if !is_lower_hex_64(ref.digest) then
+            false
+        else
+            let kind_ok: Bool = repeat max_iters 9 with j: Int64 = 0i64, kf: Bool = false
+                if j >= hn || kf then
+                    break kf
+                end
+                let hint: Utf8<0, 64> = kind_hints.get(j as UInt64).unwrap_or("")
+                continue(j + 1i64, hint != "" && ref.kind_low.contains(hint))
+            end
+            let race_ok: Bool = !require_race || ref.combined_low.contains("race")
+            let kw_ok: Bool = kn == 0i64 || keyword_hits_1k(ref.combined_low, keywords) >= 1i64
+            kind_ok && race_ok && kw_ok
+        end
+        continue(i + 1i64, ok)
+    end
+end
+
+export pure fn tally_evidence_corpus(receipts: Seq<ReceiptTallyIn, 0, 64>, refs: Seq<RefNorm, 0, 128>) -> CorpusTallyOut
+    let rcn: Int64 = receipts.len() as Int64
+    let r_res: (Int64, Int64, Int64, Bool) = repeat max_iters 65 with i: Int64 = 0i64, pass_c: Int64 = 0i64, fail_c: Int64 = 0i64, unv_c: Int64 = 0i64, has_d: Bool = false
+        if i >= rcn then
+            break (pass_c, fail_c, unv_c, has_d)
+        end
+        let r: ReceiptTallyIn = receipts.get(i as UInt64).unwrap_or(ReceiptTallyIn { exit_code: 1i64, signature_verified: false, tree_sha256: "", stdout_sha256: "" })
+        let np: Int64 = if r.exit_code == 0i64 then pass_c + 1i64 else pass_c end
+        let nf: Int64 = if r.exit_code != 0i64 then fail_c + 1i64 else fail_c end
+        let nu: Int64 = if !r.signature_verified then unv_c + 1i64 else unv_c end
+        let nd: Bool = has_d || is_lower_hex_64(r.tree_sha256) || is_lower_hex_64(r.stdout_sha256)
+        continue(i + 1i64, np, nf, nu, nd)
+    end
+    let refn: Int64 = refs.len() as Int64
+    let e_res: (Int64, Int64, Bool) = repeat max_iters 129 with i: Int64 = 0i64, val_c: Int64 = 0i64, inv_c: Int64 = 0i64, has_d: Bool = r_res.3
+        if i >= refn then
+            break (val_c, inv_c, has_d)
+        end
+        let ref: RefNorm = refs.get(i as UInt64).unwrap_or(RefNorm { kind_low: "", kind_non_empty: false, ref_id_non_empty: false, digest: "", combined_low: "" })
+        let d_hex: Bool = is_lower_hex_64(ref.digest)
+        let d_valid: Bool = ref.digest == "" || d_hex
+        let ni: Int64 = if !d_valid then inv_c + 1i64 else inv_c end
+        let ok: Bool = ref.kind_non_empty && ref.ref_id_non_empty && d_valid
+        let nv: Int64 = if ok then val_c + 1i64 else val_c end
+        let nd: Bool = has_d || (ok && d_hex)
+        continue(i + 1i64, nv, ni, nd)
+    end
+    CorpusTallyOut {
+        passing_receipts: r_res.0,
+        failed_receipts: r_res.1,
+        unverified_receipts: r_res.2,
+        valid_refs: e_res.0,
+        invalid_digest_refs: e_res.1,
+        has_any_valid_digest: e_res.2
+    }
+end
+
+export pure fn is_actionable_verification_gap(status: Utf8<0, 32>, category: Utf8<0, 32>, gap_reason: Utf8<0, 64>) -> Bool
+    status == "missing" || category == "test_verification" || category == "fari_codegen" || category == "hygiene_security" || category == "build_compilation" || gap_reason == "missing_digest" || gap_reason == "unverified_receipt_signature"
+end
+
+export pure fn assess_test_clause_outcome(has_failed: Bool, has_full_verified: Bool, has_unverified_full: Bool, has_missing_race: Bool, has_filtered: Bool, has_any_relevant: Bool, digest_ref_ok: Bool, heading_or_text_ok: Bool, requires_race: Bool) -> ClauseAssessOut
+    let fail_check: Utf8<0, 64> = if requires_race then "run_race_tests" else "run_tests" end
+    if has_failed then
+        return ClauseAssessOut { supported: false, status: "missing", gap_reason: "failed_receipt", recommended_check: fail_check, severity_bps: 9500u64 }
+    end
+    if has_full_verified then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if has_unverified_full then
+        let sev: UInt64 = if requires_race then 5400u64 else 5200u64 end
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "unverified_receipt_signature", recommended_check: "verify_receipt_signature", severity_bps: sev }
+    end
+    if has_missing_race then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_race_flag", recommended_check: "run_race_tests", severity_bps: 6200u64 }
+    end
+    if has_filtered then
+        return ClauseAssessOut { supported: false, status: "missing", gap_reason: "missing_test_receipt", recommended_check: fail_check, severity_bps: 8200u64 }
+    end
+    if !has_any_relevant && digest_ref_ok then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if heading_or_text_ok then
+        let ck: Utf8<0, 64> = if requires_race then "run_race_tests" else "attach_build_receipt" end
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_test_receipt", recommended_check: ck, severity_bps: 5800u64 }
+    end
+    ClauseAssessOut { supported: false, status: "missing", gap_reason: "missing_test_receipt", recommended_check: fail_check, severity_bps: 8800u64 }
+end
+
+export pure fn assess_fari_clause_outcome(has_failed: Bool, has_full_verified: Bool, has_unverified_full: Bool, has_partial: Bool, has_any_relevant: Bool, digest_ref_ok: Bool, heading_ok: Bool) -> ClauseAssessOut
+    if has_failed then
+        return ClauseAssessOut { supported: false, status: "missing", gap_reason: "failed_receipt", recommended_check: "verify_fari_codegen", severity_bps: 9200u64 }
+    end
+    if has_full_verified then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if has_unverified_full then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "unverified_receipt_signature", recommended_check: "verify_receipt_signature", severity_bps: 5400u64 }
+    end
+    if has_partial then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_fari_check", recommended_check: "verify_fari_codegen", severity_bps: 5800u64 }
+    end
+    if !has_any_relevant && digest_ref_ok then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if heading_ok then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_fari_check", recommended_check: "verify_fari_codegen", severity_bps: 5600u64 }
+    end
+    ClauseAssessOut { supported: false, status: "missing", gap_reason: "missing_fari_check", recommended_check: "verify_fari_codegen", severity_bps: 8600u64 }
+end
+
+export pure fn assess_hygiene_clause_outcome(has_failed: Bool, has_full_verified: Bool, has_unverified: Bool, has_filtered: Bool, has_any_relevant: Bool, digest_ref_ok: Bool, heading_ok: Bool) -> ClauseAssessOut
+    if has_failed then
+        return ClauseAssessOut { supported: false, status: "missing", gap_reason: "failed_receipt", recommended_check: "check_hygiene_leaks", severity_bps: 9500u64 }
+    end
+    if has_full_verified then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if has_unverified then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "unverified_receipt_signature", recommended_check: "verify_receipt_signature", severity_bps: 5400u64 }
+    end
+    if has_filtered then
+        return ClauseAssessOut { supported: false, status: "missing", gap_reason: "missing_hygiene_check", recommended_check: "check_hygiene_leaks", severity_bps: 8500u64 }
+    end
+    if !has_any_relevant && digest_ref_ok then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if heading_ok then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_hygiene_check", recommended_check: "check_hygiene_leaks", severity_bps: 5600u64 }
+    end
+    ClauseAssessOut { supported: false, status: "missing", gap_reason: "missing_hygiene_check", recommended_check: "check_hygiene_leaks", severity_bps: 8500u64 }
+end
+
+export pure fn assess_build_clause_outcome(has_failed: Bool, has_full_verified: Bool, has_unverified: Bool, has_any_relevant: Bool, digest_ref_ok: Bool) -> ClauseAssessOut
+    if has_failed then
+        return ClauseAssessOut { supported: false, status: "missing", gap_reason: "failed_receipt", recommended_check: "verify_build", severity_bps: 9200u64 }
+    end
+    if has_full_verified then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if has_unverified then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "unverified_receipt_signature", recommended_check: "verify_receipt_signature", severity_bps: 5200u64 }
+    end
+    if !has_any_relevant && digest_ref_ok then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    ClauseAssessOut { supported: false, status: "missing", gap_reason: "missing_build_receipt", recommended_check: "verify_build", severity_bps: 8200u64 }
+end
+
+export pure fn assess_general_or_artifact_outcome(requires_digest: Bool, has_any_valid_digest: Bool, heading_matched: Bool, ref_matched: Bool, text_matched: Bool, has_verified_support: Bool, is_artifact: Bool) -> ClauseAssessOut
+    if requires_digest && !has_any_valid_digest then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_digest", recommended_check: "verify_schema_digest", severity_bps: 6000u64 }
+    end
+    if ref_matched && (heading_matched || text_matched || has_verified_support) then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if heading_matched && has_verified_support then
+        return ClauseAssessOut { supported: true, status: "supported", gap_reason: "", recommended_check: "", severity_bps: 0u64 }
+    end
+    if heading_matched && !has_verified_support then
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_evidence_ref", recommended_check: "cite_evidence_ref", severity_bps: 5000u64 }
+    end
+    if text_matched then
+        if is_artifact then
+            return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_artifact_heading", recommended_check: "add_report_section", severity_bps: 4800u64 }
+        end
+        if has_verified_support then
+            return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_artifact_heading", recommended_check: "add_report_section", severity_bps: 4200u64 }
+        end
+        return ClauseAssessOut { supported: false, status: "weak_evidence", gap_reason: "missing_evidence_ref", recommended_check: "cite_evidence_ref", severity_bps: 5400u64 }
+    end
+    if is_artifact then
+        return ClauseAssessOut { supported: false, status: "missing", gap_reason: "missing_artifact_heading", recommended_check: "add_report_section", severity_bps: 7200u64 }
+    end
+    ClauseAssessOut { supported: false, status: "missing", gap_reason: "unmatched_clause", recommended_check: "cite_evidence_ref", severity_bps: 7600u64 }
+end
+
+export pure fn compute_checklist_scores(clause_count: Int64, supported: Int64, weak: Int64, missing_count: Int64, passing_receipts: Int64, failed_receipts: Int64, total_receipts: Int64, unverified_receipts: Int64, valid_refs: Int64, invalid_digest_refs: Int64, max_actionable_sev: UInt64) -> ChecklistScoresOut
+    if clause_count <= 0i64 then
+        return ChecklistScoresOut { risk_bps: 0u64, coverage_bps: 0u64 }
+    end
+    let n: Float64 = clause_count as Float64
+    let r0: Float64 = ((missing_count as Float64) / n) * 8000.0 + ((weak as Float64) / n) * 4000.0
+    let r1: Float64 = if missing_count > 0i64 && passing_receipts == 0i64 && valid_refs == 0i64 then r0 + 1200.0 else r0 end
+    let r2: Float64 = if failed_receipts > 0i64 then r1 + 2500.0 else r1 end
+    let r3: Float64 = if total_receipts > 0i64 && unverified_receipts == total_receipts && supported < clause_count then r2 + 1000.0 else r2 end
+    let r4: Float64 = if invalid_digest_refs > 0i64 then r3 + 600.0 else r3 end
+    let sev_f: Float64 = max_actionable_sev as Float64
+    let r5: Float64 = if sev_f > r4 then sev_f else r4 end
+    let r6: Float64 = if r5 > 9600.0 then 9600.0 else r5 end
+    let risk_bps: UInt64 = floor_pos_i64(r6 + 0.5) as UInt64
+    let cov0: Float64 = (((supported as Float64) + 0.5 * (weak as Float64)) / n) * 10000.0
+    let cov1: Float64 = if cov0 > 10000.0 then 10000.0 else cov0 end
+    let cov_bps: UInt64 = floor_pos_i64(cov1 + 0.5) as UInt64
+    ChecklistScoresOut { risk_bps: risk_bps, coverage_bps: cov_bps }
+end
+
+export pure fn advisory_command_hint(ck: Utf8<0, 64>, first_owned_trimmed: Utf8<0, 256>) -> Utf8<0, 512>
+    let pkg: Utf8<0, 260> = if first_owned_trimmed != "" then
+        let p: Utf8<0, 256> = trim_dot_slash(first_owned_trimmed)
+        let r: Result<Utf8<0, 260>, Unit> = "./".concat(p)
+        match r
+            Ok(v) -> v
+            Err(_) -> "./..."
+        end
+    else
+        "./..."
+    end
+    if ck == "run_tests" then
+        let r: Result<Utf8<0, 512>, Unit> = "go test -count=1 ".concat(pkg)
+        return match r
+            Ok(v) -> v
+            Err(_) -> "go test -count=1 ./..."
+        end
+    end
+    if ck == "run_race_tests" then
+        let r: Result<Utf8<0, 512>, Unit> = "go test -race -count=1 ".concat(pkg)
+        return match r
+            Ok(v) -> v
+            Err(_) -> "go test -race -count=1 ./..."
+        end
+    end
+    if ck == "verify_fari_codegen" then
+        return "go run ./internal/faribuild/cmd/farigen -build -check -v"
+    end
+    if ck == "check_hygiene_leaks" then
+        return "go test -count=1 ./internal/schema -run TestNoInternalLeaks"
+    end
+    if ck == "attach_build_receipt" then
+        return "nex_verify_run (attach signed BuildBroker receipt)"
+    end
+    if ck == "verify_receipt_signature" then
+        return "verify Ed25519 BuildBroker ExecutionReceipt signature"
+    end
+    if ck == "cite_evidence_ref" then
+        return "attach SHA-256 EvidenceRef matching acceptance clause"
+    end
+    if ck == "add_report_section" then
+        return "add markdown section heading covering missing clause"
+    end
+    if ck == "verify_schema_digest" then
+        return "verify 64-char lowercase SHA-256 digest on evidence refs"
+    end
+    if ck == "verify_build" then
+        let r: Result<Utf8<0, 512>, Unit> = "go build ".concat(pkg)
+        return match r
+            Ok(v) -> v
+            Err(_) -> "go build ./..."
+        end
+    end
+    ""
+end
+
+export pure fn confidence_from_risk(risk_bps: UInt64, threshold_bps: UInt64) -> UInt64
+    let dist: UInt64 = if risk_bps >= threshold_bps then risk_bps - threshold_bps else threshold_bps - risk_bps end
+    let c: UInt64 = 5000u64 + dist
+    if c > 10000u64 then 10000u64 else c end
+end
+
+export pure fn cost_tier_norm(tier_low_trimmed: Utf8<0, 64>) -> Float64
+    if tier_low_trimmed == "trivial" then
+        return 0.15
+    end
+    if tier_low_trimmed == "standard" then
+        return 0.40
+    end
+    if tier_low_trimmed == "complex" then
+        return 0.75
+    end
+    if tier_low_trimmed == "critical" then
+        return 1.00
+    end
+    0.35
+end
+
+export pure fn dot_features_16(w: Seq<Float64, 0, 16>, x: Seq<Float64, 0, 16>) -> Float64
+    repeat max_iters 17 with i: Int64 = 0i64, sum: Float64 = 0.0
+        if i >= 16i64 then
+            break sum
+        end
+        continue(i + 1i64, sum + f64_at16(w, i) * f64_at16(x, i))
+    end
+end
+
+export pure fn validate_head_model(weights: Seq<Float64, 0, 16>, temp: Float64, cal_bias: Float64, check_thresh: UInt64, samples: Int64, defects: Int64) -> HeadCheckOut
+    let bad_w: Int64 = repeat max_iters 17 with i: Int64 = 0i64, found: Int64 = -1i64
+        if i >= (weights.len() as Int64) || found >= 0i64 then
+            break found
+        end
+        let nf: Int64 = if is_invalid_float(f64_at16(weights, i)) then i else -1i64 end
+        continue(i + 1i64, nf)
+    end
+    if bad_w >= 0i64 then
+        return HeadCheckOut { code: 1i64, bad_weight_idx: bad_w }
+    end
+    if is_invalid_float(temp) || temp <= 0.0 then
+        return HeadCheckOut { code: 2i64, bad_weight_idx: -1i64 }
+    end
+    if is_invalid_float(cal_bias) then
+        return HeadCheckOut { code: 3i64, bad_weight_idx: -1i64 }
+    end
+    if check_thresh == 0u64 || check_thresh > 10000u64 then
+        return HeadCheckOut { code: 4i64, bad_weight_idx: -1i64 }
+    end
+    if samples < 0i64 || defects < 0i64 || defects > samples then
+        return HeadCheckOut { code: 5i64, bad_weight_idx: -1i64 }
+    end
+    HeadCheckOut { code: 0i64, bad_weight_idx: -1i64 }
+end
+
+export pure fn tally_missing_clause_gaps(clauses: Seq<ClauseFlagsIn, 0, 32>, missing: Seq<MissingGapIn, 0, 32>) -> MissingGapTallyOut
+    let cn: Int64 = clauses.len() as Int64
+    let req_total: Int64 = repeat max_iters 33 with i: Int64 = 0i64, acc: Int64 = 0i64
+        if i >= cn then
+            break acc
+        end
+        let cl: ClauseFlagsIn = clauses.get(i as UInt64).unwrap_or(ClauseFlagsIn { requires_receipt: false, requires_race: false, requires_fari: false, requires_hygiene: false })
+        let add: Int64 = if cl.requires_receipt then 1i64 else 0i64 end
+        continue(i + 1i64, acc + add)
+    end
+    let mn: Int64 = missing.len() as Int64
+    let init_t: MissingGapTallyOut = MissingGapTallyOut {
+        req_receipt_total: req_total,
+        unmet_receipt: 0i64,
+        heading_gap_count: 0i64,
+        race_gap: false,
+        fari_gap: false,
+        hygiene_gap: false,
+        has_missing_digest_gap: false
+    }
+    repeat max_iters 33 with i: Int64 = 0i64, acc: MissingGapTallyOut = init_t
+        if i >= mn then
+            break acc
+        end
+        let mc: MissingGapIn = missing.get(i as UInt64).unwrap_or(MissingGapIn { status: "", gap_reason: "", clause_index: -1i64 })
+        let gr: Utf8<0, 64> = mc.gap_reason
+        let is_rec_gap: Bool = gr == "missing_test_receipt" || gr == "missing_build_receipt" || gr == "failed_receipt" || gr == "missing_fari_check" || gr == "missing_hygiene_check" || gr == "missing_race_flag" || gr == "unverified_receipt_signature"
+        let nu: Int64 = if is_rec_gap then acc.unmet_receipt + 1i64 else acc.unmet_receipt end
+        let nh: Int64 = if gr == "missing_artifact_heading" then acc.heading_gap_count + 1i64 else acc.heading_gap_count end
+        let nd: Bool = acc.has_missing_digest_gap || gr == "missing_digest"
+        let cl_valid: Bool = mc.status != "supported" && mc.clause_index >= 0i64 && mc.clause_index < cn
+        let cl: ClauseFlagsIn = if cl_valid then
+            clauses.get(mc.clause_index as UInt64).unwrap_or(ClauseFlagsIn { requires_receipt: false, requires_race: false, requires_fari: false, requires_hygiene: false })
+        else
+            ClauseFlagsIn { requires_receipt: false, requires_race: false, requires_fari: false, requires_hygiene: false }
+        end
+        let n_race: Bool = acc.race_gap || gr == "missing_race_flag" || cl.requires_race
+        let n_fari: Bool = acc.fari_gap || gr == "missing_fari_check" || cl.requires_fari
+        let n_hyg: Bool = acc.hygiene_gap || gr == "missing_hygiene_check" || cl.requires_hygiene
+        continue(i + 1i64, MissingGapTallyOut {
+            req_receipt_total: acc.req_receipt_total,
+            unmet_receipt: nu,
+            heading_gap_count: nh,
+            race_gap: n_race,
+            fari_gap: n_fari,
+            hygiene_gap: n_hyg,
+            has_missing_digest_gap: nd
+        })
+    end
+end
+
+export pure fn extract_learned_features(clause_count: Int64, missing_count: Int64, weak_count: Int64, req_receipt_total: Int64, unmet_receipt: Int64, failed_receipts: Int64, total_receipts: Int64, unverified_receipts: Int64, valid_refs: Int64, invalid_digest_refs: Int64, has_missing_digest_gap: Bool, unheaded_count: Int64, heading_gap_count: Int64, race_gap: Bool, fari_gap: Bool, hygiene_gap: Bool, read_only: Bool, tier_low_trimmed: Utf8<0, 64>, owned_path_count: Int64, prior_rework: Int64, outcome_low_trimmed: Utf8<0, 64>, heading_count: Int64, summary_trimmed_len: Int64) -> Seq<Float64, 0, 16>
+    if clause_count <= 0i64 then
+        let z: Seq<Float64, 0, 16> = [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        return z
+    end
+    let n: Float64 = clause_count as Float64
+    let missing_ratio: Float64 = clamp_01((missing_count as Float64) / n)
+    let weak_ratio: Float64 = clamp_01((weak_count as Float64) / n)
+    let receipt_gap: Float64 = if req_receipt_total > 0i64 then clamp_01((unmet_receipt as Float64) / (req_receipt_total as Float64)) else 0.0 end
+    let failed_sig: Float64 = if failed_receipts > 0i64 then 1.0 else 0.0 end
+    let tr: Int64 = if total_receipts > 64i64 then 64i64 else total_receipts end
+    let unv_ratio: Float64 = if tr > 0i64 then clamp_01((unverified_receipts as Float64) / (tr as Float64)) else 0.0 end
+    let ref_deficit: Float64 = clamp_01(1.0 - (valid_refs as Float64) / n)
+    let inv_dig_sig: Float64 = if invalid_digest_refs > 0i64 || has_missing_digest_gap then 1.0 else 0.0 end
+    let unh: Int64 = if heading_gap_count > unheaded_count then heading_gap_count else unheaded_count end
+    let heading_gap: Float64 = clamp_01((unh as Float64) / n)
+    let race_f: Float64 = if race_gap then 1.0 else 0.0 end
+    let fari_f: Float64 = if fari_gap then 1.0 else 0.0 end
+    let hyg_f: Float64 = if hygiene_gap then 1.0 else 0.0 end
+    let mut_comp: Float64 = if !read_only then
+        let cn: Float64 = cost_tier_norm(tier_low_trimmed)
+        let on: Float64 = clamp_01((owned_path_count as Float64) / 5.0)
+        let cln: Float64 = clamp_01((clause_count as Float64) / 8.0)
+        clamp_01(0.25 * cn + 0.35 * on + 0.40 * cln)
+    else
+        0.0
+    end
+    let prior_rw: Float64 = if prior_rework > 0i64 then clamp_01((prior_rework as Float64) / 3.0) else 0.0 end
+    let non_comp: Float64 = if outcome_low_trimmed != "" && outcome_low_trimmed != "completed" then 1.0 else 0.0 end
+    let sparse: Float64 = if heading_count == 0i64 && summary_trimmed_len < 20i64 then 1.0 else 0.0 end
+    let out: Seq<Float64, 0, 16> = [
+        1.0,
+        missing_ratio,
+        weak_ratio,
+        receipt_gap,
+        failed_sig,
+        unv_ratio,
+        ref_deficit,
+        inv_dig_sig,
+        heading_gap,
+        race_f,
+        fari_f,
+        hyg_f,
+        mut_comp,
+        prior_rw,
+        non_comp,
+        sparse
+    ]
+    out
+end
+
+export pure fn resolve_threshold(in_thresh: UInt64, model_thresh: UInt64) -> UInt64
+    if in_thresh > 0u64 && in_thresh <= 10000u64 then
+        return in_thresh
+    end
+    if model_thresh > 0u64 && model_thresh <= 10000u64 then
+        return model_thresh
+    end
+    4500u64
+end
+
+export pure fn resolve_disagree_delta(in_delta: UInt64, model_delta: UInt64) -> UInt64
+    if in_delta > 0u64 && in_delta <= 10000u64 then
+        return in_delta
+    end
+    if model_delta > 0u64 && model_delta <= 10000u64 then
+        return model_delta
+    end
+    1500u64
+end
+
+export pure fn valid_reader_vote(verdict: Utf8<0, 32>, risk_bps: UInt64) -> Bool
+    verdict_valid(verdict) && risk_bps <= 10000u64
+end
+
+export pure fn abs_diff_u64(a: UInt64, b: UInt64) -> UInt64
+    if a >= b then a - b else b - a end
+end
+
+export pure fn are_checks_disjoint(verdict_a: Utf8<0, 32>, verdict_b: Utf8<0, 32>, checks_a: Seq<Utf8<0, 64>, 0, 16>, checks_b: Seq<Utf8<0, 64>, 0, 16>) -> Bool
+    if verdict_a != "request_check" || verdict_b != "request_check" then
+        return false
+    end
+    let na: Int64 = checks_a.len() as Int64
+    let nb: Int64 = checks_b.len() as Int64
+    if na == 0i64 || nb == 0i64 then
+        return false
+    end
+    repeat max_iters 17 with i: Int64 = 0i64, disjoint: Bool = true
+        if i >= na || !disjoint then
+            break disjoint
+        end
+        let ca: Utf8<0, 64> = checks_a.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, !seq_has_u64_16(checks_b, ca))
+    end
+end
+
+export pure fn aggregate_risk_bps(verdicts: Seq<Utf8<0, 32>, 0, 8>, risks: Seq<UInt64, 0, 8>, winner: Utf8<0, 32>) -> UInt64
+    if winner == "abstain" then
+        return 0u64
+    end
+    let n: Int64 = verdicts.len() as Int64
+    let st: (UInt64, UInt64) = repeat max_iters 9 with i: Int64 = 0i64, sum: UInt64 = 0u64, cnt: UInt64 = 0u64
+        if i >= n then
+            break (sum, cnt)
+        end
+        let v: Utf8<0, 32> = verdicts.get(i as UInt64).unwrap_or("")
+        let rk: UInt64 = risks.get(i as UInt64).unwrap_or(0u64)
+        if v == winner then
+            continue(i + 1i64, sum + rk, cnt + 1u64)
+        end
+        continue(i + 1i64, sum, cnt)
+    end
+    if st.1 == 0u64 then
+        return 0u64
+    end
+    st.0 / st.1
+end
+
+export pure fn test_clause_severity_i64(has_failed: Bool, has_full: Bool, has_missing_race: Bool, requires_race: Bool) -> Int64
+    assess_test_clause_outcome(has_failed, has_full, false, has_missing_race, false, true, false, false, requires_race).severity_bps as Int64
+end
+
+export pure fn checklist_risk_bounded(missing_cnt: Int64) -> Bool
+    let sc: ChecklistScoresOut = compute_checklist_scores(4i64, 4i64 - missing_cnt, 0i64, missing_cnt, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0u64)
+    sc.risk_bps <= 9600u64 && sc.coverage_bps <= 10000u64
+end
+
+export pure fn confidence_in_range(risk_i: Int64) -> Bool
+    let c: UInt64 = confidence_from_risk(risk_i as UInt64, 4500u64)
+    c >= 5000u64 && c <= 10000u64
+end
+
+pure fn slice_u1k(s: Utf8<0, 1024>, lo: Int64, hi: Int64) -> Utf8<0, 1024>
+    if hi <= lo then
+        return ""
+    end
+    let res: Result<Utf8<0, 1024>, Unit> = s.byte_slice(lo as UInt64, hi as UInt64)
+    match res
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+export pure fn parse_markdown_heading_line(trimmed: Utf8<0, 1024>, in_fence: Bool, fence_char: UInt8) -> HeadingLineOut
+    if trimmed.starts_with("```") || trimmed.starts_with("~~~") then
+        let ch: UInt8 = trimmed.byte_at(0u64).unwrap_or(0u8)
+        if !in_fence then
+            return HeadingLineOut { in_fence: true, fence_char: ch, title: "" }
+        end
+        if ch == fence_char then
+            return HeadingLineOut { in_fence: false, fence_char: 0u8, title: "" }
+        end
+        return HeadingLineOut { in_fence: in_fence, fence_char: fence_char, title: "" }
+    end
+    if in_fence || !trimmed.starts_with("#") then
+        return HeadingLineOut { in_fence: in_fence, fence_char: fence_char, title: "" }
+    end
+    let n: Int64 = trimmed.byte_len() as Int64
+    let hashes: Int64 = repeat max_iters 8 with i: Int64 = 0i64
+        if i >= n || i >= 6i64 || trimmed.byte_at(i as UInt64).unwrap_or(0u8) != 35u8 then
+            break i
+        end
+        continue(i + 1i64)
+    end
+    if hashes == 0i64 || hashes >= n || trimmed.byte_at(hashes as UInt64).unwrap_or(0u8) != 32u8 then
+        return HeadingLineOut { in_fence: in_fence, fence_char: fence_char, title: "" }
+    end
+    let lo: Int64 = hashes + 1i64
+    let hi: Int64 = repeat max_iters 1025 with j: Int64 = n
+        if j <= lo then
+            break j
+        end
+        let b: UInt8 = trimmed.byte_at((j - 1i64) as UInt64).unwrap_or(0u8)
+        if b != 35u8 && b != 32u8 then
+            break j
+        end
+        continue(j - 1i64)
+    end
+    HeadingLineOut { in_fence: false, fence_char: 0u8, title: slice_u1k(trimmed, lo, hi).trim() }
+end
+
+export pure fn trim_heading_prefix(raw: Utf8<0, 1024>) -> Utf8<0, 1024>
+    let n: Int64 = raw.byte_len() as Int64
+    let lo: Int64 = repeat max_iters 1025 with i: Int64 = 0i64
+        if i >= n then
+            break i
+        end
+        let b: UInt8 = raw.byte_at(i as UInt64).unwrap_or(0u8)
+        if b != 35u8 && b != 32u8 then
+            break i
+        end
+        continue(i + 1i64)
+    end
+    slice_u1k(raw, lo, n).trim()
+end

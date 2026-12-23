@@ -1,0 +1,159 @@
+fari 5
+export application graph_cathedral_policy
+
+profile
+    name "nectere_graph_cathedral_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record RgbTriple
+    r: Int32
+    g: Int32
+    b: Int32
+end
+
+export record CathedralAura
+    found: Bool
+    c1: RgbTriple
+    c2: RgbTriple
+    tint: RgbTriple
+    rim: RgbTriple
+    seed: Float64
+end
+
+export record PaneShadeResult
+    center: RgbTriple
+    mid: RgbTriple
+    edge: RgbTriple
+end
+
+export pure fn clamp_f64(v: Float64, lo: Float64, hi: Float64) -> Float64
+    if v < lo then lo else if v > hi then hi else v end end
+end
+
+export pure fn lerp_f64(a: Float64, b: Float64, t: Float64) -> Float64
+    a + (b - a) * t
+end
+
+pure fn floor_i32(x: Float64) -> Int32
+    let t: Int32 = x as Int32
+    if (t as Float64) > x then t - 1i32 else t end
+end
+
+pure fn round_pos_i32(x: Float64) -> Int32
+    if x <= 0.0 then 0i32 else floor_i32(x + 0.5) end
+end
+
+export pure fn mix_rgb(ar: Int32, ag: Int32, ab: Int32, er: Int32, eg: Int32, eb: Int32, t: Float64) -> RgbTriple
+    let f: Float64 = clamp_f64(t, 0.0, 1.0)
+    RgbTriple {
+        r: round_pos_i32(lerp_f64(ar as Float64, er as Float64, f)),
+        g: round_pos_i32(lerp_f64(ag as Float64, eg as Float64, f)),
+        b: round_pos_i32(lerp_f64(ab as Float64, eb as Float64, f))
+    }
+end
+
+export pure fn lift_rgb(r: Int32, g: Int32, b: Int32, bright: Float64) -> RgbTriple
+    if bright <= 1.0 then
+        return RgbTriple { r: r, g: g, b: b }
+    end
+    mix_rgb(r, g, b, 255i32, 255i32, 255i32, (bright - 1.0) * 0.28)
+end
+
+export pure fn canonical_tier(key_lower: Utf8<0, 32>) -> Utf8<0, 16>
+    match key_lower
+        "octagram"  -> "octagram"
+        "star-rose" -> "octagram"
+        "opus"      -> "opus"
+        "rose"      -> "opus"
+        "lancet"    -> "lancet"
+        "sonnet"    -> "sonnet"
+        "trefoil"   -> "sonnet"
+        "haiku"     -> "haiku"
+        "oculus"    -> "haiku"
+        _           -> ""
+    end
+end
+
+export pure fn cathedral_aura(tier: Utf8<0, 16>) -> CathedralAura
+    match tier
+        "octagram" -> CathedralAura {
+            found: true,
+            c1: RgbTriple { r: 168i32, g: 85i32, b: 247i32 },
+            c2: RgbTriple { r: 250i32, g: 204i32, b: 118i32 },
+            tint: RgbTriple { r: 253i32, g: 224i32, b: 130i32 },
+            rim: RgbTriple { r: 251i32, g: 191i32, b: 36i32 },
+            seed: 0.2
+        }
+        "opus" -> CathedralAura {
+            found: true,
+            c1: RgbTriple { r: 249i32, g: 115i32, b: 22i32 },
+            c2: RgbTriple { r: 251i32, g: 191i32, b: 36i32 },
+            tint: RgbTriple { r: 254i32, g: 215i32, b: 130i32 },
+            rim: RgbTriple { r: 245i32, g: 185i32, b: 91i32 },
+            seed: 1.1
+        }
+        "lancet" -> CathedralAura {
+            found: true,
+            c1: RgbTriple { r: 244i32, g: 114i32, b: 182i32 },
+            c2: RgbTriple { r: 192i32, g: 132i32, b: 252i32 },
+            tint: RgbTriple { r: 249i32, g: 198i32, b: 228i32 },
+            rim: RgbTriple { r: 232i32, g: 180i32, b: 210i32 },
+            seed: 2.3
+        }
+        "sonnet" -> CathedralAura {
+            found: true,
+            c1: RgbTriple { r: 251i32, g: 146i32, b: 60i32 },
+            c2: RgbTriple { r: 253i32, g: 186i32, b: 116i32 },
+            tint: RgbTriple { r: 254i32, g: 222i32, b: 178i32 },
+            rim: RgbTriple { r: 240i32, g: 184i32, b: 130i32 },
+            seed: 3.4
+        }
+        "haiku" -> CathedralAura {
+            found: true,
+            c1: RgbTriple { r: 45i32, g: 212i32, b: 191i32 },
+            c2: RgbTriple { r: 167i32, g: 243i32, b: 208i32 },
+            tint: RgbTriple { r: 204i32, g: 251i32, b: 241i32 },
+            rim: RgbTriple { r: 140i32, g: 224i32, b: 207i32 },
+            seed: 4.5
+        }
+        _ -> CathedralAura {
+            found: false,
+            c1: RgbTriple { r: 0i32, g: 0i32, b: 0i32 },
+            c2: RgbTriple { r: 0i32, g: 0i32, b: 0i32 },
+            tint: RgbTriple { r: 0i32, g: 0i32, b: 0i32 },
+            rim: RgbTriple { r: 0i32, g: 0i32, b: 0i32 },
+            seed: 0.0
+        }
+    end
+end
+
+export pure fn pane_palette_hex(family: Utf8<0, 16>, idx: Int32) -> Utf8<0, 16>
+    let seq_hex: Seq<Utf8<0, 16>, 0, 16> = match family
+        "opus_outer" -> ["#ea580c", "#dc2626", "#d97706", "#be123c", "#f97316", "#b45309"]
+        "opus_inner" -> ["#f59e0b", "#f43f5e", "#fb923c", "#e11d48", "#fbbf24", "#ec4899"]
+        "oct_outer"  -> ["#d97706", "#7c3aed", "#be123c", "#4338ca", "#b45309", "#a21caf", "#9f1239", "#4f46e5"]
+        "oct_inner"  -> ["#a855f7", "#e11d48", "#f59e0b", "#6366f1", "#c026d3", "#f43f5e", "#eab308", "#7c3aed"]
+        "sonnet"     -> ["#fbbf24", "#fb7185", "#fb923c"]
+        _            -> []
+    end
+    unwrap_or(seq_get(seq_hex, idx as UInt64), "#fbbf24")
+end
+
+export pure fn compute_pane_shade(br: Int32, bg: Int32, bb: Int32, wave_sin: Float64, flick_sin: Float64, shimmer: Float64) -> PaneShadeResult
+    let wave: Float64 = 0.5 + 0.5 * wave_sin
+    let flick: Float64 = 0.5 + 0.5 * flick_sin
+    let lit: Float64 = clamp_f64(wave * 0.72 + flick * 0.28, 0.0, 1.0)
+    let hi_mix: Float64 = clamp_f64((0.05 + lit * 0.28) * shimmer, 0.03, 0.44)
+    let shade_mix: Float64 = clamp_f64(0.32 - lit * 0.24, 0.05, 0.36)
+    PaneShadeResult {
+        center: mix_rgb(br, bg, bb, 255i32, 249i32, 232i32, hi_mix),
+        mid: mix_rgb(br, bg, bb, 14i32, 8i32, 22i32, shade_mix * 0.55),
+        edge: mix_rgb(br, bg, bb, 8i32, 5i32, 14i32, clamp_f64(0.56 - lit * 0.16, 0.32, 0.62))
+    }
+end

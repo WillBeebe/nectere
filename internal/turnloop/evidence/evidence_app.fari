@@ -1,0 +1,1597 @@
+fari 5
+export application evidence_app
+
+profile
+    max_loop_steps 262144
+    max_alloc_bytes 1048576
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5StrRedact
+    val: Utf8<0, 128>
+    redacted: Bool
+end
+
+export record F5StrRedact64
+    val: Utf8<0, 64>
+    redacted: Bool
+end
+
+export record F5DelibPassIn
+    q_kind: Utf8<0, 256>
+    q_kind_low: Utf8<0, 256>
+    ev_ref: Utf8<0, 256>
+    ev_ref_low: Utf8<0, 256>
+    cand_hash: Utf8<0, 256>
+    cand_hash_low: Utf8<0, 256>
+    cand_is_hex64: Bool
+    stop_reason: Utf8<0, 256>
+    stop_reason_low: Utf8<0, 256>
+    pass_index: Int64
+    latency_ns: Int64
+    changed_action: Bool
+end
+
+export record F5DelibPassOut
+    q_kind: Utf8<0, 256>
+    ev_ref: Utf8<0, 256>
+    cand_digest: Utf8<0, 256>
+    stop_reason: Utf8<0, 256>
+    pass_index: Int64
+    latency_ms: Float64<reject, reject, half_even>
+    changed_action: Bool
+    redacted_delta: Int64
+end
+
+export record F5DelibIn
+    clean_triggered_by: Utf8<0, 512>
+    trig_redacted: Bool
+    clean_stopped_because: Utf8<0, 512>
+    stop_redacted: Bool
+    depth: Int64
+    reverted_to_rule: Bool
+    challenge_changed: Bool
+    total_passes: Int64
+    passes: Seq<F5DelibPassIn, 0, 16>
+end
+
+export record F5DelibOut
+    triggered_by: Utf8<0, 512>
+    stopped_because: Utf8<0, 512>
+    depth: Int64
+    truncated_passes: Int64
+    reverted_to_rule: Bool
+    challenge_changed: Bool
+    passes: Seq<F5DelibPassOut, 0, 16>
+    redacted_fields: Int64
+end
+
+export record F5PairRejectIn
+    task_name: Utf8<0, 256>
+    task_name_low: Utf8<0, 256>
+    member_name: Utf8<0, 256>
+    member_name_low: Utf8<0, 256>
+    reason_code: Utf8<0, 64>
+    reason_valid: Bool
+    clean_detail: Utf8<0, 512>
+    detail_redacted: Bool
+end
+
+export record F5PairRejectOut
+    task_label: Utf8<0, 256>
+    member_label: Utf8<0, 256>
+    reason_code: Utf8<0, 64>
+    detail: Utf8<0, 512>
+    redacted_delta: Int64
+end
+
+export record F5SpecialistIn
+    specialist: Utf8<0, 256>
+    specialist_low: Utf8<0, 256>
+    advisory_mode: Utf8<0, 64>
+    abstain_reason: Utf8<0, 64>
+    clean_detail: Utf8<0, 512>
+    detail_redacted: Bool
+    local_evidence_count: Int64
+    req_prior_w: Float64<reject, reject, half_even>
+    eff_prior_w: Float64<reject, reject, half_even>
+    local_takeover_decay: Float64<reject, reject, half_even>
+    shift_guard_factor: Float64<reject, reject, half_even>
+    total_variation: Float64<reject, reject, half_even>
+    kl_divergence: Float64<reject, reject, half_even>
+    used_starter: Bool
+    abstained: Bool
+    shift_decay_enabled: Bool
+    force_tampered: Bool
+end
+
+export record F5SpecialistOut
+    specialist: Utf8<0, 256>
+    advisory_mode: Utf8<0, 64>
+    abstain_reason: Utf8<0, 64>
+    detail: Utf8<0, 512>
+    local_evidence_count: Int64
+    req_prior_w: Float64<reject, reject, half_even>
+    eff_prior_w: Float64<reject, reject, half_even>
+    local_takeover_decay: Float64<reject, reject, half_even>
+    shift_guard_factor: Float64<reject, reject, half_even>
+    total_variation: Float64<reject, reject, half_even>
+    kl_divergence: Float64<reject, reject, half_even>
+    used_starter: Bool
+    abstained: Bool
+    shift_decay_enabled: Bool
+    redacted_delta: Int64
+end
+
+export record F5StarterIn
+    schema_version: Utf8<0, 128>
+    schema_low: Utf8<0, 128>
+    bundle_version: Utf8<0, 256>
+    bundle_version_low: Utf8<0, 256>
+    source: Utf8<0, 256>
+    source_low: Utf8<0, 256>
+    local_room: Utf8<0, 256>
+    local_room_low: Utf8<0, 256>
+    local_room_valid: Bool
+    local_room_sha256: Utf8<0, 128>
+    room_sha_hex64: Bool
+    bundle_sha256: Utf8<0, 128>
+    bundle_sha_hex64: Bool
+    payload_sha256: Utf8<0, 128>
+    payload_sha_hex64: Bool
+    advisory_mode: Utf8<0, 64>
+    abstain_reason: Utf8<0, 64>
+    clean_detail: Utf8<0, 512>
+    detail_redacted: Bool
+    local_evidence_count: Int64
+    req_prior_w: Float64<reject, reject, half_even>
+    eff_prior_w: Float64<reject, reject, half_even>
+    local_takeover_decay: Float64<reject, reject, half_even>
+    shift_guard_factor: Float64<reject, reject, half_even>
+    total_variation: Float64<reject, reject, half_even>
+    kl_divergence: Float64<reject, reject, half_even>
+    pinned: Bool
+    usable: Bool
+    used_starter: Bool
+    abstained: Bool
+    tampered: Bool
+    shift_decay_enabled: Bool
+    specialists: Seq<F5SpecialistIn, 0, 8>
+end
+
+export record F5StarterOut
+    schema_version: Utf8<0, 128>
+    bundle_version: Utf8<0, 256>
+    source: Utf8<0, 256>
+    local_room: Utf8<0, 256>
+    local_room_sha256: Utf8<0, 128>
+    bundle_sha256: Utf8<0, 128>
+    payload_sha256: Utf8<0, 128>
+    advisory_mode: Utf8<0, 64>
+    abstain_reason: Utf8<0, 64>
+    detail: Utf8<0, 512>
+    local_evidence_count: Int64
+    req_prior_w: Float64<reject, reject, half_even>
+    eff_prior_w: Float64<reject, reject, half_even>
+    local_takeover_decay: Float64<reject, reject, half_even>
+    shift_guard_factor: Float64<reject, reject, half_even>
+    total_variation: Float64<reject, reject, half_even>
+    kl_divergence: Float64<reject, reject, half_even>
+    redacted_fields: Int64
+    pinned: Bool
+    usable: Bool
+    used_starter: Bool
+    abstained: Bool
+    tampered: Bool
+    shift_decay_enabled: Bool
+    specialists: Seq<F5SpecialistOut, 0, 8>
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn is_digit(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+
+pure fn is_hex(b: UInt8) -> Bool
+    is_digit(b) || (b >= 97u8 && b <= 102u8) || (b >= 65u8 && b <= 70u8)
+end
+
+pure fn is_lower_alnum(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || is_digit(b)
+end
+
+pure fn is_alnum(b: UInt8) -> Bool
+    is_lower_alnum(b) || (b >= 65u8 && b <= 90u8)
+end
+
+pure fn is_metric_body_byte(b: UInt8) -> Bool
+    is_alnum(b) || b == 46u8 || b == 95u8 || b == 58u8 || b == 45u8
+end
+
+pure fn is_schema_body_byte(b: UInt8) -> Bool
+    is_lower_alnum(b) || b == 46u8 || b == 95u8 || b == 45u8
+end
+
+pure fn has_char_run_hex(s: Utf8<0, 256>, min_run: Int64) -> Bool
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 257 with i: UInt64 = 0u64, run: Int64 = 0i64
+        if i >= n then
+            break false
+        end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let next_run: Int64 = if is_hex(b) then run + 1i64 else 0i64 end
+        if next_run >= min_run then
+            break true
+        end
+        continue(i + 1u64, next_run)
+    end
+end
+
+pure fn has_char_run_digit(s: Utf8<0, 256>, min_run: Int64) -> Bool
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 257 with i: UInt64 = 0u64, run: Int64 = 0i64
+        if i >= n then
+            break false
+        end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let next_run: Int64 = if is_digit(b) then run + 1i64 else 0i64 end
+        if next_run >= min_run then
+            break true
+        end
+        continue(i + 1u64, next_run)
+    end
+end
+
+pure fn is_uuid_at(s: Utf8<0, 256>, start: UInt64) -> Bool
+    repeat max_iters 37 with k: UInt64 = 0u64
+        if k >= 36u64 then
+            break true
+        end
+        let b: UInt8 = s.byte_at(start + k).unwrap_or(0u8)
+        let is_dash: Bool = k == 8u64 || k == 13u64 || k == 18u64 || k == 23u64
+        let bad: Bool = (is_dash && b != 45u8) || (!is_dash && !is_hex(b))
+        if bad then
+            break false
+        end
+        continue(k + 1u64)
+    end
+end
+
+pure fn has_embedded_uuid(s: Utf8<0, 256>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n < 36u64 then
+        return false
+    end
+    let lim: UInt64 = n - 36u64
+    repeat max_iters 32 with start: UInt64 = 0u64
+        if start > lim then
+            break false
+        end
+        if is_uuid_at(s, start) then
+            break true
+        end
+        continue(start + 1u64)
+    end
+end
+
+pure fn has_forbidden_kv_tok(low: Utf8<0, 256>) -> Bool
+    let p1: Bool = low.contains("prompt:") || low.contains("transcript:") || low.contains("system_prompt:") || low.contains("user_message:")
+    let p2: Bool = low.contains("chain_of_thought:") || low.contains("deliberation:") || low.contains("secret:") || low.contains("password:") || low.contains("api_key:")
+    p1 || p2
+end
+
+export pure fn app_sanitize_metric_label(raw: Utf8<0, 256>, raw_low_trim: Utf8<0, 256>) -> Utf8<0, 256>
+    let trimmed: Utf8<0, 256> = raw.trim()
+    let n: UInt64 = trimmed.byte_len()
+    if n == 0u64 || n > 64u64 then
+        return "other"
+    end
+    let b0: UInt8 = trimmed.byte_at(0u64).unwrap_or(0u8)
+    if !is_alnum(b0) then
+        return "other"
+    end
+    let all_ok: Bool = repeat max_iters 65 with i: UInt64 = 0u64
+        if i >= n then
+            break true
+        end
+        let b: UInt8 = trimmed.byte_at(i).unwrap_or(0u8)
+        if !is_metric_body_byte(b) then
+            break false
+        end
+        continue(i + 1u64)
+    end
+    if !all_ok then
+        return "other"
+    end
+    if trimmed.contains("..") then
+        return "other"
+    end
+    if raw_low_trim.contains("swm-") || raw_low_trim.contains("conv:") || has_forbidden_kv_tok(raw_low_trim) then
+        return "other"
+    end
+    if has_embedded_uuid(trimmed) || has_char_run_hex(trimmed, 16i64) || has_char_run_digit(trimmed, 7i64) then
+        return "other"
+    end
+    trimmed
+end
+
+export pure fn app_sanitize_non_neg_float(v: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if v <= 0.0 then 0.0 else v end
+end
+
+export pure fn app_sanitize_starter_mode(raw: Utf8<0, 64>) -> F5StrRedact64
+    let s: Utf8<0, 64> = raw.trim()
+    if s.eq("") || s.eq("abstain") then
+        return F5StrRedact64 { val: "abstain", redacted: false }
+    end
+    if s.eq("starter_active") || s.eq("shift_damped") || s.eq("local_takeover") then
+        return F5StrRedact64 { val: s, redacted: false }
+    end
+    F5StrRedact64 { val: "abstain", redacted: true }
+end
+
+export pure fn app_sanitize_starter_abstain_reason(raw: Utf8<0, 64>) -> F5StrRedact64
+    let s: Utf8<0, 64> = raw.trim()
+    if s.eq("") || s.eq("none") then
+        return F5StrRedact64 { val: "", redacted: false }
+    end
+    let k1: Bool = s.eq("digest_mismatch") || s.eq("schema_mismatch") || s.eq("env_mismatch")
+    let k2: Bool = s.eq("expired_or_stale") || s.eq("tied_posterior") || s.eq("untrusted_source")
+    if k1 || k2 then
+        return F5StrRedact64 { val: s, redacted: false }
+    end
+    F5StrRedact64 { val: "digest_mismatch", redacted: true }
+end
+
+pure fn is_safe_schema_bytes(s: Utf8<0, 128>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n < 6u64 || n > 71u64 then
+        return false
+    end
+    let slash1: UInt64 = repeat max_iters 35 with i: UInt64 = 0u64
+        if i >= n || i > 33u64 then
+            break 999u64
+        end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if b == 47u8 then
+            break i
+        end
+        if i == 0u64 && !is_lower_alnum(b) then
+            break 999u64
+        end
+        if i > 0u64 && !is_schema_body_byte(b) then
+            break 999u64
+        end
+        continue(i + 1u64)
+    end
+    if slash1 == 999u64 || slash1 == 0u64 || slash1 > 32u64 then
+        return false
+    end
+    let slash2: UInt64 = repeat max_iters 35 with off: UInt64 = 0u64
+        let i: UInt64 = slash1 + 1u64 + off
+        if i >= n || off > 33u64 then
+            break 999u64
+        end
+        let b: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if b == 47u8 then
+            break i
+        end
+        if off == 0u64 && !is_lower_alnum(b) then
+            break 999u64
+        end
+        if off > 0u64 && !is_schema_body_byte(b) then
+            break 999u64
+        end
+        continue(off + 1u64)
+    end
+    if slash2 == 999u64 || slash2 <= slash1 + 1u64 then
+        return false
+    end
+    let ver_pos: UInt64 = slash2 + 1u64
+    let dcount: UInt64 = n - (ver_pos + 1u64)
+    if ver_pos >= n || s.byte_at(ver_pos).unwrap_or(0u8) != 118u8 || dcount < 1u64 || dcount > 4u64 then
+        return false
+    end
+    repeat max_iters 5 with k: UInt64 = 0u64
+        if k >= dcount then
+            break true
+        end
+        let b: UInt8 = s.byte_at(ver_pos + 1u64 + k).unwrap_or(0u8)
+        if !is_digit(b) then
+            break false
+        end
+        continue(k + 1u64)
+    end
+end
+
+export pure fn app_sanitize_starter_schema(raw: Utf8<0, 128>, raw_low_trim: Utf8<0, 128>) -> F5StrRedact
+    let s: Utf8<0, 128> = raw.trim()
+    if is_safe_schema_bytes(s) && !s.contains("..") && !raw_low_trim.contains("swm-") && !raw_low_trim.contains("conv:") then
+        return F5StrRedact { val: s, redacted: !s.eq(raw) }
+    end
+    F5StrRedact { val: "other", redacted: true }
+end
+
+export pure fn app_sanitize_specialist_status(sp: F5SpecialistIn) -> F5SpecialistOut
+    let mut_red: Int64 = if sp.detail_redacted then 1i64 else 0i64 end
+    let clean_sp: Utf8<0, 256> = app_sanitize_metric_label(sp.specialist, sp.specialist_low)
+    let r_sp: Int64 = if !clean_sp.eq(sp.specialist.trim()) then 1i64 else 0i64 end
+
+    let eff_mode_raw: Utf8<0, 64> = if sp.force_tampered then "abstain" else sp.advisory_mode end
+    let eff_reason_raw: Utf8<0, 64> = if sp.force_tampered && sp.abstain_reason.eq("") then "digest_mismatch" else sp.abstain_reason end
+    let eff_abstained_in: Bool = sp.abstained || sp.force_tampered
+
+    let m_res: F5StrRedact64 = app_sanitize_starter_mode(eff_mode_raw)
+    let r_mode: Int64 = if !sp.force_tampered && m_res.redacted then 1i64 else 0i64 end
+    let re_res: F5StrRedact64 = app_sanitize_starter_abstain_reason(eff_reason_raw)
+    let r_reason: Int64 = if !(sp.force_tampered && sp.abstain_reason.eq("")) && re_res.redacted then 1i64 else 0i64 end
+
+    let lock: Bool = eff_abstained_in || !re_res.val.eq("") || m_res.val.eq("abstain")
+    let out_used: Bool = if lock then false else sp.used_starter end
+    let out_abstained: Bool = if lock then true else eff_abstained_in end
+    let out_mode: Utf8<0, 64> = if lock then "abstain" else m_res.val end
+    let out_eff_w: Float64<reject, reject, half_even> = if lock then 0.0 else app_sanitize_non_neg_float(sp.eff_prior_w) end
+    let out_decay: Float64<reject, reject, half_even> = if lock then 0.0 else app_sanitize_non_neg_float(sp.local_takeover_decay) end
+
+    F5SpecialistOut {
+        specialist: clean_sp,
+        advisory_mode: out_mode,
+        abstain_reason: re_res.val,
+        detail: sp.clean_detail,
+        local_evidence_count: max_i64(0i64, sp.local_evidence_count),
+        req_prior_w: app_sanitize_non_neg_float(sp.req_prior_w),
+        eff_prior_w: out_eff_w,
+        local_takeover_decay: out_decay,
+        shift_guard_factor: app_sanitize_non_neg_float(sp.shift_guard_factor),
+        total_variation: app_sanitize_non_neg_float(sp.total_variation),
+        kl_divergence: app_sanitize_non_neg_float(sp.kl_divergence),
+        used_starter: out_used,
+        abstained: out_abstained,
+        shift_decay_enabled: sp.shift_decay_enabled,
+        redacted_delta: mut_red + r_sp + r_mode + r_reason
+    }
+end
+
+pure fn min_u64(a: UInt64, b: UInt64) -> UInt64
+    if a <= b then a else b end
+end
+
+export pure fn app_sanitize_starter_status(st: F5StarterIn) -> F5StarterOut
+    let sch_res: F5StrRedact = if !st.schema_version.eq("") then app_sanitize_starter_schema(st.schema_version, st.schema_low) else F5StrRedact { val: "", redacted: false } end
+    let r_sch: Int64 = if !st.schema_version.eq("") && sch_res.redacted then 1i64 else 0i64 end
+
+    let bv: Utf8<0, 256> = if !st.bundle_version.eq("") then app_sanitize_metric_label(st.bundle_version, st.bundle_version_low) else "" end
+    let r_bv: Int64 = if !st.bundle_version.eq("") && !bv.eq(st.bundle_version.trim()) then 1i64 else 0i64 end
+
+    let src: Utf8<0, 256> = if !st.source.eq("") then app_sanitize_metric_label(st.source, st.source_low) else "" end
+    let r_src: Int64 = if !st.source.eq("") && !src.eq(st.source.trim()) then 1i64 else 0i64 end
+
+    let room_out: Utf8<0, 256> = if st.local_room.eq("") then "" else if st.local_room_valid then st.local_room else app_sanitize_metric_label(st.local_room, st.local_room_low) end end
+    let r_room: Int64 = if !st.local_room.eq("") && !st.local_room_valid then 1i64 else 0i64 end
+
+    let r_rsha: Int64 = if !st.local_room_sha256.eq("") && !st.room_sha_hex64 then 1i64 else 0i64 end
+    let out_rsha: Utf8<0, 128> = if st.room_sha_hex64 then st.local_room_sha256 else "" end
+
+    let r_bsha: Int64 = if !st.bundle_sha256.eq("") && !st.bundle_sha_hex64 then 1i64 else 0i64 end
+    let out_bsha: Utf8<0, 128> = if st.bundle_sha_hex64 then st.bundle_sha256 else "" end
+
+    let r_psha: Int64 = if !st.payload_sha256.eq("") && !st.payload_sha_hex64 then 1i64 else 0i64 end
+    let out_psha: Utf8<0, 128> = if st.payload_sha_hex64 then st.payload_sha256 else "" end
+
+    let tampered: Bool = st.tampered || (r_rsha + r_bsha + r_psha > 0i64)
+
+    let m_res: F5StrRedact64 = app_sanitize_starter_mode(st.advisory_mode)
+    let r_mode: Int64 = if m_res.redacted then 1i64 else 0i64 end
+    let re_res: F5StrRedact64 = app_sanitize_starter_abstain_reason(st.abstain_reason)
+    let r_reason: Int64 = if re_res.redacted then 1i64 else 0i64 end
+    let r_det: Int64 = if st.detail_redacted then 1i64 else 0i64 end
+
+    let lock: Bool = tampered || st.abstained || !st.usable || !re_res.val.eq("") || m_res.val.eq("abstain")
+    let out_usable: Bool = if lock then false else st.usable end
+    let out_used: Bool = if lock then false else st.used_starter end
+    let out_abstained: Bool = if lock then true else st.abstained end
+    let out_mode: Utf8<0, 64> = if lock then "abstain" else m_res.val end
+    let out_eff_w: Float64<reject, reject, half_even> = if lock then 0.0 else app_sanitize_non_neg_float(st.eff_prior_w) end
+    let out_decay: Float64<reject, reject, half_even> = if lock then 0.0 else app_sanitize_non_neg_float(st.local_takeover_decay) end
+    let out_reason: Utf8<0, 64> = if lock && tampered && re_res.val.eq("") then "digest_mismatch" else re_res.val end
+
+    let empty_sp: Seq<F5SpecialistOut, 0, 8> = []
+    let sp_pair: (Seq<F5SpecialistOut, 0, 8>, Int64) = fold st.specialists init (empty_sp, 0i64) max_steps 8 |acc, sp|
+        let csp: F5SpecialistOut = app_sanitize_specialist_status(F5SpecialistIn { ..sp, force_tampered: tampered })
+        let r: Result<Seq<F5SpecialistOut, 0, 8>, Unit> = acc.0.append(csp)
+        match r
+            Ok(ns) -> fold_continue((ns, acc.1 + csp.redacted_delta))
+            Err(_) -> fold_continue(acc)
+        end
+    end
+
+    let total_red: Int64 = r_sch + r_bv + r_src + r_room + r_rsha + r_bsha + r_psha + r_mode + r_reason + r_det + sp_pair.1
+    F5StarterOut {
+        schema_version: sch_res.val,
+        bundle_version: bv,
+        source: src,
+        local_room: room_out,
+        local_room_sha256: out_rsha,
+        bundle_sha256: out_bsha,
+        payload_sha256: out_psha,
+        advisory_mode: out_mode,
+        abstain_reason: out_reason,
+        detail: st.clean_detail,
+        local_evidence_count: max_i64(0i64, st.local_evidence_count),
+        req_prior_w: app_sanitize_non_neg_float(st.req_prior_w),
+        eff_prior_w: out_eff_w,
+        local_takeover_decay: out_decay,
+        shift_guard_factor: app_sanitize_non_neg_float(st.shift_guard_factor),
+        total_variation: app_sanitize_non_neg_float(st.total_variation),
+        kl_divergence: app_sanitize_non_neg_float(st.kl_divergence),
+        redacted_fields: total_red,
+        pinned: st.pinned,
+        usable: out_usable,
+        used_starter: out_used,
+        abstained: out_abstained,
+        tampered: tampered,
+        shift_decay_enabled: st.shift_decay_enabled,
+        specialists: sp_pair.0
+    }
+end
+
+export pure fn app_sanitize_deliberation_summary(in_d: F5DelibIn) -> F5DelibOut
+    let r_trig: Int64 = if in_d.trig_redacted then 1i64 else 0i64 end
+    let r_stop: Int64 = if in_d.stop_redacted then 1i64 else 0i64 end
+    let r_depth: Int64 = if in_d.depth < 0i64 then 1i64 else 0i64 end
+    let clean_depth: Int64 = max_i64(0i64, in_d.depth)
+    let trunc: Int64 = if in_d.total_passes > 16i64 then in_d.total_passes - 16i64 else 0i64 end
+
+    let empty_p: Seq<F5DelibPassOut, 0, 16> = []
+    let p_pair: (Seq<F5DelibPassOut, 0, 16>, Int64) = fold in_d.passes init (empty_p, 0i64) max_steps 16 |acc, p|
+        let qk: Utf8<0, 256> = app_sanitize_metric_label(p.q_kind, p.q_kind_low)
+        let r1: Int64 = if !qk.eq(p.q_kind.trim()) then 1i64 else 0i64 end
+
+        let ev_ref: Utf8<0, 256> = if !p.ev_ref.eq("") then app_sanitize_metric_label(p.ev_ref, p.ev_ref_low) else "" end
+        let r2: Int64 = if !p.ev_ref.eq("") && !ev_ref.eq(p.ev_ref.trim()) then 1i64 else 0i64 end
+
+        let trim_cand: Utf8<0, 256> = p.cand_hash.trim()
+        let cand_dig: Utf8<0, 256> = if p.cand_hash.eq("") then "" else if p.cand_is_hex64 then trim_cand else app_sanitize_metric_label(trim_cand, p.cand_hash_low) end end
+        let r3: Int64 = if !p.cand_hash.eq("") && !p.cand_is_hex64 && !cand_dig.eq(trim_cand) then 1i64 else 0i64 end
+
+        let sr: Utf8<0, 256> = if !p.stop_reason.eq("") then app_sanitize_metric_label(p.stop_reason, p.stop_reason_low) else "" end
+        let r4: Int64 = if !p.stop_reason.eq("") && !sr.eq(p.stop_reason.trim()) then 1i64 else 0i64 end
+
+        let lat_ns: Float64<reject, reject, half_even> = (max_i64(0i64, p.latency_ns)) as Float64<reject, reject, half_even>
+        let out_p: F5DelibPassOut = F5DelibPassOut {
+            q_kind: qk,
+            ev_ref: ev_ref,
+            cand_digest: cand_dig,
+            stop_reason: sr,
+            pass_index: p.pass_index,
+            latency_ms: lat_ns / 1000000.0,
+            changed_action: p.changed_action,
+            redacted_delta: r1 + r2 + r3 + r4
+        }
+        let app_r: Result<Seq<F5DelibPassOut, 0, 16>, Unit> = acc.0.append(out_p)
+        match app_r
+            Ok(np) -> fold_continue((np, acc.1 + r1 + r2 + r3 + r4))
+            Err(_) -> fold_continue(acc)
+        end
+    end
+
+    F5DelibOut {
+        triggered_by: in_d.clean_triggered_by,
+        stopped_because: in_d.clean_stopped_because,
+        depth: clean_depth,
+        truncated_passes: trunc,
+        reverted_to_rule: in_d.reverted_to_rule,
+        challenge_changed: in_d.challenge_changed,
+        passes: p_pair.0,
+        redacted_fields: r_trig + r_stop + r_depth + p_pair.1
+    }
+end
+
+export pure fn app_sanitize_pair_rejection_item(pr: F5PairRejectIn) -> F5PairRejectOut
+    let t_trim: Utf8<0, 256> = pr.task_name.trim()
+    let t_lab: Utf8<0, 256> = app_sanitize_metric_label(t_trim, pr.task_name_low)
+    let r1: Int64 = if !t_lab.eq(t_trim) then 1i64 else 0i64 end
+
+    let m_raw: Utf8<0, 256> = pr.member_name.trim()
+    let m_trim: Utf8<0, 256> = if m_raw.starts_with("@") then m_raw.byte_slice(1u64, m_raw.byte_len()) else m_raw end
+    let m_low: Utf8<0, 256> = if pr.member_name_low.starts_with("@") then pr.member_name_low.byte_slice(1u64, pr.member_name_low.byte_len()) else pr.member_name_low end
+    let m_lab: Utf8<0, 256> = if m_raw.eq("") then "" else app_sanitize_metric_label(m_trim, m_low) end
+    let r2: Int64 = if !m_raw.eq("") && !m_lab.eq(m_trim) then 1i64 else 0i64 end
+
+    let r_code: Utf8<0, 64> = if pr.reason_valid then pr.reason_code else "unknown" end
+    let r3: Int64 = if !pr.reason_valid then 1i64 else 0i64 end
+    let r4: Int64 = if pr.detail_redacted then 1i64 else 0i64 end
+
+    F5PairRejectOut {
+        task_label: t_lab,
+        member_label: m_lab,
+        reason_code: r_code,
+        detail: pr.clean_detail,
+        redacted_delta: r1 + r2 + r3 + r4
+    }
+end
+
+export record F5JointAccelReq
+    model: Utf8<0, 128>
+    count: Int64
+    min_vram_mib: Int64
+end
+
+export record F5JointVec
+    cpu_milli: Int64
+    memory_mib: Int64
+    accelerators: Seq<F5JointAccelReq, 0, 32>
+end
+
+export record F5JointCandIn
+    swarm_idx: Int64
+    vector: F5JointVec
+end
+
+export record F5JointPackOut
+    chosen_mask: Seq<Bool, 0, 256>
+    is_lower_bound: Bool
+end
+
+record JAccelPool
+    model: Utf8<0, 128>
+    free: Int64
+    vram: Int64
+end
+
+record BBNode
+    idx: Int64
+    count: Int64
+    mask_bits: UInt64
+    used: F5JointVec
+    swarm_counts: Seq<Int64, 0, 64>
+end
+
+export pure fn app_effective_blocker(
+    blocked_reason: Utf8<0, 64>,
+    blocked_valid: Bool,
+    dep_blk: Bool,
+    in_blk: Bool,
+    ws_blk: Bool,
+    perm_blk: Bool,
+    quota_blk: Bool,
+    budget_blk: Bool,
+    cap_blk: Bool
+) -> Utf8<0, 64>
+    if !blocked_reason.eq("") then
+        if blocked_valid then
+            return blocked_reason
+        end
+        return "waiting_capacity"
+    end
+    if dep_blk then
+        return "waiting_dependency"
+    end
+    if in_blk then
+        return "waiting_input"
+    end
+    if ws_blk then
+        return "workspace_conflict"
+    end
+    if perm_blk then
+        return "authority_exceeded"
+    end
+    if quota_blk then
+        return "quota_exhausted"
+    end
+    if budget_blk then
+        return "budget_exhausted"
+    end
+    if cap_blk then
+        return "impossible_profile"
+    end
+    ""
+end
+
+export pure fn app_pool_pause_reason(
+    cordoned: Bool,
+    cordon_reason: Utf8<0, 64>,
+    cordon_valid: Bool,
+    pause_starts: Bool,
+    mem_high: Bool,
+    cpu_high: Bool
+) -> Utf8<0, 64>
+    if cordoned then
+        if !cordon_reason.eq("") && cordon_valid then
+            return cordon_reason
+        end
+        return "pool_cordoned"
+    end
+    if pause_starts then
+        if mem_high then
+            return "waiting_memory"
+        end
+        if cpu_high then
+            return "waiting_cpu"
+        end
+        return "waiting_capacity"
+    end
+    ""
+end
+
+export pure fn app_limiting_to_reason(limiting: Utf8<0, 128>) -> Utf8<0, 64>
+    if limiting.eq("cpu_milli") then
+        return "waiting_cpu"
+    end
+    if limiting.eq("memory_mib") then
+        return "waiting_memory"
+    end
+    if limiting.eq("accelerator") || limiting.starts_with("accelerator:") then
+        return "waiting_accelerator"
+    end
+    "waiting_capacity"
+end
+
+export pure fn app_normalized_resource_weight(v: F5JointVec, avail: F5JointVec) -> Float64<reject, reject, half_even>
+    let w_cpu: Float64<reject, reject, half_even> = if avail.cpu_milli > 0i64 then
+        (v.cpu_milli as Float64<reject, reject, half_even>) / (avail.cpu_milli as Float64<reject, reject, half_even>)
+    else
+        0.0
+    end
+    let w_mem: Float64<reject, reject, half_even> = if avail.memory_mib > 0i64 then
+        (v.memory_mib as Float64<reject, reject, half_even>) / (avail.memory_mib as Float64<reject, reject, half_even>)
+    else
+        0.0
+    end
+    let w_acc: Float64<reject, reject, half_even> = if v.accelerators.len() > 0u64 then
+        let req_a: Int64 = fold v.accelerators init 0i64 max_steps 32 |s, a| fold_continue(s + a.count) end
+        let av_a: Int64 = fold avail.accelerators init 0i64 max_steps 32 |s, a| fold_continue(s + a.count) end
+        if av_a > 0i64 then
+            (req_a as Float64<reject, reject, half_even>) / (av_a as Float64<reject, reject, half_even>)
+        else
+            req_a as Float64<reject, reject, half_even>
+        end
+    else
+        0.0
+    end
+    w_cpu + w_mem + w_acc
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn j_str_lt(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na <= nb then na else nb end
+    repeat max_iters 129 with idx: UInt64 = 0u64
+        if idx >= lim then
+            break na < nb
+        end
+        let ba: UInt8 = a.byte_at(idx).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(idx).unwrap_or(0u8)
+        if ba != bb then
+            break ba < bb
+        end
+        continue(idx + 1u64)
+    end
+end
+
+pure fn j_overflow_add(a: Int64, b: Int64) -> Bool
+    b > 0i64 && a > 9223372036854775807i64 - b
+end
+
+pure fn j_append_bool(xs: Seq<Bool, 0, 256>, v: Bool) -> Seq<Bool, 0, 256>
+    let r: Result<Seq<Bool, 0, 256>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn j_append_i64_64(xs: Seq<Int64, 0, 64>, v: Int64) -> Seq<Int64, 0, 64>
+    let r: Result<Seq<Int64, 0, 64>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn j_set_i64_64(xs: Seq<Int64, 0, 64>, pos: Int64, v: Int64) -> Seq<Int64, 0, 64>
+    let empty_s: Seq<Int64, 0, 64> = []
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 65 with k: Int64 = 0i64, out: Seq<Int64, 0, 64> = empty_s
+        if k >= n then
+            break out
+        end
+        let item: Int64 = if k == pos then v else xs.get(k as UInt64).unwrap_or(0i64) end
+        continue(k + 1i64, j_append_i64_64(out, item))
+    end
+end
+
+pure fn j_append_i64_32(xs: Seq<Int64, 0, 32>, v: Int64) -> Seq<Int64, 0, 32>
+    let r: Result<Seq<Int64, 0, 32>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn j_set_i64_32(xs: Seq<Int64, 0, 32>, pos: Int64, v: Int64) -> Seq<Int64, 0, 32>
+    let empty_s: Seq<Int64, 0, 32> = []
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 33 with k: Int64 = 0i64, out: Seq<Int64, 0, 32> = empty_s
+        if k >= n then
+            break out
+        end
+        let item: Int64 = if k == pos then v else xs.get(k as UInt64).unwrap_or(0i64) end
+        continue(k + 1i64, j_append_i64_32(out, item))
+    end
+end
+
+pure fn j_append_pool(xs: Seq<JAccelPool, 0, 32>, v: JAccelPool) -> Seq<JAccelPool, 0, 32>
+    let r: Result<Seq<JAccelPool, 0, 32>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn j_set_pool_free(xs: Seq<JAccelPool, 0, 32>, pos: Int64, nf: Int64) -> Seq<JAccelPool, 0, 32>
+    let empty_s: Seq<JAccelPool, 0, 32> = []
+    let dp: JAccelPool = JAccelPool { model: "", free: 0i64, vram: 0i64 }
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 33 with k: Int64 = 0i64, out: Seq<JAccelPool, 0, 32> = empty_s
+        if k >= n then
+            break out
+        end
+        let cur: JAccelPool = xs.get(k as UInt64).unwrap_or(dp)
+        let item: JAccelPool = if k == pos then JAccelPool { ..cur, free: nf } else cur end
+        continue(k + 1i64, j_append_pool(out, item))
+    end
+end
+
+pure fn j_append_req(xs: Seq<F5JointAccelReq, 0, 32>, v: F5JointAccelReq) -> Seq<F5JointAccelReq, 0, 32>
+    let r: Result<Seq<F5JointAccelReq, 0, 32>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn j_set_req(xs: Seq<F5JointAccelReq, 0, 32>, pos: Int64, v: F5JointAccelReq) -> Seq<F5JointAccelReq, 0, 32>
+    let empty_s: Seq<F5JointAccelReq, 0, 32> = []
+    let dr: F5JointAccelReq = F5JointAccelReq { model: "", count: 0i64, min_vram_mib: 0i64 }
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 33 with k: Int64 = 0i64, out: Seq<F5JointAccelReq, 0, 32> = empty_s
+        if k >= n then
+            break out
+        end
+        let item: F5JointAccelReq = if k == pos then v else xs.get(k as UInt64).unwrap_or(dr) end
+        continue(k + 1i64, j_append_req(out, item))
+    end
+end
+
+pure fn j_accel_lt_canonical(a: F5JointAccelReq, b: F5JointAccelReq) -> Bool
+    if !a.model.eq(b.model) then
+        return j_str_lt(a.model, b.model)
+    end
+    if a.min_vram_mib != b.min_vram_mib then
+        return a.min_vram_mib < b.min_vram_mib
+    end
+    a.count < b.count
+end
+
+pure fn j_insert_req_canon(xs: Seq<F5JointAccelReq, 0, 32>, item: F5JointAccelReq) -> Seq<F5JointAccelReq, 0, 32>
+    let empty_a: Seq<F5JointAccelReq, 0, 32> = []
+    let st: (Seq<F5JointAccelReq, 0, 32>, Bool) = fold xs init (empty_a, false) max_steps 32 |acc, x|
+        if !acc.1 && j_accel_lt_canonical(item, x) then
+            let s1: Seq<F5JointAccelReq, 0, 32> = j_append_req(acc.0, item)
+            fold_continue((j_append_req(s1, x), true))
+        else
+            fold_continue((j_append_req(acc.0, x), acc.1))
+        end
+    end
+    if !st.1 then j_append_req(st.0, item) else st.0 end
+end
+
+pure fn j_merge_req_into(st: (Bool, Seq<F5JointAccelReq, 0, 32>, Seq<F5JointAccelReq, 0, 32>), r: F5JointAccelReq) -> (Bool, Seq<F5JointAccelReq, 0, 32>, Seq<F5JointAccelReq, 0, 32>)
+    if !st.0 then
+        return st
+    end
+    if r.model.eq("") then
+        return (true, st.1, j_insert_req_canon(st.2, r))
+    end
+    let dr: F5JointAccelReq = F5JointAccelReq { model: "", count: 0i64, min_vram_mib: 0i64 }
+    let en: Int64 = st.1.len() as Int64
+    let hit: Int64 = repeat max_iters 33 with k: Int64 = 0i64
+        if k >= en then
+            break -1i64
+        end
+        let ex: F5JointAccelReq = st.1.get(k as UInt64).unwrap_or(dr)
+        if ex.model.eq(r.model) then
+            break k
+        end
+        continue(k + 1i64)
+    end
+    if hit >= 0i64 then
+        let prev: F5JointAccelReq = st.1.get(hit as UInt64).unwrap_or(dr)
+        if j_overflow_add(prev.count, r.count) then
+            return (false, st.1, st.2)
+        end
+        let upd: F5JointAccelReq = F5JointAccelReq {
+            model: prev.model, count: prev.count + r.count, min_vram_mib: max_i64(prev.min_vram_mib, r.min_vram_mib)
+        }
+        return (true, j_set_req(st.1, hit, upd), st.2)
+    end
+    (true, j_insert_req_canon(st.1, r), st.2)
+end
+
+pure fn jvec_add(a: F5JointVec, b: F5JointVec) -> (Bool, F5JointVec)
+    if j_overflow_add(a.cpu_milli, b.cpu_milli) || j_overflow_add(a.memory_mib, b.memory_mib) then
+        return (false, a)
+    end
+    let sum_cpu: Int64 = a.cpu_milli + b.cpu_milli
+    let sum_mem: Int64 = a.memory_mib + b.memory_mib
+    if a.accelerators.len() == 0u64 && b.accelerators.len() == 0u64 then
+        let empty_a: Seq<F5JointAccelReq, 0, 32> = []
+        return (true, F5JointVec { cpu_milli: sum_cpu, memory_mib: sum_mem, accelerators: empty_a })
+    end
+    let empty_a: Seq<F5JointAccelReq, 0, 32> = []
+    let s1: (Bool, Seq<F5JointAccelReq, 0, 32>, Seq<F5JointAccelReq, 0, 32>) = fold a.accelerators init (true, empty_a, empty_a) max_steps 32 |st, x|
+        let nx: (Bool, Seq<F5JointAccelReq, 0, 32>, Seq<F5JointAccelReq, 0, 32>) = j_merge_req_into(st, x)
+        if !nx.0 then fold_break(nx) else fold_continue(nx) end
+    end
+    if !s1.0 then
+        return (false, a)
+    end
+    let s2: (Bool, Seq<F5JointAccelReq, 0, 32>, Seq<F5JointAccelReq, 0, 32>) = fold b.accelerators init s1 max_steps 32 |st, x|
+        let nx: (Bool, Seq<F5JointAccelReq, 0, 32>, Seq<F5JointAccelReq, 0, 32>) = j_merge_req_into(st, x)
+        if !nx.0 then fold_break(nx) else fold_continue(nx) end
+    end
+    if !s2.0 then
+        return (false, a)
+    end
+    let all_accels: Seq<F5JointAccelReq, 0, 32> = fold s2.2 init s2.1 max_steps 32 |acc, w|
+        fold_continue(j_insert_req_canon(acc, w))
+    end
+    (true, F5JointVec { cpu_milli: sum_cpu, memory_mib: sum_mem, accelerators: all_accels })
+end
+
+pure fn j_wild_lt(a: F5JointAccelReq, b: F5JointAccelReq) -> Bool
+    if a.min_vram_mib != b.min_vram_mib then
+        return a.min_vram_mib > b.min_vram_mib
+    end
+    a.count > b.count
+end
+
+pure fn j_insert_wild(xs: Seq<F5JointAccelReq, 0, 32>, item: F5JointAccelReq) -> Seq<F5JointAccelReq, 0, 32>
+    let empty_a: Seq<F5JointAccelReq, 0, 32> = []
+    let st: (Seq<F5JointAccelReq, 0, 32>, Bool) = fold xs init (empty_a, false) max_steps 32 |acc, x|
+        if !acc.1 && j_wild_lt(item, x) then
+            let s1: Seq<F5JointAccelReq, 0, 32> = j_append_req(acc.0, item)
+            fold_continue((j_append_req(s1, x), true))
+        else
+            fold_continue((j_append_req(acc.0, x), acc.1))
+        end
+    end
+    if !st.1 then j_append_req(st.0, item) else st.0 end
+end
+
+pure fn j_insert_pool_ord(order: Seq<Int64, 0, 32>, idx: Int64, pools: Seq<JAccelPool, 0, 32>) -> Seq<Int64, 0, 32>
+    let dp: JAccelPool = JAccelPool { model: "", free: 0i64, vram: 0i64 }
+    let pn: JAccelPool = pools.get(idx as UInt64).unwrap_or(dp)
+    let empty_o: Seq<Int64, 0, 32> = []
+    let st: (Seq<Int64, 0, 32>, Bool) = fold order init (empty_o, false) max_steps 32 |acc, oi|
+        let po: JAccelPool = pools.get(oi as UInt64).unwrap_or(dp)
+        let lt: Bool = if pn.vram != po.vram then pn.vram < po.vram else j_str_lt(pn.model, po.model) end
+        if !acc.1 && lt then
+            let s1: Seq<Int64, 0, 32> = j_append_i64_32(acc.0, idx)
+            fold_continue((j_append_i64_32(s1, oi), true))
+        else
+            fold_continue((j_append_i64_32(acc.0, oi), acc.1))
+        end
+    end
+    if !st.1 then j_append_i64_32(st.0, idx) else st.0 end
+end
+
+pure fn jvec_fits_in(req: F5JointVec, avail: F5JointVec) -> Bool
+    if req.cpu_milli > avail.cpu_milli || req.memory_mib > avail.memory_mib then
+        return false
+    end
+    if req.accelerators.len() == 0u64 then
+        return true
+    end
+    let empty_pools: Seq<JAccelPool, 0, 32> = []
+    let pools0: Seq<JAccelPool, 0, 32> = fold avail.accelerators init empty_pools max_steps 32 |acc, a|
+        fold_continue(j_append_pool(acc, JAccelPool { model: a.model, free: a.count, vram: a.min_vram_mib }))
+    end
+    let dp: JAccelPool = JAccelPool { model: "", free: 0i64, vram: 0i64 }
+    let empty_w: Seq<F5JointAccelReq, 0, 32> = []
+    let ex_st: (Bool, Seq<JAccelPool, 0, 32>, Seq<F5JointAccelReq, 0, 32>) = fold req.accelerators init (true, pools0, empty_w) max_steps 32 |st, r|
+        if !st.0 then
+            fold_break(st)
+        end
+        if r.model.eq("") then
+            fold_continue((true, st.1, j_insert_wild(st.2, r)))
+        else
+            let pn: Int64 = st.1.len() as Int64
+            let hit: Int64 = repeat max_iters 33 with k: Int64 = 0i64
+                if k >= pn then
+                    break -1i64
+                end
+                let p: JAccelPool = st.1.get(k as UInt64).unwrap_or(dp)
+                if p.model.eq(r.model) then
+                    break k
+                end
+                continue(k + 1i64)
+            end
+            if hit < 0i64 then
+                fold_break((false, st.1, st.2))
+            else
+                let hp: JAccelPool = st.1.get(hit as UInt64).unwrap_or(dp)
+                if hp.free < r.count || (r.min_vram_mib > 0i64 && hp.vram < r.min_vram_mib) then
+                    fold_break((false, st.1, st.2))
+                else
+                    fold_continue((true, j_set_pool_free(st.1, hit, hp.free - r.count), st.2))
+                end
+            end
+        end
+    end
+    if !ex_st.0 then
+        return false
+    end
+    let wilds: Seq<F5JointAccelReq, 0, 32> = ex_st.2
+    let nw: Int64 = wilds.len() as Int64
+    if nw == 0i64 then
+        return true
+    end
+    let pn: Int64 = ex_st.1.len() as Int64
+    let empty_ord: Seq<Int64, 0, 32> = []
+    let p_ord: Seq<Int64, 0, 32> = repeat max_iters 33 with i: Int64 = 0i64, ord: Seq<Int64, 0, 32> = empty_ord
+        if i >= pn then
+            break ord
+        end
+        continue(i + 1i64, j_insert_pool_ord(ord, i, ex_st.1))
+    end
+    let empty_ch: Seq<Int64, 0, 32> = []
+    let init_ch: Seq<Int64, 0, 32> = repeat max_iters 33 with i: Int64 = 0i64, ch: Seq<Int64, 0, 32> = empty_ch
+        if i >= nw then
+            break ch
+        end
+        continue(i + 1i64, j_append_i64_32(ch, -1i64))
+    end
+    let dr: F5JointAccelReq = F5JointAccelReq { model: "", count: 0i64, min_vram_mib: 0i64 }
+    repeat max_iters 4096 with idx: Int64 = 0i64, ch: Seq<Int64, 0, 32> = init_ch, pls: Seq<JAccelPool, 0, 32> = ex_st.1
+        if idx >= nw then
+            break true
+        end
+        let w: F5JointAccelReq = wilds.get(idx as UInt64).unwrap_or(dr)
+        let cur_p: Int64 = ch.get(idx as UInt64).unwrap_or(-1i64)
+        let next_p: Int64 = repeat max_iters 33 with p: Int64 = cur_p + 1i64
+            if p >= pn then
+                break -1i64
+            end
+            let po: Int64 = p_ord.get(p as UInt64).unwrap_or(0i64)
+            let cp: JAccelPool = pls.get(po as UInt64).unwrap_or(dp)
+            if cp.free >= w.count && (w.min_vram_mib == 0i64 || cp.vram >= w.min_vram_mib) then
+                break p
+            end
+            continue(p + 1i64)
+        end
+        if next_p >= 0i64 then
+            let po: Int64 = p_ord.get(next_p as UInt64).unwrap_or(0i64)
+            let cp: JAccelPool = pls.get(po as UInt64).unwrap_or(dp)
+            let pls2: Seq<JAccelPool, 0, 32> = j_set_pool_free(pls, po, cp.free - w.count)
+            let ch2: Seq<Int64, 0, 32> = j_set_i64_32(ch, idx, next_p)
+            continue(idx + 1i64, ch2, pls2)
+        end
+        if idx == 0i64 then
+            break false
+        end
+        let ch2: Seq<Int64, 0, 32> = j_set_i64_32(ch, idx, -1i64)
+        let pidx: Int64 = idx - 1i64
+        let pp: Int64 = ch2.get(pidx as UInt64).unwrap_or(0i64)
+        let ppo: Int64 = p_ord.get(pp as UInt64).unwrap_or(0i64)
+        let pw: F5JointAccelReq = wilds.get(pidx as UInt64).unwrap_or(dr)
+        let ppool: JAccelPool = pls.get(ppo as UInt64).unwrap_or(dp)
+        let pls2: Seq<JAccelPool, 0, 32> = j_set_pool_free(pls, ppo, ppool.free + pw.count)
+        continue(pidx, ch2, pls2)
+    end
+end
+
+pure fn jvec_equal(a: F5JointVec, b: F5JointVec) -> Bool
+    if a.cpu_milli != b.cpu_milli || a.memory_mib != b.memory_mib || a.accelerators.len() != b.accelerators.len() then
+        return false
+    end
+    if a.accelerators.len() == 0u64 then
+        return true
+    end
+    let z: F5JointVec = F5JointVec { cpu_milli: 0i64, memory_mib: 0i64, accelerators: [] }
+    let na: (Bool, F5JointVec) = jvec_add(a, z)
+    let nb: (Bool, F5JointVec) = jvec_add(b, z)
+    if !na.0 || !nb.0 || na.1.accelerators.len() != nb.1.accelerators.len() then
+        return false
+    end
+    let dr: F5JointAccelReq = F5JointAccelReq { model: "", count: 0i64, min_vram_mib: 0i64 }
+    let an: Int64 = na.1.accelerators.len() as Int64
+    repeat max_iters 33 with i: Int64 = 0i64
+        if i >= an then
+            break true
+        end
+        let xa: F5JointAccelReq = na.1.accelerators.get(i as UInt64).unwrap_or(dr)
+        let xb: F5JointAccelReq = nb.1.accelerators.get(i as UInt64).unwrap_or(dr)
+        if !xa.model.eq(xb.model) || xa.count != xb.count || xa.min_vram_mib != xb.min_vram_mib then
+            break false
+        end
+        continue(i + 1i64)
+    end
+end
+
+pure fn j_bit_u64(idx: Int64) -> UInt64
+    repeat max_iters 65 with i: Int64 = 0i64, p: UInt64 = 1u64
+        if i >= idx then
+            break p
+        end
+        continue(i + 1i64, p * 2u64)
+    end
+end
+
+pure fn j_has_bit_u64(mask: UInt64, idx: Int64) -> Bool
+    let b: UInt64 = j_bit_u64(idx)
+    (mask / b) % 2u64 == 1u64
+end
+
+pure fn j_compute_upper_bound(cands: Seq<F5JointCandIn, 0, 256>, capped_total: Int64, pool_free: F5JointVec) -> Int64
+    let inf64: Int64 = 9223372036854775807i64
+    let mins: (Int64, Int64) = fold cands init (inf64, inf64) max_steps 256 |acc, c|
+        let nc: Int64 = if c.vector.cpu_milli > 0i64 && c.vector.cpu_milli < acc.0 then c.vector.cpu_milli else acc.0 end
+        let nm: Int64 = if c.vector.memory_mib > 0i64 && c.vector.memory_mib < acc.1 then c.vector.memory_mib else acc.1 end
+        fold_continue((nc, nm))
+    end
+    let ub1: Int64 = if mins.0 != inf64 && mins.0 > 0i64 then min_i64(capped_total, pool_free.cpu_milli / mins.0) else capped_total end
+    let ub2: Int64 = if mins.1 != inf64 && mins.1 > 0i64 then min_i64(ub1, pool_free.memory_mib / mins.1) else ub1 end
+    max_i64(0i64, ub2)
+end
+
+pure fn j_pop_bb_last(xs: Seq<BBNode, 0, 128>) -> Seq<BBNode, 0, 128>
+    let n: Int64 = xs.len() as Int64
+    if n <= 1i64 then
+        let empty: Seq<BBNode, 0, 128> = []
+        return empty
+    end
+    let d: BBNode = BBNode { idx: 0i64, count: 0i64, mask_bits: 0u64, used: F5JointVec { cpu_milli: 0i64, memory_mib: 0i64, accelerators: [] }, swarm_counts: [] }
+    let empty: Seq<BBNode, 0, 128> = []
+    repeat max_iters 129 with k: Int64 = 0i64, out: Seq<BBNode, 0, 128> = empty
+        if k >= n - 1i64 then
+            break out
+        end
+        let item: BBNode = xs.get(k as UInt64).unwrap_or(d)
+        let r: Result<Seq<BBNode, 0, 128>, Unit> = out.append(item)
+        let nx: Seq<BBNode, 0, 128> = match r
+            Ok(a) -> a
+            Err(_) -> out
+        end
+        continue(k + 1i64, nx)
+    end
+end
+
+pure fn j_push_bb(xs: Seq<BBNode, 0, 128>, v: BBNode) -> Seq<BBNode, 0, 128>
+    let r: Result<Seq<BBNode, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn j_exact_bb_pack(cands: Seq<F5JointCandIn, 0, 256>, swarm_cap: Seq<Int64, 0, 64>, pool_free: F5JointVec) -> Seq<Bool, 0, 256>
+    let n: Int64 = cands.len() as Int64
+    let zvec: F5JointVec = F5JointVec { cpu_milli: 0i64, memory_mib: 0i64, accelerators: [] }
+    let dc: F5JointCandIn = F5JointCandIn { swarm_idx: 0i64, vector: zvec }
+    let inf64: Int64 = 9223372036854775807i64
+
+    let suf_init: Seq<Int64, 0, 64> = repeat max_iters 65 with i: Int64 = 0i64, acc: Seq<Int64, 0, 64> = []
+        if i >= n + 1i64 then
+            break acc
+        end
+        continue(i + 1i64, j_append_i64_64(acc, inf64))
+    end
+    let suf_pair: (Seq<Int64, 0, 64>, Seq<Int64, 0, 64>) = repeat max_iters 65 with rev: Int64 = 0i64, sc: Seq<Int64, 0, 64> = suf_init, sm: Seq<Int64, 0, 64> = suf_init
+        if rev >= n then
+            break (sc, sm)
+        end
+        let i: Int64 = n - 1i64 - rev
+        let c: F5JointCandIn = cands.get(i as UInt64).unwrap_or(dc)
+        let nc: Int64 = min_i64(sc.get((i + 1i64) as UInt64).unwrap_or(inf64), c.vector.cpu_milli)
+        let nm: Int64 = min_i64(sm.get((i + 1i64) as UInt64).unwrap_or(inf64), c.vector.memory_mib)
+        continue(rev + 1i64, j_set_i64_64(sc, i, nc), j_set_i64_64(sm, i, nm))
+    end
+    let suf_cpu: Seq<Int64, 0, 64> = suf_pair.0
+    let suf_mem: Seq<Int64, 0, 64> = suf_pair.1
+
+    let init_sw: Seq<Int64, 0, 64> = repeat max_iters 65 with k: Int64 = 0i64, acc: Seq<Int64, 0, 64> = []
+        if k >= (swarm_cap.len() as Int64) then
+            break acc
+        end
+        continue(k + 1i64, j_append_i64_64(acc, 0i64))
+    end
+    let root: BBNode = BBNode { idx: 0i64, count: 0i64, mask_bits: 0u64, used: zvec, swarm_counts: init_sw }
+    let d_node: BBNode = root
+    let init_stack: Seq<BBNode, 0, 128> = [root]
+
+    let best_pair: (Int64, UInt64) = repeat max_iters 131072 with stk: Seq<BBNode, 0, 128> = init_stack, best_c: Int64 = 0i64, best_m: UInt64 = 0u64
+        let slen: Int64 = stk.len() as Int64
+        if slen == 0i64 then
+            break (best_c, best_m)
+        end
+        let w: BBNode = stk.get((slen - 1i64) as UInt64).unwrap_or(d_node)
+        let popped: Seq<BBNode, 0, 128> = j_pop_bb_last(stk)
+        let nb_c: Int64 = if w.count > best_c then w.count else best_c end
+        let nb_m: UInt64 = if w.count > best_c then w.mask_bits else best_m end
+
+        let rem: Int64 = n - w.idx
+        let prune_basic: Bool = w.idx >= n || (w.count + rem <= nb_c)
+        let sc_i: Int64 = suf_cpu.get(w.idx as UInt64).unwrap_or(0i64)
+        let rem_cpu: Int64 = pool_free.cpu_milli - w.used.cpu_milli
+        let prune_cpu: Bool = sc_i > 0i64 && (rem_cpu < 0i64 || (w.count + (rem_cpu / sc_i) <= nb_c))
+        let sm_i: Int64 = suf_mem.get(w.idx as UInt64).unwrap_or(0i64)
+        let rem_mem: Int64 = pool_free.memory_mib - w.used.memory_mib
+        let prune_mem: Bool = sm_i > 0i64 && (rem_mem < 0i64 || (w.count + (rem_mem / sm_i) <= nb_c))
+
+        if prune_basic || prune_cpu || prune_mem then
+            continue(popped, nb_c, nb_m)
+        end
+
+        let stk_skip: Seq<BBNode, 0, 128> = j_push_bb(popped, BBNode {
+            idx: w.idx + 1i64, count: w.count, mask_bits: w.mask_bits, used: w.used, swarm_counts: w.swarm_counts
+        })
+        let c: F5JointCandIn = cands.get(w.idx as UInt64).unwrap_or(dc)
+        let sw_used: Int64 = w.swarm_counts.get(c.swarm_idx as UInt64).unwrap_or(0i64)
+        let sw_lim: Int64 = swarm_cap.get(c.swarm_idx as UInt64).unwrap_or(0i64)
+        let next_stk: Seq<BBNode, 0, 128> = if sw_used < sw_lim then
+            let add_r: (Bool, F5JointVec) = jvec_add(w.used, c.vector)
+            if add_r.0 && jvec_fits_in(add_r.1, pool_free) then
+                let nsc: Seq<Int64, 0, 64> = j_set_i64_64(w.swarm_counts, c.swarm_idx, sw_used + 1i64)
+                j_push_bb(stk_skip, BBNode {
+                    idx: w.idx + 1i64,
+                    count: w.count + 1i64,
+                    mask_bits: w.mask_bits + j_bit_u64(w.idx),
+                    used: add_r.1,
+                    swarm_counts: nsc
+                })
+            else
+                stk_skip
+            end
+        else
+            stk_skip
+        end
+        continue(next_stk, nb_c, nb_m)
+    end
+
+    let bits: UInt64 = best_pair.1
+    repeat max_iters 257 with i: Int64 = 0i64, out: Seq<Bool, 0, 256> = []
+        if i >= n then
+            break out
+        end
+        continue(i + 1i64, j_append_bool(out, j_has_bit_u64(bits, i)))
+    end
+end
+
+export pure fn app_pack_jointly(
+    cands: Seq<F5JointCandIn, 0, 256>,
+    swarm_cap: Seq<Int64, 0, 64>,
+    pool_free: F5JointVec,
+    exact_limit: Int64
+) -> F5JointPackOut
+    let n: Int64 = cands.len() as Int64
+    let empty_mask: Seq<Bool, 0, 256> = []
+    if n == 0i64 then
+        return F5JointPackOut { chosen_mask: empty_mask, is_lower_bound: false }
+    end
+
+    let zvec: F5JointVec = F5JointVec { cpu_milli: 0i64, memory_mib: 0i64, accelerators: [] }
+    let init_cnts: Seq<Int64, 0, 64> = repeat max_iters 65 with k: Int64 = 0i64, acc: Seq<Int64, 0, 64> = []
+        if k >= (swarm_cap.len() as Int64) then
+            break acc
+        end
+        continue(k + 1i64, j_append_i64_64(acc, 0i64))
+    end
+
+    let fp1: (Seq<Bool, 0, 256>, Seq<Int64, 0, 64>, F5JointVec, Bool, Int64) = fold cands init (empty_mask, init_cnts, zvec, false, 0i64) max_steps 256 |st, c|
+        let used_c: Int64 = st.1.get(c.swarm_idx as UInt64).unwrap_or(0i64)
+        let cap_c: Int64 = swarm_cap.get(c.swarm_idx as UInt64).unwrap_or(0i64)
+        if used_c >= cap_c then
+            fold_continue((j_append_bool(st.0, false), st.1, st.2, st.3, st.4))
+        else
+            let nc: Seq<Int64, 0, 64> = j_set_i64_64(st.1, c.swarm_idx, used_c + 1i64)
+            let nm: Seq<Bool, 0, 256> = j_append_bool(st.0, true)
+            if st.3 then
+                fold_continue((nm, nc, st.2, true, st.4 + 1i64))
+            else
+                let ar: (Bool, F5JointVec) = jvec_add(st.2, c.vector)
+                if ar.0 then
+                    fold_continue((nm, nc, ar.1, false, st.4 + 1i64))
+                else
+                    fold_continue((nm, nc, st.2, true, st.4 + 1i64))
+                end
+            end
+        end
+    end
+    if !fp1.3 && jvec_fits_in(fp1.2, pool_free) then
+        return F5JointPackOut { chosen_mask: fp1.0, is_lower_bound: false }
+    end
+
+    let dc: F5JointCandIn = F5JointCandIn { swarm_idx: 0i64, vector: zvec }
+    let first_v: F5JointVec = cands.get(0u64).unwrap_or(dc).vector
+    let uniform: Bool = repeat max_iters 257 with i: Int64 = 1i64
+        if i >= n then
+            break true
+        end
+        if !jvec_equal(first_v, cands.get(i as UInt64).unwrap_or(dc).vector) then
+            break false
+        end
+        continue(i + 1i64)
+    end
+    if uniform then
+        let fp2: (Seq<Bool, 0, 256>, Seq<Int64, 0, 64>, F5JointVec, Bool) = fold cands init (empty_mask, init_cnts, zvec, false) max_steps 256 |st, c|
+            if st.3 then
+                fold_continue((j_append_bool(st.0, false), st.1, st.2, true))
+            else
+                let used_c: Int64 = st.1.get(c.swarm_idx as UInt64).unwrap_or(0i64)
+                let cap_c: Int64 = swarm_cap.get(c.swarm_idx as UInt64).unwrap_or(0i64)
+                if used_c >= cap_c then
+                    fold_continue((j_append_bool(st.0, false), st.1, st.2, false))
+                else
+                    let ar: (Bool, F5JointVec) = jvec_add(st.2, c.vector)
+                    if !ar.0 || !jvec_fits_in(ar.1, pool_free) then
+                        fold_continue((j_append_bool(st.0, false), st.1, st.2, true))
+                    else
+                        fold_continue((j_append_bool(st.0, true), j_set_i64_64(st.1, c.swarm_idx, used_c + 1i64), ar.1, false))
+                    end
+                end
+            end
+        end
+        return F5JointPackOut { chosen_mask: fp2.0, is_lower_bound: false }
+    end
+
+    if n <= exact_limit && n <= 64i64 then
+        return F5JointPackOut { chosen_mask: j_exact_bb_pack(cands, swarm_cap, pool_free), is_lower_bound: false }
+    end
+
+    let gr: (Seq<Bool, 0, 256>, Seq<Int64, 0, 64>, F5JointVec, Int64) = fold cands init (empty_mask, init_cnts, zvec, 0i64) max_steps 256 |st, c|
+        let used_c: Int64 = st.1.get(c.swarm_idx as UInt64).unwrap_or(0i64)
+        let cap_c: Int64 = swarm_cap.get(c.swarm_idx as UInt64).unwrap_or(0i64)
+        if used_c >= cap_c then
+            fold_continue((j_append_bool(st.0, false), st.1, st.2, st.3))
+        else
+            let ar: (Bool, F5JointVec) = jvec_add(st.2, c.vector)
+            if !ar.0 || !jvec_fits_in(ar.1, pool_free) then
+                fold_continue((j_append_bool(st.0, false), st.1, st.2, st.3))
+            else
+                fold_continue((j_append_bool(st.0, true), j_set_i64_64(st.1, c.swarm_idx, used_c + 1i64), ar.1, st.3 + 1i64))
+            end
+        end
+    end
+    let ub: Int64 = j_compute_upper_bound(cands, fp1.4, pool_free)
+    F5JointPackOut { chosen_mask: gr.0, is_lower_bound: gr.3 < ub }
+end
+
+export pure fn app_memoria_abstain_detail(is_nil: Bool, trusted: Bool, sha_valid: Bool, is_stale_auth: Bool, now_before_obs: Bool, tied: Bool) -> Utf8<0, 128>
+    if is_nil then
+        return "no memoria pin configured; operating without advisory data"
+    end
+    if !trusted then
+        return "memoria pin is untrusted; abstaining fail-closed"
+    end
+    if !sha_valid then
+        return "memoria pin version_sha256 is invalid; abstaining fail-closed"
+    end
+    if is_stale_auth then
+        if now_before_obs then
+            return "memoria pin observed_at is in the future; abstaining fail-closed"
+        end
+        return "memoria pin exceeded max_age; abstaining fail-closed"
+    end
+    if tied then
+        return "memoria advisory evidence is tied; abstaining without bias"
+    end
+    "memoria pin incomplete; abstaining fail-closed"
+end
+
+export pure fn app_validate_memoria_agg_record(
+    wc_valid: Bool,
+    pv_safe: Bool,
+    pid_safe: Bool,
+    obs_cnt: UInt64,
+    status_sum: UInt64,
+    cpu_ms_sum: Int64,
+    peak_mem_mib: Int64
+) -> (Bool, Utf8<0, 32>, Utf8<0, 128>)
+    if !wc_valid then
+        return (false, "invalid_decision", "invalid workload_class")
+    end
+    if !pv_safe then
+        return (false, "public_safety", "unsafe policy_version")
+    end
+    if !pid_safe then
+        return (false, "public_safety", "unsafe profile_id")
+    end
+    if obs_cnt == 0u64 then
+        return (false, "invalid_decision", "aggregate record must have observed_count >= 1")
+    end
+    if status_sum != obs_cnt then
+        return (false, "invalid_decision", "aggregate status sum != observed_count")
+    end
+    if cpu_ms_sum < 0i64 || peak_mem_mib < 0i64 then
+        return (false, "invalid_decision", "negative resource usage aggregate")
+    end
+    (true, "", "")
+end
+
+export pure fn app_validate_memoria_snap_header(
+    schema_ok: Bool,
+    prev_ver_ok: Bool,
+    gen_zero: Bool,
+    has_forecasts: Bool,
+    has_held_out: Bool,
+    rec_count: Int64,
+    max_recs: Int64
+) -> (Bool, Utf8<0, 32>, Utf8<0, 128>)
+    if !schema_ok then
+        return (false, "incompatible_schema", "unsupported memoria snapshot schema")
+    end
+    if !prev_ver_ok then
+        return (false, "tampered", "invalid prev_version")
+    end
+    if gen_zero then
+        return (false, "tampered", "missing generated_at_utc")
+    end
+    if has_forecasts then
+        return (false, "forecast", "snapshot marks contains_forecasts=true")
+    end
+    if has_held_out then
+        return (false, "held_out", "snapshot marks contains_held_out=true")
+    end
+    if rec_count > max_recs then
+        return (false, "tampered", "record count exceeds cap")
+    end
+    (true, "", "")
+end
+
+export pure fn app_op_event_kind_valid(k: Utf8<0, 64>) -> Bool
+    let p1: Bool = k.eq("rework") || k.eq("abandoned_run") || k.eq("duplicate_work") || k.eq("failed_handoff")
+    let p2: Bool = k.eq("dissent") || k.eq("reversal") || k.eq("launch_failure") || k.eq("extra_billable_call")
+    p1 || p2
+end
+
+export pure fn app_quantile_index(n: Int64, q: Float64<reject, reject, half_even>, ceil_idx: Int64) -> Int64
+    if n <= 0i64 then
+        return -1i64
+    end
+    if q <= 0.0 then
+        return 0i64
+    end
+    if q >= 1.0 then
+        return n - 1i64
+    end
+    if ceil_idx < 0i64 then
+        return 0i64
+    end
+    if ceil_idx >= n then
+        return n - 1i64
+    end
+    ceil_idx
+end
+
+export record F5ReplayCmpOut
+    promote: Bool
+    improvements: Seq<Utf8<0, 64>, 0, 8>
+    blocking_reasons: Seq<Utf8<0, 64>, 0, 8>
+end
+
+pure fn append_str64_8(xs: Seq<Utf8<0, 64>, 0, 8>, v: Utf8<0, 64>) -> Seq<Utf8<0, 64>, 0, 8>
+    let r: Result<Seq<Utf8<0, 64>, 0, 8>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+export pure fn app_compare_policy_replays(
+    cand_held_out: Bool,
+    base_vc: UInt64,
+    cand_vc: UInt64,
+    base_med_ns: Int64,
+    cand_med_ns: Int64,
+    base_mts: Float64<reject, reject, half_even>,
+    cand_mts: Float64<reject, reject, half_even>,
+    base_cph: Float64<reject, reject, half_even>,
+    cand_cph: Float64<reject, reject, half_even>,
+    base_rework: UInt64,
+    cand_rework: UInt64,
+    base_fail: UInt64,
+    cand_fail: UInt64,
+    base_to: UInt64,
+    cand_to: UInt64,
+    base_ab: UInt64,
+    cand_ab: UInt64,
+    cand_extra_calls: UInt64
+) -> F5ReplayCmpOut
+    let mut blks: Seq<Utf8<0, 64>, 0, 8> = []
+    if !cand_held_out then
+        blks = append_str64_8(blks, "candidate was not evaluated on held-out traces")
+    end
+    if cand_rework > base_rework then
+        blks = append_str64_8(blks, "rework increased over deterministic control")
+    end
+    if cand_fail > base_fail then
+        blks = append_str64_8(blks, "failed attempts increased over deterministic control")
+    end
+    if cand_to > base_to then
+        blks = append_str64_8(blks, "timeouts increased over deterministic control")
+    end
+    if cand_ab > base_ab then
+        blks = append_str64_8(blks, "abandoned runs increased over deterministic control")
+    end
+    if cand_extra_calls > 0u64 then
+        blks = append_str64_8(blks, "candidate incurred extra billable model calls")
+    end
+    if cand_vc < base_vc then
+        blks = append_str64_8(blks, "verified completions regressed below control")
+    end
+    let mut imps: Seq<Utf8<0, 64>, 0, 8> = []
+    if cand_vc > base_vc then
+        imps = append_str64_8(imps, "higher verified completions")
+    end
+    if base_med_ns > 0i64 && cand_med_ns > 0i64 && cand_med_ns < base_med_ns then
+        imps = append_str64_8(imps, "faster median verified completion time")
+    end
+    if cand_mts < base_mts then
+        imps = append_str64_8(imps, "lower missed task-seconds")
+    end
+    if cand_cph > base_cph then
+        imps = append_str64_8(imps, "higher verified completions per CPU-hour")
+    end
+    if imps.len() == 0u64 then
+        blks = append_str64_8(blks, "no primary outcome improvement over deterministic control")
+    end
+    F5ReplayCmpOut { promote: blks.len() == 0u64, improvements: imps, blocking_reasons: blks }
+end
+
+export pure fn app_validate_room_name_syntax(room: Utf8<0, 128>, raw_len: Int64, has_nul: Bool) -> (Bool, Utf8<0, 64>)
+    if raw_len <= 0i64 || raw_len > 64i64 then
+        return (false, "room name must be 1..64 chars")
+    end
+    let bad_c: Bool = has_nul || room.contains("/") || room.contains("\\") || room.contains(" ") || room.contains("\t") || room.contains("\r") || room.contains("\n") || room.contains("..") || room.starts_with(".")
+    if bad_c then
+        return (false, "room name contains disallowed path characters")
+    end
+    (true, "")
+end
+
+export pure fn spec_verify_metric_label_and_starter(ev_cnt: Int64) -> Bool
+    let m1: Utf8<0, 256> = app_sanitize_metric_label("ok_metric_1", "ok_metric_1")
+    let m2: Utf8<0, 256> = app_sanitize_metric_label("swm-20261223-abc", "swm-20261223-abc")
+    let m3: Utf8<0, 256> = app_sanitize_metric_label("1234567", "1234567")
+    let sp: F5SpecialistOut = app_sanitize_specialist_status(F5SpecialistIn {
+        specialist: "duration", specialist_low: "duration", advisory_mode: "starter_active", abstain_reason: "",
+        clean_detail: "", detail_redacted: false, local_evidence_count: ev_cnt,
+        req_prior_w: 0.5, eff_prior_w: 0.5, local_takeover_decay: 0.2,
+        shift_guard_factor: 1.0, total_variation: 0.1, kl_divergence: 0.05,
+        used_starter: true, abstained: false, shift_decay_enabled: true, force_tampered: true
+    })
+    let jp: F5JointPackOut = app_pack_jointly(
+        [
+            F5JointCandIn { swarm_idx: 0i64, vector: F5JointVec { cpu_milli: 2000i64, memory_mib: 4096i64, accelerators: [] } },
+            F5JointCandIn { swarm_idx: 0i64, vector: F5JointVec { cpu_milli: 3000i64, memory_mib: 4096i64, accelerators: [] } }
+        ],
+        [2i64],
+        F5JointVec { cpu_milli: 4000i64, memory_mib: 8192i64, accelerators: [] },
+        16i64
+    )
+    let p_blk: Utf8<0, 64> = app_effective_blocker("", false, true, false, false, false, false, false, false)
+    m1.eq("ok_metric_1") && m2.eq("other") && m3.eq("other") && sp.abstained && !sp.used_starter && sp.advisory_mode.eq("abstain") && jp.chosen_mask.len() == 2u64 && p_blk.eq("waiting_dependency") && app_op_event_kind_valid("rework") && app_quantile_index(10i64, 0.5, 4i64) == 4i64
+end

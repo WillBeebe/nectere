@@ -998,30 +998,26 @@ func ComputeTaperExperimentReportFromTrials(
 	}
 }
 
+func toF5TaperThresholds(t TaperReportThresholds) F5TaperThresholds {
+	return F5TaperThresholds{
+		MinTrialsPerArm: int64(t.MinTrialsPerArm), MaxGen1DropForKeepPct: t.MaxGen1DropForKeepPct,
+		MaxGen1DropForTossPct: t.MaxGen1DropForTossPct, MinCostSavedForKeepPct: t.MinCostSavedForKeepPct,
+		MinHeavyCallCutForKeepPct: t.MinHeavyCallCutForKeepPct, MinThinkingTokenCutForKeepPct: t.MinThinkingTokenCutForKeepPct,
+		MaxCostIncreaseForTossPct: t.MaxCostIncreaseForTossPct,
+	}
+}
+
 func normalizeTaperThresholds(t TaperReportThresholds) TaperReportThresholds {
-	def := DefaultTaperReportThresholds()
-	if t.MinTrialsPerArm <= 0 {
-		t.MinTrialsPerArm = def.MinTrialsPerArm
+	o, err := TryF5NormalizeTaperThresholds(toF5TaperThresholds(t))
+	if err != nil {
+		return DefaultTaperReportThresholds()
 	}
-	if t.MaxGen1DropForKeepPct <= 0 {
-		t.MaxGen1DropForKeepPct = def.MaxGen1DropForKeepPct
+	return TaperReportThresholds{
+		MinTrialsPerArm: int(o.MinTrialsPerArm), MaxGen1DropForKeepPct: o.MaxGen1DropForKeepPct,
+		MaxGen1DropForTossPct: o.MaxGen1DropForTossPct, MinCostSavedForKeepPct: o.MinCostSavedForKeepPct,
+		MinHeavyCallCutForKeepPct: o.MinHeavyCallCutForKeepPct, MinThinkingTokenCutForKeepPct: o.MinThinkingTokenCutForKeepPct,
+		MaxCostIncreaseForTossPct: o.MaxCostIncreaseForTossPct,
 	}
-	if t.MaxGen1DropForTossPct <= 0 {
-		t.MaxGen1DropForTossPct = def.MaxGen1DropForTossPct
-	}
-	if t.MinCostSavedForKeepPct <= 0 {
-		t.MinCostSavedForKeepPct = def.MinCostSavedForKeepPct
-	}
-	if t.MinHeavyCallCutForKeepPct <= 0 {
-		t.MinHeavyCallCutForKeepPct = def.MinHeavyCallCutForKeepPct
-	}
-	if t.MinThinkingTokenCutForKeepPct <= 0 {
-		t.MinThinkingTokenCutForKeepPct = def.MinThinkingTokenCutForKeepPct
-	}
-	if t.MaxCostIncreaseForTossPct <= 0 {
-		t.MaxCostIncreaseForTossPct = def.MaxCostIncreaseForTossPct
-	}
-	return t
 }
 
 func buildTaperCohortReport(key taperCohortKey, trials []TaperTrial, th TaperReportThresholds) TaperCohortReport {
@@ -1095,10 +1091,8 @@ func hasInvalidCostTrialNote(notes string) bool {
 // ComputeTaperTrialCostValid reports whether a freshly finalized trial carries
 // a usable, finite, positive cost estimate without aggregate/missing-token notes.
 func ComputeTaperTrialCostValid(t TaperTrial) bool {
-	if math.IsNaN(t.CostEstimateUSD) || math.IsInf(t.CostEstimateUSD, 0) || t.CostEstimateUSD <= 0 {
-		return false
-	}
-	return !hasInvalidCostTrialNote(t.Notes)
+	ok, err := TryF5ComputeTaperTrialCostValid(t.CostEstimateUSD, hasInvalidCostTrialNote(t.Notes))
+	return err == nil && ok
 }
 
 // ComputeTaperTrialCostValidPtr returns a heap pointer to ComputeTaperTrialCostValid(t).
@@ -1108,128 +1102,117 @@ func ComputeTaperTrialCostValidPtr(t TaperTrial) *bool {
 }
 
 func isTaperTrialCostValid(t TaperTrial) bool {
-	if t.CostValid != nil && !*t.CostValid {
-		return false
+	ok, err := TryF5IsTaperTrialCostValid(decFariOptBool(t.CostValid), t.CostEstimateUSD, hasInvalidCostTrialNote(t.Notes))
+	return err == nil && ok
+}
+
+func toF5TaperArmStats(s TaperArmStats) F5TaperArmStatsOut {
+	return F5TaperArmStatsOut{
+		N: int64(s.N), CostValidCount: int64(s.CostValidCount), AcceptedCount: int64(s.AcceptedCount),
+		Gen1AcceptedCount: int64(s.Gen1AcceptedCount), AcceptRatePct: s.AcceptRatePct, Gen1AcceptRatePct: s.Gen1AcceptRatePct,
+		TotalCostUsd: s.TotalCostUSD, MeanCostUsd: s.MeanCostUSD, MedianCostUsd: s.MedianCostUSD,
+		TrimmedMeanCostUsd: s.TrimmedMeanCostUSD, MeanHeavyCalls: s.MeanHeavyCalls, MeanTotalCalls: s.MeanTotalCalls,
+		HeavyCallSharePct: s.HeavyCallSharePct, MeanThinkingTokens: s.MeanThinkingTokens, MeanTotalTokens: s.MeanTotalTokens,
+		MedianInputTokens: s.MedianInputTokens, MeanDurationMs: s.MeanDurationMs, P50DurationMs: s.P50DurationMs,
+		P95DurationMs: s.P95DurationMs, MeanSwitches: s.MeanSwitches, MeanInterruptOverheadMs: s.MeanInterruptOverheadMs,
+		MeanDissents: s.MeanDissents, MeanReworks: s.MeanReworks, EscalationRatePct: s.EscalationRatePct,
+		CacheHitPct: s.CacheHitPct, TotalCacheBustTokens: s.TotalCacheBustTokens, CachePreservedCount: int64(s.CachePreservedCount),
+		CacheObservedCount: int64(s.CacheObservedCount), DeferredSwitchCount: int64(s.DeferredSwitchCount), CanceledCallCount: int64(s.CanceledCallCount),
 	}
-	if math.IsNaN(t.CostEstimateUSD) || math.IsInf(t.CostEstimateUSD, 0) || t.CostEstimateUSD < 0 {
-		return false
-	}
-	if hasInvalidCostTrialNote(t.Notes) {
-		return false
-	}
-	return true
 }
 
 func summarizeTaperArm(arm string, trials []TaperTrial) TaperArmStats {
-	st := TaperArmStats{
-		Arm: arm,
-		N:   len(trials),
-	}
+	st := TaperArmStats{Arm: arm, N: len(trials)}
 	if len(trials) == 0 {
 		return st
 	}
-
-	validCosts := make([]float64, 0, len(trials))
-	inputs := make([]float64, 0, len(trials))
-	durations := make([]float64, 0, len(trials))
-	var (
-		sumCost             float64
-		sumHeavyCalls       int64
-		sumValidTotalCalls  int64
-		sumTotalCalls       int64
-		sumThinkingTokens   int64
-		sumTotalTokens      int64
-		sumDurationMs       int64
-		sumSwitches         int64
-		sumInterruptMs      int64
-		sumDissents         int64
-		sumReworks          int64
-		escalatedTrialCount int
-	)
-
-	for _, t := range trials {
-		accepted := t.Accepted || t.Gen1Accepted || strings.EqualFold(strings.TrimSpace(t.OutcomeStatus), "accepted")
-		gen1 := t.Gen1Accepted || (accepted && t.Generation == 1 && t.DissentCount == 0 && t.ReworkCount == 0 && t.EscalationCount == 0)
-		if accepted {
-			st.AcceptedCount++
-		}
-		if gen1 {
-			st.Gen1AcceptedCount++
-		}
-		if isTaperTrialCostValid(t) {
-			st.CostValidCount++
-			sumCost += t.CostEstimateUSD
-			validCosts = append(validCosts, t.CostEstimateUSD)
-			sumHeavyCalls += int64(t.HeavyModelCalls)
-			sumValidTotalCalls += int64(t.TotalModelCalls)
-		}
-		sumTotalCalls += int64(t.TotalModelCalls)
-		sumThinkingTokens += t.ThinkingTokens
-		sumTotalTokens += t.TotalTokens
-		inputs = append(inputs, float64(t.InputTokens))
-		sumDurationMs += t.DurationMs
-		durations = append(durations, float64(t.DurationMs))
+	toF5 := func(t TaperTrial) F5TaperTrialIn {
 		sw := t.SwitchCount
 		if sw == 0 && len(t.Switches) > 0 {
 			sw = len(t.Switches)
 		}
-		sumSwitches += int64(sw)
+		var obs, pres, defSw, canc int64
+		var bust int64
 		for _, ev := range t.Switches {
 			if ev.CachePreserved != nil {
-				st.CacheObservedCount++
+				obs++
 				if *ev.CachePreserved {
-					st.CachePreservedCount++
+					pres++
 				}
 			}
 			if ev.CacheBustTokens > 0 {
-				st.TotalCacheBustTokens += ev.CacheBustTokens
+				bust += ev.CacheBustTokens
 			}
 			if ev.DeferredForPlanner {
-				st.DeferredSwitchCount++
+				defSw++
 			}
 			if ev.CanceledCalls > 0 {
-				st.CanceledCallCount += ev.CanceledCalls
+				canc += int64(ev.CanceledCalls)
 			}
 		}
-		sumInterruptMs += t.InterruptOverheadMs
-		sumDissents += int64(t.DissentCount)
-		sumReworks += int64(t.ReworkCount)
-		if t.EscalationCount > 0 {
-			escalatedTrialCount++
+		return F5TaperTrialIn{
+			Accepted: t.Accepted, Gen1Accepted: t.Gen1Accepted, OutcomeAccepted: strings.EqualFold(strings.TrimSpace(t.OutcomeStatus), "accepted"),
+			Generation: int64(t.Generation), DissentCount: int64(t.DissentCount), ReworkCount: int64(t.ReworkCount), EscalationCount: int64(t.EscalationCount),
+			CostValidFlag: decFariOptBool(t.CostValid), CostEstimateUsd: t.CostEstimateUSD, InvalidCostNote: hasInvalidCostTrialNote(t.Notes),
+			HeavyModelCalls: int64(t.HeavyModelCalls), TotalModelCalls: int64(t.TotalModelCalls),
+			ThinkingTokens: t.ThinkingTokens, TotalTokens: t.TotalTokens, InputTokens: t.InputTokens, DurationMs: t.DurationMs,
+			EffectiveSwitches: int64(sw), InterruptOverheadMs: t.InterruptOverheadMs,
+			CacheObservedCount: obs, CachePreservedCount: pres, CacheBustTokens: bust, DeferredSwitchCount: defSw, CanceledCallCount: canc,
 		}
 	}
-
-	nf := float64(st.N)
-	st.AcceptRatePct = 100.0 * float64(st.AcceptedCount) / nf
-	st.Gen1AcceptRatePct = 100.0 * float64(st.Gen1AcceptedCount) / nf
-	st.TotalCostUSD = sumCost
-	if st.CostValidCount > 0 {
-		cvf := float64(st.CostValidCount)
-		st.MeanCostUSD = sumCost / cvf
-		st.MedianCostUSD = percentileFloat64(validCosts, 0.50)
-		st.TrimmedMeanCostUSD = trimmedMean10Float64(validCosts)
-		st.MeanHeavyCalls = float64(sumHeavyCalls) / cvf
+	var o F5TaperArmStatsOut
+	if len(trials) <= 4096 {
+		in := make([]F5TaperTrialIn, len(trials))
+		for i, t := range trials {
+			in[i] = toF5(t)
+		}
+		o, _ = TryF5SummarizeTaperArm(in)
+	} else {
+		validCosts := make([]float64, 0, len(trials))
+		inputs := make([]float64, 0, len(trials))
+		durations := make([]float64, 0, len(trials))
+		chunks := make([]F5TaperArmStatsOut, 0, (len(trials)+4095)/4096)
+		for off := 0; off < len(trials); off += 4096 {
+			end := min(len(trials), off+4096)
+			in := make([]F5TaperTrialIn, end-off)
+			for i, t := range trials[off:end] {
+				in[i] = toF5(t)
+				if isTaperTrialCostValid(t) {
+					validCosts = append(validCosts, t.CostEstimateUSD)
+				}
+				inputs = append(inputs, float64(t.InputTokens))
+				durations = append(durations, float64(t.DurationMs))
+			}
+			c, _ := TryF5SummarizeTaperArm(in)
+			chunks = append(chunks, c)
+		}
+		for len(chunks) > 256 {
+			next := make([]F5TaperArmStatsOut, 0, (len(chunks)+255)/256)
+			for off := 0; off < len(chunks); off += 256 {
+				mc, _ := TryF5MergeTaperChunks(chunks[off:min(len(chunks), off+256)])
+				next = append(next, mc)
+			}
+			chunks = next
+		}
+		o, _ = TryF5MergeTaperChunks(chunks)
+		if len(validCosts) > 0 {
+			o.MedianCostUsd, o.TrimmedMeanCostUsd = percentileFloat64(validCosts, 0.50), trimmedMean10Float64(validCosts)
+		}
+		o.MedianInputTokens = percentileFloat64(inputs, 0.50)
+		o.P50DurationMs, o.P95DurationMs = percentileFloat64(durations, 0.50), percentileFloat64(durations, 0.95)
 	}
-	st.MeanTotalCalls = float64(sumTotalCalls) / nf
-	if sumValidTotalCalls > 0 {
-		st.HeavyCallSharePct = 100.0 * float64(sumHeavyCalls) / float64(sumValidTotalCalls)
+	return TaperArmStats{
+		Arm: arm, N: int(o.N), CostValidCount: int(o.CostValidCount), AcceptedCount: int(o.AcceptedCount),
+		Gen1AcceptedCount: int(o.Gen1AcceptedCount), AcceptRatePct: o.AcceptRatePct, Gen1AcceptRatePct: o.Gen1AcceptRatePct,
+		TotalCostUSD: o.TotalCostUsd, MeanCostUSD: o.MeanCostUsd, MedianCostUSD: o.MedianCostUsd, TrimmedMeanCostUSD: o.TrimmedMeanCostUsd,
+		MeanHeavyCalls: o.MeanHeavyCalls, MeanTotalCalls: o.MeanTotalCalls, HeavyCallSharePct: o.HeavyCallSharePct,
+		MeanThinkingTokens: o.MeanThinkingTokens, MeanTotalTokens: o.MeanTotalTokens, MedianInputTokens: o.MedianInputTokens,
+		MeanDurationMs: o.MeanDurationMs, P50DurationMs: o.P50DurationMs, MedianDurationMs: o.P50DurationMs, P95DurationMs: o.P95DurationMs,
+		MeanSwitches: o.MeanSwitches, MeanInterruptOverheadMs: o.MeanInterruptOverheadMs, MeanDissents: o.MeanDissents,
+		MeanReworks: o.MeanReworks, EscalationRatePct: o.EscalationRatePct, CacheHitPct: o.CacheHitPct,
+		TotalCacheBustTokens: o.TotalCacheBustTokens, CachePreservedCount: int(o.CachePreservedCount),
+		CacheObservedCount: int(o.CacheObservedCount), DeferredSwitchCount: int(o.DeferredSwitchCount), CanceledCallCount: int(o.CanceledCallCount),
 	}
-	st.MeanThinkingTokens = float64(sumThinkingTokens) / nf
-	st.MeanTotalTokens = float64(sumTotalTokens) / nf
-	st.MedianInputTokens = percentileFloat64(inputs, 0.50)
-	st.MeanDurationMs = float64(sumDurationMs) / nf
-	st.P50DurationMs = percentileFloat64(durations, 0.50)
-	st.MedianDurationMs = st.P50DurationMs
-	st.P95DurationMs = percentileFloat64(durations, 0.95)
-	st.MeanSwitches = float64(sumSwitches) / nf
-	st.MeanInterruptOverheadMs = float64(sumInterruptMs) / nf
-	st.MeanDissents = float64(sumDissents) / nf
-	st.MeanReworks = float64(sumReworks) / nf
-	st.EscalationRatePct = 100.0 * float64(escalatedTrialCount) / nf
-	if st.CacheObservedCount > 0 {
-		st.CacheHitPct = 100.0 * float64(st.CachePreservedCount) / float64(st.CacheObservedCount)
-	}
-	return st
 }
 
 // trimmedMean10Float64 returns the 10% symmetric trimmed mean (dropping
@@ -1238,6 +1221,11 @@ func summarizeTaperArm(arm string, trials []TaperTrial) TaperArmStats {
 func trimmedMean10Float64(vals []float64) float64 {
 	if len(vals) == 0 {
 		return 0
+	}
+	if len(vals) <= 8192 {
+		if v, err := TryF5TrimmedMean10F64(vals); err == nil {
+			return v
+		}
 	}
 	if len(vals) < taperTrimmedMeanMinN {
 		return percentileFloat64(vals, 0.50)
@@ -1254,103 +1242,87 @@ func trimmedMean10Float64(vals []float64) float64 {
 }
 
 func applyTaperControlDeltas(treat *TaperArmStats, ctrl TaperArmStats) {
-	if ctrl.N == 0 || treat.N == 0 {
+	d, err := TryF5ApplyTaperControlDeltas(toF5TaperArmStats(ctrl), toF5TaperArmStats(*treat))
+	if err != nil {
 		return
 	}
-	if ctrl.CostValidCount > 0 && treat.CostValidCount > 0 {
-		if ctrl.MeanCostUSD > 0 {
-			treat.CostSavedPct = 100.0 * (ctrl.MeanCostUSD - treat.MeanCostUSD) / ctrl.MeanCostUSD
-		}
-		if ctrl.MedianCostUSD > 0 {
-			treat.MedianCostSavedPct = 100.0 * (ctrl.MedianCostUSD - treat.MedianCostUSD) / ctrl.MedianCostUSD
-		}
-		if ctrl.CostValidCount >= taperTrimmedMeanMinN && treat.CostValidCount >= taperTrimmedMeanMinN {
-			if ctrl.TrimmedMeanCostUSD > 0 {
-				treat.TrimmedCostSavedPct = 100.0 * (ctrl.TrimmedMeanCostUSD - treat.TrimmedMeanCostUSD) / ctrl.TrimmedMeanCostUSD
-			}
-		} else {
-			treat.TrimmedCostSavedPct = treat.MedianCostSavedPct
-		}
-		if ctrl.MeanHeavyCalls > 0 {
-			treat.HeavyCallReductionPct = 100.0 * (ctrl.MeanHeavyCalls - treat.MeanHeavyCalls) / ctrl.MeanHeavyCalls
-		}
-	}
-	if ctrl.MeanThinkingTokens > 0 {
-		treat.ThinkingTokenSavedPct = 100.0 * (ctrl.MeanThinkingTokens - treat.MeanThinkingTokens) / ctrl.MeanThinkingTokens
-	}
-	treat.Gen1AcceptDeltaPct = treat.Gen1AcceptRatePct - ctrl.Gen1AcceptRatePct
-	if ctrl.MeanDurationMs > 0 {
-		treat.DurationDeltaPct = 100.0 * (treat.MeanDurationMs - ctrl.MeanDurationMs) / ctrl.MeanDurationMs
-	}
+	treat.CostSavedPct = d.CostSavedPct
+	treat.MedianCostSavedPct = d.MedianCostSavedPct
+	treat.TrimmedCostSavedPct = d.TrimmedCostSavedPct
+	treat.HeavyCallReductionPct = d.HeavyCallReductionPct
+	treat.ThinkingTokenSavedPct = d.ThinkingTokenSavedPct
+	treat.Gen1AcceptDeltaPct = d.Gen1AcceptDeltaPct
+	treat.DurationDeltaPct = d.DurationDeltaPct
 }
 
 func evaluateTaperArmVerdict(category string, ctrl, treat TaperArmStats, th TaperReportThresholds) (string, string) {
-	if ctrl.N < th.MinTrialsPerArm || treat.N < th.MinTrialsPerArm {
-		return VerdictInsufficientData, fmt.Sprintf("insufficient trials (control=%d, %s=%d, min=%d)", ctrl.N, treat.Arm, treat.N, th.MinTrialsPerArm)
+	v, err := TryF5EvaluateTaperArmVerdict(
+		decFariUtf8(category, 32), int64(ctrl.N), int64(ctrl.CostValidCount), ctrl.AcceptRatePct,
+		int64(treat.N), int64(treat.CostValidCount), treat.AcceptRatePct,
+		F5TaperDeltasOut{
+			CostSavedPct: treat.CostSavedPct, MedianCostSavedPct: treat.MedianCostSavedPct,
+			TrimmedCostSavedPct: treat.TrimmedCostSavedPct, HeavyCallReductionPct: treat.HeavyCallReductionPct,
+			ThinkingTokenSavedPct: treat.ThinkingTokenSavedPct, Gen1AcceptDeltaPct: treat.Gen1AcceptDeltaPct, DurationDeltaPct: treat.DurationDeltaPct,
+		},
+		toF5TaperThresholds(th),
+	)
+	if err != nil {
+		return VerdictInsufficientData, "fari_eval_error"
 	}
-
-	robustCostSavedPct := treat.MedianCostSavedPct
-	costMetricLabel := "median_cost_saved"
-	if ctrl.CostValidCount >= taperTrimmedMeanMinN && treat.CostValidCount >= taperTrimmedMeanMinN {
-		robustCostSavedPct = treat.TrimmedCostSavedPct
-		costMetricLabel = "trimmed_cost_saved"
+	switch v.Code {
+	case "insufficient":
+		return v.Verdict, fmt.Sprintf("insufficient trials (control=%d, %s=%d, min=%d)", ctrl.N, treat.Arm, treat.N, th.MinTrialsPerArm)
+	case "quality_regression":
+		return v.Verdict, fmt.Sprintf("quality regression (gen1_delta=%.1fpp, accept_delta=%.1fpp)", treat.Gen1AcceptDeltaPct, v.AcceptDelta)
+	case "cost_regression":
+		return v.Verdict, fmt.Sprintf("cost regression without efficiency gain (%s=%.1f%%, mean_cost_saved=%.1f%%)", v.CostMetricLabel, v.RobustCostSavedPct, treat.CostSavedPct)
+	case "promoted":
+		return v.Verdict, fmt.Sprintf("promoted (%s=%.1f%%, mean_cost_saved=%.1f%%, heavy_cut=%.1f%%, think_saved=%.1f%%, gen1_delta=%+.1fpp)",
+			v.CostMetricLabel, v.RobustCostSavedPct, treat.CostSavedPct, treat.HeavyCallReductionPct, treat.ThinkingTokenSavedPct, treat.Gen1AcceptDeltaPct)
+	default:
+		var reasons []string
+		if !v.QualityOk {
+			reasons = append(reasons, fmt.Sprintf("gen1_delta=%.1fpp / accept_delta=%.1fpp", treat.Gen1AcceptDeltaPct, v.AcceptDelta))
+		}
+		if !v.SavingsOk {
+			reasons = append(reasons, fmt.Sprintf("savings below keep bar (%s=%.1f%%, mean=%.1f%%, heavy=%.1f%%, think=%.1f%%)", v.CostMetricLabel, v.RobustCostSavedPct, treat.CostSavedPct, treat.HeavyCallReductionPct, treat.ThinkingTokenSavedPct))
+		}
+		return v.Verdict, strings.Join(reasons, "; ")
 	}
-
-	acceptDelta := treat.AcceptRatePct - ctrl.AcceptRatePct
-	if treat.Gen1AcceptDeltaPct < -th.MaxGen1DropForTossPct || acceptDelta < -th.MaxGen1DropForTossPct {
-		return VerdictToss, fmt.Sprintf("quality regression (gen1_delta=%.1fpp, accept_delta=%.1fpp)", treat.Gen1AcceptDeltaPct, acceptDelta)
-	}
-	if robustCostSavedPct < -th.MaxCostIncreaseForTossPct && treat.HeavyCallReductionPct <= 0 && treat.ThinkingTokenSavedPct <= 0 {
-		return VerdictToss, fmt.Sprintf("cost regression without efficiency gain (%s=%.1f%%, mean_cost_saved=%.1f%%)", costMetricLabel, robustCostSavedPct, treat.CostSavedPct)
-	}
-
-	qualityOK := treat.Gen1AcceptDeltaPct >= -th.MaxGen1DropForKeepPct && acceptDelta >= -th.MaxGen1DropForKeepPct
-	var savingsOK bool
-	switch category {
-	case CategoryThinkingEffort:
-		savingsOK = robustCostSavedPct >= th.MinCostSavedForKeepPct ||
-			treat.ThinkingTokenSavedPct >= th.MinThinkingTokenCutForKeepPct
-	default: // CategoryModelTier
-		savingsOK = robustCostSavedPct >= th.MinCostSavedForKeepPct
-	}
-
-	if qualityOK && savingsOK {
-		return VerdictKeep, fmt.Sprintf(
-			"promoted (%s=%.1f%%, mean_cost_saved=%.1f%%, heavy_cut=%.1f%%, think_saved=%.1f%%, gen1_delta=%+.1fpp)",
-			costMetricLabel, robustCostSavedPct, treat.CostSavedPct, treat.HeavyCallReductionPct, treat.ThinkingTokenSavedPct, treat.Gen1AcceptDeltaPct,
-		)
-	}
-
-	var reasons []string
-	if !qualityOK {
-		reasons = append(reasons, fmt.Sprintf("gen1_delta=%.1fpp / accept_delta=%.1fpp", treat.Gen1AcceptDeltaPct, acceptDelta))
-	}
-	if !savingsOK {
-		reasons = append(reasons, fmt.Sprintf("savings below keep bar (%s=%.1f%%, mean=%.1f%%, heavy=%.1f%%, think=%.1f%%)", costMetricLabel, robustCostSavedPct, treat.CostSavedPct, treat.HeavyCallReductionPct, treat.ThinkingTokenSavedPct))
-	}
-	return VerdictTune, strings.Join(reasons, "; ")
 }
 
 func summarizeCohortVerdict(ctrl TaperArmStats, treatments []TaperArmStats) (string, string) {
+	if len(treatments) <= 256 {
+		vs := make([]string, len(treatments))
+		for i, tr := range treatments {
+			vs[i] = decFariUtf8(tr.Verdict, 32)
+		}
+		if res, err := TryF5SummarizeTaperCohortVerdict(int64(ctrl.N), vs); err == nil {
+			switch res.F1 {
+			case -1:
+				return VerdictInsufficientData, "no treatment arms recorded"
+			case -2:
+				return VerdictInsufficientData, "no control arm recorded"
+			default:
+				tr := treatments[res.F1]
+				if res.F0 == VerdictInsufficientData {
+					return VerdictInsufficientData, tr.VerdictReason
+				}
+				return res.F0, fmt.Sprintf("arm %q: %s", tr.Arm, tr.VerdictReason)
+			}
+		}
+	}
 	if len(treatments) == 0 {
 		return VerdictInsufficientData, "no treatment arms recorded"
 	}
 	if ctrl.N == 0 {
 		return VerdictInsufficientData, "no control arm recorded"
 	}
-	for _, tr := range treatments {
-		if tr.Verdict == VerdictKeep {
-			return VerdictKeep, fmt.Sprintf("arm %q: %s", tr.Arm, tr.VerdictReason)
-		}
-	}
-	for _, tr := range treatments {
-		if tr.Verdict == VerdictTune {
-			return VerdictTune, fmt.Sprintf("arm %q: %s", tr.Arm, tr.VerdictReason)
-		}
-	}
-	for _, tr := range treatments {
-		if tr.Verdict == VerdictToss {
-			return VerdictToss, fmt.Sprintf("arm %q: %s", tr.Arm, tr.VerdictReason)
+	for _, want := range []string{VerdictKeep, VerdictTune, VerdictToss} {
+		for _, tr := range treatments {
+			if tr.Verdict == want {
+				return want, fmt.Sprintf("arm %q: %s", tr.Arm, tr.VerdictReason)
+			}
 		}
 	}
 	return VerdictInsufficientData, treatments[0].VerdictReason

@@ -29,32 +29,23 @@ type DemandSpec struct {
 	UpdatedAt     time.Time      `json:"updated_at"`
 }
 
-// Validate checks demand bounds and monotonic revision fields.
+// Validate checks demand bounds and monotonic revision fields via Fari 5.
 func (d DemandSpec) Validate() error {
-	if strings.TrimSpace(d.PoolID) == "" || strings.TrimSpace(d.SwarmID) == "" || strings.TrimSpace(d.RootSwarmID) == "" {
-		return fmt.Errorf("%w: demand spec requires pool_id, swarm_id, and root_swarm_id", ErrInvalidDecision)
-	}
-	if d.DemandRev == 0 {
-		return fmt.Errorf("%w: demand_rev must be >= 1", ErrStaleDemandRevision)
-	}
-	if d.DesiredSlots < 0 {
-		return fmt.Errorf("%w: desired_slots cannot be negative", ErrInvalidDecision)
-	}
-	if !d.PriorityBand.Valid() {
-		return fmt.Errorf("%w: invalid priority_band %q", ErrInvalidDecision, d.PriorityBand)
-	}
-	if d.UpdatedAt.IsZero() {
-		return fmt.Errorf("%w: demand spec requires updated_at", ErrInvalidDecision)
-	}
-	sum := 0
+	sum, badProf := 0, false
 	for pid, cnt := range d.ProfileCounts {
 		if strings.TrimSpace(pid) == "" || cnt < 0 {
-			return fmt.Errorf("%w: invalid profile_counts entry (%q=%d)", ErrInvalidProfile, pid, cnt)
+			badProf = true
+			break
 		}
 		sum += cnt
 	}
-	if len(d.ProfileCounts) > 0 && sum > d.DesiredSlots {
-		return fmt.Errorf("%w: sum of profile_counts (%d) exceeds desired_slots (%d)", ErrInvalidDecision, sum, d.DesiredSlots)
+	res := AppValidateDemandSpecCore(
+		strings.TrimSpace(d.PoolID) != "" && strings.TrimSpace(d.SwarmID) != "" && strings.TrimSpace(d.RootSwarmID) != "",
+		d.DemandRev, int64(d.DesiredSlots), d.PriorityBand.Valid(), d.UpdatedAt.IsZero(),
+		badProf, len(d.ProfileCounts) > 0, int64(sum),
+	)
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -121,57 +112,39 @@ type DemandRevisionOutcome struct {
 	Reason     ReasonCode           `json:"reason"`
 }
 
-// CheckDemandRevision enforces Revision 5 §5:228 monotonic demand revisions:
-//   - incoming.DemandRev < current.DemandRev -> stale_rejected + ErrStaleDemandRevision
-//   - incoming.DemandRev == current.DemandRev and same digest -> idempotent_replay
-//   - incoming.DemandRev == current.DemandRev and different digest -> conflict + ErrRequestConflict
-//   - incoming.DemandRev > current.DemandRev -> applied
+// CheckDemandRevision enforces Revision 5 §5:228 monotonic demand revisions via Fari 5.
 func CheckDemandRevision(current *DemandSpec, incoming DemandSpec) (DemandRevisionOutcome, error) {
 	inDigest, err := incoming.Digest()
 	if err != nil {
 		return DemandRevisionOutcome{}, err
 	}
-	if current == nil {
-		return DemandRevisionOutcome{
-			Status:     DemandApplied,
-			CurrentRev: incoming.DemandRev,
-			Reason:     ReasonOK,
-		}, nil
-	}
-	curDigest, err := current.Digest()
-	if err != nil {
-		return DemandRevisionOutcome{}, err
-	}
-	if incoming.PoolID != current.PoolID || incoming.SwarmID != current.SwarmID {
-		return DemandRevisionOutcome{}, fmt.Errorf("%w: demand spec pool/swarm mismatch", ErrInvalidDecision)
-	}
-	switch {
-	case incoming.DemandRev < current.DemandRev:
-		return DemandRevisionOutcome{
-			Status:     DemandStaleRejected,
-			CurrentRev: current.DemandRev,
-			Reason:     ReasonStaleDemandRevision,
-		}, fmt.Errorf("%w: incoming rev %d < current rev %d", ErrStaleDemandRevision, incoming.DemandRev, current.DemandRev)
-	case incoming.DemandRev == current.DemandRev:
-		if inDigest == curDigest {
-			return DemandRevisionOutcome{
-				Status:     DemandIdempotentReplay,
-				CurrentRev: current.DemandRev,
-				Reason:     ReasonOK,
-			}, nil
+	var hasCur bool
+	var curPool, curSwarm, curDigest string
+	var curRev uint64
+	if current != nil {
+		curDigest, err = current.Digest()
+		if err != nil {
+			return DemandRevisionOutcome{}, err
 		}
-		return DemandRevisionOutcome{
-			Status:     DemandConflict,
-			CurrentRev: current.DemandRev,
-			Reason:     ReasonRequestConflict,
-		}, fmt.Errorf("%w: demand_rev %d reused with conflicting demand spec", ErrRequestConflict, incoming.DemandRev)
-	default:
-		return DemandRevisionOutcome{
-			Status:     DemandApplied,
-			CurrentRev: incoming.DemandRev,
-			Reason:     ReasonOK,
-		}, nil
+		hasCur = true
+		curPool = current.PoolID
+		curSwarm = current.SwarmID
+		curRev = current.DemandRev
 	}
+	res := AppCheckDemandRevision(
+		hasCur,
+		contractClampStr(curPool, 128), contractClampStr(curSwarm, 128), curRev, contractClampStr(curDigest, 128),
+		contractClampStr(incoming.PoolID, 128), contractClampStr(incoming.SwarmID, 128), incoming.DemandRev, contractClampStr(inDigest, 128),
+	)
+	out := DemandRevisionOutcome{
+		Status:     DemandRevisionStatus(res.Status),
+		CurrentRev: res.CurrentRev,
+		Reason:     ReasonCode(res.Reason),
+	}
+	if !res.Ok {
+		return out, contractErr(res.ErrCode, res.Msg)
+	}
+	return out, nil
 }
 
 // ContentionPolicy freezes the v1 progress-based contention arbitration
@@ -197,67 +170,59 @@ func DefaultContentionPolicy() ContentionPolicy {
 	}
 }
 
-// Validate enforces Revision 5 §1.5 and §5 v1 invariants (no future holding,
-// no reviewer carve-out, no automatic forced preemption).
+// Validate enforces Revision 5 §1.5 and §5 v1 invariants via Fari 5.
 func (p ContentionPolicy) Validate() error {
-	if strings.TrimSpace(p.PolicyVersion) == "" || p.WaitAgingInterval <= 0 || !p.MaxPromotedBand.Valid() {
-		return fmt.Errorf("%w: invalid contention policy configuration", ErrInvalidDecision)
-	}
-	if p.AllowFutureWithholding {
-		return fmt.Errorf("%w: future capacity withholding is forbidden in v1", ErrInvalidDecision)
-	}
-	if p.AllowReviewerCarveOut {
-		return fmt.Errorf("%w: protected reviewer carve-out is forbidden in v1", ErrInvalidDecision)
-	}
-	if p.AllowForcedPreemption {
-		return fmt.Errorf("%w: automatic forceful preemption is not approved in v1", ErrInvalidDecision)
+	res := AppValidateContentionPolicy(
+		contractClampStr(p.PolicyVersion, 128),
+		int64(p.WaitAgingInterval),
+		contractClampStr(string(p.MaxPromotedBand), 32),
+		p.AllowFutureWithholding,
+		p.AllowReviewerCarveOut,
+		p.AllowForcedPreemption,
+	)
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
 
-// EffectiveBand promotes a continuously waiting, runnable request by one
-// priority band per WaitAgingInterval up to MaxPromotedBand. A request blocked
-// on input never ages (Revision 5 §5:283).
+// EffectiveBand promotes a waiting, runnable request via Fari 5.
 func (p ContentionPolicy) EffectiveBand(base PriorityBand, runnableWait time.Duration, inputBlocked bool) (PriorityBand, error) {
-	if err := p.Validate(); err != nil {
-		return "", err
+	res := AppEffectivePriorityBand(
+		contractClampStr(p.PolicyVersion, 128),
+		int64(p.WaitAgingInterval),
+		contractClampStr(string(p.MaxPromotedBand), 32),
+		p.AllowFutureWithholding,
+		p.AllowReviewerCarveOut,
+		p.AllowForcedPreemption,
+		contractClampStr(string(base), 32),
+		int64(runnableWait),
+		inputBlocked,
+	)
+	if !res.Ok {
+		return "", fmt.Errorf("%w: %s", ErrInvalidDecision, res.ErrMsg)
 	}
-	if !base.Valid() {
-		return "", fmt.Errorf("%w: unknown priority band %q", ErrInvalidDecision, base)
-	}
-	if inputBlocked || runnableWait <= 0 {
-		return base, nil
-	}
-	bands := AllPriorityBands()
-	baseRank := base.Rank()
-	maxRank := p.MaxPromotedBand.Rank()
-	if baseRank >= maxRank {
-		return base, nil
-	}
-	steps := int64(runnableWait / p.WaitAgingInterval)
-	if steps <= 0 {
-		return base, nil
-	}
-	maxSteps := int64(maxRank - baseRank)
-	if steps > maxSteps {
-		steps = maxSteps
-	}
-	return bands[baseRank+int(steps)], nil
+	return PriorityBand(res.Band), nil
 }
 
-// ExpansionScore computes the Revision 5 §5:282 ranking metric for extra
-// parallel work: max(cpuUsedFrac, memUsedFrac) / priorityWeight (lowest first).
+// ExpansionScore computes the Revision 5 §5:282 ranking metric via Fari 5.
 func (p ContentionPolicy) ExpansionScore(cpuUsedFrac, memUsedFrac float64, effectiveBand PriorityBand) (float64, error) {
-	w, err := effectiveBand.Weight()
-	if err != nil {
+	if err := validateFiniteFloat("cpuUsedFrac", cpuUsedFrac); err != nil {
 		return 0, err
 	}
-	if cpuUsedFrac < 0 {
-		cpuUsedFrac = 0
+	if err := validateFiniteFloat("memUsedFrac", memUsedFrac); err != nil {
+		return 0, err
 	}
-	if memUsedFrac < 0 {
-		memUsedFrac = 0
+	res := AppExpansionScore(cpuUsedFrac, memUsedFrac, contractClampStr(string(effectiveBand), 32))
+	if !res.Ok {
+		return 0, fmt.Errorf("%w: priority band %q", ErrInvalidDecision, effectiveBand)
 	}
-	dominant := max(cpuUsedFrac, memUsedFrac)
-	return dominant / float64(w), nil
+	return res.Score, nil
+}
+
+func validateFiniteFloat(_ string, v float64) error {
+	if v != v || v > 1.7976931348623157e+308 || v < -1.7976931348623157e+308 {
+		return fmt.Errorf("%w: non-finite fraction", ErrInvalidDecision)
+	}
+	return nil
 }

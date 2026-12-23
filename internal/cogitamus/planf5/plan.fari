@@ -1,0 +1,937 @@
+fari 5
+
+export application cogitamus_plan
+
+profile
+    name "cogitamus_plan_f5"
+    max_loop_steps 4096
+    max_alloc_bytes 2097152
+    max_call_depth 16
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record PlanTaskSpec
+    name: Utf8<0, 64>
+    role: Utf8<0, 32>
+    purpose: Utf8<0, 256>
+    acceptance: Utf8<0, 256>
+    depends_on: Seq<Utf8<0, 64>, 0, 12>
+end
+
+export record CorrNodeIn
+    source: UInt8
+    action: Utf8<0, 32>
+    dep_mask: UInt16
+    has_dup_dep: Bool
+end
+
+export record CorrNodeOut
+    source: UInt8
+    action: Utf8<0, 32>
+    inputs: UInt16
+end
+
+export record CorrEncodeOut
+    ok: Bool
+    veto: Bool
+    base: UInt8
+    count: UInt8
+    nodes: Seq<CorrNodeOut, 0, 12>
+end
+
+export record LessonNodeSpec
+    source: UInt8
+    action_empty: Bool
+    action_allowed: Bool
+    inputs: UInt16
+end
+
+export record Dot3Out
+    aa: Float64
+    bb: Float64
+    ab: Float64
+end
+
+export record FreeformTokensOut
+    nodes: Seq<Int64, 0, 12>
+    arcs: Seq<Int64, 0, 66>
+end
+
+export record MemoriaForecastOut
+    evidence: Int64
+    c0: Int64
+    c1: Int64
+    c2: Int64
+    p0: Float64
+    p1: Float64
+    p2: Float64
+    pred_idx: Int64
+end
+
+pure fn empty_task() -> PlanTaskSpec
+    let empty_deps: Seq<Utf8<0, 64>, 0, 12> = []
+    PlanTaskSpec { name: "", role: "", purpose: "", acceptance: "", depends_on: empty_deps }
+end
+
+pure fn push_u64_12(xs: Seq<Utf8<0, 64>, 0, 12>, v: Utf8<0, 64>) -> Seq<Utf8<0, 64>, 0, 12>
+    let res: Result<Seq<Utf8<0, 64>, 0, 12>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_u256_24(xs: Seq<Utf8<0, 256>, 0, 24>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 24>
+    let res: Result<Seq<Utf8<0, 256>, 0, 24>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_u32_16(xs: Seq<Utf8<0, 32>, 0, 16>, v: Utf8<0, 32>) -> Seq<Utf8<0, 32>, 0, 16>
+    let res: Result<Seq<Utf8<0, 32>, 0, 16>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_task_12(xs: Seq<PlanTaskSpec, 0, 12>, v: PlanTaskSpec) -> Seq<PlanTaskSpec, 0, 12>
+    let res: Result<Seq<PlanTaskSpec, 0, 12>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_corr_12(xs: Seq<CorrNodeOut, 0, 12>, v: CorrNodeOut) -> Seq<CorrNodeOut, 0, 12>
+    let res: Result<Seq<CorrNodeOut, 0, 12>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_u16_12(xs: Seq<UInt16, 0, 12>, v: UInt16) -> Seq<UInt16, 0, 12>
+    let res: Result<Seq<UInt16, 0, 12>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn seq_has_u256_24(xs: Seq<Utf8<0, 256>, 0, 24>, needle: Utf8<0, 256>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 25 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then
+            break found
+        end
+        let item: Utf8<0, 256> = xs.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, item == needle)
+    end
+end
+
+pure fn seq_has_u64_16(xs: Seq<Utf8<0, 64>, 0, 16>, needle: Utf8<0, 64>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 17 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then
+            break found
+        end
+        let item: Utf8<0, 64> = xs.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, item == needle)
+    end
+end
+
+pure fn seq_has_u32_16(xs: Seq<Utf8<0, 32>, 0, 16>, needle: Utf8<0, 32>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 17 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then
+            break found
+        end
+        let item: Utf8<0, 32> = xs.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, item == needle)
+    end
+end
+
+pure fn concat_u64(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Utf8<0, 64>
+    let res: Result<Utf8<0, 64>, Unit> = a.concat(b)
+    match res
+        Ok(s) -> s
+        Err(_) -> a
+    end
+end
+
+pure fn concat_u4k(a: Utf8<0, 4096>, b: Utf8<0, 4096>) -> Utf8<0, 4096>
+    let res: Result<Utf8<0, 4096>, Unit> = a.concat(b)
+    match res
+        Ok(s) -> s
+        Err(_) -> a
+    end
+end
+
+pure fn idx_prefix(index: Int64) -> Utf8<0, 64>
+    match index
+        1i64 -> "cg_01_"
+        2i64 -> "cg_02_"
+        3i64 -> "cg_03_"
+        4i64 -> "cg_04_"
+        5i64 -> "cg_05_"
+        6i64 -> "cg_06_"
+        7i64 -> "cg_07_"
+        8i64 -> "cg_08_"
+        9i64 -> "cg_09_"
+        10i64 -> "cg_10_"
+        11i64 -> "cg_11_"
+        12i64 -> "cg_12_"
+        _ -> "cg_00_"
+    end
+end
+
+export pure fn format_task_name(index: Int64, role: Utf8<0, 32>) -> Utf8<0, 64>
+    let r64: Utf8<0, 64> = concat_u64("", role)
+    concat_u64(idx_prefix(index), r64)
+end
+
+pure fn lookup_rename(old_names: Seq<Utf8<0, 64>, 0, 12>, new_names: Seq<Utf8<0, 64>, 0, 12>, target: Utf8<0, 64>) -> Utf8<0, 64>
+    let n: Int64 = old_names.len() as Int64
+    let res: (Bool, Utf8<0, 64>) = repeat max_iters 13 with i: Int64 = 0i64, found: Bool = false, mapped: Utf8<0, 64> = target
+        if i >= n || found then
+            break (found, mapped)
+        end
+        let k: Utf8<0, 64> = old_names.get(i as UInt64).unwrap_or("")
+        if k == target then
+            let v: Utf8<0, 64> = new_names.get(i as UInt64).unwrap_or(target)
+            continue(i + 1i64, true, v)
+        end
+        continue(i + 1i64, false, mapped)
+    end
+    res.1
+end
+
+pure fn remap_deps_12(deps: Seq<Utf8<0, 64>, 0, 12>, old_names: Seq<Utf8<0, 64>, 0, 12>, new_names: Seq<Utf8<0, 64>, 0, 12>) -> Seq<Utf8<0, 64>, 0, 12>
+    let n: Int64 = deps.len() as Int64
+    let empty: Seq<Utf8<0, 64>, 0, 12> = []
+    repeat max_iters 13 with i: Int64 = 0i64, out: Seq<Utf8<0, 64>, 0, 12> = empty
+        if i >= n then
+            break out
+        end
+        let d: Utf8<0, 64> = deps.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, push_u64_12(out, lookup_rename(old_names, new_names, d)))
+    end
+end
+
+export pure fn expand_parallel_plan(base: Seq<PlanTaskSpec, 0, 12>, cands: Seq<PlanTaskSpec, 0, 12>, target_parallelism: Int64) -> Seq<PlanTaskSpec, 0, 12>
+    let bn: Int64 = base.len() as Int64
+    if bn < 2i64 || bn >= 12i64 || target_parallelism <= 1i64 then
+        return base
+    end
+    let empty_used: Seq<Utf8<0, 256>, 0, 24> = []
+    let scan: (Int64, Seq<Utf8<0, 256>, 0, 24>) = repeat max_iters 13 with i: Int64 = 0i64, roots: Int64 = 0i64, used: Seq<Utf8<0, 256>, 0, 24> = empty_used
+        if i >= bn then
+            break (roots, used)
+        end
+        let t: PlanTaskSpec = base.get(i as UInt64).unwrap_or(empty_task())
+        let nr: Int64 = if (t.depends_on.len() as Int64) == 0i64 then roots + 1i64 else roots end
+        continue(i + 1i64, nr, push_u256_24(used, t.purpose))
+    end
+    let desired: Int64 = if target_parallelism < 11i64 then target_parallelism else 11i64 end
+    if scan.0 >= desired then
+        return base
+    end
+    let need_roots: Int64 = desired - scan.0
+    let room: Int64 = 12i64 - bn
+    let budget: Int64 = if need_roots < room then need_roots else room end
+    if budget <= 0i64 then
+        return base
+    end
+
+    let cn: Int64 = cands.len() as Int64
+    let empty_tasks: Seq<PlanTaskSpec, 0, 12> = []
+    let picked: Seq<PlanTaskSpec, 0, 12> = repeat max_iters 13 with i: Int64 = 0i64, used: Seq<Utf8<0, 256>, 0, 24> = scan.1, extra: Seq<PlanTaskSpec, 0, 12> = empty_tasks
+        if i >= cn || (extra.len() as Int64) >= budget then
+            break extra
+        end
+        let c: PlanTaskSpec = cands.get(i as UInt64).unwrap_or(empty_task())
+        if seq_has_u256_24(used, c.purpose) then
+            continue(i + 1i64, used, extra)
+        end
+        continue(i + 1i64, push_u256_24(used, c.purpose), push_task_12(extra, c))
+    end
+    let en: Int64 = picked.len() as Int64
+    if en == 0i64 then
+        return base
+    end
+
+    let empty_names: Seq<Utf8<0, 64>, 0, 12> = []
+    let pref_len: Int64 = bn - 1i64
+    let pref_out: (Seq<PlanTaskSpec, 0, 12>, Seq<Utf8<0, 64>, 0, 12>, Seq<Utf8<0, 64>, 0, 12>) = repeat max_iters 13 with i: Int64 = 0i64, comb: Seq<PlanTaskSpec, 0, 12> = empty_tasks, olds: Seq<Utf8<0, 64>, 0, 12> = empty_names, news: Seq<Utf8<0, 64>, 0, 12> = empty_names
+        if i >= pref_len then
+            break (comb, olds, news)
+        end
+        let t: PlanTaskSpec = base.get(i as UInt64).unwrap_or(empty_task())
+        let new_name: Utf8<0, 64> = format_task_name(i + 1i64, t.role)
+        let n_olds: Seq<Utf8<0, 64>, 0, 12> = push_u64_12(olds, t.name)
+        let n_news: Seq<Utf8<0, 64>, 0, 12> = push_u64_12(news, new_name)
+        let nt: PlanTaskSpec = PlanTaskSpec {
+            name: new_name,
+            role: t.role,
+            purpose: t.purpose,
+            acceptance: t.acceptance,
+            depends_on: remap_deps_12(t.depends_on, n_olds, n_news)
+        }
+        continue(i + 1i64, push_task_12(comb, nt), n_olds, n_news)
+    end
+
+    let mid_out: (Seq<PlanTaskSpec, 0, 12>, Seq<Utf8<0, 64>, 0, 12>) = repeat max_iters 13 with i: Int64 = 0i64, comb: Seq<PlanTaskSpec, 0, 12> = pref_out.0, ex_names: Seq<Utf8<0, 64>, 0, 12> = empty_names
+        if i >= en then
+            break (comb, ex_names)
+        end
+        let t: PlanTaskSpec = picked.get(i as UInt64).unwrap_or(empty_task())
+        let idx: Int64 = pref_len + i + 1i64
+        let new_name: Utf8<0, 64> = format_task_name(idx, t.role)
+        let nt: PlanTaskSpec = PlanTaskSpec {
+            name: new_name,
+            role: t.role,
+            purpose: t.purpose,
+            acceptance: t.acceptance,
+            depends_on: empty_names
+        }
+        continue(i + 1i64, push_task_12(comb, nt), push_u64_12(ex_names, new_name))
+    end
+
+    let term: PlanTaskSpec = base.get(pref_len as UInt64).unwrap_or(empty_task())
+    let term_deps0: Seq<Utf8<0, 64>, 0, 12> = remap_deps_12(term.depends_on, pref_out.1, pref_out.2)
+    let term_deps: Seq<Utf8<0, 64>, 0, 12> = repeat max_iters 13 with i: Int64 = 0i64, acc: Seq<Utf8<0, 64>, 0, 12> = term_deps0
+        if i >= en then
+            break acc
+        end
+        let nm: Utf8<0, 64> = mid_out.1.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, push_u64_12(acc, nm))
+    end
+    let term_final: PlanTaskSpec = PlanTaskSpec {
+        name: format_task_name(pref_len + en + 1i64, term.role),
+        role: term.role,
+        purpose: term.purpose,
+        acceptance: term.acceptance,
+        depends_on: term_deps
+    }
+    push_task_12(mid_out.0, term_final)
+end
+
+export pure fn same_inputs_set(a: Seq<Utf8<0, 64>, 0, 16>, b: Seq<Utf8<0, 64>, 0, 16>) -> Bool
+    let an: Int64 = a.len() as Int64
+    let bn: Int64 = b.len() as Int64
+    if an != bn then
+        return false
+    end
+    repeat max_iters 17 with i: Int64 = 0i64, ok: Bool = true
+        if i >= an || !ok then
+            break ok
+        end
+        let d: Utf8<0, 64> = a.get(i as UInt64).unwrap_or("")
+        continue(i + 1i64, ok && seq_has_u64_16(b, d))
+    end
+end
+
+export pure fn allowed_addition_key(key: Utf8<0, 32>, known_action: Bool) -> Bool
+    if key == "" || key == "missing" || key == "clarify" || key == "left" || key == "right" then
+        return false
+    end
+    if known_action then
+        return true
+    end
+    key == "scope" || key == "survey" || key == "design" || key == "diagnose" || key == "repair" || key == "measure" || key == "validate" || key == "compare" || key == "explain" || key == "synthesize"
+end
+
+pure fn utf8_lt_32(a: Utf8<0, 32>, b: Utf8<0, 32>) -> Bool
+    let an: Int64 = a.byte_len() as Int64
+    let bn: Int64 = b.byte_len() as Int64
+    let n: Int64 = if an < bn then an else bn end
+    let cmp: Int64 = repeat max_iters 33 with i: Int64 = 0i64, diff: Int64 = 0i64
+        if i >= n || diff != 0i64 then
+            break diff
+        end
+        let ba: UInt8 = a.byte_at(i as UInt64).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(i as UInt64).unwrap_or(0u8)
+        let nd: Int64 = if ba < bb then -1i64 else if ba > bb then 1i64 else 0i64 end end
+        continue(i + 1i64, nd)
+    end
+    if cmp != 0i64 then
+        return cmp < 0i64
+    end
+    an < bn
+end
+
+export pure fn lesson_node_less(src_a: UInt8, act_a: Utf8<0, 32>, src_b: UInt8, act_b: Utf8<0, 32>) -> Bool
+    if src_a == 0u8 then
+        return src_b == 0u8 && utf8_lt_32(act_a, act_b)
+    end
+    src_b == 0u8 || src_a < src_b
+end
+
+pure fn empty_corr_in() -> CorrNodeIn
+    CorrNodeIn { source: 0u8, action: "", dep_mask: 0u16, has_dup_dep: false }
+end
+
+pure fn set_u16_at12(xs: Seq<UInt16, 0, 12>, idx: Int64, val: UInt16) -> Seq<UInt16, 0, 12>
+    let n: Int64 = xs.len() as Int64
+    let empty: Seq<UInt16, 0, 12> = []
+    repeat max_iters 13 with i: Int64 = 0i64, out: Seq<UInt16, 0, 12> = empty
+        if i >= n then
+            break out
+        end
+        let cur: UInt16 = xs.get(i as UInt64).unwrap_or(0u16)
+        let nv: UInt16 = if i == idx then val else cur end
+        continue(i + 1i64, push_u16_12(out, nv))
+    end
+end
+
+export pure fn encode_correction_topo(base_count: Int64, base_inputs: Seq<UInt16, 0, 12>, nodes: Seq<CorrNodeIn, 0, 12>) -> CorrEncodeOut
+    let empty_out: Seq<CorrNodeOut, 0, 12> = []
+    let n: Int64 = nodes.len() as Int64
+    if base_count < 2i64 || base_count > 12i64 || n < 2i64 || n > 12i64 then
+        return CorrEncodeOut { ok: false, veto: false, base: 0u8, count: 0u8, nodes: empty_out }
+    end
+    let init_assigned: Seq<UInt16, 0, 12> = repeat max_iters 13 with i: Int64 = 0i64, acc: Seq<UInt16, 0, 12> = []
+        if i >= n then
+            break acc
+        end
+        continue(i + 1i64, push_u16_12(acc, 0u16))
+    end
+    let init_changed: Bool = n != base_count
+    let res: (Bool, Bool, Int64, Seq<CorrNodeOut, 0, 12>) = repeat max_iters 13 with step: Int64 = 0i64, assigned: Seq<UInt16, 0, 12> = init_assigned, out_nodes: Seq<CorrNodeOut, 0, 12> = empty_out, changed: Bool = init_changed, failed: Bool = false
+        if step >= n || failed then
+            break (!failed, changed, step, out_nodes)
+        end
+        let pick: (Int64, UInt8, Utf8<0, 32>, UInt16, Bool) = repeat max_iters 13 with i: Int64 = 0i64, chosen: Int64 = -1i64, c_src: UInt8 = 0u8, c_act: Utf8<0, 32> = "", c_in: UInt16 = 0u16, bad_dup: Bool = false
+            if i >= n || bad_dup then
+                break (chosen, c_src, c_act, c_in, bad_dup)
+            end
+            let a_bit: UInt16 = assigned.get(i as UInt64).unwrap_or(0u16)
+            if a_bit != 0u16 then
+                continue(i + 1i64, chosen, c_src, c_act, c_in, false)
+            end
+            let nd: CorrNodeIn = nodes.get(i as UInt64).unwrap_or(empty_corr_in())
+            let dep_eval: (Bool, UInt16) = repeat max_iters 13 with k: Int64 = 0i64, ready: Bool = true, in_mask: UInt16 = 0u16
+                if k >= n || !ready then
+                    break (ready, in_mask)
+                end
+                let k_bit: UInt16 = (1u16) << (k as UInt64)
+                if (nd.dep_mask & k_bit) == 0u16 then
+                    continue(k + 1i64, ready, in_mask)
+                end
+                let remapped: UInt16 = assigned.get(k as UInt64).unwrap_or(0u16)
+                if remapped == 0u16 then
+                    continue(k + 1i64, false, in_mask)
+                end
+                continue(k + 1i64, true, in_mask | remapped)
+            end
+            if dep_eval.0 && nd.has_dup_dep then
+                continue(i + 1i64, chosen, c_src, c_act, c_in, true)
+            end
+            let better: Bool = dep_eval.0 && (chosen < 0i64 || lesson_node_less(nd.source, nd.action, c_src, c_act))
+            if better then
+                let cur_i: Int64 = i
+                continue(i + 1i64, cur_i, nd.source, nd.action, dep_eval.1, false)
+            end
+            continue(i + 1i64, chosen, c_src, c_act, c_in, false)
+        end
+        if pick.4 || pick.0 < 0i64 then
+            continue(step + 1i64, assigned, out_nodes, changed, true)
+        end
+        let b_in: UInt16 = base_inputs.get(step as UInt64).unwrap_or(0u16)
+        let n_changed: Bool = changed || ((pick.1 as Int64) != (step + 1i64)) || (b_in != pick.3)
+        let out_nd: CorrNodeOut = CorrNodeOut { source: pick.1, action: pick.2, inputs: pick.3 }
+        let out_bit: UInt16 = (1u16) << (step as UInt64)
+        continue(step + 1i64, set_u16_at12(assigned, pick.0, out_bit), push_corr_12(out_nodes, out_nd), n_changed, false)
+    end
+    if !res.0 then
+        return CorrEncodeOut { ok: false, veto: false, base: 0u8, count: 0u8, nodes: empty_out }
+    end
+    if !res.1 then
+        return CorrEncodeOut { ok: true, veto: true, base: base_count as UInt8, count: 0u8, nodes: empty_out }
+    end
+    let cnt: Int64 = res.2
+    let all_mask: UInt16 = ((1u16) << (cnt as UInt64)) - 1u16
+    let used_in: UInt16 = repeat max_iters 13 with i: Int64 = 0i64, acc: UInt16 = 0u16
+        if i >= cnt then
+            break acc
+        end
+        let nd: CorrNodeOut = res.3.get(i as UInt64).unwrap_or(CorrNodeOut { source: 0u8, action: "", inputs: 0u16 })
+        continue(i + 1i64, acc | nd.inputs)
+    end
+    let leaves: UInt16 = all_mask & (~used_in)
+    if leaves > 0u16 && (leaves & (leaves - 1u16)) != 0u16 && cnt < 12i64 then
+        let synth: CorrNodeOut = CorrNodeOut { source: 0u8, action: "synthesize", inputs: leaves }
+        return CorrEncodeOut { ok: true, veto: false, base: base_count as UInt8, count: (cnt + 1i64) as UInt8, nodes: push_corr_12(res.3, synth) }
+    end
+    CorrEncodeOut { ok: true, veto: false, base: base_count as UInt8, count: cnt as UInt8, nodes: res.3 }
+end
+
+export pure fn fill_team_branches(tokens: Seq<Utf8<0, 32>, 0, 16>, team: Int64) -> Seq<Utf8<0, 32>, 0, 16>
+    let defaults: Seq<Utf8<0, 32>, 0, 16> = [".sources", ".options", ".check", ".cost", ".limits", ".impact", ".data", ".interfaces", ".alternative", ".needs", ".compat"]
+    let tn: Int64 = tokens.len() as Int64
+    let empty: Seq<Utf8<0, 32>, 0, 16> = []
+    let p1: Seq<Utf8<0, 32>, 0, 16> = repeat max_iters 17 with i: Int64 = 0i64, acc: Seq<Utf8<0, 32>, 0, 16> = empty
+        if i >= tn || (acc.len() as Int64) >= team then
+            break acc
+        end
+        let tok: Utf8<0, 32> = tokens.get(i as UInt64).unwrap_or("")
+        let ok: Bool = (tok.byte_len() as Int64) > 0i64 && tok.byte_at(0u64).unwrap_or(0u8) == 46u8 && !seq_has_u32_16(acc, tok)
+        let next: Seq<Utf8<0, 32>, 0, 16> = if ok then push_u32_16(acc, tok) else acc end
+        continue(i + 1i64, next)
+    end
+    let p2: Seq<Utf8<0, 32>, 0, 16> = repeat max_iters 12 with i: Int64 = 0i64, acc: Seq<Utf8<0, 32>, 0, 16> = p1
+        if i >= 11i64 || (acc.len() as Int64) >= team then
+            break acc
+        end
+        let tok: Utf8<0, 32> = defaults.get(i as UInt64).unwrap_or("")
+        let next: Seq<Utf8<0, 32>, 0, 16> = if !seq_has_u32_16(acc, tok) then push_u32_16(acc, tok) else acc end
+        continue(i + 1i64, next)
+    end
+    push_u32_16(p2, "+brief")
+end
+
+export pure fn resolve_graph_subject(key: Utf8<0, 32>, topic: Utf8<0, 4096>, pair: Seq<Utf8<0, 512>, 0, 2>, facets: Seq<Utf8<0, 512>, 0, 16>) -> Utf8<0, 4096>
+    if (pair.len() as Int64) == 2i64 && (key == "left" || key == "right") then
+        let idx: Int64 = if key == "right" then 1i64 else 0i64 end
+        let item: Utf8<0, 4096> = concat_u4k("", pair.get(idx as UInt64).unwrap_or(""))
+        return concat_u4k(concat_u4k(item, " — "), topic)
+    end
+    if (facets.len() as Int64) >= 3i64 then
+        let fidx: Int64 = if key == "normal" then 0i64 else if key == "fault" then 1i64 else if key == "retry" then 2i64 else -1i64 end end end
+        if fidx >= 0i64 then
+            let item: Utf8<0, 4096> = concat_u4k("", facets.get(fidx as UInt64).unwrap_or(""))
+            return concat_u4k(concat_u4k(item, " — "), topic)
+        end
+    end
+    topic
+end
+
+export pure fn consult_op_slot(op: UInt16) -> Int64
+    match op
+        5u16 -> 1i64
+        6u16 -> 2i64
+        7u16 -> 3i64
+        8u16 -> 4i64
+        9u16 -> 5i64
+        10u16 -> 6i64
+        11u16 -> 7i64
+        12u16 -> 8i64
+        13u16 -> 9i64
+        14u16 -> 10i64
+        15u16 -> 11i64
+        _ -> 0i64
+    end
+end
+
+export pure fn valid_consult_request(reader: Int64, n_tokens: Int64, op: UInt16) -> Bool
+    n_tokens > 0i64 && op >= 1u16 && op <= 15u16 && reader >= 0i64 && reader <= 3i64
+end
+
+export pure fn valid_controller_query(reader: Int64, op: UInt16, n_tokens: Int64, x: UInt16, y: UInt16) -> Bool
+    reader == 0i64 && (op == 1u16 || op == 2u16) && n_tokens == 3i64 && x >= 1u16 && x <= 7u16 && y >= 1u16 && y <= 7u16
+end
+
+export pure fn valid_controller_reply(op: UInt16, reply: Seq<UInt16, 0, 8>) -> Bool
+    (reply.len() as Int64) == 3i64 && reply.get(0u64).unwrap_or(0u16) == op && reply.get(1u64).unwrap_or(9u16) <= 2u16
+end
+
+export pure fn consult_op_slot_i64(op_i: Int64) -> Int64
+    if op_i < 0i64 || op_i > 20i64 then
+        return 0i64
+    end
+    consult_op_slot(op_i as UInt16)
+end
+
+export pure fn consult_slot_in_bounds(op_i: Int64) -> Bool
+    let s: Int64 = consult_op_slot_i64(op_i)
+    s >= 0i64 && s <= 11i64
+end
+
+export pure fn team_fill_len(team: Int64) -> Int64
+    let base: Seq<Utf8<0, 32>, 0, 16> = [".scope", "+synthesize"]
+    fill_team_branches(base, team).len() as Int64
+end
+
+export pure fn is_lower_hex_64(s: Utf8<0, 128>) -> Bool
+    if (s.byte_len() as Int64) != 64i64 then
+        return false
+    end
+    repeat max_iters 65 with i: Int64 = 0i64, ok: Bool = true
+        if i >= 64i64 || !ok then
+            break ok
+        end
+        let b: UInt8 = s.byte_at(i as UInt64).unwrap_or(0u8)
+        let valid: Bool = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+        continue(i + 1i64, ok && valid)
+    end
+end
+
+export pure fn validate_graph_lesson_struct(id: Utf8<0, 128>, ctx: Utf8<0, 128>, ex: Utf8<0, 128>, base: UInt8, count: UInt8, veto: Bool, nodes: Seq<LessonNodeSpec, 0, 12>) -> Bool
+    let base_i: Int64 = base as Int64
+    let count_i: Int64 = count as Int64
+    if !is_lower_hex_64(id) || !is_lower_hex_64(ctx) || !is_lower_hex_64(ex) || base_i < 2i64 || base_i > 12i64 then
+        return false
+    end
+    if veto then
+        if count_i != 0i64 then
+            return false
+        end
+        return repeat max_iters 13 with i: Int64 = 0i64, ok: Bool = true
+            if i >= (nodes.len() as Int64) || !ok then
+                break ok
+            end
+            let n: LessonNodeSpec = nodes.get(i as UInt64).unwrap_or(LessonNodeSpec { source: 0u8, action_empty: true, action_allowed: false, inputs: 0u16 })
+            let zero_n: Bool = n.source == 0u8 && n.action_empty && n.inputs == 0u16
+            continue(i + 1i64, ok && zero_n)
+        end
+    end
+    if count_i < base_i || count_i > 12i64 || (nodes.len() as Int64) != 12i64 then
+        return false
+    end
+    let res: (Bool, Int64, Int64) = repeat max_iters 13 with i: Int64 = 0i64, ok: Bool = true, sources: Int64 = 0i64, consumed: Int64 = 0i64
+        if i >= 12i64 || !ok then
+            break (ok, sources, consumed)
+        end
+        let n: LessonNodeSpec = nodes.get(i as UInt64).unwrap_or(LessonNodeSpec { source: 0u8, action_empty: true, action_allowed: false, inputs: 0u16 })
+        if i >= count_i then
+            let zero_n: Bool = n.source == 0u8 && n.action_empty && n.inputs == 0u16
+            continue(i + 1i64, ok && zero_n, sources, consumed)
+        end
+        let in_mask: Int64 = n.inputs as Int64
+        let limit_mask: Int64 = 1i64 << i
+        if in_mask >= limit_mask then
+            continue(i + 1i64, false, sources, consumed)
+        end
+        let next_consumed: Int64 = consumed | in_mask
+        let src_i: Int64 = n.source as Int64
+        if src_i != 0i64 then
+            let src_bit: Int64 = 1i64 << (src_i - 1i64)
+            let src_bad: Bool = !n.action_empty || src_i > base_i || (sources & src_bit) != 0i64
+            continue(i + 1i64, ok && !src_bad, sources | src_bit, next_consumed)
+        end
+        continue(i + 1i64, ok && n.action_allowed, sources, next_consumed)
+    end
+    let want_sources: Int64 = (1i64 << base_i) - 1i64
+    let want_consumed: Int64 = (1i64 << (count_i - 1i64)) - 1i64
+    res.0 && res.1 == want_sources && res.2 == want_consumed
+end
+
+export pure fn classify_plan_connector(sep: Utf8<0, 64>) -> Int64
+    if sep == "then" || sep == "and then" || sep == "next" || sep == "afterwards" || sep == "finally" || sep == "followed by" || sep == "after that" || sep == "subsequently" then
+        return 1i64
+    end
+    if sep == "in parallel" || sep == "and in parallel" || sep == "meanwhile" || sep == "independently" || sep == "and independently" || sep == "while" || sep == "separately" || sep == "in parallel with" || sep == "simultaneously" then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn push_i64_12(xs: Seq<Int64, 0, 12>, v: Int64) -> Seq<Int64, 0, 12>
+    let res: Result<Seq<Int64, 0, 12>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_i64_66(xs: Seq<Int64, 0, 66>, v: Int64) -> Seq<Int64, 0, 66>
+    let res: Result<Seq<Int64, 0, 66>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn inc_count_10(counts: Seq<Int64, 0, 10>, idx: Int64) -> Seq<Int64, 0, 10>
+    let empty: Seq<Int64, 0, 10> = []
+    repeat max_iters 11 with i: Int64 = 0i64, out: Seq<Int64, 0, 10> = empty
+        if i >= 10i64 then
+            break out
+        end
+        let c: Int64 = counts.get(i as UInt64).unwrap_or(0i64)
+        let nc: Int64 = if i == idx then c + 1i64 else c end
+        let r: Result<Seq<Int64, 0, 10>, Unit> = out.append(nc)
+        let next: Seq<Int64, 0, 10> = match r
+            Ok(s) -> s
+            Err(_) -> out
+        end
+        continue(i + 1i64, next)
+    end
+end
+
+export pure fn freeform_graph_connected(n: Int64, role_ids: Seq<UInt8, 0, 12>, in_masks: Seq<UInt16, 0, 12>) -> Bool
+    if n < 2i64 || n > 12i64 then
+        return false
+    end
+    let scan: (Bool, UInt16) = repeat max_iters 13 with i: Int64 = 0i64, ok: Bool = true, used: UInt16 = 0u16
+        if i >= n || !ok then
+            break (ok, used)
+        end
+        let r: Int64 = (role_ids.get(i as UInt64).unwrap_or(99u8)) as Int64
+        let im: UInt16 = in_masks.get(i as UInt64).unwrap_or(0u16)
+        let lim: UInt16 = (1u16) << (i as UInt64)
+        if r >= 10i64 || im >= lim then
+            continue(i + 1i64, false, used)
+        end
+        continue(i + 1i64, true, used | im)
+    end
+    let want: UInt16 = ((1u16) << ((n - 1i64) as UInt64)) - 1u16
+    scan.0 && scan.1 == want
+end
+
+export pure fn freeform_graph_tokens(n: Int64, role_ids: Seq<UInt8, 0, 12>, in_masks: Seq<UInt16, 0, 12>) -> FreeformTokensOut
+    let init_counts: Seq<Int64, 0, 10> = [0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64]
+    let empty_nodes: Seq<Int64, 0, 12> = []
+    let empty_arcs: Seq<Int64, 0, 66> = []
+    let st: (Seq<Int64, 0, 12>, Seq<Int64, 0, 66>) = repeat max_iters 13 with i: Int64 = 0i64, counts: Seq<Int64, 0, 10> = init_counts, nodes: Seq<Int64, 0, 12> = empty_nodes, arcs: Seq<Int64, 0, 66> = empty_arcs
+        if i >= n then
+            break (nodes, arcs)
+        end
+        let k: Int64 = (role_ids.get(i as UInt64).unwrap_or(0u8)) as Int64
+        let c: Int64 = counts.get(k as UInt64).unwrap_or(0i64)
+        let nid: Int64 = k * 12i64 + c
+        let next_nodes: Seq<Int64, 0, 12> = push_i64_12(nodes, nid)
+        let im: UInt16 = in_masks.get(i as UInt64).unwrap_or(0u16)
+        let next_arcs: Seq<Int64, 0, 66> = repeat max_iters 13 with j: Int64 = 0i64, acc: Seq<Int64, 0, 66> = arcs
+            if j >= i then
+                break acc
+            end
+            let bit: UInt16 = (1u16) << (j as UInt64)
+            if (im & bit) != 0u16 then
+                let src_id: Int64 = next_nodes.get(j as UInt64).unwrap_or(0i64)
+                continue(j + 1i64, push_i64_66(acc, src_id * 120i64 + nid))
+            end
+            continue(j + 1i64, acc)
+        end
+        continue(i + 1i64, inc_count_10(counts, k), next_nodes, next_arcs)
+    end
+    FreeformTokensOut { nodes: st.0, arcs: st.1 }
+end
+
+export pure fn freeform_support_weight(tier: Int64) -> Float64
+    match tier
+        1i64 -> 0.03
+        2i64 -> 0.9
+        3i64 -> 0.38
+        4i64 -> 0.25
+        5i64 -> 0.09
+        _ -> 0.09
+    end
+end
+
+export pure fn freeform_prefer_uncertain(n: Int64, roles_a: Seq<UInt8, 0, 12>, roles_b: Seq<UInt8, 0, 12>, supp0: Seq<Float64, 0, 10>) -> Bool
+    let scan: (Bool, Bool) = repeat max_iters 13 with i: Int64 = 0i64, decided: Bool = false, ans: Bool = false
+        if i >= n || decided then
+            break (decided, ans)
+        end
+        let ra: Int64 = (roles_a.get(i as UInt64).unwrap_or(0u8)) as Int64
+        let rb: Int64 = (roles_b.get(i as UInt64).unwrap_or(0u8)) as Int64
+        if ra != rb then
+            let sa: Float64 = supp0.get(ra as UInt64).unwrap_or(0.0)
+            let sb: Float64 = supp0.get(rb as UInt64).unwrap_or(0.0)
+            continue(i + 1i64, true, sa < sb)
+        end
+        continue(i + 1i64, false, false)
+    end
+    scan.1
+end
+
+export pure fn freeform_cosine_dots(a: Seq<Float64, 0, 16>, b: Seq<Float64, 0, 16>) -> Dot3Out
+    let n: Int64 = a.len() as Int64
+    let sums: (Float64, Float64, Float64) = repeat max_iters 17 with i: Int64 = 0i64, aa: Float64 = 0.0, bb: Float64 = 0.0, ab: Float64 = 0.0
+        if i >= n then
+            break (aa, bb, ab)
+        end
+        let xa: Float64 = a.get(i as UInt64).unwrap_or(0.0)
+        let xb: Float64 = b.get(i as UInt64).unwrap_or(0.0)
+        continue(i + 1i64, aa + xa * xa, bb + xb * xb, ab + xa * xb)
+    end
+    Dot3Out { aa: sums.0, bb: sums.1, ab: sums.2 }
+end
+
+export pure fn freeform_kernel_score(intent: Float64, role_cos: Float64, lex: Float64) -> Float64
+    0.18 + 0.52 * intent + 0.15 * intent * intent + 0.13 * role_cos + 0.16 * lex
+end
+
+export pure fn freeform_lex_stop(v: Utf8<0, 128>) -> Bool
+    if (v.byte_len() as Int64) < 4i64 then
+        return true
+    end
+    v == "your" || v == "their" || v == "those" || v == "with" || v == "they" || v == "have" || v == "that" || v == "this" || v == "from" || v == "about" || v == "when" || v == "could" || v == "would" || v == "please" || v == "what" || v == "just" || v == "these" || v == "into" || v == "want" || v == "need" || v == "like" || v == "some" || v == "been" || v == "here"
+end
+
+export pure fn cost_nb_label_index(label: Utf8<0, 32>) -> Int64
+    if label == "trivial" then
+        return 0i64
+    end
+    if label == "standard" then
+        return 1i64
+    end
+    if label == "complex" then
+        return 2i64
+    end
+    if label == "critical" then
+        return 3i64
+    end
+    -1i64
+end
+
+export pure fn cost_nb_stop_word(w: Utf8<0, 64>) -> Bool
+    w == "in" || w == "of" || w == "and" || w == "for" || w == "to" || w == "under" || w == "during" || w == "with" || w == "between"
+end
+
+export pure fn validate_cost_nb_ids(ids: Seq<UInt16, 0, 80>, vocab_size: Int64) -> Int64
+    let n: Int64 = ids.len() as Int64
+    if n < 2i64 || n > 80i64 then
+        return 1i64
+    end
+    let ok: Bool = repeat max_iters 81 with i: Int64 = 0i64, good: Bool = true, prev: Int64 = 0i64
+        if i >= n || !good then
+            break good
+        end
+        let id: Int64 = (ids.get(i as UInt64).unwrap_or(0u16)) as Int64
+        let valid: Bool = id > 0i64 && id <= vocab_size && (i == 0i64 || prev < id)
+        continue(i + 1i64, good && valid, id)
+    end
+    if !ok then
+        return 2i64
+    end
+    0i64
+end
+
+export pure fn best_of_4_scores(s0: Float64, s1: Float64, s2: Float64, s3: Float64) -> Int64
+    let b1: Int64 = if s1 > s0 then 1i64 else 0i64 end
+    let v1: Float64 = if s1 > s0 then s1 else s0 end
+    let b2: Int64 = if s2 > v1 then 2i64 else b1 end
+    let v2: Float64 = if s2 > v1 then s2 else v1 end
+    if s3 > v2 then 3i64 else b2 end
+end
+
+export pure fn valid_cost_or_start_reply(op: UInt16, reply: Seq<UInt16, 0, 8>) -> Bool
+    (reply.len() as Int64) == 3i64 && reply.get(0u64).unwrap_or(0u16) == op && reply.get(1u64).unwrap_or(9u16) <= 3u16
+end
+
+export pure fn valid_identifier_slug(s: Utf8<0, 128>) -> Bool
+    let n: Int64 = s.byte_len() as Int64
+    if n < 1i64 || n > 96i64 || s.contains("..") then
+        return false
+    end
+    let b0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+    let first_ok: Bool = (b0 >= 97u8 && b0 <= 122u8) || (b0 >= 65u8 && b0 <= 90u8) || (b0 >= 48u8 && b0 <= 57u8)
+    if !first_ok then
+        return false
+    end
+    repeat max_iters 97 with i: Int64 = 1i64, ok: Bool = true
+        if i >= n || !ok then
+            break ok
+        end
+        let b: UInt8 = s.byte_at(i as UInt64).unwrap_or(0u8)
+        let good: Bool = (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8) || (b >= 48u8 && b <= 57u8) || b == 46u8 || b == 95u8 || b == 45u8
+        continue(i + 1i64, ok && good)
+    end
+end
+
+export pure fn validate_overlay_bundle_schema(schema_ver: Utf8<0, 64>, bundle_ver: Utf8<0, 128>, key_id: Utf8<0, 128>, source: Utf8<0, 64>, created_at: Int64, expires_at: Int64) -> Int64
+    if schema_ver != "nectere/cogito-overlay/v1" then
+        return 1i64
+    end
+    if !valid_identifier_slug(bundle_ver) then
+        return 2i64
+    end
+    if key_id != "" && !valid_identifier_slug(key_id) then
+        return 3i64
+    end
+    if source == "signed-local-overlay" then
+        if !valid_identifier_slug(key_id) then
+            return 4i64
+        end
+    else
+        if source != "pinned-local-overlay" then
+            return 5i64
+        end
+    end
+    if created_at <= 0i64 then
+        return 6i64
+    end
+    if expires_at < 0i64 || (expires_at > 0i64 && expires_at < created_at) then
+        return 7i64
+    end
+    0i64
+end
+
+export pure fn valid_memoria_room_name(room: Utf8<0, 128>) -> Bool
+    let n: Int64 = room.byte_len() as Int64
+    if n < 1i64 || n > 63i64 then
+        return false
+    end
+    let b0: UInt8 = room.byte_at(0u64).unwrap_or(0u8)
+    let first_ok: Bool = (b0 >= 97u8 && b0 <= 122u8) || (b0 >= 48u8 && b0 <= 57u8)
+    if !first_ok then
+        return false
+    end
+    repeat max_iters 64 with i: Int64 = 1i64, ok: Bool = true
+        if i >= n || !ok then
+            break ok
+        end
+        let b: UInt8 = room.byte_at(i as UInt64).unwrap_or(0u8)
+        let good: Bool = (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8) || b == 95u8 || b == 45u8
+        continue(i + 1i64, ok && good)
+    end
+end
+
+export pure fn validate_memoria_counts(writers: Int64, counts: Seq<Int64, 0, 32>) -> Int64
+    if writers < 1i64 || writers > 1000000i64 || (counts.len() as Int64) != 27i64 then
+        return 1i64
+    end
+    let res: (Bool, Int64) = repeat max_iters 28 with i: Int64 = 0i64, ok: Bool = true, total: Int64 = 0i64
+        if i >= 27i64 || !ok then
+            break (ok, total)
+        end
+        let c: Int64 = counts.get(i as UInt64).unwrap_or(-1i64)
+        if c < 0i64 || c > 12000000i64 then
+            continue(i + 1i64, false, total)
+        end
+        continue(i + 1i64, true, total + c)
+    end
+    if !res.0 then
+        return 2i64
+    end
+    if res.1 != 12i64 * writers then
+        return 3i64
+    end
+    0i64
+end
+
+export pure fn memoria_query_forecast(counts: Seq<Int64, 0, 27>, a: Int64, b: Int64) -> MemoriaForecastOut
+    let idx: Int64 = 3i64 * (3i64 * a + b)
+    let c0: Int64 = counts.get(idx as UInt64).unwrap_or(0i64)
+    let c1: Int64 = counts.get((idx + 1i64) as UInt64).unwrap_or(0i64)
+    let c2: Int64 = counts.get((idx + 2i64) as UInt64).unwrap_or(0i64)
+    let ev: Int64 = c0 + c1 + c2
+    let denom: Float64 = (ev + 3i64) as Float64
+    let pred: Int64 = if c0 > c1 && c0 > c2 then
+        0i64
+    else
+        if c1 > c0 && c1 > c2 then
+            1i64
+        else
+            if c2 > c0 && c2 > c1 then 2i64 else -1i64 end
+        end
+    end
+    MemoriaForecastOut {
+        evidence: ev,
+        c0: c0,
+        c1: c1,
+        c2: c2,
+        p0: ((c0 + 1i64) as Float64) / denom,
+        p1: ((c1 + 1i64) as Float64) / denom,
+        p2: ((c2 + 1i64) as Float64) / denom,
+        pred_idx: pred
+    }
+end

@@ -450,54 +450,74 @@ func (m *MemoryInventory) PruneExpired(now time.Time) (*MemoryInventory, []strin
 // irrecoverable blocks, protected post-restore windows, and sources locked against
 // eviction due to repeated misses.
 func (m *MemoryInventory) DemoteGroup(blockIDs []string, targetTier Tier, currentTurn uint64) (*MemoryInventory, error) {
-	if len(blockIDs) == 0 {
-		return nil, fmt.Errorf("%w: demote requires at least one block_id", ErrInvalidRecord)
-	}
-	if !targetTier.Valid() || targetTier == TierL0 || targetTier == TierL4 {
-		return nil, fmt.Errorf("%w: demote target tier must be L1, L2, or L3 (L4 requires explicit approval)", ErrPolicyDenied)
-	}
 	wantSet := make(map[string]struct{}, len(blockIDs))
-	groupsToCheck := make(map[string]struct{})
+	groupSeen := make(map[string]struct{})
+	fBlocks := make([]F5DemoteBlockIn, 0, len(blockIDs))
+	fGroups := make([]F5DemoteGroupIn, 0)
+	withinBounds := len(blockIDs) <= 512
 	for _, id := range blockIDs {
 		rec, ok := m.records[id]
-		if !ok {
-			return nil, fmt.Errorf("%w: unknown block %s", ErrInvalidRecord, id)
+		if ok {
+			wantSet[id] = struct{}{}
+			if rec.Meta.ProtocolGroupID != "" {
+				if _, dup := groupSeen[rec.Meta.ProtocolGroupID]; !dup {
+					groupSeen[rec.Meta.ProtocolGroupID] = struct{}{}
+					grp, reg := m.groups[rec.Meta.ProtocolGroupID]
+					if len(fGroups) >= 256 || len(grp.BlockIDs) > 64 {
+						withinBounds = false
+					} else {
+						mems := make([]string, len(grp.BlockIDs))
+						for i, mid := range grp.BlockIDs {
+							mems[i] = fariUtf8(mid, 128)
+						}
+						fGroups = append(fGroups, F5DemoteGroupIn{
+							GroupId: fariUtf8(rec.Meta.ProtocolGroupID, 128), Registered: reg, AtomicComplete: reg && grp.IsAtomicComplete(), MemberBlockIds: mems,
+						})
+					}
+				}
+			}
 		}
-		if rec.Meta.Tier == TierL0 || rec.Meta.Liveness == LivenessPinned || len(rec.Meta.PinReasons) > 0 {
-			return nil, fmt.Errorf("%w: block %s is L0 pinned", ErrPolicyDenied, id)
-		}
-		if targetTier.Rank() <= rec.Meta.Tier.Rank() {
-			return nil, fmt.Errorf("%w: target tier %s is not colder than %s", ErrPolicyDenied, targetTier, rec.Meta.Tier)
-		}
-		if !rec.Meta.RestoreAvailable {
-			return nil, fmt.Errorf("%w: block %s lacks verified restore availability", ErrPolicyDenied, id)
-		}
-		if m.evictionBlocked[rec.SourceKey] {
-			return nil, fmt.Errorf("%w: eviction disabled for source %s after repeated misses", ErrPolicyDenied, rec.SourceKey)
-		}
-		if rec.ProtectUntilTurn > 0 && currentTurn <= rec.ProtectUntilTurn {
-			return nil, fmt.Errorf("%w: restored block %s protected until turn %d", ErrPolicyDenied, id, rec.ProtectUntilTurn)
-		}
-		wantSet[id] = struct{}{}
-		if rec.Meta.ProtocolGroupID != "" {
-			groupsToCheck[rec.Meta.ProtocolGroupID] = struct{}{}
+		if withinBounds {
+			fBlocks = append(fBlocks, F5DemoteBlockIn{
+				BlockId: fariUtf8(id, 128), Exists: ok, Tier: fariUtf8(string(rec.Meta.Tier), 16),
+				Liveness: fariUtf8(string(rec.Meta.Liveness), 32), HasPins: len(rec.Meta.PinReasons) > 0,
+				RestoreAvailable: rec.Meta.RestoreAvailable, EvictionBlocked: m.evictionBlocked[rec.SourceKey],
+				SourceKey: fariUtf8(rec.SourceKey, 128), ProtectUntilTurn: rec.ProtectUntilTurn, ProtocolGroupId: fariUtf8(rec.Meta.ProtocolGroupID, 128),
+			})
 		}
 	}
-	for gid := range groupsToCheck {
-		grp, ok := m.groups[gid]
-		if !ok {
-			return nil, fmt.Errorf("%w: unregistered protocol group %s cannot be split", ErrPolicyDenied, gid)
+	if withinBounds {
+		chk, err := TryF5ValidateDemoteGroup(fariUtf8(string(targetTier), 16), currentTurn, fBlocks, fGroups)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 		}
-		if !grp.IsAtomicComplete() {
-			return nil, fmt.Errorf("%w: incomplete/pending protocol group %s cannot be demoted", ErrPolicyDenied, gid)
+		if !chk.Ok {
+			return nil, ceF5Err(chk.ErrKind, fmt.Sprintf("demote rejected (%d): %s", chk.ValA, chk.Message))
 		}
-		for _, memberID := range grp.BlockIDs {
-			if _, included := wantSet[memberID]; !included {
-				return nil, fmt.Errorf("%w: partial demote would split protocol group %s (missing %s)", ErrPolicyDenied, gid, memberID)
+	} else {
+		if !targetTier.Valid() || targetTier == TierL0 || targetTier == TierL4 {
+			return nil, ceF5Err("policy", "invalid demote target tier")
+		}
+		for _, id := range blockIDs {
+			rec, ok := m.records[id]
+			if !ok || rec.Meta.Tier == TierL0 || rec.Meta.Liveness == LivenessPinned || len(rec.Meta.PinReasons) > 0 ||
+				targetTier.Rank() <= rec.Meta.Tier.Rank() || !rec.Meta.RestoreAvailable || m.evictionBlocked[rec.SourceKey] ||
+				(rec.ProtectUntilTurn > 0 && currentTurn <= rec.ProtectUntilTurn) {
+				return nil, ceF5Err("policy", "demote invariant failed for "+id)
+			}
+		}
+		for gid := range groupSeen {
+			grp, ok := m.groups[gid]
+			if !ok || !grp.IsAtomicComplete() {
+				return nil, ceF5Err("policy", "invalid protocol group "+gid)
+			}
+			for _, mid := range grp.BlockIDs {
+				if _, ok := wantSet[mid]; !ok {
+					return nil, ceF5Err("policy", "partial demote of group "+gid)
+				}
 			}
 		}
 	}
-
 	next := m.Clone()
 	for id := range wantSet {
 		rec := next.records[id]
@@ -520,143 +540,96 @@ func (m *MemoryInventory) Restore(req RestoreRequest, store BackingStore) (*Memo
 	if err := m.authz.CheckMaterialize(rec.Meta.Scope, req.Authz); err != nil {
 		return m, RestoreResult{}, err
 	}
-	if !rec.Meta.ExpiresAt.IsZero() && !req.Now.Before(rec.Meta.ExpiresAt) {
-		return m, RestoreResult{Missing: true}, fmt.Errorf("%w: block %s expired", ErrAuthorityDenied, req.BlockID)
-	}
+	expired := !rec.Meta.ExpiresAt.IsZero() && !req.Now.Before(rec.Meta.ExpiresAt)
+	lastAt, hasLast := m.lastRestoreAt[rec.SourceKey]
+	inCooldown := hasLast && !req.Now.IsZero() && req.Now.Sub(lastAt) < m.cfg.RestoreCooldown
 	targetVer := req.ExpectedSourceVersion
 	if targetVer == 0 {
 		targetVer = rec.Meta.SourceVersion
 	}
-	if targetVer != rec.Meta.SourceVersion {
-		return m, RestoreResult{Missing: true}, fmt.Errorf("%w: requested version %d != block %s version %d",
-			ErrInvalidRecord, targetVer, req.BlockID, rec.Meta.SourceVersion)
+	var payload []byte
+	var found bool
+	if !expired && targetVer == rec.Meta.SourceVersion && !inCooldown && rec.RestoreCount < m.cfg.MaxRestoreRetries && rec.Meta.RestoreAvailable && store != nil {
+		var err error
+		payload, found, err = store.FetchExact(rec.Meta.Scope, targetVer)
+		if err != nil {
+			next := m.Clone()
+			upd := next.records[req.BlockID]
+			upd.MissCount++
+			if upd.MissCount >= next.cfg.RepeatedMissThreshold {
+				next.evictionBlocked[upd.SourceKey] = true
+			}
+			next.records[req.BlockID] = upd
+			return next, RestoreResult{}, err
+		}
 	}
-
+	ev, err := TryF5EvaluateRestoreTransition(F5RestoreEvalIn{
+		Expired: expired, ExpectedSourceVersion: req.ExpectedSourceVersion, BlockSourceVersion: rec.Meta.SourceVersion,
+		MissCount: int64(rec.MissCount), RepeatedMissThreshold: int64(m.cfg.RepeatedMissThreshold),
+		EvictionBlocked: m.evictionBlocked[rec.SourceKey], InCooldown: inCooldown,
+		RestoreCount: int64(rec.RestoreCount), MaxRestoreRetries: int64(m.cfg.MaxRestoreRetries),
+		RestoreAvailable: rec.Meta.RestoreAvailable, HasStore: store != nil, Found: found,
+		Historical: rec.Historical, Liveness: fariUtf8(string(rec.Meta.Liveness), 32),
+		LastExplicitUse: rec.Meta.LastExplicitUse, CurrentTurn: req.CurrentTurn,
+		PostRestoreProtect: m.cfg.PostRestoreProtect, OriginalTokens: rec.Meta.OriginalTokens,
+		TokenEstimate: rec.Meta.TokenEstimate, Shortened: rec.Meta.Shortened,
+	})
+	if err != nil {
+		return m, RestoreResult{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	if !ev.MutateInv {
+		return m, RestoreResult{Missing: ev.Missing}, ceF5Err(ev.ErrKind, ev.ErrCode)
+	}
 	next := m.Clone()
 	upd := next.records[req.BlockID]
-	upd.MissCount++
-	if upd.MissCount >= next.cfg.RepeatedMissThreshold {
+	upd.MissCount = int(ev.NextMissCount)
+	if ev.EvictionDisabled {
 		next.evictionBlocked[upd.SourceKey] = true
 	}
-
-	if lastAt, hasLast := next.lastRestoreAt[upd.SourceKey]; hasLast && !req.Now.IsZero() && req.Now.Sub(lastAt) < next.cfg.RestoreCooldown {
+	if !ev.Ok {
 		next.records[req.BlockID] = upd
 		next.revision++
 		return next, RestoreResult{
-			Block:            upd.Meta.Clone(),
-			Trust:            upd.Meta.Trust,
-			Historical:       upd.Historical,
-			CooldownActive:   true,
-			EvictionDisabled: next.evictionBlocked[upd.SourceKey],
-		}, fmt.Errorf("%w: restore cooldown active for source %s", ErrPolicyDenied, upd.SourceKey)
+			Block: upd.Meta.Clone(), Trust: upd.Meta.Trust, Historical: upd.Historical,
+			Missing: ev.Missing, CooldownActive: ev.CooldownActive, EvictionDisabled: ev.EvictionDisabled,
+		}, ceF5Err(ev.ErrKind, ev.ErrCode)
 	}
-	if upd.RestoreCount >= next.cfg.MaxRestoreRetries {
-		next.evictionBlocked[upd.SourceKey] = true
-		next.records[req.BlockID] = upd
-		next.revision++
-		return next, RestoreResult{
-			Block:            upd.Meta.Clone(),
-			Trust:            upd.Meta.Trust,
-			Historical:       upd.Historical,
-			EvictionDisabled: true,
-		}, fmt.Errorf("%w: max restore retries exceeded for block %s", ErrPolicyDenied, req.BlockID)
-	}
-
-	if !upd.Meta.RestoreAvailable || store == nil {
-		next.records[req.BlockID] = upd
-		next.revision++
-		return next, RestoreResult{
-			Block:            upd.Meta.Clone(),
-			Trust:            upd.Meta.Trust,
-			Historical:       upd.Historical,
-			Missing:          true,
-			EvictionDisabled: next.evictionBlocked[upd.SourceKey],
-		}, fmt.Errorf("%w: backing unavailable for block %s", ErrPolicyDenied, req.BlockID)
-	}
-
-	payload, found, err := store.FetchExact(upd.Meta.Scope, targetVer)
-	if err != nil {
-		return next, RestoreResult{}, err
-	}
-	if !found {
-		next.records[req.BlockID] = upd
-		next.revision++
-		return next, RestoreResult{
-			Block:            upd.Meta.Clone(),
-			Trust:            upd.Meta.Trust,
-			Historical:       upd.Historical,
-			Missing:          true,
-			EvictionDisabled: next.evictionBlocked[upd.SourceKey],
-		}, fmt.Errorf("%w: exact version %d missing for block %s", ErrPolicyDenied, targetVer, req.BlockID)
-	}
-
-	upd.RestoreCount++
-	upd.Meta.Tier = TierL1
-	if !upd.Historical && upd.Meta.Liveness != LivenessPinned {
-		upd.Meta.Liveness = LivenessLive
-	}
-	upd.Meta.LastExplicitUse = max(upd.Meta.LastExplicitUse, req.CurrentTurn)
-	upd.ProtectUntilTurn = req.CurrentTurn + next.cfg.PostRestoreProtect
-	if upd.Meta.OriginalTokens > 0 {
-		upd.Meta.TokenEstimate = upd.Meta.OriginalTokens
-		upd.Meta.Shortened = false
-	}
+	upd.RestoreCount = int(ev.NextRestoreCount)
+	upd.Meta.Tier = Tier(ev.NextTier)
+	upd.Meta.Liveness = Liveness(ev.NextLiveness)
+	upd.Meta.LastExplicitUse = ev.NextLastExplicitUse
+	upd.ProtectUntilTurn = ev.NextProtectUntilTurn
+	upd.Meta.TokenEstimate = ev.NextTokenEstimate
+	upd.Meta.Shortened = ev.NextShortened
 	next.records[req.BlockID] = upd
 	if !req.Now.IsZero() {
 		next.lastRestoreAt[upd.SourceKey] = req.Now
 	}
 	next.revision++
-
 	return next, RestoreResult{
-		Block:               upd.Meta.Clone(),
-		Payload:             payload,
-		Trust:               upd.Meta.Trust,
-		ExactVersionMatched: true,
-		Historical:          upd.Historical,
-		EvictionDisabled:    next.evictionBlocked[upd.SourceKey],
-		CostTokens:          upd.Meta.TokenEstimate,
+		Block: upd.Meta.Clone(), Payload: payload, Trust: upd.Meta.Trust, ExactVersionMatched: true,
+		Historical: upd.Historical, EvictionDisabled: ev.EvictionDisabled, CostTokens: upd.Meta.TokenEstimate,
 	}, nil
 }
 
 // PromoteToL4 gates explicit, verified, scoped, expiring lesson promotion into L4.
 // Evicted, unapproved, unverified, held-out, non-expiring, or ZDR/no-store items fail closed.
 func (m *MemoryInventory) PromoteToL4(req L4ApprovalRequest) (*MemoryInventory, L4Lesson, error) {
-	if err := ValidateOpaqueToken("l4.lesson_id", req.LessonID, true); err != nil {
-		return m, L4Lesson{}, err
-	}
-	if err := ValidateOpaqueToken("l4.scope_id", req.ScopeID, true); err != nil {
-		return m, L4Lesson{}, err
-	}
-	if err := ValidateOpaqueToken("l4.block_id", req.BlockID, true); err != nil {
+	if err := validateRequiredOpaqueTokens([]opaqueField{{"l4.lesson_id", req.LessonID}, {"l4.scope_id", req.ScopeID}, {"l4.block_id", req.BlockID}}); err != nil {
 		return m, L4Lesson{}, err
 	}
 	if err := ValidateRedactedText("l4.summary", req.Summary); err != nil {
 		return m, L4Lesson{}, err
 	}
-	if !req.Approved || !req.VerifiedOutcome {
-		return m, L4Lesson{}, fmt.Errorf("%w: L4 promotion requires explicit approval and verified outcome", ErrAuthorityDenied)
+	chk, err := TryF5CheckPromoteToL4(req.Approved, req.VerifiedOutcome, req.NotHeldOutEval, req.ZeroRetention, req.NoStore,
+		fariUtf8(string(req.Trust), 32), req.Now.IsZero(), req.ExpiresAt.IsZero(), req.ExpiresAt.After(req.Now))
+	if err != nil {
+		return m, L4Lesson{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if !req.NotHeldOutEval {
-		return m, L4Lesson{}, fmt.Errorf("%w: cannot mix held-out evaluation data into L4 lessons", ErrPolicyDenied)
+	if !chk.Ok {
+		return m, L4Lesson{}, ceF5Err(chk.ErrKind, chk.Message)
 	}
-	if req.ZeroRetention || req.NoStore {
-		return m, L4Lesson{}, fmt.Errorf("%w: zero-retention/no-store forbids L4 persistence", ErrPolicyDenied)
-	}
-	if req.Trust != TrustAuthoritative && req.Trust != TrustVerified {
-		return m, L4Lesson{}, fmt.Errorf("%w: L4 requires authoritative or verified trust, got %q", ErrAuthorityDenied, req.Trust)
-	}
-	if req.Now.IsZero() || req.ExpiresAt.IsZero() || !req.ExpiresAt.After(req.Now) {
-		return m, L4Lesson{}, fmt.Errorf("%w: L4 lesson requires positive future expiry", ErrInvalidRecord)
-	}
-	lesson := L4Lesson{
-		LessonID:   req.LessonID,
-		ScopeID:    req.ScopeID,
-		BlockID:    req.BlockID,
-		Trust:      req.Trust,
-		Summary:    req.Summary,
-		ApprovedAt: req.Now,
-		ExpiresAt:  req.ExpiresAt,
-	}
+	lesson := L4Lesson{LessonID: req.LessonID, ScopeID: req.ScopeID, BlockID: req.BlockID, Trust: req.Trust, Summary: req.Summary, ApprovedAt: req.Now, ExpiresAt: req.ExpiresAt}
 	next := m.Clone()
 	next.l4Lessons[lesson.LessonID] = lesson
 	next.revision++

@@ -206,14 +206,11 @@ type CompactExperimentReport struct {
 
 // NormalizeMeteringClass canonicalizes wtu | call | unknown.
 func NormalizeMeteringClass(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case MeteringClassWTU:
-		return MeteringClassWTU
-	case MeteringClassCall:
-		return MeteringClassCall
-	default:
+	v, err := TryF5NormalizeMeteringClass(decFariNorm(raw, 32))
+	if err != nil {
 		return MeteringClassUnknown
 	}
+	return v
 }
 
 func (s *Store) ensureCompactSchema(ctx context.Context) error {
@@ -394,54 +391,68 @@ func summarizeCompactArm(arm string, trials []CompactTrial) CompactArmStats {
 		st.VerdictReason = "no trials"
 		return st
 	}
-	var sumPeak, sumCache, sumReads, sumOver float64
-	for _, tr := range trials {
-		if tr.Accepted {
-			st.AcceptedCount++
-		}
-		if tr.Gen1Accepted {
-			st.Gen1AcceptedCount++
-		}
-		st.TotalEvals += tr.EvalCount
+	toF5 := func(tr CompactTrial) F5CompactTrialIn {
+		var sw, pk, sk int64
 		for _, ev := range tr.Events {
 			if ev.TriggerPoint == "model_switch" && ev.Applied {
-				st.TotalSwitchCompacts++
+				sw++
 			}
 			if ev.WouldKeep {
-				st.TotalPredictedKeeps++
+				pk++
 			}
 			if ev.LocalKeep {
-				st.TotalSkippedDecisionCalls++
+				sk++
 			}
 		}
-		st.TotalShadowCompacts += tr.ShadowCompactCount
-		st.TotalShadowRotates += tr.ShadowRotateCount
-		st.TotalAppliedCompacts += tr.AppliedCompactCount
-		st.TotalBaselineCompacts += tr.BaselineCompactCount
-		sumPeak += float64(tr.PeakCtxTokens)
-		// A remote aggregate without token splits is unpriced. Counting
-		// it as a free trial biases both cost and cache-read comparisons.
-		if tr.CostEstimateUSD > 0 {
-			st.CostValidCount++
-			st.TotalCostUSD += tr.CostEstimateUSD
-			sumCache += float64(tr.CacheReadTokens)
+		return F5CompactTrialIn{
+			Accepted: tr.Accepted, Gen1Accepted: tr.Gen1Accepted, EvalCount: int64(tr.EvalCount),
+			SwitchCompacts: sw, PredictedKeeps: pk, SkippedDecisionCalls: sk,
+			ShadowCompactCount: int64(tr.ShadowCompactCount), ShadowRotateCount: int64(tr.ShadowRotateCount),
+			AppliedCompactCount: int64(tr.AppliedCompactCount), BaselineCompactCount: int64(tr.BaselineCompactCount),
+			PeakCtxTokens: tr.PeakCtxTokens, CostEstimateUsd: tr.CostEstimateUSD, CacheReadTokens: tr.CacheReadTokens,
+			ReadSteps: int64(tr.ReadSteps), CounterfactualSavedUsd: tr.CounterfactualSavedUSD,
+			CounterfactualSavedTokens: tr.CounterfactualSavedTokens, InterruptOverheadMs: tr.InterruptOverheadMs,
 		}
-		sumReads += float64(tr.ReadSteps)
-		st.TotalCounterfactualSavedUSD += tr.CounterfactualSavedUSD
-		st.TotalCounterfactualSavedTokens += tr.CounterfactualSavedTokens
-		sumOver += float64(tr.InterruptOverheadMs)
 	}
-	fn := float64(st.N)
-	st.AcceptRatePct = 100.0 * float64(st.AcceptedCount) / fn
-	st.Gen1AcceptRatePct = 100.0 * float64(st.Gen1AcceptedCount) / fn
-	st.MeanPeakCtxTokens = sumPeak / fn
-	if st.CostValidCount > 0 {
-		st.MeanCacheReadTokens = sumCache / float64(st.CostValidCount)
-		st.MeanCostUSD = st.TotalCostUSD / float64(st.CostValidCount)
+	var o F5CompactArmStatsOut
+	if len(trials) <= 4096 {
+		in := make([]F5CompactTrialIn, len(trials))
+		for i, tr := range trials {
+			in[i] = toF5(tr)
+		}
+		o, _ = TryF5SummarizeCompactArm(in)
+	} else {
+		chunks := make([]F5CompactArmStatsOut, 0, (len(trials)+4095)/4096)
+		for off := 0; off < len(trials); off += 4096 {
+			end := min(len(trials), off+4096)
+			in := make([]F5CompactTrialIn, end-off)
+			for i, tr := range trials[off:end] {
+				in[i] = toF5(tr)
+			}
+			c, _ := TryF5SummarizeCompactArm(in)
+			chunks = append(chunks, c)
+		}
+		for len(chunks) > 256 {
+			next := make([]F5CompactArmStatsOut, 0, (len(chunks)+255)/256)
+			for off := 0; off < len(chunks); off += 256 {
+				mc, _ := TryF5MergeCompactChunks(chunks[off:min(len(chunks), off+256)])
+				next = append(next, mc)
+			}
+			chunks = next
+		}
+		o, _ = TryF5MergeCompactChunks(chunks)
 	}
-	st.MeanReadSteps = sumReads / fn
-	st.MeanOverheadMs = sumOver / fn
-	return st
+	return CompactArmStats{
+		Arm: arm, Verdict: VerdictInsufficientData, N: int(o.N), AcceptedCount: int(o.AcceptedCount),
+		Gen1AcceptedCount: int(o.Gen1AcceptedCount), AcceptRatePct: o.AcceptRatePct, Gen1AcceptRatePct: o.Gen1AcceptRatePct,
+		TotalEvals: int(o.TotalEvals), CostValidCount: int(o.CostValidCount), TotalSwitchCompacts: int(o.TotalSwitchCompacts),
+		TotalPredictedKeeps: int(o.TotalPredictedKeeps), TotalSkippedDecisionCalls: int(o.TotalSkippedDecisionCalls),
+		TotalShadowCompacts: int(o.TotalShadowCompacts), TotalShadowRotates: int(o.TotalShadowRotates),
+		TotalAppliedCompacts: int(o.TotalAppliedCompacts), TotalBaselineCompacts: int(o.TotalBaselineCompacts),
+		MeanPeakCtxTokens: o.MeanPeakCtxTokens, MeanCacheReadTokens: o.MeanCacheReadTokens, MeanReadSteps: o.MeanReadSteps,
+		MeanCostUSD: o.MeanCostUsd, TotalCostUSD: o.TotalCostUsd, TotalCounterfactualSavedUSD: o.TotalCounterfactualSavedUsd,
+		TotalCounterfactualSavedTokens: o.TotalCounterfactualSavedTokens, MeanOverheadMs: o.MeanOverheadMs,
+	}
 }
 
 // ComputeCompactExperimentReport builds a metering-isolated compaction report.
@@ -503,42 +514,49 @@ func ComputeCompactExperimentReport(ctx context.Context, store *Store, filter Co
 		treatments := make([]CompactArmStats, 0, len(armNames))
 		for _, a := range armNames {
 			ts := summarizeCompactArm(a, arms[a])
-			if ck.mode == "shadow" || ck.mode == "off" {
+			ev, _ := TryF5EvaluateCompactTreatment(
+				decFariUtf8(ck.mode, 32), int64(ctrl.CostValidCount), ctrl.Gen1AcceptRatePct, ctrl.MeanCostUSD, ctrl.MeanCacheReadTokens,
+				int64(ts.CostValidCount), ts.Gen1AcceptRatePct, ts.MeanCostUSD, ts.MeanCacheReadTokens,
+			)
+			ts.Verdict, ts.CostSavedPct, ts.CacheReadSavedPct, ts.Gen1AcceptDeltaPct = ev.Verdict, ev.CostSavedPct, ev.CacheReadSavedPct, ev.Gen1AcceptDeltaPct
+			switch ev.Code {
+			case "observational":
 				ts.VerdictReason = "observational mode"
-			} else if ctrl.CostValidCount >= minTrialsPerArm && ts.CostValidCount >= minTrialsPerArm {
-				ts.Gen1AcceptDeltaPct = ts.Gen1AcceptRatePct - ctrl.Gen1AcceptRatePct
-				if ctrl.MeanCostUSD > 0 {
-					ts.CostSavedPct = 100.0 * (ctrl.MeanCostUSD - ts.MeanCostUSD) / ctrl.MeanCostUSD
-				}
-				if ctrl.MeanCacheReadTokens > 0 {
-					ts.CacheReadSavedPct = 100.0 * (ctrl.MeanCacheReadTokens - ts.MeanCacheReadTokens) / ctrl.MeanCacheReadTokens
-				}
-				switch {
-				case ts.Gen1AcceptDeltaPct < -10.0 || ts.CostSavedPct < -5.0:
-					ts.Verdict = VerdictToss
-					ts.VerdictReason = fmt.Sprintf("cost_saved=%.1f%% gen1_delta=%.1f%%", ts.CostSavedPct, ts.Gen1AcceptDeltaPct)
-				case ts.Gen1AcceptDeltaPct >= -2.0 && (ts.CostSavedPct >= 10.0 || ts.CacheReadSavedPct >= 15.0):
-					ts.Verdict = VerdictKeep
-					ts.VerdictReason = fmt.Sprintf("cost_saved=%.1f%% cache_saved=%.1f%% gen1_delta=%.1f%%", ts.CostSavedPct, ts.CacheReadSavedPct, ts.Gen1AcceptDeltaPct)
-				default:
-					ts.Verdict = VerdictTune
-					ts.VerdictReason = fmt.Sprintf("cost_saved=%.1f%% cache_saved=%.1f%% gen1_delta=%.1f%%", ts.CostSavedPct, ts.CacheReadSavedPct, ts.Gen1AcceptDeltaPct)
-				}
-			} else {
+			case "insufficient_priced":
 				ts.VerdictReason = fmt.Sprintf("need >=%d priced trials per arm (ctrl=%d, %s=%d)", minTrialsPerArm, ctrl.CostValidCount, a, ts.CostValidCount)
+			case "toss":
+				ts.VerdictReason = fmt.Sprintf("cost_saved=%.1f%% gen1_delta=%.1f%%", ts.CostSavedPct, ts.Gen1AcceptDeltaPct)
+			default:
+				ts.VerdictReason = fmt.Sprintf("cost_saved=%.1f%% cache_saved=%.1f%% gen1_delta=%.1f%%", ts.CostSavedPct, ts.CacheReadSavedPct, ts.Gen1AcceptDeltaPct)
 			}
 			treatments = append(treatments, ts)
 		}
 		verdict, reason := VerdictInsufficientData, "no treatment arms"
-		if len(treatments) > 0 {
+		if len(treatments) > 0 && len(treatments) <= 256 {
+			vs := make([]string, len(treatments))
+			for i, ts := range treatments {
+				vs[i] = decFariUtf8(ts.Verdict, 32)
+			}
+			if res, err := TryF5SummarizeCompactCohortVerdict(vs); err == nil && res.F1 >= 0 {
+				ts := treatments[res.F1]
+				verdict = res.F0
+				if res.F0 == VerdictKeep || res.F0 == VerdictToss {
+					reason = fmt.Sprintf("arm %q: %s", ts.Arm, ts.VerdictReason)
+				} else {
+					reason = ts.VerdictReason
+				}
+			}
+		} else if len(treatments) > 256 {
 			verdict, reason = treatments[0].Verdict, treatments[0].VerdictReason
+			hasToss := false
 			for _, ts := range treatments {
 				if ts.Verdict == VerdictKeep {
 					verdict, reason = VerdictKeep, fmt.Sprintf("arm %q: %s", ts.Arm, ts.VerdictReason)
 					break
 				}
-				if ts.Verdict == VerdictToss {
+				if ts.Verdict == VerdictToss && !hasToss {
 					verdict, reason = VerdictToss, fmt.Sprintf("arm %q: %s", ts.Arm, ts.VerdictReason)
+					hasToss = true
 				}
 			}
 		}

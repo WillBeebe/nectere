@@ -127,30 +127,15 @@ func (g *ContextActionGate) canonicalKeys(swarmID, convID, taskName, memberName 
 	return scopeKey, taskKey
 }
 
-// CheckArmAllows verifies whether arm permits action (both standalone and
-// model-switch piggyback compaction). Arms A and B explicitly forbid both
-// standalone compaction and model-switch piggyback compaction.
+// CheckArmAllows verifies whether arm permits action via Fari 5.
 func CheckArmAllows(arm contextelastic.ArmID, action contextelastic.ActionKind, isPiggyback bool) (bool, contextelastic.ReasonCode) {
 	if arm == "" {
-		return true, contextelastic.ReasonOK
+		res := AppCheckArmAllowsGate(true, false, isPiggyback, false, false, false, false, false)
+		return res.F0, contextelastic.ReasonCode(res.F1)
 	}
 	mask, err := contextelastic.ArmMaskFor(arm)
-	if err != nil {
-		return false, contextelastic.ReasonArmDisallowed
-	}
-	if isPiggyback {
-		if mask.ProductionRef {
-			return true, contextelastic.ReasonOK
-		}
-		if mask.ModelTaper && mask.ContextManage && mask.AllowsAction(contextelastic.ActionJointTransition) {
-			return true, contextelastic.ReasonOK
-		}
-		return false, contextelastic.ReasonArmDisallowed
-	}
-	if !mask.AllowsAction(action) {
-		return false, contextelastic.ReasonArmDisallowed
-	}
-	return true, contextelastic.ReasonOK
+	res := AppCheckArmAllowsGate(false, err != nil, isPiggyback, mask.ProductionRef, mask.ModelTaper, mask.ContextManage, mask.AllowsAction(contextelastic.ActionJointTransition), mask.AllowsAction(action))
+	return res.F0, contextelastic.ReasonCode(res.F1)
 }
 
 // PolicyRevision returns the current hot-reloadable policy revision and monotonic epoch.
@@ -200,45 +185,21 @@ func (g *ContextActionGate) CanPiggybackCompact(pre ContextActionPreconditions) 
 }
 
 func (g *ContextActionGate) canProceedLocked(pre ContextActionPreconditions) (bool, contextelastic.ReasonCode) {
-	if g.closed {
-		return false, contextelastic.ReasonEmergencyStop
-	}
+	rolloutStopped := false
 	if g.rollout != nil {
-		_, _, stopped := g.rollout.State()
-		if stopped {
-			return false, contextelastic.ReasonEmergencyStop
-		}
+		_, _, rolloutStopped = g.rollout.State()
 	}
 	scopeKey, taskKey := g.canonicalKeys(pre.SwarmID, pre.ConvID, pre.TaskName, pre.MemberName)
-	if scopeKey != "" {
-		if _, blocked := g.unresolvedByConv[scopeKey]; blocked {
-			return false, contextelastic.ReasonAmbiguousOutcome
-		}
-	}
-	if pre.PolicyRevision != "" && pre.PolicyRevision != g.policyRev {
-		return false, contextelastic.ReasonStaleRevision
-	}
-	if pre.ReportingWork || pre.Reported {
-		return false, contextelastic.ReasonUnsafeBoundary
-	}
-	if pre.PendingReviewOrVote {
-		return false, contextelastic.ReasonPendingReviewOrVote
-	}
-	if pre.Streaming {
-		return false, contextelastic.ReasonStreamingActive
-	}
-	if taskKey != "" && pre.Generation > 0 {
-		if prev := g.highestGenByTask[taskKey]; prev > 0 && pre.Generation < prev {
-			return false, contextelastic.ReasonStaleRevision
-		}
-	}
-	if scopeKey != "" && g.leasesByScope[scopeKey] != nil {
-		return false, contextelastic.ReasonUnsafeBoundary
-	}
-	if taskKey != "" && g.leasesByTask[taskKey] != nil {
-		return false, contextelastic.ReasonUnsafeBoundary
-	}
-	return true, contextelastic.ReasonOK
+	_, unresolved := g.unresolvedByConv[scopeKey]
+	prevGen := g.highestGenByTask[taskKey]
+	res := AppCheckContextActionGate(
+		g.closed, rolloutStopped, scopeKey != "" && unresolved,
+		pre.PolicyRevision != "" && pre.PolicyRevision != g.policyRev,
+		pre.ReportingWork || pre.Reported, pre.PendingReviewOrVote, pre.Streaming,
+		taskKey != "" && pre.Generation > 0 && prevGen > 0 && pre.Generation < prevGen,
+		(scopeKey != "" && g.leasesByScope[scopeKey] != nil) || (taskKey != "" && g.leasesByTask[taskKey] != nil),
+	)
+	return res.F0, contextelastic.ReasonCode(res.F1)
 }
 
 // ObserveGeneration updates the highest observed task generation for stale-gen fencing.

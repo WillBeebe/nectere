@@ -1,6 +1,10 @@
 package startermemoria
 
-import "math"
+import (
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria/internal/starterf5"
+)
 
 // AdvisoryGateDecision represents the fail-closed outcome of the compiled
 // Fari 2 starter_advisory_gate policy.
@@ -43,33 +47,17 @@ func EvaluateAdvisoryGate(in EvalStarterAdvisoryGateInput) (AdvisoryGateDecision
 }
 
 func parseAbstainReason(s string) AbstainReason {
-	switch s {
-	case "none", "":
-		return AbstainNone
-	case string(AbstainDigestMismatch):
-		return AbstainDigestMismatch
-	case string(AbstainSchemaMismatch):
-		return AbstainSchemaMismatch
-	case string(AbstainUntrustedSource):
-		return AbstainUntrustedSource
-	case string(AbstainEnvMismatch):
-		return AbstainEnvMismatch
-	case string(AbstainExpiredOrStale):
-		return AbstainExpiredOrStale
-	case string(AbstainTiedPosterior):
-		return AbstainTiedPosterior
-	default:
+	if len(s) > 64 || !utf8.ValidString(s) {
 		return AbstainDigestMismatch
 	}
+	return AbstainReason(starterf5.ParseAbstainReason(s))
 }
 
 func parseAdvisoryMode(s string) AdvisoryMode {
-	switch AdvisoryMode(s) {
-	case ModeStarterActive, ModeShiftDamped, ModeLocalTakeover:
-		return AdvisoryMode(s)
-	default:
+	if len(s) > 64 || !utf8.ValidString(s) {
 		return ModeAbstain
 	}
+	return AdvisoryMode(starterf5.ParseAdvisoryMode(s))
 }
 
 // CheckTie reports whether probs has a top-2 probability gap within eps,
@@ -82,29 +70,9 @@ func CheckTie(probs []float64, eps float64) bool {
 // ArgMax returns the winning class index, or (-1, true) when empty, non-finite,
 // or tied within eps.
 func ArgMax(probs []float64, eps float64) (int, bool) {
-	if len(probs) == 0 {
+	if len(probs) == 0 || len(probs) > 16 {
 		return -1, true
 	}
-	if eps <= 0 || math.IsNaN(eps) || math.IsInf(eps, 0) {
-		eps = TieEpsilon
-	}
-	bestIdx := -1
-	top1 := math.Inf(-1)
-	top2 := math.Inf(-1)
-	for i, p := range probs {
-		if math.IsNaN(p) || math.IsInf(p, 0) {
-			return -1, true
-		}
-		if p > top1 {
-			top2 = top1
-			top1 = p
-			bestIdx = i
-		} else if p > top2 {
-			top2 = p
-		}
-	}
-	if len(probs) > 1 && top1-top2 <= eps {
-		return -1, true
-	}
-	return bestIdx, false
+	out := starterf5.ArgMax(probs, eps)
+	return int(out.Idx), out.Tied
 }

@@ -1,0 +1,261 @@
+fari 5
+export application elastic_app
+
+profile
+    max_loop_steps 4194304
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5ElastAccel
+    model: Utf8<0, 128>
+    count: Int64
+    min_vram_mib: Int64
+end
+
+export record F5ElastVec
+    cpu_milli: Int64
+    memory_mib: Int64
+    accels: Seq<F5ElastAccel, 0, 128>
+end
+
+export record F5PressureWait
+    reason: Utf8<0, 64>
+    limiting: Utf8<0, 64>
+end
+
+export record F5RankItem
+    tier: Int64
+    eff_band_rank: Int64
+    dep_unlocking: Bool
+    runnable_wait_ns: Int64
+    enqueued_seq: UInt64
+    canonical_key: Utf8<0, 128>
+    expansion_score: Float64<reject, reject, half_even>
+    blocked_ordinal: Int64
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn str_lt(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na <= nb then na else nb end
+    repeat max_iters 129 with idx: UInt64 = 0u64
+        if idx >= lim then
+            break na < nb
+        end
+        let ba: UInt8 = a.byte_at(idx).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(idx).unwrap_or(0u8)
+        if ba != bb then
+            break ba < bb
+        end
+        continue(idx + 1u64)
+    end
+end
+
+export pure fn app_compute_safe_runnable_wait(
+    waiting_since_ns: Int64,
+    now_boot_ns: Int64,
+    input_blocked: Bool,
+    has_floor: Bool,
+    floor_ns: Int64
+) -> Int64
+    if input_blocked then
+        return 0i64
+    end
+    if waiting_since_ns < 0i64 || waiting_since_ns > now_boot_ns then
+        return 0i64
+    end
+    let eff_since: Int64 = if has_floor && floor_ns >= 0i64 && floor_ns <= now_boot_ns && floor_ns < waiting_since_ns then
+        floor_ns
+    else
+        waiting_since_ns
+    end
+    if now_boot_ns <= eff_since then
+        return 0i64
+    end
+    now_boot_ns - eff_since
+end
+
+export pure fn app_reason_for_limiting_dim(lim: Utf8<0, 160>) -> Utf8<0, 64>
+    if lim.eq("cpu_milli") then
+        return "waiting_cpu"
+    end
+    if lim.eq("memory_mib") then
+        return "waiting_memory"
+    end
+    if lim.starts_with("accelerator") then
+        return "waiting_accelerator"
+    end
+    "waiting_capacity"
+end
+
+export pure fn app_classify_pressure_wait(mem_high: Bool, cpu_high: Bool) -> F5PressureWait
+    if mem_high then
+        return F5PressureWait { reason: "waiting_memory", limiting: "memory_mib" }
+    end
+    if cpu_high then
+        return F5PressureWait { reason: "waiting_cpu", limiting: "cpu_milli" }
+    end
+    F5PressureWait { reason: "waiting_capacity", limiting: "" }
+end
+
+export pure fn app_compare_tier1_intra_root(a: F5RankItem, b: F5RankItem) -> Int64
+    if a.eff_band_rank != b.eff_band_rank then
+        return if a.eff_band_rank > b.eff_band_rank then -1i64 else 1i64 end
+    end
+    if a.dep_unlocking != b.dep_unlocking then
+        return if a.dep_unlocking then -1i64 else 1i64 end
+    end
+    if a.runnable_wait_ns != b.runnable_wait_ns then
+        return if a.runnable_wait_ns > b.runnable_wait_ns then -1i64 else 1i64 end
+    end
+    if a.enqueued_seq != b.enqueued_seq then
+        return if a.enqueued_seq < b.enqueued_seq then -1i64 else 1i64 end
+    end
+    if !a.canonical_key.eq(b.canonical_key) then
+        return if str_lt(a.canonical_key, b.canonical_key) then -1i64 else 1i64 end
+    end
+    0i64
+end
+
+export pure fn app_compare_ranked_items(a: F5RankItem, b: F5RankItem) -> Int64
+    if a.tier != b.tier then
+        return if a.tier < b.tier then -1i64 else 1i64 end
+    end
+    if a.tier == 1i64 then
+        if a.blocked_ordinal != b.blocked_ordinal then
+            return if a.blocked_ordinal < b.blocked_ordinal then -1i64 else 1i64 end
+        end
+        return app_compare_tier1_intra_root(a, b)
+    end
+    if a.tier != 2i64 then
+        let diff: Float64<reject, reject, half_even> = abs(a.expansion_score - b.expansion_score)
+        if diff > 0.000000000001 then
+            return if a.expansion_score < b.expansion_score then -1i64 else 1i64 end
+        end
+    end
+    if a.eff_band_rank != b.eff_band_rank then
+        return if a.eff_band_rank > b.eff_band_rank then -1i64 else 1i64 end
+    end
+    if a.runnable_wait_ns != b.runnable_wait_ns then
+        return if a.runnable_wait_ns > b.runnable_wait_ns then -1i64 else 1i64 end
+    end
+    if a.enqueued_seq != b.enqueued_seq then
+        return if a.enqueued_seq < b.enqueued_seq then -1i64 else 1i64 end
+    end
+    if !a.canonical_key.eq(b.canonical_key) then
+        return if str_lt(a.canonical_key, b.canonical_key) then -1i64 else 1i64 end
+    end
+    0i64
+end
+
+pure fn append_el_accel(xs: Seq<F5ElastAccel, 0, 128>, v: F5ElastAccel) -> Seq<F5ElastAccel, 0, 128>
+    let r: Result<Seq<F5ElastAccel, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn set_el_accel(xs: Seq<F5ElastAccel, 0, 128>, idx: Int64, v: F5ElastAccel) -> Seq<F5ElastAccel, 0, 128>
+    let ea: F5ElastAccel = F5ElastAccel { model: "", count: 0i64, min_vram_mib: 0i64 }
+    let n: Int64 = xs.len() as Int64
+    let empty: Seq<F5ElastAccel, 0, 128> = []
+    repeat max_iters 129 with k: Int64 = 0i64, out: Seq<F5ElastAccel, 0, 128> = empty
+        if k >= n then
+            break out
+        end
+        let it: F5ElastAccel = if k == idx then v else xs.get(k as UInt64).unwrap_or(ea) end
+        continue(k + 1i64, append_el_accel(out, it))
+    end
+end
+
+export pure fn app_subtract_vector_clamped(
+    free_cpu: Int64,
+    free_mem: Int64,
+    free_acc: Seq<F5ElastAccel, 0, 128>,
+    used_cpu: Int64,
+    used_mem: Int64,
+    used_acc: Seq<F5ElastAccel, 0, 128>
+) -> F5ElastVec
+    let out_cpu: Int64 = max_i64(0i64, free_cpu - used_cpu)
+    let out_mem: Int64 = max_i64(0i64, free_mem - used_mem)
+    let ea: F5ElastAccel = F5ElastAccel { model: "", count: 0i64, min_vram_mib: 0i64 }
+    if free_acc.len() == 0u64 then
+        return F5ElastVec { cpu_milli: out_cpu, memory_mib: out_mem, accels: [] }
+    end
+
+    let rn: Int64 = free_acc.len() as Int64
+    let rem_final: Seq<F5ElastAccel, 0, 128> = fold used_acc init free_acc max_steps 128 |rem, u|
+        if !u.model.eq("") then
+            let idx: Int64 = repeat max_iters 129 with i: Int64 = 0i64
+                if i >= rn then
+                    break -1i64
+                end
+                let ri: F5ElastAccel = rem.get(i as UInt64).unwrap_or(ea)
+                if ri.model.eq(u.model) then
+                    break i
+                end
+                continue(i + 1i64)
+            end
+            if idx >= 0i64 then
+                let ri: F5ElastAccel = rem.get(idx as UInt64).unwrap_or(ea)
+                fold_continue(set_el_accel(rem, idx, F5ElastAccel { ..ri, count: max_i64(0i64, ri.count - u.count) }))
+            else
+                fold_continue(rem)
+            end
+        else
+            let best: Int64 = repeat max_iters 129 with i: Int64 = 0i64, b: Int64 = -1i64
+                if i >= rn then
+                    break b
+                end
+                let ri: F5ElastAccel = rem.get(i as UInt64).unwrap_or(ea)
+                let elig: Bool = ri.count >= u.count && (u.min_vram_mib == 0i64 || ri.min_vram_mib >= u.min_vram_mib)
+                let next_b: Int64 = if !elig then
+                    b
+                else
+                    if b < 0i64 then
+                        i
+                    else
+                        let rb: F5ElastAccel = rem.get(b as UInt64).unwrap_or(ea)
+                        let better: Bool = ri.min_vram_mib < rb.min_vram_mib || (ri.min_vram_mib == rb.min_vram_mib && str_lt(ri.model, rb.model))
+                        if better then i else b end
+                    end
+                end
+                continue(i + 1i64, next_b)
+            end
+            if best >= 0i64 then
+                let rb: F5ElastAccel = rem.get(best as UInt64).unwrap_or(ea)
+                fold_continue(set_el_accel(rem, best, F5ElastAccel { ..rb, count: rb.count - u.count }))
+            else
+                fold_continue(rem)
+            end
+        end
+    end
+
+    let empty_out: Seq<F5ElastAccel, 0, 128> = []
+    let pos_acc: Seq<F5ElastAccel, 0, 128> = fold rem_final init empty_out max_steps 128 |out, r|
+        if r.count > 0i64 then fold_continue(append_el_accel(out, r)) else fold_continue(out) end
+    end
+    F5ElastVec { cpu_milli: out_cpu, memory_mib: out_mem, accels: pos_acc }
+end
+
+export pure fn spec_verify_wait_and_sub(wait_ns: Int64) -> Bool
+    let w1: Int64 = app_compute_safe_runnable_wait(10i64, 50i64, false, true, 5i64)
+    let w2: Int64 = app_compute_safe_runnable_wait(wait_ns, 50i64, true, false, 0i64)
+    let sv: F5ElastVec = app_subtract_vector_clamped(
+        4000i64, 8192i64, [F5ElastAccel { model: "l4", count: 2i64, min_vram_mib: 24576i64 }],
+        1000i64, 2048i64, [F5ElastAccel { model: "", count: 1i64, min_vram_mib: 16384i64 }]
+    )
+    let r1: F5RankItem = F5RankItem { tier: 1i64, eff_band_rank: 2i64, dep_unlocking: true, runnable_wait_ns: 10i64, enqueued_seq: 1u64, canonical_key: "a", expansion_score: 0.1, blocked_ordinal: 0i64 }
+    let r2: F5RankItem = F5RankItem { tier: 1i64, eff_band_rank: 1i64, dep_unlocking: false, runnable_wait_ns: 5i64, enqueued_seq: 2u64, canonical_key: "b", expansion_score: 0.2, blocked_ordinal: 1i64 }
+    w1 == 45i64 && w2 == 0i64 && sv.cpu_milli == 3000i64 && sv.accels.len() == 1u64 && app_compare_tier1_intra_root(r1, r2) < 0i64 && app_compare_ranked_items(r1, r2) < 0i64
+end

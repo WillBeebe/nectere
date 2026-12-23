@@ -1,0 +1,32 @@
+scenario rework_invariants
+  entry starter_ctx_check
+  seed 42
+  given read_only false
+  given owned 3
+  given tier "complex"
+  at 0ms starter_ctx_check
+  expect rank_trivial cost_rank_i64("trivial") == 1 "trivial rank is 1"
+  expect rank_critical cost_rank_i64("critical") == 4 "critical rank is 4"
+  expect rank_unknown cost_rank_i64("mystery") == 0 "unknown rank is 0"
+  expect ctx_ro_std starter_ctx_check(true, 5, "standard") == 1 "read-only standard maps to 1"
+  expect ctx_multi_complex starter_ctx_check(false, 3, "complex") == 10 "multi-write complex maps to 10"
+  expect prior_bad_ctx prior_valid_int(12, 5, 5, 1) == false "out-of-range context fails closed"
+  expect prior_low_ev prior_valid_int(2, 1, 1, 5) == false "below min_evidence fails closed"
+  expect prior_good prior_valid_int(2, 6, 4, 5) == true "valid prior passes"
+  expect word_bound_hit contains_word_bounded("fix this bug now", "fix") == true "bounded token matches"
+  expect word_bound_miss contains_word_bounded("prefix mismatch", "fix") == false "substring inside word rejected"
+end
+
+generator gen_owned
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 16
+end
+
+property starter_ctx_always_0_11
+  forall owned: Int64 from gen_owned
+  max_cases 32
+  shrink_max_steps 8
+  expect starter_ctx_in_bounds(owned) == true
+end

@@ -1225,7 +1225,11 @@ func (c *dynamicModelController) primaryRank3HeadroomOK(
 	if len(models) == 0 {
 		return true
 	}
-	eval := buildCascadeEvalContextWithProfile(models, c.mgr.bucketCtrl, c.mgr.CongestionSnapshot(), c.nowUTC(), profileName)
+	evalNow := c.nowUTC()
+	if c.mgr.bucketCtrl != nil {
+		evalNow = c.mgr.bucketCtrl.now().UTC()
+	}
+	eval := buildCascadeEvalContextWithProfile(models, c.mgr.bucketCtrl, c.mgr.CongestionSnapshot(), evalNow, profileName)
 	usesReserve := UsesVerifierReserve(quotaClass, role)
 	wantFamily := strings.TrimSpace(memberFamily)
 	bestKnownPct := -1.0

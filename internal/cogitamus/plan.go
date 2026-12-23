@@ -7,6 +7,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 )
 
 // PlanTask is a proposed read-only assignment. Only the host can authorize
@@ -160,85 +162,38 @@ func planWithConstraints(goal, constraints string, targetParallelism int) ([]Pla
 // into the terminal node so the DAG stays connected while maximizing wave-0
 // concurrency.
 func expandParallelRoots(base []PlanTask, subject, constraints string, targetParallelism int) []PlanTask {
-	const maxPlanTasks = 12
-	if len(base) < 2 || len(base) >= maxPlanTasks || targetParallelism <= 1 {
+	if len(base) < 2 || len(base) >= 12 || targetParallelism <= 1 {
 		return base
 	}
-	rootCount := 0
-	usedBriefs := make(map[string]bool, len(base))
-	for _, t := range base {
-		if len(t.DependsOn) == 0 {
-			rootCount++
+	baseSpecs := make([]planf5.PlanTaskSpec, len(base))
+	for i, t := range base {
+		baseSpecs[i] = planf5.PlanTaskSpec{
+			Name:       fitRoutingUTF8(t.Name, 64),
+			Role:       fitRoutingUTF8(t.Name[6:], 32),
+			Purpose:    fitRoutingUTF8(t.Purpose, 256),
+			Acceptance: fitRoutingUTF8(t.Acceptance, 256),
+			DependsOn:  t.DependsOn,
 		}
-		usedBriefs[t.Purpose] = true
-	}
-	desiredRoots := min(targetParallelism, maxPlanTasks-1)
-	if rootCount >= desiredRoots {
-		return base
-	}
-	budget := min(desiredRoots-rootCount, maxPlanTasks-len(base))
-	if budget <= 0 {
-		return base
 	}
 	candidates := []string{"sources", "options", "check", "cost", "limits", "impact", "data", "interfaces", "alternative", "needs", "compat"}
-	var extra []PlanTask
-	for _, key := range candidates {
-		if len(extra) >= budget {
-			break
+	candSpecs := make([]planf5.PlanTaskSpec, len(candidates))
+	for i, key := range candidates {
+		c := bindAssignment(actionFor(key), subject, constraints, nil, i+1)
+		candSpecs[i] = planf5.PlanTaskSpec{
+			Name:       fitRoutingUTF8(c.Name, 64),
+			Role:       fitRoutingUTF8(c.Name[6:], 32),
+			Purpose:    fitRoutingUTF8(c.Purpose, 256),
+			Acceptance: fitRoutingUTF8(c.Acceptance, 256),
 		}
-		spec := actionFor(key)
-		cand := bindAssignment(spec, subject, constraints, nil, len(base)+len(extra)+1)
-		if usedBriefs[cand.Purpose] {
-			continue
+	}
+	expanded := planf5.ExpandParallelPlan(baseSpecs, candSpecs, int64(targetParallelism))
+	out := make([]PlanTask, len(expanded))
+	for i, t := range expanded {
+		deps := t.DependsOn
+		if len(deps) == 0 {
+			deps = nil
 		}
-		usedBriefs[cand.Purpose] = true
-		extra = append(extra, cand)
-	}
-	if len(extra) == 0 {
-		return base
-	}
-	// Insert extra parallel roots before the terminal task and rewire the
-	// terminal task to join all new roots alongside its original dependencies.
-	prefix := base[:len(base)-1]
-	terminal := base[len(base)-1]
-	combined := make([]PlanTask, 0, len(base)+len(extra))
-	rename := make(map[string]string, len(base))
-	for _, t := range prefix {
-		idx := len(combined) + 1
-		role := t.Name[6:]
-		newName := taskName(idx, role)
-		rename[t.Name] = newName
-		t.Name = newName
-		t.DependsOn = remapDeps(t.DependsOn, rename)
-		combined = append(combined, t)
-	}
-	extraNames := make([]string, 0, len(extra))
-	for _, t := range extra {
-		idx := len(combined) + 1
-		role := t.Name[6:]
-		t.Name = taskName(idx, role)
-		t.DependsOn = nil
-		extraNames = append(extraNames, t.Name)
-		combined = append(combined, t)
-	}
-	termIdx := len(combined) + 1
-	terminal.Name = taskName(termIdx, terminal.Name[6:])
-	terminal.DependsOn = append(remapDeps(terminal.DependsOn, rename), extraNames...)
-	combined = append(combined, terminal)
-	return combined
-}
-
-func remapDeps(deps []string, rename map[string]string) []string {
-	if len(deps) == 0 {
-		return nil
-	}
-	out := make([]string, len(deps))
-	for i, d := range deps {
-		if next, ok := rename[d]; ok {
-			out[i] = next
-		} else {
-			out[i] = d
-		}
+		out[i] = PlanTask{Name: t.Name, Purpose: t.Purpose, Acceptance: t.Acceptance, DependsOn: deps}
 	}
 	return out
 }
@@ -332,14 +287,7 @@ func (n *planNetwork) clauses(goal string) []clause {
 		sep = strings.Join(strings.Fields(sep), " ")
 		appendSpan(pos[0])
 		start = pos[1]
-		switch sep {
-		case "then", "and then", "next", "afterwards", "finally", "followed by", "after that", "subsequently":
-			link = sequential
-		case "in parallel", "and in parallel", "meanwhile", "independently", "and independently", "while", "separately", "in parallel with", "simultaneously":
-			link = parallel
-		default:
-			link = implicit
-		}
+		link = relation(planf5.ClassifyPlanConnector(fitRoutingUTF8(sep, 64)))
 		if len(clauses) >= 10 {
 			break
 		}

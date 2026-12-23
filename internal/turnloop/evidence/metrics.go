@@ -130,21 +130,9 @@ func (l *boundedLatency) snapshot() LatencyStats {
 }
 
 func quantile(sorted []float64, q float64) float64 {
-	if len(sorted) == 0 {
-		return 0
-	}
-	if q <= 0 {
-		return sorted[0]
-	}
-	if q >= 1 {
-		return sorted[len(sorted)-1]
-	}
-	idx := int(math.Ceil(q*float64(len(sorted)))) - 1
+	idx := AppQuantileIndex(int64(len(sorted)), evFiniteFloat(q), int64(math.Ceil(q*float64(len(sorted))))-1)
 	if idx < 0 {
-		idx = 0
-	}
-	if idx >= len(sorted) {
-		idx = len(sorted) - 1
+		return 0
 	}
 	return sorted[idx]
 }
@@ -218,16 +206,9 @@ const (
 	OpEventExtraBillable OperationalEventKind = "extra_billable_call"
 )
 
-// Valid reports whether k is a supported operational event kind.
+// Valid reports whether k is a supported operational event kind via Fari 5.
 func (k OperationalEventKind) Valid() bool {
-	switch k {
-	case OpEventRework, OpEventAbandonedRun, OpEventDuplicateWork,
-		OpEventFailedHandoff, OpEventDissent, OpEventReversal,
-		OpEventLaunchFailure, OpEventExtraBillable:
-		return true
-	default:
-		return false
-	}
+	return AppOpEventKindValid(evClampStr(string(k), 64))
 }
 
 // GoalLifecycleSample records primary end-to-end goal progress/completion times

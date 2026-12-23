@@ -2,10 +2,10 @@ package contract
 
 import (
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // AcceleratorReq requests discrete accelerator units on the local pool.
@@ -24,6 +24,184 @@ type ResourceVector struct {
 	Accelerators []AcceleratorReq `json:"accelerators,omitempty"`
 }
 
+const (
+	maxF5ContractAccels  = 128
+	maxF5HeldEntries     = 128
+	maxF5HeldEntryAccels = 32
+)
+
+func contractClampStr(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "!")
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func contractPreserveSpaceEdge(s string, maxBytes int) string {
+	trimmed := strings.TrimSpace(s)
+	if s != trimmed && len(s) > maxBytes {
+		return " " + strings.TrimSpace(contractClampStr(trimmed, maxBytes-1))
+	}
+	return contractClampStr(s, maxBytes)
+}
+
+func toF5Accels(xs []AcceleratorReq) []F5AccelReq {
+	if len(xs) == 0 {
+		return nil
+	}
+	out := make([]F5AccelReq, len(xs))
+	for i, a := range xs {
+		out[i] = F5AccelReq{
+			Model:      contractPreserveSpaceEdge(a.Model, 128),
+			Count:      a.Count,
+			MinVramMib: a.MinVRAMMiB,
+		}
+	}
+	return out
+}
+
+func fromF5Accels(xs []F5AccelReq) []AcceleratorReq {
+	if len(xs) == 0 {
+		return nil
+	}
+	out := make([]AcceleratorReq, len(xs))
+	for i, a := range xs {
+		out[i] = AcceleratorReq{
+			Model:      a.Model,
+			Count:      a.Count,
+			MinVRAMMiB: a.MinVramMib,
+		}
+	}
+	return out
+}
+
+func contractErr(code, msg string) error {
+	var sentinel error
+	switch code {
+	case "overflow":
+		sentinel = ErrOverflow
+	case "invalid_envelope":
+		sentinel = ErrInvalidEnvelope
+	case "unbounded_envelope":
+		sentinel = ErrUnboundedEnvelope
+	case "invalid_execution_key":
+		sentinel = ErrInvalidExecutionKey
+	case "incompatible_schema":
+		sentinel = ErrIncompatibleSchema
+	case "invalid_grant":
+		sentinel = ErrInvalidGrant
+	case "reboot_invalidated":
+		sentinel = ErrRebootInvalidated
+	case "clock_jump":
+		sentinel = ErrClockJumpDetected
+	case "stale_authority":
+		sentinel = ErrStaleAuthority
+	case "invalid_receipt":
+		sentinel = ErrInvalidReceipt
+	case "scope_not_empty":
+		sentinel = ErrScopeNotEmpty
+	case "pool_cordoned":
+		sentinel = ErrPoolCordoned
+	case "stale_demand_revision":
+		sentinel = ErrStaleDemandRevision
+	case "request_conflict":
+		sentinel = ErrRequestConflict
+	case "invalid_decision":
+		sentinel = ErrInvalidDecision
+	case "invalid_event":
+		sentinel = ErrInvalidEvent
+	case "invalid_snapshot":
+		sentinel = ErrInvalidSnapshot
+	case "public_safety":
+		sentinel = ErrPublicSafetyViolation
+	case "missing_disposition":
+		sentinel = ErrMissingDisposition
+	case "stale_plan_head":
+		sentinel = ErrStalePlanHead
+	case "stale_workforce_revision":
+		sentinel = ErrStaleWorkforceRevision
+	case "stale_pool_revision":
+		sentinel = ErrStalePoolRevision
+	case "stale_task_generation":
+		sentinel = ErrStaleTaskGeneration
+	case "active_lease_rewrite":
+		sentinel = ErrActiveLeaseRewrite
+	case "authority_denied":
+		sentinel = ErrAuthorityDenied
+	case "incompatible_actions":
+		sentinel = ErrIncompatibleActions
+	case "action_dependency_cycle":
+		sentinel = ErrActionDependencyCycle
+	default:
+		sentinel = ErrInvalidProfile
+	}
+	return fmt.Errorf("%w: %s", sentinel, msg)
+}
+
+func contractErrCodeMsg(err error) (string, string) {
+	if err == nil {
+		return "", ""
+	}
+	msg := contractClampStr(err.Error(), 256)
+	switch {
+	case errIs(err, ErrOverflow):
+		return "overflow", msg
+	case errIs(err, ErrInvalidEnvelope):
+		return "invalid_envelope", msg
+	case errIs(err, ErrUnboundedEnvelope):
+		return "unbounded_envelope", msg
+	case errIs(err, ErrInvalidExecutionKey):
+		return "invalid_execution_key", msg
+	case errIs(err, ErrIncompatibleSchema):
+		return "incompatible_schema", msg
+	case errIs(err, ErrInvalidGrant):
+		return "invalid_grant", msg
+	case errIs(err, ErrRebootInvalidated):
+		return "reboot_invalidated", msg
+	case errIs(err, ErrClockJumpDetected):
+		return "clock_jump", msg
+	case errIs(err, ErrStaleAuthority):
+		return "stale_authority", msg
+	case errIs(err, ErrInvalidReceipt):
+		return "invalid_receipt", msg
+	case errIs(err, ErrScopeNotEmpty):
+		return "scope_not_empty", msg
+	case errIs(err, ErrPoolCordoned):
+		return "pool_cordoned", msg
+	case errIs(err, ErrStaleDemandRevision):
+		return "stale_demand_revision", msg
+	case errIs(err, ErrRequestConflict):
+		return "request_conflict", msg
+	case errIs(err, ErrInvalidDecision):
+		return "invalid_decision", msg
+	default:
+		return "invalid_profile", msg
+	}
+}
+
+func errIs(err, target error) bool {
+	for e := err; e != nil; {
+		if e == target {
+			return true
+		}
+		type unwrapper interface{ Unwrap() error }
+		u, ok := e.(unwrapper)
+		if !ok {
+			return false
+		}
+		e = u.Unwrap()
+	}
+	return false
+}
+
 // Clone returns a deep copy of v.
 func (v ResourceVector) Clone() ResourceVector {
 	out := v
@@ -36,250 +214,62 @@ func (v ResourceVector) IsZero() bool {
 	return v.CPUMilli == 0 && v.MemoryMiB == 0 && len(v.Accelerators) == 0
 }
 
-// Validate verifies non-negative finite dimensions and valid accelerator counts.
-// Mirroring github.com/WillBeebe/fabrica, exact models (Model != "") must be
-// unique while multiple wildcard entries (Model == "") are permitted.
+// Validate verifies non-negative finite dimensions and valid accelerator counts via Fari 5.
 func (v ResourceVector) Validate() error {
-	if v.CPUMilli < 0 || v.MemoryMiB < 0 {
-		return fmt.Errorf("%w: negative cpu_milli (%d) or memory_mib (%d)", ErrInvalidProfile, v.CPUMilli, v.MemoryMiB)
+	if len(v.Accelerators) > maxF5ContractAccels {
+		return fmt.Errorf("%w: accelerator count %d exceeds limit %d", ErrInvalidProfile, len(v.Accelerators), maxF5ContractAccels)
 	}
-	seenExact := make(map[string]struct{}, len(v.Accelerators))
-	var totalAccel int64
-	for i, a := range v.Accelerators {
-		if a.Model != strings.TrimSpace(a.Model) {
-			return fmt.Errorf("%w: accelerator[%d].model %q has surrounding whitespace", ErrInvalidProfile, i, a.Model)
-		}
-		if a.Count <= 0 || a.MinVRAMMiB < 0 {
-			return fmt.Errorf("%w: accelerator[%d] has invalid count=%d min_vram_mib=%d", ErrInvalidProfile, i, a.Count, a.MinVRAMMiB)
-		}
-		var err error
-		totalAccel, err = checkedAddInt64(totalAccel, a.Count)
-		if err != nil {
-			return err
-		}
-		if a.Model != "" {
-			if _, dup := seenExact[a.Model]; dup {
-				return fmt.Errorf("%w: duplicate accelerator model %q", ErrInvalidProfile, a.Model)
-			}
-			seenExact[a.Model] = struct{}{}
-		}
+	res, err := TryAppResourceVectorValidate(v.CPUMilli, v.MemoryMiB, toF5Accels(v.Accelerators))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidProfile, err)
+	}
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
 
-// Add returns the overflow-checked sum of v and other. Exact accelerator models
-// are summed per model; wildcard entries (Model == "") retain their distinct
-// MinVRAMMiB constraints without collapsing across VRAM tiers.
+// Add returns the overflow-checked sum of v and other via Fari 5.
 func (v ResourceVector) Add(other ResourceVector) (ResourceVector, error) {
-	if err := v.Validate(); err != nil {
-		return ResourceVector{}, err
+	if len(v.Accelerators) > maxF5ContractAccels || len(other.Accelerators) > maxF5ContractAccels {
+		return ResourceVector{}, fmt.Errorf("%w: accelerator count exceeds limit %d", ErrInvalidProfile, maxF5ContractAccels)
 	}
-	if err := other.Validate(); err != nil {
-		return ResourceVector{}, err
-	}
-	cpu, err := checkedAddInt64(v.CPUMilli, other.CPUMilli)
+	res, err := TryAppResourceVectorAdd(
+		v.CPUMilli, v.MemoryMiB, toF5Accels(v.Accelerators),
+		other.CPUMilli, other.MemoryMiB, toF5Accels(other.Accelerators),
+	)
 	if err != nil {
-		return ResourceVector{}, err
+		return ResourceVector{}, fmt.Errorf("%w: %v", ErrInvalidProfile, err)
 	}
-	mem, err := checkedAddInt64(v.MemoryMiB, other.MemoryMiB)
-	if err != nil {
-		return ResourceVector{}, err
+	if !res.Ok {
+		return ResourceVector{}, contractErr(res.ErrCode, res.Msg)
 	}
-	exact := make(map[string]AcceleratorReq, len(v.Accelerators)+len(other.Accelerators))
-	var wildcards []AcceleratorReq
-	var totalAccel int64
-	addOne := func(a AcceleratorReq) error {
-		var addErr error
-		totalAccel, addErr = checkedAddInt64(totalAccel, a.Count)
-		if addErr != nil {
-			return addErr
-		}
-		if a.Model == "" {
-			wildcards = append(wildcards, a)
-			return nil
-		}
-		if prev, ok := exact[a.Model]; ok {
-			sum, sumErr := checkedAddInt64(prev.Count, a.Count)
-			if sumErr != nil {
-				return sumErr
-			}
-			prev.Count = sum
-			if a.MinVRAMMiB > prev.MinVRAMMiB {
-				prev.MinVRAMMiB = a.MinVRAMMiB
-			}
-			exact[a.Model] = prev
-		} else {
-			exact[a.Model] = a
-		}
-		return nil
-	}
-	for _, a := range v.Accelerators {
-		if err := addOne(a); err != nil {
-			return ResourceVector{}, err
-		}
-	}
-	for _, a := range other.Accelerators {
-		if err := addOne(a); err != nil {
-			return ResourceVector{}, err
-		}
-	}
-	outAcc := make([]AcceleratorReq, 0, len(exact)+len(wildcards))
-	for _, a := range exact {
-		outAcc = append(outAcc, a)
-	}
-	outAcc = append(outAcc, wildcards...)
-	sortAcceleratorReqs(outAcc)
 	return ResourceVector{
-		CPUMilli:     cpu,
-		MemoryMiB:    mem,
-		Accelerators: outAcc,
+		CPUMilli:     res.CpuMilli,
+		MemoryMiB:    res.MemoryMib,
+		Accelerators: fromF5Accels(res.Accels),
 	}, nil
 }
 
-// FitsIn reports whether v fits within avail across all enforced dimensions.
-// Exact accelerator models are matched and deducted first; wildcard entries
-// (Model == "") then match any remaining accelerator pool meeting MinVRAMMiB
-// and Count via tightest-VRAM-first backtracking (mirroring fabrica).
-// When false, limiting names the first binding dimension ("cpu_milli",
-// "memory_mib", "accelerator:<model>", or "accelerator").
+// FitsIn reports whether v fits within avail across all enforced dimensions via Fari 5.
 func (v ResourceVector) FitsIn(avail ResourceVector) (fits bool, limiting string) {
-	if v.CPUMilli > avail.CPUMilli {
-		return false, "cpu_milli"
-	}
-	if v.MemoryMiB > avail.MemoryMiB {
-		return false, "memory_mib"
-	}
-	if len(v.Accelerators) == 0 {
-		return true, ""
-	}
-
-	// Build mutable remaining pools from avail.
-	type availPool struct {
-		model string
-		free  int64
-		vram  int64
-	}
-	pools := make([]availPool, len(avail.Accelerators))
-	byModel := make(map[string]int, len(avail.Accelerators))
-	for i, a := range avail.Accelerators {
-		pools[i] = availPool{model: a.Model, free: a.Count, vram: a.MinVRAMMiB}
-		if a.Model != "" {
-			byModel[a.Model] = i
+	if len(v.Accelerators) > maxF5ContractAccels || len(avail.Accelerators) > maxF5ContractAccels {
+		if v.CPUMilli < 0 || avail.CPUMilli < 0 || v.CPUMilli > avail.CPUMilli {
+			return false, "cpu_milli"
 		}
-	}
-
-	var wildcards []AcceleratorReq
-	for _, req := range v.Accelerators {
-		if req.Count < 0 || req.MinVRAMMiB < 0 {
-			return false, "accelerator"
+		if v.MemoryMiB < 0 || avail.MemoryMiB < 0 || v.MemoryMiB > avail.MemoryMiB {
+			return false, "memory_mib"
 		}
-		if req.Model == "" {
-			wildcards = append(wildcards, req)
-			continue
-		}
-		idx, ok := byModel[req.Model]
-		if !ok || pools[idx].free < req.Count || (req.MinVRAMMiB > 0 && pools[idx].vram < req.MinVRAMMiB) {
-			return false, "accelerator:" + req.Model
-		}
-		pools[idx].free -= req.Count
-	}
-	if len(wildcards) == 0 {
-		return true, ""
-	}
-
-	// Match most-constrained wildcards first (highest MinVRAMMiB, then Count),
-	// trying tightest-VRAM-first eligible pools via backtracking.
-	slices.SortFunc(wildcards, compareWildcardAccel)
-	poolOrder := make([]int, len(pools))
-	for i := range pools {
-		poolOrder[i] = i
-	}
-	slices.SortFunc(poolOrder, func(a, b int) int {
-		if pools[a].vram != pools[b].vram {
-			if pools[a].vram < pools[b].vram {
-				return -1
-			}
-			return 1
-		}
-		return strings.Compare(pools[a].model, pools[b].model)
-	})
-
-	var assignWildcard func(idx int) bool
-	assignWildcard = func(idx int) bool {
-		if idx == len(wildcards) {
-			return true
-		}
-		w := wildcards[idx]
-		for _, pIdx := range poolOrder {
-			if pools[pIdx].free >= w.Count && (w.MinVRAMMiB == 0 || pools[pIdx].vram >= w.MinVRAMMiB) {
-				pools[pIdx].free -= w.Count
-				if assignWildcard(idx + 1) {
-					return true
-				}
-				pools[pIdx].free += w.Count
-			}
-		}
-		return false
-	}
-	if !assignWildcard(0) {
 		return false, "accelerator"
 	}
-	return true, ""
-}
-
-func compareWildcardAccel(a, b AcceleratorReq) int {
-	if a.MinVRAMMiB != b.MinVRAMMiB {
-		if a.MinVRAMMiB > b.MinVRAMMiB {
-			return -1
-		}
-		return 1
+	res, err := TryAppResourceVectorFitsIn(
+		v.CPUMilli, v.MemoryMiB, toF5Accels(v.Accelerators),
+		avail.CPUMilli, avail.MemoryMiB, toF5Accels(avail.Accelerators),
+	)
+	if err != nil {
+		return false, "accelerator"
 	}
-	if a.Count != b.Count {
-		if a.Count > b.Count {
-			return -1
-		}
-		return 1
-	}
-	return 0
-}
-
-func sortAcceleratorReqs(reqs []AcceleratorReq) {
-	slices.SortFunc(reqs, func(a, b AcceleratorReq) int {
-		if (a.Model == "") != (b.Model == "") {
-			if a.Model != "" {
-				return -1
-			}
-			return 1
-		}
-		if a.Model != b.Model {
-			return strings.Compare(a.Model, b.Model)
-		}
-		return compareWildcardAccel(a, b)
-	})
-}
-
-func resourceVectorsEqual(a, b ResourceVector) bool {
-	if a.CPUMilli != b.CPUMilli || a.MemoryMiB != b.MemoryMiB || len(a.Accelerators) != len(b.Accelerators) {
-		return false
-	}
-	if len(a.Accelerators) == 0 {
-		return true
-	}
-	na := slices.Clone(a.Accelerators)
-	nb := slices.Clone(b.Accelerators)
-	sortAcceleratorReqs(na)
-	sortAcceleratorReqs(nb)
-	return slices.Equal(na, nb)
-}
-
-func checkedAddInt64(a, b int64) (int64, error) {
-	if b > 0 && a > math.MaxInt64-b {
-		return 0, fmt.Errorf("%w: %d + %d overflows int64", ErrOverflow, a, b)
-	}
-	if b < 0 && a < math.MinInt64-b {
-		return 0, fmt.Errorf("%w: %d + %d underflows int64", ErrOverflow, a, b)
-	}
-	return a + b, nil
+	return res.Fits, res.Limiting
 }
 
 // PoolEnvelope records the immutable operator-assigned non-overlapping resource
@@ -292,61 +282,32 @@ type PoolEnvelope struct {
 	Effective       ResourceVector `json:"effective"`
 }
 
-// DerivePoolEnvelope computes min(operatorCaps, parentLimits) per dimension and
-// rejects invalid or unbounded configurations lacking explicit positive CPU and
-// memory caps (Revision 5 §3:168).
+// DerivePoolEnvelope computes min(operatorCaps, parentLimits) per dimension via Fari 5.
 func DerivePoolEnvelope(poolID, incarnation string, operatorCaps, parentLimits ResourceVector) (PoolEnvelope, error) {
-	if strings.TrimSpace(poolID) == "" || strings.TrimSpace(incarnation) == "" {
-		return PoolEnvelope{}, fmt.Errorf("%w: pool_id and pool_incarnation are required", ErrInvalidEnvelope)
+	if len(operatorCaps.Accelerators) > maxF5ContractAccels || len(parentLimits.Accelerators) > maxF5ContractAccels {
+		return PoolEnvelope{}, fmt.Errorf("%w: accelerator count exceeds limit %d", ErrInvalidEnvelope, maxF5ContractAccels)
 	}
-	if err := operatorCaps.Validate(); err != nil {
-		return PoolEnvelope{}, fmt.Errorf("%w: operator_caps: %v", ErrInvalidEnvelope, err)
+	res, err := TryAppDerivePoolEnvelope(
+		contractClampStr(poolID, 128), contractClampStr(incarnation, 128),
+		operatorCaps.CPUMilli, operatorCaps.MemoryMiB, toF5Accels(operatorCaps.Accelerators),
+		parentLimits.CPUMilli, parentLimits.MemoryMiB, toF5Accels(parentLimits.Accelerators),
+	)
+	if err != nil {
+		return PoolEnvelope{}, fmt.Errorf("%w: %v", ErrInvalidEnvelope, err)
 	}
-	if err := parentLimits.Validate(); err != nil {
-		return PoolEnvelope{}, fmt.Errorf("%w: parent_limits: %v", ErrInvalidEnvelope, err)
+	if !res.Ok {
+		return PoolEnvelope{}, contractErr(res.ErrCode, res.Msg)
 	}
-	if operatorCaps.CPUMilli <= 0 || operatorCaps.MemoryMiB <= 0 {
-		return PoolEnvelope{}, fmt.Errorf("%w: operator_caps must declare positive cpu_milli and memory_mib", ErrUnboundedEnvelope)
-	}
-	if parentLimits.CPUMilli <= 0 || parentLimits.MemoryMiB <= 0 {
-		return PoolEnvelope{}, fmt.Errorf("%w: parent_limits must declare positive cpu_milli and memory_mib", ErrUnboundedEnvelope)
-	}
-
-	eff := ResourceVector{
-		CPUMilli:  min(operatorCaps.CPUMilli, parentLimits.CPUMilli),
-		MemoryMiB: min(operatorCaps.MemoryMiB, parentLimits.MemoryMiB),
-	}
-	parentAcc := make(map[string]AcceleratorReq, len(parentLimits.Accelerators))
-	for _, a := range parentLimits.Accelerators {
-		if a.Model == "" {
-			return PoolEnvelope{}, fmt.Errorf("%w: parent_limits accelerator must declare an explicit model", ErrInvalidEnvelope)
-		}
-		parentAcc[a.Model] = a
-	}
-	for _, a := range operatorCaps.Accelerators {
-		if a.Model == "" {
-			return PoolEnvelope{}, fmt.Errorf("%w: operator_caps accelerator must declare an explicit model", ErrInvalidEnvelope)
-		}
-		if pa, ok := parentAcc[a.Model]; ok {
-			c := min(a.Count, pa.Count)
-			if c > 0 {
-				eff.Accelerators = append(eff.Accelerators, AcceleratorReq{
-					Model:      a.Model,
-					Count:      c,
-					MinVRAMMiB: min(a.MinVRAMMiB, pa.MinVRAMMiB),
-				})
-			}
-		}
-	}
-	slices.SortFunc(eff.Accelerators, func(a, b AcceleratorReq) int {
-		return strings.Compare(a.Model, b.Model)
-	})
 	return PoolEnvelope{
 		PoolID:          poolID,
 		PoolIncarnation: incarnation,
 		OperatorCaps:    operatorCaps.Clone(),
 		ParentLimits:    parentLimits.Clone(),
-		Effective:       eff,
+		Effective: ResourceVector{
+			CPUMilli:     res.CpuMilli,
+			MemoryMiB:    res.MemoryMib,
+			Accelerators: fromF5Accels(res.Accels),
+		},
 	}, nil
 }
 
@@ -411,8 +372,6 @@ const (
 )
 
 // CallerAuthority captures the full Revision 5 §4:183 authority scope.
-// Principal, provider/pool, root tree, and task attempt are explicitly distinct
-// so the contract can grow cleanly to Level II/III P2P without breaking v1.
 type CallerAuthority struct {
 	PoolID            string            `json:"pool_id"`
 	PoolIncarnation   string            `json:"pool_incarnation"`
@@ -437,28 +396,29 @@ type CallerAuthority struct {
 	ScopeDigest  string    `json:"scope_digest,omitempty"`
 }
 
-// Validate enforces fail-closed caller authority checks (Revision 5 §4:183).
+// Validate enforces fail-closed caller authority checks via Fari 5.
 func (a CallerAuthority) Validate() error {
-	if strings.TrimSpace(a.PoolID) == "" || strings.TrimSpace(a.PoolIncarnation) == "" ||
-		strings.TrimSpace(a.RunnerID) == "" || strings.TrimSpace(a.OperatorPrincipal) == "" ||
-		strings.TrimSpace(a.RootSwarmID) == "" {
-		return fmt.Errorf("%w: missing pool, runner, principal, or root_swarm_id", ErrInvalidExecutionKey)
-	}
-	switch a.AuthKind {
-	case AuthTaskLease:
-		if strings.TrimSpace(a.SwarmID) == "" || strings.TrimSpace(a.TaskID) == "" ||
-			strings.TrimSpace(a.LeaseID) == "" || a.LeaseGeneration == 0 ||
-			strings.TrimSpace(a.ProtocolID) == "" || strings.TrimSpace(a.WorkerID) == "" ||
-			strings.TrimSpace(a.GrantDigest) == "" {
-			return fmt.Errorf("%w: incomplete task_lease authority", ErrInvalidExecutionKey)
-		}
-	case AuthBoundedLocalRun:
-		if strings.TrimSpace(a.LocalRunID) == "" || strings.TrimSpace(a.AuthorizedBy) == "" ||
-			a.RunExpiresAt.IsZero() || !isLowerHex64(a.ScopeDigest) {
-			return fmt.Errorf("%w: incomplete bounded_local_run authority (managed launch denied)", ErrInvalidExecutionKey)
-		}
-	default:
-		return fmt.Errorf("%w: unsupported auth_kind %q (managed launch denied)", ErrInvalidExecutionKey, a.AuthKind)
+	res := AppValidateCallerAuthority(
+		contractClampStr(a.PoolID, 128),
+		contractClampStr(a.PoolIncarnation, 128),
+		contractClampStr(a.RunnerID, 128),
+		contractClampStr(a.OperatorPrincipal, 128),
+		contractClampStr(a.RootSwarmID, 128),
+		contractClampStr(string(a.AuthKind), 32),
+		contractClampStr(a.SwarmID, 128),
+		contractClampStr(a.TaskID, 128),
+		contractClampStr(a.LeaseID, 128),
+		a.LeaseGeneration,
+		contractClampStr(a.ProtocolID, 128),
+		contractClampStr(a.WorkerID, 128),
+		contractClampStr(a.GrantDigest, 128),
+		contractClampStr(a.LocalRunID, 128),
+		contractClampStr(a.AuthorizedBy, 128),
+		!a.RunExpiresAt.IsZero(),
+		contractClampStr(a.ScopeDigest, 128),
+	)
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -520,41 +480,43 @@ type ExecutionRequest struct {
 	SingleFlightKey      string         `json:"single_flight_key,omitempty"`
 }
 
-// Validate enforces required identity, digests, exact resource vector, and deadlines.
+// Validate enforces required identity, digests, exact resource vector, and deadlines via Fari 5.
 func (r ExecutionRequest) Validate() error {
-	if r.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: execution request schema %q", ErrIncompatibleSchema, r.SchemaVersion)
+	if len(r.Vector.Accelerators) > maxF5ContractAccels {
+		return fmt.Errorf("%w: accelerator count %d exceeds limit %d", ErrInvalidProfile, len(r.Vector.Accelerators), maxF5ContractAccels)
 	}
-	if err := r.Key.Validate(); err != nil {
-		return err
+	kCode, kMsg := contractErrCodeMsg(r.Key.Validate())
+	res, err := TryAppValidateExecRequest(F5ExecRequestInput{
+		SchemaVersion:            contractClampStr(r.SchemaVersion, 64),
+		KeyErrCode:               kCode,
+		KeyErrMsg:                kMsg,
+		RecipeDigest:             contractClampStr(r.RecipeDigest, 128),
+		InputSnapshotDigest:      contractClampStr(r.InputSnapshotDigest, 128),
+		ProfileId:                contractClampStr(r.ProfileID, 128),
+		ProfileRevision:          r.ProfileRevision,
+		ProfileDigest:            contractClampStr(r.ProfileDigest, 128),
+		PermittedScopeDigest:     contractClampStr(r.PermittedScopeDigest, 128),
+		CpuMilli:                 r.Vector.CPUMilli,
+		MemoryMib:                r.Vector.MemoryMiB,
+		Accels:                   toF5Accels(r.Vector.Accelerators),
+		MaxRuntimeNs:             int64(r.MaxRuntime),
+		HasLatestStartUtc:        !r.LatestStartUTC.IsZero(),
+		LatestStartAfterHardStop: !r.LatestStartUTC.IsZero() && r.LatestStartUTC.After(r.HardStopUTC),
+		HasHardStopUtc:           !r.HardStopUTC.IsZero(),
+		BootDeadlineNs:           int64(r.BootDeadline),
+		WorkClass:                contractClampStr(string(r.WorkClass), 32),
+		PriorityBand:             contractClampStr(string(r.PriorityBand), 32),
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidProfile, err)
 	}
-	if !isLowerHex64(r.RecipeDigest) || !isLowerHex64(r.InputSnapshotDigest) ||
-		!isLowerHex64(r.ProfileDigest) || !isLowerHex64(r.PermittedScopeDigest) {
-		return fmt.Errorf("%w: recipe, input_snapshot, profile, and permitted_scope digests must be 64 lowercase hex chars", ErrInvalidProfile)
-	}
-	if strings.TrimSpace(r.ProfileID) == "" || r.ProfileRevision == 0 {
-		return fmt.Errorf("%w: profile_id and profile_revision >= 1 are required", ErrInvalidProfile)
-	}
-	if err := r.Vector.Validate(); err != nil {
-		return err
-	}
-	if r.Vector.CPUMilli <= 0 || r.Vector.MemoryMiB <= 0 {
-		return fmt.Errorf("%w: execution request requires positive cpu_milli and memory_mib", ErrInvalidProfile)
-	}
-	if r.MaxRuntime <= 0 || r.HardStopUTC.IsZero() || r.BootDeadline <= 0 {
-		return fmt.Errorf("%w: max_runtime, hard_stop_utc, and boot_deadline must be set", ErrInvalidProfile)
-	}
-	if !r.LatestStartUTC.IsZero() && r.LatestStartUTC.After(r.HardStopUTC) {
-		return fmt.Errorf("%w: latest_start_utc cannot exceed hard_stop_utc", ErrInvalidProfile)
-	}
-	if !r.WorkClass.Valid() || !r.PriorityBand.Valid() {
-		return fmt.Errorf("%w: invalid work_class %q or priority_band %q", ErrInvalidProfile, r.WorkClass, r.PriorityBand)
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
 
 // NormalizedDigest returns the immutable SHA-256 digest bound to ExecutionKey.
-// Retrying the same key with a different NormalizedDigest must return ErrRequestConflict.
 func (r ExecutionRequest) NormalizedDigest() (string, error) {
 	if err := r.Validate(); err != nil {
 		return "", err
@@ -576,9 +538,7 @@ func (r ExecutionRequest) CheckIdempotentOrConflict(existingDigest string) error
 }
 
 // ComputeGrant represents one physical invocation authorization issued by the
-// single pool owner (Revision 5 §4:186). Authority is the full tuple
-// (Key, OwnerEpoch, ReservationID, FenceToken, BootID, ScopeName), never a
-// bare reservation ID.
+// single pool owner (Revision 5 §4:186).
 type ComputeGrant struct {
 	SchemaVersion   string          `json:"schema_version"`
 	Key             ExecutionKey    `json:"key"`
@@ -598,56 +558,56 @@ type ComputeGrant struct {
 	ScopeName       string          `json:"scope_name"`
 }
 
-// Validate checks every field of the grant authority tuple.
+// Validate checks every field of the grant authority tuple via Fari 5.
 func (g ComputeGrant) Validate() error {
-	if g.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: grant schema %q", ErrIncompatibleSchema, g.SchemaVersion)
+	if len(g.GrantedVector.Accelerators) > maxF5ContractAccels {
+		return fmt.Errorf("%w: granted accelerator count %d exceeds limit %d", ErrInvalidGrant, len(g.GrantedVector.Accelerators), maxF5ContractAccels)
 	}
-	if err := g.Key.Validate(); err != nil {
-		return err
+	kCode, kMsg := contractErrCodeMsg(g.Key.Validate())
+	res, err := TryAppValidateComputeGrant(F5ComputeGrantInput{
+		SchemaVersion:     contractClampStr(g.SchemaVersion, 64),
+		KeyErrCode:        kCode,
+		KeyErrMsg:         kMsg,
+		RequestDigest:     contractClampStr(g.RequestDigest, 128),
+		ProfileDigest:     contractClampStr(g.ProfileDigest, 128),
+		OwnerEpoch:        g.OwnerEpoch,
+		ReservationId:     contractClampStr(g.ReservationID, 128),
+		FenceToken:        g.FenceToken,
+		CpuMilli:          g.GrantedVector.CPUMilli,
+		MemoryMib:         g.GrantedVector.MemoryMiB,
+		Accels:            toF5Accels(g.GrantedVector.Accelerators),
+		HasStartUtc:       !g.StartByUTC.IsZero(),
+		HasStopUtc:        !g.StopByUTC.IsZero(),
+		StartAfterStopUtc: !g.StartByUTC.IsZero() && !g.StopByUTC.IsZero() && g.StartByUTC.After(g.StopByUTC),
+		StartByBootNs:     int64(g.StartByBoot),
+		StopByBootNs:      int64(g.StopByBoot),
+		BootId:            contractClampStr(g.BootID, 128),
+		ScopeName:         contractClampStr(g.ScopeName, 128),
+		EnforcementMode:   contractClampStr(string(g.EnforcementMode), 64),
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidGrant, err)
 	}
-	if !isLowerHex64(g.RequestDigest) || !isLowerHex64(g.ProfileDigest) {
-		return fmt.Errorf("%w: grant request_digest and profile_digest must be 64 lowercase hex chars", ErrInvalidGrant)
-	}
-	if g.OwnerEpoch == 0 || strings.TrimSpace(g.ReservationID) == "" || g.FenceToken == 0 {
-		return fmt.Errorf("%w: grant requires owner_epoch >= 1, reservation_id, and fence_token >= 1", ErrInvalidGrant)
-	}
-	if err := g.GrantedVector.Validate(); err != nil {
-		return err
-	}
-	if g.GrantedVector.CPUMilli <= 0 || g.GrantedVector.MemoryMiB <= 0 {
-		return fmt.Errorf("%w: granted vector requires positive cpu_milli and memory_mib", ErrInvalidGrant)
-	}
-	if g.StartByUTC.IsZero() || g.StopByUTC.IsZero() || g.StartByUTC.After(g.StopByUTC) {
-		return fmt.Errorf("%w: invalid UTC start_by/stop_by window", ErrInvalidGrant)
-	}
-	if g.StartByBoot <= 0 || g.StopByBoot <= 0 || g.StartByBoot > g.StopByBoot {
-		return fmt.Errorf("%w: invalid boot-scoped start_by/stop_by window", ErrInvalidGrant)
-	}
-	if strings.TrimSpace(g.BootID) == "" || strings.TrimSpace(g.ScopeName) == "" {
-		return fmt.Errorf("%w: grant requires boot_id and unique scope_name", ErrInvalidGrant)
-	}
-	if !g.EnforcementMode.Valid() {
-		return fmt.Errorf("%w: invalid enforcement_mode %q", ErrInvalidGrant, g.EnforcementMode)
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
 
-// CheckStartWindow verifies boot identity, boot-scoped elapsed deadline
-// (including suspend), and absolute UTC limit before authorizing launch
-// (Revision 5 §6:319-320).
+// CheckStartWindow verifies boot identity, boot-scoped elapsed deadline, and UTC limits via Fari 5.
 func (g ComputeGrant) CheckStartWindow(nowUTC time.Time, bootID string, bootElapsed time.Duration) error {
-	if bootID != g.BootID {
-		return fmt.Errorf("%w: grant boot_id=%q live boot_id=%q", ErrRebootInvalidated, g.BootID, bootID)
-	}
-	if nowUTC.IsZero() {
-		return fmt.Errorf("%w: zero UTC timestamp", ErrClockJumpDetected)
-	}
-	if bootElapsed < 0 {
-		return fmt.Errorf("%w: negative boot elapsed %v", ErrClockJumpDetected, bootElapsed)
-	}
-	if !nowUTC.Before(g.StartByUTC) || !nowUTC.Before(g.StopByUTC) || bootElapsed >= g.StartByBoot || bootElapsed >= g.StopByBoot {
-		return fmt.Errorf("%w: grant start window exceeded (reason=%s)", ErrStaleAuthority, ReasonDeadlineUnreachable)
+	res := AppCheckGrantStartWindow(F5GrantWindowInput{
+		GrantBootId:    contractClampStr(g.BootID, 128),
+		LiveBootId:     contractClampStr(bootID, 128),
+		HasNowUtc:      !nowUTC.IsZero(),
+		NowBeforeStart: !nowUTC.IsZero() && nowUTC.Before(g.StartByUTC),
+		NowBeforeStop:  !nowUTC.IsZero() && nowUTC.Before(g.StopByUTC),
+		BootElapsedNs:  int64(bootElapsed),
+		StartByBootNs:  int64(g.StartByBoot),
+		StopByBootNs:   int64(g.StopByBoot),
+	})
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -691,24 +651,14 @@ func AllExecutionStates() []ExecutionState {
 	}
 }
 
-// Valid reports whether s is a known execution lifecycle state.
+// Valid reports whether s is a known execution lifecycle state via Fari 5.
 func (s ExecutionState) Valid() bool {
-	switch s {
-	case ExecQueued, ExecHeld, ExecStarting, ExecRunning, ExecDraining, ExecClosed, ExecQuarantined:
-		return true
-	default:
-		return false
-	}
+	return AppExecutionStateValid(contractClampStr(string(s), 32))
 }
 
-// IsPostReservation reports whether s holds or may hold physical capacity.
+// IsPostReservation reports whether s holds or may hold physical capacity via Fari 5.
 func (s ExecutionState) IsPostReservation() bool {
-	switch s {
-	case ExecHeld, ExecStarting, ExecRunning, ExecDraining, ExecQuarantined:
-		return true
-	default:
-		return false
-	}
+	return AppExecutionStatePostRes(contractClampStr(string(s), 32))
 }
 
 // TransitionEvidence supplies the proof flags checked by the Fari-compiled
@@ -743,7 +693,6 @@ func ValidateExecutionTransition(from, to ExecutionState, ev TransitionEvidence)
 
 // ScopeEmptyEvidence attests that the old launch gate is sealed AND the
 // execution scope contains zero live processes (Revision 5 §6:303).
-// Fabrica expiry, missing heartbeat, or coordinator exit alone never satisfies this.
 type ScopeEmptyEvidence struct {
 	ScopeName          string        `json:"scope_name"`
 	BootID             string        `json:"boot_id"`
@@ -756,21 +705,21 @@ type ScopeEmptyEvidence struct {
 	EvidenceDigest     string        `json:"evidence_digest,omitempty"`
 }
 
-// ProvesSafeReuse reports whether capacity held by this scope may be released
-// back to the local pool.
+// ProvesSafeReuse reports whether capacity held by this scope may be released via Fari 5.
 func (e ScopeEmptyEvidence) ProvesSafeReuse() bool {
-	return strings.TrimSpace(e.ScopeName) != "" &&
-		strings.TrimSpace(e.BootID) != "" &&
-		e.LaunchGateSealed &&
-		e.ScopeEmpty &&
-		e.RemainingProcs == 0 &&
-		!e.VerifiedAtUTC.IsZero() &&
-		e.VerifiedAtBoot >= 0 &&
-		strings.TrimSpace(e.VerificationMethod) != ""
+	return AppScopeEmptyProvesSafeReuse(
+		contractClampStr(e.ScopeName, 128),
+		contractClampStr(e.BootID, 128),
+		e.LaunchGateSealed,
+		e.ScopeEmpty,
+		int64(e.RemainingProcs),
+		!e.VerifiedAtUTC.IsZero(),
+		int64(e.VerifiedAtBoot),
+		contractClampStr(e.VerificationMethod, 128),
+	)
 }
 
-// ObservedResourceUsage records actual measured peak CPU/RAM usage or marks
-// usage explicitly unknown when measurement was unavailable (Revision 5 §4:187).
+// ObservedResourceUsage records actual measured peak CPU/RAM usage.
 type ObservedResourceUsage struct {
 	Known         bool          `json:"known"`
 	PeakCPUMilli  int64         `json:"peak_cpu_milli,omitempty"`
@@ -804,16 +753,9 @@ const (
 	TerminationQuarantined   TerminationReason = "quarantined"
 )
 
-// Valid reports whether t is a supported termination reason.
+// Valid reports whether t is a supported termination reason via Fari 5.
 func (t TerminationReason) Valid() bool {
-	switch t {
-	case TerminationNoStart, TerminationSucceeded, TerminationFailed,
-		TerminationTimeout, TerminationRevoked, TerminationCancelled,
-		TerminationResultUnknown, TerminationQuarantined:
-		return true
-	default:
-		return false
-	}
+	return AppTerminationReasonValid(contractClampStr(string(t), 32))
 }
 
 // LifecycleTimestamps records actual UTC and boot-scoped transition times.
@@ -828,7 +770,6 @@ type LifecycleTimestamps struct {
 }
 
 // TerminalReceipt settles one physical execution attempt (Revision 5 §4:187).
-// Task outcome / acceptance is explicitly separate from resource settlement.
 type TerminalReceipt struct {
 	SchemaVersion          string                `json:"schema_version"`
 	ReceiptID              string                `json:"receipt_id"`
@@ -848,51 +789,50 @@ type TerminalReceipt struct {
 	TaskAcceptanceSeparate bool                  `json:"task_acceptance_separate"`
 }
 
-// Validate checks terminal receipt integrity, scope-empty proof on closed
-// grants, and strict separation from task acceptance.
+// Validate checks terminal receipt integrity via Fari 5.
 func (r TerminalReceipt) Validate() error {
-	if r.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: receipt schema %q", ErrIncompatibleSchema, r.SchemaVersion)
+	kCode, kMsg := contractErrCodeMsg(r.Key.Validate())
+	var gCode, gMsg, gScope string
+	if r.Grant != nil {
+		gCode, gMsg = contractErrCodeMsg(r.Grant.Validate())
+		gScope = r.Grant.ScopeName
 	}
-	if strings.TrimSpace(r.ReceiptID) == "" {
-		return fmt.Errorf("%w: missing receipt_id", ErrInvalidReceipt)
+	var scopeName string
+	var scopeSafe bool
+	if r.ScopeEvidence != nil {
+		scopeName = r.ScopeEvidence.ScopeName
+		scopeSafe = r.ScopeEvidence.ProvesSafeReuse()
 	}
-	if err := r.Key.Validate(); err != nil {
-		return err
-	}
-	if !isLowerHex64(r.RequestDigest) {
-		return fmt.Errorf("%w: receipt request_digest must be 64 lowercase hex chars", ErrInvalidReceipt)
-	}
-	if r.FinalState != ExecClosed && r.FinalState != ExecQuarantined {
-		return fmt.Errorf("%w: terminal receipt final_state must be closed or quarantined, got %q", ErrInvalidReceipt, r.FinalState)
-	}
-	if !r.TerminationReason.Valid() || !r.Disposition.Valid() {
-		return fmt.Errorf("%w: invalid termination_reason %q or disposition %q", ErrInvalidReceipt, r.TerminationReason, r.Disposition)
-	}
-	if r.Lifecycle.QueuedAtUTC.IsZero() || r.Lifecycle.ClosedAtUTC.IsZero() || r.Lifecycle.ClosedAtUTC.Before(r.Lifecycle.QueuedAtUTC) || r.Lifecycle.ClosedAtBoot < 0 {
-		return fmt.Errorf("%w: invalid lifecycle timestamps", ErrInvalidReceipt)
-	}
-	if !r.TaskAcceptanceSeparate {
-		return fmt.Errorf("%w: task_acceptance_separate must be true (release receipt is never task acceptance)", ErrInvalidReceipt)
-	}
-	if r.HadGrant {
-		if r.Grant == nil {
-			return fmt.Errorf("%w: had_grant=true requires grant tuple", ErrInvalidReceipt)
-		}
-		if err := r.Grant.Validate(); err != nil {
-			return err
-		}
-		if r.FinalState == ExecClosed {
-			if r.ScopeEvidence == nil || !r.ScopeEvidence.ProvesSafeReuse() {
-				return fmt.Errorf("%w: closed grant requires verified ScopeEmptyEvidence with sealed gate", ErrScopeNotEmpty)
-			}
-			if r.ScopeEvidence.ScopeName != r.Grant.ScopeName {
-				return fmt.Errorf("%w: scope evidence %q does not match grant scope %q", ErrInvalidReceipt, r.ScopeEvidence.ScopeName, r.Grant.ScopeName)
-			}
-		}
-	}
-	if err := r.Usage.Validate(); err != nil {
-		return err
+	res := AppValidateTerminalReceipt(F5ReceiptInput{
+		SchemaVersion:          contractClampStr(r.SchemaVersion, 64),
+		ReceiptId:              contractClampStr(r.ReceiptID, 128),
+		KeyErrCode:             kCode,
+		KeyErrMsg:              kMsg,
+		RequestDigest:          contractClampStr(r.RequestDigest, 128),
+		FinalState:             contractClampStr(string(r.FinalState), 32),
+		TerminationReason:      contractClampStr(string(r.TerminationReason), 32),
+		DispositionValid:       r.Disposition.Valid(),
+		HasQueuedUtc:           !r.Lifecycle.QueuedAtUTC.IsZero(),
+		HasClosedUtc:           !r.Lifecycle.ClosedAtUTC.IsZero(),
+		ClosedBeforeQueued:     !r.Lifecycle.QueuedAtUTC.IsZero() && !r.Lifecycle.ClosedAtUTC.IsZero() && r.Lifecycle.ClosedAtUTC.Before(r.Lifecycle.QueuedAtUTC),
+		ClosedAtBootNs:         int64(r.Lifecycle.ClosedAtBoot),
+		TaskAcceptanceSeparate: r.TaskAcceptanceSeparate,
+		HadGrant:               r.HadGrant,
+		GrantPresent:           r.Grant != nil,
+		GrantErrCode:           gCode,
+		GrantErrMsg:            gMsg,
+		ScopeEvidencePresent:   r.ScopeEvidence != nil,
+		ScopeEvidenceSafe:      scopeSafe,
+		ScopeEvidenceName:      contractClampStr(scopeName, 128),
+		GrantScopeName:         contractClampStr(gScope, 128),
+		UsageKnown:             r.Usage.Known,
+		PeakCpuMilli:           r.Usage.PeakCPUMilli,
+		PeakMemoryMib:          r.Usage.PeakMemoryMiB,
+		CpuDurationNs:          int64(r.Usage.CPUDuration),
+		WallDurationNs:         int64(r.Usage.WallDuration),
+	})
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -909,73 +849,83 @@ type HeldEntry struct {
 	Vector           ResourceVector `json:"vector"`
 }
 
-// ComputeHeldUnion computes the deduplicated union of live Fabrica reservations
-// and unsettled execution holds keyed by ReservationID (Revision 5 §6:307).
-// An expired Fabrica reservation whose execution hold is still unsettled stays
-// in the union. Unknown ownership or unrecognized scopes return ErrPoolCordoned.
-func ComputeHeldUnion(fabricaActive, unsettledHolds []HeldEntry) (ResourceVector, error) {
-	union := make(map[string]ResourceVector, len(fabricaActive)+len(unsettledHolds))
-	record := func(e HeldEntry, fromUnsettled bool) error {
-		if !e.OwnerKnown || !e.ScopeRecognized {
-			return fmt.Errorf("%w: unknown ownership or unrecognized scope for reservation %q", ErrPoolCordoned, e.ReservationID)
-		}
-		if strings.TrimSpace(e.ReservationID) == "" {
-			return fmt.Errorf("%w: held entry missing reservation_id", ErrPoolCordoned)
-		}
-		if err := e.Vector.Validate(); err != nil {
-			return err
-		}
-		if fromUnsettled && e.ExecutionSettled {
-			return nil
-		}
-		if prev, exists := union[e.ReservationID]; exists {
-			if !resourceVectorsEqual(prev, e.Vector) {
-				return fmt.Errorf("%w: inconsistent accounting for reservation %q", ErrPoolCordoned, e.ReservationID)
+func toF5HeldEntries(fabricaActive, unsettledHolds []HeldEntry) ([]F5HeldEntry, error) {
+	if len(fabricaActive)+len(unsettledHolds) > maxF5HeldEntries {
+		return nil, fmt.Errorf("%w: held entry count %d exceeds limit %d", ErrInvalidEnvelope, len(fabricaActive)+len(unsettledHolds), maxF5HeldEntries)
+	}
+	out := make([]F5HeldEntry, 0, len(fabricaActive)+len(unsettledHolds))
+	appendAll := func(src []HeldEntry, fromUnsettled bool) error {
+		for _, e := range src {
+			if len(e.Vector.Accelerators) > maxF5HeldEntryAccels {
+				return fmt.Errorf("%w: held entry accelerator count %d exceeds limit %d", ErrInvalidProfile, len(e.Vector.Accelerators), maxF5HeldEntryAccels)
 			}
-			return nil
+			out = append(out, F5HeldEntry{
+				ReservationId:    contractClampStr(e.ReservationID, 128),
+				OwnerKnown:       e.OwnerKnown,
+				ScopeRecognized:  e.ScopeRecognized,
+				ExecutionSettled: e.ExecutionSettled,
+				FromUnsettled:    fromUnsettled,
+				CpuMilli:         e.Vector.CPUMilli,
+				MemoryMib:        e.Vector.MemoryMiB,
+				Accels:           toF5Accels(e.Vector.Accelerators),
+			})
 		}
-		union[e.ReservationID] = e.Vector.Clone()
 		return nil
 	}
-	for _, e := range fabricaActive {
-		if err := record(e, false); err != nil {
-			return ResourceVector{}, err
-		}
+	if err := appendAll(fabricaActive, false); err != nil {
+		return nil, err
 	}
-	for _, e := range unsettledHolds {
-		if err := record(e, true); err != nil {
-			return ResourceVector{}, err
-		}
+	if err := appendAll(unsettledHolds, true); err != nil {
+		return nil, err
 	}
-
-	var total ResourceVector
-	for _, vec := range union {
-		var err error
-		total, err = total.Add(vec)
-		if err != nil {
-			return ResourceVector{}, err
-		}
-	}
-	return total, nil
+	return out, nil
 }
 
-// CheckAdmissionFit enforces the Revision 5 §6:307 admission invariant:
-// NewDemand + Union(live Fabrica reservations, unsettled holds) <= EffectiveEnvelope.
+// ComputeHeldUnion computes the deduplicated union of live Fabrica reservations
+// and unsettled execution holds keyed by ReservationID via Fari 5.
+func ComputeHeldUnion(fabricaActive, unsettledHolds []HeldEntry) (ResourceVector, error) {
+	entries, err := toF5HeldEntries(fabricaActive, unsettledHolds)
+	if err != nil {
+		return ResourceVector{}, err
+	}
+	res, err := TryAppComputeHeldUnion(entries)
+	if err != nil {
+		return ResourceVector{}, fmt.Errorf("%w: %v", ErrInvalidEnvelope, err)
+	}
+	if !res.Ok {
+		return ResourceVector{}, contractErr(res.ErrCode, res.Msg)
+	}
+	return ResourceVector{
+		CPUMilli:     res.CpuMilli,
+		MemoryMiB:    res.MemoryMib,
+		Accelerators: fromF5Accels(res.Accels),
+	}, nil
+}
+
+// CheckAdmissionFit enforces the Revision 5 §6:307 admission invariant via Fari 5.
 func CheckAdmissionFit(envelope ResourceVector, fabricaActive, unsettledHolds []HeldEntry, demand ResourceVector) (fits bool, limiting string, held ResourceVector, err error) {
-	if err = envelope.Validate(); err != nil {
-		return false, "", ResourceVector{}, err
+	if len(envelope.Accelerators) > maxF5ContractAccels || len(demand.Accelerators) > maxF5ContractAccels {
+		return false, "", ResourceVector{}, fmt.Errorf("%w: accelerator count exceeds limit %d", ErrInvalidProfile, maxF5ContractAccels)
 	}
-	if err = demand.Validate(); err != nil {
-		return false, "", ResourceVector{}, err
+	entries, eErr := toF5HeldEntries(fabricaActive, unsettledHolds)
+	if eErr != nil {
+		return false, "", ResourceVector{}, eErr
 	}
-	held, err = ComputeHeldUnion(fabricaActive, unsettledHolds)
-	if err != nil {
-		return false, "", ResourceVector{}, err
+	res, tErr := TryAppCheckAdmissionFit(
+		envelope.CPUMilli, envelope.MemoryMiB, toF5Accels(envelope.Accelerators),
+		entries,
+		demand.CPUMilli, demand.MemoryMiB, toF5Accels(demand.Accelerators),
+	)
+	if tErr != nil {
+		return false, "", ResourceVector{}, fmt.Errorf("%w: %v", ErrInvalidProfile, tErr)
 	}
-	combined, err := held.Add(demand)
-	if err != nil {
-		return false, "", held, err
+	held = ResourceVector{
+		CPUMilli:     res.HeldCpuMilli,
+		MemoryMiB:    res.HeldMemoryMib,
+		Accelerators: fromF5Accels(res.HeldAccels),
 	}
-	fits, limiting = combined.FitsIn(envelope)
-	return fits, limiting, held, nil
+	if !res.Ok {
+		return false, "", held, contractErr(res.ErrCode, res.Msg)
+	}
+	return res.Fits, res.Limiting, held, nil
 }

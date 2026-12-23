@@ -27,6 +27,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 )
 
 // deterministic SplitMix64 PRNG so training is 100% reproducible across platforms.
@@ -381,20 +383,7 @@ func fitTwoLayerMLP(
 // ============================================================================
 
 func encodeAdmission(t [6]uint16) []float64 {
-	x := make([]float64, 29)
-	x[t[0]] = 1
-	x[6+t[1]] = 1
-	x[10+t[2]] = 1
-	x[14+t[3]] = 1
-	for b := 0; b < 4; b++ {
-		x[20+b] = float64((t[4] >> b) & 1)
-	}
-	for b := 0; b < 3; b++ {
-		x[24+b] = float64((t[5] >> b) & 1)
-	}
-	x[27] = float64(t[1]) / 3.0
-	x[28] = float64(t[2]) / 3.0
-	return x
+	return routingf5.EncodeContextAdmissionTokens(t[:])
 }
 
 func admissionOracle(t [6]uint16) (act, sizeClass int, needsSplit float64) {
@@ -479,21 +468,7 @@ func trainAdmission() ([]byte, error) {
 // ============================================================================
 
 func encodeValue(t [11]uint16) []float64 {
-	x := make([]float64, 45)
-	x[t[0]] = 1
-	x[5+t[1]] = 1
-	x[11+t[2]] = 1
-	x[15+t[3]] = 1
-	x[19+t[4]] = 1
-	x[23+t[5]] = 1
-	x[27+t[6]] = 1
-	x[31+t[7]] = 1
-	x[35+t[8]] = 1
-	x[38+t[9]] = 1
-	for b := 0; b < 3; b++ {
-		x[42+b] = float64((t[10] >> b) & 1)
-	}
-	return x
+	return routingf5.EncodeContextValueTokens(t[:])
 }
 
 func valueOracle(t [11]uint16) (r1, r4, r16, miss float64, restoreCls int) {
@@ -593,23 +568,7 @@ func trainValue() ([]byte, error) {
 // ============================================================================
 
 func encodeContextTaper(t [11]uint16) []float64 {
-	x := make([]float64, 44)
-	x[t[0]] = 1
-	x[4+t[1]] = 1
-	x[7+t[2]] = 1
-	x[12+t[3]] = 1
-	x[15+t[4]] = 1
-	x[19+t[5]] = 1
-	x[23+t[6]] = 1
-	x[29+t[7]] = 1
-	x[33+t[8]] = 1
-	for b := 0; b < 4; b++ {
-		x[37+b] = float64((t[9] >> b) & 1)
-	}
-	for b := 0; b < 3; b++ {
-		x[41+b] = float64((t[10] >> b) & 1)
-	}
-	return x
+	return routingf5.EncodeContextTaperTokens(t[:])
 }
 
 func contextTaperOracle(t [11]uint16) (act, urgency int) {
@@ -721,18 +680,7 @@ func trainContextTaper() ([]byte, error) {
 // ============================================================================
 
 func encodeRestore(t [6]uint16) []float64 {
-	x := make([]float64, 23)
-	x[t[0]] = 1
-	x[4+t[1]] = 1
-	x[8+t[2]] = 1
-	x[12+t[3]] = 1
-	for b := 0; b < 4; b++ {
-		x[16+b] = float64((t[4] >> b) & 1)
-	}
-	for b := 0; b < 3; b++ {
-		x[20+b] = float64((t[5] >> b) & 1)
-	}
-	return x
+	return routingf5.EncodeContextRestoreTokens(t[:])
 }
 
 func restoreOracle(t [6]uint16) (act, rank int, disableEvict float64) {
@@ -815,17 +763,7 @@ func trainRestore() ([]byte, error) {
 // ============================================================================
 
 func encodeAffinity(t [7]uint16) []float64 {
-	x := make([]float64, 26)
-	x[t[0]] = 1
-	x[4+t[1]] = 1
-	x[8+t[2]] = 1
-	x[11+t[3]] = 1
-	x[15+t[4]] = 1
-	x[19+t[5]] = 1
-	for b := 0; b < 3; b++ {
-		x[23+b] = float64((t[6] >> b) & 1)
-	}
-	return x
+	return routingf5.EncodeContextAffinityTokens(t[:])
 }
 
 func affinityOracle(t [7]uint16) (choice, savingsBin int, riskProb float64) {
@@ -895,22 +833,7 @@ func trainAffinity() ([]byte, error) {
 // ============================================================================
 
 func encodeContextArbiterV2(t [10]uint16) []float64 {
-	x := make([]float64, 44)
-	for b := 0; b < 3; b++ {
-		x[b] = float64((t[0] >> b) & 1)
-	}
-	x[3+t[1]] = 1
-	x[7+t[2]] = 1
-	x[12+t[3]] = 1
-	x[16+t[4]] = 1
-	x[21+t[5]] = 1
-	x[27+t[6]] = 1
-	x[31+t[7]] = 1
-	x[35+t[8]] = 1
-	for b := 0; b < 5; b++ {
-		x[39+b] = float64((t[9] >> b) & 1)
-	}
-	return x
+	return routingf5.EncodeContextArbiterV2Tokens(t[:])
 }
 
 func contextArbiterV2Oracle(t [10]uint16) (dir, capIdx, effCap int) {

@@ -1,0 +1,462 @@
+fari 5
+
+export application cogitamus_training
+
+profile
+    name "cogitamus_training_f5"
+    max_loop_steps 4096
+    max_alloc_bytes 2097152
+    max_call_depth 16
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record CleanTextOut
+    code: Int64
+    token: Utf8<0, 32>
+end
+
+export record RecordCheckOut
+    code: Int64
+    bad_idx: Int64
+end
+
+export record RootWeightOut
+    code: Int64
+    weight: Float64
+end
+
+export record FloatPairOut
+    a: Float64
+    b: Float64
+end
+
+export record BootStatsOut
+    mean_delta: Float64
+    variance: Float64
+    p_val: Float64
+    frac_less: Float64
+    frac_more: Float64
+end
+
+export record QuantileIdxOut
+    lo: Int64
+    hi: Int64
+    frac: Float64
+end
+
+export record LogisticCfgOut
+    l2_lambda: Float64
+    cal_l2: Float64
+    cv_folds: Int64
+    max_irls: Int64
+    max_cal_iters: Int64
+end
+
+export record PlattStepOut
+    next_a: Float64
+    next_b: Float64
+    stop: Bool
+end
+
+export pure fn is_invalid_float(v: Float64) -> Bool
+    is_nan(v) || is_inf(v)
+end
+
+pure fn abs_f64(v: Float64) -> Float64
+    if v < 0.0 then -v else v end
+end
+
+pure fn floor_pos_i64(x: Float64) -> Int64
+    let r: Int64 = x as Int64
+    if (r as Float64) > x then
+        return r - 1i64
+    end
+    r
+end
+
+pure fn f64_at10(xs: Seq<Float64, 0, 10>, i: Int64) -> Float64
+    xs.get(i as UInt64).unwrap_or(0.0)
+end
+
+pure fn f64_at64(xs: Seq<Float64, 0, 64>, i: Int64) -> Float64
+    xs.get(i as UInt64).unwrap_or(0.0)
+end
+
+export pure fn cogito_kind_valid(k: Utf8<0, 32>) -> Bool
+    k == "rework_v2" || k == "evidence_critic" || k == "duration" || k == "taper_cache" || k == "eligibility_wake"
+end
+
+export pure fn retry_reason_is_operational(r: Utf8<0, 64>) -> Bool
+    r == "infra_lease_expiry" || r == "worker_crash" || r == "daemon_restart" || r == "quota_preemption" || r == "witness_replacement" || r == "cancellation" || r == "network_timeout"
+end
+
+export pure fn retry_reason_is_witness_defect(r: Utf8<0, 64>) -> Bool
+    r == "witness_dissent" || r == "witness_incomplete" || r == "evidence_defect" || r == "verification_failed"
+end
+
+export pure fn retry_reason_valid(r: Utf8<0, 64>) -> Bool
+    r == "none" || retry_reason_is_operational(r) || retry_reason_is_witness_defect(r)
+end
+
+export pure fn root_weight_scheme_valid(s: Utf8<0, 32>) -> Bool
+    s == "equal_per_root" || s == "explicit_root_map" || s == "uniform_task"
+end
+
+export pure fn default_dataset_id(trimmed: Utf8<0, 1024>) -> Utf8<0, 1024>
+    if trimmed == "" then
+        return "clean-exposure-dataset"
+    end
+    trimmed
+end
+
+export pure fn exact_ascii(s: Utf8<0, 2048>) -> Utf8<0, 2048>
+    let n: Int64 = s.byte_len() as Int64
+    let ok: Bool = repeat max_iters 2049 with i: Int64 = 0i64, good: Bool = true
+        if i >= n || !good then
+            break good
+        end
+        let b: UInt8 = s.byte_at(i as UInt64).unwrap_or(0u8)
+        continue(i + 1i64, good && b >= 32u8 && b <= 126u8)
+    end
+    if !ok then
+        return "!"
+    end
+    s
+end
+
+pure fn is_ident_byte(c: UInt8) -> Bool
+    (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8 || c == 46u8
+end
+
+export pure fn contains_email_pattern(s: Utf8<0, 1024>) -> Bool
+    let n: Int64 = s.byte_len() as Int64
+    repeat max_iters 1025 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then
+            break found
+        end
+        let b: UInt8 = s.byte_at(i as UInt64).unwrap_or(0u8)
+        if b != 64u8 || i == 0i64 || i + 3i64 >= n then
+            continue(i + 1i64, false)
+        end
+        let prev_ok: Bool = is_ident_byte(s.byte_at((i - 1i64) as UInt64).unwrap_or(0u8))
+        if !prev_ok then
+            continue(i + 1i64, false)
+        end
+        let first_after_ok: Bool = is_ident_byte(s.byte_at((i + 1i64) as UInt64).unwrap_or(0u8))
+        let dot_pos: Int64 = repeat max_iters 1025 with j: Int64 = i + 1i64, pos: Int64 = -1i64
+            if j >= n || pos >= 0i64 then
+                break pos
+            end
+            let c: UInt8 = s.byte_at(j as UInt64).unwrap_or(0u8)
+            let np: Int64 = if c == 46u8 then j else -1i64 end
+            continue(j + 1i64, np)
+        end
+        let hit: Bool = first_after_ok && dot_pos > i + 1i64 && dot_pos + 1i64 < n && is_ident_byte(s.byte_at((dot_pos + 1i64) as UInt64).unwrap_or(0u8))
+        continue(i + 1i64, hit)
+    end
+end
+
+export pure fn validate_clean_text(raw: Utf8<0, 1024>, low: Utf8<0, 1024>) -> CleanTextOut
+    let n: Int64 = raw.byte_len() as Int64
+    let has_ctrl: Bool = repeat max_iters 1025 with i: Int64 = 0i64, bad: Bool = false
+        if i >= n || bad then
+            break bad
+        end
+        let b: UInt8 = raw.byte_at(i as UInt64).unwrap_or(32u8)
+        continue(i + 1i64, b < 32u8 && b != 10u8 && b != 9u8)
+    end
+    if has_ctrl then
+        return CleanTextOut { code: 1i64, token: "" }
+    end
+    if low.contains("/usr/") then
+        return CleanTextOut { code: 2i64, token: "/usr/" }
+    end
+    if low.contains("/home/") then
+        return CleanTextOut { code: 2i64, token: "/home/" }
+    end
+    if low.contains("/users/") then
+        return CleanTextOut { code: 2i64, token: "/users/" }
+    end
+    if low.contains("/var/") then
+        return CleanTextOut { code: 2i64, token: "/var/" }
+    end
+    if low.contains("/tmp/") then
+        return CleanTextOut { code: 2i64, token: "/tmp/" }
+    end
+    if low.contains("/etc/") then
+        return CleanTextOut { code: 2i64, token: "/etc/" }
+    end
+    if low.contains("c:\\") then
+        return CleanTextOut { code: 2i64, token: "c:\\" }
+    end
+    if low.contains("swm-") then
+        return CleanTextOut { code: 2i64, token: "swm-" }
+    end
+    if low.contains("prompt:") then
+        return CleanTextOut { code: 2i64, token: "prompt:" }
+    end
+    if low.contains("transcript:") then
+        return CleanTextOut { code: 2i64, token: "transcript:" }
+    end
+    if contains_email_pattern(raw) then
+        return CleanTextOut { code: 3i64, token: "" }
+    end
+    CleanTextOut { code: 0i64, token: "" }
+end
+
+export pure fn is_self_certified_role(role_low_trimmed: Utf8<0, 64>, witness_id_trimmed: Utf8<0, 256>, author_id_trimmed: Utf8<0, 256>) -> Bool
+    if role_low_trimmed != "witness" && role_low_trimmed != "verifier" && role_low_trimmed != "independent_evaluator" then
+        return true
+    end
+    if witness_id_trimmed == "" then
+        return true
+    end
+    author_id_trimmed != "" && witness_id_trimmed == author_id_trimmed
+end
+
+export pure fn is_unapplied_self_credit(proposed_low: Utf8<0, 128>, applied_low: Utf8<0, 128>, claimed_low: Utf8<0, 128>, applied_prediction: Bool) -> Bool
+    if claimed_low != "" && claimed_low != applied_low then
+        return true
+    end
+    !applied_prediction && proposed_low == claimed_low && claimed_low != "" && proposed_low != applied_low
+end
+
+export pure fn is_hindsight_source(src_low_trimmed: Utf8<0, 64>) -> Bool
+    src_low_trimmed == "hindsight" || src_low_trimmed == "retrospective" || src_low_trimmed == "post_hoc_escalation" || src_low_trimmed == "inferred_from_failure" || src_low_trimmed == "self_credit" || src_low_trimmed == "author_self" || src_low_trimmed == "predicted_action"
+end
+
+export pure fn validate_record_numerics(pre_claim: Bool, features: Seq<Float64, 0, 64>, raw_prob: Float64, cal_prob: Float64, risk_bps: UInt64, attempt_count: Int64, duration_ms: Int64, overridden: Bool, arb_action_trimmed: Utf8<0, 128>, prop_action_trimmed: Utf8<0, 128>, applied_pred: Bool, app_action_trimmed: Utf8<0, 128>) -> RecordCheckOut
+    if !pre_claim then
+        return RecordCheckOut { code: 1i64, bad_idx: -1i64 }
+    end
+    let fn_len: Int64 = features.len() as Int64
+    if fn_len == 0i64 || fn_len > 64i64 then
+        return RecordCheckOut { code: 2i64, bad_idx: -1i64 }
+    end
+    let bad_f: Int64 = repeat max_iters 65 with i: Int64 = 0i64, found: Int64 = -1i64
+        if i >= fn_len || found >= 0i64 then
+            break found
+        end
+        let nf: Int64 = if is_invalid_float(f64_at64(features, i)) then i else -1i64 end
+        continue(i + 1i64, nf)
+    end
+    if bad_f >= 0i64 then
+        return RecordCheckOut { code: 3i64, bad_idx: bad_f }
+    end
+    if is_invalid_float(raw_prob) || raw_prob < 0.0 || raw_prob > 1.0 || is_invalid_float(cal_prob) || cal_prob < 0.0 || cal_prob > 1.0 || risk_bps > 10000u64 then
+        return RecordCheckOut { code: 4i64, bad_idx: -1i64 }
+    end
+    if attempt_count < 1i64 || duration_ms < 0i64 then
+        return RecordCheckOut { code: 5i64, bad_idx: -1i64 }
+    end
+    if !overridden && arb_action_trimmed != prop_action_trimmed then
+        return RecordCheckOut { code: 6i64, bad_idx: -1i64 }
+    end
+    if applied_pred && app_action_trimmed != arb_action_trimmed then
+        return RecordCheckOut { code: 7i64, bad_idx: -1i64 }
+    end
+    RecordCheckOut { code: 0i64, bad_idx: -1i64 }
+end
+
+export pure fn resolve_root_weight(scheme: Utf8<0, 32>, count: Int64, has_map_w: Bool, map_w: Float64, has_rec_w: Bool, rec_w: Float64) -> RootWeightOut
+    let w: Float64 = if scheme == "equal_per_root" then
+        1.0
+    else
+        if scheme == "uniform_task" then
+            count as Float64
+        else
+            if scheme == "explicit_root_map" then
+                if has_map_w then
+                    map_w
+                else
+                    if has_rec_w then
+                        rec_w
+                    else
+                        return RootWeightOut { code: 1i64, weight: 0.0 }
+                    end
+                end
+            else
+                0.0
+            end
+        end
+    end
+    if is_invalid_float(w) || w <= 0.0 then
+        return RootWeightOut { code: 2i64, weight: w }
+    end
+    if has_map_w && (is_invalid_float(map_w) || map_w <= 0.0) then
+        return RootWeightOut { code: 3i64, weight: map_w }
+    end
+    RootWeightOut { code: 0i64, weight: w }
+end
+
+export pure fn bootstrap_metric_valid(m: Utf8<0, 32>) -> Bool
+    m == "log_loss" || m == "brier" || m == "ece" || m == "accuracy" || m == "mean_diff"
+end
+
+export pure fn validate_paired_arm_item(ctrl_target: Float64, cand_target: Float64, ctrl_w: Float64, cand_w: Float64, ctrl_val: Float64, cand_val: Float64) -> Int64
+    if is_invalid_float(ctrl_target) || is_invalid_float(cand_target) || abs_f64(ctrl_target - cand_target) > 0.000000000001 then
+        return 1i64
+    end
+    if is_invalid_float(ctrl_w) || is_invalid_float(cand_w) || abs_f64(ctrl_w - cand_w) > 0.000000000001 || ctrl_w <= 0.0 then
+        return 2i64
+    end
+    if is_invalid_float(ctrl_val) || is_invalid_float(cand_val) then
+        return 3i64
+    end
+    0i64
+end
+
+export pure fn clamp_prob_eps(p: Float64) -> Float64
+    if is_invalid_float(p) || p < 0.000001 then
+        return 0.000001
+    end
+    if p > 0.999999 then
+        return 0.999999
+    end
+    p
+end
+
+export pure fn ece_bin_index(p: Float64) -> Int64
+    if is_invalid_float(p) || p < 0.0 then
+        return 0i64
+    end
+    if p >= 1.0 then
+        return 9i64
+    end
+    let b: Int64 = floor_pos_i64(p * 10.0)
+    if b < 0i64 then
+        return 0i64
+    end
+    if b >= 10i64 then
+        return 9i64
+    end
+    b
+end
+
+export pure fn eval_ece_bins(ctrl_wp: Seq<Float64, 0, 10>, ctrl_wy: Seq<Float64, 0, 10>, cand_wp: Seq<Float64, 0, 10>, cand_wy: Seq<Float64, 0, 10>, total_w: Float64) -> FloatPairOut
+    if total_w <= 0.0 then
+        return FloatPairOut { a: 0.0, b: 0.0 }
+    end
+    let sums: (Float64, Float64) = repeat max_iters 11 with i: Int64 = 0i64, ea: Float64 = 0.0, eb: Float64 = 0.0
+        if i >= 10i64 then
+            break (ea, eb)
+        end
+        let da: Float64 = abs_f64(f64_at10(ctrl_wp, i) - f64_at10(ctrl_wy, i))
+        let db: Float64 = abs_f64(f64_at10(cand_wp, i) - f64_at10(cand_wy, i))
+        continue(i + 1i64, ea + da, eb + db)
+    end
+    FloatPairOut { a: sums.0 / total_w, b: sums.1 / total_w }
+end
+
+export pure fn summarize_bootstrap_stats(resamples: Int64, sum_delta: Float64, sum_sq_delta: Float64, less_cnt: Int64, more_cnt: Int64, leq_zero: Int64, geq_zero: Int64) -> BootStatsOut
+    if resamples <= 0i64 then
+        return BootStatsOut { mean_delta: 0.0, variance: 0.0, p_val: 1.0, frac_less: 0.0, frac_more: 0.0 }
+    end
+    let n_f: Float64 = resamples as Float64
+    let mean_d: Float64 = sum_delta / n_f
+    let v_raw: Float64 = if resamples > 1i64 then (sum_sq_delta - n_f * mean_d * mean_d) / ((resamples - 1i64) as Float64) else 0.0 end
+    let variance: Float64 = if v_raw > 0.0 then v_raw else 0.0 end
+    let min_side: Int64 = if leq_zero < geq_zero then leq_zero else geq_zero end
+    let p_raw: Float64 = 2.0 * (min_side as Float64) / n_f
+    let p_val: Float64 = if p_raw > 1.0 then 1.0 else p_raw end
+    BootStatsOut {
+        mean_delta: mean_d,
+        variance: variance,
+        p_val: p_val,
+        frac_less: (less_cnt as Float64) / n_f,
+        frac_more: (more_cnt as Float64) / n_f
+    }
+end
+
+export pure fn quantile_weights(n: Int64, q: Float64) -> QuantileIdxOut
+    if n <= 1i64 then
+        return QuantileIdxOut { lo: 0i64, hi: 0i64, frac: 0.0 }
+    end
+    let pos: Float64 = q * ((n - 1i64) as Float64)
+    let lo0: Int64 = if pos <= 0.0 then 0i64 else floor_pos_i64(pos) end
+    let lo: Int64 = if lo0 >= n then n - 1i64 else lo0 end
+    let hi0: Int64 = if (lo as Float64) < pos then lo + 1i64 else lo end
+    let hi: Int64 = if hi0 >= n then n - 1i64 else hi0 end
+    let frac: Float64 = if lo == hi then 0.0 else pos - (lo as Float64) end
+    QuantileIdxOut { lo: lo, hi: hi, frac: frac }
+end
+
+export pure fn normalize_logistic_config(l2: Float64, cal_l2: Float64, cv_folds: Int64, max_irls: Int64, max_cal: Int64) -> LogisticCfgOut
+    LogisticCfgOut {
+        l2_lambda: if l2 <= 0.0 then 0.65 else l2 end,
+        cal_l2: if cal_l2 <= 0.0 then 0.08 else cal_l2 end,
+        cv_folds: if cv_folds <= 0i64 then 6i64 else cv_folds end,
+        max_irls: if max_irls <= 0i64 then 35i64 else max_irls end,
+        max_cal_iters: if max_cal <= 0i64 then 60i64 else max_cal end
+    }
+end
+
+export pure fn clamp_float(v: Float64, lo: Float64, hi: Float64) -> Float64
+    if is_invalid_float(v) || v < lo then
+        return lo
+    end
+    if v > hi then
+        return hi
+    end
+    v
+end
+
+export pure fn smooth_binary_row(c0_in: Float64, c1_in: Float64) -> FloatPairOut
+    let c0: Float64 = (if c0_in > 0.0 then c0_in else 0.0 end) + 1.0
+    let c1: Float64 = (if c1_in > 0.0 then c1_in else 0.0 end) + 1.0
+    let p0: Float64 = clamp_float(c0 / (c0 + c1), 0.0001, 0.9999)
+    FloatPairOut { a: p0, b: 1.0 - p0 }
+end
+
+export pure fn platt_newton_step(a: Float64, b: Float64, g_a_in: Float64, g_b_in: Float64, h_aa_in: Float64, h_ab: Float64, h_bb_in: Float64, cal_l2: Float64) -> PlattStepOut
+    let g_a: Float64 = g_a_in + cal_l2 * (a - 1.0)
+    let g_b: Float64 = g_b_in + cal_l2 * b
+    let h_aa: Float64 = h_aa_in + cal_l2 + 0.0001
+    let h_bb: Float64 = h_bb_in + cal_l2 + 0.0001
+    let det: Float64 = h_aa * h_bb - h_ab * h_ab
+    if abs_f64(det) < 0.000000000001 then
+        return PlattStepOut { next_a: a, next_b: b, stop: true }
+    end
+    let d_a: Float64 = (h_bb * g_a - h_ab * g_b) / det
+    let d_b: Float64 = (h_aa * g_b - h_ab * g_a) / det
+    let na: Float64 = clamp_float(a - 0.75 * d_a, 0.25, 2.0)
+    let nb: Float64 = clamp_float(b - 0.75 * d_b, -3.0, 3.0)
+    let stop: Bool = abs_f64(d_a) < 0.00000001 && abs_f64(d_b) < 0.00000001
+    PlattStepOut { next_a: na, next_b: nb, stop: stop }
+end
+
+export pure fn dot_slice_64(w: Seq<Float64, 0, 64>, x: Seq<Float64, 0, 64>) -> Float64
+    let wn: Int64 = w.len() as Int64
+    let xn: Int64 = x.len() as Int64
+    let n: Int64 = if wn < xn then wn else xn end
+    repeat max_iters 65 with i: Int64 = 0i64, sum: Float64 = 0.0
+        if i >= n then
+            break sum
+        end
+        continue(i + 1i64, sum + f64_at64(w, i) * f64_at64(x, i))
+    end
+end
+
+export pure fn weighted_defect_rate(total_defect_w: Float64, total_w: Float64) -> Float64
+    if total_w > 0.0 then
+        return total_defect_w / total_w
+    end
+    0.0
+end
+
+export pure fn clean_text_code_i64(s: Utf8<0, 1024>) -> Int64
+    validate_clean_text(s, s).code
+end
+
+export pure fn ece_bin_in_bounds(p_bps: Int64) -> Bool
+    let b: Int64 = ece_bin_index((p_bps as Float64) / 10000.0)
+    b >= 0i64 && b <= 9i64
+end
+
+export pure fn quantile_idx_in_bounds(n: Int64) -> Bool
+    let q: QuantileIdxOut = quantile_weights(n, 0.975)
+    q.lo >= 0i64 && q.hi >= q.lo && q.hi < n && q.frac >= 0.0 && q.frac <= 1.0
+end

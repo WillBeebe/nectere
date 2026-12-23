@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework/internal/reworkf5"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 )
 
@@ -200,89 +201,28 @@ func ModelV2Digest(m ModelV2) (string, error) {
 
 // CostRank maps a pre-claim cost tier string onto a canonical rank in [0, 4].
 func CostRank(tier string) uint64 {
-	switch strings.ToLower(strings.TrimSpace(tier)) {
-	case "trivial":
-		return 1
-	case "standard":
-		return 2
-	case "complex":
-		return 3
-	case "critical":
-		return 4
-	default:
-		return 0
-	}
+	return reworkf5.CostRank(capValidUTF8(strings.ToLower(strings.TrimSpace(tier)), 64))
 }
 
 // StarterContext12 maps pre-claim task features to a deterministic 0..11 context index
-// matching starter memoria's [12][2]float64 rework_risk table:
-//   - 0..3:  read-only   (trivial, standard, complex, critical)
-//   - 4..7:  narrow write (<=1 owned path; trivial, standard, complex, critical)
-//   - 8..11: multi write  (>=2 owned paths; trivial, standard, complex, critical)
+// matching starter memoria's [12][2]float64 rework_risk table.
 func StarterContext12(f TaskBriefFeatures) int {
-	scopeBucket := 1
-	if f.ReadOnly {
-		scopeBucket = 0
-	} else if f.OwnedPathCount >= 2 {
-		scopeBucket = 2
-	}
-
-	var tierBucket int
-	switch CostRank(f.CostTier) {
-	case 1:
-		tierBucket = 0
-	case 2:
-		tierBucket = 1
-	case 3:
-		tierBucket = 2
-	case 4:
-		tierBucket = 3
-	default:
-		if f.OwnedPathCount >= 3 || f.UpstreamDeps+f.DownstreamDeps >= 4 || f.DAGDepth >= 3 || f.PriorReworkCount > 0 || (f.HasGraphPrior && f.GraphDifficultyPrior >= 0.65) {
-			tierBucket = 2
-		} else {
-			tierBucket = 1
-		}
-	}
-	return scopeBucket*4 + tierBucket
+	return int(reworkf5.StarterContext12(
+		f.ReadOnly, int64(f.OwnedPathCount), CostRank(f.CostTier),
+		int64(f.UpstreamDeps), int64(f.DownstreamDeps), int64(f.DAGDepth),
+		int64(f.PriorReworkCount), f.HasGraphPrior, f.GraphDifficultyPrior,
+	))
 }
 
 // StarterPriorFromCounts converts a [noRework, rework] evidence pair for a valid
 // contextIdx in [0, StarterContextCount) into a bounded StarterPrior.
-// Fails closed (Valid=false, Context=-1) if contextIdx is out of range, inputs or
-// summed totals are non-finite or negative, or total < minEvidence.
-// LocalEvidenceCount remains 0 so starter prior counts never inflate local evidence.
 func StarterPriorFromCounts(contextIdx int, noRework, rework, minEvidence float64) StarterPrior {
-	if contextIdx < 0 || contextIdx >= StarterContextCount {
-		return StarterPrior{Context: -1}
-	}
-	if isInvalidFloat(noRework) || isInvalidFloat(rework) || isInvalidFloat(minEvidence) {
-		return StarterPrior{Context: -1}
-	}
-	if noRework < 0 || rework < 0 || minEvidence < 0 {
-		return StarterPrior{Context: -1}
-	}
-	total := noRework + rework
-	if isInvalidFloat(total) || total <= 0 || total < minEvidence {
-		return StarterPrior{Context: -1}
-	}
-	rateRaw := rework / total
-	denom := total + 8.0
-	if isInvalidFloat(rateRaw) || isInvalidFloat(denom) || denom <= 0 {
-		return StarterPrior{Context: -1}
-	}
-	weight := total / denom
-	if isInvalidFloat(weight) || weight <= 0 {
-		return StarterPrior{Context: -1}
-	}
-	if weight > 0.75 {
-		weight = 0.75
-	}
+	out := reworkf5.StarterPriorFromCounts(int64(contextIdx), noRework, rework, minEvidence)
 	return StarterPrior{
-		BaseRate: clampProb(rateRaw),
-		Weight:   weight,
-		Context:  contextIdx,
-		Valid:    true,
+		BaseRate: out.BaseRate,
+		Weight:   out.Weight,
+		Context:  int(out.ContextIdx),
+		Valid:    out.Valid,
 	}
 }
 
@@ -324,73 +264,53 @@ func StarterPriorFromBundle(
 		cfg,
 	)
 	localEv := blend.LocalEvidenceCount
-	if blend.Abstained || len(blend.Probabilities) != startermemoria.ReworkRiskClasses {
-		return StarterPrior{Context: -1, LocalEvidenceCount: localEv}
+	var reworkProb float64
+	if len(blend.Probabilities) == startermemoria.ReworkRiskClasses {
+		reworkProb = blend.Probabilities[1]
 	}
-	reworkProb := blend.Probabilities[1]
-	if isInvalidFloat(reworkProb) || reworkProb < 0 || reworkProb > 1 {
-		return StarterPrior{Context: -1, LocalEvidenceCount: localEv}
-	}
-	effMass := float64(localEv) + blend.EffectivePriorWeight
-	if isInvalidFloat(effMass) || effMass <= 0 {
-		return StarterPrior{Context: -1, LocalEvidenceCount: localEv}
-	}
-	denom := effMass + 8.0
-	if isInvalidFloat(denom) || denom <= 0 {
-		return StarterPrior{Context: -1, LocalEvidenceCount: localEv}
-	}
-	weight := effMass / denom
-	if isInvalidFloat(weight) || weight <= 0 {
-		return StarterPrior{Context: -1, LocalEvidenceCount: localEv}
-	}
-	if weight > 0.75 {
-		weight = 0.75
-	}
+	out := reworkf5.StarterPriorFromBlend(int64(ctx), blend.Abstained, int64(len(blend.Probabilities)), reworkProb, int64(localEv), blend.EffectivePriorWeight)
 	return StarterPrior{
-		BaseRate:           clampProb(reworkProb),
-		Weight:             weight,
-		Context:            ctx,
+		BaseRate:           out.BaseRate,
+		Weight:             out.Weight,
+		Context:            int(out.ContextIdx),
 		LocalEvidenceCount: localEv,
-		Valid:              true,
+		Valid:              out.Valid,
 	}
 }
 
 // Validate checks that ModelV2 parameters are finite and well-formed.
 func (m ModelV2) Validate() error {
-	if m.SchemaVersion != SchemaVersionV2 {
+	chk := reworkf5.ValidateModelV2(
+		int64(m.SchemaVersion), m.Weights[:], m.Temperature, m.CalibrationBias,
+		m.BaseRate, m.PriorScale, m.ChecklistBPS, m.EffortBPS,
+	)
+	switch chk.Code {
+	case 0:
+		return nil
+	case 1:
 		return fmt.Errorf("rework v2: unsupported schema_version %d (want %d)", m.SchemaVersion, SchemaVersionV2)
-	}
-	for i, w := range m.Weights {
-		if isInvalidFloat(w) {
-			return fmt.Errorf("rework v2: weight[%d] is not finite", i)
-		}
-	}
-	if isInvalidFloat(m.Temperature) || m.Temperature <= 0 {
+	case 2:
+		return fmt.Errorf("rework v2: weight[%d] is not finite", chk.BadWeightIdx)
+	case 3:
 		return errors.New("rework v2: temperature must be finite and > 0")
-	}
-	if isInvalidFloat(m.CalibrationBias) {
+	case 4:
 		return errors.New("rework v2: calibration_bias must be finite")
-	}
-	if isInvalidFloat(m.BaseRate) || m.BaseRate <= 0 || m.BaseRate >= 1 {
+	case 5:
 		return errors.New("rework v2: base_rate must be finite and in (0, 1)")
-	}
-	if isInvalidFloat(m.PriorScale) || m.PriorScale < 0 || m.PriorScale > 1 {
+	case 6:
 		return errors.New("rework v2: prior_scale must be finite and in [0, 1]")
-	}
-	if m.ChecklistBPS == 0 || m.ChecklistBPS > 10000 {
+	case 7:
 		return errors.New("rework v2: checklist_bps must be in [1, 10000]")
-	}
-	if m.EffortBPS < m.ChecklistBPS {
+	default:
 		return errors.New("rework v2: effort_bps must be >= checklist_bps")
 	}
-	return nil
 }
 
 // ExtractV2 extracts strictly pre-claim bounded features from any task brief and
 // structural metadata without requiring v1's snippet prefix.
 func ExtractV2(f TaskBriefFeatures) FeaturesV2 {
-	purpose := capText(strings.TrimSpace(f.Purpose), MaxBriefBytes)
-	criteria := capText(strings.TrimSpace(f.AcceptanceCriteria), MaxBriefBytes)
+	purpose := capValidUTF8(strings.TrimSpace(f.Purpose), MaxBriefBytes)
+	criteria := capValidUTF8(strings.TrimSpace(f.AcceptanceCriteria), MaxBriefBytes)
 	combined := strings.ToLower(purpose)
 	if criteria != "" {
 		if combined != "" {
@@ -398,96 +318,25 @@ func ExtractV2(f TaskBriefFeatures) FeaturesV2 {
 		}
 		combined += strings.ToLower(criteria)
 	}
-	tagText := strings.ToLower(strings.Join(f.CapabilityTags, " "))
-	agentLower := strings.ToLower(strings.TrimSpace(f.RequiredAgent))
-
-	rank := CostRank(f.CostTier)
-	costNorm := 0.35
-	switch rank {
-	case 1:
-		costNorm = 0.15
-	case 2:
-		costNorm = 0.40
-	case 3:
-		costNorm = 0.75
-	case 4:
-		costNorm = 1.00
+	combined = capValidUTF8(combined, 131072)
+	tagJoined := strings.ToLower(strings.Join(f.CapabilityTags, " "))
+	clauses := 0
+	if criteria != "" {
+		clauses = 1 + strings.Count(criteria, ";") + strings.Count(criteria, "\n- ") + strings.Count(criteria, "\n* ")
 	}
-
-	readOnly := 0.0
-	if f.ReadOnly {
-		readOnly = 1.0
-	}
-
-	owned := maxInt(f.OwnedPathCount, 0)
-	if f.ReadOnly {
-		owned = 0
-	}
-	reads := maxInt(f.ReadPathCount, 0)
-	ctxRefs := maxInt(f.ContextRefCount, 0)
-	upDeps := maxInt(f.UpstreamDeps, 0)
-	downDeps := maxInt(f.DownstreamDeps, 0)
-	dagDepth := maxInt(f.DAGDepth, 0)
-	priorRework := maxInt(f.PriorReworkCount, 0)
-
-	ownedNorm := clamp01(float64(owned) / 6.0)
-	couplingNorm := clamp01(float64(owned+reads+ctxRefs) / 12.0)
-	depNorm := clamp01(float64(upDeps+downDeps) / 8.0)
-	dagDepthNorm := clamp01(float64(dagDepth) / 6.0)
-
-	briefLenNorm := clamp01(float64(len(purpose)+len(criteria)) / 1600.0)
-
-	missingCriteria := 0.0
-	if !f.ReadOnly && criteria == "" {
-		missingCriteria = 1.0
-	}
-
-	criteriaDensity := extractCriteriaDensity(purpose, criteria, combined)
-	complexity := extractComplexitySignal(purpose, combined, tagText)
-	gateStrictness := extractVerificationStrictness(combined, tagText)
-
-	priorReworkNorm := clamp01(float64(priorRework) / 3.0)
-
-	graphPrior := 0.0
-	if f.HasGraphPrior && !isInvalidFloat(f.GraphDifficultyPrior) {
-		graphPrior = clamp01(f.GraphDifficultyPrior)
-	}
-
-	repairSignal := 0.0
-	if strings.HasPrefix(f.Purpose, Prefix) || containsAnyKeyword(combined, tagText, repairKeywords) {
-		repairSignal = 1.0
-	}
-
-	narrowDocsOrRecon := 0.0
-	if f.ReadOnly || strings.Contains(agentLower, "scout") ||
-		(owned <= 1 && rank <= 2 && containsAnyKeyword(combined, tagText, narrowDocsKeywords) && complexity < 0.35) {
-		narrowDocsOrRecon = 1.0
-	}
-
-	highTierMutating := 0.0
-	if !f.ReadOnly && (rank >= 3 || owned >= 3) {
-		highTierMutating = 1.0
-	}
-
-	return FeaturesV2{
-		1.0,
-		costNorm,
-		readOnly,
-		ownedNorm,
-		couplingNorm,
-		depNorm,
-		briefLenNorm,
-		missingCriteria,
-		criteriaDensity,
-		complexity,
-		gateStrictness,
-		priorReworkNorm,
-		graphPrior,
-		repairSignal,
-		narrowDocsOrRecon,
-		highTierMutating,
-		dagDepthNorm,
-	}
+	vec := reworkf5.ExtractV2Features(
+		purpose, combined, capValidUTF8(tagJoined, 4096), capValidUTF8(tagJoined, 131072),
+		capValidUTF8(strings.ToLower(strings.TrimSpace(f.RequiredAgent)), 128),
+		capValidUTF8(strings.ToLower(strings.TrimSpace(f.CostTier)), 64),
+		strings.HasPrefix(f.Purpose, Prefix), criteria != "",
+		int64(len(purpose)+len(criteria)), int64(clauses), int64(strings.Count(purpose, "\n")),
+		int64(f.OwnedPathCount), int64(f.ReadPathCount), int64(f.ContextRefCount),
+		int64(f.UpstreamDeps), int64(f.DownstreamDeps), int64(f.DAGDepth), int64(f.PriorReworkCount),
+		f.ReadOnly, f.HasGraphPrior, f.GraphDifficultyPrior,
+	)
+	var out FeaturesV2
+	copy(out[:], vec)
+	return out
 }
 
 // RawProbability returns the uncalibrated logistic probability for x.
@@ -551,25 +400,10 @@ func (m ModelV2) CalibratedProbabilityForContext(
 }
 
 func isValidStarterPriorForContext(prior StarterPrior, expectedContext int) bool {
-	if !prior.Valid {
-		return false
-	}
-	if expectedContext < 0 || expectedContext >= StarterContextCount {
-		return false
-	}
-	if prior.Context < 0 || prior.Context >= StarterContextCount || prior.Context != expectedContext {
-		return false
-	}
-	if prior.LocalEvidenceCount < 0 {
-		return false
-	}
-	if isInvalidFloat(prior.BaseRate) || prior.BaseRate <= 0 || prior.BaseRate >= 1 {
-		return false
-	}
-	if isInvalidFloat(prior.Weight) || prior.Weight < 0 {
-		return false
-	}
-	return true
+	return reworkf5.IsValidStarterPriorForContext(
+		prior.Valid, int64(expectedContext), int64(prior.Context),
+		int64(prior.LocalEvidenceCount), prior.BaseRate, prior.Weight,
+	)
 }
 
 // Predict evaluates pre-claim features with m and routes the calibrated risk through
@@ -696,219 +530,26 @@ func PredictV2WithModel(m ModelV2, modelVersion string, f TaskBriefFeatures) Res
 }
 
 func hasValidPreClaimInput(f TaskBriefFeatures) bool {
-	if f.OwnedPathCount < 0 || f.ReadPathCount < 0 ||
-		f.UpstreamDeps < 0 || f.DownstreamDeps < 0 ||
-		f.DAGDepth < 0 || f.ContextRefCount < 0 || f.PriorReworkCount < 0 {
-		return false
-	}
-	if f.HasGraphPrior && (isInvalidFloat(f.GraphDifficultyPrior) || f.GraphDifficultyPrior < 0 || f.GraphDifficultyPrior > 1) {
-		return false
-	}
 	ctx := StarterContext12(f)
-	hasSignal := strings.TrimSpace(f.Purpose) != "" ||
-		strings.TrimSpace(f.AcceptanceCriteria) != "" ||
-		CostRank(f.CostTier) > 0 ||
-		strings.TrimSpace(f.RequiredAgent) != "" ||
-		len(f.CapabilityTags) > 0 ||
-		f.OwnedPathCount > 0 ||
-		f.ReadPathCount > 0 ||
-		f.UpstreamDeps > 0 ||
-		f.DownstreamDeps > 0 ||
-		f.DAGDepth > 0 ||
-		f.ContextRefCount > 0 ||
-		f.PriorReworkCount > 0 ||
-		f.ReadOnly ||
-		f.HasGraphPrior ||
-		(isValidStarterPriorForContext(f.StarterPrior, ctx) && f.StarterPrior.Weight > 0)
-	return hasSignal
-}
-
-var criteriaKeywords = []string{
-	"must",
-	"never",
-	"verify",
-	"parity",
-	"exact",
-	"invariant",
-	"schema",
-	"sha256",
-	"json",
-	"fail-closed",
-	"fail closed",
-	"round-trip",
-	"roundtrip",
-	"backwards compat",
-	"backward compat",
-	"regression",
-}
-
-var complexityKeywords = []string{
-	"race",
-	"concurren",
-	"mutex",
-	"lock",
-	"deadlock",
-	"atomic",
-	"state machine",
-	"migration",
-	"protocol",
-	"crypto",
-	"signature",
-	"fari",
-	"compiler",
-	"parser",
-	"calibrat",
-	"replay",
-	"boundary",
-	"rollback",
-	"edge case",
-	"nil",
-	"overflow",
-	"leak",
-	"retry",
-	"consensus",
-	"accord",
-	"scheduler",
-	"lease",
-}
-
-var verificationKeywords = []string{
-	"-race",
-	"go test",
-	"farigen",
-	"benchmark",
-	"determinis",
-	"ablation",
-	"witness",
-	"digest",
-	"audit",
-	"security",
-	"integration test",
-	"unit test",
-}
-
-var repairKeywords = []string{
-	"fix",
-	"repair",
-	"bug",
-	"regression",
-	"broken",
-	"flaky",
-	"patch",
-	"hotfix",
-	"panic",
-	"crash",
-}
-
-var narrowDocsKeywords = []string{
-	"readme",
-	"doc",
-	"docs",
-	"documentation",
-	"comment",
-	"typo",
-	"spelling",
-	"rename",
-	"inventory",
-	"summarize",
-	"summary",
-	"inspect",
-	"list ",
-	"changelog",
-}
-
-func extractCriteriaDensity(purpose, criteria, combined string) float64 {
-	hits := 0
-	for _, kw := range criteriaKeywords {
-		if strings.Contains(combined, kw) {
-			hits++
-		}
-	}
-	if criteria != "" {
-		clauses := 1 + strings.Count(criteria, ";") + strings.Count(criteria, "\n- ") + strings.Count(criteria, "\n* ")
-		if clauses > 4 {
-			clauses = 4
-		}
-		hits += clauses - 1
-	}
-	if strings.Contains(purpose, "1)") || strings.Contains(purpose, "2)") {
-		hits++
-	}
-	return clamp01(float64(hits) / 10.0)
-}
-
-func extractComplexitySignal(purpose, combined, tagText string) float64 {
-	hits := 0
-	for _, kw := range complexityKeywords {
-		if strings.Contains(combined, kw) || strings.Contains(tagText, kw) {
-			hits++
-		}
-	}
-	if strings.Contains(purpose, "func ") || strings.Contains(purpose, "if ") || strings.Contains(purpose, "for ") {
-		if strings.Contains(purpose, "if ") {
-			hits++
-		}
-		if strings.Contains(purpose, "for ") {
-			hits++
-		}
-		if strings.Contains(purpose, "err") || strings.Contains(purpose, "error") {
-			hits++
-		}
-		if strings.Contains(purpose, "return") && strings.Count(purpose, "\n") >= 4 {
-			hits++
-		}
-	}
-	return clamp01(float64(hits) / 6.0)
-}
-
-func extractVerificationStrictness(combined, tagText string) float64 {
-	hits := 0
-	for _, kw := range verificationKeywords {
-		if strings.Contains(combined, kw) || strings.Contains(tagText, kw) {
-			hits++
-		}
-	}
-	return clamp01(float64(hits) / 5.0)
-}
-
-func containsAnyKeyword(combined, tagText string, keywords []string) bool {
-	for _, kw := range keywords {
-		if containsTokenOrPhrase(combined, kw) || containsTokenOrPhrase(tagText, kw) {
-			return true
-		}
-	}
-	return false
-}
-
-func containsTokenOrPhrase(haystack, needle string) bool {
-	if haystack == "" || needle == "" {
-		return false
-	}
-	if strings.ContainsAny(needle, " -_") || len(needle) >= 6 {
-		return strings.Contains(haystack, needle)
-	}
-	start := 0
-	for {
-		idx := strings.Index(haystack[start:], needle)
-		if idx < 0 {
-			return false
-		}
-		pos := start + idx
-		end := pos + len(needle)
-		leftOK := pos == 0 || !isASCIILetter(haystack[pos-1])
-		rightOK := end == len(haystack) || !isASCIILetter(haystack[end])
-		if leftOK && rightOK {
-			return true
-		}
-		start = pos + 1
-	}
-}
-
-func isASCIILetter(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+	return reworkf5.HasValidPreClaimInput(
+		int64(f.OwnedPathCount), int64(f.ReadPathCount), int64(f.UpstreamDeps), int64(f.DownstreamDeps),
+		int64(f.DAGDepth), int64(f.ContextRefCount), int64(f.PriorReworkCount),
+		f.HasGraphPrior, f.GraphDifficultyPrior,
+		strings.TrimSpace(f.Purpose) != "", strings.TrimSpace(f.AcceptanceCriteria) != "",
+		CostRank(f.CostTier), strings.TrimSpace(f.RequiredAgent) != "",
+		len(f.CapabilityTags) > 0, f.ReadOnly,
+		isValidStarterPriorForContext(f.StarterPrior, ctx) && f.StarterPrior.Weight > 0,
+	)
 }
 
 func capText(s string, maxBytes int) string {
+	return capValidUTF8(s, maxBytes)
+}
+
+func capValidUTF8(s string, maxBytes int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
 	if maxBytes <= 0 {
 		return ""
 	}
@@ -916,10 +557,7 @@ func capText(s string, maxBytes int) string {
 		return s
 	}
 	end := maxBytes
-	limit := maxBytes - 4
-	if limit < 0 {
-		limit = 0
-	}
+	limit := max(0, maxBytes-4)
 	for end > limit && !utf8.RuneStart(s[end]) {
 		end--
 	}
@@ -927,11 +565,7 @@ func capText(s string, maxBytes int) string {
 }
 
 func dotV2(w, x FeaturesV2) float64 {
-	var sum float64
-	for i := range w {
-		sum += w[i] * x[i]
-	}
-	return sum
+	return reworkf5.DotF64Seq(w[:], x[:])
 }
 
 func sigmoid(z float64) float64 {
@@ -947,51 +581,8 @@ func logit(p float64) float64 {
 	return math.Log(p / (1.0 - p))
 }
 
-func clamp01(v float64) float64 {
-	if isInvalidFloat(v) || v <= 0 {
-		return 0
-	}
-	if v >= 1 {
-		return 1
-	}
-	return v
-}
-
-func clampProb(p float64) float64 {
-	const eps = 0.01
-	if isInvalidFloat(p) || p < eps {
-		return eps
-	}
-	if p > 1-eps {
-		return 1 - eps
-	}
-	return p
-}
-
-func probToBPS(p float64) uint64 {
-	if isInvalidFloat(p) || p <= 0 {
-		return 0
-	}
-	if p >= 1 {
-		return 10000
-	}
-	bps := math.Round(p * 10000.0)
-	if bps < 0 {
-		return 0
-	}
-	if bps > 10000 {
-		return 10000
-	}
-	return uint64(bps)
-}
-
-func isInvalidFloat(v float64) bool {
-	return math.IsNaN(v) || math.IsInf(v, 0)
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
-}
+func clamp01(v float64) float64     { return reworkf5.Clamp01(v) }
+func clampProb(p float64) float64   { return reworkf5.ClampProb(p) }
+func probToBPS(p float64) uint64    { return reworkf5.ProbToBps(p) }
+func isInvalidFloat(v float64) bool { return reworkf5.IsInvalidFloat(v) }
+func maxInt(a, b int) int           { return max(a, b) }

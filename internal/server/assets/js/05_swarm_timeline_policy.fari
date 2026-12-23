@@ -1,0 +1,131 @@
+fari 5
+export application swarm_timeline_policy
+
+profile
+    name "nectere_swarm_timeline"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record PhaseMeta
+    valid: Bool
+    kind: Utf8<0, 32>
+    label: Utf8<0, 64>
+end
+
+export record SwarmTimelineBounds
+    start_ms: Float64
+    end_ms: Float64
+    partial: Bool
+end
+
+export record TailDecision
+    skip: Bool
+    mark_partial: Bool
+    use_observed_key: Bool
+    reuse_waiting_label: Bool
+    kind: Utf8<0, 32>
+    label: Utf8<0, 64>
+end
+
+export pure fn phase_meta(status: Utf8<0, 64>) -> PhaseMeta
+    match status
+        "waiting_deps"  -> PhaseMeta { valid: true,  kind: "waiting",   label: "Waiting on dependencies" }
+        "waiting_gate"  -> PhaseMeta { valid: true,  kind: "waiting",   label: "Waiting on gate" }
+        "waiting_paths" -> PhaseMeta { valid: true,  kind: "waiting",   label: "Waiting on paths" }
+        "waiting_hold"  -> PhaseMeta { valid: true,  kind: "waiting",   label: "On hold" }
+        "unclaimed"     -> PhaseMeta { valid: true,  kind: "waiting",   label: "Ready" }
+        "active"        -> PhaseMeta { valid: true,  kind: "running",   label: "Started" }
+        "reported"      -> PhaseMeta { valid: true,  kind: "waiting",   label: "Reported" }
+        "reviewed"      -> PhaseMeta { valid: true,  kind: "waiting",   label: "Reviewed" }
+        "accepted"      -> PhaseMeta { valid: true,  kind: "completed", label: "Accepted" }
+        "rejected"      -> PhaseMeta { valid: true,  kind: "failed",    label: "Rejected" }
+        "incomplete"    -> PhaseMeta { valid: true,  kind: "blocked",   label: "Incomplete" }
+        "blocked"       -> PhaseMeta { valid: true,  kind: "blocked",   label: "Blocked" }
+        "skipped"       -> PhaseMeta { valid: true,  kind: "skipped",   label: "Skipped" }
+        "superseded"    -> PhaseMeta { valid: true,  kind: "skipped",   label: "Superseded" }
+        "bypassed"      -> PhaseMeta { valid: true,  kind: "skipped",   label: "Bypassed" }
+        "cancelled"     -> PhaseMeta { valid: true,  kind: "cancelled", label: "Cancelled" }
+        _               -> PhaseMeta { valid: false, kind: "",          label: "" }
+    end
+end
+
+export pure fn is_late_phase(status: Utf8<0, 64>) -> Bool
+    status == "accepted" || status == "reported" || status == "reviewed" || status == "rejected"
+end
+
+export pure fn is_terminal_status(status: Utf8<0, 64>) -> Bool
+    status == "completed" || status == "cancelled" || status == "pruned"
+end
+
+export pure fn is_zero_go_timestamp(raw: Utf8<0, 128>) -> Bool
+    str_starts_with(raw, "0001-01-01")
+end
+
+export pure fn is_valid_receipt_hex(raw: Utf8<0, 256>) -> Bool
+    str_byte_len(raw) == 64u64 && regex_match("^[a-f0-9]{64}$", raw, max_input_bytes: 256, max_steps: 512)
+end
+
+export fn compact_receipt_ref(raw: Utf8<0, 256>) -> Utf8<0, 512>
+    if is_valid_receipt_hex(raw) then
+        let head: Utf8<0, 256> = str_byte_slice(raw, 0u64, 12u64)
+        let tail: Utf8<0, 256> = str_byte_slice(raw, 52u64, 64u64)
+        str_concat(head, tail)
+    else
+        ""
+    end
+end
+
+export pure fn decide_task_tail(status: Utf8<0, 64>, phase_ms: Float64, known_ms: Float64, at_ms: Float64, max_prior_ms: Float64, can_reuse_waiting: Bool) -> TailDecision
+    let pm: PhaseMeta = phase_meta(status)
+    if !pm.valid then
+        return TailDecision {
+            skip: true, mark_partial: true, use_observed_key: false,
+            reuse_waiting_label: false, kind: "", label: ""
+        }
+    end
+    let already_known: Bool = known_ms > 0.0 && (phase_ms <= 0.0 || (phase_ms >= known_ms && phase_ms <= known_ms) || status == "reviewed")
+    if already_known then
+        return TailDecision {
+            skip: true, mark_partial: false, use_observed_key: false,
+            reuse_waiting_label: false, kind: pm.kind, label: pm.label
+        }
+    end
+    let missing_phase: Bool = phase_ms <= 0.0
+    if at_ms < max_prior_ms || at_ms <= 0.0 then
+        return TailDecision {
+            skip: true, mark_partial: missing_phase || (at_ms < max_prior_ms), use_observed_key: missing_phase,
+            reuse_waiting_label: false, kind: pm.kind, label: pm.label
+        }
+    end
+    let reuse: Bool = pm.kind == "waiting" && can_reuse_waiting
+    TailDecision {
+        skip: false,
+        mark_partial: missing_phase,
+        use_observed_key: missing_phase,
+        reuse_waiting_label: reuse,
+        kind: pm.kind,
+        label: pm.label
+    }
+end
+
+export pure fn compute_swarm_timeline_bounds(created_ms: Float64, finished_ms: Float64, first_ms: Float64, last_ms: Float64, status: Utf8<0, 64>, prior_partial: Bool) -> SwarmTimelineBounds
+    let min_cf: Float64 = if created_ms < first_ms then created_ms else first_ms end
+    let nz_cf: Float64 = if created_ms > 0.0 then created_ms else first_ms end
+    let start_ms: Float64 = if created_ms > 0.0 && first_ms > 0.0 then min_cf else nz_cf end
+    let terminal: Bool = is_terminal_status(status)
+    let max_sl: Float64 = if start_ms > last_ms then start_ms else last_ms end
+    let max_slf: Float64 = if max_sl > finished_ms then max_sl else finished_ms end
+    let end_ms: Float64 = if terminal then max_slf else 0.0 end
+    let bad_created: Bool = created_ms <= 0.0 || start_ms < created_ms
+    let bad_terminal: Bool = terminal && (finished_ms <= 0.0 || last_ms > finished_ms)
+    SwarmTimelineBounds {
+        start_ms: start_ms,
+        end_ms: end_ms,
+        partial: prior_partial || bad_created || bad_terminal
+    }
+end

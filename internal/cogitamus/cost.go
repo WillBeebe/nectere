@@ -9,6 +9,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -46,20 +47,18 @@ func costWords(text string) []string {
 // Fit a smoothed multinomial naive Bayes model on binary term frequencies.
 // Class priors are equal. Repeating words cannot multiply their influence.
 func fitCost(examples string) (*costModel, error) {
-	labels := []string{"trivial", "standard", "complex", "critical"}
 	counts := make(map[string][4]int)
 	var totals [4]int
 	for line := range strings.SplitSeq(strings.TrimSpace(examples), "\n") {
 		label, text, ok := strings.Cut(line, "\t")
-		k := slices.Index(labels, label)
+		k := int(planf5.CostNbLabelIndex(fitRoutingUTF8(label, 32)))
 		words := costWords(text)
 		if !ok || k < 0 || len(words) == 0 {
 			return nil, errors.New("cogitamus: invalid cost lesson")
 		}
 		slices.Sort(words)
 		for _, w := range slices.Compact(words) {
-			switch w {
-			case "in", "of", "and", "for", "to", "under", "during", "with", "between":
+			if len(w) <= 64 && planf5.CostNbStopWord(w) {
 				continue
 			}
 			row := counts[w]
@@ -113,19 +112,22 @@ func predictCost(ids []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(ids) < 2 || len(ids) > maxCostWords {
+	if len(ids) > maxCostWords {
 		return nil, errors.New("cogitamus: invalid cost request length")
 	}
+	switch planf5.ValidateCostNbIds(ids, int64(len(m.weights))) {
+	case 1:
+		return nil, errors.New("cogitamus: invalid cost request length")
+	case 2:
+		return nil, errors.New("cogitamus: invalid cost word")
+	}
 	var scores [4]float64
-	for i, id := range ids {
-		if id == 0 || int(id) > len(m.weights) || (i > 0 && ids[i-1] >= id) {
-			return nil, errors.New("cogitamus: invalid cost word")
-		}
+	for _, id := range ids {
 		for k, w := range m.weights[id-1] {
 			scores[k] += w
 		}
 	}
-	best := slices.Index(scores[:], slices.Max(scores[:]))
+	best := int(planf5.BestOf4Scores(scores[0], scores[1], scores[2], scores[3]))
 	var sum float64
 	for _, score := range scores {
 		sum += math.Exp(score - scores[best])
@@ -140,7 +142,7 @@ func Cost(ids []uint16) (int, float64, string, error) {
 	if err != nil {
 		return 0, 0, "", err
 	}
-	if len(f.Tokens) != 3 || f.Tokens[0] != costOp || f.Tokens[1] > 3 {
+	if len(f.Tokens) > 8 || !planf5.ValidCostOrStartReply(costOp, f.Tokens) {
 		return 0, 0, "", errors.New("cogitamus: invalid cost reply")
 	}
 	return int(f.Tokens[1]), float64(f.Tokens[2]) / 65535, f.ID, nil

@@ -16,6 +16,9 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic/internal/criticf5"
 )
 
 const (
@@ -71,7 +74,10 @@ const (
 
 // Valid reports whether v is one of the three known advisory verdicts.
 func (v Verdict) Valid() bool {
-	return v == VerdictPassAdvisory || v == VerdictRequestCheck || v == VerdictAbstain
+	if len(v) > 32 || !utf8.ValidString(string(v)) {
+		return false
+	}
+	return criticf5.VerdictValid(string(v))
 }
 
 // ReviewStage identifies where the strictly read-only critic ran.
@@ -358,40 +364,21 @@ type Result struct {
 
 // Validate checks structural invariants on SubmissionInput without mutating it.
 func (in SubmissionInput) Validate() error {
-	if in.PriorReworkCount < 0 {
+	stage := string(in.Stage)
+	if len(stage) > 32 || !utf8.ValidString(stage) {
+		stage = "invalid_stage"
+	}
+	switch criticf5.ValidateSubmissionInput(int64(in.PriorReworkCount), in.CheckThresholdBPS, in.DisagreeDeltaBPS, stage) {
+	case 1:
 		return fmt.Errorf("critic: prior_rework_count must be non-negative (%d)", in.PriorReworkCount)
-	}
-	if in.CheckThresholdBPS > 10000 {
+	case 2:
 		return fmt.Errorf("critic: check_threshold_bps %d exceeds 10000", in.CheckThresholdBPS)
-	}
-	if in.DisagreeDeltaBPS > 10000 {
+	case 3:
 		return fmt.Errorf("critic: disagree_delta_bps %d exceeds 10000", in.DisagreeDeltaBPS)
-	}
-	if in.Stage != "" && in.Stage != StagePreSubmission && in.Stage != StagePreReview {
+	case 4:
 		return fmt.Errorf("critic: unsupported review stage %q", in.Stage)
 	}
 	return nil
-}
-
-// heldOutMarkers identify forbidden held-out / hidden-test answer artifacts in
-// evidence inputs. Checked strictly on EvidenceRefs and Receipts (not on
-// AcceptanceCriteria text, which may legitimately state "never sees held-out answers").
-var heldOutMarkers = []string{
-	"held_out",
-	"held-out",
-	"heldout",
-	"hidden_test",
-	"hidden-test",
-	"answer_key",
-	"answer-key",
-	"ground_truth",
-	"ground-truth",
-	"secret_eval",
-	"secret-eval",
-	"gold_answer",
-	"gold-answer",
-	"reference_solution",
-	"reference-solution",
 }
 
 // DetectHeldOutInput reports whether SubmissionInput attempts to pass held-out
@@ -422,13 +409,29 @@ func DetectHeldOutInput(in SubmissionInput) bool {
 }
 
 func containsHeldOutMarker(s string) bool {
-	if strings.TrimSpace(s) == "" {
+	low := strings.ToLower(strings.TrimSpace(s))
+	if low == "" {
 		return false
 	}
-	lower := strings.ToLower(s)
-	for _, m := range heldOutMarkers {
-		if strings.Contains(lower, m) {
+	if !utf8.ValidString(low) {
+		low = strings.ToValidUTF8(low, "\uFFFD")
+	}
+	for off := 0; off < len(low); {
+		chunk := capUTF8(low[off:], 4096)
+		if criticf5.ContainsHeldOutMarker(chunk) {
 			return true
+		}
+		if off+len(chunk) >= len(low) {
+			break
+		}
+		// Advance with overlap so no marker spanning a chunk boundary is missed.
+		step := len(chunk) - 64
+		if step <= 0 {
+			step = len(chunk)
+		}
+		off += step
+		for off < len(low) && !utf8.RuneStart(low[off]) {
+			off++
 		}
 	}
 	return false
@@ -436,23 +439,24 @@ func containsHeldOutMarker(s string) bool {
 
 // isLowerHex64 reports whether s is a canonical 64-character lowercase SHA-256 hex digest.
 func isLowerHex64(s string) bool {
-	if len(s) != 64 {
+	if len(s) != 64 || !utf8.ValidString(s) {
 		return false
 	}
-	for i := 0; i < 64; i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return criticf5.IsLowerHex64(s)
 }
 
 func resolveStage(s ReviewStage) ReviewStage {
-	if s == StagePreReview {
-		return StagePreReview
+	if len(s) > 32 || !utf8.ValidString(string(s)) {
+		return StagePreSubmission
 	}
-	return StagePreSubmission
+	return ReviewStage(criticf5.ResolveStage(string(s)))
+}
+
+func fitCriticUTF8(s string, maxBytes int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
+	return capUTF8(s, maxBytes)
 }
 
 func resolvePermittedSet(requested []CheckKind) map[CheckKind]bool {

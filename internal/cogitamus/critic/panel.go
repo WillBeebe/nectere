@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic/internal/criticf5"
 )
 
 // Reader evaluates an immutable ParsedSnapshot and returns an independent advisory
@@ -480,67 +482,47 @@ func failClosedResult(in SubmissionInput, modelVersion string, threshold, disagr
 }
 
 func resolveThreshold(in SubmissionInput, m PanelModel) uint64 {
-	if in.CheckThresholdBPS > 0 && in.CheckThresholdBPS <= 10000 {
-		return in.CheckThresholdBPS
-	}
-	if m.Primary.CheckThresholdBPS > 0 && m.Primary.CheckThresholdBPS <= 10000 {
-		return m.Primary.CheckThresholdBPS
-	}
-	return DefaultCheckThresholdBPS
+	return criticf5.ResolveThreshold(in.CheckThresholdBPS, m.Primary.CheckThresholdBPS)
 }
 
 func resolveDisagreeDelta(in SubmissionInput, m PanelModel) uint64 {
-	if in.DisagreeDeltaBPS > 0 && in.DisagreeDeltaBPS <= 10000 {
-		return in.DisagreeDeltaBPS
-	}
-	if m.DisagreeDeltaBPS > 0 && m.DisagreeDeltaBPS <= 10000 {
-		return m.DisagreeDeltaBPS
-	}
-	return DefaultDisagreeDeltaBPS
+	return criticf5.ResolveDisagreeDelta(in.DisagreeDeltaBPS, m.DisagreeDeltaBPS)
 }
 
 func validReaderVote(v ReaderVote) bool {
-	return v.Verdict.Valid() && v.RiskBPS <= 10000
+	if len(v.Verdict) > 32 {
+		return false
+	}
+	return criticf5.ValidReaderVote(fitCriticUTF8(string(v.Verdict), 32), v.RiskBPS)
 }
 
 func absDiffU64(a, b uint64) uint64 {
-	if a >= b {
-		return a - b
-	}
-	return b - a
+	return criticf5.AbsDiffU64(a, b)
 }
 
 func areChecksDisjoint(a, b ReaderVote) bool {
-	if a.Verdict != VerdictRequestCheck || b.Verdict != VerdictRequestCheck {
-		return false
+	na := min(len(a.RecommendedChecks), 16)
+	nb := min(len(b.RecommendedChecks), 16)
+	ca := make([]string, na)
+	for i := 0; i < na; i++ {
+		ca[i] = fitCriticUTF8(string(a.RecommendedChecks[i]), 64)
 	}
-	if len(a.RecommendedChecks) == 0 || len(b.RecommendedChecks) == 0 {
-		return false
+	cb := make([]string, nb)
+	for i := 0; i < nb; i++ {
+		cb[i] = fitCriticUTF8(string(b.RecommendedChecks[i]), 64)
 	}
-	for _, ca := range a.RecommendedChecks {
-		if slices.Contains(b.RecommendedChecks, ca) {
-			return false
-		}
-	}
-	return true
+	return criticf5.AreChecksDisjoint(fitCriticUTF8(string(a.Verdict), 32), fitCriticUTF8(string(b.Verdict), 32), ca, cb)
 }
 
 func aggregateRiskBPS(votes []ReaderVote, winner Verdict) uint64 {
-	if winner == VerdictAbstain {
-		return 0
+	n := min(len(votes), 8)
+	verdicts := make([]string, n)
+	risks := make([]uint64, n)
+	for i := 0; i < n; i++ {
+		verdicts[i] = fitCriticUTF8(string(votes[i].Verdict), 32)
+		risks[i] = votes[i].RiskBPS
 	}
-	var sum uint64
-	var count uint64
-	for _, v := range votes {
-		if v.Verdict == winner {
-			sum += v.RiskBPS
-			count++
-		}
-	}
-	if count == 0 {
-		return 0
-	}
-	return sum / count
+	return criticf5.AggregateRiskBps(verdicts, risks, fitCriticUTF8(string(winner), 32))
 }
 
 func mergeMissingClauses(votes []ReaderVote, fallback []MissingClause) []MissingClause {

@@ -3,8 +3,6 @@ package placement
 import (
 	"cmp"
 	"strings"
-
-	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
 // TargetTierRequest holds detached request and resolved-rank facts for inferring
@@ -20,48 +18,19 @@ type TargetTierRequest struct {
 	HostModelRank       int // >0 when Requested matched a host-specific model ID
 }
 
-// InferTargetTier resolves the canonical target cost tier for host-catalog
-// selection (Codex, Claude, OpenCode, Cursor).
+// InferTargetTier resolves the canonical target cost tier via Fari 5.
 func InferTargetTier(req TargetTierRequest) string {
-	wideWorker := req.AllowWidthDowngrade && req.Role == model.RoleWorker && req.WorkerWidth >= 6
-	if tier := NormalizeCostTier(req.CostTier); tier != "" {
-		if wideWorker && tier == CostTierComplex {
-			return CostTierStandard
-		}
-		return tier
-	}
-	low := strings.ToLower(strings.TrimSpace(req.Requested))
-	if strings.HasPrefix(low, "auto:") {
-		if tier := NormalizeCostTier(strings.TrimPrefix(low, "auto:")); tier != "" {
-			return tier
-		}
-	}
-	if IsLiteCascadeQuery(req.Requested) {
-		return CostTierTrivial
-	}
-	if req.CanonicalRank > 0 {
-		tier := CostTierFromRank(req.CanonicalRank)
-		if wideWorker && tier == CostTierComplex {
-			return CostTierStandard
-		}
-		return tier
-	}
-	if req.HostModelRank > 0 {
-		return CostTierFromRank(req.HostModelRank)
-	}
-	if tier := QuotaClassDefaultTier(req.QuotaClass); tier != "" {
-		if wideWorker && tier == CostTierComplex {
-			return CostTierStandard
-		}
-		return tier
-	}
-	if strings.EqualFold(strings.TrimSpace(req.Role), model.RoleCoordinator) {
-		return CostTierCritical
-	}
-	if strings.EqualFold(strings.TrimSpace(req.Role), model.RoleVerifier) {
-		return CostTierComplex
-	}
-	return CostTierStandard
+	return AppInferTargetTier(F5TargetTierReq{
+		RequestedLow:        clampStr(strings.ToLower(strings.TrimSpace(req.Requested)), 128),
+		CostTierLow:         clampStr(strings.ToLower(strings.TrimSpace(req.CostTier)), 64),
+		RoleLow:             clampStr(strings.ToLower(strings.TrimSpace(req.Role)), 64),
+		QuotaClassTier:      clampStr(QuotaClassDefaultTier(req.QuotaClass), 32),
+		WorkerWidth:         int64(req.WorkerWidth),
+		AllowWidthDowngrade: req.AllowWidthDowngrade,
+		IsLiteCascade:       IsLiteCascadeQuery(req.Requested),
+		CanonicalRank:       int64(req.CanonicalRank),
+		HostModelRank:       int64(req.HostModelRank),
+	})
 }
 
 // SelectionPass configures checkpoint-avoidance and congestion-degradation filtering.
@@ -143,6 +112,27 @@ func CompareModelCandidates(a, b ModelCandidate, extraCmp func(a, b ModelCandida
 
 // PickBestAtRank selects the highest-priority eligible candidate at targetRank.
 func PickBestAtRank(candidates []ModelCandidate, targetRank int, respectAvoid, disallowDegraded bool, extraCmp func(a, b ModelCandidate) int) (ModelCandidate, bool) {
+	if extraCmp == nil && len(candidates) <= 64 {
+		f5Cands := make([]F5ModelCandidate, len(candidates))
+		for i, c := range candidates {
+			f5Cands[i] = F5ModelCandidate{
+				Index:           int64(i),
+				EnumStr:         clampStr(c.Enum, 128),
+				Rank:            int64(c.Rank),
+				HealthyStrict:   CandidateHealthy(c, false),
+				HealthyDegraded: CandidateHealthy(c, true),
+				QuotaEffective:  finiteFloat(effectiveCandidateQuota(c)),
+				Affinity:        int64(c.Affinity),
+				Avoid:           c.Avoid,
+				Excluded:        c.Excluded,
+			}
+		}
+		opt := AppPickBestAtRankNoExtra(f5Cands, int64(targetRank), respectAvoid, disallowDegraded)
+		if opt.Some {
+			return candidates[opt.Val.Index], true
+		}
+		return ModelCandidate{}, false
+	}
 	var best ModelCandidate
 	found := false
 	for _, c := range candidates {
@@ -206,32 +196,22 @@ func SelectVertical(candidates []ModelCandidate, curRank, maxRank int, jumpToCei
 	return ModelCandidate{}, 0, false, false
 }
 
-// AnnealTargetRanks returns the ordered downward target ranks and minimum allowed rank
-// for top-down intelligence annealing.
+// AnnealTargetRanks returns the ordered downward target ranks and minimum allowed rank via Fari 5.
 func AnnealTargetRanks(curRank int, taskTier, quotaClass string, readOnly, allowLiteFloor bool) (ranks []int, minRank int) {
-	if curRank <= 1 {
-		return nil, 1
+	res := AppAnnealTargetRanks(
+		int64(curRank),
+		clampStr(strings.ToLower(strings.TrimSpace(taskTier)), 64),
+		clampStr(strings.ToLower(strings.TrimSpace(quotaClass)), 64),
+		readOnly,
+		allowLiteFloor,
+	)
+	if len(res.F0) > 0 {
+		ranks = make([]int, len(res.F0))
+		for i, r := range res.F0 {
+			ranks[i] = int(r)
+		}
 	}
-	normTier := NormalizeCostTier(taskTier)
-	allowTrivial := allowLiteFloor || readOnly || normTier == CostTierTrivial ||
-		(normTier == "" && strings.EqualFold(strings.TrimSpace(quotaClass), model.QuotaClassTrivial))
-	minRank = 2
-	if allowTrivial {
-		minRank = 1
-	}
-	if curRank <= minRank {
-		return nil, minRank
-	}
-	targetRanks := []int{2}
-	if curRank >= 4 {
-		targetRanks = []int{2, 3}
-	}
-	if allowTrivial && curRank == 2 {
-		targetRanks = []int{1}
-	} else if allowTrivial {
-		targetRanks = append(targetRanks, 1)
-	}
-	return targetRanks, minRank
+	return ranks, int(res.F1)
 }
 
 // SelectAnneal selects the best downward anneal candidate across AnnealTargetRanks.
@@ -272,9 +252,28 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// SelectHighestLite picks the highest-ranked enabled lite candidate with headroom
-// (!QuotaKnown || QuotaPct > floorPct).
+// SelectHighestLite picks the highest-ranked enabled lite candidate via Fari 5.
 func SelectHighestLite(candidates []LiteCandidate, floorPct float64) (LiteCandidate, bool) {
+	if len(candidates) <= 64 {
+		f5Cands := make([]F5LiteCandidate, len(candidates))
+		for i, c := range candidates {
+			f5Cands[i] = F5LiteCandidate{
+				Index:         int64(i),
+				Disabled:      c.Disabled,
+				IsLite:        c.IsLite,
+				IsNextGen:     c.IsNextGen,
+				FamilyGen:     int64(c.FamilyGen),
+				ThinkingScore: int64(c.ThinkingScore),
+				QuotaKnown:    c.QuotaKnown,
+				QuotaPct:      finiteFloat(c.QuotaPct),
+			}
+		}
+		opt := AppSelectHighestLite(f5Cands, finiteFloat(floorPct))
+		if opt.Some {
+			return candidates[opt.Val.Index], true
+		}
+		return LiteCandidate{}, false
+	}
 	var best LiteCandidate
 	found := false
 	for _, c := range candidates {
@@ -307,51 +306,37 @@ type FallbackCandidate struct {
 	IsWTU      bool
 }
 
-// SelectGoogleFallbackFor3P picks the best healthy Google fallback candidate
-// across the 6-pass preference ladder (primary/backup x avoid x degraded).
+// SelectGoogleFallbackFor3P picks the best healthy Google fallback candidate via Fari 5.
 func SelectGoogleFallbackFor3P(primary, backup []FallbackCandidate, targetRank int, softFloorPct float64) (FallbackCandidate, bool) {
-	pickFrom := func(cands []FallbackCandidate, noAvoid, noDegraded bool) (FallbackCandidate, bool) {
-		var best FallbackCandidate
-		bestScore, found := -1e9, false
-		for idx, c := range cands {
-			if c.Disabled || c.Frozen || c.Recent429s >= 2 ||
-				(noAvoid && c.Avoid) ||
-				(noDegraded && c.Degraded) {
-				continue
+	toF5 := func(cands []FallbackCandidate, tag int64) []F5FallbackCandidate {
+		out := make([]F5FallbackCandidate, 0, min(len(cands), 64))
+		for i, c := range cands {
+			if len(out) >= 64 {
+				break
 			}
-			quota := 100.0
-			if c.QuotaKnown {
-				quota = c.QuotaPct
-			}
-			score := quota - float64(idx)*5.0
-			if c.Rank == targetRank {
-				score += 25.0
-			}
-			if c.IsWTU && quota <= softFloorPct {
-				score -= 20.0
-			}
-			if !found || score > bestScore {
-				best, bestScore, found = c, score, true
-			}
+			out = append(out, F5FallbackCandidate{
+				Index:      int64(i) + tag,
+				Rank:       int64(c.Rank),
+				Disabled:   c.Disabled,
+				Frozen:     c.Frozen,
+				Recent429s: int64(c.Recent429s),
+				Avoid:      c.Avoid,
+				Degraded:   c.Degraded,
+				QuotaKnown: c.QuotaKnown,
+				QuotaPct:   finiteFloat(c.QuotaPct),
+				IsWtu:      c.IsWTU,
+			})
 		}
-		return best, found
+		return out
 	}
-	for _, pass := range []struct {
-		cands          []FallbackCandidate
-		noAvoid, noDeg bool
-	}{
-		{primary, true, true},
-		{primary, true, false},
-		{primary, false, true},
-		{backup, true, true},
-		{primary, false, false},
-		{backup, false, false},
-	} {
-		if picked, ok := pickFrom(pass.cands, pass.noAvoid, pass.noDeg); ok {
-			return picked, true
-		}
+	opt := AppSelectGoogleFallbackFor3p(toF5(primary, 0), toF5(backup, 1000), int64(targetRank), finiteFloat(softFloorPct))
+	if !opt.Some {
+		return FallbackCandidate{}, false
 	}
-	return FallbackCandidate{}, false
+	if opt.Val.Index >= 1000 {
+		return backup[opt.Val.Index-1000], true
+	}
+	return primary[opt.Val.Index], true
 }
 
 // SpilloverFamilyInput captures detached family-freeze facts for family spillover.
@@ -361,42 +346,24 @@ type SpilloverFamilyInput struct {
 	IsFrozen        func(family string) bool
 }
 
-// SelectSpilloverFamily chooses an unfrozen alternate family when the current or
-// preferred family is frozen or differs from the current family.
+// SelectSpilloverFamily chooses an unfrozen alternate family via Fari 5.
 func SelectSpilloverFamily(in SpilloverFamilyInput) string {
-	isFrozen := func(fam string) bool {
-		return in.IsFrozen != nil && in.IsFrozen(fam)
-	}
-	curFam := strings.ToLower(strings.TrimSpace(in.CurrentFamily))
-	pref := strings.ToLower(strings.TrimSpace(in.PreferredFamily))
-	target := ""
-	switch {
-	case pref != "" && isFrozen(pref):
-		target = crossFamilyPairs[pref]
-	case pref != "" && pref != curFam:
-		target = pref
-	case isFrozen(curFam):
-		target = crossFamilyPairs[curFam]
-	default:
-		return ""
-	}
+	isFrozen := func(fam string) bool { return in.IsFrozen != nil && in.IsFrozen(fam) }
+	curFam := clampStr(strings.ToLower(strings.TrimSpace(in.CurrentFamily)), 32)
+	pref := clampStr(strings.ToLower(strings.TrimSpace(in.PreferredFamily)), 32)
+	target := AppSelectSpilloverTarget(curFam, pref, pref != "" && isFrozen(pref), isFrozen(curFam))
 	if target == "" || isFrozen(target) {
 		return ""
 	}
 	return target
 }
 
-// PreferTwoToOneAnthropic reports whether latency asymmetry (>= 3 verifiers and
-// Anthropic EMA > 1.8x Google EMA) warrants a 2:1 Anthropic verifier slot ratio.
+// PreferTwoToOneAnthropic reports whether latency asymmetry warrants a 2:1 Anthropic verifier slot ratio via Fari 5.
 func PreferTwoToOneAnthropic(numVerifiers int, hasAnthropic, hasGoogle bool, anthEMAMs, googleEMAMs float64) bool {
-	return numVerifiers >= 3 && hasAnthropic && hasGoogle && anthEMAMs > 1.8*googleEMAMs
+	return AppPreferTwoToOneAnthropic(int64(numVerifiers), hasAnthropic, hasGoogle, finiteFloat(anthEMAMs), finiteFloat(googleEMAMs))
 }
 
-// VerifierFamilyForSlot assigns alternating ("anthropic"/"google") or 2:1 Anthropic
-// verifier families across verifier slots to maintain cross-family diversity.
+// VerifierFamilyForSlot assigns alternating or 2:1 Anthropic verifier families via Fari 5.
 func VerifierFamilyForSlot(verifierSlot, totalVerifiers int, preferTwoToOne bool) string {
-	if (preferTwoToOne && verifierSlot%3 != 2) || (!preferTwoToOne && verifierSlot%2 == 0) {
-		return "anthropic"
-	}
-	return "google"
+	return AppVerifierFamilyForSlot(int64(verifierSlot), preferTwoToOne)
 }

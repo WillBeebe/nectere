@@ -1,0 +1,21 @@
+generator wait_steps_gen
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 10
+end
+
+property band_and_vector_valid
+    forall w: Int64 from wait_steps_gen
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_check_vec_and_band(w) == true
+end
+
+scenario contract_sanity
+    entry spec_check_vec_and_band
+    seed 42
+    given w 3
+    at 0ms spec_check_vec_and_band
+    expect vec_ok spec_check_vec_and_band(w) == true "vector and band check holds"
+end

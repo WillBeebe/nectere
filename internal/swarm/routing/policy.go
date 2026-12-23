@@ -2,10 +2,7 @@
 // calculations without owning live swarm state, locks, RPC clients, or storage.
 package routing
 
-import (
-	"slices"
-	"strings"
-)
+import "strings"
 
 const (
 	// Taper modes.
@@ -161,106 +158,26 @@ func IsStartEvalClaimableStatus(status string) bool {
 }
 
 // BaselineStartProfile maps a model's category, ladder position, and fallback
-// cost rank to its baseline task_start_router profile label.
+// cost rank to its baseline task_start_router profile label via Fari 5.
 func BaselineStartProfile(cat string, isLite bool, ladderIdx, ladderLen, costRank int) string {
-	if cat == CategoryModelTier {
-		if isLite {
-			return ProfileLiteMechanical
-		}
-		if ladderLen > 0 && ladderIdx == ladderLen-1 {
-			return ProfileFastStandard
-		}
-		return ProfileFrontierHeavy
-	}
-	if cat == CategoryThinkingEffort {
-		switch {
-		case ladderIdx == 0 && ladderLen > 0:
-			return ProfileFrontierHeavy
-		case ladderIdx >= 0 && ladderIdx == ladderLen-1:
-			return ProfileLiteMechanical
-		case ladderIdx == 1 && ladderLen == 4:
-			return ProfileReasoningHigh
-		case ladderIdx == 1 && ladderLen > 4:
-			return ProfileFrontierHeavy
-		case ladderIdx == 2 && ladderLen > 4:
-			return ProfileReasoningHigh
-		case ladderIdx >= 0 && ladderIdx < ladderLen:
-			return ProfileFastStandard
-		}
-	}
-	switch costRank {
-	case 4:
-		return ProfileFrontierHeavy
-	case 3:
-		return ProfileReasoningHigh
-	case 1:
-		return ProfileLiteMechanical
-	default:
-		return ProfileFastStandard
-	}
+	return AppBaselineStartProfile(clampStr(cat, 64), isLite, int64(ladderIdx), int64(ladderLen), int64(costRank))
 }
 
-// ThinkingStartCandidateIndices returns the ordered candidate rung indices to
-// consider on a thinking_effort ladder for a requested start profile, walking
-// from the target rung toward safety and stopping strictly before curIdx.
-// Higher indices represent lower thinking effort and are blocked when noTaperDown is true.
+// ThinkingStartCandidateIndices returns the ordered candidate rung indices via Fari 5.
 func ThinkingStartCandidateIndices(ladderLen, curIdx int, profile string, noTaperDown bool) []int {
-	if ladderLen <= 0 || curIdx < 0 || curIdx >= ladderLen {
+	raw := AppThinkingStartCandidateIndices(int64(ladderLen), int64(curIdx), clampStr(profile, 32), noTaperDown)
+	if len(raw) == 0 {
 		return nil
 	}
-	targetIdx := curIdx
-	switch profile {
-	case ProfileFrontierHeavy:
-		targetIdx = 0
-	case ProfileReasoningHigh:
-		if ladderLen >= 5 {
-			targetIdx = 2
-		} else {
-			targetIdx = 1
-		}
-	case ProfileFastStandard:
-		if ladderLen >= 5 {
-			targetIdx = 3
-		} else {
-			targetIdx = min(2, ladderLen-1)
-		}
-	case ProfileLiteMechanical:
-		targetIdx = ladderLen - 1
-	default:
-		return nil
+	out := make([]int, len(raw))
+	for i, v := range raw {
+		out[i] = int(v)
 	}
-	if noTaperDown && targetIdx > curIdx {
-		targetIdx = curIdx
-	}
-	if targetIdx == curIdx {
-		return nil
-	}
-	var order []int
-	if targetIdx > curIdx {
-		for i := targetIdx; i < ladderLen; i++ {
-			order = append(order, i)
-		}
-		for i := targetIdx - 1; i > curIdx; i-- {
-			if noTaperDown && i > curIdx {
-				continue
-			}
-			order = append(order, i)
-		}
-	} else {
-		for i := targetIdx; i < curIdx; i++ {
-			if noTaperDown && i > curIdx {
-				continue
-			}
-			order = append(order, i)
-		}
-	}
-	return order
+	return out
 }
 
 // ModelTierStartCandidates returns the ordered candidate rungs on the isolated
-// model_tier ladder (0=top, len(nextEnums)-1=standard, len(nextEnums)=lite tail)
-// for a requested start profile, filtering out downward moves when noTaperDown is
-// true and stopping strictly before curEnum.
+// model_tier ladder via Fari 5.
 func ModelTierStartCandidates(
 	nextEnums, liteEnums []string,
 	curEnum string,
@@ -268,93 +185,47 @@ func ModelTierStartCandidates(
 	profile string,
 	noTaperDown bool,
 ) []TierCandidate {
-	if len(nextEnums) == 0 {
-		return nil
-	}
-	curIdx := slices.IndexFunc(nextEnums, func(e string) bool { return strings.EqualFold(e, curEnum) })
-	if curIdx < 0 {
-		if curIsLite && allowLite {
-			curIdx = len(nextEnums)
-		} else {
-			return nil
-		}
-	}
-
-	var raw []TierCandidate
-	addStd := func(ix int) {
-		if ix >= 0 && ix < len(nextEnums) {
-			raw = append(raw, TierCandidate{Enum: nextEnums[ix], TierIndex: ix, IsLite: false})
-		}
-	}
-	addLite := func() {
-		if !allowLite {
-			return
-		}
-		for _, le := range liteEnums {
-			raw = append(raw, TierCandidate{Enum: le, TierIndex: len(nextEnums), IsLite: true})
-		}
-	}
-	lowStdIdx := len(nextEnums) - 1
-	switch profile {
-	case ProfileFrontierHeavy, ProfileReasoningHigh:
-		for i := 0; i < len(nextEnums); i++ {
-			addStd(i)
-		}
-	case ProfileFastStandard:
-		for i := lowStdIdx; i >= 0; i-- {
-			addStd(i)
-		}
-	case ProfileLiteMechanical:
-		addLite()
-		addStd(lowStdIdx)
-	default:
-		return nil
-	}
-
-	out := make([]TierCandidate, 0, len(raw))
-	for _, cnd := range raw {
-		if noTaperDown && cnd.TierIndex > curIdx {
-			continue
-		}
-		if strings.EqualFold(cnd.Enum, curEnum) {
+	nextLow := make([]string, 0, min(len(nextEnums), 16))
+	for _, e := range nextEnums {
+		if len(nextLow) >= 16 {
 			break
 		}
-		out = append(out, cnd)
+		nextLow = append(nextLow, lowerClamp(e, 128))
+	}
+	raw := AppModelTierStartCandidates(nextLow, int64(min(len(liteEnums), 16)), lowerClamp(curEnum, 128), curIsLite, allowLite, clampStr(profile, 32), noTaperDown)
+	out := make([]TierCandidate, 0, len(raw))
+	for _, r := range raw {
+		var en string
+		if r.IsLite {
+			en = liteEnums[r.OrigIndex]
+		} else {
+			en = nextEnums[r.OrigIndex]
+		}
+		out = append(out, TierCandidate{Enum: en, TierIndex: int(r.TierIndex), IsLite: r.IsLite})
 	}
 	return out
 }
 
-// PassesRankFloor reports whether moving from curRank to targetRank respects
-// floorRank. A floor only blocks stepping down below floorRank; holding rank or
-// stepping up is always allowed.
+// PassesRankFloor reports whether moving from curRank to targetRank respects floorRank via Fari 5.
 func PassesRankFloor(curRank, targetRank, floorRank int) bool {
-	return floorRank <= 0 || targetRank >= floorRank || targetRank >= curRank
+	return AppPassesRankFloor(int64(curRank), int64(targetRank), int64(floorRank))
 }
 
-// IsReworkStart reports whether a task start represents rework or is blocked
-// from downward annealing for the next generation.
+// IsReworkStart reports whether a task start represents rework via Fari 5.
 func IsReworkStart(generation uint64, status string, annealBlockedGen uint64) bool {
-	return generation >= 2 ||
-		(status == StatusRejected && generation >= 1) ||
-		(annealBlockedGen > 0 && generation+1 <= annealBlockedGen)
+	return AppIsReworkStart(generation, clampStr(status, 64), annealBlockedGen)
 }
 
 // AllowsStartTransition reports whether a prepared start-router rank transition
-// satisfies rework and minimum-rank floor guards.
+// satisfies rework and minimum-rank floor guards via Fari 5.
 func AllowsStartTransition(curRank, targetRank, floorRank int, isRework bool) bool {
-	if isRework && targetRank < curRank {
-		return false
-	}
-	return PassesRankFloor(curRank, targetRank, floorRank)
+	return AppAllowsStartTransition(int64(curRank), int64(targetRank), int64(floorRank), isRework)
 }
 
-// AllowsThinkingTransition reports whether moving from curIdx to targetIdx on a
-// thinking_effort ladder satisfies the rework/no-taper-down guard.
+// AllowsThinkingTransition reports whether moving from curIdx to targetIdx satisfies
+// the rework/no-taper-down guard via Fari 5.
 func AllowsThinkingTransition(curIdx, targetIdx int, noTaperDown bool) bool {
-	if noTaperDown && curIdx >= 0 && targetIdx > curIdx {
-		return false
-	}
-	return true
+	return AppAllowsThinkingTransition(int64(curIdx), int64(targetIdx), noTaperDown)
 }
 
 // IsMidTaskTaperDownBlocked reports whether mid-task downward tapering is
@@ -394,82 +265,39 @@ func CanCommitMidTaskAction(action string, generation, annealBlockedGen uint64, 
 }
 
 // EvaluateMidTaskAction applies category, rung-availability, and confidence
-// thresholds to a raw mid-task decision action.
+// thresholds to a raw mid-task decision action via Fari 5.
 func EvaluateMidTaskAction(in MidTaskActionInput) MidTaskActionResult {
-	if !in.HasAction || in.RawAction == "" || in.RawAction == ActionKeep {
-		return MidTaskActionResult{
-			RecordedAction:  ActionKeep,
-			EffectiveAction: ActionKeep,
-			Direction:       DirectionKeep,
-		}
-	}
-	switch in.RawAction {
-	case ActionTaperThinking:
-		if in.Category != CategoryThinkingEffort || !in.CanTaperThinking || in.Confidence < in.MinConfThinking {
-			return MidTaskActionResult{
-				RecordedAction:  ActionTaperThinking,
-				EffectiveAction: ActionKeep,
-				Direction:       DirectionKeep,
-			}
-		}
-		return MidTaskActionResult{
-			RecordedAction:  ActionTaperThinking,
-			EffectiveAction: ActionTaperThinking,
-			Direction:       DirectionStepDown,
-			ShouldSwitch:    true,
-		}
-	case ActionTaperModel:
-		if in.Category != CategoryModelTier || !in.CanTaperModel || in.Confidence < in.MinConfModel {
-			return MidTaskActionResult{
-				RecordedAction:  ActionTaperModel,
-				EffectiveAction: ActionKeep,
-				Direction:       DirectionKeep,
-			}
-		}
-		return MidTaskActionResult{
-			RecordedAction:  ActionTaperModel,
-			EffectiveAction: ActionTaperModel,
-			Direction:       DirectionStepDown,
-			ShouldSwitch:    true,
-		}
-	case ActionEscalate:
-		if !in.CanEscalate || in.Confidence < in.MinConfEscalate {
-			return MidTaskActionResult{
-				RecordedAction:  ActionEscalate,
-				EffectiveAction: ActionKeep,
-				Direction:       DirectionKeep,
-			}
-		}
-		return MidTaskActionResult{
-			RecordedAction:  ActionEscalate,
-			EffectiveAction: ActionEscalate,
-			Direction:       DirectionStepUp,
-			ShouldSwitch:    true,
-		}
-	default:
-		return MidTaskActionResult{
-			RecordedAction:  ActionKeep,
-			EffectiveAction: ActionKeep,
-			Direction:       DirectionKeep,
-		}
+	res := AppEvaluateMidTaskAction(F5MidTaskActionInput{
+		Category:         clampStr(in.Category, 64),
+		RawAction:        clampStr(in.RawAction, 64),
+		Confidence:       finiteOrZero(in.Confidence),
+		MinConfThinking:  finiteOrZero(in.MinConfThinking),
+		MinConfModel:     finiteOrZero(in.MinConfModel),
+		MinConfEscalate:  finiteOrZero(in.MinConfEscalate),
+		HasAction:        in.HasAction,
+		CanTaperThinking: in.CanTaperThinking,
+		CanTaperModel:    in.CanTaperModel,
+		CanEscalate:      in.CanEscalate,
+	})
+	return MidTaskActionResult{
+		RecordedAction:  res.RecordedAction,
+		EffectiveAction: res.EffectiveAction,
+		Direction:       Direction(res.Direction),
+		ShouldSwitch:    res.ShouldSwitch,
 	}
 }
 
-// ShouldCheckMidTask enforces minimum step/call warmup and inter-check cadence.
+// ShouldCheckMidTask enforces minimum step/call warmup and inter-check cadence via Fari 5.
 func ShouldCheckMidTask(
 	stepCount, prevStep uint32,
 	modelCalls, prevCalls int,
 	minSteps, minCalls, intervalSteps, intervalCalls int,
 	fromWatchdog bool,
 ) bool {
-	if int(stepCount) < minSteps || modelCalls < minCalls {
-		return false
-	}
-	if !fromWatchdog && prevStep > 0 && int(stepCount-prevStep) < intervalSteps &&
-		(prevCalls == 0 || modelCalls-prevCalls < intervalCalls) {
-		return false
-	}
-	return true
+	return AppShouldCheckMidTask(
+		stepCount, prevStep, int64(modelCalls), int64(prevCalls),
+		int64(minSteps), int64(minCalls), int64(intervalSteps), int64(intervalCalls), fromWatchdog,
+	)
 }
 
 // ClassifySessionInterruptSafety classifies whether a live session state is
@@ -478,29 +306,16 @@ func ClassifySessionInterruptSafety(reportingWork, activeMutatingTool bool, wait
 	return ClassifySessionInterruptSafetyWithPlanner(reportingWork, activeMutatingTool, false, waitingStepCount, status)
 }
 
-// ClassifySessionInterruptSafetyWithPlanner classifies whether a live session
-// state is actively reporting work or in a step that must not be interrupted,
-// additionally treating an active planner response as unsafe so mid-task
-// switches defer to a planner boundary instead of cancelling in-flight output.
+// ClassifySessionInterruptSafetyWithPlanner classifies interrupt safety via Fari 5.
 func ClassifySessionInterruptSafetyWithPlanner(reporting, activeMutating, activePlanner bool, waitingSteps int, status string) (reportingOut, unsafeStep bool) {
-	if reporting {
-		return true, true
-	}
-	upper := strings.ToUpper(strings.TrimSpace(status))
-	unsafeStep = waitingSteps > 0 || activeMutating || activePlanner || strings.Contains(upper, "WAITING")
-	return false, unsafeStep
+	t := AppClassifySessionInterruptSafety(reporting, activeMutating, activePlanner, int64(waitingSteps), clampStr(strings.ToUpper(strings.TrimSpace(status)), 128))
+	return t.F0, t.F1
 }
 
-// ClampDDPPrior applies delta to current, clamping within [DefaultDDPMinPrior, DefaultDDPMaxPrior].
+// ClampDDPPrior applies delta to current, clamping within [DefaultDDPMinPrior, DefaultDDPMaxPrior] via Fari 5.
 func ClampDDPPrior(current, delta int) (next int, changed bool) {
-	next = current + delta
-	if next < DefaultDDPMinPrior {
-		next = DefaultDDPMinPrior
-	}
-	if next > DefaultDDPMaxPrior {
-		next = DefaultDDPMaxPrior
-	}
-	return next, next != current
+	t := AppClampDdpPrior(int64(current), int64(delta))
+	return int(t.F0), t.F1
 }
 
 // ShouldEmitGraphSplitHint reports whether sustained still_hard churn on an

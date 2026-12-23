@@ -20,6 +20,8 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 )
 
 // deterministic SplitMix64 PRNG so training is 100% reproducible across platforms.
@@ -214,24 +216,7 @@ type taperSample struct {
 
 func encodeTaperV2(t [15]uint16) [34]float64 {
 	var x [34]float64
-	x[0] = float64(t[0])
-	x[1] = float64(t[1]) / 4.0
-	x[2+t[2]] = 1.0
-	x[6] = float64(t[3] & 1)
-	x[7] = float64((t[3] >> 1) & 1)
-	x[8] = float64(t[4]) / 3.0
-	x[9+t[5]] = 1.0
-	x[12+t[6]] = 1.0
-	x[17] = float64(t[7]) / 2.0
-	x[18] = float64(t[8]) / 3.0
-	x[19] = float64(t[9]) / 3.0
-	x[20+t[10]] = 1.0
-	x[26] = float64(t[11]) / 3.0
-	x[27] = float64(t[12]-1) / 3.0
-	x[28] = (float64(t[13]) - 2.0) / 2.0
-	for b := 0; b < 5; b++ {
-		x[29+b] = float64((t[14] >> b) & 1)
-	}
+	copy(x[:], routingf5.EncodeTaperV2Tokens(t[:]))
 	return x
 }
 
@@ -569,26 +554,7 @@ type startSample struct {
 
 func encodeStartV2(t [11]uint16) [26]float64 {
 	var x [26]float64
-	x[t[0]] = 1.0
-	x[5] = (float64(t[1]) - 2.0) / 2.0
-	x[6] = float64(t[2]) / 4.0
-	x[7] = float64(t[3]) / 4.0
-	x[8] = float64(t[4]) / 4.0
-	x[9] = float64(t[5])
-	x[10] = float64(t[6])
-	x[11] = float64(t[7])
-	x[12] = float64(t[8]) / 3.0
-	x[13+t[9]] = 1.0
-	x[19+t[10]] = 1.0
-	if t[1] == 4 {
-		x[23] = 1.0
-	}
-	if t[0] == 4 {
-		x[24] = 1.0
-	}
-	if t[9] >= 3 || t[10] >= 2 {
-		x[25] = 1.0
-	}
+	copy(x[:], routingf5.EncodeStartV2Tokens(t[:]))
 	return x
 }
 
@@ -833,20 +799,7 @@ type costSample struct {
 
 func encodeCostV2(t [9]uint16) [25]float64 {
 	var x [25]float64
-	x[t[0]] = 1.0
-	x[4+t[1]] = 1.0
-	x[12] = float64(t[2]) / 3.0
-	x[13+t[3]] = 1.0
-	x[17] = float64(t[4])
-	x[18] = float64(t[5]) / 4.0
-	x[19] = float64(t[6]) / 3.0
-	for b := 0; b < 3; b++ {
-		x[20+b] = float64((t[7] >> b) & 1)
-	}
-	x[23] = float64(t[8]) / 3.0
-	if t[5] >= 3 {
-		x[24] = 1.0
-	}
+	copy(x[:], routingf5.EncodeCostV2Tokens(t[:]))
 	return x
 }
 
@@ -1067,15 +1020,7 @@ type arbiterSample struct {
 
 func encodeArbiter(t [9]uint16) [35]float64 {
 	var x [35]float64
-	x[t[0]] = 1.0
-	x[3+t[1]] = 1.0
-	x[7] = float64(t[2]) / 7.0
-	x[8+t[3]] = 1.0
-	x[14+t[4]] = 1.0
-	x[18+t[5]] = 1.0
-	x[23+t[6]] = 1.0
-	x[27+t[7]] = 1.0
-	x[31+t[8]] = 1.0
+	copy(x[:], routingf5.EncodeArbiterTokens(t[:]))
 	return x
 }
 

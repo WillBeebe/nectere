@@ -4,6 +4,8 @@ import (
 	_ "embed"
 	"errors"
 	"sync"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 )
 
 // StartInput contains only dispatch metadata. CostRank 0 is unknown, 1–4
@@ -31,22 +33,17 @@ type startNetwork struct {
 var startRouter = sync.OnceValue(func() *startNetwork { return taperWeights[startNetwork](startCheckpoint) })
 
 func predictStart(tokens []uint16) (int, float64, error) {
-	if len(tokens) != 7 || tokens[0] > 4 || tokens[1] > 4 || tokens[2] > 4 || tokens[3] > 4 ||
-		tokens[4] > 4 || tokens[5] > 1 || tokens[6] > 1 {
+	if len(tokens) > 20 || !routingf5.ValidateStartV1Tokens(tokens) {
 		return 0, 0, errors.New("cogitamus: invalid task-start tokens")
 	}
 	n := startRouter()
 	if n == nil {
 		return 0, 0, errors.New("cogitamus: invalid task-start weights")
 	}
-	var x [11]float32
-	x[tokens[0]] = 1
-	x[5] = (float32(tokens[1]) - 2) / 2
-	x[6], x[7], x[8] = float32(tokens[2])/4, float32(tokens[3])/4, float32(tokens[4])/4
-	x[9], x[10] = float32(tokens[5]), float32(tokens[6])
+	x := f64ToF32(routingf5.EncodeStartV1Tokens(tokens))
 	var hidden [16]float32
 	for i, w := range n.Hidden {
-		hidden[i] = max(0, dot(w[:], x[:], n.Bias[i]))
+		hidden[i] = max(0, dot(w[:], x, n.Bias[i]))
 	}
 	var scores [4]float32
 	for i, w := range n.Head {
@@ -59,19 +56,11 @@ func predictStart(tokens []uint16) (int, float64, error) {
 // host. Labels 0–3 are lite_mechanical, fast_standard, reasoning_high and
 // frontier_heavy. The receipt identifies the verified Fari reply.
 func Start(in StartInput) (label int, confidence float64, receipt string, err error) {
-	if in.CostRank < 0 || in.CostRank > 4 || in.Prior < -2 || in.Prior > 2 ||
-		in.Owned < 0 || in.Upstream < 0 || in.Downstream < 0 {
+	q := routingf5.PackStartV1Query(startOp, int64(in.CostRank), int64(in.Prior), int64(in.Owned), int64(in.Upstream), int64(in.Downstream), in.ReadOnly, in.Rework)
+	if !q.Some {
 		return 0, 0, "", errors.New("cogitamus: invalid task-start features")
 	}
-	query := []uint16{startOp, uint16(in.CostRank), uint16(in.Prior + 2),
-		uint16(min(in.Owned, 4)), uint16(min(in.Upstream, 4)), uint16(min(in.Downstream, 4)), 0, 0}
-	if in.ReadOnly {
-		query[6] = 1
-	}
-	if in.Rework {
-		query[7] = 1
-	}
-	f, err := consult(0, query)
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return 0, 0, "", err
 	}

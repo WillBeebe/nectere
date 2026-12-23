@@ -1,0 +1,243 @@
+fari 5
+export application decision_cards_policy
+
+profile
+    name "nectere_decision_cards_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record RedactResult
+    text: Utf8<0, 16384>
+    redacted: Bool
+    overflowed: Bool
+end
+
+export record DispositionStatusMeta
+    status: Utf8<0, 16>
+    pill_class: Utf8<0, 16>
+    default_reason: Utf8<0, 32>
+    default_summary: Utf8<0, 32>
+end
+
+export record MissedMetricDecision
+    is_unknown_total: Bool
+    pill_class: Utf8<0, 16>
+    unknown_label: Utf8<0, 32>
+    is_exact_zero: Bool
+    prefix_ge: Bool
+end
+
+export record ChartBarCoords
+    bx: Float64
+    bar_w: Float64
+    cx: Float64
+    y_active: Float64
+    h_active: Float64
+    y_pending: Float64
+    h_pending: Float64
+    y_draining: Float64
+    h_draining: Float64
+    ready_y: Float64
+    target_y: Float64
+end
+
+export pure fn dimension_label(dim_key: Utf8<0, 32>) -> Utf8<0, 32>
+    match dim_key
+        "workforce"    -> "Workforce"
+        "graph"        -> "Graph"
+        "progress"     -> "Progress"
+        "resources"    -> "Resources"
+        "models"       -> "Models"
+        "verification" -> "Verification"
+        "cooperation"  -> "Cooperation"
+        "completion"   -> "Completion"
+        _              -> dim_key
+    end
+end
+
+export pure fn disposition_pill(status: Utf8<0, 32>) -> Utf8<0, 16>
+    match status
+        "act"     -> "pill-active"
+        "keep"    -> "pill-ok"
+        "blocked" -> "pill-warn"
+        "unknown" -> "pill-err"
+        _         -> ""
+    end
+end
+
+export pure fn disposition_meta(raw_status: Utf8<0, 32>) -> DispositionStatusMeta
+    let pill: Utf8<0, 16> = disposition_pill(raw_status)
+    let st: Utf8<0, 16> = if pill != "" then str_byte_slice(raw_status, 0u64, 16u64) else "unknown" end
+    if st == "unknown" then
+        return DispositionStatusMeta {
+            status: "unknown", pill_class: "pill-err",
+            default_reason: "missing_evidence", default_summary: "evidence missing"
+        }
+    end
+    DispositionStatusMeta {
+        status: st, pill_class: disposition_pill(st),
+        default_reason: "no_change", default_summary: ""
+    }
+end
+
+export pure fn card_stripe_class(status: Utf8<0, 32>) -> Utf8<0, 16>
+    match status
+        "act"     -> "stripe-active"
+        "keep"    -> "stripe-ok"
+        "blocked" -> "stripe-warn"
+        "unknown" -> "stripe-err"
+        _         -> "stripe-muted"
+    end
+end
+
+export pure fn is_forbidden_raw_key(key: Utf8<0, 64>) -> Bool
+    match key
+        "prompt"               -> true
+        "prompts"              -> true
+        "transcript"           -> true
+        "transcripts"          -> true
+        "private_deliberation" -> true
+        "deliberation"         -> true
+        "raw_args"             -> true
+        "raw_cwd"              -> true
+        "host_path"            -> true
+        "user_email"           -> true
+        _                      -> false
+    end
+end
+
+export pure fn is_valid_sha256_hex(s: Utf8<0, 128>) -> Bool
+    regex_match("^[0-9a-f]{64}$", s, max_input_bytes: 128, max_steps: 256)
+end
+
+pure fn normalize_ws_control(raw: Utf8<0, 8192>) -> Result<Utf8<0, 16384>, Unit>
+    let r0: Result<Utf8<0, 16384>, Unit> = regex_replace("[\\x00-\\x08\\x0b\\x0c\\x0e-\\x1f\\x7f]", raw, " ", max_input_bytes: 8192, max_steps: 16384)
+    let s0: Utf8<0, 16384> = r0?
+    let r1: Result<Utf8<0, 16384>, Unit> = regex_replace("\\s+", s0, " ", max_input_bytes: 16384, max_steps: 32768)
+    let s1: Utf8<0, 16384> = r1?
+    Ok(str_trim(s1))
+end
+
+pure fn redact_public_text_res(raw: Utf8<0, 8192>, fallback: Utf8<0, 1024>) -> Result<RedactResult, Unit>
+    let cleaned: Utf8<0, 16384> = normalize_ws_control(raw)?
+    if cleaned == "" then
+        return Ok(RedactResult { text: str_concat("", fallback), redacted: false, overflowed: false })
+    end
+    let r1: Result<Utf8<0, 16384>, Unit> = regex_replace("(?i)\\b(?:prompt|transcript|private_deliberation|deliberation|system_prompt|authorization|cookie)\\s*:\\s*[^\\n]*", cleaned, "[redacted]", max_input_bytes: 16384, max_steps: 32768)
+    let s1: Utf8<0, 16384> = r1?
+    let r2: Result<Utf8<0, 16384>, Unit> = regex_replace("\\b(?:sk-[A-Za-z0-9_-]{12,}|gh[pousr]_[A-Za-z0-9_]{12,}|AIza[A-Za-z0-9_-]{16,}|Bearer\\s+[A-Za-z0-9._-]{8,})\\b", s1, "[redacted-token]", max_input_bytes: 16384, max_steps: 32768)
+    let s2: Utf8<0, 16384> = r2?
+    let r3: Result<Utf8<0, 16384>, Unit> = regex_replace("\\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}\\b", s2, "[redacted-email]", max_input_bytes: 16384, max_steps: 32768)
+    let s3: Utf8<0, 16384> = r3?
+    let r4: Result<Utf8<0, 16384>, Unit> = regex_replace("(?i)\\bswm-[A-Za-z0-9_-]{4,}\\b", s3, "[redacted-swarm]", max_input_bytes: 16384, max_steps: 32768)
+    let s4: Utf8<0, 16384> = r4?
+    let r5: Result<Utf8<0, 16384>, Unit> = regex_replace("(?i)\\bconv:[A-Za-z0-9._:-]+\\b", s4, "[redacted-conv]", max_input_bytes: 16384, max_steps: 32768)
+    let s5: Utf8<0, 16384> = r5?
+    let r6: Result<Utf8<0, 16384>, Unit> = regex_replace("(?i)\\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\b", s5, "[redacted-id]", max_input_bytes: 16384, max_steps: 32768)
+    let s6: Utf8<0, 16384> = r6?
+    let r7: Result<Utf8<0, 16384>, Unit> = regex_replace("\\b[A-Za-z]:\\\\[^\\s\"']+", s6, "[redacted-path]", max_input_bytes: 16384, max_steps: 32768)
+    let s7: Utf8<0, 16384> = r7?
+    let r8: Result<Utf8<0, 16384>, Unit> = regex_replace("(^|[\\s\"'=(])/(?:usr|home|Users|var|tmp|etc|opt|google|mnt|srv|root)/[^\\s\"')]+", s7, "${1}[redacted-path]", max_input_bytes: 16384, max_steps: 32768)
+    let s8: Utf8<0, 16384> = r8?
+    let any_redacted: Bool = s1 != cleaned || s2 != s1 || s3 != s2 || s4 != s3 || s5 != s4 || s6 != s5 || s7 != s6 || s8 != s7
+    let trimmed: Utf8<0, 16384> = str_trim(s8)
+    if trimmed == "" then
+        return Ok(RedactResult { text: str_concat("", fallback), redacted: any_redacted, overflowed: false })
+    end
+    Ok(RedactResult { text: trimmed, redacted: any_redacted, overflowed: false })
+end
+
+export pure fn redact_public_text(raw: Utf8<0, 8192>, fallback: Utf8<0, 1024>) -> RedactResult
+    match redact_public_text_res(raw, fallback)
+        Ok(res) -> res
+        Err(_)  -> RedactResult { text: "", redacted: false, overflowed: true }
+    end
+end
+
+export pure fn classify_card_overall_status(unknown_count: Int32, has_act: Bool, blocked_count: Int32, total_blockers: Int32) -> Utf8<0, 16>
+    if unknown_count > 0i32 then
+        return "unknown"
+    end
+    if has_act then
+        return "act"
+    end
+    if blocked_count > 0i32 || total_blockers > 0i32 then
+        return "blocked"
+    end
+    "keep"
+end
+
+export pure fn should_filter_outcome(forecast_separated: Bool, is_forecast: Bool, kind: Utf8<0, 32>, has_forecast_ref: Bool, has_unchosen: Bool) -> Bool
+    !forecast_separated || is_forecast || kind == "forecast" || has_forecast_ref || has_unchosen
+end
+
+export pure fn classify_missed_metric(has_total: Bool, total_val: Float64, has_unknown_gaps: Bool) -> MissedMetricDecision
+    if !has_total then
+        return MissedMetricDecision {
+            is_unknown_total: true, pill_class: "pill-warn",
+            unknown_label: "Unknown (not zero)", is_exact_zero: false, prefix_ge: false
+        }
+    end
+    let pill: Utf8<0, 16> = if has_unknown_gaps then "pill-warn" else if total_val > 0.0 then "pill-info" else "pill-ok" end end
+    MissedMetricDecision {
+        is_unknown_total: false, pill_class: pill, unknown_label: "",
+        is_exact_zero: total_val == 0.0 && !has_unknown_gaps, prefix_ge: false
+    }
+end
+
+export pure fn safe_dom_token(raw: Utf8<0, 256>) -> Utf8<0, 64>
+    let src: Utf8<0, 256> = if raw == "" then "item" else raw end
+    let rep: Utf8<0, 513> = regex_replace("[^A-Za-z0-9_-]+", src, "-", max_input_bytes: 256, max_steps: 512)
+    let sliced: Utf8<0, 64> = str_byte_slice(rep, 0u64, 64u64)
+    if sliced == "" then "item" else sliced end
+end
+
+export pure fn card_attention_matches(has_unknown: Bool, total_blockers: Int32, blocked_dims_len: Int32, fallback: Bool) -> Bool
+    has_unknown || total_blockers > 0i32 || blocked_dims_len > 0i32 || fallback
+end
+
+export pure fn action_pill_class(status: Utf8<0, 32>) -> Utf8<0, 16>
+    if status == "rejected" || status == "stale" then "pill-err" else "pill-info" end
+end
+
+export pure fn outcome_pill_class(status: Utf8<0, 32>) -> Utf8<0, 16>
+    if status == "verified_progress" then "pill-ok" else "pill-warn" end
+end
+
+export pure fn compute_chart_bar_coords(active: Int32, starting: Int32, draining: Int32, ready_work: Int32, target_active: Int32, max_y_raw: Int32, idx: Int32, count: Int32) -> ChartBarCoords
+    let w: Float64 = 360.0
+    let h: Float64 = 96.0
+    let pad: Float64 = 8.0
+    let inner_h: Float64 = h - pad * 2.0
+    let denom_c: Int32 = if count > 1i32 then count else 1i32 end
+    let step_w: Float64 = (w - pad * 2.0) / (denom_c as Float64)
+    let bw0: Float64 = step_w * 0.6
+    let bw1: Float64 = if bw0 < 20.0 then bw0 else 20.0 end
+    let bar_w: Float64 = if bw1 > 3.0 then bw1 else 3.0 end
+    let max_y: Float64 = (if max_y_raw > 1i32 then max_y_raw else 1i32 end) as Float64
+    let cx: Float64 = pad + (idx as Float64) * step_w + step_w * 0.5
+    let bx: Float64 = cx - bar_w * 0.5
+    let bot: Float64 = h - pad
+    let h_act: Float64 = ((active as Float64) / max_y) * inner_h
+    let y_act: Float64 = bot - h_act
+    let y_after_act: Float64 = if h_act > 0.0 then y_act else bot end
+    let h_pend: Float64 = ((starting as Float64) / max_y) * inner_h
+    let y_pend: Float64 = y_after_act - h_pend
+    let y_after_pend: Float64 = if h_pend > 0.0 then y_pend else y_after_act end
+    let h_drain: Float64 = ((draining as Float64) / max_y) * inner_h
+    let y_drain: Float64 = y_after_pend - h_drain
+    let ready_y: Float64 = bot - ((ready_work as Float64) / max_y) * inner_h
+    let target_y: Float64 = bot - ((target_active as Float64) / max_y) * inner_h
+    ChartBarCoords {
+        bx: bx, bar_w: bar_w, cx: cx,
+        y_active: y_act, h_active: h_act,
+        y_pending: y_pend, h_pending: h_pend,
+        y_draining: y_drain, h_draining: h_drain,
+        ready_y: ready_y, target_y: target_y
+    }
+end

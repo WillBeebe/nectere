@@ -28,77 +28,20 @@ type StarterAdvisorySnapshot struct {
 // MUST NEVER be fed back into this callback.
 type StarterLocalCountsFunc func(snap contract.DecisionSnapshot, spec startermemoria.SpecialistID, contextIdx int) []float64
 
-// TaperCacheContext16 maps snapshot quota/budget pressure and progress stall
-// signals onto the 16-row startermemoria taper_cache context grid [0..15].
+// TaperCacheContext16 maps snapshot quota/budget pressure and progress stall via Fari 5.
 func TaperCacheContext16(snap contract.DecisionSnapshot, idxCtx indexContextSnapshot) int {
-	quotaConfigured := snap.QuotaRev > 0 || snap.Quota.QuotaRev > 0 ||
-		snap.Quota.BudgetRemainingPct > 0 || snap.Quota.QuotaRemainingPct > 0
-	qBin := 0
-	if quotaConfigured {
-		minPct := min(snap.Quota.BudgetRemainingPct, snap.Quota.QuotaRemainingPct)
-		switch {
-		case minPct <= 10:
-			qBin = 3
-		case minPct <= 25:
-			qBin = 2
-		case minPct <= 50:
-			qBin = 1
-		default:
-			qBin = 0
-		}
-	}
-	pBin := 0
-	switch {
-	case idxCtx.turnsSinceProgress >= 2:
-		pBin = 3
-	case idxCtx.turnsSinceProgress == 1:
-		pBin = 2
-	case snap.Workforce.Active > 4:
-		pBin = 1
-	default:
-		pBin = 0
-	}
-	return qBin*4 + pBin
+	quotaCfg := snap.QuotaRev > 0 || snap.Quota.QuotaRev > 0 || snap.Quota.BudgetRemainingPct > 0 || snap.Quota.QuotaRemainingPct > 0
+	return int(AppTaperCacheContext16(quotaCfg, int64(snap.Quota.BudgetRemainingPct), int64(snap.Quota.QuotaRemainingPct), int64(idxCtx.turnsSinceProgress), int64(snap.Workforce.Active)))
 }
 
-// EligibilityWakeContext8 maps wake readiness, path/blocker friction, and prior
-// zero-claim history onto the 8-row startermemoria eligibility_wake grid [0..7].
+// EligibilityWakeContext8 maps wake readiness and friction via Fari 5.
 func EligibilityWakeContext8(snap contract.DecisionSnapshot, idxCtx indexContextSnapshot) int {
-	ctx := 0
-	if idxCtx.priorZeroClaimOnHead {
-		ctx |= 4
-	}
-	if idxCtx.ownerConflictCount > 0 || len(snap.Frontier.BlockedTasks) > 0 {
-		ctx |= 2
-	}
-	if snap.Workforce.Parked == 0 || len(snap.Frontier.ReadyTasks) > snap.Workforce.Parked {
-		ctx |= 1
-	}
-	return ctx
+	return int(AppEligibilityWakeContext8(idxCtx.priorZeroClaimOnHead, int64(idxCtx.ownerConflictCount), int64(len(snap.Frontier.BlockedTasks)), int64(snap.Workforce.Parked), int64(len(snap.Frontier.ReadyTasks))))
 }
 
-// DurationContext9 maps write-scope breadth and dependency pressure onto the
-// 9-row startermemoria duration grid [0..8] matching cogitamus/experience.
+// DurationContext9 maps write-scope breadth and dependency pressure via Fari 5.
 func DurationContext9(snap contract.DecisionSnapshot) int {
-	scopeBin := 0
-	switch {
-	case len(snap.Frontier.ReadyTasks) <= 1 && len(snap.Frontier.ActiveLeases) <= 2:
-		scopeBin = 0
-	case len(snap.Frontier.ReadyTasks) <= 6:
-		scopeBin = 1
-	default:
-		scopeBin = 2
-	}
-	depBin := 0
-	switch {
-	case len(snap.Frontier.BlockedTasks) == 0:
-		depBin = 0
-	case len(snap.Frontier.BlockedTasks) <= 2:
-		depBin = 1
-	default:
-		depBin = 2
-	}
-	return scopeBin*3 + depBin
+	return int(AppDurationContext9(int64(len(snap.Frontier.ReadyTasks)), int64(len(snap.Frontier.ActiveLeases)), int64(len(snap.Frontier.BlockedTasks))))
 }
 
 func cloneStarterBundle(b *startermemoria.StarterBundle) *startermemoria.StarterBundle {

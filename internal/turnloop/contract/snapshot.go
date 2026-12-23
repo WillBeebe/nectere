@@ -22,15 +22,14 @@ type WorkforceCounts struct {
 	MaxMemberSlots     int `json:"max_member_slots"`
 }
 
-// Validate checks non-negative bounds and internal consistency.
+// Validate checks non-negative bounds and internal consistency via Fari 5 AppValidateWorkforceCounts.
 func (w WorkforceCounts) Validate() error {
-	if w.Desired < 0 || w.Admitted < 0 || w.Starting < 0 || w.Active < 0 ||
-		w.Parked < 0 || w.Draining < 0 || w.AdditionalOpenings < 0 || w.MaxMemberSlots < 0 {
-		return fmt.Errorf("%w: workforce counts must be non-negative", ErrInvalidSnapshot)
-	}
-	if w.MaxMemberSlots > 0 && w.Active+w.Starting > w.MaxMemberSlots {
-		return fmt.Errorf("%w: active (%d) + starting (%d) exceeds max_member_slots (%d)",
-			ErrInvalidSnapshot, w.Active, w.Starting, w.MaxMemberSlots)
+	res := AppValidateWorkforceCounts(
+		int64(w.Desired), int64(w.Admitted), int64(w.Starting), int64(w.Active),
+		int64(w.Parked), int64(w.Draining), int64(w.AdditionalOpenings), int64(w.MaxMemberSlots),
+	)
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -123,31 +122,22 @@ type PoolCapacitySnapshot struct {
 	Contention      DemandPressureSummary `json:"contention"`
 }
 
-// Validate checks capacity vector invariants and non-negative free headroom.
+// Validate checks capacity vector invariants and non-negative free headroom via Fari 5.
 func (p PoolCapacitySnapshot) Validate() error {
-	if strings.TrimSpace(p.PoolID) == "" || strings.TrimSpace(p.PoolIncarnation) == "" {
-		return fmt.Errorf("%w: pool snapshot requires pool_id and pool_incarnation", ErrInvalidSnapshot)
+	if res := AppValidatePoolSnapshotHeader(
+		strings.TrimSpace(p.PoolID) != "", strings.TrimSpace(p.PoolIncarnation) != "", p.OwnerEpoch,
+		p.Cordoned && p.CordonReason != "" && !p.CordonReason.Valid(),
+		p.Contention.HighestWaitingBand != "" && !p.Contention.HighestWaitingBand.Valid(),
+	); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
-	if p.OwnerEpoch == 0 {
-		return fmt.Errorf("%w: pool snapshot requires owner_epoch >= 1", ErrInvalidSnapshot)
-	}
-	if err := p.Envelope.Validate(); err != nil {
-		return fmt.Errorf("pool.envelope: %w", err)
-	}
-	if err := p.Used.Validate(); err != nil {
-		return fmt.Errorf("pool.used: %w", err)
-	}
-	if err := p.HeldUnsettled.Validate(); err != nil {
-		return fmt.Errorf("pool.held_unsettled: %w", err)
-	}
-	if err := p.Free.Validate(); err != nil {
-		return fmt.Errorf("pool.free: %w", err)
-	}
-	if p.Cordoned && p.CordonReason != "" && !p.CordonReason.Valid() {
-		return fmt.Errorf("%w: invalid cordon_reason %q", ErrInvalidSnapshot, p.CordonReason)
-	}
-	if p.Contention.HighestWaitingBand != "" && !p.Contention.HighestWaitingBand.Valid() {
-		return fmt.Errorf("%w: invalid highest_waiting_band %q", ErrInvalidSnapshot, p.Contention.HighestWaitingBand)
+	for _, pair := range []struct {
+		name string
+		vec  ResourceVector
+	}{{"pool.envelope", p.Envelope}, {"pool.used", p.Used}, {"pool.held_unsettled", p.HeldUnsettled}, {"pool.free", p.Free}} {
+		if err := pair.vec.Validate(); err != nil {
+			return fmt.Errorf("%s: %w", pair.name, err)
+		}
 	}
 	return nil
 }
@@ -186,25 +176,17 @@ type MemoriaPin struct {
 	Tied          bool          `json:"tied,omitempty"`
 }
 
-// ShouldAbstain reports whether the optimizer must ignore this advisory pin.
+// ShouldAbstain reports whether the optimizer must ignore this advisory pin via Fari 5.
 func (m *MemoriaPin) ShouldAbstain(nowUTC time.Time) (bool, ReasonCode) {
 	if m == nil {
-		return true, ReasonMissingEvidence
+		res := AppMemoriaShouldAbstain(true, "", "", false, true, 0, 0, false)
+		return res.Abstain, ReasonCode(res.Reason)
 	}
-	if strings.TrimSpace(m.Room) == "" || !isLowerHex64(m.VersionSHA256) || !m.Trusted {
-		return true, ReasonMissingEvidence
-	}
-	if m.ObservedAt.IsZero() || m.MaxAge <= 0 {
-		return true, ReasonMissingEvidence
-	}
-	age := nowUTC.Sub(m.ObservedAt)
-	if age < 0 || age > m.MaxAge {
-		return true, ReasonStaleAuthority
-	}
-	if m.Tied {
-		return true, ReasonNoChange
-	}
-	return false, ReasonOK
+	res := AppMemoriaShouldAbstain(
+		false, contractClampStr(m.Room, 256), contractClampStr(m.VersionSHA256, 128),
+		m.Trusted, m.ObservedAt.IsZero(), int64(m.MaxAge), int64(nowUTC.Sub(m.ObservedAt)), m.Tied,
+	)
+	return res.Abstain, ReasonCode(res.Reason)
 }
 
 // DecisionSnapshot freezes all trusted state versions evaluated in one turn
@@ -240,44 +222,25 @@ type DecisionSnapshot struct {
 	TrustedSource     bool                   `json:"trusted_source"`
 }
 
-// Validate checks schema/vocabulary versions, required revisions, and bounds.
+// Validate checks schema/vocabulary versions, required revisions, and bounds via Fari 5.
 func (s DecisionSnapshot) Validate() error {
 	if err := CheckVersionCompatibility(s.SchemaVersion, s.VocabularyVersion, s.VocabularyDigest, true); err != nil {
 		return err
 	}
-	if strings.TrimSpace(s.SnapshotID) == "" || strings.TrimSpace(s.TriggerEventID) == "" {
-		return fmt.Errorf("%w: missing snapshot_id or trigger_event_id", ErrInvalidSnapshot)
-	}
-	if !s.TriggerPhase.Valid() {
-		return fmt.Errorf("%w: invalid trigger_phase %q", ErrInvalidSnapshot, s.TriggerPhase)
-	}
-	if s.ObservedAt.IsZero() || strings.TrimSpace(s.BootID) == "" || s.BootElapsed < 0 {
-		return fmt.Errorf("%w: invalid timestamp or boot identity", ErrInvalidSnapshot)
-	}
-	if strings.TrimSpace(s.SwarmID) == "" || strings.TrimSpace(s.RootSwarmID) == "" {
-		return fmt.Errorf("%w: missing swarm_id or root_swarm_id", ErrInvalidSnapshot)
-	}
-	if strings.TrimSpace(s.PlanHead) == "" {
-		return fmt.Errorf("%w: missing plan_head", ErrInvalidSnapshot)
-	}
-	if strings.TrimSpace(s.PolicyVersion) == "" {
-		return fmt.Errorf("%w: missing policy_version", ErrInvalidSnapshot)
-	}
-	if !s.TrustedSource {
-		return fmt.Errorf("%w: snapshot must come from trusted runtime state", ErrInvalidSnapshot)
+	if res := AppValidateDecisionSnapshotCore(
+		strings.TrimSpace(s.SnapshotID) != "" && strings.TrimSpace(s.TriggerEventID) != "",
+		s.TriggerPhase.Valid(), s.ObservedAt.IsZero(), strings.TrimSpace(s.BootID) != "", int64(s.BootElapsed),
+		strings.TrimSpace(s.SwarmID) != "" && strings.TrimSpace(s.RootSwarmID) != "",
+		strings.TrimSpace(s.PlanHead) != "", strings.TrimSpace(s.PolicyVersion) != "", s.TrustedSource,
+		int64(s.Frontier.PendingLaunches), int64(s.Quota.BudgetRemainingPct), int64(s.Quota.QuotaRemainingPct),
+	); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	if err := s.Workforce.Validate(); err != nil {
 		return err
 	}
-	if s.Frontier.PendingLaunches < 0 {
-		return fmt.Errorf("%w: pending_launches cannot be negative", ErrInvalidSnapshot)
-	}
 	if err := s.Pool.Validate(); err != nil {
 		return err
-	}
-	if s.Quota.BudgetRemainingPct < 0 || s.Quota.BudgetRemainingPct > 100 ||
-		s.Quota.QuotaRemainingPct < 0 || s.Quota.QuotaRemainingPct > 100 {
-		return fmt.Errorf("%w: quota and budget remaining percentages must be in [0,100]", ErrInvalidSnapshot)
 	}
 	for task, gen := range s.TaskGenerations {
 		if strings.TrimSpace(task) == "" || gen == 0 {

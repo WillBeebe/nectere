@@ -1,0 +1,34 @@
+scenario starter_invariants
+  entry clamp_prior_weight_i64
+  seed 42
+  given w_int 0
+  at 0ms clamp_prior_weight_i64
+  expect default_pw clamp_prior_weight_i64(0) == 12 "zero resolves to default 12"
+  expect low_pw clamp_prior_weight_i64(-5) == 1 "negative clamps to 1"
+  expect high_pw clamp_prior_weight_i64(100) == 24 "high clamps to 24"
+  expect dur_cls expected_classes("duration") == 3 "duration has 3 classes"
+  expect rew_cls expected_classes("rework_risk") == 2 "rework_risk has 2 classes"
+  expect unk_cls expected_classes("unknown") == 0 "unknown specialist returns 0"
+  expect env_ok compat_env_matches("nectere-nexum-v2", "v1-context-grid", "portable", "any", "nectere-nexum-v2", "v1-context-grid", "linux/amd64", "worktree") == true "portable env matches"
+  expect env_bad compat_env_matches("nectere-nexum-v2", "v1-context-grid", "portable", "any", "nectere-nexum-v3", "v1-context-grid", "linux/amd64", "worktree") == false "mismatched protocol rejected"
+  expect src_ok is_recognized_source_label("embedded-pinned") == true "embedded-pinned recognized"
+  expect src_bad is_recognized_source_label("untrusted") == false "unknown source rejected"
+  expect fresh_ok is_fresh_unix(1000, 5000, 2000, 3600, true) == true "within window is fresh"
+  expect fresh_expired is_fresh_unix(1000, 5000, 5000, 10000, true) == false "at expiry is stale"
+  expect tied_eq arg_max_tied_pair(5000, 5000) == true "equal probs are tied"
+  expect not_tied arg_max_tied_pair(7000, 3000) == false "clear winner not tied"
+end
+
+generator gen_prior_w
+  kind int_range
+  output Int64
+  min_int -10
+  max_int 50
+end
+
+property prior_weight_always_bounded
+  forall w_int: Int64 from gen_prior_w
+  max_cases 32
+  shrink_max_steps 8
+  expect prior_weight_in_bounds(w_int) == true
+end

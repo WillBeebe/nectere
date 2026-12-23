@@ -3,6 +3,7 @@
   'use strict';
 
   const N = (root.__nectere = root.__nectere || {});
+  const WP = root.__nectereWorkspaceGraphPolicy;
   const {
     MINI_DAG_TASK_CAP,
     safeNum, clamp, trimText, formatTok, formatPct,
@@ -67,12 +68,17 @@
     }
     const distinct = Array.from(waveSet).sort((a, b) => a - b);
     if (!distinct.length) distinct.push(0);
-    const maxOff = Math.max(0, distinct.length - METRO_WAVE_COL_CAP);
-    const off = clamp(Math.floor(safeNum(waveOffset, 0)), 0, maxOff);
+    const off = WP.compute_metro_wave_off(distinct.length, Math.floor(safeNum(waveOffset, 0)));
     const cols = distinct.slice(off, off + METRO_WAVE_COL_CAP);
     const colIndexByWave = new Map();
     cols.forEach((w, i) => colIndexByWave.set(w, i));
     return { cols, hiddenTotal: Math.max(0, distinct.length - cols.length), colIndexByWave };
+  }
+
+  function formatPortalMeta(sw, metaLimit) {
+    const parts = [formatPct(sw.effective_pct), `${sw.done_tasks}/${sw.total_tasks} tasks`, `${sw.active_agents}/${sw.total_agents} ag`, formatTok(sw.total_tokens)];
+    if (sw.branch) parts.push(trimText(sw.branch, 18));
+    return trimText(parts.join(' · '), metaLimit);
   }
 
   function buildPortalsScene(world, model, focus, viewportW, uid, markerIds) {
@@ -87,14 +93,9 @@
 
     const prepared = swarms.map((sw, idx) => {
       const waveSet = new Set(sw.nodes.map((n) => n.wave));
-      const rawWaveCount = Math.max(1, waveSet.size);
-      const effWaveCount = sw.nodes.length > MINI_DAG_TASK_CAP ? Math.min(rawWaveCount, 4) : rawWaveCount;
-      const minForWaves = padX * 2 + effWaveCount * 156 + Math.max(0, effWaveCount - 1) * 24;
-      const baseW = cols === 1 ? clamp(viewportW - margin * 2, 460, 740) : 480;
-      const cardW = Math.max(baseW, minForWaves);
       const miniH = measureMiniDagHeight(sw);
-      const cardH = headerH + miniH + padBottom;
-      return { sw, idx, cardW, cardH };
+      const gm = WP.compute_portal_card_metrics(swarms.length, safeNum(viewportW, 960), sw.nodes.length, waveSet.size, safeNum(miniH, 0) | 0);
+      return { sw, idx, cardW: gm.card_w, cardH: gm.card_h };
     });
 
     const colWidths = new Array(cols).fill(480);
@@ -171,7 +172,8 @@
       portal.appendChild(crownEl);
       portal.appendChild(buildOrbGroup(x + 36, y + 40, 18, sw.element));
 
-      const titleLimit = Math.max(16, Math.floor((w - 178) / 8.2));
+      const tm = WP.compute_portal_text_metrics(w);
+      const titleLimit = tm.title_limit;
       const titleEl = svgNode('text', {
         x: x + 64,
         y: y + 36,
@@ -181,20 +183,13 @@
       }, trimText(sw.title, titleLimit));
       portal.appendChild(titleEl);
 
-      const metaParts = [
-        formatPct(sw.effective_pct),
-        `${sw.done_tasks}/${sw.total_tasks} tasks`,
-        `${sw.active_agents}/${sw.total_agents} ag`,
-        formatTok(sw.total_tokens),
-      ];
-      if (sw.branch) metaParts.push(trimText(sw.branch, 18));
-      const metaLimit = Math.max(24, Math.floor((w - 176) / 6.8));
+      const metaLimit = tm.meta_limit;
       const metaEl = svgNode('text', {
         x: x + 64,
         y: y + 56,
         class: 'ws-portal-meta',
         'font-size': 12,
-      }, trimText(metaParts.join(' · '), metaLimit));
+      }, formatPortalMeta(sw, metaLimit));
       portal.appendChild(metaEl);
 
       portal.appendChild(buildDiveButton(x + w - 94, y + 24, sw.swarm_id));
@@ -332,7 +327,7 @@
         const visCount = capWavePills && list.length > METRO_WAVE_PILL_CAP ? (METRO_WAVE_PILL_CAP + 1) : list.length;
         maxInWave = Math.max(maxInWave, visCount);
       }
-      const laneH = Math.max(106, lanePadY * 2 + maxInWave * pillH + Math.max(0, maxInWave - 1) * pillGap);
+      const laneH = WP.compute_metro_lane_height(maxInWave);
       rowLayouts.push({ sw, y: curY, h: laneH, byWave, capWavePills, laneOverflow });
       curY += laneH + rowGap;
     }
@@ -638,11 +633,9 @@
       width = margin * 2 + laneW + 40;
       height = Math.max(240, y + margin);
     } else {
-      const cols = viewportW >= 1200 ? 3 : (viewportW >= 780 ? 2 : 1);
-      const cardW = 320;
-      const cardH = 104;
-      const gapX = 36;
-      const gapY = 28;
+      const cg = WP.compute_canvas_portal_grid(swarms.length, safeNum(viewportW, 960));
+      const cols = cg.cols;
+      const [cardW, cardH, gapX, gapY] = [320, 104, 36, 28];
       swarms.forEach((sw, idx) => {
         const x = margin + (idx % cols) * (cardW + gapX);
         const y = margin + Math.floor(idx / cols) * (cardH + gapY);
@@ -657,9 +650,8 @@
         pos.set(sw.swarm_id, { x, y, w: cardW, h: cardH });
         hitToSwarm.set(sw.swarm_id, sw.swarm_id);
       });
-      const rows = Math.max(1, Math.ceil(swarms.length / cols));
-      width = margin * 2 + cols * cardW + Math.max(0, cols - 1) * gapX;
-      height = margin * 2 + rows * cardH + Math.max(0, rows - 1) * gapY;
+      width = cg.width;
+      height = cg.height;
     }
     const edges = [];
     for (const lnk of model.links) {
@@ -680,52 +672,33 @@
     };
   }
 
+  function computeModelTailSigs(model, F, R) {
+    const soloSig = model.solos.map((s) => [s.session_id, s.conv_id, s.label, s.branch, s.goal, (s.claimed_paths || []).join(',')].join(F)).join(R);
+    const remSig = model.remotes.map((r) => [r.session_id, r.full_session_id, r.peer_prefix, r.host_label, r.title, r.branch, r.kind].join(F)).join(R);
+    const ovSig = model.overlaps.map((o) => [o.path, o.seq, (o.owners || []).join(','), o.body].join(F)).join(R);
+    const lnkSig = model.links.map((l) => [`${l.from}>${l.to}`, l.kind, l.intent, l.label, (l.paths || []).join(','), l.seq, l.body].join(F)).join(R);
+    return [soloSig, remSig, ovSig, lnkSig];
+  }
+
   function computeTopoSig(model, layout, rectW, waveOffset = 0, useCanvas = false, focusId = '') {
-    const F = '\x1f';
-    const R = '\x1e';
+    const [F, R] = ['\x1f', '\x1e'];
     const swarmParts = model.swarms.map((sw) => {
-      const nodeSig = (sw.nodes || []).map((n) => [
-        n.name, n.wave, (n.depends_on || []).join(','),
-      ].join(F)).join(';');
+      const nodeSig = (sw.nodes || []).map((n) => [n.name, n.wave, (n.depends_on || []).join(',')].join(F)).join(';');
       const edgeSig = (sw.edges || []).map((e) => `${e.from}>${e.to}`).join(';');
-      return [
-        sw.swarm_id, sw.parent_swarm_id, sw.branch, sw.isolated_worktree ? 1 : 0,
-        sw.element_key, sw.element?.id || '', nodeSig, edgeSig,
-      ].join(F);
+      return [sw.swarm_id, sw.parent_swarm_id, sw.branch, sw.isolated_worktree ? 1 : 0, sw.element_key, sw.element?.id || '', nodeSig, edgeSig].join(F);
     }).join(R);
     const lnkTopo = model.links.map((l) => `${l.from}>${l.to}:${l.kind}`).join(';');
     if (useCanvas) {
-      return [
-        layout, Math.round(rectW), waveOffset, 1, model.wsKey, model.repoName, model.branch, swarmParts, lnkTopo,
-      ].join('||');
+      return [layout, Math.round(rectW), waveOffset, 1, model.wsKey, model.repoName, model.branch, swarmParts, lnkTopo].join('||');
     }
     const winFocus = model.swarms.length > WS_SVG_SWARM_WINDOW ? focusId : '';
-    const soloSig = model.solos.map((s) => [
-      s.session_id, s.conv_id, s.label, s.branch, s.goal, (s.claimed_paths || []).join(','),
-    ].join(F)).join(R);
-    const remSig = model.remotes.map((r) => [
-      r.session_id, r.full_session_id, r.peer_prefix, r.host_label, r.title, r.branch, r.kind,
-    ].join(F)).join(R);
-    const ovSig = model.overlaps.map((o) => [
-      o.path, o.seq, (o.owners || []).join(','), o.body,
-    ].join(F)).join(R);
-    const lnkSig = model.links.map((l) => [
-      `${l.from}>${l.to}`, l.kind, l.intent, l.label, (l.paths || []).join(','), l.seq, l.body,
-    ].join(F)).join(R);
-    return [
-      layout, Math.round(rectW), waveOffset, 0, winFocus, model.wsKey, model.repoName, model.branch,
-      swarmParts, soloSig, remSig, ovSig, lnkSig,
-    ].join('||');
+    return [layout, Math.round(rectW), waveOffset, 0, winFocus, model.wsKey, model.repoName, model.branch, swarmParts, ...computeModelTailSigs(model, F, R)].join('||');
   }
 
   function computeSceneSig(model, layout, rectW, waveOffset = 0, useCanvas = false) {
-    const F = '\x1f';
-    const R = '\x1e';
+    const [F, R] = ['\x1f', '\x1e'];
     const swarmParts = model.swarms.map((sw) => {
-      const nodeSig = (sw.nodes || []).map((n) => [
-        n.name, n.label, n.status, n.assignee, n.host, n.wave,
-        (n.depends_on || []).join(','), n.generation, (n.owned_paths || []).join(','),
-      ].join(F)).join(';');
+      const nodeSig = (sw.nodes || []).map((n) => [n.name, n.label, n.status, n.assignee, n.host, n.wave, (n.depends_on || []).join(','), n.generation, (n.owned_paths || []).join(',')].join(F)).join(';');
       const edgeSig = (sw.edges || []).map((e) => `${e.from}>${e.to}`).join(';');
       return [
         sw.swarm_id, sw.parent_swarm_id, sw.title, sw.goal, sw.status, sw.branch,
@@ -734,22 +707,7 @@
         sw.dominant_model, sw.element_key, sw.element?.id || '', nodeSig, edgeSig,
       ].join(F);
     }).join(R);
-    const soloSig = model.solos.map((s) => [
-      s.session_id, s.conv_id, s.label, s.branch, s.goal, (s.claimed_paths || []).join(','),
-    ].join(F)).join(R);
-    const remSig = model.remotes.map((r) => [
-      r.session_id, r.full_session_id, r.peer_prefix, r.host_label, r.title, r.branch, r.kind,
-    ].join(F)).join(R);
-    const ovSig = model.overlaps.map((o) => [
-      o.path, o.seq, (o.owners || []).join(','), o.body,
-    ].join(F)).join(R);
-    const lnkSig = model.links.map((l) => [
-      `${l.from}>${l.to}`, l.kind, l.intent, l.label, (l.paths || []).join(','), l.seq, l.body,
-    ].join(F)).join(R);
-    return [
-      layout, Math.round(rectW), waveOffset, useCanvas ? 1 : 0, model.wsKey, model.repoName, model.branch, model.headSha,
-      model.dirtyUnmerged ? 1 : 0, swarmParts, soloSig, remSig, ovSig, lnkSig,
-    ].join('||');
+    return [layout, Math.round(rectW), waveOffset, useCanvas ? 1 : 0, model.wsKey, model.repoName, model.branch, model.headSha, model.dirtyUnmerged ? 1 : 0, swarmParts, ...computeModelTailSigs(model, F, R)].join('||');
   }
 
   function patchFocusInPlace(mount, focus) {
@@ -859,14 +817,10 @@
       if (!raw || safeNum(raw.width, 0) <= 40 || safeNum(raw.height, 0) <= 40) return;
     }
     const rect = getCachedRect(mount);
-    const cw = Math.max(320, safeNum(mount.view.contentW, 760));
-    const ch = Math.max(200, safeNum(mount.view.contentH, 420));
-    const availW = Math.max(240, rect.width - 36);
-    const availH = Math.max(180, rect.height - 84);
-    const fitScale = clamp(Math.min(availW / cw, availH / ch), 0.35, 1.15);
-    mount.view.scale = fitScale;
-    mount.view.tx = (rect.width - cw * fitScale) / 2;
-    mount.view.ty = Math.max(14, (rect.height - 54 - ch * fitScale) / 2);
+    const fv = WP.compute_fit_view(safeNum(mount.view.contentW, 760), safeNum(mount.view.contentH, 420), safeNum(rect.width, 960), safeNum(rect.height, 560));
+    mount.view.scale = fv.fit_scale;
+    mount.view.tx = fv.tx;
+    mount.view.ty = fv.ty;
     mount.userAdjusted = false;
     applyWorldTransform(mount);
   }
@@ -1234,14 +1188,7 @@
         if (!sw) continue;
         const nextTitle = trimText(sw.title, r.titleLimit);
         if (r.titleEl.textContent !== nextTitle) r.titleEl.textContent = nextTitle;
-        const metaParts = [
-          formatPct(sw.effective_pct),
-          `${sw.done_tasks}/${sw.total_tasks} tasks`,
-          `${sw.active_agents}/${sw.total_agents} ag`,
-          formatTok(sw.total_tokens),
-        ];
-        if (sw.branch) metaParts.push(trimText(sw.branch, 18));
-        const nextMeta = trimText(metaParts.join(' · '), r.metaLimit);
+        const nextMeta = formatPortalMeta(sw, r.metaLimit);
         if (r.metaEl.textContent !== nextMeta) r.metaEl.textContent = nextMeta;
         updateProgressCrown(r.crownEl, sw);
         updateNestedMiniDag(r.miniGroupEl, sw);
@@ -1502,22 +1449,8 @@
     if (mount) {
       mount.cleanupListeners?.();
       mount.canvasScene?.destroy?.();
-      mount.canvasScene = null;
-      mount.canvasHitToSwarm = null;
-      mount.svgEl = null;
-      mount.worldEl = null;
-      mount.zoomLabelEl = null;
-      mount.model = null;
-      mount.rawData = null;
-      mount.opts = null;
-      mount.focusRefs = null;
-      mount.hudStatsEl = null;
-      mount.hudRefs = null;
-      mount.focusClearBtn = null;
-      mount.cachedRect = null;
-      mount.sceneSig = '';
-      mount.topoSig = '';
-      mount.appliedFocusId = '';
+      for (const k of ['canvasScene', 'canvasHitToSwarm', 'svgEl', 'worldEl', 'zoomLabelEl', 'model', 'rawData', 'opts', 'focusRefs', 'hudStatsEl', 'hudRefs', 'focusClearBtn', 'cachedRect']) mount[k] = null;
+      mount.sceneSig = mount.topoSig = mount.appliedFocusId = '';
       mount.isEmpty = false;
       mountMap.delete(el);
     }

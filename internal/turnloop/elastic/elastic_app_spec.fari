@@ -1,0 +1,21 @@
+generator wait_ns_gen
+    kind int_range
+    output Int64
+    min_int -5
+    max_int 100
+end
+
+property wait_forged_and_input_blocked
+    forall w: Int64 from wait_ns_gen
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_verify_wait_and_sub(w) == true
+end
+
+scenario elastic_sanity
+    entry spec_verify_wait_and_sub
+    seed 42
+    given w 20
+    at 0ms spec_verify_wait_and_sub
+    expect wait_ok spec_verify_wait_and_sub(w) == true "runnable wait floor and tightest-VRAM subtraction hold"
+end

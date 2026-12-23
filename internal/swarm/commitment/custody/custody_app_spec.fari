@@ -1,0 +1,21 @@
+generator bits_vals
+    kind int_range
+    output Int64
+    min_int 3070
+    max_int 3080
+end
+
+property custody_bits_enforced
+    forall b: Int64 from bits_vals
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_check_custody_bits(b) == true
+end
+
+scenario custody_sanity
+    entry spec_check_custody_bits
+    seed 42
+    given b 3072
+    at 0ms spec_check_custody_bits
+    expect bits_ok spec_check_custody_bits(b) == true "3072-bit unreviewed backend fails closed on enforce"
+end

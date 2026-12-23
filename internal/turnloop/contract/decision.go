@@ -78,20 +78,10 @@ type DimensionDisposition struct {
 	BlockerOverlay       *BlockerOverlay   `json:"blocker_overlay,omitempty"`
 }
 
-// Validate enforces that d has a valid dimension, status, reason, and evidence
-// discipline (missing evidence means unknown, never permission to act).
+// Validate enforces dimension, status, reason, and evidence discipline via Fari 5.
 func (d DimensionDisposition) Validate(expected Dimension) error {
-	if !d.Dimension.Valid() || d.Dimension != expected {
-		return fmt.Errorf("%w: expected dimension %q, got %q", ErrMissingDisposition, expected, d.Dimension)
-	}
-	if !d.Status.Valid() {
-		return fmt.Errorf("%w: dimension %q has invalid status %q", ErrMissingDisposition, d.Dimension, d.Status)
-	}
-	if !d.Reason.Valid() {
-		return fmt.Errorf("%w: dimension %q has invalid reason %q", ErrMissingDisposition, d.Dimension, d.Reason)
-	}
-	if d.Status == DispositionAct && d.Reason == ReasonMissingEvidence {
-		return fmt.Errorf("%w: dimension %q cannot act on missing_evidence", ErrInvalidDecision, d.Dimension)
+	if res := AppValidateDispositionCore(d.Dimension.Valid(), d.Dimension == expected, d.Status.Valid(), d.Reason.Valid(), d.Status == DispositionAct && d.Reason == ReasonMissingEvidence); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	if d.Summary != "" {
 		if err := ValidatePublicText("disposition.summary", d.Summary); err != nil {
@@ -307,31 +297,20 @@ type LiveRevisionState struct {
 	PoolRev         uint64
 }
 
-// CheckActionPreconditions verifies an action against live authoritative state.
+// CheckActionPreconditions verifies an action against live authoritative state via Fari 5.
 func CheckActionPreconditions(a Action, live LiveRevisionState) error {
 	p := a.Preconditions
-	if p.ExpectedPlanHead != "" && p.ExpectedPlanHead != live.PlanHead {
-		return fmt.Errorf("%w: action %s expected plan %q, live %q", ErrStalePlanHead, a.ActionID, p.ExpectedPlanHead, live.PlanHead)
-	}
-	if p.ExpectedDemandRev > 0 && p.ExpectedDemandRev != live.DemandRev {
-		return fmt.Errorf("%w: action %s expected demand_rev %d, live %d", ErrStaleDemandRevision, a.ActionID, p.ExpectedDemandRev, live.DemandRev)
-	}
-	if p.ExpectedWorkforceRev > 0 && p.ExpectedWorkforceRev != live.WorkforceRev {
-		return fmt.Errorf("%w: action %s expected workforce_rev %d, live %d", ErrStaleWorkforceRevision, a.ActionID, p.ExpectedWorkforceRev, live.WorkforceRev)
-	}
-	if p.ExpectedPoolRev > 0 && p.ExpectedPoolRev != live.PoolRev {
-		return fmt.Errorf("%w: action %s expected pool_rev %d, live %d", ErrStalePoolRevision, a.ActionID, p.ExpectedPoolRev, live.PoolRev)
-	}
-	if a.Subject.TaskName != "" {
-		if p.ExpectedTaskGen > 0 {
-			if liveGen := live.TaskGenerations[a.Subject.TaskName]; liveGen != p.ExpectedTaskGen {
-				return fmt.Errorf("%w: action %s task %q expected gen %d, live %d",
-					ErrStaleTaskGeneration, a.ActionID, a.Subject.TaskName, p.ExpectedTaskGen, liveGen)
-			}
-		}
-		if p.RequiresLeaseStopped && live.ActiveLeases[a.Subject.TaskName] {
-			return fmt.Errorf("%w: action %s cannot mutate active lease on task %q", ErrActiveLeaseRewrite, a.ActionID, a.Subject.TaskName)
-		}
+	taskGenBad := a.Subject.TaskName != "" && p.ExpectedTaskGen > 0 && live.TaskGenerations[a.Subject.TaskName] != p.ExpectedTaskGen
+	activeLeaseBlk := a.Subject.TaskName != "" && p.RequiresLeaseStopped && live.ActiveLeases[a.Subject.TaskName]
+	res := AppCheckActionPreconditions(
+		p.ExpectedPlanHead != "" && p.ExpectedPlanHead != live.PlanHead,
+		p.ExpectedDemandRev > 0 && p.ExpectedDemandRev != live.DemandRev,
+		p.ExpectedWorkforceRev > 0 && p.ExpectedWorkforceRev != live.WorkforceRev,
+		p.ExpectedPoolRev > 0 && p.ExpectedPoolRev != live.PoolRev,
+		taskGenBad, activeLeaseBlk,
+	)
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -358,25 +337,14 @@ type SplitSpec struct {
 	RewritesActiveLease   bool             `json:"rewrites_active_lease,omitempty"`
 }
 
-// Validate checks every Revision 5 §1.4 split safety rule.
+// Validate checks every Revision 5 §1.4 split safety rule via Fari 5.
 func (s SplitSpec) Validate() error {
-	if s.RewritesActiveLease {
-		return fmt.Errorf("%w: split of %q must hand off or wait", ErrActiveLeaseRewrite, s.ParentTaskName)
-	}
-	if strings.TrimSpace(s.ParentTaskName) == "" || strings.TrimSpace(s.ParentPlanHead) == "" {
-		return fmt.Errorf("%w: split requires parent_task_name and parent_plan_head", ErrInvalidDecision)
-	}
-	if len(s.Children) < 2 {
-		return fmt.Errorf("%w: split requires at least 2 children", ErrInvalidDecision)
-	}
-	if strings.TrimSpace(s.JoinTaskName) == "" || strings.TrimSpace(s.JoinOwner) == "" {
-		return fmt.Errorf("%w: split requires join_task_name and join_owner", ErrInvalidDecision)
-	}
-	if !s.ReviewPolicyPreserved {
-		return fmt.Errorf("%w: split must preserve review policy", ErrInvalidDecision)
-	}
-	if s.SharedMutableOutput && !s.AuthorizedMergeStep {
-		return fmt.Errorf("%w: shared mutable output invalidates split without isolated outputs and authorized merge step", ErrInvalidDecision)
+	if res := AppValidateSplitSpecHeader(
+		s.RewritesActiveLease, strings.TrimSpace(s.ParentTaskName) != "", strings.TrimSpace(s.ParentPlanHead) != "",
+		int64(len(s.Children)), strings.TrimSpace(s.JoinTaskName) != "", strings.TrimSpace(s.JoinOwner) != "",
+		s.ReviewPolicyPreserved, s.SharedMutableOutput, s.AuthorizedMergeStep,
+	); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	seenNames := map[string]struct{}{s.ParentTaskName: {}}
 	seenSlots := make(map[string]struct{}, len(s.Children))
@@ -427,16 +395,10 @@ type MergeSpec struct {
 	ConvertsReviewerToImplement bool     `json:"converts_reviewer_to_implement,omitempty"`
 }
 
-// Validate checks every Revision 5 §1.4 merge invariant.
+// Validate checks every Revision 5 §1.4 merge invariant via Fari 5.
 func (m MergeSpec) Validate() error {
-	if len(m.SourceTaskNames) < 2 || strings.TrimSpace(m.MergedTaskName) == "" {
-		return fmt.Errorf("%w: merge requires >= 2 source tasks and merged_task_name", ErrInvalidDecision)
-	}
-	if !m.PreservesAllChecks || !m.PreservesProvenanceLinks {
-		return fmt.Errorf("%w: merge must retain all required checks and provenance links", ErrInvalidDecision)
-	}
-	if m.ConvertsReviewerToImplement {
-		return fmt.Errorf("%w: merge cannot convert independent reviewers into implementers", ErrAuthorityDenied)
+	if res := AppValidateMergeSpec(int64(len(m.SourceTaskNames)), strings.TrimSpace(m.MergedTaskName) != "", m.PreservesAllChecks, m.PreservesProvenanceLinks, m.ConvertsReviewerToImplement); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -452,18 +414,13 @@ type SpeculationSpec struct {
 	DuplicateExternalEffects bool   `json:"duplicate_external_effects,omitempty"`
 }
 
-// Validate enforces Revision 5 §1.4 speculation guardrails.
+// Validate enforces Revision 5 §1.4 speculation guardrails via Fari 5.
 func (s SpeculationSpec) Validate() error {
-	if strings.TrimSpace(s.GroupID) == "" || s.BudgetLimitUnits == 0 ||
-		strings.TrimSpace(s.Hypothesis) == "" || strings.TrimSpace(s.EvidenceTarget) == "" ||
-		strings.TrimSpace(s.StopRule) == "" {
-		return fmt.Errorf("%w: speculation requires group, positive budget, hypothesis, evidence target, and stop rule", ErrInvalidDecision)
-	}
-	if !s.SafeCancellation {
-		return fmt.Errorf("%w: speculation requires safe_cancellation", ErrInvalidDecision)
-	}
-	if s.DuplicateExternalEffects {
-		return fmt.Errorf("%w: speculation forbids duplicate external effects", ErrInvalidDecision)
+	if res := AppValidateSpeculationSpec(
+		strings.TrimSpace(s.GroupID) != "", s.BudgetLimitUnits, strings.TrimSpace(s.Hypothesis) != "",
+		strings.TrimSpace(s.EvidenceTarget) != "", strings.TrimSpace(s.StopRule) != "", s.SafeCancellation, s.DuplicateExternalEffects,
+	); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -499,38 +456,22 @@ type Action struct {
 	Params           ActionParams        `json:"params,omitempty"`
 }
 
-// Validate verifies structural, vocabulary, and sub-spec invariants for a.
+// Validate verifies structural, vocabulary, and sub-spec invariants via Fari 5.
 func (a Action) Validate() error {
-	if strings.TrimSpace(a.ActionID) == "" {
-		return fmt.Errorf("%w: action requires action_id", ErrInvalidDecision)
-	}
-	if !a.Kind.Valid() {
-		return fmt.Errorf("%w: action %s has unknown kind %q", ErrInvalidDecision, a.ActionID, a.Kind)
-	}
-	if !a.Dimension.Valid() {
-		return fmt.Errorf("%w: action %s has unknown dimension %q", ErrInvalidDecision, a.ActionID, a.Dimension)
-	}
-	if !a.AuthorityMode.Valid() {
-		return fmt.Errorf("%w: action %s has invalid authority_mode %q", ErrInvalidDecision, a.ActionID, a.AuthorityMode)
-	}
-	if !a.Reason.Valid() {
-		return fmt.Errorf("%w: action %s has unknown reason %q", ErrInvalidDecision, a.ActionID, a.Reason)
-	}
-	if a.Kind == ActionProposeSettlement && a.AuthorityMode != AuthorityProposalOnly {
-		return fmt.Errorf("%w: propose_settlement must be proposal_only", ErrAuthorityDenied)
+	if res := AppValidateActionCore(
+		strings.TrimSpace(a.ActionID) != "", a.Kind.Valid(), a.Dimension.Valid(), a.AuthorityMode.Valid(), a.Reason.Valid(),
+		a.Kind == ActionProposeSettlement && a.AuthorityMode != AuthorityProposalOnly,
+		a.Kind == ActionSplitTask && a.Params.Split == nil, a.Kind == ActionMergeTasks && a.Params.Merge == nil,
+		a.Params.ReuseIdleCount < 0 || a.Params.SpawnBatchCount < 0 || a.Params.TargetSlots < 0,
+	); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	if a.Kind == ActionSplitTask {
-		if a.Params.Split == nil {
-			return fmt.Errorf("%w: split_task %s requires params.split", ErrInvalidDecision, a.ActionID)
-		}
 		if err := a.Params.Split.Validate(); err != nil {
 			return err
 		}
 	}
 	if a.Kind == ActionMergeTasks {
-		if a.Params.Merge == nil {
-			return fmt.Errorf("%w: merge_tasks %s requires params.merge", ErrInvalidDecision, a.ActionID)
-		}
 		if err := a.Params.Merge.Validate(); err != nil {
 			return err
 		}
@@ -539,9 +480,6 @@ func (a Action) Validate() error {
 		if err := a.Params.Speculation.Validate(); err != nil {
 			return err
 		}
-	}
-	if a.Params.ReuseIdleCount < 0 || a.Params.SpawnBatchCount < 0 || a.Params.TargetSlots < 0 {
-		return fmt.Errorf("%w: action %s slot counts cannot be negative", ErrInvalidDecision, a.ActionID)
 	}
 	for i, ref := range a.EvidenceRefs {
 		if err := ref.Validate(); err != nil {
@@ -692,27 +630,20 @@ type DecisionBatch struct {
 }
 
 // Validate enforces all eight dispositions, version compatibility, action
-// compatibility, no-change explanation, and safe fallback abstention rules.
+// compatibility, no-change explanation, and safe fallback abstention via Fari 5.
 func (b DecisionBatch) Validate() error {
 	if err := CheckVersionCompatibility(b.SchemaVersion, b.VocabularyVersion, b.VocabularyDigest, true); err != nil {
 		return err
 	}
-	if strings.TrimSpace(b.DecisionID) == "" || strings.TrimSpace(b.SnapshotID) == "" ||
-		strings.TrimSpace(b.TriggerEventID) == "" || strings.TrimSpace(b.SwarmID) == "" ||
-		strings.TrimSpace(b.PolicyVersion) == "" || strings.TrimSpace(b.ExpectedPlanHead) == "" {
-		return fmt.Errorf("%w: missing required decision batch identity fields", ErrInvalidDecision)
-	}
-	if !isLowerHex64(b.SnapshotDigest) {
-		return fmt.Errorf("%w: snapshot_digest must be 64 lowercase hex chars", ErrInvalidDecision)
-	}
-	if b.TargetActive < 0 {
-		return fmt.Errorf("%w: target_active cannot be negative", ErrInvalidDecision)
-	}
-	if b.EvaluatedAt.IsZero() || b.EvaluationLatency < 0 {
-		return fmt.Errorf("%w: invalid evaluated_at or evaluation_latency_ns", ErrInvalidDecision)
-	}
-	if b.Fallback && b.FallbackReason != "" && !b.FallbackReason.Valid() {
-		return fmt.Errorf("%w: invalid fallback_reason %q", ErrInvalidDecision, b.FallbackReason)
+	hasIDs := strings.TrimSpace(b.DecisionID) != "" && strings.TrimSpace(b.SnapshotID) != "" &&
+		strings.TrimSpace(b.TriggerEventID) != "" && strings.TrimSpace(b.SwarmID) != "" &&
+		strings.TrimSpace(b.PolicyVersion) != "" && strings.TrimSpace(b.ExpectedPlanHead) != ""
+	if res := AppValidateDecisionBatchCore(
+		hasIDs, isLowerHex64(b.SnapshotDigest), int64(b.TargetActive), b.EvaluatedAt.IsZero(), int64(b.EvaluationLatency),
+		b.Fallback && b.FallbackReason != "" && !b.FallbackReason.Valid(),
+		len(b.Actions) == 0, b.NoChangeReason.Valid() && strings.TrimSpace(b.NoChangeExplanation) != "",
+	); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	if err := b.Dispositions.Validate(); err != nil {
 		return err
@@ -723,15 +654,11 @@ func (b DecisionBatch) Validate() error {
 	if b.Dispositions.HasUnknown() || b.Fallback {
 		for _, a := range b.Actions {
 			if a.Params.Speculation != nil || a.Kind == ActionSplitTask || a.Kind == ActionMergeTasks || a.Kind == ActionProposeSettlement {
-				return fmt.Errorf("%w: action %s (%s) forbidden on unknown disposition or degraded fallback",
-					ErrInvalidDecision, a.ActionID, a.Kind)
+				return fmt.Errorf("%w: action %s (%s) forbidden on unknown disposition or degraded fallback", ErrInvalidDecision, a.ActionID, a.Kind)
 			}
 		}
 	}
 	if len(b.Actions) == 0 {
-		if !b.NoChangeReason.Valid() || strings.TrimSpace(b.NoChangeExplanation) == "" {
-			return fmt.Errorf("%w: zero-action decision requires valid no_change_reason and no_change_explanation", ErrInvalidDecision)
-		}
 		if err := ValidatePublicText("no_change_explanation", b.NoChangeExplanation); err != nil {
 			return err
 		}
@@ -760,14 +687,9 @@ const (
 	ApplyUnknown  ActionApplyStatus = "unknown"
 )
 
-// Valid reports whether s is a valid action apply status.
+// Valid reports whether s is a valid action apply status via Fari 5.
 func (s ActionApplyStatus) Valid() bool {
-	switch s {
-	case ApplyApplied, ApplyPending, ApplyRejected, ApplyStale, ApplyUnknown:
-		return true
-	default:
-		return false
-	}
+	return AppActionApplyStatusValid(contractClampStr(string(s), 32))
 }
 
 // ActionResult links an Action to its commit or deferral status (Revision 5 §5:260).
@@ -789,22 +711,19 @@ type ActionResult struct {
 	RecordedAt            time.Time         `json:"recorded_at"`
 }
 
-// Validate checks required result identifiers and status invariants.
+// Validate checks required result identifiers and status invariants via Fari 5.
 func (r ActionResult) Validate() error {
-	if strings.TrimSpace(r.DecisionID) == "" || strings.TrimSpace(r.ActionID) == "" {
-		return fmt.Errorf("%w: action result requires decision_id and action_id", ErrInvalidDecision)
+	var hasClaimed bool
+	var claimed int64
+	if r.ActualClaimedCount != nil {
+		hasClaimed, claimed = true, int64(*r.ActualClaimedCount)
 	}
-	if !r.Status.Valid() || !r.Reason.Valid() {
-		return fmt.Errorf("%w: action result has invalid status %q or reason %q", ErrInvalidDecision, r.Status, r.Reason)
-	}
-	if r.PendingLaunchCount < 0 || r.RecordedAt.IsZero() {
-		return fmt.Errorf("%w: invalid pending_launch_count or recorded_at", ErrInvalidDecision)
-	}
-	if r.ActualClaimedCount != nil && *r.ActualClaimedCount < 0 {
-		return fmt.Errorf("%w: actual_claimed_count cannot be negative (%d)", ErrInvalidDecision, *r.ActualClaimedCount)
-	}
-	if r.ZeroClaimNoOp && r.ActualClaimedCount != nil && *r.ActualClaimedCount > 0 {
-		return fmt.Errorf("%w: zero_claim_no_op cannot be true when actual_claimed_count is %d", ErrInvalidDecision, *r.ActualClaimedCount)
+	if res := AppValidateActionResultCore(
+		strings.TrimSpace(r.DecisionID) != "" && strings.TrimSpace(r.ActionID) != "",
+		r.Status.Valid(), r.Reason.Valid(), int64(r.PendingLaunchCount), r.RecordedAt.IsZero(),
+		hasClaimed, claimed, r.ZeroClaimNoOp,
+	); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	for i, pr := range r.RejectionReasons {
 		if err := pr.Validate(); err != nil {
@@ -825,14 +744,9 @@ const (
 	OutcomeRolledBack       OutcomeStatus = "rolled_back"
 )
 
-// Valid reports whether s is a valid outcome status.
+// Valid reports whether s is a valid outcome status via Fari 5.
 func (s OutcomeStatus) Valid() bool {
-	switch s {
-	case OutcomeVerifiedProgress, OutcomeRejected, OutcomeTimeout, OutcomeInconclusive, OutcomeRolledBack:
-		return true
-	default:
-		return false
-	}
+	return AppOutcomeStatusValid(contractClampStr(string(s), 32))
 }
 
 // Outcome connects later verified progress or failure to committed actions
@@ -856,27 +770,20 @@ type Outcome struct {
 	RecordedAt           time.Time              `json:"recorded_at"`
 }
 
-// Validate checks outcome invariants and observed-vs-forecast separation.
+// Validate checks outcome invariants and observed-vs-forecast separation via Fari 5.
 func (o Outcome) Validate() error {
-	if o.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: outcome schema %q", ErrIncompatibleSchema, o.SchemaVersion)
-	}
-	if strings.TrimSpace(o.OutcomeID) == "" || strings.TrimSpace(o.DecisionID) == "" ||
-		strings.TrimSpace(o.SwarmID) == "" || strings.TrimSpace(o.PolicyVersion) == "" ||
-		len(o.ActionIDs) == 0 || o.RecordedAt.IsZero() {
-		return fmt.Errorf("%w: incomplete outcome record", ErrInvalidDecision)
-	}
-	if !o.Status.Valid() {
-		return fmt.Errorf("%w: invalid outcome status %q", ErrInvalidDecision, o.Status)
-	}
-	if o.WorkloadClass != "" && !o.WorkloadClass.Valid() {
-		return fmt.Errorf("%w: invalid workload_class %q", ErrInvalidDecision, o.WorkloadClass)
+	hasReq := strings.TrimSpace(o.OutcomeID) != "" && strings.TrimSpace(o.DecisionID) != "" &&
+		strings.TrimSpace(o.SwarmID) != "" && strings.TrimSpace(o.PolicyVersion) != "" &&
+		len(o.ActionIDs) > 0 && !o.RecordedAt.IsZero()
+	if res := AppValidateOutcomeCore(
+		o.SchemaVersion == SchemaVersion, hasReq, o.Status.Valid(),
+		o.WorkloadClass == "" || o.WorkloadClass.Valid(),
+		o.Status == OutcomeVerifiedProgress && !o.VerifiedProgress.HasVerifiedProgress(),
+	); !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	if err := o.VerifiedProgress.Validate(); err != nil {
 		return err
-	}
-	if o.Status == OutcomeVerifiedProgress && !o.VerifiedProgress.HasVerifiedProgress() {
-		return fmt.Errorf("%w: verified_progress outcome requires at least one verified progress count", ErrInvalidDecision)
 	}
 	if o.ObservedUsage != nil {
 		if err := o.ObservedUsage.Validate(); err != nil {
@@ -960,28 +867,20 @@ type MissedParallelismSample struct {
 	BlockersByReason     map[ReasonCode]int `json:"blockers_by_reason,omitempty"`
 }
 
-// ComputeMissedTaskSeconds returns the exact Revision 5 §8.1 product of
-// jointly feasible extra assignments (excluding pending launches) and interval
-// duration in seconds. Unknown intervals return 0 so callers track them separately.
+// ComputeMissedTaskSeconds returns the exact Revision 5 §8.1 product via Fari 5.
 func (m MissedParallelismSample) ComputeMissedTaskSeconds() (float64, error) {
-	if m.IntervalEnd.Before(m.IntervalStart) {
-		return 0, fmt.Errorf("%w: interval_end precedes interval_start", ErrInvalidDecision)
+	dur := m.IntervalEnd.Sub(m.IntervalStart).Seconds()
+	if dur < 0 {
+		dur = 0
 	}
-	if m.ReadyTotal < 0 || m.RunningCount < 0 || m.PendingLaunchCount < 0 || m.JointlyFeasibleExtra < 0 {
-		return 0, fmt.Errorf("%w: negative counts in missed parallelism sample", ErrInvalidDecision)
+	res := AppComputeMissedTaskSeconds(
+		m.IntervalEnd.Before(m.IntervalStart), int64(m.ReadyTotal), int64(m.RunningCount),
+		int64(m.PendingLaunchCount), int64(m.JointlyFeasibleExtra), m.UnknownInterval, dur,
+	)
+	if !res.F0 {
+		return 0, fmt.Errorf("%w: invalid missed parallelism sample", ErrInvalidDecision)
 	}
-	if m.UnknownInterval {
-		return 0, nil
-	}
-	unassigned := m.ReadyTotal - m.RunningCount - m.PendingLaunchCount
-	if unassigned < 0 {
-		unassigned = 0
-	}
-	missed := m.JointlyFeasibleExtra
-	if missed > unassigned {
-		missed = unassigned
-	}
-	return float64(missed) * m.IntervalEnd.Sub(m.IntervalStart).Seconds(), nil
+	return res.F1, nil
 }
 
 // PhaseLatencySample separates decision, launch, execution, and contraction
@@ -996,57 +895,20 @@ type PhaseLatencySample struct {
 }
 
 func validateOpaqueToken(field, val string) error {
-	s := strings.TrimSpace(val)
-	if s == "" || len(s) > 128 {
-		return fmt.Errorf("%w: %s must be 1..128 chars", ErrPublicSafetyViolation, field)
-	}
-	if strings.ContainsAny(s, " \t\r\n/\\@") || strings.Contains(s, "..") {
-		return fmt.Errorf("%w: %s contains disallowed path or whitespace characters", ErrPublicSafetyViolation, field)
+	res := AppValidateOpaqueToken(contractClampStr(field, 64), contractClampStr(strings.TrimSpace(val), 256))
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
 
 // ValidatePublicText rejects raw host paths, email addresses, swarm IDs, or
-// control characters in operator-facing text fields.
+// control characters in operator-facing text fields via Fari 5 AppValidatePublicText.
 func ValidatePublicText(field, text string) error {
-	if len(text) > 512 {
-		return fmt.Errorf("%w: %s exceeds 512 chars", ErrPublicSafetyViolation, field)
-	}
-	for i := 0; i < len(text); i++ {
-		if text[i] < 0x20 && text[i] != '\n' && text[i] != '\t' {
-			return fmt.Errorf("%w: %s contains control byte", ErrPublicSafetyViolation, field)
-		}
-	}
-	lower := strings.ToLower(text)
-	for _, forbidden := range []string{"/usr/", "/home/", "/var/", "/tmp/", "/etc/", "c:\\", "swm-", "prompt:", "transcript:"} {
-		if strings.Contains(lower, forbidden) {
-			return fmt.Errorf("%w: %s contains forbidden public token %q", ErrPublicSafetyViolation, field, forbidden)
-		}
-	}
-	if containsEmailPattern(text) {
-		return fmt.Errorf("%w: %s contains email-like identifier", ErrPublicSafetyViolation, field)
+	c := contractClampStr(text, 512)
+	res := AppValidatePublicText(contractClampStr(field, 64), int64(len(text)), c, contractClampStr(strings.ToLower(c), 512))
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
-}
-
-func containsEmailPattern(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] != '@' || i == 0 || i+3 >= len(s) {
-			continue
-		}
-		prev := s[i-1]
-		if !isIdentChar(prev) {
-			continue
-		}
-		rest := s[i+1:]
-		dot := strings.IndexByte(rest, '.')
-		if dot > 0 && dot+1 < len(rest) && isIdentChar(rest[0]) && isIdentChar(rest[dot+1]) {
-			return true
-		}
-	}
-	return false
-}
-
-func isIdentChar(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
 }

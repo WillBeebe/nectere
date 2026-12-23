@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -286,28 +285,11 @@ type ArmMask struct {
 
 // ArmMaskFor constructs the canonical ArmMask for arm.
 func ArmMaskFor(arm ArmID) (ArmMask, error) {
-	switch arm {
-	case ArmA:
-		return ArmMask{Arm: ArmA}, nil
-	case ArmB:
-		return ArmMask{Arm: ArmB, ModelTaper: true}, nil
-	case ArmC:
-		return ArmMask{Arm: ArmC, ContextManage: true}, nil
-	case ArmD:
-		return ArmMask{Arm: ArmD, Admission: true}, nil
-	case ArmE:
-		return ArmMask{Arm: ArmE, ModelTaper: true, ContextManage: true}, nil
-	case ArmF:
-		return ArmMask{Arm: ArmF, ModelTaper: true, Admission: true}, nil
-	case ArmG:
-		return ArmMask{Arm: ArmG, ContextManage: true, Admission: true}, nil
-	case ArmH:
-		return ArmMask{Arm: ArmH, ModelTaper: true, ContextManage: true, Admission: true}, nil
-	case ArmProductionRef:
-		return ArmMask{Arm: ArmProductionRef, ProductionRef: true}, nil
-	default:
+	m, err := TryF5ArmMaskFor(fariUtf8(string(arm), 32))
+	if err != nil || !m.Ok {
 		return ArmMask{}, fmt.Errorf("%w: unknown arm %q", ErrInvalidRecord, arm)
 	}
+	return ArmMask{Arm: arm, ModelTaper: m.ModelTaper, ContextManage: m.ContextManage, Admission: m.Admission, ProductionRef: m.ProductionRef}, nil
 }
 
 // Validate enforces exact parity between Arm and its boolean factorial switches via Fari.
@@ -576,12 +558,8 @@ func (s EffectState) Valid() bool {
 
 // IsTerminal reports whether s is an immutable terminal receipt outcome.
 func (s EffectState) IsTerminal() bool {
-	switch s {
-	case EffectConfirmed, EffectUnchanged, EffectStale, EffectFailed, EffectUnknown:
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5EffectStateIsTerminal(fariUtf8(string(s), 32))
+	return err == nil && ok
 }
 
 // ScopeHandle is an opaque, revocable, zero-retention-aware reference handle.
@@ -604,21 +582,17 @@ type ScopeHandle struct {
 // Validate checks opaque identifiers, trust class, and positive source version.
 func (h ScopeHandle) Validate() error {
 	if err := validateRequiredOpaqueTokens([]opaqueField{
-		{"scope_handle.handle_id", h.HandleID},
-		{"scope_handle.scope_id", h.ScopeID},
-		{"scope_handle.source_kind", h.SourceKind},
-		{"scope_handle.purpose", h.Purpose},
+		{"scope_handle.handle_id", h.HandleID}, {"scope_handle.scope_id", h.ScopeID},
+		{"scope_handle.source_kind", h.SourceKind}, {"scope_handle.purpose", h.Purpose},
 	}); err != nil {
 		return err
 	}
-	if h.SourceVersion == 0 {
-		return fmt.Errorf("%w: scope_handle.source_version must be >= 1", ErrInvalidRecord)
+	res, err := TryF5ValidateScopeHandleCore(h.SourceVersion, checkRoleValid(h.OriginRole), h.Trust.Valid())
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if !checkRoleValid(h.OriginRole) {
-		return fmt.Errorf("%w: scope_handle.origin_role %q invalid", ErrInvalidRecord, h.OriginRole)
-	}
-	if !h.Trust.Valid() {
-		return fmt.Errorf("%w: scope_handle.trust %q invalid", ErrInvalidRecord, h.Trust)
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
 	return nil
 }
@@ -628,20 +602,14 @@ func (h ScopeHandle) CanMaterialize(now time.Time, callerScopeID, callerRole, ca
 	if err := h.Validate(); err != nil {
 		return err
 	}
-	if h.Revoked {
-		return fmt.Errorf("%w: handle %s is revoked", ErrAuthorityDenied, h.HandleID)
+	exp := !h.ExpiresAt.IsZero() && (now.IsZero() || !now.Before(h.ExpiresAt))
+	res, err := TryF5CanMaterializeScopeHandle(h.Revoked, exp, callerScopeID != "" && callerScopeID == h.ScopeID,
+		checkRoleValid(callerRole), fariUtf8(callerRole, 32), callerPurpose != "" && callerPurpose == h.Purpose)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrAuthorityDenied, err)
 	}
-	if !h.ExpiresAt.IsZero() && (now.IsZero() || !now.Before(h.ExpiresAt)) {
-		return fmt.Errorf("%w: handle %s expired or clock missing", ErrAuthorityDenied, h.HandleID)
-	}
-	if callerScopeID == "" || callerScopeID != h.ScopeID {
-		return fmt.Errorf("%w: scope mismatch for handle %s", ErrAuthorityDenied, h.HandleID)
-	}
-	if !checkRoleValid(callerRole) {
-		return fmt.Errorf("%w: invalid caller role %q", ErrAuthorityDenied, callerRole)
-	}
-	if callerRole != "verifier" && (callerPurpose == "" || callerPurpose != h.Purpose) {
-		return fmt.Errorf("%w: purpose mismatch for handle %s", ErrAuthorityDenied, h.HandleID)
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
 	return nil
 }
@@ -691,63 +659,32 @@ type BlockMeta struct {
 
 // Validate enforces structural, privacy, pin-protection, and provenance invariants.
 func (b BlockMeta) Validate() error {
-	if err := validateRequiredOpaqueTokens([]opaqueField{
-		{"block_meta.block_id", b.BlockID},
-		{"block_meta.source_kind", b.SourceKind},
-		{"block_meta.role", b.Role},
-	}); err != nil {
+	if err := validateRequiredOpaqueTokens([]opaqueField{{"block_meta.block_id", b.BlockID}, {"block_meta.source_kind", b.SourceKind}, {"block_meta.role", b.Role}}); err != nil {
 		return err
 	}
 	if err := b.Scope.Validate(); err != nil {
 		return fmt.Errorf("block_meta.scope: %w", err)
 	}
-	if b.SourceVersion == 0 {
-		return fmt.Errorf("%w: block_meta.source_version must be >= 1", ErrInvalidRecord)
+	res, err := TryF5ValidateBlockMetaCore(F5BlockMetaValIn{
+		SourceVersion: b.SourceVersion, OriginalPosition: int64(b.OriginalPosition), TokenEstimate: b.TokenEstimate, OriginalTokens: b.OriginalTokens,
+		Shortened: b.Shortened, TokenProvValid: b.TokenProvenance.Valid(), FirstSeenTurn: b.FirstSeenTurn, LastSeenTurn: b.LastSeenTurn,
+		LastBeforeFirstAt: !b.FirstSeenAt.IsZero() && !b.LastSeenAt.IsZero() && b.LastSeenAt.Before(b.FirstSeenAt),
+		TierValid: b.Tier.Valid(), Tier: fariUtf8(string(b.Tier), 16), LivenessValid: b.Liveness.Valid(),
+		Liveness: fariUtf8(string(b.Liveness), 32), TrustValid: b.Trust.Valid(), HasPins: len(b.PinReasons) > 0,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if b.OriginalPosition < 0 {
-		return fmt.Errorf("%w: block_meta.original_position must be >= 0", ErrInvalidRecord)
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
-	if b.TokenEstimate < 0 || b.OriginalTokens < 0 {
-		return fmt.Errorf("%w: block_meta token counts must be >= 0", ErrInvalidRecord)
-	}
-	if b.Shortened && (b.OriginalTokens <= 0 || b.OriginalTokens < b.TokenEstimate) {
-		return fmt.Errorf("%w: shortened block_meta requires original_tokens > 0 and >= token_estimate", ErrInvalidRecord)
-	}
-	if !b.TokenProvenance.Valid() {
-		return fmt.Errorf("%w: block_meta.token_provenance %q invalid", ErrInvalidRecord, b.TokenProvenance)
-	}
-	if b.FirstSeenTurn > 0 && b.LastSeenTurn > 0 && b.LastSeenTurn < b.FirstSeenTurn {
-		return fmt.Errorf("%w: block_meta.last_seen_turn precedes first_seen_turn", ErrInvalidRecord)
-	}
-	if !b.FirstSeenAt.IsZero() && !b.LastSeenAt.IsZero() && b.LastSeenAt.Before(b.FirstSeenAt) {
-		return fmt.Errorf("%w: block_meta.last_seen_at precedes first_seen_at", ErrInvalidRecord)
-	}
-	if !b.Tier.Valid() {
-		return fmt.Errorf("%w: block_meta.tier %q invalid", ErrInvalidRecord, b.Tier)
-	}
-	if !b.Liveness.Valid() {
-		return fmt.Errorf("%w: block_meta.liveness %q invalid", ErrInvalidRecord, b.Liveness)
-	}
-	if !b.Trust.Valid() {
-		return fmt.Errorf("%w: block_meta.trust %q invalid", ErrInvalidRecord, b.Trust)
-	}
-	pinned := len(b.PinReasons) > 0 || b.Liveness == LivenessPinned
-	if err := CheckPinTierAllowed(pinned, b.Tier); err != nil {
-		return err
-	}
-	if err := validateOptionalOpaqueTokens([]opaqueField{
-		{"block_meta.protocol_group_id", b.ProtocolGroupID},
-		{"block_meta.supersedes_id", b.SupersedesID},
-	}); err != nil {
+	if err := validateOptionalOpaqueTokens([]opaqueField{{"block_meta.protocol_group_id", b.ProtocolGroupID}, {"block_meta.supersedes_id", b.SupersedesID}}); err != nil {
 		return err
 	}
 	if err := validateOpaqueSlice("block_meta.reference_ids", b.ReferenceIDs); err != nil {
 		return err
 	}
-	if err := validateOpaqueSlice("block_meta.pin_reasons", b.PinReasons); err != nil {
-		return err
-	}
-	return nil
+	return validateOpaqueSlice("block_meta.pin_reasons", b.PinReasons)
 }
 
 // CanonicalDigest returns a deterministic SHA-256 hex digest of b.
@@ -817,47 +754,17 @@ func (s ContextSnapshot) Validate() error {
 		return err
 	}
 	if err := validateRequiredOpaqueTokens([]opaqueField{
-		{"snapshot.snapshot_id", s.SnapshotID},
-		{"snapshot.event_id", s.EventID},
-		{"snapshot.session_incarnation", s.SessionIncarnation},
-		{"snapshot.scope_id", s.ScopeID},
-		{"snapshot.task_id", s.TaskID},
-		{"snapshot.node_phase", s.NodePhase},
-		{"snapshot.plan_head", s.PlanHead},
-		{"snapshot.policy_revision", s.PolicyRevision},
-		{"snapshot.model_revision", s.ModelRevision},
-		{"snapshot.price_revision", s.PriceRevision},
+		{"snapshot.snapshot_id", s.SnapshotID}, {"snapshot.event_id", s.EventID}, {"snapshot.session_incarnation", s.SessionIncarnation},
+		{"snapshot.scope_id", s.ScopeID}, {"snapshot.task_id", s.TaskID}, {"snapshot.node_phase", s.NodePhase},
+		{"snapshot.plan_head", s.PlanHead}, {"snapshot.policy_revision", s.PolicyRevision}, {"snapshot.model_revision", s.ModelRevision}, {"snapshot.price_revision", s.PriceRevision},
 	}); err != nil {
 		return err
-	}
-	if !s.TriggerPoint.Valid() {
-		return fmt.Errorf("%w: snapshot.trigger_point %q invalid", ErrInvalidRecord, s.TriggerPoint)
-	}
-	if !s.Mode.Valid() {
-		return fmt.Errorf("%w: snapshot.mode %q invalid", ErrInvalidRecord, s.Mode)
 	}
 	if err := s.Arm.Validate(); err != nil {
 		return err
 	}
-	if !s.Metering.Valid() {
-		return fmt.Errorf("%w: snapshot.metering_class %q invalid", ErrInvalidRecord, s.Metering)
-	}
-	if !s.HostSurface.Valid() {
-		return fmt.Errorf("%w: snapshot.host_surface %q invalid", ErrInvalidRecord, s.HostSurface)
-	}
-	if !checkRoleValid(s.Role) {
-		return fmt.Errorf("%w: snapshot.role %q invalid", ErrInvalidRecord, s.Role)
-	}
-	if err := validateOptionalOpaqueTokens([]opaqueField{
-		{"snapshot.turn_decision_snapshot_id", s.TurnDecisionSnapshotID},
-	}); err != nil {
+	if err := validateOptionalOpaqueTokens([]opaqueField{{"snapshot.turn_decision_snapshot_id", s.TurnDecisionSnapshotID}}); err != nil {
 		return err
-	}
-	if s.TurnDecisionDigest != "" && !isLowerHex64(s.TurnDecisionDigest) {
-		return fmt.Errorf("%w: snapshot.turn_decision_digest must be 64 lowercase hex chars", ErrInvalidRecord)
-	}
-	if s.ObservedCoveragePct < 0 || s.ObservedCoveragePct > 100 {
-		return fmt.Errorf("%w: snapshot.observed_coverage_pct must be in [0,100]", ErrInvalidRecord)
 	}
 	if err := validateOpaqueSlice("snapshot.coverage_gaps", s.CoverageGaps); err != nil {
 		return err
@@ -865,14 +772,19 @@ func (s ContextSnapshot) Validate() error {
 	if err := validateOpaqueSlice("snapshot.unknown_fields", s.UnknownFields); err != nil {
 		return err
 	}
-	if s.ActiveBlockCount < 0 || s.ActiveTokensEstimate < 0 || s.HardWindowTokens < 0 || s.ElasticTargetTokens < 0 {
-		return fmt.Errorf("%w: snapshot counts and token limits must be >= 0", ErrInvalidRecord)
+	res, err := TryF5ValidateContextSnapshotCore(F5SnapshotValIn{
+		TriggerValid: s.TriggerPoint.Valid(), ModeValid: s.Mode.Valid(), MeteringValid: s.Metering.Valid(),
+		HostSurfaceValid: s.HostSurface.Valid(), RoleValid: checkRoleValid(s.Role),
+		TurnDigestOk: s.TurnDecisionDigest == "" || isLowerHex64(s.TurnDecisionDigest),
+		ObservedCoveragePct: int64(s.ObservedCoveragePct), ActiveBlockCount: int64(s.ActiveBlockCount),
+		ActiveTokensEstimate: s.ActiveTokensEstimate, HardWindowTokens: s.HardWindowTokens,
+		ElasticTargetTokens: s.ElasticTargetTokens, ObservedAtZero: s.ObservedAt.IsZero(), TrustedSource: s.TrustedSource,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if s.ObservedAt.IsZero() {
-		return fmt.Errorf("%w: snapshot.observed_at is required", ErrInvalidRecord)
-	}
-	if !s.TrustedSource {
-		return fmt.Errorf("%w: snapshot must come from trusted runtime state", ErrInvalidRecord)
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
 	return nil
 }
@@ -911,48 +823,23 @@ type BlockOp struct {
 
 // Validate checks block operation invariants including L0 pin and group preservation.
 func (op BlockOp) Validate() error {
-	if !op.Op.Valid() {
-		return fmt.Errorf("%w: block_op.op %q invalid", ErrInvalidRecord, op.Op)
-	}
 	if err := ValidateOpaqueToken("block_op.block_id", op.BlockID, true); err != nil {
 		return err
 	}
-	if op.FromTier != "" && !op.FromTier.Valid() {
-		return fmt.Errorf("%w: block_op.from_tier %q invalid", ErrInvalidRecord, op.FromTier)
-	}
-	if op.ToTier != "" && !op.ToTier.Valid() {
-		return fmt.Errorf("%w: block_op.to_tier %q invalid", ErrInvalidRecord, op.ToTier)
-	}
-	if op.SourceVersion == 0 {
-		return fmt.Errorf("%w: block_op.source_version must be >= 1", ErrInvalidRecord)
-	}
-	if op.BeforeTokens < 0 || op.AfterTokens < 0 {
-		return fmt.Errorf("%w: block_op token counts must be >= 0", ErrInvalidRecord)
-	}
-	switch op.Op {
-	case BlockOpDemote, BlockOpProject, BlockOpAdmitView, BlockOpDedupe:
-		if op.FromTier == TierL0 {
-			return fmt.Errorf("%w: cannot %s L0 pinned block %s", ErrPolicyDenied, op.Op, op.BlockID)
-		}
-		if !op.PreservesGroup {
-			return fmt.Errorf("%w: %s block_op must preserve complete protocol group", ErrPolicyDenied, op.Op)
-		}
-	}
-	if op.Op == BlockOpDemote {
-		if !op.FromTier.Valid() || !op.ToTier.Valid() {
-			return fmt.Errorf("%w: demote block_op requires valid from_tier and to_tier", ErrInvalidRecord)
-		}
-		if op.ToTier == TierL0 || op.ToTier.Rank() <= op.FromTier.Rank() {
-			return fmt.Errorf("%w: demote block_op must move to a colder tier (%s -> %s)", ErrPolicyDenied, op.FromTier, op.ToTier)
-		}
-	}
-	if op.Shortened && strings.TrimSpace(op.RestoreHandleID) == "" {
-		return fmt.Errorf("%w: shortened block_op requires restore_handle_id", ErrPolicyDenied)
-	}
-	return validateOptionalOpaqueTokens([]opaqueField{
-		{"block_op.protocol_group_id", op.ProtocolGroupID},
-		{"block_op.restore_handle_id", op.RestoreHandleID},
+	res, err := TryF5ValidateBlockOpCore(F5BlockOpValIn{
+		Op: fariUtf8(string(op.Op), 32), OpValid: op.Op.Valid(),
+		FromTier: fariUtf8(string(op.FromTier), 16), FromValid: op.FromTier.Valid(),
+		ToTier: fariUtf8(string(op.ToTier), 16), ToValid: op.ToTier.Valid(),
+		SourceVersion: op.SourceVersion, BeforeTokens: op.BeforeTokens, AfterTokens: op.AfterTokens,
+		PreservesGroup: op.PreservesGroup, Shortened: op.Shortened, HasRestoreHandle: strings.TrimSpace(op.RestoreHandleID) != "",
 	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
+	}
+	return validateOptionalOpaqueTokens([]opaqueField{{"block_op.protocol_group_id", op.ProtocolGroupID}, {"block_op.restore_handle_id", op.RestoreHandleID}})
 }
 
 // CanonicalDigest returns a deterministic SHA-256 hex digest of op.
@@ -1000,23 +887,17 @@ type CostEstimate struct {
 
 // Validate ensures all numeric estimates are finite and non-negative where required.
 func (c CostEstimate) Validate() error {
-	for field, v := range map[string]float64{
-		"inference_units":   c.InferenceUnits,
-		"cache_units":       c.CacheUnits,
-		"compaction_units":  c.CompactionUnits,
-		"retrieval_units":   c.RetrievalUnits,
-		"rework_units":      c.ReworkUnits,
-		"total_units":       c.TotalUnits,
-		"first_call_units":  c.FirstCallUnits,
-		"warm_follow_units": c.WarmFollowUnits,
-		"conservative_cost": c.ConservativeCost,
-	} {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-			return fmt.Errorf("%w: cost_estimate.%s must be finite >= 0", ErrInvalidRecord, field)
-		}
+	res, err := TryF5ValidateCostEstimate(F5CostEstData{
+		InferenceUnits: c.InferenceUnits, CacheUnits: c.CacheUnits, CompactionUnits: c.CompactionUnits,
+		RetrievalUnits: c.RetrievalUnits, ReworkUnits: c.ReworkUnits, TotalUnits: c.TotalUnits,
+		FirstCallUnits: c.FirstCallUnits, WarmFollowUnits: c.WarmFollowUnits,
+		ConservativeSave: c.ConservativeSave, ConservativeCost: c.ConservativeCost, UnknownPricing: c.UnknownPricing,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if math.IsNaN(c.ConservativeSave) || math.IsInf(c.ConservativeSave, 0) {
-		return fmt.Errorf("%w: cost_estimate.conservative_save must be finite", ErrInvalidRecord)
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
 	return nil
 }
@@ -1068,32 +949,34 @@ func (c Candidate) Validate() error {
 	if err := ValidateOpaqueToken("candidate.candidate_id", c.CandidateID, true); err != nil {
 		return err
 	}
-	if !c.Action.Valid() {
-		return fmt.Errorf("%w: candidate.action %q invalid", ErrInvalidRecord, c.Action)
-	}
-	if !c.FallbackAction.Valid() {
-		return fmt.Errorf("%w: candidate.fallback_action %q invalid", ErrInvalidRecord, c.FallbackAction)
-	}
-	if err := validateOptionalOpaqueTokens([]opaqueField{
-		{"candidate.target_model", c.TargetModel},
-		{"candidate.target_effort", c.TargetEffort},
-	}); err != nil {
+	if err := validateOptionalOpaqueTokens([]opaqueField{{"candidate.target_model", c.TargetModel}, {"candidate.target_effort", c.TargetEffort}}); err != nil {
 		return err
 	}
-	if err := c.RetainedPrefix.Validate("candidate.retained_prefix_tokens"); err != nil {
-		return err
+	allCaps := true
+	for _, cf := range c.RequiredCaps {
+		if !cf.Valid() {
+			allCaps = false
+			break
+		}
 	}
-	if err := c.PredictedFutureCalls.Validate("candidate.predicted_future_calls"); err != nil {
-		return err
+	res, err := TryF5ValidateCandidateCore(F5CandidateValIn{
+		ActionValid: c.Action.Valid(), FallbackValid: c.FallbackAction.Valid(),
+		RetMin: c.RetainedPrefix.Min, RetMax: c.RetainedPrefix.Max,
+		CallsMin: c.PredictedFutureCalls.Min, CallsMax: c.PredictedFutureCalls.Max,
+		ReuseMin: c.PredictedReuse.Min, ReuseMax: c.PredictedReuse.Max,
+		Cost: F5CostEstData{
+			InferenceUnits: c.EstimatedCost.InferenceUnits, CacheUnits: c.EstimatedCost.CacheUnits, CompactionUnits: c.EstimatedCost.CompactionUnits,
+			RetrievalUnits: c.EstimatedCost.RetrievalUnits, ReworkUnits: c.EstimatedCost.ReworkUnits, TotalUnits: c.EstimatedCost.TotalUnits,
+			FirstCallUnits: c.EstimatedCost.FirstCallUnits, WarmFollowUnits: c.EstimatedCost.WarmFollowUnits,
+			ConservativeSave: c.EstimatedCost.ConservativeSave, ConservativeCost: c.EstimatedCost.ConservativeCost, UnknownPricing: c.EstimatedCost.UnknownPricing,
+		},
+		Confidence: c.Confidence, AllCapsValid: allCaps,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if err := c.PredictedReuse.Validate("candidate.predicted_reuse_tokens"); err != nil {
-		return err
-	}
-	if err := c.EstimatedCost.Validate(); err != nil {
-		return err
-	}
-	if math.IsNaN(c.Confidence) || math.IsInf(c.Confidence, 0) || c.Confidence < 0 || c.Confidence > 1 {
-		return fmt.Errorf("%w: candidate.confidence must be in [0,1]", ErrInvalidRecord)
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
 	if err := c.Preconditions.Validate(); err != nil {
 		return err
@@ -1101,11 +984,6 @@ func (c Candidate) Validate() error {
 	for i, op := range c.BlockOps {
 		if err := op.Validate(); err != nil {
 			return fmt.Errorf("candidate.block_ops[%d]: %w", i, err)
-		}
-	}
-	for i, capFlag := range c.RequiredCaps {
-		if !capFlag.Valid() {
-			return fmt.Errorf("%w: candidate.required_capabilities[%d] %q invalid", ErrInvalidCapability, i, capFlag)
 		}
 	}
 	return nil
@@ -1146,14 +1024,12 @@ type ObservedEstimateSplit struct {
 
 // Validate checks bounds and public-safe field annotations.
 func (o ObservedEstimateSplit) Validate() error {
-	if o.ObservedInputTokens < 0 || o.ObservedCachedTokens < 0 || o.ObservedOutputTokens < 0 {
-		return fmt.Errorf("%w: observed token counters must be >= 0", ErrInvalidRecord)
+	res, err := TryF5ValidateObservedSplitCore(o.ObservedInputTokens, o.ObservedCachedTokens, o.ObservedOutputTokens, o.EstimatedSavingsUnits, o.EstimatedIncrementalCost)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if math.IsNaN(o.EstimatedSavingsUnits) || math.IsInf(o.EstimatedSavingsUnits, 0) {
-		return fmt.Errorf("%w: estimated_savings_units must be finite", ErrInvalidRecord)
-	}
-	if math.IsNaN(o.EstimatedIncrementalCost) || math.IsInf(o.EstimatedIncrementalCost, 0) || o.EstimatedIncrementalCost < 0 {
-		return fmt.Errorf("%w: estimated_incremental_cost must be finite >= 0", ErrInvalidRecord)
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
 	if err := validateOpaqueSlice("telemetry.observed_fields", o.ObservedFields); err != nil {
 		return err
@@ -1224,22 +1100,10 @@ func (d Decision) Validate() error {
 		return err
 	}
 	if err := validateRequiredOpaqueTokens([]opaqueField{
-		{"decision.decision_id", d.DecisionID},
-		{"decision.scope_id", d.ScopeID},
-		{"decision.event_id", d.EventID},
-		{"decision.snapshot_id", d.SnapshotID},
-		{"decision.policy_revision", d.PolicyRevision},
+		{"decision.decision_id", d.DecisionID}, {"decision.scope_id", d.ScopeID}, {"decision.event_id", d.EventID},
+		{"decision.snapshot_id", d.SnapshotID}, {"decision.policy_revision", d.PolicyRevision},
 	}); err != nil {
 		return err
-	}
-	if !isLowerHex64(d.SnapshotDigest) {
-		return fmt.Errorf("%w: decision.snapshot_digest must be 64 lowercase hex chars", ErrInvalidRecord)
-	}
-	if !d.TriggerPoint.Valid() {
-		return fmt.Errorf("%w: decision.trigger_point %q invalid", ErrInvalidRecord, d.TriggerPoint)
-	}
-	if !d.Mode.Valid() {
-		return fmt.Errorf("%w: decision.mode %q invalid", ErrInvalidRecord, d.Mode)
 	}
 	if err := d.Arm.Validate(); err != nil {
 		return err
@@ -1247,35 +1111,36 @@ func (d Decision) Validate() error {
 	if err := d.SelectedCandidate.Validate(); err != nil {
 		return err
 	}
-	if !d.Mode.CanMutate() && !d.ShadowOnly && d.SelectedCandidate.Action != ActionRestore {
-		return fmt.Errorf("%w: mode %q requires shadow_only=true for non-restore action %q", ErrPolicyDenied, d.Mode, d.SelectedCandidate.Action)
-	}
-	if !d.Arm.AllowsAction(d.SelectedCandidate.Action) {
-		return fmt.Errorf("%w: arm %q disallows action %q", ErrUnsupportedAction, d.Arm.Arm, d.SelectedCandidate.Action)
-	}
-	if len(d.ReasonCodes) == 0 {
-		return fmt.Errorf("%w: decision requires at least one reason_code", ErrInvalidRecord)
-	}
-	for i, rc := range d.ReasonCodes {
+	allReasonsOK := true
+	for _, rc := range d.ReasonCodes {
 		if !rc.Valid() {
-			return fmt.Errorf("%w: decision.reason_codes[%d] %q invalid", ErrInvalidRecord, i, rc)
+			allReasonsOK = false
+			break
 		}
+	}
+	allCapsOK := true
+	for _, c := range d.RequiredCaps {
+		if !c.Valid() {
+			allCapsOK = false
+			break
+		}
+	}
+	res, err := TryF5ValidateDecisionCore(F5DecisionValIn{
+		SnapshotDigestOk: isLowerHex64(d.SnapshotDigest), TriggerValid: d.TriggerPoint.Valid(), ModeValid: d.Mode.Valid(),
+		ModeCanMutate: d.Mode.CanMutate(), ShadowOnly: d.ShadowOnly, SelectedActionIsRestore: d.SelectedCandidate.Action == ActionRestore,
+		ArmAllowsAction: d.Arm.AllowsAction(d.SelectedCandidate.Action), ReasonCount: int64(len(d.ReasonCodes)),
+		AllReasonsValid: allReasonsOK, CreatedOrDeadlineBad: d.CreatedAt.IsZero() || d.Deadline.IsZero() || d.Deadline.Before(d.CreatedAt), AllCapsValid: allCapsOK,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
 	if err := d.Telemetry.Validate(); err != nil {
 		return err
 	}
-	if d.CreatedAt.IsZero() || d.Deadline.IsZero() || d.Deadline.Before(d.CreatedAt) {
-		return fmt.Errorf("%w: invalid created_at or deadline", ErrInvalidRecord)
-	}
-	for i, c := range d.RequiredCaps {
-		if !c.Valid() {
-			return fmt.Errorf("%w: decision.required_capabilities[%d] %q invalid", ErrInvalidCapability, i, c)
-		}
-	}
-	if err := ValidateRedactedText("decision.summary", d.Summary); err != nil {
-		return err
-	}
-	return nil
+	return ValidateRedactedText("decision.summary", d.Summary)
 }
 
 // CanonicalDigest returns a deterministic SHA-256 hex digest of d.
@@ -1313,8 +1178,7 @@ type UsageCounters struct {
 
 // Validate enforces non-negative counter invariants.
 func (u UsageCounters) Validate() error {
-	if u.InputTokens < 0 || u.UncachedInputTokens < 0 || u.CacheReadTokens < 0 ||
-		u.CacheWriteTokens < 0 || u.OutputTokens < 0 || u.ThinkingTokens < 0 {
+	if ok, err := TryF5ValidateUsageCounters(u.InputTokens, u.UncachedInputTokens, u.CacheReadTokens, u.CacheWriteTokens, u.OutputTokens, u.ThinkingTokens); err != nil || !ok {
 		return fmt.Errorf("%w: usage counters must be >= 0", ErrInvalidRecord)
 	}
 	return nil
@@ -1360,45 +1224,26 @@ func (r EffectReceipt) Validate() error {
 		return fmt.Errorf("%w: receipt schema %q", ErrIncompatibleVersion, r.SchemaVersion)
 	}
 	if err := validateRequiredOpaqueTokens([]opaqueField{
-		{"receipt.receipt_id", r.ReceiptID},
-		{"receipt.decision_id", r.DecisionID},
-		{"receipt.scope_id", r.ScopeID},
-		{"receipt.source", r.Source},
-		{"receipt.observation_horizon", r.ObservationHorizon},
+		{"receipt.receipt_id", r.ReceiptID}, {"receipt.decision_id", r.DecisionID}, {"receipt.scope_id", r.ScopeID},
+		{"receipt.source", r.Source}, {"receipt.observation_horizon", r.ObservationHorizon},
 	}); err != nil {
 		return err
 	}
-	if err := validateOptionalOpaqueTokens([]opaqueField{
-		{"receipt.before_projection_id", r.BeforeProjectionID},
-		{"receipt.after_projection_id", r.AfterProjectionID},
-		{"receipt.model", r.Model},
-	}); err != nil {
+	if err := validateOptionalOpaqueTokens([]opaqueField{{"receipt.before_projection_id", r.BeforeProjectionID}, {"receipt.after_projection_id", r.AfterProjectionID}, {"receipt.model", r.Model}}); err != nil {
 		return err
 	}
-	if !r.Action.Valid() {
-		return fmt.Errorf("%w: receipt.action %q invalid", ErrInvalidRecord, r.Action)
+	res, err := TryF5ValidateEffectReceiptCore(F5ReceiptValIn{
+		ActionValid: r.Action.Valid(), StateValid: r.State.Valid(), ReasonValid: r.Reason.Valid(), ModeValid: r.Mode.Valid(),
+		ArmValid: r.Arm.Valid(), HostSurfaceValid: r.HostSurface.Valid(), MeteringValid: r.Metering.Valid(),
+		BeforeTokens: r.BeforeTokens, AfterTokens: r.AfterTokens, BeforeBytes: r.BeforeBytes, AfterBytes: r.AfterBytes,
+		LatencyNs: int64(r.Latency), RetriedActions: int64(r.RetriedActions), RestoreCount: int64(r.RestoreCount),
+		DissentCount: int64(r.DissentCount), RecordedAtZero: r.RecordedAt.IsZero(),
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if !r.State.Valid() {
-		return fmt.Errorf("%w: receipt.state %q invalid", ErrInvalidRecord, r.State)
-	}
-	if !r.Reason.Valid() {
-		return fmt.Errorf("%w: receipt.reason %q invalid", ErrInvalidRecord, r.Reason)
-	}
-	if !r.Mode.Valid() {
-		return fmt.Errorf("%w: receipt.mode %q invalid", ErrInvalidRecord, r.Mode)
-	}
-	if !r.Arm.Valid() {
-		return fmt.Errorf("%w: receipt.arm %q invalid", ErrInvalidRecord, r.Arm)
-	}
-	if !r.HostSurface.Valid() {
-		return fmt.Errorf("%w: receipt.host_surface %q invalid", ErrInvalidRecord, r.HostSurface)
-	}
-	if !r.Metering.Valid() {
-		return fmt.Errorf("%w: receipt.metering_class %q invalid", ErrInvalidRecord, r.Metering)
-	}
-	if r.BeforeTokens < 0 || r.AfterTokens < 0 || r.BeforeBytes < 0 || r.AfterBytes < 0 ||
-		r.Latency < 0 || r.RetriedActions < 0 || r.RestoreCount < 0 || r.DissentCount < 0 {
-		return fmt.Errorf("%w: receipt counts, sizes, and latency must be >= 0", ErrInvalidRecord)
+	if !res.Ok {
+		return ceF5Err(res.ErrKind, res.Message)
 	}
 	if r.ActualUsage != nil {
 		if err := r.ActualUsage.Validate(); err != nil {
@@ -1406,14 +1251,30 @@ func (r EffectReceipt) Validate() error {
 		}
 	}
 	if r.Summary != "" {
-		if err := ValidatePublicText("receipt.summary", r.Summary); err != nil {
-			return err
-		}
-	}
-	if r.RecordedAt.IsZero() {
-		return fmt.Errorf("%w: receipt.recorded_at is required", ErrInvalidRecord)
+		return ValidatePublicText("receipt.summary", r.Summary)
 	}
 	return nil
+}
+
+func ceF5Err(kind, msg string) error {
+	switch kind {
+	case "policy":
+		return fmt.Errorf("%w: %s", ErrPolicyDenied, msg)
+	case "authority":
+		return fmt.Errorf("%w: %s", ErrAuthorityDenied, msg)
+	case "unsupported":
+		return fmt.Errorf("%w: %s", ErrUnsupportedAction, msg)
+	case "capability":
+		return fmt.Errorf("%w: %s", ErrInvalidCapability, msg)
+	case "transition":
+		return fmt.Errorf("%w: %s", ErrInvalidTransition, msg)
+	case "exceeded":
+		return fmt.Errorf("%w: %s", ErrBudgetExceeded, msg)
+	case "overflow":
+		return ErrOverflow
+	default:
+		return fmt.Errorf("%w: %s", ErrInvalidRecord, msg)
+	}
 }
 
 // CanonicalDigest returns a deterministic SHA-256 hex digest of r.
@@ -1485,11 +1346,6 @@ func isLowerHex64(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	ok, err := TryF5IsLowerHex64(fariUtf8(s, 128))
+	return err == nil && ok
 }

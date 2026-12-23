@@ -122,3 +122,31 @@ export decision nex_fari_allows_content(kind: Ascii<0, 64>) -> Bool ! {}
         _         -> false
     end
 end
+
+export decision fixed_frame_phrase(op: Ascii<0, 64>, kind: Ascii<0, 64>) -> Ascii<0, 80> ! {}
+    return match op | kind
+        "recording_start" | _     -> "Recording started."
+        "recording_stop"  | _     -> "Recording stopped."
+        "ada_stream"      | "end" -> "Ada finished sending the request."
+        _                 | _     -> ""
+    end
+end
+
+export decision frame_route(op: Ascii<0, 64>, kind: Ascii<0, 64>, conversation: Bool, from_ada: Bool) -> Ascii<0, 32> ! {}
+    return match op | kind | conversation | from_ada
+        "recording_start" | _       | _    | _    -> "fixed"
+        "recording_stop"  | _       | _    | _    -> "fixed"
+        "recording_state" | _       | _    | _    -> "silent"
+        "ada_agent"       | "end"   | true | true -> "ada_conversation"
+        "ada_agent"       | _       | _    | _    -> "agent"
+        "ada_stream"      | "end"   | _    | _    -> "fixed"
+        "ada_stream"      | "refer" | _    | _    -> "agent"
+        "ada_stream"      | _       | _    | _    -> "silent"
+        "nex_fari"        | _       | _    | _    -> "nex_fari"
+        _                 | _       | _    | _    -> "command"
+    end
+end
+
+export decision ada_conversation_intro() -> Ascii<0, 64> ! {}
+    return "Ada sent a request."
+end

@@ -1,0 +1,200 @@
+fari 5
+export application custody_app
+
+profile
+    max_loop_steps 4096
+    max_alloc_bytes 262144
+    max_call_depth 32
+    allow_float64 false
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5ParseModeResult
+    ok: Bool
+    mode: Utf8<0, 32>
+end
+
+export record F5SecretOpsResult
+    ok: Bool
+    ops: UInt64
+end
+
+export record F5RefReadinessResult
+    err_code: Utf8<0, 64>
+    enforce_eligible: Bool
+    blocker_code: Utf8<0, 64>
+    set_ref_identity: Bool
+    min_modulus_bits: Int64
+    max_modulus_bits: Int64
+    max_threshold_parties: Int64
+end
+
+export pure fn app_parse_runtime_mode(raw_lower_trim: Utf8<0, 64>) -> F5ParseModeResult
+    if raw_lower_trim.eq("") || raw_lower_trim.eq("off") then
+        return F5ParseModeResult { ok: true, mode: "off" }
+    end
+    if raw_lower_trim.eq("shadow") then
+        return F5ParseModeResult { ok: true, mode: "shadow" }
+    end
+    if raw_lower_trim.eq("enforce") then
+        return F5ParseModeResult { ok: true, mode: "enforce" }
+    end
+    F5ParseModeResult { ok: false, mode: "" }
+end
+
+export pure fn app_mode_rank(m: Utf8<0, 32>) -> Int64
+    if m.eq("off") then
+        return 0i64
+    end
+    if m.eq("shadow") then
+        return 1i64
+    end
+    if m.eq("enforce") then
+        return 2i64
+    end
+    -1i64
+end
+
+export pure fn app_provider_identity_valid(id: Utf8<0, 128>, rev: Utf8<0, 128>, prof: Utf8<0, 64>) -> Bool
+    let prof_ok: Bool = prof.eq("reference_unreviewed") || prof.eq("hardened_ct_reviewed")
+    !id.eq("") && !rev.eq("") && prof_ok
+end
+
+export pure fn app_required_secret_ops(
+    privacy: Utf8<0, 64>,
+    local_custody: Bool,
+    local_voter_encrypt: Bool,
+    explicit_ops: UInt64
+) -> F5SecretOpsResult
+    if privacy.eq("public") then
+        if explicit_ops != 0u64 then
+            return F5SecretOpsResult { ok: false, ops: 0u64 }
+        end
+        return F5SecretOpsResult { ok: true, ops: 0u64 }
+    end
+    if privacy.eq("two_phase_sealed") then
+        if explicit_ops != 0u64 then
+            return F5SecretOpsResult { ok: true, ops: explicit_ops }
+        end
+        let c_ops: UInt64 = if local_custody then 17u64 else 0u64 end
+        let v_ops: UInt64 = if local_voter_encrypt then 6u64 else 0u64 end
+        return F5SecretOpsResult { ok: true, ops: c_ops | v_ops }
+    end
+    if privacy.eq("threshold_paillier") then
+        if explicit_ops != 0u64 then
+            return F5SecretOpsResult { ok: true, ops: explicit_ops }
+        end
+        let c_ops: UInt64 = if local_custody then 448u64 else 0u64 end
+        let v_ops: UInt64 = if local_voter_encrypt then 6u64 else 0u64 end
+        return F5SecretOpsResult { ok: true, ops: c_ops | v_ops }
+    end
+    F5SecretOpsResult { ok: false, ops: 0u64 }
+end
+
+export pure fn app_validate_reference_readiness(
+    provider_id: Utf8<0, 128>,
+    privacy: Utf8<0, 64>,
+    local_custody: Bool,
+    local_voter_encrypt: Bool,
+    explicit_ops: UInt64,
+    modulus_bits: Int64,
+    threshold: Int64,
+    total: Int64,
+    runtime_mode: Utf8<0, 32>
+) -> F5RefReadinessResult
+    let ops_res: F5SecretOpsResult = app_required_secret_ops(privacy, local_custody, local_voter_encrypt, explicit_ops)
+    if !ops_res.ok then
+        return F5RefReadinessResult {
+            err_code: "unsupported_privacy_mode", enforce_eligible: false,
+            blocker_code: "unsupported_privacy_mode", set_ref_identity: false,
+            min_modulus_bits: 0i64, max_modulus_bits: 0i64, max_threshold_parties: 0i64
+        }
+    end
+    if ops_res.ops == 0u64 then
+        return F5RefReadinessResult {
+            err_code: "", enforce_eligible: true, blocker_code: "",
+            set_ref_identity: false, min_modulus_bits: 0i64, max_modulus_bits: 0i64, max_threshold_parties: 0i64
+        }
+    end
+    let pid: Utf8<0, 128> = provider_id.trim()
+    if !pid.eq("") && !pid.eq("nexum/he/mathbig-ref") then
+        return F5RefReadinessResult {
+            err_code: "provider_not_registered", enforce_eligible: false,
+            blocker_code: "provider_not_registered", set_ref_identity: false,
+            min_modulus_bits: 0i64, max_modulus_bits: 0i64, max_threshold_parties: 0i64
+        }
+    end
+    let bits: Int64 = if modulus_bits == 0i64 then 3072i64 else modulus_bits end
+    if bits < 3072i64 || bits > 8192i64 || (bits % 2i64) != 0i64 then
+        return F5RefReadinessResult {
+            err_code: "provider_width_unsupported", enforce_eligible: false,
+            blocker_code: "provider_width_unsupported", set_ref_identity: true,
+            min_modulus_bits: 3072i64, max_modulus_bits: 8192i64, max_threshold_parties: 64i64
+        }
+    end
+    if privacy.eq("threshold_paillier") && local_custody then
+        if threshold < 2i64 || threshold > total || total > 64i64 then
+            return F5RefReadinessResult {
+                err_code: "provider_width_unsupported", enforce_eligible: false,
+                blocker_code: "provider_width_unsupported", set_ref_identity: true,
+                min_modulus_bits: 3072i64, max_modulus_bits: 8192i64, max_threshold_parties: 64i64
+            }
+        end
+    end
+    if runtime_mode.eq("enforce") then
+        return F5RefReadinessResult {
+            err_code: "provider_not_reviewed", enforce_eligible: false,
+            blocker_code: "provider_unreviewed", set_ref_identity: true,
+            min_modulus_bits: 3072i64, max_modulus_bits: 8192i64, max_threshold_parties: 64i64
+        }
+    end
+    F5RefReadinessResult {
+        err_code: "", enforce_eligible: false,
+        blocker_code: "provider_unreviewed", set_ref_identity: true,
+        min_modulus_bits: 3072i64, max_modulus_bits: 8192i64, max_threshold_parties: 64i64
+    }
+end
+
+export pure fn app_validate_gate_pin(
+    runtime_mode_low: Utf8<0, 32>,
+    custody_abi: Utf8<0, 64>,
+    want_abi: Utf8<0, 64>,
+    custody_profile: Utf8<0, 64>,
+    want_profile: Utf8<0, 64>,
+    source_sha: Utf8<0, 128>,
+    want_sha: Utf8<0, 128>,
+    privacy: Utf8<0, 64>,
+    local_custody: Bool,
+    prov_id: Utf8<0, 128>,
+    prov_rev: Utf8<0, 128>,
+    prov_prof: Utf8<0, 64>
+) -> Bool
+    let mr: F5ParseModeResult = app_parse_runtime_mode(runtime_mode_low)
+    if !mr.ok || runtime_mode_low.eq("") then
+        return false
+    end
+    if !custody_abi.eq(want_abi) || !custody_profile.eq(want_profile) || !source_sha.eq(want_sha) then
+        return false
+    end
+    let priv_ok: Bool = privacy.eq("public") || privacy.eq("two_phase_sealed") || privacy.eq("threshold_paillier")
+    if !priv_ok then
+        return false
+    end
+    if local_custody && !app_provider_identity_valid(prov_id, prov_rev, prov_prof) then
+        return false
+    end
+    true
+end
+
+export pure fn spec_check_custody_bits(bits: Int64) -> Bool
+    let res: F5RefReadinessResult = app_validate_reference_readiness(
+        "nexum/he/mathbig-ref", "threshold_paillier", true, true, 0u64, bits, 2i64, 3i64, "enforce"
+    )
+    if bits >= 3072i64 && bits <= 8192i64 && (bits % 2i64) == 0i64 then
+        res.err_code.eq("provider_not_reviewed")
+    else
+        res.err_code.eq("provider_width_unsupported")
+    end
+end

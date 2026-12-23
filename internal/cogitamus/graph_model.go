@@ -13,6 +13,7 @@ import (
 	"unicode"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/graphpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 )
 
 // Rebuild with experiments/latent-coordination/cogito/lessons/train_graph.py.
@@ -254,36 +255,27 @@ var edgeSymbol = map[byte]graphpolicy.Link{
 func (c graphContext) actions(constraints string) []string {
 	tokens := graphDecoder().decode(c, constraints)
 	if c.team > 0 && slices.Contains(c.markers, "@team") {
-		// Respect explicit width. Retain the learned order, filling a short
-		// sequence from distinct evidence contracts if necessary.
-		var branches []string
-		for _, tok := range append(tokens, ".sources", ".options", ".check", ".cost", ".limits", ".impact", ".data", ".interfaces", ".alternative", ".needs", ".compat") {
-			if len(branches) == c.team {
-				break
-			}
-			if tok[0] == '.' && !slices.Contains(branches, tok) {
-				branches = append(branches, tok)
-			}
+		n := min(len(tokens), 16)
+		norm := make([]string, n)
+		for i := 0; i < n; i++ {
+			norm[i] = fitRoutingUTF8(tokens[i], 32)
 		}
-		return append(branches, "+brief")
+		return planf5.FillTeamBranches(norm, int64(c.team))
 	}
 	return tokens
 }
 
 func (c graphContext) subject(key string) string {
-	if len(c.pair) == 2 && (key == "left" || key == "right") {
-		i := 0
-		if key == "right" {
-			i = 1
-		}
-		return c.pair[i] + " — " + c.topic
+	var pair []string
+	if len(c.pair) == 2 {
+		pair = []string{fitRoutingUTF8(c.pair[0], 512), fitRoutingUTF8(c.pair[1], 512)}
 	}
-	if len(c.facets) >= 3 {
-		if i := slices.Index([]string{"normal", "fault", "retry"}, key); i >= 0 {
-			return c.facets[i] + " — " + c.topic
-		}
+	fn := min(len(c.facets), 16)
+	facets := make([]string, fn)
+	for i := 0; i < fn; i++ {
+		facets[i] = fitRoutingUTF8(c.facets[i], 512)
 	}
-	return c.topic
+	return planf5.ResolveGraphSubject(fitRoutingUTF8(key, 32), fitRoutingUTF8(c.topic, 4096), pair, facets)
 }
 
 func graphDeps(tok string, tasks []PlanTask, leaves []string, final bool) []string {

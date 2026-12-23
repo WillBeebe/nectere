@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training/internal/trainingf5"
 )
 
 // ValidateCleanText rejects host paths, email identifiers, raw swarm IDs,
@@ -13,95 +15,49 @@ func ValidateCleanText(field, text string) error {
 	if len(text) > 1024 {
 		return fmt.Errorf("%w: %s exceeds 1024 bytes", ErrPublicSafetyViolation, field)
 	}
-	for i := 0; i < len(text); i++ {
-		if text[i] < 0x20 && text[i] != '\n' && text[i] != '\t' {
-			return fmt.Errorf("%w: %s contains control character", ErrPublicSafetyViolation, field)
-		}
-	}
-	lower := strings.ToLower(text)
-	for _, forbidden := range []string{
-		"/usr/", "/home/", "/users/", "/var/", "/tmp/", "/etc/", `c:\`,
-		"swm-", "prompt:", "transcript:",
-	} {
-		if strings.Contains(lower, forbidden) {
-			return fmt.Errorf("%w: %s contains forbidden token %q", ErrPublicSafetyViolation, field, forbidden)
-		}
-	}
-	if containsEmailPattern(text) {
+	safeRaw := fitTrainUTF8(text, 1024)
+	safeLow := fitTrainUTF8(strings.ToLower(safeRaw), 1024)
+	res := trainingf5.ValidateCleanText(safeRaw, safeLow)
+	switch res.Code {
+	case 1:
+		return fmt.Errorf("%w: %s contains control character", ErrPublicSafetyViolation, field)
+	case 2:
+		return fmt.Errorf("%w: %s contains forbidden token %q", ErrPublicSafetyViolation, field, res.Token)
+	case 3:
 		return fmt.Errorf("%w: %s contains email-like identifier", ErrPublicSafetyViolation, field)
 	}
 	return nil
 }
 
 func containsEmailPattern(s string) bool {
-	for i := 0; i < len(s); i++ {
-		if s[i] != '@' || i == 0 || i+3 >= len(s) {
-			continue
-		}
-		if !isIdentChar(s[i-1]) {
-			continue
-		}
-		rest := s[i+1:]
-		dot := strings.IndexByte(rest, '.')
-		if dot > 0 && dot+1 < len(rest) && isIdentChar(rest[0]) && isIdentChar(rest[dot+1]) {
-			return true
-		}
-	}
-	return false
-}
-
-func isIdentChar(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-		(c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'
+	return trainingf5.ContainsEmailPattern(fitTrainUTF8(s, 1024))
 }
 
 func isSelfCertifiedRole(outcome *IndependentOutcomeStage, authorID string) bool {
 	if outcome == nil {
 		return false
 	}
-	role := strings.ToLower(strings.TrimSpace(outcome.WitnessRole))
-	if role != "witness" && role != "verifier" && role != "independent_evaluator" {
-		return true
-	}
-	wid := strings.TrimSpace(outcome.WitnessID)
-	if wid == "" {
-		return true
-	}
-	if strings.TrimSpace(authorID) != "" && wid == strings.TrimSpace(authorID) {
-		return true
-	}
-	return false
+	return trainingf5.IsSelfCertifiedRole(
+		fitTrainUTF8(strings.ToLower(strings.TrimSpace(outcome.WitnessRole)), 64),
+		fitTrainUTF8(strings.TrimSpace(outcome.WitnessID), 256),
+		fitTrainUTF8(strings.TrimSpace(authorID), 256),
+	)
 }
 
 func isUnappliedSelfCredit(rec ExposureRecord) bool {
 	if rec.Proposal == nil || rec.Exposure == nil || rec.Outcome == nil {
 		return false
 	}
-	proposed := strings.ToLower(strings.TrimSpace(rec.Proposal.ProposedAction))
-	applied := strings.ToLower(strings.TrimSpace(rec.Exposure.AppliedAction))
-	claimed := strings.ToLower(strings.TrimSpace(rec.Outcome.TargetActionClaim))
-
-	// Reject explicit retrospective target overrides claiming an unapplied action
-	// (e.g. proposal/exposure="keep", target_action_claim="escalate" or "frontier_heavy").
-	if claimed != "" && claimed != applied {
-		return true
-	}
-	// Reject crediting a proposal that was overridden before execution unless the
-	// record explicitly grades ActualExposure rather than self-crediting Proposal.
-	if !rec.Exposure.AppliedPrediction && proposed == claimed && claimed != "" && proposed != applied {
-		return true
-	}
-	return false
+	return trainingf5.IsUnappliedSelfCredit(
+		fitTrainUTF8(strings.ToLower(strings.TrimSpace(rec.Proposal.ProposedAction)), 128),
+		fitTrainUTF8(strings.ToLower(strings.TrimSpace(rec.Exposure.AppliedAction)), 128),
+		fitTrainUTF8(strings.ToLower(strings.TrimSpace(rec.Outcome.TargetActionClaim)), 128),
+		rec.Exposure.AppliedPrediction,
+	)
 }
 
 func isHindsightSourceString(src string) bool {
-	switch strings.ToLower(strings.TrimSpace(src)) {
-	case "hindsight", "retrospective", "post_hoc_escalation", "inferred_from_failure",
-		"self_credit", "author_self", "predicted_action":
-		return true
-	default:
-		return false
-	}
+	return trainingf5.IsHindsightSource(fitTrainUTF8(strings.ToLower(strings.TrimSpace(src)), 64))
 }
 
 // ClassifyOutcome evaluates compiled Fari retry_defect_classify and enforces strict
@@ -260,32 +216,38 @@ func ValidateRecord(rec ExposureRecord, duplicateTask, hasExplicitRootWeight boo
 		}
 	}
 
-	if !rec.Proposal.PreClaimOnly {
-		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) proposal must be strictly pre_claim_only", ErrInvalidRecord, rec.RootID, rec.TaskID)
-	}
-	if len(rec.Proposal.Features) == 0 || len(rec.Proposal.Features) > MaxFeatureDim {
+	if len(rec.Proposal.Features) > MaxFeatureDim {
 		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) invalid feature count %d", ErrInvalidRecord, rec.RootID, rec.TaskID, len(rec.Proposal.Features))
 	}
-	for i, fv := range rec.Proposal.Features {
-		if isInvalidFloat(fv) {
-			return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) feature[%d] is non-finite", ErrInvalidRecord, rec.RootID, rec.TaskID, i)
-		}
-	}
-	if isInvalidFloat(rec.Proposal.RawProbability) || rec.Proposal.RawProbability < 0 || rec.Proposal.RawProbability > 1 ||
-		isInvalidFloat(rec.Proposal.CalibratedProb) || rec.Proposal.CalibratedProb < 0 || rec.Proposal.CalibratedProb > 1 ||
-		rec.Proposal.RiskBPS > 10000 {
+	chk := trainingf5.ValidateRecordNumerics(
+		rec.Proposal.PreClaimOnly,
+		rec.Proposal.Features,
+		rec.Proposal.RawProbability,
+		rec.Proposal.CalibratedProb,
+		rec.Proposal.RiskBPS,
+		int64(rec.Exposure.AttemptCount),
+		rec.Exposure.DurationMS,
+		rec.Arbitration.Overridden,
+		fitTrainUTF8(strings.TrimSpace(rec.Arbitration.ArbitratedAction), 128),
+		fitTrainUTF8(strings.TrimSpace(rec.Proposal.ProposedAction), 128),
+		rec.Exposure.AppliedPrediction,
+		fitTrainUTF8(strings.TrimSpace(rec.Exposure.AppliedAction), 128),
+	)
+	switch chk.Code {
+	case 1:
+		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) proposal must be strictly pre_claim_only", ErrInvalidRecord, rec.RootID, rec.TaskID)
+	case 2:
+		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) invalid feature count %d", ErrInvalidRecord, rec.RootID, rec.TaskID, len(rec.Proposal.Features))
+	case 3:
+		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) feature[%d] is non-finite", ErrInvalidRecord, rec.RootID, rec.TaskID, chk.BadIdx)
+	case 4:
 		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) invalid proposal probability or risk_bps", ErrInvalidRecord, rec.RootID, rec.TaskID)
-	}
-	if rec.Exposure.AttemptCount < 1 || rec.Exposure.DurationMS < 0 {
+	case 5:
 		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) invalid attempt_count or duration_ms", ErrInvalidRecord, rec.RootID, rec.TaskID)
-	}
-	if !rec.Arbitration.Overridden &&
-		strings.TrimSpace(rec.Arbitration.ArbitratedAction) != strings.TrimSpace(rec.Proposal.ProposedAction) {
+	case 6:
 		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) arbitrated_action differs from proposed_action without overridden=true",
 			ErrInvalidRecord, rec.RootID, rec.TaskID)
-	}
-	if rec.Exposure.AppliedPrediction &&
-		strings.TrimSpace(rec.Exposure.AppliedAction) != strings.TrimSpace(rec.Arbitration.ArbitratedAction) {
+	case 7:
 		return OutcomeClassification{}, fmt.Errorf("%w: (%s/%s) applied_prediction=true requires applied_action == arbitrated_action",
 			ErrHindsightSelfCredit, rec.RootID, rec.TaskID)
 	}
@@ -345,28 +307,18 @@ func PrepareTrainingSet(ds Dataset) (TrainingSet, error) {
 	// Resolve root weights explicitly before Fari record admission.
 	rootWeights := make(map[string]float64, len(rootTaskCounts))
 	for rootID, count := range rootTaskCounts {
-		var w float64
-		switch ds.WeightScheme {
-		case RootWeightEqualPerRoot:
-			w = 1.0
-		case RootWeightUniformTask:
-			w = float64(count)
-		case RootWeightExplicitMap:
-			if mW, ok := ds.RootWeights[rootID]; ok {
-				w = mW
-			} else if rW, ok := explicitFromRecords[rootID]; ok {
-				w = rW
-			} else {
-				return TrainingSet{}, fmt.Errorf("%w: missing explicit root weight for %q", ErrInvalidRootWeight, rootID)
-			}
-		}
-		if isInvalidFloat(w) || w <= 0 {
-			return TrainingSet{}, fmt.Errorf("%w: non-positive root weight %v for %q", ErrInvalidRootWeight, w, rootID)
-		}
-		if mW, ok := ds.RootWeights[rootID]; ok && (isInvalidFloat(mW) || mW <= 0) {
+		mW, hasMap := ds.RootWeights[rootID]
+		rW, hasRec := explicitFromRecords[rootID]
+		rw := trainingf5.ResolveRootWeight(string(ds.WeightScheme), int64(count), hasMap, mW, hasRec, rW)
+		switch rw.Code {
+		case 1:
+			return TrainingSet{}, fmt.Errorf("%w: missing explicit root weight for %q", ErrInvalidRootWeight, rootID)
+		case 2:
+			return TrainingSet{}, fmt.Errorf("%w: non-positive root weight %v for %q", ErrInvalidRootWeight, rw.Weight, rootID)
+		case 3:
 			return TrainingSet{}, fmt.Errorf("%w: invalid root_weights[%q]=%v", ErrInvalidRootWeight, rootID, mW)
 		}
-		rootWeights[rootID] = w
+		rootWeights[rootID] = rw.Weight
 	}
 
 	weighted := make([]WeightedRecord, 0, len(ds.Records))

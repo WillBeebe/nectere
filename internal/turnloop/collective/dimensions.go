@@ -227,95 +227,25 @@ func (e *DeterministicEvaluator) evaluateResources(
 		PartialFit:        partialFit,
 	})
 
-	switch fariRes.Value {
-	case "blocked_cordoned":
-		reason := contract.ReasonPoolCordoned
-		if snap.Pool.CordonReason.Valid() {
-			reason = snap.Pool.CordonReason
-		}
-		return contract.DimensionDisposition{
-			Dimension:         contract.DimResources,
-			Status:            contract.DispositionBlocked,
-			Reason:            reason,
-			LimitingDimension: "pool_cordoned",
-			Summary:           "pool cordoned pending reconciliation; new physical starts stopped",
-		}, "pool_cordoned", reason
-	case "blocked_pressure":
-		return contract.DimensionDisposition{
-			Dimension:         contract.DimResources,
-			Status:            contract.DispositionBlocked,
-			Reason:            contract.ReasonWaitingCapacity,
-			LimitingDimension: "pressure_pause",
-			Summary:           "host resource pressure paused new starts without enlarging envelope",
-		}, "pressure_pause", contract.ReasonWaitingCapacity
-	case "blocked_budget":
-		return contract.DimensionDisposition{
-			Dimension:         contract.DimResources,
-			Status:            contract.DispositionBlocked,
-			Reason:            contract.ReasonBudgetExhausted,
-			LimitingDimension: "budget",
-			Summary:           "swarm budget exhausted; blocking new billable launches",
-		}, "budget", contract.ReasonBudgetExhausted
-	case "blocked_quota":
-		return contract.DimensionDisposition{
-			Dimension:         contract.DimResources,
-			Status:            contract.DispositionBlocked,
-			Reason:            contract.ReasonQuotaExhausted,
-			LimitingDimension: "quota",
-			Summary:           "model quota exhausted; blocking new billable launches",
-		}, "quota", contract.ReasonQuotaExhausted
-	case "blocked_impossible":
-		return contract.DimensionDisposition{
-			Dimension:         contract.DimResources,
-			Status:            contract.DispositionBlocked,
-			Reason:            contract.ReasonImpossibleProfile,
-			LimitingDimension: "impossible_profile",
-			Summary:           fmt.Sprintf("%d profile(s) exceed pool envelope", len(pack.ImpossibleProfiles)),
-		}, "impossible_profile", contract.ReasonImpossibleProfile
-	case "blocked_capacity":
-		limDim := pack.LimitingDimension
-		if limDim == "" {
-			limDim = "capacity"
-		}
-		limReason := pack.LimitingReason
-		if !limReason.Valid() {
-			limReason = contract.ReasonWaitingCapacity
-		}
-		return contract.DimensionDisposition{
-			Dimension:         contract.DimResources,
-			Status:            contract.DispositionBlocked,
-			Reason:            limReason,
-			LimitingDimension: limDim,
-			Summary:           fmt.Sprintf("zero ready profiles fit free pool capacity (%s binding); reconsider on release", limDim),
-		}, limDim, limReason
-	case "blocked_partial":
-		limDim := pack.LimitingDimension
-		limReason := pack.LimitingReason
-		if !limReason.Valid() {
-			limReason = contract.ReasonWaitingCapacity
-		}
-		return contract.DimensionDisposition{
-			Dimension:         contract.DimResources,
-			Status:            contract.DispositionBlocked,
-			Reason:            limReason,
-			LimitingDimension: limDim,
-			Summary:           fmt.Sprintf("%s fits %d profiles; %d deferred until capacity release", limDim, pack.TotalFitting(), pack.TotalDeferred()),
-		}, limDim, limReason
-	case "act_fit":
-		return contract.DimensionDisposition{
-			Dimension: contract.DimResources,
-			Status:    contract.DispositionAct,
-			Reason:    contract.ReasonOK,
-			Summary:   fmt.Sprintf("all %d selected profiles fit in local pool", pack.TotalFitting()),
-		}, "", contract.ReasonOK
-	default:
-		return contract.DimensionDisposition{
-			Dimension: contract.DimResources,
-			Status:    contract.DispositionKeep,
-			Reason:    contract.ReasonOK,
-			Summary:   "capacity fits",
-		}, "", contract.ReasonOK
+	m := AppResourceDispMeta(
+		packClampUTF8(fariRes.Value, 32), packClampUTF8(string(snap.Pool.CordonReason), 64), snap.Pool.CordonReason.Valid(),
+		packClampUTF8(pack.LimitingDimension, 128), packClampUTF8(string(pack.LimitingReason), 64), pack.LimitingReason.Valid(),
+	)
+	summary := m.F3
+	switch summary {
+	case "__fmt_impossible":
+		summary = fmt.Sprintf("%d profile(s) exceed pool envelope", len(pack.ImpossibleProfiles))
+	case "__fmt_capacity":
+		summary = fmt.Sprintf("zero ready profiles fit free pool capacity (%s binding); reconsider on release", m.F2)
+	case "__fmt_partial":
+		summary = fmt.Sprintf("%s fits %d profiles; %d deferred until capacity release", m.F2, pack.TotalFitting(), pack.TotalDeferred())
+	case "__fmt_act_fit":
+		summary = fmt.Sprintf("all %d selected profiles fit in local pool", pack.TotalFitting())
 	}
+	return contract.DimensionDisposition{
+		Dimension: contract.DimResources, Status: contract.DispositionStatus(m.F0), Reason: contract.ReasonCode(m.F1),
+		LimitingDimension: m.F2, Summary: summary,
+	}, m.F2, contract.ReasonCode(m.F1)
 }
 
 func (e *DeterministicEvaluator) integrateWorkforcePlan(
@@ -849,48 +779,20 @@ func buildVerificationDisposition(
 	startedVerify bool,
 	contracting bool,
 ) contract.DimensionDisposition {
-	if len(snap.Frontier.EligibleReviews) == 0 {
-		return contract.DimensionDisposition{
-			Dimension: contract.DimVerification,
-			Status:    contract.DispositionKeep,
-			Reason:    contract.ReasonNoChange,
-			Summary:   "no pending reviews",
-		}
-	}
-	if contracting {
-		return contract.DimensionDisposition{
-			Dimension: contract.DimVerification,
-			Status:    contract.DispositionKeep,
-			Reason:    contract.ReasonNoChange,
-			Summary:   "contraction active; deferring new reviewer launches",
-		}
-	}
-	if startedVerify || len(pack.FittingReviews) > 0 {
-		return contract.DimensionDisposition{
-			Dimension: contract.DimVerification,
-			Status:    contract.DispositionAct,
-			Reason:    contract.ReasonOK,
-			Summary:   fmt.Sprintf("start %d eligible independent reviews in parallel without lowering quorum", len(pack.FittingReviews)),
-		}
-	}
-	if poolBlocked || pack.DeferredReviewCount > 0 {
-		reason := resLimitingReason
-		if !reason.Valid() || reason == contract.ReasonOK {
-			reason = contract.ReasonWaitingCapacity
-		}
-		return contract.DimensionDisposition{
-			Dimension:         contract.DimVerification,
-			Status:            contract.DispositionBlocked,
-			Reason:            reason,
-			LimitingDimension: resLimitingDim,
-			Summary:           fmt.Sprintf("%d eligible reviews deferred pending capacity (%s)", len(snap.Frontier.EligibleReviews), nonEmpty(resLimitingDim, string(reason))),
-		}
+	m := AppVerificationDispMeta(
+		int64(len(snap.Frontier.EligibleReviews)), contracting, startedVerify, int64(len(pack.FittingReviews)),
+		poolBlocked, int64(pack.DeferredReviewCount), packClampUTF8(resLimitingDim, 128),
+		packClampUTF8(string(resLimitingReason), 64), resLimitingReason.Valid(),
+	)
+	summary := m.F3
+	if summary == "__fmt_start_rev" {
+		summary = fmt.Sprintf("start %d eligible independent reviews in parallel without lowering quorum", len(pack.FittingReviews))
+	} else if summary == "__fmt_def_rev" {
+		summary = fmt.Sprintf("%d eligible reviews deferred pending capacity (%s)", len(snap.Frontier.EligibleReviews), nonEmpty(resLimitingDim, m.F1))
 	}
 	return contract.DimensionDisposition{
-		Dimension: contract.DimVerification,
-		Status:    contract.DispositionKeep,
-		Reason:    contract.ReasonNoChange,
-		Summary:   "eligible reviews already covered by pending starts",
+		Dimension: contract.DimVerification, Status: contract.DispositionStatus(m.F0), Reason: contract.ReasonCode(m.F1),
+		LimitingDimension: m.F2, Summary: summary,
 	}
 }
 

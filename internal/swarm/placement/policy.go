@@ -22,42 +22,17 @@ const (
 )
 
 var (
-	costTierAliasMap = map[string]string{}
 	crossFamilyPairs = map[string]string{
 		"google":    "anthropic",
 		"anthropic": "google",
 		"xai":       "google",
 		"openai":    "google",
 	}
-	liteThinkRanks = []struct {
-		tok   string
-		score int
-	}{{"highest", 6}, {"max", 5}, {"xhigh", 4}, {"high", 3}, {"medium", 1}, {"med", 1}, {"low", 0}}
 )
 
-func init() {
-	for tier, words := range map[string]string{
-		CostTierTrivial:  "trivial cheap low lite mechanical t0 tier1 explore exploratory scout summary summarize extract triage fast simple boilerplate lint",
-		CostTierStandard: "standard medium normal med t1 tier2",
-		CostTierComplex:  "complex high hard t2 tier3",
-		CostTierCritical: "critical big pro max top frontier t3 tier4",
-	} {
-		for _, w := range strings.Fields(words) {
-			costTierAliasMap[w] = tier
-		}
-	}
-}
-
-// NormalizeCostTier maps friendly tier aliases to canonical cost tiers.
+// NormalizeCostTier maps friendly tier aliases to canonical cost tiers via Fari 5.
 func NormalizeCostTier(s string) string {
-	low := strings.ToLower(strings.TrimSpace(s))
-	if low == "" || low == "auto" {
-		return ""
-	}
-	if canon, ok := costTierAliasMap[low]; ok {
-		return canon
-	}
-	return low
+	return AppNormalizeCostTier(clampStr(strings.ToLower(strings.TrimSpace(s)), 128))
 }
 
 // CostTierRank returns the 1..4 rank for a canonical or aliased cost tier, or 0 for unknown/empty tiers.
@@ -125,18 +100,14 @@ func CostTierFromRank(rank int) string {
 	return res.Value
 }
 
-// TierRankOrder returns the preference and spillover rank sequence for a cost tier.
+// TierRankOrder returns the preference and spillover rank sequence for a cost tier via Fari 5.
 func TierRankOrder(tier string) []int {
-	switch NormalizeCostTier(tier) {
-	case CostTierTrivial:
-		return []int{1, 2, 3, 4}
-	case CostTierComplex:
-		return []int{3, 4, 2, 1}
-	case CostTierCritical:
-		return []int{4, 3, 2, 1}
-	default:
-		return []int{2, 3, 1, 4}
+	raw := AppTierRankOrder(clampStr(NormalizeCostTier(tier), 32))
+	out := make([]int, len(raw))
+	for i, r := range raw {
+		out[i] = int(r)
 	}
+	return out
 }
 
 // QuotaClassDefaultTier maps a tier-bound quota class to its default canonical cost tier.
@@ -164,20 +135,14 @@ func IsLiteCascadeQuery(q string) bool {
 	return err == nil && res.Ruling == "grant" && res.Value
 }
 
-// ParseAutoRequest determines whether a request is auto-routed and resolves its
-// effective normalized cost tier (including "auto:<tier>" syntax).
+// ParseAutoRequest determines whether a request is auto-routed via Fari 5.
 func ParseAutoRequest(requested, costTier string, isAuto bool) (bool, string) {
-	requestedTrim := strings.TrimSpace(requested)
-	effectiveTier := NormalizeCostTier(costTier)
-	auto := isAuto || requestedTrim == "" || strings.EqualFold(requestedTrim, "auto")
-	low := strings.ToLower(requestedTrim)
-	if strings.HasPrefix(low, "auto:") {
-		auto = true
-		if effectiveTier == "" {
-			effectiveTier = NormalizeCostTier(strings.TrimPrefix(low, "auto:"))
-		}
-	}
-	return auto, effectiveTier
+	res := AppParseAutoRequest(
+		clampStr(strings.ToLower(strings.TrimSpace(requested)), 128),
+		clampStr(strings.ToLower(strings.TrimSpace(costTier)), 128),
+		isAuto,
+	)
+	return res.F0, res.F1
 }
 
 // ShouldUseStrictPin reports whether a model request takes the pinned fast-path
@@ -232,34 +197,16 @@ func TokenizeModelText(s string) map[string]bool {
 	return has
 }
 
-// EffortLevelScore maps effort tokens (max/xhigh/high/medium/low) to an ordinal score (1..5, or 0).
+// EffortLevelScore maps effort tokens (max/xhigh/high/medium/low) via Fari 5.
 func EffortLevelScore(s string) int {
-	has := TokenizeModelText(s)
-	switch {
-	case has["max"]:
-		return 5
-	case has["xhigh"]:
-		return 4
-	case has["high"]:
-		return 3
-	case has["medium"] || has["med"]:
-		return 2
-	case has["low"]:
-		return 1
-	default:
-		return 0
-	}
+	h := TokenizeModelText(s)
+	return int(AppEffortLevelScore(h["max"], h["xhigh"], h["high"], h["medium"] || h["med"], h["low"]))
 }
 
-// LiteThinkingScore scores thinking-effort hints in a model label for ranking lite variants.
+// LiteThinkingScore scores thinking-effort hints in a model label via Fari 5.
 func LiteThinkingScore(label string) int {
-	has := TokenizeModelText(label)
-	for _, r := range liteThinkRanks {
-		if has[r.tok] {
-			return r.score
-		}
-	}
-	return 2
+	h := TokenizeModelText(label)
+	return int(AppLiteThinkingScore(h["highest"], h["max"], h["xhigh"], h["high"], h["medium"] || h["med"], h["low"]))
 }
 
 // HasExplicitXAIMarker reports whether normalized model text explicitly references xAI or Grok.

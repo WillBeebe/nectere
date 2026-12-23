@@ -1,0 +1,1471 @@
+fari 5
+
+export application cogitamus_routing
+
+profile
+    name "cogitamus_routing_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 262144
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record CostSignals
+    has_concurrency: Bool
+    has_security: Bool
+    has_recon: Bool
+end
+
+export record ArbiterSafeOut
+    directive: Int64
+    cap_rank: Int64
+end
+
+export record ContextAdmissionSafeOut
+    action: Int64
+    size_class: Int64
+    split_prob: Float64
+end
+
+export record ContextValueSafeOut
+    r1: Float64
+    r4: Float64
+    r16: Float64
+    miss: Float64
+    restore_class: Int64
+end
+
+export record ContextTaperSafeOut
+    action: Int64
+    urgency: Int64
+end
+
+export record ContextRestoreSafeOut
+    action: Int64
+    rank: Int64
+    widen_prob: Float64
+end
+
+export record ContextAffinitySafeOut
+    affinity_choice: Int64
+    savings_bin: Int64
+    risk_prob: Float64
+end
+
+export record ContextArbiterV2SafeOut
+    directive: Int64
+    cap_rank: Int64
+    effort: Int64
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a < b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a > b then a else b end
+end
+
+pure fn max_f64(a: Float64, b: Float64) -> Float64
+    if a > b then a else b end
+end
+
+pure fn u16_at(xs: Seq<UInt16, 0, 20>, idx: Int64) -> Int64
+    (xs.get(idx as UInt64).unwrap_or(0u16)) as Int64
+end
+
+pure fn push_f64(xs: Seq<Float64, 0, 48>, v: Float64) -> Seq<Float64, 0, 48>
+    let r: Result<Seq<Float64, 0, 48>, Unit> = xs.append(v)
+    match r
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn bit_f64(mask: Int64, shift: Int64) -> Float64
+    (((mask >> shift) & 1i64) as Float64)
+end
+
+pure fn bool_bit(b: Bool, bit: UInt16) -> UInt16
+    if b then bit else 0u16 end
+end
+
+pure fn one_hot_at(idx: Int64, target: Int64) -> Float64
+    if idx == target then 1.0 else 0.0 end
+end
+
+pure fn floor_pos_i64(x: Float64) -> Int64
+    let r: Int64 = x as Int64
+    if (r as Float64) > x then
+        return r - 1i64
+    end
+    r
+end
+
+export pure fn prob_to_q16(p: Float64) -> UInt16
+    if is_nan(p) || p <= 0.0 then
+        return 0u16
+    end
+    if is_inf(p) || p >= 1.0 then
+        return 65535u16
+    end
+    let scaled: Float64 = p * 65535.0 + 0.5
+    if scaled <= 0.0 then
+        return 0u16
+    end
+    if scaled >= 65535.0 then
+        return 65535u16
+    end
+    floor_pos_i64(scaled) as UInt16
+end
+
+export pure fn bin_budget_remaining(configured: Bool, rem_pct: Float64, tight_pct: Int64, critical_pct: Int64) -> Int64
+    if !configured then
+        return 0i64
+    end
+    let tp: Int64 = if tight_pct <= 0i64 then 30i64 else tight_pct end
+    let cp: Int64 = if critical_pct <= 0i64 || critical_pct >= tp then min_i64(10i64, max_i64(1i64, tp - 1i64)) else critical_pct end
+    if rem_pct <= 0.0 then
+        return 5i64
+    end
+    if rem_pct < (cp as Float64) then
+        return 4i64
+    end
+    if rem_pct < (tp as Float64) then
+        return 3i64
+    end
+    if rem_pct >= 60.0 then
+        return 1i64
+    end
+    2i64
+end
+
+export pure fn bin_quota_pressure(configured: Bool, rem_pct: Float64, recent_429s: Int64, congested: Bool, tight_pct: Int64, critical_pct: Int64) -> Int64
+    let tp: Int64 = if tight_pct <= 0i64 then 25i64 else tight_pct end
+    let cp: Int64 = if critical_pct <= 0i64 || critical_pct >= tp then min_i64(8i64, max_i64(1i64, tp - 1i64)) else critical_pct end
+    let soft_pct: Int64 = min_i64(50i64, tp * 2i64)
+    if recent_429s >= 2i64 || (configured && rem_pct <= (cp as Float64)) || (recent_429s >= 1i64 && configured && rem_pct <= (tp as Float64)) then
+        return 3i64
+    end
+    if congested || recent_429s >= 1i64 || (configured && rem_pct <= (tp as Float64)) then
+        return 2i64
+    end
+    if configured && rem_pct <= (soft_pct as Float64) then
+        return 1i64
+    end
+    0i64
+end
+
+export pure fn bin_kv_economics(has_down: Bool, cache_cold: Bool, cache_preserved: Bool, bust_usd: Float64, savings_usd: Float64, margin: Float64) -> Int64
+    if !has_down then
+        return 0i64
+    end
+    let m: Float64 = if margin <= 0.0 then 1.1 else margin end
+    if cache_cold || cache_preserved || bust_usd <= 0.0 then
+        if savings_usd <= 0.0 then
+            return 0i64
+        end
+        if savings_usd >= 0.03 then
+            return 4i64
+        end
+        return 3i64
+    end
+    let req: Float64 = bust_usd * m
+    if savings_usd <= req then
+        return 1i64
+    end
+    let ratio: Float64 = savings_usd / bust_usd
+    if ratio > 2.5 then
+        return 4i64
+    end
+    if ratio > 1.25 then
+        return 3i64
+    end
+    2i64
+end
+
+export pure fn bin_confidence(conf: Float64) -> Int64
+    if conf < 0.35 then
+        return 0i64
+    end
+    if conf < 0.50 then
+        return 1i64
+    end
+    if conf < 0.60 then
+        return 2i64
+    end
+    if conf < 0.68 then
+        return 3i64
+    end
+    if conf < 0.75 then
+        return 4i64
+    end
+    if conf < 0.85 then
+        return 5i64
+    end
+    if conf < 0.93 then
+        return 6i64
+    end
+    7i64
+end
+
+export pure fn bin_nb_conf(conf: Float64, hits: Int64) -> UInt16
+    if hits < 2i64 then
+        return 0u16
+    end
+    if conf < 0.45 then
+        return 1u16
+    end
+    if conf < 0.55 then
+        return 2u16
+    end
+    if conf < 0.65 then
+        return 3u16
+    end
+    if conf < 0.75 then
+        return 4u16
+    end
+    if conf < 0.85 then
+        return 5u16
+    end
+    if conf < 0.93 then
+        return 6u16
+    end
+    7u16
+end
+
+export pure fn arbiter_directive_name(d: Int64) -> Utf8<0, 32>
+    match d
+        1i64 -> "conserve"
+        2i64 -> "hold_kv"
+        3i64 -> "rescue_escalate"
+        _ -> "accept"
+    end
+end
+
+export pure fn cost_v2_tier_name(t: Int64) -> Utf8<0, 16>
+    match t
+        0i64 -> "trivial"
+        1i64 -> "standard"
+        2i64 -> "complex"
+        3i64 -> "critical"
+        _ -> "standard"
+    end
+end
+
+export pure fn taper_v2_action_name(a: Int64) -> Utf8<0, 32>
+    match a
+        1i64 -> "taper_thinking"
+        2i64 -> "taper_model"
+        3i64 -> "escalate"
+        _ -> "keep"
+    end
+end
+
+export pure fn start_v2_profile_name(p: Int64) -> Utf8<0, 32>
+    match p
+        0i64 -> "lite_mechanical"
+        1i64 -> "fast_standard"
+        2i64 -> "reasoning_high"
+        3i64 -> "frontier_heavy"
+        _ -> "fast_standard"
+    end
+end
+
+export pure fn context_admission_action_name(a: Int64) -> Utf8<0, 32>
+    match a
+        1i64 -> "excerpt"
+        2i64 -> "dedupe_ref"
+        3i64 -> "block_split"
+        _ -> "full"
+    end
+end
+
+export pure fn context_taper_action_name(a: Int64) -> Utf8<0, 32>
+    match a
+        1i64 -> "defer"
+        2i64 -> "prune"
+        3i64 -> "compact"
+        4i64 -> "rotate"
+        _ -> "keep"
+    end
+end
+
+export pure fn context_restore_action_name(a: Int64) -> Utf8<0, 32>
+    match a
+        1i64 -> "advised"
+        2i64 -> "immediate"
+        3i64 -> "widen_and_pin"
+        _ -> "abstain"
+    end
+end
+
+export pure fn context_affinity_choice_name(c: Int64) -> Utf8<0, 32>
+    match c
+        1i64 -> "reuse_direct"
+        2i64 -> "reuse_projected"
+        3i64 -> "abstain_fairness"
+        _ -> "fresh_dispatch"
+    end
+end
+
+export pure fn context_arbiter_v2_directive_name(d: Int64) -> Utf8<0, 32>
+    match d
+        1i64 -> "admit_only"
+        2i64 -> "context_step"
+        3i64 -> "model_step"
+        4i64 -> "joint_transition"
+        5i64 -> "restore"
+        6i64 -> "rescue_escalate"
+        _ -> "hold"
+    end
+end
+
+export pure fn validate_arbiter_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 9i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 2i64 || u16_at(t, 1i64) > 3i64 || u16_at(t, 2i64) > 7i64 || u16_at(t, 3i64) > 5i64 || u16_at(t, 4i64) > 3i64 || u16_at(t, 5i64) > 4i64 || u16_at(t, 6i64) > 3i64 || u16_at(t, 7i64) > 3i64 || u16_at(t, 8i64) > 3i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn arbiter_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64, t7: Int64, t8: Int64) -> Float64
+    if i < 3i64 then
+        return one_hot_at(i, t0)
+    end
+    if i < 7i64 then
+        return one_hot_at(i, 3i64 + t1)
+    end
+    if i == 7i64 then
+        return (t2 as Float64) / 7.0
+    end
+    if i < 14i64 then
+        return one_hot_at(i, 8i64 + t3)
+    end
+    if i < 18i64 then
+        return one_hot_at(i, 14i64 + t4)
+    end
+    if i < 23i64 then
+        return one_hot_at(i, 18i64 + t5)
+    end
+    if i < 27i64 then
+        return one_hot_at(i, 23i64 + t6)
+    end
+    if i < 31i64 then
+        return one_hot_at(i, 27i64 + t7)
+    end
+    one_hot_at(i, 31i64 + t8)
+end
+
+export pure fn encode_arbiter_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let t7: Int64 = u16_at(t, 7i64)
+    let t8: Int64 = u16_at(t, 8i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 36 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 35i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, arbiter_feat(i, t0, t1, t2, t3, t4, t5, t6, t7, t8)))
+    end
+end
+
+export pure fn apply_arbiter_safety(stage: Int64, proposal: Int64, distress: Int64, stakes: Int64, dir: Int64, cap_idx: Int64) -> ArbiterSafeOut
+    let cap_rank: Int64 = if stakes == 3i64 || distress >= 2i64 then 4i64 else cap_idx + 1i64 end
+    let safe_dir: Int64 = if stage == 2i64 && proposal == 3i64 && dir == 2i64 then 0i64 else dir end
+    ArbiterSafeOut { directive: safe_dir, cap_rank: cap_rank }
+end
+
+export pure fn pack_arbiter_query(op: UInt16, stage: Int64, proposal: Int64, conf_bin: Int64, budget_bin: Int64, quota_bin: Int64, kv_econ_bin: Int64, distress_bin: Int64, stakes_bin: Int64, fari_hint: Int64) -> Option<Seq<UInt16, 0, 20>>
+    if stage < 0i64 || stage > 2i64 || proposal < 0i64 || proposal > 3i64 || conf_bin < 0i64 || conf_bin > 7i64 || budget_bin < 0i64 || budget_bin > 5i64 || quota_bin < 0i64 || quota_bin > 3i64 || kv_econ_bin < 0i64 || kv_econ_bin > 4i64 || distress_bin < 0i64 || distress_bin > 3i64 || stakes_bin < 0i64 || stakes_bin > 3i64 || fari_hint < 0i64 || fari_hint > 3i64 then
+        return None
+    end
+    let q: Seq<UInt16, 0, 20> = [
+        op,
+        stage as UInt16,
+        proposal as UInt16,
+        conf_bin as UInt16,
+        budget_bin as UInt16,
+        quota_bin as UInt16,
+        kv_econ_bin as UInt16,
+        distress_bin as UInt16,
+        stakes_bin as UInt16,
+        fari_hint as UInt16
+    ]
+    Some(q)
+end
+
+export pure fn validate_arbiter_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 4i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 3i64 && u16_at(reply, 2i64) >= 1i64 && u16_at(reply, 2i64) <= 4i64
+end
+
+export pure fn detect_cost_signals(low: Utf8<0, 16384>) -> CostSignals
+    let conc: Bool = low.contains("race") || low.contains("deadlock") || low.contains("livelock") || low.contains("concurrent") || low.contains("concurrency") || low.contains("lock") || low.contains("mutex") || low.contains("atomic") || low.contains("distributed") || low.contains("replication") || low.contains("partition") || low.contains("raft") || low.contains("consensus") || low.contains("backpressure") || low.contains("goroutine")
+    let sec: Bool = low.contains("cryptograph") || low.contains("signature") || low.contains("authentication") || low.contains("authorization") || low.contains("rbac") || low.contains("tenant isolation") || low.contains("key custody") || low.contains("key rotation") || low.contains("privilege") || low.contains("seccomp") || low.contains("sandbox") || low.contains("vulnerability") || low.contains("tamper") || low.contains("hmac") || low.contains("ed25519") || low.contains("tls") || low.contains("injection") || low.contains("traversal") || low.contains("access control") || low.contains("security boundary")
+    let recon: Bool = low.contains("list files") || low.contains("print version") || low.contains("check version") || low.contains("fix typo") || low.contains("spelling typo") || low.contains("rename local") || low.contains("count matching") || low.contains("locate config") || low.contains("find function") || low.contains("read readme") || low.contains("sort import") || low.contains("unused import")
+    CostSignals {
+        has_concurrency: conc,
+        has_security: sec,
+        has_recon: recon
+    }
+end
+
+pure fn cost_hits_bin(nb_hits: Int64) -> UInt16
+    if nb_hits < 2i64 then
+        return 0u16
+    end
+    if nb_hits == 2i64 then
+        return 1u16
+    end
+    if nb_hits <= 4i64 then
+        return 2u16
+    end
+    3u16
+end
+
+pure fn cost_len_bin(trimmed_len: Int64) -> UInt16
+    if trimmed_len < 40i64 then
+        return 0u16
+    end
+    if trimmed_len < 160i64 then
+        return 1u16
+    end
+    if trimmed_len < 450i64 then
+        return 2u16
+    end
+    3u16
+end
+
+export pure fn build_cost_v2_tokens(nb_best: Int64, nb_conf: Float64, nb_hits: Int64, nb_runner: Int64, read_only: Bool, owned_count: Int64, has_dir_glob: Bool, deps_count: Int64, has_conc: Bool, has_sec: Bool, has_recon: Bool, low_text: Utf8<0, 16384>, trimmed_len: Int64) -> Option<Seq<UInt16, 0, 20>>
+    let nb_hits_bin: UInt16 = cost_hits_bin(nb_hits)
+    let owned_raw: Int64 = min_i64(4i64, max_i64(0i64, owned_count))
+    let owned_bin: UInt16 = if has_dir_glob then 4u16 else owned_raw as UInt16 end
+    let deps_bin: UInt16 = min_i64(3i64, max_i64(0i64, deps_count)) as UInt16
+    let auto_sig: CostSignals = detect_cost_signals(low_text)
+    let sig_conc: Bool = has_conc || auto_sig.has_concurrency
+    let sig_sec: Bool = has_sec || auto_sig.has_security
+    let sig_recon: Bool = has_recon || auto_sig.has_recon
+    let sig_mask: UInt16 = bool_bit(sig_conc, 1u16) | bool_bit(sig_sec, 2u16) | bool_bit(sig_recon, 4u16)
+    let strong_struct: Bool = sig_sec || (!read_only && owned_bin >= 3u16 && sig_conc) || (!read_only && owned_bin >= 4u16 && deps_bin >= 2u16)
+    if nb_hits_bin == 0u16 && !strong_struct then
+        return None
+    end
+    let ro: UInt16 = if read_only then 1u16 else 0u16 end
+    let out: Seq<UInt16, 0, 20> = [
+        nb_best as UInt16,
+        bin_nb_conf(nb_conf, nb_hits),
+        nb_hits_bin,
+        nb_runner as UInt16,
+        ro,
+        owned_bin,
+        deps_bin,
+        sig_mask,
+        cost_len_bin(trimmed_len)
+    ]
+    Some(out)
+end
+
+export pure fn validate_cost_v2_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 9i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 3i64 || u16_at(t, 1i64) > 7i64 || u16_at(t, 2i64) > 3i64 || u16_at(t, 3i64) > 3i64 || u16_at(t, 4i64) > 1i64 || u16_at(t, 5i64) > 4i64 || u16_at(t, 6i64) > 3i64 || u16_at(t, 7i64) > 7i64 || u16_at(t, 8i64) > 3i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn cost_v2_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64, t7: Int64, t8: Int64) -> Float64
+    if i < 4i64 then
+        return one_hot_at(i, t0)
+    end
+    if i < 12i64 then
+        return one_hot_at(i, 4i64 + t1)
+    end
+    if i == 12i64 then
+        return (t2 as Float64) / 3.0
+    end
+    if i < 17i64 then
+        return one_hot_at(i, 13i64 + t3)
+    end
+    if i == 17i64 then
+        return t4 as Float64
+    end
+    if i == 18i64 then
+        return (t5 as Float64) / 4.0
+    end
+    if i == 19i64 then
+        return (t6 as Float64) / 3.0
+    end
+    if i < 23i64 then
+        return bit_f64(t7, i - 20i64)
+    end
+    if i == 23i64 then
+        return (t8 as Float64) / 3.0
+    end
+    if t5 >= 3i64 then 1.0 else 0.0 end
+end
+
+export pure fn encode_cost_v2_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let t7: Int64 = u16_at(t, 7i64)
+    let t8: Int64 = u16_at(t, 8i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 26 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 25i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, cost_v2_feat(i, t0, t1, t2, t3, t4, t5, t6, t7, t8)))
+    end
+end
+
+export pure fn validate_cost_v2_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 5i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 3i64 && u16_at(reply, 4i64) <= 4i64
+end
+
+export pure fn validate_taper_v2_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 15i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 1i64 || u16_at(t, 1i64) > 4i64 || u16_at(t, 2i64) > 3i64 || u16_at(t, 3i64) > 3i64 || u16_at(t, 4i64) > 3i64 || u16_at(t, 5i64) > 2i64 || u16_at(t, 6i64) > 4i64 || u16_at(t, 7i64) > 2i64 || u16_at(t, 8i64) > 3i64 || u16_at(t, 9i64) > 3i64 || u16_at(t, 10i64) > 5i64 || u16_at(t, 11i64) > 3i64 || u16_at(t, 12i64) < 1i64 || u16_at(t, 12i64) > 4i64 || u16_at(t, 13i64) > 4i64 || u16_at(t, 14i64) > 31i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn taper_v2_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64, t7: Int64, t8: Int64, t9: Int64, t10: Int64, t11: Int64, t12: Int64, t13: Int64, t14: Int64) -> Float64
+    if i == 0i64 then
+        return t0 as Float64
+    end
+    if i == 1i64 then
+        return (t1 as Float64) / 4.0
+    end
+    if i < 6i64 then
+        return one_hot_at(i, 2i64 + t2)
+    end
+    if i == 6i64 then
+        return bit_f64(t3, 0i64)
+    end
+    if i == 7i64 then
+        return bit_f64(t3, 1i64)
+    end
+    if i == 8i64 then
+        return (t4 as Float64) / 3.0
+    end
+    if i < 12i64 then
+        return one_hot_at(i, 9i64 + t5)
+    end
+    if i < 17i64 then
+        return one_hot_at(i, 12i64 + t6)
+    end
+    if i == 17i64 then
+        return (t7 as Float64) / 2.0
+    end
+    if i == 18i64 then
+        return (t8 as Float64) / 3.0
+    end
+    if i == 19i64 then
+        return (t9 as Float64) / 3.0
+    end
+    if i < 26i64 then
+        return one_hot_at(i, 20i64 + t10)
+    end
+    if i == 26i64 then
+        return (t11 as Float64) / 3.0
+    end
+    if i == 27i64 then
+        return ((t12 - 1i64) as Float64) / 3.0
+    end
+    if i == 28i64 then
+        return ((t13 as Float64) - 2.0) / 2.0
+    end
+    bit_f64(t14, i - 29i64)
+end
+
+export pure fn encode_taper_v2_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let t7: Int64 = u16_at(t, 7i64)
+    let t8: Int64 = u16_at(t, 8i64)
+    let t9: Int64 = u16_at(t, 9i64)
+    let t10: Int64 = u16_at(t, 10i64)
+    let t11: Int64 = u16_at(t, 11i64)
+    let t12: Int64 = u16_at(t, 12i64)
+    let t13: Int64 = u16_at(t, 13i64)
+    let t14: Int64 = u16_at(t, 14i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 35 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 34i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, taper_v2_feat(i, t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10, t11, t12, t13, t14)))
+    end
+end
+
+export pure fn apply_taper_v2_safety(flags: Int64, act: Int64) -> Int64
+    if (act == 1i64 && (flags & 1i64) == 0i64) || (act == 2i64 && (flags & 2i64) == 0i64) || (act == 3i64 && (flags & 4i64) == 0i64) then
+        return 0i64
+    end
+    act
+end
+
+export pure fn pack_taper_v2_query(op: UInt16, cat: Int64, prog: Int64, err_bin: Int64, gen_rework: Bool, graph_rework: Bool, ctx_bin: Int64, cache_state: Int64, kv_econ: Int64, rem_calls: Int64, prior_sw: Int64, think_burn: Int64, budget: Int64, quota: Int64, cost_rank: Int64, prior: Int64, can_think: Bool, can_model: Bool, can_esc: Bool, read_only: Bool, start_exp: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if cat < 0i64 || cat > 1i64 || prog < 0i64 || prog > 4i64 || err_bin < 0i64 || err_bin > 3i64 || ctx_bin < 0i64 || ctx_bin > 3i64 || cache_state < 0i64 || cache_state > 2i64 || kv_econ < 0i64 || kv_econ > 4i64 || rem_calls < 0i64 || rem_calls > 2i64 || prior_sw < 0i64 || think_burn < 0i64 || think_burn > 3i64 || budget < 0i64 || budget > 5i64 || quota < 0i64 || quota > 3i64 || cost_rank < 1i64 || cost_rank > 4i64 || prior < -2i64 || prior > 2i64 then
+        return None
+    end
+    let rework_mask: UInt16 = bool_bit(gen_rework, 1u16) | bool_bit(graph_rework, 2u16)
+    let flags: UInt16 = bool_bit(can_think, 1u16) | bool_bit(can_model, 2u16) | bool_bit(can_esc, 4u16) | bool_bit(read_only, 8u16) | bool_bit(start_exp, 16u16)
+    let q: Seq<UInt16, 0, 20> = [
+        op,
+        cat as UInt16,
+        prog as UInt16,
+        err_bin as UInt16,
+        rework_mask,
+        ctx_bin as UInt16,
+        cache_state as UInt16,
+        kv_econ as UInt16,
+        rem_calls as UInt16,
+        min_i64(3i64, prior_sw) as UInt16,
+        think_burn as UInt16,
+        budget as UInt16,
+        quota as UInt16,
+        cost_rank as UInt16,
+        (prior + 2i64) as UInt16,
+        flags
+    ]
+    Some(q)
+end
+
+export pure fn validate_taper_v2_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 6i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 3i64 && u16_at(reply, 4i64) <= 4i64
+end
+
+export pure fn validate_start_v2_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 11i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 4i64 || u16_at(t, 1i64) > 4i64 || u16_at(t, 2i64) > 4i64 || u16_at(t, 3i64) > 4i64 || u16_at(t, 4i64) > 4i64 || u16_at(t, 5i64) > 1i64 || u16_at(t, 6i64) > 1i64 || u16_at(t, 7i64) > 1i64 || u16_at(t, 8i64) > 3i64 || u16_at(t, 9i64) > 5i64 || u16_at(t, 10i64) > 3i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn start_v2_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64, t7: Int64, t8: Int64, t9: Int64, t10: Int64) -> Float64
+    if i < 5i64 then
+        return one_hot_at(i, t0)
+    end
+    if i == 5i64 then
+        return ((t1 as Float64) - 2.0) / 2.0
+    end
+    if i == 6i64 then
+        return (t2 as Float64) / 4.0
+    end
+    if i == 7i64 then
+        return (t3 as Float64) / 4.0
+    end
+    if i == 8i64 then
+        return (t4 as Float64) / 4.0
+    end
+    if i == 9i64 then
+        return t5 as Float64
+    end
+    if i == 10i64 then
+        return t6 as Float64
+    end
+    if i == 11i64 then
+        return t7 as Float64
+    end
+    if i == 12i64 then
+        return (t8 as Float64) / 3.0
+    end
+    if i < 19i64 then
+        return one_hot_at(i, 13i64 + t9)
+    end
+    if i < 23i64 then
+        return one_hot_at(i, 19i64 + t10)
+    end
+    if i == 23i64 then
+        return if t1 == 4i64 then 1.0 else 0.0 end
+    end
+    if i == 24i64 then
+        return if t0 == 4i64 then 1.0 else 0.0 end
+    end
+    if t9 >= 3i64 || t10 >= 2i64 then 1.0 else 0.0 end
+end
+
+export pure fn encode_start_v2_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let t7: Int64 = u16_at(t, 7i64)
+    let t8: Int64 = u16_at(t, 8i64)
+    let t9: Int64 = u16_at(t, 9i64)
+    let t10: Int64 = u16_at(t, 10i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 27 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 26i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, start_v2_feat(i, t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10)))
+    end
+end
+
+export pure fn apply_start_v2_safety(rank: Int64, rework: Int64, prof: Int64) -> Int64
+    let p1: Int64 = if rework == 1i64 && prof < 2i64 then 2i64 else prof end
+    if rank == 4i64 && p1 < 3i64 then 3i64 else p1 end
+end
+
+export pure fn pack_start_v2_query(op: UInt16, rank: Int64, prior: Int64, owned: Int64, up: Int64, down: Int64, dag_depth: Int64, budget: Int64, quota: Int64, read_only: Bool, rework: Bool, crit_path: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if rank < 0i64 || rank > 4i64 || prior < -2i64 || prior > 2i64 || owned < 0i64 || up < 0i64 || down < 0i64 || dag_depth < 0i64 || dag_depth > 3i64 || budget < 0i64 || budget > 5i64 || quota < 0i64 || quota > 3i64 then
+        return None
+    end
+    let q: Seq<UInt16, 0, 20> = [
+        op,
+        rank as UInt16,
+        (prior + 2i64) as UInt16,
+        min_i64(4i64, owned) as UInt16,
+        min_i64(4i64, up) as UInt16,
+        min_i64(4i64, down) as UInt16,
+        bool_bit(read_only, 1u16),
+        bool_bit(rework, 1u16),
+        bool_bit(crit_path, 1u16),
+        dag_depth as UInt16,
+        budget as UInt16,
+        quota as UInt16
+    ]
+    Some(q)
+end
+
+export pure fn validate_start_v2_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 5i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 3i64 && u16_at(reply, 4i64) <= 4i64
+end
+
+export pure fn validate_start_v1_tokens(t: Seq<UInt16, 0, 20>) -> Bool
+    (t.len() as Int64) == 7i64 && u16_at(t, 0i64) <= 4i64 && u16_at(t, 1i64) <= 4i64 && u16_at(t, 2i64) <= 4i64 && u16_at(t, 3i64) <= 4i64 && u16_at(t, 4i64) <= 4i64 && u16_at(t, 5i64) <= 1i64 && u16_at(t, 6i64) <= 1i64
+end
+
+pure fn start_v1_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64) -> Float64
+    if i < 5i64 then
+        return one_hot_at(i, t0)
+    end
+    if i == 5i64 then
+        return ((t1 as Float64) - 2.0) / 2.0
+    end
+    if i == 6i64 then
+        return (t2 as Float64) / 4.0
+    end
+    if i == 7i64 then
+        return (t3 as Float64) / 4.0
+    end
+    if i == 8i64 then
+        return (t4 as Float64) / 4.0
+    end
+    if i == 9i64 then
+        return t5 as Float64
+    end
+    t6 as Float64
+end
+
+export pure fn encode_start_v1_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 12 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 11i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, start_v1_feat(i, t0, t1, t2, t3, t4, t5, t6)))
+    end
+end
+
+export pure fn pack_start_v1_query(op: UInt16, rank: Int64, prior: Int64, owned: Int64, up: Int64, down: Int64, read_only: Bool, rework: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if rank < 0i64 || rank > 4i64 || prior < -2i64 || prior > 2i64 || owned < 0i64 || up < 0i64 || down < 0i64 then
+        return None
+    end
+    let q: Seq<UInt16, 0, 20> = [
+        op,
+        rank as UInt16,
+        (prior + 2i64) as UInt16,
+        min_i64(4i64, owned) as UInt16,
+        min_i64(4i64, up) as UInt16,
+        min_i64(4i64, down) as UInt16,
+        bool_bit(read_only, 1u16),
+        bool_bit(rework, 1u16)
+    ]
+    Some(q)
+end
+
+export pure fn validate_context_admission_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 6i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 5i64 || u16_at(t, 1i64) > 3i64 || u16_at(t, 2i64) > 3i64 || u16_at(t, 3i64) > 5i64 || u16_at(t, 4i64) > 15i64 || u16_at(t, 5i64) > 7i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn context_admission_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64) -> Float64
+    if i < 6i64 then
+        return one_hot_at(i, t0)
+    end
+    if i < 10i64 then
+        return one_hot_at(i, 6i64 + t1)
+    end
+    if i < 14i64 then
+        return one_hot_at(i, 10i64 + t2)
+    end
+    if i < 20i64 then
+        return one_hot_at(i, 14i64 + t3)
+    end
+    if i < 24i64 then
+        return bit_f64(t4, i - 20i64)
+    end
+    if i < 27i64 then
+        return bit_f64(t5, i - 24i64)
+    end
+    if i == 27i64 then
+        return (t1 as Float64) / 3.0
+    end
+    (t2 as Float64) / 3.0
+end
+
+export pure fn encode_context_admission_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 30 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 29i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, context_admission_feat(i, t0, t1, t2, t3, t4, t5)))
+    end
+end
+
+export pure fn apply_context_admission_safety(kind: Int64, size_bin: Int64, flags_a: Int64, flags_b: Int64, act: Int64, size_cls: Int64, split_prob: Float64) -> ContextAdmissionSafeOut
+    let valid_ref: Bool = (flags_a & 1i64) != 0i64
+    let exact_req: Bool = (flags_a & 2i64) != 0i64
+    let partial_or_mal: Bool = (flags_a & 4i64) != 0i64
+    let urgent_oblig: Bool = (flags_a & 8i64) != 0i64
+    let dup_ver: Bool = (flags_b & 1i64) != 0i64
+    let hard_limit: Bool = (flags_b & 2i64) != 0i64
+    let allowlisted: Bool = (flags_b & 4i64) != 0i64
+    let must_retain: Bool = kind == 0i64 || !allowlisted || !valid_ref || exact_req || partial_or_mal || urgent_oblig
+    if must_retain then
+        if hard_limit then
+            return ContextAdmissionSafeOut { action: 3i64, size_class: size_bin, split_prob: 1.0 }
+        end
+        return ContextAdmissionSafeOut { action: 0i64, size_class: size_bin, split_prob: 0.0 }
+    end
+    let a1: Int64 = if act == 3i64 && !hard_limit then 1i64 else act end
+    let a2: Int64 = if a1 == 2i64 && !dup_ver && kind != 3i64 then 1i64 else a1 end
+    let sc: Int64 = if a2 == 0i64 then size_bin else size_cls end
+    ContextAdmissionSafeOut { action: a2, size_class: sc, split_prob: split_prob }
+end
+
+export pure fn pack_context_admission_query(op: UInt16, kind: Int64, size_bin: Int64, press_bin: Int64, budget_bin: Int64, valid_ref: Bool, exact_req: Bool, partial_or_mal: Bool, urgent_oblig: Bool, dup_ver: Bool, hard_limit: Bool, allowlisted: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if kind < 0i64 || kind > 5i64 || size_bin < 0i64 || size_bin > 3i64 || press_bin < 0i64 || press_bin > 3i64 || budget_bin < 0i64 || budget_bin > 5i64 then
+        return None
+    end
+    let fa: UInt16 = bool_bit(valid_ref, 1u16) | bool_bit(exact_req, 2u16) | bool_bit(partial_or_mal, 4u16) | bool_bit(urgent_oblig, 8u16)
+    let fb: UInt16 = bool_bit(dup_ver, 1u16) | bool_bit(hard_limit, 2u16) | bool_bit(allowlisted, 4u16)
+    let q: Seq<UInt16, 0, 20> = [op, kind as UInt16, size_bin as UInt16, press_bin as UInt16, budget_bin as UInt16, fa, fb]
+    Some(q)
+end
+
+export pure fn validate_context_admission_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 5i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 3i64 && u16_at(reply, 3i64) <= 3i64
+end
+
+export pure fn validate_context_value_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 11i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 4i64 || u16_at(t, 1i64) > 5i64 || u16_at(t, 2i64) > 3i64 || u16_at(t, 3i64) > 3i64 || u16_at(t, 4i64) > 3i64 || u16_at(t, 5i64) > 3i64 || u16_at(t, 6i64) > 3i64 || u16_at(t, 7i64) > 3i64 || u16_at(t, 8i64) > 2i64 || u16_at(t, 9i64) > 3i64 || u16_at(t, 10i64) > 7i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn context_value_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64, t7: Int64, t8: Int64, t9: Int64, t10: Int64) -> Float64
+    if i < 5i64 then
+        return one_hot_at(i, t0)
+    end
+    if i < 11i64 then
+        return one_hot_at(i, 5i64 + t1)
+    end
+    if i < 15i64 then
+        return one_hot_at(i, 11i64 + t2)
+    end
+    if i < 19i64 then
+        return one_hot_at(i, 15i64 + t3)
+    end
+    if i < 23i64 then
+        return one_hot_at(i, 19i64 + t4)
+    end
+    if i < 27i64 then
+        return one_hot_at(i, 23i64 + t5)
+    end
+    if i < 31i64 then
+        return one_hot_at(i, 27i64 + t6)
+    end
+    if i < 35i64 then
+        return one_hot_at(i, 31i64 + t7)
+    end
+    if i < 38i64 then
+        return one_hot_at(i, 35i64 + t8)
+    end
+    if i < 42i64 then
+        return one_hot_at(i, 38i64 + t9)
+    end
+    bit_f64(t10, i - 42i64)
+end
+
+export pure fn encode_context_value_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let t7: Int64 = u16_at(t, 7i64)
+    let t8: Int64 = u16_at(t, 8i64)
+    let t9: Int64 = u16_at(t, 9i64)
+    let t10: Int64 = u16_at(t, 10i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 46 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 45i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, context_value_feat(i, t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10)))
+    end
+end
+
+export pure fn apply_context_value_safety(tier: Int64, live_cons: Int64, flags: Int64, r1: Float64, r4: Float64, r16: Float64, miss: Float64, r_cls: Int64) -> ContextValueSafeOut
+    let r4_m: Float64 = max_f64(r4, r1)
+    let r16_m0: Float64 = max_f64(r16, r4_m)
+    let recoverable: Bool = (flags & 1i64) != 0i64
+    let pinned: Bool = (flags & 4i64) != 0i64
+    let cls1: Int64 = if !recoverable then 3i64 else r_cls end
+    let miss1: Float64 = if !recoverable && live_cons > 0i64 then max_f64(miss, 0.85) else miss end
+    let miss2: Float64 = if pinned || tier == 0i64 then max_f64(miss1, 0.98) else miss1 end
+    let r16_m1: Float64 = if pinned || tier == 0i64 then max_f64(r16_m0, 0.95) else r16_m0 end
+    let miss3: Float64 = if live_cons == 3i64 then max_f64(miss2, 0.75) else miss2 end
+    ContextValueSafeOut {
+        r1: r1,
+        r4: r4_m,
+        r16: r16_m1,
+        miss: miss3,
+        restore_class: cls1
+    }
+end
+
+export pure fn pack_context_value_query(op: UInt16, tier: Int64, kind: Int64, size_bin: Int64, age_bin: Int64, reuse_bin: Int64, live_cons: Int64, dep_dist: Int64, err_bin: Int64, cache_pos: Int64, restore_cost: Int64, recoverable: Bool, superseded: Bool, pinned: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if tier < 0i64 || tier > 4i64 || kind < 0i64 || kind > 5i64 || size_bin < 0i64 || size_bin > 3i64 || age_bin < 0i64 || age_bin > 3i64 || reuse_bin < 0i64 || reuse_bin > 3i64 || live_cons < 0i64 || live_cons > 3i64 || dep_dist < 0i64 || dep_dist > 3i64 || err_bin < 0i64 || err_bin > 3i64 || cache_pos < 0i64 || cache_pos > 2i64 || restore_cost < 0i64 || restore_cost > 3i64 then
+        return None
+    end
+    let flags: UInt16 = bool_bit(recoverable, 1u16) | bool_bit(superseded, 2u16) | bool_bit(pinned, 4u16)
+    let q: Seq<UInt16, 0, 20> = [
+        op,
+        tier as UInt16,
+        kind as UInt16,
+        size_bin as UInt16,
+        age_bin as UInt16,
+        reuse_bin as UInt16,
+        live_cons as UInt16,
+        dep_dist as UInt16,
+        err_bin as UInt16,
+        cache_pos as UInt16,
+        restore_cost as UInt16,
+        flags
+    ]
+    Some(q)
+end
+
+export pure fn validate_context_value_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 7i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 5i64) <= 3i64
+end
+
+export pure fn validate_context_taper_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 11i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 3i64 || u16_at(t, 1i64) > 2i64 || u16_at(t, 2i64) > 4i64 || u16_at(t, 3i64) > 2i64 || u16_at(t, 4i64) > 3i64 || u16_at(t, 5i64) > 3i64 || u16_at(t, 6i64) > 5i64 || u16_at(t, 7i64) > 3i64 || u16_at(t, 8i64) > 3i64 || u16_at(t, 9i64) > 15i64 || u16_at(t, 10i64) > 7i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn context_taper_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64, t7: Int64, t8: Int64, t9: Int64, t10: Int64) -> Float64
+    if i < 4i64 then
+        return one_hot_at(i, t0)
+    end
+    if i < 7i64 then
+        return one_hot_at(i, 4i64 + t1)
+    end
+    if i < 12i64 then
+        return one_hot_at(i, 7i64 + t2)
+    end
+    if i < 15i64 then
+        return one_hot_at(i, 12i64 + t3)
+    end
+    if i < 19i64 then
+        return one_hot_at(i, 15i64 + t4)
+    end
+    if i < 23i64 then
+        return one_hot_at(i, 19i64 + t5)
+    end
+    if i < 29i64 then
+        return one_hot_at(i, 23i64 + t6)
+    end
+    if i < 33i64 then
+        return one_hot_at(i, 29i64 + t7)
+    end
+    if i < 37i64 then
+        return one_hot_at(i, 33i64 + t8)
+    end
+    if i < 41i64 then
+        return bit_f64(t9, i - 37i64)
+    end
+    bit_f64(t10, i - 41i64)
+end
+
+export pure fn encode_context_taper_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let t7: Int64 = u16_at(t, 7i64)
+    let t8: Int64 = u16_at(t, 8i64)
+    let t9: Int64 = u16_at(t, 9i64)
+    let t10: Int64 = u16_at(t, 10i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 45 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 44i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, context_taper_feat(i, t0, t1, t2, t3, t4, t5, t6, t7, t8, t9, t10)))
+    end
+end
+
+export pure fn apply_context_taper_safety(err_bin: Int64, state_flags: Int64, cap_flags: Int64, act: Int64, urg: Int64) -> ContextTaperSafeOut
+    let clean_b: Bool = (state_flags & 1i64) != 0i64
+    let recov: Bool = (state_flags & 2i64) != 0i64
+    let cov_gap: Bool = (state_flags & 4i64) != 0i64
+    let call_met: Bool = (state_flags & 8i64) != 0i64
+    let can_prune: Bool = (cap_flags & 1i64) != 0i64
+    let can_compact: Bool = (cap_flags & 2i64) != 0i64
+    let can_rotate: Bool = (cap_flags & 4i64) != 0i64
+    if cov_gap || !recov || err_bin >= 2i64 then
+        return ContextTaperSafeOut { action: 0i64, urgency: 0i64 }
+    end
+    let a1: Int64 = if !clean_b && (act == 3i64 || act == 4i64) then 1i64 else act end
+    let a2: Int64 = if call_met && a1 == 3i64 then 0i64 else a1 end
+    let a3: Int64 = if (a2 == 2i64 && !can_prune) || (a2 == 3i64 && !can_compact) || (a2 == 4i64 && !can_rotate) then 0i64 else a2 end
+    ContextTaperSafeOut { action: a3, urgency: urg }
+end
+
+export pure fn pack_context_taper_query(op: UInt16, ctx_bin: Int64, cache_state: Int64, kv_econ: Int64, rem_calls: Int64, dormant: Int64, err_bin: Int64, budget: Int64, quota: Int64, stakes: Int64, clean_b: Bool, recov: Bool, cov_gap: Bool, call_met: Bool, can_prune: Bool, can_compact: Bool, can_rotate: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if ctx_bin < 0i64 || ctx_bin > 3i64 || cache_state < 0i64 || cache_state > 2i64 || kv_econ < 0i64 || kv_econ > 4i64 || rem_calls < 0i64 || rem_calls > 2i64 || dormant < 0i64 || dormant > 3i64 || err_bin < 0i64 || err_bin > 3i64 || budget < 0i64 || budget > 5i64 || quota < 0i64 || quota > 3i64 || stakes < 0i64 || stakes > 3i64 then
+        return None
+    end
+    let sf: UInt16 = bool_bit(clean_b, 1u16) | bool_bit(recov, 2u16) | bool_bit(cov_gap, 4u16) | bool_bit(call_met, 8u16)
+    let cf: UInt16 = bool_bit(can_prune, 1u16) | bool_bit(can_compact, 2u16) | bool_bit(can_rotate, 4u16)
+    let q: Seq<UInt16, 0, 20> = [
+        op,
+        ctx_bin as UInt16,
+        cache_state as UInt16,
+        kv_econ as UInt16,
+        rem_calls as UInt16,
+        dormant as UInt16,
+        err_bin as UInt16,
+        budget as UInt16,
+        quota as UInt16,
+        stakes as UInt16,
+        sf,
+        cf
+    ]
+    Some(q)
+end
+
+export pure fn validate_context_taper_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 5i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 4i64 && u16_at(reply, 3i64) <= 3i64
+end
+
+export pure fn validate_context_restore_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 6i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 3i64 || u16_at(t, 1i64) > 3i64 || u16_at(t, 2i64) > 3i64 || u16_at(t, 3i64) > 3i64 || u16_at(t, 4i64) > 15i64 || u16_at(t, 5i64) > 7i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn context_restore_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64) -> Float64
+    if i < 4i64 then
+        return one_hot_at(i, t0)
+    end
+    if i < 8i64 then
+        return one_hot_at(i, 4i64 + t1)
+    end
+    if i < 12i64 then
+        return one_hot_at(i, 8i64 + t2)
+    end
+    if i < 16i64 then
+        return one_hot_at(i, 12i64 + t3)
+    end
+    if i < 20i64 then
+        return bit_f64(t4, i - 16i64)
+    end
+    bit_f64(t5, i - 20i64)
+end
+
+export pure fn encode_context_restore_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 24 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 23i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, context_restore_feat(i, t0, t1, t2, t3, t4, t5)))
+    end
+end
+
+export pure fn apply_context_restore_safety(headroom: Int64, auth_flags: Int64, sig_flags: Int64, act: Int64, rank: Int64, widen_prob: Float64) -> ContextRestoreSafeOut
+    let explicit: Bool = (auth_flags & 1i64) != 0i64
+    let authorized: Bool = (auth_flags & 2i64) != 0i64
+    let version_exact: Bool = (auth_flags & 4i64) != 0i64
+    let expired_or_missing: Bool = (auth_flags & 8i64) != 0i64
+    let in_cooldown: Bool = (sig_flags & 1i64) != 0i64
+    let check_fail: Bool = (sig_flags & 2i64) != 0i64
+    if !authorized || !version_exact || expired_or_missing then
+        return ContextRestoreSafeOut { action: 0i64, rank: 0i64, widen_prob: 0.0 }
+    end
+    if in_cooldown && !explicit then
+        return ContextRestoreSafeOut { action: 0i64, rank: 0i64, widen_prob: widen_prob }
+    end
+    if headroom == 0i64 && !explicit && !check_fail then
+        return ContextRestoreSafeOut { action: 0i64, rank: 0i64, widen_prob: widen_prob }
+    end
+    let r_out: Int64 = if act == 0i64 then 0i64 else rank end
+    ContextRestoreSafeOut { action: act, rank: r_out, widen_prob: widen_prob }
+end
+
+export pure fn pack_context_restore_query(op: UInt16, miss_cnt: Int64, size_bin: Int64, headroom: Int64, trust_cls: Int64, explicit: Bool, authorized: Bool, version_exact: Bool, expired_or_missing: Bool, in_cooldown: Bool, check_fail: Bool, repeated_read: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if miss_cnt < 0i64 || miss_cnt > 3i64 || size_bin < 0i64 || size_bin > 3i64 || headroom < 0i64 || headroom > 3i64 || trust_cls < 0i64 || trust_cls > 3i64 then
+        return None
+    end
+    let af: UInt16 = bool_bit(explicit, 1u16) | bool_bit(authorized, 2u16) | bool_bit(version_exact, 4u16) | bool_bit(expired_or_missing, 8u16)
+    let sf: UInt16 = bool_bit(in_cooldown, 1u16) | bool_bit(check_fail, 2u16) | bool_bit(repeated_read, 4u16)
+    let q: Seq<UInt16, 0, 20> = [op, miss_cnt as UInt16, size_bin as UInt16, headroom as UInt16, trust_cls as UInt16, af, sf]
+    Some(q)
+end
+
+export pure fn validate_context_restore_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 6i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 3i64 && u16_at(reply, 3i64) <= 3i64
+end
+
+export pure fn validate_context_affinity_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 7i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 3i64 || u16_at(t, 1i64) > 3i64 || u16_at(t, 2i64) > 2i64 || u16_at(t, 3i64) > 3i64 || u16_at(t, 4i64) > 3i64 || u16_at(t, 5i64) > 3i64 || u16_at(t, 6i64) > 7i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn context_affinity_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64) -> Float64
+    if i < 4i64 then
+        return one_hot_at(i, t0)
+    end
+    if i < 8i64 then
+        return one_hot_at(i, 4i64 + t1)
+    end
+    if i < 11i64 then
+        return one_hot_at(i, 8i64 + t2)
+    end
+    if i < 15i64 then
+        return one_hot_at(i, 11i64 + t3)
+    end
+    if i < 19i64 then
+        return one_hot_at(i, 15i64 + t4)
+    end
+    if i < 23i64 then
+        return one_hot_at(i, 19i64 + t5)
+    end
+    bit_f64(t6, i - 23i64)
+end
+
+export pure fn encode_context_affinity_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 27 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 26i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, context_affinity_feat(i, t0, t1, t2, t3, t4, t5, t6)))
+    end
+end
+
+export pure fn apply_context_affinity_safety(queue_delay: Int64, flags: Int64, raw_choice: Int64, sav_bin: Int64, risk_prob: Float64) -> ContextAffinitySafeOut
+    let eligible: Bool = (flags & 1i64) != 0i64
+    let has_coverage: Bool = (flags & 2i64) != 0i64
+    let pin_match: Bool = (flags & 4i64) != 0i64
+    if !eligible || !has_coverage || !pin_match then
+        return ContextAffinitySafeOut { affinity_choice: 3i64, savings_bin: 0i64, risk_prob: 1.0 }
+    end
+    if queue_delay == 3i64 && (raw_choice == 1i64 || raw_choice == 2i64) then
+        return ContextAffinitySafeOut { affinity_choice: 0i64, savings_bin: 0i64, risk_prob: risk_prob }
+    end
+    ContextAffinitySafeOut { affinity_choice: raw_choice, savings_bin: sav_bin, risk_prob: risk_prob }
+end
+
+export pure fn pack_context_affinity_query(op: UInt16, overlap: Int64, baggage: Int64, cache_compat: Int64, startup: Int64, queue_delay: Int64, proj_sav: Int64, eligible: Bool, has_coverage: Bool, pin_match: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if overlap < 0i64 || overlap > 3i64 || baggage < 0i64 || baggage > 3i64 || cache_compat < 0i64 || cache_compat > 2i64 || startup < 0i64 || startup > 3i64 || queue_delay < 0i64 || queue_delay > 3i64 || proj_sav < 0i64 || proj_sav > 3i64 then
+        return None
+    end
+    let flags: UInt16 = bool_bit(eligible, 1u16) | bool_bit(has_coverage, 2u16) | bool_bit(pin_match, 4u16)
+    let q: Seq<UInt16, 0, 20> = [
+        op,
+        overlap as UInt16,
+        baggage as UInt16,
+        cache_compat as UInt16,
+        startup as UInt16,
+        queue_delay as UInt16,
+        proj_sav as UInt16,
+        flags
+    ]
+    Some(q)
+end
+
+export pure fn validate_context_affinity_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 6i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 3i64 && u16_at(reply, 3i64) <= 3i64
+end
+
+export pure fn validate_context_arbiter_v2_tokens(t: Seq<UInt16, 0, 20>) -> Int64
+    if (t.len() as Int64) != 10i64 then
+        return 1i64
+    end
+    if u16_at(t, 0i64) > 7i64 || u16_at(t, 1i64) > 3i64 || u16_at(t, 2i64) > 4i64 || u16_at(t, 3i64) > 3i64 || u16_at(t, 4i64) > 4i64 || u16_at(t, 5i64) > 5i64 || u16_at(t, 6i64) > 3i64 || u16_at(t, 7i64) > 3i64 || u16_at(t, 8i64) > 3i64 || u16_at(t, 9i64) > 31i64 then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn context_arbiter_v2_feat(i: Int64, t0: Int64, t1: Int64, t2: Int64, t3: Int64, t4: Int64, t5: Int64, t6: Int64, t7: Int64, t8: Int64, t9: Int64) -> Float64
+    if i < 3i64 then
+        return bit_f64(t0, i)
+    end
+    if i < 7i64 then
+        return one_hot_at(i, 3i64 + t1)
+    end
+    if i < 12i64 then
+        return one_hot_at(i, 7i64 + t2)
+    end
+    if i < 16i64 then
+        return one_hot_at(i, 12i64 + t3)
+    end
+    if i < 21i64 then
+        return one_hot_at(i, 16i64 + t4)
+    end
+    if i < 27i64 then
+        return one_hot_at(i, 21i64 + t5)
+    end
+    if i < 31i64 then
+        return one_hot_at(i, 27i64 + t6)
+    end
+    if i < 35i64 then
+        return one_hot_at(i, 31i64 + t7)
+    end
+    if i < 39i64 then
+        return one_hot_at(i, 35i64 + t8)
+    end
+    bit_f64(t9, i - 39i64)
+end
+
+export pure fn encode_context_arbiter_v2_tokens(t: Seq<UInt16, 0, 20>) -> Seq<Float64, 0, 48>
+    let t0: Int64 = u16_at(t, 0i64)
+    let t1: Int64 = u16_at(t, 1i64)
+    let t2: Int64 = u16_at(t, 2i64)
+    let t3: Int64 = u16_at(t, 3i64)
+    let t4: Int64 = u16_at(t, 4i64)
+    let t5: Int64 = u16_at(t, 5i64)
+    let t6: Int64 = u16_at(t, 6i64)
+    let t7: Int64 = u16_at(t, 7i64)
+    let t8: Int64 = u16_at(t, 8i64)
+    let t9: Int64 = u16_at(t, 9i64)
+    let empty: Seq<Float64, 0, 48> = []
+    repeat max_iters 45 with i: Int64 = 0i64, out: Seq<Float64, 0, 48> = empty
+        if i >= 44i64 then
+            break out
+        end
+        continue(i + 1i64, push_f64(out, context_arbiter_v2_feat(i, t0, t1, t2, t3, t4, t5, t6, t7, t8, t9)))
+    end
+end
+
+pure fn mask_joint_transition(allow_m: Bool, allow_c: Bool, stakes: Int64) -> Int64
+    if !allow_m && !allow_c then
+        return 0i64
+    end
+    if !allow_m || stakes == 3i64 then
+        if allow_c then
+            return 2i64
+        end
+        return 0i64
+    end
+    if !allow_c then
+        return 3i64
+    end
+    4i64
+end
+
+pure fn mask_blocked_ctx_dir(dir: Int64, allow_m: Bool, mod_prop: Int64) -> Int64
+    if dir == 2i64 then
+        return 0i64
+    end
+    if dir == 4i64 then
+        if allow_m && (mod_prop == 1i64 || mod_prop == 2i64) then
+            return 3i64
+        end
+        return 0i64
+    end
+    dir
+end
+
+export pure fn apply_context_arbiter_v2_safety(arm_mask: Int64, ctx_prop: Int64, mod_prop: Int64, distress: Int64, stakes: Int64, flags: Int64, dir: Int64, cap_idx: Int64, eff: Int64) -> ContextArbiterV2SafeOut
+    let allow_m: Bool = (arm_mask & 1i64) != 0i64
+    let allow_c: Bool = (arm_mask & 2i64) != 0i64
+    let allow_a: Bool = (arm_mask & 4i64) != 0i64
+    let restore_urgent: Bool = (flags & 1i64) != 0i64
+    let cov_gap: Bool = (flags & 2i64) != 0i64
+    let clean_b: Bool = (flags & 4i64) != 0i64
+    let call_met: Bool = (flags & 8i64) != 0i64
+    let can_esc: Bool = (flags & 16i64) != 0i64
+    let high_stakes_or_distress: Bool = stakes == 3i64 || distress >= 2i64
+    let cap0: Int64 = if high_stakes_or_distress then 4i64 else cap_idx + 1i64 end
+    let eff0: Int64 = if high_stakes_or_distress && eff < 2i64 then 2i64 else eff end
+    if restore_urgent then
+        let eff_r: Int64 = if eff0 < 2i64 then 2i64 else eff0 end
+        return ContextArbiterV2SafeOut { directive: 5i64, cap_rank: cap0, effort: eff_r }
+    end
+    if distress >= 2i64 && can_esc then
+        return ContextArbiterV2SafeOut { directive: 6i64, cap_rank: 4i64, effort: 3i64 }
+    end
+    if distress >= 2i64 then
+        return ContextArbiterV2SafeOut { directive: 0i64, cap_rank: 4i64, effort: eff0 }
+    end
+    let block_ctx: Bool = cov_gap || (!clean_b && ctx_prop >= 3i64) || (call_met && ctx_prop == 3i64)
+    let d1: Int64 = if block_ctx then mask_blocked_ctx_dir(dir, allow_m, mod_prop) else dir end
+    let d2: Int64 = if d1 == 1i64 && !allow_a then 0i64 else d1 end
+    let d3: Int64 = if d2 == 2i64 && !allow_c then 0i64 else d2 end
+    let d4: Int64 = if d3 == 3i64 && (!allow_m || stakes == 3i64) then 0i64 else d3 end
+    let d5: Int64 = if d4 == 4i64 then mask_joint_transition(allow_m, allow_c, stakes) else d4 end
+    let d6: Int64 = if d5 == 6i64 && !can_esc then 0i64 else d5 end
+    ContextArbiterV2SafeOut { directive: d6, cap_rank: cap0, effort: eff0 }
+end
+
+export pure fn pack_context_arbiter_v2_query(op: UInt16, arm_mask: Int64, adm_prop: Int64, ctx_prop: Int64, mod_prop: Int64, joint_be: Int64, budget: Int64, quota: Int64, distress: Int64, stakes: Int64, restore_urgent: Bool, cov_gap: Bool, clean_b: Bool, call_met: Bool, can_esc: Bool) -> Option<Seq<UInt16, 0, 20>>
+    if arm_mask < 0i64 || arm_mask > 7i64 || adm_prop < 0i64 || adm_prop > 3i64 || ctx_prop < 0i64 || ctx_prop > 4i64 || mod_prop < 0i64 || mod_prop > 3i64 || joint_be < 0i64 || joint_be > 4i64 || budget < 0i64 || budget > 5i64 || quota < 0i64 || quota > 3i64 || distress < 0i64 || distress > 3i64 || stakes < 0i64 || stakes > 3i64 then
+        return None
+    end
+    let flags: UInt16 = bool_bit(restore_urgent, 1u16) | bool_bit(cov_gap, 2u16) | bool_bit(clean_b, 4u16) | bool_bit(call_met, 8u16) | bool_bit(can_esc, 16u16)
+    let q: Seq<UInt16, 0, 20> = [
+        op,
+        arm_mask as UInt16,
+        adm_prop as UInt16,
+        ctx_prop as UInt16,
+        mod_prop as UInt16,
+        joint_be as UInt16,
+        budget as UInt16,
+        quota as UInt16,
+        distress as UInt16,
+        stakes as UInt16,
+        flags
+    ]
+    Some(q)
+end
+
+export pure fn validate_context_arbiter_v2_reply(op: UInt16, reply: Seq<UInt16, 0, 20>) -> Bool
+    (reply.len() as Int64) == 5i64 && u16_at(reply, 0i64) == (op as Int64) && u16_at(reply, 1i64) <= 6i64 && u16_at(reply, 3i64) >= 1i64 && u16_at(reply, 3i64) <= 4i64 && u16_at(reply, 4i64) <= 3i64
+end
+
+export pure fn budget_bin_from_int(configured: Bool, rem_pct: Int64, tight_pct: Int64, critical_pct: Int64) -> Int64
+    bin_budget_remaining(configured, rem_pct as Float64, tight_pct, critical_pct)
+end
+
+export pure fn budget_bin_valid_for_pct(rem_pct: Int64) -> Bool
+    let b: Int64 = bin_budget_remaining(true, rem_pct as Float64, 30i64, 10i64)
+    b >= 1i64 && b <= 5i64
+end
+
+export pure fn quota_bin_from_int(configured: Bool, rem_pct: Int64, recent_429s: Int64, congested: Bool) -> Int64
+    bin_quota_pressure(configured, rem_pct as Float64, recent_429s, congested, 25i64, 8i64)
+end
+
+export pure fn kv_econ_from_cents(has_down: Bool, cache_cold: Bool, bust_cents: Int64, save_cents: Int64) -> Int64
+    bin_kv_economics(has_down, cache_cold, false, (bust_cents as Float64) / 100.0, (save_cents as Float64) / 100.0, 1.1)
+end
+
+export pure fn arbiter_v2_safe_directive(arm_mask: Int64, ctx_prop: Int64, mod_prop: Int64, distress: Int64, stakes: Int64, flags: Int64, dir: Int64, cap_idx: Int64, eff: Int64) -> Int64
+    apply_context_arbiter_v2_safety(arm_mask, ctx_prop, mod_prop, distress, stakes, flags, dir, cap_idx, eff).directive
+end
+
+export pure fn cost_signal_has_security(low: Utf8<0, 16384>) -> Bool
+    detect_cost_signals(low).has_security
+end
+
+export pure fn start_v2_critical_safe(prof: Int64) -> Bool
+    apply_start_v2_safety(4i64, 0i64, prof) >= 3i64
+end

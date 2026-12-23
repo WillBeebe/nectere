@@ -1,0 +1,175 @@
+fari 5
+export application store_policy
+
+profile
+    name "nectere_store_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+pure fn floor_i32(x: Float64) -> Int32
+    let t: Int32 = x as Int32
+    if (t as Float64) > x then t - 1i32 else t end
+end
+
+pure fn round_pos_i32(x: Float64) -> Int32
+    if x <= 0.0 then 0i32 else floor_i32(x + 0.5) end
+end
+
+export pure fn normalize_subtab(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "overview"   -> "overview"
+        "board"      -> "board"
+        "members"    -> "members"
+        "proofs"     -> "proofs"
+        "blackboard" -> "blackboard"
+        _            -> "overview"
+    end
+end
+
+export pure fn normalize_board_kind(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "all"        -> "all"
+        "commitment" -> "commitment"
+        "chat"       -> "chat"
+        _            -> "all"
+    end
+end
+
+export pure fn normalize_bb_kind(clean: Utf8<0, 32>) -> Utf8<0, 32>
+    match clean
+        "contract"              -> "contract"
+        "hazard"                -> "hazard"
+        "finding"               -> "finding"
+        "interface_reservation" -> "interface_reservation"
+        _                       -> ""
+    end
+end
+
+export pure fn normalize_switcher_filter(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "all"      -> "all"
+        "local"    -> "local"
+        "issues"   -> "issues"
+        "done"     -> "done"
+        "archived" -> "archived"
+        _          -> "all"
+    end
+end
+
+export pure fn normalize_graph_scope(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    if clean == "workspace" then "workspace" else "swarm" end
+end
+
+export pure fn normalize_ws_graph_layout(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    if clean == "metro" then "metro" else "portals" end
+end
+
+export pure fn normalize_model_icon_pack(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "elements" -> "elements"
+        "physics"  -> "physics"
+        "text"     -> "text"
+        _          -> "elements"
+    end
+end
+
+export pure fn normalize_mesh_placement_policy(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "auto_resource" -> "auto_resource"
+        "prefer_mesh"   -> "prefer_mesh"
+        "local_only"    -> "local_only"
+        "mesh_only"     -> "mesh_only"
+        _               -> ""
+    end
+end
+
+export pure fn effective_mesh_placement_policy(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    let norm: Utf8<0, 16> = normalize_mesh_placement_policy(clean)
+    if norm == "" then "auto_resource" else norm end
+end
+
+export pure fn normalize_graph_orientation(upper: Utf8<0, 16>) -> Utf8<0, 8>
+    if upper == "LR" then "LR" else "TD" end
+end
+
+export pure fn normalize_progress_style(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "studio"    -> "studio"
+        "breakout"  -> "breakout"
+        "pulse"     -> "pulse"
+        "equalizer" -> "equalizer"
+        "hatch"     -> "hatch"
+        "charge"    -> "charge"
+        _           -> "breakout"
+    end
+end
+
+export pure fn normalize_graph_bg_theme(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "kr"       -> "krypton"
+        "krypton"  -> "krypton"
+        "h"        -> "hydrogen"
+        "hydrogen" -> "hydrogen"
+        "he"       -> "helium"
+        "helium"   -> "helium"
+        "ne"       -> "neon"
+        "neon"     -> "neon"
+        "ti"       -> "titanium"
+        "titanium" -> "titanium"
+        "ar"       -> "argon"
+        "argon"    -> "argon"
+        "off"      -> "off"
+        "static"   -> "off"
+        "none"     -> "off"
+        _          -> "krypton"
+    end
+end
+
+export pure fn normalize_graph_bg_texture(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "strokes"  -> "strokes"
+        "default"  -> "strokes"
+        "flow"     -> "strokes"
+        "ascii"    -> "ascii"
+        "braille"  -> "braille"
+        "hex"      -> "hex"
+        "binary"   -> "hex"
+        "katakana" -> "katakana"
+        "matrix"   -> "katakana"
+        "circuit"  -> "circuit"
+        "halftone" -> "halftone"
+        "dots"     -> "halftone"
+        "blocks"   -> "blocks"
+        "runes"    -> "runes"
+        "topo"     -> "topo"
+        "contour"  -> "topo"
+        "contours" -> "topo"
+        _          -> "strokes"
+    end
+end
+
+export pure fn normalize_plasma_brightness(has_val: Bool, n: Float64, finite: Bool) -> Int32
+    if !has_val || !finite || n <= 0.0 then
+        return 100i32
+    end
+    let r: Int32 = round_pos_i32(n)
+    if r < 20i32 then
+        return 20i32
+    end
+    if r > 200i32 then
+        return 200i32
+    end
+    r
+end
+
+export pure fn normalize_ui_scale(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    if clean == "100" || clean == "125" || clean == "150" then
+        return str_byte_slice(clean, 0u64, 16u64)
+    end
+    "auto"
+end

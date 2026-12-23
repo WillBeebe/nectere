@@ -120,24 +120,9 @@ func CheckMemoriaPin(pin *contract.MemoriaPin, nowUTC time.Time) AdvisoryCheckRe
 
 func abstainDetail(pin *contract.MemoriaPin, nowUTC time.Time, reason contract.ReasonCode) string {
 	if pin == nil {
-		return "no memoria pin configured; operating without advisory data"
+		return AppMemoriaAbstainDetail(true, false, false, false, false, false)
 	}
-	if !pin.Trusted {
-		return "memoria pin is untrusted; abstaining fail-closed"
-	}
-	if !isLowerHex64(pin.VersionSHA256) {
-		return "memoria pin version_sha256 is invalid; abstaining fail-closed"
-	}
-	if reason == contract.ReasonStaleAuthority {
-		if nowUTC.Before(pin.ObservedAt) {
-			return "memoria pin observed_at is in the future; abstaining fail-closed"
-		}
-		return "memoria pin exceeded max_age; abstaining fail-closed"
-	}
-	if pin.Tied {
-		return "memoria advisory evidence is tied; abstaining without bias"
-	}
-	return "memoria pin incomplete; abstaining fail-closed"
+	return AppMemoriaAbstainDetail(false, pin.Trusted, isLowerHex64(pin.VersionSHA256), reason == contract.ReasonStaleAuthority, nowUTC.Before(pin.ObservedAt), pin.Tied)
 }
 
 // MemoriaAggregateRecord is one privacy-safe, bounded verified outcome bucket
@@ -161,26 +146,20 @@ type MemoriaAggregateRecord struct {
 	PeakMemoryMiB          int64              `json:"peak_memory_mib"`
 }
 
-// Validate checks record bounds and sanitized label safety.
+// Validate checks record bounds and sanitized label safety via Fari 5.
 func (r MemoriaAggregateRecord) Validate() error {
-	if !r.WorkloadClass.Valid() {
-		return fmt.Errorf("%w: invalid workload_class %q", contract.ErrInvalidDecision, r.WorkloadClass)
-	}
-	if r.PolicyVersion == "" || SanitizeMetricLabel(r.PolicyVersion) != r.PolicyVersion {
-		return fmt.Errorf("%w: unsafe policy_version %q", contract.ErrPublicSafetyViolation, r.PolicyVersion)
-	}
-	if r.ProfileID != "" && SanitizeMetricLabel(r.ProfileID) != r.ProfileID {
-		return fmt.Errorf("%w: unsafe profile_id %q", contract.ErrPublicSafetyViolation, r.ProfileID)
-	}
-	if r.ObservedCount == 0 {
-		return fmt.Errorf("%w: aggregate record must have observed_count >= 1", contract.ErrInvalidDecision)
-	}
 	sumStatus := r.VerifiedProgressCount + r.RejectedCount + r.TimeoutCount + r.RolledBackCount + r.InconclusiveCount
-	if sumStatus != r.ObservedCount {
-		return fmt.Errorf("%w: aggregate status sum %d != observed_count %d", contract.ErrInvalidDecision, sumStatus, r.ObservedCount)
-	}
-	if r.ObservedCPUMsSum < 0 || r.PeakMemoryMiB < 0 {
-		return fmt.Errorf("%w: negative resource usage aggregate", contract.ErrInvalidDecision)
+	res := AppValidateMemoriaAggRecord(
+		r.WorkloadClass.Valid(),
+		r.PolicyVersion != "" && SanitizeMetricLabel(r.PolicyVersion) == r.PolicyVersion,
+		r.ProfileID == "" || SanitizeMetricLabel(r.ProfileID) == r.ProfileID,
+		r.ObservedCount, sumStatus, r.ObservedCPUMsSum, r.PeakMemoryMiB,
+	)
+	if !res.F0 {
+		if res.F1 == "public_safety" {
+			return fmt.Errorf("%w: %s", contract.ErrPublicSafetyViolation, res.F2)
+		}
+		return fmt.Errorf("%w: %s", contract.ErrInvalidDecision, res.F2)
 	}
 	return nil
 }
@@ -197,28 +176,27 @@ type MemoriaOutcomeSnapshot struct {
 	Records           []MemoriaAggregateRecord `json:"records"`
 }
 
-// Validate enforces schema, room, non-forecast, non-held-out, and record bounds.
+// Validate enforces schema, room, non-forecast, non-held-out, and record bounds via Fari 5.
 func (s MemoriaOutcomeSnapshot) Validate() error {
-	if s.Schema != MemoriaExportSchema {
-		return fmt.Errorf("%w: unsupported memoria snapshot schema %q", contract.ErrIncompatibleSchema, s.Schema)
+	if s.Schema == MemoriaExportSchema {
+		if err := validateRoomName(s.Room); err != nil {
+			return fmt.Errorf("%w: %v", ErrRoomNotApproved, err)
+		}
 	}
-	if err := validateRoomName(s.Room); err != nil {
-		return fmt.Errorf("%w: %v", ErrRoomNotApproved, err)
-	}
-	if s.PrevVersion != "" && !isLowerHex64(s.PrevVersion) {
-		return fmt.Errorf("%w: invalid prev_version %q", ErrTamperedSnapshot, s.PrevVersion)
-	}
-	if s.GeneratedAtUTC.IsZero() {
-		return fmt.Errorf("%w: missing generated_at_utc", ErrTamperedSnapshot)
-	}
-	if s.ContainsForecasts {
-		return fmt.Errorf("%w: snapshot marks contains_forecasts=true", ErrForecastAsObservation)
-	}
-	if s.ContainsHeldOut {
-		return fmt.Errorf("%w: snapshot marks contains_held_out=true", ErrHeldOutExcluded)
-	}
-	if len(s.Records) > MaxMemoriaAggregateRecords {
-		return fmt.Errorf("%w: record count %d exceeds cap %d", ErrTamperedSnapshot, len(s.Records), MaxMemoriaAggregateRecords)
+	if res := AppValidateMemoriaSnapHeader(
+		s.Schema == MemoriaExportSchema, s.PrevVersion == "" || isLowerHex64(s.PrevVersion),
+		s.GeneratedAtUTC.IsZero(), s.ContainsForecasts, s.ContainsHeldOut, int64(len(s.Records)), MaxMemoriaAggregateRecords,
+	); !res.F0 {
+		switch res.F1 {
+		case "incompatible_schema":
+			return fmt.Errorf("%w: %s", contract.ErrIncompatibleSchema, res.F2)
+		case "forecast":
+			return fmt.Errorf("%w: %s", ErrForecastAsObservation, res.F2)
+		case "held_out":
+			return fmt.Errorf("%w: %s", ErrHeldOutExcluded, res.F2)
+		default:
+			return fmt.Errorf("%w: %s", ErrTamperedSnapshot, res.F2)
+		}
 	}
 	for i, rec := range s.Records {
 		if err := rec.Validate(); err != nil {
@@ -795,63 +773,32 @@ type PolicyComparisonReport struct {
 	BlockingReasons []string `json:"blocking_reasons,omitempty"`
 }
 
-// ComparePolicyReplays enforces Revision 5 §8.3 / §8.5 promotion discipline:
-// a candidate cannot be promoted unless held-out evaluation improves primary
-// outcomes over the deterministic control without raising rework, failures,
-// timeouts, abandoned runs, or extra billable calls.
+// ComparePolicyReplays enforces Revision 5 §8.3 / §8.5 promotion discipline via Fari 5.
 func ComparePolicyReplays(baseline, candidate PolicyReplayMetrics) PolicyComparisonReport {
-	rep := PolicyComparisonReport{
-		BaselinePolicy:  SanitizeMetricLabel(baseline.PolicyVersion),
-		CandidatePolicy: SanitizeMetricLabel(candidate.PolicyVersion),
+	res := AppComparePolicyReplays(
+		candidate.HeldOutEvaluated, baseline.VerifiedCompletions, candidate.VerifiedCompletions,
+		int64(baseline.MedianCompletionTime), int64(candidate.MedianCompletionTime),
+		evFiniteFloat(baseline.MissedTaskSeconds), evFiniteFloat(candidate.MissedTaskSeconds),
+		evFiniteFloat(baseline.CompletionsPerCPUHour), evFiniteFloat(candidate.CompletionsPerCPUHour),
+		baseline.ReworkCount, candidate.ReworkCount, baseline.FailedAttempts, candidate.FailedAttempts,
+		baseline.Timeouts, candidate.Timeouts, baseline.AbandonedRuns, candidate.AbandonedRuns, candidate.ExtraBillableCalls,
+	)
+	var imps, blks []string
+	if len(res.Improvements) > 0 {
+		imps = res.Improvements
 	}
-	if !candidate.HeldOutEvaluated {
-		rep.BlockingReasons = append(rep.BlockingReasons, "candidate was not evaluated on held-out traces")
+	if len(res.BlockingReasons) > 0 {
+		blks = res.BlockingReasons
 	}
-	if candidate.ReworkCount > baseline.ReworkCount {
-		rep.BlockingReasons = append(rep.BlockingReasons, "rework increased over deterministic control")
+	return PolicyComparisonReport{
+		Promote: res.Promote, BaselinePolicy: SanitizeMetricLabel(baseline.PolicyVersion),
+		CandidatePolicy: SanitizeMetricLabel(candidate.PolicyVersion), Improvements: imps, BlockingReasons: blks,
 	}
-	if candidate.FailedAttempts > baseline.FailedAttempts {
-		rep.BlockingReasons = append(rep.BlockingReasons, "failed attempts increased over deterministic control")
-	}
-	if candidate.Timeouts > baseline.Timeouts {
-		rep.BlockingReasons = append(rep.BlockingReasons, "timeouts increased over deterministic control")
-	}
-	if candidate.AbandonedRuns > baseline.AbandonedRuns {
-		rep.BlockingReasons = append(rep.BlockingReasons, "abandoned runs increased over deterministic control")
-	}
-	if candidate.ExtraBillableCalls > 0 {
-		rep.BlockingReasons = append(rep.BlockingReasons, "candidate incurred extra billable model calls")
-	}
-	if candidate.VerifiedCompletions < baseline.VerifiedCompletions {
-		rep.BlockingReasons = append(rep.BlockingReasons, "verified completions regressed below control")
-	}
-
-	if candidate.VerifiedCompletions > baseline.VerifiedCompletions {
-		rep.Improvements = append(rep.Improvements, "higher verified completions")
-	}
-	if baseline.MedianCompletionTime > 0 && candidate.MedianCompletionTime > 0 && candidate.MedianCompletionTime < baseline.MedianCompletionTime {
-		rep.Improvements = append(rep.Improvements, "faster median verified completion time")
-	}
-	if candidate.MissedTaskSeconds < baseline.MissedTaskSeconds {
-		rep.Improvements = append(rep.Improvements, "lower missed task-seconds")
-	}
-	if candidate.CompletionsPerCPUHour > baseline.CompletionsPerCPUHour {
-		rep.Improvements = append(rep.Improvements, "higher verified completions per CPU-hour")
-	}
-
-	if len(rep.Improvements) == 0 {
-		rep.BlockingReasons = append(rep.BlockingReasons, "no primary outcome improvement over deterministic control")
-	}
-	rep.Promote = len(rep.BlockingReasons) == 0
-	return rep
 }
 
 func validateRoomName(room string) error {
-	if room == "" || len(room) > 64 {
-		return fmt.Errorf("room name must be 1..64 chars")
-	}
-	if strings.ContainsAny(room, "/\\ \t\r\n\x00") || strings.Contains(room, "..") || strings.HasPrefix(room, ".") {
-		return fmt.Errorf("room name %q contains disallowed path characters", room)
+	if res := AppValidateRoomNameSyntax(evClampStr(room, 128), int64(len(room)), strings.IndexByte(room, 0) >= 0); !res.F0 {
+		return fmt.Errorf("%s", res.F1)
 	}
 	if SanitizeMetricLabel(room) != room {
 		return fmt.Errorf("room name %q is not a safe label", room)

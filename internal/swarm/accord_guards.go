@@ -5,192 +5,159 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func evaluateEvidencePredicateFromView(p nex.EvidencePredicate, facts map[string]nex.VerifiedEvidenceFact) (passed bool, attestedRef bool, reason string) {
-	fact, ok := facts[p.EvidenceID]
-	switch p.Op {
-	case nex.GuardAttested:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		return true, true, ""
-	case nex.GuardNotAttested:
-		if ok {
-			return false, false, "evidence_already_attested"
-		}
-		return true, false, ""
-	case nex.GuardOutcomeIn:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if slices.Contains(p.Outcomes, fact.Outcome) {
-			return true, true, ""
-		}
-		return false, false, "outcome_mismatch"
-	case nex.GuardArtifactSlot:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if !slices.Contains(p.Outcomes, fact.Outcome) {
-			return false, false, "outcome_mismatch"
-		}
-		for _, a := range fact.Artifacts {
-			if a.Slot == p.Slot && (p.Digest == "" || a.Digest == p.Digest) {
-				return true, true, ""
+func guardBoundedStrings[T ~string](xs []T, target string, maxItems, maxBytes int) (out []string, targetClamped string) {
+	exactFits := len(xs) <= maxItems && len(target) <= maxBytes && utf8.ValidString(target)
+	if exactFits {
+		for _, x := range xs {
+			if len(x) > maxBytes || !utf8.ValidString(string(x)) {
+				exactFits = false
+				break
 			}
 		}
-		return false, false, "artifact_slot_missing"
-	case nex.GuardNoWitnessDissent:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if fact.ProtocolPhase != "complete" {
-			return false, false, "protocol_not_complete"
-		}
-		if len(fact.MissingWitnesses) > 0 {
-			return false, false, "missing_witnesses"
-		}
-		if fact.HasWitnessDissent {
-			return false, false, "witness_dissent_present"
-		}
-		return true, true, ""
-	case nex.GuardHasWitnessDissent:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if fact.HasWitnessDissent {
-			return true, true, ""
-		}
-		return false, false, "no_witness_dissent"
-	case nex.GuardWitnessReviewed:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if slices.Contains(fact.ReviewingWitnesses, p.ActorID) {
-			return true, true, ""
-		}
-		return false, false, "witness_did_not_review"
-	case nex.GuardWitnessApproved:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if !slices.Contains(fact.ReviewingWitnesses, p.ActorID) {
-			return false, false, "witness_did_not_review"
-		}
-		if slices.Contains(fact.DissentingWitnesses, p.ActorID) {
-			return false, false, "witness_dissented"
-		}
-		return true, true, ""
-	case nex.GuardParticipantPresent:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if slices.Contains(fact.Participants, p.ActorID) {
-			return true, true, ""
-		}
-		return false, false, "participant_not_present"
-	case nex.GuardAuthorityMatch:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if fact.AuthorityID == p.ActorID {
-			return true, true, ""
-		}
-		return false, false, "authority_mismatch"
-	case nex.GuardDispositionIn:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if fact.Disposition != "" && slices.Contains(p.Dispositions, fact.Disposition) {
-			return true, true, ""
-		}
-		return false, false, "disposition_mismatch"
-	case nex.GuardMinGeneration:
-		if !ok {
-			return false, false, "evidence_not_attested"
-		}
-		if fact.Generation >= p.MinGeneration {
-			return true, true, ""
-		}
-		return false, false, "generation_below_minimum"
-	default:
-		return false, false, "evidence_not_attested"
 	}
+	if exactFits {
+		out = make([]string, len(xs))
+		for i, x := range xs {
+			out[i] = string(x)
+		}
+		return out, target
+	}
+	for _, x := range xs {
+		if string(x) == target {
+			return []string{"match"}, "match"
+		}
+	}
+	return nil, "miss"
 }
 
 // evaluateOptionGuardsFromOptionsAndFacts computes deterministic OptionGuardStatus
-// slices directly from options and native V3 VerifiedEvidenceFacts without replaying bundles.
+// slices via Fari 5 AppEvalGuardPredicate without panicking on large/arbitrary inputs.
 func evaluateOptionGuardsFromOptionsAndFacts(opts []nex.AccordOption, evidence []nex.VerifiedEvidenceFact) []nex.OptionGuardStatus {
 	if len(opts) == 0 {
 		return nil
 	}
-	facts := make(map[string]nex.VerifiedEvidenceFact, len(evidence))
+	factByID := make(map[string]nex.VerifiedEvidenceFact, len(evidence))
 	for _, f := range evidence {
-		facts[f.EvidenceID] = f
+		factByID[f.EvidenceID] = f
 	}
-	out := make([]nex.OptionGuardStatus, len(opts))
-	for idx, opt := range opts {
-		status := nex.OptionGuardStatus{
-			OptionID: opt.ID,
-			Passed:   true,
+	evalOne := func(p nex.EvidencePredicate) F5PredEvalOut {
+		f, found := factByID[p.EvidenceID]
+		in := F5GuardPredEvalIn{
+			Op:            swarmClampUTF8(string(p.Op), 64),
+			MinGeneration: p.MinGeneration,
+			FactFound:     found,
 		}
-		satisfiedSet := make(map[string]bool)
-		for i, p := range opt.Guard.AllOf {
-			ok, attestedRef, reason := evaluateEvidencePredicateFromView(p, facts)
-			if ok {
-				if attestedRef {
-					satisfiedSet[p.EvidenceID] = true
-				}
-			} else {
-				status.Passed = false
-				status.FailedPredicates = append(status.FailedPredicates, nex.PredicateFailure{
-					Clause:     "all_of",
-					Index:      i,
-					EvidenceID: p.EvidenceID,
-					Op:         p.Op,
-					Reason:     reason,
-				})
+		if found {
+			in.ProtocolPhase = swarmClampUTF8(f.ProtocolPhase, 32)
+			in.HasMissingWitnesses = len(f.MissingWitnesses) > 0
+			in.HasWitnessDissent = f.HasWitnessDissent
+			in.Generation = f.Generation
+			in.Outcomes, in.Outcome = guardBoundedStrings(p.Outcomes, string(f.Outcome), 64, 64)
+			if f.Disposition != "" {
+				in.Dispositions, in.Disposition = guardBoundedStrings(p.Dispositions, string(f.Disposition), 64, 64)
 			}
-		}
-		if len(opt.Guard.AnyOf) > 0 {
-			anyPassed := false
-			var anyFailures []nex.PredicateFailure
-			for i, p := range opt.Guard.AnyOf {
-				ok, attestedRef, reason := evaluateEvidencePredicateFromView(p, facts)
-				if ok {
-					anyPassed = true
-					if attestedRef {
-						satisfiedSet[p.EvidenceID] = true
+			switch string(p.Op) {
+			case "witness_reviewed", "witness_approved":
+				in.ReviewingWitnesses, in.ActorId = guardBoundedStrings(f.ReviewingWitnesses, p.ActorID, 256, 128)
+				if string(p.Op) == "witness_approved" {
+					var da string
+					in.DissentingWitnesses, da = guardBoundedStrings(f.DissentingWitnesses, p.ActorID, 256, 128)
+					if da != in.ActorId {
+						if slices.Contains(f.DissentingWitnesses, p.ActorID) {
+							in.DissentingWitnesses = []string{in.ActorId}
+						} else {
+							in.DissentingWitnesses = nil
+						}
+					}
+				}
+			case "participant_present":
+				in.Participants, in.ActorId = guardBoundedStrings(f.Participants, p.ActorID, 256, 128)
+			case "authority_match":
+				if len(f.AuthorityID) <= 128 && len(p.ActorID) <= 128 && utf8.ValidString(f.AuthorityID) && utf8.ValidString(p.ActorID) {
+					in.AuthorityId, in.ActorId = f.AuthorityID, p.ActorID
+				} else if f.AuthorityID == p.ActorID {
+					in.AuthorityId, in.ActorId = "match", "match"
+				} else {
+					in.AuthorityId, in.ActorId = "a", "b"
+				}
+			case "artifact_slot":
+				fits := len(f.Artifacts) <= 256 && len(p.Slot) <= 64 && len(p.Digest) <= 128 && utf8.ValidString(p.Slot) && utf8.ValidString(p.Digest)
+				if fits {
+					for _, a := range f.Artifacts {
+						if len(a.Slot) > 64 || len(a.Digest) > 128 || !utf8.ValidString(a.Slot) || !utf8.ValidString(a.Digest) {
+							fits = false
+							break
+						}
+					}
+				}
+				if fits {
+					in.Slot, in.Digest = p.Slot, p.Digest
+					in.Artifacts = make([]F5EvidenceArtifactIn, len(f.Artifacts))
+					for j, a := range f.Artifacts {
+						in.Artifacts[j] = F5EvidenceArtifactIn{Slot: a.Slot, Digest: a.Digest}
 					}
 				} else {
-					anyFailures = append(anyFailures, nex.PredicateFailure{
-						Clause:     "any_of",
-						Index:      i,
-						EvidenceID: p.EvidenceID,
-						Op:         p.Op,
-						Reason:     reason,
-					})
+					in.Slot = "slot"
+					for _, a := range f.Artifacts {
+						if a.Slot == p.Slot && (p.Digest == "" || a.Digest == p.Digest) {
+							in.Artifacts = []F5EvidenceArtifactIn{{Slot: "slot"}}
+							break
+						}
+					}
 				}
 			}
-			if !anyPassed {
-				status.Passed = false
-				status.FailedPredicates = append(status.FailedPredicates, anyFailures...)
+		}
+		res, err := TryAppEvalGuardPredicate(in)
+		if err != nil {
+			return F5PredEvalOut{Reason: "evidence_not_attested"}
+		}
+		return res
+	}
+	out := make([]nex.OptionGuardStatus, len(opts))
+	for i, opt := range opts {
+		allOK := true
+		satSet := make(map[string]struct{})
+		var fails []nex.PredicateFailure
+		for j, p := range opt.Guard.AllOf {
+			ev := evalOne(p)
+			if ev.Passed && ev.SatisfiesEvidence {
+				satSet[p.EvidenceID] = struct{}{}
+			}
+			if !ev.Passed {
+				allOK = false
+				fails = append(fails, nex.PredicateFailure{Clause: "all_of", Index: j, EvidenceID: p.EvidenceID, Op: p.Op, Reason: ev.Reason})
 			}
 		}
-		if len(satisfiedSet) > 0 {
-			status.SatisfiedEvidenceIDs = make([]string, 0, len(satisfiedSet))
-			for id := range satisfiedSet {
-				status.SatisfiedEvidenceIDs = append(status.SatisfiedEvidenceIDs, id)
+		anyOK := len(opt.Guard.AnyOf) == 0
+		var anyFails []nex.PredicateFailure
+		for j, p := range opt.Guard.AnyOf {
+			ev := evalOne(p)
+			if ev.Passed && ev.SatisfiesEvidence {
+				satSet[p.EvidenceID] = struct{}{}
 			}
-			slices.Sort(status.SatisfiedEvidenceIDs)
+			if ev.Passed {
+				anyOK = true
+			} else {
+				anyFails = append(anyFails, nex.PredicateFailure{Clause: "any_of", Index: j, EvidenceID: p.EvidenceID, Op: p.Op, Reason: ev.Reason})
+			}
 		}
-		if len(status.FailedPredicates) == 0 {
-			status.FailedPredicates = nil
+		if len(opt.Guard.AnyOf) > 0 && !anyOK {
+			fails = append(fails, anyFails...)
 		}
-		out[idx] = status
+		var sat []string
+		if len(satSet) > 0 {
+			sat = make([]string, 0, len(satSet))
+			for id := range satSet {
+				sat = append(sat, id)
+			}
+			slices.Sort(sat)
+		}
+		out[i] = nex.OptionGuardStatus{OptionID: opt.ID, Passed: allOK && anyOK, SatisfiedEvidenceIDs: sat, FailedPredicates: fails}
 	}
 	return out
 }

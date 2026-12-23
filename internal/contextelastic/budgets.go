@@ -3,7 +3,6 @@ package contextelastic
 import (
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"sort"
 	"sync"
@@ -35,22 +34,11 @@ func (l BudgetLevel) Valid() bool {
 
 // Rank returns 0..5 for root..tool_result, or -1 if invalid.
 func (l BudgetLevel) Rank() int {
-	switch l {
-	case BudgetLevelRoot:
-		return 0
-	case BudgetLevelCoordinator, BudgetLevelWorkerPool, BudgetLevelVerifierReserve:
-		return 1
-	case BudgetLevelMember:
-		return 2
-	case BudgetLevelTaskGen:
-		return 3
-	case BudgetLevelPhase:
-		return 4
-	case BudgetLevelToolResult:
-		return 5
-	default:
+	r, err := TryF5BudgetLevelRank(fariUtf8(string(l), 32))
+	if err != nil {
 		return -1
 	}
+	return int(r)
 }
 
 // BudgetLane isolates verifier budgets from implementation/coordinator budgets.
@@ -84,22 +72,30 @@ type HeadroomReservation struct {
 	RecoveryTokens   int64 `json:"recovery_tokens"`
 }
 
+func toFariHeadroom(h HeadroomReservation) F5HeadroomIn {
+	return F5HeadroomIn{
+		OutputTokens: h.OutputTokens, ReasoningTokens: h.ReasoningTokens,
+		ToolSchemaTokens: h.ToolSchemaTokens, PinnedTokens: h.PinnedTokens, RecoveryTokens: h.RecoveryTokens,
+	}
+}
+
+func fariHeadroomErr(o F5HeadroomTotalsOut) error {
+	if o.ErrKind == "overflow" {
+		return ErrOverflow
+	}
+	return fmt.Errorf("%w: headroom.%s must be >= 0", ErrInvalidRecord, o.ErrField)
+}
+
 // Validate checks that all reserved headroom components are >= 0 and sum without overflow.
 func (h HeadroomReservation) Validate() error {
-	fields := map[string]int64{
-		"output_tokens":      h.OutputTokens,
-		"reasoning_tokens":   h.ReasoningTokens,
-		"tool_schema_tokens": h.ToolSchemaTokens,
-		"pinned_tokens":      h.PinnedTokens,
-		"recovery_tokens":    h.RecoveryTokens,
+	o, err := TryF5HeadroomTotals(toFariHeadroom(h))
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	for name, val := range fields {
-		if val < 0 {
-			return fmt.Errorf("%w: headroom.%s must be >= 0", ErrInvalidRecord, name)
-		}
+	if !o.Ok {
+		return fariHeadroomErr(o)
 	}
-	_, err := h.MandatoryTotal()
-	return err
+	return nil
 }
 
 // PinnedMinimum returns mandatory tool schema plus L0 pinned context tokens.
@@ -118,15 +114,14 @@ func (h HeadroomReservation) ProviderReserve() (int64, error) {
 
 // MandatoryTotal returns the total mandatory reserve across all headroom components.
 func (h HeadroomReservation) MandatoryTotal() (int64, error) {
-	pins, err := h.PinnedMinimum()
+	o, err := TryF5HeadroomTotals(toFariHeadroom(h))
 	if err != nil {
-		return 0, err
+		return 0, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	prov, err := h.ProviderReserve()
-	if err != nil {
-		return 0, err
+	if !o.Ok {
+		return 0, fariHeadroomErr(o)
 	}
-	return budgetAddInt64(pins, prov)
+	return o.MandatoryTotal, nil
 }
 
 // LocalResourceCaps tracks local CPU, memory, and backing-store limits
@@ -481,57 +476,35 @@ func (l *BudgetLedger) AllocateChild(cfg BudgetNodeConfig) (BudgetNodeSnapshot, 
 	if !ok {
 		return BudgetNodeSnapshot{}, fmt.Errorf("%w: parent node %q not found", ErrInvalidRecord, cfg.ParentID)
 	}
-	if parent.state != BudgetNodeActive {
-		return BudgetNodeSnapshot{}, fmt.Errorf("%w: parent node %q is %s", ErrInvalidTransition, parent.cfg.NodeID, parent.state)
+	chk, err := TryF5CheckAllocateChild(F5AllocateChildIn{
+		ChildLevel: fariUtf8(string(cfg.Level), 32), ChildAllocatedUnits: cfg.AllocatedUnits,
+		ChildSoftBorrowLimit: cfg.SoftBorrowLimit, ChildMinReserveUnits: cfg.MinReserveUnits,
+		ChildAllowLend: cfg.AllowLend, ChildHardWindowTokens: cfg.HardWindowTokens,
+		ChildElasticTargetTokens: cfg.ElasticTargetTokens, ChildHeadroom: toFariHeadroom(cfg.Headroom),
+		ParentLevel: fariUtf8(string(parent.cfg.Level), 32), ParentLane: fariUtf8(string(parent.lane), 32),
+		ParentState: fariUtf8(string(parent.state), 32), ParentAllocatedUnits: parent.cfg.AllocatedUnits,
+		ParentChildAllocatedSum: parent.childAllocatedSum, ParentRemainingAvailable: parent.remainingAvailable(),
+		ParentHardWindowTokens: parent.cfg.HardWindowTokens, ParentElasticTargetTokens: parent.cfg.ElasticTargetTokens,
+	})
+	if err != nil {
+		return BudgetNodeSnapshot{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if !validParentChildLevels(parent.cfg.Level, cfg.Level) {
-		return BudgetNodeSnapshot{}, fmt.Errorf("%w: invalid hierarchy %s -> %s", ErrInvalidRecord, parent.cfg.Level, cfg.Level)
-	}
-
-	// Enforce child <= parent allocation, permanent base backing (never sub-allocate
-	// temporary soft borrows into persistent child allocations), and remaining allowance.
-	if cfg.AllocatedUnits > parent.cfg.AllocatedUnits {
-		return BudgetNodeSnapshot{}, fmt.Errorf("%w: child allocation %d exceeds parent allocation %d", ErrBudgetExceeded, cfg.AllocatedUnits, parent.cfg.AllocatedUnits)
-	}
-	unallocatedBase := parent.cfg.AllocatedUnits - parent.childAllocatedSum
-	if cfg.AllocatedUnits > unallocatedBase {
-		return BudgetNodeSnapshot{}, fmt.Errorf("%w: child allocation %d exceeds parent unallocated base %d", ErrBudgetExceeded, cfg.AllocatedUnits, unallocatedBase)
-	}
-	if cfg.AllocatedUnits > parent.remainingAvailable() {
-		return BudgetNodeSnapshot{}, fmt.Errorf("%w: child allocation %d exceeds parent remaining %d", ErrBudgetExceeded, cfg.AllocatedUnits, parent.remainingAvailable())
-	}
-
-	// Inherit or clamp window/elastic bounds so child never exceeds parent.
-	if parent.cfg.HardWindowTokens > 0 {
-		if cfg.HardWindowTokens == 0 {
-			cfg.HardWindowTokens = parent.cfg.HardWindowTokens
-		} else if cfg.HardWindowTokens > parent.cfg.HardWindowTokens {
-			return BudgetNodeSnapshot{}, fmt.Errorf("%w: child hard_window_tokens %d exceeds parent %d", ErrBudgetExceeded, cfg.HardWindowTokens, parent.cfg.HardWindowTokens)
+	if !chk.Ok {
+		switch chk.ErrKind {
+		case "transition":
+			return BudgetNodeSnapshot{}, fmt.Errorf("%w: parent node %q is %s", ErrInvalidTransition, parent.cfg.NodeID, parent.state)
+		case "overflow":
+			return BudgetNodeSnapshot{}, ErrOverflow
+		case "invalid":
+			return BudgetNodeSnapshot{}, fmt.Errorf("%w: %s", ErrInvalidRecord, chk.Message)
+		default:
+			return BudgetNodeSnapshot{}, fmt.Errorf("%w: %s (%d vs %d)", ErrBudgetExceeded, chk.Message, chk.ValA, chk.ValB)
 		}
 	}
-	if parent.cfg.ElasticTargetTokens > 0 {
-		if cfg.ElasticTargetTokens == 0 {
-			cfg.ElasticTargetTokens = min(parent.cfg.ElasticTargetTokens, cfg.HardWindowTokens)
-			if cfg.HardWindowTokens == 0 {
-				cfg.ElasticTargetTokens = parent.cfg.ElasticTargetTokens
-			}
-		} else if cfg.ElasticTargetTokens > parent.cfg.ElasticTargetTokens {
-			return BudgetNodeSnapshot{}, fmt.Errorf("%w: child elastic_target_tokens %d exceeds parent %d", ErrBudgetExceeded, cfg.ElasticTargetTokens, parent.cfg.ElasticTargetTokens)
-		}
-	}
-	if cfg.HardWindowTokens > 0 && cfg.ElasticTargetTokens > cfg.HardWindowTokens {
-		return BudgetNodeSnapshot{}, fmt.Errorf("%w: elastic_target_tokens %d exceeds hard_window_tokens %d", ErrBudgetExceeded, cfg.ElasticTargetTokens, cfg.HardWindowTokens)
-	}
-	if mand, err := cfg.Headroom.MandatoryTotal(); err != nil {
-		return BudgetNodeSnapshot{}, err
-	} else if cfg.HardWindowTokens > 0 && mand > cfg.HardWindowTokens {
-		return BudgetNodeSnapshot{}, fmt.Errorf("%w: mandatory headroom %d exceeds hard_window_tokens %d", ErrBudgetExceeded, mand, cfg.HardWindowTokens)
-	}
-
-	lane := deriveChildLane(parent.lane, cfg.Level)
-	if lane == BudgetLaneVerifier {
-		cfg.AllowLend = false
-	}
+	cfg.HardWindowTokens = chk.HardWindowTokens
+	cfg.ElasticTargetTokens = chk.ElasticTargetTokens
+	cfg.AllowLend = chk.AllowLend
+	lane := BudgetLane(chk.Lane)
 
 	node := &budgetNode{
 		cfg:          cfg,
@@ -624,30 +597,20 @@ func (l *BudgetLedger) BorrowSoft(borrowerID, donorID, borrowID string, units in
 	if !ok {
 		return BorrowLease{}, fmt.Errorf("%w: donor %q not found", ErrInvalidRecord, donorID)
 	}
-	if borrower.state != BudgetNodeActive || donor.state != BudgetNodeActive {
-		return BorrowLease{}, fmt.Errorf("%w: borrower and donor must be active", ErrInvalidTransition)
+	chk, err := TryF5CheckBorrowSoft(F5BorrowSoftIn{
+		BorrowerState: fariUtf8(string(borrower.state), 32), DonorState: fariUtf8(string(donor.state), 32),
+		BorrowerLane: fariUtf8(string(borrower.lane), 32), DonorLane: fariUtf8(string(donor.lane), 32),
+		DonorLevel: fariUtf8(string(donor.cfg.Level), 32), DonorAllowLend: donor.cfg.AllowLend,
+		DonorIsDescendant: slices.Contains(l.ancestorChain(donor), borrowerID),
+		CircularBorrow: l.hasActiveBorrowPathLocked(borrowerID, donorID),
+		BorrowerSoftLimit: borrower.cfg.SoftBorrowLimit, BorrowerBorrowed: borrower.borrowedUnits,
+		DonorSpareCapacity: donor.spareSoftCapacity(), Units: units,
+	})
+	if err != nil {
+		return BorrowLease{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	// Hard invariant: never borrow independent verifier reserve for implementation/coordination.
-	if donor.lane == BudgetLaneVerifier || donor.cfg.Level == BudgetLevelVerifierReserve {
-		return BorrowLease{}, fmt.Errorf("%w: cannot borrow independent verifier reserve %q", ErrAuthorityDenied, donorID)
-	}
-	if borrower.lane == BudgetLaneVerifier && donor.lane != BudgetLaneVerifier {
-		return BorrowLease{}, fmt.Errorf("%w: verifier node %q cannot borrow from non-verifier %q", ErrAuthorityDenied, borrowerID, donorID)
-	}
-	if !donor.cfg.AllowLend {
-		return BorrowLease{}, fmt.Errorf("%w: donor %q does not permit soft lending", ErrPolicyDenied, donorID)
-	}
-	if slices.Contains(l.ancestorChain(donor), borrowerID) {
-		return BorrowLease{}, fmt.Errorf("%w: node %q cannot borrow from its descendant %q", ErrPolicyDenied, borrowerID, donorID)
-	}
-	if l.hasActiveBorrowPathLocked(borrowerID, donorID) {
-		return BorrowLease{}, fmt.Errorf("%w: circular soft borrow %s -> %s disallowed", ErrPolicyDenied, donorID, borrowerID)
-	}
-	if borrower.cfg.SoftBorrowLimit <= 0 || borrower.borrowedUnits+units > borrower.cfg.SoftBorrowLimit {
-		return BorrowLease{}, fmt.Errorf("%w: borrow %d exceeds soft_borrow_limit %d", ErrBudgetExceeded, borrower.borrowedUnits+units, borrower.cfg.SoftBorrowLimit)
-	}
-	if units > donor.spareSoftCapacity() {
-		return BorrowLease{}, fmt.Errorf("%w: borrow %d exceeds donor %q spare soft capacity %d", ErrBudgetExceeded, units, donorID, donor.spareSoftCapacity())
+	if !chk.Ok {
+		return BorrowLease{}, ceF5Err(chk.ErrKind, chk.Message)
 	}
 
 	lease := &BorrowLease{
@@ -683,14 +646,16 @@ func (l *BudgetLedger) ReturnBorrow(borrowID string) error {
 	borrower := l.nodes[lease.BorrowerID]
 	donor := l.nodes[lease.DonorID]
 
-	committedNoReserve := borrower.directSpentUnits + borrower.childAllocatedSum + borrower.lentUnits
-	withoutLease := borrower.cfg.AllocatedUnits + (borrower.borrowedUnits - lease.Units)
-	if borrower.reservedUnits > 0 && committedNoReserve+borrower.reservedUnits > withoutLease {
+	retChk, err := TryF5CheckReturnBorrow(borrower.cfg.AllocatedUnits, borrower.borrowedUnits, lease.Units,
+		borrower.directSpentUnits, borrower.childAllocatedSum, borrower.lentUnits, borrower.reservedUnits)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	if retChk.F0 {
 		return fmt.Errorf("%w: release active reservations on %q before returning borrow %q", ErrBudgetExceeded, borrower.cfg.NodeID, borrowID)
 	}
-	if excessOverBase := committedNoReserve - withoutLease; excessOverBase > 0 {
-		used := min(lease.Units, excessOverBase)
-		if err := l.settleConsumedBorrowLocked(borrower, donor, used, make(map[string]bool)); err != nil {
+	if retChk.F1 > 0 {
+		if err := l.settleConsumedBorrowLocked(borrower, donor, retChk.F1, make(map[string]bool)); err != nil {
 			l.restoreSnapshotLocked(snap)
 			return err
 		}
@@ -729,51 +694,31 @@ func (l *BudgetLedger) RecordSpend(in SpendInput) (SpendReceipt, error) {
 		return SpendReceipt{}, fmt.Errorf("%w: node %q not found", ErrInvalidRecord, in.NodeID)
 	}
 
-	metering := in.Metering
-	if metering == "" {
-		metering = n.cfg.Metering
+	prev, seen := l.seenRequests[in.RequestID]
+	var releasedReserve int64
+	resOK := false
+	if in.ReservationID != "" {
+		releasedReserve, resOK = n.reservations[in.ReservationID]
 	}
-	if metering != "" && !metering.Valid() {
-		return SpendReceipt{}, fmt.Errorf("%w: invalid metering_class %q", ErrInvalidRecord, metering)
+	sd, err := TryF5ComputeSpendDecision(F5SpendDecisionIn{
+		InMetering: fariUtf8(string(in.Metering), 32), NodeMetering: fariUtf8(string(n.cfg.Metering), 32),
+		InMeteringValid: in.Metering.Valid(), NodeMeteringValid: n.cfg.Metering.Valid(),
+		TotalTokens: totalTok, ExtraUnits: in.ExtraUnits, SeenPrev: seen,
+		PrevNodeMatches: seen && prev.NodeID == in.NodeID, PrevUnits: prev.DebitedUnits, PrevTotalTokens: prev.TotalTokens,
+		NodeState: fariUtf8(string(n.state), 32), HasReservationId: in.ReservationID != "", ReservationFound: resOK,
+		ReleasedReserve: releasedReserve, RemainingAvailable: n.remainingAvailable(), AllowOverrun: in.AllowOverrun,
+	})
+	if err != nil {
+		return SpendReceipt{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-
-	units := totalTok
-	if metering == MeteringCall {
-		if in.ExtraUnits > 0 {
-			units = in.ExtraUnits
-		} else {
-			units = 1
-		}
-	} else if in.ExtraUnits > 0 {
-		units = in.ExtraUnits
+	if !sd.Ok {
+		return SpendReceipt{}, ceF5Err(sd.ErrKind, sd.ErrCode)
 	}
-
-	if prev, seen := l.seenRequests[in.RequestID]; seen {
-		if prev.NodeID != in.NodeID || prev.DebitedUnits != units || prev.TotalTokens != totalTok {
-			return SpendReceipt{}, fmt.Errorf("%w: conflicting replay for request_id %q", ErrInvalidRecord, in.RequestID)
-		}
+	if sd.Duplicate {
 		prev.Duplicate = true
 		return prev, nil
 	}
-
-	if n.state != BudgetNodeActive {
-		return SpendReceipt{}, fmt.Errorf("%w: node %q is %s", ErrInvalidTransition, in.NodeID, n.state)
-	}
-
-	var releasedReserve int64
-	if in.ReservationID != "" {
-		amt, resOK := n.reservations[in.ReservationID]
-		if !resOK {
-			return SpendReceipt{}, fmt.Errorf("%w: reservation %q not found on %q", ErrInvalidRecord, in.ReservationID, in.NodeID)
-		}
-		releasedReserve = amt
-	}
-
-	availWithRelease := n.remainingAvailable() + releasedReserve
-	overBudget := units > availWithRelease
-	if overBudget && !in.AllowOverrun {
-		return SpendReceipt{}, fmt.Errorf("%w: spend %d exceeds node %q available %d", ErrBudgetExceeded, units, in.NodeID, availWithRelease)
-	}
+	units, overBudget := sd.Units, sd.OverBudget
 
 	if in.ReservationID != "" {
 		delete(n.reservations, in.ReservationID)
@@ -1215,14 +1160,16 @@ func (l *BudgetLedger) LocalResourceStatus() (LocalResourceCaps, LocalResourceUs
 }
 
 func checkLocalWithinCaps(caps LocalResourceCaps, used, delta LocalResourceUsage) error {
-	if caps.MaxCPUMillis > 0 && used.CPUMillis+delta.CPUMillis > caps.MaxCPUMillis {
-		return fmt.Errorf("%w: local cpu_millis %d > cap %d", ErrBudgetExceeded, used.CPUMillis+delta.CPUMillis, caps.MaxCPUMillis)
+	out, err := TryF5CheckLocalWithinCaps(
+		F5LocalCapsIn{MaxCpuMillis: caps.MaxCPUMillis, MaxMemoryBytes: caps.MaxMemoryBytes, MaxBackingStoreBytes: caps.MaxBackingStoreBytes},
+		F5LocalUsageIn{CpuMillis: used.CPUMillis, MemoryBytes: used.MemoryBytes, BackingStoreBytes: used.BackingStoreBytes},
+		F5LocalUsageIn{CpuMillis: delta.CPUMillis, MemoryBytes: delta.MemoryBytes, BackingStoreBytes: delta.BackingStoreBytes},
+	)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrBudgetExceeded, err)
 	}
-	if caps.MaxMemoryBytes > 0 && used.MemoryBytes+delta.MemoryBytes > caps.MaxMemoryBytes {
-		return fmt.Errorf("%w: local memory_bytes %d > cap %d", ErrBudgetExceeded, used.MemoryBytes+delta.MemoryBytes, caps.MaxMemoryBytes)
-	}
-	if caps.MaxBackingStoreBytes > 0 && used.BackingStoreBytes+delta.BackingStoreBytes > caps.MaxBackingStoreBytes {
-		return fmt.Errorf("%w: local backing_store_bytes %d > cap %d", ErrBudgetExceeded, used.BackingStoreBytes+delta.BackingStoreBytes, caps.MaxBackingStoreBytes)
+	if !out.Ok {
+		return fmt.Errorf("%w: %s %d > cap %d", ErrBudgetExceeded, out.Message, out.ValA, out.ValB)
 	}
 	return nil
 }
@@ -1245,96 +1192,37 @@ func (l *BudgetLedger) PreviewBudget(nodeID string, req BudgetPreviewRequest) (B
 // pinned minimums, hard-window checks, and burst/fan-in budgets over an
 // immutable BudgetNodeSnapshot with zero mutation.
 func ComputeAdmissionBudgetPreview(node BudgetNodeSnapshot, req BudgetPreviewRequest) (BudgetPreview, error) {
-	if req.ActiveOptionalTokens < 0 || req.ActiveMandatoryTokens < 0 ||
-		req.IncomingOptionalTokens < 0 || req.IncomingMandatoryTokens < 0 || req.FanInCount < 0 {
-		return BudgetPreview{}, fmt.Errorf("%w: budget preview inputs must be >= 0", ErrInvalidRecord)
-	}
-	if err := node.Headroom.Validate(); err != nil {
-		return BudgetPreview{}, err
-	}
-	headroomTotal, err := node.Headroom.MandatoryTotal()
+	o, err := TryF5ComputeAdmissionBudgetPreview(F5BudgetPreviewIn{
+		HardWindowTokens: node.HardWindowTokens, ElasticTargetTokens: node.ElasticTargetTokens,
+		Headroom: toFariHeadroom(node.Headroom), ActiveOptionalTokens: req.ActiveOptionalTokens,
+		ActiveMandatoryTokens: req.ActiveMandatoryTokens, IncomingOptionalTokens: req.IncomingOptionalTokens,
+		IncomingMandatoryTokens: req.IncomingMandatoryTokens, FanInCount: int64(req.FanInCount),
+	})
 	if err != nil {
-		return BudgetPreview{}, err
+		return BudgetPreview{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	pinnedMin, err := node.Headroom.PinnedMinimum()
-	if err != nil {
-		return BudgetPreview{}, err
+	if !o.Ok {
+		if o.ErrKind == "overflow" {
+			return BudgetPreview{}, ErrOverflow
+		}
+		return BudgetPreview{}, fmt.Errorf("%w: invalid budget preview (%s)", ErrInvalidRecord, o.ErrField)
 	}
-	provReserve, err := node.Headroom.ProviderReserve()
-	if err != nil {
-		return BudgetPreview{}, err
-	}
-
-	fanIn := req.FanInCount
-	if fanIn <= 0 {
-		fanIn = 1
-	}
-
-	// Effective pinned minimum includes active mandatory working set + configured pinned floor.
-	effectiveMandatory := max(pinnedMin, req.ActiveMandatoryTokens+node.Headroom.ToolSchemaTokens)
-	totalMandatoryWithIncoming := effectiveMandatory + req.IncomingMandatoryTokens
-
-	hardAvailForWorkingSet := int64(0)
-	if node.HardWindowTokens > 0 {
-		hardAvailForWorkingSet = max(0, node.HardWindowTokens-provReserve)
-	}
-	hardAvailOptional := max(0, hardAvailForWorkingSet-effectiveMandatory-req.ActiveOptionalTokens)
-
-	// Check hard window overflow against mandatory non-truncatable material.
-	if node.HardWindowTokens > 0 && totalMandatoryWithIncoming > hardAvailForWorkingSet {
-		hl, err := NewBlockHardLimit(node.ScopeID, "", totalMandatoryWithIncoming+provReserve, node.HardWindowTokens,
+	var hlPtr *BlockHardLimit
+	if o.HardLimitExceeded {
+		hl, err := NewBlockHardLimit(node.ScopeID, "", o.HardLimitNeededTokens, node.HardWindowTokens,
 			[]string{"pins", "tool_groups", "mandatory_obligations"})
 		if err != nil {
 			return BudgetPreview{}, err
 		}
-		return BudgetPreview{
-			NodeID:                       node.NodeID,
-			HardWindowTokens:             node.HardWindowTokens,
-			ElasticTargetTokens:          node.ElasticTargetTokens,
-			ReservedHeadroomTokens:       headroomTotal,
-			PinnedMinimumTokens:          effectiveMandatory,
-			PhaseAvailableOptionalTokens: 0,
-			HardAvailableOptionalTokens:  0,
-			PerResultTargetTokens:        0,
-			PreferShorten:                true,
-			HardLimitExceeded:            true,
-			ShouldBlock:                  true,
-			BlockHardLimit:               &hl,
-			CursorAdvanceAllowed:         false,
-		}, nil
+		hlPtr = &hl
 	}
-
-	elasticCap := node.ElasticTargetTokens
-	if elasticCap <= 0 && node.HardWindowTokens > 0 {
-		elasticCap = node.HardWindowTokens
-	}
-	elasticAvailForWorkingSet := max(0, elasticCap-provReserve)
-	phaseAvailOptional := max(0, elasticAvailForWorkingSet-effectiveMandatory-req.ActiveOptionalTokens)
-
-	// Divide remaining phase optional budget across concurrent fan-in items.
-	perResultTarget := phaseAvailOptional / int64(fanIn)
-	if perResultTarget == 0 && phaseAvailOptional > 0 {
-		perResultTarget = 1
-	}
-
-	totalIncomingOptional := req.IncomingOptionalTokens * int64(fanIn)
-	preferShorten := totalIncomingOptional > phaseAvailOptional ||
-		(req.IncomingOptionalTokens > perResultTarget && perResultTarget > 0)
-
 	return BudgetPreview{
-		NodeID:                       node.NodeID,
-		HardWindowTokens:             node.HardWindowTokens,
-		ElasticTargetTokens:          node.ElasticTargetTokens,
-		ReservedHeadroomTokens:       headroomTotal,
-		PinnedMinimumTokens:          effectiveMandatory,
-		PhaseAvailableOptionalTokens: phaseAvailOptional,
-		HardAvailableOptionalTokens:  hardAvailOptional,
-		PerResultTargetTokens:        perResultTarget,
-		PreferShorten:                preferShorten,
-		HardLimitExceeded:            false,
-		ShouldBlock:                  false,
-		BlockHardLimit:               nil,
-		CursorAdvanceAllowed:         true,
+		NodeID: node.NodeID, HardWindowTokens: node.HardWindowTokens, ElasticTargetTokens: node.ElasticTargetTokens,
+		ReservedHeadroomTokens: o.ReservedHeadroomTokens, PinnedMinimumTokens: o.PinnedMinimumTokens,
+		PhaseAvailableOptionalTokens: o.PhaseAvailableOptionalTokens, HardAvailableOptionalTokens: o.HardAvailableOptionalTokens,
+		PerResultTargetTokens: o.PerResultTargetTokens, PreferShorten: o.PreferShorten,
+		HardLimitExceeded: o.HardLimitExceeded, ShouldBlock: o.ShouldBlock,
+		BlockHardLimit: hlPtr, CursorAdvanceAllowed: o.CursorAdvanceAllowed,
 	}, nil
 }
 
@@ -1344,79 +1232,50 @@ func ComputeAdmissionBudgetPreview(node BudgetNodeSnapshot, req BudgetPreviewReq
 func (l *BudgetLedger) VerifyConservation() error {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-
-	var totalBorrowed, totalLent int64
-	borrowerTotals := make(map[string]int64)
-	donorTotals := make(map[string]int64)
+	if len(l.nodes) > 512 || len(l.borrows) > 512 {
+		return fmt.Errorf("%w: ledger exceeds Fari conservation verifier capacity", ErrInvalidRecord)
+	}
+	nodes := make([]F5ConservNodeIn, 0, len(l.nodes))
+	for _, n := range l.nodes {
+		if len(n.children) > 128 {
+			return fmt.Errorf("%w: node %s children count %d exceeds Fari capacity", ErrInvalidRecord, n.cfg.NodeID, len(n.children))
+		}
+		nodes = append(nodes, F5ConservNodeIn{
+			NodeId: fariUtf8(n.cfg.NodeID, 128), ParentId: fariUtf8(n.cfg.ParentID, 128),
+			Level: fariUtf8(string(n.cfg.Level), 32), Lane: fariUtf8(string(n.lane), 32),
+			AllocatedUnits: n.cfg.AllocatedUnits, HardWindowTokens: n.cfg.HardWindowTokens,
+			ElasticTargetTokens: n.cfg.ElasticTargetTokens, DirectSpentUnits: n.directSpentUnits,
+			SubtreeSpentUnits: n.subtreeSpentUnits, ReservedUnits: n.reservedUnits,
+			BorrowedUnits: n.borrowedUnits, LentUnits: n.lentUnits, ChildAllocatedSum: n.childAllocatedSum,
+			Children: fariUtf8Slice(n.children, 128, 128),
+		})
+	}
+	borrows := make([]F5ConservBorrowIn, 0, len(l.borrows))
 	for _, lease := range l.borrows {
-		if lease.Returned {
-			continue
-		}
-		b := l.nodes[lease.BorrowerID]
-		d := l.nodes[lease.DonorID]
-		if b == nil || d == nil {
-			return fmt.Errorf("%w: borrow %s references missing node", ErrInvalidRecord, lease.BorrowID)
-		}
-		if d.lane == BudgetLaneVerifier || d.cfg.Level == BudgetLevelVerifierReserve {
-			return fmt.Errorf("%w: active borrow %s violates verifier reserve isolation", ErrAuthorityDenied, lease.BorrowID)
-		}
-		if b.lane == BudgetLaneVerifier && d.lane != BudgetLaneVerifier {
-			return fmt.Errorf("%w: active borrow %s crosses verifier lane", ErrAuthorityDenied, lease.BorrowID)
-		}
-		borrowerTotals[lease.BorrowerID] += lease.Units
-		donorTotals[lease.DonorID] += lease.Units
-		totalBorrowed += lease.Units
-		totalLent += lease.Units
+		borrows = append(borrows, F5ConservBorrowIn{
+			BorrowId: fariUtf8(lease.BorrowID, 128), BorrowerId: fariUtf8(lease.BorrowerID, 128),
+			DonorId: fariUtf8(lease.DonorID, 128), Units: lease.Units, Returned: lease.Returned,
+		})
 	}
-	if totalBorrowed != totalLent {
-		return fmt.Errorf("%w: global borrow imbalance %d != %d", ErrInvalidRecord, totalBorrowed, totalLent)
+	out, err := TryF5VerifyConservationTree(
+		nodes, borrows, l.hasOverrun,
+		F5LocalCapsIn{MaxCpuMillis: l.localCaps.MaxCPUMillis, MaxMemoryBytes: l.localCaps.MaxMemoryBytes, MaxBackingStoreBytes: l.localCaps.MaxBackingStoreBytes},
+		F5LocalUsageIn{CpuMillis: l.localUsage.CPUMillis, MemoryBytes: l.localUsage.MemoryBytes, BackingStoreBytes: l.localUsage.BackingStoreBytes},
+	)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-
-	for id, n := range l.nodes {
-		if n.borrowedUnits != borrowerTotals[id] {
-			return fmt.Errorf("%w: node %s borrowedUnits %d != active leases %d", ErrInvalidRecord, id, n.borrowedUnits, borrowerTotals[id])
-		}
-		if n.lentUnits != donorTotals[id] {
-			return fmt.Errorf("%w: node %s lentUnits %d != active leases %d", ErrInvalidRecord, id, n.lentUnits, donorTotals[id])
-		}
-		var childAlloc, childSubtreeSpend int64
-		for _, cid := range n.children {
-			c := l.nodes[cid]
-			if c == nil {
-				return fmt.Errorf("%w: missing child %s", ErrInvalidRecord, cid)
-			}
-			if c.cfg.AllocatedUnits > n.cfg.AllocatedUnits {
-				return fmt.Errorf("%w: child %s allocation %d > parent %s allocation %d", ErrBudgetExceeded, cid, c.cfg.AllocatedUnits, id, n.cfg.AllocatedUnits)
-			}
-			if n.cfg.HardWindowTokens > 0 && c.cfg.HardWindowTokens > n.cfg.HardWindowTokens {
-				return fmt.Errorf("%w: child %s hard window %d > parent %s %d", ErrBudgetExceeded, cid, c.cfg.HardWindowTokens, id, n.cfg.HardWindowTokens)
-			}
-			if n.cfg.ElasticTargetTokens > 0 && c.cfg.ElasticTargetTokens > n.cfg.ElasticTargetTokens {
-				return fmt.Errorf("%w: child %s elastic target %d > parent %s %d", ErrBudgetExceeded, cid, c.cfg.ElasticTargetTokens, id, n.cfg.ElasticTargetTokens)
-			}
-			childAlloc += c.cfg.AllocatedUnits
-			childSubtreeSpend += c.subtreeSpentUnits
-		}
-		if childAlloc != n.childAllocatedSum {
-			return fmt.Errorf("%w: node %s childAllocatedSum %d != actual %d", ErrInvalidRecord, id, n.childAllocatedSum, childAlloc)
-		}
-		if !l.hasOverrun && n.cfg.AllocatedUnits < n.childAllocatedSum {
-			return fmt.Errorf("%w: node %s allocation %d < childAllocatedSum %d", ErrBudgetExceeded, id, n.cfg.AllocatedUnits, n.childAllocatedSum)
-		}
-		if n.directSpentUnits+childSubtreeSpend != n.subtreeSpentUnits {
-			return fmt.Errorf("%w: node %s subtreeSpent %d != direct+children %d", ErrInvalidRecord, id, n.subtreeSpentUnits, n.directSpentUnits+childSubtreeSpend)
-		}
-		if n.effectiveAllowance() < n.directSpentUnits+n.reservedUnits+n.childAllocatedSum {
-			if !l.hasOverrun {
-				return fmt.Errorf("%w: node %s committed spend+reserves+children exceed allowance (%d < %d)",
-					ErrBudgetExceeded, id, n.effectiveAllowance(), n.directSpentUnits+n.reservedUnits+n.childAllocatedSum)
-			}
-			if n.effectiveAllowance() < n.reservedUnits+n.childAllocatedSum {
-				return fmt.Errorf("%w: node %s reservations+children exceed allowance", ErrBudgetExceeded, id)
-			}
+	if !out.Ok {
+		switch out.ErrKind {
+		case "authority":
+			return fmt.Errorf("%w: %s", ErrAuthorityDenied, out.Message)
+		case "exceeded":
+			return fmt.Errorf("%w: %s (%d vs %d)", ErrBudgetExceeded, out.Message, out.ValA, out.ValB)
+		default:
+			return fmt.Errorf("%w: %s (%d vs %d)", ErrInvalidRecord, out.Message, out.ValA, out.ValB)
 		}
 	}
-	return checkLocalWithinCaps(l.localCaps, l.localUsage, LocalResourceUsage{})
+	return nil
 }
 
 // NormalizeBudgetTokens reconciles provider token counters without
@@ -1425,46 +1284,22 @@ func NormalizeBudgetTokens(u UsageCounters) (inputTokens, outputTokens, totalTok
 	if err := u.Validate(); err != nil {
 		return 0, 0, 0, err
 	}
-	cacheSum, err := budgetAddInt64(u.CacheReadTokens, u.CacheWriteTokens)
-	if err != nil {
-		return 0, 0, 0, err
+	o, ferr := TryF5NormalizeBudgetTokens(F5BudgetUsageIn{
+		InputTokens: u.InputTokens, UncachedInputTokens: u.UncachedInputTokens,
+		CacheReadTokens: u.CacheReadTokens, CacheWriteTokens: u.CacheWriteTokens,
+		OutputTokens: u.OutputTokens, ThinkingTokens: u.ThinkingTokens,
+		TotalsIncludeCached: u.TotalsIncludeCached, TotalsIncludeThinking: u.TotalsIncludeThinking,
+	})
+	if ferr != nil {
+		return 0, 0, 0, fmt.Errorf("%w: %v", ErrInvalidRecord, ferr)
 	}
-	if u.TotalsIncludeCached {
-		if u.InputTokens < cacheSum {
-			return 0, 0, 0, fmt.Errorf("%w: input_tokens %d < cache tokens %d when totals_include_cached=true", ErrInvalidRecord, u.InputTokens, cacheSum)
+	if !o.Ok {
+		if o.ErrKind == "overflow" {
+			return 0, 0, 0, ErrOverflow
 		}
-		if u.UncachedInputTokens > 0 && u.UncachedInputTokens != u.InputTokens-cacheSum {
-			return 0, 0, 0, fmt.Errorf("%w: inconsistent uncached_input_tokens %d vs input_tokens-cache %d", ErrInvalidRecord, u.UncachedInputTokens, u.InputTokens-cacheSum)
-		}
-		inputTokens = u.InputTokens
-	} else {
-		if u.InputTokens > 0 && u.UncachedInputTokens > 0 && u.InputTokens != u.UncachedInputTokens {
-			return 0, 0, 0, fmt.Errorf("%w: inconsistent input_tokens %d vs uncached_input_tokens %d when totals_include_cached=false", ErrInvalidRecord, u.InputTokens, u.UncachedInputTokens)
-		}
-		uncached := max(u.InputTokens, u.UncachedInputTokens)
-		inputTokens, err = budgetAddInt64(uncached, cacheSum)
-		if err != nil {
-			return 0, 0, 0, err
-		}
+		return 0, 0, 0, fmt.Errorf("%w: %s (%d vs %d)", ErrInvalidRecord, o.Message, o.ValA, o.ValB)
 	}
-
-	if u.TotalsIncludeThinking {
-		if u.OutputTokens < u.ThinkingTokens {
-			return 0, 0, 0, fmt.Errorf("%w: output_tokens %d < thinking_tokens %d when totals_include_thinking=true", ErrInvalidRecord, u.OutputTokens, u.ThinkingTokens)
-		}
-		outputTokens = u.OutputTokens
-	} else {
-		outputTokens, err = budgetAddInt64(u.OutputTokens, u.ThinkingTokens)
-		if err != nil {
-			return 0, 0, 0, err
-		}
-	}
-
-	totalTokens, err = budgetAddInt64(inputTokens, outputTokens)
-	if err != nil {
-		return 0, 0, 0, err
-	}
-	return inputTokens, outputTokens, totalTokens, nil
+	return o.InputTokens, o.OutputTokens, o.TotalTokens, nil
 }
 
 func validateNodeConfigCore(cfg BudgetNodeConfig) error {
@@ -1499,28 +1334,22 @@ func validateNodeConfigCore(cfg BudgetNodeConfig) error {
 }
 
 func validParentChildLevels(parent, child BudgetLevel) bool {
-	if parent == BudgetLevelRoot {
-		return child == BudgetLevelCoordinator || child == BudgetLevelWorkerPool || child == BudgetLevelVerifierReserve
-	}
-	return child.Rank() > parent.Rank() && parent.Rank() >= 1
+	ok, err := TryF5ValidParentChildLevels(fariUtf8(string(parent), 32), fariUtf8(string(child), 32))
+	return err == nil && ok
 }
 
 func deriveChildLane(parentLane BudgetLane, childLevel BudgetLevel) BudgetLane {
-	switch childLevel {
-	case BudgetLevelCoordinator:
-		return BudgetLaneCoordinator
-	case BudgetLevelWorkerPool:
-		return BudgetLaneWorker
-	case BudgetLevelVerifierReserve:
-		return BudgetLaneVerifier
-	default:
+	l, err := TryF5DeriveChildLane(fariUtf8(string(parentLane), 32), fariUtf8(string(childLevel), 32))
+	if err != nil {
 		return parentLane
 	}
+	return BudgetLane(l)
 }
 
 func budgetAddInt64(a, b int64) (int64, error) {
-	if (b > 0 && a > math.MaxInt64-b) || (b < 0 && a < math.MinInt64-b) {
+	r, err := TryF5BudgetAddI64(a, b)
+	if err != nil || !r.Ok {
 		return 0, ErrOverflow
 	}
-	return a + b, nil
+	return r.Val, nil
 }

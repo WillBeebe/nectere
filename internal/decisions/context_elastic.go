@@ -1888,13 +1888,11 @@ type boundedEvalOutcome[T any] struct {
 var errPanicRecovered = errors.New("contextelastic: panic recovered")
 
 func (b ContextElasticBackend) effectiveMinConfidence() (float64, bool) {
-	if b.MinConfidence == 0 {
-		return DefaultContextElasticMinConfidence, true
-	}
-	if !isFiniteProb(b.MinConfidence) {
+	r, err := TryF5CeEffectiveMinConf(b.MinConfidence, DefaultContextElasticMinConfidence)
+	if err != nil {
 		return 0, false
 	}
-	return b.MinConfidence, true
+	return r.F0, r.F1
 }
 
 func (b ContextElasticBackend) effectiveTimeout() time.Duration {
@@ -1960,18 +1958,20 @@ func evalBounded[T any](
 }
 
 func classifySpecialistError(err error) string {
-	msg := strings.ToLower(err.Error())
-	switch {
-	case strings.Contains(msg, "invalid") && strings.Contains(msg, "features"):
-		return "invalid_input"
-	case strings.Contains(msg, "non-finite"):
-		return "non_finite"
-	default:
+	v, fErr := TryF5CeClassifySpecialistError(decFariNorm(err.Error(), 512))
+	if fErr != nil {
 		return "bad_frame"
 	}
+	return v
 }
 
 func validateSpecialistCommon(receipt string, conf, minConf float64, probs []float64, boundsOK bool) string {
+	if len(probs) <= 64 {
+		v, err := TryF5CeValidateSpecialistCommon(validateReceiptToken(receipt), boundsOK, conf, minConf, probs)
+		if err == nil {
+			return v
+		}
+	}
 	if !validateReceiptToken(receipt) || !boundsOK {
 		return "bad_frame"
 	}
@@ -2208,26 +2208,21 @@ func hasNegativeInt64(vals ...int64) bool {
 }
 
 func effectiveModeForAdmission(backendMode, policyMode, snapMode contextelastic.Mode) contextelastic.Mode {
-	if backendMode == contextelastic.ModeOff || policyMode == contextelastic.ModeOff || snapMode == contextelastic.ModeOff {
-		return contextelastic.ModeOff
+	v, err := TryF5CeEffectiveModeAdmission(decFariUtf8(string(backendMode), 32), decFariUtf8(string(policyMode), 32),
+		decFariUtf8(string(snapMode), 32), policyMode.Valid(), snapMode.Valid(), decFariUtf8(string(backendMode.OrDefault()), 32))
+	if err != nil {
+		return backendMode.OrDefault()
 	}
-	if policyMode.Valid() && policyMode != "" {
-		return policyMode
-	}
-	if snapMode.Valid() && snapMode != "" {
-		return snapMode
-	}
-	return backendMode.OrDefault()
+	return contextelastic.Mode(v)
 }
 
 func effectiveModeForSnapshot(backendMode, snapMode contextelastic.Mode) contextelastic.Mode {
-	if backendMode == contextelastic.ModeOff || snapMode == contextelastic.ModeOff {
-		return contextelastic.ModeOff
+	v, err := TryF5CeEffectiveModeSnapshot(decFariUtf8(string(backendMode), 32), decFariUtf8(string(snapMode), 32),
+		snapMode.Valid(), decFariUtf8(string(backendMode.OrDefault()), 32))
+	if err != nil {
+		return backendMode.OrDefault()
 	}
-	if snapMode.Valid() && snapMode != "" {
-		return snapMode
-	}
-	return backendMode.OrDefault()
+	return contextelastic.Mode(v)
 }
 
 func validBudgetSnapshot(b *contextelastic.BudgetNodeSnapshot) bool {
@@ -2265,64 +2260,23 @@ func binFloat(v float64, cuts ...float64) int {
 }
 
 func binContextPressure(total, elastic, hard int64) int {
-	if hard > 0 && total >= hard {
-		return 3
-	}
-	if elastic > 0 {
-		switch {
-		case total >= elastic:
-			return 2
-		case total*4 >= elastic*3:
-			return 1
-		default:
-			return 0
-		}
-	}
-	return binInt64(total/8, 512, 2048, 8192)
+	v, _ := TryF5CeBinContextPressure(total, elastic, hard)
+	return int(v)
 }
 
 func encodeSourceKind(kind string) int {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "", "unknown":
-		return cogitamus.ContextAdmissionKindUnknown
-	case "build_success", "build", "build_ok":
-		return cogitamus.ContextAdmissionKindBuildOK
-	case "failed_test", "test", "test_fail", "test_result":
-		return cogitamus.ContextAdmissionKindTestFail
-	case "unchanged_read", "read", "file_read":
-		return cogitamus.ContextAdmissionKindUnchangedRead
-	case "board_delta", "board", "nexum":
-		return cogitamus.ContextAdmissionKindBoardDelta
-	default:
-		return cogitamus.ContextAdmissionKindToolGeneric
-	}
+	v, _ := TryF5CeEncodeSourceKind(decFariNorm(kind, 64))
+	return int(v)
 }
 
 func encodeTrustClass(t contextelastic.TrustClass) int {
-	switch t {
-	case contextelastic.TrustAuthoritative:
-		return 3
-	case contextelastic.TrustVerified:
-		return 2
-	case contextelastic.TrustObserved:
-		return 1
-	default:
-		return 0
-	}
+	v, _ := TryF5CeEncodeTrustClass(decFariUtf8(string(t), 32))
+	return int(v)
 }
 
 func deriveStakesBin(costTier, role string, ddpPrior int) int {
-	rank := costRankFromTier(costTier)
-	switch {
-	case rank == 4 || ddpPrior >= 2:
-		return 3
-	case rank == 3:
-		return 2
-	case rank == 1 || role == "coordinator":
-		return 0
-	default:
-		return 1
-	}
+	v, _ := TryF5CeDeriveStakesBin(int64(costRankFromTier(costTier)), decFariUtf8(role, 32), int64(ddpPrior))
+	return int(v)
 }
 
 func validateReceiptToken(receipt string) bool {
@@ -2331,15 +2285,11 @@ func validateReceiptToken(receipt string) bool {
 }
 
 func isFiniteProb(v float64) bool {
-	return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 && v <= 1
+	ok, err := TryF5IsValidUnitProb(v)
+	return err == nil && ok
 }
 
 func clampUnit(v float64) float64 {
-	if math.IsNaN(v) || v <= 0 {
-		return 0
-	}
-	if math.IsInf(v, 1) || v >= 1 {
-		return 1
-	}
-	return v
+	r, _ := TryF5CeClampUnit(v)
+	return r
 }

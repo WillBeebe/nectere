@@ -1,0 +1,1984 @@
+fari 5
+export application contract_app
+
+profile
+    max_loop_steps 2097152
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5AccelReq
+    model: Utf8<0, 128>
+    count: Int64
+    min_vram_mib: Int64
+end
+
+export record F5ErrResult
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 256>
+end
+
+export record F5AbstainResult
+    abstain: Bool
+    reason: Utf8<0, 64>
+end
+
+export record F5TurnEventValidateIn
+    schema_ok: Bool
+    event_id: Utf8<0, 256>
+    source: Utf8<0, 32>
+    runtime: Utf8<0, 32>
+    session_incarnation: Utf8<0, 256>
+    swarm_id: Utf8<0, 256>
+    root_swarm_id: Utf8<0, 256>
+    logical_turn_id: Utf8<0, 256>
+    phase: Utf8<0, 32>
+    member_name: Utf8<0, 256>
+    member_role: Utf8<0, 32>
+    monotonic_seq: UInt64
+    task_name: Utf8<0, 256>
+    task_gen: UInt64
+    observed_zero: Bool
+    boot_elapsed: Int64
+    missing_hook: Bool
+    coverage_gap_reason: Utf8<0, 64>
+    gap_reason_valid: Bool
+    correction_of_event_id: Utf8<0, 256>
+end
+
+export record F5VecResult
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 256>
+    cpu_milli: Int64
+    memory_mib: Int64
+    accels: Seq<F5AccelReq, 0, 128>
+end
+
+export record F5FitsResult
+    fits: Bool
+    limiting: Utf8<0, 160>
+end
+
+export record F5HeldEntry
+    reservation_id: Utf8<0, 128>
+    owner_known: Bool
+    scope_recognized: Bool
+    execution_settled: Bool
+    from_unsettled: Bool
+    cpu_milli: Int64
+    memory_mib: Int64
+    accels: Seq<F5AccelReq, 0, 32>
+end
+
+export record F5AdmissionFitResult
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 256>
+    fits: Bool
+    limiting: Utf8<0, 160>
+    held_cpu_milli: Int64
+    held_memory_mib: Int64
+    held_accels: Seq<F5AccelReq, 0, 128>
+end
+
+export record F5ExecRequestInput
+    schema_version: Utf8<0, 64>
+    key_err_code: Utf8<0, 64>
+    key_err_msg: Utf8<0, 256>
+    recipe_digest: Utf8<0, 128>
+    input_snapshot_digest: Utf8<0, 128>
+    profile_id: Utf8<0, 128>
+    profile_revision: UInt64
+    profile_digest: Utf8<0, 128>
+    permitted_scope_digest: Utf8<0, 128>
+    cpu_milli: Int64
+    memory_mib: Int64
+    accels: Seq<F5AccelReq, 0, 128>
+    max_runtime_ns: Int64
+    has_latest_start_utc: Bool
+    latest_start_after_hard_stop: Bool
+    has_hard_stop_utc: Bool
+    boot_deadline_ns: Int64
+    work_class: Utf8<0, 32>
+    priority_band: Utf8<0, 32>
+end
+
+export record F5ComputeGrantInput
+    schema_version: Utf8<0, 64>
+    key_err_code: Utf8<0, 64>
+    key_err_msg: Utf8<0, 256>
+    request_digest: Utf8<0, 128>
+    profile_digest: Utf8<0, 128>
+    owner_epoch: UInt64
+    reservation_id: Utf8<0, 128>
+    fence_token: UInt64
+    cpu_milli: Int64
+    memory_mib: Int64
+    accels: Seq<F5AccelReq, 0, 128>
+    has_start_utc: Bool
+    has_stop_utc: Bool
+    start_after_stop_utc: Bool
+    start_by_boot_ns: Int64
+    stop_by_boot_ns: Int64
+    boot_id: Utf8<0, 128>
+    scope_name: Utf8<0, 128>
+    enforcement_mode: Utf8<0, 64>
+end
+
+export record F5GrantWindowInput
+    grant_boot_id: Utf8<0, 128>
+    live_boot_id: Utf8<0, 128>
+    has_now_utc: Bool
+    now_before_start: Bool
+    now_before_stop: Bool
+    boot_elapsed_ns: Int64
+    start_by_boot_ns: Int64
+    stop_by_boot_ns: Int64
+end
+
+export record F5ReceiptInput
+    schema_version: Utf8<0, 64>
+    receipt_id: Utf8<0, 128>
+    key_err_code: Utf8<0, 64>
+    key_err_msg: Utf8<0, 256>
+    request_digest: Utf8<0, 128>
+    final_state: Utf8<0, 32>
+    termination_reason: Utf8<0, 32>
+    disposition_valid: Bool
+    has_queued_utc: Bool
+    has_closed_utc: Bool
+    closed_before_queued: Bool
+    closed_at_boot_ns: Int64
+    task_acceptance_separate: Bool
+    had_grant: Bool
+    grant_present: Bool
+    grant_err_code: Utf8<0, 64>
+    grant_err_msg: Utf8<0, 256>
+    scope_evidence_present: Bool
+    scope_evidence_safe: Bool
+    scope_evidence_name: Utf8<0, 128>
+    grant_scope_name: Utf8<0, 128>
+    usage_known: Bool
+    peak_cpu_milli: Int64
+    peak_memory_mib: Int64
+    cpu_duration_ns: Int64
+    wall_duration_ns: Int64
+end
+
+export record F5BandResult
+    ok: Bool
+    band: Utf8<0, 32>
+    err_msg: Utf8<0, 256>
+end
+
+export record F5ScoreResult
+    ok: Bool
+    score: Float64<reject, reject, half_even>
+end
+
+export record F5DemandRevResult
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 160>
+    status: Utf8<0, 32>
+    current_rev: UInt64
+    reason: Utf8<0, 32>
+end
+
+record AddAccelsState
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 256>
+    total_accel: Int64
+    exact: Seq<F5AccelReq, 0, 128>
+    wild: Seq<F5AccelReq, 0, 128>
+end
+
+record ExactMatchInit
+    ok: Bool
+    limiting: Utf8<0, 160>
+    pools: Seq<F5AccelReq, 0, 128>
+    wilds: Seq<F5AccelReq, 0, 128>
+end
+
+record HeldAccumState
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 256>
+    seen: Seq<F5HeldEntry, 0, 128>
+    sum_cpu: Int64
+    sum_mem: Int64
+    sum_accels: Seq<F5AccelReq, 0, 128>
+end
+
+pure fn empty_accel() -> F5AccelReq
+    F5AccelReq { model: "", count: 0i64, min_vram_mib: 0i64 }
+end
+
+pure fn err_res(code: Utf8<0, 64>, msg: Utf8<0, 256>) -> F5ErrResult
+    F5ErrResult { ok: false, err_code: code, msg: msg }
+end
+
+pure fn ok_res() -> F5ErrResult
+    F5ErrResult { ok: true, err_code: "", msg: "" }
+end
+
+pure fn vec_err(code: Utf8<0, 64>, msg: Utf8<0, 256>) -> F5VecResult
+    let empty: Seq<F5AccelReq, 0, 128> = []
+    F5VecResult {
+        ok: false,
+        err_code: code,
+        msg: msg,
+        cpu_milli: 0i64,
+        memory_mib: 0i64,
+        accels: empty
+    }
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn max_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a >= b then a else b end
+end
+
+pure fn str_lt(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na <= nb then na else nb end
+    repeat max_iters 129 with idx: UInt64 = 0u64
+        if idx >= lim then
+            break na < nb
+        end
+        let ba: UInt8 = a.byte_at(idx).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(idx).unwrap_or(0u8)
+        if ba != bb then
+            break ba < bb
+        end
+        continue(idx + 1u64)
+    end
+end
+
+export pure fn app_blocker_kind_valid(b: Utf8<0, 64>) -> Bool
+    let p1: Bool = b.eq("none") || b.eq("compute") || b.eq("evidence") || b.eq("dependency") || b.eq("permission")
+    let p2: Bool = b.eq("strategy") || b.eq("input") || b.eq("quota") || b.eq("workspace_conflict")
+    p1 || p2
+end
+
+export pure fn app_priority_band_rank(b: Utf8<0, 32>) -> Int64
+    if b.eq("low") then
+        return 0i64
+    end
+    if b.eq("normal") then
+        return 1i64
+    end
+    if b.eq("high") then
+        return 2i64
+    end
+    if b.eq("critical") then
+        return 3i64
+    end
+    if b.eq("urgent") then
+        return 4i64
+    end
+    -1i64
+end
+
+pure fn priority_band_from_rank(rank: Int64) -> Utf8<0, 32>
+    if rank == 0i64 then
+        return "low"
+    end
+    if rank == 1i64 then
+        return "normal"
+    end
+    if rank == 2i64 then
+        return "high"
+    end
+    if rank == 3i64 then
+        return "critical"
+    end
+    if rank == 4i64 then
+        return "urgent"
+    end
+    ""
+end
+
+export pure fn app_priority_band_weight(b: Utf8<0, 32>) -> Int64
+    if b.eq("low") then
+        return 1i64
+    end
+    if b.eq("normal") then
+        return 2i64
+    end
+    if b.eq("high") then
+        return 4i64
+    end
+    if b.eq("critical") then
+        return 8i64
+    end
+    if b.eq("urgent") then
+        return 16i64
+    end
+    0i64
+end
+
+export pure fn app_enforcement_mode_valid(m: Utf8<0, 64>) -> Bool
+    m.eq("cgroup_v2_systemd_bwrap") || m.eq("process_group_bounded") || m.eq("test_double")
+end
+
+export pure fn app_work_class_valid(c: Utf8<0, 32>) -> Bool
+    c.eq("build") || c.eq("test") || c.eq("verification") || c.eq("exec_worker") || c.eq("lease_worker")
+end
+
+export pure fn app_member_role_valid(r: Utf8<0, 32>) -> Bool
+    r.eq("coordinator") || r.eq("worker") || r.eq("verifier") || r.eq("exec")
+end
+
+export pure fn app_runtime_kind_valid(r: Utf8<0, 32>) -> Bool
+    let p1: Bool = r.eq("antigravity") || r.eq("claude") || r.eq("codex") || r.eq("cursor") || r.eq("opencode")
+    let p2: Bool = r.eq("vertexmaas") || r.eq("exec") || r.eq("leaseworker") || r.eq("fake")
+    p1 || p2
+end
+
+export pure fn app_event_source_valid(s: Utf8<0, 32>) -> Bool
+    let p1: Bool = s.eq("driver") || s.eq("hook") || s.eq("exec") || s.eq("leaseworker")
+    let p2: Bool = s.eq("wake_router") || s.eq("pool_owner") || s.eq("clock")
+    p1 || p2
+end
+
+export pure fn app_turn_phase_valid(p: Utf8<0, 32>) -> Bool
+    let p1: Bool = p.eq("startup") || p.eq("pre_turn") || p.eq("checkpoint") || p.eq("post_turn") || p.eq("failed") || p.eq("interrupted")
+    let p2: Bool = p.eq("capacity_release") || p.eq("demand_change") || p.eq("deadline_aging") || p.eq("pressure_change") || p.eq("cancellation")
+    p1 || p2
+end
+
+export pure fn app_turn_phase_non_turn(p: Utf8<0, 32>) -> Bool
+    p.eq("capacity_release") || p.eq("demand_change") || p.eq("deadline_aging") || p.eq("pressure_change") || p.eq("cancellation")
+end
+
+export pure fn app_execution_state_valid(s: Utf8<0, 32>) -> Bool
+    let p1: Bool = s.eq("queued") || s.eq("held") || s.eq("starting") || s.eq("running")
+    let p2: Bool = s.eq("draining") || s.eq("closed") || s.eq("quarantined")
+    p1 || p2
+end
+
+export pure fn app_execution_state_post_res(s: Utf8<0, 32>) -> Bool
+    s.eq("held") || s.eq("starting") || s.eq("running") || s.eq("draining") || s.eq("quarantined")
+end
+
+export pure fn app_termination_reason_valid(t: Utf8<0, 32>) -> Bool
+    let p1: Bool = t.eq("no_start") || t.eq("succeeded") || t.eq("failed") || t.eq("timeout")
+    let p2: Bool = t.eq("revoked") || t.eq("cancelled") || t.eq("result_unknown") || t.eq("quarantined")
+    p1 || p2
+end
+
+export pure fn app_is_lower_hex_64(s: Utf8<0, 128>) -> Bool
+    if s.byte_len() != 64u64 then
+        return false
+    end
+    repeat max_iters 65 with i: UInt64 = 0u64
+        if i >= 64u64 then
+            break true
+        end
+        let ch: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let is_digit: Bool = ch >= 48u8 && ch <= 57u8
+        let is_hex_lo: Bool = ch >= 97u8 && ch <= 102u8
+        if !is_digit && !is_hex_lo then
+            break false
+        end
+        continue(i + 1u64)
+    end
+end
+
+pure fn checked_add_will_overflow(a: Int64, b: Int64) -> Bool
+    let max_val: Int64 = 9223372036854775807i64
+    let min_val: Int64 = -9223372036854775807i64 - 1i64
+    (b > 0i64 && a > max_val - b) || (b < 0i64 && a < min_val - b)
+end
+
+pure fn accel_lt_canonical(a: F5AccelReq, b: F5AccelReq) -> Bool
+    let a_exact: Bool = !a.model.eq("")
+    let b_exact: Bool = !b.model.eq("")
+    if a_exact != b_exact then
+        return a_exact
+    end
+    if !a.model.eq(b.model) then
+        return str_lt(a.model, b.model)
+    end
+    if a.min_vram_mib != b.min_vram_mib then
+        return a.min_vram_mib > b.min_vram_mib
+    end
+    a.count > b.count
+end
+
+pure fn find_min_accel_idx(cur: Seq<F5AccelReq, 0, 128>, start: Int64, n: Int64, by_pool: Bool) -> Int64
+    let ea: F5AccelReq = empty_accel()
+    repeat max_iters 129 with j: Int64 = start + 1i64, best_idx: Int64 = start
+        if j >= n then
+            break best_idx
+        end
+        let cand: F5AccelReq = cur.get(j as UInt64).unwrap_or(ea)
+        let best_v: F5AccelReq = cur.get(best_idx as UInt64).unwrap_or(ea)
+        let better: Bool = if by_pool then
+            if cand.min_vram_mib != best_v.min_vram_mib then cand.min_vram_mib < best_v.min_vram_mib else str_lt(cand.model, best_v.model) end
+        else
+            accel_lt_canonical(cand, best_v)
+        end
+        continue(j + 1i64, if better then j else best_idx end)
+    end
+end
+
+pure fn append_accel_safe(xs: Seq<F5AccelReq, 0, 128>, v: F5AccelReq) -> Seq<F5AccelReq, 0, 128>
+    let r: Result<Seq<F5AccelReq, 0, 128>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn seq_set_accel(xs: Seq<F5AccelReq, 0, 128>, idx: Int64, val: F5AccelReq) -> Seq<F5AccelReq, 0, 128>
+    let ea: F5AccelReq = empty_accel()
+    let n: Int64 = xs.len() as Int64
+    let empty_a: Seq<F5AccelReq, 0, 128> = []
+    repeat max_iters 129 with k: Int64 = 0i64, out: Seq<F5AccelReq, 0, 128> = empty_a
+        if k >= n then
+            break out
+        end
+        let item: F5AccelReq = if k == idx then val else xs.get(k as UInt64).unwrap_or(ea) end
+        continue(k + 1i64, append_accel_safe(out, item))
+    end
+end
+
+pure fn append_i64(s: Seq<Int64, 0, 128>, v: Int64) -> Seq<Int64, 0, 128>
+    let r: Result<Seq<Int64, 0, 128>, Unit> = s.append(v)
+    match r
+        Ok(ns) -> ns
+        Err(_) -> s
+    end
+end
+
+pure fn seq_set_i64(xs: Seq<Int64, 0, 128>, idx: Int64, val: Int64) -> Seq<Int64, 0, 128>
+    let n: Int64 = xs.len() as Int64
+    let empty_i: Seq<Int64, 0, 128> = []
+    repeat max_iters 129 with k: Int64 = 0i64, out: Seq<Int64, 0, 128> = empty_i
+        if k >= n then
+            break out
+        end
+        let item: Int64 = if k == idx then val else xs.get(k as UInt64).unwrap_or(0i64) end
+        continue(k + 1i64, append_i64(out, item))
+    end
+end
+
+pure fn sort_accels_mode(xs: Seq<F5AccelReq, 0, 128>, by_pool: Bool) -> Seq<F5AccelReq, 0, 128>
+    let n: Int64 = xs.len() as Int64
+    if n <= 1i64 then
+        return xs
+    end
+    let ea: F5AccelReq = empty_accel()
+    repeat max_iters 129 with i: Int64 = 0i64, cur: Seq<F5AccelReq, 0, 128> = xs
+        if i >= n - 1i64 then
+            break cur
+        end
+        let min_idx: Int64 = find_min_accel_idx(cur, i, n, by_pool)
+        let next_cur: Seq<F5AccelReq, 0, 128> = if min_idx != i then
+            let ith: F5AccelReq = cur.get(i as UInt64).unwrap_or(ea)
+            let mval: F5AccelReq = cur.get(min_idx as UInt64).unwrap_or(ea)
+            let s1: Seq<F5AccelReq, 0, 128> = seq_set_accel(cur, i, mval)
+            seq_set_accel(s1, min_idx, ith)
+        else
+            cur
+        end
+        continue(i + 1i64, next_cur)
+    end
+end
+
+pure fn has_dup_model_before(accels: Seq<F5AccelReq, 0, 128>, model: Utf8<0, 128>, limit_i: Int64) -> Bool
+    let ea: F5AccelReq = empty_accel()
+    repeat max_iters 129 with j: Int64 = 0i64
+        if j >= limit_i then
+            break false
+        end
+        let prev: F5AccelReq = accels.get(j as UInt64).unwrap_or(ea)
+        if prev.model.eq(model) then
+            break true
+        end
+        continue(j + 1i64)
+    end
+end
+
+export pure fn app_resource_vector_validate(
+    cpu_milli: Int64,
+    memory_mib: Int64,
+    accels: Seq<F5AccelReq, 0, 128>
+) -> F5ErrResult
+    if cpu_milli < 0i64 || memory_mib < 0i64 then
+        return err_res("invalid_profile", "negative cpu_milli or memory_mib")
+    end
+    let ea: F5AccelReq = empty_accel()
+    let n: Int64 = accels.len() as Int64
+    repeat max_iters 129 with i: Int64 = 0i64, total_accel: Int64 = 0i64
+        if i >= n then
+            break ok_res()
+        end
+        let a: F5AccelReq = accels.get(i as UInt64).unwrap_or(ea)
+        if !a.model.eq(a.model.trim()) then
+            break err_res("invalid_profile", "accelerator model has surrounding whitespace")
+        end
+        if a.count <= 0i64 || a.min_vram_mib < 0i64 then
+            break err_res("invalid_profile", "accelerator has invalid count or min_vram_mib")
+        end
+        if checked_add_will_overflow(total_accel, a.count) then
+            break err_res("overflow", "total accelerator count overflows int64")
+        end
+        if !a.model.eq("") && has_dup_model_before(accels, a.model, i) then
+            break err_res("invalid_profile", "duplicate accelerator model")
+        end
+        continue(i + 1i64, total_accel + a.count)
+    end
+end
+
+pure fn find_exact_model_idx(exact: Seq<F5AccelReq, 0, 128>, model: Utf8<0, 128>) -> Int64
+    let ea: F5AccelReq = empty_accel()
+    let n: Int64 = exact.len() as Int64
+    repeat max_iters 129 with k: Int64 = 0i64
+        if k >= n then
+            break -1i64
+        end
+        let ex: F5AccelReq = exact.get(k as UInt64).unwrap_or(ea)
+        if ex.model.eq(model) then
+            break k
+        end
+        continue(k + 1i64)
+    end
+end
+
+pure fn add_accel_step(st: AddAccelsState, a: F5AccelReq) -> AddAccelsState
+    if !st.ok then
+        return st
+    end
+    let ea: F5AccelReq = empty_accel()
+    if checked_add_will_overflow(st.total_accel, a.count) then
+        return AddAccelsState { ..st, ok: false, err_code: "overflow", msg: "accelerator sum overflows int64" }
+    end
+    let next_total: Int64 = st.total_accel + a.count
+    if a.model.eq("") then
+        let app_w: Result<Seq<F5AccelReq, 0, 128>, Unit> = st.wild.append(a)
+        return match app_w
+            Ok(nw) -> AddAccelsState { ..st, total_accel: next_total, wild: nw }
+            Err(_) -> AddAccelsState { ..st, ok: false, err_code: "invalid_profile", msg: "accelerator list exceeds capacity" }
+        end
+    end
+    let found: Int64 = find_exact_model_idx(st.exact, a.model)
+    if found >= 0i64 then
+        let prev: F5AccelReq = st.exact.get(found as UInt64).unwrap_or(ea)
+        if checked_add_will_overflow(prev.count, a.count) then
+            return AddAccelsState { ..st, ok: false, err_code: "overflow", msg: "accelerator model count overflows int64" }
+        end
+        let upd: F5AccelReq = F5AccelReq {
+            model: prev.model,
+            count: prev.count + a.count,
+            min_vram_mib: max_i64(prev.min_vram_mib, a.min_vram_mib)
+        }
+        let ne: Seq<F5AccelReq, 0, 128> = seq_set_accel(st.exact, found, upd)
+        return AddAccelsState { ..st, total_accel: next_total, exact: ne }
+    end
+    let app_e: Result<Seq<F5AccelReq, 0, 128>, Unit> = st.exact.append(a)
+    match app_e
+        Ok(ne) -> AddAccelsState { ..st, total_accel: next_total, exact: ne }
+        Err(_) -> AddAccelsState { ..st, ok: false, err_code: "invalid_profile", msg: "accelerator list exceeds capacity" }
+    end
+end
+
+export pure fn app_resource_vector_add(
+    v_cpu: Int64,
+    v_mem: Int64,
+    v_accels: Seq<F5AccelReq, 0, 128>,
+    o_cpu: Int64,
+    o_mem: Int64,
+    o_accels: Seq<F5AccelReq, 0, 128>
+) -> F5VecResult
+    let v_check: F5ErrResult = app_resource_vector_validate(v_cpu, v_mem, v_accels)
+    if !v_check.ok then
+        return vec_err(v_check.err_code, v_check.msg)
+    end
+    let o_check: F5ErrResult = app_resource_vector_validate(o_cpu, o_mem, o_accels)
+    if !o_check.ok then
+        return vec_err(o_check.err_code, o_check.msg)
+    end
+    if checked_add_will_overflow(v_cpu, o_cpu) then
+        return vec_err("overflow", "cpu_milli sum overflows int64")
+    end
+    if checked_add_will_overflow(v_mem, o_mem) then
+        return vec_err("overflow", "memory_mib sum overflows int64")
+    end
+    let sum_cpu: Int64 = v_cpu + o_cpu
+    let sum_mem: Int64 = v_mem + o_mem
+
+    let empty_a: Seq<F5AccelReq, 0, 128> = []
+    let init_st: AddAccelsState = AddAccelsState {
+        ok: true, err_code: "", msg: "", total_accel: 0i64, exact: empty_a, wild: empty_a
+    }
+    let st1: AddAccelsState = fold v_accels init init_st max_steps 128 |st, a|
+        let ns: AddAccelsState = add_accel_step(st, a)
+        if !ns.ok then fold_break(ns) else fold_continue(ns) end
+    end
+    if !st1.ok then
+        return vec_err(st1.err_code, st1.msg)
+    end
+    let st2: AddAccelsState = fold o_accels init st1 max_steps 128 |st, a|
+        let ns: AddAccelsState = add_accel_step(st, a)
+        if !ns.ok then fold_break(ns) else fold_continue(ns) end
+    end
+    if !st2.ok then
+        return vec_err(st2.err_code, st2.msg)
+    end
+
+    let wild_res: AddAccelsState = fold st2.wild init st2 max_steps 128 |st, w|
+        let r: Result<Seq<F5AccelReq, 0, 128>, Unit> = st.exact.append(w)
+        match r
+            Ok(nx) -> fold_continue(AddAccelsState { ..st, exact: nx })
+            Err(_) -> fold_break(AddAccelsState { ..st, ok: false, err_code: "invalid_profile", msg: "accelerator list exceeds capacity" })
+        end
+    end
+    if !wild_res.ok then
+        return vec_err(wild_res.err_code, wild_res.msg)
+    end
+    F5VecResult { ok: true, err_code: "", msg: "", cpu_milli: sum_cpu, memory_mib: sum_mem, accels: sort_accels_mode(wild_res.exact, false) }
+end
+
+pure fn find_eligible_pool_idx(pools: Seq<F5AccelReq, 0, 128>, req: F5AccelReq, start_p: Int64) -> Int64
+    let ea: F5AccelReq = empty_accel()
+    let pn: Int64 = pools.len() as Int64
+    repeat max_iters 129 with p_idx: Int64 = start_p
+        if p_idx >= pn then
+            break -1i64
+        end
+        let pool: F5AccelReq = pools.get(p_idx as UInt64).unwrap_or(ea)
+        if pool.count >= req.count && (req.min_vram_mib == 0i64 || pool.min_vram_mib >= req.min_vram_mib) then
+            break p_idx
+        end
+        continue(p_idx + 1i64)
+    end
+end
+
+pure fn find_pool_by_model(pools: Seq<F5AccelReq, 0, 128>, model: Utf8<0, 128>) -> Int64
+    let ea: F5AccelReq = empty_accel()
+    let pn: Int64 = pools.len() as Int64
+    repeat max_iters 129 with p: Int64 = 0i64
+        if p >= pn then
+            break -1i64
+        end
+        let pa: F5AccelReq = pools.get(p as UInt64).unwrap_or(ea)
+        if !pa.model.eq("") && pa.model.eq(model) then
+            break p
+        end
+        continue(p + 1i64)
+    end
+end
+
+pure fn fits_in_exact_step(st: ExactMatchInit, req: F5AccelReq) -> ExactMatchInit
+    if req.count < 0i64 || req.min_vram_mib < 0i64 then
+        return ExactMatchInit { ..st, ok: false, limiting: "accelerator" }
+    end
+    if req.model.eq("") then
+        let app_w: Result<Seq<F5AccelReq, 0, 128>, Unit> = st.wilds.append(req)
+        return match app_w
+            Ok(nw) -> ExactMatchInit { ..st, wilds: nw }
+            Err(_) -> ExactMatchInit { ..st, ok: false, limiting: "accelerator" }
+        end
+    end
+    let found: Int64 = find_pool_by_model(st.pools, req.model)
+    if found < 0i64 then
+        return ExactMatchInit { ..st, ok: false, limiting: "accelerator:".concat(req.model) }
+    end
+    let ea: F5AccelReq = empty_accel()
+    let fp: F5AccelReq = st.pools.get(found as UInt64).unwrap_or(ea)
+    if fp.count < req.count || (req.min_vram_mib > 0i64 && fp.min_vram_mib < req.min_vram_mib) then
+        return ExactMatchInit { ..st, ok: false, limiting: "accelerator:".concat(req.model) }
+    end
+    let np: Seq<F5AccelReq, 0, 128> = seq_set_accel(st.pools, found, F5AccelReq {
+        model: fp.model, count: fp.count - req.count, min_vram_mib: fp.min_vram_mib
+    })
+    ExactMatchInit { ..st, pools: np }
+end
+
+export pure fn app_resource_vector_fits_in(
+    v_cpu: Int64,
+    v_mem: Int64,
+    v_accels: Seq<F5AccelReq, 0, 128>,
+    a_cpu: Int64,
+    a_mem: Int64,
+    a_accels: Seq<F5AccelReq, 0, 128>
+) -> F5FitsResult
+    if v_cpu > a_cpu then
+        return F5FitsResult { fits: false, limiting: "cpu_milli" }
+    end
+    if v_mem > a_mem then
+        return F5FitsResult { fits: false, limiting: "memory_mib" }
+    end
+    if v_accels.len() == 0u64 then
+        return F5FitsResult { fits: true, limiting: "" }
+    end
+
+    let ea: F5AccelReq = empty_accel()
+    let empty_a: Seq<F5AccelReq, 0, 128> = []
+    let init_exact: ExactMatchInit = ExactMatchInit { ok: true, limiting: "", pools: a_accels, wilds: empty_a }
+    let em: ExactMatchInit = fold v_accels init init_exact max_steps 128 |st, req|
+        let ns: ExactMatchInit = fits_in_exact_step(st, req)
+        if !ns.ok then fold_break(ns) else fold_continue(ns) end
+    end
+    if !em.ok then
+        return F5FitsResult { fits: false, limiting: em.limiting }
+    end
+
+    let wn: Int64 = em.wilds.len() as Int64
+    if wn == 0i64 then
+        return F5FitsResult { fits: true, limiting: "" }
+    end
+
+    let sorted_w: Seq<F5AccelReq, 0, 128> = sort_accels_mode(em.wilds, false)
+    let init_sorted_p: Seq<F5AccelReq, 0, 128> = sort_accels_mode(em.pools, true)
+    let empty_i: Seq<Int64, 0, 128> = []
+    let init_next_p: Seq<Int64, 0, 128> = repeat max_iters 129 with k: Int64 = 0i64, s: Seq<Int64, 0, 128> = empty_i
+        if k >= wn then
+            break s
+        end
+        continue(k + 1i64, append_i64(s, 0i64))
+    end
+    let init_chosen_p: Seq<Int64, 0, 128> = repeat max_iters 129 with k: Int64 = 0i64, s: Seq<Int64, 0, 128> = empty_i
+        if k >= wn then
+            break s
+        end
+        continue(k + 1i64, append_i64(s, -1i64))
+    end
+
+    let fitted: Bool = repeat max_iters 4096 with depth: Int64 = 0i64, sorted_p: Seq<F5AccelReq, 0, 128> = init_sorted_p, next_pool: Seq<Int64, 0, 128> = init_next_p, chosen_pool: Seq<Int64, 0, 128> = init_chosen_p
+        if depth >= wn then
+            break true
+        end
+        if depth < 0i64 then
+            break false
+        end
+        let w: F5AccelReq = sorted_w.get(depth as UInt64).unwrap_or(ea)
+        let start_p: Int64 = next_pool.get(depth as UInt64).unwrap_or(0i64)
+        let p_idx: Int64 = find_eligible_pool_idx(sorted_p, w, start_p)
+        if p_idx >= 0i64 then
+            let pool: F5AccelReq = sorted_p.get(p_idx as UInt64).unwrap_or(ea)
+            let sp1: Seq<F5AccelReq, 0, 128> = seq_set_accel(sorted_p, p_idx, F5AccelReq {
+                model: pool.model, count: pool.count - w.count, min_vram_mib: pool.min_vram_mib
+            })
+            let cp1: Seq<Int64, 0, 128> = seq_set_i64(chosen_pool, depth, p_idx)
+            let np1: Seq<Int64, 0, 128> = seq_set_i64(next_pool, depth, p_idx + 1i64)
+            let next_d: Int64 = depth + 1i64
+            let np2: Seq<Int64, 0, 128> = if next_d < wn then seq_set_i64(np1, next_d, 0i64) else np1 end
+            let cp2: Seq<Int64, 0, 128> = if next_d < wn then seq_set_i64(cp1, next_d, -1i64) else cp1 end
+            continue(next_d, sp1, np2, cp2)
+        end
+        let prev_d: Int64 = depth - 1i64
+        if prev_d < 0i64 then
+            break false
+        end
+        let undo_p: Int64 = chosen_pool.get(prev_d as UInt64).unwrap_or(-1i64)
+        let undo_w: F5AccelReq = sorted_w.get(prev_d as UInt64).unwrap_or(ea)
+        let sp_restored: Seq<F5AccelReq, 0, 128> = if undo_p >= 0i64 then
+            let pool: F5AccelReq = sorted_p.get(undo_p as UInt64).unwrap_or(ea)
+            seq_set_accel(sorted_p, undo_p, F5AccelReq {
+                model: pool.model, count: pool.count + undo_w.count, min_vram_mib: pool.min_vram_mib
+            })
+        else
+            sorted_p
+        end
+        let cp_restored: Seq<Int64, 0, 128> = seq_set_i64(chosen_pool, prev_d, -1i64)
+        let np_kept: Seq<Int64, 0, 128> = next_pool
+        continue(prev_d, sp_restored, np_kept, cp_restored)
+    end
+    F5FitsResult { fits: fitted, limiting: if fitted then "" else "accelerator" end }
+end
+
+export pure fn app_resource_vectors_equal(
+    a_cpu: Int64,
+    a_mem: Int64,
+    a_accels: Seq<F5AccelReq, 0, 128>,
+    b_cpu: Int64,
+    b_mem: Int64,
+    b_accels: Seq<F5AccelReq, 0, 128>
+) -> Bool
+    if a_cpu != b_cpu || a_mem != b_mem then
+        return false
+    end
+    let n: Int64 = a_accels.len() as Int64
+    if n != (b_accels.len() as Int64) then
+        return false
+    end
+    if n == 0i64 then
+        return true
+    end
+    let sa: Seq<F5AccelReq, 0, 128> = sort_accels_mode(a_accels, false)
+    let sb: Seq<F5AccelReq, 0, 128> = sort_accels_mode(b_accels, false)
+    let ea: F5AccelReq = empty_accel()
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break true
+        end
+        let xa: F5AccelReq = sa.get(i as UInt64).unwrap_or(ea)
+        let xb: F5AccelReq = sb.get(i as UInt64).unwrap_or(ea)
+        if !xa.model.eq(xb.model) || xa.count != xb.count || xa.min_vram_mib != xb.min_vram_mib then
+            break false
+        end
+        continue(i + 1i64)
+    end
+end
+
+export pure fn app_derive_pool_envelope(
+    pool_id: Utf8<0, 128>,
+    incarnation: Utf8<0, 128>,
+    op_cpu: Int64,
+    op_mem: Int64,
+    op_accels: Seq<F5AccelReq, 0, 128>,
+    par_cpu: Int64,
+    par_mem: Int64,
+    par_accels: Seq<F5AccelReq, 0, 128>
+) -> F5VecResult
+    if pool_id.trim().eq("") || incarnation.trim().eq("") then
+        return vec_err("invalid_envelope", "pool_id and pool_incarnation are required")
+    end
+    let op_chk: F5ErrResult = app_resource_vector_validate(op_cpu, op_mem, op_accels)
+    if !op_chk.ok then
+        return vec_err("invalid_envelope", "operator_caps invalid")
+    end
+    let par_chk: F5ErrResult = app_resource_vector_validate(par_cpu, par_mem, par_accels)
+    if !par_chk.ok then
+        return vec_err("invalid_envelope", "parent_limits invalid")
+    end
+    if op_cpu <= 0i64 || op_mem <= 0i64 then
+        return vec_err("unbounded_envelope", "operator_caps must declare positive cpu_milli and memory_mib")
+    end
+    if par_cpu <= 0i64 || par_mem <= 0i64 then
+        return vec_err("unbounded_envelope", "parent_limits must declare positive cpu_milli and memory_mib")
+    end
+
+    let par_wild: Bool = fold par_accels init false max_steps 128 |bad, pa|
+        if pa.model.eq("") then fold_break(true) else fold_continue(bad) end
+    end
+    if par_wild then
+        return vec_err("invalid_envelope", "parent_limits accelerator must declare an explicit model")
+    end
+
+    let ea: F5AccelReq = empty_accel()
+    let empty_a: Seq<F5AccelReq, 0, 128> = []
+    let acc_res: F5VecResult = fold op_accels init F5VecResult {
+        ok: true, err_code: "", msg: "", cpu_milli: min_i64(op_cpu, par_cpu), memory_mib: min_i64(op_mem, par_mem), accels: empty_a
+    } max_steps 128 |st, oa|
+        if oa.model.eq("") then
+            fold_break(vec_err("invalid_envelope", "operator_caps accelerator must declare an explicit model"))
+        else
+            let pidx: Int64 = find_pool_by_model(par_accels, oa.model)
+            if pidx < 0i64 then
+                fold_continue(st)
+            else
+                let pa: F5AccelReq = par_accels.get(pidx as UInt64).unwrap_or(ea)
+                let c: Int64 = min_i64(oa.count, pa.count)
+                if c <= 0i64 then
+                    fold_continue(st)
+                else
+                    let item: F5AccelReq = F5AccelReq { model: oa.model, count: c, min_vram_mib: min_i64(oa.min_vram_mib, pa.min_vram_mib) }
+                    let app_r: Result<Seq<F5AccelReq, 0, 128>, Unit> = st.accels.append(item)
+                    match app_r
+                        Ok(na) -> fold_continue(F5VecResult { ..st, accels: na })
+                        Err(_) -> fold_break(vec_err("invalid_envelope", "effective accelerator list exceeds capacity"))
+                    end
+                end
+            end
+        end
+    end
+    if !acc_res.ok then
+        return acc_res
+    end
+    F5VecResult { ..acc_res, accels: sort_accels_mode(acc_res.accels, false) }
+end
+
+export pure fn app_validate_caller_authority(
+    pool_id: Utf8<0, 128>,
+    pool_incarnation: Utf8<0, 128>,
+    runner_id: Utf8<0, 128>,
+    operator_principal: Utf8<0, 128>,
+    root_swarm_id: Utf8<0, 128>,
+    auth_kind: Utf8<0, 32>,
+    swarm_id: Utf8<0, 128>,
+    task_id: Utf8<0, 128>,
+    lease_id: Utf8<0, 128>,
+    lease_generation: UInt64,
+    protocol_id: Utf8<0, 128>,
+    worker_id: Utf8<0, 128>,
+    grant_digest: Utf8<0, 128>,
+    local_run_id: Utf8<0, 128>,
+    authorized_by: Utf8<0, 128>,
+    has_run_expires_at: Bool,
+    scope_digest: Utf8<0, 128>
+) -> F5ErrResult
+    let req_empty: Bool = pool_id.trim().eq("") || pool_incarnation.trim().eq("") || runner_id.trim().eq("") || operator_principal.trim().eq("") || root_swarm_id.trim().eq("")
+    if req_empty then
+        return err_res("invalid_execution_key", "missing pool, runner, principal, or root_swarm_id")
+    end
+    if auth_kind.eq("task_lease") then
+        let miss_a: Bool = swarm_id.trim().eq("") || task_id.trim().eq("") || lease_id.trim().eq("") || lease_generation == 0u64
+        let miss_b: Bool = protocol_id.trim().eq("") || worker_id.trim().eq("") || grant_digest.trim().eq("")
+        if miss_a || miss_b then
+            return err_res("invalid_execution_key", "incomplete task_lease authority")
+        end
+        return ok_res()
+    end
+    if auth_kind.eq("bounded_local_run") then
+        let miss_l: Bool = local_run_id.trim().eq("") || authorized_by.trim().eq("") || !has_run_expires_at || !app_is_lower_hex_64(scope_digest)
+        if miss_l then
+            return err_res("invalid_execution_key", "incomplete bounded_local_run authority (managed launch denied)")
+        end
+        return ok_res()
+    end
+    err_res("invalid_execution_key", "unsupported auth_kind (managed launch denied)")
+end
+
+export pure fn app_validate_exec_request(req: F5ExecRequestInput) -> F5ErrResult
+    if !req.schema_version.eq("nectere/turnloop-contract/v1") then
+        return err_res("incompatible_schema", "execution request schema incompatible")
+    end
+    if !req.key_err_code.eq("") then
+        return err_res(req.key_err_code, req.key_err_msg)
+    end
+    let bad_hex_a: Bool = !app_is_lower_hex_64(req.recipe_digest) || !app_is_lower_hex_64(req.input_snapshot_digest)
+    let bad_hex_b: Bool = !app_is_lower_hex_64(req.profile_digest) || !app_is_lower_hex_64(req.permitted_scope_digest)
+    if bad_hex_a || bad_hex_b then
+        return err_res("invalid_profile", "recipe, input_snapshot, profile, and permitted_scope digests must be 64 lowercase hex chars")
+    end
+    if req.profile_id.trim().eq("") || req.profile_revision == 0u64 then
+        return err_res("invalid_profile", "profile_id and profile_revision >= 1 are required")
+    end
+    let vec_chk: F5ErrResult = app_resource_vector_validate(req.cpu_milli, req.memory_mib, req.accels)
+    if !vec_chk.ok then
+        return vec_chk
+    end
+    if req.cpu_milli <= 0i64 || req.memory_mib <= 0i64 then
+        return err_res("invalid_profile", "execution request requires positive cpu_milli and memory_mib")
+    end
+    if req.max_runtime_ns <= 0i64 || !req.has_hard_stop_utc || req.boot_deadline_ns <= 0i64 then
+        return err_res("invalid_profile", "max_runtime, hard_stop_utc, and boot_deadline must be set")
+    end
+    if req.has_latest_start_utc && req.latest_start_after_hard_stop then
+        return err_res("invalid_profile", "latest_start_utc cannot exceed hard_stop_utc")
+    end
+    if !app_work_class_valid(req.work_class) || app_priority_band_rank(req.priority_band) < 0i64 then
+        return err_res("invalid_profile", "invalid work_class or priority_band")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_compute_grant(gr: F5ComputeGrantInput) -> F5ErrResult
+    if !gr.schema_version.eq("nectere/turnloop-contract/v1") then
+        return err_res("incompatible_schema", "grant schema incompatible")
+    end
+    if !gr.key_err_code.eq("") then
+        return err_res(gr.key_err_code, gr.key_err_msg)
+    end
+    if !app_is_lower_hex_64(gr.request_digest) || !app_is_lower_hex_64(gr.profile_digest) then
+        return err_res("invalid_grant", "grant request_digest and profile_digest must be 64 lowercase hex chars")
+    end
+    if gr.owner_epoch == 0u64 || gr.reservation_id.trim().eq("") || gr.fence_token == 0u64 then
+        return err_res("invalid_grant", "grant requires owner_epoch >= 1, reservation_id, and fence_token >= 1")
+    end
+    let vec_chk: F5ErrResult = app_resource_vector_validate(gr.cpu_milli, gr.memory_mib, gr.accels)
+    if !vec_chk.ok then
+        return vec_chk
+    end
+    if gr.cpu_milli <= 0i64 || gr.memory_mib <= 0i64 then
+        return err_res("invalid_grant", "granted vector requires positive cpu_milli and memory_mib")
+    end
+    if !gr.has_start_utc || !gr.has_stop_utc || gr.start_after_stop_utc then
+        return err_res("invalid_grant", "invalid UTC start_by/stop_by window")
+    end
+    if gr.start_by_boot_ns <= 0i64 || gr.stop_by_boot_ns <= 0i64 || gr.start_by_boot_ns > gr.stop_by_boot_ns then
+        return err_res("invalid_grant", "invalid boot-scoped start_by/stop_by window")
+    end
+    if gr.boot_id.trim().eq("") || gr.scope_name.trim().eq("") then
+        return err_res("invalid_grant", "grant requires boot_id and unique scope_name")
+    end
+    if !app_enforcement_mode_valid(gr.enforcement_mode) then
+        return err_res("invalid_grant", "invalid enforcement_mode")
+    end
+    ok_res()
+end
+
+export pure fn app_check_grant_start_window(win: F5GrantWindowInput) -> F5ErrResult
+    if !win.live_boot_id.eq(win.grant_boot_id) then
+        return err_res("reboot_invalidated", "grant boot_id mismatch live boot_id")
+    end
+    if !win.has_now_utc then
+        return err_res("clock_jump", "zero UTC timestamp")
+    end
+    if win.boot_elapsed_ns < 0i64 then
+        return err_res("clock_jump", "negative boot elapsed")
+    end
+    let utc_expired: Bool = !win.now_before_start || !win.now_before_stop
+    let boot_expired: Bool = win.boot_elapsed_ns >= win.start_by_boot_ns || win.boot_elapsed_ns >= win.stop_by_boot_ns
+    if utc_expired || boot_expired then
+        return err_res("stale_authority", "grant start window exceeded (reason=deadline_unreachable)")
+    end
+    ok_res()
+end
+
+export pure fn app_scope_empty_proves_safe_reuse(
+    scope_name: Utf8<0, 128>,
+    boot_id: Utf8<0, 128>,
+    launch_gate_sealed: Bool,
+    scope_empty: Bool,
+    remaining_procs: Int64,
+    has_verified_utc: Bool,
+    verified_at_boot_ns: Int64,
+    verification_method: Utf8<0, 128>
+) -> Bool
+    let p1: Bool = !scope_name.trim().eq("") && !boot_id.trim().eq("") && launch_gate_sealed && scope_empty
+    let p2: Bool = remaining_procs == 0i64 && has_verified_utc && verified_at_boot_ns >= 0i64 && !verification_method.trim().eq("")
+    p1 && p2
+end
+
+export pure fn app_validate_terminal_receipt(rec: F5ReceiptInput) -> F5ErrResult
+    if !rec.schema_version.eq("nectere/turnloop-contract/v1") then
+        return err_res("incompatible_schema", "receipt schema incompatible")
+    end
+    if rec.receipt_id.trim().eq("") then
+        return err_res("invalid_receipt", "missing receipt_id")
+    end
+    if !rec.key_err_code.eq("") then
+        return err_res(rec.key_err_code, rec.key_err_msg)
+    end
+    if !app_is_lower_hex_64(rec.request_digest) then
+        return err_res("invalid_receipt", "receipt request_digest must be 64 lowercase hex chars")
+    end
+    if !rec.final_state.eq("closed") && !rec.final_state.eq("quarantined") then
+        return err_res("invalid_receipt", "terminal receipt final_state must be closed or quarantined")
+    end
+    if !app_termination_reason_valid(rec.termination_reason) || !rec.disposition_valid then
+        return err_res("invalid_receipt", "invalid termination_reason or disposition")
+    end
+    if !rec.has_queued_utc || !rec.has_closed_utc || rec.closed_before_queued || rec.closed_at_boot_ns < 0i64 then
+        return err_res("invalid_receipt", "invalid lifecycle timestamps")
+    end
+    if !rec.task_acceptance_separate then
+        return err_res("invalid_receipt", "task_acceptance_separate must be true (release receipt is never task acceptance)")
+    end
+    if rec.had_grant then
+        if !rec.grant_present then
+            return err_res("invalid_receipt", "had_grant=true requires grant tuple")
+        end
+        if !rec.grant_err_code.eq("") then
+            return err_res(rec.grant_err_code, rec.grant_err_msg)
+        end
+        if rec.final_state.eq("closed") then
+            if !rec.scope_evidence_present || !rec.scope_evidence_safe then
+                return err_res("scope_not_empty", "closed grant requires verified ScopeEmptyEvidence with sealed gate")
+            end
+            if !rec.scope_evidence_name.eq(rec.grant_scope_name) then
+                return err_res("invalid_receipt", "scope evidence scope_name does not match grant scope_name")
+            end
+        end
+    end
+    if rec.usage_known then
+        let neg_u: Bool = rec.peak_cpu_milli < 0i64 || rec.peak_memory_mib < 0i64 || rec.cpu_duration_ns < 0i64 || rec.wall_duration_ns < 0i64
+        if neg_u then
+            return err_res("invalid_receipt", "negative observed usage")
+        end
+    end
+    ok_res()
+end
+
+pure fn widen_accels(xs: Seq<F5AccelReq, 0, 32>) -> Seq<F5AccelReq, 0, 128>
+    let empty_a: Seq<F5AccelReq, 0, 128> = []
+    fold xs init empty_a max_steps 32 |out, a|
+        let r: Result<Seq<F5AccelReq, 0, 128>, Unit> = out.append(a)
+        match r
+            Ok(no) -> fold_continue(no)
+            Err(_) -> fold_break(out)
+        end
+    end
+end
+
+pure fn find_seen_res(seen: Seq<F5HeldEntry, 0, 128>, res_id: Utf8<0, 128>) -> Int64
+    let empty_acc: Seq<F5AccelReq, 0, 32> = []
+    let empty_h: F5HeldEntry = F5HeldEntry {
+        reservation_id: "", owner_known: false, scope_recognized: false,
+        execution_settled: false, from_unsettled: false, cpu_milli: 0i64, memory_mib: 0i64, accels: empty_acc
+    }
+    let n: Int64 = seen.len() as Int64
+    repeat max_iters 129 with k: Int64 = 0i64
+        if k >= n then
+            break -1i64
+        end
+        let prev: F5HeldEntry = seen.get(k as UInt64).unwrap_or(empty_h)
+        if prev.reservation_id.eq(res_id) then
+            break k
+        end
+        continue(k + 1i64)
+    end
+end
+
+pure fn held_add_new_entry(st: HeldAccumState, ns: Seq<F5HeldEntry, 0, 128>, e: F5HeldEntry, wide_e: Seq<F5AccelReq, 0, 128>) -> HeldAccumState
+    let added: F5VecResult = app_resource_vector_add(
+        st.sum_cpu, st.sum_mem, st.sum_accels,
+        e.cpu_milli, e.memory_mib, wide_e
+    )
+    if !added.ok then
+        return HeldAccumState { ..st, ok: false, err_code: added.err_code, msg: added.msg }
+    end
+    HeldAccumState { ..st, seen: ns, sum_cpu: added.cpu_milli, sum_mem: added.memory_mib, sum_accels: added.accels }
+end
+
+pure fn held_step(st: HeldAccumState, e: F5HeldEntry) -> HeldAccumState
+    let empty_acc: Seq<F5AccelReq, 0, 32> = []
+    let empty_h: F5HeldEntry = F5HeldEntry {
+        reservation_id: "", owner_known: false, scope_recognized: false,
+        execution_settled: false, from_unsettled: false, cpu_milli: 0i64, memory_mib: 0i64, accels: empty_acc
+    }
+    if !e.owner_known || !e.scope_recognized then
+        return HeldAccumState { ..st, ok: false, err_code: "pool_cordoned", msg: "unknown ownership or unrecognized scope for reservation" }
+    end
+    if e.reservation_id.trim().eq("") then
+        return HeldAccumState { ..st, ok: false, err_code: "pool_cordoned", msg: "held entry missing reservation_id" }
+    end
+    let wide_e: Seq<F5AccelReq, 0, 128> = widen_accels(e.accels)
+    let v_chk: F5ErrResult = app_resource_vector_validate(e.cpu_milli, e.memory_mib, wide_e)
+    if !v_chk.ok then
+        return HeldAccumState { ..st, ok: false, err_code: v_chk.err_code, msg: v_chk.msg }
+    end
+    if e.from_unsettled && e.execution_settled then
+        return st
+    end
+    let found: Int64 = find_seen_res(st.seen, e.reservation_id)
+    if found >= 0i64 then
+        let prev: F5HeldEntry = st.seen.get(found as UInt64).unwrap_or(empty_h)
+        let eq: Bool = app_resource_vectors_equal(
+            prev.cpu_milli, prev.memory_mib, widen_accels(prev.accels),
+            e.cpu_milli, e.memory_mib, wide_e
+        )
+        if !eq then
+            return HeldAccumState { ..st, ok: false, err_code: "pool_cordoned", msg: "inconsistent accounting for reservation" }
+        end
+        return st
+    end
+    let app_s: Result<Seq<F5HeldEntry, 0, 128>, Unit> = st.seen.append(e)
+    match app_s
+        Ok(ns) -> held_add_new_entry(st, ns, e, wide_e)
+        Err(_) -> HeldAccumState { ..st, ok: false, err_code: "pool_cordoned", msg: "held union exceeds capacity" }
+    end
+end
+
+export pure fn app_compute_held_union(entries: Seq<F5HeldEntry, 0, 128>) -> F5VecResult
+    let empty_seen: Seq<F5HeldEntry, 0, 128> = []
+    let empty_a: Seq<F5AccelReq, 0, 128> = []
+    let init_st: HeldAccumState = HeldAccumState {
+        ok: true, err_code: "", msg: "", seen: empty_seen, sum_cpu: 0i64, sum_mem: 0i64, sum_accels: empty_a
+    }
+    let res: HeldAccumState = fold entries init init_st max_steps 128 |st, e|
+        let ns: HeldAccumState = held_step(st, e)
+        if !ns.ok then fold_break(ns) else fold_continue(ns) end
+    end
+    if !res.ok then
+        return vec_err(res.err_code, res.msg)
+    end
+    F5VecResult { ok: true, err_code: "", msg: "", cpu_milli: res.sum_cpu, memory_mib: res.sum_mem, accels: res.sum_accels }
+end
+
+export pure fn app_check_admission_fit(
+    env_cpu: Int64,
+    env_mem: Int64,
+    env_accels: Seq<F5AccelReq, 0, 128>,
+    entries: Seq<F5HeldEntry, 0, 128>,
+    dem_cpu: Int64,
+    dem_mem: Int64,
+    dem_accels: Seq<F5AccelReq, 0, 128>
+) -> F5AdmissionFitResult
+    let empty_a: Seq<F5AccelReq, 0, 128> = []
+    let e_chk: F5ErrResult = app_resource_vector_validate(env_cpu, env_mem, env_accels)
+    if !e_chk.ok then
+        return F5AdmissionFitResult {
+            ok: false, err_code: e_chk.err_code, msg: e_chk.msg,
+            fits: false, limiting: "", held_cpu_milli: 0i64, held_memory_mib: 0i64, held_accels: empty_a
+        }
+    end
+    let d_chk: F5ErrResult = app_resource_vector_validate(dem_cpu, dem_mem, dem_accels)
+    if !d_chk.ok then
+        return F5AdmissionFitResult {
+            ok: false, err_code: d_chk.err_code, msg: d_chk.msg,
+            fits: false, limiting: "", held_cpu_milli: 0i64, held_memory_mib: 0i64, held_accels: empty_a
+        }
+    end
+    let held: F5VecResult = app_compute_held_union(entries)
+    if !held.ok then
+        return F5AdmissionFitResult {
+            ok: false, err_code: held.err_code, msg: held.msg,
+            fits: false, limiting: "", held_cpu_milli: 0i64, held_memory_mib: 0i64, held_accels: empty_a
+        }
+    end
+    let combined: F5VecResult = app_resource_vector_add(
+        held.cpu_milli, held.memory_mib, held.accels,
+        dem_cpu, dem_mem, dem_accels
+    )
+    if !combined.ok then
+        return F5AdmissionFitResult {
+            ok: false, err_code: combined.err_code, msg: combined.msg,
+            fits: false, limiting: "",
+            held_cpu_milli: held.cpu_milli, held_memory_mib: held.memory_mib, held_accels: held.accels
+        }
+    end
+    let fit: F5FitsResult = app_resource_vector_fits_in(
+        combined.cpu_milli, combined.memory_mib, combined.accels,
+        env_cpu, env_mem, env_accels
+    )
+    F5AdmissionFitResult {
+        ok: true,
+        err_code: "",
+        msg: "",
+        fits: fit.fits,
+        limiting: fit.limiting,
+        held_cpu_milli: held.cpu_milli,
+        held_memory_mib: held.memory_mib,
+        held_accels: held.accels
+    }
+end
+
+export pure fn app_validate_contention_policy(
+    policy_version: Utf8<0, 128>,
+    wait_aging_ns: Int64,
+    max_promoted_band: Utf8<0, 32>,
+    allow_future_withholding: Bool,
+    allow_reviewer_carve_out: Bool,
+    allow_forced_preemption: Bool
+) -> F5ErrResult
+    if policy_version.trim().eq("") || wait_aging_ns <= 0i64 || app_priority_band_rank(max_promoted_band) < 0i64 then
+        return err_res("invalid_decision", "invalid contention policy configuration")
+    end
+    if allow_future_withholding then
+        return err_res("invalid_decision", "future capacity withholding is forbidden in v1")
+    end
+    if allow_reviewer_carve_out then
+        return err_res("invalid_decision", "protected reviewer carve-out is forbidden in v1")
+    end
+    if allow_forced_preemption then
+        return err_res("invalid_decision", "automatic forceful preemption is not approved in v1")
+    end
+    ok_res()
+end
+
+export pure fn app_effective_priority_band(
+    policy_version: Utf8<0, 128>,
+    wait_aging_ns: Int64,
+    max_promoted_band: Utf8<0, 32>,
+    allow_future_withholding: Bool,
+    allow_reviewer_carve_out: Bool,
+    allow_forced_preemption: Bool,
+    base_band: Utf8<0, 32>,
+    runnable_wait_ns: Int64,
+    input_blocked: Bool
+) -> F5BandResult
+    let chk: F5ErrResult = app_validate_contention_policy(
+        policy_version, wait_aging_ns, max_promoted_band,
+        allow_future_withholding, allow_reviewer_carve_out, allow_forced_preemption
+    )
+    if !chk.ok then
+        return F5BandResult { ok: false, band: "", err_msg: chk.msg }
+    end
+    let base_rank: Int64 = app_priority_band_rank(base_band)
+    if base_rank < 0i64 then
+        return F5BandResult { ok: false, band: "", err_msg: "unknown priority band" }
+    end
+    if input_blocked || runnable_wait_ns <= 0i64 then
+        return F5BandResult { ok: true, band: base_band, err_msg: "" }
+    end
+    let max_rank: Int64 = app_priority_band_rank(max_promoted_band)
+    if base_rank >= max_rank then
+        return F5BandResult { ok: true, band: base_band, err_msg: "" }
+    end
+    let steps: Int64 = runnable_wait_ns / wait_aging_ns
+    if steps <= 0i64 then
+        return F5BandResult { ok: true, band: base_band, err_msg: "" }
+    end
+    let max_steps: Int64 = max_rank - base_rank
+    let capped: Int64 = if steps > max_steps then max_steps else steps end
+    F5BandResult { ok: true, band: priority_band_from_rank(base_rank + capped), err_msg: "" }
+end
+
+export pure fn app_expansion_score(
+    cpu_used_frac: Float64<reject, reject, half_even>,
+    mem_used_frac: Float64<reject, reject, half_even>,
+    effective_band: Utf8<0, 32>
+) -> F5ScoreResult
+    let w: Int64 = app_priority_band_weight(effective_band)
+    if w <= 0i64 then
+        return F5ScoreResult { ok: false, score: 0.0 }
+    end
+    let c: Float64<reject, reject, half_even> = max_f64(0.0, cpu_used_frac)
+    let m: Float64<reject, reject, half_even> = max_f64(0.0, mem_used_frac)
+    let dominant: Float64<reject, reject, half_even> = max_f64(c, m)
+    F5ScoreResult { ok: true, score: dominant / (w as Float64<reject, reject, half_even>) }
+end
+
+export pure fn app_check_demand_revision(
+    has_current: Bool,
+    cur_pool_id: Utf8<0, 128>,
+    cur_swarm_id: Utf8<0, 128>,
+    cur_rev: UInt64,
+    cur_digest: Utf8<0, 128>,
+    in_pool_id: Utf8<0, 128>,
+    in_swarm_id: Utf8<0, 128>,
+    in_rev: UInt64,
+    in_digest: Utf8<0, 128>
+) -> F5DemandRevResult
+    if !has_current then
+        return F5DemandRevResult {
+            ok: true, err_code: "", msg: "",
+            status: "applied", current_rev: in_rev, reason: "ok"
+        }
+    end
+    if !in_pool_id.eq(cur_pool_id) || !in_swarm_id.eq(cur_swarm_id) then
+        return F5DemandRevResult {
+            ok: false, err_code: "invalid_decision", msg: "demand spec pool/swarm mismatch",
+            status: "", current_rev: 0u64, reason: ""
+        }
+    end
+    if in_rev < cur_rev then
+        return F5DemandRevResult {
+            ok: false, err_code: "stale_demand_revision", msg: "incoming rev < current rev",
+            status: "stale_rejected", current_rev: cur_rev, reason: "stale_demand_revision"
+        }
+    end
+    if in_rev == cur_rev then
+        if in_digest.eq(cur_digest) then
+            return F5DemandRevResult {
+                ok: true, err_code: "", msg: "",
+                status: "idempotent_replay", current_rev: cur_rev, reason: "ok"
+            }
+        end
+        return F5DemandRevResult {
+            ok: false, err_code: "request_conflict", msg: "demand_rev reused with conflicting demand spec",
+            status: "conflict", current_rev: cur_rev, reason: "request_conflict"
+        }
+    end
+    F5DemandRevResult {
+        ok: true, err_code: "", msg: "",
+        status: "applied", current_rev: in_rev, reason: "ok"
+    }
+end
+
+pure fn is_ident_char_byte(c: UInt8) -> Bool
+    (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || (c >= 48u8 && c <= 57u8) || c == 95u8 || c == 45u8 || c == 46u8
+end
+
+pure fn contains_email_pat(s: Utf8<0, 512>) -> Bool
+    let n: UInt64 = s.byte_len()
+    repeat max_iters 513 with i: UInt64 = 0u64
+        if i >= n then
+            break false
+        end
+        let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        let hit: Bool = if c == 64u8 && i > 0u64 && i + 3u64 < n then
+            let prev: UInt8 = s.byte_at(i - 1u64).unwrap_or(0u8)
+            if is_ident_char_byte(prev) then
+                let after0: UInt8 = s.byte_at(i + 1u64).unwrap_or(0u8)
+                let dot_pos: Int64 = repeat max_iters 513 with k: UInt64 = i + 1u64
+                    if k >= n then
+                        break -1i64
+                    end
+                    if s.byte_at(k).unwrap_or(0u8) == 46u8 then
+                        break k as Int64
+                    end
+                    continue(k + 1u64)
+                end
+                if dot_pos > (i + 1u64) as Int64 && ((dot_pos + 1i64) as UInt64) < n then
+                    let dp_u: UInt64 = dot_pos as UInt64
+                    is_ident_char_byte(after0) && is_ident_char_byte(s.byte_at(dp_u + 1u64).unwrap_or(0u8))
+                else
+                    false
+                end
+            else
+                false
+            end
+        else
+            false
+        end
+        if hit then
+            break true
+        end
+        continue(i + 1u64)
+    end
+end
+
+export pure fn app_validate_opaque_token(field: Utf8<0, 64>, val: Utf8<0, 256>) -> F5ErrResult
+    let s: Utf8<0, 256> = val.trim()
+    let n: UInt64 = s.byte_len()
+    if n == 0u64 || n > 128u64 then
+        return err_res("public_safety", "opaque token length out of bounds 1..128")
+    end
+    if s.contains("..") then
+        return err_res("public_safety", "opaque token contains disallowed '..'")
+    end
+    let bad_ch: Bool = repeat max_iters 130 with i: UInt64 = 0u64
+        if i >= n then
+            break false
+        end
+        let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if c == 32u8 || c == 9u8 || c == 13u8 || c == 10u8 || c == 47u8 || c == 92u8 || c == 64u8 then
+            break true
+        end
+        continue(i + 1u64)
+    end
+    if bad_ch then
+        return err_res("public_safety", "opaque token contains disallowed path or whitespace characters")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_public_text(field: Utf8<0, 64>, raw_len: Int64, text: Utf8<0, 512>, text_low: Utf8<0, 512>) -> F5ErrResult
+    if raw_len > 512i64 then
+        return err_res("public_safety", "public text exceeds 512 chars")
+    end
+    let n: UInt64 = text.byte_len()
+    let bad_ctrl: Bool = repeat max_iters 513 with i: UInt64 = 0u64
+        if i >= n then
+            break false
+        end
+        let c: UInt8 = text.byte_at(i).unwrap_or(0u8)
+        if c < 32u8 && c != 10u8 && c != 9u8 then
+            break true
+        end
+        continue(i + 1u64)
+    end
+    if bad_ctrl then
+        return err_res("public_safety", "public text contains control byte")
+    end
+    if text_low.contains("/usr/") || text_low.contains("/home/") || text_low.contains("/var/") || text_low.contains("/tmp/") || text_low.contains("/etc/") || text_low.contains("c:\\") || text_low.contains("swm-") || text_low.contains("prompt:") || text_low.contains("transcript:") then
+        return err_res("public_safety", "public text contains forbidden public token")
+    end
+    if contains_email_pat(text) then
+        return err_res("public_safety", "public text contains email-like identifier")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_evidence_ref(kind: Utf8<0, 256>, ref_id: Utf8<0, 256>, digest: Utf8<0, 256>) -> F5ErrResult
+    if kind.trim().eq("") || ref_id.trim().eq("") then
+        return err_res("invalid_event", "evidence ref requires kind and ref_id")
+    end
+    let rk: F5ErrResult = app_validate_opaque_token("evidence.kind", kind)
+    if !rk.ok then
+        return rk
+    end
+    let rr: F5ErrResult = app_validate_opaque_token("evidence.ref_id", ref_id)
+    if !rr.ok then
+        return rr
+    end
+    if !digest.eq("") then
+        let d_len: UInt64 = digest.byte_len()
+        let d128: Result<Utf8<0, 128>, Unit> = digest.byte_slice(0u64, if d_len > 128u64 then 128u64 else d_len end)
+        let d_ok: Bool = if d_len == 64u64 then
+            match d128
+                Ok(s) -> app_is_lower_hex_64(s)
+                Err(_) -> false
+            end
+        else
+            false
+        end
+        if !d_ok then
+            return err_res("invalid_event", "evidence digest must be 64 lowercase hex chars")
+        end
+    end
+    ok_res()
+end
+
+export pure fn app_validate_progress_delta(acc: Int64, ver: Int64, unl: Int64, res_u: Int64, elapsed: Int64, retries: Int64, msgs: Int64, hbs: Int64) -> F5ErrResult
+    if acc < 0i64 || ver < 0i64 || unl < 0i64 || res_u < 0i64 || elapsed < 0i64 || retries < 0i64 || msgs < 0i64 || hbs < 0i64 then
+        return err_res("invalid_event", "progress delta counters must be non-negative")
+    end
+    ok_res()
+end
+
+export pure fn app_progress_has_verified(acc: Int64, ver: Int64, unl: Int64, res_u: Int64) -> Bool
+    acc > 0i64 || ver > 0i64 || unl > 0i64 || res_u > 0i64
+end
+
+export pure fn app_split_hint_parallel_safe(est_children: Int64, shared_mut: Bool, has_iso_join: Bool) -> Bool
+    if est_children < 2i64 then
+        return false
+    end
+    if shared_mut && !has_iso_join then
+        return false
+    end
+    true
+end
+
+export pure fn app_cogito_blocker_overlay_reason(
+    blocker: Utf8<0, 64>,
+    blocker_reason: Utf8<0, 64>,
+    reason_valid: Bool,
+    fallback: Utf8<0, 64>,
+    fallback_valid: Bool
+) -> (Bool, Utf8<0, 64>)
+    let has_blk: Bool = !blocker.eq("") && !blocker.eq("none")
+    if !has_blk || !app_blocker_kind_valid(blocker) then
+        return (false, "")
+    end
+    if reason_valid then
+        return (true, blocker_reason)
+    end
+    if fallback_valid then
+        return (true, fallback)
+    end
+    (true, "missing_evidence")
+end
+
+export pure fn app_validate_workforce_counts(
+    desired: Int64, admitted: Int64, starting: Int64, active: Int64,
+    parked: Int64, draining: Int64, add_open: Int64, max_slots: Int64
+) -> F5ErrResult
+    if desired < 0i64 || admitted < 0i64 || starting < 0i64 || active < 0i64 || parked < 0i64 || draining < 0i64 || add_open < 0i64 || max_slots < 0i64 then
+        return err_res("invalid_snapshot", "workforce counts must be non-negative")
+    end
+    if max_slots > 0i64 && (active + starting) > max_slots then
+        return err_res("invalid_snapshot", "active + starting exceeds max_member_slots")
+    end
+    ok_res()
+end
+
+export pure fn app_memoria_should_abstain(
+    is_nil: Bool, room: Utf8<0, 256>, sha: Utf8<0, 128>, trusted: Bool,
+    obs_zero: Bool, max_age_ns: Int64, age_ns: Int64, tied: Bool
+) -> F5AbstainResult
+    if is_nil || room.trim().eq("") || !app_is_lower_hex_64(sha) || !trusted || obs_zero || max_age_ns <= 0i64 then
+        return F5AbstainResult { abstain: true, reason: "missing_evidence" }
+    end
+    if age_ns < 0i64 || age_ns > max_age_ns then
+        return F5AbstainResult { abstain: true, reason: "stale_authority" }
+    end
+    if tied then
+        return F5AbstainResult { abstain: true, reason: "no_change" }
+    end
+    F5AbstainResult { abstain: false, reason: "ok" }
+end
+
+export pure fn app_validate_turn_event(ev: F5TurnEventValidateIn) -> F5ErrResult
+    if !ev.schema_ok then
+        return err_res("incompatible_schema", "turn event schema incompatible")
+    end
+    if ev.event_id.trim().eq("") then
+        return err_res("invalid_event", "missing event_id")
+    end
+    if !app_event_source_valid(ev.source) then
+        return err_res("invalid_event", "unknown source")
+    end
+    if !app_runtime_kind_valid(ev.runtime) then
+        return err_res("invalid_event", "unknown runtime")
+    end
+    if ev.session_incarnation.trim().eq("") then
+        return err_res("invalid_event", "missing session_incarnation")
+    end
+    if ev.swarm_id.trim().eq("") || ev.root_swarm_id.trim().eq("") then
+        return err_res("invalid_event", "missing swarm_id or root_swarm_id")
+    end
+    if ev.logical_turn_id.trim().eq("") then
+        return err_res("invalid_event", "missing logical_turn_id")
+    end
+    if !app_turn_phase_valid(ev.phase) then
+        return err_res("invalid_event", "unknown phase")
+    end
+    if !app_turn_phase_non_turn(ev.phase) then
+        if ev.member_name.trim().eq("") then
+            return err_res("invalid_event", "turn phase requires member_name")
+        end
+        if !app_member_role_valid(ev.member_role) then
+            return err_res("invalid_event", "turn phase requires valid member_role")
+        end
+    else
+        if !ev.member_role.eq("") && !app_member_role_valid(ev.member_role) then
+            return err_res("invalid_event", "invalid member_role")
+        end
+    end
+    if ev.monotonic_seq == 0u64 then
+        return err_res("invalid_event", "monotonic_seq must be >= 1")
+    end
+    if !ev.task_name.eq("") && ev.task_gen == 0u64 then
+        return err_res("invalid_event", "task_name requires task_generation >= 1")
+    end
+    if ev.observed_zero then
+        return err_res("invalid_event", "missing observed_at")
+    end
+    if ev.boot_elapsed < 0i64 then
+        return err_res("invalid_event", "negative boot_elapsed_ns")
+    end
+    if ev.missing_hook && !ev.coverage_gap_reason.eq("") && !ev.gap_reason_valid then
+        return err_res("invalid_event", "invalid coverage_gap_reason")
+    end
+    if !ev.correction_of_event_id.eq("") && ev.correction_of_event_id.eq(ev.event_id) then
+        return err_res("invalid_event", "correction_of_event_id cannot equal event_id")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_disposition_core(dim_valid: Bool, dim_match: Bool, status_valid: Bool, reason_valid: Bool, act_missing_ev: Bool) -> F5ErrResult
+    if !dim_valid || !dim_match then
+        return err_res("missing_disposition", "disposition dimension mismatch or invalid")
+    end
+    if !status_valid then
+        return err_res("missing_disposition", "disposition has invalid status")
+    end
+    if !reason_valid then
+        return err_res("missing_disposition", "disposition has invalid reason")
+    end
+    if act_missing_ev then
+        return err_res("invalid_decision", "dimension cannot act on missing_evidence")
+    end
+    ok_res()
+end
+
+export pure fn app_check_action_preconditions(
+    plan_mismatch: Bool,
+    demand_mismatch: Bool,
+    wf_mismatch: Bool,
+    pool_mismatch: Bool,
+    task_gen_mismatch: Bool,
+    active_lease_blocked: Bool
+) -> F5ErrResult
+    if plan_mismatch then
+        return err_res("stale_plan_head", "action expected_plan_head mismatch")
+    end
+    if demand_mismatch then
+        return err_res("stale_demand_revision", "action expected_demand_rev mismatch")
+    end
+    if wf_mismatch then
+        return err_res("stale_workforce_revision", "action expected_workforce_rev mismatch")
+    end
+    if pool_mismatch then
+        return err_res("stale_pool_revision", "action expected_pool_rev mismatch")
+    end
+    if task_gen_mismatch then
+        return err_res("stale_task_generation", "action expected_task_gen mismatch")
+    end
+    if active_lease_blocked then
+        return err_res("active_lease_rewrite", "action cannot mutate active lease")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_split_spec_header(
+    rewrites_active: Bool,
+    has_parent_task: Bool,
+    has_parent_plan: Bool,
+    child_count: Int64,
+    has_join_task: Bool,
+    has_join_owner: Bool,
+    review_preserved: Bool,
+    shared_mutable: Bool,
+    auth_merge: Bool
+) -> F5ErrResult
+    if rewrites_active then
+        return err_res("active_lease_rewrite", "split must hand off or wait")
+    end
+    if !has_parent_task || !has_parent_plan then
+        return err_res("invalid_decision", "split requires parent_task_name and parent_plan_head")
+    end
+    if child_count < 2i64 then
+        return err_res("invalid_decision", "split requires at least 2 children")
+    end
+    if !has_join_task || !has_join_owner then
+        return err_res("invalid_decision", "split requires join_task_name and join_owner")
+    end
+    if !review_preserved then
+        return err_res("invalid_decision", "split must preserve review policy")
+    end
+    if shared_mutable && !auth_merge then
+        return err_res("invalid_decision", "shared mutable output invalidates split without isolated outputs and authorized merge step")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_merge_spec(src_count: Int64, has_merged_name: Bool, preserves_checks: Bool, preserves_prov: Bool, converts_rev: Bool) -> F5ErrResult
+    if src_count < 2i64 || !has_merged_name then
+        return err_res("invalid_decision", "merge requires >= 2 source tasks and merged_task_name")
+    end
+    if !preserves_checks || !preserves_prov then
+        return err_res("invalid_decision", "merge must retain all required checks and provenance links")
+    end
+    if converts_rev then
+        return err_res("authority_denied", "merge cannot convert independent reviewers into implementers")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_speculation_spec(has_group: Bool, budget_units: UInt64, has_hyp: Bool, has_ev_target: Bool, has_stop_rule: Bool, safe_cancel: Bool, dup_ext: Bool) -> F5ErrResult
+    if !has_group || budget_units == 0u64 || !has_hyp || !has_ev_target || !has_stop_rule then
+        return err_res("invalid_decision", "speculation requires group, positive budget, hypothesis, evidence target, and stop rule")
+    end
+    if !safe_cancel then
+        return err_res("invalid_decision", "speculation requires safe_cancellation")
+    end
+    if dup_ext then
+        return err_res("invalid_decision", "speculation forbids duplicate external effects")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_action_core(
+    has_id: Bool,
+    kind_valid: Bool,
+    dim_valid: Bool,
+    auth_valid: Bool,
+    reason_valid: Bool,
+    settle_not_prop: Bool,
+    split_missing: Bool,
+    merge_missing: Bool,
+    neg_slots: Bool
+) -> F5ErrResult
+    if !has_id then
+        return err_res("invalid_decision", "action requires action_id")
+    end
+    if !kind_valid || !dim_valid || !auth_valid || !reason_valid then
+        return err_res("invalid_decision", "action has invalid kind, dimension, authority_mode, or reason")
+    end
+    if settle_not_prop then
+        return err_res("authority_denied", "propose_settlement must be proposal_only")
+    end
+    if split_missing then
+        return err_res("invalid_decision", "split_task requires params.split")
+    end
+    if merge_missing then
+        return err_res("invalid_decision", "merge_tasks requires params.merge")
+    end
+    if neg_slots then
+        return err_res("invalid_decision", "action slot counts cannot be negative")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_decision_batch_core(
+    has_ids: Bool,
+    snap_digest_ok: Bool,
+    target_active: Int64,
+    eval_zero: Bool,
+    eval_lat_ns: Int64,
+    bad_fallback_reason: Bool,
+    zero_actions: Bool,
+    no_change_ok: Bool
+) -> F5ErrResult
+    if !has_ids then
+        return err_res("invalid_decision", "missing required decision batch identity fields")
+    end
+    if !snap_digest_ok then
+        return err_res("invalid_decision", "snapshot_digest must be 64 lowercase hex chars")
+    end
+    if target_active < 0i64 then
+        return err_res("invalid_decision", "target_active cannot be negative")
+    end
+    if eval_zero || eval_lat_ns < 0i64 then
+        return err_res("invalid_decision", "invalid evaluated_at or evaluation_latency_ns")
+    end
+    if bad_fallback_reason then
+        return err_res("invalid_decision", "invalid fallback_reason")
+    end
+    if zero_actions && !no_change_ok then
+        return err_res("invalid_decision", "zero-action decision requires valid no_change_reason and no_change_explanation")
+    end
+    ok_res()
+end
+
+export pure fn app_action_apply_status_valid(s: Utf8<0, 32>) -> Bool
+    s.eq("applied") || s.eq("pending") || s.eq("rejected") || s.eq("stale") || s.eq("unknown")
+end
+
+export pure fn app_validate_action_result_core(
+    has_ids: Bool,
+    status_valid: Bool,
+    reason_valid: Bool,
+    pending_launches: Int64,
+    recorded_zero: Bool,
+    has_claimed: Bool,
+    claimed_cnt: Int64,
+    zero_claim_noop: Bool
+) -> F5ErrResult
+    if !has_ids then
+        return err_res("invalid_decision", "action result requires decision_id and action_id")
+    end
+    if !status_valid || !reason_valid then
+        return err_res("invalid_decision", "action result has invalid status or reason")
+    end
+    if pending_launches < 0i64 || recorded_zero then
+        return err_res("invalid_decision", "invalid pending_launch_count or recorded_at")
+    end
+    if has_claimed && claimed_cnt < 0i64 then
+        return err_res("invalid_decision", "actual_claimed_count cannot be negative")
+    end
+    if zero_claim_noop && has_claimed && claimed_cnt > 0i64 then
+        return err_res("invalid_decision", "zero_claim_no_op cannot be true when actual_claimed_count > 0")
+    end
+    ok_res()
+end
+
+export pure fn app_outcome_status_valid(s: Utf8<0, 32>) -> Bool
+    s.eq("verified_progress") || s.eq("rejected") || s.eq("timeout") || s.eq("inconclusive") || s.eq("rolled_back")
+end
+
+export pure fn app_validate_outcome_core(schema_ok: Bool, has_req_fields: Bool, status_valid: Bool, workload_class_ok: Bool, verified_missing_progress: Bool) -> F5ErrResult
+    if !schema_ok then
+        return err_res("incompatible_schema", "outcome schema incompatible")
+    end
+    if !has_req_fields then
+        return err_res("invalid_decision", "incomplete outcome record")
+    end
+    if !status_valid then
+        return err_res("invalid_decision", "invalid outcome status")
+    end
+    if !workload_class_ok then
+        return err_res("invalid_decision", "invalid workload_class")
+    end
+    if verified_missing_progress then
+        return err_res("invalid_decision", "verified_progress outcome requires at least one verified progress count")
+    end
+    ok_res()
+end
+
+export pure fn app_compute_missed_task_seconds(
+    end_before_start: Bool,
+    ready_total: Int64,
+    running: Int64,
+    pending: Int64,
+    joint_extra: Int64,
+    unknown_interval: Bool,
+    duration_sec: Float64<reject, reject, half_even>
+) -> (Bool, Float64<reject, reject, half_even>)
+    if end_before_start || ready_total < 0i64 || running < 0i64 || pending < 0i64 || joint_extra < 0i64 then
+        return (false, 0.0)
+    end
+    if unknown_interval then
+        return (true, 0.0)
+    end
+    let unass0: Int64 = ready_total - running - pending
+    let unass: Int64 = if unass0 < 0i64 then 0i64 else unass0 end
+    let missed: Int64 = if joint_extra > unass then unass else joint_extra end
+    (true, (missed as Float64<reject, reject, half_even>) * duration_sec)
+end
+
+export pure fn app_validate_pool_snapshot_header(has_pool_id: Bool, has_incarnation: Bool, owner_epoch: UInt64, bad_cordon_reason: Bool, bad_waiting_band: Bool) -> F5ErrResult
+    if !has_pool_id || !has_incarnation then
+        return err_res("invalid_snapshot", "pool snapshot requires pool_id and pool_incarnation")
+    end
+    if owner_epoch == 0u64 then
+        return err_res("invalid_snapshot", "pool snapshot requires owner_epoch >= 1")
+    end
+    if bad_cordon_reason then
+        return err_res("invalid_snapshot", "invalid cordon_reason")
+    end
+    if bad_waiting_band then
+        return err_res("invalid_snapshot", "invalid highest_waiting_band")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_decision_snapshot_core(
+    has_snap_ids: Bool,
+    phase_valid: Bool,
+    obs_zero: Bool,
+    has_boot_id: Bool,
+    boot_elapsed_ns: Int64,
+    has_swarms: Bool,
+    has_plan_head: Bool,
+    has_policy_ver: Bool,
+    trusted: Bool,
+    pending_launches: Int64,
+    budget_pct: Int64,
+    quota_pct: Int64
+) -> F5ErrResult
+    if !has_snap_ids then
+        return err_res("invalid_snapshot", "missing snapshot_id or trigger_event_id")
+    end
+    if !phase_valid then
+        return err_res("invalid_snapshot", "invalid trigger_phase")
+    end
+    if obs_zero || !has_boot_id || boot_elapsed_ns < 0i64 then
+        return err_res("invalid_snapshot", "invalid timestamp or boot identity")
+    end
+    if !has_swarms || !has_plan_head || !has_policy_ver then
+        return err_res("invalid_snapshot", "missing swarm_id, root_swarm_id, plan_head, or policy_version")
+    end
+    if !trusted then
+        return err_res("invalid_snapshot", "snapshot must come from trusted runtime state")
+    end
+    if pending_launches < 0i64 then
+        return err_res("invalid_snapshot", "pending_launches cannot be negative")
+    end
+    if budget_pct < 0i64 || budget_pct > 100i64 || quota_pct < 0i64 || quota_pct > 100i64 then
+        return err_res("invalid_snapshot", "quota and budget remaining percentages must be in [0,100]")
+    end
+    ok_res()
+end
+
+export pure fn app_validate_demand_spec_core(
+    has_ids: Bool,
+    demand_rev: UInt64,
+    desired_slots: Int64,
+    band_valid: Bool,
+    updated_zero: Bool,
+    has_bad_prof: Bool,
+    has_profs: Bool,
+    prof_sum: Int64
+) -> F5ErrResult
+    if !has_ids then
+        return err_res("invalid_decision", "demand spec requires pool_id, swarm_id, and root_swarm_id")
+    end
+    if demand_rev == 0u64 then
+        return err_res("stale_demand_revision", "demand_rev must be >= 1")
+    end
+    if desired_slots < 0i64 then
+        return err_res("invalid_decision", "desired_slots cannot be negative")
+    end
+    if !band_valid then
+        return err_res("invalid_decision", "invalid priority_band")
+    end
+    if updated_zero then
+        return err_res("invalid_decision", "demand spec requires updated_at")
+    end
+    if has_bad_prof then
+        return err_res("invalid_profile", "invalid profile_counts entry")
+    end
+    if has_profs && prof_sum > desired_slots then
+        return err_res("invalid_decision", "sum of profile_counts exceeds desired_slots")
+    end
+    ok_res()
+end
+
+export pure fn spec_check_vec_and_band(wait_steps: Int64) -> Bool
+    let v1: Seq<F5AccelReq, 0, 128> = [F5AccelReq { model: "h100", count: 2i64, min_vram_mib: 81920i64 }]
+    let v2: Seq<F5AccelReq, 0, 128> = [
+        F5AccelReq { model: "h100", count: 1i64, min_vram_mib: 81920i64 },
+        F5AccelReq { model: "", count: 1i64, min_vram_mib: 16384i64 }
+    ]
+    let sum: F5VecResult = app_resource_vector_add(1000i64, 2048i64, v1, 2000i64, 4096i64, v2)
+    let fits: F5FitsResult = app_resource_vector_fits_in(
+        1000i64, 2048i64, [F5AccelReq { model: "", count: 2i64, min_vram_mib: 40000i64 }],
+        4000i64, 8192i64, sum.accels
+    )
+    let b: F5BandResult = app_effective_priority_band(
+        "v1", 30i64, "urgent", false, false, false, "low",
+        if wait_steps < 0i64 then 0i64 else (wait_steps % 10i64) * 30i64 end,
+        false
+    )
+    let pub_ok: F5ErrResult = app_validate_public_text("summary", 12i64, "normal text.", "normal text.")
+    let wf_ok: F5ErrResult = app_validate_workforce_counts(4i64, 4i64, 1i64, 2i64, 1i64, 0i64, 2i64, 4i64)
+    let mts: (Bool, Float64<reject, reject, half_even>) = app_compute_missed_task_seconds(false, 5i64, 1i64, 1i64, 4i64, false, 10.0)
+    sum.ok && sum.cpu_milli == 3000i64 && fits.fits && b.ok && pub_ok.ok && wf_ok.ok && mts.0 && mts.1 == 30.0
+end

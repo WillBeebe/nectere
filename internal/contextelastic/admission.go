@@ -141,10 +141,11 @@ func NewBlockHardLimit(scopeID, handleID string, mandatoryTokens, hardLimitToken
 // EstimateTokens computes a deterministic, zero-I/O conservative token estimate
 // from UTF-8 byte length (ceil(bytes/4), 0 when empty).
 func EstimateTokens(text string) int64 {
-	if len(text) == 0 {
-		return 0
+	v, err := TryF5EstimateTokens(int64(len(text)))
+	if err != nil {
+		return int64((len(text) + 3) / 4)
 	}
-	return int64((len(text) + 3) / 4)
+	return v
 }
 
 // AdmissionResult holds the deterministic rendered view (or unchanged pass-through),
@@ -464,39 +465,30 @@ func (UnchangedReadDeduper) Render(now time.Time, snap ContextSnapshot, handle *
 			in.IncompleteGroup, false)
 		return ctx.passThrough(in.RawOutput, reason, true, 0)
 	}
-	if snap.Role == "verifier" || snap.ScopeID == "" || !checkRoleValid(snap.Role) {
-		return ctx.passThrough(in.RawOutput, ReasonAuthorityDenied, true, 0)
-	}
-
-	// Strict version and digest verification: never assume a changed or unverified read is old.
-	versionMatches := in.PriorVersion > 0 && in.CurrentVersion > 0 && in.PriorVersion == in.CurrentVersion
-	digestMatches := true
-	if in.PriorDigest != "" || in.CurrentDigest != "" {
-		digestMatches = in.PriorDigest != "" && in.CurrentDigest != "" && in.PriorDigest == in.CurrentDigest
-	}
-	priorBlockValid := ValidateOpaqueToken("unchanged_read.prior_block_id", in.PriorBlockID, true) == nil
-	if !versionMatches || !digestMatches || !priorBlockValid {
-		return ctx.passThrough(in.RawOutput, ReasonNoChange, true, 0)
-	}
-
-	// Must have either a still-visible exact block in the working set or an authorized restorable handle.
-	hasVisible := in.StillVisibleInWorkingSet
-	hasRestorable := false
+	handleRevExpWrong := false
+	handleRec := false
+	var handleSrcVer uint64
 	if handle != nil {
-		if handle.SourceVersion != in.CurrentVersion {
-			return ctx.passThrough(in.RawOutput, ReasonStaleRevision, true, 0)
-		}
-		if err := checkHandleRecoverable(now, snap, handle, in.RestoreAvailable, purpose, true); err != nil {
-			if !hasVisible || handle.Revoked || (!handle.ExpiresAt.IsZero() && (now.IsZero() || !now.Before(handle.ExpiresAt))) || handle.ScopeID != snap.ScopeID {
-				return ctx.passThrough(in.RawOutput, ReasonIrrecoverableSource, true, 0)
-			}
-		} else {
-			hasRestorable = true
-		}
+		handleSrcVer = handle.SourceVersion
+		handleRevExpWrong = handle.Revoked || (!handle.ExpiresAt.IsZero() && (now.IsZero() || !now.Before(handle.ExpiresAt))) || handle.ScopeID != snap.ScopeID
+		handleRec = checkHandleRecoverable(now, snap, handle, in.RestoreAvailable, purpose, true) == nil
 	}
-	if !hasVisible && !hasRestorable {
-		return ctx.passThrough(in.RawOutput, ReasonIrrecoverableSource, true, 0)
+	urg, err := TryF5CheckUnchangedReadGate(F5UnchangedReadGateIn{
+		Role: fariUtf8(snap.Role, 32), RoleValid: checkRoleValid(snap.Role), ScopeEmpty: snap.ScopeID == "",
+		PriorVersion: in.PriorVersion, CurrentVersion: in.CurrentVersion,
+		PriorDigest: fariUtf8(in.PriorDigest, 128), CurrentDigest: fariUtf8(in.CurrentDigest, 128),
+		PriorBlockValid: ValidateOpaqueToken("unchanged_read.prior_block_id", in.PriorBlockID, true) == nil,
+		StillVisible: in.StillVisibleInWorkingSet, HasHandle: handle != nil,
+		HandleSourceVersion: handleSrcVer, HandleRecoverable: handleRec, HandleRevokedOrExpiredOrWrongScope: handleRevExpWrong,
+	})
+	if err != nil || !urg.AllowDedupe {
+		reason := ReasonNoChange
+		if err == nil {
+			reason = ReasonCode(urg.PassReason)
+		}
+		return ctx.passThrough(in.RawOutput, reason, true, 0)
 	}
+	hasVisible, hasRestorable := in.StillVisibleInWorkingSet, urg.HasRestorable
 
 	var retrievalHandle *ScopeHandle
 	if hasRestorable {
@@ -554,20 +546,10 @@ type BoardDeltaEntry struct {
 }
 
 func (e BoardDeltaEntry) isMandatoryObligation() bool {
-	if e.MentionsMe || e.IsCorrection || e.IsReview || e.IsBallot || e.IsPin {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(e.Intent)) {
-	case "contract", "critique", "request_reply":
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(e.Action)) {
-	case "witness_reviewed", "witness_challenged", "witness_thread", "dissent",
-		"accord_opened", "accord_ballot", "accord_vote_request", "accord_resolved",
-		"correction", "pin":
-		return true
-	}
-	return false
+	ok, err := TryF5BoardEntryMandatory(e.MentionsMe, e.IsCorrection, e.IsReview, e.IsBallot, e.IsPin,
+		fariUtf8(strings.ToLower(strings.TrimSpace(e.Intent)), 64),
+		fariUtf8(strings.ToLower(strings.TrimSpace(e.Action)), 64))
+	return err == nil && ok
 }
 
 func (e BoardDeltaEntry) isUnshortenable() bool {
@@ -613,79 +595,43 @@ func (BoardDeltaAdmitter) Render(now time.Time, snap ContextSnapshot, handle *Sc
 		[]string{"mentions", "corrections", "reviews", "ballots"})
 	purpose := admitPurpose(in.Purpose, handle)
 
-	maxSeq := in.PriorCursorSeq
-	for _, e := range in.Entries {
-		if e.Seq > maxSeq {
-			maxSeq = e.Seq
+	badFlag := in.Partial || in.Malformed || in.UnknownFormat || in.HasUnclassifiedError || in.IncompleteGroup
+	var kept []BoardDeltaEntry
+	var omittedPassive int
+	var cursorOK bool
+	var nextIfOK uint64
+	if len(in.Entries) <= 2048 {
+		fEnts := make([]F5BoardEntryIn, len(in.Entries))
+		for i, e := range in.Entries {
+			fEnts[i] = F5BoardEntryIn{
+				Seq: e.Seq, Mandatory: e.isMandatoryObligation(), Unshortenable: e.isUnshortenable(),
+				PassiveSig: fariUtf8(passiveSignature(e), 512), Tokens: entryTokens(e),
+			}
 		}
+		sel, _ := TryF5SelectBoardDelta(fEnts, in.PriorCursorSeq, in.TargetTokens, in.HardLimitTokens, badFlag)
+		cursorOK, nextIfOK, omittedPassive = sel.CursorOk, sel.NextIfOk, int(sel.OmittedPassive)
+		kept = make([]BoardDeltaEntry, len(sel.KeptIndices))
+		for i, ki := range sel.KeptIndices {
+			kept[i] = in.Entries[ki]
+		}
+	} else {
+		maxSeq := in.PriorCursorSeq
+		for _, e := range in.Entries {
+			maxSeq = max(maxSeq, e.Seq)
+		}
+		cursorOK = !badFlag && !hasAnyUnshortenableEntry(in.Entries)
+		nextIfOK = in.PriorCursorSeq
+		if cursorOK {
+			nextIfOK = maxSeq
+		}
+		kept = in.Entries
 	}
-	cursorOK := !in.Partial && !in.Malformed && !in.UnknownFormat && !in.HasUnclassifiedError && !in.IncompleteGroup && !hasAnyUnshortenableEntry(in.Entries)
-	nextIfOK := in.PriorCursorSeq
-	if cursorOK {
-		nextIfOK = maxSeq
-	}
-
-	if in.ExactContentRequested || in.Partial || in.Malformed || in.UnknownFormat ||
-		in.HasUnclassifiedError || in.IncompleteGroup || len(in.Entries) == 0 {
-		reason := passReasonForFlags(in.ExactContentRequested,
-			in.Partial || in.Malformed || in.UnknownFormat || in.HasUnclassifiedError,
-			in.IncompleteGroup, false)
+	if in.ExactContentRequested || badFlag || len(in.Entries) == 0 {
+		reason := passReasonForFlags(in.ExactContentRequested, in.Partial || in.Malformed || in.UnknownFormat || in.HasUnclassifiedError, in.IncompleteGroup, false)
 		return ctx.passThrough(raw, reason, cursorOK, nextIfOK)
 	}
-
 	if err := checkHandleRecoverable(now, snap, handle, in.RestoreAvailable, purpose, true); err != nil {
 		return ctx.passThrough(raw, ReasonIrrecoverableSource, cursorOK, nextIfOK)
-	}
-
-	latestPassiveIdx := make(map[string]int, len(in.Entries))
-	for i, e := range in.Entries {
-		if e.isMandatoryObligation() || e.isUnshortenable() {
-			continue
-		}
-		latestPassiveIdx[passiveSignature(e)] = i
-	}
-
-	kept := make([]BoardDeltaEntry, 0, len(in.Entries))
-	omittedPassive := 0
-	for i, e := range in.Entries {
-		if e.isMandatoryObligation() || e.isUnshortenable() {
-			kept = append(kept, e)
-			continue
-		}
-		if latestPassiveIdx[passiveSignature(e)] == i {
-			kept = append(kept, e)
-		} else {
-			omittedPassive++
-		}
-	}
-
-	tokenLimit := in.TargetTokens
-	if in.HardLimitTokens > 0 && (tokenLimit <= 0 || in.HardLimitTokens < tokenLimit) {
-		tokenLimit = in.HardLimitTokens
-	}
-	if tokenLimit > 0 && estimateBoardEntriesTokens(kept)+80 > tokenLimit {
-		filtered := make([]BoardDeltaEntry, 0, len(kept))
-		var mandatoryTok int64
-		for _, e := range kept {
-			if e.isMandatoryObligation() || e.isUnshortenable() {
-				filtered = append(filtered, e)
-				mandatoryTok += entryTokens(e)
-			}
-		}
-		remaining := tokenLimit - mandatoryTok - 80
-		for _, e := range kept {
-			if e.isMandatoryObligation() || e.isUnshortenable() {
-				continue
-			}
-			t := entryTokens(e)
-			if remaining >= t {
-				filtered = append(filtered, e)
-				remaining -= t
-			} else {
-				omittedPassive++
-			}
-		}
-		kept = filtered
 	}
 
 	if omittedPassive == 0 {
@@ -820,79 +766,36 @@ func EvaluateAdmission(policy AdmissionPolicy, snap ContextSnapshot, live Admiss
 		return AdmissionPreview{}, err
 	}
 
-	// Determine whether policy mode, arm, role, capabilities, and Fari safety gate
-	// permit mutating the outbound payload vs shadowing/preserving unchanged output.
-	shadowOnly := !policy.Mode.CanMutate()
-	outbound := rawInput
-	mutated := false
-	finalAction := res.Action
-	finalReason := res.Reason
-
-	if policy.Mode == ModeOff {
-		shadowOnly = true
-		outbound = rawInput
-		finalAction = ActionKeep
-		finalReason = ReasonModeOff
-		res.CursorAdvanceAllowed = res.CursorAdvanceAllowed && !res.Blocked
-	} else if policy.Mode == ModeShadow {
-		shadowOnly = true
-		outbound = rawInput
-		// Preview does not advance live delivery state.
-		res.CursorAdvanceAllowed = false
-		if res.Action == ActionAdmit || res.Outcome == AdmissionDeduped || res.Outcome == AdmissionShortened {
-			finalReason = ReasonShadowOnly
-		}
-	} else {
-		// Active/experiment/canary modes require arm permission, role authorization,
-		// capability support, and Fari mutation safety gate pass.
-		switch {
-		case res.Blocked:
-			outbound = ""
-			mutated = false
-			finalAction = ActionBlock
-			finalReason = ReasonHardLimitSplitNeeded
-		case res.Shortened:
-			if !policy.Arm.AllowsAction(ActionAdmit) {
-				outbound = rawInput
-				finalAction = ActionKeep
-				finalReason = ReasonArmDisallowed
-			} else if err := policy.Capabilities.CheckAction(ActionAdmit); err != nil {
-				outbound = rawInput
-				finalAction = ActionKeep
-				finalReason = ReasonCapabilityMissing
-			} else if _, err := CheckMutationSafetyGate(MutationGateInput{
-				Mode:             policy.Mode,
-				Arm:              policy.Arm,
-				Role:             snap.Role,
-				Action:           ActionAdmit,
-				Streaming:        live.Streaming,
-				PendingReview:    live.PendingReview,
-				IncompleteGroup:  live.IncompleteGroup,
-				CoverageGap:      live.CoverageGap,
-				RestoreAvailable: res.HandleID != "" || res.Outcome == AdmissionDeduped,
-			}); err != nil {
-				outbound = rawInput
-				finalAction = ActionKeep
-				finalReason = reasonForGateError(live, err)
-			} else {
-				outbound = res.RenderedText
-				mutated = outbound != rawInput
-				finalAction = ActionAdmit
-				finalReason = ReasonOK
-			}
-		default:
-			outbound = rawInput
-			finalAction = ActionKeep
+	mutOK, mutRoleErr := true, false
+	if policy.Mode.CanMutate() && res.Shortened && !res.Blocked && policy.Arm.AllowsAction(ActionAdmit) && policy.Capabilities.CheckAction(ActionAdmit) == nil {
+		if _, gErr := CheckMutationSafetyGate(MutationGateInput{
+			Mode: policy.Mode, Arm: policy.Arm, Role: snap.Role, Action: ActionAdmit,
+			Streaming: live.Streaming, PendingReview: live.PendingReview, IncompleteGroup: live.IncompleteGroup,
+			CoverageGap: live.CoverageGap, RestoreAvailable: res.HandleID != "" || res.Outcome == AdmissionDeduped,
+		}); gErr != nil {
+			mutOK, mutRoleErr = false, strings.Contains(gErr.Error(), "role")
 		}
 	}
-
-	if !policy.Arm.AllowsAction(finalAction) {
-		finalAction = ActionKeep
-		if !res.Blocked {
-			outbound = rawInput
-			mutated = false
-		}
-		finalReason = ReasonArmDisallowed
+	gate, err := TryF5EvaluateAdmissionGate(F5AdmissionGateIn{
+		Mode: fariUtf8(string(policy.Mode), 32), ModeCanMutate: policy.Mode.CanMutate(),
+		ArmAllowsKeep: policy.Arm.AllowsAction(ActionKeep), ArmAllowsAdmit: policy.Arm.AllowsAction(ActionAdmit), ArmAllowsBlock: policy.Arm.AllowsAction(ActionBlock),
+		CapsOkAdmit: policy.Capabilities.CheckAction(ActionAdmit) == nil, MutGateOk: mutOK, MutRoleErr: mutRoleErr,
+		LiveStreaming: live.Streaming, LivePendingReview: live.PendingReview, LiveIncompleteGroup: live.IncompleteGroup, LiveCoverageGap: live.CoverageGap,
+		ResBlocked: res.Blocked, ResShortened: res.Shortened, ResOutcome: fariUtf8(string(res.Outcome), 32),
+		ResAction: fariUtf8(string(res.Action), 32), ResReason: fariUtf8(string(res.Reason), 64),
+		ResCursorAdvance: res.CursorAdvanceAllowed, RenderedDiffersRaw: res.RenderedText != rawInput,
+	})
+	if err != nil {
+		return AdmissionPreview{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	shadowOnly, mutated := gate.ShadowOnly, gate.Mutated
+	finalAction, finalReason := ActionKind(gate.FinalAction), ReasonCode(gate.FinalReason)
+	res.CursorAdvanceAllowed = gate.CursorAdvanceAllowed
+	outbound := rawInput
+	if gate.ClearOutbound {
+		outbound = ""
+	} else if gate.UseRendered {
+		outbound = res.RenderedText
 	}
 
 	dec, err := buildAdmissionDecision(policy, snap, res, finalAction, finalReason, shadowOnly)
@@ -1332,45 +1235,44 @@ func measureExtent(raw string, totalLines int, exactTokens int64, items int) Ori
 }
 
 func normalizeTokenProvenance(exactTokens int64, prov TokenProvenance) TokenProvenance {
-	if prov.Valid() {
-		return prov
+	v, err := TryF5NormalizeTokenProvenance(exactTokens, fariUtf8(string(prov), 32), prov.Valid())
+	if err != nil {
+		return TokenProvCharHeuristic
 	}
-	if exactTokens > 0 {
-		return TokenProvExactProvider
-	}
-	return TokenProvCharHeuristic
+	return TokenProvenance(v)
 }
 
 func passReasonForFlags(exact, badFormat, incomplete, streamingOrReview bool) ReasonCode {
-	switch {
-	case exact:
-		return ReasonNoChange
-	case incomplete:
-		return ReasonActiveGroupProtected
-	case streamingOrReview:
-		return ReasonUnsafeBoundary
-	case badFormat:
-		return ReasonFallbackDeterministic
-	default:
+	v, err := TryF5PassReasonForFlags(exact, badFormat, incomplete, streamingOrReview)
+	if err != nil {
 		return ReasonNoChange
 	}
+	return ReasonCode(v)
 }
 
-func reasonForGateError(live AdmissionLiveState, err error) ReasonCode {
-	switch {
-	case live.Streaming:
-		return ReasonStreamingActive
-	case live.PendingReview:
-		return ReasonPendingReviewOrVote
-	case live.IncompleteGroup:
-		return ReasonActiveGroupProtected
-	case live.CoverageGap:
-		return ReasonCoverageGap
-	case err != nil && strings.Contains(err.Error(), "role"):
-		return ReasonAuthorityDenied
-	default:
-		return ReasonUnsafeBoundary
+func scanBuildRaw(raw string) (hasFail bool, nonEmpty int, warnings []string) {
+	rawLines := strings.Split(raw, "\n")
+	trimmed := make([]string, len(rawLines))
+	in := make([]F5BuildLineIn, len(rawLines))
+	for i, l := range rawLines {
+		t := strings.TrimSpace(l)
+		trimmed[i] = t
+		in[i] = F5BuildLineIn{Trimmed: fariUtf8(t, 512), Lower: fariUtf8(strings.ToLower(t), 512), LineIdx: int64(i)}
 	}
+	seen := make(map[string]struct{})
+	for off := 0; off < len(in); off += 2048 {
+		o, _ := TryF5ScanBuildOutput(in[off:min(len(in), off+2048)])
+		hasFail = hasFail || o.HasFailure
+		nonEmpty += int(o.NonEmptyLines)
+		for _, wi := range o.WarningIndices {
+			w := trimmed[wi]
+			if _, dup := seen[w]; !dup {
+				seen[w] = struct{}{}
+				warnings = append(warnings, w)
+			}
+		}
+	}
+	return hasFail, nonEmpty, warnings
 }
 
 func countLines(s string) int {
@@ -1388,129 +1290,74 @@ func countNonEmptyLines(s string) int {
 	if s == "" {
 		return 0
 	}
-	n := 0
-	for _, line := range strings.Split(s, "\n") {
-		if strings.TrimSpace(line) != "" {
-			n++
-		}
-	}
+	_, n, _ := scanBuildRaw(s)
 	return n
 }
 
 func hasUnclassifiedBuildFailure(raw string) bool {
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "panic:") ||
-			strings.HasPrefix(lower, "fatal error:") ||
-			strings.HasPrefix(trimmed, "--- FAIL:") ||
-			strings.HasPrefix(trimmed, "FAIL\t") ||
-			trimmed == "FAIL" {
-			return true
-		}
-	}
-	return false
+	fail, _, _ := scanBuildRaw(raw)
+	return fail
 }
 
 func extractBuildWarnings(raw string) []string {
-	var warnings []string
-	seen := make(map[string]struct{})
-	for _, line := range strings.Split(raw, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" {
-			continue
-		}
-		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "warning:") ||
-			strings.Contains(lower, ": warning:") ||
-			strings.Contains(lower, "deprecated:") {
-			if _, ok := seen[trimmed]; !ok {
-				seen[trimmed] = struct{}{}
-				warnings = append(warnings, trimmed)
-			}
-		}
-	}
-	return warnings
+	_, _, w := scanBuildRaw(raw)
+	return w
 }
 
 func parseFailedTests(raw string, passed, failed, skipped int) ([]TestFailure, int, int, int, bool) {
 	lines := strings.Split(raw, "\n")
-	var failures []TestFailure
-	var active *TestFailure
-	var activeBuf []string
-	var pkg string
-	sawPkgFailSummary := false
-	sawUnattachedFatal := false
-
-	flushActive := func() {
-		if active == nil {
-			return
-		}
-		if len(activeBuf) > 0 {
-			active.Excerpt = strings.Join(activeBuf, "\n")
-		} else {
-			active.Excerpt = active.FailureID
-		}
-		failures = append(failures, *active)
-		active = nil
-		activeBuf = nil
-	}
-
+	trimmed := make([]string, len(lines))
+	fIn := make([]F5FailLineIn, len(lines))
 	for idx, line := range lines {
-		trimmed := strings.TrimSpace(line)
+		t := strings.TrimSpace(line)
+		trimmed[idx] = t
+		var kind, name, pkgF string
 		switch {
-		case strings.HasPrefix(trimmed, "--- PASS:"):
-			flushActive()
-			passed++
-		case strings.HasPrefix(trimmed, "--- SKIP:"):
-			flushActive()
-			skipped++
-		case strings.HasPrefix(trimmed, "--- FAIL:") || strings.HasPrefix(trimmed, "FAIL:"):
-			flushActive()
-			failed++
-			name := extractFailureTestName(trimmed)
-			if name == "" {
-				return nil, passed, failed, skipped, true
+		case strings.HasPrefix(t, "--- PASS:"):
+			kind = "pass"
+		case strings.HasPrefix(t, "--- SKIP:"):
+			kind = "skip"
+		case strings.HasPrefix(t, "--- FAIL:") || strings.HasPrefix(t, "FAIL:"):
+			kind, name = "fail", extractFailureTestName(t)
+		case strings.HasPrefix(t, "FAIL\t"):
+			kind = "pkg_fail"
+			if fs := strings.Fields(t); len(fs) >= 2 {
+				pkgF = fs[1]
 			}
-			active = &TestFailure{
-				FailureID:  name,
-				Package:    pkg,
-				LineNumber: idx + 1,
-			}
-			activeBuf = []string{trimmed}
-		case strings.HasPrefix(trimmed, "FAIL\t"):
-			flushActive()
-			fields := strings.Fields(trimmed)
-			if len(fields) >= 2 {
-				pkg = fields[1]
-				if len(failures) > 0 && failures[len(failures)-1].Package == "" {
-					failures[len(failures)-1].Package = pkg
-				}
-			}
-			sawPkgFailSummary = true
-		case strings.HasPrefix(strings.ToLower(trimmed), "panic:") || strings.HasPrefix(strings.ToLower(trimmed), "fatal error:"):
-			if active != nil {
-				activeBuf = append(activeBuf, trimmed)
-			} else {
-				sawUnattachedFatal = true
-			}
-		case strings.HasPrefix(trimmed, "=== RUN") || strings.HasPrefix(trimmed, "ok\t"):
-			flushActive()
+		case strings.HasPrefix(strings.ToLower(t), "panic:") || strings.HasPrefix(strings.ToLower(t), "fatal error:"):
+			kind = "fatal"
+		case strings.HasPrefix(t, "=== RUN") || strings.HasPrefix(t, "ok\t"):
+			kind = "boundary"
 		default:
-			if active != nil && trimmed != "" {
-				activeBuf = append(activeBuf, trimmed)
-			}
+			kind = "other"
 		}
+		fIn[idx] = F5FailLineIn{Kind: kind, Name: fariUtf8(name, 256), PkgField: fariUtf8(pkgF, 256), NonEmpty: t != "", LineNum: int64(idx + 1)}
 	}
-	flushActive()
-
-	if sawUnattachedFatal || (len(failures) == 0 && sawPkgFailSummary) {
-		return nil, passed, failed, skipped, true
+	st := F5ParseFailState{Passed: int64(passed), Failed: int64(failed), Skipped: int64(skipped)}
+	var out []TestFailure
+	for off := 0; off < len(fIn); off += 2048 {
+		end := min(len(fIn), off+2048)
+		o, err := TryF5ParseFailedTestsChunk(fIn[off:end], int64(off), st, end == len(fIn))
+		if err != nil || o.FinalErr {
+			return nil, int(o.State.Passed), int(o.State.Failed), int(o.State.Skipped), true
+		}
+		if o.BackfillPrevPkg != "" && len(out) > 0 && out[len(out)-1].Package == "" {
+			out[len(out)-1].Package = o.BackfillPrevPkg
+		}
+		for _, pf := range o.Failures {
+			exLines := make([]string, len(pf.ExcerptLines))
+			for j, li := range pf.ExcerptLines {
+				exLines[j] = trimmed[li]
+			}
+			ex := pf.FailureId
+			if len(exLines) > 0 {
+				ex = strings.Join(exLines, "\n")
+			}
+			out = append(out, TestFailure{FailureID: pf.FailureId, Package: pf.Pkg, LineNumber: int(pf.LineNum), Excerpt: ex})
+		}
+		st = o.State
 	}
-	return failures, passed, failed, skipped, false
+	return out, int(st.Passed), int(st.Failed), int(st.Skipped), false
 }
 
 func extractFailureTestName(trimmed string) string {

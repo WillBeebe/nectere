@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 	"github.com/WillBeebe/nectere/v2/internal/faricore/stream"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -147,7 +148,11 @@ func deliver(sender participant, tx, rx *stream.Stream, tokens []uint16) (stream
 }
 
 func consult(reader int, request []uint16) (frame stream.Frame, err error) {
-	if len(request) == 0 || request[0] < taperOp || request[0] > contextArbiterV2Op || reader < 0 || reader > 3 {
+	var op uint16
+	if len(request) > 0 {
+		op = request[0]
+	}
+	if !planf5.ValidConsultRequest(int64(reader), int64(len(request)), op) {
 		return frame, errors.New("cogitamus: invalid query")
 	}
 	meter := !telemetry.IsDisabled()
@@ -161,31 +166,14 @@ func consult(reader int, request []uint16) (frame stream.Frame, err error) {
 		return stream.Frame{}, err
 	}
 	host, model := peers[0], peers[reader+1]
-	slot, bundle := 0, vocabulary
-	switch request[0] {
-	case costOp:
-		slot, bundle = 1, costVocabulary
-	case taperV2Op:
-		slot, bundle = 2, taperV2Vocabulary
-	case startV2Op:
-		slot, bundle = 3, startV2Vocabulary
-	case costV2Op:
-		slot, bundle = 4, costV2Vocabulary
-	case arbiterOp:
-		slot, bundle = 5, arbiterVocabulary
-	case contextAdmissionOp:
-		slot, bundle = 6, contextAdmissionVocabulary
-	case contextValueOp:
-		slot, bundle = 7, contextValueVocabulary
-	case contextTaperOp:
-		slot, bundle = 8, contextTaperVocabulary
-	case contextRestoreOp:
-		slot, bundle = 9, contextRestoreVocabulary
-	case contextAffinityOp:
-		slot, bundle = 10, contextAffinityVocabulary
-	case contextArbiterV2Op:
-		slot, bundle = 11, contextArbiterV2Vocabulary
+	bundles := [numBundleSlots]string{
+		vocabulary, costVocabulary, taperV2Vocabulary, startV2Vocabulary,
+		costV2Vocabulary, arbiterVocabulary, contextAdmissionVocabulary,
+		contextValueVocabulary, contextTaperVocabulary, contextRestoreVocabulary,
+		contextAffinityVocabulary, contextArbiterV2Vocabulary,
 	}
+	slot := int(planf5.ConsultOpSlot(op))
+	bundle := bundles[slot]
 	pool := &streamPools[reader][slot]
 	sess, err := pool.acquire(bundle, host.pub, model.pub)
 	if err != nil {
@@ -264,8 +252,7 @@ func infer(reader int, tokens []uint16) ([]uint16, error) {
 		}
 		return []uint16{op, uint16(slot)}, nil
 	}
-	if reader != 0 || (op != taperOp && op != promoteOp) || len(tokens) != 3 ||
-		tokens[1] < 1 || tokens[1] > 7 || tokens[2] < 1 || tokens[2] > 7 {
+	if !planf5.ValidControllerQuery(int64(reader), op, int64(len(tokens)), tokens[1], tokens[2]) {
 		return nil, errors.New("cogitamus: invalid controller query")
 	}
 	second := pressure
@@ -287,7 +274,7 @@ func policyReply(op uint16, x, y int) (int, float64, string, error) {
 	if err != nil {
 		return 0, 0, "", err
 	}
-	if len(f.Tokens) != 3 || f.Tokens[0] != op || f.Tokens[1] > 2 {
+	if len(f.Tokens) > 8 || !planf5.ValidControllerReply(op, f.Tokens) {
 		return 0, 0, "", errors.New("cogitamus: invalid controller reply")
 	}
 	return int(f.Tokens[1]), float64(f.Tokens[2]) / 65535, f.ID, nil

@@ -100,89 +100,15 @@ func isLocallyOwnedCoordinator(coord *MemberRecord) bool {
 }
 
 func isExcludedMetricIdentifier(value string) bool {
-	return hasTrafficPrefix(value,
-		"exercise", "swm-exercise", "sw-exercise",
-		"benchmark", "bench", "swm-benchmark", "swm-bench", "sw-benchmark", "sw-bench",
-		"held-out", "held_out", "holdout", "swm-held-out", "swm-held_out", "swm-holdout", "sw-held-out", "sw-held_out", "sw-holdout",
-		"unclassified", "swm-unclassified", "sw-unclassified",
-		"replica", "swm-replica", "sw-replica",
-	)
+	return AppIsExcludedMetricId(swarmClampUTF8(strings.ToLower(strings.TrimSpace(value)), 256))
 }
 
 func isLiveMetricMarkerValue(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "live", "prod", "production":
-		return true
-	default:
-		return false
-	}
+	return AppIsLiveMetricMarker(swarmClampUTF8(strings.ToLower(strings.TrimSpace(raw)), 32))
 }
 
 func hasExcludedMetricTextMarker(text string) bool {
-	if strings.TrimSpace(text) == "" {
-		return false
-	}
-	low := strings.ToLower(text)
-
-	for i := 0; i < len(low); {
-		open := strings.IndexByte(low[i:], '[')
-		if open < 0 {
-			break
-		}
-		open += i
-		closeRel := strings.IndexByte(low[open+1:], ']')
-		if closeRel < 0 {
-			break
-		}
-		tag := strings.TrimSpace(low[open+1 : open+1+closeRel])
-		switch tag {
-		case "exercise", "benchmark", "bench", "benchmark-soak",
-			"held-out", "held_out", "holdout", "unclassified", "replica":
-			return true
-		}
-		for _, prefix := range []string{
-			"scope:", "scope=",
-			"usage_scope:", "usage_scope=",
-			"metric_scope:", "metric_scope=",
-			"traffic:", "traffic=",
-			"traffic_source:", "traffic_source=",
-			"decisions:", "decisions=",
-			"decision_source:", "decision_source=",
-			"decisions_source:", "decisions_source=",
-		} {
-			if rest, ok := strings.CutPrefix(tag, prefix); ok && strings.TrimSpace(rest) != "" && !isLiveMetricMarkerValue(rest) {
-				return true
-			}
-		}
-		i = open + 1 + closeRel + 1
-	}
-
-	for _, key := range []string{
-		"usage_scope=", "metric_scope=", "traffic_source=", "decision_source=", "decisions_source=",
-	} {
-		searchFrom := 0
-		for searchFrom < len(low) {
-			idx := strings.Index(low[searchFrom:], key)
-			if idx < 0 {
-				break
-			}
-			pos := searchFrom + idx
-			if pos > 0 && isAlphaNumOrUnderscore(low[pos-1]) {
-				searchFrom = pos + len(key)
-				continue
-			}
-			valStart := pos + len(key)
-			valEnd := valStart
-			for valEnd < len(low) && isMarkerValueChar(low[valEnd]) {
-				valEnd++
-			}
-			if val := low[valStart:valEnd]; val != "" && !isLiveMetricMarkerValue(val) {
-				return true
-			}
-			searchFrom = valEnd
-		}
-	}
-	return false
+	return AppHasExcludedMetricMarker(swarmClampUTF8(strings.ToLower(text), 1024))
 }
 
 func isExcludedMetricTraffic(swarmID, title, goal, coordConvID string) bool {
@@ -238,32 +164,19 @@ func projectMetricRootOutcome(createdAt, endAt time.Time, tasks []metricTaskProj
 			continue
 		}
 		out.Accepted++
-		if t.ClaimedAt != nil && t.ReportedAt != nil &&
+		timingOK := t.ClaimedAt != nil && t.ReportedAt != nil &&
 			!t.CreatedAt.IsZero() && !t.UpdatedAt.IsZero() &&
 			!t.CreatedAt.Before(createdAt) && !t.ClaimedAt.Before(t.CreatedAt) &&
-			t.ReportedAt.After(*t.ClaimedAt) && !t.UpdatedAt.Before(*t.ReportedAt) && !t.UpdatedAt.After(endAt) {
-			if class, err := experience.DurationClass(t.ReportedAt.Sub(*t.ClaimedAt)); err == nil && class >= 0 && class < 3 {
-				out.Elapsed[class]++
-			} else {
-				out.Elapsed[metrics.UnknownBucket]++
+			t.ReportedAt.After(*t.ClaimedAt) && !t.UpdatedAt.Before(*t.ReportedAt) && !t.UpdatedAt.After(endAt)
+		durClass := int64(-1)
+		if timingOK {
+			if c, err := experience.DurationClass(t.ReportedAt.Sub(*t.ClaimedAt)); err == nil {
+				durClass = int64(c)
 			}
-		} else {
-			out.Elapsed[metrics.UnknownBucket]++
 		}
-		switch {
-		case !t.ReworkPresent || t.CodeReworkCount < 0 || t.Generation == 0:
-			out.Rework[metrics.UnknownBucket]++
-		case t.CodeReworkCount == 0 && t.Generation > 1 && int(t.Generation)-1 > t.InfraRetryCount:
-			// Multi-generation task with zero recorded code reworks and unexplained
-			// prior attempts: treat rework count as unknown rather than coercing to 0.
-			out.Rework[metrics.UnknownBucket]++
-		case t.CodeReworkCount == 0:
-			out.Rework[0]++
-		case t.CodeReworkCount == 1:
-			out.Rework[1]++
-		default:
-			out.Rework[2]++
-		}
+		b := AppClassifyMetricTask(timingOK, durClass, t.ReworkPresent, int64(t.CodeReworkCount), t.Generation, int64(t.InfraRetryCount))
+		out.Elapsed[b.F0]++
+		out.Rework[b.F1]++
 	}
 	return out, true
 }

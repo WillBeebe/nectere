@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"time"
@@ -159,13 +158,11 @@ type ExperimentTransition struct {
 }
 
 func clampUnitProb(p float64) float64 {
-	if math.IsNaN(p) || p >= 1.0 {
+	v, err := TryF5ClampUnitProb(p)
+	if err != nil {
 		return 1.0
 	}
-	if p <= 0.0 {
-		return 0.0
-	}
-	return p
+	return v
 }
 
 // CheckSRM runs an exact 1-df Pearson chi-square test comparing observed
@@ -173,33 +170,14 @@ func clampUnitProb(p float64) float64 {
 // When treatmentPct is outside (0, 100), either count is negative, or total is 0,
 // it returns Checked=false, Detected=false, PValue=1.0.
 func CheckSRM(controlN, treatmentN, treatmentPct int, alpha float64) SRMResult {
-	alpha = normalizeUnitOpenFloat(alpha, defaultSRMAlpha)
-	res := SRMResult{
-		PValue:       1.0,
-		Alpha:        alpha,
-		ControlN:     controlN,
-		TreatmentN:   treatmentN,
-		TreatmentPct: treatmentPct,
+	o, err := TryF5CheckSrm(int64(controlN), int64(treatmentN), int64(treatmentPct), alpha)
+	if err != nil {
+		return SRMResult{PValue: 1.0, Alpha: normalizeUnitOpenFloat(alpha, defaultSRMAlpha), ControlN: controlN, TreatmentN: treatmentN, TreatmentPct: treatmentPct}
 	}
-	total := controlN + treatmentN
-	if controlN < 0 || treatmentN < 0 || total == 0 || treatmentPct <= 0 || treatmentPct >= 100 {
-		return res
+	return SRMResult{
+		Chi2: o.Chi2, PValue: o.PValue, Alpha: o.Alpha, ExpectedControl: o.ExpectedControl, ExpectedTreatment: o.ExpectedTreatment,
+		ControlN: int(o.ControlN), TreatmentN: int(o.TreatmentN), TreatmentPct: int(o.TreatmentPct), Checked: o.Checked, Detected: o.Detected,
 	}
-	// Scale the integer percentage first so balanced allocations such as
-	// 900/100 at 10% keep an exact zero residual even with fused operations.
-	expTreat := float64(total) * float64(treatmentPct) / 100
-	expCtrl := float64(total) * float64(100-treatmentPct) / 100
-	diffC := float64(controlN) - expCtrl
-	diffT := float64(treatmentN) - expTreat
-	chi2 := (diffC*diffC)/expCtrl + (diffT*diffT)/expTreat
-	pVal := clampUnitProb(math.Erfc(math.Sqrt(chi2 / 2.0)))
-	res.Chi2 = chi2
-	res.PValue = pVal
-	res.ExpectedControl = expCtrl
-	res.ExpectedTreatment = expTreat
-	res.Checked = true
-	res.Detected = pVal < alpha
-	return res
 }
 
 // stageEvidence counts first assignments, including units that haven't finished.
@@ -281,34 +259,11 @@ func (s *Store) stageEvidence(ctx context.Context, exp ExperimentSpec, stats Exp
 // squared metric units. Evaluated in log-space and clamped to [0, 1]; returns
 // 1.0 safely when n1 < 2, n2 < 2, tau2 <= 0, variance <= 0, or inputs are non-finite.
 func MSPRTContinuous(n1 int, mean1, var1 float64, n2 int, mean2, var2 float64, tau2 float64) float64 {
-	if n1 < 2 || n2 < 2 {
+	v, err := TryF5MsprtContinuous(int64(n1), mean1, var1, int64(n2), mean2, var2, tau2)
+	if err != nil {
 		return 1.0
 	}
-	if math.IsNaN(mean1) || math.IsInf(mean1, 0) ||
-		math.IsNaN(mean2) || math.IsInf(mean2, 0) ||
-		math.IsNaN(var1) || math.IsInf(var1, 0) ||
-		math.IsNaN(var2) || math.IsInf(var2, 0) ||
-		math.IsNaN(tau2) || math.IsInf(tau2, 0) ||
-		var1 < 0 || var2 < 0 || tau2 <= 0 {
-		return 1.0
-	}
-	v := var1/float64(n1) + var2/float64(n2)
-	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 1.0
-	}
-	vPlusTau := v + tau2
-	if math.IsInf(vPlusTau, 0) || vPlusTau <= 0 {
-		return 1.0
-	}
-	diff := mean2 - mean1
-	logLambda := 0.5*math.Log(v/vPlusTau) + (tau2*diff*diff)/(2.0*v*vPlusTau)
-	if math.IsNaN(logLambda) || logLambda <= 0 {
-		return 1.0
-	}
-	if logLambda > 745 {
-		return 0.0
-	}
-	return clampUnitProb(math.Exp(-logLambda))
+	return v
 }
 
 // MSPRTProportion computes the two-sample Bernoulli normal-approximation mSPRT
@@ -316,12 +271,11 @@ func MSPRTContinuous(n1 int, mean1, var1 float64, n2 int, mean2, var2 float64, t
 // [0, 1]. Returns 1.0 when n1 < 2, n2 < 2, counts are out of range, tau2 <= 0,
 // or pooled variance <= 0.
 func MSPRTProportion(n1, k1, n2, k2 int, tau2 float64) float64 {
-	if n1 < 2 || n2 < 2 || k1 < 0 || k1 > n1 || k2 < 0 || k2 > n2 {
+	v, err := TryF5MsprtProportion(int64(n1), int64(k1), int64(n2), int64(k2), tau2)
+	if err != nil {
 		return 1.0
 	}
-	p1 := float64(k1) / float64(n1)
-	p2 := float64(k2) / float64(n2)
-	return MSPRTContinuous(n1, p1, p1*(1.0-p1), n2, p2, p2*(1.0-p2), tau2)
+	return v
 }
 
 func (s *Store) ensureExperimentEvalSchema(ctx context.Context) error {
@@ -484,71 +438,89 @@ func (s *Store) ListExperimentTransitions(ctx context.Context, experimentID stri
 	return out, nil
 }
 
-// metricPriorScale converts dimensionless cfg.MSPRTTau (fraction of baseline
-// mean, e.g. 0.1 = 10% effect SD) into a metric's natural units so continuous
-// mSPRT works uniformly across cost_usd and duration_ms scales.
-func metricPriorScale(ctrlMean, ctrlStd, treatStd float64) float64 {
-	if ctrlMean > 0 && !math.IsNaN(ctrlMean) && !math.IsInf(ctrlMean, 0) {
-		return ctrlMean
+func toF5ExpArmStats(a ExperimentArmStats) F5ExpArmStatsIn {
+	return F5ExpArmStatsIn{
+		N: int64(a.N), Accepted: int64(a.Accepted), Gen1Accepted: int64(a.Gen1Accepted),
+		CostValidN: int64(a.CostValidN), WtuValidN: int64(a.WTUValidN), AcceptRate: a.AcceptRate,
+		Gen1AcceptRate: a.Gen1AcceptRate, ErrorRate: a.ErrorRate, MeanCostUsd: a.MeanCostUSD,
+		CostStdDevUsd: a.CostStdDevUSD, TrimmedMeanCostUsd: a.TrimmedMeanCostUSD, MeanDurationMs: a.MeanDurationMs,
+		DurationStdDevMs: a.DurationStdDevMs, P95DurationMs: a.P95DurationMs, MeanWtuConsumed: a.MeanWTUConsumed, WtuStdDev: a.WTUStdDev,
 	}
-	if s := math.Max(ctrlStd, treatStd); s > 0 && !math.IsNaN(s) && !math.IsInf(s, 0) {
-		return s
-	}
-	return 1.0
 }
 
-func checkHardGuardrails(ctrl, treat ExperimentArmStats, cfg ExperimentConfig) []string {
-	hardMinN := max(10, cfg.MinTrialsPerArm/2)
-	if ctrl.N < hardMinN || treat.N < hardMinN {
-		return nil
-	}
+func formatHardBreaches(hg F5HardGuardrailOut) []string {
 	var breaches []string
-	acceptDrop := ctrl.AcceptRate - treat.AcceptRate
-	pAccept := MSPRTProportion(ctrl.N, ctrl.Accepted, treat.N, treat.Accepted, cfg.MSPRTTau*cfg.MSPRTTau)
-	totalCollapse := ctrl.Accepted == ctrl.N && treat.Accepted == 0
-	if acceptDrop+evalFloatEps >= cfg.HardAcceptDropPP && (pAccept < hardGuardrailAcceptPAlpha || totalCollapse) {
-		breaches = append(breaches, fmt.Sprintf("hard_accept_drop: -%.1fpp (p=%.4f)", acceptDrop*100, pAccept))
+	if hg.AcceptDropBreach {
+		breaches = append(breaches, fmt.Sprintf("hard_accept_drop: -%.1fpp (p=%.4f)", hg.AcceptDrop*100, hg.AcceptP))
 	}
-	errorSpike := treat.ErrorRate - ctrl.ErrorRate
-	if errorSpike+evalFloatEps >= cfg.HardErrorSpikePP {
-		breaches = append(breaches, fmt.Sprintf("hard_error_spike: +%.1fpp", errorSpike*100))
+	if hg.ErrorSpikeBreach {
+		breaches = append(breaches, fmt.Sprintf("hard_error_spike: +%.1fpp", hg.ErrorSpike*100))
 	}
 	return breaches
 }
 
-func prevRampRung(steps []int, curPct int) int {
-	prev := 0
-	for _, r := range steps {
-		if r < curPct && r > prev {
-			prev = r
-		}
+func formatPrimaryWin(w F5PrimaryWinOut) string {
+	switch w.MetricCode {
+	case "cost_saved":
+		return fmt.Sprintf("primary_win: cost_saved=%.2f%% (p=%.4f)", w.Value, w.PValue)
+	case "accept_lift":
+		return fmt.Sprintf("primary_win: accept_lift=+%.2fpp (p=%.4f)", w.Value*100, w.PValue)
+	case "gen1_accept_lift":
+		return fmt.Sprintf("primary_win: gen1_accept_lift=+%.2fpp (p=%.4f)", w.Value*100, w.PValue)
+	case "duration_saved":
+		return fmt.Sprintf("primary_win: duration_saved=%.2f%% (p=%.4f)", w.Value, w.PValue)
+	case "wtu_saved":
+		return fmt.Sprintf("primary_win: wtu_saved=%.2f%% (p=%.4f)", w.Value, w.PValue)
+	default:
+		return ""
 	}
-	return prev
+}
+
+func metricPriorScale(ctrlMean, ctrlStd, treatStd float64) float64 {
+	v, err := TryF5MetricPriorScale(ctrlMean, ctrlStd, treatStd)
+	if err != nil {
+		return 1.0
+	}
+	return v
+}
+
+func checkHardGuardrails(ctrl, treat ExperimentArmStats, cfg ExperimentConfig) []string {
+	hg, err := TryF5CheckHardGuardrails(toF5ExpArmStats(ctrl), toF5ExpArmStats(treat), toF5ExperimentConfig(cfg))
+	if err != nil {
+		return nil
+	}
+	return formatHardBreaches(hg)
+}
+
+func prevRampRung(steps []int, curPct int) int {
+	rs := toF5ExperimentConfig(ExperimentConfig{RampSteps: steps}).RampSteps
+	v, err := TryF5PrevRampRung(rs, int64(curPct))
+	if err != nil {
+		return 0
+	}
+	return int(v)
 }
 
 func nextRampRung(steps []int, curPct int) int {
-	for _, r := range steps {
-		if r > curPct {
-			return r
-		}
+	rs := toF5ExperimentConfig(ExperimentConfig{RampSteps: steps}).RampSteps
+	v, err := TryF5NextRampRung(rs, int64(curPct))
+	if err != nil {
+		return 100
 	}
-	return 100
+	return int(v)
 }
 
 func isWTUPrimaryMetric(metric string) bool {
-	switch strings.ToLower(strings.TrimSpace(metric)) {
-	case "wtu_consumed_est", "mean_wtu_consumed":
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5IsWtuPrimaryMetric(decFariNorm(metric, 128))
+	return err == nil && ok
 }
 
 func wtuValidRatio(arm ExperimentArmStats) float64 {
-	if arm.N <= 0 {
+	v, err := TryF5WtuValidRatio(int64(arm.N), int64(arm.WTUValidN))
+	if err != nil {
 		return 0
 	}
-	return float64(arm.WTUValidN) / float64(arm.N)
+	return v
 }
 
 func wtuValidGateReason(prefix string, armName string, arm ExperimentArmStats, minRatio float64) (string, bool) {
@@ -561,35 +533,16 @@ func wtuValidGateReason(prefix string, armName string, arm ExperimentArmStats, m
 }
 
 func checkPrimaryMetricWin(eval ExperimentEvaluation, cfg ExperimentConfig) (bool, string) {
-	ctrl := eval.Stats.Control
-	treat := eval.Stats.Treatment
-	switch strings.ToLower(strings.TrimSpace(eval.PrimaryMetric)) {
-	case "", DefaultExperimentPrimaryMetric, "cost_usd":
-		if ctrl.CostValidN >= cfg.MinTrialsPerArm && treat.CostValidN >= cfg.MinTrialsPerArm &&
-			eval.PValues.CostUSD < cfg.MSPRTAlpha && eval.CostSavedPct+evalFloatEps >= cfg.MinWinCostSavedPct {
-			return true, fmt.Sprintf("primary_win: cost_saved=%.2f%% (p=%.4f)", eval.CostSavedPct, eval.PValues.CostUSD)
-		}
-	case "accept_rate":
-		if eval.PValues.AcceptRate < cfg.MSPRTAlpha && eval.AcceptDeltaPP+evalFloatEps >= cfg.MinWinAcceptLiftPP {
-			return true, fmt.Sprintf("primary_win: accept_lift=+%.2fpp (p=%.4f)", eval.AcceptDeltaPP*100, eval.PValues.AcceptRate)
-		}
-	case "gen1_accept_rate":
-		if eval.PValues.Gen1AcceptRate < cfg.MSPRTAlpha && eval.Gen1AcceptDeltaPP+evalFloatEps >= cfg.MinWinAcceptLiftPP {
-			return true, fmt.Sprintf("primary_win: gen1_accept_lift=+%.2fpp (p=%.4f)", eval.Gen1AcceptDeltaPP*100, eval.PValues.Gen1AcceptRate)
-		}
-	case "duration_ms", "mean_duration_ms":
-		if eval.PValues.DurationMs < cfg.MSPRTAlpha && eval.DurationSavedPct > 0 {
-			return true, fmt.Sprintf("primary_win: duration_saved=%.2f%% (p=%.4f)", eval.DurationSavedPct, eval.PValues.DurationMs)
-		}
-	case "wtu_consumed_est", "mean_wtu_consumed":
-		if ctrl.WTUValidN >= cfg.MinTrialsPerArm && treat.WTUValidN >= cfg.MinTrialsPerArm &&
-			wtuValidRatio(ctrl)+evalFloatEps >= cfg.MinWTUValidRatio &&
-			wtuValidRatio(treat)+evalFloatEps >= cfg.MinWTUValidRatio &&
-			eval.PValues.WTUConsumedEst < cfg.MSPRTAlpha && eval.WTUSavedPct+evalFloatEps >= cfg.MinWinCostSavedPct {
-			return true, fmt.Sprintf("primary_win: wtu_saved=%.2f%% (p=%.4f)", eval.WTUSavedPct, eval.PValues.WTUConsumedEst)
-		}
+	w, err := TryF5CheckPrimaryMetricWin(
+		decFariNorm(eval.PrimaryMetric, 128), toF5ExpArmStats(eval.Stats.Control), toF5ExpArmStats(eval.Stats.Treatment),
+		toF5ExperimentConfig(cfg), eval.PValues.AcceptRate, eval.PValues.Gen1AcceptRate, eval.PValues.CostUSD,
+		eval.PValues.DurationMs, eval.PValues.WTUConsumedEst, eval.AcceptDeltaPP, eval.Gen1AcceptDeltaPP,
+		eval.CostSavedPct, eval.DurationSavedPct, eval.WTUSavedPct,
+	)
+	if err != nil || !w.Won {
+		return false, ""
 	}
-	return false, ""
+	return true, formatPrimaryWin(w)
 }
 
 // EvaluateExperiment computes the pure decision recommendation for experimentID
@@ -655,166 +608,72 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 	if !(inBakeOrApproval && exp.TreatmentPct >= 100) {
 		eval.SRM = srm
 	}
-	tau2Prop := cfg.MSPRTTau * cfg.MSPRTTau
-	eval.PValues.AcceptRate = MSPRTProportion(stats.Control.N, stats.Control.Accepted, stats.Treatment.N, stats.Treatment.Accepted, tau2Prop)
-	eval.PValues.Gen1AcceptRate = MSPRTProportion(stats.Control.N, stats.Control.Gen1Accepted, stats.Treatment.N, stats.Treatment.Gen1Accepted, tau2Prop)
-	costTau := cfg.MSPRTTau * metricPriorScale(stats.Control.MeanCostUSD, stats.Control.CostStdDevUSD, stats.Treatment.CostStdDevUSD)
-	eval.PValues.CostUSD = MSPRTContinuous(
-		stats.Control.CostValidN, stats.Control.MeanCostUSD, stats.Control.CostStdDevUSD*stats.Control.CostStdDevUSD,
-		stats.Treatment.CostValidN, stats.Treatment.MeanCostUSD, stats.Treatment.CostStdDevUSD*stats.Treatment.CostStdDevUSD,
-		costTau*costTau,
-	)
-	durTau := cfg.MSPRTTau * metricPriorScale(stats.Control.MeanDurationMs, stats.Control.DurationStdDevMs, stats.Treatment.DurationStdDevMs)
-	eval.PValues.DurationMs = MSPRTContinuous(
-		stats.Control.N, stats.Control.MeanDurationMs, stats.Control.DurationStdDevMs*stats.Control.DurationStdDevMs,
-		stats.Treatment.N, stats.Treatment.MeanDurationMs, stats.Treatment.DurationStdDevMs*stats.Treatment.DurationStdDevMs,
-		durTau*durTau,
-	)
-	wtuTau := cfg.MSPRTTau * metricPriorScale(stats.Control.MeanWTUConsumed, stats.Control.WTUStdDev, stats.Treatment.WTUStdDev)
-	eval.PValues.WTUConsumedEst = MSPRTContinuous(
-		stats.Control.WTUValidN, stats.Control.MeanWTUConsumed, stats.Control.WTUStdDev*stats.Control.WTUStdDev,
-		stats.Treatment.WTUValidN, stats.Treatment.MeanWTUConsumed, stats.Treatment.WTUStdDev*stats.Treatment.WTUStdDev,
-		wtuTau*wtuTau,
-	)
-	if stats.Control.N > 0 && stats.Treatment.N > 0 {
-		eval.AcceptDeltaPP = stats.Treatment.AcceptRate - stats.Control.AcceptRate
-		eval.Gen1AcceptDeltaPP = stats.Treatment.Gen1AcceptRate - stats.Control.Gen1AcceptRate
-		eval.ErrorDeltaPP = stats.Treatment.ErrorRate - stats.Control.ErrorRate
-		if stats.Control.MeanDurationMs > 0 {
-			eval.DurationSavedPct = 100.0 * (stats.Control.MeanDurationMs - stats.Treatment.MeanDurationMs) / stats.Control.MeanDurationMs
-		}
-		if stats.Control.P95DurationMs > 0 {
-			eval.P95DurationDeltaPct = 100.0 * (stats.Treatment.P95DurationMs - stats.Control.P95DurationMs) / stats.Control.P95DurationMs
-		}
-	}
-	if stats.Control.CostValidN > 0 && stats.Treatment.CostValidN > 0 && stats.Control.TrimmedMeanCostUSD > 0 {
-		eval.CostSavedPct = 100.0 * (stats.Control.TrimmedMeanCostUSD - stats.Treatment.TrimmedMeanCostUSD) / stats.Control.TrimmedMeanCostUSD
-	}
-	if stats.Control.WTUValidN > 0 && stats.Treatment.WTUValidN > 0 && stats.Control.MeanWTUConsumed > 0 {
-		eval.WTUSavedPct = 100.0 * (stats.Control.MeanWTUConsumed - stats.Treatment.MeanWTUConsumed) / stats.Control.MeanWTUConsumed
-	}
-
-	// 3. Hard guardrails (checked BEFORE cooldown).
-	if breaches := checkHardGuardrails(stats.Control, stats.Treatment, cfg); len(breaches) > 0 {
-		eval.Action = ExperimentActionKill
-		eval.ToState = ExperimentStateKilled
-		eval.ToPct = 0
-		eval.GuardrailBreaches = breaches
-		eval.Reason = strings.Join(breaches, "; ")
-		return eval, nil
-	}
-
-	// 4. Baking / awaiting_graduation_approval.
+	var bakeStats ExperimentStats
+	var hasBakeStats bool
 	if inBakeOrApproval {
-		bakeStats, err := s.AggregateExperimentStats(ctx, exp.ID, exp.BakeStartedAtNs)
-		if err != nil {
-			return ExperimentEvaluation{}, err
+		var bErr error
+		bakeStats, bErr = s.AggregateExperimentStats(ctx, exp.ID, exp.BakeStartedAtNs)
+		if bErr != nil {
+			return ExperimentEvaluation{}, bErr
 		}
+		hasBakeStats = true
+	}
+	lc, lcErr := TryF5EvaluateExperimentLifecycle(F5LifecycleEvalIn{
+		State: decFariNorm(exp.State, 64), PrimaryMetricLower: decFariNorm(exp.PrimaryMetric, 128),
+		TreatmentPct: int64(exp.TreatmentPct), BakeStartedAtNs: exp.BakeStartedAtNs,
+		LastTransitionAtNs: exp.LastTransitionAtNs, NowNs: nowNs, SrmDetected: eval.SRM.Detected,
+		SrmControlN: int64(eval.SRM.ControlN), SrmTreatmentN: int64(eval.SRM.TreatmentN),
+		HasBakeStats: hasBakeStats, Ctrl: toF5ExpArmStats(stats.Control), Treat: toF5ExpArmStats(stats.Treatment),
+		BakeTreat: toF5ExpArmStats(bakeStats.Treatment), Cfg: toF5ExperimentConfig(cfg),
+	})
+	if lcErr != nil {
+		return ExperimentEvaluation{}, fmt.Errorf("decisions: evaluate lifecycle: %w", lcErr)
+	}
+	eval.PValues = ExperimentPValues{
+		AcceptRate: lc.PAcceptRate, Gen1AcceptRate: lc.PGen1AcceptRate, CostUSD: lc.PCostUsd,
+		DurationMs: lc.PDurationMs, WTUConsumedEst: lc.PWtuConsumedEst,
+	}
+	eval.AcceptDeltaPP, eval.Gen1AcceptDeltaPP, eval.ErrorDeltaPP = lc.AcceptDeltaPp, lc.Gen1AcceptDeltaPp, lc.ErrorDeltaPp
+	eval.CostSavedPct, eval.WTUSavedPct, eval.DurationSavedPct, eval.P95DurationDeltaPct = lc.CostSavedPct, lc.WtuSavedPct, lc.DurationSavedPct, lc.P95DurationDeltaPct
+	eval.BakeElapsedHours = lc.BakeElapsedHours
+	if hasBakeStats && lc.StageCode != "hard_guardrail" {
 		eval.BakeStats = &bakeStats
-		if breaches := checkHardGuardrails(stats.Control, bakeStats.Treatment, cfg); len(breaches) > 0 {
-			eval.Action = ExperimentActionKill
-			eval.ToState = ExperimentStateKilled
-			eval.ToPct = 0
-			eval.GuardrailBreaches = breaches
-			eval.Reason = "bake_" + strings.Join(breaches, "; ")
-			return eval, nil
-		}
-		if exp.BakeStartedAtNs > 0 && nowNs > exp.BakeStartedAtNs {
-			eval.BakeElapsedHours = float64(nowNs-exp.BakeStartedAtNs) / float64(time.Hour)
-		}
-		if eval.BakeElapsedHours+evalFloatEps < cfg.BakeHours || bakeStats.Treatment.N < cfg.BakeMinTrials {
-			eval.Reason = fmt.Sprintf("baking_in_progress: elapsed=%.2fh/%.2fh trials=%d/%d",
-				eval.BakeElapsedHours, cfg.BakeHours, bakeStats.Treatment.N, cfg.BakeMinTrials)
-			return eval, nil
-		}
-		if isWTUPrimaryMetric(exp.PrimaryMetric) {
-			if reason, ok := wtuValidGateReason("bake_", "treatment", bakeStats.Treatment, cfg.MinWTUValidRatio); !ok {
-				eval.Reason = reason
-				return eval, nil
-			}
-			if stats.Control.N > 0 {
-				if reason, ok := wtuValidGateReason("bake_", "control", stats.Control, cfg.MinWTUValidRatio); !ok {
-					eval.Reason = reason
-					return eval, nil
-				}
-			}
-		}
-		eval.ToPct = 100
-		if cfg.RequireApproval() {
-			eval.Action = ExperimentActionAwaitGraduationApproval
-			eval.ToState = ExperimentStateAwaitingGraduationApproval
-			eval.Reason = "bake_complete_awaiting_approval"
-		} else {
-			eval.Action = ExperimentActionGraduate
-			eval.ToState = ExperimentStateGraduated
-			eval.Reason = "bake_complete_auto_graduate"
-		}
-		return eval, nil
 	}
-
-	// 5. Cooldown hysteresis (does not block kill).
-	if exp.LastTransitionAtNs > 0 && nowNs-exp.LastTransitionAtNs < cfg.CooldownSec*int64(time.Second) {
-		eval.Reason = "cooldown_active"
-		return eval, nil
-	}
-
-	// 6. Soft guardrails (step down one rung or roll_back at/below lowest rung).
-	if stats.Control.N >= cfg.MinTrialsPerArm && stats.Treatment.N >= cfg.MinTrialsPerArm {
+	switch lc.StageCode {
+	case "hard_guardrail":
+		breaches := formatHardBreaches(lc.HardGuard)
+		eval.Action, eval.ToState, eval.ToPct, eval.GuardrailBreaches, eval.Reason = lc.Action, lc.ToState, int(lc.ToPct), breaches, strings.Join(breaches, "; ")
+	case "bake_hard_guardrail":
+		breaches := formatHardBreaches(lc.HardGuard)
+		eval.Action, eval.ToState, eval.ToPct, eval.GuardrailBreaches, eval.Reason = lc.Action, lc.ToState, int(lc.ToPct), breaches, "bake_"+strings.Join(breaches, "; ")
+	case "baking_in_progress":
+		eval.Reason = fmt.Sprintf("baking_in_progress: elapsed=%.2fh/%.2fh trials=%d/%d", eval.BakeElapsedHours, cfg.BakeHours, bakeStats.Treatment.N, cfg.BakeMinTrials)
+	case "bake_wtu_blocked":
+		arm := bakeStats.Treatment
+		if lc.WtuGateArm == "control" {
+			arm = stats.Control
+		}
+		eval.Reason = fmt.Sprintf("bake_wtu_valid_gate_blocked: %s wtu_valid=%.1f%% < %.1f%% (%d/%d)", lc.WtuGateArm, lc.WtuGateRatio*100, cfg.MinWTUValidRatio*100, arm.WTUValidN, arm.N)
+	case "wtu_blocked":
+		arm := stats.Treatment
+		if lc.WtuGateArm == "control" {
+			arm = stats.Control
+		}
+		eval.Reason = fmt.Sprintf("wtu_valid_gate_blocked: %s wtu_valid=%.1f%% < %.1f%% (%d/%d)", lc.WtuGateArm, lc.WtuGateRatio*100, cfg.MinWTUValidRatio*100, arm.WTUValidN, arm.N)
+	case "soft_guardrail":
 		var soft []string
-		if gen1Drop := stats.Control.Gen1AcceptRate - stats.Treatment.Gen1AcceptRate; gen1Drop+evalFloatEps >= cfg.SoftGen1DropPP {
-			soft = append(soft, fmt.Sprintf("soft_gen1_accept_drop: -%.1fpp", gen1Drop*100))
+		if lc.SoftGen1Breach {
+			soft = append(soft, fmt.Sprintf("soft_gen1_accept_drop: -%.1fpp", lc.SoftGen1Drop*100))
 		}
-		if stats.Control.CostValidN >= cfg.MinTrialsPerArm && stats.Treatment.CostValidN >= cfg.MinTrialsPerArm && stats.Control.TrimmedMeanCostUSD > 0 {
-			costIncPct := 100.0 * (stats.Treatment.TrimmedMeanCostUSD - stats.Control.TrimmedMeanCostUSD) / stats.Control.TrimmedMeanCostUSD
-			if costIncPct+evalFloatEps >= cfg.SoftCostIncreasePct {
-				soft = append(soft, fmt.Sprintf("soft_cost_increase: +%.1f%%", costIncPct))
-			}
+		if lc.SoftCostBreach {
+			soft = append(soft, fmt.Sprintf("soft_cost_increase: +%.1f%%", lc.SoftCostIncPct))
 		}
-		if stats.Control.P95DurationMs > 0 && eval.P95DurationDeltaPct+evalFloatEps >= cfg.SoftP95DurationIncreasePct {
+		if lc.SoftP95Breach {
 			soft = append(soft, fmt.Sprintf("soft_p95_duration_increase: +%.1f%%", eval.P95DurationDeltaPct))
 		}
-		if len(soft) > 0 {
-			eval.GuardrailBreaches = soft
-			eval.Reason = strings.Join(soft, "; ")
-			if prev := prevRampRung(cfg.RampSteps, exp.TreatmentPct); prev == 0 {
-				eval.Action = ExperimentActionRollBack
-				eval.ToState = ExperimentStateRolledBack
-				eval.ToPct = 0
-			} else {
-				eval.Action = ExperimentActionRampDown
-				eval.ToState = ExperimentStateRunning
-				eval.ToPct = prev
-			}
-			return eval, nil
-		}
-	}
-
-	// 7. SRM block.
-	if eval.SRM.Detected {
-		eval.Reason = "srm_detected"
-		return eval, nil
-	}
-
-	// 8. Require fresh enrollment before advancing again on earlier outcomes.
-	if stats.Control.N < cfg.MinTrialsPerArm || stats.Treatment.N < cfg.MinTrialsPerArm ||
-		(exp.TreatmentPct > 0 && exp.TreatmentPct < 100 &&
-			(eval.SRM.ControlN < cfg.MinTrialsPerArm || eval.SRM.TreatmentN < cfg.MinTrialsPerArm)) {
-		eval.Reason = "insufficient_samples"
-		return eval, nil
-	}
-
-	// 9. Promotion (ramp_up / start_bake).
-	if isWTUPrimaryMetric(exp.PrimaryMetric) {
-		if reason, ok := wtuValidGateReason("", "control", stats.Control, cfg.MinWTUValidRatio); !ok {
-			eval.Reason = reason
-			return eval, nil
-		}
-		if reason, ok := wtuValidGateReason("", "treatment", stats.Treatment, cfg.MinWTUValidRatio); !ok {
-			eval.Reason = reason
-			return eval, nil
-		}
-	}
-	if won, winReason := checkPrimaryMetricWin(eval, cfg); won {
+		eval.Action, eval.ToState, eval.ToPct, eval.GuardrailBreaches, eval.Reason = lc.Action, lc.ToState, int(lc.ToPct), soft, strings.Join(soft, "; ")
+	case "primary_win":
+		winReason := formatPrimaryWin(lc.Win)
 		if CogitamusEnabled() {
 			hold, receipt, err := cogitamusHoldPromotion(eval, cfg)
 			if err != nil && !CogitamusShadowOnly() {
@@ -837,22 +696,10 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 				winReason = cogitamusModel + " advance: " + winReason
 			}
 		}
-		next := nextRampRung(cfg.RampSteps, exp.TreatmentPct)
-		eval.Reason = winReason
-		if next >= 100 {
-			eval.Action = ExperimentActionStartBake
-			eval.ToState = ExperimentStateBaking
-			eval.ToPct = 100
-		} else {
-			eval.Action = ExperimentActionRampUp
-			eval.ToState = ExperimentStateRunning
-			eval.ToPct = next
-		}
-		return eval, nil
+		eval.Action, eval.ToState, eval.ToPct, eval.Reason = lc.Action, lc.ToState, int(lc.ToPct), winReason
+	default:
+		eval.Action, eval.ToState, eval.ToPct, eval.Reason = lc.Action, lc.ToState, int(lc.ToPct), lc.StageCode
 	}
-
-	// 10. Inconclusive.
-	eval.Reason = "inconclusive"
 	return eval, nil
 }
 

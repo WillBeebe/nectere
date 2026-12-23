@@ -1,0 +1,162 @@
+fari 5
+export application swarm_telemetry_policy
+
+profile
+    name "nectere_swarm_telemetry_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record LatencyFormatParts
+    kind: Utf8<0, 8>
+    i1: Int32
+    i2: Int32
+end
+
+export record HistP95Result
+    resolved: Bool
+    label: Utf8<0, 16>
+    max_ms: Float64
+end
+
+export record TelemetryFieldState
+    ready: Bool
+    text: Utf8<0, 320>
+end
+
+export pure fn dur_bucket_label(idx: Int32) -> Utf8<0, 16>
+    match idx
+        0i32 -> "<=1ms"
+        1i32 -> "<=5ms"
+        2i32 -> "<=25ms"
+        3i32 -> "<=100ms"
+        4i32 -> "<=500ms"
+        5i32 -> "<=2s"
+        6i32 -> "<=10s"
+        7i32 -> "<=60s"
+        8i32 -> ">60s"
+        _    -> ""
+    end
+end
+
+pure fn round_pos_i32(x: Float64) -> Int32
+    if x <= 0.0 then
+        return 0i32
+    end
+    let xp: Float64 = x + 0.5
+    let t: Int32 = xp as Int32
+    if (t as Float64) > xp then t - 1i32 else t end
+end
+
+export pure fn format_latency_parts(ms: Float64) -> LatencyFormatParts
+    if ms <= 0.0 then
+        return LatencyFormatParts { kind: "zero", i1: 0i32, i2: 0i32 }
+    end
+    if ms < 1.0 then
+        return LatencyFormatParts { kind: "lt1", i1: 0i32, i2: 0i32 }
+    end
+    if ms < 1000.0 then
+        return LatencyFormatParts { kind: "ms", i1: round_pos_i32(ms), i2: 0i32 }
+    end
+    if ms < 60000.0 then
+        let hundredths: Int32 = round_pos_i32(ms / 10.0)
+        return LatencyFormatParts { kind: "s", i1: hundredths / 100i32, i2: hundredths % 100i32 }
+    end
+    let total_sec: Int32 = (ms / 1000.0) as Int32
+    LatencyFormatParts { kind: "m", i1: total_sec / 60i32, i2: total_sec % 60i32 }
+end
+
+pure fn ceil_f64(x: Float64) -> Float64
+    let t: Int32 = x as Int32
+    let tf: Float64 = t as Float64
+    if tf < x then (t + 1i32) as Float64 else tf end
+end
+
+export pure fn compute_hist_p95_bucket(total: Float64, max_ns: Float64, buckets: Seq<Float64, 0, 16>) -> HistP95Result
+    if total <= 0.0 then
+        return HistP95Result { resolved: true, label: "—", max_ms: 0.0 }
+    end
+    let target: Float64 = ceil_f64(total * 0.95)
+    let cum: Float64 = 0.0
+    let c0: Float64 = cum + unwrap_or(seq_get(buckets, 0u64), 0.0)
+    if c0 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(0i32), max_ms: 0.0 }
+    end
+    let c1: Float64 = c0 + unwrap_or(seq_get(buckets, 1u64), 0.0)
+    if c1 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(1i32), max_ms: 0.0 }
+    end
+    let c2: Float64 = c1 + unwrap_or(seq_get(buckets, 2u64), 0.0)
+    if c2 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(2i32), max_ms: 0.0 }
+    end
+    let c3: Float64 = c2 + unwrap_or(seq_get(buckets, 3u64), 0.0)
+    if c3 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(3i32), max_ms: 0.0 }
+    end
+    let c4: Float64 = c3 + unwrap_or(seq_get(buckets, 4u64), 0.0)
+    if c4 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(4i32), max_ms: 0.0 }
+    end
+    let c5: Float64 = c4 + unwrap_or(seq_get(buckets, 5u64), 0.0)
+    if c5 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(5i32), max_ms: 0.0 }
+    end
+    let c6: Float64 = c5 + unwrap_or(seq_get(buckets, 6u64), 0.0)
+    if c6 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(6i32), max_ms: 0.0 }
+    end
+    let c7: Float64 = c6 + unwrap_or(seq_get(buckets, 7u64), 0.0)
+    if c7 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(7i32), max_ms: 0.0 }
+    end
+    let c8: Float64 = c7 + unwrap_or(seq_get(buckets, 8u64), 0.0)
+    if c8 >= target then
+        return HistP95Result { resolved: true, label: dur_bucket_label(8i32), max_ms: 0.0 }
+    end
+    if max_ns > 0.0 then
+        return HistP95Result { resolved: false, label: "", max_ms: max_ns / 1000000.0 }
+    end
+    HistP95Result { resolved: true, label: "—", max_ms: 0.0 }
+end
+
+export pure fn compute_hist_avg_ms(cnt: Float64, sum_ns: Float64) -> Float64
+    if cnt > 0.0 then (sum_ns / cnt) / 1000000.0 else 0.0 end
+end
+
+export pure fn classify_telemetry_field(require_sid: Bool, has_sid: Bool, no_sid_text: Utf8<0, 64>, err_msg: Utf8<0, 256>, has_data: Bool, fetching: Bool) -> TelemetryFieldState
+    if require_sid && !has_sid then
+        return TelemetryFieldState { ready: false, text: str_concat("", no_sid_text) }
+    end
+    if err_msg != "" then
+        return TelemetryFieldState { ready: false, text: str_concat("Error: ", err_msg) }
+    end
+    if !has_data then
+        return TelemetryFieldState { ready: false, text: if fetching then "Loading…" else "—" end }
+    end
+    TelemetryFieldState { ready: true, text: "" }
+end
+
+export pure fn compare_phase_rank(a_sum: Float64, a_max: Float64, b_sum: Float64, b_max: Float64) -> Int32
+    if b_sum > a_sum then
+        return 1i32
+    end
+    if b_sum < a_sum then
+        return -1i32
+    end
+    if b_max > a_max then
+        return 1i32
+    end
+    if b_max < a_max then
+        return -1i32
+    end
+    0i32
+end
+
+export pure fn telemetry_poll_button_label(fetching: Bool) -> Utf8<0, 16>
+    if fetching then "Refreshing…" else "Refresh" end
+end

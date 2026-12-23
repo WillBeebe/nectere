@@ -2,26 +2,18 @@ package swarm
 
 import (
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 const (
-	// EnvPlanLintMinWidth configures the minimum acceptable non-terminal DAG layer width.
-	// Values <= 1 disable the narrow non-terminal layer width warning while keeping
-	// cut-vertex bottleneck checks active. Default is DefaultPlanLintMinWidth (2).
-	EnvPlanLintMinWidth = "NECTERE_PLAN_LINT_MIN_WIDTH"
-
-	// DefaultPlanLintMinWidth is the default minimum non-terminal DAG layer width.
-	DefaultPlanLintMinWidth = 2
-
-	// DefaultPlanLintCutVertexMinDownstream is the minimum number of transitive
-	// downstream tasks funneling through a single non-terminal bottleneck node to
-	// trigger a cut-vertex split advisory.
+	EnvPlanLintMinWidth                  = "NECTERE_PLAN_LINT_MIN_WIDTH"
+	DefaultPlanLintMinWidth              = 2
 	DefaultPlanLintCutVertexMinDownstream = 3
 )
 
@@ -54,6 +46,28 @@ type DAGWidthLintResult struct {
 	HasCycle          bool
 }
 
+func swarmClampUTF8(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "!")
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func swarmFiniteFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
 // PlanLintMinWidth resolves the configured non-terminal DAG minimum layer width.
 func PlanLintMinWidth() int {
 	raw := strings.TrimSpace(os.Getenv(EnvPlanLintMinWidth))
@@ -67,41 +81,43 @@ func PlanLintMinWidth() int {
 	return v
 }
 
-// AnalyzeDAGWidthAndBottlenecks deterministically inspects the post-batch task DAG for
-// non-terminal layers narrower than PlanLintMinWidth() and cut-vertex / narrow-waist
-// bottlenecks where >= 3 downstream tasks funnel through a single task.
+// AnalyzeDAGWidthAndBottlenecks deterministically inspects the post-batch task DAG.
 func AnalyzeDAGWidthAndBottlenecks(bctx jevBatchContext, tasks []jevTaskCreateItem) DAGWidthLintResult {
 	return AnalyzeDAGWidthAndBottlenecksWithCompute(bctx, tasks, DAGComputeBudget{})
 }
 
-// AnalyzeDAGWidthAndBottlenecksWithCompute extends AnalyzeDAGWidthAndBottlenecks with
-// live compute-budget awareness, emitting greedy parallel decomposition advisories
-// whenever the DAG's maximum parallel width is below half of available compute.
+// AnalyzeDAGWidthAndBottlenecksWithCompute evaluates DAG layering, downstream funneling,
+// articulation points, and narrow-layer advisories via Fari 5 CSR primitives.
 func AnalyzeDAGWidthAndBottlenecksWithCompute(bctx jevBatchContext, tasks []jevTaskCreateItem, budget DAGComputeBudget) DAGWidthLintResult {
 	minWidth := PlanLintMinWidth()
-	res := DAGWidthLintResult{
-		MinWidth:          minWidth,
-		AvailableCompute:  budget.TotalAvailable,
-		TargetParallelism: budget.TargetParallelism,
-	}
-
+	res := DAGWidthLintResult{MinWidth: minWidth, AvailableCompute: budget.TotalAvailable, TargetParallelism: budget.TargetParallelism}
 	metaByName := make(map[string]jevTaskCreateItem, len(tasks))
-	existByName := make(map[string]jevPlanTaskScope, len(bctx.existingActive))
-	nodeSet := make(map[string]struct{}, len(tasks)+len(bctx.existingActive)+len(bctx.allDeps))
-
+	taskInfoByName := make(map[string]F5PlanTaskIn, len(tasks)+len(bctx.existingActive))
+	nodeSet := make(map[string]struct{}, len(tasks)+len(bctx.existingActive))
 	for _, t := range tasks {
 		if t.name == "" {
 			continue
 		}
 		metaByName[t.name] = t
 		nodeSet[t.name] = struct{}{}
+		tierLow := strings.ToLower(strings.TrimSpace(nonEmpty(t.explicitCostTier, t.suggestedCostTier)))
+		taskInfoByName[t.name] = F5PlanTaskIn{
+			IsMeta:          true,
+			ReadOnly:        t.readOnly,
+			HeavyCompute:    t.heavyCompute,
+			TierLow:         swarmClampUTF8(tierLow, 32),
+			OwnedPathsCount: int64(len(t.ownedPaths)),
+			MetaTextLow:     swarmClampUTF8(strings.ToLower(t.purpose+" "+t.acceptance), 512),
+		}
 	}
 	for _, ex := range bctx.existingActive {
 		if ex.name == "" {
 			continue
 		}
-		existByName[ex.name] = ex
 		nodeSet[ex.name] = struct{}{}
+		if _, dup := taskInfoByName[ex.name]; !dup {
+			taskInfoByName[ex.name] = F5PlanTaskIn{IsExisting: true, ExistingOwnedPaths: int64(len(ex.ownedPaths))}
+		}
 	}
 	for dst, srcs := range bctx.allDeps {
 		if dst == "" {
@@ -117,169 +133,143 @@ func AnalyzeDAGWidthAndBottlenecksWithCompute(bctx jevBatchContext, tasks []jevT
 	if len(nodeSet) == 0 {
 		return res
 	}
-
-	nodes := make([]string, 0, len(nodeSet))
+	names := make([]string, 0, len(nodeSet))
 	for n := range nodeSet {
-		nodes = append(nodes, n)
+		names = append(names, n)
 	}
-	sort.Strings(nodes)
-
-	depsOf := make(map[string][]string, len(nodes))
-	dependentsOf := make(map[string][]string, len(nodes))
-	inDeg := make(map[string]int, len(nodes))
-
-	for _, dst := range nodes {
-		rawDeps := bctx.allDeps[dst]
-		if len(rawDeps) == 0 {
+	slices.Sort(names)
+	numNodes := len(names)
+	idxByName := make(map[string]int, numNodes)
+	for i, n := range names {
+		idxByName[n] = i
+	}
+	adj := make([][]int, numNodes)
+	undir := make([][]int, numNodes)
+	inDeg := make([]int64, numNodes)
+	edgeCount := 0
+	for dst, srcs := range bctx.allDeps {
+		v, okV := idxByName[dst]
+		if !okV {
 			continue
 		}
-		seen := make(map[string]struct{}, len(rawDeps))
-		var uniq []string
-		for _, src := range rawDeps {
-			if src == "" || src == dst {
+		seen := make(map[int]struct{}, len(srcs))
+		for _, src := range srcs {
+			u, okU := idxByName[src]
+			if !okU || u == v {
 				continue
 			}
-			if _, ok := seen[src]; ok {
+			if _, dup := seen[u]; dup {
 				continue
 			}
-			seen[src] = struct{}{}
-			uniq = append(uniq, src)
-		}
-		sort.Strings(uniq)
-		depsOf[dst] = uniq
-		inDeg[dst] = len(uniq)
-		for _, src := range uniq {
-			dependentsOf[src] = append(dependentsOf[src], dst)
+			seen[u] = struct{}{}
+			adj[u] = append(adj[u], v)
+			inDeg[v]++
+			edgeCount++
 		}
 	}
-	for _, src := range nodes {
-		if len(dependentsOf[src]) > 1 {
-			sort.Strings(dependentsOf[src])
+	for u := range adj {
+		slices.Sort(adj[u])
+		for _, v := range adj[u] {
+			if !slices.Contains(undir[u], v) {
+				undir[u] = append(undir[u], v)
+			}
+			if !slices.Contains(undir[v], u) {
+				undir[v] = append(undir[v], u)
+			}
 		}
 	}
 
-	// Deterministic longest-path Kahn topological layering.
-	layer := make(map[string]int, len(nodes))
-	var ready []string
-	for _, n := range nodes {
-		if inDeg[n] == 0 {
-			ready = append(ready, n)
-		}
-	}
-	visited := 0
-	for len(ready) > 0 {
-		sort.Strings(ready)
-		cur := ready[0]
-		ready = ready[1:]
-		visited++
-		curLayer := layer[cur]
-		for _, nxt := range dependentsOf[cur] {
-			if curLayer+1 > layer[nxt] {
-				layer[nxt] = curLayer + 1
+	var nodeLayers, layerWidths []int
+	var layerNonTerm []bool
+	var outStart, outDst, undirStart, undirDst []int64
+	useFari := numNodes <= 256 && edgeCount <= 1024
+	if useFari {
+		outStart, outDst = buildInt64CSR(adj)
+		undirStart, undirDst = buildInt64CSR(undir)
+		if lout, err := TryAppPlanLintLayers(int64(numNodes), outStart, outDst, inDeg, int64(budget.TargetParallelism)); err == nil {
+			res.HasCycle = lout.HasCycle
+			res.MaxLayerWidth = int(lout.MaxLayerWidth)
+			res.ParallelDeficit = int(lout.ParallelDeficit)
+			if res.HasCycle || len(lout.LayerWidths) == 0 {
+				return res
 			}
-			inDeg[nxt]--
-			if inDeg[nxt] == 0 {
-				ready = append(ready, nxt)
-			}
+			nodeLayers = i64sToInts(lout.NodeLayers)
+			layerWidths = i64sToInts(lout.LayerWidths)
+			layerNonTerm = lout.LayerNonTerminal
+		} else {
+			useFari = false
 		}
 	}
-	if visited < len(nodes) {
-		res.HasCycle = true
-		return res
-	}
-
-	maxLayer := 0
-	for _, n := range nodes {
-		if layer[n] > maxLayer {
-			maxLayer = layer[n]
+	if !useFari {
+		nodeLayers, layerWidths, layerNonTerm, res.HasCycle = computePlanLayersFallback(numNodes, adj, inDeg)
+		if res.HasCycle || len(layerWidths) == 0 {
+			return res
 		}
-	}
-	layerNodes := make([][]string, maxLayer+1)
-	layerWidths := make([]int, maxLayer+1)
-	maxLayerWidth := 0
-	for _, n := range nodes {
-		l := layer[n]
-		layerNodes[l] = append(layerNodes[l], n)
-		layerWidths[l]++
-		if layerWidths[l] > maxLayerWidth {
-			maxLayerWidth = layerWidths[l]
+		for _, w := range layerWidths {
+			res.MaxLayerWidth = max(res.MaxLayerWidth, w)
 		}
+		res.ParallelDeficit = max(0, budget.TargetParallelism-res.MaxLayerWidth)
 	}
 	res.LayerWidths = layerWidths
-	res.MaxLayerWidth = maxLayerWidth
-	if budget.TargetParallelism > maxLayerWidth {
-		res.ParallelDeficit = budget.TargetParallelism - maxLayerWidth
-	}
 
-	// Transitive downstream sets for deterministic funnel counts.
-	transDown := computeTransitiveDownstreamSets(nodes, dependentsOf)
-	articulation := computeUndirectedArticulationPoints(nodes, depsOf, dependentsOf)
-
-	// Detect cut-vertex / narrow-waist bottlenecks where >= 3 downstream tasks funnel through 1 task.
 	bottleneckSet := make(map[string]bool)
 	var splitAdvisories []string
-	for _, n := range nodes {
-		if len(dependentsOf[n]) == 0 {
-			continue // Terminal nodes never bottleneck downstream execution.
-		}
-		downCount := len(transDown[n])
-		if downCount < DefaultPlanLintCutVertexMinDownstream {
+	for u, taskName := range names {
+		if len(adj[u]) == 0 {
 			continue
 		}
-		meta, hasMeta := metaByName[n]
-		ex, hasExist := existByName[n]
-		isHeavy := isHeavyDAGTask(meta, hasMeta, ex, hasExist)
-		isArt := articulation[n]
-		isSingleNodeLayer := layerWidths[layer[n]] == 1
-		// Skip single-child linear chain prefixes (already caught by narrow non-terminal layers)
-		// unless they are genuine undirected articulation points separating components.
-		if !isArt && !(len(dependentsOf[n]) >= 2 && (isSingleNodeLayer || isHeavy)) {
+		ti := taskInfoByName[taskName]
+		lv := nodeLayers[u]
+		var ev F5PlanNodeEvalOut
+		if useFari {
+			if out, err := TryAppPlanLintEvalNode(int64(numNodes), int64(u), int64(layerWidths[lv]), int64(len(adj[u])), ti, outStart, outDst, undirStart, undirDst); err == nil {
+				ev = out
+			} else {
+				ev = evalPlanNodeFallback(numNodes, u, layerWidths[lv], len(adj[u]), ti, adj, undir)
+			}
+		} else {
+			ev = evalPlanNodeFallback(numNodes, u, layerWidths[lv], len(adj[u]), ti, adj, undir)
+		}
+		if !ev.IsBottleneck {
 			continue
 		}
-		// Avoid false alarms on pure read-only roots that aren't true cut-vertices or single-width gates.
-		if hasMeta && meta.readOnly && !isArt && !isSingleNodeLayer {
-			continue
+		dirDeps := make([]string, len(adj[u]))
+		for j, v := range adj[u] {
+			dirDeps[j] = names[v]
 		}
-
-		advisory := buildBottleneckSplitAdvisory(n, meta, hasMeta, downCount, dependentsOf[n])
+		meta, hasMeta := metaByName[taskName]
+		advisory := buildBottleneckSplitAdvisory(taskName, meta, hasMeta, int(ev.DownstreamCount), dirDeps)
 		res.Bottlenecks = append(res.Bottlenecks, DAGBottleneck{
-			TaskName:         n,
+			TaskName:         taskName,
 			SplitAdvisory:    advisory,
-			DirectDependents: slices.Clone(dependentsOf[n]),
-			Layer:            layer[n],
-			DownstreamCount:  downCount,
-			IsArticulation:   isArt,
-			IsHeavy:          isHeavy,
+			DirectDependents: dirDeps,
+			Layer:            lv,
+			DownstreamCount:  int(ev.DownstreamCount),
+			IsArticulation:   ev.IsArticulation,
+			IsHeavy:          ev.IsHeavy,
 		})
-		bottleneckSet[n] = true
+		bottleneckSet[taskName] = true
 		splitAdvisories = append(splitAdvisories, advisory)
 		res.Warnings = append(res.Warnings, advisory)
 	}
 
-	// Detect non-terminal layers with width < minWidth.
+	layerNodes := make([][]string, len(layerWidths))
+	for i, lv := range nodeLayers {
+		layerNodes[lv] = append(layerNodes[lv], names[i])
+	}
 	var nonTermSummaries []string
-	for l := 0; l <= maxLayer; l++ {
-		hasNonTerminal := false
-		for _, n := range layerNodes[l] {
-			if len(dependentsOf[n]) > 0 {
-				hasNonTerminal = true
-				break
-			}
-		}
-		if !hasNonTerminal {
+	for li, w := range layerWidths {
+		if !layerNonTerm[li] {
 			continue
 		}
-		res.NonTerminalLayers = append(res.NonTerminalLayers, l)
-		nonTermSummaries = append(nonTermSummaries, fmt.Sprintf("L%d=%d", l, layerWidths[l]))
-		if minWidth > 1 && layerWidths[l] < minWidth {
-			res.NarrowLayers = append(res.NarrowLayers, l)
-			names := strings.Join(layerNodes[l], ",")
-			// Avoid redundant duplicate warning if layer's sole task already emitted a bottleneck split advisory,
-			// while still recording narrow-layer signal explicitly in Warnings and WidthSummary.
-			advisory := buildNarrowLayerAdvisory(l, layerWidths[l], minWidth, layerNodes[l], metaByName, bottleneckSet)
+		res.NonTerminalLayers = append(res.NonTerminalLayers, li)
+		nonTermSummaries = append(nonTermSummaries, fmt.Sprintf("L%d=%d", li, w))
+		if minWidth > 1 && w < minWidth {
+			res.NarrowLayers = append(res.NarrowLayers, li)
+			advisory := buildNarrowLayerAdvisory(li, w, minWidth, layerNodes[li], metaByName, bottleneckSet)
 			res.Warnings = append(res.Warnings, fmt.Sprintf(
 				"non-terminal DAG layer %d (%s) width %d < min_width=%d; %s",
-				l, names, layerWidths[l], minWidth, advisory,
+				li, strings.Join(layerNodes[li], ","), w, minWidth, advisory,
 			))
 			splitAdvisories = append(splitAdvisories, advisory)
 		}
@@ -291,15 +281,12 @@ func AnalyzeDAGWidthAndBottlenecksWithCompute(bctx jevBatchContext, tasks []jevT
 			res.TargetParallelism, res.AvailableCompute, res.MaxLayerWidth, res.ParallelDeficit,
 		))
 	}
-
 	if len(nonTermSummaries) > 0 || len(res.Bottlenecks) > 0 || res.TargetParallelism > 0 {
-		var parts []string
-		parts = append(parts, fmt.Sprintf("min_width=%d", minWidth))
+		parts := []string{fmt.Sprintf("min_width=%d", minWidth)}
 		if res.TargetParallelism > 0 {
 			parts = append(parts, fmt.Sprintf("target_parallelism=%d/%d", res.TargetParallelism, res.AvailableCompute))
 		}
-		parts = append(parts, fmt.Sprintf("max_width=%d", res.MaxLayerWidth))
-		parts = append(parts, fmt.Sprintf("layers=%s", formatIntWidths(layerWidths)))
+		parts = append(parts, fmt.Sprintf("max_width=%d", res.MaxLayerWidth), fmt.Sprintf("layers=%s", formatIntWidths(res.LayerWidths)))
 		if len(nonTermSummaries) > 0 {
 			parts = append(parts, "non_terminal="+strings.Join(nonTermSummaries, ","))
 		}
@@ -318,120 +305,112 @@ func AnalyzeDAGWidthAndBottlenecksWithCompute(bctx jevBatchContext, tasks []jevT
 	return res
 }
 
-func computeTransitiveDownstreamSets(nodes []string, dependentsOf map[string][]string) map[string]map[string]struct{} {
-	memo := make(map[string]map[string]struct{}, len(nodes))
-	var visit func(string) map[string]struct{}
-	visit = func(u string) map[string]struct{} {
-		if got, ok := memo[u]; ok {
-			return got
+func buildInt64CSR(adj [][]int) (starts, dsts []int64) {
+	starts = make([]int64, len(adj)+1)
+	for i, row := range adj {
+		starts[i] = int64(len(dsts))
+		for _, v := range row {
+			dsts = append(dsts, int64(v))
 		}
-		set := make(map[string]struct{})
-		for _, nxt := range dependentsOf[u] {
-			set[nxt] = struct{}{}
-			for desc := range visit(nxt) {
-				set[desc] = struct{}{}
-			}
-		}
-		memo[u] = set
-		return set
 	}
-	for _, n := range nodes {
-		visit(n)
-	}
-	return memo
+	starts[len(adj)] = int64(len(dsts))
+	return starts, dsts
 }
 
-func computeUndirectedArticulationPoints(nodes []string, depsOf, dependentsOf map[string][]string) map[string]bool {
-	adj := make(map[string][]string, len(nodes))
-	for _, u := range nodes {
-		seen := make(map[string]struct{})
-		for _, p := range depsOf[u] {
-			if p != u {
-				seen[p] = struct{}{}
-			}
-		}
-		for _, c := range dependentsOf[u] {
-			if c != u {
-				seen[c] = struct{}{}
-			}
-		}
-		if len(seen) > 0 {
-			nb := make([]string, 0, len(seen))
-			for v := range seen {
-				nb = append(nb, v)
-			}
-			sort.Strings(nb)
-			adj[u] = nb
+func i64sToInts(xs []int64) []int {
+	out := make([]int, len(xs))
+	for i, x := range xs {
+		out[i] = int(x)
+	}
+	return out
+}
+
+func computePlanLayersFallback(n int, adj [][]int, inDeg []int64) ([]int, []int, []bool, bool) {
+	rem := slices.Clone(inDeg)
+	layers := make([]int, n)
+	q := make([]int, 0, n)
+	for i := 0; i < n; i++ {
+		if rem[i] == 0 {
+			q = append(q, i)
 		}
 	}
-
-	disc := make(map[string]int, len(nodes))
-	low := make(map[string]int, len(nodes))
-	art := make(map[string]bool)
-	timer := 0
-
-	var dfs func(u, parent string)
-	dfs = func(u, parent string) {
-		timer++
-		disc[u] = timer
-		low[u] = timer
-		childCount := 0
+	for h := 0; h < len(q); h++ {
+		u := q[h]
 		for _, v := range adj[u] {
-			if v == parent {
-				continue
-			}
-			if disc[v] == 0 {
-				childCount++
-				dfs(v, u)
-				if low[v] < low[u] {
-					low[u] = low[v]
-				}
-				if parent != "" && low[v] >= disc[u] {
-					art[u] = true
-				}
-			} else if disc[v] < low[u] {
-				low[u] = disc[v]
+			layers[v] = max(layers[v], layers[u]+1)
+			rem[v]--
+			if rem[v] == 0 {
+				q = append(q, v)
 			}
 		}
-		if parent == "" && childCount > 1 {
-			art[u] = true
+	}
+	if len(q) < n {
+		return nil, nil, nil, true
+	}
+	maxL := 0
+	for _, lv := range layers {
+		maxL = max(maxL, lv)
+	}
+	lws, lnt := make([]int, maxL+1), make([]bool, maxL+1)
+	for i, lv := range layers {
+		lws[lv]++
+		if len(adj[i]) > 0 {
+			lnt[lv] = true
 		}
 	}
-
-	for _, u := range nodes {
-		if disc[u] == 0 && len(adj[u]) > 0 {
-			dfs(u, "")
-		}
-	}
-	return art
+	return layers, lws, lnt, false
 }
 
-func isHeavyDAGTask(meta jevTaskCreateItem, hasMeta bool, ex jevPlanTaskScope, hasExist bool) bool {
-	if hasMeta {
-		if meta.readOnly {
-			return false
-		}
-		tier := strings.ToLower(strings.TrimSpace(nonEmpty(meta.explicitCostTier, meta.suggestedCostTier)))
-		if meta.heavyCompute || tier == CostTierComplex || tier == CostTierCritical || len(meta.ownedPaths) >= 2 {
-			return true
-		}
-		text := strings.ToLower(meta.purpose + " " + meta.acceptance)
-		return strings.Contains(text, "schema") && (strings.Contains(text, "doc") || strings.Contains(text, "test")) ||
-			strings.Contains(text, "interface") && (strings.Contains(text, "doc") || strings.Contains(text, "test")) ||
-			strings.Contains(text, "contract") && strings.Contains(text, "test")
+func evalPlanNodeFallback(n, u, layerW, dirCnt int, ti F5PlanTaskIn, adj, undir [][]int) F5PlanNodeEvalOut {
+	vis := make([]bool, n)
+	q := make([]int, 0, len(adj[u]))
+	for _, v := range adj[u] {
+		vis[v] = true
+		q = append(q, v)
 	}
-	if hasExist {
-		return len(ex.ownedPaths) >= 2
+	for h := 0; h < len(q); h++ {
+		for _, v := range adj[q[h]] {
+			if !vis[v] {
+				vis[v] = true
+				q = append(q, v)
+			}
+		}
 	}
-	return false
+	if len(q) < 3 {
+		return F5PlanNodeEvalOut{DownstreamCount: int64(len(q))}
+	}
+	heavy := AppIsHeavyPlanTask(ti)
+	isArt := false
+	if len(undir[u]) >= 2 {
+		uvis := make([]bool, n)
+		uvis[u], uvis[undir[u][0]] = true, true
+		uq := []int{undir[u][0]}
+		for h := 0; h < len(uq); h++ {
+			for _, v := range undir[uq[h]] {
+				if !uvis[v] {
+					uvis[v] = true
+					uq = append(uq, v)
+				}
+			}
+		}
+		for _, nb := range undir[u] {
+			if !uvis[nb] {
+				isArt = true
+				break
+			}
+		}
+	}
+	singleLayer := layerW == 1
+	skipChain := !isArt && !(dirCnt >= 2 && (singleLayer || heavy))
+	skipRO := ti.IsMeta && ti.ReadOnly && !isArt && !singleLayer
+	return F5PlanNodeEvalOut{IsBottleneck: !(skipChain || skipRO), DownstreamCount: int64(len(q)), IsArticulation: isArt, IsHeavy: heavy}
 }
 
 func buildBottleneckSplitAdvisory(taskName string, meta jevTaskCreateItem, hasMeta bool, downCount int, direct []string) string {
 	partA, partB := taskName+"a", taskName+"b"
 	scopeHint := ""
 	if hasMeta && len(meta.ownedPaths) >= 2 {
-		pkgCount := countDistinctPathDirs(meta.ownedPaths)
-		if pkgCount >= 2 {
+		if pkgCount := countDistinctPathDirs(meta.ownedPaths); pkgCount >= 2 {
 			scopeHint = fmt.Sprintf(" across %d paths/%d pkgs", len(meta.ownedPaths), pkgCount)
 		} else {
 			scopeHint = fmt.Sprintf(" across %d paths", len(meta.ownedPaths))

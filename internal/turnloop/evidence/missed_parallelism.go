@@ -46,33 +46,13 @@ type RunnableCandidate struct {
 	DependencyBlock bool                    `json:"dependency_block,omitempty"`
 }
 
-// EffectiveBlocker returns the canonical ReasonCode preventing dispatch, or
-// empty string if the candidate is dispatch-eligible.
+// EffectiveBlocker returns the canonical ReasonCode preventing dispatch via Fari 5 AppEffectiveBlocker.
 func (c RunnableCandidate) EffectiveBlocker() contract.ReasonCode {
-	if c.BlockedReason != "" {
-		if c.BlockedReason.Valid() {
-			return c.BlockedReason
-		}
-		return contract.ReasonWaitingCapacity
-	}
-	switch {
-	case c.DependencyBlock:
-		return contract.ReasonWaitingDependency
-	case c.InputBlock:
-		return contract.ReasonWaitingInput
-	case c.WorkspaceBlock:
-		return contract.ReasonWorkspaceConflict
-	case c.PermissionBlock:
-		return contract.ReasonAuthorityExceeded
-	case c.QuotaBlock:
-		return contract.ReasonQuotaExhausted
-	case c.BudgetBlock:
-		return contract.ReasonBudgetExhausted
-	case c.CapabilityBlock:
-		return contract.ReasonImpossibleProfile
-	default:
-		return ""
-	}
+	r := AppEffectiveBlocker(
+		evClampStr(string(c.BlockedReason), 64), c.BlockedReason.Valid(),
+		c.DependencyBlock, c.InputBlock, c.WorkspaceBlock, c.PermissionBlock, c.QuotaBlock, c.BudgetBlock, c.CapabilityBlock,
+	)
+	return contract.ReasonCode(r)
 }
 
 // SwarmPoolState captures one swarm's instantaneous work frontier sharing the
@@ -415,281 +395,98 @@ func EvaluateJointFit(ev PoolStateEvent, exactPackingLimit int) (JointFitResult,
 	return res, nil
 }
 
+func jointVecToF5(v contract.ResourceVector) F5JointVec {
+	var acc []F5JointAccelReq
+	if len(v.Accelerators) > 0 {
+		acc = make([]F5JointAccelReq, len(v.Accelerators))
+		for i, a := range v.Accelerators {
+			acc[i] = F5JointAccelReq{Model: evClampStr(a.Model, 128), Count: a.Count, MinVramMib: a.MinVRAMMiB}
+		}
+	}
+	return F5JointVec{CpuMilli: v.CPUMilli, MemoryMib: v.MemoryMiB, Accelerators: acc}
+}
+
 func packJointly(candidates []packCandidate, swarmCap []int, poolFree contract.ResourceVector, exactLimit int) ([]bool, bool) {
-	n := len(candidates)
-	if n == 0 {
+	if len(candidates) == 0 {
 		return nil, false
 	}
-
-	// Fast path 1: check if taking up to swarmCap[s] per swarm all fit together.
-	allMask := make([]bool, n)
-	takenPerSwarm := make([]int, len(swarmCap))
-	var sumVec contract.ResourceVector
-	sumOverflow := false
-	cappedTotal := 0
-	for i, c := range candidates {
-		if takenPerSwarm[c.swarmIdx] >= swarmCap[c.swarmIdx] {
-			continue
-		}
-		takenPerSwarm[c.swarmIdx]++
-		allMask[i] = true
-		cappedTotal++
-		if !sumOverflow {
-			next, err := sumVec.Add(c.vector)
-			if err != nil {
-				sumOverflow = true
-			} else {
-				sumVec = next
-			}
+	fitsFari := len(candidates) <= 256 && len(swarmCap) <= 64 && len(poolFree.Accelerators) <= 32
+	for _, c := range candidates {
+		if len(c.vector.Accelerators) > 32 {
+			fitsFari = false
+			break
 		}
 	}
-	if !sumOverflow {
-		if fits, _ := sumVec.FitsIn(poolFree); fits {
-			return allMask, false
-		}
-	}
-
-	// Fast path 2: uniform resource vectors -> exact count in O(N).
-	if allUniformVectors(candidates) {
-		uniformMask := make([]bool, n)
-		counts := make([]int, len(swarmCap))
-		var used contract.ResourceVector
+	if fitsFari {
+		fCands := make([]F5JointCandIn, len(candidates))
 		for i, c := range candidates {
-			if counts[c.swarmIdx] >= swarmCap[c.swarmIdx] {
-				continue
-			}
-			next, err := used.Add(c.vector)
-			if err != nil {
-				break
-			}
-			if fits, _ := next.FitsIn(poolFree); !fits {
-				break
-			}
-			used = next
-			counts[c.swarmIdx]++
-			uniformMask[i] = true
+			fCands[i] = F5JointCandIn{SwarmIdx: int64(c.swarmIdx), Vector: jointVecToF5(c.vector)}
 		}
-		return uniformMask, false
+		caps := make([]int64, len(swarmCap))
+		for i, sc := range swarmCap {
+			caps[i] = int64(sc)
+		}
+		if res, err := TryAppPackJointly(fCands, caps, jointVecToF5(poolFree), int64(exactLimit)); err == nil {
+			return res.ChosenMask, res.IsLowerBound
+		}
 	}
-
-	// Exact branch-and-bound for bounded heterogeneous sets.
-	if n <= exactLimit {
-		return exactBranchAndBoundPack(candidates, swarmCap, poolFree), false
-	}
-
-	// Deterministic bounded greedy packing for larger heterogeneous sets.
-	greedyMask := make([]bool, n)
-	counts := make([]int, len(swarmCap))
-	var used contract.ResourceVector
-	packed := 0
+	mask := make([]bool, len(candidates))
+	usedPerSwarm := make([]int, len(swarmCap))
+	var acc contract.ResourceVector
 	for i, c := range candidates {
-		if counts[c.swarmIdx] >= swarmCap[c.swarmIdx] {
+		if c.swarmIdx >= 0 && c.swarmIdx < len(swarmCap) && swarmCap[c.swarmIdx] >= 0 && usedPerSwarm[c.swarmIdx] >= swarmCap[c.swarmIdx] {
 			continue
 		}
-		next, err := used.Add(c.vector)
+		next, err := acc.Add(c.vector)
 		if err != nil {
 			continue
 		}
-		if fits, _ := next.FitsIn(poolFree); !fits {
-			continue
-		}
-		used = next
-		counts[c.swarmIdx]++
-		greedyMask[i] = true
-		packed++
-	}
-
-	// Compute a fast valid upper bound; only mark exact if greedy achieves it.
-	upperBound := computePackingUpperBound(candidates, cappedTotal, poolFree)
-	isLowerBound := packed < upperBound
-	return greedyMask, isLowerBound
-}
-
-func exactBranchAndBoundPack(candidates []packCandidate, swarmCap []int, poolFree contract.ResourceVector) []bool {
-	n := len(candidates)
-	bestCount := 0
-	bestMask := make([]bool, n)
-	curMask := make([]bool, n)
-	usedPerSwarm := make([]int, len(swarmCap))
-
-	// Precompute suffix minimum CPU/Mem for sound admissible pruning.
-	suffixMinCPU := make([]int64, n+1)
-	suffixMinMem := make([]int64, n+1)
-	suffixMinCPU[n] = math.MaxInt64
-	suffixMinMem[n] = math.MaxInt64
-	for i := n - 1; i >= 0; i-- {
-		suffixMinCPU[i] = min(suffixMinCPU[i+1], candidates[i].vector.CPUMilli)
-		suffixMinMem[i] = min(suffixMinMem[i+1], candidates[i].vector.MemoryMiB)
-	}
-
-	var dfs func(idx int, count int, used contract.ResourceVector)
-	dfs = func(idx int, count int, used contract.ResourceVector) {
-		if count > bestCount {
-			bestCount = count
-			copy(bestMask, curMask)
-		}
-		if idx == n {
-			return
-		}
-		rem := n - idx
-		if count+rem <= bestCount {
-			return
-		}
-		// Admissible CPU/memory upper bound from remaining suffix.
-		if suffixMinCPU[idx] > 0 {
-			remCPU := poolFree.CPUMilli - used.CPUMilli
-			if remCPU < 0 {
-				return
-			}
-			maxMoreCPU := int(remCPU / suffixMinCPU[idx])
-			if count+maxMoreCPU <= bestCount {
-				return
+		if ok, _ := next.FitsIn(poolFree); ok {
+			acc = next
+			mask[i] = true
+			if c.swarmIdx >= 0 && c.swarmIdx < len(usedPerSwarm) {
+				usedPerSwarm[c.swarmIdx]++
 			}
 		}
-		if suffixMinMem[idx] > 0 {
-			remMem := poolFree.MemoryMiB - used.MemoryMiB
-			if remMem < 0 {
-				return
-			}
-			maxMoreMem := int(remMem / suffixMinMem[idx])
-			if count+maxMoreMem <= bestCount {
-				return
-			}
-		}
-
-		c := candidates[idx]
-		// Branch 1: include candidate[idx] if swarm cap and pool fit allow.
-		if usedPerSwarm[c.swarmIdx] < swarmCap[c.swarmIdx] {
-			if next, err := used.Add(c.vector); err == nil {
-				if fits, _ := next.FitsIn(poolFree); fits {
-					usedPerSwarm[c.swarmIdx]++
-					curMask[idx] = true
-					dfs(idx+1, count+1, next)
-					curMask[idx] = false
-					usedPerSwarm[c.swarmIdx]--
-				}
-			}
-		}
-		// Branch 2: skip candidate[idx].
-		dfs(idx+1, count, used)
 	}
-
-	dfs(0, 0, contract.ResourceVector{})
-	return bestMask
-}
-
-func computePackingUpperBound(candidates []packCandidate, cappedTotal int, poolFree contract.ResourceVector) int {
-	ub := cappedTotal
-	minCPU := int64(math.MaxInt64)
-	minMem := int64(math.MaxInt64)
-	for _, c := range candidates {
-		if c.vector.CPUMilli > 0 && c.vector.CPUMilli < minCPU {
-			minCPU = c.vector.CPUMilli
-		}
-		if c.vector.MemoryMiB > 0 && c.vector.MemoryMiB < minMem {
-			minMem = c.vector.MemoryMiB
-		}
-	}
-	if minCPU != math.MaxInt64 && minCPU > 0 {
-		if cpuUB := int(poolFree.CPUMilli / minCPU); cpuUB < ub {
-			ub = cpuUB
-		}
-	}
-	if minMem != math.MaxInt64 && minMem > 0 {
-		if memUB := int(poolFree.MemoryMiB / minMem); memUB < ub {
-			ub = memUB
-		}
-	}
-	if ub < 0 {
-		return 0
-	}
-	return ub
-}
-
-func allUniformVectors(candidates []packCandidate) bool {
-	if len(candidates) <= 1 {
-		return true
-	}
-	first := candidates[0].vector
-	for i := 1; i < len(candidates); i++ {
-		if !vectorsEqual(first, candidates[i].vector) {
-			return false
-		}
-	}
-	return true
-}
-
-func vectorsEqual(a, b contract.ResourceVector) bool {
-	if a.CPUMilli != b.CPUMilli || a.MemoryMiB != b.MemoryMiB || len(a.Accelerators) != len(b.Accelerators) {
-		return false
-	}
-	if len(a.Accelerators) == 0 {
-		return true
-	}
-	// Normalize via Add(zero) or direct comparison since Validate already checked shape.
-	na, errA := a.Add(contract.ResourceVector{})
-	nb, errB := b.Add(contract.ResourceVector{})
-	if errA != nil || errB != nil {
-		return false
-	}
-	return slices.Equal(na.Accelerators, nb.Accelerators)
+	return mask, true
 }
 
 func normalizedResourceWeight(v, avail contract.ResourceVector) float64 {
+	if len(v.Accelerators) <= 32 && len(avail.Accelerators) <= 32 {
+		if w, err := TryAppNormalizedResourceWeight(jointVecToF5(v), jointVecToF5(avail)); err == nil {
+			return w
+		}
+	}
 	var w float64
-	if avail.CPUMilli > 0 {
+	if avail.CPUMilli > 0 && v.CPUMilli > 0 {
 		w += float64(v.CPUMilli) / float64(avail.CPUMilli)
 	}
-	if avail.MemoryMiB > 0 {
+	if avail.MemoryMiB > 0 && v.MemoryMiB > 0 {
 		w += float64(v.MemoryMiB) / float64(avail.MemoryMiB)
 	}
-	if len(v.Accelerators) > 0 {
-		var reqAccel, availAccel int64
-		for _, a := range v.Accelerators {
-			reqAccel += a.Count
-		}
-		for _, a := range avail.Accelerators {
-			availAccel += a.Count
-		}
-		if availAccel > 0 {
-			w += float64(reqAccel) / float64(availAccel)
-		} else {
-			w += float64(reqAccel)
-		}
+	var va, aa int64
+	for _, a := range v.Accelerators {
+		va += a.Count
+	}
+	for _, a := range avail.Accelerators {
+		aa += a.Count
+	}
+	if aa > 0 && va > 0 {
+		w += float64(va) / float64(aa)
 	}
 	return w
 }
 
 func poolPauseReason(ev PoolStateEvent) contract.ReasonCode {
-	if ev.PoolCordoned {
-		if ev.CordonReason != "" && ev.CordonReason.Valid() {
-			return ev.CordonReason
-		}
-		return contract.ReasonPoolCordoned
-	}
-	if ev.Pressure.PauseStarts {
-		if ev.Pressure.MemoryPressureHigh {
-			return contract.ReasonWaitingMemory
-		}
-		if ev.Pressure.CPUPressureHigh {
-			return contract.ReasonWaitingCPU
-		}
-		return contract.ReasonWaitingCapacity
-	}
-	return ""
+	return contract.ReasonCode(AppPoolPauseReason(
+		ev.PoolCordoned, evClampStr(string(ev.CordonReason), 64), ev.CordonReason.Valid(),
+		ev.Pressure.PauseStarts, ev.Pressure.MemoryPressureHigh, ev.Pressure.CPUPressureHigh,
+	))
 }
 
 func limitingToReason(limiting string) contract.ReasonCode {
-	switch {
-	case limiting == "cpu_milli":
-		return contract.ReasonWaitingCPU
-	case limiting == "memory_mib":
-		return contract.ReasonWaitingMemory
-	case limiting == "accelerator" || strings.HasPrefix(limiting, "accelerator:"):
-		return contract.ReasonWaitingAccelerator
-	default:
-		return contract.ReasonWaitingCapacity
-	}
+	return contract.ReasonCode(AppLimitingToReason(evClampStr(limiting, 128)))
 }
 
 // SwarmMissedOpportunity summarizes bounded per-swarm-cohort missed-parallelism

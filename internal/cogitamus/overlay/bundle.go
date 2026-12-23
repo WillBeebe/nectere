@@ -12,11 +12,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 )
@@ -234,13 +235,14 @@ func WithForceBuiltin(force bool) VerifyOption {
 	}
 }
 
-var validSlugPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$`)
-
 // ValidIdentifierSlug checks that s is a clean slug identifier matching
 // T1's key-id policy (`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,95}$` with no `..`),
 // preventing filesystem paths or control characters from entering Status.
 func ValidIdentifierSlug(s string) bool {
-	return validSlugPattern.MatchString(s) && !strings.Contains(s, "..")
+	if len(s) > 128 || !utf8.ValidString(s) {
+		return false
+	}
+	return planf5.ValidIdentifierSlug(s)
 }
 
 // TrustAnchor field tracking: resolveTrustAnchor sets NowUnix using currentNowUnix().
@@ -375,28 +377,29 @@ func (b *Bundle) ValidateSchema() error {
 	if b == nil {
 		return fmt.Errorf("%w: nil bundle", ErrInvalidBundle)
 	}
-	if b.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: schema_version=%q want %q", ErrInvalidBundle, b.SchemaVersion, SchemaVersion)
-	}
-	if !ValidIdentifierSlug(b.BundleVersion) {
-		return fmt.Errorf("%w: invalid bundle_version slug", ErrInvalidBundle)
-	}
-	if b.KeyID != "" && !ValidIdentifierSlug(b.KeyID) {
-		return fmt.Errorf("%w: invalid key_id slug", ErrInvalidBundle)
-	}
-	switch b.Source {
-	case SourceSignedLocalOverlay:
-		if !ValidIdentifierSlug(b.KeyID) {
-			return fmt.Errorf("%w: signed overlay requires valid key_id slug", ErrInvalidBundle)
+	safe := func(s string, maxB int) string {
+		if len(s) > maxB || !utf8.ValidString(s) {
+			return "!"
 		}
-	case SourcePinnedLocalOverlay:
-	default:
+		return s
+	}
+	switch planf5.ValidateOverlayBundleSchema(
+		safe(b.SchemaVersion, 64), safe(b.BundleVersion, 128), safe(b.KeyID, 128),
+		safe(b.Source, 64), b.CreatedAtUnix, b.ExpiresAtUnix,
+	) {
+	case 1:
+		return fmt.Errorf("%w: schema_version=%q want %q", ErrInvalidBundle, b.SchemaVersion, SchemaVersion)
+	case 2:
+		return fmt.Errorf("%w: invalid bundle_version slug", ErrInvalidBundle)
+	case 3:
+		return fmt.Errorf("%w: invalid key_id slug", ErrInvalidBundle)
+	case 4:
+		return fmt.Errorf("%w: signed overlay requires valid key_id slug", ErrInvalidBundle)
+	case 5:
 		return fmt.Errorf("%w: unsupported external source %q", ErrInvalidBundle, b.Source)
-	}
-	if b.CreatedAtUnix <= 0 {
+	case 6:
 		return fmt.Errorf("%w: created_at_unix must be positive", ErrInvalidBundle)
-	}
-	if b.ExpiresAtUnix < 0 || (b.ExpiresAtUnix > 0 && b.ExpiresAtUnix < b.CreatedAtUnix) {
+	case 7:
 		return fmt.Errorf("%w: expires_at_unix=%d precedes created_at_unix=%d", ErrInvalidBundle, b.ExpiresAtUnix, b.CreatedAtUnix)
 	}
 	return nil
@@ -686,14 +689,8 @@ func containsDigest(pins []string, target string) bool {
 }
 
 func isLowerHex64(s string) bool {
-	if len(s) != 64 {
+	if len(s) != 64 || !utf8.ValidString(s) {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return planf5.IsLowerHex64(s)
 }

@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
-	"math"
 	"os"
 	"slices"
 	"strconv"
@@ -146,55 +145,68 @@ func NormalizeTaperMode(raw string) string {
 	return res.Value
 }
 
-func normalizeConfThreshold(v, def float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
-		return def
+// NormalizeDynamicModelPolicy canonicalizes mode, clamps bounds, and fills zero
+// defaults via Fari 5 AppNormalizeDynamicModelPolicy.
+func NormalizeDynamicModelPolicy(p DynamicModelPolicy) DynamicModelPolicy {
+	res := AppNormalizeDynamicModelPolicy(F5DynModelPolicy{
+		Mode:                        swarmClampUTF8(p.Mode, 32),
+		ExperimentId:                swarmClampUTF8(p.ExperimentID, 256),
+		MinConfThinking:             swarmFiniteFloat(p.MinConfThinking),
+		MinConfModel:                swarmFiniteFloat(p.MinConfModel),
+		MinConfEscalate:             swarmFiniteFloat(p.MinConfEscalate),
+		MinModelCallsBeforeTaper:    int64(p.MinModelCallsBeforeTaper),
+		MinStepsBeforeTaper:         int64(p.MinStepsBeforeTaper),
+		CheckIntervalCalls:          int64(p.CheckIntervalCalls),
+		CheckIntervalSteps:          int64(p.CheckIntervalSteps),
+		SwitchCooldownSec:           int64(p.SwitchCooldownSec),
+		MaxSwitchesPerGen:           int64(p.MaxSwitchesPerGen),
+		SyncDecisionTimeoutMs:       int64(p.SyncDecisionTimeoutMs),
+		TreatmentPct:                int64(p.TreatmentPct),
+		SafeStepGate:                p.SafeStepGate,
+		StartRoutingEnabled:         p.StartRoutingEnabled,
+		GraphPropagationEnabled:     p.GraphPropagationEnabled,
+		AllowLiteTail:               p.AllowLiteTail,
+		ParentMidTaskComlinkEnabled: p.ParentMidTaskComlinkEnabled,
+		CacheBreakEvenGate:          p.CacheBreakEvenGate,
+		SingleJumpOnCacheBust:       p.SingleJumpOnCacheBust,
+		CrossTierEscalation:         p.CrossTierEscalation,
+		EscalationAllRoles:          p.EscalationAllRoles,
+	}, swarmClampUTF8(NormalizeTaperMode(p.Mode), 32))
+	return DynamicModelPolicy{
+		Mode:                        res.Mode,
+		ExperimentID:                res.ExperimentId,
+		MinConfThinking:             res.MinConfThinking,
+		MinConfModel:                res.MinConfModel,
+		MinConfEscalate:             res.MinConfEscalate,
+		MinModelCallsBeforeTaper:    int(res.MinModelCallsBeforeTaper),
+		MinStepsBeforeTaper:         int(res.MinStepsBeforeTaper),
+		CheckIntervalCalls:          int(res.CheckIntervalCalls),
+		CheckIntervalSteps:          int(res.CheckIntervalSteps),
+		SwitchCooldownSec:           int(res.SwitchCooldownSec),
+		MaxSwitchesPerGen:           int(res.MaxSwitchesPerGen),
+		SyncDecisionTimeoutMs:       int(res.SyncDecisionTimeoutMs),
+		TreatmentPct:                int(res.TreatmentPct),
+		SafeStepGate:                res.SafeStepGate,
+		StartRoutingEnabled:         res.StartRoutingEnabled,
+		GraphPropagationEnabled:     res.GraphPropagationEnabled,
+		AllowLiteTail:               res.AllowLiteTail,
+		ParentMidTaskComlinkEnabled: res.ParentMidTaskComlinkEnabled,
+		CacheBreakEvenGate:          res.CacheBreakEvenGate,
+		SingleJumpOnCacheBust:       res.SingleJumpOnCacheBust,
+		CrossTierEscalation:         res.CrossTierEscalation,
+		EscalationAllRoles:          res.EscalationAllRoles,
 	}
-	if v > 1.0 {
-		return 1.0
-	}
-	return v
 }
 
+func clampIntRange(v, lo, hi int) int { return min(max(v, lo), hi) }
+func normalizeConfThreshold(v, def float64) float64 {
+	return AppNormConfThresh(swarmFiniteFloat(v), def)
+}
 func normalizePositiveInt(v, def int) int {
 	if v <= 0 {
 		return def
 	}
 	return v
-}
-
-func clampIntRange(v, lo, hi int) int {
-	if v < lo {
-		return lo
-	}
-	if v > hi {
-		return hi
-	}
-	return v
-}
-
-// NormalizeDynamicModelPolicy canonicalizes mode, clamps bounds, and fills zero
-// positive-default thresholds while preserving explicit 0/100 TreatmentPct and bools.
-func NormalizeDynamicModelPolicy(p DynamicModelPolicy) DynamicModelPolicy {
-	out := p
-	if m := NormalizeTaperMode(out.Mode); m != "" {
-		out.Mode = m
-	} else {
-		out.Mode = DefaultTaperMode
-	}
-	out.ExperimentID = strings.TrimSpace(out.ExperimentID)
-	out.MinConfThinking = normalizeConfThreshold(out.MinConfThinking, DefaultTaperMinConfThinking)
-	out.MinConfModel = normalizeConfThreshold(out.MinConfModel, DefaultTaperMinConfModel)
-	out.MinConfEscalate = normalizeConfThreshold(out.MinConfEscalate, DefaultTaperMinConfEscalate)
-	out.MinModelCallsBeforeTaper = normalizePositiveInt(out.MinModelCallsBeforeTaper, DefaultTaperMinModelCalls)
-	out.MinStepsBeforeTaper = normalizePositiveInt(out.MinStepsBeforeTaper, DefaultTaperMinSteps)
-	out.CheckIntervalCalls = normalizePositiveInt(out.CheckIntervalCalls, DefaultTaperCheckIntervalCalls)
-	out.CheckIntervalSteps = normalizePositiveInt(out.CheckIntervalSteps, DefaultTaperCheckIntervalSteps)
-	out.SwitchCooldownSec = normalizePositiveInt(out.SwitchCooldownSec, DefaultTaperSwitchCooldownSec)
-	out.MaxSwitchesPerGen = normalizePositiveInt(out.MaxSwitchesPerGen, DefaultTaperMaxSwitchesPerGen)
-	out.SyncDecisionTimeoutMs = normalizePositiveInt(out.SyncDecisionTimeoutMs, DefaultTaperSyncDecisionTimeoutMs)
-	out.TreatmentPct = clampIntRange(out.TreatmentPct, 0, 100)
-	return out
 }
 
 // NormalizeDynamicModelPolicyPtr normalizes a non-nil policy pointer (nil stays nil).
@@ -331,11 +343,8 @@ func AssignExperimentArmForExperiment(experimentID, unitKey string, treatmentPct
 		sum := sha256.Sum256([]byte(taperArmDomainPrefix + uk))
 		bucket = int(binary.BigEndian.Uint64(sum[:8]) % 100)
 	}
-	pct := clampIntRange(treatmentPct, 0, 100)
-	if bucket < pct {
-		return TaperArmTreatment, bucket
-	}
-	return TaperArmControl, bucket
+	res := AppAssignArmFromBucket(int64(bucket), int64(treatmentPct))
+	return res.F0, int(res.F1)
 }
 
 // AssignExperimentArm deterministically maps unitKey to a SHA-256 bucket in
@@ -387,15 +396,7 @@ type TaperRungDecision struct {
 }
 
 func isShortModelPlaceholderCode(s string) bool {
-	if len(s) < 2 || (s[0] != 'M' && s[0] != 'm') {
-		return false
-	}
-	for i := 1; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return false
-		}
-	}
-	return true
+	return AppIsShortPlaceholderCode(swarmClampUTF8(s, 64))
 }
 
 func isLiteTailModelIdentityWithProfile(prof *compiledProfile, label, enum, requested string) bool {
@@ -486,16 +487,7 @@ func resolveTaperModelIdentityWithProfile(prof *compiledProfile, label, enum, re
 func ClassifyModelExperimentCategory(label, enum, requested string, readOnly, allowLiteTail bool) string {
 	prof := currentCompiledProfile()
 	canonEnum, thinkingCP, isLite := resolveTaperModelIdentityWithProfile(prof, label, enum, requested)
-	if thinkingCP != "" {
-		return ModelExpCategoryThinkingEffort
-	}
-	if isInNextModelTier(prof, canonEnum) {
-		return ModelExpCategoryModelTier
-	}
-	if isLite && (readOnly || allowLiteTail) {
-		return ModelExpCategoryModelTier
-	}
-	return ""
+	return AppClassifyModelExpCategory(thinkingCP != "", isInNextModelTier(prof, canonEnum), isLite, readOnly, allowLiteTail)
 }
 
 func isForeignHostCatalogForTaper(req TaperRungRequest, models []lsclient.ModelInfo, effProfile string) bool {

@@ -1,0 +1,115 @@
+fari 5
+export application timeline_policy
+
+profile
+    name "nectere_playback_timeline"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record StepOutcome
+    emit_start: Bool
+    unknown_end: Bool
+    emit_finish: Bool
+    finish_kind: Utf8<0, 32>
+    finish_label: Utf8<0, 32>
+    mark_partial: Bool
+    skip_rest: Bool
+end
+
+export record PipelineBounds
+    start_ms: Float64
+    end_ms: Float64
+    partial: Bool
+end
+
+export pure fn is_active_run_status(status: Utf8<0, 32>) -> Bool
+    status == "running" || status == "pending" || status == "cancelling"
+end
+
+export pure fn status_label(status: Utf8<0, 32>) -> Utf8<0, 32>
+    match status
+        "running" -> "Started"
+        "completed" -> "Completed"
+        "failed" -> "Failed"
+        "cancelled" -> "Cancelled"
+        "skipped" -> "Skipped"
+        _ -> ""
+    end
+end
+
+export pure fn classify_step(active_run: Bool, is_current: Bool, status: Utf8<0, 32>, start_ms: Float64, end_ms: Float64) -> StepOutcome
+    let lbl: Utf8<0, 32> = status_label(status)
+    let running: Bool = active_run && is_current && status == "running"
+    let finished: Bool = end_ms > 0.0 && end_ms >= start_ms && status != "running" && lbl != ""
+    let emit_start: Bool = start_ms > 0.0
+    let unknown_end: Bool = emit_start && !finished && !running
+    if status == "pending" then
+        StepOutcome {
+            emit_start: emit_start,
+            unknown_end: unknown_end,
+            emit_finish: false,
+            finish_kind: "",
+            finish_label: "",
+            mark_partial: unknown_end,
+            skip_rest: true
+        }
+    else
+        let missing_start: Bool = !emit_start && (status == "running" || status == "completed")
+        let emit_finish: Bool = !running && finished
+        let unfinished: Bool = !running && !finished
+        StepOutcome {
+            emit_start: emit_start,
+            unknown_end: unknown_end,
+            emit_finish: emit_finish,
+            finish_kind: if emit_finish then status else "" end,
+            finish_label: if emit_finish then lbl else "" end,
+            mark_partial: unknown_end || missing_start || unfinished,
+            skip_rest: false
+        }
+    end
+end
+
+export pure fn compute_pipeline_bounds(active_run: Bool, first_ms: Float64, last_ms: Float64, created_ms: Float64, finished_ms: Float64, prior_partial: Bool) -> PipelineBounds
+    let min_fc: Float64 = if first_ms < created_ms then first_ms else created_ms end
+    let nz_fc: Float64 = if first_ms > 0.0 then first_ms else created_ms end
+    let start_ms: Float64 = if first_ms > 0.0 && created_ms > 0.0 then min_fc else nz_fc end
+    let max_sl: Float64 = if start_ms > last_ms then start_ms else last_ms end
+    let max_slf: Float64 = if max_sl > finished_ms then max_sl else finished_ms end
+    let end_ms: Float64 = if active_run then 0.0 else max_slf end
+    let bad_created: Bool = created_ms <= 0.0 || start_ms < created_ms
+    let bad_finished: Bool = !active_run && (finished_ms <= 0.0 || last_ms > finished_ms)
+    PipelineBounds {
+        start_ms: start_ms,
+        end_ms: end_ms,
+        partial: prior_partial || bad_created || bad_finished
+    }
+end
+
+export pure fn count_at(ats: Seq<Float64, 0, 8192>, at: Float64) -> Int32
+    let n: Int32 = seq_len(ats) as Int32
+    repeat max_iters 32 with lo: Int32 = 0i32, hi: Int32 = n
+        if lo >= hi then
+            break lo
+        end
+        let mid: Int32 = (lo + hi) / 2i32
+        let v: Float64 = unwrap_or(seq_get(ats, mid as UInt64), 0.0)
+        if v <= at then
+            continue(mid + 1i32, hi)
+        else
+            continue(lo, mid)
+        end
+    end
+end
+
+export pure fn should_emit_live_event(first: Bool, ev_at: Float64, baseline: Float64, seen: Bool) -> Bool
+    !first && ev_at >= baseline && !seen
+end
+
+export pure fn should_compact_feed(seen_size: Int32, event_count: Int32) -> Bool
+    seen_size > event_count + 4096i32
+end

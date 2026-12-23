@@ -11,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria/internal/starterf5"
 )
 
 //go:embed starter_bundle_v1.json
@@ -86,12 +88,10 @@ func AbstainReasonOf(err error) AbstainReason {
 // Label recognition alone never grants provenance trust; replacement bundles must
 // still pass independent digest pinning or Ed25519 signature verification.
 func IsRecognizedSourceLabel(src string) bool {
-	switch src {
-	case SourceEmbeddedPinned, SourceSignedLocal, SourceVerifiedArtifact:
-		return true
-	default:
+	if len(src) > 64 || !utf8.ValidString(src) {
 		return false
 	}
+	return starterf5.IsRecognizedSourceLabel(src)
 }
 
 // CanonicalPayloadBytes returns the deterministic canonical JSON encoding of b.StarterPayload.
@@ -401,16 +401,10 @@ func matchesAnyPinnedDigest(pins []string, candidates ...string) bool {
 }
 
 func isValidLowerHex(s string, wantLen int) bool {
-	if len(s) != wantLen {
+	if len(s) != wantLen || wantLen > 256 || !utf8.ValidString(s) {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return starterf5.IsValidLowerHex(s, int64(wantLen))
 }
 
 func decodeLowerHexSig(s string) ([]byte, bool) {
@@ -518,40 +512,28 @@ func (b *StarterBundle) ValidateSchema() error {
 }
 
 func validateStochasticRow(row []float64, spec SpecialistID, idx int) error {
-	var sum float64
-	for _, v := range row {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v >= 1 {
-			return fmt.Errorf("%w: %s row %d has out-of-range probability %v", ErrSchemaMismatch, spec, idx, v)
-		}
-		sum += v
-	}
-	if math.Abs(sum-1.0) > rowSumEps {
-		return fmt.Errorf("%w: %s row %d sum=%g differs from 1.0", ErrSchemaMismatch, spec, idx, sum)
+	chk := starterf5.ValidateStochasticRow(row)
+	switch chk.Code {
+	case 1:
+		return fmt.Errorf("%w: %s row %d has out-of-range probability %v", ErrSchemaMismatch, spec, idx, chk.BadVal)
+	case 2:
+		return fmt.Errorf("%w: %s row %d sum=%g differs from 1.0", ErrSchemaMismatch, spec, idx, chk.Sum)
 	}
 	return nil
 }
 
 // IsFresh reports whether the bundle satisfies timestamp bounds and maxAge at nowUnix.
 func (b *StarterBundle) IsFresh(nowUnix int64, maxAge time.Duration) bool {
-	if b == nil || b.CreatedAtUnix <= 0 || b.ExpiresAtUnix <= b.CreatedAtUnix {
+	if b == nil {
 		return false
 	}
 	if nowUnix <= 0 {
 		nowUnix = time.Now().Unix()
 	}
-	if nowUnix < b.CreatedAtUnix || nowUnix >= b.ExpiresAtUnix {
-		return false
-	}
 	if maxAge == 0 {
 		maxAge = DefaultMaxAge
 	}
-	if maxAge > 0 {
-		ageSec := nowUnix - b.CreatedAtUnix
-		if ageSec > int64(maxAge/time.Second) {
-			return false
-		}
-	}
-	return true
+	return starterf5.IsFreshUnix(b.CreatedAtUnix, b.ExpiresAtUnix, nowUnix, int64(maxAge/time.Second), maxAge > 0)
 }
 
 // Row returns a copy of the prior probability vector for the requested specialist and context index.

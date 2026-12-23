@@ -1,0 +1,21 @@
+generator rank_vals
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 6
+end
+
+property pricing_rank_normalized_1_to_4
+    forall r: Int64 from rank_vals
+    max_cases 32
+    shrink_max_steps 4
+    expect spec_verify_rank_bounds(r) == true
+end
+
+scenario routing_sanity
+    entry spec_verify_routing_sanity
+    seed 42
+    given r 4
+    at 0ms spec_verify_routing_sanity
+    expect sanity_ok spec_verify_routing_sanity(r) == true "routing sanity checks pass"
+end

@@ -1,0 +1,747 @@
+fari 5
+export application format_policy
+
+profile
+    name "nectere_format_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record BucketStyle
+    glyph_id: Utf8<0, 32>
+    tone_class: Utf8<0, 32>
+    pill_class: Utf8<0, 32>
+end
+
+export record PlasmaSpec
+    found: Bool
+    z: Int32
+    shells: Seq<Int32, 0, 8>
+    core: Utf8<0, 16>
+    celestial: Bool
+    cathedral: Bool
+    c0: Utf8<0, 16>
+    c1: Utf8<0, 16>
+    c2: Utf8<0, 16>
+end
+
+export record ModelBadgeEntry
+    found: Bool
+    key: Utf8<0, 16>
+    tone: Utf8<0, 16>
+    symbol: Utf8<0, 8>
+    atomic_num: Utf8<0, 16>
+end
+
+export record PlasmaDomVars
+    brightness: Float64
+    badge_bright: Float64
+    badge_sat: Float64
+    glow_active: Bool
+    glow_blur_x100: Int32
+    glow_mix_pct: Int32
+    mist_op: Float64
+    boost: Bool
+end
+
+export record BytesCompactParts
+    unit: Utf8<0, 4>
+    val_tenths: Int32
+    use_tenths: Bool
+end
+
+export record FedSummaryFlags
+    is_connecting: Bool
+    is_reconnecting: Bool
+    is_unavailable: Bool
+    has_auth_error: Bool
+    has_ineligible_online: Bool
+    has_offline_or_degraded: Bool
+    degraded: Bool
+    needs_cred_refresh: Bool
+end
+
+pure fn floor_i32(x: Float64) -> Int32
+    let t: Int32 = x as Int32
+    if (t as Float64) > x then t - 1i32 else t end
+end
+
+pure fn round_pos_i32(x: Float64) -> Int32
+    if x <= 0.0 then 0i32 else floor_i32(x + 0.5) end
+end
+
+export record DurationParts
+    kind: Utf8<0, 8>
+    major: Int32
+    minor: Int32
+end
+
+export record TokenFormatParts
+    formatted: Bool
+    major: Int32
+    minor: Int32
+    minor_digits: Int32
+    suffix: Utf8<0, 4>
+end
+
+export pure fn format_duration_parts(ms: Float64) -> DurationParts
+    let clamped: Float64 = if ms <= 0.0 then 0.0 else ms / 1000.0 end
+    let sec: Int32 = clamped as Int32
+    if sec < 60i32 then
+        return DurationParts { kind: "s", major: sec, minor: 0i32 }
+    end
+    let mins: Int32 = sec / 60i32
+    let rem_s: Int32 = sec % 60i32
+    if mins < 60i32 then
+        return DurationParts { kind: "m", major: mins, minor: rem_s }
+    end
+    let hrs: Int32 = mins / 60i32
+    let rem_m: Int32 = mins % 60i32
+    DurationParts { kind: "h", major: hrs, minor: rem_m }
+end
+
+export pure fn format_relative_age_bucket(sec: Int32) -> DurationParts
+    if sec < 3i32 then
+        return DurationParts { kind: "live", major: 0i32, minor: 0i32 }
+    end
+    if sec < 60i32 then
+        return DurationParts { kind: "s", major: sec, minor: 0i32 }
+    end
+    DurationParts { kind: "m", major: sec / 60i32, minor: 0i32 }
+end
+
+export pure fn is_ghost_task_status(lower: Utf8<0, 64>) -> Bool
+    lower == "skipped" || lower == "cancelled" || lower == "superseded" || lower == "bypassed"
+end
+
+export pure fn status_override(lower: Utf8<0, 64>) -> Utf8<0, 64>
+    match lower
+        "waiting_deps"  -> "Waiting"
+        "waiting_gate"  -> "Waiting on gate"
+        "waiting_hold"  -> "On hold"
+        "reported"      -> "In review"
+        "cancelling"    -> "Stopping"
+        "killed"        -> "Removed"
+        "skipped"       -> "Skipped"
+        "cancelled"     -> "Cancelled"
+        "superseded"    -> "Superseded"
+        "bypassed"      -> "Bypassed"
+        _               -> ""
+    end
+end
+
+export pure fn action_override(lower: Utf8<0, 64>) -> Utf8<0, 64>
+    match lower
+        "accord_proposed"     -> "Option proposed"
+        "accord_voted"        -> "Vote cast"
+        "accord_sealed_voted" -> "Sealed vote"
+        "accord_vetoed"       -> "Veto cast"
+        "accord_resolved"     -> "Accord decided"
+        "model_cascaded"      -> "Quota fallback"
+        "member_killed"       -> "Member removed"
+        "member_spawned"      -> "Member joined"
+        _                     -> ""
+    end
+end
+
+export pure fn is_actionable_attention_kind(lower: Utf8<0, 64>) -> Bool
+    lower != "question_answered" && (lower == "pending_permission" || str_contains(lower, "question"))
+end
+
+export pure fn classify_task_bucket(lower: Utf8<0, 64>, has_pending_attn: Bool, has_blocking_dissent: Bool) -> Utf8<0, 32>
+    let review_dissent: Bool = (lower == "reported" || lower == "reviewed") && has_blocking_dissent
+    if lower == "rejected" || lower == "breached" || review_dissent then
+        return "failed"
+    end
+    if has_pending_attn then
+        return "blocked"
+    end
+    match lower
+        "skipped"      -> "skipped"
+        "cancelled"    -> "cancelled"
+        "pruned"       -> "cancelled"
+        "superseded"   -> "superseded"
+        "bypassed"     -> "bypassed"
+        "blocked"      -> "blocked"
+        "incomplete"   -> "blocked"
+        "active"       -> "running"
+        "waiting_hold" -> "waiting_hold"
+        "reported"     -> "waiting"
+        "reviewed"     -> "waiting"
+        "waiting_gate" -> "waiting"
+        "accepted"     -> "ok"
+        _              -> "pending"
+    end
+end
+
+export pure fn classify_accord_bucket(lower: Utf8<0, 64>) -> Utf8<0, 16>
+    if lower == "decided" || lower == "resolved" then
+        "ok"
+    else
+        if lower == "deadlocked" || lower == "expired" || lower == "failed" then "failed" else "waiting" end
+    end
+end
+
+export pure fn bucket_style(b: Utf8<0, 64>, is_cluster: Bool, is_sealed: Bool, is_accord: Bool) -> BucketStyle
+    let base: BucketStyle = match b
+        "running"      -> BucketStyle { glyph_id: "g-running",    tone_class: "tone-info",       pill_class: "pill-info" }
+        "ok"           -> BucketStyle { glyph_id: "g-ok",         tone_class: "tone-ok",         pill_class: "pill-ok" }
+        "waiting"      -> BucketStyle { glyph_id: "g-waiting",    tone_class: "tone-info",       pill_class: "pill-info" }
+        "waiting_hold" -> BucketStyle { glyph_id: "g-hold",       tone_class: "tone-muted",      pill_class: "pill-hold" }
+        "hold"         -> BucketStyle { glyph_id: "g-hold",       tone_class: "tone-muted",      pill_class: "pill-hold" }
+        "blocked"      -> BucketStyle { glyph_id: "g-warn",       tone_class: "tone-warn",       pill_class: "pill-warn" }
+        "failed"       -> BucketStyle { glyph_id: "g-err",        tone_class: "tone-err",        pill_class: "pill-err" }
+        "skipped"      -> BucketStyle { glyph_id: "g-skipped",    tone_class: "tone-muted",      pill_class: "pill-skipped" }
+        "cancelled"    -> BucketStyle { glyph_id: "g-cancelled",  tone_class: "tone-muted",      pill_class: "pill-cancelled" }
+        "superseded"   -> BucketStyle { glyph_id: "g-superseded", tone_class: "tone-superseded", pill_class: "pill-superseded" }
+        "bypassed"     -> BucketStyle { glyph_id: "g-skipped",    tone_class: "tone-muted",      pill_class: "pill-bypassed" }
+        _              -> BucketStyle { glyph_id: "g-pending",    tone_class: "tone-muted",      pill_class: "" }
+    end
+    let seal_wait: Bool = is_sealed && b == "waiting"
+    let acc_wait: Bool = is_accord && b == "waiting"
+    let g0: Utf8<0, 32> = if is_cluster then "g-cluster" else if seal_wait then "g-lock" else base.glyph_id end end
+    let t0: Utf8<0, 32> = if seal_wait then "tone-sealed" else if acc_wait then "tone-warn" else base.tone_class end end
+    let p0: Utf8<0, 32> = if seal_wait then "pill-sealed" else if acc_wait then "pill-warn" else base.pill_class end end
+    BucketStyle { glyph_id: g0, tone_class: t0, pill_class: p0 }
+end
+
+export pure fn canonical_icon_key(lower: Utf8<0, 64>) -> Utf8<0, 64>
+    match lower
+        "star-rose" -> "octagram"
+        "rose"      -> "opus"
+        "trefoil"   -> "sonnet"
+        "oculus"    -> "haiku"
+        _           -> lower
+    end
+end
+
+export pure fn lookup_element_plasma(key: Utf8<0, 32>) -> PlasmaSpec
+    match key
+        "h"          -> PlasmaSpec { found: true, z: 1i32,  shells: [1i32],                         core: "",          celestial: false, cathedral: false, c0: "#f43f5e", c1: "#38bdf8", c2: "#ffe4e6" }
+        "he"         -> PlasmaSpec { found: true, z: 2i32,  shells: [2i32],                         core: "",          celestial: false, cathedral: false, c0: "#fbbf24", c1: "#fb923c", c2: "#fef3c7" }
+        "li"         -> PlasmaSpec { found: true, z: 3i32,  shells: [2i32, 1i32],                   core: "",          celestial: false, cathedral: false, c0: "#e11d48", c1: "#fb7185", c2: "#ffe4e6" }
+        "b"          -> PlasmaSpec { found: true, z: 5i32,  shells: [2i32, 3i32],                   core: "",          celestial: false, cathedral: false, c0: "#22c55e", c1: "#4ade80", c2: "#dcfce7" }
+        "c"          -> PlasmaSpec { found: true, z: 6i32,  shells: [2i32, 4i32],                   core: "",          celestial: false, cathedral: false, c0: "#2dd4bf", c1: "#38bdf8", c2: "#ccfbf1" }
+        "ne"         -> PlasmaSpec { found: true, z: 10i32, shells: [2i32, 8i32],                   core: "",          celestial: false, cathedral: false, c0: "#ff5722", c1: "#ff9800", c2: "#fff3c4" }
+        "si"         -> PlasmaSpec { found: true, z: 14i32, shells: [2i32, 8i32, 4i32],             core: "",          celestial: false, cathedral: false, c0: "#93c5fd", c1: "#818cf8", c2: "#eff6ff" }
+        "ar"         -> PlasmaSpec { found: true, z: 18i32, shells: [2i32, 8i32, 8i32],             core: "",          celestial: false, cathedral: false, c0: "#a855f7", c1: "#6366f1", c2: "#f3e8ff" }
+        "ti"         -> PlasmaSpec { found: true, z: 22i32, shells: [2i32, 8i32, 10i32, 2i32],      core: "",          celestial: false, cathedral: false, c0: "#60a5fa", c1: "#38bdf8", c2: "#f8fafc" }
+        "ga"         -> PlasmaSpec { found: true, z: 31i32, shells: [2i32, 8i32, 18i32, 3i32],      core: "",          celestial: false, cathedral: false, c0: "#8b5cf6", c1: "#c084fc", c2: "#ede9fe" }
+        "kr"         -> PlasmaSpec { found: true, z: 36i32, shells: [2i32, 8i32, 18i32, 8i32],      core: "",          celestial: false, cathedral: false, c0: "#34d399", c1: "#c084fc", c2: "#f0fdf4" }
+        "xe"         -> PlasmaSpec { found: true, z: 54i32, shells: [2i32, 8i32, 18i32, 18i32, 8i32], core: "",        celestial: false, cathedral: false, c0: "#818cf8", c1: "#38bdf8", c2: "#eef2ff" }
+        "pro-next"   -> PlasmaSpec { found: true, z: 4i32,  shells: [4i32],                         core: "nova",      celestial: false, cathedral: false, c0: "#f59e0b", c1: "#fde047", c2: "#fffbeb" }
+        "flash-next" -> PlasmaSpec { found: true, z: 5i32,  shells: [5i32],                         core: "bolt",      celestial: false, cathedral: false, c0: "#fb923c", c1: "#fde047", c2: "#fffbeb" }
+        "flash-lite" -> PlasmaSpec { found: true, z: 1i32,  shells: [1i32],                         core: "bolt",      celestial: false, cathedral: false, c0: "#14b8a6", c1: "#5eead4", c2: "#f0fdfa" }
+        "3p"         -> PlasmaSpec { found: true, z: 6i32,  shells: [6i32],                         core: "starburst", celestial: false, cathedral: false, c0: "#e07a5f", c1: "#f4a261", c2: "#fff5eb" }
+        "astra"      -> PlasmaSpec { found: true, z: 0i32,  shells: [7i32],                         core: "",          celestial: true,  cathedral: false, c0: "#38bdf8", c1: "#818cf8", c2: "#e0f2fe" }
+        "sol"        -> PlasmaSpec { found: true, z: 0i32,  shells: [4i32],                         core: "",          celestial: true,  cathedral: false, c0: "#fbbf24", c1: "#f97316", c2: "#fef9c3" }
+        "terra"      -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: true,  cathedral: false, c0: "#3b82f6", c1: "#2dd4bf", c2: "#e0f2fe" }
+        "luna"       -> PlasmaSpec { found: true, z: 0i32,  shells: [1i32],                         core: "",          celestial: true,  cathedral: false, c0: "#94a3b8", c1: "#7dd3fc", c2: "#f8fafc" }
+        "octagram"   -> PlasmaSpec { found: true, z: 0i32,  shells: [8i32],                         core: "",          celestial: false, cathedral: true,  c0: "#a855f7", c1: "#facc15", c2: "#fef3c7" }
+        "opus"       -> PlasmaSpec { found: true, z: 0i32,  shells: [12i32],                        core: "",          celestial: false, cathedral: true,  c0: "#f97316", c1: "#fbbf24", c2: "#fef3c7" }
+        "lancet"     -> PlasmaSpec { found: true, z: 0i32,  shells: [6i32],                         core: "",          celestial: false, cathedral: true,  c0: "#f472b6", c1: "#c084fc", c2: "#fdf2f8" }
+        "sonnet"     -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: true,  c0: "#fb923c", c1: "#fdba74", c2: "#fff7ed" }
+        "haiku"      -> PlasmaSpec { found: true, z: 0i32,  shells: [3i32],                         core: "",          celestial: false, cathedral: true,  c0: "#2dd4bf", c1: "#a7f3d0", c2: "#ccfbf1" }
+        _            -> PlasmaSpec { found: false, z: 0i32, shells: [],                             core: "",          celestial: false, cathedral: false, c0: "", c1: "", c2: "" }
+    end
+end
+
+export pure fn lookup_element_model_entry(key: Utf8<0, 32>) -> ModelBadgeEntry
+    match key
+        "h"          -> ModelBadgeEntry { found: true, key: "h",          tone: "h",        symbol: "H",  atomic_num: "1" }
+        "he"         -> ModelBadgeEntry { found: true, key: "he",         tone: "he",       symbol: "He", atomic_num: "2" }
+        "li"         -> ModelBadgeEntry { found: true, key: "li",         tone: "li",       symbol: "Li", atomic_num: "3" }
+        "b"          -> ModelBadgeEntry { found: true, key: "b",          tone: "b",        symbol: "B",  atomic_num: "5" }
+        "c"          -> ModelBadgeEntry { found: true, key: "c",          tone: "c",        symbol: "C",  atomic_num: "6" }
+        "ne"         -> ModelBadgeEntry { found: true, key: "ne",         tone: "ne",       symbol: "Ne", atomic_num: "10" }
+        "si"         -> ModelBadgeEntry { found: true, key: "si",         tone: "si",       symbol: "Si", atomic_num: "14" }
+        "ar"         -> ModelBadgeEntry { found: true, key: "ar",         tone: "ar",       symbol: "Ar", atomic_num: "18" }
+        "ti"         -> ModelBadgeEntry { found: true, key: "ti",         tone: "ti",       symbol: "Ti", atomic_num: "22" }
+        "ga"         -> ModelBadgeEntry { found: true, key: "ga",         tone: "ga",       symbol: "Ga", atomic_num: "31" }
+        "kr"         -> ModelBadgeEntry { found: true, key: "kr",         tone: "kr",       symbol: "Kr", atomic_num: "36" }
+        "xe"         -> ModelBadgeEntry { found: true, key: "xe",         tone: "xe",       symbol: "Xe", atomic_num: "54" }
+        "flash-lite" -> ModelBadgeEntry { found: true, key: "flash-next", tone: "lite",     symbol: "⚡", atomic_num: "" }
+        "flash-next" -> ModelBadgeEntry { found: true, key: "flash-next", tone: "flash",    symbol: "⚡", atomic_num: "" }
+        "flash"      -> ModelBadgeEntry { found: true, key: "flash-next", tone: "flash",    symbol: "⚡", atomic_num: "" }
+        "pro-next"   -> ModelBadgeEntry { found: true, key: "pro-next",   tone: "pro",      symbol: "✦", atomic_num: "" }
+        "pro-max"    -> ModelBadgeEntry { found: true, key: "pro-next",   tone: "pro",      symbol: "✦", atomic_num: "" }
+        "pro"        -> ModelBadgeEntry { found: true, key: "pro-next",   tone: "pro",      symbol: "✦", atomic_num: "" }
+        "astra"      -> ModelBadgeEntry { found: true, key: "astra",      tone: "astra",    symbol: "✧", atomic_num: "" }
+        "sol"        -> ModelBadgeEntry { found: true, key: "sol",        tone: "sol",      symbol: "☉", atomic_num: "" }
+        "terra"      -> ModelBadgeEntry { found: true, key: "terra",      tone: "terra",    symbol: "⊕", atomic_num: "" }
+        "luna"       -> ModelBadgeEntry { found: true, key: "luna",       tone: "luna",     symbol: "☾", atomic_num: "" }
+        "octagram"   -> ModelBadgeEntry { found: true, key: "octagram",   tone: "octagram", symbol: "Oc", atomic_num: "" }
+        "opus"       -> ModelBadgeEntry { found: true, key: "opus",       tone: "opus",     symbol: "Op", atomic_num: "" }
+        "lancet"     -> ModelBadgeEntry { found: true, key: "lancet",     tone: "lancet",   symbol: "La", atomic_num: "" }
+        "sonnet"     -> ModelBadgeEntry { found: true, key: "sonnet",     tone: "sonnet",   symbol: "So", atomic_num: "" }
+        "haiku"      -> ModelBadgeEntry { found: true, key: "haiku",      tone: "haiku",    symbol: "Ha", atomic_num: "" }
+        _            -> ModelBadgeEntry { found: false, key: "",          tone: "",         symbol: "",  atomic_num: "" }
+    end
+end
+
+export pure fn third_party_symbol(hay_lower: Utf8<0, 512>) -> Utf8<0, 8>
+    if regex_match("\\bopus\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Op"
+    end
+    if regex_match("\\bsonnet\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "So"
+    end
+    if regex_match("\\bhaiku\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Ha"
+    end
+    if regex_match("\\bclaude\\b|\\banthropic\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Cl"
+    end
+    if regex_match("\\bcodex\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Cx"
+    end
+    if regex_match("\\bgpt\\b|\\bopenai\\b|\\bo[134](?:-|\\b)", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "GP"
+    end
+    if regex_match("\\bllama\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Ll"
+    end
+    if regex_match("\\bmistral\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Mi"
+    end
+    if regex_match("\\bqwen\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Qw"
+    end
+    if regex_match("\\bdeepseek\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "DS"
+    end
+    if regex_match("\\bgrok\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "Gk"
+    end
+    "3P"
+end
+
+export pure fn match_known_model_entry(hay_lower: Utf8<0, 512>) -> ModelBadgeEntry
+    if regex_match("\\bastra\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("astra")
+    end
+    if regex_match("\\bsol\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("sol")
+    end
+    if regex_match("\\bterra\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("terra")
+    end
+    if regex_match("\\bluna\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("luna")
+    end
+    if regex_match("\\bopus\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("opus")
+    end
+    if regex_match("\\bsonnet\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("sonnet")
+    end
+    if regex_match("\\bhaiku\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("haiku")
+    end
+    if regex_match("\\b(?:claude|anthropic|openai|gpt|codex|llama|mistral|qwen|deepseek|grok|3p)\\b|\\b(?:o1|o3|o4)(?:-|\\b)", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return ModelBadgeEntry { found: true, key: "3p", tone: "3p", symbol: third_party_symbol(hay_lower), atomic_num: "" }
+    end
+    if regex_match("\\b(?:flash\\s*)?lite\\b|\\btrivial\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("flash-lite")
+    end
+    if regex_match("\\bpro\\s*(?:max|next|high|ultra)?\\b|\\bcritical\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("pro-next")
+    end
+    if regex_match("\\bflash(?:\\s*(?:next|high|standard))?\\b|\\bstandard\\b", hay_lower, max_input_bytes: 512, max_steps: 1024) then
+        return lookup_element_model_entry("flash-next")
+    end
+    ModelBadgeEntry { found: false, key: "", tone: "", symbol: "", atomic_num: "" }
+end
+
+export pure fn compact_model_tag_rule(norm_lower: Utf8<0, 512>) -> Utf8<0, 16>
+    if regex_match("\\bastra\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "astra"
+    end
+    if regex_match("\\bsol\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "sol"
+    end
+    if regex_match("\\bterra\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "terra"
+    end
+    if regex_match("\\bluna\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "luna"
+    end
+    if regex_match("\\b(?:flash\\s*)?lite\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "lite"
+    end
+    if regex_match("\\bflash\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "flash"
+    end
+    if regex_match("\\bpro\\s*max\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "pro-max"
+    end
+    if regex_match("\\bpro\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "pro"
+    end
+    if regex_match("\\bopus\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "opus"
+    end
+    if regex_match("\\bsonnet\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "sonnet"
+    end
+    if regex_match("\\bhaiku\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "haiku"
+    end
+    if regex_match("\\bcodex\\b", norm_lower, max_input_bytes: 512, max_steps: 1024) then
+        return "codex"
+    end
+    ""
+end
+
+export pure fn hash_palette_key(stem_lower: Utf8<0, 256>) -> Utf8<0, 8>
+    let bs: Bytes<0, 256> = str_to_bytes(stem_lower)
+    let n: Int32 = bytes_len(bs) as Int32
+    let h_final: UInt64 = repeat max_iters 260 with i: Int32 = 0i32, h: UInt64 = 2166136261u64
+        if i >= n then
+            break h
+        end
+        let c: UInt64 = (unwrap_or(bytes_at(bs, i as UInt64), 0u8)) as UInt64
+        let next_h: UInt64 = ((h ^ c) * 16777619u64) & 4294967295u64
+        continue(i + 1i32, next_h)
+    end
+    let idx: Int32 = (h_final % 12u64) as Int32
+    match idx
+        0i32  -> "ti"
+        1i32  -> "kr"
+        2i32  -> "ar"
+        3i32  -> "xe"
+        4i32  -> "c"
+        5i32  -> "b"
+        6i32  -> "si"
+        7i32  -> "ga"
+        8i32  -> "he"
+        9i32  -> "li"
+        10i32 -> "h"
+        _     -> "ne"
+    end
+end
+
+export pure fn resolve_gyro_key(key: Utf8<0, 32>, tone: Utf8<0, 32>, is_next: Bool) -> Utf8<0, 64>
+    let base: Utf8<0, 32> = if key == "flash-next" && tone == "lite" then "flash-lite" else key end
+    if base == "" then
+        return ""
+    end
+    if is_next then
+        return str_concat(base, ":next")
+    end
+    base
+end
+
+export pure fn short_bucket_label(raw_lower: Utf8<0, 256>) -> Utf8<0, 512>
+    if raw_lower == "" then
+        return ""
+    end
+    if str_starts_with(raw_lower, "cluster:") then
+        return "cluster"
+    end
+    if str_starts_with(raw_lower, "unmapped:") then
+        let segs_opt: Option<Seq<Utf8<0, 256>, 0, 32>> = regex_capture("^unmapped:.*?:([^:]+):*$", raw_lower, max_input_bytes: 256, max_steps: 512)
+        return match segs_opt
+            Some(segs) -> if seq_len(segs) > 1u64 then
+                let s0: Utf8<0, 256> = unwrap_or(seq_get(segs, 1u64), "unmapped")
+                str_concat(s0, "")
+            else
+                "unmapped"
+            end
+            None -> "unmapped"
+        end
+    end
+    let s1: Utf8<0, 513> = regex_replace("^(?:google|gemini|anthropic|openai)-", raw_lower, "", max_input_bytes: 256, max_steps: 512)
+    let s2: Utf8<0, 1027> = regex_replace("-(?:daily|dropdown|dynamic|v[0-9]+)$", s1, "", max_input_bytes: 513, max_steps: 1024)
+    if s2 == "" then
+        return raw_lower
+    end
+    str_byte_slice(s2, 0u64, 512u64)
+end
+
+export pure fn format_tokens_parts(num: Float64) -> TokenFormatParts
+    if num >= 10000000.0 then
+        let tenths: Int32 = round_pos_i32(num / 100000.0)
+        return TokenFormatParts { formatted: true, major: tenths / 10i32, minor: tenths % 10i32, minor_digits: 1i32, suffix: "M" }
+    end
+    if num >= 1000000.0 then
+        let hundredths: Int32 = round_pos_i32(num / 10000.0)
+        return TokenFormatParts { formatted: true, major: hundredths / 100i32, minor: hundredths % 100i32, minor_digits: 2i32, suffix: "M" }
+    end
+    if num >= 100000.0 then
+        let ks: Int32 = round_pos_i32(num / 1000.0)
+        return TokenFormatParts { formatted: true, major: ks, minor: 0i32, minor_digits: 0i32, suffix: "k" }
+    end
+    if num >= 1000.0 then
+        let kt: Int32 = round_pos_i32(num / 100.0)
+        return TokenFormatParts { formatted: true, major: kt / 10i32, minor: kt % 10i32, minor_digits: 1i32, suffix: "k" }
+    end
+    TokenFormatParts { formatted: false, major: 0i32, minor: 0i32, minor_digits: 0i32, suffix: "" }
+end
+
+export pure fn glyph_inner_svg(glyph_id: Utf8<0, 64>) -> Utf8<0, 512>
+    match glyph_id
+        "g-running"    -> "<circle cx=\"6\" cy=\"6\" r=\"4.1\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.35\" opacity=\"0.24\"/><path class=\"glyph-spinner-arc\" d=\"M6 1.9A4.1 4.1 0 1 1 2.2 7.5\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.6\" stroke-linecap=\"round\"/><circle class=\"glyph-spinner-static\" cx=\"6\" cy=\"6\" r=\"1.8\" fill=\"currentColor\"/>"
+        "g-superseded" -> "<path d=\"M2.5 3.2V6.6C2.5 7.4 3.1 8 3.9 8H9.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/><path d=\"M7.1 5.8L9.5 8L7.1 10.2\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/>"
+        "g-hold"       -> "<circle cx=\"6\" cy=\"6\" r=\"4.3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" opacity=\"0.55\"/><line x1=\"4.6\" y1=\"4.1\" x2=\"4.6\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/><line x1=\"7.4\" y1=\"4.1\" x2=\"7.4\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/>"
+        "g-pause"      -> "<circle cx=\"6\" cy=\"6\" r=\"4.3\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.25\" opacity=\"0.55\"/><line x1=\"4.6\" y1=\"4.1\" x2=\"4.6\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/><line x1=\"7.4\" y1=\"4.1\" x2=\"7.4\" y2=\"7.9\" stroke=\"currentColor\" stroke-width=\"1.45\" stroke-linecap=\"round\"/>"
+        _              -> str_concat(str_concat("<use href=\"#", glyph_id), "\"/>")
+    end
+end
+
+export pure fn classify_model_status_tag(disabled: Bool, frozen: Bool, verifier_res: Bool, cong_lower: Utf8<0, 32>, cong_stale: Bool) -> (Utf8<0, 16>, Utf8<0, 32>)
+    let st: Utf8<0, 16> = if disabled then "DISABLED" else if frozen then "FROZEN" else if verifier_res then "40% RES" else "" end end end
+    let cg: Utf8<0, 32> = if !cong_stale && (cong_lower == "degraded" || cong_lower == "slow") then cong_lower else "" end
+    (st, cg)
+end
+
+export pure fn format_model_unit_label(bucket_label: Utf8<0, 128>, unit_upper: Utf8<0, 32>) -> Utf8<0, 256>
+    if bucket_label != "" then
+        if unit_upper == "WTU" then
+            return str_concat(bucket_label, " WTU")
+        end
+        return bucket_label
+    end
+    if unit_upper == "WTU" then
+        return "WTU"
+    end
+    ""
+end
+
+export pure fn is_default_model_text(lower: Utf8<0, 128>) -> Bool
+    regex_match("^(?:|default(?: model)?|agent default|unknown)$", lower, max_input_bytes: 128, max_steps: 256)
+end
+
+export pure fn is_tier_token(lower: Utf8<0, 32>) -> Bool
+    lower == "low" || lower == "medium" || lower == "med" || lower == "high" || lower == "xhigh" || lower == "max" || lower == "highest"
+end
+
+export pure fn format_tier_label(lower: Utf8<0, 32>) -> Utf8<0, 32>
+    match lower
+        "xhigh"   -> "XHigh"
+        "med"     -> "Medium"
+        "low"     -> "Low"
+        "medium"  -> "Medium"
+        "high"    -> "High"
+        "max"     -> "Max"
+        "highest" -> "Highest"
+        _         -> lower
+    end
+end
+
+export pure fn is_acronym_token(lower: Utf8<0, 32>) -> Bool
+    lower == "gpt" || lower == "ai" || lower == "v2" || lower == "v3"
+end
+
+export pure fn redact_workspace_uris(raw: Utf8<0, 4096>) -> Utf8<0, 16387>
+    regex_replace("/[a-zA-Z0-9._-]+/src/cloud/[^\\s'\",):]+", raw, "…", max_input_bytes: 4096, max_steps: 8192)
+end
+
+export pure fn normalize_model_icon_pack(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "elements" -> "elements"
+        "physics"  -> "physics"
+        "text"     -> "text"
+        _          -> "elements"
+    end
+end
+
+export pure fn normalize_mesh_placement_policy(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "auto_resource" -> "auto_resource"
+        "prefer_mesh"   -> "prefer_mesh"
+        "local_only"    -> "local_only"
+        "mesh_only"     -> "mesh_only"
+        _               -> ""
+    end
+end
+
+export pure fn effective_mesh_placement_policy(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    let norm: Utf8<0, 16> = normalize_mesh_placement_policy(clean)
+    if norm == "" then "auto_resource" else norm end
+end
+
+export pure fn normalize_graph_orientation(upper: Utf8<0, 16>) -> Utf8<0, 8>
+    if upper == "LR" then "LR" else "TD" end
+end
+
+export pure fn normalize_progress_style(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "studio"    -> "studio"
+        "breakout"  -> "breakout"
+        "pulse"     -> "pulse"
+        "equalizer" -> "equalizer"
+        "hatch"     -> "hatch"
+        "charge"    -> "charge"
+        _           -> "breakout"
+    end
+end
+
+export pure fn normalize_graph_bg_theme(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "kr"       -> "krypton"
+        "krypton"  -> "krypton"
+        "h"        -> "hydrogen"
+        "hydrogen" -> "hydrogen"
+        "he"       -> "helium"
+        "helium"   -> "helium"
+        "ne"       -> "neon"
+        "neon"     -> "neon"
+        "ti"       -> "titanium"
+        "titanium" -> "titanium"
+        "ar"       -> "argon"
+        "argon"    -> "argon"
+        "off"      -> "off"
+        "static"   -> "off"
+        "none"     -> "off"
+        _          -> "krypton"
+    end
+end
+
+export pure fn normalize_graph_bg_texture(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "strokes"  -> "strokes"
+        "default"  -> "strokes"
+        "flow"     -> "strokes"
+        "ascii"    -> "ascii"
+        "braille"  -> "braille"
+        "hex"      -> "hex"
+        "binary"   -> "hex"
+        "katakana" -> "katakana"
+        "matrix"   -> "katakana"
+        "circuit"  -> "circuit"
+        "halftone" -> "halftone"
+        "dots"     -> "halftone"
+        "blocks"   -> "blocks"
+        "runes"    -> "runes"
+        "topo"     -> "topo"
+        "contour"  -> "topo"
+        "contours" -> "topo"
+        _          -> "strokes"
+    end
+end
+
+export pure fn normalize_plasma_brightness(has_val: Bool, n: Float64, finite: Bool) -> Int32
+    if !has_val || !finite || n <= 0.0 then
+        return 100i32
+    end
+    let r: Int32 = round_pos_i32(n)
+    if r < 20i32 then
+        return 20i32
+    end
+    if r > 200i32 then
+        return 200i32
+    end
+    r
+end
+
+export pure fn normalize_ui_scale(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    if clean == "100" || clean == "125" || clean == "150" then
+        return str_byte_slice(clean, 0u64, 16u64)
+    end
+    "auto"
+end
+
+export pure fn graph_bg_slider_hue(clean: Utf8<0, 32>) -> Utf8<0, 16>
+    match clean
+        "krypton"  -> "#34d399"
+        "hydrogen" -> "#f43f5e"
+        "helium"   -> "#fbbf24"
+        "neon"     -> "#ff5722"
+        "titanium" -> "#60a5fa"
+        "argon"    -> "#a855f7"
+        _          -> ""
+    end
+end
+
+export pure fn compute_plasma_dom_vars(pct: Int32) -> PlasmaDomVars
+    let b: Float64 = (pct as Float64) / 100.0
+    let badge_bright: Float64 = if b <= 1.0 then 0.45 + 0.55 * b else 1.0 + (b - 1.0) * 0.48 end
+    let badge_sat: Float64 = if b <= 1.0 then 0.25 + 0.75 * b else 1.0 + (b - 1.0) * 0.65 end
+    let hi_raw: Float64 = b - 1.0
+    let hi: Float64 = if hi_raw > 0.0 then hi_raw else 0.0 end
+    let glow_active: Bool = hi > 0.01
+    let mist_raw: Float64 = if b <= 1.0 then 0.25 + 0.75 * b else 1.0 + hi * 0.65 end
+    let mist_c0: Float64 = if mist_raw > 0.25 then mist_raw else 0.25 end
+    let mist_op: Float64 = if mist_c0 < 1.65 then mist_c0 else 1.65 end
+    PlasmaDomVars {
+        brightness: b, badge_bright: badge_bright, badge_sat: badge_sat,
+        glow_active: glow_active,
+        glow_blur_x100: if glow_active then round_pos_i32(hi * 7.5 * 100.0) else 0i32 end,
+        glow_mix_pct: if glow_active then round_pos_i32(hi * 58.0) else 0i32 end,
+        mist_op: mist_op, boost: pct != 100i32
+    }
+end
+
+export pure fn is_credential_error_text(text: Utf8<0, 512>) -> Bool
+    if text == "" then
+        return false
+    end
+    regex_match("(?i)auth[_-]?err|unauthoriz|cred|token|cert|expired|hello_unverified|permission\\s*denied|\\b401\\b|\\b403\\b", text, max_input_bytes: 512, max_steps: 1024)
+end
+
+export pure fn is_peer_online(online: Bool, state_lower: Utf8<0, 64>) -> Bool
+    online || state_lower == "online"
+end
+
+export pure fn is_peer_auth_error(online: Bool, hello_verified: Bool, state: Utf8<0, 256>, reason: Utf8<0, 256>, err: Utf8<0, 256>) -> Bool
+    if is_credential_error_text(state) || is_credential_error_text(reason) || is_credential_error_text(err) then
+        return true
+    end
+    online && !hello_verified
+end
+
+export pure fn is_peer_degraded(online: Bool, has_auth_err: Bool, state_lower: Utf8<0, 64>, reason_lower: Utf8<0, 64>) -> Bool
+    if !online || has_auth_err then
+        return true
+    end
+    if state_lower != "" && state_lower != "online" then
+        return true
+    end
+    if reason_lower == "stale_capacity" || reason_lower == "hello_unverified" || reason_lower == "no_circuit" || reason_lower == "inbound_unallowlisted" || reason_lower == "workspace_only_peer" || reason_lower == "peer_rejects_self" then
+        return true
+    end
+    str_starts_with(reason_lower, "circuit_") || str_starts_with(reason_lower, "proto_")
+end
+
+export pure fn format_bytes_compact_parts(raw: Float64) -> BytesCompactParts
+    if raw <= 0.0 then
+        return BytesCompactParts { unit: "B", val_tenths: 0i32, use_tenths: false }
+    end
+    let gib: Float64 = 1073741824.0
+    let mib: Float64 = 1048576.0
+    if raw >= 10.0 * gib then
+        return BytesCompactParts { unit: "G", val_tenths: round_pos_i32(raw / gib), use_tenths: false }
+    end
+    if raw >= gib then
+        return BytesCompactParts { unit: "G", val_tenths: round_pos_i32((raw * 10.0) / gib), use_tenths: true }
+    end
+    if raw >= mib then
+        return BytesCompactParts { unit: "M", val_tenths: round_pos_i32(raw / mib), use_tenths: false }
+    end
+    BytesCompactParts { unit: "K", val_tenths: round_pos_i32(raw / 1024.0), use_tenths: false }
+end
+
+export pure fn is_bridge_lifecycle_state(st: Utf8<0, 32>) -> Bool
+    st == "connecting" || st == "reconnecting" || st == "unavailable"
+end
+
+export pure fn classify_federation_flags(configured: Bool, auth_expired: Bool, bridge_state: Utf8<0, 32>, total_count: Int32, online_count: Int32, eligible_count: Int32, degraded_len: Int32, has_peer_auth_err: Bool, err_text: Utf8<0, 256>, last_err: Utf8<0, 256>) -> FedSummaryFlags
+    let is_conn: Bool = bridge_state == "connecting"
+    let is_reconn: Bool = bridge_state == "reconnecting"
+    let is_unavail: Bool = bridge_state == "unavailable"
+    let has_auth: Bool = is_credential_error_text(err_text) || is_credential_error_text(last_err) || has_peer_auth_err
+    let has_in: Bool = configured && online_count > 0i32 && eligible_count < online_count
+    let has_off: Bool = configured && ((total_count > 0i32 && online_count < total_count) || degraded_len > 0i32 || has_in)
+    let deg: Bool = configured && (has_auth || has_off || err_text != "" || is_reconn || is_unavail)
+    let need_cred: Bool = auth_expired || (configured && has_auth) || (!configured && is_credential_error_text(err_text))
+    FedSummaryFlags {
+        is_connecting: is_conn, is_reconnecting: is_reconn, is_unavailable: is_unavail,
+        has_auth_error: has_auth, has_ineligible_online: has_in, has_offline_or_degraded: has_off,
+        degraded: deg, needs_cred_refresh: need_cred
+    }
+end

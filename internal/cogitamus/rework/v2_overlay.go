@@ -2,8 +2,8 @@ package rework
 
 import (
 	"fmt"
-	"math"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework/internal/reworkf5"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 )
 
@@ -21,22 +21,18 @@ func ValidateModelV2(m ModelV2) error {
 	if err := m.Validate(); err != nil {
 		return err
 	}
-	if m.EffortBPS > 10000 {
+	chk := reworkf5.ValidateOverlayModelV2(m.Weights[:], m.Temperature, m.CalibrationBias, m.EffortBPS, int64(m.Samples), int64(m.Revisions))
+	switch chk.Code {
+	case 1:
 		return fmt.Errorf("rework v2: effort_bps=%d exceeds 10000", m.EffortBPS)
-	}
-	if m.Samples < 0 || m.Revisions < 0 || m.Revisions > m.Samples {
+	case 2:
 		return fmt.Errorf("rework v2: invalid sample counts samples=%d revisions=%d", m.Samples, m.Revisions)
-	}
-	if m.Temperature > maxOverlayTemperature {
+	case 3:
 		return fmt.Errorf("rework v2: temperature=%g exceeds max %g", m.Temperature, maxOverlayTemperature)
-	}
-	if math.Abs(m.CalibrationBias) > maxOverlayWeightAbs {
+	case 4:
 		return fmt.Errorf("rework v2: calibration_bias=%g exceeds abs max %g", m.CalibrationBias, maxOverlayWeightAbs)
-	}
-	for i, w := range m.Weights {
-		if math.IsNaN(w) || math.IsInf(w, 0) || math.Abs(w) > maxOverlayWeightAbs {
-			return fmt.Errorf("rework v2: weight[%d]=%g out of finite bounds [-%g, %g]", i, w, maxOverlayWeightAbs, maxOverlayWeightAbs)
-		}
+	case 5:
+		return fmt.Errorf("rework v2: weight[%d]=%g out of finite bounds [-%g, %g]", chk.BadWeightIdx, m.Weights[chk.BadWeightIdx], maxOverlayWeightAbs, maxOverlayWeightAbs)
 	}
 	return nil
 }

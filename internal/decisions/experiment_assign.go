@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,48 +65,29 @@ const (
 
 // IsValidExperimentState reports whether state is a supported lifecycle state.
 func IsValidExperimentState(state string) bool {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case ExperimentStateDraft, ExperimentStateRunning, ExperimentStatePaused,
-		ExperimentStateBaking, ExperimentStateAwaitingGraduationApproval,
-		ExperimentStateGraduated, ExperimentStateRolledBack, ExperimentStateKilled:
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5IsValidExperimentState(decFariNorm(state, 64))
+	return err == nil && ok
 }
 
 // IsOccupyingExperimentState reports whether an experiment reserves its
 // exclusive-layer bucket slice against concurrent overlaps and honors existing
 // sticky unit assignments.
 func IsOccupyingExperimentState(state string) bool {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case ExperimentStateRunning, ExperimentStatePaused,
-		ExperimentStateBaking, ExperimentStateAwaitingGraduationApproval:
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5IsOccupyingExperimentState(decFariNorm(state, 64))
+	return err == nil && ok
 }
 
 // IsActiveExperimentState reports whether an experiment actively enrolls new
 // units into sticky assignments and participates in automated evaluation.
 func IsActiveExperimentState(state string) bool {
-	switch strings.ToLower(strings.TrimSpace(state)) {
-	case ExperimentStateRunning, ExperimentStateBaking, ExperimentStateAwaitingGraduationApproval:
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5IsActiveExperimentState(decFariNorm(state, 64))
+	return err == nil && ok
 }
 
 // IsValidLayerMode reports whether mode is orthogonal or exclusive.
 func IsValidLayerMode(mode string) bool {
-	switch strings.ToLower(strings.TrimSpace(mode)) {
-	case LayerModeOrthogonal, LayerModeExclusive:
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5IsValidLayerMode(decFariNorm(mode, 32))
+	return err == nil && ok
 }
 
 // ExperimentConfig stores automated evaluation, guardrail, ramp, and bake
@@ -142,17 +122,46 @@ const DefaultExperimentMinWTUValidRatio = 0.80
 func defaultExperimentRampSteps() []int { return []int{10, 25, 50, 75, 100} }
 
 func normalizePositiveFloat(v, def float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
+	r, err := TryF5NormPosF64(v, def)
+	if err != nil {
 		return def
 	}
-	return v
+	return r
 }
 
 func normalizeUnitOpenFloat(v, def float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 || v >= 1 {
+	r, err := TryF5NormUnitOpenF64(v, def)
+	if err != nil {
 		return def
 	}
-	return v
+	return r
+}
+
+func toF5ExperimentConfig(c ExperimentConfig) F5ExperimentConfigData {
+	steps := c.RampSteps
+	if len(steps) > 128 {
+		cleaned := make([]int, 0, 100)
+		for _, s := range steps {
+			if s >= 1 && s <= 100 {
+				cleaned = append(cleaned, s)
+			}
+		}
+		slices.Sort(cleaned)
+		steps = slices.Compact(cleaned)
+	}
+	rs := make([]int64, len(steps))
+	for i, s := range steps {
+		rs[i] = int64(s)
+	}
+	return F5ExperimentConfigData{
+		RequireApprovalForGraduate: decFariOptBool(c.RequireApprovalForGraduate),
+		RampSteps: rs, CooldownSec: c.CooldownSec, BakeHours: c.BakeHours, SrmAlpha: c.SRMAlpha,
+		MsprtAlpha: c.MSPRTAlpha, MsprtTau: c.MSPRTTau, HardAcceptDropPp: c.HardAcceptDropPP,
+		HardErrorSpikePp: c.HardErrorSpikePP, SoftGen1DropPp: c.SoftGen1DropPP,
+		SoftCostIncreasePct: c.SoftCostIncreasePct, SoftP95DurationIncreasePct: c.SoftP95DurationIncreasePct,
+		MinWinCostSavedPct: c.MinWinCostSavedPct, MinWinAcceptLiftPp: c.MinWinAcceptLiftPP,
+		MinWtuValidRatio: c.MinWTUValidRatio, BakeMinTrials: int64(c.BakeMinTrials), MinTrialsPerArm: int64(c.MinTrialsPerArm),
+	}
 }
 
 // DefaultExperimentConfig returns the default ExperimentConfig thresholds.
@@ -162,49 +171,31 @@ func DefaultExperimentConfig() ExperimentConfig { return (ExperimentConfig{}).No
 // zero/invalid fields. RampSteps are sorted ascending and deduplicated within
 // [1, 100]; nil RequireApprovalForGraduate defaults to true.
 func (c ExperimentConfig) Normalize() ExperimentConfig {
-	out := c
-	if len(c.RampSteps) > 0 {
-		cleaned := make([]int, 0, len(c.RampSteps))
-		for _, step := range c.RampSteps {
-			if step >= 1 && step <= 100 {
-				cleaned = append(cleaned, step)
-			}
+	o, err := TryF5NormalizeExperimentConfig(toF5ExperimentConfig(c))
+	if err != nil {
+		req := true
+		return ExperimentConfig{
+			RequireApprovalForGraduate: &req, RampSteps: defaultExperimentRampSteps(), CooldownSec: 1800,
+			BakeHours: 6, SRMAlpha: 0.001, MSPRTAlpha: 0.05, MSPRTTau: 0.1, HardAcceptDropPP: 0.10,
+			HardErrorSpikePP: 0.08, SoftGen1DropPP: 0.05, SoftCostIncreasePct: 10.0, SoftP95DurationIncreasePct: 25.0,
+			MinWinCostSavedPct: 2.0, MinWinAcceptLiftPP: 0.02, MinWTUValidRatio: DefaultExperimentMinWTUValidRatio,
+			BakeMinTrials: 20, MinTrialsPerArm: 20,
 		}
-		slices.Sort(cleaned)
-		out.RampSteps = slices.Compact(cleaned)
 	}
-	if len(out.RampSteps) == 0 {
-		out.RampSteps = defaultExperimentRampSteps()
+	steps := make([]int, len(o.RampSteps))
+	for i, s := range o.RampSteps {
+		steps[i] = int(s)
 	}
-	if out.CooldownSec <= 0 {
-		out.CooldownSec = 1800
+	reqApproval := o.RequireApprovalForGraduate.UnwrapOr(true)
+	return ExperimentConfig{
+		RequireApprovalForGraduate: &reqApproval, RampSteps: steps, CooldownSec: o.CooldownSec,
+		BakeHours: o.BakeHours, SRMAlpha: o.SrmAlpha, MSPRTAlpha: o.MsprtAlpha, MSPRTTau: o.MsprtTau,
+		HardAcceptDropPP: o.HardAcceptDropPp, HardErrorSpikePP: o.HardErrorSpikePp,
+		SoftGen1DropPP: o.SoftGen1DropPp, SoftCostIncreasePct: o.SoftCostIncreasePct,
+		SoftP95DurationIncreasePct: o.SoftP95DurationIncreasePct, MinWinCostSavedPct: o.MinWinCostSavedPct,
+		MinWinAcceptLiftPP: o.MinWinAcceptLiftPp, MinWTUValidRatio: o.MinWtuValidRatio,
+		BakeMinTrials: int(o.BakeMinTrials), MinTrialsPerArm: int(o.MinTrialsPerArm),
 	}
-	out.BakeHours = normalizePositiveFloat(out.BakeHours, 6)
-	if out.BakeMinTrials <= 0 {
-		out.BakeMinTrials = 20
-	}
-	if out.MinTrialsPerArm <= 0 {
-		out.MinTrialsPerArm = 20
-	}
-	out.SRMAlpha = normalizeUnitOpenFloat(out.SRMAlpha, 0.001)
-	out.MSPRTAlpha = normalizeUnitOpenFloat(out.MSPRTAlpha, 0.05)
-	out.MSPRTTau = normalizePositiveFloat(out.MSPRTTau, 0.1)
-	out.HardAcceptDropPP = normalizePositiveFloat(out.HardAcceptDropPP, 0.10)
-	out.HardErrorSpikePP = normalizePositiveFloat(out.HardErrorSpikePP, 0.08)
-	out.SoftGen1DropPP = normalizePositiveFloat(out.SoftGen1DropPP, 0.05)
-	out.SoftCostIncreasePct = normalizePositiveFloat(out.SoftCostIncreasePct, 10.0)
-	out.SoftP95DurationIncreasePct = normalizePositiveFloat(out.SoftP95DurationIncreasePct, 25.0)
-	out.MinWinCostSavedPct = normalizePositiveFloat(out.MinWinCostSavedPct, 2.0)
-	out.MinWinAcceptLiftPP = normalizePositiveFloat(out.MinWinAcceptLiftPP, 0.02)
-	if math.IsNaN(out.MinWTUValidRatio) || math.IsInf(out.MinWTUValidRatio, 0) || out.MinWTUValidRatio <= 0 || out.MinWTUValidRatio > 1.0 {
-		out.MinWTUValidRatio = DefaultExperimentMinWTUValidRatio
-	}
-	reqApproval := true
-	if c.RequireApprovalForGraduate != nil {
-		reqApproval = *c.RequireApprovalForGraduate
-	}
-	out.RequireApprovalForGraduate = &reqApproval
-	return out
 }
 
 // RequireApproval reports whether graduation requires manual approval
@@ -290,13 +281,11 @@ type ExperimentEvalResult struct {
 }
 
 func clampExperimentPct(v int) int {
-	if v < 0 {
+	c, err := TryF5ClampExperimentPct(int64(v))
+	if err != nil {
 		return 0
 	}
-	if v > 100 {
-		return 100
-	}
-	return v
+	return int(c)
 }
 
 func effectiveExperimentLayer(layer string) string {
@@ -351,35 +340,28 @@ func normalizeAndValidateExperimentSpec(in ExperimentSpec) (ExperimentSpec, erro
 	} else if out.Layer, err = validateRequiredIdentifier("layer", in.Layer); err != nil {
 		return ExperimentSpec{}, err
 	}
-	if out.LayerMode = strings.ToLower(strings.TrimSpace(in.LayerMode)); out.LayerMode == "" {
-		out.LayerMode = LayerModeOrthogonal
-	}
-	if !IsValidLayerMode(out.LayerMode) {
-		return ExperimentSpec{}, fmt.Errorf("%w: layer_mode must be %q or %q (got %q)", ErrInvalidExperiment, LayerModeOrthogonal, LayerModeExclusive, in.LayerMode)
-	}
 	if out.Salt, err = validateBoundedNoControl(in.Salt, MaxExperimentSaltLen); err != nil {
 		return ExperimentSpec{}, fmt.Errorf("%w: salt %s", ErrInvalidExperiment, err.Error())
 	}
-	if out.State = strings.ToLower(strings.TrimSpace(in.State)); out.State == "" {
-		out.State = ExperimentStateDraft
+	sc, ferr := TryF5NormalizeExperimentSpecScalars(
+		decFariNorm(in.LayerMode, 32), decFariNorm(in.State, 64), decFariUtf8(strings.TrimSpace(in.PrimaryMetric), 128),
+		int64(in.TreatmentPct), int64(in.BucketStart), int64(in.BucketEnd),
+	)
+	if ferr != nil || !sc.Ok {
+		switch sc.ErrCode {
+		case "invalid_layer_mode":
+			return ExperimentSpec{}, fmt.Errorf("%w: layer_mode must be %q or %q (got %q)", ErrInvalidExperiment, LayerModeOrthogonal, LayerModeExclusive, in.LayerMode)
+		case "invalid_state":
+			return ExperimentSpec{}, fmt.Errorf("%w: invalid state %q", ErrInvalidExperiment, in.State)
+		case "invalid_treatment_pct":
+			return ExperimentSpec{}, fmt.Errorf("%w: treatment_pct must be in [0, 100] (got %d)", ErrInvalidExperiment, in.TreatmentPct)
+		default:
+			return ExperimentSpec{}, fmt.Errorf("%w: bucket range [%d, %d) must satisfy 0 <= bucket_start <= bucket_end <= 100", ErrInvalidExperiment, sc.BucketStart, sc.BucketEnd)
+		}
 	}
-	if !IsValidExperimentState(out.State) {
-		return ExperimentSpec{}, fmt.Errorf("%w: invalid state %q", ErrInvalidExperiment, in.State)
-	}
-	out.Description = strings.TrimSpace(in.Description)
-	out.Owner = strings.TrimSpace(in.Owner)
-	if out.PrimaryMetric = strings.TrimSpace(in.PrimaryMetric); out.PrimaryMetric == "" {
-		out.PrimaryMetric = DefaultExperimentPrimaryMetric
-	}
-	if out.TreatmentPct < 0 || out.TreatmentPct > 100 {
-		return ExperimentSpec{}, fmt.Errorf("%w: treatment_pct must be in [0, 100] (got %d)", ErrInvalidExperiment, in.TreatmentPct)
-	}
-	if out.LayerMode == LayerModeOrthogonal && out.BucketStart == 0 && out.BucketEnd == 0 {
-		out.BucketEnd = 100
-	}
-	if out.BucketStart < 0 || out.BucketEnd > 100 || out.BucketStart > out.BucketEnd {
-		return ExperimentSpec{}, fmt.Errorf("%w: bucket range [%d, %d) must satisfy 0 <= bucket_start <= bucket_end <= 100", ErrInvalidExperiment, out.BucketStart, out.BucketEnd)
-	}
+	out.LayerMode, out.State, out.PrimaryMetric = sc.LayerMode, sc.State, sc.PrimaryMetric
+	out.BucketStart, out.BucketEnd = int(sc.BucketStart), int(sc.BucketEnd)
+	out.Description, out.Owner = strings.TrimSpace(in.Description), strings.TrimSpace(in.Owner)
 	out.Config = in.Config.Normalize()
 	return out, nil
 }
@@ -414,42 +396,28 @@ func AssignExperimentArm(salt, unitKey string, treatmentPct int) (arm string, bu
 // explicit exp.Salt if non-empty, "layer:" + layer for exclusive layers, or
 // exp.ID for orthogonal layers.
 func EffectiveExperimentSalt(exp ExperimentSpec) string {
-	if s := strings.TrimSpace(exp.Salt); s != "" {
-		return s
+	s, err := TryF5EffectiveExperimentSalt(
+		decFariUtf8(strings.TrimSpace(exp.Salt), 256),
+		decFariNorm(exp.LayerMode, 32),
+		decFariUtf8(strings.TrimSpace(exp.Layer), 128),
+		decFariUtf8(strings.TrimSpace(exp.ID), 128),
+	)
+	if err != nil {
+		return strings.TrimSpace(exp.ID)
 	}
-	if strings.EqualFold(strings.TrimSpace(exp.LayerMode), LayerModeExclusive) {
-		return "layer:" + effectiveExperimentLayer(exp.Layer)
-	}
-	return strings.TrimSpace(exp.ID)
+	return s
 }
 
-// AssignExperimentForSpec evaluates the deterministic (non-sticky) bucket and
-// arm assignment for unitKey under exp's layer mode and bucket allocation.
-//
-//   - Orthogonal layers hash with EffectiveExperimentSalt(exp) (default exp.ID).
-//     Every unit is in slice (inSlice=true, assigned=true) and receives
-//     ArmTreatment when bucket < clamped(TreatmentPct), else ArmControl.
-//   - Exclusive layers hash with EffectiveExperimentSalt(exp) (default
-//     "layer:" + layer) against the half-open slice [BucketStart, BucketEnd).
-//     Units outside the slice return (ArmControl, bucket, false, false).
-//     Units inside the slice are independently split into treatment vs control
-//     using the secondary salt exp.ID + ":arm" so TreatmentPct=50 yields a
-//     50/50 split of the allocated slice and TreatmentPct=100 assigns the entire
-//     slice to ArmTreatment.
 func AssignExperimentForSpec(exp ExperimentSpec, unitKey string) (arm string, bucket int, inSlice, assigned bool) {
 	bucket = HashExperimentBucket(EffectiveExperimentSalt(exp), unitKey)
-	pct := clampExperimentPct(exp.TreatmentPct)
-	if strings.EqualFold(strings.TrimSpace(exp.LayerMode), LayerModeExclusive) {
-		if bucket < exp.BucketStart || bucket >= exp.BucketEnd {
-			return ArmControl, bucket, false, false
-		}
-		if HashExperimentBucket(strings.TrimSpace(exp.ID)+":arm", unitKey) < pct {
-			return ArmTreatment, bucket, true, true
-		}
-		return ArmControl, bucket, true, true
+	armBucket := bucket
+	lm := decFariNorm(exp.LayerMode, 32)
+	if lm == LayerModeExclusive && bucket >= exp.BucketStart && bucket < exp.BucketEnd {
+		armBucket = HashExperimentBucket(strings.TrimSpace(exp.ID)+":arm", unitKey)
 	}
-	if bucket < pct {
-		return ArmTreatment, bucket, true, true
+	res, err := TryF5AssignExperimentBucket(lm, int64(bucket), int64(armBucket), int64(exp.BucketStart), int64(exp.BucketEnd), int64(exp.TreatmentPct))
+	if err != nil {
+		return ArmControl, bucket, false, false
 	}
-	return ArmControl, bucket, true, true
+	return res.Arm, bucket, res.InSlice, res.Assigned
 }

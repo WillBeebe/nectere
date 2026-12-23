@@ -1,0 +1,1223 @@
+fari 5
+export application routing_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record PriceRates
+    input_per_m: Float64<reject, reject, half_even>
+    cache_read_per_m: Float64<reject, reject, half_even>
+    cache_write_per_m: Float64<reject, reject, half_even>
+    output_per_m: Float64<reject, reject, half_even>
+    per_call_floor: Float64<reject, reject, half_even>
+end
+
+export record F5CheckpointPricingInput
+    bucket_roles: Seq<Utf8<0, 128>, 0, 32>
+    category: Utf8<0, 64>
+    checkpoint: Utf8<0, 128>
+    model: Utf8<0, 128>
+    family: Utf8<0, 64>
+    bucket_unit: Utf8<0, 64>
+    wtu_weight: Float64<reject, reject, half_even>
+    base_rank: Int64
+    fallback_rank: Int64
+end
+
+export record F5SegmentCostInput
+    pricing: F5CheckpointPricingInput
+    input_tokens: Int64
+    cache_read_tokens: Int64
+    cache_write_tokens: Int64
+    output_tokens: Int64
+    thinking_tokens: Int64
+    calls: Int64
+    think_included_in_output: Bool
+end
+
+export record F5CacheBreakEvenInput
+    from_pricing: F5CheckpointPricingInput
+    to_pricing: F5CheckpointPricingInput
+    margin: Float64<reject, reject, half_even>
+    context_tokens: Int64
+    expected_input_per_call: Int64
+    expected_new_input_per_call: Int64
+    expected_output_per_call: Int64
+    expected_saved_output_tokens: Int64
+    expected_saved_thinking_tokens: Int64
+    expected_remaining_calls: Int64
+    from_rank: Int64
+    to_rank: Int64
+    cache_cold: Bool
+    cache_preserved: Bool
+    is_escalation: Bool
+end
+
+export record F5CacheBreakEvenResult
+    reason: Utf8<0, 64>
+    cache_bust_usd: Float64<reject, reject, half_even>
+    expected_savings_usd: Float64<reject, reject, half_even>
+    required_savings_usd: Float64<reject, reject, half_even>
+    net_savings_usd: Float64<reject, reject, half_even>
+    margin: Float64<reject, reject, half_even>
+    cache_bust_tokens: Int64
+    from_rank: Int64
+    to_rank: Int64
+    allow: Bool
+    blocked_by_cache_bust: Bool
+end
+
+export record F5TokenUsage
+    input_tokens: Int64
+    cache_read_tokens: Int64
+    cache_write_tokens: Int64
+    output_tokens: Int64
+    thinking_tokens: Int64
+    model_calls: Int64
+end
+
+export record F5UsageDelta
+    delta: F5TokenUsage
+    next_last_accounted: F5TokenUsage
+    cost_usd: Float64<reject, reject, half_even>
+    billable_output_tokens: Int64
+    pricing_rank: Int64
+    heavy_calls: Int64
+    light_calls: Int64
+    aggregate_only_remote: Bool
+    has_delta: Bool
+end
+
+export record F5StartOutcomeInput
+    start_profile: Utf8<0, 64>
+    baseline_profile: Utf8<0, 64>
+    escalation_count: Int64
+    mid_switch_count: Int64
+    start_switched: Bool
+    accepted: Bool
+    gen1_accepted: Bool
+    is_non_work_terminal: Bool
+end
+
+export record F5MidTaperOutcomeInput
+    action: Utf8<0, 64>
+    baseline_action: Utf8<0, 64>
+    escalation_count: Int64
+    actuated: Bool
+    subsequent_actuated_taper: Bool
+    accepted: Bool
+    gen1_accepted: Bool
+    is_non_work_terminal: Bool
+end
+
+export record F5DecisionOutcome
+    baseline_label: Utf8<0, 64>
+    actual_label: Utf8<0, 64>
+    success: Bool
+end
+
+export record F5TierCandidate
+    tier_index: Int64
+    orig_index: Int64
+    is_lite: Bool
+end
+
+export record F5MidTaskActionInput
+    category: Utf8<0, 64>
+    raw_action: Utf8<0, 64>
+    confidence: Float64<reject, reject, half_even>
+    min_conf_thinking: Float64<reject, reject, half_even>
+    min_conf_model: Float64<reject, reject, half_even>
+    min_conf_escalate: Float64<reject, reject, half_even>
+    has_action: Bool
+    can_taper_thinking: Bool
+    can_taper_model: Bool
+    can_escalate: Bool
+end
+
+export record F5MidTaskActionResult
+    recorded_action: Utf8<0, 64>
+    effective_action: Utf8<0, 64>
+    direction: Int64
+    should_switch: Bool
+end
+
+export record F5DAGMetrics
+    depth: Int64
+    max_depth: Int64
+    critical_remain: Int64
+    fan_out: Int64
+    transitive_fan_out: Int64
+    on_critical_path: Bool
+end
+
+pure fn append_i64_dag(s: Seq<Int64, 0, 256>, v: Int64) -> Seq<Int64, 0, 256>
+    let r: Result<Seq<Int64, 0, 256>, Unit> = s.append(v)
+    match r
+        Ok(ns) -> ns
+        Err(_) -> s
+    end
+end
+
+pure fn set_i64_dag(xs: Seq<Int64, 0, 256>, idx: Int64, val: Int64) -> Seq<Int64, 0, 256>
+    let n: Int64 = xs.len() as Int64
+    let empty: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with k: Int64 = 0i64, out: Seq<Int64, 0, 256> = empty
+        if k >= n then
+            break out
+        end
+        let item: Int64 = if k == idx then val else xs.get(k as UInt64).unwrap_or(0i64) end
+        continue(k + 1i64, append_i64_dag(out, item))
+    end
+end
+
+pure fn init_seq_i64_dag(n: Int64, val: Int64) -> Seq<Int64, 0, 256>
+    let empty: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with k: Int64 = 0i64, out: Seq<Int64, 0, 256> = empty
+        if k >= n then
+            break out
+        end
+        continue(k + 1i64, append_i64_dag(out, val))
+    end
+end
+
+pure fn csr_range(starts: Seq<Int64, 0, 257>, u: Int64, elen: Int64) -> (Int64, Int64)
+    let rs: Int64 = starts.get(u as UInt64).unwrap_or(0i64)
+    let re: Int64 = starts.get((u + 1i64) as UInt64).unwrap_or(rs)
+    let s: Int64 = if rs < 0i64 then 0i64 else if rs > elen then elen else rs end end
+    let e: Int64 = if re < s then s else if re > elen then elen else re end end
+    (s, e)
+end
+
+record KahnState
+    topo: Seq<Int64, 0, 256>
+    queue: Seq<Int64, 0, 256>
+    qhead: Int64
+    rem_in: Seq<Int64, 0, 256>
+    depth_to: Seq<Int64, 0, 256>
+end
+
+export pure fn app_compute_dag_metrics(
+    num_nodes: Int64,
+    target_idx: Int64,
+    out_start: Seq<Int64, 0, 257>,
+    out_dst: Seq<Int64, 0, 1024>,
+    in_deg: Seq<Int64, 0, 256>
+) -> F5DAGMetrics
+    if num_nodes <= 0i64 then
+        return F5DAGMetrics { depth: 1i64, max_depth: 1i64, critical_remain: 0i64, fan_out: 0i64, transitive_fan_out: 0i64, on_critical_path: true }
+    end
+    if target_idx < 0i64 || target_idx >= num_nodes || num_nodes > 256i64 then
+        return F5DAGMetrics { depth: 1i64, max_depth: 1i64, critical_remain: 0i64, fan_out: 0i64, transitive_fan_out: 0i64, on_critical_path: false }
+    end
+
+    let elen: Int64 = out_dst.len() as Int64
+    let empty_q: Seq<Int64, 0, 256> = []
+    let init_q: Seq<Int64, 0, 256> = repeat max_iters 257 with i: Int64 = 0i64, q: Seq<Int64, 0, 256> = empty_q
+        if i >= num_nodes then
+            break q
+        end
+        let next_q: Seq<Int64, 0, 256> = if in_deg.get(i as UInt64).unwrap_or(0i64) == 0i64 then append_i64_dag(q, i) else q end
+        continue(i + 1i64, next_q)
+    end
+
+    let kahn0: KahnState = KahnState {
+        topo: empty_q,
+        queue: init_q,
+        qhead: 0i64,
+        rem_in: in_deg,
+        depth_to: init_seq_i64_dag(num_nodes, 1i64)
+    }
+
+    let kahn: KahnState = repeat max_iters 257 with ks: KahnState = kahn0
+        let qlen: Int64 = ks.queue.len() as Int64
+        if ks.qhead >= qlen then
+            break ks
+        end
+        let u: Int64 = ks.queue.get(ks.qhead as UInt64).unwrap_or(0i64)
+        let u_depth: Int64 = ks.depth_to.get(u as UInt64).unwrap_or(1i64)
+        let rng: (Int64, Int64) = csr_range(out_start, u, elen)
+        let base_ks: KahnState = KahnState {
+            topo: append_i64_dag(ks.topo, u),
+            queue: ks.queue,
+            qhead: ks.qhead + 1i64,
+            rem_in: ks.rem_in,
+            depth_to: ks.depth_to
+        }
+        let next_ks: KahnState = repeat max_iters 1025 with ei: Int64 = rng.0, st: KahnState = base_ks
+            if ei >= rng.1 then
+                break st
+            end
+            let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+            let next_st: KahnState = if v < 0i64 || v >= num_nodes then
+                st
+            else
+                let prev_dv: Int64 = st.depth_to.get(v as UInt64).unwrap_or(1i64)
+                let next_depth_to: Seq<Int64, 0, 256> = if u_depth + 1i64 > prev_dv then
+                    set_i64_dag(st.depth_to, v, u_depth + 1i64)
+                else
+                    st.depth_to
+                end
+                let next_rem: Int64 = st.rem_in.get(v as UInt64).unwrap_or(1i64) - 1i64
+                let nq: Seq<Int64, 0, 256> = if next_rem == 0i64 then append_i64_dag(st.queue, v) else st.queue end
+                KahnState {
+                    topo: st.topo,
+                    queue: nq,
+                    qhead: st.qhead,
+                    rem_in: set_i64_dag(st.rem_in, v, next_rem),
+                    depth_to: next_depth_to
+                }
+            end
+            continue(ei + 1i64, next_st)
+        end
+        continue(next_ks)
+    end
+
+    let tlen: Int64 = kahn.topo.len() as Int64
+    let crit_after: Seq<Int64, 0, 256> = repeat max_iters 257 with ridx: Int64 = tlen - 1i64, ca: Seq<Int64, 0, 256> = init_seq_i64_dag(num_nodes, 0i64)
+        if ridx < 0i64 then
+            break ca
+        end
+        let u: Int64 = kahn.topo.get(ridx as UInt64).unwrap_or(0i64)
+        let rng: (Int64, Int64) = csr_range(out_start, u, elen)
+        let best_cu: Int64 = repeat max_iters 1025 with ei: Int64 = rng.0, acc_c: Int64 = ca.get(u as UInt64).unwrap_or(0i64)
+            if ei >= rng.1 then
+                break acc_c
+            end
+            let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+            let next_acc_c: Int64 = if v >= 0i64 && v < num_nodes then
+                let cv: Int64 = ca.get(v as UInt64).unwrap_or(0i64) + 1i64
+                if cv > acc_c then cv else acc_c end
+            else
+                acc_c
+            end
+            continue(ei + 1i64, next_acc_c)
+        end
+        let next_ca: Seq<Int64, 0, 256> = if best_cu > 0i64 then set_i64_dag(ca, u, best_cu) else ca end
+        continue(ridx - 1i64, next_ca)
+    end
+
+    let max_depth: Int64 = repeat max_iters 257 with i: Int64 = 0i64, md: Int64 = 1i64
+        if i >= num_nodes then
+            break md
+        end
+        let tot: Int64 = kahn.depth_to.get(i as UInt64).unwrap_or(1i64) + crit_after.get(i as UInt64).unwrap_or(0i64)
+        continue(i + 1i64, if tot > md then tot else md end)
+    end
+
+    let trng: (Int64, Int64) = csr_range(out_start, target_idx, elen)
+    let init_vis: Seq<Int64, 0, 256> = init_seq_i64_dag(num_nodes, 0i64)
+    let seed: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>, Int64) = repeat max_iters 1025 with ei: Int64 = trng.0, q: Seq<Int64, 0, 256> = empty_q, vis: Seq<Int64, 0, 256> = init_vis, fo: Int64 = 0i64
+        if ei >= trng.1 then
+            break (q, vis, fo)
+        end
+        let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+        let valid_v: Bool = v >= 0i64 && v < num_nodes
+        let unseen_v: Bool = valid_v && vis.get(v as UInt64).unwrap_or(0i64) == 0i64
+        let nq: Seq<Int64, 0, 256> = if unseen_v then append_i64_dag(q, v) else q end
+        let nv: Seq<Int64, 0, 256> = if unseen_v then set_i64_dag(vis, v, 1i64) else vis end
+        let nfo: Int64 = if valid_v then fo + 1i64 else fo end
+        continue(ei + 1i64, nq, nv, nfo)
+    end
+
+    let trans_fan_out: Int64 = repeat max_iters 257 with bhead: Int64 = 0i64, bq: Seq<Int64, 0, 256> = seed.0, vis: Seq<Int64, 0, 256> = seed.1, tcnt: Int64 = 0i64
+        let blen: Int64 = bq.len() as Int64
+        if bhead >= blen then
+            break tcnt
+        end
+        let u: Int64 = bq.get(bhead as UInt64).unwrap_or(0i64)
+        let urng: (Int64, Int64) = csr_range(out_start, u, elen)
+        let next_pair: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 1025 with ei: Int64 = urng.0, q: Seq<Int64, 0, 256> = bq, vset: Seq<Int64, 0, 256> = vis
+            if ei >= urng.1 then
+                break (q, vset)
+            end
+            let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+            let push_v: Bool = v >= 0i64 && v < num_nodes && vset.get(v as UInt64).unwrap_or(0i64) == 0i64
+            let nq: Seq<Int64, 0, 256> = if push_v then append_i64_dag(q, v) else q end
+            let nvs: Seq<Int64, 0, 256> = if push_v then set_i64_dag(vset, v, 1i64) else vset end
+            continue(ei + 1i64, nq, nvs)
+        end
+        continue(bhead + 1i64, next_pair.0, next_pair.1, tcnt + 1i64)
+    end
+
+    let depth: Int64 = kahn.depth_to.get(target_idx as UInt64).unwrap_or(1i64)
+    let crit_remain: Int64 = crit_after.get(target_idx as UInt64).unwrap_or(0i64)
+    F5DAGMetrics {
+        depth: depth,
+        max_depth: max_depth,
+        critical_remain: crit_remain,
+        fan_out: seed.2,
+        transitive_fan_out: trans_fan_out,
+        on_critical_path: (depth + crit_remain) == max_depth
+    }
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn non_empty_str(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Utf8<0, 64>
+    if !a.eq("") then a else b end
+end
+
+pure fn is_alnum_byte(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 48u8 && b <= 57u8)
+end
+
+pure fn add_tok(s: Set<Utf8<0, 128>, 64>, tok: Utf8<0, 128>) -> Set<Utf8<0, 128>, 64>
+    let res: Result<Set<Utf8<0, 128>, 64>, Unit> = s.add(tok)
+    match res
+        Ok(next) -> next
+        Err(_) -> s
+    end
+end
+
+pure fn tokenize_lower_alnum(raw: Utf8<0, 128>) -> Set<Utf8<0, 128>, 64>
+    let trimmed: Utf8<0, 128> = raw.trim()
+    let n: UInt64 = trimmed.byte_len()
+    let s0: Set<Utf8<0, 128>, 64> = set_new<Utf8<0, 128>, 64>()
+    if n == 0u64 then
+        return s0
+    end
+    repeat max_iters 129 with idx: UInt64 = 0u64, tok_start: Int64 = -1i64, acc: Set<Utf8<0, 128>, 64> = s0
+        if idx >= n then
+            let final_acc: Set<Utf8<0, 128>, 64> = if tok_start >= 0i64 then
+                let part: Utf8<0, 128> = trimmed.byte_slice(tok_start as UInt64, n)
+                add_tok(acc, part)
+            else
+                acc
+            end
+            break final_acc
+        end
+        let b: UInt8 = trimmed.byte_at(idx).unwrap_or(0u8)
+        let is_al: Bool = is_alnum_byte(b)
+        let next_start: Int64 = if is_al then
+            if tok_start < 0i64 then idx as Int64 else tok_start end
+        else
+            -1i64
+        end
+        let next_acc: Set<Utf8<0, 128>, 64> = if !is_al && tok_start >= 0i64 then
+            let part: Utf8<0, 128> = trimmed.byte_slice(tok_start as UInt64, idx)
+            add_tok(acc, part)
+        else
+            acc
+        end
+        continue(idx + 1u64, next_start, next_acc)
+    end
+end
+
+export pure fn app_price_rates_for_rank(rank: Int64) -> PriceRates
+    if rank == 4i64 then
+        PriceRates { input_per_m: 10.0, cache_read_per_m: 1.0, cache_write_per_m: 12.5, output_per_m: 30.0, per_call_floor: 0.002 }
+    else
+        if rank == 2i64 then
+            PriceRates { input_per_m: 0.50, cache_read_per_m: 0.05, cache_write_per_m: 0.625, output_per_m: 2.50, per_call_floor: 0.0003 }
+        else
+            if rank == 1i64 then
+                PriceRates { input_per_m: 0.10, cache_read_per_m: 0.01, cache_write_per_m: 0.125, output_per_m: 0.40, per_call_floor: 0.0001 }
+            else
+                PriceRates { input_per_m: 3.0, cache_read_per_m: 0.30, cache_write_per_m: 3.75, output_per_m: 12.0, per_call_floor: 0.001 }
+            end
+        end
+    end
+end
+
+export pure fn app_normalize_pricing_rank(rank: Int64) -> Int64
+    if rank == 1i64 || rank == 2i64 || rank == 3i64 || rank == 4i64 then
+        rank
+    else
+        3i64
+    end
+end
+
+pure fn has_pricing_metadata(in: F5CheckpointPricingInput) -> Bool
+    in.base_rank > 0i64 || in.bucket_roles.len() > 0u64 || !in.category.trim().eq("") || !in.checkpoint.trim().eq("") || !in.model.trim().eq("") || !in.family.trim().eq("") || !in.bucket_unit.trim().eq("")
+end
+
+pure fn is_cross_checkpoint_group(norm_cp: Utf8<0, 128>) -> Bool
+    norm_cp.eq("next-tier") || norm_cp.eq("next_tier") || norm_cp.eq("next tier") || norm_cp.eq("next")
+end
+
+pure fn public_app_checkpoint_pricing_rank(norm_cp: Utf8<0, 128>, raw_model: Utf8<0, 128>, thinking_only: Bool) -> Int64
+    let target: Utf8<0, 128> = if norm_cp.eq("") || norm_cp.eq("other") then raw_model.trim() else norm_cp end
+    if target.eq("") then
+        return 0i64
+    end
+    if !thinking_only then
+        let model_toks: Set<Utf8<0, 128>, 64> = tokenize_lower_alnum(raw_model)
+        if model_toks.has("pro") && (model_toks.has("next") || model_toks.has("max") || model_toks.has("orchestrator")) then
+            return 4i64
+        end
+    end
+    let toks: Set<Utf8<0, 128>, 64> = tokenize_lower_alnum(target)
+    if toks.has("lite") then
+        1i64
+    else
+        if toks.has("haiku") then
+            2i64
+        else
+            if toks.has("sonnet") then
+                3i64
+            else
+                if toks.has("opus") then
+                    4i64
+                else
+                    if toks.has("flash") then
+                        2i64
+                    else
+                        if toks.has("pro") && (toks.has("next") || toks.has("max") || toks.has("orchestrator")) then
+                            4i64
+                        else
+                            if toks.has("pro") || toks.has("codex") then
+                                3i64
+                            else
+                                0i64
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+record RoleFlags
+    has_lite: Bool
+    has_next: Bool
+    has_flash_trust: Bool
+    has_secondary: Bool
+    has_wtu_offload: Bool
+    has_3p_reserve: Bool
+end
+
+export pure fn app_checkpoint_pricing_rank(in: F5CheckpointPricingInput) -> Int64
+    let cat: Utf8<0, 64> = in.category.trim()
+    let cp: Utf8<0, 128> = in.checkpoint.trim()
+    let fallback: Int64 = app_normalize_pricing_rank(in.fallback_rank)
+    if cat.eq("model_tier") || is_cross_checkpoint_group(cp) then
+        return fallback
+    end
+    if in.base_rank > 0i64 then
+        return min_i64(in.base_rank, 4i64)
+    end
+    let init_rf: RoleFlags = RoleFlags {
+        has_lite: false,
+        has_next: false,
+        has_flash_trust: false,
+        has_secondary: false,
+        has_wtu_offload: false,
+        has_3p_reserve: false
+    }
+    let rf: RoleFlags = fold in.bucket_roles init init_rf max_steps 32 |acc, raw|
+        let parts: Seq<Utf8<0, 128>, 0, 129> = raw.split(",")
+        fold parts init acc max_steps 32 |pacc, part|
+            let p: Utf8<0, 128> = part.trim()
+            if p.eq("lite") then
+                fold_continue(RoleFlags { ..pacc, has_lite: true })
+            else
+                if p.eq("next") then
+                    fold_continue(RoleFlags { ..pacc, has_next: true })
+                else
+                    if p.eq("flash_trust") then
+                        fold_continue(RoleFlags { ..pacc, has_flash_trust: true })
+                    else
+                        if p.eq("secondary") then
+                            fold_continue(RoleFlags { ..pacc, has_secondary: true })
+                        else
+                            if p.eq("wtu_offload") then
+                                fold_continue(RoleFlags { ..pacc, has_wtu_offload: true })
+                            else
+                                if p.eq("3p_reserve") then
+                                    fold_continue(RoleFlags { ..pacc, has_3p_reserve: true })
+                                else
+                                    fold_continue(pacc)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if rf.has_next && !rf.has_secondary then
+        return fallback
+    end
+    let rk: Int64 = public_app_checkpoint_pricing_rank(cp, in.model, cat.eq("thinking_effort"))
+    if rk > 0i64 then
+        return rk
+    end
+    if rf.has_lite then
+        return 1i64
+    end
+    if rf.has_flash_trust then
+        return 2i64
+    end
+    if rf.has_3p_reserve then
+        return 4i64
+    end
+    if rf.has_secondary || rf.has_wtu_offload then
+        return 3i64
+    end
+    if in.bucket_unit.trim().eq("wtu") then
+        let fam: Utf8<0, 64> = in.family.trim()
+        if fam.eq("google") then
+            return 3i64
+        end
+        if fam.eq("anthropic") || fam.eq("openai") then
+            return 4i64
+        end
+    end
+    fallback
+end
+
+export pure fn billable_output_tokens(output_tokens: Int64, thinking_tokens: Int64, think_included: Bool) -> Int64
+    let out_v: Int64 = max_i64(0i64, output_tokens)
+    let think_v: Int64 = max_i64(0i64, thinking_tokens)
+    if think_included then
+        max_i64(out_v, think_v)
+    else
+        out_v + think_v
+    end
+end
+
+export pure fn app_estimate_segment_cost_for_rank(
+    rank: Int64,
+    d_in: Int64,
+    d_cache: Int64,
+    d_cache_write: Int64,
+    d_out: Int64,
+    d_think: Int64,
+    d_calls: Int64,
+    think_included: Bool
+) -> Float64<reject, reject, half_even>
+    let rates: PriceRates = app_price_rates_for_rank(rank)
+    let in_tok: Int64 = max_i64(0i64, d_in)
+    let cache_tok: Int64 = max_i64(0i64, d_cache)
+    let cache_wr_tok: Int64 = max_i64(0i64, d_cache_write)
+    let bill_out: Int64 = billable_output_tokens(d_out, d_think, think_included)
+    let c_in: Float64<reject, reject, half_even> = (in_tok as Float64<reject, reject, half_even>) * rates.input_per_m
+    let c_cache: Float64<reject, reject, half_even> = (cache_tok as Float64<reject, reject, half_even>) * rates.cache_read_per_m
+    let c_wr: Float64<reject, reject, half_even> = (cache_wr_tok as Float64<reject, reject, half_even>) * rates.cache_write_per_m
+    let c_out: Float64<reject, reject, half_even> = (bill_out as Float64<reject, reject, half_even>) * rates.output_per_m
+    let tok_cost: Float64<reject, reject, half_even> = (c_in + c_cache + c_wr + c_out) / 1000000.0
+    if tok_cost <= 0.0 && d_calls > 0i64 then
+        (d_calls as Float64<reject, reject, half_even>) * rates.per_call_floor
+    else
+        tok_cost
+    end
+end
+
+export pure fn app_estimate_model_segment_cost_usd(in: F5SegmentCostInput) -> Float64<reject, reject, half_even>
+    let rank: Int64 = app_checkpoint_pricing_rank(in.pricing)
+    app_estimate_segment_cost_for_rank(rank, in.input_tokens, in.cache_read_tokens, in.cache_write_tokens, in.output_tokens, in.thinking_tokens, in.calls, in.think_included_in_output)
+end
+
+pure fn resolve_break_even_rank(hint: F5CheckpointPricingInput, direct_rank: Int64) -> Int64
+    if has_pricing_metadata(hint) then
+        let eff_fb: Int64 = if hint.fallback_rank == 0i64 && direct_rank > 0i64 then direct_rank else hint.fallback_rank end
+        app_checkpoint_pricing_rank(F5CheckpointPricingInput { ..hint, fallback_rank: eff_fb })
+    else
+        if direct_rank > 0i64 then
+            app_normalize_pricing_rank(direct_rank)
+        else
+            app_normalize_pricing_rank(hint.fallback_rank)
+        end
+    end
+end
+
+export pure fn app_evaluate_taper_cache_break_even(in: F5CacheBreakEvenInput) -> F5CacheBreakEvenResult
+    let from_rank: Int64 = resolve_break_even_rank(in.from_pricing, in.from_rank)
+    let to_rank: Int64 = resolve_break_even_rank(in.to_pricing, in.to_rank)
+    let from_rates: PriceRates = app_price_rates_for_rank(from_rank)
+    let to_rates: PriceRates = app_price_rates_for_rank(to_rank)
+
+    let margin: Float64<reject, reject, half_even> = if is_nan(in.margin) || is_inf(in.margin) || in.margin <= 0.0 then 1.1 else in.margin end
+    let ctx_tokens: Int64 = max_i64(0i64, in.context_tokens)
+    let rem_calls: Int64 = max_i64(0i64, in.expected_remaining_calls)
+    let raw_prefix: Int64 = max_i64(0i64, in.expected_input_per_call)
+    let prefix_per_call: Int64 = if raw_prefix == 0i64 then ctx_tokens else raw_prefix end
+    let new_in_per_call: Int64 = max_i64(0i64, in.expected_new_input_per_call)
+    let out_per_call: Int64 = max_i64(0i64, in.expected_output_per_call)
+    let saved_out: Int64 = max_i64(0i64, in.expected_saved_output_tokens)
+    let saved_think: Int64 = max_i64(0i64, in.expected_saved_thinking_tokens)
+
+    let mut cache_bust_usd: Float64<reject, reject, half_even> = 0.0
+    let mut cache_bust_tokens: Int64 = 0i64
+    let mut exp_sav_usd: Float64<reject, reject, half_even> = 0.0
+    let mut warm_prefix_calls: Int64 = 0i64
+
+    if in.cache_preserved then
+        warm_prefix_calls = rem_calls
+    else
+        if in.cache_cold then
+            if rem_calls > 0i64 then
+                exp_sav_usd = exp_sav_usd + (prefix_per_call as Float64<reject, reject, half_even>) * (from_rates.input_per_m - to_rates.input_per_m) / 1000000.0
+                warm_prefix_calls = rem_calls - 1i64
+            end
+        else
+            if ctx_tokens > 0i64 then
+                cache_bust_tokens = ctx_tokens
+                let raw_bust: Float64<reject, reject, half_even> = (ctx_tokens as Float64<reject, reject, half_even>) * (to_rates.input_per_m - from_rates.cache_read_per_m) / 1000000.0
+                if raw_bust > 0.0 then
+                    cache_bust_usd = raw_bust
+                else
+                    if rem_calls > 0i64 then
+                        exp_sav_usd = exp_sav_usd + (0.0 - raw_bust)
+                    end
+                end
+                warm_prefix_calls = max_i64(0i64, rem_calls - 1i64)
+            else
+                warm_prefix_calls = rem_calls
+            end
+        end
+    end
+
+    if warm_prefix_calls > 0i64 && prefix_per_call > 0i64 then
+        exp_sav_usd = exp_sav_usd + (warm_prefix_calls as Float64<reject, reject, half_even>) * (prefix_per_call as Float64<reject, reject, half_even>) * (from_rates.cache_read_per_m - to_rates.cache_read_per_m) / 1000000.0
+    end
+    if rem_calls > 0i64 && new_in_per_call > 0i64 then
+        exp_sav_usd = exp_sav_usd + (rem_calls as Float64<reject, reject, half_even>) * (new_in_per_call as Float64<reject, reject, half_even>) * (from_rates.input_per_m - to_rates.input_per_m) / 1000000.0
+    end
+
+    let base_out: Int64 = rem_calls * out_per_call
+    let total_saved_out: Int64 = saved_out + saved_think
+    if base_out > 0i64 then
+        exp_sav_usd = exp_sav_usd + (base_out as Float64<reject, reject, half_even>) * (from_rates.output_per_m - to_rates.output_per_m) / 1000000.0
+    end
+    if total_saved_out > 0i64 then
+        let saved_in_base: Int64 = min_i64(total_saved_out, base_out)
+        let extra_saved: Int64 = total_saved_out - saved_in_base
+        exp_sav_usd = exp_sav_usd + ((saved_in_base as Float64<reject, reject, half_even>) * to_rates.output_per_m + (extra_saved as Float64<reject, reject, half_even>) * from_rates.output_per_m) / 1000000.0
+    end
+
+    let req_sav_usd: Float64<reject, reject, half_even> = cache_bust_usd * margin
+    let net_sav_usd: Float64<reject, reject, half_even> = exp_sav_usd - cache_bust_usd
+    if in.is_escalation then
+        return F5CacheBreakEvenResult {
+            reason: "escalation_never_blocked",
+            cache_bust_usd: cache_bust_usd,
+            expected_savings_usd: exp_sav_usd,
+            required_savings_usd: req_sav_usd,
+            net_savings_usd: net_sav_usd,
+            margin: margin,
+            cache_bust_tokens: cache_bust_tokens,
+            from_rank: from_rank,
+            to_rank: to_rank,
+            allow: true,
+            blocked_by_cache_bust: false
+        }
+    end
+    if exp_sav_usd > req_sav_usd then
+        return F5CacheBreakEvenResult {
+            reason: "cache_break_even_passed",
+            cache_bust_usd: cache_bust_usd,
+            expected_savings_usd: exp_sav_usd,
+            required_savings_usd: req_sav_usd,
+            net_savings_usd: net_sav_usd,
+            margin: margin,
+            cache_bust_tokens: cache_bust_tokens,
+            from_rank: from_rank,
+            to_rank: to_rank,
+            allow: true,
+            blocked_by_cache_bust: false
+        }
+    end
+    let blocked: Bool = cache_bust_usd > 0.0
+    let rsn: Utf8<0, 64> = if blocked then "cache_bust_exceeds_expected_savings" else "no_expected_savings" end
+    F5CacheBreakEvenResult {
+        reason: rsn,
+        cache_bust_usd: cache_bust_usd,
+        expected_savings_usd: exp_sav_usd,
+        required_savings_usd: req_sav_usd,
+        net_savings_usd: net_sav_usd,
+        margin: margin,
+        cache_bust_tokens: cache_bust_tokens,
+        from_rank: from_rank,
+        to_rank: to_rank,
+        allow: false,
+        blocked_by_cache_bust: blocked
+    }
+end
+
+export pure fn app_outcome_to_trial_status(outcome_low: Utf8<0, 64>) -> Utf8<0, 64>
+    let t: Utf8<0, 64> = outcome_low.trim()
+    if t.eq("accept") then
+        "accepted"
+    else
+        if t.eq("reject") then
+            "rejected"
+        else
+            if t.eq("incomplete") then
+                "incomplete"
+            else
+                if t.eq("skip") then
+                    "skipped"
+                else
+                    if t.eq("supersede") then
+                        "superseded"
+                    else
+                        if t.eq("cancel") then
+                            "cancelled"
+                        else
+                            ""
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
+export pure fn app_clamp_monotonic_token_usage(cur: F5TokenUsage, prev: F5TokenUsage) -> F5TokenUsage
+    F5TokenUsage {
+        input_tokens: max_i64(cur.input_tokens, prev.input_tokens),
+        cache_read_tokens: max_i64(cur.cache_read_tokens, prev.cache_read_tokens),
+        cache_write_tokens: max_i64(cur.cache_write_tokens, prev.cache_write_tokens),
+        output_tokens: max_i64(cur.output_tokens, prev.output_tokens),
+        thinking_tokens: max_i64(cur.thinking_tokens, prev.thinking_tokens),
+        model_calls: max_i64(cur.model_calls, prev.model_calls)
+    }
+end
+
+export pure fn app_compute_usage_delta_for_rank(prev: F5TokenUsage, cur: F5TokenUsage, rank: Int64, is_remote: Bool, think_included: Bool) -> F5UsageDelta
+    let d_in: Int64 = max_i64(0i64, cur.input_tokens - prev.input_tokens)
+    let d_cache: Int64 = max_i64(0i64, cur.cache_read_tokens - prev.cache_read_tokens)
+    let d_wr: Int64 = max_i64(0i64, cur.cache_write_tokens - prev.cache_write_tokens)
+    let d_out: Int64 = max_i64(0i64, cur.output_tokens - prev.output_tokens)
+    let d_think: Int64 = max_i64(0i64, cur.thinking_tokens - prev.thinking_tokens)
+    let d_calls: Int64 = max_i64(0i64, cur.model_calls - prev.model_calls)
+
+    if d_in == 0i64 && d_cache == 0i64 && d_wr == 0i64 && d_out == 0i64 && d_think == 0i64 && d_calls == 0i64 then
+        let zero_d: F5TokenUsage = F5TokenUsage { input_tokens: 0i64, cache_read_tokens: 0i64, cache_write_tokens: 0i64, output_tokens: 0i64, thinking_tokens: 0i64, model_calls: 0i64 }
+        return F5UsageDelta {
+            delta: zero_d,
+            next_last_accounted: prev,
+            cost_usd: 0.0,
+            billable_output_tokens: 0i64,
+            pricing_rank: 0i64,
+            heavy_calls: 0i64,
+            light_calls: 0i64,
+            aggregate_only_remote: false,
+            has_delta: false
+        }
+    end
+    let delta_u: F5TokenUsage = F5TokenUsage {
+        input_tokens: d_in,
+        cache_read_tokens: d_cache,
+        cache_write_tokens: d_wr,
+        output_tokens: d_out,
+        thinking_tokens: d_think,
+        model_calls: d_calls
+    }
+    let agg_only: Bool = is_remote && d_in > 0i64 && d_cache == 0i64 && d_wr == 0i64 && d_out == 0i64 && d_think == 0i64
+    let cost_usd: Float64<reject, reject, half_even> = if agg_only then
+        0.0
+    else
+        app_estimate_segment_cost_for_rank(rank, d_in, d_cache, d_wr, d_out, d_think, d_calls, think_included)
+    end
+    let heavy: Int64 = if rank >= 3i64 then d_calls else 0i64 end
+    let light: Int64 = if rank >= 3i64 then 0i64 else d_calls end
+    F5UsageDelta {
+        delta: delta_u,
+        next_last_accounted: app_clamp_monotonic_token_usage(cur, prev),
+        cost_usd: cost_usd,
+        billable_output_tokens: billable_output_tokens(d_out, d_think, think_included),
+        pricing_rank: app_normalize_pricing_rank(rank),
+        heavy_calls: heavy,
+        light_calls: light,
+        aggregate_only_remote: agg_only,
+        has_delta: true
+    }
+end
+
+export pure fn app_compute_model_usage_delta(prev: F5TokenUsage, cur: F5TokenUsage, pricing: F5CheckpointPricingInput, is_remote: Bool, think_included: Bool) -> F5UsageDelta
+    app_compute_usage_delta_for_rank(prev, cur, app_checkpoint_pricing_rank(pricing), is_remote, think_included)
+end
+
+export pure fn app_correlate_start_outcome(in: F5StartOutcomeInput) -> F5DecisionOutcome
+    let base_profile: Utf8<0, 64> = non_empty_str(in.baseline_profile, "reasoning_high")
+    let mut actual_profile: Utf8<0, 64> = if in.start_switched then non_empty_str(in.start_profile, base_profile) else base_profile end
+    let mut start_success: Bool = in.accepted
+    if in.is_non_work_terminal then
+        actual_profile = ""
+        start_success = false
+    else
+        if !in.gen1_accepted || in.escalation_count > 0i64 then
+            actual_profile = "frontier_heavy"
+            start_success = false
+        else
+            if in.accepted && in.mid_switch_count > 0i64 && in.escalation_count == 0i64 then
+                actual_profile = "fast_standard"
+            end
+        end
+    end
+    F5DecisionOutcome { baseline_label: base_profile, actual_label: actual_profile, success: start_success }
+end
+
+export pure fn app_correlate_mid_taper_outcome(in: F5MidTaperOutcomeInput) -> F5DecisionOutcome
+    let base_act: Utf8<0, 64> = non_empty_str(in.baseline_action, "keep")
+    let mut actual_act: Utf8<0, 64> = base_act
+    let mut ok_act: Bool = in.accepted
+    let failed_or_esc: Bool = !in.accepted || !in.gen1_accepted || in.escalation_count > 0i64
+
+    if in.is_non_work_terminal then
+        actual_act = ""
+        ok_act = false
+    else
+        if in.action.eq("keep") then
+            if !failed_or_esc then
+                actual_act = "keep"
+                ok_act = true
+            else
+                if in.subsequent_actuated_taper then
+                    actual_act = ""
+                    ok_act = false
+                else
+                    actual_act = "escalate"
+                    ok_act = false
+                end
+            end
+        else
+            if in.action.eq("taper_thinking") || in.action.eq("taper_model") then
+                if failed_or_esc then
+                    actual_act = "escalate"
+                    ok_act = false
+                else
+                    if in.actuated then
+                        actual_act = in.action
+                        ok_act = true
+                    else
+                        actual_act = base_act
+                        ok_act = true
+                    end
+                end
+            else
+                if in.action.eq("escalate") then
+                    if in.actuated then
+                        actual_act = "escalate"
+                        ok_act = in.accepted
+                    else
+                        if failed_or_esc then
+                            actual_act = "escalate"
+                            ok_act = false
+                        else
+                            actual_act = base_act
+                            ok_act = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    F5DecisionOutcome { baseline_label: base_act, actual_label: actual_act, success: ok_act }
+end
+
+export pure fn app_baseline_start_profile(cat: Utf8<0, 64>, is_lite: Bool, ladder_idx: Int64, ladder_len: Int64, cost_rank: Int64) -> Utf8<0, 32>
+    if cat.eq("model_tier") then
+        if is_lite then
+            return "lite_mechanical"
+        end
+        if ladder_len > 0i64 && ladder_idx == ladder_len - 1i64 then
+            return "fast_standard"
+        end
+        return "frontier_heavy"
+    end
+    if cat.eq("thinking_effort") then
+        if ladder_idx == 0i64 && ladder_len > 0i64 then
+            return "frontier_heavy"
+        end
+        if ladder_idx >= 0i64 && ladder_idx == ladder_len - 1i64 then
+            return "lite_mechanical"
+        end
+        if ladder_idx == 1i64 && ladder_len == 4i64 then
+            return "reasoning_high"
+        end
+        if ladder_idx == 1i64 && ladder_len > 4i64 then
+            return "frontier_heavy"
+        end
+        if ladder_idx == 2i64 && ladder_len > 4i64 then
+            return "reasoning_high"
+        end
+        if ladder_idx >= 0i64 && ladder_idx < ladder_len then
+            return "fast_standard"
+        end
+    end
+    if cost_rank == 4i64 then
+        "frontier_heavy"
+    else
+        if cost_rank == 3i64 then
+            "reasoning_high"
+        else
+            if cost_rank == 1i64 then
+                "lite_mechanical"
+            else
+                "fast_standard"
+            end
+        end
+    end
+end
+
+pure fn append_i64(xs: Seq<Int64, 0, 32>, v: Int64) -> Seq<Int64, 0, 32>
+    let res: Result<Seq<Int64, 0, 32>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+export pure fn app_thinking_start_candidate_indices(ladder_len: Int64, cur_idx: Int64, prof: Utf8<0, 32>, no_taper_down: Bool) -> Seq<Int64, 0, 32>
+    let empty: Seq<Int64, 0, 32> = [; cap 32]
+    if ladder_len <= 0i64 || cur_idx < 0i64 || cur_idx >= ladder_len then
+        return empty
+    end
+    let mut target_idx: Int64 = cur_idx
+    if prof.eq("frontier_heavy") then
+        target_idx = 0i64
+    else
+        if prof.eq("reasoning_high") then
+            target_idx = if ladder_len >= 5i64 then 2i64 else 1i64 end
+        else
+            if prof.eq("fast_standard") then
+                target_idx = if ladder_len >= 5i64 then 3i64 else min_i64(2i64, ladder_len - 1i64) end
+            else
+                if prof.eq("lite_mechanical") then
+                    target_idx = ladder_len - 1i64
+                else
+                    return empty
+                end
+            end
+        end
+    end
+    if no_taper_down && target_idx > cur_idx then
+        target_idx = cur_idx
+    end
+    if target_idx == cur_idx then
+        return empty
+    end
+    if target_idx > cur_idx then
+        let o1: Seq<Int64, 0, 32> = repeat max_iters 32 with i: Int64 = target_idx, acc: Seq<Int64, 0, 32> = empty
+            if i >= ladder_len then
+                break acc
+            end
+            continue(i + 1i64, append_i64(acc, i))
+        end
+        repeat max_iters 32 with i: Int64 = target_idx - 1i64, acc: Seq<Int64, 0, 32> = o1
+            if i <= cur_idx then
+                break acc
+            end
+            let next_acc: Seq<Int64, 0, 32> = if no_taper_down && i > cur_idx then acc else append_i64(acc, i) end
+            continue(i - 1i64, next_acc)
+        end
+    else
+        repeat max_iters 32 with i: Int64 = target_idx, acc: Seq<Int64, 0, 32> = empty
+            if i >= cur_idx then
+                break acc
+            end
+            let next_acc: Seq<Int64, 0, 32> = if no_taper_down && i > cur_idx then acc else append_i64(acc, i) end
+            continue(i + 1i64, next_acc)
+        end
+    end
+end
+
+pure fn append_tier_cand(xs: Seq<F5TierCandidate, 0, 32>, c: F5TierCandidate) -> Seq<F5TierCandidate, 0, 32>
+    let res: Result<Seq<F5TierCandidate, 0, 32>, Unit> = xs.append(c)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+export pure fn app_model_tier_start_candidates(
+    next_enums_low: Seq<Utf8<0, 128>, 0, 16>,
+    lite_len: Int64,
+    cur_enum_low: Utf8<0, 128>,
+    cur_is_lite: Bool,
+    allow_lite: Bool,
+    prof: Utf8<0, 32>,
+    no_taper_down: Bool
+) -> Seq<F5TierCandidate, 0, 32>
+    let empty: Seq<F5TierCandidate, 0, 32> = [; cap 32]
+    let next_len: Int64 = next_enums_low.len() as Int64
+    if next_len == 0i64 then
+        return empty
+    end
+    let mut cur_idx: Int64 = -1i64
+    let found_idx: Int64 = repeat max_iters 16 with i: Int64 = 0i64
+        if i >= next_len then
+            break -1i64
+        end
+        let e: Utf8<0, 128> = next_enums_low.get(i as UInt64).unwrap_or("")
+        if e.eq(cur_enum_low) then
+            break i
+        end
+        continue(i + 1i64)
+    end
+    cur_idx = found_idx
+    if cur_idx < 0i64 then
+        if cur_is_lite && allow_lite then
+            cur_idx = next_len
+        else
+            return empty
+        end
+    end
+    let low_std_idx: Int64 = next_len - 1i64
+    let mut raw: Seq<F5TierCandidate, 0, 32> = empty
+    if prof.eq("frontier_heavy") || prof.eq("reasoning_high") then
+        raw = repeat max_iters 16 with i: Int64 = 0i64, acc: Seq<F5TierCandidate, 0, 32> = empty
+            if i >= next_len then
+                break acc
+            end
+            continue(i + 1i64, append_tier_cand(acc, F5TierCandidate { tier_index: i, orig_index: i, is_lite: false }))
+        end
+    else
+        if prof.eq("fast_standard") then
+            raw = repeat max_iters 16 with i: Int64 = low_std_idx, acc: Seq<F5TierCandidate, 0, 32> = empty
+                if i < 0i64 then
+                    break acc
+                end
+                continue(i - 1i64, append_tier_cand(acc, F5TierCandidate { tier_index: i, orig_index: i, is_lite: false }))
+            end
+        else
+            if prof.eq("lite_mechanical") then
+                let r_lite: Seq<F5TierCandidate, 0, 32> = if allow_lite then
+                    repeat max_iters 16 with i: Int64 = 0i64, acc: Seq<F5TierCandidate, 0, 32> = empty
+                        if i >= lite_len then
+                            break acc
+                        end
+                        continue(i + 1i64, append_tier_cand(acc, F5TierCandidate { tier_index: next_len, orig_index: i, is_lite: true }))
+                    end
+                else
+                    empty
+                end
+                raw = if low_std_idx >= 0i64 && low_std_idx < next_len then
+                    append_tier_cand(r_lite, F5TierCandidate { tier_index: low_std_idx, orig_index: low_std_idx, is_lite: false })
+                else
+                    r_lite
+                end
+            else
+                return empty
+            end
+        end
+    end
+    fold raw init empty max_steps 32 |acc, cnd|
+        if no_taper_down && cnd.tier_index > cur_idx then
+            fold_continue(acc)
+        else
+            if !cnd.is_lite then
+                let en: Utf8<0, 128> = next_enums_low.get(cnd.orig_index as UInt64).unwrap_or("")
+                if en.eq(cur_enum_low) then
+                    fold_break(acc)
+                else
+                    fold_continue(append_tier_cand(acc, cnd))
+                end
+            else
+                fold_continue(append_tier_cand(acc, cnd))
+            end
+        end
+    end
+end
+
+export pure fn app_passes_rank_floor(cur_rank: Int64, target_rank: Int64, floor_rank: Int64) -> Bool
+    floor_rank <= 0i64 || target_rank >= floor_rank || target_rank >= cur_rank
+end
+
+export pure fn app_is_rework_start(generation: UInt64, status: Utf8<0, 64>, anneal_blocked_gen: UInt64) -> Bool
+    generation >= 2u64 || (status.eq("rejected") && generation >= 1u64) || (anneal_blocked_gen > 0u64 && generation + 1u64 <= anneal_blocked_gen)
+end
+
+export pure fn app_allows_start_transition(cur_rank: Int64, target_rank: Int64, floor_rank: Int64, is_rework: Bool) -> Bool
+    if is_rework && target_rank < cur_rank then
+        false
+    else
+        app_passes_rank_floor(cur_rank, target_rank, floor_rank)
+    end
+end
+
+export pure fn app_allows_thinking_transition(cur_idx: Int64, target_idx: Int64, no_taper_down: Bool) -> Bool
+    !(no_taper_down && cur_idx >= 0i64 && target_idx > cur_idx)
+end
+
+export pure fn app_evaluate_mid_task_action(in: F5MidTaskActionInput) -> F5MidTaskActionResult
+    if !in.has_action || in.raw_action.eq("") || in.raw_action.eq("keep") then
+        return F5MidTaskActionResult { recorded_action: "keep", effective_action: "keep", direction: 0i64, should_switch: false }
+    end
+    if in.raw_action.eq("taper_thinking") then
+        if !in.category.eq("thinking_effort") || !in.can_taper_thinking || in.confidence < in.min_conf_thinking then
+            return F5MidTaskActionResult { recorded_action: "taper_thinking", effective_action: "keep", direction: 0i64, should_switch: false }
+        end
+        return F5MidTaskActionResult { recorded_action: "taper_thinking", effective_action: "taper_thinking", direction: 1i64, should_switch: true }
+    end
+    if in.raw_action.eq("taper_model") then
+        if !in.category.eq("model_tier") || !in.can_taper_model || in.confidence < in.min_conf_model then
+            return F5MidTaskActionResult { recorded_action: "taper_model", effective_action: "keep", direction: 0i64, should_switch: false }
+        end
+        return F5MidTaskActionResult { recorded_action: "taper_model", effective_action: "taper_model", direction: 1i64, should_switch: true }
+    end
+    if in.raw_action.eq("escalate") then
+        if !in.can_escalate || in.confidence < in.min_conf_escalate then
+            return F5MidTaskActionResult { recorded_action: "escalate", effective_action: "keep", direction: 0i64, should_switch: false }
+        end
+        return F5MidTaskActionResult { recorded_action: "escalate", effective_action: "escalate", direction: 2i64, should_switch: true }
+    end
+    F5MidTaskActionResult { recorded_action: "keep", effective_action: "keep", direction: 0i64, should_switch: false }
+end
+
+export pure fn app_should_check_mid_task(
+    step_count: UInt32,
+    prev_step: UInt32,
+    model_calls: Int64,
+    prev_calls: Int64,
+    min_steps: Int64,
+    min_calls: Int64,
+    interval_steps: Int64,
+    interval_calls: Int64,
+    from_watchdog: Bool
+) -> Bool
+    if (step_count as Int64) < min_steps || model_calls < min_calls then
+        return false
+    end
+    if !from_watchdog && prev_step > 0u32 && ((step_count - prev_step) as Int64) < interval_steps && (prev_calls == 0i64 || model_calls - prev_calls < interval_calls) then
+        return false
+    end
+    true
+end
+
+export pure fn app_classify_session_interrupt_safety(reporting: Bool, active_mutating: Bool, active_planner: Bool, waiting_steps: Int64, status_upper: Utf8<0, 128>) -> (Bool, Bool)
+    if reporting then
+        (true, true)
+    else
+        let unsafe_step: Bool = waiting_steps > 0i64 || active_mutating || active_planner || status_upper.trim().contains("WAITING")
+        (false, unsafe_step)
+    end
+end
+
+export pure fn app_clamp_ddp_prior(current: Int64, delta: Int64) -> (Int64, Bool)
+    let raw: Int64 = current + delta
+    let clamped: Int64 = if raw < -2i64 then -2i64 else if raw > 2i64 then 2i64 else raw end end
+    (clamped, clamped != current)
+end
+
+export pure fn spec_verify_rank_bounds(r: Int64) -> Bool
+    let n: Int64 = app_normalize_pricing_rank(r)
+    n >= 1i64 && n <= 4i64
+end
+
+export pure fn spec_verify_routing_sanity(r: Int64) -> Bool
+    let rates: PriceRates = app_price_rates_for_rank(r)
+    let ddp: (Int64, Bool) = app_clamp_ddp_prior(2i64, 5i64)
+    let dm: F5DAGMetrics = app_compute_dag_metrics(3i64, 0i64, [0i64, 1i64, 2i64, 2i64], [1i64, 2i64], [0i64, 1i64, 1i64])
+    let dag_ok: Bool = dm.max_depth == 3i64 && dm.transitive_fan_out == 2i64 && dm.on_critical_path
+    rates.input_per_m > 0.0 && ddp.0 == 2i64 && !ddp.1 && app_outcome_to_trial_status("accept").eq("accepted") && dag_ok
+end
+

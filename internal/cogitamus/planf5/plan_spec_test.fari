@@ -1,0 +1,32 @@
+scenario plan_invariants
+  entry consult_op_slot_i64
+  seed 42
+  given op_i 15
+  at 0ms consult_op_slot_i64
+  expect slot_arbiter_v2 consult_op_slot_i64(15) == 11 "contextArbiterV2Op maps to slot 11"
+  expect slot_taper consult_op_slot_i64(1) == 0 "taperOp maps to slot 0"
+  expect slot_cost consult_op_slot_i64(5) == 1 "costOp maps to slot 1"
+  expect allow_scope allowed_addition_key("scope", false) == true "deliverable scope allowed"
+  expect forbid_missing allowed_addition_key("missing", true) == false "missing forbidden"
+  expect forbid_clarify allowed_addition_key("clarify", true) == false "clarify forbidden"
+  expect team_3 team_fill_len(3) == 4 "team 3 yields 3 branches plus +brief"
+  expect team_6 team_fill_len(6) == 7 "team 6 yields 6 branches plus +brief"
+  expect conn_seq classify_plan_connector("followed by") == 1 "sequential connector classified"
+  expect conn_par classify_plan_connector("in parallel") == 2 "parallel connector classified"
+  expect lex_stop freeform_lex_stop("their") == true "stop word filtered"
+  expect lex_keep freeform_lex_stop("latency") == false "content word kept"
+end
+
+generator gen_op_i
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 20
+end
+
+property consult_slot_always_0_11
+  forall op_i: Int64 from gen_op_i
+  max_cases 21
+  shrink_max_steps 8
+  expect consult_slot_in_bounds(op_i) == true
+end

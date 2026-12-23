@@ -478,120 +478,112 @@ func (s *Store) ListExperimentTrials(ctx context.Context, filter ExperimentTrial
 }
 
 type armStatsAccum struct {
-	stats     ExperimentArmStats
-	costs     []float64
-	durations []float64
-	wtus      []float64
-	sumPeak   float64
+	stats  ExperimentArmStats
+	trials []F5ExpTrialIn
 }
 
 func newArmStatsAccum() armStatsAccum {
 	return armStatsAccum{
-		stats: ExperimentArmStats{
-			EpochCounts:  map[int64]int{},
-			BucketCounts: map[string]int{},
-		},
+		stats: ExperimentArmStats{EpochCounts: map[int64]int{}, BucketCounts: map[string]int{}},
 	}
 }
 
 func (a *armStatsAccum) add(
-	accepted, gen1 bool,
-	costUSD float64,
-	costValid bool,
-	durationMs, peakCtx, epoch int64,
-	dissent, rework, escalation, errCount int,
-	bucketID string,
-	wtuConsumed float64,
-	wtuValid bool,
-	bucket429 int,
-	flashCaught bool,
-	wtuAvoided float64,
+	accepted, gen1 bool, costUSD float64, costValid bool, durationMs, peakCtx, epoch int64,
+	dissent, rework, escalation, errCount int, bucketID string, wtuConsumed float64,
+	wtuValid bool, bucket429 int, flashCaught bool, wtuAvoided float64,
 ) {
-	a.stats.N++
-	if accepted {
-		a.stats.Accepted++
+	if bid := strings.TrimSpace(bucketID); bid != "" {
+		a.stats.BucketCounts[bid]++
 	}
-	if gen1 {
-		a.stats.Gen1Accepted++
-	}
-	if errCount > 0 {
-		a.stats.ErrorTasks++
-	}
-	if costValid && !math.IsNaN(costUSD) && !math.IsInf(costUSD, 0) && costUSD >= 0 {
-		a.stats.CostValidN++
-		a.costs = append(a.costs, costUSD)
-	}
-	bucketID = strings.TrimSpace(bucketID)
-	if bucketID != "" {
-		a.stats.BucketCounts[bucketID]++
-	}
-	if bucket429 > 0 {
-		a.stats.TotalBucket429s += bucket429
-	}
-	if flashCaught {
-		a.stats.FlashPrecheckCaught++
-	}
-	if !math.IsNaN(wtuAvoided) && !math.IsInf(wtuAvoided, 0) && wtuAvoided > 0 {
-		a.stats.TotalWTUAvoidedEst += wtuAvoided
-	}
-	if wtuValid && wtuConsumed >= 0 && !math.IsInf(wtuConsumed, 0) {
-		a.stats.WTUValidN++
-		a.stats.TotalWTUConsumed += wtuConsumed
-		a.wtus = append(a.wtus, wtuConsumed)
-	}
-	a.durations = append(a.durations, float64(durationMs))
-	a.sumPeak += float64(peakCtx)
-	a.stats.TotalDissent += dissent
-	a.stats.TotalRework += rework
-	a.stats.TotalEscalations += escalation
 	a.stats.EpochCounts[epoch]++
+	a.trials = append(a.trials, F5ExpTrialIn{
+		Accepted: accepted, Gen1: gen1, CostUsd: costUSD, CostValid: costValid,
+		DurationMs: durationMs, PeakCtx: peakCtx, Dissent: int64(dissent), Rework: int64(rework),
+		Escalation: int64(escalation), ErrCount: int64(errCount), WtuConsumed: wtuConsumed,
+		WtuValid: wtuValid, Bucket429: int64(bucket429), FlashCaught: flashCaught, WtuAvoided: wtuAvoided,
+	})
 }
 
 func meanAndSampleStdDev(vals []float64) (mean, stddev float64) {
-	n := len(vals)
-	if n == 0 {
+	if len(vals) == 0 {
 		return 0, 0
 	}
-	var sum float64
+	if len(vals) <= 8192 {
+		if r, err := TryF5MeanAndSampleStddev(vals); err == nil {
+			return r.F0, r.F1
+		}
+	}
+	var sum, sq float64
 	for _, v := range vals {
 		sum += v
 	}
-	mean = sum / float64(n)
-	if n < 2 {
+	mean = sum / float64(len(vals))
+	if len(vals) < 2 {
 		return mean, 0
 	}
-	var sq float64
 	for _, v := range vals {
 		d := v - mean
 		sq += d * d
 	}
-	return mean, math.Sqrt(sq / float64(n-1))
+	return mean, math.Sqrt(sq / float64(len(vals)-1))
 }
 
 func (a *armStatsAccum) finish() ExperimentArmStats {
 	st := a.stats
-	if st.N == 0 {
+	if len(a.trials) == 0 {
 		return st
 	}
-	nf := float64(st.N)
-	st.AcceptRate = float64(st.Accepted) / nf
-	st.Gen1AcceptRate = float64(st.Gen1Accepted) / nf
-	st.ErrorRate = float64(st.ErrorTasks) / nf
-	st.AvgPeakCtxTokens = a.sumPeak / nf
-	st.MeanDurationMs, st.DurationStdDevMs = meanAndSampleStdDev(a.durations)
-	st.P95DurationMs = percentileFloat64(a.durations, 0.95)
-	if len(a.costs) > 0 {
-		st.MeanCostUSD, st.CostStdDevUSD = meanAndSampleStdDev(a.costs)
-		st.MedianCostUSD = percentileFloat64(a.costs, 0.50)
-		if len(a.costs) >= taperTrimmedMeanMinN {
-			st.TrimmedMeanCostUSD = trimmedMean10Float64(a.costs)
-		} else {
-			st.TrimmedMeanCostUSD = st.MeanCostUSD
+	var o F5ExpArmAggOut
+	if len(a.trials) <= 4096 {
+		o, _ = TryF5SummarizeExperimentArm(a.trials)
+	} else {
+		var costs, durations, wtus []float64
+		chunks := make([]F5ExpArmAggOut, 0, (len(a.trials)+4095)/4096)
+		for off := 0; off < len(a.trials); off += 4096 {
+			ch := a.trials[off:min(len(a.trials), off+4096)]
+			c, _ := TryF5SummarizeExperimentArm(ch)
+			chunks = append(chunks, c)
+			for _, t := range ch {
+				if t.CostValid && !math.IsNaN(t.CostUsd) && !math.IsInf(t.CostUsd, 0) && t.CostUsd >= 0 {
+					costs = append(costs, t.CostUsd)
+				}
+				durations = append(durations, float64(t.DurationMs))
+				if t.WtuValid && t.WtuConsumed >= 0 && !math.IsInf(t.WtuConsumed, 0) {
+					wtus = append(wtus, t.WtuConsumed)
+				}
+			}
+		}
+		for len(chunks) > 256 {
+			next := make([]F5ExpArmAggOut, 0, (len(chunks)+255)/256)
+			for off := 0; off < len(chunks); off += 256 {
+				mc, _ := TryF5MergeExperimentArmChunks(chunks[off:min(len(chunks), off+256)])
+				next = append(next, mc)
+			}
+			chunks = next
+		}
+		o, _ = TryF5MergeExperimentArmChunks(chunks)
+		o.MeanDurationMs, o.DurationStdDevMs = meanAndSampleStdDev(durations)
+		o.P95DurationMs = percentileFloat64(durations, 0.95)
+		if len(costs) > 0 {
+			o.MeanCostUsd, o.CostStdDevUsd = meanAndSampleStdDev(costs)
+			o.MedianCostUsd, o.TrimmedMeanCostUsd = percentileFloat64(costs, 0.50), o.MeanCostUsd
+			if len(costs) >= taperTrimmedMeanMinN {
+				o.TrimmedMeanCostUsd = trimmedMean10Float64(costs)
+			}
+		}
+		if len(wtus) > 0 {
+			o.MeanWtuConsumed, o.WtuStdDev = meanAndSampleStdDev(wtus)
 		}
 	}
-	if len(a.wtus) > 0 {
-		st.MeanWTUConsumed, st.WTUStdDev = meanAndSampleStdDev(a.wtus)
-	}
+	st.N, st.Accepted, st.Gen1Accepted, st.ErrorTasks = int(o.N), int(o.Accepted), int(o.Gen1Accepted), int(o.ErrorTasks)
+	st.CostValidN, st.TotalBucket429s, st.FlashPrecheckCaught = int(o.CostValidN), int(o.TotalBucket429s), int(o.FlashPrecheckCaught)
+	st.TotalWTUAvoidedEst, st.WTUValidN, st.TotalWTUConsumed = o.TotalWtuAvoidedEst, int(o.WtuValidN), o.TotalWtuConsumed
+	st.TotalDissent, st.TotalRework, st.TotalEscalations = int(o.TotalDissent), int(o.TotalRework), int(o.TotalEscalations)
+	st.AcceptRate, st.Gen1AcceptRate, st.ErrorRate, st.AvgPeakCtxTokens = o.AcceptRate, o.Gen1AcceptRate, o.ErrorRate, o.AvgPeakCtxTokens
+	st.MeanDurationMs, st.DurationStdDevMs, st.P95DurationMs = o.MeanDurationMs, o.DurationStdDevMs, o.P95DurationMs
+	st.MeanCostUSD, st.CostStdDevUSD, st.MedianCostUSD, st.TrimmedMeanCostUSD = o.MeanCostUsd, o.CostStdDevUsd, o.MedianCostUsd, o.TrimmedMeanCostUsd
+	st.MeanWTUConsumed, st.WTUStdDev = o.MeanWtuConsumed, o.WtuStdDev
 	return st
 }
 

@@ -3,7 +3,13 @@ package contextelastic
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
+)
+
+var (
+	vocabDigestOnce sync.Once
+	vocabDigestVal  string
 )
 
 // PolicySourceSHA256 returns the exact SHA-256 digest of policy.fari compiled into policy_gen.go.
@@ -15,48 +21,51 @@ func PolicySourceSHA256() string {
 // schema version, Fari vocabulary version, compiled policy SHA-256, and all
 // closed vocabulary lists.
 func VocabularyDigest() string {
-	payload := struct {
-		Schema          string            `json:"schema"`
-		Vocabulary      string            `json:"vocabulary"`
-		PolicySHA       string            `json:"policy_sha256"`
-		Modes           []Mode            `json:"modes"`
-		Tiers           []Tier            `json:"tiers"`
-		Liveness        []Liveness        `json:"liveness"`
-		TrustClasses    []TrustClass      `json:"trust_classes"`
-		MeteringClasses []MeteringClass   `json:"metering_classes"`
-		Arms            []ArmID           `json:"arms"`
-		Triggers        []TriggerPoint    `json:"triggers"`
-		Actions         []ActionKind      `json:"actions"`
-		BlockOps        []BlockOpKind     `json:"block_ops"`
-		Provenances     []TokenProvenance `json:"token_provenances"`
-		Reasons         []ReasonCode      `json:"reasons"`
-		EffectStates    []EffectState     `json:"effect_states"`
-		Hosts           []HostSurface     `json:"hosts"`
-		Capabilities    []CapabilityFlag  `json:"capabilities"`
-	}{
-		Schema:          SchemaVersion,
-		Vocabulary:      VocabularyVersion,
-		PolicySHA:       PolicySourceSHA256(),
-		Modes:           AllModes(),
-		Tiers:           AllTiers(),
-		Liveness:        AllLivenessStates(),
-		TrustClasses:    AllTrustClasses(),
-		MeteringClasses: AllMeteringClasses(),
-		Arms:            AllArmIDs(),
-		Triggers:        AllTriggerPoints(),
-		Actions:         AllActionKinds(),
-		BlockOps:        AllBlockOpKinds(),
-		Provenances:     AllTokenProvenances(),
-		Reasons:         AllReasonCodes(),
-		EffectStates:    AllEffectStates(),
-		Hosts:           AllHostSurfaces(),
-		Capabilities:    AllCapabilityFlags(),
-	}
-	digest, err := canonicalSHA256(payload)
-	if err != nil {
-		panic("contextelastic: marshal vocabulary digest: " + err.Error())
-	}
-	return digest
+	vocabDigestOnce.Do(func() {
+		payload := struct {
+			Schema          string            `json:"schema"`
+			Vocabulary      string            `json:"vocabulary"`
+			PolicySHA       string            `json:"policy_sha256"`
+			Modes           []Mode            `json:"modes"`
+			Tiers           []Tier            `json:"tiers"`
+			Liveness        []Liveness        `json:"liveness"`
+			TrustClasses    []TrustClass      `json:"trust_classes"`
+			MeteringClasses []MeteringClass   `json:"metering_classes"`
+			Arms            []ArmID           `json:"arms"`
+			Triggers        []TriggerPoint    `json:"triggers"`
+			Actions         []ActionKind      `json:"actions"`
+			BlockOps        []BlockOpKind     `json:"block_ops"`
+			Provenances     []TokenProvenance `json:"token_provenances"`
+			Reasons         []ReasonCode      `json:"reasons"`
+			EffectStates    []EffectState     `json:"effect_states"`
+			Hosts           []HostSurface     `json:"hosts"`
+			Capabilities    []CapabilityFlag  `json:"capabilities"`
+		}{
+			Schema:          SchemaVersion,
+			Vocabulary:      VocabularyVersion,
+			PolicySHA:       PolicySourceSHA256(),
+			Modes:           AllModes(),
+			Tiers:           AllTiers(),
+			Liveness:        AllLivenessStates(),
+			TrustClasses:    AllTrustClasses(),
+			MeteringClasses: AllMeteringClasses(),
+			Arms:            AllArmIDs(),
+			Triggers:        AllTriggerPoints(),
+			Actions:         AllActionKinds(),
+			BlockOps:        AllBlockOpKinds(),
+			Provenances:     AllTokenProvenances(),
+			Reasons:         AllReasonCodes(),
+			EffectStates:    AllEffectStates(),
+			Hosts:           AllHostSurfaces(),
+			Capabilities:    AllCapabilityFlags(),
+		}
+		digest, err := canonicalSHA256(payload)
+		if err != nil {
+			panic("contextelastic: marshal vocabulary digest: " + err.Error())
+		}
+		vocabDigestVal = digest
+	})
+	return vocabDigestVal
 }
 
 // CheckVersionCompatibility verifies incoming schema, vocabulary, and optional

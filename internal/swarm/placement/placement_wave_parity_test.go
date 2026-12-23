@@ -195,6 +195,17 @@ func genFuzzInt(rng *rand.Rand) int {
 }
 
 func TestPlacementWaveSharedTablesAgreeWithFari(t *testing.T) {
+	costTierAliasMap := map[string]string{}
+	for tier, words := range map[string]string{
+		CostTierTrivial:  "trivial cheap low lite mechanical t0 tier1 explore exploratory scout summary summarize extract triage fast simple boilerplate lint",
+		CostTierStandard: "standard medium normal med t1 tier2",
+		CostTierComplex:  "complex high hard t2 tier3",
+		CostTierCritical: "critical big pro max top frontier t3 tier4",
+	} {
+		for _, w := range strings.Fields(words) {
+			costTierAliasMap[w] = tier
+		}
+	}
 	for alias, canonical := range costTierAliasMap {
 		gotRank := CostTierRank(alias)
 		wantMeta, ok := origCostTierMeta[canonical]

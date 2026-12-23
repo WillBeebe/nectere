@@ -3,10 +3,53 @@ package cogitamus
 import (
 	_ "embed"
 	"errors"
+	"strings"
 	"sync"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+func fitRoutingUTF8(s string, maxBytes int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
+func checkF5Tokens(tokens []uint16, check func([]uint16) int64, lenMsg, rangeMsg string) error {
+	if len(tokens) > 20 {
+		return errors.New(lenMsg)
+	}
+	switch check(tokens) {
+	case 0:
+		return nil
+	case 1:
+		return errors.New(lenMsg)
+	default:
+		return errors.New(rangeMsg)
+	}
+}
+
+func f64ToF32(src []float64) []float32 {
+	out := make([]float32, len(src))
+	for i, v := range src {
+		out[i] = float32(v)
+	}
+	return out
+}
+
+func f5ReplyOK(op uint16, reply []uint16, check func(uint16, []uint16) bool) bool {
+	return len(reply) <= 20 && check(op, reply)
+}
 
 //go:embed arbiter.f32
 var arbiterCheckpoint []byte
@@ -67,102 +110,22 @@ const (
 // BinBudgetRemaining quantizes remaining swarm budget using hot-reloadable Fari
 // tight/critical thresholds while distinguishing 0% exhausted from unlimited.
 func BinBudgetRemaining(configured bool, remPct float64, tightPct, criticalPct int) int {
-	if !configured {
-		return BudgetUnlimited
-	}
-	if tightPct <= 0 {
-		tightPct = 30
-	}
-	if criticalPct <= 0 || criticalPct >= tightPct {
-		criticalPct = min(10, max(1, tightPct-1))
-	}
-	switch {
-	case remPct <= 0:
-		return BudgetExhausted
-	case remPct < float64(criticalPct):
-		return BudgetCritical
-	case remPct < float64(tightPct):
-		return BudgetTight
-	case remPct >= 60:
-		return BudgetAbundant
-	default:
-		return BudgetNormal
-	}
+	return int(routingf5.BinBudgetRemaining(configured, remPct, int64(tightPct), int64(criticalPct)))
 }
 
 // BinQuotaPressure quantizes live bucket quota & 429 congestion using Fari thresholds.
 func BinQuotaPressure(configured bool, remPct float64, recent429s int, congested bool, tightPct, criticalPct int) int {
-	if tightPct <= 0 {
-		tightPct = 25
-	}
-	if criticalPct <= 0 || criticalPct >= tightPct {
-		criticalPct = min(8, max(1, tightPct-1))
-	}
-	if recent429s >= 2 || (configured && remPct <= float64(criticalPct)) || (recent429s >= 1 && configured && remPct <= float64(tightPct)) {
-		return QuotaCritical
-	}
-	if congested || recent429s >= 1 || (configured && remPct <= float64(tightPct)) {
-		return QuotaTight
-	}
-	if configured && remPct <= float64(min(50, tightPct*2)) {
-		return QuotaSoft
-	}
-	return QuotaHealthy
+	return int(routingf5.BinQuotaPressure(configured, remPct, int64(recent429s), congested, int64(tightPct), int64(criticalPct)))
 }
 
 // BinKVEconomics quantizes EvaluateTaperCacheBreakEven into the 5-level Fari bin.
 func BinKVEconomics(hasDown bool, cacheCold, cachePreserved bool, bustUSD, savingsUSD, margin float64) int {
-	if !hasDown {
-		return KVEconUnknown
-	}
-	if margin <= 0 {
-		margin = 1.1
-	}
-	if cacheCold || cachePreserved || bustUSD <= 0 {
-		switch {
-		case savingsUSD <= 0:
-			return KVEconUnknown
-		case savingsUSD >= 0.03:
-			return KVEconHugeWin
-		default:
-			return KVEconClearWin
-		}
-	}
-	req := bustUSD * margin
-	if savingsUSD <= req {
-		return KVEconNetLoss
-	}
-	ratio := savingsUSD / bustUSD
-	switch {
-	case ratio > 2.5:
-		return KVEconHugeWin
-	case ratio > 1.25:
-		return KVEconClearWin
-	default:
-		return KVEconMarginal
-	}
+	return int(routingf5.BinKvEconomics(hasDown, cacheCold, cachePreserved, bustUSD, savingsUSD, margin))
 }
 
 // BinConfidence quantizes a [0,1] probability into 0..7 for the Fari token boundary.
 func BinConfidence(conf float64) int {
-	switch {
-	case conf < 0.35:
-		return 0
-	case conf < 0.50:
-		return 1
-	case conf < 0.60:
-		return 2
-	case conf < 0.68:
-		return 3
-	case conf < 0.75:
-		return 4
-	case conf < 0.85:
-		return 5
-	case conf < 0.93:
-		return 6
-	default:
-		return 7
-	}
+	return int(routingf5.BinConfidence(conf))
 }
 
 // ArbiterInput carries a specialist's proposal plus cross-cutting swarm budget,
@@ -189,16 +152,7 @@ type ArbiterResult struct {
 
 // DirectiveName returns a concise human-readable label for telemetry & logs.
 func (r ArbiterResult) DirectiveName() string {
-	switch r.Directive {
-	case ArbiterConserve:
-		return "conserve"
-	case ArbiterHoldKV:
-		return "hold_kv"
-	case ArbiterRescueEscalate:
-		return "rescue_escalate"
-	default:
-		return "accept"
-	}
+	return routingf5.ArbiterDirectiveName(int64(r.Directive))
 }
 
 type arbiterNetwork struct {
@@ -217,28 +171,9 @@ var arbiterModel = sync.OnceValue(func() *arbiterNetwork {
 })
 
 func validateArbiterTokens(tokens []uint16) error {
-	if len(tokens) != 9 {
-		return errors.New("cogitamus: invalid arbiter token length")
-	}
-	if tokens[0] > 2 || tokens[1] > 3 || tokens[2] > 7 || tokens[3] > 5 ||
-		tokens[4] > 3 || tokens[5] > 4 || tokens[6] > 3 || tokens[7] > 3 || tokens[8] > 3 {
-		return errors.New("cogitamus: invalid arbiter token range")
-	}
-	return nil
-}
-
-func encodeArbiterTokens(t []uint16) [35]float32 {
-	var x [35]float32
-	x[t[0]] = 1
-	x[3+t[1]] = 1
-	x[7] = float32(t[2]) / 7
-	x[8+t[3]] = 1
-	x[14+t[4]] = 1
-	x[18+t[5]] = 1
-	x[23+t[6]] = 1
-	x[27+t[7]] = 1
-	x[31+t[8]] = 1
-	return x
+	return checkF5Tokens(tokens, routingf5.ValidateArbiterTokens,
+		"cogitamus: invalid arbiter token length",
+		"cogitamus: invalid arbiter token range")
 }
 
 func predictArbiter(tokens []uint16) ([]uint16, error) {
@@ -249,79 +184,48 @@ func predictArbiter(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded arbiter weights")
 	}
-	x := encodeArbiterTokens(tokens)
+	x := f64ToF32(routingf5.EncodeArbiterTokens(tokens))
 	var h1 [48]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [32]float32
 	for i := range net.W2 {
 		h2[i] = max(0, dot(net.W2[i][:], h1[:], net.B2[i]))
 	}
-	var dirLogits [4]float32
+	var dirLogits, capLogits [4]float32
 	for i := range net.WDir {
 		dirLogits[i] = dot(net.WDir[i][:], h2[:], net.BDir[i])
+		capLogits[i] = dot(net.WCap[i][:], h2[:], net.BCap[i])
 	}
 	dir, dirConf, err := classify(dirLogits[:])
 	if err != nil {
 		return nil, err
 	}
-	var capLogits [4]float32
-	for i := range net.WCap {
-		capLogits[i] = dot(net.WCap[i][:], h2[:], net.BCap[i])
-	}
 	capIdx, _, err := classify(capLogits[:])
 	if err != nil {
 		return nil, err
 	}
-	capRank := capIdx + 1
-	// Hard safety invariant: never cap critical stakes or distressed rework, and
-	// never block an upward escalation on taper stage.
-	if tokens[7] == 3 || tokens[6] >= 2 {
-		capRank = 4
-	}
-	if tokens[0] == ArbiterStageTaper && tokens[1] == TaperActionEscalate && dir == ArbiterHoldKV {
-		dir = ArbiterAccept
-	}
-	return []uint16{
-		arbiterOp,
-		uint16(dir),
-		uint16(capRank),
-		uint16(dirConf*65535 + 0.5),
-	}, nil
+	safe := routingf5.ApplyArbiterSafety(int64(tokens[0]), int64(tokens[1]), int64(tokens[6]), int64(tokens[7]), int64(dir), int64(capIdx))
+	return []uint16{arbiterOp, uint16(safe.Directive), uint16(safe.CapRank), routingf5.ProbToQ16(dirConf)}, nil
 }
 
 // Arbitrate consults the top-level Cost & Taper Coordinator over a signed
 // in-process Fari v1 stream.
 func Arbitrate(in ArbiterInput) (ArbiterResult, error) {
-	if in.Stage < 0 || in.Stage > 2 ||
-		in.Proposal < 0 || in.Proposal > 3 ||
-		in.ConfidenceBin < 0 || in.ConfidenceBin > 7 ||
-		in.BudgetBin < 0 || in.BudgetBin > 5 ||
-		in.QuotaBin < 0 || in.QuotaBin > 3 ||
-		in.KVEconBin < 0 || in.KVEconBin > 4 ||
-		in.DistressBin < 0 || in.DistressBin > 3 ||
-		in.StakesBin < 0 || in.StakesBin > 3 ||
-		in.FariPolicyHint < 0 || in.FariPolicyHint > 3 {
+	q := routingf5.PackArbiterQuery(
+		arbiterOp, int64(in.Stage), int64(in.Proposal), int64(in.ConfidenceBin),
+		int64(in.BudgetBin), int64(in.QuotaBin), int64(in.KVEconBin),
+		int64(in.DistressBin), int64(in.StakesBin), int64(in.FariPolicyHint),
+	)
+	if !q.Some {
 		return ArbiterResult{}, errors.New("cogitamus: invalid arbiter features")
 	}
-	query := []uint16{
-		arbiterOp,
-		uint16(in.Stage),
-		uint16(in.Proposal),
-		uint16(in.ConfidenceBin),
-		uint16(in.BudgetBin),
-		uint16(in.QuotaBin),
-		uint16(in.KVEconBin),
-		uint16(in.DistressBin),
-		uint16(in.StakesBin),
-		uint16(in.FariPolicyHint),
-	}
-	f, err := consult(0, query)
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return ArbiterResult{}, err
 	}
-	if len(f.Tokens) != 4 || f.Tokens[0] != arbiterOp || f.Tokens[1] > 3 || f.Tokens[2] < 1 || f.Tokens[2] > 4 {
+	if !f5ReplyOK(arbiterOp, f.Tokens, routingf5.ValidateArbiterReply) {
 		return ArbiterResult{}, errors.New("cogitamus: invalid arbiter reply")
 	}
 	return ArbiterResult{

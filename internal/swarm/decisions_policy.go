@@ -230,140 +230,20 @@ func isNonLiveDecisionSource(src string) bool {
 }
 
 // ClassifyDecisionTrafficSource classifies a Decisions event into "live",
-// "replay", or "stress" before it consumes live queue, quota, or circuit-breaker
-// capacity. Classification relies only on explicit source overrides, structured
-// traffic markers (e.g. "[stress]", "[decisions:stress]", "traffic_source=stress"),
-// and known synthetic/replay identifiers — never on task count thresholds or
-// ordinary English words in project titles or goals.
+// "replay", or "stress" via Fari 5 AppClassifyDecisionTrafficSource.
 func ClassifyDecisionTrafficSource(ctx DecisionTrafficContext) string {
-	if explicit := NormalizeDecisionTrafficSource(ctx.ExplicitSource); explicit != "" {
-		return explicit
-	}
-	if isReplayIdentifier(ctx.RunID, ctx.DecisionID, ctx.SwarmID) {
-		return DecisionTrafficSourceReplay
-	}
-	if marker := parseExplicitTrafficMarker(ctx.Title); marker != "" {
-		return marker
-	}
-	if marker := parseExplicitTrafficMarker(ctx.GoalPurpose); marker != "" {
-		return marker
-	}
-	if isSyntheticStressIdentifier(ctx.RunID, ctx.DecisionID, ctx.SwarmID) {
-		return DecisionTrafficSourceStress
-	}
-	return DecisionTrafficSourceLive
+	return AppClassifyDecisionTrafficSource(
+		NormalizeDecisionTrafficSource(ctx.ExplicitSource),
+		swarmClampUTF8(strings.ToLower(strings.TrimSpace(ctx.RunID)), 256),
+		swarmClampUTF8(strings.ToLower(strings.TrimSpace(ctx.DecisionID)), 256),
+		swarmClampUTF8(strings.ToLower(strings.TrimSpace(ctx.SwarmID)), 256),
+		swarmClampUTF8(strings.ToLower(ctx.Title), 1024),
+		swarmClampUTF8(strings.ToLower(ctx.GoalPurpose), 1024),
+	)
 }
 
-// Recognize the structured prefixes used by replay and synthetic runs.
-// A project or task can freely mention these words elsewhere in its name.
-func hasTrafficPrefix(value string, prefixes ...string) bool {
-	id := strings.ToLower(strings.TrimSpace(value))
-	for _, prefix := range prefixes {
-		if rest, ok := strings.CutPrefix(id, prefix); ok &&
-			(len(rest) == 0 || rest[0] == '-' || rest[0] == ':' || rest[0] == '_') {
-			return true
-		}
-	}
-	return false
-}
-
-func isReplayIdentifier(runID, decisionID, swarmID string) bool {
-	return hasTrafficPrefix(runID, "replay") ||
-		hasTrafficPrefix(decisionID, "replay", "jev-replay") ||
-		hasTrafficPrefix(swarmID, "replay", "swm-replay", "sw-replay")
-}
-
-func isSyntheticStressIdentifier(runID, decisionID, swarmID string) bool {
-	return hasTrafficPrefix(runID, "stress", "soak", "synthetic", "saturation", "conv-stress", "conv-soak") ||
-		hasTrafficPrefix(decisionID, "stress", "jev-stress", "soak", "jev-soak", "synthetic", "jev-synthetic") ||
-		hasTrafficPrefix(swarmID, "stress", "soak", "synthetic", "saturation", "wave2-soak",
-			"swm-stress", "swm-soak", "swm-synthetic", "swm-saturation", "swm-wave2-soak",
-			"sw-stress", "sw-soak", "sw-synthetic", "sw-saturation")
-}
-
-// parseExplicitTrafficMarker extracts an explicit structured traffic marker from
-// text such as "[stress]", "[soak]", "[synthetic]", "[replay]", "[traffic:stress]",
-// "[decisions:replay]", or "traffic_source=stress" / "decision_source=replay".
-// Ordinary English words outside structured markers are ignored.
 func parseExplicitTrafficMarker(text string) string {
-	if strings.TrimSpace(text) == "" {
-		return ""
-	}
-	low := strings.ToLower(text)
-
-	// 1. Bracketed tags: [stress], [soak], [synthetic], [replay],
-	//    [traffic:<src>], [decisions:<src>], [traffic_source:<src>], [decision_source:<src>].
-	for i := 0; i < len(low); {
-		open := strings.IndexByte(low[i:], '[')
-		if open < 0 {
-			break
-		}
-		open += i
-		closeRel := strings.IndexByte(low[open+1:], ']')
-		if closeRel < 0 {
-			break
-		}
-		tag := strings.TrimSpace(low[open+1 : open+1+closeRel])
-		if src := parseBracketTrafficTag(tag); src != "" {
-			return src
-		}
-		i = open + 1 + closeRel + 1
-	}
-
-	// 2. Explicit key=value markers: traffic_source=<src>, decision_source=<src>, decisions_source=<src>.
-	for _, key := range []string{"traffic_source=", "decision_source=", "decisions_source="} {
-		searchFrom := 0
-		for searchFrom < len(low) {
-			idx := strings.Index(low[searchFrom:], key)
-			if idx < 0 {
-				break
-			}
-			pos := searchFrom + idx
-			if pos > 0 && isAlphaNumOrUnderscore(low[pos-1]) {
-				searchFrom = pos + len(key)
-				continue
-			}
-			valStart := pos + len(key)
-			valEnd := valStart
-			for valEnd < len(low) && isMarkerValueChar(low[valEnd]) {
-				valEnd++
-			}
-			if src := NormalizeDecisionTrafficSource(low[valStart:valEnd]); src != "" {
-				return src
-			}
-			searchFrom = valEnd
-		}
-	}
-	return ""
-}
-
-func parseBracketTrafficTag(tag string) string {
-	switch tag {
-	case DecisionTrafficSourceStress, "soak", "synthetic":
-		return DecisionTrafficSourceStress
-	case DecisionTrafficSourceReplay:
-		return DecisionTrafficSourceReplay
-	}
-	for _, prefix := range []string{
-		"traffic:", "traffic=",
-		"traffic_source:", "traffic_source=",
-		"decisions:", "decisions=",
-		"decision_source:", "decision_source=",
-		"decisions_source:", "decisions_source=",
-	} {
-		if strings.HasPrefix(tag, prefix) {
-			return NormalizeDecisionTrafficSource(strings.TrimPrefix(tag, prefix))
-		}
-	}
-	return ""
-}
-
-func isAlphaNumOrUnderscore(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
-}
-
-func isMarkerValueChar(c byte) bool {
-	return isAlphaNumOrUnderscore(c) || c == '-'
+	return AppParseExplicitTrafficMarker(swarmClampUTF8(strings.ToLower(text), 1024))
 }
 
 // SetSwarmDecisionSource explicitly pins swarmID to a Decisions traffic source
@@ -789,47 +669,26 @@ func readDissentShadowTrialEnv() dissentShadowTrialEnvState {
 }
 
 func (m *Manager) resolveDissentTriageMode(runner *decisions.ShadowRunner, remote RemoteDecisionEvaluator) (dissentTriageExecMode, bool) {
-	if runner == nil && remote == nil {
-		return dissentModeDisabled, false
-	}
-	if runner != nil && !runner.IsHookActive(decisions.HookDissentTriage) {
-		return dissentModeShadowOnly, m.DissentTriageTrialConfig().ShadowOnly
-	}
 	hooksEnv := readActiveHooksEnv()
-	if hooksEnv.set && !hooksEnv.dissentActive {
-		return dissentModeShadowOnly, false
-	}
-
 	var cfg DissentTriageTrialConfig
 	if m != nil {
 		cfg = m.storedDissentTriageTrialConfig()
 	}
-	if cfg.Configured {
-		if cfg.ForceActive {
-			return dissentModeActive, false
-		}
-		if cfg.ShadowOnly {
-			if hooksEnv.set && hooksEnv.dissentActive {
-				return dissentModeActive, false
-			}
-			return dissentModeShadowOnly, true
-		}
-	}
-	if hooksEnv.set && hooksEnv.dissentActive {
-		return dissentModeActive, false
-	}
-	if trialEnv := readDissentShadowTrialEnv(); trialEnv.set {
-		if !trialEnv.shadowOnly {
-			return dissentModeActive, false
-		}
-		return dissentModeShadowOnly, true
-	}
-	// The default runner excludes dissent_triage. A runner reaching this
-	// point opted in through Config.ActiveHooks, even without an env var.
-	if runner != nil {
-		return dissentModeActive, false
-	}
-	return dissentModeShadowOnly, true
+	trialEnv := readDissentShadowTrialEnv()
+	res := AppResolveDissentTriageMode(
+		runner != nil || remote != nil,
+		runner != nil,
+		runner != nil && runner.IsHookActive(decisions.HookDissentTriage),
+		m.DissentTriageTrialConfig().ShadowOnly,
+		hooksEnv.set,
+		hooksEnv.dissentActive,
+		cfg.Configured,
+		cfg.ForceActive,
+		cfg.ShadowOnly,
+		trialEnv.set,
+		trialEnv.shadowOnly,
+	)
+	return dissentTriageExecMode(res.Mode), res.ShadowFlag
 }
 
 func resolveDissentRejectMinConf(runner *decisions.ShadowRunner) float64 {
@@ -866,58 +725,21 @@ const (
 	dissentAdvisorySuppressShadowMode
 )
 
-// classifyDissentAdvisoryAction unifies dissent_triage advisory filtering across
-// jev_hooks and decisions_bridge so routine "rework" (and non-escalation actions
-// like "override_accept") are suppressed consistently on both paths.
 func classifyDissentAdvisoryAction(action string, conf, minConf float64, cfg DissentTriageTrialConfig) (string, dissentAdvisoryDecision) {
-	norm := strings.ToLower(strings.TrimSpace(action))
-	if norm == "" {
-		return "", dissentAdvisorySuppressNonActionable
-	}
-	if conf < minConf {
-		return norm, dissentAdvisorySuppressLowConf
-	}
-	switch norm {
-	case "reject_or_abort":
-		return norm, dissentAdvisoryAllow
-	case "rework":
-		if cfg.AllowRoutineReworkNotices {
-			return norm, dissentAdvisoryAllow
-		}
-		return norm, dissentAdvisorySuppressRoutineRework
-	case "escalate_witness":
-		if cfg.AllowNonRejectNotices {
-			return norm, dissentAdvisoryAllow
-		}
-		return norm, dissentAdvisorySuppressNonActionable
-	default:
-		return norm, dissentAdvisorySuppressNonActionable
-	}
+	res := AppClassifyDissentAdvisoryAction(
+		swarmClampUTF8(strings.ToLower(strings.TrimSpace(action)), 64),
+		swarmFiniteFloat(conf),
+		swarmFiniteFloat(minConf),
+		cfg.AllowRoutineReworkNotices,
+		cfg.AllowNonRejectNotices,
+	)
+	return res.NormAction, dissentAdvisoryDecision(res.Decision)
 }
 
 func annotateOutcomeTrafficSource(out decisions.Outcome, trafficSrc string) decisions.Outcome {
 	src := normalizeDecisionTrafficSource(trafficSrc)
-	low := strings.ToLower(out.Notes)
-	var suffix strings.Builder
-	if isNonLiveDecisionSource(src) && !strings.Contains(low, "source="+src) {
-		suffix.WriteString("source=")
-		suffix.WriteString(src)
-	}
-	if !strings.Contains(low, "traffic_source=") {
-		if suffix.Len() > 0 {
-			suffix.WriteByte(' ')
-		}
-		suffix.WriteString("traffic_source=")
-		suffix.WriteString(src)
-	}
-	if suffix.Len() == 0 {
-		return out
-	}
-	if strings.TrimSpace(out.Notes) == "" {
-		out.Notes = suffix.String()
-	} else {
-		out.Notes = out.Notes + " " + suffix.String()
-	}
+	notes := swarmClampUTF8(out.Notes, 1024)
+	out.Notes = AppAnnotateOutcomeNotes(notes, swarmClampUTF8(strings.ToLower(notes), 1024), swarmClampUTF8(src, 32))
 	return out
 }
 

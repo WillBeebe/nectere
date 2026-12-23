@@ -258,53 +258,78 @@ func ParseHedgeRoundResponse(resp CreateDecisionResponse, takeCount int) (HedgeR
 		return HedgeRoundMarks{}, errors.New("decisions: hedge_round best choice missing probabilities")
 	}
 
-	for k, p := range ans.Choice.Probabilities {
-		if err := validateUnitProb("best.probabilities["+k+"]", p); err != nil {
-			return HedgeRoundMarks{}, err
-		}
-	}
-
-	var sumKnown float64
-	foundKnown := 0
-	for i := range takeCount {
-		optID := TakeOptionID(i)
-		if p, exists := ans.Choice.Probabilities[optID]; exists {
-			marks.TakeProbs[i] = p
-			sumKnown += p
-			foundKnown++
-		}
-	}
-
 	explicitNone, hasExplicitNone := lookupNoneProbability(ans.Choice.Probabilities)
-	if foundKnown == 0 && !hasExplicitNone {
+	var expOpt F5Option[float64]
+	if hasExplicitNone {
+		expOpt = F5Option[float64]{Some: true, Val: explicitNone}
+	}
+	if len(ans.Choice.Probabilities) > 128 {
+		for k, p := range ans.Choice.Probabilities {
+			if err := validateUnitProb("best.probabilities["+k+"]", p); err != nil {
+				return HedgeRoundMarks{}, err
+			}
+		}
+	}
+	rawChoice := strings.TrimSpace(ans.Choice.Choice)
+	capN := min(len(ans.Choice.Probabilities), 128)
+	entries := make([]F5HedgeChoiceEntry, 0, capN)
+	seen := make(map[string]struct{}, capN)
+	addEntry := func(k string, tIdx int64, p float64) {
+		if len(entries) >= 128 {
+			return
+		}
+		if _, dup := seen[k]; dup {
+			return
+		}
+		seen[k] = struct{}{}
+		entries = append(entries, F5HedgeChoiceEntry{
+			KeyRaw: decFariUtf8(k, 128), KeyLower: decFariNorm(k, 128), TakeIdx: tIdx, Prob: p,
+		})
+	}
+	for i := range takeCount {
+		k := TakeOptionID(i)
+		if p, ok := ans.Choice.Probabilities[k]; ok {
+			addEntry(k, int64(i), p)
+		}
+	}
+	for _, k := range explicitNoneOptionKeys {
+		if p, ok := ans.Choice.Probabilities[k]; ok {
+			addEntry(k, -1, p)
+		}
+	}
+	if rawChoice != "" {
+		if p, ok := ans.Choice.Probabilities[rawChoice]; ok {
+			addEntry(rawChoice, -1, p)
+		}
+	}
+	for k, p := range ans.Choice.Probabilities {
+		if len(entries) >= 128 {
+			break
+		}
+		addEntry(k, -1, p)
+	}
+	scored, err := TryF5ScoreHedgeRound(int64(takeCount), soundProbs, entries, expOpt, decFariNorm(rawChoice, 128))
+	if err != nil {
+		return HedgeRoundMarks{}, fmt.Errorf("decisions: hedge_round score error: %w", err)
+	}
+	if !scored.Ok {
+		if scored.ErrCode == "bad_prob" {
+			return HedgeRoundMarks{}, fmt.Errorf("decisions: hedge_round best.probabilities[%s] out of range [0,1]: %v", scored.ErrKey, scored.ErrVal)
+		}
 		return HedgeRoundMarks{}, errors.New("decisions: hedge_round best choice missing take or none probabilities")
 	}
-	if hasExplicitNone {
-		marks.NoneProb = explicitNone
-	} else {
-		marks.NoneProb = math.Max(0, 1.0-sumKnown)
-	}
-
-	bestIdx := 0
-	bestProb := -1.0
-	for i, p := range marks.TakeProbs {
-		if p > bestProb || (p == bestProb && soundProbs[i] > soundProbs[bestIdx]) {
-			bestProb = p
-			bestIdx = i
-		}
-	}
-	marks.BestIndex = bestIdx
-	marks.BestChoice = strings.TrimSpace(ans.Choice.Choice)
+	marks.TakeProbs = scored.TakeProbs
+	marks.NoneProb = scored.NoneProb
+	marks.BestIndex = int(scored.BestIndex)
+	marks.BestChoice = rawChoice
 	if marks.BestChoice == "" {
-		if marks.NoneProb > bestProb {
+		if scored.BestIsNone {
 			marks.BestChoice = "none_of_the_above"
 		} else {
-			marks.BestChoice = TakeOptionID(bestIdx)
+			marks.BestChoice = TakeOptionID(marks.BestIndex)
 		}
 	}
-	if marks.NoneProb > bestProb || isNoneOptionKey(marks.BestChoice) {
-		marks.BestIsNone = true
-	}
+	marks.BestIsNone = scored.BestIsNone
 	marks.RawBest = maps.Clone(ans.Choice.Probabilities)
 	return marks, nil
 }
@@ -337,17 +362,14 @@ func extractValidNoulProb(answers map[string]Answer, qid string) (float64, error
 }
 
 func validateUnitProb(field string, v float64) error {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
+	if ok, err := TryF5IsValidUnitProb(v); err != nil || !ok {
 		return fmt.Errorf("decisions: hedge_round %s out of range [0,1]: %v", field, v)
 	}
 	return nil
 }
 
 func validateUnitOptional(field string, v float64) error {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
-		return fmt.Errorf("decisions: hedge_round %s out of range [0,1]: %v", field, v)
-	}
-	return nil
+	return validateUnitProb(field, v)
 }
 
 var explicitNoneOptionKeys = []string{
@@ -373,10 +395,6 @@ func lookupNoneProbability(probs map[string]float64) (float64, bool) {
 }
 
 func isNoneOptionKey(raw string) bool {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "none_of_the_above", "none_of_above", "none":
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5IsNoneOptionKey(decFariNorm(raw, 128))
+	return err == nil && ok
 }

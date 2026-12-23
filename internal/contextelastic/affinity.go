@@ -1,11 +1,6 @@
 package contextelastic
 
-import (
-	"fmt"
-	"math"
-	"slices"
-	"strings"
-)
+import "fmt"
 
 // AffinityMode controls whether AffinityRanker only ranks candidates (default)
 // or actively advises placement overrides.
@@ -179,33 +174,17 @@ func (r *AffinityRanker) Rank(req AffinityRequest) (AffinityResult, error) {
 		}
 	}
 
-	res := AffinityResult{
-		Mode:        r.cfg.Mode,
-		RankingOnly: r.cfg.Mode == AffinityModeRankingOnly,
+	if len(req.RequiredArtifacts) > 256 || len(req.RequiredPathSummaries) > 256 || len(req.Candidates) > 256 {
+		return AffinityResult{}, fmt.Errorf("%w: affinity input exceeds Fari bounds", ErrInvalidRecord)
 	}
-
-	// Build scoped lookup sets for overlap calculation.
-	reqArtifacts := make(map[string]int64, len(req.RequiredArtifacts))
+	reqArts := make([]F5ScopedArtifactIn, 0, len(req.RequiredArtifacts))
 	for _, a := range req.RequiredArtifacts {
-		key := fmt.Sprintf("%s#%d", a.ArtifactID, a.Version)
-		reqArtifacts[key] = max(0, a.Tokens)
+		reqArts = append(reqArts, F5ScopedArtifactIn{
+			ScopeId: fariUtf8(a.ScopeID, 128), ArtifactKey: fariUtf8(fmt.Sprintf("%s#%d", a.ArtifactID, a.Version), 192), Tokens: a.Tokens,
+		})
 	}
-	reqPaths := make(map[string]struct{}, len(req.RequiredPathSummaries))
-	for _, p := range req.RequiredPathSummaries {
-		reqPaths[p] = struct{}{}
-	}
-
-	starving := req.PendingWaitTurns >= r.cfg.StarvationWaitTurns
-	missingEvidence := !req.EvidenceAvailable || (len(reqArtifacts) == 0 && len(reqPaths) == 0)
-	if starving {
-		res.StarvationGuarded = true
-	}
-	if missingEvidence {
-		res.UsedFallback = true
-		res.FallbackReason = ReasonMissingEvidence
-	}
-
-	for idx, w := range req.Candidates {
+	cands := make([]F5WorkerCandidateIn, 0, len(req.Candidates))
+	for _, w := range req.Candidates {
 		if err := ValidateOpaqueToken("worker.worker_id", w.WorkerID, true); err != nil {
 			return AffinityResult{}, err
 		}
@@ -214,188 +193,61 @@ func (r *AffinityRanker) Rank(req AffinityRequest) (AffinityResult, error) {
 				return AffinityResult{}, err
 			}
 		}
-
-		// 1. Hard eligibility filters BEFORE any scoring.
-		if reason := hardFilterWorker(req, w, r.cfg); reason != "" {
-			res.Filtered = append(res.Filtered, RankedWorker{
-				WorkerID:          w.WorkerID,
-				Eligible:          false,
-				FilterReason:      reason,
-				OriginalPoolOrder: idx,
-			})
-			continue
+		if len(w.ScopedArtifacts) > 256 || len(w.PathSetSummary) > 256 {
+			return AffinityResult{}, fmt.Errorf("%w: candidate %q exceeds Fari bounds", ErrInvalidRecord, w.WorkerID)
 		}
-
-		// 2. Count only strictly in-scope artifact/version overlap; reject/ignore cross-scope refs.
-		var overlapTok int64
-		var crossScopeRejected int
+		wArts := make([]F5ScopedArtifactIn, 0, len(w.ScopedArtifacts))
 		for _, wa := range w.ScopedArtifacts {
-			if wa.ScopeID != req.TaskScopeID {
-				crossScopeRejected++
-				continue
-			}
-			key := fmt.Sprintf("%s#%d", wa.ArtifactID, wa.Version)
-			if tok, ok := reqArtifacts[key]; ok {
-				overlapTok += max(tok, wa.Tokens)
-			}
-		}
-		pathHits := 0
-		for _, wp := range w.PathSetSummary {
-			if _, ok := reqPaths[wp]; ok {
-				pathHits++
-			}
-		}
-
-		// 3. Evaluate placement choice and bounded net savings.
-		if missingEvidence {
-			choice := AffinityChoiceFreshDispatch
-			if !w.IsFresh {
-				choice = AffinityChoiceSpawn
-			}
-			res.Ranked = append(res.Ranked, RankedWorker{
-				WorkerID:           w.WorkerID,
-				Eligible:           true,
-				Choice:             choice,
-				CrossScopeRejected: crossScopeRejected,
-				OriginalPoolOrder:  idx,
+			wArts = append(wArts, F5ScopedArtifactIn{
+				ScopeId: fariUtf8(wa.ScopeID, 128), ArtifactKey: fariUtf8(fmt.Sprintf("%s#%d", wa.ArtifactID, wa.Version), 192), Tokens: wa.Tokens,
 			})
-			continue
 		}
-
-		choice, rawScore := scoreWorkerPlacement(w, overlapTok, pathHits, starving, r.cfg)
-		bounded := rawScore
-		if bounded > r.cfg.MaxAffinityBoostUnits {
-			bounded = r.cfg.MaxAffinityBoostUnits
-		}
-		if bounded < -r.cfg.MaxAffinityBoostUnits {
-			bounded = -r.cfg.MaxAffinityBoostUnits
-		}
-		if starving && (choice == AffinityChoiceReuseDirect || choice == AffinityChoiceReuseProjected) {
-			choice = AffinityChoiceFreshDispatch
-			bounded = 0
-		}
-
-		res.Ranked = append(res.Ranked, RankedWorker{
-			WorkerID:           w.WorkerID,
-			Eligible:           true,
-			Choice:             choice,
-			RawNetSavingsUnits: rawScore,
-			BoundedScoreUnits:  bounded,
-			OverlapTokens:      overlapTok,
-			OverlapPathHits:    pathHits,
-			CrossScopeRejected: crossScopeRejected,
-			StarvationBounded:  starving || rawScore != bounded,
-			OriginalPoolOrder:  idx,
+		cands = append(cands, F5WorkerCandidateIn{
+			WorkerId: fariUtf8(w.WorkerID, 128), ScopeId: fariUtf8(w.ScopeID, 128), Role: fariUtf8(w.Role, 32),
+			RoleValid: checkRoleValid(w.Role), Model: fariUtf8(w.Model, 128), Authorized: w.Authorized,
+			PriorInvolved: w.PriorInvolved, AuthoredTask: w.AuthoredTask, ActiveLeaseConflict: w.ActiveLeaseConflict,
+			WorktreeConflict: w.WorktreeConflict, QuotaOk: w.QuotaOK, AvailableSlots: int64(w.AvailableSlots),
+			LocalityOk: w.LocalityOK, Idle: w.Idle, IsFresh: w.IsFresh, CacheCompatible: w.CacheCompatible,
+			ProjectionSupported: w.ProjectionSupported, ScopedArtifacts: wArts, PathSetSummary: fariUtf8Slice(w.PathSetSummary, 256, 128),
+			StaleBaggageTokens: w.StaleBaggageTokens, StartupCostUnits: w.StartupCostUnits,
+			ReconstructionCostUnits: w.ReconstructionCostUnits, ProjectionCostUnits: w.ProjectionCostUnits,
+			QueueDelayUnits: w.QueueDelayUnits, UncertaintyUnits: w.UncertaintyUnits, ConsecutiveAffinityWins: int64(w.ConsecutiveAffinityWins),
 		})
 	}
-
-	if missingEvidence {
-		// Preserve existing scheduling order on missing evidence.
-		if len(res.Ranked) > 0 {
-			rec := res.Ranked[0]
-			res.Recommended = &rec
-		}
-		return res, nil
-	}
-
-	slices.SortStableFunc(res.Ranked, func(a, b RankedWorker) int {
-		if starving {
-			// Under anti-starvation guard, prefer fresh/spawn dispatch first.
-			aFresh := a.Choice == AffinityChoiceFreshDispatch || a.Choice == AffinityChoiceSpawn
-			bFresh := b.Choice == AffinityChoiceFreshDispatch || b.Choice == AffinityChoiceSpawn
-			if aFresh != bFresh {
-				if aFresh {
-					return -1
-				}
-				return 1
-			}
-		}
-		if math.Abs(a.BoundedScoreUnits-b.BoundedScoreUnits) > 1e-9 {
-			if a.BoundedScoreUnits > b.BoundedScoreUnits {
-				return -1
-			}
-			return 1
-		}
-		if a.OriginalPoolOrder != b.OriginalPoolOrder {
-			return a.OriginalPoolOrder - b.OriginalPoolOrder
-		}
-		return strings.Compare(a.WorkerID, b.WorkerID)
+	out, err := TryF5RankAffinityWorkers(F5AffinityRankInput{
+		TaskScopeId: fariUtf8(req.TaskScopeID, 128), TargetRole: fariUtf8(req.TargetRole, 32),
+		RequiredModelPin: fariUtf8(req.RequiredModelPin, 128), PendingWaitTurns: req.PendingWaitTurns,
+		EvidenceAvailable: req.EvidenceAvailable, MaxAffinityBoostUnits: r.cfg.MaxAffinityBoostUnits,
+		StarvationWaitTurns: r.cfg.StarvationWaitTurns, MaxConsecutiveAffinityWins: int64(r.cfg.MaxConsecutiveAffinityWins),
+		RequiredArtifacts: reqArts, RequiredPaths: fariUtf8Slice(req.RequiredPathSummaries, 256, 128), Candidates: cands,
 	})
-
+	if err != nil {
+		return AffinityResult{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	conv := func(xs []F5RankedWorkerOut) []RankedWorker {
+		if len(xs) == 0 {
+			return nil
+		}
+		rs := make([]RankedWorker, len(xs))
+		for i, x := range xs {
+			rs[i] = RankedWorker{
+				WorkerID: x.WorkerId, Eligible: x.Eligible, FilterReason: ReasonCode(x.FilterReason),
+				Choice: AffinityChoice(x.PlacementChoice), RawNetSavingsUnits: x.RawNetSavingsUnits,
+				BoundedScoreUnits: x.BoundedScoreUnits, OverlapTokens: x.OverlapTokens,
+				OverlapPathHits: int(x.OverlapPathHits), CrossScopeRejected: int(x.CrossScopeRejected),
+				StarvationBounded: x.StarvationBounded, OriginalPoolOrder: int(x.OriginalPoolOrder),
+			}
+		}
+		return rs
+	}
+	res := AffinityResult{
+		Mode: r.cfg.Mode, RankingOnly: r.cfg.Mode == AffinityModeRankingOnly,
+		UsedFallback: out.UsedFallback, StarvationGuarded: out.StarvationGuarded,
+		FallbackReason: ReasonCode(out.FallbackReason), Ranked: conv(out.Ranked), Filtered: conv(out.Filtered),
+	}
 	if len(res.Ranked) > 0 {
 		rec := res.Ranked[0]
 		res.Recommended = &rec
 	}
 	return res, nil
-}
-
-func hardFilterWorker(req AffinityRequest, w WorkerCandidate, cfg AffinityConfig) ReasonCode {
-	if !w.Authorized {
-		return ReasonAuthorityDenied
-	}
-	if w.ScopeID != "" && w.ScopeID != req.TaskScopeID {
-		return ReasonScopeViolation
-	}
-	if !checkRoleValid(w.Role) || w.Role != req.TargetRole {
-		return ReasonAuthorityDenied
-	}
-	// Verifier independence: workers and authors cannot verify their own work.
-	if req.TargetRole == "verifier" && (w.PriorInvolved || w.AuthoredTask) {
-		return ReasonAuthorityDenied
-	}
-	if w.ActiveLeaseConflict || w.WorktreeConflict {
-		return ReasonUnsafeBoundary
-	}
-	if req.RequiredModelPin != "" && w.Model != req.RequiredModelPin {
-		return ReasonPinProtected
-	}
-	if !w.QuotaOK || w.AvailableSlots <= 0 {
-		return ReasonQuotaExhausted
-	}
-	if !w.LocalityOK {
-		return ReasonUnsupportedHost
-	}
-	if !w.IsFresh && cfg.MaxConsecutiveAffinityWins > 0 && w.ConsecutiveAffinityWins >= cfg.MaxConsecutiveAffinityWins {
-		return ReasonWarmShortTail
-	}
-	return ""
-}
-
-func scoreWorkerPlacement(w WorkerCandidate, overlapTok int64, pathHits int, starving bool, cfg AffinityConfig) (AffinityChoice, float64) {
-	if w.IsFresh || starving {
-		// Fresh dispatch avoids stale baggage and reconstruction, pays startup only.
-		score := -max(0, w.StartupCostUnits) - max(0, w.QueueDelayUnits) - max(0, w.UncertaintyUnits)
-		if w.IsFresh {
-			return AffinityChoiceFreshDispatch, score
-		}
-		return AffinityChoiceSpawn, score
-	}
-
-	usefulOverlap := float64(overlapTok)/1000.0 + 0.5*float64(pathHits)
-	cacheBonus := 0.0
-	if w.CacheCompatible {
-		cacheBonus = 1.5
-	}
-	baggagePenalty := float64(max(0, w.StaleBaggageTokens)) / 1500.0
-	startupAvoided := max(0, w.StartupCostUnits)
-
-	directScore := usefulOverlap + cacheBonus + startupAvoided - baggagePenalty - max(0, w.ReconstructionCostUnits) - max(0, w.QueueDelayUnits) - max(0, w.UncertaintyUnits)
-	if w.Idle && w.StaleBaggageTokens <= 2000 && directScore > 0 {
-		return AffinityChoiceReuseDirect, directScore
-	}
-
-	if w.ProjectionSupported {
-		projectedBaggage := baggagePenalty * 0.20
-		projScore := usefulOverlap + 0.5*cacheBonus + startupAvoided - projectedBaggage - max(0, w.ProjectionCostUnits) - max(0, w.ReconstructionCostUnits) - max(0, w.QueueDelayUnits) - max(0, w.UncertaintyUnits)
-		if projScore > 0 && projScore >= directScore {
-			return AffinityChoiceReuseProjected, projScore
-		}
-	}
-
-	if directScore > 0 && w.Idle {
-		return AffinityChoiceReuseDirect, directScore
-	}
-
-	_ = cfg
-	return AffinityChoiceFreshDispatch, -max(0, w.QueueDelayUnits) - max(0, w.UncertaintyUnits)
 }

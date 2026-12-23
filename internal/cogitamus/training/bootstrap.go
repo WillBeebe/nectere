@@ -5,6 +5,9 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training/internal/trainingf5"
 )
 
 const (
@@ -26,12 +29,10 @@ const (
 
 // Valid reports whether m is a supported bootstrap metric.
 func (m BootstrapMetric) Valid() bool {
-	switch m {
-	case MetricLogLoss, MetricBrier, MetricECE, MetricAccuracy, MetricMeanDiff:
-		return true
-	default:
+	if len(m) > 32 || !utf8.ValidString(string(m)) {
 		return false
 	}
+	return trainingf5.BootstrapMetricValid(string(m))
 }
 
 // BootstrapConfig configures deterministic root-clustered paired resampling.
@@ -153,13 +154,12 @@ func PairArmPredictions(control, candidate []ArmPrediction) ([]PairedObservation
 		if !ok1 || !ok2 {
 			return nil, fmt.Errorf("%w: candidate arm missing task (%s/%s)", ErrBootstrapMismatch, k.RootID, k.TaskID)
 		}
-		if isInvalidFloat(ctrl.Target) || isInvalidFloat(cand.Target) || math.Abs(ctrl.Target-cand.Target) > 1e-12 {
+		switch trainingf5.ValidatePairedArmItem(ctrl.Target, cand.Target, ctrl.Weight, cand.Weight, ctrl.Value, cand.Value) {
+		case 1:
 			return nil, fmt.Errorf("%w: target mismatch on task (%s/%s)", ErrBootstrapMismatch, k.RootID, k.TaskID)
-		}
-		if isInvalidFloat(ctrl.Weight) || isInvalidFloat(cand.Weight) || math.Abs(ctrl.Weight-cand.Weight) > 1e-12 || ctrl.Weight <= 0 {
+		case 2:
 			return nil, fmt.Errorf("%w: weight mismatch or invalid weight on task (%s/%s)", ErrInvalidRootWeight, k.RootID, k.TaskID)
-		}
-		if isInvalidFloat(ctrl.Value) || isInvalidFloat(cand.Value) {
+		case 3:
 			return nil, fmt.Errorf("%w: non-finite prediction on task (%s/%s)", ErrInvalidRecord, k.RootID, k.TaskID)
 		}
 		out = append(out, PairedObservation{
@@ -368,39 +368,26 @@ func runClusterBootstrap(clusters []rootCluster, taskCount int, cfg BootstrapCon
 		}
 	}
 
-	nFloat := float64(cfg.Resamples)
-	meanDelta := sumDelta / nFloat
-	variance := 0.0
-	if cfg.Resamples > 1 {
-		v := (sumSqDelta - nFloat*meanDelta*meanDelta) / float64(cfg.Resamples-1)
-		if v > 0 {
-			variance = v
-		}
-	}
-	stdErr := math.Sqrt(variance)
-
+	stats := trainingf5.SummarizeBootstrapStats(
+		int64(cfg.Resamples), sumDelta, sumSqDelta,
+		int64(lessCount), int64(moreCount), int64(leqZeroCount), int64(geqZeroCount),
+	)
 	slices.Sort(deltas)
 	ciLow := quantileSorted(deltas, 0.025)
 	ciHigh := quantileSorted(deltas, 0.975)
-
-	minSide := min(leqZeroCount, geqZeroCount)
-	pVal := 2.0 * float64(minSide) / nFloat
-	if pVal > 1.0 {
-		pVal = 1.0
-	}
 
 	return PairedBootstrapResult{
 		Metric:            cfg.Metric,
 		ControlEstimate:   obsCtrl,
 		CandidateEstimate: obsCand,
 		ObservedDelta:     obsDelta,
-		MeanDelta:         meanDelta,
-		StdError:          stdErr,
+		MeanDelta:         stats.MeanDelta,
+		StdError:          math.Sqrt(stats.Variance),
 		CI95Low:           ciLow,
 		CI95High:          ciHigh,
-		TwoSidedPValue:    pVal,
-		FracCandidateLess: float64(lessCount) / nFloat,
-		FracCandidateMore: float64(moreCount) / nFloat,
+		TwoSidedPValue:    stats.PVal,
+		FracCandidateLess: stats.FracLess,
+		FracCandidateMore: stats.FracMore,
 		Resamples:         cfg.Resamples,
 		RootClusters:      rCount,
 		TaskCount:         taskCount,
@@ -422,15 +409,15 @@ func evalClusterPair(clusters []rootCluster, indices []int, metric BootstrapMetr
 				candBins[b].sumWY += c.candBins[b].sumWY
 			}
 		}
-		if totalW <= 0 {
-			return 0, 0
-		}
-		var eA, eB float64
+		var ctrlWP, ctrlWY, candWP, candWY [eceNumBins]float64
 		for b := 0; b < eceNumBins; b++ {
-			eA += math.Abs(ctrlBins[b].sumWP - ctrlBins[b].sumWY)
-			eB += math.Abs(candBins[b].sumWP - candBins[b].sumWY)
+			ctrlWP[b] = ctrlBins[b].sumWP
+			ctrlWY[b] = ctrlBins[b].sumWY
+			candWP[b] = candBins[b].sumWP
+			candWY[b] = candBins[b].sumWY
 		}
-		return eA / totalW, eB / totalW
+		pair := trainingf5.EvalEceBins(ctrlWP[:], ctrlWY[:], candWP[:], candWY[:], totalW)
+		return pair.A, pair.B
 	}
 
 	var sumA, sumB float64
@@ -459,14 +446,7 @@ func evalClusterPair(clusters []rootCluster, indices []int, metric BootstrapMetr
 }
 
 func eceBinIndex(p float64) int {
-	b := int(p * float64(eceNumBins))
-	if b < 0 {
-		return 0
-	}
-	if b >= eceNumBins {
-		return eceNumBins - 1
-	}
-	return b
+	return int(trainingf5.EceBinIndex(p))
 }
 
 func quantileSorted(sorted []float64, q float64) float64 {
@@ -474,23 +454,11 @@ func quantileSorted(sorted []float64, q float64) float64 {
 	if n == 0 {
 		return 0
 	}
-	if n == 1 {
-		return sorted[0]
+	w := trainingf5.QuantileWeights(int64(n), q)
+	if w.Lo == w.Hi {
+		return sorted[w.Lo]
 	}
-	pos := q * float64(n-1)
-	lo := int(math.Floor(pos))
-	hi := int(math.Ceil(pos))
-	if lo < 0 {
-		lo = 0
-	}
-	if hi >= n {
-		hi = n - 1
-	}
-	if lo == hi {
-		return sorted[lo]
-	}
-	frac := pos - float64(lo)
-	return sorted[lo]*(1.0-frac) + sorted[hi]*frac
+	return sorted[w.Lo]*(1.0-w.Frac) + sorted[w.Hi]*w.Frac
 }
 
 func binaryLogLoss(y, p float64) float64 {
@@ -499,13 +467,7 @@ func binaryLogLoss(y, p float64) float64 {
 }
 
 func clampProbEps(p float64) float64 {
-	if isInvalidFloat(p) || p < probClampEps {
-		return probClampEps
-	}
-	if p > 1.0-probClampEps {
-		return 1.0 - probClampEps
-	}
-	return p
+	return trainingf5.ClampProbEps(p)
 }
 
 func compareTaskKey(a, b TaskKey) int {

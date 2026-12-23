@@ -106,118 +106,41 @@ type E1ReliefDecision struct {
 	Phase2E1FlashSurplusGrant bool
 }
 
-// LoadPhase2WindowPolicyConfigWithLookup loads Phase 2 E0/E1 configuration via lookupEnv.
-// Defaults to mode="off" with canary capped at 50%; invalid values fail closed to off/0.
+// LoadPhase2WindowPolicyConfigWithLookup loads Phase 2 E0/E1 configuration via Fari 5.
 func LoadPhase2WindowPolicyConfigWithLookup(lookupEnv func(string) string) Phase2WindowPolicyConfig {
-	cfg := Phase2WindowPolicyConfig{
-		Mode:          Phase2WindowModeOff,
-		MaxOwnedPaths: DefaultPhase2MaxOwnedPaths,
-		MaxPkgs:       DefaultPhase2MaxPkgs,
-	}
 	if lookupEnv == nil {
-		return cfg
+		return Phase2WindowPolicyConfig{Mode: Phase2WindowModeOff, MaxOwnedPaths: DefaultPhase2MaxOwnedPaths, MaxPkgs: DefaultPhase2MaxPkgs}
 	}
-
-	rawMode := strings.ToLower(strings.TrimSpace(lookupEnv(EnvPhase2WindowPolicyMode)))
-	switch rawMode {
-	case "", Phase2WindowModeOff:
-		cfg.Mode = Phase2WindowModeOff
-	case Phase2WindowModeShadow, Phase2WindowModeAA, Phase2WindowModeCanary:
-		cfg.Mode = rawMode
-	default:
-		return cfg
-	}
-
-	if rawPct := strings.TrimSpace(lookupEnv(EnvPhase2WindowCanaryPct)); rawPct != "" {
-		pct, err := strconv.Atoi(rawPct)
-		if err != nil || pct < 0 {
-			cfg.Mode = Phase2WindowModeOff
-			cfg.CanaryPct = 0
-			return cfg
+	parseOptInt := func(k string) (has, ok bool, val int64) {
+		raw := strings.TrimSpace(lookupEnv(k))
+		if raw == "" {
+			return false, true, 0
 		}
-		if pct > MaxPhase2WindowCanaryPct {
-			pct = MaxPhase2WindowCanaryPct
-		}
-		cfg.CanaryPct = pct
+		v, err := strconv.Atoi(raw)
+		return true, err == nil, int64(v)
 	}
-	if cfg.Mode == Phase2WindowModeOff {
-		cfg.CanaryPct = 0
+	hPct, okPct, pct := parseOptInt(EnvPhase2WindowCanaryPct)
+	hPaths, okPaths, maxPaths := parseOptInt(EnvPhase2MaxOwnedPathsForRelief)
+	hPkgs, okPkgs, maxPkgs := parseOptInt(EnvPhase2MaxPkgsForRelief)
+	res := AppNormalizePhase2Config(clampStr(strings.ToLower(strings.TrimSpace(lookupEnv(EnvPhase2WindowPolicyMode))), 32), hPct, okPct, pct, hPaths, okPaths, maxPaths, hPkgs, okPkgs, maxPkgs)
+	expID := strings.TrimSpace(lookupEnv(EnvPhase2WindowExperimentID))
+	if expID == "" {
+		expID = res.F4
 	}
-
-	if rawMaxPaths := strings.TrimSpace(lookupEnv(EnvPhase2MaxOwnedPathsForRelief)); rawMaxPaths != "" {
-		v, err := strconv.Atoi(rawMaxPaths)
-		if err != nil || v <= 0 {
-			cfg.Mode = Phase2WindowModeOff
-			cfg.CanaryPct = 0
-			return cfg
-		}
-		cfg.MaxOwnedPaths = v
-	}
-
-	if rawMaxPkgs := strings.TrimSpace(lookupEnv(EnvPhase2MaxPkgsForRelief)); rawMaxPkgs != "" {
-		v, err := strconv.Atoi(rawMaxPkgs)
-		if err != nil || v <= 0 {
-			cfg.Mode = Phase2WindowModeOff
-			cfg.CanaryPct = 0
-			return cfg
-		}
-		cfg.MaxPkgs = v
-	}
-
-	if rawExp := strings.TrimSpace(lookupEnv(EnvPhase2WindowExperimentID)); rawExp != "" {
-		cfg.ExperimentID = rawExp
-	} else {
-		switch cfg.Mode {
-		case Phase2WindowModeShadow, Phase2WindowModeAA:
-			cfg.ExperimentID = DefaultPhase2WindowExposureExperimentID
-		case Phase2WindowModeCanary:
-			cfg.ExperimentID = DefaultPhase2FlashNextLiftExperimentID
-		}
-	}
-
-	return cfg
+	return Phase2WindowPolicyConfig{Mode: res.F0, ExperimentID: expID, CanaryPct: int(res.F1), MaxOwnedPaths: int(res.F2), MaxPkgs: int(res.F3)}
 }
 
-// AssignPhase2WindowArm deterministically assigns rootSwarmID:taskName to "control"
-// or "treatment" using SHA-256. Empty taskName falls back to rootSwarmID (Provisional=true).
-// CanaryPct <= 0 enforces 0% treatment; positive percentages are capped at 50%.
+// AssignPhase2WindowArm deterministically assigns rootSwarmID:taskName via Fari 5.
 func AssignPhase2WindowArm(expID, rootSwarmID, taskName string, canaryPct int) Phase2WindowArmAssignment {
-	exp := strings.TrimSpace(expID)
-	swarm := strings.TrimSpace(rootSwarmID)
-	task := strings.TrimSpace(taskName)
-
+	exp, swarm, task := strings.TrimSpace(expID), strings.TrimSpace(rootSwarmID), strings.TrimSpace(taskName)
 	stickyKey := swarm
-	provisional := false
 	if task != "" {
 		stickyKey = swarm + ":" + task
-	} else {
-		provisional = true
 	}
-
-	effPct := canaryPct
-	if effPct < 0 {
-		effPct = 0
-	}
-	if effPct > MaxPhase2WindowCanaryPct {
-		effPct = MaxPhase2WindowCanaryPct
-	}
-
 	sum := sha256.Sum256([]byte(exp + "|" + stickyKey))
 	bucket := binary.BigEndian.Uint64(sum[:8]) % 100
-
-	arm := Phase2WindowArmControl
-	if effPct > 0 && stickyKey != "" && bucket < uint64(effPct) {
-		arm = Phase2WindowArmTreatment
-	}
-
-	return Phase2WindowArmAssignment{
-		ExperimentID: exp,
-		Arm:          arm,
-		StickyKey:    stickyKey,
-		Bucket:       bucket,
-		EffectivePct: effPct,
-		Provisional:  provisional,
-	}
+	dec := AppAssignPhase2ArmDecision(int64(canaryPct), bucket, stickyKey != "", task != "")
+	return Phase2WindowArmAssignment{ExperimentID: exp, Arm: dec.F0, StickyKey: stickyKey, Bucket: bucket, EffectivePct: int(dec.F1), Provisional: dec.F2}
 }
 
 // AssignArm computes the sticky arm for this config, forcing 0% treatment in off/shadow modes.
@@ -229,87 +152,48 @@ func (c Phase2WindowPolicyConfig) AssignArm(rootSwarmID, taskName string) Phase2
 	return AssignPhase2WindowArm(c.ExperimentID, rootSwarmID, taskName, pct)
 }
 
-// EvaluateE1FlashNextRelief evaluates the pure Phase 2 E1 Flash Next surplus relief gate.
+// EvaluateE1FlashNextRelief evaluates the pure Phase 2 E1 Flash Next surplus relief gate via Fari 5.
 func EvaluateE1FlashNextRelief(in E1ReliefInput) E1ReliefDecision {
 	deny := func(reason string, shadow ShadowWindowDecision) E1ReliefDecision {
 		return E1ReliefDecision{
-			Shadow: reasonDecisionShadow(shadow),
+			Shadow: shadow,
 			Reason: reason,
 		}
-	}
-
-	mode := strings.ToLower(strings.TrimSpace(in.Config.Mode))
-	if mode != Phase2WindowModeCanary {
-		return deny("mode_not_canary", ShadowWindowDecision{})
-	}
-	if !strings.EqualFold(strings.TrimSpace(in.Arm), Phase2WindowArmTreatment) {
-		return deny("arm_not_treatment", ShadowWindowDecision{})
-	}
-	if !strings.EqualFold(strings.TrimSpace(in.DeclaredCostTier), "standard") {
-		return deny("cost_tier_not_standard", ShadowWindowDecision{})
-	}
-	if in.Generation < 0 || in.Generation > 1 {
-		return deny("generation_gt_1", ShadowWindowDecision{})
-	}
-	if in.Rework {
-		return deny("rework_blocked", ShadowWindowDecision{})
-	}
-	if in.HardPinned {
-		return deny("hard_pinned", ShadowWindowDecision{})
-	}
-	if in.StrictFamilyBlocked {
-		return deny("strict_family_blocked", ShadowWindowDecision{})
-	}
-	if in.NoWidthDowngrade {
-		return deny("no_width_downgrade", ShadowWindowDecision{})
-	}
-	if in.GraphDifficultyPrior >= 1 {
-		return deny("ddp_ge_1", ShadowWindowDecision{})
-	}
-	if in.TechSignalMatches != 0 {
-		return deny("tech_signal_nonzero", ShadowWindowDecision{})
-	}
-	if in.OnCriticalCutVertex {
-		return deny("critical_cut_vertex", ShadowWindowDecision{})
-	}
-
-	maxOwnedPaths := in.Config.MaxOwnedPaths
-	if maxOwnedPaths <= 0 {
-		maxOwnedPaths = DefaultPhase2MaxOwnedPaths
-	}
-	if in.OwnedPathCount < 0 || in.OwnedPathCount > maxOwnedPaths {
-		return deny("owned_paths_exceeded", ShadowWindowDecision{})
-	}
-
-	maxPkgs := in.Config.MaxPkgs
-	if maxPkgs <= 0 {
-		maxPkgs = DefaultPhase2MaxPkgs
-	}
-	if in.DistinctPkgCount < 0 || in.DistinctPkgCount > maxPkgs {
-		return deny("distinct_pkgs_exceeded", ShadowWindowDecision{})
-	}
-
-	if !strings.EqualFold(strings.TrimSpace(in.StartV2Profile), "fast_standard") {
-		return deny("start_v2_profile_not_fast_standard", ShadowWindowDecision{})
 	}
 
 	now := in.Now
 	if now.IsZero() {
 		now = in.Shadow.Now
 	}
+	proNearReset := !in.ProNextResetAt.IsZero() && !now.IsZero() &&
+		in.ProNextResetAt.Sub(now) > 0 && in.ProNextResetAt.Sub(now) <= DefaultExpiringPrimaryProtectHours*time.Hour
 
-	if !in.ProNextDegraded && !in.ProNextResetAt.IsZero() && !now.IsZero() {
-		remaining := in.ProNextResetAt.Sub(now)
-		if remaining > 0 && remaining <= DefaultExpiringPrimaryProtectHours*time.Hour {
-			return deny("pro_near_reset_protected", ShadowWindowDecision{})
-		}
-	}
-
-	if in.FlashNextDegraded {
-		return deny("flash_next_degraded", ShadowWindowDecision{})
-	}
-	if in.FlashNextQuotaKnown && in.FlashNextQuotaPct <= in.FlashNextHardFloorPct {
-		return deny("flash_next_below_hard_floor", ShadowWindowDecision{})
+	preReason := AppEvaluateE1PreGate(F5E1GateInput{
+		ModeLow:               clampStr(strings.ToLower(strings.TrimSpace(in.Config.Mode)), 32),
+		ArmLow:                clampStr(strings.ToLower(strings.TrimSpace(in.Arm)), 32),
+		DeclaredCostTierLow:   clampStr(strings.ToLower(strings.TrimSpace(in.DeclaredCostTier)), 32),
+		Generation:            int64(in.Generation),
+		Rework:                in.Rework,
+		HardPinned:            in.HardPinned,
+		StrictFamilyBlocked:   in.StrictFamilyBlocked,
+		NoWidthDowngrade:      in.NoWidthDowngrade,
+		GraphDifficultyPrior:  int64(in.GraphDifficultyPrior),
+		TechSignalMatches:     int64(in.TechSignalMatches),
+		OnCriticalCutVertex:   in.OnCriticalCutVertex,
+		OwnedPathCount:        int64(in.OwnedPathCount),
+		MaxOwnedPaths:         int64(in.Config.MaxOwnedPaths),
+		DistinctPkgCount:      int64(in.DistinctPkgCount),
+		MaxPkgs:               int64(in.Config.MaxPkgs),
+		StartV2ProfileLow:     clampStr(strings.ToLower(strings.TrimSpace(in.StartV2Profile)), 64),
+		ProNextDegraded:       in.ProNextDegraded,
+		ProNearReset:          proNearReset,
+		FlashNextDegraded:     in.FlashNextDegraded,
+		FlashNextQuotaKnown:   in.FlashNextQuotaKnown,
+		FlashNextQuotaPct:     finiteFloat(in.FlashNextQuotaPct),
+		FlashNextHardFloorPct: finiteFloat(in.FlashNextHardFloorPct),
+	})
+	if preReason != "ok" {
+		return deny(preReason, ShadowWindowDecision{})
 	}
 
 	shadowIn := in.Shadow
@@ -317,54 +201,27 @@ func EvaluateE1FlashNextRelief(in E1ReliefInput) E1ReliefDecision {
 		shadowIn.Now = now
 	}
 	shadowDec := EvaluateShadowWindowPolicy(shadowIn)
-	if !shadowDec.Differs || shadowDec.GuardRuling != "grant" {
-		reason := strings.TrimSpace(shadowDec.Reason)
-		if reason == "" {
-			reason = "shadow_window_denied"
-		}
-		return deny(reason, shadowDec)
-	}
-	if !matchesFlashNextTarget(shadowDec, in.FlashNextModel, in.FlashNextBucket) {
-		return deny("shadow_target_not_flash_next", shadowDec)
-	}
-	if shadowDec.StrandedUnits <= 0 {
-		return deny("no_stranded_surplus", shadowDec)
-	}
-	forecast, okForecast := shadowIn.ForecastByBucket[shadowDec.RecommendedBucket]
-	if !okForecast || shadowDec.SpendableUnits <= sanitizeNonNeg(forecast.NaturalCallsHigh) {
-		return deny("not_above_natural_calls_high", shadowDec)
-	}
-
-	return E1ReliefDecision{
-		Shadow:                    shadowDec,
-		RecommendedModel:          shadowDec.RecommendedModel,
-		RecommendedBucket:         shadowDec.RecommendedBucket,
-		Reason:                    Phase2E1RankFloorReason,
-		RankFloorReason:           Phase2E1RankFloorReason,
-		Granted:                   true,
-		RetainFastStandard:        true,
-		Phase2E1FlashSurplusGrant: true,
-	}
-}
-
-func reasonDecisionShadow(s ShadowWindowDecision) ShadowWindowDecision {
-	return s
-}
-
-func matchesFlashNextTarget(dec ShadowWindowDecision, flashModel, flashBucket string) bool {
-	targetModel := strings.TrimSpace(flashModel)
+	targetModel := strings.TrimSpace(in.FlashNextModel)
 	if targetModel == "" {
 		targetModel = "flash-next"
 	}
-	targetBucket := strings.TrimSpace(flashBucket)
-	recModel := strings.TrimSpace(dec.RecommendedModel)
-	recBucket := strings.TrimSpace(dec.RecommendedBucket)
-
-	if !strings.EqualFold(recModel, targetModel) {
-		return false
+	targetBucket := strings.TrimSpace(in.FlashNextBucket)
+	forecast, okForecast := shadowIn.ForecastByBucket[shadowDec.RecommendedBucket]
+	post := AppEvaluateE1PostShadow(
+		shadowDec.Differs, shadowDec.GuardRuling == "grant",
+		strings.EqualFold(strings.TrimSpace(shadowDec.RecommendedModel), targetModel),
+		targetBucket == "" || strings.EqualFold(strings.TrimSpace(shadowDec.RecommendedBucket), targetBucket),
+		finiteFloat(shadowDec.StrandedUnits), okForecast, finiteFloat(shadowDec.SpendableUnits), finiteFloat(forecast.NaturalCallsHigh),
+	)
+	if !post.F0 {
+		reason := post.F1
+		if reason == "shadow_window_denied" && strings.TrimSpace(shadowDec.Reason) != "" {
+			reason = strings.TrimSpace(shadowDec.Reason)
+		}
+		return deny(reason, shadowDec)
 	}
-	if targetBucket != "" && !strings.EqualFold(recBucket, targetBucket) {
-		return false
+	return E1ReliefDecision{
+		Shadow: shadowDec, RecommendedModel: shadowDec.RecommendedModel, RecommendedBucket: shadowDec.RecommendedBucket,
+		Reason: post.F1, RankFloorReason: post.F1, Granted: true, RetainFastStandard: true, Phase2E1FlashSurplusGrant: true,
 	}
-	return true
 }

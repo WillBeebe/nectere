@@ -10,7 +10,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -199,16 +198,8 @@ type Question struct {
 
 // Type returns QuestionTypeNoul, QuestionTypeChoice, or QuestionTypeScore.
 func (q Question) Type() QuestionType {
-	switch {
-	case q.Noul != nil:
-		return QuestionTypeNoul
-	case q.Choice != nil:
-		return QuestionTypeChoice
-	case q.Score != nil:
-		return QuestionTypeScore
-	default:
-		return ""
-	}
+	v, _ := TryF5QuestionType(q.Noul != nil, q.Choice != nil, q.Score != nil)
+	return QuestionType(v)
 }
 
 // CreateDecisionRequest mirrors genai.DecisionService.CreateDecisionRequest.
@@ -491,73 +482,57 @@ type ScorecardThresholds struct {
 
 // DefaultScorecardThresholds returns standard production promotion thresholds.
 func DefaultScorecardThresholds() ScorecardThresholds {
+	d, err := TryF5DefaultScorecardThresholds()
+	if err != nil {
+		return ScorecardThresholds{MinSamples: 10, MaxErrorRateForKeep: 0.05, MaxErrorRateForTune: 0.25, MinAccuracyForKeep: 85.0, MinAccuracyForToss: 55.0, MinHiConfPrecKeep: 0.90, MaxBrierForKeep: 0.15, MaxBrierForToss: 0.35, MaxECEForKeep: 0.08, MaxFalseAcceptKeep: 0.10, MaxFalseAcceptToss: 0.30, MaxP95LatencyMsToss: 5000.0}
+	}
 	return ScorecardThresholds{
-		MinSamples:          10,
-		MaxErrorRateForKeep: 0.05,
-		MaxErrorRateForTune: 0.25,
-		MinAccuracyForKeep:  85.0,
-		MinAccuracyForToss:  55.0,
-		MinHiConfPrecKeep:   0.90,
-		MaxBrierForKeep:     0.15,
-		MaxBrierForToss:     0.35,
-		MaxECEForKeep:       0.08,
-		MaxFalseAcceptKeep:  0.10,
-		MaxFalseAcceptToss:  0.30,
-		MaxP95LatencyMsToss: 5000.0,
+		MinSamples: int(d.MinSamples), MaxErrorRateForKeep: d.MaxErrorRateForKeep, MaxErrorRateForTune: d.MaxErrorRateForTune,
+		MinAccuracyForKeep: d.MinAccuracyForKeep, MinAccuracyForToss: d.MinAccuracyForToss, MinHiConfPrecKeep: d.MinHiConfPrecKeep,
+		MaxBrierForKeep: d.MaxBrierForKeep, MaxBrierForToss: d.MaxBrierForToss, MaxECEForKeep: d.MaxEceForKeep,
+		MaxFalseAcceptKeep: d.MaxFalseAcceptKeep, MaxFalseAcceptToss: d.MaxFalseAcceptToss, MaxP95LatencyMsToss: d.MaxP95LatencyMsToss,
 	}
 }
 
 // SanitizeQuestionID normalizes a Beyond question key to ^[A-Za-z0-9_-]{1,64}$.
 func SanitizeQuestionID(raw string) string {
 	s := strings.TrimSpace(raw)
-	var b strings.Builder
-	b.Grow(min(len(s), MaxQuestionIDLen))
-	for i := 0; i < len(s) && b.Len() < MaxQuestionIDLen; i++ {
-		c := s[i]
-		if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte('_')
+	if !utf8.ValidString(s) {
+		var b strings.Builder
+		for i := 0; i < len(s) && i < MaxQuestionIDLen; i++ {
+			if c := s[i]; (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
+				b.WriteByte(c)
+			} else {
+				b.WriteByte('_')
+			}
 		}
+		if b.Len() == 0 {
+			return "q"
+		}
+		return b.String()
 	}
-	out := b.String()
-	if out == "" {
-		return "q"
+	if out, err := TryF5SanitizeQuestionId(decFariUtf8(s, 256)); err == nil {
+		return out
 	}
-	return out
+	return "q"
 }
 
 // SanitizeOptionID normalizes a Choice option ID to 1..128 safe ASCII bytes.
 func SanitizeOptionID(raw string) string {
 	s := strings.TrimSpace(raw)
-	if s == "" {
-		return "opt"
-	}
-	var b strings.Builder
-	b.Grow(min(len(s), MaxOptionIDLen))
-	for i := 0; i < len(s) && b.Len() < MaxOptionIDLen; i++ {
-		c := s[i]
-		if isSafeOptionASCII(c) {
-			b.WriteByte(c)
-		} else if c < 0x80 {
-			b.WriteByte('_')
+	if len(s) > 512 || !utf8.ValidString(s) {
+		buf := make([]byte, 0, min(len(s), MaxOptionIDLen))
+		for i := 0; i < len(s) && len(buf) < MaxOptionIDLen; i++ {
+			if s[i] < 0x80 {
+				buf = append(buf, s[i])
+			}
 		}
+		s = string(buf)
 	}
-	out := b.String()
-	if out == "" {
-		return "opt"
+	if out, err := TryF5SanitizeOptionId(s); err == nil {
+		return out
 	}
-	if len(out) > MaxOptionIDLen {
-		out = out[:MaxOptionIDLen]
-	}
-	return out
-}
-
-func isSafeOptionASCII(c byte) bool {
-	return (c >= 'a' && c <= 'z') ||
-		(c >= 'A' && c <= 'Z') ||
-		(c >= '0' && c <= '9') ||
-		c == '_' || c == '-' || c == '.' || c == ':'
+	return "opt"
 }
 
 // SanitizeChoiceCriteria normalizes option IDs to unique 1..128 ASCII chars,
@@ -584,38 +559,23 @@ func SanitizeChoiceCriteria(criteria map[string]string, preferredOrder []string)
 	}
 	slices.Sort(extra)
 	rawOrder = append(rawOrder, extra...)
-
 	if len(rawOrder) > MaxChoiceOptions {
 		rawOrder = rawOrder[:MaxChoiceOptions]
 	}
-
-	sanitized := make(map[string]string, len(rawOrder))
-	order := make([]string, 0, len(rawOrder))
-	reverse := make(map[string]string, len(rawOrder))
-	used := make(map[string]bool, len(rawOrder))
-
-	for _, orig := range rawOrder {
-		base := SanitizeOptionID(orig)
-		cand := base
-		for suffix := 2; used[cand]; suffix++ {
-			tag := "_" + strconv.Itoa(suffix)
-			keep := MaxOptionIDLen - len(tag)
-			if keep < 1 {
-				keep = 1
-			}
-			prefix := base
-			if len(prefix) > keep {
-				prefix = prefix[:keep]
-			}
-			cand = prefix + tag
-		}
-		used[cand] = true
+	inKeys := make([]string, len(rawOrder))
+	for i, orig := range rawOrder {
+		inKeys[i] = SanitizeOptionID(orig)
+	}
+	order, _ := TryF5DedupeSanitizedOptionIds(inKeys)
+	sanitized := make(map[string]string, len(order))
+	reverse := make(map[string]string, len(order))
+	for i, cand := range order {
+		orig := rawOrder[i]
 		desc := strings.TrimSpace(criteria[orig])
 		if desc == "" {
 			desc = cand
 		}
 		sanitized[cand] = desc
-		order = append(order, cand)
 		reverse[cand] = orig
 	}
 	return sanitized, order, reverse

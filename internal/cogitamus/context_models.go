@@ -3,9 +3,9 @@ package cogitamus
 import (
 	_ "embed"
 	"errors"
-	"math"
 	"sync"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -75,13 +75,7 @@ func ContextArbiterV2ModelID() string {
 }
 
 func probToQ16(p float64) uint16 {
-	if math.IsNaN(p) || p <= 0 {
-		return 0
-	}
-	if p >= 1 {
-		return 65535
-	}
-	return uint16(p*65535 + 0.5)
+	return routingf5.ProbToQ16(p)
 }
 
 // ============================================================================
@@ -128,16 +122,7 @@ type ContextAdmissionResult struct {
 }
 
 func (r ContextAdmissionResult) ActionName() string {
-	switch r.Action {
-	case ContextAdmissionExcerpt:
-		return "excerpt"
-	case ContextAdmissionDedupeRef:
-		return "dedupe_ref"
-	case ContextAdmissionBlockSplit:
-		return "block_split"
-	default:
-		return "full"
-	}
+	return routingf5.ContextAdmissionActionName(int64(r.Action))
 }
 
 type contextAdmissionNetwork struct {
@@ -158,30 +143,9 @@ var contextAdmissionModel = sync.OnceValue(func() *contextAdmissionNetwork {
 })
 
 func validateContextAdmissionTokens(t []uint16) error {
-	if len(t) != 6 {
-		return errors.New("cogitamus: invalid context_admission_v1 token length")
-	}
-	if t[0] > 5 || t[1] > 3 || t[2] > 3 || t[3] > 5 || t[4] > 15 || t[5] > 7 {
-		return errors.New("cogitamus: invalid context_admission_v1 token range")
-	}
-	return nil
-}
-
-func encodeContextAdmissionTokens(t []uint16) [29]float32 {
-	var x [29]float32
-	x[t[0]] = 1
-	x[6+t[1]] = 1
-	x[10+t[2]] = 1
-	x[14+t[3]] = 1
-	for b := 0; b < 4; b++ {
-		x[20+b] = float32((t[4] >> b) & 1)
-	}
-	for b := 0; b < 3; b++ {
-		x[24+b] = float32((t[5] >> b) & 1)
-	}
-	x[27] = float32(t[1]) / 3
-	x[28] = float32(t[2]) / 3
-	return x
+	return checkF5Tokens(t, routingf5.ValidateContextAdmissionTokens,
+		"cogitamus: invalid context_admission_v1 token length",
+		"cogitamus: invalid context_admission_v1 token range")
 }
 
 func predictContextAdmission(tokens []uint16) ([]uint16, error) {
@@ -192,10 +156,10 @@ func predictContextAdmission(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded context_admission_v1 weights")
 	}
-	x := encodeContextAdmissionTokens(tokens)
+	x := f64ToF32(routingf5.EncodeContextAdmissionTokens(tokens))
 	var h1 [40]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [24]float32
 	for i := range net.W2 {
@@ -218,90 +182,25 @@ func predictContextAdmission(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	// Hard safety masks: never shorten unknown, non-allowlisted, irrecoverable,
-	// exact-content, partial/malformed, or urgent obligation results.
-	validRef := (tokens[4] & 1) != 0
-	exactReq := (tokens[4] & 2) != 0
-	partialOrMal := (tokens[4] & 4) != 0
-	urgentOblig := (tokens[4] & 8) != 0
-	dupVer := (tokens[5] & 1) != 0
-	hardLimit := (tokens[5] & 2) != 0
-	allowlisted := (tokens[5] & 4) != 0
-
-	mustRetain := tokens[0] == ContextAdmissionKindUnknown || !allowlisted || !validRef || exactReq || partialOrMal || urgentOblig
-	if mustRetain {
-		sizeCls = int(tokens[1])
-		if hardLimit {
-			act = ContextAdmissionBlockSplit
-			splitProb = 1.0
-		} else {
-			act = ContextAdmissionFull
-			splitProb = 0.0
-		}
-	} else {
-		if act == ContextAdmissionBlockSplit && !hardLimit {
-			act = ContextAdmissionExcerpt
-		}
-		if act == ContextAdmissionDedupeRef && !dupVer && tokens[0] != ContextAdmissionKindUnchangedRead {
-			act = ContextAdmissionExcerpt
-		}
-		if act == ContextAdmissionFull {
-			sizeCls = int(tokens[1])
-		}
-	}
-	return []uint16{
-		contextAdmissionOp,
-		uint16(act),
-		probToQ16(actConf),
-		uint16(sizeCls),
-		probToQ16(splitProb),
-	}, nil
+	safe := routingf5.ApplyContextAdmissionSafety(int64(tokens[0]), int64(tokens[1]), int64(tokens[4]), int64(tokens[5]), int64(act), int64(sizeCls), splitProb)
+	return []uint16{contextAdmissionOp, uint16(safe.Action), probToQ16(actConf), uint16(safe.SizeClass), probToQ16(safe.SplitProb)}, nil
 }
 
 // ContextAdmission evaluates pre-inclusion typed admission over a signed Fari v1 stream.
 func ContextAdmission(in ContextAdmissionInput) (ContextAdmissionResult, error) {
-	if in.Kind < 0 || in.Kind > 5 ||
-		in.SizeBin < 0 || in.SizeBin > 3 ||
-		in.PressureBin < 0 || in.PressureBin > 3 ||
-		in.BudgetBin < 0 || in.BudgetBin > 5 {
+	q := routingf5.PackContextAdmissionQuery(
+		contextAdmissionOp, int64(in.Kind), int64(in.SizeBin), int64(in.PressureBin), int64(in.BudgetBin),
+		in.HasValidRef, in.IsExactRequest, in.IsPartialOrMalformed, in.HasUrgentObligation,
+		in.IsDuplicateVersion, in.ExceedsHardLimit, in.Allowlisted,
+	)
+	if !q.Some {
 		return ContextAdmissionResult{}, errors.New("cogitamus: invalid context_admission_v1 features")
 	}
-	var flagsA, flagsB uint16
-	if in.HasValidRef {
-		flagsA |= 1
-	}
-	if in.IsExactRequest {
-		flagsA |= 2
-	}
-	if in.IsPartialOrMalformed {
-		flagsA |= 4
-	}
-	if in.HasUrgentObligation {
-		flagsA |= 8
-	}
-	if in.IsDuplicateVersion {
-		flagsB |= 1
-	}
-	if in.ExceedsHardLimit {
-		flagsB |= 2
-	}
-	if in.Allowlisted {
-		flagsB |= 4
-	}
-	f, err := consult(0, []uint16{
-		contextAdmissionOp,
-		uint16(in.Kind),
-		uint16(in.SizeBin),
-		uint16(in.PressureBin),
-		uint16(in.BudgetBin),
-		flagsA,
-		flagsB,
-	})
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return ContextAdmissionResult{}, err
 	}
-	if len(f.Tokens) != 5 || f.Tokens[0] != contextAdmissionOp || f.Tokens[1] > 3 || f.Tokens[3] > 3 {
+	if !f5ReplyOK(contextAdmissionOp, f.Tokens, routingf5.ValidateContextAdmissionReply) {
 		return ContextAdmissionResult{}, errors.New("cogitamus: invalid context_admission_v1 reply")
 	}
 	sp := float64(f.Tokens[4]) / 65535
@@ -368,32 +267,9 @@ var contextValueModel = sync.OnceValue(func() *contextValueNetwork {
 })
 
 func validateContextValueTokens(t []uint16) error {
-	if len(t) != 11 {
-		return errors.New("cogitamus: invalid context_value_v1 token length")
-	}
-	if t[0] > 4 || t[1] > 5 || t[2] > 3 || t[3] > 3 || t[4] > 3 ||
-		t[5] > 3 || t[6] > 3 || t[7] > 3 || t[8] > 2 || t[9] > 3 || t[10] > 7 {
-		return errors.New("cogitamus: invalid context_value_v1 token range")
-	}
-	return nil
-}
-
-func encodeContextValueTokens(t []uint16) [45]float32 {
-	var x [45]float32
-	x[t[0]] = 1
-	x[5+t[1]] = 1
-	x[11+t[2]] = 1
-	x[15+t[3]] = 1
-	x[19+t[4]] = 1
-	x[23+t[5]] = 1
-	x[27+t[6]] = 1
-	x[31+t[7]] = 1
-	x[35+t[8]] = 1
-	x[38+t[9]] = 1
-	for b := 0; b < 3; b++ {
-		x[42+b] = float32((t[10] >> b) & 1)
-	}
-	return x
+	return checkF5Tokens(t, routingf5.ValidateContextValueTokens,
+		"cogitamus: invalid context_value_v1 token length",
+		"cogitamus: invalid context_value_v1 token range")
 }
 
 func predictContextValue(tokens []uint16) ([]uint16, error) {
@@ -404,10 +280,10 @@ func predictContextValue(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded context_value_v1 weights")
 	}
-	x := encodeContextValueTokens(tokens)
+	x := f64ToF32(routingf5.EncodeContextValueTokens(tokens))
 	var h1 [48]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [32]float32
 	for i := range net.W2 {
@@ -437,79 +313,29 @@ func predictContextValue(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	// Enforce horizon monotonicity and L0/pinned & irrecoverability invariants.
-	r4 = max(r4, r1)
-	r16 = max(r16, r4)
-	recoverable := (tokens[10] & 1) != 0
-	pinned := (tokens[10] & 4) != 0
-	if !recoverable {
-		rCls = 3
-		if tokens[5] > 0 {
-			miss = max(miss, 0.85)
-		}
-	}
-	if pinned || tokens[0] == 0 {
-		miss = max(miss, 0.98)
-		r16 = max(r16, 0.95)
-	}
-	if tokens[5] == 3 { // unknown/reopened live consumer
-		miss = max(miss, 0.75)
-	}
-
+	safe := routingf5.ApplyContextValueSafety(int64(tokens[0]), int64(tokens[5]), int64(tokens[10]), r1, r4, r16, miss, int64(rCls))
 	return []uint16{
-		contextValueOp,
-		probToQ16(r1),
-		probToQ16(r4),
-		probToQ16(r16),
-		probToQ16(miss),
-		uint16(rCls),
-		probToQ16(rConf),
+		contextValueOp, probToQ16(safe.R1), probToQ16(safe.R4), probToQ16(safe.R16),
+		probToQ16(safe.Miss), uint16(safe.RestoreClass), probToQ16(rConf),
 	}, nil
 }
 
 // ContextValue estimates multi-horizon reuse, miss risk, and restore cost over Fari v1.
 func ContextValue(in ContextValueInput) (ContextValueResult, error) {
-	if in.Tier < 0 || in.Tier > 4 ||
-		in.Kind < 0 || in.Kind > 5 ||
-		in.SizeBin < 0 || in.SizeBin > 3 ||
-		in.AgeLastUseBin < 0 || in.AgeLastUseBin > 3 ||
-		in.ReuseCountBin < 0 || in.ReuseCountBin > 3 ||
-		in.LiveConsumersBin < 0 || in.LiveConsumersBin > 3 ||
-		in.DepDistanceBin < 0 || in.DepDistanceBin > 3 ||
-		in.ErrorOrReworkBin < 0 || in.ErrorOrReworkBin > 3 ||
-		in.CachePosBin < 0 || in.CachePosBin > 2 ||
-		in.RestoreCostBin < 0 || in.RestoreCostBin > 3 {
+	q := routingf5.PackContextValueQuery(
+		contextValueOp, int64(in.Tier), int64(in.Kind), int64(in.SizeBin), int64(in.AgeLastUseBin),
+		int64(in.ReuseCountBin), int64(in.LiveConsumersBin), int64(in.DepDistanceBin),
+		int64(in.ErrorOrReworkBin), int64(in.CachePosBin), int64(in.RestoreCostBin),
+		in.Recoverable, in.Superseded, in.Pinned,
+	)
+	if !q.Some {
 		return ContextValueResult{}, errors.New("cogitamus: invalid context_value_v1 features")
 	}
-	var flags uint16
-	if in.Recoverable {
-		flags |= 1
-	}
-	if in.Superseded {
-		flags |= 2
-	}
-	if in.Pinned {
-		flags |= 4
-	}
-	f, err := consult(0, []uint16{
-		contextValueOp,
-		uint16(in.Tier),
-		uint16(in.Kind),
-		uint16(in.SizeBin),
-		uint16(in.AgeLastUseBin),
-		uint16(in.ReuseCountBin),
-		uint16(in.LiveConsumersBin),
-		uint16(in.DepDistanceBin),
-		uint16(in.ErrorOrReworkBin),
-		uint16(in.CachePosBin),
-		uint16(in.RestoreCostBin),
-		flags,
-	})
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return ContextValueResult{}, err
 	}
-	if len(f.Tokens) != 7 || f.Tokens[0] != contextValueOp || f.Tokens[5] > 3 {
+	if !f5ReplyOK(contextValueOp, f.Tokens, routingf5.ValidateContextValueReply) {
 		return ContextValueResult{}, errors.New("cogitamus: invalid context_value_v1 reply")
 	}
 	r1 := float64(f.Tokens[1]) / 65535
@@ -568,18 +394,7 @@ type ContextTaperResult struct {
 }
 
 func (r ContextTaperResult) ActionName() string {
-	switch r.Action {
-	case ContextTaperDefer:
-		return "defer"
-	case ContextTaperPrune:
-		return "prune"
-	case ContextTaperCompact:
-		return "compact"
-	case ContextTaperRotate:
-		return "rotate"
-	default:
-		return "keep"
-	}
+	return routingf5.ContextTaperActionName(int64(r.Action))
 }
 
 type contextTaperNetwork struct {
@@ -598,34 +413,9 @@ var contextTaperModel = sync.OnceValue(func() *contextTaperNetwork {
 })
 
 func validateContextTaperTokens(t []uint16) error {
-	if len(t) != 11 {
-		return errors.New("cogitamus: invalid context_taper_v1 token length")
-	}
-	if t[0] > 3 || t[1] > 2 || t[2] > 4 || t[3] > 2 || t[4] > 3 ||
-		t[5] > 3 || t[6] > 5 || t[7] > 3 || t[8] > 3 || t[9] > 15 || t[10] > 7 {
-		return errors.New("cogitamus: invalid context_taper_v1 token range")
-	}
-	return nil
-}
-
-func encodeContextTaperTokens(t []uint16) [44]float32 {
-	var x [44]float32
-	x[t[0]] = 1
-	x[4+t[1]] = 1
-	x[7+t[2]] = 1
-	x[12+t[3]] = 1
-	x[15+t[4]] = 1
-	x[19+t[5]] = 1
-	x[23+t[6]] = 1
-	x[29+t[7]] = 1
-	x[33+t[8]] = 1
-	for b := 0; b < 4; b++ {
-		x[37+b] = float32((t[9] >> b) & 1)
-	}
-	for b := 0; b < 3; b++ {
-		x[41+b] = float32((t[10] >> b) & 1)
-	}
-	return x
+	return checkF5Tokens(t, routingf5.ValidateContextTaperTokens,
+		"cogitamus: invalid context_taper_v1 token length",
+		"cogitamus: invalid context_taper_v1 token range")
 }
 
 func predictContextTaper(tokens []uint16) ([]uint16, error) {
@@ -636,10 +426,10 @@ func predictContextTaper(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded context_taper_v1 weights")
 	}
-	x := encodeContextTaperTokens(tokens)
+	x := f64ToF32(routingf5.EncodeContextTaperTokens(tokens))
 	var h1 [48]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [32]float32
 	for i := range net.W2 {
@@ -661,94 +451,27 @@ func predictContextTaper(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	// Hard safety masks: completeness, reversibility, boundary cleanliness, and capability gating.
-	cleanB := (tokens[9] & 1) != 0
-	recov := (tokens[9] & 2) != 0
-	covGap := (tokens[9] & 4) != 0
-	callMet := (tokens[9] & 8) != 0
-	canPrune := (tokens[10] & 1) != 0
-	canCompact := (tokens[10] & 2) != 0
-	canRotate := (tokens[10] & 4) != 0
-
-	if covGap || !recov || tokens[5] >= 2 {
-		act = ContextTaperKeep
-		urg = 0
-	} else {
-		if !cleanB && (act == ContextTaperCompact || act == ContextTaperRotate) {
-			act = ContextTaperDefer
-		}
-		if callMet && act == ContextTaperCompact {
-			act = ContextTaperKeep
-		}
-		if (act == ContextTaperPrune && !canPrune) ||
-			(act == ContextTaperCompact && !canCompact) ||
-			(act == ContextTaperRotate && !canRotate) {
-			act = ContextTaperKeep
-		}
-	}
-	return []uint16{
-		contextTaperOp,
-		uint16(act),
-		probToQ16(actConf),
-		uint16(urg),
-		probToQ16(urgConf),
-	}, nil
+	safe := routingf5.ApplyContextTaperSafety(int64(tokens[5]), int64(tokens[9]), int64(tokens[10]), int64(act), int64(urg))
+	return []uint16{contextTaperOp, uint16(safe.Action), probToQ16(actConf), uint16(safe.Urgency), probToQ16(urgConf)}, nil
 }
 
 // ContextTaper evaluates post-turn working-set transitions over a signed Fari v1 stream.
 func ContextTaper(in ContextTaperInput) (ContextTaperResult, error) {
-	if in.ContextBin < 0 || in.ContextBin > 3 ||
-		in.CacheState < 0 || in.CacheState > 2 ||
-		in.KVEconBin < 0 || in.KVEconBin > 4 ||
-		in.RemainingCallsBin < 0 || in.RemainingCallsBin > 2 ||
-		in.DormantGroupBin < 0 || in.DormantGroupBin > 3 ||
-		in.ErrorOrDissentBin < 0 || in.ErrorOrDissentBin > 3 ||
-		in.BudgetBin < 0 || in.BudgetBin > 5 ||
-		in.QuotaBin < 0 || in.QuotaBin > 3 ||
-		in.StakesBin < 0 || in.StakesBin > 3 {
+	q := routingf5.PackContextTaperQuery(
+		contextTaperOp, int64(in.ContextBin), int64(in.CacheState), int64(in.KVEconBin),
+		int64(in.RemainingCallsBin), int64(in.DormantGroupBin), int64(in.ErrorOrDissentBin),
+		int64(in.BudgetBin), int64(in.QuotaBin), int64(in.StakesBin),
+		in.IsCleanBoundary, in.HasRecoverablePath, in.HasCoverageGap, in.CallMetered,
+		in.CanPrune, in.CanNativeCompact, in.CanRotate,
+	)
+	if !q.Some {
 		return ContextTaperResult{}, errors.New("cogitamus: invalid context_taper_v1 features")
 	}
-	var stateFlags, capFlags uint16
-	if in.IsCleanBoundary {
-		stateFlags |= 1
-	}
-	if in.HasRecoverablePath {
-		stateFlags |= 2
-	}
-	if in.HasCoverageGap {
-		stateFlags |= 4
-	}
-	if in.CallMetered {
-		stateFlags |= 8
-	}
-	if in.CanPrune {
-		capFlags |= 1
-	}
-	if in.CanNativeCompact {
-		capFlags |= 2
-	}
-	if in.CanRotate {
-		capFlags |= 4
-	}
-	f, err := consult(0, []uint16{
-		contextTaperOp,
-		uint16(in.ContextBin),
-		uint16(in.CacheState),
-		uint16(in.KVEconBin),
-		uint16(in.RemainingCallsBin),
-		uint16(in.DormantGroupBin),
-		uint16(in.ErrorOrDissentBin),
-		uint16(in.BudgetBin),
-		uint16(in.QuotaBin),
-		uint16(in.StakesBin),
-		stateFlags,
-		capFlags,
-	})
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return ContextTaperResult{}, err
 	}
-	if len(f.Tokens) != 5 || f.Tokens[0] != contextTaperOp || f.Tokens[1] > 4 || f.Tokens[3] > 3 {
+	if !f5ReplyOK(contextTaperOp, f.Tokens, routingf5.ValidateContextTaperReply) {
 		return ContextTaperResult{}, errors.New("cogitamus: invalid context_taper_v1 reply")
 	}
 	return ContextTaperResult{
@@ -796,16 +519,7 @@ type ContextRestoreResult struct {
 }
 
 func (r ContextRestoreResult) ActionName() string {
-	switch r.Action {
-	case ContextRestoreAdvised:
-		return "advised"
-	case ContextRestoreImmediate:
-		return "immediate"
-	case ContextRestoreWidenAndPin:
-		return "widen_and_pin"
-	default:
-		return "abstain"
-	}
+	return routingf5.ContextRestoreActionName(int64(r.Action))
 }
 
 type contextRestoreNetwork struct {
@@ -826,28 +540,9 @@ var contextRestoreModel = sync.OnceValue(func() *contextRestoreNetwork {
 })
 
 func validateContextRestoreTokens(t []uint16) error {
-	if len(t) != 6 {
-		return errors.New("cogitamus: invalid context_restore_v1 token length")
-	}
-	if t[0] > 3 || t[1] > 3 || t[2] > 3 || t[3] > 3 || t[4] > 15 || t[5] > 7 {
-		return errors.New("cogitamus: invalid context_restore_v1 token range")
-	}
-	return nil
-}
-
-func encodeContextRestoreTokens(t []uint16) [23]float32 {
-	var x [23]float32
-	x[t[0]] = 1
-	x[4+t[1]] = 1
-	x[8+t[2]] = 1
-	x[12+t[3]] = 1
-	for b := 0; b < 4; b++ {
-		x[16+b] = float32((t[4] >> b) & 1)
-	}
-	for b := 0; b < 3; b++ {
-		x[20+b] = float32((t[5] >> b) & 1)
-	}
-	return x
+	return checkF5Tokens(t, routingf5.ValidateContextRestoreTokens,
+		"cogitamus: invalid context_restore_v1 token length",
+		"cogitamus: invalid context_restore_v1 token range")
 }
 
 func predictContextRestore(tokens []uint16) ([]uint16, error) {
@@ -858,10 +553,10 @@ func predictContextRestore(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded context_restore_v1 weights")
 	}
-	x := encodeContextRestoreTokens(tokens)
+	x := f64ToF32(routingf5.EncodeContextRestoreTokens(tokens))
 	var h1 [32]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [24]float32
 	for i := range net.W2 {
@@ -884,84 +579,26 @@ func predictContextRestore(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	// Hard authorization & validity masks: model advice can never grant access,
-	// materialize expired/missing versions, or bypass cooldowns on implicit reads.
-	explicit := (tokens[4] & 1) != 0
-	authorized := (tokens[4] & 2) != 0
-	versionExact := (tokens[4] & 4) != 0
-	expiredOrMissing := (tokens[4] & 8) != 0
-	inCooldown := (tokens[5] & 1) != 0
-	checkFail := (tokens[5] & 2) != 0
-
-	if !authorized || !versionExact || expiredOrMissing {
-		act = ContextRestoreAbstain
-		rank = 0
-		widenProb = 0
-	} else if inCooldown && !explicit {
-		act = ContextRestoreAbstain
-		rank = 0
-	} else if tokens[2] == 0 && !explicit && !checkFail {
-		act = ContextRestoreAbstain
-		rank = 0
-	}
-	if act == ContextRestoreAbstain {
-		rank = 0
-	}
-
-	return []uint16{
-		contextRestoreOp,
-		uint16(act),
-		probToQ16(actConf),
-		uint16(rank),
-		probToQ16(rankConf),
-		probToQ16(widenProb),
-	}, nil
+	safe := routingf5.ApplyContextRestoreSafety(int64(tokens[2]), int64(tokens[4]), int64(tokens[5]), int64(act), int64(rank), widenProb)
+	return []uint16{contextRestoreOp, uint16(safe.Action), probToQ16(actConf), uint16(safe.Rank), probToQ16(rankConf), probToQ16(safe.WidenProb)}, nil
 }
 
 // ContextRestore ranks permitted evidence for restoration over a signed Fari v1 stream.
 func ContextRestore(in ContextRestoreInput) (ContextRestoreResult, error) {
-	if in.RepeatedMissCount < 0 || in.RepeatedMissCount > 3 ||
-		in.SizeBin < 0 || in.SizeBin > 3 ||
-		in.BudgetHeadroomBin < 0 || in.BudgetHeadroomBin > 3 ||
-		in.PriorTrustClass < 0 || in.PriorTrustClass > 3 {
+	q := routingf5.PackContextRestoreQuery(
+		contextRestoreOp, int64(in.RepeatedMissCount), int64(in.SizeBin),
+		int64(in.BudgetHeadroomBin), int64(in.PriorTrustClass),
+		in.ExplicitRequest, in.Authorized, in.VersionExact, in.ExpiredOrMissing,
+		in.InCooldown, in.CheckFailureOrDissent, in.RepeatedReadSignal,
+	)
+	if !q.Some {
 		return ContextRestoreResult{}, errors.New("cogitamus: invalid context_restore_v1 features")
 	}
-	var authFlags, sigFlags uint16
-	if in.ExplicitRequest {
-		authFlags |= 1
-	}
-	if in.Authorized {
-		authFlags |= 2
-	}
-	if in.VersionExact {
-		authFlags |= 4
-	}
-	if in.ExpiredOrMissing {
-		authFlags |= 8
-	}
-	if in.InCooldown {
-		sigFlags |= 1
-	}
-	if in.CheckFailureOrDissent {
-		sigFlags |= 2
-	}
-	if in.RepeatedReadSignal {
-		sigFlags |= 4
-	}
-	f, err := consult(0, []uint16{
-		contextRestoreOp,
-		uint16(in.RepeatedMissCount),
-		uint16(in.SizeBin),
-		uint16(in.BudgetHeadroomBin),
-		uint16(in.PriorTrustClass),
-		authFlags,
-		sigFlags,
-	})
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return ContextRestoreResult{}, err
 	}
-	if len(f.Tokens) != 6 || f.Tokens[0] != contextRestoreOp || f.Tokens[1] > 3 || f.Tokens[3] > 3 {
+	if !f5ReplyOK(contextRestoreOp, f.Tokens, routingf5.ValidateContextRestoreReply) {
 		return ContextRestoreResult{}, errors.New("cogitamus: invalid context_restore_v1 reply")
 	}
 	wp := float64(f.Tokens[5]) / 65535
@@ -1010,16 +647,7 @@ type ContextAffinityResult struct {
 }
 
 func (r ContextAffinityResult) ChoiceName() string {
-	switch r.Choice {
-	case ContextAffinityReuseDirect:
-		return "reuse_direct"
-	case ContextAffinityReuseProjected:
-		return "reuse_projected"
-	case ContextAffinityAbstainFairness:
-		return "abstain_fairness"
-	default:
-		return "fresh_dispatch"
-	}
+	return routingf5.ContextAffinityChoiceName(int64(r.Choice))
 }
 
 type contextAffinityNetwork struct {
@@ -1040,27 +668,9 @@ var contextAffinityModel = sync.OnceValue(func() *contextAffinityNetwork {
 })
 
 func validateContextAffinityTokens(t []uint16) error {
-	if len(t) != 7 {
-		return errors.New("cogitamus: invalid context_affinity_v1 token length")
-	}
-	if t[0] > 3 || t[1] > 3 || t[2] > 2 || t[3] > 3 || t[4] > 3 || t[5] > 3 || t[6] > 7 {
-		return errors.New("cogitamus: invalid context_affinity_v1 token range")
-	}
-	return nil
-}
-
-func encodeContextAffinityTokens(t []uint16) [26]float32 {
-	var x [26]float32
-	x[t[0]] = 1
-	x[4+t[1]] = 1
-	x[8+t[2]] = 1
-	x[11+t[3]] = 1
-	x[15+t[4]] = 1
-	x[19+t[5]] = 1
-	for b := 0; b < 3; b++ {
-		x[23+b] = float32((t[6] >> b) & 1)
-	}
-	return x
+	return checkF5Tokens(t, routingf5.ValidateContextAffinityTokens,
+		"cogitamus: invalid context_affinity_v1 token length",
+		"cogitamus: invalid context_affinity_v1 token range")
 }
 
 func predictContextAffinity(tokens []uint16) ([]uint16, error) {
@@ -1071,10 +681,10 @@ func predictContextAffinity(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded context_affinity_v1 weights")
 	}
-	x := encodeContextAffinityTokens(tokens)
+	x := f64ToF32(routingf5.EncodeContextAffinityTokens(tokens))
 	var h1 [32]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [24]float32
 	for i := range net.W2 {
@@ -1097,64 +707,25 @@ func predictContextAffinity(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-
-	// Hard eligibility, coverage, pin-match, and starvation masks.
-	eligible := (tokens[6] & 1) != 0
-	hasCoverage := (tokens[6] & 2) != 0
-	pinMatch := (tokens[6] & 4) != 0
-	if !eligible || !hasCoverage || !pinMatch {
-		choice = ContextAffinityAbstainFairness
-		savBin = 0
-		riskProb = 1.0
-	} else if tokens[4] == 3 && (choice == ContextAffinityReuseDirect || choice == ContextAffinityReuseProjected) {
-		choice = ContextAffinityFreshDispatch
-		savBin = 0
-	}
-
-	return []uint16{
-		contextAffinityOp,
-		uint16(choice),
-		probToQ16(chConf),
-		uint16(savBin),
-		probToQ16(riskProb),
-		probToQ16(savConf),
-	}, nil
+	safe := routingf5.ApplyContextAffinitySafety(int64(tokens[4]), int64(tokens[6]), int64(choice), int64(savBin), riskProb)
+	return []uint16{contextAffinityOp, uint16(safe.AffinityChoice), probToQ16(chConf), uint16(safe.SavingsBin), probToQ16(safe.RiskProb), probToQ16(savConf)}, nil
 }
 
 // ContextAffinity scores eligible worker placement vs fresh dispatch over Fari v1.
 func ContextAffinity(in ContextAffinityInput) (ContextAffinityResult, error) {
-	if in.OverlapBin < 0 || in.OverlapBin > 3 ||
-		in.StaleBaggageBin < 0 || in.StaleBaggageBin > 3 ||
-		in.CacheCompatBin < 0 || in.CacheCompatBin > 2 ||
-		in.StartupCostBin < 0 || in.StartupCostBin > 3 ||
-		in.QueueDelayBin < 0 || in.QueueDelayBin > 3 ||
-		in.ProjectedSavingsBin < 0 || in.ProjectedSavingsBin > 3 {
+	q := routingf5.PackContextAffinityQuery(
+		contextAffinityOp, int64(in.OverlapBin), int64(in.StaleBaggageBin), int64(in.CacheCompatBin),
+		int64(in.StartupCostBin), int64(in.QueueDelayBin), int64(in.ProjectedSavingsBin),
+		in.Eligible, in.HasCoverage, in.ModelPinMatch,
+	)
+	if !q.Some {
 		return ContextAffinityResult{}, errors.New("cogitamus: invalid context_affinity_v1 features")
 	}
-	var flags uint16
-	if in.Eligible {
-		flags |= 1
-	}
-	if in.HasCoverage {
-		flags |= 2
-	}
-	if in.ModelPinMatch {
-		flags |= 4
-	}
-	f, err := consult(0, []uint16{
-		contextAffinityOp,
-		uint16(in.OverlapBin),
-		uint16(in.StaleBaggageBin),
-		uint16(in.CacheCompatBin),
-		uint16(in.StartupCostBin),
-		uint16(in.QueueDelayBin),
-		uint16(in.ProjectedSavingsBin),
-		flags,
-	})
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return ContextAffinityResult{}, err
 	}
-	if len(f.Tokens) != 6 || f.Tokens[0] != contextAffinityOp || f.Tokens[1] > 3 || f.Tokens[3] > 3 {
+	if !f5ReplyOK(contextAffinityOp, f.Tokens, routingf5.ValidateContextAffinityReply) {
 		return ContextAffinityResult{}, errors.New("cogitamus: invalid context_affinity_v1 reply")
 	}
 	rp := float64(f.Tokens[4]) / 65535
@@ -1215,22 +786,7 @@ type ContextArbiterV2Result struct {
 }
 
 func (r ContextArbiterV2Result) DirectiveName() string {
-	switch r.Directive {
-	case ContextArbiterAdmitOnly:
-		return "admit_only"
-	case ContextArbiterContextStep:
-		return "context_step"
-	case ContextArbiterModelStep:
-		return "model_step"
-	case ContextArbiterJointTransition:
-		return "joint_transition"
-	case ContextArbiterRestore:
-		return "restore"
-	case ContextArbiterRescueEscalate:
-		return "rescue_escalate"
-	default:
-		return "hold"
-	}
+	return routingf5.ContextArbiterV2DirectiveName(int64(r.Directive))
 }
 
 type contextArbiterV2Network struct {
@@ -1251,33 +807,9 @@ var contextArbiterV2Model = sync.OnceValue(func() *contextArbiterV2Network {
 })
 
 func validateContextArbiterV2Tokens(t []uint16) error {
-	if len(t) != 10 {
-		return errors.New("cogitamus: invalid context_arbiter_v2 token length")
-	}
-	if t[0] > 7 || t[1] > 3 || t[2] > 4 || t[3] > 3 || t[4] > 4 ||
-		t[5] > 5 || t[6] > 3 || t[7] > 3 || t[8] > 3 || t[9] > 31 {
-		return errors.New("cogitamus: invalid context_arbiter_v2 token range")
-	}
-	return nil
-}
-
-func encodeContextArbiterV2Tokens(t []uint16) [44]float32 {
-	var x [44]float32
-	for b := 0; b < 3; b++ {
-		x[b] = float32((t[0] >> b) & 1)
-	}
-	x[3+t[1]] = 1
-	x[7+t[2]] = 1
-	x[12+t[3]] = 1
-	x[16+t[4]] = 1
-	x[21+t[5]] = 1
-	x[27+t[6]] = 1
-	x[31+t[7]] = 1
-	x[35+t[8]] = 1
-	for b := 0; b < 5; b++ {
-		x[39+b] = float32((t[9] >> b) & 1)
-	}
-	return x
+	return checkF5Tokens(t, routingf5.ValidateContextArbiterV2Tokens,
+		"cogitamus: invalid context_arbiter_v2 token length",
+		"cogitamus: invalid context_arbiter_v2 token range")
 }
 
 func predictContextArbiterV2(tokens []uint16) ([]uint16, error) {
@@ -1288,10 +820,10 @@ func predictContextArbiterV2(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded context_arbiter_v2 weights")
 	}
-	x := encodeContextArbiterV2Tokens(tokens)
+	x := f64ToF32(routingf5.EncodeContextArbiterV2Tokens(tokens))
 	var h1 [48]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [32]float32
 	for i := range net.W2 {
@@ -1318,133 +850,29 @@ func predictContextArbiterV2(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-	capRank := capIdx + 1
-
-	// Hard safety, restore-precedence, coverage, clean-boundary, and factorial arm masks.
-	allowM := (tokens[0] & ContextArmMaskM) != 0
-	allowC := (tokens[0] & ContextArmMaskC) != 0
-	allowA := (tokens[0] & ContextArmMaskA) != 0
-	restoreUrgent := (tokens[9] & 1) != 0
-	covGap := (tokens[9] & 2) != 0
-	cleanB := (tokens[9] & 4) != 0
-	callMet := (tokens[9] & 8) != 0
-	canEsc := (tokens[9] & 16) != 0
-
-	if tokens[8] == 3 || tokens[7] >= 2 {
-		capRank = 4
-		if eff < 2 {
-			eff = 2
-		}
-	}
-
-	switch {
-	case restoreUrgent:
-		dir = ContextArbiterRestore
-		if eff < 2 {
-			eff = 2
-		}
-	case tokens[7] >= 2 && canEsc:
-		dir = ContextArbiterRescueEscalate
-		capRank = 4
-		eff = 3
-	case tokens[7] >= 2:
-		dir = ContextArbiterHold
-		capRank = 4
-	default:
-		if covGap || (!cleanB && tokens[2] >= ContextTaperCompact) || (callMet && tokens[2] == ContextTaperCompact) {
-			if dir == ContextArbiterContextStep {
-				dir = ContextArbiterHold
-			} else if dir == ContextArbiterJointTransition {
-				if allowM && (tokens[3] == TaperActionThinking || tokens[3] == TaperActionModel) {
-					dir = ContextArbiterModelStep
-				} else {
-					dir = ContextArbiterHold
-				}
-			}
-		}
-		if dir == ContextArbiterAdmitOnly && !allowA {
-			dir = ContextArbiterHold
-		}
-		if dir == ContextArbiterContextStep && !allowC {
-			dir = ContextArbiterHold
-		}
-		if dir == ContextArbiterModelStep && (!allowM || tokens[8] == 3) {
-			dir = ContextArbiterHold
-		}
-		if dir == ContextArbiterJointTransition {
-			switch {
-			case !allowM && !allowC:
-				dir = ContextArbiterHold
-			case !allowM || tokens[8] == 3:
-				if allowC {
-					dir = ContextArbiterContextStep
-				} else {
-					dir = ContextArbiterHold
-				}
-			case !allowC:
-				dir = ContextArbiterModelStep
-			}
-		}
-		if dir == ContextArbiterRescueEscalate && !canEsc {
-			dir = ContextArbiterHold
-		}
-	}
-
-	return []uint16{
-		contextArbiterV2Op,
-		uint16(dir),
-		probToQ16(dirConf),
-		uint16(capRank),
-		uint16(eff),
-	}, nil
+	safe := routingf5.ApplyContextArbiterV2Safety(
+		int64(tokens[0]), int64(tokens[2]), int64(tokens[3]), int64(tokens[7]),
+		int64(tokens[8]), int64(tokens[9]), int64(dir), int64(capIdx), int64(eff),
+	)
+	return []uint16{contextArbiterV2Op, uint16(safe.Directive), probToQ16(dirConf), uint16(safe.CapRank), uint16(safe.Effort)}, nil
 }
 
 // ContextArbitrateV2 mediates joint model, effort, and context actions over Fari v1.
 func ContextArbitrateV2(in ContextArbiterV2Input) (ContextArbiterV2Result, error) {
-	if in.ArmMask < 0 || in.ArmMask > 7 ||
-		in.AdmissionProp < 0 || in.AdmissionProp > 3 ||
-		in.ContextTaperProp < 0 || in.ContextTaperProp > 4 ||
-		in.ModelTaperProp < 0 || in.ModelTaperProp > 3 ||
-		in.JointBreakEvenBin < 0 || in.JointBreakEvenBin > 4 ||
-		in.BudgetBin < 0 || in.BudgetBin > 5 ||
-		in.QuotaBin < 0 || in.QuotaBin > 3 ||
-		in.DistressBin < 0 || in.DistressBin > 3 ||
-		in.StakesBin < 0 || in.StakesBin > 3 {
+	q := routingf5.PackContextArbiterV2Query(
+		contextArbiterV2Op, int64(in.ArmMask), int64(in.AdmissionProp), int64(in.ContextTaperProp),
+		int64(in.ModelTaperProp), int64(in.JointBreakEvenBin), int64(in.BudgetBin),
+		int64(in.QuotaBin), int64(in.DistressBin), int64(in.StakesBin),
+		in.RestoreUrgent, in.HasCoverageGap, in.IsCleanBoundary, in.IsCallMetered, in.CanEscalate,
+	)
+	if !q.Some {
 		return ContextArbiterV2Result{}, errors.New("cogitamus: invalid context_arbiter_v2 features")
 	}
-	var flags uint16
-	if in.RestoreUrgent {
-		flags |= 1
-	}
-	if in.HasCoverageGap {
-		flags |= 2
-	}
-	if in.IsCleanBoundary {
-		flags |= 4
-	}
-	if in.IsCallMetered {
-		flags |= 8
-	}
-	if in.CanEscalate {
-		flags |= 16
-	}
-	f, err := consult(0, []uint16{
-		contextArbiterV2Op,
-		uint16(in.ArmMask),
-		uint16(in.AdmissionProp),
-		uint16(in.ContextTaperProp),
-		uint16(in.ModelTaperProp),
-		uint16(in.JointBreakEvenBin),
-		uint16(in.BudgetBin),
-		uint16(in.QuotaBin),
-		uint16(in.DistressBin),
-		uint16(in.StakesBin),
-		flags,
-	})
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return ContextArbiterV2Result{}, err
 	}
-	if len(f.Tokens) != 5 || f.Tokens[0] != contextArbiterV2Op || f.Tokens[1] > 6 || f.Tokens[3] < 1 || f.Tokens[3] > 4 || f.Tokens[4] > 3 {
+	if !f5ReplyOK(contextArbiterV2Op, f.Tokens, routingf5.ValidateContextArbiterV2Reply) {
 		return ContextArbiterV2Result{}, errors.New("cogitamus: invalid context_arbiter_v2 reply")
 	}
 	return ContextArbiterV2Result{

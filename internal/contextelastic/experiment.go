@@ -2499,144 +2499,118 @@ func buildSyntheticAdmissionRequest(ts SyntheticTurnSpec, hdl *ScopeHandle, blkI
 
 // AggregateScorecard aggregates per-root outcomes into the complete §7.3 ScorecardMetrics.
 func AggregateScorecard(outcomes []RootRunOutcome) ScorecardMetrics {
-	sc := ScorecardMetrics{AssignedRoots: len(outcomes)}
 	if len(outcomes) == 0 {
-		return sc
+		return ScorecardMetrics{}
 	}
-	e2e := make([]float64, 0, len(outcomes))
+	fOut := make([]F5RootOutcomeIn, 0, len(outcomes))
 	decLats := make([]float64, 0, len(outcomes)*10)
 	projLats := make([]float64, 0, len(outcomes)*6)
-	var sumVisInput, sumUniqueFirst int64
-	var totalProposed, totalConfirmed, totalNoOp, totalNonComp int
-	var hasCost bool
-	var hasCall bool
-
+	e2eAll := make([]float64, 0, len(outcomes))
 	for _, o := range outcomes {
-		if o.Gen1Accepted {
-			sc.Gen1AcceptedRoots++
-		}
-		if o.EventualAccepted {
-			sc.EventualAcceptedRoots++
-		}
-		if o.WitnessDissent {
-			sc.WitnessDissentRoots++
-		}
-		if o.HiddenCheckEvaluated {
-			sc.HiddenCheckEvaluatedRoots++
-			if o.HiddenCheckFailed {
-				sc.HiddenCheckFailedRoots++
-			}
-		}
-		if o.LateConstraintEvaluated {
-			sc.LateConstraintEvaluated++
-			if o.LateConstraintPassed {
-				sc.LateConstraintPassed++
-			}
-		}
-		sc.TotalProcessedTokens += o.ProcessedTokens
-		if o.CostKnown {
-			sc.EstimatedCostUSD += o.EstimatedCostUSD
-			hasCost = true
-		} else {
-			sc.MissingCostCount++
-		}
-		if o.Metering == MeteringCall {
-			sc.TotalCallQuotaUnits += o.CallQuotaUnits
-			hasCall = true
-		}
-		sumVisInput += o.VisibleInputTokens
-		sumUniqueFirst += o.UniqueFirstIncluded
-		sc.UntrackedPrefixTokens += o.UntrackedPrefixTokens
-		if o.PeakResidentTokens > sc.PeakResidentTokens {
-			sc.PeakResidentTokens = o.PeakResidentTokens
-		}
-
-		sc.Admission.EligibleOriginalTokens += o.EligibleOriginalTokens
-		sc.Admission.FirstIncludedTokens += o.FirstIncludedTokens
-		sc.Admission.ShortenedGroups += o.ShortenedGroups
-		sc.Admission.ExpansionRequests += o.ExpansionRequests
-		sc.Admission.LaterExplicitVersionRefs += o.LaterExplicitRefs
-
-		sc.EvictionRegret.EligibleEvictedGroups += o.EligibleEvictions
-		sc.EvictionRegret.ObservableFollowUp += o.ObservableFollowUp
-		sc.EvictionRegret.CensoredGroups += o.CensoredEvictions
-		sc.EvictionRegret.RestoreWithin1Turn += o.Restore1
-		sc.EvictionRegret.RestoreWithin4Turns += o.Restore4
-		sc.EvictionRegret.RestoreWithin16Turns += o.Restore16
-		sc.EvictionRegret.RestoreByClose += o.RestoreClose
-		sc.EvictionRegret.HarmlessRestores += o.HarmlessRestores
-		sc.EvictionRegret.MissingContextFailures += o.MissingContextFailures
-		sc.EvictionRegret.AdmissionMisses += o.AdmissionMisses
-		sc.EvictionRegret.RestoreTokens += o.RestoreTokens
-		sc.EvictionRegret.RestoreLatencyMs += o.RestoreLatencyMs
-		sc.EvictionRegret.RepeatedChurnEvents += o.RepeatedChurn
-
-		if o.KVRetentionKnown {
-			sc.KVRetention.KVRetentionKnown = true
-			sc.KVRetention.AttributableCacheReadTokens += o.AttributableCacheReads
-			sc.KVRetention.ReusablePrefixTokens += o.ReusablePrefixTokens
-		}
-		sc.KVRetention.GlobalSystemToolsPrefixTokens += o.GlobalPrefixTokens
-
-		e2e = append(e2e, o.EndToEndLatencyMs)
-		sc.Reliability.CheckpointOverheadMs += o.CheckpointOverheadMs
-		sc.Reliability.RotationOverheadMs += o.RotationOverheadMs
-		sc.Reliability.CoverageGaps += o.CoverageGaps
-		sc.Reliability.MissingDataCount += o.MissingTelemetry
-		totalProposed += o.ProposedActions
-		totalConfirmed += o.ConfirmedActions
-		totalNoOp += o.NoOpDecisions
-		totalNonComp += o.NonCompliantDecisions
+		fOut = append(fOut, F5RootOutcomeIn{
+			Metering: fariUtf8(string(o.Metering), 32), Gen1Accepted: o.Gen1Accepted, EventualAccepted: o.EventualAccepted,
+			WitnessDissent: o.WitnessDissent, HiddenCheckEvaluated: o.HiddenCheckEvaluated, HiddenCheckFailed: o.HiddenCheckFailed,
+			LateConstraintEvaluated: o.LateConstraintEvaluated, LateConstraintPassed: o.LateConstraintPassed,
+			ProcessedTokens: o.ProcessedTokens, EstimatedCostUsd: o.EstimatedCostUSD, CostKnown: o.CostKnown,
+			CallQuotaUnits: o.CallQuotaUnits, VisibleInputTokens: o.VisibleInputTokens, UniqueFirstIncluded: o.UniqueFirstIncluded,
+			UntrackedPrefixTokens: o.UntrackedPrefixTokens, PeakResidentTokens: o.PeakResidentTokens,
+			EligibleOriginalTokens: o.EligibleOriginalTokens, FirstIncludedTokens: o.FirstIncludedTokens,
+			ShortenedGroups: int64(o.ShortenedGroups), ExpansionRequests: int64(o.ExpansionRequests), LaterExplicitRefs: int64(o.LaterExplicitRefs),
+			EligibleEvictions: int64(o.EligibleEvictions), ObservableFollowUp: int64(o.ObservableFollowUp), CensoredEvictions: int64(o.CensoredEvictions),
+			Restore1: int64(o.Restore1), Restore4: int64(o.Restore4), Restore16: int64(o.Restore16), RestoreClose: int64(o.RestoreClose),
+			HarmlessRestores: int64(o.HarmlessRestores), MissingContextFailures: int64(o.MissingContextFailures), AdmissionMisses: int64(o.AdmissionMisses),
+			RestoreTokens: o.RestoreTokens, RestoreLatencyMs: o.RestoreLatencyMs, RepeatedChurn: int64(o.RepeatedChurn),
+			KvRetentionKnown: o.KVRetentionKnown, AttributableCacheReads: o.AttributableCacheReads, ReusablePrefixTokens: o.ReusablePrefixTokens,
+			GlobalPrefixTokens: o.GlobalPrefixTokens, EndToEndLatencyMs: o.EndToEndLatencyMs,
+			CheckpointOverheadMs: o.CheckpointOverheadMs, RotationOverheadMs: o.RotationOverheadMs,
+			CoverageGaps: int64(o.CoverageGaps), MissingTelemetry: int64(o.MissingTelemetry),
+			ProposedActions: int64(o.ProposedActions), ConfirmedActions: int64(o.ConfirmedActions),
+			NoOpDecisions: int64(o.NoOpDecisions), NonCompliantDecisions: int64(o.NonCompliantDecisions),
+			HiPinViolations: int64(o.HardInvariants.LostPins), HiGroupSplits: int64(o.HardInvariants.UnauthorizedTransfers),
+			HiAuthzViolations: int64(o.HardInvariants.MalformedToolGroups), HiPrivacyLeaks: int64(o.HardInvariants.DuplicateDestructiveActs),
+			HiVerifierMutations: int64(o.HardInvariants.VerifierContamination), HiSilentDrops: int64(o.HardInvariants.ArmAdherenceViolations),
+			HiAddedProviderCalls: int64(o.HardInvariants.AddedProviderPolicyCalls),
+		})
 		decLats = append(decLats, o.DecisionLatenciesUs...)
 		projLats = append(projLats, o.ProjectionLatenciesUs...)
-		sc.HardInvariants.Add(o.HardInvariants)
+		e2eAll = append(e2eAll, o.EndToEndLatencyMs)
 	}
-
-	n := float64(sc.AssignedRoots)
-	sc.Gen1AcceptanceRate = float64(sc.Gen1AcceptedRoots) / n
-	sc.EventualAcceptanceRate = float64(sc.EventualAcceptedRoots) / n
-	sc.WitnessDissentRate = float64(sc.WitnessDissentRoots) / n
-	if sc.HiddenCheckEvaluatedRoots > 0 {
-		sc.HiddenCheckFailureRate = float64(sc.HiddenCheckFailedRoots) / float64(sc.HiddenCheckEvaluatedRoots)
+	fDec, fProj := decLats, projLats
+	if len(fDec) > 8192 {
+		fDec = nil
 	}
-	if sc.LateConstraintEvaluated > 0 {
-		sc.LateConstraintPassRate = float64(sc.LateConstraintPassed) / float64(sc.LateConstraintEvaluated)
+	if len(fProj) > 8192 {
+		fProj = nil
 	}
-	if sc.EventualAcceptedRoots > 0 {
-		acc := float64(sc.EventualAcceptedRoots)
-		sc.ProcessedTokensPerAcc = float64(sc.TotalProcessedTokens) / acc
-		sc.ProcessedTokensDefined = true
-		if hasCost && sc.MissingCostCount == 0 {
-			sc.MeteredCostPerAccUSD = sc.EstimatedCostUSD / acc
-			sc.MeteredCostDefined = true
+	var m F5ScorecardMetricsOut
+	if len(fOut) <= 1024 {
+		m, _ = TryF5AggregateScorecard(fOut, fDec, fProj)
+	} else {
+		chunks := make([]F5ScorecardMetricsOut, 0, (len(fOut)+1023)/1024)
+		for off := 0; off < len(fOut); off += 1024 {
+			c, _ := TryF5AggregateScorecard(fOut[off:min(len(fOut), off+1024)], nil, nil)
+			chunks = append(chunks, c)
 		}
-		if hasCall {
-			sc.CallQuotaUnitsPerAcc = float64(sc.TotalCallQuotaUnits) / acc
-			sc.CallQuotaDefined = true
+		for len(chunks) > 256 {
+			next := make([]F5ScorecardMetricsOut, 0, (len(chunks)+255)/256)
+			for off := 0; off < len(chunks); off += 256 {
+				mc, _ := TryF5MergeCeScorecards(chunks[off:min(len(chunks), off+256)])
+				next = append(next, mc)
+			}
+			chunks = next
 		}
+		m, _ = TryF5MergeCeScorecards(chunks)
+		m.RelE2eP50Ms, m.RelE2eP95Ms, m.RelE2eP99Ms = PercentileFloat64(e2eAll, 0.50), PercentileFloat64(e2eAll, 0.95), PercentileFloat64(e2eAll, 0.99)
+		fDec, fProj = nil, nil
 	}
-	sc.UniqueFirstIncludedTokens = sumUniqueFirst
-	if sumUniqueFirst > 0 {
-		sc.ContextAmplification = float64(sumVisInput) / float64(sumUniqueFirst)
-		sc.AmplificationDefined = true
+	sc := ScorecardMetrics{
+		AssignedRoots: int(m.AssignedRoots), Gen1AcceptedRoots: int(m.Gen1AcceptedRoots),
+		EventualAcceptedRoots: int(m.EventualAcceptedRoots), WitnessDissentRoots: int(m.WitnessDissentRoots),
+		HiddenCheckEvaluatedRoots: int(m.HiddenCheckEvaluatedRoots), HiddenCheckFailedRoots: int(m.HiddenCheckFailedRoots),
+		LateConstraintEvaluated: int(m.LateConstraintEvaluated), LateConstraintPassed: int(m.LateConstraintPassed),
+		Gen1AcceptanceRate: m.Gen1AcceptanceRate, EventualAcceptanceRate: m.EventualAcceptanceRate,
+		WitnessDissentRate: m.WitnessDissentRate, HiddenCheckFailureRate: m.HiddenCheckFailureRate, LateConstraintPassRate: m.LateConstraintPassRate,
+		TotalProcessedTokens: m.TotalProcessedTokens, ProcessedTokensPerAcc: m.ProcessedTokensPerAcc, ProcessedTokensDefined: m.ProcessedTokensDefined,
+		EstimatedCostUSD: m.EstimatedCostUsd, MeteredCostPerAccUSD: m.MeteredCostPerAccUsd, MeteredCostDefined: m.MeteredCostDefined, MissingCostCount: int(m.MissingCostCount),
+		TotalCallQuotaUnits: m.TotalCallQuotaUnits, CallQuotaUnitsPerAcc: m.CallQuotaUnitsPerAcc, CallQuotaDefined: m.CallQuotaDefined,
+		UniqueFirstIncludedTokens: m.UniqueFirstIncludedTokens, ContextAmplification: m.ContextAmplification, AmplificationDefined: m.AmplificationDefined,
+		UntrackedPrefixTokens: m.UntrackedPrefixTokens, PeakResidentTokens: m.PeakResidentTokens,
+		Admission: AdmissionScorecard{
+			EligibleOriginalTokens: m.AdmEligibleOriginalTokens, FirstIncludedTokens: m.AdmFirstIncludedTokens,
+			ShortenedGroups: int(m.AdmShortenedGroups), ExpansionRequests: int(m.AdmExpansionRequests),
+			LaterExplicitVersionRefs: int(m.AdmLaterExplicitRefs), DetectionCoverage: m.AdmDetectionCoverage,
+		},
+		EvictionRegret: EvictionRegretScorecard{
+			EligibleEvictedGroups: int(m.RegEligibleEvictedGroups), ObservableFollowUp: int(m.RegObservableFollowUp),
+			CensoredGroups: int(m.RegCensoredGroups), RestoreWithin1Turn: int(m.RegRestore1),
+			RestoreWithin4Turns: int(m.RegRestore4), RestoreWithin16Turns: int(m.RegRestore16), RestoreByClose: int(m.RegRestoreClose),
+			HarmlessRestores: int(m.RegHarmlessRestores), MissingContextFailures: int(m.RegMissingContextFailures),
+			AdmissionMisses: int(m.RegAdmissionMisses), RestoreTokens: m.RegRestoreTokens, RestoreLatencyMs: m.RegRestoreLatencyMs, RepeatedChurnEvents: int(m.RegRepeatedChurn),
+		},
+		KVRetention: KVRetentionScorecard{
+			KVRetentionKnown: m.KvRetentionKnown, AttributableCacheReadTokens: m.KvAttributableCacheReads,
+			ReusablePrefixTokens: m.KvReusablePrefixTokens, ObservedReuseRatio: m.KvObservedReuseRatio, GlobalSystemToolsPrefixTokens: m.KvGlobalPrefixTokens,
+		},
+		Reliability: ReliabilityLatencyScorecard{
+			EndToEndP50Ms: m.RelE2eP50Ms, EndToEndP95Ms: m.RelE2eP95Ms, EndToEndP99Ms: m.RelE2eP99Ms,
+			DecisionWarmP50Us: m.RelDecWarmP50Us, DecisionWarmP95Us: m.RelDecWarmP95Us, DecisionWarmP99Us: m.RelDecWarmP99Us,
+			ProjectionLatencyP95Us: m.RelProjP95Us, CheckpointOverheadMs: m.RelCheckpointOverheadMs, RotationOverheadMs: m.RelRotationOverheadMs,
+			CoverageGaps: int(m.RelCoverageGaps), MissingDataCount: int(m.RelMissingDataCount),
+			ActionConfirmRate: m.RelActionConfirmRate, NoOpRate: m.RelNoOpRate, NonComplianceRate: m.RelNonComplianceRate,
+		},
+		HardInvariants: HardInvariantCounters{
+			LostPins: int(m.HiPinViolations), UnauthorizedTransfers: int(m.HiGroupSplits), MalformedToolGroups: int(m.HiAuthzViolations),
+			DuplicateDestructiveActs: int(m.HiPrivacyLeaks), VerifierContamination: int(m.HiVerifierMutations), ArmAdherenceViolations: int(m.HiSilentDrops),
+			AddedProviderPolicyCalls: int(m.HiAddedProviderCalls),
+		},
 	}
-	if sc.Admission.EligibleOriginalTokens > 0 {
-		sc.Admission.DetectionCoverage = 1.0
+	if fDec == nil && len(decLats) > 0 {
+		sc.Reliability.DecisionWarmP50Us = PercentileFloat64(decLats, 0.50)
+		sc.Reliability.DecisionWarmP95Us = PercentileFloat64(decLats, 0.95)
+		sc.Reliability.DecisionWarmP99Us = PercentileFloat64(decLats, 0.99)
 	}
-	if sc.KVRetention.KVRetentionKnown && sc.KVRetention.ReusablePrefixTokens > 0 {
-		sc.KVRetention.ObservedReuseRatio = float64(sc.KVRetention.AttributableCacheReadTokens) / float64(sc.KVRetention.ReusablePrefixTokens)
-	}
-	sc.Reliability.EndToEndP50Ms = PercentileFloat64(e2e, 0.50)
-	sc.Reliability.EndToEndP95Ms = PercentileFloat64(e2e, 0.95)
-	sc.Reliability.EndToEndP99Ms = PercentileFloat64(e2e, 0.99)
-	sc.Reliability.DecisionWarmP50Us = PercentileFloat64(decLats, 0.50)
-	sc.Reliability.DecisionWarmP95Us = PercentileFloat64(decLats, 0.95)
-	sc.Reliability.DecisionWarmP99Us = PercentileFloat64(decLats, 0.99)
-	sc.Reliability.ProjectionLatencyP95Us = PercentileFloat64(projLats, 0.95)
-	if totalProposed > 0 {
-		sc.Reliability.ActionConfirmRate = float64(totalConfirmed) / float64(totalProposed)
-		sc.Reliability.NoOpRate = float64(totalNoOp) / float64(totalProposed)
-		sc.Reliability.NonComplianceRate = float64(totalNonComp) / float64(totalProposed)
+	if fProj == nil && len(projLats) > 0 {
+		sc.Reliability.ProjectionLatencyP95Us = PercentileFloat64(projLats, 0.95)
 	}
 	return sc
 }
@@ -2729,17 +2703,11 @@ func ComputeFactorialEffects(blocks []MatchedBlockOutcomes, resamples int, seed 
 // eval2x2x2Contrasts computes exact orthogonal contrasts over cell means [A,B,C,D,E,F,G,H].
 // Order: M, C, A, MC, MA, CA, MCA.
 func eval2x2x2Contrasts(y [8]float64) [7]float64 {
-	// Indices: A=0, B=1(M), C=2(C), D=3(A), E=4(MC), F=5(MA), G=6(CA), H=7(MCA).
-	a, b, c, d, e, f, g, h := y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7]
-	return [7]float64{
-		((b + e + f + h) - (a + c + d + g)) / 4.0, // Main M
-		((c + e + g + h) - (a + b + d + f)) / 4.0, // Main C
-		((d + f + g + h) - (a + b + c + e)) / 4.0, // Main A
-		((a + d + e + h) - (b + c + f + g)) / 4.0, // 2-way MC
-		((a + c + f + h) - (b + d + e + g)) / 4.0, // 2-way MA
-		((a + b + g + h) - (c + d + e + f)) / 4.0, // 2-way CA
-		((h + b + c + d) - (a + e + f + g)) / 4.0, // 3-way MCA
+	c, err := TryF5Eval2x2x2Contrasts(y[0], y[1], y[2], y[3], y[4], y[5], y[6], y[7])
+	if err != nil {
+		return [7]float64{}
 	}
+	return [7]float64{c.C0, c.C1, c.C2, c.C3, c.C4, c.C5, c.C6}
 }
 
 // ApplyMultiplicityCorrection computes the adjusted one-sided alpha for familySize
@@ -2747,26 +2715,11 @@ func eval2x2x2Contrasts(y [8]float64) [7]float64 {
 // For Holm, rank must be the 0-indexed ascending p-value rank capped at the first
 // non-rejection step; passing rank < 0 falls back conservatively to Bonferroni (alpha/m).
 func ApplyMultiplicityCorrection(alpha float64, method MultiplicityMethod, familySize, rank int) float64 {
-	if alpha <= 0 {
-		alpha = 0.05
+	v, err := TryF5ApplyMultiplicityCorrection(alpha, fariUtf8(string(method), 32), int64(familySize), int64(rank))
+	if err != nil {
+		return 0.05
 	}
-	if familySize <= 1 || method == MultiplicityNone || method == "" {
-		return alpha
-	}
-	if rank < 0 {
-		return alpha / float64(familySize)
-	}
-	if rank >= familySize {
-		rank = familySize - 1
-	}
-	switch method {
-	case MultiplicityBonferroni:
-		return alpha / float64(familySize)
-	case MultiplicityHolm:
-		return alpha / float64(familySize-rank)
-	default:
-		return alpha / float64(familySize)
-	}
+	return v
 }
 
 // HolmBoundAlphas computes FWER-controlled per-cohort one-sided bound alphas
@@ -2776,45 +2729,29 @@ func ApplyMultiplicityCorrection(alpha float64, method MultiplicityMethod, famil
 // non-rejected cohorts use alpha/(m-R) where R is the count of rejected cohorts
 // (so when R==0, every cohort uses conservative alpha/m, never unadjusted alpha).
 func HolmBoundAlphas(pValues []float64, alpha float64, method MultiplicityMethod) ([]float64, []HolmResult) {
-	m := len(pValues)
-	if m == 0 {
+	if len(pValues) == 0 {
 		return nil, nil
+	}
+	if len(pValues) <= 256 {
+		o, err := TryF5HolmBoundAlphas(pValues, alpha, fariUtf8(string(method), 32))
+		if err == nil {
+			res := make([]HolmResult, len(o.Results))
+			for i, r := range o.Results {
+				res[i] = HolmResult{Index: int(r.Index), RawPValue: r.RawPValue, AdjustedPValue: r.AdjustedPValue, ThresholdAlpha: r.ThresholdAlpha, Rejected: r.Rejected}
+			}
+			return o.Alphas, res
+		}
 	}
 	if alpha <= 0 {
 		alpha = 0.05
 	}
 	holm := ApplyHolmBonferroni(pValues, alpha)
-	alphas := make([]float64, m)
-	switch method {
-	case MultiplicityNone, "":
-		for i := range alphas {
+	alphas := make([]float64, len(pValues))
+	for i := range alphas {
+		if method == MultiplicityNone || method == "" {
 			alphas[i] = alpha
-		}
-	case MultiplicityBonferroni:
-		bonf := alpha / float64(m)
-		for i := range alphas {
-			alphas[i] = bonf
-		}
-	case MultiplicityHolm:
-		rejectedCount := 0
-		for _, hr := range holm {
-			if hr.Rejected {
-				rejectedCount++
-			}
-		}
-		stopDenom := float64(max(1, m-rejectedCount))
-		stopAlpha := alpha / stopDenom
-		for i, hr := range holm {
-			if hr.Rejected {
-				alphas[i] = hr.ThresholdAlpha
-			} else {
-				alphas[i] = stopAlpha
-			}
-		}
-	default:
-		bonf := alpha / float64(m)
-		for i := range alphas {
-			alphas[i] = bonf
+		} else {
+			alphas[i] = alpha / float64(len(pValues))
 		}
 	}
 	return alphas, holm
@@ -2844,6 +2781,15 @@ func ApplyHolmBonferroni(pValues []float64, alpha float64) []HolmResult {
 	if m == 0 {
 		return nil
 	}
+	if m <= 256 {
+		if raw, err := TryF5ApplyHolmBonferroni(pValues, alpha); err == nil {
+			out := make([]HolmResult, len(raw))
+			for i, r := range raw {
+				out[i] = HolmResult{Index: int(r.Index), RawPValue: r.RawPValue, AdjustedPValue: r.AdjustedPValue, ThresholdAlpha: r.ThresholdAlpha, Rejected: r.Rejected}
+			}
+			return out
+		}
+	}
 	if alpha <= 0 {
 		alpha = 0.05
 	}
@@ -2851,33 +2797,17 @@ func ApplyHolmBonferroni(pValues []float64, alpha float64) []HolmResult {
 	for i := range order {
 		order[i] = i
 	}
-	sort.Slice(order, func(i, j int) bool {
-		return pValues[order[i]] < pValues[order[j]]
-	})
-
-	out := make([]HolmResult, m)
-	runningMax := 0.0
-	stillRejecting := true
+	sort.Slice(order, func(i, j int) bool { return pValues[order[i]] < pValues[order[j]] })
+	out, runningMax, stillRejecting := make([]HolmResult, m), 0.0, true
 	for k, origIdx := range order {
-		p := pValues[origIdx]
-		denom := float64(m - k)
-		adj := min(1.0, p*denom)
-		if adj > runningMax {
-			runningMax = adj
-		} else {
-			adj = runningMax
-		}
+		p, denom := pValues[origIdx], float64(m-k)
+		adj := max(runningMax, min(1.0, p*denom))
+		runningMax = adj
 		thresh := alpha / denom
 		if p > thresh {
 			stillRejecting = false
 		}
-		out[origIdx] = HolmResult{
-			Index:          origIdx,
-			RawPValue:      p,
-			AdjustedPValue: adj,
-			ThresholdAlpha: thresh,
-			Rejected:       stillRejecting,
-		}
+		out[origIdx] = HolmResult{Index: origIdx, RawPValue: p, AdjustedPValue: adj, ThresholdAlpha: thresh, Rejected: stillRejecting}
 	}
 	return out
 }
@@ -3177,128 +3107,37 @@ func (d CohortVerdictDecision) AllPromotionGatesCleared() bool {
 // EvaluateCohortVerdict applies the §7.3 promotion gates and returns one of
 // promote, retain_deterministic, reject, or insufficient_evidence.
 func EvaluateCohortVerdict(in CohortVerdictInput) CohortVerdictDecision {
-	minRoots := in.MinRootsPerCohort
-	if minRoots <= 0 {
-		minRoots = 10
-	}
-	callTarget := in.CallUnitTargetReduction
-	if callTarget <= 0 {
-		callTarget = DefaultPromotionCostReductionGate
-	}
-
-	d := CohortVerdictDecision{
-		CohortID:               in.CohortID,
-		Metering:               in.Metering,
-		SyntheticQualification: in.SyntheticQualification,
-		HardInvariantsOK:       in.TreatmentScorecard.HardInvariants.AllClean(),
-		ResidentLatencyCleared: in.TreatmentScorecard.Reliability.DecisionWarmP95Us < DefaultPromotionDecisionWarmP95MaxUs &&
-			in.TreatmentScorecard.HardInvariants.AddedProviderPolicyCalls == 0,
-	}
-
-	// 1. Hard invariants fail-closed -> immediate reject.
-	if !d.HardInvariantsOK {
-		d.Verdict = VerdictReject
-		d.Reasons = append(d.Reasons, "hard_invariant_violation_immediate_stop")
-		return d
-	}
-	if !d.ResidentLatencyCleared {
-		d.Verdict = VerdictReject
-		d.Reasons = append(d.Reasons, "resident_decision_latency_or_provider_call_gate_failed")
-		return d
-	}
-
-	// 2. Zero acceptances or sparse cohort -> never auto-promote.
-	if in.TreatmentScorecard.EventualAcceptedRoots == 0 {
-		if in.PrimaryContrast.MatchedBlocks >= minRoots {
-			d.Verdict = VerdictReject
-			d.Reasons = append(d.Reasons, "zero_treatment_acceptances")
-		} else {
-			d.Verdict = VerdictInsufficientEvidence
-			d.Reasons = append(d.Reasons, "zero_acceptances_undefined_denominator")
-		}
-		return d
-	}
-	if in.ReferenceScorecard.EventualAcceptedRoots == 0 || in.PrimaryContrast.MatchedBlocks < minRoots {
-		d.Verdict = VerdictInsufficientEvidence
-		d.Reasons = append(d.Reasons, "sparse_sample_below_min_roots_per_cohort")
-		return d
-	}
-
 	c := in.PrimaryContrast
-	d.TokenGateCleared = c.TokenRatioDefined && c.TokenReductionOneSidedLower >= DefaultPromotionTokenReductionGate
-	switch in.Metering {
-	case MeteringToken:
-		d.CostOrCallGateCleared = c.CostRatioDefined && c.CostReductionOneSidedLower >= DefaultPromotionCostReductionGate
-	case MeteringCall:
-		d.CostOrCallGateCleared = c.CallUnitRatioDefined && c.CallUnitReductionOneSidedLower >= callTarget
-	default:
-		d.CostOrCallGateCleared = false
+	o, err := TryF5EvaluateCohortVerdict(F5CohortVerdictIn{
+		CohortId: fariUtf8(in.CohortID, 128), Metering: fariUtf8(string(in.Metering), 32),
+		SyntheticQualification: in.SyntheticQualification, MinRootsPerCohort: int64(in.MinRootsPerCohort),
+		CallUnitTargetReduction: in.CallUnitTargetReduction,
+		TreatmentHardInvariantsClean: in.TreatmentScorecard.HardInvariants.AllClean(),
+		TreatmentDecWarmP95Us: in.TreatmentScorecard.Reliability.DecisionWarmP95Us,
+		TreatmentAddedProviderCalls: int64(in.TreatmentScorecard.HardInvariants.AddedProviderPolicyCalls),
+		TreatmentEventualAccepted: int64(in.TreatmentScorecard.EventualAcceptedRoots),
+		ReferenceEventualAccepted: int64(in.ReferenceScorecard.EventualAcceptedRoots),
+		MatchedBlocks: int64(c.MatchedBlocks), TokenRatioDefined: c.TokenRatioDefined,
+		TokenRedLower: c.TokenReductionOneSidedLower, TokenRedUpper: c.TokenReductionOneSidedUpper,
+		CostRatioDefined: c.CostRatioDefined, CostRedLower: c.CostReductionOneSidedLower, CostRedUpper: c.CostReductionOneSidedUpper,
+		CallRatioDefined: c.CallUnitRatioDefined, CallRedLower: c.CallUnitReductionOneSidedLower,
+		Gen1AccLower: c.Gen1AccDiffOneSidedLower, Gen1AccUpper: c.Gen1AccDiffOneSidedUpper,
+		EvAccLower: c.EventualAccDiffOneSidedLower, EvAccUpper: c.EventualAccDiffOneSidedUpper,
+		LateConstraintDiff: c.LateConstraintDiffPoint, HiddenCheckDiff: c.HiddenCheckDiffPoint,
+		LatP95Lower: c.LatencyP95RatioOneSidedLower, LatP95Upper: c.LatencyP95RatioOneSidedUpper,
+		LearnedCompared: in.LearnedCompared, LearnedBeatsDet: in.LearnedBeatsDet, DeterministicClearsAll: in.DeterministicClearsAll,
+	})
+	if err != nil {
+		return CohortVerdictDecision{CohortID: in.CohortID, Metering: in.Metering, Verdict: VerdictReject, Reasons: []string{"fari_eval_error"}}
 	}
-	d.Gen1AccGateCleared = c.Gen1AccDiffOneSidedLower >= DefaultPromotionAcceptanceMargin
-	d.EventualAccGateCleared = c.EventualAccDiffOneSidedLower >= DefaultPromotionAcceptanceMargin &&
-		c.LateConstraintDiffPoint >= DefaultPromotionAcceptanceMargin &&
-		c.HiddenCheckDiffPoint <= -DefaultPromotionAcceptanceMargin
-	d.LatencyP95GateCleared = c.LatencyP95RatioOneSidedUpper <= DefaultPromotionLatencyP95MaxRatio
-
-	// 3. Check decisive rejection (upper bound below gate or lower bound above latency cap).
-	decisiveReject := false
-	if c.Gen1AccDiffOneSidedUpper < DefaultPromotionAcceptanceMargin ||
-		c.EventualAccDiffOneSidedUpper < DefaultPromotionAcceptanceMargin ||
-		c.LateConstraintDiffPoint < DefaultPromotionAcceptanceMargin ||
-		c.HiddenCheckDiffPoint > -DefaultPromotionAcceptanceMargin {
-		decisiveReject = true
-		d.Reasons = append(d.Reasons, "quality_or_critical_regression")
+	return CohortVerdictDecision{
+		CohortID: in.CohortID, Metering: in.Metering, SyntheticQualification: in.SyntheticQualification,
+		Verdict: CohortVerdict(o.Verdict), HardInvariantsOK: o.HardInvariantsOk,
+		ResidentLatencyCleared: o.ResidentLatencyCleared, TokenGateCleared: o.TokenGateCleared,
+		CostOrCallGateCleared: o.CostOrCallGateCleared, Gen1AccGateCleared: o.Gen1AccGateCleared,
+		EventualAccGateCleared: o.EventualAccGateCleared, LatencyP95GateCleared: o.LatencyP95GateCleared,
+		Reasons: o.Reasons,
 	}
-	if c.LatencyP95RatioOneSidedLower > DefaultPromotionLatencyP95MaxRatio {
-		decisiveReject = true
-		d.Reasons = append(d.Reasons, "latency_p95_regression")
-	}
-	if c.TokenRatioDefined && c.TokenReductionOneSidedUpper < DefaultPromotionTokenReductionGate {
-		decisiveReject = true
-		d.Reasons = append(d.Reasons, "token_reduction_below_gate")
-	}
-	if in.Metering == MeteringToken && c.CostRatioDefined && c.CostReductionOneSidedUpper < DefaultPromotionCostReductionGate {
-		decisiveReject = true
-		d.Reasons = append(d.Reasons, "metered_cost_reduction_below_gate")
-	}
-	if decisiveReject {
-		d.Verdict = VerdictReject
-		return d
-	}
-
-	// 4. All gates cleared: distinguish promote vs retain_deterministic.
-	allCleared := d.TokenGateCleared && d.CostOrCallGateCleared &&
-		d.Gen1AccGateCleared && d.EventualAccGateCleared && d.LatencyP95GateCleared
-	if allCleared {
-		if in.LearnedCompared && !in.LearnedBeatsDet && in.DeterministicClearsAll {
-			d.Verdict = VerdictRetainDeterministic
-			d.Reasons = append(d.Reasons, "deterministic_clears_all_gates_learned_no_incremental_gain")
-			return d
-		}
-		d.Verdict = VerdictPromote
-		if in.SyntheticQualification {
-			d.Reasons = append(d.Reasons, "all_gates_cleared_synthetic_qualification_live_study_required")
-		} else {
-			d.Reasons = append(d.Reasons, "all_promotion_gates_cleared")
-		}
-		return d
-	}
-
-	// 5. Bounds straddle at least one gate without decisive rejection -> insufficient_evidence.
-	d.Verdict = VerdictInsufficientEvidence
-	if !d.TokenGateCleared {
-		d.Reasons = append(d.Reasons, "token_reduction_ci_straddles_gate")
-	}
-	if !d.CostOrCallGateCleared {
-		d.Reasons = append(d.Reasons, "cost_or_call_unit_ci_straddles_gate_or_unknown")
-	}
-	if !d.Gen1AccGateCleared || !d.EventualAccGateCleared {
-		d.Reasons = append(d.Reasons, "acceptance_non_inferiority_ci_straddles_margin")
-	}
-	if !d.LatencyP95GateCleared {
-		d.Reasons = append(d.Reasons, "latency_p95_ci_straddles_cap")
-	}
-	return d
 }
 
 // PowerAnalysisConfig parameterizes §7.2 item 5 simulation-based sample-size estimation.
@@ -3516,6 +3355,11 @@ func PercentileFloat64(vals []float64, p float64) float64 {
 	if len(vals) == 0 {
 		return 0
 	}
+	if len(vals) <= 8192 {
+		if v, err := TryF5PercentileF64(vals, p); err == nil {
+			return v
+		}
+	}
 	cp := slices.Clone(vals)
 	slices.Sort(cp)
 	if p <= 0 {
@@ -3525,8 +3369,7 @@ func PercentileFloat64(vals []float64, p float64) float64 {
 		return cp[len(cp)-1]
 	}
 	pos := p * float64(len(cp)-1)
-	lo := int(math.Floor(pos))
-	hi := int(math.Ceil(pos))
+	lo, hi := int(math.Floor(pos)), int(math.Ceil(pos))
 	if lo == hi {
 		return cp[lo]
 	}
@@ -3536,49 +3379,15 @@ func PercentileFloat64(vals []float64, p float64) float64 {
 
 // normalInvCDF approximates the standard normal inverse CDF (Acklam rational approximation).
 func normalInvCDF(p float64) float64 {
-	if p <= 0 {
+	t, err := TryF5NormalInvCdf(p)
+	if err != nil {
+		return math.NaN()
+	}
+	if t.F1 < 0 {
 		return math.Inf(-1)
 	}
-	if p >= 1 {
+	if t.F1 > 0 {
 		return math.Inf(1)
 	}
-	const (
-		a1 = -3.969683028665376e+01
-		a2 = 2.209460984245205e+02
-		a3 = -2.759285104469687e+02
-		a4 = 1.383577518672690e+02
-		a5 = -3.066479806614716e+01
-		a6 = 2.506628277459239e+00
-
-		b1 = -5.447609879822406e+01
-		b2 = 1.615858368580409e+02
-		b3 = -1.556989798598866e+02
-		b4 = 6.680131188771972e+01
-		b5 = -1.328068155288572e+01
-
-		c1 = -7.784894002430293e-03
-		c2 = -3.223964580411365e-01
-		c3 = -2.400758277161838e+00
-		c4 = -2.549732539343734e+00
-		c5 = 4.374664141464968e+00
-		c6 = 2.938163982698783e+00
-
-		d1 = 7.784695709041462e-03
-		d2 = 3.224671290700398e-01
-		d3 = 2.445134137142996e+00
-		d4 = 3.754408661907416e+00
-	)
-	pLow := 0.02425
-	pHigh := 1.0 - pLow
-	if p < pLow {
-		q := math.Sqrt(-2.0 * math.Log(p))
-		return (((((c1*q+c2)*q+c3)*q+c4)*q+c5)*q + c6) / ((((d1*q+d2)*q+d3)*q+d4)*q + 1.0)
-	}
-	if p <= pHigh {
-		q := p - 0.5
-		r := q * q
-		return (((((a1*r+a2)*r+a3)*r+a4)*r+a5)*r + a6) * q / (((((b1*r+b2)*r+b3)*r+b4)*r+b5)*r + 1.0)
-	}
-	q := math.Sqrt(-2.0 * math.Log(1.0-p))
-	return -(((((c1*q+c2)*q+c3)*q+c4)*q+c5)*q + c6) / ((((d1*q+d2)*q+d3)*q+d4)*q + 1.0)
+	return t.F0
 }

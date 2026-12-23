@@ -1,0 +1,486 @@
+fari 5
+
+export application cogitamus_rework
+
+profile
+    name "cogitamus_rework_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 1048576
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record StarterPriorOut
+    base_rate: Float64
+    weight: Float64
+    context_idx: Int64
+    valid: Bool
+end
+
+export record ModelV2CheckOut
+    code: Int64
+    bad_weight_idx: Int64
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a > b then a else b end
+end
+
+pure fn min_f64(a: Float64, b: Float64) -> Float64
+    if a < b then a else b end
+end
+
+pure fn f64_at(xs: Seq<Float64, 0, 20>, idx: Int64) -> Float64
+    xs.get(idx as UInt64).unwrap_or(0.0)
+end
+
+pure fn is_ascii_letter(b: UInt8) -> Bool
+    (b >= 97u8 && b <= 122u8) || (b >= 65u8 && b <= 90u8)
+end
+
+export pure fn is_invalid_float(v: Float64) -> Bool
+    is_nan(v) || is_inf(v)
+end
+
+export pure fn clamp_01(v: Float64) -> Float64
+    if is_invalid_float(v) || v <= 0.0 then
+        return 0.0
+    end
+    if v >= 1.0 then
+        return 1.0
+    end
+    v
+end
+
+export pure fn clamp_prob(p: Float64) -> Float64
+    if is_invalid_float(p) || p < 0.01 then
+        return 0.01
+    end
+    if p > 0.99 then
+        return 0.99
+    end
+    p
+end
+
+pure fn floor_pos_i64(x: Float64) -> Int64
+    let r: Int64 = x as Int64
+    if (r as Float64) > x then
+        return r - 1i64
+    end
+    r
+end
+
+export pure fn prob_to_bps(p: Float64) -> UInt64
+    if is_invalid_float(p) || p <= 0.0 then
+        return 0u64
+    end
+    if p >= 1.0 then
+        return 10000u64
+    end
+    let scaled: Float64 = p * 10000.0 + 0.5
+    if scaled <= 0.0 then
+        return 0u64
+    end
+    if scaled >= 10000.0 then
+        return 10000u64
+    end
+    floor_pos_i64(scaled) as UInt64
+end
+
+export pure fn cost_rank(tier_low_trimmed: Utf8<0, 64>) -> UInt64
+    if tier_low_trimmed == "trivial" then
+        return 1u64
+    end
+    if tier_low_trimmed == "standard" then
+        return 2u64
+    end
+    if tier_low_trimmed == "complex" then
+        return 3u64
+    end
+    if tier_low_trimmed == "critical" then
+        return 4u64
+    end
+    0u64
+end
+
+export pure fn starter_context_12(read_only: Bool, owned_paths: Int64, rank: UInt64, up_deps: Int64, down_deps: Int64, dag_depth: Int64, prior_rework: Int64, has_graph_prior: Bool, graph_prior: Float64) -> Int64
+    let scope_bucket: Int64 = if read_only then
+        0i64
+    else
+        if owned_paths >= 2i64 then 2i64 else 1i64 end
+    end
+    let tier_bucket: Int64 = if rank == 1u64 then
+        0i64
+    else
+        if rank == 2u64 then
+            1i64
+        else
+            if rank == 3u64 then
+                2i64
+            else
+                if rank == 4u64 then
+                    3i64
+                else
+                    if owned_paths >= 3i64 || (up_deps + down_deps) >= 4i64 || dag_depth >= 3i64 || prior_rework > 0i64 || (has_graph_prior && !is_invalid_float(graph_prior) && graph_prior >= 0.65) then
+                        2i64
+                    else
+                        1i64
+                    end
+                end
+            end
+        end
+    end
+    scope_bucket * 4i64 + tier_bucket
+end
+
+export pure fn starter_prior_from_counts(context_idx: Int64, no_rework: Float64, rework: Float64, min_evidence: Float64) -> StarterPriorOut
+    if context_idx < 0i64 || context_idx >= 12i64 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    if is_invalid_float(no_rework) || is_invalid_float(rework) || is_invalid_float(min_evidence) then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    if no_rework < 0.0 || rework < 0.0 || min_evidence < 0.0 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    let total: Float64 = no_rework + rework
+    if is_invalid_float(total) || total <= 0.0 || total < min_evidence then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    let rate_raw: Float64 = rework / total
+    let denom: Float64 = total + 8.0
+    if is_invalid_float(rate_raw) || is_invalid_float(denom) || denom <= 0.0 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    let w_raw: Float64 = total / denom
+    if is_invalid_float(w_raw) || w_raw <= 0.0 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    let w: Float64 = min_f64(w_raw, 0.75)
+    StarterPriorOut {
+        base_rate: clamp_prob(rate_raw),
+        weight: w,
+        context_idx: context_idx,
+        valid: true
+    }
+end
+
+export pure fn starter_prior_from_blend(ctx: Int64, abstained: Bool, prob_count: Int64, rework_prob: Float64, local_ev: Int64, eff_prior_weight: Float64) -> StarterPriorOut
+    if abstained || prob_count != 2i64 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    if is_invalid_float(rework_prob) || rework_prob < 0.0 || rework_prob > 1.0 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    let eff_mass: Float64 = (local_ev as Float64) + eff_prior_weight
+    if is_invalid_float(eff_mass) || eff_mass <= 0.0 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    let denom: Float64 = eff_mass + 8.0
+    if is_invalid_float(denom) || denom <= 0.0 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    let w_raw: Float64 = eff_mass / denom
+    if is_invalid_float(w_raw) || w_raw <= 0.0 then
+        return StarterPriorOut { base_rate: 0.0, weight: 0.0, context_idx: -1i64, valid: false }
+    end
+    let w: Float64 = min_f64(w_raw, 0.75)
+    StarterPriorOut {
+        base_rate: clamp_prob(rework_prob),
+        weight: w,
+        context_idx: ctx,
+        valid: true
+    }
+end
+
+export pure fn validate_model_v2(schema_version: Int64, weights: Seq<Float64, 0, 20>, temp: Float64, cal_bias: Float64, base_rate: Float64, prior_scale: Float64, checklist_bps: UInt64, effort_bps: UInt64) -> ModelV2CheckOut
+    if schema_version != 2i64 then
+        return ModelV2CheckOut { code: 1i64, bad_weight_idx: -1i64 }
+    end
+    let bad_w: Int64 = repeat max_iters 20 with i: Int64 = 0i64, found: Int64 = -1i64
+        if i >= (weights.len() as Int64) || found >= 0i64 then
+            break found
+        end
+        let next_found: Int64 = if is_invalid_float(f64_at(weights, i)) then i else -1i64 end
+        continue(i + 1i64, next_found)
+    end
+    if bad_w >= 0i64 then
+        return ModelV2CheckOut { code: 2i64, bad_weight_idx: bad_w }
+    end
+    if is_invalid_float(temp) || temp <= 0.0 then
+        return ModelV2CheckOut { code: 3i64, bad_weight_idx: -1i64 }
+    end
+    if is_invalid_float(cal_bias) then
+        return ModelV2CheckOut { code: 4i64, bad_weight_idx: -1i64 }
+    end
+    if is_invalid_float(base_rate) || base_rate <= 0.0 || base_rate >= 1.0 then
+        return ModelV2CheckOut { code: 5i64, bad_weight_idx: -1i64 }
+    end
+    if is_invalid_float(prior_scale) || prior_scale < 0.0 || prior_scale > 1.0 then
+        return ModelV2CheckOut { code: 6i64, bad_weight_idx: -1i64 }
+    end
+    if checklist_bps == 0u64 || checklist_bps > 10000u64 then
+        return ModelV2CheckOut { code: 7i64, bad_weight_idx: -1i64 }
+    end
+    if effort_bps < checklist_bps then
+        return ModelV2CheckOut { code: 8i64, bad_weight_idx: -1i64 }
+    end
+    ModelV2CheckOut { code: 0i64, bad_weight_idx: -1i64 }
+end
+
+export pure fn validate_overlay_model_v2(weights: Seq<Float64, 0, 17>, temp: Float64, cal_bias: Float64, effort_bps: UInt64, samples: Int64, revisions: Int64) -> ModelV2CheckOut
+    if effort_bps > 10000u64 then
+        return ModelV2CheckOut { code: 1i64, bad_weight_idx: -1i64 }
+    end
+    if samples < 0i64 || revisions < 0i64 || revisions > samples then
+        return ModelV2CheckOut { code: 2i64, bad_weight_idx: -1i64 }
+    end
+    if temp > 100.0 then
+        return ModelV2CheckOut { code: 3i64, bad_weight_idx: -1i64 }
+    end
+    let abs_cb: Float64 = if cal_bias < 0.0 then -cal_bias else cal_bias end
+    if abs_cb > 100.0 then
+        return ModelV2CheckOut { code: 4i64, bad_weight_idx: -1i64 }
+    end
+    let bad_w: Int64 = repeat max_iters 18 with i: Int64 = 0i64, found: Int64 = -1i64
+        if i >= (weights.len() as Int64) || found >= 0i64 then
+            break found
+        end
+        let w: Float64 = f64_at(weights, i)
+        let aw: Float64 = if w < 0.0 then -w else w end
+        let nf: Int64 = if is_invalid_float(w) || aw > 100.0 then i else -1i64 end
+        continue(i + 1i64, nf)
+    end
+    if bad_w >= 0i64 then
+        return ModelV2CheckOut { code: 5i64, bad_weight_idx: bad_w }
+    end
+    ModelV2CheckOut { code: 0i64, bad_weight_idx: -1i64 }
+end
+
+export pure fn is_valid_starter_prior_for_context(valid: Bool, expected_ctx: Int64, prior_ctx: Int64, local_ev: Int64, base_rate: Float64, weight: Float64) -> Bool
+    if !valid then
+        return false
+    end
+    if expected_ctx < 0i64 || expected_ctx >= 12i64 then
+        return false
+    end
+    if prior_ctx < 0i64 || prior_ctx >= 12i64 || prior_ctx != expected_ctx then
+        return false
+    end
+    if local_ev < 0i64 then
+        return false
+    end
+    if is_invalid_float(base_rate) || base_rate <= 0.0 || base_rate >= 1.0 then
+        return false
+    end
+    if is_invalid_float(weight) || weight < 0.0 then
+        return false
+    end
+    true
+end
+
+export pure fn has_valid_pre_claim_input(owned: Int64, reads: Int64, up_deps: Int64, down_deps: Int64, dag_depth: Int64, ctx_refs: Int64, prior_rework: Int64, has_graph_prior: Bool, graph_prior: Float64, purpose_non_empty: Bool, criteria_non_empty: Bool, rank: UInt64, agent_non_empty: Bool, has_tags: Bool, read_only: Bool, starter_valid_and_pos: Bool) -> Bool
+    if owned < 0i64 || reads < 0i64 || up_deps < 0i64 || down_deps < 0i64 || dag_depth < 0i64 || ctx_refs < 0i64 || prior_rework < 0i64 then
+        return false
+    end
+    if has_graph_prior && (is_invalid_float(graph_prior) || graph_prior < 0.0 || graph_prior > 1.0) then
+        return false
+    end
+    purpose_non_empty || criteria_non_empty || rank > 0u64 || agent_non_empty || has_tags || owned > 0i64 || reads > 0i64 || up_deps > 0i64 || down_deps > 0i64 || dag_depth > 0i64 || ctx_refs > 0i64 || prior_rework > 0i64 || read_only || has_graph_prior || starter_valid_and_pos
+end
+
+export pure fn dot_f64_seq(w: Seq<Float64, 0, 20>, x: Seq<Float64, 0, 20>) -> Float64
+    let n: Int64 = if (w.len() as Int64) < (x.len() as Int64) then w.len() as Int64 else x.len() as Int64 end
+    repeat max_iters 21 with i: Int64 = 0i64, sum: Float64 = 0.0
+        if i >= n then
+            break sum
+        end
+        continue(i + 1i64, sum + f64_at(w, i) * f64_at(x, i))
+    end
+end
+
+pure fn b2i(b: Bool) -> Int64
+    if b then 1i64 else 0i64 end
+end
+
+pure fn contains_either(a: Utf8<0, 131072>, b: Utf8<0, 4096>, kw: Utf8<0, 64>) -> Bool
+    a.contains(kw) || b.contains(kw)
+end
+
+pure fn match_at_pos(hay: Utf8<0, 131072>, pos: Int64, needle: Utf8<0, 64>, nlen: Int64) -> Bool
+    repeat max_iters 65 with j: Int64 = 0i64, ok: Bool = true
+        if j >= nlen || !ok then
+            break ok
+        end
+        let hb: UInt8 = hay.byte_at((pos + j) as UInt64).unwrap_or(0u8)
+        let nb: UInt8 = needle.byte_at(j as UInt64).unwrap_or(0u8)
+        continue(j + 1i64, ok && hb == nb)
+    end
+end
+
+export pure fn contains_word_bounded(hay: Utf8<0, 131072>, needle: Utf8<0, 64>) -> Bool
+    let hlen: Int64 = hay.byte_len() as Int64
+    let nlen: Int64 = needle.byte_len() as Int64
+    if hlen == 0i64 || nlen == 0i64 || nlen > hlen then
+        return false
+    end
+    if !hay.contains(needle) then
+        return false
+    end
+    if nlen >= 6i64 || needle.contains(" ") || needle.contains("-") || needle.contains("_") then
+        return true
+    end
+    let first_b: UInt8 = needle.byte_at(0u64).unwrap_or(0u8)
+    let limit: Int64 = hlen - nlen
+    repeat max_iters 65536 with pos: Int64 = 0i64, found: Bool = false
+        if pos > limit || found then
+            break found
+        end
+        let cur_b: UInt8 = hay.byte_at(pos as UInt64).unwrap_or(0u8)
+        let hit: Bool = if cur_b == first_b && match_at_pos(hay, pos, needle, nlen) then
+            let left_ok: Bool = pos == 0i64 || !is_ascii_letter(hay.byte_at((pos - 1i64) as UInt64).unwrap_or(0u8))
+            let end_pos: Int64 = pos + nlen
+            let right_ok: Bool = end_pos == hlen || !is_ascii_letter(hay.byte_at(end_pos as UInt64).unwrap_or(0u8))
+            left_ok && right_ok
+        else
+            false
+        end
+        continue(pos + 1i64, hit)
+    end
+end
+
+export pure fn extract_criteria_density(purpose: Utf8<0, 65536>, combined: Utf8<0, 131072>, criteria_non_empty: Bool, criteria_clauses: Int64) -> Float64
+    let k1: Int64 = b2i(combined.contains("must")) + b2i(combined.contains("never")) + b2i(combined.contains("verify")) + b2i(combined.contains("parity")) + b2i(combined.contains("exact")) + b2i(combined.contains("invariant")) + b2i(combined.contains("schema")) + b2i(combined.contains("sha256"))
+    let k2: Int64 = b2i(combined.contains("json")) + b2i(combined.contains("fail-closed")) + b2i(combined.contains("fail closed")) + b2i(combined.contains("round-trip")) + b2i(combined.contains("roundtrip")) + b2i(combined.contains("backwards compat")) + b2i(combined.contains("backward compat")) + b2i(combined.contains("regression"))
+    let c_clamped: Int64 = if criteria_non_empty then
+        let c0: Int64 = if criteria_clauses > 4i64 then 4i64 else criteria_clauses end
+        if c0 > 1i64 then c0 - 1i64 else 0i64 end
+    else
+        0i64
+    end
+    let numbered: Int64 = b2i(purpose.contains("1)") || purpose.contains("2)"))
+    clamp_01(((k1 + k2 + c_clamped + numbered) as Float64) / 10.0)
+end
+
+export pure fn extract_complexity_signal(purpose: Utf8<0, 65536>, combined: Utf8<0, 131072>, tag_text: Utf8<0, 4096>, purpose_newlines: Int64) -> Float64
+    let h1: Int64 = b2i(contains_either(combined, tag_text, "race")) + b2i(contains_either(combined, tag_text, "concurren")) + b2i(contains_either(combined, tag_text, "mutex")) + b2i(contains_either(combined, tag_text, "lock")) + b2i(contains_either(combined, tag_text, "deadlock")) + b2i(contains_either(combined, tag_text, "atomic")) + b2i(contains_either(combined, tag_text, "state machine")) + b2i(contains_either(combined, tag_text, "migration")) + b2i(contains_either(combined, tag_text, "protocol"))
+    let h2: Int64 = b2i(contains_either(combined, tag_text, "crypto")) + b2i(contains_either(combined, tag_text, "signature")) + b2i(contains_either(combined, tag_text, "fari")) + b2i(contains_either(combined, tag_text, "compiler")) + b2i(contains_either(combined, tag_text, "parser")) + b2i(contains_either(combined, tag_text, "calibrat")) + b2i(contains_either(combined, tag_text, "replay")) + b2i(contains_either(combined, tag_text, "boundary")) + b2i(contains_either(combined, tag_text, "rollback"))
+    let h3: Int64 = b2i(contains_either(combined, tag_text, "edge case")) + b2i(contains_either(combined, tag_text, "nil")) + b2i(contains_either(combined, tag_text, "overflow")) + b2i(contains_either(combined, tag_text, "leak")) + b2i(contains_either(combined, tag_text, "retry")) + b2i(contains_either(combined, tag_text, "consensus")) + b2i(contains_either(combined, tag_text, "accord")) + b2i(contains_either(combined, tag_text, "scheduler")) + b2i(contains_either(combined, tag_text, "lease"))
+    let has_code: Bool = purpose.contains("func ") || purpose.contains("if ") || purpose.contains("for ")
+    let h4: Int64 = if has_code then
+        b2i(purpose.contains("if ")) + b2i(purpose.contains("for ")) + b2i(purpose.contains("err") || purpose.contains("error")) + b2i(purpose.contains("return") && purpose_newlines >= 4i64)
+    else
+        0i64
+    end
+    clamp_01(((h1 + h2 + h3 + h4) as Float64) / 6.0)
+end
+
+export pure fn extract_verification_strictness(combined: Utf8<0, 131072>, tag_text: Utf8<0, 4096>) -> Float64
+    let h1: Int64 = b2i(contains_either(combined, tag_text, "-race")) + b2i(contains_either(combined, tag_text, "go test")) + b2i(contains_either(combined, tag_text, "farigen")) + b2i(contains_either(combined, tag_text, "benchmark")) + b2i(contains_either(combined, tag_text, "determinis")) + b2i(contains_either(combined, tag_text, "ablation"))
+    let h2: Int64 = b2i(contains_either(combined, tag_text, "witness")) + b2i(contains_either(combined, tag_text, "digest")) + b2i(contains_either(combined, tag_text, "audit")) + b2i(contains_either(combined, tag_text, "security")) + b2i(contains_either(combined, tag_text, "integration test")) + b2i(contains_either(combined, tag_text, "unit test"))
+    clamp_01(((h1 + h2) as Float64) / 5.0)
+end
+
+pure fn has_repair_kw(hay: Utf8<0, 131072>) -> Bool
+    contains_word_bounded(hay, "fix") || contains_word_bounded(hay, "repair") || contains_word_bounded(hay, "bug") || contains_word_bounded(hay, "regression") || contains_word_bounded(hay, "broken") || contains_word_bounded(hay, "flaky") || contains_word_bounded(hay, "patch") || contains_word_bounded(hay, "hotfix") || contains_word_bounded(hay, "panic") || contains_word_bounded(hay, "crash")
+end
+
+pure fn has_narrow_docs_kw(hay: Utf8<0, 131072>) -> Bool
+    contains_word_bounded(hay, "readme") || contains_word_bounded(hay, "doc") || contains_word_bounded(hay, "docs") || contains_word_bounded(hay, "documentation") || contains_word_bounded(hay, "comment") || contains_word_bounded(hay, "typo") || contains_word_bounded(hay, "spelling") || contains_word_bounded(hay, "rename") || contains_word_bounded(hay, "inventory") || contains_word_bounded(hay, "summarize") || contains_word_bounded(hay, "summary") || contains_word_bounded(hay, "inspect") || contains_word_bounded(hay, "list ") || contains_word_bounded(hay, "changelog")
+end
+
+pure fn cost_norm_from_rank(rank: UInt64) -> Float64
+    if rank == 1u64 then
+        return 0.15
+    end
+    if rank == 2u64 then
+        return 0.40
+    end
+    if rank == 3u64 then
+        return 0.75
+    end
+    if rank == 4u64 then
+        return 1.00
+    end
+    0.35
+end
+
+export pure fn extract_v2_features(purpose: Utf8<0, 65536>, combined: Utf8<0, 131072>, tag_text: Utf8<0, 4096>, tag_wide: Utf8<0, 131072>, agent_low: Utf8<0, 128>, tier_low_trimmed: Utf8<0, 64>, has_repair_prefix: Bool, criteria_non_empty: Bool, brief_bytes: Int64, criteria_clauses: Int64, purpose_newlines: Int64, owned_raw: Int64, reads_raw: Int64, ctx_refs_raw: Int64, up_deps_raw: Int64, down_deps_raw: Int64, dag_depth_raw: Int64, prior_rework_raw: Int64, read_only: Bool, has_graph_prior: Bool, graph_prior_raw: Float64) -> Seq<Float64, 0, 20>
+    let rank: UInt64 = cost_rank(tier_low_trimmed)
+    let cost_norm: Float64 = cost_norm_from_rank(rank)
+    let ro_f: Float64 = if read_only then 1.0 else 0.0 end
+    let owned: Int64 = if read_only then 0i64 else max_i64(owned_raw, 0i64) end
+    let reads: Int64 = max_i64(reads_raw, 0i64)
+    let ctx_refs: Int64 = max_i64(ctx_refs_raw, 0i64)
+    let up_deps: Int64 = max_i64(up_deps_raw, 0i64)
+    let down_deps: Int64 = max_i64(down_deps_raw, 0i64)
+    let dag_depth: Int64 = max_i64(dag_depth_raw, 0i64)
+    let prior_rework: Int64 = max_i64(prior_rework_raw, 0i64)
+    let owned_norm: Float64 = clamp_01((owned as Float64) / 6.0)
+    let coupling_norm: Float64 = clamp_01(((owned + reads + ctx_refs) as Float64) / 12.0)
+    let dep_norm: Float64 = clamp_01(((up_deps + down_deps) as Float64) / 8.0)
+    let dag_depth_norm: Float64 = clamp_01((dag_depth as Float64) / 6.0)
+    let brief_len_norm: Float64 = clamp_01((brief_bytes as Float64) / 1600.0)
+    let missing_criteria: Float64 = if !read_only && !criteria_non_empty then 1.0 else 0.0 end
+    let criteria_density: Float64 = extract_criteria_density(purpose, combined, criteria_non_empty, criteria_clauses)
+    let complexity: Float64 = extract_complexity_signal(purpose, combined, tag_text, purpose_newlines)
+    let gate_strictness: Float64 = extract_verification_strictness(combined, tag_text)
+    let prior_rework_norm: Float64 = clamp_01((prior_rework as Float64) / 3.0)
+    let graph_prior: Float64 = if has_graph_prior && !is_invalid_float(graph_prior_raw) then clamp_01(graph_prior_raw) else 0.0 end
+    let repair_sig: Float64 = if has_repair_prefix || has_repair_kw(combined) || has_repair_kw(tag_wide) then 1.0 else 0.0 end
+    let narrow_docs: Float64 = if read_only || agent_low.contains("scout") || (owned <= 1i64 && rank <= 2u64 && (has_narrow_docs_kw(combined) || has_narrow_docs_kw(tag_wide)) && complexity < 0.35) then 1.0 else 0.0 end
+    let high_tier_mut: Float64 = if !read_only && (rank >= 3u64 || owned >= 3i64) then 1.0 else 0.0 end
+    let out: Seq<Float64, 0, 20> = [
+        1.0,
+        cost_norm,
+        ro_f,
+        owned_norm,
+        coupling_norm,
+        dep_norm,
+        brief_len_norm,
+        missing_criteria,
+        criteria_density,
+        complexity,
+        gate_strictness,
+        prior_rework_norm,
+        graph_prior,
+        repair_sig,
+        narrow_docs,
+        high_tier_mut,
+        dag_depth_norm
+    ]
+    out
+end
+
+export pure fn extract_v1_features(purpose_len: Int64, low_purpose: Utf8<0, 32768>, branch_cnt: Int64, bool_op_cnt: Int64) -> Seq<Float64, 0, 16>
+    let f1: Float64 = min_f64(1.0, (purpose_len as Float64) / 1400.0)
+    let f2: Float64 = min_f64(1.0, (branch_cnt as Float64) / 5.0)
+    let f3: Float64 = min_f64(1.0, (bool_op_cnt as Float64) / 3.0)
+    let f4: Float64 = if low_purpose.contains("parse") || low_purpose.contains("url.") || low_purpose.contains("path.") || low_purpose.contains("filepath.") || low_purpose.contains("split") || low_purpose.contains("separator") || low_purpose.contains("delimit") || low_purpose.contains("header") then 1.0 else 0.0 end
+    let f5: Float64 = if low_purpose.contains("trim") || low_purpose.contains("lower") || low_purpose.contains("upper") || low_purpose.contains("case-insensitive") || low_purpose.contains("normaliz") || low_purpose.contains("equalfold") then 1.0 else 0.0 end
+    let f6: Float64 = if low_purpose.contains("strings.") || low_purpose.contains("byte") || low_purpose.contains("rune") || low_purpose.contains("unicode") then 1.0 else 0.0 end
+    let f7: Float64 = if low_purpose.contains("for ") || low_purpose.contains("range ") || low_purpose.contains("append(") || low_purpose.contains("map[") then 1.0 else 0.0 end
+    let f8: Float64 = if low_purpose.contains("empty") || low_purpose.contains("blank") || low_purpose.contains("nil") || low_purpose.contains("zero") || low_purpose.contains("invalid") || low_purpose.contains("missing") || low_purpose.contains("ignore") then 1.0 else 0.0 end
+    let out: Seq<Float64, 0, 16> = [1.0, f1, f2, f3, f4, f5, f6, f7, f8]
+    out
+end
+
+export pure fn cost_rank_i64(tier: Utf8<0, 64>) -> Int64
+    cost_rank(tier) as Int64
+end
+
+export pure fn starter_ctx_check(read_only: Bool, owned: Int64, tier: Utf8<0, 64>) -> Int64
+    starter_context_12(read_only, owned, cost_rank(tier), 0i64, 0i64, 0i64, 0i64, false, 0.0)
+end
+
+export pure fn starter_ctx_in_bounds(owned: Int64) -> Bool
+    let c: Int64 = starter_context_12(false, owned, 2u64, 0i64, 0i64, 0i64, 0i64, false, 0.0)
+    c >= 0i64 && c < 12i64
+end
+
+export pure fn prior_valid_int(ctx: Int64, no_rw: Int64, rw: Int64, min_ev: Int64) -> Bool
+    starter_prior_from_counts(ctx, no_rw as Float64, rw as Float64, min_ev as Float64).valid
+end

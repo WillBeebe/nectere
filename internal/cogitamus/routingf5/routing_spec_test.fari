@@ -1,0 +1,51 @@
+scenario routing_invariants
+  entry budget_bin_from_int
+  seed 42
+  given configured true
+  given rem_pct 20
+  given tight_pct 30
+  given critical_pct 10
+  at 0ms budget_bin_from_int
+  expect budget_unlimited budget_bin_from_int(false, 0, 30, 10) == 0 "unconfigured budget is unlimited"
+  expect budget_exhausted budget_bin_from_int(true, 0, 30, 10) == 5 "0% remaining is exhausted"
+  expect budget_critical budget_bin_from_int(true, 5, 30, 10) == 4 "5% remaining is critical"
+  expect budget_tight budget_bin_from_int(true, 20, 30, 10) == 3 "20% remaining is tight"
+  expect budget_abundant budget_bin_from_int(true, 75, 30, 10) == 1 "75% remaining is abundant"
+  expect quota_crit quota_bin_from_int(true, 5, 0, false) == 3 "low quota triggers critical"
+  expect kv_net_loss kv_econ_from_cents(true, false, 100, 105) == 1 "below break-even margin is net loss"
+  expect kv_huge_win kv_econ_from_cents(true, false, 100, 300) == 4 "3x savings is huge win"
+  expect start_safety_rework apply_start_v2_safety(1, 1, 0) == 2 "rework floors start profile at reasoning_high"
+  expect start_safety_critical apply_start_v2_safety(4, 0, 1) == 3 "critical rank floors start profile at frontier_heavy"
+  expect taper_mask_unavail apply_taper_v2_safety(0, 2) == 0 "unavailable taper_model masks back to keep"
+  expect arbiter_restore_wins arbiter_v2_safe_directive(7, 2, 2, 0, 1, 1, 4, 1, 0) == 5 "urgent restore takes precedence"
+  expect arbiter_distress_rescue arbiter_v2_safe_directive(7, 2, 2, 2, 1, 16, 4, 1, 0) == 6 "distressed task with escalation rescues"
+  expect cost_signals_sec cost_signal_has_security("audit ed25519 key custody boundary") == true "security signal detected"
+end
+
+generator gen_conf_pct
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 100
+end
+
+property budget_bin_bounds
+  forall pct: Int64 from gen_conf_pct
+  max_cases 40
+  shrink_max_steps 16
+  expect budget_bin_valid_for_pct(pct) == true
+end
+
+generator gen_rank
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 4
+end
+
+property start_v2_critical_floor
+  forall prof: Int64 from gen_rank
+  max_cases 20
+  shrink_max_steps 8
+  expect start_v2_critical_safe(prof) == true
+end

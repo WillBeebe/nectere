@@ -14,6 +14,7 @@ import (
 
 	cg "github.com/WillBeebe/nectere/v2/internal/cogitamus"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/freeform/policy"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 )
 
 type Task struct {
@@ -98,17 +99,7 @@ func encode(tasks []Task) (graph, error) {
 }
 
 func (g graph) connected() bool {
-	if g.N < 2 || g.N > maxNodes {
-		return false
-	}
-	var used uint16
-	for i := 0; i < g.N; i++ {
-		if int(g.Role[i]) >= len(roles) || g.In[i] >= 1<<i {
-			return false
-		}
-		used |= g.In[i]
-	}
-	return used == (1<<(g.N-1))-1
+	return planf5.FreeformGraphConnected(int64(g.N), g.Role[:], g.In[:])
 }
 
 const width = 10 * maxNodes
@@ -119,16 +110,15 @@ type symbols struct {
 }
 
 func (g graph) tokens() symbols {
+	out := planf5.FreeformGraphTokens(int64(g.N), g.Role[:], g.In[:])
 	var s symbols
-	var counts [10]int
-	for i := 0; i < g.N; i++ {
-		k := g.Role[i]
-		s.Nodes[i] = int(k)*maxNodes + counts[k]
-		counts[k]++
-		for j := 0; j < i; j++ {
-			if g.In[i]&(1<<j) != 0 {
-				s.Arcs = append(s.Arcs, s.Nodes[j]*width+s.Nodes[i])
-			}
+	for i, id := range out.Nodes {
+		s.Nodes[i] = int(id)
+	}
+	if len(out.Arcs) > 0 {
+		s.Arcs = make([]int, len(out.Arcs))
+		for i, a := range out.Arcs {
+			s.Arcs[i] = int(a)
 		}
 	}
 	// Equivalent DAGs can list independent tasks in different orders.
@@ -285,7 +275,7 @@ func (p *forecast) condition(f features, g graph) {
 	if err != nil {
 		return
 	}
-	w := [...]float64{policy.SupportConflict: .03, policy.SupportStrong: .9, policy.SupportModerate: .25, policy.SupportSequence: .38, policy.SupportWeak: .09}[tier]
+	w := planf5.FreeformSupportWeight(int64(tier))
 	p.mass += w
 	for _, k := range s.Nodes[:g.N] {
 		p.nodes[k] += w
@@ -305,12 +295,11 @@ func (p *forecast) preferUncertainSibling(a, b graph) bool {
 	if x.Nodes != y.Nodes || !slices.Equal(x.Arcs, y.Arcs) {
 		return false
 	}
-	for i := 0; i < a.N; i++ {
-		if a.Role[i] != b.Role[i] {
-			return p.nodes[int(a.Role[i])*maxNodes] < p.nodes[int(b.Role[i])*maxNodes]
-		}
+	var supp0 [10]float64
+	for r := range supp0 {
+		supp0[r] = p.nodes[r*maxNodes]
 	}
-	return false
+	return planf5.FreeformPreferUncertain(int64(a.N), a.Role[:], b.Role[:], supp0[:])
 }
 
 // Two small edit passes let the model recombine evidence from separate

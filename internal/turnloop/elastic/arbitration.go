@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
@@ -84,15 +85,8 @@ func (a *Arbitrator) RankCandidatesDetailed(
 		return nil, unfit, nil
 	}
 	if pool.Pressure.PauseStarts {
-		reason := contract.ReasonWaitingCapacity
-		lim := ""
-		if pool.Pressure.MemoryPressureHigh {
-			reason = contract.ReasonWaitingMemory
-			lim = "memory_mib"
-		} else if pool.Pressure.CPUPressureHigh {
-			reason = contract.ReasonWaitingCPU
-			lim = "cpu_milli"
-		}
+		pw := AppClassifyPressureWait(pool.Pressure.MemoryPressureHigh, pool.Pressure.CPUPressureHigh)
+		reason, lim := contract.ReasonCode(pw.Reason), pw.Limiting
 		unfit := make([]UnfitCandidate, 0, len(candidates))
 		for _, c := range candidates {
 			unfit = append(unfit, UnfitCandidate{
@@ -263,8 +257,7 @@ func (a *Arbitrator) RankCandidatesDetailed(
 		})
 	}
 
-	assignBlockedOrdinals(ranked)
-	sortRankedCandidates(ranked)
+	assignOrdinalsAndSort(ranked, nil)
 	return ranked, unfit, nil
 }
 
@@ -348,8 +341,7 @@ func (a *Arbitrator) SelectFittingBatch(
 				rc.BlockedOrdinal = rootBlockedGranted[rootID]
 			}
 		}
-		assignBlockedOrdinalsWithBase(remaining, rootBlockedGranted)
-		sortRankedCandidates(remaining)
+		assignOrdinalsAndSort(remaining, rootBlockedGranted)
 
 		pickedIdx := -1
 		var nextAllocated contract.ResourceVector
@@ -392,186 +384,140 @@ func (a *Arbitrator) SelectFittingBatch(
 	return sel, nil
 }
 
-// computeSafeRunnableWait returns non-negative runnable wait time while
-// defeating wait-time forgery (negative or future WaitingSinceBoot -> 0) and
-// honoring input-blocked non-aging.
+func elasticClamp(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "!")
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 func computeSafeRunnableWait(waitingSinceBoot, nowBoot time.Duration, inputBlocked bool, floor *time.Duration) time.Duration {
-	if inputBlocked {
-		return 0
+	var hasFloor bool
+	var floorNs int64
+	if floor != nil {
+		hasFloor = true
+		floorNs = int64(*floor)
 	}
-	effectiveSince := waitingSinceBoot
-	if effectiveSince < 0 || effectiveSince > nowBoot {
-		return 0
-	}
-	if floor != nil && *floor >= 0 && *floor <= nowBoot && *floor < effectiveSince {
-		effectiveSince = *floor
-	}
-	if nowBoot <= effectiveSince {
-		return 0
-	}
-	return nowBoot - effectiveSince
+	return time.Duration(AppComputeSafeRunnableWait(int64(waitingSinceBoot), int64(nowBoot), inputBlocked, hasFloor, floorNs))
 }
 
-func assignBlockedOrdinals(ranked []RankedCandidate) {
-	assignBlockedOrdinalsWithBase(ranked, nil)
-}
-
-func assignBlockedOrdinalsWithBase(ranked []RankedCandidate, base map[string]int) {
+func assignOrdinalsAndSort(ranked []RankedCandidate, base map[string]int) {
+	if len(ranked) == 0 {
+		return
+	}
+	items := make([]F5RankItem, len(ranked))
 	byRoot := make(map[string][]int)
-	for i := range ranked {
-		if ranked[i].Tier == 1 {
-			byRoot[ranked[i].RootSwarmID] = append(byRoot[ranked[i].RootSwarmID], i)
+	for i, rc := range ranked {
+		sc := rc.ExpansionScore
+		if math.IsNaN(sc) || math.IsInf(sc, 0) {
+			sc = 0
+		}
+		items[i] = F5RankItem{
+			Tier:           int64(rc.Tier),
+			EffBandRank:    int64(rc.EffectiveBand.Rank()),
+			DepUnlocking:   rc.Candidate.Request.DependencyUnlocking,
+			RunnableWaitNs: int64(rc.RunnableWait),
+			EnqueuedSeq:    rc.Candidate.EnqueuedSeq,
+			CanonicalKey:   elasticClamp(rc.CanonicalKey, 128),
+			ExpansionScore: sc,
+			BlockedOrdinal: int64(rc.BlockedOrdinal),
+		}
+		if rc.Tier == 1 {
+			byRoot[rc.RootSwarmID] = append(byRoot[rc.RootSwarmID], i)
 		}
 	}
 	for rootID, idxs := range byRoot {
-		slices.SortFunc(idxs, func(a, b int) int {
-			return compareTier1IntraRoot(ranked[a], ranked[b])
+		slices.SortFunc(idxs, func(i, j int) int {
+			if c := int(AppCompareTier1IntraRoot(items[i], items[j])); c != 0 {
+				return c
+			}
+			if c := strings.Compare(ranked[i].CanonicalKey, ranked[j].CanonicalKey); c != 0 {
+				return c
+			}
+			return i - j
 		})
-		start := 0
-		if base != nil {
-			start = base[rootID]
-		}
+		b := base[rootID]
 		for pos, idx := range idxs {
-			ranked[idx].BlockedOrdinal = start + pos
+			items[idx].BlockedOrdinal = int64(b + pos)
 		}
 	}
-}
-
-func compareTier1IntraRoot(a, b RankedCandidate) int {
-	if ra, rb := a.EffectiveBand.Rank(), b.EffectiveBand.Rank(); ra != rb {
-		if ra > rb {
-			return -1
-		}
-		return 1
+	order := make([]int, len(ranked))
+	for i := range order {
+		order[i] = i
 	}
-	if a.Candidate.Request.DependencyUnlocking != b.Candidate.Request.DependencyUnlocking {
-		if a.Candidate.Request.DependencyUnlocking {
-			return -1
+	slices.SortFunc(order, func(i, j int) int {
+		if c := int(AppCompareRankedItems(items[i], items[j])); c != 0 {
+			return c
 		}
-		return 1
-	}
-	if a.RunnableWait != b.RunnableWait {
-		if a.RunnableWait > b.RunnableWait {
-			return -1
+		if c := strings.Compare(ranked[i].CanonicalKey, ranked[j].CanonicalKey); c != 0 {
+			return c
 		}
-		return 1
-	}
-	if a.Candidate.EnqueuedSeq != b.Candidate.EnqueuedSeq {
-		if a.Candidate.EnqueuedSeq < b.Candidate.EnqueuedSeq {
-			return -1
-		}
-		return 1
-	}
-	return strings.Compare(a.CanonicalKey, b.CanonicalKey)
-}
-
-func sortRankedCandidates(ranked []RankedCandidate) {
-	slices.SortStableFunc(ranked, func(a, b RankedCandidate) int {
-		if a.Tier != b.Tier {
-			if a.Tier < b.Tier {
-				return -1
-			}
-			return 1
-		}
-		switch a.Tier {
-		case 1:
-			if a.BlockedOrdinal != b.BlockedOrdinal {
-				if a.BlockedOrdinal < b.BlockedOrdinal {
-					return -1
-				}
-				return 1
-			}
-			return compareTier1IntraRoot(a, b)
-		case 2:
-			if ra, rb := a.EffectiveBand.Rank(), b.EffectiveBand.Rank(); ra != rb {
-				if ra > rb {
-					return -1
-				}
-				return 1
-			}
-			if a.RunnableWait != b.RunnableWait {
-				if a.RunnableWait > b.RunnableWait {
-					return -1
-				}
-				return 1
-			}
-			if a.Candidate.EnqueuedSeq != b.Candidate.EnqueuedSeq {
-				if a.Candidate.EnqueuedSeq < b.Candidate.EnqueuedSeq {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(a.CanonicalKey, b.CanonicalKey)
-		default:
-			// Tier 3 (optional parallel work) and Tier 4 (stalled incumbent refill):
-			// lowest ExpansionScore = max(rootCPUFrac, rootMemFrac) / effectiveWeight first,
-			// breaking ties by effective priority band DESC, oldest eligible wait DESC,
-			// enqueue sequence ASC, and canonical execution key ASC.
-			if math.Abs(a.ExpansionScore-b.ExpansionScore) > 1e-12 {
-				if a.ExpansionScore < b.ExpansionScore {
-					return -1
-				}
-				return 1
-			}
-			if ra, rb := a.EffectiveBand.Rank(), b.EffectiveBand.Rank(); ra != rb {
-				if ra > rb {
-					return -1
-				}
-				return 1
-			}
-			if a.RunnableWait != b.RunnableWait {
-				if a.RunnableWait > b.RunnableWait {
-					return -1
-				}
-				return 1
-			}
-			if a.Candidate.EnqueuedSeq != b.Candidate.EnqueuedSeq {
-				if a.Candidate.EnqueuedSeq < b.Candidate.EnqueuedSeq {
-					return -1
-				}
-				return 1
-			}
-			return strings.Compare(a.CanonicalKey, b.CanonicalKey)
-		}
+		return i - j
 	})
+	orig := slices.Clone(ranked)
+	for i, idx := range order {
+		rc := orig[idx]
+		rc.BlockedOrdinal = int(items[idx].BlockedOrdinal)
+		ranked[i] = rc
+	}
 }
 
 func subtractVectorClamped(free, used contract.ResourceVector) contract.ResourceVector {
-	out := contract.ResourceVector{
-		CPUMilli:  max(int64(0), free.CPUMilli-used.CPUMilli),
-		MemoryMiB: max(int64(0), free.MemoryMiB-used.MemoryMiB),
-	}
-	if len(free.Accelerators) == 0 {
-		return out
+	if len(free.Accelerators) <= 128 && len(used.Accelerators) <= 128 {
+		toAcc := func(xs []contract.AcceleratorReq) ([]F5ElastAccel, bool) {
+			out := make([]F5ElastAccel, len(xs))
+			for i, a := range xs {
+				if len(a.Model) > 128 || !utf8.ValidString(a.Model) {
+					return nil, false
+				}
+				out[i] = F5ElastAccel{Model: a.Model, Count: a.Count, MinVramMib: a.MinVRAMMiB}
+			}
+			return out, true
+		}
+		if fa, okF := toAcc(free.Accelerators); okF {
+			if ua, okU := toAcc(used.Accelerators); okU {
+				if res, err := TryAppSubtractVectorClamped(free.CPUMilli, free.MemoryMiB, fa, used.CPUMilli, used.MemoryMiB, ua); err == nil {
+					var outAcc []contract.AcceleratorReq
+					if len(res.Accels) > 0 {
+						outAcc = make([]contract.AcceleratorReq, len(res.Accels))
+						for i, a := range res.Accels {
+							outAcc[i] = contract.AcceleratorReq{Model: a.Model, Count: a.Count, MinVRAMMiB: a.MinVramMib}
+						}
+					}
+					return contract.ResourceVector{CPUMilli: res.CpuMilli, MemoryMiB: res.MemoryMib, Accelerators: outAcc}
+				}
+			}
+		}
 	}
 	rem := slices.Clone(free.Accelerators)
 	for _, u := range used.Accelerators {
-		if u.Model != "" {
-			for i := range rem {
-				if rem[i].Model == u.Model {
-					rem[i].Count = max(int64(0), rem[i].Count-u.Count)
+		best := -1
+		for i, r := range rem {
+			if u.Model != "" {
+				if r.Model == u.Model {
+					best = i
 					break
 				}
-			}
-		} else {
-			// Deduct wildcard from tightest-VRAM-first eligible pool.
-			best := -1
-			for i := range rem {
-				if rem[i].Count >= u.Count && (u.MinVRAMMiB == 0 || rem[i].MinVRAMMiB >= u.MinVRAMMiB) {
-					if best < 0 || rem[i].MinVRAMMiB < rem[best].MinVRAMMiB || (rem[i].MinVRAMMiB == rem[best].MinVRAMMiB && rem[i].Model < rem[best].Model) {
-						best = i
-					}
-				}
-			}
-			if best >= 0 {
-				rem[best].Count -= u.Count
+			} else if r.Count >= u.Count && (u.MinVRAMMiB == 0 || r.MinVRAMMiB >= u.MinVRAMMiB) &&
+				(best < 0 || r.MinVRAMMiB < rem[best].MinVRAMMiB || (r.MinVRAMMiB == rem[best].MinVRAMMiB && r.Model < rem[best].Model)) {
+				best = i
 			}
 		}
-	}
-	for _, r := range rem {
-		if r.Count > 0 {
-			out.Accelerators = append(out.Accelerators, r)
+		if best >= 0 {
+			rem[best].Count = max(int64(0), rem[best].Count-u.Count)
 		}
 	}
-	return out
+	outAcc := slices.DeleteFunc(rem, func(a contract.AcceleratorReq) bool { return a.Count <= 0 })
+	if len(outAcc) == 0 {
+		outAcc = nil
+	}
+	return contract.ResourceVector{CPUMilli: max(int64(0), free.CPUMilli-used.CPUMilli), MemoryMiB: max(int64(0), free.MemoryMiB-used.MemoryMiB), Accelerators: outAcc}
 }

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -132,8 +133,30 @@ type ShadowWindowDecision struct {
 	Differs           bool
 }
 
+func finiteFloat(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func clampStr(s string, maxBytes int) string {
+	s = strings.ToValidUTF8(s, "!")
+	if maxBytes <= 0 {
+		return ""
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	n := maxBytes
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+	return s[:n]
+}
+
 // ClassifyQuotaWindow classifies whether prev -> sample represents a confirmed,
-// partial multi-epoch, provisional, pending, or ignored quota window rollover.
+// partial multi-epoch, provisional, pending, or ignored quota window rollover via Fari 5.
 func ClassifyQuotaWindow(
 	scopeKey, bucketID string,
 	prev QuotaWindowAnchor,
@@ -141,133 +164,49 @@ func ClassifyQuotaWindow(
 	period time.Duration,
 	now time.Time,
 ) WindowRollover {
-	if period <= 0 {
-		period = time.Duration(DefaultUrgencyHorizonHours * float64(time.Hour))
+	res := AppClassifyQuotaWindow(
+		F5WindowAnchor{
+			ResetAtNs:       prev.ResetAt.UnixNano(),
+			ObservedAtNs:    prev.ObservedAt.UnixNano(),
+			HasResetAt:      !prev.ResetAt.IsZero(),
+			HasObservedAt:   !prev.ObservedAt.IsZero(),
+			ProviderEpochId: clampStr(prev.ProviderEpochID, 128),
+			RemPct:          finiteFloat(prev.RemPct),
+			Known:           prev.Known,
+		},
+		F5WindowSample{
+			ResetAtNs:       sample.ResetAt.UnixNano(),
+			ObservedAtNs:    sample.ObservedAt.UnixNano(),
+			HasResetAt:      !sample.ResetAt.IsZero(),
+			HasObservedAt:   !sample.ObservedAt.IsZero(),
+			ProviderEpochId: clampStr(sample.ProviderEpochID, 128),
+			RemPct:          finiteFloat(sample.RemPct),
+			Known:           sample.Known,
+			Expired:         sample.Expired,
+			Stale:           sample.Stale,
+		},
+		int64(period),
+		now.UnixNano(),
+		!now.IsZero(),
+	)
+	var obsRoll time.Time
+	if res.HasObservedRollover {
+		obsRoll = time.Unix(0, res.ObservedRolloverNs).UTC()
 	}
-	refNow := now
-	if refNow.IsZero() {
-		refNow = sample.ObservedAt
-	}
-	obsAt := sample.ObservedAt
-	if obsAt.IsZero() {
-		obsAt = refNow
-	}
-
-	prevEpoch := strings.TrimSpace(prev.ProviderEpochID)
-	curEpoch := strings.TrimSpace(sample.ProviderEpochID)
-	prevKey := buildWindowEpochKey(scopeKey, bucketID, prev)
-
-	base := WindowRollover{
-		PrevResetAt:      prev.ResetAt,
-		PreviousEpochKey: prevKey,
-		EvidenceSource:   "none",
-		Confidence:       "ignored",
-	}
-
-	if !prev.Known || !sample.Known {
-		return base
-	}
-
-	prevPct := clampPct(prev.RemPct)
-	curPct := clampPct(sample.RemPct)
-
-	skewTol := min(15*time.Minute, period/8)
-	strictlyPastAnchor := !prev.ResetAt.IsZero() && !refNow.IsZero() && !refNow.Before(prev.ResetAt)
-	anchorElapsedWithinSkew := !prev.ResetAt.IsZero() && (refNow.IsZero() || !refNow.Add(skewTol).Before(prev.ResetAt))
-
-	anchorKnown := !prev.ResetAt.IsZero() && !sample.ResetAt.IsZero()
-	epochChanged := prevEpoch != "" && curEpoch != "" && prevEpoch != curEpoch
-
-	var anchorJump time.Duration
-	anchorAdvanced := false
-	if anchorKnown {
-		anchorJump = sample.ResetAt.Sub(prev.ResetAt)
-		anchorAdvanced = anchorJump >= period/2 && anchorElapsedWithinSkew
-	}
-
-	obsRegressed := !obsAt.IsZero() && !prev.ObservedAt.IsZero() && obsAt.Before(prev.ObservedAt)
-	anchorRegressed := anchorKnown && anchorJump < -skewTol
-	exactDuplicate := !epochChanged &&
-		sample.ResetAt.Equal(prev.ResetAt) &&
-		math.Abs(curPct-prevPct) < 1e-9 &&
-		((!sample.ObservedAt.IsZero() && !prev.ObservedAt.IsZero() && sample.ObservedAt.Equal(prev.ObservedAt)) || (anchorKnown && strictlyPastAnchor))
-
-	// Reject stale, out-of-order (regressed observation or anchor), and post-anchor
-	// duplicate snapshots unconditionally before any epoch, anchor, or fallback transition.
-	if sample.Stale || obsRegressed || anchorRegressed || (exactDuplicate && (strictlyPastAnchor || sample.Expired)) {
-		if strictlyPastAnchor || sample.Expired {
-			base.Pending = true
-			base.Confidence = "pending"
-		}
-		return base
-	}
-
-	// Untouched ~100% sliding windows reset forward continuously without consumption;
-	// keep 99.9 -> 100 eligible to confirm via strict > 99.9 threshold.
-	if prevPct > 99.9 && curPct > 99.9 {
-		return base
-	}
-
-	if epochChanged {
-		return classifyRolloverTransition(prev, prevKey, "provider_epoch", prevPct, curPct, obsAt, anchorKnown, anchorJump, period)
-	}
-
-	if anchorAdvanced {
-		return classifyRolloverTransition(prev, prevKey, "anchor_advance", prevPct, curPct, obsAt, anchorKnown, anchorJump, period)
-	}
-
-	if anchorKnown {
-		if strictlyPastAnchor || sample.Expired {
-			base.Pending = true
-			base.Confidence = "pending"
-		}
-		return base
-	}
-
-	// Missing reset anchor fallback: provisional rollover only on >= 15% upward jump.
-	if !exactDuplicate && curPct-prevPct >= quotaJumpFallbackPct {
-		base.ObservedRolloverAt = obsAt
-		base.EvidenceSource = "jump_fallback"
-		base.Confidence = "provisional"
-		base.ExpiredUnusedPct = prevPct
-		base.ResetToPct = curPct
-		base.Provisional = true
-		return base
-	}
-
-	if strictlyPastAnchor || sample.Expired {
-		base.Pending = true
-		base.Confidence = "pending"
-	}
-	return base
-}
-
-func classifyRolloverTransition(
-	prev QuotaWindowAnchor,
-	prevKey, evidence string,
-	prevPct, curPct float64,
-	obsAt time.Time,
-	anchorKnown bool,
-	anchorJump, period time.Duration,
-) WindowRollover {
-	out := WindowRollover{
+	return WindowRollover{
 		PrevResetAt:        prev.ResetAt,
-		ObservedRolloverAt: obsAt,
-		PreviousEpochKey:   prevKey,
-		EvidenceSource:     evidence,
-		ExpiredUnusedPct:   prevPct,
-		ResetToPct:         curPct,
+		ObservedRolloverAt: obsRoll,
+		PreviousEpochKey:   buildWindowEpochKey(scopeKey, bucketID, prev),
+		EvidenceSource:     res.EvidenceSource,
+		Confidence:         res.Confidence,
+		ExpiredUnusedPct:   res.ExpiredUnusedPct,
+		ResetToPct:         res.ResetToPct,
+		SkippedEpochs:      int(res.SkippedEpochs),
+		Confirmed:          res.Confirmed,
+		Pending:            res.Pending,
+		Provisional:        res.Provisional,
+		Partial:            res.Partial,
 	}
-	if anchorKnown && period > 0 && anchorJump > period+period/2 {
-		epochs := max(2, int(math.Round(float64(anchorJump)/float64(period))))
-		out.SkippedEpochs = epochs - 1
-		out.Partial = true
-		out.Confidence = "partial"
-		return out
-	}
-	out.Confirmed = true
-	out.Confidence = "confirmed"
-	return out
 }
 
 func buildWindowEpochKey(scopeKey, bucketID string, prev QuotaWindowAnchor) string {
@@ -284,109 +223,45 @@ func buildWindowEpochKey(scopeKey, bucketID string, prev QuotaWindowAnchor) stri
 }
 
 func clampPct(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
-	}
-	return max(0, min(100, v))
+	return AppClampPct(finiteFloat(v))
 }
 
 func sanitizeNonNeg(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
-		return 0
-	}
-	return v
+	return AppSanitizeNonNeg(finiteFloat(v))
 }
 
 // EstimateDemandForecast computes empirical-Bayes shrunk [Low, Mid, High] remaining
-// natural-call bands from queued eligible tasks and expected future arrivals.
+// natural-call bands via Fari 5.
 func EstimateDemandForecast(
 	hoursLeft float64,
 	queuedEligible int,
 	classStats []WorkClassStats,
 	pooledMedianCalls, pooledP90Calls float64,
 ) DemandForecast {
-	h := sanitizeNonNeg(hoursLeft)
-	q := max(0, queuedEligible)
-	pMed := sanitizeNonNeg(pooledMedianCalls)
-	pP90 := max(pMed, sanitizeNonNeg(pooledP90Calls))
-
-	if len(classStats) == 0 {
-		qMed := float64(q) * pMed
-		qHigh := float64(q) * pP90
-		return finalizeDemandForecast(0.5*qMed, qMed, qHigh, true)
-	}
-
-	var (
-		totalSamples     int
-		totalRate        float64
-		rateWeightedMed  float64
-		rateWeightedP90  float64
-		sampleWeightSum  float64
-		sampleWeightMed  float64
-		sampleWeightP90  float64
-		futureLow        float64
-		futureMid        float64
-		futureHigh       float64
-	)
-
+	stats := make([]F5WorkClassStat, 0, min(len(classStats), 64))
 	for _, cs := range classStats {
-		n := max(0, cs.SampleCount)
-		totalSamples += n
-		nf := float64(n)
-		w := nf / (nf + demandShrinkagePriorSamples)
-
-		clsMed := sanitizeNonNeg(cs.MedianCalls)
-		clsP90 := max(clsMed, sanitizeNonNeg(cs.P90Calls))
-		shrunkMed := w*clsMed + (1.0-w)*pMed
-		shrunkP90 := max(shrunkMed, w*clsP90+(1.0-w)*pP90)
-
-		rate := sanitizeNonNeg(cs.ArrivalRatePerHr)
-		if rate > 0 {
-			totalRate += rate
-			rateWeightedMed += rate * shrunkMed
-			rateWeightedP90 += rate * shrunkP90
-			arrMid := h * rate * shrunkMed
-			futureLow += 0.5 * arrMid
-			futureMid += arrMid
-			futureHigh += h * rate * shrunkP90
+		if len(stats) >= 64 {
+			break
 		}
-
-		sampleWeightSum += nf
-		sampleWeightMed += nf * shrunkMed
-		sampleWeightP90 += nf * shrunkP90
+		stats = append(stats, F5WorkClassStat{
+			MedianCalls:      finiteFloat(cs.MedianCalls),
+			P90Calls:         finiteFloat(cs.P90Calls),
+			ArrivalRatePerHr: finiteFloat(cs.ArrivalRatePerHr),
+			SampleCount:      int64(cs.SampleCount),
+		})
 	}
-
-	mixMed, mixP90 := pMed, pP90
-	switch {
-	case totalRate > 0:
-		mixMed = rateWeightedMed / totalRate
-		mixP90 = max(mixMed, rateWeightedP90/totalRate)
-	case sampleWeightSum > 0:
-		mixMed = sampleWeightMed / sampleWeightSum
-		mixP90 = max(mixMed, sampleWeightP90/sampleWeightSum)
-	}
-
-	queuedMid := float64(q) * mixMed
-	queuedLow := 0.5 * queuedMid
-	queuedHigh := float64(q) * mixP90
-
-	return finalizeDemandForecast(
-		queuedLow+futureLow,
-		queuedMid+futureMid,
-		queuedHigh+futureHigh,
-		totalSamples == 0,
+	res := AppEstimateDemandForecast(
+		finiteFloat(hoursLeft),
+		int64(queuedEligible),
+		stats,
+		finiteFloat(pooledMedianCalls),
+		finiteFloat(pooledP90Calls),
 	)
-}
-
-func finalizeDemandForecast(low, mid, high float64, pooledFallback bool) DemandForecast {
-	low = sanitizeNonNeg(low)
-	mid = max(low, sanitizeNonNeg(mid))
-	high = max(mid, sanitizeNonNeg(high))
 	return DemandForecast{
-		NaturalCallsLow:  low,
-		NaturalCallsMid:  mid,
-		NaturalCallsHigh: high,
-		PooledFallback:   pooledFallback,
+		NaturalCallsLow:  res.NaturalCallsLow,
+		NaturalCallsMid:  res.NaturalCallsMid,
+		NaturalCallsHigh: res.NaturalCallsHigh,
+		PooledFallback:   res.PooledFallback,
 	}
 }
 
@@ -402,12 +277,8 @@ type evaluatedShadowCandidate struct {
 }
 
 // EvaluateShadowWindowPolicy evaluates candidate switches in native quota units
-// using the [Low, Mid, High] demand uncertainty band and Fari DecideWindowGuard.
+// using Fari DecideWindowGuard + Fari 5 selection rules.
 func EvaluateShadowWindowPolicy(in ShadowWindowInput) ShadowWindowDecision {
-	var bestGrant *evaluatedShadowCandidate
-	var bestNonGrant *evaluatedShadowCandidate
-	var baselineEval *evaluatedShadowCandidate
-
 	baselineHardPinned := false
 	for _, cand := range in.Candidates {
 		if isSameShadowModel(cand, in.BaselineModel) && cand.HardPinned {
@@ -416,65 +287,44 @@ func EvaluateShadowWindowPolicy(in ShadowWindowInput) ShadowWindowDecision {
 		}
 	}
 
-	for _, cand := range in.Candidates {
-		eval := evaluateShadowCandidate(in, cand, baselineHardPinned)
-		if isSameShadowModel(cand, in.BaselineModel) {
-			if baselineEval == nil || eval.strandedUnits > baselineEval.strandedUnits {
-				c := eval
-				baselineEval = &c
-			}
-			continue
+	evals := make([]F5EvaluatedShadowCand, 0, min(len(in.Candidates), 64))
+	for idx, cand := range in.Candidates {
+		if len(evals) >= 64 {
+			break
 		}
-		if isSameShadowBucket(cand, in.BaselineBucket) {
-			if eval.guard.Ruling == "grant" && eval.guard.Value {
-				eval.guard.Ruling = "deny"
-				eval.guard.Value = false
-				eval.guard.Reason = "same_bucket_as_baseline"
-			}
-			if bestNonGrant == nil || preferBlockedSummary(eval, *bestNonGrant) {
-				c := eval
-				bestNonGrant = &c
-			}
-			continue
-		}
-		if eval.guard.Ruling == "grant" && eval.guard.Value {
-			if bestGrant == nil || preferGrantedCandidate(eval, *bestGrant) {
-				c := eval
-				bestGrant = &c
-			}
-			continue
-		}
-		if bestNonGrant == nil || preferBlockedSummary(eval, *bestNonGrant) {
-			c := eval
-			bestNonGrant = &c
-		}
+		ev := evaluateShadowCandidate(in, cand, baselineHardPinned)
+		evals = append(evals, F5EvaluatedShadowCand{
+			Index:             int64(idx),
+			ModelId:           clampStr(ev.modelID, 128),
+			BucketId:          clampStr(cand.BucketID, 128),
+			Rank:              int64(cand.Rank),
+			QualityEligible:   cand.QualityEligible,
+			SameWindow:        cand.SameWindow,
+			SameModel:         isSameShadowModel(cand, in.BaselineModel),
+			SameBucket:        isSameShadowBucket(cand, in.BaselineBucket),
+			GuardRuling:       clampStr(ev.guard.Ruling, 32),
+			GuardValue:        ev.guard.Value,
+			GuardReason:       clampStr(ev.guard.Reason, 128),
+			SpendableUnits:    finiteFloat(ev.spendableUnits),
+			StrandedUnits:     finiteFloat(ev.strandedUnits),
+			RequiredRatePerHr: finiteFloat(ev.requiredRatePerHr),
+			HasBucket:         ev.hasBucket,
+			UnitMatches:       ev.unitMatches,
+		})
 	}
 
-	if bestGrant != nil {
-		return ShadowWindowDecision{
-			RecommendedModel:  bestGrant.modelID,
-			RecommendedBucket: bestGrant.cand.BucketID,
-			Reason:            bestGrant.guard.Reason,
-			GuardRuling:       bestGrant.guard.Ruling,
-			StrandedUnits:     bestGrant.strandedUnits,
-			SpendableUnits:    bestGrant.spendableUnits,
-			RequiredRatePerHr: bestGrant.requiredRatePerHr,
-			Differs:           true,
-		}
-	}
-
+	sel := AppSelectShadowWindowDecision(evals, clampStr(in.BaselineModel, 128), clampStr(in.BaselineBucket, 128))
 	out := ShadowWindowDecision{
-		RecommendedModel:  in.BaselineModel,
-		RecommendedBucket: in.BaselineBucket,
-		Differs:           false,
+		RecommendedModel:  sel.RecommendedModel,
+		RecommendedBucket: sel.RecommendedBucket,
+		Reason:            sel.Reason,
+		GuardRuling:       sel.GuardRuling,
+		StrandedUnits:     sel.StrandedUnits,
+		SpendableUnits:    sel.SpendableUnits,
+		RequiredRatePerHr: sel.RequiredRatePerHr,
+		Differs:           sel.Differs,
 	}
-
-	if bestNonGrant != nil {
-		out.Reason = bestNonGrant.guard.Reason
-		out.GuardRuling = bestNonGrant.guard.Ruling
-		out.StrandedUnits = bestNonGrant.strandedUnits
-		out.SpendableUnits = bestNonGrant.spendableUnits
-		out.RequiredRatePerHr = bestNonGrant.requiredRatePerHr
+	if !sel.UsedDefaultGuard {
 		return out
 	}
 
@@ -486,17 +336,15 @@ func EvaluateShadowWindowPolicy(in ShadowWindowInput) ShadowWindowDecision {
 		out.Reason = err.Error()
 		out.GuardRuling = "deny"
 	}
-	if baselineEval != nil {
-		out.StrandedUnits = baselineEval.strandedUnits
-		out.SpendableUnits = baselineEval.spendableUnits
-		out.RequiredRatePerHr = baselineEval.requiredRatePerHr
-	} else if baseBucket, okB := in.Buckets[in.BaselineBucket]; okB {
-		baseForecast, okF := in.ForecastByBucket[in.BaselineBucket]
-		spendable, stranded, reqRate, _, unitOK := computeBucketEconomics(in.Now, baseBucket, baseForecast, okF)
-		if unitOK {
-			out.SpendableUnits = spendable
-			out.StrandedUnits = stranded
-			out.RequiredRatePerHr = reqRate
+	if !sel.HasBaselineEval {
+		if baseBucket, okB := in.Buckets[in.BaselineBucket]; okB {
+			baseForecast, okF := in.ForecastByBucket[in.BaselineBucket]
+			spendable, stranded, reqRate, _, unitOK := computeBucketEconomics(in.Now, baseBucket, baseForecast, okF)
+			if unitOK {
+				out.SpendableUnits = spendable
+				out.StrandedUnits = stranded
+				out.RequiredRatePerHr = reqRate
+			}
 		}
 	}
 	return out
@@ -522,7 +370,6 @@ func evaluateShadowCandidate(in ShadowWindowInput, cand ShadowCandidate, baselin
 
 	var spendable, stranded, reqRate float64
 	var expired, unitOK bool
-
 	if okBucket {
 		guardIn.Fresh = bucket.Fresh
 		guardIn.KnownDeadline = bucket.KnownDeadline
@@ -547,13 +394,8 @@ func evaluateShadowCandidate(in ShadowWindowInput, cand ShadowCandidate, baselin
 
 	guardRes, err := DecideWindowGuard(guardIn)
 	if err != nil {
-		guardRes = DecideWindowGuardResult{
-			Ruling: "deny",
-			Value:  false,
-			Reason: err.Error(),
-		}
+		guardRes = DecideWindowGuardResult{Ruling: "deny", Value: false, Reason: err.Error()}
 	}
-
 	return evaluatedShadowCandidate{
 		cand:              cand,
 		modelID:           modelID,
@@ -572,59 +414,22 @@ func computeBucketEconomics(
 	forecast DemandForecast,
 	hasForecast bool,
 ) (spendable, stranded, reqRate float64, expired, unitOK bool) {
-	unitOK = strings.EqualFold(strings.TrimSpace(bucket.Unit), "calls")
-
-	rem := sanitizeNonNeg(bucket.RemainingUnits)
-	reserve := sanitizeNonNeg(bucket.TargetReserveUnits)
-	committed := sanitizeNonNeg(bucket.OutstandingCommitUnits)
-	spendable = max(0, rem-reserve-committed)
-
-	var hoursLeft float64
-	if bucket.KnownDeadline {
-		if bucket.ResetAt.IsZero() {
-			expired = true
-		} else {
-			hoursLeft = bucket.ResetAt.Sub(now).Hours()
-			if hoursLeft <= 0 || math.IsNaN(hoursLeft) || math.IsInf(hoursLeft, 0) {
-				expired = true
-				hoursLeft = 0
-			}
-		}
+	hoursUntilReset := 0.0
+	if !bucket.ResetAt.IsZero() {
+		hoursUntilReset = finiteFloat(bucket.ResetAt.Sub(now).Hours())
 	}
-
-	if !unitOK || !hasForecast {
-		return spendable, 0, 0, expired, unitOK
-	}
-
-	highBand := sanitizeNonNeg(forecast.NaturalCallsHigh)
-	stranded = max(0, spendable-highBand)
-	if stranded > 0 && hoursLeft > 0 {
-		reqRate = stranded / hoursLeft
-	}
-	return spendable, stranded, reqRate, expired, true
-}
-
-func preferGrantedCandidate(a, b evaluatedShadowCandidate) bool {
-	if math.Abs(a.strandedUnits-b.strandedUnits) > 1e-6 {
-		return a.strandedUnits > b.strandedUnits
-	}
-	if a.cand.SameWindow != b.cand.SameWindow {
-		return a.cand.SameWindow
-	}
-	if a.cand.Rank != b.cand.Rank {
-		return a.cand.Rank < b.cand.Rank
-	}
-	return a.modelID < b.modelID
-}
-
-func preferBlockedSummary(a, b evaluatedShadowCandidate) bool {
-	if a.unitMatches != b.unitMatches {
-		return a.unitMatches
-	}
-	if math.Abs(a.strandedUnits-b.strandedUnits) > 1e-6 {
-		return a.strandedUnits > b.strandedUnits
-	}
-	return a.cand.QualityEligible && !b.cand.QualityEligible
+	res := AppComputeBucketEconomics(
+		clampStr(strings.ToLower(strings.TrimSpace(bucket.Unit)), 32),
+		finiteFloat(bucket.RemainingUnits),
+		finiteFloat(bucket.TargetReserveUnits),
+		finiteFloat(bucket.OutstandingCommitUnits),
+		bucket.KnownDeadline,
+		!bucket.ResetAt.IsZero(),
+		hoursUntilReset,
+		finiteFloat(forecast.NaturalCallsHigh),
+		hasForecast,
+	)
+	return res.Spendable, res.Stranded, res.ReqRate, res.Expired, res.UnitOk
 }
 
 func shadowCandidateIdentifier(c ShadowCandidate) string {
@@ -656,12 +461,5 @@ func isSameShadowBucket(c ShadowCandidate, baselineBucket string) bool {
 }
 
 func unitsToMilliRound(v float64) uint64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) || v <= 0 {
-		return 0
-	}
-	scaled := math.Round(v * 1000.0)
-	if scaled >= float64(math.MaxUint64/2) {
-		return math.MaxUint64 / 2
-	}
-	return uint64(scaled)
+	return AppUnitsToMilliRound(finiteFloat(v))
 }

@@ -1,0 +1,52 @@
+fari 5
+export application task_steps_policy
+
+profile
+    name "nectere_task_steps_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export pure fn step_bucket_label(bucket: Utf8<0, 32>) -> Utf8<0, 16>
+    match bucket
+        "ok"         -> "Done"
+        "running"    -> "Running"
+        "waiting"    -> "Waiting"
+        "blocked"    -> "Blocked"
+        "failed"     -> "Failed"
+        "pending"    -> "Pending"
+        "cancelled"  -> "Skipped"
+        "superseded" -> "Skipped"
+        "bypassed"   -> "Skipped"
+        "skipped"    -> "Skipped"
+        _            -> "Pending"
+    end
+end
+
+export pure fn step_style_label(style: Utf8<0, 32>) -> Utf8<0, 16>
+    match style
+        "breakout"  -> "Breakout"
+        "studio"    -> "Studio"
+        "pulse"     -> "Pulse"
+        "equalizer" -> "Equalizer"
+        "hatch"     -> "Hatch"
+        "charge"    -> "Charge"
+        _           -> ""
+    end
+end
+
+export pure fn is_valid_task_gen_str(raw: Utf8<0, 32>) -> Bool
+    if !regex_match("^(?:0|[1-9][0-9]{0,19})$", raw, max_input_bytes: 32, max_steps: 64) then
+        return false
+    end
+    let slen: UInt64 = str_byte_len(raw)
+    slen < 20u64 || raw <= "18446744073709551615"
+end
+
+export pure fn is_steps_config_enabled(mode: Utf8<0, 32>, sha: Utf8<0, 128>) -> Bool
+    (mode == "steps" || mode == "compare") && regex_match("^[a-f0-9]{64}$", sha, max_input_bytes: 128, max_steps: 256)
+end

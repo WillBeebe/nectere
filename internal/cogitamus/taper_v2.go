@@ -6,6 +6,7 @@ import (
 	"math"
 	"sync"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -66,16 +67,7 @@ type TaperV2Result struct {
 
 // ActionName returns the canonical Nectere taper_action choice string.
 func (r TaperV2Result) ActionName() string {
-	switch r.Action {
-	case TaperActionThinking:
-		return "taper_thinking"
-	case TaperActionModel:
-		return "taper_model"
-	case TaperActionEscalate:
-		return "escalate"
-	default:
-		return "keep"
-	}
+	return routingf5.TaperV2ActionName(int64(r.Action))
 }
 
 type taperV2Network struct {
@@ -96,39 +88,9 @@ var taperV2Model = sync.OnceValue(func() *taperV2Network {
 })
 
 func validateTaperV2Tokens(tokens []uint16) error {
-	if len(tokens) != 15 {
-		return errors.New("cogitamus: invalid taper_v2 token length")
-	}
-	if tokens[0] > 1 || tokens[1] > 4 || tokens[2] > 3 || tokens[3] > 3 ||
-		tokens[4] > 3 || tokens[5] > 2 || tokens[6] > 4 || tokens[7] > 2 ||
-		tokens[8] > 3 || tokens[9] > 3 || tokens[10] > 5 || tokens[11] > 3 ||
-		tokens[12] < 1 || tokens[12] > 4 || tokens[13] > 4 || tokens[14] > 31 {
-		return errors.New("cogitamus: invalid taper_v2 token range")
-	}
-	return nil
-}
-
-func encodeTaperV2Tokens(t []uint16) [34]float32 {
-	var x [34]float32
-	x[0] = float32(t[0])
-	x[1] = float32(t[1]) / 4
-	x[2+t[2]] = 1
-	x[6] = float32(t[3] & 1)
-	x[7] = float32((t[3] >> 1) & 1)
-	x[8] = float32(t[4]) / 3
-	x[9+t[5]] = 1
-	x[12+t[6]] = 1
-	x[17] = float32(t[7]) / 2
-	x[18] = float32(t[8]) / 3
-	x[19] = float32(t[9]) / 3
-	x[20+t[10]] = 1
-	x[26] = float32(t[11]) / 3
-	x[27] = float32(t[12]-1) / 3
-	x[28] = (float32(t[13]) - 2) / 2
-	for b := 0; b < 5; b++ {
-		x[29+b] = float32((t[14] >> b) & 1)
-	}
-	return x
+	return checkF5Tokens(tokens, routingf5.ValidateTaperV2Tokens,
+		"cogitamus: invalid taper_v2 token length",
+		"cogitamus: invalid taper_v2 token range")
 }
 
 func sigmoidF32(v float32) (float64, error) {
@@ -152,10 +114,10 @@ func predictTaperV2(tokens []uint16) ([]uint16, error) {
 	if net == nil {
 		return nil, errors.New("cogitamus: invalid embedded taper_v2 weights")
 	}
-	x := encodeTaperV2Tokens(tokens)
+	x := f64ToF32(routingf5.EncodeTaperV2Tokens(tokens))
 	var h1 [48]float32
 	for i := range net.W1 {
-		h1[i] = max(0, dot(net.W1[i][:], x[:], net.B1[i]))
+		h1[i] = max(0, dot(net.W1[i][:], x, net.B1[i]))
 	}
 	var h2 [32]float32
 	for i := range net.W2 {
@@ -169,13 +131,7 @@ func predictTaperV2(tokens []uint16) ([]uint16, error) {
 	if err != nil {
 		return nil, err
 	}
-	// Hard mask against proposing unavailable transitions across the Fari boundary.
-	flags := tokens[14]
-	if (act == TaperActionThinking && flags&1 == 0) ||
-		(act == TaperActionModel && flags&2 == 0) ||
-		(act == TaperActionEscalate && flags&4 == 0) {
-		act = TaperActionKeep
-	}
+	act = int(routingf5.ApplyTaperV2Safety(int64(tokens[14]), int64(act)))
 	hardProb, err := sigmoidF32(dot(net.WHard[0][:], h2[:], net.BHard[0]))
 	if err != nil {
 		return nil, err
@@ -191,77 +147,32 @@ func predictTaperV2(tokens []uint16) ([]uint16, error) {
 	return []uint16{
 		taperV2Op,
 		uint16(act),
-		uint16(actConf*65535 + 0.5),
-		uint16(hardProb*65535 + 0.5),
+		routingf5.ProbToQ16(actConf),
+		routingf5.ProbToQ16(hardProb),
 		uint16(remDiff),
-		uint16(remConf*65535 + 0.5),
+		routingf5.ProbToQ16(remConf),
 	}, nil
 }
 
 // TaperV2 evaluates the specialized cache-aware, budget-aware mid-task taper
 // model over a signed in-process Fari v1 stream.
 func TaperV2(in TaperV2Input) (TaperV2Result, error) {
-	if in.Category < 0 || in.Category > 1 ||
-		in.ProgressBin < 0 || in.ProgressBin > 4 ||
-		in.ErrorBin < 0 || in.ErrorBin > 3 ||
-		in.ContextBin < 0 || in.ContextBin > 3 ||
-		in.CacheState < 0 || in.CacheState > 2 ||
-		in.KVEconBin < 0 || in.KVEconBin > 4 ||
-		in.RemainingCallsBin < 0 || in.RemainingCallsBin > 2 ||
-		in.PriorSwitches < 0 ||
-		in.ThinkBurnBin < 0 || in.ThinkBurnBin > 3 ||
-		in.BudgetBin < 0 || in.BudgetBin > 5 ||
-		in.QuotaBin < 0 || in.QuotaBin > 3 ||
-		in.CostRank < 1 || in.CostRank > 4 ||
-		in.Prior < -2 || in.Prior > 2 {
+	q := routingf5.PackTaperV2Query(
+		taperV2Op, int64(in.Category), int64(in.ProgressBin), int64(in.ErrorBin),
+		in.GenRework, in.GraphRework, int64(in.ContextBin), int64(in.CacheState),
+		int64(in.KVEconBin), int64(in.RemainingCallsBin), int64(in.PriorSwitches),
+		int64(in.ThinkBurnBin), int64(in.BudgetBin), int64(in.QuotaBin),
+		int64(in.CostRank), int64(in.Prior),
+		in.CanTaperThinking, in.CanTaperModel, in.CanEscalate, in.ReadOnly, in.StartExpectedTaper,
+	)
+	if !q.Some {
 		return TaperV2Result{}, errors.New("cogitamus: invalid taper_v2 features")
 	}
-	var reworkMask uint16
-	if in.GenRework {
-		reworkMask |= 1
-	}
-	if in.GraphRework {
-		reworkMask |= 2
-	}
-	var flags uint16
-	if in.CanTaperThinking {
-		flags |= 1
-	}
-	if in.CanTaperModel {
-		flags |= 2
-	}
-	if in.CanEscalate {
-		flags |= 4
-	}
-	if in.ReadOnly {
-		flags |= 8
-	}
-	if in.StartExpectedTaper {
-		flags |= 16
-	}
-	query := []uint16{
-		taperV2Op,
-		uint16(in.Category),
-		uint16(in.ProgressBin),
-		uint16(in.ErrorBin),
-		reworkMask,
-		uint16(in.ContextBin),
-		uint16(in.CacheState),
-		uint16(in.KVEconBin),
-		uint16(in.RemainingCallsBin),
-		uint16(min(3, in.PriorSwitches)),
-		uint16(in.ThinkBurnBin),
-		uint16(in.BudgetBin),
-		uint16(in.QuotaBin),
-		uint16(in.CostRank),
-		uint16(in.Prior + 2),
-		flags,
-	}
-	f, err := consult(0, query)
+	f, err := consult(0, q.Val)
 	if err != nil {
 		return TaperV2Result{}, err
 	}
-	if len(f.Tokens) != 6 || f.Tokens[0] != taperV2Op || f.Tokens[1] > 3 || f.Tokens[4] > 4 {
+	if !f5ReplyOK(taperV2Op, f.Tokens, routingf5.ValidateTaperV2Reply) {
 		return TaperV2Result{}, errors.New("cogitamus: invalid taper_v2 reply")
 	}
 	hardProb := float64(f.Tokens[3]) / 65535

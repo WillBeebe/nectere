@@ -101,22 +101,14 @@ type ScheduledWake struct {
 
 // IsValidWakeTriggerKind reports whether kind is a supported scheduled wake trigger.
 func IsValidWakeTriggerKind(kind string) bool {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case WakeTriggerOnceAt, WakeTriggerCron, WakeTriggerOnQuotaReset:
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5IsValidWakeTriggerKind(decFariNorm(kind, 64))
+	return err == nil && ok
 }
 
 // IsValidWakeActionKind reports whether kind is a supported scheduled wake action.
 func IsValidWakeActionKind(kind string) bool {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case WakeActionWakeMember, WakeActionEvaluateAndRetrain, WakeActionEvaluateRetrainAndWake:
-		return true
-	default:
-		return false
-	}
+	ok, err := TryF5IsValidWakeActionKind(decFariNorm(kind, 64))
+	return err == nil && ok
 }
 
 type cronSchedule struct {
@@ -130,98 +122,22 @@ type cronSchedule struct {
 }
 
 func (c cronSchedule) dayMatch(day, weekday int) bool {
-	domOK := (c.domMask & (uint64(1) << uint(day))) != 0
-	dowOK := (c.dowMask & (uint64(1) << uint(weekday))) != 0
-	if c.domWild && c.dowWild {
-		return true
-	}
-	if c.domWild {
-		return dowOK
-	}
-	if c.dowWild {
-		return domOK
-	}
-	// Standard POSIX/Vixie cron semantics: when both dom and dow are restricted,
-	// a day matches if either dom OR dow matches.
-	return domOK || dowOK
+	ok, err := TryF5CronDayMatch(c.domMask, c.dowMask, c.domWild, c.dowWild, int64(day), int64(weekday))
+	return err == nil && ok
 }
 
 func parseCronField(raw string, minVal, maxVal int, wrapSevenToZero bool) (uint64, error) {
-	if raw == "" {
-		return 0, errors.New("empty cron field")
+	if len(raw) > 256 {
+		return 0, fmt.Errorf("cron field exceeds 256 bytes")
 	}
-	var mask uint64
-	parts := strings.Split(raw, ",")
-	for _, part := range parts {
-		if part == "" {
-			return 0, fmt.Errorf("empty list item in %q", raw)
-		}
-		base := part
-		step := 1
-		hasStep := false
-		if idx := strings.IndexByte(part, '/'); idx >= 0 {
-			if strings.IndexByte(part[idx+1:], '/') >= 0 {
-				return 0, fmt.Errorf("multiple '/' in %q", part)
-			}
-			stepStr := part[idx+1:]
-			if stepStr == "" {
-				return 0, fmt.Errorf("missing step in %q", part)
-			}
-			s, err := strconv.Atoi(stepStr)
-			if err != nil || s <= 0 {
-				return 0, fmt.Errorf("invalid step %q in %q", stepStr, part)
-			}
-			step = s
-			base = part[:idx]
-			hasStep = true
-		}
-
-		var start, end int
-		switch {
-		case base == "*":
-			start, end = minVal, maxVal
-		case strings.ContainsRune(base, '-'):
-			dash := strings.IndexByte(base, '-')
-			if strings.IndexByte(base[dash+1:], '-') >= 0 {
-				return 0, fmt.Errorf("invalid range %q", base)
-			}
-			a, errA := strconv.Atoi(base[:dash])
-			b, errB := strconv.Atoi(base[dash+1:])
-			if errA != nil || errB != nil {
-				return 0, fmt.Errorf("non-numeric range %q", base)
-			}
-			if a < minVal || a > maxVal || b < minVal || b > maxVal || a > b {
-				return 0, fmt.Errorf("range %q out of bounds [%d..%d]", base, minVal, maxVal)
-			}
-			start, end = a, b
-		default:
-			v, err := strconv.Atoi(base)
-			if err != nil {
-				return 0, fmt.Errorf("non-numeric value %q", base)
-			}
-			if v < minVal || v > maxVal {
-				return 0, fmt.Errorf("value %d out of bounds [%d..%d]", v, minVal, maxVal)
-			}
-			start = v
-			if hasStep {
-				end = maxVal
-			} else {
-				end = v
-			}
-		}
-
-		for v := start; v <= end; v += step {
-			bit := v
-			if wrapSevenToZero && bit == 7 {
-				bit = 0
-			}
-			mask |= uint64(1) << uint(bit)
-		}
+	res, err := TryF5ParseCronField(decFariUtf8(raw, 256), int64(minVal), int64(maxVal), wrapSevenToZero)
+	if err != nil {
+		return 0, err
 	}
-	if mask == 0 {
-		return 0, fmt.Errorf("cron field %q matches no values", raw)
+	if !res.Ok {
+		return 0, fmt.Errorf("%s in %q", res.ErrMsg, raw)
 	}
-	return mask, nil
+	return res.Mask, nil
 }
 
 func parseCronExpr(expr string) (cronSchedule, error) {
@@ -229,34 +145,21 @@ func parseCronExpr(expr string) (cronSchedule, error) {
 	if len(fields) != 5 {
 		return cronSchedule{}, fmt.Errorf("expected 5 cron fields (min hour dom month dow), got %d", len(fields))
 	}
-	minMask, err := parseCronField(fields[0], 0, 59, false)
-	if err != nil {
-		return cronSchedule{}, fmt.Errorf("minute field: %w", err)
+	for _, f := range fields {
+		if len(f) > 256 {
+			return cronSchedule{}, fmt.Errorf("cron field exceeds 256 bytes")
+		}
 	}
-	hourMask, err := parseCronField(fields[1], 0, 23, false)
+	res, err := TryF5ParseCronExpr(decFariUtf8(fields[0], 256), decFariUtf8(fields[1], 256), decFariUtf8(fields[2], 256), decFariUtf8(fields[3], 256), decFariUtf8(fields[4], 256))
 	if err != nil {
-		return cronSchedule{}, fmt.Errorf("hour field: %w", err)
+		return cronSchedule{}, err
 	}
-	domMask, err := parseCronField(fields[2], 1, 31, false)
-	if err != nil {
-		return cronSchedule{}, fmt.Errorf("day-of-month field: %w", err)
-	}
-	monthMask, err := parseCronField(fields[3], 1, 12, false)
-	if err != nil {
-		return cronSchedule{}, fmt.Errorf("month field: %w", err)
-	}
-	dowMask, err := parseCronField(fields[4], 0, 7, true)
-	if err != nil {
-		return cronSchedule{}, fmt.Errorf("day-of-week field: %w", err)
+	if !res.Ok {
+		return cronSchedule{}, errors.New(res.ErrMsg)
 	}
 	return cronSchedule{
-		minMask:   minMask,
-		hourMask:  hourMask,
-		domMask:   domMask,
-		monthMask: monthMask,
-		dowMask:   dowMask,
-		domWild:   fields[2] == "*",
-		dowWild:   fields[4] == "*",
+		minMask: res.MinMask, hourMask: res.HourMask, domMask: res.DomMask, monthMask: res.MonthMask,
+		dowMask: res.DowMask, domWild: res.DomWild, dowWild: res.DowWild,
 	}, nil
 }
 

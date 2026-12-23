@@ -1,0 +1,1474 @@
+fari 5
+export application swarm_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5PlanTaskIn
+    is_meta: Bool
+    read_only: Bool
+    heavy_compute: Bool
+    tier_low: Utf8<0, 32>
+    owned_paths_count: Int64
+    meta_text_low: Utf8<0, 512>
+    is_existing: Bool
+    existing_owned_paths: Int64
+end
+
+export record F5PlanLayersOut
+    has_cycle: Bool
+    node_layers: Seq<Int64, 0, 256>
+    layer_widths: Seq<Int64, 0, 256>
+    layer_non_terminal: Seq<Bool, 0, 256>
+    max_layer_width: Int64
+    parallel_deficit: Int64
+end
+
+export record F5PlanNodeEvalOut
+    is_bottleneck: Bool
+    downstream_count: Int64
+    is_articulation: Bool
+    is_heavy: Bool
+end
+
+export record F5DynModelPolicy
+    mode: Utf8<0, 32>
+    experiment_id: Utf8<0, 256>
+    min_conf_thinking: Float64<reject, reject, half_even>
+    min_conf_model: Float64<reject, reject, half_even>
+    min_conf_escalate: Float64<reject, reject, half_even>
+    min_model_calls_before_taper: Int64
+    min_steps_before_taper: Int64
+    check_interval_calls: Int64
+    check_interval_steps: Int64
+    switch_cooldown_sec: Int64
+    max_switches_per_gen: Int64
+    sync_decision_timeout_ms: Int64
+    treatment_pct: Int64
+    safe_step_gate: Bool
+    start_routing_enabled: Bool
+    graph_propagation_enabled: Bool
+    allow_lite_tail: Bool
+    parent_mid_task_comlink_enabled: Bool
+    cache_break_even_gate: Bool
+    single_jump_on_cache_bust: Bool
+    cross_tier_escalation: Bool
+    escalation_all_roles: Bool
+end
+
+export record F5DissentModeOut
+    mode: Int64
+    shadow_flag: Bool
+end
+
+export record F5DissentActionOut
+    norm_action: Utf8<0, 64>
+    decision: Int64
+end
+
+export record F5PoolArmWeight
+    pool: Utf8<0, 128>
+    weight: Float64<reject, reject, half_even>
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn min_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a <= b then a else b end
+end
+
+pure fn max_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a >= b then a else b end
+end
+
+pure fn clamp_i64(v: Int64, lo: Int64, hi: Int64) -> Int64
+    if v < lo then
+        return lo
+    end
+    if v > hi then
+        return hi
+    end
+    v
+end
+
+pure fn str_lt(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na <= nb then na else nb end
+    repeat max_iters 129 with idx: UInt64 = 0u64
+        if idx >= lim then
+            break na < nb
+        end
+        let ba: UInt8 = a.byte_at(idx).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(idx).unwrap_or(0u8)
+        if ba != bb then
+            break ba < bb
+        end
+        continue(idx + 1u64)
+    end
+end
+
+
+
+pure fn normalize_taper_mode_str(raw: Utf8<0, 32>) -> Utf8<0, 32>
+    let t: Utf8<0, 32> = raw.trim()
+    if t.eq("off") || t.eq("shadow") || t.eq("active") then
+        return t
+    end
+    if t.eq("ab") || t.eq("shadow_only") then
+        return "shadow"
+    end
+    "active"
+end
+
+export pure fn app_norm_conf_thresh(v: Float64<reject, reject, half_even>, def_v: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if v <= 0.0 then
+        return def_v
+    end
+    min_f64(1.0, v)
+end
+
+pure fn norm_conf_thresh(v: Float64<reject, reject, half_even>, def_v: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    app_norm_conf_thresh(v, def_v)
+end
+
+pure fn norm_pos_i64(v: Int64, def_v: Int64) -> Int64
+    if v <= 0i64 then def_v else v end
+end
+
+export pure fn app_normalize_dynamic_model_policy(p: F5DynModelPolicy, norm_mode: Utf8<0, 32>) -> F5DynModelPolicy
+    let m: Utf8<0, 32> = if !norm_mode.eq("") then norm_mode else normalize_taper_mode_str(p.mode) end
+    F5DynModelPolicy {
+        ..p,
+        mode: m,
+        experiment_id: p.experiment_id.trim(),
+        min_conf_thinking: norm_conf_thresh(p.min_conf_thinking, 0.68),
+        min_conf_model: norm_conf_thresh(p.min_conf_model, 0.75),
+        min_conf_escalate: norm_conf_thresh(p.min_conf_escalate, 0.75),
+        min_model_calls_before_taper: norm_pos_i64(p.min_model_calls_before_taper, 2i64),
+        min_steps_before_taper: norm_pos_i64(p.min_steps_before_taper, 6i64),
+        check_interval_calls: norm_pos_i64(p.check_interval_calls, 2i64),
+        check_interval_steps: norm_pos_i64(p.check_interval_steps, 6i64),
+        switch_cooldown_sec: norm_pos_i64(p.switch_cooldown_sec, 30i64),
+        max_switches_per_gen: norm_pos_i64(p.max_switches_per_gen, 2i64),
+        sync_decision_timeout_ms: norm_pos_i64(p.sync_decision_timeout_ms, 2500i64),
+        treatment_pct: clamp_i64(p.treatment_pct, 0i64, 100i64)
+    }
+end
+
+export pure fn app_assign_arm_from_bucket(bucket: Int64, treatment_pct: Int64) -> (Utf8<0, 32>, Int64)
+    let pct: Int64 = clamp_i64(treatment_pct, 0i64, 100i64)
+    if bucket < pct then
+        ("treatment", bucket)
+    else
+        ("control", bucket)
+    end
+end
+
+export pure fn app_is_short_placeholder_code(s: Utf8<0, 64>) -> Bool
+    let n: UInt64 = s.byte_len()
+    if n < 2u64 then
+        return false
+    end
+    let b0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+    if b0 != 77u8 && b0 != 109u8 then
+        return false
+    end
+    repeat max_iters 65 with i: UInt64 = 1u64
+        if i >= n then
+            break true
+        end
+        let c: UInt8 = s.byte_at(i).unwrap_or(0u8)
+        if c < 48u8 || c > 57u8 then
+            break false
+        end
+        continue(i + 1u64)
+    end
+end
+
+export pure fn app_classify_model_exp_category(has_thinking_cp: Bool, in_next_tier: Bool, is_lite: Bool, read_only: Bool, allow_lite_tail: Bool) -> Utf8<0, 32>
+    if has_thinking_cp then
+        return "thinking_effort"
+    end
+    if in_next_tier then
+        return "model_tier"
+    end
+    if is_lite && (read_only || allow_lite_tail) then
+        return "model_tier"
+    end
+    ""
+end
+
+export pure fn app_lite_thinking_score(label_low: Utf8<0, 128>) -> Int64
+    let s: Utf8<0, 128> = label_low.trim()
+    if s.contains("highest") then
+        return 6i64
+    end
+    if s.contains("max") then
+        return 5i64
+    end
+    if s.contains("xhigh") then
+        return 4i64
+    end
+    if s.contains("high") then
+        return 3i64
+    end
+    if s.contains("medium") || s.contains("med") then
+        return 1i64
+    end
+    if s.contains("low") then
+        return 0i64
+    end
+    2i64
+end
+
+
+
+pure fn has_traffic_prefix_one(id_low: Utf8<0, 256>, prefix: Utf8<0, 64>) -> Bool
+    if !id_low.starts_with(prefix) then
+        return false
+    end
+    let pn: UInt64 = prefix.byte_len()
+    let n: UInt64 = id_low.byte_len()
+    if n == pn then
+        return true
+    end
+    let sep: UInt8 = id_low.byte_at(pn).unwrap_or(0u8)
+    sep == 45u8 || sep == 58u8 || sep == 95u8
+end
+
+pure fn is_replay_id(run_id_low: Utf8<0, 256>, dec_id_low: Utf8<0, 256>, swarm_id_low: Utf8<0, 256>) -> Bool
+    let r_hit: Bool = has_traffic_prefix_one(run_id_low, "replay")
+    let d_hit: Bool = has_traffic_prefix_one(dec_id_low, "replay") || has_traffic_prefix_one(dec_id_low, "jev-replay")
+    let s_hit: Bool = has_traffic_prefix_one(swarm_id_low, "replay") || has_traffic_prefix_one(swarm_id_low, "swm-replay") || has_traffic_prefix_one(swarm_id_low, "sw-replay")
+    r_hit || d_hit || s_hit
+end
+
+pure fn is_stress_id(run_id_low: Utf8<0, 256>, dec_id_low: Utf8<0, 256>, swarm_id_low: Utf8<0, 256>) -> Bool
+    let r1: Bool = has_traffic_prefix_one(run_id_low, "stress") || has_traffic_prefix_one(run_id_low, "soak") || has_traffic_prefix_one(run_id_low, "synthetic")
+    let r2: Bool = has_traffic_prefix_one(run_id_low, "saturation") || has_traffic_prefix_one(run_id_low, "conv-stress") || has_traffic_prefix_one(run_id_low, "conv-soak")
+    let d1: Bool = has_traffic_prefix_one(dec_id_low, "stress") || has_traffic_prefix_one(dec_id_low, "jev-stress") || has_traffic_prefix_one(dec_id_low, "soak")
+    let d2: Bool = has_traffic_prefix_one(dec_id_low, "jev-soak") || has_traffic_prefix_one(dec_id_low, "synthetic") || has_traffic_prefix_one(dec_id_low, "jev-synthetic")
+    let s1: Bool = has_traffic_prefix_one(swarm_id_low, "stress") || has_traffic_prefix_one(swarm_id_low, "soak") || has_traffic_prefix_one(swarm_id_low, "synthetic") || has_traffic_prefix_one(swarm_id_low, "saturation") || has_traffic_prefix_one(swarm_id_low, "wave2-soak")
+    let s2: Bool = has_traffic_prefix_one(swarm_id_low, "swm-stress") || has_traffic_prefix_one(swarm_id_low, "swm-soak") || has_traffic_prefix_one(swarm_id_low, "swm-synthetic") || has_traffic_prefix_one(swarm_id_low, "swm-saturation") || has_traffic_prefix_one(swarm_id_low, "swm-wave2-soak")
+    let s3: Bool = has_traffic_prefix_one(swarm_id_low, "sw-stress") || has_traffic_prefix_one(swarm_id_low, "sw-soak") || has_traffic_prefix_one(swarm_id_low, "sw-synthetic") || has_traffic_prefix_one(swarm_id_low, "sw-saturation")
+    r1 || r2 || d1 || d2 || s1 || s2 || s3
+end
+
+pure fn norm_traffic_source_tok(raw: Utf8<0, 64>) -> Utf8<0, 32>
+    let t: Utf8<0, 64> = raw.trim()
+    if t.eq("live") || t.eq("prod") || t.eq("production") then
+        return "live"
+    end
+    if t.eq("replay") then
+        return "replay"
+    end
+    if t.eq("stress") || t.eq("soak") || t.eq("benchmark") || t.eq("bench") || t.eq("saturation") || t.eq("synthetic") then
+        return "stress"
+    end
+    ""
+end
+
+pure fn parse_bracket_tag(tag: Utf8<0, 64>) -> Utf8<0, 32>
+    if tag.eq("stress") || tag.eq("soak") || tag.eq("synthetic") then
+        return "stress"
+    end
+    if tag.eq("replay") then
+        return "replay"
+    end
+    let prefixes: Seq<Utf8<0, 32>, 0, 16> = [
+        "traffic:", "traffic=",
+        "traffic_source:", "traffic_source=",
+        "decisions:", "decisions=",
+        "decision_source:", "decision_source=",
+        "decisions_source:", "decisions_source="
+    ]
+    let tn: UInt64 = tag.byte_len()
+    fold prefixes init "" max_steps 16 |res, pref|
+        if !res.eq("") then
+            fold_break(res)
+        end
+        if tag.starts_with(pref) then
+            let rest_r: Result<Utf8<0, 64>, Unit> = tag.byte_slice(pref.byte_len(), tn)
+            let rest: Utf8<0, 64> = match rest_r
+                Ok(s) -> s
+                Err(_) -> ""
+            end
+            fold_break(norm_traffic_source_tok(rest))
+        else
+            fold_continue("")
+        end
+    end
+end
+
+pure fn scan_bracket_marker(low: Utf8<0, 1024>) -> Utf8<0, 32>
+    let n: UInt64 = low.byte_len()
+    repeat max_iters 1025 with i: UInt64 = 0u64
+        if i >= n then
+            break ""
+        end
+        let b: UInt8 = low.byte_at(i).unwrap_or(0u8)
+        if b != 91u8 then
+            continue(i + 1u64)
+        end
+        let hit: Utf8<0, 32> = if i + 1u64 < n then
+            let inner: Utf8<0, 64> = repeat max_iters 65 with k: UInt64 = 0u64, acc: Utf8<0, 64> = ""
+                let p: UInt64 = i + 1u64 + k
+                if p >= n || k >= 64u64 then
+                    break ""
+                end
+                let ch: UInt8 = low.byte_at(p).unwrap_or(0u8)
+                if ch == 93u8 then
+                    break acc.trim()
+                end
+                let sl_res: Result<Utf8<0, 1>, Unit> = low.byte_slice(p, p + 1u64)
+                let ch_str: Utf8<0, 1> = match sl_res
+                    Ok(s1) -> s1
+                    Err(_) -> ""
+                end
+                let cat_res: Result<Utf8<0, 64>, Unit> = acc.concat(ch_str)
+                let next_acc: Utf8<0, 64> = match cat_res
+                    Ok(s2) -> s2
+                    Err(_) -> acc
+                end
+                continue(k + 1u64, next_acc)
+            end
+            parse_bracket_tag(inner)
+        else
+            ""
+        end
+        if !hit.eq("") then
+            break hit
+        end
+        continue(i + 1u64)
+    end
+end
+
+pure fn is_alnum_or_us(c: UInt8) -> Bool
+    (c >= 97u8 && c <= 122u8) || (c >= 48u8 && c <= 57u8) || c == 95u8
+end
+
+pure fn is_marker_val_char(c: UInt8) -> Bool
+    is_alnum_or_us(c) || c == 45u8
+end
+
+pure fn match_kv_at(low: Utf8<0, 1024>, pos: UInt64, key: Utf8<0, 32>) -> Utf8<0, 32>
+    let kn: UInt64 = key.byte_len()
+    let n: UInt64 = low.byte_len()
+    if pos + kn > n then
+        return ""
+    end
+    if pos > 0u64 && is_alnum_or_us(low.byte_at(pos - 1u64).unwrap_or(0u8)) then
+        return ""
+    end
+    let eq_ok: Bool = repeat max_iters 33 with j: UInt64 = 0u64
+        if j >= kn then
+            break true
+        end
+        if low.byte_at(pos + j).unwrap_or(0u8) != key.byte_at(j).unwrap_or(0u8) then
+            break false
+        end
+        continue(j + 1u64)
+    end
+    if !eq_ok then
+        return ""
+    end
+    let val_start: UInt64 = pos + kn
+    let val: Utf8<0, 64> = repeat max_iters 32 with k: UInt64 = 0u64, acc: Utf8<0, 64> = ""
+        let p: UInt64 = val_start + k
+        if p >= n || k >= 30u64 then
+            break acc
+        end
+        let c: UInt8 = low.byte_at(p).unwrap_or(0u8)
+        if !is_marker_val_char(c) then
+            break acc
+        end
+        let sl_res: Result<Utf8<0, 1>, Unit> = low.byte_slice(p, p + 1u64)
+        let ch_str: Utf8<0, 1> = match sl_res
+            Ok(s1) -> s1
+            Err(_) -> ""
+        end
+        let cat_res: Result<Utf8<0, 64>, Unit> = acc.concat(ch_str)
+        let next_acc: Utf8<0, 64> = match cat_res
+            Ok(s2) -> s2
+            Err(_) -> acc
+        end
+        continue(k + 1u64, next_acc)
+    end
+    norm_traffic_source_tok(val)
+end
+
+pure fn scan_kv_marker(low: Utf8<0, 1024>) -> Utf8<0, 32>
+    let n: UInt64 = low.byte_len()
+    repeat max_iters 1025 with i: UInt64 = 0u64
+        if i >= n then
+            break ""
+        end
+        let h1: Utf8<0, 32> = match_kv_at(low, i, "traffic_source=")
+        if !h1.eq("") then
+            break h1
+        end
+        let h2: Utf8<0, 32> = match_kv_at(low, i, "decision_source=")
+        if !h2.eq("") then
+            break h2
+        end
+    let h3: Utf8<0, 32> = match_kv_at(low, i, "decisions_source=")
+        if !h3.eq("") then
+            break h3
+        end
+        continue(i + 1u64)
+    end
+end
+
+export pure fn app_is_excluded_metric_id(id_low: Utf8<0, 256>) -> Bool
+    let e1: Bool = has_traffic_prefix_one(id_low, "exercise") || has_traffic_prefix_one(id_low, "swm-exercise") || has_traffic_prefix_one(id_low, "sw-exercise")
+    let e2: Bool = has_traffic_prefix_one(id_low, "benchmark") || has_traffic_prefix_one(id_low, "bench") || has_traffic_prefix_one(id_low, "swm-benchmark") || has_traffic_prefix_one(id_low, "swm-bench") || has_traffic_prefix_one(id_low, "sw-benchmark") || has_traffic_prefix_one(id_low, "sw-bench")
+    let e3: Bool = has_traffic_prefix_one(id_low, "held-out") || has_traffic_prefix_one(id_low, "held_out") || has_traffic_prefix_one(id_low, "holdout") || has_traffic_prefix_one(id_low, "swm-held-out") || has_traffic_prefix_one(id_low, "swm-held_out") || has_traffic_prefix_one(id_low, "swm-holdout") || has_traffic_prefix_one(id_low, "sw-held-out") || has_traffic_prefix_one(id_low, "sw-held_out") || has_traffic_prefix_one(id_low, "sw-holdout")
+    let e4: Bool = has_traffic_prefix_one(id_low, "unclassified") || has_traffic_prefix_one(id_low, "swm-unclassified") || has_traffic_prefix_one(id_low, "sw-unclassified") || has_traffic_prefix_one(id_low, "replica") || has_traffic_prefix_one(id_low, "swm-replica") || has_traffic_prefix_one(id_low, "sw-replica")
+    e1 || e2 || e3 || e4
+end
+
+pure fn is_live_metric_marker_val(raw_trim: Utf8<0, 64>) -> Bool
+    raw_trim.eq("live") || raw_trim.eq("prod") || raw_trim.eq("production")
+end
+
+pure fn check_excluded_prefix_after(tag: Utf8<0, 64>, prefix: Utf8<0, 32>) -> Bool
+    if !tag.starts_with(prefix) then
+        return false
+    end
+    let pn: UInt64 = prefix.byte_len()
+    let tn: UInt64 = tag.byte_len()
+    if tn <= pn then
+        return false
+    end
+    let sl: Result<Utf8<0, 64>, Unit> = tag.byte_slice(pn, tn)
+    let rest: Utf8<0, 64> = match sl
+        Ok(s) -> s.trim()
+        Err(_) -> ""
+    end
+    !rest.eq("") && !is_live_metric_marker_val(rest)
+end
+
+pure fn is_excluded_bracket_tag(tag: Utf8<0, 64>) -> Bool
+    let direct: Bool = tag.eq("exercise") || tag.eq("benchmark") || tag.eq("bench") || tag.eq("benchmark-soak") || tag.eq("held-out") || tag.eq("held_out") || tag.eq("holdout") || tag.eq("unclassified") || tag.eq("replica")
+    if direct then
+        return true
+    end
+    let p1: Bool = check_excluded_prefix_after(tag, "scope:") || check_excluded_prefix_after(tag, "scope=") || check_excluded_prefix_after(tag, "usage_scope:") || check_excluded_prefix_after(tag, "usage_scope=")
+    let p2: Bool = check_excluded_prefix_after(tag, "metric_scope:") || check_excluded_prefix_after(tag, "metric_scope=") || check_excluded_prefix_after(tag, "traffic:") || check_excluded_prefix_after(tag, "traffic=")
+    let p3: Bool = check_excluded_prefix_after(tag, "traffic_source:") || check_excluded_prefix_after(tag, "traffic_source=") || check_excluded_prefix_after(tag, "decisions:") || check_excluded_prefix_after(tag, "decisions=")
+    let p4: Bool = check_excluded_prefix_after(tag, "decision_source:") || check_excluded_prefix_after(tag, "decision_source=") || check_excluded_prefix_after(tag, "decisions_source:") || check_excluded_prefix_after(tag, "decisions_source=")
+    p1 || p2 || p3 || p4
+end
+
+pure fn match_excluded_kv_at(low: Utf8<0, 1024>, pos: UInt64, key: Utf8<0, 32>) -> Bool
+    let kn: UInt64 = key.byte_len()
+    let n: UInt64 = low.byte_len()
+    if pos + kn > n then
+        return false
+    end
+    if pos > 0u64 && is_alnum_or_us(low.byte_at(pos - 1u64).unwrap_or(0u8)) then
+        return false
+    end
+    let eq_ok: Bool = repeat max_iters 33 with j: UInt64 = 0u64
+        if j >= kn then
+            break true
+        end
+        if low.byte_at(pos + j).unwrap_or(0u8) != key.byte_at(j).unwrap_or(0u8) then
+            break false
+        end
+        continue(j + 1u64)
+    end
+    if !eq_ok then
+        return false
+    end
+    let val_start: UInt64 = pos + kn
+    let val: Utf8<0, 64> = repeat max_iters 64 with k: UInt64 = 0u64, acc: Utf8<0, 64> = ""
+        let p: UInt64 = val_start + k
+        if p >= n || k >= 63u64 then
+            break acc
+        end
+        let c: UInt8 = low.byte_at(p).unwrap_or(0u8)
+        if !is_marker_val_char(c) then
+            break acc
+        end
+        let sl_res: Result<Utf8<0, 1>, Unit> = low.byte_slice(p, p + 1u64)
+        let ch_str: Utf8<0, 1> = match sl_res
+            Ok(s1) -> s1
+            Err(_) -> ""
+        end
+        let cat_res: Result<Utf8<0, 64>, Unit> = acc.concat(ch_str)
+        let next_acc: Utf8<0, 64> = match cat_res
+            Ok(s2) -> s2
+            Err(_) -> acc
+        end
+        continue(k + 1u64, next_acc)
+    end
+    !val.eq("") && !is_live_metric_marker_val(val)
+end
+
+export pure fn app_has_excluded_metric_marker(low: Utf8<0, 1024>) -> Bool
+    if low.trim().eq("") then
+        return false
+    end
+    let n: UInt64 = low.byte_len()
+    let br_hit: Bool = repeat max_iters 1025 with i: UInt64 = 0u64
+        if i >= n then
+            break false
+        end
+        if low.byte_at(i).unwrap_or(0u8) != 91u8 then
+            continue(i + 1u64)
+        end
+        let hit: Bool = if i + 1u64 < n then
+            let inner: Utf8<0, 64> = repeat max_iters 65 with k: UInt64 = 0u64, acc: Utf8<0, 64> = ""
+                let p: UInt64 = i + 1u64 + k
+                if p >= n || k >= 64u64 then
+                    break ""
+                end
+                let ch: UInt8 = low.byte_at(p).unwrap_or(0u8)
+                if ch == 93u8 then
+                    break acc.trim()
+                end
+                let sl_res: Result<Utf8<0, 1>, Unit> = low.byte_slice(p, p + 1u64)
+                let ch_str: Utf8<0, 1> = match sl_res
+                    Ok(s1) -> s1
+                    Err(_) -> ""
+                end
+                let cat_res: Result<Utf8<0, 64>, Unit> = acc.concat(ch_str)
+                let next_acc: Utf8<0, 64> = match cat_res
+                    Ok(s2) -> s2
+                    Err(_) -> acc
+                end
+                continue(k + 1u64, next_acc)
+            end
+            !inner.eq("") && is_excluded_bracket_tag(inner)
+        else
+            false
+        end
+        if hit then
+            break true
+        end
+        continue(i + 1u64)
+    end
+    if br_hit then
+        return true
+    end
+    repeat max_iters 1025 with i: UInt64 = 0u64
+        if i >= n then
+            break false
+        end
+        let k1: Bool = match_excluded_kv_at(low, i, "usage_scope=") || match_excluded_kv_at(low, i, "metric_scope=")
+        let k2: Bool = match_excluded_kv_at(low, i, "traffic_source=") || match_excluded_kv_at(low, i, "decision_source=") || match_excluded_kv_at(low, i, "decisions_source=")
+        if k1 || k2 then
+            break true
+        end
+        continue(i + 1u64)
+    end
+end
+
+export pure fn app_parse_explicit_traffic_marker(low: Utf8<0, 1024>) -> Utf8<0, 32>
+    if low.trim().eq("") then
+        return ""
+    end
+    let b: Utf8<0, 32> = scan_bracket_marker(low)
+    if !b.eq("") then
+        return b
+    end
+    scan_kv_marker(low)
+end
+
+export pure fn app_classify_decision_traffic_source(
+    explicit_norm: Utf8<0, 32>,
+    run_id_low: Utf8<0, 256>,
+    dec_id_low: Utf8<0, 256>,
+    swarm_id_low: Utf8<0, 256>,
+    title_low: Utf8<0, 1024>,
+    goal_low: Utf8<0, 1024>
+) -> Utf8<0, 32>
+    if !explicit_norm.eq("") then
+        return explicit_norm
+    end
+    if is_replay_id(run_id_low, dec_id_low, swarm_id_low) then
+        return "replay"
+    end
+    let m1: Utf8<0, 32> = app_parse_explicit_traffic_marker(title_low)
+    if !m1.eq("") then
+        return m1
+    end
+    let m2: Utf8<0, 32> = app_parse_explicit_traffic_marker(goal_low)
+    if !m2.eq("") then
+        return m2
+    end
+    if is_stress_id(run_id_low, dec_id_low, swarm_id_low) then
+        return "stress"
+    end
+    "live"
+end
+
+export pure fn app_resolve_dissent_triage_mode(
+    has_backend: Bool,
+    runner_non_nil: Bool,
+    runner_hook_active: Bool,
+    trial_cfg_shadow: Bool,
+    hooks_env_set: Bool,
+    hooks_dissent_active: Bool,
+    cfg_configured: Bool,
+    cfg_force_active: Bool,
+    cfg_shadow_only: Bool,
+    trial_env_set: Bool,
+    trial_env_shadow_only: Bool
+) -> F5DissentModeOut
+    if !has_backend then
+        return F5DissentModeOut { mode: 0i64, shadow_flag: false }
+    end
+    if runner_non_nil && !runner_hook_active then
+        return F5DissentModeOut { mode: 1i64, shadow_flag: trial_cfg_shadow }
+    end
+    if hooks_env_set && !hooks_dissent_active then
+        return F5DissentModeOut { mode: 1i64, shadow_flag: false }
+    end
+    if cfg_configured then
+        if cfg_force_active then
+            return F5DissentModeOut { mode: 2i64, shadow_flag: false }
+        end
+        if cfg_shadow_only then
+            if hooks_env_set && hooks_dissent_active then
+                return F5DissentModeOut { mode: 2i64, shadow_flag: false }
+            end
+            return F5DissentModeOut { mode: 1i64, shadow_flag: true }
+        end
+    end
+    if hooks_env_set && hooks_dissent_active then
+        return F5DissentModeOut { mode: 2i64, shadow_flag: false }
+    end
+    if trial_env_set then
+        if !trial_env_shadow_only then
+            return F5DissentModeOut { mode: 2i64, shadow_flag: false }
+        end
+        return F5DissentModeOut { mode: 1i64, shadow_flag: true }
+    end
+    if runner_non_nil then
+        return F5DissentModeOut { mode: 2i64, shadow_flag: false }
+    end
+    F5DissentModeOut { mode: 1i64, shadow_flag: true }
+end
+
+export pure fn app_classify_dissent_advisory_action(
+    action_low: Utf8<0, 64>,
+    conf: Float64<reject, reject, half_even>,
+    min_conf: Float64<reject, reject, half_even>,
+    allow_routine_rework: Bool,
+    allow_non_reject: Bool
+) -> F5DissentActionOut
+    let norm: Utf8<0, 64> = action_low.trim()
+    if norm.eq("") then
+        return F5DissentActionOut { norm_action: "", decision: 2i64 }
+    end
+    if conf < min_conf then
+        return F5DissentActionOut { norm_action: norm, decision: 3i64 }
+    end
+    if norm.eq("reject_or_abort") then
+        return F5DissentActionOut { norm_action: norm, decision: 0i64 }
+    end
+    if norm.eq("rework") then
+        return F5DissentActionOut { norm_action: norm, decision: if allow_routine_rework then 0i64 else 1i64 end }
+    end
+    if norm.eq("escalate_witness") then
+        return F5DissentActionOut { norm_action: norm, decision: if allow_non_reject then 0i64 else 2i64 end }
+    end
+    F5DissentActionOut { norm_action: norm, decision: 2i64 }
+end
+
+export pure fn app_annotate_outcome_notes(notes: Utf8<0, 1024>, notes_low: Utf8<0, 1024>, traffic_src: Utf8<0, 32>) -> Utf8<0, 2048>
+    let non_live: Bool = traffic_src.eq("replay") || traffic_src.eq("stress")
+    let add_src: Bool = non_live && !notes_low.contains("source=".concat(traffic_src))
+    let add_ts: Bool = !notes_low.contains("traffic_source=")
+    if !add_src && !add_ts then
+        return notes
+    end
+    let p1: Utf8<0, 256> = if add_src then "source=".concat(traffic_src) else "" end
+    let p2: Utf8<0, 256> = if add_ts then "traffic_source=".concat(traffic_src) else "" end
+    if add_src && add_ts then
+        let suffix: Utf8<0, 513> = p1.concat(" ").concat(p2)
+        if notes.trim().eq("") then
+            return suffix
+        end
+        return notes.concat(" ").concat(suffix)
+    end
+    let one: Utf8<0, 256> = if add_src then p1 else p2 end
+    if notes.trim().eq("") then
+        return one
+    end
+    notes.concat(" ").concat(one)
+end
+
+
+
+export pure fn app_congestion_penalty(
+    degraded_share: Float64<reject, reject, half_even>,
+    has_err: Bool,
+    err_pct: Float64<reject, reject, half_even>,
+    is_3p: Bool,
+    has_turn_mean: Bool,
+    turn_mean_s: Float64<reject, reject, half_even>
+) -> Float64<reject, reject, half_even>
+    let base: Float64<reject, reject, half_even> = degraded_share * 1.5
+    let err_pen: Float64<reject, reject, half_even> = if has_err && err_pct > 0.0 then min_f64(err_pct / 100.0, 1.0) else 0.0 end
+    let turn_pen: Float64<reject, reject, half_even> = if is_3p && has_turn_mean && turn_mean_s > 0.0 then min_f64(turn_mean_s / 100.0, 0.25) else 0.0 end
+    base + err_pen + turn_pen
+end
+
+export pure fn app_congestion_arm_overlap(a: Seq<F5PoolArmWeight, 0, 64>, b: Seq<F5PoolArmWeight, 0, 64>) -> Float64<reject, reject, half_even>
+    let sum: Float64<reject, reject, half_even> = fold a init 0.0 max_steps 64 |acc, wa|
+        if wa.weight <= 0.0 then
+            fold_continue(acc)
+        else
+            let wb: Float64<reject, reject, half_even> = fold b init 0.0 max_steps 64 |best, xb|
+                if xb.pool.eq(wa.pool) && xb.weight > 0.0 then fold_break(xb.weight) else fold_continue(best) end
+            end
+            let add: Float64<reject, reject, half_even> = if wb > 0.0 then min_f64(wa.weight, wb) else 0.0 end
+            fold_continue(acc + add)
+        end
+    end
+    min_f64(sum, 1.0)
+end
+
+
+
+record LintKahnState
+    visited: Int64
+    queue: Seq<Int64, 0, 256>
+    qhead: Int64
+    in_deg: Seq<Int64, 0, 256>
+    layer: Seq<Int64, 0, 256>
+end
+
+pure fn append_i64_256(xs: Seq<Int64, 0, 256>, v: Int64) -> Seq<Int64, 0, 256>
+    let r: Result<Seq<Int64, 0, 256>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn set_i64_256(xs: Seq<Int64, 0, 256>, idx: Int64, v: Int64) -> Seq<Int64, 0, 256>
+    let n: Int64 = xs.len() as Int64
+    let empty: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with k: Int64 = 0i64, out: Seq<Int64, 0, 256> = empty
+        if k >= n then
+            break out
+        end
+        let it: Int64 = if k == idx then v else xs.get(k as UInt64).unwrap_or(0i64) end
+        continue(k + 1i64, append_i64_256(out, it))
+    end
+end
+
+pure fn init_i64_256(n: Int64, v: Int64) -> Seq<Int64, 0, 256>
+    let empty: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with k: Int64 = 0i64, out: Seq<Int64, 0, 256> = empty
+        if k >= n then
+            break out
+        end
+        continue(k + 1i64, append_i64_256(out, v))
+    end
+end
+
+pure fn append_bool_256(xs: Seq<Bool, 0, 256>, v: Bool) -> Seq<Bool, 0, 256>
+    let r: Result<Seq<Bool, 0, 256>, Unit> = xs.append(v)
+    match r
+        Ok(nx) -> nx
+        Err(_) -> xs
+    end
+end
+
+pure fn set_bool_256(xs: Seq<Bool, 0, 256>, idx: Int64, v: Bool) -> Seq<Bool, 0, 256>
+    let n: Int64 = xs.len() as Int64
+    let empty: Seq<Bool, 0, 256> = []
+    repeat max_iters 257 with k: Int64 = 0i64, out: Seq<Bool, 0, 256> = empty
+        if k >= n then
+            break out
+        end
+        let it: Bool = if k == idx then v else xs.get(k as UInt64).unwrap_or(false) end
+        continue(k + 1i64, append_bool_256(out, it))
+    end
+end
+
+pure fn init_bool_256(n: Int64, v: Bool) -> Seq<Bool, 0, 256>
+    let empty: Seq<Bool, 0, 256> = []
+    repeat max_iters 257 with k: Int64 = 0i64, out: Seq<Bool, 0, 256> = empty
+        if k >= n then
+            break out
+        end
+        continue(k + 1i64, append_bool_256(out, v))
+    end
+end
+
+pure fn swarm_csr_range(starts: Seq<Int64, 0, 257>, u: Int64, elen: Int64) -> (Int64, Int64)
+    let rs: Int64 = starts.get(u as UInt64).unwrap_or(0i64)
+    let re: Int64 = starts.get((u + 1i64) as UInt64).unwrap_or(rs)
+    let s: Int64 = if rs < 0i64 then 0i64 else if rs > elen then elen else rs end end
+    let e: Int64 = if re < s then s else if re > elen then elen else re end end
+    (s, e)
+end
+
+export pure fn app_is_heavy_plan_task(t: F5PlanTaskIn) -> Bool
+    if t.is_meta then
+        if t.read_only then
+            return false
+        end
+        let tlow: Utf8<0, 32> = t.tier_low.trim()
+        if t.heavy_compute || tlow.eq("complex") || tlow.eq("critical") || t.owned_paths_count >= 2i64 then
+            return true
+        end
+        let doc_or_test: Bool = t.meta_text_low.contains("doc") || t.meta_text_low.contains("test")
+        let schema_h: Bool = t.meta_text_low.contains("schema") && doc_or_test
+        let iface_h: Bool = t.meta_text_low.contains("interface") && doc_or_test
+        let contract_h: Bool = t.meta_text_low.contains("contract") && t.meta_text_low.contains("test")
+        return schema_h || iface_h || contract_h
+    end
+    if t.is_existing then
+        return t.existing_owned_paths >= 2i64
+    end
+    false
+end
+
+export pure fn app_plan_lint_layers(
+    num_nodes: Int64,
+    out_start: Seq<Int64, 0, 257>,
+    out_dst: Seq<Int64, 0, 1024>,
+    in_deg: Seq<Int64, 0, 256>,
+    target_par: Int64
+) -> F5PlanLayersOut
+    let empty_i: Seq<Int64, 0, 256> = []
+    let empty_b: Seq<Bool, 0, 256> = []
+    if num_nodes <= 0i64 || num_nodes > 256i64 then
+        return F5PlanLayersOut {
+            has_cycle: false, node_layers: empty_i, layer_widths: empty_i,
+            layer_non_terminal: empty_b, max_layer_width: 0i64, parallel_deficit: 0i64
+        }
+    end
+    let elen: Int64 = out_dst.len() as Int64
+    let ready0: Seq<Int64, 0, 256> = repeat max_iters 257 with i: Int64 = 0i64, q: Seq<Int64, 0, 256> = empty_i
+        if i >= num_nodes then
+            break q
+        end
+        continue(i + 1i64, if in_deg.get(i as UInt64).unwrap_or(0i64) == 0i64 then append_i64_256(q, i) else q end)
+    end
+    let kahn: LintKahnState = repeat max_iters 257 with ks: LintKahnState = LintKahnState {
+        visited: 0i64, queue: ready0, qhead: 0i64, in_deg: in_deg, layer: init_i64_256(num_nodes, 0i64)
+    }
+        if ks.qhead >= (ks.queue.len() as Int64) then
+            break ks
+        end
+        let cur: Int64 = ks.queue.get(ks.qhead as UInt64).unwrap_or(0i64)
+        let cur_layer: Int64 = ks.layer.get(cur as UInt64).unwrap_or(0i64)
+        let rng: (Int64, Int64) = swarm_csr_range(out_start, cur, elen)
+        let base_ks: LintKahnState = LintKahnState {
+            visited: ks.visited + 1i64,
+            queue: ks.queue,
+            qhead: ks.qhead + 1i64,
+            in_deg: ks.in_deg,
+            layer: ks.layer
+        }
+        let next_ks: LintKahnState = repeat max_iters 1025 with ei: Int64 = rng.0, st: LintKahnState = base_ks
+            if ei >= rng.1 then
+                break st
+            end
+            let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+            let next_st: LintKahnState = if v < 0i64 || v >= num_nodes then
+                st
+            else
+                let prev_lv: Int64 = st.layer.get(v as UInt64).unwrap_or(0i64)
+                let next_layer: Seq<Int64, 0, 256> = if cur_layer + 1i64 > prev_lv then
+                    set_i64_256(st.layer, v, cur_layer + 1i64)
+                else
+                    st.layer
+                end
+                let nd: Int64 = st.in_deg.get(v as UInt64).unwrap_or(1i64) - 1i64
+                let nq: Seq<Int64, 0, 256> = if nd == 0i64 then append_i64_256(st.queue, v) else st.queue end
+                LintKahnState {
+                    visited: st.visited,
+                    queue: nq,
+                    qhead: st.qhead,
+                    in_deg: set_i64_256(st.in_deg, v, nd),
+                    layer: next_layer
+                }
+            end
+            continue(ei + 1i64, next_st)
+        end
+        continue(next_ks)
+    end
+    if kahn.visited < num_nodes then
+        return F5PlanLayersOut {
+            has_cycle: true, node_layers: empty_i, layer_widths: empty_i,
+            layer_non_terminal: empty_b, max_layer_width: 0i64, parallel_deficit: 0i64
+        }
+    end
+    let max_layer: Int64 = fold kahn.layer init 0i64 max_steps 256 |ml, lv|
+        fold_continue(if lv > ml then lv else ml end)
+    end
+    let num_layers: Int64 = max_layer + 1i64
+    let stats: (Seq<Int64, 0, 256>, Seq<Bool, 0, 256>) = repeat max_iters 257 with i: Int64 = 0i64, lws: Seq<Int64, 0, 256> = init_i64_256(num_layers, 0i64), lnt: Seq<Bool, 0, 256> = init_bool_256(num_layers, false)
+        if i >= num_nodes then
+            break (lws, lnt)
+        end
+        let lv: Int64 = kahn.layer.get(i as UInt64).unwrap_or(0i64)
+        let nlws: Seq<Int64, 0, 256> = set_i64_256(lws, lv, lws.get(lv as UInt64).unwrap_or(0i64) + 1i64)
+        let rng: (Int64, Int64) = swarm_csr_range(out_start, i, elen)
+        let nlnt: Seq<Bool, 0, 256> = if rng.1 > rng.0 && !lnt.get(lv as UInt64).unwrap_or(false) then
+            set_bool_256(lnt, lv, true)
+        else
+            lnt
+        end
+        continue(i + 1i64, nlws, nlnt)
+    end
+    let max_w: Int64 = fold stats.0 init 0i64 max_steps 256 |mw, w|
+        fold_continue(if w > mw then w else mw end)
+    end
+    let deficit: Int64 = if target_par > max_w then target_par - max_w else 0i64 end
+    F5PlanLayersOut {
+        has_cycle: false,
+        node_layers: kahn.layer,
+        layer_widths: stats.0,
+        layer_non_terminal: stats.1,
+        max_layer_width: max_w,
+        parallel_deficit: deficit
+    }
+end
+
+pure fn count_transitive_down_csr(num_nodes: Int64, start_u: Int64, out_start: Seq<Int64, 0, 257>, out_dst: Seq<Int64, 0, 1024>) -> Int64
+    let elen: Int64 = out_dst.len() as Int64
+    let empty_q: Seq<Int64, 0, 256> = []
+    let srng: (Int64, Int64) = swarm_csr_range(out_start, start_u, elen)
+    let pair0: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 1025 with ei: Int64 = srng.0, bq: Seq<Int64, 0, 256> = empty_q, vis: Seq<Int64, 0, 256> = init_i64_256(num_nodes, 0i64)
+        if ei >= srng.1 then
+            break (bq, vis)
+        end
+        let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+        let push_v: Bool = v >= 0i64 && v < num_nodes && vis.get(v as UInt64).unwrap_or(0i64) == 0i64
+        let nbq: Seq<Int64, 0, 256> = if push_v then append_i64_256(bq, v) else bq end
+        let nvis: Seq<Int64, 0, 256> = if push_v then set_i64_256(vis, v, 1i64) else vis end
+        continue(ei + 1i64, nbq, nvis)
+    end
+    repeat max_iters 257 with qh: Int64 = 0i64, bq: Seq<Int64, 0, 256> = pair0.0, vis: Seq<Int64, 0, 256> = pair0.1
+        if qh >= (bq.len() as Int64) then
+            break qh
+        end
+        let cur: Int64 = bq.get(qh as UInt64).unwrap_or(0i64)
+        let rng: (Int64, Int64) = swarm_csr_range(out_start, cur, elen)
+        let np: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 1025 with ei: Int64 = rng.0, q: Seq<Int64, 0, 256> = bq, vs: Seq<Int64, 0, 256> = vis
+            if ei >= rng.1 then
+                break (q, vs)
+            end
+            let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+            let push_v: Bool = v >= 0i64 && v < num_nodes && vs.get(v as UInt64).unwrap_or(0i64) == 0i64
+            let nq: Seq<Int64, 0, 256> = if push_v then append_i64_256(q, v) else q end
+            let nvs: Seq<Int64, 0, 256> = if push_v then set_i64_256(vs, v, 1i64) else vs end
+            continue(ei + 1i64, nq, nvs)
+        end
+        continue(qh + 1i64, np.0, np.1)
+    end
+end
+
+pure fn is_articulation_node_csr(num_nodes: Int64, u: Int64, undir_start: Seq<Int64, 0, 257>, undir_dst: Seq<Int64, 0, 2048>) -> Bool
+    let ulen: Int64 = undir_dst.len() as Int64
+    let urng: (Int64, Int64) = swarm_csr_range(undir_start, u, ulen)
+    if urng.1 - urng.0 < 2i64 then
+        return false
+    end
+    let first_nb: Int64 = undir_dst.get(urng.0 as UInt64).unwrap_or(-1i64)
+    if first_nb < 0i64 || first_nb >= num_nodes then
+        return false
+    end
+    let empty_q: Seq<Int64, 0, 256> = []
+    let init_vis: Seq<Int64, 0, 256> = set_i64_256(set_i64_256(init_i64_256(num_nodes, 0i64), u, 1i64), first_nb, 1i64)
+    let reachable: Seq<Int64, 0, 256> = repeat max_iters 257 with qh: Int64 = 0i64, bq: Seq<Int64, 0, 256> = append_i64_256(empty_q, first_nb), vis: Seq<Int64, 0, 256> = init_vis
+        if qh >= (bq.len() as Int64) then
+            break vis
+        end
+        let x: Int64 = bq.get(qh as UInt64).unwrap_or(0i64)
+        let xrng: (Int64, Int64) = swarm_csr_range(undir_start, x, ulen)
+        let np: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 2049 with ei: Int64 = xrng.0, q: Seq<Int64, 0, 256> = bq, vs: Seq<Int64, 0, 256> = vis
+            if ei >= xrng.1 then
+                break (q, vs)
+            end
+            let oth: Int64 = undir_dst.get(ei as UInt64).unwrap_or(-1i64)
+            let push_o: Bool = oth >= 0i64 && oth < num_nodes && vs.get(oth as UInt64).unwrap_or(0i64) == 0i64
+            let nq: Seq<Int64, 0, 256> = if push_o then append_i64_256(q, oth) else q end
+            let nvs: Seq<Int64, 0, 256> = if push_o then set_i64_256(vs, oth, 1i64) else vs end
+            continue(ei + 1i64, nq, nvs)
+        end
+        continue(qh + 1i64, np.0, np.1)
+    end
+    repeat max_iters 2049 with ei: Int64 = urng.0
+        if ei >= urng.1 then
+            break false
+        end
+        let nb: Int64 = undir_dst.get(ei as UInt64).unwrap_or(-1i64)
+        if nb >= 0i64 && nb < num_nodes && reachable.get(nb as UInt64).unwrap_or(0i64) == 0i64 then
+            break true
+        end
+        continue(ei + 1i64)
+    end
+end
+
+export pure fn app_plan_lint_eval_node(
+    num_nodes: Int64,
+    u: Int64,
+    layer_width_u: Int64,
+    direct_dep_cnt: Int64,
+    task_info: F5PlanTaskIn,
+    out_start: Seq<Int64, 0, 257>,
+    out_dst: Seq<Int64, 0, 1024>,
+    undir_start: Seq<Int64, 0, 257>,
+    undir_dst: Seq<Int64, 0, 2048>
+) -> F5PlanNodeEvalOut
+    if num_nodes <= 0i64 || num_nodes > 256i64 || u < 0i64 || u >= num_nodes || direct_dep_cnt <= 0i64 then
+        return F5PlanNodeEvalOut { is_bottleneck: false, downstream_count: 0i64, is_articulation: false, is_heavy: false }
+    end
+    let down_cnt: Int64 = count_transitive_down_csr(num_nodes, u, out_start, out_dst)
+    if down_cnt < 3i64 then
+        return F5PlanNodeEvalOut { is_bottleneck: false, downstream_count: down_cnt, is_articulation: false, is_heavy: false }
+    end
+    let heavy: Bool = app_is_heavy_plan_task(task_info)
+    let is_art: Bool = is_articulation_node_csr(num_nodes, u, undir_start, undir_dst)
+    let single_layer: Bool = layer_width_u == 1i64
+    let skip_chain: Bool = !is_art && !(direct_dep_cnt >= 2i64 && (single_layer || heavy))
+    let skip_ro: Bool = task_info.is_meta && task_info.read_only && !is_art && !single_layer
+    F5PlanNodeEvalOut {
+        is_bottleneck: !(skip_chain || skip_ro),
+        downstream_count: down_cnt,
+        is_articulation: is_art,
+        is_heavy: heavy
+    }
+end
+
+export record F5CompactPolicy
+    mode: Utf8<0, 32>
+    elastic_mode: Utf8<0, 32>
+    elastic_arm: Utf8<0, 32>
+    experiment_id: Utf8<0, 128>
+    checkpoint_model: Utf8<0, 128>
+    min_conf_compact: Float64<reject, reject, half_even>
+    min_conf_rotate: Float64<reject, reject, half_even>
+    min_wtu_ctx_tokens: Int64
+    min_call_ctx_tokens: Int64
+    rotate_boundary_ctx_tokens: Int64
+    min_steps_since_checkpoint: Int64
+    check_interval_steps: Int64
+    cooldown_sec: Int64
+    max_compactions_per_gen: Int64
+    cache_cold_idle_sec: Int64
+    treatment_pct: Int64
+    sync_timeout_ms: Int64
+    safe_step_gate: Bool
+    allow_coordinator_shadow: Bool
+    allow_coordinator_actuate: Bool
+    allow_wtu_actuate: Bool
+    compact_on_model_switch: Bool
+    offload_checkpoint_model: Bool
+    adaptive: Bool
+end
+
+export record F5EvidenceArtifactIn
+    slot: Utf8<0, 64>
+    digest: Utf8<0, 128>
+end
+
+export record F5GuardPredEvalIn
+    op: Utf8<0, 64>
+    outcomes: Seq<Utf8<0, 64>, 0, 64>
+    slot: Utf8<0, 64>
+    digest: Utf8<0, 128>
+    actor_id: Utf8<0, 128>
+    dispositions: Seq<Utf8<0, 64>, 0, 64>
+    min_generation: UInt64
+    fact_found: Bool
+    outcome: Utf8<0, 64>
+    protocol_phase: Utf8<0, 32>
+    has_missing_witnesses: Bool
+    has_witness_dissent: Bool
+    reviewing_witnesses: Seq<Utf8<0, 128>, 0, 256>
+    dissenting_witnesses: Seq<Utf8<0, 128>, 0, 256>
+    participants: Seq<Utf8<0, 128>, 0, 256>
+    authority_id: Utf8<0, 128>
+    disposition: Utf8<0, 64>
+    generation: UInt64
+    artifacts: Seq<F5EvidenceArtifactIn, 0, 256>
+end
+
+export record F5PredEvalOut
+    passed: Bool
+    satisfies_evidence: Bool
+    reason: Utf8<0, 64>
+end
+
+export pure fn app_default_compact_policy(def_elastic_mode: Utf8<0, 32>) -> F5CompactPolicy
+    F5CompactPolicy {
+        mode: "active",
+        elastic_mode: def_elastic_mode,
+        elastic_arm: "",
+        experiment_id: "context-compact-v2-ab",
+        checkpoint_model: "",
+        min_conf_compact: 0.72,
+        min_conf_rotate: 0.78,
+        min_wtu_ctx_tokens: 64000i64,
+        min_call_ctx_tokens: 160000i64,
+        rotate_boundary_ctx_tokens: 48000i64,
+        min_steps_since_checkpoint: 12i64,
+        check_interval_steps: 8i64,
+        cooldown_sec: 120i64,
+        max_compactions_per_gen: 2i64,
+        cache_cold_idle_sec: 300i64,
+        treatment_pct: 100i64,
+        sync_timeout_ms: 2500i64,
+        safe_step_gate: true,
+        allow_coordinator_shadow: true,
+        allow_coordinator_actuate: false,
+        allow_wtu_actuate: false,
+        compact_on_model_switch: true,
+        offload_checkpoint_model: true,
+        adaptive: true
+    }
+end
+
+export pure fn app_normalize_compact_policy(p: F5CompactPolicy, norm_mode: Utf8<0, 32>, norm_elastic_mode: Utf8<0, 32>, elastic_arm_valid: Bool) -> F5CompactPolicy
+    let m: Utf8<0, 32> = if !norm_mode.eq("") then norm_mode else "active" end
+    let ea: Utf8<0, 32> = p.elastic_arm.trim()
+    let clean_ea: Utf8<0, 32> = if !ea.eq("") && !elastic_arm_valid then "" else ea end
+    let exp_trim: Utf8<0, 128> = p.experiment_id.trim()
+    let clean_exp: Utf8<0, 128> = if exp_trim.eq("") then "context-compact-v2-ab" else exp_trim end
+    let wtu_t: Int64 = if p.min_wtu_ctx_tokens <= 0i64 then 64000i64 else p.min_wtu_ctx_tokens end
+    let call_t: Int64 = if p.min_call_ctx_tokens <= 0i64 then 160000i64 else p.min_call_ctx_tokens end
+    let rot_t: Int64 = if p.rotate_boundary_ctx_tokens <= 0i64 then 48000i64 else p.rotate_boundary_ctx_tokens end
+    let cold_s: Int64 = if p.cache_cold_idle_sec <= 0i64 then 300i64 else p.cache_cold_idle_sec end
+    F5CompactPolicy {
+        ..p,
+        mode: m,
+        elastic_mode: norm_elastic_mode,
+        elastic_arm: clean_ea,
+        experiment_id: clean_exp,
+        checkpoint_model: p.checkpoint_model.trim(),
+        min_conf_compact: norm_conf_thresh(p.min_conf_compact, 0.72),
+        min_conf_rotate: norm_conf_thresh(p.min_conf_rotate, 0.78),
+        min_wtu_ctx_tokens: wtu_t,
+        min_call_ctx_tokens: call_t,
+        rotate_boundary_ctx_tokens: rot_t,
+        min_steps_since_checkpoint: norm_pos_i64(p.min_steps_since_checkpoint, 12i64),
+        check_interval_steps: norm_pos_i64(p.check_interval_steps, 8i64),
+        cooldown_sec: norm_pos_i64(p.cooldown_sec, 120i64),
+        max_compactions_per_gen: norm_pos_i64(p.max_compactions_per_gen, 2i64),
+        cache_cold_idle_sec: cold_s,
+        treatment_pct: clamp_i64(p.treatment_pct, 0i64, 100i64),
+        sync_timeout_ms: norm_pos_i64(p.sync_timeout_ms, 2500i64)
+    }
+end
+
+export pure fn app_compute_baseline_compact_action(
+    metering_is_call: Bool,
+    trigger_point: Utf8<0, 64>,
+    is_verifier: Bool,
+    last_call_ctx_tokens: Int64,
+    steps_since_ckpt: Int64,
+    cache_cold: Bool,
+    recently_switched: Bool,
+    pol: F5CompactPolicy
+) -> Utf8<0, 64>
+    let min_ctx: Int64 = if metering_is_call then pol.min_call_ctx_tokens else pol.min_wtu_ctx_tokens end
+    if trigger_point.eq("task_boundary") then
+        if last_call_ctx_tokens >= pol.rotate_boundary_ctx_tokens && (is_verifier || last_call_ctx_tokens >= min_ctx) then
+            return "rotate_session"
+        end
+        if last_call_ctx_tokens >= min_ctx && steps_since_ckpt >= pol.min_steps_since_checkpoint then
+            return "compact_now"
+        end
+        return "keep"
+    end
+    if last_call_ctx_tokens < min_ctx || steps_since_ckpt < pol.min_steps_since_checkpoint then
+        return "keep"
+    end
+    if trigger_point.eq("idle_boundary") || cache_cold || recently_switched then
+        return "compact_now"
+    end
+    if metering_is_call then
+        if last_call_ctx_tokens >= min_ctx * 2i64 then
+            return "defer_to_boundary"
+        end
+        return "keep"
+    end
+    if last_call_ctx_tokens >= min_ctx * 2i64 then
+        return "compact_now"
+    end
+    "defer_to_boundary"
+end
+
+export pure fn app_should_actuate_compact(
+    routing_actuates: Bool,
+    is_coordinator: Bool,
+    allow_coord_actuate: Bool,
+    is_wtu: Bool,
+    allow_wtu_actuate: Bool,
+    action: Utf8<0, 64>,
+    conf: Float64<reject, reject, half_even>,
+    min_conf: Float64<reject, reject, half_even>
+) -> Bool
+    if is_wtu && !allow_wtu_actuate then
+        return false
+    end
+    if !routing_actuates then
+        return false
+    end
+    if is_coordinator && !allow_coord_actuate then
+        return false
+    end
+    if !action.eq("compact_now") then
+        return false
+    end
+    conf >= min_conf
+end
+
+export pure fn app_is_recently_switched(has_switch: Bool, delta_ns: Int64, cold_window_sec: Int64) -> Bool
+    if !has_switch || delta_ns < 0i64 then
+        return false
+    end
+    let cw: Int64 = if cold_window_sec <= 0i64 then 300i64 else cold_window_sec end
+    delta_ns <= cw * 1000000000i64
+end
+
+pure fn seq_has_str64(xs: Seq<Utf8<0, 64>, 0, 64>, target: Utf8<0, 64>) -> Bool
+    fold xs init false max_steps 64 |acc, x|
+        if x.eq(target) then fold_break(true) else fold_continue(acc) end
+    end
+end
+
+pure fn seq_has_str128(xs: Seq<Utf8<0, 128>, 0, 256>, target: Utf8<0, 128>) -> Bool
+    fold xs init false max_steps 256 |acc, x|
+        if x.eq(target) then fold_break(true) else fold_continue(acc) end
+    end
+end
+
+export pure fn app_eval_guard_predicate(in: F5GuardPredEvalIn) -> F5PredEvalOut
+    let op: Utf8<0, 64> = in.op
+    if op.eq("attested") then
+        if !in.fact_found then
+            return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "evidence_not_attested" }
+        end
+        return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+    end
+    if op.eq("not_attested") then
+        if in.fact_found then
+            return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "evidence_already_attested" }
+        end
+        return F5PredEvalOut { passed: true, satisfies_evidence: false, reason: "" }
+    end
+    if !in.fact_found then
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "evidence_not_attested" }
+    end
+    if op.eq("outcome_in") then
+        if seq_has_str64(in.outcomes, in.outcome) then
+            return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+        end
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "outcome_mismatch" }
+    end
+    if op.eq("artifact_slot") then
+        if !seq_has_str64(in.outcomes, in.outcome) then
+            return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "outcome_mismatch" }
+        end
+        let art_ok: Bool = fold in.artifacts init false max_steps 256 |acc, a|
+            if a.slot.eq(in.slot) && (in.digest.eq("") || a.digest.eq(in.digest)) then
+                fold_break(true)
+            else
+                fold_continue(acc)
+            end
+        end
+        if art_ok then
+            return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+        end
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "artifact_slot_missing" }
+    end
+    if op.eq("no_witness_dissent") then
+        if !in.protocol_phase.eq("complete") then
+            return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "protocol_not_complete" }
+        end
+        if in.has_missing_witnesses then
+            return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "missing_witnesses" }
+        end
+        if in.has_witness_dissent then
+            return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "witness_dissent_present" }
+        end
+        return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+    end
+    if op.eq("has_witness_dissent") then
+        if in.has_witness_dissent then
+            return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+        end
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "no_witness_dissent" }
+    end
+    if op.eq("witness_reviewed") then
+        if seq_has_str128(in.reviewing_witnesses, in.actor_id) then
+            return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+        end
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "witness_did_not_review" }
+    end
+    if op.eq("witness_approved") then
+        if !seq_has_str128(in.reviewing_witnesses, in.actor_id) then
+            return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "witness_did_not_review" }
+        end
+        if seq_has_str128(in.dissenting_witnesses, in.actor_id) then
+            return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "witness_dissented" }
+        end
+        return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+    end
+    if op.eq("participant_present") then
+        if seq_has_str128(in.participants, in.actor_id) then
+            return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+        end
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "participant_not_present" }
+    end
+    if op.eq("authority_match") then
+        if in.authority_id.eq(in.actor_id) then
+            return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+        end
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "authority_mismatch" }
+    end
+    if op.eq("disposition_in") then
+        if !in.disposition.eq("") && seq_has_str64(in.dispositions, in.disposition) then
+            return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+        end
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "disposition_mismatch" }
+    end
+    if op.eq("min_generation") then
+        if in.generation >= in.min_generation then
+            return F5PredEvalOut { passed: true, satisfies_evidence: true, reason: "" }
+        end
+        return F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "generation_below_minimum" }
+    end
+    F5PredEvalOut { passed: false, satisfies_evidence: false, reason: "evidence_not_attested" }
+end
+
+export pure fn app_is_live_metric_marker(raw_low: Utf8<0, 32>) -> Bool
+    raw_low.eq("live") || raw_low.eq("prod") || raw_low.eq("production")
+end
+
+export pure fn app_classify_metric_task(
+    timing_valid: Bool,
+    dur_class: Int64,
+    rework_present: Bool,
+    code_rework: Int64,
+    gen: UInt64,
+    infra_retries: Int64
+) -> (Int64, Int64)
+    let el_b: Int64 = if timing_valid && dur_class >= 0i64 && dur_class < 3i64 then dur_class else 3i64 end
+    let unexp: Bool = code_rework == 0i64 && gen > 1u64 && ((gen - 1u64) as Int64) > infra_retries
+    let rw_b: Int64 = if !rework_present || code_rework < 0i64 || gen == 0u64 || unexp then
+        3i64
+    else
+        if code_rework == 0i64 then 0i64 else if code_rework == 1i64 then 1i64 else 2i64 end end
+    end
+    (el_b, rw_b)
+end
+
+export pure fn app_check_arm_allows_gate(
+    arm_empty: Bool,
+    mask_err: Bool,
+    is_piggyback: Bool,
+    prod_ref: Bool,
+    model_taper: Bool,
+    ctx_manage: Bool,
+    allows_joint: Bool,
+    allows_action: Bool
+) -> (Bool, Utf8<0, 32>)
+    if arm_empty then
+        return (true, "ok")
+    end
+    if mask_err then
+        return (false, "arm_disallowed")
+    end
+    if is_piggyback then
+        if prod_ref || (model_taper && ctx_manage && allows_joint) then
+            return (true, "ok")
+        end
+        return (false, "arm_disallowed")
+    end
+    if !allows_action then
+        return (false, "arm_disallowed")
+    end
+    (true, "ok")
+end
+
+export pure fn app_check_context_action_gate(
+    closed: Bool,
+    rollout_stopped: Bool,
+    unresolved_ambig: Bool,
+    stale_policy_rev: Bool,
+    reporting_or_reported: Bool,
+    pending_rev_vote: Bool,
+    streaming: Bool,
+    stale_gen: Bool,
+    leased: Bool
+) -> (Bool, Utf8<0, 32>)
+    if closed || rollout_stopped then
+        return (false, "emergency_stop")
+    end
+    if unresolved_ambig then
+        return (false, "ambiguous_outcome")
+    end
+    if stale_policy_rev then
+        return (false, "stale_revision")
+    end
+    if reporting_or_reported then
+        return (false, "unsafe_boundary")
+    end
+    if pending_rev_vote then
+        return (false, "pending_review_or_vote")
+    end
+    if streaming then
+        return (false, "streaming_active")
+    end
+    if stale_gen then
+        return (false, "stale_revision")
+    end
+    if leased then
+        return (false, "unsafe_boundary")
+    end
+    (true, "ok")
+end
+
+export pure fn spec_verify_swarm_app(pct: Int64) -> Bool
+    let arm: (Utf8<0, 32>, Int64) = app_assign_arm_from_bucket(20i64, pct)
+    let ts: Utf8<0, 32> = app_classify_decision_traffic_source("", "", "", "swm-replay-1", "", "")
+    let ts2: Utf8<0, 32> = app_classify_decision_traffic_source("", "", "", "swm-def", "wave 2 gate", "[decisions:soak] depth-8")
+    let pen: Float64<reject, reject, half_even> = app_congestion_penalty(0.5, true, 10.0, false, false, 0.0)
+    let cpol: F5CompactPolicy = app_default_compact_policy("shadow")
+    let cact: Utf8<0, 64> = app_compute_baseline_compact_action(true, "mid_task", false, 340000i64, 15i64, false, false, cpol)
+    let g_ev: F5PredEvalOut = app_eval_guard_predicate(F5GuardPredEvalIn {
+        op: "attested", outcomes: [], slot: "", digest: "", actor_id: "", dispositions: [], min_generation: 0u64,
+        fact_found: true, outcome: "completed", protocol_phase: "complete",
+        has_missing_witnesses: false, has_witness_dissent: false,
+        reviewing_witnesses: [], dissenting_witnesses: [], participants: [],
+        authority_id: "", disposition: "", generation: 1u64, artifacts: []
+    })
+    let lyr: F5PlanLayersOut = app_plan_lint_layers(4i64, [0i64, 3i64, 3i64, 3i64, 3i64], [1i64, 2i64, 3i64], [0i64, 1i64, 1i64, 1i64], 2i64)
+    let nev: F5PlanNodeEvalOut = app_plan_lint_eval_node(
+        4i64, 0i64, 1i64, 3i64,
+        F5PlanTaskIn { is_meta: true, read_only: false, heavy_compute: false, tier_low: "standard", owned_paths_count: 1i64, meta_text_low: "", is_existing: false, existing_owned_paths: 0i64 },
+        [0i64, 3i64, 3i64, 3i64, 3i64], [1i64, 2i64, 3i64],
+        [0i64, 3i64, 4i64, 5i64, 6i64], [1i64, 2i64, 3i64, 0i64, 0i64, 0i64]
+    )
+    let mt: (Int64, Int64) = app_classify_metric_task(true, 1i64, true, 0i64, 1u64, 0i64)
+    let cg: (Bool, Utf8<0, 32>) = app_check_context_action_gate(false, false, false, false, false, false, false, false, false)
+    !arm.0.eq("") && ts.eq("replay") && ts2.eq("stress") && pen > 0.8 && cact.eq("defer_to_boundary") && g_ev.passed && !lyr.has_cycle && nev.is_bottleneck && nev.downstream_count == 3i64 && mt.0 == 1i64 && mt.1 == 0i64 && cg.0
+end

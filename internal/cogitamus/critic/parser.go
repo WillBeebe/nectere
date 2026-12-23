@@ -3,10 +3,11 @@ package critic
 import (
 	"fmt"
 	"regexp"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/critic/internal/criticf5"
 )
 
 var (
@@ -15,19 +16,6 @@ var (
 	goTestPkgRe            = regexp.MustCompile(`\./[a-zA-Z0-9_./-]+`)
 	testNameRe             = regexp.MustCompile(`\bTest[A-Z][A-Za-z0-9_]*\b`)
 )
-
-var stopWords = map[string]bool{
-	"a": true, "an": true, "and": true, "any": true, "are": true, "as": true,
-	"at": true, "be": true, "by": true, "can": true, "for": true, "from": true,
-	"has": true, "have": true, "in": true, "into": true, "is": true, "it": true,
-	"its": true, "may": true, "must": true, "no": true, "not": true, "of": true,
-	"on": true, "only": true, "or": true, "per": true, "run": true, "runs": true,
-	"set": true, "should": true, "that": true, "the": true, "their": true,
-	"this": true, "to": true, "use": true, "using": true, "via": true,
-	"vs": true, "when": true, "with": true, "without": true, "all": true,
-	"zero": true, "never": true, "always": true, "each": true, "every": true,
-	"pass": true, "passes": true, "passing": true,
-}
 
 // ParseAcceptanceClauses deterministically splits an acceptance_criteria string
 // into bounded, categorized AcceptanceClause entries.
@@ -119,22 +107,7 @@ func splitByNewlineOrSemicolon(text string) []string {
 }
 
 func splitSemicolonsOutsideBackticks(s string) []string {
-	var parts []string
-	inCode := false
-	start := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '`':
-			inCode = !inCode
-		case ';':
-			if !inCode {
-				parts = append(parts, s[start:i])
-				start = i + 1
-			}
-		}
-	}
-	parts = append(parts, s[start:])
-	return parts
+	return criticf5.SplitSemicolonsOutsideBackticks(fitCriticUTF8(s, 16384))
 }
 
 func cleanClauseText(s string) string {
@@ -146,149 +119,31 @@ func cleanClauseText(s string) string {
 }
 
 func classifyClause(idx int, text string) AcceptanceClause {
-	lower := strings.ToLower(text)
-	cl := AcceptanceClause{
-		ID:       fmt.Sprintf("clause_%02d", idx+1),
-		Text:     text,
-		Index:    idx,
-		Keywords: extractKeywords(lower),
+	lower := fitCriticUTF8(strings.ToLower(text), 16384)
+	pkgs := goTestPkgRe.FindAllString(text, 4)
+	normPkgs := make([]string, 0, len(pkgs))
+	for _, p := range pkgs {
+		normPkgs = append(normPkgs, fitCriticUTF8(p, 256))
 	}
-
-	hasTestCue := strings.Contains(lower, "go test") ||
-		strings.Contains(lower, "unit test") ||
-		strings.Contains(lower, "integration test") ||
-		strings.Contains(lower, "regression test") ||
-		strings.Contains(lower, "call-count test") ||
-		strings.Contains(lower, "parity test") ||
-		strings.Contains(lower, "benchmark") ||
-		strings.Contains(lower, "-race") ||
-		strings.Contains(lower, "test pass") ||
-		strings.Contains(lower, "tests pass")
-
-	hasRaceCue := strings.Contains(lower, "-race") ||
-		strings.Contains(lower, "race detector") ||
-		strings.Contains(lower, "race-free") ||
-		strings.Contains(lower, "data race")
-
-	hasFariCue := strings.Contains(lower, "farigen") ||
-		strings.Contains(lower, ".fari") ||
-		strings.Contains(lower, "fari 2") ||
-		strings.Contains(lower, "fari2") ||
-		strings.Contains(lower, "faric") ||
-		strings.Contains(lower, "fari.gen.json")
-
-	hasHygieneCue := strings.Contains(lower, "testnointernalleaks") ||
-		strings.Contains(lower, "internal leak") ||
-		strings.Contains(lower, "leak_test") ||
-		strings.Contains(lower, "zero cgo") ||
-		strings.Contains(lower, "no cgo") ||
-		strings.Contains(lower, "zero unsafe") ||
-		strings.Contains(lower, "zero sqlite") ||
-		strings.Contains(lower, "hygiene") ||
-		strings.Contains(lower, "read-only") ||
-		strings.Contains(lower, "held-out") ||
-		strings.Contains(lower, "zero llm")
-
-	hasBuildCue := strings.Contains(lower, "go build") ||
-		strings.Contains(lower, "go vet") ||
-		strings.Contains(lower, "compiles") ||
-		strings.Contains(lower, "build receipt") ||
-		strings.Contains(lower, "executionreceipt") ||
-		strings.Contains(lower, "buildbroker")
-
-	hasDigestCue := strings.Contains(lower, "sha256") ||
-		strings.Contains(lower, "sha-256") ||
-		strings.Contains(lower, "digest") ||
-		strings.Contains(lower, "self-pinned") ||
-		strings.Contains(lower, "signature")
-
-	hasArtifactCue := strings.Contains(lower, "heading") ||
-		strings.Contains(lower, "report") ||
-		strings.Contains(lower, "summary") ||
-		strings.Contains(lower, "section") ||
-		strings.Contains(lower, "document") ||
-		strings.Contains(lower, "markdown") ||
-		strings.Contains(lower, "schema")
-
-	// Extract concrete command requirements if named in the clause.
-	var cmds []string
-	if strings.Contains(lower, "go test") {
-		cmds = append(cmds, "go test")
+	out := criticf5.ClassifyClauseCore(lower, normPkgs)
+	return AcceptanceClause{
+		ID:               fmt.Sprintf("clause_%02d", idx+1),
+		Text:             text,
+		Category:         ClauseCategory(out.Category),
+		Keywords:         extractKeywords(lower),
+		RequiredCommands: out.RequiredCommands,
+		RequiredTests:    dedupeStrings(testNameRe.FindAllString(text, 8)),
+		Index:            idx,
+		RequiresReceipt:  out.RequiresReceipt,
+		RequiresRace:     out.RequiresRace,
+		RequiresFari:     out.RequiresFari,
+		RequiresHygiene:  out.RequiresHygiene,
+		RequiresDigest:   out.RequiresDigest,
 	}
-	if hasRaceCue {
-		cmds = append(cmds, "-race")
-	}
-	if strings.Contains(lower, "farigen") {
-		cmds = append(cmds, "farigen")
-	} else if strings.Contains(lower, "faric") {
-		cmds = append(cmds, "faric")
-	}
-	if hasFariCue && hasCLIFlag(lower, "-build") {
-		cmds = append(cmds, "-build")
-	}
-	if hasFariCue && hasCLIFlag(lower, "-check") {
-		cmds = append(cmds, "-check")
-	}
-	if strings.Contains(lower, "testnointernalleaks") {
-		cmds = append(cmds, "TestNoInternalLeaks")
-	}
-	if strings.Contains(lower, "go build") {
-		cmds = append(cmds, "go build")
-	}
-	if pkgs := goTestPkgRe.FindAllString(text, 4); len(pkgs) > 0 {
-		for _, p := range pkgs {
-			cmds = append(cmds, p)
-		}
-	}
-	cl.RequiredCommands = dedupeStrings(cmds)
-	cl.RequiredTests = dedupeStrings(testNameRe.FindAllString(text, 8))
-	cl.RequiresRace = hasRaceCue
-	cl.RequiresFari = hasFariCue
-	cl.RequiresHygiene = strings.Contains(lower, "testnointernalleaks") ||
-		strings.Contains(lower, "internal leak") ||
-		strings.Contains(lower, "leak_test") ||
-		strings.Contains(lower, "hygiene")
-	cl.RequiresDigest = hasDigestCue
-
-	switch {
-	case hasTestCue:
-		cl.Category = ClauseCategoryTest
-		cl.RequiresReceipt = true
-	case hasFariCue:
-		cl.Category = ClauseCategoryFari
-		cl.RequiresReceipt = true
-	case hasHygieneCue:
-		cl.Category = ClauseCategoryHygiene
-		cl.RequiresReceipt = cl.RequiresHygiene
-	case hasBuildCue:
-		cl.Category = ClauseCategoryBuild
-		cl.RequiresReceipt = true
-	case hasArtifactCue:
-		cl.Category = ClauseCategoryArtifact
-	default:
-		if hasBehavioralCue(lower) {
-			cl.Category = ClauseCategoryBehavior
-		} else {
-			cl.Category = ClauseCategoryGeneral
-		}
-	}
-
-	return cl
 }
 
 func hasBehavioralCue(lower string) bool {
-	cues := []string{
-		"output", "parse", "vote", "voting", "panel", "critic", "threshold",
-		"fail-closed", "fail closed", "abstain", "invariant", "api", "contract",
-		"calibrated", "risk", "bps", "recommend", "determinis", "replay",
-		"blend", "decay", "eligibility", "deliberat", "quorum", "disagree",
-	}
-	for _, c := range cues {
-		if strings.Contains(lower, c) {
-			return true
-		}
-	}
-	return false
+	return criticf5.HasBehavioralCue(fitCriticUTF8(lower, 16384))
 }
 
 // ExtractMarkdownHeadings extracts bounded ATX markdown headings (# .. ######)
@@ -298,45 +153,22 @@ func ExtractMarkdownHeadings(body string) []string {
 	if strings.TrimSpace(bounded) == "" {
 		return nil
 	}
-	lines := strings.Split(strings.ReplaceAll(bounded, "\r\n", "\n"), "\n")
 	var headings []string
 	seen := make(map[string]bool)
 	inFence := false
-	fenceChar := byte(0)
-
-	for _, raw := range lines {
-		trimmed := strings.TrimSpace(raw)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			ch := trimmed[0]
-			if !inFence {
-				inFence = true
-				fenceChar = ch
-			} else if ch == fenceChar {
-				inFence = false
-				fenceChar = 0
-			}
+	fenceChar := uint8(0)
+	for _, raw := range strings.Split(strings.ReplaceAll(bounded, "\r\n", "\n"), "\n") {
+		st := criticf5.ParseMarkdownHeadingLine(fitCriticUTF8(strings.TrimSpace(raw), 1024), inFence, fenceChar)
+		inFence, fenceChar = st.InFence, st.FenceChar
+		if st.Title == "" {
 			continue
 		}
-		if inFence || !strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		hashes := 0
-		for hashes < len(trimmed) && hashes < 6 && trimmed[hashes] == '#' {
-			hashes++
-		}
-		if hashes == 0 || hashes >= len(trimmed) || trimmed[hashes] != ' ' {
-			continue
-		}
-		title := strings.TrimSpace(strings.TrimRight(trimmed[hashes+1:], "# "))
-		if title == "" {
-			continue
-		}
-		key := strings.ToLower(title)
+		key := strings.ToLower(st.Title)
 		if seen[key] {
 			continue
 		}
 		seen[key] = true
-		headings = append(headings, title)
+		headings = append(headings, st.Title)
 		if len(headings) >= MaxHeadings {
 			break
 		}
@@ -350,7 +182,7 @@ func collectHeadings(in SubmissionInput) []string {
 	var out []string
 	seen := make(map[string]bool)
 	add := func(h string) {
-		clean := strings.TrimSpace(strings.TrimLeft(h, "# "))
+		clean := criticf5.TrimHeadingPrefix(fitCriticUTF8(h, 1024))
 		if clean == "" {
 			return
 		}
@@ -371,89 +203,30 @@ func collectHeadings(in SubmissionInput) []string {
 }
 
 func extractKeywords(lower string) []string {
-	var tokens []string
-	seen := make(map[string]bool)
-	var b strings.Builder
-
-	flush := func() {
-		if b.Len() == 0 {
-			return
+	// Normalize non-ASCII punctuation (e.g. em-dash, bullet) to space for exact Unicode parity.
+	cleaned := strings.Map(func(r rune) rune {
+		if r < utf8.RuneSelf || unicode.IsLetter(r) || unicode.IsDigit(r) {
+			return r
 		}
-		tok := strings.Trim(b.String(), "_-./")
-		b.Reset()
-		if len(tok) < 3 || stopWords[tok] || seen[tok] {
-			return
-		}
-		seen[tok] = true
-		tokens = append(tokens, tok)
-	}
-
-	for _, r := range lower {
-		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '_' || r == '-' || r == '.' || r == '/' {
-			b.WriteRune(r)
-		} else {
-			flush()
-		}
-	}
-	flush()
-
-	// Also emit sub-parts of hyphenated/slashed/underscored compound tokens for robust matching.
-	baseLen := len(tokens)
-	for i := 0; i < baseLen; i++ {
-		tok := tokens[i]
-		if strings.ContainsAny(tok, "_-/.") {
-			for _, part := range strings.FieldsFunc(tok, func(r rune) bool {
-				return r == '_' || r == '-' || r == '/' || r == '.'
-			}) {
-				if len(part) >= 3 && !stopWords[part] && !seen[part] {
-					seen[part] = true
-					tokens = append(tokens, part)
-				}
-			}
-		}
-	}
-	if len(tokens) > 24 {
-		tokens = tokens[:24]
-	}
-	return tokens
+		return ' '
+	}, lower)
+	return criticf5.ExtractKeywords(fitCriticUTF8(cleaned, 16384))
 }
 
 func dedupeStrings(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	out := make([]string, 0, len(in))
-	for _, s := range in {
-		if s != "" && !slices.Contains(out, s) {
-			out = append(out, s)
-		}
+	n := min(len(in), 64)
+	norm := make([]string, n)
+	for i := 0; i < n; i++ {
+		norm[i] = fitCriticUTF8(in[i], 256)
 	}
-	return out
+	return criticf5.DedupeStrings64(norm)
 }
 
 func hasCLIFlag(lower, flag string) bool {
-	if flag == "" {
-		return false
-	}
-	offset := 0
-	for {
-		idx := strings.Index(lower[offset:], flag)
-		if idx < 0 {
-			return false
-		}
-		start := offset + idx
-		end := start + len(flag)
-		beforeOK := start == 0 || isCLIFlagBoundary(lower[start-1])
-		afterOK := end == len(lower) || isCLIFlagBoundary(lower[end]) || lower[end] == '='
-		if beforeOK && afterOK {
-			return true
-		}
-		offset = start + 1
-	}
-}
-
-func isCLIFlagBoundary(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == '`' || b == '"' || b == '\'' || b == '(' || b == ')' || b == ',' || b == ';' || b == '.'
+	return criticf5.HasCliFlag(fitCriticUTF8(lower, 16384), fitCriticUTF8(flag, 32))
 }
 
 func capUTF8(s string, maxBytes int) string {

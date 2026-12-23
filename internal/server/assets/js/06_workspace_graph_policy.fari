@@ -1,0 +1,350 @@
+fari 5
+export application workspace_graph_policy
+
+profile
+    name "nectere_workspace_graph_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record WsStatusStyle
+    key: Utf8<0, 16>
+    color: Utf8<0, 16>
+    tint: Utf8<0, 32>
+    text: Utf8<0, 16>
+    label: Utf8<0, 16>
+end
+
+export record WsElementSpec
+    found: Bool
+    key: Utf8<0, 16>
+    symbol: Utf8<0, 8>
+    z: Int32
+    shells: Int32
+    c1: Utf8<0, 16>
+    c2: Utf8<0, 16>
+    core: Utf8<0, 16>
+end
+
+export record WsCrownSummary
+    done: Int32
+    active: Int32
+    pending: Int32
+end
+
+export record WsCrossLinkStyle
+    kind: Utf8<0, 16>
+    color: Utf8<0, 16>
+    halo_opacity: Float64
+    halo_width: Float64
+    flow_opacity: Float64
+    flow_width: Float64
+    dasharray: Utf8<0, 8>
+    is_lineage: Bool
+    pill_stroke_opacity: Float64
+end
+
+export record WsCrossLinkArc
+    x1: Float64
+    y1: Float64
+    x2: Float64
+    y2: Float64
+    cx1: Float64
+    cy1: Float64
+    cx2: Float64
+    cy2: Float64
+    mid_x: Float64
+    mid_y: Float64
+end
+
+export pure fn clamp_f64(val: Float64, lo: Float64, hi: Float64) -> Float64
+    if val < lo then lo else if val > hi then hi else val end end
+end
+
+export pure fn resolve_ws_status_style(st: Utf8<0, 64>) -> WsStatusStyle
+    if st == "ok" || st == "accepted" || st == "completed" || st == "done" || st == "settled" then
+        return WsStatusStyle { key: "done", color: "#34d399", tint: "rgba(52, 211, 153, 0.16)", text: "#a7f3d0", label: "Done" }
+    end
+    if st == "running" || st == "active" || st == "claimed" || st == "in_progress" || st == "working" || st == "leased" then
+        return WsStatusStyle { key: "active", color: "#60a5fa", tint: "rgba(96, 165, 250, 0.18)", text: "#bfdbfe", label: "Active" }
+    end
+    if st == "waiting_hold" || st == "hold" || st == "paused" then
+        return WsStatusStyle { key: "waiting_hold", color: "#eab308", tint: "rgba(234, 179, 8, 0.16)", text: "#fef08a", label: "On hold" }
+    end
+    if st == "blocked" || st == "incomplete" then
+        return WsStatusStyle { key: "blocked", color: "#f59e0b", tint: "rgba(245, 158, 11, 0.18)", text: "#fde68a", label: "Blocked" }
+    end
+    if st == "waiting" || st == "reported" || st == "reviewed" || st == "waiting_gate" || st == "parked" then
+        return WsStatusStyle { key: "waiting", color: "#fbbf24", tint: "rgba(251, 191, 36, 0.16)", text: "#fde68a", label: "Waiting" }
+    end
+    if st == "failed" || st == "rejected" || st == "breached" || st == "error" || st == "failed_safely" || st == "specification_defect_reported" then
+        return WsStatusStyle { key: "failed", color: "#f87171", tint: "rgba(248, 113, 113, 0.18)", text: "#fecaca", label: "Issue" }
+    end
+    if st == "skipped" || st == "cancelled" || st == "pruned" || st == "superseded" || st == "bypassed" then
+        let col: Utf8<0, 16> = if st == "superseded" then "#4b8a8e" else "#64748b" end
+        return WsStatusStyle { key: "pending", color: col, tint: "rgba(100, 116, 139, 0.16)", text: "#cbd5e1", label: "" }
+    end
+    WsStatusStyle { key: "pending", color: "#94a3b8", tint: "rgba(148, 163, 184, 0.14)", text: "#cbd5e1", label: "Pending" }
+end
+
+export pure fn infer_model_element_key(model_lower: Utf8<0, 128>) -> Utf8<0, 16>
+    if str_contains(model_lower, "flash-lite") || str_contains(model_lower, "lite") then
+        return "flash-lite"
+    end
+    if str_contains(model_lower, "flash") then
+        return "flash-next"
+    end
+    if str_contains(model_lower, "pro") then
+        return "pro-next"
+    end
+    if str_contains(model_lower, "claude") || str_contains(model_lower, "gpt") || str_contains(model_lower, "sonnet") || str_contains(model_lower, "opus") then
+        return "3p"
+    end
+    ""
+end
+
+export pure fn fallback_element_by_hash(seed: Utf8<0, 512>) -> Utf8<0, 16>
+    let bs: Bytes<0, 512> = str_to_bytes(seed)
+    let n: Int32 = bytes_len(bs) as Int32
+    let h_final: UInt64 = repeat max_iters 520 with i: Int32 = 0i32, h: UInt64 = 2166136261u64
+        if i >= n then
+            break h
+        end
+        let ch: UInt64 = unwrap_or(bytes_at(bs, i as UInt64), 0u8) as UInt64
+        let next_h: UInt64 = ((h ^ ch) * 16777619u64) & 4294967295u64
+        continue(i + 1i32, next_h)
+    end
+    let idx: UInt64 = (h_final & 4294967295u64) % 12u64
+    match idx
+        0u64  -> "ti"
+        1u64  -> "kr"
+        2u64  -> "ar"
+        3u64  -> "xe"
+        4u64  -> "c"
+        5u64  -> "b"
+        6u64  -> "si"
+        7u64  -> "ga"
+        8u64  -> "he"
+        9u64  -> "li"
+        10u64 -> "h"
+        _     -> "ne"
+    end
+end
+
+export pure fn fallback_plasma_spec(key: Utf8<0, 16>) -> WsElementSpec
+    match key
+        "ti"         -> WsElementSpec { found: true, key: "ti", symbol: "Ti", z: 22i32, shells: 2i32, c1: "#38bdf8", c2: "#818cf8", core: "#e0f2fe" }
+        "kr"         -> WsElementSpec { found: true, key: "kr", symbol: "Kr", z: 36i32, shells: 2i32, c1: "#a78bfa", c2: "#c084fc", core: "#f3e8ff" }
+        "ar"         -> WsElementSpec { found: true, key: "ar", symbol: "Ar", z: 18i32, shells: 2i32, c1: "#22d3ee", c2: "#38bdf8", core: "#cffafe" }
+        "xe"         -> WsElementSpec { found: true, key: "xe", symbol: "Xe", z: 54i32, shells: 2i32, c1: "#60a5fa", c2: "#6366f1", core: "#dbeafe" }
+        "c"          -> WsElementSpec { found: true, key: "c", symbol: "C", z: 6i32, shells: 1i32, c1: "#34d399", c2: "#10b981", core: "#d1fae5" }
+        "b"          -> WsElementSpec { found: true, key: "b", symbol: "B", z: 5i32, shells: 1i32, c1: "#f59e0b", c2: "#fbbf24", core: "#fef3c7" }
+        "si"         -> WsElementSpec { found: true, key: "si", symbol: "Si", z: 14i32, shells: 2i32, c1: "#2dd4bf", c2: "#14b8a6", core: "#ccfbf1" }
+        "ga"         -> WsElementSpec { found: true, key: "ga", symbol: "Ga", z: 31i32, shells: 2i32, c1: "#f472b6", c2: "#ec4899", core: "#fce7f3" }
+        "he"         -> WsElementSpec { found: true, key: "he", symbol: "He", z: 2i32, shells: 1i32, c1: "#fde047", c2: "#facc15", core: "#fef9c3" }
+        "li"         -> WsElementSpec { found: true, key: "li", symbol: "Li", z: 3i32, shells: 1i32, c1: "#fb7185", c2: "#f43f5e", core: "#ffe4e6" }
+        "h"          -> WsElementSpec { found: true, key: "h", symbol: "H", z: 1i32, shells: 1i32, c1: "#93c5fd", c2: "#60a5fa", core: "#eff6ff" }
+        "ne"         -> WsElementSpec { found: true, key: "ne", symbol: "Ne", z: 10i32, shells: 2i32, c1: "#fb923c", c2: "#f97316", core: "#ffedd5" }
+        "pro-next"   -> WsElementSpec { found: true, key: "pro-next", symbol: "Pr", z: 74i32, shells: 2i32, c1: "#818cf8", c2: "#a855f7", core: "#ede9fe" }
+        "flash-next" -> WsElementSpec { found: true, key: "flash-next", symbol: "Fl", z: 15i32, shells: 2i32, c1: "#38bdf8", c2: "#22d3ee", core: "#e0f2fe" }
+        "flash-lite" -> WsElementSpec { found: true, key: "flash-lite", symbol: "Lt", z: 3i32, shells: 1i32, c1: "#2dd4bf", c2: "#34d399", core: "#ccfbf1" }
+        "3p"         -> WsElementSpec { found: true, key: "3p", symbol: "3P", z: 46i32, shells: 2i32, c1: "#f59e0b", c2: "#f97316", core: "#fef3c7" }
+        _            -> WsElementSpec { found: false, key: "", symbol: "", z: 22i32, shells: 2i32, c1: "#38bdf8", c2: "#818cf8", core: "#e0f2fe" }
+    end
+end
+
+export pure fn compute_crown_counts_summary(total_tasks: Int32, done_tasks: Int32, active_agents: Int32, effective_pct: Int32) -> WsCrownSummary
+    if total_tasks > 0i32 then
+        let d0: Int32 = if done_tasks < 0i32 then 0i32 else done_tasks end
+        let done: Int32 = if d0 > total_tasks then total_tasks else d0 end
+        let rem: Int32 = total_tasks - done
+        let act: Int32 = if active_agents > 0i32 then if rem < active_agents then rem else active_agents end else 0i32 end
+        return WsCrownSummary { done: done, active: act, pending: total_tasks - done - act }
+    end
+    let p0: Int32 = if effective_pct < 0i32 then 0i32 else effective_pct end
+    let pct: Int32 = if p0 > 100i32 then 100i32 else p0 end
+    WsCrownSummary { done: pct, active: 0i32, pending: 100i32 - pct }
+end
+
+export pure fn measure_mini_dag_height(node_count: Int32, max_rows: Int32) -> Int32
+    if node_count <= 0i32 then
+        return 52i32
+    end
+    if node_count > 24i32 then
+        return 106i32
+    end
+    let mr: Int32 = if max_rows > 1i32 then max_rows else 1i32 end
+    22i32 + mr * 44i32 + (mr - 1i32) * 10i32
+end
+
+export pure fn dock_chip_accent(typ: Utf8<0, 16>) -> Utf8<0, 16>
+    match typ
+        "overflow" -> "#94a3b8"
+        "overlap"  -> "#f59e0b"
+        "remote"   -> "#a78bfa"
+        _          -> "#38bdf8"
+    end
+end
+
+export pure fn compute_cross_link_style(kind_raw: Utf8<0, 32>, has_focus: Bool, in_focus: Bool) -> WsCrossLinkStyle
+    let kind: Utf8<0, 16> = if kind_raw == "overlap" then "overlap" else if kind_raw == "lineage" then "lineage" else "bus" end end
+    let color: Utf8<0, 16> = if kind == "overlap" then "#f59e0b" else if kind == "lineage" then "#a78bfa" else "#38bdf8" end end
+    let dimmed: Bool = has_focus && !in_focus
+    let active: Bool = has_focus && in_focus
+    WsCrossLinkStyle {
+        kind: kind, color: color,
+        halo_opacity: if dimmed then 0.12 else 0.22 end,
+        halo_width: if active then 7.0 else 5.0 end,
+        flow_opacity: if dimmed then 0.28 else 0.92 end,
+        flow_width: if active then 2.6 else 2.0 end,
+        dasharray: if kind == "lineage" then "none" else "8 6" end,
+        is_lineage: kind == "lineage",
+        pill_stroke_opacity: if dimmed then 0.28 else 0.78 end
+    }
+end
+
+export record PortalGridMetrics
+    cols: Int32
+    base_w: Int32
+    card_w: Int32
+    card_h: Int32
+end
+
+export record CanvasPortalGrid
+    cols: Int32
+    rows: Int32
+    width: Int32
+    height: Int32
+end
+
+export record PortalTextMetrics
+    title_limit: Int32
+    meta_limit: Int32
+end
+
+export record FitViewMetrics
+    fit_scale: Float64
+    tx: Float64
+    ty: Float64
+end
+
+export pure fn compute_portal_card_metrics(swarm_count: Int32, viewport_w: Float64, node_count: Int32, distinct_waves: Int32, mini_h: Int32) -> PortalGridMetrics
+    let cols: Int32 = if swarm_count > 1i32 && viewport_w >= 820.0 then 2i32 else 1i32 end
+    let raw_w: Int32 = if distinct_waves > 1i32 then distinct_waves else 1i32 end
+    let eff_w: Int32 = if node_count > 24i32 && raw_w > 4i32 then 4i32 else raw_w end
+    let min_waves: Int32 = 36i32 + eff_w * 156i32 + (eff_w - 1i32) * 24i32
+    let bw_raw: Float64 = clamp_f64(viewport_w - 64.0, 460.0, 740.0)
+    let bw_xp: Float64 = bw_raw + 0.5
+    let bw_t: Int32 = bw_xp as Int32
+    let bw_rnd: Int32 = if (bw_t as Float64) > bw_xp then bw_t - 1i32 else bw_t end
+    let base_w: Int32 = if cols == 1i32 then bw_rnd else 480i32 end
+    PortalGridMetrics {
+        cols: cols, base_w: base_w,
+        card_w: if base_w > min_waves then base_w else min_waves end,
+        card_h: 90i32 + mini_h
+    }
+end
+
+export pure fn compute_metro_wave_off(distinct_count: Int32, raw_off: Int32) -> Int32
+    let mo0: Int32 = distinct_count - 32i32
+    let max_off: Int32 = if mo0 > 0i32 then mo0 else 0i32 end
+    if raw_off < 0i32 then 0i32 else if raw_off > max_off then max_off else raw_off end end
+end
+
+export pure fn compute_metro_lane_height(max_in_wave: Int32) -> Int32
+    let m: Int32 = if max_in_wave > 1i32 then max_in_wave else 1i32 end
+    let h: Int32 = 28i32 + m * 34i32 + (m - 1i32) * 8i32
+    if h > 106i32 then h else 106i32 end
+end
+
+export pure fn compute_canvas_portal_grid(swarm_count: Int32, viewport_w: Float64) -> CanvasPortalGrid
+    let cols: Int32 = if viewport_w >= 1200.0 then 3i32 else if viewport_w >= 780.0 then 2i32 else 1i32 end end
+    let r0: Int32 = (swarm_count + cols - 1i32) / cols
+    let rows: Int32 = if r0 > 1i32 then r0 else 1i32 end
+    CanvasPortalGrid {
+        cols: cols, rows: rows,
+        width: 56i32 + cols * 320i32 + (cols - 1i32) * 36i32,
+        height: 56i32 + rows * 104i32 + (rows - 1i32) * 28i32
+    }
+end
+
+export pure fn compute_cross_link_arc_coords(is_metro: Bool, lane_slot: Int32, s_left: Float64, s_right: Float64, s_top: Float64, s_bot: Float64, s_cx: Float64, s_cy: Float64, d_left: Float64, d_right: Float64, d_top: Float64, d_bot: Float64, d_cx: Float64, d_cy: Float64, s_ry: Float64, d_ry: Float64) -> WsCrossLinkArc
+    if is_metro then
+        let bow: Float64 = (46i32 + (lane_slot % 5i32) * 28i32) as Float64
+        let max_x: Float64 = (if s_right > d_right then s_right else d_right end) + bow
+        let x1: Float64 = s_right
+        let y1: Float64 = s_ry
+        let x2: Float64 = d_right
+        let y2: Float64 = d_ry
+        return WsCrossLinkArc {
+            x1: x1, y1: y1, x2: x2, y2: y2,
+            cx1: max_x, cy1: y1, cx2: max_x, cy2: y2,
+            mid_x: 0.125 * x1 + 0.375 * max_x + 0.375 * max_x + 0.125 * x2,
+            mid_y: (y1 + y2) / 2.0
+        }
+    end
+    let dx: Float64 = d_cx - s_cx
+    let dy: Float64 = d_cy - s_cy
+    let abs_dx: Float64 = if dx < 0.0 then -dx else dx end
+    let abs_dy: Float64 = if dy < 0.0 then -dy else dy end
+    let sign: Float64 = if lane_slot % 2i32 == 0i32 then 1.0 else -1.0 end
+    let half_slot: Float64 = (lane_slot / 2i32) as Float64
+    if abs_dx >= abs_dy then
+        let x1: Float64 = if dx >= 0.0 then s_right else s_left end
+        let y1: Float64 = s_cy
+        let x2: Float64 = if dx >= 0.0 then d_left else d_right end
+        let y2: Float64 = d_cy
+        let spread: Float64 = sign * (18.0 + half_slot * 14.0)
+        let mx: Float64 = (x1 + x2) / 2.0
+        let cy1: Float64 = y1 + spread
+        let cy2: Float64 = y2 + spread
+        return WsCrossLinkArc {
+            x1: x1, y1: y1, x2: x2, y2: y2,
+            cx1: mx, cy1: cy1, cx2: mx, cy2: cy2,
+            mid_x: 0.125 * x1 + 0.375 * mx + 0.375 * mx + 0.125 * x2,
+            mid_y: 0.125 * y1 + 0.375 * cy1 + 0.375 * cy2 + 0.125 * y2
+        }
+    end
+    let x1: Float64 = s_cx
+    let y1: Float64 = if dy >= 0.0 then s_bot else s_top end
+    let x2: Float64 = d_cx
+    let y2: Float64 = if dy >= 0.0 then d_top else d_bot end
+    let spread: Float64 = sign * (24.0 + half_slot * 16.0)
+    let my: Float64 = (y1 + y2) / 2.0
+    let cx1: Float64 = x1 + spread
+    let cx2: Float64 = x2 + spread
+    WsCrossLinkArc {
+        x1: x1, y1: y1, x2: x2, y2: y2,
+        cx1: cx1, cy1: my, cx2: cx2, cy2: my,
+        mid_x: 0.125 * x1 + 0.375 * cx1 + 0.375 * cx2 + 0.125 * x2,
+        mid_y: 0.125 * y1 + 0.375 * my + 0.375 * my + 0.125 * y2
+    }
+end
+
+export pure fn compute_portal_text_metrics(w: Float64) -> PortalTextMetrics
+    let t_raw: Int32 = ((w - 178.0) / 8.2) as Int32
+    let t0: Int32 = if (t_raw as Float64) > ((w - 178.0) / 8.2) then t_raw - 1i32 else t_raw end
+    let m_raw: Int32 = ((w - 176.0) / 6.8) as Int32
+    let m0: Int32 = if (m_raw as Float64) > ((w - 176.0) / 6.8) then m_raw - 1i32 else m_raw end
+    PortalTextMetrics {
+        title_limit: if t0 > 16i32 then t0 else 16i32 end,
+        meta_limit: if m0 > 24i32 then m0 else 24i32 end
+    }
+end
+
+export pure fn compute_fit_view(cw_in: Float64, ch_in: Float64, rw: Float64, rh: Float64) -> FitViewMetrics
+    let cw: Float64 = if cw_in > 320.0 then cw_in else 320.0 end
+    let ch: Float64 = if ch_in > 200.0 then ch_in else 200.0 end
+    let avail_w: Float64 = if (rw - 36.0) > 240.0 then (rw - 36.0) else 240.0 end
+    let avail_h: Float64 = if (rh - 84.0) > 180.0 then (rh - 84.0) else 180.0 end
+    let r_w: Float64 = avail_w / cw
+    let r_h: Float64 = avail_h / ch
+    let fit_scale: Float64 = clamp_f64(if r_w < r_h then r_w else r_h end, 0.35, 1.15)
+    let tx: Float64 = (rw - cw * fit_scale) / 2.0
+    let ty_raw: Float64 = (rh - 54.0 - ch * fit_scale) / 2.0
+    FitViewMetrics { fit_scale: fit_scale, tx: tx, ty: if ty_raw > 14.0 then ty_raw else 14.0 end }
+end

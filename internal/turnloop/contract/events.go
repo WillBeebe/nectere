@@ -16,19 +16,11 @@ type EvidenceRef struct {
 	Digest string `json:"digest,omitempty"`
 }
 
-// Validate checks that e is well-formed and free of unsafe raw path syntax.
+// Validate checks that e is well-formed via Fari 5 AppValidateEvidenceRef.
 func (e EvidenceRef) Validate() error {
-	if strings.TrimSpace(e.Kind) == "" || strings.TrimSpace(e.RefID) == "" {
-		return fmt.Errorf("%w: evidence ref requires kind and ref_id", ErrInvalidEvent)
-	}
-	if err := validateOpaqueToken("evidence.kind", e.Kind); err != nil {
-		return err
-	}
-	if err := validateOpaqueToken("evidence.ref_id", e.RefID); err != nil {
-		return err
-	}
-	if e.Digest != "" && !isLowerHex64(e.Digest) {
-		return fmt.Errorf("%w: evidence digest %q must be 64 lowercase hex chars", ErrInvalidEvent, e.Digest)
+	res := AppValidateEvidenceRef(contractClampStr(e.Kind, 256), contractClampStr(e.RefID, 256), contractClampStr(e.Digest, 256))
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
@@ -47,23 +39,23 @@ type ProgressDelta struct {
 	Heartbeats            int           `json:"heartbeats,omitempty"`
 }
 
-// Validate checks that all counters are non-negative.
+// Validate checks that all counters are non-negative via Fari 5 AppValidateProgressDelta.
 func (p ProgressDelta) Validate() error {
-	if p.AcceptedOutputs < 0 || p.VerifiedCheckpoints < 0 ||
-		p.UnlockedDependencies < 0 || p.ResolvedUncertainties < 0 ||
-		p.Elapsed < 0 || p.Retries < 0 || p.Messages < 0 || p.Heartbeats < 0 {
-		return fmt.Errorf("%w: progress delta counters must be non-negative", ErrInvalidEvent)
+	res := AppValidateProgressDelta(
+		int64(p.AcceptedOutputs), int64(p.VerifiedCheckpoints), int64(p.UnlockedDependencies), int64(p.ResolvedUncertainties),
+		int64(p.Elapsed), int64(p.Retries), int64(p.Messages), int64(p.Heartbeats),
+	)
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
 }
 
-// HasVerifiedProgress reports whether any verifiable state advancement occurred.
-// Messages, heartbeats, and retries are explicitly excluded.
+// HasVerifiedProgress reports whether any verifiable state advancement occurred via Fari 5.
 func (p ProgressDelta) HasVerifiedProgress() bool {
-	return p.AcceptedOutputs > 0 ||
-		p.VerifiedCheckpoints > 0 ||
-		p.UnlockedDependencies > 0 ||
-		p.ResolvedUncertainties > 0
+	return AppProgressHasVerified(
+		int64(p.AcceptedOutputs), int64(p.VerifiedCheckpoints), int64(p.UnlockedDependencies), int64(p.ResolvedUncertainties),
+	)
 }
 
 // SplitCandidateHint is a bounded local observation from Cogito suggesting that
@@ -76,16 +68,9 @@ type SplitCandidateHint struct {
 	HasIsolatedOutputsAndJoin bool   `json:"has_isolated_outputs_and_join,omitempty"`
 }
 
-// IsParallelSafe reports whether this hint respects the Revision 5 §1.4 shared
-// mutable generated output rule.
+// IsParallelSafe reports whether this hint respects Revision 5 §1.4 via Fari 5.
 func (h SplitCandidateHint) IsParallelSafe() bool {
-	if h.EstimatedChildren < 2 {
-		return false
-	}
-	if h.SharedMutableOutput && !h.HasIsolatedOutputsAndJoin {
-		return false
-	}
-	return true
+	return AppSplitHintParallelSafe(int64(h.EstimatedChildren), h.SharedMutableOutput, h.HasIsolatedOutputsAndJoin)
 }
 
 // CogitoObservation is the compact, zero-extra-LLM-call local evaluation
@@ -136,22 +121,18 @@ func (o CogitoObservation) HasBlocker() bool {
 	return o.Blocker != "" && o.Blocker != BlockerNone
 }
 
-// ToBlockerOverlay projects o's explicit local blocker into a BlockerOverlay
-// annotated with scoped coverage flags, returning nil when no blocker is set.
+// ToBlockerOverlay projects o's explicit local blocker via Fari 5 AppCogitoBlockerOverlayReason.
 func (o CogitoObservation) ToBlockerOverlay(fallbackReason ReasonCode, scopedCoverageGap, eventCoverageKnown bool) *BlockerOverlay {
-	if !o.HasBlocker() || !o.Blocker.Valid() {
+	r := AppCogitoBlockerOverlayReason(
+		contractClampStr(string(o.Blocker), 64), contractClampStr(string(o.BlockerReason), 64), o.BlockerReason.Valid(),
+		contractClampStr(string(fallbackReason), 64), fallbackReason.Valid(),
+	)
+	if !r.F0 {
 		return nil
-	}
-	reason := o.BlockerReason
-	if !reason.Valid() {
-		reason = fallbackReason
-	}
-	if !reason.Valid() {
-		reason = ReasonMissingEvidence
 	}
 	return &BlockerOverlay{
 		Blocker:            o.Blocker,
-		Reason:             reason,
+		Reason:             ReasonCode(r.F1),
 		MissingFactRef:     o.MissingFactRef,
 		ScopedCoverageGap:  scopedCoverageGap,
 		EventCoverageKnown: eventCoverageKnown,
@@ -215,62 +196,35 @@ func (e TurnEvent) StreamKey() TurnStreamKey {
 	}
 }
 
-// Validate verifies required identity, schema, sequence, and privacy fields.
+// Validate verifies required identity, schema, sequence, and privacy fields via Fari 5.
 func (e TurnEvent) Validate() error {
-	if e.SchemaVersion != SchemaVersion {
-		return fmt.Errorf("%w: turn event schema %q", ErrIncompatibleSchema, e.SchemaVersion)
-	}
-	if strings.TrimSpace(e.EventID) == "" {
-		return fmt.Errorf("%w: missing event_id", ErrInvalidEvent)
-	}
-	if !e.Source.Valid() {
-		return fmt.Errorf("%w: unknown source %q", ErrInvalidEvent, e.Source)
-	}
-	if !e.Runtime.Valid() {
-		return fmt.Errorf("%w: unknown runtime %q", ErrInvalidEvent, e.Runtime)
-	}
-	if strings.TrimSpace(e.SessionIncarnation) == "" {
-		return fmt.Errorf("%w: missing session_incarnation", ErrInvalidEvent)
-	}
-	if strings.TrimSpace(e.SwarmID) == "" || strings.TrimSpace(e.RootSwarmID) == "" {
-		return fmt.Errorf("%w: missing swarm_id or root_swarm_id", ErrInvalidEvent)
-	}
-	if strings.TrimSpace(e.LogicalTurnID) == "" {
-		return fmt.Errorf("%w: missing logical_turn_id", ErrInvalidEvent)
-	}
-	if !e.Phase.Valid() {
-		return fmt.Errorf("%w: unknown phase %q", ErrInvalidEvent, e.Phase)
-	}
-	if !e.Phase.IsNonTurnTrigger() {
-		if strings.TrimSpace(e.MemberName) == "" {
-			return fmt.Errorf("%w: turn phase %q requires member_name", ErrInvalidEvent, e.Phase)
-		}
-		if !e.MemberRole.Valid() {
-			return fmt.Errorf("%w: turn phase %q requires valid member_role", ErrInvalidEvent, e.Phase)
-		}
-	} else if e.MemberRole != "" && !e.MemberRole.Valid() {
-		return fmt.Errorf("%w: invalid member_role %q", ErrInvalidEvent, e.MemberRole)
-	}
-	if e.MonotonicSeq == 0 {
-		return fmt.Errorf("%w: monotonic_seq must be >= 1", ErrInvalidEvent)
-	}
-	if e.TaskName != "" && e.TaskGeneration == 0 {
-		return fmt.Errorf("%w: task_name %q requires task_generation >= 1", ErrInvalidEvent, e.TaskName)
-	}
-	if e.ObservedAt.IsZero() {
-		return fmt.Errorf("%w: missing observed_at", ErrInvalidEvent)
-	}
-	if e.BootElapsed < 0 {
-		return fmt.Errorf("%w: negative boot_elapsed_ns", ErrInvalidEvent)
+	res := AppValidateTurnEvent(F5TurnEventValidateIn{
+		SchemaOk:            e.SchemaVersion == SchemaVersion,
+		EventId:             contractClampStr(e.EventID, 256),
+		Source:              contractClampStr(string(e.Source), 32),
+		Runtime:             contractClampStr(string(e.Runtime), 32),
+		SessionIncarnation:  contractClampStr(e.SessionIncarnation, 256),
+		SwarmId:             contractClampStr(e.SwarmID, 256),
+		RootSwarmId:         contractClampStr(e.RootSwarmID, 256),
+		LogicalTurnId:       contractClampStr(e.LogicalTurnID, 256),
+		Phase:               contractClampStr(string(e.Phase), 32),
+		MemberName:          contractClampStr(e.MemberName, 256),
+		MemberRole:          contractClampStr(string(e.MemberRole), 32),
+		MonotonicSeq:        e.MonotonicSeq,
+		TaskName:            contractClampStr(e.TaskName, 256),
+		TaskGen:             e.TaskGeneration,
+		ObservedZero:        e.ObservedAt.IsZero(),
+		BootElapsed:         int64(e.BootElapsed),
+		MissingHook:         e.MissingHook,
+		CoverageGapReason:   contractClampStr(string(e.CoverageGapReason), 64),
+		GapReasonValid:      e.CoverageGapReason.Valid(),
+		CorrectionOfEventId: contractClampStr(e.CorrectionOfEventID, 256),
+	})
+	if !res.Ok {
+		return contractErr(res.ErrCode, res.Msg)
 	}
 	if err := e.Progress.Validate(); err != nil {
 		return err
-	}
-	if e.MissingHook && e.CoverageGapReason != "" && !e.CoverageGapReason.Valid() {
-		return fmt.Errorf("%w: invalid coverage_gap_reason %q", ErrInvalidEvent, e.CoverageGapReason)
-	}
-	if e.CorrectionOfEventID != "" && e.CorrectionOfEventID == e.EventID {
-		return fmt.Errorf("%w: correction_of_event_id cannot equal event_id", ErrInvalidEvent)
 	}
 	for i, ref := range e.EvidenceRefs {
 		if err := ref.Validate(); err != nil {

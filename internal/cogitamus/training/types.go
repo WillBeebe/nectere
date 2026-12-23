@@ -7,9 +7,11 @@ package training
 
 import (
 	"errors"
-	"math"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training/internal/trainingf5"
 )
 
 const (
@@ -70,12 +72,10 @@ const (
 
 // Valid reports whether k is a supported targeted Cogito kind.
 func (k CogitoKind) Valid() bool {
-	switch k {
-	case CogitoReworkV2, CogitoEvidenceCritic, CogitoDuration, CogitoTaperCache, CogitoEligibilityWake:
-		return true
-	default:
+	if len(k) > 32 || !utf8.ValidString(string(k)) {
 		return false
 	}
+	return trainingf5.CogitoKindValid(string(k))
 }
 
 // RetryReason separates operational/infrastructure recoveries (which never
@@ -104,29 +104,26 @@ const (
 // IsOperationalRetry reports whether r reflects operational or infrastructure
 // recovery rather than a true artifact/verification defect.
 func (r RetryReason) IsOperationalRetry() bool {
-	switch r {
-	case RetryInfraLeaseExpiry, RetryWorkerCrash, RetryDaemonRestart,
-		RetryQuotaPreemption, RetryWitnessReplacement, RetryCancellation,
-		RetryNetworkTimeout:
-		return true
-	default:
+	if len(r) > 64 || !utf8.ValidString(string(r)) {
 		return false
 	}
+	return trainingf5.RetryReasonIsOperational(string(r))
 }
 
 // IsWitnessDefect reports whether r represents a true independent witness rejection.
 func (r RetryReason) IsWitnessDefect() bool {
-	switch r {
-	case RetryWitnessDissent, RetryWitnessIncomplete, RetryEvidenceDefect, RetryVerificationFailed:
-		return true
-	default:
+	if len(r) > 64 || !utf8.ValidString(string(r)) {
 		return false
 	}
+	return trainingf5.RetryReasonIsWitnessDefect(string(r))
 }
 
 // Valid reports whether r is a closed RetryReason value.
 func (r RetryReason) Valid() bool {
-	return r == RetryNone || r.IsOperationalRetry() || r.IsWitnessDefect()
+	if len(r) > 64 || !utf8.ValidString(string(r)) {
+		return false
+	}
+	return trainingf5.RetryReasonValid(string(r))
 }
 
 // RootWeightScheme controls how task weights sum across each root swarm.
@@ -144,12 +141,10 @@ const (
 
 // Valid reports whether s is a supported explicit root weighting scheme.
 func (s RootWeightScheme) Valid() bool {
-	switch s {
-	case RootWeightEqualPerRoot, RootWeightExplicitMap, RootWeightUniformTask:
-		return true
-	default:
+	if len(s) > 32 || !utf8.ValidString(string(s)) {
 		return false
 	}
+	return trainingf5.RootWeightSchemeValid(string(s))
 }
 
 // ProposalStage captures the strictly pre-arbitration model prediction.
@@ -333,24 +328,33 @@ func PolicySourceSHA256() string {
 // DefaultDatasetID returns a canonical clean dataset identifier when empty.
 func DefaultDatasetID(id string) string {
 	trimmed := strings.TrimSpace(id)
-	if trimmed == "" {
-		return "clean-exposure-dataset"
+	if len(trimmed) > 1024 || !utf8.ValidString(trimmed) {
+		return trimmed
 	}
-	return trimmed
+	return trainingf5.DefaultDatasetId(trimmed)
 }
 
 func isInvalidFloat(v float64) bool {
-	return math.IsNaN(v) || math.IsInf(v, 0)
+	return trainingf5.IsInvalidFloat(v)
 }
 
 func exactASCII(s string) string {
-	if len(s) > MaxFariTextBytes {
+	if len(s) > MaxFariTextBytes || !utf8.ValidString(s) {
 		return "!"
 	}
-	for i := 0; i < len(s); i++ {
-		if s[i] < 0x20 || s[i] > 0x7e {
-			return "!"
-		}
+	return trainingf5.ExactAscii(s)
+}
+
+func fitTrainUTF8(s string, maxBytes int) string {
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
 	}
-	return s
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
 }

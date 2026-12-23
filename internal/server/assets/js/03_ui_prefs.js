@@ -1,7 +1,9 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
-  const { qs } = N.fmt;
-  const U = N._uiInternals;
+  const FP = root.__nectereFormatPolicy;
+  const { qs, _clampUtf8 } = N.fmt;
+  const _cu = (v, n) => (_clampUtf8 ? _clampUtf8(String(v ?? ''), n) : String(v ?? '').slice(0, n));
+  const U = (N._uiInternals = N._uiInternals || {});
   const {
     showToast, announceMilestone, isCredentialErrorText, isPeerAuthError, isPeerDegraded,
     formatBytesCompact, formatPeerDisplayName, computeFederationSummary, syncConnectionBanner,
@@ -11,8 +13,6 @@
     MODEL_ICON_PACK_KEY, MESH_PLACEMENT_POLICY_KEY, GRAPH_ORIENTATION_KEY, PROGRESS_STYLE_KEY,
     GRAPH_BG_TEXTURE_KEY, PLASMA_BRIGHTNESS_KEY, UI_SCALE_KEY,
     MIN_PLASMA_BRIGHTNESS, MAX_PLASMA_BRIGHTNESS, DEFAULT_PLASMA_BRIGHTNESS, DEFAULT_UI_SCALE,
-    GRAPH_BG_SLIDER_HUES, VALID_MODEL_ICON_PACKS, VALID_MESH_PLACEMENT_POLICIES,
-    VALID_PROGRESS_STYLES, VALID_UI_SCALES, GRAPH_BG_TEXTURE_ALIASES,
   } = U;
 
   let prefsEpoch = 0;
@@ -23,11 +23,9 @@
   let syncingGraphTexInSet = false;
 
   function normalizePlasmaBrightness(val) {
-    if (val === null || val === undefined || val === '') return DEFAULT_PLASMA_BRIGHTNESS;
-    const raw = typeof val === 'string' ? val.trim().replace(/%$/, '') : val;
-    const n = Number(raw);
-    if (!Number.isFinite(n) || n <= 0) return DEFAULT_PLASMA_BRIGHTNESS;
-    return Math.max(MIN_PLASMA_BRIGHTNESS, Math.min(MAX_PLASMA_BRIGHTNESS, Math.round(n)));
+    const has = val !== null && val !== undefined && val !== '';
+    const n = Number(typeof val === 'string' ? val.trim().replace(/%$/, '') : val);
+    return FP.normalize_plasma_brightness(has, Number.isFinite(n) ? n : 0, Number.isFinite(n));
   }
 
   function readLocalPlasmaBrightness() {
@@ -77,23 +75,16 @@
       const pct = pendingPlasmaBrightness;
       pendingPlasmaBrightness = undefined;
       lastPlasmaBrightnessPct = pct;
-      const b = pct / 100;
-      const badgeBright = b <= 1 ? (0.45 + 0.55 * b) : (1 + (b - 1) * 0.48);
-      const badgeSat = b <= 1 ? (0.25 + 0.75 * b) : (1 + (b - 1) * 0.65);
-      const hi = Math.max(0, b - 1);
-      const glowBlur = hi > 0.01 ? `${(hi * 7.5).toFixed(2)}px` : '0px';
-      const glowMix = hi > 0.01 ? `${Math.round(hi * 58)}%` : '0%';
-      const mistOp = Math.max(0.25, Math.min(1.65, b <= 1 ? (0.25 + 0.75 * b) : (1 + hi * 0.65)));
-      setDocStyleVarIfChanged(docEl, '--plasma-brightness', b.toFixed(3));
-      setDocStyleVarIfChanged(docEl, '--plasma-badge-bright', badgeBright.toFixed(3));
-      setDocStyleVarIfChanged(docEl, '--plasma-badge-sat', badgeSat.toFixed(3));
-      setDocStyleVarIfChanged(docEl, '--plasma-glow-blur', glowBlur);
-      setDocStyleVarIfChanged(docEl, '--plasma-glow-mix', glowMix);
-      setDocStyleVarIfChanged(docEl, '--plasma-mist-opacity', mistOp.toFixed(3));
-      const boost = pct !== DEFAULT_PLASMA_BRIGHTNESS;
-      if (lastPlasmaBoost !== boost) {
-        lastPlasmaBoost = boost;
-        if (boost) docEl.setAttribute('data-plasma-boost', '1');
+      const pv = FP.compute_plasma_dom_vars(pct | 0);
+      setDocStyleVarIfChanged(docEl, '--plasma-brightness', pv.brightness.toFixed(3));
+      setDocStyleVarIfChanged(docEl, '--plasma-badge-bright', pv.badge_bright.toFixed(3));
+      setDocStyleVarIfChanged(docEl, '--plasma-badge-sat', pv.badge_sat.toFixed(3));
+      setDocStyleVarIfChanged(docEl, '--plasma-glow-blur', pv.glow_active ? `${(pv.glow_blur_x100 / 100).toFixed(2)}px` : '0px');
+      setDocStyleVarIfChanged(docEl, '--plasma-glow-mix', pv.glow_active ? `${pv.glow_mix_pct}%` : '0%');
+      setDocStyleVarIfChanged(docEl, '--plasma-mist-opacity', pv.mist_op.toFixed(3));
+      if (lastPlasmaBoost !== pv.boost) {
+        lastPlasmaBoost = pv.boost;
+        if (pv.boost) docEl.setAttribute('data-plasma-boost', '1');
         else docEl.removeAttribute('data-plasma-boost');
       }
     }
@@ -131,36 +122,19 @@
   function setPlasmaSliderHue(themeId) {
     const docEl = document.documentElement;
     if (!docEl || !docEl.style) return;
-    const clean = String(themeId || '').trim().toLowerCase();
-    const hue = GRAPH_BG_SLIDER_HUES[clean] || '';
+    const hue = FP.graph_bg_slider_hue(_cu(String(themeId || '').trim().toLowerCase(), 32));
     if (lastPlasmaDocEl === docEl && !plasmaRafScheduled && lastPlasmaVars.get('--plasma-slider-hue') === hue) return;
     if (plasmaRafScheduled && pendingPlasmaSliderHue === hue) return;
     pendingPlasmaSliderHue = hue;
     schedulePlasmaDOM();
   }
 
-  function normalizeGraphOrientation(orient) {
-    return String(orient || '').trim().toUpperCase() === 'LR' ? 'LR' : 'TD';
-  }
-
-  function normalizeProgressStyle(style) {
-    const clean = String(style || '').trim().toLowerCase();
-    return VALID_PROGRESS_STYLES.has(clean) ? clean : 'breakout';
-  }
-
-  function normalizeModelIconPack(pack) {
-    const clean = String(pack || '').trim().toLowerCase();
-    return VALID_MODEL_ICON_PACKS.has(clean) ? clean : 'elements';
-  }
-
-  function normalizeMeshPlacementPolicy(policy) {
-    const clean = String(policy || '').trim().toLowerCase();
-    return VALID_MESH_PLACEMENT_POLICIES.has(clean) ? clean : '';
-  }
-
-  function effectiveMeshPlacementPolicy(policy) {
-    return normalizeMeshPlacementPolicy(policy) || 'auto_resource';
-  }
+  const _lo32 = (v) => _cu(String(v ?? '').trim().toLowerCase(), 32);
+  const normalizeGraphOrientation = (orient) => FP.normalize_graph_orientation(_cu(String(orient || '').trim().toUpperCase(), 16));
+  const normalizeProgressStyle = (style) => FP.normalize_progress_style(_lo32(style));
+  const normalizeModelIconPack = (pack) => FP.normalize_model_icon_pack(_lo32(pack));
+  const normalizeMeshPlacementPolicy = (policy) => FP.normalize_mesh_placement_policy(_lo32(policy));
+  const effectiveMeshPlacementPolicy = (policy) => FP.effective_mesh_placement_policy(_lo32(policy));
 
   function readLocalModelIconPack() {
     try {
@@ -222,12 +196,7 @@
     } catch (_) {}
   }
 
-  function normalizeGraphBgTexture(tex) {
-    const clean = String(tex || '').trim().toLowerCase();
-    return Object.prototype.hasOwnProperty.call(GRAPH_BG_TEXTURE_ALIASES, clean)
-      ? GRAPH_BG_TEXTURE_ALIASES[clean]
-      : 'strokes';
-  }
+  const normalizeGraphBgTexture = (tex) => FP.normalize_graph_bg_texture(_lo32(tex));
 
   function readLocalGraphBgTexture() {
     try {
@@ -244,11 +213,7 @@
     } catch (_) {}
   }
 
-  function normalizeUIScale(val) {
-    if (val === null || val === undefined || val === '') return DEFAULT_UI_SCALE;
-    const clean = String(val).trim().toLowerCase().replace(/%$/, '').trim();
-    return VALID_UI_SCALES.has(clean) ? clean : DEFAULT_UI_SCALE;
-  }
+  const normalizeUIScale = (val) => FP.normalize_ui_scale(_cu(String(val ?? '').trim().toLowerCase().replace(/%$/, '').trim(), 32));
 
   function readLocalUIScale() {
     try {

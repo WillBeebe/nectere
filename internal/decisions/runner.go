@@ -118,65 +118,64 @@ func normalizeMode(raw string) string {
 // ConfigFromEnv populates Config from NECTERE_JEV_* / NECTERE_DECISIONS_* environment variables.
 func ConfigFromEnv(dataDir string) Config {
 	cfg := DefaultConfig(dataDir)
+	parseF64 := func(keys ...string) (float64, bool) {
+		v := firstNonEmptyEnv(keys...)
+		if v == "" {
+			return 0, false
+		}
+		f, err := strconv.ParseFloat(v, 64)
+		return f, err == nil
+	}
+	parseI64 := func(keys ...string) (int64, bool) {
+		v := firstNonEmptyEnv(keys...)
+		if v == "" {
+			return 0, false
+		}
+		n, err := strconv.Atoi(v)
+		return int64(n), err == nil
+	}
 	if rawMode := firstNonEmptyEnv("NECTERE_JEV_MODE", "NECTERE_DECISIONS_MODE"); rawMode != "" {
 		cfg.Mode = normalizeMode(rawMode)
 	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_MODEL", "NECTERE_DECISIONS_MODEL"); v != "" {
-		cfg.Model = v
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_FALLBACK_MODEL", "NECTERE_DECISIONS_FALLBACK_MODEL"); v != "" {
-		cfg.FallbackModel = v
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_AB_MODEL", "NECTERE_DECISIONS_AB_MODEL"); v != "" {
-		cfg.ABModel = v
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_AB_RATE", "NECTERE_DECISIONS_AB_RATE"); v != "" {
-		if r, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(r) && !math.IsInf(r, 0) {
-			cfg.ABSampleRate = max(0.0, min(1.0, r))
-		}
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_QUOTA_BUCKET", "NECTERE_DECISIONS_QUOTA_BUCKET"); v != "" {
-		cfg.QuotaBucket = v
-	}
-	explicitTransport := false
-	if v := firstNonEmptyEnv("NECTERE_JEV_TRANSPORT", "NECTERE_DECISIONS_TRANSPORT"); v != "" {
-		explicitTransport = true
-		switch strings.ToLower(v) {
-		case TransportHTTP:
-			cfg.TransportKind = TransportHTTP
-		case TransportStubby:
-			cfg.TransportKind = TransportStubby
-		default:
-			cfg.TransportKind = TransportAuto
+	for _, kv := range []struct {
+		dst  *string
+		keys []string
+	}{
+		{&cfg.Model, []string{"NECTERE_JEV_MODEL", "NECTERE_DECISIONS_MODEL"}},
+		{&cfg.FallbackModel, []string{"NECTERE_JEV_FALLBACK_MODEL", "NECTERE_DECISIONS_FALLBACK_MODEL"}},
+		{&cfg.ABModel, []string{"NECTERE_JEV_AB_MODEL", "NECTERE_DECISIONS_AB_MODEL"}},
+		{&cfg.QuotaBucket, []string{"NECTERE_JEV_QUOTA_BUCKET", "NECTERE_DECISIONS_QUOTA_BUCKET"}},
+		{&cfg.StubbyBin, []string{"NECTERE_JEV_STUBBY_BIN", "NECTERE_DECISIONS_STUBBY_BIN"}},
+		{&cfg.StubbyTarget, []string{"NECTERE_JEV_STUBBY_TARGET", "NECTERE_DECISIONS_TARGET"}},
+		{&cfg.HTTPAPIKey, []string{"NECTERE_JEV_API_KEY", "NECTERE_DECISIONS_API_KEY", "GEMINI_API_KEY"}},
+		{&cfg.HTTPBearerToken, []string{"NECTERE_JEV_BEARER_TOKEN", "NECTERE_DECISIONS_BEARER_TOKEN"}},
+	} {
+		if v := firstNonEmptyEnv(kv.keys...); v != "" {
+			*kv.dst = v
 		}
 	}
 	if v := firstNonEmptyEnv("NECTERE_JEV_LOCAL_PROXY_URL", "NECTERE_DECISIONS_LOCAL_PROXY_URL"); v != "" {
-		switch strings.ToLower(v) {
-		case "off", "none", "disabled", "false", "0":
+		if dis, _ := TryF5IsDisabledEnvToken(decFariNorm(v, 32)); dis {
 			cfg.LocalProxyURL = ""
-		default:
+		} else {
 			cfg.LocalProxyURL = v
 		}
 	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_STUBBY_BIN", "NECTERE_DECISIONS_STUBBY_BIN"); v != "" {
-		cfg.StubbyBin = v
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_STUBBY_TARGET", "NECTERE_DECISIONS_TARGET"); v != "" {
-		cfg.StubbyTarget = v
-	}
+	rawTransport := firstNonEmptyEnv("NECTERE_JEV_TRANSPORT", "NECTERE_DECISIONS_TRANSPORT")
 	if v := firstNonEmptyEnv("NECTERE_JEV_HTTP_URL", "NECTERE_DECISIONS_HTTP_URL"); v != "" {
 		cfg.HTTPBaseURL = v
-		if !explicitTransport {
-			cfg.TransportKind = TransportHTTP
+	}
+	if rawTransport != "" || cfg.HTTPBaseURL != "" {
+		if tk, err := TryF5ResolveTransportKind(decFariNorm(rawTransport, 32), cfg.HTTPBaseURL != ""); err == nil {
+			cfg.TransportKind = tk
 		}
 	}
 	if v := firstNonEmptyEnv(EnvActiveHooks, "NECTERE_DECISIONS_ACTIVE_HOOKS"); v != "" {
 		cfg.ActiveHooksSet = true
 		low := strings.ToLower(v)
-		switch low {
-		case "off", "none", "disabled", "false", "0", ModeShadow:
+		if dis, _ := TryF5IsDisabledEnvToken(decFariNorm(low, 32)); dis || low == ModeShadow {
 			cfg.ActiveHooks = nil
-		default:
+		} else {
 			var hooks []string
 			for _, part := range strings.Split(low, ",") {
 				if h := strings.TrimSpace(part); h != "" {
@@ -186,75 +185,43 @@ func ConfigFromEnv(dataDir string) Config {
 			cfg.ActiveHooks = hooks
 		}
 	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_API_KEY", "NECTERE_DECISIONS_API_KEY", "GEMINI_API_KEY"); v != "" {
-		cfg.HTTPAPIKey = v
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_BEARER_TOKEN", "NECTERE_DECISIONS_BEARER_TOKEN"); v != "" {
-		cfg.HTTPBearerToken = v
-	}
 	if v := firstNonEmptyEnv("NECTERE_JEV_DB_PATH", "NECTERE_DECISIONS_DB_PATH"); v != "" {
 		cfg.DBPath = ResolveShadowDBPath(v)
 	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_MAX_QPS", "NECTERE_DECISIONS_MAX_QPS"); v != "" {
-		if q, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(q) && !math.IsInf(q, 0) && q > 0 {
-			cfg.MaxQPS = q
-		}
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_MAX_CONCURRENCY", "NECTERE_DECISIONS_MAX_CONCURRENCY"); v != "" {
-		if c, err := strconv.Atoi(v); err == nil && c > 0 {
-			cfg.MaxConcurrency = c
-		}
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_QUEUE_CAP", "NECTERE_DECISIONS_QUEUE_CAP"); v != "" {
-		if c, err := strconv.Atoi(v); err == nil && c > 0 {
-			cfg.QueueCap = c
-		}
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_TIMEOUT_MS", "NECTERE_DECISIONS_TIMEOUT_MS"); v != "" {
-		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
-			cfg.CallTimeout = time.Duration(ms) * time.Millisecond
-		}
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_COST_ROUTER_TIMEOUT_MS", "NECTERE_DECISIONS_COST_ROUTER_TIMEOUT_MS"); v != "" {
-		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
-			cfg.CostRouterTimeout = time.Duration(ms) * time.Millisecond
-		}
-	}
-	if v := firstNonEmptyEnv(EnvDAGReflexMinConf, "NECTERE_DECISIONS_DAG_REFLEX_MIN_CONF"); v != "" {
-		if c, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(c) && !math.IsInf(c, 0) && c > 0 && c <= 1 {
-			cfg.DAGReflexMinConf = c
-		}
-	}
-	if v := firstNonEmptyEnv(EnvDissentRejectMinConf, "NECTERE_DECISIONS_DISSENT_REJECT_MIN_CONF"); v != "" {
-		if c, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(c) && !math.IsInf(c, 0) && c > 0 && c <= 1 {
-			cfg.DissentRejectMinConf = c
-		}
-	}
-	if v := firstNonEmptyEnv(EnvCostRouterMinAccuracyPct); v != "" {
-		if pct, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(pct) && !math.IsInf(pct, 0) && pct >= 0 && pct <= 100 {
-			cfg.CostRouterMinAccuracyPct = pct
-			cfg.CostRouterGateDisabled = pct == 0
-		}
-	}
-	if v := firstNonEmptyEnv(EnvCostRouterGateWindowHours); v != "" {
-		if hrs, err := strconv.ParseFloat(v, 64); err == nil && !math.IsNaN(hrs) && !math.IsInf(hrs, 0) && hrs > 0 {
-			cfg.CostRouterGateWindow = time.Duration(hrs * float64(time.Hour))
-		}
-	}
-	if v := firstNonEmptyEnv(EnvCostRouterGateMinSamples); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 {
-			cfg.CostRouterGateMinSamples = n
-		}
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_CB_FAILURES", "NECTERE_DECISIONS_CB_FAILURES"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil {
-			cfg.CircuitBreakerFailures = n
-		}
-	}
-	if v := firstNonEmptyEnv("NECTERE_JEV_CB_COOLDOWN_MS", "NECTERE_DECISIONS_CB_COOLDOWN_MS"); v != "" {
-		if ms, err := strconv.Atoi(v); err == nil && ms > 0 {
-			cfg.CircuitBreakerCooldown = time.Duration(ms) * time.Millisecond
-		}
+	abR, hasAB := parseF64("NECTERE_JEV_AB_RATE", "NECTERE_DECISIONS_AB_RATE")
+	qps, hasQPS := parseF64("NECTERE_JEV_MAX_QPS", "NECTERE_DECISIONS_MAX_QPS")
+	conc, hasConc := parseI64("NECTERE_JEV_MAX_CONCURRENCY", "NECTERE_DECISIONS_MAX_CONCURRENCY")
+	qcap, hasQCap := parseI64("NECTERE_JEV_QUEUE_CAP", "NECTERE_DECISIONS_QUEUE_CAP")
+	tms, hasTms := parseI64("NECTERE_JEV_TIMEOUT_MS", "NECTERE_DECISIONS_TIMEOUT_MS")
+	crtms, hasCRTms := parseI64("NECTERE_JEV_COST_ROUTER_TIMEOUT_MS", "NECTERE_DECISIONS_COST_ROUTER_TIMEOUT_MS")
+	dagC, hasDagC := parseF64(EnvDAGReflexMinConf, "NECTERE_DECISIONS_DAG_REFLEX_MIN_CONF")
+	disC, hasDisC := parseF64(EnvDissentRejectMinConf, "NECTERE_DECISIONS_DISSENT_REJECT_MIN_CONF")
+	crAcc, hasCRAcc := parseF64(EnvCostRouterMinAccuracyPct)
+	crWin, hasCRWin := parseF64(EnvCostRouterGateWindowHours)
+	crMin, hasCRMin := parseI64(EnvCostRouterGateMinSamples)
+	cbF, hasCBF := parseI64("NECTERE_JEV_CB_FAILURES", "NECTERE_DECISIONS_CB_FAILURES")
+	cbC, hasCBC := parseI64("NECTERE_JEV_CB_COOLDOWN_MS", "NECTERE_DECISIONS_CB_COOLDOWN_MS")
+	if sc, err := TryF5ResolveRunnerEnvScalars(F5RunnerEnvScalarsIn{
+		DefAbRate: cfg.ABSampleRate, HasAbRate: hasAB, AbRate: abR, DefMaxQps: cfg.MaxQPS, HasMaxQps: hasQPS, MaxQps: qps,
+		DefMaxConc: int64(cfg.MaxConcurrency), HasMaxConc: hasConc, MaxConc: conc, DefQueueCap: int64(cfg.QueueCap), HasQueueCap: hasQCap, QueueCap: qcap,
+		DefTimeoutMs: cfg.CallTimeout.Milliseconds(), HasTimeoutMs: hasTms, TimeoutMs: tms,
+		DefCrTimeoutMs: cfg.CostRouterTimeout.Milliseconds(), HasCrTimeoutMs: hasCRTms, CrTimeoutMs: crtms,
+		DefDagMinConf: cfg.DAGReflexMinConf, HasDagMinConf: hasDagC, DagMinConf: dagC,
+		DefDissentMinConf: cfg.DissentRejectMinConf, HasDissentMinConf: hasDisC, DissentMinConf: disC,
+		DefCrMinAcc: cfg.CostRouterMinAccuracyPct, HasCrMinAcc: hasCRAcc, CrMinAcc: crAcc,
+		DefCrWindowHr: cfg.CostRouterGateWindow.Hours(), HasCrWindowHr: hasCRWin, CrWindowHr: crWin,
+		DefCrMinSamples: int64(cfg.CostRouterGateMinSamples), HasCrMinSamples: hasCRMin, CrMinSamples: crMin,
+		DefCbFailures: int64(cfg.CircuitBreakerFailures), HasCbFailures: hasCBF, CbFailures: cbF,
+		DefCbCooldownMs: cfg.CircuitBreakerCooldown.Milliseconds(), HasCbCooldownMs: hasCBC, CbCooldownMs: cbC,
+	}); err == nil {
+		cfg.ABSampleRate, cfg.MaxQPS = sc.AbRate, sc.MaxQps
+		cfg.MaxConcurrency, cfg.QueueCap = int(sc.MaxConc), int(sc.QueueCap)
+		cfg.CallTimeout, cfg.CostRouterTimeout = time.Duration(sc.TimeoutMs)*time.Millisecond, time.Duration(sc.CrTimeoutMs)*time.Millisecond
+		cfg.DAGReflexMinConf, cfg.DissentRejectMinConf = sc.DagMinConf, sc.DissentMinConf
+		cfg.CostRouterMinAccuracyPct, cfg.CostRouterGateDisabled = sc.CrMinAcc, sc.CrGateDisabled
+		cfg.CostRouterGateWindow = time.Duration(sc.CrWindowHr * float64(time.Hour))
+		cfg.CostRouterGateMinSamples, cfg.CircuitBreakerFailures = int(sc.CrMinSamples), int(sc.CbFailures)
+		cfg.CircuitBreakerCooldown = time.Duration(sc.CbCooldownMs) * time.Millisecond
 	}
 	return cfg
 }
@@ -1253,55 +1220,31 @@ func buildObservation(
 		return obs
 	}
 
-	obs.Confidence = ans.Confidence
-	if ans.Applicability > 0 || ans.AbstentionLogLikelihood != 0 {
-		obs.Applicability = ans.Applicability
-	}
-
+	in := F5ObsAnswerIn{AnsConfidence: ans.Confidence, AnsApplicability: ans.Applicability, AnsAbstentionLl: ans.AbstentionLogLikelihood}
 	switch {
 	case ans.Noul != nil:
-		obs.QuestionType = string(QuestionTypeNoul)
-		val := ans.Noul.Value
-		obs.PredictedBool = &val
-		if val {
-			obs.PredictedLabel = "true"
-		} else {
-			obs.PredictedLabel = "false"
-		}
-		p := ans.Noul.Noul
-		if p == 0 && ans.Noul.TrueProbability > 0 {
-			p = ans.Noul.TrueProbability
-		}
-		obs.PredictedProb = p
-		if obs.Confidence == 0 && p > 0 {
-			obs.Confidence = max(p, 1.0-p)
-		}
-
+		in.Kind, in.NoulVal, in.NoulProb, in.NoulTrueProb = "noul", ans.Noul.Value, ans.Noul.Noul, ans.Noul.TrueProbability
 	case ans.Choice != nil:
-		obs.QuestionType = string(QuestionTypeChoice)
-		obs.PredictedLabel = ans.Choice.Choice
-		obs.PredictedBool = nil
-		obs.Probabilities = cloneProbMap(ans.Choice.Probabilities)
-		if p, exists := ans.Choice.Probabilities[ans.Choice.Choice]; exists {
-			obs.PredictedProb = p
-			if obs.Confidence == 0 {
-				obs.Confidence = p
-			}
-		}
-
+		p, ex := ans.Choice.Probabilities[ans.Choice.Choice]
+		in.Kind, in.ChoiceProbExists, in.ChoiceProb = "choice", ex, p
 	case ans.Score != nil:
-		obs.QuestionType = string(QuestionTypeScore)
-		sc := ans.Score.Score
-		obs.PredictedScore = &sc
-		obs.PredictedBool = nil
-		obs.PredictedLabel = strconv.Itoa(ans.Score.MostLikelyLevel)
-		if p, exists := ans.Score.Probabilities[ans.Score.MostLikelyLevel]; exists {
-			obs.PredictedProb = p
+		p, ex := ans.Score.Probabilities[ans.Score.MostLikelyLevel]
+		in.Kind, in.ScoreProbExists, in.ScoreProb = "score", ex, p
+	}
+	if ex, err := TryF5ExtractObservationAnswer(in); err == nil {
+		obs.Confidence, obs.Applicability, obs.PredictedProb = ex.Confidence, ex.Applicability, ex.PredProb
+		if ex.QuestionType != "" {
+			obs.QuestionType = ex.QuestionType
 		}
-		if obs.Confidence == 0 {
-			obs.Confidence = obs.PredictedProb
+		if ex.HasPredBool {
+			val := ex.PredBool
+			obs.PredictedBool, obs.PredictedLabel = &val, strconv.FormatBool(val)
+		} else if ex.UseChoiceLabel && ans.Choice != nil {
+			obs.PredictedLabel, obs.PredictedBool, obs.Probabilities = ans.Choice.Choice, nil, cloneProbMap(ans.Choice.Probabilities)
+		} else if ex.UseScoreLabel && ans.Score != nil {
+			sc := ans.Score.Score
+			obs.PredictedScore, obs.PredictedBool, obs.PredictedLabel = &sc, nil, strconv.Itoa(ans.Score.MostLikelyLevel)
 		}
 	}
-
 	return obs
 }

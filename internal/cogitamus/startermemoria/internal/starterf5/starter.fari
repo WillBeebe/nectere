@@ -1,0 +1,438 @@
+fari 5
+
+export application cogitamus_starter
+
+profile
+    name "cogitamus_starter_f5"
+    max_loop_steps 4096
+    max_alloc_bytes 2097152
+    max_call_depth 16
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record BlendCfgOut
+    prior_weight: Float64
+    max_age_ns: Int64
+    shift_tv_threshold: Float64
+    shift_kl_threshold: Float64
+    shift_decay_rate: Float64
+    shift_confidence_half_life: Float64
+    tie_epsilon: Float64
+end
+
+export record LocalSummaryOut
+    clean: Seq<Float64, 0, 16>
+    total: Float64
+    probs: Seq<Float64, 0, 16>
+    valid: Bool
+end
+
+export record ArgMaxOut
+    idx: Int64
+    tied: Bool
+end
+
+export record StochasticRowOut
+    code: Int64
+    bad_val: Float64
+    sum: Float64
+end
+
+pure fn is_invalid_float(v: Float64) -> Bool
+    is_nan(v) || is_inf(v)
+end
+
+pure fn f64_at16(xs: Seq<Float64, 0, 16>, i: Int64) -> Float64
+    xs.get(i as UInt64).unwrap_or(0.0)
+end
+
+pure fn f64_at27(xs: Seq<Float64, 0, 27>, i: Int64) -> Float64
+    xs.get(i as UInt64).unwrap_or(0.0)
+end
+
+pure fn push_f64_16(xs: Seq<Float64, 0, 16>, v: Float64) -> Seq<Float64, 0, 16>
+    let res: Result<Seq<Float64, 0, 16>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn push_f64_27(xs: Seq<Float64, 0, 27>, v: Float64) -> Seq<Float64, 0, 27>
+    let res: Result<Seq<Float64, 0, 27>, Unit> = xs.append(v)
+    match res
+        Ok(s) -> s
+        Err(_) -> xs
+    end
+end
+
+pure fn abs_f64(v: Float64) -> Float64
+    if v < 0.0 then -v else v end
+end
+
+export pure fn clamp_prior_weight(w: Float64) -> Float64
+    if w == 0.0 || is_invalid_float(w) then
+        return 12.0
+    end
+    if w < 1.0 then
+        return 1.0
+    end
+    if w > 24.0 then
+        return 24.0
+    end
+    w
+end
+
+export pure fn normalize_blend_config(prior_weight: Float64, max_age_ns: Int64, tv_thresh: Float64, kl_thresh: Float64, decay_rate: Float64, half_life: Float64, tie_eps: Float64) -> BlendCfgOut
+    let pw: Float64 = clamp_prior_weight(prior_weight)
+    let ma: Int64 = if max_age_ns == 0i64 then 7776000000000000i64 else max_age_ns end
+    let tv: Float64 = if tv_thresh <= 0.0 || is_invalid_float(tv_thresh) then 0.25 else tv_thresh end
+    let kl: Float64 = if kl_thresh <= 0.0 || is_invalid_float(kl_thresh) then 0.15 else kl_thresh end
+    let dr: Float64 = if decay_rate <= 0.0 || is_invalid_float(decay_rate) then 4.0 else decay_rate end
+    let hl: Float64 = if half_life <= 0.0 || is_invalid_float(half_life) then 6.0 else half_life end
+    let te: Float64 = if tie_eps <= 0.0 || is_invalid_float(tie_eps) then 0.000000001 else tie_eps end
+    BlendCfgOut {
+        prior_weight: pw,
+        max_age_ns: ma,
+        shift_tv_threshold: tv,
+        shift_kl_threshold: kl,
+        shift_decay_rate: dr,
+        shift_confidence_half_life: hl,
+        tie_epsilon: te
+    }
+end
+
+pure fn floor_pos_i64(x: Float64) -> Int64
+    let r: Int64 = x as Int64
+    if (r as Float64) > x then
+        return r - 1i64
+    end
+    r
+end
+
+export pure fn floor_local_evidence(n_local: Float64) -> Int64
+    if n_local <= 0.0 || is_invalid_float(n_local) then
+        return 0i64
+    end
+    if n_local >= 9223372036854775808.0 then
+        return 0i64
+    end
+    floor_pos_i64(n_local)
+end
+
+export pure fn expected_classes(spec: Utf8<0, 32>) -> Int64
+    if spec == "duration" then
+        return 3i64
+    end
+    if spec == "rework_risk" || spec == "eligibility_wake" || spec == "taper_cache" then
+        return 2i64
+    end
+    0i64
+end
+
+export pure fn summarize_local(spec: Utf8<0, 32>, local_counts: Seq<Float64, 0, 16>) -> LocalSummaryOut
+    let empty: Seq<Float64, 0, 16> = []
+    let want: Int64 = expected_classes(spec)
+    if want <= 0i64 then
+        return LocalSummaryOut { clean: empty, total: 0.0, probs: empty, valid: false }
+    end
+    let n: Int64 = local_counts.len() as Int64
+    if n == 0i64 then
+        return LocalSummaryOut { clean: empty, total: 0.0, probs: empty, valid: true }
+    end
+    if n != want then
+        return LocalSummaryOut { clean: empty, total: 0.0, probs: empty, valid: false }
+    end
+    let pass1: (Seq<Float64, 0, 16>, Float64, Bool) = repeat max_iters 17 with i: Int64 = 0i64, clean: Seq<Float64, 0, 16> = empty, total: Float64 = 0.0, ok: Bool = true
+        if i >= n || !ok then
+            break (clean, total, ok)
+        end
+        let c: Float64 = f64_at16(local_counts, i)
+        if is_invalid_float(c) || c < 0.0 then
+            continue(i + 1i64, clean, total, false)
+        end
+        if c > 0.0 then
+            let nt: Float64 = total + c
+            if is_invalid_float(nt) || nt >= 9223372036854775808.0 then
+                continue(i + 1i64, clean, nt, false)
+            end
+            continue(i + 1i64, push_f64_16(clean, c), nt, true)
+        end
+        continue(i + 1i64, push_f64_16(clean, 0.0), total, true)
+    end
+    if !pass1.2 then
+        return LocalSummaryOut { clean: empty, total: 0.0, probs: empty, valid: false }
+    end
+    if pass1.1 <= 0.0 then
+        return LocalSummaryOut { clean: pass1.0, total: 0.0, probs: empty, valid: true }
+    end
+    let pass2: (Seq<Float64, 0, 16>, Float64, Bool) = repeat max_iters 17 with i: Int64 = 0i64, probs: Seq<Float64, 0, 16> = empty, psum: Float64 = 0.0, ok: Bool = true
+        if i >= n || !ok then
+            break (probs, psum, ok)
+        end
+        let p: Float64 = f64_at16(pass1.0, i) / pass1.1
+        if is_invalid_float(p) then
+            continue(i + 1i64, probs, psum, false)
+        end
+        continue(i + 1i64, push_f64_16(probs, p), psum + p, true)
+    end
+    if !pass2.2 || is_invalid_float(pass2.1) || abs_f64(pass2.1 - 1.0) > 0.000001 then
+        return LocalSummaryOut { clean: empty, total: 0.0, probs: empty, valid: false }
+    end
+    LocalSummaryOut { clean: pass1.0, total: pass1.1, probs: pass2.0, valid: true }
+end
+
+export pure fn mix_prior_and_local(starter: Seq<Float64, 0, 16>, local_counts: Seq<Float64, 0, 16>, w_eff: Float64, n_local: Float64) -> Seq<Float64, 0, 16>
+    let denom: Float64 = w_eff + n_local
+    if denom <= 0.0 then
+        return starter
+    end
+    let n: Int64 = starter.len() as Int64
+    let ln: Int64 = local_counts.len() as Int64
+    let empty: Seq<Float64, 0, 16> = []
+    repeat max_iters 17 with i: Int64 = 0i64, out: Seq<Float64, 0, 16> = empty
+        if i >= n then
+            break out
+        end
+        let p: Float64 = f64_at16(starter, i)
+        let loc: Float64 = if i < ln then f64_at16(local_counts, i) else 0.0 end
+        let v: Float64 = (loc + w_eff * p) / denom
+        continue(i + 1i64, push_f64_16(out, v))
+    end
+end
+
+export pure fn compute_tv_distance(local_probs: Seq<Float64, 0, 16>, prior_probs: Seq<Float64, 0, 16>) -> Float64
+    let n: Int64 = local_probs.len() as Int64
+    if n == 0i64 || n != (prior_probs.len() as Int64) then
+        return 0.0
+    end
+    let sum_abs: Float64 = repeat max_iters 17 with i: Int64 = 0i64, acc: Float64 = 0.0
+        if i >= n then
+            break acc
+        end
+        let d: Float64 = abs_f64(f64_at16(local_probs, i) - f64_at16(prior_probs, i))
+        continue(i + 1i64, acc + d)
+    end
+    0.5 * sum_abs
+end
+
+export pure fn compute_shift_exponent(tv: Float64, kl: Float64, n_local: Float64, tv_thresh: Float64, kl_thresh: Float64, decay_rate: Float64, half_life: Float64) -> Float64
+    if n_local <= 0.0 then
+        return 0.0
+    end
+    let ex1: Float64 = if tv > tv_thresh then tv - tv_thresh else 0.0 end
+    let ex2: Float64 = if kl > kl_thresh then kl - kl_thresh else 0.0 end
+    let excess: Float64 = ex1 + ex2
+    if excess <= 0.0 then
+        return 0.0
+    end
+    let conf: Float64 = n_local / (n_local + half_life)
+    decay_rate * conf * excess
+end
+
+export pure fn clamp_unit_float(v: Float64) -> Float64
+    if is_invalid_float(v) || v < 0.0 then
+        return 0.0
+    end
+    if v > 1.0 then
+        return 1.0
+    end
+    v
+end
+
+export pure fn compute_takeover_decay(w_eff: Float64, n_local: Float64) -> Float64
+    let denom: Float64 = w_eff + n_local
+    if denom > 0.0 then
+        return w_eff / denom
+    end
+    0.0
+end
+
+export pure fn compute_shift_bps(shift_guard: Float64) -> UInt64
+    if is_invalid_float(shift_guard) || shift_guard >= 1.0 then
+        return 0u64
+    end
+    if shift_guard <= 0.0 then
+        return 10000u64
+    end
+    let scaled: Float64 = (1.0 - shift_guard) * 10000.0 + 0.5
+    if scaled >= 10000.0 then
+        return 10000u64
+    end
+    floor_pos_i64(scaled) as UInt64
+end
+
+export pure fn scale_duration_counts(counts: Seq<Float64, 0, 27>) -> Seq<Float64, 0, 27>
+    let n: Int64 = counts.len() as Int64
+    let grand: Float64 = repeat max_iters 28 with i: Int64 = 0i64, acc: Float64 = 0.0
+        if i >= n then
+            break acc
+        end
+        let v: Float64 = f64_at27(counts, i)
+        let add: Float64 = if v > 0.0 && !is_invalid_float(v) then v else 0.0 end
+        continue(i + 1i64, acc + add)
+    end
+    if grand <= 40.0 then
+        return counts
+    end
+    let scale: Float64 = 40.0 / grand
+    let empty: Seq<Float64, 0, 27> = []
+    repeat max_iters 28 with i: Int64 = 0i64, out: Seq<Float64, 0, 27> = empty
+        if i >= n then
+            break out
+        end
+        let v: Float64 = f64_at27(counts, i)
+        let nv: Float64 = if v > 0.0 && !is_invalid_float(v) then v * scale else 0.0 end
+        continue(i + 1i64, push_f64_27(out, nv))
+    end
+end
+
+export pure fn parse_abstain_reason(s: Utf8<0, 64>) -> Utf8<0, 64>
+    if s == "none" || s == "" then
+        return ""
+    end
+    if s == "digest_mismatch" || s == "schema_mismatch" || s == "untrusted_source" || s == "env_mismatch" || s == "expired_or_stale" || s == "tied_posterior" then
+        return s
+    end
+    "digest_mismatch"
+end
+
+export pure fn parse_advisory_mode(s: Utf8<0, 64>) -> Utf8<0, 64>
+    if s == "starter_active" || s == "shift_damped" || s == "local_takeover" then
+        return s
+    end
+    "abstain"
+end
+
+export pure fn arg_max(probs: Seq<Float64, 0, 16>, eps: Float64) -> ArgMaxOut
+    let n: Int64 = probs.len() as Int64
+    if n == 0i64 then
+        return ArgMaxOut { idx: -1i64, tied: true }
+    end
+    let eff_eps: Float64 = if eps <= 0.0 || is_invalid_float(eps) then 0.000000001 else eps end
+    let scan: (Int64, Float64, Bool, Float64, Bool, Bool) = repeat max_iters 17 with i: Int64 = 0i64, best: Int64 = -1i64, top1: Float64 = 0.0, has1: Bool = false, top2: Float64 = 0.0, has2: Bool = false, bad: Bool = false
+        if i >= n || bad then
+            break (best, top1, has1, top2, has2, bad)
+        end
+        let p: Float64 = f64_at16(probs, i)
+        if is_invalid_float(p) then
+            continue(i + 1i64, -1i64, top1, has1, top2, has2, true)
+        end
+        if !has1 || p > top1 then
+            let prev_i: Int64 = i
+            let prev_top1: Float64 = top1
+            let prev_has1: Bool = has1
+            continue(i + 1i64, prev_i, p, true, prev_top1, prev_has1, false)
+        end
+        if !has2 || p > top2 then
+            continue(i + 1i64, best, top1, has1, p, true, false)
+        end
+        continue(i + 1i64, best, top1, has1, top2, has2, false)
+    end
+    if scan.5 then
+        return ArgMaxOut { idx: -1i64, tied: true }
+    end
+    if n > 1i64 && scan.4 && (scan.1 - scan.3) <= eff_eps then
+        return ArgMaxOut { idx: -1i64, tied: true }
+    end
+    ArgMaxOut { idx: scan.0, tied: false }
+end
+
+pure fn compat_dim_match(b_val: Utf8<0, 128>, t_val: Utf8<0, 128>, wildcard: Utf8<0, 128>) -> Bool
+    if b_val == "" || t_val == "" then
+        return false
+    end
+    if b_val == wildcard || b_val == "any" || t_val == "any" || t_val == wildcard then
+        return true
+    end
+    b_val == t_val
+end
+
+export pure fn compat_env_matches(b_proto: Utf8<0, 128>, b_feat: Utf8<0, 128>, b_os: Utf8<0, 128>, b_ws: Utf8<0, 128>, t_proto: Utf8<0, 128>, t_feat: Utf8<0, 128>, t_os: Utf8<0, 128>, t_ws: Utf8<0, 128>) -> Bool
+    if b_proto == "" || t_proto == "" || b_proto != t_proto then
+        return false
+    end
+    if b_feat == "" || t_feat == "" || b_feat != t_feat then
+        return false
+    end
+    if !compat_dim_match(b_os, t_os, "portable") then
+        return false
+    end
+    compat_dim_match(b_ws, t_ws, "any")
+end
+
+export pure fn meets_min_evidence(local_ev: Int64, min_local: Int64) -> Bool
+    if min_local <= 0i64 then
+        return true
+    end
+    local_ev >= min_local
+end
+
+export pure fn is_recognized_source_label(src: Utf8<0, 64>) -> Bool
+    src == "embedded-pinned" || src == "signed-local" || src == "verified-artifact"
+end
+
+export pure fn is_valid_lower_hex(s: Utf8<0, 256>, want_len: Int64) -> Bool
+    if (s.byte_len() as Int64) != want_len then
+        return false
+    end
+    repeat max_iters 257 with i: Int64 = 0i64, ok: Bool = true
+        if i >= want_len || !ok then
+            break ok
+        end
+        let b: UInt8 = s.byte_at(i as UInt64).unwrap_or(0u8)
+        let good: Bool = (b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)
+        continue(i + 1i64, ok && good)
+    end
+end
+
+export pure fn validate_stochastic_row(row: Seq<Float64, 0, 16>) -> StochasticRowOut
+    let n: Int64 = row.len() as Int64
+    let scan: (Float64, Bool, Float64) = repeat max_iters 17 with i: Int64 = 0i64, sum: Float64 = 0.0, bad: Bool = false, bad_v: Float64 = 0.0
+        if i >= n || bad then
+            break (sum, bad, bad_v)
+        end
+        let v: Float64 = f64_at16(row, i)
+        if is_invalid_float(v) || v <= 0.0 || v >= 1.0 then
+            continue(i + 1i64, sum, true, v)
+        end
+        continue(i + 1i64, sum + v, false, bad_v)
+    end
+    if scan.1 then
+        return StochasticRowOut { code: 1i64, bad_val: scan.2, sum: scan.0 }
+    end
+    if abs_f64(scan.0 - 1.0) > 0.000001 then
+        return StochasticRowOut { code: 2i64, bad_val: 0.0, sum: scan.0 }
+    end
+    StochasticRowOut { code: 0i64, bad_val: 0.0, sum: scan.0 }
+end
+
+export pure fn is_fresh_unix(created_at: Int64, expires_at: Int64, now_unix: Int64, max_age_sec: Int64, check_max_age: Bool) -> Bool
+    if created_at <= 0i64 || expires_at <= created_at then
+        return false
+    end
+    if now_unix < created_at || now_unix >= expires_at then
+        return false
+    end
+    if check_max_age && (now_unix - created_at) > max_age_sec then
+        return false
+    end
+    true
+end
+
+export pure fn clamp_prior_weight_i64(w_int: Int64) -> Int64
+    clamp_prior_weight(w_int as Float64) as Int64
+end
+
+export pure fn prior_weight_in_bounds(w_int: Int64) -> Bool
+    let w: Float64 = clamp_prior_weight(w_int as Float64)
+    w >= 1.0 && w <= 24.0
+end
+
+export pure fn arg_max_tied_pair(a_bps: Int64, b_bps: Int64) -> Bool
+    let s: Seq<Float64, 0, 16> = [(a_bps as Float64) / 10000.0, (b_bps as Float64) / 10000.0]
+    arg_max(s, 0.000000001).tied
+end

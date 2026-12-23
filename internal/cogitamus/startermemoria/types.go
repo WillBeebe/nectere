@@ -5,6 +5,9 @@ package startermemoria
 import (
 	"crypto/ed25519"
 	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria/internal/starterf5"
 )
 
 const (
@@ -100,29 +103,15 @@ func DefaultCompatEnv() CompatEnv {
 
 // Matches reports whether this bundle environment is compatible with target.
 func (e CompatEnv) Matches(target CompatEnv) bool {
-	if e.ProtocolFamily == "" || target.ProtocolFamily == "" || e.ProtocolFamily != target.ProtocolFamily {
-		return false
+	for _, s := range []string{e.ProtocolFamily, e.FeatureSpace, e.OSArch, e.WorkspaceMode, target.ProtocolFamily, target.FeatureSpace, target.OSArch, target.WorkspaceMode} {
+		if len(s) > 128 || !utf8.ValidString(s) {
+			return false
+		}
 	}
-	if e.FeatureSpace == "" || target.FeatureSpace == "" || e.FeatureSpace != target.FeatureSpace {
-		return false
-	}
-	if !compatDimMatch(e.OSArch, target.OSArch, "portable") {
-		return false
-	}
-	if !compatDimMatch(e.WorkspaceMode, target.WorkspaceMode, "any") {
-		return false
-	}
-	return true
-}
-
-func compatDimMatch(bundleVal, targetVal, wildcard string) bool {
-	if bundleVal == "" || targetVal == "" {
-		return false
-	}
-	if bundleVal == wildcard || bundleVal == "any" || targetVal == "any" || targetVal == wildcard {
-		return true
-	}
-	return bundleVal == targetVal
+	return starterf5.CompatEnvMatches(
+		e.ProtocolFamily, e.FeatureSpace, e.OSArch, e.WorkspaceMode,
+		target.ProtocolFamily, target.FeatureSpace, target.OSArch, target.WorkspaceMode,
+	)
 }
 
 // StarterPayload holds the canonical signed body of a per-specialist starter bundle.
@@ -242,8 +231,5 @@ type BlendResult struct {
 // MeetsMinEvidence checks minLocal strictly against real LocalEvidenceCount,
 // completely independent of any starter PriorWeight pseudo-counts.
 func (r BlendResult) MeetsMinEvidence(minLocal int) bool {
-	if minLocal <= 0 {
-		return true
-	}
-	return r.LocalEvidenceCount >= minLocal
+	return starterf5.MeetsMinEvidence(int64(r.LocalEvidenceCount), int64(minLocal))
 }

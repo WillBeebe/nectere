@@ -1,0 +1,50 @@
+scenario critic_invariants
+  entry test_clause_severity_i64
+  seed 42
+  given has_failed false
+  given has_full false
+  given has_missing_race true
+  given requires_race true
+  at 0ms test_clause_severity_i64
+  expect valid_pass verdict_valid("pass_advisory") == true "pass_advisory is valid"
+  expect invalid_accept verdict_valid("accept") == false "accept is forbidden"
+  expect held_out_hit contains_held_out_marker("load hidden_test answer_key") == true "held-out marker detected"
+  expect held_out_clean contains_held_out_marker("unit test verification report") == false "clean text not flagged"
+  expect cli_flag_hit has_cli_flag("farigen -build -check -v", "-check") == true "cli flag matched"
+  expect cli_flag_miss has_cli_flag("farigen --no-checkout", "-check") == false "partial flag rejected"
+  expect test_fail_sev test_clause_severity_i64(true, false, false, true) == 9500 "failed receipt severity is 9500"
+  expect test_full_sev test_clause_severity_i64(false, true, false, true) == 0 "verified receipt severity is 0"
+  expect test_race_sev test_clause_severity_i64(false, false, true, true) == 6200 "missing race flag severity is 6200"
+  expect hex64_valid is_lower_hex_64("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef") == true "valid sha256 hex64"
+  expect hex64_bad is_lower_hex_64("0123456789ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef") == false "uppercase hex rejected"
+  expect gap_actionable is_actionable_verification_gap("weak_evidence", "test_verification", "missing_race_flag") == true "test weak gap is actionable"
+  expect gap_non_actionable is_actionable_verification_gap("weak_evidence", "general", "missing_artifact_heading") == false "general weak overlap not actionable"
+end
+
+generator gen_missing_cnt
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 4
+end
+
+property checklist_scores_always_bounded
+  forall missing_cnt: Int64 from gen_missing_cnt
+  max_cases 20
+  shrink_max_steps 8
+  expect checklist_risk_bounded(missing_cnt) == true
+end
+
+generator gen_risk_bps
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 10000
+end
+
+property confidence_always_5000_to_10000
+  forall risk_i: Int64 from gen_risk_bps
+  max_cases 32
+  shrink_max_steps 8
+  expect confidence_in_range(risk_i) == true
+end

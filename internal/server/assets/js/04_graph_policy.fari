@@ -1,0 +1,248 @@
+fari 5
+export application graph_policy
+
+profile
+    name "nectere_graph_policy"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    allow_float64 true
+    float_nan canonical
+    float_inf reject
+    float_rounding half_even
+end
+
+export record VectorGlyphSpec
+    found: Bool
+    w: Float64
+    d: Utf8<0, 256>
+end
+
+export record GyroPlaneSpec
+    r_frac: Float64
+    count: Int32
+    tilt_x: Float64
+    tilt_z: Float64
+    speed: Float64
+    prec: Float64
+    lum: Float64
+    outer: Bool
+end
+
+export record RgbaPacked
+    r: Int32
+    g: Int32
+    b: Int32
+    qa: Int32
+    key: Float64
+end
+
+export pure fn recovery_status_rank(st: Utf8<0, 32>) -> Int32
+    match st
+        "accepted" -> 4i32
+        "reviewed" -> 3i32
+        "reported" -> 2i32
+        "active"   -> 1i32
+        _          -> 0i32
+    end
+end
+
+export pure fn is_hot_bucket(b: Utf8<0, 32>) -> Bool
+    b == "running" || b == "blocked" || b == "failed"
+end
+
+export pure fn glyph_id_override(b: Utf8<0, 32>) -> Utf8<0, 32>
+    match b
+        "superseded"   -> "g-superseded"
+        "bypassed"     -> "g-skipped"
+        "waiting_hold" -> "g-hold"
+        "hold"         -> "g-hold"
+        _              -> ""
+    end
+end
+
+export pure fn bitmap_digit_row(ch: Utf8<0, 4>, row: Int32) -> Int32
+    if row < 0i32 || row > 4i32 then
+        return -1i32
+    end
+    let bits: Seq<Int32, 0, 8> = match ch
+        "0" -> [7i32, 5i32, 5i32, 5i32, 7i32]
+        "1" -> [2i32, 6i32, 2i32, 2i32, 7i32]
+        "2" -> [7i32, 1i32, 7i32, 4i32, 7i32]
+        "3" -> [7i32, 1i32, 7i32, 1i32, 7i32]
+        "4" -> [5i32, 5i32, 7i32, 1i32, 1i32]
+        "5" -> [7i32, 4i32, 7i32, 1i32, 7i32]
+        "6" -> [7i32, 4i32, 7i32, 5i32, 7i32]
+        "7" -> [7i32, 1i32, 1i32, 1i32, 1i32]
+        "8" -> [7i32, 5i32, 7i32, 5i32, 7i32]
+        "9" -> [7i32, 5i32, 7i32, 1i32, 7i32]
+        _   -> []
+    end
+    unwrap_or(seq_get(bits, row as UInt64), -1i32)
+end
+
+export pure fn vector_glyph_spec(ch: Utf8<0, 4>) -> VectorGlyphSpec
+    match ch
+        "3" -> VectorGlyphSpec { found: true, w: 5.0, d: "M0.6,1.3 C1.2,0.4 2.1,0.2 3.0,0.2 C4.1,0.2 4.7,0.9 4.7,2.0 C4.7,3.1 3.9,3.9 2.6,4.0 H1.8 M2.6,4.0 C4.1,4.1 4.9,4.9 4.9,6.1 C4.9,7.4 4.0,8.2 2.7,8.2 C1.6,8.2 0.8,7.7 0.4,6.9" }
+        "A" -> VectorGlyphSpec { found: true, w: 5.8, d: "M0.4,8.2 L2.9,0.2 L5.4,8.2 M1.2,5.6 H4.6" }
+        "B" -> VectorGlyphSpec { found: true, w: 5.4, d: "M0.5,0.2 V8.2 H3.4 C4.7,8.2 5.1,7.3 5.1,6.2 C5.1,5.0 4.5,4.1 3.2,4.1 H0.5 M0.5,0.2 H3.2 C4.4,0.2 4.9,1.0 4.9,2.1 C4.9,3.2 4.3,4.1 3.2,4.1" }
+        "C" -> VectorGlyphSpec { found: true, w: 5.4, d: "M5.0,1.4 C4.5,0.5 3.6,0.2 2.7,0.2 C1.1,0.2 0.3,1.8 0.3,4.2 C0.3,6.6 1.1,8.2 2.7,8.2 C3.7,8.2 4.6,7.8 5.0,6.9" }
+        "E" -> VectorGlyphSpec { found: true, w: 5.0, d: "M4.6,0.2 H0.5 V8.2 H4.7 M0.5,4.1 H4.0" }
+        "F" -> VectorGlyphSpec { found: true, w: 4.8, d: "M4.5,0.2 H0.5 V8.2 M0.5,4.1 H3.9" }
+        "G" -> VectorGlyphSpec { found: true, w: 5.8, d: "M5.1,1.4 C4.6,0.5 3.7,0.2 2.8,0.2 C1.1,0.2 0.3,1.8 0.3,4.2 C0.3,6.6 1.1,8.2 2.9,8.2 C4.2,8.2 5.2,7.3 5.2,5.8 V4.5 H3.1" }
+        "H" -> VectorGlyphSpec { found: true, w: 5.4, d: "M0.5,0.2 V8.2 M4.9,0.2 V8.2 M0.5,4.1 H4.9" }
+        "K" -> VectorGlyphSpec { found: true, w: 5.4, d: "M0.5,0.2 V8.2 M4.9,0.3 L0.7,4.3 L5.0,8.2" }
+        "L" -> VectorGlyphSpec { found: true, w: 4.6, d: "M0.5,0.2 V8.2 H4.4" }
+        "N" -> VectorGlyphSpec { found: true, w: 5.6, d: "M0.5,8.2 V0.2 L5.1,8.2 V0.2" }
+        "O" -> VectorGlyphSpec { found: true, w: 5.8, d: "M2.9,0.2 C1.2,0.2 0.3,1.8 0.3,4.2 C0.3,6.6 1.2,8.2 2.9,8.2 C4.6,8.2 5.5,6.6 5.5,4.2 C5.5,1.8 4.6,0.2 2.9,0.2 Z" }
+        "P" -> VectorGlyphSpec { found: true, w: 5.2, d: "M0.5,8.2 V0.2 H3.2 C4.4,0.2 5.0,1.0 5.0,2.3 C5.0,3.6 4.4,4.4 3.2,4.4 H0.5" }
+        "S" -> VectorGlyphSpec { found: true, w: 5.2, d: "M4.7,1.4 C4.3,0.5 3.5,0.2 2.5,0.2 C1.2,0.2 0.4,1.0 0.4,2.1 C0.4,3.3 1.4,3.8 2.7,4.2 C4.1,4.6 4.9,5.2 4.9,6.3 C4.9,7.5 3.9,8.2 2.5,8.2 C1.4,8.2 0.6,7.7 0.3,6.8" }
+        "T" -> VectorGlyphSpec { found: true, w: 5.4, d: "M0.3,0.2 H5.1 M2.7,0.2 V8.2" }
+        "X" -> VectorGlyphSpec { found: true, w: 5.4, d: "M0.4,0.2 L5.0,8.2 M5.0,0.2 L0.4,8.2" }
+        "a" -> VectorGlyphSpec { found: true, w: 4.6, d: "M0.8,3.4 C1.4,2.7 2.4,2.5 3.2,2.8 C3.9,3.1 4.2,3.8 4.2,4.8 V8.2 M4.2,5.2 C2.9,5.0 0.4,5.2 0.4,6.7 C0.4,7.8 1.3,8.3 2.3,8.2 C3.2,8.1 3.8,7.6 4.2,6.9" }
+        "e" -> VectorGlyphSpec { found: true, w: 4.8, d: "M0.4,5.4 H4.5 C4.5,3.7 3.6,2.6 2.4,2.6 C1.1,2.6 0.3,3.8 0.3,5.4 C0.3,7.2 1.2,8.2 2.6,8.2 C3.5,8.2 4.1,7.8 4.5,7.2" }
+        "g" -> VectorGlyphSpec { found: true, w: 4.8, d: "M4.3,2.7 V7.9 C4.3,9.5 3.4,10.2 2.1,10.2 C1.3,10.2 0.7,9.8 0.4,9.2 M4.3,5.2 C4.3,3.7 3.4,2.6 2.2,2.6 C1.0,2.6 0.3,3.7 0.3,5.3 C0.3,6.9 1.0,7.9 2.2,7.9 C3.2,7.9 3.9,7.2 4.3,6.1" }
+        "i" -> VectorGlyphSpec { found: true, w: 2.0, d: "M1.0,2.8 V8.2 M1.0,0.4 V0.7" }
+        "l" -> VectorGlyphSpec { found: true, w: 2.0, d: "M1.0,0.2 V8.2" }
+        "o" -> VectorGlyphSpec { found: true, w: 4.8, d: "M2.4,2.6 C1.1,2.6 0.3,3.8 0.3,5.4 C0.3,7.0 1.1,8.2 2.4,8.2 C3.7,8.2 4.5,7.0 4.5,5.4 C4.5,3.8 3.7,2.6 2.4,2.6 Z" }
+        "p" -> VectorGlyphSpec { found: true, w: 4.8, d: "M0.5,2.7 V10.2 M0.5,4.9 C0.9,3.5 1.7,2.6 2.7,2.6 C3.9,2.6 4.5,3.7 4.5,5.3 C4.5,6.9 3.8,8.0 2.7,8.0 C1.7,8.0 0.9,7.2 0.5,6.0" }
+        "r" -> VectorGlyphSpec { found: true, w: 3.4, d: "M0.6,2.7 V8.2 M0.6,4.5 C1.1,3.2 2.0,2.6 3.1,2.7" }
+        _   -> VectorGlyphSpec { found: false, w: 0.0, d: "" }
+    end
+end
+
+export pure fn gyro_preset_planes(key: Utf8<0, 16>) -> Seq<GyroPlaneSpec, 0, 16>
+    let pi: Float64 = 3.141592653589793
+    match key
+        "h" -> [
+            GyroPlaneSpec { r_frac: 0.35, count: 1i32, tilt_x: 0.98, tilt_z: -0.52, speed: 2.35, prec: 0.22, lum: 1.0, outer: true }
+        ]
+        "ne" -> [
+            GyroPlaneSpec { r_frac: 0.175, count: 2i32, tilt_x: 1.10, tilt_z: 0.20, speed: 3.1, prec: -0.18, lum: 0.60, outer: false },
+            GyroPlaneSpec { r_frac: 0.365, count: 4i32, tilt_x: 0.92, tilt_z: -0.68, speed: 1.55, prec: 0.14, lum: 1.0, outer: true },
+            GyroPlaneSpec { r_frac: 0.365, count: 4i32, tilt_x: 0.92, tilt_z: 0.89, speed: -1.55, prec: 0.14, lum: 1.0, outer: true }
+        ]
+        "ti" -> [
+            GyroPlaneSpec { r_frac: 0.120, count: 2i32, tilt_x: 1.05, tilt_z: 0.0, speed: 3.6, prec: -0.20, lum: 0.38, outer: false },
+            GyroPlaneSpec { r_frac: 0.205, count: 4i32, tilt_x: 0.88, tilt_z: 0.55, speed: 2.35, prec: 0.12, lum: 0.50, outer: false },
+            GyroPlaneSpec { r_frac: 0.205, count: 4i32, tilt_x: 0.88, tilt_z: -1.02, speed: -2.35, prec: 0.12, lum: 0.50, outer: false },
+            GyroPlaneSpec { r_frac: 0.305, count: 5i32, tilt_x: 0.96, tilt_z: -0.45, speed: 1.65, prec: -0.10, lum: 0.76, outer: false },
+            GyroPlaneSpec { r_frac: 0.305, count: 5i32, tilt_x: 0.96, tilt_z: 1.12, speed: -1.65, prec: -0.10, lum: 0.76, outer: false },
+            GyroPlaneSpec { r_frac: 0.395, count: 2i32, tilt_x: 0.78, tilt_z: 0.28, speed: 1.15, prec: 0.16, lum: 1.0, outer: true }
+        ]
+        "kr" -> [
+            GyroPlaneSpec { r_frac: 0.110, count: 2i32, tilt_x: 1.08, tilt_z: 0.10, speed: 3.8, prec: -0.22, lum: 0.30, outer: false },
+            GyroPlaneSpec { r_frac: 0.190, count: 4i32, tilt_x: 0.92, tilt_z: 0.40, speed: 2.5, prec: 0.14, lum: 0.42, outer: false },
+            GyroPlaneSpec { r_frac: 0.190, count: 4i32, tilt_x: 0.92, tilt_z: 0.40 + pi / 2.0, speed: -2.5, prec: 0.14, lum: 0.42, outer: false },
+            GyroPlaneSpec { r_frac: 0.295, count: 6i32, tilt_x: 0.96, tilt_z: 0.0, speed: 1.65, prec: -0.10, lum: 0.68, outer: false },
+            GyroPlaneSpec { r_frac: 0.295, count: 6i32, tilt_x: 0.96, tilt_z: pi / 3.0, speed: -1.65, prec: -0.10, lum: 0.68, outer: false },
+            GyroPlaneSpec { r_frac: 0.295, count: 6i32, tilt_x: 0.96, tilt_z: 2.0 * pi / 3.0, speed: 1.65, prec: -0.10, lum: 0.68, outer: false },
+            GyroPlaneSpec { r_frac: 0.395, count: 4i32, tilt_x: 0.84, tilt_z: -0.58, speed: 1.15, prec: 0.13, lum: 1.0, outer: true },
+            GyroPlaneSpec { r_frac: 0.395, count: 4i32, tilt_x: 0.84, tilt_z: -0.58 + pi / 2.0, speed: -1.15, prec: 0.13, lum: 1.0, outer: true }
+        ]
+        "xe" -> [
+            GyroPlaneSpec { r_frac: 0.095, count: 2i32, tilt_x: 1.06, tilt_z: 0.15, speed: 4.1, prec: -0.24, lum: 0.24, outer: false },
+            GyroPlaneSpec { r_frac: 0.160, count: 4i32, tilt_x: 0.90, tilt_z: 0.35, speed: 2.8, prec: 0.15, lum: 0.32, outer: false },
+            GyroPlaneSpec { r_frac: 0.160, count: 4i32, tilt_x: 0.90, tilt_z: 0.35 + pi / 2.0, speed: -2.8, prec: 0.15, lum: 0.32, outer: false },
+            GyroPlaneSpec { r_frac: 0.235, count: 6i32, tilt_x: 0.98, tilt_z: 0.20, speed: 2.0, prec: -0.12, lum: 0.46, outer: false },
+            GyroPlaneSpec { r_frac: 0.235, count: 6i32, tilt_x: 0.98, tilt_z: 0.20 + pi / 3.0, speed: -2.0, prec: -0.12, lum: 0.46, outer: false },
+            GyroPlaneSpec { r_frac: 0.235, count: 6i32, tilt_x: 0.98, tilt_z: 0.20 + 2.0 * pi / 3.0, speed: 2.0, prec: -0.12, lum: 0.46, outer: false },
+            GyroPlaneSpec { r_frac: 0.320, count: 6i32, tilt_x: 0.92, tilt_z: 0.72, speed: -1.45, prec: 0.09, lum: 0.70, outer: false },
+            GyroPlaneSpec { r_frac: 0.320, count: 6i32, tilt_x: 0.92, tilt_z: 0.72 + pi / 3.0, speed: 1.45, prec: 0.09, lum: 0.70, outer: false },
+            GyroPlaneSpec { r_frac: 0.320, count: 6i32, tilt_x: 0.92, tilt_z: 0.72 + 2.0 * pi / 3.0, speed: -1.45, prec: 0.09, lum: 0.70, outer: false },
+            GyroPlaneSpec { r_frac: 0.405, count: 4i32, tilt_x: 0.82, tilt_z: -0.42, speed: 1.05, prec: -0.11, lum: 1.0, outer: true },
+            GyroPlaneSpec { r_frac: 0.405, count: 4i32, tilt_x: 0.82, tilt_z: -0.42 + pi / 2.0, speed: -1.05, prec: -0.11, lum: 1.0, outer: true }
+        ]
+        "pro-next" -> [
+            GyroPlaneSpec { r_frac: 0.37, count: 2i32, tilt_x: 0.94, tilt_z: -0.78, speed: 2.2, prec: 0.16, lum: 1.0, outer: true },
+            GyroPlaneSpec { r_frac: 0.37, count: 2i32, tilt_x: 0.94, tilt_z: 0.78, speed: -2.2, prec: -0.16, lum: 1.0, outer: true }
+        ]
+        "flash-next" -> [
+            GyroPlaneSpec { r_frac: 0.27, count: 2i32, tilt_x: 1.04, tilt_z: 0.42, speed: -3.2, prec: -0.22, lum: 0.68, outer: false },
+            GyroPlaneSpec { r_frac: 0.38, count: 3i32, tilt_x: 0.86, tilt_z: -0.46, speed: 4.4, prec: 0.28, lum: 1.0, outer: true }
+        ]
+        "flash-lite" -> [
+            GyroPlaneSpec { r_frac: 0.34, count: 1i32, tilt_x: 0.90, tilt_z: -0.48, speed: 3.6, prec: 0.18, lum: 0.95, outer: true }
+        ]
+        "3p" -> [
+            GyroPlaneSpec { r_frac: 0.365, count: 3i32, tilt_x: 0.90, tilt_z: -0.52, speed: 1.75, prec: 0.14, lum: 1.0, outer: true },
+            GyroPlaneSpec { r_frac: 0.365, count: 3i32, tilt_x: 0.90, tilt_z: -0.52 + pi / 2.0, speed: -1.75, prec: -0.14, lum: 1.0, outer: true }
+        ]
+        _ -> []
+    end
+end
+
+pure fn shell_lum_factor(m: Int32, i: Int32) -> Float64
+    if m == 1i32 || i == m - 1i32 then
+        return 1.0
+    end
+    if i == 0i32 then
+        return 0.30
+    end
+    if m == 3i32 && i == 1i32 then
+        return 0.49
+    end
+    if m == 4i32 then
+        return if i == 1i32 then 0.41 else 0.58 end
+    end
+    if m == 5i32 then
+        return if i == 1i32 then 0.37 else if i == 2i32 then 0.49 else 0.63 end end
+    end
+    0.45
+end
+
+export pure fn build_gyro_planes_list(shells: Seq<Int32, 0, 8>) -> Seq<GyroPlaneSpec, 0, 32>
+    let m: Int32 = seq_len(shells) as Int32
+    let min_r: Float64 = if m >= 5i32 then 0.095 else if m == 4i32 then 0.115 else if m == 3i32 then 0.145 else if m == 2i32 then 0.175 else 0.35 end end end end
+    let max_r: Float64 = if m == 1i32 then 0.35 else 0.395 end
+    let pi: Float64 = 3.141592653589793
+    repeat max_iters 10 with i: Int32 = 0i32, acc: Seq<GyroPlaneSpec, 0, 32> = []
+        if i >= m then
+            break acc
+        end
+        let raw_n: Int32 = unwrap_or(seq_get(shells, i as UInt64), 1i32)
+        let n: Int32 = if raw_n < 1i32 then 1i32 else raw_n end
+        let frac: Float64 = if m == 1i32 then 1.0 else (i as Float64) / ((m - 1i32) as Float64) end
+        let r_frac: Float64 = if m == 1i32 then 0.35 else min_r + frac * (max_r - min_r) end
+        let outer: Bool = i == m - 1i32
+        let lum: Float64 = shell_lum_factor(m, i)
+        let base_spd: Float64 = 3.5 - frac * 2.25
+        let prec: Float64 = (if i % 2i32 == 0i32 then -1.0 else 1.0 end) * (0.20 - frac * 0.08)
+        let tilt_x: Float64 = if outer then 0.88 else 0.94 + ((i % 2i32) as Float64) * 0.08 end
+        let base_z: Float64 = (i as Float64) * 0.62 - 0.38
+        let k: Int32 = if n <= 3i32 then 1i32 else if n <= 10i32 then 2i32 else if n <= 18i32 then 3i32 else 4i32 end end end
+        let inner_done: (Int32, Seq<GyroPlaneSpec, 0, 32>) = repeat max_iters 6 with p: Int32 = 0i32, rem: Int32 = n, planes: Seq<GyroPlaneSpec, 0, 32> = acc
+            if p >= k then
+                break (rem, planes)
+            end
+            let den: Int32 = k - p
+            let cnt: Int32 = (rem + den - 1i32) / den
+            let next_rem: Int32 = rem - cnt
+            let next_planes: Seq<GyroPlaneSpec, 0, 32> = if cnt > 0i32 then
+                let ap: Result<Seq<GyroPlaneSpec, 0, 32>, Unit> = seq_append(planes, GyroPlaneSpec {
+                    r_frac: r_frac, count: cnt, tilt_x: tilt_x,
+                    tilt_z: base_z + ((p as Float64) * pi) / (k as Float64),
+                    speed: (if p % 2i32 == 0i32 then 1.0 else -1.0 end) * base_spd,
+                    prec: prec, lum: lum, outer: outer
+                })
+                match ap
+                    Ok(v)  -> v
+                    Err(_) -> planes
+                end
+            else
+                planes
+            end
+            continue(p + 1i32, next_rem, next_planes)
+        end
+        continue(i + 1i32, inner_done.1)
+    end
+end
+
+export pure fn pack_rgba_key(r_in: Int32, g_in: Int32, b_in: Int32, a: Float64) -> RgbaPacked
+    let r: Int32 = if r_in < 0i32 then 0i32 else if r_in > 255i32 then 255i32 else r_in end end
+    let g: Int32 = if g_in < 0i32 then 0i32 else if g_in > 255i32 then 255i32 else g_in end end
+    let b: Int32 = if b_in < 0i32 then 0i32 else if b_in > 255i32 then 255i32 else b_in end end
+    let ac: Float64 = if a < 0.0 then 0.0 else if a > 1.0 then 1.0 else a end end
+    let qa: Int32 = ((ac * 255.0) + 0.0) as Int32
+    let key: Float64 = ((r as Float64) * 16777216.0) + ((g as Float64) * 65536.0) + ((b as Float64) * 256.0) + (qa as Float64)
+    RgbaPacked { r: r, g: g, b: b, qa: qa, key: key }
+end

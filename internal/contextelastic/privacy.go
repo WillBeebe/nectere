@@ -43,38 +43,6 @@ var (
 	}
 )
 
-var forbiddenPathMarkers = []string{
-	"~/",
-	"file://",
-	"/usr/",
-	"/home/",
-	"/var/",
-	"/tmp/",
-	"/etc/",
-	"/users/",
-	"/opt/",
-	"/root/",
-	"/private/",
-	"/volumes/",
-	"/mnt/",
-	"/proc/",
-	"/sys/",
-	"../",
-	"..\\",
-}
-
-var forbiddenContentMarkers = []string{
-	"prompt:",
-	"transcript:",
-	"system_prompt",
-	"user_prompt",
-	"assistant:",
-	"tool_args:",
-	"raw_content:",
-	"private_reasoning:",
-	"swm-",
-}
-
 // ContainsControlChars reports whether s contains invalid UTF-8 or disallowed
 // control bytes (anything < 0x20 except '\n' and '\t', DEL 0x7f, or C1 0x80..0x9f).
 func ContainsControlChars(s string) bool {
@@ -93,15 +61,18 @@ func ContainsControlChars(s string) bool {
 // paths, Windows drive/UNC paths, file:// URIs, or path traversal sequences.
 func ContainsRawPath(s string) bool {
 	lower := strings.ToLower(s)
-	for _, marker := range forbiddenPathMarkers {
-		if strings.Contains(lower, marker) {
+	if len(lower) <= MaxPublicTextBytes && utf8.ValidString(lower) {
+		if ok, err := TryF5HasForbiddenPathMarker(lower); err == nil && ok {
 			return true
 		}
+	} else {
+		for off := 0; off < len(lower); off += 1984 {
+			if ok, err := TryF5HasForbiddenPathMarker(fariUtf8(lower[off:], 2048)); err == nil && ok {
+				return true
+			}
+		}
 	}
-	if rawUnixPathPattern.MatchString(s) || rawWindowsPathPattern.MatchString(s) || rawUNCPathPattern.MatchString(s) {
-		return true
-	}
-	return false
+	return rawUnixPathPattern.MatchString(s) || rawWindowsPathPattern.MatchString(s) || rawUNCPathPattern.MatchString(s)
 }
 
 // ContainsEmail reports whether s contains an email-like identifier.
@@ -140,9 +111,16 @@ func ValidatePublicText(field, text string) error {
 		return fmt.Errorf("%w: %s contains secret or credential material", ErrPublicSafetyViolation, field)
 	}
 	lower := strings.ToLower(text)
-	for _, marker := range forbiddenContentMarkers {
-		if strings.Contains(lower, marker) {
+	for off := 0; off < len(lower) || off == 0; off += 1984 {
+		chunk := lower[off:]
+		if len(chunk) > MaxPublicTextBytes {
+			chunk = fariUtf8(chunk, MaxPublicTextBytes)
+		}
+		if marker, err := TryF5FindForbiddenContentMarker(chunk, true); err == nil && marker != "" {
 			return fmt.Errorf("%w: %s contains forbidden marker %q", ErrPublicSafetyViolation, field, marker)
+		}
+		if len(lower)-off <= MaxPublicTextBytes {
+			break
 		}
 	}
 	return nil
@@ -160,32 +138,15 @@ func ValidateRedactedText(field, text string) error {
 // ValidateOpaqueToken validates a scoped opaque identifier (1..128 printable
 // non-whitespace ASCII bytes without path/email/control/secret markers).
 func ValidateOpaqueToken(field, val string, forbidSwarmID bool) error {
-	if val == "" || strings.TrimSpace(val) != val || len(val) > MaxOpaqueTokenBytes {
+	if val == "" || len(val) > MaxOpaqueTokenBytes || !utf8.ValidString(val) {
 		return fmt.Errorf("%w: %s must be 1..%d trimmed bytes", ErrPublicSafetyViolation, field, MaxOpaqueTokenBytes)
 	}
-	for i := 0; i < len(val); i++ {
-		c := val[i]
-		if c < 0x21 || c > 0x7e {
-			return fmt.Errorf("%w: %s contains whitespace or control/non-ASCII byte", ErrPublicSafetyViolation, field)
-		}
-		if c == '/' || c == '\\' || c == '@' {
-			return fmt.Errorf("%w: %s contains disallowed path or email character %q", ErrPublicSafetyViolation, field, c)
-		}
+	res, err := TryF5ValidateOpaqueTokenCore(val, fariUtf8(strings.ToLower(val), MaxOpaqueTokenBytes), strings.TrimSpace(val) == val, ContainsSecret(val), forbidSwarmID)
+	if err != nil {
+		return fmt.Errorf("%w: %s invalid", ErrPublicSafetyViolation, field)
 	}
-	if strings.Contains(val, "..") {
-		return fmt.Errorf("%w: %s contains path traversal marker", ErrPublicSafetyViolation, field)
-	}
-	if ContainsSecret(val) {
-		return fmt.Errorf("%w: %s contains secret pattern", ErrPublicSafetyViolation, field)
-	}
-	lower := strings.ToLower(val)
-	for _, marker := range forbiddenContentMarkers {
-		if marker == "swm-" && !forbidSwarmID {
-			continue
-		}
-		if strings.Contains(lower, marker) {
-			return fmt.Errorf("%w: %s contains forbidden marker %q", ErrPublicSafetyViolation, field, marker)
-		}
+	if !res.Ok {
+		return fmt.Errorf("%w: %s %s", ErrPublicSafetyViolation, field, res.Message)
 	}
 	return nil
 }
@@ -244,21 +205,11 @@ func truncateUTF8(s string, maxBytes int) string {
 
 func sanitizeTokenPrefix(raw string) string {
 	lower := strings.ToLower(strings.TrimSpace(raw))
-	if lower == "" {
+	if !utf8.ValidString(lower) {
 		return "tok"
 	}
-	var b strings.Builder
-	b.Grow(len(lower))
-	for i := 0; i < len(lower) && b.Len() < 24; i++ {
-		c := lower[i]
-		if (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' {
-			b.WriteByte(c)
-		} else {
-			b.WriteByte('_')
-		}
+	if out, err := TryF5SanitizeTokenPrefix(fariUtf8(lower, 128)); err == nil {
+		return out
 	}
-	if b.Len() == 0 {
-		return "tok"
-	}
-	return b.String()
+	return "tok"
 }

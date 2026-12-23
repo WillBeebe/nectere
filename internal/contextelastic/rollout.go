@@ -177,39 +177,16 @@ func (rc *RolloutController) CanRetrieveHandle(handleID string, now time.Time, c
 func (rc *RolloutController) FeatureEnabled(feature string, host HostSurface, role string) bool {
 	rc.mu.RLock()
 	defer rc.mu.RUnlock()
-	if rc.emergencyStopped || rc.cfg.Mode == ModeOff || rc.cfg.Mode == ModeShadow {
-		return false
-	}
-	if rc.cfg.Mode == ModeCanary {
-		if rc.cfg.CanaryHost != "" && host != rc.cfg.CanaryHost {
-			return false
-		}
-		if rc.cfg.CanaryRole != "" && role != rc.cfg.CanaryRole {
-			return false
-		}
-	}
-	// Keep coordinator and verifier mutations disabled unless explicitly promoted.
-	if role == "coordinator" || role == "verifier" {
-		return false
-	}
-	switch feature {
-	case "admission":
-		return rc.cfg.Toggles.Admission
-	case "projection":
-		return rc.cfg.Toggles.Projection
-	case "native_compact":
-		return rc.cfg.Toggles.NativeCompact
-	case "fresh_assignment":
-		return rc.cfg.Toggles.FreshAssignment
-	case "restoration_advice":
-		return rc.cfg.Toggles.RestorationAdvice
-	case "joint_decisions":
-		return rc.cfg.Toggles.JointDecisions
-	case "affinity":
-		return rc.cfg.Toggles.Affinity
-	default:
-		return false
-	}
+	ok, err := TryF5RolloutFeatureEnabled(F5RolloutFeatureIn{
+		EmergencyStopped: rc.emergencyStopped, Mode: fariUtf8(string(rc.cfg.Mode), 32),
+		CanaryHost: fariUtf8(string(rc.cfg.CanaryHost), 32), CanaryRole: fariUtf8(rc.cfg.CanaryRole, 32),
+		Host: fariUtf8(string(host), 32), Role: fariUtf8(role, 32), Feature: fariUtf8(feature, 32),
+		ToggleAdmission: rc.cfg.Toggles.Admission, ToggleProjection: rc.cfg.Toggles.Projection,
+		ToggleNativeCompact: rc.cfg.Toggles.NativeCompact, ToggleFreshAssignment: rc.cfg.Toggles.FreshAssignment,
+		ToggleRestorationAdvice: rc.cfg.Toggles.RestorationAdvice, ToggleJointDecisions: rc.cfg.Toggles.JointDecisions,
+		ToggleAffinity: rc.cfg.Toggles.Affinity,
+	})
+	return err == nil && ok
 }
 
 // CheckProposalAllowed fences pending proposals against current policy revision,
@@ -221,43 +198,19 @@ func (rc *RolloutController) CheckProposalAllowed(dec Decision, proposalFenceEpo
 	}
 	rc.mu.RLock()
 	defer rc.mu.RUnlock()
-
-	if proposalFenceEpoch < rc.fenceEpoch {
-		return fmt.Errorf("%w: proposal fence epoch %d < active %d", ErrPolicyDenied, proposalFenceEpoch, rc.fenceEpoch)
+	res, err := TryF5CheckRolloutProposal(F5RolloutProposalIn{
+		ProposalFenceEpoch: proposalFenceEpoch, ActiveFenceEpoch: rc.fenceEpoch,
+		DecPolicyRev: fariUtf8(dec.PolicyRevision, 128), ActivePolicyRev: fariUtf8(rc.cfg.PolicyRevision, 128),
+		Action: fariUtf8(string(dec.SelectedCandidate.Action), 32), EmergencyStopped: rc.emergencyStopped,
+		ModeCanMutate: rc.cfg.Mode.CanMutate(), ToggleAdmission: rc.cfg.Toggles.Admission,
+		ToggleProjection: rc.cfg.Toggles.Projection, ToggleNativeCompact: rc.cfg.Toggles.NativeCompact,
+		ToggleFreshAssignment: rc.cfg.Toggles.FreshAssignment, ToggleJointDecisions: rc.cfg.Toggles.JointDecisions,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrPolicyDenied, err)
 	}
-	if dec.PolicyRevision != rc.cfg.PolicyRevision {
-		return fmt.Errorf("%w: stale policy revision %q != %q", ErrPolicyDenied, dec.PolicyRevision, rc.cfg.PolicyRevision)
-	}
-	if dec.SelectedCandidate.Action == ActionRestore {
-		return nil
-	}
-	if rc.emergencyStopped {
-		return fmt.Errorf("%w: emergency stop active (epoch %d)", ErrPolicyDenied, rc.fenceEpoch)
-	}
-	if !rc.cfg.Mode.CanMutate() {
-		return fmt.Errorf("%w: mode %q forbids mutation", ErrPolicyDenied, rc.cfg.Mode)
-	}
-	switch dec.SelectedCandidate.Action {
-	case ActionAdmit:
-		if !rc.cfg.Toggles.Admission {
-			return fmt.Errorf("%w: admission toggle disabled", ErrPolicyDenied)
-		}
-	case ActionDemote, ActionProject:
-		if !rc.cfg.Toggles.Projection {
-			return fmt.Errorf("%w: projection toggle disabled", ErrPolicyDenied)
-		}
-	case ActionCompact:
-		if !rc.cfg.Toggles.NativeCompact {
-			return fmt.Errorf("%w: native_compact toggle disabled", ErrPolicyDenied)
-		}
-	case ActionRotate:
-		if !rc.cfg.Toggles.FreshAssignment {
-			return fmt.Errorf("%w: fresh_assignment toggle disabled", ErrPolicyDenied)
-		}
-	case ActionJointTransition:
-		if !rc.cfg.Toggles.JointDecisions {
-			return fmt.Errorf("%w: joint_decisions toggle disabled", ErrPolicyDenied)
-		}
+	if !res.Ok {
+		return fmt.Errorf("%w: %s", ErrPolicyDenied, res.Message)
 	}
 	return nil
 }
@@ -379,28 +332,21 @@ func (rc *RolloutController) TriggerEmergencyStop(reason string, inFlight []Effe
 			return EmergencyStopRecord{}, RollbackReconciliation{}, err
 		}
 		cp := r.Clone()
-		if !cp.State.IsTerminal() {
-			switch {
-			case cp.Action == ActionCompact && (cp.State == EffectDispatched || cp.State == EffectAcknowledged):
-				// A dispatched/completed native compact cannot be pretended undone.
-				cp.State = EffectUnknown
-				cp.Reason = ReasonEmergencyStop
-				cp.RecordedAt = now.UTC()
-				rc.activeUnresolved[cp.ReceiptID] = cp
-			case cp.State == EffectProposed || cp.State == EffectEligible:
-				cp.State = EffectStale
-				cp.Reason = ReasonEmergencyStop
-				cp.RecordedAt = now.UTC()
-				delete(rc.activeUnresolved, cp.ReceiptID)
-			default:
-				cp.State = EffectUnknown
-				cp.Reason = ReasonEmergencyStop
-				cp.RecordedAt = now.UTC()
-				rc.activeUnresolved[cp.ReceiptID] = cp
-			}
-		} else if cp.State == EffectUnknown || (cp.State == EffectConfirmed && cp.Action == ActionCompact) {
+		cls, cErr := TryF5ClassifyInflightReceiptOnStop(F5InFlightReceiptIn{
+			ReceiptId: fariUtf8(cp.ReceiptID, 128), Action: fariUtf8(string(cp.Action), 32),
+			State: fariUtf8(string(cp.State), 32), IsTerminal: cp.State.IsTerminal(),
+		})
+		if cErr != nil {
+			return EmergencyStopRecord{}, RollbackReconciliation{}, fmt.Errorf("%w: %v", ErrInvalidRecord, cErr)
+		}
+		cp.State = EffectState(cls.NewState)
+		if cls.SetEmergencyReason {
+			cp.Reason = ReasonEmergencyStop
+			cp.RecordedAt = now.UTC()
+		}
+		if cls.TrackUnresolved {
 			rc.activeUnresolved[cp.ReceiptID] = cp
-		} else {
+		} else if cls.DeleteUnresolved {
 			delete(rc.activeUnresolved, cp.ReceiptID)
 		}
 		reconciled = append(reconciled, cp)

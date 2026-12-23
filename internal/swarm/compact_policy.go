@@ -98,74 +98,76 @@ type ContextCompactPolicy struct {
 	Adaptive                bool    `json:"adaptive"`
 }
 
-// DefaultContextCompactPolicy returns the Q8/Q10 default compaction policy:
-// context-compact-v2-ab active at 100% for call-metered workers with
-// AllowCoordinatorActuate=false, AllowWTUActuate=false, and ElasticMode=shadow.
-func DefaultContextCompactPolicy() ContextCompactPolicy {
-	return ContextCompactPolicy{
-		Mode:                    DefaultCompactMode,
-		ElasticMode:             string(decisions.DefaultContextElasticMode),
-		ExperimentID:            DefaultCompactExperimentID,
-		MinConfCompact:          DefaultCompactMinConfCompact,
-		MinConfRotate:           DefaultCompactMinConfRotate,
-		MinWTUCtxTokens:         DefaultCompactMinWTUCtxTokens,
-		MinCallCtxTokens:        DefaultCompactMinCallCtxTokens,
-		RotateBoundaryCtxTokens: DefaultCompactRotateBoundaryCtxTokens,
-		MinStepsSinceCheckpoint: DefaultCompactMinStepsSinceCheckpoint,
-		CheckIntervalSteps:      DefaultCompactCheckIntervalSteps,
-		CooldownSec:             DefaultCompactCooldownSec,
-		MaxCompactionsPerGen:    DefaultCompactMaxCompactionsPerGen,
-		CacheColdIdleSec:        DefaultCompactCacheColdIdleSec,
-		TreatmentPct:            DefaultCompactTreatmentPct,
-		SyncTimeoutMs:           DefaultCompactSyncTimeoutMs,
-		SafeStepGate:            DefaultCompactSafeStepGate,
-		AllowCoordinatorShadow:  DefaultCompactAllowCoordinatorShadow,
-		AllowCoordinatorActuate: DefaultCompactAllowCoordinatorActuate,
-		AllowWTUActuate:         DefaultCompactAllowWTUActuate,
-		CompactOnModelSwitch:    DefaultCompactOnModelSwitch,
-		OffloadCheckpointModel:  DefaultCompactOffloadCheckpoint,
-		Adaptive:                DefaultCompactAdaptive,
+func compactPolicyToF5(p ContextCompactPolicy) F5CompactPolicy {
+	return F5CompactPolicy{
+		Mode:                    swarmClampUTF8(p.Mode, 32),
+		ElasticMode:             swarmClampUTF8(p.ElasticMode, 32),
+		ElasticArm:              swarmClampUTF8(p.ElasticArm, 32),
+		ExperimentId:            swarmClampUTF8(p.ExperimentID, 128),
+		CheckpointModel:         swarmClampUTF8(p.CheckpointModel, 128),
+		MinConfCompact:          swarmFiniteFloat(p.MinConfCompact),
+		MinConfRotate:           swarmFiniteFloat(p.MinConfRotate),
+		MinWtuCtxTokens:         p.MinWTUCtxTokens,
+		MinCallCtxTokens:        p.MinCallCtxTokens,
+		RotateBoundaryCtxTokens: p.RotateBoundaryCtxTokens,
+		MinStepsSinceCheckpoint: int64(p.MinStepsSinceCheckpoint),
+		CheckIntervalSteps:      int64(p.CheckIntervalSteps),
+		CooldownSec:             int64(p.CooldownSec),
+		MaxCompactionsPerGen:    int64(p.MaxCompactionsPerGen),
+		CacheColdIdleSec:        p.CacheColdIdleSec,
+		TreatmentPct:            int64(p.TreatmentPct),
+		SyncTimeoutMs:           int64(p.SyncTimeoutMs),
+		SafeStepGate:            p.SafeStepGate,
+		AllowCoordinatorShadow:  p.AllowCoordinatorShadow,
+		AllowCoordinatorActuate: p.AllowCoordinatorActuate,
+		AllowWtuActuate:         p.AllowWTUActuate,
+		CompactOnModelSwitch:    p.CompactOnModelSwitch,
+		OffloadCheckpointModel:  p.OffloadCheckpointModel,
+		Adaptive:                p.Adaptive,
 	}
 }
 
-// NormalizeContextCompactPolicy canonicalizes mode, bounds, and positive defaults.
+func compactPolicyFromF5(p F5CompactPolicy) ContextCompactPolicy {
+	return ContextCompactPolicy{
+		Mode:                    p.Mode,
+		ElasticMode:             p.ElasticMode,
+		ElasticArm:              p.ElasticArm,
+		ExperimentID:            p.ExperimentId,
+		CheckpointModel:         p.CheckpointModel,
+		MinConfCompact:          p.MinConfCompact,
+		MinConfRotate:           p.MinConfRotate,
+		MinWTUCtxTokens:         p.MinWtuCtxTokens,
+		MinCallCtxTokens:        p.MinCallCtxTokens,
+		RotateBoundaryCtxTokens: p.RotateBoundaryCtxTokens,
+		MinStepsSinceCheckpoint: int(p.MinStepsSinceCheckpoint),
+		CheckIntervalSteps:      int(p.CheckIntervalSteps),
+		CooldownSec:             int(p.CooldownSec),
+		MaxCompactionsPerGen:    int(p.MaxCompactionsPerGen),
+		CacheColdIdleSec:        p.CacheColdIdleSec,
+		TreatmentPct:            int(p.TreatmentPct),
+		SyncTimeoutMs:           int(p.SyncTimeoutMs),
+		SafeStepGate:            p.SafeStepGate,
+		AllowCoordinatorShadow:  p.AllowCoordinatorShadow,
+		AllowCoordinatorActuate: p.AllowCoordinatorActuate,
+		AllowWTUActuate:         p.AllowWtuActuate,
+		CompactOnModelSwitch:    p.CompactOnModelSwitch,
+		OffloadCheckpointModel:  p.OffloadCheckpointModel,
+		Adaptive:                p.Adaptive,
+	}
+}
+
+// DefaultContextCompactPolicy returns the Q8/Q10 default compaction policy via Fari 5 AppDefaultCompactPolicy.
+func DefaultContextCompactPolicy() ContextCompactPolicy {
+	return compactPolicyFromF5(AppDefaultCompactPolicy(string(decisions.DefaultContextElasticMode)))
+}
+
+// NormalizeContextCompactPolicy canonicalizes mode, bounds, and positive defaults via Fari 5 AppNormalizeCompactPolicy.
 func NormalizeContextCompactPolicy(p ContextCompactPolicy) ContextCompactPolicy {
-	out := p
-	if m := NormalizeTaperMode(out.Mode); m != "" {
-		out.Mode = m
-	} else {
-		out.Mode = DefaultCompactMode
-	}
-	out.ElasticMode = string(contextelastic.Mode(strings.ToLower(strings.TrimSpace(out.ElasticMode))).OrDefault())
-	out.ElasticArm = strings.TrimSpace(out.ElasticArm)
-	if out.ElasticArm != "" && !contextelastic.ArmID(out.ElasticArm).Valid() {
-		out.ElasticArm = ""
-	}
-	if strings.TrimSpace(out.ExperimentID) == "" {
-		out.ExperimentID = DefaultCompactExperimentID
-	}
-	out.CheckpointModel = strings.TrimSpace(out.CheckpointModel)
-	out.MinConfCompact = normalizeConfThreshold(out.MinConfCompact, DefaultCompactMinConfCompact)
-	out.MinConfRotate = normalizeConfThreshold(out.MinConfRotate, DefaultCompactMinConfRotate)
-	if out.MinWTUCtxTokens <= 0 {
-		out.MinWTUCtxTokens = DefaultCompactMinWTUCtxTokens
-	}
-	if out.MinCallCtxTokens <= 0 {
-		out.MinCallCtxTokens = DefaultCompactMinCallCtxTokens
-	}
-	if out.RotateBoundaryCtxTokens <= 0 {
-		out.RotateBoundaryCtxTokens = DefaultCompactRotateBoundaryCtxTokens
-	}
-	out.MinStepsSinceCheckpoint = normalizePositiveInt(out.MinStepsSinceCheckpoint, DefaultCompactMinStepsSinceCheckpoint)
-	out.CheckIntervalSteps = normalizePositiveInt(out.CheckIntervalSteps, DefaultCompactCheckIntervalSteps)
-	out.CooldownSec = normalizePositiveInt(out.CooldownSec, DefaultCompactCooldownSec)
-	out.MaxCompactionsPerGen = normalizePositiveInt(out.MaxCompactionsPerGen, DefaultCompactMaxCompactionsPerGen)
-	if out.CacheColdIdleSec <= 0 {
-		out.CacheColdIdleSec = DefaultCompactCacheColdIdleSec
-	}
-	out.TreatmentPct = clampIntRange(out.TreatmentPct, 0, 100)
-	out.SyncTimeoutMs = normalizePositiveInt(out.SyncTimeoutMs, DefaultCompactSyncTimeoutMs)
-	return out
+	normMode := NormalizeTaperMode(p.Mode)
+	normElasticMode := string(contextelastic.Mode(strings.ToLower(strings.TrimSpace(p.ElasticMode))).OrDefault())
+	trimmedArm := strings.TrimSpace(p.ElasticArm)
+	armValid := trimmedArm != "" && contextelastic.ArmID(trimmedArm).Valid()
+	return compactPolicyFromF5(AppNormalizeCompactPolicy(compactPolicyToF5(p), normMode, normElasticMode, armValid))
 }
 
 // ContextCompactPolicyFromEnv overlays NECTERE_COMPACT_* overrides onto defaults.
@@ -252,40 +254,20 @@ func (p ContextCompactPolicy) minCtxForMetering(meteringClass string) int64 {
 	return p.MinWTUCtxTokens
 }
 
-// ComputeBaselineCompactAction returns the deterministic heuristic baseline action
-// logged alongside HookContextCompact predictions in jev_observations and jev_compact_trials.
+// ComputeBaselineCompactAction returns the deterministic heuristic baseline action via Fari 5 AppComputeBaselineCompactAction.
 func ComputeBaselineCompactAction(in decisions.ContextCompactInput, pol ContextCompactPolicy) string {
 	pol = NormalizeContextCompactPolicy(pol)
 	metering := decisions.NormalizeMeteringClass(in.MeteringClass)
-	minCtx := pol.minCtxForMetering(metering)
-
-	if in.TriggerPoint == "task_boundary" {
-		if in.LastCallCtxTokens >= pol.RotateBoundaryCtxTokens && (in.Role == RoleVerifier || in.LastCallCtxTokens >= minCtx) {
-			return decisions.CompactActionRotateSession
-		}
-		if in.LastCallCtxTokens >= minCtx && in.StepsSinceCheckpt >= pol.MinStepsSinceCheckpoint {
-			return decisions.CompactActionCompactNow
-		}
-		return decisions.CompactActionKeep
-	}
-	if in.LastCallCtxTokens < minCtx || in.StepsSinceCheckpt < pol.MinStepsSinceCheckpoint {
-		return decisions.CompactActionKeep
-	}
-	// When prompt cache is already cold (idle past TTL or right after model switch),
-	// compaction avoids busting a warm cache and replaces a full-prefix rewrite with a small one.
-	if in.TriggerPoint == "idle_boundary" || in.CacheCold || in.RecentlySwitched {
-		return decisions.CompactActionCompactNow
-	}
-	if metering == decisions.MeteringClassCall {
-		if in.LastCallCtxTokens >= minCtx*2 {
-			return decisions.CompactActionDeferBoundary
-		}
-		return decisions.CompactActionKeep
-	}
-	if in.LastCallCtxTokens >= minCtx*2 {
-		return decisions.CompactActionCompactNow
-	}
-	return decisions.CompactActionDeferBoundary
+	return AppComputeBaselineCompactAction(
+		metering == decisions.MeteringClassCall,
+		swarmClampUTF8(in.TriggerPoint, 64),
+		in.Role == RoleVerifier,
+		in.LastCallCtxTokens,
+		int64(in.StepsSinceCheckpt),
+		in.CacheCold,
+		in.RecentlySwitched,
+		compactPolicyToF5(pol),
+	)
 }
 
 // EstimateCompactionCounterfactual computes net avoided tokens and USD if a
@@ -325,31 +307,34 @@ func EstimateCompactionCounterfactual(ctxBeforeTokens int64, remainingCalls, ran
 }
 
 func shouldActuateCompact(pol ContextCompactPolicy, role, arm, action string, conf float64) bool {
-	if !routing.ShouldActuate(pol.Mode, arm) {
-		return false
-	}
-	if role == RoleCoordinator && !pol.AllowCoordinatorActuate {
-		return false
-	}
-	if action != decisions.CompactActionCompactNow {
-		return false
-	}
-	return conf >= pol.MinConfCompact
+	return AppShouldActuateCompact(
+		routing.ShouldActuate(pol.Mode, arm),
+		role == RoleCoordinator,
+		pol.AllowCoordinatorActuate,
+		false,
+		pol.AllowWTUActuate,
+		swarmClampUTF8(action, 64),
+		swarmFiniteFloat(conf),
+		swarmFiniteFloat(pol.MinConfCompact),
+	)
 }
 
 func shouldActuateCompactForMetering(pol ContextCompactPolicy, metering, role, arm, action string, conf float64) bool {
-	if decisions.NormalizeMeteringClass(metering) == decisions.MeteringClassWTU && !pol.AllowWTUActuate {
-		return false
-	}
-	return shouldActuateCompact(pol, role, arm, action, conf)
+	return AppShouldActuateCompact(
+		routing.ShouldActuate(pol.Mode, arm),
+		role == RoleCoordinator,
+		pol.AllowCoordinatorActuate,
+		decisions.NormalizeMeteringClass(metering) == decisions.MeteringClassWTU,
+		pol.AllowWTUActuate,
+		swarmClampUTF8(action, 64),
+		swarmFiniteFloat(conf),
+		swarmFiniteFloat(pol.MinConfCompact),
+	)
 }
 
 func isRecentlySwitched(lastSwitchAt, now time.Time, coldWindowSec int64) bool {
-	if lastSwitchAt.IsZero() || now.Before(lastSwitchAt) {
+	if lastSwitchAt.IsZero() {
 		return false
 	}
-	if coldWindowSec <= 0 {
-		coldWindowSec = DefaultCompactCacheColdIdleSec
-	}
-	return now.Sub(lastSwitchAt) <= time.Duration(coldWindowSec)*time.Second
+	return AppIsRecentlySwitched(true, int64(now.Sub(lastSwitchAt)), coldWindowSec)
 }

@@ -1,7 +1,5 @@
 package routing
 
-import "slices"
-
 // DAGDep references an upstream task by its primary (normalized) and fallback (raw) keys.
 type DAGDep struct {
 	Primary  string
@@ -27,7 +25,7 @@ type DAGMetrics struct {
 
 // ComputeDAGMetrics computes longest-prefix depth, swarm max depth, remaining
 // critical-path length, critical-path membership, direct fan-out, and transitive
-// fan-out for targetKeys (checked in priority order).
+// fan-out for targetKeys via Fari 5 AppComputeDagMetrics.
 func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 	m := len(nodes)
 	if m == 0 {
@@ -54,8 +52,9 @@ func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 		return DAGMetrics{Depth: 1, MaxDepth: 1, OnCriticalPath: false}
 	}
 
-	adj := make([][]int, m)
-	inDeg := make([]int, m)
+	adj := make([][]int64, m)
+	inDeg := make([]int64, m)
+	edgeCount := 0
 	for vIdx, n := range nodes {
 		seen := make(map[int]struct{}, len(n.Deps))
 		for _, dep := range n.Deps {
@@ -73,15 +72,37 @@ func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 				continue
 			}
 			seen[uIdx] = struct{}{}
-			adj[uIdx] = append(adj[uIdx], vIdx)
+			adj[uIdx] = append(adj[uIdx], int64(vIdx))
 			inDeg[vIdx]++
+			edgeCount++
 		}
 	}
+	if m <= 256 && edgeCount <= 1024 {
+		outStart := make([]int64, m+1)
+		outDst := make([]int64, 0, edgeCount)
+		for u := 0; u < m; u++ {
+			outStart[u] = int64(len(outDst))
+			outDst = append(outDst, adj[u]...)
+		}
+		outStart[m] = int64(len(outDst))
+		if out, err := TryAppComputeDagMetrics(int64(m), int64(targetIdx), outStart, outDst, inDeg); err == nil {
+			return DAGMetrics{
+				Depth:            int(out.Depth),
+				MaxDepth:         int(out.MaxDepth),
+				CriticalRemain:   int(out.CriticalRemain),
+				FanOut:           int(out.FanOut),
+				TransitiveFanOut: int(out.TransitiveFanOut),
+				OnCriticalPath:   out.OnCriticalPath,
+			}
+		}
+	}
+	return computeDAGMetricsFallback(m, targetIdx, adj, inDeg)
+}
 
-	// Kahn topological order for longest-prefix depth and longest-suffix critical path.
-	remIn := slices.Clone(inDeg)
-	var queue []int
+func computeDAGMetricsFallback(m, targetIdx int, adj [][]int64, inDeg []int64) DAGMetrics {
+	remIn := append([]int64(nil), inDeg...)
 	depthTo := make([]int, m)
+	queue := make([]int, 0, m)
 	for i := 0; i < m; i++ {
 		depthTo[i] = 1
 		if remIn[i] == 0 {
@@ -89,11 +110,11 @@ func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 		}
 	}
 	topo := make([]int, 0, m)
-	for len(queue) > 0 {
-		u := queue[0]
-		queue = queue[1:]
+	for h := 0; h < len(queue); h++ {
+		u := queue[h]
 		topo = append(topo, u)
-		for _, v := range adj[u] {
+		for _, v64 := range adj[u] {
+			v := int(v64)
 			if depthTo[u]+1 > depthTo[v] {
 				depthTo[v] = depthTo[u] + 1
 			}
@@ -103,51 +124,43 @@ func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 			}
 		}
 	}
-
 	critAfter := make([]int, m)
 	for i := len(topo) - 1; i >= 0; i-- {
 		u := topo[i]
-		for _, v := range adj[u] {
-			if critAfter[v]+1 > critAfter[u] {
-				critAfter[u] = critAfter[v] + 1
+		for _, v64 := range adj[u] {
+			if c := critAfter[int(v64)] + 1; c > critAfter[u] {
+				critAfter[u] = c
 			}
 		}
 	}
-
 	maxDepth := 1
 	for i := 0; i < m; i++ {
-		if total := depthTo[i] + critAfter[i]; total > maxDepth {
-			maxDepth = total
+		maxDepth = max(maxDepth, depthTo[i]+critAfter[i])
+	}
+	vis := make([]bool, m)
+	bfs := make([]int, 0, len(adj[targetIdx]))
+	for _, v64 := range adj[targetIdx] {
+		v := int(v64)
+		if !vis[v] {
+			vis[v] = true
+			bfs = append(bfs, v)
 		}
 	}
-	depth := depthTo[targetIdx]
-	critRemain := critAfter[targetIdx]
-	onCritPath := (depth + critRemain) == maxDepth
-	fanOut := len(adj[targetIdx])
-
-	visited := make([]bool, m)
-	bfs := slices.Clone(adj[targetIdx])
-	for _, nb := range bfs {
-		visited[nb] = true
-	}
-	transFanOut := 0
-	for len(bfs) > 0 {
-		u := bfs[0]
-		bfs = bfs[1:]
-		transFanOut++
-		for _, v := range adj[u] {
-			if !visited[v] {
-				visited[v] = true
+	for h := 0; h < len(bfs); h++ {
+		for _, v64 := range adj[bfs[h]] {
+			v := int(v64)
+			if !vis[v] {
+				vis[v] = true
 				bfs = append(bfs, v)
 			}
 		}
 	}
 	return DAGMetrics{
-		Depth:            depth,
+		Depth:            depthTo[targetIdx],
 		MaxDepth:         maxDepth,
-		CriticalRemain:   critRemain,
-		FanOut:           fanOut,
-		TransitiveFanOut: transFanOut,
-		OnCriticalPath:   onCritPath,
+		CriticalRemain:   critAfter[targetIdx],
+		FanOut:           len(adj[targetIdx]),
+		TransitiveFanOut: len(bfs),
+		OnCriticalPath:   depthTo[targetIdx]+critAfter[targetIdx] == maxDepth,
 	}
 }

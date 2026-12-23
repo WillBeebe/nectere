@@ -1,6 +1,9 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
-  const { qs, esc, trim, redactPaths } = N.fmt;
+  const FP = root.__nectereFormatPolicy;
+  const { qs, esc, trim, redactPaths, _clampUtf8 } = N.fmt;
+  const cu = (v, n) => (_clampUtf8 ? _clampUtf8(String(v ?? ''), n) : String(v ?? '').slice(0, n));
+  const cul = (v, n) => cu(String(v ?? '').toLowerCase(), n);
   const U = (N._uiInternals = {});
   const effectiveMeshPlacementPolicy = (...a) => U.effectiveMeshPlacementPolicy(...a);
   const getMeshPlacementPolicy = (...a) => U.getMeshPlacementPolicy(...a);
@@ -133,11 +136,7 @@
     };
   }
 
-  function isCredentialErrorText(msg) {
-    const text = String(msg || '').trim();
-    if (!text) return false;
-    return /auth[_-]?err|unauthoriz|cred|token|cert|expired|hello_unverified|permission\s*denied|\b401\b|\b403\b/i.test(text);
-  }
+  const isCredentialErrorText = (msg) => Boolean(FP && FP.is_credential_error_text(cu(String(msg || '').trim(), 512)));
 
   function compactPeerId(raw) {
     const s = String(raw || '').trim();
@@ -147,48 +146,15 @@
     return trim(s, 18);
   }
 
-  function isPeerOnline(p) {
-    if (!p || typeof p !== 'object') return false;
-    if (p.online === true) return true;
-    return String(p.state || '').toLowerCase() === 'online';
-  }
-
-  function isPeerAuthError(p) {
-    if (!p || typeof p !== 'object') return false;
-    if (isCredentialErrorText(p.state) || isCredentialErrorText(p.ineligible_reason) || isCredentialErrorText(p.error)) {
-      return true;
-    }
-    return isPeerOnline(p) && p.hello_verified === false;
-  }
-
-  function isPeerDegraded(p) {
-    if (!p || typeof p !== 'object') return false;
-    if (!isPeerOnline(p)) return true;
-    if (isPeerAuthError(p)) return true;
-    const st = String(p.state || '').toLowerCase();
-    if (st && st !== 'online') return true;
-    const reason = String(p.ineligible_reason || '').toLowerCase();
-    return (
-      reason === 'stale_capacity' ||
-      reason === 'hello_unverified' ||
-      reason === 'no_circuit' ||
-      reason === 'inbound_unallowlisted' ||
-      reason === 'workspace_only_peer' ||
-      reason === 'peer_rejects_self' ||
-      reason.startsWith('circuit_') ||
-      reason.startsWith('proto_')
-    );
-  }
+  const isPeerOnline = (p) => Boolean(p && typeof p === 'object' && FP && FP.is_peer_online(p.online === true, cul(p.state, 64)));
+  const isPeerAuthError = (p) => Boolean(p && typeof p === 'object' && FP && FP.is_peer_auth_error(isPeerOnline(p), p.hello_verified !== false, cu(p.state, 256), cu(p.ineligible_reason, 256), cu(p.error, 256)));
+  const isPeerDegraded = (p) => !p || typeof p !== 'object' || Boolean(FP && FP.is_peer_degraded(isPeerOnline(p), isPeerAuthError(p), cul(p.state, 64), cul(p.ineligible_reason, 64)));
 
   function formatBytesCompact(raw) {
     const n = Number(raw);
-    if (!Number.isFinite(n) || n <= 0) return '0B';
-    const gib = 1024 * 1024 * 1024;
-    const mib = 1024 * 1024;
-    if (n >= 10 * gib) return `${Math.round(n / gib)}G`;
-    if (n >= gib) return `${(n / gib).toFixed(1)}G`;
-    if (n >= mib) return `${Math.round(n / mib)}M`;
-    return `${Math.round(n / 1024)}K`;
+    if (!Number.isFinite(n) || n <= 0 || !FP) return '0B';
+    const b = FP.format_bytes_compact_parts(Math.min(n, 1e15));
+    return b.use_tenths ? `${(b.val_tenths / 10).toFixed(1)}${b.unit}` : `${b.val_tenths}${b.unit}`;
   }
 
   function formatPeerDisplayName(p) {
@@ -212,54 +178,30 @@
     const reconnectAttempt = configured ? Number(snap?.reconnect_attempt || 0) : 0;
     const lastError = configured ? String(snap?.last_error || '').trim() : '';
     const nextRetryAt = configured ? String(snap?.next_retry_at || '').trim() : '';
-    const isBridgeConnecting = bridgeState === 'connecting';
-    const isBridgeReconnecting = bridgeState === 'reconnecting';
-    const isBridgeUnavailable = bridgeState === 'unavailable';
     const peers = Array.isArray(snap?.peers) ? snap.peers : [];
     const totalCount = Math.max(Number(snap?.count || 0), peers.length);
-    const onlineCount = peers.length
-      ? peers.filter(isPeerOnline).length
-      : Number(snap?.eligible_count || 0);
+    const onlineCount = peers.length ? peers.filter(isPeerOnline).length : Number(snap?.eligible_count || 0);
     const eligibleCount = Number(snap?.eligible_count ?? peers.filter((p) => p && p.eligible).length);
     const degradedPeers = peers.filter(isPeerDegraded);
-    const hasAuthError = isCredentialErrorText(errText) || isCredentialErrorText(lastError) || peers.some(isPeerAuthError);
-    const hasIneligibleOnline = configured && onlineCount > 0 && eligibleCount < onlineCount;
-    const hasOfflineOrDegraded = configured && ((totalCount > 0 && onlineCount < totalCount) || degradedPeers.length > 0 || hasIneligibleOnline);
     const dualLaneEnabled = Boolean(snap?.dual_lane_enabled);
     const outcomesNegotiated = Boolean(snap?.outcomes_negotiated);
     const gitRefPeers = peers.filter((p) => Boolean(p && (p.supports_git_ref_remote || p.git_ref))).length;
     const gitRefSupported = Boolean(snap?.git_ref_enabled || gitRefPeers > 0);
-    const degraded = configured && (hasAuthError || hasOfflineOrDegraded || Boolean(errText) || isBridgeReconnecting || isBridgeUnavailable);
-    const needsCredRefresh = authExpired || (configured && hasAuthError) || (!configured && isCredentialErrorText(errText));
+    const fl = FP ? FP.classify_federation_flags(configured, authExpired, cu(bridgeState, 32), totalCount | 0, onlineCount | 0, eligibleCount | 0, degradedPeers.length, peers.some(isPeerAuthError), cu(errText, 256), cu(lastError, 256)) : {};
     return {
-      configured,
-      bridgeState,
-      reconnectAttempt,
-      lastError,
-      nextRetryAt,
-      isBridgeConnecting,
-      snap,
-      peers,
-      totalCount,
-      onlineCount,
-      eligibleCount,
-      degradedPeers,
-      errText,
-      hasAuthError,
-      hasIneligibleOnline,
-      hasOfflineOrDegraded,
-      dualLaneEnabled,
-      outcomesNegotiated,
-      gitRefPeers,
-      gitRefSupported,
-      degraded,
-      needsCredRefresh,
+      configured, bridgeState, reconnectAttempt, lastError, nextRetryAt,
+      isBridgeConnecting: fl.is_connecting,
+      snap, peers, totalCount, onlineCount, eligibleCount, degradedPeers, errText,
+      hasAuthError: fl.has_auth_error,
+      hasIneligibleOnline: fl.has_ineligible_online,
+      hasOfflineOrDegraded: fl.has_offline_or_degraded,
+      dualLaneEnabled, outcomesNegotiated, gitRefPeers, gitRefSupported,
+      degraded: fl.degraded,
+      needsCredRefresh: fl.needs_cred_refresh,
     };
   }
 
-  function isBridgeLifecycleState(state) {
-    return state === 'connecting' || state === 'reconnecting' || state === 'unavailable';
-  }
+  const isBridgeLifecycleState = (state) => Boolean(FP && FP.is_bridge_lifecycle_state(cu(state, 32)));
 
   function formatBridgeStatusText(mesh) {
     if (mesh.bridgeState === 'connecting') return 'Comlink bridge is connecting…';
@@ -905,31 +847,6 @@
   const MAX_PLASMA_BRIGHTNESS = 200;
   const DEFAULT_PLASMA_BRIGHTNESS = 100;
   const DEFAULT_UI_SCALE = 'auto';
-  const GRAPH_BG_SLIDER_HUES = Object.freeze({
-    krypton: '#34d399',
-    hydrogen: '#f43f5e',
-    helium: '#fbbf24',
-    neon: '#ff5722',
-    titanium: '#60a5fa',
-    argon: '#a855f7',
-    off: '',
-  });
-  const VALID_MODEL_ICON_PACKS = new Set(['elements', 'physics', 'text']);
-  const VALID_MESH_PLACEMENT_POLICIES = new Set(['auto_resource', 'prefer_mesh', 'local_only', 'mesh_only']);
-  const VALID_PROGRESS_STYLES = new Set(['studio', 'breakout', 'pulse', 'equalizer', 'hatch', 'charge']);
-  const VALID_UI_SCALES = new Set(['auto', '100', '125', '150']);
-  const GRAPH_BG_TEXTURE_ALIASES = Object.freeze({
-    strokes: 'strokes', default: 'strokes', flow: 'strokes',
-    ascii: 'ascii',
-    braille: 'braille',
-    hex: 'hex', binary: 'hex',
-    katakana: 'katakana', matrix: 'katakana',
-    circuit: 'circuit',
-    halftone: 'halftone', dots: 'halftone',
-    blocks: 'blocks',
-    runes: 'runes',
-    topo: 'topo', contour: 'topo', contours: 'topo',
-  });
 
   Object.assign(U, {
     showToast, announceMilestone, isCredentialErrorText, isPeerAuthError, isPeerDegraded,
@@ -940,7 +857,5 @@
     MODEL_ICON_PACK_KEY, MESH_PLACEMENT_POLICY_KEY, GRAPH_ORIENTATION_KEY, PROGRESS_STYLE_KEY,
     GRAPH_BG_TEXTURE_KEY, PLASMA_BRIGHTNESS_KEY, UI_SCALE_KEY,
     MIN_PLASMA_BRIGHTNESS, MAX_PLASMA_BRIGHTNESS, DEFAULT_PLASMA_BRIGHTNESS, DEFAULT_UI_SCALE,
-    GRAPH_BG_SLIDER_HUES, VALID_MODEL_ICON_PACKS, VALID_MESH_PLACEMENT_POLICIES,
-    VALID_PROGRESS_STYLES, VALID_UI_SCALES, GRAPH_BG_TEXTURE_ALIASES,
   });
 })(window);
