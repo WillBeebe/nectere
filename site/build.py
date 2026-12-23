@@ -14,7 +14,6 @@ github = "https://github.com/WillBeebe/nectere"
 assets = (
     "index.html",
     "engineering.html",
-    "fonts.css",
     "tokens.css",
     "shell.css",
     "blueprint.css",
@@ -50,6 +49,39 @@ assets = (
 )
 
 
+# Fari stylesheets cannot declare @font-face, so the build writes fonts.css.
+fonts = (
+    ("Kanit", "italic", "700", "kanit-700-italic"),
+    ("Kanit", "italic", "600", "kanit-600-italic"),
+    ("Kanit", "normal", "600", "kanit-600"),
+    ("Instrument Sans", "normal", "400 700", "instrument-sans"),
+    ("IBM Plex Mono", "normal", "400", "ibm-plex-mono-400"),
+    ("IBM Plex Mono", "normal", "500", "ibm-plex-mono-500"),
+    ("IBM Plex Mono", "normal", "600", "ibm-plex-mono-600"),
+)
+font_range = (
+    "U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, "
+    "U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD"
+)
+
+
+def font_css():
+    """Declare the self-hosted typefaces."""
+    rules = ["/* Self-hosted type, SIL Open Font License 1.1. License texts sit beside each file in fonts/. */\n"]
+    for family, style, weight, name in fonts:
+        rules.append(
+            "@font-face {\n"
+            f'  font-family: "{family}";\n'
+            f"  font-style: {style};\n"
+            f"  font-weight: {weight};\n"
+            "  font-display: swap;\n"
+            f'  src: url("fonts/{name}.woff2") format("woff2");\n'
+            f"  unicode-range: {font_range};\n"
+            "}\n"
+        )
+    return "".join(rules)
+
+
 def source_link(path, ref):
     """Use the same revision as the deployed example, including for nested guide links."""
     target = urlsplit(path)
@@ -79,6 +111,8 @@ def build(out, ref="main"):
             (out / name).write_text(text, encoding="utf-8")
         else:
             shutil.copyfile(src, out / name)
+
+    (out / "fonts.css").write_text(font_css(), encoding="utf-8")
 
     # The plain-text copy lives outside GitHub, so resolve repository-relative links.
     guide = (repo / "docs/fari.md").read_text(encoding="utf-8")
