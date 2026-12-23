@@ -1,8 +1,10 @@
-<p align="center">
-  <img src="assets/logo.svg" width="72" height="72" alt="Nectere" />
-</p>
-
-<h1 align="center">Nectere</h1>
+<h1 align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
+    <img src="assets/stack-light.svg" width="840" alt="Nectere. Sixteen coloured threads gather into two shuttles and fan out again." />
+  </picture>
+</h1>
 
 <p align="center">
   <em>nec·te·re — to weave · The live loom</em>
@@ -15,7 +17,9 @@
 
 <p align="center">
   <a href="https://nectere.fyi">Website</a> ·
-  <a href="https://nectere.fyi/engineering.html">Engineering &amp; Blueprints</a> ·
+  <a href="https://nectere.fyi/engineering.html">Engineering</a> ·
+  <a href="#nectere-2">Nectere 2</a> ·
+  <a href="#the-thinking-loop">The Thinking Loop</a> ·
   <a href="https://github.com/WillBeebe/nectere/releases">Releases</a> ·
   <a href="docs/first-swarm.md">First Swarm Walkthrough</a> ·
   <a href="docs/agent-catalog.md">43 Agents</a> ·
@@ -29,24 +33,47 @@
   Works natively in <strong>Antigravity</strong>, <strong>Claude Code / Desktop</strong>, <strong>Cursor</strong>, <strong>OpenAI Codex</strong>, and <strong>OpenCode</strong>.
 </p>
 
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
-    <img src="assets/stack-light.svg" width="840" alt="Nectere light header plate: The live loom — emerald and cobalt woven routing threads on archival mint ground" />
-  </picture>
-</p>
-
 > **The live loom.** The patch is ready. A reviewer needs the original request back in context. The next task could run on a smaller model, but switching now would throw away a warm cache. Is there enough work left to earn that cost back?
 >
-> Inside Nectere, **16 neural models fit in 361 KB** (`361,358 B`). They help plan the work, route it, and decide what each agent needs in front of it. Those decisions take zero LLM calls on the hot path—leaving transcripts intact while cross-family witnesses verify every handoff over embedded Nexum, Fari, and Comlink.
+> Inside Nectere, **16 neural models fit in 361 KB** (`361,358 B`). They help plan the work, route it, and decide what each agent needs in front of it. Those decisions take zero LLM calls on the hot path. Transcripts stay intact, and independent witnesses check every handoff over embedded Nexum, Fari, and Comlink.
 
 ![Example plan with two parallel steps, model icons, review status and coordinator chat](docs/graph-preview.png)
 
 > [!NOTE]
-> **Layer 04 · Tier 0 · `16` Embedded `.f32` Models (`361 KB`) · `43` Shipped Agents · `35` `nex_*` MCP Tools** · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
+> **Nectere `2.0.0` · `16` Embedded `.f32` Models (`361 KB`) · `43` Shipped Agents · `35` `nex_*` MCP Tools** · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
 
 ---
+
+## Nectere 2
+
+[Nectere 2.0.0](https://github.com/WillBeebe/nectere/releases/tag/v2.0.0) can listen and watch before it acts. A still picture, two video frames, a little sound and a caption arrive on one clock. Early answers change nothing. When all four tracks are in, a checked final yes puts the task on hold, once. The conversation is a [Fari 5](https://fari.fyi/#fari-5) program, carried over a signed call on your own machine. No outside model takes part.
+
+```bash
+git clone --branch v2.0.0 https://github.com/WillBeebe/nectere.git
+cd nectere
+make demo-fari5
+```
+
+**Upgrading from 1.x?** Read the [Nectere 2 migration guide](https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/nectere-2.md) for Go imports, voice continuations and signed helper compatibility. The Go module is now `github.com/WillBeebe/nectere/v2`. Keep your 1.29.1 install and a copy of its store until you have finished checking the new one.
+
+## The thinking loop
+
+When an agent finishes a turn, Nectere stops to think. It asks eight short questions about the whole team, then makes one decision. It never calls a model to do it.
+
+1. Is the team the right size?
+2. Does the plan still fit the work?
+3. Did anything get verifiably done?
+4. Is there room on the machine?
+5. Is this the right model for it?
+6. What should be checked now?
+7. Should it make room for others?
+8. Is the goal met?
+
+- **A missing fact is not a yes.** If it can’t check something, the answer is “unknown”, and unknown never lets it act.
+- **Decide, save, then do.** The decision is on disk before anyone starts. After a crash it carries on from there, and nobody is started twice.
+- **Look again before acting.** If the plan changed while it was thinking, the old action is dropped.
+
+[Try it with sixty empty seats](https://nectere.fyi/#loop), see [every phase, budget and limit](https://nectere.fyi/engineering.html#loop), or read the [contract](https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/native-reasoning-contract.md). It is on by default. Set `NECTERE_TURNLOOP_ENABLE=0` to turn it off.
 
 ## Run Your First Local Task
 
@@ -78,9 +105,9 @@ Start with the standard worker and verifier. The [agent catalog](docs/agent-cata
 /nectere Run a Brainstorm Swarm on what slows down our CI builds and which fix would save the most time.
 ```
 
-## Engineering & Blueprints
+## Engineering
 
-Inspect schematic cutaways for the Cogitamus Fari v1 model boundary, `nex_workspace` trie locking, the five-plane Comlink bridge, and multipath scheduling on [nectere.fyi/engineering.html](https://nectere.fyi/engineering.html):
+[nectere.fyi](https://nectere.fyi) explains Nectere in plain words. [nectere.fyi/engineering.html](https://nectere.fyi/engineering.html) is the deep version: the sixteen models drawn at scale, a thousand agents in one ring, the thinking loop, the four-track call and all 35 tools.
 
 | Subsystem | Verified Facts & Bounds | Reference |
 | :--- | :--- | :--- |
@@ -116,12 +143,14 @@ tar -xzf "$archive" -C ~/.gemini/config/plugins
 
 For a specific commit on `main` or a pull request, download `release-<os>-<arch>` and `release-checksums` from the same [Release & Test workflow run](https://github.com/WillBeebe/nectere/actions/workflows/release.yml) and unzip both into one directory.
 
+The macOS builds are not signed yet, so check the archive against `SHA256SUMS` before you use it.
+
 Enable **Nectere** (`nectere`) in your host's installed plugins settings, then type `/nectere` in chat or open **Nectere** in the Sidebar / AuxPane toolbar.
 
 ### Build & Install from Source
 
 ```bash
-git clone https://github.com/WillBeebe/nectere.git
+git clone --branch v2.0.0 https://github.com/WillBeebe/nectere.git
 cd nectere
 
 # Antigravity (builds binaries & symlinks ~/.gemini/config/plugins/nectere)
@@ -259,11 +288,14 @@ Apache License 2.0 — see [LICENSE](LICENSE).
 
 ---
 
-## Part of the Catena Ecosystem
+## Part of the Catena family
 
-[00 · Catena](https://catena.fyi) · [01 · Comlink](https://comlink.fyi) · [02 · Nexum](https://nexum.fyi) · [03 · Fari / faric](https://fari.fyi) · **[04 · Nectere](https://nectere.fyi)**
+[Catena](https://catena.fyi) · **[Nectere](https://nectere.fyi)** · [Cogitamus](https://cogitamus.fyi) · [Fari](https://fari.fyi) · [Comlink](https://comlink.fyi) · [Nexum](https://nexum.fyi) · [Memoria](https://fari.fyi/memoria/) · [Eventum](https://eventum.fyi)
 
-- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — Ecosystem architecture, 23-component collection manifest, and conformance suite.
+- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — The family’s roadmap, its 17-component collection and the checks that all seven projects pass together. Catena 1.0.1 pins Nectere 2.0.0.
 - **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Optional encrypted call transport and five-plane relay for multi-machine swarms.
 - **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Embedded cryptographic agreement, `CausalSoDGraph` witness separation, and sealed Accord kernel.
-- **[Fari](https://fari.fyi)** ([repo](https://github.com/WillBeebe/fari)) — Grammar-checked dialogue protocol, `faric` compiler, and embedded acoustic/stream layer.
+- **[Fari](https://fari.fyi)** ([repo](https://github.com/WillBeebe/fari)) — Grammar-checked dialogue protocol, `faric` compiler, and embedded acoustic/stream layer. Nectere 2 uses Fari 5.0.0.
+- **[Cogitamus](https://cogitamus.fyi)** ([repo](https://github.com/WillBeebe/cogitamus)) — The research behind the small models inside Nectere.
+- **[Memoria](https://fari.fyi/memoria/)** ([repo](https://github.com/WillBeebe/memoria)) — Lessons from earlier runs that the thinking loop may read as advice.
+- **[Eventum](https://eventum.fyi)** ([repo](https://github.com/WillBeebe/eventum)) — Durable follow-up when something changes while nobody is watching.

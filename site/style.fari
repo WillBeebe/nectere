@@ -1,2808 +1,1974 @@
 fari 4
-export stylesheet site_style
-
-rule ":root"
-  color_scheme = "dark"
-  token fb_bg = "#080b13"
-  token fb_deep = "#0b0e14"
-  token fb_code = "#070a10"
-  token fb_bar = "rgba(11, 14, 22, 0.88)"
-  token fb_content = "#151820"
-  token fb_card = "#191d26"
-  token fb_card_hover = "#1e232f"
-  token fb_secondary = "#202531"
-  token fb_muted = "#252b39"
-  token fb_fg = "#e8eaed"
-  token fb_muted_fg = "#9aa0a6"
-  token fb_dim_fg = "#6e7788"
-  token fb_primary = "#4f8cff"
-  token fb_primary_fg = "#ffffff"
-  token fb_border = "#2a303d"
-  token line_soft = "#1f2533"
-  token line_hi = "#465066"
-  token surface_bg = "var(--fb-bg)"
-  token surface_deep = "var(--fb-deep)"
-  token surface_content = "var(--fb-content)"
-  token surface_card = "var(--fb-card)"
-  token surface_card_hover = "var(--fb-card-hover)"
-  token surface_secondary = "var(--fb-secondary)"
-  token surface_muted = "var(--fb-muted)"
-  token ink_fg = "var(--fb-fg)"
-  token ink_secondary = "#c8cdd6"
-  token ink_muted = "var(--fb-muted-fg)"
-  token ink_dim = "var(--fb-dim-fg)"
-  token accent_primary = "var(--fb-primary)"
-  token accent_primary_fg = "var(--fb-primary-fg)"
-  token line = "var(--fb-border)"
-  token line_card = "var(--fb-border)"
-  token cl = "#4f8cff"
-  token cl_soft = "rgba(79, 140, 255, 0.14)"
-  token cl_line = "rgba(79, 140, 255, 0.42)"
-  token nx = "#b6a4ff"
-  token nx_soft = "rgba(182, 164, 255, 0.14)"
-  token nx_line = "rgba(182, 164, 255, 0.42)"
-  token fr = "#f29a68"
-  token fr_soft = "rgba(242, 154, 104, 0.14)"
-  token fr_line = "rgba(242, 154, 104, 0.42)"
-  token fr_voice = "#59d4be"
-  token nc = "#59d7b3"
-  token nc_soft = "rgba(89, 215, 179, 0.14)"
-  token nc_line = "rgba(89, 215, 179, 0.42)"
-  token nc_ink = "#051d17"
-  token bg_glow = "radial-gradient(ellipse 78% 420px at 50% 0%, rgba(89, 215, 179, 0.13), transparent 72%)"
-  token link_fg = "#8fd4ff"
-  token comlink_fg = "#7bb7ff"
-  token comlink_bg = "rgba(79, 140, 255, 0.12)"
-  token comlink_border = "rgba(79, 140, 255, 0.42)"
-  token chat_bar_bg = "#14171f"
-  token shadow_md = "0 8px 26px rgba(0, 0, 0, 0.38)"
-  token shadow_lg = "0 18px 48px rgba(0, 0, 0, 0.52)"
-  token ok_hue = "#1e8e3e"
-  token warn_hue = "#c96f0a"
-  token err_hue = "#d93025"
-  token sealed_hue = "#7c3aed"
-  token superseded_hue = "#4b8a8e"
-  token stripe_ok = "#22c55e"
-  token stripe_active = "#4f8cff"
-  token stripe_warn = "#f59e0b"
-  token stripe_err = "#ef4444"
-  token stripe_sealed = "#a855f7"
-  token stripe_muted = "color-mix(in srgb, var(--ink-muted) 55%, transparent)"
-  token ok_fg = "color-mix(in srgb, var(--ok-hue) 68%, var(--ink-fg))"
-  token warn_fg = "color-mix(in srgb, var(--warn-hue) 68%, var(--ink-fg))"
-  token err_fg = "color-mix(in srgb, var(--err-hue) 70%, var(--ink-fg))"
-  token sealed_fg = "color-mix(in srgb, var(--sealed-hue) 66%, var(--ink-fg))"
-  token info_fg = "color-mix(in srgb, var(--accent-primary) 78%, var(--ink-fg))"
-  token superseded_fg = "color-mix(in srgb, var(--superseded-hue) 56%, var(--ink-muted))"
-  token ok_tint = "color-mix(in srgb, var(--ok-hue) 11%, var(--surface-card))"
-  token warn_tint = "color-mix(in srgb, var(--warn-hue) 12%, var(--surface-card))"
-  token err_tint = "color-mix(in srgb, var(--err-hue) 12%, var(--surface-card))"
-  token sealed_tint = "color-mix(in srgb, var(--sealed-hue) 11%, var(--surface-card))"
-  token info_tint = "color-mix(in srgb, var(--accent-primary) 10%, var(--surface-card))"
-  token superseded_tint = "color-mix(in srgb, var(--superseded-hue) 8%, var(--surface-card))"
-  token ok_border = "color-mix(in srgb, var(--ok-hue) 44%, var(--line))"
-  token warn_border = "color-mix(in srgb, var(--warn-hue) 48%, var(--line))"
-  token err_border = "color-mix(in srgb, var(--err-hue) 48%, var(--line))"
-  token sealed_border = "color-mix(in srgb, var(--sealed-hue) 46%, var(--line))"
-  token info_border = "color-mix(in srgb, var(--accent-primary) 52%, var(--line))"
-  token superseded_border = "color-mix(in srgb, var(--superseded-hue) 36%, var(--line))"
-  token plasma_brightness = "1"
-  token plasma_badge_bright = "1"
-  token plasma_badge_sat = "1"
-  token plasma_glow_blur = "0px"
-  token plasma_glow_mix = "0%"
-  token plasma_slider_hue = "#59d7b3"
-  token radius_xs = "4px"
-  token radius_sm = "6px"
-  token radius_md = "10px"
-  token radius_lg = "14px"
-  token radius_pill = "999px"
-  token mono = "ui-monospace, SFMono-Regular, \"SF Mono\", Menlo, Monaco, Consolas, \"Liberation Mono\", \"Courier New\", monospace"
-  token sans = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", \"Inter\", system-ui, Roboto, \"Helvetica Neue\", Arial, sans-serif"
-end
-
-rule ":root[data-theme=\"light\"]"
-  color_scheme = "light"
-  token fb_bg = "#f4f6fa"
-  token fb_deep = "#edf1f7"
-  token fb_code = "#0f131c"
-  token fb_bar = "rgba(255, 255, 255, 0.92)"
-  token fb_content = "#ffffff"
-  token fb_card = "#f8f9fc"
-  token fb_card_hover = "#f0f3f9"
-  token fb_secondary = "#edf0f6"
-  token fb_muted = "#e5eaf3"
-  token fb_fg = "#141c2f"
-  token ink_secondary = "#313d54"
-  token fb_muted_fg = "#506078"
-  token fb_dim_fg = "#6b7a92"
-  token fb_primary = "#2b63cc"
-  token fb_border = "#d4dce9"
-  token line_soft = "#e5eaf3"
-  token line_hi = "#9aa7bf"
-  token cl = "#2b63cc"
-  token cl_soft = "rgba(43, 99, 204, 0.10)"
-  token cl_line = "rgba(43, 99, 204, 0.35)"
-  token nx = "#5842b8"
-  token nx_soft = "rgba(88, 66, 184, 0.10)"
-  token nx_line = "rgba(88, 66, 184, 0.35)"
-  token fr = "#b8511e"
-  token fr_soft = "rgba(184, 81, 30, 0.10)"
-  token fr_line = "rgba(184, 81, 30, 0.35)"
-  token fr_voice = "#0b7365"
-  token nc = "#0a7e6b"
-  token nc_soft = "rgba(10, 126, 107, 0.10)"
-  token nc_line = "rgba(10, 126, 107, 0.35)"
-  token nc_ink = "#ffffff"
-  token bg_glow = "radial-gradient(ellipse 78% 380px at 50% 0%, rgba(10, 126, 107, 0.08), transparent 72%)"
-  token link_fg = "#1d4ed8"
-  token comlink_fg = "#1d4ed8"
-  token comlink_bg = "rgba(43, 99, 204, 0.10)"
-  token comlink_border = "rgba(43, 99, 204, 0.34)"
-  token chat_bar_bg = "#edf1f7"
-  token shadow_md = "0 8px 24px rgba(20, 28, 47, 0.08)"
-  token shadow_lg = "0 18px 44px rgba(20, 28, 47, 0.12)"
-  token ok_fg = "#156e35"
-  token warn_fg = "#92400e"
-  token err_fg = "#991b1b"
-  token sealed_fg = "#5b21b6"
-  token info_fg = "#1d4ed8"
-end
-
-rule "[data-model-tone=\"h\"]"
-  token model_hue = "#f43f5e"
-end
-
-rule "[data-model-tone=\"he\"]"
-  token model_hue = "#fbbf24"
-end
-
-rule "[data-model-tone=\"li\"]"
-  token model_hue = "#e11d48"
-end
-
-rule "[data-model-tone=\"b\"]"
-  token model_hue = "#22c55e"
-end
-
-rule "[data-model-tone=\"c\"]"
-  token model_hue = "#2dd4bf"
-end
-
-rule "[data-model-tone=\"ne\"]"
-  token model_hue = "#ff5722"
-end
-
-rule "[data-model-tone=\"si\"]"
-  token model_hue = "#93c5fd"
-end
-
-rule "[data-model-tone=\"ar\"]"
-  token model_hue = "#a855f7"
-end
-
-rule "[data-model-tone=\"ti\"]"
-  token model_hue = "#60a5fa"
-end
-
-rule "[data-model-tone=\"ga\"]"
-  token model_hue = "#8b5cf6"
-end
-
-rule "[data-model-tone=\"kr\"]"
-  token model_hue = "#34d399"
-end
-
-rule "[data-model-tone=\"xe\"]"
-  token model_hue = "#818cf8"
-end
-
-rule "[data-model-tone=\"el\"]"
-  token model_hue = "#06b6d4"
-end
-
-rule "[data-model-tone=\"pro\"]"
-  token model_hue = "#f59e0b"
-end
-
-rule "[data-model-tone=\"flash\"]"
-  token model_hue = "#fb923c"
-end
-
-rule "[data-model-tone=\"lite\"]"
-  token model_hue = "#14b8a6"
-end
-
-rule "[data-model-tone=\"3p\"]"
-  token model_hue = "#e07a5f"
-end
-
-rule "*, *::before, *::after"
-  box_sizing = "border-box"
-end
-
-rule "html"
-  scroll_behavior = "smooth"
-end
-
-rule "body"
-  margin = "0"
-  min_height = "100vh"
-  font_family = "var(--sans)"
-  font_size = "14.5px"
-  letter_spacing = "-0.011em"
-  color = "var(--ink-fg)"
-  background_color = "var(--surface-bg)"
-  background_image = "var(--bg-glow)"
-  background_repeat = "no-repeat"
-  line_height = "1.58"
-  webkit_font_smoothing = "antialiased"
-end
-
-rule ".svg-sprite"
-  position = "absolute"
-  width = "0"
-  height = "0"
-  overflow = "hidden"
-  pointer_events = "none"
-end
-
-rule ".hidden"
-  display = "none" important
-end
-
-rule ".mono"
-  font_family = "var(--mono)"
-end
-
-rule ".tnum"
-  font_variant_numeric = "tabular-nums"
-end
-
-rule ".muted"
-  color = "var(--ink-muted)"
-end
-
-rule "a"
-  color = "inherit"
-end
-
-rule ":focus-visible"
-  outline = "2px solid var(--nc)"
-  outline_offset = "2px"
-end
-
-rule ".skip-link"
-  position = "absolute"
-  left = "-9999px"
-  top = "0"
-  z_index = "60"
-  padding = "10px 14px"
-  background = "var(--nc)"
-  color = "var(--nc-ink)"
-  font_family = "var(--mono)"
-  font_size = "12px"
-  font_weight = "600"
-  text_decoration = "none"
-  border_radius = "var(--radius-sm)"
-end
-
-rule ".skip-link:focus"
-  left = "12px"
-  top = "12px"
-end
-
-rule ".topbar"
-  position = "sticky"
-  top = "0"
-  z_index = "80"
-  background = "var(--fb-bar)"
-  backdrop_filter = "blur(12px)"
-  webkit_backdrop_filter = "blur(12px)"
-  border_bottom = "1px solid var(--line)"
-end
-
-rule ".topbar-inner"
-  max_width = "1360px"
-  margin = "0 auto"
-  padding = "9px 22px"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "10px 12px"
-end
-
-rule ".brand-wrap"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  gap = "10px"
-  flex_shrink = "0"
-end
-
-rule ".brand-mark"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "9px"
-  text_decoration = "none"
-  color = "var(--ink-fg)"
-end
-
-rule ".eco-layer-num"
-  display = "inline-flex"
-  align_items = "center"
-  justify_content = "center"
-  padding = "2px 6px"
-  border_radius = "var(--radius-xs)"
-  border = "1px solid var(--nc-line)"
-  background = "var(--nc-soft)"
-  color = "var(--nc)"
-  font_family = "var(--mono)"
-  font_size = "10.5px"
-  font_weight = "700"
-  letter_spacing = "0.04em"
-end
-
-rule ".brand-name"
-  font_size = "15px"
-  font_weight = "700"
-  letter_spacing = "-0.02em"
-end
-
-rule ".version-pill"
-  text_decoration = "none"
-  font_family = "var(--mono)"
-  font_size = "11px"
-  padding = "2px 7px"
-  border_radius = "var(--radius-xs)"
-  background = "var(--surface-card)"
-  border = "1px solid var(--line)"
-  color = "var(--ink-muted)"
-end
-
-rule ".version-pill:hover"
-  color = "var(--ink-fg)"
-  border_color = "var(--line-hi)"
-end
-
-rule ".eco-rail"
-  display = "flex"
-  align_items = "center"
-  gap = "3px"
-  overflow_x = "auto"
-  scrollbar_width = "none"
-end
-
-rule ".eco-rail-link"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "5px"
-  padding = "5px 8px"
-  border_radius = "var(--radius-sm)"
-  border = "1px solid transparent"
-  font_size = "12.5px"
-  font_weight = "500"
-  color = "var(--ink-muted)"
-  text_decoration = "none"
-  white_space = "nowrap"
-  flex_shrink = "0"
-  transition = "color 140ms ease, background-color 140ms ease, border-color 140ms ease"
-end
-
-rule ".eco-rail-link:hover"
-  color = "var(--ink-fg)"
-  background = "var(--surface-card)"
-end
-
-rule ".eco-rail-link.is-active"
-  color = "var(--ink-fg)"
-  background = "var(--surface-card)"
-  border_color = "var(--line)"
-  font_weight = "600"
-end
-
-rule ".eco-dot"
-  width = "7px"
-  height = "7px"
-  border_radius = "999px"
-  flex_shrink = "0"
-end
-
-rule ".eco-dot-catena"
-  background = "linear-gradient(135deg, var(--cl), var(--nx), var(--fr), var(--nc))"
-end
-
-rule ".eco-dot-comlink"
-  background = "var(--cl)"
-end
-
-rule ".eco-dot-nexum"
-  background = "var(--nx)"
-end
-
-rule ".eco-dot-fari"
-  background = "var(--fr)"
-end
-
-rule ".eco-dot-nectere"
-  background = "var(--nc)"
-end
-
-rule ".eco-dot-cogitamus"
-  background = "#ff8e55"
-end
-
-rule ".eco-dot-memoria"
-  background = "var(--fr-voice)"
-end
-
-rule ".eco-dot-eventum"
-  background = "var(--nc)"
-end
-
-rule ".eco-ctrl-btn"
-  appearance = "none"
-  display = "inline-flex"
-  align_items = "center"
-  justify_content = "center"
-  gap = "5px"
-  height = "30px"
-  padding = "0 10px"
-  border_radius = "var(--radius-sm)"
-  border = "1px solid var(--line)"
-  background = "var(--surface-card)"
-  color = "var(--ink-secondary)"
-  font_family = "inherit"
-  font_size = "12px"
-  font_weight = "600"
-  text_decoration = "none"
-  white_space = "nowrap"
-  flex_shrink = "0"
-  cursor = "pointer"
-  transition = "border-color 140ms ease, color 140ms ease, background-color 140ms ease"
-end
-
-rule ".eco-ctrl-btn:hover"
-  color = "var(--ink-fg)"
-  border_color = "var(--line-hi)"
-  background = "var(--surface-card-hover)"
-end
-
-rule ".eco-ctrl-btn.is-primary"
-  border_color = "var(--nc-line)"
-  background = "var(--nc-soft)"
-  color = "var(--nc)"
-end
-
-rule ".eco-ctrl-btn.is-primary:hover"
-  background = "var(--nc)"
-  color = "var(--nc-ink)"
-  border_color = "var(--nc)"
-end
-
-rule ".topbar-subbar"
-  border_top = "1px solid var(--line-soft)"
-  background = "var(--surface-deep)"
-end
-
-rule ".topbar-subbar-in"
-  max_width = "1280px"
-  margin = "0 auto"
-  padding = "5px 22px"
-  display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "12px"
-  overflow_x = "auto"
-  scrollbar_width = "none"
-end
-
-rule ".subbar-sep"
-  display = "inline-block"
-  width = "1px"
-  height = "14px"
-  background = "var(--line)"
-  margin = "0 4px"
-  flex_shrink = "0"
-end
-
-rule ".subbar-meta"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "12px"
-  font_family = "var(--mono)"
-  font_size = "11px"
-  color = "var(--ink-dim)"
-  white_space = "nowrap"
-  flex_shrink = "0"
-end
-
-rule ".subbar-meta a"
-  color = "var(--ink-muted)"
-  text_decoration = "none"
-end
-
-rule ".subbar-meta a:hover"
-  color = "var(--nc)"
-end
-
-rule ".subtabs"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "3px"
-  flex_wrap = "nowrap"
-end
-
-rule ".subtab"
-  appearance = "none"
-  border = "1px solid transparent"
-  background = "transparent"
-  color = "var(--ink-muted)"
-  font_family = "inherit"
-  font_size = "12px"
-  font_weight = "550"
-  padding = "4px 10px"
-  border_radius = "var(--radius-xs)"
-  cursor = "pointer"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "5px"
-  text_decoration = "none"
-  white_space = "nowrap"
-  flex_shrink = "0"
-  transition = "color 120ms ease, background-color 120ms ease, border-color 120ms ease"
-end
-
-rule ".subtab:hover"
-  color = "var(--ink-fg)"
-  background = "var(--surface-card)"
-end
-
-rule ".subtab.active"
-  color = "var(--nc)"
-  background = "var(--nc-soft)"
-  border_color = "var(--nc-line)"
-end
-
-rule ".subtab.subtab-eng"
-  color = "var(--ink-fg)"
-  border_color = "var(--line)"
-  background = "var(--surface-card)"
-end
-
-rule ".subtab.subtab-eng:hover"
-  color = "var(--nc)"
-  border_color = "var(--nc-line)"
-  background = "var(--nc-soft)"
-end
-
-rule ".count-tag"
-  font_family = "var(--mono)"
-  font_size = "11px"
-  padding = "1px 6px"
-  border_radius = "var(--radius-pill)"
-  background = "var(--surface-secondary)"
-  color = "var(--ink-muted)"
-end
-
-rule ".topbar-right"
-  display = "inline-flex"
-  align_items = "center"
-  flex_wrap = "wrap"
-  gap = "10px"
-end
-
-rule ".freshness-btn"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "6px"
-  min_height = "28px"
-  padding = "0 10px"
-  border_radius = "var(--radius-pill)"
-  background = "var(--surface-content)"
-  border = "1px solid var(--line)"
-  color = "var(--ink-fg)"
-  font_size = "12px"
-  font_weight = "500"
-  text_decoration = "none"
-  cursor = "pointer"
-  transition = "border-color 140ms ease, background-color 140ms ease"
-end
-
-rule ".freshness-btn:hover"
-  background = "var(--surface-secondary)"
-  border_color = "color-mix(in srgb, #22c55e 50%, var(--line))"
-end
-
-rule ".status-dot"
-  width = "7px"
-  height = "7px"
-  border_radius = "var(--radius-pill)"
-  display = "inline-block"
-  flex_shrink = "0"
-  background = "var(--ink-muted)"
-end
-
-rule ".status-dot.ok"
-  background = "#22c55e"
-  box_shadow = "0 0 0 2px color-mix(in srgb, #22c55e 22%, transparent)"
-  animation = "live-pulse 2.2s ease-in-out infinite"
-end
-
-rule ".status-dot.warn"
-  background = "#f59e0b"
-end
-
-rule ".mesh-badge-inline"
-  color = "color-mix(in srgb, #22c55e 82%, var(--ink-fg))"
-  font_weight = "600"
-end
-
-rule ".mesh-badge-inline::before"
-  content = "\"\u00b7\""
-  margin_right = "5px"
-  color = "var(--ink-muted)"
-  font_weight = "500"
-end
-
-keyframes "live-pulse"
-  stop "0%, 100%"
-    opacity = "1"
-    transform = "scale(1)"
+export stylesheet nectere_site_style
+  rule ":root"
+    token surface_bg = "#00211d"
+    token surface_deep = "#001a17"
+    token surface_content = "#00352e"
+    token surface_card = "#00453c"
+    token surface_card_hover = "#005247"
+    token surface_secondary = "#00584c"
+    token surface_muted = "#0c6858"
+    token fb_code = "#001a17"
+    token ink_fg = "#ebfff6"
+    token ink_secondary = "#d3f3e6"
+    token ink_muted = "#a9dccb"
+    token ink_dim = "#8cc9b5"
+    token accent_primary = "#00e08f"
+    token accent_primary_fg = "#002e28"
+    token line = "#12705e"
+    token line_card = "#12705e"
+    token line_soft = "#0b5b4c"
+    token line_hi = "#3fa78e"
+    token cl = "#5b9bff"
+    token cl_soft = "rgba(91, 155, 255, .16)"
+    token nc = "#00e08f"
+    token nc_soft = "rgba(0, 224, 143, .16)"
+    token nc_line = "rgba(0, 224, 143, .5)"
+    token link_fg = "#7ff5d0"
+    token chat_bar_bg = "#003a32"
+    token ok_hue = "#00e08f"
+    token warn_hue = "#ffb51f"
+    token err_hue = "#ff6f52"
+    token sealed_hue = "#ff9ed2"
+    token superseded_hue = "#5fb8a6"
+    token stripe_ok = "#00e08f"
+    token stripe_active = "#5b9bff"
+    token stripe_warn = "#ffb51f"
+    token stripe_err = "#ff6f52"
+    token stripe_sealed = "#ff9ed2"
+    token stripe_muted = "color-mix(in srgb, var(--ink-muted) 55%, transparent)"
+    token ok_fg = "#5df0b9"
+    token warn_fg = "#ffd070"
+    token err_fg = "#ff9c86"
+    token sealed_fg = "#ffc0e2"
+    token info_fg = "#a3c6ff"
+    token superseded_fg = "#8fd3c3"
+    token ok_tint = "color-mix(in srgb, var(--ok-hue) 16%, var(--surface-card))"
+    token warn_tint = "color-mix(in srgb, var(--warn-hue) 14%, var(--surface-card))"
+    token err_tint = "color-mix(in srgb, var(--err-hue) 18%, var(--surface-card))"
+    token sealed_tint = "color-mix(in srgb, var(--sealed-hue) 15%, var(--surface-card))"
+    token info_tint = "color-mix(in srgb, #5b9bff 20%, var(--surface-card))"
+    token superseded_tint = "color-mix(in srgb, var(--superseded-hue) 10%, var(--surface-card))"
+    token ok_border = "color-mix(in srgb, var(--ok-hue) 60%, var(--line))"
+    token warn_border = "color-mix(in srgb, var(--warn-hue) 60%, var(--line))"
+    token err_border = "color-mix(in srgb, var(--err-hue) 60%, var(--line))"
+    token sealed_border = "color-mix(in srgb, var(--sealed-hue) 55%, var(--line))"
+    token info_border = "color-mix(in srgb, #5b9bff 65%, var(--line))"
+    token superseded_border = "color-mix(in srgb, var(--superseded-hue) 50%, var(--line))"
+    token plasma_brightness = "1"
+    token plasma_badge_bright = "1"
+    token plasma_badge_sat = "1"
+    token plasma_glow_blur = "0px"
+    token plasma_glow_mix = "0%"
+    token plasma_slider_hue = "#00e08f"
+    token radius_xs = "4px"
+    token radius_sm = "6px"
+    token radius_md = "8px"
+    token radius_lg = "8px"
+    token radius_pill = "999px"
   end
-  stop "50%"
-    opacity = "0.45"
-    transform = "scale(0.84)"
+  rule "[data-model-tone=\"h\"]"
+    token model_hue = "#f43f5e"
   end
-end
-
-rule ".triad-nav"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "4px"
-  font_family = "var(--mono)"
-  font_size = "12px"
-end
-
-rule ".triad-nav a"
-  color = "var(--ink-muted)"
-  text_decoration = "none"
-  padding = "4px 7px"
-  border_radius = "5px"
-  transition = "color 120ms ease, background-color 120ms ease"
-end
-
-rule ".triad-nav a:hover"
-  color = "var(--ink-fg)"
-  background = "var(--surface-secondary)"
-end
-
-rule ".triad-current"
-  color = "var(--info-fg)"
-  background = "var(--info-tint)"
-  border = "1px solid var(--info-border)"
-  padding = "3px 8px"
-  border_radius = "5px"
-  font_weight = "600"
-end
-
-rule ".container"
-  max_width = "1280px"
-  margin = "0 auto"
-  padding = "0 22px"
-end
-
-rule "main.container"
-  padding_top = "28px"
-  padding_bottom = "64px"
-  display = "flex"
-  flex_direction = "column"
-  gap = "52px"
-end
-
-rule ".hero-band"
-  position = "relative"
-  padding = "26px 28px 26px"
-  border_radius = "var(--radius-lg)"
-  border = "1px solid var(--line)"
-  background_color = "var(--surface-content)"
-  background_image = "radial-gradient(ellipse 65% 90% at 92% 10%, var(--nc-soft), transparent 68%)"
-  box_shadow = "var(--shadow-md)"
-  display = "flex"
-  flex_direction = "column"
-  gap = "20px"
-end
-
-rule ".hero-badges"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  gap = "6px"
-  margin_top = "12px"
-end
-
-rule ".hero-badge"
-  display = "inline-flex"
-  align_items = "center"
-  padding = "2px 8px"
-  border_radius = "var(--radius-xs)"
-  border = "1px solid var(--line)"
-  background = "var(--surface-secondary)"
-  color = "var(--ink-secondary)"
-  font_family = "var(--mono)"
-  font_size = "10.5px"
-  font_weight = "650"
-  letter_spacing = "0.04em"
-  text_transform = "uppercase"
-end
-
-rule ".hero-badge-nc"
-  color = "var(--nc)"
-  background = "var(--nc-soft)"
-  border_color = "var(--nc-line)"
-end
-
-rule ".hero-badge-nx"
-  color = "var(--nx)"
-  background = "var(--nx-soft)"
-  border_color = "var(--nx-line)"
-end
-
-rule ".hero-badge-fr"
-  color = "var(--fr)"
-  background = "var(--fr-soft)"
-  border_color = "var(--fr-line)"
-end
-
-rule ".kpi-strip"
-  display = "grid"
-  grid_template_columns = "repeat(4, minmax(0, 1fr))"
-  gap = "12px"
-  padding_top = "16px"
-  border_top = "1px solid var(--line-soft)"
-end
-
-rule ".kpi"
-  padding = "12px 14px"
-  border_radius = "var(--radius-md)"
-  border = "1px solid var(--line)"
-  background = "var(--surface-card)"
-  display = "flex"
-  flex_direction = "column"
-  gap = "3px"
-  text_decoration = "none"
-  transition = "border-color 140ms ease, background-color 140ms ease"
-end
-
-rule "a.kpi:hover"
-  border_color = "var(--nc-line)"
-  background = "var(--surface-card-hover)"
-end
-
-rule ".kpi-val"
-  font_family = "var(--mono)"
-  font_size = "1.22rem"
-  font_weight = "700"
-  letter_spacing = "-0.03em"
-  color = "var(--ink-fg)"
-  font_variant_numeric = "tabular-nums"
-end
-
-rule ".kpi-label"
-  font_size = "11.5px"
-  font_weight = "600"
-  color = "var(--ink-secondary)"
-end
-
-rule ".kpi-sub"
-  font_family = "var(--mono)"
-  font_size = "10.5px"
-  color = "var(--ink-muted)"
-end
-
-rule ".bp-bridge-grid"
-  display = "grid"
-  grid_template_columns = "repeat(4, minmax(0, 1fr))"
-  gap = "14px"
-end
-
-rule ".bp-bridge-card"
-  display = "flex"
-  flex_direction = "column"
-  gap = "8px"
-  padding = "16px 18px"
-  border_radius = "var(--radius-md)"
-  border = "1px solid var(--line)"
-  background = "var(--surface-card)"
-  text_decoration = "none"
-  transition = "border-color 160ms ease, background-color 160ms ease, transform 140ms ease"
-end
-
-rule ".bp-bridge-card:hover"
-  border_color = "var(--line-hi)"
-  background = "var(--surface-card-hover)"
-  transform = "translateY(-1px)"
-end
-
-rule ".bp-card-fr"
-  border_top = "2px solid var(--fr)"
-end
-
-rule ".bp-card-nx"
-  border_top = "2px solid var(--nx)"
-end
-
-rule ".bp-card-nc"
-  border_top = "2px solid var(--nc)"
-end
-
-rule ".bp-card-cl"
-  border_top = "2px solid var(--cl)"
-end
-
-rule ".bp-bridge-dwg"
-  font_family = "var(--mono)"
-  font_size = "10.5px"
-  font_weight = "700"
-  letter_spacing = "0.06em"
-  text_transform = "uppercase"
-  color = "var(--nc)"
-end
-
-rule ".bp-bridge-title"
-  font_size = "14.5px"
-  font_weight = "650"
-  letter_spacing = "-0.015em"
-  color = "var(--ink-fg)"
-  margin = "0"
-end
-
-rule ".bp-bridge-desc"
-  margin = "0"
-  font_size = "12.8px"
-  line_height = "1.52"
-  color = "var(--ink-muted)"
-end
-
-rule ".bp-bridge-cta"
-  margin_top = "auto"
-  padding_top = "8px"
-  border_top = "1px solid var(--line-soft)"
-  font_family = "var(--mono)"
-  font_size = "11px"
-  font_weight = "600"
-  color = "var(--link-fg)"
-end
-
-rule ".section"
-  scroll_margin_top = "calc(var(--topbar-height, 96px) + 16px)"
-  display = "flex"
-  flex_direction = "column"
-  gap = "18px"
-end
-
-rule ".section-head"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "flex-end"
-  justify_content = "space-between"
-  gap = "16px 24px"
-end
-
-rule ".section-head-copy"
-  flex = "1 1 520px"
-  min_width = "0"
-end
-
-rule ".kicker"
-  font_family = "var(--mono)"
-  font_size = "11px"
-  letter_spacing = "0.08em"
-  text_transform = "uppercase"
-  color = "var(--nc)"
-  font_weight = "650"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  gap = "8px"
-end
-
-rule ".kicker-sep"
-  color = "var(--line)"
-end
-
-rule ".kicker-sub"
-  color = "var(--ink-muted)"
-  font_weight = "500"
-end
-
-rule ".section h1"
-  margin = "8px 0 10px"
-  font_size = "clamp(1.95rem, 3.6vw, 2.85rem)"
-  font_weight = "700"
-  letter_spacing = "-0.032em"
-  line_height = "1.1"
-  max_width = "24ch"
-end
-
-rule ".section h2"
-  margin = "7px 0 8px"
-  font_size = "clamp(1.38rem, 2.3vw, 1.85rem)"
-  font_weight = "680"
-  letter_spacing = "-0.025em"
-  line_height = "1.2"
-end
-
-rule ".lead"
-  margin = "0"
-  font_size = "15px"
-  color = "var(--ink-secondary)"
-  line_height = "1.62"
-  max_width = "68ch"
-end
-
-rule ".lead a, .install-steps a"
-  text_underline_offset = "3px"
-  color = "var(--link-fg)"
-end
-
-rule ".lead strong"
-  color = "var(--ink-fg)"
-end
-
-rule "code"
-  font_family = "var(--mono)"
-  font_size = "0.9em"
-  padding = "1px 5px"
-  border_radius = "4px"
-  background = "var(--surface-secondary)"
-  border = "1px solid var(--line)"
-  color = "var(--ink-fg)"
-end
-
-rule ".hero-actions"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  gap = "9px"
-end
-
-rule ".cta-primary"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "7px"
-  min_height = "38px"
-  padding = "0 16px"
-  border_radius = "var(--radius-sm)"
-  background = "var(--nc)"
-  color = "var(--nc-ink)"
-  font_size = "13px"
-  font_weight = "650"
-  text_decoration = "none"
-  border = "1px solid var(--nc)"
-  transition = "filter 140ms ease, background-color 140ms ease"
-end
-
-rule ".cta-primary:hover"
-  filter = "brightness(1.07)"
-end
-
-rule ".cta-secondary"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "7px"
-  min_height = "38px"
-  padding = "0 14px"
-  border_radius = "var(--radius-sm)"
-  background = "var(--surface-card)"
-  color = "var(--ink-fg)"
-  font_family = "var(--mono)"
-  font_size = "12px"
-  font_weight = "600"
-  text_decoration = "none"
-  border = "1px solid var(--line)"
-  transition = "background-color 140ms ease, border-color 140ms ease"
-end
-
-rule ".cta-secondary:hover"
-  background = "var(--surface-card-hover)"
-  border_color = "var(--line-hi)"
-end
-
-rule ".prefs-dock"
-  background = "var(--surface-card)"
-  border = "1px solid var(--line-card)"
-  border_radius = "var(--radius-lg)"
-  padding = "10px 14px"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "10px 16px"
-end
-
-rule ".pref-group"
-  display = "inline-flex"
-  align_items = "center"
-  flex_wrap = "wrap"
-  gap = "7px"
-end
-
-rule ".pref-label"
-  font_family = "var(--mono)"
-  font_size = "11.5px"
-  font_weight = "600"
-  color = "var(--ink-muted)"
-end
-
-rule ".segmented"
-  display = "inline-flex"
-  align_items = "center"
-  flex_wrap = "wrap"
-  gap = "2px"
-  padding = "2px"
-  border_radius = "var(--radius-sm)"
-  background = "var(--surface-secondary)"
-  border = "1px solid var(--line)"
-end
-
-rule ".seg-btn"
-  appearance = "none"
-  border = "none"
-  background = "transparent"
-  color = "var(--ink-muted)"
-  font_family = "inherit"
-  font_size = "12px"
-  font_weight = "600"
-  min_height = "25px"
-  padding = "0 9px"
-  border_radius = "4px"
-  cursor = "pointer"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "5px"
-  white_space = "nowrap"
-  transition = "color 120ms ease, background-color 120ms ease"
-end
-
-rule ".seg-btn:hover"
-  color = "var(--ink-fg)"
-end
-
-rule ".seg-btn.active"
-  background = "var(--surface-card)"
-  color = "var(--ink-fg)"
-  box_shadow = "0 1px 2px rgba(0, 0, 0, 0.28)"
-end
-
-rule ".graph-bg-swatch"
-  width = "7px"
-  height = "7px"
-  border_radius = "999px"
-  flex_shrink = "0"
-end
-
-rule ".graph-bg-swatch[data-bg-tone]:not([data-bg-tone=\"off\"])"
-  filter = "brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat))"
-end
-
-rule ".graph-bg-swatch[data-bg-tone=\"kr\"]"
-  background = "#34d399"
-  box_shadow = "0 0 5px color-mix(in srgb, #34d399 72%, transparent)"
-end
-
-rule ".graph-bg-swatch[data-bg-tone=\"h\"]"
-  background = "#f43f5e"
-  box_shadow = "0 0 5px color-mix(in srgb, #f43f5e 72%, transparent)"
-end
-
-rule ".graph-bg-swatch[data-bg-tone=\"ne\"]"
-  background = "#ff5722"
-  box_shadow = "0 0 5px color-mix(in srgb, #ff5722 72%, transparent)"
-end
-
-rule ".graph-bg-swatch[data-bg-tone=\"ti\"]"
-  background = "#60a5fa"
-  box_shadow = "0 0 5px color-mix(in srgb, #60a5fa 72%, transparent)"
-end
-
-rule ".graph-bg-swatch[data-bg-tone=\"ar\"]"
-  background = "#a855f7"
-  box_shadow = "0 0 5px color-mix(in srgb, #a855f7 72%, transparent)"
-end
-
-rule ".graph-bg-swatch[data-bg-tone=\"off\"]"
-  background = "transparent"
-  border = "1.5px solid var(--ink-muted)"
-end
-
-rule ".slider-wrap"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "7px"
-end
-
-rule ".prefs-slider"
-  width = "106px"
-  accent_color = "var(--plasma-slider-hue)"
-  cursor = "pointer"
-end
-
-rule ".prefs-slider-val"
-  appearance = "none"
-  background = "color-mix(in srgb, var(--plasma-slider-hue) 12%, transparent)"
-  border = "1px solid color-mix(in srgb, var(--plasma-slider-hue) 38%, var(--line))"
-  color = "var(--plasma-slider-hue)"
-  border_radius = "var(--radius-sm)"
-  font_family = "var(--mono)"
-  font_size = "11.5px"
-  font_weight = "600"
-  padding = "2px 7px"
-  cursor = "pointer"
-end
-
-rule ".btn-group"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  gap = "6px"
-end
-
-rule ".btn"
-  appearance = "none"
-  min_height = "30px"
-  padding = "0 11px"
-  border_radius = "var(--radius-sm)"
-  border = "1px solid var(--line)"
-  background = "var(--surface-secondary)"
-  color = "var(--ink-secondary)"
-  font_family = "inherit"
-  font_size = "12px"
-  font_weight = "600"
-  cursor = "pointer"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "6px"
-  transition = "background-color 120ms ease, border-color 120ms ease, color 120ms ease"
-end
-
-rule ".btn:hover"
-  background = "var(--surface-muted)"
-  color = "var(--ink-fg)"
-end
-
-rule ".btn.active"
-  background = "var(--info-tint)"
-  border_color = "var(--info-border)"
-  color = "var(--info-fg)"
-end
-
-rule ".btn.active-ok"
-  background = "var(--ok-tint)"
-  border_color = "var(--ok-border)"
-  color = "var(--ok-fg)"
-end
-
-rule ".btn.active-err"
-  background = "var(--err-tint)"
-  border_color = "var(--err-border)"
-  color = "var(--err-fg)"
-end
-
-rule ".comlink-link"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "5px"
-  min_height = "30px"
-  padding = "0 11px"
-  border_radius = "var(--radius-sm)"
-  border = "1px solid var(--comlink-border)"
-  background = "var(--comlink-bg)"
-  color = "var(--comlink-fg)"
-  font_family = "var(--mono)"
-  font_size = "12px"
-  font_weight = "600"
-  text_decoration = "none"
-end
-
-rule ".comlink-link:hover"
-  background = "color-mix(in srgb, var(--cl) 22%, transparent)"
-end
-
-rule ".surface"
-  background = "var(--surface-card)"
-  border = "1px solid var(--line-card)"
-  border_radius = "var(--radius-lg)"
-  padding = "16px"
-end
-
-rule ".surface-head"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "8px 12px"
-  padding_bottom = "10px"
-  margin_bottom = "12px"
-  border_bottom = "1px solid var(--line)"
-  font_family = "var(--mono)"
-  font_size = "12px"
-end
-
-rule ".tray"
-  background = "var(--surface-content)"
-  border = "1px solid var(--line)"
-  border_radius = "var(--radius-md)"
-  padding = "10px 12px"
-end
-
-rule ".stripe-card"
-  token stripe = "var(--stripe-muted)"
-  position = "relative"
-  background = "var(--surface-content)"
-  border = "1px solid var(--line-card)"
-  border_radius = "var(--radius-md)"
-  padding = "10px 12px 10px 15px"
-  overflow = "hidden"
-  transition = "border-color 140ms ease"
-end
-
-rule ".stripe-card::before"
-  content = "\"\""
-  position = "absolute"
-  left = "0"
-  top = "0"
-  bottom = "0"
-  width = "3.5px"
-  background = "var(--stripe)"
-end
-
-rule ".stripe-card:hover"
-  border_color = "color-mix(in srgb, var(--stripe) 48%, var(--line))"
-end
-
-rule ".stripe-ok"
-  token stripe = "var(--stripe-ok)"
-end
-
-rule ".stripe-active"
-  token stripe = "var(--stripe-active)"
-end
-
-rule ".stripe-warn"
-  token stripe = "var(--stripe-warn)"
-end
-
-rule ".stripe-err"
-  token stripe = "var(--stripe-err)"
-end
-
-rule ".stripe-sealed"
-  token stripe = "var(--stripe-sealed)"
-end
-
-rule ".stripe-sup"
-  token stripe = "var(--superseded-hue)"
-end
-
-rule ".h-metrics"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  gap = "4px 0"
-  font_size = "12px"
-  color = "var(--ink-muted)"
-end
-
-rule ".h-metrics > span"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "5px"
-  padding = "0 9px"
-  border_right = "1px solid var(--line)"
-end
-
-rule ".h-metrics > :first-child"
-  padding_left = "0"
-end
-
-rule ".h-metrics > :last-child"
-  border_right = "none"
-  padding_right = "0"
-end
-
-rule ".glyph"
-  display = "inline-block"
-  flex_shrink = "0"
-  vertical_align = "-2px"
-end
-
-rule ".glyph-spinner-arc"
-  transform_box = "fill-box"
-  transform_origin = "center"
-  animation = "arc-spin 1.1s linear infinite"
-end
-
-rule ".glyph-spinner-static"
-  opacity = "0"
-end
-
-keyframes "arc-spin"
-  stop "from"
-    transform = "rotate(0deg)"
+  rule "[data-model-tone=\"he\"]"
+    token model_hue = "#fbbf24"
   end
-  stop "to"
-    transform = "rotate(360deg)"
+  rule "[data-model-tone=\"li\"]"
+    token model_hue = "#e11d48"
   end
-end
-
-rule ".pill"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "5px"
-  padding = "2px 9px"
-  border_radius = "var(--radius-pill)"
-  font_size = "12px"
-  font_weight = "550"
-  border = "1px solid var(--line)"
-  background = "var(--surface-secondary)"
-  color = "var(--ink-muted)"
-  white_space = "nowrap"
-end
-
-rule ".pill-ok"
-  background = "color-mix(in srgb, #22c55e 14%, transparent)"
-  color = "color-mix(in srgb, #22c55e 80%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #22c55e 34%, transparent)"
-end
-
-rule ".pill-info"
-  background = "color-mix(in srgb, #4f8cff 15%, transparent)"
-  color = "color-mix(in srgb, #4f8cff 82%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #4f8cff 36%, transparent)"
-end
-
-rule ".pill-warn"
-  background = "color-mix(in srgb, #f59e0b 15%, transparent)"
-  color = "color-mix(in srgb, #f59e0b 82%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #f59e0b 36%, transparent)"
-end
-
-rule ".pill-err"
-  background = "color-mix(in srgb, #ef4444 15%, transparent)"
-  color = "color-mix(in srgb, #ef4444 82%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #ef4444 36%, transparent)"
-end
-
-rule ".pill-sealed"
-  background = "color-mix(in srgb, #a855f7 15%, transparent)"
-  color = "color-mix(in srgb, #a855f7 82%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #a855f7 36%, transparent)"
-end
-
-rule ".pill-superseded"
-  background = "var(--superseded-tint)"
-  color = "var(--superseded-fg)"
-  border_color = "var(--superseded-border)"
-end
-
-rule ".pill-hold"
-  background = "color-mix(in srgb, var(--warn-hue) 10%, var(--surface-secondary))"
-  color = "var(--ink-fg)"
-  border_color = "color-mix(in srgb, var(--warn-hue) 34%, var(--line))"
-end
-
-rule ".pill-ghost"
-  background = "var(--surface-secondary)"
-  color = "var(--ink-muted)"
-  border = "1px dashed var(--line)"
-end
-
-rule ".node-model-pill[data-model-tone]"
-  token model_fill = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 16%, var(--surface-card))"
-  token model_stroke = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 56%, var(--line))"
-  token model_ink = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 68%, var(--ink-fg))"
-  token model_accent = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 78%, var(--ink-fg))"
-  color = "var(--model-ink)"
-end
-
-rule ".node-model-pill[data-model-tone]:not(.is-gyro)"
-  filter = "brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat)) drop-shadow(0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent))"
-end
-
-rule ".node-model-pill.is-gyro[data-model-tone]"
-  filter = "drop-shadow(0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent))"
-end
-
-rule ".node-model-bg"
-  fill = "var(--model-fill, var(--surface-secondary))"
-  stroke = "var(--model-stroke, var(--line))"
-  stroke_width = "1"
-end
-
-rule ".node-model-text"
-  fill = "var(--model-ink, var(--ink-muted))"
-  font_family = "var(--mono)"
-  font_size = "11.5px"
-  font_weight = "500"
-end
-
-rule ".node-model-sheen"
-  fill = "none"
-  stroke = "var(--model-accent, var(--ink-fg))"
-  stroke_width = "0.6"
-end
-
-rule ".node-model-symbol"
-  fill = "var(--model-ink, var(--ink-fg))"
-  font_family = "var(--sans)"
-  font_size = "12px"
-  font_weight = "700"
-end
-
-rule ".node-model-num"
-  fill = "var(--model-accent, var(--ink-muted))"
-end
-
-rule ".node-model-orbit"
-  fill = "none"
-  stroke = "var(--model-accent, var(--ink-muted))"
-end
-
-rule ".node-model-glyph"
-  fill = "var(--model-ink, var(--ink-fg))"
-end
-
-rule ".gyro-fo"
-  pointer_events = "none"
-  overflow = "visible"
-end
-
-rule ".gyro-atom-canvas"
-  display = "block"
-  border_radius = "5px"
-  pointer_events = "none"
-end
-
-rule ".board-surface"
-  background = "var(--surface-card)"
-  border = "1px solid var(--line-card)"
-  border_radius = "var(--radius-lg)"
-  overflow = "hidden"
-  box_shadow = "0 20px 48px rgba(0, 0, 0, 0.44)"
-end
-
-rule ".board-header-shell"
-  padding = "6px 14px 10px"
-  border_bottom = "1px solid var(--line-card)"
-  background = "var(--surface-card)"
-  display = "flex"
-  flex_direction = "column"
-  gap = "9px"
-end
-
-rule ".board-subtab-row"
-  display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "12px"
-  flex_wrap = "wrap"
-  border_bottom = "1px solid color-mix(in srgb, var(--line-card) 75%, transparent)"
-end
-
-rule ".board-metrics"
-  display = "inline-flex"
-  align_items = "center"
-  flex_wrap = "wrap"
-  gap = "8px"
-  padding_bottom = "6px"
-  font_size = "12px"
-  color = "var(--ink-muted)"
-end
-
-rule ".m-ok"
-  color = "var(--ok-fg)"
-  font_weight = "600"
-end
-
-rule ".m-active"
-  color = "var(--info-fg)"
-  font_weight = "600"
-end
-
-rule ".m-warn"
-  color = "var(--warn-fg)"
-  font_weight = "600"
-end
-
-rule ".v-sep"
-  display = "inline-block"
-  width = "1px"
-  height = "11px"
-  background = "color-mix(in srgb, var(--ink-fg) 18%, transparent)"
-end
-
-rule ".board-step-bar"
-  display = "grid"
-  gap = "4px"
-  width = "100%"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"breakout\"], [data-progress-style=\"equalizer\"], [data-progress-style=\"hatch\"])"
-  background = "color-mix(in srgb, var(--ink-fg) 5%, var(--surface-bg))"
-  border = "1px solid color-mix(in srgb, var(--ink-fg) 12%, transparent)"
-  border_radius = "6px"
-  padding = "5px 6px"
-  box_shadow = "inset 0 1px 2px rgba(0, 0, 0, 0.24)"
-end
-
-rule ".board-step-seg"
-  height = "6px"
-  width = "100%"
-  padding = "0"
-  border = "none"
-  border_radius = "2px"
-  position = "relative"
-  overflow = "hidden"
-  display = "block"
-  background = "color-mix(in srgb, var(--ink-fg) 9%, var(--surface-bg))"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"breakout\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-ok"
-  background = "#22c55e"
-  box_shadow = "inset 0 1px 0 rgba(255,255,255,0.36), 0 0 5px rgba(34,197,94,0.42)"
-end
-
-rule ".board-step-bar[data-progress-style=\"breakout\"] .board-step-seg.is-work"
-  background = "color-mix(in srgb, #4f8cff 82%, var(--surface-bg))"
-  box_shadow = "inset 0 1px 0 rgba(255,255,255,0.34), 0 0 8px rgba(56,189,248,0.55)"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-work"
-  background_image = "repeating-linear-gradient(-55deg, #4f8cff 0 4px, color-mix(in srgb, #38bdf8 42%, var(--surface-bg)) 4px 8px)"
-  background_size = "16px 16px"
-  animation = "ps-hatch 1.25s linear infinite"
-  box_shadow = "inset 0 1px 0 rgba(255,255,255,0.32), 0 0 8px rgba(56,189,248,0.58)"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"breakout\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-blocked"
-  background = "#f59e0b"
-  box_shadow = "inset 0 1px 0 rgba(255,255,255,0.32)"
-end
-
-rule ".board-step-bar[data-progress-style=\"studio\"] .board-step-seg.is-blocked"
-  border = "1px solid #f59e0b"
-  background = "repeating-linear-gradient(-45deg, rgba(245,158,11,0.2) 0 2.5px, #f59e0b 2.5px 4px)"
-end
-
-rule ".board-step-bar .board-step-seg.is-sealed"
-  background = "#a855f7"
-end
-
-rule ".ps-ball"
-  position = "absolute"
-  top = "50%"
-  transform = "translateY(-50%)"
-  width = "7px"
-  height = "3.5px"
-  border_radius = "999px"
-  background = "#ffffff"
-  box_shadow = "0 0 6px #ffffff, 0 0 10px #38bdf8"
-  animation = "ps-bounce 1.55s ease-in-out infinite"
-end
-
-rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg"
-  height = "7px"
-  border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent)"
-end
-
-rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg.is-ok"
-  border = "none"
-  background = "#22c55e"
-end
-
-rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg.is-work"
-  border_color = "#4f8cff"
-  background = "color-mix(in srgb, #4f8cff 20%, var(--surface-bg))"
-end
-
-rule ".ps-orb"
-  position = "absolute"
-  top = "50%"
-  transform = "translateY(-50%)"
-  width = "5px"
-  height = "5px"
-  border_radius = "999px"
-  background = "#38bdf8"
-  box_shadow = "0 0 7px #38bdf8, 0 0 3px #ffffff"
-  animation = "ps-orb-bounce 1.45s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite"
-end
-
-rule ".board-step-bar[data-progress-style=\"equalizer\"] .board-step-seg"
-  height = "13px"
-  background = "transparent"
-  box_shadow = "none"
-  display = "flex"
-  flex_direction = "column"
-  justify_content = "flex-end"
-  gap = "2px"
-  overflow = "visible"
-end
-
-rule ".ps-eq-p1, .ps-eq-p2, .ps-eq-p3"
-  display = "block"
-  width = "100%"
-  height = "3px"
-  border_radius = "1px"
-  background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg))"
-end
-
-rule ".board-step-seg.is-ok :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
-  background = "#22c55e"
-end
-
-rule ".board-step-seg.is-blocked :is(.ps-eq-p1, .ps-eq-p2)"
-  background = "#f59e0b"
-end
-
-rule ".board-step-seg.is-sealed :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
-  background = "#a855f7"
-end
-
-rule ".board-step-seg.is-work .ps-eq-p1"
-  background = "#4f8cff"
-end
-
-rule ".board-step-seg.is-work .ps-eq-p2"
-  background = "#4f8cff"
-  animation = "ps-eq2 1.5s ease-in-out infinite"
-end
-
-rule ".board-step-seg.is-work .ps-eq-p3"
-  background = "#38bdf8"
-  box_shadow = "0 0 5px #38bdf8"
-  animation = "ps-eq3 1.5s ease-in-out infinite"
-end
-
-rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg"
-  height = "7px"
-  border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent)"
-end
-
-rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg.is-ok"
-  border = "none"
-  background = "#22c55e"
-end
-
-rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg.is-work"
-  border_color = "#4f8cff"
-  padding = "1px"
-  display = "grid"
-  grid_template_columns = "repeat(3, 1fr)"
-  gap = "1.5px"
-end
-
-rule ".ps-chg-1, .ps-chg-2, .ps-chg-3"
-  display = "block"
-  height = "100%"
-  border_radius = "1px"
-end
-
-rule ".ps-chg-1"
-  background = "#4f8cff"
-  animation = "ps-chg1 2s steps(1) infinite"
-end
-
-rule ".ps-chg-2"
-  background = "#38bdf8"
-  animation = "ps-chg2 2s steps(1) infinite"
-end
-
-rule ".ps-chg-3"
-  background = "#ffffff"
-  animation = "ps-chg3 2s steps(1) infinite"
-end
-
-keyframes "ps-bounce"
-  stop "0%, 100%"
-    left = "4%"
+  rule "[data-model-tone=\"b\"]"
+    token model_hue = "#22c55e"
   end
-  stop "50%"
-    left = "calc(96% - 7px)"
+  rule "[data-model-tone=\"c\"]"
+    token model_hue = "#2dd4bf"
   end
-end
-
-keyframes "ps-orb-bounce"
-  stop "0%, 100%"
-    left = "2px"
+  rule "[data-model-tone=\"ne\"]"
+    token model_hue = "#ff5722"
   end
-  stop "50%"
-    left = "calc(100% - 7px)"
+  rule "[data-model-tone=\"si\"]"
+    token model_hue = "#93c5fd"
   end
-end
-
-keyframes "ps-hatch"
-  stop "from"
-    background_position = "0 0"
+  rule "[data-model-tone=\"ar\"]"
+    token model_hue = "#a855f7"
   end
-  stop "to"
-    background_position = "16px 0"
+  rule "[data-model-tone=\"ti\"]"
+    token model_hue = "#60a5fa"
   end
-end
-
-keyframes "ps-eq2"
-  stop "0%, 100%"
-    opacity = "0.2"
+  rule "[data-model-tone=\"ga\"]"
+    token model_hue = "#8b5cf6"
   end
-  stop "35%, 75%"
-    opacity = "1"
+  rule "[data-model-tone=\"kr\"]"
+    token model_hue = "#34d399"
   end
-end
-
-keyframes "ps-eq3"
-  stop "0%, 30%, 100%"
-    opacity = "0.14"
+  rule "[data-model-tone=\"xe\"]"
+    token model_hue = "#818cf8"
   end
-  stop "55%, 75%"
-    opacity = "1"
+  rule "[data-model-tone=\"el\"]"
+    token model_hue = "#06b6d4"
   end
-end
-
-keyframes "ps-chg1"
-  stop "0%, 15%"
-    opacity = "0.25"
+  rule "[data-model-tone=\"pro\"]"
+    token model_hue = "#f59e0b"
   end
-  stop "25%, 100%"
-    opacity = "1"
+  rule "[data-model-tone=\"flash\"]"
+    token model_hue = "#fb923c"
   end
-end
-
-keyframes "ps-chg2"
-  stop "0%, 40%"
-    opacity = "0.2"
+  rule "[data-model-tone=\"lite\"]"
+    token model_hue = "#14b8a6"
   end
-  stop "55%, 95%"
-    opacity = "1"
+  rule "[data-model-tone=\"3p\"]"
+    token model_hue = "#e07a5f"
   end
-  stop "100%"
-    opacity = "0.2"
+  rule ".svg-sprite"
+    position = "absolute"
+    width = "0"
+    height = "0"
+    overflow = "hidden"
+    pointer_events = "none"
   end
-end
-
-keyframes "ps-chg3"
-  stop "0%, 68%"
-    opacity = "0.15"
+  rule ".hidden"
+    display = "none" important
   end
-  stop "82%, 95%"
-    opacity = "1"
+  rule ".mono"
+    font_family = "var(--mono)"
   end
-  stop "100%"
-    opacity = "0.15"
+  rule ".tnum"
+    font_variant_numeric = "tabular-nums"
   end
-end
-
-rule ".graph-surface"
-  position = "relative"
-  min_height = "520px"
-  background_color = "var(--surface-content)"
-  background_image = "linear-gradient(to right, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px)"
-  background_size = "20px 20px"
-  overflow = "hidden"
-end
-
-rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"])"
-  background_image = "none"
-  background_color = "#0d111a"
-  token surface_card = "#191d26"
-  token surface_content = "#151820"
-  token surface_secondary = "#202531"
-  token ink_fg = "#e8eaed"
-  token ink_muted = "#9aa0a6"
-  token line = "#2a303d"
-  token line_card = "#2a303d"
-  token info_fg = "#9ac3ff"
-  token info_tint = "rgba(79, 140, 255, 0.14)"
-  token info_border = "rgba(79, 140, 255, 0.44)"
-  token ok_fg = "#8be2a8"
-  token warn_fg = "#fcd07a"
-  token sealed_tint = "rgba(124, 58, 237, 0.16)"
-  token sealed_border = "rgba(124, 58, 237, 0.48)"
-  token superseded_tint = "rgba(75, 138, 142, 0.12)"
-  token superseded_border = "rgba(75, 138, 142, 0.42)"
-end
-
-rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .g-node .node-bg"
-  filter = "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.32))"
-end
-
-rule ".living-grid-canvas"
-  position = "absolute"
-  inset = "0"
-  width = "100%"
-  height = "100%"
-  z_index = "0"
-  pointer_events = "none"
-  display = "block"
-end
-
-rule ".graph-float-bar"
-  position = "absolute"
-  top = "12px"
-  left = "14px"
-  right = "14px"
-  z_index = "6"
-  display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "8px"
-  flex_wrap = "wrap"
-  pointer_events = "none"
-end
-
-rule ".graph-glass-pill"
-  pointer_events = "auto"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "6px"
-  padding = "4px 6px"
-  border_radius = "9px"
-  background = "color-mix(in srgb, var(--surface-card) 86%, transparent)"
-  backdrop_filter = "blur(10px)"
-  webkit_backdrop_filter = "blur(10px)"
-  border = "1px solid color-mix(in srgb, var(--ink-fg) 13%, var(--line-card))"
-end
-
-rule ".graph-glass-pill .segmented"
-  background = "transparent"
-  border = "none"
-  padding = "0"
-end
-
-rule ".graph-viewport"
-  position = "relative"
-  z_index = "2"
-  width = "100%"
-  padding = "58px 14px 20px"
-  overflow_x = "auto"
-end
-
-rule ".dag-svg"
-  display = "block"
-  margin = "0 auto"
-  max_width = "100%"
-  height = "auto"
-  user_select = "none"
-end
-
-rule ".g-edge path"
-  fill = "none"
-  stroke = "color-mix(in srgb, var(--ink-fg) 44%, var(--line))"
-  stroke_width = "1.3"
-end
-
-rule ".g-edge.is-feeding path"
-  stroke = "color-mix(in srgb, var(--accent-primary) 78%, var(--line))"
-  stroke_width = "1.55"
-  stroke_dasharray = "5 5"
-  animation = "edge-flow 1.8s linear infinite"
-end
-
-rule ".g-edge.is-recovery path"
-  stroke = "var(--superseded-border)"
-  stroke_dasharray = "4 3"
-  opacity = "0.72"
-end
-
-rule ".g-edge.is-gate path"
-  stroke = "var(--sealed-border)"
-  stroke_dasharray = "4 3"
-end
-
-keyframes "edge-flow"
-  stop "from"
-    stroke_dashoffset = "20"
+  rule ".muted"
+    color = "var(--ink-muted)"
   end
-  stop "to"
-    stroke_dashoffset = "0"
+  rule ".subtabs"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "3px"
+    flex_wrap = "nowrap"
   end
-end
-
-rule ".g-node"
-  cursor = "pointer"
-  outline = "none"
-end
-
-rule ".g-node .node-bg"
-  fill = "var(--surface-card)"
-  stroke = "var(--line-card)"
-  stroke_width = "1"
-  filter = "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.36))"
-  transition = "stroke 140ms ease, fill 140ms ease"
-end
-
-rule ".g-node:hover .node-bg"
-  stroke = "color-mix(in srgb, var(--ink-fg) 48%, var(--line))"
-end
-
-rule ".g-node.is-selected .node-bg"
-  fill = "color-mix(in srgb, var(--accent-primary) 10%, var(--surface-card))"
-  stroke = "var(--accent-primary)"
-  stroke_width = "1.8"
-end
-
-rule ".g-node[data-accord=\"sealed\"] .node-bg"
-  fill = "var(--sealed-tint)"
-  stroke = "var(--sealed-border)"
-end
-
-rule ".g-node[data-bucket=\"superseded\"]"
-  opacity = "0.62"
-end
-
-rule ".g-node[data-bucket=\"superseded\"] .node-bg"
-  fill = "var(--superseded-tint)"
-  stroke = "var(--superseded-border)"
-  stroke_dasharray = "4 3"
-end
-
-rule ".g-node[data-bucket=\"superseded\"] .node-title"
-  text_decoration = "line-through"
-  fill = "var(--ink-muted)"
-end
-
-rule ".g-node[data-bucket=\"waiting_hold\"] .node-bg"
-  stroke = "color-mix(in srgb, var(--warn-hue) 44%, var(--line))"
-  stroke_dasharray = "5 3"
-end
-
-rule ".node-title"
-  fill = "var(--ink-fg)"
-  font_size = "12.5px"
-  font_weight = "600"
-  font_family = "var(--sans)"
-end
-
-rule ".node-sub"
-  fill = "var(--ink-muted)"
-  font_size = "11.5px"
-  font_family = "var(--sans)"
-end
-
-rule ".node-footer-line"
-  stroke = "color-mix(in srgb, var(--line) 72%, transparent)"
-  stroke_width = "1"
-end
-
-rule ".node-footer-tok"
-  fill = "var(--ink-fg)"
-  font_size = "11.5px"
-  font_weight = "600"
-  font_family = "var(--mono)"
-end
-
-rule ".node-footer-meta"
-  fill = "var(--ink-muted)"
-  font_size = "11px"
-  font_family = "var(--mono)"
-end
-
-rule ".node-host-bg"
-  fill = "var(--info-tint)"
-  stroke = "var(--info-border)"
-  stroke_width = "1"
-end
-
-rule ".node-host-text"
-  fill = "var(--info-fg)"
-  font_size = "11px"
-  font_weight = "600"
-  font_family = "var(--mono)"
-end
-
-rule ".node-wit-pip"
-  fill = "transparent"
-  stroke = "var(--line)"
-  stroke_width = "1.4"
-end
-
-rule ".node-wit-pip[data-verdict=\"approve\"]"
-  fill = "var(--ok-fg)"
-  stroke = "var(--ok-fg)"
-end
-
-rule ".node-wit-pip[data-verdict=\"pending\"]"
-  fill = "transparent"
-  stroke = "var(--warn-fg)"
-end
-
-rule ".inspector-strip"
-  border_top = "1px solid var(--line-card)"
-  background = "var(--surface-card)"
-  padding = "12px 16px"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "12px"
-end
-
-rule ".grid-12"
-  display = "grid"
-  grid_template_columns = "repeat(12, minmax(0, 1fr))"
-  gap = "16px"
-end
-
-rule ".col-4"
-  grid_column = "span 4"
-end
-
-rule ".col-5"
-  grid_column = "span 5"
-end
-
-rule ".col-7"
-  grid_column = "span 7"
-end
-
-rule ".col-8"
-  grid_column = "span 8"
-end
-
-rule ".grid-2"
-  display = "grid"
-  grid_template_columns = "repeat(2, minmax(0, 1fr))"
-  gap = "16px"
-end
-
-rule ".grid-3"
-  display = "grid"
-  grid_template_columns = "repeat(3, minmax(0, 1fr))"
-  gap = "14px"
-end
-
-rule ".stack-sm"
-  display = "flex"
-  flex_direction = "column"
-  gap = "8px"
-end
-
-rule ".stack-md"
-  display = "flex"
-  flex_direction = "column"
-  gap = "14px"
-end
-
-rule ".space-between"
-  display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "10px"
-  flex_wrap = "wrap"
-end
-
-rule ".row-between"
-  display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "10px"
-  flex_wrap = "wrap"
-end
-
-rule ".fari-modes .seg-btn"
-  min_height = "34px"
-  padding = "0 14px"
-end
-
-rule ".fari-demo"
-  token fari_link = "var(--nc)"
-  token fari_tint = "var(--nc-soft)"
-  display = "grid"
-  grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
-  border = "1px solid var(--line-card)"
-  border_radius = "var(--radius-lg)"
-  background = "var(--surface-card)"
-end
-
-rule ".fari-demo[data-mode=\"remote\"]"
-  token fari_link = "var(--cl)"
-  token fari_tint = "var(--cl-soft)"
-end
-
-rule ".fari-transport"
-  grid_column = "1 / -1"
-  display = "grid"
-  grid_template_columns = "repeat(2, minmax(0, 1fr))"
-  align_items = "center"
-  border_bottom = "1px solid var(--line)"
-  background = "linear-gradient(100deg, var(--fari-tint), transparent)"
-end
-
-rule ".fari-route, .fari-dialogue, .fari-inspector, #fari-route-note"
-  padding = "18px 22px"
-end
-
-rule ".fari-route, .fari-path, .fari-heading, .fari-listen, .fari-links"
-  display = "flex"
-  align_items = "center"
-end
-
-rule ".fari-route"
-  gap = "15px"
-  color = "var(--ink-muted)"
-  font_size = "11.5px"
-end
-
-rule ".fari-end"
-  display = "grid"
-  gap = "3px"
-end
-
-rule ".fari-end:last-child"
-  text_align = "right"
-end
-
-rule ".fari-end b"
-  color = "var(--ink-fg)"
-  font_size = "13px"
-end
-
-rule ".fari-path"
-  flex = "1"
-  gap = "8px"
-  color = "var(--fari-link)"
-end
-
-rule ".fari-path::before, .fari-path::after"
-  content = "\"\""
-  flex = "1"
-  border_top = "1px solid currentColor"
-end
-
-rule ".fari-demo[data-mode=\"remote\"] .fari-path::before, .fari-demo[data-mode=\"remote\"] .fari-path::after"
-  border_top_style = "dashed"
-end
-
-rule "#fari-route-note, #fari-instructions, .fari-details p"
-  margin = "0"
-  color = "var(--ink-secondary)"
-  font_size = "13.5px"
-  line_height = "1.6"
-end
-
-rule ".fari-heading"
-  gap = "8px"
-  justify_content = "space-between"
-  min_height = "34px"
-  font_size = "14px"
-end
-
-rule ".fari-heading span"
-  font_size = "12px"
-  color = "var(--ink-muted)"
-end
-
-rule ".fari-turns"
-  display = "grid"
-  gap = "6px"
-  margin = "10px 0 16px"
-  padding = "0"
-  list_style = "none"
-end
-
-rule ".fari-turns button"
-  display = "grid"
-  grid_template_columns = "auto minmax(0, 1fr) auto"
-  width = "100%"
-  gap = "14px"
-  align_items = "center"
-  text_align = "left"
-  padding = "10px 14px"
-  border_radius = "var(--radius-md)"
-  border = "1px solid var(--line)"
-  background = "var(--surface-content)"
-  color = "var(--ink-fg)"
-  font = "inherit"
-  cursor = "pointer"
-end
-
-rule ".fari-turns button:hover"
-  border_color = "var(--ink-muted)"
-end
-
-rule ".fari-turns button[aria-pressed=\"true\"]"
-  border_color = "var(--fari-link)"
-  background = "var(--fari-tint)"
-  box_shadow = "inset 3px 0 var(--fari-link)"
-end
-
-rule ".fari-turns strong"
-  display = "block"
-  font_size = "15px"
-  font_weight = "550"
-end
-
-rule ".fari-step, .fari-kind, .fari-author"
-  font = "12px/1.5 var(--mono)"
-  color = "var(--ink-muted)"
-end
-
-rule ".fari-author"
-  display = "block"
-  margin_bottom = "1px"
-end
-
-rule ".fari-turns [aria-pressed=\"true\"] :is(.fari-step, .fari-kind)"
-  color = "var(--fari-link)"
-end
-
-rule ".fari-listen, .fari-links a, .fari-details a"
-  color = "var(--link-fg)"
-  font_weight = "600"
-  text_decoration = "none"
-end
-
-rule ".fari-listen"
-  width = "fit-content"
-  gap = "9px"
-  color = "var(--fari-link)"
-  font_size = "13px"
-end
-
-rule "#fari a:hover"
-  text_decoration = "underline"
-  text_underline_offset = "3px"
-end
-
-rule ".fari-inspector"
-  border_left = "1px solid var(--line)"
-  background = "var(--surface-content)"
-  border_bottom_right_radius = "inherit"
-end
-
-rule ".fari-inspector pre"
-  margin = "10px 0 12px"
-  padding = "14px"
-  border = "1px solid var(--line)"
-  border_radius = "var(--radius-md)"
-  background = "var(--fb-code)"
-  white_space = "pre-wrap"
-  overflow_wrap = "anywhere"
-  line_height = "1.6"
-  font_size = "13px"
-  min_height = "calc(8 * 1.6em + 30px)"
-end
-
-rule "#fari-args"
-  padding = "0"
-  font_size = "inherit"
-  color = "#d7e5fb"
-  border = "none"
-  background = "transparent"
-end
-
-rule "#fari-copy-status"
-  color = "var(--fari-link)"
-  font_size = "12px"
-end
-
-rule ".fari-details"
-  display = "grid"
-  grid_template_columns = "repeat(2, minmax(0, 1fr))"
-  gap = "14px 36px"
-end
-
-rule ".fari-links"
-  flex_wrap = "wrap"
-  gap = "10px 24px"
-  font_size = "13px"
-end
-
-rule ".plane-entry"
-  display = "flex"
-  align_items = "flex-start"
-  gap = "10px"
-end
-
-rule ".plane-badge-slot"
-  flex_shrink = "0"
-  margin_top = "1px"
-end
-
-rule ".plane-body"
-  flex = "1 1 auto"
-  min_width = "0"
-  font_size = "12.5px"
-  line_height = "1.48"
-end
-
-rule ".grid-badges"
-  display = "grid"
-  grid_template_columns = "repeat(2, minmax(0, 1fr))"
-  gap = "10px"
-end
-
-rule ".badge-tile"
-  position = "relative"
-  display = "flex"
-  align_items = "center"
-  gap = "10px"
-  padding = "10px 10px 10px 13px"
-  background = "var(--surface-content)"
-  border = "1px solid var(--line)"
-  border_radius = "var(--radius-md)"
-  overflow = "hidden"
-end
-
-rule ".badge-tile::before"
-  content = "\"\""
-  position = "absolute"
-  left = "0"
-  top = "0"
-  bottom = "0"
-  width = "3px"
-  background = "var(--model-hue, var(--line))"
-end
-
-rule ".badge-tile-meta"
-  min_width = "0"
-end
-
-rule ".badge-tile-name"
-  font_size = "12.5px"
-  font_weight = "650"
-  color = "var(--ink-fg)"
-end
-
-rule ".badge-tile-sub"
-  font_size = "11px"
-  color = "var(--ink-muted)"
-  font_family = "var(--mono)"
-end
-
-rule ".glyph-strip"
-  display = "flex"
-  flex_wrap = "wrap"
-  gap = "7px"
-  padding = "12px 14px"
-  background = "var(--surface-content)"
-  border = "1px solid var(--line)"
-  border_radius = "var(--radius-md)"
-end
-
-rule ".install-box"
-  display = "grid"
-  min_width = "0"
-  margin = "6px 0 4px"
-  gap = "10px"
-  padding = "10px 12px"
-  background = "var(--fb-code)"
-  border = "1px solid var(--line)"
-  border_radius = "var(--radius-md)"
-  overflow_x = "auto"
-end
-
-rule ".install-box code"
-  border = "none"
-  background = "transparent"
-  padding = "0"
-  font_size = "12px"
-  color = "#e8eaed"
-  white_space = "pre-wrap"
-  overflow_wrap = "anywhere"
-end
-
-rule "#copy-install-btn"
-  justify_self = "start"
-end
-
-rule "#copy-install-status"
-  font_size = "11px"
-end
-
-rule ".grid-metrics"
-  display = "grid"
-  grid_template_columns = "repeat(3, minmax(0, 1fr))"
-  gap = "10px"
-end
-
-rule ".metric-box"
-  background = "var(--surface-content)"
-  border = "1px solid var(--line)"
-  border_radius = "var(--radius-md)"
-  padding = "10px 12px"
-  text_align = "center"
-end
-
-rule ".metric-val"
-  font_family = "var(--mono)"
-  font_size = "18px"
-  font_weight = "700"
-end
-
-rule ".metric-lbl"
-  font_size = "11px"
-  color = "var(--ink-muted)"
-  margin_top = "2px"
-end
-
-rule ".ag-chat"
-  background = "var(--surface-card)"
-  border = "1px solid var(--line-card)"
-  border_radius = "12px"
-  overflow = "hidden"
-  display = "flex"
-  flex_direction = "column"
-end
-
-rule ".ag-chat-bar"
-  display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "10px"
-  padding = "10px 14px"
-  background = "var(--chat-bar-bg)"
-  border_bottom = "1px solid var(--line)"
-end
-
-rule ".ag-chat-dots"
-  display = "inline-flex"
-  gap = "6px"
-end
-
-rule ".ag-chat-dots span"
-  width = "9px"
-  height = "9px"
-  border_radius = "999px"
-  background = "color-mix(in srgb, var(--ink-fg) 16%, transparent)"
-end
-
-rule ".ag-chat-title"
-  font_size = "12px"
-  color = "var(--ink-muted)"
-  margin_right = "auto"
-end
-
-rule ".ag-loop-rail"
-  height = "2px"
-  background = "color-mix(in srgb, var(--ink-fg) 7%, var(--surface-bg))"
-  overflow = "hidden"
-end
-
-rule ".ag-loop-fill"
-  display = "block"
-  height = "100%"
-  width = "0%"
-  background = "linear-gradient(90deg, var(--accent-primary), #38bdf8, #34d399)"
-end
-
-rule ".ag-loop-fill.is-animating"
-  animation = "ag-loop-progress 3.6s linear forwards"
-end
-
-keyframes "ag-loop-progress"
-  stop "from"
-    width = "0%"
+  rule ".subtab"
+    appearance = "none"
+    border = "1px solid transparent"
+    background = "transparent"
+    color = "var(--ink-muted)"
+    font_family = "inherit"
+    font_size = "14px"
+    font_weight = "550"
+    padding = "4px 10px"
+    border_radius = "var(--radius-xs)"
+    cursor = "pointer"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "5px"
+    text_decoration = "none"
+    white_space = "nowrap"
+    flex_shrink = "0"
+    transition = "color 120ms ease, background-color 120ms ease, border-color 120ms ease"
   end
-  stop "to"
-    width = "100%"
+  rule ".subtab:hover"
+    color = "var(--ink-fg)"
+    background = "var(--surface-card)"
   end
-end
-
-rule ".ag-chat-body"
-  padding = "16px"
-  display = "flex"
-  flex_direction = "column"
-  gap = "14px"
-  background = "var(--surface-bg)"
-end
-
-rule ".ag-msg-user"
-  display = "flex"
-  align_items = "flex-start"
-  gap = "10px"
-end
-
-rule ".ag-avatar-user"
-  width = "24px"
-  height = "24px"
-  border_radius = "7px"
-  background = "color-mix(in srgb, var(--accent-primary) 20%, var(--surface-card))"
-  border = "1px solid color-mix(in srgb, var(--accent-primary) 45%, var(--line))"
-  color = "var(--info-fg)"
-  font_size = "11.5px"
-  font_weight = "700"
-  display = "inline-flex"
-  align_items = "center"
-  justify_content = "center"
-  flex_shrink = "0"
-  margin_top = "2px"
-end
-
-rule ".ag-prompt-bubble"
-  background = "var(--surface-card)"
-  border = "1px solid var(--line-card)"
-  border_radius = "10px"
-  padding = "9px 13px"
-  font_size = "13.5px"
-  line_height = "1.5"
-  color = "var(--ink-fg)"
-end
-
-rule ".ag-slash"
-  display = "inline-block"
-  font_family = "var(--mono)"
-  font_size = "12px"
-  font_weight = "650"
-  color = "#ffb899"
-  background = "rgba(255, 107, 53, 0.14)"
-  border = "1px solid rgba(255, 107, 53, 0.36)"
-  border_radius = "5px"
-  padding = "1px 6px"
-  margin_right = "6px"
-end
-
-rule ".ag-msg-agent"
-  display = "flex"
-  flex_direction = "column"
-  gap = "10px"
-end
-
-rule ".ag-agent-head"
-  display = "flex"
-  align_items = "center"
-  gap = "8px"
-  flex_wrap = "wrap"
-end
-
-rule ".ag-agent-name"
-  font_size = "13px"
-  font_weight = "650"
-  color = "var(--ink-fg)"
-end
-
-rule ".ag-tool-chip"
-  font_size = "11px"
-  color = "var(--info-fg)"
-  background = "color-mix(in srgb, var(--accent-primary) 12%, var(--surface-card))"
-  border = "1px solid color-mix(in srgb, var(--accent-primary) 34%, var(--line))"
-  border_radius = "999px"
-  padding = "2px 9px"
-end
-
-rule ".ag-agent-reply"
-  margin = "2px 0 0"
-  font_size = "13px"
-  line_height = "1.5"
-  color = "var(--ink-secondary)"
-end
-
-rule ".nc-card"
-  background = "var(--surface-content)"
-  border = "1px solid var(--line-card)"
-  border_radius = "var(--radius-lg)"
-  overflow = "hidden"
-  display = "flex"
-  flex_direction = "column"
-  box_shadow = "0 8px 24px rgba(0, 0, 0, 0.24)"
-end
-
-rule ".nc-header"
-  padding = "11px 14px"
-  display = "flex"
-  flex_direction = "column"
-  gap = "7px"
-  background = "var(--surface-card)"
-  border_bottom = "1px solid var(--line)"
-end
-
-rule ".nc-card-title"
-  display = "inline-flex"
-  align_items = "center"
-  gap = "8px"
-  font_size = "13px"
-end
-
-rule ".sc-canvas-wrap"
-  position = "relative"
-  padding = "10px 10px 8px"
-  background_color = "var(--surface-content)"
-  background_image = "linear-gradient(to right, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px)"
-  background_size = "20px 20px"
-end
-
-rule ".sc-inline-svg"
-  display = "block"
-  width = "100%"
-  height = "auto"
-  user_select = "none"
-end
-
-rule ".nc-footer"
-  padding = "9px 14px"
-  border_top = "1px solid var(--line)"
-  background = "color-mix(in srgb, var(--surface-card) 86%, var(--surface-content))"
-  font_size = "11.5px"
-  color = "var(--ink-secondary)"
-  display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "10px"
-  flex_wrap = "wrap"
-end
-
-rule ".install-steps"
-  margin = "0"
-  padding_left = "18px"
-  display = "flex"
-  flex_direction = "column"
-  gap = "12px"
-  font_size = "13px"
-  color = "var(--ink-secondary)"
-end
-
-rule ".install-steps li strong"
-  display = "block"
-  color = "var(--ink-fg)"
-  font_size = "13px"
-  margin_bottom = "2px"
-end
-
-rule ".install-steps li span"
-  display = "block"
-  font_size = "12.5px"
-  line_height = "1.48"
-end
-
-rule ".footer"
-  border_top = "1px solid var(--line)"
-  background = "var(--surface-deep)"
-  padding = "22px 0 28px"
-  font_family = "var(--mono)"
-  font_size = "12px"
-  color = "var(--ink-muted)"
-end
-
-rule ".footer-inner"
-  display = "flex"
-  flex_direction = "column"
-  gap = "12px"
-end
-
-rule ".footer-row"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "12px 20px"
-end
-
-rule ".footer-disclaimer"
-  margin = "0"
-  padding_top = "10px"
-  border_top = "1px solid var(--line-soft)"
-  font_size = "11px"
-  color = "var(--ink-muted)"
-end
-
-rule ".footer-links"
-  display = "flex"
-  flex_wrap = "wrap"
-  align_items = "center"
-  gap = "10px 16px"
-end
-
-rule ".footer a"
-  text_decoration = "none"
-end
-
-rule ".footer a:hover"
-  color = "var(--ink-fg)"
-  text_decoration = "underline"
-end
-
-media "(max-width: 1199px)"
-  rule ".topbar .freshness-btn"
-    display = "none"
+  rule ".subtab.active"
+    color = "var(--nc)"
+    background = "var(--nc-soft)"
+    border_color = "var(--nc-line)"
   end
-end
-
-media "(max-width: 960px)"
-  rule ".kpi-strip, .bp-bridge-grid"
-    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  rule ".count-tag"
+    font_family = "var(--mono)"
+    font_size = "13px"
+    padding = "1px 6px"
+    border_radius = "var(--radius-pill)"
+    background = "var(--surface-secondary)"
+    color = "var(--ink-muted)"
   end
-  rule ".grid-12, .grid-2, .grid-3"
-    grid_template_columns = "1fr"
+  rule ".status-dot"
+    width = "7px"
+    height = "7px"
+    border_radius = "var(--radius-pill)"
+    display = "inline-block"
+    flex_shrink = "0"
+    background = "var(--ink-muted)"
   end
-  rule ".col-4, .col-5, .col-7, .col-8"
-    grid_column = "auto"
+  rule ".status-dot.ok"
+    background = "#00e08f"
+    box_shadow = "0 0 0 2px color-mix(in srgb, #00e08f 22%, transparent)"
+    animation = "live-pulse 2.2s ease-in-out infinite"
   end
-end
-
-media "(max-width: 760px)"
-  rule ".topbar-inner"
-    padding = "8px 14px"
-    gap = "8px"
+  rule ".status-dot.warn"
+    background = "#ffb51f"
   end
-  rule ".eco-rail"
-    order = "3"
-    width = "100%"
-    border_top = "1px solid var(--line-soft)"
-    padding_top = "7px"
+  keyframes "live-pulse"
+    stop "0%, 100%"
+      opacity = "1"
+      transform = "scale(1)"
+    end
+    stop "50%"
+      opacity = "0.45"
+      transform = "scale(0.84)"
+    end
   end
-  rule ".topbar-subbar-in"
-    padding = "5px 14px"
+  rule ".install-steps a"
+    text_underline_offset = "3px"
+    color = "var(--link-fg)"
   end
-  rule ".subbar-meta"
-    display = "none"
+  rule ".prefs-dock"
+    background = "var(--surface-card)"
+    border = "1px solid var(--line-card)"
+    border_radius = "var(--radius-lg)"
+    padding = "10px 14px"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "10px 16px"
   end
-  rule ".hero-band"
-    padding = "20px 18px"
+  rule ".pref-group"
+    display = "inline-flex"
+    align_items = "center"
+    flex_wrap = "wrap"
+    gap = "7px"
   end
-  rule ".fari-demo, .fari-transport, .fari-details"
-    grid_template_columns = "minmax(0, 1fr)"
+  rule ".pref-label"
+    font_family = "var(--mono)"
+    font_size = "13.5px"
+    font_weight = "600"
+    color = "var(--ink-muted)"
   end
-  rule ".fari-inspector"
-    border_left = "0"
-    border_top = "1px solid var(--line)"
-    border_bottom_left_radius = "inherit"
+  rule ".segmented"
+    display = "inline-flex"
+    align_items = "center"
+    flex_wrap = "wrap"
+    gap = "2px"
+    padding = "2px"
+    border_radius = "var(--radius-sm)"
+    background = "var(--surface-secondary)"
+    border = "1px solid var(--line)"
   end
-  rule ".fari-route, .fari-dialogue, .fari-inspector, #fari-route-note"
-    padding = "14px"
+  rule ".seg-btn"
+    appearance = "none"
+    border = "none"
+    background = "transparent"
+    color = "var(--ink-muted)"
+    font_family = "inherit"
+    font_size = "14px"
+    font_weight = "600"
+    min_height = "25px"
+    padding = "0 9px"
+    border_radius = "4px"
+    cursor = "pointer"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "5px"
+    white_space = "nowrap"
+    transition = "color 120ms ease, background-color 120ms ease"
   end
-  rule "#fari-route-note"
-    padding_top = "0"
+  rule ".seg-btn:hover"
+    color = "var(--ink-fg)"
   end
-  rule ".fari-route"
-    gap = "8px"
+  rule ".seg-btn.active"
+    background = "var(--surface-card)"
+    color = "var(--ink-fg)"
+    box_shadow = "0 1px 2px rgba(0, 0, 0, 0.28)"
   end
-  rule ".fari-turns button"
+  rule ".graph-bg-swatch"
+    width = "7px"
+    height = "7px"
+    border_radius = "999px"
+    flex_shrink = "0"
+  end
+  rule ".graph-bg-swatch[data-bg-tone]:not([data-bg-tone=\"off\"])"
+    filter = "brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat))"
+  end
+  rule ".graph-bg-swatch[data-bg-tone=\"kr\"]"
+    background = "#34d399"
+    box_shadow = "0 0 5px color-mix(in srgb, #34d399 72%, transparent)"
+  end
+  rule ".graph-bg-swatch[data-bg-tone=\"h\"]"
+    background = "#f43f5e"
+    box_shadow = "0 0 5px color-mix(in srgb, #f43f5e 72%, transparent)"
+  end
+  rule ".graph-bg-swatch[data-bg-tone=\"ne\"]"
+    background = "#ff5722"
+    box_shadow = "0 0 5px color-mix(in srgb, #ff5722 72%, transparent)"
+  end
+  rule ".graph-bg-swatch[data-bg-tone=\"ti\"]"
+    background = "#60a5fa"
+    box_shadow = "0 0 5px color-mix(in srgb, #60a5fa 72%, transparent)"
+  end
+  rule ".graph-bg-swatch[data-bg-tone=\"ar\"]"
+    background = "#a855f7"
+    box_shadow = "0 0 5px color-mix(in srgb, #a855f7 72%, transparent)"
+  end
+  rule ".graph-bg-swatch[data-bg-tone=\"off\"]"
+    background = "transparent"
+    border = "1.5px solid var(--ink-muted)"
+  end
+  rule ".slider-wrap"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "7px"
+  end
+  rule ".prefs-slider"
+    width = "106px"
+    accent_color = "var(--plasma-slider-hue)"
+    cursor = "pointer"
+  end
+  rule ".prefs-slider-val"
+    appearance = "none"
+    background = "color-mix(in srgb, var(--plasma-slider-hue) 12%, transparent)"
+    border = "1px solid color-mix(in srgb, var(--plasma-slider-hue) 38%, var(--line))"
+    color = "var(--plasma-slider-hue)"
+    border_radius = "var(--radius-sm)"
+    font_family = "var(--mono)"
+    font_size = "13.5px"
+    font_weight = "600"
+    padding = "2px 7px"
+    cursor = "pointer"
+  end
+  rule ".btn-group"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    gap = "6px"
+  end
+  rule ".btn"
+    appearance = "none"
+    min_height = "30px"
+    padding = "0 11px"
+    border_radius = "var(--radius-sm)"
+    border = "1px solid var(--line)"
+    background = "var(--surface-secondary)"
+    color = "var(--ink-secondary)"
+    font_family = "inherit"
+    font_size = "14px"
+    font_weight = "600"
+    cursor = "pointer"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "6px"
+    transition = "background-color 120ms ease, border-color 120ms ease, color 120ms ease"
+  end
+  rule ".btn:hover"
+    background = "var(--surface-muted)"
+    color = "var(--ink-fg)"
+  end
+  rule ".btn.active"
+    background = "var(--info-tint)"
+    border_color = "var(--info-border)"
+    color = "var(--info-fg)"
+  end
+  rule ".btn.active-ok"
+    background = "var(--ok-tint)"
+    border_color = "var(--ok-border)"
+    color = "var(--ok-fg)"
+  end
+  rule ".btn.active-err"
+    background = "var(--err-tint)"
+    border_color = "var(--err-border)"
+    color = "var(--err-fg)"
+  end
+  rule ".surface"
+    background = "var(--surface-card)"
+    border = "1px solid var(--line-card)"
+    border_radius = "var(--radius-lg)"
+    padding = "16px"
+  end
+  rule ".stripe-card"
+    token stripe = "var(--stripe-muted)"
+    position = "relative"
+    background = "var(--surface-content)"
+    border = "1px solid var(--line-card)"
+    border_radius = "var(--radius-md)"
+    padding = "10px 12px 10px 15px"
+    overflow = "hidden"
+    transition = "border-color 140ms ease"
+  end
+  rule ".stripe-card::before"
+    content = "\"\""
+    position = "absolute"
+    left = "0"
+    top = "0"
+    bottom = "0"
+    width = "3.5px"
+    background = "var(--stripe)"
+  end
+  rule ".stripe-card:hover"
+    border_color = "color-mix(in srgb, var(--stripe) 48%, var(--line))"
+  end
+  rule ".stripe-ok"
+    token stripe = "var(--stripe-ok)"
+  end
+  rule ".stripe-active"
+    token stripe = "var(--stripe-active)"
+  end
+  rule ".stripe-warn"
+    token stripe = "var(--stripe-warn)"
+  end
+  rule ".stripe-err"
+    token stripe = "var(--stripe-err)"
+  end
+  rule ".stripe-sealed"
+    token stripe = "var(--stripe-sealed)"
+  end
+  rule ".stripe-sup"
+    token stripe = "var(--superseded-hue)"
+  end
+  rule ".h-metrics"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    gap = "4px 0"
+    font_size = "14px"
+    color = "var(--ink-muted)"
+  end
+  rule ".h-metrics > span"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "5px"
+    padding = "0 9px"
+    border_right = "1px solid var(--line)"
+  end
+  rule ".h-metrics > :first-child"
+    padding_left = "0"
+  end
+  rule ".h-metrics > :last-child"
+    border_right = "none"
+    padding_right = "0"
+  end
+  rule ".glyph"
+    display = "inline-block"
+    flex_shrink = "0"
+    vertical_align = "-2px"
+  end
+  rule ".glyph-spinner-arc"
+    transform_box = "fill-box"
+    transform_origin = "center"
+    animation = "arc-spin 1.1s linear infinite"
+  end
+  rule ".glyph-spinner-static"
+    opacity = "0"
+  end
+  keyframes "arc-spin"
+    stop "from"
+      transform = "rotate(0deg)"
+    end
+    stop "to"
+      transform = "rotate(360deg)"
+    end
+  end
+  rule ".pill"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "5px"
+    padding = "2px 9px"
+    border_radius = "var(--radius-pill)"
+    font_size = "14px"
+    font_weight = "550"
+    border = "1px solid var(--line)"
+    background = "var(--surface-secondary)"
+    color = "var(--ink-muted)"
+    white_space = "nowrap"
+  end
+  rule ".pill-ok"
+    background = "color-mix(in srgb, #00e08f 14%, transparent)"
+    color = "color-mix(in srgb, #00e08f 80%, var(--ink-fg))"
+    border_color = "color-mix(in srgb, #00e08f 34%, transparent)"
+  end
+  rule ".pill-info"
+    background = "color-mix(in srgb, #5b9bff 15%, transparent)"
+    color = "color-mix(in srgb, #5b9bff 82%, var(--ink-fg))"
+    border_color = "color-mix(in srgb, #5b9bff 36%, transparent)"
+  end
+  rule ".pill-warn"
+    background = "color-mix(in srgb, #ffb51f 15%, transparent)"
+    color = "color-mix(in srgb, #ffb51f 82%, var(--ink-fg))"
+    border_color = "color-mix(in srgb, #ffb51f 36%, transparent)"
+  end
+  rule ".pill-err"
+    background = "color-mix(in srgb, #ff6f52 15%, transparent)"
+    color = "color-mix(in srgb, #ff6f52 82%, var(--ink-fg))"
+    border_color = "color-mix(in srgb, #ff6f52 36%, transparent)"
+  end
+  rule ".pill-sealed"
+    background = "color-mix(in srgb, #ff9ed2 15%, transparent)"
+    color = "color-mix(in srgb, #ff9ed2 82%, var(--ink-fg))"
+    border_color = "color-mix(in srgb, #ff9ed2 36%, transparent)"
+  end
+  rule ".pill-superseded"
+    background = "var(--superseded-tint)"
+    color = "var(--superseded-fg)"
+    border_color = "var(--superseded-border)"
+  end
+  rule ".pill-hold"
+    background = "color-mix(in srgb, var(--warn-hue) 10%, var(--surface-secondary))"
+    color = "var(--ink-fg)"
+    border_color = "color-mix(in srgb, var(--warn-hue) 34%, var(--line))"
+  end
+  rule ".node-model-pill[data-model-tone]"
+    token model_fill = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 16%, var(--surface-card))"
+    token model_stroke = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 56%, var(--line))"
+    token model_ink = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 68%, var(--ink-fg))"
+    token model_accent = "color-mix(in srgb, var(--model-hue, var(--ink-muted)) 78%, var(--ink-fg))"
+    color = "var(--model-ink)"
+  end
+  rule ".node-model-pill[data-model-tone]:not(.is-gyro)"
+    filter = "brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat)) drop-shadow(0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent))"
+  end
+  rule ".node-model-pill.is-gyro[data-model-tone]"
+    filter = "drop-shadow(0 0 var(--plasma-glow-blur) color-mix(in srgb, var(--model-hue, transparent) var(--plasma-glow-mix), transparent))"
+  end
+  rule ".node-model-bg"
+    fill = "var(--model-fill, var(--surface-secondary))"
+    stroke = "var(--model-stroke, var(--line))"
+    stroke_width = "1"
+  end
+  rule ".node-model-text"
+    fill = "var(--model-ink, var(--ink-muted))"
+    font_family = "var(--mono)"
+    font_size = "11.5px"
+    font_weight = "500"
+  end
+  rule ".node-model-sheen"
+    fill = "none"
+    stroke = "var(--model-accent, var(--ink-fg))"
+    stroke_width = "0.6"
+  end
+  rule ".node-model-symbol"
+    fill = "var(--model-ink, var(--ink-fg))"
+    font_family = "var(--sans)"
+    font_size = "12px"
+    font_weight = "700"
+  end
+  rule ".node-model-num"
+    fill = "var(--model-accent, var(--ink-muted))"
+  end
+  rule ".node-model-orbit"
+    fill = "none"
+    stroke = "var(--model-accent, var(--ink-muted))"
+  end
+  rule ".node-model-glyph"
+    fill = "var(--model-ink, var(--ink-fg))"
+  end
+  rule ".gyro-fo"
+    pointer_events = "none"
+    overflow = "visible"
+  end
+  rule ".gyro-atom-canvas"
+    display = "block"
+    border_radius = "5px"
+    pointer_events = "none"
+  end
+  rule ".board-surface"
+    background = "var(--surface-card)"
+    border = "1px solid var(--line-card)"
+    border_radius = "var(--radius-lg)"
+    overflow = "hidden"
+    box_shadow = "0 20px 48px rgba(0, 0, 0, 0.44)"
+  end
+  rule ".board-header-shell"
+    padding = "6px 14px 10px"
+    border_bottom = "1px solid var(--line-card)"
+    background = "var(--surface-card)"
+    display = "flex"
+    flex_direction = "column"
     gap = "9px"
-    padding = "9px 11px"
   end
-  rule ".fari-modes"
+  rule ".board-subtab-row"
+    display = "flex"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "12px"
+    flex_wrap = "wrap"
+    border_bottom = "1px solid color-mix(in srgb, var(--line-card) 75%, transparent)"
+  end
+  rule ".board-metrics"
+    display = "inline-flex"
+    align_items = "center"
+    flex_wrap = "wrap"
+    gap = "8px"
+    padding_bottom = "6px"
+    font_size = "14px"
+    color = "var(--ink-muted)"
+  end
+  rule ".m-ok"
+    color = "var(--ok-fg)"
+    font_weight = "600"
+  end
+  rule ".m-active"
+    color = "var(--info-fg)"
+    font_weight = "600"
+  end
+  rule ".m-warn"
+    color = "var(--warn-fg)"
+    font_weight = "600"
+  end
+  rule ".board-step-bar"
+    display = "grid"
+    gap = "4px"
     width = "100%"
   end
-  rule ".fari-modes .seg-btn"
-    flex = "1"
-    justify_content = "center"
+  rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"breakout\"], [data-progress-style=\"equalizer\"], [data-progress-style=\"hatch\"])"
+    background = "color-mix(in srgb, var(--ink-fg) 5%, var(--surface-bg))"
+    border = "1px solid color-mix(in srgb, var(--ink-fg) 12%, transparent)"
+    border_radius = "6px"
+    padding = "5px 6px"
+    box_shadow = "inset 0 1px 2px rgba(0, 0, 0, 0.24)"
   end
-end
-
-media "(max-width: 640px)"
-  rule ".kpi-strip, .bp-bridge-grid"
-    grid_template_columns = "1fr"
+  rule ".board-step-seg"
+    height = "6px"
+    width = "100%"
+    padding = "0"
+    border = "none"
+    border_radius = "2px"
+    position = "relative"
+    overflow = "hidden"
+    display = "block"
+    background = "color-mix(in srgb, var(--ink-fg) 9%, var(--surface-bg))"
   end
-  rule ".container"
-    padding_left = "14px"
-    padding_right = "14px"
+  rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"breakout\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-ok"
+    background = "#00e08f"
+    box_shadow = "inset 0 1px 0 rgba(255, 255, 255, 0.36), 0 0 5px rgba(0, 224, 143, 0.42)"
   end
-  rule ".grid-badges"
-    grid_template_columns = "1fr"
+  rule ".board-step-bar[data-progress-style=\"breakout\"] .board-step-seg.is-work"
+    background = "color-mix(in srgb, #5b9bff 82%, var(--surface-bg))"
+    box_shadow = "inset 0 1px 0 rgba(255, 255, 255, 0.34), 0 0 8px rgba(158, 197, 255, 0.55)"
   end
-end
-
-media "(max-width: 430px)"
-  rule ".fari-step, .fari-kind, .fari-author, .fari-end b"
+  rule ".board-step-bar:is([data-progress-style=\"studio\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-work"
+    background_image = "repeating-linear-gradient(-55deg, #5b9bff 0 4px, color-mix(in srgb, #9ec5ff 42%, var(--surface-bg)) 4px 8px)"
+    background_size = "16px 16px"
+    animation = "ps-hatch 1.25s linear infinite"
+    box_shadow = "inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 0 8px rgba(158, 197, 255, 0.58)"
+  end
+  rule ".board-step-bar:is([data-progress-style=\"breakout\"], [data-progress-style=\"hatch\"]) .board-step-seg.is-blocked"
+    background = "#ffb51f"
+    box_shadow = "inset 0 1px 0 rgba(255, 255, 255, 0.32)"
+  end
+  rule ".board-step-bar[data-progress-style=\"studio\"] .board-step-seg.is-blocked"
+    border = "1px solid #ffb51f"
+    background = "repeating-linear-gradient(-45deg, rgba(255, 181, 31, 0.2) 0 2.5px, #ffb51f 2.5px 4px)"
+  end
+  rule ".board-step-bar .board-step-seg.is-sealed"
+    background = "#ff9ed2"
+  end
+  rule ".ps-ball"
+    position = "absolute"
+    top = "50%"
+    transform = "translateY(-50%)"
+    width = "7px"
+    height = "3.5px"
+    border_radius = "999px"
+    background = "#ffffff"
+    box_shadow = "0 0 6px #ffffff, 0 0 10px #9ec5ff"
+    animation = "ps-bounce 1.55s ease-in-out infinite"
+  end
+  rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg"
+    height = "7px"
+    border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent)"
+  end
+  rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg.is-ok"
+    border = "none"
+    background = "#00e08f"
+  end
+  rule ".board-step-bar[data-progress-style=\"pulse\"] .board-step-seg.is-work"
+    border_color = "#5b9bff"
+    background = "color-mix(in srgb, #5b9bff 20%, var(--surface-bg))"
+  end
+  rule ".ps-orb"
+    position = "absolute"
+    top = "50%"
+    transform = "translateY(-50%)"
+    width = "5px"
+    height = "5px"
+    border_radius = "999px"
+    background = "#9ec5ff"
+    box_shadow = "0 0 7px #9ec5ff, 0 0 3px #ffffff"
+    animation = "ps-orb-bounce 1.45s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite"
+  end
+  rule ".board-step-bar[data-progress-style=\"equalizer\"] .board-step-seg"
+    height = "13px"
+    background = "transparent"
+    box_shadow = "none"
+    display = "flex"
+    flex_direction = "column"
+    justify_content = "flex-end"
+    gap = "2px"
+    overflow = "visible"
+  end
+  rule ".ps-eq-p1, .ps-eq-p2, .ps-eq-p3"
+    display = "block"
+    width = "100%"
+    height = "3px"
+    border_radius = "1px"
+    background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg))"
+  end
+  rule ".board-step-seg.is-ok :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
+    background = "#00e08f"
+  end
+  rule ".board-step-seg.is-blocked :is(.ps-eq-p1, .ps-eq-p2)"
+    background = "#ffb51f"
+  end
+  rule ".board-step-seg.is-sealed :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
+    background = "#ff9ed2"
+  end
+  rule ".board-step-seg.is-work .ps-eq-p1"
+    background = "#5b9bff"
+  end
+  rule ".board-step-seg.is-work .ps-eq-p2"
+    background = "#5b9bff"
+    animation = "ps-eq2 1.5s ease-in-out infinite"
+  end
+  rule ".board-step-seg.is-work .ps-eq-p3"
+    background = "#9ec5ff"
+    box_shadow = "0 0 5px #9ec5ff"
+    animation = "ps-eq3 1.5s ease-in-out infinite"
+  end
+  rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg"
+    height = "7px"
+    border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent)"
+  end
+  rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg.is-ok"
+    border = "none"
+    background = "#00e08f"
+  end
+  rule ".board-step-bar[data-progress-style=\"charge\"] .board-step-seg.is-work"
+    border_color = "#5b9bff"
+    padding = "1px"
+    display = "grid"
+    grid_template_columns = "repeat(3, 1fr)"
+    gap = "1.5px"
+  end
+  rule ".ps-chg-1, .ps-chg-2, .ps-chg-3"
+    display = "block"
+    height = "100%"
+    border_radius = "1px"
+  end
+  rule ".ps-chg-1"
+    background = "#5b9bff"
+    animation = "ps-chg1 2s steps(1) infinite"
+  end
+  rule ".ps-chg-2"
+    background = "#9ec5ff"
+    animation = "ps-chg2 2s steps(1) infinite"
+  end
+  rule ".ps-chg-3"
+    background = "#ffffff"
+    animation = "ps-chg3 2s steps(1) infinite"
+  end
+  keyframes "ps-bounce"
+    stop "0%, 100%"
+      left = "4%"
+    end
+    stop "50%"
+      left = "calc(96% - 7px)"
+    end
+  end
+  keyframes "ps-orb-bounce"
+    stop "0%, 100%"
+      left = "2px"
+    end
+    stop "50%"
+      left = "calc(100% - 7px)"
+    end
+  end
+  keyframes "ps-hatch"
+    stop "from"
+      background_position = "0 0"
+    end
+    stop "to"
+      background_position = "16px 0"
+    end
+  end
+  keyframes "ps-eq2"
+    stop "0%, 100%"
+      opacity = "0.2"
+    end
+    stop "35%, 75%"
+      opacity = "1"
+    end
+  end
+  keyframes "ps-eq3"
+    stop "0%, 30%, 100%"
+      opacity = "0.14"
+    end
+    stop "55%, 75%"
+      opacity = "1"
+    end
+  end
+  keyframes "ps-chg1"
+    stop "0%, 15%"
+      opacity = "0.25"
+    end
+    stop "25%, 100%"
+      opacity = "1"
+    end
+  end
+  keyframes "ps-chg2"
+    stop "0%, 40%"
+      opacity = "0.2"
+    end
+    stop "55%, 95%"
+      opacity = "1"
+    end
+    stop "100%"
+      opacity = "0.2"
+    end
+  end
+  keyframes "ps-chg3"
+    stop "0%, 68%"
+      opacity = "0.15"
+    end
+    stop "82%, 95%"
+      opacity = "1"
+    end
+    stop "100%"
+      opacity = "0.15"
+    end
+  end
+  rule ".graph-surface"
+    position = "relative"
+    min_height = "520px"
+    background_color = "var(--surface-content)"
+    background_image = "linear-gradient(to right, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px)"
+    background_size = "20px 20px"
+    overflow = "hidden"
+  end
+  rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"])"
+    background_image = "none"
+    background_color = "#00211d"
+    token surface_card = "#00453c"
+    token surface_content = "#00352e"
+    token surface_secondary = "#00584c"
+    token ink_fg = "#ebfff6"
+    token ink_muted = "#a9dccb"
+    token line = "#12705e"
+    token line_card = "#12705e"
+    token info_fg = "#a3c6ff"
+    token info_tint = "rgba(91, 155, 255, 0.14)"
+    token info_border = "rgba(91, 155, 255, 0.44)"
+    token ok_fg = "#5df0b9"
+    token warn_fg = "#ffd070"
+    token sealed_tint = "rgba(255, 158, 210, 0.16)"
+    token sealed_border = "rgba(255, 158, 210, 0.55)"
+    token superseded_tint = "rgba(75, 138, 142, 0.12)"
+    token superseded_border = "rgba(75, 138, 142, 0.42)"
+  end
+  rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .g-node .node-bg"
+    filter = "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.32))"
+  end
+  rule ".living-grid-canvas"
+    position = "absolute"
+    inset = "0"
+    width = "100%"
+    height = "100%"
+    z_index = "0"
+    pointer_events = "none"
+    display = "block"
+  end
+  rule ".graph-float-bar"
+    position = "absolute"
+    top = "12px"
+    left = "14px"
+    right = "14px"
+    z_index = "6"
+    display = "flex"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "8px"
+    flex_wrap = "wrap"
+    pointer_events = "none"
+  end
+  rule ".graph-glass-pill"
+    pointer_events = "auto"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "6px"
+    padding = "4px 6px"
+    border_radius = "9px"
+    background = "color-mix(in srgb, var(--surface-card) 86%, transparent)"
+    backdrop_filter = "blur(10px)"
+    webkit_backdrop_filter = "blur(10px)"
+    border = "1px solid color-mix(in srgb, var(--ink-fg) 13%, var(--line-card))"
+  end
+  rule ".graph-glass-pill .segmented"
+    background = "transparent"
+    border = "none"
+    padding = "0"
+  end
+  rule ".graph-viewport"
+    position = "relative"
+    z_index = "2"
+    width = "100%"
+    padding = "58px 14px 20px"
+    overflow_x = "auto"
+  end
+  rule ".dag-svg"
+    display = "block"
+    margin = "0 auto"
+    max_width = "100%"
+    height = "auto"
+    user_select = "none"
+  end
+  rule ".g-edge path"
+    fill = "none"
+    stroke = "color-mix(in srgb, var(--ink-fg) 44%, var(--line))"
+    stroke_width = "1.3"
+  end
+  rule ".g-edge.is-feeding path"
+    stroke = "color-mix(in srgb, var(--accent-primary) 78%, var(--line))"
+    stroke_width = "1.55"
+    stroke_dasharray = "5 5"
+    animation = "edge-flow 1.8s linear infinite"
+  end
+  rule ".g-edge.is-recovery path"
+    stroke = "var(--superseded-border)"
+    stroke_dasharray = "4 3"
+    opacity = "0.72"
+  end
+  rule ".g-edge.is-gate path"
+    stroke = "var(--sealed-border)"
+    stroke_dasharray = "4 3"
+  end
+  keyframes "edge-flow"
+    stop "from"
+      stroke_dashoffset = "20"
+    end
+    stop "to"
+      stroke_dashoffset = "0"
+    end
+  end
+  rule ".g-node"
+    cursor = "pointer"
+    outline = "none"
+  end
+  rule ".g-node .node-bg"
+    fill = "var(--surface-card)"
+    stroke = "var(--line-card)"
+    stroke_width = "1"
+    filter = "drop-shadow(0 2px 6px rgba(0, 0, 0, 0.36))"
+    transition = "stroke 140ms ease, fill 140ms ease"
+  end
+  rule ".g-node:hover .node-bg"
+    stroke = "color-mix(in srgb, var(--ink-fg) 48%, var(--line))"
+  end
+  rule ".g-node.is-selected .node-bg"
+    fill = "color-mix(in srgb, var(--accent-primary) 10%, var(--surface-card))"
+    stroke = "var(--accent-primary)"
+    stroke_width = "1.8"
+  end
+  rule ".g-node[data-accord=\"sealed\"] .node-bg"
+    fill = "var(--sealed-tint)"
+    stroke = "var(--sealed-border)"
+  end
+  rule ".g-node[data-bucket=\"superseded\"]"
+    opacity = "0.62"
+  end
+  rule ".g-node[data-bucket=\"superseded\"] .node-bg"
+    fill = "var(--superseded-tint)"
+    stroke = "var(--superseded-border)"
+    stroke_dasharray = "4 3"
+  end
+  rule ".g-node[data-bucket=\"superseded\"] .node-title"
+    text_decoration = "line-through"
+    fill = "var(--ink-muted)"
+  end
+  rule ".g-node[data-bucket=\"waiting_hold\"] .node-bg"
+    stroke = "color-mix(in srgb, var(--warn-hue) 44%, var(--line))"
+    stroke_dasharray = "5 3"
+  end
+  rule ".node-title"
+    fill = "var(--ink-fg)"
+    font_size = "12.5px"
+    font_weight = "600"
+    font_family = "var(--sans)"
+  end
+  rule ".node-sub"
+    fill = "var(--ink-muted)"
+    font_size = "11.5px"
+    font_family = "var(--sans)"
+  end
+  rule ".node-footer-line"
+    stroke = "color-mix(in srgb, var(--line) 72%, transparent)"
+    stroke_width = "1"
+  end
+  rule ".node-footer-tok"
+    fill = "var(--ink-fg)"
+    font_size = "11.5px"
+    font_weight = "600"
+    font_family = "var(--mono)"
+  end
+  rule ".node-footer-meta"
+    fill = "var(--ink-muted)"
     font_size = "11px"
+    font_family = "var(--mono)"
   end
-  rule "#nc4-bar .pill"
-    white_space = "normal"
-    border_radius = "8px"
+  rule ".node-host-bg"
+    fill = "var(--info-tint)"
+    stroke = "var(--info-border)"
+    stroke_width = "1"
   end
-  rule ".ag-chat-bar"
+  rule ".node-host-text"
+    fill = "var(--info-fg)"
+    font_size = "11px"
+    font_weight = "600"
+    font_family = "var(--mono)"
+  end
+  rule ".node-wit-pip"
+    fill = "transparent"
+    stroke = "var(--line)"
+    stroke_width = "1.4"
+  end
+  rule ".node-wit-pip[data-verdict=\"approve\"]"
+    fill = "var(--ok-fg)"
+    stroke = "var(--ok-fg)"
+  end
+  rule ".node-wit-pip[data-verdict=\"pending\"]"
+    fill = "transparent"
+    stroke = "var(--warn-fg)"
+  end
+  rule ".inspector-strip"
+    border_top = "1px solid var(--line-card)"
+    background = "var(--surface-card)"
+    padding = "12px 16px"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "12px"
+  end
+  rule ".grid-12"
+    display = "grid"
+    grid_template_columns = "repeat(12, minmax(0, 1fr))"
+    gap = "16px"
+  end
+  rule ".col-5"
+    grid_column = "span 5"
+  end
+  rule ".col-7"
+    grid_column = "span 7"
+  end
+  rule ".col-8"
+    grid_column = "span 8"
+  end
+  rule ".grid-2"
+    display = "grid"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    gap = "16px"
+  end
+  rule ".grid-3"
+    display = "grid"
+    grid_template_columns = "repeat(3, minmax(0, 1fr))"
+    gap = "14px"
+  end
+  rule ".stack-sm"
+    display = "flex"
+    flex_direction = "column"
+    gap = "8px"
+  end
+  rule ".space-between"
+    display = "flex"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "10px"
     flex_wrap = "wrap"
   end
-end
-
-media "(prefers-reduced-motion: reduce)"
-  rule "html"
-    scroll_behavior = "auto"
+  rule ".fari-modes .seg-btn"
+    min_height = "34px"
+    padding = "0 14px"
   end
-  rule "*, *::before, *::after"
-    animation_duration = "0.001ms" important
-    transition_duration = "0.001ms" important
+  rule ".fari-demo"
+    token fari_link = "var(--nc)"
+    token fari_tint = "var(--nc-soft)"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
+    border = "1px solid var(--line-card)"
+    border_radius = "var(--radius-lg)"
+    background = "var(--surface-card)"
   end
-end
-
+  rule ".fari-demo[data-mode=\"remote\"]"
+    token fari_link = "var(--cl)"
+    token fari_tint = "var(--cl-soft)"
+  end
+  rule ".fari-transport"
+    grid_column = "1 / -1"
+    display = "grid"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    align_items = "center"
+    border_bottom = "1px solid var(--line)"
+    background = "linear-gradient(100deg, var(--fari-tint), transparent)"
+  end
+  rule ".fari-route, .fari-dialogue, .fari-inspector, #fari-route-note"
+    padding = "18px 22px"
+  end
+  rule ".fari-route, .fari-path, .fari-heading, .fari-listen"
+    display = "flex"
+    align_items = "center"
+  end
+  rule ".fari-route"
+    gap = "15px"
+    color = "var(--ink-muted)"
+    font_size = "13.5px"
+  end
+  rule ".fari-end"
+    display = "grid"
+    gap = "3px"
+  end
+  rule ".fari-end:last-child"
+    text_align = "right"
+  end
+  rule ".fari-end b"
+    color = "var(--ink-fg)"
+    font_size = "15px"
+  end
+  rule ".fari-path"
+    flex = "1"
+    gap = "8px"
+    color = "var(--fari-link)"
+  end
+  rule ".fari-path::before, .fari-path::after"
+    content = "\"\""
+    flex = "1"
+    border_top = "1px solid currentColor"
+  end
+  rule ".fari-demo[data-mode=\"remote\"] .fari-path::before, .fari-demo[data-mode=\"remote\"] .fari-path::after"
+    border_top_style = "dashed"
+  end
+  rule "#fari-route-note, #fari-instructions"
+    margin = "0"
+    color = "var(--ink-secondary)"
+    font_size = "16px"
+    line_height = "1.6"
+  end
+  rule ".fari-heading"
+    gap = "8px"
+    justify_content = "space-between"
+    min_height = "34px"
+    font_size = "16.5px"
+  end
+  rule ".fari-heading span"
+    font_size = "14px"
+    color = "var(--ink-muted)"
+  end
+  rule ".fari-turns"
+    display = "grid"
+    gap = "6px"
+    margin = "10px 0 16px"
+    padding = "0"
+    list_style = "none"
+  end
+  rule ".fari-turns button"
+    display = "grid"
+    grid_template_columns = "auto minmax(0, 1fr) auto"
+    width = "100%"
+    gap = "14px"
+    align_items = "center"
+    text_align = "left"
+    padding = "10px 14px"
+    border_radius = "var(--radius-md)"
+    border = "1px solid var(--line)"
+    background = "var(--surface-content)"
+    color = "var(--ink-fg)"
+    font = "inherit"
+    cursor = "pointer"
+  end
+  rule ".fari-turns button:hover"
+    border_color = "var(--ink-muted)"
+  end
+  rule ".fari-turns button[aria-pressed=\"true\"]"
+    border_color = "var(--fari-link)"
+    background = "var(--fari-tint)"
+    box_shadow = "inset 3px 0 var(--fari-link)"
+  end
+  rule ".fari-turns strong"
+    display = "block"
+    font_size = "17.5px"
+    font_weight = "550"
+  end
+  rule ".fari-step, .fari-kind, .fari-author"
+    font = "14px/1.5 var(--mono)"
+    color = "var(--ink-muted)"
+  end
+  rule ".fari-author"
+    display = "block"
+    margin_bottom = "1px"
+  end
+  rule ".fari-turns [aria-pressed=\"true\"] :is(.fari-step, .fari-kind)"
+    color = "var(--fari-link)"
+  end
+  rule ".fari-listen"
+    color = "var(--link-fg)"
+    font_weight = "600"
+    text_decoration = "none"
+  end
+  rule ".fari-listen"
+    width = "fit-content"
+    gap = "9px"
+    color = "var(--fari-link)"
+    font_size = "15px"
+  end
+  rule "#fari a:hover"
+    text_decoration = "underline"
+    text_underline_offset = "3px"
+  end
+  rule ".fari-inspector"
+    border_left = "1px solid var(--line)"
+    background = "var(--surface-content)"
+    border_bottom_right_radius = "inherit"
+  end
+  rule ".fari-inspector pre"
+    margin = "10px 0 12px"
+    padding = "14px"
+    border = "1px solid var(--line)"
+    border_radius = "var(--radius-md)"
+    background = "var(--fb-code)"
+    white_space = "pre-wrap"
+    overflow_wrap = "anywhere"
+    line_height = "1.6"
+    font_size = "15px"
+    min_height = "calc(8 * 1.6em + 30px)"
+  end
+  rule "#fari-args"
+    padding = "0"
+    font_size = "inherit"
+    color = "#d3f3e6"
+    border = "none"
+    background = "transparent"
+  end
+  rule "#fari-copy-status"
+    color = "var(--fari-link)"
+    font_size = "14px"
+  end
+  rule ".plane-entry"
+    display = "flex"
+    align_items = "flex-start"
+    gap = "10px"
+  end
+  rule ".plane-badge-slot"
+    flex_shrink = "0"
+    margin_top = "1px"
+  end
+  rule ".plane-body"
+    flex = "1 1 auto"
+    min_width = "0"
+    font_size = "14.5px"
+    line_height = "1.48"
+  end
+  rule ".install-box"
+    display = "grid"
+    min_width = "0"
+    margin = "6px 0 4px"
+    gap = "10px"
+    padding = "10px 12px"
+    background = "var(--fb-code)"
+    border = "1px solid var(--line)"
+    border_radius = "var(--radius-md)"
+    overflow_x = "auto"
+  end
+  rule ".install-box code"
+    border = "none"
+    background = "transparent"
+    padding = "0"
+    font_size = "14px"
+    color = "#ebfff6"
+    white_space = "pre-wrap"
+    overflow_wrap = "anywhere"
+  end
+  rule "#copy-install-btn"
+    justify_self = "start"
+  end
+  rule "#copy-install-status"
+    font_size = "13px"
+  end
+  rule ".ag-chat"
+    background = "var(--surface-card)"
+    border = "1px solid var(--line-card)"
+    border_radius = "12px"
+    overflow = "hidden"
+    display = "flex"
+    flex_direction = "column"
+  end
+  rule ".ag-chat-bar"
+    display = "flex"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "10px"
+    padding = "10px 14px"
+    background = "var(--chat-bar-bg)"
+    border_bottom = "1px solid var(--line)"
+  end
+  rule ".ag-chat-dots"
+    display = "inline-flex"
+    gap = "6px"
+  end
+  rule ".ag-chat-dots span"
+    width = "9px"
+    height = "9px"
+    border_radius = "999px"
+    background = "color-mix(in srgb, var(--ink-fg) 16%, transparent)"
+  end
+  rule ".ag-chat-title"
+    font_size = "14px"
+    color = "var(--ink-muted)"
+    margin_right = "auto"
+  end
+  rule ".ag-loop-rail"
+    height = "2px"
+    background = "color-mix(in srgb, var(--ink-fg) 7%, var(--surface-bg))"
+    overflow = "hidden"
+  end
+  rule ".ag-loop-fill"
+    display = "block"
+    height = "100%"
+    width = "0%"
+    background = "linear-gradient(90deg, var(--accent-primary), #9ec5ff, #34d399)"
+  end
+  rule ".ag-loop-fill.is-animating"
+    animation = "ag-loop-progress 3.6s linear forwards"
+  end
+  keyframes "ag-loop-progress"
+    stop "from"
+      width = "0%"
+    end
+    stop "to"
+      width = "100%"
+    end
+  end
+  rule ".ag-chat-body"
+    padding = "16px"
+    display = "flex"
+    flex_direction = "column"
+    gap = "14px"
+    background = "var(--surface-bg)"
+  end
+  rule ".ag-msg-user"
+    display = "flex"
+    align_items = "flex-start"
+    gap = "10px"
+  end
+  rule ".ag-avatar-user"
+    width = "24px"
+    height = "24px"
+    border_radius = "7px"
+    background = "color-mix(in srgb, var(--accent-primary) 20%, var(--surface-card))"
+    border = "1px solid color-mix(in srgb, var(--accent-primary) 45%, var(--line))"
+    color = "var(--info-fg)"
+    font_size = "13.5px"
+    font_weight = "700"
+    display = "inline-flex"
+    align_items = "center"
+    justify_content = "center"
+    flex_shrink = "0"
+    margin_top = "2px"
+  end
+  rule ".ag-prompt-bubble"
+    background = "var(--surface-card)"
+    border = "1px solid var(--line-card)"
+    border_radius = "10px"
+    padding = "9px 13px"
+    font_size = "16px"
+    line_height = "1.5"
+    color = "var(--ink-fg)"
+  end
+  rule ".ag-slash"
+    display = "inline-block"
+    font_family = "var(--mono)"
+    font_size = "14px"
+    font_weight = "650"
+    color = "#ffd070"
+    background = "rgba(255, 181, 31, 0.14)"
+    border = "1px solid rgba(255, 181, 31, 0.36)"
+    border_radius = "5px"
+    padding = "1px 6px"
+    margin_right = "6px"
+  end
+  rule ".ag-msg-agent"
+    display = "flex"
+    flex_direction = "column"
+    gap = "10px"
+  end
+  rule ".ag-agent-head"
+    display = "flex"
+    align_items = "center"
+    gap = "8px"
+    flex_wrap = "wrap"
+  end
+  rule ".ag-agent-name"
+    font_size = "15px"
+    font_weight = "650"
+    color = "var(--ink-fg)"
+  end
+  rule ".ag-tool-chip"
+    font_size = "13px"
+    color = "var(--info-fg)"
+    background = "color-mix(in srgb, var(--accent-primary) 12%, var(--surface-card))"
+    border = "1px solid color-mix(in srgb, var(--accent-primary) 34%, var(--line))"
+    border_radius = "999px"
+    padding = "2px 9px"
+  end
+  rule ".ag-agent-reply"
+    margin = "2px 0 0"
+    font_size = "15px"
+    line_height = "1.5"
+    color = "var(--ink-secondary)"
+  end
+  rule ".nc-card"
+    background = "var(--surface-content)"
+    border = "1px solid var(--line-card)"
+    border_radius = "var(--radius-lg)"
+    overflow = "hidden"
+    display = "flex"
+    flex_direction = "column"
+    box_shadow = "0 8px 24px rgba(0, 0, 0, 0.24)"
+  end
+  rule ".nc-header"
+    padding = "11px 14px"
+    display = "flex"
+    flex_direction = "column"
+    gap = "7px"
+    background = "var(--surface-card)"
+    border_bottom = "1px solid var(--line)"
+  end
+  rule ".nc-card-title"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "8px"
+    font_size = "15px"
+  end
+  rule ".sc-canvas-wrap"
+    position = "relative"
+    padding = "10px 10px 8px"
+    background_color = "var(--surface-content)"
+    background_image = "linear-gradient(to right, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px), linear-gradient(to bottom, color-mix(in srgb, var(--ink-fg) 5%, transparent) 1px, transparent 1px)"
+    background_size = "20px 20px"
+  end
+  rule ".sc-inline-svg"
+    display = "block"
+    width = "100%"
+    height = "auto"
+    user_select = "none"
+  end
+  rule ".nc-footer"
+    padding = "9px 14px"
+    border_top = "1px solid var(--line)"
+    background = "color-mix(in srgb, var(--surface-card) 86%, var(--surface-content))"
+    font_size = "13.5px"
+    color = "var(--ink-secondary)"
+    display = "flex"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "10px"
+    flex_wrap = "wrap"
+  end
+  rule ".install-steps"
+    margin = "0"
+    padding_left = "18px"
+    display = "flex"
+    flex_direction = "column"
+    gap = "12px"
+    font_size = "15px"
+    color = "var(--ink-secondary)"
+  end
+  rule ".install-steps li strong"
+    display = "block"
+    color = "var(--ink-fg)"
+    font_size = "15px"
+    margin_bottom = "2px"
+  end
+  rule ".install-steps li span"
+    display = "block"
+    font_size = "14.5px"
+    line_height = "1.48"
+  end
+  media "(max-width: 960px)"
+    rule ".grid-12, .grid-2, .grid-3"
+      grid_template_columns = "1fr"
+    end
+    rule ".col-5, .col-7, .col-8"
+      grid_column = "auto"
+    end
+  end
+  media "(max-width: 760px)"
+    rule ".fari-demo, .fari-transport"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".fari-inspector"
+      border_left = "0"
+      border_top = "1px solid var(--line)"
+      border_bottom_left_radius = "inherit"
+    end
+    rule ".fari-route, .fari-dialogue, .fari-inspector, #fari-route-note"
+      padding = "14px"
+    end
+    rule "#fari-route-note"
+      padding_top = "0"
+    end
+    rule ".fari-route"
+      gap = "8px"
+    end
+    rule ".fari-turns button"
+      gap = "9px"
+      padding = "9px 11px"
+    end
+    rule ".fari-modes"
+      width = "100%"
+    end
+    rule ".fari-modes .seg-btn"
+      flex = "1"
+      justify_content = "center"
+    end
+  end
+  media "(max-width: 430px)"
+    rule ".fari-step, .fari-kind, .fari-author, .fari-end b"
+      font_size = "13px"
+    end
+    rule "#nc4-bar .pill"
+      white_space = "normal"
+      border_radius = "8px"
+    end
+    rule ".ag-chat-bar"
+      flex_wrap = "wrap"
+    end
+  end
+  rule ".cta.ink"
+    background = "var(--on-band)"
+    color = "var(--band)"
+    border_color = "var(--on-band)"
+  end
+  rule ".band .cta"
+    border_color = "var(--on-band)"
+  end
+  rule ".route .lane"
+    stroke_width = "2"
+    stroke_opacity = ".45"
+    vector_effect = "non-scaling-stroke"
+  end
+  rule ".route .mark"
+    stroke_width = "2"
+    stroke_dasharray = "4 6"
+    vector_effect = "non-scaling-stroke"
+  end
+  rule ".route .run"
+    stroke_width = "14"
+    stroke_linecap = "round"
+    stroke_linejoin = "round"
+    vector_effect = "non-scaling-stroke"
+  end
+  rule ".route .even"
+    left = "62.2%"
+    right = "auto"
+  end
+  rule ".dial+.small"
+    margin_top = "22px"
+  end
+  rule ".pick legend"
+    width = "100%"
+    padding = "0"
+    margin_bottom = "14px"
+    font_size = "1rem"
+    font_weight = "500"
+  end
+  rule ".after"
+    margin_top = "clamp(40px, 4vw, 80px)"
+  end
+  rule ".acts.flat"
+    margin_top = "0"
+  end
+  rule "#graphs .nums"
+    margin = "clamp(38px, 4vw, 80px) 0"
+  end
+  rule ".notes"
+    margin_top = "26px"
+  end
+  rule ".btn"
+    min_height = "46px"
+    padding = "0 18px"
+    border_width = "2px"
+    font_size = "15px"
+  end
+  rule ".btn-group"
+    gap = "10px"
+  end
+  rule ".sec>.btn-group, .sec>.space-between"
+    margin_top = "34px"
+  end
+  rule ".switch+.btn-group"
+    margin_top = "14px"
+  end
+  rule ".sec>.grid-12, .sec>.grid-2, .sec>.grid-3"
+    margin_top = "18px"
+  end
+  rule ".surface"
+    border = "0"
+    border_radius = "var(--radius-lg)"
+    padding = "24px"
+  end
+  rule ".raise .surface, .raise .stripe-card, .raise .fari-demo"
+    token surface_card = "#00302a"
+    token surface_content = "#00302a"
+  end
+  rule ".surface-head"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "10px 14px"
+    margin_bottom = "16px"
+    font_size = "16px"
+    font_weight = "600"
+  end
+  rule ".seal"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "10px"
+  end
+  rule ".info-text"
+    color = "var(--info-fg)"
+  end
+  rule ".ok-text"
+    color = "var(--ok-fg)"
+  end
+  rule ".err-text"
+    color = "var(--err-fg)"
+  end
+  rule ".stripe-card"
+    border = "0"
+    padding = "14px 16px 14px 22px"
+    font_size = "15px"
+  end
+  rule ".stripe-card::before"
+    width = "6px"
+  end
+  rule ".lease"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "10px"
+  end
+  rule ".lease code"
+    font_weight = "600"
+  end
+  rule ".surface.aside"
+    background = "none"
+    padding = "8px 0 0 clamp(16px, 2vw, 40px)"
+  end
+  rule ".aside h3"
+    margin_bottom = "12px"
+  end
+  rule ".aside p+p"
+    margin_top = "14px"
+    color = "var(--ink-muted)"
+  end
+  rule ".aside ul"
+    display = "grid"
+    gap = "10px"
+    padding_left = "20px"
+    list_style = "disc"
+  end
+  rule ".host"
+    display = "flex"
+    flex_direction = "column"
+    gap = "10px"
+  end
+  rule ".host strong"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "9px"
+    font_size = "17px"
+  end
+  rule ".host .pill"
+    align_self = "flex-start"
+    margin_top = "4px"
+  end
+  rule ".host.dim"
+    opacity = ".6"
+  end
+  rule ".host.win"
+    box_shadow = "0 0 0 3px var(--ok-hue)"
+  end
+  rule ".pill"
+    font_size = "14px"
+    padding = "4px 12px"
+  end
+  rule ".prefs-dock"
+    margin_top = "10px"
+    background = "none"
+    border = "0"
+    padding = "0"
+    justify_content = "flex-start"
+    gap = "16px 30px"
+  end
+  rule ".pref-label"
+    font_family = "var(--sans)"
+    font_size = "15px"
+    color = "var(--ink-fg)"
+  end
+  rule ".seg-btn"
+    min_height = "38px"
+    padding = "0 13px"
+    font_size = "14.5px"
+  end
+  rule ".segmented"
+    gap = "3px"
+    padding = "3px"
+    border = "0"
+    background = "var(--surface-card)"
+  end
+  rule ".btn.active, .btn.active-ok"
+    background = "var(--acc)"
+    border_color = "var(--acc)"
+    color = "var(--bg)"
+  end
+  rule ".btn.active-err"
+    background = "#ff6f52"
+    border_color = "#ff6f52"
+    color = "#002e28"
+  end
+  rule ".seg-btn.active"
+    background = "var(--acc)"
+    color = "var(--bg)"
+    box_shadow = "none"
+  end
+  rule ".raise .segmented"
+    background = "#00302a"
+  end
+  rule ".graph-glass-pill .seg-btn"
+    min_height = "34px"
+  end
+  rule ".board-surface"
+    margin_top = "22px"
+    border = "0"
+    box_shadow = "none"
+  end
+  rule ".board-header-shell"
+    padding = "12px 18px 14px"
+  end
+  rule ".subtab"
+    font_size = "15px"
+  end
+  rule ".inspector-strip"
+    padding = "18px"
+  end
+  rule ".stripe-main"
+    flex = "1 1 460px"
+  end
+  rule ".graph-viewport"
+    padding_top = "70px"
+  end
+  rule ".prefs-slider"
+    height = "38px"
+  end
+  rule ".fari-demo"
+    margin_top = "34px"
+    border = "0"
+    overflow = "hidden"
+  end
+  rule ".fari-modes"
+    width = "fit-content"
+  end
+  rule ".fari-inspector pre"
+    margin_top = "10px"
+  end
+  rule ".setup"
+    margin_top = "44px"
+    align_items = "start"
+  end
+  rule ".setup .small"
+    margin_top = "6px"
+  end
+  rule ".install-steps"
+    display = "grid"
+    gap = "28px"
+    list_style = "none"
+    padding = "0"
+  end
+  rule ".install-steps>li"
+    position = "relative"
+    padding_left = "58px"
+  end
+  rule ".install-steps .step"
+    position = "absolute"
+    left = "0"
+    top = "-7px"
+    font = "italic 700 42px/1 var(--display)"
+  end
+  rule ".install-steps, .install-steps li, .install-steps li strong, .install-steps li span"
+    color = "inherit"
+  end
+  rule ".install-steps strong"
+    display = "block"
+    font_size = "1.12rem"
+    color = "inherit"
+  end
+  rule ".install-steps p, .install-steps a, .install-steps .small"
+    color = "inherit"
+    font_size = "1rem"
+  end
+  rule "#nc5-inline-svg .node-title"
+    font_size = "16px"
+  end
+  rule "#nc5-inline-svg .node-sub"
+    font_size = "14px"
+  end
+  rule ".install-box"
+    margin = "12px 0 6px"
+    padding = "18px 20px"
+    border = "0"
+    background = "#002e28"
+    color = "#ebfff6"
+  end
+  rule ".install-box code"
+    color = "#ebfff6"
+    font_size = "14.5px"
+  end
+  rule ".install-box .btn"
+    border_color = "#00e08f"
+  end
+  rule ".demo-ground"
+    color = "#ebfff6"
+  end
+  rule ".demo-ground .segmented"
+    background = "#002e28"
+  end
+  rule ".demo-ground .btn"
+    background = "#002e28"
+  end
+  rule ".demo-ground .btn.active"
+    background = "#00e08f"
+    color = "#002e28"
+  end
+  rule ".demo-ground .btn-group"
+    margin_bottom = "14px"
+  end
+  rule ".demo-ground .ag-chat"
+    border = "0"
+  end
+  rule ".demo-ground"
+    token bg = "#002e28"
+    token acc = "#00e08f"
+    token ink = "#ebfff6"
+  end
+  rule ".foot"
+    background = "var(--deep)"
+  end
+  media "(max-width: 760px)"
+    rule ".sc-canvas-wrap"
+      overflow_x = "auto"
+    end
+    rule "#nc5-inline-svg"
+      min_width = "560px"
+    end
+    rule ".seg-btn, .graph-glass-pill .segmented .seg-btn, .prefs-slider-val"
+      min_height = "42px"
+    end
+    rule ".btn"
+      min_height = "48px"
+    end
+    rule ".surface"
+      padding = "18px"
+    end
+    rule ".board-surface"
+      margin_left = "calc(var(--pad) * -1)"
+      margin_right = "calc(var(--pad) * -1)"
+      border_radius = "0"
+    end
+    rule ".graph-float-bar"
+      position = "relative"
+      inset = "auto"
+      top = "0"
+      left = "0"
+      right = "0"
+      padding = "12px"
+    end
+    rule ".graph-viewport"
+      padding_top = "14px"
+    end
+  end
+  rule ".board-metrics"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "6px 22px"
+    font_family = "var(--sans)"
+    font_size = "15px"
+  end
+  rule ".board-metrics>span"
+    font_weight = "600"
+  end
+  rule ".m-ok"
+    color = "var(--ok-fg)"
+  end
+  rule ".m-active"
+    color = "var(--info-fg)"
+  end
+  rule ".m-warn"
+    color = "var(--warn-fg)"
+  end
+  rule ".m-sealed"
+    color = "var(--sealed-fg)"
+  end
+  rule ".m-sup"
+    color = "var(--superseded-fg)"
+  end
+  rule ".insp-head"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    gap = "10px 14px"
+    font_size = "18px"
+  end
+  rule ".inspector-strip .stripe-card p"
+    margin_top = "8px"
+    font_size = "16px"
+    line_height = "1.5"
+  end
+  rule ".insp-facts"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "6px 28px"
+    margin_top = "12px"
+    font_size = "14.5px"
+  end
+  rule ".insp-facts div"
+    display = "flex"
+    gap = "8px"
+  end
+  rule ".insp-facts dt"
+    color = "var(--ink-muted)"
+  end
+  rule ".insp-facts dd"
+    font_weight = "600"
+    overflow_wrap = "anywhere"
+  end
+  rule ".plane-body"
+    font_size = "15.5px"
+    line_height = "1.5"
+  end
+  rule ".proof"
+    display = "flex"
+    align_items = "center"
+    gap = "12px"
+    font_size = "15.5px"
+    line_height = "1.45"
+  end
+  rule ".proof svg"
+    flex = "none"
+  end
+  rule ".g-node"
+    cursor = "pointer"
+  end
+  rule ".node-footer-tok, .node-footer-meta, .node-host-text"
+    font_size = "12px"
+  end
+  rule ".g-node:focus-visible"
+    outline = "none"
+  end
+  rule ".g-node:focus-visible .node-bg"
+    stroke = "#ebfff6"
+    stroke_width = "3"
+  end
+  rule ".node-model-symbol"
+    font_size = "13px"
+  end
+  media "(max-width: 760px)"
+    rule ".fari-modes .seg-btn"
+      min_height = "44px"
+    end
+  end
 end

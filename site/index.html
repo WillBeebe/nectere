@@ -1,742 +1,500 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <meta name="color-scheme" content="dark light" />
-  <title>Nectere — The live loom · Coordinate coding agents with Fari</title>
-  <meta name="description" content="Here's what happens between two model calls. Inside Nectere, 16 neural models fit in 361 KB to plan, route, and verify multi-agent work over signed Fari streams." />
-  <meta name="theme-color" id="theme-color-meta" content="#081a1d" />
-  <link rel="canonical" href="https://nectere.fyi/" />
-  <meta property="og:type" content="website" />
-  <meta property="og:url" content="https://nectere.fyi/" />
-  <meta property="og:title" content="Nectere — The live loom" />
-  <meta property="og:description" content="Here's what happens between two model calls. Multi-host swarms, independent witnesses, and 16 in-process neural models in 361 KB." />
-  <meta name="twitter:card" content="summary" />
-  <link rel="icon" type="image/svg+xml" href="./favicon.svg" />
-  <link rel="icon" type="image/png" href="./favicon.png" sizes="32x32" />
-  <link rel="icon" href="./favicon.ico" sizes="any" />
-  <link rel="stylesheet" href="./style.css" />
-  <link rel="stylesheet" href="./identity.css" />
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nectere: run a team of coding agents on one live plan</title>
+<meta name="description" content="Here's what happens between two model calls. Inside Nectere, 16 neural models fit in 361 KB and a thinking loop decides who works next, with no extra model calls.">
+<meta name="theme-color" content="#002e28">
+<link rel="canonical" href="https://nectere.fyi/">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://nectere.fyi/">
+<meta property="og:title" content="Nectere: what happens between two model calls">
+<meta property="og:description" content="Run a team of coding agents on one live plan. Nectere decides who works next while no model is running.">
+<meta name="twitter:card" content="summary">
+<link rel="icon" type="image/svg+xml" href="./favicon.svg">
+<link rel="icon" type="image/png" href="./favicon.png" sizes="32x32">
+<link rel="icon" href="./favicon.ico" sizes="any">
+<link rel="stylesheet" href="./fonts.css">
+<link rel="stylesheet" href="./tokens.css">
+<link rel="stylesheet" href="./shell.css">
+<link rel="stylesheet" href="./identity.css">
+<link rel="stylesheet" href="./style.css">
+<link rel="preload" href="./fonts/kanit-700-italic.woff2" as="font" type="font/woff2" crossorigin>
 </head>
-<body data-world="nectere">
-  <a class="skip-link" href="#main">Skip to content</a>
+<body data-root="." data-project="nectere" data-page="index">
+<a class="skip" href="#main">Skip to content</a>
+<nav class="top" aria-label="Catena ecosystem">
+  <a class="me" href="./index.html" aria-current="page">Nectere</a>
+  <span class="kin"><a href="https://catena.fyi/">Catena</a><a href="https://cogitamus.fyi/">Cogitamus</a><a href="https://fari.fyi/">Fari</a><a href="https://comlink.fyi/">Comlink</a><a href="https://nexum.fyi/">Nexum</a><a href="https://fari.fyi/memoria/">Memoria</a><a href="https://eventum.fyi/">Eventum</a></span>
+  <span class="loc"><a href="./index.html" class="on">Overview</a><a href="./engineering.html">Engineering</a><a href="https://github.com/WillBeebe/nectere#readme">README</a></span>
+</nav>
+<svg class="svg-sprite" aria-hidden="true" focusable="false">
+<defs>
+  <symbol id="g-pending" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 1.8"/></symbol>
+  <symbol id="g-skipped" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.3"/><line x1="3.4" y1="8.6" x2="8.6" y2="3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+  <symbol id="g-waiting" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.1" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M6 3.7V6.2L7.8 7.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="g-ok" viewBox="0 0 12 12"><path d="M2.5 6.3L4.9 8.7L9.5 3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="g-warn" viewBox="0 0 12 12"><path d="M6 2.1L10.3 9.7H1.7L6 2.1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><line x1="6" y1="5" x2="6" y2="7.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="6" cy="8.55" r="0.65" fill="currentColor"/></symbol>
+  <symbol id="g-err" viewBox="0 0 12 12"><path d="M3.2 3.2L8.8 8.8M8.8 3.2L3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
+  <symbol id="g-cancelled" viewBox="0 0 12 12"><rect x="2.6" y="2.6" width="6.8" height="6.8" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.35"/><line x1="4.4" y1="6" x2="7.6" y2="6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></symbol>
+  <symbol id="g-lock" viewBox="0 0 12 12"><rect x="2.6" y="5.4" width="6.8" height="4.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 5.4V4a1.8 1.8 0 0 1 3.6 0v1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
+  <symbol id="g-cluster" viewBox="0 0 12 12"><path d="M4.3 2.8L7.9 6L4.3 9.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+</defs>
+</svg>
+<main id="main">
+<div class="hero">
+<div class="tx"><h1>What happens between two model calls</h1></div>
+<p class="intro">Nectere runs a team of coding agents on one live plan. While no model is running, it decides who works next, on what, and what they need to see.</p>
+<svg class="art" viewBox="0 -30 1440 970" preserveAspectRatio="xMidYMid slice" fill="currentColor" role="img" aria-label="Colored threads passing through four shuttles"><path d="M0 470H330C560 470 600 470 760 470H860C1020 470 1050 130 1240 130H1440" fill="none" stroke="#00e08f" stroke-width="5.5"/><path d="M0 483H344C560 483 600 476 760 476H860C1020 476 1050 154 1240 154H1440" fill="none" stroke="#5b9bff" stroke-width="5.5"/><path d="M0 496H358C560 496 600 482 760 482H860C1020 482 1050 178 1240 178H1440" fill="none" stroke="#ffb51f" stroke-width="5.5"/><path d="M0 509H372C560 509 600 488 760 488H860C1020 488 1050 202 1240 202H1440" fill="none" stroke="#ff6f52" stroke-width="5.5"/><path d="M0 522H386C560 522 600 494 760 494H860C1020 494 1050 226 1240 226H1440" fill="none" stroke="#7ff5d0" stroke-width="5.5"/><path d="M0 535H400C560 535 600 500 760 500H860C1020 500 1050 250 1240 250H1440" fill="none" stroke="#ff9ed2" stroke-width="5.5"/><path d="M0 548H414C560 548 600 506 760 506H860C1020 506 1050 274 1240 274H1440" fill="none" stroke="#c9f24a" stroke-width="5.5"/><path d="M0 561H428C560 561 600 512 760 512H860C1020 512 1050 298 1240 298H1440" fill="none" stroke="#9ec5ff" stroke-width="5.5"/><path d="M0 574H330C560 574 600 592 760 592H860C1020 592 1050 322 1240 322H1440" fill="none" stroke="#00e08f" stroke-width="5.5"/><path d="M0 587H344C560 587 600 598 760 598H860C1020 598 1050 346 1240 346H1440" fill="none" stroke="#5b9bff" stroke-width="5.5"/><path d="M0 600H358C560 600 600 604 760 604H860C1020 604 1050 370 1240 370H1440" fill="none" stroke="#ffb51f" stroke-width="5.5"/><path d="M0 613H372C560 613 600 610 760 610H860C1020 610 1050 394 1240 394H1440" fill="none" stroke="#ff6f52" stroke-width="5.5"/><path d="M0 626H386C560 626 600 616 760 616H860C1020 616 1050 418 1240 418H1440" fill="none" stroke="#7ff5d0" stroke-width="5.5"/><path d="M0 639H400C560 639 600 622 760 622H860C1020 622 1050 442 1240 442H1440" fill="none" stroke="#ff9ed2" stroke-width="5.5"/><path d="M0 652H414C560 652 600 628 760 628H860C1020 628 1050 466 1240 466H1440" fill="none" stroke="#c9f24a" stroke-width="5.5"/><path d="M0 665H428C560 665 600 634 760 634H860C1020 634 1050 490 1240 490H1440" fill="none" stroke="#9ec5ff" stroke-width="5.5"/><path d="M0 678H330C560 678 600 714 760 714H860C1020 714 1050 514 1240 514H1440" fill="none" stroke="#00e08f" stroke-width="5.5"/><path d="M0 691H344C560 691 600 720 760 720H860C1020 720 1050 538 1240 538H1440" fill="none" stroke="#5b9bff" stroke-width="5.5"/><path d="M0 704H358C560 704 600 726 760 726H860C1020 726 1050 562 1240 562H1440" fill="none" stroke="#ffb51f" stroke-width="5.5"/><path d="M0 717H372C560 717 600 732 760 732H860C1020 732 1050 586 1240 586H1440" fill="none" stroke="#ff6f52" stroke-width="5.5"/><path d="M0 730H386C560 730 600 738 760 738H860C1020 738 1050 610 1240 610H1440" fill="none" stroke="#7ff5d0" stroke-width="5.5"/><path d="M0 743H400C560 743 600 744 760 744H860C1020 744 1050 634 1240 634H1440" fill="none" stroke="#ff9ed2" stroke-width="5.5"/><path d="M0 756H414C560 756 600 750 760 750H860C1020 750 1050 658 1240 658H1440" fill="none" stroke="#c9f24a" stroke-width="5.5"/><path d="M0 769H428C560 769 600 756 760 756H860C1020 756 1050 682 1240 682H1440" fill="none" stroke="#9ec5ff" stroke-width="5.5"/><path d="M0 782H330C560 782 600 836 760 836H860C1020 836 1050 706 1240 706H1440" fill="none" stroke="#00e08f" stroke-width="5.5"/><path d="M0 795H344C560 795 600 842 760 842H860C1020 842 1050 730 1240 730H1440" fill="none" stroke="#5b9bff" stroke-width="5.5"/><path d="M0 808H358C560 808 600 848 760 848H860C1020 848 1050 754 1240 754H1440" fill="none" stroke="#ffb51f" stroke-width="5.5"/><path d="M0 821H372C560 821 600 854 760 854H860C1020 854 1050 778 1240 778H1440" fill="none" stroke="#ff6f52" stroke-width="5.5"/><path d="M0 834H386C560 834 600 860 760 860H860C1020 860 1050 802 1240 802H1440" fill="none" stroke="#7ff5d0" stroke-width="5.5"/><path d="M0 847H400C560 847 600 866 760 866H860C1020 866 1050 826 1240 826H1440" fill="none" stroke="#ff9ed2" stroke-width="5.5"/><path d="M0 860H414C560 860 600 872 760 872H860C1020 872 1050 850 1240 850H1440" fill="none" stroke="#c9f24a" stroke-width="5.5"/><path d="M0 873H428C560 873 600 878 760 878H860C1020 878 1050 874 1240 874H1440" fill="none" stroke="#9ec5ff" stroke-width="5.5"/><rect x="752" y="452" width="116" height="78" fill="#002e28" rx="39" stroke="#ebfff6" stroke-width="4"/><circle cx="784" cy="491" r="7" fill="#00e08f"/><circle cx="810" cy="491" r="7" fill="#5b9bff"/><circle cx="836" cy="491" r="7" fill="#ffb51f"/><rect x="752" y="574" width="116" height="78" fill="#002e28" rx="39" stroke="#ebfff6" stroke-width="4"/><circle cx="784" cy="613" r="7" fill="#5b9bff"/><circle cx="810" cy="613" r="7" fill="#ffb51f"/><circle cx="836" cy="613" r="7" fill="#ff6f52"/><rect x="752" y="696" width="116" height="78" fill="#002e28" rx="39" stroke="#ebfff6" stroke-width="4"/><circle cx="784" cy="735" r="7" fill="#ffb51f"/><circle cx="810" cy="735" r="7" fill="#ff6f52"/><circle cx="836" cy="735" r="7" fill="#7ff5d0"/><rect x="752" y="818" width="116" height="78" fill="#002e28" rx="39" stroke="#ebfff6" stroke-width="4"/><circle cx="784" cy="857" r="7" fill="#ff6f52"/><circle cx="810" cy="857" r="7" fill="#7ff5d0"/><circle cx="836" cy="857" r="7" fill="#ff9ed2"/></svg>
+</div>
 
-  <!-- VERBATIM PLUGIN SVG STATUS SPRITE (plugins/nectere/internal/server/assets/index.html) -->
-  <svg class="svg-sprite" aria-hidden="true" focusable="false">
-    <defs>
-      <symbol id="g-pending" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.4" stroke-dasharray="2.2 1.8"/></symbol>
-      <symbol id="g-skipped" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4" fill="none" stroke="currentColor" stroke-width="1.3"/><line x1="3.4" y1="8.6" x2="8.6" y2="3.4" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
-      <symbol id="g-waiting" viewBox="0 0 12 12"><circle cx="6" cy="6" r="4.1" fill="none" stroke="currentColor" stroke-width="1.35"/><path d="M6 3.7V6.2L7.8 7.2" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-      <symbol id="g-ok" viewBox="0 0 12 12"><path d="M2.5 6.3L4.9 8.7L9.5 3.6" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-      <symbol id="g-warn" viewBox="0 0 12 12"><path d="M6 2.1L10.3 9.7H1.7L6 2.1Z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/><line x1="6" y1="5" x2="6" y2="7.2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/><circle cx="6" cy="8.55" r="0.65" fill="currentColor"/></symbol>
-      <symbol id="g-err" viewBox="0 0 12 12"><path d="M3.2 3.2L8.8 8.8M8.8 3.2L3.2 8.8" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></symbol>
-      <symbol id="g-cancelled" viewBox="0 0 12 12"><rect x="2.6" y="2.6" width="6.8" height="6.8" rx="1.4" fill="none" stroke="currentColor" stroke-width="1.35"/><line x1="4.4" y1="6" x2="7.6" y2="6" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/></symbol>
-      <symbol id="g-lock" viewBox="0 0 12 12"><rect x="2.6" y="5.4" width="6.8" height="4.8" rx="1.2" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M4.2 5.4V4a1.8 1.8 0 0 1 3.6 0v1.4" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></symbol>
-      <symbol id="g-cluster" viewBox="0 0 12 12"><path d="M4.3 2.8L7.9 6L4.3 9.2" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></symbol>
-    </defs>
-  </svg>
+<section class="sec band" id="loom">
+<div class="split">
+<h2>Stay warm, or switch models?</h2>
+<div>
+<p class="lede">The next task could run on a smaller model, but switching now would throw away a warm cache. Sixteen neural models, 361 KB in all, decide that and more with zero LLM calls on the hot path.</p>
+<div class="acts"><a class="cta solid ink" href="#install">Install Nectere</a><a class="cta" href="./engineering.html#models">See all sixteen</a></div>
+</div>
+</div>
+<div class="route">
+<svg viewBox="0 0 1000 150" preserveAspectRatio="none" fill="none" stroke="currentColor" aria-hidden="true"><path class="lane" d="M0 48H1000M0 128H1000"/><path class="mark" d="M612 28V148"/><path class="run" id="route-run" d="M0 48H380C430 48 430 128 480 128H774"/></svg>
+<span class="warm">Warm model</span><span class="small-model">Smaller model</span><span class="even">Break-even</span>
+</div>
+<div class="dial">
+<label for="work-left">How much work is left?<input id="work-left" type="range" min="0" max="100" value="74"></label>
+<output id="route-say" for="work-left">Plenty. The switch pays for itself, so the work moves to the smaller model in one jump.</output>
+</div>
+<p class="small">The break-even point here is an example. The real one depends on the models and the cache.</p>
+</section>
 
-  <!-- STICKY VERBATIM AUXPANE TOPBAR -->
-  <header class="topbar">
-    <div class="topbar-inner">
-      <div class="brand-wrap">
-        <a class="brand-mark" href="#main" aria-label="Nectere, back to top">
-          <img class="cid-brand-img" src="./logo.svg" width="32" height="32" alt="" aria-hidden="true" />
-          <span class="eco-layer-num">04</span>
-          <span class="brand-name">nectere</span>
-        </a>
-        <a class="version-pill" href="https://github.com/WillBeebe/nectere/blob/main/plugin.json" title="Nectere source version">{{SOURCE_VERSION}}</a>
-      </div>
+<section class="sec raise" id="loop">
+<div class="split">
+<h2>Sixty empty seats. How many should it fill?</h2>
+<p class="lede">When an agent finishes a turn, Nectere stops to think. It asks eight short questions about the whole team, then makes one decision. This is the thinking loop, and it never calls a model to do it.</p>
+</div>
+<fieldset class="pick"><legend class="small">Five agents are working and sixty seats are free. What is waiting?</legend>
+<label><input type="radio" name="case" value="0" checked>Sixty tasks, all ready</label>
+<label><input type="radio" name="case" value="1">24 tasks and 6 reviews</label>
+<label><input type="radio" name="case" value="2">Tasks that wait in line</label>
+<label><input type="radio" name="case" value="3">Memory for twelve more</label>
+<label><input type="radio" name="case" value="4">Two turns end at once</label>
+</fieldset>
+<svg class="art seats" viewBox="62 0 1318 250" preserveAspectRatio="none" role="img" aria-label="Sixty-five seats, drawn as threads" fill="none"><path class="t0 on" d="M68 0V250"/><path class="t1 on" d="M88.4 0V250"/><path class="t2 on" d="M108.8 0V250"/><path class="t3 on" d="M129.2 0V250"/><path class="t4 on" d="M149.6 0V250"/><path class="t5 on" d="M170 0V250"/><path class="t6 on" d="M190.4 0V250"/><path class="t7 on" d="M210.8 0V250"/><path class="t0 on" d="M231.2 0V250"/><path class="t1 on" d="M251.6 0V250"/><path class="t2 on" d="M272 0V250"/><path class="t3 on" d="M292.4 0V250"/><path class="t4 on" d="M312.8 0V250"/><path class="t5 on" d="M333.2 0V250"/><path class="t6 on" d="M353.6 0V250"/><path class="t7 on" d="M374 0V250"/><path class="t0 on" d="M394.4 0V250"/><path class="t1 on" d="M414.8 0V250"/><path class="t2 on" d="M435.2 0V250"/><path class="t3 on" d="M455.6 0V250"/><path class="t4 on" d="M476 0V250"/><path class="t5 on" d="M496.4 0V250"/><path class="t6 on" d="M516.8 0V250"/><path class="t7 on" d="M537.2 0V250"/><path class="t0 on" d="M557.6 0V250"/><path class="t1 on" d="M578 0V250"/><path class="t2 on" d="M598.4 0V250"/><path class="t3 on" d="M618.8 0V250"/><path class="t4 on" d="M639.2 0V250"/><path class="t5 on" d="M659.6 0V250"/><path class="t6 on" d="M680 0V250"/><path class="t7 on" d="M700.4 0V250"/><path class="t0 on" d="M720.8 0V250"/><path class="t1 on" d="M741.2 0V250"/><path class="t2 on" d="M761.6 0V250"/><path class="t3 on" d="M782 0V250"/><path class="t4 on" d="M802.4 0V250"/><path class="t5 on" d="M822.8 0V250"/><path class="t6 on" d="M843.2 0V250"/><path class="t7 on" d="M863.6 0V250"/><path class="t0 on" d="M884 0V250"/><path class="t1 on" d="M904.4 0V250"/><path class="t2 on" d="M924.8 0V250"/><path class="t3 on" d="M945.2 0V250"/><path class="t4 on" d="M965.6 0V250"/><path class="t5 on" d="M986 0V250"/><path class="t6 on" d="M1006.4 0V250"/><path class="t7 on" d="M1026.8 0V250"/><path class="t0 on" d="M1047.2 0V250"/><path class="t1 on" d="M1067.6 0V250"/><path class="t2 on" d="M1088 0V250"/><path class="t3 on" d="M1108.4 0V250"/><path class="t4 on" d="M1128.8 0V250"/><path class="t5 on" d="M1149.2 0V250"/><path class="t6 on" d="M1169.6 0V250"/><path class="t7 on" d="M1190 0V250"/><path class="t0 on" d="M1210.4 0V250"/><path class="t1 on" d="M1230.8 0V250"/><path class="t2 on" d="M1251.2 0V250"/><path class="t3 on" d="M1271.6 0V250"/><path class="t4 on" d="M1292 0V250"/><path class="t5 on" d="M1312.4 0V250"/><path class="t6 on" d="M1332.8 0V250"/><path class="t7 on" d="M1353.2 0V250"/><path class="t0 on" d="M1373.6 0V250"/></svg>
+<div class="verdict" aria-live="polite"><b id="seat-count">65</b><p id="seat-why">Sixty tasks are ready and they all fit, so one decision fills every seat.</p></div>
+<dl class="asks" id="asks">
+<div data-ask="workforce" class="act"><dt>Is the team the right size?</dt><dd>Change it</dd></div>
+<div data-ask="graph"><dt>Does the plan still fit the work?</dt><dd>Leave it</dd></div>
+<div data-ask="progress"><dt>Did anything get verifiably done?</dt><dd>Leave it</dd></div>
+<div data-ask="resources" class="act"><dt>Is there room on the machine?</dt><dd>Change it</dd></div>
+<div data-ask="models"><dt>Is this the right model for it?</dt><dd>Leave it</dd></div>
+<div data-ask="verification"><dt>What should be checked now?</dt><dd>Leave it</dd></div>
+<div data-ask="cooperation"><dt>Should it make room for others?</dt><dd>Leave it</dd></div>
+<div data-ask="completion"><dt>Is the goal met?</dt><dd>Leave it</dd></div>
+</dl>
+<div class="trio rules">
+<div><h3>A missing fact is not a yes</h3><p>If it can’t check something, the answer is “unknown”. Unknown never lets it act.</p></div>
+<div><h3>Decide, save, then do</h3><p>The decision is on disk before anyone starts. After a crash it carries on from there, and nobody is started twice.</p></div>
+<div><h3>Look again before acting</h3><p>If the plan changed while it was thinking, the old action is dropped.</p></div>
+</div>
+<p class="lede after">These five situations are the loop’s own test cases. It is on by default, and <code>NECTERE_TURNLOOP_ENABLE=0</code> turns it off. <a href="./engineering.html#loop">See how the loop works in detail</a></p>
+</section>
 
-      <nav class="eco-rail" aria-label="Catena ecosystem">
-        <a class="eco-rail-link" href="https://catena.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-catena" aria-hidden="true"></span><span>Catena</span></a>
-        <a class="eco-rail-link is-active" href="#main" aria-current="page"><span class="eco-dot eco-dot-nectere" aria-hidden="true"></span><span>Nectere</span></a>
-        <a class="eco-rail-link" href="https://cogitamus.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-cogitamus" aria-hidden="true"></span><span>Cogitamus</span></a>
-        <a class="eco-rail-link" href="https://fari.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-fari" aria-hidden="true"></span><span>Fari</span></a>
-        <a class="eco-rail-link" href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-comlink" aria-hidden="true"></span><span>Comlink</span></a>
-        <a class="eco-rail-link" href="https://nexum.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-nexum" aria-hidden="true"></span><span>Nexum</span></a>
-        <a class="eco-rail-link" href="https://fari.fyi/memoria/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-memoria" aria-hidden="true"></span><span>Memoria</span></a>
-        <a class="eco-rail-link" href="https://eventum.fyi/" target="_blank" rel="noopener noreferrer"><span class="eco-dot eco-dot-eventum" aria-hidden="true"></span><span>Eventum</span></a>
-      </nav>
+<section class="sec sky flush" id="nectere-2">
+<div class="w split">
+<h2>Nectere 2 can listen and watch before it acts</h2>
+<p class="lede">A picture, two video frames, a little sound and a caption arrive on one clock. Early answers change nothing. When all four tracks are in, a checked final yes puts the task on hold, once.</p>
+</div>
+<div class="tracks"><figure class="fig">
+<div class="pan wide"><svg class="art" viewBox="0 0 1440 480" fill="currentColor" role="img" aria-label="Four tracks on one clock. An early no becomes an early yes when the caption is corrected. After all four tracks are complete, the final yes places one hold on the task."><path d="M0 70H1216C1296 70 1266 184.5 1336 184.5" fill="none" stroke="#ebfff6" stroke-width="8"/><text x="64" y="52" font-size="21" font-weight="600">Picture</text><path d="M0 154H1216C1296 154 1266 193.5 1336 193.5" fill="none" stroke="#002e28" stroke-width="8"/><text x="64" y="136" font-size="21" font-weight="600">Video</text><path d="M0 238H1216C1296 238 1266 202.5 1336 202.5" fill="none" stroke="#ffe28a" stroke-width="8"/><text x="64" y="220" font-size="21" font-weight="600">Sound</text><path d="M0 322H1216C1296 322 1266 211.5 1336 211.5" fill="none" stroke="#ffffff" stroke-width="8"/><text x="64" y="304" font-size="21" font-weight="600">Caption</text><circle cx="300" cy="70" r="15" fill="#5b9bff" stroke="#ebfff6" stroke-width="6"/><text x="300" y="42" font-size="16.5" font-weight="500" text-anchor="middle">one still</text><circle cx="378" cy="154" r="15" fill="#5b9bff" stroke="#002e28" stroke-width="6"/><text x="378" y="126" font-size="16.5" font-weight="500" text-anchor="middle">frame 1</text><circle cx="456" cy="154" r="15" fill="#5b9bff" stroke="#002e28" stroke-width="6"/><text x="456" y="126" font-size="16.5" font-weight="500" text-anchor="middle">frame 2</text><circle cx="534" cy="238" r="15" fill="#5b9bff" stroke="#ffe28a" stroke-width="6"/><text x="534" y="210" font-size="16.5" font-weight="500" text-anchor="middle">block 1</text><circle cx="612" cy="238" r="15" fill="#5b9bff" stroke="#ffe28a" stroke-width="6"/><text x="612" y="210" font-size="16.5" font-weight="500" text-anchor="middle">block 2</text><circle cx="716" cy="322" r="15" fill="#5b9bff" stroke="#ffffff" stroke-width="6"/><text x="716" y="294" font-size="16.5" font-weight="500" text-anchor="middle">“apart”</text><circle cx="866" cy="322" r="15" fill="#5b9bff" stroke="#ffffff" stroke-width="6"/><text x="866" y="294" font-size="16.5" font-weight="500" text-anchor="middle">“together”</text><path d="M957 218V258" fill="none" stroke="#001f1b" stroke-width="7" stroke-linecap="round"/><path d="M1033 134V174" fill="none" stroke="#001f1b" stroke-width="7" stroke-linecap="round"/><path d="M1109 50V90" fill="none" stroke="#001f1b" stroke-width="7" stroke-linecap="round"/><text x="1110" y="38" font-size="16.5" font-weight="500" text-anchor="middle">track complete</text><path d="M1185 302V342" fill="none" stroke="#001f1b" stroke-width="7" stroke-linecap="round"/><path d="M1406 198H1440" fill="none" stroke="#001f1b" stroke-width="20"/><rect x="1324" y="140" width="84" height="116" fill="#5b9bff" rx="42" stroke="#001f1b" stroke-width="4"/><circle cx="1366" cy="176" r="6.5" fill="#ebfff6"/><circle cx="1366" cy="198" r="6.5" fill="#002e28"/><circle cx="1366" cy="220" r="6.5" fill="#ffe28a"/><path d="M716 342L716 384" stroke="#001f1b" stroke-width="2" stroke-dasharray="3 6"/><text x="716" y="434" font-size="56" class="d" text-anchor="middle">No</text><text x="716" y="462" font-size="16.5" font-weight="500" text-anchor="middle">early answer</text><path d="M866 342L866 384" stroke="#001f1b" stroke-width="2" stroke-dasharray="3 6"/><text x="866" y="434" font-size="56" class="d" text-anchor="middle">Yes</text><text x="866" y="462" font-size="16.5" font-weight="500" text-anchor="middle">early answer</text><path d="M1186 346L1186 384" stroke="#001f1b" stroke-width="2" stroke-dasharray="3 6"/><text x="1186" y="434" font-size="56" class="d" text-anchor="middle">Yes</text><text x="1186" y="462" font-size="16.5" font-weight="500" text-anchor="middle">final answer</text><text x="1366" y="296" font-size="27" class="d" text-anchor="middle">One hold</text><text x="1366" y="322" font-size="16.5" font-weight="500" text-anchor="middle">on the task</text></svg></div>
+<div class="narrow"><svg class="art" viewBox="0 0 400 832" fill="currentColor" role="img" aria-label="Four tracks on one clock, ending in one hold on the task"><path d="M54 60V586C54 656 186.5 616 186.5 686" fill="none" stroke="#ebfff6" stroke-width="7"/><text x="54" y="38" font-size="15.5" font-weight="600" text-anchor="middle">Picture</text><path d="M124 60V586C124 656 195.5 616 195.5 686" fill="none" stroke="#002e28" stroke-width="7"/><text x="124" y="38" font-size="15.5" font-weight="600" text-anchor="middle">Video</text><path d="M194 60V586C194 656 204.5 616 204.5 686" fill="none" stroke="#ffe28a" stroke-width="7"/><text x="194" y="38" font-size="15.5" font-weight="600" text-anchor="middle">Sound</text><path d="M264 60V586C264 656 213.5 616 213.5 686" fill="none" stroke="#ffffff" stroke-width="7"/><text x="264" y="38" font-size="15.5" font-weight="600" text-anchor="middle">Caption</text><circle cx="54" cy="96" r="12" fill="#5b9bff" stroke="#ebfff6" stroke-width="5"/><circle cx="124" cy="143" r="12" fill="#5b9bff" stroke="#002e28" stroke-width="5"/><circle cx="124" cy="190" r="12" fill="#5b9bff" stroke="#002e28" stroke-width="5"/><circle cx="194" cy="237" r="12" fill="#5b9bff" stroke="#ffe28a" stroke-width="5"/><circle cx="194" cy="284" r="12" fill="#5b9bff" stroke="#ffe28a" stroke-width="5"/><circle cx="264" cy="331" r="12" fill="#5b9bff" stroke="#ffffff" stroke-width="5"/><circle cx="264" cy="378" r="12" fill="#5b9bff" stroke="#ffffff" stroke-width="5"/><text x="288" y="321" font-size="14.5" font-weight="500">“apart”</text><text x="288" y="372" font-size="14.5" font-weight="500">“together”</text><path d="M178 425h32" fill="none" stroke="#001f1b" stroke-width="6" stroke-linecap="round"/><path d="M108 472h32" fill="none" stroke="#001f1b" stroke-width="6" stroke-linecap="round"/><path d="M38 519h32" fill="none" stroke="#001f1b" stroke-width="6" stroke-linecap="round"/><path d="M248 566h32" fill="none" stroke="#001f1b" stroke-width="6" stroke-linecap="round"/><text x="288" y="349" font-size="22" class="d">No, so far</text><text x="288" y="404" font-size="22" class="d">Yes, so far</text><text x="288" y="572" font-size="22" class="d">Yes. Final.</text><rect x="140" y="684" width="120" height="56" fill="#5b9bff" rx="28" stroke="#001f1b" stroke-width="4"/><circle cx="178" cy="712" r="6" fill="#ebfff6"/><circle cx="200" cy="712" r="6" fill="#002e28"/><circle cx="222" cy="712" r="6" fill="#ffe28a"/><path d="M200 742V781" fill="none" stroke="#001f1b" stroke-width="16"/><text x="200" y="812" font-size="24" class="d" text-anchor="middle">One hold on the task</text></svg></div>
+</figure></div>
+<div class="w split">
+<p>The call stays on your machine. It is signed at both ends, and no outside model takes part. If the last reply gets lost, read the task before you try again.</p>
+<div class="acts flat"><a class="cta solid" href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/nectere-2.md">Upgrade from 1.x</a><a class="cta" href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/fari.md#run-a-four-track-fari-5-call">Try the example call</a></div>
+</div>
+</section>
 
-      <div class="topbar-right">
-        <a class="freshness-btn tnum" href="#mesh" title="Mode A Mesh status">
-          <span id="top-fresh-dot" class="status-dot ok" aria-hidden="true"></span>
-          <span id="top-fresh-lbl">Live</span>
-          <span id="top-mesh-hosts" class="mesh-badge-inline">3 hosts</span>
-        </a>
-        <a class="eco-ctrl-btn is-primary" href="./engineering.html">Engineering</a>
-        <button type="button" class="eco-ctrl-btn" data-eco-theme-toggle aria-pressed="false" title="Toggle light and dark theme">Light theme</button>
-        <a class="eco-ctrl-btn" href="https://github.com/WillBeebe/nectere" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+<section class="sec" id="graphs">
+<div class="split">
+<h2>Run a team of coding agents on a live task graph</h2>
+<p class="lede">Split a job into tasks, see who is editing which file, and change the plan while it runs. Pick a situation below, then select any task to see what it is doing.</p>
+</div>
+<dl class="nums">
+<div><dt>tools an agent can call</dt><dd>35</dd></div>
+<div><dt>agents in the box, from worker and reviewer to specialists</dt><dd>43</dd></div>
+<div><dt>small neural models, 361 KB together</dt><dd>16</dd></div>
+<div><dt>coding apps: Antigravity, Claude Code, Cursor, Codex and OpenCode</dt><dd>5</dd></div>
+</dl>
+<noscript><p class="lede">The demos on this page need JavaScript. The engineering page and the README don’t.</p></noscript>
+<div class="prefs-dock" role="region" aria-label="Nectere plugin appearance controls">
+<div class="pref-group">
+  <span class="pref-label">Icons</span>
+  <div class="segmented" role="group" aria-label="Model icon pack">
+    <button type="button" class="seg-btn active" data-pack="elements" aria-pressed="true">Elements</button>
+    <button type="button" class="seg-btn" data-pack="physics" aria-pressed="false">Elemental</button>
+    <button type="button" class="seg-btn" data-pack="text" aria-pressed="false">Text</button>
+  </div>
+</div>
+
+<div class="pref-group">
+  <span class="pref-label">Background</span>
+  <div class="segmented" role="group" aria-label="Graph background">
+    <button type="button" class="seg-btn active" data-bg="krypton"><span class="graph-bg-swatch" data-bg-tone="kr"></span>Krypton</button>
+    <button type="button" class="seg-btn" data-bg="hydrogen"><span class="graph-bg-swatch" data-bg-tone="h"></span>Hydrogen</button>
+    <button type="button" class="seg-btn" data-bg="neon"><span class="graph-bg-swatch" data-bg-tone="ne"></span>Neon</button>
+    <button type="button" class="seg-btn" data-bg="titanium"><span class="graph-bg-swatch" data-bg-tone="ti"></span>Titanium</button>
+    <button type="button" class="seg-btn" data-bg="argon"><span class="graph-bg-swatch" data-bg-tone="ar"></span>Argon</button>
+    <button type="button" class="seg-btn" data-bg="off"><span class="graph-bg-swatch" data-bg-tone="off"></span>Off</button>
+  </div>
+</div>
+
+<div class="pref-group">
+  <span class="pref-label">Brightness</span>
+  <div class="slider-wrap">
+    <input id="brightness-slider" class="prefs-slider" type="range" min="20" max="200" step="5" value="100" aria-label="Background brightness">
+    <button id="brightness-reset" type="button" class="prefs-slider-val tnum" title="Reset brightness to 100%">100%</button>
+  </div>
+</div>
+
+<div class="pref-group">
+  <span class="pref-label">Progress bar</span>
+  <div class="segmented" role="group" aria-label="Progress bar style">
+    <button type="button" class="seg-btn active" data-prog="breakout">Breakout</button>
+    <button type="button" class="seg-btn" data-prog="studio">Studio</button>
+    <button type="button" class="seg-btn" data-prog="pulse">Pulse</button>
+    <button type="button" class="seg-btn" data-prog="equalizer">Equalizer</button>
+    <button type="button" class="seg-btn" data-prog="hatch">Hatch</button>
+    <button type="button" class="seg-btn" data-prog="charge">Charge</button>
+  </div>
+</div>
+</div>
+
+<div class="board-surface">
+<div class="board-header-shell">
+  <div class="board-subtab-row">
+    <div class="subtabs" aria-label="Swarm views">
+      <span class="subtab active">Overview</span>
+      <a class="subtab" href="#coordination">Board <span class="count-tag tnum">18</span></a>
+      <a class="subtab" href="#install">Members <span class="count-tag tnum">6</span></a>
+      <a class="subtab" href="#coordination">Proofs <span class="count-tag tnum">5</span></a>
+      <a class="subtab" href="#workspace">Blackboard <span class="count-tag tnum">4</span></a>
+    </div>
+    <div id="hero-board-metrics" class="board-metrics tnum"></div>
+  </div>
+
+  <div id="hero-step-bar" class="board-step-bar" data-progress-style="breakout" role="progressbar" aria-label="Swarm task progress" aria-valuenow="55" aria-valuemin="0" aria-valuemax="100"></div>
+</div>
+
+<div id="hero-graph-surface" class="graph-surface" data-living-grid="krypton">
+  <div class="graph-float-bar">
+    <div class="graph-glass-pill">
+      <div class="segmented" role="group" aria-label="Graph layout orientation">
+        <button type="button" id="btn-orient-td" class="seg-btn active" aria-pressed="true" title="Top-Down Graph (Default)">Top down</button>
+        <button type="button" id="btn-orient-lr" class="seg-btn" aria-pressed="false" title="Left-to-Right Graph">Left to right</button>
       </div>
     </div>
-    <div class="topbar-subbar">
-      <div class="topbar-subbar-in">
-        <nav class="subtabs" aria-label="Page sections">
-          <a class="subtab active" data-nav-sec="loom" href="#loom">Loom</a>
-          <a class="subtab" data-nav-sec="graphs" href="#graphs">Graphs</a>
-          <a class="subtab" data-nav-sec="fari" href="#fari">Fari</a>
-          <a class="subtab" data-nav-sec="workspace" href="#workspace">Workspace</a>
-          <a class="subtab" data-nav-sec="mesh" href="#mesh">Mesh</a>
-          <a class="subtab" data-nav-sec="coordination" href="#coordination">Board</a>
-          <a class="subtab" data-nav-sec="install" href="#install">Install</a>
-          <span class="subbar-sep" aria-hidden="true"></span>
-          <a class="subtab" href="./engineering.html">Engineering ↗</a>
-          <a class="subtab" href="https://catena.fyi/extensions/" target="_blank" rel="noopener noreferrer">Extensions ↗</a>
-          <a class="subtab" href="./player/index.html">Sound Player</a>
-        </nav>
-        <div class="subbar-meta">
-          <span>16 .f32 · 361 KB</span>
-          <span>35 nex_* tools</span>
-          <span>43 agents</span>
-          <a href="./agents.md">agents.md</a>
-        </div>
+
+    <div class="graph-glass-pill">
+      <div class="segmented" role="group" aria-label="Situations">
+        <button type="button" data-hero-mode="live" class="seg-btn active">Running</button>
+        <button type="button" data-hero-mode="split" class="seg-btn">Split a task</button>
+        <button type="button" data-hero-mode="gate" class="seg-btn">Vote first</button>
+        <button type="button" data-hero-mode="tournament" class="seg-btn">Race two ideas</button>
+        <button type="button" data-hero-mode="hold" class="seg-btn">Pause or cancel</button>
+        <button type="button" data-hero-mode="recover" class="seg-btn">Recover</button>
       </div>
     </div>
-  </header>
+  </div>
 
-  <main id="main">
-    <!-- =================================================================== -->
-    <!-- 00 · THE LIVE LOOM · INTERACTIVE BREAK-EVEN HERO                    -->
-    <!-- =================================================================== -->
-    <section id="loom" class="cid-hero" aria-labelledby="hero-title">
-      <div class="cid-hero-in">
-        <div>
-          <p class="cid-eyebrow">
-            <span>04 · nec·te·re (to weave)</span>
-            <span class="cid-pill">Catena 1.0</span>
-            <span>The live loom</span>
-          </p>
-          <h1 id="hero-title" class="cid-title">Here’s what happens between two model calls.</h1>
-          <div class="cid-lead">
-            <p>The patch is ready. A reviewer needs the original request back in context. The next task could run on a smaller model, but switching now would throw away a warm cache. Is there enough work left to earn that cost back?</p>
-            <p>Inside Nectere, <strong>16 neural models fit in 361 KB</strong>. They help plan the work, route it, and decide what each agent needs in front of it. Those decisions take zero LLM calls on the hot path.</p>
-          </div>
-          <p class="cid-turn"><strong>Stay or switch?</strong> Shorten the remaining work until keeping the warm cache wins.</p>
-          <div class="hero-badges">
-            <span class="hero-badge hero-badge-nc">Layer 04 · Runtime</span>
-            <span class="hero-badge hero-badge-fr">16 Models · 361 KB</span>
-            <span class="hero-badge hero-badge-nx">Nexum Leases &amp; Accords</span>
-            <span class="hero-badge">Go Core · Apache-2.0</span>
-          </div>
-          <div class="cid-hero-cta">
-            <a class="cta-primary" href="#install">Install Nectere ↓</a>
-            <a class="cta-secondary" href="#graphs">Inspect live graph ↓</a>
-            <a class="cta-secondary" href="#fari">Try a Fari exchange ↓</a>
-            <a class="cta-secondary" href="./engineering.html">Engineering blueprints →</a>
-          </div>
-          <div class="cid-device-row">
-            <span class="cid-device-mark" data-cid-device="nectere" aria-hidden="true"><img src="./device-dark.svg" width="68" height="40" alt="" /></span>
-            <div class="cid-device-meta">
-              <strong>Crossed warp</strong> — task handoff and loading motif.<br />
-              Sixteen colored paths converge through four shuttles; transcripts stay intact across every switch.
-            </div>
-          </div>
-        </div>
+  <div class="graph-viewport">
+    <svg id="hero-dag-svg" class="dag-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="A live task graph. Select a task to read about it."></svg>
+  </div>
+</div>
 
-        <div class="cid-stage-card">
-          <div class="cid-stage-head">
-            <h2>Find the break-even point</h2>
-            <span class="cid-mono cid-stage-tag">STAY OR SWITCH · SINGLE-JUMP LOOM</span>
-          </div>
-          <p class="cid-stage-help">Vary the remaining work. A warm cache can be worth keeping; when a switch pays, the route changes in one jump. The threshold here is illustrative.</p>
-          <div id="cid-nectere-mount" data-cid-mount="nectere"></div>
-          <noscript><div class="cid-noscript"><strong>Nectere — The live loom:</strong> Find the break-even point. Vary the remaining work. A warm cache can be worth keeping; when a switch pays, the route changes in one jump. The threshold here is illustrative. Stay or switch? Shorten the remaining work until keeping the warm cache wins.</div></noscript>
-        </div>
-      </div>
-    </section>
+<div class="inspector-strip">
+  <div id="hero-dag-inspector" class="stripe-card" aria-live="polite"></div>
+  <div class="btn-group">
+    <span class="pill pill-info" id="hero-pack-pill">Icons: Elements</span>
+    <span class="pill pill-ok" id="hero-bg-pill">Background: Krypton</span>
+  </div>
+</div>
+</div>
+</section>
 
-    <div class="container cid-main-flow">
-      <div class="cid-loom-divider" aria-hidden="true">
-        <span class="cid-device-mark" data-cid-device="nectere"></span>
-        <span>Live swarm graph · Fari streams · Hybrid workspace · Multi-machine mesh</span>
-      </div>
+<section class="sec raise" id="fari">
+<div class="split">
+<div><h2>Was that 250 milliseconds or 250 seconds?</h2></div>
+<div class="stack"><p class="lede">Agents misread each other too. When a detail is missing, one can ask the other in private with <code>nex_fari</code>. Every message is signed in <a href="https://fari.fyi/">Fari</a>, and a clarification never changes who is allowed to do what.</p>
+<div class="segmented fari-modes" role="group" aria-label="Example connection">
+  <button type="button" class="seg-btn active" data-fari-mode="local" aria-pressed="true">Localhost</button>
+  <button type="button" class="seg-btn" data-fari-mode="remote" aria-pressed="false">Two machines</button>
+</div></div>
+</div>
+<div class="fari-demo" data-mode="local">
+<div class="fari-transport">
+  <div class="fari-route mono" aria-hidden="true">
+    <span class="fari-end"><b>@coordinator</b>localhost</span>
+    <span class="fari-path">
+      <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+        <rect x="3.5" y="7.5" width="11" height="8" rx="2"/><path d="M6 7.5V5a3 3 0 0 1 6 0v2.5M9 10.5v2"/>
+      </svg>
+    </span>
+    <span class="fari-end"><b>@worker</b><span id="fari-host">localhost</span></span>
+  </div>
+  <p id="fari-route-note" aria-live="polite">Both agents use an in-memory Comlink circuit. The conversation stays on this machine.</p>
+</div>
 
-    <!-- =================================================================== -->
-    <!-- 01 · LIVE DYNAMIC GRAPHS & DAG SURGERY                              -->
-    <!-- =================================================================== -->
-    <section id="graphs" class="section" aria-labelledby="graphs-title">
-      <div class="hero-band">
-        <div class="section-head">
-          <div class="section-head-copy">
-            <div class="kicker">
-              <span>01 · LIVE DYNAMIC GRAPHS &amp; DAG SURGERY</span>
-              <span class="kicker-sep">/</span>
-              <span class="kicker-sub">SPLIT · REWIRE · HOLD · CANCEL MID-FLIGHT (nex_task_mutate)</span>
-            </div>
-            <h2 id="graphs-title">Run a team of coding agents on a live task graph.</h2>
-            <p class="lead">
-              Assign work in parallel, see who’s editing each file, and change the plan as you go.
-              Nectere uses <a href="#fari">Fari</a> to coordinate signed handoffs on one machine or across paired hosts.
-            </p>
-          </div>
-          <div class="hero-actions">
-            <a class="cta-secondary" href="./engineering.html">Engineering blueprints →</a>
-          </div>
-        </div>
-
-        <div class="kpi-strip" role="list" aria-label="Verified Nectere engineering metrics">
-          <a class="kpi" role="listitem" href="./engineering.html#mcp-tools">
-            <span class="kpi-val">35</span>
-            <span class="kpi-label">nex_* MCP tools</span>
-            <span class="kpi-sub">Registered in internal/mcp/tools.go</span>
-          </a>
-          <a class="kpi" role="listitem" href="./engineering.html#dwg-04">
-            <span class="kpi-val">43</span>
-            <span class="kpi-label">Agent archetypes</span>
-            <span class="kpi-sub">Defined across agents/*.md roles</span>
-          </a>
-          <a class="kpi" role="listitem" href="./engineering.html#dwg-01">
-            <span class="kpi-val">16 · 361 KB</span>
-            <span class="kpi-label">Embedded .f32 models</span>
-            <span class="kpi-sub">Zero hot-path LLM calls · 14.04 ms plan</span>
-          </a>
-          <a class="kpi" role="listitem" href="./engineering.html#dwg-02">
-            <span class="kpi-val">1.35x–2.03x</span>
-            <span class="kpi-label">Fari wire ratio</span>
-            <span class="kpi-sub">Plane 1 coordination.Encode vs JSON</span>
-          </a>
-        </div>
-      </div>
-
-      <!-- Verbatim Plugin Appearance Controls (Drives every badge, 3D gyro atom, grid & progress bar live) -->
-      <div class="prefs-dock" role="region" aria-label="Nectere plugin appearance controls">
-        <div class="pref-group">
-          <span class="pref-label">Model icons</span>
-          <div class="segmented" role="group" aria-label="Model icon pack">
-            <button type="button" class="seg-btn active" data-pack="elements" aria-pressed="true">Elements</button>
-            <button type="button" class="seg-btn" data-pack="physics" aria-pressed="false">Elemental</button>
-            <button type="button" class="seg-btn" data-pack="text" aria-pressed="false">Text</button>
-          </div>
-        </div>
-
-        <div class="pref-group">
-          <span class="pref-label">Graph background</span>
-          <div class="segmented" role="group" aria-label="Living ASCII plasma atmosphere">
-            <button type="button" class="seg-btn active" data-bg="krypton"><span class="graph-bg-swatch" data-bg-tone="kr"></span>Krypton</button>
-            <button type="button" class="seg-btn" data-bg="hydrogen"><span class="graph-bg-swatch" data-bg-tone="h"></span>Hydrogen</button>
-            <button type="button" class="seg-btn" data-bg="neon"><span class="graph-bg-swatch" data-bg-tone="ne"></span>Neon</button>
-            <button type="button" class="seg-btn" data-bg="titanium"><span class="graph-bg-swatch" data-bg-tone="ti"></span>Titanium</button>
-            <button type="button" class="seg-btn" data-bg="argon"><span class="graph-bg-swatch" data-bg-tone="ar"></span>Argon</button>
-            <button type="button" class="seg-btn" data-bg="off"><span class="graph-bg-swatch" data-bg-tone="off"></span>Off</button>
-          </div>
-        </div>
-
-        <div class="pref-group">
-          <span class="pref-label">Brightness</span>
-          <div class="slider-wrap">
-            <input id="brightness-slider" class="prefs-slider" type="range" min="20" max="200" step="5" value="100" aria-label="Elemental plasma brightness" />
-            <button id="brightness-reset" type="button" class="prefs-slider-val tnum" title="Reset brightness to 100%">100%</button>
-          </div>
-        </div>
-
-        <div class="pref-group">
-          <span class="pref-label">Progress</span>
-          <div class="segmented" role="group" aria-label="Progress bar style">
-            <button type="button" class="seg-btn active" data-prog="breakout">Breakout</button>
-            <button type="button" class="seg-btn" data-prog="studio">Studio</button>
-            <button type="button" class="seg-btn" data-prog="pulse">Pulse</button>
-            <button type="button" class="seg-btn" data-prog="equalizer">Equalizer</button>
-            <button type="button" class="seg-btn" data-prog="hatch">Hatch</button>
-            <button type="button" class="seg-btn" data-prog="charge">Charge</button>
-          </div>
-        </div>
-      </div>
-
-      <!-- Verbatim AuxPane Board Surface -->
-      <div class="board-surface">
-        <div class="board-header-shell">
-          <div class="board-subtab-row">
-            <div class="subtabs" aria-label="AuxPane workspace views">
-              <span class="subtab active">Overview</span>
-              <a class="subtab" href="#coordination">Board <span class="count-tag tnum">18</span></a>
-              <a class="subtab" href="#install">Members <span class="count-tag tnum">6</span></a>
-              <a class="subtab" href="#coordination">Proofs <span class="count-tag tnum">5</span></a>
-              <a class="subtab" href="#workspace">Blackboard <span class="count-tag tnum">4</span></a>
-            </div>
-            <div id="hero-board-metrics" class="board-metrics tnum"></div>
-          </div>
-
-          <div id="hero-step-bar" class="board-step-bar" data-progress-style="breakout" role="progressbar" aria-label="Swarm task progress" aria-valuenow="55" aria-valuemin="0" aria-valuemax="100"></div>
-        </div>
-
-        <!-- Living ASCII Elemental Flow-Field Graph Surface -->
-        <div id="hero-graph-surface" class="graph-surface" data-living-grid="krypton">
-          <div class="graph-float-bar">
-            <div class="graph-glass-pill">
-              <div class="segmented" role="group" aria-label="Graph layout orientation">
-                <button type="button" id="btn-orient-td" class="seg-btn active" aria-pressed="true" title="Top-Down Graph (Default)">TD ↓</button>
-                <button type="button" id="btn-orient-lr" class="seg-btn" aria-pressed="false" title="Left-to-Right Graph">LR →</button>
-              </div>
-            </div>
-
-            <div class="graph-glass-pill">
-              <div class="segmented" role="group" aria-label="DAG Surgery scenarios">
-                <button type="button" data-hero-mode="live" class="seg-btn active">Live Swarm</button>
-                <button type="button" data-hero-mode="split" class="seg-btn">✂ Split &amp; Rewire</button>
-                <button type="button" data-hero-mode="gate" class="seg-btn">Accord Gate</button>
-                <button type="button" data-hero-mode="tournament" class="seg-btn">Sprout &amp; Prune</button>
-                <button type="button" data-hero-mode="hold" class="seg-btn">⏸ Hold / Cancel</button>
-                <button type="button" data-hero-mode="recover" class="seg-btn">Recover &amp; Bypass</button>
-              </div>
-            </div>
-          </div>
-
-          <div class="graph-viewport">
-            <svg id="hero-dag-svg" class="dag-svg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Interactive Nectere Dynamic Swarm Graph"></svg>
-          </div>
-        </div>
-
-        <div class="inspector-strip">
-          <div id="hero-dag-inspector" class="stripe-card" style="flex:1 1 460px" aria-live="polite"></div>
-          <div class="btn-group">
-            <span class="pill pill-info" id="hero-pack-pill">Pack: Elements</span>
-            <span class="pill pill-ok" id="hero-bg-pill">Grid: Krypton</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 02 · FARI -->
-    <section id="fari" class="section" aria-labelledby="fari-title">
-      <div class="section-head">
-        <div class="section-head-copy">
-          <div class="kicker">
-            <span>02 · Fari</span>
-            <span class="kicker-sep">/</span>
-            <span class="kicker-sub">Native coordination language</span>
-          </div>
-          <h2 id="fari-title">Was that 250 milliseconds or 250 seconds?</h2>
-          <p class="lead">
-            Nectere sends task assignments, work reports, and reviews as signed Fari messages.
-            When a detail is missing, two agents can use <code>nex_fari</code> to clarify the exact instruction in private.
-          </p>
-        </div>
-        <div class="segmented fari-modes" role="group" aria-label="Example connection">
-          <button type="button" class="seg-btn active" data-fari-mode="local" aria-pressed="true">Localhost</button>
-          <button type="button" class="seg-btn" data-fari-mode="remote" aria-pressed="false">Two machines</button>
-        </div>
-      </div>
-
-      <div class="fari-demo" data-mode="local">
-        <div class="fari-transport">
-          <div class="fari-route mono" aria-hidden="true">
-            <span class="fari-end"><b>@coordinator</b>localhost</span>
-            <span class="fari-path">
-              <svg viewBox="0 0 18 18" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
-                <rect x="3.5" y="7.5" width="11" height="8" rx="2"/><path d="M6 7.5V5a3 3 0 0 1 6 0v2.5M9 10.5v2"/>
-              </svg>
-            </span>
-            <span class="fari-end"><b>@worker</b><span id="fari-host">localhost</span></span>
-          </div>
-          <p id="fari-route-note" aria-live="polite">Both agents use an in-memory Comlink circuit. The conversation stays on this machine.</p>
-        </div>
-
-        <div class="fari-dialogue">
-          <div class="fari-heading"><strong>Retry interval</strong><span>Choose a turn</span></div>
-          <ol class="fari-turns">
-            <li>
-              <button type="button" data-fari-turn="F1" data-peer="worker" aria-pressed="true" aria-controls="fari-args">
-                <span class="fari-step">F1</span>
-                <span><span class="fari-author">@coordinator</span><strong>Retry in 250.</strong></span>
-                <span class="fari-kind">say</span>
-              </button>
-            </li>
-            <li>
-              <button type="button" data-fari-turn="F2" data-peer="coordinator" data-reply="F1" aria-pressed="false" aria-controls="fari-args">
-                <span class="fari-step">F2</span>
-                <span><span class="fari-author">@worker</span><strong>ms or seconds?</strong></span>
-                <span class="fari-kind">which</span>
-              </button>
-            </li>
-            <li>
-              <button type="button" data-fari-turn="F3" data-peer="worker" data-reply="F2" aria-pressed="false" aria-controls="fari-args">
-                <span class="fari-step">F3</span>
-                <span><span class="fari-author">@coordinator</span><strong>250 ms.</strong></span>
-                <span class="fari-kind">clarify</span>
-              </button>
-            </li>
-          </ol>
-          <a class="fari-listen" href="https://fari.fyi/#dialogue/nectere/1">
-            <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
-              <path d="M2 8v4M6 5v10M10 2v16M14 6v8M18 8v4"/>
-            </svg>
-            Hear this exchange in Fari ↗
-          </a>
-        </div>
-        <div class="fari-inspector">
-          <div class="fari-heading">
-            <strong class="mono">nex_fari</strong>
-            <button type="button" class="btn" id="fari-copy">Copy JSON</button>
-          </div>
-          <pre tabindex="0" aria-label="nex_fari arguments"><code id="fari-args">{
+<div class="fari-dialogue">
+  <div class="fari-heading"><strong>Retry interval</strong><span>Choose a turn</span></div>
+  <ol class="fari-turns">
+    <li>
+      <button type="button" data-fari-turn="F1" data-peer="worker" aria-pressed="true" aria-controls="fari-args">
+        <span class="fari-step">F1</span>
+        <span><span class="fari-author">@coordinator</span><strong>Retry in 250.</strong></span>
+        <span class="fari-kind">say</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" data-fari-turn="F2" data-peer="coordinator" data-reply="F1" aria-pressed="false" aria-controls="fari-args">
+        <span class="fari-step">F2</span>
+        <span><span class="fari-author">@worker</span><strong>ms or seconds?</strong></span>
+        <span class="fari-kind">which</span>
+      </button>
+    </li>
+    <li>
+      <button type="button" data-fari-turn="F3" data-peer="worker" data-reply="F2" aria-pressed="false" aria-controls="fari-args">
+        <span class="fari-step">F3</span>
+        <span><span class="fari-author">@coordinator</span><strong>250 ms.</strong></span>
+        <span class="fari-kind">clarify</span>
+      </button>
+    </li>
+  </ol>
+  <a class="fari-listen" href="https://fari.fyi/#dialogue/nectere/1">
+    <svg viewBox="0 0 20 20" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true">
+      <path d="M2 8v4M6 5v10M10 2v16M14 6v8M18 8v4"/>
+    </svg>
+    Hear this exchange in Fari ↗
+  </a>
+</div>
+<div class="fari-inspector">
+  <div class="fari-heading">
+    <strong class="mono">nex_fari</strong>
+    <button type="button" class="btn" id="fari-copy">Copy JSON</button>
+  </div>
+  <pre tabindex="0" aria-label="nex_fari arguments"><code id="fari-args">{
   "swarm_id": "S",
   "action": "send",
   "peer": "worker",
   "kind": "say",
   "text": "Retry in 250."
 }</code></pre>
-          <p id="fari-instructions" aria-live="polite">Send as @coordinator. Replace S with your swarm ID.</p>
-          <span id="fari-copy-status" role="status"></span>
-        </div>
-      </div>
-      <div class="fari-details">
-        <p><a href="https://comlink.fyi/">Comlink ↗</a> carries the signed turns. Nectere verifies each one before delivery.
-          The returned frame ID links a reply to the message it answers.</p>
-        <p><a href="https://nexum.fyi/">Nexum ↗</a> checks who holds the task lease and who can approve the work.
-          A clarification leaves those permissions unchanged.</p>
-      </div>
-      <div class="fari-links">
-        <a href="./player/index.html">Open Fari Player</a>
-        <a href="https://github.com/WillBeebe/nectere/blob/main/docs/fari.md#coordination-over-comlink">Fari in Nectere on GitHub ↗</a>
-        <a href="./docs/fari.md">Plain text guide</a>
-        <a href="https://github.com/WillBeebe/nectere/blob/main/docs/first-swarm.md">First swarm walkthrough ↗</a>
-        <a href="https://github.com/WillBeebe/fari">Fari source ↗</a>
-      </div>
-    </section>
+  <p id="fari-instructions" aria-live="polite">Send as @coordinator. Replace S with your swarm ID.</p>
+  <span id="fari-copy-status" role="status"></span>
+</div>
+</div>
+<div class="split notes">
+<p><a href="https://comlink.fyi/">Comlink</a> carries the signed turns, and Nectere checks each one before delivery. A reply names the message it answers.</p>
+<p><a href="https://nexum.fyi/">Nexum</a> keeps track of who holds the task and who can approve the work.</p>
+</div>
+<div class="acts"><a class="cta" href="./player/index.html">Open Fari Player</a><a class="cta" href="https://github.com/WillBeebe/nectere/blob/main/docs/fari.md#coordination-over-comlink">Fari in Nectere on GitHub</a><a class="cta" href="./docs/fari.md">Plain text guide</a></div>
+</section>
 
-    <!-- =================================================================== -->
-    <!-- 03 · HYBRID WORKSPACE ENGINE                                        -->
-    <!-- =================================================================== -->
-    <section id="workspace" class="section" aria-labelledby="ws-title">
-      <div class="section-head">
-        <div class="section-head-copy">
-          <div class="kicker">
-            <span>03 · MULTIPLE SWARMS · ONE CODEBASE</span>
-            <span class="kicker-sep">/</span>
-            <span class="kicker-sub">HYBRID WORKSPACE ENGINE + SINGLE-FLIGHT BUILD BROKER</span>
-          </div>
-          <h2 id="ws-title">Shared codebase by default. Surgical worktrees only when files actually collide.</h2>
-          <p class="lead">
-            Blanket worktree-per-agent setups clone cold build caches and hide sibling edits. Nectere runs parallel swarms
-            &amp; solo chats inside <strong>one live tree</strong> with enforced local task leases, exclusive <code>owned_paths</code> locks,
-            and a <strong>Single-Flight Build Broker</strong> (<code>nex_verify_run</code>) — and cleanly falls back to
-            <strong>scoped worktrees</strong> (or instant <code>fuse-overlayfs</code> CoW workspaces on remote Linux) strictly for
-            true same-file collisions or competing tournaments.
-          </p>
-        </div>
-        <div class="btn-group">
-          <button type="button" id="nc3-mode-shared" class="btn active">Hybrid Engine (Nectere)</button>
-          <button type="button" id="nc3-mode-wt" class="btn">Blanket Worktrees (Old Way)</button>
-        </div>
-      </div>
+<section class="sec" id="workspace">
+<div class="split">
+<h2>One shared checkout. Copies only when files collide.</h2>
+<p class="lede">Giving every agent its own copy means cold builds and changes nobody else can see. Nectere keeps everyone in one checkout and reserves the files each agent is editing. It makes a separate copy only when two of them really need the same file.</p>
+</div>
+<div class="btn-group switch">
+<button type="button" id="nc3-mode-shared" class="btn active">One shared checkout</button>
+<button type="button" id="nc3-mode-wt" class="btn">A copy for every agent</button>
+</div>
+<div id="nc3-controls" class="btn-group">
+<button type="button" data-nc3-step="1" class="btn active-ok">1. Reserve files</button>
+<button type="button" data-nc3-step="2" class="btn">2. Let go early</button>
+<button type="button" data-nc3-step="3" class="btn">3. Share one build</button>
+<button type="button" data-nc3-step="4" class="btn">4. Handle a collision</button>
+</div>
+<div id="nc3-stage" class="grid-12"></div>
+</section>
 
-      <div id="nc3-controls" class="btn-group">
-        <button type="button" data-nc3-step="1" class="btn mono active-ok">1. Shared Tree · Disjoint Leases</button>
-        <button type="button" data-nc3-step="2" class="btn mono">2. Instant Read-Downgrade</button>
-        <button type="button" data-nc3-step="3" class="btn mono">3. Single-Flight Build Broker</button>
-        <button type="button" data-nc3-step="4" class="btn mono">4. Collision → Surgical Worktree / OverlayFS</button>
-      </div>
+<section class="sec raise" id="mesh">
+<div class="split">
+<h2>Keep work local, or share it with a paired machine</h2>
+<p class="lede">Agents work on your machine by default. Pair another one over <a href="https://comlink.fyi/">Comlink</a> and Nectere can send it builds and tests when it has room. The other machine checks every signed command before it does anything.</p>
+</div>
+<div class="space-between">
+<div class="btn-group" role="group" aria-label="Where work may run">
+<button type="button" data-nc4-policy="auto_resource" class="btn active">Wherever there is room</button>
+<button type="button" data-nc4-policy="prefer_mesh" class="btn">Other machines first</button>
+<button type="button" data-nc4-policy="mesh_only" class="btn">Other machines only</button>
+<button type="button" data-nc4-policy="local_only" class="btn">This machine only</button>
+</div>
+<div class="btn-group">
+<button type="button" id="nc4-toggle" class="btn">Paired machines: <span id="nc4-toggle-lbl">on</span></button>
+<button type="button" id="nc4-heavy-btn" class="btn">Send a heavy test run</button>
+</div>
+</div>
+<div id="nc4-rack" class="grid-3"></div>
+<div id="nc4-bar" class="surface space-between"></div>
+</section>
 
-      <div id="nc3-stage" class="grid-12"></div>
-    </section>
+<section class="sec" id="coordination">
+<div class="split">
+<h2>Follow the discussion and check the evidence</h2>
+<p class="lede">Agents talk on one side of the board. The other side holds what they can prove: work reports, independent reviews and the final decision. Talk alone never settles a task.</p>
+</div>
+<div class="btn-group">
+<button type="button" data-nc1="clean" class="btn active-ok">A clean handoff</button>
+<button type="button" data-nc1="dissent" class="btn">A reviewer objects</button>
+<button type="button" data-nc1="spec" class="btn">The task itself is wrong</button>
+</div>
+<div class="grid-2">
+<div class="surface">
+<div class="surface-head"><span class="info-text">Discussion</span></div>
+<div id="nc1-discussion" class="stack-sm"></div>
+</div>
+<div class="surface">
+<div class="surface-head"><span class="ok-text seal"><img src="./logo-accord-hex.svg" width="26" height="26" alt=""> Evidence</span><span id="nc1-status" class="pill pill-ok">Settled</span></div>
+<div id="nc1-commitment" class="stack-sm"></div>
+</div>
+</div>
+</section>
 
-    <!-- =================================================================== -->
-    <!-- 04 · MODE A MESH-FIRST MULTI-MACHINE ROUTING                        -->
-    <!-- =================================================================== -->
-    <section id="mesh" class="section" aria-labelledby="mesh-title">
-      <div class="section-head">
-        <div class="section-head-copy">
-          <div class="kicker">
-            <span>04 · MULTI-MACHINE MESH</span>
-            <span class="kicker-sep">/</span>
-            <span class="kicker-sub">MODE A MESH-FIRST ROUTING · SCOREHOST · OVERLAYFS COW</span>
-          </div>
-          <h2 id="mesh-title">Keep work local or share it with a paired machine.</h2>
-          <p class="lead">
-            Agents coordinate locally by default. Enable the Comlink mesh to route builds and tests to available hosts.
-            When both hosts negotiate Fari, the receiver verifies each signed command before applying it.
-          </p>
-        </div>
-        <div class="btn-group">
-          <button type="button" id="nc4-toggle" class="btn mono">
-            Mesh: <span id="nc4-toggle-lbl" style="color:var(--ok-fg)">MODE A · AUTO_RESOURCE</span> — Flip
-          </button>
-          <a class="comlink-link" href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
-        </div>
-      </div>
+<section class="sec raise" id="more">
+<div class="split">
+<h2>More ways to work together</h2>
+<p class="lede">None of these are needed for a first swarm. They are there for the day two agents want the same line, or a promise has to outlast the model that made it.</p>
+</div>
+<ul class="parts">
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/scriptum.md"><b>Two agents, one line</b><span>With Scriptum, agents change different parts of the same line. Your files stay as they were until the finished edit is published.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/codex.md"><b>Notes that can’t be rewritten</b><span>Codex keeps one signed value from each agent in memory, so a handoff says what it said when it was written.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/obligations.md"><b>Promises that outlast a model</b><span>An agent that agreed to do a job still owes it after its model changes.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/first-swarm.md"><b>A reviewer you can’t skip</b><span>Guided review names who checks the work before it starts, and the coordinator can’t quietly drop them.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/shared-history.md"><b>Share the run, not the chat</b><span>A paired machine can see what ran and how it went. Instructions, reports and board posts stay home.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/README.md#brainstorm-swarm"><b>Research as a swarm</b><span>Small models gather evidence, larger ones settle what conflicts, and separate reviewers check the answer.</span></a></li>
+</ul>
+</section>
 
-      <div class="space-between">
-        <div class="btn-group" role="group" aria-label="Mode A Placement Policy">
-          <span class="mono muted" style="font-size:12px;margin-right:4px">Policy:</span>
-          <button type="button" data-nc4-policy="auto_resource" class="btn mono active">auto_resource</button>
-          <button type="button" data-nc4-policy="prefer_mesh" class="btn mono">prefer_mesh</button>
-          <button type="button" data-nc4-policy="mesh_only" class="btn mono">mesh_only</button>
-          <button type="button" data-nc4-policy="local_only" class="btn mono">local_only</button>
-        </div>
-        <button type="button" id="nc4-heavy-btn" class="btn mono">⚡ Simulate heavy_compute Race Test</button>
-      </div>
+<section class="sec" id="blueprints">
+<div class="split">
+<h2>Want the whole machine?</h2>
+<p class="lede">The engineering page has the drawings, the limits, the measurements and links to the source behind each one.</p>
+</div>
+<ul class="parts">
+<li><a href="./engineering.html#models"><b>Sixteen models</b><span>What each one decides, drawn to scale</span></a></li>
+<li><a href="./engineering.html#loop"><b>The thinking loop</b><span>Eight questions, eighteen actions, 38 reasons</span></a></li>
+<li><a href="./engineering.html#four-track"><b>Four-track calls</b><span>Receipts, limits and what the final yes can do</span></a></li>
+<li><a href="./engineering.html#dwg-01"><b>Planning</b><span>From a goal to a signed first plan</span></a></li>
+<li><a href="./engineering.html#dwg-02"><b>State and storage</b><span>Shards, archives and what is not compressed</span></a></li>
+<li><a href="./engineering.html#dwg-03"><b>Sharing one checkout</b><span>Path locks, copy-on-write and build sharing</span></a></li>
+<li><a href="./engineering.html#dwg-04"><b>Several machines</b><span>Scoring, tapering and restart rules</span></a></li>
+<li><a href="./engineering.html#mcp-tools"><b>All 35 tools</b><span>What each one does, in its own words</span></a></li>
+</ul>
+</section>
 
-      <div id="nc4-rack" class="grid-3"></div>
-      <div id="nc4-bar" class="surface space-between mono" style="font-size:12px;padding:13px 16px"></div>
-    </section>
-
-    <!-- =================================================================== -->
-    <!-- 05 · TWO-PLANE CONVERGENCE COCKPIT                                  -->
-    <!-- =================================================================== -->
-    <section id="coordination" class="section" aria-labelledby="coord-title">
-      <div class="section-head">
-        <div class="section-head-copy">
-          <div class="kicker">
-            <span>05 · MULTI-AGENT COORDINATION</span>
-            <span class="kicker-sep">/</span>
-            <span class="kicker-sub">THE TWO-PLANE CONVERGENCE COCKPIT</span>
-          </div>
-          <h2 id="coord-title">Follow the discussion and check the evidence.</h2>
-          <p class="lead">
-            Share updates with <code>@mentions</code> or use <a href="#fari">Fari</a> for a private exchange.
-            The board shows work reports, independent reviews, and the final decision alongside the discussion.
-          </p>
-        </div>
-        <div class="btn-group">
-          <button type="button" data-nc1="clean" class="btn active-ok">Clean Handoff</button>
-          <button type="button" data-nc1="dissent" class="btn">Blocking Dissent → Gen-2</button>
-          <button type="button" data-nc1="spec" class="btn">Spec Defect Escape</button>
-        </div>
-      </div>
-
-      <div class="grid-2">
-        <div class="surface">
-          <div class="surface-head">
-            <span style="color:var(--info-fg);font-weight:600">UPPER BUS · DISCUSSION PLANE (board.jsonl)</span>
-            <span class="muted">200ms wake router</span>
-          </div>
-          <div id="nc1-discussion" class="stack-sm"></div>
-        </div>
-
-        <div class="surface stack-md" style="justify-content:space-between">
-          <div>
-            <div class="surface-head">
-              <div style="display:flex;align-items:center;gap:9px">
-                <!-- VERBATIM assets/logo-accord-hex.svg (Cryptographic Accord Hexagon Seal) -->
-                <img src="./logo-accord-hex.svg" width="26" height="26" alt="Accord Quorum Seal" style="display:block;border-radius:6px;flex-shrink:0" />
-                <span style="color:var(--ok-fg);font-weight:600">LOWER BUS · COMMITMENT PLANE</span>
-              </div>
-              <span id="nc1-status" class="pill pill-ok">SETTLED &lt;5ms</span>
-            </div>
-            <div id="nc1-commitment" class="stack-sm mono" style="font-size:12px"></div>
-          </div>
-          <div class="space-between mono" style="padding-top:10px;border-top:1px solid var(--line);font-size:12px;color:var(--ink-muted)">
-            <span>workers ∩ witnesses = ∅ · cross_family · Phase 0C WaitingExplicit</span>
-            <span style="color:var(--ok-fg)">Verified by Nexum</span>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- =================================================================== -->
-    <!-- ARCHITECTURE & ENGINEERING BLUEPRINTS                               -->
-    <!-- =================================================================== -->
-    <section id="blueprints" class="section" aria-labelledby="blueprints-title">
-      <div class="section-head">
-        <div class="section-head-copy">
-          <div class="kicker">
-            <span>ARCHITECTURE · 4 INTERACTIVE PLATES</span>
-            <span class="kicker-sep">/</span>
-            <span class="kicker-sub">ENGINEERING SPECIFICATION &amp; BENCHMARKS</span>
-          </div>
-          <h2 id="blueprints-title">Inspect how scheduling, proofs, and recovery compose.</h2>
-          <p class="lead">
-            Four pan-and-zoom architectural drawings document Nectere’s Cogitamus table lookup, Two-Plane Fari bridge,
-            witness and Fides policy verification, and cross-host recovery rings.
-          </p>
-        </div>
-        <div class="hero-actions">
-          <a class="cta-primary" href="./engineering.html">Open engineering blueprints →</a>
-        </div>
-      </div>
-
-      <div class="bp-bridge-grid">
-        <a class="bp-bridge-card bp-card-fr" href="./engineering.html#dwg-01">
-          <span class="bp-bridge-dwg">CAT-NEC-001 · PLANNING</span>
-          <h3 class="bp-bridge-title">Cogitamus &amp; DAG Surgery</h3>
-          <p class="bp-bridge-desc">16 quantized binary .f32 models (361 KB) propose, route, and taper work before live mutation via nex_task_mutate.</p>
-          <span class="bp-bridge-cta">Open Plate 01 →</span>
-        </a>
-        <a class="bp-bridge-card bp-card-nc" href="./engineering.html#dwg-02">
-          <span class="bp-bridge-dwg">CAT-NEC-002 · TWO-PLANE</span>
-          <h3 class="bp-bridge-title">Board &amp; Fari Streams</h3>
-          <p class="bp-bridge-desc">Append-only Two-Plane coordination events paired with encrypted pairwise fari/stream/v1 dialogues.</p>
-          <span class="bp-bridge-cta">Open Plate 02 →</span>
-        </a>
-        <a class="bp-bridge-card bp-card-nx" href="./engineering.html#dwg-03">
-          <span class="bp-bridge-dwg">CAT-NEC-003 · VERIFICATION</span>
-          <h3 class="bp-bridge-title">Witnesses, Fides &amp; Accords</h3>
-          <p class="bp-bridge-desc">SHA-256 ArtifactStore proofs, Fides policy gates, Scriptum path leases, and Paillier ballots.</p>
-          <span class="bp-bridge-cta">Open Plate 03 →</span>
-        </a>
-        <a class="bp-bridge-card bp-card-cl" href="./engineering.html#dwg-04">
-          <span class="bp-bridge-dwg">CAT-NEC-004 · RECOVERY</span>
-          <h3 class="bp-bridge-title">Comlink Mesh &amp; Crash Rings</h3>
-          <p class="bp-bridge-desc">Mode A host federation, Scriptum WAL recovery rings, and cross-host capability checks.</p>
-          <span class="bp-bridge-cta">Open Plate 04 →</span>
-        </a>
-      </div>
-    </section>
-
-    <!-- =================================================================== -->
-    <!-- 06 · INSTALL NECTERE · INLINE CHAT CARD                         -->
-    <!-- =================================================================== -->
-    <section id="install" class="section" aria-labelledby="install-title">
-      <div class="section-head">
-        <div class="section-head-copy">
-          <div class="kicker">
-            <span>06 · INSTALL NECTERE</span>
-            <span class="kicker-sep">/</span>
-            <span class="kicker-sub">INLINE MCP APP CARD · ui://nectere/swarm-card.html</span>
-          </div>
-          <h2 id="install-title">Start your first swarm.</h2>
-          <p class="lead">
-            Type <code>/nectere</code> in Antigravity to follow the plan in chat.
-            The <a href="https://github.com/WillBeebe/nectere#quick-start">installation guide</a>
-            also covers Claude Code and Desktop, Cursor, OpenAI Codex, and OpenCode.
-          </p>
-        </div>
-        <div class="btn-group" role="group" aria-label="Inline card playback">
-          <button type="button" id="nc5-play-btn" class="btn mono" aria-pressed="true" title="Toggle auto-loop">⏸ Playing</button>
-          <div class="segmented" role="group" aria-label="Swarm lifecycle step">
-            <button type="button" data-nc5-stage="0" class="seg-btn active">1 · Prompt</button>
-            <button type="button" data-nc5-stage="1" class="seg-btn">2 · Parallel</button>
-            <button type="button" data-nc5-stage="2" class="seg-btn">3 · Witness</button>
-            <button type="button" data-nc5-stage="3" class="seg-btn">4 · Settled</button>
-          </div>
-        </div>
-      </div>
-
-      <div class="grid-12">
-        <!-- Authentic Antigravity Chat Window + Live Looping Inline Swarm Card -->
-        <div class="ag-chat col-8">
-          <div class="ag-chat-bar">
-            <div class="ag-chat-dots" aria-hidden="true"><span></span><span></span><span></span></div>
-            <span class="ag-chat-title mono">Antigravity · Chat</span>
-            <span id="nc5-stage-pill" class="pill pill-info tnum">Stage 1/4 · Dispatching</span>
-          </div>
-          <div class="ag-loop-rail" aria-hidden="true"><span id="nc5-loop-fill" class="ag-loop-fill"></span></div>
-
-          <div class="ag-chat-body">
-            <!-- Simple User Prompt -->
-            <div class="ag-msg-user">
-              <div class="ag-avatar-user" aria-hidden="true">Y</div>
-              <div class="ag-prompt-bubble">
-                <span class="ag-slash">/nectere</span>
-                Refactor the auth middleware, add rate-limit tests, and run a security review across the API.
-              </div>
-            </div>
-
-            <!-- Antigravity Agent Reply + Real Inline SEP-1865 Card -->
-            <div class="ag-msg-agent">
-              <div class="ag-agent-head">
-                <img src="./logo.svg" width="20" height="20" alt="" aria-hidden="true" style="display:block;border-radius:5px;flex-shrink:0" />
-                <span class="ag-agent-name">Antigravity</span>
-                <span id="nc5-tool-chip" class="ag-tool-chip mono">nex_swarm_init · 4 tasks · shared tree</span>
-              </div>
-
-              <!-- Verbatim Inline Card (ui://nectere/swarm-card.html) -->
-              <div class="nc-card">
-                <div class="nc-header">
-                  <div class="space-between" style="gap:8px;flex-wrap:wrap">
-                    <span class="nc-card-title">
-                      <span id="nc5-card-dot" class="status-dot info"></span>
-                      <strong>auth-hardening</strong>
-                      <span class="mono muted" style="font-size:11.5px;font-weight:400">ui://nectere/swarm-card.html</span>
-                    </span>
-                    <span id="nc5-card-badge" class="pill pill-info tnum">DISPATCHING · 0/4</span>
-                  </div>
-                  <div id="nc5-card-metrics" class="h-metrics mono tnum"></div>
-                  <div id="nc5-step-bar" class="board-step-bar" data-progress-style="breakout" aria-hidden="true"></div>
-                </div>
-
-                <div class="sc-canvas-wrap">
-                  <svg id="nc5-inline-svg" class="sc-inline-svg" viewBox="0 0 640 246" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated inline Nectere swarm card graph"></svg>
-                </div>
-
-                <div id="nc5-card-footer" class="nc-footer mono"></div>
-              </div>
-
-              <p id="nc5-agent-reply" class="ag-agent-reply"></p>
-            </div>
-          </div>
-        </div>
-
-        <!-- Clean Drop-In Install Panel -->
-        <div class="surface col-4 stack-md" style="justify-content:space-between">
-          <div class="stack-md">
-            <div class="space-between mono" style="font-size:12px;color:var(--ink-muted)">
-              <span>ANTIGRAVITY · LINUX AMD64 EXAMPLE</span>
-            </div>
-
-            <ol class="install-steps">
-              <li>
-                <strong>Download the archive and checksums</strong>
-                <span>Get <code>nectere-linux-amd64.tar.gz</code> and <code>SHA256SUMS</code> from the same <a href="https://github.com/WillBeebe/nectere/releases">release</a>.</span>
-              </li>
-              <li>
-                <strong>Verify and extract</strong>
-                <div class="install-box">
-                  <code id="install-cmd">archive=nectere-linux-amd64.tar.gz
+<section class="sec sun" id="install">
+<div class="split">
+<h2>Start your first swarm</h2>
+<p class="lede">Type <code>/nectere</code> in Antigravity and follow the plan in chat. The <a href="https://github.com/WillBeebe/nectere#quick-start">installation guide</a> also covers Claude Code and Desktop, Cursor, OpenAI Codex and OpenCode.</p>
+</div>
+<div class="split setup">
+<div>
+<ol class="install-steps">
+      <li><span class="step" aria-hidden="true">1</span>
+        <strong>Download the archive and checksums</strong>
+        <p>Get <code>nectere-linux-amd64.tar.gz</code> and <code>SHA256SUMS</code> from the same <a href="https://github.com/WillBeebe/nectere/releases">release</a>.</p>
+      </li>
+      <li><span class="step" aria-hidden="true">2</span>
+        <strong>Verify and extract</strong>
+        <div class="install-box">
+          <code id="install-cmd">archive=nectere-linux-amd64.tar.gz
 awk -v f="$archive" '$2 == f' SHA256SUMS | sha256sum -c - &amp;&amp;
 mkdir -p ~/.gemini/config/plugins &amp;&amp;
 tar -xzf "$archive" -C ~/.gemini/config/plugins</code>
-                  <button type="button" id="copy-install-btn" class="btn mono">Copy</button>
-                </div>
-                <div id="copy-install-status" class="mono muted" role="status">Run in the download directory.</div>
-              </li>
-              <li>
-                <strong>Enable Nectere</strong>
-                <span>Open Customizations → Installed → Plugins. Enable Nectere, then type <code>/nectere</code> in chat.</span>
-              </li>
-            </ol>
-          </div>
-          <div class="stack-sm">
-            <a class="cta-secondary" href="https://github.com/WillBeebe/nectere#quick-start">All installation options ↗</a>
-            <a class="cta-secondary" href="https://github.com/WillBeebe/nectere/releases">GitHub releases ↗</a>
-          </div>
+          <button type="button" id="copy-install-btn" class="btn mono">Copy</button>
         </div>
-      </div>
-    </section>
-    </div>
-  </main>
+        <div id="copy-install-status" class="small" role="status">Run in the download directory.</div>
+      </li>
+      <li><span class="step" aria-hidden="true">3</span>
+        <strong>Enable Nectere</strong>
+        <p>Open Customizations → Installed → Plugins. Enable Nectere, then type <code>/nectere</code> in chat.</p>
+      </li>
+    </ol>
+<div class="acts"><a class="cta solid" href="https://github.com/WillBeebe/nectere/releases">GitHub releases</a><a class="cta" href="https://github.com/WillBeebe/nectere/blob/main/docs/first-swarm.md">First swarm walkthrough</a></div>
+</div>
+<div class="demo-ground">
+<div class="btn-group" role="group" aria-label="Inline card playback">
+  <button type="button" id="nc5-play-btn" class="btn mono" aria-pressed="true" >Pause</button>
+  <div class="segmented" role="group" aria-label="Swarm lifecycle step">
+    <button type="button" data-nc5-stage="0" class="seg-btn active">Prompt</button>
+    <button type="button" data-nc5-stage="1" class="seg-btn">Build</button>
+    <button type="button" data-nc5-stage="2" class="seg-btn">Review</button>
+    <button type="button" data-nc5-stage="3" class="seg-btn">Done</button>
+  </div>
+</div>
+<div class="ag-chat col-8">
+  <div class="ag-chat-bar">
+    <div class="ag-chat-dots" aria-hidden="true"><span></span><span></span><span></span></div>
+    <span class="ag-chat-title mono">Antigravity · Chat</span>
+    <span id="nc5-stage-pill" class="pill pill-info tnum">Stage 1/4 · Dispatching</span>
+  </div>
+  <div class="ag-loop-rail" aria-hidden="true"><span id="nc5-loop-fill" class="ag-loop-fill"></span></div>
 
-  <footer class="footer">
-    <div class="container footer-inner">
-      <div class="footer-row">
-        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">
-          <img src="./logo.svg" width="22" height="22" alt="" aria-hidden="true" style="display:block;border-radius:5px" />
-          <span>
-            <strong style="color:var(--ink-fg)">Nectere</strong> · Layer 04 · <em>The live loom</em> · Signed swarm coordination with <a href="#fari">Fari</a>
-          </span>
-          <span class="cid-footer-device" data-cid-device="nectere" aria-hidden="true"></span>
-        </div>
-        <div class="footer-links">
-          <a href="https://catena.fyi/" target="_blank" rel="noopener noreferrer">Catena ↗</a>
-          <span style="color:var(--nc);font-weight:600">Nectere</span>
-          <a href="https://cogitamus.fyi/" target="_blank" rel="noopener noreferrer">Cogitamus ↗</a>
-          <a href="https://fari.fyi/" target="_blank" rel="noopener noreferrer">Fari ↗</a>
-          <a href="https://comlink.fyi/" target="_blank" rel="noopener noreferrer">Comlink ↗</a>
-          <a href="https://nexum.fyi/" target="_blank" rel="noopener noreferrer">Nexum ↗</a>
-          <a href="https://fari.fyi/memoria/" target="_blank" rel="noopener noreferrer">Memoria ↗</a>
-          <a href="https://eventum.fyi/" target="_blank" rel="noopener noreferrer">Eventum ↗</a>
-          <a href="./engineering.html">Engineering</a>
-          <a href="https://cogitamus.fyi/engineering.html" target="_blank" rel="noopener noreferrer">Cogitamus Blueprints ↗</a>
-          <a href="https://fari.fyi/memoria/engineering.html" target="_blank" rel="noopener noreferrer">Memoria Blueprints ↗</a>
-          <a href="https://eventum.fyi/engineering.html" target="_blank" rel="noopener noreferrer">Eventum Blueprints ↗</a>
-          <a href="https://catena.fyi/extensions/" target="_blank" rel="noopener noreferrer">Extensions ↗</a>
-          <a href="https://fides.fyi/" target="_blank" rel="noopener noreferrer">Fides ↗</a>
-          <a href="./player/index.html">Sound Player</a>
-          <a href="./agents.md">agents.md</a>
-          <a href="https://github.com/WillBeebe/nectere" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-          <a href="https://github.com/WillBeebe/nectere/releases" target="_blank" rel="noopener noreferrer">Releases ↗</a>
-          <a href="#main">Top ↑</a>
-        </div>
+  <div class="ag-chat-body">
+    <div class="ag-msg-user">
+      <div class="ag-avatar-user" aria-hidden="true">Y</div>
+      <div class="ag-prompt-bubble">
+        <span class="ag-slash">/nectere</span>
+        Refactor the auth middleware, add rate-limit tests, and run a security review across the API.
       </div>
-      <p class="footer-disclaimer">
-        Open-source Go multi-agent task coordinator · Measurements reflect checked-in benchmark suites and test fixtures (see <a href="./engineering.html#benchmarks">Engineering specifications</a> for scope).
-      </p>
     </div>
-  </footer>
 
-  <script src="./nectere.js" defer></script>
-  <script src="./identity.js" defer></script>
+    <div class="ag-msg-agent">
+      <div class="ag-agent-head">
+        <img src="./logo.svg" width="20" height="20" alt="" aria-hidden="true">
+        <span class="ag-agent-name">Antigravity</span>
+        <span id="nc5-tool-chip" class="ag-tool-chip mono">nex_swarm_init · 4 tasks · shared tree</span>
+      </div>
+
+      <div class="nc-card">
+        <div class="nc-header">
+          <div class="space-between">
+            <span class="nc-card-title">
+              <span id="nc5-card-dot" class="status-dot info"></span>
+              <strong>auth-hardening</strong>
+              <span class="mono muted">ui://nectere/swarm-card.html</span>
+            </span>
+            <span id="nc5-card-badge" class="pill pill-info tnum">DISPATCHING · 0/4</span>
+          </div>
+          <div id="nc5-card-metrics" class="h-metrics mono tnum"></div>
+          <div id="nc5-step-bar" class="board-step-bar" data-progress-style="breakout" aria-hidden="true"></div>
+        </div>
+
+        <div class="sc-canvas-wrap">
+          <svg id="nc5-inline-svg" class="sc-inline-svg" viewBox="0 0 640 246" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Animated inline Nectere swarm card graph"></svg>
+        </div>
+
+        <div id="nc5-card-footer" class="nc-footer mono"></div>
+      </div>
+
+      <p id="nc5-agent-reply" class="ag-agent-reply"></p>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+</section>
+</main>
+<footer class="foot">
+  <div class="w">
+    <p class="foot-me">Nectere</p>
+    <ul><li><a href="./engineering.html">Engineering</a></li><li><a href="https://github.com/WillBeebe/nectere#readme">README</a></li><li><a href="https://github.com/WillBeebe/nectere/releases">Releases</a></li><li><a href="https://fides.fyi/">Fides</a></li><li><a href="https://catena.fyi/extensions/">Signed extensions</a></li><li><a href="./player/index.html">Fari Player</a></li><li><a href="./agents.md">For agents</a></li></ul>
+    <p class="foot-note">Go, Apache-2.0. The demos on this page are examples, not live runs. The cryptography has not had an independent third-party audit.</p>
+  </div>
+</footer>
+<script src="./ecosystem.js" defer></script>
+<script src="./identity.js" defer></script>
+<script src="./nectere.js" defer></script>
 </body>
 </html>

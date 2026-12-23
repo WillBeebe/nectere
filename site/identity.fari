@@ -1,0 +1,386 @@
+fari 4
+export stylesheet nectere_site_identity
+  rule ".hero"
+    position = "relative"
+  end
+  rule ".hero h1"
+    font_size = "clamp(54px, 7.78vw, 162px)"
+  end
+  rule ".hero .tx"
+    position = "absolute"
+    left = "var(--pad)"
+    top = "3.4vw"
+    width = "62.5vw"
+  end
+  rule ".hero .intro"
+    position = "absolute"
+    right = "var(--pad)"
+    top = "2.7vw"
+    width = "33vw"
+    font_size = "1.12rem"
+    line_height = "1.5"
+  end
+  rule ".route"
+    position = "relative"
+    margin_top = "clamp(40px, 4.2vw, 90px)"
+  end
+  rule ".route svg"
+    display = "block"
+    width = "100%"
+    height = "150px"
+    overflow = "visible"
+  end
+  rule ".route span"
+    position = "absolute"
+    left = "0"
+    font_weight = "600"
+  end
+  rule ".route .warm"
+    top = "0"
+  end
+  rule ".route .small-model"
+    top = "80px"
+  end
+  rule ".route .even"
+    left = "auto"
+    right = "0"
+    top = "0"
+    font_weight = "500"
+  end
+  rule ".dial"
+    display = "grid"
+    grid_template_columns = "minmax(0, 1fr) minmax(0, 1fr)"
+    gap = "16px var(--gap)"
+    align_items = "center"
+    margin_top = "20px"
+  end
+  rule ".dial label"
+    font_weight = "600"
+  end
+  rule ".dial input"
+    display = "block"
+    width = "100%"
+    height = "44px"
+    margin = "0"
+    accent_color = "var(--on-band)"
+  end
+  rule ".dial output"
+    font_size = "1.18rem"
+    line_height = "1.5"
+    min_height = "3em"
+  end
+  rule ".pick"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "10px"
+    margin_top = "38px"
+  end
+  rule ".pick label"
+    position = "relative"
+    display = "inline-flex"
+    align_items = "center"
+    min_height = "50px"
+    padding = "0 20px"
+    border = "2px solid var(--acc)"
+    border_radius = "var(--r)"
+    font_weight = "600"
+    cursor = "pointer"
+  end
+  rule ".pick input"
+    position = "absolute"
+    opacity = "0"
+    width = "100%"
+    height = "100%"
+    left = "0"
+    top = "0"
+    margin = "0"
+    cursor = "pointer"
+  end
+  rule ".pick label:hover"
+    background = "var(--hair)"
+  end
+  rule ".pick label:has(input:checked)"
+    background = "var(--acc)"
+    color = "var(--bg)"
+  end
+  rule ".pick label:has(input:focus-visible)"
+    outline = "3px solid var(--ink)"
+    outline_offset = "3px"
+  end
+  rule ".seats"
+    margin = "clamp(26px, 3vw, 60px) 0 0"
+    height = "clamp(130px, 17vw, 380px)"
+  end
+  rule ".seats path"
+    stroke = "var(--hair)"
+    stroke_width = "3"
+    transition = "stroke-width .35s ease, stroke .35s ease"
+  end
+  rule ".seats .on"
+    stroke_width = "11"
+  end
+  rule ".seats .t0"
+    stroke = "#00e08f"
+  end
+  rule ".seats .t1"
+    stroke = "#5b9bff"
+  end
+  rule ".seats .t2"
+    stroke = "#ffb51f"
+  end
+  rule ".seats .t3"
+    stroke = "#ff6f52"
+  end
+  rule ".seats .t4"
+    stroke = "#7ff5d0"
+  end
+  rule ".seats .t5"
+    stroke = "#ff9ed2"
+  end
+  rule ".seats .t6"
+    stroke = "#c9f24a"
+  end
+  rule ".seats .t7"
+    stroke = "#9ec5ff"
+  end
+  rule ".verdict"
+    display = "grid"
+    grid_template_columns = "auto minmax(0, 1fr)"
+    gap = "10px clamp(28px, 4vw, 80px)"
+    align_items = "center"
+    padding_top = "clamp(20px, 2.4vw, 50px)"
+  end
+  rule ".verdict b"
+    font_family = "var(--display)"
+    font_style = "var(--ds)"
+    font_weight = "var(--dw)"
+    font_size = "clamp(84px, 10.5vw, 220px)"
+    line_height = ".9"
+    letter_spacing = "-.03em"
+    color = "var(--acc)"
+    min_width = "1.25em"
+    font_variant_numeric = "tabular-nums"
+  end
+  rule ".verdict p"
+    font_size = "1.3rem"
+    line_height = "1.45"
+    max_width = "36em"
+  end
+  rule ".asks"
+    display = "grid"
+    grid_template_columns = "repeat(4, minmax(0, 1fr))"
+    gap = "30px clamp(24px, 3vw, 60px)"
+    margin_top = "clamp(36px, 4vw, 80px)"
+  end
+  rule ".asks dt"
+    font_weight = "500"
+    line_height = "1.4"
+  end
+  rule ".asks dd"
+    margin_bottom = "6px"
+    font_family = "var(--display)"
+    font_style = "var(--ds)"
+    font_weight = "600"
+    font_size = "1.5rem"
+    line_height = "1.1"
+    color = "var(--mut)"
+  end
+  rule ".asks div"
+    display = "flex"
+    flex_direction = "column-reverse"
+    justify_content = "flex-end"
+  end
+  rule ".asks .act dd"
+    color = "var(--acc)"
+  end
+  rule ".asks .blocked dd"
+    color = "#ff6f52"
+  end
+  rule ".rules"
+    margin_top = "clamp(50px, 5vw, 110px)"
+  end
+  rule ".sky"
+    background = "#5b9bff"
+    color = "#001f1b"
+    token acc = "#001f1b"
+    token mut = "#001f1b"
+    token cta_c = "#001f1b"
+    token cta_bg = "#001f1b"
+    token cta_ink = "#ebfff6"
+    token ink = "#001f1b"
+    token bg = "#5b9bff"
+  end
+  rule ".sun"
+    background = "#ffb51f"
+    color = "#002e28"
+    token acc = "#002e28"
+    token mut = "#002e28"
+    token cta_c = "#002e28"
+    token cta_bg = "#002e28"
+    token cta_ink = "#ebfff6"
+  end
+  rule ".tracks"
+    margin = "clamp(34px, 3.6vw, 80px) 0 clamp(26px, 2.8vw, 60px)"
+  end
+  rule ".parts"
+    display = "grid"
+    grid_template_columns = "repeat(auto-fit, minmax(min(100%, 250px), 1fr))"
+    gap = "0 clamp(28px, 4vw, 80px)"
+    margin_top = "34px"
+  end
+  rule ".parts a"
+    display = "block"
+    padding = "18px 0 20px"
+    border_top = "4px solid var(--acc)"
+    text_decoration = "none"
+  end
+  rule ".parts li:nth-child(4n+2) a"
+    border_color = "#5b9bff"
+  end
+  rule ".parts li:nth-child(4n+3) a"
+    border_color = "#ffb51f"
+  end
+  rule ".parts li:nth-child(4n) a"
+    border_color = "#ff6f52"
+  end
+  rule ".parts b"
+    display = "block"
+    font_size = "1.12rem"
+  end
+  rule ".parts a:hover b"
+    text_decoration = "underline 2px"
+    text_underline_offset = "4px"
+  end
+  rule ".parts span"
+    display = "block"
+    margin_top = "3px"
+    color = "var(--mut)"
+  end
+  rule "#more .parts"
+    grid_template_columns = "repeat(3, minmax(0, 1fr))"
+    gap = "20px clamp(28px, 4vw, 80px)"
+  end
+  rule ".ix ol"
+    grid_template_columns = "repeat(4, minmax(0, 1fr))"
+    gap = "36px"
+  end
+  rule ".ix h3"
+    font_weight = "600"
+    font_style = "normal"
+  end
+  rule ".ix li"
+    border_top = "4px solid var(--acc)"
+    padding_top = "14px"
+  end
+  rule ".ix li:nth-child(4n+2)"
+    border_color = "#5b9bff"
+  end
+  rule ".ix li:nth-child(4n+3)"
+    border_color = "#ffb51f"
+  end
+  rule ".ix li:nth-child(4n)"
+    border_color = "#ff6f52"
+  end
+  rule ".ix li i"
+    font_family = "var(--display)"
+    color = "var(--mut)"
+    margin_right = "10px"
+  end
+  rule ".pop i"
+    font_family = "var(--display)"
+  end
+  rule ".codes"
+    display = "grid"
+    grid_template_columns = "repeat(auto-fill, minmax(210px, 1fr))"
+    gap = "0 28px"
+    margin_top = "22px"
+    font_family = "var(--mono)"
+    font_size = ".84rem"
+    line_height = "1.9"
+  end
+  rule ".tools"
+    display = "grid"
+    grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    gap = "22px var(--gap)"
+    margin_top = "26px"
+  end
+  rule ".tools code"
+    font_weight = "600"
+    font_size = ".96rem"
+    color = "var(--acc)"
+  end
+  rule ".tools p"
+    margin_top = "3px"
+    font_size = ".88rem"
+    line_height = "1.5"
+    color = "var(--mut)"
+  end
+  rule ".tools a"
+    text_decoration = "none"
+  end
+  rule ".tools a:hover"
+    text_decoration = "underline 2px"
+  end
+  media "(max-width: 1080px)"
+    rule "#more .parts"
+      grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    end
+    rule ".ix ol"
+      grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    end
+    rule ".asks"
+      grid_template_columns = "repeat(2, minmax(0, 1fr))"
+    end
+  end
+  media "(max-width: 900px)"
+    rule ".hero .tx, .hero .intro"
+      position = "static"
+      width = "auto"
+      padding = "16px var(--pad) 0"
+    end
+    rule ".hero .art"
+      height = "400px"
+      margin_top = "-10px"
+    end
+    rule ".dial"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+  end
+  media "(max-width: 760px)"
+    rule "#more .parts"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".ix ol, .tools"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".verdict"
+      grid_template_columns = "minmax(0, 1fr)"
+    end
+    rule ".verdict p"
+      font_size = "1.15rem"
+      min_height = "5.8em"
+    end
+    rule ".asks"
+      gap = "22px 20px"
+    end
+    rule ".asks dt"
+      font_size = ".92rem"
+    end
+    rule ".pick label"
+      min_height = "48px"
+      padding = "0 15px"
+      font_size = ".94rem"
+    end
+    rule ".codes"
+      grid_template_columns = "repeat(2, minmax(0, 1fr))"
+      font_size = ".74rem"
+      gap = "0 12px"
+    end
+    rule ".codes li"
+      overflow_wrap = "anywhere"
+    end
+    rule ".route span"
+      font_size = ".94rem"
+    end
+  end
+end
