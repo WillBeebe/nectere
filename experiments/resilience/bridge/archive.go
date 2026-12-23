@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"slices"
 	"sync"
 
@@ -123,6 +124,13 @@ func (a *Archive) Verify(expectedSigner nex.Public, pin ModelPin) error {
 	if !memread.ValidScope(a.Scope) || len(a.Rooms) == 0 {
 		return fmt.Errorf("%w: invalid scope or empty rooms", ErrArchiveInvalid)
 	}
+	allowedRooms := slices.Clone(a.Rooms)
+	slices.Sort(allowedRooms)
+	for i, rm := range allowedRooms {
+		if rm == "" || (i > 0 && allowedRooms[i-1] == rm) {
+			return fmt.Errorf("%w: invalid or duplicate archive room %q", ErrArchiveInvalid, rm)
+		}
+	}
 	if len(a.Signer.Signing) == 0 || len(a.Signature) == 0 {
 		return fmt.Errorf("%w: missing signer or signature", ErrArchiveInvalid)
 	}
@@ -137,6 +145,16 @@ func (a *Archive) Verify(expectedSigner nex.Public, pin ModelPin) error {
 	for i, e := range a.Entries {
 		if e.Scope != a.Scope {
 			return fmt.Errorf("%w: entry[%d] scope %q != %q", ErrArchiveInvalid, i, e.Scope, a.Scope)
+		}
+		if e.Query.Flat || len(e.Query.Rooms) == 0 {
+			return fmt.Errorf("%w: entry[%d] invalid query rooms", ErrArchiveInvalid, i)
+		}
+		qRooms := slices.Clone(e.Query.Rooms)
+		slices.Sort(qRooms)
+		for j, rm := range qRooms {
+			if _, ok := slices.BinarySearch(allowedRooms, rm); !ok || (j > 0 && qRooms[j-1] == rm) {
+				return fmt.Errorf("%w: entry[%d] room %q outside archive rooms", ErrArchiveInvalid, i, rm)
+			}
 		}
 		wantReq := CanonicalRequestDigest(e.Scope, e.Agent, e.Query)
 		if e.RequestDigest != wantReq {
@@ -179,6 +197,10 @@ func UnmarshalArchive(data []byte) (*Archive, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&a); err != nil {
 		return nil, fmt.Errorf("%w: decode archive: %v", ErrArchiveInvalid, err)
+	}
+	var trailing any
+	if err := dec.Decode(&trailing); err != io.EOF {
+		return nil, fmt.Errorf("%w: unauthenticated trailing data after archive JSON", ErrArchiveInvalid)
 	}
 	return &a, nil
 }
@@ -242,6 +264,9 @@ func (b *replayBackend) Recall(ctx context.Context, scope, agent string, q memre
 		return RecallResponse{}, fmt.Errorf("%w: request %s", ErrArchiveMiss, reqDig)
 	}
 	resp := entry.Response.Clone()
+	if resp.ErrorCode != "" {
+		return RecallResponse{}, fmt.Errorf("%w: archived peer rejection (%s)", ErrDenied, resp.ErrorCode)
+	}
 	if b.replay != nil && resp.ModelReply != nil {
 		inv := BuildModelInvocation(scope, q, resp.Result.Hits, resp.ModelReply.ModelID)
 		replayed, err := b.replay.Invoke(ctx, inv)
@@ -251,7 +276,14 @@ func (b *replayBackend) Recall(ctx context.Context, scope, agent string, q memre
 		if err := b.pin.VerifyReply(&replayed); err != nil {
 			return RecallResponse{}, err
 		}
-		if replayed.ReceiptDigest != resp.ModelReply.ReceiptDigest {
+		if err := modeldir.VerifyReplyDigests(inv, replayed); err != nil {
+			return RecallResponse{}, fmt.Errorf("%w: replay adapter digest invalid: %v", ErrArchiveInvalid, err)
+		}
+		if replayed.ReceiptDigest != resp.ModelReply.ReceiptDigest ||
+			replayed.InputDigest != resp.ModelReply.InputDigest ||
+			replayed.OutputDigest != resp.ModelReply.OutputDigest ||
+			replayed.ModelID != resp.ModelReply.ModelID ||
+			replayed.CardDigest != resp.ModelReply.CardDigest {
 			return RecallResponse{}, fmt.Errorf("%w: replay adapter receipt mismatch", ErrArchiveInvalid)
 		}
 		resp.ModelReply = &replayed

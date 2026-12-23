@@ -498,3 +498,232 @@ func TestSecurityStrictModelPinInPeerLiveBackendAndArchiveVerify(t *testing.T) {
 		t.Fatalf("Archive.Verify tampered ModelID: want ErrModelPinMismatch, got %v", err)
 	}
 }
+
+func TestSecurityLiveBackendRejectsWrongAndOmittedPins(t *testing.T) {
+	now := testBaseTime()
+	clock := func() time.Time { return now }
+	pin := ModelPin{ModelID: testModelID, CardDigest: testCardDigest}
+	grants := []MemoriaGrant{{Agent: "agent-alpha", Rooms: []string{"alpha"}}}
+	q := memread.Query{Question: "quorum", Rooms: []string{"alpha"}, Limit: 1}
+
+	cases := []struct {
+		name       string
+		replyModel string
+		replyCard  string
+	}{
+		{"wrong_model_id", "wrong-model-id", testCardDigest},
+		{"omitted_model_id", "", testCardDigest},
+		{"wrong_card_digest", testModelID, strings.Repeat("b", 64)},
+		{"omitted_card_digest", testModelID, ""},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			b := testBinding(now, "sess-live-pin-"+tc.name, 1)
+			epA, epB, err := fari.NewVirtualPair("call-live-pin-" + tc.name)
+			if err != nil {
+				t.Fatalf("NewVirtualPair: %v", err)
+			}
+			defer epA.Close()
+			defer epB.Close()
+
+			sessHost, err := fari.NewSession(epA, fari.RoleInitiator, fari.Config{Binding: b, Clock: clock})
+			if err != nil {
+				t.Fatalf("NewSession host: %v", err)
+			}
+			sessPeer, err := fari.NewSession(epB, fari.RoleResponder, fari.Config{Binding: mirrorBinding(b), Clock: clock})
+			if err != nil {
+				t.Fatalf("NewSession peer: %v", err)
+			}
+
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+
+			bindCh := make(chan error, 1)
+			go func() { bindCh <- sessPeer.AcceptBind(ctx) }()
+			if err := sessHost.Bind(ctx); err != nil {
+				t.Fatalf("Bind: %v", err)
+			}
+			if err := <-bindCh; err != nil {
+				t.Fatalf("AcceptBind: %v", err)
+			}
+
+			// Peer has NO ModelPin so it forwards the rogue/unpinned model reply to liveBackend.
+			rogueModel := stubInvoker(func(_ context.Context, inv modeldir.Invocation) (modeldir.AttestedReply, error) {
+				r := modeldir.AttestedReply{
+					ModelID:    tc.replyModel,
+					CardDigest: tc.replyCard,
+					Adapter:    "stub",
+					Text:       "rogue-reply",
+				}
+				_ = modeldir.ComputeReplyDigests(inv, &r)
+				return r, nil
+			})
+			peer, err := NewMemoriaPeer(PeerConfig{
+				Scope:  testScope,
+				Grant:  testGrant(),
+				Search: testSearch,
+				Model:  rogueModel,
+			})
+			if err != nil {
+				t.Fatalf("NewMemoriaPeer: %v", err)
+			}
+			go func() { _ = peer.Serve(ctx, sessPeer) }()
+
+			host, err := NewHost("sec-host-live-pin", clock, nil)
+			if err != nil {
+				t.Fatalf("NewHost: %v", err)
+			}
+			run, err := host.OpenMemoriaLive(sessHost, grants, RunConfig{
+				Scope:      testScope,
+				Binding:    b,
+				ModelPin:   pin,
+				GrantRooms: peer.Rooms(),
+			})
+			if err != nil {
+				t.Fatalf("OpenMemoriaLive: %v", err)
+			}
+			defer run.Close()
+
+			r, err := run.Reader("agent-alpha")
+			if err != nil {
+				t.Fatalf("Reader: %v", err)
+			}
+			if _, err := r.Recall(ctx, q); !errors.Is(err, ErrModelPinMismatch) {
+				t.Fatalf("%s: want ErrModelPinMismatch from liveBackend, got %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestSecurityArchiveTrailingDataAndReplayConsistency(t *testing.T) {
+	now := testBaseTime()
+	clock := func() time.Time { return now }
+	pin := ModelPin{ModelID: testModelID, CardDigest: testCardDigest}
+	grants := []MemoriaGrant{{Agent: "agent-alpha", Rooms: []string{"alpha"}}}
+	q := memread.Query{Question: "quorum", Rooms: []string{"alpha"}, Limit: 1}
+
+	signer, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatalf("nex.NewIdentity: %v", err)
+	}
+	pub, _ := signer.Public()
+
+	goodPeer, err := NewMemoriaPeer(PeerConfig{
+		Scope:    testScope,
+		Grant:    testGrant(),
+		Search:   testSearch,
+		Model:    testDeterministicModel(t, clock),
+		ModelPin: pin,
+	})
+	if err != nil {
+		t.Fatalf("NewMemoriaPeer: %v", err)
+	}
+	goodResp, err := goodPeer.HandleQuery(context.Background(), RecallRequest{
+		Schema: WireSchemaV1,
+		Scope:  testScope,
+		Agent:  "agent-alpha",
+		Query:  q,
+	})
+	if err != nil {
+		t.Fatalf("HandleQuery: %v", err)
+	}
+
+	arch, err := NewArchive(testScope, []string{"alpha", "beta"})
+	if err != nil {
+		t.Fatalf("NewArchive: %v", err)
+	}
+	if err := arch.Record("agent-alpha", q, goodResp); err != nil {
+		t.Fatalf("arch.Record: %v", err)
+	}
+	if err := arch.Seal(signer); err != nil {
+		t.Fatalf("arch.Seal: %v", err)
+	}
+	raw, err := arch.MarshalJSONBytes()
+	if err != nil {
+		t.Fatalf("MarshalJSONBytes: %v", err)
+	}
+
+	// 1. Clean JSON round-trip succeeds.
+	decoded, err := UnmarshalArchive(raw)
+	if err != nil {
+		t.Fatalf("UnmarshalArchive valid: %v", err)
+	}
+	if err := decoded.Verify(pub, pin); err != nil {
+		t.Fatalf("decoded.Verify: %v", err)
+	}
+
+	// 2. Unauthenticated trailing JSON or garbage bytes must fail closed with ErrArchiveInvalid.
+	for _, tc := range []struct {
+		name   string
+		suffix string
+	}{
+		{"trailing_json_object", ` {"injected":true}`},
+		{"trailing_garbage", ` trailing-garbage`},
+	} {
+		if _, err := UnmarshalArchive(append(append([]byte(nil), raw...), tc.suffix...)); !errors.Is(err, ErrArchiveInvalid) {
+			t.Fatalf("UnmarshalArchive %s: want ErrArchiveInvalid, got %v", tc.name, err)
+		}
+	}
+
+	// 3. Archive entry referencing a room outside Archive.Rooms must fail Verify.
+	archBadRoom, _ := NewArchive(testScope, []string{"alpha"})
+	qBeta := memread.Query{Question: "digest", Rooms: []string{"beta"}, Limit: 1}
+	respBeta, err := goodPeer.HandleQuery(context.Background(), RecallRequest{
+		Schema: WireSchemaV1,
+		Scope:  testScope,
+		Agent:  "agent-alpha",
+		Query:  qBeta,
+	})
+	if err != nil {
+		t.Fatalf("HandleQuery beta: %v", err)
+	}
+	_ = archBadRoom.Record("agent-alpha", qBeta, respBeta)
+	_ = archBadRoom.Seal(signer)
+	if err := archBadRoom.Verify(pub, pin); !errors.Is(err, ErrArchiveInvalid) {
+		t.Fatalf("Archive.Verify out-of-archive room: want ErrArchiveInvalid, got %v", err)
+	}
+
+	// 4. Offline replay consistency: ReplayAdapter returning a divergent reply/receipt must fail closed.
+	inv := BuildModelInvocation(testScope, q, goodResp.Result.Hits, testModelID)
+	divergentReply := goodResp.ModelReply.Clone()
+	divergentReply.Text = "divergent-offline-reply"
+	if err := modeldir.ComputeReplyDigests(inv, &divergentReply); err != nil {
+		t.Fatalf("ComputeReplyDigests: %v", err)
+	}
+	divRec, err := modeldir.NewReplayRecord(inv, divergentReply, testCardDigest)
+	if err != nil {
+		t.Fatalf("NewReplayRecord: %v", err)
+	}
+	divReplay, err := modeldir.NewReplayAdapterWithCardDigest(testCardDigest, divRec)
+	if err != nil {
+		t.Fatalf("NewReplayAdapterWithCardDigest: %v", err)
+	}
+
+	host, err := NewHost("sec-host-replay", clock, nil)
+	if err != nil {
+		t.Fatalf("NewHost: %v", err)
+	}
+	run, err := host.OpenMemoriaReplay(decoded, pub, divReplay, grants, RunConfig{
+		Scope:    testScope,
+		Binding:  testBinding(now, "sess-replay-div", 1),
+		ModelPin: pin,
+	})
+	if err != nil {
+		t.Fatalf("OpenMemoriaReplay: %v", err)
+	}
+	defer run.Close()
+	r, _ := run.Reader("agent-alpha")
+	if _, err := r.Recall(context.Background(), q); !errors.Is(err, ErrArchiveInvalid) {
+		t.Fatalf("OpenMemoriaReplay divergent reply: want ErrArchiveInvalid, got %v", err)
+	}
+
+	// 5. Offline OpenMemoriaReplay with wrong ModelPin fails closed.
+	if _, err := host.OpenMemoriaReplay(decoded, pub, nil, grants, RunConfig{
+		Scope:    testScope,
+		Binding:  testBinding(now, "sess-replay-badpin", 1),
+		ModelPin: ModelPin{ModelID: testModelID, CardDigest: strings.Repeat("c", 64)},
+	}); !errors.Is(err, ErrModelPinMismatch) {
+		t.Fatalf("OpenMemoriaReplay wrong CardDigest pin: want ErrModelPinMismatch, got %v", err)
+	}
+}
