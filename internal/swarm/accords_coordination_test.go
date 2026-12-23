@@ -92,10 +92,21 @@ func TestLocalCoordinationAccordLifecycle(t *testing.T) {
 
 func TestLocalCoordinationAccordRemoteVote(t *testing.T) {
 	f := newTestHarness(t, withStoppedPromptSupervisor(), withStoppedWaker()).initSwarm("coord", "remote voter", "keep inbound signatures")
-	f.mgr.SetFederationDispatcher(&cl1BaseFed{pickerPeer: "peer-1", pickerSlots: 4, pickerOK: true})
-	f.spawn("remote", RoleWorker, "pro", func(r *SpawnMemberRequest) { r.Transport, r.ComlinkPeer = TransportComlink, "peer-1" })
+	// Open the Accord while "remote" is an eligible local member: OpenAccord
+	// rejects unverified DRP remote voters at admission, whereas a previously
+	// admitted voter whose transport shifts to TransportComlink afterward still
+	// bypasses local Fari signing on inbound authenticated votes.
+	f.spawn("remote", RoleWorker, "pro", parked, func(r *SpawnMemberRequest) { r.Transport = TransportLocal })
 	f.spawn("v2", RoleVerifier, "flash-lite", parked)
 	f.openAccord("gate", "Decide", []string{"remote", "v2"}, []AccordOptionSpec{{ID: "left", Title: "Left"}, {ID: "right", Title: "Right"}})
+	ls := f.live()
+	ls.mu.Lock()
+	editMemberFixtureLocked(ls, "remote", func(m *MemberRecord) {
+		m.Transport = TransportComlink
+		m.ActualTransport = TransportComlink
+		m.ComlinkPeer = "peer-1"
+	})
+	ls.mu.Unlock()
 	tap, _, _ := tapLocalCoordination(t, f)
 	tap.alter = corruptLocalPacket
 	f.vote("remote", "gate", "left", nex.BallotApprove, "remote ballot")
