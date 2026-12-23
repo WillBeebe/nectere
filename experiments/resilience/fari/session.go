@@ -102,14 +102,16 @@ type Session struct {
 	stateMu   sync.RWMutex
 	closeOnce sync.Once
 
-	binding       ControlBinding
-	allowedScopes map[string]bool
-	lastSeq       uint64
-	lastWireID    string
-	bound         bool
-	finishing     bool
-	finished      bool
-	retiredErr    error
+	binding            ControlBinding
+	allowedScopes      map[string]bool
+	lastSeq            uint64
+	lastWireID         string
+	bound              bool
+	bindPending        bool
+	bindPendingInbound bool
+	finishing          bool
+	finished           bool
+	retiredErr         error
 
 	callsUsed  uint64
 	framesUsed uint64
@@ -256,7 +258,11 @@ func (s *Session) Bind(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return s.waitAckLocked(ctx, sent, OpAck)
+	if err := s.waitAckLocked(ctx, sent, OpAck); err != nil {
+		s.retire(err)
+		return err
+	}
+	return nil
 }
 
 // AcceptBind (responder) receives and verifies the initiator's OpBind and
@@ -267,8 +273,23 @@ func (s *Session) AcceptBind(ctx context.Context) error {
 	if s.role != RoleResponder {
 		return ErrInvalidBinding
 	}
-	msg, err := s.receiveLocked(ctx)
+	s.stateMu.RLock()
+	retired := s.retiredErr
+	finished := s.finished
+	alreadyBound := s.bound || s.bindPending
+	s.stateMu.RUnlock()
+	if retired != nil {
+		return retired
+	}
+	if finished {
+		return ErrSessionClosed
+	}
+	if alreadyBound {
+		return ErrAlreadyBound
+	}
+	msg, err := s.receiveLocked(ctx, false)
 	if err != nil {
+		s.retire(err)
 		return err
 	}
 	if msg.Op != OpBind {
@@ -317,9 +338,11 @@ func (s *Session) Query(ctx context.Context, scope, callID string, payload []byt
 	if err != nil {
 		return ControlMessage{}, err
 	}
-	reply, err := s.receiveLocked(ctx)
+	reply, err := s.receiveLocked(ctx, false)
 	if err != nil {
-		return ControlMessage{}, disconnectAwareErr(err)
+		derr := disconnectAwareErr(err)
+		s.retire(derr)
+		return ControlMessage{}, derr
 	}
 	if reply.Op != OpReply || reply.RefSeq != q.Binding.Seq || reply.CallID != q.CallID || reply.Scope != q.Scope {
 		s.retire(ErrUnexpectedReply)
@@ -337,6 +360,7 @@ func (s *Session) Query(ctx context.Context, scope, callID string, payload []byt
 		AckSeq:    reply.Binding.Seq,
 		AckDigest: digest,
 	}); err != nil {
+		s.retire(err)
 		return ControlMessage{}, err
 	}
 	return reply, nil
@@ -532,7 +556,7 @@ func (s *Session) Send(ctx context.Context, msg ControlMessage) (ControlMessage,
 func (s *Session) Receive(ctx context.Context) (ControlMessage, error) {
 	s.opMu.Lock()
 	defer s.opMu.Unlock()
-	return s.receiveLocked(ctx)
+	return s.receiveLocked(ctx, true)
 }
 
 // Close closes the underlying transport and retires any bound generation on GenerationFence.
@@ -541,7 +565,7 @@ func (s *Session) Close() error {
 	s.closeOnce.Do(func() {
 		err = s.transport.Close()
 		s.stateMu.Lock()
-		if s.bound && s.fence != nil {
+		if (s.bound || s.bindPending) && s.fence != nil {
 			s.fence.Retire(s.binding)
 		}
 		if s.retiredErr == nil && !s.finished {
@@ -560,7 +584,7 @@ func (s *Session) retire(err error) {
 	if s.retiredErr == nil {
 		s.retiredErr = err
 	}
-	if s.bound && s.fence != nil {
+	if (s.bound || s.bindPending) && s.fence != nil {
 		s.fence.Retire(s.binding)
 	}
 	s.stateMu.Unlock()
@@ -570,16 +594,19 @@ func (s *Session) retire(err error) {
 func (s *Session) waitAckLocked(ctx context.Context, target ControlMessage, expectedOp Opcode) error {
 	expectedDigest, err := target.Digest()
 	if err != nil {
+		s.retire(err)
 		return err
 	}
-	msg, err := s.receiveLocked(ctx)
+	msg, err := s.receiveLocked(ctx, false)
 	if err != nil {
+		ackErr := fmt.Errorf("%w: %w", ErrAckMissing, err)
 		if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 			errors.Is(err, io.ErrClosedPipe) || errors.Is(err, context.DeadlineExceeded) ||
 			errors.Is(err, context.Canceled) {
-			return fmt.Errorf("%w: %w: %w", ErrAckMissing, ErrTransportDisconnected, err)
+			ackErr = fmt.Errorf("%w: %w: %w", ErrAckMissing, ErrTransportDisconnected, err)
 		}
-		return fmt.Errorf("%w: %w", ErrAckMissing, err)
+		s.retire(ackErr)
+		return ackErr
 	}
 	if msg.Op != expectedOp {
 		s.retire(ErrAckMismatch)
@@ -789,11 +816,25 @@ func (s *Session) prepareOutbound(raw ControlMessage, now time.Time) (ControlMes
 	if !raw.Op.Valid() {
 		return ControlMessage{}, "", 0, 0, 0, ErrInvalidOpcode
 	}
-	if !s.bound && raw.Op != OpBind {
-		return ControlMessage{}, "", 0, 0, 0, ErrNotBound
-	}
-	if s.bound && raw.Op == OpBind {
+	if (s.bound || s.bindPending) && raw.Op == OpBind {
 		return ControlMessage{}, "", 0, 0, 0, ErrAlreadyBound
+	}
+	if !s.bound {
+		if !s.bindPending {
+			if raw.Op != OpBind {
+				return ControlMessage{}, "", 0, 0, 0, ErrNotBound
+			}
+			if s.role != RoleInitiator {
+				return ControlMessage{}, "", 0, 0, 0, ErrInvalidBinding
+			}
+			if s.fence != nil {
+				if err := s.fence.Admit(s.binding); err != nil {
+					return ControlMessage{}, "", 0, 0, 0, err
+				}
+			}
+		} else if raw.Op != OpAck || !s.bindPendingInbound {
+			return ControlMessage{}, "", 0, 0, 0, ErrNotBound
+		}
 	}
 	if s.finishing && raw.Op != OpFinished && raw.Op != OpAck && raw.Op != OpHeartbeat {
 		return ControlMessage{}, "", 0, 0, 0, ErrSessionClosed
@@ -900,12 +941,12 @@ func (s *Session) checkOpcodeRulesLocked(msg ControlMessage, inbound bool) error
 		}
 		if inbound {
 			rec, ok := s.sentMsgs[msg.AckSeq]
-			if !ok || rec.acked || rec.digest != msg.AckDigest {
+			if !ok || rec.acked || rec.digest != msg.AckDigest || (!s.bound && rec.op != OpBind) {
 				return ErrAckMismatch
 			}
 		} else {
 			rec, ok := s.recvMsgs[msg.AckSeq]
-			if !ok || rec.acked || rec.digest != msg.AckDigest {
+			if !ok || rec.acked || rec.digest != msg.AckDigest || (!s.bound && rec.op != OpBind) {
 				return ErrAckMismatch
 			}
 		}
@@ -975,7 +1016,7 @@ func (s *Session) commitOutbound(msg ControlMessage, wireID string, framesUsed, 
 	return nil
 }
 
-func (s *Session) receiveLocked(ctx context.Context) (ControlMessage, error) {
+func (s *Session) receiveLocked(ctx context.Context, retireOnEOF bool) (ControlMessage, error) {
 	if err := context.Cause(ctx); err != nil {
 		return ControlMessage{}, err
 	}
@@ -1016,8 +1057,10 @@ func (s *Session) receiveLocked(ctx context.Context) (ControlMessage, error) {
 				s.retire(err)
 				return ControlMessage{}, err
 			}
-			if !errors.Is(err, io.EOF) && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-				s.retire(err)
+			if !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+				if retireOnEOF || !errors.Is(err, io.EOF) {
+					s.retire(err)
+				}
 			}
 			return ControlMessage{}, err
 		}
@@ -1199,11 +1242,20 @@ func (s *Session) validateInboundLocked(msg ControlMessage, now time.Time) error
 		return ErrLimitsMismatch
 	}
 
-	if !s.bound && msg.Op != OpBind {
-		return ErrNotBound
-	}
-	if s.bound && msg.Op == OpBind {
+	if (s.bound || s.bindPending) && msg.Op == OpBind {
 		return ErrAlreadyBound
+	}
+	if !s.bound {
+		if !s.bindPending {
+			if msg.Op != OpBind {
+				return ErrNotBound
+			}
+			if s.role != RoleResponder {
+				return ErrInvalidBinding
+			}
+		} else if msg.Op != OpAck || s.bindPendingInbound {
+			return ErrNotBound
+		}
 	}
 	if s.finishing && msg.Op != OpFinished && msg.Op != OpAck && msg.Op != OpHeartbeat {
 		return ErrSessionClosed
@@ -1234,7 +1286,8 @@ func (s *Session) validateInboundLocked(msg ControlMessage, now time.Time) error
 func (s *Session) applyCommonStateLocked(msg ControlMessage, inbound bool) {
 	switch msg.Op {
 	case OpBind:
-		s.bound = true
+		s.bindPending = true
+		s.bindPendingInbound = inbound
 	case OpQuery:
 		s.callsUsed++
 		s.openQueries[msg.Binding.Seq] = queryRecord{
@@ -1253,10 +1306,20 @@ func (s *Session) applyCommonStateLocked(msg ControlMessage, inbound bool) {
 			rec.acked = true
 			s.sentMsgs[msg.AckSeq] = rec
 			s.ackedCount++
+			if rec.op == OpBind {
+				s.bindPending = false
+				s.bindPendingInbound = false
+				s.bound = true
+			}
 		} else {
 			rec := s.recvMsgs[msg.AckSeq]
 			rec.acked = true
 			s.recvMsgs[msg.AckSeq] = rec
+			if rec.op == OpBind {
+				s.bindPending = false
+				s.bindPendingInbound = false
+				s.bound = true
+			}
 		}
 	case OpRetract:
 		s.retractedSeqs[msg.RefSeq] = true

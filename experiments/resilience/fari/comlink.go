@@ -404,13 +404,12 @@ func (c *ComlinkEndpoint) SendFrame(ctx context.Context, kind string, tokens []u
 	if err := context.Cause(c.done); err != nil {
 		return stream.Frame{}, 0, err
 	}
-	nextSeq := c.stream.Count() + 1
-	wireBytes := canonicalEnvelopeSize(c.roleLbl, tokens, kind, replyTo, nextSeq)
 	frame, err := c.ep.Send(ctx, c.author, kind, tokens, replyTo)
 	if err != nil {
 		c.stop(err)
-		return frame, wireBytes, err
+		return frame, 0, err
 	}
+	wireBytes := canonicalEnvelopeSize(c.roleLbl, frame.Tokens, frame.Kind, frame.ReplyTo, frame.Seq)
 	return frame, wireBytes, nil
 }
 

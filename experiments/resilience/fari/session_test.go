@@ -740,18 +740,34 @@ func TestLostAckVsTransportDisconnect(t *testing.T) {
 	defer epB1.Close()
 	b := testBinding(clk.Now())
 	b.Seq = 0
-	sA1, _ := NewSession(epA1, RoleInitiator, Config{Binding: b, Clock: clk.Now})
+	fence1 := NewGenerationFence()
+	sA1, _ := NewSession(epA1, RoleInitiator, Config{Binding: b, Clock: clk.Now, GenerationFence: fence1})
 	sB1, _ := NewSession(epB1, RoleResponder, Config{Binding: b.PeerBinding(), Clock: clk.Now})
+	resp1Done := make(chan struct{})
 	go func() {
+		defer close(resp1Done)
 		_, _ = sB1.Receive(ctx) // receives OpBind, disconnects without sending OpAck!
 		epA1.SimulateDisconnect(io.EOF)
 	}()
 	err := sA1.Bind(ctx)
+	<-resp1Done
 	if !errors.Is(err, ErrAckMissing) || !errors.Is(err, ErrTransportDisconnected) {
 		t.Fatalf("expected ErrAckMissing + ErrTransportDisconnected on lost bind ack, got %v", err)
 	}
 	if sA1.IsAcknowledged(1) {
 		t.Fatal("OpBind falsely marked acknowledged after disconnect")
+	}
+	if sA1.Stats().Bound {
+		t.Fatal("session falsely marked Bound after Bind failed without OpAck")
+	}
+	if sA1.Stats().RetiredErr == nil {
+		t.Fatal("expected RetiredErr != nil after Bind failed without OpAck")
+	}
+	if err := fence1.Admit(b); !errors.Is(err, ErrGenerationFenced) {
+		t.Fatalf("expected GenerationFence to retire pending bind generation, got %v", err)
+	}
+	if _, qErr := sA1.SendQuery(ctx, "resilience/ctrl", "q-after-lost-bind", []byte("x")); qErr == nil {
+		t.Fatal("SendQuery succeeded after Bind failed without OpAck")
 	}
 
 	// Case 2: Initiator sends OpAck to OpReply, PacketHook silently drops it in transit,
@@ -763,15 +779,14 @@ func TestLostAckVsTransportDisconnect(t *testing.T) {
 		}
 		return raw, nil
 	}))
+	resp2Done := make(chan error, 1)
 	go func() {
 		q, err := sB2.Receive(ctx)
 		if err != nil {
+			resp2Done <- err
 			return
 		}
-		err = sB2.ReplyAndWaitAck(ctx, q, []byte("payload"))
-		if !errors.Is(err, ErrAckMissing) || !errors.Is(err, ErrTransportDisconnected) {
-			t.Errorf("expected ErrAckMissing + ErrTransportDisconnected, got %v", err)
-		}
+		resp2Done <- sB2.ReplyAndWaitAck(ctx, q, []byte("payload"))
 	}()
 	qMsg, err := sA2.SendQuery(ctx, "resilience/ctrl", "q-lost-ack", []byte("req"))
 	if err != nil {
@@ -786,6 +801,9 @@ func TestLostAckVsTransportDisconnect(t *testing.T) {
 		t.Fatal(err) // Initiator's local send succeeded, but packet dropped in transit!
 	}
 	epB2.SimulateDisconnect(io.EOF)
+	if respErr := <-resp2Done; !errors.Is(respErr, ErrAckMissing) || !errors.Is(respErr, ErrTransportDisconnected) {
+		t.Fatalf("expected ErrAckMissing + ErrTransportDisconnected, got %v", respErr)
+	}
 	if sB2.IsAcknowledged(replyMsg.Binding.Seq) {
 		t.Fatal("reply falsely marked acknowledged when OpAck was dropped")
 	}
@@ -1004,5 +1022,246 @@ func TestSessionConcurrentCloseRace(t *testing.T) {
 		if err := fence.Admit(sA.Binding()); !errors.Is(err, ErrGenerationFenced) {
 			t.Fatalf("round %d expected ErrGenerationFenced after close, got %v", i, err)
 		}
+	}
+}
+
+func TestBindFailClosedWithoutSignedAck(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	clk := newFakeClock()
+
+	// 1. Bind timeout (context.DeadlineExceeded) over an open transport fails closed:
+	// Bound stays false, RetiredErr is set, GenerationFence is retired, and SendQuery cannot run.
+	epA1, epB1, err := NewVirtualPair("call-bind-timeout")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer epA1.Close()
+	defer epB1.Close()
+	b1 := testBinding(clk.Now())
+	b1.Seq = 0
+	fence1 := NewGenerationFence()
+	sA1, err := NewSession(epA1, RoleInitiator, Config{Binding: b1, Clock: clk.Now, GenerationFence: fence1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sB1, err := NewSession(epB1, RoleResponder, Config{Binding: b1.PeerBinding(), Clock: clk.Now})
+	if err != nil {
+		t.Fatal(err)
+	}
+	recvBindCh := make(chan error, 1)
+	go func() {
+		_, err := sB1.Receive(ctx) // receives OpBind and withholds OpAck while leaving transport open
+		recvBindCh <- err
+	}()
+	shortCtx, shortCancel := context.WithTimeout(ctx, 25*time.Millisecond)
+	defer shortCancel()
+	err = sA1.Bind(shortCtx)
+	if !errors.Is(err, ErrAckMissing) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected ErrAckMissing + DeadlineExceeded, got %v", err)
+	}
+	if err := <-recvBindCh; err != nil {
+		t.Fatalf("responder failed receiving OpBind: %v", err)
+	}
+	if sA1.Stats().Bound {
+		t.Fatal("session marked Bound after Bind timeout without OpAck")
+	}
+	if sA1.Stats().RetiredErr == nil {
+		t.Fatal("expected RetiredErr != nil after Bind timeout")
+	}
+	if err := fence1.Admit(b1); !errors.Is(err, ErrGenerationFenced) {
+		t.Fatalf("expected GenerationFence to retire pending bind on timeout, got %v", err)
+	}
+	if _, qErr := sA1.SendQuery(ctx, "resilience/ctrl", "q-after-timeout", []byte("blocked")); qErr == nil {
+		t.Fatal("SendQuery succeeded after Bind timed out without OpAck")
+	}
+	if msg, rErr := sB1.Receive(ctx); rErr == nil || msg.Op == OpQuery {
+		t.Fatalf("peer unexpectedly received message after initiator Bind timeout: msg=%+v err=%v", msg, rErr)
+	}
+
+	// 2. Bind cancellation (context.Canceled) while awaiting OpAck fails closed.
+	epA2, epB2, err := NewVirtualPair("call-bind-cancel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer epA2.Close()
+	defer epB2.Close()
+	b2 := testBinding(clk.Now())
+	b2.Seq = 0
+	fence2 := NewGenerationFence()
+	sA2, _ := NewSession(epA2, RoleInitiator, Config{Binding: b2, Clock: clk.Now, GenerationFence: fence2})
+	sB2, _ := NewSession(epB2, RoleResponder, Config{Binding: b2.PeerBinding(), Clock: clk.Now})
+	cancelCtx, cancelBind := context.WithCancel(ctx)
+	recv2Done := make(chan error, 1)
+	go func() {
+		_, err := sB2.Receive(ctx)
+		cancelBind()
+		recv2Done <- err
+	}()
+	err = sA2.Bind(cancelCtx)
+	if rErr := <-recv2Done; rErr != nil {
+		t.Fatalf("responder failed receiving OpBind: %v", rErr)
+	}
+	if !errors.Is(err, ErrAckMissing) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected ErrAckMissing + Canceled, got %v", err)
+	}
+	if sA2.Stats().Bound || sA2.Stats().RetiredErr == nil {
+		t.Fatalf("expected unbound retired session after cancel, got stats=%+v", sA2.Stats())
+	}
+	if err := fence2.Admit(b2); !errors.Is(err, ErrGenerationFenced) {
+		t.Fatalf("expected GenerationFence to retire on Bind cancel, got %v", err)
+	}
+
+	// 3. Low-level Send(OpBind) does NOT set Bound=true or permit SendQuery before signed OpAck commits.
+	epA3, epB3, err := NewVirtualPair("call-send-bind-ack")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer epA3.Close()
+	defer epB3.Close()
+	b3 := testBinding(clk.Now())
+	b3.Seq = 0
+	sA3, _ := NewSession(epA3, RoleInitiator, Config{Binding: b3, Clock: clk.Now})
+	sB3, _ := NewSession(epB3, RoleResponder, Config{Binding: b3.PeerBinding(), Clock: clk.Now})
+	bindMsg, err := sA3.Send(ctx, ControlMessage{Op: OpBind})
+	if err != nil {
+		t.Fatalf("Send(OpBind) failed: %v", err)
+	}
+	if sA3.Stats().Bound {
+		t.Fatal("Send(OpBind) prematurely marked session Bound without OpAck")
+	}
+	if _, err := sA3.SendQuery(ctx, "resilience/ctrl", "q-pre-ack", []byte("deny")); !errors.Is(err, ErrNotBound) {
+		t.Fatalf("expected ErrNotBound before OpAck, got %v", err)
+	}
+	if _, err := sA3.Send(ctx, ControlMessage{Op: OpBind}); !errors.Is(err, ErrAlreadyBound) {
+		t.Fatalf("expected ErrAlreadyBound on duplicate OpBind, got %v", err)
+	}
+	if _, err := sA3.Send(ctx, ControlMessage{Op: OpAck, AckSeq: bindMsg.Binding.Seq, AckDigest: strings.Repeat("a", 64)}); !errors.Is(err, ErrNotBound) {
+		t.Fatalf("expected ErrNotBound on initiator self-OpAck, got %v", err)
+	}
+
+	recvBind, err := sB3.Receive(ctx)
+	if err != nil {
+		t.Fatalf("responder Receive(OpBind) failed: %v", err)
+	}
+	if recvBind.Op != OpBind || sB3.Stats().Bound {
+		t.Fatalf("expected unbound responder after receiving OpBind, got op=%s bound=%v", recvBind.Op, sB3.Stats().Bound)
+	}
+	if _, err := sB3.SendQuery(ctx, "resilience/ctrl", "q-resp-pre-ack", []byte("deny")); !errors.Is(err, ErrNotBound) {
+		t.Fatalf("expected ErrNotBound on responder before sending OpAck, got %v", err)
+	}
+	if _, err := sB3.Ack(ctx, recvBind); err != nil {
+		t.Fatalf("responder Ack(OpBind) failed: %v", err)
+	}
+	if !sB3.Stats().Bound {
+		t.Fatal("responder should be Bound after committing signed OpAck for OpBind")
+	}
+	if err := sA3.WaitAck(ctx, bindMsg); err != nil {
+		t.Fatalf("initiator WaitAck(OpBind) failed: %v", err)
+	}
+	if !sA3.Stats().Bound || !sA3.IsAcknowledged(bindMsg.Binding.Seq) {
+		t.Fatalf("initiator should be Bound and acked after signed OpAck, stats=%+v", sA3.Stats())
+	}
+	if _, err := sA3.SendQuery(ctx, "resilience/ctrl", "q-post-ack", []byte("ok")); err != nil {
+		t.Fatalf("SendQuery after signed OpAck failed: %v", err)
+	}
+
+	// 4. Responder AcceptBind failure while sending OpAck (MaxFrames=1) retires session & GenerationFence.
+	epA4, epB4, err := NewVirtualPair("call-accept-bind-fail")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer epA4.Close()
+	defer epB4.Close()
+	b4 := testBinding(clk.Now())
+	b4.Seq = 0
+	b4.Limits.MaxFrames = 1
+	fence4 := NewGenerationFence()
+	sA4, _ := NewSession(epA4, RoleInitiator, Config{Binding: b4, Clock: clk.Now})
+	sB4, _ := NewSession(epB4, RoleResponder, Config{Binding: b4.PeerBinding(), Clock: clk.Now, GenerationFence: fence4})
+	init4Done := make(chan error, 1)
+	go func() { init4Done <- sA4.Bind(ctx) }()
+	err = sB4.AcceptBind(ctx)
+	if !errors.Is(err, ErrFrameLimitExceeded) {
+		t.Fatalf("expected ErrFrameLimitExceeded in AcceptBind, got %v", err)
+	}
+	if sB4.Stats().Bound || sB4.Stats().RetiredErr == nil {
+		t.Fatalf("expected unbound retired responder, stats=%+v", sB4.Stats())
+	}
+	if err := fence4.Admit(b4.PeerBinding()); !errors.Is(err, ErrGenerationFenced) {
+		t.Fatalf("expected GenerationFence retired on AcceptBind failure, got %v", err)
+	}
+	if initErr := <-init4Done; !errors.Is(initErr, ErrAckMissing) {
+		t.Fatalf("expected initiator ErrAckMissing when responder AcceptBind failed, got %v", initErr)
+	}
+
+	// 5. Responder sending wrong opcode (OpHeartbeat) instead of OpAck to OpBind fails closed.
+	epA5, epB5, err := NewVirtualPair("call-bind-wrong-reply")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer epA5.Close()
+	defer epB5.Close()
+	b5 := testBinding(clk.Now())
+	b5.Seq = 0
+	sA5, _ := NewSession(epA5, RoleInitiator, Config{Binding: b5, Clock: clk.Now})
+	sB5, _ := NewSession(epB5, RoleResponder, Config{Binding: b5.PeerBinding(), Clock: clk.Now})
+	done5 := make(chan struct{})
+	go func() {
+		defer close(done5)
+		_, _ = sB5.Receive(ctx)
+		lastW, _ := epB5.Stream().Last()
+		spoof := ControlMessage{Op: OpHeartbeat, Binding: sB5.Binding()}
+		spoof.Binding.Seq++
+		sendRawControlMsg(t, epB5, spoof, lastW.ID)
+	}()
+	err = sA5.Bind(ctx)
+	<-done5
+	if !errors.Is(err, ErrAckMissing) || !errors.Is(err, ErrNotBound) {
+		t.Fatalf("expected ErrAckMissing wrapping ErrNotBound when peer sends OpHeartbeat before OpAck, got %v", err)
+	}
+	if sA5.Stats().Bound || sA5.Stats().RetiredErr == nil {
+		t.Fatalf("expected unbound retired initiator, stats=%+v", sA5.Stats())
+	}
+
+	// 6. Responder sending OpAck with mismatched AckDigest to OpBind fails closed.
+	epA6, epB6, err := NewVirtualPair("call-bind-bad-ack-digest")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer epA6.Close()
+	defer epB6.Close()
+	b6 := testBinding(clk.Now())
+	b6.Seq = 0
+	fence6 := NewGenerationFence()
+	sA6, _ := NewSession(epA6, RoleInitiator, Config{Binding: b6, Clock: clk.Now, GenerationFence: fence6})
+	sB6, _ := NewSession(epB6, RoleResponder, Config{Binding: b6.PeerBinding(), Clock: clk.Now})
+	done6 := make(chan struct{})
+	go func() {
+		defer close(done6)
+		recv, rErr := sB6.Receive(ctx)
+		if rErr != nil {
+			return
+		}
+		lastW, _ := epB6.Stream().Last()
+		badAck := ControlMessage{
+			Op:        OpAck,
+			Binding:   sB6.Binding(),
+			AckSeq:    recv.Binding.Seq,
+			AckDigest: strings.Repeat("f", 64),
+		}
+		badAck.Binding.Seq++
+		sendRawControlMsg(t, epB6, badAck, lastW.ID)
+	}()
+	err = sA6.Bind(ctx)
+	<-done6
+	if !errors.Is(err, ErrAckMissing) || !errors.Is(err, ErrAckMismatch) {
+		t.Fatalf("expected ErrAckMissing wrapping ErrAckMismatch for tampered bind OpAck, got %v", err)
+	}
+	if sA6.Stats().Bound || sA6.Stats().RetiredErr == nil {
+		t.Fatalf("expected unbound retired initiator on tampered bind OpAck, stats=%+v", sA6.Stats())
+	}
+	if err := fence6.Admit(b6); !errors.Is(err, ErrGenerationFenced) {
+		t.Fatalf("expected GenerationFence retired on tampered bind OpAck, got %v", err)
 	}
 }
