@@ -68,8 +68,8 @@ def verify_binary_path(binary_path, command, expected_settings):
         for name, version in (
             ("comlink", "v1.6.0"),
             ("eventum", "v0.1.1"),
-            ("fari/wire", "v0.0.0-20261221210300-1c2ec180d1ec"),
-            ("nexum/v3", "v3.7.0"),
+            ("fari/wire", "v0.0.0-20261222183225-56c6a7a8bbb2"),
+            ("nexum/v3", "v3.8.0"),
         ):
             dep = deps.get(f"github.com/WillBeebe/{name}", {})
             if dep.get("Version") != version or dep.get("Replace"):

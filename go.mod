@@ -7,14 +7,14 @@ require (
 	github.com/WillBeebe/concordia v0.0.0-20261213220600-37f632836c2d
 	github.com/WillBeebe/eventum v0.1.1
 	github.com/WillBeebe/fabrica v0.1.1-0.20261218054245-8ce383d3c4ea
-	github.com/WillBeebe/fari/wire v0.0.0-20261221210300-1c2ec180d1ec
+	github.com/WillBeebe/fari/wire v0.0.0-20261222183225-56c6a7a8bbb2
 	github.com/WillBeebe/forum v0.0.0-20261213220523-8840e4b6371b
 	github.com/WillBeebe/instantia v0.1.0
 	github.com/WillBeebe/mater v0.1.0
-	github.com/WillBeebe/memoria v0.0.0-20261222173954-34139b8bc2d1
+	github.com/WillBeebe/memoria v0.1.0
 	github.com/WillBeebe/nectere v1.29.0
 	github.com/WillBeebe/nectere-extensions v1.2.0
-	github.com/WillBeebe/nexum/v3 v3.7.0
+	github.com/WillBeebe/nexum/v3 v3.8.0
 	github.com/WillBeebe/pactum v0.0.0-20261213220523-05fb0e462670
 	github.com/WillBeebe/speculum v0.0.0-20261220232531-2d3527fc122b
 	github.com/WillBeebe/vestigium v0.0.0-20261221015258-db1cba164a6c
