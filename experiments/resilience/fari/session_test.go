@@ -938,3 +938,71 @@ func TestConcurrencyRace(t *testing.T) {
 		t.Fatalf("unexpected final stats: %+v", sA.Stats())
 	}
 }
+
+func TestSessionConcurrentCloseRace(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+	defer cancel()
+	clk := newFakeClock()
+
+	for i := range 32 {
+		fence := NewGenerationFence()
+		epA, epB, err := NewVirtualPair("call-sess-close-race")
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := testBinding(clk.Now())
+		b.Seq = 0
+		sA, err := NewSession(epA, RoleInitiator, Config{Binding: b, Clock: clk.Now, GenerationFence: fence})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sB, err := NewSession(epB, RoleResponder, Config{Binding: b.PeerBinding(), Clock: clk.Now, GenerationFence: fence})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bindCh := make(chan error, 1)
+		go func() { bindCh <- sB.AcceptBind(ctx) }()
+		if err := sA.Bind(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if err := <-bindCh; err != nil {
+			t.Fatal(err)
+		}
+
+		start := make(chan struct{})
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(3)
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = sA.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_ = sB.Close()
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, _ = sB.Receive(ctx)
+		}()
+		close(start)
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("round %d deadlocked during concurrent Session Close", i)
+		}
+		if sA.Stats().RetiredErr == nil || sB.Stats().RetiredErr == nil {
+			t.Fatalf("round %d expected retired errors on both sessions", i)
+		}
+		if err := fence.Admit(sA.Binding()); !errors.Is(err, ErrGenerationFenced) {
+			t.Fatalf("round %d expected ErrGenerationFenced after close, got %v", i, err)
+		}
+	}
+}

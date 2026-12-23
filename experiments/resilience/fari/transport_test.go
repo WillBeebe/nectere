@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"slices"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -16,7 +17,43 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-func TestComlinkDialAnswerSession(t *testing.T) {
+type comlinkPipePair struct {
+	initR io.ReadCloser
+	initW io.WriteCloser
+	respR io.ReadCloser
+	respW io.WriteCloser
+}
+
+func (p comlinkPipePair) close() {
+	_ = p.initR.Close()
+	_ = p.initW.Close()
+	_ = p.respR.Close()
+	_ = p.respW.Close()
+}
+
+func newNetPipePair(t *testing.T) comlinkPipePair {
+	t.Helper()
+	a, b := net.Pipe()
+	return comlinkPipePair{initR: a, initW: a, respR: b, respW: b}
+}
+
+func newOSPipePair(t *testing.T) comlinkPipePair {
+	t.Helper()
+	d2aR, d2aW, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	a2dR, a2dW, err := os.Pipe()
+	if err != nil {
+		_ = d2aR.Close()
+		_ = d2aW.Close()
+		t.Fatal(err)
+	}
+	return comlinkPipePair{initR: a2dR, initW: d2aW, respR: d2aR, respW: a2dW}
+}
+
+func runComlinkDialAnswerSession(t *testing.T, makePipes func(*testing.T) comlinkPipePair) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
 
@@ -47,9 +84,8 @@ func TestComlinkDialAnswerSession(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	a, b := net.Pipe()
-	defer a.Close()
-	defer b.Close()
+	pipes := makePipes(t)
+	defer pipes.close()
 
 	type answerRes struct {
 		sess *Session
@@ -57,7 +93,7 @@ func TestComlinkDialAnswerSession(t *testing.T) {
 	}
 	ansCh := make(chan answerRes, 1)
 	go func() {
-		sess, err := Answer(ctx, b, b, Config{
+		sess, err := Answer(ctx, pipes.respR, pipes.respW, Config{
 			Binding:            respBinding,
 			Identity:           &respKey,
 			ExpectedPeerAuthor: &initPub,
@@ -66,7 +102,7 @@ func TestComlinkDialAnswerSession(t *testing.T) {
 		ansCh <- answerRes{sess: sess, err: err}
 	}()
 
-	initSess, err := Dial(ctx, a, a, Config{
+	initSess, err := Dial(ctx, pipes.initR, pipes.initW, Config{
 		Binding:            initBinding,
 		Identity:           &initKey,
 		ExpectedPeerAuthor: &respPub,
@@ -79,8 +115,7 @@ func TestComlinkDialAnswerSession(t *testing.T) {
 		t.Fatalf("Dial failed: %v", err)
 	}
 	// Bootstrap pipes can close immediately after Dial/Answer return.
-	a.Close()
-	b.Close()
+	pipes.close()
 
 	comEp := initSess.Transport().(*ComlinkEndpoint)
 	sockDir := comEp.dir
@@ -161,6 +196,99 @@ func TestComlinkDialAnswerSession(t *testing.T) {
 	}
 	if !initSess.Stats().Finished || !respSess.Stats().Finished {
 		t.Fatal("expected both sessions finished")
+	}
+}
+
+func TestComlinkDialAnswerSession(t *testing.T) {
+	t.Run("net_pipe", func(t *testing.T) {
+		runComlinkDialAnswerSession(t, newNetPipePair)
+	})
+	t.Run("os_pipe", func(t *testing.T) {
+		runComlinkDialAnswerSession(t, newOSPipePair)
+	})
+}
+
+func TestComlinkOsPipeImmediateSend(t *testing.T) {
+	for _, dialerFirst := range []bool{true, false} {
+		name := "responder_first"
+		if dialerFirst {
+			name = "dialer_first"
+		}
+		t.Run(name, func(t *testing.T) {
+			for i := range 3 {
+				ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
+				pipes := newOSPipePair(t)
+
+				type epRes struct {
+					ep  *ComlinkEndpoint
+					err error
+				}
+				ansCh := make(chan epRes, 1)
+				go func() {
+					ep, err := AnswerEndpoint(ctx, pipes.respR, pipes.respW)
+					if err == nil && !dialerFirst {
+						_ = pipes.respR.Close()
+						_ = pipes.respW.Close()
+						_, _, sendErr := ep.SendFrame(ctx, "say", []uint16{fragFinal, uint16(200 + i)}, "")
+						if sendErr != nil {
+							err = sendErr
+						}
+					}
+					ansCh <- epRes{ep: ep, err: err}
+				}()
+
+				initEp, err := DialEndpoint(ctx, pipes.initR, pipes.initW)
+				if err != nil {
+					pipes.close()
+					cancel()
+					if errors.Is(err, syscall.EPERM) {
+						t.Skipf("Unix sockets unavailable: %v", err)
+					}
+					t.Fatalf("iter %d DialEndpoint failed: %v", i, err)
+				}
+				wantTokens := []uint16{fragFinal, uint16(100 + i)}
+				if dialerFirst {
+					// Immediately close dialer's pipe ends and send before AnswerEndpoint goroutine signals completion.
+					_ = pipes.initR.Close()
+					_ = pipes.initW.Close()
+					if _, _, err := initEp.SendFrame(ctx, "say", wantTokens, ""); err != nil {
+						_ = initEp.Close()
+						pipes.close()
+						cancel()
+						t.Fatalf("iter %d immediate SendFrame failed: %v", i, err)
+					}
+				} else {
+					wantTokens = []uint16{fragFinal, uint16(200 + i)}
+				}
+				ans := <-ansCh
+				if ans.err != nil {
+					_ = initEp.Close()
+					if ans.ep != nil {
+						_ = ans.ep.Close()
+					}
+					pipes.close()
+					cancel()
+					t.Fatalf("iter %d AnswerEndpoint failed: %v", i, ans.err)
+				}
+				var got stream.Frame
+				if dialerFirst {
+					got, _, err = ans.ep.RecvFrame(ctx)
+				} else {
+					got, _, err = initEp.RecvFrame(ctx)
+				}
+				if err != nil || !slices.Equal(got.Tokens, wantTokens) {
+					_ = initEp.Close()
+					_ = ans.ep.Close()
+					pipes.close()
+					cancel()
+					t.Fatalf("iter %d RecvFrame got=%v want=%v err=%v", i, got.Tokens, wantTokens, err)
+				}
+				_ = initEp.Close()
+				_ = ans.ep.Close()
+				pipes.close()
+				cancel()
+			}
+		})
 	}
 }
 
@@ -311,5 +439,73 @@ func TestCrossProtocolIsolationMemoriaRecallV1(t *testing.T) {
 	}
 	if err := respSess.AcceptBind(ctx); !errors.Is(err, ErrWrongProtocol) {
 		t.Fatalf("expected ErrWrongProtocol, got %v", err)
+	}
+
+	// 3. NewSession rejects external memoria/recall/v1 and v0 StreamEndpoints upfront via Ledger/Protocol check.
+	memEpA, memEpB, err := NewVirtualPair("call-mem-pair", WithVirtualProtocol("nectere/memoria/recall/v1"), WithVirtualIdentities(keyA, keyB))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memEpA.Close()
+	defer memEpB.Close()
+	if _, err := NewSession(memEpA, RoleInitiator, Config{Binding: binding, Clock: clk.Now}); !errors.Is(err, ErrWrongProtocol) {
+		t.Fatalf("expected ErrWrongProtocol for memoria/recall/v1 virtual endpoint, got %v", err)
+	}
+	extMemEp, err := NewStreamEndpoint(memoriaStream, keyA, pubB, func(context.Context, []byte) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer extMemEp.Close()
+	if _, err := NewSession(extMemEp, RoleInitiator, Config{Binding: binding, Clock: clk.Now}); !errors.Is(err, ErrWrongProtocol) {
+		t.Fatalf("expected ErrWrongProtocol for external memoria/recall/v1 stream, got %v", err)
+	}
+	v0Stream, err := stream.New(callID, ProtocolDigest(), pubA, pubB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v0Ep, err := NewStreamEndpoint(v0Stream, keyA, pubB, func(context.Context, []byte) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v0Ep.Close()
+	if _, err := NewSession(v0Ep, RoleInitiator, Config{Binding: binding, Clock: clk.Now}); !errors.Is(err, ErrWrongProtocol) {
+		t.Fatalf("expected ErrWrongProtocol for v0 stream, got %v", err)
+	}
+}
+
+func TestVirtualConcurrentCloseRace(t *testing.T) {
+	// Exercise simultaneous epA.Close() and epB.Close() across many rounds
+	// to verify no ABBA sync.Once deadlock occurs.
+	for i := range 100 {
+		epA, epB, err := NewVirtualPair("call-close-race")
+		if err != nil {
+			t.Fatal(err)
+		}
+		start := make(chan struct{})
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		for _, fn := range []func(){
+			func() { _ = epA.Close() },
+			func() { _ = epB.Close() },
+			func() { _ = epA.Close() },
+			func() { epB.SimulateDisconnect(io.EOF) },
+		} {
+			wg.Add(1)
+			go func(f func()) {
+				defer wg.Done()
+				<-start
+				f()
+			}(fn)
+		}
+		close(start)
+		go func() {
+			wg.Wait()
+			close(done)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatalf("round %d deadlocked during concurrent virtual Close", i)
+		}
 	}
 }

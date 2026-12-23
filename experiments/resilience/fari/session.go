@@ -131,7 +131,12 @@ func NewSession(ep Transport, role Role, cfg Config) (*Session, error) {
 	if ep == nil || ep.Stream() == nil {
 		return nil, ErrInvalidFrame
 	}
-	if ep.Stream().Protocol() != stream.ProtocolV1 {
+	st := ep.Stream()
+	if st.Protocol() != stream.ProtocolV1 {
+		return nil, ErrWrongProtocol
+	}
+	aID, bID := st.Authors()
+	if expectedLedger := nex.Hash([]string{stream.ProtocolV1, st.CallID(), ProtocolDigest(), aID, bID}); st.Ledger() != expectedLedger {
 		return nil, ErrWrongProtocol
 	}
 	if role != RoleInitiator && role != RoleResponder {

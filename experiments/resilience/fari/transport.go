@@ -336,11 +336,13 @@ func (e *StreamEndpoint) SimulateDisconnect(cause error) {
 
 // Close closes the virtual endpoint and signals EOF to a paired virtual peer.
 func (e *StreamEndpoint) Close() error {
+	closedHere := false
 	e.closeOnce.Do(func() {
 		e.stop(io.ErrClosedPipe)
-		if e.peer != nil {
-			e.peer.SimulateDisconnect(io.EOF)
-		}
+		closedHere = true
 	})
+	if closedHere && e.peer != nil {
+		e.peer.SimulateDisconnect(io.EOF)
+	}
 	return nil
 }

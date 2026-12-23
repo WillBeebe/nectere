@@ -318,14 +318,25 @@ func (c *ComlinkEndpoint) bootstrap(ctx context.Context, r io.Reader, w io.Write
 	if err := c.bindCall(call, self, peer, responder); err != nil {
 		return err
 	}
-	// Dialer emits readiness only after installing its inbound handler.
+	// Both endpoints must finish bindCall (EnableBinaryDataChannel + HandleData)
+	// before either sends over the Comlink data channel, even on buffered pipes.
+	// Responder writes first and dialer reads first so unbuffered pipes (net.Pipe)
+	// cannot deadlock while buffered pipes (os.Pipe) still serialize readiness.
+	var ready [1]byte
 	if responder {
-		var ready [1]byte
+		if n, err := w.Write([]byte{1}); err != nil || n != 1 {
+			return ErrBootstrap
+		}
 		if _, err := io.ReadFull(r, ready[:]); err != nil || ready[0] != 1 {
 			return ErrBootstrap
 		}
-	} else if n, err := w.Write([]byte{1}); err != nil || n != 1 {
-		return ErrBootstrap
+	} else {
+		if _, err := io.ReadFull(r, ready[:]); err != nil || ready[0] != 1 {
+			return ErrBootstrap
+		}
+		if n, err := w.Write([]byte{1}); err != nil || n != 1 {
+			return ErrBootstrap
+		}
 	}
 	return ctx.Err()
 }
