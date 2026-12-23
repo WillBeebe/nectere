@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/comlink/handset"
+	"github.com/WillBeebe/fari/wire/million"
+	"github.com/WillBeebe/fari/wire/picture"
 	"github.com/WillBeebe/nectere/v2/fari"
 	"github.com/WillBeebe/nexum/v3/circuit"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -190,6 +192,34 @@ func TestAcceptedComlinkCall(t *testing.T) {
 	case gotV1 := <-inboxV1:
 		if !reflect.DeepEqual(sentV1, gotV1) || len(gotV1.Tokens) != fari.MaxTokensV1 || pv1.ends[0].Root() != pv1.ends[1].Root() {
 			t.Fatalf("v1 comlink mismatch: len=%d", len(gotV1.Tokens))
+		}
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	// Media prefixes coexist with the v0 and v1 handlers on this answered call.
+	tx := fari.MediaRoute{Call: call, Segment: "run-1/source-1/lesson-1/0", PeerPhone: right, Sender: p.pubs[0], Receiver: p.pubs[1]}
+	rx := tx
+	rx.PeerPhone = left
+	frames := make(chan picture.Words, 1)
+	handler, err := rx.BindVideoReceiver(b, func(f picture.Words) { frames <- f })
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.HandleData(fari.VideoPrefix, handler)
+	send, err := tx.BindVideoSender(a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var frame picture.Words
+	frame[0][0], frame[143][7] = 65536, million.Count-1
+	if err := send(ctx, p.keys[0], frame); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case got := <-frames:
+		if got != frame {
+			t.Fatal("picture changed in transit")
 		}
 	case <-ctx.Done():
 		t.Fatal(ctx.Err())

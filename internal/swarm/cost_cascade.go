@@ -1151,7 +1151,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		explicitCallBalanceOverride := req.CallBalanceEnabled && !hasExplicitTaskSignals && !req.NoWidthDowngrade
 		preserveComplexRank3 := !req.MidTaskTaper && !explicitCallBalanceOverride && isComplexOrCritical && !primDegraded &&
 			(!primBV.quotaKnown || primBV.quotaPct >= complexDemoteFloor) && primRank >= 3
-		p2Cfg := placement.LoadPhase2WindowPolicyConfig()
+		p2Cfg := loadPhase2WindowPolicyConfig()
 		p2Arm := ""
 		if p2Cfg.Mode == placement.Phase2WindowModeCanary && p2Cfg.CanaryPct > 0 {
 			p2Arm = strings.TrimSpace(req.Phase2Arm)

@@ -187,7 +187,7 @@ func TestPhase2_StickyAssignmentAndChildRootSwarm(t *testing.T) {
 	childLS.mu.RUnlock()
 	wantEq(t, resolvedRoot, root.id, "child swarm must resolve rootSwarmID to parent root")
 
-	cfg := placement.LoadPhase2WindowPolicyConfig()
+	cfg := loadPhase2WindowPolicyConfig()
 	expRoot := h.mgr.ResolvePhase2Exposure(root.id, "sticky_task")
 	expChild := h.mgr.ResolvePhase2Exposure(resolvedRoot, "sticky_task")
 	wantEq(t, expChild.Arm, expRoot.Arm, "child and root must receive identical sticky arm")
@@ -461,7 +461,7 @@ func TestPhase2_E1StartRouterRetentionAndSafetyRejections(t *testing.T) {
 		})
 	})
 
-	cfg := placement.LoadPhase2WindowPolicyConfig()
+	cfg := loadPhase2WindowPolicyConfig()
 	ctrlTask := findPhase2TaskForArm(t, cfg, f.id, "t_e1_ctrl", placement.Phase2WindowArmControl)
 	treatTask := findPhase2TaskForArm(t, cfg, f.id, "t_e1_treat", placement.Phase2WindowArmTreatment)
 	techTask := findPhase2TaskForArm(t, cfg, f.id, "t_e1_tech", placement.Phase2WindowArmTreatment)
@@ -718,7 +718,7 @@ func TestPhase2_E1CostCascadeStep7AndInstantRollback(t *testing.T) {
 			p.StartRoutingEnabled = true
 		})
 	})
-	cfg := placement.LoadPhase2WindowPolicyConfig()
+	cfg := loadPhase2WindowPolicyConfig()
 	rbTask := findPhase2TaskForArm(t, cfg, f.id, "t_rb_treat", placement.Phase2WindowArmTreatment)
 	f.task(rbTask, "Clean standard handler update across three packages", func(r *CreateTaskRequest) {
 		r.CostTier = CostTierStandard

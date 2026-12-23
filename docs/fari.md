@@ -6,6 +6,10 @@ For Go callers, the [public Fari package](../fari/README.md) implements the Fari
 
 The browser dashboard uses [five Fari 4 surfaces](#render-task-progress-with-fari-4) for task selection, member filtering, progress style, theme selection and dependency navigation. Fari also compiles [Aurora's styles](../internal/server/themes) to CSS and drives the [animated graph backdrop](#animate-the-graph-backdrop).
 
+## Send media observations
+
+Go applications can use the [signed media routes](../fari/README.md#send-signed-audio-and-video-observations) on an answered Comlink binary v2 call. Both routes use eight glyphs per word, each with one million possible IDs. The audio route carries 24 spectral levels per hop. The video route verifies all 144 tile descriptions before delivering a frame. These routes run separately from `nex_fari` and the timing policy below.
+
 ## Run a four-track Fari 5 call
 
 The Nectere 2 release candidate uses the [Fari 5](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) timing policy in `dag-runner` with [Comlink 1.6.0](https://github.com/WillBeebe/comlink/releases/tag/v1.6.0). The server accepts four tracks for one two-second window on a local, answered call. The CLI needs a swarm ID, an operator token in `NECTERE_TOKEN` and an explicit target task. Choose an unclaimed or waiting task in a local swarm with TurnLoop enabled.

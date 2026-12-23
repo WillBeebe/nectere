@@ -68,7 +68,7 @@ def verify_binary_path(binary_path, command, expected_settings):
         for name, version in (
             ("comlink", "v1.6.0"),
             ("eventum", "v0.1.1"),
-            ("fari/wire", "v0.0.0-20261222183225-56c6a7a8bbb2"),
+            ("fari/wire", "v0.0.0-20261223010157-3c7ceace12a8"),
             ("nexum/v3", "v3.8.0"),
         ):
             dep = deps.get(f"github.com/WillBeebe/{name}", {})

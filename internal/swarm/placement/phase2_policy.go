@@ -3,7 +3,6 @@ package placement
 import (
 	"crypto/sha256"
 	"encoding/binary"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -105,11 +104,6 @@ type E1ReliefDecision struct {
 	Granted                   bool
 	RetainFastStandard        bool
 	Phase2E1FlashSurplusGrant bool
-}
-
-// LoadPhase2WindowPolicyConfig loads Phase 2 E0/E1 configuration from process env.
-func LoadPhase2WindowPolicyConfig() Phase2WindowPolicyConfig {
-	return LoadPhase2WindowPolicyConfigWithLookup(os.Getenv)
 }
 
 // LoadPhase2WindowPolicyConfigWithLookup loads Phase 2 E0/E1 configuration via lookupEnv.

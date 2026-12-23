@@ -8,6 +8,49 @@ The compiler, grammar, signed stream, Comlink adapter and bounded worker pool li
 
 Nectere uses v1 streams for [local and cross-host coordination](../docs/fari.md#coordination-over-comlink). Its [operation vocabulary](../internal/coordination/vocabulary.go) is specific to Nectere. Applications using this package can define their own.
 
+## Send signed audio and video observations
+
+The standard build exposes `MediaRoute` for an answered Comlink binary v2 call. Each route selects `fari/million8/v1`. A word packs eight ordered IDs from 0 through 999,999 into 20 bytes. Signing and transport add overhead. These observations describe audio or video. The source samples, lesson, rendering and playback remain with the application.
+
+| Handler prefix | Input | Signed Fari v1 turns per message | Segment limit |
+| --- | --- | ---: | ---: |
+| `fari.AudioPrefix` | `million.Word` describing 24 spectral bands | 1 | 512 hops |
+| `fari.VideoPrefix` | `picture.Words` with 144 tiles in row-major order | 2 | 64 frames |
+
+The types come from `github.com/WillBeebe/fari/wire/million` and `github.com/WillBeebe/fari/wire/picture`. The schema and lane order are pinned by the corresponding `spectral` or `picture` package. Generic v0/v1 speech, swarm coordination and the four-track timing policy keep their existing formats.
+
+Before sending, negotiate and enable binary v2 on both phones. Independently agree on ordered author keys and a fresh segment ID that identifies the run, source, lesson and starting observation. Use the other handset owner's public key as `PeerPhone`. Install the receiver first.
+
+```go
+rx := fari.MediaRoute{
+    Call: callID, Segment: segmentID, PeerPhone: phoneA,
+    Sender: authorA, Receiver: authorB,
+}
+handler, err := rx.BindAudioReceiver(b, func(w million.Word) { consume(w) })
+if err != nil {
+    return err
+}
+b.HandleData(fari.AudioPrefix, handler)
+```
+
+On the sending phone, keep the same call, segment and author order.
+
+```go
+tx := fari.MediaRoute{
+    Call: callID, Segment: segmentID, PeerPhone: phoneB,
+    Sender: authorA, Receiver: authorB,
+}
+send, err := tx.BindAudioSender(a)
+if err != nil {
+    return err
+}
+return send(ctx, keyA, word)
+```
+
+Use `BindVideoReceiver`, `VideoPrefix` and `BindVideoSender` for video. One binary message carries both signed envelopes with a four-byte big-endian length for the first. Only a completely verified frame reaches the callback. Callbacks run inline. Dispatch by call ID before invoking a handler if a phone has multiple calls.
+
+Send in chronological order. Reuse each binding until the segment ends. After any error, gap, restart, uncertain submission or segment limit, retire both endpoints and agree on a fresh segment ID before rebinding. Never derive pins or segment IDs from incoming data. A successful send confirms local submission only.
+
 ## Connect two agents
 
 The handset adapter is included in standard builds. Builds with the `google3` tag expose the signed stream API for caller-provided transports.

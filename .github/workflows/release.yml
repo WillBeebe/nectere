@@ -325,6 +325,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        if: startsWith(github.ref, 'refs/tags/v2.')
+        with:
+          go-version-file: go.mod
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: release-*-*
@@ -337,6 +341,21 @@ jobs:
           set -euo pipefail
           make dist-checksums
           echo "sha256=$(sha256sum dist/SHA256SUMS | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Check all 28 downloaded bundles and signed helpers against the v2 tag
+        if: startsWith(github.ref, 'refs/tags/v2.')
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(wc -l < dist/SHA256SUMS)" -eq 28
+          chmod -R a-w dist
+          for os in darwin linux; do
+            for arch in amd64 arm64; do
+              make verify-dist-platform DIST_DIR="$PWD/dist" TARGET_OS="$os" TARGET_ARCH="$arch"
+            done
+          done
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          sha256sum dist/SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-checksums
