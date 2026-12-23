@@ -25,7 +25,7 @@ import (
 )
 
 var (
-	CoreHosts = []string{"nectere"}
+	CoreHosts      = []string{"nectere"}
 	HostTarBundles = []string{
 		"codex-nectere",
 		"cursor-nectere",
@@ -260,6 +260,16 @@ func hostChoice(host string, isMCPB bool) (cipolicy.BundleHost, error) {
 	}
 }
 
+// reviewedDeps lists the sibling modules a shipped dag-runner must link, at the
+// versions go.mod selects. Update it in the same change as go.mod:
+// TestReviewedDepsMatchGoMod fails otherwise.
+var reviewedDeps = []struct{ name, version string }{
+	{"comlink", "v1.6.0"},
+	{"eventum", "v0.2.0"},
+	{"fari/wire", "v0.0.0-20261223010157-3c7ceace12a8"},
+	{"nexum/v3", "v3.9.0"},
+}
+
 func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSettings map[string]string, manifests []ExtManifest) error {
 	cp, err := cipolicy.ResolveCommandPolicy(roleForCommand(command))
 	if err != nil {
@@ -281,13 +291,7 @@ func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSett
 				Replace bool
 			}{Version: d.Version, Replace: hasReplace}
 		}
-		pinned := []struct{ name, version string }{
-			{"comlink", "v1.6.0"},
-			{"eventum", "v0.1.1"},
-			{"fari/wire", "v0.0.0-20261223010157-3c7ceace12a8"},
-			{"nexum/v3", "v3.8.0"},
-		}
-		for _, p := range pinned {
+		for _, p := range reviewedDeps {
 			dep, ok := deps["github.com/WillBeebe/"+p.name]
 			if !ok || dep.Version != p.version || dep.Replace {
 				return fmt.Errorf("%s must link the reviewed %s %s", command, p.name, p.version)
