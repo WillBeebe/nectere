@@ -1,0 +1,43 @@
+package fari
+
+import "errors"
+
+// Sentinel errors returned by package fari. Every protocol, identity, binding,
+// budget, framing, and transport validation failure fails closed.
+var (
+	ErrWrongProtocol         = errors.New("fari-ctrl: wrong protocol")
+	ErrInvalidBinding        = errors.New("fari-ctrl: invalid control binding")
+	ErrPrincipalMismatch     = errors.New("fari-ctrl: principal mismatch")
+	ErrUnauthorizedForward   = errors.New("fari-ctrl: unauthorized grant or frame forwarding")
+	ErrAuthorMismatch        = errors.New("fari-ctrl: signer author mismatch")
+	ErrParentMismatch        = errors.New("fari-ctrl: parent binding mismatch")
+	ErrSessionMismatch       = errors.New("fari-ctrl: session ID mismatch")
+	ErrInvalidGeneration     = errors.New("fari-ctrl: generation must be >= 1")
+	ErrStaleGeneration       = errors.New("fari-ctrl: stale generation")
+	ErrFutureGeneration      = errors.New("fari-ctrl: future generation")
+	ErrGenerationFenced      = errors.New("fari-ctrl: generation fenced below high-water mark")
+	ErrReplaySeq             = errors.New("fari-ctrl: duplicate or replayed sequence number")
+	ErrSequenceOrder         = errors.New("fari-ctrl: out-of-order sequence number")
+	ErrBindingExpired        = errors.New("fari-ctrl: control binding expired")
+	ErrExpiryMismatch        = errors.New("fari-ctrl: expiry mismatch")
+	ErrInvalidLimits         = errors.New("fari-ctrl: invalid limits")
+	ErrLimitsMismatch        = errors.New("fari-ctrl: limits mismatch")
+	ErrScopeDenied           = errors.New("fari-ctrl: scope outside AllowedScopes")
+	ErrCallLimitExceeded     = errors.New("fari-ctrl: max calls limit exceeded")
+	ErrFrameLimitExceeded    = errors.New("fari-ctrl: max frames limit exceeded")
+	ErrByteLimitExceeded     = errors.New("fari-ctrl: max bytes limit exceeded")
+	ErrTokenLimitExceeded    = errors.New("fari-ctrl: max tokens limit exceeded")
+	ErrInvalidGrant          = errors.New("fari-ctrl: invalid or unverifiable control grant")
+	ErrInvalidOpcode         = errors.New("fari-ctrl: invalid control opcode")
+	ErrInvalidMessage        = errors.New("fari-ctrl: malformed control message")
+	ErrInvalidFrame          = errors.New("fari-ctrl: invalid signed control frame")
+	ErrAckMissing            = errors.New("fari-ctrl: missing explicit signed acknowledgement")
+	ErrAckMismatch           = errors.New("fari-ctrl: signed acknowledgement mismatch")
+	ErrTransportDisconnected = errors.New("fari-ctrl: transport disconnected without signed acknowledgement")
+	ErrNotBound              = errors.New("fari-ctrl: session is not bound")
+	ErrAlreadyBound          = errors.New("fari-ctrl: session is already bound")
+	ErrSessionClosed         = errors.New("fari-ctrl: session closed or retired")
+	ErrUnexpectedReply       = errors.New("fari-ctrl: unexpected reply or missing target query")
+	ErrRetracted             = errors.New("fari-ctrl: target turn was retracted or rolled back")
+	ErrBootstrap             = errors.New("fari-ctrl: invalid local comlink bootstrap")
+)
