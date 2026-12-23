@@ -174,15 +174,24 @@ func TestLiveRepoScheduleAndExtensionsStatic(t *testing.T) {
 		t.Fatal(err)
 	}
 	repoRoot := DiscoverRepoRoot(wd)
+	outDir := t.TempDir()
 	report, err := Run(Options{
 		RepoRoot: repoRoot,
 		Mode:     ModeStatic,
+		OutDir:   outDir,
 	})
 	if err != nil {
 		t.Fatalf("depcheck.Run(static) error: %v", err)
 	}
 	if !report.OK || !report.Schedule.OK || !report.Extensions.OK {
 		t.Fatalf("live repo static check failed: %+v errors=%v", report, report.Errors)
+	}
+	written, err := os.ReadFile(filepath.Join(outDir, "dependencies-report.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if title, _, _ := strings.Cut(string(written), "\n"); !strings.Contains(title, "PASS") {
+		t.Fatalf("a passing check wrote the title %q", title)
 	}
 }
 
