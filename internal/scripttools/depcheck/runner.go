@@ -222,6 +222,7 @@ func Run(opts Options) (Report, error) {
 
 	if opts.Mode == ModeStatic {
 		report.Environment = CollectEnvironment(repoRoot, opts.ModCache, "off", "off")
+		report.OK = len(report.Errors) == 0 // The written report records the result.
 		if opts.OutDir != "" && !opts.DryRun {
 			if wErr := WriteArtifacts(opts.OutDir, report); wErr != nil {
 				report.Errors = append(report.Errors, fmt.Sprintf("write artifacts: %v", wErr))
@@ -347,6 +348,7 @@ func Run(opts Options) (Report, error) {
 		report.Suites = append(report.Suites, sr)
 	}
 
+	report.OK = len(report.Errors) == 0 // The written report records the result.
 	if opts.OutDir != "" {
 		if wErr := WriteArtifacts(opts.OutDir, report); wErr != nil {
 			report.Errors = append(report.Errors, fmt.Sprintf("write artifacts: %v", wErr))
