@@ -14,6 +14,7 @@ github = "https://github.com/WillBeebe/nectere"
 assets = (
     "index.html",
     "engineering.html",
+    "fonts.css",
     "tokens.css",
     "shell.css",
     "blueprint.css",
@@ -36,6 +37,16 @@ assets = (
     "player/sound.js",
     "player/execution.js",
     "player/player.js",
+    "fonts/instrument-sans.woff2",
+    "fonts/instrument-sans-OFL.txt",
+    "fonts/ibm-plex-mono-400.woff2",
+    "fonts/ibm-plex-mono-500.woff2",
+    "fonts/ibm-plex-mono-600.woff2",
+    "fonts/ibm-plex-mono-OFL.txt",
+    "fonts/kanit-600.woff2",
+    "fonts/kanit-600-italic.woff2",
+    "fonts/kanit-700-italic.woff2",
+    "fonts/kanit-OFL.txt",
 )
 
 

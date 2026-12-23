@@ -40,34 +40,57 @@ class EngineeringBlueprintsTests(unittest.TestCase):
         self.html = self.eng_path.read_text(encoding="utf-8")
         self.parsed = _PageInspector(self.html)
 
-    def test_shell_contract_and_assets(self):
+    def test_page_contract_and_assets(self):
         self.assertEqual(self.parsed.body_attrs.get("data-root"), ".")
         self.assertEqual(self.parsed.body_attrs.get("data-project"), "nectere")
         self.assertEqual(self.parsed.body_attrs.get("data-page"), "engineering")
-        self.assertIn('data-catena-shell="header"', self.html)
-        self.assertIn('data-catena-shell="footer"', self.html)
-        for asset in ("tokens.css", "shell.css", "blueprint.css", "ecosystem.js"):
+        for asset in ("fonts.css", "tokens.css", "shell.css", "blueprint.css", "identity.css", "ecosystem.js"):
             self.assertIn(f"./{asset}", self.html)
             self.assertTrue((self.out / asset).is_file(), asset)
+        nav = re.search(r'<nav class="top".*?</nav>', self.html, re.S).group(0)
+        for name in ("Catena", "Comlink", "Nexum", "Fari", "Nectere", "Cogitamus", "Memoria", "Eventum"):
+            self.assertIn(f">{name}</a>", nav)
 
-        eco_js = (self.out / "ecosystem.js").read_text(encoding="utf-8")
-        for theme in ("cyanotype", "vellum", "mechanics", "slate-cad"):
-            self.assertIn(f'"{theme}"', eco_js)
-        for proj in ("Catena", "Comlink", "Nexum", "Fari", "Nectere"):
-            self.assertIn(f"'{proj}'", eco_js)
+    def test_drawings_and_numbered_notes(self):
+        for name in ("models", "ring", "loop", "four-track", "dwg-01", "dwg-02", "dwg-03", "dwg-04",
+                     "benchmarks", "mcp-tools"):
+            self.assertIn(name, self.parsed.ids)
 
-    def test_four_plates_callouts_and_controls(self):
-        for n in range(1, 5):
-            self.assertIn(f'id="dwg-0{n}"', self.html)
-            self.assertIn(f'data-bp-id="cat-nec-00{n}"', self.html)
-            self.assertIn(f"CAT-NEC-00{n}", self.html)
+        # Notes run from 1 without a gap, and each numeral in a drawing leads to one.
+        notes = [int(i[1:]) for i in self.parsed.ids if re.fullmatch(r"c\d+", i)]
+        self.assertEqual(notes, list(range(1, len(notes) + 1)))
+        self.assertGreaterEqual(len(notes), 25)
+        numerals = [int(n) for n in re.findall(r'<a class="no" href="#c(\d+)"', self.html)]
+        self.assertTrue(numerals)
+        self.assertLessEqual(set(numerals), set(notes))
 
-        self.assertEqual(len(re.findall(r'class="bp-callout-panel"', self.html)), 4)
-        self.assertEqual(len(re.findall(r'data-bp-theme-controls', self.html)), 4)
-        self.assertEqual(len(re.findall(r'data-bp-zoom="reset"', self.html)), 4)
-        self.assertEqual(len(re.findall(r'data-bp-grid-toggle', self.html)), 4)
-        self.assertEqual(len(re.findall(r'data-bp-expand', self.html)), 4)
-        self.assertGreaterEqual(len(re.findall(r'data-callout="\d+"', self.html)), 25)
+    def test_loop_reference_matches_the_policy(self):
+        """Every question, answer, action and reason in the Fari policy is on the page."""
+        policy = (build.repo / "internal/turnloop/contract/policy.fari").read_text(encoding="utf-8")
+        loop = self.html[self.html.index('id="loop"'):self.html.index('id="four-track"')]
+        for name, count in (("dimensions", 8), ("dispositions", 4), ("actions", 18), ("reasons", 38)):
+            words = re.search(rf'^set valid_{name} "([^"]+)"', policy, re.M).group(1).split()
+            self.assertEqual(len(words), count, name)
+            for word in words:
+                self.assertRegex(loop, rf"\b{word}\b", name)
+
+    def test_second_look_matches_the_policy_and_report(self):
+        """The rules, reasons and replay numbers come from the policy file and the report."""
+        page = self.html[self.html.index('id="second-look"'):self.html.index('id="four-track"')]
+        policy = (build.repo / "internal/turnloop/contract/deliberation.fari").read_text(encoding="utf-8")
+        reasons = re.search(r'^set valid_eligibility_rejections "([^"]+)"', policy, re.M).group(1).split()
+        self.assertEqual(len(reasons), 11)
+        rules = set(re.findall(r'grant "((?:skip|challenge|stop|single)_\w+)"', policy))
+        self.assertEqual(len(rules), 16)
+        for word in [*reasons, *sorted(rules)]:
+            self.assertRegex(page, rf"\b{word}\b")
+        report = (build.repo / "docs/adaptive-reasoning-and-starter-memoria.md").read_text(encoding="utf-8")
+        for arm, p50, p95 in (("1_pass", "0.206", "0.888"), ("2_parallel", "0.367", "1.869"),
+                              ("2_sequential_propose_challenge", "0.244", "0.780")):
+            row = next(line for line in report.splitlines() if line.startswith(f"| `{arm}`"))
+            self.assertIn(f"{p50} / {p95}", row)
+            self.assertIn(f"{p50} ms", page)
+            self.assertIn(f"{p95} ms", page)
 
     def test_all_35_mcp_tools_documented(self):
         tools_go = (build.repo / "internal/mcp/tools.go").read_text(encoding="utf-8")
@@ -113,7 +136,7 @@ class EngineeringBlueprintsTests(unittest.TestCase):
             "DESIGN_SYSTEM.md",
             "El" + "ora",
         )
-        self.assertIn("Go Core · Apache-2.0", self.html)
+        self.assertIn("Go, Apache-2.0", self.html)
         for token in banned:
             self.assertNotIn(token, self.html, f"unexpected token {token!r} in engineering.html")
 

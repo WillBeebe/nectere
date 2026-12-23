@@ -1,10 +1,12 @@
 # Nectere
 
-[Nectere](https://nectere.fyi/) is Layer 04 of the [Catena](https://catena.fyi/) agentic operating stack and coordinates coding agents on a live task graph.
+[Nectere](https://nectere.fyi/) runs a team of coding agents on one live plan.
+It is Layer 04 of the [Catena](https://catena.fyi/) agentic operating stack.
 Teams can split work, change dependencies, reserve file paths and ask an
-independent witness to review a result. The shared board records updates.
-Private conversations stay between the two members. See the
-[engineering blueprints](https://nectere.fyi/engineering.html) for architectural diagrams and verified measurements.
+independent reviewer to check a result. The shared board records updates.
+Private conversations stay between the two members. The
+[engineering page](https://nectere.fyi/engineering.html) has the drawings,
+limits, measurements and all 35 tools.
 
 ## Start a swarm
 
@@ -16,6 +18,53 @@ Verify the archive before extracting it into `~/.gemini/config/plugins`.
 Enable Nectere under **Customizations → Installed → Plugins** and type
 `/nectere` in chat. The [first swarm walkthrough](https://github.com/WillBeebe/nectere/blob/main/docs/first-swarm.md)
 covers setup through review.
+
+## Upgrade to Nectere 2
+
+Nectere 2.0.0 uses Fari 5.0.0 and Comlink 1.6.0. Read the
+[migration guide](https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/nectere-2.md)
+before upgrading.
+
+- Go imports move to `github.com/WillBeebe/nectere/v2`.
+- Plugin users replace the whole bundle and keep the bundled extensions
+  together. Keep the last working bundle and a matching store backup.
+- Older voice clients must send `kind` with `voice-frame` and `voice-audio`.
+- macOS builds are not signed or notarized by Apple yet.
+
+## The thinking loop
+
+After every model turn, Nectere answers eight questions about the whole team:
+workforce, graph, progress, resources, models, verification, cooperation and
+completion. It makes no model calls to do it. Each question is answered `act`,
+`keep`, `blocked` or `unknown`, and a missing fact is always `unknown`. The
+decision and its ordered actions are saved in one transaction before anything
+runs. Each action is checked again against live state, and stale ones are dropped.
+
+It also runs when capacity frees up, demand changes, a deadline gets close,
+pressure shifts or work is cancelled. It is on by default. Set
+`NECTERE_TURNLOOP_ENABLE=0` to turn it off. Settling a goal and work outside the
+budget or scope are only ever proposed. Read the
+[contract](https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/native-reasoning-contract.md)
+or [see the loop drawn](https://nectere.fyi/engineering.html#loop).
+
+On main, and newer than 2.0.0: when a planned wake-up reached nobody last time, or
+a quota or permission limit is in the way, one more read-only pass asks why before
+anything is sent. It makes no model calls and the turn still commits once. Set
+`NECTERE_TURNLOOP_DISABLE_DELIBERATION=1` to keep a single pass. A signed starter
+bundle gives a new install its first forecasts (`NECTERE_STARTER_MEMORIA=0` turns
+it off), and an evidence critic checks reports before review. Neither can accept
+work. Read the [guide](https://github.com/WillBeebe/nectere/blob/main/docs/adaptive-reasoning-and-starter-memoria.md)
+or [see the second look](https://nectere.fyi/engineering.html#second-look).
+
+## Four-track calls
+
+A Fari 5 policy can read one still, two video frames, two sound blocks and a
+revisable caption on one clock, over a signed local Comlink call. Early answers
+change nothing. A verified final yes can put one task you chose on hold, once.
+Check `applied` and `checkpoint` in the last response. If that response is lost,
+read the task before trying again. The
+[integration guide](https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/fari.md#run-a-four-track-fari-5-call)
+has the input format and a local demo.
 
 ## How agents coordinate
 
