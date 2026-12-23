@@ -74,7 +74,7 @@ svg {
   stroke-linejoin: round;
 }
 .wrap {
-  width: min(1110px,100% - 80px);
+  width: min(1260px,100% - 64px);
   margin: 0 auto;
 }
 header {
@@ -311,22 +311,40 @@ input:focus-visible+i {
   font-weight: 460;
   border-radius: 9px;
 }
+.panel-head,#presets {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+#presets {
+  gap: 6px;
+}
+#presets button {
+  padding: 4px 10px;
+  font-size: 12px;
+  background: transparent;
+  color: #c2c5ce;
+}
+#presets button:hover:enabled {
+  color: var(--ink);
+  background: #ffffff0c;
+}
 #cards {
   display: grid;
-  grid-template-columns: repeat(3,minmax(0,1fr));
-  gap: 16px;
+  grid-template-columns: repeat(4,minmax(0,1fr));
+  gap: 12px;
 }
 article {
   --c: var(--peach);
   --rgb: 255,158,102;
   position: relative;
   border: 1px solid #ffffff1a;
-  border-radius: 21px;
-  background: radial-gradient(ellipse 220px 170px at 9% -8%,rgba(var(--rgb),.09),transparent),var(--panel);
-  padding: 19px 21px 15px;
+  border-radius: 18px;
+  background: radial-gradient(ellipse 200px 150px at 9% -8%,rgba(var(--rgb),.09),transparent),var(--panel);
+  padding: 14px 16px 12px;
   display: flex;
   flex-direction: column;
-  min-height: 189px;
+  min-height: 156px;
   transition: border-color .2s;
 }
 article.lumen {
@@ -336,6 +354,42 @@ article.lumen {
 article.nova {
   --c: var(--blue);
   --rgb: 150,135,255;
+}
+article.orion {
+  --c: #7cc8ff;
+  --rgb: 124,200,255;
+}
+article.vega {
+  --c: #ff9ec4;
+  --rgb: 255,158,196;
+}
+article.lyra {
+  --c: #ffd57a;
+  --rgb: 255,213,122;
+}
+article.cyrus {
+  --c: #7de5a4;
+  --rgb: 125,229,164;
+}
+article.echo {
+  --c: #7ce8f5;
+  --rgb: 124,232,245;
+}
+article.solis {
+  --c: #ff9e85;
+  --rgb: 255,158,133;
+}
+article.kepler {
+  --c: #98a8ff;
+  --rgb: 152,168,255;
+}
+article.mira {
+  --c: #d5a6ff;
+  --rgb: 213,166,255;
+}
+article.zenith {
+  --c: #b8e986;
+  --rgb: 184,233,134;
 }
 article.reacting {
   border-color: rgba(var(--rgb),.56);
@@ -370,17 +424,44 @@ article.unselected .answer {
 }
 .planet {
   display: block;
-  width: 44px;
-  height: 44px;
+  width: 36px;
+  height: 36px;
   border-radius: 100%;
   background: radial-gradient(ellipse at 34% 25%,#fff8e8,#ffd1a2 18%,#f59570 43%,#9f4c52 66%,#522a42 76%,#e09896 91%);
-  box-shadow: 0 0 27px -5px rgba(var(--rgb),.23),inset -2px -2px 4px #ffffff2b;
+  box-shadow: 0 0 24px -5px rgba(var(--rgb),.23),inset -2px -2px 4px #ffffff2b;
 }
 .lumen .planet {
   background: radial-gradient(ellipse at 34% 25%,#effff8,#98ffe7 19%,#4ac8b6 42%,#297a88 64%,#1a4759 77%,#80d3db 91%);
 }
 .nova .planet {
   background: radial-gradient(ellipse at 34% 25%,#fcf3ff,#d8c5ff 19%,#a087f8 43%,#6552ab 63%,#393266 78%,#a09aec 91%);
+}
+.orion .planet {
+  background: radial-gradient(ellipse at 34% 25%,#f0faff,#a7dcff 19%,#4da7f0 43%,#2b5d9e 64%,#193259 78%,#7eb8eb 91%);
+}
+.vega .planet {
+  background: radial-gradient(ellipse at 34% 25%,#fff2f8,#ffc2db 19%,#eb73a5 43%,#963d66 64%,#52213b 78%,#df90b4 91%);
+}
+.lyra .planet {
+  background: radial-gradient(ellipse at 34% 25%,#fffbec,#ffe7a3 19%,#ebb449 43%,#966a22 64%,#523914 78%,#dfc07a 91%);
+}
+.cyrus .planet {
+  background: radial-gradient(ellipse at 34% 25%,#effef5,#aaf2c4 19%,#4bc47f 43%,#27754e 64%,#17422d 78%,#7fd1a4 91%);
+}
+.echo .planet {
+  background: radial-gradient(ellipse at 34% 25%,#efffff,#a8f3fc 19%,#46bfd4 43%,#236d85 64%,#153c4d 78%,#7cccd9 91%);
+}
+.solis .planet {
+  background: radial-gradient(ellipse at 34% 25%,#fff4f0,#ffc0ad 19%,#f07759 43%,#9c3e2e 64%,#54201a 78%,#e0917e 91%);
+}
+.kepler .planet {
+  background: radial-gradient(ellipse at 34% 25%,#f2f4ff,#bec9ff 19%,#6c82f2 43%,#3f4ea1 64%,#232b5e 78%,#8e9ee6 91%);
+}
+.mira .planet {
+  background: radial-gradient(ellipse at 34% 25%,#fbf2ff,#e6c2ff 19%,#b878f0 43%,#7342a3 64%,#412361 78%,#c396e6 91%);
+}
+.zenith .planet {
+  background: radial-gradient(ellipse at 34% 25%,#f8fff0,#d5f5a8 19%,#8cc951 43%,#4e7d29 64%,#2b4717 78%,#a9d67c 91%);
 }
 strong {
   font-weight: 560;
@@ -414,16 +495,16 @@ small {
   opacity: 1;
 }
 .answer {
-  font-size: 18px;
-  line-height: 1.5;
-  letter-spacing: -.024em;
-  margin: 19px 0;
+  font-size: 15px;
+  line-height: 1.45;
+  letter-spacing: -.02em;
+  margin: 12px 0;
   overflow-wrap: anywhere;
   flex: 1;
 }
 .answer.waiting {
   color: #9398a7;
-  font-size: 15px;
+  font-size: 14px;
 }
 .sub {
   border-top: 1px solid var(--line);
@@ -573,11 +654,17 @@ dialog::backdrop {
   background: #070811bd;
   backdrop-filter: blur(7px);
 }
+@media (max-width: 1080px) {
+  #cards {
+    grid-template-columns: repeat(3,minmax(0,1fr));
+  }
+}
 @media (max-width: 910px) {
   .wrap {
     width: calc(100% - 42px);
   }
   #cards {
+    grid-template-columns: repeat(2,minmax(0,1fr));
     gap: 11px;
   }
   article {

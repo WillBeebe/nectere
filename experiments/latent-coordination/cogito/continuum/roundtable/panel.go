@@ -32,7 +32,14 @@ type Reaction struct {
 	Route   string  `json:"route,omitempty"`
 }
 
-var ids = [...]string{"atlas", "lumen", "nova"}
+var ids = [...]string{
+	"atlas", "lumen", "nova", "orion",
+	"vega", "lyra", "cyrus", "echo",
+	"solis", "kepler", "mira", "zenith",
+}
+
+// Minds returns the ordered list of independent minds in a panel.
+func Minds() []string { return slices.Clone(ids[:]) }
 
 type mind struct {
 	bank    recall.Bank
@@ -41,7 +48,7 @@ type mind struct {
 }
 
 // Panel is safe for concurrent callers. Use a fresh panel per research
-// session. Its zero value holds three empty conversations.
+// session. Its zero value holds twelve independent empty conversations.
 type Panel struct {
 	mu    sync.Mutex
 	minds [len(ids)]mind
@@ -90,7 +97,7 @@ func (p *Panel) Listen(ctx context.Context, text string, targets []string, commi
 		return nil, errors.New("expected a transcript of 1 to 1024 UTF-8 bytes")
 	}
 	if len(targets) == 0 || len(targets) > len(ids) {
-		return nil, errors.New("select one to three minds")
+		return nil, errors.New("select one to twelve minds")
 	}
 	slots := make([]int, 0, len(targets))
 	for _, id := range targets {

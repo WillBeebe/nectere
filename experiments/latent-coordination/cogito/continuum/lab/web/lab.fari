@@ -89,7 +89,7 @@ rule "svg"
 end
 
 rule ".wrap"
-  width = "min(1110px,100% - 80px)"
+  width = "min(1260px,100% - 64px)"
   margin = "0 auto"
 end
 
@@ -371,10 +371,32 @@ rule "#options select"
   border_radius = "9px"
 end
 
+rule ".panel-head,#presets"
+  display = "flex"
+  align_items = "center"
+  gap = "10px"
+end
+
+rule "#presets"
+  gap = "6px"
+end
+
+rule "#presets button"
+  padding = "4px 10px"
+  font_size = "12px"
+  background = "transparent"
+  color = "#c2c5ce"
+end
+
+rule "#presets button:hover:enabled"
+  color = "var(--ink)"
+  background = "#ffffff0c"
+end
+
 rule "#cards"
   display = "grid"
-  grid_template_columns = "repeat(3,minmax(0,1fr))"
-  gap = "16px"
+  grid_template_columns = "repeat(4,minmax(0,1fr))"
+  gap = "12px"
 end
 
 rule "article"
@@ -382,12 +404,12 @@ rule "article"
   token rgb = "255,158,102"
   position = "relative"
   border = "1px solid #ffffff1a"
-  border_radius = "21px"
-  background = "radial-gradient(ellipse 220px 170px at 9% -8%,rgba(var(--rgb),.09),transparent),var(--panel)"
-  padding = "19px 21px 15px"
+  border_radius = "18px"
+  background = "radial-gradient(ellipse 200px 150px at 9% -8%,rgba(var(--rgb),.09),transparent),var(--panel)"
+  padding = "14px 16px 12px"
   display = "flex"
   flex_direction = "column"
-  min_height = "189px"
+  min_height = "156px"
   transition = "border-color .2s"
 end
 
@@ -399,6 +421,51 @@ end
 rule "article.nova"
   token c = "var(--blue)"
   token rgb = "150,135,255"
+end
+
+rule "article.orion"
+  token c = "#7cc8ff"
+  token rgb = "124,200,255"
+end
+
+rule "article.vega"
+  token c = "#ff9ec4"
+  token rgb = "255,158,196"
+end
+
+rule "article.lyra"
+  token c = "#ffd57a"
+  token rgb = "255,213,122"
+end
+
+rule "article.cyrus"
+  token c = "#7de5a4"
+  token rgb = "125,229,164"
+end
+
+rule "article.echo"
+  token c = "#7ce8f5"
+  token rgb = "124,232,245"
+end
+
+rule "article.solis"
+  token c = "#ff9e85"
+  token rgb = "255,158,133"
+end
+
+rule "article.kepler"
+  token c = "#98a8ff"
+  token rgb = "152,168,255"
+end
+
+rule "article.mira"
+  token c = "#d5a6ff"
+  token rgb = "213,166,255"
+end
+
+rule "article.zenith"
+  token c = "#b8e986"
+  token rgb = "184,233,134"
 end
 
 rule "article.reacting"
@@ -441,11 +508,11 @@ end
 
 rule ".planet"
   display = "block"
-  width = "44px"
-  height = "44px"
+  width = "36px"
+  height = "36px"
   border_radius = "100%"
   background = "radial-gradient(ellipse at 34% 25%,#fff8e8,#ffd1a2 18%,#f59570 43%,#9f4c52 66%,#522a42 76%,#e09896 91%)"
-  box_shadow = "0 0 27px -5px rgba(var(--rgb),.23),inset -2px -2px 4px #ffffff2b"
+  box_shadow = "0 0 24px -5px rgba(var(--rgb),.23),inset -2px -2px 4px #ffffff2b"
 end
 
 rule ".lumen .planet"
@@ -454,6 +521,42 @@ end
 
 rule ".nova .planet"
   background = "radial-gradient(ellipse at 34% 25%,#fcf3ff,#d8c5ff 19%,#a087f8 43%,#6552ab 63%,#393266 78%,#a09aec 91%)"
+end
+
+rule ".orion .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#f0faff,#a7dcff 19%,#4da7f0 43%,#2b5d9e 64%,#193259 78%,#7eb8eb 91%)"
+end
+
+rule ".vega .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#fff2f8,#ffc2db 19%,#eb73a5 43%,#963d66 64%,#52213b 78%,#df90b4 91%)"
+end
+
+rule ".lyra .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#fffbec,#ffe7a3 19%,#ebb449 43%,#966a22 64%,#523914 78%,#dfc07a 91%)"
+end
+
+rule ".cyrus .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#effef5,#aaf2c4 19%,#4bc47f 43%,#27754e 64%,#17422d 78%,#7fd1a4 91%)"
+end
+
+rule ".echo .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#efffff,#a8f3fc 19%,#46bfd4 43%,#236d85 64%,#153c4d 78%,#7cccd9 91%)"
+end
+
+rule ".solis .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#fff4f0,#ffc0ad 19%,#f07759 43%,#9c3e2e 64%,#54201a 78%,#e0917e 91%)"
+end
+
+rule ".kepler .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#f2f4ff,#bec9ff 19%,#6c82f2 43%,#3f4ea1 64%,#232b5e 78%,#8e9ee6 91%)"
+end
+
+rule ".mira .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#fbf2ff,#e6c2ff 19%,#b878f0 43%,#7342a3 64%,#412361 78%,#c396e6 91%)"
+end
+
+rule ".zenith .planet"
+  background = "radial-gradient(ellipse at 34% 25%,#f8fff0,#d5f5a8 19%,#8cc951 43%,#4e7d29 64%,#2b4717 78%,#a9d67c 91%)"
 end
 
 rule "strong"
@@ -493,17 +596,17 @@ rule ".head button:disabled"
 end
 
 rule ".answer"
-  font_size = "18px"
-  line_height = "1.5"
-  letter_spacing = "-.024em"
-  margin = "19px 0"
+  font_size = "15px"
+  line_height = "1.45"
+  letter_spacing = "-.02em"
+  margin = "12px 0"
   overflow_wrap = "anywhere"
   flex = "1"
 end
 
 rule ".answer.waiting"
   color = "#9398a7"
-  font_size = "15px"
+  font_size = "14px"
 end
 
 rule ".sub"
@@ -684,11 +787,18 @@ rule "dialog::backdrop"
   backdrop_filter = "blur(7px)"
 end
 
+media "(max-width: 1080px)"
+  rule "#cards"
+    grid_template_columns = "repeat(3,minmax(0,1fr))"
+  end
+end
+
 media "(max-width: 910px)"
   rule ".wrap"
     width = "calc(100% - 42px)"
   end
   rule "#cards"
+    grid_template_columns = "repeat(2,minmax(0,1fr))"
     gap = "11px"
   end
   rule "article"

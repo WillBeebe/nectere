@@ -111,7 +111,7 @@ func TestBinding(t *testing.T) {
 	if id.CallID == "" || id.Channel == "" || id.ProducerID == "" || id.CallerID == id.CalleeID || id.Epoch == 0 {
 		t.Fatalf("incomplete binding %+v", id)
 	}
-	body, err := json.Marshal(observation{ProducerID: id.ProducerID, Epoch: id.Epoch, Track: "still", Span: media.Interval{End: end}, Gray: make([]byte, Width*Height)})
+	body, err := marshalObservation(observation{ProducerID: id.ProducerID, Epoch: id.Epoch, Track: "still", Span: media.Interval{End: end}, Gray: make([]byte, Width*Height)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -148,6 +148,9 @@ func TestBinding(t *testing.T) {
 	}
 	if _, err := p.Video(fresh, media.Interval{Start: 1, End: 21}, make([]byte, Width*Height)); !errors.Is(err, media.ErrOutside) {
 		t.Fatal("bad pts: ", err)
+	}
+	if _, err := unmarshalObservation([]byte{99, 1, 0, 0}); !errors.Is(err, media.ErrInvalid) {
+		t.Fatalf("accepted bad observation version: %v", err)
 	}
 	if _, err := p.Preview(); err != nil {
 		t.Fatal(err)

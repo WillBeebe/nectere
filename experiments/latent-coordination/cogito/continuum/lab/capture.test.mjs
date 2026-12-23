@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import {test} from 'node:test'
-import {atEndpoint,recordMicrophone} from './web/capture.js'
+import {atEndpoint,createMicSession,recordMicrophone} from './web/capture.js'
 
 const tick=()=>new Promise(resolve=>setImmediate(resolve))
 function deferred(){
@@ -83,7 +83,7 @@ test('keep leading words and the trailing 20 ms frame while the remote stream op
  assert.deepEqual(f.stats.packets,[])
  opening.resolve(f.output)
  assert.equal(await r.done,f.output)
- assert.deepEqual(f.stats.packets.map(p=>p.length),[1280,1280,320])
+ assert.deepEqual(f.stats.packets.map(p=>p.length),[640,640,640,640,320])
  const samples=f.stats.packets.flatMap(p=>Array.from(p))
  for(let i=0;i<9;i++)assert.equal(samples[i*320+1],i+1)
  assert.ok(f.stats.source.disconnected&&f.stats.worklet.disconnected)
@@ -127,7 +127,7 @@ for(const mode of ['absent','module','construction','processor','stall','no fram
   r.finish()
   await r.done
   assert.deepEqual(f.stats.frames,[[320,20],[320,40],[320,60],[320,80],[320,100]])
-  assert.deepEqual(f.stats.packets.map(p=>p.length),[1280,320])
+  assert.deepEqual(f.stats.packets.map(p=>p.length),[640,640,320])
   assert.equal(f.stats.script.onaudioprocess,null)
   assert.equal(f.stats.stops,1)
  })
@@ -186,4 +186,34 @@ test('endpoint waits for voiced input, complete pauses and up-to-date audio',()=
  assert.equal(atEndpoint({...p,transcript:''},800,2480),false)
  assert.equal(atEndpoint({...p,transcript:'',quiet:1200},800,2480),true)
  assert.equal(atEndpoint({...p,transcript:'',quiet:1200},1600,2480),false)
+})
+
+test('warm mic session reuses getUserMedia across turns and releases cleanly',async t=>{
+ const f=fixture(t)
+ let liveState=false
+ const session=createMicSession(f.ctx,live=>{liveState=live})
+ const r1=recordMicrophone(f.ctx,async()=>f.output,()=>{},{session})
+ await tick()
+ f.send(1);f.send(2)
+ r1.finish()
+ await r1.done
+ assert.equal(f.stats.requests,1)
+ assert.equal(f.stats.stops,0)
+ assert.equal(liveState,true)
+ assert.equal(session.live,true)
+ // Frames arriving while idle between turns are dropped cleanly.
+ f.send(99)
+ const beforePackets=f.stats.packets.length
+ const r2=recordMicrophone(f.ctx,async()=>f.output,()=>{},{session})
+ await tick()
+ f.send(3);f.send(4)
+ r2.finish()
+ await r2.done
+ assert.equal(f.stats.requests,1)
+ assert.equal(f.stats.stops,0)
+ assert.equal(f.stats.packets.length,beforePackets+1)
+ session.release()
+ assert.equal(f.stats.stops,1)
+ assert.equal(liveState,false)
+ assert.equal(session.live,false)
 })
