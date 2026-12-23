@@ -832,9 +832,8 @@ func (m *Manager) WatchObligations(
 			rCode := "eligible"
 			if eligibleCount == 0 {
 				rState = "unmatchable"
-				if tagMismatch {
-					rCode = "tag_mismatch"
-				} else if len(idleWorkers) == 0 {
+				// Keep tag details in TagMismatch and RejectedReasonCounts, not the escalation enum.
+				if !tagMismatch && len(idleWorkers) == 0 {
 					rCode = "no_idle_worker"
 				} else {
 					rCode = WatchEscalationDispatchUnmatchable

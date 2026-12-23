@@ -17,10 +17,10 @@ import (
 
 type (
 	watchProbeRequest struct {
-		EffectKey    string `json:"effect_key"`
-		ObligationID string `json:"obligation_id"`
-		Generation   uint64 `json:"generation"`
-		Epoch        uint64 `json:"epoch"`
+		EffectKey    string  `json:"effect_key"`
+		ObligationID string  `json:"obligation_id"`
+		Generation   *uint64 `json:"generation"`
+		Epoch        *uint64 `json:"epoch"`
 	}
 
 	watchEscalateRequest struct {
@@ -174,8 +174,13 @@ func (s *Server) handleWatchProbe(w http.ResponseWriter, r *http.Request, swarmI
 		writeErr(w, http.StatusBadRequest, "invalid probe payload")
 		return
 	}
-	if !swarm.IsLowerHex64(req.EffectKey) || !swarm.IsLowerHex64(req.ObligationID) || req.Generation == 0 || req.Epoch == 0 {
+	if !swarm.IsLowerHex64(req.EffectKey) || !swarm.IsLowerHex64(req.ObligationID) || req.Generation == nil || req.Epoch == nil {
 		writeErr(w, http.StatusBadRequest, "invalid effect_key, obligation_id, generation, or epoch")
+		return
+	}
+	// Generations and epochs start at one. Explicit zero is stale, not a wildcard.
+	if *req.Generation == 0 || *req.Epoch == 0 {
+		writeErr(w, http.StatusConflict, "stale or non-eligible obligation")
 		return
 	}
 
@@ -202,7 +207,7 @@ func (s *Server) handleWatchProbe(w http.ResponseWriter, r *http.Request, swarmI
 	}
 
 	res, pErr := s.cfg.Swarms.ProbeWatchObligation(
-		r.Context(), swarmID, req.ObligationID, req.Generation, req.Epoch, "watch-"+req.EffectKey[:16],
+		r.Context(), swarmID, req.ObligationID, *req.Generation, *req.Epoch, "watch-"+req.EffectKey[:16],
 	)
 	if pErr != nil {
 		s.watchEffects.abortPending(req.EffectKey, canonDig)

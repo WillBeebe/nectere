@@ -225,7 +225,7 @@ func TestWatchObligations_RedactionTagsRemoteLeasesAccordBridge(t *testing.T) {
 		case WatchClassReviewSlot:
 			sawReview = true
 		case WatchClassReadyTask:
-			if ob.TagMismatch && ob.ReasonCode == "tag_mismatch" && ob.EligibleWorkers == 0 {
+			if ob.TagMismatch && ob.ReasonCode == WatchEscalationDispatchUnmatchable && ob.RejectedReasonCounts["tag_mismatch"] > 0 && ob.EligibleWorkers == 0 {
 				sawTagMismatch = true
 			}
 		case WatchClassRemoteLease:

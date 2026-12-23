@@ -163,6 +163,15 @@ func TestWatchPort_EndpointsStrictValidationRedactionAndLineage(t *testing.T) {
 	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+root.SwarmID+"/probe", badProbe); rec.Code != http.StatusBadRequest {
 		t.Fatalf("unknown field probe got %d, want 400", rec.Code)
 	}
+	for _, fields := range []string{
+		`"generation":1`, `"epoch":1`, `"generation":null,"epoch":1`,
+		`"generation":1,"epoch":-1`, `"generation":"0","epoch":1`,
+	} {
+		body := []byte(fmt.Sprintf(`{"effect_key":"%s","obligation_id":"%s",%s}`, strings.Repeat("a", 64), revOb.ObligationID, fields))
+		if rec := doReq(http.MethodPost, "/api/watch/swarms/"+root.SwarmID+"/probe", body); rec.Code != http.StatusBadRequest {
+			t.Fatalf("malformed probe %s got %d, want 400", fields, rec.Code)
+		}
+	}
 	staleProbe := []byte(fmt.Sprintf(`{"effect_key":"%s","obligation_id":"%s","generation":%d,"epoch":%d}`,
 		strings.Repeat("b", 64), revOb.ObligationID, revOb.Generation, revOb.Epoch+5))
 	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+root.SwarmID+"/probe", staleProbe); rec.Code != http.StatusConflict {
