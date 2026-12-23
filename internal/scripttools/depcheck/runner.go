@@ -3,7 +3,9 @@ package depcheck
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -254,7 +256,7 @@ func Run(opts Options) (Report, error) {
 		}
 	}
 	if cleanupCache != "" {
-		defer os.RemoveAll(cleanupCache)
+		defer removeModCache(cleanupCache)
 	}
 
 	report.Environment = CollectEnvironment(repoRoot, modCache, goProxy, goSumDB)
@@ -355,6 +357,18 @@ func Run(opts Options) (Report, error) {
 	return report, nil
 }
 
+// removeModCache deletes a temporary module cache. Go makes the directories it
+// extracts read-only, so os.RemoveAll alone leaves nearly all of it behind.
+func removeModCache(dir string) error {
+	err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || !d.IsDir() {
+			return err
+		}
+		return os.Chmod(path, 0o700)
+	})
+	return errors.Join(err, os.RemoveAll(dir))
+}
+
 // VerifyModule runs go mod download (clean-cache), verify, tidy -diff, and list -m all.
 func VerifyModule(repoRoot, relDir, modName, mode string, goEnv []string) (ModuleVerifySummary, error) {
 	summary := ModuleVerifySummary{
@@ -364,8 +378,10 @@ func VerifyModule(repoRoot, relDir, modName, mode string, goEnv []string) (Modul
 	}
 	dir := filepath.Join(repoRoot, relDir)
 	if mode == ModeCleanCache {
-		if _, err := runGoCmd(dir, goEnv, "mod", "download", "all"); err != nil {
-			return summary, fmt.Errorf("go mod download all: %w", err)
+		// Not "download all": that form also writes checksums for unused modules
+		// to go.sum, and the tidy check below then rejects them.
+		if _, err := runGoCmd(dir, goEnv, "mod", "download"); err != nil {
+			return summary, fmt.Errorf("go mod download: %w", err)
 		}
 	}
 	if _, err := runGoCmd(dir, goEnv, "mod", "verify"); err != nil {
