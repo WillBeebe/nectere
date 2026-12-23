@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"log"
 	"os"
+	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
+	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
@@ -27,6 +29,12 @@ const (
 	DefaultDispatchWorkers = 32
 	// DefaultEventHandlerTimeout gives chunked writes and protocol handlers 30s per event.
 	DefaultEventHandlerTimeout = 30 * time.Second
+	// DefaultBridgeReconnectBaseDelay sets the initial exponential backoff (2s)
+	// for Bridge handset reconnects in production.
+	DefaultBridgeReconnectBaseDelay = 2 * time.Second
+	// DefaultBridgeReconnectMaxDelay caps exponential backoff (60s) for Bridge
+	// handset reconnects in production.
+	DefaultBridgeReconnectMaxDelay = 60 * time.Second
 )
 
 // RestartClientFunc reconnects a Comlink handset Carrier after subprocess/transport disconnect.
@@ -51,6 +59,7 @@ type Bridge struct {
 	restartFn          RestartClientFunc
 	restartBaseDelay   time.Duration
 	restartMaxDelay    time.Duration
+	restartJitterFn    func(delay, maxDelay time.Duration) time.Duration
 	handlerTimeout     time.Duration
 	shardChans         []chan Event
 	workersWG          sync.WaitGroup
@@ -182,8 +191,8 @@ func Start(parent context.Context, cfg Config, swarms *swarm.Manager) (*Bridge, 
 		ctx:              ctx,
 		cancel:           cancel,
 		restartFn:        makeClient,
-		restartBaseDelay: DefaultRedialBaseDelay,
-		restartMaxDelay:  DefaultRedialMaxDelay,
+		restartBaseDelay: DefaultBridgeReconnectBaseDelay,
+		restartMaxDelay:  DefaultBridgeReconnectMaxDelay,
 		handlerTimeout:   DefaultEventHandlerTimeout,
 		done:             make(chan struct{}),
 		wakeCh:           make(chan struct{}, 1),
@@ -293,8 +302,8 @@ func StartWithClientOptions(parent context.Context, client Carrier, events chan 
 		ctx:              ctx,
 		cancel:           cancel,
 		events:           events,
-		restartBaseDelay: DefaultRedialBaseDelay,
-		restartMaxDelay:  DefaultRedialMaxDelay,
+		restartBaseDelay: DefaultBridgeReconnectBaseDelay,
+		restartMaxDelay:  DefaultBridgeReconnectMaxDelay,
 		handlerTimeout:   DefaultEventHandlerTimeout,
 		done:             make(chan struct{}),
 		wakeCh:           make(chan struct{}, 1),
@@ -887,21 +896,205 @@ func (b *Bridge) pumpFromRing(cl Carrier) (disconnected bool) {
 	}
 }
 
+func resolveReconnectDelays(baseDelay, maxDelay time.Duration) (time.Duration, time.Duration) {
+	if baseDelay <= 0 {
+		baseDelay = DefaultBridgeReconnectBaseDelay
+	}
+	if maxDelay <= 0 {
+		maxDelay = DefaultBridgeReconnectMaxDelay
+	}
+	if maxDelay < baseDelay {
+		maxDelay = baseDelay
+	}
+	return baseDelay, maxDelay
+}
+
+func clampReconnectWait(wait, baseDelay, maxDelay time.Duration) time.Duration {
+	if baseDelay > 0 && wait < baseDelay {
+		wait = baseDelay
+	}
+	if maxDelay > 0 && wait > maxDelay {
+		wait = maxDelay
+	}
+	return wait
+}
+
+func nextReconnectDelay(delay, baseDelay, maxDelay time.Duration) time.Duration {
+	if delay <= 0 {
+		delay = baseDelay
+	}
+	next := delay * 2
+	if next <= 0 || next > maxDelay {
+		return maxDelay
+	}
+	if next < baseDelay {
+		return baseDelay
+	}
+	return next
+}
+
+func computeReconnectWait(delay, baseDelay, maxDelay time.Duration, jitterFn func(delay, maxDelay time.Duration) time.Duration) time.Duration {
+	var wait time.Duration
+	if jitterFn != nil {
+		wait = jitterFn(delay, maxDelay)
+	} else {
+		wait = JitterDurationCapped(delay, maxDelay)
+	}
+	return clampReconnectWait(wait, baseDelay, maxDelay)
+}
+
+func isPermanentAuthConfigCode(code string) bool {
+	switch code {
+	case HandsetErrUnauthorized, HandsetErrForbidden, HandsetErrRevoked, HandsetErrInvalidConfig:
+		return true
+	default:
+		return false
+	}
+}
+
+func normalizeReconnectScanText(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	prevSpace := true
+	for _, r := range s {
+		switch r {
+		case ' ', '\r', '\n', '\t', '\u2028', '\u2029':
+			if !prevSpace {
+				b.WriteByte(' ')
+				prevSpace = true
+			}
+		default:
+			b.WriteRune(r)
+			prevSpace = false
+		}
+	}
+	return faritext.FoldASCII(strings.TrimSpace(b.String()))
+}
+
+func scanReconnectErrorText(s string, enrollConn, permMarker bool) (bool, bool) {
+	if s == "" || (enrollConn && permMarker) {
+		return enrollConn, permMarker
+	}
+	norm := normalizeReconnectScanText(s)
+	if norm == "" {
+		return enrollConn, permMarker
+	}
+	fariVisitASCIIChunks(norm, 64, func(chunk string) bool {
+		res, err := DecideBridgeEnrollmentRetryScanText(DecideBridgeEnrollmentRetryScanTextInput{
+			Text:            chunk,
+			PriorEnrollConn: enrollConn,
+			PriorPermMarker: permMarker,
+		})
+		if err == nil {
+			enrollConn = res.EnrollConn
+			permMarker = res.PermMarker
+		}
+		return enrollConn && permMarker
+	})
+	return enrollConn, permMarker
+}
+
+type reconnectErrorFacts struct {
+	hasHandsetError bool
+	hasPermCode     bool
+	primaryCode     string
+	enrollConn      bool
+	permMarker      bool
+	permSentinel    bool
+}
+
+func inspectReconnectError(err error) reconnectErrorFacts {
+	facts := reconnectErrorFacts{
+		permSentinel: errors.Is(err, exec.ErrNotFound) ||
+			errors.Is(err, os.ErrNotExist) ||
+			errors.Is(err, os.ErrPermission),
+	}
+	if err == nil {
+		return facts
+	}
+	var firstHE *HandsetError
+	if errors.As(err, &firstHE) && firstHE != nil {
+		facts.hasHandsetError = true
+		facts.primaryCode = strings.ToLower(strings.TrimSpace(firstHE.Code))
+	}
+	stack := []error{err}
+	for visited := 0; len(stack) > 0 && visited < 64; visited++ {
+		cur := stack[len(stack)-1]
+		stack = stack[:len(stack)-1]
+		if cur == nil {
+			continue
+		}
+		if he, ok := cur.(*HandsetError); ok && he != nil {
+			code := strings.ToLower(strings.TrimSpace(he.Code))
+			if isPermanentAuthConfigCode(code) {
+				facts.hasPermCode = true
+			}
+			if he.Message != "" {
+				facts.enrollConn, facts.permMarker = scanReconnectErrorText(he.Message, facts.enrollConn, facts.permMarker)
+			}
+		}
+		facts.enrollConn, facts.permMarker = scanReconnectErrorText(cur.Error(), facts.enrollConn, facts.permMarker)
+
+		if multi, ok := cur.(interface{ Unwrap() []error }); ok {
+			errs := multi.Unwrap()
+			for i := len(errs) - 1; i >= 0; i-- {
+				if errs[i] != nil {
+					stack = append(stack, errs[i])
+				}
+			}
+		} else if next := errors.Unwrap(cur); next != nil {
+			stack = append(stack, next)
+		}
+	}
+	return facts
+}
+
+func classifyReconnectError(ctx context.Context, err error) string {
+	if ctx != nil && ctx.Err() != nil {
+		res, decErr := DecideBridgeEnrollmentRetryClassify(DecideBridgeEnrollmentRetryClassifyInput{
+			CtxCanceled: true,
+		})
+		if decErr == nil && res.Disposition != "" {
+			return res.Disposition
+		}
+		return "cancel"
+	}
+	if err == nil {
+		return "retry"
+	}
+	facts := inspectReconnectError(err)
+	res, decErr := DecideBridgeEnrollmentRetryClassify(DecideBridgeEnrollmentRetryClassifyInput{
+		CtxCanceled:     false,
+		HasPermCode:     facts.hasPermCode,
+		HasHandsetError: facts.hasHandsetError,
+		Code:            fariExactASCII(facts.primaryCode),
+		EnrollConn:      facts.enrollConn,
+		PermMarker:      facts.permMarker,
+		PermSentinel:    facts.permSentinel,
+	})
+	if decErr != nil || res.Disposition == "" {
+		if facts.hasPermCode || facts.permMarker || facts.permSentinel {
+			return "unavailable"
+		}
+		if facts.hasHandsetError && facts.primaryCode == HandsetErrInvalidRequest && !facts.enrollConn {
+			return "unavailable"
+		}
+		return "retry"
+	}
+	return res.Disposition
+}
+
 func (b *Bridge) reconnectClient() bool {
 	b.mu.Lock()
 	restartFn := b.restartFn
 	baseDelay := b.restartBaseDelay
 	maxDelay := b.restartMaxDelay
+	jitterFn := b.restartJitterFn
 	b.mu.Unlock()
 	if restartFn == nil {
 		return false
 	}
-	if baseDelay <= 0 {
-		baseDelay = DefaultRedialBaseDelay
-	}
-	if maxDelay <= 0 {
-		maxDelay = DefaultRedialMaxDelay
-	}
+	baseDelay, maxDelay = resolveReconnectDelays(baseDelay, maxDelay)
 
 	// Discard any stale wake signal queued before entering reconnect mode.
 	if b.wakeCh != nil {
@@ -982,8 +1175,10 @@ func (b *Bridge) reconnectClient() bool {
 		})
 
 		sanitizedErr := SanitizeStatusError(err)
-		var he *HandsetError
-		if errors.As(err, &he) && he.IsPermanent() {
+		switch classifyReconnectError(b.ctx, err) {
+		case "cancel":
+			return false
+		case "unavailable":
 			b.mu.Lock()
 			wasUnavailable := b.reconnectState == "unavailable"
 			b.reconnectState = "unavailable"
@@ -1007,7 +1202,7 @@ func (b *Bridge) reconnectClient() bool {
 			}
 		}
 
-		wait := JitterDurationCapped(delay, maxDelay)
+		wait := computeReconnectWait(delay, baseDelay, maxDelay, jitterFn)
 		nextRetry := time.Now().UTC().Add(wait)
 		b.mu.Lock()
 		b.reconnectState = "reconnecting"
@@ -1030,10 +1225,7 @@ func (b *Bridge) reconnectClient() bool {
 			continue
 		case <-timer.C:
 		}
-		delay *= 2
-		if delay <= 0 || delay > maxDelay {
-			delay = maxDelay
-		}
+		delay = nextReconnectDelay(delay, baseDelay, maxDelay)
 	}
 }
 

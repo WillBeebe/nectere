@@ -1,0 +1,72 @@
+fari 2
+# Comlink Bridge handset reconnect disposition and bounded enrollment retry policy.
+# Go folds ASCII case, walks the full error unwrap chain across overlapping 64-byte
+# ASCII windows, and checks permanent OS/exec sentinels and HandsetError codes.
+
+set conflict_codes "live_handset_conflict"
+set permanent_auth_config_codes "unauthorized forbidden revoked invalid_config"
+set invalid_request_codes "invalid_request"
+set transient_codes "unreachable timeout rate_limited unavailable"
+
+phrases enrollment_conn_phrases "enrollment connection failed"
+phrases permanent_err_markers "unauthorized, forbidden, revoked, invalid_config, invalid ca, invalid enrollment profile, invalid endpoint identity, invalid introduction profile, invalid number from register, invalid owner introduction, invalid nectere_comlink, profile authority differs, pinned public roots, private public-enrollment profile, https /mcp, expected reserved number, protected number required, max_calls must be, registration proof, mother admission, admission refused, no such file or directory, permission denied, handset binary missing, absolute handset binary, absolute state directory required, absolute local pairing config, events channel must be buffered, clientcert requires clientkey, clientkey requires clientcert"
+
+decision scan_text
+    input text ""
+    input prior_enroll_conn false
+    input prior_perm_marker false
+
+    has_enroll_conn = match prior_enroll_conn | text
+        true | _                              -> true
+        _    | contains enrollment_conn_phrases -> true
+        _    | _                              -> false
+    end
+    has_perm_marker = match prior_perm_marker | text
+        true | _                              -> true
+        _    | contains permanent_err_markers -> true
+        _    | _                              -> false
+    end
+    f_enroll = a <say> $has_enroll_conn
+    serve /enroll_conn $f_enroll
+    f_perm = a <say> $has_perm_marker
+    serve /perm_marker $f_perm
+end
+
+decision classify
+    input ctx_canceled false
+    input has_perm_code false
+    input has_handset_error false
+    input code ""
+    input enroll_conn false
+    input perm_marker false
+    input perm_sentinel false
+
+    disposition = match ctx_canceled | has_perm_code | has_handset_error | code | enroll_conn | perm_marker | perm_sentinel
+        true | _    | _    | _                              | _    | _     | _     -> "cancel"
+        _    | true | _    | _                              | _    | _     | _     -> "unavailable"
+        _    | _    | true | in permanent_auth_config_codes | _    | _     | _     -> "unavailable"
+        _    | _    | true | in transient_codes             | _    | _     | _     -> "retry"
+        _    | _    | true | in conflict_codes              | _    | _     | _     -> "retry"
+        _    | _    | true | in invalid_request_codes       | true | false | false -> "retry"
+        _    | _    | true | in invalid_request_codes       | _    | _     | _     -> "unavailable"
+        _    | _    | _    | _                              | _    | true  | _     -> "unavailable"
+        _    | _    | _    | _                              | _    | _     | true  -> "unavailable"
+        _    | _    | _    | _                              | _    | _     | _     -> "retry"
+    end
+    res = a <say> $disposition
+    serve /disposition $res
+end
+
+decision production_delay_ms
+    input step 1
+    ms = match step
+        <= 1 -> "2000"
+        2    -> "4000"
+        3    -> "8000"
+        4    -> "16000"
+        5    -> "32000"
+        _    -> "60000"
+    end
+    res = a <say> $ms
+    serve /ms $res
+end

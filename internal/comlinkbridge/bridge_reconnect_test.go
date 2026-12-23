@@ -3,6 +3,7 @@ package comlinkbridge
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -312,5 +313,68 @@ func TestBridgeReconnect_WakeReconnectWakesFederationRedialRaceFree(t *testing.T
 	d := mustRecv(t, srv.dialCh, 2*time.Second, "WakeReconnect triggers immediate Federation redial")
 	if d.To != peerNum {
 		t.Fatalf("dial target = %s, want %s", d.To, peerNum)
+	}
+}
+
+func TestBridgeReconnect_EnrollmentConnectionFailedRetriesWithoutWake(t *testing.T) {
+	var logs lockedLogBuffer
+	origWriter := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(origWriter) })
+
+	selfNum := testPeerNum("brenr000", "g")
+	cl1, ev1, srv1 := startFakeHandset(t, selfNum, nil)
+	b := StartWithClient(context.Background(), cl1, ev1, "", nil)
+	defer b.Close()
+
+	var attempts atomic.Int32
+	attemptCh := make(chan int32, 16)
+	b.SetRestartFunc(func(ctx context.Context) (Carrier, string, int, error) {
+		n := attempts.Add(1)
+		attemptCh <- n
+		switch n {
+		case 1:
+			return nil, "", 0, fmt.Errorf("comlink handset register: %w", &HandsetError{
+				Code:       HandsetErrInvalidRequest,
+				Message:    "enrollment connection failed",
+				Retryable:  false,
+				HTTPStatus: 400,
+				Phase:      "enroll",
+			})
+		case 2:
+			return nil, "", 0, fmt.Errorf("comlink handset register: %w", &HandsetError{
+				Code:      HandsetErrInvalidRequest,
+				Message:   "load shed",
+				Retryable: false,
+				Phase:     "register",
+				err:       errors.New("enrollment connection failed: dial tcp 127.0.0.1:7445: connect: connection refused"),
+			})
+		case 3:
+			return nil, "", 0, errors.New("comlink handset register: enrollment connection failed: EOF")
+		default:
+			cl2, _, _ := startFakeHandset(t, selfNum, nil)
+			return cl2, selfNum, 16, nil
+		}
+	}, 10*time.Millisecond, 30*time.Millisecond)
+
+	srv1.mu.Lock()
+	if closer, ok := srv1.w.(io.Closer); ok {
+		_ = closer.Close()
+	}
+	srv1.mu.Unlock()
+
+	for want := int32(1); want <= 4; want++ {
+		n := mustRecv(t, attemptCh, 2*time.Second, fmt.Sprintf("enrollment retry attempt %d without wake", want))
+		if n != want {
+			t.Fatalf("attempt = %d, want %d", n, want)
+		}
+	}
+
+	waitCondition(t, 2*time.Second, "connected after transient enrollment retries", func() bool {
+		st := b.ReconnectStatus()
+		return st.Configured && st.State == "connected" && st.Attempt == 0 && st.LastError == "" && st.NextRetryAt == ""
+	})
+	if strings.Contains(logs.String(), "handset reconnect permanently unavailable") {
+		t.Fatalf("transient enrollment failure unexpectedly latched unavailable: %s", logs.String())
 	}
 }
