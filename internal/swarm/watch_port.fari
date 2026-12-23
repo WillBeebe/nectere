@@ -1,0 +1,44 @@
+fari 2
+# Fail-closed Watch & Repair Port admission, fencing, and escalation decisions.
+
+decision watch_port_escalation_reason
+    input reason_code ""
+
+    set valid_reasons "dispatch_unmatchable review_stalled bridge_unavailable accord_voter_incapable"
+
+    match reason_code
+        in valid_reasons -> grant "allow" because "Typed Watch & Repair Port coordinator escalation reason admitted."
+        _                -> deny "Unsupported Watch & Repair Port escalation reason_code."
+    end
+end
+
+decision watch_port_probe_fencing
+    input swarm_active false
+    input paused false
+    input settled false
+    input has_verdict false
+    input safety_hold false
+    input generation_match false
+    input epoch_match false
+    input sod_ok false
+    input has_assignment false
+    input is_orphan_lease false
+
+    if swarm_active == false or paused == true or settled == true or has_verdict == true or safety_hold == true
+        grant "conflict_stale" because "Review obligation is inactive, paused, settled, or already reviewed."
+    else
+        if generation_match == false or epoch_match == false
+            grant "conflict_stale" because "Probe generation or slot epoch does not match live slot state."
+        else
+            if sod_ok == false
+                grant "deny_sod" because "Assigned reviewer violates separation of duties invariants."
+            else
+                if has_assignment == true or is_orphan_lease == true
+                    grant "allow" because "Probe targets fenced active assignment or verified orphan lease."
+                else
+                    grant "conflict_not_eligible" because "Obligation has no active assignment or verified orphan lease."
+                end
+            end
+        end
+    end
+end

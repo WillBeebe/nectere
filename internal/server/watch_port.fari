@@ -1,0 +1,33 @@
+fari 2
+# Fail-closed Watch & Repair Port mutation rate-limit and idempotency fence policy.
+
+decision watch_mutation_fence
+    input key_conflict false
+    input key_in_flight false
+    input duplicate_match false
+    input global_available false
+    input swarm_scoped false
+    input swarm_available false
+
+    if key_conflict == true
+        grant "conflict" because "EffectKey already used with conflicting request intent."
+    else
+        if key_in_flight == true
+            grant "conflict" because "EffectKey is currently fenced in-flight."
+        else
+            if duplicate_match == true
+                grant "replay" because "Deterministic EffectKey replay bypasses rate-limit recharge."
+            else
+                if global_available == false
+                    grant "rate_limited" because "Global 6/min Watch & Repair mutation bucket exhausted."
+                else
+                    if swarm_scoped == true and swarm_available == false
+                        grant "rate_limited" because "Per-swarm 2/min Watch & Repair mutation bucket exhausted."
+                    else
+                        grant "admit" because "Mutation admitted under EffectKey fence and token buckets."
+                    end
+                end
+            end
+        end
+    end
+end
