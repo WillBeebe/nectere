@@ -137,6 +137,13 @@ func (h *NectereCoordinatorHandle) IssueWorkerReader(w *WorkerHandle) (*bridge.M
 	}
 	r := w.RawReader()
 	if r == nil {
+		h.cluster.mu.Lock()
+		suspended := h.cluster.writesSuspended
+		hasFacts := h.cluster.workerHasActiveFactsLocked(w)
+		h.cluster.mu.Unlock()
+		if suspended || hasFacts {
+			return nil, bridge.ErrRunEnded
+		}
 		return nil, ErrNoActiveFacts
 	}
 	return r, nil

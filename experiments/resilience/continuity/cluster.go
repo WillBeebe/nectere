@@ -343,13 +343,7 @@ func (c *Cluster) modelCfg(gen uint64) continuityModelCfg {
 }
 
 func (c *Cluster) newPeerModel(mCfg continuityModelCfg) (modeldir.ModelInvoker, error) {
-	if !mCfg.enabled {
-		return nil, nil
-	}
-	if mCfg.custom != nil {
-		return mCfg.custom, nil
-	}
-	return newDeterministicInvoker(mCfg)
+	return mCfg.peerInvoker()
 }
 
 func newDeterministicInvoker(mCfg continuityModelCfg) (*modeldir.DeterministicAdapter, error) {
@@ -723,6 +717,9 @@ func (c *Cluster) replaceWorkerToGen(ctx context.Context, oldWorkerID string, ta
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	c.recallMu.Lock()
+	defer c.recallMu.Unlock()
+
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
@@ -747,6 +744,23 @@ func (c *Cluster) replaceWorkerToGen(ctx context.Context, oldWorkerID string, ta
 		return nil, err
 	}
 	newW.allRooms = oldW.allRooms
+	c.mu.Unlock()
+
+	if err := c.refreshRecallLinkWithSwapUnlocked(ctx, oldW, newW); err != nil {
+		return nil, err
+	}
+	return newW, nil
+}
+
+func (c *Cluster) commitWorkerSwapLocked(oldW, newW *WorkerHandle) error {
+	curOld, ok := c.workers[oldW.id]
+	if !ok || curOld != oldW || oldW.State() != StateActive {
+		return fmt.Errorf("%w: worker %s not active", ErrStaleOwner, oldW.id)
+	}
+	newW.mu.Lock()
+	newW.epoch = c.currentEpoch
+	newW.mu.Unlock()
+
 	c.workers[newW.id] = newW
 	c.allWorkers = append(c.allWorkers, newW)
 
@@ -784,8 +798,8 @@ func (c *Cluster) replaceWorkerToGen(ctx context.Context, oldWorkerID string, ta
 	oldW.mu.Unlock()
 	delete(c.workers, oldW.id)
 	c.retiredIDs[oldW.id] = true
-	if targetGen > c.currentGen {
-		c.currentGen = targetGen
+	if newW.gen > c.currentGen {
+		c.currentGen = newW.gen
 	}
 	_, _ = c.ledger.Append(LedgerEntry{
 		Timestamp:  now,
@@ -799,12 +813,7 @@ func (c *Cluster) replaceWorkerToGen(ctx context.Context, oldWorkerID string, ta
 		Details:    "replaced_by=" + newW.id,
 	})
 	c.metrics.recordHandoff()
-	c.mu.Unlock()
-
-	if err := c.refreshRecallLink(ctx); err != nil {
-		return nil, err
-	}
-	return newW, nil
+	return nil
 }
 
 // ReplaceReplica performs rolling replacement of oldReplicaID with controlled

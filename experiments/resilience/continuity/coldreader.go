@@ -2,6 +2,7 @@ package continuity
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -376,30 +377,54 @@ func (m continuityModelCfg) pin() bridge.ModelPin {
 	}
 }
 
+func (m continuityModelCfg) peerInvoker() (modeldir.ModelInvoker, error) {
+	if !m.enabled {
+		return nil, nil
+	}
+	if m.custom != nil {
+		return m.custom, nil
+	}
+	return newDeterministicInvoker(m)
+}
+
+func queryRoomsAllGranted(rooms []string, granted map[string]bool) bool {
+	if len(rooms) == 0 {
+		return false
+	}
+	for _, rm := range rooms {
+		if !granted[rm] {
+			return false
+		}
+	}
+	return true
+}
+
 func buildSignedArchiveFromSnapshot(ctx context.Context, scope string, signer nex.Identity, mCfg continuityModelCfg, snap StoreSnapshot, queries []memread.Query) (*bridge.Archive, *modeldir.ReplayAdapter, error) {
 	return buildSignedArchiveForAgent(ctx, scope, "cold-reader", signer, mCfg, snap, queries)
 }
 
 func buildSignedArchiveForAgent(ctx context.Context, scope, agent string, signer nex.Identity, mCfg continuityModelCfg, snap StoreSnapshot, queries []memread.Query) (*bridge.Archive, *modeldir.ReplayAdapter, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
 	grant, ok := BuildGrantFromSnapshot(scope, maxU64(snap.LogSeq, 1), snap)
 	if !ok {
 		return nil, nil, ErrNoActiveFacts
 	}
 	roomNames := make([]string, 0, len(grant.Rooms))
+	grantRoomSet := make(map[string]bool, len(grant.Rooms))
 	for _, rm := range grant.Rooms {
 		roomNames = append(roomNames, rm.Name)
+		grantRoomSet[rm.Name] = true
 	}
 	arch, err := bridge.NewArchive(scope, roomNames)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	var invoker modeldir.ModelInvoker
-	if mCfg.enabled {
-		invoker, err = newDeterministicInvoker(mCfg)
-		if err != nil {
-			return nil, nil, err
-		}
+	invoker, err := mCfg.peerInvoker()
+	if err != nil {
+		return nil, nil, err
 	}
 	peer, err := bridge.NewMemoriaPeer(bridge.PeerConfig{
 		Scope:    scope,
@@ -412,16 +437,19 @@ func buildSignedArchiveForAgent(ctx context.Context, scope, agent string, signer
 		return nil, nil, err
 	}
 
-	if len(queries) == 0 {
+	callerSuppliedQueries := len(queries) > 0
+	queryList := queries
+	if !callerSuppliedQueries {
+		queryList = make([]memread.Query, 0, len(grant.Rooms)+len(snap.Active))
 		for _, rm := range grant.Rooms {
-			queries = append(queries, memread.Query{
+			queryList = append(queryList, memread.Query{
 				Question: "all",
 				Rooms:    []string{rm.Name},
 				Limit:    bridge.MaxRecallLimit,
 			})
 		}
 		for _, f := range snap.Active {
-			queries = append(queries, memread.Query{
+			queryList = append(queryList, memread.Query{
 				Question: f.ID,
 				Rooms:    []string{f.Room},
 				Limit:    bridge.MaxRecallLimit,
@@ -431,7 +459,10 @@ func buildSignedArchiveForAgent(ctx context.Context, scope, agent string, signer
 
 	var replayRecords []modeldir.ReplayRecord
 	seenReq := make(map[string]bool)
-	for _, q := range queries {
+	for _, q := range queryList {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
 		if q.Flat || len(q.Rooms) == 0 {
 			continue
 		}
@@ -448,7 +479,16 @@ func buildSignedArchiveForAgent(ctx context.Context, scope, agent string, signer
 			Query:  q,
 		})
 		if err != nil {
-			continue
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, nil, ctxErr
+			}
+			// Only skip out-of-grant room queries explicitly provided by callers
+			// (e.g. negative assertions on permanently withdrawn rooms); all
+			// other query, context, model, and pin errors must fail closed.
+			if callerSuppliedQueries && errors.Is(err, bridge.ErrScopeMismatch) && !queryRoomsAllGranted(q.Rooms, grantRoomSet) {
+				continue
+			}
+			return nil, nil, err
 		}
 		if err := arch.Record(agent, q, resp); err != nil {
 			return nil, nil, err

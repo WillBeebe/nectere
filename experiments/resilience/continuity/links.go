@@ -217,27 +217,58 @@ func (c *Cluster) refreshRecallLink(ctx context.Context) error {
 
 // refreshRecallLinkUnlocked assumes c.recallMu is already held by the caller.
 func (c *Cluster) refreshRecallLinkUnlocked(ctx context.Context) error {
+	return c.refreshRecallLinkWithSwapUnlocked(ctx, nil, nil)
+}
+
+// refreshRecallLinkWithSwapUnlocked rotates the active recall link under
+// c.recallMu and, when oldW/newW are non-nil, binds newW.reader atomically
+// before exposing newW in c.workers and retiring oldW.
+func (c *Cluster) refreshRecallLinkWithSwapUnlocked(ctx context.Context, oldW, newW *WorkerHandle) error {
 	c.mu.Lock()
 	if c.closed {
 		c.mu.Unlock()
 		return ErrClusterClosed
+	}
+	if oldW != nil {
+		curOld, ok := c.workers[oldW.id]
+		if !ok || curOld != oldW || oldW.State() != StateActive {
+			c.mu.Unlock()
+			return fmt.Errorf("%w: worker %s not active", ErrStaleOwner, oldW.id)
+		}
 	}
 	nc := c.activeNC
 	mc := c.activeMC
 	oldLink := c.recallLink
 	var activeWorkers []*WorkerHandle
 	for _, w := range c.workers {
+		if oldW != nil && w == oldW {
+			continue
+		}
 		if w.State() == StateActive {
 			activeWorkers = append(activeWorkers, w)
 		}
+	}
+	if newW != nil {
+		activeWorkers = append(activeWorkers, newW)
 	}
 	grant, hasGrant := c.store.BuildGrant(c.scope, maxU64(c.store.LogSeq(), 1))
 	c.mu.Unlock()
 
 	if !hasGrant || nc == nil || mc == nil {
 		c.mu.Lock()
+		if c.closed {
+			c.mu.Unlock()
+			return ErrClusterClosed
+		}
+		if oldW != nil && newW != nil {
+			if err := c.commitWorkerSwapLocked(oldW, newW); err != nil {
+				c.mu.Unlock()
+				return err
+			}
+		}
+		oldLink = c.recallLink
 		c.recallLink = nil
-		for _, w := range activeWorkers {
+		for _, w := range c.workers {
 			w.mu.Lock()
 			w.reader = nil
 			w.mu.Unlock()
@@ -342,6 +373,13 @@ func (c *Cluster) refreshRecallLinkUnlocked(ctx context.Context) error {
 		closeRecallLink(ctx, newLink)
 		return ErrClusterClosed
 	}
+	if oldW != nil && newW != nil {
+		if err := c.commitWorkerSwapLocked(oldW, newW); err != nil {
+			c.mu.Unlock()
+			closeRecallLink(ctx, newLink)
+			return err
+		}
+	}
 	oldLink = c.recallLink
 	c.recallLink = newLink
 	mc.mu.Lock()
@@ -350,11 +388,13 @@ func (c *Cluster) refreshRecallLinkUnlocked(ctx context.Context) error {
 	for _, w := range c.workers {
 		if w.State() == StateActive && workerEligible[w.id] {
 			mr, err := run.Reader(w.id)
+			w.mu.Lock()
 			if err == nil {
-				w.mu.Lock()
 				w.reader = mr
-				w.mu.Unlock()
+			} else {
+				w.reader = nil
 			}
+			w.mu.Unlock()
 		} else {
 			w.mu.Lock()
 			w.reader = nil

@@ -1363,3 +1363,362 @@ func TestOutOfOrderReplacementAllFactsWithdrawnAndGrantFence(t *testing.T) {
 		t.Fatalf("VerifyInvariants: %v", err)
 	}
 }
+
+func TestWorkerReplacementStormNeverReturnsErrNoActiveFacts(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	clk := testBaseClock()
+	c, err := NewCluster(ClusterConfig{
+		ManualClock:     clk,
+		InitialWorkers:  3,
+		InitialReplicas: 2,
+		WorkerRooms: map[string][]string{
+			"worker-1": {"alpha"},
+			"worker-2": {"alpha"},
+			// worker-3 has all rooms; empty-room behavior checked separately below.
+		},
+		SeedFacts: []SeedFact{{ID: "f-active", Room: "alpha", Text: "active fact during worker replacement"}},
+	})
+	if err != nil {
+		t.Fatalf("NewCluster: %v", err)
+	}
+	defer c.Close()
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				for _, w := range c.ActiveWorkers() {
+					_, rErr := w.Recall(ctx, memread.Query{Question: "all", Rooms: []string{"alpha"}, Limit: 4})
+					if rErr != nil && !errors.Is(rErr, ErrStaleOwner) && !errors.Is(rErr, bridge.ErrRunEnded) && !errors.Is(rErr, fari.ErrSessionClosed) {
+						t.Errorf("unexpected worker recall error during replacement storm: %v", rErr)
+					}
+				}
+			}
+		}()
+	}
+
+	for gen := uint64(2); gen <= 5; gen++ {
+		if _, err := c.ReplaceAllWorkers(ctx, gen); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("ReplaceAllWorkers(%d): %v", gen, err)
+		}
+	}
+	close(stop)
+	wg.Wait()
+
+	// Verify a worker scoped exclusively to an empty room still reports ErrNoActiveFacts.
+	c2, err := NewCluster(ClusterConfig{
+		ManualClock:     testBaseClock(),
+		InitialWorkers:  2,
+		InitialReplicas: 1,
+		WorkerRooms: map[string][]string{
+			"worker-1": {"alpha"},
+			"worker-2": {"beta"},
+		},
+		SeedFacts: []SeedFact{{ID: "f-alpha-only", Room: "alpha", Text: "alpha only"}},
+	})
+	if err != nil {
+		t.Fatalf("NewCluster empty-room check: %v", err)
+	}
+	defer c2.Close()
+
+	var betaWorker *WorkerHandle
+	for _, w := range c2.ActiveWorkers() {
+		if slices.Equal(w.AllowedRooms(), []string{"beta"}) {
+			betaWorker = w
+		}
+	}
+	if betaWorker == nil {
+		t.Fatalf("missing beta-scoped worker")
+	}
+	if _, err := betaWorker.Recall(ctx, memread.Query{Question: "all", Rooms: []string{"beta"}, Limit: 4}); !errors.Is(err, ErrNoActiveFacts) {
+		t.Fatalf("expected ErrNoActiveFacts for worker with zero facts in allowed rooms, got %v", err)
+	}
+}
+
+func TestOfflineArchiveColdReaderFailClosedAndHonorsModelInvoker(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	// 1. Custom valid ModelInvoker is honored by ColdSourceArchiveReplay (and ExportArchive).
+	clk := testBaseClock()
+	pinCardDigest := "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+	customAdapter, err := modeldir.NewDeterministicAdapter(modeldir.DeterministicConfig{
+		ModelID:    "custom-archive-model",
+		Provider:   "continuity-custom",
+		CardDigest: pinCardDigest,
+		Clock:      clk.Now,
+		FallbackRule: &modeldir.ScriptedRule{
+			Name:         "custom-rule",
+			ModelID:      "custom-archive-model",
+			ReplyText:    "custom-invoker-attested-reply",
+			FinishReason: "stop",
+			Usage:        &modeldir.TokenUsage{InputTokens: 12, OutputTokens: 6, TotalTokens: 18},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDeterministicAdapter custom: %v", err)
+	}
+
+	c, err := NewCluster(ClusterConfig{
+		ManualClock:     clk,
+		InitialWorkers:  2,
+		InitialReplicas: 1,
+		ModelID:         "custom-archive-model",
+		CardDigest:      pinCardDigest,
+		ModelInvoker:    customAdapter,
+		SeedFacts: []SeedFact{
+			{ID: "f-keep", Room: "alpha", Text: "retained fact"},
+			{ID: "f-gone", Room: "temp-room", Text: "soon withdrawn"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewCluster custom invoker: %v", err)
+	}
+	defer c.Close()
+
+	if _, err := c.ActiveNectereCoordinator().WithdrawFact(ctx, "f-gone", "retracted"); err != nil {
+		t.Fatalf("WithdrawFact f-gone: %v", err)
+	}
+
+	cr, err := c.NewColdReader(ctx, ColdReaderConfig{
+		ReaderID: "cold-custom-archive",
+		Source:   ColdSourceArchiveReplay,
+	})
+	if err != nil {
+		t.Fatalf("NewColdReader custom archive: %v", err)
+	}
+	defer cr.Close()
+
+	qAlpha := memread.Query{Question: "all", Rooms: []string{"alpha"}, Limit: bridge.MaxRecallLimit}
+	resp, err := cr.Recall(ctx, qAlpha)
+	if err != nil {
+		t.Fatalf("ColdReader Recall custom archive: %v", err)
+	}
+	assertContainsFact(t, resp, "f-keep", "retained fact")
+	if resp.ModelReply == nil || resp.ModelReply.Text != "custom-invoker-attested-reply" {
+		t.Fatalf("expected custom ModelInvoker reply in ArchiveReplay, got %+v", resp.ModelReply)
+	}
+	inv := bridge.BuildModelInvocation("org/resilience/continuity", qAlpha, resp.Result.Hits, resp.ModelReply.ModelID)
+	if err := modeldir.VerifyReplyDigests(inv, *resp.ModelReply); err != nil {
+		t.Fatalf("VerifyReplyDigests custom archive reply: %v", err)
+	}
+
+	// 2. Caller-supplied negative ArchiveQueries for withdrawn rooms are skipped without failing positive queries,
+	//    while invalid queries targeting granted rooms fail closed.
+	crScoped, err := c.NewColdReader(ctx, ColdReaderConfig{
+		ReaderID: "cold-neg-query",
+		Source:   ColdSourceArchiveReplay,
+		ArchiveQueries: []memread.Query{
+			qAlpha,
+			{Question: "all", Rooms: []string{"temp-room"}, Limit: 4},
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewColdReader with negative ArchiveQueries: %v", err)
+	}
+	defer crScoped.Close()
+	if _, err := crScoped.Recall(ctx, qAlpha); err != nil {
+		t.Fatalf("crScoped valid Recall: %v", err)
+	}
+	if _, err := crScoped.Recall(ctx, memread.Query{Question: "all", Rooms: []string{"temp-room"}, Limit: 4}); !errors.Is(err, bridge.ErrScopeMismatch) {
+		t.Fatalf("expected ErrScopeMismatch for withdrawn room, got %v", err)
+	}
+	if _, err := c.NewColdReader(ctx, ColdReaderConfig{
+		ReaderID: "cold-bad-granted-query",
+		Source:   ColdSourceArchiveReplay,
+		ArchiveQueries: []memread.Query{
+			{Question: "all", Rooms: []string{"alpha"}, Limit: 999},
+		},
+	}); !errors.Is(err, bridge.ErrScopeMismatch) {
+		t.Fatalf("expected ErrScopeMismatch for invalid query on granted room, got %v", err)
+	}
+
+	// 3. Canceled context during archive replay construction must fail closed (both default & explicit queries).
+	canceledCtx, cancelNow := context.WithCancel(ctx)
+	cancelNow()
+	if _, err := c.NewColdReader(canceledCtx, ColdReaderConfig{
+		ReaderID: "cold-canceled",
+		Source:   ColdSourceArchiveReplay,
+	}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled for ColdSourceArchiveReplay with canceled ctx, got %v", err)
+	}
+	if _, _, err := buildSignedArchiveForAgent(canceledCtx, "org/resilience/continuity", "cold-canceled-direct", c.ActiveMemoriaCoordinator().identity, c.modelCfg(1), c.Store().Snapshot(), []memread.Query{qAlpha}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled for direct buildSignedArchiveForAgent, got %v", err)
+	}
+
+	// 4. Failing ModelInvoker must fail closed on ColdSourceArchiveReplay & ExportArchive.
+	errModelFault := errors.New("synthetic model fault")
+	failingAdapter, err := modeldir.NewDeterministicAdapter(modeldir.DeterministicConfig{
+		ModelID:    "failing-model",
+		Provider:   "continuity-custom",
+		CardDigest: pinCardDigest,
+		Clock:      clk.Now,
+		FallbackRule: &modeldir.ScriptedRule{
+			Name:    "fail-rule",
+			ModelID: "failing-model",
+			Err:     errModelFault,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDeterministicAdapter failing: %v", err)
+	}
+	cFail, err := NewCluster(ClusterConfig{
+		ManualClock:     clk,
+		InitialWorkers:  1,
+		InitialReplicas: 1,
+		ModelID:         "failing-model",
+		CardDigest:      pinCardDigest,
+		ModelInvoker:    failingAdapter,
+		SeedFacts:       []SeedFact{{ID: "f1", Room: "alpha", Text: "fact"}},
+	})
+	if err != nil {
+		t.Fatalf("NewCluster failing invoker: %v", err)
+	}
+	defer cFail.Close()
+
+	if _, err := cFail.NewColdReader(ctx, ColdReaderConfig{
+		ReaderID: "cold-model-fail",
+		Source:   ColdSourceArchiveReplay,
+	}); !errors.Is(err, errModelFault) {
+		t.Fatalf("expected errModelFault on ColdSourceArchiveReplay, got %v", err)
+	}
+	if _, _, err := cFail.ActiveMemoriaCoordinator().ExportArchive(ctx, nil); !errors.Is(err, errModelFault) {
+		t.Fatalf("expected errModelFault on ExportArchive, got %v", err)
+	}
+
+	// 5. Model pin mismatch from custom ModelInvoker must fail closed with ErrModelPinMismatch.
+	wrongPinAdapter, err := modeldir.NewDeterministicAdapter(modeldir.DeterministicConfig{
+		ModelID:    "pin-model",
+		Provider:   "continuity-custom",
+		CardDigest: "wrong-card-digest",
+		Clock:      clk.Now,
+		FallbackRule: &modeldir.ScriptedRule{
+			Name:         "wrong-pin-rule",
+			ModelID:      "pin-model",
+			ReplyText:    "wrong-pin",
+			FinishReason: "stop",
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewDeterministicAdapter wrong pin: %v", err)
+	}
+	cPin, err := NewCluster(ClusterConfig{
+		ManualClock:     clk,
+		InitialWorkers:  1,
+		InitialReplicas: 1,
+		ModelID:         "pin-model",
+		CardDigest:      pinCardDigest,
+		ModelInvoker:    wrongPinAdapter,
+		SeedFacts:       []SeedFact{{ID: "f1", Room: "alpha", Text: "fact"}},
+	})
+	if err != nil {
+		t.Fatalf("NewCluster wrong pin: %v", err)
+	}
+	defer cPin.Close()
+
+	if _, err := cPin.NewColdReader(ctx, ColdReaderConfig{
+		ReaderID: "cold-pin-mismatch",
+		Source:   ColdSourceArchiveReplay,
+	}); !errors.Is(err, bridge.ErrModelPinMismatch) {
+		t.Fatalf("expected ErrModelPinMismatch on ColdSourceArchiveReplay, got %v", err)
+	}
+}
+
+func TestConcurrentLedgerMonotonicityOnStaleAndDrainTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	clk := testBaseClock()
+	c, err := NewCluster(ClusterConfig{
+		ManualClock:     clk,
+		InitialWorkers:  2,
+		InitialReplicas: 2,
+		DrainTimeout:    50 * time.Millisecond,
+		SeedFacts:       []SeedFact{{ID: "f1", Room: "alpha", Text: "seed"}},
+	})
+	if err != nil {
+		t.Fatalf("NewCluster: %v", err)
+	}
+	defer c.Close()
+
+	oldWorker := c.ActiveWorkers()[0]
+	oldRep := c.ActiveReplicas()[0]
+	if _, err := c.ReplaceWorker(ctx, oldWorker.ID()); err != nil {
+		t.Fatalf("ReplaceWorker: %v", err)
+	}
+	if _, err := c.ReplaceReplica(ctx, oldRep.ID(), 2); err != nil {
+		t.Fatalf("ReplaceReplica: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	stop := make(chan struct{})
+	const staleCalls = 40
+
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		for i := 0; i < staleCalls; i++ {
+			_, _ = oldWorker.ProposeWrite(ctx, "f-stale", "alpha", "stale")
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		for i := 0; i < staleCalls; i++ {
+			_ = oldRep.AttemptLateWrite(ctx, "f-stale-rep", "alpha", "stale")
+		}
+	}()
+
+	// Concurrently advance clock and roll generations/epochs.
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				clk.Advance(time.Millisecond)
+				time.Sleep(100 * time.Microsecond)
+			}
+		}
+	}()
+
+	if _, err := c.ReplaceMemoriaCoordinator(ctx, 2); err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatalf("ReplaceMemoriaCoordinator: %v", err)
+	}
+	if _, err := c.ReplaceNectereCoordinator(ctx, 2); err != nil {
+		close(stop)
+		wg.Wait()
+		t.Fatalf("ReplaceNectereCoordinator: %v", err)
+	}
+	close(stop)
+	wg.Wait()
+
+	if err := c.VerifyInvariants(); err != nil {
+		t.Fatalf("VerifyInvariants: %v", err)
+	}
+
+	var staleLogged uint64
+	for _, e := range c.Ledger().Entries() {
+		if e.EventKind == EventStaleRejected {
+			staleLogged++
+		}
+	}
+	if staleLogged != 2*staleCalls {
+		t.Fatalf("expected %d EventStaleRejected ledger entries (zero drops), got %d", 2*staleCalls, staleLogged)
+	}
+}

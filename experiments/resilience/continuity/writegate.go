@@ -28,12 +28,11 @@ type writeTicket struct {
 func (c *Cluster) recordStaleAttempt(tier Tier, instanceID string, gen uint64, details string) {
 	c.metrics.recordStaleRejection(tier)
 	c.mu.Lock()
-	epoch := c.currentEpoch
-	c.mu.Unlock()
+	defer c.mu.Unlock()
 	_, _ = c.ledger.Append(LedgerEntry{
 		Timestamp:  c.now(),
 		Generation: gen,
-		Epoch:      epoch,
+		Epoch:      c.currentEpoch,
 		EventKind:  EventStaleRejected,
 		Tier:       tier,
 		InstanceID: instanceID,
@@ -349,6 +348,15 @@ func (c *Cluster) createCheckpointAs(ctx context.Context, nc *NectereCoordinator
 		return Checkpoint{}, err
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return Checkpoint{}, ErrClusterClosed
+	}
+	if c.retiredIDs[nc.id] || c.activeNC != nc || nc.State() != StateActive {
+		c.mu.Unlock()
+		c.recordStaleAttempt(TierNectereCoordinator, nc.id, nc.gen, "stale coordinator rejected on checkpoint")
+		return Checkpoint{}, fmt.Errorf("%w: coordinator %s (gen=%d) is retired or fenced", ErrStaleOwner, nc.id, nc.gen)
+	}
 	now := c.now()
 	cp, err := c.store.CreateCheckpoint(checkpointID, c.currentGen, c.currentEpoch, now)
 	if err == nil {
@@ -471,22 +479,45 @@ func (c *Cluster) sendCoordinatorControlQuery(ctx context.Context, nc *NectereCo
 	return err
 }
 
+func (c *Cluster) workerHasActiveFactsLocked(w *WorkerHandle) bool {
+	grant, ok := c.store.BuildGrant(c.scope, 1)
+	if !ok {
+		return false
+	}
+	if w == nil || w.allRooms {
+		return true
+	}
+	for _, rm := range grant.Rooms {
+		if slices.Contains(w.allowedRooms, rm.Name) {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Cluster) workerRecall(ctx context.Context, w *WorkerHandle, q memread.Query) (bridge.RecallResponse, error) {
 	if err := c.verifyActiveWorker(w); err != nil {
 		return bridge.RecallResponse{}, err
 	}
 	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return bridge.RecallResponse{}, ErrClusterClosed
+	}
+	if c.retiredIDs[w.id] || c.workers[w.id] != w || w.State() != StateActive {
+		c.mu.Unlock()
+		c.recordStaleAttempt(TierWorker, w.id, w.gen, "stale worker rejected during recall")
+		return bridge.RecallResponse{}, fmt.Errorf("%w: worker %s (gen=%d, state=%s)", ErrStaleOwner, w.id, w.gen, w.State())
+	}
 	link := c.recallLink
 	w.mu.RLock()
 	reader := w.reader
 	w.mu.RUnlock()
 	if link == nil || reader == nil {
 		suspended := c.writesSuspended
+		hasFacts := c.workerHasActiveFactsLocked(w)
 		c.mu.Unlock()
-		if w.State() != StateActive {
-			return bridge.RecallResponse{}, ErrStaleOwner
-		}
-		if suspended {
+		if suspended || hasFacts {
 			return bridge.RecallResponse{}, bridge.ErrRunEnded
 		}
 		return bridge.RecallResponse{}, ErrNoActiveFacts
@@ -538,7 +569,7 @@ func (c *Cluster) suspendAndDrain(ctx context.Context, reason string, targetTier
 	for {
 		now := c.now()
 		if !now.Before(deadline) {
-			c.handleDrainTimeout(now, fromGen, targetTier)
+			c.handleDrainTimeout(fromGen, targetTier)
 			return ErrDrainTimeout
 		}
 
@@ -551,7 +582,7 @@ func (c *Cluster) suspendAndDrain(ctx context.Context, reason string, targetTier
 			// that occurred before Changed() was registered.
 			now = c.now()
 			if !now.Before(deadline) {
-				c.handleDrainTimeout(now, fromGen, targetTier)
+				c.handleDrainTimeout(fromGen, targetTier)
 				return ErrDrainTimeout
 			}
 		} else {
@@ -577,7 +608,7 @@ func (c *Cluster) suspendAndDrain(ctx context.Context, reason string, targetTier
 			if fallbackTimer != nil {
 				fallbackTimer.Stop()
 			}
-			c.handleDrainTimeout(c.now(), fromGen, targetTier)
+			c.handleDrainTimeout(fromGen, targetTier)
 			return fmt.Errorf("%w: %v", ErrDrainTimeout, ctx.Err())
 		case <-changedCh:
 			if fallbackTimer != nil {
@@ -588,9 +619,11 @@ func (c *Cluster) suspendAndDrain(ctx context.Context, reason string, targetTier
 	}
 }
 
-func (c *Cluster) handleDrainTimeout(now time.Time, gen uint64, tier Tier) {
+func (c *Cluster) handleDrainTimeout(gen uint64, tier Tier) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+
+	now := c.now()
 
 	c.drainNotify = nil
 	oldEpoch := c.currentEpoch
