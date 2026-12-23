@@ -133,7 +133,7 @@ func TestEvaluateExperimentSchedule_LiveAndPreWindow(t *testing.T) {
 		"exp-3p-verifier-tiering": {
 			flagKey: "3p_verifier_tiering", layer: "verification", layerMode: LayerModeExclusive,
 			primaryMetric: "wtu_consumed_est", bucketStart: 0, bucketEnd: 100,
-			windowStart: testVerifierTieringLaunchSec, windowEnd: 0, treatmentPct: 50, liveAtLaunch: true,
+			windowStart: testVerifierTieringLaunchSec, windowEnd: 0, treatmentPct: 0, killed: true,
 		},
 		"exp-wtu-ver-rotate-2": {
 			flagKey: "wtu_verifier_rotate_2", layer: "verifier_lifecycle", layerMode: LayerModeOrthogonal,
@@ -152,12 +152,13 @@ func TestEvaluateExperimentSchedule_LiveAndPreWindow(t *testing.T) {
 		},
 		"exp-dual-google-verify-std": {
 			flagKey: "dual_google_verify_std", layer: "verification", layerMode: LayerModeExclusive,
-			primaryMetric: "wtu_consumed_est", bucketStart: 50, bucketEnd: 100, treatmentPct: 50,
+			primaryMetric: "wtu_consumed_est", bucketStart: 0, bucketEnd: 100,
+			windowStart: testVerifierTieringLaunchSec, treatmentPct: 50, liveAtLaunch: true,
 		},
 		"exp-free-flash-precheck": {
 			flagKey: "flash_precheck_witness", layer: "verify_staging", layerMode: LayerModeOrthogonal,
 			primaryMetric: "wtu_consumed_est", bucketStart: 0, bucketEnd: 100,
-			windowStart: testWave2LaunchSec, treatmentPct: 50,
+			windowStart: testWave2LaunchSec, treatmentPct: 75,
 		},
 		"exp-fari-candidate-emit": {
 			flagKey: "fari_candidate_telemetry", layer: "code_hygiene", layerMode: LayerModeOrthogonal,
@@ -265,32 +266,32 @@ func TestReplayExperimentSchedule(t *testing.T) {
 	})
 
 	t.Run("match_live_and_pre_window", func(t *testing.T) {
-		status, entry, err := ReplayExperimentSchedule("exp-3p-verifier-tiering", testVerifierTieringLaunchSec, sha)
+		status, entry, err := ReplayExperimentSchedule("exp-dual-google-verify-std", testVerifierTieringLaunchSec, sha)
 		if err != nil || status != ScheduleReplayMatch || entry.State != ExperimentStateRunning || entry.TreatmentPct != 50 {
 			t.Fatalf("live replay got (%q, %+v, %v), want match running@50", status, entry, err)
 		}
-		status, entry, err = ReplayExperimentSchedule("exp-3p-verifier-tiering", testVerifierTieringLaunchSec-1, sha)
+		status, entry, err = ReplayExperimentSchedule("exp-dual-google-verify-std", testVerifierTieringLaunchSec-1, sha)
 		if err != nil || status != ScheduleReplayMatch || entry.State != ExperimentStateDraft || entry.TreatmentPct != 50 {
 			t.Fatalf("pre-window replay got (%q, %+v, %v), want match draft@50", status, entry, err)
 		}
-		status, entry, err = ReplayExperimentScheduleDecision("exp-3p-verifier-tiering", testVerifierTieringLaunchSec, sha, ExperimentStateRunning, 50)
+		status, entry, err = ReplayExperimentScheduleDecision("exp-dual-google-verify-std", testVerifierTieringLaunchSec, sha, ExperimentStateRunning, 50)
 		if err != nil || status != ScheduleReplayMatch || entry.State != ExperimentStateRunning {
 			t.Fatalf("decision match replay got (%q, %+v, %v)", status, entry, err)
 		}
 	})
 
 	t.Run("changed", func(t *testing.T) {
-		status, entry, err := ReplayExperimentScheduleDecision("exp-3p-verifier-tiering", testVerifierTieringLaunchSec, sha, ExperimentStateDraft, 50)
+		status, entry, err := ReplayExperimentScheduleDecision("exp-dual-google-verify-std", testVerifierTieringLaunchSec, sha, ExperimentStateDraft, 50)
 		if err != nil || status != ScheduleReplayChanged || entry.State != ExperimentStateRunning {
 			t.Fatalf("state mismatch replay got (%q, %+v, %v), want changed", status, entry, err)
 		}
-		status, entry, err = ReplayExperimentScheduleDecision("exp-3p-verifier-tiering", testVerifierTieringLaunchSec, sha, ExperimentStateRunning, 25)
+		status, entry, err = ReplayExperimentScheduleDecision("exp-dual-google-verify-std", testVerifierTieringLaunchSec, sha, ExperimentStateRunning, 25)
 		if err != nil || status != ScheduleReplayChanged || entry.TreatmentPct != 50 {
 			t.Fatalf("pct mismatch replay got (%q, %+v, %v), want changed", status, entry, err)
 		}
-		status, entry, err = ReplayExperimentScheduleDecision("exp-dual-google-verify-std", testVerifierTieringLaunchSec, sha, ExperimentStateRunning, 50)
-		if err != nil || status != ScheduleReplayChanged || entry.State != ExperimentStateDraft {
-			t.Fatalf("staged draft mismatch replay got (%q, %+v, %v), want changed", status, entry, err)
+		status, entry, err = ReplayExperimentScheduleDecision("exp-3p-verifier-tiering", testVerifierTieringLaunchSec, sha, ExperimentStateRunning, 50)
+		if err != nil || status != ScheduleReplayChanged || entry.State != ExperimentStateKilled {
+			t.Fatalf("killed mismatch replay got (%q, %+v, %v), want changed", status, entry, err)
 		}
 	})
 }
@@ -327,10 +328,12 @@ func TestSyncExperimentScheduleFromFari_IdempotentAndWindowTransition(t *testing
 		wantState := ExperimentStateDraft
 		wantPct := 50
 		switch exp.ID {
-		case "exp-3p-pace-envelope", "exp-gemini-call-balance":
+		case "exp-3p-pace-envelope", "exp-gemini-call-balance", "exp-3p-verifier-tiering":
 			wantState, wantPct = ExperimentStateKilled, 0
 		case "exp-wtu-ver-rotate-2", "exp-fari-candidate-emit":
 			wantPct = 100
+		case "exp-free-flash-precheck":
+			wantPct = 75
 		}
 		if exp.State != wantState || exp.TreatmentPct != wantPct || exp.Owner != "fari-schedule" {
 			t.Fatalf("pre-window exp %s = state:%q pct:%d owner:%q (want %q/%d)", exp.ID, exp.State, exp.TreatmentPct, exp.Owner, wantState, wantPct)
@@ -346,29 +349,31 @@ func TestSyncExperimentScheduleFromFari_IdempotentAndWindowTransition(t *testing
 		t.Fatalf("expected no-op sync2, got %+v", res2)
 	}
 
-	// Sync 3: at launch window -> only exp-3p-verifier-tiering moves draft -> running.
+	// Sync 3: at launch window -> only exp-dual-google-verify-std moves draft -> running.
 	liveNow := time.Unix(int64(testVerifierTieringLaunchSec), 0).UTC()
 	res3, err := st.SyncExperimentScheduleFromFari(ctx, liveNow, false)
 	if err != nil {
 		t.Fatalf("sync live window: %v", err)
 	}
-	if res3.AppliedCount != 1 || !slices.Equal(res3.Applied, []string{"exp-3p-verifier-tiering"}) || !res3.HistoryAppended || res3.HistorySeq != 2 {
+	if res3.AppliedCount != 1 || !slices.Equal(res3.Applied, []string{"exp-dual-google-verify-std"}) || !res3.HistoryAppended || res3.HistorySeq != 2 {
 		t.Fatalf("unexpected sync3 result: %+v", res3)
 	}
-	expLive, err := st.GetExperiment(ctx, "exp-3p-verifier-tiering")
+	expLive, err := st.GetExperiment(ctx, "exp-dual-google-verify-std")
 	if err != nil || expLive.State != ExperimentStateRunning || expLive.TreatmentPct != 50 {
-		t.Fatalf("exp-3p-verifier-tiering after sync3: %+v err=%v", expLive, err)
+		t.Fatalf("exp-dual-google-verify-std after sync3: %+v err=%v", expLive, err)
 	}
 	for _, id := range ScheduledExperimentIDs() {
-		if id == "exp-3p-verifier-tiering" {
+		if id == "exp-dual-google-verify-std" {
 			continue
 		}
 		wantState, wantPct := ExperimentStateDraft, 50
 		switch id {
-		case "exp-3p-pace-envelope", "exp-gemini-call-balance":
+		case "exp-3p-pace-envelope", "exp-gemini-call-balance", "exp-3p-verifier-tiering":
 			wantState, wantPct = ExperimentStateKilled, 0
 		case "exp-wtu-ver-rotate-2", "exp-fari-candidate-emit":
 			wantPct = 100
+		case "exp-free-flash-precheck":
+			wantPct = 75
 		}
 		got, err := st.GetExperiment(ctx, id)
 		if err != nil || got.State != wantState || got.TreatmentPct != wantPct {
@@ -377,9 +382,9 @@ func TestSyncExperimentScheduleFromFari_IdempotentAndWindowTransition(t *testing
 	}
 
 	// Transition audit row recorded with fari-schedule:<sha[:12]>.
-	transitions, err := st.ListExperimentTransitions(ctx, "exp-3p-verifier-tiering", 10)
+	transitions, err := st.ListExperimentTransitions(ctx, "exp-dual-google-verify-std", 10)
 	if err != nil || len(transitions) != 1 {
-		t.Fatalf("transitions for exp-3p-verifier-tiering: len=%d err=%v", len(transitions), err)
+		t.Fatalf("transitions for exp-dual-google-verify-std: len=%d err=%v", len(transitions), err)
 	}
 	wantActor := "fari-schedule:" + sha[:12]
 	if transitions[0].Actor != wantActor || transitions[0].FromState != ExperimentStateDraft || transitions[0].ToState != ExperimentStateRunning {
@@ -445,12 +450,12 @@ func TestSyncExperimentScheduleFromFari_NonRevivalAndManualPreservation(t *testi
 	}
 
 	protected := map[string]ExperimentState{
-		"exp-3p-verifier-tiering": ExperimentStateKilled,
-		"exp-wtu-ver-rotate-2":    ExperimentStateRolledBack,
-		"exp-3p-pace-envelope":    ExperimentStateGraduated,
-		"exp-gemini-call-balance": ExperimentStatePaused,
-		"exp-free-flash-precheck": ExperimentStateBaking,
-		"exp-fari-candidate-emit": ExperimentStateAwaitingGraduationApproval,
+		"exp-dual-google-verify-std": ExperimentStateKilled,
+		"exp-wtu-ver-rotate-2":       ExperimentStateRolledBack,
+		"exp-3p-pace-envelope":       ExperimentStateGraduated,
+		"exp-gemini-call-balance":    ExperimentStatePaused,
+		"exp-free-flash-precheck":    ExperimentStateBaking,
+		"exp-fari-candidate-emit":    ExperimentStateAwaitingGraduationApproval,
 	}
 	for id, state := range protected {
 		if _, err := st.SetExperimentState(ctx, id, state); err != nil {
@@ -488,9 +493,9 @@ func TestSyncExperimentScheduleFromFari_NonRevivalAndManualPreservation(t *testi
 		t.Fatalf("expected 3 terminal skipped and 3 manual updated; got %+v", resNewSHA)
 	}
 	for id, wantTerminal := range map[string]ExperimentState{
-		"exp-3p-verifier-tiering": ExperimentStateKilled,
-		"exp-wtu-ver-rotate-2":    ExperimentStateRolledBack,
-		"exp-3p-pace-envelope":    ExperimentStateGraduated,
+		"exp-dual-google-verify-std": ExperimentStateKilled,
+		"exp-wtu-ver-rotate-2":       ExperimentStateRolledBack,
+		"exp-3p-pace-envelope":       ExperimentStateGraduated,
 	} {
 		got, err := st.GetExperiment(ctx, id)
 		if err != nil || got.State != wantTerminal {
@@ -516,8 +521,8 @@ func TestSyncExperimentScheduleFromFari_NonRevivalAndManualPreservation(t *testi
 	if resForce.AppliedCount != 3 || resForce.SkippedCount != 0 || !resForce.HistoryAppended {
 		t.Fatalf("expected 3 forced updates, got %+v", resForce)
 	}
-	if got, err := st.GetExperiment(ctx, "exp-3p-verifier-tiering"); err != nil || got.State != ExperimentStateRunning {
-		t.Fatalf("exp-3p-verifier-tiering after force: %+v err=%v", got, err)
+	if got, err := st.GetExperiment(ctx, "exp-dual-google-verify-std"); err != nil || got.State != ExperimentStateRunning {
+		t.Fatalf("exp-dual-google-verify-std after force: %+v err=%v", got, err)
 	}
 	if got, err := st.GetExperiment(ctx, "exp-wtu-ver-rotate-2"); err != nil || got.State != ExperimentStateDraft {
 		t.Fatalf("exp-wtu-ver-rotate-2 after force: %+v err=%v", got, err)
@@ -722,7 +727,7 @@ func TestSyncExperimentScheduleFromFari_ConcurrentRace(t *testing.T) {
 func TestExperimentScheduleKeepsRunningRampUntilForcedOrWindowChanges(t *testing.T) {
 	ctx := context.Background()
 	st := openTestExperimentStore(t)
-	const id = "exp-3p-verifier-tiering"
+	const id = "exp-dual-google-verify-std"
 	launch := time.Unix(int64(testVerifierTieringLaunchSec), 0).UTC()
 	syncAt := func(now time.Time, force bool, wantPct int, wantState string) ExperimentScheduleSyncResult {
 		t.Helper()
@@ -804,8 +809,8 @@ func TestSyncExperimentScheduleFromFari_PreservesManualRunningWhenWindowUnchange
 	}
 
 	// At wave 2 launch, the 3 active orthogonal experiments activate (exp-wtu-ver-rotate-2 @100%,
-	// exp-fari-candidate-emit @100%, exp-free-flash-precheck @50%), the 2 Q7 killed experiments
-	// remain killed @0%, and exp-dual-google-verify-std stays draft @50%.
+	// exp-fari-candidate-emit @100%, exp-free-flash-precheck @75%), and the 3 killed experiments
+	// remain killed @0%.
 	resWave2, err := st.SyncExperimentScheduleFromFari(ctx, time.Unix(int64(testWave2LaunchSec), 0).UTC(), false)
 	if err != nil {
 		t.Fatalf("wave2 sync: %v", err)
@@ -813,10 +818,13 @@ func TestSyncExperimentScheduleFromFari_PreservesManualRunningWhenWindowUnchange
 	if resWave2.AppliedCount != 3 || !resWave2.HistoryAppended {
 		t.Fatalf("expected 3 wave2 activations, got %+v", resWave2)
 	}
-	if got, err := st.GetExperiment(ctx, "exp-dual-google-verify-std"); err != nil || got.State != ExperimentStateDraft {
-		t.Fatalf("exp-dual-google-verify-std after wave2: %+v err=%v, want draft", got, err)
+	if got, err := st.GetExperiment(ctx, "exp-dual-google-verify-std"); err != nil || got.State != ExperimentStateRunning || got.TreatmentPct != 50 || got.BucketStart != 0 || got.BucketEnd != 100 {
+		t.Fatalf("exp-dual-google-verify-std after wave2: %+v err=%v, want running@50 [0,100)", got, err)
 	}
-	for _, killedID := range []string{"exp-3p-pace-envelope", "exp-gemini-call-balance"} {
+	if got, err := st.GetExperiment(ctx, "exp-free-flash-precheck"); err != nil || got.State != ExperimentStateRunning || got.TreatmentPct != 75 {
+		t.Fatalf("exp-free-flash-precheck after wave2: %+v err=%v, want running@75", got, err)
+	}
+	for _, killedID := range []string{"exp-3p-pace-envelope", "exp-gemini-call-balance", "exp-3p-verifier-tiering"} {
 		if got, err := st.GetExperiment(ctx, killedID); err != nil || got.State != ExperimentStateKilled || got.TreatmentPct != 0 {
 			t.Fatalf("killed %s after wave2: %+v err=%v, want killed@0", killedID, got, err)
 		}

@@ -71,7 +71,7 @@ var (
 		"exp-wtu-ver-rotate-2":       "Rotate WTU-metered verifiers after 2 reviews or >=64k estimated context tokens",
 		"exp-3p-pace-envelope":       "Shed non-critical 3P traffic when remaining quota falls below target pace envelope or 30m burn exceeds 2.5x sustainable pace",
 		"exp-gemini-call-balance":    "Scale down Gemini cross-rung cascade penalties when secondary buckets have higher remaining call capacity",
-		"exp-dual-google-verify-std": "Use two checkpoint-diverse Google verifiers for standard-tier cross-family verification (exclusive layer slice [50,100))",
+		"exp-dual-google-verify-std": "Use two checkpoint-diverse Google verifiers for standard-tier cross-family verification (exclusive verification layer [0,100))",
 		"exp-free-flash-precheck":    "Run non-3P flash verifier pre-check before waking 3P anthropic witness on gen-1 tasks",
 		"exp-fari-candidate-emit":    "Scan worker-owned Go files for pure decision functions suitable for Fari 2 compilation",
 	}

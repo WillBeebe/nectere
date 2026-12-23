@@ -1,26 +1,23 @@
 fari 2
-# Cryptographically hash-pinned experiment schedule for Nectere (v2.1.0 Q7-Q9).
-# Q7 (Killed): exp-3p-pace-envelope and exp-gemini-call-balance killed at 0%.
-# Q8 (Promoted): exp-wtu-ver-rotate-2 and exp-fari-candidate-emit promoted to 100%.
-# Q9 (Held): exp-3p-verifier-tiering (50%, running), exp-free-flash-precheck (50%, running),
-# and exp-dual-google-verify-std (50%, draft, ready to expand post-WTU fix).
-#
-# Exclusive layer note: exp-3p-verifier-tiering currently occupies [0, 100) in the
-# exclusive "verification" layer. Narrow exp-3p-verifier-tiering to [0, 50) before
-# enabling exp-dual-google-verify-std ([50, 100)) concurrently.
+# Cryptographically hash-pinned experiment schedule for Nectere (v2.1.0+).
+# Killed (0%): exp-3p-pace-envelope, exp-gemini-call-balance, and exp-3p-verifier-tiering
+# (tripped soft Gen1/cost/p95 guardrails; superseded by exp-dual-google-verify-std).
+# Promoted (100%): exp-wtu-ver-rotate-2 and exp-fari-candidate-emit.
+# Active A/B: exp-dual-google-verify-std (50%, running, exclusive verification [0, 100))
+# and exp-free-flash-precheck (75%, running, orthogonal verify_staging [0, 100)).
 
 decision state_for
     input experiment_id ""
     input now_sec 0
     match experiment_id | now_sec
-        "exp-3p-verifier-tiering"    | >= 1797552000 -> grant "running" because "Q9: held live at 50% since 2026-12-18T00:00:00Z"
-        "exp-3p-verifier-tiering"    | _             -> grant "draft" because "before scheduled start window"
+        "exp-3p-verifier-tiering"    | _             -> grant "killed" because "killed after tripping Gen1/cost/p95 guardrails; superseded by exp-dual-google-verify-std"
         "exp-wtu-ver-rotate-2"       | >= 1797580800 -> grant "running" because "Q8: promoted live at 100% since 2026-12-18T08:00:00Z"
         "exp-wtu-ver-rotate-2"       | _             -> grant "draft" because "before scheduled start window"
         "exp-3p-pace-envelope"       | _             -> grant "killed" because "Q7: killed - superseded by Phase 2 quota policy"
         "exp-gemini-call-balance"    | _             -> grant "killed" because "Q7: killed - superseded by Phase 2 cascade scoring"
-        "exp-dual-google-verify-std" | _             -> grant "draft" because "Q9: staged draft exclusive with exp-3p-verifier-tiering (ready post-WTU fix)"
-        "exp-free-flash-precheck"    | >= 1797580800 -> grant "running" because "Q9: held live at 50% since 2026-12-18T08:00:00Z"
+        "exp-dual-google-verify-std" | >= 1797552000 -> grant "running" because "active verification experiment on full [0, 100) slice since 2026-12-18T00:00:00Z"
+        "exp-dual-google-verify-std" | _             -> grant "draft" because "before scheduled start window"
+        "exp-free-flash-precheck"    | >= 1797580800 -> grant "running" because "ramped live at 75% since 2026-12-18T08:00:00Z"
         "exp-free-flash-precheck"    | _             -> grant "draft" because "before scheduled start window"
         "exp-fari-candidate-emit"    | >= 1797580800 -> grant "running" because "Q8: promoted live at 100% since 2026-12-18T08:00:00Z"
         "exp-fari-candidate-emit"    | _             -> grant "draft" because "before scheduled start window"
@@ -32,12 +29,12 @@ decision pct_for
     input experiment_id ""
     input now_sec 0
     match experiment_id | now_sec
-        "exp-3p-verifier-tiering"    | _ -> grant "50" because "Q9: held at 50% treatment allocation"
+        "exp-3p-verifier-tiering"    | _ -> grant "0" because "killed at 0% allocation"
         "exp-wtu-ver-rotate-2"       | _ -> grant "100" because "Q8: promoted to 100% treatment allocation"
         "exp-3p-pace-envelope"       | _ -> grant "0" because "Q7: killed at 0% allocation"
         "exp-gemini-call-balance"    | _ -> grant "0" because "Q7: killed at 0% allocation"
-        "exp-dual-google-verify-std" | _ -> grant "50" because "Q9: 50% staged treatment allocation"
-        "exp-free-flash-precheck"    | _ -> grant "50" because "Q9: held at 50% treatment allocation"
+        "exp-dual-google-verify-std" | _ -> grant "50" because "50% treatment allocation on exclusive verification slice [0, 100)"
+        "exp-free-flash-precheck"    | _ -> grant "75" because "ramped to 75% treatment allocation"
         "exp-fari-candidate-emit"    | _ -> grant "100" because "Q8: promoted to 100% treatment allocation"
         _                            | _ -> deny because "unknown experiment_id"
     end
@@ -50,7 +47,7 @@ decision window_start
         "exp-wtu-ver-rotate-2"       -> grant "1797580800" because "2026-12-18T08:00:00Z launch window"
         "exp-3p-pace-envelope"       -> grant "1797580800" because "2026-12-18T08:00:00Z launch window"
         "exp-gemini-call-balance"    -> grant "1797580800" because "2026-12-18T08:00:00Z launch window"
-        "exp-dual-google-verify-std" -> grant "0" because "unscheduled draft"
+        "exp-dual-google-verify-std" -> grant "1797552000" because "2026-12-18T00:00:00Z verification layer launch window"
         "exp-free-flash-precheck"    -> grant "1797580800" because "2026-12-18T08:00:00Z launch window"
         "exp-fari-candidate-emit"    -> grant "1797580800" because "2026-12-18T08:00:00Z launch window"
         _                            -> deny because "unknown experiment_id"
@@ -116,13 +113,11 @@ end
 decision bucket_start_for
     input experiment_id ""
     match experiment_id
-        # Narrow exp-3p-verifier-tiering from [0, 100) to [0, 50) before enabling
-        # exp-dual-google-verify-std concurrently in the exclusive verification layer.
-        "exp-3p-verifier-tiering"    -> grant "0" because "full exclusive slice [0, 100) while sole running verification experiment"
+        "exp-3p-verifier-tiering"    -> grant "0" because "killed verification experiment"
         "exp-wtu-ver-rotate-2"       -> grant "0" because "full orthogonal slice"
         "exp-3p-pace-envelope"       -> grant "0" because "full orthogonal slice"
         "exp-gemini-call-balance"    -> grant "0" because "full orthogonal slice"
-        "exp-dual-google-verify-std" -> grant "50" because "upper half [50, 100) exclusive with exp-3p-verifier-tiering"
+        "exp-dual-google-verify-std" -> grant "0" because "full exclusive verification slice [0, 100) after killing exp-3p-verifier-tiering"
         "exp-free-flash-precheck"    -> grant "0" because "full orthogonal slice"
         "exp-fari-candidate-emit"    -> grant "0" because "full orthogonal slice"
         _                            -> deny because "unknown experiment_id"
@@ -132,11 +127,11 @@ end
 decision bucket_end_for
     input experiment_id ""
     match experiment_id
-        "exp-3p-verifier-tiering"    -> grant "100" because "narrow to 50 before enabling exp-dual-google-verify-std concurrently"
+        "exp-3p-verifier-tiering"    -> grant "100" because "killed verification experiment"
         "exp-wtu-ver-rotate-2"       -> grant "100" because "full orthogonal slice"
         "exp-3p-pace-envelope"       -> grant "100" because "full orthogonal slice"
         "exp-gemini-call-balance"    -> grant "100" because "full orthogonal slice"
-        "exp-dual-google-verify-std" -> grant "100" because "upper half [50, 100)"
+        "exp-dual-google-verify-std" -> grant "100" because "full exclusive verification slice [0, 100)"
         "exp-free-flash-precheck"    -> grant "100" because "full orthogonal slice"
         "exp-fari-candidate-emit"    -> grant "100" because "full orthogonal slice"
         _                            -> deny because "unknown experiment_id"
