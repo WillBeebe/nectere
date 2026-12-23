@@ -736,6 +736,9 @@ func (m *Manager) resolveAccordInputsLocked(ls *liveSwarm,
 		if !exists || mem.State == MemberStateKilled {
 			return fmt.Errorf("voter @%s is not an active swarm member", vn)
 		}
+		if err := checkAccordVoterCapabilityLocked(mem); err != nil {
+			return err
+		}
 		vVault := ls.memberVaultLocked(vn)
 		vPub, ok, err := vVault.PublicKey(vn)
 		if err != nil || !ok {

@@ -1,0 +1,43 @@
+fari 2
+# Fail-closed Accord voter capability gate (Phase 0 Wave A).
+# Rejects Comlink Direct Response / remote / unknown-transport voters unless
+# an authoritative negotiated nex_accord_vote tool manifest confirms support.
+# Role, agent, model, arbitrary Permissions, and CapabilityTags never satisfy this gate.
+
+set local_transports "local exec"
+
+decision voter_capability
+    input member_present false
+    input killed false
+    input remote_member false
+    input comlink_conv false
+    input has_comlink_peer false
+    input host_kind_comlink false
+    input transport ""
+    input actual_transport ""
+    input has_negotiated_accord_vote false
+
+    is_local_transport = match transport
+        ""                  -> true
+        in local_transports -> true
+        _                   -> false
+    end
+
+    is_local_actual = match actual_transport
+        ""                  -> true
+        in local_transports -> true
+        _                   -> false
+    end
+
+    match member_present | killed | has_negotiated_accord_vote | remote_member | comlink_conv | has_comlink_peer | host_kind_comlink | is_local_transport | is_local_actual
+        false | _    | _    | _     | _     | _     | _     | _    | _    -> deny because "voter member record missing"
+        _     | true | _    | _     | _     | _     | _     | _    | _    -> deny because "voter member is killed"
+        _     | _    | true | _     | _     | _     | _     | _    | _    -> grant true because "authoritative negotiated tool manifest confirms nex_accord_vote"
+        _     | _    | _    | false | false | false | false | true | true -> grant true because "local eligible voter unchanged"
+        _     | _    | _    | true  | _     | _     | _     | _    | _    -> deny because "Comlink DRP voter lacks verified nex_accord_vote capability"
+        _     | _    | _    | _     | true  | _     | _     | _    | _    -> deny because "Comlink conversation voter lacks verified nex_accord_vote capability"
+        _     | _    | _    | _     | _     | true  | _     | _    | _    -> deny because "Comlink peer voter lacks verified nex_accord_vote capability"
+        _     | _    | _    | _     | _     | _     | true  | _    | _    -> deny because "Comlink host voter lacks verified nex_accord_vote capability"
+        _     | _    | _    | _     | _     | _     | _     | _    | _    -> deny because "voter with unknown or non-local transport lacks verified nex_accord_vote capability"
+    end
+end
