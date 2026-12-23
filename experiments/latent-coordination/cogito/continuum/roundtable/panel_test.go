@@ -84,7 +84,13 @@ func TestSeparateRecipients(t *testing.T) {
 		t.Error("unselected mind learned the correction")
 	}
 	expect(t, results[2], "where", "car", 2)
-	if !maps.Equal(p.Counts(), map[string]int{"atlas": 2, "lumen": 1, "nova": 0}) {
+	wantCounts := map[string]int{}
+	for _, id := range ids {
+		wantCounts[id] = 0
+	}
+	wantCounts["atlas"] = 2
+	wantCounts["lumen"] = 1
+	if !maps.Equal(p.Counts(), wantCounts) {
 		t.Fatal(p.Counts())
 	}
 	if meaning.Fingerprint() != fingerprint {
@@ -132,7 +138,11 @@ func TestProposalsAndReset(t *testing.T) {
 	p.Reset()
 	counts := p.Counts()
 	counts["atlas"] = 90
-	if !maps.Equal(p.Counts(), map[string]int{"atlas": 0, "lumen": 0, "nova": 0}) {
+	zeroCounts := map[string]int{}
+	for _, id := range ids {
+		zeroCounts[id] = 0
+	}
+	if !maps.Equal(p.Counts(), zeroCounts) {
 		t.Fatal(p.Counts())
 	}
 	expect(t, react(t, p, true, "yes", "lumen")[0], "unknown", "not sure", 0)
@@ -170,8 +180,10 @@ func TestConcurrentPanel(t *testing.T) {
 					t.Error(err)
 				}
 				c := p.Counts()
-				if c["atlas"] != c["nova"] || c["atlas"] != c["lumen"] {
-					t.Errorf("partial commit observed: %v", c)
+				for _, id := range ids[1:] {
+					if c["atlas"] != c[id] {
+						t.Errorf("partial commit observed: %v", c)
+					}
 				}
 			}
 		})

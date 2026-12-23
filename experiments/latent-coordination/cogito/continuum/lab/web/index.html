@@ -28,7 +28,7 @@
 <main class="wrap">
  <section id="stage" aria-label="Live recognition">
   <div id="scope"><canvas id="visual" aria-hidden="true"></canvas></div>
-  <h1 id="words">Talk to <em>three minds</em></h1>
+  <h1 id="words">Talk to <em>twelve minds</em></h1>
   <p id="hint" role="status" aria-atomic="true">Tell me where you put something. Then ask in your own words.</p>
   <div id="actions">
    <button id="talk" class="primary" aria-describedby="hint privacy" disabled><svg><use href="#mic"/></svg>Start talking</button>
@@ -36,11 +36,12 @@
    <button id="chain" title="Hear Atlas follow the keys from a bag to a car" disabled><svg><use href="#key"/></svg>Follow the keys</button>
    <button id="create" disabled><svg><use href="#wave"/></svg>Make audio</button>
    <button id="interrupt" hidden><svg><use href="#cancel"/></svg>Cancel</button>
+   <button id="micoff" hidden title="Release the warm microphone">Mic off</button>
   </div>
   <p id="privacy">Microphone audio and clips go to the lab server for processing. Both examples use synthetic speech.</p>
   <form id="studio" hidden>
     <input id="line" aria-label="Text to synthesize" value="My keys are in the green bag." maxlength="240" required>
-    <select id="reader" aria-label="Input voice"><option value="lumen">Lumen</option><option value="atlas">Atlas</option><option value="nova">Nova</option></select>
+    <select id="reader" aria-label="Input voice"><option value="lumen">Lumen</option><option value="atlas">Atlas</option><option value="nova">Nova</option><option value="orion">Orion</option><option value="vega">Vega</option><option value="lyra">Lyra</option><option value="cyrus">Cyrus</option><option value="echo">Echo</option><option value="solis">Solis</option><option value="kepler">Kepler</option><option value="mira">Mira</option><option value="zenith">Zenith</option></select>
     <button class="primary" id="generate">Play &amp; test</button>
     <button id="filebtn" type="button">Open clip</button>
     <button type="button" id="wav" title="Download last synthesized input" disabled><svg><use href="#save"/></svg>WAV</button>
@@ -50,12 +51,12 @@
  </section>
  <section id="comparison" aria-label="Reactions">
   <div class="belt">
-   <h2 id="listeners">Listening panel</h2>
+   <div class="panel-head"><h2 id="listeners">Listening panel</h2><div id="presets"><button type="button" id="selAll" title="Listen with all twelve minds">All 12</button><button type="button" id="selThree" title="Listen with Atlas, Lumen, and Nova">First 3</button><button type="button" id="selOne" title="Listen with Atlas only">Only Atlas</button></div></div>
    <div id="options">
     <label><input type="checkbox" id="auto"><i></i>Hands-free</label>
-    <label title="Ask before saving new facts from the microphone. Learned proposals always require confirmation."><input type="checkbox" id="review" checked disabled autocomplete="off" aria-describedby="reviewHelp"><i></i>Review facts</label>
+    <label title="Ask before saving new facts from the microphone. Learned proposals always require confirmation."><input type="checkbox" id="review" disabled autocomplete="off" aria-describedby="reviewHelp"><i></i>Review facts</label>
     <label id="providerChoice" hidden>Speech <select id="recognition" aria-label="Microphone transcription"><option value="local" selected>Local</option><option value="api">External API</option></select></label>
-    <label>Pause <select id="delay" aria-label="Pause before answering"><option value="160">160 ms</option><option value="320">320 ms</option><option value="640">640 ms</option><option value="800">800 ms</option><option value="1000">1 s</option><option value="1600" selected>1.6 s</option><option value="0">Manual</option></select></label>
+    <label>Pause <select id="delay" aria-label="Pause before answering"><option value="160">160 ms</option><option value="320">320 ms</option><option value="640">640 ms</option><option value="800" selected>800 ms</option><option value="1000">1 s</option><option value="1600">1.6 s</option><option value="0">Manual</option></select></label>
     <label>Hear <select id="speaker" aria-label="Spoken responses"><option value="first">First selected</option><option value="all">All in turn</option><option value="off">None</option></select></label>
     <label>Voice <select id="voice" aria-label="Reply voice"><option value="fast">Fast</option><option value="natural">Natural</option></select></label>
    </div>
@@ -76,5 +77,5 @@
  </section>
  <footer><a href="./study" target="_blank" rel="noopener">Speech study</a> <span>·</span> Temporary memories <span>·</span> Base model <code id="model"></code></footer>
 </main>
-<dialog id="clear"><h2>Reset this session?</h2><p>This clears all three test memories and the session log. Your personal graph stays untouched.</p><form method="dialog"><button>Cancel</button><button value="reset" class="primary">Reset lab</button></form></dialog>
+<dialog id="clear"><h2>Reset this session?</h2><p>This clears all twelve test memories and the session log. Your personal graph stays untouched.</p><form method="dialog"><button>Cancel</button><button value="reset" class="primary">Reset lab</button></form></dialog>
 </body></html>

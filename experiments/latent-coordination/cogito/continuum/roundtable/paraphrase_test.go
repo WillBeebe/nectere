@@ -58,7 +58,11 @@ func TestParaphraseSharedProposalPrivateConsent(t *testing.T) {
 		if !r.Learned || r.Route != "assistant" || r.Mind != ids[i] {
 			t.Fatal("expected shared second pass", r)
 		}
-		expect(t, r, "confirm", "keys are under the blanket", []int{1, 0, 0}[i])
+		wantCount := 0
+		if i == 0 {
+			wantCount = 1
+		}
+		expect(t, r, "confirm", "keys are under the blanket", wantCount)
 	}
 	if s.calls.Load() != 1 {
 		t.Fatalf("expected one interpretation for the panel, got %d", s.calls.Load())

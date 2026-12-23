@@ -35,6 +35,12 @@ var frozen = sync.OnceValue(func() *Model {
 	return m
 })
 
+// Warm eagerly decodes the embedded phrasing weights so the first unfamiliar
+// spoken turn incurs zero cold decompression latency.
+func Warm() {
+	_ = frozen()
+}
+
 // Load replays a trusted, archived reader without changing the live one.
 func Load(data []byte) (*Model, error) {
 	z, err := gzip.NewReader(bytes.NewReader(data))

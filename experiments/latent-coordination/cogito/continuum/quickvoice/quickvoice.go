@@ -28,7 +28,20 @@ const (
 	say    = "/usr/bin/say"
 )
 
-var voices = map[string]string{"atlas": "Daniel", "lumen": "Samantha", "nova": "Karen"}
+var voices = map[string]string{
+	"atlas":  "Daniel",
+	"lumen":  "Samantha",
+	"nova":   "Karen",
+	"orion":  "Eddy",
+	"vega":   "Flo",
+	"lyra":   "Moira",
+	"cyrus":  "Reed",
+	"echo":   "Sandy",
+	"solis":  "Rocko",
+	"kepler": "Grandpa",
+	"mira":   "Grandma",
+	"zenith": "Daniel",
+}
 var unavailable = errors.New("local quick voice unavailable")
 var gate = make(chan struct{}, 1)
 var resident struct {
@@ -128,21 +141,7 @@ func start() bool {
 	if !installed(python) {
 		return false
 	}
-	// Use the streaming recognizer's adapter for a relocated, trimpath build.
-	var source string
-	if path := os.Getenv("COGITO_LIVE_SPEECH"); path != "" {
-		if !filepath.IsAbs(path) || filepath.Base(path) != "speech.py" {
-			return false
-		}
-		source = filepath.Dir(path)
-	} else {
-		_, file, _, ok := runtime.Caller(0)
-		if !ok || !filepath.IsAbs(file) {
-			return false
-		}
-		source = filepath.Join(filepath.Dir(file), "..", "..", "live")
-	}
-	cmd := exec.Command(python, "-IBu", "-c", worker, source)
+	cmd := exec.Command(python, "-IBu", "-c", worker)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return false

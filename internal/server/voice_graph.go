@@ -378,11 +378,15 @@ func (s *Server) handleVoiceAudio(w http.ResponseWriter, r *http.Request) {
 			AudioBaseURL: ada.AudioBaseURLOverride(),
 			APIKey:       adaKeyOverride,
 			AudioModel:   ada.AudioModel(),
+			HTTPClient:   ada.HTTPClient(),
 		})
 	}
 
 	taskNames := sortedTaskNames(snap)
 	promptHint := "Nectere DAG commands: hold, resume, skip, cancel, add, link, unlink, insert between, split, replace, update, pause swarm, critical, witness, read only, cascading, scratch that. Tasks: " + strings.Join(taskNames, ", ")
+	if ada.IsLocalSTT() {
+		promptHint = "Tasks: " + strings.Join(taskNames, ", ")
+	}
 
 	release, err := position.ReserveRecognition()
 	if err != nil {

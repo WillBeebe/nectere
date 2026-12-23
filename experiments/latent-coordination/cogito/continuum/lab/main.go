@@ -3,9 +3,12 @@
 package main
 
 import (
+	"bytes"
+	"container/list"
 	"context"
 	"crypto/rand"
 	"embed"
+	"encoding/binary"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -35,13 +38,129 @@ import (
 
 //go:embed web
 var assets embed.FS
-var minds = []string{"atlas", "lumen", "nova"}
+var minds = roundtable.Minds()
 
 type speech interface {
 	Feed(string, []byte, bool) (voice.Partial, error)
 	Discard(string) error
 	Speak(string, string) ([]byte, error)
 }
+
+type streamSpeech interface {
+	SpeakStream(context.Context, string, string, func([]byte, uint32) error) error
+}
+
+type ttsKey struct {
+	mind    string
+	natural bool
+	text    string
+}
+
+type ttsEntry struct {
+	key ttsKey
+	wav []byte
+}
+
+type ttsInFlight struct {
+	done chan struct{}
+	wav  []byte
+	err  error
+}
+
+// ttsCache provides bounded LRU caching (64 entries / 16 MiB) + singleflight
+// deduplication so speculative prefetches and repeated replies return in <1ms.
+type ttsCache struct {
+	mu       sync.Mutex
+	maxItems int
+	maxBytes int
+	curBytes int
+	order    *list.List
+	items    map[ttsKey]*list.Element
+	inflight map[ttsKey]*ttsInFlight
+}
+
+func newTTSCache() *ttsCache {
+	return &ttsCache{
+		maxItems: 64,
+		maxBytes: 16 << 20,
+		order:    list.New(),
+		items:    make(map[ttsKey]*list.Element),
+		inflight: make(map[ttsKey]*ttsInFlight),
+	}
+}
+
+func (c *ttsCache) get(k ttsKey) ([]byte, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[k]; ok {
+		c.order.MoveToFront(el)
+		return el.Value.(*ttsEntry).wav, true
+	}
+	return nil, false
+}
+
+func (c *ttsCache) put(k ttsKey, wav []byte) {
+	if len(wav) == 0 || len(wav) > c.maxBytes {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if el, ok := c.items[k]; ok {
+		ent := el.Value.(*ttsEntry)
+		c.curBytes -= len(ent.wav)
+		ent.wav = wav
+		c.curBytes += len(wav)
+		c.order.MoveToFront(el)
+	} else {
+		el := c.order.PushFront(&ttsEntry{key: k, wav: wav})
+		c.items[k] = el
+		c.curBytes += len(wav)
+	}
+	for len(c.items) > c.maxItems || c.curBytes > c.maxBytes {
+		back := c.order.Back()
+		if back == nil {
+			break
+		}
+		ent := back.Value.(*ttsEntry)
+		delete(c.items, ent.key)
+		c.order.Remove(back)
+		c.curBytes -= len(ent.wav)
+	}
+}
+
+func (c *ttsCache) do(ctx context.Context, k ttsKey, synth func(context.Context) ([]byte, error)) ([]byte, error) {
+	c.mu.Lock()
+	if el, ok := c.items[k]; ok {
+		c.order.MoveToFront(el)
+		wav := el.Value.(*ttsEntry).wav
+		c.mu.Unlock()
+		return wav, nil
+	}
+	if flight, ok := c.inflight[k]; ok {
+		c.mu.Unlock()
+		select {
+		case <-flight.done:
+			return flight.wav, flight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	flight := &ttsInFlight{done: make(chan struct{})}
+	c.inflight[k] = flight
+	c.mu.Unlock()
+
+	wav, err := synth(ctx)
+	if err == nil && len(wav) > 0 {
+		c.put(k, wav)
+	}
+	c.mu.Lock()
+	flight.wav, flight.err = wav, err
+	delete(c.inflight, k)
+	close(flight.done)
+	c.mu.Unlock()
+	return wav, err
+}
+
 type lab struct {
 	remote       *privateOrigin
 	engine       speech
@@ -49,10 +168,15 @@ type lab struct {
 	provider     finalRecognizer
 	providerHost string
 	interpreter  phrasing.Interpreter
-	online       atomic.Bool
-	fast         atomic.Bool
-	mu           sync.Mutex
-	rooms        map[string]*room
+	online          atomic.Bool
+	fast            atomic.Bool
+	liveSpeak       atomic.Int32
+	cache           *ttsCache
+	prefetchMu      sync.Mutex
+	prefetchRunning bool
+	prefetchPending *speakReq
+	mu              sync.Mutex
+	rooms           map[string]*room
 }
 
 // privateOrigin is only for a single Tailscale Serve proxy on this host.
@@ -98,6 +222,8 @@ type room struct {
 	seq, bytes, turns int
 	targets           []string
 	previous          string
+	voiced            bool
+	quiet             int
 	mic               *microphone
 }
 type update struct {
@@ -176,6 +302,8 @@ func (s *room) stop(e speech) {
 	s.active = ""
 	s.mic = nil
 	s.previous = ""
+	s.voiced = false
+	s.quiet = 0
 	s.bytes = 0
 	s.seq = 0
 }
@@ -254,11 +382,22 @@ func (l *lab) process(w http.ResponseWriter, r *http.Request) {
 	if s.mic != nil {
 		s.mic.prepare(pcm)
 	}
-	p, err := l.engine.Feed(s.active, pcm, final)
-	if err != nil {
-		s.stop(l.engine)
-		http.Error(w, "Speech stream interrupted. Try a new turn.", 503)
-		return
+	var p voice.Partial
+	if final && s.mic != nil && s.mic.remote && s.voiced {
+		// Remote/local external final recognizer overrides Zipformer: skip redundant tail flush.
+		_ = l.engine.Discard(s.active)
+		p = voice.Partial{Voiced: true, QuietMS: s.quiet}
+	} else {
+		p, err = l.engine.Feed(s.active, pcm, final)
+		if err != nil {
+			s.stop(l.engine)
+			http.Error(w, "Speech stream interrupted. Try a new turn.", 503)
+			return
+		}
+		if p.Voiced {
+			s.voiced = true
+		}
+		s.quiet = p.QuietMS
 	}
 	recognizer := l.localName
 	if !p.Voiced {
@@ -306,33 +445,226 @@ func (l *lab) process(w http.ResponseWriter, r *http.Request) {
 	}
 	jsonReply(w, packet)
 }
-func (l *lab) speak(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		Text, Mind string
-		Natural    bool
-	}
+type speakReq struct {
+	Text    string `json:"text"`
+	Mind    string `json:"mind"`
+	Natural bool   `json:"natural"`
+}
+
+func decodeSpeakReq(w http.ResponseWriter, r *http.Request) (speakReq, bool) {
+	var req speakReq
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
 	dec.DisallowUnknownFields()
 	if dec.Decode(&req) != nil || dec.Decode(&struct{}{}) != io.EOF || !slices.Contains(minds, req.Mind) || strings.TrimSpace(req.Text) == "" || len([]rune(req.Text)) > 300 {
 		http.Error(w, "Expected 1–300 characters of speech.", 400)
-		return
+		return speakReq{}, false
 	}
+	req.Text = strings.TrimSpace(req.Text)
+	return req, true
+}
+
+func (l *lab) ensureCache() *ttsCache {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cache == nil {
+		l.cache = newTTSCache()
+	}
+	return l.cache
+}
+
+func (l *lab) synthUncached(ctx context.Context, req speakReq) ([]byte, error) {
 	var wav []byte
 	var err error
 	if !req.Natural {
-		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
+		qctx, cancel := context.WithTimeout(ctx, 4*time.Second)
 		defer cancel()
-		wav, err = quickvoice.Speak(ctx, req.Text, req.Mind)
+		wav, err = quickvoice.Speak(qctx, req.Text, req.Mind)
 	}
 	if req.Natural || err != nil {
 		wav, err = l.engine.Speak(req.Text, req.Mind)
 	}
+	return wav, err
+}
+
+func (l *lab) synthCached(ctx context.Context, req speakReq) ([]byte, error) {
+	key := ttsKey{mind: req.Mind, natural: req.Natural, text: req.Text}
+	return l.ensureCache().do(ctx, key, func(c context.Context) ([]byte, error) {
+		return l.synthUncached(c, req)
+	})
+}
+
+func (l *lab) clearPendingPrefetch() {
+	l.prefetchMu.Lock()
+	l.prefetchPending = nil
+	l.prefetchMu.Unlock()
+}
+
+func (l *lab) speak(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeSpeakReq(w, r)
+	if !ok {
+		return
+	}
+	l.liveSpeak.Add(1)
+	defer l.liveSpeak.Add(-1)
+	l.clearPendingPrefetch()
+	wav, err := l.synthCached(r.Context(), req)
 	if err != nil {
 		http.Error(w, "Voice unavailable. Read the live cards or try again.", 503)
 		return
 	}
 	w.Header().Set("Content-Type", "audio/wav")
 	w.Write(wav)
+}
+
+func wavPCMAndRate(wav []byte) ([]byte, uint32, bool) {
+	if len(wav) <= 44 || string(wav[:4]) != "RIFF" || string(wav[8:12]) != "WAVE" {
+		return nil, 0, false
+	}
+	rate := binary.LittleEndian.Uint32(wav[24:28])
+	return wav[44:], rate, true
+}
+
+func buildCanonicalWAV(pcm []byte, rate uint32) []byte {
+	out := make([]byte, 44+len(pcm))
+	copy(out[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(out[4:8], uint32(36+len(pcm)))
+	copy(out[8:16], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(out[16:20], 16)
+	binary.LittleEndian.PutUint16(out[20:22], 1)
+	binary.LittleEndian.PutUint16(out[22:24], 1)
+	binary.LittleEndian.PutUint32(out[24:28], rate)
+	binary.LittleEndian.PutUint32(out[28:32], rate*2)
+	binary.LittleEndian.PutUint16(out[32:34], 2)
+	binary.LittleEndian.PutUint16(out[34:36], 16)
+	copy(out[36:40], "data")
+	binary.LittleEndian.PutUint32(out[40:44], uint32(len(pcm)))
+	copy(out[44:], pcm)
+	return out
+}
+
+func (l *lab) speakStream(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeSpeakReq(w, r)
+	if !ok {
+		return
+	}
+	l.liveSpeak.Add(1)
+	defer l.liveSpeak.Add(-1)
+	l.clearPendingPrefetch()
+	cache := l.ensureCache()
+	key := ttsKey{mind: req.Mind, natural: req.Natural, text: req.Text}
+	// Fast path: LRU hit returns raw PCM immediately (<0.2ms).
+	if wav, hit := cache.get(key); hit {
+		if pcm, rate, ok := wavPCMAndRate(wav); ok {
+			w.Header().Set("Content-Type", "application/octet-stream")
+			w.Header().Set("X-Audio-Rate", strconv.FormatUint(uint64(rate), 10))
+			w.Header().Set("X-TTS-Cache", "hit")
+			_, _ = w.Write(pcm)
+			return
+		}
+	}
+	// Stream clauses live for Natural voice when engine supports streaming and no prefetch is already in flight.
+	if req.Natural {
+		if streamer, ok := l.engine.(streamSpeech); ok {
+			cache.mu.Lock()
+			_, inFlight := cache.inflight[key]
+			cache.mu.Unlock()
+			if !inFlight {
+				var full bytes.Buffer
+				var rate uint32 = 24000
+				headersSent := false
+				flusher, canFlush := w.(http.Flusher)
+				err := streamer.SpeakStream(r.Context(), req.Text, req.Mind, func(pcm []byte, rRate uint32) error {
+					if rRate > 0 {
+						rate = rRate
+					}
+					if !headersSent {
+						w.Header().Set("Content-Type", "application/octet-stream")
+						w.Header().Set("X-Audio-Rate", strconv.FormatUint(uint64(rate), 10))
+						w.Header().Set("X-TTS-Cache", "stream")
+						w.WriteHeader(http.StatusOK)
+						headersSent = true
+					}
+					full.Write(pcm)
+					if _, werr := w.Write(pcm); werr != nil {
+						return werr
+					}
+					if canFlush {
+						flusher.Flush()
+					}
+					return nil
+				})
+				if err != nil {
+					if !headersSent {
+						http.Error(w, "Voice unavailable. Read the live cards or try again.", 503)
+					}
+					return
+				}
+				if full.Len() > 0 {
+					cache.put(key, buildCanonicalWAV(full.Bytes(), rate))
+				}
+				return
+			}
+		}
+	}
+	// Fallback (Fast voice or joining an active prefetch singleflight):
+	wav, err := l.synthCached(r.Context(), req)
+	if err != nil {
+		http.Error(w, "Voice unavailable. Read the live cards or try again.", 503)
+		return
+	}
+	pcm, rate, ok := wavPCMAndRate(wav)
+	if !ok {
+		http.Error(w, "Voice unavailable. Read the live cards or try again.", 503)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.Header().Set("X-Audio-Rate", strconv.FormatUint(uint64(rate), 10))
+	w.Header().Set("X-TTS-Cache", "joined")
+	_, _ = w.Write(pcm)
+}
+
+func (l *lab) prefetch(w http.ResponseWriter, r *http.Request) {
+	req, ok := decodeSpeakReq(w, r)
+	if !ok {
+		return
+	}
+	key := ttsKey{mind: req.Mind, natural: req.Natural, text: req.Text}
+	if _, hit := l.ensureCache().get(key); hit {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// Latest-wins 1-slot scheduler: stale intermediate partials are overwritten
+	// instead of stacking behind each other in the TTS worker queue, and live
+	// /speak or /speak-stream calls preempt queued prefetches immediately.
+	l.prefetchMu.Lock()
+	rCopy := req
+	l.prefetchPending = &rCopy
+	start := !l.prefetchRunning
+	if start {
+		l.prefetchRunning = true
+	}
+	l.prefetchMu.Unlock()
+	if start {
+		go l.drainPrefetch()
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (l *lab) drainPrefetch() {
+	for {
+		l.prefetchMu.Lock()
+		next := l.prefetchPending
+		l.prefetchPending = nil
+		if next == nil || l.liveSpeak.Load() > 0 {
+			l.prefetchRunning = false
+			l.prefetchMu.Unlock()
+			return
+		}
+		l.prefetchMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		_, _ = l.synthCached(ctx, *next)
+		cancel()
+	}
 }
 func (l *lab) handler(host string) http.Handler {
 	files, _ := fs.Sub(assets, "web")
@@ -346,6 +678,8 @@ func (l *lab) handler(host string) http.Handler {
 		mux.HandleFunc("POST /"+p, l.process)
 	}
 	mux.HandleFunc("POST /speak", l.speak)
+	mux.HandleFunc("POST /speak-stream", l.speakStream)
+	mux.HandleFunc("POST /prefetch", l.prefetch)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -371,7 +705,8 @@ func main() {
 	e := voice.NewStreaming()
 	defer e.Close()
 	defer quickvoice.Close()
-	l := &lab{remote: remote, engine: e, rooms: map[string]*room{}}
+	l := &lab{remote: remote, engine: e, cache: newTTSCache(), rooms: map[string]*room{}}
+	go phrasing.Warm()
 	l.localName = "Zipformer"
 	if endpoint := os.Getenv("COGITAMUS_INTERPRETER_URL"); endpoint != "" {
 		interpreter, err := ollama.New(endpoint, os.Getenv("COGITAMUS_INTERPRETER_MODEL"))
