@@ -19,8 +19,10 @@ import (
 )
 
 const (
-	healerActionSignatureDomain  = "healer-action"
-	defaultHealerMinWitnessStall = 90 * time.Second
+	healerActionSignatureDomain         = "healer-action"
+	defaultHealerMinWitnessStall        = 90 * time.Second
+	defaultWorkingStallWatchdog         = DefaultStallWatchdogThreshold
+	defaultWorkingStallLargeCtxWatchdog = LargeContextStallWatchdogThreshold
 )
 
 // HealerActionReceipt is a domain-separated Ed25519-signed audit record emitted
@@ -1079,4 +1081,90 @@ func healerPathsOverlapAny(a, b []string) bool {
 		}
 	}
 	return false
+}
+
+// RunWorkingStallWatchdog sweeps every active working member in swarmID (including @coordinator
+// and workers/verifiers), evaluating zero-output stall thresholds (120s default, 240s when
+// context_tokens >= 250000) strictly from last_model_step_at without letting SYSTEM_MESSAGE wakes
+// reset the stall clock. Stalled members with no running child task switch off unhealthy/stalled
+// pools via preflight unless strict_model_pin or all eligible fallback pools are exhausted.
+func (m *Manager) RunWorkingStallWatchdog(ctx context.Context, swarmID string, opts ...StallWatchdogOption) []StallWatchdogResult {
+	if m == nil || strings.TrimSpace(swarmID) == "" {
+		return nil
+	}
+	baseReq := StallWatchdogRequest{SwarmID: strings.TrimSpace(swarmID)}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&baseReq)
+		}
+	}
+	ls, err := m.getLive(baseReq.SwarmID)
+	if err != nil {
+		return nil
+	}
+	if err := m.lockHydrated(ls); err != nil {
+		return nil
+	}
+	if !ls.active.Load() || ls.aggregate.Status() != SwarmStatusActive {
+		ls.mu.Unlock()
+		return nil
+	}
+	type candidateMember struct {
+		name     string
+		taskName string
+	}
+	var members []candidateMember
+	activeTaskByMember := make(map[string]string)
+	for _, t := range ls.aggregate.Tasks() {
+		if t != nil && t.Status == TaskStatusActive && t.Assignee != "" {
+			activeTaskByMember[normalizeMemberName(t.Assignee)] = t.Name
+		}
+	}
+	for _, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.State == MemberStateKilled || mem.State != MemberStateWorking {
+			continue
+		}
+		members = append(members, candidateMember{
+			name:     mem.Name,
+			taskName: activeTaskByMember[normalizeMemberName(mem.Name)],
+		})
+	}
+	ls.mu.Unlock()
+
+	sort.Slice(members, func(i, j int) bool {
+		if members[i].name == RoleCoordinator && members[j].name != RoleCoordinator {
+			return true
+		}
+		if members[j].name == RoleCoordinator && members[i].name != RoleCoordinator {
+			return false
+		}
+		return members[i].name < members[j].name
+	})
+
+	var results []StallWatchdogResult
+	for _, cand := range members {
+		req := baseReq
+		req.MemberName = cand.name
+		if req.TaskName == "" {
+			req.TaskName = cand.taskName
+		}
+		res := m.EvaluateStallWatchdog(ctx, req)
+		results = append(results, res)
+	}
+	return results
+}
+
+// RunAllWorkingStallWatchdogs runs RunWorkingStallWatchdog across all currently active swarms.
+func (m *Manager) RunAllWorkingStallWatchdogs(ctx context.Context, opts ...StallWatchdogOption) []StallWatchdogResult {
+	if m == nil {
+		return nil
+	}
+	var out []StallWatchdogResult
+	for _, ls := range m.activeSwarmsSnapshot(nil, true) {
+		if ls == nil {
+			continue
+		}
+		out = append(out, m.RunWorkingStallWatchdog(ctx, ls.swarmID, opts...)...)
+	}
+	return out
 }

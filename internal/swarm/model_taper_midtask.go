@@ -435,6 +435,7 @@ func (c *dynamicModelController) evaluateMidTaskTaperCore(ctx context.Context, s
 		previewCacheCold, previewFromRank = pvOut.PreviewCold, curRank
 	}
 	quotaConfigured, quotaRemPct, quotaRecent429s, quotaCongested := c.liveQuotaPressureSnapshot(modelsSnap, curEnum, curLabel, curRequested, now)
+	c.applyMidTaskPoolCooldownPressure(curEnum, curLabel, curRequested, now, &quotaConfigured, &quotaRemPct, &quotaRecent429s, &quotaCongested)
 	evalCtx, evalCancel := context.WithTimeout(ctx, time.Duration(pvOut.EvalTimeoutMs)*time.Millisecond)
 	defer evalCancel()
 	input := decisions.ModelTaperInput{
@@ -881,4 +882,57 @@ func (c *dynamicModelController) confirmConversationIdle(ctx context.Context, co
 	}
 	st := strings.ToUpper(strings.TrimSpace(traj.Status))
 	return st != "" && strings.Contains(st, "IDLE")
+}
+
+func (c *dynamicModelController) applyMidTaskPoolCooldownPressure(
+	curEnum, curLabel, curRequested string,
+	now time.Time,
+	quotaConfigured *bool,
+	quotaRemPct *float64,
+	quotaRecent429s *int,
+	quotaCongested *bool,
+) {
+	if c == nil || c.mgr == nil {
+		return
+	}
+	for _, key := range []string{curEnum, curLabel, curRequested} {
+		if strings.TrimSpace(key) == "" {
+			continue
+		}
+		if st, active := c.mgr.GetPoolCooldown(key, now); active {
+			*quotaCongested = true
+			if st.Strikes > *quotaRecent429s {
+				*quotaRecent429s = st.Strikes
+			} else if *quotaRecent429s < 1 {
+				*quotaRecent429s = 1
+			}
+			*quotaConfigured = true
+			if *quotaRemPct < 0 {
+				*quotaRemPct = 0
+			}
+			return
+		}
+	}
+}
+
+// FailoverMemberPoolPreservingHistory aborts an unhealthy/cooled-down turn and fails the member over
+// to a healthy pool preserving conversation history (without resetting ConversationID).
+func (m *Manager) FailoverMemberPoolPreservingHistory(
+	ctx context.Context,
+	swarmID, memberName, taskName string,
+	opts ...QuotaTurnGuardOption,
+) QuotaTurnGuardResult {
+	req := QuotaTurnGuardRequest{
+		SwarmID:                swarmID,
+		MemberName:             memberName,
+		TaskName:               taskName,
+		Trigger:                "midtask_failover",
+		ForceCurrentPoolSwitch: true,
+	}
+	for _, opt := range opts {
+		if opt != nil {
+			opt(&req)
+		}
+	}
+	return m.GuardPreTurnDispatch(ctx, req)
 }

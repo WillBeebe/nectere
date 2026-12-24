@@ -1,0 +1,106 @@
+fari 2
+# Phase 5: Per-turn quota-exhaustion guard, pool cooldown, and zero-output stall watchdog.
+
+decision pool_exhausted
+    input quota_known true
+    input remaining_pct 100
+    input cooldown_until_unix 0
+    input now_unix 0
+
+    if cooldown_until_unix > 0 and now_unix < cooldown_until_unix
+        grant true because "pool cooldown active"
+    else
+        if quota_known == true and remaining_pct == 0
+            grant true because "pool quota exhausted"
+        else
+            grant false because "pool healthy"
+        end
+    end
+end
+
+decision preflight
+    input quota_known true
+    input remaining_pct 100
+    input cooldown_until_unix 0
+    input now_unix 0
+    input strict_model_pin false
+    input allow_spillover false
+    input has_same_tier_healthy false
+    input has_next_tier_healthy false
+
+    if cooldown_until_unix > 0 and now_unix < cooldown_until_unix
+        match strict_model_pin | has_same_tier_healthy | allow_spillover | has_next_tier_healthy
+            true  | _    | _    | _    -> deny because "strict_model_pin preserves pinned pool"
+            false | true | _    | _    -> grant "switch_pool" because "same_tier"
+            false | _    | true | true -> grant "switch_pool" because "next_tier_spillover"
+            _     | _    | _    | _    -> escalate "exhausted" because "all eligible pools exhausted"
+        end
+    else
+        if quota_known == true and remaining_pct == 0
+            match strict_model_pin | has_same_tier_healthy | allow_spillover | has_next_tier_healthy
+                true  | _    | _    | _    -> deny because "strict_model_pin preserves pinned pool"
+                false | true | _    | _    -> grant "switch_pool" because "same_tier"
+                false | _    | true | true -> grant "switch_pool" because "next_tier_spillover"
+                _     | _    | _    | _    -> escalate "exhausted" because "all eligible pools exhausted"
+            end
+        else
+            grant "keep" because "pool healthy"
+        end
+    end
+end
+
+decision stall_threshold
+    input context_tokens 0
+    if context_tokens >= 250000
+        grant "240" because "large context stall threshold"
+    else
+        grant "120" because "default stall threshold"
+    end
+end
+
+decision watchdog
+    input is_working false
+    input has_running_child_task false
+    input context_tokens 0
+    input elapsed_since_model_step_sec 0
+    input quota_known true
+    input remaining_pct 100
+    input cooldown_until_unix 0
+    input now_unix 0
+    input strict_model_pin false
+    input allow_spillover false
+    input has_same_tier_healthy false
+    input has_next_tier_healthy false
+
+    if is_working == false
+        grant "ok" because "member not working"
+    else
+        if has_running_child_task == true
+            grant "ok" because "waiting on running child task"
+        else
+            if context_tokens >= 250000
+                if elapsed_since_model_step_sec >= 240
+                    match strict_model_pin | has_same_tier_healthy | allow_spillover | has_next_tier_healthy
+                        true  | _    | _    | _    -> escalate "strict_pin" because "zero-output stall past threshold with strict_model_pin"
+                        false | true | _    | _    -> grant "switch_pool" because "same_tier"
+                        false | _    | true | true -> grant "switch_pool" because "next_tier_spillover"
+                        _     | _    | _    | _    -> escalate "exhausted" because "zero-output stall past threshold and all eligible pools exhausted"
+                    end
+                else
+                    grant "ok" because "within large-context zero-output stall window"
+                end
+            else
+                if elapsed_since_model_step_sec >= 120
+                    match strict_model_pin | has_same_tier_healthy | allow_spillover | has_next_tier_healthy
+                        true  | _    | _    | _    -> escalate "strict_pin" because "zero-output stall past threshold with strict_model_pin"
+                        false | true | _    | _    -> grant "switch_pool" because "same_tier"
+                        false | _    | true | true -> grant "switch_pool" because "next_tier_spillover"
+                        _     | _    | _    | _    -> escalate "exhausted" because "zero-output stall past threshold and all eligible pools exhausted"
+                    end
+                else
+                    grant "ok" because "within default zero-output stall window"
+                end
+            end
+        end
+    end
+end

@@ -256,10 +256,37 @@ func (w *telemetryAsyncWorker) dispatch(ev telemetryAsyncEvent) {
 	}
 }
 
+// PoolCooldownStatus reports the shared swarm-wide cooldown state for a model pool or bucket.
+// Pointer-containing fields precede scalar fields for GC efficiency.
+type PoolCooldownStatus struct {
+	PoolID             string        `json:"pool_id"`
+	BucketID           string        `json:"bucket_id,omitempty"`
+	Reason             string        `json:"reason,omitempty"`
+	RecordedAt         time.Time     `json:"recorded_at,omitzero"`
+	CooldownUntil      time.Time     `json:"cooldown_until,omitzero"`
+	Backoff            time.Duration `json:"backoff,omitempty"`
+	Strikes            int           `json:"strikes,omitempty"`
+	UsedDefaultBackoff bool          `json:"used_default_backoff,omitempty"`
+	Active             bool          `json:"active"`
+}
+
+// Pointer-containing fields precede scalar fields for GC efficiency.
+type poolCooldownEntry struct {
+	poolID             string
+	bucketID           string
+	reason             string
+	recordedAt         time.Time
+	cooldownUntil      time.Time
+	backoff            time.Duration
+	strikes            int
+	usedDefaultBackoff bool
+}
+
 // quotaTelemetryTracker maintains in-memory per-bucket quota sample rings and
 // cycle accumulators and dispatches SQLite writes asynchronously off locks.
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type quotaTelemetryTracker struct {
+	poolCooldowns         map[string]*poolCooldownEntry
 	buckets               map[string]*telemetryBucketState
 	roleBurnPrev          map[string]roleBurnConvPrev
 	worker                *telemetryAsyncWorker
@@ -287,9 +314,10 @@ type quotaResetAtEvent struct {
 
 func newQuotaTelemetryTracker() *quotaTelemetryTracker {
 	return &quotaTelemetryTracker{
-		buckets:      make(map[string]*telemetryBucketState),
-		roleBurnPrev: make(map[string]roleBurnConvPrev),
-		scopeKey:     "default",
+		poolCooldowns: make(map[string]*poolCooldownEntry),
+		buckets:       make(map[string]*telemetryBucketState),
+		roleBurnPrev:  make(map[string]roleBurnConvPrev),
+		scopeKey:      "default",
 	}
 }
 
@@ -1172,4 +1200,174 @@ func (m *Manager) RecordRoutingDecisionTelemetry(swarmID, taskName, memberName, 
 		Reason: nonEmpty(dec.TelemetryReason, dec.Operator), ExperimentID: strings.TrimSpace(expID), Arm: strings.TrimSpace(arm),
 		CreatedAtNs: m.bucketCtrl.now().UTC().UnixNano(),
 	})
+}
+
+func normalizeCooldownPoolKey(raw string) string {
+	return strings.ToLower(strings.TrimSpace(raw))
+}
+
+func cooldownStatusFromEntry(e *poolCooldownEntry, now time.Time) PoolCooldownStatus {
+	if e == nil {
+		return PoolCooldownStatus{}
+	}
+	active := !e.cooldownUntil.IsZero() && now.UTC().Before(e.cooldownUntil.UTC())
+	return PoolCooldownStatus{
+		PoolID:             e.poolID,
+		BucketID:           e.bucketID,
+		Reason:             e.reason,
+		RecordedAt:         e.recordedAt,
+		CooldownUntil:      e.cooldownUntil,
+		Backoff:            e.backoff,
+		Strikes:            e.strikes,
+		UsedDefaultBackoff: e.usedDefaultBackoff,
+		Active:             active,
+	}
+}
+
+func (t *quotaTelemetryTracker) setPoolCooldown(poolID, bucketID string, until time.Time, backoff time.Duration, reason string, usedDefault bool, strikes int, now time.Time) PoolCooldownStatus {
+	if t == nil {
+		return PoolCooldownStatus{}
+	}
+	now = cmp.Or(now, time.Now()).UTC()
+	until = until.UTC()
+	pKey := normalizeCooldownPoolKey(poolID)
+	bKey := normalizeCooldownPoolKey(bucketID)
+	canon := cmp.Or(bKey, pKey)
+	if canon == "" || until.IsZero() {
+		return PoolCooldownStatus{}
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.poolCooldowns == nil {
+		t.poolCooldowns = make(map[string]*poolCooldownEntry)
+	}
+	// Prune expired entries opportunistically so long-lived coordinators stay bounded.
+	for k, existing := range t.poolCooldowns {
+		if existing == nil || !now.Before(existing.cooldownUntil.UTC()) {
+			delete(t.poolCooldowns, k)
+		}
+	}
+	prev := t.poolCooldowns[canon]
+	if prev == nil && pKey != "" {
+		prev = t.poolCooldowns[pKey]
+	}
+	nextStrikes := max(1, strikes)
+	effUntil := until
+	effBackoff := backoff
+	if prev != nil && now.Before(prev.cooldownUntil.UTC()) {
+		nextStrikes = max(nextStrikes, prev.strikes+1)
+		if prev.cooldownUntil.UTC().After(effUntil) {
+			effUntil = prev.cooldownUntil.UTC()
+		}
+		if prev.backoff > effBackoff && effUntil.Equal(prev.cooldownUntil.UTC()) {
+			effBackoff = prev.backoff
+		}
+	}
+	entry := &poolCooldownEntry{
+		poolID:             cmp.Or(pKey, canon),
+		bucketID:           bKey,
+		reason:             strings.TrimSpace(reason),
+		recordedAt:         now,
+		cooldownUntil:      effUntil,
+		backoff:            effBackoff,
+		strikes:            nextStrikes,
+		usedDefaultBackoff: usedDefault,
+	}
+	t.poolCooldowns[canon] = entry
+	if pKey != "" && pKey != canon {
+		t.poolCooldowns[pKey] = entry
+	}
+	if bKey != "" && bKey != canon {
+		t.poolCooldowns[bKey] = entry
+	}
+	return cooldownStatusFromEntry(entry, now)
+}
+
+func (t *quotaTelemetryTracker) clearPoolCooldown(keys ...string) {
+	if t == nil {
+		return
+	}
+	t.mu.Lock()
+	for _, raw := range keys {
+		if k := normalizeCooldownPoolKey(raw); k != "" {
+			delete(t.poolCooldowns, k)
+		}
+	}
+	t.mu.Unlock()
+}
+
+func (t *quotaTelemetryTracker) priorCooldownStrikes(now time.Time, keys ...string) int {
+	if t == nil {
+		return 0
+	}
+	now = cmp.Or(now, time.Now()).UTC()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	best := 0
+	for _, raw := range keys {
+		k := normalizeCooldownPoolKey(raw)
+		if k == "" {
+			continue
+		}
+		if entry := t.poolCooldowns[k]; entry != nil && now.Before(entry.cooldownUntil.UTC()) {
+			if entry.strikes > best {
+				best = entry.strikes
+			}
+		}
+	}
+	return best
+}
+
+func (t *quotaTelemetryTracker) poolCooldownStatus(now time.Time, keys ...string) (PoolCooldownStatus, bool) {
+	if t == nil {
+		return PoolCooldownStatus{}, false
+	}
+	now = cmp.Or(now, time.Now()).UTC()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	var latest *poolCooldownEntry
+	for _, raw := range keys {
+		k := normalizeCooldownPoolKey(raw)
+		if k == "" {
+			continue
+		}
+		entry := t.poolCooldowns[k]
+		if entry == nil {
+			continue
+		}
+		if !now.Before(entry.cooldownUntil.UTC()) {
+			delete(t.poolCooldowns, k)
+			continue
+		}
+		if latest == nil || entry.cooldownUntil.After(latest.cooldownUntil) {
+			latest = entry
+		}
+	}
+	if latest == nil {
+		return PoolCooldownStatus{}, false
+	}
+	st := cooldownStatusFromEntry(latest, now)
+	return st, st.Active
+}
+
+func (t *quotaTelemetryTracker) allPoolCooldowns(now time.Time) map[string]PoolCooldownStatus {
+	out := make(map[string]PoolCooldownStatus)
+	if t == nil {
+		return out
+	}
+	now = cmp.Or(now, time.Now()).UTC()
+	t.mu.Lock()
+	for k, entry := range t.poolCooldowns {
+		if entry == nil || !now.Before(entry.cooldownUntil.UTC()) {
+			delete(t.poolCooldowns, k)
+			continue
+		}
+		canon := cmp.Or(entry.bucketID, entry.poolID, k)
+		if _, exists := out[canon]; !exists {
+			out[canon] = cooldownStatusFromEntry(entry, now)
+		}
+	}
+	t.mu.Unlock()
+	return out
 }
