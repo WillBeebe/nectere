@@ -336,6 +336,12 @@ func NormalizeProviderFamily(raw string) string {
 	}
 }
 
+// Anti-affinity scheduling preferences (always soft; never hard-required).
+const (
+	AntiAffinityNone      = ""
+	AntiAffinityPreferred = "preferred"
+)
+
 // InferHeavyCompute reports whether name, purpose, or tags indicate CPU/RAM/disk-heavy build/test work.
 func InferHeavyCompute(name, purpose string, tags []string) bool {
 	nameLow := strings.ToLower(strings.TrimSpace(name))

@@ -553,3 +553,244 @@ func TestScoreHost_ComputeQuoteFailClosedHooks(t *testing.T) {
 	check(t, resPassiveOverCharge.Winner == nil && strings.Contains(resPassiveOverCharge.FailClosedError, "insufficient_compute_credit"),
 		"quoted peer exceeding passive ComputeCreditsRemaining must fail closed, got %+v", resPassiveOverCharge)
 }
+
+func makeHeavyScoringCandidate(peerID string, isLocal bool, cores, slots int, memGiB uint64, now time.Time) HostCandidate {
+	cand := makeVerifierScoringCandidate(peerID, isLocal, "worker", now)
+	cand.Capacity.HostLabel = "host-" + peerID
+	if !isLocal && len(peerID) > 8 {
+		cand.Capacity.HostLabel = fmt.Sprintf("peer-%dc-%s", cores, peerID[len(peerID)-4:])
+	}
+	cand.Capacity.CPUCores = cores
+	cand.Capacity.MaxLocalWorkers = slots
+	cand.Capacity.FreeSlots = slots
+	cand.Capacity.MemTotalBytes = (memGiB + 16) << 30
+	cand.Capacity.MemAvailBytes = memGiB << 30
+	cand.Capacity.AvailableTools = []string{"go1.26", "cmd_exec"}
+	cand.Capacity.SupportsGitRefRemote = true
+	cand.Capacity.GoCacheWarm = true
+	return cand
+}
+
+func TestScoreHost_HeavyComputeWeightedSoftAntiAffinity(t *testing.T) {
+	now := time.Date(2026, 12, 24, 5, 0, 0, 0, time.UTC)
+	localIdle := makeHeavyScoringCandidate("local", true, 16, 16, 32, now)
+
+	t.Run("WeightedPenaltyScalesByCPUCoresAndNeverRejects", func(t *testing.T) {
+		for _, tc := range []struct {
+			cores       int
+			activeTasks int
+			wantDrop    int64
+		}{
+			{cores: 64, activeTasks: 1, wantDrop: 250},
+			{cores: 64, activeTasks: 2, wantDrop: 500},
+			{cores: 32, activeTasks: 1, wantDrop: 500},
+			{cores: 16, activeTasks: 1, wantDrop: 1000},
+			{cores: 0, activeTasks: 1, wantDrop: 16000}, // max(CPUCores, 1) == 1
+		} {
+			peerID := syntheticPeerNumber(510 + tc.cores + tc.activeTasks)
+			cand := makeHeavyScoringCandidate(peerID, false, tc.cores, 32, 64, now)
+
+			base := ScoreHost(localIdle, []HostCandidate{cand}, TaskProfile{
+				TaskKind:        TaskKindBuildTest,
+				HeavyCompute:    true,
+				PlacementPolicy: PlacementPolicyMeshOnly,
+				SpreadBatch:     true,
+				Now:             now,
+			})
+			penalized := ScoreHost(localIdle, []HostCandidate{cand}, TaskProfile{
+				TaskKind:        TaskKindBuildTest,
+				HeavyCompute:    true,
+				PlacementPolicy: PlacementPolicyMeshOnly,
+				SpreadBatch:     true,
+				AvoidPeerCounts: map[string]int{peerID: tc.activeTasks},
+				Now:             now,
+			})
+			check(t, base.Winner != nil && base.Winner.PeerID == peerID,
+				"cores=%d baseline failed: %+v", tc.cores, base)
+			check(t, penalized.Winner != nil && penalized.Winner.PeerID == peerID && penalized.FailClosedError == "" &&
+				!slices.ContainsFunc(penalized.Rejected, func(r RejectedHostCandidate) bool { return r.PeerID == peerID }),
+				"cores=%d count=%d should still schedule with zero anti-affinity rejections, got %+v", tc.cores, tc.activeTasks, penalized)
+			if gotDrop := base.Winner.Score - penalized.Winner.Score; gotDrop != tc.wantDrop {
+				t.Fatalf("cores=%d count=%d penalty drop = %d, want %d (base=%d penalized=%d)",
+					tc.cores, tc.activeTasks, gotDrop, tc.wantDrop, base.Winner.Score, penalized.Winner.Score)
+			}
+		}
+
+		// Non-heavy tasks continue using flat ScoreHostAvoidPeerPenalty (200).
+		lightPeer := syntheticPeerNumber(555)
+		lightCand := makeVerifierScoringCandidate(lightPeer, false, "worker", now)
+		lightBase := ScoreHost(localIdle, []HostCandidate{lightCand}, TaskProfile{
+			TaskKind:        TaskKindVerifier,
+			HeavyCompute:    false,
+			PlacementPolicy: PlacementPolicyMeshOnly,
+			ModelFamily:     "google",
+			ModelBucket:     "gemini-pro",
+			Now:             now,
+		})
+		lightPen := ScoreHost(localIdle, []HostCandidate{lightCand}, TaskProfile{
+			TaskKind:        TaskKindVerifier,
+			HeavyCompute:    false,
+			PlacementPolicy: PlacementPolicyMeshOnly,
+			ModelFamily:     "google",
+			ModelBucket:     "gemini-pro",
+			AvoidPeerCounts: map[string]int{lightPeer: 1},
+			Now:             now,
+		})
+		check(t, lightBase.Winner != nil && lightPen.Winner != nil, "non-heavy base/pen missing")
+		if gotDrop := lightBase.Winner.Score - lightPen.Winner.Score; gotDrop != ScoreHostAvoidPeerPenalty {
+			t.Fatalf("non-heavy penalty drop = %d, want %d", gotDrop, ScoreHostAvoidPeerPenalty)
+		}
+	})
+
+	t.Run("FourHeavyTasksSpread1111AcrossFourPeers", func(t *testing.T) {
+		fed := newTestFedBridge(t, nil, nil, FederationOptions{SelfNumber: syntheticPeerNumber(560)})
+		peers := make([]string, 4)
+		for i := range peers {
+			peers[i] = syntheticPeerNumber(561 + i)
+			seedAutoRoutingCircuit(fed, peers[i], fmt.Sprintf("call-4u-%d", i), HostCapacity{
+				HostLabel:            fmt.Sprintf("heavy-u-%d", i),
+				RoleHint:             "worker",
+				MaxLocalWorkers:      32,
+				FreeSlots:            32,
+				CPUCores:             64,
+				CPUIdlePct:           96,
+				MemTotalBytes:        128 << 30,
+				MemAvailBytes:        96 << 30,
+				DiskFreeBytes:        300 << 30,
+				SupportsGitRefRemote: true,
+				GoCacheWarm:          true,
+				AvailableTools:       []string{"go1.26", "cmd_exec"},
+				RTTMs:                20,
+				AcceptsSelf:          true,
+				UpdatedAt:            now,
+			})
+		}
+
+		avoid := make(map[string]int, len(peers))
+		for i := 0; i < 4; i++ {
+			res := fed.SelectHostForProfile(TaskProfile{
+				SwarmID:         "swm-heavy-4",
+				TaskKind:        TaskKindBuildTest,
+				HeavyCompute:    true,
+				PlacementPolicy: PlacementPolicyMeshOnly,
+				SpreadBatch:     true,
+				AvoidPeerCounts: avoid,
+				Now:             now,
+			})
+			check(t, res.Winner != nil && !res.Winner.IsLocal && res.FailClosedError == "",
+				"task %d: unexpected result %+v", i, res)
+			avoid[res.Winner.PeerID]++
+		}
+		for _, p := range peers {
+			if avoid[p] != 1 {
+				t.Fatalf("peer %s got %d/4 heavy tasks, want 1 (all=%v)", p, avoid[p], avoid)
+			}
+		}
+	})
+
+	t.Run("EightHeavyTasksSpreadCoreProportionally", func(t *testing.T) {
+		specs := []struct {
+			idx   int
+			cores int
+			slots int
+			memGB uint64
+			want  int
+		}{
+			{idx: 571, cores: 64, slots: 64, memGB: 64, want: 4},
+			{idx: 572, cores: 32, slots: 32, memGB: 32, want: 2},
+			{idx: 573, cores: 16, slots: 16, memGB: 16, want: 1},
+			{idx: 574, cores: 16, slots: 16, memGB: 16, want: 1},
+		}
+		fed := newTestFedBridge(t, nil, nil, FederationOptions{SelfNumber: syntheticPeerNumber(570)})
+		peerWant := make(map[string]int, len(specs))
+		for _, sp := range specs {
+			p := syntheticPeerNumber(sp.idx)
+			peerWant[p] = sp.want
+			seedAutoRoutingCircuit(fed, p, fmt.Sprintf("call-8c-%d", sp.idx), HostCapacity{
+				HostLabel:            fmt.Sprintf("heavy-%dc-%d", sp.cores, sp.idx),
+				RoleHint:             "worker",
+				MaxLocalWorkers:      sp.slots,
+				FreeSlots:            sp.slots,
+				CPUCores:             sp.cores,
+				CPUIdlePct:           95,
+				MemTotalBytes:        (sp.memGB + 16) << 30,
+				MemAvailBytes:        sp.memGB << 30,
+				DiskFreeBytes:        300 << 30,
+				SupportsGitRefRemote: true,
+				GoCacheWarm:          true,
+				AvailableTools:       []string{"go1.26", "cmd_exec"},
+				RTTMs:                20,
+				AcceptsSelf:          true,
+				UpdatedAt:            now,
+			})
+		}
+
+		avoid := make(map[string]int, len(specs))
+		for i := 0; i < 8; i++ {
+			res := fed.SelectHostForProfile(TaskProfile{
+				SwarmID:         "swm-heavy-8-prop",
+				TaskKind:        TaskKindBuildTest,
+				HeavyCompute:    true,
+				PlacementPolicy: PlacementPolicyMeshOnly,
+				SpreadBatch:     true,
+				AvoidPeerCounts: avoid,
+				Now:             now,
+			})
+			check(t, res.Winner != nil && !res.Winner.IsLocal && res.FailClosedError == "",
+				"task %d: unexpected result %+v", i, res)
+			avoid[res.Winner.PeerID]++
+		}
+		for p, want := range peerWant {
+			if avoid[p] != want {
+				t.Fatalf("peer %s got %d/8 tasks, want %d (counts=%v)", p, avoid[p], want, avoid)
+			}
+		}
+	})
+
+	t.Run("SingleHealthyPeerFallbackSucceedsUnderHeavyAntiAffinity", func(t *testing.T) {
+		onlyRemote := syntheticPeerNumber(581)
+		fedRemote := newTestFedBridge(t, nil, nil, FederationOptions{SelfNumber: syntheticPeerNumber(580)})
+		seedAutoRoutingCircuit(fedRemote, onlyRemote, "call-only-remote", HostCapacity{
+			HostLabel:            "solo-heavy-peer",
+			RoleHint:             "worker",
+			MaxLocalWorkers:      16,
+			FreeSlots:            16,
+			CPUCores:             16,
+			CPUIdlePct:           95,
+			MemTotalBytes:        64 << 30,
+			MemAvailBytes:        48 << 30,
+			DiskFreeBytes:        200 << 30,
+			SupportsGitRefRemote: true,
+			AvailableTools:       []string{"go1.26", "cmd_exec"},
+			AcceptsSelf:          true,
+			UpdatedAt:            now,
+		})
+		resRemote := fedRemote.SelectHostForProfile(TaskProfile{
+			SwarmID:         "swm-heavy-1peer-remote",
+			TaskKind:        TaskKindBuildTest,
+			HeavyCompute:    true,
+			PlacementPolicy: PlacementPolicyMeshOnly,
+			SpreadBatch:     true,
+			AvoidPeerCounts: map[string]int{onlyRemote: 12},
+			Now:             now,
+		})
+		check(t, resRemote.Winner != nil && resRemote.Winner.PeerID == onlyRemote &&
+			resRemote.FailClosedError == "" &&
+			!slices.ContainsFunc(resRemote.Rejected, func(r RejectedHostCandidate) bool { return r.PeerID == onlyRemote }),
+			"expected 1-peer remote fallback to succeed despite heavy AvoidPeerCounts, got %+v", resRemote)
+
+		// Also verify 1-peer local fallback succeeds when no remote peers exist under auto_resource.
+		resLocal := ScoreHost(localIdle, nil, TaskProfile{
+			SwarmID:         "swm-heavy-1peer-local",
+			TaskKind:        TaskKindBuildTest,
+			HeavyCompute:    true,
+			PlacementPolicy: PlacementPolicyAutoResource,
+			SpreadBatch:     true,
+			AvoidPeerCounts: map[string]int{"local": 8},
+			Now:             now,
+		})
+		check(t, resLocal.Winner != nil && resLocal.Winner.IsLocal &&
+			resLocal.FailClosedError == "" && len(resLocal.Rejected) == 0,
+			"expected 1-peer local fallback to succeed despite heavy AvoidPeerCounts, got %+v", resLocal)
+	})
+}
