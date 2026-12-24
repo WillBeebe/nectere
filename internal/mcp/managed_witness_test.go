@@ -609,7 +609,7 @@ func isolatedMulticallPlugin(t *testing.T) string {
 		if err := os.MkdirAll(filepath.Dir(dest), 0755); err != nil {
 			t.Fatal(err)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "go", "build", "-o", dest, pkg)
 		cmd.Dir = repo

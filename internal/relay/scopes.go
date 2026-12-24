@@ -103,9 +103,10 @@ var toolPolicies = map[string]toolScopePolicy{
 	"nex_verify_run":      toolScopeCoord,
 	"nex_swarm_join":      toolScopeCoord,
 
-	// 3 hard-blocked tools
+	// 4 hard-blocked tools. nex_tool_discover lists the plugins installed on this computer.
 	"nex_decision_eval":   toolScopeHardBlocked,
 	"nex_compute":         toolScopeHardBlocked,
+	"nex_tool_discover":   toolScopeHardBlocked,
 	mcp.DashboardLinkTool: toolScopeHardBlocked,
 }
 

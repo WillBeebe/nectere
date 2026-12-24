@@ -777,6 +777,9 @@ func (c *BucketQuotaController) SetTelemetryScopeKey(scopeKey string) {
 	}
 }
 func (c *BucketQuotaController) QuotaTelemetryHealth() QuotaTelemetryHealth {
+	if c == nil {
+		return QuotaTelemetryHealth{QueueCapacity: telemetryQueueCap}
+	}
 	return c.peekTelemetry().health()
 }
 func (c *BucketQuotaController) SetQuotaResetCallbacks(onResetAt func(string, time.Time), onResetDetected func(string, decisions.QuotaCycleSummary)) {
@@ -879,6 +882,9 @@ func (c *BucketQuotaController) idleReconcileProbe() (fn func(context.Context) (
 }
 
 func (c *BucketQuotaController) telemetryStore() *decisions.Store {
+	if c == nil {
+		return nil
+	}
 	if t := c.peekTelemetry(); t != nil {
 		return t.store.Load()
 	}

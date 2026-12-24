@@ -1,4 +1,7 @@
-package training
+// Package difficultytrain trains the difficulty model. It reads SQLite history, so
+// it stays apart from package training, which the replay tools import without a
+// database.
+package difficultytrain
 
 import (
 	"bufio"
@@ -17,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/difficulty"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training"
 )
 
 const (
@@ -477,7 +481,7 @@ func LoadDifficultySamplesFromJSON(path string) ([]DifficultySample, error) {
 		return nil, fmt.Errorf("stat difficulty json %q: %w", cleanPath, err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: %s", ErrSymlinkRejected, cleanPath)
+		return nil, fmt.Errorf("%w: %s", training.ErrSymlinkRejected, cleanPath)
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("difficulty json %q is not a regular file", cleanPath)
@@ -770,7 +774,7 @@ func LoadDifficultySamplesFromSQLite(dbPath string) ([]DifficultySample, error) 
 		return nil, fmt.Errorf("stat sqlite db %q: %w", cleanPath, err)
 	}
 	if fi.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: %s", ErrSymlinkRejected, cleanPath)
+		return nil, fmt.Errorf("%w: %s", training.ErrSymlinkRejected, cleanPath)
 	}
 	if !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("sqlite db %q is not a regular file", cleanPath)

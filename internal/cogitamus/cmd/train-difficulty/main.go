@@ -13,7 +13,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training/difficultytrain"
 )
 
 func main() {
@@ -23,25 +23,25 @@ func main() {
 		jsonPath  = flag.String("json", "", "optional JSON array or NDJSON observations path")
 		dbPath    = flag.String("db", "", "optional SQLite run_history.db path")
 		outPath   = flag.String("out", filepath.Join("internal", "cogitamus", "difficulty", "difficulty_v1.f32"), "output .f32 model artifact path")
-		seed      = flag.Uint64("seed", training.DefaultDifficultyTrainSeed, "deterministic training PRNG seed")
-		epochs    = flag.Int("epochs", training.DefaultDifficultyTrainEpochs, "training epochs")
+		seed      = flag.Uint64("seed", difficultytrain.DefaultDifficultyTrainSeed, "deterministic training PRNG seed")
+		epochs    = flag.Int("epochs", difficultytrain.DefaultDifficultyTrainEpochs, "training epochs")
 		verify    = flag.Bool("verify", false, "verify -out bytes match deterministic training without writing")
 	)
 	flag.Parse()
 
-	var samples []training.DifficultySample
+	var samples []difficultytrain.DifficultySample
 	if *bootstrap {
-		samples = append(samples, training.DefaultDifficultyBootstrapSamples()...)
+		samples = append(samples, difficultytrain.DefaultDifficultyBootstrapSamples()...)
 	}
 	if *jsonPath != "" {
-		extra, err := training.LoadDifficultySamplesFromJSON(*jsonPath)
+		extra, err := difficultytrain.LoadDifficultySamplesFromJSON(*jsonPath)
 		if err != nil {
 			log.Fatalf("train-difficulty: load json %q: %v", *jsonPath, err)
 		}
 		samples = append(samples, extra...)
 	}
 	if *dbPath != "" {
-		extra, err := training.LoadDifficultySamplesFromSQLite(*dbPath)
+		extra, err := difficultytrain.LoadDifficultySamplesFromSQLite(*dbPath)
 		if err != nil {
 			log.Fatalf("train-difficulty: load sqlite %q: %v", *dbPath, err)
 		}
@@ -51,7 +51,7 @@ func main() {
 		log.Fatal("train-difficulty: 0 samples loaded (enable -bootstrap or pass -json/-db)")
 	}
 
-	raw, rep, err := training.TrainDifficultyModel(samples, training.DifficultyTrainConfig{
+	raw, rep, err := difficultytrain.TrainDifficultyModel(samples, difficultytrain.DifficultyTrainConfig{
 		Seed:   *seed,
 		Epochs: *epochs,
 	})

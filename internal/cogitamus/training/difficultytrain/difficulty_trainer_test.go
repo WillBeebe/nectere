@@ -1,4 +1,4 @@
-package training
+package difficultytrain
 
 import (
 	"bytes"
@@ -13,6 +13,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/difficulty"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training"
 )
 
 func TestDifficultyTrainerReproducibleAndMatchesEmbeddedV1(t *testing.T) {
@@ -47,7 +48,7 @@ func TestDifficultyTrainerReproducibleAndMatchesEmbeddedV1(t *testing.T) {
 	// Verify the checked-in difficulty_v1.f32 artifact decodes cleanly, meets size
 	// bounds, and matches the embedded ModelSHA256 (pre-release retrains may include
 	// real settled run-history observations in addition to bootstrap priors).
-	embeddedPath := filepath.Join("..", "difficulty", "difficulty_v1.f32")
+	embeddedPath := filepath.Join("..", "..", "difficulty", "difficulty_v1.f32")
 	onDisk, err := os.ReadFile(embeddedPath)
 	if err != nil {
 		t.Fatalf("read %s: %v", embeddedPath, err)
@@ -142,8 +143,8 @@ func TestLoadDifficultySamplesFromJSONAndNDJSON(t *testing.T) {
 	if err := os.Symlink(arrPath, linkPath); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
-	if _, err := LoadDifficultySamplesFromJSON(linkPath); !errors.Is(err, ErrSymlinkRejected) {
-		t.Fatalf("expected ErrSymlinkRejected, got %v", err)
+	if _, err := LoadDifficultySamplesFromJSON(linkPath); !errors.Is(err, training.ErrSymlinkRejected) {
+		t.Fatalf("expected training.ErrSymlinkRejected, got %v", err)
 	}
 }
 
@@ -235,7 +236,7 @@ func TestLoadDifficultySamplesFromSQLiteTolerantIntrospection(t *testing.T) {
 	if err := os.Symlink(histDBPath, linkDB); err != nil {
 		t.Fatalf("symlink db: %v", err)
 	}
-	if _, err := LoadDifficultySamplesFromSQLite(linkDB); !errors.Is(err, ErrSymlinkRejected) {
-		t.Fatalf("expected ErrSymlinkRejected, got %v", err)
+	if _, err := LoadDifficultySamplesFromSQLite(linkDB); !errors.Is(err, training.ErrSymlinkRejected) {
+		t.Fatalf("expected training.ErrSymlinkRejected, got %v", err)
 	}
 }

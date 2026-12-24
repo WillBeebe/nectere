@@ -54,8 +54,8 @@ func TestCallerHMAC_AntiSpoofingAndExecution(t *testing.T) {
 	}
 
 	defs := ToolDefinitions()
-	if len(defs) != 35 {
-		t.Fatalf("expected 35 MCP tool definitions, got %d", len(defs))
+	if len(defs) != 36 {
+		t.Fatalf("expected 36 MCP tool definitions, got %d", len(defs))
 	}
 	found := make(map[string]bool, len(defs))
 	for _, d := range defs {
@@ -831,8 +831,8 @@ func TestBlackboardAndAccordPromoteMCPTools(t *testing.T) {
 
 func TestNexWorkspace_SchemaUnverifiedSwarmAndSoloFlows(t *testing.T) {
 	t.Parallel()
-	if len(ToolDefinitions()) != 35 {
-		t.Fatalf("expected 35 tools, got %d", len(ToolDefinitions()))
+	if len(ToolDefinitions()) != 36 {
+		t.Fatalf("expected 36 tools, got %d", len(ToolDefinitions()))
 	}
 	wsDef := assertToolProps(t, "nex_workspace", "action", "workspace_uris", "ws_key", "label", "goal", "paths", "task_name", "include_matching_pkg_tests", "ttl_seconds", "kind", "title", "body", "status", "supersedes_id", "id", "to", "to_member", "text", "intent", "thread_id", "ttl_hops", "silent", "wake", "artifact_ref", "branch", "commit_sha", "since_seq", "unread_only", "path", "from", "limit", "include_dirty")
 	actions := []string{"status", "join", "claim", "release", "note", "message", "read", "leave", "expand_lease"}
