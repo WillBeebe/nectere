@@ -5,11 +5,35 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/hostw5"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
+
+func toHostW5ModelTokens(tok map[string]bool) hostw5.F5ModelTokensIn {
+	return hostw5.F5ModelTokensIn{
+		Haiku:    tok["haiku"],
+		Sonnet:   tok["sonnet"],
+		Opus:     tok["opus"],
+		Low:      tok["low"],
+		High:     tok["high"],
+		Xhigh:    tok["xhigh"],
+		MaxTok:   tok["max"],
+		Mini:     tok["mini"],
+		Nano:     tok["nano"],
+		Lite:     tok["lite"],
+		Fast:     tok["fast"],
+		Flash:    tok["flash"],
+		Ultra:    tok["ultra"],
+		Small:    tok["small"],
+		Pro:      tok["pro"],
+		Composer: tok["composer"],
+		Gemini:   tok["gemini"],
+	}
+}
 
 // DefaultClaudeEscalationLadder defines the offline cost-optimal progression
 // for Claude Code CLI / Desktop sessions.
@@ -21,6 +45,11 @@ var DefaultClaudeEscalationLadder = []string{
 
 func stripClaudeEffortSuffix(query string) string {
 	q := stripCodexEffortSuffix(query)
+	if len(q) <= 256 && utf8.ValidString(q) {
+		if res, err := hostw5.TryAppStripClaudeEffortSuffix(q); err == nil {
+			return res
+		}
+	}
 	low := strings.ToLower(q)
 	for _, suf := range []string{"-low", "-medium", "-med", "-high", "-xhigh", "-max"} {
 		if strings.HasSuffix(low, suf) && len(q) > len(suf) {
@@ -40,14 +69,20 @@ func hasNonClaudeModelMarker(s string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if hasAntigravityModelMarker(trimmed) || IsOpenCodeModelID(trimmed) || IsCodexModelID(trimmed) {
-		return true
-	}
+	hasExt := hasAntigravityModelMarker(trimmed) || IsOpenCodeModelID(trimmed) || IsCodexModelID(trimmed)
 	low := strings.ToLower(trimmed)
-	if !isBareClaudeCLIAlias(low) {
-		if _, _, _, _, isAGCanon := CanonicalModelSpec(trimmed); isAGCanon {
-			return true
+	bareAlias := isBareClaudeCLIAlias(low)
+	var isAGCanon bool
+	if !bareAlias {
+		_, _, _, _, isAGCanon = CanonicalModelSpec(trimmed)
+	}
+	if len(low) <= 512 && utf8.ValidString(low) {
+		if res, err := hostw5.TryAppHasNonClaudeMarker(hasExt, bareAlias, isAGCanon, low); err == nil {
+			return res
 		}
+	}
+	if hasExt || (!bareAlias && isAGCanon) {
+		return true
 	}
 	return containsAny(low, "gemini", "composer", "gpt-", "codex-", "o1-", "o3-", "o4-")
 }
@@ -57,18 +92,25 @@ func hasNonClaudeModelMarker(s string) bool {
 // without Antigravity MODEL_* markers, slash-prefixed OpenCode IDs, or non-Claude models.
 func IsClaudeModelID(s string) bool {
 	trimmed := strings.TrimSpace(s)
-	if trimmed == "" || strings.Contains(trimmed, "/") || strings.EqualFold(trimmed, "auto") || strings.HasPrefix(strings.ToLower(trimmed), "auto:") {
-		return false
-	}
-	if hasNonClaudeModelMarker(trimmed) {
-		return false
-	}
 	low := strings.ToLower(trimmed)
+	hasSlash := strings.Contains(trimmed, "/")
+	isAuto := strings.EqualFold(trimmed, "auto") || strings.HasPrefix(low, "auto:")
+	hasNonClaude := trimmed != "" && !hasSlash && !isAuto && hasNonClaudeModelMarker(trimmed)
+	var tokHaiku, tokSonnet, tokOpus bool
+	if trimmed != "" && !hasSlash && !isAuto && !hasNonClaude && !strings.HasPrefix(low, "claude-") {
+		tok := tokenizeModelText(low)
+		tokHaiku, tokSonnet, tokOpus = tok["haiku"], tok["sonnet"], tok["opus"]
+	}
+	if res, err := hostw5.TryAppIsClaudeModelId(trimmed != "", hasSlash, isAuto, hasNonClaude, strings.HasPrefix(low, "claude-"), tokHaiku, tokSonnet, tokOpus); err == nil {
+		return res
+	}
+	if trimmed == "" || hasSlash || isAuto || hasNonClaude {
+		return false
+	}
 	if strings.HasPrefix(low, "claude-") {
 		return true
 	}
-	tok := tokenizeModelText(low)
-	return tok["haiku"] || tok["sonnet"] || tok["opus"]
+	return tokHaiku || tokSonnet || tokOpus
 }
 
 // claudeAliasBase strips an effort suffix (`:high`, `@max`, `(medium)`) from a
@@ -89,6 +131,13 @@ func claudeAliasBase(s string) string {
 // not already a known cross-host ladder name. Hyphenated aliases such as
 // opus-high stay on the host that owns that ladder.
 func isUnscopedClaudeAliasToken(low string) bool {
+	_, _, fam, _, canonOK := CanonicalModelSpec(low)
+	hasNonAnth := canonOK && NormalizeProviderFamily(fam) != "anthropic"
+	if len(low) <= 64 && utf8.ValidString(low) {
+		if res, err := hostw5.TryAppIsUnscopedClaudeAlias(low, hasNonAnth); err == nil {
+			return res
+		}
+	}
 	if len(low) < 3 || len(low) > 32 {
 		return false
 	}
@@ -103,7 +152,7 @@ func isUnscopedClaudeAliasToken(low string) bool {
 			return false
 		}
 	}
-	if _, _, fam, _, ok := CanonicalModelSpec(low); ok && NormalizeProviderFamily(fam) != "anthropic" {
+	if hasNonAnth {
 		return false
 	}
 	switch low {
@@ -123,6 +172,13 @@ func IsClaudeHostNativeModel(s string) bool {
 	low := claudeAliasBase(s)
 	if low == "" {
 		return false
+	}
+	if len(low) <= 64 && utf8.ValidString(low) {
+		_, _, fam, _, canonOK := CanonicalModelSpec(low)
+		hasNonAnth := canonOK && NormalizeProviderFamily(fam) != "anthropic"
+		if res, err := hostw5.TryAppIsClaudeHostNative(low, hasNonAnth); err == nil {
+			return res
+		}
 	}
 	if strings.HasPrefix(low, "claude-") {
 		return true
@@ -159,6 +215,11 @@ func IsClaudeModelCatalog(models []lsclient.ModelInfo, profile string) bool {
 			hasClaude = true
 		}
 	}
+	if len(prof) <= 32 && utf8.ValidString(prof) {
+		if ok, err := hostw5.TryAppEvalHostCatalogMatch(prof, "claude", len(models) > 0, hasClaude, false, true); err == nil {
+			return ok
+		}
+	}
 	if prof == "claude" {
 		return hasClaude || len(models) > 0
 	}
@@ -175,6 +236,9 @@ func InferClaudeModelRank(label, enum, requested string) (int, bool) {
 	}
 	combined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
 	tok := tokenizeModelText(combined)
+	if res, err := hostw5.TryAppInferClaudeRank(true, toHostW5ModelTokens(tok)); err == nil {
+		return int(res.Rank), res.Ok
+	}
 	switch {
 	case tok["haiku"]:
 		return 1, true
@@ -200,6 +264,11 @@ func InferClaudeModelRank(label, enum, requested string) (int, bool) {
 }
 
 func inferAnthropicCheckpointSlug(joined string, tok map[string]bool) string {
+	if len(joined) <= 512 && utf8.ValidString(joined) {
+		if slug, err := hostw5.TryAppInferAnthropicCkptSlug(joined, tok["opus"], tok["sonnet"], tok["haiku"]); err == nil {
+			return slug
+		}
+	}
 	switch {
 	case containsAny(joined, "opus-5.5", "opus 5.5", "opus-5-5", "5.5-opus"):
 		return "claude-opus-5.5"
@@ -255,6 +324,12 @@ func ClaudeModelRoleTag(m lsclient.ModelInfo) (string, bool) {
 	if !ok {
 		rank = 2
 	}
+	fb := CostTierFromRank(rank)
+	if len(fb) <= 32 && utf8.ValidString(fb) {
+		if res, err := hostw5.TryAppClaudeRoleTag(true, true, int64(rank), fb); err == nil {
+			return res.Tag, res.Ok
+		}
+	}
 	switch rank {
 	case 1:
 		return "trivial · claude haiku", true
@@ -265,7 +340,7 @@ func ClaudeModelRoleTag(m lsclient.ModelInfo) (string, bool) {
 	case 4:
 		return "critical · claude opus", true
 	default:
-		return CostTierFromRank(rank), true
+		return fb, true
 	}
 }
 
@@ -278,6 +353,12 @@ func inferClaudeModelRank(m lsclient.ModelInfo) int {
 
 func claudeCapabilityAffinity(m lsclient.ModelInfo) int {
 	s := strings.ToLower(strings.TrimSpace(m.ModelEnum + " " + m.Label))
+	tok := tokenizeModelText(s)
+	if len(s) <= 512 && utf8.ValidString(s) {
+		if sc, err := hostw5.TryAppClaudeCapabilityAffinity(s, tok["opus"], tok["sonnet"], tok["haiku"], m.IsDefault); err == nil {
+			return int(sc)
+		}
+	}
 	score := 0
 	switch {
 	case containsAny(s, "5.5", "5-5"):
@@ -291,7 +372,6 @@ func claudeCapabilityAffinity(m lsclient.ModelInfo) int {
 	case containsAny(s, "3.5", "3-5"):
 		score += 40
 	}
-	tok := tokenizeModelText(s)
 	switch {
 	case tok["opus"]:
 		score += 40

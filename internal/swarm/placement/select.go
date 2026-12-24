@@ -3,6 +3,9 @@ package placement
 import (
 	"cmp"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement/internal/placew5"
 )
 
 // TargetTierRequest holds detached request and resolved-rank facts for inferring
@@ -20,7 +23,7 @@ type TargetTierRequest struct {
 
 // InferTargetTier resolves the canonical target cost tier via Fari 5.
 func InferTargetTier(req TargetTierRequest) string {
-	return AppInferTargetTier(F5TargetTierReq{
+	if res, err := TryAppInferTargetTier(F5TargetTierReq{
 		RequestedLow:        clampStr(strings.ToLower(strings.TrimSpace(req.Requested)), 128),
 		CostTierLow:         clampStr(strings.ToLower(strings.TrimSpace(req.CostTier)), 64),
 		RoleLow:             clampStr(strings.ToLower(strings.TrimSpace(req.Role)), 64),
@@ -30,7 +33,10 @@ func InferTargetTier(req TargetTierRequest) string {
 		IsLiteCascade:       IsLiteCascadeQuery(req.Requested),
 		CanonicalRank:       int64(req.CanonicalRank),
 		HostModelRank:       int64(req.HostModelRank),
-	})
+	}); err == nil && res != "" {
+		return res
+	}
+	return CostTierStandard
 }
 
 // SelectionPass configures checkpoint-avoidance and congestion-degradation filtering.
@@ -76,16 +82,13 @@ type ModelCandidate struct {
 }
 
 // CandidateHealthy reports whether c is enabled, unfrozen, below the 429 burst
-// cutoff, and (when !allowDegraded) not congestion-degraded.
+// cutoff, and (when !allowDegraded) not congestion-degraded via placew5.
 func CandidateHealthy(c ModelCandidate, allowDegraded bool) bool {
-	res, err := DecideCandidateHealthy(DecideCandidateHealthyInput{
-		Disabled:      c.Disabled,
-		BucketFrozen:  c.BucketFrozen,
-		Recent429s:    uint64(max(0, c.Recent429s)),
-		Degraded:      c.Degraded,
-		AllowDegraded: allowDegraded,
-	})
-	return err == nil && res
+	res, err := placew5.TryW5CandidateHealthy(c.Disabled, c.BucketFrozen, int64(max(0, c.Recent429s)), c.Degraded, allowDegraded)
+	if err == nil {
+		return res
+	}
+	return !c.Disabled && !c.BucketFrozen && c.Recent429s < 2 && (allowDegraded || !c.Degraded)
 }
 
 func effectiveCandidateQuota(c ModelCandidate) float64 {
@@ -95,9 +98,41 @@ func effectiveCandidateQuota(c ModelCandidate) float64 {
 	return 100.0
 }
 
+func toW5ModelCands(candidates []ModelCandidate) ([]placew5.W5ModelCand, bool) {
+	if len(candidates) > 128 {
+		return nil, false
+	}
+	out := make([]placew5.W5ModelCand, len(candidates))
+	for i, c := range candidates {
+		if len(c.Enum) > 128 || !utf8.ValidString(c.Enum) {
+			return nil, false
+		}
+		out[i] = placew5.W5ModelCand{
+			Index:           int64(i),
+			EnumStr:         c.Enum,
+			Rank:            int64(c.Rank),
+			HealthyStrict:   CandidateHealthy(c, false),
+			HealthyDegraded: CandidateHealthy(c, true),
+			QuotaEffective:  effectiveCandidateQuota(c),
+			Affinity:        int64(c.Affinity),
+			Avoid:           c.Avoid,
+			Excluded:        c.Excluded,
+		}
+	}
+	return out, true
+}
+
 // CompareModelCandidates compares two candidates by affinity, optional host tie-breaker,
 // remaining quota percentage, and lexicographically smaller Enum.
 func CompareModelCandidates(a, b ModelCandidate, extraCmp func(a, b ModelCandidate) int) int {
+	if extraCmp == nil && len(a.Enum) <= 128 && len(b.Enum) <= 128 && utf8.ValidString(a.Enum) && utf8.ValidString(b.Enum) {
+		if res, err := placew5.TryW5CompareModelCandsNoExtra(
+			int64(a.Affinity), effectiveCandidateQuota(a), a.Enum,
+			int64(b.Affinity), effectiveCandidateQuota(b), b.Enum,
+		); err == nil {
+			return int(res)
+		}
+	}
 	extra := 0
 	if extraCmp != nil {
 		extra = extraCmp(a, b)
@@ -110,28 +145,17 @@ func CompareModelCandidates(a, b ModelCandidate, extraCmp func(a, b ModelCandida
 	)
 }
 
-// PickBestAtRank selects the highest-priority eligible candidate at targetRank.
+// PickBestAtRank selects the highest-priority eligible candidate at targetRank via placew5.
 func PickBestAtRank(candidates []ModelCandidate, targetRank int, respectAvoid, disallowDegraded bool, extraCmp func(a, b ModelCandidate) int) (ModelCandidate, bool) {
-	if extraCmp == nil && len(candidates) <= 64 {
-		f5Cands := make([]F5ModelCandidate, len(candidates))
-		for i, c := range candidates {
-			f5Cands[i] = F5ModelCandidate{
-				Index:           int64(i),
-				EnumStr:         clampStr(c.Enum, 128),
-				Rank:            int64(c.Rank),
-				HealthyStrict:   CandidateHealthy(c, false),
-				HealthyDegraded: CandidateHealthy(c, true),
-				QuotaEffective:  finiteFloat(effectiveCandidateQuota(c)),
-				Affinity:        int64(c.Affinity),
-				Avoid:           c.Avoid,
-				Excluded:        c.Excluded,
+	if extraCmp == nil {
+		if w5Cands, ok := toW5ModelCands(candidates); ok {
+			if idx, err := placew5.TryW5PickBestAtRank(w5Cands, int64(targetRank), respectAvoid, disallowDegraded); err == nil {
+				if idx >= 0 && int(idx) < len(candidates) {
+					return candidates[idx], true
+				}
+				return ModelCandidate{}, false
 			}
 		}
-		opt := AppPickBestAtRankNoExtra(f5Cands, int64(targetRank), respectAvoid, disallowDegraded)
-		if opt.Some {
-			return candidates[opt.Val.Index], true
-		}
-		return ModelCandidate{}, false
 	}
 	var best ModelCandidate
 	found := false
@@ -152,8 +176,19 @@ func PickBestAtRank(candidates []ModelCandidate, targetRank int, respectAvoid, d
 	return best, found
 }
 
-// SelectForTier selects the best candidate across TierRankOrder(tier) using DefaultTierPasses.
+// SelectForTier selects the best candidate across TierRankOrder(tier) using DefaultTierPasses via placew5.
 func SelectForTier(candidates []ModelCandidate, tier string, extraCmp func(a, b ModelCandidate) int) (ModelCandidate, bool) {
+	if extraCmp == nil {
+		if w5Cands, ok := toW5ModelCands(candidates); ok {
+			norm := clampStr(NormalizeCostTier(tier), 32)
+			if idx, err := placew5.TryW5SelectForTier(w5Cands, norm); err == nil {
+				if idx >= 0 && int(idx) < len(candidates) {
+					return candidates[idx], true
+				}
+				return ModelCandidate{}, false
+			}
+		}
+	}
 	rankOrder := TierRankOrder(tier)
 	for _, pass := range DefaultTierPasses {
 		for _, rank := range rankOrder {
@@ -165,10 +200,20 @@ func SelectForTier(candidates []ModelCandidate, tier string, extraCmp func(a, b 
 	return ModelCandidate{}, false
 }
 
-// SelectVertical selects the next higher-rank candidate up to maxRank.
+// SelectVertical selects the next higher-rank candidate up to maxRank via placew5.
 // When jumpToCeiling is true, it walks passes outermost and ranks descending from maxRank;
 // otherwise it walks ranks ascending from max(2, curRank+1) and DefaultTierPasses innermost.
 func SelectVertical(candidates []ModelCandidate, curRank, maxRank int, jumpToCeiling bool, extraCmp func(a, b ModelCandidate) int) (best ModelCandidate, selectedRank int, degradedFallback bool, ok bool) {
+	if extraCmp == nil {
+		if w5Cands, okC := toW5ModelCands(candidates); okC {
+			if res, err := placew5.TryW5SelectVertical(w5Cands, int64(curRank), int64(maxRank), jumpToCeiling); err == nil {
+				if res.Ok && res.Index >= 0 && int(res.Index) < len(candidates) {
+					return candidates[res.Index], int(res.SelectedRank), res.DegradedFallback, true
+				}
+				return ModelCandidate{}, 0, false, false
+			}
+		}
+	}
 	if maxRank <= 0 || maxRank > 4 {
 		maxRank = 4
 	}
@@ -198,13 +243,16 @@ func SelectVertical(candidates []ModelCandidate, curRank, maxRank int, jumpToCei
 
 // AnnealTargetRanks returns the ordered downward target ranks and minimum allowed rank via Fari 5.
 func AnnealTargetRanks(curRank int, taskTier, quotaClass string, readOnly, allowLiteFloor bool) (ranks []int, minRank int) {
-	res := AppAnnealTargetRanks(
+	res, err := TryAppAnnealTargetRanks(
 		int64(curRank),
 		clampStr(strings.ToLower(strings.TrimSpace(taskTier)), 64),
 		clampStr(strings.ToLower(strings.TrimSpace(quotaClass)), 64),
 		readOnly,
 		allowLiteFloor,
 	)
+	if err != nil {
+		return nil, 2
+	}
 	if len(res.F0) > 0 {
 		ranks = make([]int, len(res.F0))
 		for i, r := range res.F0 {
@@ -214,11 +262,25 @@ func AnnealTargetRanks(curRank int, taskTier, quotaClass string, readOnly, allow
 	return ranks, int(res.F1)
 }
 
-// SelectAnneal selects the best downward anneal candidate across AnnealTargetRanks.
+// SelectAnneal selects the best downward anneal candidate across AnnealTargetRanks via placew5.
 func SelectAnneal(candidates []ModelCandidate, curRank int, taskTier, quotaClass string, readOnly, allowLiteFloor bool, extraCmp func(a, b ModelCandidate) int) (best ModelCandidate, selectedRank int, ok bool) {
 	targetRanks, minRank := AnnealTargetRanks(curRank, taskTier, quotaClass, readOnly, allowLiteFloor)
 	if len(targetRanks) == 0 {
 		return ModelCandidate{}, 0, false
+	}
+	if extraCmp == nil && len(targetRanks) <= 4 {
+		if w5Cands, okC := toW5ModelCands(candidates); okC {
+			tr64 := make([]int64, len(targetRanks))
+			for i, r := range targetRanks {
+				tr64[i] = int64(r)
+			}
+			if res, err := placew5.TryW5SelectAnneal(w5Cands, int64(curRank), tr64, int64(minRank)); err == nil {
+				if res.Ok && res.Index >= 0 && int(res.Index) < len(candidates) {
+					return candidates[res.Index], int(res.SelectedRank), true
+				}
+				return ModelCandidate{}, 0, false
+			}
+		}
 	}
 	for _, disallowDeg := range []bool{true, false} {
 		for _, r := range targetRanks {
@@ -252,12 +314,12 @@ func boolInt(b bool) int {
 	return 0
 }
 
-// SelectHighestLite picks the highest-ranked enabled lite candidate via Fari 5.
+// SelectHighestLite picks the highest-ranked enabled lite candidate via placew5.
 func SelectHighestLite(candidates []LiteCandidate, floorPct float64) (LiteCandidate, bool) {
-	if len(candidates) <= 64 {
-		f5Cands := make([]F5LiteCandidate, len(candidates))
+	if len(candidates) <= 128 {
+		w5Cands := make([]placew5.W5LiteCand, len(candidates))
 		for i, c := range candidates {
-			f5Cands[i] = F5LiteCandidate{
+			w5Cands[i] = placew5.W5LiteCand{
 				Index:         int64(i),
 				Disabled:      c.Disabled,
 				IsLite:        c.IsLite,
@@ -265,14 +327,15 @@ func SelectHighestLite(candidates []LiteCandidate, floorPct float64) (LiteCandid
 				FamilyGen:     int64(c.FamilyGen),
 				ThinkingScore: int64(c.ThinkingScore),
 				QuotaKnown:    c.QuotaKnown,
-				QuotaPct:      finiteFloat(c.QuotaPct),
+				QuotaPct:      c.QuotaPct,
 			}
 		}
-		opt := AppSelectHighestLite(f5Cands, finiteFloat(floorPct))
-		if opt.Some {
-			return candidates[opt.Val.Index], true
+		if idx, err := placew5.TryW5SelectHighestLite(w5Cands, floorPct); err == nil {
+			if idx >= 0 && int(idx) < len(candidates) {
+				return candidates[idx], true
+			}
+			return LiteCandidate{}, false
 		}
-		return LiteCandidate{}, false
 	}
 	var best LiteCandidate
 	found := false
@@ -329,8 +392,8 @@ func SelectGoogleFallbackFor3P(primary, backup []FallbackCandidate, targetRank i
 		}
 		return out
 	}
-	opt := AppSelectGoogleFallbackFor3p(toF5(primary, 0), toF5(backup, 1000), int64(targetRank), finiteFloat(softFloorPct))
-	if !opt.Some {
+	opt, err := TryAppSelectGoogleFallbackFor3p(toF5(primary, 0), toF5(backup, 1000), int64(targetRank), finiteFloat(softFloorPct))
+	if err != nil || !opt.Some {
 		return FallbackCandidate{}, false
 	}
 	if opt.Val.Index >= 1000 {
@@ -351,8 +414,8 @@ func SelectSpilloverFamily(in SpilloverFamilyInput) string {
 	isFrozen := func(fam string) bool { return in.IsFrozen != nil && in.IsFrozen(fam) }
 	curFam := clampStr(strings.ToLower(strings.TrimSpace(in.CurrentFamily)), 32)
 	pref := clampStr(strings.ToLower(strings.TrimSpace(in.PreferredFamily)), 32)
-	target := AppSelectSpilloverTarget(curFam, pref, pref != "" && isFrozen(pref), isFrozen(curFam))
-	if target == "" || isFrozen(target) {
+	target, err := TryAppSelectSpilloverTarget(curFam, pref, pref != "" && isFrozen(pref), isFrozen(curFam))
+	if err != nil || target == "" || isFrozen(target) {
 		return ""
 	}
 	return target
@@ -360,10 +423,19 @@ func SelectSpilloverFamily(in SpilloverFamilyInput) string {
 
 // PreferTwoToOneAnthropic reports whether latency asymmetry warrants a 2:1 Anthropic verifier slot ratio via Fari 5.
 func PreferTwoToOneAnthropic(numVerifiers int, hasAnthropic, hasGoogle bool, anthEMAMs, googleEMAMs float64) bool {
-	return AppPreferTwoToOneAnthropic(int64(numVerifiers), hasAnthropic, hasGoogle, finiteFloat(anthEMAMs), finiteFloat(googleEMAMs))
+	if res, err := TryAppPreferTwoToOneAnthropic(int64(numVerifiers), hasAnthropic, hasGoogle, finiteFloat(anthEMAMs), finiteFloat(googleEMAMs)); err == nil {
+		return res
+	}
+	return numVerifiers >= 3 && hasAnthropic && hasGoogle && anthEMAMs > 1.8*googleEMAMs
 }
 
 // VerifierFamilyForSlot assigns alternating or 2:1 Anthropic verifier families via Fari 5.
 func VerifierFamilyForSlot(verifierSlot, totalVerifiers int, preferTwoToOne bool) string {
-	return AppVerifierFamilyForSlot(int64(verifierSlot), preferTwoToOne)
+	if res, err := TryAppVerifierFamilyForSlot(int64(verifierSlot), preferTwoToOne); err == nil {
+		return res
+	}
+	if (preferTwoToOne && (verifierSlot%3) != 2) || (!preferTwoToOne && (verifierSlot%2) == 0) {
+		return "anthropic"
+	}
+	return "google"
 }

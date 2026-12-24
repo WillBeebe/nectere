@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/resw5"
 )
 
 // AcceleratorReq requests discrete accelerator units on the local pool.
@@ -140,6 +142,8 @@ func contractErr(code, msg string) error {
 		sentinel = ErrIncompatibleActions
 	case "action_dependency_cycle":
 		sentinel = ErrActionDependencyCycle
+	case "incompatible_vocabulary":
+		sentinel = ErrIncompatibleVocabulary
 	default:
 		sentinel = ErrInvalidProfile
 	}
@@ -326,14 +330,40 @@ type ResourceProfile struct {
 
 // Validate checks fixed positive resource bounds and metadata.
 func (p ResourceProfile) Validate() error {
-	if strings.TrimSpace(p.ProfileID) == "" || p.ProfileRevision == 0 {
-		return fmt.Errorf("%w: profile_id and profile_revision >= 1 are required", ErrInvalidProfile)
-	}
-	if !p.WorkClass.Valid() {
-		return fmt.Errorf("%w: unknown work_class %q", ErrInvalidProfile, p.WorkClass)
+	hdrRes, hdrErr := resw5.TryValidateResourceProfileHeader(
+		strings.TrimSpace(p.ProfileID) != "",
+		p.ProfileRevision,
+		p.WorkClass.Valid(),
+	)
+	if hdrErr != nil {
+		if strings.TrimSpace(p.ProfileID) == "" || p.ProfileRevision == 0 {
+			return fmt.Errorf("%w: profile_id and profile_revision >= 1 are required", ErrInvalidProfile)
+		}
+		if !p.WorkClass.Valid() {
+			return fmt.Errorf("%w: unknown work_class %q", ErrInvalidProfile, p.WorkClass)
+		}
+	} else if !hdrRes.Ok {
+		if hdrRes.Msg == "unknown_work_class" {
+			return fmt.Errorf("%w: unknown work_class %q", ErrInvalidProfile, p.WorkClass)
+		}
+		return contractErr(hdrRes.ErrCode, hdrRes.Msg)
 	}
 	if err := p.Vector.Validate(); err != nil {
 		return err
+	}
+	if canUseResW5ProfileBody(p) {
+		fbs := make([]resw5.FallbackEntry, len(p.FallbackProfileIDs))
+		for i, fb := range p.FallbackProfileIDs {
+			fbs[i] = resw5.FallbackEntry{Id: fb, NonBlank: strings.TrimSpace(fb) != ""}
+		}
+		if bodyRes, err := resw5.TryValidateResourceProfileBody(
+			p.ProfileID, p.Vector.CPUMilli, p.Vector.MemoryMiB, int64(p.MaxRuntime), fbs,
+		); err == nil {
+			if bodyRes.Ok {
+				return nil
+			}
+			return resourceProfileBodyErr(p, bodyRes)
+		}
 	}
 	if p.Vector.CPUMilli <= 0 || p.Vector.MemoryMiB <= 0 {
 		return fmt.Errorf("%w: profile %q must specify positive cpu_milli and memory_mib", ErrInvalidProfile, p.ProfileID)
@@ -352,6 +382,37 @@ func (p ResourceProfile) Validate() error {
 		seen[fb] = struct{}{}
 	}
 	return nil
+}
+
+func canUseResW5ProfileBody(p ResourceProfile) bool {
+	if len(p.ProfileID) > 256 || !utf8.ValidString(p.ProfileID) || len(p.FallbackProfileIDs) > 64 {
+		return false
+	}
+	for _, fb := range p.FallbackProfileIDs {
+		if len(fb) > 256 || !utf8.ValidString(fb) {
+			return false
+		}
+	}
+	return true
+}
+
+func resourceProfileBodyErr(p ResourceProfile, res resw5.ErrRes) error {
+	switch res.Msg {
+	case "non_positive_compute":
+		return fmt.Errorf("%w: profile %q must specify positive cpu_milli and memory_mib", ErrInvalidProfile, p.ProfileID)
+	case "non_positive_max_runtime":
+		return fmt.Errorf("%w: profile %q must specify positive max_runtime", ErrInvalidProfile, p.ProfileID)
+	case "empty_fallback":
+		return fmt.Errorf("%w: profile %q has empty fallback profile ID", ErrInvalidProfile, p.ProfileID)
+	case "duplicate_or_self_fallback":
+		idx := int(res.BadIndex)
+		if idx >= 0 && idx < len(p.FallbackProfileIDs) {
+			return fmt.Errorf("%w: profile %q has duplicate or self-referential fallback %q", ErrInvalidProfile, p.ProfileID, p.FallbackProfileIDs[idx])
+		}
+		return fmt.Errorf("%w: profile %q has duplicate or self-referential fallback", ErrInvalidProfile, p.ProfileID)
+	default:
+		return contractErr(res.ErrCode, res.Msg)
+	}
 }
 
 // CanonicalDigest commits to the exact normalized profile specification.
@@ -435,6 +496,12 @@ type ExecutionKey struct {
 func (k ExecutionKey) Validate() error {
 	if err := k.Authority.Validate(); err != nil {
 		return err
+	}
+	if res, err := resw5.TryValidateExecutionKeyBody(strings.TrimSpace(k.InvocationID) != "", k.Attempt); err == nil {
+		if !res.Ok {
+			return contractErr(res.ErrCode, res.Msg)
+		}
+		return nil
 	}
 	if strings.TrimSpace(k.InvocationID) == "" || k.Attempt == 0 {
 		return fmt.Errorf("%w: execution key requires invocation_id and attempt >= 1", ErrInvalidExecutionKey)
@@ -531,6 +598,14 @@ func (r ExecutionRequest) CheckIdempotentOrConflict(existingDigest string) error
 	if err != nil {
 		return err
 	}
+	if len(got) <= 128 && utf8.ValidString(got) && len(existingDigest) <= 128 && utf8.ValidString(existingDigest) {
+		if res, ferr := resw5.TryCheckIdempotentDigest(got, existingDigest); ferr == nil {
+			if !res.Ok {
+				return fmt.Errorf("%w: existing=%s incoming=%s", ErrRequestConflict, existingDigest, got)
+			}
+			return nil
+		}
+	}
 	if got != existingDigest {
 		return fmt.Errorf("%w: existing=%s incoming=%s", ErrRequestConflict, existingDigest, got)
 	}
@@ -620,6 +695,20 @@ func (g ComputeGrant) MatchesAuthorityTuple(other ComputeGrant) bool {
 	if err1 != nil || err2 != nil {
 		return false
 	}
+	if fitResW5AuthTuple(k1, k2, g, other) {
+		if ok, err := resw5.TryMatchesAuthorityTuple(resw5.AuthTupleCmpIn{
+			K1Ok: true, K1: k1, K2Ok: true, K2: k2,
+			Req1: g.RequestDigest, Req2: other.RequestDigest,
+			Epoch1: g.OwnerEpoch, Epoch2: other.OwnerEpoch,
+			Res1: g.ReservationID, Res2: other.ReservationID,
+			Fence1: g.FenceToken, Fence2: other.FenceToken,
+			Boot1: g.BootID, Boot2: other.BootID,
+			Scope1: g.ScopeName, Scope2: other.ScopeName,
+			Pd1: g.ProfileDigest, Pd2: other.ProfileDigest,
+		}); err == nil {
+			return ok
+		}
+	}
 	return k1 == k2 &&
 		g.RequestDigest == other.RequestDigest &&
 		g.OwnerEpoch == other.OwnerEpoch &&
@@ -628,6 +717,28 @@ func (g ComputeGrant) MatchesAuthorityTuple(other ComputeGrant) bool {
 		g.BootID == other.BootID &&
 		g.ScopeName == other.ScopeName &&
 		g.ProfileDigest == other.ProfileDigest
+}
+
+func fitResW5AuthTuple(k1, k2 string, g, other ComputeGrant) bool {
+	strs256 := [2]string{k1, k2}
+	for _, s := range strs256 {
+		if len(s) > 256 || !utf8.ValidString(s) {
+			return false
+		}
+	}
+	strs128 := [10]string{
+		g.RequestDigest, other.RequestDigest,
+		g.ReservationID, other.ReservationID,
+		g.BootID, other.BootID,
+		g.ScopeName, other.ScopeName,
+		g.ProfileDigest, other.ProfileDigest,
+	}
+	for _, s := range strs128 {
+		if len(s) > 128 || !utf8.ValidString(s) {
+			return false
+		}
+	}
+	return true
 }
 
 // ExecutionState is the closed physical execution lifecycle (Revision 5 §6:305).
@@ -730,6 +841,14 @@ type ObservedResourceUsage struct {
 
 // Validate rejects negative usage counters when Known is true.
 func (u ObservedResourceUsage) Validate() error {
+	if res, err := resw5.TryValidateObservedUsage(
+		u.Known, u.PeakCPUMilli, u.PeakMemoryMiB, int64(u.CPUDuration), int64(u.WallDuration),
+	); err == nil {
+		if !res.Ok {
+			return contractErr(res.ErrCode, res.Msg)
+		}
+		return nil
+	}
 	if !u.Known {
 		return nil
 	}

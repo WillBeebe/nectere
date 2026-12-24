@@ -1,5 +1,11 @@
 package routing
 
+import (
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing/internal/routew5"
+)
+
 // DAGDep references an upstream task by its primary (normalized) and fallback (raw) keys.
 type DAGDep struct {
 	Primary  string
@@ -25,11 +31,25 @@ type DAGMetrics struct {
 
 // ComputeDAGMetrics computes longest-prefix depth, swarm max depth, remaining
 // critical-path length, critical-path membership, direct fan-out, and transitive
-// fan-out for targetKeys via Fari 5 AppComputeDagMetrics.
+// fan-out for targetKeys via routew5.
 func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 	m := len(nodes)
 	if m == 0 {
+		if out, err := routew5.TryW5ComputeDagMetrics(0, -1, nil, nil, nil); err == nil {
+			return DAGMetrics{
+				Depth:            int(out.Depth),
+				MaxDepth:         int(out.MaxDepth),
+				CriticalRemain:   int(out.CriticalRemain),
+				FanOut:           int(out.FanOut),
+				TransitiveFanOut: int(out.TransitiveFanOut),
+				OnCriticalPath:   out.OnCriticalPath,
+			}
+		}
 		return DAGMetrics{Depth: 1, MaxDepth: 1, OnCriticalPath: true}
+	}
+	targetIdx := resolveTargetIndex(nodes, targetKeys)
+	if targetIdx < 0 {
+		return DAGMetrics{Depth: 1, MaxDepth: 1, OnCriticalPath: false}
 	}
 	idxByName := make(map[string]int, m*2)
 	for idx, n := range nodes {
@@ -37,19 +57,6 @@ func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 		if n.Name != "" {
 			idxByName[n.Name] = idx
 		}
-	}
-	targetIdx := -1
-	for _, tk := range targetKeys {
-		if tk == "" {
-			continue
-		}
-		if idx, ok := idxByName[tk]; ok {
-			targetIdx = idx
-			break
-		}
-	}
-	if targetIdx < 0 {
-		return DAGMetrics{Depth: 1, MaxDepth: 1, OnCriticalPath: false}
 	}
 
 	adj := make([][]int64, m)
@@ -85,7 +92,7 @@ func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 			outDst = append(outDst, adj[u]...)
 		}
 		outStart[m] = int64(len(outDst))
-		if out, err := TryAppComputeDagMetrics(int64(m), int64(targetIdx), outStart, outDst, inDeg); err == nil {
+		if out, err := routew5.TryW5ComputeDagMetrics(int64(m), int64(targetIdx), outStart, outDst, inDeg); err == nil {
 			return DAGMetrics{
 				Depth:            int(out.Depth),
 				MaxDepth:         int(out.MaxDepth),
@@ -97,6 +104,51 @@ func ComputeDAGMetrics(nodes []DAGNode, targetKeys ...string) DAGMetrics {
 		}
 	}
 	return computeDAGMetricsFallback(m, targetIdx, adj, inDeg)
+}
+
+func resolveTargetIndex(nodes []DAGNode, targetKeys []string) int {
+	if len(nodes) <= 64 && len(targetKeys) <= 16 {
+		keys := make([]string, len(nodes))
+		names := make([]string, len(nodes))
+		fit := true
+		for i, n := range nodes {
+			if len(n.Key) > 128 || len(n.Name) > 128 || !utf8.ValidString(n.Key) || !utf8.ValidString(n.Name) {
+				fit = false
+				break
+			}
+			keys[i] = n.Key
+			names[i] = n.Name
+		}
+		if fit {
+			for _, tk := range targetKeys {
+				if len(tk) > 128 || !utf8.ValidString(tk) {
+					fit = false
+					break
+				}
+			}
+		}
+		if fit {
+			if idx, err := routew5.TryW5ResolveDagTarget(keys, names, targetKeys); err == nil {
+				return int(idx)
+			}
+		}
+	}
+	idxByName := make(map[string]int, len(nodes)*2)
+	for idx, n := range nodes {
+		idxByName[n.Key] = idx
+		if n.Name != "" {
+			idxByName[n.Name] = idx
+		}
+	}
+	for _, tk := range targetKeys {
+		if tk == "" {
+			continue
+		}
+		if idx, ok := idxByName[tk]; ok {
+			return idx
+		}
+	}
+	return -1
 }
 
 func computeDAGMetricsFallback(m, targetIdx int, adj [][]int64, inDeg []int64) DAGMetrics {

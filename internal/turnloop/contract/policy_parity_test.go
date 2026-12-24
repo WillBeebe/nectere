@@ -28,6 +28,11 @@ func TestFariPolicyDigestMatchesSource(t *testing.T) {
 }
 
 func TestZeroInternalDepsInProductionCode(t *testing.T) {
+	allowedInternalSubpkgs := map[string]bool{
+		"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/resw5": true,
+		"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/decw5": true,
+	}
+
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -44,12 +49,44 @@ func TestZeroInternalDepsInProductionCode(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			p := strings.Trim(imp.Path.Value, `"`)
-			if strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2") {
-				t.Fatalf("%s must remain a leaf package with zero internal nectere deps, found %q", name, p)
+			if strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2") && !allowedInternalSubpkgs[p] {
+				t.Fatalf("%s must remain a leaf package with zero internal nectere deps (except private resw5/decw5 Fari subpackages), found %q", name, p)
 			}
 			if strings.Contains(p, "modernc.org/sqlite") || p == "unsafe" || p == "C" {
 				t.Fatalf("%s must not import %q", name, p)
 			}
+		}
+	}
+
+	for _, subDir := range []string{
+		filepath.Join("internal", "resw5"),
+		filepath.Join("internal", "decw5"),
+	} {
+		subEntries, err := os.ReadDir(subDir)
+		if err != nil {
+			t.Fatalf("ReadDir(%s): %v", subDir, err)
+		}
+		goFileCount := 0
+		for _, entry := range subEntries {
+			name := entry.Name()
+			if entry.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+				continue
+			}
+			goFileCount++
+			fullPath := filepath.Join(subDir, name)
+			f, err := parser.ParseFile(fset, filepath.Clean(fullPath), nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatalf("parse %s: %v", fullPath, err)
+			}
+			for _, imp := range f.Imports {
+				p := strings.Trim(imp.Path.Value, `"`)
+				if strings.Contains(p, ".") || p == "unsafe" || p == "C" || strings.HasPrefix(p, "github.com/WillBeebe/nectere/v2") || strings.HasPrefix(p, "nectere") {
+					t.Fatalf("%s must import Go stdlib only (no '.', unsafe, C, or nectere prefix), found %q", fullPath, p)
+				}
+			}
+		}
+		if goFileCount == 0 {
+			t.Fatalf("expected at least one non-test .go file in %s", subDir)
 		}
 	}
 }

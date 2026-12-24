@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement/internal/placew5"
 )
 
 const (
@@ -122,7 +125,10 @@ func LoadPhase2WindowPolicyConfigWithLookup(lookupEnv func(string) string) Phase
 	hPct, okPct, pct := parseOptInt(EnvPhase2WindowCanaryPct)
 	hPaths, okPaths, maxPaths := parseOptInt(EnvPhase2MaxOwnedPathsForRelief)
 	hPkgs, okPkgs, maxPkgs := parseOptInt(EnvPhase2MaxPkgsForRelief)
-	res := AppNormalizePhase2Config(clampStr(strings.ToLower(strings.TrimSpace(lookupEnv(EnvPhase2WindowPolicyMode))), 32), hPct, okPct, pct, hPaths, okPaths, maxPaths, hPkgs, okPkgs, maxPkgs)
+	res, err := TryAppNormalizePhase2Config(clampStr(strings.ToLower(strings.TrimSpace(lookupEnv(EnvPhase2WindowPolicyMode))), 32), hPct, okPct, pct, hPaths, okPaths, maxPaths, hPkgs, okPkgs, maxPkgs)
+	if err != nil {
+		return Phase2WindowPolicyConfig{Mode: Phase2WindowModeOff, MaxOwnedPaths: DefaultPhase2MaxOwnedPaths, MaxPkgs: DefaultPhase2MaxPkgs}
+	}
 	expID := strings.TrimSpace(lookupEnv(EnvPhase2WindowExperimentID))
 	if expID == "" {
 		expID = res.F4
@@ -139,20 +145,25 @@ func AssignPhase2WindowArm(expID, rootSwarmID, taskName string, canaryPct int) P
 	}
 	sum := sha256.Sum256([]byte(exp + "|" + stickyKey))
 	bucket := binary.BigEndian.Uint64(sum[:8]) % 100
-	dec := AppAssignPhase2ArmDecision(int64(canaryPct), bucket, stickyKey != "", task != "")
+	dec, err := TryAppAssignPhase2ArmDecision(int64(canaryPct), bucket, stickyKey != "", task != "")
+	if err != nil {
+		return Phase2WindowArmAssignment{ExperimentID: exp, Arm: Phase2WindowArmControl, StickyKey: stickyKey, Bucket: bucket, EffectivePct: 0, Provisional: task == ""}
+	}
 	return Phase2WindowArmAssignment{ExperimentID: exp, Arm: dec.F0, StickyKey: stickyKey, Bucket: bucket, EffectivePct: int(dec.F1), Provisional: dec.F2}
 }
 
-// AssignArm computes the sticky arm for this config, forcing 0% treatment in off/shadow modes.
+// AssignArm computes the sticky arm for this config via placew5, forcing 0% treatment in off/shadow modes.
 func (c Phase2WindowPolicyConfig) AssignArm(rootSwarmID, taskName string) Phase2WindowArmAssignment {
-	pct := c.CanaryPct
-	if c.Mode != Phase2WindowModeAA && c.Mode != Phase2WindowModeCanary {
-		pct = 0
+	pct := 0
+	if modeLow := strings.ToLower(strings.TrimSpace(c.Mode)); len(modeLow) <= 32 && utf8.ValidString(modeLow) {
+		if effPct, err := placew5.TryW5AssignArmEffectivePct(modeLow, int64(c.CanaryPct)); err == nil {
+			pct = int(effPct)
+		}
 	}
 	return AssignPhase2WindowArm(c.ExperimentID, rootSwarmID, taskName, pct)
 }
 
-// EvaluateE1FlashNextRelief evaluates the pure Phase 2 E1 Flash Next surplus relief gate via Fari 5.
+// EvaluateE1FlashNextRelief evaluates the pure Phase 2 E1 Flash Next surplus relief gate via Fari 5 / placew5.
 func EvaluateE1FlashNextRelief(in E1ReliefInput) E1ReliefDecision {
 	deny := func(reason string, shadow ShadowWindowDecision) E1ReliefDecision {
 		return E1ReliefDecision{
@@ -165,10 +176,13 @@ func EvaluateE1FlashNextRelief(in E1ReliefInput) E1ReliefDecision {
 	if now.IsZero() {
 		now = in.Shadow.Now
 	}
-	proNearReset := !in.ProNextResetAt.IsZero() && !now.IsZero() &&
-		in.ProNextResetAt.Sub(now) > 0 && in.ProNextResetAt.Sub(now) <= DefaultExpiringPrimaryProtectHours*time.Hour
+	proNearReset, nrErr := placew5.TryW5E1IsProNearReset(!in.ProNextResetAt.IsZero(), !now.IsZero(), int64(in.ProNextResetAt.Sub(now)))
+	if nrErr != nil {
+		proNearReset = !in.ProNextResetAt.IsZero() && !now.IsZero() &&
+			in.ProNextResetAt.Sub(now) > 0 && in.ProNextResetAt.Sub(now) <= DefaultExpiringPrimaryProtectHours*time.Hour
+	}
 
-	preReason := AppEvaluateE1PreGate(F5E1GateInput{
+	preReason, preErr := TryAppEvaluateE1PreGate(F5E1GateInput{
 		ModeLow:               clampStr(strings.ToLower(strings.TrimSpace(in.Config.Mode)), 32),
 		ArmLow:                clampStr(strings.ToLower(strings.TrimSpace(in.Arm)), 32),
 		DeclaredCostTierLow:   clampStr(strings.ToLower(strings.TrimSpace(in.DeclaredCostTier)), 32),
@@ -192,6 +206,9 @@ func EvaluateE1FlashNextRelief(in E1ReliefInput) E1ReliefDecision {
 		FlashNextQuotaPct:     finiteFloat(in.FlashNextQuotaPct),
 		FlashNextHardFloorPct: finiteFloat(in.FlashNextHardFloorPct),
 	})
+	if preErr != nil {
+		return deny("fari_eval_error", ShadowWindowDecision{})
+	}
 	if preReason != "ok" {
 		return deny(preReason, ShadowWindowDecision{})
 	}
@@ -207,21 +224,20 @@ func EvaluateE1FlashNextRelief(in E1ReliefInput) E1ReliefDecision {
 	}
 	targetBucket := strings.TrimSpace(in.FlashNextBucket)
 	forecast, okForecast := shadowIn.ForecastByBucket[shadowDec.RecommendedBucket]
-	post := AppEvaluateE1PostShadow(
-		shadowDec.Differs, shadowDec.GuardRuling == "grant",
+	post, postErr := placew5.TryW5E1PostDecision(
+		shadowDec.Differs, clampStr(shadowDec.GuardRuling, 32), clampStr(strings.TrimSpace(shadowDec.Reason), 128),
 		strings.EqualFold(strings.TrimSpace(shadowDec.RecommendedModel), targetModel),
 		targetBucket == "" || strings.EqualFold(strings.TrimSpace(shadowDec.RecommendedBucket), targetBucket),
 		finiteFloat(shadowDec.StrandedUnits), okForecast, finiteFloat(shadowDec.SpendableUnits), finiteFloat(forecast.NaturalCallsHigh),
 	)
-	if !post.F0 {
-		reason := post.F1
-		if reason == "shadow_window_denied" && strings.TrimSpace(shadowDec.Reason) != "" {
-			reason = strings.TrimSpace(shadowDec.Reason)
-		}
-		return deny(reason, shadowDec)
+	if postErr != nil {
+		return deny("fari_eval_error", shadowDec)
+	}
+	if !post.Ok {
+		return deny(post.Reason, shadowDec)
 	}
 	return E1ReliefDecision{
 		Shadow: shadowDec, RecommendedModel: shadowDec.RecommendedModel, RecommendedBucket: shadowDec.RecommendedBucket,
-		Reason: post.F1, RankFloorReason: post.F1, Granted: true, RetainFastStandard: true, Phase2E1FlashSurplusGrant: true,
+		Reason: post.Reason, RankFloorReason: post.Reason, Granted: true, RetainFastStandard: true, Phase2E1FlashSurplusGrant: true,
 	}
 }

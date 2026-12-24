@@ -1,0 +1,276 @@
+fari 5
+
+export application contract_resw5
+
+profile
+    name "contract_resw5_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 16777216
+    max_call_depth 32
+    max_type_nodes 65536
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record ErrRes
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 256>
+    bad_index: Int64
+end
+
+export record FallbackEntry
+    id: Utf8<0, 256>
+    non_blank: Bool
+end
+
+export record AuthTupleCmpIn
+    k1_ok: Bool
+    k1: Utf8<0, 256>
+    k2_ok: Bool
+    k2: Utf8<0, 256>
+    req1: Utf8<0, 128>
+    req2: Utf8<0, 128>
+    epoch1: UInt64
+    epoch2: UInt64
+    res1: Utf8<0, 128>
+    res2: Utf8<0, 128>
+    fence1: UInt64
+    fence2: UInt64
+    boot1: Utf8<0, 128>
+    boot2: Utf8<0, 128>
+    scope1: Utf8<0, 128>
+    scope2: Utf8<0, 128>
+    pd1: Utf8<0, 128>
+    pd2: Utf8<0, 128>
+end
+
+export record ProfileCountEntry
+    valid_key: Bool
+    count: Int64
+end
+
+export record ProfileAggResult
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 256>
+    has_entries: Bool
+    sum: Int64
+    bad_index: Int64
+end
+
+export record CheckedI64
+    ok: Bool
+    val: Int64
+end
+
+pure fn ok_res() -> ErrRes
+    ErrRes { ok: true, err_code: "", msg: "", bad_index: -1i64 }
+end
+
+pure fn err_res(code: Utf8<0, 64>, msg: Utf8<0, 256>, idx: Int64) -> ErrRes
+    ErrRes { ok: false, err_code: code, msg: msg, bad_index: idx }
+end
+
+export pure fn checked_add_i64(a: Int64, b: Int64) -> CheckedI64
+    let max_i64: Int64 = 9223372036854775807i64
+    let min_i64: Int64 = -9223372036854775807i64 - 1i64
+    if b > 0i64 && a > max_i64 - b then
+        return CheckedI64 { ok: false, val: 0i64 }
+    end
+    if b < 0i64 && a < min_i64 - b then
+        return CheckedI64 { ok: false, val: 0i64 }
+    end
+    CheckedI64 { ok: true, val: a + b }
+end
+
+export pure fn authority_mode_valid(mode: Utf8<0, 32>) -> Bool
+    mode.eq("auto_apply") || mode.eq("proposal_only")
+end
+
+export pure fn check_version_compatibility(
+    schema: Utf8<0, 64>,
+    expected_schema: Utf8<0, 64>,
+    vocab: Utf8<0, 64>,
+    expected_vocab: Utf8<0, 64>,
+    digest: Utf8<0, 128>,
+    want_digest: Utf8<0, 128>,
+    require_digest: Bool,
+) -> ErrRes
+    if !schema.eq(expected_schema) then
+        return err_res("incompatible_schema", "schema", -1i64)
+    end
+    if !vocab.eq(expected_vocab) then
+        return err_res("incompatible_vocabulary", "vocab", -1i64)
+    end
+    if digest.eq("") then
+        if require_digest then
+            return err_res("incompatible_vocabulary", "missing_digest", -1i64)
+        end
+        return ok_res()
+    end
+    if !digest.eq(want_digest) then
+        return err_res("incompatible_vocabulary", "digest_mismatch", -1i64)
+    end
+    ok_res()
+end
+
+export pure fn validate_resource_profile_header(
+    profile_id_non_blank: Bool,
+    profile_rev: UInt64,
+    work_class_valid: Bool,
+) -> ErrRes
+    if !profile_id_non_blank || profile_rev == 0u64 then
+        return err_res("invalid_profile", "profile_id and profile_revision >= 1 are required", -1i64)
+    end
+    if !work_class_valid then
+        return err_res("invalid_profile", "unknown_work_class", -1i64)
+    end
+    ok_res()
+end
+
+pure fn fallback_has_dup(fallbacks: Seq<FallbackEntry, 0, 64>, idx: Int64, target: Utf8<0, 256>) -> Bool
+    repeat max_iters 66 with j: Int64 = 0i64
+        let cj: Int64 = j
+        if cj >= idx then
+            break false
+        end
+        let prev: FallbackEntry = fallbacks.get(cj as UInt64).unwrap_or(FallbackEntry { id: "", non_blank: false })
+        if prev.id.eq(target) then
+            break true
+        end
+        continue(cj + 1i64)
+    end
+end
+
+export pure fn validate_resource_profile_body(
+    profile_id: Utf8<0, 256>,
+    cpu_milli: Int64,
+    memory_mib: Int64,
+    max_runtime_ns: Int64,
+    fallbacks: Seq<FallbackEntry, 0, 64>,
+) -> ErrRes
+    if cpu_milli <= 0i64 || memory_mib <= 0i64 then
+        return err_res("invalid_profile", "non_positive_compute", -1i64)
+    end
+    if max_runtime_ns <= 0i64 then
+        return err_res("invalid_profile", "non_positive_max_runtime", -1i64)
+    end
+    let n: Int64 = fallbacks.len() as Int64
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break ok_res()
+        end
+        let fb: FallbackEntry = fallbacks.get(ci as UInt64).unwrap_or(FallbackEntry { id: "", non_blank: false })
+        if !fb.non_blank then
+            break err_res("invalid_profile", "empty_fallback", ci)
+        end
+        if fb.id.eq(profile_id) || fallback_has_dup(fallbacks, ci, fb.id) then
+            break err_res("invalid_profile", "duplicate_or_self_fallback", ci)
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn validate_execution_key_body(has_invocation_id: Bool, attempt: UInt64) -> ErrRes
+    if !has_invocation_id || attempt == 0u64 then
+        return err_res("invalid_execution_key", "execution key requires invocation_id and attempt >= 1", -1i64)
+    end
+    ok_res()
+end
+
+export pure fn check_idempotent_digest(got_digest: Utf8<0, 128>, existing_digest: Utf8<0, 128>) -> ErrRes
+    if !got_digest.eq(existing_digest) then
+        return err_res("request_conflict", "digest_mismatch", -1i64)
+    end
+    ok_res()
+end
+
+export pure fn matches_authority_tuple(in: AuthTupleCmpIn) -> Bool
+    let key_ok: Bool = in.k1_ok && in.k2_ok && in.k1.eq(in.k2)
+    let id_ok: Bool = in.req1.eq(in.req2) && in.epoch1 == in.epoch2 && in.res1.eq(in.res2) && in.fence1 == in.fence2
+    let scope_ok: Bool = in.boot1.eq(in.boot2) && in.scope1.eq(in.scope2) && in.pd1.eq(in.pd2)
+    key_ok && id_ok && scope_ok
+end
+
+export pure fn validate_observed_usage(
+    known: Bool,
+    peak_cpu_milli: Int64,
+    peak_mem_mib: Int64,
+    cpu_dur_ns: Int64,
+    wall_dur_ns: Int64,
+) -> ErrRes
+    if !known then
+        return ok_res()
+    end
+    if peak_cpu_milli < 0i64 || peak_mem_mib < 0i64 || cpu_dur_ns < 0i64 || wall_dur_ns < 0i64 then
+        return err_res("invalid_receipt", "negative observed usage", -1i64)
+    end
+    ok_res()
+end
+
+export pure fn aggregate_profile_counts(entries: Seq<ProfileCountEntry, 0, 128>) -> ProfileAggResult
+    let n: Int64 = entries.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64, acc: Int64 = 0i64
+        let ci: Int64 = i
+        let cacc: Int64 = acc
+        if ci >= n then
+            break ProfileAggResult {
+                ok: true,
+                err_code: "",
+                msg: "",
+                has_entries: n > 0i64,
+                sum: cacc,
+                bad_index: -1i64,
+            }
+        end
+        let e: ProfileCountEntry = entries.get(ci as UInt64).unwrap_or(ProfileCountEntry { valid_key: false, count: -1i64 })
+        if !e.valid_key || e.count < 0i64 then
+            break ProfileAggResult {
+                ok: false,
+                err_code: "invalid_profile",
+                msg: "invalid_profile_count",
+                has_entries: n > 0i64,
+                sum: 0i64,
+                bad_index: ci,
+            }
+        end
+        let next: CheckedI64 = checked_add_i64(cacc, e.count)
+        if !next.ok then
+            break ProfileAggResult {
+                ok: false,
+                err_code: "overflow",
+                msg: "profile_counts sum overflow",
+                has_entries: n > 0i64,
+                sum: 0i64,
+                bad_index: ci,
+            }
+        end
+        continue(ci + 1i64, next.val)
+    end
+end
+
+export pure fn validate_finite_fraction(v: Float64) -> ErrRes
+    if is_nan(v) || is_inf(v) then
+        return err_res("invalid_decision", "non-finite fraction", -1i64)
+    end
+    ok_res()
+end
+
+export pure fn spec_resw5_smoke(seed: Int64) -> Bool
+    let v1: Bool = authority_mode_valid("auto_apply") && !authority_mode_valid("invalid")
+    let v2: ErrRes = check_version_compatibility("1.0", "1.0", "1", "1", "abc", "abc", true)
+    let v3: ErrRes = validate_observed_usage(true, 100i64, 256i64, 10i64, 20i64)
+    let neg: ErrRes = validate_observed_usage(true, -1i64, 256i64, 10i64, 20i64)
+    let f_ok: ErrRes = validate_finite_fraction(0.5)
+    let c_ok: CheckedI64 = checked_add_i64(seed, 1i64)
+    v1 && v2.ok && v3.ok && !neg.ok && f_ok.ok && c_ok.ok
+end
+
+export pure fn prop_usage_nonneg(v: Int64) -> Bool
+    let r: ErrRes = validate_observed_usage(true, v, 0i64, 0i64, 0i64)
+    r.ok == (v >= 0i64)
+end

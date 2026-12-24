@@ -5,6 +5,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge/internal/fedw5"
 )
 
 const (
@@ -94,17 +96,20 @@ func recordGitRefRemoteFailure(scopeKey, remote, remoteURL string, now time.Time
 	gitRefCooldownMu.Lock()
 	defer gitRefCooldownMu.Unlock()
 	prev, existed := gitRefCooldownEntries[key]
-	if existed && now.Before(prev.until) {
-		return false, prev.until.Sub(now)
-	}
-	failures := prev.failures + 1
-	dur := defaultGitRefFailureCooldown
-	for i := 1; i < failures && dur < maxGitRefFailureCooldown; i++ {
-		dur *= 2
-		if dur > maxGitRefFailureCooldown {
-			dur = maxGitRefFailureCooldown
+	step, err := fedw5.TryStepGitRefFailure(
+		existed, existed && now.Before(prev.until), int64(prev.failures),
+		int64(prev.until.Sub(now)), int64(defaultGitRefFailureCooldown), int64(maxGitRefFailureCooldown),
+	)
+	if err != nil {
+		if existed && now.Before(prev.until) {
+			return false, prev.until.Sub(now)
 		}
+		step = fedw5.CooldownStepOut{EnteredNew: true, Failures: int64(prev.failures + 1), DurNs: int64(defaultGitRefFailureCooldown)}
 	}
+	if !step.EnteredNew {
+		return false, time.Duration(step.DurNs)
+	}
+	failures, dur := int(step.Failures), time.Duration(step.DurNs)
 	if !existed && len(gitRefCooldownEntries) >= maxGitRefCooldownEntries {
 		var oldestKey string
 		var oldestUntil time.Time
@@ -156,16 +161,22 @@ func isGitRefRemoteHealthyAt(scopeKey, remote string, now time.Time) bool {
 	gitRefCooldownMu.Lock()
 	defer gitRefCooldownMu.Unlock()
 	if key != "" {
-		if ent, ok := gitRefCooldownEntries[key]; ok && now.Before(ent.until) {
-			return false
+		ent, ok := gitRefCooldownEntries[key]
+		healthy, err := fedw5.TryIsScopedGitRefHealthy(ok, ok && now.Before(ent.until))
+		if err != nil {
+			return !(ok && now.Before(ent.until))
 		}
-		return true
+		return healthy
 	}
 	// Aggregate advertisement check (used by host heartbeats): wait an extra grace window
 	// past ent.until so outbound PrepareCodeSync re-probes and extends backoff before peers
 	// see SupportsGitRefRemote flip back to true.
 	for _, ent := range gitRefCooldownEntries {
-		if ent.remote == remote && !isLocalFilesystemGitURL(ent.url) && now.Before(ent.until.Add(gitRefAdvertiseGrace)) {
+		blocked, err := fedw5.TryIsAggEntryBlocked(ent.remote == remote, isLocalFilesystemGitURL(ent.url), now.Before(ent.until.Add(gitRefAdvertiseGrace)))
+		if err != nil {
+			blocked = ent.remote == remote && !isLocalFilesystemGitURL(ent.url) && now.Before(ent.until.Add(gitRefAdvertiseGrace))
+		}
+		if blocked {
 			return false
 		}
 	}
@@ -200,17 +211,20 @@ func recordPeerGitRefFetchFailure(peerNum string, now time.Time) (bool, time.Dur
 	gitRefCooldownMu.Lock()
 	defer gitRefCooldownMu.Unlock()
 	prev, existed := peerGitRefCooldownEntries[key]
-	if existed && now.Before(prev.until) {
-		return false, prev.until.Sub(now)
-	}
-	failures := prev.failures + 1
-	dur := defaultPeerGitRefFailureCooldown
-	for i := 1; i < failures && dur < maxPeerGitRefFailureCooldown; i++ {
-		dur *= 2
-		if dur > maxPeerGitRefFailureCooldown {
-			dur = maxPeerGitRefFailureCooldown
+	step, err := fedw5.TryStepGitRefFailure(
+		existed, existed && now.Before(prev.until), int64(prev.failures),
+		int64(prev.until.Sub(now)), int64(defaultPeerGitRefFailureCooldown), int64(maxPeerGitRefFailureCooldown),
+	)
+	if err != nil {
+		if existed && now.Before(prev.until) {
+			return false, prev.until.Sub(now)
 		}
+		step = fedw5.CooldownStepOut{EnteredNew: true, Failures: int64(prev.failures + 1), DurNs: int64(defaultPeerGitRefFailureCooldown)}
 	}
+	if !step.EnteredNew {
+		return false, time.Duration(step.DurNs)
+	}
+	failures, dur := int(step.Failures), time.Duration(step.DurNs)
 	if !existed && len(peerGitRefCooldownEntries) >= maxPeerGitRefCooldownEntries {
 		var oldestKey string
 		var oldestUntil time.Time
@@ -242,7 +256,11 @@ func isPeerGitRefHealthyAt(peerNum string, now time.Time) bool {
 	gitRefCooldownMu.Lock()
 	_, ok := peerGitRefCooldownEntries[key]
 	gitRefCooldownMu.Unlock()
-	return !ok
+	healthy, err := fedw5.TryEvalPeerGitRefHealthy(ok)
+	if err != nil {
+		return !ok
+	}
+	return healthy
 }
 
 // acquirePeerGitRefProbe decides whether a dispatch route for probeKey (swarm+member) may
@@ -259,18 +277,18 @@ func acquirePeerGitRefProbe(peerNum, probeKey string, now time.Time) bool {
 	gitRefCooldownMu.Lock()
 	defer gitRefCooldownMu.Unlock()
 	ent, ok := peerGitRefCooldownEntries[key]
-	if !ok {
-		return true
+	out, err := fedw5.TryEvalPeerGitRefProbe(
+		ok, ok && now.Before(ent.until), ent.probeKey != "", ent.probeKey == probeKey,
+		int64(now.Sub(ent.probeAt)), probeKey != "", int64(peerGitRefProbeTimeout),
+	)
+	if err != nil {
+		return !ok
 	}
-	if now.Before(ent.until) || probeKey == "" {
-		return false
+	if out.UpdateProbe {
+		ent.probeKey, ent.probeAt = probeKey, now
+		peerGitRefCooldownEntries[key] = ent
 	}
-	if ent.probeKey != "" && ent.probeKey != probeKey && now.Sub(ent.probeAt) < peerGitRefProbeTimeout {
-		return false
-	}
-	ent.probeKey, ent.probeAt = probeKey, now
-	peerGitRefCooldownEntries[key] = ent
-	return true
+	return out.Allow
 }
 
 // notePeerGitRefProbeSuccess clears peerNum's cooldown when the half-open probe holder
@@ -283,7 +301,8 @@ func notePeerGitRefProbeSuccess(peerNum, probeKey string) bool {
 	gitRefCooldownMu.Lock()
 	defer gitRefCooldownMu.Unlock()
 	ent, ok := peerGitRefCooldownEntries[key]
-	if !ok || ent.probeKey != probeKey {
+	clearEntry, err := fedw5.TryEvalPeerGitRefProbeSuccess(ok, probeKey != "", ent.probeKey == probeKey)
+	if err != nil || !clearEntry {
 		return false
 	}
 	delete(peerGitRefCooldownEntries, key)
@@ -307,10 +326,12 @@ func restorePeerGitRefCooldown(peerNum string, failures int, until time.Time) {
 	}
 	gitRefCooldownMu.Lock()
 	defer gitRefCooldownMu.Unlock()
-	if cur, ok := peerGitRefCooldownEntries[key]; ok && cur.failures >= failures && !cur.until.Before(until) {
-		return
-	}
-	if _, ok := peerGitRefCooldownEntries[key]; !ok && len(peerGitRefCooldownEntries) >= maxPeerGitRefCooldownEntries {
+	cur, ok := peerGitRefCooldownEntries[key]
+	restore, err := fedw5.TryShouldRestorePeerCooldown(
+		ok, int64(cur.failures), ok && !cur.until.Before(until), int64(failures),
+		int64(len(peerGitRefCooldownEntries)), maxPeerGitRefCooldownEntries,
+	)
+	if err != nil || !restore {
 		return
 	}
 	peerGitRefCooldownEntries[key] = peerGitRefCooldownEntry{failures: failures, until: until}

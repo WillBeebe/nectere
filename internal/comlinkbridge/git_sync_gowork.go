@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge/internal/fedw5"
 )
 
 // TransientGoWorkResult summarizes a generated transient go.work workspace file.
@@ -308,18 +310,25 @@ func isLocalGoModReplaceTarget(target string) bool {
 	if target == "" {
 		return false
 	}
-	if strings.HasPrefix(target, "/") ||
-		strings.HasPrefix(target, "./") ||
-		strings.HasPrefix(target, "../") ||
-		strings.HasPrefix(target, `.\`) ||
-		strings.HasPrefix(target, `..\`) ||
-		filepath.IsAbs(target) {
+	if filepath.IsAbs(target) {
 		return true
 	}
-	return len(target) >= 2 && ((target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')) && target[1] == ':'
+	if len(target) <= 2048 {
+		if ok, err := fedw5.TryIsLocalGomodReplaceBytes([]byte(target)); err == nil {
+			return ok
+		}
+	}
+	return strings.HasPrefix(target, "/") || strings.HasPrefix(target, "./") || strings.HasPrefix(target, "../") ||
+		strings.HasPrefix(target, `.\`) || strings.HasPrefix(target, `..\`) ||
+		(len(target) >= 2 && ((target[0] >= 'a' && target[0] <= 'z') || (target[0] >= 'A' && target[0] <= 'Z')) && target[1] == ':')
 }
 
 func stripGoModComment(line string) string {
+	if len(line) <= 8192 {
+		if out, err := fedw5.TryStripGomodCommentBytes([]byte(line)); err == nil {
+			return string(out)
+		}
+	}
 	var quote byte
 	for i := 0; i < len(line); i++ {
 		c := line[i]
@@ -345,6 +354,18 @@ func stripGoModComment(line string) string {
 }
 
 func splitGoModTokens(s string) []string {
+	if len(s) <= 8192 {
+		if out, err := fedw5.TrySplitGomodTokensBytes([]byte(s)); err == nil && out.Ok {
+			if len(out.Tokens) == 0 {
+				return nil
+			}
+			toks := make([]string, len(out.Tokens))
+			for i, b := range out.Tokens {
+				toks[i] = string(b)
+			}
+			return toks
+		}
+	}
 	var toks []string
 	i := 0
 	for i < len(s) {
@@ -391,8 +412,14 @@ func splitGoModTokens(s string) []string {
 }
 
 func compareGoVersions(a, b string) int {
-	pa := parseGoVerNums(a)
-	pb := parseGoVerNums(b)
+	ta, tb := strings.TrimSpace(a), strings.TrimSpace(b)
+	if len(ta) <= 128 && len(tb) <= 128 {
+		if cmp, err := fedw5.TryCompareGoVersions([]byte(ta), []byte(tb)); err == nil {
+			return int(cmp)
+		}
+	}
+	pa := parseGoVerNums(ta)
+	pb := parseGoVerNums(tb)
 	for i := 0; i < 3; i++ {
 		if pa[i] < pb[i] {
 			return -1

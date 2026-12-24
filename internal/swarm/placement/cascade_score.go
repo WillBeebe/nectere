@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/nectere/v2/internal/faritext"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement/internal/placew5"
 )
 
 const (
@@ -38,103 +38,125 @@ const (
 	MidLeaseCacheAffinityBonus    = 0.25
 )
 
-// Is3PQuotaFamily reports whether family uses 3P (Anthropic/OpenAI) quota floors,
-// evaluated from policy_anneal_family.fari (RoutingIs3pFamily).
+// Is3PQuotaFamily reports whether family uses 3P (Anthropic/OpenAI) quota floors via placew5.
 func Is3PQuotaFamily(family string) bool {
-	res, err := RoutingIs3pFamily(RoutingIs3pFamilyInput{Family: faritext.Keyword(family)})
-	return err == nil && res.Ruling == "grant" && res.Value
+	kw, ok := asciiKeyword(family, 64)
+	if !ok {
+		return false
+	}
+	res, err := placew5.TryW5Is3pQuotaFamily(kw)
+	return err == nil && res
 }
 
-// FamilyQuotaPool maps family to its canonical routing pool ("google", "3p", "xai", or ""),
-// evaluated from policy_anneal_family.fari (RoutingFamilyPool).
+// FamilyQuotaPool maps family to its canonical routing pool ("google", "3p", "xai", or "") via placew5.
 func FamilyQuotaPool(family string) string {
-	res, err := RoutingFamilyPool(RoutingFamilyPoolInput{Family: faritext.Keyword(family)})
-	if err != nil || res.Ruling != "grant" {
+	kw, ok := asciiKeyword(family, 64)
+	if !ok {
 		return ""
 	}
-	return res.Value
+	res, err := placew5.TryW5FamilyQuotaPool(kw)
+	if err != nil {
+		return ""
+	}
+	return res
 }
 
-func parseClampedPct(raw string, defaultPct float64) float64 {
+func parseOptFloat(raw string) (empty, ok bool, val float64) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
-		return defaultPct
+		return true, true, 0
 	}
 	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return defaultPct
-	}
-	return max(0.0, min(100.0, v))
+	return false, err == nil, v
 }
 
 // HardQuotaFloorPctForFamily returns the default hard quota freeze floor for
 // family: 2.0% for 3P/Anthropic and 0.0% for Gemini/non-3P. Callers with
 // environment access should use HardQuotaFloorPctForFamilyWithLookup.
 func HardQuotaFloorPctForFamily(family string) float64 {
+	return HardQuotaFloorPctForFamilyWithLookup(family, nil)
+}
+
+// HardQuotaFloorPctForFamilyWithLookup returns the hard quota freeze floor for
+// family via placew5, honoring NECTERE_3P_HARD_FLOOR_PCT for 3P/Anthropic and
+// NECTERE_GEMINI_HARD_FLOOR_PCT (or NECTERE_NON3P_HARD_FLOOR_PCT) for non-3P.
+func HardQuotaFloorPctForFamilyWithLookup(family string, lookupEnv func(string) string) float64 {
+	famKW, ok := asciiKeyword(family, 64)
+	if !ok {
+		famKW = "!"
+	}
+	var e3p, ok3p, eGem, okGem, eNon3p, okNon3p bool = true, true, true, true, true, true
+	var v3p, vGem, vNon3p float64
+	if lookupEnv != nil {
+		e3p, ok3p, v3p = parseOptFloat(lookupEnv(Env3PHardFloorPct))
+		eGem, okGem, vGem = parseOptFloat(lookupEnv(EnvGeminiHardFloorPct))
+		eNon3p, okNon3p, vNon3p = parseOptFloat(lookupEnv(EnvNon3PHardFloorPct))
+	}
+	if out, err := placew5.TryW5HardQuotaFloorPct(
+		famKW, lookupEnv != nil,
+		e3p, ok3p, v3p,
+		eGem, okGem, vGem,
+		eNon3p, okNon3p, vNon3p,
+	); err == nil {
+		return out
+	}
 	if Is3PQuotaFamily(family) {
 		return Default3PHardQuotaFloorPct
 	}
 	return DefaultNon3PHardQuotaFloorPct
 }
 
-// HardQuotaFloorPctForFamilyWithLookup returns the hard quota freeze floor for
-// family, honoring NECTERE_3P_HARD_FLOOR_PCT for 3P/Anthropic and
-// NECTERE_GEMINI_HARD_FLOOR_PCT (or NECTERE_NON3P_HARD_FLOOR_PCT) for non-3P.
-func HardQuotaFloorPctForFamilyWithLookup(family string, lookupEnv func(string) string) float64 {
-	def := HardQuotaFloorPctForFamily(family)
-	if lookupEnv == nil {
-		return def
-	}
-	if Is3PQuotaFamily(family) {
-		return parseClampedPct(lookupEnv(Env3PHardFloorPct), def)
-	}
-	if raw := strings.TrimSpace(lookupEnv(EnvGeminiHardFloorPct)); raw != "" {
-		return parseClampedPct(raw, def)
-	}
-	if raw := strings.TrimSpace(lookupEnv(EnvNon3PHardFloorPct)); raw != "" {
-		return parseClampedPct(raw, def)
-	}
-	return def
-}
-
 // ClampUrgencyHorizonHours clamps the time remaining until resetAt via Fari 5.
 func ClampUrgencyHorizonHours(resetAt, now time.Time) float64 {
-	return AppClampUrgencyHorizonHours(!resetAt.IsZero(), finiteFloat(resetAt.Sub(now).Hours()))
+	if out, err := TryAppClampUrgencyHorizonHours(!resetAt.IsZero(), finiteFloat(resetAt.Sub(now).Hours())); err == nil {
+		return out
+	}
+	if resetAt.IsZero() {
+		return DefaultUrgencyHorizonHours
+	}
+	return max(0.25, min(DefaultUrgencyHorizonHours, finiteFloat(resetAt.Sub(now).Hours())))
 }
 
 // ResolveWindowHours parses a quota window duration string (such as "20h" or
 // "24h") into positive hours, falling back to DefaultUrgencyHorizonHours when
-// empty, invalid, or non-positive.
+// empty, invalid, or non-positive via placew5.
 func ResolveWindowHours(window string) float64 {
 	s := strings.TrimSpace(strings.ToLower(window))
-	if s == "" {
-		return DefaultUrgencyHorizonHours
-	}
-	if strings.HasSuffix(s, "d") {
-		if days, err := strconv.ParseFloat(strings.TrimSuffix(s, "d"), 64); err == nil && !math.IsNaN(days) && !math.IsInf(days, 0) && days > 0 {
-			return days * 24.0
+	isEmpty := s == ""
+	isDays := !isEmpty && strings.HasSuffix(s, "d")
+	var daysOK, durOK bool
+	var daysVal, durHours float64
+	if isDays {
+		daysVal, daysOK = func() (float64, bool) {
+			d, err := strconv.ParseFloat(strings.TrimSuffix(s, "d"), 64)
+			return d, err == nil
+		}()
+	} else if !isEmpty {
+		if d, err := time.ParseDuration(s); err == nil {
+			durOK = d > 0
+			durHours = d.Hours()
 		}
-		return DefaultUrgencyHorizonHours
 	}
-	d, err := time.ParseDuration(s)
-	if err != nil || d <= 0 {
-		return DefaultUrgencyHorizonHours
+	if out, err := placew5.TryW5ResolveWindowHours(isEmpty, isDays, daysOK, daysVal, durOK, durHours); err == nil {
+		return out
 	}
-	h := d.Hours()
-	if math.IsNaN(h) || math.IsInf(h, 0) || h <= 0 {
-		return DefaultUrgencyHorizonHours
-	}
-	return h
+	return DefaultUrgencyHorizonHours
 }
 
 // EffectiveExpiringFloorPct linearly tapers baseFloorPct down to hardFloorPct via Fari 5.
 func EffectiveExpiringFloorPct(baseFloorPct, hardFloorPct float64, resetAt, now time.Time) float64 {
-	return AppEffectiveExpiringFloorPct(finiteFloat(baseFloorPct), finiteFloat(hardFloorPct), !resetAt.IsZero(), finiteFloat(resetAt.Sub(now).Hours()))
+	if out, err := TryAppEffectiveExpiringFloorPct(finiteFloat(baseFloorPct), finiteFloat(hardFloorPct), !resetAt.IsZero(), finiteFloat(resetAt.Sub(now).Hours())); err == nil {
+		return out
+	}
+	return max(max(0.0, hardFloorPct), baseFloorPct)
 }
 
 // TargetPaceRemainingPct computes the soft pace-envelope remaining quota floor via Fari 5.
 func TargetPaceRemainingPct(floorPct, hoursLeft, windowHours, slackPct float64) float64 {
-	return AppTargetPaceRemainingPct(finiteFloat(floorPct), finiteFloat(hoursLeft), finiteFloat(windowHours), finiteFloat(slackPct))
+	if out, err := TryAppTargetPaceRemainingPct(finiteFloat(floorPct), finiteFloat(hoursLeft), finiteFloat(windowHours), finiteFloat(slackPct)); err == nil {
+		return out
+	}
+	return clampPct(floorPct)
 }
 
 // CascadeScoreInput holds detached bucket, role, context, and congestion facts
@@ -167,8 +189,57 @@ type CascadeScoreInput struct {
 	HardFloorSet       bool
 }
 
-// ScoreCascadeCandidate computes the Headroom x TTR score for a cascade candidate.
+func anyFloatNonFinite(vals ...float64) bool {
+	for _, v := range vals {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return true
+		}
+	}
+	return false
+}
+
+// ScoreCascadeCandidate computes the Headroom x TTR score for a cascade candidate via placew5.
 func ScoreCascadeCandidate(in CascadeScoreInput) float64 {
+	hasReset := !in.ResetAt.IsZero()
+	var remHours float64
+	var protectNearReset bool
+	if hasReset {
+		delta := in.ResetAt.Sub(in.Now)
+		remHours = finiteFloat(delta.Hours())
+		protectNearReset = delta <= DefaultExpiringPrimaryProtectHours*time.Hour
+	}
+	if !anyFloatNonFinite(in.QuotaPct, in.LeadMarginPct, in.HardFloorPct, in.CongestionPenalty) {
+		res, err := placew5.TryW5ScoreCascadeCandidate(placew5.W5CascadeScoreIn{
+			HasBucket:          in.HasBucket,
+			QuotaKnown:         in.QuotaKnown,
+			QuotaPct:           in.QuotaPct,
+			LeadMarginPct:      finiteFloat(in.LeadMarginPct),
+			CandIsSecondary:    in.CandIsSecondary,
+			HasReset:           hasReset,
+			RemHours:           remHours,
+			ProtectNearReset:   protectNearReset,
+			HardFloorSet:       in.HardFloorSet,
+			HardFloorPct:       finiteFloat(in.HardFloorPct),
+			CongestionPenalty:  in.CongestionPenalty,
+			RungIdx:            int64(in.RungIdx),
+			IsWtu:              in.IsWTU,
+			WorkerWidth:        int64(in.WorkerWidth),
+			EstCtxTokens:       int64(in.EstCtxTokens),
+			PrimQuotaPct:       finiteFloat(in.PrimQuotaPct),
+			PrimCallsRem:       finiteFloat(in.PrimCallsRem),
+			CandCallsRem:       finiteFloat(in.CandCallsRem),
+			PrimIsNext:         in.PrimIsNext,
+			CandIsNext:         in.CandIsNext,
+			PrimIsProNext:      in.PrimIsProNext,
+			PrimIsFlashNext:    in.PrimIsFlashNext,
+			CandIsProNext:      in.CandIsProNext,
+			CandIsFlashNext:    in.CandIsFlashNext,
+			CallBalanceEnabled: in.CallBalanceEnabled,
+		})
+		if err == nil && res.Ok {
+			return res.Score
+		}
+	}
 	burnUrgency := 0.0
 	if in.HasBucket {
 		pct := 100.0
@@ -192,12 +263,15 @@ func ScoreCascadeCandidate(in CascadeScoreInput) float64 {
 		reserveRamp := max(0.0, min(1.0, (pct-effHardFloor)/rampWidth))
 		burnUrgency = min(DefaultUrgencyCap, math.Log1p(pacePctPerHr*4.0)) * reserveRamp
 	}
-	penalties := AppCascadePenalties(
+	penalties, err := TryAppCascadePenalties(
 		int64(in.RungIdx), in.IsWTU, int64(in.WorkerWidth), int64(in.EstCtxTokens),
 		finiteFloat(in.QuotaPct), finiteFloat(in.PrimQuotaPct), finiteFloat(in.PrimCallsRem), finiteFloat(in.CandCallsRem),
 		in.PrimIsNext, in.CandIsNext, in.PrimIsProNext, in.PrimIsFlashNext,
 		in.CandIsProNext, in.CandIsFlashNext, in.CallBalanceEnabled,
 	)
+	if err != nil {
+		return burnUrgency - in.CongestionPenalty
+	}
 	return burnUrgency - penalties - in.CongestionPenalty
 }
 
@@ -228,7 +302,7 @@ func AllowStep7Candidate(in Step7GuardInput) bool {
 	proNearReset := !in.PrimResetAt.IsZero() && !in.Now.IsZero() &&
 		in.PrimResetAt.Sub(in.Now) > 0 &&
 		in.PrimResetAt.Sub(in.Now) <= DefaultExpiringPrimaryProtectHours*time.Hour
-	return AppAllowStep7Candidate(F5Step7Input{
+	res, err := TryAppAllowStep7Candidate(F5Step7Input{
 		PrimHours:        ClampUrgencyHorizonHours(in.PrimResetAt, in.Now),
 		CandHours:        ClampUrgencyHorizonHours(in.CandResetAt, in.Now),
 		CandHasReset:     !in.CandResetAt.IsZero(),
@@ -249,11 +323,15 @@ func AllowStep7Candidate(in Step7GuardInput) bool {
 		NoWidthDowngrade: in.NoWidthDowngrade,
 		Phase2E1Grant:    in.Phase2E1FlashSurplusGrant,
 	})
+	return err != nil || res
 }
 
 // OperatorStickinessBonus returns the candidate score bonus via Fari 5.
 func OperatorStickinessBonus(operator string) float64 {
-	return AppOperatorStickinessBonus(clampStr(operator, 64))
+	if out, err := TryAppOperatorStickinessBonus(clampStr(operator, 64)); err == nil {
+		return out
+	}
+	return 0.0
 }
 
 // StickinessInput holds detached facts for mid-lease stickiness evaluation.
@@ -289,7 +367,7 @@ func EvaluateStickiness(in StickinessInput) (keep bool, note string) {
 	if !in.LastSwitchAt.IsZero() {
 		cooldownSec = int64(in.Now.Sub(in.LastSwitchAt) / time.Second)
 	}
-	res := AppEvaluateStickiness(
+	res, err := TryAppEvaluateStickiness(
 		clampStr(in.Operator, 64), in.UsesVerifierReserve, in.CurDisabled, in.CurHasBucket,
 		Is3PQuotaFamily(in.CurBucketFamily), in.CurBucketFrozen, in.CurBucketDisabledAll,
 		int64(in.CurRecent429s), in.CurQuotaKnown, finiteFloat(in.CurQuotaPct), in.CurHardUnavailable,
@@ -297,7 +375,7 @@ func EvaluateStickiness(in StickinessInput) (keep bool, note string) {
 		strings.EqualFold(in.CurFamily, in.CandFamily), finiteFloat(in.CurBaseScore), finiteFloat(in.CandBaseScore),
 		finiteFloat(in.HardFloorPct), in.HardFloorSet,
 	)
-	if !res.F0 {
+	if err != nil || !res.F0 {
 		return false, ""
 	}
 	switch res.F1 {

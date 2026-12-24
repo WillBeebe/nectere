@@ -1,0 +1,757 @@
+fari 5
+
+export application routew5
+
+profile
+    name "routew5_f5"
+    max_loop_steps 262144
+    max_alloc_bytes 8388608
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record W5TierCandidate
+    tier_index: Int64
+    orig_index: Int64
+    is_lite: Bool
+end
+
+export record W5MidTaskActionInput
+    category: Utf8<0, 64>
+    raw_action: Utf8<0, 64>
+    confidence: Float64
+    min_conf_thinking: Float64
+    min_conf_model: Float64
+    min_conf_escalate: Float64
+    has_action: Bool
+    can_taper_thinking: Bool
+    can_taper_model: Bool
+    can_escalate: Bool
+end
+
+export record W5MidTaskActionResult
+    recorded_action: Utf8<0, 32>
+    effective_action: Utf8<0, 32>
+    direction: Int64
+    should_switch: Bool
+end
+
+export record W5IntPair
+    first: Int64
+    second: Int64
+    changed: Bool
+end
+
+export record W5InterruptSafety
+    reporting: Bool
+    unsafe_step: Bool
+end
+
+export record W5PriceRates
+    input_per_m: Float64
+    cache_read_per_m: Float64
+    cache_write_per_m: Float64
+    output_per_m: Float64
+    per_call_floor: Float64
+end
+
+export record W5TokenUsage
+    input_tokens: Int64
+    cache_read_tokens: Int64
+    cache_write_tokens: Int64
+    output_tokens: Int64
+    thinking_tokens: Int64
+    model_calls: Int64
+end
+
+export record W5UsageDelta
+    delta: W5TokenUsage
+    next_last_accounted: W5TokenUsage
+    cost_usd: Float64
+    billable_output_tokens: Int64
+    pricing_rank: Int64
+    heavy_calls: Int64
+    light_calls: Int64
+    aggregate_only_remote: Bool
+    has_delta: Bool
+end
+
+export record W5StartOutcomeInput
+    start_profile: Utf8<0, 64>
+    baseline_profile: Utf8<0, 64>
+    escalation_count: Int64
+    mid_switch_count: Int64
+    start_switched: Bool
+    accepted: Bool
+    gen1_accepted: Bool
+    is_non_work_terminal: Bool
+end
+
+export record W5MidTaperOutcomeInput
+    action: Utf8<0, 64>
+    baseline_action: Utf8<0, 64>
+    escalation_count: Int64
+    actuated: Bool
+    subsequent_actuated_taper: Bool
+    accepted: Bool
+    gen1_accepted: Bool
+    is_non_work_terminal: Bool
+end
+
+export record W5DecisionOutcome
+    baseline_label: Utf8<0, 64>
+    actual_label: Utf8<0, 64>
+    success: Bool
+end
+
+export record W5DAGMetrics
+    depth: Int64
+    max_depth: Int64
+    critical_remain: Int64
+    fan_out: Int64
+    transitive_fan_out: Int64
+    on_critical_path: Bool
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn non_neg_i64(v: Int64) -> Int64
+    if v < 0i64 then 0i64 else v end
+end
+
+pure fn non_empty_str(s: Utf8<0, 64>, fallback: Utf8<0, 64>) -> Utf8<0, 64>
+    if s != "" then s else fallback end
+end
+
+# Mode, category, claimable, taper commit, and split hint gates (policy.go)
+
+export pure fn w5_is_enabled_mode(mode_low: Utf8<0, 64>) -> Bool
+    mode_low == "shadow" || mode_low == "ab" || mode_low == "active"
+end
+
+export pure fn w5_is_actuating_mode(mode_low: Utf8<0, 64>) -> Bool
+    mode_low == "ab" || mode_low == "active"
+end
+
+export pure fn w5_should_actuate(mode_low: Utf8<0, 64>, arm: Utf8<0, 64>) -> Bool
+    w5_is_actuating_mode(mode_low) && arm == "treatment"
+end
+
+export pure fn w5_strategy_for_category(cat: Utf8<0, 64>) -> Utf8<0, 32>
+    if cat == "thinking_effort" then "thinking_only" else if cat == "model_tier" then "model_tier" else "auto" end end
+end
+
+export pure fn w5_is_start_eval_claimable_status(status_low: Utf8<0, 64>) -> Bool
+    status_low == "unclaimed" || status_low == "waiting_paths"
+end
+
+export pure fn w5_is_mid_task_taper_down_blocked(generation: UInt64, anneal_blocked_gen: UInt64, explicit_pin: Bool, allow_spill: Bool) -> Bool
+    generation >= 2u64 || (anneal_blocked_gen > 0u64 && generation <= anneal_blocked_gen) || (explicit_pin && !allow_spill)
+end
+
+export pure fn w5_can_commit_mid_task_action(action: Utf8<0, 64>, generation: UInt64, anneal_blocked_gen: UInt64, explicit_pin: Bool, allow_spill: Bool) -> Bool
+    if explicit_pin && !allow_spill then
+        return false
+    end
+    if action == "escalate" then
+        return true
+    end
+    if generation >= 2u64 || (anneal_blocked_gen > 0u64 && generation <= anneal_blocked_gen) then
+        return false
+    end
+    true
+end
+
+export pure fn w5_should_emit_graph_split_hint(churn_count: Int64, prior_switches: Int64, owned_path_count: Int64, recent_errors: Int64) -> Bool
+    let cc: Int64 = non_neg_i64(churn_count)
+    let ps: Int64 = non_neg_i64(prior_switches)
+    let op: Int64 = non_neg_i64(owned_path_count)
+    let re: Int64 = non_neg_i64(recent_errors)
+    (cc >= 2i64 || (cc >= 1i64 && ps >= 1i64)) && op >= 4i64 && re >= 2i64
+end
+
+# Start router profiles, rung candidates, mid-task gating, and interrupt safety (policy.go)
+
+export pure fn w5_baseline_start_profile(cat: Utf8<0, 64>, is_lite: Bool, ladder_idx: Int64, ladder_len: Int64, cost_rank: Int64) -> Utf8<0, 32>
+    if cat == "model_tier" then
+        if is_lite then
+            return "lite_mechanical"
+        end
+        if ladder_len > 0i64 && ladder_idx == ladder_len - 1i64 then
+            return "fast_standard"
+        end
+        return "frontier_heavy"
+    end
+    if cat == "thinking_effort" then
+        if ladder_idx == 0i64 && ladder_len > 0i64 then
+            return "frontier_heavy"
+        end
+        if ladder_idx >= 0i64 && ladder_idx == ladder_len - 1i64 then
+            return "lite_mechanical"
+        end
+        if ladder_idx == 1i64 && ladder_len == 4i64 then
+            return "reasoning_high"
+        end
+        if ladder_idx == 1i64 && ladder_len > 4i64 then
+            return "frontier_heavy"
+        end
+        if ladder_idx == 2i64 && ladder_len > 4i64 then
+            return "reasoning_high"
+        end
+        if ladder_idx >= 0i64 && ladder_idx < ladder_len then
+            return "fast_standard"
+        end
+    end
+    if cost_rank == 4i64 then "frontier_heavy" else if cost_rank == 3i64 then "reasoning_high" else if cost_rank == 1i64 then "lite_mechanical" else "fast_standard" end end end
+end
+
+pure fn append_i64_64(xs: Seq<Int64, 0, 64>, v: Int64) -> Seq<Int64, 0, 64>
+    let res: Result<Seq<Int64, 0, 64>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+export pure fn w5_thinking_start_candidate_indices(ladder_len: Int64, cur_idx: Int64, prof: Utf8<0, 32>, no_taper_down: Bool) -> Seq<Int64, 0, 64>
+    let empty: Seq<Int64, 0, 64> = []
+    if ladder_len <= 0i64 || ladder_len > 64i64 || cur_idx < 0i64 || cur_idx >= ladder_len then
+        return empty
+    end
+    let mut target_idx: Int64 = cur_idx
+    if prof == "frontier_heavy" then
+        target_idx = 0i64
+    else
+        if prof == "reasoning_high" then
+            target_idx = if ladder_len >= 5i64 then 2i64 else 1i64 end
+        else
+            if prof == "fast_standard" then
+                target_idx = if ladder_len >= 5i64 then 3i64 else min_i64(2i64, ladder_len - 1i64) end
+            else
+                if prof == "lite_mechanical" then
+                    target_idx = ladder_len - 1i64
+                else
+                    return empty
+                end
+            end
+        end
+    end
+    if no_taper_down && target_idx > cur_idx then
+        target_idx = cur_idx
+    end
+    if target_idx == cur_idx then
+        return empty
+    end
+    if target_idx > cur_idx then
+        let o1: Seq<Int64, 0, 64> = repeat max_iters 65 with i: Int64 = target_idx, acc: Seq<Int64, 0, 64> = empty
+            if i >= ladder_len then break acc end
+            continue(i + 1i64, append_i64_64(acc, i))
+        end
+        repeat max_iters 65 with i: Int64 = target_idx - 1i64, acc: Seq<Int64, 0, 64> = o1
+            if i <= cur_idx then break acc end
+            let next_acc: Seq<Int64, 0, 64> = if no_taper_down && i > cur_idx then acc else append_i64_64(acc, i) end
+            continue(i - 1i64, next_acc)
+        end
+    else
+        repeat max_iters 65 with i: Int64 = target_idx, acc: Seq<Int64, 0, 64> = empty
+            if i >= cur_idx then break acc end
+            let next_acc: Seq<Int64, 0, 64> = if no_taper_down && i > cur_idx then acc else append_i64_64(acc, i) end
+            continue(i + 1i64, next_acc)
+        end
+    end
+end
+
+pure fn append_tier_64(xs: Seq<W5TierCandidate, 0, 64>, c: W5TierCandidate) -> Seq<W5TierCandidate, 0, 64>
+    let res: Result<Seq<W5TierCandidate, 0, 64>, Unit> = xs.append(c)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+export pure fn w5_model_tier_start_candidates(
+    next_enums_low: Seq<Utf8<0, 128>, 0, 32>,
+    lite_len: Int64,
+    cur_enum_low: Utf8<0, 128>,
+    cur_is_lite: Bool,
+    allow_lite: Bool,
+    prof: Utf8<0, 32>,
+    no_taper_down: Bool
+) -> Seq<W5TierCandidate, 0, 64>
+    let empty: Seq<W5TierCandidate, 0, 64> = []
+    let next_len: Int64 = next_enums_low.len() as Int64
+    if next_len == 0i64 then
+        return empty
+    end
+    let found_idx: Int64 = repeat max_iters 33 with i: Int64 = 0i64
+        if i >= next_len then break -1i64 end
+        if next_enums_low.get(i as UInt64).unwrap_or("") == cur_enum_low then break i end
+        continue(i + 1i64)
+    end
+    let mut cur_idx: Int64 = found_idx
+    if cur_idx < 0i64 then
+        if cur_is_lite && allow_lite then
+            cur_idx = next_len
+        else
+            return empty
+        end
+    end
+    let low_std_idx: Int64 = next_len - 1i64
+    let mut raw: Seq<W5TierCandidate, 0, 64> = empty
+    if prof == "frontier_heavy" || prof == "reasoning_high" then
+        raw = repeat max_iters 33 with i: Int64 = 0i64, acc: Seq<W5TierCandidate, 0, 64> = empty
+            if i >= next_len then break acc end
+            continue(i + 1i64, append_tier_64(acc, W5TierCandidate { tier_index: i, orig_index: i, is_lite: false }))
+        end
+    else
+        if prof == "fast_standard" then
+            raw = repeat max_iters 33 with i: Int64 = low_std_idx, acc: Seq<W5TierCandidate, 0, 64> = empty
+                if i < 0i64 then break acc end
+                continue(i - 1i64, append_tier_64(acc, W5TierCandidate { tier_index: i, orig_index: i, is_lite: false }))
+            end
+        else
+            if prof == "lite_mechanical" then
+                let capped_lite: Int64 = if lite_len > 32i64 then 32i64 else lite_len end
+                let r_lite: Seq<W5TierCandidate, 0, 64> = if allow_lite then
+                    repeat max_iters 33 with i: Int64 = 0i64, acc: Seq<W5TierCandidate, 0, 64> = empty
+                        if i >= capped_lite then break acc end
+                        continue(i + 1i64, append_tier_64(acc, W5TierCandidate { tier_index: next_len, orig_index: i, is_lite: true }))
+                    end
+                else
+                    empty
+                end
+                raw = if low_std_idx >= 0i64 && low_std_idx < next_len then
+                    append_tier_64(r_lite, W5TierCandidate { tier_index: low_std_idx, orig_index: low_std_idx, is_lite: false })
+                else
+                    r_lite
+                end
+            else
+                return empty
+            end
+        end
+    end
+    let nraw: Int64 = raw.len() as Int64
+    let def_c: W5TierCandidate = W5TierCandidate { tier_index: -1i64, orig_index: -1i64, is_lite: false }
+    repeat max_iters 65 with ri: Int64 = 0i64, acc: Seq<W5TierCandidate, 0, 64> = empty
+        if ri >= nraw then break acc end
+        let cnd: W5TierCandidate = raw.get(ri as UInt64).unwrap_or(def_c)
+        if no_taper_down && cnd.tier_index > cur_idx then
+            continue(ri + 1i64, acc)
+        end
+        if !cnd.is_lite && next_enums_low.get(cnd.orig_index as UInt64).unwrap_or("") == cur_enum_low then
+            break acc
+        end
+        continue(ri + 1i64, append_tier_64(acc, cnd))
+    end
+end
+
+export pure fn w5_passes_rank_floor(cur_rank: Int64, target_rank: Int64, floor_rank: Int64) -> Bool
+    floor_rank <= 0i64 || target_rank >= floor_rank || target_rank >= cur_rank
+end
+
+export pure fn w5_is_rework_start(generation: UInt64, status: Utf8<0, 64>, anneal_blocked_gen: UInt64) -> Bool
+    generation >= 2u64 || (status == "rejected" && generation >= 1u64) || (anneal_blocked_gen > 0u64 && generation + 1u64 <= anneal_blocked_gen)
+end
+
+export pure fn w5_allows_start_transition(cur_rank: Int64, target_rank: Int64, floor_rank: Int64, is_rework: Bool) -> Bool
+    if is_rework && target_rank < cur_rank then false else w5_passes_rank_floor(cur_rank, target_rank, floor_rank) end
+end
+
+export pure fn w5_allows_thinking_transition(cur_idx: Int64, target_idx: Int64, no_taper_down: Bool) -> Bool
+    !(no_taper_down && cur_idx >= 0i64 && target_idx > cur_idx)
+end
+
+export pure fn w5_evaluate_mid_task_action(in: W5MidTaskActionInput) -> W5MidTaskActionResult
+    if !in.has_action || in.raw_action == "" || in.raw_action == "keep" then
+        return W5MidTaskActionResult { recorded_action: "keep", effective_action: "keep", direction: 0i64, should_switch: false }
+    end
+    let nan_conf: Bool = is_nan(in.confidence)
+    if in.raw_action == "taper_thinking" then
+        if in.category != "thinking_effort" || !in.can_taper_thinking || nan_conf || (!is_nan(in.min_conf_thinking) && in.confidence < in.min_conf_thinking) then
+            return W5MidTaskActionResult { recorded_action: "taper_thinking", effective_action: "keep", direction: 0i64, should_switch: false }
+        end
+        return W5MidTaskActionResult { recorded_action: "taper_thinking", effective_action: "taper_thinking", direction: 1i64, should_switch: true }
+    end
+    if in.raw_action == "taper_model" then
+        if in.category != "model_tier" || !in.can_taper_model || nan_conf || (!is_nan(in.min_conf_model) && in.confidence < in.min_conf_model) then
+            return W5MidTaskActionResult { recorded_action: "taper_model", effective_action: "keep", direction: 0i64, should_switch: false }
+        end
+        return W5MidTaskActionResult { recorded_action: "taper_model", effective_action: "taper_model", direction: 1i64, should_switch: true }
+    end
+    if in.raw_action == "escalate" then
+        if !in.can_escalate || nan_conf || (!is_nan(in.min_conf_escalate) && in.confidence < in.min_conf_escalate) then
+            return W5MidTaskActionResult { recorded_action: "escalate", effective_action: "keep", direction: 0i64, should_switch: false }
+        end
+        return W5MidTaskActionResult { recorded_action: "escalate", effective_action: "escalate", direction: 2i64, should_switch: true }
+    end
+    W5MidTaskActionResult { recorded_action: "keep", effective_action: "keep", direction: 0i64, should_switch: false }
+end
+
+export pure fn w5_should_check_mid_task(
+    step_count: UInt32, prev_step: UInt32,
+    model_calls: Int64, prev_calls: Int64,
+    min_steps: Int64, min_calls: Int64,
+    interval_steps: Int64, interval_calls: Int64,
+    from_watchdog: Bool
+) -> Bool
+    if (step_count as Int64) < min_steps || model_calls < min_calls then
+        return false
+    end
+    if !from_watchdog && prev_step > 0u32 && step_count >= prev_step && ((step_count - prev_step) as Int64) < interval_steps && (prev_calls == 0i64 || model_calls - prev_calls < interval_calls) then
+        return false
+    end
+    true
+end
+
+export pure fn w5_classify_session_interrupt_safety(reporting: Bool, active_mutating: Bool, active_planner: Bool, waiting_steps: Int64, status_upper: Utf8<0, 128>) -> W5InterruptSafety
+    if reporting then
+        W5InterruptSafety { reporting: true, unsafe_step: true }
+    else
+        let unsafe_step: Bool = waiting_steps > 0i64 || active_mutating || active_planner || status_upper.contains("WAITING")
+        W5InterruptSafety { reporting: false, unsafe_step: unsafe_step }
+    end
+end
+
+export pure fn w5_clamp_ddp_prior(current: Int64, delta: Int64) -> W5IntPair
+    let raw: Int64 = if delta > 0i64 && current > 2i64 - delta then 2i64 else if delta < 0i64 && current < -2i64 - delta then -2i64 else current + delta end end
+    let clamped: Int64 = if raw < -2i64 then -2i64 else if raw > 2i64 then 2i64 else raw end end
+    W5IntPair { first: clamped, second: 0i64, changed: clamped != current }
+end
+
+# Pricing ranks, rates, token accounting, and outcome correlation (pricing.go & outcomes.go)
+
+export pure fn w5_normalize_pricing_rank(rank: Int64) -> Int64
+    if rank >= 1i64 && rank <= 4i64 then rank else 3i64 end
+end
+
+export pure fn w5_price_rates_for_rank(rank: Int64) -> W5PriceRates
+    let r: Int64 = w5_normalize_pricing_rank(rank)
+    if r == 1i64 then
+        W5PriceRates { input_per_m: 0.10, cache_read_per_m: 0.01, cache_write_per_m: 0.125, output_per_m: 0.40, per_call_floor: 0.0001 }
+    else
+        if r == 2i64 then
+            W5PriceRates { input_per_m: 0.50, cache_read_per_m: 0.05, cache_write_per_m: 0.625, output_per_m: 2.50, per_call_floor: 0.0003 }
+        else
+            if r == 3i64 then
+                W5PriceRates { input_per_m: 3.0, cache_read_per_m: 0.30, cache_write_per_m: 3.75, output_per_m: 12.0, per_call_floor: 0.001 }
+            else
+                W5PriceRates { input_per_m: 10.0, cache_read_per_m: 1.0, cache_write_per_m: 12.5, output_per_m: 30.0, per_call_floor: 0.002 }
+            end
+        end
+    end
+end
+
+export pure fn w5_billable_output_tokens(output_tokens: Int64, thinking_tokens: Int64, think_included: Bool) -> Int64
+    let o: Int64 = non_neg_i64(output_tokens)
+    let t: Int64 = non_neg_i64(thinking_tokens)
+    if think_included then max_i64(o, t) else o + t end
+end
+
+export pure fn w5_estimate_segment_cost_for_rank(
+    rank: Int64, d_in: Int64, d_cache: Int64, d_cache_write: Int64,
+    d_out: Int64, d_think: Int64, d_calls: Int64, think_included: Bool
+) -> Float64
+    let cin: Int64 = non_neg_i64(d_in)
+    let ccr: Int64 = non_neg_i64(d_cache)
+    let ccw: Int64 = non_neg_i64(d_cache_write)
+    let cout: Int64 = w5_billable_output_tokens(d_out, d_think, think_included)
+    let ccalls: Int64 = non_neg_i64(d_calls)
+    if cin == 0i64 && ccr == 0i64 && ccw == 0i64 && cout == 0i64 && ccalls == 0i64 then
+        return 0.0
+    end
+    let rates: W5PriceRates = w5_price_rates_for_rank(rank)
+    let tok_usd: Float64 = ((cin as Float64) * rates.input_per_m + (ccr as Float64) * rates.cache_read_per_m + (ccw as Float64) * rates.cache_write_per_m + (cout as Float64) * rates.output_per_m) / 1000000.0
+    if ccalls > 0i64 && tok_usd == 0.0 then (ccalls as Float64) * rates.per_call_floor else tok_usd end
+end
+
+export pure fn w5_is_non_work_terminal_outcome(outcome: Utf8<0, 64>) -> Bool
+    outcome != "accept" && outcome != "reject" && outcome != "incomplete"
+end
+
+export pure fn w5_outcome_to_trial_status(outcome_low: Utf8<0, 64>) -> Utf8<0, 32>
+    if outcome_low == "accept" then "accepted" else if outcome_low == "reject" then "rejected" else if outcome_low == "incomplete" then "incomplete" else if outcome_low == "skip" then "skipped" else if outcome_low == "supersede" then "superseded" else if outcome_low == "cancel" then "cancelled" else "" end end end end end end
+end
+
+export pure fn w5_clamp_monotonic_token_usage(cur: W5TokenUsage, prev: W5TokenUsage) -> W5TokenUsage
+    W5TokenUsage {
+        input_tokens: max_i64(non_neg_i64(cur.input_tokens), non_neg_i64(prev.input_tokens)),
+        cache_read_tokens: max_i64(non_neg_i64(cur.cache_read_tokens), non_neg_i64(prev.cache_read_tokens)),
+        cache_write_tokens: max_i64(non_neg_i64(cur.cache_write_tokens), non_neg_i64(prev.cache_write_tokens)),
+        output_tokens: max_i64(non_neg_i64(cur.output_tokens), non_neg_i64(prev.output_tokens)),
+        thinking_tokens: max_i64(non_neg_i64(cur.thinking_tokens), non_neg_i64(prev.thinking_tokens)),
+        model_calls: max_i64(non_neg_i64(cur.model_calls), non_neg_i64(prev.model_calls))
+    }
+end
+
+export pure fn w5_compute_usage_delta_for_rank(prev: W5TokenUsage, cur: W5TokenUsage, rank: Int64, is_remote: Bool, think_included: Bool) -> W5UsageDelta
+    let cl_cur: W5TokenUsage = w5_clamp_monotonic_token_usage(cur, prev)
+    let cl_prev: W5TokenUsage = W5TokenUsage {
+        input_tokens: non_neg_i64(prev.input_tokens),
+        cache_read_tokens: non_neg_i64(prev.cache_read_tokens),
+        cache_write_tokens: non_neg_i64(prev.cache_write_tokens),
+        output_tokens: non_neg_i64(prev.output_tokens),
+        thinking_tokens: non_neg_i64(prev.thinking_tokens),
+        model_calls: non_neg_i64(prev.model_calls)
+    }
+    let d_in: Int64 = cl_cur.input_tokens - cl_prev.input_tokens
+    let d_cache: Int64 = cl_cur.cache_read_tokens - cl_prev.cache_read_tokens
+    let d_wr: Int64 = cl_cur.cache_write_tokens - cl_prev.cache_write_tokens
+    let d_out: Int64 = cl_cur.output_tokens - cl_prev.output_tokens
+    let d_think: Int64 = cl_cur.thinking_tokens - cl_prev.thinking_tokens
+    let d_calls: Int64 = cl_cur.model_calls - cl_prev.model_calls
+    if d_in == 0i64 && d_cache == 0i64 && d_wr == 0i64 && d_out == 0i64 && d_think == 0i64 && d_calls == 0i64 then
+        let zero_u: W5TokenUsage = W5TokenUsage { input_tokens: 0i64, cache_read_tokens: 0i64, cache_write_tokens: 0i64, output_tokens: 0i64, thinking_tokens: 0i64, model_calls: 0i64 }
+        return W5UsageDelta {
+            delta: zero_u, next_last_accounted: prev, cost_usd: 0.0, billable_output_tokens: 0i64,
+            pricing_rank: 0i64, heavy_calls: 0i64, light_calls: 0i64, aggregate_only_remote: false, has_delta: false
+        }
+    end
+    let du: W5TokenUsage = W5TokenUsage { input_tokens: d_in, cache_read_tokens: d_cache, cache_write_tokens: d_wr, output_tokens: d_out, thinking_tokens: d_think, model_calls: d_calls }
+    let agg_only: Bool = is_remote && d_in > 0i64 && d_cache == 0i64 && d_wr == 0i64 && d_out == 0i64 && d_think == 0i64
+    let cost_usd: Float64 = if agg_only then 0.0 else w5_estimate_segment_cost_for_rank(rank, d_in, d_cache, d_wr, d_out, d_think, d_calls, think_included) end
+    W5UsageDelta {
+        delta: du,
+        next_last_accounted: cl_cur,
+        cost_usd: cost_usd,
+        billable_output_tokens: w5_billable_output_tokens(d_out, d_think, think_included),
+        pricing_rank: w5_normalize_pricing_rank(rank),
+        heavy_calls: if rank >= 3i64 then d_calls else 0i64 end,
+        light_calls: if rank >= 3i64 then 0i64 else d_calls end,
+        aggregate_only_remote: agg_only,
+        has_delta: true
+    }
+end
+
+export pure fn w5_correlate_start_outcome(in: W5StartOutcomeInput) -> W5DecisionOutcome
+    let base_prof: Utf8<0, 64> = non_empty_str(in.baseline_profile, "reasoning_high")
+    let mut actual: Utf8<0, 64> = if in.start_switched then non_empty_str(in.start_profile, base_prof) else base_prof end
+    let mut ok: Bool = in.accepted
+    if in.is_non_work_terminal then
+        actual = ""
+        ok = false
+    else
+        if !in.gen1_accepted || in.escalation_count > 0i64 then
+            actual = "frontier_heavy"
+            ok = false
+        else
+            if in.accepted && in.mid_switch_count > 0i64 && in.escalation_count == 0i64 then
+                actual = "fast_standard"
+            end
+        end
+    end
+    W5DecisionOutcome { baseline_label: base_prof, actual_label: actual, success: ok }
+end
+
+export pure fn w5_correlate_mid_taper_outcome(in: W5MidTaperOutcomeInput) -> W5DecisionOutcome
+    let base_act: Utf8<0, 64> = non_empty_str(in.baseline_action, "keep")
+    let mut actual: Utf8<0, 64> = base_act
+    let mut ok: Bool = in.accepted
+    let failed: Bool = !in.accepted || !in.gen1_accepted || in.escalation_count > 0i64
+    if in.is_non_work_terminal then
+        actual = ""
+        ok = false
+    else
+        if in.action == "keep" then
+            if !failed then
+                actual = "keep"
+                ok = true
+            else
+                if in.subsequent_actuated_taper then
+                    actual = ""
+                    ok = false
+                else
+                    actual = "escalate"
+                    ok = false
+                end
+            end
+        else
+            if in.action == "taper_thinking" || in.action == "taper_model" then
+                if failed then
+                    actual = "escalate"
+                    ok = false
+                else
+                    if in.actuated then
+                        actual = in.action
+                        ok = true
+                    else
+                        actual = base_act
+                        ok = true
+                    end
+                end
+            else
+                if in.action == "escalate" then
+                    if in.actuated then
+                        actual = "escalate"
+                        ok = in.accepted
+                    else
+                        if failed then
+                            actual = "escalate"
+                            ok = false
+                        else
+                            actual = base_act
+                            ok = true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    W5DecisionOutcome { baseline_label: base_act, actual_label: actual, success: ok }
+end
+
+# DAG target lookup and CSR longest-path / reachability metrics (dag.go)
+
+pure fn seq_set_256(xs: Seq<Int64, 0, 256>, idx: Int64, val: Int64) -> Seq<Int64, 0, 256>
+    let n: Int64 = xs.len() as Int64
+    if idx < 0i64 || idx >= n then
+        return xs
+    end
+    let head: Seq<Int64, 0, 256> = xs.slice(0u64, idx as UInt64)
+    let tail: Seq<Int64, 0, 256> = xs.slice((idx + 1i64) as UInt64, n as UInt64)
+    let mid_r: Result<Seq<Int64, 0, 256>, Unit> = head.append(val)
+    let mid: Seq<Int64, 0, 256> = match mid_r Ok(h2) -> h2 Err(_) -> head end
+    let res: Result<Seq<Int64, 0, 256>, Unit> = mid.concat(tail)
+    match res Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn init_seq_256(n: Int64, val: Int64) -> Seq<Int64, 0, 256>
+    let empty: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with i: Int64 = 0i64, acc: Seq<Int64, 0, 256> = empty
+        if i >= n then break acc end
+        let res: Result<Seq<Int64, 0, 256>, Unit> = acc.append(val)
+        let next: Seq<Int64, 0, 256> = match res Ok(s) -> s Err(_) -> acc end
+        continue(i + 1i64, next)
+    end
+end
+
+pure fn append_256(xs: Seq<Int64, 0, 256>, v: Int64) -> Seq<Int64, 0, 256>
+    let res: Result<Seq<Int64, 0, 256>, Unit> = xs.append(v)
+    match res Ok(s) -> s Err(_) -> xs end
+end
+
+export pure fn w5_resolve_dag_target(
+    node_keys: Seq<Utf8<0, 128>, 0, 64>,
+    node_names: Seq<Utf8<0, 128>, 0, 64>,
+    target_keys: Seq<Utf8<0, 128>, 0, 16>
+) -> Int64
+    let m: Int64 = node_keys.len() as Int64
+    let nt: Int64 = target_keys.len() as Int64
+    repeat max_iters 17 with ti: Int64 = 0i64
+        if ti >= nt then break -1i64 end
+        let tk: Utf8<0, 128> = target_keys.get(ti as UInt64).unwrap_or("")
+        if tk == "" then
+            continue(ti + 1i64)
+        end
+        let hit: Int64 = repeat max_iters 65 with ni: Int64 = m - 1i64
+            if ni < 0i64 then break -1i64 end
+            let nm: Utf8<0, 128> = node_names.get(ni as UInt64).unwrap_or("")
+            let ky: Utf8<0, 128> = node_keys.get(ni as UInt64).unwrap_or("")
+            if (nm != "" && nm == tk) || ky == tk then break ni end
+            continue(ni - 1i64)
+        end
+        if hit >= 0i64 then break hit end
+        continue(ti + 1i64)
+    end
+end
+
+export pure fn w5_compute_dag_metrics(
+    m: Int64, target_idx: Int64,
+    out_start: Seq<Int64, 0, 257>, out_dst: Seq<Int64, 0, 1024>, in_deg: Seq<Int64, 0, 256>
+) -> W5DAGMetrics
+    if m <= 0i64 then
+        return W5DAGMetrics { depth: 1i64, max_depth: 1i64, critical_remain: 0i64, fan_out: 0i64, transitive_fan_out: 0i64, on_critical_path: true }
+    end
+    if m > 256i64 || target_idx < 0i64 || target_idx >= m || (out_start.len() as Int64) != m + 1i64 || (in_deg.len() as Int64) != m then
+        return W5DAGMetrics { depth: 1i64, max_depth: 1i64, critical_remain: 0i64, fan_out: 0i64, transitive_fan_out: 0i64, on_critical_path: false }
+    end
+    let rem0: Seq<Int64, 0, 256> = in_deg
+    let init_q: Seq<Int64, 0, 256> = repeat max_iters 257 with i: Int64 = 0i64, q: Seq<Int64, 0, 256> = []
+        if i >= m then break q end
+        let next_q: Seq<Int64, 0, 256> = if rem0.get(i as UInt64).unwrap_or(0i64) == 0i64 then append_256(q, i) else q end
+        continue(i + 1i64, next_q)
+    end
+    let kahn: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>, Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 257 with h: Int64 = 0i64, q: Seq<Int64, 0, 256> = init_q, topo: Seq<Int64, 0, 256> = [], d: Seq<Int64, 0, 256> = init_seq_256(m, 1i64), rem: Seq<Int64, 0, 256> = rem0
+        if h >= (q.len() as Int64) then break (topo, d, rem, q) end
+        let u: Int64 = q.get(h as UInt64).unwrap_or(0i64)
+        let topo1: Seq<Int64, 0, 256> = append_256(topo, u)
+        let du1: Int64 = d.get(u as UInt64).unwrap_or(1i64) + 1i64
+        let e0: Int64 = out_start.get(u as UInt64).unwrap_or(0i64)
+        let e1: Int64 = out_start.get((u + 1i64) as UInt64).unwrap_or(e0)
+        let inner: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 1025 with ei: Int64 = e0, dd: Seq<Int64, 0, 256> = d, rr: Seq<Int64, 0, 256> = rem, qq: Seq<Int64, 0, 256> = q
+            if ei >= e1 then break (dd, rr, qq) end
+            let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+            if v < 0i64 || v >= m then continue(ei + 1i64, dd, rr, qq) end
+            let dd1: Seq<Int64, 0, 256> = if du1 > dd.get(v as UInt64).unwrap_or(1i64) then seq_set_256(dd, v, du1) else dd end
+            let nv: Int64 = rr.get(v as UInt64).unwrap_or(0i64) - 1i64
+            let rr1: Seq<Int64, 0, 256> = seq_set_256(rr, v, nv)
+            let qq1: Seq<Int64, 0, 256> = if nv == 0i64 then append_256(qq, v) else qq end
+            continue(ei + 1i64, dd1, rr1, qq1)
+        end
+        continue(h + 1i64, inner.2, topo1, inner.0, inner.1)
+    end
+    let topo_f: Seq<Int64, 0, 256> = kahn.0
+    let depth_f: Seq<Int64, 0, 256> = kahn.1
+    let tlen: Int64 = topo_f.len() as Int64
+    let crit_f: Seq<Int64, 0, 256> = repeat max_iters 257 with ti: Int64 = tlen - 1i64, ca: Seq<Int64, 0, 256> = init_seq_256(m, 0i64)
+        if ti < 0i64 then break ca end
+        let u: Int64 = topo_f.get(ti as UInt64).unwrap_or(0i64)
+        let e0: Int64 = out_start.get(u as UInt64).unwrap_or(0i64)
+        let e1: Int64 = out_start.get((u + 1i64) as UInt64).unwrap_or(e0)
+        let best_c: Int64 = repeat max_iters 1025 with ei: Int64 = e0, best: Int64 = ca.get(u as UInt64).unwrap_or(0i64)
+            if ei >= e1 then break best end
+            let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+            let cand: Int64 = if v >= 0i64 && v < m then ca.get(v as UInt64).unwrap_or(0i64) + 1i64 else 0i64 end
+            continue(ei + 1i64, max_i64(best, cand))
+        end
+        continue(ti - 1i64, seq_set_256(ca, u, best_c))
+    end
+    let max_depth: Int64 = repeat max_iters 257 with i: Int64 = 0i64, md: Int64 = 1i64
+        if i >= m then break md end
+        let tot: Int64 = depth_f.get(i as UInt64).unwrap_or(1i64) + crit_f.get(i as UInt64).unwrap_or(0i64)
+        continue(i + 1i64, max_i64(md, tot))
+    end
+    let te0: Int64 = out_start.get(target_idx as UInt64).unwrap_or(0i64)
+    let te1: Int64 = out_start.get((target_idx + 1i64) as UInt64).unwrap_or(te0)
+    let init_bfs: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 1025 with ei: Int64 = te0, vis: Seq<Int64, 0, 256> = init_seq_256(m, 0i64), bfs: Seq<Int64, 0, 256> = []
+        if ei >= te1 then break (vis, bfs) end
+        let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+        if v >= 0i64 && v < m && vis.get(v as UInt64).unwrap_or(0i64) == 0i64 then
+            continue(ei + 1i64, seq_set_256(vis, v, 1i64), append_256(bfs, v))
+        end
+        continue(ei + 1i64, vis, bfs)
+    end
+    let bfs_res: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 257 with bh: Int64 = 0i64, vis: Seq<Int64, 0, 256> = init_bfs.0, bfs: Seq<Int64, 0, 256> = init_bfs.1
+        if bh >= (bfs.len() as Int64) then break (vis, bfs) end
+        let u: Int64 = bfs.get(bh as UInt64).unwrap_or(0i64)
+        let e0: Int64 = out_start.get(u as UInt64).unwrap_or(0i64)
+        let e1: Int64 = out_start.get((u + 1i64) as UInt64).unwrap_or(e0)
+        let inner_b: (Seq<Int64, 0, 256>, Seq<Int64, 0, 256>) = repeat max_iters 1025 with ei: Int64 = e0, vv: Seq<Int64, 0, 256> = vis, bb: Seq<Int64, 0, 256> = bfs
+            if ei >= e1 then break (vv, bb) end
+            let v: Int64 = out_dst.get(ei as UInt64).unwrap_or(-1i64)
+            if v >= 0i64 && v < m && vv.get(v as UInt64).unwrap_or(0i64) == 0i64 then
+                continue(ei + 1i64, seq_set_256(vv, v, 1i64), append_256(bb, v))
+            end
+            continue(ei + 1i64, vv, bb)
+        end
+        continue(bh + 1i64, inner_b.0, inner_b.1)
+    end
+    let td: Int64 = depth_f.get(target_idx as UInt64).unwrap_or(1i64)
+    let tc: Int64 = crit_f.get(target_idx as UInt64).unwrap_or(0i64)
+    W5DAGMetrics {
+        depth: td,
+        max_depth: max_depth,
+        critical_remain: tc,
+        fan_out: max_i64(0i64, te1 - te0),
+        transitive_fan_out: bfs_res.1.len() as Int64,
+        on_critical_path: td + tc == max_depth
+    }
+end

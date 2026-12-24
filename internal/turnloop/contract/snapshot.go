@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/decw5"
 )
 
 // WorkforceCounts separates the six distinct member concurrency states required
@@ -242,14 +244,66 @@ func (s DecisionSnapshot) Validate() error {
 	if err := s.Pool.Validate(); err != nil {
 		return err
 	}
-	for task, gen := range s.TaskGenerations {
-		if strings.TrimSpace(task) == "" || gen == 0 {
-			return fmt.Errorf("%w: invalid task generation entry (%q=%d)", ErrInvalidSnapshot, task, gen)
+	if len(s.TaskGenerations) > 0 && len(s.TaskGenerations) <= 256 {
+		tasks := make([]string, 0, len(s.TaskGenerations))
+		for task := range s.TaskGenerations {
+			tasks = append(tasks, task)
+		}
+		slices.Sort(tasks)
+		entries := make([]decw5.TaskGenEntryIn, len(tasks))
+		for i, task := range tasks {
+			entries[i] = decw5.TaskGenEntryIn{
+				NonBlank: strings.TrimSpace(task) != "",
+				Gen:      s.TaskGenerations[task],
+			}
+		}
+		if res, err := decw5.TryValidateTaskGenerations(entries); err == nil {
+			if !res.Ok {
+				task := tasks[res.BadIndex]
+				return fmt.Errorf("%w: invalid task generation entry (%q=%d)", ErrInvalidSnapshot, task, s.TaskGenerations[task])
+			}
+			tasks = nil
+		}
+		if tasks != nil {
+			for task, gen := range s.TaskGenerations {
+				if strings.TrimSpace(task) == "" || gen == 0 {
+					return fmt.Errorf("%w: invalid task generation entry (%q=%d)", ErrInvalidSnapshot, task, gen)
+				}
+			}
+		}
+	} else {
+		for task, gen := range s.TaskGenerations {
+			if strings.TrimSpace(task) == "" || gen == 0 {
+				return fmt.Errorf("%w: invalid task generation entry (%q=%d)", ErrInvalidSnapshot, task, gen)
+			}
 		}
 	}
-	for i, bt := range s.Frontier.BlockedTasks {
-		if !bt.Blocker.Valid() || !bt.Reason.Valid() {
-			return fmt.Errorf("%w: blocked_tasks[%d] has invalid blocker/reason", ErrInvalidSnapshot, i)
+	if len(s.Frontier.BlockedTasks) > 0 && len(s.Frontier.BlockedTasks) <= 256 {
+		entries := make([]decw5.BlockedTaskEntryIn, len(s.Frontier.BlockedTasks))
+		for i, bt := range s.Frontier.BlockedTasks {
+			entries[i] = decw5.BlockedTaskEntryIn{
+				BlockerValid: bt.Blocker.Valid(),
+				ReasonValid:  bt.Reason.Valid(),
+			}
+		}
+		if res, err := decw5.TryValidateBlockedTasks(entries); err == nil {
+			if !res.Ok {
+				return fmt.Errorf("%w: blocked_tasks[%d] has invalid blocker/reason", ErrInvalidSnapshot, res.BadIndex)
+			}
+			entries = nil
+		}
+		if entries != nil {
+			for i, bt := range s.Frontier.BlockedTasks {
+				if !bt.Blocker.Valid() || !bt.Reason.Valid() {
+					return fmt.Errorf("%w: blocked_tasks[%d] has invalid blocker/reason", ErrInvalidSnapshot, i)
+				}
+			}
+		}
+	} else {
+		for i, bt := range s.Frontier.BlockedTasks {
+			if !bt.Blocker.Valid() || !bt.Reason.Valid() {
+				return fmt.Errorf("%w: blocked_tasks[%d] has invalid blocker/reason", ErrInvalidSnapshot, i)
+			}
 		}
 	}
 	return nil

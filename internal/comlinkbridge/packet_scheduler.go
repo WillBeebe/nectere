@@ -6,6 +6,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge/internal/pktw5"
 )
 
 const (
@@ -62,80 +64,74 @@ type PacketSchedulerConfig struct {
 }
 
 func (c PacketSchedulerConfig) normalized() PacketSchedulerConfig {
-	if c.LanesPerPeer <= 0 {
+	out, err := pktw5.TryNormalizeSchedulerConfig(
+		pktw5.SchedCfg{
+			LanesPerPeer:      int64(c.LanesPerPeer),
+			DefaultChunkBytes: int64(c.DefaultChunkBytes),
+			InitialRttNs:      int64(c.InitialRTT),
+			MinRtoNs:          int64(c.MinRTO),
+			MaxRtoNs:          int64(c.MaxRTO),
+			InitialCwnd:       c.InitialCwnd,
+			MinCwnd:           c.MinCwnd,
+			MaxCwnd:           c.MaxCwnd,
+			InitialSsthresh:   c.InitialSSThresh,
+			MultDecrease:      c.MultiplicativeDecrease,
+			AddIncrease:       c.AdditiveIncrease,
+			RttAlpha:          c.RTTAlpha,
+			RttBeta:           c.RTTBeta,
+			ThroughputAlpha:   c.ThroughputAlpha,
+			HedgeMult:         c.HedgeRTTMultiplier,
+			MaxHedges:         int64(c.MaxHedgesPerChunk),
+			LossBackoffAt:     int64(c.LossBackoffThreshold),
+			BaseBackoffNs:     int64(c.BaseBackoff),
+			MaxBackoffNs:      int64(c.MaxBackoff),
+			ByzantineMax:      int64(c.ByzantineQuarantineThreshold),
+		},
+		int64(MaxComlinkDataLanes), int64(ChunkRawBytes),
+		int64(DefaultSchedulerInitialRTT), int64(DefaultSchedulerMinRTO), int64(DefaultSchedulerMaxRTO),
+		int64(DefaultSchedulerBaseBackoff), int64(DefaultSchedulerMaxBackoff),
+	)
+	if err == nil {
+		c.LanesPerPeer = int(out.LanesPerPeer)
+		c.DefaultChunkBytes = int(out.DefaultChunkBytes)
+		c.InitialRTT = time.Duration(out.InitialRttNs)
+		c.MinRTO = time.Duration(out.MinRtoNs)
+		c.MaxRTO = time.Duration(out.MaxRtoNs)
+		c.InitialCwnd = out.InitialCwnd
+		c.MinCwnd = out.MinCwnd
+		c.MaxCwnd = out.MaxCwnd
+		c.InitialSSThresh = out.InitialSsthresh
+		c.MultiplicativeDecrease = out.MultDecrease
+		c.AdditiveIncrease = out.AddIncrease
+		c.RTTAlpha = out.RttAlpha
+		c.RTTBeta = out.RttBeta
+		c.ThroughputAlpha = out.ThroughputAlpha
+		c.HedgeRTTMultiplier = out.HedgeMult
+		c.MaxHedgesPerChunk = int(out.MaxHedges)
+		c.LossBackoffThreshold = int(out.LossBackoffAt)
+		c.BaseBackoff = time.Duration(out.BaseBackoffNs)
+		c.MaxBackoff = time.Duration(out.MaxBackoffNs)
+		c.ByzantineQuarantineThreshold = int(out.ByzantineMax)
+	} else {
 		c.LanesPerPeer = DefaultSchedulerLanes
-	}
-	if c.LanesPerPeer > MaxComlinkDataLanes {
-		c.LanesPerPeer = MaxComlinkDataLanes
-	}
-	if c.DefaultChunkBytes <= 0 {
 		c.DefaultChunkBytes = ChunkRawBytes
-	}
-	if c.InitialRTT <= 0 {
 		c.InitialRTT = DefaultSchedulerInitialRTT
-	}
-	if c.MinRTO <= 0 {
 		c.MinRTO = DefaultSchedulerMinRTO
-	}
-	if c.MaxRTO <= 0 {
 		c.MaxRTO = DefaultSchedulerMaxRTO
-	}
-	if c.MaxRTO < c.MinRTO {
-		c.MaxRTO = c.MinRTO
-	}
-	if c.MinCwnd <= 0 {
-		c.MinCwnd = DefaultSchedulerMinCwnd
-	}
-	if c.MaxCwnd <= 0 {
-		c.MaxCwnd = DefaultSchedulerMaxCwnd
-	}
-	if c.MaxCwnd < c.MinCwnd {
-		c.MaxCwnd = c.MinCwnd
-	}
-	if c.InitialCwnd <= 0 {
 		c.InitialCwnd = DefaultSchedulerInitialCwnd
-	}
-	c.InitialCwnd = clampFloat(c.InitialCwnd, c.MinCwnd, c.MaxCwnd)
-	if c.InitialSSThresh <= 0 {
+		c.MinCwnd = DefaultSchedulerMinCwnd
+		c.MaxCwnd = DefaultSchedulerMaxCwnd
 		c.InitialSSThresh = DefaultSchedulerSSThresh
-	}
-	if c.InitialSSThresh < c.MinCwnd {
-		c.InitialSSThresh = c.MinCwnd
-	}
-	if c.MultiplicativeDecrease <= 0 || c.MultiplicativeDecrease >= 1 {
 		c.MultiplicativeDecrease = DefaultSchedulerDecrease
-	}
-	if c.AdditiveIncrease <= 0 {
 		c.AdditiveIncrease = DefaultSchedulerAIIncrement
-	}
-	if c.RTTAlpha <= 0 || c.RTTAlpha >= 1 {
 		c.RTTAlpha = DefaultSchedulerRTTAlpha
-	}
-	if c.RTTBeta <= 0 || c.RTTBeta >= 1 {
 		c.RTTBeta = DefaultSchedulerRTTBeta
-	}
-	if c.ThroughputAlpha <= 0 || c.ThroughputAlpha >= 1 {
 		c.ThroughputAlpha = DefaultSchedulerThroughputEMA
-	}
-	if c.HedgeRTTMultiplier <= 1.0 {
 		c.HedgeRTTMultiplier = DefaultSchedulerHedgeFactor
-	}
-	if c.MaxHedgesPerChunk <= 0 {
 		c.MaxHedgesPerChunk = DefaultSchedulerMaxHedges
-	}
-	if c.LossBackoffThreshold <= 0 {
 		c.LossBackoffThreshold = DefaultSchedulerLossBackoffAt
-	}
-	if c.BaseBackoff <= 0 {
 		c.BaseBackoff = DefaultSchedulerBaseBackoff
-	}
-	if c.MaxBackoff <= 0 {
 		c.MaxBackoff = DefaultSchedulerMaxBackoff
-	}
-	if c.MaxBackoff < c.BaseBackoff {
-		c.MaxBackoff = c.BaseBackoff
-	}
-	if c.ByzantineQuarantineThreshold <= 0 {
 		c.ByzantineQuarantineThreshold = DefaultSchedulerByzantineMax
 	}
 	if c.Now == nil {
@@ -392,20 +388,11 @@ func (s *MultipathPacketScheduler) nowOrDefault(t time.Time) time.Time {
 }
 
 func (s *MultipathPacketScheduler) computeRTOLocked(srtt, rttvar time.Duration) time.Duration {
-	if srtt <= 0 {
-		srtt = s.cfg.InitialRTT
+	rtoNs, err := pktw5.TryComputeRtoNs(int64(srtt), int64(rttvar), int64(s.cfg.InitialRTT), s.cfg.HedgeRTTMultiplier, int64(s.cfg.MinRTO), int64(s.cfg.MaxRTO))
+	if err != nil {
+		return s.cfg.MaxRTO
 	}
-	if rttvar <= 0 {
-		rttvar = srtt / 2
-	}
-	// Ensure RTO strictly exceeds the 2x-SRTT hedge window so hedged tail
-	// stealing has room to act before hard RTO expiration.
-	hedgeFloor := time.Duration(float64(srtt) * (s.cfg.HedgeRTTMultiplier + 0.5))
-	rto := max(srtt+4*rttvar, hedgeFloor, s.cfg.MinRTO)
-	if rto > s.cfg.MaxRTO {
-		rto = s.cfg.MaxRTO
-	}
-	return rto
+	return time.Duration(rtoNs)
 }
 
 func (s *MultipathPacketScheduler) newLaneLocked(idx int) *schedulerLane {
@@ -429,12 +416,11 @@ func (s *MultipathPacketScheduler) RegisterPeer(peerID string, lanes int) {
 	if peerID == "" {
 		return
 	}
-	if lanes <= 0 {
-		lanes = s.cfg.LanesPerPeer
+	normLanes, lErr := pktw5.TryNormalizeRegisterLanes(int64(lanes), int64(s.cfg.LanesPerPeer), int64(MaxComlinkDataLanes))
+	if lErr != nil {
+		return
 	}
-	if lanes > MaxComlinkDataLanes {
-		lanes = MaxComlinkDataLanes
-	}
+	lanes = int(normLanes)
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -524,12 +510,11 @@ func (s *MultipathPacketScheduler) SetLaneActive(peerID string, lane int, active
 // SeedLaneRTT sets an initial SRTT baseline for one lane (or all lanes if lane < 0)
 // before live ACK samples arrive.
 func (s *MultipathPacketScheduler) SeedLaneRTT(peerID string, lane int, rtt time.Duration) {
-	if rtt <= 0 {
+	normNs, err := pktw5.TryNormalizeSeedRttNs(int64(rtt), int64(DefaultSchedulerMinRTT))
+	if err != nil || normNs <= 0 {
 		return
 	}
-	if rtt < DefaultSchedulerMinRTT {
-		rtt = DefaultSchedulerMinRTT
-	}
+	rtt = time.Duration(normNs)
 	peerID = strings.TrimSpace(peerID)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -626,16 +611,11 @@ func (s *MultipathPacketScheduler) EnqueueFrames(frames []ChunkFrame) int {
 
 	added := 0
 	for i := range frames {
-		if frames[i].Index < 0 {
+		sz, err := pktw5.TryComputeFrameChunkSize(int64(frames[i].Index), int64(len(frames[i].DataB64)), int64(s.cfg.DefaultChunkBytes))
+		if err != nil || sz <= 0 {
 			continue
 		}
-		sz := len(frames[i].DataB64)
-		if sz <= 0 {
-			sz = s.cfg.DefaultChunkBytes
-		} else {
-			sz = max((sz*3)/4, 1)
-		}
-		if s.enqueueChunkLocked(uint64(frames[i].Index), sz) {
+		if s.enqueueChunkLocked(uint64(frames[i].Index), int(sz)) {
 			added++
 		}
 	}
@@ -778,11 +758,9 @@ func peerSnapshotFrom(p *schedulerPeer) PeerSnapshot {
 }
 
 func clampFloat(v, minV, maxV float64) float64 {
-	if v < minV {
-		return minV
+	res, err := pktw5.TryClampF64(v, minV, maxV)
+	if err != nil {
+		return v
 	}
-	if v > maxV {
-		return maxV
-	}
-	return v
+	return res
 }

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5"
 )
 
 const (
@@ -22,7 +23,26 @@ const (
 func evClampStr(s string, maxBytes int) string {
 	s = strings.ToValidUTF8(s, "!")
 	if maxBytes <= 0 {
+		out, err := evidw5.TryClampUtf8Bytes("", int64(maxBytes))
+		if err == nil {
+			return out
+		}
 		return ""
+	}
+	if len(s) <= 2048 {
+		out, err := evidw5.TryClampUtf8Bytes(s, int64(maxBytes))
+		if err == nil {
+			return out
+		}
+	} else if maxBytes <= 2048 {
+		pre := 2048
+		for pre > 0 && !utf8.RuneStart(s[pre]) {
+			pre--
+		}
+		out, err := evidw5.TryClampUtf8Bytes(s[:pre], int64(maxBytes))
+		if err == nil {
+			return out
+		}
 	}
 	if len(s) <= maxBytes {
 		return s
@@ -39,10 +59,14 @@ func evLowerClampStr(s string, maxBytes int) string {
 }
 
 func evFiniteFloat(v float64) float64 {
-	if math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0
+	res, err := evidw5.TryFiniteFloat(v)
+	if err != nil {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return 0
+		}
+		return v
 	}
-	return v
+	return res
 }
 
 // DeliberationPassView is the privacy-safe operator projection of one bounded
@@ -142,6 +166,9 @@ func SanitizeDeliberationSummary(raw *contract.DeliberationSummary) (*Deliberati
 	trig, trigRedacted := SanitizePublicText(raw.TriggeredBy, "")
 	stopped, stopRedacted := SanitizePublicText(raw.StoppedBecause, "")
 	limit := min(len(raw.Passes), MaxProjectedDeliberationPasses)
+	if capped, err := evidw5.TryCapProjectedCount(int64(len(raw.Passes)), MaxProjectedDeliberationPasses); err == nil {
+		limit = int(capped)
+	}
 	inPasses := make([]F5DelibPassIn, 0, limit)
 	for _, p := range raw.Passes[:limit] {
 		chTrim := strings.TrimSpace(p.CandidateHash)
@@ -200,21 +227,44 @@ func SanitizeDeliberationSummary(raw *contract.DeliberationSummary) (*Deliberati
 // contract.BlockerOverlay while preserving its Fari-validated blocker and reason.
 func SanitizeBlockerOverlay(raw *contract.BlockerOverlay) (*contract.BlockerOverlay, int) {
 	if raw == nil {
+		eval, err := evidw5.TryEvaluateBlockerOverlay(true, false, false, false, false, false)
+		if err == nil {
+			return nil, int(eval.Redacted)
+		}
 		return nil, 0
 	}
-	if !raw.Blocker.Valid() || raw.Blocker == contract.BlockerNone || !raw.Reason.Valid() {
-		return nil, 1
+	blockerValid := raw.Blocker.Valid()
+	blockerIsNone := raw.Blocker == contract.BlockerNone
+	reasonValid := raw.Reason.Valid()
+	cleanRef := ""
+	refChanged := false
+	if blockerValid && !blockerIsNone && reasonValid && raw.MissingFactRef != "" {
+		cleanRef = SanitizeMetricLabel(raw.MissingFactRef)
+		refChanged = cleanRef != strings.TrimSpace(raw.MissingFactRef)
+	}
+	eval, err := evidw5.TryEvaluateBlockerOverlay(false, blockerValid, blockerIsNone, reasonValid, raw.MissingFactRef != "", refChanged)
+	if err != nil {
+		if !blockerValid || blockerIsNone || !reasonValid {
+			return nil, 1
+		}
+		cp := *raw
+		redacted := 0
+		if cp.MissingFactRef != "" {
+			if refChanged {
+				redacted++
+			}
+			cp.MissingFactRef = cleanRef
+		}
+		return &cp, redacted
+	}
+	if !eval.Keep {
+		return nil, int(eval.Redacted)
 	}
 	cp := *raw
-	redacted := 0
 	if cp.MissingFactRef != "" {
-		cleanRef := SanitizeMetricLabel(cp.MissingFactRef)
-		if cleanRef != strings.TrimSpace(cp.MissingFactRef) {
-			redacted++
-		}
 		cp.MissingFactRef = cleanRef
 	}
-	return &cp, redacted
+	return &cp, int(eval.Redacted)
 }
 
 // SanitizePairRejections projects contract.PairRejection entries via Fari 5 AppSanitizePairRejectionItem.
@@ -223,6 +273,9 @@ func SanitizePairRejections(raw []contract.PairRejection) ([]PairRejectionView, 
 		return nil, 0
 	}
 	limit := min(len(raw), MaxProjectedPairRejections)
+	if capped, err := evidw5.TryCapProjectedCount(int64(len(raw)), MaxProjectedPairRejections); err == nil {
+		limit = int(capped)
+	}
 	out := make([]PairRejectionView, 0, limit)
 	redacted := 0
 	for _, pr := range raw[:limit] {
@@ -262,6 +315,9 @@ func SanitizeStarterMemoriaStatus(in StarterMemoriaStatus) StarterMemoriaStatus 
 		cleanDetail, detRed = SanitizePublicText(in.Detail, "")
 	}
 	spLimit := min(len(in.Specialists), MaxProjectedStarterSpecialists)
+	if capped, err := evidw5.TryCapProjectedCount(int64(len(in.Specialists)), MaxProjectedStarterSpecialists); err == nil {
+		spLimit = int(capped)
+	}
 	spIn := make([]F5SpecialistIn, 0, spLimit)
 	for _, sp := range in.Specialists[:spLimit] {
 		var spDet string

@@ -1,0 +1,900 @@
+fari 5
+
+export application contract_decw5
+
+profile
+    name "contract_decw5_f5"
+    max_loop_steps 131072
+    max_alloc_bytes 33554432
+    max_call_depth 32
+    max_type_nodes 131072
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record ErrRes
+    ok: Bool
+    err_code: Utf8<0, 64>
+    msg: Utf8<0, 256>
+    bad_index: Int64
+    bad_index2: Int64
+end
+
+export record SplitChildIn
+    has_required_fields: Bool
+    child_task_name: Utf8<0, 256>
+    isolated_output_slot: Utf8<0, 256>
+end
+
+export record SplitWritePathIn
+    child_index: Int64
+    norm_path: Utf8<0, 512>
+    is_empty: Bool
+end
+
+export record ActionDepEdge
+    from_idx: Int64
+    to_idx: Int64
+end
+
+export record ActionSortItem
+    orig_idx: Int64
+    phase_rank: Int64
+    action_id: Utf8<0, 128>
+end
+
+export record BatchActionSafetyIn
+    has_speculation: Bool
+    kind: Utf8<0, 32>
+end
+
+export record BlockerCountIn
+    reason_valid: Bool
+    count: Int64
+end
+
+export record DriverCoverageIn
+    runtime: Utf8<0, 32>
+    member_role: Utf8<0, 32>
+    supports_pre_turn: Bool
+    supports_post_turn: Bool
+    supports_failure: Bool
+    supports_cancel: Bool
+    coverage_gap: Bool
+    gap_reason: Utf8<0, 64>
+    gap_reason_valid: Bool
+end
+
+export record ScopedCoverageIn
+    phase: Utf8<0, 32>
+    phase_is_non_turn: Bool
+    has_ev: Bool
+    ev_phase: Utf8<0, 32>
+    ev_phase_valid: Bool
+    ev_phase_is_non_turn: Bool
+    ev_runtime: Utf8<0, 32>
+    ev_member_role: Utf8<0, 32>
+    ev_missing_hook: Bool
+    ev_gap_reason: Utf8<0, 64>
+    ev_gap_reason_valid: Bool
+    coverage: Seq<DriverCoverageIn, 0, 128>
+end
+
+export record ScopedCoverageOut
+    is_non_turn_trigger: Bool
+    event_coverage_known: Bool
+    scoped_coverage_gap: Bool
+    global_coverage_gap: Bool
+    gap_reason: Utf8<0, 64>
+end
+
+export record TaskGenEntryIn
+    non_blank: Bool
+    gen: UInt64
+end
+
+export record BlockedTaskEntryIn
+    blocker_valid: Bool
+    reason_valid: Bool
+end
+
+export record SeqObserveOut
+    overflow: Bool
+    duplicate: Bool
+    out_of_order: Bool
+    gap_detected: Bool
+    expected_seq: UInt64
+    observed_seq: UInt64
+    missing_count: UInt64
+    record_seq: Bool
+    next_last_seq: UInt64
+    next_missing_gaps: UInt64
+end
+
+pure fn ok_res() -> ErrRes
+    ErrRes { ok: true, err_code: "", msg: "", bad_index: -1i64, bad_index2: -1i64 }
+end
+
+pure fn err_res(code: Utf8<0, 64>, msg: Utf8<0, 256>, i1: Int64, i2: Int64) -> ErrRes
+    ErrRes { ok: false, err_code: code, msg: msg, bad_index: i1, bad_index2: i2 }
+end
+
+pure fn str_lt(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na <= nb then na else nb end
+    repeat max_iters 130 with idx: UInt64 = 0u64
+        let ci: UInt64 = idx
+        if ci >= lim then
+            break na < nb
+        end
+        let ba: UInt8 = a.byte_at(ci).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(ci).unwrap_or(0u8)
+        if ba != bb then
+            break ba < bb
+        end
+        continue(ci + 1u64)
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Decision validation, SplitSpec overlap, Action graph DAG & sort
+# ---------------------------------------------------------------------------
+
+export pure fn dispositions_has_unknown(statuses: Seq<Utf8<0, 32>, 0, 8>) -> Bool
+    let n: Int64 = statuses.len() as Int64
+    repeat max_iters 10 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        let st: Utf8<0, 32> = statuses.get(ci as UInt64).unwrap_or("")
+        if st.eq("unknown") then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn has_slash_prefix(s: Utf8<0, 512>, prefix: Utf8<0, 512>) -> Bool
+    let sl: UInt64 = s.byte_len()
+    let pl: UInt64 = prefix.byte_len()
+    if sl <= pl then
+        return false
+    end
+    let sep: UInt8 = s.byte_at(pl).unwrap_or(0u8)
+    if sep != 47u8 then
+        return false
+    end
+    if pl == 0u64 then
+        return true
+    end
+    let sub_r: Result<Utf8<0, 512>, Unit> = s.byte_slice(0u64, pl)
+    match sub_r
+        Ok(sub) -> sub == prefix
+        Err(_) -> false
+    end
+end
+
+export pure fn paths_overlap(a: Utf8<0, 512>, b: Utf8<0, 512>) -> Bool
+    a.eq(b) || has_slash_prefix(a, b) || has_slash_prefix(b, a)
+end
+
+pure fn split_child_dup_name(children: Seq<SplitChildIn, 0, 64>, idx: Int64, name: Utf8<0, 256>) -> Bool
+    repeat max_iters 66 with j: Int64 = 0i64
+        let cj: Int64 = j
+        if cj >= idx then
+            break false
+        end
+        let prev: SplitChildIn = children.get(cj as UInt64).unwrap_or(SplitChildIn { has_required_fields: false, child_task_name: "", isolated_output_slot: "" })
+        if prev.child_task_name.eq(name) then
+            break true
+        end
+        continue(cj + 1i64)
+    end
+end
+
+pure fn split_child_dup_slot(children: Seq<SplitChildIn, 0, 64>, idx: Int64, slot: Utf8<0, 256>) -> Bool
+    repeat max_iters 66 with j: Int64 = 0i64
+        let cj: Int64 = j
+        if cj >= idx then
+            break false
+        end
+        let prev: SplitChildIn = children.get(cj as UInt64).unwrap_or(SplitChildIn { has_required_fields: false, child_task_name: "", isolated_output_slot: "" })
+        if prev.isolated_output_slot.eq(slot) then
+            break true
+        end
+        continue(cj + 1i64)
+    end
+end
+
+pure fn split_find_overlap_prev(write_paths: Seq<SplitWritePathIn, 0, 128>, idx: Int64, norm: Utf8<0, 512>) -> Int64
+    repeat max_iters 130 with k: Int64 = 0i64
+        let ck: Int64 = k
+        if ck >= idx then
+            break -1i64
+        end
+        let prev: SplitWritePathIn = write_paths.get(ck as UInt64).unwrap_or(SplitWritePathIn { child_index: -1i64, norm_path: "", is_empty: true })
+        if paths_overlap(norm, prev.norm_path) then
+            break ck
+        end
+        continue(ck + 1i64)
+    end
+end
+
+export pure fn validate_split_children(
+    parent_task_name: Utf8<0, 256>,
+    join_task_name: Utf8<0, 256>,
+    children: Seq<SplitChildIn, 0, 64>,
+    write_paths: Seq<SplitWritePathIn, 0, 128>,
+) -> ErrRes
+    let nc: Int64 = children.len() as Int64
+    let child_err: ErrRes = repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nc then
+            break ok_res()
+        end
+        let c: SplitChildIn = children.get(ci as UInt64).unwrap_or(SplitChildIn { has_required_fields: false, child_task_name: "", isolated_output_slot: "" })
+        if !c.has_required_fields then
+            break err_res("invalid_decision", "missing_required", ci, -1i64)
+        end
+        if c.child_task_name.eq(join_task_name) then
+            break err_res("action_dependency_cycle", "join_cycle", ci, -1i64)
+        end
+        if c.child_task_name.eq(parent_task_name) || split_child_dup_name(children, ci, c.child_task_name) then
+            break err_res("invalid_decision", "dup_child", ci, -1i64)
+        end
+        if split_child_dup_slot(children, ci, c.isolated_output_slot) then
+            break err_res("invalid_decision", "dup_slot", ci, -1i64)
+        end
+        continue(ci + 1i64)
+    end
+    if !child_err.ok then
+        return child_err
+    end
+    let nw: Int64 = write_paths.len() as Int64
+    repeat max_iters 130 with j: Int64 = 0i64
+        let cj: Int64 = j
+        if cj >= nw then
+            break ok_res()
+        end
+        let wp: SplitWritePathIn = write_paths.get(cj as UInt64).unwrap_or(SplitWritePathIn { child_index: -1i64, norm_path: "", is_empty: true })
+        if wp.is_empty then
+            break err_res("invalid_decision", "empty_write_path", wp.child_index, -1i64)
+        end
+        let hit: Int64 = split_find_overlap_prev(write_paths, cj, wp.norm_path)
+        if hit >= 0i64 then
+            break err_res("incompatible_actions", "path_overlap", cj, hit)
+        end
+        continue(cj + 1i64)
+    end
+end
+
+pure fn action_id_dup_before(ids: Seq<Utf8<0, 128>, 0, 64>, idx: Int64, target: Utf8<0, 128>) -> Bool
+    repeat max_iters 66 with j: Int64 = 0i64
+        let cj: Int64 = j
+        if cj >= idx then
+            break false
+        end
+        let prev_id: Utf8<0, 128> = ids.get(cj as UInt64).unwrap_or("")
+        if prev_id.eq(target) then
+            break true
+        end
+        continue(cj + 1i64)
+    end
+end
+
+pure fn node_deps_satisfied(node: Int64, done: Seq<Bool, 0, 64>, edges: Seq<ActionDepEdge, 0, 256>) -> Bool
+    let ne: Int64 = edges.len() as Int64
+    repeat max_iters 258 with e_idx: Int64 = 0i64
+        let ce: Int64 = e_idx
+        if ce >= ne then
+            break true
+        end
+        let edge: ActionDepEdge = edges.get(ce as UInt64).unwrap_or(ActionDepEdge { from_idx: -1i64, to_idx: -1i64 })
+        let dep_done: Bool = done.get(edge.to_idx as UInt64).unwrap_or(false)
+        if edge.from_idx == node && !dep_done then
+            break false
+        end
+        continue(ce + 1i64)
+    end
+end
+
+pure fn first_undone_dep(node: Int64, done: Seq<Bool, 0, 64>, edges: Seq<ActionDepEdge, 0, 256>) -> Int64
+    let ne: Int64 = edges.len() as Int64
+    repeat max_iters 258 with e_idx: Int64 = 0i64
+        let ce: Int64 = e_idx
+        if ce >= ne then
+            break -1i64
+        end
+        let edge: ActionDepEdge = edges.get(ce as UInt64).unwrap_or(ActionDepEdge { from_idx: -1i64, to_idx: -1i64 })
+        let dep_done: Bool = done.get(edge.to_idx as UInt64).unwrap_or(false)
+        if edge.from_idx == node && !dep_done then
+            break edge.to_idx
+        end
+        continue(ce + 1i64)
+    end
+end
+
+pure fn init_done_seq(n: Int64) -> Seq<Bool, 0, 64>
+    repeat max_iters 66 with i: Int64 = 0i64, acc: Seq<Bool, 0, 64> = []
+        let ci: Int64 = i
+        let cacc: Seq<Bool, 0, 64> = acc
+        if ci >= n then
+            break cacc
+        end
+        let app_r: Result<Seq<Bool, 0, 64>, Unit> = cacc.append(false)
+        let next: Seq<Bool, 0, 64> = match app_r Ok(s) -> s Err(_) -> cacc end
+        continue(ci + 1i64, next)
+    end
+end
+
+record PeelRoundState
+    done: Seq<Bool, 0, 64>
+    progressed: Bool
+end
+
+pure fn peel_one_round(n: Int64, done_in: Seq<Bool, 0, 64>, edges: Seq<ActionDepEdge, 0, 256>) -> PeelRoundState
+    repeat max_iters 66 with i: Int64 = 0i64, acc: Seq<Bool, 0, 64> = [], prog: Bool = false
+        let ci: Int64 = i
+        let cacc: Seq<Bool, 0, 64> = acc
+        let cprog: Bool = prog
+        if ci >= n then
+            break PeelRoundState { done: cacc, progressed: cprog }
+        end
+        let was_done: Bool = done_in.get(ci as UInt64).unwrap_or(false)
+        let now_done: Bool = if was_done then true else node_deps_satisfied(ci, done_in, edges) end
+        let next_prog: Bool = cprog || (!was_done && now_done)
+        let app_r: Result<Seq<Bool, 0, 64>, Unit> = cacc.append(now_done)
+        let next_acc: Seq<Bool, 0, 64> = match app_r Ok(s) -> s Err(_) -> cacc end
+        continue(ci + 1i64, next_acc, next_prog)
+    end
+end
+
+pure fn first_undone_idx(n: Int64, done: Seq<Bool, 0, 64>) -> Int64
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break -1i64
+        end
+        if !done.get(ci as UInt64).unwrap_or(false) then
+            break ci
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn find_cycle_member(n: Int64, start: Int64, done: Seq<Bool, 0, 64>, edges: Seq<ActionDepEdge, 0, 256>) -> Int64
+    repeat max_iters 66 with step: Int64 = 0i64, cur: Int64 = start
+        let cs: Int64 = step
+        let cc: Int64 = cur
+        if cs >= n then
+            break cc
+        end
+        let nxt: Int64 = first_undone_dep(cc, done, edges)
+        if nxt < 0i64 then
+            break cc
+        end
+        continue(cs + 1i64, nxt)
+    end
+end
+
+export pure fn check_action_ids_and_cycles(ids: Seq<Utf8<0, 128>, 0, 64>, edges: Seq<ActionDepEdge, 0, 256>) -> ErrRes
+    let n: Int64 = ids.len() as Int64
+    let dup_idx: Int64 = repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break -1i64
+        end
+        let id: Utf8<0, 128> = ids.get(ci as UInt64).unwrap_or("")
+        if action_id_dup_before(ids, ci, id) then
+            break ci
+        end
+        continue(ci + 1i64)
+    end
+    if dup_idx >= 0i64 then
+        return err_res("invalid_decision", "dup_action_id", dup_idx, -1i64)
+    end
+    let ne: Int64 = edges.len() as Int64
+    let self_idx: Int64 = repeat max_iters 258 with e_idx: Int64 = 0i64
+        let ce: Int64 = e_idx
+        if ce >= ne then
+            break -1i64
+        end
+        let edge: ActionDepEdge = edges.get(ce as UInt64).unwrap_or(ActionDepEdge { from_idx: -1i64, to_idx: -1i64 })
+        if edge.from_idx == edge.to_idx then
+            break edge.from_idx
+        end
+        continue(ce + 1i64)
+    end
+    if self_idx >= 0i64 then
+        return err_res("action_dependency_cycle", "cycle", self_idx, -1i64)
+    end
+    let init_done: Seq<Bool, 0, 64> = init_done_seq(n)
+    let final_done: Seq<Bool, 0, 64> = repeat max_iters 66 with rnd: Int64 = 0i64, d: Seq<Bool, 0, 64> = init_done
+        let cr: Int64 = rnd
+        let cd: Seq<Bool, 0, 64> = d
+        if cr >= n then
+            break cd
+        end
+        let st: PeelRoundState = peel_one_round(n, cd, edges)
+        if !st.progressed then
+            break st.done
+        end
+        continue(cr + 1i64, st.done)
+    end
+    let rem: Int64 = first_undone_idx(n, final_done)
+    if rem < 0i64 then
+        return ok_res()
+    end
+    let cyc: Int64 = find_cycle_member(n, rem, final_done, edges)
+    err_res("action_dependency_cycle", "cycle", cyc, -1i64)
+end
+
+pure fn seq_contains_i64(xs: Seq<Int64, 0, 64>, target: Int64) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        if xs.get(ci as UInt64).unwrap_or(-1i64) == target then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn action_sort_less(a: ActionSortItem, b: ActionSortItem) -> Bool
+    if a.phase_rank != b.phase_rank then
+        return a.phase_rank < b.phase_rank
+    end
+    if !a.action_id.eq(b.action_id) then
+        return str_lt(a.action_id, b.action_id)
+    end
+    a.orig_idx < b.orig_idx
+end
+
+export pure fn sort_action_indices(items: Seq<ActionSortItem, 0, 64>) -> Seq<Int64, 0, 64>
+    let n: Int64 = items.len() as Int64
+    repeat max_iters 66 with step: Int64 = 0i64, out: Seq<Int64, 0, 64> = []
+        let cs: Int64 = step
+        let cout: Seq<Int64, 0, 64> = out
+        if cs >= n then
+            break cout
+        end
+        let best_pos: Int64 = repeat max_iters 66 with i: Int64 = 0i64, best: Int64 = -1i64
+            let ci: Int64 = i
+            let cb: Int64 = best
+            if ci >= n then
+                break cb
+            end
+            if seq_contains_i64(cout, ci) then
+                continue(ci + 1i64, cb)
+            end
+            if cb < 0i64 then
+                continue(ci + 1i64, ci)
+            end
+            let cur_it: ActionSortItem = items.get(ci as UInt64).unwrap_or(ActionSortItem { orig_idx: ci, phase_rank: 0i64, action_id: "" })
+            let best_it: ActionSortItem = items.get(cb as UInt64).unwrap_or(ActionSortItem { orig_idx: cb, phase_rank: 0i64, action_id: "" })
+            let nb: Int64 = if action_sort_less(cur_it, best_it) then ci else cb end
+            continue(ci + 1i64, nb)
+        end
+        if best_pos < 0i64 then
+            break cout
+        end
+        let app_r: Result<Seq<Int64, 0, 64>, Unit> = cout.append(best_pos)
+        let next_out: Seq<Int64, 0, 64> = match app_r Ok(s) -> s Err(_) -> cout end
+        continue(cs + 1i64, next_out)
+    end
+end
+
+export pure fn validate_decision_batch_safety(
+    has_unknown: Bool,
+    fallback: Bool,
+    actions: Seq<BatchActionSafetyIn, 0, 128>,
+) -> ErrRes
+    if !has_unknown && !fallback then
+        return ok_res()
+    end
+    let n: Int64 = actions.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break ok_res()
+        end
+        let a: BatchActionSafetyIn = actions.get(ci as UInt64).unwrap_or(BatchActionSafetyIn { has_speculation: false, kind: "" })
+        let forbidden_kind: Bool = a.kind.eq("split_task") || a.kind.eq("merge_tasks") || a.kind.eq("propose_settlement")
+        if a.has_speculation || forbidden_kind then
+            break err_res("invalid_decision", "forbidden_action", ci, -1i64)
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn validate_decision_card_header(
+    has_decision_id: Bool,
+    phase_valid: Bool,
+    has_policy_version: Bool,
+) -> ErrRes
+    if !has_decision_id || !phase_valid || !has_policy_version then
+        return err_res("invalid_decision", "incomplete decision card metadata", -1i64, -1i64)
+    end
+    ok_res()
+end
+
+export pure fn validate_blocker_counts(counts: Seq<BlockerCountIn, 0, 128>) -> ErrRes
+    let n: Int64 = counts.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break ok_res()
+        end
+        let b: BlockerCountIn = counts.get(ci as UInt64).unwrap_or(BlockerCountIn { reason_valid: false, count: -1i64 })
+        if !b.reason_valid || b.count < 0i64 then
+            break err_res("invalid_decision", "invalid_blocker_count", ci, -1i64)
+        end
+        continue(ci + 1i64)
+    end
+end
+
+# ---------------------------------------------------------------------------
+# Deliberation & coverage helpers
+# ---------------------------------------------------------------------------
+
+export pure fn validate_pair_rejection(has_task_name: Bool, reason_valid: Bool) -> ErrRes
+    if !has_task_name then
+        return err_res("invalid_decision", "pair_rejection requires task_name", -1i64, -1i64)
+    end
+    if !reason_valid then
+        return err_res("invalid_decision", "invalid_reason", -1i64, -1i64)
+    end
+    ok_res()
+end
+
+export pure fn validate_candidate_eligibility(
+    has_task_name: Bool,
+    race_won_elsewhere: Bool,
+    workers_nonblank: Seq<Bool, 0, 128>,
+) -> ErrRes
+    if !has_task_name then
+        return err_res("invalid_decision", "candidate_eligibility requires task_name", -1i64, -1i64)
+    end
+    let n: Int64 = workers_nonblank.len() as Int64
+    if race_won_elsewhere && n > 0i64 then
+        return err_res("invalid_decision", "race_and_workers", -1i64, -1i64)
+    end
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break ok_res()
+        end
+        if !workers_nonblank.get(ci as UInt64).unwrap_or(false) then
+            break err_res("invalid_decision", "empty_worker", ci, -1i64)
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn candidate_has_eligible_worker(race_won_elsewhere: Bool, eligible_count: Int64) -> Bool
+    !race_won_elsewhere && eligible_count > 0i64
+end
+
+export pure fn validate_delib_pass_trace(
+    pass_index: Int64,
+    has_question_kind: Bool,
+    latency_ns: Int64,
+) -> ErrRes
+    if pass_index < 1i64 then
+        return err_res("invalid_decision", "bad_pass_index", -1i64, -1i64)
+    end
+    if !has_question_kind then
+        return err_res("invalid_decision", "missing_question_kind", -1i64, -1i64)
+    end
+    if latency_ns < 0i64 then
+        return err_res("invalid_decision", "negative_latency", -1i64, -1i64)
+    end
+    ok_res()
+end
+
+export pure fn validate_delib_summary_header(
+    depth: Int64,
+    pass_count: Int64,
+    challenge_changed: Bool,
+) -> ErrRes
+    if depth < 0i64 then
+        return err_res("invalid_decision", "neg_depth", -1i64, -1i64)
+    end
+    if pass_count > 0i64 && depth < pass_count then
+        return err_res("invalid_decision", "depth_lt_passes", -1i64, -1i64)
+    end
+    if challenge_changed && depth < 2i64 then
+        return err_res("invalid_decision", "challenge_lt_2", -1i64, -1i64)
+    end
+    ok_res()
+end
+
+export pure fn validate_delib_pass_step(pass_index: Int64, prev_pass: Int64, depth: Int64) -> ErrRes
+    if pass_index <= prev_pass then
+        return err_res("invalid_decision", "non_increasing_pass", -1i64, -1i64)
+    end
+    if pass_index > depth then
+        return err_res("invalid_decision", "pass_gt_depth", -1i64, -1i64)
+    end
+    ok_res()
+end
+
+export pure fn validate_blocker_overlay_core(blocker: Utf8<0, 64>, blocker_valid: Bool, reason_valid: Bool) -> ErrRes
+    if !blocker_valid || blocker.eq("none") then
+        return err_res("invalid_decision", "invalid_blocker", -1i64, -1i64)
+    end
+    if !reason_valid then
+        return err_res("invalid_decision", "invalid_reason", -1i64, -1i64)
+    end
+    ok_res()
+end
+
+export pure fn is_zero_claim_no_op(has_claimed: Bool, actual_claimed: Int64, zero_claim_no_op: Bool) -> Bool
+    zero_claim_no_op || (has_claimed && actual_claimed == 0i64)
+end
+
+export pure fn delib_trigger_should_challenge(action: Utf8<0, 64>) -> Bool
+    let c0: Bool = action.eq("challenge_prior_zero_claim")
+    let c1: Bool = action.eq("challenge_eligibility")
+    let c2: Bool = action.eq("challenge_blocker")
+    let c3: Bool = action.eq("challenge_alternatives")
+    c0 || c1 || c2 || c3
+end
+
+export pure fn delib_stop_should_stop(action: Utf8<0, 64>) -> Bool
+    !action.eq("continue")
+end
+
+export pure fn scoped_progress_disposition_status(outcome: Utf8<0, 64>) -> Utf8<0, 16>
+    if outcome.eq("keep") then
+        return "keep"
+    end
+    if outcome.eq("blocked") then
+        return "blocked"
+    end
+    "unknown"
+end
+
+export pure fn scoped_progress_preserve_overlay(outcome: Utf8<0, 64>) -> Bool
+    outcome.eq("unknown_with_blocker")
+end
+
+pure fn driver_supports_phase(dc: DriverCoverageIn, phase: Utf8<0, 32>) -> Bool
+    if phase.eq("pre_turn") then
+        return dc.supports_pre_turn
+    end
+    if phase.eq("post_turn") || phase.eq("checkpoint") then
+        return dc.supports_post_turn
+    end
+    if phase.eq("failed") || phase.eq("interrupted") then
+        return dc.supports_failure
+    end
+    if phase.eq("cancellation") then
+        return dc.supports_cancel
+    end
+    true
+end
+
+record GlobalGapScan
+    global_gap: Bool
+    global_reason: Utf8<0, 64>
+end
+
+pure fn scan_global_coverage(coverage: Seq<DriverCoverageIn, 0, 128>) -> GlobalGapScan
+    let n: Int64 = coverage.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64, ggap: Bool = false, greas: Utf8<0, 64> = ""
+        let ci: Int64 = i
+        let cg: Bool = ggap
+        let cr: Utf8<0, 64> = greas
+        if ci >= n then
+            break GlobalGapScan { global_gap: cg, global_reason: cr }
+        end
+        let dc: DriverCoverageIn = coverage.get(ci as UInt64).unwrap_or(DriverCoverageIn {
+            runtime: "", member_role: "", supports_pre_turn: false, supports_post_turn: false,
+            supports_failure: false, supports_cancel: false, coverage_gap: false, gap_reason: "", gap_reason_valid: false,
+        })
+        if dc.coverage_gap then
+            let nr: Utf8<0, 64> = if cr.eq("") && dc.gap_reason_valid then dc.gap_reason else cr end
+            continue(ci + 1i64, true, nr)
+        end
+        continue(ci + 1i64, cg, cr)
+    end
+end
+
+pure fn find_matching_driver(coverage: Seq<DriverCoverageIn, 0, 128>, rt: Utf8<0, 32>, role: Utf8<0, 32>) -> Int64
+    let n: Int64 = coverage.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64, fallback_idx: Int64 = -1i64
+        let ci: Int64 = i
+        let cf: Int64 = fallback_idx
+        if ci >= n then
+            break cf
+        end
+        let dc: DriverCoverageIn = coverage.get(ci as UInt64).unwrap_or(DriverCoverageIn {
+            runtime: "", member_role: "", supports_pre_turn: false, supports_post_turn: false,
+            supports_failure: false, supports_cancel: false, coverage_gap: false, gap_reason: "", gap_reason_valid: false,
+        })
+        if !dc.runtime.eq(rt) then
+            continue(ci + 1i64, cf)
+        end
+        if dc.member_role.eq(role) then
+            break ci
+        end
+        let nf: Int64 = if dc.member_role.eq("") && cf < 0i64 then ci else cf end
+        continue(ci + 1i64, nf)
+    end
+end
+
+export pure fn assess_scoped_coverage(in: ScopedCoverageIn) -> ScopedCoverageOut
+    let is_non_turn: Bool = in.phase_is_non_turn || (in.has_ev && in.ev_phase_is_non_turn)
+    let gscan: GlobalGapScan = scan_global_coverage(in.coverage)
+    let scoped0: Bool = in.has_ev && in.ev_missing_hook
+    let reason0: Utf8<0, 64> = if scoped0 then
+        if in.ev_gap_reason_valid then in.ev_gap_reason else "coverage_gap" end
+    else
+        ""
+    end
+    let m_idx: Int64 = if !is_non_turn && in.has_ev then
+        find_matching_driver(in.coverage, in.ev_runtime, in.ev_member_role)
+    else
+        -1i64
+    end
+    let ev_known: Bool = m_idx >= 0i64
+    let eff_phase: Utf8<0, 32> = if in.has_ev && in.ev_phase_valid then in.ev_phase else in.phase end
+    let empty_dc: DriverCoverageIn = DriverCoverageIn {
+        runtime: "", member_role: "", supports_pre_turn: true, supports_post_turn: true,
+        supports_failure: true, supports_cancel: true, coverage_gap: false, gap_reason: "", gap_reason_valid: false,
+    }
+    let matched: DriverCoverageIn = if ev_known then in.coverage.get(m_idx as UInt64).unwrap_or(empty_dc) else empty_dc end
+    let phase_gap: Bool = ev_known && !driver_supports_phase(matched, eff_phase)
+    let driver_gap: Bool = ev_known && (matched.coverage_gap || phase_gap)
+    let scoped1: Bool = scoped0 || driver_gap
+    let reason1: Utf8<0, 64> = if driver_gap && reason0.eq("") then
+        if matched.gap_reason_valid then matched.gap_reason else "coverage_gap" end
+    else
+        reason0
+    end
+    let needs_fallback: Bool = reason1.eq("") && (scoped1 || (!is_non_turn && !ev_known && gscan.global_gap))
+    let reason_final: Utf8<0, 64> = if needs_fallback then
+        if !gscan.global_reason.eq("") then gscan.global_reason else "missing_evidence" end
+    else
+        reason1
+    end
+    ScopedCoverageOut {
+        is_non_turn_trigger: is_non_turn,
+        event_coverage_known: ev_known,
+        scoped_coverage_gap: scoped1,
+        global_coverage_gap: gscan.global_gap,
+        gap_reason: reason_final,
+    }
+end
+
+# ---------------------------------------------------------------------------
+# Snapshot & Events helpers
+# ---------------------------------------------------------------------------
+
+export pure fn validate_task_generations(entries: Seq<TaskGenEntryIn, 0, 256>) -> ErrRes
+    let n: Int64 = entries.len() as Int64
+    repeat max_iters 258 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break ok_res()
+        end
+        let e: TaskGenEntryIn = entries.get(ci as UInt64).unwrap_or(TaskGenEntryIn { non_blank: false, gen: 0u64 })
+        if !e.non_blank || e.gen == 0u64 then
+            break err_res("invalid_snapshot", "invalid_task_gen", ci, -1i64)
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn validate_blocked_tasks(entries: Seq<BlockedTaskEntryIn, 0, 256>) -> ErrRes
+    let n: Int64 = entries.len() as Int64
+    repeat max_iters 258 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break ok_res()
+        end
+        let e: BlockedTaskEntryIn = entries.get(ci as UInt64).unwrap_or(BlockedTaskEntryIn { blocker_valid: false, reason_valid: false })
+        if !e.blocker_valid || !e.reason_valid then
+            break err_res("invalid_snapshot", "invalid_blocked_task", ci, -1i64)
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn validate_cogito_header(
+    blocker_valid: Bool,
+    reason_empty: Bool,
+    reason_valid: Bool,
+    smaller_profile_feasible: Bool,
+    has_suggested_profile_id: Bool,
+) -> ErrRes
+    if !blocker_valid then
+        return err_res("invalid_event", "bad_blocker", -1i64, -1i64)
+    end
+    if !reason_empty && !reason_valid then
+        return err_res("invalid_event", "bad_blocker_reason", -1i64, -1i64)
+    end
+    if smaller_profile_feasible && !has_suggested_profile_id then
+        return err_res("invalid_event", "smaller_profile_feasible requires suggested_profile_id", -1i64, -1i64)
+    end
+    ok_res()
+end
+
+export pure fn cogito_has_blocker(blocker: Utf8<0, 64>) -> Bool
+    !blocker.eq("") && !blocker.eq("none")
+end
+
+export pure fn observe_turn_sequence(
+    is_dup: Bool,
+    last_seq: UInt64,
+    observed_seq: UInt64,
+    cur_missing_gaps: UInt64,
+) -> SeqObserveOut
+    let max_u64: UInt64 = 18446744073709551615u64
+    if last_seq == max_u64 then
+        return SeqObserveOut {
+            overflow: true, duplicate: is_dup, out_of_order: false, gap_detected: false,
+            expected_seq: 0u64, observed_seq: observed_seq, missing_count: 0u64,
+            record_seq: false, next_last_seq: last_seq, next_missing_gaps: cur_missing_gaps,
+        }
+    end
+    let expected: UInt64 = last_seq + 1u64
+    if is_dup then
+        return SeqObserveOut {
+            overflow: false, duplicate: true, out_of_order: false, gap_detected: false,
+            expected_seq: expected, observed_seq: observed_seq, missing_count: 0u64,
+            record_seq: false, next_last_seq: last_seq, next_missing_gaps: cur_missing_gaps,
+        }
+    end
+    if observed_seq < expected then
+        return SeqObserveOut {
+            overflow: false, duplicate: false, out_of_order: true, gap_detected: false,
+            expected_seq: expected, observed_seq: observed_seq, missing_count: 0u64,
+            record_seq: false, next_last_seq: last_seq, next_missing_gaps: cur_missing_gaps,
+        }
+    end
+    if observed_seq > expected then
+        let missing: UInt64 = observed_seq - expected
+        if missing > max_u64 - cur_missing_gaps then
+            return SeqObserveOut {
+                overflow: true, duplicate: false, out_of_order: false, gap_detected: true,
+                expected_seq: expected, observed_seq: observed_seq, missing_count: missing,
+                record_seq: false, next_last_seq: last_seq, next_missing_gaps: cur_missing_gaps,
+            }
+        end
+        return SeqObserveOut {
+            overflow: false, duplicate: false, out_of_order: false, gap_detected: true,
+            expected_seq: expected, observed_seq: observed_seq, missing_count: missing,
+            record_seq: true, next_last_seq: observed_seq, next_missing_gaps: cur_missing_gaps + missing,
+        }
+    end
+    SeqObserveOut {
+        overflow: false, duplicate: false, out_of_order: false, gap_detected: false,
+        expected_seq: expected, observed_seq: observed_seq, missing_count: 0u64,
+        record_seq: true, next_last_seq: observed_seq, next_missing_gaps: cur_missing_gaps,
+    }
+end
+
+export pure fn spec_decw5_smoke(seed: Int64) -> Bool
+    let d1: Bool = dispositions_has_unknown(["keep", "unknown", "act"])
+    let d2: Bool = !dispositions_has_unknown(["keep", "act"])
+    let ov: Bool = paths_overlap("a/b", "a/b/c") && !paths_overlap("a/b", "a/bc")
+    let seq1: SeqObserveOut = observe_turn_sequence(false, 0u64, 3u64, 0u64)
+    let st: Utf8<0, 16> = scoped_progress_disposition_status("keep")
+    let ch: Bool = delib_trigger_should_challenge("challenge_eligibility")
+    let po: Bool = scoped_progress_preserve_overlay("unknown_with_blocker")
+    d1 && d2 && ov && seq1.gap_detected && seq1.missing_count == 2u64 && st.eq("keep") && ch && po && seed >= 0i64
+end
+
+export pure fn prop_decw5_seq_no_overflow(obs: Int64) -> Bool
+    let s: SeqObserveOut = observe_turn_sequence(false, 0u64, obs as UInt64, 0u64)
+    !s.overflow
+end

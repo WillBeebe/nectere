@@ -1,0 +1,947 @@
+fari 5
+
+export application placew5
+
+profile
+    name "placew5_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 8388608
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record W5WindowGuardIn
+    candidate_present: Bool
+    same_model: Bool
+    quality_eligible: Bool
+    same_window: Bool
+    hard_pinned: Bool
+    strict_family_blocked: Bool
+    rank_floor_blocked: Bool
+    rework_blocked: Bool
+    bucket_present: Bool
+    fresh: Bool
+    known_deadline: Bool
+    deadline_expired: Bool
+    frozen: Bool
+    degraded: Bool
+    has_forecast: Bool
+    bucket_unit_low: Utf8<0, 32>
+    forecast_unit_low: Utf8<0, 32>
+    spendable_milli: UInt64
+    forecast_high_milli: UInt64
+    stranded_milli: UInt64
+end
+
+export record W5WindowGuardOut
+    ruling: Utf8<0, 16>
+    value: Bool
+    reason: Utf8<0, 64>
+end
+
+export record W5ModelCand
+    index: Int64
+    enum_str: Utf8<0, 128>
+    rank: Int64
+    healthy_strict: Bool
+    healthy_degraded: Bool
+    quota_effective: Float64
+    affinity: Int64
+    avoid: Bool
+    excluded: Bool
+end
+
+export record W5SelectRankOut
+    index: Int64
+    selected_rank: Int64
+    degraded_fallback: Bool
+    ok: Bool
+end
+
+export record W5LiteCand
+    index: Int64
+    disabled: Bool
+    is_lite: Bool
+    is_next_gen: Bool
+    family_gen: Int64
+    thinking_score: Int64
+    quota_known: Bool
+    quota_pct: Float64
+end
+
+export record W5FairCand
+    index: Int64
+    swarm_id: Utf8<0, 128>
+    root_id: Utf8<0, 128>
+    depth: Int64
+end
+
+export record W5CascadeScoreIn
+    has_bucket: Bool
+    quota_known: Bool
+    quota_pct: Float64
+    lead_margin_pct: Float64
+    cand_is_secondary: Bool
+    has_reset: Bool
+    rem_hours: Float64
+    protect_near_reset: Bool
+    hard_floor_set: Bool
+    hard_floor_pct: Float64
+    congestion_penalty: Float64
+    rung_idx: Int64
+    is_wtu: Bool
+    worker_width: Int64
+    est_ctx_tokens: Int64
+    prim_quota_pct: Float64
+    prim_calls_rem: Float64
+    cand_calls_rem: Float64
+    prim_is_next: Bool
+    cand_is_next: Bool
+    prim_is_pro_next: Bool
+    prim_is_flash_next: Bool
+    cand_is_pro_next: Bool
+    cand_is_flash_next: Bool
+    call_balance_enabled: Bool
+end
+
+export record W5ScoreOut
+    score: Float64
+    ok: Bool
+end
+
+export record W5MarkersOut
+    effort_score: Int64
+    lite_thinking_score: Int64
+    has_xai: Bool
+    ok: Bool
+end
+
+export record W5TokensOut
+    tokens: Seq<Utf8<0, 64>, 0, 64>
+    ok: Bool
+end
+
+export record W5PostOut
+    ok: Bool
+    reason: Utf8<0, 128>
+end
+
+pure fn min_f64_raw(a: Float64, b: Float64) -> Float64
+    if is_nan(a) || is_nan(b) then a + b else if a < b then a else b end end
+end
+
+pure fn max_f64_raw(a: Float64, b: Float64) -> Float64
+    if is_nan(a) || is_nan(b) then a + b else if a > b then a else b end end
+end
+
+pure fn clamp_pct(v: Float64) -> Float64
+    if is_nan(v) || is_inf(v) || v <= 0.0 then 0.0 else if v >= 100.0 then 100.0 else v end end
+end
+
+pure fn str_lt(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Bool
+    let na: UInt64 = a.byte_len()
+    let nb: UInt64 = b.byte_len()
+    let lim: UInt64 = if na <= nb then na else nb end
+    repeat max_iters 129 with idx: UInt64 = 0u64
+        if idx >= lim then
+            break na < nb
+        end
+        let ba: UInt8 = a.byte_at(idx).unwrap_or(0u8)
+        let bb: UInt8 = b.byte_at(idx).unwrap_or(0u8)
+        if ba != bb then
+            break ba < bb
+        end
+        continue(idx + 1u64)
+    end
+end
+
+pure fn ln_f64(x: Float64) -> Float64
+    if is_nan(x) || is_inf(x) then
+        return x
+    end
+    if x <= 0.0 then
+        return 0.0
+    end
+    let red: (Float64, Int64) = repeat max_iters 2400 with m: Float64 = x, ki: Int64 = 0i64
+        if !is_nan(m) && m >= 1.0 then
+            continue(m * 0.5, ki + 1i64)
+        end
+        if !is_nan(m) && m < 0.5 then
+            continue(m * 2.0, ki - 1i64)
+        end
+        break (m, ki)
+    end
+    let half_sqrt2: Float64 = 0.7071067811865475244008443621048490392848359376887
+    let f1: Float64 = if red.0 < half_sqrt2 then red.0 * 2.0 else red.0 end
+    let ki: Int64 = if red.0 < half_sqrt2 then red.1 - 1i64 else red.1 end
+    let f: Float64 = f1 - 1.0
+    let k: Float64 = ki as Float64
+    let s: Float64 = f / (2.0 + f)
+    let s2: Float64 = s * s
+    let s4: Float64 = s2 * s2
+    let t1: Float64 = s2 * (6.666666666666735130e-01 + s4 * (2.857142874366239149e-01 + s4 * (1.818357216161805012e-01 + s4 * 1.479819860511658591e-01)))
+    let t2: Float64 = s4 * (3.999999999940941908e-01 + s4 * (2.222219843214978396e-01 + s4 * 1.531383769920937332e-01))
+    let hfsq: Float64 = 0.5 * f * f
+    k * 6.93147180369123816490e-01 - ((hfsq - (s * (hfsq + (t1 + t2)) + k * 1.90821492927058770002e-10)) - f)
+end
+
+pure fn log1p_f64(x: Float64) -> Float64
+    if is_nan(x) || is_inf(x) || x == 0.0 then
+        return x
+    end
+    if x >= -1.0e-4 && x <= 1.0e-4 then
+        let x2: Float64 = x * x
+        return x - x2 * (0.5 - x * (1.0 / 3.0 - x * (0.25 - x * (0.2 - x / 6.0))))
+    end
+    ln_f64(1.0 + x)
+end
+
+# Window guard and shadow identity helpers (window_policy.go)
+
+pure fn guard_out(r: Utf8<0, 16>, v: Bool, rsn: Utf8<0, 64>) -> W5WindowGuardOut
+    W5WindowGuardOut { ruling: r, value: v, reason: rsn }
+end
+
+export pure fn w5_eval_window_guard(in: W5WindowGuardIn) -> W5WindowGuardOut
+    if !in.candidate_present then
+        return guard_out("deny", false, "no_candidate")
+    end
+    if in.same_model then
+        return guard_out("deny", false, "already_baseline")
+    end
+    if in.hard_pinned then
+        return guard_out("deny", false, "hard_pinned")
+    end
+    if in.strict_family_blocked then
+        return guard_out("deny", false, "strict_family_blocked")
+    end
+    if in.rank_floor_blocked then
+        return guard_out("deny", false, "rank_floor_blocked")
+    end
+    if in.rework_blocked then
+        return guard_out("deny", false, "rework_blocked")
+    end
+    if !in.quality_eligible then
+        return guard_out("deny", false, "no_eligible_work")
+    end
+    if !in.bucket_present then
+        return guard_out("defer", false, "missing_bucket_state")
+    end
+    if in.frozen then
+        return guard_out("deny", false, "bucket_frozen")
+    end
+    if in.degraded then
+        return guard_out("deny", false, "bucket_degraded")
+    end
+    if !in.fresh then
+        return guard_out("defer", false, "stale_bucket_telemetry")
+    end
+    if !in.known_deadline then
+        return guard_out("defer", false, "unknown_window_deadline")
+    end
+    if in.deadline_expired then
+        return guard_out("deny", false, "window_deadline_expired")
+    end
+    if !in.has_forecast then
+        return guard_out("defer", false, "missing_demand_forecast")
+    end
+    if in.bucket_unit_low == "" || in.forecast_unit_low == "" then
+        return guard_out("deny", false, "missing_unit")
+    end
+    if in.bucket_unit_low != "calls" || in.bucket_unit_low != in.forecast_unit_low then
+        return guard_out("deny", false, "native_unit_mismatch")
+    end
+    if in.stranded_milli == 0u64 || in.spendable_milli <= in.forecast_high_milli then
+        return guard_out("defer", false, "no_stranded_units_above_forecast_high")
+    end
+    if in.same_window then guard_out("grant", true, "stranded_same_window_surplus") else guard_out("grant", true, "stranded_window_surplus") end
+end
+
+export pure fn w5_shadow_cand_id(m_enum: Utf8<0, 256>, m_label: Utf8<0, 256>, alias: Utf8<0, 256>) -> Utf8<0, 256>
+    if m_enum != "" then m_enum else if m_label != "" then m_label else alias end end
+end
+
+# Tier, family, placement policy, and pressure classification (policy.go & cascade_score.go)
+
+pure fn cost_tier_cat(tier_low: Utf8<0, 128>) -> Int64
+    if tier_low == "trivial" || tier_low == "cheap" || tier_low == "low" || tier_low == "lite" || tier_low == "mechanical" || tier_low == "t0" || tier_low == "tier1" || tier_low == "explore" || tier_low == "exploratory" || tier_low == "scout" || tier_low == "summary" || tier_low == "summarize" || tier_low == "extract" || tier_low == "triage" || tier_low == "fast" || tier_low == "simple" || tier_low == "boilerplate" || tier_low == "lint" then
+        return 1i64
+    end
+    if tier_low == "standard" || tier_low == "medium" || tier_low == "normal" || tier_low == "med" || tier_low == "t1" || tier_low == "tier2" then
+        return 2i64
+    end
+    if tier_low == "complex" || tier_low == "high" || tier_low == "hard" || tier_low == "t2" || tier_low == "tier3" then
+        return 3i64
+    end
+    if tier_low == "critical" || tier_low == "big" || tier_low == "pro" || tier_low == "max" || tier_low == "top" || tier_low == "frontier" || tier_low == "t3" || tier_low == "tier4" then
+        return 4i64
+    end
+    0i64
+end
+
+export pure fn w5_cost_tier_rank(tier_low: Utf8<0, 128>) -> Int64
+    cost_tier_cat(tier_low)
+end
+
+export pure fn w5_cost_tier_weight(tier_low: Utf8<0, 128>) -> UInt64
+    let r: Int64 = cost_tier_cat(tier_low)
+    if r == 2i64 then 2u64 else if r == 3i64 then 4u64 else if r == 4i64 then 8u64 else 1u64 end end end
+end
+
+export pure fn w5_clamp_cost_tier_rank(rank: Int64) -> Int64
+    if rank <= 1i64 then 1i64 else if rank >= 4i64 then 4i64 else rank end end
+end
+
+export pure fn w5_cost_tier_from_rank(rank: Int64) -> Utf8<0, 16>
+    let r: Int64 = w5_clamp_cost_tier_rank(rank)
+    if r == 1i64 then "trivial" else if r == 2i64 then "standard" else if r == 3i64 then "complex" else "critical" end end end
+end
+
+export pure fn w5_quota_class_default_tier(qc_low: Utf8<0, 64>) -> Utf8<0, 16>
+    if qc_low == "trivial" || qc_low == "standard" || qc_low == "complex" || qc_low == "critical" then
+        if qc_low == "trivial" then "trivial" else if qc_low == "standard" then "standard" else if qc_low == "complex" then "complex" else "critical" end end end
+    else
+        ""
+    end
+end
+
+export pure fn w5_normalize_annealing_mode(s_low: Utf8<0, 64>) -> Utf8<0, 16>
+    if s_low == "off" || s_low == "disabled" || s_low == "none" || s_low == "false" || s_low == "0" then "off" else if s_low == "balanced" || s_low == "default" || s_low == "normal" || s_low == "standard" then "balanced" else if s_low == "aggressive" || s_low == "fast" then "aggressive" else "" end end end
+end
+
+export pure fn w5_is_lite_cascade_query(q_low: Utf8<0, 64>) -> Bool
+    q_low == "flash-lite" || q_low == "flash-lite-highest" || q_low == "flash-lite-high" || q_low == "lite"
+end
+
+export pure fn w5_should_use_strict_pin(q_low: Utf8<0, 64>, is_auto: Bool, strict_pin: Bool, allow_spillover: Bool) -> Bool
+    !is_auto && (!w5_is_lite_cascade_query(q_low) || strict_pin) && !allow_spillover
+end
+
+export pure fn w5_normalize_cross_family(fam_low: Utf8<0, 64>) -> Utf8<0, 16>
+    if fam_low == "google" || fam_low == "gemini" then "google" else if fam_low == "anthropic" || fam_low == "claude" then "anthropic" else if fam_low == "xai" || fam_low == "grok" then "xai" else if fam_low == "openai" || fam_low == "gpt" || fam_low == "codex" then "openai" else "" end end end end
+end
+
+export pure fn w5_cross_family_opposite(fam_low: Utf8<0, 64>) -> Utf8<0, 16>
+    let norm: Utf8<0, 16> = w5_normalize_cross_family(fam_low)
+    if norm == "google" then "anthropic" else if norm == "anthropic" || norm == "xai" || norm == "openai" then "google" else "" end end
+end
+
+export pure fn w5_is_3p_quota_family(fam_low: Utf8<0, 64>) -> Bool
+    fam_low == "anthropic" || fam_low == "claude" || fam_low == "openai" || fam_low == "gpt" || fam_low == "codex" || fam_low == "astra" || fam_low == "sol"
+end
+
+export pure fn w5_family_quota_pool(fam_low: Utf8<0, 64>) -> Utf8<0, 16>
+    if fam_low == "google" || fam_low == "gemini" then "google" else if w5_is_3p_quota_family(fam_low) then "3p" else if fam_low == "xai" || fam_low == "grok" then "xai" else "" end end end
+end
+
+export pure fn w5_local_under_pressure(
+    local_active: Int64, local_limit: Int64,
+    tree_active: Int64, tree_limit: Int64,
+    fam_frozen: Bool, fam_waiters: Bool,
+    b_fam_exh: Bool, b_fam_frz: Bool,
+    b_frz: Bool, b_deg: Bool, b_wait: Bool
+) -> Bool
+    let la: Int64 = if local_active < 0i64 then 0i64 else local_active end
+    let ll: Int64 = if local_limit < 0i64 then 0i64 else local_limit end
+    let ta: Int64 = if tree_active < 0i64 then 0i64 else tree_active end
+    let tl: Int64 = if tree_limit < 0i64 then 0i64 else tree_limit end
+    (ll > 0i64 && la >= ll) || (tl > 0i64 && ta >= tl) || fam_frozen || fam_waiters || b_fam_exh || b_fam_frz || b_frz || b_deg || b_wait
+end
+
+export pure fn w5_normalize_placement_policy(req_low: Utf8<0, 64>) -> Utf8<0, 16>
+    if req_low == "local" || req_low == "local_only" then "local_only" else if req_low == "prefer_mesh" then "prefer_mesh" else if req_low == "mesh" || req_low == "mesh_only" then "mesh_only" else "auto_resource" end end end
+end
+
+export pure fn w5_resolve_placement_policy(req_low: Utf8<0, 64>, sw_low: Utf8<0, 64>, fb_low: Utf8<0, 64>) -> Utf8<0, 16>
+    if req_low != "" then w5_normalize_placement_policy(req_low) else if sw_low != "" then w5_normalize_placement_policy(sw_low) else if fb_low != "" then w5_normalize_placement_policy(fb_low) else "auto_resource" end end end
+end
+
+export pure fn w5_tier_rank_order(norm_tier: Utf8<0, 32>) -> Seq<Int64, 0, 4>
+    if norm_tier == "trivial" then [1i64, 2i64, 3i64, 4i64] else if norm_tier == "complex" then [3i64, 4i64, 2i64, 1i64] else if norm_tier == "critical" then [4i64, 3i64, 2i64, 1i64] else [2i64, 3i64, 1i64, 4i64] end end end
+end
+
+# Scalar-based tokenization & marker scoring (policy.go)
+
+pure fn is_ascii_alnum_scalar(c: UInt32) -> Bool
+    (c >= 97u32 && c <= 122u32) || (c >= 65u32 && c <= 90u32) || (c >= 48u32 && c <= 57u32)
+end
+
+pure fn push_u64_64(xs: Seq<Utf8<0, 64>, 0, 64>, v: Utf8<0, 64>) -> Seq<Utf8<0, 64>, 0, 64>
+    let res: Result<Seq<Utf8<0, 64>, 0, 64>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn slice_tok64(s: Utf8<0, 512>, lo: Int64, hi: Int64) -> (Bool, Utf8<0, 64>)
+    if hi - lo > 64i64 then
+        return (false, "")
+    end
+    let r: Result<Utf8<0, 64>, Unit> = s.byte_slice(lo as UInt64, hi as UInt64)
+    match r
+        Ok(v) -> (true, v)
+        Err(_) -> (false, "")
+    end
+end
+
+export pure fn w5_tokenize_model_tokens(s: Utf8<0, 512>) -> W5TokensOut
+    let n: Int64 = s.scalar_len() as Int64
+    let empty: Seq<Utf8<0, 64>, 0, 64> = []
+    let st: (Bool, Int64, Bool, Seq<Utf8<0, 64>, 0, 64>) = repeat max_iters 513 with i: Int64 = 0i64, start: Int64 = -1i64, prev_x: Bool = false, out: Seq<Utf8<0, 64>, 0, 64> = empty
+        if i >= n then
+            break (true, start, prev_x, out)
+        end
+        let ch: UInt32 = s.scalar_at(i as UInt64).unwrap_or(0u32)
+        if ch >= 128u32 then
+            break (false, start, prev_x, out)
+        end
+        let is_an: Bool = is_ascii_alnum_scalar(ch)
+        if is_an then
+            let ns: Int64 = if start < 0i64 then i else start end
+            continue(i + 1i64, ns, prev_x, out)
+        end
+        if start >= 0i64 then
+            let sl: (Bool, Utf8<0, 64>) = slice_tok64(s, start, i)
+            if !sl.0 || (out.len() as Int64) >= 64i64 then
+                break (false, start, prev_x, out)
+            end
+            let tok: Utf8<0, 64> = sl.1
+            let out1: Seq<Utf8<0, 64>, 0, 64> = push_u64_64(out, tok)
+            let is_high: Bool = tok == "high"
+            if prev_x && is_high then
+                if (out1.len() as Int64) >= 64i64 then
+                    break (false, start, prev_x, out1)
+                end
+                continue(i + 1i64, -1i64, tok == "x", push_u64_64(out1, "xhigh"))
+            else
+                continue(i + 1i64, -1i64, tok == "x", out1)
+            end
+        end
+        continue(i + 1i64, -1i64, prev_x, out)
+    end
+    if !st.0 then
+        return W5TokensOut { tokens: empty, ok: false }
+    end
+    let mut final_out: Seq<Utf8<0, 64>, 0, 64> = st.3
+    if st.1 >= 0i64 then
+        let sl2: (Bool, Utf8<0, 64>) = slice_tok64(s, st.1, n)
+        if !sl2.0 || (final_out.len() as Int64) >= 64i64 then
+            return W5TokensOut { tokens: empty, ok: false }
+        end
+        let last_tok: Utf8<0, 64> = sl2.1
+        final_out = push_u64_64(final_out, last_tok)
+        if st.2 && last_tok == "high" then
+            if (final_out.len() as Int64) >= 64i64 then
+                return W5TokensOut { tokens: empty, ok: false }
+            end
+            final_out = push_u64_64(final_out, "xhigh")
+        end
+    end
+    W5TokensOut { tokens: final_out, ok: true }
+end
+
+export pure fn w5_tokenize_model_flags(s: Utf8<0, 512>) -> W5MarkersOut
+    let tok_res: W5TokensOut = w5_tokenize_model_tokens(s)
+    if !tok_res.ok then
+        return W5MarkersOut { effort_score: 0i64, lite_thinking_score: 2i64, has_xai: false, ok: false }
+    end
+    let n: Int64 = tok_res.tokens.len() as Int64
+    let fl: (Bool, Bool, Bool, Bool, Bool, Bool, Bool) = repeat max_iters 65 with i: Int64 = 0i64, f_hi: Bool = false, f_max: Bool = false, f_xh: Bool = false, f_h: Bool = false, f_m: Bool = false, f_l: Bool = false, f_xai: Bool = false
+        if i >= n then
+            break (f_hi, f_max, f_xh, f_h, f_m, f_l, f_xai)
+        end
+        let t: Utf8<0, 64> = tok_res.tokens.get(i as UInt64).unwrap_or("")
+        continue(
+            i + 1i64,
+            f_hi || t == "highest",
+            f_max || t == "max",
+            f_xh || t == "xhigh",
+            f_h || t == "high",
+            f_m || t == "medium" || t == "med",
+            f_l || t == "low",
+            f_xai || t == "xai"
+        )
+    end
+    let eff: Int64 = if fl.1 then 5i64 else if fl.2 then 4i64 else if fl.3 then 3i64 else if fl.4 then 2i64 else if fl.5 then 1i64 else 0i64 end end end end end
+    let lite: Int64 = if fl.0 then 6i64 else if fl.1 then 5i64 else if fl.2 then 4i64 else if fl.3 then 3i64 else if fl.4 then 1i64 else if fl.5 then 0i64 else 2i64 end end end end end end
+    W5MarkersOut {
+        effort_score: eff,
+        lite_thinking_score: lite,
+        has_xai: fl.6 || s.contains("grok"),
+        ok: true
+    }
+end
+
+# Fair scheduling order (policy.go)
+
+pure fn fair_cand_before(a: W5FairCand, b: W5FairCand, prefer_deep: Bool) -> Bool
+    if a.depth != b.depth then
+        if prefer_deep then a.depth > b.depth else a.depth < b.depth end
+    else
+        str_lt(a.swarm_id, b.swarm_id)
+    end
+end
+
+pure fn fair_root(c: W5FairCand) -> Utf8<0, 128>
+    if c.root_id == "" then c.swarm_id else c.root_id end
+end
+
+pure fn push_i64_64(xs: Seq<Int64, 0, 64>, v: Int64) -> Seq<Int64, 0, 64>
+    let res: Result<Seq<Int64, 0, 64>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn push_str_64(xs: Seq<Utf8<0, 128>, 0, 64>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 64>
+    let res: Result<Seq<Utf8<0, 128>, 0, 64>, Unit> = xs.append(v)
+    match res
+        Ok(next) -> next
+        Err(_) -> xs
+    end
+end
+
+pure fn insert_sorted_root(roots: Seq<Utf8<0, 128>, 0, 64>, rk: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 64>
+    let nr: Int64 = roots.len() as Int64
+    let exists: Bool = repeat max_iters 65 with i: Int64 = 0i64
+        if i >= nr then break false end
+        if roots.get(i as UInt64).unwrap_or("") == rk then break true end
+        continue(i + 1i64)
+    end
+    if exists || nr >= 64i64 then
+        return roots
+    end
+    let pos: Int64 = repeat max_iters 65 with i: Int64 = 0i64
+        if i >= nr then break nr end
+        if str_lt(rk, roots.get(i as UInt64).unwrap_or("")) then break i end
+        continue(i + 1i64)
+    end
+    let empty: Seq<Utf8<0, 128>, 0, 64> = []
+    repeat max_iters 66 with i: Int64 = 0i64, inserted: Bool = false, acc: Seq<Utf8<0, 128>, 0, 64> = empty
+        if i == pos && !inserted then continue(i, true, push_str_64(acc, rk)) end
+        if i >= nr then break acc end
+        continue(i + 1i64, inserted, push_str_64(acc, roots.get(i as UInt64).unwrap_or("")))
+    end
+end
+
+pure fn sorted_for_root(cands: Seq<W5FairCand, 0, 64>, rk: Utf8<0, 128>, prefer_deep: Bool) -> Seq<Int64, 0, 64>
+    let nc: Int64 = cands.len() as Int64
+    let def_cand: W5FairCand = W5FairCand { index: -1i64, swarm_id: "", root_id: "", depth: 0i64 }
+    let empty: Seq<Int64, 0, 64> = []
+    repeat max_iters 65 with idx: Int64 = 0i64, g: Seq<Int64, 0, 64> = empty
+        if idx >= nc then break g end
+        let c: W5FairCand = cands.get(idx as UInt64).unwrap_or(def_cand)
+        if fair_root(c) != rk then continue(idx + 1i64, g) end
+        let ng: Int64 = g.len() as Int64
+        let ins: Int64 = repeat max_iters 65 with j: Int64 = 0i64
+            if j >= ng then break ng end
+            let gj: W5FairCand = cands.get(g.get(j as UInt64).unwrap_or(-1i64) as UInt64).unwrap_or(def_cand)
+            if fair_cand_before(c, gj, prefer_deep) then break j end
+            continue(j + 1i64)
+        end
+        let next_g: Seq<Int64, 0, 64> = repeat max_iters 66 with j: Int64 = 0i64, did: Bool = false, acc: Seq<Int64, 0, 64> = empty
+            if j == ins && !did then continue(j, true, push_i64_64(acc, idx)) end
+            if j >= ng then break acc end
+            continue(j + 1i64, did, push_i64_64(acc, g.get(j as UInt64).unwrap_or(-1i64)))
+        end
+        continue(idx + 1i64, next_g)
+    end
+end
+
+pure fn insert_sorted_i64(xs: Seq<Int64, 0, 64>, v: Int64) -> Seq<Int64, 0, 64>
+    let n: Int64 = xs.len() as Int64
+    if n >= 64i64 then
+        return xs
+    end
+    let pos: Int64 = repeat max_iters 65 with i: Int64 = 0i64
+        if i >= n then break n end
+        if v < xs.get(i as UInt64).unwrap_or(0i64) then break i end
+        continue(i + 1i64)
+    end
+    let empty: Seq<Int64, 0, 64> = []
+    repeat max_iters 66 with i: Int64 = 0i64, did: Bool = false, acc: Seq<Int64, 0, 64> = empty
+        if i == pos && !did then continue(i, true, push_i64_64(acc, v)) end
+        if i >= n then break acc end
+        continue(i + 1i64, did, push_i64_64(acc, xs.get(i as UInt64).unwrap_or(0i64)))
+    end
+end
+
+export pure fn w5_fair_order(cands: Seq<W5FairCand, 0, 64>, cursor: UInt64, prefer_deep: Bool) -> Seq<Int64, 0, 64>
+    let nc: Int64 = cands.len() as Int64
+    let empty_i: Seq<Int64, 0, 64> = []
+    if nc == 0i64 then
+        return empty_i
+    end
+    let def_cand: W5FairCand = W5FairCand { index: -1i64, swarm_id: "", root_id: "", depth: 0i64 }
+    let empty_s: Seq<Utf8<0, 128>, 0, 64> = []
+    let roots: Seq<Utf8<0, 128>, 0, 64> = repeat max_iters 65 with i: Int64 = 0i64, acc: Seq<Utf8<0, 128>, 0, 64> = empty_s
+        if i >= nc then break acc end
+        let rk: Utf8<0, 128> = fair_root(cands.get(i as UInt64).unwrap_or(def_cand))
+        continue(i + 1i64, insert_sorted_root(acc, rk))
+    end
+    let nr: Int64 = roots.len() as Int64
+    if nr == 0i64 then
+        return empty_i
+    end
+    let shift: Int64 = (cursor % (nr as UInt64)) as Int64
+    let packed: Seq<Int64, 0, 64> = repeat max_iters 65 with ri: Int64 = 0i64, pk: Seq<Int64, 0, 64> = empty_i
+        if ri >= nr then break pk end
+        let rot: Int64 = (shift + ri) % nr
+        let rk: Utf8<0, 128> = roots.get(rot as UInt64).unwrap_or("")
+        let g: Seq<Int64, 0, 64> = sorted_for_root(cands, rk, prefer_deep)
+        let ng: Int64 = g.len() as Int64
+        let next_pk: Seq<Int64, 0, 64> = repeat max_iters 65 with k: Int64 = 0i64, cur_pk: Seq<Int64, 0, 64> = pk
+            if k >= ng then break cur_pk end
+            let orig_idx: Int64 = g.get(k as UInt64).unwrap_or(0i64)
+            let code: Int64 = (k * nr + ri) * 64i64 + orig_idx
+            continue(k + 1i64, insert_sorted_i64(cur_pk, code))
+        end
+        continue(ri + 1i64, next_pk)
+    end
+    let np: Int64 = packed.len() as Int64
+    repeat max_iters 65 with i: Int64 = 0i64, out: Seq<Int64, 0, 64> = empty_i
+        if i >= np then break out end
+        continue(i + 1i64, push_i64_64(out, packed.get(i as UInt64).unwrap_or(0i64) % 64i64))
+    end
+end
+
+# Candidate selection loops and health checks (select.go)
+
+export pure fn w5_candidate_healthy(disabled: Bool, bucket_frozen: Bool, recent_429s: Int64, degraded: Bool, allow_degraded: Bool) -> Bool
+    let r429: Int64 = if recent_429s < 0i64 then 0i64 else recent_429s end
+    !disabled && !bucket_frozen && r429 < 2i64 && (allow_degraded || !degraded)
+end
+
+pure fn cmp_f64_ieee_go(a: Float64, b: Float64) -> Int64
+    let a_nan: Bool = is_nan(a)
+    let b_nan: Bool = is_nan(b)
+    if a_nan && b_nan then
+        return 0i64
+    end
+    if a_nan then
+        return -1i64
+    end
+    if b_nan then
+        return 1i64
+    end
+    if a < b then -1i64 else if a > b then 1i64 else 0i64 end end
+end
+
+export pure fn w5_compare_model_cands_no_extra(
+    a_aff: Int64, a_quota: Float64, a_enum: Utf8<0, 128>,
+    b_aff: Int64, b_quota: Float64, b_enum: Utf8<0, 128>
+) -> Int64
+    if a_aff != b_aff then
+        return if a_aff < b_aff then -1i64 else 1i64 end
+    end
+    let qc: Int64 = cmp_f64_ieee_go(a_quota, b_quota)
+    if qc != 0i64 then
+        return qc
+    end
+    if b_enum == a_enum then 0i64 else if str_lt(b_enum, a_enum) then -1i64 else 1i64 end end
+end
+
+export pure fn w5_pick_best_at_rank(cands: Seq<W5ModelCand, 0, 128>, target_rank: Int64, respect_avoid: Bool, disallow_degraded: Bool) -> Int64
+    let nc: Int64 = cands.len() as Int64
+    let def_c: W5ModelCand = W5ModelCand {
+        index: -1i64, enum_str: "", rank: 0i64, healthy_strict: false, healthy_degraded: false,
+        quota_effective: 0.0, affinity: 0i64, avoid: false, excluded: true
+    }
+    let best: Option<W5ModelCand> = repeat max_iters 129 with i: Int64 = 0i64, best_opt: Option<W5ModelCand> = None<W5ModelCand>
+        if i >= nc then break best_opt end
+        let c: W5ModelCand = cands.get(i as UInt64).unwrap_or(def_c)
+        let ok_h: Bool = if disallow_degraded then c.healthy_strict else c.healthy_degraded end
+        let take: Bool = if c.excluded || c.rank != target_rank || !ok_h || (respect_avoid && c.avoid) then
+            false
+        else
+            match best_opt
+                None -> true
+                Some(b) -> w5_compare_model_cands_no_extra(c.affinity, c.quota_effective, c.enum_str, b.affinity, b.quota_effective, b.enum_str) > 0i64
+            end
+        end
+        continue(i + 1i64, if take then Some(c) else best_opt end)
+    end
+    match best
+        None -> -1i64
+        Some(b) -> b.index
+    end
+end
+
+export pure fn w5_select_for_tier(cands: Seq<W5ModelCand, 0, 128>, norm_tier: Utf8<0, 32>) -> Int64
+    let ranks: Seq<Int64, 0, 4> = w5_tier_rank_order(norm_tier)
+    let nr: Int64 = ranks.len() as Int64
+    repeat max_iters 4 with p: Int64 = 0i64
+        if p >= 3i64 then break -1i64 end
+        let respect_avoid: Bool = p == 0i64
+        let disallow_deg: Bool = p < 2i64
+        let hit: Int64 = repeat max_iters 5 with ri: Int64 = 0i64
+            if ri >= nr then break -1i64 end
+            let r: Int64 = ranks.get(ri as UInt64).unwrap_or(0i64)
+            let picked: Int64 = w5_pick_best_at_rank(cands, r, respect_avoid, disallow_deg)
+            if picked >= 0i64 then break picked end
+            continue(ri + 1i64)
+        end
+        if hit >= 0i64 then break hit end
+        continue(p + 1i64)
+    end
+end
+
+export pure fn w5_select_vertical(cands: Seq<W5ModelCand, 0, 128>, cur_rank: Int64, max_rank_in: Int64, jump_to_ceiling: Bool) -> W5SelectRankOut
+    let max_rank: Int64 = if max_rank_in <= 0i64 || max_rank_in > 4i64 then 4i64 else max_rank_in end
+    if cur_rank >= max_rank then
+        return W5SelectRankOut { index: -1i64, selected_rank: 0i64, degraded_fallback: false, ok: false }
+    end
+    let low_rank: Int64 = if cur_rank + 1i64 > 2i64 then cur_rank + 1i64 else 2i64 end
+    if jump_to_ceiling then
+        return repeat max_iters 5 with p: Int64 = 0i64
+            if p >= 4i64 then break W5SelectRankOut { index: -1i64, selected_rank: 0i64, degraded_fallback: false, ok: false } end
+            let respect_avoid: Bool = p == 0i64 || p == 2i64
+            let disallow_deg: Bool = p < 2i64
+            let res: W5SelectRankOut = repeat max_iters 6 with r: Int64 = max_rank
+                if r < low_rank then break W5SelectRankOut { index: -1i64, selected_rank: 0i64, degraded_fallback: false, ok: false } end
+                let picked: Int64 = w5_pick_best_at_rank(cands, r, respect_avoid, disallow_deg)
+                if picked >= 0i64 then
+                    break W5SelectRankOut { index: picked, selected_rank: r, degraded_fallback: !disallow_deg, ok: true }
+                end
+                continue(r - 1i64)
+            end
+            if res.ok then break res end
+            continue(p + 1i64)
+        end
+    end
+    repeat max_iters 6 with r: Int64 = low_rank
+        if r > max_rank then break W5SelectRankOut { index: -1i64, selected_rank: 0i64, degraded_fallback: false, ok: false } end
+        let res: W5SelectRankOut = repeat max_iters 4 with p: Int64 = 0i64
+            if p >= 3i64 then break W5SelectRankOut { index: -1i64, selected_rank: 0i64, degraded_fallback: false, ok: false } end
+            let picked: Int64 = w5_pick_best_at_rank(cands, r, p == 0i64, p < 2i64)
+            if picked >= 0i64 then
+                break W5SelectRankOut { index: picked, selected_rank: r, degraded_fallback: p >= 2i64, ok: true }
+            end
+            continue(p + 1i64)
+        end
+        if res.ok then break res end
+        continue(r + 1i64)
+    end
+end
+
+export pure fn w5_select_anneal(cands: Seq<W5ModelCand, 0, 128>, cur_rank: Int64, target_ranks: Seq<Int64, 0, 4>, min_rank: Int64) -> W5SelectRankOut
+    let nr: Int64 = target_ranks.len() as Int64
+    if nr == 0i64 then
+        return W5SelectRankOut { index: -1i64, selected_rank: 0i64, degraded_fallback: false, ok: false }
+    end
+    repeat max_iters 3 with pass: Int64 = 0i64
+        if pass >= 2i64 then break W5SelectRankOut { index: -1i64, selected_rank: 0i64, degraded_fallback: false, ok: false } end
+        let disallow_deg: Bool = pass == 0i64
+        let res: W5SelectRankOut = repeat max_iters 5 with ri: Int64 = 0i64
+            if ri >= nr then break W5SelectRankOut { index: -1i64, selected_rank: 0i64, degraded_fallback: false, ok: false } end
+            let r: Int64 = target_ranks.get(ri as UInt64).unwrap_or(0i64)
+            if r >= cur_rank || r < min_rank then
+                continue(ri + 1i64)
+            end
+            let picked: Int64 = w5_pick_best_at_rank(cands, r, false, disallow_deg)
+            if picked >= 0i64 then
+                break W5SelectRankOut { index: picked, selected_rank: r, degraded_fallback: !disallow_deg, ok: true }
+            end
+            continue(ri + 1i64)
+        end
+        if res.ok then break res end
+        continue(pass + 1i64)
+    end
+end
+
+pure fn bool_i64(b: Bool) -> Int64
+    if b then 1i64 else 0i64 end
+end
+
+export pure fn w5_select_highest_lite(cands: Seq<W5LiteCand, 0, 128>, floor_pct: Float64) -> Int64
+    let nc: Int64 = cands.len() as Int64
+    let def_l: W5LiteCand = W5LiteCand {
+        index: -1i64, disabled: true, is_lite: false, is_next_gen: false, family_gen: 0i64,
+        thinking_score: 0i64, quota_known: false, quota_pct: 0.0
+    }
+    let best: Option<W5LiteCand> = repeat max_iters 129 with i: Int64 = 0i64, best_opt: Option<W5LiteCand> = None<W5LiteCand>
+        if i >= nc then break best_opt end
+        let c: W5LiteCand = cands.get(i as UInt64).unwrap_or(def_l)
+        let below_floor: Bool = c.quota_known && !is_nan(c.quota_pct) && !is_nan(floor_pct) && c.quota_pct <= floor_pct
+        let take: Bool = if c.disabled || !c.is_lite || below_floor then
+            false
+        else
+            match best_opt
+                None -> true
+                Some(b) -> do
+                    let d_ng: Int64 = bool_i64(c.is_next_gen) - bool_i64(b.is_next_gen)
+                    if d_ng != 0i64 then d_ng > 0i64 else if c.family_gen != b.family_gen then c.family_gen > b.family_gen else if c.thinking_score != b.thinking_score then c.thinking_score > b.thinking_score else cmp_f64_ieee_go(c.quota_pct, b.quota_pct) > 0i64 end end end
+                end
+            end
+        end
+        continue(i + 1i64, if take then Some(c) else best_opt end)
+    end
+    match best
+        None -> -1i64
+        Some(b) -> b.index
+    end
+end
+
+# Cascade floor, window hours, full cascade score, and Phase 2 policy (cascade_score.go & phase2_policy.go)
+
+export pure fn w5_hard_quota_floor_pct(
+    fam_low: Utf8<0, 64>, has_lookup: Bool,
+    raw_3p_empty: Bool, ok_3p: Bool, val_3p: Float64,
+    raw_gem_empty: Bool, ok_gem: Bool, val_gem: Float64,
+    raw_non3p_empty: Bool, ok_non3p: Bool, val_non3p: Float64
+) -> Float64
+    let is_3p: Bool = w5_is_3p_quota_family(fam_low)
+    let def_pct: Float64 = if is_3p then 2.0 else 0.0 end
+    if !has_lookup then
+        return def_pct
+    end
+    if is_3p then
+        if raw_3p_empty || !ok_3p || is_nan(val_3p) || is_inf(val_3p) then def_pct else clamp_pct(val_3p) end
+    else
+        if !raw_gem_empty then
+            if !ok_gem || is_nan(val_gem) || is_inf(val_gem) then def_pct else clamp_pct(val_gem) end
+        else
+            if !raw_non3p_empty then
+                if !ok_non3p || is_nan(val_non3p) || is_inf(val_non3p) then def_pct else clamp_pct(val_non3p) end
+            else
+                def_pct
+            end
+        end
+    end
+end
+
+export pure fn w5_resolve_window_hours(is_empty: Bool, is_days: Bool, days_ok: Bool, days_val: Float64, dur_ok: Bool, dur_hours: Float64) -> Float64
+    if is_empty then
+        return 20.0
+    end
+    if is_days then
+        if days_ok && !is_nan(days_val) && !is_inf(days_val) && days_val > 0.0 then
+            return days_val * 24.0
+        end
+        return 20.0
+    end
+    if dur_ok && !is_nan(dur_hours) && !is_inf(dur_hours) && dur_hours > 0.0 then
+        dur_hours
+    else
+        20.0
+    end
+end
+
+pure fn cascade_penalties(in: W5CascadeScoreIn) -> Float64
+    let mut tier_pen: Float64 = 0.0
+    if in.rung_idx > 0i64 then
+        let mut next_sec: Float64 = 0.40
+        let mut pro_flash: Float64 = 0.55
+        if in.call_balance_enabled && !in.is_wtu then
+            if !is_nan(in.quota_pct) && !is_nan(in.prim_quota_pct) && in.quota_pct > 60.0 && in.prim_quota_pct > 0.0 && in.prim_quota_pct < 40.0 then
+                next_sec = 0.0
+                pro_flash = 0.0
+            else
+                if !is_nan(in.cand_calls_rem) && !is_nan(in.prim_calls_rem) && in.cand_calls_rem > in.prim_calls_rem && in.prim_calls_rem > 0.0 then
+                    let sc: Float64 = in.prim_calls_rem / in.cand_calls_rem
+                    next_sec = next_sec * sc
+                    pro_flash = pro_flash * sc
+                end
+            end
+        end
+        if in.prim_is_next && !in.cand_is_next then
+            tier_pen = next_sec + ((in.rung_idx - 1i64) as Float64) * 0.25
+        else
+            if !in.prim_is_next && in.cand_is_next then
+                tier_pen = -0.40 + ((in.rung_idx - 1i64) as Float64) * 0.10
+            else
+                if in.prim_is_pro_next && in.cand_is_flash_next then
+                    tier_pen = pro_flash
+                else
+                    if in.prim_is_flash_next && in.cand_is_pro_next then
+                        tier_pen = 0.35
+                    else
+                        tier_pen = 0.40 + ((in.rung_idx - 1i64) as Float64) * 0.30
+                    end
+                end
+            end
+        end
+    end
+    let mut wtu_pen: Float64 = 0.0
+    if in.is_wtu then
+        if in.worker_width >= 6i64 then
+            wtu_pen = wtu_pen + 0.60
+        end
+        if in.est_ctx_tokens >= 64000i64 then
+            wtu_pen = wtu_pen + 0.40 * min_f64_raw(1.5, (in.est_ctx_tokens as Float64) / 128000.0)
+        end
+        if in.rung_idx > 0i64 then
+            wtu_pen = wtu_pen + 0.20
+        end
+    end
+    tier_pen + wtu_pen
+end
+
+export pure fn w5_score_cascade_candidate(in: W5CascadeScoreIn) -> W5ScoreOut
+    let mut burn_urgency: Float64 = 0.0
+    if in.has_bucket then
+        let pct: Float64 = if in.quota_known then in.quota_pct else 100.0 end
+        let eff_pct: Float64 = if in.cand_is_secondary then max_f64_raw(0.0, pct - in.lead_margin_pct) else pct end
+        let hours: Float64 = if !in.has_reset then
+            20.0
+        else
+            max_f64_raw(0.25, min_f64_raw(20.0, in.rem_hours))
+        end
+        let pace_arg: Float64 = (eff_pct / hours) * 4.0
+        if is_nan(pace_arg) || pace_arg <= -1.0 then
+            return W5ScoreOut { score: 0.0, ok: false }
+        end
+        let ramp_width: Float64 = if in.protect_near_reset then 1.0 else 3.0 end
+        let eff_floor: Float64 = if in.hard_floor_set then max_f64_raw(0.0, min_f64_raw(100.0, in.hard_floor_pct)) else 2.0 end
+        let reserve_ramp: Float64 = max_f64_raw(0.0, min_f64_raw(1.0, (pct - eff_floor) / ramp_width))
+        let urg_raw: Float64 = min_f64_raw(6.5, log1p_f64(pace_arg))
+        if (is_nan(urg_raw) || is_inf(urg_raw)) && !is_nan(reserve_ramp) && reserve_ramp == 0.0 then
+            return W5ScoreOut { score: 0.0, ok: false }
+        end
+        burn_urgency = urg_raw * reserve_ramp
+    end
+    let pen: Float64 = cascade_penalties(in)
+    W5ScoreOut { score: burn_urgency - pen - in.congestion_penalty, ok: true }
+end
+
+export pure fn w5_assign_arm_effective_pct(mode_low: Utf8<0, 32>, canary_pct: Int64) -> Int64
+    if mode_low != "aa" && mode_low != "canary" then
+        0i64
+    else
+        canary_pct
+    end
+end
+
+export pure fn w5_e1_is_pro_near_reset(has_reset: Bool, has_now: Bool, delta_ns: Int64) -> Bool
+    has_reset && has_now && delta_ns > 0i64 && delta_ns <= 10800000000000i64
+end
+
+export pure fn w5_e1_post_decision(
+    shadow_differs: Bool, shadow_ruling: Utf8<0, 32>, shadow_reason: Utf8<0, 128>,
+    model_match: Bool, bucket_match: Bool,
+    stranded: Float64, has_forecast: Bool, spendable: Float64, forecast_high: Float64
+) -> W5PostOut
+    if !shadow_differs || shadow_ruling != "grant" then
+        let rsn: Utf8<0, 128> = if shadow_reason != "" then shadow_reason else "shadow_window_denied" end
+        return W5PostOut { ok: false, reason: rsn }
+    end
+    if !model_match || !bucket_match then
+        return W5PostOut { ok: false, reason: "shadow_target_not_flash_next" }
+    end
+    if !is_nan(stranded) && stranded <= 0.0 then
+        return W5PostOut { ok: false, reason: "no_stranded_surplus" }
+    end
+    if is_nan(stranded) then
+        return W5PostOut { ok: false, reason: "no_stranded_surplus" }
+    end
+    let f_high: Float64 = if is_nan(forecast_high) || is_inf(forecast_high) || forecast_high <= 0.0 then 0.0 else forecast_high end
+    if !has_forecast || is_nan(spendable) || spendable <= f_high then
+        return W5PostOut { ok: false, reason: "not_above_natural_calls_high" }
+    end
+    W5PostOut { ok: true, reason: "phase2_e1_flash_surplus_retained" }
+end

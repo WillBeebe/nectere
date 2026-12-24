@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge/internal/pktw5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -85,19 +86,23 @@ func AllPacketKinds() []PacketKind {
 
 // Valid reports whether k is one of the 8 recognized PacketKind values.
 func (k PacketKind) Valid() bool {
-	res, err := ClassifyPacketKind(ClassifyPacketKindInput{
-		Kind: fariExactASCII(string(k)),
-	})
-	return err == nil && res.Valid == "yes"
+	s := string(k)
+	if len(s) > 64 || !utf8.ValidString(s) {
+		return false
+	}
+	info, err := pktw5.TryClassifyPacketKind(s)
+	return err == nil && info.Valid
 }
 
 // IsDarkPacketKind reports whether k is a sensitive dark-plane packet kind
 // (transcript or repl_log) that must never be exposed to custody or witness peers.
 func IsDarkPacketKind(k PacketKind) bool {
-	res, err := ClassifyPacketKind(ClassifyPacketKindInput{
-		Kind: fariExactASCII(string(k)),
-	})
-	return err == nil && res.Dark == "yes"
+	s := string(k)
+	if len(s) > 64 || !utf8.ValidString(s) {
+		return false
+	}
+	info, err := pktw5.TryClassifyPacketKind(s)
+	return err == nil && info.IsDark
 }
 
 // DefaultCustodyAllowedKinds returns the default PacketKind allowlist for
@@ -145,14 +150,43 @@ func (p PacketKindPolicy) IsEmpty() bool {
 
 // Validate checks that every PacketKind listed in AllowedKinds and DeniedKinds is valid.
 func (p PacketKindPolicy) Validate() error {
-	for _, k := range p.AllowedKinds {
-		if !k.Valid() {
-			return fmt.Errorf("%w: invalid allowed packet kind %q", ErrInvalidPacket, k)
+	toValidStrs := func(kinds []PacketKind) ([]string, int) {
+		out := make([]string, len(kinds))
+		for i, k := range kinds {
+			s := string(k)
+			if len(s) > 64 || !utf8.ValidString(s) {
+				return nil, i
+			}
+			out[i] = s
+		}
+		return out, -1
+	}
+	allowStrs, badIdx := toValidStrs(p.AllowedKinds)
+	if badIdx >= 0 {
+		return fmt.Errorf("%w: invalid allowed packet kind %q", ErrInvalidPacket, p.AllowedKinds[badIdx])
+	}
+	denyStrs, badIdx := toValidStrs(p.DeniedKinds)
+	if badIdx >= 0 {
+		return fmt.Errorf("%w: invalid denied packet kind %q", ErrInvalidPacket, p.DeniedKinds[badIdx])
+	}
+	for off := 0; off < len(allowStrs); off += 256 {
+		chunk := allowStrs[off:min(off+256, len(allowStrs))]
+		chk, err := pktw5.TryValidateKindPolicy(chunk, nil)
+		if err != nil {
+			return fmt.Errorf("%w: packet kind policy validation: %v", ErrInvalidPacket, err)
+		}
+		if chk.Status == 4 && chk.BadIdx >= 0 {
+			return fmt.Errorf("%w: invalid allowed packet kind %q", ErrInvalidPacket, p.AllowedKinds[off+int(chk.BadIdx)])
 		}
 	}
-	for _, k := range p.DeniedKinds {
-		if !k.Valid() {
-			return fmt.Errorf("%w: invalid denied packet kind %q", ErrInvalidPacket, k)
+	for off := 0; off < len(denyStrs); off += 256 {
+		chunk := denyStrs[off:min(off+256, len(denyStrs))]
+		chk, err := pktw5.TryValidateKindPolicy(nil, chunk)
+		if err != nil {
+			return fmt.Errorf("%w: packet kind policy validation: %v", ErrInvalidPacket, err)
+		}
+		if chk.Status == 5 && chk.BadIdx >= 0 {
+			return fmt.Errorf("%w: invalid denied packet kind %q", ErrInvalidPacket, p.DeniedKinds[off+int(chk.BadIdx)])
 		}
 	}
 	return nil
@@ -164,11 +198,48 @@ func (p PacketKindPolicy) Allows(k PacketKind) error {
 	if !k.Valid() {
 		return fmt.Errorf("%w: invalid packet kind %q", ErrInvalidPacket, k)
 	}
-	if slices.Contains(p.DeniedKinds, k) {
-		return fmt.Errorf("%w: packet kind %q denied", ErrPacketKindDenied, k)
+	ks := string(k)
+	for off := 0; off < len(p.DeniedKinds); off += 256 {
+		end := min(off+256, len(p.DeniedKinds))
+		chunk := make([]string, 0, end-off)
+		for _, dk := range p.DeniedKinds[off:end] {
+			if s := string(dk); len(s) <= 64 && utf8.ValidString(s) {
+				chunk = append(chunk, s)
+			}
+		}
+		code, err := pktw5.TryEvalKindPolicyAllows(nil, chunk, ks)
+		if err != nil {
+			return fmt.Errorf("%w: packet kind policy check: %v", ErrPacketKindDenied, err)
+		}
+		if code == 2 {
+			return fmt.Errorf("%w: packet kind %q denied", ErrPacketKindDenied, k)
+		}
 	}
-	if len(p.AllowedKinds) > 0 && !slices.Contains(p.AllowedKinds, k) {
-		return fmt.Errorf("%w: packet kind %q not in allowed kinds", ErrPacketKindDenied, k)
+	if len(p.AllowedKinds) > 0 {
+		allowedHit := false
+		for off := 0; off < len(p.AllowedKinds); off += 256 {
+			end := min(off+256, len(p.AllowedKinds))
+			chunk := make([]string, 0, end-off)
+			for _, ak := range p.AllowedKinds[off:end] {
+				if s := string(ak); len(s) <= 64 && utf8.ValidString(s) {
+					chunk = append(chunk, s)
+				}
+			}
+			if len(chunk) == 0 {
+				continue
+			}
+			code, err := pktw5.TryEvalKindPolicyAllows(chunk, nil, ks)
+			if err != nil {
+				return fmt.Errorf("%w: packet kind policy check: %v", ErrPacketKindDenied, err)
+			}
+			if code == 0 {
+				allowedHit = true
+				break
+			}
+		}
+		if !allowedHit {
+			return fmt.Errorf("%w: packet kind %q not in allowed kinds", ErrPacketKindDenied, k)
+		}
 	}
 	return nil
 }
@@ -312,59 +383,97 @@ func (p SignedPacket) Validate() error {
 }
 
 func (p SignedPacket) validateMetaFields(checkPayloadBytes bool) error {
-	if p.Version != PacketWireVersion {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidPacket, p.Version)
-	}
-	if !validPacketToken(p.StreamID, false) {
+	if len(p.StreamID) > 512 {
 		return fmt.Errorf("%w: invalid stream_id", ErrInvalidPacket)
 	}
-	if !validPacketToken(p.SwarmID, true) || !validPacketToken(p.TaskID, true) || !validPacketToken(p.AuthorID, false) {
+	if len(p.SwarmID) > 512 || len(p.TaskID) > 512 || len(p.AuthorID) > 512 {
 		return fmt.Errorf("%w: invalid swarm/task/author identifier", ErrInvalidPacket)
 	}
-	if !p.Kind.Valid() {
+	if ks := string(p.Kind); len(ks) > 64 || !utf8.ValidString(ks) {
 		return fmt.Errorf("%w: invalid kind %q", ErrInvalidPacket, p.Kind)
 	}
-	if p.Total > 0 {
-		if p.Total > MaxPacketStreamCount || p.Seq >= p.Total {
-			return fmt.Errorf("%w: seq %d out of bounds for total %d", ErrInvalidPacket, p.Seq, p.Total)
-		}
-	}
-	if p.MaxPayloadSize < 0 || p.MaxPayloadSize > MaxPacketBulkBytes {
-		return fmt.Errorf("%w: max_payload_size %d exceeds %d", ErrPacketTooLarge, p.MaxPayloadSize, MaxPacketBulkBytes)
-	}
-	limit := MaxPacketBulkBytes
-	if p.MaxPayloadSize > 0 {
-		limit = p.MaxPayloadSize
-	}
-	if p.PayloadLen < 0 || p.PayloadLen > limit {
-		return fmt.Errorf("%w: payload_len %d exceeds %d", ErrPacketTooLarge, p.PayloadLen, limit)
-	}
-	if checkPayloadBytes {
-		if len(p.Payload) != p.PayloadLen {
-			return fmt.Errorf("%w: payload length %d != declared payload_len %d", ErrInvalidPacket, len(p.Payload), p.PayloadLen)
-		}
-		if len(p.Payload) > limit {
-			return fmt.Errorf("%w: payload bytes %d exceeds %d", ErrPacketTooLarge, len(p.Payload), limit)
-		}
-		sum := sha256.Sum256(p.Payload)
-		gotHex := hex.EncodeToString(sum[:])
-		if subtle.ConstantTimeCompare([]byte(gotHex), []byte(p.PayloadSHA256)) != 1 {
-			return fmt.Errorf("%w: payload sha256 %s != %s", ErrPacketDigest, gotHex, p.PayloadSHA256)
-		}
-	}
-	if !isValidSHA256Hex(p.PayloadSHA256) {
+	if len(p.PayloadSHA256) > 128 {
 		return fmt.Errorf("%w: malformed payload_sha256", ErrPacketDigest)
 	}
-	if p.PrevPacketHash != "" && !isValidSHA256Hex(p.PrevPacketHash) {
+	if len(p.PrevPacketHash) > 128 {
 		return fmt.Errorf("%w: malformed prev_packet_hash", ErrPacketChain)
 	}
-	if _, err := parsePacketTimestampUTC(p.TimestampUTC); err != nil {
+	if len(p.TimestampUTC) > 128 {
+		_, err := parsePacketTimestampUTC(p.TimestampUTC)
 		return err
 	}
-	if err := validateEd25519PublicKey(p.AuthorPubKey); err != nil {
-		return err
+	if len(p.AuthorPubKey) > 128 {
+		return fmt.Errorf("%w: expected %d-byte Ed25519 public key, got %d", ErrPacketSignature, ed25519.PublicKeySize, len(p.AuthorPubKey))
 	}
-	return nil
+	var gotHex string
+	digestMatch := true
+	if checkPayloadBytes {
+		sum := sha256.Sum256(p.Payload)
+		gotHex = hex.EncodeToString(sum[:])
+		digestMatch = subtle.ConstantTimeCompare([]byte(gotHex), []byte(p.PayloadSHA256)) == 1
+	}
+	out, err := pktw5.TryValidateSignedPacketMeta(pktw5.PacketMetaIn{
+		Version:            p.Version,
+		StreamId:           []byte(p.StreamID),
+		SwarmId:            []byte(p.SwarmID),
+		TaskId:             []byte(p.TaskID),
+		AuthorId:           []byte(p.AuthorID),
+		Kind:               string(p.Kind),
+		Seq:                p.Seq,
+		Total:              p.Total,
+		MaxPayloadSize:     int64(p.MaxPayloadSize),
+		PayloadLen:         int64(p.PayloadLen),
+		ActualPayloadLen:   int64(len(p.Payload)),
+		CheckPayloadBytes:  checkPayloadBytes,
+		PayloadDigestMatch: digestMatch,
+		PayloadSha256:      []byte(p.PayloadSHA256),
+		PrevPacketHash:     []byte(p.PrevPacketHash),
+		TimestampUtc:       []byte(p.TimestampUTC),
+		AuthorPubKey:       p.AuthorPubKey,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: meta validation: %v", ErrInvalidPacket, err)
+	}
+	switch out.ErrCode {
+	case 0:
+		_, tsErr := parsePacketTimestampUTC(p.TimestampUTC)
+		return tsErr
+	case 1:
+		return fmt.Errorf("%w: unsupported version %d", ErrInvalidPacket, p.Version)
+	case 2:
+		return fmt.Errorf("%w: invalid stream_id", ErrInvalidPacket)
+	case 3:
+		return fmt.Errorf("%w: invalid swarm/task/author identifier", ErrInvalidPacket)
+	case 4:
+		return fmt.Errorf("%w: invalid kind %q", ErrInvalidPacket, p.Kind)
+	case 5:
+		return fmt.Errorf("%w: seq %d out of bounds for total %d", ErrInvalidPacket, p.Seq, p.Total)
+	case 6:
+		return fmt.Errorf("%w: max_payload_size %d exceeds %d", ErrPacketTooLarge, p.MaxPayloadSize, MaxPacketBulkBytes)
+	case 7:
+		return fmt.Errorf("%w: payload_len %d exceeds %d", ErrPacketTooLarge, p.PayloadLen, out.ErrDetail)
+	case 8:
+		return fmt.Errorf("%w: payload length %d != declared payload_len %d", ErrInvalidPacket, len(p.Payload), p.PayloadLen)
+	case 9:
+		return fmt.Errorf("%w: payload bytes %d exceeds %d", ErrPacketTooLarge, len(p.Payload), out.ErrDetail)
+	case 10:
+		return fmt.Errorf("%w: payload sha256 %s != %s", ErrPacketDigest, gotHex, p.PayloadSHA256)
+	case 11:
+		return fmt.Errorf("%w: malformed payload_sha256", ErrPacketDigest)
+	case 12:
+		return fmt.Errorf("%w: malformed prev_packet_hash", ErrPacketChain)
+	case 13:
+		return fmt.Errorf("%w: timestamp_utc must be UTC ending in Z", ErrInvalidPacket)
+	case 14:
+		_, tsErr := parsePacketTimestampUTC(p.TimestampUTC)
+		return tsErr
+	case 15:
+		return fmt.Errorf("%w: expected %d-byte Ed25519 public key, got %d", ErrPacketSignature, ed25519.PublicKeySize, len(p.AuthorPubKey))
+	case 16:
+		return fmt.Errorf("%w: all-zero Ed25519 public key", ErrPacketSignature)
+	default:
+		return fmt.Errorf("%w: metadata error code %d", ErrInvalidPacket, out.ErrCode)
+	}
 }
 
 // PacketAuthorID derives the canonical 64-char hex author identifier from an Ed25519 public key.
@@ -392,24 +501,20 @@ func SignPacket(priv ed25519.PrivateKey, pkt SignedPacket) (SignedPacket, error)
 	}
 
 	out := pkt.Clone()
-	if out.Version == 0 {
-		out.Version = PacketWireVersion
+	plan, err := pktw5.TryPlanSignPacket(out.Version, int64(out.MaxPayloadSize), int64(len(out.Payload)), out.AuthorID == "", out.Seq, out.PrevPacketHash == "")
+	if err != nil {
+		return SignedPacket{}, fmt.Errorf("%w: plan sign packet: %v", ErrInvalidPacket, err)
 	}
-	if out.MaxPayloadSize == 0 && len(out.Payload) <= DefaultPacketMTU {
-		out.MaxPayloadSize = DefaultPacketMTU
-	}
-	limit := MaxPacketBulkBytes
-	if out.MaxPayloadSize > 0 && out.MaxPayloadSize <= MaxPacketBulkBytes {
-		limit = out.MaxPayloadSize
-	}
-	if len(out.Payload) > limit {
-		return SignedPacket{}, fmt.Errorf("%w: payload bytes %d exceeds limit %d", ErrPacketTooLarge, len(out.Payload), limit)
+	out.Version = plan.Version
+	out.MaxPayloadSize = int(plan.MaxPayloadSize)
+	if plan.PayloadTooLarge {
+		return SignedPacket{}, fmt.Errorf("%w: payload bytes %d exceeds limit %d", ErrPacketTooLarge, len(out.Payload), plan.Limit)
 	}
 	out.PayloadLen = len(out.Payload)
 	sum := sha256.Sum256(out.Payload)
 	out.PayloadSHA256 = hex.EncodeToString(sum[:])
 	out.AuthorPubKey = slices.Clone(pub)
-	if out.AuthorID == "" {
+	if plan.UsePubAuthorId {
 		out.AuthorID = PacketAuthorID(pub)
 	}
 	if out.TimestampUTC == "" {
@@ -421,7 +526,7 @@ func SignPacket(priv ed25519.PrivateKey, pkt SignedPacket) (SignedPacket, error)
 		}
 		out.TimestampUTC = ts.Format(time.RFC3339Nano)
 	}
-	if out.Seq == 0 && out.PrevPacketHash == "" {
+	if plan.SetGenesisHash {
 		out.PrevPacketHash = GenesisPacketHash(out.StreamID)
 	}
 
@@ -519,28 +624,34 @@ func validPacketToken(s string, allowEmpty bool) bool {
 	if s == "" {
 		return allowEmpty
 	}
-	if len(s) > MaxPacketIDBytes || strings.TrimSpace(s) != s {
+	if len(s) > MaxPacketIDBytes {
 		return false
 	}
-	if !utf8.ValidString(s) {
-		return false
-	}
-	for _, r := range s {
-		if r <= 0x1f || r == 0x7f || r == ' ' || r == '\t' {
-			return false
-		}
-	}
-	return true
+	ok, err := pktw5.TryValidPacketTokenBytes([]byte(s), allowEmpty)
+	return err == nil && ok
 }
 
 func validPacketUTF8NoControl(s string) bool {
+	if len(s) <= 8192 {
+		ok, err := pktw5.TryValidPacketUtf8NoCtrlBytes([]byte(s))
+		return err == nil && ok
+	}
 	if !utf8.ValidString(s) {
 		return false
 	}
-	for _, r := range s {
-		if (r < 0x20 && r != '\n' && r != '\t') || r == 0x7f {
+	for pos := 0; pos < len(s); {
+		end := min(pos+8192, len(s))
+		for end < len(s) && !utf8.RuneStart(s[end]) {
+			end--
+		}
+		if end <= pos {
 			return false
 		}
+		ok, err := pktw5.TryValidPacketUtf8NoCtrlBytes([]byte(s[pos:end]))
+		if err != nil || !ok {
+			return false
+		}
+		pos = end
 	}
 	return true
 }
@@ -549,13 +660,8 @@ func isValidSHA256Hex(s string) bool {
 	if len(s) != 64 {
 		return false
 	}
-	for i := 0; i < 64; i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	ok, err := pktw5.TryIsValidSha256HexBytes([]byte(s))
+	return err == nil && ok
 }
 
 func decodeSHA256Hex(s string) ([32]byte, error) {
@@ -572,22 +678,41 @@ func decodeSHA256Hex(s string) ([32]byte, error) {
 }
 
 func validateEd25519PublicKey(pub ed25519.PublicKey) error {
-	if len(pub) != ed25519.PublicKeySize {
+	if len(pub) > 128 {
 		return fmt.Errorf("%w: expected %d-byte Ed25519 public key, got %d", ErrPacketSignature, ed25519.PublicKeySize, len(pub))
 	}
-	var acc byte
-	for _, b := range pub {
-		acc |= b
+	rc, err := pktw5.TryValidateEd25519Pubkey(pub)
+	if err != nil {
+		return fmt.Errorf("%w: validate Ed25519 public key: %v", ErrPacketSignature, err)
 	}
-	if acc == 0 {
+	switch rc {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("%w: expected %d-byte Ed25519 public key, got %d", ErrPacketSignature, ed25519.PublicKeySize, len(pub))
+	default:
 		return fmt.Errorf("%w: all-zero Ed25519 public key", ErrPacketSignature)
 	}
-	return nil
 }
 
 func parsePacketTimestampUTC(ts string) (time.Time, error) {
 	if !strings.HasSuffix(ts, "Z") {
 		return time.Time{}, fmt.Errorf("%w: timestamp_utc must be UTC ending in Z", ErrInvalidPacket)
+	}
+	if len(ts) <= 128 {
+		ok, fErr := pktw5.TryIsCanonicalRfc3339UtcBytes([]byte(ts))
+		if fErr != nil {
+			return time.Time{}, fmt.Errorf("%w: invalid timestamp_utc: %v", ErrInvalidPacket, fErr)
+		}
+		if !ok {
+			if parsed, pErr := time.Parse(time.RFC3339Nano, ts); pErr == nil {
+				if parsed.UTC().Format(time.RFC3339Nano) != ts {
+					return time.Time{}, fmt.Errorf("%w: non-canonical timestamp_utc", ErrInvalidPacket)
+				}
+			} else {
+				return time.Time{}, fmt.Errorf("%w: invalid timestamp_utc: %v", ErrInvalidPacket, pErr)
+			}
+		}
 	}
 	parsed, err := time.Parse(time.RFC3339Nano, ts)
 	if err != nil {

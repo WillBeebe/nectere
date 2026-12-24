@@ -1,0 +1,665 @@
+fari 5
+export application hostw5_app
+
+profile
+    max_loop_steps 65536
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 false
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5SplitEligibilityOut
+    eligible: Bool
+    scope_broad: Bool
+    multi_subpkg: Bool
+end
+
+export record F5ModelTokensIn
+    haiku: Bool
+    sonnet: Bool
+    opus: Bool
+    low: Bool
+    high: Bool
+    xhigh: Bool
+    max_tok: Bool
+    mini: Bool
+    nano: Bool
+    lite: Bool
+    fast: Bool
+    flash: Bool
+    ultra: Bool
+    small: Bool
+    pro: Bool
+    composer: Bool
+    gemini: Bool
+end
+
+export record F5HostRankOut
+    ok: Bool
+    rank: Int64
+end
+
+export record F5HostRoleTagOut
+    ok: Bool
+    tag: Utf8<0, 64>
+end
+
+export record F5ProviderInfoOut
+    known: Bool
+    family: Utf8<0, 32>
+end
+
+export pure fn app_resolve_plan_lint_min_width(empty_raw: Bool, valid_int: Bool, parsed: Int64, def_w: Int64) -> Int64
+    if empty_raw || !valid_int then
+        return def_w
+    end
+    parsed
+end
+
+export pure fn app_eval_split_proposal_eligibility(diff_split: Bool, owned_count: Int64, distinct_subpkgs: Int64, is_bn: Bool, fari_complex: Bool) -> F5SplitEligibilityOut
+    let scope_broad: Bool = owned_count >= 4i64
+    let multi_subpkg: Bool = distinct_subpkgs >= 2i64
+    let eligible: Bool = diff_split || scope_broad || multi_subpkg || (is_bn && (fari_complex || owned_count >= 2i64))
+    F5SplitEligibilityOut { eligible: eligible, scope_broad: scope_broad, multi_subpkg: multi_subpkg }
+end
+
+export pure fn app_eval_actionable_split_spec(has_parent: Bool, plan_registered: Bool, is_unclaimed: Bool, read_only: Bool, has_superseded: Bool, has_spec_group: Bool, owned_paths_count: Int64, join_dup: Bool, child_collision: Bool) -> Bool
+    has_parent && plan_registered && is_unclaimed && !read_only && !has_superseded && !has_spec_group && owned_paths_count >= 2i64 && !join_dup && !child_collision
+end
+
+export pure fn app_eval_bottleneck_node_gate(q_len: Int64, is_art: Bool, layer_w: Int64, dir_cnt: Int64, is_meta: Bool, read_only: Bool, heavy: Bool) -> Bool
+    if q_len < 3i64 then
+        return false
+    end
+    let single_layer: Bool = layer_w == 1i64
+    let skip_chain: Bool = !is_art && !(dir_cnt >= 2i64 && (single_layer || heavy))
+    let skip_ro: Bool = is_meta && read_only && !is_art && !single_layer
+    !(skip_chain || skip_ro)
+end
+
+pure fn ascii_lower_byte(b: UInt8) -> UInt8
+    if b >= 65u8 && b <= 90u8 then
+        return b + 32u8
+    end
+    b
+end
+
+pure fn has_ascii_fold_suffix(s: Utf8<0, 256>, suf: Utf8<0, 16>) -> Bool
+    let n: Int64 = s.byte_len() as Int64
+    let m: Int64 = suf.byte_len() as Int64
+    if n <= m then
+        return false
+    end
+    let start: Int64 = n - m
+    repeat max_iters 17 with i: Int64 = 0i64
+        if i >= m then
+            break true
+        end
+        let sb: UInt8 = ascii_lower_byte(s.byte_at((start + i) as UInt64).unwrap_or(0u8))
+        let tb: UInt8 = ascii_lower_byte(suf.byte_at(i as UInt64).unwrap_or(0u8))
+        if sb != tb then
+            break false
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+end
+
+export pure fn app_strip_claude_effort_suffix(q: Utf8<0, 256>) -> Utf8<0, 256>
+    let sufs: Seq<Utf8<0, 16>, 0, 8> = ["-low", "-medium", "-med", "-high", "-xhigh", "-max"]
+    let n: Int64 = q.byte_len() as Int64
+    let strip_len: Int64 = repeat max_iters 7 with i: Int64 = 0i64
+        if i >= 6i64 then
+            break -1i64
+        end
+        let suf: Utf8<0, 16> = sufs.get(i as UInt64).unwrap_or("")
+        if has_ascii_fold_suffix(q, suf) then
+            break n - (suf.byte_len() as Int64)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if strip_len > 0i64 && strip_len < n then
+        let sr: Result<Utf8<0, 256>, Unit> = q.byte_slice(0u64, strip_len as UInt64)
+        return match sr Ok(v) -> v.trim() Err(_) -> q end
+    end
+    q
+end
+
+export pure fn app_has_non_claude_marker(has_ext_marker: Bool, is_bare_alias: Bool, is_ag_canon: Bool, low: Utf8<0, 512>) -> Bool
+    if has_ext_marker then
+        return true
+    end
+    if !is_bare_alias && is_ag_canon then
+        return true
+    end
+    low.contains("gemini") || low.contains("composer") || low.contains("gpt-") || low.contains("codex-") || low.contains("o1-") || low.contains("o3-") || low.contains("o4-")
+end
+
+export pure fn app_is_claude_model_id(has_trim: Bool, has_slash: Bool, is_auto: Bool, has_non_claude: Bool, low_starts_claude: Bool, tok_haiku: Bool, tok_sonnet: Bool, tok_opus: Bool) -> Bool
+    if !has_trim || has_slash || is_auto || has_non_claude then
+        return false
+    end
+    if low_starts_claude then
+        return true
+    end
+    tok_haiku || tok_sonnet || tok_opus
+end
+
+export pure fn app_is_unscoped_claude_alias(low: Utf8<0, 64>, has_non_anth_canon: Bool) -> Bool
+    let n: Int64 = low.byte_len() as Int64
+    if n < 3i64 || n > 32i64 || has_non_anth_canon then
+        return false
+    end
+    let b0: UInt8 = low.byte_at(0u64).unwrap_or(0u8)
+    if b0 < 97u8 || b0 > 122u8 then
+        return false
+    end
+    let chars_ok: Bool = repeat max_iters 33 with i: Int64 = 1i64
+        if i >= n then
+            break true
+        end
+        let c: UInt8 = low.byte_at(i as UInt64).unwrap_or(0u8)
+        let is_low: Bool = c >= 97u8 && c <= 122u8
+        let is_dig: Bool = c >= 48u8 && c <= 57u8
+        if !is_low && !is_dig then
+            break false
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if !chars_ok then
+        return false
+    end
+    if low == "haiku" || low == "sonnet" || low == "opus" || low == "claude" || low == "pro" || low == "flash" || low == "composer" || low == "codex" || low == "gemini" || low == "gpt" || low == "auto" || low == "default" || low == "inherit" || low == "fast" || low == "lite" || low == "mini" || low == "grok" || low == "openai" || low == "google" || low == "cursor" || low == "opencode" then
+        return false
+    end
+    true
+end
+
+export pure fn app_is_claude_host_native(low: Utf8<0, 64>, has_non_anth_canon: Bool) -> Bool
+    if low == "" then
+        return false
+    end
+    if low.starts_with("claude-") then
+        return true
+    end
+    if low == "haiku" || low == "sonnet" || low == "opus" || low == "claude" || low == "sonnet[1m]" || low == "opus[1m]" then
+        return false
+    end
+    app_is_unscoped_claude_alias(low, has_non_anth_canon)
+end
+
+export pure fn app_eval_host_catalog_match(prof_low: Utf8<0, 32>, target_prof: Utf8<0, 32>, non_empty_models: Bool, has_host_model: Bool, has_extra: Bool, allow_any_non_empty: Bool) -> Bool
+    if !non_empty_models then
+        return false
+    end
+    if prof_low != "" && prof_low != target_prof then
+        return false
+    end
+    if prof_low == target_prof then
+        return has_host_model || has_extra || allow_any_non_empty
+    end
+    has_host_model
+end
+
+export pure fn app_infer_claude_rank(eligible: Bool, tok: F5ModelTokensIn) -> F5HostRankOut
+    if !eligible then
+        return F5HostRankOut { ok: false, rank: 0i64 }
+    end
+    if tok.haiku then
+        return F5HostRankOut { ok: true, rank: 1i64 }
+    end
+    if tok.sonnet then
+        if tok.max_tok || tok.xhigh then
+            return F5HostRankOut { ok: true, rank: 4i64 }
+        end
+        if tok.high then
+            return F5HostRankOut { ok: true, rank: 3i64 }
+        end
+        return F5HostRankOut { ok: true, rank: 2i64 }
+    end
+    if tok.opus then
+        if tok.low then
+            return F5HostRankOut { ok: true, rank: 2i64 }
+        end
+        if tok.high || tok.xhigh || tok.max_tok then
+            return F5HostRankOut { ok: true, rank: 4i64 }
+        end
+        return F5HostRankOut { ok: true, rank: 3i64 }
+    end
+    F5HostRankOut { ok: true, rank: 2i64 }
+end
+
+export pure fn app_infer_anthropic_ckpt_slug(joined_low: Utf8<0, 512>, tok_opus: Bool, tok_sonnet: Bool, tok_haiku: Bool) -> Utf8<0, 64>
+    if joined_low.contains("opus-5.5") || joined_low.contains("opus 5.5") || joined_low.contains("opus-5-5") || joined_low.contains("5.5-opus") then
+        return "claude-opus-5.5"
+    end
+    if joined_low.contains("sonnet-5.5") || joined_low.contains("sonnet 5.5") || joined_low.contains("sonnet-5-5") || joined_low.contains("5.5-sonnet") then
+        return "claude-sonnet-5.5"
+    end
+    if joined_low.contains("haiku-5.5") || joined_low.contains("haiku 5.5") || joined_low.contains("haiku-5-5") || joined_low.contains("5.5-haiku") then
+        return "claude-haiku-5.5"
+    end
+    if joined_low.contains("claude-4.6-opus") || joined_low.contains("claude 4.6 opus") || joined_low.contains("opus-4.6") || joined_low.contains("opus 4.6") || joined_low.contains("opus-4-6") then
+        return "claude-4.6-opus"
+    end
+    if joined_low.contains("claude-4.6-sonnet") || joined_low.contains("claude 4.6 sonnet") || joined_low.contains("sonnet-4.6") || joined_low.contains("sonnet 4.6") || joined_low.contains("sonnet-4-6") then
+        return "claude-4.6-sonnet"
+    end
+    if joined_low.contains("claude-4.5-opus") || joined_low.contains("claude 4.5 opus") || joined_low.contains("opus-4.5") || joined_low.contains("opus 4.5") || joined_low.contains("opus-4-5") then
+        return "claude-4.5-opus"
+    end
+    if joined_low.contains("claude-4.5-sonnet") || joined_low.contains("claude 4.5 sonnet") || joined_low.contains("sonnet-4.5") || joined_low.contains("sonnet 4.5") || joined_low.contains("sonnet-4-5") then
+        return "claude-4.5-sonnet"
+    end
+    if joined_low.contains("claude-4.5-haiku") || joined_low.contains("claude 4.5 haiku") || joined_low.contains("haiku-4.5") || joined_low.contains("haiku 4.5") || joined_low.contains("haiku-4-5") then
+        return "claude-4.5-haiku"
+    end
+    if tok_opus then
+        return "claude-opus"
+    end
+    if tok_sonnet then
+        return "claude-sonnet"
+    end
+    if tok_haiku then
+        return "claude-haiku"
+    end
+    ""
+end
+
+export pure fn app_claude_role_tag(eligible: Bool, has_rank: Bool, rank: Int64, fallback_tier: Utf8<0, 32>) -> F5HostRoleTagOut
+    if !eligible then
+        return F5HostRoleTagOut { ok: false, tag: "" }
+    end
+    let r: Int64 = if has_rank then rank else 2i64 end
+    if r == 1i64 then
+        return F5HostRoleTagOut { ok: true, tag: "trivial · claude haiku" }
+    end
+    if r == 2i64 then
+        return F5HostRoleTagOut { ok: true, tag: "standard · claude sonnet" }
+    end
+    if r == 3i64 then
+        return F5HostRoleTagOut { ok: true, tag: "complex · claude opus" }
+    end
+    if r == 4i64 then
+        return F5HostRoleTagOut { ok: true, tag: "critical · claude opus" }
+    end
+    F5HostRoleTagOut { ok: true, tag: fallback_tier }
+end
+
+export pure fn app_claude_capability_affinity(low: Utf8<0, 512>, tok_opus: Bool, tok_sonnet: Bool, tok_haiku: Bool, is_default: Bool) -> Int64
+    let mut score: Int64 = 0i64
+    if low.contains("5.5") || low.contains("5-5") then
+        score = score + 80i64
+    else
+        if low.contains("4.6") || low.contains("4-6") then
+            score = score + 70i64
+        else
+            if low.contains("4.5") || low.contains("4-5") then
+                score = score + 60i64
+            else
+                if low.contains("3.7") || low.contains("3-7") then
+                    score = score + 50i64
+                else
+                    if low.contains("3.5") || low.contains("3-5") then
+                        score = score + 40i64
+                    end
+                end
+            end
+        end
+    end
+    if tok_opus then
+        score = score + 40i64
+    else
+        if tok_sonnet then
+            score = score + 30i64
+        else
+            if tok_haiku then
+                score = score + 20i64
+            end
+        end
+    end
+    if low.contains("[1m]") || low.contains("(1m)") then
+        score = score - 5i64
+    end
+    if is_default then
+        score = score + 5i64
+    end
+    score
+end
+
+export pure fn app_opencode_provider_family(prov_low: Utf8<0, 64>) -> F5ProviderInfoOut
+    if prov_low == "openai" || prov_low == "azure" then
+        return F5ProviderInfoOut { known: true, family: "openai" }
+    end
+    if prov_low == "anthropic" then
+        return F5ProviderInfoOut { known: true, family: "anthropic" }
+    end
+    if prov_low == "google" || prov_low == "google-vertex" || prov_low == "google-ai-studio" then
+        return F5ProviderInfoOut { known: true, family: "google" }
+    end
+    if prov_low == "openrouter" || prov_low == "amazon-bedrock" || prov_low == "bedrock" || prov_low == "deepseek" || prov_low == "groq" || prov_low == "xai" || prov_low == "mistral" || prov_low == "together" || prov_low == "togetherai" || prov_low == "fireworks" || prov_low == "fireworks-ai" || prov_low == "cohere" || prov_low == "perplexity" || prov_low == "github-copilot" || prov_low == "opencode" || prov_low == "ollama" || prov_low == "lmstudio" || prov_low == "cerebras" || prov_low == "moonshotai" || prov_low == "qwen" || prov_low == "alibaba" || prov_low == "minimax" || prov_low == "huggingface" then
+        return F5ProviderInfoOut { known: true, family: "" }
+    end
+    F5ProviderInfoOut { known: false, family: "" }
+end
+
+export pure fn app_resolve_opencode_slug_family(prov_fam: Utf8<0, 32>, prov_low: Utf8<0, 64>, slug_low: Utf8<0, 256>, fallback_slug_fam: Utf8<0, 32>) -> Utf8<0, 64>
+    if prov_fam != "" then
+        return prov_fam
+    end
+    if slug_low.starts_with("anthropic/") || slug_low.contains("claude") then
+        return "anthropic"
+    end
+    if slug_low.starts_with("google/") || slug_low.contains("gemini") then
+        return "google"
+    end
+    if slug_low.starts_with("openai/") || slug_low.contains("gpt") then
+        return "openai"
+    end
+    if fallback_slug_fam != "other" && fallback_slug_fam != "" then
+        return fallback_slug_fam
+    end
+    prov_low
+end
+
+export pure fn app_infer_opencode_rank(eligible: Bool, tok: F5ModelTokensIn, has_codex_rank: Bool, codex_rank: Int64) -> F5HostRankOut
+    if !eligible then
+        return F5HostRankOut { ok: false, rank: 0i64 }
+    end
+    if tok.haiku || tok.mini || tok.nano || tok.lite || tok.fast then
+        return F5HostRankOut { ok: true, rank: 1i64 }
+    end
+    if tok.opus then
+        if tok.low then
+            return F5HostRankOut { ok: true, rank: 2i64 }
+        end
+        return F5HostRankOut { ok: true, rank: 4i64 }
+    end
+    if tok.flash then
+        return F5HostRankOut { ok: true, rank: 2i64 }
+    end
+    if tok.sonnet then
+        return F5HostRankOut { ok: true, rank: 3i64 }
+    end
+    if has_codex_rank then
+        return F5HostRankOut { ok: true, rank: codex_rank }
+    end
+    if tok.max_tok || tok.xhigh || tok.ultra then
+        return F5HostRankOut { ok: true, rank: 4i64 }
+    end
+    if tok.low || tok.small then
+        return F5HostRankOut { ok: true, rank: 2i64 }
+    end
+    F5HostRankOut { ok: true, rank: 3i64 }
+end
+
+export pure fn app_infer_gemini_ckpt_slug(joined_low: Utf8<0, 512>, tok_gemini: Bool) -> Utf8<0, 64>
+    if joined_low.contains("gemini-3.1-pro") || joined_low.contains("gemini 3.1 pro") then
+        return "gemini-3.1-pro"
+    end
+    if joined_low.contains("gemini-3-pro") || joined_low.contains("gemini 3 pro") then
+        return "gemini-3-pro"
+    end
+    if joined_low.contains("gemini-3-flash") || joined_low.contains("gemini 3 flash") then
+        return "gemini-3-flash"
+    end
+    if joined_low.contains("gemini-2.5-pro") || joined_low.contains("gemini 2.5 pro") then
+        return "gemini-2.5-pro"
+    end
+    if joined_low.contains("gemini-2.5-flash") || joined_low.contains("gemini 2.5 flash") then
+        return "gemini-2.5-flash"
+    end
+    if tok_gemini then
+        return "gemini"
+    end
+    ""
+end
+
+export pure fn app_opencode_role_tag(eligible: Bool, has_rank: Bool, rank: Int64, fallback_tier: Utf8<0, 32>) -> F5HostRoleTagOut
+    if !eligible then
+        return F5HostRoleTagOut { ok: false, tag: "" }
+    end
+    let r: Int64 = if has_rank then rank else 3i64 end
+    if r == 1i64 then
+        return F5HostRoleTagOut { ok: true, tag: "trivial · opencode fast" }
+    end
+    if r == 2i64 then
+        return F5HostRoleTagOut { ok: true, tag: "standard · opencode" }
+    end
+    if r == 3i64 then
+        return F5HostRoleTagOut { ok: true, tag: "complex · opencode" }
+    end
+    if r == 4i64 then
+        return F5HostRoleTagOut { ok: true, tag: "critical · opencode" }
+    end
+    F5HostRoleTagOut { ok: true, tag: fallback_tier }
+end
+
+export pure fn app_opencode_capability_affinity(low: Utf8<0, 512>, is_default: Bool) -> Int64
+    let mut score: Int64 = 0i64
+    if low.contains("claude-opus-5-5") || low.contains("claude-opus-5.5") || low.contains("claude-4.6-opus") then
+        score = score + 90i64
+    else
+        if low.contains("gpt-5.4") then
+            score = score + 85i64
+        else
+            if low.contains("claude-sonnet-5-5") || low.contains("claude-sonnet-5.5") || low.contains("claude-4.6-sonnet") then
+                score = score + 80i64
+            else
+                if low.contains("gemini-3-flash") || low.contains("gemini 3 flash") then
+                    score = score + 75i64
+                else
+                    if low.contains("gemini-3.1-pro") || low.contains("gemini 3.1 pro") then
+                        score = score + 72i64
+                    else
+                        if low.contains("gpt-5.3-codex") then
+                            score = score + 70i64
+                        else
+                            if low.contains("claude-haiku-5-5") || low.contains("claude-haiku-5.5") || low.contains("claude-4.5-haiku") then
+                                score = score + 68i64
+                            else
+                                if low.contains("gpt-5.2-codex") then
+                                    score = score + 65i64
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if low.starts_with("anthropic/") then
+        score = score + 2i64
+    end
+    if is_default then
+        score = score + 5i64
+    end
+    score
+end
+
+export pure fn app_has_non_cursor_internal_marker(has_trim: Bool, has_ag_or_opencode: Bool, has_model_upper: Bool, is_ag_canon: Bool) -> Bool
+    if !has_trim then
+        return false
+    end
+    has_ag_or_opencode || has_model_upper || is_ag_canon
+end
+
+export pure fn app_is_cursor_model_id(has_trim: Bool, has_slash: Bool, is_auto: Bool, has_non_cursor_int: Bool, is_codex_id: Bool, low: Utf8<0, 256>, tok_composer: Bool, tok_claude: Bool, tok_sonnet: Bool, tok_opus: Bool, tok_haiku: Bool) -> Bool
+    if !has_trim || has_slash || is_auto || has_non_cursor_int || is_codex_id then
+        return false
+    end
+    if low.starts_with("composer-") || low == "composer" || low.starts_with("claude-") || low.starts_with("gemini-") then
+        return true
+    end
+    tok_composer || (tok_claude && (tok_sonnet || tok_opus || tok_haiku))
+end
+
+export pure fn app_infer_cursor_rank(eligible: Bool, tok: F5ModelTokensIn, id_low: Utf8<0, 256>) -> F5HostRankOut
+    if !eligible then
+        return F5HostRankOut { ok: false, rank: 0i64 }
+    end
+    if tok.max_tok || tok.xhigh || tok.ultra then
+        return F5HostRankOut { ok: true, rank: 4i64 }
+    end
+    if tok.opus then
+        if tok.low then
+            return F5HostRankOut { ok: true, rank: 2i64 }
+        end
+        return F5HostRankOut { ok: true, rank: 4i64 }
+    end
+    if tok.fast || tok.mini || tok.nano || tok.lite || tok.haiku then
+        return F5HostRankOut { ok: true, rank: 1i64 }
+    end
+    if tok.flash then
+        return F5HostRankOut { ok: true, rank: 2i64 }
+    end
+    if tok.composer then
+        if tok.high then
+            return F5HostRankOut { ok: true, rank: 3i64 }
+        end
+        return F5HostRankOut { ok: true, rank: 2i64 }
+    end
+    if tok.sonnet || tok.pro then
+        return F5HostRankOut { ok: true, rank: 3i64 }
+    end
+    if id_low.starts_with("gemini-4-") && id_low.ends_with("-low") then
+        return F5HostRankOut { ok: true, rank: 2i64 }
+    end
+    F5HostRankOut { ok: true, rank: 3i64 }
+end
+
+export pure fn app_infer_cursor_ckpt_slug(joined_low: Utf8<0, 512>, tok: F5ModelTokensIn) -> Utf8<0, 64>
+    if joined_low.contains("composer-2") || joined_low.contains("composer 2") then
+        return "composer-2"
+    end
+    if joined_low.contains("composer-1.5") || joined_low.contains("composer 1.5") then
+        return "composer-1.5"
+    end
+    if joined_low.contains("composer-1") || joined_low.contains("composer 1") || tok.composer then
+        return "composer"
+    end
+    if joined_low.contains("claude-4.6-opus") || joined_low.contains("claude 4.6 opus") || joined_low.contains("opus-4.6") || joined_low.contains("opus 4.6") then
+        return "claude-4.6-opus"
+    end
+    if joined_low.contains("claude-4.6-sonnet") || joined_low.contains("claude 4.6 sonnet") || joined_low.contains("sonnet-4.6") || joined_low.contains("sonnet 4.6") then
+        return "claude-4.6-sonnet"
+    end
+    if joined_low.contains("claude-4.5-opus") || joined_low.contains("claude 4.5 opus") || joined_low.contains("opus-4.5") || joined_low.contains("opus 4.5") then
+        return "claude-4.5-opus"
+    end
+    if joined_low.contains("claude-4.5-sonnet") || joined_low.contains("claude 4.5 sonnet") || joined_low.contains("sonnet-4.5") || joined_low.contains("sonnet 4.5") then
+        return "claude-4.5-sonnet"
+    end
+    if joined_low.contains("claude-4.5-haiku") || joined_low.contains("claude 4.5 haiku") || joined_low.contains("haiku-4.5") || joined_low.contains("haiku 4.5") || tok.haiku then
+        return "claude-haiku"
+    end
+    if tok.opus then
+        return "claude-opus"
+    end
+    if tok.sonnet then
+        return "claude-sonnet"
+    end
+    let g: Utf8<0, 64> = app_infer_gemini_ckpt_slug(joined_low, tok.gemini)
+    if g != "" then
+        return g
+    end
+    "cursor"
+end
+
+export pure fn app_cursor_role_tag(has_non_cursor_int: Bool, is_cursor_auto: Bool, is_cursor_id: Bool, has_rank: Bool, rank: Int64, fallback_tier: Utf8<0, 32>) -> F5HostRoleTagOut
+    if has_non_cursor_int then
+        return F5HostRoleTagOut { ok: false, tag: "" }
+    end
+    if is_cursor_auto then
+        return F5HostRoleTagOut { ok: true, tag: "auto · cursor router" }
+    end
+    if !is_cursor_id then
+        return F5HostRoleTagOut { ok: false, tag: "" }
+    end
+    let r: Int64 = if has_rank then rank else 3i64 end
+    if r == 1i64 then
+        return F5HostRoleTagOut { ok: true, tag: "trivial · cursor fast" }
+    end
+    if r == 2i64 then
+        return F5HostRoleTagOut { ok: true, tag: "standard · cursor" }
+    end
+    if r == 3i64 then
+        return F5HostRoleTagOut { ok: true, tag: "complex · cursor" }
+    end
+    if r == 4i64 then
+        return F5HostRoleTagOut { ok: true, tag: "critical · cursor" }
+    end
+    F5HostRoleTagOut { ok: true, tag: fallback_tier }
+end
+
+export pure fn app_cursor_capability_affinity(low: Utf8<0, 512>, is_codex_id: Bool, is_default: Bool) -> Int64
+    let mut score: Int64 = 0i64
+    if low.contains("claude-4.6-opus-max") || low.contains("claude 4.6 opus max") then
+        score = score + 90i64
+    else
+        if low.contains("claude-4.6-opus") || low.contains("claude 4.6 opus") then
+            score = score + 85i64
+        else
+            if low.contains("claude-4.6-sonnet") || low.contains("claude 4.6 sonnet") then
+                score = score + 80i64
+            else
+                if low.contains("gemini-3-flash") || low.contains("gemini 3 flash") then
+                    score = score + 75i64
+                else
+                    if low.contains("composer-2-fast") || low.contains("composer 2 fast") then
+                        score = score + 72i64
+                    else
+                        if low.contains("gemini-3.1-pro") || low.contains("gemini 3.1 pro") then
+                            score = score + 68i64
+                        else
+                            if low.contains("composer-2") || low.contains("composer 2") then
+                                score = score + 64i64
+                            else
+                                if low.contains("claude-4.5-haiku") || low.contains("haiku") then
+                                    score = score + 60i64
+                                else
+                                    if is_codex_id then
+                                        if low.contains("gpt-5.4") then
+                                            score = score + 65i64
+                                        else
+                                            if low.contains("gpt-5.3-codex") then
+                                                score = score + 60i64
+                                            else
+                                                if low.contains("gpt-5.2-codex") then
+                                                    score = score + 55i64
+                                                else
+                                                    if low.contains("gpt-5.1-codex") then
+                                                        score = score + 50i64
+                                                    else
+                                                        if low.contains("o3-pro") || low.contains("o3") then
+                                                            score = score + 48i64
+                                                        else
+                                                            if low.contains("o4-mini") || low.contains("mini") then
+                                                                score = score + 40i64
+                                                            else
+                                                                score = score + 45i64
+                                                            end
+                                                        end
+                                                    end
+                                                end
+                                            end
+                                        end
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    if is_default then
+        score = score + 5i64
+    end
+    score
+end

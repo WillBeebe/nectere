@@ -1,0 +1,948 @@
+fari 5
+
+export application pktw5
+
+profile
+    name "comlinkbridge_pktw5"
+    max_loop_steps 4194304
+    max_alloc_bytes 268435456
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record PacketKindInfo valid: Bool; is_dark: Bool end
+export record KindPolicyCheckOut status: Int64; bad_idx: Int64 end
+export record PacketMetaOut err_code: Int64; err_detail: Int64 end
+export record BitSpan start: UInt64; stop: UInt64 end
+export record PktRange start: UInt64; stop: UInt64 end
+export record RleSpanChunk items: Seq<BitSpan, 0, 256> end
+export record U64Chunk items: Seq<UInt64, 0, 256> end
+export record BitsetHasSeqOut err_code: Int64; want_bytes: Int64; has: Bool end
+export record RleEncodeOut err_code: Int64; want_bytes: Int64; data: Bytes<0, 2097152> end
+export record BitsetSeqsOut err_code: Int64; want_bytes: Int64; chunks: Seq<U64Chunk, 0, 4097> end
+export record BitsetRangesOut err_code: Int64; want_bytes: Int64; chunks: Seq<RleSpanChunk, 0, 4097> end
+export record EncodeSeqsCheckOut err_code: Int64; bad_seq: UInt64; want_bytes: Int64 end
+export record PacketEnvelopeOut err_code: Int64; non_nil_count: Int64 end
+export record RangeCheckOut err_code: Int64; bad_idx: Int64; bad_start: UInt64; bad_stop: UInt64 end
+export record RleDecodeOut err_code: Int64; bad_detail: UInt64; bit_count: UInt64; span_chunks: Seq<RleSpanChunk, 0, 4097> end
+
+export record PacketMetaIn
+    version: UInt8
+    stream_id: Bytes<0, 512>
+    swarm_id: Bytes<0, 512>
+    task_id: Bytes<0, 512>
+    author_id: Bytes<0, 512>
+    kind: Utf8<0, 64>
+    seq: UInt64
+    total: UInt64
+    max_payload_size: Int64
+    payload_len: Int64
+    actual_payload_len: Int64
+    check_payload_bytes: Bool
+    payload_digest_match: Bool
+    payload_sha256: Bytes<0, 128>
+    prev_packet_hash: Bytes<0, 128>
+    timestamp_utc: Bytes<0, 128>
+    author_pub_key: Bytes<0, 128>
+    sig_len: Int64
+    check_sig_len: Bool
+end
+export record SignPlanOut
+    version: UInt8
+    max_payload_size: Int64
+    limit: Int64
+    payload_too_large: Bool
+    set_genesis_hash: Bool
+    use_pub_author_id: Bool
+end
+export record NormalizeRangesOut
+    err_code: Int64
+    bad_idx: Int64
+    bad_start: UInt64
+    bad_stop: UInt64
+    ranges: Seq<PktRange, 0, 4096>
+    total_wanted: UInt64
+end
+export record PacketEnvelopeIn
+    op: Utf8<0, 64>
+    stream_id: Bytes<0, 512>
+    swarm_id: Bytes<0, 512>
+    msg_id: Bytes<0, 512>
+    present_mask: UInt64
+    child_stream_id: Bytes<0, 512>
+    child_swarm_id: Bytes<0, 512>
+end
+export record SchedCfg
+    lanes_per_peer: Int64
+    default_chunk_bytes: Int64
+    initial_rtt_ns: Int64
+    min_rto_ns: Int64
+    max_rto_ns: Int64
+    initial_cwnd: Float64
+    min_cwnd: Float64
+    max_cwnd: Float64
+    initial_ssthresh: Float64
+    mult_decrease: Float64
+    add_increase: Float64
+    rtt_alpha: Float64
+    rtt_beta: Float64
+    throughput_alpha: Float64
+    hedge_mult: Float64
+    max_hedges: Int64
+    loss_backoff_at: Int64
+    base_backoff_ns: Int64
+    max_backoff_ns: Int64
+    byzantine_max: Int64
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64 if a < b then a else b end end
+pure fn max_i64(a: Int64, b: Int64) -> Int64 if a > b then a else b end end
+pure fn max_u64(a: UInt64, b: UInt64) -> UInt64 if a > b then a else b end end
+
+export pure fn clamp_f64(v: Float64, lo: Float64, hi: Float64) -> Float64
+    if is_nan(v) then v else if v < lo then lo else if v > hi then hi else v end end end
+end
+
+export pure fn classify_packet_kind(kind: Utf8<0, 64>) -> PacketKindInfo
+    let dark: Bool = kind == "transcript" || kind == "repl_log"
+    let valid: Bool = dark || kind == "work" || kind == "review" || kind == "audit" || kind == "artifact" || kind == "bundle" || kind == "release"
+    PacketKindInfo { valid: valid, is_dark: dark }
+end
+
+export pure fn is_packet_op_valid(op: Utf8<0, 64>) -> Bool
+    op == "packet_manifest" || op == "packet_data" || op == "packet_have" || op == "packet_want" || op == "packet_ack" || op == "packet_seal"
+end
+
+pure fn seq_has_kind(xs: Seq<Utf8<0, 64>, 0, 256>, needle: Utf8<0, 64>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 257 with i: Int64 = 0i64, found: Bool = false
+        if i >= n || found then break found end
+        continue(i + 1i64, xs.get(i as UInt64).unwrap_or("") == needle)
+    end
+end
+
+export pure fn validate_kind_policy(allowed: Seq<Utf8<0, 64>, 0, 256>, denied: Seq<Utf8<0, 64>, 0, 256>) -> KindPolicyCheckOut
+    let na: Int64 = allowed.len() as Int64
+    let r1: KindPolicyCheckOut = repeat max_iters 257 with i: Int64 = 0i64
+        if i >= na then break KindPolicyCheckOut { status: 0i64, bad_idx: -1i64 } end
+        if !classify_packet_kind(allowed.get(i as UInt64).unwrap_or("")).valid then
+            break KindPolicyCheckOut { status: 4i64, bad_idx: i }
+        end
+        continue(i + 1i64)
+    end
+    if r1.status != 0i64 then
+        return r1
+    end
+    let nd: Int64 = denied.len() as Int64
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= nd then break KindPolicyCheckOut { status: 0i64, bad_idx: -1i64 } end
+        if !classify_packet_kind(denied.get(i as UInt64).unwrap_or("")).valid then
+            break KindPolicyCheckOut { status: 5i64, bad_idx: i }
+        end
+        continue(i + 1i64)
+    end
+end
+
+export pure fn eval_kind_policy_allows(allowed: Seq<Utf8<0, 64>, 0, 256>, denied: Seq<Utf8<0, 64>, 0, 256>, kind: Utf8<0, 64>) -> Int64
+    if !classify_packet_kind(kind).valid then 1i64 else if seq_has_kind(denied, kind) then 2i64 else if (allowed.len() as Int64) > 0i64 && !seq_has_kind(allowed, kind) then 3i64 else 0i64 end end end
+end
+
+pure fn decode_utf8_at(raw: Bytes<0, 8192>, i: Int64, n: Int64) -> (Int64, Int64)
+    let b0: Int64 = (raw.at(i as UInt64).unwrap_or(0u8)) as Int64
+    if b0 < 128i64 then
+        return (1i64, b0)
+    end
+    if b0 >= 194i64 && b0 <= 223i64 then
+        if i + 1i64 >= n then
+            return (0i64, 0i64)
+        end
+        let b1: Int64 = (raw.at((i + 1i64) as UInt64).unwrap_or(0u8)) as Int64
+        return if b1 < 128i64 || b1 > 191i64 then (0i64, 0i64) else (2i64, ((b0 & 31i64) << 6i64) | (b1 & 63i64)) end
+    end
+    if b0 >= 224i64 && b0 <= 239i64 then
+        if i + 2i64 >= n then
+            return (0i64, 0i64)
+        end
+        let b1: Int64 = (raw.at((i + 1i64) as UInt64).unwrap_or(0u8)) as Int64
+        let b2: Int64 = (raw.at((i + 2i64) as UInt64).unwrap_or(0u8)) as Int64
+        let lo1: Int64 = if b0 == 224i64 then 160i64 else 128i64 end
+        let hi1: Int64 = if b0 == 237i64 then 159i64 else 191i64 end
+        return if b1 < lo1 || b1 > hi1 || b2 < 128i64 || b2 > 191i64 then (0i64, 0i64) else (3i64, ((b0 & 15i64) << 12i64) | ((b1 & 63i64) << 6i64) | (b2 & 63i64)) end
+    end
+    if b0 >= 240i64 && b0 <= 244i64 then
+        if i + 3i64 >= n then
+            return (0i64, 0i64)
+        end
+        let b1: Int64 = (raw.at((i + 1i64) as UInt64).unwrap_or(0u8)) as Int64
+        let b2: Int64 = (raw.at((i + 2i64) as UInt64).unwrap_or(0u8)) as Int64
+        let b3: Int64 = (raw.at((i + 3i64) as UInt64).unwrap_or(0u8)) as Int64
+        let lo1: Int64 = if b0 == 240i64 then 144i64 else 128i64 end
+        let hi1: Int64 = if b0 == 244i64 then 143i64 else 191i64 end
+        return if b1 < lo1 || b1 > hi1 || b2 < 128i64 || b2 > 191i64 || b3 < 128i64 || b3 > 191i64 then (0i64, 0i64) else (4i64, ((b0 & 7i64) << 18i64) | ((b1 & 63i64) << 12i64) | ((b2 & 63i64) << 6i64) | (b3 & 63i64)) end
+    end
+    (0i64, 0i64)
+end
+
+pure fn is_unicode_space_cp(cp: Int64) -> Bool
+    (cp >= 9i64 && cp <= 13i64) || cp == 32i64 || cp == 133i64 || cp == 160i64 || cp == 5760i64 || (cp >= 8192i64 && cp <= 8202i64) || cp == 8232i64 || cp == 8233i64 || cp == 8239i64 || cp == 8287i64 || cp == 12288i64
+end
+
+export pure fn valid_packet_token_bytes(raw: Bytes<0, 512>, allow_empty: Bool) -> Bool
+    let n: Int64 = raw.len() as Int64
+    if n == 0i64 then
+        return allow_empty
+    end
+    if n > 256i64 then
+        return false
+    end
+    let wide: Bytes<0, 8192> = raw
+    let res: (Bool, Bool) = repeat max_iters 260 with i: Int64 = 0i64, last_sp: Bool = false, ok: Bool = true
+        if !ok then break (false, last_sp) end
+        if i >= n then break (true, last_sp) end
+        let dec: (Int64, Int64) = decode_utf8_at(wide, i, n)
+        if dec.0 <= 0i64 then break (false, false) end
+        let cp: Int64 = dec.1
+        if cp <= 31i64 || cp == 127i64 || cp == 32i64 || cp == 9i64 then break (false, false) end
+        let sp: Bool = is_unicode_space_cp(cp)
+        if i == 0i64 && sp then break (false, false) end
+        continue(i + dec.0, sp, true)
+    end
+    res.0 && !res.1
+end
+
+export pure fn valid_packet_utf8_no_ctrl_bytes(raw: Bytes<0, 8192>) -> Bool
+    let n: Int64 = raw.len() as Int64
+    repeat max_iters 8195 with i: Int64 = 0i64
+        if i >= n then break true end
+        let dec: (Int64, Int64) = decode_utf8_at(raw, i, n)
+        if dec.0 <= 0i64 then break false end
+        let cp: Int64 = dec.1
+        if (cp < 32i64 && cp != 10i64 && cp != 9i64) || cp == 127i64 then break false end
+        continue(i + dec.0)
+    end
+end
+
+export pure fn is_valid_sha256_hex_bytes(raw: Bytes<0, 256>) -> Bool
+    if (raw.len() as Int64) != 64i64 then
+        return false
+    end
+    repeat max_iters 65 with i: Int64 = 0i64
+        if i >= 64i64 then break true end
+        let b: UInt8 = raw.at(i as UInt64).unwrap_or(0u8)
+        if !((b >= 48u8 && b <= 57u8) || (b >= 97u8 && b <= 102u8)) then break false end
+        continue(i + 1i64)
+    end
+end
+
+export pure fn validate_ed25519_pubkey(pub: Bytes<0, 128>) -> Int64
+    if (pub.len() as Int64) != 32i64 then
+        return 1i64
+    end
+    let nonzero: Bool = repeat max_iters 33 with i: Int64 = 0i64, nz: Bool = false
+        if i >= 32i64 then break nz end
+        continue(i + 1i64, nz || (pub.at(i as UInt64).unwrap_or(0u8) != 0u8))
+    end
+    if nonzero then 0i64 else 2i64 end
+end
+
+pure fn digit_at(raw: Bytes<0, 128>, pos: Int64) -> Int64
+    let b: UInt8 = raw.at(pos as UInt64).unwrap_or(0u8)
+    if b >= 48u8 && b <= 57u8 then (b - 48u8) as Int64 else -1i64 end
+end
+
+pure fn parse_2d(raw: Bytes<0, 128>, pos: Int64) -> Int64
+    let d0: Int64 = digit_at(raw, pos)
+    let d1: Int64 = digit_at(raw, pos + 1i64)
+    if d0 < 0i64 || d1 < 0i64 then -1i64 else d0 * 10i64 + d1 end
+end
+
+pure fn days_in_month_utc(y: Int64, m: Int64) -> Int64
+    if m == 2i64 then if (y % 4i64 == 0i64) && (y % 100i64 != 0i64 || y % 400i64 == 0i64) then 29i64 else 28i64 end else if m == 4i64 || m == 6i64 || m == 9i64 || m == 11i64 then 30i64 else 31i64 end end
+end
+
+export pure fn is_canonical_rfc3339_utc_bytes(raw: Bytes<0, 128>) -> Bool
+    let n: Int64 = raw.len() as Int64
+    if n < 20i64 || n > 30i64 || raw.at((n - 1i64) as UInt64).unwrap_or(0u8) != 90u8 then
+        return false
+    end
+    if raw.at(4u64).unwrap_or(0u8) != 45u8 || raw.at(7u64).unwrap_or(0u8) != 45u8 || raw.at(10u64).unwrap_or(0u8) != 84u8 || raw.at(13u64).unwrap_or(0u8) != 58u8 || raw.at(16u64).unwrap_or(0u8) != 58u8 then
+        return false
+    end
+    let yhi: Int64 = parse_2d(raw, 0i64)
+    let ylo: Int64 = parse_2d(raw, 2i64)
+    let mo: Int64 = parse_2d(raw, 5i64)
+    let dy: Int64 = parse_2d(raw, 8i64)
+    let hr: Int64 = parse_2d(raw, 11i64)
+    let mn: Int64 = parse_2d(raw, 14i64)
+    let sc: Int64 = parse_2d(raw, 17i64)
+    if yhi < 0i64 || ylo < 0i64 || mo < 1i64 || mo > 12i64 || dy < 1i64 || hr < 0i64 || hr > 23i64 || mn < 0i64 || mn > 59i64 || sc < 0i64 || sc > 59i64 then
+        return false
+    end
+    if dy > days_in_month_utc(yhi * 100i64 + ylo, mo) then
+        return false
+    end
+    if n == 20i64 then
+        return true
+    end
+    if raw.at(19u64).unwrap_or(0u8) != 46u8 || n < 22i64 || digit_at(raw, n - 2i64) <= 0i64 then
+        return false
+    end
+    repeat max_iters 12 with i: Int64 = 20i64
+        if i >= n - 1i64 then break true end
+        if digit_at(raw, i) < 0i64 then break false end
+        continue(i + 1i64)
+    end
+end
+
+export pure fn validate_signed_packet_meta(in: PacketMetaIn) -> PacketMetaOut
+    if in.version != 1u8 then
+        return PacketMetaOut { err_code: 1i64, err_detail: in.version as Int64 }
+    end
+    if !valid_packet_token_bytes(in.stream_id, false) then
+        return PacketMetaOut { err_code: 2i64, err_detail: 0i64 }
+    end
+    if !valid_packet_token_bytes(in.swarm_id, true) || !valid_packet_token_bytes(in.task_id, true) || !valid_packet_token_bytes(in.author_id, false) then
+        return PacketMetaOut { err_code: 3i64, err_detail: 0i64 }
+    end
+    if !classify_packet_kind(in.kind).valid then
+        return PacketMetaOut { err_code: 4i64, err_detail: 0i64 }
+    end
+    if in.total > 0u64 && (in.total > 1048576u64 || in.seq >= in.total) then
+        return PacketMetaOut { err_code: 5i64, err_detail: 0i64 }
+    end
+    if in.max_payload_size < 0i64 || in.max_payload_size > 65536i64 then
+        return PacketMetaOut { err_code: 6i64, err_detail: 65536i64 }
+    end
+    let limit: Int64 = if in.max_payload_size > 0i64 then in.max_payload_size else 65536i64 end
+    if in.payload_len < 0i64 || in.payload_len > limit then
+        return PacketMetaOut { err_code: 7i64, err_detail: limit }
+    end
+    if in.check_payload_bytes then
+        if in.actual_payload_len != in.payload_len then
+            return PacketMetaOut { err_code: 8i64, err_detail: limit }
+        end
+        if in.actual_payload_len > limit then
+            return PacketMetaOut { err_code: 9i64, err_detail: limit }
+        end
+        if !in.payload_digest_match then
+            return PacketMetaOut { err_code: 10i64, err_detail: limit }
+        end
+    end
+    if (in.payload_sha256.len() as Int64) != 64i64 || !is_valid_sha256_hex_bytes(in.payload_sha256) then
+        return PacketMetaOut { err_code: 11i64, err_detail: 0i64 }
+    end
+    if (in.prev_packet_hash.len() as Int64) > 0i64 && !is_valid_sha256_hex_bytes(in.prev_packet_hash) then
+        return PacketMetaOut { err_code: 12i64, err_detail: 0i64 }
+    end
+    let ts_len: Int64 = in.timestamp_utc.len() as Int64
+    if ts_len == 0i64 || in.timestamp_utc.at((ts_len - 1i64) as UInt64).unwrap_or(0u8) != 90u8 then
+        return PacketMetaOut { err_code: 13i64, err_detail: 0i64 }
+    end
+    if !is_canonical_rfc3339_utc_bytes(in.timestamp_utc) then
+        return PacketMetaOut { err_code: 14i64, err_detail: 0i64 }
+    end
+    let pk_rc: Int64 = validate_ed25519_pubkey(in.author_pub_key)
+    if pk_rc != 0i64 then
+        return PacketMetaOut { err_code: 14i64 + pk_rc, err_detail: in.author_pub_key.len() as Int64 }
+    end
+    if in.check_sig_len && in.sig_len != 64i64 then
+        return PacketMetaOut { err_code: 17i64, err_detail: in.sig_len }
+    end
+    PacketMetaOut { err_code: 0i64, err_detail: limit }
+end
+
+export pure fn plan_sign_packet(version: UInt8, max_payload_size: Int64, payload_len: Int64, author_id_empty: Bool, seq: UInt64, prev_hash_empty: Bool) -> SignPlanOut
+    let eff_ver: UInt8 = if version == 0u8 then 1u8 else version end
+    let eff_max: Int64 = if max_payload_size == 0i64 && payload_len <= 4096i64 then 4096i64 else max_payload_size end
+    let limit: Int64 = if eff_max > 0i64 && eff_max <= 65536i64 then eff_max else 65536i64 end
+    SignPlanOut { version: eff_ver, max_payload_size: eff_max, limit: limit, payload_too_large: payload_len > limit, set_genesis_hash: seq == 0u64 && prev_hash_empty, use_pub_author_id: author_id_empty }
+end
+
+export pure fn validate_packet_ranges(starts: Seq<UInt64, 0, 4096>, stops: Seq<UInt64, 0, 4096>, raw_count: Int64) -> RangeCheckOut
+    if raw_count > 4096i64 || (starts.len() as Int64) > 4096i64 || (stops.len() as Int64) > 4096i64 then
+        return RangeCheckOut { err_code: 1i64, bad_idx: -1i64, bad_start: 0u64, bad_stop: 0u64 }
+    end
+    let n: Int64 = min_i64(starts.len() as Int64, stops.len() as Int64)
+    repeat max_iters 4097 with i: Int64 = 0i64
+        if i >= n then break RangeCheckOut { err_code: 0i64, bad_idx: -1i64, bad_start: 0u64, bad_stop: 0u64 } end
+        let st: UInt64 = starts.get(i as UInt64).unwrap_or(0u64)
+        let sp: UInt64 = stops.get(i as UInt64).unwrap_or(0u64)
+        if st >= sp then break RangeCheckOut { err_code: 2i64, bad_idx: i, bad_start: st, bad_stop: sp } end
+        if sp > 1048576u64 then break RangeCheckOut { err_code: 3i64, bad_idx: i, bad_start: st, bad_stop: sp } end
+        continue(i + 1i64)
+    end
+end
+
+pure fn cmp_pkt_range(a: PktRange, b: PktRange) -> Bool
+    if a.start != b.start then a.start < b.start else a.stop < b.stop end
+end
+
+pure fn app_pkt_range(xs: Seq<PktRange, 0, 4096>, v: PktRange) -> (Bool, Seq<PktRange, 0, 4096>)
+    let r: Result<Seq<PktRange, 0, 4096>, Unit> = xs.append(v)
+    match r Ok(ns) -> (true, ns) Err(_) -> (false, xs) end
+end
+
+export pure fn normalize_packet_ranges(starts: Seq<UInt64, 0, 4096>, stops: Seq<UInt64, 0, 4096>, raw_count: Int64) -> NormalizeRangesOut
+    let empty_r: Seq<PktRange, 0, 4096> = []
+    let chk: RangeCheckOut = validate_packet_ranges(starts, stops, raw_count)
+    if chk.err_code != 0i64 then
+        return NormalizeRangesOut { err_code: chk.err_code, bad_idx: chk.bad_idx, bad_start: chk.bad_start, bad_stop: chk.bad_stop, ranges: empty_r, total_wanted: 0u64 }
+    end
+    let n: Int64 = min_i64(starts.len() as Int64, stops.len() as Int64)
+    if n == 0i64 then
+        return NormalizeRangesOut { err_code: 0i64, bad_idx: -1i64, bad_start: 0u64, bad_stop: 0u64, ranges: empty_r, total_wanted: 0u64 }
+    end
+    let built: (Bool, Seq<PktRange, 0, 4096>) = repeat max_iters 4097 with i: Int64 = 0i64, acc: Seq<PktRange, 0, 4096> = empty_r
+        if i >= n then break (true, acc) end
+        let ar: (Bool, Seq<PktRange, 0, 4096>) = app_pkt_range(acc, PktRange { start: starts.get(i as UInt64).unwrap_or(0u64), stop: stops.get(i as UInt64).unwrap_or(0u64) })
+        if !ar.0 then break ar end
+        continue(i + 1i64, ar.1)
+    end
+    if !built.0 then
+        return NormalizeRangesOut { err_code: 1i64, bad_idx: -1i64, bad_start: 0u64, bad_stop: 0u64, ranges: empty_r, total_wanted: 0u64 }
+    end
+    let sorted: Seq<PktRange, 0, 4096> = built.1.sort(cmp_pkt_range)
+    let first: PktRange = sorted.get(0u64).unwrap_or(PktRange { start: 0u64, stop: 0u64 })
+    let merged: (Bool, Seq<PktRange, 0, 4096>, PktRange, UInt64) = repeat max_iters 4097 with i: Int64 = 1i64, acc: Seq<PktRange, 0, 4096> = empty_r, cur: PktRange = first, tot: UInt64 = 0u64
+        if i >= n then
+            let ar: (Bool, Seq<PktRange, 0, 4096>) = app_pkt_range(acc, cur)
+            break (ar.0, ar.1, cur, tot + (cur.stop - cur.start))
+        end
+        let nxt: PktRange = sorted.get(i as UInt64).unwrap_or(cur)
+        if nxt.start <= cur.stop then
+            continue(i + 1i64, acc, PktRange { start: cur.start, stop: max_u64(cur.stop, nxt.stop) }, tot)
+        end
+        let ar: (Bool, Seq<PktRange, 0, 4096>) = app_pkt_range(acc, cur)
+        if !ar.0 then break (false, acc, cur, tot) end
+        continue(i + 1i64, ar.1, nxt, tot + (cur.stop - cur.start))
+    end
+    if !merged.0 then
+        return NormalizeRangesOut { err_code: 1i64, bad_idx: -1i64, bad_start: 0u64, bad_stop: 0u64, ranges: empty_r, total_wanted: 0u64 }
+    end
+    NormalizeRangesOut { err_code: 0i64, bad_idx: -1i64, bad_start: 0u64, bad_stop: 0u64, ranges: merged.1, total_wanted: merged.3 }
+end
+
+export pure fn validate_bitset_slice_meta(bit_count: UInt64, bitset_len: Int64, final_byte: UInt8) -> Int64
+    if bit_count > 1048576u64 then
+        return 1i64
+    end
+    let want_bytes: Int64 = ((bit_count + 7u64) / 8u64) as Int64
+    if bitset_len != want_bytes then
+        return 2i64
+    end
+    let rem: UInt64 = bit_count % 8u64
+    if rem != 0u64 && want_bytes > 0i64 then
+        let unused_mask: UInt8 = ((255u64 << rem) & 255u64) as UInt8
+        if (final_byte & unused_mask) != 0u8 then
+            return 3i64
+        end
+    end
+    0i64
+end
+
+export pure fn validate_encode_bitset_seqs(base_seq: UInt64, bit_count: UInt64, seqs: Seq<UInt64, 0, 1048576>) -> EncodeSeqsCheckOut
+    if bit_count > 1048576u64 then
+        return EncodeSeqsCheckOut { err_code: 1i64, bad_seq: 0u64, want_bytes: 0i64 }
+    end
+    let n: Int64 = seqs.len() as Int64
+    if bit_count == 0u64 then
+        if n > 0i64 then
+            return EncodeSeqsCheckOut { err_code: 2i64, bad_seq: 0u64, want_bytes: 0i64 }
+        end
+        return EncodeSeqsCheckOut { err_code: 0i64, bad_seq: 0u64, want_bytes: 0i64 }
+    end
+    let want_bytes: Int64 = ((bit_count + 7u64) / 8u64) as Int64
+    repeat max_iters 1048577 with i: Int64 = 0i64
+        if i >= n then break EncodeSeqsCheckOut { err_code: 0i64, bad_seq: 0u64, want_bytes: want_bytes } end
+        let sq: UInt64 = seqs.get(i as UInt64).unwrap_or(0u64)
+        if sq < base_seq || (sq - base_seq) >= bit_count then
+            break EncodeSeqsCheckOut { err_code: 3i64, bad_seq: sq, want_bytes: want_bytes }
+        end
+        continue(i + 1i64)
+    end
+end
+
+export pure fn bitset_has_seq(base_seq: UInt64, bit_count: UInt64, bitset: Bytes<0, 131072>, seq: UInt64) -> BitsetHasSeqOut
+    let blen: Int64 = bitset.len() as Int64
+    let last_b: UInt8 = if blen > 0i64 then bitset.at((blen - 1i64) as UInt64).unwrap_or(0u8) else 0u8 end
+    let rc: Int64 = validate_bitset_slice_meta(bit_count, blen, last_b)
+    let want_bytes: Int64 = ((bit_count + 7u64) / 8u64) as Int64
+    if rc != 0i64 then
+        return BitsetHasSeqOut { err_code: rc, want_bytes: want_bytes, has: false }
+    end
+    if seq < base_seq || (seq - base_seq) >= bit_count then
+        return BitsetHasSeqOut { err_code: 0i64, want_bytes: want_bytes, has: false }
+    end
+    let off: UInt64 = seq - base_seq
+    let b: UInt8 = bitset.at(off / 8u64).unwrap_or(0u8)
+    let bit: UInt8 = (1u64 << (off % 8u64)) as UInt8
+    BitsetHasSeqOut { err_code: 0i64, want_bytes: want_bytes, has: (b & bit) != 0u8 }
+end
+
+pure fn flush_u64_chunk(chunks: Seq<U64Chunk, 0, 4097>, cur: Seq<UInt64, 0, 256>) -> (Bool, Seq<U64Chunk, 0, 4097>)
+    if (cur.len() as Int64) == 0i64 then
+        return (true, chunks)
+    end
+    let r: Result<Seq<U64Chunk, 0, 4097>, Unit> = chunks.append(U64Chunk { items: cur })
+    match r Ok(nc) -> (true, nc) Err(_) -> (false, chunks) end
+end
+
+pure fn push_u64(chunks: Seq<U64Chunk, 0, 4097>, cur: Seq<UInt64, 0, 256>, v: UInt64) -> (Bool, Seq<U64Chunk, 0, 4097>, Seq<UInt64, 0, 256>)
+    if (cur.len() as Int64) >= 256i64 then
+        let fl: (Bool, Seq<U64Chunk, 0, 4097>) = flush_u64_chunk(chunks, cur)
+        if !fl.0 then
+            return (false, chunks, cur)
+        end
+        let empty_u: Seq<UInt64, 0, 256> = []
+        let r2: Result<Seq<UInt64, 0, 256>, Unit> = empty_u.append(v)
+        return match r2 Ok(n2) -> (true, fl.1, n2) Err(_) -> (false, fl.1, cur) end
+    end
+    let r1: Result<Seq<UInt64, 0, 256>, Unit> = cur.append(v)
+    match r1 Ok(nc) -> (true, chunks, nc) Err(_) -> (false, chunks, cur) end
+end
+
+export pure fn decode_seqs_from_bitset(base_seq: UInt64, bit_count: UInt64, bitset: Bytes<0, 131072>) -> BitsetSeqsOut
+    let empty_c: Seq<U64Chunk, 0, 4097> = []
+    let empty_cur: Seq<UInt64, 0, 256> = []
+    let blen: Int64 = bitset.len() as Int64
+    let last_b: UInt8 = if blen > 0i64 then bitset.at((blen - 1i64) as UInt64).unwrap_or(0u8) else 0u8 end
+    let rc: Int64 = validate_bitset_slice_meta(bit_count, blen, last_b)
+    let want_bytes: Int64 = ((bit_count + 7u64) / 8u64) as Int64
+    if rc != 0i64 || bit_count == 0u64 then
+        return BitsetSeqsOut { err_code: rc, want_bytes: want_bytes, chunks: empty_c }
+    end
+    let st: (Bool, Seq<U64Chunk, 0, 4097>, Seq<UInt64, 0, 256>) = repeat max_iters 131075 with b_idx: Int64 = 0i64, chunks: Seq<U64Chunk, 0, 4097> = empty_c, cur: Seq<UInt64, 0, 256> = empty_cur
+        if b_idx >= blen then break (true, chunks, cur) end
+        let b: UInt8 = bitset.at(b_idx as UInt64).unwrap_or(0u8)
+        if b == 0u8 then continue(b_idx + 1i64, chunks, cur) end
+        let base_off: UInt64 = base_seq + (b_idx as UInt64) * 8u64
+        let inner: (Bool, Seq<U64Chunk, 0, 4097>, Seq<UInt64, 0, 256>) = repeat max_iters 9 with bit: Int64 = 0i64, ch: Seq<U64Chunk, 0, 4097> = chunks, cr: Seq<UInt64, 0, 256> = cur
+            if bit >= 8i64 then break (true, ch, cr) end
+            if (b & ((1u64 << (bit as UInt64)) as UInt8)) == 0u8 then continue(bit + 1i64, ch, cr) end
+            let p: (Bool, Seq<U64Chunk, 0, 4097>, Seq<UInt64, 0, 256>) = push_u64(ch, cr, base_off + (bit as UInt64))
+            if !p.0 then break p end
+            continue(bit + 1i64, p.1, p.2)
+        end
+        if !inner.0 then break inner end
+        continue(b_idx + 1i64, inner.1, inner.2)
+    end
+    if !st.0 then
+        return BitsetSeqsOut { err_code: 8i64, want_bytes: want_bytes, chunks: empty_c }
+    end
+    let fl: (Bool, Seq<U64Chunk, 0, 4097>) = flush_u64_chunk(st.1, st.2)
+    if !fl.0 then
+        return BitsetSeqsOut { err_code: 8i64, want_bytes: want_bytes, chunks: empty_c }
+    end
+    BitsetSeqsOut { err_code: 0i64, want_bytes: want_bytes, chunks: fl.1 }
+end
+
+pure fn read_uvarint_at(buf: Bytes<0, 1048576>, start_pos: Int64, n_buf: Int64) -> (Int64, UInt64)
+    repeat max_iters 11 with idx: Int64 = 0i64, x: UInt64 = 0u64, sh: UInt64 = 0u64
+        let pos: Int64 = start_pos + idx
+        if pos >= n_buf then break (0i64, 0u64) end
+        if idx >= 10i64 then break (-(idx + 1i64), 0u64) end
+        let b: UInt8 = buf.at(pos as UInt64).unwrap_or(0u8)
+        if b < 128u8 then
+            if idx == 9i64 && b > 1u8 then break (-(idx + 1i64), 0u64) end
+            break (idx + 1i64, x | ((b as UInt64) << sh))
+        end
+        continue(idx + 1i64, x | (((b & 127u8) as UInt64) << sh), sh + 7u64)
+    end
+end
+
+pure fn flush_span_chunk(chunks: Seq<RleSpanChunk, 0, 4097>, cur: Seq<BitSpan, 0, 256>) -> (Bool, Seq<RleSpanChunk, 0, 4097>)
+    if (cur.len() as Int64) == 0i64 then
+        return (true, chunks)
+    end
+    let r: Result<Seq<RleSpanChunk, 0, 4097>, Unit> = chunks.append(RleSpanChunk { items: cur })
+    match r Ok(nc) -> (true, nc) Err(_) -> (false, chunks) end
+end
+
+pure fn push_span(chunks: Seq<RleSpanChunk, 0, 4097>, cur: Seq<BitSpan, 0, 256>, sp: BitSpan) -> (Bool, Seq<RleSpanChunk, 0, 4097>, Seq<BitSpan, 0, 256>)
+    if (cur.len() as Int64) >= 256i64 then
+        let fl: (Bool, Seq<RleSpanChunk, 0, 4097>) = flush_span_chunk(chunks, cur)
+        if !fl.0 then
+            return (false, chunks, cur)
+        end
+        let empty_sp: Seq<BitSpan, 0, 256> = []
+        let r2: Result<Seq<BitSpan, 0, 256>, Unit> = empty_sp.append(sp)
+        return match r2 Ok(nc) -> (true, fl.1, nc) Err(_) -> (false, fl.1, cur) end
+    end
+    let r1: Result<Seq<BitSpan, 0, 256>, Unit> = cur.append(sp)
+    match r1 Ok(nc) -> (true, chunks, nc) Err(_) -> (false, chunks, cur) end
+end
+
+export pure fn decode_bitset_rle(rle: Bytes<0, 1048576>, max_bits_in: UInt64) -> RleDecodeOut
+    let empty_c: Seq<RleSpanChunk, 0, 4097> = []
+    let empty_cur: Seq<BitSpan, 0, 256> = []
+    let n: Int64 = rle.len() as Int64
+    if n < 2i64 || n > 1048576i64 then
+        return RleDecodeOut { err_code: 1i64, bad_detail: n as UInt64, bit_count: 0u64, span_chunks: empty_c }
+    end
+    let max_bits: UInt64 = if max_bits_in == 0u64 || max_bits_in > 1048576u64 then 1048576u64 else max_bits_in end
+    let hdr: UInt8 = rle.at(0u64).unwrap_or(0u8)
+    if (hdr & 254u8) != 2u8 then
+        return RleDecodeOut { err_code: 2i64, bad_detail: hdr as UInt64, bit_count: 0u64, span_chunks: empty_c }
+    end
+    let uv0: (Int64, UInt64) = read_uvarint_at(rle, 1i64, n)
+    if uv0.0 <= 0i64 then
+        return RleDecodeOut { err_code: 3i64, bad_detail: 0u64, bit_count: 0u64, span_chunks: empty_c }
+    end
+    let pos0: Int64 = 1i64 + uv0.0
+    let bit_count: UInt64 = uv0.1
+    if bit_count > max_bits then
+        return RleDecodeOut { err_code: 4i64, bad_detail: bit_count, bit_count: max_bits, span_chunks: empty_c }
+    end
+    if bit_count == 0u64 then
+        if pos0 != n then
+            return RleDecodeOut { err_code: 5i64, bad_detail: 0u64, bit_count: 0u64, span_chunks: empty_c }
+        end
+        return RleDecodeOut { err_code: 0i64, bad_detail: 0u64, bit_count: 0u64, span_chunks: empty_c }
+    end
+    let st: (Int64, UInt64, UInt64, Seq<RleSpanChunk, 0, 4097>, Seq<BitSpan, 0, 256>) = repeat max_iters 1048577 with pos: Int64 = pos0, offset: UInt64 = 0u64, cur_bit: UInt8 = hdr & 1u8, chunks: Seq<RleSpanChunk, 0, 4097> = empty_c, cur: Seq<BitSpan, 0, 256> = empty_cur
+        if pos >= n then break (0i64, offset, 0u64, chunks, cur) end
+        let uv: (Int64, UInt64) = read_uvarint_at(rle, pos, n)
+        if uv.0 <= 0i64 || uv.1 == 0u64 then break (6i64, 0u64, 0u64, chunks, cur) end
+        let run_len: UInt64 = uv.1
+        if run_len > (bit_count - offset) then break (7i64, bit_count, 0u64, chunks, cur) end
+        let next_off: UInt64 = offset + run_len
+        if cur_bit == 1u8 then
+            let pushed: (Bool, Seq<RleSpanChunk, 0, 4097>, Seq<BitSpan, 0, 256>) = push_span(chunks, cur, BitSpan { start: offset, stop: next_off })
+            if !pushed.0 then break (8i64, 0u64, 0u64, pushed.1, pushed.2) end
+            continue(pos + uv.0, next_off, cur_bit ^ 1u8, pushed.1, pushed.2)
+        end
+        continue(pos + uv.0, next_off, cur_bit ^ 1u8, chunks, cur)
+    end
+    if st.0 != 0i64 then
+        return RleDecodeOut { err_code: st.0, bad_detail: st.1, bit_count: bit_count, span_chunks: empty_c }
+    end
+    if st.1 != bit_count then
+        return RleDecodeOut { err_code: 9i64, bad_detail: st.1, bit_count: bit_count, span_chunks: empty_c }
+    end
+    let fl: (Bool, Seq<RleSpanChunk, 0, 4097>) = flush_span_chunk(st.3, st.4)
+    if !fl.0 then
+        return RleDecodeOut { err_code: 8i64, bad_detail: 0u64, bit_count: bit_count, span_chunks: empty_c }
+    end
+    RleDecodeOut { err_code: 0i64, bad_detail: 0u64, bit_count: bit_count, span_chunks: fl.1 }
+end
+
+pure fn hex_byte(v: UInt8) -> Utf8<0, 4>
+    let digits: Utf8<0, 16> = "0123456789abcdef"
+    let hi: UInt64 = (v >> 4u8) as UInt64
+    let lo: UInt64 = (v & 15u8) as UInt64
+    let rh: Result<Utf8<0, 2>, Unit> = digits.byte_slice(hi, hi + 1u64)
+    let rl: Result<Utf8<0, 2>, Unit> = digits.byte_slice(lo, lo + 1u64)
+    let sh: Utf8<0, 2> = match rh Ok(s) -> s Err(_) -> "0" end
+    let sl: Utf8<0, 2> = match rl Ok(s) -> s Err(_) -> "0" end
+    let jr: Result<Utf8<0, 4>, Unit> = str_join([sh, sl], "")
+    match jr Ok(s) -> s Err(_) -> "00" end
+end
+
+pure fn app_hex4(xs: Seq<Utf8<0, 4>, 0, 16>, s: Utf8<0, 4>) -> (Bool, Seq<Utf8<0, 4>, 0, 16>)
+    let r: Result<Seq<Utf8<0, 4>, 0, 16>, Unit> = xs.append(s)
+    match r Ok(ns) -> (true, ns) Err(_) -> (false, xs) end
+end
+
+pure fn uvarint_hex(val: UInt64) -> (Bool, Utf8<0, 32>)
+    let st: (Bool, Seq<Utf8<0, 4>, 0, 16>) = repeat max_iters 11 with v: UInt64 = val, acc: Seq<Utf8<0, 4>, 0, 16> = []
+        if v < 128u64 then
+            break app_hex4(acc, hex_byte(v as UInt8))
+        end
+        let ar: (Bool, Seq<Utf8<0, 4>, 0, 16>) = app_hex4(acc, hex_byte(((v & 127u64) | 128u64) as UInt8))
+        if !ar.0 then break ar end
+        continue(v >> 7u64, ar.1)
+    end
+    if !st.0 then
+        return (false, "")
+    end
+    let jr: Result<Utf8<0, 32>, Unit> = str_join(st.1, "")
+    match jr Ok(s) -> (true, s) Err(_) -> (false, "") end
+end
+
+pure fn roll_hex_chunk(outer: Seq<Utf8<0, 65536>, 0, 128>, cur: Seq<Utf8<0, 32>, 0, 2048>, tok: Utf8<0, 32>) -> (Bool, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>)
+    let jr: Result<Utf8<0, 65536>, Unit> = str_join(cur, "")
+    match jr
+        Ok(s) -> roll_hex_outer(outer, cur, s, tok)
+        Err(_) -> (false, outer, cur)
+    end
+end
+
+pure fn roll_hex_outer(outer: Seq<Utf8<0, 65536>, 0, 128>, cur: Seq<Utf8<0, 32>, 0, 2048>, s: Utf8<0, 65536>, tok: Utf8<0, 32>) -> (Bool, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>)
+    let o_res: Result<Seq<Utf8<0, 65536>, 0, 128>, Unit> = outer.append(s)
+    match o_res
+        Ok(no) -> roll_hex_tok(no, cur, tok)
+        Err(_) -> (false, outer, cur)
+    end
+end
+
+pure fn roll_hex_tok(no: Seq<Utf8<0, 65536>, 0, 128>, cur: Seq<Utf8<0, 32>, 0, 2048>, tok: Utf8<0, 32>) -> (Bool, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>)
+    let empty_t: Seq<Utf8<0, 32>, 0, 2048> = []
+    let cr: Result<Seq<Utf8<0, 32>, 0, 2048>, Unit> = empty_t.append(tok)
+    match cr Ok(nc) -> (true, no, nc) Err(_) -> (false, no, cur) end
+end
+
+pure fn push_hex_tok(outer: Seq<Utf8<0, 65536>, 0, 128>, cur: Seq<Utf8<0, 32>, 0, 2048>, tok: Utf8<0, 32>) -> (Bool, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>)
+    if (cur.len() as Int64) >= 2048i64 then
+        return roll_hex_chunk(outer, cur, tok)
+    end
+    let r1: Result<Seq<Utf8<0, 32>, 0, 2048>, Unit> = cur.append(tok)
+    match r1 Ok(nc) -> (true, outer, nc) Err(_) -> (false, outer, cur) end
+end
+
+pure fn finalize_rle_hex(outer: Seq<Utf8<0, 65536>, 0, 128>, cur: Seq<Utf8<0, 32>, 0, 2048>, want_bytes: Int64) -> RleEncodeOut
+    let empty_b: Bytes<0, 2097152> = "".to_bytes()
+    let jr1: Result<Utf8<0, 65536>, Unit> = str_join(cur, "")
+    match jr1
+        Ok(tail_str) -> finalize_rle_chunks(outer, tail_str, want_bytes)
+        Err(_) -> RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b }
+    end
+end
+
+pure fn finalize_rle_chunks(outer: Seq<Utf8<0, 65536>, 0, 128>, tail_str: Utf8<0, 65536>, want_bytes: Int64) -> RleEncodeOut
+    let empty_b: Bytes<0, 2097152> = "".to_bytes()
+    let ar1: Result<Seq<Utf8<0, 65536>, 0, 128>, Unit> = outer.append(tail_str)
+    match ar1
+        Ok(all_chunks) -> finalize_rle_decode(all_chunks, want_bytes)
+        Err(_) -> RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b }
+    end
+end
+
+pure fn finalize_rle_decode(all_chunks: Seq<Utf8<0, 65536>, 0, 128>, want_bytes: Int64) -> RleEncodeOut
+    let empty_b: Bytes<0, 2097152> = "".to_bytes()
+    let jr2: Result<Utf8<0, 4194304>, Unit> = str_join(all_chunks, "")
+    match jr2
+        Ok(full_hex) -> finalize_rle_bytes(full_hex, want_bytes)
+        Err(_) -> RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b }
+    end
+end
+
+pure fn finalize_rle_bytes(full_hex: Utf8<0, 4194304>, want_bytes: Int64) -> RleEncodeOut
+    let empty_b: Bytes<0, 2097152> = "".to_bytes()
+    let dr: Result<Bytes<0, 2097152>, Unit> = hex_decode(full_hex)
+    match dr Ok(raw) -> RleEncodeOut { err_code: 0i64, want_bytes: want_bytes, data: raw } Err(_) -> RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b } end
+end
+
+export pure fn encode_bitset_rle(bitset: Bytes<0, 131072>, bit_count: UInt64) -> RleEncodeOut
+    let empty_b: Bytes<0, 2097152> = "".to_bytes()
+    let blen: Int64 = bitset.len() as Int64
+    let last_b: UInt8 = if blen > 0i64 then bitset.at((blen - 1i64) as UInt64).unwrap_or(0u8) else 0u8 end
+    let rc: Int64 = validate_bitset_slice_meta(bit_count, blen, last_b)
+    let want_bytes: Int64 = ((bit_count + 7u64) / 8u64) as Int64
+    if rc != 0i64 then
+        return RleEncodeOut { err_code: rc, want_bytes: want_bytes, data: empty_b }
+    end
+    if bit_count == 0u64 then
+        let dz: Result<Bytes<0, 2097152>, Unit> = hex_decode("0200")
+        return match dz Ok(d) -> RleEncodeOut { err_code: 0i64, want_bytes: 0i64, data: d } Err(_) -> RleEncodeOut { err_code: 8i64, want_bytes: 0i64, data: empty_b } end
+    end
+    let first_bit: UInt8 = bitset.at(0u64).unwrap_or(0u8) & 1u8
+    let vh: (Bool, Utf8<0, 32>) = uvarint_hex(bit_count)
+    if !vh.0 then
+        return RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b }
+    end
+    let p0: (Bool, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>) = push_hex_tok([], [], hex_byte(2u8 | first_bit))
+    let p1: (Bool, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>) = if p0.0 then push_hex_tok(p0.1, p0.2, vh.1) else p0 end
+    if !p1.0 then
+        return RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b }
+    end
+    let st: (Bool, UInt8, UInt64, UInt64, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>) = repeat max_iters 131075 with b_idx: Int64 = 0i64, processed: UInt64 = 0u64, cur_bit: UInt8 = first_bit, run_len: UInt64 = 0u64, outer: Seq<Utf8<0, 65536>, 0, 128> = p1.1, cur: Seq<Utf8<0, 32>, 0, 2048> = p1.2
+        if b_idx >= blen || processed >= bit_count then break (true, cur_bit, run_len, processed, outer, cur) end
+        let byte_v: UInt8 = bitset.at(b_idx as UInt64).unwrap_or(0u8)
+        let rem: UInt64 = bit_count - processed
+        let bits_in_byte: Int64 = if rem < 8u64 then rem as Int64 else 8i64 end
+        if bits_in_byte == 8i64 && ((cur_bit == 1u8 && byte_v == 255u8) || (cur_bit == 0u8 && byte_v == 0u8)) then
+            continue(b_idx + 1i64, processed + 8u64, cur_bit, run_len + 8u64, outer, cur)
+        end
+        let inner: (Bool, UInt8, UInt64, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>) = repeat max_iters 9 with bit: Int64 = 0i64, cb: UInt8 = cur_bit, rl: UInt64 = run_len, out_s: Seq<Utf8<0, 65536>, 0, 128> = outer, cur_s: Seq<Utf8<0, 32>, 0, 2048> = cur
+            if bit >= bits_in_byte then break (true, cb, rl, out_s, cur_s) end
+            let v: UInt8 = (byte_v >> (bit as UInt8)) & 1u8
+            if v == cb then continue(bit + 1i64, cb, rl + 1u64, out_s, cur_s) end
+            let rh: (Bool, Utf8<0, 32>) = uvarint_hex(rl)
+            if !rh.0 then break (false, cb, rl, out_s, cur_s) end
+            let pushed: (Bool, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>) = push_hex_tok(out_s, cur_s, rh.1)
+            if !pushed.0 then break (false, cb, rl, pushed.1, pushed.2) end
+            continue(bit + 1i64, v, 1u64, pushed.1, pushed.2)
+        end
+        if !inner.0 then break (false, inner.1, inner.2, processed, inner.3, inner.4) end
+        continue(b_idx + 1i64, processed + (bits_in_byte as UInt64), inner.1, inner.2, inner.3, inner.4)
+    end
+    if !st.0 then
+        return RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b }
+    end
+    let fr: (Bool, Utf8<0, 32>) = if st.2 > 0u64 then uvarint_hex(st.2) else (true, "") end
+    if !fr.0 then
+        return RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b }
+    end
+    let fin_toks: (Bool, Seq<Utf8<0, 65536>, 0, 128>, Seq<Utf8<0, 32>, 0, 2048>) = if st.2 > 0u64 then push_hex_tok(st.4, st.5, fr.1) else (true, st.4, st.5) end
+    if !fin_toks.0 then
+        return RleEncodeOut { err_code: 8i64, want_bytes: want_bytes, data: empty_b }
+    end
+    finalize_rle_hex(fin_toks.1, fin_toks.2, want_bytes)
+end
+
+export pure fn bitset_missing_ranges(base_seq: UInt64, bit_count: UInt64, bitset: Bytes<0, 131072>) -> BitsetRangesOut
+    let empty_c: Seq<RleSpanChunk, 0, 4097> = []
+    let empty_cur: Seq<BitSpan, 0, 256> = []
+    let blen: Int64 = bitset.len() as Int64
+    let last_b: UInt8 = if blen > 0i64 then bitset.at((blen - 1i64) as UInt64).unwrap_or(0u8) else 0u8 end
+    let rc: Int64 = validate_bitset_slice_meta(bit_count, blen, last_b)
+    let want_bytes: Int64 = ((bit_count + 7u64) / 8u64) as Int64
+    if rc != 0i64 || bit_count == 0u64 then
+        return BitsetRangesOut { err_code: rc, want_bytes: want_bytes, chunks: empty_c }
+    end
+    let full_bytes: Int64 = (bit_count / 8u64) as Int64
+    let st: (Bool, Bool, UInt64, Seq<RleSpanChunk, 0, 4097>, Seq<BitSpan, 0, 256>) = repeat max_iters 131075 with b_idx: Int64 = 0i64, in_gap: Bool = false, gap_start: UInt64 = 0u64, chunks: Seq<RleSpanChunk, 0, 4097> = empty_c, cur: Seq<BitSpan, 0, 256> = empty_cur
+        if b_idx >= blen then break (true, in_gap, gap_start, chunks, cur) end
+        let b: UInt8 = bitset.at(b_idx as UInt64).unwrap_or(0u8)
+        let lim: Int64 = if b_idx == full_bytes then (bit_count % 8u64) as Int64 else 8i64 end
+        let base_off: UInt64 = (b_idx as UInt64) * 8u64
+        if lim == 8i64 && b == 255u8 then
+            if in_gap then
+                let p: (Bool, Seq<RleSpanChunk, 0, 4097>, Seq<BitSpan, 0, 256>) = push_span(chunks, cur, BitSpan { start: base_seq + gap_start, stop: base_seq + base_off })
+                if !p.0 then break (false, in_gap, gap_start, p.1, p.2) end
+                continue(b_idx + 1i64, false, gap_start, p.1, p.2)
+            end
+            continue(b_idx + 1i64, false, gap_start, chunks, cur)
+        end
+        if lim == 8i64 && b == 0u8 then
+            let ngs: UInt64 = if !in_gap then base_off else gap_start end
+            continue(b_idx + 1i64, true, ngs, chunks, cur)
+        end
+        let inner: (Bool, Bool, UInt64, Seq<RleSpanChunk, 0, 4097>, Seq<BitSpan, 0, 256>) = repeat max_iters 9 with bit: Int64 = 0i64, ig: Bool = in_gap, gs: UInt64 = gap_start, ch: Seq<RleSpanChunk, 0, 4097> = chunks, cr: Seq<BitSpan, 0, 256> = cur
+            if bit >= lim then break (true, ig, gs, ch, cr) end
+            let present: Bool = (b & ((1u64 << (bit as UInt64)) as UInt8)) != 0u8
+            let off: UInt64 = base_off + (bit as UInt64)
+            if !present then
+                let ngs: UInt64 = if !ig then off else gs end
+                continue(bit + 1i64, true, ngs, ch, cr)
+            end
+            if ig then
+                let p: (Bool, Seq<RleSpanChunk, 0, 4097>, Seq<BitSpan, 0, 256>) = push_span(ch, cr, BitSpan { start: base_seq + gs, stop: base_seq + off })
+                if !p.0 then break (false, ig, gs, p.1, p.2) end
+                continue(bit + 1i64, false, gs, p.1, p.2)
+            end
+            continue(bit + 1i64, false, gs, ch, cr)
+        end
+        if !inner.0 then break inner end
+        continue(b_idx + 1i64, inner.1, inner.2, inner.3, inner.4)
+    end
+    if !st.0 then
+        return BitsetRangesOut { err_code: 8i64, want_bytes: want_bytes, chunks: empty_c }
+    end
+    let fin: (Bool, Seq<RleSpanChunk, 0, 4097>, Seq<BitSpan, 0, 256>) = if st.1 then push_span(st.3, st.4, BitSpan { start: base_seq + st.2, stop: base_seq + bit_count }) else (true, st.3, st.4) end
+    if !fin.0 then
+        return BitsetRangesOut { err_code: 8i64, want_bytes: want_bytes, chunks: empty_c }
+    end
+    let fl: (Bool, Seq<RleSpanChunk, 0, 4097>) = flush_span_chunk(fin.1, fin.2)
+    if !fl.0 then
+        return BitsetRangesOut { err_code: 8i64, want_bytes: want_bytes, chunks: empty_c }
+    end
+    BitsetRangesOut { err_code: 0i64, want_bytes: want_bytes, chunks: fl.1 }
+end
+
+export pure fn validate_packet_have_meta(stream_id: Bytes<0, 512>, swarm_id: Bytes<0, 512>, base_seq: UInt64, bit_count: UInt64, data_len: Int64) -> Int64
+    if !valid_packet_token_bytes(stream_id, false) || !valid_packet_token_bytes(swarm_id, true) then 1i64 else if bit_count > 1048576u64 || data_len > 1048576i64 then 2i64 else if base_seq > (18446744073709551615u64 - bit_count) then 3i64 else 0i64 end end end
+end
+
+export pure fn validate_packet_ack_meta(stream_id: Bytes<0, 512>, swarm_id: Bytes<0, 512>, cum_ack: UInt64, sel_base: UInt64, sel_bits: UInt64, sel_len: Int64, err_text: Bytes<0, 8192>) -> Int64
+    if !valid_packet_token_bytes(stream_id, false) || !valid_packet_token_bytes(swarm_id, true) then 1i64 else if cum_ack > 1048576u64 || sel_bits > 1048576u64 then 2i64 else if sel_len > 1048576i64 then 3i64 else if sel_base > (18446744073709551615u64 - sel_bits) then 4i64 else if (err_text.len() as Int64) > 4096i64 || !valid_packet_utf8_no_ctrl_bytes(err_text) then 5i64 else 0i64 end end end end end
+end
+
+pure fn op_want_bit(op: Utf8<0, 64>) -> UInt64
+    if op == "packet_manifest" then 1u64 else if op == "packet_data" then 2u64 else if op == "packet_have" then 4u64 else if op == "packet_want" then 8u64 else if op == "packet_ack" then 16u64 else 32u64 end end end end end
+end
+
+export pure fn validate_packet_envelope_meta(in: PacketEnvelopeIn) -> PacketEnvelopeOut
+    if !is_packet_op_valid(in.op) then
+        return PacketEnvelopeOut { err_code: 1i64, non_nil_count: 0i64 }
+    end
+    if !valid_packet_token_bytes(in.stream_id, false) || !valid_packet_token_bytes(in.swarm_id, true) || !valid_packet_token_bytes(in.msg_id, true) then
+        return PacketEnvelopeOut { err_code: 2i64, non_nil_count: 0i64 }
+    end
+    let cnt: Int64 = repeat max_iters 7 with i: Int64 = 0i64, c: Int64 = 0i64
+        if i >= 6i64 then break c end
+        continue(i + 1i64, if (in.present_mask & (1u64 << (i as UInt64))) != 0u64 then c + 1i64 else c end)
+    end
+    if cnt != 1i64 then
+        return PacketEnvelopeOut { err_code: 3i64, non_nil_count: cnt }
+    end
+    if (in.present_mask & op_want_bit(in.op)) == 0u64 then
+        return PacketEnvelopeOut { err_code: 4i64, non_nil_count: cnt }
+    end
+    if in.child_stream_id != in.stream_id || in.child_swarm_id != in.swarm_id then
+        return PacketEnvelopeOut { err_code: 5i64, non_nil_count: cnt }
+    end
+    PacketEnvelopeOut { err_code: 0i64, non_nil_count: cnt }
+end
+
+export pure fn normalize_scheduler_config(in: SchedCfg, max_lanes: Int64, def_chunk: Int64, def_init_rtt: Int64, def_min_rto: Int64, def_max_rto: Int64, def_base_bo: Int64, def_max_bo: Int64) -> SchedCfg
+    let raw_lanes: Int64 = if in.lanes_per_peer <= 0i64 then 4i64 else in.lanes_per_peer end
+    let eff_lanes: Int64 = if raw_lanes > max_lanes && max_lanes > 0i64 then max_lanes else raw_lanes end
+    let min_rto: Int64 = if in.min_rto_ns <= 0i64 then def_min_rto else in.min_rto_ns end
+    let min_cwnd: Float64 = if is_nan(in.min_cwnd) || in.min_cwnd <= 0.0 then 1.0 else in.min_cwnd end
+    let raw_max_cwnd: Float64 = if is_nan(in.max_cwnd) || in.max_cwnd <= 0.0 then 64.0 else in.max_cwnd end
+    let max_cwnd: Float64 = if raw_max_cwnd < min_cwnd then min_cwnd else raw_max_cwnd end
+    let raw_ssth: Float64 = if is_nan(in.initial_ssthresh) || in.initial_ssthresh <= 0.0 then 16.0 else in.initial_ssthresh end
+    let bb: Int64 = if in.base_backoff_ns <= 0i64 then def_base_bo else in.base_backoff_ns end
+    SchedCfg {
+        lanes_per_peer: eff_lanes,
+        default_chunk_bytes: if in.default_chunk_bytes <= 0i64 then def_chunk else in.default_chunk_bytes end,
+        initial_rtt_ns: if in.initial_rtt_ns <= 0i64 then def_init_rtt else in.initial_rtt_ns end,
+        min_rto_ns: min_rto,
+        max_rto_ns: max_i64(if in.max_rto_ns <= 0i64 then def_max_rto else in.max_rto_ns end, min_rto),
+        initial_cwnd: clamp_f64(if is_nan(in.initial_cwnd) || in.initial_cwnd <= 0.0 then 2.0 else in.initial_cwnd end, min_cwnd, max_cwnd),
+        min_cwnd: min_cwnd, max_cwnd: max_cwnd,
+        initial_ssthresh: if raw_ssth < min_cwnd then min_cwnd else raw_ssth end,
+        mult_decrease: if is_nan(in.mult_decrease) || in.mult_decrease <= 0.0 || in.mult_decrease >= 1.0 then 0.5 else in.mult_decrease end,
+        add_increase: if is_nan(in.add_increase) || in.add_increase <= 0.0 then 1.0 else in.add_increase end,
+        rtt_alpha: if is_nan(in.rtt_alpha) || in.rtt_alpha <= 0.0 || in.rtt_alpha >= 1.0 then 0.125 else in.rtt_alpha end,
+        rtt_beta: if is_nan(in.rtt_beta) || in.rtt_beta <= 0.0 || in.rtt_beta >= 1.0 then 0.25 else in.rtt_beta end,
+        throughput_alpha: if is_nan(in.throughput_alpha) || in.throughput_alpha <= 0.0 || in.throughput_alpha >= 1.0 then 0.25 else in.throughput_alpha end,
+        hedge_mult: if is_nan(in.hedge_mult) || in.hedge_mult <= 1.0 then 2.0 else in.hedge_mult end,
+        max_hedges: if in.max_hedges <= 0i64 then 2i64 else in.max_hedges end,
+        loss_backoff_at: if in.loss_backoff_at <= 0i64 then 3i64 else in.loss_backoff_at end,
+        base_backoff_ns: bb, max_backoff_ns: max_i64(if in.max_backoff_ns <= 0i64 then def_max_bo else in.max_backoff_ns end, bb),
+        byzantine_max: if in.byzantine_max <= 0i64 then 3i64 else in.byzantine_max end
+    }
+end
+
+export pure fn compute_rto_ns(srtt_in: Int64, rttvar_in: Int64, init_rtt_ns: Int64, hedge_mult: Float64, min_rto_ns: Int64, max_rto_ns: Int64) -> Int64
+    let srtt: Int64 = if srtt_in <= 0i64 then init_rtt_ns else srtt_in end
+    let rttvar: Int64 = if rttvar_in <= 0i64 then srtt / 2i64 else rttvar_in end
+    let hf: Float64 = (srtt as Float64) * (hedge_mult + 0.5)
+    let hedge_floor: Int64 = if is_nan(hf) || is_inf(hf) || hf >= 9223372036854775808.0 then max_rto_ns else hf as Int64 end
+    min_i64(max_i64(srtt + 4i64 * rttvar, max_i64(hedge_floor, min_rto_ns)), max_rto_ns)
+end
+
+export pure fn normalize_register_lanes(lanes: Int64, cfg_lanes: Int64, max_lanes: Int64) -> Int64
+    let n: Int64 = if lanes <= 0i64 then cfg_lanes else lanes end
+    if n > max_lanes then max_lanes else n end
+end
+
+export pure fn normalize_seed_rtt_ns(rtt_ns: Int64, min_rtt_ns: Int64) -> Int64
+    if rtt_ns <= 0i64 then 0i64 else max_i64(rtt_ns, min_rtt_ns) end
+end
+
+export pure fn compute_frame_chunk_size(idx: Int64, data_b64_len: Int64, default_chunk_bytes: Int64) -> Int64
+    if idx < 0i64 then 0i64 else if data_b64_len <= 0i64 then default_chunk_bytes else max_i64((data_b64_len * 3i64) / 4i64, 1i64) end end
+end
+
+export pure fn check_fast_tail_steal(cand_srtt_ns: Int64, init_rtt_ns: Int64, hedge_mult: Float64, now_ns: Int64, att_srtts_ns: Seq<Int64, 0, 64>, att_dispatched_ns: Seq<Int64, 0, 64>) -> Bool
+    let n: Int64 = att_srtts_ns.len() as Int64
+    if n == 0i64 || n != (att_dispatched_ns.len() as Int64) then
+        return false
+    end
+    let cand_srtt: Int64 = if cand_srtt_ns <= 0i64 then init_rtt_ns else cand_srtt_ns end
+    let thresh: Int64 = ((cand_srtt as Float64) * hedge_mult) as Int64
+    repeat max_iters 65 with i: Int64 = 0i64
+        if i >= n then break true end
+        let raw_att: Int64 = att_srtts_ns.get(i as UInt64).unwrap_or(0i64)
+        let att_srtt: Int64 = if raw_att <= 0i64 then init_rtt_ns else raw_att end
+        if cand_srtt * 2i64 > att_srtt then break false end
+        if (now_ns - att_dispatched_ns.get(i as UInt64).unwrap_or(0i64)) < thresh then break false end
+        continue(i + 1i64)
+    end
+end

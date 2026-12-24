@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision/internal/revw5"
 )
 
 // ProposalDigest returns the canonical SHA-256 digest of a SplitJoinProposal
@@ -110,6 +111,19 @@ func (p MergeProposal) ToContractMergeSpec(state *GraphState) contract.MergeSpec
 // EstimateSplitCostBenefit calculates the parallel speedup factor for splitting
 // parentUnits across childUnits with explicit join and coordination overheads.
 func EstimateSplitCostBenefit(parentUnits uint64, childUnits []uint64, joinOverhead, coordOverhead uint64, minSpeedup float64) SplitCostBenefit {
+	if len(childUnits) <= 128 {
+		res, err := revw5.TryEstimateSplitCostBenefit(parentUnits, childUnits, joinOverhead, coordOverhead, minSpeedup, DefaultMinSplitSpeedup)
+		if err == nil && !res.Overflow {
+			return SplitCostBenefit{
+				ParentEstimatedUnits:      res.ParentUnits,
+				ChildrenEstimatedUnits:    res.ChildrenUnits,
+				JoinOverheadUnits:         res.JoinOverhead,
+				CoordinationOverheadUnits: res.CoordOverhead,
+				EstimatedSpeedupFactor:    res.Speedup,
+				MinSpeedupThreshold:       res.MinSpeedup,
+			}
+		}
+	}
 	var sumChildren uint64
 	var maxChild uint64
 	for _, u := range childUnits {
@@ -199,7 +213,9 @@ func ProposeTestMatrixSplit(state GraphState, req TestMatrixSplitRequest) (Split
 			}
 		}
 		childCost := entry.EstimatedCostUnits
-		if childCost == 0 && parent.EstimatedCostUnits > 0 {
+		if computedCost, err := revw5.TryComputeMatrixChildCost(entry.EstimatedCostUnits, parent.EstimatedCostUnits, int64(len(req.Entries))); err == nil {
+			childCost = computedCost
+		} else if childCost == 0 && parent.EstimatedCostUnits > 0 {
 			childCost = max(uint64(1), parent.EstimatedCostUnits/uint64(len(req.Entries)))
 		}
 		childUnits = append(childUnits, childCost)
@@ -241,10 +257,14 @@ func ProposeTestMatrixSplit(state GraphState, req TestMatrixSplitRequest) (Split
 
 	// Net budget delta credits back the superseded parent's estimated cost so
 	// we never double-charge the parent plus all children.
-	totalNewCost := costBenefit.ChildrenEstimatedUnits + costBenefit.JoinOverheadUnits + costBenefit.CoordinationOverheadUnits
 	var netDelta uint64
-	if totalNewCost > parentUnits {
-		netDelta = totalNewCost - parentUnits
+	if ndRes, err := revw5.TryComputeSplitNetDelta(parentUnits, costBenefit.ChildrenEstimatedUnits, costBenefit.JoinOverheadUnits, costBenefit.CoordinationOverheadUnits); err == nil && !ndRes.F1 {
+		netDelta = ndRes.F0
+	} else {
+		totalNewCost := costBenefit.ChildrenEstimatedUnits + costBenefit.JoinOverheadUnits + costBenefit.CoordinationOverheadUnits
+		if totalNewCost > parentUnits {
+			netDelta = totalNewCost - parentUnits
+		}
 	}
 
 	primaryOut := "output"
@@ -497,20 +517,24 @@ func toActionPreconditions(p RevisionPreconditions, taskName string) contract.Ac
 
 func shortDigestTag(commitID, fallback string) string {
 	s := sanitizeNexumName(commitID)
-	if len(s) >= 8 {
-		return s[:8]
-	}
-	if s != "" {
-		return s
-	}
 	f := sanitizeNexumName(fallback)
-	if len(f) >= 8 {
-		return f[:8]
+	tag, err := revw5.TryShortDigestTagFromSanitized(s, f)
+	if err != nil {
+		if len(s) >= 8 {
+			return s[:8]
+		}
+		if s != "" {
+			return s
+		}
+		if len(f) >= 8 {
+			return f[:8]
+		}
+		if f != "" {
+			return f
+		}
+		return "rev"
 	}
-	if f != "" {
-		return f
-	}
-	return "rev"
+	return tag
 }
 
 func cloneSpeculation(s *contract.SpeculationSpec) *contract.SpeculationSpec {

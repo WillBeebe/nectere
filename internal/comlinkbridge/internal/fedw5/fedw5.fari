@@ -1,0 +1,693 @@
+fari 5
+
+export application fedw5
+
+profile
+    name "comlinkbridge_fedw5"
+    max_loop_steps 524288
+    max_alloc_bytes 33554432
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record CapEmaIn
+    prev_load: Int64
+    in_load: Int64
+    prev_idle: Int64
+    in_idle: Int64
+    prev_psi: Int64
+    in_psi: Int64
+    prev_rtt: Int64
+    in_rtt: Int64
+end
+
+export record CapEmaOut
+    load: Int64
+    idle: Int64
+    psi: Int64
+    rtt: Int64
+end
+
+export record ScoreCfgOut
+    policy: Utf8<0, 32>
+    task_kind: Utf8<0, 32>
+    is_mode_b: Bool
+    min_free: Int64
+    max_stale_ns: Int64
+    min_ram: UInt64
+    max_queue_factor: Int64
+    pref_role: Utf8<0, 32>
+    core_cap: Int64
+    ram_cap_gib: Int64
+    slot_cap: Int64
+end
+
+export record CandEvalIn
+    is_local: Bool
+    policy: Utf8<0, 32>
+    task_kind: Utf8<0, 32>
+    is_mode_b: Bool
+    online: Bool
+    proto_ver: Int64
+    proto_v2: Int64
+    proto_v3: Int64
+    hello_verified: Bool
+    allowed: Bool
+    accepts_self_known: Bool
+    accepts_self: Bool
+    stale_age_ns: Int64
+    has_updated_at: Bool
+    max_stale_ns: Int64
+    auth_quarantined: Bool
+    auth_healthy: Bool
+    auth_reason_code: Int64
+    spread_batch: Bool
+    inbound_max: Int64
+    inbound_active: Int64
+    max_queue_factor: Int64
+    free_slots: Int64
+    min_free: Int64
+    max_local_workers: Int64
+    cpu_cores: Int64
+    req_git_ref: Bool
+    supports_git_ref: Bool
+    has_req_hk: Bool
+    has_hk_match: Bool
+    has_req_caps: Bool
+    has_all_caps: Bool
+    compute_quote_rej: Int64
+    node_rej: Bool
+    node_delta: Int64
+    has_avail_tools: Bool
+    has_mode_b_tool: Bool
+    mem_total: UInt64
+    mem_avail: UInt64
+    min_ram: UInt64
+    disk_free: UInt64
+    min_disk_free: UInt64
+    swap_used: UInt64
+    max_swap_low_ram: UInt64
+    low_ram_swap_ceil: UInt64
+    fam_known: Bool
+    fam_pct: Int64
+    bucket_known: Bool
+    bucket_pct: Int64
+    cpu_idle_pct: Int64
+    load1m_milli: Int64
+    psi_milli: Int64
+    local_pressure: Bool
+    pref_role: Utf8<0, 32>
+    cand_role: Utf8<0, 32>
+    heavy_compute: Bool
+    pref_hk_match: Bool
+    warm_repo_match: Bool
+    go_cache_warm: Bool
+    dual_lane_ready: Bool
+    sticky_match: Bool
+    wake_p95_ms: Int64
+    rtt_ms: Int64
+    active_workers: Int64
+    max_spread_cores: Int64
+    avoid_count: Int64
+    has_standing: Bool
+    standing_delta: Int64
+end
+
+export record CandEvalOut
+    score: Int64
+    degraded: Bool
+    reject_code: Int64
+end
+
+export record CandRankIn
+    orig_idx: Int64
+    is_local: Bool
+    score: Int64
+    degraded: Bool
+    is_sticky: Bool
+end
+
+export record StickyPickOut
+    winner_idx: Int64
+    switched: Bool
+    retained_sticky: Bool
+end
+
+export record SplitTokensOut
+    ok: Bool
+    tokens: Seq<Bytes<0, 2048>, 0, 64>
+end
+
+export record CooldownStepOut
+    entered_new: Bool
+    failures: Int64
+    dur_ns: Int64
+end
+
+export record PeerProbeOut
+    allow: Bool
+    update_probe: Bool
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64 if a < b then a else b end end
+pure fn max_i64(a: Int64, b: Int64) -> Int64 if a > b then a else b end end
+
+export pure fn clamp_i64(v: Int64, lo: Int64, hi: Int64) -> Int64
+    if v < lo then lo else if v > hi then hi else v end end
+end
+
+export pure fn clamp_standing_delta(delta: Int64) -> Int64
+    clamp_i64(delta, -150i64, 150i64)
+end
+
+export pure fn ema_i64(prev_val: Int64, new_val: Int64) -> Int64
+    let num: Int64 = 3i64 * new_val + 7i64 * prev_val
+    if num >= 0i64 then (num + 5i64) / 10i64 else (num - 5i64) / 10i64 end
+end
+
+export pure fn apply_capacity_ema(in: CapEmaIn) -> CapEmaOut
+    let ld: Int64 = if in.prev_load > 0i64 || in.in_load > 0i64 then ema_i64(in.prev_load, in.in_load) else in.in_load end
+    let idl: Int64 = if in.prev_idle > 0i64 || in.in_idle > 0i64 then clamp_i64(ema_i64(in.prev_idle, in.in_idle), 0i64, 100i64) else in.in_idle end
+    let ps: Int64 = if in.prev_psi > 0i64 || in.in_psi > 0i64 then ema_i64(in.prev_psi, in.in_psi) else in.in_psi end
+    let rt: Int64 = if in.prev_rtt > 0i64 && in.in_rtt > 0i64 then ema_i64(in.prev_rtt, in.in_rtt) else in.in_rtt end
+    CapEmaOut { load: ld, idle: idl, psi: ps, rtt: rt }
+end
+
+export pure fn is_host_degraded(cpu_cores: Int64, load1m_milli: Int64, psi_milli: Int64, swap_used: UInt64, max_swap_low_ram: UInt64, local_pressure: Bool) -> Bool
+    local_pressure || (cpu_cores > 0i64 && load1m_milli > cpu_cores * 1500i64) || psi_milli > 25000i64 || swap_used > max_swap_low_ram
+end
+
+export pure fn has_mode_b_tool(has_gate_witness: Bool, has_cmd_exec: Bool, task_kind: Utf8<0, 32>) -> Bool
+    if task_kind == "gate_witness" then has_gate_witness || has_cmd_exec else has_cmd_exec end
+end
+
+export pure fn prepare_score_config(policy_in: Utf8<0, 32>, kind_in: Utf8<0, 32>, min_free_in: Int64, max_stale_in: Int64, min_ram_in: UInt64, def_min_ram: UInt64, max_qf_in: Int64, heavy: Bool, pref_role_in: Utf8<0, 32>) -> ScoreCfgOut
+    let kind: Utf8<0, 32> = if kind_in == "" then "llm_worker" else kind_in end
+    let core_cap: Int64 = if heavy then 64i64 else 8i64 end
+    let ram_cap: Int64 = if heavy then 64i64 else 16i64 end
+    let slot_cap: Int64 = if heavy then 32i64 else 16i64 end
+    ScoreCfgOut {
+        policy: policy_in, task_kind: kind, is_mode_b: kind == "build_test" || kind == "gate_witness",
+        min_free: if min_free_in <= 0i64 then 1i64 else min_free_in end,
+        max_stale_ns: if max_stale_in <= 0i64 then 90000000000i64 else max_stale_in end,
+        min_ram: if min_ram_in == 0u64 then def_min_ram else min_ram_in end,
+        max_queue_factor: if max_qf_in <= 0i64 then 2i64 else max_qf_in end,
+        pref_role: pref_role_in, core_cap: core_cap, ram_cap_gib: ram_cap, slot_cap: slot_cap
+    }
+end
+
+export pure fn eval_compute_quote_elig(req_quote: Bool, has_want_prof: Bool, has_peer_cred: Bool, cred_rem: Int64, peer_cred: Int64, has_fresh: Bool, found_prof: Bool, min_charge: Int64, prof_charge: Int64) -> Int64
+    let need_q: Bool = req_quote || has_want_prof
+    let chk_c: Bool = need_q || cred_rem != 0i64 || has_peer_cred
+    if !need_q && !chk_c then
+        return 0i64
+    end
+    if !has_fresh then
+        return if need_q then 1i64 else 0i64 end
+    end
+    if has_want_prof && !found_prof then
+        return 1i64
+    end
+    let req_c: Int64 = if has_want_prof then prof_charge else min_charge end
+    let avail: Int64 = if has_peer_cred then peer_cred else cred_rem end
+    if avail < 0i64 || (req_c > 0i64 && avail < req_c) then
+        return 2i64
+    end
+    0i64
+end
+
+pure fn check_candidate_elig(in: CandEvalIn) -> Int64
+    if in.is_local then
+        if in.policy == "mesh_only" then
+            return 1i64
+        end
+        if (in.max_local_workers > 0i64 || in.cpu_cores > 0i64) && in.free_slots < in.min_free then
+            return 2i64
+        end
+    else
+        if in.policy == "local_only" then
+            return 3i64
+        end
+        if !in.online then
+            return 4i64
+        end
+        if in.proto_ver != in.proto_v2 && in.proto_ver != in.proto_v3 then
+            return 5i64
+        end
+        if !in.hello_verified then
+            return 6i64
+        end
+        if !in.allowed then
+            return 7i64
+        end
+        if in.accepts_self_known && !in.accepts_self then
+            return 8i64
+        end
+        if in.has_updated_at && in.stale_age_ns > in.max_stale_ns then
+            return 9i64
+        end
+        if in.auth_quarantined then
+            return 10i64
+        end
+        if !in.auth_healthy then
+            return 11i64
+        end
+        if !in.is_mode_b && (in.spread_batch || in.task_kind == "verifier") && in.inbound_max > 0i64 && in.inbound_active >= in.inbound_max * in.max_queue_factor then
+            return 12i64
+        end
+        if in.free_slots < in.min_free then
+            return 2i64
+        end
+        if in.req_git_ref && !in.supports_git_ref then
+            return 13i64
+        end
+    end
+    if in.has_req_hk && !in.has_hk_match then
+        return 14i64
+    end
+    if in.has_req_caps && !in.has_all_caps then
+        return 15i64
+    end
+    if !in.is_local && in.compute_quote_rej != 0i64 then
+        return 15i64 + in.compute_quote_rej
+    end
+    if in.node_rej then
+        return 18i64
+    end
+    let legacy_pre: Bool = !in.is_local && !in.has_avail_tools && in.cpu_cores == 0i64 && !in.accepts_self_known
+    if in.is_mode_b then
+        if (!in.is_local && !(legacy_pre && in.task_kind == "build_test")) || in.has_avail_tools then
+            if !in.has_mode_b_tool then
+                return 19i64
+            end
+        end
+        if in.inbound_max > 0i64 && in.inbound_active >= in.inbound_max then
+            return 20i64
+        end
+    end
+    let has_mem: Bool = in.mem_total > 0u64 || in.mem_avail > 0u64
+    if has_mem && in.mem_avail < in.min_ram then
+        return 21i64
+    end
+    if in.disk_free > 0u64 && in.disk_free < in.min_disk_free then
+        return 22i64
+    end
+    if in.swap_used > in.max_swap_low_ram && has_mem && in.mem_avail < in.low_ram_swap_ceil then
+        return 23i64
+    end
+    if !in.is_mode_b then
+        if in.fam_known && in.fam_pct <= 0i64 then
+            return 24i64
+        end
+        if in.bucket_known && in.bucket_pct <= 2i64 then
+            return 25i64
+        end
+    end
+    0i64
+end
+
+export pure fn score_single_candidate(in: CandEvalIn, slot_cap: Int64, core_cap: Int64, ram_cap_gib: Int64) -> CandEvalOut
+    let rej: Int64 = check_candidate_elig(in)
+    if rej != 0i64 then
+        return CandEvalOut { score: 0i64, degraded: false, reject_code: rej }
+    end
+    let deg: Bool = is_host_degraded(in.cpu_cores, in.load1m_milli, in.psi_milli, in.swap_used, in.max_swap_low_ram, in.is_local && in.local_pressure)
+    let mem_gib: Int64 = (in.mem_avail >> 30u64) as Int64
+    let swap_gib: Int64 = (in.swap_used >> 30u64) as Int64
+    let base_sc: Int64 = min_i64(in.free_slots, slot_cap) * 4i64 + min_i64(in.cpu_cores, core_cap) * 4i64 + clamp_i64(in.cpu_idle_pct, 0i64, 100i64) * 3i64 + min_i64(mem_gib, ram_cap_gib) * 4i64
+    let swap_pen: Int64 = min_i64(swap_gib * 80i64, 400i64)
+    let psi_pen: Int64 = clamp_i64(in.psi_milli / 250i64, 0i64, 200i64)
+    let local_adj: Int64 = if !in.is_local then 0i64 else (if deg then -250i64 else 300i64 end) + (if in.policy == "prefer_mesh" then -500i64 else 0i64 end) end
+    let role_adj: Int64 = if in.task_kind == "verifier" && in.pref_role == "verifier_farm" && in.policy != "local_only" && in.cand_role == "verifier_farm" then 350i64 else if in.pref_role != "" && in.cand_role == in.pref_role then 120i64 else if in.heavy_compute && in.cand_role == "worker" then 80i64 else if in.cand_role == "edge" && in.pref_role != "edge" then -200i64 else 0i64 end end end end
+    let aff_adj: Int64 = (if in.supports_git_ref then 75i64 else 0i64 end) + (if in.pref_hk_match then 140i64 else 0i64 end) + (if in.warm_repo_match then 150i64 else 0i64 end) + (if in.go_cache_warm then 50i64 else 0i64 end) + (if in.dual_lane_ready then 40i64 else 0i64 end) + (if in.sticky_match && !(in.is_local && (deg || in.policy == "prefer_mesh")) then 150i64 else 0i64 end)
+    let q_adj: Int64 = if in.is_mode_b then 0i64 else in.bucket_pct * 3i64 + in.fam_pct * 2i64 - (if in.wake_p95_ms > 0i64 then min_i64(in.wake_p95_ms / 50i64, 250i64) else 0i64 end) end
+    let rtt_pen: Int64 = if in.rtt_ms > 0i64 then min_i64(in.rtt_ms / 2i64, 200i64) else 0i64 end
+    let used_slots: Int64 = if in.max_local_workers > 0i64 && (in.max_local_workers - in.free_slots) > in.active_workers then in.max_local_workers - in.free_slots else in.active_workers end
+    let raw_sp_pen: Int64 = if in.spread_batch && used_slots > 0i64 then used_slots * 60i64 else 0i64 end
+    let sp_pen: Int64 = if raw_sp_pen > 0i64 && in.max_spread_cores > 0i64 && in.cpu_cores > 0i64 && in.cpu_cores < in.max_spread_cores then (raw_sp_pen * in.max_spread_cores) / in.cpu_cores else raw_sp_pen end
+    let av_pen: Int64 = if in.avoid_count <= 0i64 then 0i64 else if in.heavy_compute then (in.avoid_count * 250i64 * 64i64) / max_i64(in.cpu_cores, 1i64) else in.avoid_count * 200i64 end end
+    let st_adj: Int64 = if in.has_standing && in.standing_delta != 0i64 then clamp_standing_delta(in.standing_delta) else 0i64 end
+    let total: Int64 = base_sc - swap_pen - psi_pen + local_adj + role_adj + aff_adj + q_adj - rtt_pen - sp_pen - av_pen + st_adj + in.node_delta
+    CandEvalOut { score: total, degraded: deg, reject_code: 0i64 }
+end
+
+export pure fn select_sticky_winner(ranked: Seq<CandRankIn, 0, 256>, has_sticky_peer: Bool, policy: Utf8<0, 32>) -> StickyPickOut
+    let n: Int64 = ranked.len() as Int64
+    if n == 0i64 then
+        return StickyPickOut { winner_idx: -1i64, switched: false, retained_sticky: false }
+    end
+    let top: CandRankIn = ranked.get(0u64).unwrap_or(CandRankIn { orig_idx: 0i64, is_local: false, score: 0i64, degraded: false, is_sticky: false })
+    if !has_sticky_peer then
+        return StickyPickOut { winner_idx: top.orig_idx, switched: false, retained_sticky: false }
+    end
+    if top.is_sticky then
+        return StickyPickOut { winner_idx: top.orig_idx, switched: false, retained_sticky: true }
+    end
+    repeat max_iters 257 with i: Int64 = 1i64
+        if i >= n then break StickyPickOut { winner_idx: top.orig_idx, switched: false, retained_sticky: false } end
+        let st: CandRankIn = ranked.get(i as UInt64).unwrap_or(top)
+        if st.is_sticky then
+            let allow_hold: Bool = !(st.is_local && (st.degraded || policy == "prefer_mesh"))
+            if allow_hold && (top.score - (st.score - 150i64)) < 150i64 then
+                break StickyPickOut { winner_idx: st.orig_idx, switched: false, retained_sticky: true }
+            end
+            break StickyPickOut { winner_idx: top.orig_idx, switched: true, retained_sticky: false }
+        end
+        continue(i + 1i64)
+    end
+end
+
+export pure fn estimate_duration_hist_p95_ms(buckets: Seq<UInt64, 0, 8>, count: UInt64, max_ns: UInt64) -> Int64
+    if count == 0u64 then
+        return 0i64
+    end
+    let raw_t: UInt64 = (count * 95u64 + 99u64) / 100u64
+    let target: UInt64 = if raw_t < 1u64 then 1u64 else raw_t end
+    let ms_vals: Seq<Int64, 0, 8> = [1i64, 5i64, 25i64, 100i64, 500i64, 2000i64, 10000i64, 60000i64]
+    let res: Int64 = repeat max_iters 9 with i: Int64 = 0i64, cum: UInt64 = 0u64
+        if i >= 8i64 then break -1i64 end
+        let ncum: UInt64 = cum + buckets.get(i as UInt64).unwrap_or(0u64)
+        if ncum >= target then break ms_vals.get(i as UInt64).unwrap_or(60000i64) end
+        continue(i + 1i64, ncum)
+    end
+    if res >= 0i64 then
+        return res
+    end
+    if max_ns > 0u64 then (max_ns / 1000000u64) as Int64 else 60000i64 end
+end
+
+pure fn is_ascii_digit(b: UInt8) -> Bool b >= 48u8 && b <= 57u8 end
+
+pure fn join_go_tag(ver: Utf8<0, 128>) -> Utf8<0, 132>
+    let pfx: Utf8<0, 128> = "go"
+    let jr: Result<Utf8<0, 132>, Unit> = str_join([pfx, ver], "")
+    match jr Ok(tag) -> tag Err(_) -> "" end
+end
+
+export pure fn format_go_minor_tool_tag(raw: Utf8<0, 128>) -> Utf8<0, 132>
+    let b: Bytes<0, 128> = raw.to_bytes()
+    let n: Int64 = b.len() as Int64
+    let lo0: Int64 = repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then break i end
+        let c: UInt8 = b.at(i as UInt64).unwrap_or(0u8)
+        if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 then break i end
+        continue(i + 1i64)
+    end
+    let hi0: Int64 = repeat max_iters 129 with j: Int64 = n
+        if j <= lo0 then break j end
+        let c: UInt8 = b.at((j - 1i64) as UInt64).unwrap_or(0u8)
+        if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 then break j end
+        continue(j - 1i64)
+    end
+    if hi0 - lo0 <= 0i64 then
+        return ""
+    end
+    let has_go: Bool = hi0 - lo0 >= 2i64 && ((b.at(lo0 as UInt64).unwrap_or(0u8) == 103u8 || b.at(lo0 as UInt64).unwrap_or(0u8) == 71u8) && (b.at((lo0 + 1i64) as UInt64).unwrap_or(0u8) == 111u8 || b.at((lo0 + 1i64) as UInt64).unwrap_or(0u8) == 79u8))
+    let p0: Int64 = if has_go then lo0 + 2i64 else lo0 end
+    let p1: Int64 = repeat max_iters 129 with i: Int64 = p0
+        if i >= hi0 || !is_ascii_digit(b.at(i as UInt64).unwrap_or(0u8)) then break i end
+        continue(i + 1i64)
+    end
+    if p1 == p0 || p1 >= hi0 || b.at(p1 as UInt64).unwrap_or(0u8) != 46u8 then
+        return ""
+    end
+    let p2_start: Int64 = p1 + 1i64
+    let p2: Int64 = repeat max_iters 129 with i: Int64 = p2_start
+        if i >= hi0 || !is_ascii_digit(b.at(i as UInt64).unwrap_or(0u8)) then break i end
+        continue(i + 1i64)
+    end
+    if p2 == p2_start then
+        return ""
+    end
+    let sr: Result<Bytes<0, 128>, Unit> = b.slice(p0 as UInt64, p2 as UInt64)
+    match sr Ok(sl) -> bytes_to_go_tag(sl) Err(_) -> "" end
+end
+
+pure fn bytes_to_go_tag(sl: Bytes<0, 128>) -> Utf8<0, 132>
+    let fr: Result<Utf8<0, 128>, Unit> = from_bytes(sl)
+    match fr Ok(ver) -> join_go_tag(ver) Err(_) -> "" end
+end
+
+export pure fn is_two_hex_name(raw: Bytes<0, 64>) -> Bool
+    if (raw.len() as Int64) != 2i64 then
+        return false
+    end
+    let b0: UInt8 = raw.at(0u64).unwrap_or(0u8)
+    let b1: UInt8 = raw.at(1u64).unwrap_or(0u8)
+    (is_ascii_digit(b0) || (b0 >= 97u8 && b0 <= 102u8)) && (is_ascii_digit(b1) || (b1 >= 97u8 && b1 <= 102u8))
+end
+
+export pure fn check_metrics_ttl(has_last: Bool, age_ns: Int64, ttl_ns: Int64) -> Int64
+    if !has_last then
+        return 1i64
+    end
+    if age_ns < 0i64 || age_ns >= ttl_ns then 1i64 else 0i64 end
+end
+
+export pure fn collect_tool_perm_allows_exec(perm_low_trim: Utf8<0, 64>) -> Bool
+    !(perm_low_trim == "strict" || perm_low_trim == "deny" || perm_low_trim == "read_only" || perm_low_trim == "readonly")
+end
+
+export pure fn normalize_and_cap_strings(xs: Seq<Utf8<0, 256>, 0, 256>, cap_lim: Int64) -> Seq<Utf8<0, 256>, 0, 256>
+    let empty: Seq<Utf8<0, 256>, 0, 256> = []
+    let n: Int64 = xs.len() as Int64
+    if n == 0i64 || cap_lim == 0i64 then
+        return empty
+    end
+    let st: (Map<Utf8<0, 256>, Bool, 256>, Seq<Utf8<0, 256>, 0, 256>) = repeat max_iters 257 with i: Int64 = 0i64, seen: Map<Utf8<0, 256>, Bool, 256> = map_new<Utf8<0, 256>, Bool, 256>(), out: Seq<Utf8<0, 256>, 0, 256> = empty
+        if i >= n then break (seen, out) end
+        let s: Utf8<0, 256> = xs.get(i as UInt64).unwrap_or("").trim()
+        if s == "" || seen.has(s) then continue(i + 1i64, seen, out) end
+        let mr: Result<Map<Utf8<0, 256>, Bool, 256>, Unit> = seen.put(s, true)
+        let ns: Map<Utf8<0, 256>, Bool, 256> = match mr Ok(m) -> m Err(_) -> seen end
+        let ar: Result<Seq<Utf8<0, 256>, 0, 256>, Unit> = out.append(s)
+        let no: Seq<Utf8<0, 256>, 0, 256> = match ar Ok(o) -> o Err(_) -> out end
+        continue(i + 1i64, ns, no)
+    end
+    let sorted: Seq<Utf8<0, 256>, 0, 256> = st.1.sort()
+    if cap_lim > 0i64 && (sorted.len() as Int64) > cap_lim then
+        let sr: Result<Seq<Utf8<0, 256>, 0, 256>, Unit> = sorted.slice(0u64, cap_lim as UInt64)
+        return match sr Ok(x) -> x Err(_) -> sorted end
+    end
+    sorted
+end
+
+export pure fn strip_gomod_comment_bytes(line: Bytes<0, 8192>) -> Bytes<0, 8192>
+    let n: Int64 = line.len() as Int64
+    let cut: Int64 = repeat max_iters 8193 with i: Int64 = 0i64, q: UInt8 = 0u8
+        if i >= n then break n end
+        let c: UInt8 = line.at(i as UInt64).unwrap_or(0u8)
+        if q != 0u8 then
+            if c == 92u8 && q == 34u8 && i + 1i64 < n then continue(i + 2i64, q) end
+            if c == q then continue(i + 1i64, 0u8) end
+            continue(i + 1i64, q)
+        end
+        if c == 34u8 || c == 96u8 then continue(i + 1i64, c) end
+        if c == 47u8 && i + 1i64 < n && line.at((i + 1i64) as UInt64).unwrap_or(0u8) == 47u8 then break i end
+        continue(i + 1i64, 0u8)
+    end
+    let sr: Result<Bytes<0, 8192>, Unit> = line.slice(0u64, cut as UInt64)
+    match sr Ok(x) -> x Err(_) -> line end
+end
+
+pure fn app_tok_2048(xs: Seq<Bytes<0, 2048>, 0, 64>, b: Bytes<0, 2048>) -> (Bool, Seq<Bytes<0, 2048>, 0, 64>)
+    let r: Result<Seq<Bytes<0, 2048>, 0, 64>, Unit> = xs.append(b)
+    match r Ok(ns) -> (true, ns) Err(_) -> (false, xs) end
+end
+
+pure fn res_b2048(r: Result<Bytes<0, 2048>, Unit>, fb: Bytes<0, 2048>) -> (Bool, Bytes<0, 2048>)
+    match r Ok(x) -> (true, x) Err(_) -> (false, fb) end
+end
+
+pure fn concat_slice_2048(acc: Bytes<0, 2048>, s: Bytes<0, 8192>, lo: Int64, hi: Int64) -> (Bool, Bytes<0, 2048>)
+    let sr: Result<Bytes<0, 2048>, Unit> = s.slice(lo as UInt64, hi as UInt64)
+    let sg: (Bool, Bytes<0, 2048>) = res_b2048(sr, acc)
+    if !sg.0 then
+        return (false, acc)
+    end
+    let cr: Result<Bytes<0, 2048>, Unit> = acc.concat(sg.1)
+    res_b2048(cr, acc)
+end
+
+export pure fn split_gomod_tokens_bytes(s: Bytes<0, 8192>) -> SplitTokensOut
+    let empty_t: Seq<Bytes<0, 2048>, 0, 64> = []
+    let empty_b: Bytes<0, 2048> = "".to_bytes()
+    let n: Int64 = s.len() as Int64
+    let st: (Bool, Seq<Bytes<0, 2048>, 0, 64>) = repeat max_iters 8194 with i: Int64 = 0i64, toks: Seq<Bytes<0, 2048>, 0, 64> = empty_t
+        let j: Int64 = repeat max_iters 8194 with k: Int64 = i
+            if k >= n then break k end
+            let c: UInt8 = s.at(k as UInt64).unwrap_or(0u8)
+            if c != 32u8 && c != 9u8 && c != 13u8 then break k end
+            continue(k + 1i64)
+        end
+        if j >= n then break (true, toks) end
+        let c0: UInt8 = s.at(j as UInt64).unwrap_or(0u8)
+        if c0 == 34u8 || c0 == 96u8 then
+            let inner: (Bool, Int64, Bytes<0, 2048>) = repeat max_iters 8194 with k: Int64 = j + 1i64, seg_start: Int64 = j + 1i64, acc: Bytes<0, 2048> = empty_b
+                if k >= n then
+                    let p: (Bool, Bytes<0, 2048>) = concat_slice_2048(acc, s, seg_start, k)
+                    break (p.0, k, p.1)
+                end
+                let ck: UInt8 = s.at(k as UInt64).unwrap_or(0u8)
+                if c0 == 34u8 && ck == 92u8 && k + 1i64 < n then
+                    let p1: (Bool, Bytes<0, 2048>) = concat_slice_2048(acc, s, seg_start, k)
+                    if !p1.0 then break (false, k, acc) end
+                    let p2: (Bool, Bytes<0, 2048>) = concat_slice_2048(p1.1, s, k + 1i64, k + 2i64)
+                    if !p2.0 then break (false, k, acc) end
+                    continue(k + 2i64, k + 2i64, p2.1)
+                end
+                if ck == c0 then
+                    let p: (Bool, Bytes<0, 2048>) = concat_slice_2048(acc, s, seg_start, k)
+                    break (p.0, k + 1i64, p.1)
+                end
+                continue(k + 1i64, seg_start, acc)
+            end
+            if !inner.0 then break (false, toks) end
+            let ar: (Bool, Seq<Bytes<0, 2048>, 0, 64>) = app_tok_2048(toks, inner.2)
+            if !ar.0 then break ar end
+            continue(inner.1, ar.1)
+        end
+        let k_end: Int64 = repeat max_iters 8194 with k: Int64 = j
+            if k >= n then break k end
+            let c: UInt8 = s.at(k as UInt64).unwrap_or(0u8)
+            if c == 32u8 || c == 9u8 || c == 13u8 then break k end
+            continue(k + 1i64)
+        end
+        let sr: Result<Bytes<0, 2048>, Unit> = s.slice(j as UInt64, k_end as UInt64)
+        let sg: (Bool, Bytes<0, 2048>) = res_b2048(sr, empty_b)
+        if !sg.0 then break (false, toks) end
+        let ar: (Bool, Seq<Bytes<0, 2048>, 0, 64>) = app_tok_2048(toks, sg.1)
+        if !ar.0 then break ar end
+        continue(k_end, ar.1)
+    end
+    SplitTokensOut { ok: st.0, tokens: st.1 }
+end
+
+export pure fn is_local_gomod_replace_bytes(target: Bytes<0, 2048>) -> Bool
+    let n: Int64 = target.len() as Int64
+    if n == 0i64 then
+        return false
+    end
+    let b0: UInt8 = target.at(0u64).unwrap_or(0u8)
+    if b0 == 47u8 then
+        return true
+    end
+    if n >= 2i64 && b0 == 46u8 && (target.at(1u64).unwrap_or(0u8) == 47u8 || target.at(1u64).unwrap_or(0u8) == 92u8) then
+        return true
+    end
+    if n >= 3i64 && b0 == 46u8 && target.at(1u64).unwrap_or(0u8) == 46u8 && (target.at(2u64).unwrap_or(0u8) == 47u8 || target.at(2u64).unwrap_or(0u8) == 92u8) then
+        return true
+    end
+    n >= 2i64 && ((b0 >= 97u8 && b0 <= 122u8) || (b0 >= 65u8 && b0 <= 90u8)) && target.at(1u64).unwrap_or(0u8) == 58u8
+end
+
+pure fn parse_go_ver_parts(v_raw: Bytes<0, 128>) -> (Int64, Int64, Int64)
+    let n: Int64 = v_raw.len() as Int64
+    let lo0: Int64 = repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then break i end
+        let c: UInt8 = v_raw.at(i as UInt64).unwrap_or(0u8)
+        if c != 32u8 && c != 9u8 && c != 10u8 && c != 13u8 then break i end
+        continue(i + 1i64)
+    end
+    let start: Int64 = if lo0 + 2i64 <= n && v_raw.at(lo0 as UInt64).unwrap_or(0u8) == 103u8 && v_raw.at((lo0 + 1i64) as UInt64).unwrap_or(0u8) == 111u8 then lo0 + 2i64 else lo0 end
+    let p0: (Int64, Int64) = read_ver_num(v_raw, start, n)
+    let s1: Int64 = if p0.1 < n && v_raw.at(p0.1 as UInt64).unwrap_or(0u8) == 46u8 then p0.1 + 1i64 else n end
+    let p1: (Int64, Int64) = if s1 < n then read_ver_num(v_raw, s1, n) else (0i64, n) end
+    let s2: Int64 = if p1.1 < n && v_raw.at(p1.1 as UInt64).unwrap_or(0u8) == 46u8 then p1.1 + 1i64 else n end
+    let p2: (Int64, Int64) = if s2 < n then read_ver_num(v_raw, s2, n) else (0i64, n) end
+    (p0.0, p1.0, p2.0)
+end
+
+pure fn read_ver_num(b: Bytes<0, 128>, pos: Int64, n: Int64) -> (Int64, Int64)
+    let st: (Int64, Int64, Bool, Bool) = repeat max_iters 129 with i: Int64 = pos, val: Int64 = 0i64, stopping: Bool = false, ovf: Bool = false
+        if i >= n then break (val, i, stopping, ovf) end
+        let c: UInt8 = b.at(i as UInt64).unwrap_or(0u8)
+        if c == 46u8 then break (val, i, true, ovf) end
+        if stopping || !is_ascii_digit(c) then
+            continue(i + 1i64, val, true, ovf)
+        end
+        let d: Int64 = (c - 48u8) as Int64
+        if ovf || val > 922337203685477580i64 || (val == 922337203685477580i64 && d > 7i64) then
+            continue(i + 1i64, 0i64, false, true)
+        end
+        continue(i + 1i64, val * 10i64 + d, false, false)
+    end
+    (if st.3 then 0i64 else st.0 end, st.1)
+end
+
+export pure fn compare_go_versions(a: Bytes<0, 128>, b: Bytes<0, 128>) -> Int64
+    let pa: (Int64, Int64, Int64) = parse_go_ver_parts(a)
+    let pb: (Int64, Int64, Int64) = parse_go_ver_parts(b)
+    if pa.0 != pb.0 then
+        return if pa.0 < pb.0 then -1i64 else 1i64 end
+    end
+    if pa.1 != pb.1 then
+        return if pa.1 < pb.1 then -1i64 else 1i64 end
+    end
+    if pa.2 != pb.2 then
+        return if pa.2 < pb.2 then -1i64 else 1i64 end
+    end
+    0i64
+end
+
+export pure fn next_cooldown_backoff_ns(failures: Int64, base_ns: Int64, max_ns: Int64) -> Int64
+    if base_ns <= 0i64 || max_ns <= 0i64 then
+        return max_i64(base_ns, 0i64)
+    end
+    repeat max_iters 64 with i: Int64 = 1i64, dur: Int64 = base_ns
+        if i >= failures || dur >= max_ns then break min_i64(dur, max_ns) end
+        let nd: Int64 = if dur > max_ns / 2i64 then max_ns else dur * 2i64 end
+        continue(i + 1i64, min_i64(nd, max_ns))
+    end
+end
+
+export pure fn step_git_ref_failure(has_prev: Bool, now_before_prev_until: Bool, prev_failures: Int64, rem_ns: Int64, base_ns: Int64, max_ns: Int64) -> CooldownStepOut
+    if has_prev && now_before_prev_until then
+        return CooldownStepOut { entered_new: false, failures: prev_failures, dur_ns: rem_ns }
+    end
+    let nf: Int64 = prev_failures + 1i64
+    let dur: Int64 = next_cooldown_backoff_ns(nf, base_ns, max_ns)
+    CooldownStepOut { entered_new: true, failures: nf, dur_ns: dur }
+end
+
+export pure fn is_scoped_git_ref_healthy(has_entry: Bool, now_before_until: Bool) -> Bool
+    !(has_entry && now_before_until)
+end
+
+export pure fn is_agg_entry_blocked(same_remote: Bool, is_local_url: Bool, now_before_grace_end: Bool) -> Bool
+    same_remote && !is_local_url && now_before_grace_end
+end
+
+export pure fn eval_peer_git_ref_healthy(has_entry: Bool) -> Bool
+    !has_entry
+end
+
+export pure fn eval_peer_git_ref_probe(has_entry: Bool, now_before_until: Bool, has_existing_key: Bool, same_key: Bool, probe_age_ns: Int64, has_req_key: Bool, timeout_ns: Int64) -> PeerProbeOut
+    if !has_entry then
+        return PeerProbeOut { allow: true, update_probe: false }
+    end
+    if now_before_until || !has_req_key then
+        return PeerProbeOut { allow: false, update_probe: false }
+    end
+    if has_existing_key && !same_key && probe_age_ns < timeout_ns then
+        return PeerProbeOut { allow: false, update_probe: false }
+    end
+    PeerProbeOut { allow: true, update_probe: true }
+end
+
+export pure fn eval_peer_git_ref_probe_success(has_entry: Bool, has_req_key: Bool, same_key: Bool) -> Bool
+    has_entry && has_req_key && same_key
+end
+
+export pure fn should_restore_peer_cooldown(existing_has: Bool, cur_failures: Int64, cur_until_ge_new: Bool, new_failures: Int64, map_len: Int64, max_entries: Int64) -> Bool
+    if existing_has && cur_failures >= new_failures && cur_until_ge_new then
+        return false
+    end
+    if !existing_has && map_len >= max_entries then
+        return false
+    end
+    true
+end

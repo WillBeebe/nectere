@@ -15,7 +15,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/polw5"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 )
 
@@ -105,6 +107,11 @@ func parsePickerPathEnv(raw string) (roPath, rwPath string) {
 	if trimmed == "" {
 		return "", ""
 	}
+	if len(trimmed) <= 1024 && utf8.ValidString(trimmed) {
+		if res, err := polw5.TryAppParsePickerEnv(trimmed); err == nil && !res.SplitErr {
+			return res.RoPath, res.RwPath
+		}
+	}
 	if ro, rw, ok := strings.Cut(trimmed, ":"); ok {
 		return strings.TrimSpace(ro), strings.TrimSpace(rw)
 	}
@@ -112,7 +119,13 @@ func parsePickerPathEnv(raw string) (roPath, rwPath string) {
 }
 
 func parseCongestionEnvBool(key string) (val, ok bool) {
-	switch strings.ToLower(strings.TrimSpace(os.Getenv(key))) {
+	low := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
+	if len(low) <= 64 && utf8.ValidString(low) {
+		if res, err := polw5.TryAppParseCongestionEnvBool(low); err == nil {
+			return res.Val, res.Ok
+		}
+	}
+	switch low {
 	case "1", "true", "yes", "on":
 		return true, true
 	case "0", "false", "no", "off":
@@ -216,21 +229,40 @@ func (l *CongestionLoader) Snapshot() CongestionSnapshot {
 	l.pruneCacheLocked(now)
 	if (l.swrTTL > 0 || l.negCooldown > 0) && l.hasSnapCache {
 		age, cached, ttl, neg, async := now.Sub(l.cachedSnapAt), l.cachedSnap, l.swrTTL, l.negCooldown, l.asyncSWR
-		if cached.Available && ttl > 0 && age >= 0 && age < ttl {
-			l.mu.Unlock()
-			return finalizeCongestionSnapshot(cached, now)
-		}
-		if !cached.Available && neg > 0 && age >= 0 && age < neg {
-			l.mu.Unlock()
-			return CongestionSnapshot{}
-		}
-		if async {
-			l.mu.Unlock()
-			l.triggerAsyncRefresh()
-			if cached.Available {
+		if act, err := polw5.TryAppEvalSnapCachePolicy(l.hasSnapCache, int64(ttl), int64(neg), cached.Available, int64(age), async); err == nil {
+			switch act {
+			case "fresh_hit":
+				l.mu.Unlock()
+				return finalizeCongestionSnapshot(cached, now)
+			case "neg_hit":
+				l.mu.Unlock()
+				return CongestionSnapshot{}
+			case "async_hit":
+				l.mu.Unlock()
+				l.triggerAsyncRefresh()
+				return finalizeCongestionSnapshot(cached, now)
+			case "async_miss":
+				l.mu.Unlock()
+				l.triggerAsyncRefresh()
+				return CongestionSnapshot{}
+			}
+		} else {
+			if cached.Available && ttl > 0 && age >= 0 && age < ttl {
+				l.mu.Unlock()
 				return finalizeCongestionSnapshot(cached, now)
 			}
-			return CongestionSnapshot{}
+			if !cached.Available && neg > 0 && age >= 0 && age < neg {
+				l.mu.Unlock()
+				return CongestionSnapshot{}
+			}
+			if async {
+				l.mu.Unlock()
+				l.triggerAsyncRefresh()
+				if cached.Available {
+					return finalizeCongestionSnapshot(cached, now)
+				}
+				return CongestionSnapshot{}
+			}
 		}
 	}
 	l.mu.Unlock()
@@ -250,9 +282,12 @@ func (l *CongestionLoader) triggerAsyncRefresh() {
 func (l *CongestionLoader) refreshAndStore(now time.Time) CongestionSnapshot {
 	var roSnap, rwSnap CongestionSnapshot
 	var roOK, rwOK bool
+	var roAge time.Duration
 	if l.roPath != "" {
 		roSnap, roOK = l.loadPathAt(l.roPath, now)
-		if roOK && now.Sub(roSnap.GeneratedAt) <= CongestionStaleDuration {
+		roAge = now.Sub(roSnap.GeneratedAt)
+		stale, err := polw5.TryAppIsSnapStale(roOK, true, int64(roAge), int64(CongestionStaleDuration))
+		if roOK && ((err == nil && !stale) || (err != nil && roAge <= CongestionStaleDuration)) {
 			l.storeTopSnapshot(roSnap, now)
 			return roSnap
 		}
@@ -261,13 +296,25 @@ func (l *CongestionLoader) refreshAndStore(now time.Time) CongestionSnapshot {
 		rwSnap, rwOK = l.loadPathAt(l.rwPath, now)
 	}
 	var best CongestionSnapshot
-	switch {
-	case roOK && rwOK && rwSnap.GeneratedAt.After(roSnap.GeneratedAt):
-		best = rwSnap
-	case roOK:
-		best = roSnap
-	case rwOK:
-		best = rwSnap
+	if src, err := polw5.TryAppPickRefreshSource(
+		roOK, int64(roAge), int64(CongestionStaleDuration), roSnap.GeneratedAt.Unix(), int64(roSnap.GeneratedAt.Nanosecond()),
+		rwOK, rwSnap.GeneratedAt.Unix(), int64(rwSnap.GeneratedAt.Nanosecond()),
+	); err == nil {
+		switch src {
+		case "ro_fresh", "ro":
+			best = roSnap
+		case "rw":
+			best = rwSnap
+		}
+	} else {
+		switch {
+		case roOK && rwOK && rwSnap.GeneratedAt.After(roSnap.GeneratedAt):
+			best = rwSnap
+		case roOK:
+			best = roSnap
+		case rwOK:
+			best = rwSnap
+		}
 	}
 	l.storeTopSnapshot(best, now)
 	return best
@@ -282,7 +329,8 @@ func (l *CongestionLoader) storeTopSnapshot(snap CongestionSnapshot, now time.Ti
 }
 
 func compactCongestionSnapshotIfStale(snap CongestionSnapshot, now time.Time) CongestionSnapshot {
-	if snap.Available && !snap.GeneratedAt.IsZero() && now.Sub(snap.GeneratedAt) > CongestionStaleDuration {
+	stale, err := polw5.TryAppIsSnapStale(snap.Available, !snap.GeneratedAt.IsZero(), int64(now.Sub(snap.GeneratedAt)), int64(CongestionStaleDuration))
+	if (err == nil && stale) || (err != nil && snap.Available && !snap.GeneratedAt.IsZero() && now.Sub(snap.GeneratedAt) > CongestionStaleDuration) {
 		return CongestionSnapshot{
 			Available:   true,
 			Stale:       true,
@@ -345,7 +393,8 @@ func finalizeCongestionSnapshot(best CongestionSnapshot, now time.Time) Congesti
 	if !best.Available {
 		return CongestionSnapshot{}
 	}
-	if now.Sub(best.GeneratedAt) > CongestionStaleDuration {
+	stale, err := polw5.TryAppIsSnapStale(best.Available, true, int64(now.Sub(best.GeneratedAt)), int64(CongestionStaleDuration))
+	if (err == nil && stale) || (err != nil && now.Sub(best.GeneratedAt) > CongestionStaleDuration) {
 		return CongestionSnapshot{Available: true, Stale: true, SourcePath: best.SourcePath, GeneratedAt: best.GeneratedAt}
 	}
 	return best
@@ -635,6 +684,16 @@ func parseCongestionPicker(path string, raw []byte) (CongestionSnapshot, bool) {
 		}
 		pc := pools[key]
 		putEnum(shortUpper, pc)
+		if len(shortUpper) <= 128 && utf8.ValidString(shortUpper) {
+			if plan, err := polw5.TryAppEvalLookupAliasPlan(shortUpper); err == nil {
+				if plan.HasShort {
+					putEnum(plan.ShortUpper, pc)
+				} else if plan.HasMPrefixed {
+					putEnum(plan.MPrefixed, pc)
+				}
+				continue
+			}
+		}
 		if short, ok := strings.CutPrefix(shortUpper, "MODEL_PLACEHOLDER_"); ok {
 			putEnum(short, pc)
 		} else if strings.HasPrefix(shortUpper, "M") {
@@ -694,6 +753,19 @@ func resolveCompositeArms(arms []rawArm, byNormName map[string]PoolCongestion, u
 	if totalWeight <= 0 || len(parsed) == 0 {
 		return nil, 0
 	}
+	if len(parsed) <= 128 {
+		armsIn := make([]polw5.F5CompositeArmIn, len(parsed))
+		for i, a := range parsed {
+			armsIn[i] = polw5.F5CompositeArmIn{Weight: a.weight, Degraded: a.degraded}
+		}
+		if agg, err := polw5.TryAppAggregateCompositeArms(armsIn); err == nil && agg.Valid && len(agg.NormWeights) == len(parsed) {
+			weights := make(map[string]float64, len(parsed))
+			for i, a := range parsed {
+				weights[a.servingPool] += agg.NormWeights[i]
+			}
+			return weights, agg.DegradedShare
+		}
+	}
 	weights, deg := make(map[string]float64, len(parsed)), 0.0
 	for _, a := range parsed {
 		nw := a.weight / totalWeight
@@ -706,6 +778,20 @@ func resolveCompositeArms(arms []rawArm, byNormName map[string]PoolCongestion, u
 }
 
 func armRawWeight(a rawArm) float64 {
+	var sp, w, sh float64
+	hasSP, hasW, hasSh := isPosFinite(a.SharePct), isPosFinite(a.Weight), isPosFinite(a.Share)
+	if hasSP {
+		sp = *a.SharePct
+	}
+	if hasW {
+		w = *a.Weight
+	}
+	if hasSh {
+		sh = *a.Share
+	}
+	if res, err := polw5.TryAppPickArmWeight(hasSP, sp, hasW, w, hasSh, sh); err == nil {
+		return res
+	}
 	for _, p := range []*float64{a.SharePct, a.Weight, a.Share} {
 		if isPosFinite(p) {
 			return *p
@@ -752,16 +838,36 @@ func (s CongestionSnapshot) Lookup(enumOrShort, label string) (PoolCongestion, b
 		if p, ok := s.ByEnum[eu]; ok {
 			return p, true
 		}
-		if short, ok := strings.CutPrefix(eu, "MODEL_PLACEHOLDER_"); ok && short != "" {
-			if p, ok := s.ByEnum[short]; ok {
-				return p, true
+		aliasHandled := false
+		if len(eu) <= 128 && utf8.ValidString(eu) {
+			if plan, err := polw5.TryAppEvalLookupAliasPlan(eu); err == nil {
+				aliasHandled = true
+				if plan.HasShort {
+					if p, ok := s.ByEnum[plan.ShortUpper]; ok {
+						return p, true
+					}
+					if p, ok := s.ByLabel[strings.ToLower(plan.ShortUpper)]; ok {
+						return p, true
+					}
+				} else if plan.HasMPrefixed {
+					if p, ok := s.ByEnum[plan.MPrefixed]; ok {
+						return p, true
+					}
+				}
 			}
-			if p, ok := s.ByLabel[strings.ToLower(short)]; ok {
-				return p, true
-			}
-		} else if strings.HasPrefix(eu, "M") {
-			if p, ok := s.ByEnum["MODEL_PLACEHOLDER_"+eu]; ok {
-				return p, true
+		}
+		if !aliasHandled {
+			if short, ok := strings.CutPrefix(eu, "MODEL_PLACEHOLDER_"); ok && short != "" {
+				if p, ok := s.ByEnum[short]; ok {
+					return p, true
+				}
+				if p, ok := s.ByLabel[strings.ToLower(short)]; ok {
+					return p, true
+				}
+			} else if strings.HasPrefix(eu, "M") {
+				if p, ok := s.ByEnum["MODEL_PLACEHOLDER_"+eu]; ok {
+					return p, true
+				}
 			}
 		}
 		if p, ok := s.ByLabel[strings.ToLower(rawEnum)]; ok {
@@ -778,7 +884,15 @@ func (s CongestionSnapshot) Lookup(enumOrShort, label string) (PoolCongestion, b
 
 func (s CongestionSnapshot) IsDegraded(enumOrShort, label string) bool {
 	p, ok := s.Lookup(enumOrShort, label)
-	return ok && p.DegradedArmShare >= DegradedArmShareThreshold
+	if !ok {
+		return false
+	}
+	if !math.IsNaN(p.DegradedArmShare) && !math.IsInf(p.DegradedArmShare, 0) {
+		if deg, err := polw5.TryAppIsPoolDegraded(true, p.DegradedArmShare, DegradedArmShareThreshold); err == nil {
+			return deg
+		}
+	}
+	return p.DegradedArmShare >= DegradedArmShareThreshold
 }
 
 func (s CongestionSnapshot) PoolOverlap(enumA, labelA, enumB, labelB string) float64 {

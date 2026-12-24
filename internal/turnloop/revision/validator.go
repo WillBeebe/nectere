@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision/internal/revw5"
 )
 
 // ValidatorConfig configures pure read-only graph mutation validation.
@@ -231,74 +233,91 @@ func (v *Validator) EvaluateAuthority(
 	activeLeaseRewrite bool,
 	proposalDigest string,
 ) (AuthorityDecision, error) {
-	if strings.TrimSpace(actor.MemberName) == "" || !actor.Role.Valid() {
-		return AuthorityDecision{}, fmt.Errorf("%w: invalid actor %q (role %q)", contract.ErrAuthorityDenied, actor.MemberName, actor.Role)
+	mem := state.Members[actor.MemberName]
+	preIn := revw5.AuthorityPreIn{
+		ActorNameEmpty:     strings.TrimSpace(actor.MemberName) == "",
+		ActorRoleValid:     actor.Role.Valid(),
+		HasMember:          mem != nil,
+		ActorIsCoord:       actor.Role == contract.RoleCoordinator,
+		ActiveLeaseRewrite: activeLeaseRewrite,
+		HasApproval:        actor.Approval != nil,
+		BudgetTotal:        state.Budget.TotalUnits,
+		BudgetSpent:        state.Budget.SpentUnits,
+		BudgetReserved:     state.Budget.ReservedUnits,
+		BudgetMaxSingle:    state.Budget.MaxSingleRevisionUnits,
+		BudgetDelta:        budgetDelta,
 	}
-	if mem := state.Members[actor.MemberName]; mem != nil {
-		if mem.Role != actor.Role {
-			return AuthorityDecision{}, fmt.Errorf("%w: actor %q claims role %q but enrolled role is %q",
-				contract.ErrAuthorityDenied, actor.MemberName, actor.Role, mem.Role)
-		}
-		if mem.IsAttenuatedOrPlanner() && actor.Role != contract.RoleCoordinator {
-			return AuthorityDecision{}, fmt.Errorf("%w: attenuated or planner sub-role %q cannot self-authorize graph mutation",
-				contract.ErrAuthorityDenied, mem.SubRole)
-		}
+	if mem != nil {
+		preIn.MemberRoleMatches = mem.Role == actor.Role
+		preIn.MemberIsAttenuatedOrPlanner = mem.IsAttenuatedOrPlanner()
 	}
-	if activeLeaseRewrite {
-		return AuthorityDecision{}, fmt.Errorf("%w: active lease cannot be rewritten in place", ErrActiveLeaseMutation)
-	}
-
-	// Validate explicit approval attestation if supplied.
-	approved := false
 	approvedBy := ""
 	if actor.Approval != nil {
-		if strings.TrimSpace(actor.Approval.ApprovalID) == "" || strings.TrimSpace(actor.Approval.ApprovedBy) == "" {
-			return AuthorityDecision{}, fmt.Errorf("%w: approval attestation missing approval_id or approved_by", contract.ErrAuthorityDenied)
-		}
-		if actor.Approval.ProposalDigest != proposalDigest {
-			return AuthorityDecision{}, fmt.Errorf("%w: approval digest %q does not match proposal digest %q",
-				contract.ErrAuthorityDenied, actor.Approval.ProposalDigest, proposalDigest)
-		}
-		if actor.Approval.ApprovedAt.IsZero() {
-			return AuthorityDecision{}, fmt.Errorf("%w: approval attestation missing approved_at timestamp", contract.ErrAuthorityDenied)
-		}
-		approved = true
+		preIn.ApprovalIdEmpty = strings.TrimSpace(actor.Approval.ApprovalID) == ""
+		preIn.ApprovalByEmpty = strings.TrimSpace(actor.Approval.ApprovedBy) == ""
+		preIn.ApprovalDigestMatches = actor.Approval.ProposalDigest == proposalDigest
+		preIn.ApprovalTimeZero = actor.Approval.ApprovedAt.IsZero()
 		approvedBy = actor.Approval.ApprovedBy
 	}
-
-	// Hard total-budget exhaustion rejects outright unless explicitly approved.
-	remaining := state.Budget.RemainingUnits()
-	if state.Budget.TotalUnits > 0 && budgetDelta > remaining && !approved {
+	preOut, err := revw5.TryEvaluateAuthorityPre(preIn)
+	if err != nil {
+		return AuthorityDecision{}, fmt.Errorf("%w: authority check failed: %v", contract.ErrAuthorityDenied, err)
+	}
+	switch preOut.Code {
+	case 1:
+		return AuthorityDecision{}, fmt.Errorf("%w: invalid actor %q (role %q)", contract.ErrAuthorityDenied, actor.MemberName, actor.Role)
+	case 2:
+		return AuthorityDecision{}, fmt.Errorf("%w: actor %q claims role %q but enrolled role is %q",
+			contract.ErrAuthorityDenied, actor.MemberName, actor.Role, mem.Role)
+	case 3:
+		return AuthorityDecision{}, fmt.Errorf("%w: attenuated or planner sub-role %q cannot self-authorize graph mutation",
+			contract.ErrAuthorityDenied, mem.SubRole)
+	case 4:
+		return AuthorityDecision{}, fmt.Errorf("%w: active lease cannot be rewritten in place", ErrActiveLeaseMutation)
+	case 5:
+		return AuthorityDecision{}, fmt.Errorf("%w: approval attestation missing approval_id or approved_by", contract.ErrAuthorityDenied)
+	case 6:
+		return AuthorityDecision{}, fmt.Errorf("%w: approval digest %q does not match proposal digest %q",
+			contract.ErrAuthorityDenied, actor.Approval.ProposalDigest, proposalDigest)
+	case 7:
+		return AuthorityDecision{}, fmt.Errorf("%w: approval attestation missing approved_at timestamp", contract.ErrAuthorityDenied)
+	case 8:
 		return AuthorityDecision{}, fmt.Errorf("%w: revision delta %d exceeds remaining budget %d",
-			ErrBudgetExceeded, budgetDelta, remaining)
+			ErrBudgetExceeded, budgetDelta, preOut.Remaining)
 	}
 
-	withinSingleCap := state.Budget.MaxSingleRevisionUnits == 0 || budgetDelta <= state.Budget.MaxSingleRevisionUnits
-	withinTotal := state.Budget.TotalUnits == 0 || budgetDelta <= remaining
-	withinBudget := withinTotal && withinSingleCap
-
-	mode, err := contract.CheckActionAuthority(kind, actor.Role, withinBudget, withinScope, false)
+	mode, err := contract.CheckActionAuthority(kind, actor.Role, preOut.WithinBudget, withinScope, false)
 	if err != nil {
 		return AuthorityDecision{}, err
 	}
 
-	// Non-coordinators can only emit proposals; explicit approval unlocks
-	// proposal_only only for an authorized coordinator actor.
-	if mode == contract.AuthorityProposalOnly && approved && actor.Role == contract.RoleCoordinator {
-		mode = contract.AuthorityAutoApply
-	}
-
-	reason := contract.ReasonOK
-	if mode == contract.AuthorityProposalOnly {
-		if !withinBudget {
-			reason = contract.ReasonBudgetExhausted
-		} else {
-			reason = contract.ReasonAuthorityExceeded
+	rawMode := string(mode)
+	var finalMode contract.AuthorityMode
+	var reason contract.ReasonCode
+	if len(rawMode) <= 32 && utf8.ValidString(rawMode) {
+		postOut, err := revw5.TryEvaluateAuthorityPost(rawMode, preOut.Approved, actor.Role == contract.RoleCoordinator, preOut.WithinBudget)
+		if err != nil {
+			return AuthorityDecision{}, fmt.Errorf("%w: authority post-check failed: %v", contract.ErrAuthorityDenied, err)
+		}
+		finalMode = contract.AuthorityMode(postOut.FinalMode)
+		reason = contract.ReasonCode(postOut.Reason)
+	} else {
+		finalMode = mode
+		if finalMode == contract.AuthorityProposalOnly && preOut.Approved && actor.Role == contract.RoleCoordinator {
+			finalMode = contract.AuthorityAutoApply
+		}
+		reason = contract.ReasonOK
+		if finalMode == contract.AuthorityProposalOnly {
+			if !preOut.WithinBudget {
+				reason = contract.ReasonBudgetExhausted
+			} else {
+				reason = contract.ReasonAuthorityExceeded
+			}
 		}
 	}
 	return AuthorityDecision{
-		Mode:           mode,
-		WithinBudget:   withinBudget,
+		Mode:           finalMode,
+		WithinBudget:   preOut.WithinBudget,
 		WithinScope:    withinScope,
 		ApprovedBy:     approvedBy,
 		ProposalDigest: proposalDigest,
@@ -533,16 +552,25 @@ func (v *Validator) ValidateSplitJoinProposal(state GraphState, p SplitJoinPropo
 	if _, alreadyCharged := snap.Budget.ChargedActionIDs[p.ProposalID]; alreadyCharged {
 		return ValidationReport{}, fmt.Errorf("%w: proposal %q already charged in swarm budget", ErrDuplicatedCharge, p.ProposalID)
 	}
-	totalNewCost := sumChildCost + p.Join.EstimatedCostUnits + p.CostBenefit.CoordinationOverheadUnits
-	if parent.EstimatedCostUnits > 0 && p.BudgetDeltaUnits > 0 {
-		var maxExpectedDelta uint64
-		if totalNewCost > parent.EstimatedCostUnits {
-			maxExpectedDelta = totalNewCost - parent.EstimatedCostUnits
+	bdRes, err := revw5.TryCheckSplitBudgetDelta(parent.EstimatedCostUnits, sumChildCost, p.Join.EstimatedCostUnits, p.CostBenefit.CoordinationOverheadUnits, p.BudgetDeltaUnits)
+	if err != nil {
+		return ValidationReport{}, fmt.Errorf("%w: split budget delta check failed: %v", ErrDuplicatedCharge, err)
+	}
+	if bdRes.Overflow {
+		totalNewCost := sumChildCost + p.Join.EstimatedCostUnits + p.CostBenefit.CoordinationOverheadUnits
+		if parent.EstimatedCostUnits > 0 && p.BudgetDeltaUnits > 0 {
+			var maxExpectedDelta uint64
+			if totalNewCost > parent.EstimatedCostUnits {
+				maxExpectedDelta = totalNewCost - parent.EstimatedCostUnits
+			}
+			if p.BudgetDeltaUnits > maxExpectedDelta {
+				return ValidationReport{}, fmt.Errorf("%w: split budget_delta %d exceeds net overhead %d (appears to double-charge superseded parent cost %d)",
+					ErrDuplicatedCharge, p.BudgetDeltaUnits, maxExpectedDelta, parent.EstimatedCostUnits)
+			}
 		}
-		if p.BudgetDeltaUnits > maxExpectedDelta {
-			return ValidationReport{}, fmt.Errorf("%w: split budget_delta %d exceeds net overhead %d (appears to double-charge superseded parent cost %d)",
-				ErrDuplicatedCharge, p.BudgetDeltaUnits, maxExpectedDelta, parent.EstimatedCostUnits)
-		}
+	} else if bdRes.Duplicated {
+		return ValidationReport{}, fmt.Errorf("%w: split budget_delta %d exceeds net overhead %d (appears to double-charge superseded parent cost %d)",
+			ErrDuplicatedCharge, p.BudgetDeltaUnits, bdRes.MaxExpectedDelta, parent.EstimatedCostUnits)
 	}
 	if v == nil || !v.cfg.DisableCostBenefitCheck {
 		if err := validateSplitCostBenefit(parent.EstimatedCostUnits, maxChildCost, p.CostBenefit, v.minSpeedup()); err != nil {
@@ -795,15 +823,13 @@ func (v *Validator) ValidateMergeProposal(state GraphState, p MergeProposal) (Va
 	if _, alreadyCharged := snap.Budget.ChargedActionIDs[p.ProposalID]; alreadyCharged {
 		return ValidationReport{}, fmt.Errorf("%w: proposal %q already charged in swarm budget", ErrDuplicatedCharge, p.ProposalID)
 	}
-	if sumSourceCost > 0 && p.BudgetDeltaUnits > 0 {
-		var maxExpectedDelta uint64
-		if p.MergedTask.EstimatedCostUnits > sumSourceCost {
-			maxExpectedDelta = p.MergedTask.EstimatedCostUnits - sumSourceCost
-		}
-		if p.BudgetDeltaUnits > maxExpectedDelta {
-			return ValidationReport{}, fmt.Errorf("%w: merge budget_delta %d exceeds net delta %d (double-charges superseded source cost %d)",
-				ErrDuplicatedCharge, p.BudgetDeltaUnits, maxExpectedDelta, sumSourceCost)
-		}
+	mbRes, err := revw5.TryCheckMergeBudgetDelta(sumSourceCost, p.MergedTask.EstimatedCostUnits, p.BudgetDeltaUnits)
+	if err != nil {
+		return ValidationReport{}, fmt.Errorf("%w: merge budget delta check failed: %v", ErrDuplicatedCharge, err)
+	}
+	if mbRes.Duplicated {
+		return ValidationReport{}, fmt.Errorf("%w: merge budget_delta %d exceeds net delta %d (double-charges superseded source cost %d)",
+			ErrDuplicatedCharge, p.BudgetDeltaUnits, mbRes.MaxExpectedDelta, sumSourceCost)
 	}
 
 	digest, err := p.ProposalDigest()
@@ -826,4 +852,3 @@ func (v *Validator) ValidateMergeProposal(state GraphState, p MergeProposal) (Va
 		NetBudgetDeltaUnits: p.BudgetDeltaUnits,
 	}, nil
 }
-

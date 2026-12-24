@@ -1,0 +1,20 @@
+generator gen_seq_nums
+    kind int_range
+    output Int64
+    min_int 1
+    max_int 20
+end
+
+property decw5_seq_gap_nonneg
+    forall obs: Int64 from gen_seq_nums
+    invariant prop_decw5_seq_no_overflow(obs)
+    max_cases 20
+    shrink_max_steps 4
+end
+
+scenario decw5_smoke
+    entry spec_decw5_smoke
+    seed 1
+    event at 0ms call 1
+    assert smoke_pass spec_decw5_smoke(1) == true "decw5 baseline checks pass"
+end
