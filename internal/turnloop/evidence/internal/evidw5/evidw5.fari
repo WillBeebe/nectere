@@ -1,0 +1,572 @@
+fari 5
+
+export application evidw5
+
+profile
+    name "turnloop_evidence_w5"
+    max_loop_steps 262144
+    max_alloc_bytes 8388608
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record BlockerOverlayEvalOut
+    keep: Bool
+    redacted: Int64
+end
+
+export record MemoriaPinEvalOut
+    usable: Bool
+    abstained: Bool
+    code: Int64
+    keep_room: Bool
+    keep_sha: Bool
+end
+
+export record MemoriaAggState
+    observed_count: UInt64
+    verified_progress_count: UInt64
+    rejected_count: UInt64
+    timeout_count: UInt64
+    rolled_back_count: UInt64
+    inconclusive_count: UInt64
+    accepted_outputs_total: UInt64
+    verified_checkpoints_sum: UInt64
+    observed_cpu_ms_sum: Int64
+    observed_cpu_samples: UInt64
+    peak_memory_mib: Int64
+    overflow: Bool
+end
+
+export record LatencyObserveIn
+    dur_ns: Int64
+    bounds: Seq<Float64, 0, 32>
+    count: UInt64
+    sum_ms: Float64
+    max_ms: Float64
+    win_len: Int64
+    max_win: Int64
+    write_idx: Int64
+    filled: Bool
+end
+
+export record LatencyObserveOut
+    accepted: Bool
+    ms: Float64
+    count: UInt64
+    sum_ms: Float64
+    max_ms: Float64
+    bucket_idx: Int64
+    win_append: Bool
+    win_write_pos: Int64
+    next_write_idx: Int64
+    filled: Bool
+end
+
+export record PoolCountsIn
+    queued: Int64
+    held: Int64
+    starting: Int64
+    running: Int64
+    draining: Int64
+    quarantined: Int64
+    oldest_wait_ns: Int64
+end
+
+export record PoolCountsOut
+    valid: Bool
+    oldest_wait_ms: Float64
+end
+
+export record DriverCovIn
+    supports_pre_turn: Bool
+    supports_post_turn: Bool
+    supports_failure: Bool
+    supports_cancel: Bool
+    reported_gap: Bool
+    gap_reason_valid: Bool
+    gap_reason_non_empty: Bool
+    cur_gap_reason_empty: Bool
+end
+
+export record DriverCovOut
+    coverage_gap: Bool
+    gap_reason_action: Int64
+end
+
+export record TurnEvCovIn
+    duplicate: Bool
+    out_of_order: Bool
+    gap_detected: Bool
+    missing_count: UInt64
+    missing_hook: Bool
+    ev_gap_reason_valid: Bool
+    ev_gap_reason_non_empty: Bool
+    cur_gap_reason_empty: Bool
+end
+
+export record TurnEvCovOut
+    dup_delta: UInt64
+    ooo_delta: UInt64
+    seq_gap_delta: UInt64
+    missing_ev_delta: UInt64
+    observed_delta: UInt64
+    missing_hook_delta: UInt64
+    set_coverage_gap: Bool
+    gap_reason_action: Int64
+end
+
+export record DelibCounterDelta
+    total: UInt64
+    challenged: UInt64
+    challenge_chgd: UInt64
+    reverted_to_rule: UInt64
+end
+
+export record OutcomeCounterIn
+    status: Utf8<0, 32>
+    accepted_outputs: UInt64
+    has_verified_progress: Bool
+end
+
+export record OutcomeCounterOut
+    verified_completions_delta: UInt64
+    failed_attempts_delta: UInt64
+    rework_delta: UInt64
+    timeouts_delta: UInt64
+    reversals_delta: UInt64
+end
+
+export record TermReceiptIn
+    final_state: Utf8<0, 32>
+    term_reason: Utf8<0, 32>
+    has_held_at: Bool
+    held_before_queued: Bool
+    has_started_at: Bool
+    started_before_queued: Bool
+end
+
+export record TermReceiptOut
+    quarantined_delta: UInt64
+    launch_failures_delta: UInt64
+    failed_attempts_delta: UInt64
+    timeouts_delta: UInt64
+    revocations_delta: UInt64
+    cancellations_delta: UInt64
+    unknown_results_delta: UInt64
+    observe_queue_delay: Bool
+    observe_admission_latency: Bool
+end
+
+export record UsageUpdateIn
+    known: Bool
+    cpu_ns: Int64
+    peak_cpu_milli: Int64
+    peak_mem_mib: Int64
+    cur_cpu_ns: Int64
+    cur_peak_cpu_milli: Int64
+    cur_peak_mem_mib: Int64
+end
+
+export record UsageUpdateOut
+    unknown_delta: UInt64
+    observed_samples_delta: UInt64
+    next_cpu_ns: Int64
+    next_peak_cpu_milli: Int64
+    next_peak_mem_mib: Int64
+    overflow: Bool
+end
+
+export record OpEventDelta
+    rework: UInt64
+    abandoned_run: UInt64
+    duplicate_work: UInt64
+    failed_handoff: UInt64
+    dissent: UInt64
+    reversal: UInt64
+    launch_failure: UInt64
+    extra_billable: UInt64
+end
+
+export record CPUEffOut
+    cpu_hours: Float64
+    comp_per_cpu_hr: Float64
+    comp_known: Bool
+end
+
+pure fn f64_le(a: Float64, b: Float64) -> Bool
+    !is_nan(a) && !is_nan(b) && a <= b
+end
+pure fn f64_gt(a: Float64, b: Float64) -> Bool
+    !is_nan(a) && !is_nan(b) && a > b
+end
+pure fn is_digit_byte(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+pure fn is_lower_hex_byte(b: UInt8) -> Bool
+    is_digit_byte(b) || (b >= 97u8 && b <= 102u8)
+end
+pure fn is_utf8_rune_start(b: UInt8) -> Bool
+    b < 128u8 || b >= 192u8
+end
+pure fn u64_add_checked(a: UInt64, b: UInt64) -> (UInt64, Bool)
+    if a > 18446744073709551615u64 - b then (0u64, true) else (a + b, false) end
+end
+pure fn i64_add_checked(a: Int64, b: Int64) -> (Int64, Bool)
+    if (b > 0i64 && a > 9223372036854775807i64 - b) || (b < 0i64 && a < -9223372036854775807i64 - 1i64 - b) then
+        (0i64, true)
+    else
+        (a + b, false)
+    end
+end
+
+export pure fn finite_float(v: Float64) -> Float64
+    if is_nan(v) || is_inf(v) then 0.0 else v end
+end
+
+export pure fn clamp_utf8_bytes(s: Utf8<0, 2048>, max_bytes: Int64) -> Utf8<0, 2048>
+    if max_bytes <= 0i64 then
+        return ""
+    end
+    let slen: Int64 = s.byte_len() as Int64
+    if slen <= max_bytes then
+        return s
+    end
+    let n: Int64 = repeat max_iters 5 with cur: Int64 = max_bytes
+        if cur <= 0i64 then
+            break 0i64
+        end
+        let b: UInt8 = s.byte_at(cur as UInt64).unwrap_or(0u8)
+        if is_utf8_rune_start(b) then
+            break cur
+        end
+        continue(cur - 1i64)
+    end
+    let r: Result<Utf8<0, 2048>, Unit> = s.byte_slice(0u64, n as UInt64)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+
+export pure fn evaluate_blocker_overlay(
+    is_nil: Bool,
+    blocker_valid: Bool,
+    blocker_is_none: Bool,
+    reason_valid: Bool,
+    missing_ref_non_empty: Bool,
+    missing_ref_changed: Bool
+) -> BlockerOverlayEvalOut
+    if is_nil then
+        return BlockerOverlayEvalOut { keep: false, redacted: 0i64 }
+    end
+    if !blocker_valid || blocker_is_none || !reason_valid then
+        return BlockerOverlayEvalOut { keep: false, redacted: 1i64 }
+    end
+    let red: Int64 = if missing_ref_non_empty && missing_ref_changed then 1i64 else 0i64 end
+    BlockerOverlayEvalOut { keep: true, redacted: red }
+end
+
+export pure fn cap_projected_count(raw_len: Int64, max_cap: Int64) -> Int64
+    if raw_len <= 0i64 || max_cap <= 0i64 then
+        0i64
+    else
+        if raw_len < max_cap then raw_len else max_cap end
+    end
+end
+
+export pure fn is_lower_hex64(s: Utf8<0, 128>, raw_len: Int64) -> Bool
+    if raw_len != 64i64 || s.byte_len() != 64u64 then
+        return false
+    end
+    repeat max_iters 65 with i: UInt64 = 0u64
+        if i >= 64u64 then
+            break true
+        end
+        if !is_lower_hex_byte(s.byte_at(i).unwrap_or(0u8)) then
+            break false
+        end
+        continue(i + 1u64)
+    end
+end
+
+export pure fn check_publish_allowed(room_valid: Bool, room_approved: Bool, allow_export: Bool, schema_allowed: Bool) -> Int64
+    let c4: Int64 = if !schema_allowed then 4i64 else 0i64 end
+    let c3: Int64 = if !allow_export then 3i64 else c4 end
+    let c2: Int64 = if !room_approved then 2i64 else c3 end
+    if !room_valid then 1i64 else c2 end
+end
+
+export pure fn classify_memoria_pin(caller_allowed: Bool, should_abstain: Bool, pin_nil: Bool, pin_sha_hex64: Bool, room_valid: Bool) -> MemoriaPinEvalOut
+    if !caller_allowed then
+        return MemoriaPinEvalOut { usable: false, abstained: true, code: 1i64, keep_room: false, keep_sha: false }
+    end
+    if should_abstain then
+        return MemoriaPinEvalOut { usable: false, abstained: true, code: 2i64, keep_room: !pin_nil, keep_sha: !pin_nil && pin_sha_hex64 }
+    end
+    if !room_valid then
+        return MemoriaPinEvalOut { usable: false, abstained: true, code: 3i64, keep_room: false, keep_sha: false }
+    end
+    MemoriaPinEvalOut { usable: true, abstained: false, code: 0i64, keep_room: true, keep_sha: true }
+end
+
+export pure fn is_forecast_evidence_kind(kind_low: Utf8<0, 64>) -> Bool
+    kind_low == "forecast" || kind_low == "prediction" || kind_low == "predicted" || kind_low == "predicted_outcome" || kind_low == "simulation" || kind_low == "synthetic_forecast"
+end
+
+export pure fn validate_observed_outcome_flags(is_forecast: Bool, source_predicted: Bool, predicted_label_non_empty: Bool, has_forecast_evidence: Bool) -> Int64
+    if is_forecast || source_predicted || predicted_label_non_empty then
+        1i64
+    else
+        if has_forecast_evidence then 2i64 else 0i64 end
+    end
+end
+
+export pure fn validate_export_candidate_flags(obs_ok: Bool, is_held_out: Bool, workload_class_valid: Bool) -> Int64
+    if !obs_ok then
+        1i64
+    else
+        if is_held_out then 2i64 else if !workload_class_valid then 3i64 else 0i64 end end
+    end
+end
+
+export pure fn aggregate_bucket_overflow(bucket_exists: Bool, bucket_count: Int64, max_records: Int64) -> Bool
+    !bucket_exists && bucket_count >= max_records
+end
+
+export pure fn accumulate_memoria_aggregate(
+    cur: MemoriaAggState,
+    status: Utf8<0, 32>,
+    accepted_outputs: UInt64,
+    verified_checkpoints: UInt64,
+    usage_known: Bool,
+    cpu_ms: Int64,
+    peak_mem_mib: Int64
+) -> MemoriaAggState
+    let obs: (UInt64, Bool) = u64_add_checked(cur.observed_count, 1u64)
+    let vp_inc: UInt64 = if status == "verified_progress" then 1u64 else 0u64 end
+    let rej_inc: UInt64 = if status == "rejected" then 1u64 else 0u64 end
+    let to_inc: UInt64 = if status == "timeout" then 1u64 else 0u64 end
+    let rb_inc: UInt64 = if status == "rolled_back" then 1u64 else 0u64 end
+    let inc_inc: UInt64 = if status == "inconclusive" then 1u64 else 0u64 end
+    let vp: (UInt64, Bool) = u64_add_checked(cur.verified_progress_count, vp_inc)
+    let rej: (UInt64, Bool) = u64_add_checked(cur.rejected_count, rej_inc)
+    let to: (UInt64, Bool) = u64_add_checked(cur.timeout_count, to_inc)
+    let rb: (UInt64, Bool) = u64_add_checked(cur.rolled_back_count, rb_inc)
+    let inc: (UInt64, Bool) = u64_add_checked(cur.inconclusive_count, inc_inc)
+    let acc_out: (UInt64, Bool) = u64_add_checked(cur.accepted_outputs_total, accepted_outputs)
+    let ver_cp: (UInt64, Bool) = u64_add_checked(cur.verified_checkpoints_sum, verified_checkpoints)
+    let cpu_s: (UInt64, Bool) = if usage_known then u64_add_checked(cur.observed_cpu_samples, 1u64) else (cur.observed_cpu_samples, false) end
+    let cpu_m: (Int64, Bool) = if usage_known then i64_add_checked(cur.observed_cpu_ms_sum, cpu_ms) else (cur.observed_cpu_ms_sum, false) end
+    let peak_m: Int64 = if usage_known && peak_mem_mib > cur.peak_memory_mib then peak_mem_mib else cur.peak_memory_mib end
+    let ovf: Bool = cur.overflow || obs.1 || vp.1 || rej.1 || to.1 || rb.1 || inc.1 || acc_out.1 || ver_cp.1 || cpu_s.1 || cpu_m.1
+    MemoriaAggState {
+        observed_count: obs.0,
+        verified_progress_count: vp.0,
+        rejected_count: rej.0,
+        timeout_count: to.0,
+        rolled_back_count: rb.0,
+        inconclusive_count: inc.0,
+        accepted_outputs_total: acc_out.0,
+        verified_checkpoints_sum: ver_cp.0,
+        observed_cpu_ms_sum: cpu_m.0,
+        observed_cpu_samples: cpu_s.0,
+        peak_memory_mib: peak_m,
+        overflow: ovf
+    }
+end
+
+export pure fn effective_positive_cap(v: Int64, default_val: Int64) -> Int64
+    if v <= 0i64 then default_val else v end
+end
+
+export pure fn observe_latency_step(in_l: LatencyObserveIn) -> LatencyObserveOut
+    if in_l.dur_ns < 0i64 then
+        return LatencyObserveOut {
+            accepted: false, ms: 0.0, count: in_l.count, sum_ms: in_l.sum_ms, max_ms: in_l.max_ms,
+            bucket_idx: -1i64, win_append: false, win_write_pos: 0i64, next_write_idx: in_l.write_idx, filled: in_l.filled
+        }
+    end
+    let ms: Float64 = (in_l.dur_ns as Float64) / 1000000.0
+    let cnt: (UInt64, Bool) = u64_add_checked(in_l.count, 1u64)
+    let next_count: UInt64 = if cnt.1 then in_l.count else cnt.0 end
+    let next_sum: Float64 = in_l.sum_ms + ms
+    let next_max: Float64 = if f64_gt(ms, in_l.max_ms) then ms else in_l.max_ms end
+    let nb: Int64 = in_l.bounds.len() as Int64
+    let bidx: Int64 = repeat max_iters 33 with i: Int64 = 0i64
+        if i >= nb then
+            break -1i64
+        end
+        let bnd: Float64 = in_l.bounds.get(i as UInt64).unwrap_or(0.0)
+        if f64_le(ms, bnd) then
+            break i
+        end
+        continue(i + 1i64)
+    end
+    let do_append: Bool = in_l.win_len < in_l.max_win
+    let wpos: Int64 = if do_append then in_l.win_len else in_l.write_idx end
+    let next_wi: Int64 = if do_append || in_l.max_win <= 0i64 then in_l.write_idx else (in_l.write_idx + 1i64) % in_l.max_win end
+    let next_filled: Bool = if do_append then in_l.filled else true end
+    LatencyObserveOut {
+        accepted: true, ms: ms, count: next_count, sum_ms: next_sum, max_ms: next_max,
+        bucket_idx: bidx, win_append: do_append, win_write_pos: wpos, next_write_idx: next_wi, filled: next_filled
+    }
+end
+
+export pure fn cumulative_buckets(counts: Seq<UInt64, 0, 32>) -> Seq<UInt64, 0, 32>
+    let empty: Seq<UInt64, 0, 32> = []
+    let res: (Seq<UInt64, 0, 32>, UInt64) = fold counts init (empty, 0u64) max_steps 32 |st, c|
+        let s: (UInt64, Bool) = u64_add_checked(st.1, c)
+        let cum: UInt64 = if s.1 then 18446744073709551615u64 else s.0 end
+        let r: Result<Seq<UInt64, 0, 32>, Unit> = st.0.append(cum)
+        let next_seq: Seq<UInt64, 0, 32> = match r
+            Ok(xs) -> xs
+            Err(_) -> st.0
+        end
+        fold_continue((next_seq, cum))
+    end
+    res.0
+end
+
+export pure fn validate_pool_status_counts(in_p: PoolCountsIn) -> PoolCountsOut
+    let ok: Bool = in_p.queued >= 0i64 && in_p.held >= 0i64 && in_p.starting >= 0i64 && in_p.running >= 0i64 && in_p.draining >= 0i64 && in_p.quarantined >= 0i64 && in_p.oldest_wait_ns >= 0i64
+    let ms: Float64 = if ok then (in_p.oldest_wait_ns as Float64) / 1000000.0 else 0.0 end
+    PoolCountsOut { valid: ok, oldest_wait_ms: ms }
+end
+
+export pure fn update_driver_coverage(in_c: DriverCovIn) -> DriverCovOut
+    let all_hooks: Bool = in_c.supports_pre_turn && in_c.supports_post_turn && in_c.supports_failure && in_c.supports_cancel
+    let gap: Bool = in_c.reported_gap || !all_hooks
+    let act: Int64 = if in_c.gap_reason_non_empty && in_c.gap_reason_valid then
+        1i64
+    else
+        if gap && in_c.cur_gap_reason_empty then 2i64 else 0i64 end
+    end
+    DriverCovOut { coverage_gap: gap, gap_reason_action: act }
+end
+
+export pure fn update_turn_event_coverage(in_t: TurnEvCovIn) -> TurnEvCovOut
+    if in_t.duplicate then
+        return TurnEvCovOut {
+            dup_delta: 1u64, ooo_delta: 0u64, seq_gap_delta: 0u64, missing_ev_delta: 0u64,
+            observed_delta: 0u64, missing_hook_delta: 0u64, set_coverage_gap: false, gap_reason_action: 0i64
+        }
+    end
+    let ooo: UInt64 = if in_t.out_of_order then 1u64 else 0u64 end
+    let sg: UInt64 = if in_t.gap_detected then 1u64 else 0u64 end
+    let mev: UInt64 = if in_t.gap_detected then in_t.missing_count else 0u64 end
+    let mh: UInt64 = if in_t.missing_hook then 1u64 else 0u64 end
+    let act: Int64 = if !in_t.missing_hook then
+        0i64
+    else
+        if in_t.ev_gap_reason_non_empty && in_t.ev_gap_reason_valid then
+            1i64
+        else
+            if in_t.cur_gap_reason_empty then 2i64 else 0i64 end
+        end
+    end
+    TurnEvCovOut {
+        dup_delta: 0u64, ooo_delta: ooo, seq_gap_delta: sg, missing_ev_delta: mev,
+        observed_delta: 1u64, missing_hook_delta: mh, set_coverage_gap: in_t.missing_hook, gap_reason_action: act
+    }
+end
+
+export pure fn classify_deliberation_counters(has_delib: Bool, depth: Int64, challenge_changed: Bool, reverted_to_rule: Bool) -> DelibCounterDelta
+    if !has_delib || depth <= 0i64 then
+        return DelibCounterDelta { total: 0u64, challenged: 0u64, challenge_chgd: 0u64, reverted_to_rule: 0u64 }
+    end
+    DelibCounterDelta {
+        total: 1u64,
+        challenged: if depth >= 2i64 then 1u64 else 0u64 end,
+        challenge_chgd: if challenge_changed then 1u64 else 0u64 end,
+        reverted_to_rule: if reverted_to_rule then 1u64 else 0u64 end
+    }
+end
+
+export pure fn select_policy_label_overflow(exists: Bool, cur_len: Int64, max_labels: Int64) -> Bool
+    !exists && cur_len >= max_labels
+end
+
+export pure fn apply_outcome_counters(in_o: OutcomeCounterIn) -> OutcomeCounterOut
+    if in_o.status == "verified_progress" then
+        let vc: UInt64 = if in_o.accepted_outputs == 0u64 && in_o.has_verified_progress then 1u64 else in_o.accepted_outputs end
+        return OutcomeCounterOut { verified_completions_delta: vc, failed_attempts_delta: 0u64, rework_delta: 0u64, timeouts_delta: 0u64, reversals_delta: 0u64 }
+    end
+    if in_o.status == "rejected" then
+        return OutcomeCounterOut { verified_completions_delta: 0u64, failed_attempts_delta: 1u64, rework_delta: 1u64, timeouts_delta: 0u64, reversals_delta: 0u64 }
+    end
+    if in_o.status == "timeout" then
+        return OutcomeCounterOut { verified_completions_delta: 0u64, failed_attempts_delta: 1u64, rework_delta: 0u64, timeouts_delta: 1u64, reversals_delta: 0u64 }
+    end
+    if in_o.status == "rolled_back" then
+        return OutcomeCounterOut { verified_completions_delta: 0u64, failed_attempts_delta: 0u64, rework_delta: 1u64, timeouts_delta: 0u64, reversals_delta: 1u64 }
+    end
+    OutcomeCounterOut { verified_completions_delta: 0u64, failed_attempts_delta: 0u64, rework_delta: 0u64, timeouts_delta: 0u64, reversals_delta: 0u64 }
+end
+
+export pure fn apply_terminal_receipt_counters(in_r: TermReceiptIn) -> TermReceiptOut
+    let fs_q: Bool = in_r.final_state == "quarantined"
+    let q_delta: UInt64 = if fs_q || in_r.term_reason == "quarantined" then 1u64 else 0u64 end
+    TermReceiptOut {
+        quarantined_delta: q_delta,
+        launch_failures_delta: if in_r.term_reason == "no_start" then 1u64 else 0u64 end,
+        failed_attempts_delta: if in_r.term_reason == "failed" then 1u64 else 0u64 end,
+        timeouts_delta: if in_r.term_reason == "timeout" then 1u64 else 0u64 end,
+        revocations_delta: if in_r.term_reason == "revoked" then 1u64 else 0u64 end,
+        cancellations_delta: if in_r.term_reason == "cancelled" then 1u64 else 0u64 end,
+        unknown_results_delta: if in_r.term_reason == "result_unknown" then 1u64 else 0u64 end,
+        observe_queue_delay: in_r.has_held_at && !in_r.held_before_queued,
+        observe_admission_latency: in_r.has_started_at && !in_r.started_before_queued
+    }
+end
+
+export pure fn update_usage_stats(in_u: UsageUpdateIn) -> UsageUpdateOut
+    if !in_u.known then
+        return UsageUpdateOut {
+            unknown_delta: 1u64, observed_samples_delta: 0u64,
+            next_cpu_ns: in_u.cur_cpu_ns, next_peak_cpu_milli: in_u.cur_peak_cpu_milli,
+            next_peak_mem_mib: in_u.cur_peak_mem_mib, overflow: false
+        }
+    end
+    let ns_add: (Int64, Bool) = i64_add_checked(in_u.cur_cpu_ns, in_u.cpu_ns)
+    let p_cpu: Int64 = if in_u.peak_cpu_milli > in_u.cur_peak_cpu_milli then in_u.peak_cpu_milli else in_u.cur_peak_cpu_milli end
+    let p_mem: Int64 = if in_u.peak_mem_mib > in_u.cur_peak_mem_mib then in_u.peak_mem_mib else in_u.cur_peak_mem_mib end
+    UsageUpdateOut {
+        unknown_delta: 0u64, observed_samples_delta: 1u64,
+        next_cpu_ns: ns_add.0, next_peak_cpu_milli: p_cpu, next_peak_mem_mib: p_mem, overflow: ns_add.1
+    }
+end
+
+export pure fn check_phase_latencies(fit: Int64, dec: Int64, start: Int64, cont: Int64, adm: Int64, qd: Int64) -> Bool
+    fit >= 0i64 && dec >= 0i64 && start >= 0i64 && cont >= 0i64 && adm >= 0i64 && qd >= 0i64
+end
+
+export pure fn check_goal_lifecycle(first_prog: Int64, verified_comp: Int64) -> Bool
+    first_prog >= 0i64 && verified_comp >= 0i64
+end
+
+export pure fn classify_operational_event(kind: Utf8<0, 32>, raw_count: UInt64, rt_valid: Bool) -> OpEventDelta
+    let c: UInt64 = if raw_count == 0u64 then 1u64 else raw_count end
+    OpEventDelta {
+        rework: if kind == "rework" then c else 0u64 end,
+        abandoned_run: if kind == "abandoned_run" then c else 0u64 end,
+        duplicate_work: if kind == "duplicate_work" then c else 0u64 end,
+        failed_handoff: if kind == "failed_handoff" then c else 0u64 end,
+        dissent: if kind == "dissent" then c else 0u64 end,
+        reversal: if kind == "reversal" then c else 0u64 end,
+        launch_failure: if kind == "launch_failure" then c else 0u64 end,
+        extra_billable: if kind == "extra_billable_call" && rt_valid then c else 0u64 end
+    }
+end
+
+export pure fn compute_cpu_efficiency(observed_cpu_ns: Int64, verified_completions: UInt64) -> CPUEffOut
+    let hr: Int64 = observed_cpu_ns / 3600000000000i64
+    let rem: Int64 = observed_cpu_ns % 3600000000000i64
+    let cpu_hours: Float64 = (hr as Float64) + (rem as Float64) / 3600000000000.0
+    let known: Bool = f64_gt(cpu_hours, 0.0)
+    let rate: Float64 = if known then (verified_completions as Float64) / cpu_hours else 0.0 end
+    CPUEffOut { cpu_hours: cpu_hours, comp_per_cpu_hr: rate, comp_known: known }
+end

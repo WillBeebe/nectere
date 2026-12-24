@@ -1,0 +1,935 @@
+fari 5
+
+export application revw5
+
+profile
+    name "turnloop_revision_w5"
+    max_loop_steps 262144
+    max_alloc_bytes 8388608
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record SanitizeState
+    out: Utf8<0, 65>
+    last_sep: Bool
+    overflow: Bool
+end
+
+export record NormalizePathOut
+    path: Utf8<0, 1024>
+    overflow: Bool
+end
+
+export record SplitCostBenefitOut
+    parent_units: UInt64
+    children_units: UInt64
+    join_overhead: UInt64
+    coord_overhead: UInt64
+    speedup: Float64
+    min_speedup: Float64
+    overflow: Bool
+end
+
+export record SplitCostBenefitCheckIn
+    parent_units: UInt64
+    cb_parent_units: UInt64
+    max_child_units: UInt64
+    join_overhead: UInt64
+    coord_overhead: UInt64
+    estimated_speedup: Float64
+    min_speedup_threshold: Float64
+    default_min_speedup: Float64
+end
+
+export record SplitCostBenefitCheckOut
+    code: Int64
+    eff_parent: UInt64
+    overhead: UInt64
+    speedup: Float64
+    threshold: Float64
+end
+
+export record VerifPreserveIn
+    before_min_witness: Int64
+    before_req_len: Int64
+    before_dissent: Utf8<0, 32>
+    before_dissent_non_empty: Bool
+    before_req_repro: Bool
+    before_repro_hash_non_empty: Bool
+    before_req_agg: Bool
+    before_agg_hash_non_empty: Bool
+    before_req_counter: Bool
+    before_counter_hash_non_empty: Bool
+    after_min_witness: Int64
+    after_req_len: Int64
+    after_dissent: Utf8<0, 32>
+    after_dissent_non_empty: Bool
+    after_req_repro: Bool
+    repro_hash_matches: Bool
+    after_req_agg: Bool
+    agg_hash_matches: Bool
+    after_req_counter: Bool
+    counter_hash_matches: Bool
+end
+
+export record VerifCheckOut
+    code: Int64
+    before_eff_min: Int64
+    after_eff_min: Int64
+    before_eff_dissent: Utf8<0, 32>
+    after_eff_dissent: Utf8<0, 32>
+end
+
+export record VerifSourceIn
+    min_witness: Int64
+    req_len: Int64
+    dissent: Utf8<0, 32>
+    dissent_non_empty: Bool
+    req_repro: Bool
+    has_repro_hash: Bool
+    req_agg: Bool
+    has_agg_hash: Bool
+    req_counter: Bool
+    has_counter_hash: Bool
+end
+
+export record StrongestVerifOut
+    min_witness: Int64
+    dissent: Utf8<0, 32>
+    dissent_from_idx: Int64
+    req_repro: Bool
+    repro_hash_idx: Int64
+    req_agg: Bool
+    agg_hash_idx: Int64
+    req_counter: Bool
+    counter_hash_idx: Int64
+end
+
+export record PrecondCheckIn
+    exp_head_empty: Bool
+    head_matches: Bool
+    exp_height: UInt64
+    live_height: UInt64
+    exp_epoch: UInt64
+    live_epoch: UInt64
+    exp_wf_rev: UInt64
+    live_wf_rev: UInt64
+    exp_demand_rev: UInt64
+    live_demand_rev: UInt64
+    exp_pool_rev: UInt64
+    live_pool_rev: UInt64
+end
+
+export record TaskEditableIn
+    is_nil: Bool
+    has_active_lease: Bool
+    status: Utf8<0, 32>
+    status_valid_short: Bool
+    active_op_token: UInt64
+end
+
+export record WitnessIndepIn
+    witness_empty: Bool
+    matches_author: Bool
+    matches_assigned: Bool
+    is_coord_name: Bool
+    depth: Int64
+    has_member: Bool
+    member_is_coord: Bool
+    member_is_attenuated_or_planner: Bool
+    member_is_exec: Bool
+end
+
+export record BudgetDeltaCheckOut
+    duplicated: Bool
+    max_expected_delta: UInt64
+    overflow: Bool
+end
+
+export record AuthorityPreIn
+    actor_name_empty: Bool
+    actor_role_valid: Bool
+    has_member: Bool
+    member_role_matches: Bool
+    member_is_attenuated_or_planner: Bool
+    actor_is_coord: Bool
+    active_lease_rewrite: Bool
+    has_approval: Bool
+    approval_id_empty: Bool
+    approval_by_empty: Bool
+    approval_digest_matches: Bool
+    approval_time_zero: Bool
+    budget_total: UInt64
+    budget_spent: UInt64
+    budget_reserved: UInt64
+    budget_max_single: UInt64
+    budget_delta: UInt64
+end
+
+export record AuthorityPreOut
+    code: Int64
+    approved: Bool
+    remaining: UInt64
+    within_budget: Bool
+end
+
+export record AuthorityPostOut
+    final_mode: Utf8<0, 32>
+    reason: Utf8<0, 32>
+end
+
+export record SpecDrainTaskIn
+    found: Bool
+    group_matches: Bool
+    active_op_token: UInt64
+    has_active_lease: Bool
+    safe_yield_point: Bool
+end
+
+export record HandoffCheckIn
+    required_fields_ok: Bool
+    safe_point_verified: Bool
+    checkpoint_hex64: Bool
+    src_found: Bool
+    src_has_lease: Bool
+    lease_member_matches: Bool
+    lease_gen_matches: Bool
+    lease_safe_handoff: Bool
+    dst_valid_non_terminal: Bool
+    to_member_retiring: Bool
+    dst_is_verif: Bool
+    dst_author_matches_to: Bool
+    to_member_is_coord_name: Bool
+    depth: Int64
+    dst_mem_found: Bool
+    dst_mem_is_verifier: Bool
+    dst_mem_is_attenuated_or_planner: Bool
+    dst_mem_is_exec: Bool
+    dst_mem_is_coord: Bool
+end
+
+export record RetirementCheckIn
+    member_name_empty: Bool
+    member_found: Bool
+    member_is_coord: Bool
+    strict_pinned: Bool
+    has_approval: Bool
+    target_slots_changed: Bool
+    changes_target_slots: Bool
+end
+
+export record CycleCheckOut
+    has_cycle: Bool
+    cycle_node: Int64
+end
+
+pure fn f64_lt(a: Float64, b: Float64) -> Bool
+    !is_nan(a) && !is_nan(b) && a < b
+end
+pure fn f64_le(a: Float64, b: Float64) -> Bool
+    !is_nan(a) && !is_nan(b) && a <= b
+end
+pure fn f64_gt(a: Float64, b: Float64) -> Bool
+    !is_nan(a) && !is_nan(b) && a > b
+end
+pure fn u64_add_checked(a: UInt64, b: UInt64) -> (UInt64, Bool)
+    if a > 18446744073709551615u64 - b then (0u64, true) else (a + b, false) end
+end
+pure fn is_digit_byte(b: UInt8) -> Bool
+    b >= 48u8 && b <= 57u8
+end
+pure fn is_lower_alpha_byte(b: UInt8) -> Bool
+    b >= 97u8 && b <= 122u8
+end
+pure fn is_upper_alpha_byte(b: UInt8) -> Bool
+    b >= 65u8 && b <= 90u8
+end
+pure fn is_lower_hex_byte(b: UInt8) -> Bool
+    is_digit_byte(b) || (b >= 97u8 && b <= 102u8)
+end
+pure fn is_slot_byte(b: UInt8) -> Bool
+    is_lower_alpha_byte(b) || is_upper_alpha_byte(b) || is_digit_byte(b) || b == 45u8 || b == 95u8 || b == 46u8 || b == 58u8
+end
+pure fn is_nexum_sep_byte(b: UInt8) -> Bool
+    b == 45u8 || b == 95u8 || b == 46u8 || b == 58u8 || b == 47u8 || b == 32u8
+end
+pure fn is_slash_byte(b: UInt8) -> Bool
+    b == 47u8 || b == 92u8
+end
+pure fn concat_u65(a: Utf8<0, 65>, b: Utf8<0, 65>) -> (Utf8<0, 65>, Bool)
+    let r: Result<Utf8<0, 65>, Unit> = a.concat(b)
+    match r
+        Ok(v) -> (v, false)
+        Err(_) -> ("", true)
+    end
+end
+pure fn slice_u512_byte(s: Utf8<0, 512>, i: UInt64) -> (Utf8<0, 65>, Bool)
+    let r: Result<Utf8<0, 65>, Unit> = s.byte_slice(i, i + 1u64)
+    match r
+        Ok(v) -> (v, false)
+        Err(_) -> ("", true)
+    end
+end
+pure fn concat_u1024(a: Utf8<0, 1024>, b: Utf8<0, 1024>) -> (Utf8<0, 1024>, Bool)
+    let r: Result<Utf8<0, 1024>, Unit> = a.concat(b)
+    match r
+        Ok(v) -> (v, false)
+        Err(_) -> ("", true)
+    end
+end
+pure fn slice_u1024(s: Utf8<0, 1024>, lo: UInt64, hi: UInt64) -> (Utf8<0, 1024>, Bool)
+    let r: Result<Utf8<0, 1024>, Unit> = s.byte_slice(lo, hi)
+    match r
+        Ok(v) -> (v, false)
+        Err(_) -> ("", true)
+    end
+end
+pure fn slice_u65_to_64(s: Utf8<0, 65>, hi: UInt64) -> Utf8<0, 64>
+    let r: Result<Utf8<0, 64>, Unit> = s.byte_slice(0u64, hi)
+    match r
+        Ok(v) -> v
+        Err(_) -> ""
+    end
+end
+pure fn slice_u64_to_16(s: Utf8<0, 64>, hi: UInt64) -> Utf8<0, 16>
+    let r: Result<Utf8<0, 16>, Unit> = s.byte_slice(0u64, hi)
+    match r
+        Ok(v) -> v
+        Err(_) -> "rev"
+    end
+end
+pure fn set_i64_64(xs: Seq<Int64, 0, 64>, idx: Int64, val: Int64) -> Seq<Int64, 0, 64>
+    let n: Int64 = xs.len() as Int64
+    let empty: Seq<Int64, 0, 64> = []
+    repeat max_iters 65 with i: Int64 = 0i64, out: Seq<Int64, 0, 64> = empty
+        if i >= n then
+            break out
+        end
+        let elem: Int64 = if i == idx then val else xs.get(i as UInt64).unwrap_or(0i64) end
+        let r: Result<Seq<Int64, 0, 64>, Unit> = out.append(elem)
+        let next_out: Seq<Int64, 0, 64> = match r
+            Ok(s) -> s
+            Err(_) -> out
+        end
+        continue(i + 1i64, next_out)
+    end
+end
+pure fn init_zeros_64(n: Int64) -> Seq<Int64, 0, 64>
+    let empty: Seq<Int64, 0, 64> = []
+    repeat max_iters 65 with i: Int64 = 0i64, out: Seq<Int64, 0, 64> = empty
+        if i >= n then
+            break out
+        end
+        let r: Result<Seq<Int64, 0, 64>, Unit> = out.append(0i64)
+        let next_out: Seq<Int64, 0, 64> = match r
+            Ok(s) -> s
+            Err(_) -> out
+        end
+        continue(i + 1i64, next_out)
+    end
+end
+
+export pure fn task_status_is_editable(status: Utf8<0, 32>) -> Bool
+    status == "unclaimed" || status == "waiting_deps" || status == "waiting_gate" || status == "waiting_paths" || status == "waiting_hold"
+end
+export pure fn task_status_is_terminal(status: Utf8<0, 32>) -> Bool
+    status == "accepted" || status == "failed" || status == "cancelled" || status == "skipped" || status == "superseded" || status == "bypassed"
+end
+export pure fn task_kind_is_verification_like(kind: Utf8<0, 32>) -> Bool
+    kind == "review" || kind == "verification"
+end
+export pure fn dissent_policy_strength(policy: Utf8<0, 32>, non_empty: Bool) -> Int64
+    if !non_empty || policy == "" || policy == "record" then 1i64 else if policy == "block_fast" then 3i64 else if policy == "majority" then 2i64 else 0i64 end end end
+end
+export pure fn effective_dissent_policy_default(min_witness_count: Int64, req_witness_len: Int64) -> Utf8<0, 32>
+    if min_witness_count >= 2i64 || req_witness_len >= 2i64 then "block_fast" else "record" end
+end
+export pure fn effective_min_witness_count(min_witness_count: Int64, req_witness_len: Int64) -> Int64
+    if req_witness_len > min_witness_count then req_witness_len else min_witness_count end
+end
+export pure fn is_attenuated_or_planner_subrole(subrole_low: Utf8<0, 128>) -> Bool
+    subrole_low == "planner" || subrole_low.starts_with("attenuated") || subrole_low == "micro-shard-scout"
+end
+export pure fn budget_remaining_units(total: UInt64, spent: UInt64, reserved: UInt64) -> UInt64
+    if spent >= total then 0u64 else if reserved >= total - spent then 0u64 else total - spent - reserved end end
+end
+
+export pure fn is_lower_hex64(s: Utf8<0, 128>, raw_len: Int64) -> Bool
+    if raw_len != 64i64 || s.byte_len() != 64u64 then
+        return false
+    end
+    repeat max_iters 65 with i: UInt64 = 0u64
+        if i >= 64u64 then
+            break true
+        end
+        if !is_lower_hex_byte(s.byte_at(i).unwrap_or(0u8)) then
+            break false
+        end
+        continue(i + 1u64)
+    end
+end
+
+export pure fn is_valid_nexum_slot_name(s: Utf8<0, 128>, raw_len: Int64) -> Bool
+    let n: UInt64 = s.byte_len()
+    if raw_len <= 0i64 || raw_len > 64i64 || n == 0u64 || n > 64u64 then
+        return false
+    end
+    repeat max_iters 65 with i: UInt64 = 0u64
+        if i >= n then
+            break true
+        end
+        if !is_slot_byte(s.byte_at(i).unwrap_or(0u8)) then
+            break false
+        end
+        continue(i + 1u64)
+    end
+end
+
+export pure fn sanitize_nexum_step(st: SanitizeState, chunk: Utf8<0, 512>) -> SanitizeState
+    if st.overflow || st.out.byte_len() >= 65u64 then
+        return st
+    end
+    let n: UInt64 = chunk.byte_len()
+    repeat max_iters 513 with i: UInt64 = 0u64, out: Utf8<0, 65> = st.out, last_sep: Bool = st.last_sep
+        if i >= n || out.byte_len() >= 65u64 then
+            break SanitizeState { out: out, last_sep: last_sep, overflow: false }
+        end
+        let b: UInt8 = chunk.byte_at(i).unwrap_or(0u8)
+        if is_lower_alpha_byte(b) || is_digit_byte(b) then
+            let ch: (Utf8<0, 65>, Bool) = slice_u512_byte(chunk, i)
+            if ch.1 then
+                break SanitizeState { out: "", last_sep: false, overflow: true }
+            end
+            let c: (Utf8<0, 65>, Bool) = concat_u65(out, ch.0)
+            if c.1 then
+                break SanitizeState { out: "", last_sep: false, overflow: true }
+            end
+            continue(i + 1u64, c.0, false)
+        else
+            if is_nexum_sep_byte(b) && out.byte_len() > 0u64 && !last_sep then
+                let c: (Utf8<0, 65>, Bool) = concat_u65(out, "_")
+                if c.1 then
+                    break SanitizeState { out: "", last_sep: false, overflow: true }
+                end
+                continue(i + 1u64, c.0, true)
+            end
+            continue(i + 1u64, out, last_sep)
+        end
+    end
+end
+
+export pure fn sanitize_nexum_finish(st: SanitizeState) -> Utf8<0, 64>
+    let n: UInt64 = st.out.byte_len()
+    if n == 0u64 then
+        ""
+    else
+        if n >= 65u64 then
+            slice_u65_to_64(st.out, 64u64)
+        else
+            let end_idx: UInt64 = if st.last_sep && n > 0u64 then n - 1u64 else n end
+            slice_u65_to_64(st.out, end_idx)
+        end
+    end
+end
+
+export pure fn normalize_path(trimmed: Utf8<0, 1024>) -> NormalizePathOut
+    let n: UInt64 = trimmed.byte_len()
+    if n == 0u64 then
+        return NormalizePathOut { path: "", overflow: false }
+    end
+    let lo1: UInt64 = repeat max_iters 513 with i: UInt64 = 0u64
+        if i + 1u64 >= n then
+            break i
+        end
+        let b0: UInt8 = trimmed.byte_at(i).unwrap_or(0u8)
+        let b1: UInt8 = trimmed.byte_at(i + 1u64).unwrap_or(0u8)
+        if b0 == 46u8 && is_slash_byte(b1) then
+            continue(i + 2u64)
+        end
+        break i
+    end
+    let lo: UInt64 = repeat max_iters 1025 with i: UInt64 = lo1
+        if i >= n then
+            break i
+        end
+        if is_slash_byte(trimmed.byte_at(i).unwrap_or(0u8)) then
+            continue(i + 1u64)
+        end
+        break i
+    end
+    if lo >= n then
+        return NormalizePathOut { path: "", overflow: false }
+    end
+    let hi: UInt64 = repeat max_iters 1025 with j: UInt64 = n
+        if j <= lo then
+            break j
+        end
+        if is_slash_byte(trimmed.byte_at(j - 1u64).unwrap_or(0u8)) then
+            continue(j - 1u64)
+        end
+        break j
+    end
+    if lo >= hi then
+        return NormalizePathOut { path: "", overflow: false }
+    end
+    repeat max_iters 1025 with i: UInt64 = lo, seg_start: UInt64 = lo, prev_slash: Bool = false, out: Utf8<0, 1024> = ""
+        if i >= hi then
+            if seg_start < hi then
+                let s: (Utf8<0, 1024>, Bool) = slice_u1024(trimmed, seg_start, hi)
+                if s.1 then
+                    break NormalizePathOut { path: "", overflow: true }
+                end
+                let c: (Utf8<0, 1024>, Bool) = concat_u1024(out, s.0)
+                break NormalizePathOut { path: c.0, overflow: c.1 }
+            end
+            break NormalizePathOut { path: out, overflow: false }
+        end
+        if is_slash_byte(trimmed.byte_at(i).unwrap_or(0u8)) then
+            if prev_slash then
+                continue(i + 1u64, i + 1u64, true, out)
+            end
+            let next_out1: (Utf8<0, 1024>, Bool) = if seg_start < i then
+                let s: (Utf8<0, 1024>, Bool) = slice_u1024(trimmed, seg_start, i)
+                if s.1 then ("", true) else concat_u1024(out, s.0) end
+            else
+                (out, false)
+            end
+            if next_out1.1 then
+                break NormalizePathOut { path: "", overflow: true }
+            end
+            let next_out2: (Utf8<0, 1024>, Bool) = concat_u1024(next_out1.0, "/")
+            if next_out2.1 then
+                break NormalizePathOut { path: "", overflow: true }
+            end
+            continue(i + 1u64, i + 1u64, true, next_out2.0)
+        end
+        continue(i + 1u64, seg_start, false, out)
+    end
+end
+
+export pure fn is_unsafe_normalized_path(norm: Utf8<0, 1024>) -> Bool
+    norm == "" || norm == ".." || norm.starts_with("../") || norm.contains("/../") || norm.ends_with("/..")
+end
+
+export pure fn path_within_normalized(c: Utf8<0, 1024>, p: Utf8<0, 1024>) -> Bool
+    if c == "" || p == "" then
+        false
+    else
+        if c == p then
+            true
+        else
+            let cn: UInt64 = c.byte_len()
+            let pn: UInt64 = p.byte_len()
+            cn > pn && c.starts_with(p) && c.byte_at(pn).unwrap_or(0u8) == 47u8
+        end
+    end
+end
+
+export pure fn paths_overlap_normalized(a: Utf8<0, 1024>, b: Utf8<0, 1024>) -> Bool
+    path_within_normalized(a, b) || path_within_normalized(b, a)
+end
+
+export pure fn short_digest_tag_from_sanitized(s: Utf8<0, 64>, f: Utf8<0, 64>) -> Utf8<0, 16>
+    let sn: UInt64 = s.byte_len()
+    if sn >= 8u64 then
+        slice_u64_to_16(s, 8u64)
+    else
+        if sn > 0u64 then
+            slice_u64_to_16(s, sn)
+        else
+            let fn_len: UInt64 = f.byte_len()
+            if fn_len >= 8u64 then
+                slice_u64_to_16(f, 8u64)
+            else
+                if fn_len > 0u64 then slice_u64_to_16(f, fn_len) else "rev" end
+            end
+        end
+    end
+end
+
+export pure fn effective_min_speedup(cfg_val: Float64, default_val: Float64) -> Float64
+    if f64_gt(cfg_val, 0.0) then cfg_val else default_val end
+end
+
+export pure fn effective_max_chunk_tasks(cfg_val: Int64, default_val: Int64) -> Int64
+    if cfg_val > 0i64 && cfg_val <= default_val then cfg_val else default_val end
+end
+
+export pure fn compute_matrix_child_cost(entry_cost: UInt64, parent_cost: UInt64, entry_count: Int64) -> UInt64
+    if entry_cost > 0u64 || parent_cost == 0u64 || entry_count <= 0i64 then
+        entry_cost
+    else
+        let share: UInt64 = parent_cost / (entry_count as UInt64)
+        if share > 1u64 then share else 1u64 end
+    end
+end
+
+export pure fn compute_split_net_delta(parent_units: UInt64, children_units: UInt64, join_overhead: UInt64, coord_overhead: UInt64) -> (UInt64, Bool)
+    let s1: (UInt64, Bool) = u64_add_checked(children_units, join_overhead)
+    if s1.1 then
+        return (0u64, true)
+    end
+    let s2: (UInt64, Bool) = u64_add_checked(s1.0, coord_overhead)
+    if s2.1 then
+        return (0u64, true)
+    end
+    if s2.0 > parent_units then (s2.0 - parent_units, false) else (0u64, false) end
+end
+
+export pure fn estimate_split_cost_benefit(
+    parent_units: UInt64,
+    child_units: Seq<UInt64, 0, 128>,
+    join_overhead: UInt64,
+    coord_overhead: UInt64,
+    min_speedup: Float64,
+    default_min_speedup: Float64
+) -> SplitCostBenefitOut
+    let acc: (UInt64, UInt64, Bool) = fold child_units init (0u64, 0u64, false) max_steps 128 |st, u|
+        if st.2 then
+            fold_continue(st)
+        else
+            let s: (UInt64, Bool) = u64_add_checked(st.0, u)
+            let mx: UInt64 = if u > st.1 then u else st.1 end
+            fold_continue((s.0, mx, s.1))
+        end
+    end
+    let cp1: (UInt64, Bool) = u64_add_checked(acc.1, join_overhead)
+    let cp2: (UInt64, Bool) = if cp1.1 then (0u64, true) else u64_add_checked(cp1.0, coord_overhead) end
+    let ovf: Bool = acc.2 || cp1.1 || cp2.1
+    let speedup: Float64 = if !ovf && cp2.0 > 0u64 && parent_units > 0u64 then (parent_units as Float64) / (cp2.0 as Float64) else 0.0 end
+    let eff_min: Float64 = if f64_le(min_speedup, 0.0) then default_min_speedup else min_speedup end
+    SplitCostBenefitOut {
+        parent_units: parent_units, children_units: acc.0,
+        join_overhead: join_overhead, coord_overhead: coord_overhead,
+        speedup: speedup, min_speedup: eff_min, overflow: ovf
+    }
+end
+
+export pure fn validate_split_cost_benefit(in_v: SplitCostBenefitCheckIn) -> SplitCostBenefitCheckOut
+    let eff_parent: UInt64 = if in_v.parent_units == 0u64 then in_v.cb_parent_units else in_v.parent_units end
+    if eff_parent == 0u64 then
+        return SplitCostBenefitCheckOut { code: 0i64, eff_parent: 0u64, overhead: 0u64, speedup: 0.0, threshold: 0.0 }
+    end
+    let ov: (UInt64, Bool) = u64_add_checked(in_v.join_overhead, in_v.coord_overhead)
+    if ov.1 || ov.0 >= eff_parent then
+        return SplitCostBenefitCheckOut { code: 1i64, eff_parent: eff_parent, overhead: ov.0, speedup: 0.0, threshold: 0.0 }
+    end
+    let threshold: Float64 = if f64_le(in_v.min_speedup_threshold, 0.0) then in_v.default_min_speedup else in_v.min_speedup_threshold end
+    let cp: (UInt64, Bool) = u64_add_checked(in_v.max_child_units, ov.0)
+    let speedup: Float64 = if !cp.1 && cp.0 > 0u64 then
+        let computed: Float64 = (eff_parent as Float64) / (cp.0 as Float64)
+        if f64_le(in_v.estimated_speedup, 0.0) || f64_lt(computed, in_v.estimated_speedup) then computed else in_v.estimated_speedup end
+    else
+        in_v.estimated_speedup
+    end
+    let code: Int64 = if f64_lt(speedup, threshold) then 2i64 else 0i64 end
+    SplitCostBenefitCheckOut { code: code, eff_parent: eff_parent, overhead: ov.0, speedup: speedup, threshold: threshold }
+end
+
+export pure fn check_split_budget_delta(parent_cost: UInt64, sum_child_cost: UInt64, join_cost: UInt64, coord_overhead: UInt64, budget_delta: UInt64) -> BudgetDeltaCheckOut
+    if parent_cost == 0u64 || budget_delta == 0u64 then
+        return BudgetDeltaCheckOut { duplicated: false, max_expected_delta: 0u64, overflow: false }
+    end
+    let nd: (UInt64, Bool) = compute_split_net_delta(parent_cost, sum_child_cost, join_cost, coord_overhead)
+    if nd.1 then
+        return BudgetDeltaCheckOut { duplicated: false, max_expected_delta: 0u64, overflow: true }
+    end
+    BudgetDeltaCheckOut { duplicated: budget_delta > nd.0, max_expected_delta: nd.0, overflow: false }
+end
+
+export pure fn check_merge_budget_delta(sum_source_cost: UInt64, merged_cost: UInt64, budget_delta: UInt64) -> BudgetDeltaCheckOut
+    if sum_source_cost == 0u64 || budget_delta == 0u64 then
+        return BudgetDeltaCheckOut { duplicated: false, max_expected_delta: 0u64, overflow: false }
+    end
+    let max_expected: UInt64 = if merged_cost > sum_source_cost then merged_cost - sum_source_cost else 0u64 end
+    BudgetDeltaCheckOut { duplicated: budget_delta > max_expected, max_expected_delta: max_expected, overflow: false }
+end
+
+export pure fn verification_policy_preserved(in_v: VerifPreserveIn) -> VerifCheckOut
+    let b_min: Int64 = effective_min_witness_count(in_v.before_min_witness, in_v.before_req_len)
+    let a_min: Int64 = effective_min_witness_count(in_v.after_min_witness, in_v.after_req_len)
+    let b_dis: Utf8<0, 32> = if in_v.before_dissent_non_empty then in_v.before_dissent else effective_dissent_policy_default(in_v.before_min_witness, in_v.before_req_len) end
+    let a_dis: Utf8<0, 32> = if in_v.after_dissent_non_empty then in_v.after_dissent else effective_dissent_policy_default(in_v.after_min_witness, in_v.after_req_len) end
+    let b_str: Int64 = dissent_policy_strength(b_dis, true)
+    let a_str: Int64 = dissent_policy_strength(a_dis, true)
+    let code: Int64 = if a_min < b_min then
+        1i64
+    else
+        if a_str < b_str then
+            2i64
+        else
+            if a_min >= 2i64 && a_dis != "block_fast" then
+                3i64
+            else
+                if in_v.before_req_repro && (!in_v.after_req_repro || (in_v.before_repro_hash_non_empty && !in_v.repro_hash_matches)) then
+                    4i64
+                else
+                    if in_v.before_req_agg && (!in_v.after_req_agg || (in_v.before_agg_hash_non_empty && !in_v.agg_hash_matches)) then
+                        5i64
+                    else
+                        if in_v.before_req_counter && (!in_v.after_req_counter || (in_v.before_counter_hash_non_empty && !in_v.counter_hash_matches)) then
+                            6i64
+                        else
+                            0i64
+                        end
+                    end
+                end
+            end
+        end
+    end
+    VerifCheckOut { code: code, before_eff_min: b_min, after_eff_min: a_min, before_eff_dissent: b_dis, after_eff_dissent: a_dis }
+end
+
+pure fn default_verif_source() -> VerifSourceIn
+    VerifSourceIn {
+        min_witness: 0i64, req_len: 0i64, dissent: "", dissent_non_empty: false,
+        req_repro: false, has_repro_hash: false, req_agg: false, has_agg_hash: false,
+        req_counter: false, has_counter_hash: false
+    }
+end
+
+export pure fn strongest_verification_policy(sources: Seq<VerifSourceIn, 0, 128>) -> StrongestVerifOut
+    let n: Int64 = sources.len() as Int64
+    repeat max_iters 129 with i: Int64 = 0i64, out_min: Int64 = 0i64, out_dis: Utf8<0, 32> = "", out_dis_ne: Bool = false, out_dis_idx: Int64 = -1i64, req_repro: Bool = false, repro_idx: Int64 = -1i64, req_agg: Bool = false, agg_idx: Int64 = -1i64, req_cnt: Bool = false, cnt_idx: Int64 = -1i64
+        if i >= n then
+            break StrongestVerifOut {
+                min_witness: out_min, dissent: out_dis, dissent_from_idx: out_dis_idx,
+                req_repro: req_repro, repro_hash_idx: repro_idx, req_agg: req_agg, agg_hash_idx: agg_idx,
+                req_counter: req_cnt, counter_hash_idx: cnt_idx
+            }
+        end
+        let vp: VerifSourceIn = sources.get(i as UInt64).unwrap_or(default_verif_source())
+        let vp_min: Int64 = effective_min_witness_count(vp.min_witness, vp.req_len)
+        let next_min: Int64 = if vp_min > out_min then vp_min else out_min end
+        let vp_dis: Utf8<0, 32> = if vp.dissent_non_empty then vp.dissent else effective_dissent_policy_default(vp.min_witness, vp.req_len) end
+        let cur_out_dis: Utf8<0, 32> = if out_dis_ne then out_dis else effective_dissent_policy_default(next_min, 0i64) end
+        let take_dis: Bool = dissent_policy_strength(vp_dis, true) > dissent_policy_strength(cur_out_dis, true)
+        let next_dis: Utf8<0, 32> = if take_dis then vp_dis else out_dis end
+        let next_dis_ne: Bool = if take_dis then true else out_dis_ne end
+        let next_dis_idx: Int64 = if take_dis then (if vp.dissent_non_empty then i else -2i64 end) else out_dis_idx end
+        let next_rr: Bool = req_repro || vp.req_repro
+        let next_ri: Int64 = if vp.req_repro && vp.has_repro_hash && repro_idx < 0i64 then i else repro_idx end
+        let next_ra: Bool = req_agg || vp.req_agg
+        let next_ai: Int64 = if vp.req_agg && vp.has_agg_hash && agg_idx < 0i64 then i else agg_idx end
+        let next_rc: Bool = req_cnt || vp.req_counter
+        let next_ci: Int64 = if vp.req_counter && vp.has_counter_hash && cnt_idx < 0i64 then i else cnt_idx end
+        continue(i + 1i64, next_min, next_dis, next_dis_ne, next_dis_idx, next_rr, next_ri, next_ra, next_ai, next_rc, next_ci)
+    end
+end
+
+export pure fn validate_precondition_scalars(in_p: PrecondCheckIn) -> Int64
+    let c7: Int64 = if in_p.exp_pool_rev > 0u64 && in_p.exp_pool_rev != in_p.live_pool_rev then 7i64 else 0i64 end
+    let c6: Int64 = if in_p.exp_demand_rev > 0u64 && in_p.exp_demand_rev != in_p.live_demand_rev then 6i64 else c7 end
+    let c5: Int64 = if in_p.exp_wf_rev > 0u64 && in_p.exp_wf_rev != in_p.live_wf_rev then 5i64 else c6 end
+    let c4: Int64 = if in_p.exp_epoch > 0u64 && in_p.exp_epoch != in_p.live_epoch then 4i64 else c5 end
+    let c3: Int64 = if in_p.exp_height > 0u64 && in_p.exp_height != in_p.live_height then 3i64 else c4 end
+    let c2: Int64 = if !in_p.head_matches then 2i64 else c3 end
+    if in_p.exp_head_empty then 1i64 else c2 end
+end
+
+export pure fn validate_task_editable(in_t: TaskEditableIn) -> Int64
+    let c4: Int64 = if !in_t.status_valid_short || !task_status_is_editable(in_t.status) then 4i64 else 0i64 end
+    let c3: Int64 = if in_t.active_op_token != 0u64 then 3i64 else c4 end
+    let c2: Int64 = if in_t.has_active_lease || (in_t.status_valid_short && in_t.status == "leased") then 2i64 else c3 end
+    if in_t.is_nil then 1i64 else c2 end
+end
+
+export pure fn can_modify_witnesses(actor_is_coord: Bool, actor_can_assign: Bool, member_can_assign: Bool) -> Bool
+    actor_is_coord || actor_can_assign || member_can_assign
+end
+
+export pure fn check_witness_independence_entry(in_w: WitnessIndepIn) -> Int64
+    let c7: Int64 = if in_w.has_member && in_w.member_is_exec then 7i64 else 0i64 end
+    let c6: Int64 = if in_w.has_member && in_w.member_is_attenuated_or_planner then 6i64 else c7 end
+    let c5: Int64 = if in_w.has_member && in_w.member_is_coord && in_w.depth > 0i64 then 5i64 else c6 end
+    let c4: Int64 = if in_w.is_coord_name && in_w.depth > 0i64 then 4i64 else c5 end
+    let c3: Int64 = if in_w.matches_assigned then 3i64 else c4 end
+    let c2: Int64 = if in_w.matches_author then 2i64 else c3 end
+    if in_w.witness_empty then 1i64 else c2 end
+end
+
+export pure fn evaluate_authority_pre(in_a: AuthorityPreIn) -> AuthorityPreOut
+    if in_a.actor_name_empty || !in_a.actor_role_valid then
+        return AuthorityPreOut { code: 1i64, approved: false, remaining: 0u64, within_budget: false }
+    end
+    if in_a.has_member then
+        if !in_a.member_role_matches then
+            return AuthorityPreOut { code: 2i64, approved: false, remaining: 0u64, within_budget: false }
+        end
+        if in_a.member_is_attenuated_or_planner && !in_a.actor_is_coord then
+            return AuthorityPreOut { code: 3i64, approved: false, remaining: 0u64, within_budget: false }
+        end
+    end
+    if in_a.active_lease_rewrite then
+        return AuthorityPreOut { code: 4i64, approved: false, remaining: 0u64, within_budget: false }
+    end
+    if in_a.has_approval then
+        if in_a.approval_id_empty || in_a.approval_by_empty then
+            return AuthorityPreOut { code: 5i64, approved: false, remaining: 0u64, within_budget: false }
+        end
+        if !in_a.approval_digest_matches then
+            return AuthorityPreOut { code: 6i64, approved: false, remaining: 0u64, within_budget: false }
+        end
+        if in_a.approval_time_zero then
+            return AuthorityPreOut { code: 7i64, approved: false, remaining: 0u64, within_budget: false }
+        end
+    end
+    let approved: Bool = in_a.has_approval
+    let remaining: UInt64 = budget_remaining_units(in_a.budget_total, in_a.budget_spent, in_a.budget_reserved)
+    if in_a.budget_total > 0u64 && in_a.budget_delta > remaining && !approved then
+        return AuthorityPreOut { code: 8i64, approved: approved, remaining: remaining, within_budget: false }
+    end
+    let within_single: Bool = in_a.budget_max_single == 0u64 || in_a.budget_delta <= in_a.budget_max_single
+    let within_total: Bool = in_a.budget_total == 0u64 || in_a.budget_delta <= remaining
+    AuthorityPreOut { code: 0i64, approved: approved, remaining: remaining, within_budget: within_total && within_single }
+end
+
+export pure fn evaluate_authority_post(mode: Utf8<0, 32>, approved: Bool, actor_is_coord: Bool, within_budget: Bool) -> AuthorityPostOut
+    let final_mode: Utf8<0, 32> = if mode == "proposal_only" && approved && actor_is_coord then "auto_apply" else mode end
+    let reason: Utf8<0, 32> = if final_mode == "proposal_only" then
+        if !within_budget then "budget_exhausted" else "authority_exceeded" end
+    else
+        "ok"
+    end
+    AuthorityPostOut { final_mode: final_mode, reason: reason }
+end
+
+export pure fn check_speculative_drain_task(in_s: SpecDrainTaskIn) -> Int64
+    if !in_s.found then
+        1i64
+    else
+        if !in_s.group_matches then
+            2i64
+        else
+            if in_s.active_op_token != 0u64 then
+                3i64
+            else
+                if in_s.has_active_lease && !in_s.safe_yield_point then 4i64 else 0i64 end
+            end
+        end
+    end
+end
+
+export pure fn check_handoff_rules(in_h: HandoffCheckIn) -> Int64
+    if !in_h.required_fields_ok then
+        return 1i64
+    end
+    if !in_h.safe_point_verified then
+        return 2i64
+    end
+    if !in_h.checkpoint_hex64 then
+        return 3i64
+    end
+    if !in_h.src_found then
+        return 4i64
+    end
+    if in_h.src_has_lease then
+        if !in_h.lease_member_matches then
+            return 5i64
+        end
+        if !in_h.lease_gen_matches then
+            return 6i64
+        end
+        if !in_h.lease_safe_handoff then
+            return 7i64
+        end
+    end
+    if !in_h.dst_valid_non_terminal then
+        return 8i64
+    end
+    if in_h.to_member_retiring then
+        return 9i64
+    end
+    if in_h.dst_is_verif then
+        if in_h.dst_author_matches_to then
+            return 10i64
+        end
+        if in_h.to_member_is_coord_name && in_h.depth > 0i64 then
+            return 11i64
+        end
+    end
+    if in_h.dst_mem_found then
+        if in_h.dst_mem_is_verifier && !in_h.dst_is_verif then
+            return 12i64
+        end
+        if in_h.dst_is_verif && (in_h.dst_mem_is_attenuated_or_planner || in_h.dst_mem_is_exec || (in_h.dst_mem_is_coord && in_h.depth > 0i64)) then
+            return 13i64
+        end
+    end
+    0i64
+end
+
+export pure fn check_retirement_rules(in_r: RetirementCheckIn) -> Int64
+    if in_r.member_name_empty then
+        1i64
+    else
+        if !in_r.member_found then
+            2i64
+        else
+            if in_r.member_is_coord then
+                3i64
+            else
+                if in_r.strict_pinned && !in_r.has_approval then
+                    4i64
+                else
+                    if in_r.target_slots_changed && !in_r.changes_target_slots then 5i64 else 0i64 end
+                end
+            end
+        end
+    end
+end
+
+export pure fn detect_graph_cycle(num_nodes: Int64, row_start: Seq<Int64, 0, 65>, edge_to: Seq<Int64, 0, 256>) -> CycleCheckOut
+    if num_nodes <= 0i64 || num_nodes > 64i64 then
+        return CycleCheckOut { has_cycle: false, cycle_node: -1i64 }
+    end
+    let z: Seq<Int64, 0, 64> = init_zeros_64(num_nodes)
+    let res: (Bool, Int64) = repeat max_iters 65 with root: Int64 = 0i64, color: Seq<Int64, 0, 64> = z
+        if root >= num_nodes then
+            break (false, -1i64)
+        end
+        if color.get(root as UInt64).unwrap_or(0i64) != 0i64 then
+            continue(root + 1i64, color)
+        end
+        let c1: Seq<Int64, 0, 64> = set_i64_64(color, root, 1i64)
+        let st_n0: Seq<Int64, 0, 64> = set_i64_64(z, 0i64, root)
+        let st_e0: Seq<Int64, 0, 64> = set_i64_64(z, 0i64, row_start.get(root as UInt64).unwrap_or(0i64))
+        let dfs_res: (Bool, Int64, Seq<Int64, 0, 64>) = repeat max_iters 513 with sp: Int64 = 1i64, col: Seq<Int64, 0, 64> = c1, st_n: Seq<Int64, 0, 64> = st_n0, st_e: Seq<Int64, 0, 64> = st_e0
+            if sp <= 0i64 then
+                break (false, -1i64, col)
+            end
+            let top: Int64 = sp - 1i64
+            let u: Int64 = st_n.get(top as UInt64).unwrap_or(0i64)
+            let ei: Int64 = st_e.get(top as UInt64).unwrap_or(0i64)
+            let e_end: Int64 = row_start.get((u + 1i64) as UInt64).unwrap_or(0i64)
+            if ei >= e_end then
+                continue(top, set_i64_64(col, u, 2i64), st_n, st_e)
+            end
+            let next_st_e: Seq<Int64, 0, 64> = set_i64_64(st_e, top, ei + 1i64)
+            let v: Int64 = edge_to.get(ei as UInt64).unwrap_or(-1i64)
+            if v < 0i64 || v >= num_nodes then
+                continue(sp, col, st_n, next_st_e)
+            end
+            let vc: Int64 = col.get(v as UInt64).unwrap_or(0i64)
+            if vc == 1i64 then
+                break (true, v, col)
+            end
+            if vc == 2i64 then
+                continue(sp, col, st_n, next_st_e)
+            end
+            let c_push: Seq<Int64, 0, 64> = set_i64_64(col, v, 1i64)
+            let n_push: Seq<Int64, 0, 64> = set_i64_64(st_n, sp, v)
+            let e_push: Seq<Int64, 0, 64> = set_i64_64(next_st_e, sp, row_start.get(v as UInt64).unwrap_or(0i64))
+            continue(sp + 1i64, c_push, n_push, e_push)
+        end
+        if dfs_res.0 then
+            break (true, dfs_res.1)
+        end
+        continue(root + 1i64, dfs_res.2)
+    end
+    CycleCheckOut { has_cycle: res.0, cycle_node: res.1 }
+end

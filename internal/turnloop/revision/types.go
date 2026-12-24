@@ -23,8 +23,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision/internal/revw5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -134,22 +136,28 @@ const (
 
 // IsEditable reports whether a task without an active lease can undergo DAG surgery.
 func (s TaskStatus) IsEditable() bool {
-	switch s {
-	case StatusUnclaimed, StatusWaitingDeps, StatusWaitingGate, StatusWaitingPaths, StatusWaitingHold:
-		return true
-	default:
+	raw := string(s)
+	if len(raw) > 32 || !utf8.ValidString(raw) {
 		return false
 	}
+	ok, err := revw5.TryTaskStatusIsEditable(raw)
+	if err != nil {
+		return false
+	}
+	return ok
 }
 
 // IsTerminal reports whether the task has reached a terminal outcome.
 func (s TaskStatus) IsTerminal() bool {
-	switch s {
-	case StatusAccepted, StatusFailed, StatusCancelled, StatusSkipped, StatusSuperseded, StatusBypassed:
-		return true
-	default:
+	raw := string(s)
+	if len(raw) > 32 || !utf8.ValidString(raw) {
 		return false
 	}
+	ok, err := revw5.TryTaskStatusIsTerminal(raw)
+	if err != nil {
+		return false
+	}
+	return ok
 }
 
 // TaskKind classifies a task's responsibility so verification/review work can
@@ -166,7 +174,15 @@ const (
 
 // IsVerificationLike reports whether the task performs independent review or verification.
 func (k TaskKind) IsVerificationLike() bool {
-	return k == TaskKindReview || k == TaskKindVerification
+	raw := string(k)
+	if len(raw) > 32 || !utf8.ValidString(raw) {
+		return false
+	}
+	ok, err := revw5.TryTaskKindIsVerificationLike(raw)
+	if err != nil {
+		return false
+	}
+	return ok
 }
 
 // DissentPolicy controls multi-witness settlement blocking behavior.
@@ -179,16 +195,26 @@ const (
 )
 
 func (d DissentPolicy) strength() int {
-	switch d {
-	case DissentPolicyBlockFast:
-		return 3
-	case DissentPolicyMajority:
-		return 2
-	case DissentPolicyRecord, "":
-		return 1
-	default:
+	raw := string(d)
+	if raw == "" {
+		res, err := revw5.TryDissentPolicyStrength("", false)
+		if err != nil {
+			return 1
+		}
+		return int(res)
+	}
+	if len(raw) > 32 || !utf8.ValidString(raw) {
+		res, err := revw5.TryDissentPolicyStrength("__unknown__", true)
+		if err != nil {
+			return 0
+		}
+		return int(res)
+	}
+	res, err := revw5.TryDissentPolicyStrength(raw, true)
+	if err != nil {
 		return 0
 	}
+	return int(res)
 }
 
 // VerificationPolicy captures required witness counts, dissent semantics, and
@@ -217,19 +243,27 @@ func (v VerificationPolicy) EffectiveDissentPolicy() DissentPolicy {
 	if v.DissentPolicy != "" {
 		return v.DissentPolicy
 	}
-	if v.MinWitnessCount >= 2 || len(v.RequiredWitnesses) >= 2 {
-		return DissentPolicyBlockFast
+	def, err := revw5.TryEffectiveDissentPolicyDefault(int64(v.MinWitnessCount), int64(len(v.RequiredWitnesses)))
+	if err != nil {
+		if v.MinWitnessCount >= 2 || len(v.RequiredWitnesses) >= 2 {
+			return DissentPolicyBlockFast
+		}
+		return DissentPolicyRecord
 	}
-	return DissentPolicyRecord
+	return DissentPolicy(def)
 }
 
 // EffectiveMinWitnessCount returns the minimum witness requirement implied by
 // either MinWitnessCount or explicit RequiredWitnesses.
 func (v VerificationPolicy) EffectiveMinWitnessCount() int {
-	if len(v.RequiredWitnesses) > v.MinWitnessCount {
-		return len(v.RequiredWitnesses)
+	n, err := revw5.TryEffectiveMinWitnessCount(int64(v.MinWitnessCount), int64(len(v.RequiredWitnesses)))
+	if err != nil {
+		if len(v.RequiredWitnesses) > v.MinWitnessCount {
+			return len(v.RequiredWitnesses)
+		}
+		return v.MinWitnessCount
 	}
-	return v.MinWitnessCount
+	return int(n)
 }
 
 // ActiveLeaseInfo describes a currently active worker/verifier lease.
@@ -394,7 +428,14 @@ func (m *MemberDescriptor) IsAttenuatedOrPlanner() bool {
 		return false
 	}
 	sr := strings.ToLower(strings.TrimSpace(m.SubRole))
-	return sr == "planner" || strings.HasPrefix(sr, "attenuated") || sr == "micro-shard-scout"
+	if len(sr) > 128 || !utf8.ValidString(sr) {
+		return strings.HasPrefix(sr, "attenuated")
+	}
+	ok, err := revw5.TryIsAttenuatedOrPlannerSubrole(sr)
+	if err != nil {
+		return sr == "planner" || strings.HasPrefix(sr, "attenuated") || sr == "micro-shard-scout"
+	}
+	return ok
 }
 
 // BudgetCharge records one named proposal/sub-merge budget charge applied
@@ -417,11 +458,15 @@ type BudgetState struct {
 
 // RemainingUnits returns remaining unspent, unreserved budget units.
 func (b BudgetState) RemainingUnits() uint64 {
-	used := b.SpentUnits + b.ReservedUnits
-	if used >= b.TotalUnits {
-		return 0
+	rem, err := revw5.TryBudgetRemainingUnits(b.TotalUnits, b.SpentUnits, b.ReservedUnits)
+	if err != nil {
+		used := b.SpentUnits + b.ReservedUnits
+		if used >= b.TotalUnits {
+			return 0
+		}
+		return b.TotalUnits - used
 	}
-	return b.TotalUnits - used
+	return rem
 }
 
 // Clone returns a deep copy of BudgetState.
@@ -813,16 +858,14 @@ func canonicalSHA256(v any) (string, error) {
 }
 
 func isLowerHex64(s string) bool {
-	if len(s) != 64 {
+	if len(s) > 128 || !utf8.ValidString(s) {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
+	ok, err := revw5.TryIsLowerHex64(s, int64(len(s)))
+	if err != nil {
+		return false
 	}
-	return true
+	return ok
 }
 
 func clonePublic(p nex.Public) nex.Public {
@@ -832,8 +875,7 @@ func clonePublic(p nex.Public) nex.Public {
 	}
 }
 
-func normalizePath(p string) string {
-	trimmed := strings.TrimSpace(p)
+func normalizePathFallback(trimmed string) string {
 	trimmed = strings.ReplaceAll(trimmed, "\\", "/")
 	for strings.HasPrefix(trimmed, "./") {
 		trimmed = strings.TrimPrefix(trimmed, "./")
@@ -845,9 +887,26 @@ func normalizePath(p string) string {
 	return trimmed
 }
 
+func normalizePath(p string) string {
+	trimmed := strings.TrimSpace(p)
+	if len(trimmed) <= 1024 && utf8.ValidString(trimmed) {
+		res, err := revw5.TryNormalizePath(trimmed)
+		if err == nil && !res.Overflow {
+			return res.Path
+		}
+	}
+	return normalizePathFallback(trimmed)
+}
+
 func pathWithin(child, parent string) bool {
 	c := normalizePath(child)
 	p := normalizePath(parent)
+	if len(c) <= 1024 && len(p) <= 1024 && utf8.ValidString(c) && utf8.ValidString(p) {
+		ok, err := revw5.TryPathWithinNormalized(c, p)
+		if err == nil {
+			return ok
+		}
+	}
 	if c == "" || p == "" {
 		return false
 	}
@@ -857,6 +916,12 @@ func pathWithin(child, parent string) bool {
 func pathsOverlap(a, b string) bool {
 	na := normalizePath(a)
 	nb := normalizePath(b)
+	if len(na) <= 1024 && len(nb) <= 1024 && utf8.ValidString(na) && utf8.ValidString(nb) {
+		ok, err := revw5.TryPathsOverlapNormalized(na, nb)
+		if err == nil {
+			return ok
+		}
+	}
 	if na == "" || nb == "" {
 		return false
 	}
@@ -875,7 +940,7 @@ func pathAllowedByEnvelope(path string, envelope []string) bool {
 	return false
 }
 
-func sanitizeNexumName(raw string) string {
+func sanitizeNexumNameFallback(raw string) string {
 	s := strings.TrimSpace(strings.ToLower(raw))
 	var b strings.Builder
 	b.Grow(len(s))
@@ -900,17 +965,41 @@ func sanitizeNexumName(raw string) string {
 	return out
 }
 
+func sanitizeNexumName(raw string) string {
+	s := strings.TrimSpace(strings.ToLower(raw))
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "\uFFFD")
+	}
+	st := revw5.SanitizeState{}
+	for len(s) > 0 && len(st.Out) < 65 {
+		chunkEnd := len(s)
+		if chunkEnd > 512 {
+			chunkEnd = 512
+			for chunkEnd > 0 && !utf8.RuneStart(s[chunkEnd]) {
+				chunkEnd--
+			}
+		}
+		next, err := revw5.TrySanitizeNexumStep(st, s[:chunkEnd])
+		if err != nil || next.Overflow {
+			return sanitizeNexumNameFallback(raw)
+		}
+		st = next
+		s = s[chunkEnd:]
+	}
+	out, err := revw5.TrySanitizeNexumFinish(st)
+	if err != nil {
+		return sanitizeNexumNameFallback(raw)
+	}
+	return out
+}
+
 func isValidNexumSlotName(s string) bool {
-	if len(s) == 0 || len(s) > 64 {
+	if len(s) > 128 || !utf8.ValidString(s) {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		ok := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-			(c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == ':'
-		if !ok {
-			return false
-		}
+	ok, err := revw5.TryIsValidNexumSlotName(s, int64(len(s)))
+	if err != nil {
+		return false
 	}
-	return true
+	return ok
 }

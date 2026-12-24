@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision/internal/revw5"
 )
 
 // ValidateConsolidationProposal performs complete, strictly read-only
@@ -97,18 +99,30 @@ func (v *Validator) ValidateConsolidationProposal(state GraphState, p Consolidat
 		}
 		for _, tn := range dr.CancelTaskNames {
 			t, ok := snap.Tasks[tn]
-			if !ok || t == nil {
-				return ValidationReport{}, fmt.Errorf("%w: speculative drain task %q not found", ErrInvalidProposal, tn)
+			found := ok && t != nil
+			drainIn := revw5.SpecDrainTaskIn{Found: found}
+			if found {
+				drainIn.GroupMatches = t.SpeculativeGroup == dr.GroupID
+				drainIn.ActiveOpToken = t.ActiveOperationToken
+				drainIn.HasActiveLease = t.ActiveLease != nil
+				if t.ActiveLease != nil {
+					drainIn.SafeYieldPoint = t.ActiveLease.SafeYieldPoint
+				}
 			}
-			if t.SpeculativeGroup != dr.GroupID {
+			code, err := revw5.TryCheckSpeculativeDrainTask(drainIn)
+			if err != nil {
+				return ValidationReport{}, fmt.Errorf("%w: speculative drain check failed: %v", ErrSpeculationUnsafe, err)
+			}
+			switch code {
+			case 1:
+				return ValidationReport{}, fmt.Errorf("%w: speculative drain task %q not found", ErrInvalidProposal, tn)
+			case 2:
 				return ValidationReport{}, fmt.Errorf("%w: task %q belongs to speculative group %q, not %q",
 					ErrSpeculationUnsafe, tn, t.SpeculativeGroup, dr.GroupID)
-			}
-			if t.ActiveOperationToken != 0 {
+			case 3:
 				return ValidationReport{}, fmt.Errorf("%w: speculative task %q has active operation token %d",
 					ErrOperationInFlight, tn, t.ActiveOperationToken)
-			}
-			if t.ActiveLease != nil && !t.ActiveLease.SafeYieldPoint {
+			case 4:
 				return ValidationReport{}, fmt.Errorf("%w: speculative task %q active lease is not at a safe yield point",
 					ErrActiveLeaseMutation, tn)
 			}
@@ -144,64 +158,80 @@ func (v *Validator) ValidateConsolidationProposal(state GraphState, p Consolidat
 	handoffByID := make(map[string]SafeHandoffSpec, len(p.Handoffs))
 	handedOffFromTask := make(map[string]string)
 	for i, h := range p.Handoffs {
-		if strings.TrimSpace(h.HandoffID) == "" || strings.TrimSpace(h.FromTaskName) == "" ||
-			strings.TrimSpace(h.FromMember) == "" || strings.TrimSpace(h.ToTaskName) == "" ||
-			strings.TrimSpace(h.ToMember) == "" {
-			return ValidationReport{}, fmt.Errorf("%w: handoffs[%d] missing required fields", ErrInvalidProposal, i)
+		reqOK := strings.TrimSpace(h.HandoffID) != "" && strings.TrimSpace(h.FromTaskName) != "" &&
+			strings.TrimSpace(h.FromMember) != "" && strings.TrimSpace(h.ToTaskName) != "" &&
+			strings.TrimSpace(h.ToMember) != ""
+		srcTask, srcOK := state.Tasks[h.FromTaskName]
+		dstTask, dstOK := snap.Tasks[h.ToTaskName]
+		dstMem, dstMemOK := snap.Members[h.ToMember]
+		hin := revw5.HandoffCheckIn{
+			RequiredFieldsOk:    reqOK,
+			SafePointVerified:   h.SafePointVerified,
+			CheckpointHex64:     isLowerHex64(h.CheckpointDigest),
+			SrcFound:            srcOK && srcTask != nil,
+			ToMemberRetiring:    retiringMembers[h.ToMember],
+			ToMemberIsCoordName: h.ToMember == string(contract.RoleCoordinator),
+			Depth:               int64(state.Depth),
 		}
-		if !h.SafePointVerified {
+		if srcOK && srcTask != nil && srcTask.ActiveLease != nil {
+			hin.SrcHasLease = true
+			hin.LeaseMemberMatches = srcTask.ActiveLease.MemberName == h.FromMember
+			hin.LeaseGenMatches = h.FromGeneration == srcTask.ActiveLease.Generation
+			hin.LeaseSafeHandoff = srcTask.ActiveLease.SafeHandoffPoint
+		}
+		if dstOK && dstTask != nil && !dstTask.Status.IsTerminal() {
+			hin.DstValidNonTerminal = true
+			hin.DstIsVerif = dstTask.Kind.IsVerificationLike()
+			hin.DstAuthorMatchesTo = dstTask.AuthorMember != "" && dstTask.AuthorMember == h.ToMember
+		}
+		if dstMemOK && dstMem != nil {
+			hin.DstMemFound = true
+			hin.DstMemIsVerifier = dstMem.Role == contract.RoleVerifier
+			hin.DstMemIsAttenuatedOrPlanner = dstMem.IsAttenuatedOrPlanner()
+			hin.DstMemIsExec = dstMem.Role == contract.RoleExec
+			hin.DstMemIsCoord = dstMem.Role == contract.RoleCoordinator
+		}
+		hcode, err := revw5.TryCheckHandoffRules(hin)
+		if err != nil {
+			return ValidationReport{}, fmt.Errorf("%w: handoff %q check failed: %v", ErrInvalidProposal, h.HandoffID, err)
+		}
+		switch hcode {
+		case 1:
+			return ValidationReport{}, fmt.Errorf("%w: handoffs[%d] missing required fields", ErrInvalidProposal, i)
+		case 2:
 			return ValidationReport{}, fmt.Errorf("%w: handoff %q requires safe_point_verified=true (cannot rewrite active lease mid-flight)",
 				ErrActiveLeaseMutation, h.HandoffID)
-		}
-		if !isLowerHex64(h.CheckpointDigest) {
+		case 3:
 			return ValidationReport{}, fmt.Errorf("%w: handoff %q requires 64-hex checkpoint_digest", ErrUnaccountedState, h.HandoffID)
-		}
-		srcTask, ok := state.Tasks[h.FromTaskName]
-		if !ok || srcTask == nil {
+		case 4:
 			return ValidationReport{}, fmt.Errorf("%w: handoff %q references unknown from_task %q", ErrInvalidProposal, h.HandoffID, h.FromTaskName)
-		}
-		if srcTask.ActiveLease != nil {
-			if srcTask.ActiveLease.MemberName != h.FromMember {
-				return ValidationReport{}, fmt.Errorf("%w: handoff %q from_member %q != active lease holder %q",
-					ErrActiveLeaseMutation, h.HandoffID, h.FromMember, srcTask.ActiveLease.MemberName)
-			}
-			if h.FromGeneration != srcTask.ActiveLease.Generation {
-				return ValidationReport{}, fmt.Errorf("%w: handoff %q generation %d != live lease generation %d",
-					ErrStaleGeneration, h.HandoffID, h.FromGeneration, srcTask.ActiveLease.Generation)
-			}
-			if !srcTask.ActiveLease.SafeHandoffPoint {
-				return ValidationReport{}, fmt.Errorf("%w: task %q lease is not at a verified safe handoff point",
-					ErrActiveLeaseMutation, h.FromTaskName)
-			}
-		}
-		dstTask, ok := snap.Tasks[h.ToTaskName]
-		if !ok || dstTask == nil || dstTask.Status.IsTerminal() {
+		case 5:
+			return ValidationReport{}, fmt.Errorf("%w: handoff %q from_member %q != active lease holder %q",
+				ErrActiveLeaseMutation, h.HandoffID, h.FromMember, srcTask.ActiveLease.MemberName)
+		case 6:
+			return ValidationReport{}, fmt.Errorf("%w: handoff %q generation %d != live lease generation %d",
+				ErrStaleGeneration, h.HandoffID, h.FromGeneration, srcTask.ActiveLease.Generation)
+		case 7:
+			return ValidationReport{}, fmt.Errorf("%w: task %q lease is not at a verified safe handoff point",
+				ErrActiveLeaseMutation, h.FromTaskName)
+		case 8:
 			return ValidationReport{}, fmt.Errorf("%w: handoff %q to_task %q must exist and be non-terminal",
 				ErrUnaccountedState, h.HandoffID, h.ToTaskName)
-		}
-		if retiringMembers[h.ToMember] {
+		case 9:
 			return ValidationReport{}, fmt.Errorf("%w: handoff %q cannot transfer work to retiring member %q",
 				ErrUnaccountedState, h.HandoffID, h.ToMember)
-		}
-		if dstTask.Kind.IsVerificationLike() {
-			if dstTask.AuthorMember != "" && dstTask.AuthorMember == h.ToMember {
-				return ValidationReport{}, fmt.Errorf("%w: handoff %q cannot assign author %q to review own task %q",
-					ErrWitnessIndependenceViolation, h.HandoffID, h.ToMember, h.ToTaskName)
-			}
-			if h.ToMember == string(contract.RoleCoordinator) && state.Depth > 0 {
-				return ValidationReport{}, fmt.Errorf("%w: handoff %q cannot assign coordinator to child swarm review task %q (depth=%d)",
-					ErrWitnessIndependenceViolation, h.HandoffID, h.ToTaskName, state.Depth)
-			}
-		}
-		if dstMem, ok := snap.Members[h.ToMember]; ok && dstMem != nil {
-			if dstMem.Role == contract.RoleVerifier && !dstTask.Kind.IsVerificationLike() {
-				return ValidationReport{}, fmt.Errorf("%w: handoff %q cannot assign verifier %q to implementation task %q",
-					ErrWitnessIndependenceViolation, h.HandoffID, h.ToMember, h.ToTaskName)
-			}
-			if dstTask.Kind.IsVerificationLike() && (dstMem.IsAttenuatedOrPlanner() || dstMem.Role == contract.RoleExec || (dstMem.Role == contract.RoleCoordinator && state.Depth > 0)) {
-				return ValidationReport{}, fmt.Errorf("%w: handoff %q violates witness independence for %q",
-					ErrWitnessIndependenceViolation, h.HandoffID, h.ToMember)
-			}
+		case 10:
+			return ValidationReport{}, fmt.Errorf("%w: handoff %q cannot assign author %q to review own task %q",
+				ErrWitnessIndependenceViolation, h.HandoffID, h.ToMember, h.ToTaskName)
+		case 11:
+			return ValidationReport{}, fmt.Errorf("%w: handoff %q cannot assign coordinator to child swarm review task %q (depth=%d)",
+				ErrWitnessIndependenceViolation, h.HandoffID, h.ToTaskName, state.Depth)
+		case 12:
+			return ValidationReport{}, fmt.Errorf("%w: handoff %q cannot assign verifier %q to implementation task %q",
+				ErrWitnessIndependenceViolation, h.HandoffID, h.ToMember, h.ToTaskName)
+		case 13:
+			return ValidationReport{}, fmt.Errorf("%w: handoff %q violates witness independence for %q",
+				ErrWitnessIndependenceViolation, h.HandoffID, h.ToMember)
 		}
 		if err := validateWitnessIndependence(snap, dstTask.Name, dstTask.Verification, dstTask.AuthorMember, h.ToMember); err != nil {
 			return ValidationReport{}, fmt.Errorf("handoff %q: %w", h.HandoffID, err)
@@ -216,21 +246,33 @@ func (v *Validator) ValidateConsolidationProposal(state GraphState, p Consolidat
 		return ValidationReport{}, fmt.Errorf("%w: target_slots_after cannot be negative", ErrInvalidProposal)
 	}
 	for i, ret := range p.Retirements {
-		if strings.TrimSpace(ret.MemberName) == "" {
-			return ValidationReport{}, fmt.Errorf("%w: retirements[%d] missing member_name", ErrInvalidProposal, i)
-		}
 		mem, ok := snap.Members[ret.MemberName]
-		if !ok || mem == nil {
+		rin := revw5.RetirementCheckIn{
+			MemberNameEmpty:    strings.TrimSpace(ret.MemberName) == "",
+			MemberFound:        ok && mem != nil,
+			HasApproval:        p.Actor.Approval != nil,
+			TargetSlotsChanged: targetSlotsChanged,
+			ChangesTargetSlots: ret.ChangesTargetSlots,
+		}
+		if ok && mem != nil {
+			rin.MemberIsCoord = mem.Role == contract.RoleCoordinator
+			rin.StrictPinned = mem.StrictPinned
+		}
+		rcode, err := revw5.TryCheckRetirementRules(rin)
+		if err != nil {
+			return ValidationReport{}, fmt.Errorf("%w: retirement check failed: %v", ErrInvalidProposal, err)
+		}
+		switch rcode {
+		case 1:
+			return ValidationReport{}, fmt.Errorf("%w: retirements[%d] missing member_name", ErrInvalidProposal, i)
+		case 2:
 			return ValidationReport{}, fmt.Errorf("%w: retiring member %q not found", ErrInvalidProposal, ret.MemberName)
-		}
-		if mem.Role == contract.RoleCoordinator {
+		case 3:
 			return ValidationReport{}, fmt.Errorf("%w: cannot retire coordinator %q", contract.ErrAuthorityDenied, mem.Name)
-		}
-		if mem.StrictPinned && p.Actor.Approval == nil {
+		case 4:
 			return ValidationReport{}, fmt.Errorf("%w: strict-pinned member %q requires explicit approval to retire",
 				ErrNotAutoApplicable, mem.Name)
-		}
-		if targetSlotsChanged && !ret.ChangesTargetSlots {
+		case 5:
 			return ValidationReport{}, fmt.Errorf("%w: retirement of %q forbids target_slots change without changes_target_slots=true",
 				ErrInvalidProposal, mem.Name)
 		}
@@ -284,39 +326,67 @@ func (v *Validator) ValidateConsolidationProposal(state GraphState, p Consolidat
 }
 
 func (v *Validator) minSpeedup() float64 {
-	if v != nil && v.cfg.MinSplitSpeedup > 0 {
-		return v.cfg.MinSplitSpeedup
+	var cfgVal float64
+	if v != nil {
+		cfgVal = v.cfg.MinSplitSpeedup
 	}
-	return DefaultMinSplitSpeedup
+	res, err := revw5.TryEffectiveMinSpeedup(cfgVal, DefaultMinSplitSpeedup)
+	if err != nil {
+		if cfgVal > 0 {
+			return cfgVal
+		}
+		return DefaultMinSplitSpeedup
+	}
+	return res
 }
 
 func (v *Validator) maxChunkTasks() int {
-	if v != nil && v.cfg.MaxRevisionChunkTasks > 0 && v.cfg.MaxRevisionChunkTasks <= DefaultMaxRevisionChunkTasks {
-		return v.cfg.MaxRevisionChunkTasks
+	var cfgVal int
+	if v != nil {
+		cfgVal = v.cfg.MaxRevisionChunkTasks
 	}
-	return DefaultMaxRevisionChunkTasks
+	res, err := revw5.TryEffectiveMaxChunkTasks(int64(cfgVal), int64(DefaultMaxRevisionChunkTasks))
+	if err != nil {
+		if cfgVal > 0 && cfgVal <= DefaultMaxRevisionChunkTasks {
+			return cfgVal
+		}
+		return DefaultMaxRevisionChunkTasks
+	}
+	return int(res)
 }
 
 func validatePreconditions(state GraphState, pre RevisionPreconditions, targetTasks []string) error {
-	if strings.TrimSpace(pre.ExpectedPlanHead) == "" {
+	code, err := revw5.TryValidatePreconditionScalars(revw5.PrecondCheckIn{
+		ExpHeadEmpty:  strings.TrimSpace(pre.ExpectedPlanHead) == "",
+		HeadMatches:   pre.ExpectedPlanHead == state.PlanHead,
+		ExpHeight:     pre.ExpectedPlanHeight,
+		LiveHeight:    state.PlanHeight,
+		ExpEpoch:      pre.ExpectedSteeringEpoch,
+		LiveEpoch:     state.SteeringEpoch,
+		ExpWfRev:      pre.ExpectedWorkforceRev,
+		LiveWfRev:     state.WorkforceRev,
+		ExpDemandRev:  pre.ExpectedDemandRev,
+		LiveDemandRev: state.DemandRev,
+		ExpPoolRev:    pre.ExpectedPoolRev,
+		LivePoolRev:   state.PoolRev,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: precondition check failed: %v", ErrInvalidProposal, err)
+	}
+	switch code {
+	case 1:
 		return fmt.Errorf("%w: expected_plan_head is required", ErrInvalidProposal)
-	}
-	if pre.ExpectedPlanHead != state.PlanHead {
+	case 2:
 		return fmt.Errorf("%w: expected plan_head %q, live %q", ErrConflictingWriter, pre.ExpectedPlanHead, state.PlanHead)
-	}
-	if pre.ExpectedPlanHeight > 0 && pre.ExpectedPlanHeight != state.PlanHeight {
+	case 3:
 		return fmt.Errorf("%w: expected plan_height %d, live %d", ErrConflictingWriter, pre.ExpectedPlanHeight, state.PlanHeight)
-	}
-	if pre.ExpectedSteeringEpoch > 0 && pre.ExpectedSteeringEpoch != state.SteeringEpoch {
+	case 4:
 		return fmt.Errorf("%w: expected steering_epoch %d, live %d", ErrConflictingWriter, pre.ExpectedSteeringEpoch, state.SteeringEpoch)
-	}
-	if pre.ExpectedWorkforceRev > 0 && pre.ExpectedWorkforceRev != state.WorkforceRev {
+	case 5:
 		return fmt.Errorf("%w: expected workforce_rev %d, live %d", contract.ErrStaleWorkforceRevision, pre.ExpectedWorkforceRev, state.WorkforceRev)
-	}
-	if pre.ExpectedDemandRev > 0 && pre.ExpectedDemandRev != state.DemandRev {
+	case 6:
 		return fmt.Errorf("%w: expected demand_rev %d, live %d", contract.ErrStaleDemandRevision, pre.ExpectedDemandRev, state.DemandRev)
-	}
-	if pre.ExpectedPoolRev > 0 && pre.ExpectedPoolRev != state.PoolRev {
+	case 7:
 		return fmt.Errorf("%w: expected pool_rev %d, live %d", contract.ErrStalePoolRevision, pre.ExpectedPoolRev, state.PoolRev)
 	}
 	for taskName, expectedGen := range pre.ExpectedTaskGenerations {
@@ -341,16 +411,28 @@ func validatePreconditions(state GraphState, pre RevisionPreconditions, targetTa
 }
 
 func validateTaskEditable(t *TaskNode, role string) error {
-	if t == nil {
+	tin := revw5.TaskEditableIn{IsNil: t == nil}
+	if t != nil {
+		tin.HasActiveLease = t.ActiveLease != nil
+		tin.ActiveOpToken = t.ActiveOperationToken
+		raw := string(t.Status)
+		if len(raw) <= 32 && utf8.ValidString(raw) {
+			tin.Status = raw
+			tin.StatusValidShort = true
+		}
+	}
+	code, err := revw5.TryValidateTaskEditable(tin)
+	if err != nil {
+		return fmt.Errorf("%w: task editability check failed: %v", ErrInvalidProposal, err)
+	}
+	switch code {
+	case 1:
 		return fmt.Errorf("%w: nil %s", ErrInvalidProposal, role)
-	}
-	if t.ActiveLease != nil || t.Status == StatusLeased {
+	case 2:
 		return fmt.Errorf("%w: %s %q holds an active lease", ErrActiveLeaseMutation, role, t.Name)
-	}
-	if t.ActiveOperationToken != 0 {
+	case 3:
 		return fmt.Errorf("%w: %s %q has active operation token %d", ErrOperationInFlight, role, t.Name, t.ActiveOperationToken)
-	}
-	if !t.Status.IsEditable() {
+	case 4:
 		return fmt.Errorf("%w: %s %q in status %q is not editable", ErrInvalidProposal, role, t.Name, t.Status)
 	}
 	return nil
@@ -362,7 +444,17 @@ func validateWritePathsWithinParent(taskName string, paths []string, parentReadO
 	}
 	for _, raw := range paths {
 		norm := normalizePath(raw)
-		if norm == "" || norm == ".." || strings.HasPrefix(norm, "../") || strings.Contains(norm, "/../") || strings.HasSuffix(norm, "/..") {
+		unsafe := false
+		if len(norm) <= 1024 && utf8.ValidString(norm) {
+			u, err := revw5.TryIsUnsafeNormalizedPath(norm)
+			if err != nil {
+				return fmt.Errorf("%w: task %q path check failed: %v", ErrScopeWidened, taskName, err)
+			}
+			unsafe = u
+		} else {
+			unsafe = norm == "" || norm == ".." || strings.HasPrefix(norm, "../") || strings.Contains(norm, "/../") || strings.HasSuffix(norm, "/..")
+		}
+		if unsafe {
 			return fmt.Errorf("%w: task %q contains unsafe write path %q", ErrScopeWidened, taskName, raw)
 		}
 		if !pathAllowedByEnvelope(norm, swarmEnvelope) {
@@ -375,26 +467,60 @@ func validateWritePathsWithinParent(taskName string, paths []string, parentReadO
 	return nil
 }
 
-func verificationPolicyPreserved(before, after VerificationPolicy) error {
-	if after.EffectiveMinWitnessCount() < before.EffectiveMinWitnessCount() {
-		return fmt.Errorf("%w: min_witness_count lowered from %d to %d",
-			ErrReviewPolicyWeakened, before.EffectiveMinWitnessCount(), after.EffectiveMinWitnessCount())
+func encodeDissentForW5(d DissentPolicy) (string, bool) {
+	raw := string(d)
+	if raw == "" {
+		return "", false
 	}
-	if after.EffectiveDissentPolicy().strength() < before.EffectiveDissentPolicy().strength() {
+	if len(raw) <= 32 && utf8.ValidString(raw) {
+		return raw, true
+	}
+	return "__unknown__", true
+}
+
+func verificationPolicyPreserved(before, after VerificationPolicy) error {
+	bDis, bDisNE := encodeDissentForW5(before.DissentPolicy)
+	aDis, aDisNE := encodeDissentForW5(after.DissentPolicy)
+	out, err := revw5.TryVerificationPolicyPreserved(revw5.VerifPreserveIn{
+		BeforeMinWitness:          int64(before.MinWitnessCount),
+		BeforeReqLen:              int64(len(before.RequiredWitnesses)),
+		BeforeDissent:             bDis,
+		BeforeDissentNonEmpty:     bDisNE,
+		BeforeReqRepro:            before.RequireReproduction,
+		BeforeReproHashNonEmpty:   before.ReproductionMethodHash != "",
+		BeforeReqAgg:              before.RequireAggregation,
+		BeforeAggHashNonEmpty:     before.AggregationMethodHash != "",
+		BeforeReqCounter:          before.RequireCounterexample,
+		BeforeCounterHashNonEmpty: before.CounterexampleMethodHash != "",
+		AfterMinWitness:           int64(after.MinWitnessCount),
+		AfterReqLen:               int64(len(after.RequiredWitnesses)),
+		AfterDissent:              aDis,
+		AfterDissentNonEmpty:      aDisNE,
+		AfterReqRepro:             after.RequireReproduction,
+		ReproHashMatches:          after.ReproductionMethodHash == before.ReproductionMethodHash,
+		AfterReqAgg:               after.RequireAggregation,
+		AggHashMatches:            after.AggregationMethodHash == before.AggregationMethodHash,
+		AfterReqCounter:           after.RequireCounterexample,
+		CounterHashMatches:        after.CounterexampleMethodHash == before.CounterexampleMethodHash,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: verification policy check failed: %v", ErrReviewPolicyWeakened, err)
+	}
+	switch out.Code {
+	case 1:
+		return fmt.Errorf("%w: min_witness_count lowered from %d to %d",
+			ErrReviewPolicyWeakened, out.BeforeEffMin, out.AfterEffMin)
+	case 2:
 		return fmt.Errorf("%w: dissent_policy weakened from %q to %q",
 			ErrReviewPolicyWeakened, before.EffectiveDissentPolicy(), after.EffectiveDissentPolicy())
-	}
-	if after.EffectiveMinWitnessCount() >= 2 && after.EffectiveDissentPolicy() != DissentPolicyBlockFast {
+	case 3:
 		return fmt.Errorf("%w: multi-witness policy (%d) must enforce block_fast dissent policy (got %q)",
-			ErrReviewPolicyWeakened, after.EffectiveMinWitnessCount(), after.EffectiveDissentPolicy())
-	}
-	if before.RequireReproduction && (!after.RequireReproduction || (before.ReproductionMethodHash != "" && after.ReproductionMethodHash != before.ReproductionMethodHash)) {
+			ErrReviewPolicyWeakened, out.AfterEffMin, after.EffectiveDissentPolicy())
+	case 4:
 		return fmt.Errorf("%w: reproduction verification method policy weakened or dropped", ErrReviewPolicyWeakened)
-	}
-	if before.RequireAggregation && (!after.RequireAggregation || (before.AggregationMethodHash != "" && after.AggregationMethodHash != before.AggregationMethodHash)) {
+	case 5:
 		return fmt.Errorf("%w: aggregation verification method policy weakened or dropped", ErrReviewPolicyWeakened)
-	}
-	if before.RequireCounterexample && (!after.RequireCounterexample || (before.CounterexampleMethodHash != "" && after.CounterexampleMethodHash != before.CounterexampleMethodHash)) {
+	case 6:
 		return fmt.Errorf("%w: counterexample verification method policy weakened or dropped", ErrReviewPolicyWeakened)
 	}
 	return nil
@@ -404,9 +530,11 @@ func validateWitnessChanges(state GraphState, actor ActorContext, before, after 
 	if slices.Equal(sortedUnique(before.RequiredWitnesses), sortedUnique(after.RequiredWitnesses)) {
 		return nil
 	}
-	canAssign := actor.Role == contract.RoleCoordinator || actor.CanAssignWitnesses
-	if mem := state.Members[actor.MemberName]; mem != nil && mem.CanAssignWitnesses {
-		canAssign = true
+	mem := state.Members[actor.MemberName]
+	memberCanAssign := mem != nil && mem.CanAssignWitnesses
+	canAssign, err := revw5.TryCanModifyWitnesses(actor.Role == contract.RoleCoordinator, actor.CanAssignWitnesses, memberCanAssign)
+	if err != nil {
+		return fmt.Errorf("%w: witness modification check failed: %v", ErrWitnessIndependenceViolation, err)
 	}
 	if !canAssign {
 		return fmt.Errorf("%w: actor %q lacks coordinator or can_assign_witnesses permit to modify witnesses on %q",
@@ -418,38 +546,100 @@ func validateWitnessChanges(state GraphState, actor ActorContext, before, after 
 func validateWitnessIndependence(state GraphState, taskName string, policy VerificationPolicy, authorMember, assignedMember string) error {
 	for _, w := range policy.RequiredWitnesses {
 		wn := strings.TrimSpace(w)
-		if wn == "" {
+		mem := state.Members[wn]
+		win := revw5.WitnessIndepIn{
+			WitnessEmpty:    wn == "",
+			MatchesAuthor:   authorMember != "" && wn == authorMember,
+			MatchesAssigned: assignedMember != "" && wn == assignedMember,
+			IsCoordName:     wn == string(contract.RoleCoordinator),
+			Depth:           int64(state.Depth),
+			HasMember:       mem != nil,
+		}
+		if mem != nil {
+			win.MemberIsCoord = mem.Role == contract.RoleCoordinator
+			win.MemberIsAttenuatedOrPlanner = mem.IsAttenuatedOrPlanner()
+			win.MemberIsExec = mem.Role == contract.RoleExec
+		}
+		code, err := revw5.TryCheckWitnessIndependenceEntry(win)
+		if err != nil {
+			return fmt.Errorf("%w: witness independence check failed: %v", ErrWitnessIndependenceViolation, err)
+		}
+		switch code {
+		case 1:
 			return fmt.Errorf("%w: empty witness name on task %q", ErrWitnessIndependenceViolation, taskName)
-		}
-		if authorMember != "" && wn == authorMember {
+		case 2:
 			return fmt.Errorf("%w: author %q cannot witness own task %q", ErrWitnessIndependenceViolation, wn, taskName)
-		}
-		if assignedMember != "" && wn == assignedMember {
+		case 3:
 			return fmt.Errorf("%w: implementer/owner %q cannot witness task %q", ErrWitnessIndependenceViolation, wn, taskName)
-		}
-		if wn == string(contract.RoleCoordinator) && state.Depth > 0 {
+		case 4:
 			return fmt.Errorf("%w: coordinator cannot witness child swarm task %q (depth=%d)",
 				ErrWitnessIndependenceViolation, taskName, state.Depth)
-		}
-		if mem := state.Members[wn]; mem != nil {
-			if mem.Role == contract.RoleCoordinator && state.Depth > 0 {
-				return fmt.Errorf("%w: coordinator member %q cannot witness child swarm task %q (depth=%d)",
-					ErrWitnessIndependenceViolation, wn, taskName, state.Depth)
-			}
-			if mem.IsAttenuatedOrPlanner() {
-				return fmt.Errorf("%w: %s %q cannot witness task %q", ErrWitnessIndependenceViolation, mem.SubRole, wn, taskName)
-			}
-			if mem.Role == contract.RoleExec {
-				return fmt.Errorf("%w: exec member %q cannot witness task %q", ErrWitnessIndependenceViolation, wn, taskName)
-			}
+		case 5:
+			return fmt.Errorf("%w: coordinator member %q cannot witness child swarm task %q (depth=%d)",
+				ErrWitnessIndependenceViolation, wn, taskName, state.Depth)
+		case 6:
+			return fmt.Errorf("%w: %s %q cannot witness task %q", ErrWitnessIndependenceViolation, mem.SubRole, wn, taskName)
+		case 7:
+			return fmt.Errorf("%w: exec member %q cannot witness task %q", ErrWitnessIndependenceViolation, wn, taskName)
 		}
 	}
 	return nil
 }
 
 func strongestVerificationPolicy(sources []*TaskNode) VerificationPolicy {
-	var out VerificationPolicy
 	witnesses := make([]string, 0)
+	for _, src := range sources {
+		for _, w := range src.Verification.RequiredWitnesses {
+			if !slices.Contains(witnesses, w) {
+				witnesses = append(witnesses, w)
+			}
+		}
+	}
+	if len(sources) <= 128 {
+		items := make([]revw5.VerifSourceIn, len(sources))
+		for i, src := range sources {
+			vp := src.Verification
+			dis, disNE := encodeDissentForW5(vp.DissentPolicy)
+			items[i] = revw5.VerifSourceIn{
+				MinWitness:      int64(vp.MinWitnessCount),
+				ReqLen:          int64(len(vp.RequiredWitnesses)),
+				Dissent:         dis,
+				DissentNonEmpty: disNE,
+				ReqRepro:        vp.RequireReproduction,
+				HasReproHash:    vp.ReproductionMethodHash != "",
+				ReqAgg:          vp.RequireAggregation,
+				HasAggHash:      vp.AggregationMethodHash != "",
+				ReqCounter:      vp.RequireCounterexample,
+				HasCounterHash:  vp.CounterexampleMethodHash != "",
+			}
+		}
+		res, err := revw5.TryStrongestVerificationPolicy(items)
+		if err == nil {
+			out := VerificationPolicy{
+				MinWitnessCount:       int(res.MinWitness),
+				RequiredWitnesses:     witnesses,
+				RequireReproduction:   res.ReqRepro,
+				RequireAggregation:    res.ReqAgg,
+				RequireCounterexample: res.ReqCounter,
+			}
+			if res.DissentFromIdx >= 0 && int(res.DissentFromIdx) < len(sources) {
+				out.DissentPolicy = sources[res.DissentFromIdx].Verification.EffectiveDissentPolicy()
+			} else if res.Dissent != "" {
+				out.DissentPolicy = DissentPolicy(res.Dissent)
+			}
+			if res.ReproHashIdx >= 0 && int(res.ReproHashIdx) < len(sources) {
+				out.ReproductionMethodHash = sources[res.ReproHashIdx].Verification.ReproductionMethodHash
+			}
+			if res.AggHashIdx >= 0 && int(res.AggHashIdx) < len(sources) {
+				out.AggregationMethodHash = sources[res.AggHashIdx].Verification.AggregationMethodHash
+			}
+			if res.CounterHashIdx >= 0 && int(res.CounterHashIdx) < len(sources) {
+				out.CounterexampleMethodHash = sources[res.CounterHashIdx].Verification.CounterexampleMethodHash
+			}
+			return out
+		}
+	}
+	var out VerificationPolicy
 	for _, src := range sources {
 		vp := src.Verification
 		if vp.EffectiveMinWitnessCount() > out.MinWitnessCount {
@@ -457,11 +647,6 @@ func strongestVerificationPolicy(sources []*TaskNode) VerificationPolicy {
 		}
 		if vp.EffectiveDissentPolicy().strength() > out.EffectiveDissentPolicy().strength() {
 			out.DissentPolicy = vp.EffectiveDissentPolicy()
-		}
-		for _, w := range vp.RequiredWitnesses {
-			if !slices.Contains(witnesses, w) {
-				witnesses = append(witnesses, w)
-			}
 		}
 		if vp.RequireReproduction {
 			out.RequireReproduction = true
@@ -702,17 +887,53 @@ func checkMergeCycleProjected(state GraphState, sourceNames []string, mergedName
 }
 
 func detectGraphCycle(adj map[string][]string) error {
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
 	names := make([]string, 0, len(adj))
 	for n := range adj {
 		names = append(names, n)
 	}
 	slices.Sort(names)
 
+	if len(names) <= 64 {
+		idxByName := make(map[string]int64, len(names))
+		for i, n := range names {
+			idxByName[n] = int64(i)
+		}
+		totalEdges := 0
+		for _, n := range names {
+			for _, dep := range adj[n] {
+				if _, ok := idxByName[dep]; ok {
+					totalEdges++
+				}
+			}
+		}
+		if totalEdges <= 256 {
+			rowStart := make([]int64, len(names)+1)
+			edgeTo := make([]int64, 0, totalEdges)
+			for i, n := range names {
+				rowStart[i] = int64(len(edgeTo))
+				for _, dep := range adj[n] {
+					if idx, ok := idxByName[dep]; ok {
+						edgeTo = append(edgeTo, idx)
+					}
+				}
+			}
+			rowStart[len(names)] = int64(len(edgeTo))
+			out, err := revw5.TryDetectGraphCycle(int64(len(names)), rowStart, edgeTo)
+			if err != nil {
+				return fmt.Errorf("%w: cycle check failed: %v", ErrGraphCycle, err)
+			}
+			if out.HasCycle && out.CycleNode >= 0 && int(out.CycleNode) < len(names) {
+				return fmt.Errorf("%w: cycle detected involving task %q", ErrGraphCycle, names[out.CycleNode])
+			}
+			return nil
+		}
+	}
+
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
 	color := make(map[string]int, len(adj))
 	var dfs func(u string) error
 	dfs = func(u string) error {
@@ -743,32 +964,26 @@ func detectGraphCycle(adj map[string][]string) error {
 }
 
 func validateSplitCostBenefit(parentUnits, maxChildUnits uint64, cb SplitCostBenefit, defaultMinSpeedup float64) error {
-	if parentUnits == 0 {
-		parentUnits = cb.ParentEstimatedUnits
+	out, err := revw5.TryValidateSplitCostBenefit(revw5.SplitCostBenefitCheckIn{
+		ParentUnits:         parentUnits,
+		CbParentUnits:       cb.ParentEstimatedUnits,
+		MaxChildUnits:       maxChildUnits,
+		JoinOverhead:        cb.JoinOverheadUnits,
+		CoordOverhead:       cb.CoordinationOverheadUnits,
+		EstimatedSpeedup:    cb.EstimatedSpeedupFactor,
+		MinSpeedupThreshold: cb.MinSpeedupThreshold,
+		DefaultMinSpeedup:   defaultMinSpeedup,
+	})
+	if err != nil {
+		return fmt.Errorf("%w: split cost-benefit check failed: %v", ErrSplitNotCostEffective, err)
 	}
-	if parentUnits == 0 {
-		return nil
-	}
-	overhead := cb.JoinOverheadUnits + cb.CoordinationOverheadUnits
-	if overhead >= parentUnits {
+	switch out.Code {
+	case 1:
 		return fmt.Errorf("%w: join+coordination overhead (%d) >= parent cost (%d)",
-			ErrSplitNotCostEffective, overhead, parentUnits)
-	}
-	threshold := cb.MinSpeedupThreshold
-	if threshold <= 0 {
-		threshold = defaultMinSpeedup
-	}
-	criticalPath := maxChildUnits + overhead
-	speedup := cb.EstimatedSpeedupFactor
-	if criticalPath > 0 {
-		computed := float64(parentUnits) / float64(criticalPath)
-		if speedup <= 0 || computed < speedup {
-			speedup = computed
-		}
-	}
-	if speedup < threshold {
+			ErrSplitNotCostEffective, out.Overhead, out.EffParent)
+	case 2:
 		return fmt.Errorf("%w: estimated speedup %.2fx below minimum threshold %.2fx",
-			ErrSplitNotCostEffective, speedup, threshold)
+			ErrSplitNotCostEffective, out.Speedup, out.Threshold)
 	}
 	return nil
 }

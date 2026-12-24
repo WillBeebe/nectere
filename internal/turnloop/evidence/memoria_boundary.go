@@ -15,8 +15,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5"
 )
 
 const (
@@ -49,17 +51,20 @@ type MemoriaPolicy struct {
 
 // CheckPublishAllowed enforces room approval and schema allowlist fail-closed.
 func (p MemoriaPolicy) CheckPublishAllowed(room, schema string) error {
-	if err := validateRoomName(room); err != nil {
-		return fmt.Errorf("%w: %v", ErrRoomNotApproved, err)
-	}
+	roomErr := validateRoomName(room)
 	perm, ok := p.ApprovedRooms[room]
-	if !ok {
+	code, err := evidw5.TryCheckPublishAllowed(roomErr == nil, ok, ok && perm.AllowExport, ok && slices.Contains(perm.AllowedSchemas, schema))
+	if err != nil {
+		return fmt.Errorf("%w: publish policy check failed: %v", ErrPermissionDenied, err)
+	}
+	switch code {
+	case 1:
+		return fmt.Errorf("%w: %v", ErrRoomNotApproved, roomErr)
+	case 2:
 		return fmt.Errorf("%w: room %q is not in approved_rooms", ErrRoomNotApproved, room)
-	}
-	if !perm.AllowExport {
+	case 3:
 		return fmt.Errorf("%w: export disabled for room %q", ErrPermissionDenied, room)
-	}
-	if !slices.Contains(perm.AllowedSchemas, schema) {
+	case 4:
 		return fmt.Errorf("%w: schema %q not allowed in room %q", ErrPermissionDenied, schema, room)
 	}
 	return nil
@@ -80,41 +85,62 @@ type AdvisoryCheckResult struct {
 // Memoria is strictly advisory (verified via Fari CallerMemoria authority), and
 // nil, malformed, untrusted, stale, future-dated, or tied pins abstain fail-closed.
 func CheckMemoriaPin(pin *contract.MemoriaPin, nowUTC time.Time) AdvisoryCheckResult {
-	if err := contract.CheckCallerAuthority(contract.CallerMemoria, contract.OpAdvise); err != nil {
+	callerAllowed := contract.CheckCallerAuthority(contract.CallerMemoria, contract.OpAdvise) == nil
+	abstain := false
+	var reason contract.ReasonCode
+	pinShaOK := false
+	roomOK := false
+	if callerAllowed {
+		abstain, reason = pin.ShouldAbstain(nowUTC)
+		if pin != nil {
+			pinShaOK = isLowerHex64(pin.VersionSHA256)
+			if !abstain {
+				roomOK = validateRoomName(pin.Room) == nil
+			}
+		}
+	}
+	eval, err := evidw5.TryClassifyMemoriaPin(callerAllowed, abstain, pin == nil, pinShaOK, roomOK)
+	if err != nil {
+		return AdvisoryCheckResult{
+			Abstained: true,
+			Reason:    contract.ReasonMissingEvidence,
+			Detail:    "memoria pin evaluation failed",
+		}
+	}
+	switch eval.Code {
+	case 1:
 		return AdvisoryCheckResult{
 			Abstained: true,
 			Reason:    contract.ReasonAuthorityExceeded,
 			Detail:    "memoria advisory authority denied",
 		}
-	}
-	abstain, reason := pin.ShouldAbstain(nowUTC)
-	if abstain {
+	case 2:
 		res := AdvisoryCheckResult{
 			Abstained: true,
 			Reason:    reason,
 			Detail:    abstainDetail(pin, nowUTC, reason),
 		}
-		if pin != nil {
+		if eval.KeepRoom && pin != nil {
 			res.Room = SanitizeMetricLabel(pin.Room)
-			if isLowerHex64(pin.VersionSHA256) {
-				res.VersionSHA256 = pin.VersionSHA256
-			}
+		}
+		if eval.KeepSha && pin != nil {
+			res.VersionSHA256 = pin.VersionSHA256
 		}
 		return res
-	}
-	if err := validateRoomName(pin.Room); err != nil {
+	case 3:
 		return AdvisoryCheckResult{
 			Abstained: true,
 			Reason:    contract.ReasonMissingEvidence,
 			Detail:    "invalid memoria room name",
 		}
-	}
-	return AdvisoryCheckResult{
-		Usable:        true,
-		Abstained:     false,
-		Reason:        contract.ReasonOK,
-		Room:          pin.Room,
-		VersionSHA256: pin.VersionSHA256,
+	default:
+		return AdvisoryCheckResult{
+			Usable:        eval.Usable,
+			Abstained:     eval.Abstained,
+			Reason:        contract.ReasonOK,
+			Room:          pin.Room,
+			VersionSHA256: pin.VersionSHA256,
+		}
 	}
 }
 
@@ -360,13 +386,22 @@ type ExportCandidate struct {
 // ValidateObservedOutcome enforces Revision 5 §8.3: predicted/forecast outcomes
 // can NEVER enter the observed outcome stream.
 func ValidateObservedOutcome(c ExportCandidate) error {
-	if c.IsForecast || c.SourcePredicted || strings.TrimSpace(c.PredictedLabel) != "" {
-		return ErrForecastAsObservation
-	}
+	badKind := ""
 	for _, ref := range c.Outcome.EvidenceRefs {
 		if isForecastEvidenceKind(ref.Kind) {
-			return fmt.Errorf("%w: evidence kind %q marks predicted outcome", ErrForecastAsObservation, ref.Kind)
+			badKind = ref.Kind
+			break
 		}
+	}
+	code, err := evidw5.TryValidateObservedOutcomeFlags(c.IsForecast, c.SourcePredicted, strings.TrimSpace(c.PredictedLabel) != "", badKind != "")
+	if err != nil {
+		return fmt.Errorf("%w: observed outcome check failed: %v", ErrForecastAsObservation, err)
+	}
+	switch code {
+	case 1:
+		return ErrForecastAsObservation
+	case 2:
+		return fmt.Errorf("%w: evidence kind %q marks predicted outcome", ErrForecastAsObservation, badKind)
 	}
 	return c.Outcome.Validate()
 }
@@ -374,25 +409,32 @@ func ValidateObservedOutcome(c ExportCandidate) error {
 // ValidateExportCandidate enforces both observed-outcome integrity AND held-out
 // evaluation exclusion before aggregating records for Memoria publication.
 func ValidateExportCandidate(c ExportCandidate) error {
-	if err := ValidateObservedOutcome(c); err != nil {
-		return err
+	obsErr := ValidateObservedOutcome(c)
+	code, err := evidw5.TryValidateExportCandidateFlags(obsErr == nil, c.IsHeldOut, c.Outcome.WorkloadClass.Valid())
+	if err != nil {
+		return fmt.Errorf("%w: export candidate check failed: %v", contract.ErrInvalidDecision, err)
 	}
-	if c.IsHeldOut {
+	switch code {
+	case 1:
+		return obsErr
+	case 2:
 		return ErrHeldOutExcluded
-	}
-	if !c.Outcome.WorkloadClass.Valid() {
+	case 3:
 		return fmt.Errorf("%w: Memoria export requires valid workload_class", contract.ErrInvalidDecision)
 	}
 	return nil
 }
 
 func isForecastEvidenceKind(kind string) bool {
-	switch strings.ToLower(strings.TrimSpace(kind)) {
-	case "forecast", "prediction", "predicted", "predicted_outcome", "simulation", "synthetic_forecast":
-		return true
-	default:
+	low := strings.ToLower(strings.TrimSpace(kind))
+	if len(low) > 64 || !utf8.ValidString(low) {
 		return false
 	}
+	ok, err := evidw5.TryIsForecastEvidenceKind(low)
+	if err != nil {
+		return false
+	}
+	return ok
 }
 
 // AggregateVerifiedOutcomes collapses observed, non-held-out outcomes into
@@ -435,7 +477,11 @@ func AggregateVerifiedOutcomes(candidates []ExportCandidate) (records []MemoriaA
 		}
 		rec, ok := buckets[key]
 		if !ok {
-			if len(buckets) >= MaxMemoriaAggregateRecords {
+			overflow, ovErr := evidw5.TryAggregateBucketOverflow(ok, int64(len(buckets)), MaxMemoriaAggregateRecords)
+			if ovErr != nil {
+				return nil, forecastsRejected, heldOutExcluded, fmt.Errorf("%w: aggregate bucket check failed: %v", contract.ErrInvalidDecision, ovErr)
+			}
+			if overflow {
 				// Fold overflow policy/profile variants into bounded "other" bucket.
 				key.policy = OtherLabel
 				key.profile = ""
@@ -451,26 +497,74 @@ func AggregateVerifiedOutcomes(candidates []ExportCandidate) (records []MemoriaA
 			}
 		}
 
-		rec.ObservedCount++
-		switch c.Outcome.Status {
-		case contract.OutcomeVerifiedProgress:
-			rec.VerifiedProgressCount++
-		case contract.OutcomeRejected:
-			rec.RejectedCount++
-		case contract.OutcomeTimeout:
-			rec.TimeoutCount++
-		case contract.OutcomeRolledBack:
-			rec.RolledBackCount++
-		case contract.OutcomeInconclusive:
-			rec.InconclusiveCount++
+		usageKnown := c.Outcome.ObservedUsage != nil && c.Outcome.ObservedUsage.Known
+		var cpuMs, peakMem int64
+		if usageKnown {
+			cpuMs = c.Outcome.ObservedUsage.CPUDuration.Milliseconds()
+			peakMem = c.Outcome.ObservedUsage.PeakMemoryMiB
 		}
-		rec.AcceptedOutputsTotal += uint64(c.Outcome.VerifiedProgress.AcceptedOutputs)
-		rec.VerifiedCheckpointsSum += uint64(c.Outcome.VerifiedProgress.VerifiedCheckpoints)
-		if c.Outcome.ObservedUsage != nil && c.Outcome.ObservedUsage.Known {
-			rec.ObservedCPUSamples++
-			rec.ObservedCPUMsSum += c.Outcome.ObservedUsage.CPUDuration.Milliseconds()
-			if c.Outcome.ObservedUsage.PeakMemoryMiB > rec.PeakMemoryMiB {
-				rec.PeakMemoryMiB = c.Outcome.ObservedUsage.PeakMemoryMiB
+		statusStr := string(c.Outcome.Status)
+		if len(statusStr) > 32 || !utf8.ValidString(statusStr) {
+			statusStr = ""
+		}
+		accOut := uint64(0)
+		if c.Outcome.VerifiedProgress.AcceptedOutputs > 0 {
+			accOut = uint64(c.Outcome.VerifiedProgress.AcceptedOutputs)
+		}
+		verCP := uint64(0)
+		if c.Outcome.VerifiedProgress.VerifiedCheckpoints > 0 {
+			verCP = uint64(c.Outcome.VerifiedProgress.VerifiedCheckpoints)
+		}
+		nextAgg, aggErr := evidw5.TryAccumulateMemoriaAggregate(
+			evidw5.MemoriaAggState{
+				ObservedCount:          rec.ObservedCount,
+				VerifiedProgressCount:  rec.VerifiedProgressCount,
+				RejectedCount:          rec.RejectedCount,
+				TimeoutCount:           rec.TimeoutCount,
+				RolledBackCount:        rec.RolledBackCount,
+				InconclusiveCount:      rec.InconclusiveCount,
+				AcceptedOutputsTotal:   rec.AcceptedOutputsTotal,
+				VerifiedCheckpointsSum: rec.VerifiedCheckpointsSum,
+				ObservedCpuMsSum:       rec.ObservedCPUMsSum,
+				ObservedCpuSamples:     rec.ObservedCPUSamples,
+				PeakMemoryMib:          rec.PeakMemoryMiB,
+			},
+			statusStr, accOut, verCP, usageKnown, cpuMs, peakMem,
+		)
+		if aggErr == nil && !nextAgg.Overflow {
+			rec.ObservedCount = nextAgg.ObservedCount
+			rec.VerifiedProgressCount = nextAgg.VerifiedProgressCount
+			rec.RejectedCount = nextAgg.RejectedCount
+			rec.TimeoutCount = nextAgg.TimeoutCount
+			rec.RolledBackCount = nextAgg.RolledBackCount
+			rec.InconclusiveCount = nextAgg.InconclusiveCount
+			rec.AcceptedOutputsTotal = nextAgg.AcceptedOutputsTotal
+			rec.VerifiedCheckpointsSum = nextAgg.VerifiedCheckpointsSum
+			rec.ObservedCPUMsSum = nextAgg.ObservedCpuMsSum
+			rec.ObservedCPUSamples = nextAgg.ObservedCpuSamples
+			rec.PeakMemoryMiB = nextAgg.PeakMemoryMib
+		} else {
+			rec.ObservedCount++
+			switch c.Outcome.Status {
+			case contract.OutcomeVerifiedProgress:
+				rec.VerifiedProgressCount++
+			case contract.OutcomeRejected:
+				rec.RejectedCount++
+			case contract.OutcomeTimeout:
+				rec.TimeoutCount++
+			case contract.OutcomeRolledBack:
+				rec.RolledBackCount++
+			case contract.OutcomeInconclusive:
+				rec.InconclusiveCount++
+			}
+			rec.AcceptedOutputsTotal += uint64(c.Outcome.VerifiedProgress.AcceptedOutputs)
+			rec.VerifiedCheckpointsSum += uint64(c.Outcome.VerifiedProgress.VerifiedCheckpoints)
+			if usageKnown {
+				rec.ObservedCPUSamples++
+				rec.ObservedCPUMsSum += cpuMs
+				if peakMem > rec.PeakMemoryMiB {
+					rec.PeakMemoryMiB = peakMem
+				}
 			}
 		}
 	}
@@ -848,14 +942,12 @@ func syncDir(dir string) error {
 }
 
 func isLowerHex64(s string) bool {
-	if len(s) != 64 {
+	if len(s) > 128 || !utf8.ValidString(s) {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
+	ok, err := evidw5.TryIsLowerHex64(s, int64(len(s)))
+	if err != nil {
+		return false
 	}
-	return true
+	return ok
 }

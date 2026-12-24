@@ -7,8 +7,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5"
 )
 
 const (
@@ -60,7 +62,9 @@ type boundedLatency struct {
 }
 
 func newBoundedLatency(maxWindow int) *boundedLatency {
-	if maxWindow <= 0 {
+	if capVal, err := evidw5.TryEffectivePositiveCap(int64(maxWindow), DefaultMaxLatencySamples); err == nil {
+		maxWindow = int(capVal)
+	} else if maxWindow <= 0 {
 		maxWindow = DefaultMaxLatencySamples
 	}
 	b := slices.Clone(DefaultLatencyBoundsMs)
@@ -73,6 +77,40 @@ func newBoundedLatency(maxWindow int) *boundedLatency {
 }
 
 func (l *boundedLatency) observe(d time.Duration) {
+	if len(l.bounds) <= 32 {
+		step, err := evidw5.TryObserveLatencyStep(evidw5.LatencyObserveIn{
+			DurNs:    int64(d),
+			Bounds:   l.bounds,
+			Count:    l.count,
+			SumMs:    l.sumMs,
+			MaxMs:    l.maxMs,
+			WinLen:   int64(len(l.window)),
+			MaxWin:   int64(l.maxWin),
+			WriteIdx: int64(l.writeIdx),
+			Filled:   l.filled,
+		})
+		if err == nil {
+			if !step.Accepted {
+				return
+			}
+			l.count = step.Count
+			l.sumMs = step.SumMs
+			l.maxMs = step.MaxMs
+			if step.BucketIdx >= 0 && int(step.BucketIdx) < len(l.buckets) {
+				l.buckets[step.BucketIdx]++
+			} else {
+				l.inf++
+			}
+			if step.WinAppend {
+				l.window = append(l.window, step.Ms)
+			} else {
+				l.window[step.WinWritePos] = step.Ms
+				l.writeIdx = int(step.NextWriteIdx)
+				l.filled = step.Filled
+			}
+			return
+		}
+	}
 	if d < 0 {
 		return
 	}
@@ -113,12 +151,27 @@ func (l *boundedLatency) snapshot() LatencyStats {
 		OverflowCount: l.inf,
 		Buckets:       make([]HistogramBucket, len(l.bounds)),
 	}
-	var cum uint64
-	for i, b := range l.bounds {
-		cum += l.buckets[i]
-		out.Buckets[i] = HistogramBucket{
-			UpperBoundMs: b,
-			Count:        cum,
+	var cumSeq []uint64
+	if len(l.buckets) <= 32 {
+		if res, err := evidw5.TryCumulativeBuckets(l.buckets); err == nil && len(res) == len(l.bounds) {
+			cumSeq = res
+		}
+	}
+	if cumSeq != nil {
+		for i, b := range l.bounds {
+			out.Buckets[i] = HistogramBucket{
+				UpperBoundMs: b,
+				Count:        cumSeq[i],
+			}
+		}
+	} else {
+		var cum uint64
+		for i, b := range l.bounds {
+			cum += l.buckets[i]
+			out.Buckets[i] = HistogramBucket{
+				UpperBoundMs: b,
+				Count:        cum,
+			}
 		}
 	}
 	sorted := slices.Clone(l.window)
@@ -253,9 +306,19 @@ func ProjectPoolStatus(snap contract.PoolStatusSnapshot, launchFailures uint64) 
 	if err := snap.Capacity.Validate(); err != nil {
 		return OperatorPoolView{}, fmt.Errorf("invalid pool status capacity: %w", err)
 	}
-	if snap.QueuedCount < 0 || snap.HeldCount < 0 || snap.StartingCount < 0 ||
-		snap.RunningCount < 0 || snap.DrainingCount < 0 || snap.QuarantinedCount < 0 ||
-		snap.OldestWait < 0 {
+	cnts, err := evidw5.TryValidatePoolStatusCounts(evidw5.PoolCountsIn{
+		Queued:       int64(snap.QueuedCount),
+		Held:         int64(snap.HeldCount),
+		Starting:     int64(snap.StartingCount),
+		Running:      int64(snap.RunningCount),
+		Draining:     int64(snap.DrainingCount),
+		Quarantined:  int64(snap.QuarantinedCount),
+		OldestWaitNs: int64(snap.OldestWait),
+	})
+	if err != nil {
+		return OperatorPoolView{}, fmt.Errorf("%w: pool status count check failed: %v", contract.ErrInvalidSnapshot, err)
+	}
+	if !cnts.Valid {
 		return OperatorPoolView{}, fmt.Errorf("%w: negative pool status counts", contract.ErrInvalidSnapshot)
 	}
 	return OperatorPoolView{
@@ -273,7 +336,7 @@ func ProjectPoolStatus(snap contract.PoolStatusSnapshot, launchFailures uint64) 
 		RunningCount:       snap.RunningCount,
 		DrainingCount:      snap.DrainingCount,
 		QuarantinedCount:   snap.QuarantinedCount,
-		OldestWaitMs:       float64(snap.OldestWait) / float64(time.Millisecond),
+		OldestWaitMs:       cnts.OldestWaitMs,
 		WaitingSwarmCount:  snap.Capacity.Contention.WaitingSwarmCount,
 		BlockedSwarmCount:  snap.Capacity.Contention.BlockedSwarmCount,
 		HighestWaitingBand: snap.Capacity.Contention.HighestWaitingBand,
@@ -378,29 +441,33 @@ type metricsCollector struct {
 }
 
 func newMetricsCollector(maxLatencySamples, maxPolicyLabels int) *metricsCollector {
-	if maxLatencySamples <= 0 {
+	if capLat, err := evidw5.TryEffectivePositiveCap(int64(maxLatencySamples), DefaultMaxLatencySamples); err == nil {
+		maxLatencySamples = int(capLat)
+	} else if maxLatencySamples <= 0 {
 		maxLatencySamples = DefaultMaxLatencySamples
 	}
-	if maxPolicyLabels <= 0 {
+	if capPol, err := evidw5.TryEffectivePositiveCap(int64(maxPolicyLabels), DefaultMaxPolicyLabels); err == nil {
+		maxPolicyLabels = int(capPol)
+	} else if maxPolicyLabels <= 0 {
 		maxPolicyLabels = DefaultMaxPolicyLabels
 	}
 	return &metricsCollector{
-		maxPolicyLabels:     maxPolicyLabels,
-		evalLatency:         newBoundedLatency(maxLatencySamples),
-		fitToDecision:       newBoundedLatency(maxLatencySamples),
-		decisionToStart:     newBoundedLatency(maxLatencySamples),
-		startToUsefulResult: newBoundedLatency(maxLatencySamples),
-		contractToRelease:   newBoundedLatency(maxLatencySamples),
-		admissionLatency:    newBoundedLatency(maxLatencySamples),
-		queueDelay:          newBoundedLatency(maxLatencySamples),
-		goalFirstProgress:   newBoundedLatency(maxLatencySamples),
-		goalCompletion:      newBoundedLatency(maxLatencySamples),
-		coverage:            make(map[coverageKey]*RuntimeCoverageStats),
-		dispositions:        make(map[contract.Dimension]map[contract.DispositionStatus]uint64),
-		reasons:             make(map[contract.ReasonCode]uint64),
-		actionKinds:         make(map[contract.ActionKind]uint64),
-		actionResults:       make(map[contract.ActionApplyStatus]uint64),
-		outcomeStatus:       make(map[contract.OutcomeStatus]uint64),
+		maxPolicyLabels:       maxPolicyLabels,
+		evalLatency:           newBoundedLatency(maxLatencySamples),
+		fitToDecision:         newBoundedLatency(maxLatencySamples),
+		decisionToStart:       newBoundedLatency(maxLatencySamples),
+		startToUsefulResult:   newBoundedLatency(maxLatencySamples),
+		contractToRelease:     newBoundedLatency(maxLatencySamples),
+		admissionLatency:      newBoundedLatency(maxLatencySamples),
+		queueDelay:            newBoundedLatency(maxLatencySamples),
+		goalFirstProgress:     newBoundedLatency(maxLatencySamples),
+		goalCompletion:        newBoundedLatency(maxLatencySamples),
+		coverage:              make(map[coverageKey]*RuntimeCoverageStats),
+		dispositions:          make(map[contract.Dimension]map[contract.DispositionStatus]uint64),
+		reasons:               make(map[contract.ReasonCode]uint64),
+		actionKinds:           make(map[contract.ActionKind]uint64),
+		actionResults:         make(map[contract.ActionApplyStatus]uint64),
+		outcomeStatus:         make(map[contract.OutcomeStatus]uint64),
 		outcomeClass:          make(map[contract.WorkClass]uint64),
 		outcomePolicy:         make(map[string]uint64),
 		blockerOverlays:       make(map[contract.BlockerKind]uint64),
@@ -435,17 +502,68 @@ func (m *metricsCollector) recordDriverCoverage(statuses []contract.DriverCovera
 		st.SupportsPostTurn = s.SupportsPostTurn
 		st.SupportsFailure = s.SupportsFailure
 		st.SupportsCancel = s.SupportsCancel
-		st.CoverageGap = s.CoverageGap || !(s.SupportsPreTurn && s.SupportsPostTurn && s.SupportsFailure && s.SupportsCancel)
-		if s.GapReason != "" && s.GapReason.Valid() {
-			st.GapReason = s.GapReason
-		} else if st.CoverageGap && st.GapReason == "" {
-			st.GapReason = contract.ReasonCoverageGap
+		covOut, err := evidw5.TryUpdateDriverCoverage(evidw5.DriverCovIn{
+			SupportsPreTurn:   s.SupportsPreTurn,
+			SupportsPostTurn:  s.SupportsPostTurn,
+			SupportsFailure:   s.SupportsFailure,
+			SupportsCancel:    s.SupportsCancel,
+			ReportedGap:       s.CoverageGap,
+			GapReasonValid:    s.GapReason.Valid(),
+			GapReasonNonEmpty: s.GapReason != "",
+			CurGapReasonEmpty: st.GapReason == "",
+		})
+		if err == nil {
+			st.CoverageGap = covOut.CoverageGap
+			switch covOut.GapReasonAction {
+			case 1:
+				st.GapReason = s.GapReason
+			case 2:
+				st.GapReason = contract.ReasonCoverageGap
+			}
+		} else {
+			st.CoverageGap = s.CoverageGap || !(s.SupportsPreTurn && s.SupportsPostTurn && s.SupportsFailure && s.SupportsCancel)
+			if s.GapReason != "" && s.GapReason.Valid() {
+				st.GapReason = s.GapReason
+			} else if st.CoverageGap && st.GapReason == "" {
+				st.GapReason = contract.ReasonCoverageGap
+			}
 		}
 	}
 }
 
 func (m *metricsCollector) recordTurnEvent(ev contract.TurnEvent, seqRes contract.SequenceObserveResult) {
 	st := m.ensureCoverage(ev.Runtime, ev.MemberRole)
+	evOut, err := evidw5.TryUpdateTurnEventCoverage(evidw5.TurnEvCovIn{
+		Duplicate:           seqRes.Duplicate,
+		OutOfOrder:          seqRes.OutOfOrder,
+		GapDetected:         seqRes.GapDetected,
+		MissingCount:        seqRes.MissingCount,
+		MissingHook:         ev.MissingHook,
+		EvGapReasonValid:    ev.CoverageGapReason.Valid(),
+		EvGapReasonNonEmpty: ev.CoverageGapReason != "",
+		CurGapReasonEmpty:   st.GapReason == "",
+	})
+	if err == nil {
+		st.DuplicateEvents += evOut.DupDelta
+		if seqRes.Duplicate {
+			return
+		}
+		st.OutOfOrderEvents += evOut.OooDelta
+		st.SequenceGaps += evOut.SeqGapDelta
+		st.MissingEvents += evOut.MissingEvDelta
+		st.ObservedTurns += evOut.ObservedDelta
+		st.MissingHooks += evOut.MissingHookDelta
+		if evOut.SetCoverageGap {
+			st.CoverageGap = true
+		}
+		switch evOut.GapReasonAction {
+		case 1:
+			st.GapReason = ev.CoverageGapReason
+		case 2:
+			st.GapReason = contract.ReasonCoverageGap
+		}
+		return
+	}
 	if seqRes.Duplicate {
 		st.DuplicateEvents++
 		return
@@ -497,7 +615,19 @@ func (m *metricsCollector) recordDecision(snap contract.DecisionSnapshot, batch 
 			m.blockerOverlays[d.BlockerOverlay.Blocker]++
 		}
 	}
-	if batch.Deliberation != nil && batch.Deliberation.Depth > 0 {
+	var delibDepth int64
+	var delibChg, delibRev bool
+	if batch.Deliberation != nil {
+		delibDepth = int64(batch.Deliberation.Depth)
+		delibChg = batch.Deliberation.ChallengeChanged
+		delibRev = batch.Deliberation.RevertedToRule
+	}
+	if dDelta, err := evidw5.TryClassifyDeliberationCounters(batch.Deliberation != nil, delibDepth, delibChg, delibRev); err == nil {
+		m.deliberationTotal += dDelta.Total
+		m.deliberationChallenged += dDelta.Challenged
+		m.deliberationChallengeChgd += dDelta.ChallengeChgd
+		m.deliberationRevertedToRule += dDelta.RevertedToRule
+	} else if batch.Deliberation != nil && batch.Deliberation.Depth > 0 {
 		m.deliberationTotal++
 		if batch.Deliberation.Depth >= 2 {
 			m.deliberationChallenged++
@@ -548,26 +678,51 @@ func (m *metricsCollector) recordOutcome(o contract.Outcome) {
 		m.outcomeClass[o.WorkloadClass]++
 	}
 	pLabel := SanitizeMetricLabel(o.PolicyVersion)
-	if _, exists := m.outcomePolicy[pLabel]; !exists && len(m.outcomePolicy) >= m.maxPolicyLabels {
+	_, exists := m.outcomePolicy[pLabel]
+	if ovf, err := evidw5.TrySelectPolicyLabelOverflow(exists, int64(len(m.outcomePolicy)), int64(m.maxPolicyLabels)); err == nil {
+		if ovf {
+			pLabel = OtherLabel
+		}
+	} else if !exists && len(m.outcomePolicy) >= m.maxPolicyLabels {
 		pLabel = OtherLabel
 	}
 	m.outcomePolicy[pLabel]++
 
-	switch o.Status {
-	case contract.OutcomeVerifiedProgress:
-		m.verifiedCompletions += uint64(o.VerifiedProgress.AcceptedOutputs)
-		if o.VerifiedProgress.AcceptedOutputs == 0 && o.VerifiedProgress.HasVerifiedProgress() {
-			m.verifiedCompletions++
+	statusStr := string(o.Status)
+	if len(statusStr) > 32 || !utf8.ValidString(statusStr) {
+		statusStr = ""
+	}
+	accOut := uint64(0)
+	if o.VerifiedProgress.AcceptedOutputs > 0 {
+		accOut = uint64(o.VerifiedProgress.AcceptedOutputs)
+	}
+	if outDelta, err := evidw5.TryApplyOutcomeCounters(evidw5.OutcomeCounterIn{
+		Status:              statusStr,
+		AcceptedOutputs:     accOut,
+		HasVerifiedProgress: o.VerifiedProgress.HasVerifiedProgress(),
+	}); err == nil {
+		m.verifiedCompletions += outDelta.VerifiedCompletionsDelta
+		m.quality.FailedAttempts += outDelta.FailedAttemptsDelta
+		m.quality.ReworkCount += outDelta.ReworkDelta
+		m.quality.Timeouts += outDelta.TimeoutsDelta
+		m.quality.Reversals += outDelta.ReversalsDelta
+	} else {
+		switch o.Status {
+		case contract.OutcomeVerifiedProgress:
+			m.verifiedCompletions += uint64(o.VerifiedProgress.AcceptedOutputs)
+			if o.VerifiedProgress.AcceptedOutputs == 0 && o.VerifiedProgress.HasVerifiedProgress() {
+				m.verifiedCompletions++
+			}
+		case contract.OutcomeRejected:
+			m.quality.FailedAttempts++
+			m.quality.ReworkCount++
+		case contract.OutcomeTimeout:
+			m.quality.Timeouts++
+			m.quality.FailedAttempts++
+		case contract.OutcomeRolledBack:
+			m.quality.Reversals++
+			m.quality.ReworkCount++
 		}
-	case contract.OutcomeRejected:
-		m.quality.FailedAttempts++
-		m.quality.ReworkCount++
-	case contract.OutcomeTimeout:
-		m.quality.Timeouts++
-		m.quality.FailedAttempts++
-	case contract.OutcomeRolledBack:
-		m.quality.Reversals++
-		m.quality.ReworkCount++
 	}
 	if o.ObservedUsage != nil {
 		m.recordUsage(*o.ObservedUsage)
@@ -580,38 +735,86 @@ func (m *metricsCollector) recordTerminalReceipt(r contract.TerminalReceipt) {
 	if r.Disposition.Valid() {
 		m.reasons[r.Disposition]++
 	}
-	if r.FinalState == contract.ExecQuarantined {
-		m.quality.QuarantinedHolds++
+	fsStr := string(r.FinalState)
+	if len(fsStr) > 32 || !utf8.ValidString(fsStr) {
+		fsStr = ""
 	}
-	switch r.TerminationReason {
-	case contract.TerminationNoStart:
-		m.quality.LaunchFailures++
-	case contract.TerminationFailed:
-		m.quality.FailedAttempts++
-	case contract.TerminationTimeout:
-		m.quality.Timeouts++
-	case contract.TerminationRevoked:
-		m.quality.Revocations++
-	case contract.TerminationCancelled:
-		m.quality.Cancellations++
-	case contract.TerminationResultUnknown:
-		m.quality.UnknownResults++
-	case contract.TerminationQuarantined:
-		if r.FinalState != contract.ExecQuarantined {
+	trStr := string(r.TerminationReason)
+	if len(trStr) > 32 || !utf8.ValidString(trStr) {
+		trStr = ""
+	}
+	trOut, err := evidw5.TryApplyTerminalReceiptCounters(evidw5.TermReceiptIn{
+		FinalState:          fsStr,
+		TermReason:          trStr,
+		HasHeldAt:           r.Lifecycle.HeldAtUTC != nil,
+		HeldBeforeQueued:    r.Lifecycle.HeldAtUTC != nil && r.Lifecycle.HeldAtUTC.Before(r.Lifecycle.QueuedAtUTC),
+		HasStartedAt:        r.Lifecycle.StartedAtUTC != nil,
+		StartedBeforeQueued: r.Lifecycle.StartedAtUTC != nil && r.Lifecycle.StartedAtUTC.Before(r.Lifecycle.QueuedAtUTC),
+	})
+	if err == nil {
+		m.quality.QuarantinedHolds += trOut.QuarantinedDelta
+		m.quality.LaunchFailures += trOut.LaunchFailuresDelta
+		m.quality.FailedAttempts += trOut.FailedAttemptsDelta
+		m.quality.Timeouts += trOut.TimeoutsDelta
+		m.quality.Revocations += trOut.RevocationsDelta
+		m.quality.Cancellations += trOut.CancellationsDelta
+		m.quality.UnknownResults += trOut.UnknownResultsDelta
+		if trOut.ObserveQueueDelay {
+			m.queueDelay.observe(r.Lifecycle.HeldAtUTC.Sub(r.Lifecycle.QueuedAtUTC))
+		}
+		if trOut.ObserveAdmissionLatency {
+			m.admissionLatency.observe(r.Lifecycle.StartedAtUTC.Sub(r.Lifecycle.QueuedAtUTC))
+		}
+	} else {
+		if r.FinalState == contract.ExecQuarantined {
 			m.quality.QuarantinedHolds++
 		}
-	}
-	// Derive queue and admission latencies from lifecycle timestamps when present.
-	if r.Lifecycle.HeldAtUTC != nil && !r.Lifecycle.HeldAtUTC.Before(r.Lifecycle.QueuedAtUTC) {
-		m.queueDelay.observe(r.Lifecycle.HeldAtUTC.Sub(r.Lifecycle.QueuedAtUTC))
-	}
-	if r.Lifecycle.StartedAtUTC != nil && !r.Lifecycle.StartedAtUTC.Before(r.Lifecycle.QueuedAtUTC) {
-		m.admissionLatency.observe(r.Lifecycle.StartedAtUTC.Sub(r.Lifecycle.QueuedAtUTC))
+		switch r.TerminationReason {
+		case contract.TerminationNoStart:
+			m.quality.LaunchFailures++
+		case contract.TerminationFailed:
+			m.quality.FailedAttempts++
+		case contract.TerminationTimeout:
+			m.quality.Timeouts++
+		case contract.TerminationRevoked:
+			m.quality.Revocations++
+		case contract.TerminationCancelled:
+			m.quality.Cancellations++
+		case contract.TerminationResultUnknown:
+			m.quality.UnknownResults++
+		case contract.TerminationQuarantined:
+			if r.FinalState != contract.ExecQuarantined {
+				m.quality.QuarantinedHolds++
+			}
+		}
+		if r.Lifecycle.HeldAtUTC != nil && !r.Lifecycle.HeldAtUTC.Before(r.Lifecycle.QueuedAtUTC) {
+			m.queueDelay.observe(r.Lifecycle.HeldAtUTC.Sub(r.Lifecycle.QueuedAtUTC))
+		}
+		if r.Lifecycle.StartedAtUTC != nil && !r.Lifecycle.StartedAtUTC.Before(r.Lifecycle.QueuedAtUTC) {
+			m.admissionLatency.observe(r.Lifecycle.StartedAtUTC.Sub(r.Lifecycle.QueuedAtUTC))
+		}
 	}
 	m.recordUsage(r.Usage)
 }
 
 func (m *metricsCollector) recordUsage(u contract.ObservedResourceUsage) {
+	uOut, err := evidw5.TryUpdateUsageStats(evidw5.UsageUpdateIn{
+		Known:           u.Known,
+		CpuNs:           int64(u.CPUDuration),
+		PeakCpuMilli:    u.PeakCPUMilli,
+		PeakMemMib:      u.PeakMemoryMiB,
+		CurCpuNs:        int64(m.observedCPUDur),
+		CurPeakCpuMilli: m.peakObservedCPUMilli,
+		CurPeakMemMib:   m.peakObservedMemoryMiB,
+	})
+	if err == nil && !uOut.Overflow {
+		m.unknownUsageSamples += uOut.UnknownDelta
+		m.observedCPUSamples += uOut.ObservedSamplesDelta
+		m.observedCPUDur = time.Duration(uOut.NextCpuNs)
+		m.peakObservedCPUMilli = uOut.NextPeakCpuMilli
+		m.peakObservedMemoryMiB = uOut.NextPeakMemMib
+		return
+	}
 	if !u.Known {
 		m.unknownUsageSamples++
 		return
@@ -627,8 +830,14 @@ func (m *metricsCollector) recordUsage(u contract.ObservedResourceUsage) {
 }
 
 func (m *metricsCollector) recordPhaseLatency(s contract.PhaseLatencySample) error {
-	if s.FitToDecision < 0 || s.DecisionToStart < 0 || s.StartToUsefulResult < 0 ||
-		s.ContractToRelease < 0 || s.AdmissionLatency < 0 || s.QueueDelay < 0 {
+	ok, err := evidw5.TryCheckPhaseLatencies(
+		int64(s.FitToDecision), int64(s.DecisionToStart), int64(s.StartToUsefulResult),
+		int64(s.ContractToRelease), int64(s.AdmissionLatency), int64(s.QueueDelay),
+	)
+	if err != nil {
+		return fmt.Errorf("%w: phase latency check failed: %v", contract.ErrInvalidEvent, err)
+	}
+	if !ok {
 		return fmt.Errorf("%w: negative phase latency duration", contract.ErrInvalidEvent)
 	}
 	if s.FitToDecision > 0 {
@@ -653,7 +862,11 @@ func (m *metricsCollector) recordPhaseLatency(s contract.PhaseLatencySample) err
 }
 
 func (m *metricsCollector) recordGoalLifecycle(s GoalLifecycleSample) error {
-	if s.TimeToFirstUsefulProgress < 0 || s.TimeToVerifiedCompletion < 0 {
+	ok, err := evidw5.TryCheckGoalLifecycle(int64(s.TimeToFirstUsefulProgress), int64(s.TimeToVerifiedCompletion))
+	if err != nil {
+		return fmt.Errorf("%w: goal lifecycle check failed: %v", contract.ErrInvalidEvent, err)
+	}
+	if !ok {
 		return fmt.Errorf("%w: negative goal lifecycle duration", contract.ErrInvalidEvent)
 	}
 	if s.TimeToFirstUsefulProgress > 0 {
@@ -672,39 +885,41 @@ func (m *metricsCollector) recordOperationalEvent(kind OperationalEventKind, rt 
 	if !kind.Valid() {
 		return fmt.Errorf("%w: unknown operational event kind %q", contract.ErrInvalidEvent, kind)
 	}
-	if count == 0 {
-		count = 1
+	kindStr := string(kind)
+	if len(kindStr) > 32 || !utf8.ValidString(kindStr) {
+		return fmt.Errorf("%w: unknown operational event kind %q", contract.ErrInvalidEvent, kind)
 	}
-	switch kind {
-	case OpEventRework:
-		m.quality.ReworkCount += count
-	case OpEventAbandonedRun:
-		m.quality.AbandonedRuns += count
-	case OpEventDuplicateWork:
-		m.quality.DuplicateWork += count
-	case OpEventFailedHandoff:
-		m.quality.FailedHandoffs += count
-	case OpEventDissent:
-		m.quality.DissentCount += count
-	case OpEventReversal:
-		m.quality.Reversals += count
-	case OpEventLaunchFailure:
-		m.quality.LaunchFailures += count
-	case OpEventExtraBillable:
-		if rt.Valid() {
-			st := m.ensureCoverage(rt, role)
-			st.ExtraBillableCalls += count
-		}
+	delta, err := evidw5.TryClassifyOperationalEvent(kindStr, count, rt.Valid())
+	if err != nil {
+		return fmt.Errorf("%w: operational event check failed: %v", contract.ErrInvalidEvent, err)
+	}
+	m.quality.ReworkCount += delta.Rework
+	m.quality.AbandonedRuns += delta.AbandonedRun
+	m.quality.DuplicateWork += delta.DuplicateWork
+	m.quality.FailedHandoffs += delta.FailedHandoff
+	m.quality.DissentCount += delta.Dissent
+	m.quality.Reversals += delta.Reversal
+	m.quality.LaunchFailures += delta.LaunchFailure
+	if delta.ExtraBillable > 0 && rt.Valid() {
+		st := m.ensureCoverage(rt, role)
+		st.ExtraBillableCalls += delta.ExtraBillable
 	}
 	return nil
 }
 
 func (m *metricsCollector) snapshot() OperationalMetricsSnapshot {
-	cpuHours := m.observedCPUDur.Hours()
-	var compPerCPUHr float64
-	compKnown := cpuHours > 0
-	if compKnown {
-		compPerCPUHr = float64(m.verifiedCompletions) / cpuHours
+	var cpuHours, compPerCPUHr float64
+	var compKnown bool
+	if eff, err := evidw5.TryComputeCpuEfficiency(int64(m.observedCPUDur), m.verifiedCompletions); err == nil {
+		cpuHours = eff.CpuHours
+		compPerCPUHr = eff.CompPerCpuHr
+		compKnown = eff.CompKnown
+	} else {
+		cpuHours = m.observedCPUDur.Hours()
+		compKnown = cpuHours > 0
+		if compKnown {
+			compPerCPUHr = float64(m.verifiedCompletions) / cpuHours
+		}
 	}
 
 	out := OperationalMetricsSnapshot{
