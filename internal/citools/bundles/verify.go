@@ -267,7 +267,7 @@ var reviewedDeps = []struct{ name, version string }{
 	{"comlink", "v1.7.0"},
 	{"eventum", "v0.3.0"},
 	{"fari/wire", "v0.0.0-20261224044103-598c5406e254"},
-	{"nexum/v3", "v3.10.0"},
+	{"nexum/v3", "v3.10.1"},
 }
 
 func verifyBinaryInfo(repoRoot, command string, info BuildInfoJSON, expectedSettings map[string]string, manifests []ExtManifest) error {

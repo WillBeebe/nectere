@@ -136,7 +136,7 @@ GOWORK=off go test -mod=readonly -tags=nexum_integration -count=1 ./internal/swa
 
 # Fides, reproduction, discovery, recheck, provenance, admission, and compute contracts
 GOWORK=off go test -mod=readonly -count=1 \
-  ./fides ./internal/reproduction ./internal/discovery ./internal/recheck ./internal/provenance ./internal/fabricaadmit
+  ./fides ./internal/reproduction ./internal/discovery ./internal/recheck ./internal/provenance
 GOWORK=off go test -mod=readonly -count=1 ./internal/compute \
   -run '^Test(ContractEndToEndAndDeterminism|VerifyRequestTamperAndPinFailures|CheckProtocolTamperMatrix|BuildAndVerifyEvidenceWithSmallFiles|VerifyEvidenceRejectsSignedBadVestigiumGraphAndNullFields)$'
 

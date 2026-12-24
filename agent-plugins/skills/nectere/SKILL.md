@@ -12,7 +12,7 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere_nectere` (**`35` `nex_*` MCP tools**):
+You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere_nectere` (**`36` `nex_*` MCP tools**):
 - **Quick Start (`docs/first-swarm.md`):** Honor `/nectere` even for 1 task via `nex_swarm_init(..., guided_review=true)` (local roots default to a signed read-only Cogitamus plan; `planner: "manual"` for custom/remote/child). Enroll 1 `worker` + 1 `verifier` (`start_parked: true`), reuse/add tasks via `nex_task_create`; never lower quorum or substitute `@coordinator`.
 - **Engine:** Signed leases, SHA-256 artifacts, `WitnessReview`s (`workers ∩ (reviewers ∪ deciders) = ∅`), Accords; `board.jsonl` wakes idle members. Default `permission_policy: "yolo"`; research: `Brainstorm Swarm — <topic>`.
 
@@ -33,7 +33,7 @@ You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere_nectere` (
 Omit `model` or use `"auto"`/`"auto:<tier>"` on workers (`strict_model_pin: true` for hard pins; verifiers fixed). Stages: `trivial` (`<=3` read-only files) `micro-shard-scout`/`flash-lite`; `critical` `pro-max`/`pro-next`; `standard`/wide `complex` `flash-next`; narrow `complex` `pro`/`pro-next`; verifiers `opus-low`/`opus-medium`/`opus-high` + `flash-next`/`pro-next`. See [routing-and-cascades.md](references/routing-and-cascades.md).
 ### 5. Output-Size Budget (`<=200 lines`)
 Keep `nex_work_report.content` `<=200 lines` with cited evidence unless requested otherwise.
-### 6. Specialist Catalog (`43` Agents) & `35` MCP Tools
+### 6. Specialist Catalog (`43` Agents) & `36` MCP Tools
 Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md). On `<=6`-task/`<8`-member swarms, cap archetypes at `<=4` and omit standing daemons.
 
 ## Step 3 — Declare Tasks, Spawn & Claim

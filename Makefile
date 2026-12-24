@@ -40,6 +40,7 @@ define run-faricss
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o fariui/archive.css fariui/styles/archive; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/base.css internal/mcp/styles/base.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -minify -o internal/mcp/assets/list.css internal/mcp/styles/list.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/htmlexport/templates/dashboard.css internal/htmlexport/templates/dashboard.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o site/style.css site/style.fari; \
 	for sheet in tokens shell blueprint identity fides/identity; do \
 		go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o "site/$$sheet.css" "site/$$sheet.fari"; \

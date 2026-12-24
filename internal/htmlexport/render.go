@@ -19,7 +19,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/htmlexport/templates/summary"
 )
 
-//go:generate sh -c "rm -f templates/dashboard.css && ../fari/bin/faric css -o templates/dashboard.css templates/dashboard.fari"
+//go:generate go run ../faribuild/cmd/faricss -o templates/dashboard.css templates/dashboard.fari
 
 //go:embed templates/dashboard.html
 var rawDashboardTemplateShell string

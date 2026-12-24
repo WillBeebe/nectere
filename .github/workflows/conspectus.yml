@@ -6,7 +6,6 @@ on:
       - ".github/workflows/conspectus.yml"
       - "internal/engine/**"
       - "internal/leaseworker/**"
-      - "internal/fabricaadmit/**"
       - "internal/compute/**"
       - "internal/nexumledger/**"
       - "go.mod"
@@ -58,7 +57,6 @@ jobs:
       matrix:
         pkg:
           - "./internal/leaseworker"
-          - "./internal/fabricaadmit"
           - "./internal/compute"
     env:
       TEST_PKG: ${{ matrix.pkg }}

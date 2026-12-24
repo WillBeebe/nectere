@@ -193,7 +193,8 @@ func historicalWireFixture(t *testing.T) []byte {
 							continue
 						}
 						if typ == reflect.TypeFor[TaskRecord]() && (field.Name == "ReproductionSHA256" || field.Name == "AggregationSHA256" || field.Name == "CounterexampleSHA256" ||
-							field.Name == "ReviewSubjectDigest" || field.Name == "ReviewSlotSettlementDigest" || field.Name == "ReviewSlotState") {
+							field.Name == "ReviewSubjectDigest" || field.Name == "ReviewSlotSettlementDigest" || field.Name == "ReviewSlotState" ||
+							field.Name == "RecheckTargetClaimID" || field.Name == "RecheckRepairKey" || field.Name == "HeavyComputeExplicit") {
 							continue
 						}
 						if typ == reflect.TypeFor[ReviewRecord]() && (field.Name == "SlotID" || field.Name == "SlotVerdictDigest" || field.Name == "AssignmentEpoch") {
@@ -349,6 +350,10 @@ func TestRoadmapOptionalWireCompatibility(t *testing.T) {
 		{
 			value: BlackboardEntry{SignerPublicID: "pub-123", Signature: []byte("sig-bytes")},
 			tags:  []string{"signer_public_id", "signature"},
+		},
+		{
+			value: TaskRecord{RecheckTargetClaimID: "claim-1", RecheckRepairKey: "repair-1", HeavyComputeExplicit: true},
+			tags:  []string{"recheck_target_claim_id", "recheck_repair_key", "heavy_compute_explicit"},
 		},
 		{
 			value: MemberRecord{
