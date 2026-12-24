@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nectere: run a team of coding agents on one live plan</title>
-<meta name="description" content="Here's what happens between two model calls. Inside Nectere, 16 neural models fit in 361 KB and a thinking loop decides who works next, with no extra model calls.">
+<meta name="description" content="Here's what happens between two model calls. Inside Nectere, 17 neural models fit in 365 KB and a thinking loop decides who works next, with no extra model calls.">
 <meta name="theme-color" content="#002e28">
 <link rel="canonical" href="https://nectere.fyi/">
 <meta property="og:type" content="website">
@@ -53,8 +53,8 @@
 <div class="split">
 <h2>Stay warm, or switch models?</h2>
 <div>
-<p class="lede">The next task could run on a smaller model, but switching now would throw away a warm cache. Sixteen neural models, 361 KB in all, decide that and more with zero LLM calls on the hot path.</p>
-<div class="acts"><a class="cta solid ink" href="#install">Install Nectere</a><a class="cta" href="./engineering.html#models">See all sixteen</a></div>
+<p class="lede">The next task could run on a smaller model, but switching now would throw away a warm cache. Seventeen neural models, 365 KB in all, decide that and more with zero LLM calls on the hot path.</p>
+<div class="acts"><a class="cta solid ink" href="#install">Install Nectere</a><a class="cta" href="./engineering.html#models">See all seventeen</a></div>
 </div>
 </div>
 <div class="route">
@@ -121,7 +121,7 @@
 <div><h3>It reads the work before handing it in</h3><p>A report is compared with what was asked for before it goes to review, and gaps are pointed out. This check can’t accept the work, and it can’t stand in for the reviewer.</p></div>
 <div><h3>It nudges a reviewer who goes quiet</h3><p>An idle reviewer gets one reminder. One who is still working is left alone. If a review is really stuck, the agent in charge is told once.</p></div>
 </div>
-<p class="lede after">This is newer than 2.0.0. It is in the code on GitHub and not in the 2.0.0 download. The thirty turns are a test replay, not live work. <a href="./engineering.html#second-look">See every look and question</a></p>
+<p class="lede after">This came in with 2.1. The thirty turns are a test replay, not live work. <a href="./engineering.html#second-look">See every look and question</a></p>
 </div>
 </section>
 
@@ -136,7 +136,7 @@
 </figure></div>
 <div class="w split">
 <p>The call stays on your machine. It is signed at both ends, and no outside model takes part. If the last reply gets lost, read the task before you try again.</p>
-<div class="acts flat"><a class="cta solid" href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/nectere-2.md">Upgrade from 1.x</a><a class="cta" href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/fari.md#run-a-four-track-fari-5-call">Try the example call</a></div>
+<div class="acts flat"><a class="cta solid" href="https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/nectere-2.md">Upgrade from 1.x</a><a class="cta" href="https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/fari.md#run-a-four-track-fari-5-call">Try the example call</a></div>
 </div>
 </section>
 
@@ -148,7 +148,7 @@
 <dl class="nums">
 <div><dt>tools an agent can call</dt><dd>35</dd></div>
 <div><dt>agents in the box, from worker and reviewer to specialists</dt><dd>43</dd></div>
-<div><dt>small neural models, 361 KB together</dt><dd>16</dd></div>
+<div><dt>small neural models, 365 KB together</dt><dd>17</dd></div>
 <div><dt>coding apps: Antigravity, Claude Code, Cursor, Codex and OpenCode</dt><dd>5</dd></div>
 </dl>
 <noscript><p class="lede">The demos on this page need JavaScript. The engineering page and the README don’t.</p></noscript>
@@ -392,12 +392,12 @@
 <p class="lede">None of these are needed for a first swarm. They are there for the day two agents want the same line, or a promise has to outlast the model that made it.</p>
 </div>
 <ul class="parts">
-<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/scriptum.md"><b>Two agents, one line</b><span>With Scriptum, agents change different parts of the same line. Your files stay as they were until the finished edit is published.</span></a></li>
-<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/codex.md"><b>Notes that can’t be rewritten</b><span>Codex keeps one signed value from each agent in memory, so a handoff says what it said when it was written.</span></a></li>
-<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/obligations.md"><b>Promises that outlast a model</b><span>An agent that agreed to do a job still owes it after its model changes.</span></a></li>
-<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/first-swarm.md"><b>A reviewer you can’t skip</b><span>Guided review names who checks the work before it starts, and the coordinator can’t quietly drop them.</span></a></li>
-<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/shared-history.md"><b>Share the run, not the chat</b><span>A paired machine can see what ran and how it went. Instructions, reports and board posts stay home.</span></a></li>
-<li><a href="https://github.com/WillBeebe/nectere/blob/v2.0.0/README.md#brainstorm-swarm"><b>Research as a swarm</b><span>Small models gather evidence, larger ones settle what conflicts, and separate reviewers check the answer.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/scriptum.md"><b>Two agents, one line</b><span>With Scriptum, agents change different parts of the same line. Your files stay as they were until the finished edit is published.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/codex.md"><b>Notes that can’t be rewritten</b><span>Codex keeps one signed value from each agent in memory, so a handoff says what it said when it was written.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/obligations.md"><b>Promises that outlast a model</b><span>An agent that agreed to do a job still owes it after its model changes.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/first-swarm.md"><b>A reviewer you can’t skip</b><span>Guided review names who checks the work before it starts, and the coordinator can’t quietly drop them.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/shared-history.md"><b>Share the run, not the chat</b><span>A paired machine can see what ran and how it went. Instructions, reports and board posts stay home.</span></a></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/README.md#brainstorm-swarm"><b>Research as a swarm</b><span>Small models gather evidence, larger ones settle what conflicts, and separate reviewers check the answer.</span></a></li>
 </ul>
 </section>
 
@@ -407,7 +407,7 @@
 <p class="lede">The engineering page has the drawings, the limits, the measurements and links to the source behind each one.</p>
 </div>
 <ul class="parts">
-<li><a href="./engineering.html#models"><b>Sixteen models</b><span>What each one decides, drawn to scale</span></a></li>
+<li><a href="./engineering.html#models"><b>Seventeen models</b><span>What each one decides, drawn to scale</span></a></li>
 <li><a href="./engineering.html#loop"><b>The thinking loop</b><span>Eight questions, eighteen actions, 38 reasons</span></a></li>
 <li><a href="./engineering.html#second-look"><b>The second look</b><span>Thirty turns, three habits, and every question asked</span></a></li>
 <li><a href="./engineering.html#advisers"><b>Three advisers</b><span>Starter knowledge, the evidence critic and the rework forecast</span></a></li>
@@ -416,7 +416,7 @@
 <li><a href="./engineering.html#dwg-02"><b>State and storage</b><span>Shards, archives and what is not compressed</span></a></li>
 <li><a href="./engineering.html#dwg-03"><b>Sharing one checkout</b><span>Path locks, copy-on-write and build sharing</span></a></li>
 <li><a href="./engineering.html#dwg-04"><b>Several machines</b><span>Scoring, tapering and restart rules</span></a></li>
-<li><a href="./engineering.html#mcp-tools"><b>All 35 tools</b><span>What each one does, in its own words</span></a></li>
+<li><a href="./engineering.html#mcp-tools"><b>All 36 tools</b><span>What each one does, in its own words</span></a></li>
 </ul>
 </section>
 
@@ -448,6 +448,7 @@ tar -xzf "$archive" -C ~/.gemini/config/plugins</code>
         <p>Open Customizations → Installed → Plugins. Enable Nectere, then type <code>/nectere</code> in chat.</p>
       </li>
     </ol>
+<p class="small gap-s">The newest version is <a href="https://github.com/WillBeebe/nectere/tree/v2.5.2">2.5.2</a>. The newest ready-made download is 2.2.0. For anything later, <a href="https://github.com/WillBeebe/nectere#build--install-from-source">build it from source</a>.</p>
 <div class="acts"><a class="cta solid" href="https://github.com/WillBeebe/nectere/releases">GitHub releases</a><a class="cta" href="https://github.com/WillBeebe/nectere/blob/main/docs/first-swarm.md">First swarm walkthrough</a></div>
 </div>
 <div class="demo-ground">

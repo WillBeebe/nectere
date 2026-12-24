@@ -2,7 +2,7 @@
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/stack-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset="assets/stack-light.svg" />
-    <img src="assets/stack-light.svg" width="840" alt="Nectere. Sixteen coloured threads gather into two shuttles and fan out again." />
+    <img src="assets/stack-light.svg" width="840" alt="Nectere. Seventeen coloured threads gather into two shuttles and fan out again." />
   </picture>
 </h1>
 
@@ -12,7 +12,7 @@
 
 <p align="center">
   <strong>Here's what happens between two model calls.</strong><br />
-  Multi-host swarms, independent witnesses, and 16 in-process neural models in 361 KB.
+  Multi-host swarms, independent witnesses, and 17 in-process neural models in 365 KB.
 </p>
 
 <p align="center">
@@ -35,26 +35,26 @@
 
 > **The live loom.** The patch is ready. A reviewer needs the original request back in context. The next task could run on a smaller model, but switching now would throw away a warm cache. Is there enough work left to earn that cost back?
 >
-> Inside Nectere, **16 neural models fit in 361 KB** (`361,358 B`). They help plan the work, route it, and decide what each agent needs in front of it. Those decisions take zero LLM calls on the hot path. Transcripts stay intact, and independent witnesses check every handoff over embedded Nexum, Fari, and Comlink.
+> Inside Nectere, **17 neural models fit in 365 KB** (`365,486 B`). They help plan the work, route it, and decide what each agent needs in front of it. Those decisions take zero LLM calls on the hot path. Transcripts stay intact, and independent witnesses check every handoff over embedded Nexum, Fari, and Comlink.
 
 ![Example plan with two parallel steps, model icons, review status and coordinator chat](docs/graph-preview.png)
 
 > [!NOTE]
-> **Nectere `2.0.0` · `16` Embedded `.f32` Models (`361 KB`) · `43` Shipped Agents · `35` `nex_*` MCP Tools** · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
+> **Nectere [`2.5.2`](https://github.com/WillBeebe/nectere/tree/v2.5.2) · `17` Embedded `.f32` Models (`365 KB`) · `43` Shipped Agents · `36` `nex_*` MCP Tools** · Newest ready-made download [`2.2.0`](https://github.com/WillBeebe/nectere/releases/tag/v2.2.0) · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
 
 ---
 
 ## Nectere 2
 
-[Nectere 2.0.0](https://github.com/WillBeebe/nectere/releases/tag/v2.0.0) can listen and watch before it acts. A still picture, two video frames, a little sound and a caption arrive on one clock. Early answers change nothing. When all four tracks are in, a checked final yes puts the task on hold, once. The conversation is a [Fari 5](https://fari.fyi/#fari-5) program, carried over a signed call on your own machine. No outside model takes part.
+Nectere 2 can listen and watch before it acts. A still picture, two video frames, a little sound and a caption arrive on one clock. Early answers change nothing. When all four tracks are in, a checked final yes puts the task on hold, once. The conversation is a [Fari 5](https://fari.fyi/#fari-5) program, carried over a signed call on your own machine. No outside model takes part.
 
 ```bash
-git clone --branch v2.0.0 https://github.com/WillBeebe/nectere.git
+git clone --branch v2.5.2 https://github.com/WillBeebe/nectere.git
 cd nectere
 make demo-fari5
 ```
 
-**Upgrading from 1.x?** Read the [Nectere 2 migration guide](https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/nectere-2.md) for Go imports, voice continuations and signed helper compatibility. The Go module is now `github.com/WillBeebe/nectere/v2`. Keep your 1.29.1 install and a copy of its store until you have finished checking the new one.
+**Upgrading from 1.x?** Read the [Nectere 2 migration guide](https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/nectere-2.md) for Go imports, voice continuations and signed helper compatibility. The Go module is now `github.com/WillBeebe/nectere/v2`. Keep your 1.29.1 install and a copy of its store until you have finished checking the new one.
 
 ## The thinking loop
 
@@ -73,11 +73,11 @@ When an agent finishes a turn, Nectere stops to think. It asks eight short quest
 - **Decide, save, then do.** The decision is on disk before anyone starts. After a crash it carries on from there, and nobody is started twice.
 - **Look again before acting.** If the plan changed while it was thinking, the old action is dropped.
 
-[Try it with sixty empty seats](https://nectere.fyi/#loop), see [every phase, budget and limit](https://nectere.fyi/engineering.html#loop), or read the [contract](https://github.com/WillBeebe/nectere/blob/v2.0.0/docs/native-reasoning-contract.md). It is on by default. Set `NECTERE_TURNLOOP_ENABLE=0` to turn it off.
+[Try it with sixty empty seats](https://nectere.fyi/#loop), see [every phase, budget and limit](https://nectere.fyi/engineering.html#loop), or read the [contract](https://github.com/WillBeebe/nectere/blob/v2.5.2/docs/native-reasoning-contract.md). It is on by default. Set `NECTERE_TURNLOOP_ENABLE=0` to turn it off.
 
 ### It thinks twice only when it has to
 
-This is on main and newer than 2.0.0. Most turns still need one look. If a wake-up reached nobody last time, or a limit is hiding in the way, Nectere asks why before it acts. The second look only reads, and it never calls a model.
+This came in with 2.1. Most turns still need one look. If a wake-up reached nobody last time, or a limit is hiding in the way, Nectere asks why before it acts. The second look only reads, and it never calls a model.
 
 In a replay of 30 test turns:
 
@@ -125,15 +125,15 @@ Start with the standard worker and verifier. The [agent catalog](docs/agent-cata
 
 ## Engineering
 
-[nectere.fyi](https://nectere.fyi) explains Nectere in plain words. [nectere.fyi/engineering.html](https://nectere.fyi/engineering.html) is the deep version: the sixteen models drawn at scale, a thousand agents in one ring, the thinking loop, the four-track call and all 35 tools.
+[nectere.fyi](https://nectere.fyi) explains Nectere in plain words. [nectere.fyi/engineering.html](https://nectere.fyi/engineering.html) is the deep version: the seventeen models drawn at scale, a thousand agents in one ring, the thinking loop, the four-track call and all 36 tools.
 
 | Subsystem | Verified Facts & Bounds | Reference |
 | :--- | :--- | :--- |
-| **In-Process Fari / Cogitamus** | `16` committed `.f32` models in `361 KB` (`361,358 B`: `plan.f32`, `graph.f32`, `listener.f32`, `explorers.f32`, `start.f32`, `start_v2.f32`, `cost_v2.f32`, `taper_v2.f32`, `arbiter.f32`, `6` `context_*.f32` elasticity models, and `cogitamus/meaning/intent.f32`) behind Ed25519 Fari v1 frames (`0.70 µs` `StartInference`, `40.57 ms` p50 `GoalToReady` in ecosystem verification). | [`internal/cogitamus/peer.go`](internal/cogitamus/peer.go) |
+| **In-Process Fari / Cogitamus** | `17` committed `.f32` models in `365 KB` (`365,486 B`: `plan.f32`, `graph.f32`, `listener.f32`, `explorers.f32`, `start.f32`, `start_v2.f32`, `cost_v2.f32`, `taper_v2.f32`, `arbiter.f32`, `difficulty_v1.f32`, `6` `context_*.f32` elasticity models, and `cogitamus/meaning/intent.f32`) behind Ed25519 Fari v1 frames (`0.70 µs` `StartInference`, `40.57 ms` p50 `GoalToReady` in ecosystem verification). | [`internal/cogitamus/peer.go`](internal/cogitamus/peer.go) |
 | **Scale, Concurrency & Scriptum** | `MaxConcurrentActive = 2048` (`4096` hard cap), `MaxBatchSpawnMembers = 2048`; `nex_workspace` (`9` actions incl. `expand_lease`) with leaf-locked `PathIndex`; `Scriptum` 1,000-agent ring (`20` processes, `190` calls in `2.34 s`); `BuildBroker`, `ShardedGoalStore`. | [`internal/swarm/model/types.go`](internal/swarm/model/types.go) · [`internal/swarm/workspace/paths.go`](internal/swarm/workspace/paths.go) |
 | **Five-Plane Comlink Bridge** | Negotiated bridge (not all traffic is Fari): Plane 1 signed Fari v1 grammar (`coordination.Encode` `1.35×–2.03×` raw encode, `1.19×` 8-op `SayFrame` batch); Plane 2 raw JSON telemetry; Plane 3 `CLKD\x02` bulk xfer (`DualLane` `BindBulkCall`); Plane 4 `fari/stream/v1` (`7.25×` symbolic tokens vs prose); Plane 5 ActionCards. | [`internal/comlinkbridge/fari_wire.go`](internal/comlinkbridge/fari_wire.go) · [`internal/comlinkbridge/federation_facade.go`](internal/comlinkbridge/federation_facade.go) |
 | **Multipath Mesh & Annealing** | `PacketRouter` + `MultipathPacketScheduler` (opt-in congestion scheduling & hedging above Comlink); Mode A mesh, Reversible Annealing *(independent verifiers never anneal cross-family)*, and mid-task tapering (`comlink/mid-task-taper-v1`). | [`internal/comlinkbridge/packet_router.go`](internal/comlinkbridge/packet_router.go) · [`internal/comlinkbridge/packet_scheduler_dispatch.go`](internal/comlinkbridge/packet_scheduler_dispatch.go) · [`internal/comlinkbridge/federation.go`](internal/comlinkbridge/federation.go) |
-| **43 Agents, `35` Tools & Rollups** | `43` shipped agents (`6` core, `16` specialist, `11` experimental, `10` executable; `5` signed extensions), `35` `nex_*` MCP tools, embedded Fides, and `ChildSwarmProofRollup` pinned by SHA-256 digest into embedded Nexum manifests. | [`internal/swarm/agent_inventory.json`](internal/swarm/agent_inventory.json) |
+| **43 Agents, `36` Tools & Rollups** | `43` shipped agents (`6` core, `16` specialist, `11` experimental, `10` executable; `5` signed extensions), `36` `nex_*` MCP tools, embedded Fides, and `ChildSwarmProofRollup` pinned by SHA-256 digest into embedded Nexum manifests. | [`internal/swarm/agent_inventory.json`](internal/swarm/agent_inventory.json) |
 
 > [!CAUTION]
 > **Precision Notes:**
@@ -168,7 +168,7 @@ Enable **Nectere** (`nectere`) in your host's installed plugins settings, then t
 ### Build & Install from Source
 
 ```bash
-git clone --branch v2.0.0 https://github.com/WillBeebe/nectere.git
+git clone --branch v2.5.2 https://github.com/WillBeebe/nectere.git
 cd nectere
 
 # Antigravity (builds binaries & symlinks ~/.gemini/config/plugins/nectere)
@@ -208,7 +208,7 @@ For a quick check while editing swarm policy, run `make test-swarm-fast`. It exe
 | [**Fari model guides**](docs/model-guides.md) | Match work to eligible models, tailor worker and reviewer briefs, and replay signed outcomes before changing a guide. |
 | [**Fari model tapers**](docs/model-tapers.md) | Editable Fari 2 tapering profiles, KV-cache pair tables, signed codifiable events (`.fari` export and `fari/stream/v1` over Comlink), and an in-process policy optimizer with hash-chained rollback snapshots. |
 | [**Live-Catalog Model Routing**](docs/token-efficiency.md) | Queries your host's live model catalog at runtime, auto-tiers by task width, routes around expiring quota windows, tapers multi-host starts, and pairs cross-family verifiers by default. |
-| **35 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server (`35` `nex_*` MCP tools), HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
+| **36 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server (`36` `nex_*` MCP tools), HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
 | **Starter Workflows (`pipelines/`)** | Ready-to-run YAML templates for sealed-accord swarms, specialist waves, [Brainstorm Swarm with an independent audit](pipelines/research_audit_synthesize.yaml), and fork-and-vote flows. |
 | [**Fari dashboard**](docs/fari.md#render-task-progress-with-fari-4) | Five Fari 4 surfaces define task selection, filters and the progress style picker. Compile typed components and transitions to Go and browser plans with `make generate-fari-ui`. |
 | [**Fari**](docs/fari.md) ([fari.fyi](https://fari.fyi)) | Nectere coordinates tasks over signed Fari streams on local and cross-machine Comlink calls. Agents can ask questions and verify replies with `nex_fari`. The [public Go package](fari/README.md) also connects to answered Comlink calls. |
@@ -310,10 +310,10 @@ Apache License 2.0 — see [LICENSE](LICENSE).
 
 [Catena](https://catena.fyi) · **[Nectere](https://nectere.fyi)** · [Cogitamus](https://cogitamus.fyi) · [Fari](https://fari.fyi) · [Comlink](https://comlink.fyi) · [Nexum](https://nexum.fyi) · [Memoria](https://fari.fyi/memoria/) · [Eventum](https://eventum.fyi)
 
-- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — The family’s roadmap, its 17-component collection and the checks that all seven projects pass together. Catena 1.0.1 pins Nectere 2.0.0.
+- **[Catena](https://catena.fyi)** ([repo](https://github.com/WillBeebe/catena) · [roadmap](https://github.com/WillBeebe/catena/blob/main/ROADMAP.md)) — The family’s roadmap, its collection of 13 projects, and the checks that seven of them pass together. The last checked set is Catena 1.0.1, which pins Nectere 2.0.0.
 - **[Comlink](https://comlink.fyi)** ([repo](https://github.com/WillBeebe/comlink)) — Optional encrypted call transport and five-plane relay for multi-machine swarms.
 - **[Nexum](https://nexum.fyi)** ([repo](https://github.com/WillBeebe/nexum)) — Embedded cryptographic agreement, `CausalSoDGraph` witness separation, and sealed Accord kernel.
-- **[Fari](https://fari.fyi)** ([repo](https://github.com/WillBeebe/fari)) — Grammar-checked dialogue protocol, `faric` compiler, and embedded acoustic/stream layer. Nectere 2 uses Fari 5.0.0.
+- **[Fari](https://fari.fyi)** ([repo](https://github.com/WillBeebe/fari)) — Grammar-checked dialogue protocol, `faric` compiler, and embedded acoustic/stream layer. Nectere 2.5.2 uses Fari 5.2.0.
 - **[Cogitamus](https://cogitamus.fyi)** ([repo](https://github.com/WillBeebe/cogitamus)) — The research behind the small models inside Nectere.
 - **[Memoria](https://fari.fyi/memoria/)** ([repo](https://github.com/WillBeebe/memoria)) — Lessons from earlier runs that the thinking loop may read as advice.
 - **[Eventum](https://eventum.fyi)** ([repo](https://github.com/WillBeebe/eventum)) — Durable follow-up when something changes while nobody is watching.
