@@ -311,7 +311,7 @@ func TestSiteSecondLookMatchesReplay(t *testing.T) {
 func TestSiteUpgradeLinksUseReleaseTag(t *testing.T) {
 	_, _, _, page := buildTestSite(t)
 	for _, p := range []string{"docs/nectere-2.md", "docs/fari.md#run-a-four-track-fari-5-call"} {
-		want := GithubURL + "/blob/v2.0.0/" + p
+		want := GithubURL + "/blob/v2.5.2/" + p
 		if !strings.Contains(page, want) {
 			t.Errorf("index.html missing release tag link %s", want)
 		}
@@ -332,7 +332,7 @@ func TestSiteIdentityAssets(t *testing.T) {
 		`href="./identity.css"`,
 		`src="./identity.js"`,
 		`data-project="nectere"`,
-		`16 neural models fit in 361 KB`,
+		`17 neural models fit in 365 KB`,
 	} {
 		if !strings.Contains(page, marker) {
 			t.Errorf("index.html missing marker %s", marker)
