@@ -306,7 +306,7 @@ func TestVerifyCodexAgentPluginsAndMCPB(t *testing.T) {
 		return info, nil
 	}
 	writeTarGz(t, filepath.Join(dist, "codex-nectere-linux-amd64.tar.gz"), "codex-nectere", codexFiles, nil)
-	if err := VerifyArchive(repo, dist, "codex-nectere", "linux", "amd64", "", "", 2, docs, manifests, badDeps, &mu, &out); err == nil || !strings.Contains(err.Error(), "reviewed comlink v1.6.0") {
+	if err := VerifyArchive(repo, dist, "codex-nectere", "linux", "amd64", "", "", 2, docs, manifests, badDeps, &mu, &out); err == nil || !strings.Contains(err.Error(), "reviewed comlink v1.7.0") {
 		t.Fatalf("expected pinned dep error, got %v", err)
 	}
 }
