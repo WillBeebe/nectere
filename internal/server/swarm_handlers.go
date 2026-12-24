@@ -397,7 +397,7 @@ func (s *Server) serveSwarmUIDelta(w http.ResponseWriter, r *http.Request, m *sw
 		if prev == nil {
 			return nil, errDeltaBaselineMissing
 		}
-		delta, cur, curMeta, ok := buildSwarmUIDeltaEnvelope(m, snap, prev, r, operator, bbCount)
+		delta, cur, curMeta, ok := buildSwarmUIDeltaEnvelopeWithAnnotate(m, snap, prev, r, operator, bbCount, s.annotateUISwarmStepActivity)
 		if !ok || delta == nil {
 			return nil, errDeltaBaselineMissing
 		}
@@ -445,6 +445,9 @@ func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 		invEpoch = cache.epochFor(snap.SwarmID)
 	}
 	key := makeSwarmSnapshotCacheKey(snap, view, operator, bbCount, invEpoch)
+	if view == swarmViewUI && s.stepActivity != nil {
+		key.activityRev = s.stepActivity.revForSwarm(snap.SwarmID)
+	}
 	etag := key.etag()
 
 	if matchesETag(r, etag) {
@@ -466,6 +469,9 @@ func (s *Server) handleGetSwarm(w http.ResponseWriter, r *http.Request) {
 	build := func() (*cachedSwarmPayload, error) {
 		response := buildSwarmDetailResponse(m, snap, r, view, bbCount)
 		s.annotateLocalSwarmDetail(response)
+		if proj, ok := response["swarm"].(*uiSwarmSnapshot); ok {
+			s.annotateUISwarmStepActivity(proj)
+		}
 		raw, err := json.Marshal(response)
 		if err != nil {
 			return nil, err
@@ -1074,6 +1080,9 @@ func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Reques
 		invEpoch = cache.epochFor(snap.SwarmID)
 	}
 	key := makeSwarmSnapshotCacheKey(snap, convMembershipsViewKey(view, convID, member, memberships), operator, bbCount, invEpoch)
+	if view == swarmViewUI && s.stepActivity != nil {
+		key.activityRev = s.stepActivity.revForSwarm(snap.SwarmID)
+	}
 	etag := key.etag()
 
 	if matchesETag(r, etag) {
@@ -1098,6 +1107,9 @@ func (s *Server) handleSwarmByConversation(w http.ResponseWriter, r *http.Reques
 	build := func() (*cachedSwarmPayload, error) {
 		response := buildSwarmDetailResponse(m, snap, r, view, bbCount)
 		s.annotateLocalSwarmDetail(response)
+		if proj, ok := response["swarm"].(*uiSwarmSnapshot); ok {
+			s.annotateUISwarmStepActivity(proj)
+		}
 		response["member"] = member
 		response["memberships"] = nonNilSlice(memberships)
 		raw, err := json.Marshal(response)

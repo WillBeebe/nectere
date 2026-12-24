@@ -193,6 +193,7 @@ rule ".stripe-muted"
 end
 
 rule ".el-badge"
+  position = "relative"
   display = "inline-flex"
   align_items = "center"
   justify_content = "center"
@@ -226,7 +227,24 @@ rule ".el-badge.is-gyro"
   padding = "0"
   border = "none"
   background = "transparent"
-  overflow = "hidden"
+  overflow = "visible"
+end
+
+rule ".el-badge .provider-chit"
+  position = "absolute"
+  bottom = "-3px"
+  left = "-3px"
+  width = "13px"
+  height = "13px"
+  border_radius = "999px"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  background = "var(--surface-bg)"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 22%, transparent)"
+  color = "var(--ink-fg)"
+  box_shadow = "0 1px 2px rgba(0, 0, 0, 0.35)"
+  pointer_events = "none"
 end
 
 rule ".el-badge.is-gyro[data-model-tone]"

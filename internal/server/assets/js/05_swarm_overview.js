@@ -5,7 +5,7 @@
   const isActionableAttn = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a)
     : Boolean(a && a.pending && (a.kind === 'pending_permission'
       || (String(a.kind || '').includes('question') && a.kind !== 'question_answered'))));
-  const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag } = N.fmt;
+  const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, providerChitSvg, hasKnownQuota, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag } = N.fmt;
   const { tag, pill, hide, emptyHint, flatRow, syncElapsed, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
   const { isRemoteSwarm, swarmHostLabel, WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, resolveRootOrigin, syncGoalCaption } = C;
@@ -52,20 +52,23 @@
   }
 
   function resolveModelTelemetryCached(member, models) {
-    if (!member || typeof member !== 'object') return { modelDisplay: '', modelBadge: null, modelTag: '' };
+    if (!member || typeof member !== 'object') return { modelDisplay: '', modelBadge: null, modelTag: '', quotaText: '' };
     const mArr = Array.isArray(models) ? models : null;
     const mLen = mArr ? mArr.length : 0;
     const pack = N.ui?.getModelIconPack?.() || 'elements';
     if (modelTelCache.modelsRef !== mArr || modelTelCache.len !== mLen || modelTelCache.pack !== pack) {
       modelTelCache = { modelsRef: mArr, len: mLen, pack, map: new Map() };
     }
-    const key = `${member.model_enum || ''}|${member.model_label || ''}|${member.bucket_id || ''}|${member.model_requested || ''}|${member.resolved_model || ''}|${member.agent || ''}`;
+    const key = `${member.model_enum || ''}|${member.model_label || ''}|${member.bucket_id || ''}|${member.provider_family || ''}|${member.model_family || ''}|${member.model_requested || ''}|${member.resolved_model || ''}|${member.agent || ''}`;
     let hit = modelTelCache.map.get(key);
     if (!hit) {
       const modelDisplay = resolveMemberModelDisplay(member);
       const modelBadge = resolveModelBadge(member, models);
       const modelTag = modelBadge?.text || fmtCompactModelTag(modelDisplay || member, models);
-      hit = { modelDisplay, modelBadge, modelTag };
+      const meta = resolveModelMeta(models, member.model_enum, member.model_label, member.bucket_id);
+      const quotaText = (meta && typeof hasKnownQuota === 'function' && hasKnownQuota(meta) && meta.quota_pct !== undefined && meta.quota_pct !== null)
+        ? `${Math.max(0, Math.min(100, Math.round(Number(meta.quota_pct))))}% left` : '';
+      hit = { modelDisplay, modelBadge, modelTag, quotaText };
       if (modelTelCache.map.size > 256) modelTelCache.map.clear();
       modelTelCache.map.set(key, hit);
     }
@@ -89,7 +92,7 @@
       const am = t.assignee ? sw.members?.[t.assignee] : null;
       const revLen = Array.isArray(t.reviews) ? t.reviews.length : 0;
       const cids = Array.isArray(t.child_swarm_ids) ? t.child_swarm_ids.join(',') : '';
-      const line = `${t.name}|${t.status || ''}|${t.assignee || ''}|${t.generation || 1}|${revLen}|${hasBlockingDissent(t) ? 1 : 0}|${t.delegated_child_swarm_id || ''}|${cids}|${(t.purpose || '').length}|${t.superseded_by?.length || 0}|${t.bypassed_by_task || ''}|${t.bypassed_by_gate || ''}|${readySet?.has(t.name) ? 1 : 0}|${am?.state || ''}|${am?.model_enum || ''}|${am?.model_label || ''}|${am?.bucket_id || ''}|${am?.transport || ''}|${am?.comlink_peer || ''}`;
+      const line = `${t.name}|${t.status || ''}|${t.assignee || ''}|${t.generation || 1}|${revLen}|${hasBlockingDissent(t) ? 1 : 0}|${t.delegated_child_swarm_id || ''}|${cids}|${(t.purpose || '').length}|${t.superseded_by?.length || 0}|${t.bypassed_by_task || ''}|${t.bypassed_by_gate || ''}|${readySet?.has(t.name) ? 1 : 0}|${t.last_step_summary || ''}|${am?.state || ''}|${am?.model_enum || ''}|${am?.model_label || ''}|${am?.bucket_id || ''}|${am?.provider_family || ''}|${am?.model_family || ''}|${am?.last_step_summary || ''}|${am?.transport || ''}|${am?.comlink_peer || ''}`;
       h1 = fnvMixStr(h1, line);
       h2 = fnvMixStr(h2 ^ (i + 1), `${t.name}:${t.status || ''}:${revLen}`);
     }
@@ -197,17 +200,19 @@
     const rowIndex = Number.isFinite(opts?.index) ? opts.index : -1;
     const gyroCap = Number.isFinite(opts?.gyroCap) ? opts.gyroCap : MEMBER_GYRO_BADGE_CAP;
     const allowCanvas = opts?.allowCanvas !== false && (rowIndex < 0 || rowIndex < gyroCap);
+    const chitHtml = (pack !== 'text' && badge.provider && typeof providerChitSvg === 'function')
+      ? `<span class="provider-chit" data-provider="${esc(badge.provider)}" aria-hidden="true">${providerChitSvg(badge.provider, 9)}</span>` : '';
     if (pack === 'physics' && badge.kind !== 'pill' && badge.key && allowCanvas) {
       const gyroKey = N.fmt?.resolveGyroKey ? N.fmt.resolveGyroKey(badge) : ((badge.key === 'flash-next' && tone === 'lite') ? 'flash-lite' : badge.key);
       const seed = String(member?.name || member?.conversation_id || '').trim();
-      return `<span class="el-badge is-gyro" data-model-tone="${esc(tone)}" title="${esc(tip)}" aria-hidden="true">`
-        + `<canvas class="gyro-atom-canvas" data-gyro-el="${esc(gyroKey)}" data-gyro-size="24"${seed ? ` data-gyro-seed="${esc(seed)}"` : ''} width="0" height="0"></canvas></span>`;
+      return `<span class="el-badge is-gyro" data-model-tone="${esc(tone)}"${badge.provider ? ` data-provider="${esc(badge.provider)}"` : ''} title="${esc(tip)}" aria-hidden="true">`
+        + `<canvas class="gyro-atom-canvas" data-gyro-el="${esc(gyroKey)}" data-gyro-size="24"${seed ? ` data-gyro-seed="${esc(seed)}"` : ''} width="0" height="0"></canvas>${chitHtml}</span>`;
     }
     const sym = (pack === 'text' || !badge.symbol)
       ? trim(badge.text || shortModelLabel(badge.fullLabel) || '3P', 4)
       : badge.symbol;
     const cls = (pack === 'text' || sym.length > 2) ? 'el-badge is-text' : 'el-badge';
-    return `<span class="${cls}" data-model-tone="${esc(tone)}" title="${esc(tip)}" aria-hidden="true">${esc(sym)}</span>`;
+    return `<span class="${cls}" data-model-tone="${esc(tone)}"${badge.provider ? ` data-provider="${esc(badge.provider)}"` : ''} title="${esc(tip)}" aria-hidden="true">${esc(sym)}${chitHtml}</span>`;
   }
 
   function stepSegClassForBucket(b) {
@@ -1045,13 +1050,56 @@
   }
 
   function graphTaskTitle(task) {
-    // A short sentence describes the work. Keep long instructions in the tooltip.
-    const purpose = String(task.purpose || '').slice(0, 64).split(/\r?\n|\.\s/, 1)[0].trim().replace(/\.$/, '');
-    // Prefer a complete short name over a clipped sentence in a dense card.
+    // A short sentence describes the work (wraps to 2 lines on dense cards). Keep long instructions in the tooltip.
+    const firstSentence = String(task.purpose || '').trim().split(/\r?\n|\.\s/, 1)[0].trim().replace(/\.$/, '');
     const name = N.graph?.humanizeTaskTitle?.(task.name) || humanizeTaskTitle(task.name);
-    if (purpose.length > 25 && name && name.length <= 25) return name;
-    if (purpose.length <= 42 && /^[\p{L}\p{N}].*\s\S/u.test(purpose) && !/[<>`]|:\/\//.test(purpose)) return purpose;
+    if (firstSentence.length <= 54 && /^[\p{L}\p{N}].*\s\S/u.test(firstSentence) && !/[<>`]|:\/\//.test(firstSentence)) {
+      return firstSentence;
+    }
     return name;
+  }
+
+  function taskActivityText(t, member, bucket, stWord, hasPendingAttn, witnessPips, sw, readySet, bypGate, bypTask) {
+    const st = String(t?.status || '').trim().toLowerCase();
+    if (bucket === 'superseded') return stWord || 'Superseded';
+    if (bucket === 'bypassed') return bypGate ? `Bypassed · ${bypGate}` : bypTask ? `Bypassed · ${bypTask}` : 'Bypassed';
+    if (bucket === 'skipped') return 'Skipped';
+    if (bucket === 'cancelled') return 'Cancelled';
+    if (hasPendingAttn) {
+      const hit = (sw?.attention || []).find((a) => isActionableAttn(a) && a.member_name === t?.assignee);
+      return hit?.kind === 'pending_permission' ? 'Needs approval' : 'Needs input';
+    }
+    if (bucket === 'waiting_hold') return 'On hold';
+    if (bucket === 'failed') return hasBlockingDissent(t) ? 'Witness dissent' : (stWord || 'Failed');
+    if (bucket === 'blocked') return stWord || 'Blocked';
+    if (bucket === 'ok') {
+      const approved = (witnessPips || []).some((p) => p?.state === 'approve');
+      return approved ? 'Verified' : 'Accepted';
+    }
+    if (bucket === 'waiting') {
+      if (st === 'reported' || st === 'reviewed') {
+        const pendingWit = (witnessPips || []).filter((p) => p?.state !== 'approve' && p?.state !== 'dissent').length;
+        if (pendingWit > 0) return pendingWit === 1 ? 'Awaiting 1 witness' : `Awaiting ${pendingWit} witnesses`;
+        return 'In review';
+      }
+      if (st === 'waiting_gate') return 'Waiting on gate';
+      if (st === 'waiting_paths') return 'Waiting on paths';
+      if (st === 'waiting_deps') return 'Waiting on deps';
+      return stWord || 'In review';
+    }
+    if (bucket === 'running') {
+      const mState = String(member?.state || '').trim().toLowerCase();
+      const live = (!mState || mState === 'working')
+        ? String(member?.last_step_summary || t?.last_step_summary || '').trim() : '';
+      if (live) return live;
+      if (st === 'active' || st === 'claimed') return 'Working…';
+      return stWord || 'Working…';
+    }
+    if (readySet?.has(t?.name)) return 'Ready';
+    if (st === 'waiting_deps') return 'Waiting on deps';
+    if (st === 'waiting_gate') return 'Waiting on gate';
+    if (st === 'waiting_paths') return 'Waiting on paths';
+    return 'Queued';
   }
 
   function graphTaskSubtitle(task, state) {
@@ -1062,10 +1110,10 @@
   function taskTelemetry(t, swStatus, member) {
     const models = view().models;
     const genNum = t.generation || 1;
-    const { modelDisplay, modelBadge, modelTag } = resolveModelTelemetryCached(member, models);
+    const { modelDisplay, modelBadge, modelTag, quotaText } = resolveModelTelemetryCached(member, models);
     return {
       genNum, genLabel: `g${genNum}`, isRetry: genNum > 1,
-      modelDisplay, modelBadge, modelTag, hostTag: compactHostTag(member),
+      modelDisplay, modelBadge, modelTag, quotaText, hostTag: compactHostTag(member),
       hostFull: member?.transport === 'comlink' ? (member.comlink_peer || 'comlink') : '',
       witnessPips: buildWitnessPips(t), durationLabel: taskDurationLabel(t, swStatus),
       convId: member?.conversation_id || '',
@@ -1256,7 +1304,7 @@
     const [finalChildSig, finalSubExpSig, finalFoldExpSig, finalUsageSig] = [getChildSig(), getSubExpSig(), getFoldExpSig(), getUsageSig()];
     const treeKey = treeKeyRaw || (v.swarmTree ? `${v.swarmTreeRootId || ''}:${(parentTreeNode?.children || []).length}` : '');
     const modelsSig = (modelsSigCache.ref === v.models && modelsSigCache.len === modelsLen) ? modelsSigCache.sig
-      : (modelsSigCache = { ref: v.models, len: modelsLen, sig: (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}:${m?.icon || ''}`).join(',') }).sig;
+      : (modelsSigCache = { ref: v.models, len: modelsLen, sig: (v.models || []).map((m) => `${m?.model_enum || ''}:${m?.bucket_id || ''}:${m?.label || ''}:${m?.icon || ''}:${m?.provider_family || ''}:${m?.quota_pct ?? ''}`).join(',') }).sig;
     const [liveHash, remoteHost] = [buildGraphLiveHash(sw, tasks, accords, v.activeSwarmReady), swarmHostLabel(sw)];
     const coordConv = remoteRun ? '' : String(sw.coordinator_conversation_id || '').trim();
     const coordMember = Object.values(sw.members || {}).find((m) => m?.role === 'coordinator') || null;
@@ -1274,11 +1322,15 @@
     const memberTaskCounts = new Map();
     for (const t of tasks) if (t.assignee) memberTaskCounts.set(t.assignee, (memberTaskCounts.get(t.assignee) || 0) + 1);
     let hasSubSwarmDock = false;
+    const readySet = readyLen ? new Set(v.activeSwarmReady) : null;
     for (const t of tasks) {
+      const hasPendingAttn = Boolean(t.assignee && pendingSet.has(t.assignee));
       const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, bypSup, isGhost, stWord } = describeTaskLineage(
-        t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { readyList: v.activeSwarmReady }
+        t, hasPendingAttn, lineage, { readyList: v.activeSwarmReady }
       );
-      const tel = taskTelemetry(t, sw.status, t.assignee ? (sw.members?.[t.assignee] || null) : null);
+      const assigneeMember = t.assignee ? (sw.members?.[t.assignee] || null) : null;
+      const tel = taskTelemetry(t, sw.status, assigneeMember);
+      const activityText = taskActivityText(t, assigneeMember, bucket, stWord, hasPendingAttn, tel.witnessPips, sw, readySet, bypGate, bypTask);
       const childIds = collectTaskChildSwarmIds(sw, t, parentTreeNode, treeChildrenByTask);
       const dock = childIds.length ? buildDockFromChildIds(t.name, childIds, sw, parentTreeNode, usageIdx, 4, new Set([sw.swarm_id])) : null;
       if (dock) hasSubSwarmDock = true;
@@ -1296,7 +1348,7 @@
         : (bucket === 'bypassed' && (bypGate || bypTask)) ? `\nBypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}; not blocking progress.` : '';
       const nodeConvId = remoteRun ? '' : tel.convId;
       const tooltip = [`${t.name} — ${t.assignee ? `@${t.assignee} · ` : ''}${tel.isRetry ? `${tel.genLabel} · ` : ''}${stWord}${lineageTip}`, telParts.length ? `\n${telParts.join(' · ')}` : '', tel.witnessPips.length ? `\nWitnesses: ${tel.witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}` : '', displayTok > 0 ? `\nTokens: ${tokenLabel}${tokNotes.length ? ` (${tokNotes.join('; ')})` : ''}` : '', childIds.length ? `\nChild swarms: ${childIds.length} (click dock below to expand inline)` : '', t.purpose ? `\n${trim(t.purpose, 140)}` : '', nodeConvId ? '\nDouble-click to open chat' : ''].join('');
-      nodes.push({ key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: graphTaskTitle(t), subtitle, tooltip, bucket, status: t.status || '', isGhost, convId: nodeConvId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, hostTag: tel.hostTag, hostFull: tel.hostFull, witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry, subSwarmId: dock ? '' : childId, subSwarmBadge, dock });
+      nodes.push({ key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: graphTaskTitle(t), subtitle, activityText, assigneeLabel: t.assignee ? `@${t.assignee}` : '', tooltip, bucket, status: t.status || '', isGhost, convId: nodeConvId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, modelQuotaText: tel.quotaText, hostTag: tel.hostTag, hostFull: tel.hostFull, witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry, subSwarmId: dock ? '' : childId, subSwarmBadge, dock });
     }
     for (const a of accords) {
       const [isSealed, win] = [isSealedAccordPrivacy(a.privacy), accordWinner(a)];
@@ -1310,7 +1362,9 @@
       for (const gd of (t.gate_deps || [])) { hasGate = true; const l = gd.option_id || ''; pushEdge(`accord:${gd.gate_id}`, `task:${t.name}`, 'gate', l || 'gate', Boolean(l)); }
     }
     const legend = [hasHandoff && { swatch: '<span class="leg-line"></span>', label: 'Task handoff' }, hasEvidence && { swatch: '<span class="leg-line dot"></span>', label: 'Evidence attestation' }, (hasGate || accords.length) && { swatch: '<span class="leg-hex"></span>', label: 'Accord gate' }, hasSubSwarmDock && { swatch: '<span class="leg-line dot"></span>', label: 'Child swarm dock' }].filter(Boolean);
-    const coordBadge = coordMember ? resolveModelTelemetryCached(coordMember, v.models).modelBadge : null;
+    const coordTel = coordMember ? resolveModelTelemetryCached(coordMember, v.models) : null;
+    const coordBadge = coordTel?.modelBadge || null;
+    const coordQuota = coordTel?.quotaText || '';
     const coordTok = coordMember?.name ? (usageIdx.byMember.get(coordMember.name) || 0) : (usageIdx.byMember.get('coordinator') || 0);
     const isChild = (sw.lineage?.depth || 0) > 0 && Boolean(sw.lineage?.parent_swarm_id || sw.lineage?.root_swarm_id);
     const mkSpecialNode = (key, kind, id, extra) => ({ key, kind, id, shape: 'rect', dense: true, noCluster: true, ...extra });
@@ -1329,7 +1383,7 @@
         title: 'Coordinator', subtitle: isChild && sw.lineage?.parent_member ? `@${sw.lineage.parent_member}` : 'Orchestrator',
         tooltip: [canOpen ? `Open coordinator conversation${coordMember?.name ? ` (@${coordMember.name})` : ''}` : `Coordinator on ${remoteHost || 'remote machine'} (read-only)${coordMember?.name ? ` · @${coordMember.name}` : ''}`, sw.title || '', sw.goal_purpose ? trim(sw.goal_purpose, 140) : ''].filter(Boolean).join('\n'),
         bucket, status: bucket === 'ok' ? 'accepted' : (bucket === 'running' ? 'active' : 'waiting'), convId: canOpen ? coordConv : '', openChatOnSelect: canOpen, alwaysShowHop: canOpen,
-        hopLabel: canOpen ? 'Open coordinator conversation' : '', modelBadge: coordBadge, modelTag: coordBadge?.text, tokenLabel: coordTok > 0 ? formatTokens(coordTok) : '', durationLabel: canOpen ? 'Open chat' : (remoteHost || 'Read-only'),
+        hopLabel: canOpen ? 'Open coordinator conversation' : '', modelBadge: coordBadge, modelTag: coordBadge?.text, modelQuotaText: coordQuota, tokenLabel: coordTok > 0 ? formatTokens(coordTok) : '', durationLabel: canOpen ? 'Open chat' : (remoteHost || 'Read-only'),
       });
     };
     let anchorKey = '';
@@ -1345,7 +1399,7 @@
         title: sw.title || sw.goal_purpose || 'New plan', subtitle: 'Provisional · planning', status: 'pending', bucket: 'pending',
         tooltip: [coordConv ? 'Open coordinator conversation' : (sw.title || 'Waiting for the first step'), sw.goal_purpose ? trim(sw.goal_purpose, 140) : ''].filter(Boolean).join('\n'),
         convId: coordConv, openChatOnSelect: Boolean(coordConv), alwaysShowHop: Boolean(coordConv), hopLabel: coordConv ? 'Open coordinator conversation' : '',
-        modelBadge: coordBadge, modelTag: coordBadge?.text, durationLabel: coordConv ? 'Open chat' : (remoteRun ? (remoteHost || 'Read-only') : ''),
+        modelBadge: coordBadge, modelTag: coordBadge?.text, modelQuotaText: coordQuota, durationLabel: coordConv ? 'Open chat' : (remoteRun ? (remoteHost || 'Read-only') : ''),
       });
       nodes.push(goalNode);
       const steps = localPlan ? proposal : String(sw.goal_purpose || sw.title || '').split(/\s*(?:[.;\n]+|\band\b)\s*/i).map((p) => p.trim()).filter(Boolean).slice(0, 4).map((purpose) => ({ purpose }));

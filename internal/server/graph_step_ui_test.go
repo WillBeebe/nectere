@@ -8,6 +8,8 @@ const N = window.__nectere;
 Object.assign(byIdMap, { 'swarm-svg': svgEl, 'swarm-graph-box': vpEl, 'swarm-graph-empty': emptyEl });
 document.getElementById = id => byIdMap[id] || null;
 setSurfaceDims(390, 620);
+const opened = [];
+N.api.openConversation = cid => { if (cid) opened.push(String(cid)); };
 // Render live updates synchronously without waiting for the 180ms debounce.
 const create = N.graph.createGraphController;
 N.graph.createGraphController = opts => {
@@ -15,35 +17,96 @@ N.graph.createGraphController = opts => {
   return { ...ctrl, update: payload => ctrl.update(payload, { immediate: true }) };
 };
 const sw = {
-  swarm_id: 'plan', status: 'active', task_order: ['t1_api', 't2_test_api'],
-  members: { builder: { name: 'builder', model_label: 'Claude Opus', conversation_id: 'chat' } },
+  swarm_id: 'plan', status: 'active', task_order: ['t1_api', 't2_test_api', 't3_wrap'],
+  members: {
+    builder: { name: 'builder', state: 'working', model_label: 'Claude Opus (High)', conversation_id: 'chat', last_step_summary: 'Editing api.go…' },
+    gem: { name: 'gem', state: 'working', model_label: 'Gemini 3.1 Pro (Medium)', conversation_id: 'chat-gem' },
+    oai: { name: 'oai', state: 'working', model_label: 'GPT-5 Codex', conversation_id: 'chat-oai' },
+    unk: { name: 'unk', state: 'working', model_label: 'Llama 3', conversation_id: 'chat-unk' },
+  },
   tasks: {
     t1_api: { name: 't1_api', purpose: 'Build the API. Keep v2 clients working.', status: 'active', assignee: 'builder' },
     t2_test_api: { name: 't2_test_api', purpose: 'Read the entire implementation and compatibility notes before starting the tests.', status: 'waiting_deps' },
+    t3_wrap: { name: 't3_wrap', purpose: 'Wire orbital provider chits and live step pulse', status: 'active', assignee: 'gem' },
   },
 };
-N.state = { models: [], swarms: [sw], activeSwarm: sw, selectedSwarmId: 'plan', overviewMode: 'graph' };
+N.state = {
+  models: [{ label: 'Claude Opus (High)', quota_pct: 82 }],
+  swarms: [sw], activeSwarm: sw, selectedSwarmId: 'plan', overviewMode: 'graph',
+};
 const render = () => N.swarm.renderSubTab('overview');
 const step = id => svgEl.querySelector('[data-node-key="task:' + id + '"]');
 render();
 const card = step('t1_api');
 assert(card.querySelector('.node-title').textContent === 'Build the API', 'short work summary keeps the original task key');
-assert(card.querySelector('.node-sub').textContent === 'Active · @builder', 'state and worker visible together');
-assert(card.querySelector('.node-glyph').children.length && card.querySelector('.node-glyph').style.display !== 'none', 'status icon shown separately');
-assert(card.querySelector('.node-model-pill').children.length, 'model artwork is still mounted');
+assert(card.querySelector('.node-sub').style.display === 'none' && card.querySelector('.node-sub').textContent === '', 'dense task card drops redundant row-2 subtitle');
+assert(card.querySelector('.node-glyph').style.display === 'none', 'dense task card hides row-2 glyph in favor of footer status dot');
+assert(card.querySelector('.node-activity-dot') !== null && card.querySelector('.node-activity-dot').getAttribute('fill') === '#4f8cff', 'running task shows blue activity dot');
+assert(card.querySelector('.node-activity-halo').classList.contains('is-pulsing'), 'running task pulses activity halo');
+const pill = card.querySelector('.node-model-pill');
+assert(pill.children.length > 0 && card.getAttribute('data-has-model-badge') === 'true', 'model artwork is still mounted');
+assert(pill.querySelector('.node-provider-chit')?.getAttribute('data-provider') === 'claude', 'Claude orbital corner pip mounted');
+assert(pill.querySelector('.node-model-hit') !== null, 'model pill mounts transparent hover hit rect');
 assert(card.querySelector('.node-hop').getAttribute('data-hop-conv') === 'chat', 'card still links to the model conversation');
-assert(card.querySelector('.node-footer-tok').textContent === N.fmt.resolveModelBadge('Claude Opus', []).text, 'graphical badge has a model label before usage arrives');
-assert(card.getAttribute('aria-label').includes('Active · @builder, Claude Opus'), 'accessible state, worker and model');
+assert(card.querySelector('.node-footer-tok').textContent === 'Editing api.go…', 'footer left shows live activity step instead of duplicated model label');
+assert(card.querySelector('.node-footer-meta').textContent.includes('@builder'), 'footer right carries @worker');
+assert(card.getAttribute('aria-label').includes('Active · @builder, Claude Opus (High)'), 'accessible state, worker and model');
 assert(step('t2_test_api').querySelector('.node-title').textContent === 'Test API', 'long instructions stay in the tooltip');
-assert(step('t2_test_api').querySelector('.node-sub').textContent === 'Waiting', 'no invented assignee');
+assert(step('t2_test_api').querySelector('.node-footer-tok').textContent === 'Waiting on deps', 'unassigned waiting task shows state-aware footer label');
+assert(step('t2_test_api').querySelector('.node-footer-meta').textContent === '', 'no invented assignee or duplicate queued tag');
+// Provider resolution: Gemini, OpenAI, and unknown (omits chit).
+assert(step('t3_wrap').querySelector('.node-provider-chit')?.getAttribute('data-provider') === 'gemini', 'Gemini orbital corner pip mounted');
+assert(N.fmt.resolveModelBadge(sw.members.oai, N.state.models).provider === 'openai', 'OpenAI provider detected');
+assert(N.fmt.resolveModelBadge(sw.members.unk, N.state.models).provider === '', 'unknown provider omits chit');
+const memberGemHtml = N._swarmInternals.memberModelBadgeHtml(sw.members.gem, { allowCanvas: false });
+const memberUnkHtml = N._swarmInternals.memberModelBadgeHtml(sw.members.unk, { allowCanvas: false });
+assert(memberGemHtml.includes('class="provider-chit" data-provider="gemini"'), 'member badge HTML includes orbital provider pip');
+assert(!memberUnkHtml.includes('provider-chit'), 'unknown member badge omits provider pip');
+// Narrow width wraps longer task title across 2 <tspan> lines.
+setSurfaceDims(220, 620);
+N.swarm.renderSubTab('overview');
+const wrapLines = step('t3_wrap').querySelectorAll('.node-title-line');
+assert(wrapLines.length === 2, 'long concise task title wraps across 2 lines, got ' + wrapLines.length);
+setSurfaceDims(390, 620);
+render();
+// Reported status switches dot to static amber & updates footer activity text; token count belongs in hover tooltip.
 sw.tasks.t1_api.status = 'reported';
 N.state.swarmUsage = { breakdown: [{ label: '@builder', input_tokens: 123 }] };
 render();
-assert(step('t1_api').querySelector('.node-sub').textContent === 'In review · @builder', 'status updates on the same step');
-assert(step('t1_api').querySelector('.node-footer-tok').textContent === N.fmt.formatTokens(123), 'live token count takes priority');
+assert(step('t1_api').querySelector('.node-footer-tok').textContent === 'In review', 'status updates footer activity label');
+assert(step('t1_api').querySelector('.node-activity-dot').getAttribute('fill') === '#f59e0b', 'waiting/review task shows amber dot');
+assert(!step('t1_api').querySelector('.node-activity-halo').classList.contains('is-pulsing'), 'waiting/review dot is static');
+// Hovering .node-model-pill reveals progressive tooltip with model, effort, tokens, quota, and Open chat action.
+const withSelClosest = (el) => ({
+  closest(sel) {
+    const parts = String(sel).split(',').map(s => s.trim()).filter(Boolean);
+    for (let cur = el; cur; cur = cur.parentNode) {
+      for (const p of parts) {
+        if (p.startsWith('.') && cur.classList?.contains(p.slice(1))) return cur;
+        const am = p.match(/^\[([^\]=]+)\]$/);
+        if (am && cur.getAttribute?.(am[1]) !== null) return cur;
+      }
+    }
+    return null;
+  },
+});
+svgEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: withSelClosest(step('t1_api').querySelector('.node-model-pill')) });
+const tipEl = surfaceEl.querySelector('.graph-model-tooltip');
+assert(tipEl && tipEl.getAttribute('data-open') === 'true', 'hovering model pill opens floating tooltip');
+assert(tipEl.innerHTML.includes('Claude Opus') && tipEl.innerHTML.includes('High'), 'tooltip shows model name and effort');
+assert(tipEl.innerHTML.includes(N.fmt.formatTokens(123)) && tipEl.innerHTML.includes('82% left'), 'tooltip shows tokens and quota');
+assert(tipEl.innerHTML.includes('data-tip-open-chat="chat"') && tipEl.innerHTML.includes('Open chat'), 'tooltip includes Open chat button');
+tipEl.dispatchEvent({
+  type: 'click',
+  target: { closest: s => (s === '[data-tip-open-chat]' ? { getAttribute: () => 'chat' } : null) },
+  stopPropagation() {}, preventDefault() {},
+});
+assert(opened.length === 1 && opened[0] === 'chat', 'clicking tooltip Open chat opens worker conversation');
+assert(tipEl.getAttribute('data-open') === 'false', 'tooltip closes after opening chat');
+// Pending attention surfaces Needs approval.
 sw.attention = [{ kind: 'pending_permission', pending: true, member_name: 'builder' }];
 render();
-assert(step('t1_api').querySelector('.node-sub').textContent.startsWith('Needs approval'), 'attention stays ahead of the worker name');
+assert(step('t1_api').querySelector('.node-footer-tok').textContent === 'Needs approval', 'attention shows Needs approval in footer');
 sw.tasks = {}; sw.task_order = []; sw.title = 'Plan the launch';
 render();
 assert(svgEl.querySelector('[data-node-key="goal:plan"]').querySelector('.node-title').textContent === sw.title, 'real goal appears while planning');

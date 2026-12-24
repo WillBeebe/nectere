@@ -205,7 +205,7 @@ rule ".freshness-btn, .q-opt-text, .subtab, .board-time, .member-role, .pill, .p
   white_space = "nowrap"
 end
 
-rule ".svg-sprite, .edge-label-group, .g-node .node-echo, .g-node .node-token, .g-node .node-model-pill, .node-wit-pips, .dock-depth-pill, .toast-region"
+rule ".svg-sprite, .edge-label-group, .g-node .node-echo, .g-node .node-token, .node-wit-pips, .dock-depth-pill, .toast-region"
   pointer_events = "none"
 end
 

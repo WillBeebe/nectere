@@ -53,6 +53,61 @@
     cancelled: '#64748b',
     bypassed: '#64748b',
   });
+  const ACTIVITY_DOT_COLORS = Object.freeze({
+    running: '#4f8cff',
+    waiting: '#f59e0b',
+    ok: '#22c55e',
+    blocked: '#f59e0b',
+    waiting_hold: '#f59e0b',
+    failed: '#ef4444',
+    superseded: '#4b8a8e',
+    pending: '#64748b',
+    skipped: '#64748b',
+    cancelled: '#64748b',
+    bypassed: '#64748b',
+  });
+  function wrapTitleTwoLines(raw, maxLine1, maxLine2) {
+    const text = String(raw || '').replace(/\s+/g, ' ').trim();
+    const m1 = Math.max(4, maxLine1 || 4);
+    const m2 = Math.max(4, maxLine2 || m1);
+    if (!text || text.length <= m1) return [text];
+    const words = text.split(' ');
+    let line1 = '';
+    let idx = 0;
+    while (idx < words.length) {
+      const w = words[idx];
+      const cand = line1 ? `${line1} ${w}` : w;
+      if (cand.length <= m1) { line1 = cand; idx += 1; }
+      else break;
+    }
+    if (!line1) {
+      line1 = text.slice(0, m1);
+      const rest = text.slice(m1).trim();
+      return rest ? [line1, trim(rest, m2)] : [line1];
+    }
+    const rest = words.slice(idx).join(' ').trim();
+    return rest ? [line1, trim(rest, m2)] : [line1];
+  }
+  function applyWrappedTitle(titleEl, refs, raw, x, dm, maxLine1, maxLine2) {
+    const lines = wrapTitleTwoLines(raw, maxLine1, maxLine2);
+    const isTwo = lines.length > 1;
+    const y = isTwo ? Math.round(lerpNum(26, 30, dm.hT)) : Math.round(lerpNum(34, 40, dm.hT));
+    const lineH = Number(lerpNum(16, 17.5, dm.hT).toFixed(1));
+    const sig = `${x}|${y}|${lineH}|${lines.join('\n')}`;
+    if (refs.titleWrapSig === sig) return;
+    refs.titleWrapSig = sig;
+    titleEl.setAttribute('x', String(x));
+    titleEl.setAttribute('y', String(y));
+    if (!isTwo) {
+      if (titleEl.children && titleEl.children.length) clearEl(titleEl);
+      if (titleEl.textContent !== lines[0]) titleEl.textContent = lines[0];
+      return;
+    }
+    clearEl(titleEl);
+    titleEl.textContent = '';
+    addSvg(titleEl, 'tspan', { class: 'node-title-line', x: String(x), dy: '0' }, lines[0]);
+    addSvg(titleEl, 'tspan', { class: 'node-title-line', x: String(x), dy: String(lineH) }, lines[1]);
+  }
   const NODE_TONE_HEX = Object.freeze({
     h: '#f43f5e', he: '#fbbf24', li: '#e11d48', b: '#22c55e', c: '#2dd4bf',
     ne: '#ff5722', si: '#93c5fd', ar: '#a855f7', ti: '#60a5fa', ga: '#8b5cf6',
@@ -416,11 +471,21 @@
     Object.assign(refs, { subBadgeEl: p.g, subBadgeBg: p.bg, subBadgeTxt: p.txt });
     return p.g;
   }
+  function ensureActivityDot(el, refs) {
+    if (refs.actDotEl) return refs.actDotEl;
+    const g = (refs.actDotEl = addSvg(el, 'g', {
+      class: 'node-activity-dot-wrap', 'aria-hidden': 'true', style: 'display:none',
+    }));
+    refs.actHaloEl = addSvg(g, 'circle', { class: 'node-activity-halo', cx: 0, cy: 0, r: 3 });
+    refs.actCoreEl = addSvg(g, 'circle', { class: 'node-activity-dot', cx: 0, cy: 0, r: 3 });
+    return g;
+  }
   const ensureWitBadge = (el, refs) => (refs.witBadgeEl ||= addSvg(el, 'g', { class: 'node-wit-badge', style: 'display:none' }));
   const ensureTokenEl = (el, refs) => (refs.tokenEl ||= addSvg(el, 'text', { class: 'node-token', x: refs.boxW - 10, y: 23, 'text-anchor': 'end', style: 'display:none' }));
   function makeGyroEvictHandler(refs, nodeKey, badge, iconSize) {
     const snap = badge ? {
       sig: badge.sig, kind: badge.kind, pack: badge.pack, key: badge.key, tone: badge.tone,
+      isNext: Boolean(badge.isNext), provider: badge.provider || '', effort: badge.effort || '', baseName: badge.baseName || '',
       text: badge.text, fullLabel: badge.fullLabel, symbol: badge.symbol, atomicNum: badge.atomicNum,
     } : null;
     return () => {
@@ -429,7 +494,7 @@
       refs.modelBadgeSig = '';
       refs.stateSig = '';
       if (snap && refs.modelPillEl?.isConnected && refs.modelPillEl._gyroCanvas === null) {
-        populateModelBadge(refs.modelPillEl, snap, { variant: 'node', seed: nodeKey, size: iconSize, allowGyro: false, onGyroEvict: null });
+        populateModelBadge(refs.modelPillEl, snap, { variant: 'node', seed: nodeKey, size: iconSize, allowGyro: false, suppressNativeTip: true, onGyroEvict: null });
       }
     };
   }
@@ -519,7 +584,7 @@
       textW: box.w - textX - (node.shape === 'hex' ? 14 : 11),
       isProxy: false, lod: 'full', stateSig: '', hiSig: '0|0', tabIndex: '-1', hasGyro: false,
       overlayBadge: null, overlayX: 0, overlayY: 0, overlayPrio: 0,
-      witBadgeSig: '', witBadgeW: 0, metaSig: '',
+      witBadgeSig: '', witBadgeW: 0, metaSig: '', titleWrapSig: '', actDotSig: '',
       glyphId: '', modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, crownSig: '', gradSig: '',
     };
     if (node.shape === 'cluster') {
@@ -584,7 +649,7 @@
   function nodeStateSig(node, refs, resolvedBadge, skin, allowGyro, useSharedOverlay) {
     const b = resolvedBadge;
     const badgePart = b
-      ? `${b.sig || ''}:${b.kind || ''}:${b.pack || ''}:${b.fullLabel || ''}:${b.text || ''}:${b.tone || ''}:${b.key || ''}:${b.symbol || ''}:${b.atomicNum || ''}`
+      ? `${b.sig || ''}:${b.kind || ''}:${b.pack || ''}:${b.fullLabel || ''}:${b.text || ''}:${b.tone || ''}:${b.key || ''}:${b.provider || ''}:${b.effort || ''}:${b.symbol || ''}:${b.atomicNum || ''}`
       : '';
     const pips = node.witnessPips;
     let pipsPart = '';
@@ -594,6 +659,7 @@
     return [
       refs.lod, node.bucket || '', node.status || '', node.accordType || '',
       node.title || '', node.subtitle || '', node.tooltip || '',
+      node.activityText || '', node.assigneeLabel || '', node.modelQuotaText || '',
       node.modelTag || '', badgePart, pipsPart, skin || '',
       node.subSwarmId || '', node.subSwarmBadge || '', node.convId || '',
       node.alwaysShowHop ? 1 : 0, node.hopLabel || '',
@@ -1356,10 +1422,10 @@
       'svg[data-hovering="true"]:not([data-selected="true"]) .g-dock[data-hover="true"],',
       'svg[data-hovering="true"]:not([data-selected="true"]) .g-edge[data-hover="true"]{opacity:1}',
       '.g-node[data-hover="true"] .node-bg{stroke:var(--accent-primary)}',
-      '.g-node[data-has-hop="true"][data-hover="true"] .node-hop,',
+      '.g-node .node-hop{pointer-events:none}',
+      '.g-node[data-has-hop="true"]:not([data-has-model-badge="true"])[data-hover="true"] .node-hop,',
       '.g-node[data-has-hop="true"][data-hop-always="true"] .node-hop{opacity:1;pointer-events:auto}',
-      '.g-node[data-has-hop="true"][data-hover="true"]:not([data-hop-always="true"]) .node-token,',
-      '.g-node[data-has-hop="true"][data-hover="true"]:not([data-hop-always="true"]) .node-model-pill{opacity:0}',
+      '.g-node[data-has-hop="true"][data-hover="true"]:not([data-hop-always="true"]) .node-token{opacity:0}',
       '.g-edge[data-hover="true"] path:not(.edge-halo){stroke:var(--ink-fg);stroke-opacity:.78;stroke-width:1.6}',
       '.edge-label-group[data-hover="true"]{opacity:1}',
       '.g-node.is-proxy .node-proxy-title{font-size:12px;pointer-events:none}',
@@ -1414,7 +1480,9 @@
     refs.stateSig = nextSig;
     applyNodeBaseAttrs(el, node, effectiveBucket, isGhost, isHold, true);
     const nextTip = node.tooltip || `${node.title} — ${node.subtitle}`;
-    if (refs.tip.textContent !== nextTip) refs.tip.textContent = nextTip;
+    if (refs._savedTip !== undefined) refs._savedTip = nextTip;
+    else if (refs.tip.textContent !== nextTip) refs.tip.textContent = nextTip;
+    const isDenseTask = refs.isDense && node.kind === 'task';
     let [reservedRight, subBadgeReserve, modelRightReserve] = [0, 0, 0];
     const dm = refs.isDense ? (refs.dm || denseCardMetrics({ w: refs.boxW, h: refs.boxH, wideInfo: refs.wideInfo })) : null;
     let ghostTextStart = refs.isDense ? dm.padX : (refs.shape === 'cluster' ? (refs.leftPad || 16) : ((refs.leftPad || 12) + 18));
@@ -1436,12 +1504,23 @@
         if (!refs.isDense && refs.glyphHost && refs.glyphHost.style?.display === 'none') showEl(refs.glyphHost, true);
       }
     }
-    refs.titleEl?.setAttribute('x', String(ghostTextStart));
+    if (!isDenseTask) refs.titleEl?.setAttribute('x', String(ghostTextStart));
     const subStart = refs.isDense && !isGhost ? ghostTextStart + 16 : ghostTextStart;
-    refs.subEl?.setAttribute('x', String(subStart));
-    if (refs.isDense && refs.glyphHost) {
-      refs.glyphHost.setAttribute('transform', tx(ghostTextStart, dm.subY - 10));
-      showEl(refs.glyphHost, !isGhost);
+    if (isDenseTask) {
+      if (refs.subEl) {
+        if (refs.subEl.textContent !== '') refs.subEl.textContent = '';
+        showEl(refs.subEl, false);
+      }
+      if (refs.glyphHost) showEl(refs.glyphHost, false);
+    } else {
+      if (refs.subEl) {
+        refs.subEl.setAttribute('x', String(subStart));
+        showEl(refs.subEl, true);
+      }
+      if (refs.isDense && refs.glyphHost) {
+        refs.glyphHost.setAttribute('transform', tx(ghostTextStart, dm.subY - 10));
+        showEl(refs.glyphHost, !isGhost);
+      }
     }
     const witSummary = computeWitnessSummary(node.witnessPips, effectiveBucket, rawStatus);
     if (refs.isDense) {
@@ -1512,7 +1591,7 @@
         const sig = `${badge.sig}:${badge.kind}:${badge.pack}:${iconSize}:${allowGyro ? 1 : 0}:${useSharedOverlay ? 1 : 0}`;
         if (refs.modelBadgeSig !== sig) {
           const d = populateModelBadge(refs.modelPillEl, badge, {
-            variant: 'node', seed: node.key, size: iconSize, allowGyro, useSharedOverlay,
+            variant: 'node', seed: node.key, size: iconSize, allowGyro, useSharedOverlay, suppressNativeTip: true,
             gyroPriority: gyroMeta?.prio, inViewport: gyroMeta?.inVis,
             onGyroEvict: useSharedOverlay ? null : makeGyroEvictHandler(refs, node.key, badge, iconSize),
           });
@@ -1532,6 +1611,7 @@
         refs.overlayY = topY;
         refs.overlayPrio = gyroMeta?.prio || 0;
         showEl(refs.modelPillEl, true);
+        setAttrIf(el, 'data-has-model-badge', 'true');
         modelRightReserve = bw + rOff;
         reservedRight = Math.max(reservedRight, modelRightReserve + 4, node.convId ? 30 : 0);
       } else {
@@ -1539,9 +1619,11 @@
           gyroUnregisterSubtree(refs.modelPillEl);
           clearEl(refs.modelPillEl);
           refs.modelPillEl.removeAttribute('data-model-tone');
+          refs.modelPillEl.removeAttribute('data-provider');
           Object.assign(refs, { modelBadgeSig: '', modelBadgeW: 0, modelBadgeH: 0, hasGyro: false, overlayBadge: null, overlayX: 0, overlayY: 0, overlayPrio: 0 });
         }
         showEl(refs.modelPillEl, false);
+        setAttrIf(el, 'data-has-model-badge', 'false');
         if (node.convId) reservedRight = Math.max(reservedRight, (node.alwaysShowHop && refs.isDense) ? ((dm?.hopXOff || 36) + 2) : 30);
       }
     }
@@ -1639,18 +1721,68 @@
         showEl(rpEl, true);
         footRightX = rx - 7;
       } else if (refs.retryPillEl) showEl(refs.retryPillEl, false);
-      const cols = Math.max(0, Math.floor((footRightX - dm.padX) / (dm.metaFont * .65)));
-      const duration = node.durationLabel || (effectiveBucket === 'pending' ? 'queued' : '');
-      const durStr = duration.length <= cols ? duration : '';
-      if (refs.footerTokEl) {
-        const label = node.tokenLabel || (resolvedBadge?.kind === 'pill' ? '' : resolvedBadge?.text || node.modelTag || '');
-        const remaining = cols - (durStr ? durStr.length + 2 : 0);
-        const text = remaining >= 3 ? trim(label, remaining) : '';
-        if (refs.footerTokEl.textContent !== text) refs.footerTokEl.textContent = text;
-      }
-      if (refs.footerMetaEl) {
-        refs.footerMetaEl.setAttribute('x', String(Math.round(footRightX)));
-        if (refs.footerMetaEl.textContent !== durStr) refs.footerMetaEl.textContent = durStr;
+      if (isDenseTask) {
+        const dotEl = ensureActivityDot(el, refs);
+        const dotColor = ACTIVITY_DOT_COLORS[effectiveBucket] || '#64748b';
+        const pulse = effectiveBucket === 'running' || effectiveBucket === 'blocked' || effectiveBucket === 'failed';
+        const dotSig = `${dotColor}|${pulse ? 1 : 0}|${dm.padX}|${dm.footerY}`;
+        if (refs.actDotSig !== dotSig) {
+          refs.actDotSig = dotSig;
+          dotEl.setAttribute('transform', tx(dm.padX + 3.5, dm.footerY - 4));
+          refs.actCoreEl.setAttribute('fill', dotColor);
+          refs.actHaloEl.setAttribute('fill', dotColor);
+          refs.actHaloEl.classList.toggle('is-pulsing', pulse);
+        }
+        showEl(dotEl, true);
+        const footLeftX = dm.padX + 12;
+        const cols = Math.max(0, Math.floor((footRightX - footLeftX) / (dm.metaFont * 0.62)));
+        const rawActivity = node.activityText || (
+          effectiveBucket === 'running' ? 'Working…'
+          : effectiveBucket === 'waiting' ? 'In review'
+          : effectiveBucket === 'ok' ? 'Accepted'
+          : effectiveBucket === 'blocked' ? 'Blocked'
+          : effectiveBucket === 'waiting_hold' ? 'On hold'
+          : effectiveBucket === 'failed' ? 'Failed'
+          : effectiveBucket === 'pending' ? 'Queued'
+          : (formatStatusLabel ? formatStatusLabel(effectiveBucket) : '')
+        );
+        const rawDur = node.durationLabel || '';
+        const rawWho = node.assigneeLabel || '';
+        const minActCols = Math.min(12, rawActivity.length);
+        const shownDur = (rawDur && (rawDur.length + 2 + minActCols <= cols || (!rawActivity && rawDur.length <= cols))) ? rawDur : '';
+        const durTake = shownDur ? shownDur.length + 2 : 0;
+        let shownWho = '';
+        if (rawWho) {
+          const maxWho = Math.min(12, cols - durTake - minActCols - (shownDur ? 3 : 2));
+          if (maxWho >= 4) shownWho = trim(rawWho, maxWho);
+        }
+        const rightStr = (shownWho && shownDur) ? `${shownWho} · ${shownDur}` : (shownWho || shownDur);
+        const actRemaining = cols - (rightStr ? rightStr.length + 2 : 0);
+        const actText = actRemaining >= 3 ? trim(rawActivity, actRemaining) : '';
+        if (refs.footerTokEl) {
+          setAttrIf(refs.footerTokEl, 'x', footLeftX);
+          if (refs.footerTokEl.textContent !== actText) refs.footerTokEl.textContent = actText;
+        }
+        if (refs.footerMetaEl) {
+          setAttrIf(refs.footerMetaEl, 'x', Math.round(footRightX));
+          if (refs.footerMetaEl.textContent !== rightStr) refs.footerMetaEl.textContent = rightStr;
+        }
+      } else {
+        if (refs.actDotEl) showEl(refs.actDotEl, false);
+        const cols = Math.max(0, Math.floor((footRightX - dm.padX) / (dm.metaFont * .65)));
+        const duration = node.durationLabel || (effectiveBucket === 'pending' ? 'queued' : '');
+        const durStr = duration.length <= cols ? duration : '';
+        if (refs.footerTokEl) {
+          setAttrIf(refs.footerTokEl, 'x', dm.padX);
+          const label = node.tokenLabel || '';
+          const remaining = cols - (durStr ? durStr.length + 2 : 0);
+          const text = remaining >= 3 ? trim(label, remaining) : '';
+          if (refs.footerTokEl.textContent !== text) refs.footerTokEl.textContent = text;
+        }
+        if (refs.footerMetaEl) {
+          setAttrIf(refs.footerMetaEl, 'x', Math.round(footRightX));
+          if (refs.footerMetaEl.textContent !== durStr) refs.footerMetaEl.textContent = durStr;
+        }
       }
     } else {
       if (refs.footerTokEl) {
@@ -1706,18 +1838,36 @@
     } else {
       const titleCharPx = refs.isDense ? (7.2 + dm.hT * 0.2) : 7.4;
       const titleAvailPx = Math.max(32, refs.boxW - ghostTextStart - (refs.shape === 'hex' ? 14 : (reservedRight > 0 ? reservedRight + 4 : 12)));
-      const nextTitle = trim(node.title, Math.max(isGhost || reservedRight > 0 ? 4 : 8, Math.floor(titleAvailPx / titleCharPx)));
-      const rawSub = node.subtitle || (isHold ? 'On hold' : '');
-      const subCharPx = refs.isDense ? (6.6 + dm.hT * 0.3) : 6.7;
-      const subAvailPx = refs.boxW - subStart - (refs.shape === 'hex' ? 14 : (subRightReserve > 0 ? subRightReserve + 2 : 12));
-      const nextSub = subAvailPx < 22 ? '' : trim(rawSub, Math.max(isGhost || subRightReserve > 0 ? 3 : 8, Math.floor(subAvailPx / subCharPx)));
-      if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
-      if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
-      if (!isGhost) {
-        const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: false, sealed: node.accordType === 'sealed' });
-        if (refs.glyphId !== nextGlyph) {
-          refs.glyphId = nextGlyph;
-          populateGlyphHost(refs.glyphHost, nextGlyph);
+      if (isDenseTask) {
+        const line1Max = Math.max(isGhost || reservedRight > 0 ? 4 : 8, Math.floor(titleAvailPx / titleCharPx));
+        const hasRow2Pill = Boolean(
+          (refs.statusPillEl && refs.statusPillEl.style.display !== 'none')
+          || (refs.hostPillEl && refs.hostPillEl.style.display !== 'none')
+        );
+        const line2AvailPx = hasRow2Pill
+          ? Math.max(32, refs.boxW - ghostTextStart - (subRightReserve > 0 ? subRightReserve + 4 : 12))
+          : titleAvailPx;
+        const line2Max = Math.max(4, Math.floor(line2AvailPx / titleCharPx));
+        applyWrappedTitle(refs.titleEl, refs, node.title, ghostTextStart, dm, line1Max, line2Max);
+      } else {
+        if (refs.titleWrapSig) {
+          refs.titleWrapSig = '';
+          if (refs.titleEl.children && refs.titleEl.children.length) clearEl(refs.titleEl);
+          if (refs.isDense) refs.titleEl.setAttribute('y', String(dm.titleY));
+        }
+        const nextTitle = trim(node.title, Math.max(isGhost || reservedRight > 0 ? 4 : 8, Math.floor(titleAvailPx / titleCharPx)));
+        const rawSub = node.subtitle || (isHold ? 'On hold' : '');
+        const subCharPx = refs.isDense ? (6.6 + dm.hT * 0.3) : 6.7;
+        const subAvailPx = refs.boxW - subStart - (refs.shape === 'hex' ? 14 : (subRightReserve > 0 ? subRightReserve + 2 : 12));
+        const nextSub = subAvailPx < 22 ? '' : trim(rawSub, Math.max(isGhost || subRightReserve > 0 ? 3 : 8, Math.floor(subAvailPx / subCharPx)));
+        if (refs.titleEl.textContent !== nextTitle) refs.titleEl.textContent = nextTitle;
+        if (refs.subEl.textContent !== nextSub) refs.subEl.textContent = nextSub;
+        if (!isGhost) {
+          const nextGlyph = glyphIdForNode(effectiveBucket, { cluster: false, sealed: node.accordType === 'sealed' });
+          if (refs.glyphId !== nextGlyph) {
+            refs.glyphId = nextGlyph;
+            populateGlyphHost(refs.glyphHost, nextGlyph);
+          }
         }
       }
     }

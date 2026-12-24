@@ -5402,10 +5402,10 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
       const hit = candidates.map((c) => String(c || '').trim()).find((s) => !isDefaultModelText(s) && !/^model_/i.test(s));
       const rawEnum = enumHint || candidates.map((c) => String(c || '').trim()).find((s) => /^model_/i.test(s)) || '';
       const fullLabel = hit || (rawEnum ? (humanizeModelEnum(rawEnum) || rawEnum) : '');
-      return { fullLabel, enumHint, iconHint: String(meta?.icon || modelDisplay.icon || '').trim() };
+      return { fullLabel, enumHint, iconHint: String(meta?.icon || modelDisplay.icon || '').trim(), meta };
     }
     const raw = String(modelDisplay || '').trim();
-    if (isDefaultModelText(raw)) return { fullLabel: '', enumHint: '', iconHint: '' };
+    if (isDefaultModelText(raw)) return { fullLabel: '', enumHint: '', iconHint: '', meta: null };
     const isEnum = /^model_/i.test(raw);
     const meta = resolveModelMeta(modelList, isEnum ? raw : '', isEnum ? '' : raw);
     const enumHint = isEnum ? raw : String(meta?.model_enum || '').trim();
@@ -5414,6 +5414,7 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
       fullLabel: (meta?.label && !isDefaultModelText(meta.label)) ? meta.label : fallback,
       enumHint,
       iconHint: String(meta?.icon || '').trim(),
+      meta,
     };
   }
   function compactModelTag(model, models) {
@@ -5445,23 +5446,99 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     const pKey = hashPaletteKey(stem);
     return { key: pKey, tone: pKey, symbol: deriveModelSymbol(stem), atomicNum: '' };
   }
+  function matchProviderText(raw) {
+    const s = normTokens(raw);
+    if (!s) return '';
+    if (/\b(?:claude|anthropic)\b/.test(s)) return 'claude';
+    if (/\b(?:openai|gpt\d*|codex|chatgpt|o[134])\b/.test(s)) return 'openai';
+    if (/\b(?:gemini|google)\b/.test(s)) return 'gemini';
+    return '';
+  }
+  function resolveModelProvider(modelDisplay, fullLabel, enumHint, meta, key) {
+    const explicit = (modelDisplay && typeof modelDisplay === 'object')
+      ? [modelDisplay.provider_family, modelDisplay.model_family, meta?.provider_family, modelDisplay.bucket_id, meta?.bucket_id]
+      : [meta?.provider_family, meta?.bucket_id];
+    for (let i = 0; i < explicit.length; i += 1) {
+      const hit = matchProviderText(explicit[i]);
+      if (hit) return hit;
+    }
+    const fromText = matchProviderText(`${fullLabel || ''} ${enumHint || ''}`);
+    if (fromText) return fromText;
+    const k = String(key || '').trim().toLowerCase();
+    if (!k) return '';
+    if (ELEMENT_PLASMA[k]?.cathedral) return 'claude';
+    if (ELEMENT_PLASMA[k]?.celestial) return 'openai';
+    if (k === 'pro-next' || k === 'flash-next') return 'gemini';
+    return '';
+  }
+  function providerLabel(provider) {
+    if (provider === 'gemini') return 'Gemini';
+    if (provider === 'claude') return 'Claude';
+    if (provider === 'openai') return 'OpenAI';
+    return '';
+  }
+  function splitModelEffort(fullLabel) {
+    const raw = String(fullLabel || '').trim();
+    if (!raw) return { baseName: '', effort: '' };
+    const m = raw.match(/^(.*?)\s*\((low|medium|med|high|xhigh|max|highest|minimal|fast|thinking)\)\s*$/i);
+    if (!m || !m[1].trim()) return { baseName: raw, effort: '' };
+    const e = m[2].toLowerCase();
+    const effort = e === 'xhigh' ? 'XHigh' : e === 'med' ? 'Medium' : (e.charAt(0).toUpperCase() + e.slice(1));
+    return { baseName: m[1].trim(), effort };
+  }
+  function providerChitSvg(provider, size = 10) {
+    const s = Math.max(8, Number(size) || 10);
+    if (provider === 'gemini') {
+      return `<svg class="provider-chit-mark is-gemini" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<path d="M12.25 12.25 L1.6 12 C8.4 11 11 8.4 12 1.6 Z" fill="#EA4335"/>'
+        + '<path d="M11.75 12.25 L12 1.6 C13 8.4 15.6 11 22.4 12 Z" fill="#4285F4"/>'
+        + '<path d="M11.75 11.75 L22.4 12 C15.6 13 13 15.6 12 22.4 Z" fill="#34A853"/>'
+        + '<path d="M12.25 11.75 L12 22.4 C11 15.6 8.4 13 1.6 12 Z" fill="#FBBC05"/>'
+        + '</svg>';
+    }
+    if (provider === 'claude') {
+      return `<svg class="provider-chit-mark is-claude" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<g stroke="#e07a5f" stroke-width="2.1" stroke-linecap="round">'
+        + '<line x1="12" y1="2.2" x2="12" y2="21.8"/>'
+        + '<line x1="2.6" y1="9.2" x2="21.4" y2="14.8"/>'
+        + '<line x1="5.2" y1="4.4" x2="18.8" y2="19.6"/>'
+        + '<line x1="18.8" y1="4.4" x2="5.2" y2="19.6"/>'
+        + '<line x1="2.6" y1="14.8" x2="21.4" y2="9.2"/>'
+        + '</g><circle cx="12" cy="12" r="2.2" fill="#e07a5f"/></svg>';
+    }
+    if (provider === 'openai') {
+      return `<svg class="provider-chit-mark is-openai" width="${s}" height="${s}" viewBox="0 0 24 24" aria-hidden="true">`
+        + '<g fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">'
+        + '<path d="M12 2.7 a4.6 4.6 0 0 1 4.4 3.2 a4.6 4.6 0 0 1 3.7 5.7 a4.6 4.6 0 0 1 -1.9 6.5 a4.6 4.6 0 0 1 -6.2 2.9 a4.6 4.6 0 0 1 -6.2 -2.9 a4.6 4.6 0 0 1 -1.9 -6.5 a4.6 4.6 0 0 1 3.7 -5.7 A4.6 4.6 0 0 1 12 2.7 Z" opacity="0.22"/>'
+        + '<path d="M11.6 3.2 L15.6 5.5 C17.1 6.4 17.6 8.3 16.7 9.8 L12 12.5"/>'
+        + '<path d="M16.4 6.2 L18.7 10.2 C19.6 11.7 19.1 13.6 17.6 14.5 L12.9 11.8"/>'
+        + '<path d="M17.2 13.8 L14.9 17.8 C14 19.3 12.1 19.8 10.6 18.9 L10.6 13.5"/>'
+        + '<path d="M12.4 20.8 L8.4 18.5 C6.9 17.6 6.4 15.7 7.3 14.2 L12 11.5"/>'
+        + '<path d="M7.6 17.8 L5.3 13.8 C4.4 12.3 4.9 10.4 6.4 9.5 L11.1 12.2"/>'
+        + '<path d="M6.8 10.2 L9.1 6.2 C10 4.7 11.9 4.2 13.4 5.1 L13.4 10.5"/>'
+        + '</g></svg>';
+    }
+    return '';
+  }
   function resolveModelBadge(modelDisplay, models, pack) {
     const rawPack = String(pack || N.ui?.getModelIconPack?.() || 'elements').trim().toLowerCase();
     const resolvedPack = (rawPack === 'elements' || rawPack === 'physics' || rawPack === 'text') ? rawPack : 'elements';
     const modelList = modelListOf(models);
-    const { fullLabel, enumHint, iconHint } = resolveModelInput(modelDisplay, modelList);
+    const { fullLabel, enumHint, iconHint, meta } = resolveModelInput(modelDisplay, modelList);
     const spec = fullLabel ? (matchElementModelEntry(fullLabel, enumHint, iconHint) || threePill(fullLabel)) : { key: '', tone: '', symbol: '', atomicNum: '' };
     const key = spec.key ?? (fullLabel ? '3p' : '');
     const tone = spec.tone ?? (fullLabel ? '3p' : '');
     const hay = `${normTokens(fullLabel)} ${normTokens(enumHint)}`.trim();
     const isNext = Boolean(key && resolvedPack !== 'text' && /\bnext\b/.test(hay));
     const text = fullLabel ? (compactModelTag(fullLabel, modelList) || trim(shortModelLabel(fullLabel), 7)) : '';
+    const provider = fullLabel ? resolveModelProvider(modelDisplay, fullLabel, enumHint, meta, key) : '';
+    const { baseName, effort } = splitModelEffort(fullLabel);
     const kind = (resolvedPack === 'text' || !key) ? 'pill'
       : ELEMENT_PLASMA[key]?.celestial ? 'celestial'
       : ELEMENT_PLASMA[key]?.cathedral ? 'cathedral'
       : (key === 'pro-next' || key === 'flash-next' || key === '3p') ? key : 'element';
-    return { sig: `${resolvedPack}:${key}:${tone}:${text}${isNext ? ':next' : ''}`, pack: resolvedPack, kind, key, tone,
-      isNext, symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };
+    return { sig: `${resolvedPack}:${key}:${tone}:${text}${isNext ? ':next' : ''}${provider ? `:${provider}` : ''}`, pack: resolvedPack, kind, key, tone,
+      isNext, provider, effort, baseName, symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };
   }
 
   const shortBucketLabel = (bucketId) => P.short_bucket_label(clampUtf8(String(bucketId ?? '').trim().toLowerCase(), 256));
@@ -5661,7 +5738,7 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
 
   N.fmt = { _clampUtf8: clampUtf8, qs, trim, esc, sentenceCase, isActionableAttentionKind, isActionableAttention, formatStatusLabel, formatActionLabel, isGhostTaskStatus, formatShortTime, formatDateTime,
     formatDurationMs, elapsedBetween, formatRelativeAge, formatTokens, shortModelLabel, ELEMENT_MODEL_MAP,
-    ELEMENT_PLASMA, compactModelTag, resolveModelBadge, resolveGyroKey, setModelIconAliases, getModelIconAliases, shortBucketLabel, formatModelMetaCompact, formatModelOptionLabel,
+    ELEMENT_PLASMA, compactModelTag, resolveModelBadge, resolveModelProvider, providerLabel, providerChitSvg, hasKnownQuota, resolveGyroKey, setModelIconAliases, getModelIconAliases, shortBucketLabel, formatModelMetaCompact, formatModelOptionLabel,
     formatModelTooltip, findModelInfo, resolveModelMeta, shortWorkspaceName, redactPaths, highlightMentions,
     hasBlockingDissent, taskBucket, accordBucket, glyphIdForBucket, toneForBucket,
     pillClassForBucket, glyphHtml, renderTokenPopover };

@@ -1835,10 +1835,11 @@ end
 
 rule ".g-node .node-hop"
   opacity = "0"
+  pointer_events = "none"
   transition = "opacity 120ms ease"
 end
 
-rule ".g-node[data-has-hop=\"true\"]:hover .node-hop, .g-node[data-has-hop=\"true\"]:focus-within .node-hop, .g-node[data-has-hop=\"true\"].is-selected .node-hop, .g-node[data-has-hop=\"true\"][data-hop-always=\"true\"] .node-hop"
+rule ".g-node[data-has-hop=\"true\"]:not([data-has-model-badge=\"true\"]):hover .node-hop, .g-node[data-has-hop=\"true\"]:not([data-has-model-badge=\"true\"]):focus-within .node-hop, .g-node[data-has-hop=\"true\"]:not([data-has-model-badge=\"true\"]).is-selected .node-hop, .g-node[data-has-hop=\"true\"][data-hop-always=\"true\"] .node-hop"
   opacity = "1"
   pointer_events = "auto"
 end
@@ -1884,7 +1885,7 @@ rule ".g-node .node-token"
   transition = "opacity 120ms ease"
 end
 
-rule ".g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]):hover .node-token, .g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]):focus-within .node-token, .g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]).is-selected .node-token, .g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]):hover .node-model-pill, .g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]):focus-within .node-model-pill, .g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]).is-selected .node-model-pill"
+rule ".g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]):hover .node-token, .g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]):focus-within .node-token, .g-node[data-has-hop=\"true\"]:not([data-hop-always=\"true\"]).is-selected .node-token"
   opacity = "0"
 end
 
@@ -1907,7 +1908,51 @@ rule ".g-node:focus-visible .node-bg, .g-node.is-dense:focus-visible .node-bg"
 end
 
 rule ".g-node .node-model-pill"
+  pointer_events = "auto"
+  cursor = "default"
   transition = "opacity 120ms ease"
+end
+
+rule ".g-node .node-model-hit"
+  pointer_events = "all"
+end
+
+rule ".g-node .node-model-pill:is(:hover, .is-tip-open) .node-model-bg"
+  stroke = "color-mix(in srgb, var(--accent-primary) 75%, var(--ink-fg))"
+  stroke_width = "1.4"
+end
+
+rule ".node-provider-chit, .dock-provider-chit"
+  pointer_events = "none"
+end
+
+rule ".provider-chit-bg"
+  fill = "var(--surface-bg)"
+  stroke = "color-mix(in srgb, var(--ink-fg) 22%, transparent)"
+  stroke_width = "1.1"
+end
+
+rule ".provider-chit-openai"
+  stroke = "var(--ink-fg)"
+end
+
+rule ".node-activity-dot-wrap"
+  pointer_events = "none"
+end
+
+rule ".node-activity-halo"
+  opacity = "0"
+  transform_box = "fill-box"
+  transform_origin = "center"
+end
+
+rule ".node-activity-halo.is-pulsing"
+  animation = "activity-dot-pulse 1.9s cubic-bezier(0.2, 0.7, 0.3, 1) infinite"
+end
+
+rule "html[data-low-power=\"1\"] .node-activity-halo.is-pulsing, html[data-ui-paused=\"1\"] .node-activity-halo.is-pulsing"
+  animation = "none"
+  opacity = "0.28"
 end
 
 rule ".node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone]"
@@ -2395,5 +2440,136 @@ keyframes "state-echo"
   stop "to"
     opacity = "0"
   end
+end
+
+keyframes "activity-dot-pulse"
+  stop "0%"
+    opacity = "0.62"
+    transform = "scale(1)"
+  end
+  stop "70%"
+    opacity = "0"
+    transform = "scale(2.4)"
+  end
+  stop "100%"
+    opacity = "0"
+    transform = "scale(2.4)"
+  end
+end
+
+media "(prefers-reduced-motion: reduce)"
+  rule ".node-activity-halo.is-pulsing"
+    animation = "none"
+    opacity = "0.28"
+  end
+end
+
+rule ".graph-model-tooltip"
+  position = "absolute"
+  z_index = "30"
+  min_width = "196px"
+  max_width = "292px"
+  padding = "9px 11px"
+  border_radius = "9px"
+  background = "color-mix(in srgb, var(--surface-card) 96%, var(--surface-bg))"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, var(--line-card))"
+  box_shadow = "0 10px 28px rgba(0, 0, 0, 0.38)"
+  color = "var(--ink-fg)"
+  font_size = "12px"
+  line_height = "1.35"
+  backdrop_filter = "blur(10px)"
+  pointer_events = "auto"
+end
+
+rule ".graph-model-tooltip::after"
+  content = "\"\""
+  position = "absolute"
+  left = "0"
+  right = "0"
+  bottom = "-10px"
+  height = "10px"
+end
+
+rule ".graph-model-tooltip[data-placement=\"below\"]::after"
+  bottom = "auto"
+  top = "-10px"
+end
+
+rule ".graph-model-tooltip .gmt-head"
+  display = "flex"
+  align_items = "center"
+  gap = "6px"
+  min_width = "0"
+end
+
+rule ".graph-model-tooltip .gmt-chit"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  flex_shrink = "0"
+  color = "var(--ink-fg)"
+end
+
+rule ".graph-model-tooltip .gmt-name"
+  font_size = "13px"
+  font_weight = "600"
+  color = "var(--ink-fg)"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+end
+
+rule ".graph-model-tooltip .gmt-effort"
+  margin_left = "auto"
+  flex_shrink = "0"
+  padding = "1px 6px"
+  border_radius = "4px"
+  font_size = "12px"
+  font_weight = "600"
+  color = "var(--ink-muted)"
+  background = "color-mix(in srgb, var(--ink-fg) 8%, transparent)"
+  border = "1px solid color-mix(in srgb, var(--ink-fg) 10%, transparent)"
+end
+
+rule ".graph-model-tooltip .gmt-divider"
+  height = "1px"
+  margin = "7px -11px"
+  background = "color-mix(in srgb, var(--ink-fg) 10%, transparent)"
+end
+
+rule ".graph-model-tooltip .gmt-foot"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "10px"
+end
+
+rule ".graph-model-tooltip .gmt-meta"
+  font_size = "12px"
+  color = "var(--ink-muted)"
+  white_space = "nowrap"
+end
+
+rule ".graph-model-tooltip .gmt-chat-btn"
+  margin_left = "auto"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "3px"
+  padding = "2px 6px"
+  border_radius = "5px"
+  border = "none"
+  background = "transparent"
+  color = "var(--info-fg)"
+  font_size = "12px"
+  font_weight = "600"
+  cursor = "pointer"
+  white_space = "nowrap"
+  transition = "background 120ms ease, color 120ms ease"
+end
+
+rule ".graph-model-tooltip .gmt-chat-btn:hover, .graph-model-tooltip .gmt-chat-btn:focus-visible"
+  background = "color-mix(in srgb, var(--accent-primary) 16%, transparent)"
+  color = "var(--accent-primary)"
+  outline = "none"
 end
 end

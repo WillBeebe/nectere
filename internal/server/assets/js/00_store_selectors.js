@@ -78,7 +78,7 @@
     const memParts = new Array(names.length);
     for (let i = 0; i < names.length; i += 1) {
       const m = membersMap[names[i]];
-      memParts[i] = m ? `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}` : names[i];
+      memParts[i] = m ? `${m.name}:${m.state}:${m.model_enum || ''}:${m.model_label || ''}:${m.bucket_id || ''}:${m.provider_family || ''}:${m.last_step_summary || ''}` : names[i];
     }
     meta.overviewSig = memParts.join(',');
     return meta.overviewSig;
@@ -520,7 +520,7 @@
       sw.outcome?.view_token || '', sw.routing?.decisions?.[0]?.id || '',
       taskParts.join(','), accParts.join(','), memSig, attnParts.join(','),
     ].join(';');
-  });
+  }, 4, (sw) => getMembersOverviewSig(sw?.members));
 
   const selectSwarmOverviewSig = createSelector([selectActiveSwarm], (sw) => memoSwarmOverviewSig(sw));
 

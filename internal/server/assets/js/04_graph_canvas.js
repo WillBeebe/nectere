@@ -1029,16 +1029,15 @@
         const refs = el._refs;
         const ob = refs?.overlayBadge;
         if (!ob || refs.isProxy) continue;
-        const node = st.nodeByKey.get(key);
-        if (key === st.hoveredNodeKey && node?.convId && !node.alwaysShowHop) continue;
         const box = st.pos.get(key);
         if (!box) continue;
         const sz = Math.max(12, Math.round((ob.size * k) / 4) * 4);
         const x = st.offL + (box.x + (refs.overlayX || 0)) * k - sl;
         const y = st.offT + (box.y + (refs.overlayY || 0)) * k - sr;
-        if (x + sz < 0 || y + sz < 0 || x > vw || y > vh) continue;
+        if (x + sz < 0 || y + sz + 6 < 0 || x - 6 > vw || y > vh) continue;
         scratch.push({
-          key, elKey: ob.elKey, x, y, size: sz, seed: ob.seed || key,
+          key, elKey: ob.elKey, provider: ob.provider || '', tipOpen: Boolean(st.tipNodeKey && st.tipNodeKey === key),
+          x, y, size: sz, seed: ob.seed || key,
           priority: (refs.overlayPrio || 0) + (key === st.selectedKey ? 1000 : 0) + (key === st.hoveredNodeKey ? 400 : 0) + 500,
         });
       }

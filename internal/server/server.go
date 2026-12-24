@@ -202,6 +202,7 @@ type (
 		events             *eventHub
 		interactiveWakes   *InteractiveWakeHub
 		snapshotCache      *swarmSnapshotCache
+		stepActivity       *stepActivityCache
 		swarmListCache     cachedSwarmList
 		contextIndexCache  contextIndexCacheState
 		contextIndexGen    atomic.Uint64
@@ -285,6 +286,7 @@ func New(cfg Config) *Server {
 		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
 		events: newEventHub(), interactiveWakes: interactiveWakes,
 		snapshotCache:     newSwarmSnapshotCache(defaultSwarmSnapshotCacheSize),
+		stepActivity:      newStepActivityCache(),
 		contextDraftCache: newContextPlanDraftCache(),
 		staticAssets:      buildStaticAssets(),
 		worktrees:         cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
