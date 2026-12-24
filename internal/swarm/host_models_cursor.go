@@ -5,10 +5,12 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/codexmodel"
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/hostw5"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
@@ -26,16 +28,13 @@ func hasNonCursorInternalMarker(s string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if hasAntigravityModelMarker(trimmed) || IsOpenCodeModelID(trimmed) {
-		return true
+	hasAGO := hasAntigravityModelMarker(trimmed) || IsOpenCodeModelID(trimmed)
+	hasModelUpper := strings.Contains(strings.ToUpper(trimmed), "MODEL_")
+	_, _, _, _, isAGCanon := CanonicalModelSpec(trimmed)
+	if res, err := hostw5.TryAppHasNonCursorInternalMarker(true, hasAGO, hasModelUpper, isAGCanon); err == nil {
+		return res
 	}
-	if strings.Contains(strings.ToUpper(trimmed), "MODEL_") {
-		return true
-	}
-	if _, _, _, _, isAGCanon := CanonicalModelSpec(trimmed); isAGCanon {
-		return true
-	}
-	return false
+	return hasAGO || hasModelUpper || isAGCanon
 }
 
 func isCursorAutoModelInfo(m lsclient.ModelInfo) bool {
@@ -52,24 +51,32 @@ func isCursorAutoModelInfo(m lsclient.ModelInfo) bool {
 // false unless disambiguated by ModelProfile=="cursor" in IsCursorModelCatalog.
 func IsCursorModelID(s string) bool {
 	trimmed := strings.TrimSpace(s)
-	if trimmed == "" || strings.Contains(trimmed, "/") || strings.EqualFold(trimmed, "auto") || strings.HasPrefix(strings.ToLower(trimmed), "auto:") {
-		return false
-	}
-	if hasNonCursorInternalMarker(trimmed) || IsCodexModelID(trimmed) {
-		return false
-	}
 	low := strings.ToLower(trimmed)
-	if strings.HasPrefix(low, "composer-") || low == "composer" {
+	hasSlash := strings.Contains(trimmed, "/")
+	isAuto := strings.EqualFold(trimmed, "auto") || strings.HasPrefix(low, "auto:")
+	var hasNonCursor, isCodex bool
+	var tokComposer, tokClaude, tokSonnet, tokOpus, tokHaiku bool
+	if trimmed != "" && !hasSlash && !isAuto {
+		hasNonCursor = hasNonCursorInternalMarker(trimmed)
+		isCodex = IsCodexModelID(trimmed)
+		if !hasNonCursor && !isCodex {
+			tok := tokenizeModelText(low)
+			tokComposer, tokClaude = tok["composer"], tok["claude"]
+			tokSonnet, tokOpus, tokHaiku = tok["sonnet"], tok["opus"], tok["haiku"]
+		}
+	}
+	if len(low) <= 256 && utf8.ValidString(low) {
+		if res, err := hostw5.TryAppIsCursorModelId(trimmed != "", hasSlash, isAuto, hasNonCursor, isCodex, low, tokComposer, tokClaude, tokSonnet, tokOpus, tokHaiku); err == nil {
+			return res
+		}
+	}
+	if trimmed == "" || hasSlash || isAuto || hasNonCursor || isCodex {
+		return false
+	}
+	if strings.HasPrefix(low, "composer-") || low == "composer" || strings.HasPrefix(low, "claude-") || strings.HasPrefix(low, "gemini-") {
 		return true
 	}
-	if strings.HasPrefix(low, "claude-") || strings.HasPrefix(low, "gemini-") {
-		return true
-	}
-	tok := tokenizeModelText(low)
-	if tok["composer"] {
-		return true
-	}
-	return tok["claude"] && (tok["sonnet"] || tok["opus"] || tok["haiku"])
+	return tokComposer || (tokClaude && (tokSonnet || tokOpus || tokHaiku))
 }
 
 // IsCursorModelCatalog reports whether models belongs to a Cursor catalog,
@@ -104,6 +111,11 @@ func IsCursorModelCatalog(models []lsclient.ModelInfo, profile string) bool {
 			hasCodexOrAuto = true
 		}
 	}
+	if len(prof) <= 32 && utf8.ValidString(prof) {
+		if ok, err := hostw5.TryAppEvalHostCatalogMatch(prof, "cursor", len(models) > 0, hasUniqueCursor, hasCodexOrAuto, false); err == nil {
+			return ok
+		}
+	}
 	if prof == "cursor" {
 		return hasUniqueCursor || hasCodexOrAuto
 	}
@@ -120,6 +132,12 @@ func InferCursorModelRank(label, enum, requested string) (int, bool) {
 	}
 	combined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
 	tok := tokenizeModelText(combined)
+	id := strings.ToLower(strings.TrimSpace(nonEmpty(enum, requested)))
+	if len(id) <= 256 && utf8.ValidString(id) {
+		if res, err := hostw5.TryAppInferCursorRank(true, toHostW5ModelTokens(tok), id); err == nil {
+			return int(res.Rank), res.Ok
+		}
+	}
 	switch {
 	case tok["max"] || tok["xhigh"] || tok["ultra"]:
 		return 4, true
@@ -142,7 +160,6 @@ func InferCursorModelRank(label, enum, requested string) (int, bool) {
 	default:
 		// This adapter also sees Gemini catalog IDs on mixed hosts. Honor
 		// the explicit low effort suffix just as the generic ranker does.
-		id := strings.ToLower(strings.TrimSpace(nonEmpty(enum, requested)))
 		if strings.HasPrefix(id, "gemini-4-") && strings.HasSuffix(id, "-low") {
 			return 2, true
 		}
@@ -160,6 +177,11 @@ func InferCursorCheckpoint(label, enum, requested string) string {
 	}
 	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
 	tok := tokenizeModelText(joined)
+	if len(joined) <= 512 && utf8.ValidString(joined) {
+		if cp, err := hostw5.TryAppInferCursorCkptSlug(joined, toHostW5ModelTokens(tok)); err == nil && cp != "" {
+			return cp
+		}
+	}
 	switch {
 	case containsAny(joined, "composer-2", "composer 2"):
 		return "composer-2"
@@ -213,6 +235,12 @@ func CursorModelRoleTag(m lsclient.ModelInfo) (string, bool) {
 	if !ok {
 		rank = 3
 	}
+	fb := CostTierFromRank(rank)
+	if len(fb) <= 32 && utf8.ValidString(fb) {
+		if res, err := hostw5.TryAppCursorRoleTag(false, false, true, true, int64(rank), fb); err == nil {
+			return res.Tag, res.Ok
+		}
+	}
 	switch rank {
 	case 1:
 		return "trivial · cursor fast", true
@@ -223,7 +251,7 @@ func CursorModelRoleTag(m lsclient.ModelInfo) (string, bool) {
 	case 4:
 		return "critical · cursor", true
 	default:
-		return CostTierFromRank(rank), true
+		return fb, true
 	}
 }
 
@@ -240,6 +268,12 @@ func inferCursorModelRank(m lsclient.ModelInfo) int {
 
 func cursorCapabilityAffinity(m lsclient.ModelInfo) int {
 	s := strings.ToLower(strings.TrimSpace(m.ModelEnum + " " + m.Label))
+	isCodex := IsCodexModelID(s)
+	if len(s) <= 512 && utf8.ValidString(s) {
+		if sc, err := hostw5.TryAppCursorCapabilityAffinity(s, isCodex, m.IsDefault); err == nil {
+			return int(sc)
+		}
+	}
 	score := 0
 	switch {
 	case containsAny(s, "claude-4.6-opus-max", "claude 4.6 opus max"):
@@ -258,7 +292,7 @@ func cursorCapabilityAffinity(m lsclient.ModelInfo) int {
 		score += 64
 	case containsAny(s, "claude-4.5-haiku", "haiku"):
 		score += 60
-	case IsCodexModelID(s):
+	case isCodex:
 		switch {
 		case containsAny(s, "gpt-5.4"):
 			score += 65

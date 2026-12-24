@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/hostw5"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
@@ -174,11 +175,11 @@ func swarmFiniteFloat(v float64) float64 {
 // PlanLintMinWidth resolves the configured non-terminal DAG minimum layer width.
 func PlanLintMinWidth() int {
 	raw := strings.TrimSpace(os.Getenv(EnvPlanLintMinWidth))
-	if raw == "" {
-		return DefaultPlanLintMinWidth
-	}
 	v, err := strconv.Atoi(raw)
-	if err != nil {
+	if out, ferr := hostw5.TryAppResolvePlanLintMinWidth(raw == "", err == nil, int64(v), int64(DefaultPlanLintMinWidth)); ferr == nil {
+		return int(out)
+	}
+	if raw == "" || err != nil {
 		return DefaultPlanLintMinWidth
 	}
 	return v
@@ -504,6 +505,9 @@ func evalPlanNodeFallback(n, u, layerW, dirCnt int, ti F5PlanTaskIn, adj, undir 
 			}
 		}
 	}
+	if bn, ferr := hostw5.TryAppEvalBottleneckNodeGate(int64(len(q)), isArt, int64(layerW), int64(dirCnt), ti.IsMeta, ti.ReadOnly, heavy); ferr == nil {
+		return F5PlanNodeEvalOut{IsBottleneck: bn, DownstreamCount: int64(len(q)), IsArticulation: isArt, IsHeavy: heavy}
+	}
 	singleLayer := layerW == 1
 	skipChain := !isArt && !(dirCnt >= 2 && (singleLayer || heavy))
 	skipRO := ti.IsMeta && ti.ReadOnly && !isArt && !singleLayer
@@ -633,11 +637,19 @@ func buildPlanSplitProposals(
 			Purpose:    meta.purpose,
 		})
 
-		scopeBroad := ownedCount >= 4
-		multiSubpkg := distinctSubpkgs >= 2
 		fariComplex := AppIsHeavyPlanTask(ti) || schedDec.HeavyCompute || (isBn && bnInfo.IsHeavy)
 
-		if !diffSplit && !scopeBroad && !multiSubpkg && !(isBn && (fariComplex || ownedCount >= 2)) {
+		var scopeBroad, multiSubpkg, splitEligible bool
+		if el, ferr := hostw5.TryAppEvalSplitProposalEligibility(diffSplit, int64(ownedCount), int64(distinctSubpkgs), isBn, fariComplex); ferr == nil {
+			scopeBroad = el.ScopeBroad
+			multiSubpkg = el.MultiSubpkg
+			splitEligible = el.Eligible
+		} else {
+			scopeBroad = ownedCount >= 4
+			multiSubpkg = distinctSubpkgs >= 2
+			splitEligible = diffSplit || scopeBroad || multiSubpkg || (isBn && (fariComplex || ownedCount >= 2))
+		}
+		if !splitEligible {
 			continue
 		}
 
@@ -921,19 +933,16 @@ func BuildActionableSplitSpecsFromLint(lint DAGWidthLintResult, planHead, joinOw
 	var specs []contract.SplitSpec
 	for _, prop := range lint.SplitProposals {
 		parent := tasks[prop.ParentTaskName]
-		if parent == nil || !parent.PlanRegistered || parent.Status != TaskStatusUnclaimed || parent.ReadOnly {
-			continue
+		hasParent := parent != nil
+		var planReg, isUnclaimed, readOnly, hasSuperseded, hasSpecGroup bool
+		if hasParent {
+			planReg = parent.PlanRegistered
+			isUnclaimed = parent.Status == TaskStatusUnclaimed
+			readOnly = parent.ReadOnly
+			hasSuperseded = parent.SupersededFrom != "" || len(parent.SupersededBy) > 0
+			hasSpecGroup = parent.SpeculativeGroup != ""
 		}
-		if parent.SupersededFrom != "" || len(parent.SupersededBy) > 0 || parent.SpeculativeGroup != "" {
-			continue
-		}
-		// Require concrete multi-file or multi-subpkg write decomposition for autonomous SplitSpec.
-		if prop.OwnedPathsCount < 2 {
-			continue
-		}
-		if _, dup := tasks[prop.JoinTaskName]; dup {
-			continue
-		}
+		_, joinDup := tasks[prop.JoinTaskName]
 		collision := false
 		for _, ch := range prop.Children {
 			if _, dup := tasks[ch.ChildTaskName]; dup {
@@ -941,8 +950,17 @@ func BuildActionableSplitSpecsFromLint(lint DAGWidthLintResult, planHead, joinOw
 				break
 			}
 		}
-		if collision {
-			continue
+		if ok, ferr := hostw5.TryAppEvalActionableSplitSpec(
+			hasParent, planReg, isUnclaimed, readOnly, hasSuperseded, hasSpecGroup,
+			int64(prop.OwnedPathsCount), joinDup, collision,
+		); ferr == nil {
+			if !ok {
+				continue
+			}
+		} else {
+			if !hasParent || !planReg || !isUnclaimed || readOnly || hasSuperseded || hasSpecGroup || prop.OwnedPathsCount < 2 || joinDup || collision {
+				continue
+			}
 		}
 		if spec, ok := prop.ToContractSplitSpec(planHead, joinOwner); ok {
 			specs = append(specs, spec)

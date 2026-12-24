@@ -1,0 +1,458 @@
+fari 5
+export application polw5_app
+
+profile
+    max_loop_steps 65536
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5BoolOpt
+    val: Bool
+    ok: Bool
+end
+
+export record F5PickerEnv
+    ro_path: Utf8<0, 1024>
+    rw_path: Utf8<0, 1024>
+    split_err: Bool
+end
+
+export record F5CompositeArmIn
+    weight: Float64<reject, reject, half_even>
+    degraded: Bool
+end
+
+export record F5CompositeAggOut
+    valid: Bool
+    total_weight: Float64<reject, reject, half_even>
+    degraded_share: Float64<reject, reject, half_even>
+    norm_weights: Seq<Float64<reject, reject, half_even>, 0, 128>
+end
+
+export record F5LookupAliasPlan
+    has_eu: Bool
+    has_short: Bool
+    short_upper: Utf8<0, 128>
+    has_m_prefixed: Bool
+    m_prefixed: Utf8<0, 160>
+end
+
+export record F5DefaultDynParamsIn
+    think_pct: Int64
+    model_pct: Int64
+    esc_pct: Int64
+    def_think: Float64<reject, reject, half_even>
+    def_model: Float64<reject, reject, half_even>
+    def_esc: Float64<reject, reject, half_even>
+    min_calls: Int64
+    min_steps: Int64
+    chk_calls: Int64
+    chk_steps: Int64
+    cooldown_s: Int64
+    max_sw: Int64
+    timeout_ms: Int64
+    treatment_pct: Int64
+end
+
+export record F5DefaultDynPolicyOut
+    min_conf_thinking: Float64<reject, reject, half_even>
+    min_conf_model: Float64<reject, reject, half_even>
+    min_conf_escalate: Float64<reject, reject, half_even>
+    min_model_calls: Int64
+    min_steps: Int64
+    check_interval_calls: Int64
+    check_interval_steps: Int64
+    switch_cooldown_sec: Int64
+    max_switches_per_gen: Int64
+    sync_timeout_ms: Int64
+    treatment_pct: Int64
+end
+
+export record F5ArmAssignOut
+    arm: Utf8<0, 16>
+    clamped_pct: Int64
+end
+
+export record F5BucketGuardIn
+    max_cost_rank: Int64
+    cand_rank: Int64
+    has_buckets: Bool
+    has_bid: Bool
+    recent_429: Int64
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+    fast_freeze_pct: Float64<reject, reject, half_even>
+    st429_reset_active: Bool
+    bucket_reset_active: Bool
+    bucket_frozen: Bool
+    uses_reserve: Bool
+    reserve_active: Bool
+    allow_degraded: Bool
+    congested_degraded: Bool
+end
+
+export record F5LiteTailCandIn
+    is_next_gen: Bool
+    family_gen: Int64
+    think_score: Int64
+    quota_pct: Float64<reject, reject, half_even>
+end
+
+export record F5ModelTierStepOut
+    kind: Utf8<0, 16>
+    idx: Int64
+end
+
+export pure fn app_parse_congestion_env_bool(raw_low_trim: Utf8<0, 64>) -> F5BoolOpt
+    if raw_low_trim == "1" || raw_low_trim == "true" || raw_low_trim == "yes" || raw_low_trim == "on" then
+        return F5BoolOpt { val: true, ok: true }
+    end
+    if raw_low_trim == "0" || raw_low_trim == "false" || raw_low_trim == "no" || raw_low_trim == "off" then
+        return F5BoolOpt { val: false, ok: true }
+    end
+    F5BoolOpt { val: false, ok: false }
+end
+
+export pure fn app_parse_taper_env_bool(raw_low_trim: Utf8<0, 64>, def_val: Bool) -> Bool
+    if raw_low_trim == "1" || raw_low_trim == "true" || raw_low_trim == "yes" || raw_low_trim == "on" || raw_low_trim == "y" then
+        return true
+    end
+    if raw_low_trim == "0" || raw_low_trim == "false" || raw_low_trim == "no" || raw_low_trim == "off" || raw_low_trim == "n" then
+        return false
+    end
+    def_val
+end
+
+export pure fn app_parse_picker_env(trimmed: Utf8<0, 1024>) -> F5PickerEnv
+    if trimmed == "" then
+        return F5PickerEnv { ro_path: "", rw_path: "", split_err: false }
+    end
+    let n: Int64 = trimmed.byte_len() as Int64
+    let sep: Int64 = repeat max_iters 1025 with i: Int64 = 0i64
+        if i >= n then
+            break -1i64
+        end
+        let b: UInt8 = trimmed.byte_at(i as UInt64).unwrap_or(0u8)
+        if b == 58u8 then
+            break i
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if sep < 0i64 then
+        return F5PickerEnv { ro_path: trimmed, rw_path: "", split_err: false }
+    end
+    let ro_r: Result<Utf8<0, 1024>, Unit> = trimmed.byte_slice(0u64, sep as UInt64)
+    let rw_r: Result<Utf8<0, 1024>, Unit> = trimmed.byte_slice((sep + 1i64) as UInt64, n as UInt64)
+    let ro_s: Utf8<0, 1024> = match ro_r Ok(v) -> v.trim() Err(_) -> "" end
+    let rw_s: Utf8<0, 1024> = match rw_r Ok(v) -> v.trim() Err(_) -> "" end
+    let bad: Bool = match ro_r Ok(_) -> false Err(_) -> true end || match rw_r Ok(_) -> false Err(_) -> true end
+    F5PickerEnv { ro_path: ro_s, rw_path: rw_s, split_err: bad }
+end
+
+export pure fn app_eval_snap_cache_policy(has_cache: Bool, swr_ttl_ns: Int64, neg_cd_ns: Int64, cached_avail: Bool, age_ns: Int64, async_swr: Bool) -> Utf8<0, 16>
+    if (swr_ttl_ns > 0i64 || neg_cd_ns > 0i64) && has_cache then
+        if cached_avail && swr_ttl_ns > 0i64 && age_ns >= 0i64 && age_ns < swr_ttl_ns then
+            return "fresh_hit"
+        end
+        if !cached_avail && neg_cd_ns > 0i64 && age_ns >= 0i64 && age_ns < neg_cd_ns then
+            return "neg_hit"
+        end
+        if async_swr then
+            if cached_avail then
+                return "async_hit"
+            end
+            return "async_miss"
+        end
+    end
+    "refresh"
+end
+
+export pure fn app_is_snap_stale(available: Bool, has_ts: Bool, age_ns: Int64, stale_ns: Int64) -> Bool
+    available && has_ts && age_ns > stale_ns
+end
+
+export pure fn app_pick_refresh_source(ro_ok: Bool, ro_age_ns: Int64, stale_ns: Int64, ro_sec: Int64, ro_nsec: Int64, rw_ok: Bool, rw_sec: Int64, rw_nsec: Int64) -> Utf8<0, 16>
+    if ro_ok && ro_age_ns <= stale_ns then
+        return "ro_fresh"
+    end
+    let rw_after_ro: Bool = rw_sec > ro_sec || (rw_sec == ro_sec && rw_nsec > ro_nsec)
+    if ro_ok && rw_ok && rw_after_ro then
+        return "rw"
+    end
+    if ro_ok then
+        return "ro"
+    end
+    if rw_ok then
+        return "rw"
+    end
+    "none"
+end
+
+export pure fn app_pick_arm_weight(has_sp: Bool, sp: Float64<reject, reject, half_even>, has_w: Bool, w: Float64<reject, reject, half_even>, has_sh: Bool, sh: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if has_sp && sp > 0.0 then
+        return sp
+    end
+    if has_w && w > 0.0 then
+        return w
+    end
+    if has_sh && sh > 0.0 then
+        return sh
+    end
+    0.0
+end
+
+pure fn default_comp_arm() -> F5CompositeArmIn
+    F5CompositeArmIn { weight: 0.0, degraded: false }
+end
+
+pure fn append_f64_128(xs: Seq<Float64<reject, reject, half_even>, 0, 128>, v: Float64<reject, reject, half_even>) -> Seq<Float64<reject, reject, half_even>, 0, 128>
+    let r: Result<Seq<Float64<reject, reject, half_even>, 0, 128>, Unit> = xs.append(v)
+    match r Ok(ns) -> ns Err(_) -> xs end
+end
+
+export pure fn app_aggregate_composite_arms(arms: Seq<F5CompositeArmIn, 0, 128>) -> F5CompositeAggOut
+    let n: Int64 = arms.len() as Int64
+    let mut total: Float64<reject, reject, half_even> = 0.0
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let a: F5CompositeArmIn = arms.get(i as UInt64).unwrap_or(default_comp_arm())
+        total = total + a.weight
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if total <= 0.0 || n == 0i64 then
+        return F5CompositeAggOut { valid: false, total_weight: 0.0, degraded_share: 0.0, norm_weights: [] }
+    end
+    let mut deg: Float64<reject, reject, half_even> = 0.0
+    let mut norm: Seq<Float64<reject, reject, half_even>, 0, 128> = []
+    repeat max_iters 129 with j: Int64 = 0i64
+        if j >= n then
+            break
+        end
+        let a: F5CompositeArmIn = arms.get(j as UInt64).unwrap_or(default_comp_arm())
+        let nw: Float64<reject, reject, half_even> = a.weight / total
+        norm = append_f64_128(norm, nw)
+        if a.degraded then
+            deg = deg + nw
+        end
+        let nj: Int64 = j + 1i64
+        continue(nj)
+    end
+    if deg > 1.0 then
+        deg = 1.0
+    end
+    F5CompositeAggOut { valid: true, total_weight: total, degraded_share: deg, norm_weights: norm }
+end
+
+export pure fn app_is_pool_degraded(found: Bool, deg_share: Float64<reject, reject, half_even>, threshold: Float64<reject, reject, half_even>) -> Bool
+    found && deg_share >= threshold
+end
+
+export pure fn app_eval_lookup_alias_plan(eu: Utf8<0, 128>) -> F5LookupAliasPlan
+    if eu == "" then
+        return F5LookupAliasPlan { has_eu: false, has_short: false, short_upper: "", has_m_prefixed: false, m_prefixed: "" }
+    end
+    let n: Int64 = eu.byte_len() as Int64
+    let pfx: Utf8<0, 32> = "MODEL_PLACEHOLDER_"
+    if eu.starts_with(pfx) then
+        if n > 18i64 then
+            let sr: Result<Utf8<0, 128>, Unit> = eu.byte_slice(18u64, n as UInt64)
+            let s: Utf8<0, 128> = match sr Ok(v) -> v Err(_) -> "" end
+            let ok: Bool = match sr Ok(_) -> true Err(_) -> false end && s != ""
+            return F5LookupAliasPlan { has_eu: true, has_short: ok, short_upper: s, has_m_prefixed: false, m_prefixed: "" }
+        end
+        return F5LookupAliasPlan { has_eu: true, has_short: false, short_upper: "", has_m_prefixed: false, m_prefixed: "" }
+    end
+    if eu.starts_with("M") then
+        let pr: Result<Utf8<0, 160>, Unit> = pfx.concat(eu)
+        let pv: Utf8<0, 160> = match pr Ok(v) -> v Err(_) -> "" end
+        let pok: Bool = match pr Ok(_) -> true Err(_) -> false end && pv != ""
+        return F5LookupAliasPlan { has_eu: true, has_short: false, short_upper: "", has_m_prefixed: pok, m_prefixed: pv }
+    end
+    F5LookupAliasPlan { has_eu: true, has_short: false, short_upper: "", has_m_prefixed: false, m_prefixed: "" }
+end
+
+export pure fn app_clamp_int_range(v: Int64, lo: Int64, hi: Int64) -> Int64
+    if v < lo then
+        return lo
+    end
+    if v > hi then
+        return hi
+    end
+    v
+end
+
+export pure fn app_norm_positive_int(v: Int64, def_v: Int64) -> Int64
+    if v <= 0i64 then
+        return def_v
+    end
+    v
+end
+
+export pure fn app_eval_default_dynamic_policy(in: F5DefaultDynParamsIn) -> F5DefaultDynPolicyOut
+    let th: Float64<reject, reject, half_even> = if in.think_pct >= 50i64 && in.think_pct <= 99i64 then (in.think_pct as Float64<reject, reject, half_even>) / 100.0 else in.def_think end
+    let md: Float64<reject, reject, half_even> = if in.model_pct >= 50i64 && in.model_pct <= 99i64 then (in.model_pct as Float64<reject, reject, half_even>) / 100.0 else in.def_model end
+    let es: Float64<reject, reject, half_even> = if in.esc_pct >= 50i64 && in.esc_pct <= 99i64 then (in.esc_pct as Float64<reject, reject, half_even>) / 100.0 else in.def_esc end
+    F5DefaultDynPolicyOut {
+        min_conf_thinking: th,
+        min_conf_model: md,
+        min_conf_escalate: es,
+        min_model_calls: app_norm_positive_int(in.min_calls, 1i64),
+        min_steps: app_norm_positive_int(in.min_steps, 2i64),
+        check_interval_calls: app_norm_positive_int(in.chk_calls, 2i64),
+        check_interval_steps: app_norm_positive_int(in.chk_steps, 2i64),
+        switch_cooldown_sec: app_norm_positive_int(in.cooldown_s, 15i64),
+        max_switches_per_gen: app_norm_positive_int(in.max_sw, 2i64),
+        sync_timeout_ms: app_norm_positive_int(in.timeout_ms, 1500i64),
+        treatment_pct: app_clamp_int_range(in.treatment_pct, 0i64, 100i64)
+    }
+end
+
+export pure fn app_eval_taper_treatment_pct(norm_mode: Utf8<0, 16>) -> Int64
+    if norm_mode == "ab" then
+        return 50i64
+    end
+    if norm_mode == "active" then
+        return 100i64
+    end
+    0i64
+end
+
+export pure fn app_assign_experiment_arm(pct: Int64, bucket: Int64) -> F5ArmAssignOut
+    let cp: Int64 = app_clamp_int_range(pct, 0i64, 100i64)
+    if bucket < cp then
+        return F5ArmAssignOut { arm: "treatment", clamped_pct: cp }
+    end
+    F5ArmAssignOut { arm: "control", clamped_pct: cp }
+end
+
+export pure fn app_is_lite_tail_identity(is_literal: Bool, is_lite_query: Bool, has_joined: Bool, has_non_google: Bool, is_prof_lite: Bool, contains_flash_lite: Bool, enum_eq_lite: Bool) -> Bool
+    if is_literal || is_lite_query then
+        return true
+    end
+    if !has_joined || has_non_google then
+        return false
+    end
+    is_prof_lite || contains_flash_lite || enum_eq_lite
+end
+
+export pure fn app_resolve_taper_query_kind(has_placeholder: Bool, is_foreign_id: Bool, found: Bool, is_thinking_cp: Bool, is_lite_enum: Bool, is_lite_bucket: Bool) -> Utf8<0, 16>
+    if !has_placeholder && is_foreign_id then
+        return "foreign_stop"
+    end
+    if !found then
+        return "miss"
+    end
+    if is_thinking_cp then
+        return "thinking"
+    end
+    if is_lite_enum || is_lite_bucket then
+        return "lite"
+    end
+    "matched"
+end
+
+export pure fn app_is_foreign_host_catalog(eff_prof_low: Utf8<0, 64>, is_claude_cat: Bool, is_opencode_cat: Bool, is_codex_cat: Bool, empty_models: Bool, has_placeholder: Bool, is_foreign_id: Bool) -> Bool
+    if eff_prof_low == "cursor" || eff_prof_low == "codex" || eff_prof_low == "claude" || eff_prof_low == "opencode" then
+        return true
+    end
+    if is_claude_cat || is_opencode_cat || is_codex_cat then
+        return true
+    end
+    empty_models && !has_placeholder && is_foreign_id
+end
+
+export pure fn app_eval_candidate_bucket_guards(in: F5BucketGuardIn) -> Bool
+    if in.max_cost_rank > 0i64 && in.cand_rank > in.max_cost_rank then
+        return false
+    end
+    if in.has_buckets && in.has_bid then
+        if in.recent_429 >= 2i64 then
+            return false
+        end
+        if in.recent_429 >= 1i64 && in.quota_known && in.quota_pct <= in.fast_freeze_pct && in.st429_reset_active then
+            return false
+        end
+        if in.bucket_reset_active && (in.bucket_frozen || (!in.uses_reserve && in.reserve_active)) then
+            return false
+        end
+    end
+    if !in.allow_degraded && in.congested_degraded then
+        return false
+    end
+    true
+end
+
+export pure fn app_cmp_lite_tail_cand(a: F5LiteTailCandIn, b: F5LiteTailCandIn) -> Int64
+    let ang: Int64 = if a.is_next_gen then 1i64 else 0i64 end
+    let bng: Int64 = if b.is_next_gen then 1i64 else 0i64 end
+    if bng != ang then
+        return if bng < ang then -1i64 else 1i64 end
+    end
+    if b.family_gen != a.family_gen then
+        return if b.family_gen < a.family_gen then -1i64 else 1i64 end
+    end
+    if b.think_score != a.think_score then
+        return if b.think_score < a.think_score then -1i64 else 1i64 end
+    end
+    if b.quota_pct != a.quota_pct then
+        return if b.quota_pct < a.quota_pct then -1i64 else 1i64 end
+    end
+    0i64
+end
+
+export pure fn app_pick_thinking_rung_idx(down: Bool, cur_idx: Int64, pass_mask: Seq<Bool, 0, 64>) -> Int64
+    let n: Int64 = pass_mask.len() as Int64
+    if down then
+        let start: Int64 = cur_idx + 1i64
+        if start < 0i64 then
+            return -1i64
+        end
+        return repeat max_iters 65 with i: Int64 = start
+            if i >= n then
+                break -1i64
+            end
+            if pass_mask.get(i as UInt64).unwrap_or(false) then
+                break i
+            end
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+    end
+    let mut top: Int64 = cur_idx - 1i64
+    if top > n - 1i64 then
+        top = n - 1i64
+    end
+    repeat max_iters 65 with j: Int64 = top
+        if j < 0i64 then
+            break -1i64
+        end
+        if pass_mask.get(j as UInt64).unwrap_or(false) then
+            break j
+        end
+        let nj: Int64 = j - 1i64
+        continue(nj)
+    end
+end
+
+export pure fn app_eval_model_tier_step(down: Bool, cur_idx: Int64, next_len: Int64, allow_lite: Bool, next_pass: Seq<Bool, 0, 64>, lite_pass: Seq<Bool, 0, 64>) -> F5ModelTierStepOut
+    let ni: Int64 = app_pick_thinking_rung_idx(down, cur_idx, next_pass)
+    if ni >= 0i64 then
+        return F5ModelTierStepOut { kind: "next", idx: ni }
+    end
+    if down && allow_lite && cur_idx < next_len then
+        let li: Int64 = app_pick_thinking_rung_idx(true, -1i64, lite_pass)
+        if li >= 0i64 then
+            return F5ModelTierStepOut { kind: "lite", idx: li }
+        end
+    end
+    F5ModelTierStepOut { kind: "none", idx: -1i64 }
+end

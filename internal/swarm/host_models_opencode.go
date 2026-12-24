@@ -5,8 +5,10 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/hostw5"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 )
 
@@ -62,7 +64,17 @@ func splitOpenCodeProviderModel(s string) (provider, modelSlug string, ok bool) 
 		return "", "", false
 	}
 	provider = low[:slashIdx]
-	if _, known := openCodeKnownProviders[provider]; !known {
+	var provKnown bool
+	if len(provider) <= 64 && utf8.ValidString(provider) {
+		if info, err := hostw5.TryAppOpencodeProviderFamily(provider); err == nil {
+			provKnown = info.Known
+		} else {
+			_, provKnown = openCodeKnownProviders[provider]
+		}
+	} else {
+		_, provKnown = openCodeKnownProviders[provider]
+	}
+	if !provKnown {
 		return "", "", false
 	}
 	return provider, trimmed[slashIdx+1:], true
@@ -107,6 +119,11 @@ func IsOpenCodeModelCatalog(models []lsclient.ModelInfo, profile string) bool {
 			hasOpenCode = true
 		}
 	}
+	if len(prof) <= 32 && utf8.ValidString(prof) {
+		if ok, err := hostw5.TryAppEvalHostCatalogMatch(prof, "opencode", len(models) > 0, hasOpenCode, false, true); err == nil {
+			return ok
+		}
+	}
 	if prof == "opencode" {
 		return hasOpenCode || len(models) > 0
 	}
@@ -116,20 +133,34 @@ func IsOpenCodeModelCatalog(models []lsclient.ModelInfo, profile string) bool {
 func openCodeModelFamily(label, enum, requested string) string {
 	for _, cand := range []string{enum, requested, label} {
 		if prov, slug, ok := splitOpenCodeProviderModel(cand); ok {
-			if fam := openCodeKnownProviders[prov]; fam != "" {
+			fam := openCodeKnownProviders[prov]
+			if len(prov) <= 64 && utf8.ValidString(prov) {
+				if info, err := hostw5.TryAppOpencodeProviderFamily(prov); err == nil && info.Known {
+					fam = info.Family
+				}
+			}
+			slugLow := strings.ToLower(slug)
+			fbFam := inferModelFamily(slug, slug, "")
+			if len(prov) <= 64 && len(slugLow) <= 256 && len(fam) <= 32 && len(fbFam) <= 32 &&
+				utf8.ValidString(prov) && utf8.ValidString(slugLow) {
+				if res, err := hostw5.TryAppResolveOpencodeSlugFamily(fam, prov, slugLow, fbFam); err == nil {
+					return res
+				}
+			}
+			if fam != "" {
 				return fam
 			}
-			if strings.HasPrefix(strings.ToLower(slug), "anthropic/") || strings.Contains(strings.ToLower(slug), "claude") {
+			if strings.HasPrefix(slugLow, "anthropic/") || strings.Contains(slugLow, "claude") {
 				return "anthropic"
 			}
-			if strings.HasPrefix(strings.ToLower(slug), "google/") || strings.Contains(strings.ToLower(slug), "gemini") {
+			if strings.HasPrefix(slugLow, "google/") || strings.Contains(slugLow, "gemini") {
 				return "google"
 			}
-			if strings.HasPrefix(strings.ToLower(slug), "openai/") || strings.Contains(strings.ToLower(slug), "gpt") {
+			if strings.HasPrefix(slugLow, "openai/") || strings.Contains(slugLow, "gpt") {
 				return "openai"
 			}
-			if fam := inferModelFamily(slug, slug, ""); fam != "other" {
-				return fam
+			if fbFam != "other" {
+				return fbFam
 			}
 			return prov
 		}
@@ -159,6 +190,10 @@ func InferOpenCodeModelRank(label, enum, requested string) (int, bool) {
 	slugReq := stripOpenCodeSlug(requested)
 	combined := strings.ToLower(strings.TrimSpace(label + " " + slugEnum + " " + slugReq))
 	tok := tokenizeModelText(combined)
+	codexRank, hasCodexRank := InferCodexModelRank(label, slugEnum, slugReq)
+	if res, err := hostw5.TryAppInferOpencodeRank(true, toHostW5ModelTokens(tok), hasCodexRank, int64(codexRank)); err == nil {
+		return int(res.Rank), res.Ok
+	}
 	switch {
 	case tok["haiku"] || tok["mini"] || tok["nano"] || tok["lite"] || tok["fast"]:
 		return 1, true
@@ -172,8 +207,8 @@ func InferOpenCodeModelRank(label, enum, requested string) (int, bool) {
 	case tok["sonnet"]:
 		return 3, true
 	}
-	if rk, ok := InferCodexModelRank(label, slugEnum, slugReq); ok {
-		return rk, true
+	if hasCodexRank {
+		return codexRank, true
 	}
 	switch {
 	case tok["max"] || tok["xhigh"] || tok["ultra"]:
@@ -204,6 +239,11 @@ func InferOpenCodeCheckpoint(label, enum, requested string) string {
 	}
 	if cp := InferCodexCheckpoint(label, slugEnum, slugReq); cp != "" {
 		return cp
+	}
+	if len(joined) <= 512 && utf8.ValidString(joined) {
+		if gcp, err := hostw5.TryAppInferGeminiCkptSlug(joined, tok["gemini"]); err == nil && gcp != "" {
+			return gcp
+		}
 	}
 	switch {
 	case containsAny(joined, "gemini-3.1-pro", "gemini 3.1 pro"):
@@ -237,6 +277,12 @@ func OpenCodeModelRoleTag(m lsclient.ModelInfo) (string, bool) {
 	if !ok {
 		rank = 3
 	}
+	fb := CostTierFromRank(rank)
+	if len(fb) <= 32 && utf8.ValidString(fb) {
+		if res, err := hostw5.TryAppOpencodeRoleTag(true, true, int64(rank), fb); err == nil {
+			return res.Tag, res.Ok
+		}
+	}
 	switch rank {
 	case 1:
 		return "trivial · opencode fast", true
@@ -247,7 +293,7 @@ func OpenCodeModelRoleTag(m lsclient.ModelInfo) (string, bool) {
 	case 4:
 		return "critical · opencode", true
 	default:
-		return CostTierFromRank(rank), true
+		return fb, true
 	}
 }
 
@@ -260,6 +306,11 @@ func inferOpenCodeModelRank(m lsclient.ModelInfo) int {
 
 func openCodeCapabilityAffinity(m lsclient.ModelInfo) int {
 	s := strings.ToLower(strings.TrimSpace(m.ModelEnum + " " + m.Label))
+	if len(s) <= 512 && utf8.ValidString(s) {
+		if sc, err := hostw5.TryAppOpencodeCapabilityAffinity(s, m.IsDefault); err == nil {
+			return int(sc)
+		}
+	}
 	score := 0
 	switch {
 	case containsAny(s, "claude-opus-5-5", "claude-opus-5.5", "claude-4.6-opus"):

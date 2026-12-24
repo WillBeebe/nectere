@@ -4,16 +4,19 @@ import (
 	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
+	"math"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/polw5"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
@@ -100,30 +103,67 @@ func DefaultTreatmentPctForMode(mode string) int {
 func DefaultDynamicModelPolicy() DynamicModelPolicy {
 	fp := modeltaper.ParamsFor("default")
 	minConfThink := DefaultTaperMinConfThinking
-	if fp.MinConfThinking >= 50 && fp.MinConfThinking <= 99 {
-		minConfThink = float64(fp.MinConfThinking) / 100.0
-	}
 	minConfModel := DefaultTaperMinConfModel
-	if fp.MinConfModel >= 50 && fp.MinConfModel <= 99 {
-		minConfModel = float64(fp.MinConfModel) / 100.0
-	}
 	minConfEsc := DefaultTaperMinConfEscalate
-	if fp.MinConfEscalate >= 50 && fp.MinConfEscalate <= 99 {
-		minConfEsc = float64(fp.MinConfEscalate) / 100.0
+	minCalls := normalizePositiveInt(fp.MinModelCalls, DefaultTaperMinModelCalls)
+	minSteps := normalizePositiveInt(fp.MinSteps, DefaultTaperMinSteps)
+	chkCalls := DefaultTaperCheckIntervalCalls
+	chkSteps := DefaultTaperCheckIntervalSteps
+	cooldownS := normalizePositiveInt(fp.SwitchCooldownSec, DefaultTaperSwitchCooldownSec)
+	maxSw := normalizePositiveInt(fp.MaxSwitchesPerGen, DefaultTaperMaxSwitchesPerGen)
+	timeoutMs := DefaultTaperSyncDecisionTimeoutMs
+	treatPct := DefaultTreatmentPctForMode(DefaultTaperMode)
+	if out, err := polw5.TryAppEvalDefaultDynamicPolicy(polw5.F5DefaultDynParamsIn{
+		ThinkPct:     int64(fp.MinConfThinking),
+		ModelPct:     int64(fp.MinConfModel),
+		EscPct:       int64(fp.MinConfEscalate),
+		DefThink:     DefaultTaperMinConfThinking,
+		DefModel:     DefaultTaperMinConfModel,
+		DefEsc:       DefaultTaperMinConfEscalate,
+		MinCalls:     int64(fp.MinModelCalls),
+		MinSteps:     int64(fp.MinSteps),
+		ChkCalls:     int64(DefaultTaperCheckIntervalCalls),
+		ChkSteps:     int64(DefaultTaperCheckIntervalSteps),
+		CooldownS:    int64(fp.SwitchCooldownSec),
+		MaxSw:        int64(fp.MaxSwitchesPerGen),
+		TimeoutMs:    int64(DefaultTaperSyncDecisionTimeoutMs),
+		TreatmentPct: int64(treatPct),
+	}); err == nil {
+		minConfThink = out.MinConfThinking
+		minConfModel = out.MinConfModel
+		minConfEsc = out.MinConfEscalate
+		minCalls = int(out.MinModelCalls)
+		minSteps = int(out.MinSteps)
+		chkCalls = int(out.CheckIntervalCalls)
+		chkSteps = int(out.CheckIntervalSteps)
+		cooldownS = int(out.SwitchCooldownSec)
+		maxSw = int(out.MaxSwitchesPerGen)
+		timeoutMs = int(out.SyncTimeoutMs)
+		treatPct = int(out.TreatmentPct)
+	} else {
+		if fp.MinConfThinking >= 50 && fp.MinConfThinking <= 99 {
+			minConfThink = float64(fp.MinConfThinking) / 100.0
+		}
+		if fp.MinConfModel >= 50 && fp.MinConfModel <= 99 {
+			minConfModel = float64(fp.MinConfModel) / 100.0
+		}
+		if fp.MinConfEscalate >= 50 && fp.MinConfEscalate <= 99 {
+			minConfEsc = float64(fp.MinConfEscalate) / 100.0
+		}
 	}
 	return DynamicModelPolicy{
 		Mode:                        DefaultTaperMode,
 		MinConfThinking:             minConfThink,
 		MinConfModel:                minConfModel,
 		MinConfEscalate:             minConfEsc,
-		MinModelCallsBeforeTaper:    normalizePositiveInt(fp.MinModelCalls, DefaultTaperMinModelCalls),
-		MinStepsBeforeTaper:         normalizePositiveInt(fp.MinSteps, DefaultTaperMinSteps),
-		CheckIntervalCalls:          DefaultTaperCheckIntervalCalls,
-		CheckIntervalSteps:          DefaultTaperCheckIntervalSteps,
-		SwitchCooldownSec:           normalizePositiveInt(fp.SwitchCooldownSec, DefaultTaperSwitchCooldownSec),
-		MaxSwitchesPerGen:           normalizePositiveInt(fp.MaxSwitchesPerGen, DefaultTaperMaxSwitchesPerGen),
-		SyncDecisionTimeoutMs:       DefaultTaperSyncDecisionTimeoutMs,
-		TreatmentPct:                DefaultTreatmentPctForMode(DefaultTaperMode),
+		MinModelCallsBeforeTaper:    minCalls,
+		MinStepsBeforeTaper:         minSteps,
+		CheckIntervalCalls:          chkCalls,
+		CheckIntervalSteps:          chkSteps,
+		SwitchCooldownSec:           cooldownS,
+		MaxSwitchesPerGen:           maxSw,
+		SyncDecisionTimeoutMs:       timeoutMs,
+		TreatmentPct:                treatPct,
 		SafeStepGate:                DefaultTaperSafeStepGate,
 		StartRoutingEnabled:         DefaultTaperStartRoutingEnabled,
 		GraphPropagationEnabled:     DefaultTaperGraphPropagationEnabled,
@@ -198,11 +238,19 @@ func NormalizeDynamicModelPolicy(p DynamicModelPolicy) DynamicModelPolicy {
 	}
 }
 
-func clampIntRange(v, lo, hi int) int { return min(max(v, lo), hi) }
+func clampIntRange(v, lo, hi int) int {
+	if out, err := polw5.TryAppClampIntRange(int64(v), int64(lo), int64(hi)); err == nil {
+		return int(out)
+	}
+	return min(max(v, lo), hi)
+}
 func normalizeConfThreshold(v, def float64) float64 {
 	return AppNormConfThresh(swarmFiniteFloat(v), def)
 }
 func normalizePositiveInt(v, def int) int {
+	if out, err := polw5.TryAppNormPositiveInt(int64(v), int64(def)); err == nil {
+		return int(out)
+	}
 	if v <= 0 {
 		return def
 	}
@@ -233,7 +281,13 @@ func lookupFirstEnv(keys ...string) string {
 }
 
 func parseTaperEnvBool(def bool, keys ...string) bool {
-	switch strings.ToLower(lookupFirstEnv(keys...)) {
+	low := strings.ToLower(lookupFirstEnv(keys...))
+	if len(low) <= 64 && utf8.ValidString(low) {
+		if res, err := polw5.TryAppParseTaperEnvBool(low, def); err == nil {
+			return res
+		}
+	}
+	switch low {
 	case "1", "true", "yes", "on", "y":
 		return true
 	case "0", "false", "no", "off", "n":
@@ -400,19 +454,25 @@ func isShortModelPlaceholderCode(s string) bool {
 }
 
 func isLiteTailModelIdentityWithProfile(prof *compiledProfile, label, enum, requested string) bool {
-	if isLiteralLiteToken(label, enum, requested) || IsLiteCascadeQuery(requested) {
+	isLiteral := isLiteralLiteToken(label, enum, requested)
+	isQuery := IsLiteCascadeQuery(requested)
+	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
+	hasJoined := joined != ""
+	hasNonGoogle := hasJoined && prof.hasExplicitNonGoogleMarker(joined)
+	isProfLite := hasJoined && !hasNonGoogle && prof.isLiteModel(lsclient.ModelInfo{Label: label, ModelEnum: enum, AliasHints: []string{requested}})
+	liteEnum, _, _ := prof.defaultLiteSpec()
+	hasFlashLite := hasJoined && !hasNonGoogle && containsAny(joined, "flash lite", "flash-lite")
+	enumEqLite := hasJoined && !hasNonGoogle && liteEnum != "" && strings.EqualFold(strings.TrimSpace(enum), liteEnum)
+	if ok, err := polw5.TryAppIsLiteTailIdentity(isLiteral, isQuery, hasJoined, hasNonGoogle, isProfLite, hasFlashLite, enumEqLite); err == nil {
+		return ok
+	}
+	if isLiteral || isQuery {
 		return true
 	}
-	joined := strings.ToLower(strings.TrimSpace(label + " " + enum + " " + requested))
-	if joined == "" || prof.hasExplicitNonGoogleMarker(joined) {
+	if !hasJoined || hasNonGoogle {
 		return false
 	}
-	if prof.isLiteModel(lsclient.ModelInfo{Label: label, ModelEnum: enum, AliasHints: []string{requested}}) {
-		return true
-	}
-	liteEnum, _, _ := prof.defaultLiteSpec()
-	return containsAny(joined, "flash lite", "flash-lite") ||
-		(liteEnum != "" && strings.EqualFold(strings.TrimSpace(enum), liteEnum))
+	return isProfLite || hasFlashLite || enumEqLite
 }
 
 func isInNextModelTier(prof *compiledProfile, canonEnum string) bool {
@@ -439,15 +499,37 @@ func resolveTaperModelIdentityWithProfile(prof *compiledProfile, label, enum, re
 		if isShortModelPlaceholderCode(q) {
 			q = "MODEL_PLACEHOLDER_" + strings.ToUpper(q)
 		}
+		isForeignID := !hasPlaceholder && (IsCodexModelID(q) || IsOpenCodeModelID(q) || IsClaudeModelID(q))
+		e, ok := prof.lookup(q)
+		var upper, cp string
+		var isThinking, isLiteBucket bool
+		if ok {
+			upper = strings.ToUpper(strings.TrimSpace(e.enum))
+			cp, isThinking = prof.thinkingCheckpointByEnum[upper]
+			isLiteBucket = prof.isLiteBucket(e.bucketID)
+		}
+		if kind, kerr := polw5.TryAppResolveTaperQueryKind(hasPlaceholder, isForeignID, ok, isThinking, liteUpper != "" && upper == liteUpper, isLiteBucket); kerr == nil {
+			switch kind {
+			case "foreign_stop":
+				return "", "", false, true
+			case "thinking":
+				return upper, cp, false, true
+			case "lite":
+				return upper, "", true, true
+			case "matched":
+				return upper, "", false, true
+			default:
+				return "", "", false, false
+			}
+		}
 		if !hasPlaceholder && (IsCodexModelID(q) || IsOpenCodeModelID(q) || IsClaudeModelID(q)) {
 			return "", "", false, true
 		}
-		if e, ok := prof.lookup(q); ok {
-			upper := strings.ToUpper(strings.TrimSpace(e.enum))
-			if cp, isThinking := prof.thinkingCheckpointByEnum[upper]; isThinking {
+		if ok {
+			if isThinking {
 				return upper, cp, false, true
 			}
-			if (liteUpper != "" && upper == liteUpper) || prof.isLiteBucket(e.bucketID) {
+			if (liteUpper != "" && upper == liteUpper) || isLiteBucket {
 				return upper, "", true, true
 			}
 			return upper, "", false, true
@@ -492,23 +574,28 @@ func ClassifyModelExperimentCategory(label, enum, requested string, readOnly, al
 
 func isForeignHostCatalogForTaper(req TaperRungRequest, models []lsclient.ModelInfo, effProfile string) bool {
 	p := strings.ToLower(strings.TrimSpace(effProfile))
+	isClaudeCat := IsClaudeModelCatalog(models, effProfile)
+	isOpenCodeCat := IsOpenCodeModelCatalog(models, effProfile)
+	isCodexCat := IsCodexModelCatalog(models)
+	emptyModels := len(models) == 0
+	var hasPlaceholder, isForeignID bool
+	if emptyModels {
+		idSeed := nonEmpty(req.CurrentEnum, nonEmpty(req.CurrentLabel, req.CurrentRequested))
+		hasPlaceholder = containsAny(strings.ToUpper(idSeed), "MODEL_PLACEHOLDER_", "MODEL_SYNTH_")
+		isForeignID = IsCodexModelID(idSeed) || IsClaudeModelID(idSeed) || IsOpenCodeModelID(idSeed)
+	}
+	if len(p) <= 64 && utf8.ValidString(p) {
+		if foreign, err := polw5.TryAppIsForeignHostCatalog(p, isClaudeCat, isOpenCodeCat, isCodexCat, emptyModels, hasPlaceholder, isForeignID); err == nil {
+			return foreign
+		}
+	}
 	if p == "cursor" || p == "codex" || p == "claude" || p == "opencode" {
 		return true
 	}
-	if IsClaudeModelCatalog(models, effProfile) || IsOpenCodeModelCatalog(models, effProfile) {
+	if isClaudeCat || isOpenCodeCat || isCodexCat {
 		return true
 	}
-	if IsCodexModelCatalog(models) {
-		return true
-	}
-	if len(models) == 0 {
-		idSeed := nonEmpty(req.CurrentEnum, nonEmpty(req.CurrentLabel, req.CurrentRequested))
-		if !containsAny(strings.ToUpper(idSeed), "MODEL_PLACEHOLDER_", "MODEL_SYNTH_") &&
-			(IsCodexModelID(idSeed) || IsClaudeModelID(idSeed) || IsOpenCodeModelID(idSeed)) {
-			return true
-		}
-	}
-	return false
+	return emptyModels && !hasPlaceholder && isForeignID
 }
 
 func taperCatalogAndEval(req TaperRungRequest) ([]lsclient.ModelInfo, *cascadeEvalContext, bool, bool) {
@@ -570,9 +657,6 @@ func candidatePassesTaperGuards(prof *compiledProfile, req TaperRungRequest, eva
 		}
 	}
 	rank := prof.inferCostRank(m.Label, m.ModelEnum, alias)
-	if req.MaxCostTierRank > 0 && rank > req.MaxCostTierRank {
-		return TaperRungDecision{}, false
-	}
 
 	fam := prof.autoEnrollModelWithCatalog(m, req.Models).family
 	floorPct := HardQuotaFloorPctForFamily(fam)
@@ -598,31 +682,71 @@ func candidatePassesTaperGuards(prof *compiledProfile, req TaperRungRequest, eva
 	if bid == "" {
 		bid = staticOrUnmappedBucketID(prof, m.ModelEnum, m.Label, fam)
 	}
+	var recent429 int
+	var quotaKnown, st429ResetActive, bucketResetActive, bucketFrozen, reserveActive bool
+	var quotaPct float64
 	if req.Buckets != nil && bid != "" {
-		recent429 := req.Buckets.Recent429Count(bid)
-		if recent429 >= 2 {
-			return TaperRungDecision{}, false
-		}
+		recent429 = req.Buckets.Recent429Count(bid)
 		if recent429 >= 1 {
-			if st, ok := req.Buckets.Status(bid); ok && st.QuotaKnown && st.QuotaPct <= single429FastFreezeQuotaPct {
-				if req.Now.IsZero() || st.ResetAt.IsZero() || req.Now.Before(st.ResetAt) {
-					return TaperRungDecision{}, false
+			if st, ok := req.Buckets.Status(bid); ok && st.QuotaKnown {
+				quotaKnown = true
+				quotaPct = st.QuotaPct
+				if st.ResetAt.IsZero() || req.Now.IsZero() || req.Now.Before(st.ResetAt) {
+					st429ResetActive = true
 				}
 			}
 		}
 		resetAt := req.Buckets.ResetAt(bid)
 		if req.Now.IsZero() || resetAt.IsZero() || req.Now.Before(resetAt) {
-			if req.Buckets.IsBucketFrozen(bid) {
-				return TaperRungDecision{}, false
-			}
-			if !UsesVerifierReserve(req.QuotaClass, req.Role) && req.Buckets.IsVerifierReserveActive(bid) {
+			bucketResetActive = true
+			bucketFrozen = req.Buckets.IsBucketFrozen(bid)
+			reserveActive = req.Buckets.IsVerifierReserveActive(bid)
+		}
+	}
+	congestedDeg := !req.AllowDegraded && req.Congestion.IsDegraded(m.ModelEnum, m.Label)
+	guardEvaluated := false
+	if !math.IsNaN(quotaPct) && !math.IsInf(quotaPct, 0) {
+		if pass, err := polw5.TryAppEvalCandidateBucketGuards(polw5.F5BucketGuardIn{
+			MaxCostRank:       int64(req.MaxCostTierRank),
+			CandRank:          int64(rank),
+			HasBuckets:        req.Buckets != nil,
+			HasBid:            bid != "",
+			Recent429:         int64(recent429),
+			QuotaKnown:        quotaKnown,
+			QuotaPct:          quotaPct,
+			FastFreezePct:     single429FastFreezeQuotaPct,
+			St429ResetActive:  st429ResetActive,
+			BucketResetActive: bucketResetActive,
+			BucketFrozen:      bucketFrozen,
+			UsesReserve:       UsesVerifierReserve(req.QuotaClass, req.Role),
+			ReserveActive:     reserveActive,
+			AllowDegraded:     req.AllowDegraded,
+			CongestedDegraded: congestedDeg,
+		}); err == nil {
+			guardEvaluated = true
+			if !pass {
 				return TaperRungDecision{}, false
 			}
 		}
 	}
-
-	if !req.AllowDegraded && req.Congestion.IsDegraded(m.ModelEnum, m.Label) {
-		return TaperRungDecision{}, false
+	if !guardEvaluated {
+		if req.MaxCostTierRank > 0 && rank > req.MaxCostTierRank {
+			return TaperRungDecision{}, false
+		}
+		if req.Buckets != nil && bid != "" {
+			if recent429 >= 2 {
+				return TaperRungDecision{}, false
+			}
+			if recent429 >= 1 && quotaKnown && quotaPct <= single429FastFreezeQuotaPct && st429ResetActive {
+				return TaperRungDecision{}, false
+			}
+			if bucketResetActive && (bucketFrozen || (!UsesVerifierReserve(req.QuotaClass, req.Role) && reserveActive)) {
+				return TaperRungDecision{}, false
+			}
+		}
+		if congestedDeg {
+			return TaperRungDecision{}, false
+		}
 	}
 
 	cp := prof.inferCheckpoint(m.Label, m.ModelEnum, alias)
@@ -702,10 +826,24 @@ func orderedLiteTailCandidates(prof *compiledProfile, models []lsclient.ModelInf
 		}
 	}
 	slices.SortFunc(lites, func(a, b lsclient.ModelInfo) int {
+		aNG, bNG := prof.isNextGenLiteModel(a), prof.isNextGenLiteModel(b)
+		aGen, bGen := prof.liteFamilyGen(a), prof.liteFamilyGen(b)
+		aThink, bThink := liteThinkingScore(a.Label), liteThinkingScore(b.Label)
+		if !math.IsNaN(a.QuotaPct) && !math.IsInf(a.QuotaPct, 0) && !math.IsNaN(b.QuotaPct) && !math.IsInf(b.QuotaPct, 0) {
+			if c, err := polw5.TryAppCmpLiteTailCand(
+				polw5.F5LiteTailCandIn{IsNextGen: aNG, FamilyGen: int64(aGen), ThinkScore: int64(aThink), QuotaPct: a.QuotaPct},
+				polw5.F5LiteTailCandIn{IsNextGen: bNG, FamilyGen: int64(bGen), ThinkScore: int64(bThink), QuotaPct: b.QuotaPct},
+			); err == nil {
+				if c != 0 {
+					return int(c)
+				}
+				return cmp.Compare(a.ModelEnum, b.ModelEnum)
+			}
+		}
 		return cmp.Or(
-			cmp.Compare(boolInt(prof.isNextGenLiteModel(b)), boolInt(prof.isNextGenLiteModel(a))),
-			cmp.Compare(prof.liteFamilyGen(b), prof.liteFamilyGen(a)),
-			cmp.Compare(liteThinkingScore(b.Label), liteThinkingScore(a.Label)),
+			cmp.Compare(boolInt(bNG), boolInt(aNG)),
+			cmp.Compare(bGen, aGen),
+			cmp.Compare(bThink, aThink),
 			cmp.Compare(b.QuotaPct, a.QuotaPct),
 			cmp.Compare(a.ModelEnum, b.ModelEnum),
 		)
