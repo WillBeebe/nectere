@@ -3,6 +3,8 @@ package exchange
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,10 +59,26 @@ func (e *endpoint) refresh(ctx context.Context, a compute.Allowance) error {
 	if match == nil {
 		return compute.ErrQuotaMissing
 	}
-	return compute.RefreshQuota(ctx, e.ledger.DB(), *match, time.Now())
+	db := e.ledgerDB()
+	if db == nil {
+		return errors.New("ledger database unavailable for quota refresh")
+	}
+	return compute.RefreshQuota(ctx, db, *match, time.Now())
 }
 
+// StoreOpener opens a compute.Store (for example *commons.ComputeStore backed
+// by a unified *commons.Service scheduler and SQLite WAL) given the loaded
+// exchange Config and the provider's Ed25519 Grant signing key.
+type StoreOpener func(ctx context.Context, cfg Config, signingKey ed25519.PrivateKey) (compute.Store, error)
+
 func Serve(ctx context.Context, b *comlinkbridge.Bridge, config string) error {
+	return ServeWithStore(ctx, b, config, nil)
+}
+
+// ServeWithStore launches the local/paired compute exchange endpoint using the
+// caller-supplied compute.Store opener (falling back to standalone
+// compute.OpenLedger when opener is nil).
+func ServeWithStore(ctx context.Context, b *comlinkbridge.Bridge, config string, opener StoreOpener) error {
 	c, err := Load(config)
 	if err != nil {
 		return err
@@ -74,32 +92,39 @@ func Serve(ctx context.Context, b *comlinkbridge.Bridge, config string) error {
 		if err != nil {
 			return err
 		}
-		return serve(ctx, b, c, keys, r)
+		return serveWithFactoryAndOpener(ctx, b, c, keys, r, nil, opener)
 	}
 	profiles := c.AllProfiles()
 	isolation := profiles[0].Isolation
 	factory := func(spec leaseworker.Spec) (compute.Runner, error) {
 		return compute.NewProviderRunner(spec, isolation, c.Dir)
 	}
-	return serveWithFactory(ctx, b, c, keys, nil, factory)
+	return serveWithFactoryAndOpener(ctx, b, c, keys, nil, factory, opener)
 }
 
 func serve(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, runner compute.Runner) error {
 	return serveWithFactory(ctx, b, c, k, runner, nil)
 }
 
-func newConfiguredEndpoint(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, l *compute.Ledger, runner compute.Runner, factory func(leaseworker.Spec) (compute.Runner, error)) (*endpoint, error) {
+func newConfiguredEndpoint(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, l compute.Store, runner compute.Runner, factory func(leaseworker.Spec) (compute.Runner, error)) (*endpoint, error) {
 	pub, err := k.public()
 	if err != nil || !pub.valid() || pub.Party.PartyID != c.Machine.ID {
 		return nil, errors.New("invalid local compute key binding")
 	}
+	var db *sql.DB
+	if dp, ok := l.(interface{ DB() *sql.DB }); ok {
+		db = dp.DB()
+	}
 	var recip *compute.ReciprocityLedger
 	if c.hasAnyReciprocity() {
-		recip, err = compute.NewReciprocityLedger(l.DB(), c.Machine.ID)
+		if db == nil {
+			return nil, errors.New("ledger database unavailable for reciprocity ledger")
+		}
+		recip, err = compute.NewReciprocityLedger(db, c.Machine.ID)
 		if err != nil {
 			return nil, fmt.Errorf("init reciprocity ledger: %w", err)
 		}
-		if err := ensureRemoteSettlementSchema(ctx, l.DB()); err != nil {
+		if err := ensureRemoteSettlementSchema(ctx, db); err != nil {
 			return nil, fmt.Errorf("init remote settlement schema: %w", err)
 		}
 		for _, pc := range c.AllPeers() {
@@ -154,6 +179,10 @@ func newConfiguredEndpoint(ctx context.Context, b *comlinkbridge.Bridge, c Confi
 }
 
 func serveWithFactory(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, runner compute.Runner, factory func(leaseworker.Spec) (compute.Runner, error)) error {
+	return serveWithFactoryAndOpener(ctx, b, c, k, runner, factory, nil)
+}
+
+func serveWithFactoryAndOpener(ctx context.Context, b *comlinkbridge.Bridge, c Config, k secrets, runner compute.Runner, factory func(leaseworker.Spec) (compute.Runner, error), opener StoreOpener) error {
 	if err := c.validate(); err != nil {
 		return err
 	}
@@ -178,14 +207,25 @@ func serveWithFactory(ctx context.Context, b *comlinkbridge.Bridge, c Config, k 
 	}
 	profiles := c.AllProfiles()
 	c.Machine.Labels["isolation"] = profiles[0].Isolation
-	l, err := compute.OpenLedger(compute.LedgerConfig{Path: filepath.Join(c.Dir, "provider.sqlite"), Machine: c.Machine, Key: k.Grant})
+	var l compute.Store
+	if opener != nil {
+		l, err = opener(ctx, c, k.Grant)
+	} else {
+		l, err = compute.OpenLedger(compute.LedgerConfig{Path: filepath.Join(c.Dir, "provider.sqlite"), Machine: c.Machine, Key: k.Grant})
+	}
 	if err != nil {
 		return err
 	}
 	defer l.Close()
-	for _, q := range c.Quotas {
-		if err := compute.ConfigureQuotaAuthority(ctx, l.DB(), q); err != nil {
-			return err
+	if len(c.Quotas) > 0 {
+		dp, ok := l.(interface{ DB() *sql.DB })
+		if !ok || dp.DB() == nil {
+			return errors.New("ledger database unavailable for quota configuration")
+		}
+		for _, q := range c.Quotas {
+			if err := compute.ConfigureQuotaAuthority(ctx, dp.DB(), q); err != nil {
+				return err
+			}
 		}
 	}
 	e, err := newConfiguredEndpoint(ctx, b, c, k, l, runner, factory)

@@ -431,7 +431,7 @@ func (l *comlinkLifecycle) closeBridge() {
 		cb.SetSwarmRPCHandler(nil)
 		cb.SetOperatorReadHandler(nil)
 		cb.SetDecisionsRunner(nil)
-		cb.SetFabricaAdmitter(nil)
+		cb.SetFabricaComputeOwner(nil)
 		cb.Close()
 	}
 }

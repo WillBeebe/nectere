@@ -152,3 +152,73 @@ func processCgroup(t *testing.T, marker string) string {
 	t.Fatal("could not locate worker process in its transient cgroup")
 	return ""
 }
+
+func TestLinuxWorkerGoToolchainAndCaches(t *testing.T) {
+	spec := integrationSpec(t)
+	goExe, err := filepath.EvalSymlinks("/usr/bin/go")
+	if err != nil {
+		goExe = "/usr/bin/go"
+	}
+	if _, err := os.Stat(goExe); err != nil {
+		t.Skipf("go binary unavailable at /usr/bin/go: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(spec.Workspace, "go.mod"), []byte("module example.com/bwrapcheck\n\ngo 1.22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(spec.Workspace, "main_test.go"), []byte(`package main
+
+import (
+	"os"
+	"testing"
+	"time"
+)
+
+func TestSandboxEnvAndTZ(t *testing.T) {
+	if got := os.Getenv("GOWORK"); got != "off" {
+		t.Fatalf("GOWORK = %q, want off", got)
+	}
+	if got := os.Getenv("GOPROXY"); got != "off" {
+		t.Fatalf("GOPROXY = %q, want off", got)
+	}
+	if got := os.Getenv("GOCACHE"); got != "/gocache" {
+		t.Fatalf("GOCACHE = %q, want /gocache", got)
+	}
+	if _, err := time.LoadLocation("America/Los_Angeles"); err != nil {
+		t.Fatalf("LoadLocation failed (missing /usr/share/zoneinfo?): %v", err)
+	}
+}
+`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cacheDir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	spec.MemoryBytes = 1 << 30
+	spec.CPUPercent = 200
+	spec.TimeoutSeconds = 30
+	spec.WriteDirs = nil
+	spec.Env = map[string]string{
+		"GOWORK":      "off",
+		"GOPROXY":     "off",
+		"GOENV":       "off",
+		"GOTOOLCHAIN": "local",
+		"GOMAXPROCS":  "2",
+	}
+	spec.GoBuildCacheDir = cacheDir
+	if modCache := os.Getenv("GOMODCACHE"); modCache != "" {
+		if eval, sErr := filepath.EvalSymlinks(modCache); sErr == nil {
+			if info, stErr := os.Stat(eval); stErr == nil && info.IsDir() {
+				spec.GoModCacheDir = eval
+			}
+		}
+	}
+	spec.Command = []string{"/usr/bin/go", "test", "-count=1", "-v", "."}
+	if err := Probe(t.Context(), spec); err != nil {
+		t.Fatalf("Probe with Go caches failed: %v", err)
+	}
+	out, err := Run(t.Context(), spec, spec.Workspace, time.Now().Add(30*time.Second))
+	if err != nil || !strings.Contains(out, "PASS") {
+		t.Fatalf("go test inside bwrap failed: err=%v output=%q", err, out)
+	}
+}

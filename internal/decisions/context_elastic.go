@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
 	"github.com/WillBeebe/nectere/v2/internal/contextelastic"
+	"github.com/WillBeebe/nectere/v2/internal/decisions/internal/ceadaptf5"
 )
 
 const (
@@ -413,7 +413,11 @@ func (b ContextElasticBackend) admissionFallback(
 	}
 	resp := singleChoiceResp("admission_action", choice, 1.0)
 	addNoulAnswer(&resp, "needs_split", basePreview.Result.Blocked, splitProb, 1.0)
-	addScoreAnswer(&resp, "size_class", binInt64(basePreview.Result.OriginalExtent.Tokens, 512, 2048, 8192), 1.0)
+	sizeCls, err := ceadaptf5.TryBinI643(basePreview.Result.OriginalExtent.Tokens, 512, 2048, 8192)
+	if err != nil {
+		sizeCls = 3
+	}
+	addScoreAnswer(&resp, "size_class", int(sizeCls), 1.0)
 	syncRes := b.recordFallback(HookContextElasticAdmission, "admission_action", digest, resp, faultTag, meta, start)
 	return ContextElasticAdmissionResult{
 		Decision:       syncRes,
@@ -498,156 +502,140 @@ func admissionRawFallback(req contextelastic.AdmissionRequest) string {
 }
 
 func validateAdmissionPayloadBounds(req contextelastic.AdmissionRequest) error {
+	var counts []int64
 	switch req.Kind {
 	case contextelastic.AdmissionKindBuildSuccess:
-		if b := req.BuildSuccess; b != nil && hasNegativeInt64(b.ExactTokens, int64(b.TotalLines), b.HardLimitTokens) {
-			return errors.New("negative build_success counts")
+		if b := req.BuildSuccess; b != nil {
+			counts = []int64{b.ExactTokens, int64(b.TotalLines), b.HardLimitTokens}
 		}
 	case contextelastic.AdmissionKindFailedTest:
-		if f := req.FailedTest; f != nil && hasNegativeInt64(f.ExactTokens, int64(f.TotalLines), f.HardLimitTokens, int64(f.PassedCount), int64(f.FailedCount), int64(f.SkippedCount)) {
-			return errors.New("negative failed_test counts")
+		if f := req.FailedTest; f != nil {
+			counts = []int64{f.ExactTokens, int64(f.TotalLines), f.HardLimitTokens, int64(f.PassedCount), int64(f.FailedCount), int64(f.SkippedCount)}
 		}
 	case contextelastic.AdmissionKindUnchangedRead:
-		if u := req.UnchangedRead; u != nil && hasNegativeInt64(u.ExactTokens, int64(u.TotalLines), u.HardLimitTokens) {
-			return errors.New("negative unchanged_read counts")
+		if u := req.UnchangedRead; u != nil {
+			counts = []int64{u.ExactTokens, int64(u.TotalLines), u.HardLimitTokens}
 		}
 	case contextelastic.AdmissionKindBoardDelta:
-		if bd := req.BoardDelta; bd != nil && hasNegativeInt64(bd.ExactTokens, bd.TargetTokens, bd.HardLimitTokens) {
-			return errors.New("negative board_delta counts")
+		if bd := req.BoardDelta; bd != nil {
+			counts = []int64{bd.ExactTokens, bd.TargetTokens, bd.HardLimitTokens}
 		}
+	}
+	if len(counts) == 0 {
+		return nil
+	}
+	code, err := ceadaptf5.TryValidateCountsAndFloats(counts, nil)
+	if err != nil || code != 0 {
+		return fmt.Errorf("negative %s counts", req.Kind)
 	}
 	return nil
 }
 
 func encodeAdmissionFeatures(in ContextElasticAdmissionInput, base contextelastic.AdmissionPreview) (cogitamus.ContextAdmissionInput, error) {
-	kind := cogitamus.ContextAdmissionKindUnknown
-	switch in.Request.Kind {
-	case contextelastic.AdmissionKindBuildSuccess:
-		kind = cogitamus.ContextAdmissionKindBuildOK
-	case contextelastic.AdmissionKindFailedTest:
-		kind = cogitamus.ContextAdmissionKindTestFail
-	case contextelastic.AdmissionKindUnchangedRead:
-		kind = cogitamus.ContextAdmissionKindUnchangedRead
-	case contextelastic.AdmissionKindBoardDelta:
-		kind = cogitamus.ContextAdmissionKindBoardDelta
-	case contextelastic.AdmissionKindUnknown:
-		if in.IsToolGeneric {
-			kind = cogitamus.ContextAdmissionKindToolGeneric
-		}
+	fIn := ceadaptf5.AdmissionFeatIn{
+		ReqKind:            decFariUtf8(string(in.Request.Kind), 32),
+		ReqKindValid:       in.Request.Kind.Valid(),
+		IsToolGeneric:      in.IsToolGeneric,
+		LiveUnsafe:         in.Live.Streaming || in.Live.PendingReview || in.Live.IncompleteGroup,
+		OmittedObligations: int64(base.Result.OmittedObligations),
+		HandlePresent:      in.Request.Handle != nil,
+		OrigTokens:         base.Result.OriginalExtent.Tokens,
+		HardWindowTokens:   in.Snapshot.HardWindowTokens,
+		BaseBlocked:        base.Result.Blocked,
 	}
-
-	var restoreAvail, exactReq, partialOrMal, urgentOblig, dupVersion bool
 	var purpose string
 	switch in.Request.Kind {
 	case contextelastic.AdmissionKindBuildSuccess:
 		if b := in.Request.BuildSuccess; b != nil {
-			restoreAvail, exactReq, purpose = b.RestoreAvailable, b.ExactContentRequested, b.Purpose
-			partialOrMal = b.Partial || b.Malformed || b.UnknownFormat || b.HasUnclassifiedError || b.IncompleteGroup || !b.Succeeded
+			fIn.RestoreAvail, fIn.ExactReq, purpose = b.RestoreAvailable, b.ExactContentRequested, b.Purpose
+			fIn.PayloadPartialOrMal = b.Partial || b.Malformed || b.UnknownFormat || b.HasUnclassifiedError || b.IncompleteGroup || !b.Succeeded
 		}
 	case contextelastic.AdmissionKindFailedTest:
 		if f := in.Request.FailedTest; f != nil {
-			restoreAvail, exactReq, purpose = f.RestoreAvailable, f.ExactContentRequested, f.Purpose
-			partialOrMal = f.Partial || f.Malformed || f.UnknownFormat || f.HasUnclassifiedError || f.IncompleteGroup
+			fIn.RestoreAvail, fIn.ExactReq, purpose = f.RestoreAvailable, f.ExactContentRequested, f.Purpose
+			fIn.PayloadPartialOrMal = f.Partial || f.Malformed || f.UnknownFormat || f.HasUnclassifiedError || f.IncompleteGroup
 		}
 	case contextelastic.AdmissionKindUnchangedRead:
 		if u := in.Request.UnchangedRead; u != nil {
-			restoreAvail = u.RestoreAvailable || u.StillVisibleInWorkingSet
-			exactReq, purpose = u.ExactContentRequested, u.Purpose
-			partialOrMal = u.Partial || u.Malformed || u.UnknownFormat || u.HasUnclassifiedError || u.IncompleteGroup
-			dupVersion = u.PriorVersion > 0 && u.PriorVersion == u.CurrentVersion && (u.PriorDigest == "" && u.CurrentDigest == "" || u.PriorDigest == u.CurrentDigest)
+			fIn.RestoreAvail, fIn.StillVisible, fIn.ExactReq, purpose = u.RestoreAvailable, u.StillVisibleInWorkingSet, u.ExactContentRequested, u.Purpose
+			fIn.PayloadPartialOrMal = u.Partial || u.Malformed || u.UnknownFormat || u.HasUnclassifiedError || u.IncompleteGroup
+			fIn.PriorVer, fIn.CurrVer = u.PriorVersion, u.CurrentVersion
+			if len(u.PriorDigest) <= 128 && len(u.CurrentDigest) <= 128 {
+				fIn.PriorDig, fIn.CurrDig = u.PriorDigest, u.CurrentDigest
+			} else if u.PriorDigest == u.CurrentDigest {
+				fIn.PriorDig, fIn.CurrDig = "eq", "eq"
+			} else {
+				fIn.PriorDig, fIn.CurrDig = "a", "b"
+			}
 		}
 	case contextelastic.AdmissionKindBoardDelta:
 		if bd := in.Request.BoardDelta; bd != nil {
-			restoreAvail, exactReq, purpose = bd.RestoreAvailable, bd.ExactContentRequested, bd.Purpose
-			partialOrMal = bd.Partial || bd.Malformed || bd.UnknownFormat || bd.HasUnclassifiedError || bd.IncompleteGroup
+			fIn.RestoreAvail, fIn.ExactReq, purpose = bd.RestoreAvailable, bd.ExactContentRequested, bd.Purpose
+			fIn.PayloadPartialOrMal = bd.Partial || bd.Malformed || bd.UnknownFormat || bd.HasUnclassifiedError || bd.IncompleteGroup
 			for _, e := range bd.Entries {
 				if e.IsUnknown || e.IsPartialOrMalformed || strings.TrimSpace(e.EntryID) == "" || strings.TrimSpace(e.RenderedText) == "" {
-					partialOrMal = true
+					fIn.BoardPartialOrMal = true
 				}
 				if e.MentionsMe || e.IsCorrection || e.IsReview || e.IsBallot || e.IsPin {
-					urgentOblig = true
+					fIn.BoardUrgentOblig = true
 				}
 			}
 		}
 	}
-	if in.Live.Streaming || in.Live.PendingReview || in.Live.IncompleteGroup {
-		partialOrMal = true
-	}
-	if base.Result.OmittedObligations > 0 {
-		urgentOblig = true
-	}
-
-	hasValidRef := restoreAvail && in.Request.Handle != nil
-	if hasValidRef {
+	if in.Request.Handle != nil {
 		if purpose == "" {
 			purpose = in.Request.Handle.Purpose
 		}
-		if err := in.Request.Handle.CanMaterialize(in.Snapshot.ObservedAt, in.Snapshot.ScopeID, in.Snapshot.Role, purpose); err != nil {
-			hasValidRef = false
-		}
-	} else if in.Request.Kind == contextelastic.AdmissionKindUnchangedRead && in.Request.UnchangedRead != nil && in.Request.UnchangedRead.StillVisibleInWorkingSet {
-		hasValidRef = true
+		fIn.HandleCanMaterialize = in.Request.Handle.CanMaterialize(in.Snapshot.ObservedAt, in.Snapshot.ScopeID, in.Snapshot.Role, purpose) == nil
 	}
-
-	origTokens := base.Result.OriginalExtent.Tokens
+	o, err := ceadaptf5.TryEncodeAdmissionFeatures(fIn)
+	if err != nil {
+		return cogitamus.ContextAdmissionInput{}, err
+	}
 	return cogitamus.ContextAdmissionInput{
-		Kind:                 kind,
-		SizeBin:              binInt64(origTokens, 512, 2048, 8192),
-		PressureBin:          binContextPressure(in.Snapshot.ActiveTokensEstimate+origTokens, in.Snapshot.ElasticTargetTokens, in.Snapshot.HardWindowTokens),
+		Kind:                 int(o.Kind),
+		SizeBin:              int(o.SizeBin),
+		PressureBin:          binContextPressure(in.Snapshot.ActiveTokensEstimate+fIn.OrigTokens, in.Snapshot.ElasticTargetTokens, in.Snapshot.HardWindowTokens),
 		BudgetBin:            binBudgetFromNode(in.Budget, false, 0),
-		HasValidRef:          hasValidRef,
-		IsExactRequest:       exactReq,
-		IsPartialOrMalformed: partialOrMal,
-		HasUrgentObligation:  urgentOblig,
-		IsDuplicateVersion:   dupVersion,
-		ExceedsHardLimit:     base.Result.Blocked || (in.Snapshot.HardWindowTokens > 0 && origTokens > in.Snapshot.HardWindowTokens),
-		Allowlisted:          in.Request.Kind != contextelastic.AdmissionKindUnknown && in.Request.Kind.Valid(),
+		HasValidRef:          o.HasValidRef,
+		IsExactRequest:       o.IsExactRequest,
+		IsPartialOrMalformed: o.IsPartialOrMalformed,
+		HasUrgentObligation:  o.HasUrgentObligation,
+		IsDuplicateVersion:   o.IsDuplicateVersion,
+		ExceedsHardLimit:     o.ExceedsHardLimit,
+		Allowlisted:          o.Allowlisted,
 	}, nil
 }
 
 func validateAdmissionSpecialistResult(res cogitamus.ContextAdmissionResult, minConf float64) string {
-	boundsOK := res.Action >= cogitamus.ContextAdmissionFull && res.Action <= cogitamus.ContextAdmissionBlockSplit &&
-		res.SizeClass >= 0 && res.SizeClass <= 3
-	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, []float64{res.NeedsSplitProb}, boundsOK)
+	ok, err := ceadaptf5.TryValidateSpecialistBounds("admission", int64(res.Action), int64(res.SizeClass), 0)
+	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, []float64{res.NeedsSplitProb}, err == nil && ok)
 }
 
 func reconcileAdmissionPreview(base contextelastic.AdmissionPreview, policy contextelastic.AdmissionPolicy, rawInput string, res cogitamus.ContextAdmissionResult) contextelastic.AdmissionPreview {
 	out := base
-	if out.Result.Blocked || res.Action != cogitamus.ContextAdmissionFull || !out.Mutated {
+	rec, err := ceadaptf5.TryReconcileAdmissionDecision(out.Result.Blocked, int64(res.Action), out.Mutated, policy.Mode.CanMutate())
+	if err != nil || !rec.ShouldRevert {
 		return out
 	}
 	out.Mutated = false
-	out.OutboundText = rawInput
-	out.Result.RenderedText = rawInput
-	out.PreviewBytes = out.OriginalBytes
-	out.Result.ProjectedBytes = out.OriginalBytes
-	out.Result.ProjectedTokens = out.Result.OriginalExtent.Tokens
-	out.Result.OmittedCount = 0
-	if policy.Mode.CanMutate() {
-		out.Result.Outcome = contextelastic.AdmissionPassThrough
-		out.Result.Action = contextelastic.ActionKeep
-		out.Result.Reason = contextelastic.ReasonNoChange
+	out.OutboundText, out.Result.RenderedText = rawInput, rawInput
+	out.PreviewBytes, out.Result.ProjectedBytes = out.OriginalBytes, out.OriginalBytes
+	out.Result.ProjectedTokens, out.Result.OmittedCount = out.Result.OriginalExtent.Tokens, 0
+	if rec.ResetOutcome {
+		out.Result.Outcome, out.Result.Action, out.Result.Reason = contextelastic.AdmissionPassThrough, contextelastic.ActionKeep, contextelastic.ReasonNoChange
 		out.Result.Shortened = false
-		out.Decision.SelectedCandidate.Action = contextelastic.ActionKeep
-		out.Decision.SelectedCandidate.IsUnchanged = true
+		out.Decision.SelectedCandidate.Action, out.Decision.SelectedCandidate.IsUnchanged = contextelastic.ActionKeep, true
 	}
 	return out
 }
 
 func admissionActionChoiceFromPreview(prev contextelastic.AdmissionPreview) string {
-	if prev.Mode == contextelastic.ModeOff && !prev.Result.Blocked {
-		return "keep"
-	}
-	switch prev.Result.Outcome {
-	case contextelastic.AdmissionShortened:
-		return "excerpt"
-	case contextelastic.AdmissionDeduped:
-		return "dedupe_ref"
-	case contextelastic.AdmissionBlockHardLimit:
-		return "block_split"
-	default:
+	ch, err := ceadaptf5.TryAdmissionActionChoice(decFariUtf8(string(prev.Mode), 32), prev.Result.Blocked, decFariUtf8(string(prev.Result.Outcome), 32))
+	if err != nil {
 		return "full"
 	}
+	return ch
 }
 
 // ============================================================================
@@ -706,15 +694,10 @@ func (b ContextElasticBackend) EvaluateValueBatch(
 		ctx = context.Background()
 	}
 	start := time.Now()
-	maxRes := opts.MaxResidentBlocks
-	if maxRes <= 0 {
-		maxRes = b.MaxBatch
-	}
-	if maxRes <= 0 {
+	maxRes64, err := ceadaptf5.TryResolveBatchLimit(int64(opts.MaxResidentBlocks), int64(b.MaxBatch), DefaultContextElasticMaxBatch, MaxContextElasticBatchCap)
+	maxRes := int(maxRes64)
+	if err != nil {
 		maxRes = DefaultContextElasticMaxBatch
-	}
-	if maxRes > MaxContextElasticBatchCap {
-		maxRes = MaxContextElasticBatchCap
 	}
 	fallbackScorer := opts.FallbackScorer
 	if fallbackScorer == nil {
@@ -860,98 +843,47 @@ func safeFallbackBlockScore(feats contextelastic.ContextBlockFeatures) contextel
 }
 
 func encodeValueFeatures(f contextelastic.ContextBlockFeatures) cogitamus.ContextValueInput {
-	sizeBin := min(3, max(0, f.LogSizeBucket-1))
-	consBin := 0
-	switch {
-	case !f.InventoryComplete || f.Liveness == contextelastic.LivenessUnknown || f.HasUnknown:
-		consBin = 3
-	case f.LiveConsumerCount >= 2:
-		consBin = 2
-	case f.LiveConsumerCount == 1 || f.Liveness == contextelastic.LivenessLive:
-		consBin = 1
+	o, err := ceadaptf5.TryEncodeValueFeatures(ceadaptf5.ValueFeatIn{
+		TierRank: int64(f.Tier.Rank()), LogSizeBucket: int64(f.LogSizeBucket),
+		InventoryComplete: f.InventoryComplete, Liveness: decFariUtf8(string(f.Liveness), 32),
+		HasUnknown: f.HasUnknown, LiveConsumerCount: int64(f.LiveConsumerCount),
+		DepDistance: int64(f.DependencyDistance), RecentErrorNearby: f.RecentErrorNearby,
+		RecentEditNearby: f.RecentEditNearby, VersionChanges: int64(f.VersionChanges),
+		CachePosRatio: f.CachePositionRatio, TurnsSinceUse: f.TurnsSinceExplicitUse,
+		RepeatedAddrCount: int64(f.RepeatedAddressCount), ReconCostTokens: f.ReconstructionCostTokens,
+	})
+	if err != nil {
+		return cogitamus.ContextValueInput{Recoverable: f.RestoreAvailable, Superseded: f.Superseded, Pinned: f.Pinned}
 	}
-	depBin := 3
-	if f.DependencyDistance >= 0 {
-		depBin = binInt64(int64(f.DependencyDistance), 1, 3, 8)
-	}
-	errBin := 0
-	if f.RecentErrorNearby {
-		errBin = 2
-		if f.VersionChanges > 0 {
-			errBin = 3
-		}
-	} else if f.RecentEditNearby || f.VersionChanges > 0 {
-		errBin = 1
-	}
-	cachePos := 1
-	if f.CachePositionRatio < 0.33 {
-		cachePos = 0
-	} else if f.CachePositionRatio >= 0.67 {
-		cachePos = 2
-	}
-
 	return cogitamus.ContextValueInput{
-		Tier:             max(0, min(4, f.Tier.Rank())),
-		Kind:             encodeSourceKind(f.SourceKind),
-		SizeBin:          sizeBin,
-		AgeLastUseBin:    binInt64(int64(min(uint64(1000), f.TurnsSinceExplicitUse)), 1, 4, 12),
-		ReuseCountBin:    binInt64(int64(f.RepeatedAddressCount), 0, 2, 5),
-		LiveConsumersBin: consBin,
-		DepDistanceBin:   depBin,
-		ErrorOrReworkBin: errBin,
-		CachePosBin:      cachePos,
-		RestoreCostBin:   binInt64(f.ReconstructionCostTokens, 512, 2048, 8192),
-		Recoverable:      f.RestoreAvailable,
-		Superseded:       f.Superseded,
-		Pinned:           f.Pinned,
+		Tier: int(o.Tier), Kind: encodeSourceKind(f.SourceKind), SizeBin: int(o.SizeBin),
+		AgeLastUseBin: int(o.AgeBin), ReuseCountBin: int(o.ReuseBin), LiveConsumersBin: int(o.ConsBin),
+		DepDistanceBin: int(o.DepBin), ErrorOrReworkBin: int(o.ErrBin), CachePosBin: int(o.CachePos),
+		RestoreCostBin: int(o.RestoreCostBin), Recoverable: f.RestoreAvailable, Superseded: f.Superseded, Pinned: f.Pinned,
 	}
 }
 
 func validateValueSpecialistResult(res cogitamus.ContextValueResult, minConf float64) string {
 	probs := []float64{res.Reuse1TurnProb, res.Reuse4TurnsProb, res.Reuse16TurnsProb, res.MissRiskProb}
-	return validateSpecialistCommon(res.Receipt, res.RestoreCostConf, minConf, probs, res.RestoreCostClass >= 0 && res.RestoreCostClass <= 3)
+	ok, err := ceadaptf5.TryValidateSpecialistBounds("value", int64(res.RestoreCostClass), 0, 0)
+	return validateSpecialistCommon(res.Receipt, res.RestoreCostConf, minConf, probs, err == nil && ok)
 }
 
 func adaptValueScore(f contextelastic.ContextBlockFeatures, res cogitamus.ContextValueResult) contextelastic.BlockValueScore {
-	p1 := clampUnit(res.Reuse1TurnProb)
-	p4 := max(p1, clampUnit(res.Reuse4TurnsProb))
-	p16 := max(p4, clampUnit(res.Reuse16TurnsProb))
-	pClose := max(p16, min(1.0, p16+0.05))
-	miss := clampUnit(res.MissRiskProb)
-
-	uncertain := f.Certainty < 0.5
-	missingEv := !f.InventoryComplete || f.Liveness == contextelastic.LivenessUnknown || f.HasUnknown
-	activeProtected := f.LiveConsumerCount > 0 || f.RecentErrorNearby
-	keep := res.KeepRecommended || f.Pinned || missingEv || !f.RestoreAvailable || uncertain || activeProtected
-	reason := contextelastic.ReasonOK
-	switch {
-	case f.Pinned:
-		reason = contextelastic.ReasonPinProtected
-	case missingEv:
-		reason = contextelastic.ReasonMissingEvidence
-	case !f.RestoreAvailable:
-		reason = contextelastic.ReasonIrrecoverableSource
-	case uncertain:
-		reason = contextelastic.ReasonUncertainBenefit
-	case keep:
-		reason = contextelastic.ReasonActiveGroupProtected
-	}
-
-	evictPrio := clampUnit((1.0-miss)*0.75 + clampUnit(float64(f.SizeTokens)/32000.0)*0.25)
-	if keep {
-		evictPrio = 0
+	o, err := ceadaptf5.TryAdaptValueScore(ceadaptf5.AdaptValueIn{
+		R1: res.Reuse1TurnProb, R4: res.Reuse4TurnsProb, R16: res.Reuse16TurnsProb, MissRisk: res.MissRiskProb,
+		ResKeep: res.KeepRecommended, Certainty: f.Certainty, InventoryComplete: f.InventoryComplete,
+		Liveness: decFariUtf8(string(f.Liveness), 32), HasUnknown: f.HasUnknown, LiveConsumerCount: int64(f.LiveConsumerCount),
+		RecentErrorNearby: f.RecentErrorNearby, Pinned: f.Pinned, RestoreAvailable: f.RestoreAvailable,
+		SizeTokens: f.SizeTokens, ReconCostTokens: f.ReconstructionCostTokens,
+	})
+	if err != nil {
+		return safeFallbackBlockScore(f)
 	}
 	return contextelastic.BlockValueScore{
-		BlockID:             f.BlockID,
-		ReuseProb1:          p1,
-		ReuseProb4:          p4,
-		ReuseProb16:         p16,
-		ReuseProbClose:      pClose,
-		ExpectedRestoreCost: miss * float64(f.ReconstructionCostTokens),
-		MissRisk:            miss,
-		EvictionPriority:    evictPrio,
-		KeepRecommended:     keep,
-		Reason:              reason,
+		BlockID: f.BlockID, ReuseProb1: o.P1, ReuseProb4: o.P4, ReuseProb16: o.P16, ReuseProbClose: o.PClose,
+		ExpectedRestoreCost: o.ExpectedRestoreCost, MissRisk: o.Miss, EvictionPriority: o.EvictionPriority,
+		KeepRecommended: o.Keep, Reason: contextelastic.ReasonCode(o.Reason),
 	}
 }
 
@@ -1023,101 +955,59 @@ func (b ContextElasticBackend) taperFallback(meta ShadowMeta, start time.Time, s
 }
 
 func encodeContextTaperFeatures(in ContextElasticTaperInput) cogitamus.ContextTaperInput {
-	cacheState := 0
-	if in.CachePreserved {
-		cacheState = 2
-	} else if in.CacheState == contextelastic.CacheContinuityCold {
-		cacheState = 1
+	o, err := ceadaptf5.TryEncodeTaperFeatures(ceadaptf5.TaperFeatIn{
+		CachePreserved: in.CachePreserved, CacheStateStr: decFariUtf8(string(in.CacheState), 32),
+		ArmAllowsProject: in.Snapshot.Arm.AllowsAction(contextelastic.ActionProject),
+		CapSupportsProject: in.Capabilities.SupportsAction(contextelastic.ActionProject),
+		CapSupportsDemote: in.Capabilities.SupportsAction(contextelastic.ActionDemote),
+		ArmAllowsCompact: in.Snapshot.Arm.AllowsAction(contextelastic.ActionCompact),
+		CapSupportsCompact: in.Capabilities.SupportsAction(contextelastic.ActionCompact),
+		ArmAllowsRotate: in.Snapshot.Arm.AllowsAction(contextelastic.ActionRotate),
+		CapSupportsRotate: in.Capabilities.SupportsAction(contextelastic.ActionRotate),
+		AtIdleBoundary: in.AtIdleBoundary, CleanLease: in.CleanLease,
+		RemMin: in.RemainingCalls.Min, RemMax: in.RemainingCalls.Max,
+		DormantBlockCount: int64(in.DormantBlockCount), DormantTokens: in.DormantTokens,
+		RecentErrorCount: int64(in.RecentErrorCount), DissentCount: int64(in.DissentCount),
+		GenRework: in.GenRework, Streaming: in.Streaming, PendingReview: in.PendingReview,
+		IncompleteGroup: in.IncompleteGroup, ObservedCovPct: int64(in.Snapshot.ObservedCoveragePct),
+		CovGapCount: int64(len(in.Snapshot.CoverageGaps)), Metering: decFariUtf8(string(in.Snapshot.Metering), 32),
+	})
+	if err != nil {
+		return cogitamus.ContextTaperInput{HasCoverageGap: true}
 	}
-
-	canPrune := in.Snapshot.Arm.AllowsAction(contextelastic.ActionProject) &&
-		(in.Capabilities.SupportsAction(contextelastic.ActionProject) || in.Capabilities.SupportsAction(contextelastic.ActionDemote))
-	canCompact := in.Snapshot.Arm.AllowsAction(contextelastic.ActionCompact) && in.Capabilities.SupportsAction(contextelastic.ActionCompact)
-	canRotate := in.Snapshot.Arm.AllowsAction(contextelastic.ActionRotate) && in.Capabilities.SupportsAction(contextelastic.ActionRotate) && in.AtIdleBoundary && in.CleanLease
-
 	kvEcon := cogitamus.KVEconUnknown
-	if in.CacheState == contextelastic.CacheContinuityWarm || in.CacheState == contextelastic.CacheContinuityCold || in.CachePreserved {
-		kvEcon = cogitamus.BinKVEconomics(canPrune || canCompact || canRotate, in.CacheState == contextelastic.CacheContinuityCold, in.CachePreserved, in.CacheBustUSD, in.ExpectedSavingsUSD, in.BreakEvenMargin)
+	if o.UseKvEcon {
+		kvEcon = cogitamus.BinKVEconomics(o.CanPrune || o.CanCompact || o.CanRotate, in.CacheState == contextelastic.CacheContinuityCold, in.CachePreserved, in.CacheBustUSD, in.ExpectedSavingsUSD, in.BreakEvenMargin)
 	}
-
 	remBin := 1
-	if in.RemainingCalls.Max > 0 || in.RemainingCalls.Min > 0 {
-		remBin = binRemainingCalls(int(max(in.RemainingCalls.Min, (in.RemainingCalls.Min+in.RemainingCalls.Max)/2)))
+	if o.HasRemCalls {
+		remBin = binRemainingCalls(int(o.RemCallsEst))
 	}
-
-	dormantBin := 3
-	switch {
-	case in.DormantBlockCount == 0 && in.DormantTokens == 0:
-		dormantBin = 0
-	case in.DormantBlockCount <= 2 && in.DormantTokens <= 2048:
-		dormantBin = 1
-	case in.DormantBlockCount <= 6 && in.DormantTokens <= 8192:
-		dormantBin = 2
-	}
-
-	errBin := min(3, in.RecentErrorCount)
-	if in.DissentCount > 0 {
-		errBin = max(2, min(3, in.DissentCount+1))
-	} else if in.GenRework && errBin == 0 {
-		errBin = 1
-	}
-
-	cleanBoundary := !in.Streaming && !in.PendingReview && !in.IncompleteGroup && (in.AtIdleBoundary || in.CleanLease)
-	hasGap := in.Snapshot.ObservedCoveragePct < 100 || len(in.Snapshot.CoverageGaps) > 0 || in.Streaming || in.PendingReview || in.IncompleteGroup
-
 	return cogitamus.ContextTaperInput{
-		ContextBin:         binContextTokens(in.Snapshot.ActiveTokensEstimate),
-		CacheState:         cacheState,
-		KVEconBin:          kvEcon,
-		RemainingCallsBin:  remBin,
-		DormantGroupBin:    dormantBin,
-		ErrorOrDissentBin:  errBin,
-		BudgetBin:          binBudgetFromNode(in.Budget, in.BudgetConfigured, in.BudgetRemainingPct),
-		QuotaBin:           cogitamus.BinQuotaPressure(in.QuotaConfigured, in.QuotaRemainingPct, in.QuotaRecent429s, in.QuotaCongested, 25, 8),
-		StakesBin:          deriveStakesBin(in.TaskCostTier, in.Snapshot.Role, in.GraphDifficultyPrior),
-		IsCleanBoundary:    cleanBoundary,
-		HasRecoverablePath: in.RestoreAvailable,
-		HasCoverageGap:     hasGap,
-		CallMetered:        in.Snapshot.Metering == contextelastic.MeteringCall,
-		CanPrune:           canPrune,
-		CanNativeCompact:   canCompact,
-		CanRotate:          canRotate,
+		ContextBin: binContextTokens(in.Snapshot.ActiveTokensEstimate), CacheState: int(o.CacheState),
+		KVEconBin: kvEcon, RemainingCallsBin: remBin, DormantGroupBin: int(o.DormantBin), ErrorOrDissentBin: int(o.ErrBin),
+		BudgetBin: binBudgetFromNode(in.Budget, in.BudgetConfigured, in.BudgetRemainingPct),
+		QuotaBin: cogitamus.BinQuotaPressure(in.QuotaConfigured, in.QuotaRemainingPct, in.QuotaRecent429s, in.QuotaCongested, 25, 8),
+		StakesBin: deriveStakesBin(in.TaskCostTier, in.Snapshot.Role, in.GraphDifficultyPrior),
+		IsCleanBoundary: o.CleanBoundary, HasRecoverablePath: in.RestoreAvailable, HasCoverageGap: o.HasGap,
+		CallMetered: o.CallMetered, CanPrune: o.CanPrune, CanNativeCompact: o.CanCompact, CanRotate: o.CanRotate,
 	}
 }
 
 func validateTaperSpecialistResult(res cogitamus.ContextTaperResult, minConf float64) string {
-	boundsOK := res.Action >= cogitamus.ContextTaperKeep && res.Action <= cogitamus.ContextTaperRotate &&
-		res.Urgency >= 0 && res.Urgency <= 3
-	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, []float64{res.UrgencyConf}, boundsOK)
+	ok, err := ceadaptf5.TryValidateSpecialistBounds("taper", int64(res.Action), int64(res.Urgency), 0)
+	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, []float64{res.UrgencyConf}, err == nil && ok)
 }
 
 func mapTaperAction(act int, in ContextElasticTaperInput, mode contextelastic.Mode) contextelastic.ActionKind {
-	if in.Streaming || in.PendingReview || in.IncompleteGroup {
-		return contextelastic.ActionKeep
-	}
-	var out contextelastic.ActionKind
-	switch act {
-	case cogitamus.ContextTaperDefer:
-		out = contextelastic.ActionDefer
-	case cogitamus.ContextTaperPrune:
-		if in.Capabilities.SupportsAction(contextelastic.ActionProject) {
-			out = contextelastic.ActionProject
-		} else if in.Capabilities.SupportsAction(contextelastic.ActionDemote) {
-			out = contextelastic.ActionDemote
-		} else {
-			return contextelastic.ActionKeep
-		}
-	case cogitamus.ContextTaperCompact:
-		out = contextelastic.ActionCompact
-	case cogitamus.ContextTaperRotate:
-		if !in.AtIdleBoundary || !in.CleanLease {
-			return contextelastic.ActionKeep
-		}
-		out = contextelastic.ActionRotate
-	default:
-		return contextelastic.ActionKeep
-	}
-	if mode == contextelastic.ModeOff || !in.Snapshot.Arm.AllowsAction(out) || in.Capabilities.CheckAction(out) != nil {
+	cand, err := ceadaptf5.TryResolveTaperCandidateAction(
+		int64(act), in.Streaming || in.PendingReview || in.IncompleteGroup,
+		in.Capabilities.SupportsAction(contextelastic.ActionProject),
+		in.Capabilities.SupportsAction(contextelastic.ActionDemote),
+		in.AtIdleBoundary, in.CleanLease, mode == contextelastic.ModeOff,
+	)
+	out := contextelastic.ActionKind(cand)
+	if err != nil || out == contextelastic.ActionKeep || !in.Snapshot.Arm.AllowsAction(out) || in.Capabilities.CheckAction(out) != nil {
 		return contextelastic.ActionKeep
 	}
 	if _, err := contextelastic.CheckRoleActionAllowed(in.Snapshot.Role, out, mode); err != nil {
@@ -1156,16 +1046,13 @@ func (b ContextElasticBackend) EvaluateRestore(ctx context.Context, in ContextEl
 	}
 
 	// Hard authorization mask: specialist output never grants access or bypasses expiry/version checks.
-	if !authorized || !versionExact || expiredOrMissing {
-		res.Action = cogitamus.ContextRestoreAbstain
-		res.PriorityRank = 0
-		res.DisableEviction = false
+	mask, mErr := ceadaptf5.TryResolveRestoreOutcome(false, int64(res.Action), int64(res.PriorityRank), res.DisableEviction,
+		authorized, versionExact, expiredOrMissing, inCooldown, false, in.Record != nil, 0, 0)
+	if mErr != nil {
+		return b.restoreFallback(in, authorized, versionExact, expiredOrMissing, inCooldown, meta, start, "bad_frame", digest), nil
 	}
-
-	mapped := contextelastic.ActionKeep
-	if res.Action != cogitamus.ContextRestoreAbstain && authorized && versionExact && !expiredOrMissing {
-		mapped = contextelastic.ActionRestore
-	}
+	res.Action, res.PriorityRank, res.DisableEviction = int(mask.ResAction), int(mask.PriorityRank), mask.DisableEviction
+	mapped := contextelastic.ActionKind(mask.ActionKind)
 	resp := singleChoiceResp("restore_action", res.ActionName(), res.Confidence)
 	addNoulAnswer(&resp, "disable_eviction", res.DisableEviction, res.DisableEvictionProb, res.Confidence)
 	addScoreAnswer(&resp, "priority_rank", res.PriorityRank, res.RankConf)
@@ -1188,23 +1075,15 @@ func (b ContextElasticBackend) restoreFallback(
 	faultTag string,
 	digest string,
 ) ContextElasticRestoreResult {
-	action := contextelastic.ActionKeep
-	actName := "abstain"
-	rank := 0
-	disableEviction := false
-	reason := contextelastic.ReasonFallbackDeterministic
-
-	if !authorized {
-		reason = contextelastic.ReasonAuthorityDenied
-	} else if !versionExact || expiredOrMissing {
-		reason = contextelastic.ReasonMissingEvidence
-	} else if in.Request.Reason == contextelastic.ReasonRestoreRequested && !inCooldown {
-		action = contextelastic.ActionRestore
-		actName = "immediate"
-		rank = 3
-		if in.Record != nil && in.PolicyConfig.RepeatedMissThreshold > 0 && in.Record.MissCount >= in.PolicyConfig.RepeatedMissThreshold {
-			disableEviction = true
-		}
+	missCnt := int64(0)
+	if in.Record != nil {
+		missCnt = int64(in.Record.MissCount)
+	}
+	ro, roErr := ceadaptf5.TryResolveRestoreOutcome(true, 0, 0, false, authorized, versionExact, expiredOrMissing, inCooldown,
+		in.Request.Reason == contextelastic.ReasonRestoreRequested, in.Record != nil, missCnt, int64(in.PolicyConfig.RepeatedMissThreshold))
+	action, actName, rank, disableEviction, reason := contextelastic.ActionKeep, "abstain", 0, false, contextelastic.ReasonFallbackDeterministic
+	if roErr == nil {
+		action, actName, rank, disableEviction, reason = contextelastic.ActionKind(ro.ActionKind), ro.ActionName, int(ro.PriorityRank), ro.DisableEviction, contextelastic.ReasonCode(ro.FallbackReason)
 	}
 	if digest == "" {
 		digest = digestText(ContextElasticFallbackModelID, "restore:"+actName)
@@ -1240,78 +1119,70 @@ func validateRestoreAdapterInput(in ContextElasticRestoreInput) error {
 	return nil
 }
 
+func evalRestoreF5(in ContextElasticRestoreInput) ceadaptf5.RestoreAuthzFeatOut {
+	fIn := ceadaptf5.RestoreAuthzFeatIn{
+		HasRecord:             in.Record != nil,
+		ExpiredOrMissingIn:    in.ExpiredOrMissing,
+		VersionMismatch:       in.VersionMismatch,
+		ExpectedVer:           in.Request.ExpectedSourceVersion,
+		InCooldownIn:          in.InCooldown,
+		ReqIsRestoreRequested: in.Request.Reason == contextelastic.ReasonRestoreRequested,
+	}
+	if in.Budget != nil {
+		fIn.HasBudget, fIn.BudgetEff, fIn.BudgetAvail = true, in.Budget.EffectiveAllowance(), in.Budget.RemainingAvailable()
+	}
+	if in.Record != nil {
+		authz := in.Request.Authz
+		if authz.Now.IsZero() {
+			authz.Now = in.Request.Now
+		}
+		if authz.Now.IsZero() {
+			authz.Now = in.Snapshot.ObservedAt
+		}
+		exp := in.Record.Meta.ExpiresAt
+		if !in.Record.Meta.Scope.ExpiresAt.IsZero() && (exp.IsZero() || in.Record.Meta.Scope.ExpiresAt.Before(exp)) {
+			exp = in.Record.Meta.Scope.ExpiresAt
+		}
+		cooldown := in.PolicyConfig.RestoreCooldown
+		if cooldown <= 0 {
+			cooldown = contextelastic.DefaultMemoryPolicyConfig().RestoreCooldown
+		}
+		fIn.AuthzOk = (contextelastic.AuthzChecker{}).CheckMaterialize(in.Record.Meta.Scope, authz) == nil
+		fIn.RestoreAvail, fIn.HasExpiry, fIn.NowBeforeExp = in.Record.Meta.RestoreAvailable, !exp.IsZero(), authz.Now.Before(exp)
+		fIn.RecordVer, fIn.MissCount = in.Record.Meta.SourceVersion, int64(in.Record.MissCount)
+		fIn.RecTokens = max(in.Record.Meta.TokenEstimate, in.Record.Meta.OriginalTokens)
+		fIn.HasLastRestore, fIn.HasNow = !in.LastRestoreAt.IsZero(), !authz.Now.IsZero()
+		fIn.ElapsedNs, fIn.CooldownNs = int64(authz.Now.Sub(in.LastRestoreAt)), int64(cooldown)
+	}
+	o, err := ceadaptf5.TryEvalRestoreAuthzAndFeatures(fIn)
+	if err != nil {
+		return ceadaptf5.RestoreAuthzFeatOut{ExpiredOrMissing: true}
+	}
+	return o
+}
+
 func evaluateRestoreAuthz(in ContextElasticRestoreInput) (authorized, versionExact, expiredOrMissing, inCooldown bool) {
-	if in.Record == nil || in.ExpiredOrMissing {
-		return false, false, true, in.InCooldown
-	}
-	authz := in.Request.Authz
-	if authz.Now.IsZero() {
-		authz.Now = in.Request.Now
-	}
-	if authz.Now.IsZero() {
-		authz.Now = in.Snapshot.ObservedAt
-	}
-	authorized = (contextelastic.AuthzChecker{}).CheckMaterialize(in.Record.Meta.Scope, authz) == nil
-
-	exp := in.Record.Meta.ExpiresAt
-	if !in.Record.Meta.Scope.ExpiresAt.IsZero() && (exp.IsZero() || in.Record.Meta.Scope.ExpiresAt.Before(exp)) {
-		exp = in.Record.Meta.Scope.ExpiresAt
-	}
-	expiredOrMissing = in.ExpiredOrMissing || !in.Record.Meta.RestoreAvailable || (!exp.IsZero() && !authz.Now.Before(exp))
-
-	targetVer := in.Request.ExpectedSourceVersion
-	if targetVer == 0 {
-		targetVer = in.Record.Meta.SourceVersion
-	}
-	versionExact = !in.VersionMismatch && targetVer == in.Record.Meta.SourceVersion
-
-	cooldown := in.PolicyConfig.RestoreCooldown
-	if cooldown <= 0 {
-		cooldown = contextelastic.DefaultMemoryPolicyConfig().RestoreCooldown
-	}
-	inCooldown = in.InCooldown || (!in.LastRestoreAt.IsZero() && !authz.Now.IsZero() && authz.Now.Sub(in.LastRestoreAt) < cooldown)
-	return authorized, versionExact, expiredOrMissing, inCooldown
+	o := evalRestoreF5(in)
+	return o.Authorized, o.VersionExact, o.ExpiredOrMissing, o.InCooldown
 }
 
 func encodeRestoreFeatures(in ContextElasticRestoreInput, authorized, versionExact, expiredOrMissing, inCooldown bool) cogitamus.ContextRestoreInput {
-	missCnt, sizeBin, trustCls := 0, 0, 1
+	o := evalRestoreF5(in)
+	trustCls := 1
 	if in.Record != nil {
-		missCnt = min(3, max(0, in.Record.MissCount))
-		sizeBin = binInt64(max(in.Record.Meta.TokenEstimate, in.Record.Meta.OriginalTokens), 512, 2048, 8192)
 		trustCls = encodeTrustClass(in.Record.Meta.Trust)
 	}
-	headroom := 2
-	if in.Budget != nil {
-		eff := in.Budget.EffectiveAllowance()
-		avail := in.Budget.RemainingAvailable()
-		switch {
-		case avail <= 0 || (in.Record != nil && avail < max(in.Record.Meta.OriginalTokens, in.Record.Meta.TokenEstimate)):
-			headroom = 0
-		case float64(avail) < 0.20*float64(max(int64(1), eff)):
-			headroom = 1
-		case float64(avail) >= 0.50*float64(max(int64(1), eff)):
-			headroom = 3
-		}
-	}
 	return cogitamus.ContextRestoreInput{
-		RepeatedMissCount:     missCnt,
-		SizeBin:               sizeBin,
-		BudgetHeadroomBin:     headroom,
-		PriorTrustClass:       trustCls,
-		ExplicitRequest:       in.Request.Reason == contextelastic.ReasonRestoreRequested,
-		Authorized:            authorized,
-		VersionExact:          versionExact,
-		ExpiredOrMissing:      expiredOrMissing,
-		InCooldown:            inCooldown,
-		CheckFailureOrDissent: in.CheckFailureOrDissent,
-		RepeatedReadSignal:    in.RepeatedReadSignal,
+		RepeatedMissCount: int(o.MissCnt), SizeBin: int(o.SizeBin), BudgetHeadroomBin: int(o.Headroom),
+		PriorTrustClass: trustCls, ExplicitRequest: o.ExplicitReq, Authorized: authorized,
+		VersionExact: versionExact, ExpiredOrMissing: expiredOrMissing, InCooldown: inCooldown,
+		CheckFailureOrDissent: in.CheckFailureOrDissent, RepeatedReadSignal: in.RepeatedReadSignal,
 	}
 }
 
 func validateRestoreSpecialistResult(res cogitamus.ContextRestoreResult, minConf float64) string {
-	boundsOK := res.Action >= cogitamus.ContextRestoreAbstain && res.Action <= cogitamus.ContextRestoreWidenAndPin &&
-		res.PriorityRank >= 0 && res.PriorityRank <= 3
-	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, []float64{res.RankConf, res.DisableEvictionProb}, boundsOK)
+	ok, err := ceadaptf5.TryValidateSpecialistBounds("restore", int64(res.Action), int64(res.PriorityRank), 0)
+	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, []float64{res.RankConf, res.DisableEvictionProb}, err == nil && ok)
 }
 
 // ============================================================================
@@ -1344,21 +1215,14 @@ func (b ContextElasticBackend) EvaluateAffinity(ctx context.Context, in ContextE
 		return b.affinityFallback(baseRes, meta, start, faultTag, digest), nil
 	}
 
+	ao, aoErr := ceadaptf5.TryResolveAffinityOutcome(false, int64(res.Choice), decFariUtf8(string(topChoice), 32),
+		baseRes.StarvationGuarded, feat.Eligible, feat.HasCoverage, feat.ModelPinMatch, false, false, false)
 	choice := topChoice
-	switch res.Choice {
-	case cogitamus.ContextAffinityFreshDispatch:
-		choice = contextelastic.AffinityChoiceFreshDispatch
-	case cogitamus.ContextAffinityReuseDirect:
-		if !baseRes.StarvationGuarded && feat.Eligible && feat.HasCoverage && feat.ModelPinMatch {
-			choice = contextelastic.AffinityChoiceReuseDirect
+	if aoErr == nil {
+		choice = contextelastic.AffinityChoice(ao.Choice)
+		if ao.MarkUsedFallback {
+			baseRes.UsedFallback = true
 		}
-	case cogitamus.ContextAffinityReuseProjected:
-		if !baseRes.StarvationGuarded && feat.Eligible && feat.HasCoverage && feat.ModelPinMatch {
-			choice = contextelastic.AffinityChoiceReuseProjected
-		}
-	case cogitamus.ContextAffinityAbstainFairness:
-		choice = contextelastic.AffinityChoiceFreshDispatch
-		baseRes.UsedFallback = true
 	}
 
 	resp := singleChoiceResp("affinity_choice", res.ChoiceName(), res.Confidence)
@@ -1369,15 +1233,15 @@ func (b ContextElasticBackend) EvaluateAffinity(ctx context.Context, in ContextE
 }
 
 func (b ContextElasticBackend) affinityFallback(baseRes contextelastic.AffinityResult, meta ShadowMeta, start time.Time, faultTag, digest string) ContextElasticAffinityResult {
-	choice := contextelastic.AffinityChoiceFreshDispatch
-	choiceName := "abstain_fairness"
-	if baseRes.Recommended != nil && baseRes.Recommended.Eligible && !baseRes.UsedFallback {
-		choice = baseRes.Recommended.Choice
-		if choice != "" {
-			choiceName = string(choice)
-		} else {
-			choiceName = "fresh_dispatch"
-		}
+	var recChoice string
+	recPres, recElig := baseRes.Recommended != nil, baseRes.Recommended != nil && baseRes.Recommended.Eligible
+	if recPres {
+		recChoice = decFariUtf8(string(baseRes.Recommended.Choice), 32)
+	}
+	ao, aoErr := ceadaptf5.TryResolveAffinityOutcome(true, 0, recChoice, false, false, false, false, recPres, recElig, baseRes.UsedFallback)
+	choice, choiceName := contextelastic.AffinityChoiceFreshDispatch, "abstain_fairness"
+	if aoErr == nil {
+		choice, choiceName = contextelastic.AffinityChoice(ao.Choice), ao.ChoiceName
 	}
 	if digest == "" {
 		digest = digestText(ContextElasticFallbackModelID, "affinity:"+choiceName)
@@ -1395,69 +1259,46 @@ func (b ContextElasticBackend) affinityFallback(baseRes contextelastic.AffinityR
 
 func encodeAffinityFeatures(in ContextElasticAffinityInput, base contextelastic.AffinityResult) (cogitamus.ContextAffinityInput, contextelastic.AffinityChoice) {
 	rec := base.Recommended
-	if rec == nil || !rec.Eligible {
-		return cogitamus.ContextAffinityInput{Eligible: false, HasCoverage: in.CoverageComplete}, contextelastic.AffinityChoiceFreshDispatch
+	fIn := ceadaptf5.AffinityFeatIn{
+		RecPresent: rec != nil, RecEligible: rec != nil && rec.Eligible,
+		StarvationGuarded: base.StarvationGuarded, CoverageComplete: in.CoverageComplete, UsedFallback: base.UsedFallback,
 	}
-
-	var cand *contextelastic.WorkerCandidate
-	if in.Candidate != nil && in.Candidate.WorkerID == rec.WorkerID {
-		cand = in.Candidate
-	} else {
-		for i := range in.Request.Candidates {
-			if in.Request.Candidates[i].WorkerID == rec.WorkerID {
-				cand = &in.Request.Candidates[i]
-				break
+	var topChoice contextelastic.AffinityChoice = contextelastic.AffinityChoiceFreshDispatch
+	if rec != nil && rec.Eligible {
+		topChoice = rec.Choice
+		fIn.OverlapTokens, fIn.OverlapPathHits, fIn.BoundedScoreUnits = rec.OverlapTokens, int64(rec.OverlapPathHits), rec.BoundedScoreUnits
+		var cand *contextelastic.WorkerCandidate
+		if in.Candidate != nil && in.Candidate.WorkerID == rec.WorkerID {
+			cand = in.Candidate
+		} else {
+			for i := range in.Request.Candidates {
+				if in.Request.Candidates[i].WorkerID == rec.WorkerID {
+					cand = &in.Request.Candidates[i]
+					break
+				}
 			}
 		}
-	}
-
-	overlapBin := 0
-	switch {
-	case rec.OverlapTokens >= 4000 || rec.OverlapPathHits >= 3:
-		overlapBin = 3
-	case rec.OverlapTokens >= 1500 || rec.OverlapPathHits >= 2:
-		overlapBin = 2
-	case rec.OverlapTokens > 0 || rec.OverlapPathHits > 0:
-		overlapBin = 1
-	}
-
-	baggageBin, cacheCompat, startupBin, queueBin, pinMatch := 0, 0, 1, 0, true
-	if cand != nil {
-		baggageBin = binInt64(cand.StaleBaggageTokens, 0, 1000, 4000)
-		if cand.CacheCompatible {
-			cacheCompat = 2
-		} else if cand.ProjectionSupported {
-			cacheCompat = 1
+		if cand != nil {
+			fIn.HasCand, fIn.StaleBaggageTokens = true, cand.StaleBaggageTokens
+			fIn.CacheCompatible, fIn.ProjectionSupported = cand.CacheCompatible, cand.ProjectionSupported
+			fIn.StartupCostUnits, fIn.QueueDelayUnits = cand.StartupCostUnits, cand.QueueDelayUnits
+			fIn.PinMismatch = in.Request.RequiredModelPin != "" && cand.Model != in.Request.RequiredModelPin
 		}
-		startupBin = binFloat(cand.StartupCostUnits, 0, 1.499, 2.999)
-		queueBin = binFloat(cand.QueueDelayUnits, 0, 1.499, 2.999)
-		if base.StarvationGuarded {
-			queueBin = 3
-		}
-		if in.Request.RequiredModelPin != "" && cand.Model != in.Request.RequiredModelPin {
-			pinMatch = false
-		}
-	} else if base.StarvationGuarded {
-		queueBin = 3
 	}
-
+	o, err := ceadaptf5.TryEncodeAffinityFeatures(fIn)
+	if err != nil {
+		return cogitamus.ContextAffinityInput{HasCoverage: in.CoverageComplete}, contextelastic.AffinityChoiceFreshDispatch
+	}
 	return cogitamus.ContextAffinityInput{
-		OverlapBin:          overlapBin,
-		StaleBaggageBin:     baggageBin,
-		CacheCompatBin:      cacheCompat,
-		StartupCostBin:      startupBin,
-		QueueDelayBin:       queueBin,
-		ProjectedSavingsBin: binFloat(rec.BoundedScoreUnits, 0, 1.499, 3.499),
-		Eligible:            rec.Eligible,
-		HasCoverage:         in.CoverageComplete && !base.UsedFallback,
-		ModelPinMatch:       pinMatch,
-	}, rec.Choice
+		OverlapBin: int(o.OverlapBin), StaleBaggageBin: int(o.BaggageBin), CacheCompatBin: int(o.CacheCompat),
+		StartupCostBin: int(o.StartupBin), QueueDelayBin: int(o.QueueBin), ProjectedSavingsBin: int(o.ProjSavBin),
+		Eligible: o.Eligible, HasCoverage: o.HasCoverage, ModelPinMatch: o.PinMatch,
+	}, topChoice
 }
 
 func validateAffinitySpecialistResult(res cogitamus.ContextAffinityResult, minConf float64) string {
-	boundsOK := res.Choice >= cogitamus.ContextAffinityFreshDispatch && res.Choice <= cogitamus.ContextAffinityAbstainFairness &&
-		res.PredictedSavingsBin >= 0 && res.PredictedSavingsBin <= 3
-	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, []float64{res.SavingsConf, res.RiskProb}, boundsOK)
+	ok, err := ceadaptf5.TryValidateSpecialistBounds("affinity", int64(res.Choice), int64(res.PredictedSavingsBin), 0)
+	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, []float64{res.SavingsConf, res.RiskProb}, err == nil && ok)
 }
 
 // ============================================================================
@@ -1604,187 +1445,89 @@ func fillArbiterDefaults(in *ContextElasticArbiterInput) error {
 }
 
 func encodeArbiterFeatures(in ContextElasticArbiterInput, baseJoint *contextelastic.JointSolveResult) (cogitamus.ContextArbiterV2Input, error) {
-	if in.AdmissionProposal < 0 || in.AdmissionProposal > 3 ||
-		in.ContextTaperProposal < 0 || in.ContextTaperProposal > 4 ||
-		in.ModelTaperProposal < 0 || in.ModelTaperProposal > 3 {
-		return cogitamus.ContextArbiterV2Input{}, errors.New("out-of-range proposal")
+	fIn := ceadaptf5.ArbiterFeatIn{
+		AdmissionProp: int64(in.AdmissionProposal), ContextTaperProp: int64(in.ContextTaperProposal), ModelTaperProp: int64(in.ModelTaperProposal),
+		ArmModelTaper: in.Snapshot.Arm.ModelTaper, ArmContextManage: in.Snapshot.Arm.ContextManage, ArmAdmission: in.Snapshot.Arm.Admission,
+		RecentErrorCount: int64(in.RecentErrorCount), DissentCount: int64(in.DissentCount), GenRework: in.GenRework,
+		JointDistressActive: in.JointRequest != nil && in.JointRequest.DistressActive,
+		DerivedStakes: int64(deriveStakesBin(in.TaskCostTier, in.Snapshot.Role, in.GraphDifficultyPrior)),
+		ObservedCovPct: int64(in.Snapshot.ObservedCoveragePct), CovGapCount: int64(len(in.Snapshot.CoverageGaps)),
+		Streaming: in.Streaming, PendingReview: in.PendingReview, IncompleteGroup: in.IncompleteGroup,
+		JointCovIncomplete: in.JointRequest != nil && !in.JointRequest.CoverageComplete,
+		AtIdleBoundary: in.AtIdleBoundary, CleanLease: in.CleanLease, Metering: decFariUtf8(string(in.Snapshot.Metering), 32),
 	}
-
-	armMask := 0
-	if in.Snapshot.Arm.ModelTaper {
-		armMask |= cogitamus.ContextArmMaskM
-	}
-	if in.Snapshot.Arm.ContextManage {
-		armMask |= cogitamus.ContextArmMaskC
-	}
-	if in.Snapshot.Arm.Admission {
-		armMask |= cogitamus.ContextArmMaskA
-	}
-
-	kvBin := cogitamus.KVEconUnknown
 	if in.JointBreakEvenBin != nil {
-		if *in.JointBreakEvenBin < 0 || *in.JointBreakEvenBin > 4 {
-			return cogitamus.ContextArbiterV2Input{}, errors.New("out-of-range break-even bin")
-		}
-		kvBin = *in.JointBreakEvenBin
+		fIn.HasBeOverride, fIn.BeOverride = true, int64(*in.JointBreakEvenBin)
 	} else if baseJoint != nil && baseJoint.Selected.Candidate.Action != contextelastic.ActionKeep {
-		r := baseJoint.Selected.BreakEvenRatio
-		switch {
-		case math.IsInf(r, 1) || r > 2.5:
-			kvBin = cogitamus.KVEconHugeWin
-		case r > 1.25:
-			kvBin = cogitamus.KVEconClearWin
-		case r >= 1.0:
-			kvBin = cogitamus.KVEconMarginal
-		default:
-			kvBin = cogitamus.KVEconNetLoss
-		}
+		fIn.HasJointNonkeep, fIn.JointBeRatio = true, baseJoint.Selected.BreakEvenRatio
 	} else if in.ExpectedSavingsUSD > 0 || in.CacheBustUSD > 0 {
-		kvBin = cogitamus.BinKVEconomics(true, in.CacheCold, in.CachePreserved, in.CacheBustUSD, in.ExpectedSavingsUSD, in.BreakEvenMargin)
+		fIn.HasUsdSignal = true
+		fIn.ComputedKvEcon = int64(cogitamus.BinKVEconomics(true, in.CacheCold, in.CachePreserved, in.CacheBustUSD, in.ExpectedSavingsUSD, in.BreakEvenMargin))
 	}
-
-	distress := 0
 	if in.DistressBin != nil {
-		if *in.DistressBin < 0 || *in.DistressBin > 3 {
-			return cogitamus.ContextArbiterV2Input{}, errors.New("out-of-range distress bin")
-		}
-		distress = *in.DistressBin
-	} else {
-		switch {
-		case in.RecentErrorCount >= 3 || in.DissentCount >= 2 || (in.GenRework && in.RecentErrorCount >= 2):
-			distress = 3
-		case in.RecentErrorCount >= 2 || in.DissentCount == 1 || (in.GenRework && in.RecentErrorCount >= 1):
-			distress = 2
-		case in.RecentErrorCount == 1 || in.GenRework || (in.JointRequest != nil && in.JointRequest.DistressActive):
-			distress = 1
-		}
+		fIn.HasDistressOverride, fIn.DistressOverride = true, int64(*in.DistressBin)
 	}
-
-	stakes := deriveStakesBin(in.TaskCostTier, in.Snapshot.Role, in.GraphDifficultyPrior)
 	if in.StakesBin != nil {
-		if *in.StakesBin < 0 || *in.StakesBin > 3 {
-			return cogitamus.ContextArbiterV2Input{}, errors.New("out-of-range stakes bin")
-		}
-		stakes = *in.StakesBin
+		fIn.HasStakesOverride, fIn.StakesOverride = true, int64(*in.StakesBin)
 	}
-
-	hasGap := in.Snapshot.ObservedCoveragePct < 100 || len(in.Snapshot.CoverageGaps) > 0 ||
-		in.Streaming || in.PendingReview || in.IncompleteGroup ||
-		(in.JointRequest != nil && !in.JointRequest.CoverageComplete)
-
+	o, err := ceadaptf5.TryEncodeArbiterFeatures(fIn)
+	if err != nil {
+		return cogitamus.ContextArbiterV2Input{}, err
+	}
+	if !o.Ok {
+		return cogitamus.ContextArbiterV2Input{}, errors.New(o.ErrMsg)
+	}
 	return cogitamus.ContextArbiterV2Input{
-		ArmMask:           armMask,
-		AdmissionProp:     in.AdmissionProposal,
-		ContextTaperProp:  in.ContextTaperProposal,
-		ModelTaperProp:    in.ModelTaperProposal,
-		JointBreakEvenBin: kvBin,
-		BudgetBin:         binBudgetFromNode(in.Budget, in.BudgetConfigured, in.BudgetRemainingPct),
-		QuotaBin:          cogitamus.BinQuotaPressure(in.QuotaConfigured, in.QuotaRemainingPct, in.QuotaRecent429s, in.QuotaCongested, 25, 8),
-		DistressBin:       distress,
-		StakesBin:         stakes,
-		RestoreUrgent:     in.RestoreUrgent,
-		HasCoverageGap:    hasGap,
-		IsCleanBoundary:   !in.Streaming && !in.PendingReview && !in.IncompleteGroup && (in.AtIdleBoundary || in.CleanLease),
-		IsCallMetered:     in.Snapshot.Metering == contextelastic.MeteringCall,
-		CanEscalate:       in.CanEscalate,
+		ArmMask: int(o.ArmMask), AdmissionProp: in.AdmissionProposal, ContextTaperProp: in.ContextTaperProposal,
+		ModelTaperProp: in.ModelTaperProposal, JointBreakEvenBin: int(o.KvBin),
+		BudgetBin: binBudgetFromNode(in.Budget, in.BudgetConfigured, in.BudgetRemainingPct),
+		QuotaBin: cogitamus.BinQuotaPressure(in.QuotaConfigured, in.QuotaRemainingPct, in.QuotaRecent429s, in.QuotaCongested, 25, 8),
+		DistressBin: int(o.Distress), StakesBin: int(o.Stakes), RestoreUrgent: in.RestoreUrgent,
+		HasCoverageGap: o.HasGap, IsCleanBoundary: o.CleanBoundary, IsCallMetered: o.CallMetered, CanEscalate: in.CanEscalate,
 	}, nil
 }
 
 func validateArbiterSpecialistResult(res cogitamus.ContextArbiterV2Result, minConf float64) string {
-	boundsOK := res.Directive >= cogitamus.ContextArbiterHold && res.Directive <= cogitamus.ContextArbiterRescueEscalate &&
-		res.TierCap >= 1 && res.TierCap <= 4 && res.EffortCap >= 0 && res.EffortCap <= 3
-	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, nil, boundsOK)
+	ok, err := ceadaptf5.TryValidateSpecialistBounds("arbiter", int64(res.Directive), int64(res.TierCap), int64(res.EffortCap))
+	return validateSpecialistCommon(res.Receipt, res.Confidence, minConf, nil, err == nil && ok)
 }
 
 func arbiterRestoreAuthorized(in ContextElasticArbiterInput, mode contextelastic.Mode) contextelastic.ReasonCode {
-	if !in.Snapshot.Arm.AllowsAction(contextelastic.ActionRestore) {
-		return contextelastic.ReasonArmDisallowed
-	}
-	if in.Capabilities.CheckAction(contextelastic.ActionRestore) != nil {
-		return contextelastic.ReasonCapabilityMissing
-	}
-	if _, err := contextelastic.CheckRoleActionAllowed(in.Snapshot.Role, contextelastic.ActionRestore, mode); err != nil {
+	_, roleErr := contextelastic.CheckRoleActionAllowed(in.Snapshot.Role, contextelastic.ActionRestore, mode)
+	r, err := ceadaptf5.TryArbiterRestoreReason(in.Snapshot.Arm.AllowsAction(contextelastic.ActionRestore), in.Capabilities.CheckAction(contextelastic.ActionRestore) == nil, roleErr == nil)
+	if err != nil {
 		return contextelastic.ReasonAuthorityDenied
 	}
-	return contextelastic.ReasonRestoreRequested
+	return contextelastic.ReasonCode(r)
 }
 
 func mapArbiterAction(dir int, in ContextElasticArbiterInput, mode contextelastic.Mode, baseJoint *contextelastic.JointSolveResult) (contextelastic.ActionKind, contextelastic.ReasonCode) {
-	if in.RestoreUrgent {
-		if r := arbiterRestoreAuthorized(in, mode); r != contextelastic.ReasonRestoreRequested {
-			return contextelastic.ActionKeep, r
-		}
-		return contextelastic.ActionRestore, contextelastic.ReasonRestoreRequested
+	restoreReason := ""
+	if in.RestoreUrgent || dir == cogitamus.ContextArbiterRestore {
+		restoreReason = string(arbiterRestoreAuthorized(in, mode))
 	}
-	if mode == contextelastic.ModeOff {
-		return contextelastic.ActionKeep, contextelastic.ReasonModeOff
-	}
-	var act contextelastic.ActionKind
-	switch dir {
-	case cogitamus.ContextArbiterAdmitOnly:
-		act = contextelastic.ActionAdmit
-	case cogitamus.ContextArbiterContextStep:
-		switch in.ContextTaperProposal {
-		case cogitamus.ContextTaperCompact:
-			act = contextelastic.ActionCompact
-		case cogitamus.ContextTaperRotate:
-			act = contextelastic.ActionRotate
-		case cogitamus.ContextTaperDefer:
-			act = contextelastic.ActionDefer
-		default:
-			if in.Capabilities.SupportsAction(contextelastic.ActionProject) {
-				act = contextelastic.ActionProject
-			} else {
-				act = contextelastic.ActionDemote
-			}
-		}
-	case cogitamus.ContextArbiterModelStep:
-		if in.ModelTaperProposal == cogitamus.TaperActionThinking {
-			act = contextelastic.ActionChangeEffort
-		} else {
-			act = contextelastic.ActionChangeModel
-		}
-	case cogitamus.ContextArbiterJointTransition:
-		act = contextelastic.ActionJointTransition
-	case cogitamus.ContextArbiterRestore:
-		act = contextelastic.ActionRestore
-	case cogitamus.ContextArbiterRescueEscalate:
-		if !in.CanEscalate {
-			return contextelastic.ActionKeep, contextelastic.ReasonAuthorityDenied
-		}
-		return contextelastic.ActionEscalate, contextelastic.ReasonEscalationRescue
-	default:
+	pre, err := ceadaptf5.TryResolveArbiterCandidate(
+		int64(dir), in.RestoreUrgent, decFariUtf8(restoreReason, 64), mode == contextelastic.ModeOff,
+		int64(in.ContextTaperProposal), int64(in.ModelTaperProposal),
+		in.Capabilities.SupportsAction(contextelastic.ActionProject), in.CanEscalate,
+		in.Streaming || in.PendingReview || in.IncompleteGroup, in.AtIdleBoundary, in.CleanLease,
+	)
+	if err != nil {
 		return contextelastic.ActionKeep, contextelastic.ReasonNoChange
 	}
-
-	if act == contextelastic.ActionRestore {
-		if r := arbiterRestoreAuthorized(in, mode); r != contextelastic.ReasonRestoreRequested {
-			return contextelastic.ActionKeep, r
-		}
-		return contextelastic.ActionRestore, contextelastic.ReasonRestoreRequested
+	if pre.Done {
+		return contextelastic.ActionKind(pre.Action), contextelastic.ReasonCode(pre.Reason)
 	}
-	if in.Streaming || in.PendingReview || in.IncompleteGroup {
-		return contextelastic.ActionKeep, contextelastic.ReasonUnsafeBoundary
+	act := contextelastic.ActionKind(pre.Action)
+	_, roleErr := contextelastic.CheckRoleActionAllowed(in.Snapshot.Role, act, mode)
+	fin, fErr := ceadaptf5.TryFinalizeArbiterAction(
+		pre.Action, in.Snapshot.Arm.AllowsAction(act), in.Capabilities.CheckAction(act) == nil,
+		roleErr == nil, baseJoint != nil && baseJoint.Selected.Candidate.Action == contextelastic.ActionKeep,
+	)
+	if fErr != nil {
+		return contextelastic.ActionKeep, contextelastic.ReasonNoChange
 	}
-	if act == contextelastic.ActionRotate && (!in.AtIdleBoundary || !in.CleanLease) {
-		return contextelastic.ActionKeep, contextelastic.ReasonUnsafeBoundary
-	}
-	if act == contextelastic.ActionJointTransition && in.ContextTaperProposal == cogitamus.ContextTaperRotate && (!in.AtIdleBoundary || !in.CleanLease) {
-		return contextelastic.ActionKeep, contextelastic.ReasonUnsafeBoundary
-	}
-	if !in.Snapshot.Arm.AllowsAction(act) {
-		return contextelastic.ActionKeep, contextelastic.ReasonArmDisallowed
-	}
-	if in.Capabilities.CheckAction(act) != nil {
-		return contextelastic.ActionKeep, contextelastic.ReasonCapabilityMissing
-	}
-	if _, err := contextelastic.CheckRoleActionAllowed(in.Snapshot.Role, act, mode); err != nil {
-		return contextelastic.ActionKeep, contextelastic.ReasonAuthorityDenied
-	}
-	if baseJoint != nil && baseJoint.Selected.Candidate.Action == contextelastic.ActionKeep && act != contextelastic.ActionEscalate {
-		return contextelastic.ActionKeep, contextelastic.ReasonBreakEvenLoss
-	}
-	return act, contextelastic.ReasonOK
+	return contextelastic.ActionKind(fin.Action), contextelastic.ReasonCode(fin.Reason)
 }
 
 func buildArbiterElasticDecision(
@@ -1858,22 +1601,11 @@ func buildArbiterElasticDecision(
 }
 
 func directiveNameForAction(a contextelastic.ActionKind) string {
-	switch a {
-	case contextelastic.ActionAdmit:
-		return "admit_only"
-	case contextelastic.ActionDemote, contextelastic.ActionProject, contextelastic.ActionCompact, contextelastic.ActionRotate:
-		return "context_step"
-	case contextelastic.ActionChangeEffort, contextelastic.ActionChangeModel:
-		return "model_step"
-	case contextelastic.ActionJointTransition:
-		return "joint_transition"
-	case contextelastic.ActionRestore:
-		return "restore"
-	case contextelastic.ActionEscalate:
-		return "rescue_escalate"
-	default:
+	d, err := ceadaptf5.TryDirectiveNameForAction(decFariUtf8(string(a), 32))
+	if err != nil {
 		return "hold"
 	}
+	return d
 }
 
 // ============================================================================
@@ -2187,24 +1919,14 @@ func validateCommonControlInputs(
 	if !validBudgetSnapshot(budget) {
 		return errors.New("invalid budget snapshot")
 	}
-	if hasNegativeInt64(counts...) {
+	code, err := ceadaptf5.TryValidateCountsAndFloats(counts, floats)
+	if err != nil || code == 1 {
 		return errors.New("negative counts")
 	}
-	for _, v := range floats {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
-			return errors.New("invalid float input")
-		}
+	if code == 2 {
+		return errors.New("invalid float input")
 	}
 	return nil
-}
-
-func hasNegativeInt64(vals ...int64) bool {
-	for _, v := range vals {
-		if v < 0 {
-			return true
-		}
-	}
-	return false
 }
 
 func effectiveModeForAdmission(backendMode, policyMode, snapMode contextelastic.Mode) contextelastic.Mode {
@@ -2230,33 +1952,15 @@ func validBudgetSnapshot(b *contextelastic.BudgetNodeSnapshot) bool {
 }
 
 func binBudgetFromNode(b *contextelastic.BudgetNodeSnapshot, configured bool, remPct float64) int {
+	var eff, spent int64
 	if b != nil {
-		eff := b.EffectiveAllowance()
-		if eff <= 0 {
-			return cogitamus.BudgetExhausted
-		}
-		rem := float64(max(int64(0), eff-b.SubtreeSpentUnits)) / float64(eff) * 100.0
-		return cogitamus.BinBudgetRemaining(true, rem, 30, 10)
+		eff, spent = b.EffectiveAllowance(), b.SubtreeSpentUnits
 	}
-	return cogitamus.BinBudgetRemaining(configured, remPct, 30, 10)
-}
-
-func binInt64(v int64, cuts ...int64) int {
-	for i, c := range cuts {
-		if v <= c {
-			return i
-		}
+	o, err := ceadaptf5.TryComputeBudgetRemPct(b != nil, eff, spent, configured, remPct)
+	if err != nil || o.Exhausted {
+		return cogitamus.BudgetExhausted
 	}
-	return len(cuts)
-}
-
-func binFloat(v float64, cuts ...float64) int {
-	for i, c := range cuts {
-		if v <= c {
-			return i
-		}
-	}
-	return len(cuts)
+	return cogitamus.BinBudgetRemaining(o.Configured, o.RemPct, 30, 10)
 }
 
 func binContextPressure(total, elastic, hard int64) int {

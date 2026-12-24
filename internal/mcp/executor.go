@@ -830,6 +830,9 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		if name == "nex_compute" {
 			return e.dispatchCompute(ctx, args)
 		}
+		if name == "nex_tool_discover" {
+			return e.dispatchToolDiscover(ctx, callerConvID, args)
+		}
 		if name == "nex_artifact_read" {
 			if _, ok := artifactURIArg(args); ok {
 				return e.dispatchArtifactRead(ctx, "", callerConvID, args)
@@ -843,7 +846,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	needsTopLevelResolve := true
 	switch name {
-	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_scriptum", "nex_federation_peers", "nex_compute", "nex_fari":
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_scriptum", "nex_federation_peers", "nex_compute", "nex_fari", "nex_tool_discover":
 		needsTopLevelResolve = false
 	case "nex_worker_manage":
 		if strings.EqualFold(action, "models") {
@@ -963,6 +966,8 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return e.dispatchSteer(swarmID, callerConvID, args)
 	case "nex_compute":
 		return e.dispatchCompute(ctx, args)
+	case "nex_tool_discover":
+		return e.dispatchToolDiscover(ctx, callerConvID, args)
 	default:
 		return nil, "", fmt.Errorf("unknown nectere MCP tool %q", name)
 	}

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"slices"
@@ -12,14 +13,56 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/costprof"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
 )
+
+func f5ClampUTF8(s string, maxBytes int) string {
+	s = strings.TrimSpace(s)
+	if maxBytes <= 0 || len(s) == 0 {
+		return ""
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	end := 0
+	for idx := range s {
+		if idx > maxBytes {
+			break
+		}
+		end = idx
+	}
+	return s[:end]
+}
+
+func f5FiniteOrZero(v float64) float64 {
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return 0
+	}
+	return v
+}
+
+func f5LowUTF8(s string, maxBytes int) string {
+	return f5ClampUTF8(strings.ToLower(strings.TrimSpace(s)), maxBytes)
+}
+
+func f5LowSlice(items []string, maxStrBytes int) []string {
+	out := make([]string, 0, len(items))
+	for _, item := range items {
+		out = append(out, f5LowUTF8(item, maxStrBytes))
+	}
+	return out
+}
 
 const (
 	CostTierTrivial  = placement.CostTierTrivial
@@ -121,23 +164,17 @@ func isDefaultEscalationLadder(ladder []string) bool {
 
 func parseEnvPct(envKey string, defaultPct float64) float64 {
 	raw := strings.TrimSpace(os.Getenv(envKey))
-	if raw == "" {
-		return defaultPct
+	if v, err := strconv.ParseFloat(raw, 64); raw != "" && err == nil && !math.IsNaN(v) && !math.IsInf(v, 0) {
+		return max(0.0, min(100.0, v))
 	}
-	v, err := strconv.ParseFloat(raw, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return defaultPct
-	}
-	return max(0.0, min(100.0, v))
+	return defaultPct
 }
 
-func LiteQuotaFloorPct() float64 { return parseEnvPct(EnvLiteQuotaFloorPct, DefaultLiteQuotaFloorPct) }
-func SoftQuotaFloorPct() float64 { return resources.SoftQuotaFloorPct() }
-func SoftQuotaFloorPctForFamily(family string) float64 {
-	return resources.SoftQuotaFloorPctForFamily(family)
-}
-func HardQuotaFloorPctForFamily(family string) float64 {
-	return placement.HardQuotaFloorPctForFamilyWithLookup(family, os.Getenv)
+func LiteQuotaFloorPct() float64                  { return parseEnvPct(EnvLiteQuotaFloorPct, DefaultLiteQuotaFloorPct) }
+func SoftQuotaFloorPct() float64                  { return resources.SoftQuotaFloorPct() }
+func SoftQuotaFloorPctForFamily(f string) float64 { return resources.SoftQuotaFloorPctForFamily(f) }
+func HardQuotaFloorPctForFamily(f string) float64 {
+	return placement.HardQuotaFloorPctForFamilyWithLookup(f, os.Getenv)
 }
 func WTUOpBFloorPct() float64 { return parseEnvPct(EnvWTUOpBFloorPct, DefaultWTUOpBFloorPct) }
 func Verifier3PFloorPct() float64 {
@@ -151,14 +188,12 @@ func CriticalOffloadPct() float64 {
 	return parseEnvPct(EnvCriticalOffloadPct, DefaultCriticalOrchestratorOffloadPct)
 }
 func NextLeadMarginPct() float64 { return parseEnvPct(EnvNextLeadMarginPct, DefaultNextLeadMarginPct) }
-
 func wtuVerifierRotationThreshold() int {
 	return parseTaperEnvPositiveInt(WTUVerifierRotationThreshold, EnvWTUVerifierRotationThreshold)
 }
 
 func isWTUBucketID(prof *compiledProfile, bid string) bool {
-	bid = strings.TrimSpace(bid)
-	if bid == "" {
+	if bid = strings.TrimSpace(bid); bid == "" {
 		return false
 	}
 	if strings.Contains(strings.ToLower(bid), "wtu") {
@@ -172,60 +207,47 @@ func isWTUBucketID(prof *compiledProfile, bid string) bool {
 
 func isAntigravityModelRef(s string) bool {
 	trimmed := strings.TrimSpace(s)
-	if trimmed == "" {
-		return false
-	}
-	return hasAntigravityModelMarker(trimmed) || strings.HasPrefix(strings.ToUpper(trimmed), "MODEL_")
+	return trimmed != "" && (hasAntigravityModelMarker(trimmed) || strings.HasPrefix(strings.ToUpper(trimmed), "MODEL_"))
 }
 
 func isWTUModelQuery(label, enum, req string) bool {
 	prof := currentCompiledProfile()
-	if entry, ok := prof.lookupAny(enum, req, label); ok && entry.bucketID != "" {
-		return isWTUBucketID(prof, entry.bucketID)
+	entry, eOK := prof.lookupAny(enum, req, label)
+	hintBID := strings.TrimSpace(prof.enumBucketHints[strings.ToUpper(strings.TrimSpace(enum))])
+	fam := inferModelFamilyWithProfile(label, enum, req, prof)
+	agRef := isAntigravityModelRef(enum) || isAntigravityModelRef(label) || isAntigravityModelRef(req)
+	any3PWTU := false
+	if !eOK && hintBID == "" && placement.Is3PQuotaFamily(fam) && agRef {
+		any3PWTU = slices.ContainsFunc(prof.raw.Buckets, func(b modelprofile.BucketSpec) bool {
+			return (b.HasFamily(fam) || placement.Is3PQuotaFamily(b.Family)) && isWTUBucketID(prof, b.BucketID)
+		}) || slices.ContainsFunc(prof.models, func(s modelprofile.ModelSpec) bool {
+			return (strings.EqualFold(strings.TrimSpace(s.Family), fam) || placement.Is3PQuotaFamily(s.Family)) && isWTUBucketID(prof, s.BucketID)
+		})
 	}
-	if bid := strings.TrimSpace(prof.enumBucketHints[strings.ToUpper(strings.TrimSpace(enum))]); bid != "" {
-		return isWTUBucketID(prof, bid)
-	}
-	if fam := inferModelFamilyWithProfile(label, enum, req, prof); placement.Is3PQuotaFamily(fam) &&
-		(isAntigravityModelRef(enum) || isAntigravityModelRef(label) || isAntigravityModelRef(req)) {
-		for _, b := range prof.raw.Buckets {
-			if (b.HasFamily(fam) || placement.Is3PQuotaFamily(b.Family)) && isWTUBucketID(prof, b.BucketID) {
-				return true
-			}
-		}
-		for _, s := range prof.models {
-			if (strings.EqualFold(strings.TrimSpace(s.Family), fam) || placement.Is3PQuotaFamily(s.Family)) && isWTUBucketID(prof, s.BucketID) {
-				return true
-			}
-		}
-	}
-	return false
+	res, err := costprof.TryAppEvalWtuModelQuery(eOK && entry.bucketID != "", isWTUBucketID(prof, entry.bucketID), hintBID != "", isWTUBucketID(prof, hintBID), placement.Is3PQuotaFamily(fam), agRef, any3PWTU)
+	return err == nil && res
 }
 
 func verifierRotationThresholdForModel(label, enum, req string) int {
-	if isWTUModelQuery(label, enum, req) {
-		return wtuVerifierRotationThreshold()
+	v, err := costprof.TryAppRotationThreshold(isWTUModelQuery(label, enum, req), int64(wtuVerifierRotationThreshold()), VerifierRotationThreshold)
+	if err != nil {
+		return VerifierRotationThreshold
 	}
-	return VerifierRotationThreshold
+	return int(v)
 }
 
 func verifierRotationThresholdForMember(mem *MemberRecord) int {
-	if mem == nil {
+	isWTU := mem != nil && (isWTUMemberModel(mem) || isWTUModelQuery(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
+	v, err := costprof.TryAppRotationThreshold(isWTU, int64(wtuVerifierRotationThreshold()), VerifierRotationThreshold)
+	if err != nil {
 		return VerifierRotationThreshold
 	}
-	if isWTUMemberModel(mem) || isWTUModelQuery(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested) {
-		return wtuVerifierRotationThreshold()
-	}
-	return VerifierRotationThreshold
+	return int(v)
 }
 
 // IsFlashTrustBucket reports whether bid carries the "flash_trust" bucket role
 // in the active ModelProfile.
 func IsFlashTrustBucket(bid string) bool {
-	return currentCompiledProfile().isFlashTrustBucket(bid)
-}
-
-func isFlashTrustBucket(bid string) bool {
 	return currentCompiledProfile().isFlashTrustBucket(bid)
 }
 
@@ -295,17 +317,10 @@ func ModelRoleTag(m lsclient.ModelInfo) string {
 }
 
 func modelRoleTagWithProfile(prof *compiledProfile, m lsclient.ModelInfo, catalog []lsclient.ModelInfo) string {
-	if tag, ok := ClaudeModelRoleTag(m); ok {
-		return tag
-	}
-	if tag, ok := OpenCodeModelRoleTag(m); ok {
-		return tag
-	}
-	if tag, ok := CursorModelRoleTag(m); ok {
-		return tag
-	}
-	if tag, ok := CodexModelRoleTag(m); ok {
-		return tag
+	for _, fn := range []func(lsclient.ModelInfo) (string, bool){ClaudeModelRoleTag, OpenCodeModelRoleTag, CursorModelRoleTag, CodexModelRoleTag} {
+		if tag, ok := fn(m); ok {
+			return tag
+		}
 	}
 	low := modelSearchText(m, false)
 	entry, known := prof.lookupModelInfo(m)
@@ -321,20 +336,16 @@ func modelRoleTagWithProfile(prof *compiledProfile, m lsclient.ModelInfo, catalo
 		}
 	}
 	bid := nonEmpty(strings.TrimSpace(m.BucketID), nonEmpty(entry.bucketID, enrolledBucket))
-	switch {
-	case prof.isLiteModel(m) || rank == 1:
-		return "trivial · primary lite"
-	case (known && rank == 4 && prof.isProNextBucket(bid) && !prof.isOrchestratorModel(entry.enum)) ||
-		containsAny(low, "pro-next", "pro next", "pro-max", "pro max"):
-		return "complex/critical · primary pro next"
-	case (known && rank == 2 && prof.isFlashNextBucket(bid)) ||
-		containsAny(low, "flash-next", "flash next"):
-		return "standard · primary flash"
-	case known && rank == 4 && prof.isFlashTrustBucket(bid) && !prof.isNextModelBucket(bid):
-		return "complex/critical · call-metered flash trust"
-	default:
-		return CostTierFromRank(rank)
+	tag, err := costprof.TryAppModelRoleTag(costprof.F5RoleTagIn{
+		LowText: f5ClampUTF8(low, 512), EnumStr: f5ClampUTF8(entry.enum, 128), BucketId: f5ClampUTF8(bid, 128),
+		Rank: int64(rank), Known: known, IsLite: prof.isLiteModel(m), IsProNext: prof.isProNextBucket(bid),
+		IsOrch: prof.isOrchestratorModel(entry.enum), IsFlashNext: prof.isFlashNextBucket(bid),
+		IsFlashTrust: prof.isFlashTrustBucket(bid), IsNext: prof.isNextModelBucket(bid),
+	}, f5ClampUTF8(CostTierFromRank(rank), 64))
+	if err != nil {
+		return ""
 	}
+	return tag
 }
 
 func isTopEffortToken(s string) bool {
@@ -389,43 +400,38 @@ func hasTopEffortInCatalog(m lsclient.ModelInfo, catalog []lsclient.ModelInfo) b
 // CrossFamilyPair returns the preferred opposing family for cross-family pairing,
 // spillover, and witness selection. Non-Google families ("anthropic", "xai", "openai")
 // pair with "google"; "google" pairs with "anthropic".
+func inferFamilyOrRankForRef(s string) (string, int) {
+	_, _, fam, rank, _ := resolveModelOrInfer(s)
+	if fam == "" || fam == "other" {
+		if inf := inferModelFamily(s, s, s); inf != "" && inf != "other" {
+			fam = inf
+		}
+	}
+	return fam, rank
+}
+
 func CrossFamilyPair(family string) string {
 	if opp := placement.CrossFamilyOpposite(family); opp != "" {
 		return opp
 	}
-	_, _, inferred, _, _ := resolveModelOrInfer(family)
-	if inferred == "" || inferred == "other" {
-		inferred = inferModelFamily(family, family, family)
-	}
-	return placement.CrossFamilyOpposite(inferred)
+	fam, _ := inferFamilyOrRankForRef(family)
+	return placement.CrossFamilyOpposite(fam)
 }
 
-// AreCrossFamily reports whether two model IDs or family names belong to distinct
-// recognized families suitable for independent cross-family pairing.
 func AreCrossFamily(a, b string) bool {
-	resolveFam := func(s string) string {
-		if fam := placement.NormalizeCrossFamily(s); fam != "" {
-			return fam
+	norm := func(s string) string {
+		if f := placement.NormalizeCrossFamily(s); f != "" {
+			return f
 		}
-		_, _, fam, _, _ := resolveModelOrInfer(s)
-		if fam == "" || fam == "other" {
-			fam = inferModelFamily(s, s, s)
-		}
-		return placement.NormalizeCrossFamily(fam)
+		f, _ := inferFamilyOrRankForRef(s)
+		return placement.NormalizeCrossFamily(f)
 	}
-	fa, fb := resolveFam(a), resolveFam(b)
+	fa, fb := norm(a), norm(b)
 	return fa != "" && fb != "" && fa != fb
 }
 
-// SpilloverModel selects an equivalent-tier worker model alias in an unfrozen
-// alternate family when the current (or preferred) family is frozen.
 func SpilloverModel(currentModel, preferredFamily string, qc *FamilyQuotaController) string {
-	_, _, curFam, curRank, _ := resolveModelOrInfer(currentModel)
-	if curFam == "" || curFam == "other" {
-		if inferred := inferModelFamily(currentModel, currentModel, currentModel); inferred != "" && inferred != "other" {
-			curFam = inferred
-		}
-	}
+	curFam, curRank := inferFamilyOrRankForRef(currentModel)
 	pref := normalizeQuotaFamily(preferredFamily)
 	if pref == "" && placement.HasExplicitXAIMarker(preferredFamily) {
 		pref = "xai"
@@ -434,26 +440,13 @@ func SpilloverModel(currentModel, preferredFamily string, qc *FamilyQuotaControl
 	if qc != nil {
 		isFrozen = qc.IsFrozen
 	}
-	target := placement.SelectSpilloverFamily(placement.SpilloverFamilyInput{
-		CurrentFamily:   curFam,
-		PreferredFamily: pref,
-		IsFrozen:        isFrozen,
-	})
-	if target == "" {
-		return ""
-	}
+	target := placement.SelectSpilloverFamily(placement.SpilloverFamilyInput{CurrentFamily: curFam, PreferredFamily: pref, IsFrozen: isFrozen})
 	if placement.Is3PQuotaFamily(target) {
 		tier := CostTierFromRank(curRank)
 		if curRank <= 2 {
 			tier = CostTierStandard
 		}
-		if al := currentCompiledProfile().threePVerifierAliasForTier(target, tier); al != "" {
-			return al
-		}
-		if m := map[int]string{1: "opus-low", 2: "opus-low", 3: "opus-medium", 4: "opus-high"}[curRank]; m != "" {
-			return m
-		}
-		return "opus-high"
+		return nonEmpty(currentCompiledProfile().threePVerifierAliasForTier(target, tier), nonEmpty(map[int]string{1: "opus-low", 2: "opus-low", 3: "opus-medium", 4: "opus-high"}[curRank], "opus-high"))
 	}
 	if target != "google" {
 		return ""
@@ -484,11 +477,11 @@ func (lt *LatencyTracker) Record(family string, d time.Duration) {
 	if lt.familyEMA == nil {
 		lt.familyEMA, lt.hasSamples = make(map[string]float64), make(map[string]bool)
 	}
-	if !lt.hasSamples[fam] {
-		lt.familyEMA[fam], lt.hasSamples[fam] = ms, true
+	next, err := costprof.TryAppLatencyEma(lt.hasSamples[fam], f5FiniteOrZero(lt.familyEMA[fam]), f5FiniteOrZero(ms), f5FiniteOrZero(lt.alpha))
+	if err != nil {
 		return
 	}
-	lt.familyEMA[fam] = lt.alpha*ms + (1.0-lt.alpha)*lt.familyEMA[fam]
+	lt.familyEMA[fam], lt.hasSamples[fam] = next, true
 }
 
 func (lt *LatencyTracker) EMAMs(family string) float64 {
@@ -503,12 +496,14 @@ func (lt *LatencyTracker) EMAMs(family string) float64 {
 	}
 	return lt.defaultMs
 }
-
 func (lt *LatencyTracker) EMA(family string) time.Duration {
 	return time.Duration(lt.EMAMs(family) * float64(time.Millisecond))
 }
 func (lt *LatencyTracker) Score(family string, inFlight, reviewsCompleted int) float64 {
-	return float64(max(0, inFlight)+1) * lt.EMAMs(family) * min(1.15, 1.0+0.015*float64(max(0, reviewsCompleted)))
+	if sc, err := costprof.TryAppLatencyScore(f5FiniteOrZero(lt.EMAMs(family)), int64(inFlight), int64(reviewsCompleted)); err == nil {
+		return sc
+	}
+	return lt.EMAMs(family)
 }
 func (lt *LatencyTracker) PreferTwoToOneAnthropic(numVerifiers int) bool {
 	if lt == nil || numVerifiers < 3 {
@@ -530,13 +525,11 @@ type BucketMeta = resources.BucketMeta
 type BucketStatus = resources.BucketStatus
 
 func parseModelResetTime(raw string) time.Time {
-	rs := strings.TrimSpace(raw)
-	if rs == "" {
-		return time.Time{}
-	}
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
-		if t, err := time.Parse(layout, rs); err == nil {
-			return t.UTC()
+	if rs := strings.TrimSpace(raw); rs != "" {
+		for _, layout := range []string{time.RFC3339Nano, time.RFC3339} {
+			if t, err := time.Parse(layout, rs); err == nil {
+				return t.UTC()
+			}
 		}
 	}
 	return time.Time{}
@@ -553,49 +546,6 @@ func inferUnitFromBucketID(bid string) string {
 	return res
 }
 
-func applyHintDefaults(meta *BucketMeta, hint BucketMeta) {
-	if meta.Unit == "" {
-		meta.Unit = hint.Unit
-	}
-	if meta.Capacity <= 0 {
-		meta.Capacity = hint.Capacity
-	}
-	if meta.Window == "" {
-		meta.Window = hint.Window
-	}
-	if meta.Family == "" || meta.Family == "other" {
-		meta.Family = hint.Family
-	}
-}
-
-func overrideMetaFromModel(meta *BucketMeta, m lsclient.ModelInfo, fam string) {
-	if fam != "" && fam != "other" {
-		meta.Family = fam
-	}
-	if u := strings.TrimSpace(m.QuotaUnit); u != "" {
-		meta.Unit = u
-	}
-	if w := strings.TrimSpace(m.QuotaWindow); w != "" {
-		meta.Window = w
-	}
-	if m.QuotaCapacity > 0 {
-		meta.Capacity = float64(m.QuotaCapacity)
-	}
-}
-
-func resolveMetaWithHint(m lsclient.ModelInfo, bid, fam string, hint BucketMeta, isHint bool) BucketMeta {
-	meta := hint
-	meta.BucketID, meta.IsStaticHint = bid, isHint
-	if fam != "" && fam != "other" {
-		meta.Family = fam
-	}
-	if meta.Unit == "" {
-		meta.Unit = inferUnitFromBucketID(bid)
-	}
-	overrideMetaFromModel(&meta, m, fam)
-	return meta
-}
-
 // ResolveVirtualBuckets resolves every model in models (keyed by ModelEnum)
 // through the 3-tier hybrid virtual bucket pipeline using active ModelProfile hints.
 func ResolveVirtualBuckets(models []lsclient.ModelInfo) map[string]BucketMeta {
@@ -604,145 +554,106 @@ func ResolveVirtualBuckets(models []lsclient.ModelInfo) map[string]BucketMeta {
 
 func resolveVirtualBucketsWithProfile(models []lsclient.ModelInfo, prof *compiledProfile) map[string]BucketMeta {
 	out := make(map[string]BucketMeta, len(models))
-	type tier2Item struct {
-		model      lsclient.ModelInfo
+	type itemMeta struct {
 		enum, fam  string
+		hintFams   []string
 		roundedPct float64
-		resetAt    time.Time
+		resetUnix  int64
 	}
-	var tier2 []tier2Item
-	var tier3 []lsclient.ModelInfo
-
+	inItems, metas := make([]costprof.F5VirtualBucketItemIn, 0, len(models)), make([]itemMeta, 0, len(models))
 	for _, m := range models {
 		enum := strings.TrimSpace(m.ModelEnum)
 		if enum == "" {
 			continue
 		}
-		fam := prof.autoEnrollModelWithCatalog(m, models).family
-		if bid := strings.TrimSpace(m.BucketID); bid != "" {
-			meta := BucketMeta{BucketID: bid, Family: fam, Unit: strings.TrimSpace(m.QuotaUnit), Window: strings.TrimSpace(m.QuotaWindow), Capacity: float64(m.QuotaCapacity)}
-			if hint, ok := prof.bucketMetaForID(bid); ok {
-				applyHintDefaults(&meta, hint)
-			}
-			meta.Unit = nonEmpty(meta.Unit, inferUnitFromBucketID(bid))
-			out[enum] = meta
-			continue
-		}
-		if rt := parseModelResetTime(m.ResetTime); m.QuotaKnown && m.QuotaPct < 100.0 && !rt.IsZero() {
-			tier2 = append(tier2, tier2Item{m, enum, fam, math.Round(m.QuotaPct*100) / 100, rt})
-			continue
-		}
-		tier3 = append(tier3, m)
+		fam, rt, rawBID := prof.autoEnrollModelWithCatalog(m, models).family, parseModelResetTime(m.ResetTime), strings.TrimSpace(m.BucketID)
+		hintBID := nonEmpty(rawBID, prof.bucketIDForModelInfo(m))
+		hint, hasHint := prof.bucketMetaForID(hintBID)
+		rounded := math.Round(m.QuotaPct*100) / 100
+		metas = append(metas, itemMeta{enum: enum, fam: fam, hintFams: hint.Families, roundedPct: rounded, resetUnix: rt.Unix()})
+		inItems = append(inItems, costprof.F5VirtualBucketItemIn{
+			OrigIdx: int64(len(inItems)), LowFam: f5ClampUTF8(fam, 64), EnumStr: f5ClampUTF8(enum, 128), LowBucketId: f5LowUTF8(rawBID, 128),
+			BucketId: f5ClampUTF8(rawBID, 128), HintBucketId: f5ClampUTF8(nonEmpty(hint.BucketID, hintBID), 128),
+			HintUnit: f5ClampUTF8(hint.Unit, 64), HintWindow: f5ClampUTF8(hint.Window, 64), HintFamily: f5ClampUTF8(hint.Family, 64),
+			HintCapacity: f5FiniteOrZero(hint.Capacity), HasHint: hasHint, QuotaUnit: f5ClampUTF8(m.QuotaUnit, 64),
+			QuotaWindow: f5ClampUTF8(m.QuotaWindow, 64), QuotaCapacity: float64(m.QuotaCapacity), QuotaKnown: m.QuotaKnown,
+			QuotaPct: f5FiniteOrZero(rounded), ResetUnix: rt.Unix(), HasReset: !rt.IsZero(),
+		})
 	}
-
-	slices.SortFunc(tier2, func(a, b tier2Item) int {
-		return cmp.Or(cmp.Compare(a.fam, b.fam), cmp.Compare(a.roundedPct, b.roundedPct), a.resetAt.Compare(b.resetAt), cmp.Compare(a.enum, b.enum))
-	})
-	for i := 0; i < len(tier2); {
-		anchor, j := tier2[i], i+1
-		for j < len(tier2) && tier2[j].fam == anchor.fam && tier2[j].roundedPct == anchor.roundedPct && tier2[j].resetAt.Sub(anchor.resetAt) <= time.Second {
-			j++
-		}
-		meta := BucketMeta{BucketID: fmt.Sprintf("cluster:%s:%d:%.2f", anchor.fam, anchor.resetAt.Unix(), anchor.roundedPct)}
-		var hintUnit, hintWin string
-		var hintCap float64
-		var hintConflict bool
-		for _, item := range tier2[i:j] {
-			overrideMetaFromModel(&meta, item.model, "")
-			if hbid := prof.bucketIDForModelInfo(item.model); hbid != "" {
-				if h, ok := prof.bucketMetaForID(hbid); ok {
-					if hintUnit == "" {
-						hintUnit, hintCap, hintWin = h.Unit, h.Capacity, h.Window
-					} else if hintUnit != h.Unit {
-						hintConflict = true
-					}
-				}
-			}
-		}
-		if !hintConflict && hintUnit != "" {
-			applyHintDefaults(&meta, BucketMeta{Unit: hintUnit, Capacity: hintCap, Window: hintWin})
-		}
-		meta.Unit = nonEmpty(meta.Unit, "calls")
-		for _, item := range tier2[i:j] {
-			mc := meta
-			mc.Family = item.fam
-			out[item.enum] = mc
-		}
-		i = j
+	res, err := costprof.TryAppResolveVirtualBuckets(inItems)
+	if err != nil {
+		return out
 	}
-
-	for _, m := range tier3 {
-		enum, fam := strings.TrimSpace(m.ModelEnum), prof.autoEnrollModelWithCatalog(m, models).family
-		if hbid := prof.bucketIDForModelInfo(m); hbid != "" {
-			hint, ok := prof.bucketMetaForID(hbid)
-			if !ok {
-				hint = BucketMeta{BucketID: hbid, Family: fam, Unit: inferUnitFromBucketID(hbid), IsStaticHint: true}
-			}
-			out[enum] = resolveMetaWithHint(m, hint.BucketID, fam, hint, true)
-			continue
+	for _, r := range res {
+		it, bid, fams := metas[r.OrigIdx], r.BucketId, []string(nil)
+		if r.Tier == 2 {
+			anch := metas[r.AnchorIdx]
+			bid = fmt.Sprintf("cluster:%s:%d:%.2f", anch.fam, anch.resetUnix, anch.roundedPct)
+		} else if bid == "" {
+			bid = fmt.Sprintf("unmapped:%s:%s", it.fam, it.enum)
+		} else {
+			fams = it.hintFams
 		}
-		out[enum] = resolveMetaWithHint(m, fmt.Sprintf("unmapped:%s:%s", fam, enum), fam, BucketMeta{Unit: "calls"}, false)
+		out[it.enum] = BucketMeta{BucketID: bid, Family: r.Family, Families: fams, Unit: r.Unit, Window: r.Window, Capacity: r.Capacity, IsStaticHint: r.IsStaticHint}
 	}
 	return out
 }
 
-type FamilyQuotaController struct {
-	*resources.FamilyAdmission
+type quotaTelemetryHost struct {
 	telemetry   *quotaTelemetryTracker
 	telemetryMu sync.Mutex
 }
 
+func (h *quotaTelemetryHost) ensureTelemetry() *quotaTelemetryTracker {
+	if h == nil {
+		return nil
+	}
+	h.telemetryMu.Lock()
+	defer h.telemetryMu.Unlock()
+	if h.telemetry == nil {
+		h.telemetry = newQuotaTelemetryTracker()
+	}
+	return h.telemetry
+}
+
+// SetTelemetryStore attaches or clears the SQLite store used for async telemetry persistence.
+func (h *quotaTelemetryHost) SetTelemetryStore(s *decisions.Store) {
+	if h != nil {
+		h.ensureTelemetry().setStore(s)
+	}
+}
+
+// FlushTelemetry drains pending async telemetry writes.
+func (h *quotaTelemetryHost) FlushTelemetry(ctx context.Context) error {
+	if t := h.peekTelemetry(); t != nil {
+		return t.flush(ctx)
+	}
+	return nil
+}
+
+// CloseTelemetry stops the async telemetry worker.
+func (h *quotaTelemetryHost) CloseTelemetry() {
+	if t := h.peekTelemetry(); t != nil {
+		t.close()
+	}
+}
+
+func (h *quotaTelemetryHost) peekTelemetry() *quotaTelemetryTracker {
+	if h == nil {
+		return nil
+	}
+	h.telemetryMu.Lock()
+	defer h.telemetryMu.Unlock()
+	return h.telemetry
+}
+
+type FamilyQuotaController struct {
+	*resources.FamilyAdmission
+	quotaTelemetryHost
+}
+
 func NewFamilyQuotaController(maxLocal int) *FamilyQuotaController {
 	return &FamilyQuotaController{FamilyAdmission: resources.NewFamilyAdmission(maxLocal)}
-}
-
-func (c *FamilyQuotaController) ensureTelemetry() *quotaTelemetryTracker {
-	if c == nil {
-		return nil
-	}
-	c.telemetryMu.Lock()
-	defer c.telemetryMu.Unlock()
-	if c.telemetry == nil {
-		c.telemetry = newQuotaTelemetryTracker()
-	}
-	return c.telemetry
-}
-
-// SetTelemetryStore attaches or clears the SQLite store used for async family
-// 429 telemetry persistence on FamilyQuotaController.
-func (c *FamilyQuotaController) SetTelemetryStore(s *decisions.Store) {
-	if c == nil {
-		return
-	}
-	c.ensureTelemetry().setStore(s)
-}
-
-// FlushTelemetry drains pending async telemetry writes on FamilyQuotaController.
-func (c *FamilyQuotaController) FlushTelemetry(ctx context.Context) error {
-	if c == nil {
-		return nil
-	}
-	c.telemetryMu.Lock()
-	t := c.telemetry
-	c.telemetryMu.Unlock()
-	if t == nil {
-		return nil
-	}
-	return t.flush(ctx)
-}
-
-// CloseTelemetry stops the async telemetry worker on FamilyQuotaController.
-func (c *FamilyQuotaController) CloseTelemetry() {
-	if c == nil {
-		return
-	}
-	c.telemetryMu.Lock()
-	t := c.telemetry
-	c.telemetryMu.Unlock()
-	if t == nil {
-		return
-	}
-	t.close()
 }
 func (c *FamilyQuotaController) admission() *resources.FamilyAdmission {
 	if c == nil {
@@ -767,28 +678,15 @@ func (c *FamilyQuotaController) UpdateFromModelsSeq(seq uint64, models []lsclien
 
 type BucketQuotaController struct {
 	*resources.BucketAdmission
-	telemetry   *quotaTelemetryTracker
-	telemetryMu sync.Mutex
+	quotaTelemetryHost
 }
 
 func NewBucketQuotaController(maxLocal int) *BucketQuotaController {
 	prof := currentCompiledProfile()
 	return &BucketQuotaController{
-		BucketAdmission: resources.NewBucketAdmission(maxLocal, prof.bucketHints, prof.enumBucketHints),
-		telemetry:       newQuotaTelemetryTracker(),
+		BucketAdmission:    resources.NewBucketAdmission(maxLocal, prof.bucketHints, prof.enumBucketHints),
+		quotaTelemetryHost: quotaTelemetryHost{telemetry: newQuotaTelemetryTracker()},
 	}
-}
-
-func (c *BucketQuotaController) ensureTelemetry() *quotaTelemetryTracker {
-	if c == nil {
-		return nil
-	}
-	c.telemetryMu.Lock()
-	defer c.telemetryMu.Unlock()
-	if c.telemetry == nil {
-		c.telemetry = newQuotaTelemetryTracker()
-	}
-	return c.telemetry
 }
 func (c *BucketQuotaController) admission() *resources.BucketAdmission {
 	if c == nil {
@@ -807,19 +705,13 @@ func (c *BucketQuotaController) TryAcquireForRole(id, role string) bool {
 	return c.TryAcquireForQuotaClass(id, "", role)
 }
 func (c *BucketQuotaController) TryAcquireForQuotaClass(id, class, role string) bool {
-	if c == nil {
-		return true
-	}
-	return c.TryAcquire(id, UsesVerifierReserve(class, role))
+	return c == nil || c.TryAcquire(id, UsesVerifierReserve(class, role))
 }
 func (c *BucketQuotaController) IsFamilyFrozenForRole(family, role string) bool {
 	return c.IsFamilyUnavailableForQuotaClass(family, "", role)
 }
 func (c *BucketQuotaController) IsFamilyUnavailableForQuotaClass(family, class, role string) bool {
-	if c == nil {
-		return false
-	}
-	return c.IsFamilyUnavailable(family, UsesVerifierReserve(class, role))
+	return c != nil && c.IsFamilyUnavailable(family, UsesVerifierReserve(class, role))
 }
 
 func isSingleBucketReserveFamily(family string) bool {
@@ -848,10 +740,6 @@ type aggregatedBuckets struct {
 	labelBuckets map[string]string
 	live3PCount  int
 	has3PCatalog bool
-}
-
-func aggregateModelBuckets(models []lsclient.ModelInfo, now time.Time, prof *compiledProfile) aggregatedBuckets {
-	return aggregateModelBucketsWithProfile(models, now, prof, "")
 }
 
 func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time, prof *compiledProfile, profile string) aggregatedBuckets {
@@ -892,106 +780,77 @@ func aggregateModelBucketsWithProfile(models []lsclient.ModelInfo, now time.Time
 			bv = &cascadeBucketView{meta: meta}
 			res.byBucket[meta.BucketID] = bv
 		}
-		if mf := strings.ToLower(strings.TrimSpace(meta.Family)); mf != "" && mf != "other" && !bv.meta.MatchesFamily(mf) {
-			bv.meta.Families = append(bv.meta.Families, mf)
+		addBVFam := func(f string) {
+			if fl := strings.ToLower(strings.TrimSpace(f)); fl != "" && fl != "other" && !bv.meta.MatchesFamily(fl) {
+				bv.meta.Families = append(bv.meta.Families, fl)
+			}
 		}
+		addBVFam(meta.Family)
 		if bs, ok := prof.bucketSpec(meta.BucketID); ok {
 			for _, sf := range bs.AllFamilies() {
-				if sf != "" && !bv.meta.MatchesFamily(sf) {
-					bv.meta.Families = append(bv.meta.Families, sf)
-				}
+				addBVFam(sf)
 			}
-		}
-		if prof.bucketHasRole(meta.BucketID, "3p_reserve") {
+		} else if prof.bucketHasRole(prof.bucketIDForModelInfo(m), "3p_reserve") {
 			bvHas3PReserve[meta.BucketID] = true
-		} else if _, inProfile := prof.bucketSpec(meta.BucketID); !inProfile {
-			if sbid := prof.bucketIDForModelInfo(m); prof.bucketHasRole(sbid, "3p_reserve") {
-				bvHas3PReserve[meta.BucketID] = true
+		}
+		bvHas3PReserve[meta.BucketID] = bvHas3PReserve[meta.BucketID] || prof.bucketHasRole(meta.BucketID, "3p_reserve")
+		if rt := parseModelResetTime(m.ResetTime); !rt.IsZero() {
+			if fallbackResets[meta.BucketID].IsZero() || rt.Before(fallbackResets[meta.BucketID]) {
+				fallbackResets[meta.BucketID] = rt
+			}
+			if !m.Disabled && (bv.resetAt.IsZero() || rt.Before(bv.resetAt)) {
+				bv.resetAt = rt
 			}
 		}
-		rt := parseModelResetTime(m.ResetTime)
-		if !rt.IsZero() && (fallbackResets[meta.BucketID].IsZero() || rt.Before(fallbackResets[meta.BucketID])) {
-			fallbackResets[meta.BucketID] = rt
-		}
-		if m.Disabled {
-			continue
-		}
-		bv.anyEnabled = true
-		if m.QuotaKnown && (!bv.quotaKnown || m.QuotaPct < bv.quotaPct) {
-			bv.quotaKnown, bv.quotaPct = true, m.QuotaPct
-		}
-		if !rt.IsZero() && (bv.resetAt.IsZero() || rt.Before(bv.resetAt)) {
-			bv.resetAt = rt
+		if !m.Disabled {
+			bv.anyEnabled = true
+			if m.QuotaKnown && (!bv.quotaKnown || m.QuotaPct < bv.quotaPct) {
+				bv.quotaKnown, bv.quotaPct = true, m.QuotaPct
+			}
 		}
 	}
 
-	liveEnabledBuckets := 0
-	liveEnabledByFamily := make(map[string]int)
+	liveEnabledBuckets, liveEnabledByFamily := 0, make(map[string]int)
 	for _, bv := range res.byBucket {
 		if !bv.anyEnabled {
 			continue
 		}
 		liveEnabledBuckets++
 		for _, fam := range bv.meta.AllFamilies() {
-			if fam == "" || strings.EqualFold(fam, "auto") {
-				continue
+			if fam != "" && !strings.EqualFold(fam, "auto") {
+				liveEnabledByFamily[fam]++
 			}
-			liveEnabledByFamily[fam]++
 		}
 	}
-	reservePct := VerifierReservePct()
-	verifier3PFloor := Verifier3PFloorPct()
+	reservePct, verifier3PFloor := VerifierReservePct(), Verifier3PFloorPct()
 	soleClaudeCatalog := IsClaudeModelCatalog(models, p) && liveEnabledBuckets == 1 && liveEnabledByFamily["anthropic"] == 1
-	profHasAny3PReserve := false
-	for _, b := range prof.bucketSpecByLow {
-		if b.HasRole("3p_reserve") {
-			profHasAny3PReserve = true
-			break
-		}
-	}
+	profHasAny3PReserve := slices.ContainsFunc(slices.Collect(maps.Values(prof.bucketSpecByLow)), func(b modelprofile.BucketSpec) bool { return b.HasRole("3p_reserve") })
 	multiPool := liveEnabledBuckets > 1 && len(liveEnabledByFamily) > 1
 	for bid, bv := range res.byBucket {
-		bv.disabledAll = !bv.anyEnabled
-		if bv.resetAt.IsZero() {
-			bv.resetAt = fallbackResets[bid]
-		}
-		rawObs := rawBucketTelemetryObs{
-			resetAt:    bv.resetAt,
-			quotaPct:   bv.quotaPct,
-			quotaKnown: bv.quotaKnown,
-		}
-		if !bv.disabledAll && !bv.resetAt.IsZero() && !now.Before(bv.resetAt) {
-			rawObs.expired = true
-			bv.expired, bv.resetAt, bv.quotaKnown = true, time.Time{}, false
+		bv.resetAt = cmp.Or(bv.resetAt, fallbackResets[bid])
+		rawObs := rawBucketTelemetryObs{resetAt: bv.resetAt, quotaPct: bv.quotaPct, quotaKnown: bv.quotaKnown}
+		if bv.anyEnabled && !bv.resetAt.IsZero() && !now.Before(bv.resetAt) {
+			rawObs.expired, bv.expired, bv.resetAt, bv.quotaKnown = true, true, time.Time{}, false
 		}
 		res.rawObs[bid] = rawObs
 		hardFloor := HardQuotaFloorPctForFamily(bv.meta.Family)
 		if bv.meta.Has3PFamily() {
 			hardFloor = HardQuotaFloorPctForFamily("anthropic")
 		}
-		freezeFloor := hardFloor
-		if bv.meta.Has3PFamily() && multiPool && !soleClaudeCatalog && !codexCatalog {
-			freezeFloor = placement.EffectiveExpiringFloorPct(max(freezeFloor, verifier3PFloor), hardFloor, bv.resetAt, now)
-		}
-		bv.freezeFloorPct = freezeFloor
-		bv.frozen = bv.disabledAll || (!bv.expired && bv.quotaKnown && bv.quotaPct <= freezeFloor)
-		has3PReserve := prof.bucketHasRole(bid, "3p_reserve") || bvHas3PReserve[bid]
-		single3PReserve := bv.meta.Has3PFamily() &&
-			isSingleBucketReserveFamily(bv.meta.Family) &&
-			liveEnabledByFamily[bv.meta.Family] == 1 &&
-			!(codexCatalog && bv.meta.MatchesFamily("openai"))
 		_, bidInProfile := prof.bucketSpec(bid)
-		noRole3PFallback := bv.meta.Has3PFamily() &&
-			(!profHasAny3PReserve || !bidInProfile) &&
-			isSingleBucketReserveFamily(bv.meta.Family) &&
-			liveEnabledByFamily[bv.meta.Family] == 1
-		if (has3PReserve || single3PReserve || noRole3PFallback) &&
-			multiPool &&
-			bv.anyEnabled &&
-			!(soleClaudeCatalog && bv.meta.MatchesFamily("anthropic")) &&
-			!(codexCatalog && bv.meta.MatchesFamily("openai")) {
-			bv.verifierReservePct = reservePct
-			bv.verifierReserveActive = !bv.expired && bv.quotaKnown && bv.quotaPct <= reservePct
+		if ev, err := costprof.TryAppEvalBucketAggregate(costprof.F5BucketEvalIn{
+			LowFam: f5ClampUTF8(bv.meta.Family, 64), Has3pFam: bv.meta.Has3PFamily(),
+			IsSingle3pResFam: isSingleBucketReserveFamily(bv.meta.Family), MatchesAnthropic: bv.meta.MatchesFamily("anthropic"),
+			MatchesOpenai: bv.meta.MatchesFamily("openai"), AnyEnabled: bv.anyEnabled, QuotaKnown: bv.quotaKnown,
+			QuotaPct: f5FiniteOrZero(bv.quotaPct), Expired: bv.expired, HardFloorPct: f5FiniteOrZero(hardFloor),
+			Verifier3pFloorPct: f5FiniteOrZero(verifier3PFloor), ReservePct: f5FiniteOrZero(reservePct),
+			Has3pReserveRole: prof.bucketHasRole(bid, "3p_reserve") || bvHas3PReserve[bid], BidInProfile: bidInProfile,
+			ProfHasAny3pReserve: profHasAny3PReserve, LiveEnabledInFam: int64(liveEnabledByFamily[bv.meta.Family]),
+			HoursToReset: f5FiniteOrZero(bv.resetAt.Sub(now).Hours()), HasReset: !bv.resetAt.IsZero(),
+			MultiPool: multiPool, SoleClaude: soleClaudeCatalog, CodexCatalog: codexCatalog,
+		}); err == nil {
+			bv.disabledAll, bv.freezeFloorPct, bv.frozen = ev.DisabledAll, ev.FreezeFloorPct, ev.Frozen
+			bv.verifierReservePct, bv.verifierReserveActive = ev.VerifierReservePct, ev.VerifierReserveActive
 		}
 	}
 	return res
@@ -1005,8 +864,7 @@ func (c *BucketQuotaController) UpdateFromModelsSeq(seq uint64, models []lsclien
 	if c == nil || len(models) == 0 {
 		return false
 	}
-	now := c.now()
-	agg := aggregateModelBucketsWithProfile(models, now, currentCompiledProfile(), c.ModelProfile())
+	now, agg := c.now(), aggregateModelBucketsWithProfile(models, c.now(), currentCompiledProfile(), c.ModelProfile())
 	facts := resources.BucketObservations{ByBucket: make(map[string]resources.BucketObservation, len(agg.byBucket)), ModelBuckets: agg.modelBuckets, LabelBuckets: agg.labelBuckets}
 	for id, b := range agg.byBucket {
 		facts.ByBucket[id] = resources.BucketObservation{Meta: b.meta, AnyEnabled: b.anyEnabled, DisabledAll: b.disabledAll, QuotaKnown: b.quotaKnown, Expired: b.expired, Frozen: b.frozen, QuotaPct: b.quotaPct, VerifierReservePct: b.verifierReservePct, ResetAt: b.resetAt}
@@ -1036,6 +894,20 @@ func staticOrUnmappedBucketID(prof *compiledProfile, enum, label, fam string) st
 	return ""
 }
 
+func staticProfileBucketID(prof *compiledProfile, enum, label string) string {
+	if u := strings.ToUpper(strings.TrimSpace(enum)); u != "" {
+		if bid := prof.enumBucketHints[u]; bid != "" {
+			return bid
+		}
+	}
+	if lbl := strings.TrimSpace(label); lbl != "" {
+		if e, ok := prof.lookup(lbl); ok && e.bucketID != "" {
+			return e.bucketID
+		}
+	}
+	return ""
+}
+
 func (c *BucketQuotaController) BucketForModel(enumOrAlias, label string) string {
 	prof := currentCompiledProfile()
 	q, lbl := strings.TrimSpace(enumOrAlias), strings.TrimSpace(label)
@@ -1046,46 +918,28 @@ func (c *BucketQuotaController) BucketForModel(enumOrAlias, label string) string
 	if e, ok := prof.lookup(q); ok {
 		enum = e.enum
 	}
-	upperEnum, lowLabel := strings.ToUpper(strings.TrimSpace(enum)), strings.ToLower(lbl)
 	if c != nil {
-		if bid := c.LookupBucket(upperEnum, lowLabel); bid != "" {
+		if bid := c.LookupBucket(strings.ToUpper(strings.TrimSpace(enum)), strings.ToLower(lbl)); bid != "" {
 			return bid
 		}
 	}
-	if bid, ok := prof.enumBucketHints[upperEnum]; upperEnum != "" && ok && bid != "" {
+	if bid := staticProfileBucketID(prof, enum, lbl); bid != "" {
 		return bid
-	}
-	if e, ok := prof.lookup(lbl); lbl != "" && ok && e.bucketID != "" {
-		return e.bucketID
 	}
 	return staticOrUnmappedBucketID(prof, enum, lbl, "")
 }
 
-// CanonicalBucketForModel resolves a cross-host stable bucket identifier suitable for
-// remote mesh placement (RemoteHostProfileRequest.ModelBucket). When the local catalog
-// fell into Tier-2 virtual clustering ("cluster:<fam>:<resetUnix>:<pct>") or an unmapped
-// key, it prefers the canonical static bucket ID from the active ModelProfile (e.g.
-// "anthropic-3p", "google-flash") so peers match accurately even when reset timestamps
-// or quota percentages differ slightly.
 func (c *BucketQuotaController) CanonicalBucketForModel(enumOrAlias, label string) string {
 	bid := c.BucketForModel(enumOrAlias, label)
 	low := strings.ToLower(strings.TrimSpace(bid))
 	if !strings.HasPrefix(low, "cluster:") && !strings.HasPrefix(low, "unmapped:") {
 		return bid
 	}
-	prof := currentCompiledProfile()
-	q, lbl := strings.TrimSpace(enumOrAlias), strings.TrimSpace(label)
-	enum := q
-	if e, ok := prof.lookup(q); ok {
+	prof, enum := currentCompiledProfile(), strings.TrimSpace(enumOrAlias)
+	if e, ok := prof.lookup(enum); ok {
 		enum = e.enum
 	}
-	if hbid, ok := prof.enumBucketHints[strings.ToUpper(strings.TrimSpace(enum))]; hbid != "" && ok {
-		return hbid
-	}
-	if e, ok := prof.lookup(lbl); lbl != "" && ok && e.bucketID != "" {
-		return e.bucketID
-	}
-	return bid
+	return nonEmpty(staticProfileBucketID(prof, enum, label), bid)
 }
 
 // API Enrichment Helper (/api/models)
@@ -1113,11 +967,10 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 		return []EnrichedModelInfo{}
 	}
 	eval := buildCascadeEvalContext(models, bc, snap, time.Time{})
-	prof := eval.prof
-	out := make([]EnrichedModelInfo, 0, len(models))
+	prof, out := eval.prof, make([]EnrichedModelInfo, 0, len(models))
 	for _, m := range models {
 		enrolled, meta := prof.autoEnrollModelWithCatalog(m, models), eval.bucketMeta[strings.TrimSpace(m.ModelEnum)]
-		bid, unit, capacity := meta.BucketID, meta.Unit, meta.Capacity
+		unit, capacity, bid := meta.Unit, meta.Capacity, nonEmpty(meta.BucketID, strings.TrimSpace(m.BucketID))
 		if bid == "" && bc != nil {
 			bid = bc.BucketForModel(m.ModelEnum, m.Label)
 		}
@@ -1130,22 +983,17 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 			}
 		}
 		if bv, ok := eval.buckets[bid]; ok {
-			if resetAt.IsZero() {
-				resetAt = bv.resetAt
-			}
+			resetAt = cmp.Or(resetAt, bv.resetAt)
 			if bc == nil {
 				frozen, reserveActive = bv.frozen, bv.verifierReserveActive
 			}
 		}
-		if resetAt.IsZero() {
-			resetAt = parseModelResetTime(m.ResetTime)
-		}
+		resetAt = cmp.Or(resetAt, parseModelResetTime(m.ResetTime))
 		p, _ := snap.Lookup(m.ModelEnum, m.Label)
 		m.BucketID = bid
 		out = append(out, EnrichedModelInfo{
-			ModelInfo: m, BucketID: bid, Unit: unit, Capacity: capacity, ResetAt: resetAt,
-			Family: enrolled.family, Checkpoint: prof.inferCheckpoint(m.Label, m.ModelEnum, ""),
-			Icon:     prof.inferIcon(m.Label, m.ModelEnum, enrolled.icon),
+			ModelInfo: m, BucketID: bid, Unit: unit, Capacity: capacity, ResetAt: resetAt, Family: enrolled.family,
+			Checkpoint: prof.inferCheckpoint(m.Label, m.ModelEnum, ""), Icon: prof.inferIcon(m.Label, m.ModelEnum, enrolled.icon),
 			CostRank: enrolled.rank, RoleTag: modelRoleTagWithProfile(prof, m, models), Frozen: frozen, VerifierReserveActive: reserveActive,
 			ServingPool: p.ServingPool, CongestionBucket: p.Bucket, DegradedArmShare: p.DegradedArmShare, CongestionStale: snap.Stale,
 		})
@@ -1153,19 +1001,7 @@ func ModelMetadataForAPI(models []lsclient.ModelInfo, bc *BucketQuotaController,
 	return out
 }
 
-// ModelIconAliases returns a copy of the active profile's model-token to
-// canonical UI icon-key map (populated by optional overlay profiles).
-func ModelIconAliases() map[string]string {
-	src := currentCompiledProfile().iconAliases
-	if len(src) == 0 {
-		return nil
-	}
-	out := make(map[string]string, len(src))
-	for k, v := range src {
-		out[k] = v
-	}
-	return out
-}
+func ModelIconAliases() map[string]string { return maps.Clone(currentCompiledProfile().iconAliases) }
 
 func normalizeQuotaFamily(family string) string { return resources.NormalizeFamily(family) }
 func isTrackedQuotaFamily(family string) bool   { return normalizeQuotaFamily(family) != "" }
@@ -1184,24 +1020,10 @@ func (c *FamilyQuotaController) Record429(family string) {
 		return
 	}
 	c.admission().Record429(family)
-	c.telemetryMu.Lock()
-	t := c.telemetry
-	c.telemetryMu.Unlock()
-	if t == nil {
-		return
+	if t := c.peekTelemetry(); t != nil {
+		fam := nonEmpty(normalizeQuotaFamily(family), strings.ToLower(strings.TrimSpace(family)))
+		t.enqueue(telemetryAsyncEvent{kind: telemetryEv429, ev429: &decisions.Quota429Event{Family: fam, BucketPct: -1, CreatedAtNs: c.admission().Now().UTC().UnixNano()}})
 	}
-	fam := normalizeQuotaFamily(family)
-	if fam == "" {
-		fam = strings.ToLower(strings.TrimSpace(family))
-	}
-	t.enqueue(telemetryAsyncEvent{
-		kind: telemetryEv429,
-		ev429: &decisions.Quota429Event{
-			Family:      fam,
-			BucketPct:   -1,
-			CreatedAtNs: c.admission().Now().UTC().UnixNano(),
-		},
-	})
 }
 func (c *FamilyQuotaController) Window(family string) int    { return c.admission().Window(family) }
 func (c *FamilyQuotaController) InFlight(family string) int  { return c.admission().InFlight(family) }
@@ -1238,26 +1060,17 @@ func (c *BucketQuotaController) Record429(bucketID, family, swarmID, taskName, m
 		return 0
 	}
 	count := c.admission().RecordBucket429(bucketID)
-	bid := strings.TrimSpace(bucketID)
-	fam := strings.ToLower(strings.TrimSpace(family))
-	pct := -1.0
+	bid, fam, pct := strings.TrimSpace(bucketID), strings.ToLower(strings.TrimSpace(family)), -1.0
 	if st, ok := c.Status(bid); ok {
-		if fam == "" {
-			fam = strings.ToLower(strings.TrimSpace(st.Family))
-		}
+		fam = nonEmpty(fam, strings.ToLower(strings.TrimSpace(st.Family)))
 		if st.QuotaKnown {
 			pct = st.QuotaPct
 		}
 	}
 	c.RecordQuota429Event(decisions.Quota429Event{
-		BucketID:    bid,
-		Family:      fam,
-		BucketPct:   pct,
-		SwarmID:     strings.TrimSpace(swarmID),
-		TaskName:    strings.TrimSpace(taskName),
-		MemberName:  strings.TrimSpace(memberName),
-		ModelID:     strings.TrimSpace(modelID),
-		CreatedAtNs: c.now().UTC().UnixNano(),
+		BucketID: bid, Family: fam, BucketPct: pct, SwarmID: strings.TrimSpace(swarmID),
+		TaskName: strings.TrimSpace(taskName), MemberName: strings.TrimSpace(memberName),
+		ModelID: strings.TrimSpace(modelID), CreatedAtNs: c.now().UTC().UnixNano(),
 	})
 	return count
 }
@@ -1269,9 +1082,7 @@ func (c *BucketQuotaController) ClearDeferredBucket(id string) { c.admission().C
 func (c *BucketQuotaController) IsFamilyExhausted(family string) bool {
 	return c.admission().IsFamilyExhausted(family)
 }
-func (c *BucketQuotaController) Is3PExhausted() bool {
-	return c.admission().Is3PExhausted()
-}
+func (c *BucketQuotaController) Is3PExhausted() bool { return c.admission().Is3PExhausted() }
 func (c *BucketQuotaController) Is3PUnavailable(verifier bool) bool {
 	return c.admission().Is3PUnavailable(verifier)
 }
@@ -1285,4 +1096,5 @@ func (c *BucketQuotaController) ForgetModelsSnapshotSeq(seq uint64) bool {
 func (c *BucketQuotaController) AdvertisedBucketQuotas() (map[string]int, map[string]int) {
 	return c.admission().AdvertisedBucketQuotas()
 }
+func isFlashTrustBucket(bid string) bool          { return currentCompiledProfile().isFlashTrustBucket(bid) }
 func (c *BucketQuotaController) HasWaiters() bool { return c.admission().HasWaiters() }

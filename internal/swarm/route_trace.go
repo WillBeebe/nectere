@@ -20,6 +20,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/modelguide"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/telemetry"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
@@ -276,31 +277,18 @@ func routeProfileSHA256() string {
 }
 
 // CollectAllowlistedRouteFlags snapshots strictly allowlisted non-secret routing flags.
-func CollectAllowlistedRouteFlags(
-	taperMode, annealMode string,
-	shadowOn, paceOn, callBalOn, strictCF, startRoutingOn bool,
-) RouteResolvedFlags {
+func CollectAllowlistedRouteFlags(taperMode, annealMode string, shadowOn, paceOn, callBalOn, strictCF, startRoutingOn bool) RouteResolvedFlags {
 	p2Cfg := loadPhase2WindowPolicyConfig()
 	return RouteResolvedFlags{
-		TaperMode:             strings.TrimSpace(taperMode),
-		AnnealingMode:         strings.TrimSpace(annealMode),
+		TaperMode: strings.TrimSpace(taperMode), AnnealingMode: strings.TrimSpace(annealMode),
 		Phase2WindowMode:      nonEmpty(strings.TrimSpace(p2Cfg.Mode), placement.Phase2WindowModeOff),
-		ComplexDemoteFloorPct: ComplexDemoteFloorPct(),
-		HardFloor3PPct:        HardQuotaFloorPctForFamily("anthropic"),
-		HardFloorNon3PPct:     HardQuotaFloorPctForFamily("google"),
-		SoftFloorGooglePct:    resources.SoftQuotaFloorPctForFamily("google"),
-		SoftFloor3PPct:        resources.SoftQuotaFloorPctForFamily("anthropic"),
-		VerifierReservePct:    VerifierReservePct(),
-		CriticalOffloadPct:    CriticalOffloadPct(),
-		WTUSoftOffloadPct:     WTUSoftOffloadPct(),
-		WTUOpBFloorPct:        WTUOpBFloorPct(),
-		LiteQuotaFloorPct:     LiteQuotaFloorPct(),
-		Phase2CanaryPct:       p2Cfg.CanaryPct,
-		ShadowWindowPolicy:    shadowOn || EffectiveShadowWindowPolicy(p2Cfg, false),
-		PaceEnvelopeEnabled:   paceOn,
-		CallBalanceEnabled:    callBalOn,
-		StrictCrossFamily:     strictCF,
-		StartRoutingEnabled:   startRoutingOn,
+		ComplexDemoteFloorPct: ComplexDemoteFloorPct(), HardFloor3PPct: HardQuotaFloorPctForFamily("anthropic"),
+		HardFloorNon3PPct: HardQuotaFloorPctForFamily("google"), SoftFloorGooglePct: resources.SoftQuotaFloorPctForFamily("google"),
+		SoftFloor3PPct: resources.SoftQuotaFloorPctForFamily("anthropic"), VerifierReservePct: VerifierReservePct(),
+		CriticalOffloadPct: CriticalOffloadPct(), WTUSoftOffloadPct: WTUSoftOffloadPct(), WTUOpBFloorPct: WTUOpBFloorPct(),
+		LiteQuotaFloorPct: LiteQuotaFloorPct(), Phase2CanaryPct: p2Cfg.CanaryPct,
+		ShadowWindowPolicy:  shadowOn || EffectiveShadowWindowPolicy(p2Cfg, false),
+		PaceEnvelopeEnabled: paceOn, CallBalanceEnabled: callBalOn, StrictCrossFamily: strictCF, StartRoutingEnabled: startRoutingOn,
 	}
 }
 
@@ -341,256 +329,152 @@ func ResolveRouteCascadeProfileName(models []lsclient.ModelInfo, req CascadeRequ
 	return resolveCascadeProfile(req, eval, isAuto, effectiveTier).name
 }
 
+func buildRouteBucketTrace(bid string, bv *cascadeBucketView, allCtrl map[string]BucketStatus, bc *BucketQuotaController, usesReserve bool, now time.Time) RouteBucketTrace {
+	tr, in := RouteBucketTrace{BucketID: bid}, telemetry.F5RouteBucketIn{UsesReserve: usesReserve, EstCallsPerTask: DefaultEstCallsPerTask}
+	if bv != nil {
+		tr.Family, tr.Unit, tr.Window, tr.Capacity = bv.meta.Family, bv.meta.Unit, bv.meta.Window, bv.meta.Capacity
+		tr.WindowHours, tr.FreezeFloorPct, tr.SoftFloorPct = placement.ResolveWindowHours(bv.meta.Window), bv.freezeFloorPct, resources.SoftQuotaFloorPctForFamily(bv.meta.Family)
+		tr.VerifierReservePct, tr.VerifierReserveActive = bv.verifierReservePct, bv.verifierReserveActive
+		tr.Recent429s, tr.QuotaKnown, tr.ResetAt, tr.KnownDeadline, tr.Expired = bv.recent429s, bv.quotaKnown, bv.resetAt, !bv.resetAt.IsZero(), bv.expired
+		stale := !bv.expired && bv.quotaKnown && bc != nil && bc.LastQuotaPollAge(bid, now) > routeTraceStaleThreshold
+		in.FromBv, in.QuotaKnown, in.QuotaPct, in.Capacity = true, bv.quotaKnown, bv.quotaPct, bv.meta.Capacity
+		in.Expired, in.Frozen, in.DisabledAll, in.RateLimited429 = bv.expired, bv.frozen, bv.disabledAll, isBucketRateLimited429(bv)
+		in.DegradedQuota, in.FreezeFloorPct, in.VerifierReservePct, in.StaleAgeExceeded = bc != nil && bc.IsBucketDegradedQuota(bid), bv.freezeFloorPct, bv.verifierReservePct, stale
+	} else if st, ok := allCtrl[bid]; ok {
+		tr.Family, tr.Unit, tr.Capacity = st.Family, st.Unit, st.Capacity
+		tr.WindowHours, tr.SoftFloorPct = placement.DefaultUrgencyHorizonHours, resources.SoftQuotaFloorPctForFamily(st.Family)
+		tr.QuotaKnown, tr.ResetAt, tr.KnownDeadline = st.QuotaKnown, st.ResetAt, !st.ResetAt.IsZero()
+		r429 := bc.Recent429Count(bid)
+		tr.Recent429s, tr.VerifierReservePct, tr.VerifierReserveActive = r429, st.VerifierReservePct, st.VerifierReserveActive
+		stale := st.QuotaKnown && (!tr.KnownDeadline || st.ResetAt.After(now)) && bc != nil && bc.LastQuotaPollAge(bid, now) > routeTraceStaleThreshold
+		in.FromCtrl, in.QuotaKnown, in.QuotaPct, in.Capacity = true, st.QuotaKnown, st.QuotaPct, st.Capacity
+		in.KnownDeadline, in.ResetAfterNow, in.Frozen, in.DisabledAll = tr.KnownDeadline, st.ResetAt.After(now), st.Frozen, st.DisabledAll
+		in.DegradedQuota, in.Recent429s, in.StaleAgeExceeded = bc.IsBucketDegradedQuota(bid), int64(r429), stale
+	}
+	if st, ok := allCtrl[bid]; ok && st.InFlight > 0 {
+		in.InFlight, in.IsCallsUnit = int64(st.InFlight), strings.EqualFold(strings.TrimSpace(tr.Unit), "calls")
+	}
+	if bo, err := telemetry.TryAppEvalRouteBucketTrace(in); err == nil {
+		tr.QuotaPct, tr.Frozen, tr.Degraded, tr.Fresh = bo.QuotaPct, bo.Frozen, bo.Degraded, bo.Fresh
+		tr.RemainingUnits, tr.TargetReserveUnits, tr.OutstandingCommitUnits = bo.RemainingUnits, bo.TargetReserveUnits, bo.OutstandingCommitUnits
+	}
+	return tr
+}
+
 // BuildRouteCandidatesAndBuckets builds deterministic, prompt/path/secret-free
 // eligible candidates, rejected candidates, and native-unit bucket snapshots
 // from the live model catalog and quota controller state.
-func BuildRouteCandidatesAndBuckets(
-	models []lsclient.ModelInfo,
-	bc *BucketQuotaController,
-	cong CongestionSnapshot,
-	req CascadeRequest,
-	guide *modelguide.Work,
-	effectiveRankFloor int,
-	isRework bool,
-	curRank int,
-	now time.Time,
-) (eligible, rejected []RouteCandidateTrace, buckets []RouteBucketTrace) {
+func BuildRouteCandidatesAndBuckets(models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot, req CascadeRequest, guide *modelguide.Work, effectiveRankFloor int, isRework bool, curRank int, now time.Time) (eligible, rejected []RouteCandidateTrace, buckets []RouteBucketTrace) {
 	if now.IsZero() {
-		if bc != nil {
-			now = bc.now().UTC()
-		} else {
-			now = time.Now().UTC()
-		}
+		now = bc.now().UTC()
 	}
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(bc))
 	eval := buildCascadeEvalContextWithProfile(models, bc, cong, now, effProfile)
-	prof := eval.prof
-	usesReserve := UsesVerifierReserve(req.QuotaClass, req.Role)
+	prof, usesReserve := eval.prof, UsesVerifierReserve(req.QuotaClass, req.Role)
 
-	// Build sorted native-unit bucket snapshots.
-	bucketIDs := make([]string, 0, len(eval.buckets))
-	seenBuckets := make(map[string]struct{}, len(eval.buckets))
+	seenBuckets, bucketIDs := make(map[string]struct{}, len(eval.buckets)), make([]string, 0, len(eval.buckets))
+	addBucket := func(bid string) {
+		if _, ok := seenBuckets[bid]; !ok && strings.TrimSpace(bid) != "" {
+			seenBuckets[bid], bucketIDs = struct{}{}, append(bucketIDs, bid)
+		}
+	}
 	for bid := range eval.buckets {
-		bucketIDs = append(bucketIDs, bid)
-		seenBuckets[bid] = struct{}{}
+		addBucket(bid)
 	}
 	var allCtrl map[string]BucketStatus
 	if bc != nil {
 		allCtrl = bc.AllStatuses()
 		for bid := range allCtrl {
-			if _, ok := seenBuckets[bid]; !ok && strings.TrimSpace(bid) != "" {
-				bucketIDs = append(bucketIDs, bid)
-				seenBuckets[bid] = struct{}{}
-			}
+			addBucket(bid)
 		}
 	}
 	sort.Strings(bucketIDs)
-
-	buckets = make([]RouteBucketTrace, 0, len(bucketIDs))
-	for _, bid := range bucketIDs {
-		bv := eval.buckets[bid]
-		var tr RouteBucketTrace
-		tr.BucketID = bid
-		if bv != nil {
-			tr.Family = bv.meta.Family
-			tr.Unit = bv.meta.Unit
-			tr.Window = bv.meta.Window
-			tr.Capacity = bv.meta.Capacity
-			tr.WindowHours = placement.ResolveWindowHours(bv.meta.Window)
-			tr.FreezeFloorPct = bv.freezeFloorPct
-			tr.SoftFloorPct = resources.SoftQuotaFloorPctForFamily(bv.meta.Family)
-			tr.VerifierReservePct = bv.verifierReservePct
-			tr.VerifierReserveActive = bv.verifierReserveActive
-			tr.Recent429s = bv.recent429s
-			tr.QuotaKnown = bv.quotaKnown
-			tr.QuotaPct = -1
-			if bv.quotaKnown {
-				tr.QuotaPct = bv.quotaPct
-			}
-			tr.ResetAt = bv.resetAt
-			tr.KnownDeadline = !bv.resetAt.IsZero()
-			tr.Expired = bv.expired
-			tr.Frozen = bv.frozen || bv.disabledAll
-			tr.Degraded = isBucketRateLimited429(bv) || (bc != nil && bc.IsBucketDegradedQuota(bid))
-			fresh := !bv.expired && bv.quotaKnown
-			if fresh && bc != nil {
-				if age := bc.LastQuotaPollAge(bid, now); age > routeTraceStaleThreshold {
-					fresh = false
-				}
-			}
-			tr.Fresh = fresh
-			if bv.quotaKnown && bv.meta.Capacity > 0 {
-				tr.RemainingUnits = bv.meta.Capacity * max(0.0, bv.quotaPct) / 100.0
-			}
-			reservePct := bv.freezeFloorPct
-			if !usesReserve && bv.verifierReservePct > reservePct {
-				reservePct = bv.verifierReservePct
-			}
-			if bv.meta.Capacity > 0 && reservePct > 0 {
-				tr.TargetReserveUnits = bv.meta.Capacity * reservePct / 100.0
-			}
-		} else if st, ok := allCtrl[bid]; ok {
-			tr.Family = st.Family
-			tr.Unit = st.Unit
-			tr.Capacity = st.Capacity
-			tr.WindowHours = placement.DefaultUrgencyHorizonHours
-			tr.SoftFloorPct = resources.SoftQuotaFloorPctForFamily(st.Family)
-			tr.QuotaKnown = st.QuotaKnown
-			tr.QuotaPct = -1
-			if st.QuotaKnown {
-				tr.QuotaPct = st.QuotaPct
-			}
-			tr.ResetAt = st.ResetAt
-			tr.KnownDeadline = !st.ResetAt.IsZero()
-			tr.Frozen = st.Frozen || st.DisabledAll
-			recent429s := bc.Recent429Count(bid)
-			tr.Recent429s = recent429s
-			tr.Degraded = bc.IsBucketDegradedQuota(bid) || recent429s >= 2
-			tr.VerifierReservePct = st.VerifierReservePct
-			tr.VerifierReserveActive = st.VerifierReserveActive
-			fresh := st.QuotaKnown && (!tr.KnownDeadline || st.ResetAt.After(now))
-			if fresh && bc != nil {
-				if age := bc.LastQuotaPollAge(bid, now); age > routeTraceStaleThreshold {
-					fresh = false
-				}
-			}
-			tr.Fresh = fresh
-			if st.QuotaKnown && st.Capacity > 0 {
-				tr.RemainingUnits = st.Capacity * max(0.0, st.QuotaPct) / 100.0
-			}
-		}
-		if st, ok := allCtrl[bid]; ok && st.InFlight > 0 && strings.EqualFold(strings.TrimSpace(tr.Unit), "calls") {
-			tr.OutstandingCommitUnits = float64(st.InFlight) * DefaultEstCallsPerTask
-		}
-		buckets = append(buckets, tr)
+	buckets = make([]RouteBucketTrace, len(bucketIDs))
+	for i, bid := range bucketIDs {
+		buckets[i] = buildRouteBucketTrace(bid, eval.buckets[bid], allCtrl, bc, usesReserve, now)
 	}
 
-	// Determine baseline bucket and family for SameWindow and strict cross-family checks.
 	var baseResetAt time.Time
 	var baseBid, baseFam string
 	if curRef := nonEmpty(req.CurrentEnum, nonEmpty(req.CurrentLabel, req.Requested)); curRef != "" {
 		if m, _, ok := matchModelInCatalogWithProfile(models, curRef, prof); ok {
 			baseFam = eval.familyOfModel(m)
 			if bv := eval.bucketOfModel(m); bv != nil {
-				baseBid = bv.meta.BucketID
-				baseResetAt = bv.resetAt
+				baseBid, baseResetAt = bv.meta.BucketID, bv.resetAt
 			}
 		}
 	}
-	avoidCPs := makeAvoidCheckpointSet(req.AvoidCheckpoints)
-
-	sortedModels := slices.Clone(models)
+	avoidCPs, sortedModels := makeAvoidCheckpointSet(req.AvoidCheckpoints), slices.Clone(models)
 	sort.Slice(sortedModels, func(i, j int) bool {
-		if sortedModels[i].ModelEnum != sortedModels[j].ModelEnum {
-			return sortedModels[i].ModelEnum < sortedModels[j].ModelEnum
-		}
-		return sortedModels[i].Label < sortedModels[j].Label
+		return sortedModels[i].ModelEnum < sortedModels[j].ModelEnum || (sortedModels[i].ModelEnum == sortedModels[j].ModelEnum && sortedModels[i].Label < sortedModels[j].Label)
 	})
+	eligible, rejected, cands := make([]RouteCandidateTrace, 0, len(sortedModels)), make([]RouteCandidateTrace, 0, len(sortedModels)), make([]RouteCandidateTrace, len(sortedModels))
+	candIns := make([]telemetry.F5RouteCandidateIn, len(sortedModels))
 
-	eligible = make([]RouteCandidateTrace, 0, len(sortedModels))
-	rejected = make([]RouteCandidateTrace, 0, len(sortedModels))
-
-	for _, m := range sortedModels {
-		alias := prof.canonicalAliasForModel(m)
-		fam := eval.familyOfModel(m)
-		rank := prof.inferCostRank(m.Label, m.ModelEnum, alias)
-		bv := eval.bucketOfModel(m)
-		bid := ""
-		quotaPct := -1.0
+	for i, m := range sortedModels {
+		alias, fam := prof.canonicalAliasForModel(m), eval.familyOfModel(m)
+		rank, bv := prof.inferCostRank(m.Label, m.ModelEnum, alias), eval.bucketOfModel(m)
+		bid, quotaPct := "", -1.0
 		var candReset time.Time
 		if bv != nil {
-			bid = bv.meta.BucketID
+			bid, candReset = bv.meta.BucketID, bv.resetAt
 			if bv.quotaKnown {
 				quotaPct = bv.quotaPct
 			}
-			candReset = bv.resetAt
 		} else if m.QuotaKnown {
 			quotaPct = m.QuotaPct
 		}
-		sameWindow := false
-		if !baseResetAt.IsZero() && !candReset.IsZero() {
-			sameWindow = math.Abs(candReset.Sub(baseResetAt).Hours()) <= 1.0
-		}
-
-		cand := RouteCandidateTrace{
-			ModelEnum:  strings.TrimSpace(m.ModelEnum),
-			ModelLabel: strings.TrimSpace(m.Label),
-			Alias:      alias,
-			BucketID:   bid,
-			Family:     fam,
-			QuotaPct:   quotaPct,
-			Rank:       rank,
-			SameWindow: sameWindow,
+		cands[i] = RouteCandidateTrace{
+			ModelEnum: strings.TrimSpace(m.ModelEnum), ModelLabel: strings.TrimSpace(m.Label), Alias: alias,
+			BucketID: bid, Family: fam, QuotaPct: quotaPct, Rank: rank,
+			SameWindow: !baseResetAt.IsZero() && !candReset.IsZero() && math.Abs(candReset.Sub(baseResetAt).Hours()) <= 1.0,
 		}
 		if bv != nil {
-			cand.Score = scoreCascadeCandidate(eval, m, 0, req, 0, baseBid)
+			cands[i].Score = scoreCascadeCandidate(eval, m, 0, req, 0, baseBid)
 		}
-
-		var rejectReason string
-		if m.Disabled {
-			rejectReason = "model_disabled"
-		}
-		if rejectReason == "" && !req.StrictPin {
-			if entry, known := prof.lookupModelInfo(m); known && !entry.allowsRole(req.Role) {
-				rejectReason = "role_ineligible"
-			}
-		}
+		entry, known := prof.lookupModelInfo(m)
+		var gDis, bvFrz, bv429, bvRes bool
+		var gReason string
 		if guide != nil {
 			if adv := modelGuideAdvice(*guide, m.ModelEnum, m.Label, alias); !adv.Allowed {
-				if rejectReason == "" {
-					rejectReason = "model_guide:" + nonEmpty(adv.Reason, "disallowed")
+				gDis, gReason = true, f5ClampUTF8(adv.Reason, 64)
+			}
+		}
+		if bv != nil {
+			bvFrz, bv429, bvRes = eval.isBucketFrozenForFloor(bv, eval.hardFloorForModel(m)), isBucketRateLimited429(bv), bv.verifierReserveActive
+		}
+		candIns[i] = telemetry.F5RouteCandidateIn{
+			OrigIdx: int64(i), HasBv: bv != nil, Disabled: m.Disabled, RoleIneligible: known && !entry.allowsRole(req.Role),
+			GuideDisallowed: gDis, GuideReason: gReason, StrictPin: req.StrictPin, UsesReserve: usesReserve, RequireStrictCf: req.RequireStrictCrossFamily,
+			SameFamilyDiff:     usesReserve && baseFam != "" && fam != "" && !strings.EqualFold(baseFam, fam),
+			AvoidCheckpoint:    len(avoidCPs) > 0 && avoidCPs[prof.inferCheckpoint(m.Label, m.ModelEnum, alias)],
+			EffectiveRankFloor: int64(effectiveRankFloor), Rank: int64(rank), IsRework: isRework, CurRank: int64(curRank),
+			BvFrozenForFloor: bvFrz, BvRateLimited429: bv429, BvVerifierReserveActive: bvRes, CongDegraded: cong.IsDegraded(m.ModelEnum, m.Label),
+		}
+	}
+	for start := 0; start < len(candIns); start += 256 {
+		if outs, err := telemetry.TryAppFilterRouteCandidates(candIns[start:min(len(candIns), start+256)]); err == nil {
+			for _, o := range outs {
+				c := cands[o.OrigIdx]
+				c.StrictFamilyBlocked, c.RankFloorBlocked, c.ReworkBlocked = o.StrictFamilyBlocked, o.RankFloorBlocked, o.ReworkBlocked
+				c.QualityEligible, c.RejectReason = o.QualityEligible, o.RejectReason
+				if c.QualityEligible {
+					eligible = append(eligible, c)
+				} else {
+					rejected = append(rejected, c)
 				}
 			}
-		}
-		if req.RequireStrictCrossFamily {
-			if usesReserve && baseFam != "" && fam != "" && !strings.EqualFold(baseFam, fam) {
-				cand.StrictFamilyBlocked = true
-				if rejectReason == "" {
-					rejectReason = "strict_family_blocked"
-				}
-			} else if len(avoidCPs) > 0 && avoidCPs[prof.inferCheckpoint(m.Label, m.ModelEnum, alias)] {
-				cand.StrictFamilyBlocked = true
-				if rejectReason == "" {
-					rejectReason = "strict_family_blocked"
-				}
-			}
-		}
-		if effectiveRankFloor > 0 && rank > 0 && rank < effectiveRankFloor {
-			cand.RankFloorBlocked = true
-			if rejectReason == "" {
-				rejectReason = "rank_floor_blocked"
-			}
-		}
-		if isRework && curRank > 0 && rank > 0 && rank < curRank {
-			cand.ReworkBlocked = true
-			if rejectReason == "" {
-				rejectReason = "rework_blocked"
-			}
-		}
-		if rejectReason == "" && bv != nil {
-			hardFloor := eval.hardFloorForModel(m)
-			if eval.isBucketFrozenForFloor(bv, hardFloor) {
-				rejectReason = "bucket_frozen"
-			} else if isBucketRateLimited429(bv) {
-				rejectReason = "rate_limited_429"
-			} else if !usesReserve && bv.verifierReserveActive {
-				rejectReason = "verifier_reserve_active"
-			}
-		}
-		if rejectReason == "" && cong.IsDegraded(m.ModelEnum, m.Label) {
-			rejectReason = "congestion_degraded"
-		}
-
-		if rejectReason == "" {
-			cand.QualityEligible = true
-			eligible = append(eligible, cand)
-		} else {
-			cand.QualityEligible = false
-			cand.RejectReason = rejectReason
-			rejected = append(rejected, cand)
 		}
 	}
 	return eligible, rejected, buckets
+}
+
+func marshalJSONOrEmptySlice[T any](xs []T) string {
+	if len(xs) == 0 {
+		return "[]"
+	}
+	b, _ := json.Marshal(xs)
+	return string(b)
 }
 
 // EvaluateRouteDecisionTrace materializes a decisions.RouteTrace from snap and,
@@ -601,98 +485,29 @@ func EvaluateRouteDecisionTrace(snap RouteDecisionSnapshot, shadowEnabled bool) 
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	decID := strings.TrimSpace(snap.DecisionID)
-	if decID == "" {
-		decID = newRouteDecisionID(snap.EntryPoint, now)
-	}
 	flags := snap.ResolvedFlags
 	flags.ShadowWindowPolicy = shadowEnabled
-
-	eligible := snap.EligibleCandidates
-	if eligible == nil {
-		eligible = []RouteCandidateTrace{}
-	}
-	rejected := snap.RejectedCandidates
-	if rejected == nil {
-		rejected = []RouteCandidateTrace{}
-	}
-	buckets := snap.Buckets
-	if buckets == nil {
-		buckets = []RouteBucketTrace{}
-	}
-
-	eligJSON, _ := json.Marshal(eligible)
-	rejJSON, _ := json.Marshal(rejected)
-	bucketsJSON, _ := json.Marshal(buckets)
 	flagsJSON, _ := json.Marshal(flags)
-
 	tr := decisions.RouteTrace{
-		DecisionID:             decID,
-		SwarmID:                strings.TrimSpace(snap.SwarmID),
-		TaskName:               strings.TrimSpace(snap.TaskName),
-		MemberName:             strings.TrimSpace(snap.MemberName),
-		EntryPoint:             strings.TrimSpace(snap.EntryPoint),
-		Provisional:            snap.Provisional,
-		Role:                   strings.TrimSpace(snap.Role),
-		DeclaredCostTier:       strings.TrimSpace(snap.DeclaredCostTier),
-		EffectiveCostTier:      strings.TrimSpace(snap.EffectiveCostTier),
-		MemberRank:             snap.MemberRank,
-		ReadOnly:               snap.ReadOnly,
-		OwnedPathsCount:        snap.OwnedPathsCount,
-		DistinctPkgs:           snap.DistinctPkgs,
-		Generation:             snap.Generation,
-		WorkerWidth:            snap.WorkerWidth,
-		GraphDifficultyPrior:   snap.GraphDifficultyPrior,
-		PreArbiterProfile:      strings.TrimSpace(snap.PreArbiterProfile),
-		PostArbiterProfile:     strings.TrimSpace(snap.PostArbiterProfile),
-		PostRuleProfile:        strings.TrimSpace(snap.PostRuleProfile),
-		EffectiveRankFloor:     snap.EffectiveRankFloor,
-		RankFloorReason:        strings.TrimSpace(snap.RankFloorReason),
-		CurrentModel:           strings.TrimSpace(snap.CurrentModel),
-		BaselineModel:          strings.TrimSpace(snap.BaselineModel),
-		BaselineBucket:         strings.TrimSpace(snap.BaselineBucket),
-		BaselineOperator:       strings.TrimSpace(snap.BaselineOperator),
-		EligibleCandidatesJSON: string(eligJSON),
-		RejectedCandidatesJSON: string(rejJSON),
-		BucketsJSON:            string(bucketsJSON),
-		QueueReady:             snap.Queue.Ready,
-		QueueBlocked:           snap.Queue.Blocked,
-		QueueStalled:           snap.Queue.Stalled,
-		QueueIneligible:        snap.Queue.Ineligible,
-		ExperimentID:           strings.TrimSpace(snap.ExperimentID),
-		AssignedArm:            strings.TrimSpace(snap.AssignedArm),
-		FlagActuallyRead:       snap.FlagActuallyRead,
-		RuntimeRev:             nonEmpty(strings.TrimSpace(snap.RuntimeRev), routeRuntimeRev()),
-		ProfileSHA256:          nonEmpty(strings.TrimSpace(snap.ProfileSHA256), routeProfileSHA256()),
-		ScheduleSHA256:         nonEmpty(strings.TrimSpace(snap.ScheduleSHA256), decisions.ExperimentScheduleSHA256()),
-		SpecialistIDs:          strings.TrimSpace(snap.SpecialistIDs),
-		OptimizerSeq:           snap.OptimizerSeq,
-		ResolvedFlagsJSON:      string(flagsJSON),
-		FirstCallModel:         strings.TrimSpace(snap.FirstCallModel),
-		FirstCallBucket:        strings.TrimSpace(snap.FirstCallBucket),
-		OutcomeStatus:          strings.TrimSpace(snap.OutcomeStatus),
-		CreatedAtNs:            now.UTC().UnixNano(),
+		DecisionID: nonEmpty(strings.TrimSpace(snap.DecisionID), newRouteDecisionID(snap.EntryPoint, now)),
+		SwarmID:    strings.TrimSpace(snap.SwarmID), TaskName: strings.TrimSpace(snap.TaskName), MemberName: strings.TrimSpace(snap.MemberName), EntryPoint: strings.TrimSpace(snap.EntryPoint),
+		Provisional: snap.Provisional, Role: strings.TrimSpace(snap.Role), DeclaredCostTier: strings.TrimSpace(snap.DeclaredCostTier), EffectiveCostTier: strings.TrimSpace(snap.EffectiveCostTier),
+		MemberRank: snap.MemberRank, ReadOnly: snap.ReadOnly, OwnedPathsCount: snap.OwnedPathsCount, DistinctPkgs: snap.DistinctPkgs, Generation: snap.Generation, WorkerWidth: snap.WorkerWidth,
+		GraphDifficultyPrior: snap.GraphDifficultyPrior, PreArbiterProfile: strings.TrimSpace(snap.PreArbiterProfile), PostArbiterProfile: strings.TrimSpace(snap.PostArbiterProfile), PostRuleProfile: strings.TrimSpace(snap.PostRuleProfile),
+		EffectiveRankFloor: snap.EffectiveRankFloor, RankFloorReason: strings.TrimSpace(snap.RankFloorReason), CurrentModel: strings.TrimSpace(snap.CurrentModel), BaselineModel: strings.TrimSpace(snap.BaselineModel),
+		BaselineBucket: strings.TrimSpace(snap.BaselineBucket), BaselineOperator: strings.TrimSpace(snap.BaselineOperator),
+		EligibleCandidatesJSON: marshalJSONOrEmptySlice(snap.EligibleCandidates), RejectedCandidatesJSON: marshalJSONOrEmptySlice(snap.RejectedCandidates), BucketsJSON: marshalJSONOrEmptySlice(snap.Buckets),
+		QueueReady: snap.Queue.Ready, QueueBlocked: snap.Queue.Blocked, QueueStalled: snap.Queue.Stalled, QueueIneligible: snap.Queue.Ineligible, ExperimentID: strings.TrimSpace(snap.ExperimentID), AssignedArm: strings.TrimSpace(snap.AssignedArm),
+		FlagActuallyRead: snap.FlagActuallyRead, RuntimeRev: nonEmpty(strings.TrimSpace(snap.RuntimeRev), routeRuntimeRev()), ProfileSHA256: nonEmpty(strings.TrimSpace(snap.ProfileSHA256), routeProfileSHA256()),
+		ScheduleSHA256: nonEmpty(strings.TrimSpace(snap.ScheduleSHA256), decisions.ExperimentScheduleSHA256()), SpecialistIDs: strings.TrimSpace(snap.SpecialistIDs), OptimizerSeq: snap.OptimizerSeq, ResolvedFlagsJSON: string(flagsJSON),
+		FirstCallModel: strings.TrimSpace(snap.FirstCallModel), FirstCallBucket: strings.TrimSpace(snap.FirstCallBucket), OutcomeStatus: strings.TrimSpace(snap.OutcomeStatus), CreatedAtNs: now.UTC().UnixNano(),
 	}
-
 	if !shadowEnabled {
 		return tr, placement.ShadowWindowDecision{}
 	}
-
-	shadowDec := placement.EvaluateShadowWindowPolicy(BuildShadowWindowInputFromTrace(
-		now,
-		tr.BaselineModel,
-		tr.BaselineBucket,
-		buckets,
-		eligible,
-		rejected,
-		snap.Queue.Ready,
-		snap.WorkClassStats,
-		snap.HardPinned,
-	))
-	tr.ShadowModel = strings.TrimSpace(shadowDec.RecommendedModel)
-	tr.ShadowBucket = strings.TrimSpace(shadowDec.RecommendedBucket)
-	tr.ShadowReason = nonEmpty(strings.TrimSpace(shadowDec.Reason), strings.TrimSpace(shadowDec.GuardRuling))
-	tr.ShadowDiffers = shadowDec.Differs
+	shadowDec := placement.EvaluateShadowWindowPolicy(BuildShadowWindowInputFromTrace(now, tr.BaselineModel, tr.BaselineBucket, snap.Buckets, snap.EligibleCandidates, snap.RejectedCandidates, snap.Queue.Ready, snap.WorkClassStats, snap.HardPinned))
+	tr.ShadowModel, tr.ShadowBucket = strings.TrimSpace(shadowDec.RecommendedModel), strings.TrimSpace(shadowDec.RecommendedBucket)
+	tr.ShadowReason, tr.ShadowDiffers = nonEmpty(strings.TrimSpace(shadowDec.Reason), strings.TrimSpace(shadowDec.GuardRuling)), shadowDec.Differs
 	return tr, shadowDec
 }
 
@@ -778,7 +593,6 @@ func (m *Manager) drainRouteTraceQueue(key routeTraceDecisionKey, q *routeTraceD
 		endRouteTraceAsyncByLocked(m, rem)
 		routeTraceMu.Unlock()
 	}()
-
 	for {
 		routeTraceMu.Lock()
 		if inOp {
@@ -794,11 +608,8 @@ func (m *Manager) drainRouteTraceQueue(key routeTraceDecisionKey, q *routeTraceD
 			return
 		}
 		op := q.ops[0]
-		q.ops[0] = nil
-		q.ops = q.ops[1:]
-		inOp = true
+		q.ops[0], q.ops, inOp = nil, q.ops[1:], true
 		routeTraceMu.Unlock()
-
 		op()
 	}
 }
@@ -809,13 +620,10 @@ func (m *Manager) FlushRouteTraces(ctx context.Context) error {
 	if m == nil {
 		return nil
 	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = cmp.Or(ctx, context.Background())
 	for {
 		routeTraceMu.Lock()
-		w := routeTraceInFlight[m]
-		var ch chan struct{}
+		w, ch := routeTraceInFlight[m], chan struct{}(nil)
 		if w != nil {
 			ch = w.done
 		}
@@ -831,6 +639,22 @@ func (m *Manager) FlushRouteTraces(ctx context.Context) error {
 	}
 }
 
+func prepareRouteSnapshot(m *Manager, snap *RouteDecisionSnapshot) (bool, string) {
+	if snap.CreatedAt.IsZero() {
+		snap.CreatedAt = m.routeClock(time.Time{})
+	}
+	decisionID := nonEmpty(strings.TrimSpace(snap.DecisionID), newRouteDecisionID(snap.EntryPoint, snap.CreatedAt))
+	snap.DecisionID = decisionID
+	p2Cfg := loadPhase2WindowPolicyConfig()
+	shadowOn := EffectiveShadowWindowPolicy(p2Cfg, ShadowWindowPolicyEnabled())
+	if p2Cfg.Mode != placement.Phase2WindowModeOff && strings.TrimSpace(snap.ResolvedFlags.Phase2ExperimentID) == "" {
+		p2Exp := m.resolvePhase2ExposureWithConfig(p2Cfg, ShadowWindowPolicyEnabled(), snap.SwarmID, snap.TaskName)
+		ApplyPhase2ExposureToSnapshot(snap, p2Exp, snap.ResolvedFlags.Phase2E1ReliefGranted)
+		shadowOn = shadowOn || p2Exp.ShadowWindowPolicy
+	}
+	return shadowOn, decisionID
+}
+
 // RecordRouteDecisionSnapshot asynchronously evaluates optional shadow window
 // policy and persists an immutable RouteTrace off-lock via a per-decision-ID
 // serialized queue. Returns the assigned DecisionID (or "" when no telemetry
@@ -843,25 +667,7 @@ func (m *Manager) RecordRouteDecisionSnapshot(snap RouteDecisionSnapshot) string
 	if st == nil {
 		return ""
 	}
-	if snap.CreatedAt.IsZero() {
-		if m.bucketCtrl != nil {
-			snap.CreatedAt = m.bucketCtrl.now().UTC()
-		} else {
-			snap.CreatedAt = m.nowForLineage().UTC()
-		}
-	}
-	decisionID := strings.TrimSpace(snap.DecisionID)
-	if decisionID == "" {
-		decisionID = newRouteDecisionID(snap.EntryPoint, snap.CreatedAt)
-	}
-	snap.DecisionID = decisionID
-	p2Cfg := loadPhase2WindowPolicyConfig()
-	shadowOn := EffectiveShadowWindowPolicy(p2Cfg, ShadowWindowPolicyEnabled())
-	if p2Cfg.Mode != placement.Phase2WindowModeOff && strings.TrimSpace(snap.ResolvedFlags.Phase2ExperimentID) == "" {
-		p2Exp := m.resolvePhase2ExposureWithConfig(p2Cfg, ShadowWindowPolicyEnabled(), snap.SwarmID, snap.TaskName)
-		ApplyPhase2ExposureToSnapshot(&snap, p2Exp, snap.ResolvedFlags.Phase2E1ReliefGranted)
-		shadowOn = shadowOn || p2Exp.ShadowWindowPolicy
-	}
+	shadowOn, decisionID := prepareRouteSnapshot(m, &snap)
 	snap.EligibleCandidates = slices.Clone(snap.EligibleCandidates)
 	snap.RejectedCandidates = slices.Clone(snap.RejectedCandidates)
 	snap.Buckets = slices.Clone(snap.Buckets)
@@ -890,22 +696,7 @@ func RecordRouteDecisionSnapshotToStore(ctx context.Context, st *decisions.Store
 	if st == nil {
 		return ""
 	}
-	if snap.CreatedAt.IsZero() {
-		snap.CreatedAt = time.Now().UTC()
-	}
-	decisionID := strings.TrimSpace(snap.DecisionID)
-	if decisionID == "" {
-		decisionID = newRouteDecisionID(snap.EntryPoint, snap.CreatedAt)
-	}
-	snap.DecisionID = decisionID
-	p2Cfg := loadPhase2WindowPolicyConfig()
-	shadowOn := EffectiveShadowWindowPolicy(p2Cfg, ShadowWindowPolicyEnabled())
-	if p2Cfg.Mode != placement.Phase2WindowModeOff && strings.TrimSpace(snap.ResolvedFlags.Phase2ExperimentID) == "" {
-		var mNil *Manager
-		p2Exp := mNil.resolvePhase2ExposureWithConfig(p2Cfg, ShadowWindowPolicyEnabled(), snap.SwarmID, snap.TaskName)
-		ApplyPhase2ExposureToSnapshot(&snap, p2Exp, snap.ResolvedFlags.Phase2E1ReliefGranted)
-		shadowOn = shadowOn || p2Exp.ShadowWindowPolicy
-	}
+	shadowOn, decisionID := prepareRouteSnapshot(nil, &snap)
 	tr, _ := EvaluateRouteDecisionTrace(snap, shadowOn)
 	if ctx == nil {
 		ctx = context.Background()
@@ -935,6 +726,25 @@ func (m *Manager) UpdateRouteTraceOutcomeAsync(decisionID, firstCallModel, first
 	})
 }
 
+func routeQueueTaskInput(m *Manager, ls *liveSwarm, mem *MemberRecord, t *TaskRecord, unclaimedReady bool) telemetry.F5RouteQueueTaskIn {
+	isActRev := t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed
+	isWaitSt := t.Status == TaskStatusWaitingDeps || t.Status == TaskStatusWaitingGate || t.Status == TaskStatusWaitingHold || t.Status == TaskStatusBlocked
+	mm, roBlk, pfxMis, obBlk := true, false, false, false
+	if mem != nil && (unclaimedReady || (t.Status == TaskStatusUnclaimed && t.PlanRegistered && ls.taskDepsAndGatesReadyLocked(t))) {
+		mm = memberMatchesTaskRequirements(mem, t)
+		roBlk = ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t)
+		pfxMis = mem.TaskPrefix != "" && !strings.HasPrefix(t.Name, mem.TaskPrefix)
+		obBlk = m != nil && m.checkObligationLocked(ls, mem, t) != nil
+	}
+	return telemetry.F5RouteQueueTaskIn{
+		IsTerminal: IsTaskTerminalStatus(t.Status), IsActiveOrReview: isActRev, IsWaitingState: isWaitSt,
+		IsWaitingPaths: t.Status == TaskStatusWaitingPaths, IsUnclaimed: unclaimedReady || t.Status == TaskStatusUnclaimed,
+		PlanRegistered: unclaimedReady || t.PlanRegistered, DepsAndGatesReady: unclaimedReady || ls.taskDepsAndGatesReadyLocked(t),
+		HasDispatchErr:   ls.readyDispatchErr != nil && ls.readyDispatchErr[t.Name] != "",
+		MemberMatchesReq: mm, RoBlocked: roBlk, PrefixMismatch: pfxMis, ReqRank: int64(CostTierRank(t.CostTier)), ObligationBlocked: obBlk,
+	}
+}
+
 func (m *Manager) computeRouteQueueBreakdownLocked(ls *liveSwarm, mem *MemberRecord) RouteQueueBreakdown {
 	var q RouteQueueBreakdown
 	if ls == nil || !ls.aggregate.Hydrated() {
@@ -944,55 +754,19 @@ func (m *Manager) computeRouteQueueBreakdownLocked(ls *liveSwarm, mem *MemberRec
 	if mem != nil {
 		memRank = memberCostRank(mem)
 	}
-	for _, t := range ls.aggregate.Tasks() {
-		if t == nil || IsTaskTerminalStatus(t.Status) ||
-			t.Status == TaskStatusActive || t.Status == TaskStatusReported || t.Status == TaskStatusReviewed {
-			continue
+	tasks := ls.aggregate.Tasks()
+	in := make([]telemetry.F5RouteQueueTaskIn, 0, len(tasks))
+	for _, t := range tasks {
+		if t != nil {
+			in = append(in, routeQueueTaskInput(m, ls, mem, t, false))
 		}
-		switch t.Status {
-		case TaskStatusWaitingDeps, TaskStatusWaitingGate, TaskStatusWaitingHold, TaskStatusBlocked:
-			q.Blocked++
-		case TaskStatusWaitingPaths:
-			q.Stalled++
-		case TaskStatusUnclaimed:
-			if !t.PlanRegistered || !ls.taskDepsAndGatesReadyLocked(t) {
-				q.Blocked++
-				continue
-			}
-			if mem != nil && m.isTaskIneligibleForMemberLocked(ls, mem, t, memRank) {
-				q.Ineligible++
-				continue
-			}
-			if ls.readyDispatchErr != nil && ls.readyDispatchErr[t.Name] != "" {
-				q.Stalled++
-				continue
-			}
-			q.Ready++
+	}
+	for start := 0; start < len(in); start += 512 {
+		if out, err := telemetry.TryAppComputeQueueBreakdown(in[start:min(len(in), start+512)], mem != nil, int64(memRank)); err == nil {
+			q.Ready, q.Blocked, q.Stalled, q.Ineligible = q.Ready+int(out.Ready), q.Blocked+int(out.Blocked), q.Stalled+int(out.Stalled), q.Ineligible+int(out.Ineligible)
 		}
 	}
 	return q
-}
-
-func (m *Manager) isTaskIneligibleForMemberLocked(ls *liveSwarm, mem *MemberRecord, t *TaskRecord, memRank int) bool {
-	if mem == nil || t == nil {
-		return false
-	}
-	if !memberMatchesTaskRequirements(mem, t) {
-		return true
-	}
-	if ls.isReadOnlyWorkerBlockedFromWritableTaskLocked(mem, t) {
-		return true
-	}
-	if mem.TaskPrefix != "" && !strings.HasPrefix(t.Name, mem.TaskPrefix) {
-		return true
-	}
-	if reqRank := CostTierRank(t.CostTier); reqRank > 0 && memRank > 0 && memRank < reqRank {
-		return true
-	}
-	if m != nil && m.checkObligationLocked(ls, mem, t) != nil {
-		return true
-	}
-	return false
 }
 
 func (m *Manager) swarmTaperFlagsLocked(ls *liveSwarm) (taperMode, annealMode string, strictCF, startRouting bool) {
@@ -1009,436 +783,213 @@ func (m *Manager) swarmTaperFlagsLocked(ls *liveSwarm) (taperMode, annealMode st
 }
 
 func baselineProfileForTier(tier string, readOnly bool) string {
-	switch NormalizeCostTier(tier) {
-	case CostTierCritical:
-		return "frontier_heavy"
-	case CostTierComplex:
-		return "reasoning_high"
-	case CostTierTrivial:
-		return "lite_mechanical"
-	case CostTierStandard:
-		return "fast_standard"
-	default:
+	out, err := telemetry.TryAppBaselineProfileForTier(f5LowUTF8(NormalizeCostTier(tier), 32), readOnly)
+	if err != nil {
 		if readOnly {
 			return "lite_mechanical"
 		}
 		return "fast_standard"
 	}
+	return out
 }
 
-func (m *Manager) captureClaimRouteSnapshotLocked(
-	ls *liveSwarm,
-	entryPoint string,
-	rec *TaskRecord,
-	mem *MemberRecord,
-	prevModel string,
-	switched bool,
-	operator string,
-	flagRead bool,
-	expID, arm string,
-) RouteDecisionSnapshot {
-	if m == nil || ls == nil || !ls.aggregate.Hydrated() || rec == nil || mem == nil {
-		return RouteDecisionSnapshot{}
+func taskRouteSnapMetaLocked(ls *liveSwarm, rawName, defTier string, defRO bool) (name, declaredTier, reqAgent string, readOnly bool, ownedCount, distinctPk, ddpPrior int, taskGen uint64, rec *TaskRecord) {
+	name, declaredTier, readOnly = rawName, defTier, defRO
+	if rawName != "" && ls != nil {
+		if rec = ls.aggregate.Task(rawName); rec != nil {
+			name, declaredTier, readOnly = rec.Name, nonEmpty(rec.CostTier, defTier), rec.ReadOnly
+			ownedCount, distinctPk, taskGen, ddpPrior, reqAgent = len(rec.OwnedPaths), countDistinctPathDirs(rec.OwnedPaths), rec.Generation, rec.GraphDifficultyPrior, rec.RequiredAgent
+		}
 	}
-	now := m.nowForLineage().UTC()
-	if m.bucketCtrl != nil {
-		now = m.bucketCtrl.now().UTC()
-	}
-	swarmID := ls.aggregate.SwarmID()
+	return
+}
+
+type routeSnapTaskMeta struct {
+	swarmID, taskName, declaredTier, effectiveTier string
+	role, currentModel, baselineModel              string
+	baselineBucket, expID, arm                     string
+	reqAgent, modelProfName                        string
+	generation                                     uint64
+	memRank, ownedCount, distinctPk, workerWidth   int
+	ddpPrior                                       int
+	readOnly, hardPinned, isRework, provisional    bool
+	paceOn, balOn                                  bool
+	models                                         []lsclient.ModelInfo
+	cascReq                                        CascadeRequest
+	work                                           *modelguide.Work
+	now                                            time.Time
+	pOut                                           telemetry.F5RouteSnapPolicyOut
+}
+
+func (m *Manager) assembleRouteSnapshotLocked(ls *liveSwarm, mem *MemberRecord, entryPoint string, sm routeSnapTaskMeta) RouteDecisionSnapshot {
 	taperMode, annealMode, strictCF, startRouting := m.swarmTaperFlagsLocked(ls)
-	liveWorkers, _ := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
-
-	curRank := InferModelCostRank(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
-	declaredTier := rec.CostTier
-	comp := AssessTaskStartComplexity(TaskStartComplexityInput{
-		CostTier:             declaredTier,
-		Role:                 mem.Role,
-		Purpose:              rec.Purpose,
-		AcceptanceCriteria:   rec.AcceptanceCriteria,
-		OwnedPaths:           rec.OwnedPaths,
-		ReadPaths:            rec.ReadPaths,
-		GraphDifficultyPrior: rec.GraphDifficultyPrior,
-		ReadOnly:             rec.ReadOnly,
-	})
-	effectiveTier := nonEmpty(comp.EffectiveCostTier, nonEmpty(declaredTier, mem.CostTier))
-
-	hardPinned := mem.ExplicitModelPin && !mem.AllowSpillover
-	isRework := rec.Generation > 1 || (mem.AnnealBlockedGen > 0 && rec.Generation <= mem.AnnealBlockedGen)
-	floorRank := annealMinRank(declaredTier)
-	floorReason := "none"
-	switch {
-	case hardPinned:
-		floorRank = curRank
-		floorReason = "hard_pinned"
-	case isRework && curRank > floorRank:
-		floorRank = curRank
-		floorReason = "rework_no_stepdown"
-	case comp.HasStrongComplexitySignals && comp.MinRank > floorRank:
-		floorRank = comp.MinRank
-		floorReason = "complexity_signals"
-	case floorRank > 0:
-		floorReason = "cost_tier:" + nonEmpty(declaredTier, effectiveTier)
-	}
-
-	preProf := baselineProfileForTier(declaredTier, rec.ReadOnly)
-	postArbProf := preProf
-	postRuleProf := nonEmpty(comp.Profile, preProf)
-	baselineOp := operator
-	if baselineOp == "" {
-		if switched {
-			baselineOp = entryPoint + "_switched"
-		} else {
-			baselineOp = entryPoint
-		}
-	}
-
-	e1Granted := false
-	p2Exp := m.ResolvePhase2Exposure(resolveRootSwarmIDLocked(ls), rec.Name)
-	if m.dynamicModel != nil {
-		m.dynamicModel.mu.Lock()
-		prep := m.dynamicModel.preparedStarts[taperStartKey{swarmID: swarmID, taskName: rec.Name, memberName: mem.Name}]
-		if prep != nil && prep.TaskGen == rec.Generation-1 {
-			preProf = nonEmpty(prep.BaselineProfile, preProf)
-			postArbProf = nonEmpty(prep.StartProfile, postArbProf)
-			postRuleProf = nonEmpty(prep.StartProfile, postRuleProf)
-			if expID == "" && prep.ExperimentID != "" {
-				expID = prep.ExperimentID
-				arm = prep.Arm
-			}
-			if prep.Applied {
-				if prevModel == "" {
-					prevModel = prep.AppliedFromModel
-				}
-				baselineOp = "prepared_start_applied"
-				flagRead = true
-			}
-		}
-		m.dynamicModel.mu.Unlock()
-	}
-	if operator == "phase2_e1_flash_surplus" || (!isRework && p2Exp.Config.Mode == placement.Phase2WindowModeCanary &&
-		p2Exp.Config.CanaryPct > 0 && p2Exp.Arm == placement.Phase2WindowArmTreatment &&
-		m.isPhase2PreparedE1Locked(swarmID, rec.Name, mem.Name, rec.Generation-1)) {
-		e1Granted = true
-		floorRank = annealMinRank(declaredTier)
-		floorReason = placement.Phase2E1RankFloorReason
-		postRuleProf = preProf
-	}
-
-	models := m.recoveryModelsSnapshot()
-	cascReq := CascadeRequest{
-		Requested:                nonEmpty(mem.ModelRequested, mem.ModelEnum),
-		Role:                     mem.Role,
-		QuotaClass:               mem.QuotaClass,
-		CostTier:                 effectiveTier,
-		DeclaredCostTier:         declaredTier,
-		CurrentEnum:              mem.ModelEnum,
-		CurrentLabel:             mem.ModelLabel,
-		SwarmID:                  resolveRootSwarmIDLocked(ls),
-		TaskName:                 rec.Name,
-		WorkerWidth:              liveWorkers,
-		GraphDifficultyPrior:     rec.GraphDifficultyPrior,
-		StrictPin:                hardPinned,
-		AllowSpillover:           mem.AllowSpillover,
-		RequireStrictCrossFamily: strictCF,
-		Buckets:                  m.bucketCtrl,
-		ModelProfile:             driverModelProfile(m.ls),
-		Congestion:               m.CongestionSnapshot(),
-		Now:                      now,
-	}
-	work := modelGuideWork(RoleWorker, rec.CostTier, rec.ReadOnly, rec.RequiredAgent, rec.Name, rec.Purpose)
-	elig, rej, buckets := BuildRouteCandidatesAndBuckets(models, m.bucketCtrl, cascReq.Congestion, cascReq, &work, floorRank, isRework, curRank, now)
-	chosenModel := cmp.Or(mem.ModelEnum, mem.ModelRequested, mem.ModelLabel)
-	chosenBucket := mem.BucketID
-	if chosenBucket == "" && m.bucketCtrl != nil && chosenModel != "" {
-		chosenBucket = m.bucketCtrl.BucketForModel(chosenModel, mem.ModelLabel)
-	}
+	elig, rej, buckets := BuildRouteCandidatesAndBuckets(sm.models, m.bucketCtrl, sm.cascReq.Congestion, sm.cascReq, sm.work, int(sm.pOut.FloorRank), sm.isRework, sm.memRank, sm.now)
 	snap := RouteDecisionSnapshot{
-		CreatedAt:            now,
-		EligibleCandidates:   elig,
-		RejectedCandidates:   rej,
-		Buckets:              buckets,
-		SwarmID:              swarmID,
-		TaskName:             rec.Name,
-		MemberName:           mem.Name,
-		EntryPoint:           entryPoint,
-		Role:                 mem.Role,
-		DeclaredCostTier:     declaredTier,
-		EffectiveCostTier:    effectiveTier,
-		PreArbiterProfile:    preProf,
-		PostArbiterProfile:   postArbProf,
-		PostRuleProfile:      postRuleProf,
-		RankFloorReason:      floorReason,
-		CurrentModel:         nonEmpty(prevModel, chosenModel),
-		BaselineModel:        chosenModel,
-		BaselineBucket:       chosenBucket,
-		BaselineOperator:     baselineOp,
-		ExperimentID:         expID,
-		AssignedArm:          arm,
-		SpecialistIDs:        formatRouteSpecialistIDs(mem.Agent, rec.RequiredAgent),
-		ResolvedFlags:        CollectAllowlistedRouteFlags(taperMode, annealMode, ShadowWindowPolicyEnabled(), false, false, strictCF, startRouting),
-		Queue:                m.computeRouteQueueBreakdownLocked(ls, mem),
-		Generation:           rec.Generation,
-		MemberRank:           curRank,
-		OwnedPathsCount:      len(rec.OwnedPaths),
-		DistinctPkgs:         countDistinctPathDirs(rec.OwnedPaths),
-		WorkerWidth:          liveWorkers,
-		GraphDifficultyPrior: rec.GraphDifficultyPrior,
-		EffectiveRankFloor:   floorRank,
-		ReadOnly:             rec.ReadOnly,
-		HardPinned:           hardPinned,
-		IsRework:             isRework,
-		FlagActuallyRead:     flagRead,
+		CreatedAt: sm.now, EligibleCandidates: elig, RejectedCandidates: rej, Buckets: buckets,
+		SwarmID: sm.swarmID, TaskName: sm.taskName, MemberName: mem.Name, EntryPoint: entryPoint, Role: sm.role,
+		DeclaredCostTier: sm.declaredTier, EffectiveCostTier: sm.effectiveTier,
+		PreArbiterProfile: sm.pOut.PreProf, PostArbiterProfile: sm.pOut.PostArbProf, PostRuleProfile: sm.pOut.PostRuleProf,
+		RankFloorReason: sm.pOut.FloorReason, CurrentModel: sm.currentModel, BaselineModel: sm.baselineModel,
+		BaselineBucket: sm.baselineBucket, BaselineOperator: sm.pOut.BaselineOp,
+		ExperimentID: sm.pOut.ExpId, AssignedArm: sm.pOut.Arm,
+		SpecialistIDs: formatRouteSpecialistIDs(mem.Agent, sm.reqAgent),
+		ResolvedFlags: CollectAllowlistedRouteFlags(taperMode, annealMode, ShadowWindowPolicyEnabled(), sm.paceOn, sm.balOn, strictCF, startRouting),
+		Queue:         m.computeRouteQueueBreakdownLocked(ls, mem), Generation: sm.generation, MemberRank: sm.memRank,
+		OwnedPathsCount: sm.ownedCount, DistinctPkgs: sm.distinctPk, WorkerWidth: sm.workerWidth,
+		GraphDifficultyPrior: sm.ddpPrior, EffectiveRankFloor: int(sm.pOut.FloorRank),
+		Provisional: sm.provisional, ReadOnly: sm.readOnly, HardPinned: sm.hardPinned, IsRework: sm.isRework,
+		FlagActuallyRead: sm.pOut.FlagRead,
 	}
-	ApplyPhase2ExposureToSnapshot(&snap, p2Exp, e1Granted)
+	effTask := nonEmpty(sanitizeName(sm.taskName), activeTaskNameForMemberLocked(ls, mem))
+	p2Exp := m.ResolvePhase2Exposure(resolveRootSwarmIDLocked(ls), effTask)
+	ApplyPhase2ExposureToSnapshot(&snap, p2Exp, sm.pOut.E1Granted)
 	return snap
 }
 
-func (m *Manager) captureSpawnRouteSnapshotLocked(
-	ls *liveSwarm,
-	req SpawnMemberRequest,
-	mem *MemberRecord,
-	guide spawnModelGuide,
-	cascReq CascadeRequest,
-	dec CascadeDecision,
-	hasDec bool,
-	models []lsclient.ModelInfo,
-	declaredTier, effectiveTier string,
-	readOnly bool,
-	multiFileConc bool,
-	workerWidth int,
-	hardPinned bool,
-) RouteDecisionSnapshot {
+func (m *Manager) routeClock(hint time.Time) time.Time {
+	if !hint.IsZero() {
+		return hint
+	}
+	if m != nil && m.bucketCtrl != nil {
+		return m.bucketCtrl.now().UTC()
+	}
+	if m != nil {
+		return m.nowForLineage().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (m *Manager) buildBaseRouteSnapMeta(ls *liveSwarm, mem *MemberRecord, taskName, declaredTier, effectiveTier, curModel, baseModel, baseBucket, reqAgent string, taskGen uint64, memRank, ownedCount, distinctPk, workerWidth, ddpPrior int, readOnly, hardPinned, isRework, provisional, paceOn, balOn bool, models []lsclient.ModelInfo, cascReq CascadeRequest, work *modelguide.Work, now time.Time, pOut telemetry.F5RouteSnapPolicyOut) routeSnapTaskMeta {
+	return routeSnapTaskMeta{
+		swarmID: ls.aggregate.SwarmID(), taskName: taskName, declaredTier: declaredTier, effectiveTier: effectiveTier,
+		role: mem.Role, currentModel: curModel, baselineModel: baseModel, baselineBucket: baseBucket,
+		reqAgent: reqAgent, generation: taskGen, memRank: memRank, ownedCount: ownedCount, distinctPk: distinctPk,
+		workerWidth: workerWidth, ddpPrior: ddpPrior, readOnly: readOnly, hardPinned: hardPinned, isRework: isRework,
+		provisional: provisional, paceOn: paceOn, balOn: balOn, models: models, cascReq: cascReq, work: work, now: now, pOut: pOut,
+	}
+}
+
+func (m *Manager) captureClaimRouteSnapshotLocked(ls *liveSwarm, entryPoint string, rec *TaskRecord, mem *MemberRecord, prevModel string, switched bool, operator string, flagRead bool, expID, arm string) RouteDecisionSnapshot {
+	if m == nil || ls == nil || !ls.aggregate.Hydrated() || rec == nil || mem == nil {
+		return RouteDecisionSnapshot{}
+	}
+	now, swarmID := m.routeClock(time.Time{}), ls.aggregate.SwarmID()
+	liveWorkers, _ := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
+	curRank := InferModelCostRank(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
+	comp := AssessTaskStartComplexity(TaskStartComplexityInput{
+		CostTier: rec.CostTier, Role: mem.Role, Purpose: rec.Purpose, AcceptanceCriteria: rec.AcceptanceCriteria,
+		OwnedPaths: rec.OwnedPaths, ReadPaths: rec.ReadPaths, GraphDifficultyPrior: rec.GraphDifficultyPrior, ReadOnly: rec.ReadOnly,
+	})
+	effectiveTier := nonEmpty(comp.EffectiveCostTier, nonEmpty(rec.CostTier, mem.CostTier))
+	hardPinned, isRework := mem.ExplicitModelPin && !mem.AllowSpillover, rec.Generation > 1 || (mem.AnnealBlockedGen > 0 && rec.Generation <= mem.AnnealBlockedGen)
+	preProf := baselineProfileForTier(rec.CostTier, rec.ReadOnly)
+	var pActive, pApplied bool
+	var pBase, pStart, pExpID, pArm, pPrev string
+	if m.dynamicModel != nil {
+		m.dynamicModel.mu.Lock()
+		if prep := m.dynamicModel.preparedStarts[taperStartKey{swarmID: swarmID, taskName: rec.Name, memberName: mem.Name}]; prep != nil && prep.TaskGen == rec.Generation-1 {
+			pActive, pBase, pStart, pExpID, pArm, pApplied, pPrev = true, prep.BaselineProfile, prep.StartProfile, prep.ExperimentID, prep.Arm, prep.Applied, prep.AppliedFromModel
+		}
+		m.dynamicModel.mu.Unlock()
+	}
+	p2Exp := m.ResolvePhase2Exposure(resolveRootSwarmIDLocked(ls), rec.Name)
+	e1Canary := !isRework && p2Exp.Config.Mode == placement.Phase2WindowModeCanary && p2Exp.Config.CanaryPct > 0 &&
+		p2Exp.Arm == placement.Phase2WindowArmTreatment && m.isPhase2PreparedE1Locked(swarmID, rec.Name, mem.Name, rec.Generation-1)
+	pOut, _ := telemetry.TryAppResolveRouteSnapshotPolicy(telemetry.F5RouteSnapPolicyIn{
+		Mode: 0, EntryPoint: f5ClampUTF8(entryPoint, 64), HardPinned: hardPinned, IsRework: isRework,
+		HasStrongComp: comp.HasStrongComplexitySignals, CompMinRank: int64(comp.MinRank), CompProfile: f5ClampUTF8(comp.Profile, 64),
+		MemRank: int64(curRank), DeclaredRank: int64(annealMinRank(rec.CostTier)),
+		TierForReason: f5ClampUTF8(nonEmpty(rec.CostTier, effectiveTier), 64), BaselineTierProfile: f5ClampUTF8(preProf, 64),
+		Operator: f5ClampUTF8(operator, 64), Switched: switched, PrepActive: pActive, PrepBaseProf: f5ClampUTF8(pBase, 64),
+		PrepStartProf: f5ClampUTF8(pStart, 64), PrepExpId: f5ClampUTF8(pExpID, 128), PrepArm: f5ClampUTF8(pArm, 64), PrepApplied: pApplied,
+		E1CanaryEligible: e1Canary, Phase2E1Reason: f5ClampUTF8(placement.Phase2E1RankFloorReason, 64),
+		CurExpId: f5ClampUTF8(expID, 128), CurArm: f5ClampUTF8(arm, 64), CurFlagRead: flagRead,
+	})
+	if pOut.UsePrepPrevModel && prevModel == "" {
+		prevModel = pPrev
+	}
+	chosenModel, chosenBucket := cmp.Or(mem.ModelEnum, mem.ModelRequested, mem.ModelLabel), mem.BucketID
+	if chosenBucket == "" && m.bucketCtrl != nil && chosenModel != "" {
+		chosenBucket = m.bucketCtrl.BucketForModel(chosenModel, mem.ModelLabel)
+	}
+	work := modelGuideWork(RoleWorker, rec.CostTier, rec.ReadOnly, rec.RequiredAgent, rec.Name, rec.Purpose)
+	cascReq := CascadeRequest{
+		Requested: nonEmpty(mem.ModelRequested, mem.ModelEnum), Role: mem.Role, QuotaClass: mem.QuotaClass,
+		CostTier: effectiveTier, DeclaredCostTier: rec.CostTier, CurrentEnum: mem.ModelEnum, CurrentLabel: mem.ModelLabel,
+		SwarmID: resolveRootSwarmIDLocked(ls), TaskName: rec.Name, WorkerWidth: liveWorkers,
+		GraphDifficultyPrior: rec.GraphDifficultyPrior, StrictPin: hardPinned, AllowSpillover: mem.AllowSpillover,
+		RequireStrictCrossFamily: ls.aggregate.RequireStrictCrossFamily(), Buckets: m.bucketCtrl,
+		ModelProfile: driverModelProfile(m.ls), Congestion: m.CongestionSnapshot(), Now: now,
+	}
+	return m.assembleRouteSnapshotLocked(ls, mem, entryPoint, m.buildBaseRouteSnapMeta(
+		ls, mem, rec.Name, rec.CostTier, effectiveTier, nonEmpty(prevModel, chosenModel), chosenModel, chosenBucket,
+		rec.RequiredAgent, rec.Generation, curRank, len(rec.OwnedPaths), countDistinctPathDirs(rec.OwnedPaths),
+		liveWorkers, rec.GraphDifficultyPrior, rec.ReadOnly, hardPinned, isRework, false, false, false,
+		m.recoveryModelsSnapshot(), cascReq, &work, now, pOut,
+	))
+}
+
+func (m *Manager) captureSpawnRouteSnapshotLocked(ls *liveSwarm, req SpawnMemberRequest, mem *MemberRecord, guide spawnModelGuide, cascReq CascadeRequest, dec CascadeDecision, hasDec bool, models []lsclient.ModelInfo, declaredTier, effectiveTier string, readOnly, multiFileConc bool, workerWidth int, hardPinned bool) RouteDecisionSnapshot {
 	if m == nil || ls == nil || !ls.aggregate.Hydrated() || mem == nil {
 		return RouteDecisionSnapshot{}
 	}
-	now := m.nowForLineage().UTC()
-	if m.bucketCtrl != nil {
-		now = m.bucketCtrl.now().UTC()
+	now := m.routeClock(time.Time{})
+	taskName, declaredTier, reqAgent, readOnly, ownedCount, distinctPk, ddpPrior, taskGen, _ := taskRouteSnapMetaLocked(ls, req.TaskName, declaredTier, readOnly)
+	memRank, decOp := memberCostRank(mem), ""
+	if hasDec {
+		decOp = dec.Operator
 	}
-	taperMode, annealMode, strictCF, startRouting := m.swarmTaperFlagsLocked(ls)
-	taskName := sanitizeName(req.TaskName)
-	provisional := taskName == ""
-
-	var (
-		ownedCount int
-		distinctPk int
-		taskGen    uint64
-		ddpPrior   int
-		reqAgent   string
-	)
-	if taskName != "" {
-		if t := ls.aggregate.Task(taskName); t != nil {
-			taskName = t.Name
-			declaredTier = nonEmpty(t.CostTier, declaredTier)
-			readOnly = t.ReadOnly
-			ownedCount = len(t.OwnedPaths)
-			distinctPk = countDistinctPathDirs(t.OwnedPaths)
-			taskGen = t.Generation
-			ddpPrior = t.GraphDifficultyPrior
-			reqAgent = t.RequiredAgent
-		}
-	}
-
-	memRank := memberCostRank(mem)
-	floorRank := annealMinRank(nonEmpty(declaredTier, effectiveTier))
-	floorReason := "none"
-	switch {
-	case hardPinned:
-		floorRank = memRank
-		floorReason = "hard_pinned"
-	case multiFileConc && !readOnly:
-		if floorRank < 3 {
-			floorRank = 3
-		}
-		floorReason = "multi_file_concurrency"
-	case readOnly:
-		floorRank = 1
-		floorReason = "read_only"
-	case floorRank > 0:
-		floorReason = "cost_tier:" + nonEmpty(declaredTier, effectiveTier)
-	}
-
-	e1Granted := hasDec && dec.Operator == "phase2_e1_flash_surplus"
-	if e1Granted {
-		floorRank = annealMinRank(nonEmpty(declaredTier, effectiveTier))
-		floorReason = placement.Phase2E1RankFloorReason
-	}
-	preProf := ResolveRouteCascadeProfileName(models, cascReq)
-	postRuleProf := preProf
-	if mem.Transport == TransportExec || mem.QuotaClass == QuotaClassZeroToken {
-		preProf = "zero_token"
-		postRuleProf = "zero_token"
-	} else if dec.Operator == "model_guide" {
-		postRuleProf = "model_guide"
-	}
-
-	baselineOp := "spawn"
-	if hasDec && dec.Operator != "" {
-		baselineOp = dec.Operator
-	} else if mem.Transport == TransportExec || mem.QuotaClass == QuotaClassZeroToken {
-		baselineOp = "zero_token"
-	} else if mem.ModelEnum == "" {
-		baselineOp = "deferred"
-	}
-
-	work := guide.work
-	elig, rej, buckets := BuildRouteCandidatesAndBuckets(models, m.bucketCtrl, m.CongestionSnapshot(), cascReq, &work, floorRank, false, memRank, now)
-	chosenModel := cmp.Or(mem.ModelEnum, mem.ModelRequested, mem.ModelLabel)
+	pOut, _ := telemetry.TryAppResolveRouteSnapshotPolicy(telemetry.F5RouteSnapPolicyIn{
+		Mode: 1, EntryPoint: RouteEntrySpawn, HardPinned: hardPinned, MultiFileConc: multiFileConc, ReadOnly: readOnly,
+		MemRank: int64(memRank), DeclaredRank: int64(annealMinRank(nonEmpty(declaredTier, effectiveTier))),
+		TierForReason: f5ClampUTF8(nonEmpty(declaredTier, effectiveTier), 64),
+		BaseProfName:  f5ClampUTF8(ResolveRouteCascadeProfileName(models, cascReq), 64),
+		IsZeroToken:   mem.Transport == TransportExec || mem.QuotaClass == QuotaClassZeroToken,
+		DecOperator:   f5ClampUTF8(decOp, 64), HasDec: hasDec, ModelEmpty: mem.ModelEnum == "",
+		Phase2E1Reason: f5ClampUTF8(placement.Phase2E1RankFloorReason, 64),
+	})
 	chosenBucket := mem.BucketID
 	if chosenBucket == "" && hasDec {
 		chosenBucket = dec.BucketID
 	}
-
-	snap := RouteDecisionSnapshot{
-		CreatedAt:            now,
-		EligibleCandidates:   elig,
-		RejectedCandidates:   rej,
-		Buckets:              buckets,
-		SwarmID:              ls.aggregate.SwarmID(),
-		TaskName:             taskName,
-		MemberName:           mem.Name,
-		EntryPoint:           RouteEntrySpawn,
-		Role:                 mem.Role,
-		DeclaredCostTier:     declaredTier,
-		EffectiveCostTier:    nonEmpty(effectiveTier, mem.CostTier),
-		PreArbiterProfile:    preProf,
-		PostArbiterProfile:   preProf,
-		PostRuleProfile:      postRuleProf,
-		RankFloorReason:      floorReason,
-		CurrentModel:         strings.TrimSpace(req.Model),
-		BaselineModel:        chosenModel,
-		BaselineBucket:       chosenBucket,
-		BaselineOperator:     baselineOp,
-		SpecialistIDs:        formatRouteSpecialistIDs(mem.Agent, reqAgent),
-		ResolvedFlags:        CollectAllowlistedRouteFlags(taperMode, annealMode, ShadowWindowPolicyEnabled(), false, false, strictCF, startRouting),
-		Queue:                m.computeRouteQueueBreakdownLocked(ls, mem),
-		Generation:           taskGen,
-		MemberRank:           memRank,
-		OwnedPathsCount:      ownedCount,
-		DistinctPkgs:         distinctPk,
-		WorkerWidth:          workerWidth,
-		GraphDifficultyPrior: ddpPrior,
-		EffectiveRankFloor:   floorRank,
-		Provisional:          provisional,
-		ReadOnly:             readOnly,
-		HardPinned:           hardPinned,
-		FlagActuallyRead:     false,
-	}
-	p2Exp := m.ResolvePhase2Exposure(resolveRootSwarmIDLocked(ls), taskName)
-	ApplyPhase2ExposureToSnapshot(&snap, p2Exp, e1Granted)
-	return snap
+	cascReq.Congestion = m.CongestionSnapshot()
+	work := guide.work
+	return m.assembleRouteSnapshotLocked(ls, mem, RouteEntrySpawn, m.buildBaseRouteSnapMeta(
+		ls, mem, taskName, declaredTier, nonEmpty(effectiveTier, mem.CostTier), strings.TrimSpace(req.Model),
+		cmp.Or(mem.ModelEnum, mem.ModelRequested, mem.ModelLabel), chosenBucket, reqAgent, taskGen, memRank,
+		ownedCount, distinctPk, workerWidth, ddpPrior, readOnly, hardPinned, false, sanitizeName(req.TaskName) == "",
+		false, false, models, cascReq, &work, now, pOut,
+	))
 }
 
-func (m *Manager) captureRecoveryRouteSnapshotLocked(
-	ls *liveSwarm,
-	mem *MemberRecord,
-	taskName string,
-	models []lsclient.ModelInfo,
-	cascReq CascadeRequest,
-	dec CascadeDecision,
-	prevModel, curBid string,
-	paceOn, balOn bool,
-	expID, arm string,
-) RouteDecisionSnapshot {
+func (m *Manager) captureRecoveryRouteSnapshotLocked(ls *liveSwarm, mem *MemberRecord, taskName string, models []lsclient.ModelInfo, cascReq CascadeRequest, dec CascadeDecision, prevModel, curBid string, paceOn, balOn bool, expID, arm string) RouteDecisionSnapshot {
 	if m == nil || ls == nil || !ls.aggregate.Hydrated() || mem == nil {
 		return RouteDecisionSnapshot{}
 	}
-	now := cascReq.Now
-	if now.IsZero() {
-		now = m.nowForLineage().UTC()
-	}
-	taperMode, annealMode, strictCF, startRouting := m.swarmTaperFlagsLocked(ls)
+	now := m.routeClock(cascReq.Now)
 	liveWorkers, _ := ls.aggregate.LiveRoleCounts(IsWorkerLikeRole)
-
-	var (
-		declaredTier string
-		readOnly     bool
-		ownedCount   int
-		distinctPk   int
-		taskGen      uint64
-		ddpPrior     int
-		reqAgent     string
-		workPtr      *modelguide.Work
-	)
-	if tn := sanitizeName(taskName); tn != "" {
-		if t := ls.aggregate.Task(tn); t != nil {
-			taskName = t.Name
-			declaredTier = t.CostTier
-			readOnly = t.ReadOnly
-			ownedCount = len(t.OwnedPaths)
-			distinctPk = countDistinctPathDirs(t.OwnedPaths)
-			taskGen = t.Generation
-			ddpPrior = t.GraphDifficultyPrior
-			reqAgent = t.RequiredAgent
-			w := modelGuideWork(RoleWorker, t.CostTier, t.ReadOnly, t.RequiredAgent, t.Name, t.Purpose)
-			workPtr = &w
-		}
+	var workPtr *modelguide.Work
+	taskName, declaredTier, reqAgent, readOnly, ownedCount, distinctPk, ddpPrior, taskGen, tRec := taskRouteSnapMetaLocked(ls, sanitizeName(taskName), "", false)
+	if tRec != nil {
+		w := modelGuideWork(RoleWorker, tRec.CostTier, tRec.ReadOnly, tRec.RequiredAgent, tRec.Name, tRec.Purpose)
+		workPtr = &w
 	}
 	curRank := InferModelCostRank(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
 	hardPinned := mem.ExplicitModelPin && !mem.AllowSpillover
 	isRework := taskGen > 1 || (mem.AnnealBlockedGen > 0 && taskGen > 0 && taskGen <= mem.AnnealBlockedGen)
-	floorRank := annealMinRank(nonEmpty(declaredTier, cascReq.CostTier))
-	floorReason := "none"
-	switch {
-	case hardPinned:
-		floorRank = curRank
-		floorReason = "hard_pinned"
-	case isRework && curRank > floorRank:
-		floorRank = curRank
-		floorReason = "rework_no_stepdown"
-	case floorRank > 0:
-		floorReason = "cost_tier:" + nonEmpty(declaredTier, cascReq.CostTier)
-	}
-
-	e1Granted := dec.Operator == "phase2_e1_flash_surplus"
-	if e1Granted {
-		floorRank = annealMinRank(nonEmpty(declaredTier, cascReq.CostTier))
-		floorReason = placement.Phase2E1RankFloorReason
-	}
-	profName := ResolveRouteCascadeProfileName(models, cascReq)
-	elig, rej, buckets := BuildRouteCandidatesAndBuckets(models, m.bucketCtrl, cascReq.Congestion, cascReq, workPtr, floorRank, isRework, curRank, now)
-	chosenModel := cmp.Or(dec.Resolved.Enum, dec.Alias, prevModel)
-	chosenBucket := nonEmpty(dec.BucketID, curBid)
-
-	snap := RouteDecisionSnapshot{
-		CreatedAt:            now,
-		EligibleCandidates:   elig,
-		RejectedCandidates:   rej,
-		Buckets:              buckets,
-		SwarmID:              ls.aggregate.SwarmID(),
-		TaskName:             taskName,
-		MemberName:           mem.Name,
-		EntryPoint:           RouteEntryRecovery,
-		Role:                 mem.Role,
-		DeclaredCostTier:     declaredTier,
-		EffectiveCostTier:    nonEmpty(cascReq.CostTier, mem.CostTier),
-		PreArbiterProfile:    profName,
-		PostArbiterProfile:   profName,
-		PostRuleProfile:      profName,
-		RankFloorReason:      floorReason,
-		CurrentModel:         prevModel,
-		BaselineModel:        chosenModel,
-		BaselineBucket:       chosenBucket,
-		BaselineOperator:     nonEmpty(dec.Operator, "recovery_keep"),
-		ExperimentID:         expID,
-		AssignedArm:          arm,
-		SpecialistIDs:        formatRouteSpecialistIDs(mem.Agent, reqAgent),
-		ResolvedFlags:        CollectAllowlistedRouteFlags(taperMode, annealMode, ShadowWindowPolicyEnabled(), paceOn, balOn, strictCF, startRouting),
-		Queue:                m.computeRouteQueueBreakdownLocked(ls, mem),
-		Generation:           taskGen,
-		MemberRank:           curRank,
-		OwnedPathsCount:      ownedCount,
-		DistinctPkgs:         distinctPk,
-		WorkerWidth:          liveWorkers,
-		GraphDifficultyPrior: ddpPrior,
-		EffectiveRankFloor:   floorRank,
-		ReadOnly:             readOnly,
-		HardPinned:           hardPinned,
-		IsRework:             isRework,
-		FlagActuallyRead:     true,
-	}
-	effTask := nonEmpty(sanitizeName(taskName), activeTaskNameForMemberLocked(ls, mem))
-	p2Exp := m.ResolvePhase2Exposure(resolveRootSwarmIDLocked(ls), effTask)
-	ApplyPhase2ExposureToSnapshot(&snap, p2Exp, e1Granted)
-	return snap
+	pOut, _ := telemetry.TryAppResolveRouteSnapshotPolicy(telemetry.F5RouteSnapPolicyIn{
+		Mode: 2, EntryPoint: RouteEntryRecovery, HardPinned: hardPinned, IsRework: isRework, MemRank: int64(curRank),
+		DeclaredRank:  int64(annealMinRank(nonEmpty(declaredTier, cascReq.CostTier))),
+		TierForReason: f5ClampUTF8(nonEmpty(declaredTier, cascReq.CostTier), 64),
+		BaseProfName:  f5ClampUTF8(ResolveRouteCascadeProfileName(models, cascReq), 64),
+		DecOperator:   f5ClampUTF8(dec.Operator, 64), HasDec: dec.Operator != "",
+		Phase2E1Reason: f5ClampUTF8(placement.Phase2E1RankFloorReason, 64),
+		CurExpId:       f5ClampUTF8(expID, 128), CurArm: f5ClampUTF8(arm, 64), CurFlagRead: true,
+	})
+	return m.assembleRouteSnapshotLocked(ls, mem, RouteEntryRecovery, m.buildBaseRouteSnapMeta(
+		ls, mem, taskName, declaredTier, nonEmpty(cascReq.CostTier, mem.CostTier), prevModel,
+		cmp.Or(dec.Resolved.Enum, dec.Alias, prevModel), nonEmpty(dec.BucketID, curBid), reqAgent, taskGen,
+		curRank, ownedCount, distinctPk, liveWorkers, ddpPrior, readOnly, hardPinned, isRework, false,
+		paceOn, balOn, models, cascReq, workPtr, now, pOut,
+	))
 }

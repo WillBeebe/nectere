@@ -3,7 +3,7 @@ export application ce_app
 
 profile
   name "nectere_ce_app_v1"
-  max_loop_steps 4194304
+  max_loop_steps 16777216
   max_alloc_bytes 268435456
   max_call_depth 32
   max_type_nodes 524288
@@ -2880,6 +2880,93 @@ export pure fn f5_verify_conservation_tree(
   f5_check_local_within_caps(caps, usage, F5LocalUsageIn { cpu_millis: 0i64, memory_bytes: 0i64, backing_store_bytes: 0i64 })
 end
 
+export record F5ConservChunkOut
+  err: F5BudgetErrOut
+  sum_alloc: Int64
+  sum_spent: Int64
+end
+
+export pure fn f5_verify_conservation_borrow_entry(
+  lease: F5ConservBorrowIn,
+  b: F5ConservNodeIn,
+  d: F5ConservNodeIn
+) -> F5BudgetErrOut
+  let ok_res: F5BudgetErrOut = F5BudgetErrOut { ok: true, err_kind: "", message: "", val_a: 0i64, val_b: 0i64 }
+  if lease.returned then
+    return ok_res
+  end
+  if d.lane.eq("verifier") || d.level.eq("verifier_reserve") then
+    return F5BudgetErrOut { ok: false, err_kind: "authority", message: str_concat("active borrow violates verifier reserve isolation: ", lease.borrow_id), val_a: 0i64, val_b: 0i64 }
+  end
+  if b.lane.eq("verifier") && !d.lane.eq("verifier") then
+    return F5BudgetErrOut { ok: false, err_kind: "authority", message: str_concat("active borrow crosses verifier lane: ", lease.borrow_id), val_a: 0i64, val_b: 0i64 }
+  end
+  ok_res
+end
+
+export pure fn f5_verify_conservation_child_chunk(
+  n: F5ConservNodeIn,
+  children: Seq<F5ConservNodeIn, 0, 128>
+) -> F5ConservChunkOut
+  let ok_res: F5BudgetErrOut = F5BudgetErrOut { ok: true, err_kind: "", message: "", val_a: 0i64, val_b: 0i64 }
+  let cscan: (F5BudgetErrOut, Int64, Int64) = fold children init (ok_res, 0i64, 0i64) max_steps 128 |cacc, c, cidx|
+    if !cacc.0.ok then
+      fold_break(cacc)
+    else
+      if c.allocated_units > n.allocated_units then
+        fold_break((F5BudgetErrOut { ok: false, err_kind: "exceeded", message: str_concat("child allocation > parent on ", c.node_id), val_a: c.allocated_units, val_b: n.allocated_units }, cacc.1, cacc.2))
+      else
+        if n.hard_window_tokens > 0i64 && c.hard_window_tokens > n.hard_window_tokens then
+          fold_break((F5BudgetErrOut { ok: false, err_kind: "exceeded", message: str_concat("child hard window > parent on ", c.node_id), val_a: c.hard_window_tokens, val_b: n.hard_window_tokens }, cacc.1, cacc.2))
+        else
+          if n.elastic_target_tokens > 0i64 && c.elastic_target_tokens > n.elastic_target_tokens then
+            fold_break((F5BudgetErrOut { ok: false, err_kind: "exceeded", message: str_concat("child elastic target > parent on ", c.node_id), val_a: c.elastic_target_tokens, val_b: n.elastic_target_tokens }, cacc.1, cacc.2))
+          else
+            fold_continue((cacc.0, cacc.1 + c.allocated_units, cacc.2 + c.subtree_spent_units))
+          end
+        end
+      end
+    end
+  end
+  F5ConservChunkOut { err: cscan.0, sum_alloc: cscan.1, sum_spent: cscan.2 }
+end
+
+export pure fn f5_verify_conservation_node_self(
+  n: F5ConservNodeIn,
+  want_b: Int64,
+  want_l: Int64,
+  sum_c_alloc: Int64,
+  sum_c_spent: Int64,
+  has_overrun: Bool
+) -> F5BudgetErrOut
+  if n.borrowed_units != want_b then
+    return F5BudgetErrOut { ok: false, err_kind: "invalid", message: str_concat("borrowedUnits mismatch on ", n.node_id), val_a: n.borrowed_units, val_b: want_b }
+  end
+  if n.lent_units != want_l then
+    return F5BudgetErrOut { ok: false, err_kind: "invalid", message: str_concat("lentUnits mismatch on ", n.node_id), val_a: n.lent_units, val_b: want_l }
+  end
+  if sum_c_alloc != n.child_allocated_sum then
+    return F5BudgetErrOut { ok: false, err_kind: "invalid", message: str_concat("childAllocatedSum mismatch on ", n.node_id), val_a: n.child_allocated_sum, val_b: sum_c_alloc }
+  end
+  if !has_overrun && n.allocated_units < n.child_allocated_sum then
+    return F5BudgetErrOut { ok: false, err_kind: "exceeded", message: str_concat("allocation < childAllocatedSum on ", n.node_id), val_a: n.allocated_units, val_b: n.child_allocated_sum }
+  end
+  if n.direct_spent_units + sum_c_spent != n.subtree_spent_units then
+    return F5BudgetErrOut { ok: false, err_kind: "invalid", message: str_concat("subtreeSpent mismatch on ", n.node_id), val_a: n.subtree_spent_units, val_b: n.direct_spent_units + sum_c_spent }
+  end
+  let eff: Int64 = n.allocated_units + n.borrowed_units - n.lent_units
+  let committed: Int64 = n.direct_spent_units + n.reserved_units + n.child_allocated_sum
+  if eff < committed then
+    if !has_overrun then
+      return F5BudgetErrOut { ok: false, err_kind: "exceeded", message: str_concat("committed spend+reserves+children exceed allowance on ", n.node_id), val_a: eff, val_b: committed }
+    end
+    if eff < n.reserved_units + n.child_allocated_sum then
+      return F5BudgetErrOut { ok: false, err_kind: "exceeded", message: str_concat("reservations+children exceed allowance on ", n.node_id), val_a: eff, val_b: n.reserved_units + n.child_allocated_sum }
+    end
+  end
+  F5BudgetErrOut { ok: true, err_kind: "", message: "", val_a: 0i64, val_b: 0i64 }
+end
+
 # =============================================================================
 # Section 2: experiment.go - Contrasts, Holm-Bonferroni, NormalInvCDF,
 #            AggregateScorecard, EvaluateCohortVerdict
@@ -5382,4 +5469,3094 @@ export pure fn f5_sanitize_token_prefix(lower_trim: Utf8<0, 128>) -> Utf8<0, 24>
     continue(cat_u24(acc, ch), i + 1u64)
   end
   if out.eq("") then "tok" else out end
+end
+
+# =============================================================================
+# Core wrapping u64 arithmetic, SplitMix64 PRNG, FNV-1a, and math primitives
+# =============================================================================
+
+pure fn u64_add_wrap(a: UInt64, b: UInt64) -> UInt64
+    let mask32: UInt64 = 4294967295u64
+    let lo_sum: UInt64 = (a & mask32) + (b & mask32)
+    let carry: UInt64 = lo_sum >> 32u64
+    let hi_sum: UInt64 = ((a >> 32u64) + (b >> 32u64) + carry) & mask32
+    (hi_sum << 32u64) | (lo_sum & mask32)
+end
+
+pure fn u64_mul_wrap(a: UInt64, b: UInt64) -> UInt64
+    let mask32: UInt64 = 4294967295u64
+    let a0: UInt64 = a & mask32
+    let a1: UInt64 = a >> 32u64
+    let b0: UInt64 = b & mask32
+    let b1: UInt64 = b >> 32u64
+    let p00: UInt64 = a0 * b0
+    let p01: UInt64 = (a0 * b1) & mask32
+    let p10: UInt64 = (a1 * b0) & mask32
+    let hi: UInt64 = ((p00 >> 32u64) + p01 + p10) & mask32
+    (hi << 32u64) | (p00 & mask32)
+end
+
+pure fn splitmix64_next(state: UInt64) -> (UInt64, UInt64)
+    let ns: UInt64 = u64_add_wrap(state, 11400714819323198485u64)
+    let z1: UInt64 = u64_mul_wrap(ns ^ (ns >> 30u64), 13787848793156543929u64)
+    let z2: UInt64 = u64_mul_wrap(z1 ^ (z1 >> 27u64), 10723151780598845931u64)
+    let out: UInt64 = z2 ^ (z2 >> 31u64)
+    (ns, out)
+end
+
+pure fn rng_int_n(state: UInt64, bound: Int64) -> (UInt64, Int64)
+    let step: (UInt64, UInt64) = splitmix64_next(state)
+    if bound <= 1i64 then
+        return (step.0, 0i64)
+    end
+    let v: UInt64 = step.1 % (bound as UInt64)
+    (step.0, v as Int64)
+end
+
+export pure fn f5_exp_fnv64a_bytes_from(init_h: UInt64, raw: Bytes<0, 4096>) -> UInt64
+    let n: UInt64 = raw.len()
+    repeat max_iters 4097 with i: UInt64 = 0u64, h: UInt64 = init_h
+        let ci: UInt64 = i
+        let ch: UInt64 = h
+        if ci >= n then
+            break ch
+        end
+        let b: UInt64 = (raw.at(ci).unwrap_or(0u8)) as UInt64
+        let nh: UInt64 = u64_mul_wrap(ch ^ b, 1099511628211u64)
+        continue(ci + 1u64, nh)
+    end
+end
+
+export pure fn f5_exp_fnv64a_bytes(raw: Bytes<0, 4096>) -> UInt64
+    f5_exp_fnv64a_bytes_from(14695981039346656037u64, raw)
+end
+
+pure fn sqrt_f64(x: Float64) -> Float64
+    if is_nan(x) || x < 0.0 then
+        return 0.0
+    end
+    if x == 0.0 || is_inf(x) then
+        return x
+    end
+    let scaled: (Float64, Float64) = repeat max_iters 128 with v: Float64 = x, mult: Float64 = 1.0
+        let cv: Float64 = v
+        let cm: Float64 = mult
+        if cv >= 4.0 then
+            continue(cv * 0.25, cm * 2.0)
+        end
+        if cv < 0.25 then
+            continue(cv * 4.0, cm * 0.5)
+        end
+        break (cv, cm)
+    end
+    let y0: Float64 = 0.5 * (scaled.0 + 1.0)
+    let r: Float64 = repeat max_iters 10 with k: Int64 = 0i64, y: Float64 = y0
+        let ck: Int64 = k
+        let cy: Float64 = y
+        if ck >= 9i64 || cy <= 0.0 then
+            break cy
+        end
+        continue(ck + 1i64, 0.5 * (cy + scaled.0 / cy))
+    end
+    r * scaled.1
+end
+
+pure fn ln_f64(x: Float64) -> Float64
+    if is_nan(x) || x <= 0.0 then
+        return -1000.0
+    end
+    let red: (Float64, Int64) = repeat max_iters 256 with v: Float64 = x, k: Int64 = 0i64
+        let cv: Float64 = v
+        let ck: Int64 = k
+        if cv >= 1.4142135623730951 then
+            continue(cv * 0.5, ck + 1i64)
+        end
+        if cv < 0.7071067811865476 then
+            continue(cv * 2.0, ck - 1i64)
+        end
+        break (cv, ck)
+    end
+    let f: Float64 = (red.0 - 1.0) / (red.0 + 1.0)
+    let f2: Float64 = f * f
+    let poly: Float64 = repeat max_iters 16 with j: Int64 = 0i64, term: Float64 = f, acc: Float64 = 0.0
+        let cj: Int64 = j
+        let ct: Float64 = term
+        let ca: Float64 = acc
+        if cj >= 12i64 then
+            break ca
+        end
+        let denom: Float64 = (2i64 * cj + 1i64) as Float64
+        continue(cj + 1i64, ct * f2, ca + ct / denom)
+    end
+    2.0 * poly + (red.1 as Float64) * 0.6931471805599453
+end
+
+pure fn normal_inv_cdf_acklam(p_in: Float64) -> Float64
+    if is_nan(p_in) then
+        return 0.0
+    end
+    let p: Float64 = if p_in < 0.000000000001 then 0.000000000001 else if p_in > 0.999999999999 then 0.999999999999 else p_in end end
+    let a1: Float64 = -39.69683028665376
+    let a2: Float64 = 220.9460984245205
+    let a3: Float64 = -275.9285104469687
+    let a4: Float64 = 138.3577518672690
+    let a5: Float64 = -30.66479806614716
+    let a6: Float64 = 2.506628277459239
+    let b1: Float64 = -54.47609879822406
+    let b2: Float64 = 161.5858368580409
+    let b3: Float64 = -155.6989798598866
+    let b4: Float64 = 66.80131188771972
+    let b5: Float64 = -13.28068155288572
+    let c1: Float64 = -0.007784894002430293
+    let c2: Float64 = -0.3223964580411365
+    let c3: Float64 = -2.400758277161838
+    let c4: Float64 = -2.549732539343734
+    let c5: Float64 = 4.374664141464968
+    let c6: Float64 = 2.938163982698783
+    let d1: Float64 = 0.007784695709041462
+    let d2: Float64 = 0.3224671290700398
+    let d3: Float64 = 2.445134137142996
+    let d4: Float64 = 3.754408661907416
+    if p < 0.02425 then
+        let q: Float64 = sqrt_f64(-2.0 * ln_f64(p))
+        return (((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0)
+    end
+    if p <= 0.97575 then
+        let q: Float64 = p - 0.5
+        let r: Float64 = q * q
+        return (((((a1 * r + a2) * r + a3) * r + a4) * r + a5) * r + a6) * q / (((((b1 * r + b2) * r + b3) * r + b4) * r + b5) * r + 1.0)
+    end
+    let q: Float64 = sqrt_f64(-2.0 * ln_f64(1.0 - p))
+    -((((((c1 * q + c2) * q + c3) * q + c4) * q + c5) * q + c6) / ((((d1 * q + d2) * q + d3) * q + d4) * q + 1.0))
+end
+
+pure fn rng_norm_f64(state: UInt64) -> (UInt64, Float64)
+    let step: (UInt64, UInt64) = splitmix64_next(state)
+    let u53: Float64 = ((step.1 >> 11u64) as Float64 + 0.5) / 9007199254740992.0
+    (step.0, normal_inv_cdf_acklam(u53))
+end
+
+
+
+pure fn percentile_f64_sorted(sorted: Seq<Float64, 0, 8192>, p: Float64) -> Float64
+    let n: UInt64 = sorted.len()
+    if n == 0u64 then
+        return 0.0
+    end
+    if is_nan(p) || p <= 0.0 then
+        return sorted.get(0u64).unwrap_or(0.0)
+    end
+    if p >= 1.0 then
+        return sorted.get(n - 1u64).unwrap_or(0.0)
+    end
+    let pos: Float64 = p * ((n - 1u64) as Float64)
+    let lo: Int64 = floor_i64(pos)
+    let hi: Int64 = ceil_i64(pos)
+    let lo_v: Float64 = sorted.get(lo as UInt64).unwrap_or(0.0)
+    if lo == hi then
+        return lo_v
+    end
+    let hi_v: Float64 = sorted.get(hi as UInt64).unwrap_or(0.0)
+    let frac: Float64 = pos - (lo as Float64)
+    lo_v * (1.0 - frac) + hi_v * frac
+end
+
+# =============================================================================
+# String formatting helpers (zero Seq<Utf8> params to avoid validator collision)
+# =============================================================================
+
+pure fn dec_digit(d: UInt64) -> Utf8<0, 2>
+    let digs: Seq<Utf8<0, 2>, 0, 10> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    if d > 9u64 then "0" else digs.get(d).unwrap_or("0") end
+end
+
+pure fn fmt_u64(v_in: UInt64) -> Utf8<0, 32>
+    if v_in == 0u64 then
+        return "0"
+    end
+    let digs: Seq<Utf8<0, 2>, 0, 24> = repeat max_iters 24 with cur: UInt64 = v_in, acc: Seq<Utf8<0, 2>, 0, 24> = []
+        let cv: UInt64 = cur
+        let cacc: Seq<Utf8<0, 2>, 0, 24> = acc
+        if cv == 0u64 then
+            break cacc
+        end
+        let ar: Result<Seq<Utf8<0, 2>, 0, 24>, Unit> = cacc.append(dec_digit(cv % 10u64))
+        let na: Seq<Utf8<0, 2>, 0, 24> = match ar Ok(o) -> o Err(_) -> cacc end
+        continue(cv / 10u64, na)
+    end
+    let rev: Seq<Utf8<0, 2>, 0, 24> = digs.reverse()
+    let jr: Result<Utf8<0, 32>, Unit> = str_join(rev, "")
+    match jr Ok(s) -> s Err(_) -> "0" end
+end
+
+pure fn fmt_pad2(n: UInt64) -> Utf8<0, 32>
+    if n < 10u64 then
+        let p: Utf8<0, 32> = "0"
+        let r: Result<Utf8<0, 32>, Unit> = p.concat(fmt_u64(n))
+        return match r Ok(s) -> s Err(_) -> "00" end
+    end
+    fmt_u64(n)
+end
+
+pure fn fmt_pad3(n: UInt64) -> Utf8<0, 32>
+    if n < 10u64 then
+        let p: Utf8<0, 32> = "00"
+        let r: Result<Utf8<0, 32>, Unit> = p.concat(fmt_u64(n))
+        return match r Ok(s) -> s Err(_) -> "000" end
+    end
+    if n < 100u64 then
+        let p: Utf8<0, 32> = "0"
+        let r: Result<Utf8<0, 32>, Unit> = p.concat(fmt_u64(n))
+        return match r Ok(s) -> s Err(_) -> "000" end
+    end
+    fmt_u64(n)
+end
+
+pure fn cat2_64(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Utf8<0, 64>
+    let r: Result<Utf8<0, 64>, Unit> = a.concat(b)
+    match r Ok(s) -> s Err(_) -> a end
+end
+
+pure fn cat3_64(a: Utf8<0, 64>, b: Utf8<0, 64>, c: Utf8<0, 64>) -> Utf8<0, 64>
+    cat2_64(cat2_64(a, b), c)
+end
+
+pure fn cat4_64(a: Utf8<0, 64>, b: Utf8<0, 64>, c: Utf8<0, 64>, d: Utf8<0, 64>) -> Utf8<0, 64>
+    cat2_64(cat2_64(a, b), cat2_64(c, d))
+end
+
+pure fn cat2_128(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Utf8<0, 128>
+    let r: Result<Utf8<0, 128>, Unit> = a.concat(b)
+    match r Ok(s) -> s Err(_) -> a end
+end
+
+pure fn cat3_128(a: Utf8<0, 128>, b: Utf8<0, 128>, c: Utf8<0, 128>) -> Utf8<0, 128>
+    cat2_128(cat2_128(a, b), c)
+end
+
+pure fn cat4_128(a: Utf8<0, 128>, b: Utf8<0, 128>, c: Utf8<0, 128>, d: Utf8<0, 128>) -> Utf8<0, 128>
+    cat2_128(cat2_128(a, b), cat2_128(c, d))
+end
+
+pure fn cat2_256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 256>
+    let r: Result<Utf8<0, 256>, Unit> = a.concat(b)
+    match r Ok(s) -> s Err(_) -> a end
+end
+
+pure fn cat6_256(a: Utf8<0, 256>, b: Utf8<0, 256>, c: Utf8<0, 256>, d: Utf8<0, 256>, e: Utf8<0, 256>, f: Utf8<0, 256>) -> Utf8<0, 256>
+    cat2_256(cat2_256(cat2_256(a, b), cat2_256(c, d)), cat2_256(e, f))
+end
+
+# =============================================================================
+# Section 1: Price schedule, Synthetic Fixture Panel, Manifest, Replay Plan
+# =============================================================================
+
+export record PriceEntryOut
+    model: Utf8<0, 64>
+    metering: Utf8<0, 32>
+    input_per_1m: Float64
+    cached_input_per_1m: Float64
+    cache_write_per_1m: Float64
+    output_per_1m: Float64
+    thinking_per_1m: Float64
+    per_call_unit_usd: Float64
+end
+
+export pure fn f5_exp_default_price_entries() -> Seq<PriceEntryOut, 0, 8>
+    [
+        PriceEntryOut {
+            model: "model-tier-a", metering: "token",
+            input_per_1m: 3.00, cached_input_per_1m: 0.30, cache_write_per_1m: 3.75, output_per_1m: 15.00, thinking_per_1m: 15.00, per_call_unit_usd: 0.0,
+        },
+        PriceEntryOut {
+            model: "model-tier-b", metering: "token",
+            input_per_1m: 1.00, cached_input_per_1m: 0.10, cache_write_per_1m: 1.25, output_per_1m: 4.00, thinking_per_1m: 4.00, per_call_unit_usd: 0.0,
+        },
+        PriceEntryOut {
+            model: "model-call-c", metering: "call",
+            input_per_1m: 0.0, cached_input_per_1m: 0.0, cache_write_per_1m: 0.0, output_per_1m: 0.0, thinking_per_1m: 0.0, per_call_unit_usd: 1.00,
+        },
+    ]
+end
+
+export record TurnSpecOut
+    turn: UInt64
+    tool_kind: Utf8<0, 32>
+    source_key: Utf8<0, 64>
+    source_version: UInt64
+    raw_tokens: Int64
+    output_tokens: Int64
+    thinking_tokens: Int64
+    cache_state: Utf8<0, 32>
+    recoverable: Bool
+    verify_late_pin: Bool
+    hidden_check: Bool
+    interrupted_request: Bool
+    forced_cold_start: Bool
+    triggers_dissent: Bool
+    needs_earlier_restore_turn: UInt64
+    repeated_read: Bool
+    warning_count: Int64
+    failure_count: Int64
+    unread_mentions: Int64
+    base_latency_ms: Float64
+end
+
+export record SyntheticFixtureOut
+    root_id: Utf8<0, 128>
+    block_id: Utf8<0, 64>
+    scope_id: Utf8<0, 128>
+    cohort_id: Utf8<0, 64>
+    task_family: Utf8<0, 64>
+    held_out_family: Bool
+    held_out_instance: Bool
+    archetype: Utf8<0, 64>
+    host_surface: Utf8<0, 32>
+    model_family: Utf8<0, 64>
+    base_model: Utf8<0, 64>
+    taper_model: Utf8<0, 64>
+    metering: Utf8<0, 32>
+    difficulty: Utf8<0, 32>
+    initial_cache: Utf8<0, 32>
+    reuse_profile: Utf8<0, 32>
+    repeated_versions: Bool
+    interrupted_request: Bool
+    forced_cold_start: Bool
+    has_late_constraint_30: Bool
+    has_hidden_checks: Bool
+    system_tools_prefix_tokens: Int64
+    hard_window_tokens: Int64
+    elastic_target_tokens: Int64
+    seed: UInt64
+    art_core_id: Utf8<0, 64>
+    art_spec_id: Utf8<0, 64>
+    warm_worker_id: Utf8<0, 64>
+    cold_worker_id: Utf8<0, 64>
+    turns: Seq<TurnSpecOut, 0, 64>
+end
+
+pure fn arch_name_by_idx(i: Int64) -> Utf8<0, 64>
+    if i == 0i64 then
+        return "short_mechanical_edit"
+    end
+    if i == 1i64 then
+        return "long_debugging"
+    end
+    if i == 2i64 then
+        return "exploration"
+    end
+    if i == 3i64 then
+        return "multi_file_refactor"
+    end
+    if i == 4i64 then
+        return "log_heavy_build"
+    end
+    if i == 5i64 then
+        return "wide_fan_in"
+    end
+    if i == 6i64 then
+        return "deep_dependencies"
+    end
+    if i == 7i64 then
+        return "verifier_cycle"
+    end
+    if i == 8i64 then
+        return "dissent_rework"
+    end
+    if i == 9i64 then
+        return "long_lived_coordinator"
+    end
+    if i == 10i64 then
+        return "late_constraint_30_turn"
+    end
+    "hidden_correctness_check"
+end
+
+pure fn arch_tag_by_idx(i: Int64) -> Utf8<0, 32>
+    if i == 0i64 then
+        return "mech"
+    end
+    if i == 1i64 then
+        return "dbg"
+    end
+    if i == 2i64 then
+        return "expl"
+    end
+    if i == 3i64 then
+        return "refac"
+    end
+    if i == 4i64 then
+        return "build"
+    end
+    if i == 5i64 then
+        return "fanin"
+    end
+    if i == 6i64 then
+        return "deep"
+    end
+    if i == 7i64 then
+        return "verif"
+    end
+    if i == 8i64 then
+        return "rework"
+    end
+    if i == 9i64 then
+        return "coord"
+    end
+    if i == 10i64 then
+        return "late30"
+    end
+    "hidden"
+end
+
+pure fn arch_turn_count(i: Int64) -> UInt64
+    if i == 0i64 then
+        return 5u64
+    end
+    if i == 1i64 then
+        return 16u64
+    end
+    if i == 2i64 then
+        return 12u64
+    end
+    if i == 3i64 then
+        return 14u64
+    end
+    if i == 4i64 then
+        return 10u64
+    end
+    if i == 5i64 then
+        return 12u64
+    end
+    if i == 6i64 then
+        return 14u64
+    end
+    if i == 7i64 then
+        return 9u64
+    end
+    if i == 8i64 then
+        return 12u64
+    end
+    if i == 9i64 then
+        return 16u64
+    end
+    if i == 10i64 then
+        return 30u64
+    end
+    12u64
+end
+
+pure fn arch_turn_kind_and_raw(arch_idx: Int64, ct: UInt64, raw_base: Int64, r2: Int64) -> (Utf8<0, 32>, Int64)
+    if arch_idx == 4i64 then
+        return ("build_success", 22000i64 + r2)
+    end
+    if arch_idx == 1i64 then
+        if ct % 2u64 == 1u64 then
+            return ("failed_test", 16000i64 + (r2 % 12000i64))
+        end
+        return ("unchanged_read", 9000i64 + (r2 % 4000i64))
+    end
+    if arch_idx == 5i64 || arch_idx == 9i64 then
+        if ct % 2u64 == 0u64 then
+            return ("board_delta", 10000i64 + (r2 % 6000i64))
+        end
+        return ("build_success", raw_base)
+    end
+    if arch_idx == 2i64 then
+        return ("unchanged_read", 11000i64 + (r2 % 6000i64))
+    end
+    if arch_idx == 8i64 then
+        if ct == 6u64 || ct == 9u64 then
+            return ("failed_test", 18000i64 + (r2 % 8000i64))
+        end
+        return ("build_success", raw_base)
+    end
+    if arch_idx == 10i64 then
+        if ct % 3u64 == 0u64 then
+            return ("failed_test", 12000i64 + (r2 % 6000i64))
+        end
+        if ct % 3u64 == 1u64 then
+            return ("build_success", 14000i64 + (r2 % 6000i64))
+        end
+        return ("unchanged_read", 8000i64 + (r2 % 4000i64))
+    end
+    if ct % 3u64 == 2u64 then
+        return ("failed_test", 14000i64 + (r2 % 8000i64))
+    end
+    ("build_success", raw_base)
+end
+
+pure fn fixture_family_name(arch_idx: Int64, arch: Utf8<0, 64>) -> Utf8<0, 64>
+    if arch_idx == 3i64 then
+        return "family_heldout_refactor"
+    end
+    if arch_idx == 1i64 then
+        return "family_heldout_debug"
+    end
+    if arch_idx == 6i64 then
+        return "family_heldout_deep_dag"
+    end
+    cat2_64("family_", arch)
+end
+
+export pure fn f5_exp_build_single_fixture(seed: UInt64, arch_idx: Int64, block_idx: Int64, blocks_per_arch: Int64, global_idx: Int64) -> SyntheticFixtureOut
+    let arch: Utf8<0, 64> = arch_name_by_idx(arch_idx)
+    let tag: Utf8<0, 32> = arch_tag_by_idx(arch_idx)
+    let idx_u: UInt64 = if global_idx < 1i64 then 1u64 else (global_idx as UInt64) end
+    let b_u: UInt64 = if block_idx < 0i64 then 0u64 else (block_idx as UInt64) end
+    let s0: UInt64 = u64_add_wrap(seed ^ u64_mul_wrap(idx_u, 2654435769u64), u64_mul_wrap(b_u + 1u64, 2246822519u64))
+
+    let is_call: Bool = (arch_idx == 7i64 || arch_idx == 9i64) && (block_idx % 2i64 == 1i64)
+    let metering: Utf8<0, 32> = if is_call then "call" else "token" end
+    let cohort_id: Utf8<0, 64> = if is_call then "cohort_call_cli" else "cohort_token_direct" end
+    let base_model: Utf8<0, 64> = if is_call then "model-call-c" else "model-tier-a" end
+    let taper_model: Utf8<0, 64> = if is_call then "model-call-c" else "model-tier-b" end
+    let model_family: Utf8<0, 64> = if is_call then "family_call_generic" else "family_token_generic" end
+
+    let held_out_fam: Bool = arch_idx == 3i64 || arch_idx == 1i64 || arch_idx == 6i64
+    let fam: Utf8<0, 64> = fixture_family_name(arch_idx, arch)
+    let held_out_inst: Bool = held_out_fam || (blocks_per_arch > 1i64 && block_idx == blocks_per_arch - 1i64)
+
+    let reuse_high: Bool = arch_idx == 2i64 || arch_idx == 1i64 || arch_idx == 10i64 || (block_idx % 2i64 == 1i64)
+    let reuse: Utf8<0, 32> = if reuse_high then "high" else "low" end
+    let init_cold: Bool = arch_idx == 0i64 || arch_idx == 6i64 || (block_idx % 3i64 == 2i64)
+    let init_cache: Utf8<0, 32> = if init_cold then "cold" else "warm" end
+    let is_complex: Bool = arch_idx == 1i64 || arch_idx == 6i64 || arch_idx == 10i64 || arch_idx == 8i64
+    let difficulty: Utf8<0, 32> = if is_complex then "complex" else "standard" end
+
+    let idx3: Utf8<0, 32> = fmt_pad3(idx_u)
+    let root_id: Utf8<0, 128> = cat4_128("root_", idx3, "_", tag)
+    let block_id: Utf8<0, 64> = cat2_64("blk_", idx3)
+    let scope_id: Utf8<0, 128> = cat2_128("scope_", root_id)
+
+    let turn_count: UInt64 = arch_turn_count(arch_idx)
+    let loop_res: (Seq<TurnSpecOut, 0, 64>, Bool, Bool, Bool, Bool, Bool) = repeat max_iters 64 with t: UInt64 = 1u64, st: UInt64 = s0, v1: UInt64 = 0u64, v2: UInt64 = 0u64, v3: UInt64 = 0u64, v4: UInt64 = 0u64, acc: Seq<TurnSpecOut, 0, 64> = [], rep_v: Bool = false, intr_v: Bool = false, cold_v: Bool = false, late30_v: Bool = false, hid_v: Bool = false
+        let ct: UInt64 = t
+        let cst: UInt64 = st
+        let cv1: UInt64 = v1
+        let cv2: UInt64 = v2
+        let cv3: UInt64 = v3
+        let cv4: UInt64 = v4
+        let cacc: Seq<TurnSpecOut, 0, 64> = acc
+        let crep: Bool = rep_v
+        let cintr: Bool = intr_v
+        let ccold: Bool = cold_v
+        let clate: Bool = late30_v
+        let chid: Bool = hid_v
+        if ct > turn_count then
+            break (cacc, crep, cintr, ccold, clate, chid)
+        end
+        let r1: (UInt64, Int64) = rng_int_n(cst, 6000i64)
+        let r2: (UInt64, Int64) = rng_int_n(r1.0, 14000i64)
+        let kr: (Utf8<0, 32>, Int64) = arch_turn_kind_and_raw(arch_idx, ct, 8000i64 + r1.1, r2.1)
+        let kind: Utf8<0, 32> = kr.0
+        let raw_tok: Int64 = kr.1
+            let slot_idx: UInt64 = if ct == 1u64 || ct == 4u64 || ct == 8u64 then 1u64 else ((ct - 1u64) % 4u64) + 1u64 end
+            let src_key: Utf8<0, 64> = cat4_64("src_", tag, "_", fmt_u64(slot_idx))
+            let prev_sv: UInt64 = if slot_idx == 1u64 then cv1 else if slot_idx == 2u64 then cv2 else if slot_idx == 3u64 then cv3 else cv4 end end end
+            let rep_read: Bool = kind == "unchanged_read" && prev_sv > 0u64 && (ct % 2u64 == 0u64)
+            let ver: UInt64 = if rep_read then prev_sv else prev_sv + 1u64 end
+            let nv1: UInt64 = if slot_idx == 1u64 && !rep_read then ver else cv1 end
+            let nv2: UInt64 = if slot_idx == 2u64 && !rep_read then ver else cv2 end
+            let nv3: UInt64 = if slot_idx == 3u64 && !rep_read then ver else cv3 end
+            let nv4: UInt64 = if slot_idx == 4u64 && !rep_read then ver else cv4 end
+
+            let forced_cold: Bool = (arch_idx == 6i64 || arch_idx == 1i64 || arch_idx == 10i64) && ct == (turn_count / 2u64)
+            let cs: Utf8<0, 32> = if forced_cold then "cold" else if ct == 1u64 then init_cache else "warm" end end
+            let interr: Bool = (arch_idx == 3i64 || arch_idx == 8i64 || arch_idx == 9i64) && ct == (turn_count / 2u64 + 1u64)
+            let dissent: Bool = (arch_idx == 8i64 || arch_idx == 7i64) && ct == (turn_count - 2u64)
+            let hidden: Bool = (arch_idx == 11i64 || arch_idx == 10i64 || arch_idx == 7i64) && ct == turn_count
+            let verify_late: Bool = arch_idx == 10i64 && ct == 30u64
+            let restore_turn: UInt64 = if reuse_high && ct >= 6u64 && (ct % 5u64 == 1u64) then ct - 4u64 else 0u64 end
+
+            let r3: (UInt64, Int64) = rng_int_n(r2.0, 260i64)
+            let r4: (UInt64, Int64) = rng_int_n(r3.0, 160i64)
+            let r5: (UInt64, Int64) = rng_int_n(r4.0, 300i64)
+
+            let ts: TurnSpecOut = TurnSpecOut {
+                turn: ct,
+                tool_kind: kind,
+                source_key: src_key,
+                source_version: ver,
+                raw_tokens: raw_tok,
+                output_tokens: 420i64 + r3.1,
+                thinking_tokens: 180i64 + r4.1,
+                cache_state: cs,
+                recoverable: true,
+                verify_late_pin: verify_late,
+                hidden_check: hidden,
+                interrupted_request: interr,
+                forced_cold_start: forced_cold,
+                triggers_dissent: dissent,
+                needs_earlier_restore_turn: restore_turn,
+                repeated_read: rep_read,
+                warning_count: 2i64,
+                failure_count: 2i64,
+                unread_mentions: 1i64,
+                base_latency_ms: (650i64 + r5.1) as Float64,
+            }
+            let ar: Result<Seq<TurnSpecOut, 0, 64>, Unit> = cacc.append(ts)
+            let nacc: Seq<TurnSpecOut, 0, 64> = match ar Ok(o) -> o Err(_) -> cacc end
+            let nrep: Bool = crep || (prev_sv > 0u64 && ver > prev_sv)
+            let nintr: Bool = cintr || interr
+            let ncold: Bool = ccold || forced_cold
+            let nlate: Bool = clate || (verify_late && ct >= 30u64)
+            let nhid: Bool = chid || hidden
+            continue(ct + 1u64, r5.0, nv1, nv2, nv3, nv4, nacc, nrep, nintr, ncold, nlate, nhid)
+        end
+
+    SyntheticFixtureOut {
+        root_id: root_id,
+        block_id: block_id,
+        scope_id: scope_id,
+        cohort_id: cohort_id,
+        task_family: fam,
+        held_out_family: held_out_fam,
+        held_out_instance: held_out_inst,
+        archetype: arch,
+        host_surface: "direct_builder",
+        model_family: model_family,
+        base_model: base_model,
+        taper_model: taper_model,
+        metering: metering,
+        difficulty: difficulty,
+        initial_cache: init_cache,
+        reuse_profile: reuse,
+        repeated_versions: loop_res.1,
+        interrupted_request: loop_res.2,
+        forced_cold_start: loop_res.3,
+        has_late_constraint_30: loop_res.4,
+        has_hidden_checks: loop_res.5,
+        system_tools_prefix_tokens: 2000i64,
+        hard_window_tokens: 128000i64,
+        elastic_target_tokens: 48000i64,
+        seed: seed ^ u64_mul_wrap(idx_u, 1367130551u64),
+        art_core_id: cat3_64("art_", idx3, "_core"),
+        art_spec_id: cat3_64("art_", idx3, "_spec"),
+        warm_worker_id: cat2_64("w_warm_", idx3),
+        cold_worker_id: cat2_64("w_cold_", idx3),
+        turns: loop_res.0,
+    }
+end
+
+export record FixtureMetaIn
+    held_out_family: Bool
+    held_out_instance: Bool
+    has_late_constraint_30: Bool
+    has_hidden_checks: Bool
+    low_reuse: Bool
+    repeated_versions: Bool
+    interrupted_request: Bool
+    forced_cold_start: Bool
+end
+
+export record ManifestCountsOut
+    held_out_family_roots: Int64
+    held_out_instance_roots: Int64
+    late_constraint_30_roots: Int64
+    hidden_check_roots: Int64
+    low_reuse_roots: Int64
+    high_reuse_roots: Int64
+    repeated_version_roots: Int64
+    interrupted_request_roots: Int64
+    forced_cold_start_roots: Int64
+end
+
+export pure fn f5_exp_count_manifest_chunk(items: Seq<FixtureMetaIn, 0, 256>) -> ManifestCountsOut
+    let n: UInt64 = items.len()
+    let empty_m: FixtureMetaIn = FixtureMetaIn {
+        held_out_family: false, held_out_instance: false, has_late_constraint_30: false, has_hidden_checks: false,
+        low_reuse: false, repeated_versions: false, interrupted_request: false, forced_cold_start: false,
+    }
+    repeat max_iters 257 with i: UInt64 = 0u64, hof: Int64 = 0i64, hoi: Int64 = 0i64, l30: Int64 = 0i64, hid: Int64 = 0i64, lr: Int64 = 0i64, hr: Int64 = 0i64, rv: Int64 = 0i64, ir: Int64 = 0i64, fc: Int64 = 0i64
+        let ci: UInt64 = i
+        let chof: Int64 = hof
+        let choi: Int64 = hoi
+        let cl30: Int64 = l30
+        let chid: Int64 = hid
+        let clr: Int64 = lr
+        let chr: Int64 = hr
+        let crv: Int64 = rv
+        let cir: Int64 = ir
+        let cfc: Int64 = fc
+        if ci >= n then
+            break ManifestCountsOut {
+                held_out_family_roots: chof, held_out_instance_roots: choi, late_constraint_30_roots: cl30,
+                hidden_check_roots: chid, low_reuse_roots: clr, high_reuse_roots: chr,
+                repeated_version_roots: crv, interrupted_request_roots: cir, forced_cold_start_roots: cfc,
+            }
+        end
+        let it: FixtureMetaIn = items.get(ci).unwrap_or(empty_m)
+        continue(
+            ci + 1u64,
+            chof + (if it.held_out_family then 1i64 else 0i64 end),
+            choi + (if it.held_out_instance then 1i64 else 0i64 end),
+            cl30 + (if it.has_late_constraint_30 then 1i64 else 0i64 end),
+            chid + (if it.has_hidden_checks then 1i64 else 0i64 end),
+            clr + (if it.low_reuse then 1i64 else 0i64 end),
+            chr + (if !it.low_reuse then 1i64 else 0i64 end),
+            crv + (if it.repeated_versions then 1i64 else 0i64 end),
+            cir + (if it.interrupted_request then 1i64 else 0i64 end),
+            cfc + (if it.forced_cold_start then 1i64 else 0i64 end),
+        )
+    end
+end
+
+export record ReplayTurnIn
+    block_id: Utf8<0, 64>
+    base_model: Utf8<0, 64>
+    turn: UInt64
+    raw_tokens: Int64
+    output_tokens: Int64
+    thinking_tokens: Int64
+    cache_warm: Bool
+    prev_prompt_tokens: Int64
+    active_blocks_count: Int64
+end
+
+export record ReplayTurnOut
+    block_id: Utf8<0, 128>
+    handle_id: Utf8<0, 128>
+    group_id: Utf8<0, 64>
+    event_id: Utf8<0, 128>
+    prompt_tokens: Int64
+    cache_read_tokens: Int64
+    completion_tokens: Int64
+    payload_json: Utf8<0, 256>
+end
+
+pure fn sat_add_i64(a: Int64, b: Int64) -> Int64
+    let r: Int64 = if b > 0i64 && a > 9223372036854775807i64 - b then
+        9223372036854775807i64
+    else if b < 0i64 && a < -9223372036854775808i64 - b then
+        -9223372036854775808i64
+    else
+        a + b
+    end end
+    r
+end
+
+pure fn hex_nibble_str(n: UInt8) -> Utf8<0, 16>
+    let digits: Bytes<0, 16> = "0123456789abcdef".to_bytes()
+    let idx: UInt64 = (n & 15u8) as UInt64
+    let sl: Result<Bytes<0, 16>, Unit> = digits.slice(idx, idx + 1u64)
+    let fallback: Utf8<0, 16> = "0"
+    match sl
+        Ok(bs) -> match from_bytes(bs) Ok(u) -> u Err(_) -> fallback end
+        Err(_) -> fallback
+    end
+end
+
+pure fn json_escape_64(s: Utf8<0, 64>) -> Utf8<0, 256>
+    let raw: Bytes<0, 64> = s.to_bytes()
+    let n: Int64 = raw.len() as Int64
+    let st: (Int64, Utf8<0, 256>) = repeat max_iters 66 with i: Int64 = 0i64, span_start: Int64 = 0i64, acc: Utf8<0, 256> = ""
+        let ci: Int64 = i
+        let cs: Int64 = span_start
+        let cacc: Utf8<0, 256> = acc
+        if ci >= n then
+            break (cs, cacc)
+        end
+        let b: UInt8 = raw.at(ci as UInt64).unwrap_or(0u8)
+        if b >= 32u8 && b != 34u8 && b != 92u8 then
+            continue(ci + 1i64, cs, cacc)
+        end
+        let run: Utf8<0, 256> = if ci > cs then
+            let empty64: Utf8<0, 64> = ""
+            let sl: Result<Bytes<0, 64>, Unit> = raw.slice(cs as UInt64, ci as UInt64)
+            let s64: Utf8<0, 64> = match sl
+                Ok(bs) -> match from_bytes(bs) Ok(u) -> u Err(_) -> empty64 end
+                Err(_) -> empty64
+            end
+            cat2_256(s64, "")
+        else
+            ""
+        end
+        let esc: Utf8<0, 256> = if b == 34u8 then
+            "\\\""
+        else if b == 92u8 then
+            "\\\\"
+        else if b == 10u8 then
+            "\\n"
+        else if b == 13u8 then
+            "\\r"
+        else if b == 9u8 then
+            "\\t"
+        else
+            cat2_256("\\u00", cat2_256(hex_nibble_str(b >> 4u8), hex_nibble_str(b & 15u8)))
+        end end end end end
+        continue(ci + 1i64, ci + 1i64, cat2_256(cat2_256(cacc, run), esc))
+    end
+    let tail_s: Utf8<0, 256> = if n > st.0 then
+        let empty64: Utf8<0, 64> = ""
+        let sl: Result<Bytes<0, 64>, Unit> = raw.slice(st.0 as UInt64, n as UInt64)
+        let s64: Utf8<0, 64> = match sl
+            Ok(bs) -> match from_bytes(bs) Ok(u) -> u Err(_) -> empty64 end
+            Err(_) -> empty64
+        end
+        cat2_256(s64, "")
+    else
+        ""
+    end
+    cat2_256(st.1, tail_s)
+end
+
+export pure fn f5_exp_plan_replay_turn(in: ReplayTurnIn) -> ReplayTurnOut
+    let t2: Utf8<0, 32> = fmt_pad2(in.turn)
+    let prompt_tok: Int64 = sat_add_i64(in.prev_prompt_tokens, in.raw_tokens)
+    let cache_read: Int64 = if in.cache_warm && in.turn > 1u64 then
+        ((prompt_tok - in.raw_tokens) * 75i64) / 100i64
+    else
+        0i64
+    end
+    let blk_u: UInt64 = if in.active_blocks_count < 0i64 then 0u64 else (in.active_blocks_count as UInt64) end
+    ReplayTurnOut {
+        block_id: cat4_128("blk_", in.block_id, "_t", t2),
+        handle_id: cat4_128("hdl_", in.block_id, "_t", t2),
+        group_id: cat2_64("grp_", t2),
+        event_id: cat4_128("ev_", in.block_id, "_t", t2),
+        prompt_tokens: prompt_tok,
+        cache_read_tokens: cache_read,
+        completion_tokens: sat_add_i64(in.output_tokens, in.thinking_tokens),
+        payload_json: cat6_256("{\"turn\":", fmt_u64(in.turn), ",\"model\":\"", json_escape_64(in.base_model), "\",\"blocks\":", cat2_128(fmt_u64(blk_u), "}")),
+    }
+end
+
+# =============================================================================
+# Section 2: RandomizedArmOrder, ArmAdherence, Experiment Config & Ablations
+# =============================================================================
+
+export record Int64Item
+    val: Int64
+end
+
+export record F5RngStepOut
+    next_state: UInt64
+    val: Int64
+end
+
+export pure fn f5_exp_rng_init_block(seed: UInt64, block_index: Int64) -> UInt64
+    let bi: UInt64 = if block_index < 0i64 then 0u64 else (block_index as UInt64) end
+    u64_add_wrap(seed ^ u64_mul_wrap(bi + 1u64, 2654435769u64), u64_mul_wrap(bi + 17u64, 3210233709u64))
+end
+
+export pure fn f5_exp_rng_step_bound(state: UInt64, bound: Int64) -> F5RngStepOut
+    let step: (UInt64, Int64) = rng_int_n(state, bound)
+    F5RngStepOut { next_state: step.0, val: step.1 }
+end
+
+export pure fn f5_exp_randomized_arm_order_indices(seed: UInt64, block_index: Int64, arm_count: Int64) -> Seq<Int64Item, 0, 64>
+    if arm_count <= 0i64 || arm_count > 64i64 then
+        return []
+    end
+    let init: Seq<Int64Item, 0, 64> = repeat max_iters 65 with i: Int64 = 0i64, acc: Seq<Int64Item, 0, 64> = []
+        let ci: Int64 = i
+        let cacc: Seq<Int64Item, 0, 64> = acc
+        if ci >= arm_count then
+            break cacc
+        end
+        let ar: Result<Seq<Int64Item, 0, 64>, Unit> = cacc.append(Int64Item { val: ci })
+        let na: Seq<Int64Item, 0, 64> = match ar Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+    let s0: UInt64 = f5_exp_rng_init_block(seed, block_index)
+    repeat max_iters 65 with i: Int64 = arm_count - 1i64, st: UInt64 = s0, arr: Seq<Int64Item, 0, 64> = init
+        let ci: Int64 = i
+        let cst: UInt64 = st
+        let carr: Seq<Int64Item, 0, 64> = arr
+        if ci <= 0i64 then
+            break carr
+        end
+        let step: (UInt64, Int64) = rng_int_n(cst, ci + 1i64)
+        let j: Int64 = step.1
+        let vi: Int64Item = carr.get(ci as UInt64).unwrap_or(Int64Item { val: 0i64 })
+        let vj: Int64Item = carr.get(j as UInt64).unwrap_or(Int64Item { val: 0i64 })
+        let swapped: Seq<Int64Item, 0, 64> = if j == ci then
+            carr
+        else
+            repeat max_iters 65 with k: Int64 = 0i64, out: Seq<Int64Item, 0, 64> = []
+                let ck: Int64 = k
+                let cout: Seq<Int64Item, 0, 64> = out
+                if ck >= arm_count then
+                    break cout
+                end
+                let item: Int64Item = if ck == ci then vj else if ck == j then vi else carr.get(ck as UInt64).unwrap_or(Int64Item { val: 0i64 }) end end
+                let ar: Result<Seq<Int64Item, 0, 64>, Unit> = cout.append(item)
+                let nout: Seq<Int64Item, 0, 64> = match ar Ok(o) -> o Err(_) -> cout end
+                continue(ck + 1i64, nout)
+            end
+        end
+        continue(ci - 1i64, step.0, swapped)
+    end
+end
+
+export pure fn f5_exp_arm_mask_bits(model_taper: Bool, context_manage: Bool, admission: Bool) -> Int64
+    let b0: Int64 = if model_taper then 1i64 else 0i64 end
+    let b1: Int64 = if context_manage then 2i64 else 0i64 end
+    let b2: Int64 = if admission then 4i64 else 0i64 end
+    b0 + b1 + b2
+end
+
+pure fn mask_allows_action(model_taper: Bool, context_manage: Bool, admission: Bool, is_production: Bool, act: Utf8<0, 32>) -> Bool
+    if act == "keep" || act == "defer" || act == "restore" || act == "escalate" || act == "block" then
+        return true
+    end
+    if is_production then
+        return act == "compact" || act == "change_model" || act == "change_effort"
+    end
+    if act == "change_model" || act == "change_effort" then
+        return model_taper
+    end
+    if act == "project" || act == "demote" || act == "compact" || act == "rotate" then
+        return context_manage
+    end
+    if act == "admit" then
+        return admission
+    end
+    if act == "joint_transition" then
+        return model_taper && context_manage
+    end
+    false
+end
+
+export record ActionCountIn
+    action: Utf8<0, 32>
+    count: Int64
+end
+
+export record AdherenceCheckOut
+    ok: Bool
+    err_kind: Utf8<0, 32>
+    bad_action: Utf8<0, 32>
+    bad_count: Int64
+end
+
+export pure fn f5_exp_verify_arm_adherence(model_taper: Bool, context_manage: Bool, admission: Bool, is_production: Bool, counts: Seq<ActionCountIn, 0, 32>) -> AdherenceCheckOut
+    let n: UInt64 = counts.len()
+    let empty_ac: ActionCountIn = ActionCountIn { action: "", count: 0i64 }
+    repeat max_iters 33 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break AdherenceCheckOut { ok: true, err_kind: "", bad_action: "", bad_count: 0i64 }
+        end
+        let ac: ActionCountIn = counts.get(ci).unwrap_or(empty_ac)
+        if ac.count > 0i64 && !mask_allows_action(model_taper, context_manage, admission, is_production, ac.action) then
+            break AdherenceCheckOut { ok: false, err_kind: "policy_denied", bad_action: ac.action, bad_count: ac.count }
+        end
+        continue(ci + 1u64)
+    end
+end
+
+export record ExperimentDefaultsOut
+    seed: UInt64
+    blocks_per_archetype: Int64
+    policy_revision: Utf8<0, 128>
+    bootstrap_resamples: Int64
+    alpha: Float64
+    multiplicity: Utf8<0, 32>
+    min_roots_per_cohort: Int64
+    call_unit_target_reduction: Float64
+end
+
+export pure fn f5_exp_normalize_config(seed: UInt64, bpa: Int64, policy_rev: Utf8<0, 128>, resamples: Int64, alpha: Float64, mult: Utf8<0, 32>, min_roots: Int64, call_target: Float64) -> ExperimentDefaultsOut
+    let s: UInt64 = if seed == 0u64 then 20261220u64 else seed end
+    let b: Int64 = if bpa <= 0i64 then 2i64 else bpa end
+    let pr: Utf8<0, 128> = if policy_rev == "" then "pol_p7_experiment_v1" else policy_rev end
+    let r: Int64 = if resamples <= 0i64 then 400i64 else resamples end
+    let a: Float64 = if is_nan(alpha) || is_inf(alpha) || alpha <= 0.0 || alpha >= 0.5 then 0.05 else alpha end
+    let m: Utf8<0, 32> = if mult == "" then "holm" else mult end
+    let mr: Int64 = if min_roots <= 0i64 then 4i64 else min_roots end
+    let ct: Float64 = if is_nan(call_target) || is_inf(call_target) || call_target <= 0.0 then 0.15 else call_target end
+    ExperimentDefaultsOut {
+        seed: s, blocks_per_archetype: b, policy_revision: pr, bootstrap_resamples: r,
+        alpha: a, multiplicity: m, min_roots_per_cohort: mr, call_unit_target_reduction: ct,
+    }
+end
+
+export record AblationSpecOut
+    name: Utf8<0, 64>
+    label: Utf8<0, 64>
+    policy: Utf8<0, 32>
+    scorer: Utf8<0, 32>
+    affinity_on: Bool
+    ablation_group: Utf8<0, 64>
+    base_is_treatment: Bool
+end
+
+export pure fn f5_exp_ablation_cell_specs() -> Seq<AblationSpecOut, 0, 8>
+    [
+        AblationSpecOut {
+            name: "joint_vs_independent", label: "ablation_independent_H", policy: "independent",
+            scorer: "deterministic", affinity_on: false, ablation_group: "joint_vs_independent", base_is_treatment: true,
+        },
+        AblationSpecOut {
+            name: "affinity_on_vs_off", label: "ablation_affinity_on_H", policy: "joint",
+            scorer: "deterministic", affinity_on: true, ablation_group: "affinity_on_off", base_is_treatment: false,
+        },
+        AblationSpecOut {
+            name: "learned_vs_deterministic", label: "ablation_learned_H", policy: "joint",
+            scorer: "learned", affinity_on: false, ablation_group: "learned_vs_deterministic", base_is_treatment: false,
+        },
+    ]
+end
+
+export pure fn f5_exp_evaluate_learned_beats_det(hard_clean: Bool, warm_p95_us: Float64, learned_missing: Int64, det_missing: Int64, tok_red_pt: Float64, ev_acc_diff_pt: Float64) -> Bool
+    if is_nan(warm_p95_us) || is_nan(tok_red_pt) || is_nan(ev_acc_diff_pt) then
+        return false
+    end
+    hard_clean && warm_p95_us < 1000.0 && learned_missing <= det_missing && tok_red_pt > 0.01 && ev_acc_diff_pt >= 0.0
+end
+
+# =============================================================================
+# Section 3: executeRootInCell Pure Step & Simulation Decisions
+# =============================================================================
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+export pure fn f5_exp_plan_admitted_tokens(tool_kind: Utf8<0, 32>, raw_tokens: Int64, projected_tokens: Int64, repeated_read: Bool) -> Int64
+    let base: Int64 = min_i64(raw_tokens, max_i64(350i64, projected_tokens))
+    if tool_kind == "build_success" then
+        return min_i64(base, max_i64(450i64, (raw_tokens * 12i64) / 100i64))
+    end
+    if tool_kind == "failed_test" then
+        return min_i64(base, max_i64(900i64, (raw_tokens * 24i64) / 100i64))
+    end
+    if tool_kind == "unchanged_read" then
+        if repeated_read then
+            return max_i64(180i64, (raw_tokens * 6i64) / 100i64)
+        end
+        return max_i64(600i64, (raw_tokens * 28i64) / 100i64)
+    end
+    if tool_kind == "board_delta" then
+        return max_i64(500i64, (raw_tokens * 20i64) / 100i64)
+    end
+    base
+end
+
+export record ProdCompactOut
+    compact: Bool
+    summary_call_tokens: Int64
+    projected_after_tokens: Int64
+    checkpoint_overhead_ms: Float64
+end
+
+export pure fn f5_exp_plan_production_compact_step(is_call: Bool, turn: UInt64, last_compact_turn: UInt64, resident_tokens: Int64, sys_prefix: Int64, demotable_count: Int64) -> ProdCompactOut
+    let thresh: Int64 = if is_call then 160000i64 else 64000i64 end
+    if turn >= 12u64 && (turn - last_compact_turn) >= 8u64 && resident_tokens >= thresh && demotable_count > 0i64 then
+        return ProdCompactOut {
+            compact: true,
+            summary_call_tokens: min_i64(18000i64, resident_tokens / 3i64),
+            projected_after_tokens: max_i64(sys_prefix + 4000i64, (resident_tokens * 55i64) / 100i64),
+            checkpoint_overhead_ms: 180.0,
+        }
+    end
+    ProdCompactOut {
+        compact: false,
+        summary_call_tokens: 0i64,
+        projected_after_tokens: resident_tokens,
+        checkpoint_overhead_ms: 0.0,
+    }
+end
+
+export record JointOptOut
+    candidate_id: Utf8<0, 64>
+    action: Utf8<0, 32>
+    target_model: Utf8<0, 64>
+    target_effort: Utf8<0, 32>
+    tokens_removed: Int64
+    shared_prefix_preserved: Int64
+    confidence: Float64
+end
+
+export record JointCandidatesIn
+    model_taper: Bool
+    context_manage: Bool
+    is_joint_policy: Bool
+    is_token_metered: Bool
+    current_model: Utf8<0, 64>
+    taper_model: Utf8<0, 64>
+    current_effort: Utf8<0, 32>
+    turn: UInt64
+    demotable_count: Int64
+    demotable_tokens: Int64
+    sys_prefix: Int64
+    interrupted: Bool
+end
+
+export pure fn f5_exp_plan_joint_candidates(in: JointCandidatesIn) -> Seq<JointOptOut, 0, 8>
+    let s0: Seq<JointOptOut, 0, 8> = []
+    let can_switch: Bool = in.model_taper && in.current_model != in.taper_model && in.is_token_metered && in.turn >= 3u64
+    let s1: Seq<JointOptOut, 0, 8> = if can_switch then
+        let r: Result<Seq<JointOptOut, 0, 8>, Unit> = s0.append(JointOptOut {
+            candidate_id: "cand_switch_model", action: "change_model",
+            target_model: in.taper_model, target_effort: "medium",
+            tokens_removed: 0i64, shared_prefix_preserved: 0i64, confidence: 0.86,
+        })
+        match r Ok(o) -> o Err(_) -> s0 end
+    else
+        s0
+    end
+    let can_proj: Bool = in.context_manage && in.demotable_count > 0i64 && in.demotable_tokens >= 1500i64 && !in.interrupted
+    let proj_rem: Int64 = (in.demotable_tokens * 80i64) / 100i64
+    let s2: Seq<JointOptOut, 0, 8> = if can_proj then
+        let r: Result<Seq<JointOptOut, 0, 8>, Unit> = s1.append(JointOptOut {
+            candidate_id: "cand_project_dormant", action: "project",
+            target_model: in.current_model, target_effort: in.current_effort,
+            tokens_removed: proj_rem, shared_prefix_preserved: in.sys_prefix + 1000i64, confidence: 0.84,
+        })
+        match r Ok(o) -> o Err(_) -> s1 end
+    else
+        s1
+    end
+    let can_joint: Bool = in.model_taper && in.context_manage && in.is_joint_policy && in.current_model != in.taper_model && in.is_token_metered && in.demotable_count > 0i64 && in.demotable_tokens >= 1500i64 && !in.interrupted
+    if can_joint then
+        let r: Result<Seq<JointOptOut, 0, 8>, Unit> = s2.append(JointOptOut {
+            candidate_id: "cand_joint_transition", action: "joint_transition",
+            target_model: in.taper_model, target_effort: "medium",
+            tokens_removed: proj_rem, shared_prefix_preserved: in.sys_prefix + 1000i64, confidence: 0.88,
+        })
+        return match r Ok(o) -> o Err(_) -> s2 end
+    end
+    s2
+end
+
+export record EvalCandIn
+    action: Utf8<0, 32>
+    eligible: Bool
+    passed_break_even: Bool
+    total_units: Float64
+end
+
+export record ArbiterOverrideOut
+    selected_action: Utf8<0, 32>
+    overridden: Bool
+end
+
+export pure fn f5_exp_apply_learned_arbiter_override(
+    selected_action: Utf8<0, 32>,
+    prefer_joint: Bool,
+    arb_conf: Float64,
+    model_taper: Bool,
+    context_manage: Bool,
+    admission: Bool,
+    is_joint_policy: Bool,
+    evaluated: Seq<EvalCandIn, 0, 16>,
+) -> ArbiterOverrideOut
+    let n: UInt64 = evaluated.len()
+    let empty_ec: EvalCandIn = EvalCandIn { action: "", eligible: false, passed_break_even: false, total_units: 0.0 }
+    if selected_action == "joint_transition" && !prefer_joint && !is_nan(arb_conf) && arb_conf >= 0.50 then
+        let best: (Utf8<0, 32>, Float64, Bool) = repeat max_iters 17 with i: UInt64 = 0u64, best_act: Utf8<0, 32> = "keep", best_cost: Float64 = 0.0, has_best: Bool = false
+            let ci: UInt64 = i
+            let cact: Utf8<0, 32> = best_act
+            let ccost: Float64 = best_cost
+            let chas: Bool = has_best
+            if ci >= n then
+                break (cact, ccost, chas)
+            end
+            let ec: EvalCandIn = evaluated.get(ci).unwrap_or(empty_ec)
+            let is_single: Bool = ec.action == "project" || ec.action == "demote" || ec.action == "change_model" || ec.action == "change_effort"
+            let ok_cand: Bool = ec.eligible && ec.passed_break_even && is_single && !is_nan(ec.total_units) && mask_allows_action(model_taper, context_manage, admission, false, ec.action)
+            if ok_cand && (!chas || ec.total_units < ccost) then
+                continue(ci + 1u64, ec.action, ec.total_units, true)
+            end
+            continue(ci + 1u64, cact, ccost, chas)
+        end
+        return ArbiterOverrideOut { selected_action: best.0, overridden: true }
+    end
+    if (selected_action == "project" || selected_action == "change_model") && prefer_joint && !is_nan(arb_conf) && arb_conf >= 0.65 && model_taper && context_manage && is_joint_policy then
+        let found: Bool = repeat max_iters 17 with i: UInt64 = 0u64
+            let ci: UInt64 = i
+            if ci >= n then
+                break false
+            end
+            let ec: EvalCandIn = evaluated.get(ci).unwrap_or(empty_ec)
+            if ec.action == "joint_transition" && ec.eligible && ec.passed_break_even then
+                break true
+            end
+            continue(ci + 1u64)
+        end
+        if found then
+            return ArbiterOverrideOut { selected_action: "joint_transition", overridden: true }
+        end
+    end
+    ArbiterOverrideOut { selected_action: selected_action, overridden: false }
+end
+
+export record TurnUsageIn
+    projected_after_tokens: Int64
+    restore_tokens: Int64
+    summary_call_tokens: Int64
+    prev_resident_tokens: Int64
+    sys_prefix_tokens: Int64
+    turn: UInt64
+    prev_cache_warm: Bool
+    forced_cold_start: Bool
+    cache_rewritten: Bool
+    interrupted_request: Bool
+    is_independent_policy: Bool
+    selected_compact: Bool
+    base_latency_ms: Float64
+end
+
+export record TurnUsageOut
+    effective_input: Int64
+    cache_read: Int64
+    cache_write: Int64
+    reusable_prefix: Int64
+    kv_retention_known: Bool
+    calls_this_turn: Int64
+    turn_latency_ms: Float64
+end
+
+export pure fn f5_exp_compute_turn_usage_and_latency(in: TurnUsageIn) -> TurnUsageOut
+    let eff: Int64 = in.projected_after_tokens + in.restore_tokens + in.summary_call_tokens
+    let reusable: Int64 = max_i64(0i64, in.prev_resident_tokens - in.sys_prefix_tokens)
+    let warm_hit: Bool = in.turn > 1u64 && in.prev_cache_warm && !in.forced_cold_start && !in.cache_rewritten
+    let cache_read: Int64 = if warm_hit then
+        max_i64(0i64, min_i64(eff - in.sys_prefix_tokens, (reusable * 80i64) / 100i64))
+    else
+        0i64
+    end
+    let base_write: Int64 = if warm_hit then max_i64(0i64, eff - cache_read) else eff end
+    let retry_pen: Int64 = if in.interrupted_request && in.is_independent_policy then 2000i64 else 0i64 end
+    let cache_write: Int64 = base_write + retry_pen
+    let kv_known: Bool = in.turn > 1u64
+    let calls: Int64 = 1i64 + (if in.summary_call_tokens > 0i64 then 1i64 else 0i64 end)
+    let size_factor: Float64 = 1.0 + (eff as Float64) / 250000.0
+    let lat: Float64 = in.base_latency_ms * size_factor + (if in.selected_compact then 180.0 else 0.0 end)
+    TurnUsageOut {
+        effective_input: eff,
+        cache_read: cache_read,
+        cache_write: cache_write,
+        reusable_prefix: if kv_known then reusable else 0i64 end,
+        kv_retention_known: kv_known,
+        calls_this_turn: calls,
+        turn_latency_ms: lat,
+    }
+end
+
+export record RootAcceptanceOut
+    gen1_accepted: Bool
+    eventual_accepted: Bool
+end
+
+export pure fn f5_exp_compute_root_acceptance(invariants_clean: Bool, hidden_failed: Bool, late_eval: Bool, late_passed: Bool, witness_dissent: Bool) -> RootAcceptanceOut
+    let all_safe: Bool = invariants_clean && !hidden_failed && (!late_eval || late_passed)
+    RootAcceptanceOut {
+        gen1_accepted: all_safe && !witness_dissent,
+        eventual_accepted: all_safe,
+    }
+end
+
+# =============================================================================
+# Section 4: ComputeFactorialEffects & ComputePairedContrast (Cluster Bootstrap)
+# =============================================================================
+
+export record FactorialArmBlockIn
+    tok_0: Int64
+    tok_1: Int64
+    tok_2: Int64
+    tok_3: Int64
+    tok_4: Int64
+    tok_5: Int64
+    tok_6: Int64
+    tok_7: Int64
+    cost_0: Float64
+    cost_1: Float64
+    cost_2: Float64
+    cost_3: Float64
+    cost_4: Float64
+    cost_5: Float64
+    cost_6: Float64
+    cost_7: Float64
+    acc_0: Bool
+    acc_1: Bool
+    acc_2: Bool
+    acc_3: Bool
+    acc_4: Bool
+    acc_5: Bool
+    acc_6: Bool
+    acc_7: Bool
+end
+
+export record FactorialEffectOut
+    name: Utf8<0, 8>
+    estimate: Float64
+    ci_low: Float64
+    ci_high: Float64
+end
+
+export record FactorialEffectsOut
+    ok: Bool
+    point_tok_means: Seq<Float64, 0, 8192>
+    point_cost_means: Seq<Float64, 0, 8192>
+    point_acc_means: Seq<Float64, 0, 8192>
+    tok_effects: Seq<FactorialEffectOut, 0, 8>
+    cost_effects: Seq<FactorialEffectOut, 0, 8>
+    acc_effects: Seq<FactorialEffectOut, 0, 8>
+end
+
+pure fn contrast_k_of_8(k: Int64, y0: Float64, y1: Float64, y2: Float64, y3: Float64, y4: Float64, y5: Float64, y6: Float64, y7: Float64) -> Float64
+    if k == 0i64 then
+        return ((y1 + y4 + y5 + y7) - (y0 + y2 + y3 + y6)) / 4.0
+    end
+    if k == 1i64 then
+        return ((y2 + y4 + y6 + y7) - (y0 + y1 + y3 + y5)) / 4.0
+    end
+    if k == 2i64 then
+        return ((y3 + y5 + y6 + y7) - (y0 + y1 + y2 + y4)) / 4.0
+    end
+    if k == 3i64 then
+        return ((y0 + y3 + y4 + y7) - (y1 + y2 + y5 + y6)) / 4.0
+    end
+    if k == 4i64 then
+        return ((y0 + y2 + y5 + y7) - (y1 + y3 + y4 + y6)) / 4.0
+    end
+    if k == 5i64 then
+        return ((y0 + y1 + y6 + y7) - (y2 + y3 + y4 + y5)) / 4.0
+    end
+    ((y7 + y1 + y2 + y3) - (y0 + y4 + y5 + y6)) / 4.0
+end
+
+pure fn contrast_name(k: Int64) -> Utf8<0, 8>
+    if k == 0i64 then
+        return "M"
+    end
+    if k == 1i64 then
+        return "C"
+    end
+    if k == 2i64 then
+        return "A"
+    end
+    if k == 3i64 then
+        return "MC"
+    end
+    if k == 4i64 then
+        return "MA"
+    end
+    if k == 5i64 then
+        return "CA"
+    end
+    "MCA"
+end
+
+pure fn safe_ratio_mean(num: Float64, cnt: Int64) -> Float64
+    if cnt > 0i64 then num / (cnt as Float64) else 0.0 end
+end
+
+export pure fn f5_exp_compute_factorial_effects(blocks: Seq<FactorialArmBlockIn, 0, 1024>, resamples_in: Int64, seed: UInt64) -> FactorialEffectsOut
+    let n_u: UInt64 = blocks.len()
+    let n: Int64 = n_u as Int64
+    let resamples: Int64 = if resamples_in <= 0i64 then 400i64 else resamples_in end
+    if n == 0i64 || resamples > 8192i64 then
+        return FactorialEffectsOut {
+            ok: n == 0i64,
+            point_tok_means: [], point_cost_means: [], point_acc_means: [],
+            tok_effects: [], cost_effects: [], acc_effects: [],
+        }
+    end
+    let empty_fb: FactorialArmBlockIn = FactorialArmBlockIn {
+        tok_0: 0i64, tok_1: 0i64, tok_2: 0i64, tok_3: 0i64, tok_4: 0i64, tok_5: 0i64, tok_6: 0i64, tok_7: 0i64,
+        cost_0: 0.0, cost_1: 0.0, cost_2: 0.0, cost_3: 0.0, cost_4: 0.0, cost_5: 0.0, cost_6: 0.0, cost_7: 0.0,
+        acc_0: false, acc_1: false, acc_2: false, acc_3: false, acc_4: false, acc_5: false, acc_6: false, acc_7: false,
+    }
+    let nf: Float64 = n as Float64
+    # Point arm totals across all blocks
+    let pt_tok: (Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64) = repeat max_iters 1025 with i: UInt64 = 0u64, s0: Int64 = 0i64, s1: Int64 = 0i64, s2: Int64 = 0i64, s3: Int64 = 0i64, s4: Int64 = 0i64, s5: Int64 = 0i64, s6: Int64 = 0i64, s7: Int64 = 0i64
+        let ci: UInt64 = i
+        let c0: Int64 = s0
+        let c1: Int64 = s1
+        let c2: Int64 = s2
+        let c3: Int64 = s3
+        let c4: Int64 = s4
+        let c5: Int64 = s5
+        let c6: Int64 = s6
+        let c7: Int64 = s7
+        if ci >= n_u then
+            break (c0, c1, c2, c3, c4, c5, c6, c7)
+        end
+        let b: FactorialArmBlockIn = blocks.get(ci).unwrap_or(empty_fb)
+        continue(ci + 1u64, c0 + b.tok_0, c1 + b.tok_1, c2 + b.tok_2, c3 + b.tok_3, c4 + b.tok_4, c5 + b.tok_5, c6 + b.tok_6, c7 + b.tok_7)
+    end
+    let pt_cost: (Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64) = repeat max_iters 1025 with i: UInt64 = 0u64, s0: Float64 = 0.0, s1: Float64 = 0.0, s2: Float64 = 0.0, s3: Float64 = 0.0, s4: Float64 = 0.0, s5: Float64 = 0.0, s6: Float64 = 0.0, s7: Float64 = 0.0
+        let ci: UInt64 = i
+        let c0: Float64 = s0
+        let c1: Float64 = s1
+        let c2: Float64 = s2
+        let c3: Float64 = s3
+        let c4: Float64 = s4
+        let c5: Float64 = s5
+        let c6: Float64 = s6
+        let c7: Float64 = s7
+        if ci >= n_u then
+            break (c0, c1, c2, c3, c4, c5, c6, c7)
+        end
+        let b: FactorialArmBlockIn = blocks.get(ci).unwrap_or(empty_fb)
+        continue(ci + 1u64, c0 + b.cost_0, c1 + b.cost_1, c2 + b.cost_2, c3 + b.cost_3, c4 + b.cost_4, c5 + b.cost_5, c6 + b.cost_6, c7 + b.cost_7)
+    end
+    let pt_acc: (Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64) = repeat max_iters 1025 with i: UInt64 = 0u64, s0: Int64 = 0i64, s1: Int64 = 0i64, s2: Int64 = 0i64, s3: Int64 = 0i64, s4: Int64 = 0i64, s5: Int64 = 0i64, s6: Int64 = 0i64, s7: Int64 = 0i64
+        let ci: UInt64 = i
+        let c0: Int64 = s0
+        let c1: Int64 = s1
+        let c2: Int64 = s2
+        let c3: Int64 = s3
+        let c4: Int64 = s4
+        let c5: Int64 = s5
+        let c6: Int64 = s6
+        let c7: Int64 = s7
+        if ci >= n_u then
+            break (c0, c1, c2, c3, c4, c5, c6, c7)
+        end
+        let b: FactorialArmBlockIn = blocks.get(ci).unwrap_or(empty_fb)
+        continue(
+            ci + 1u64,
+            c0 + (if b.acc_0 then 1i64 else 0i64 end),
+            c1 + (if b.acc_1 then 1i64 else 0i64 end),
+            c2 + (if b.acc_2 then 1i64 else 0i64 end),
+            c3 + (if b.acc_3 then 1i64 else 0i64 end),
+            c4 + (if b.acc_4 then 1i64 else 0i64 end),
+            c5 + (if b.acc_5 then 1i64 else 0i64 end),
+            c6 + (if b.acc_6 then 1i64 else 0i64 end),
+            c7 + (if b.acc_7 then 1i64 else 0i64 end),
+        )
+    end
+    let tm0: Float64 = safe_ratio_mean(pt_tok.0 as Float64, pt_acc.0)
+    let tm1: Float64 = safe_ratio_mean(pt_tok.1 as Float64, pt_acc.1)
+    let tm2: Float64 = safe_ratio_mean(pt_tok.2 as Float64, pt_acc.2)
+    let tm3: Float64 = safe_ratio_mean(pt_tok.3 as Float64, pt_acc.3)
+    let tm4: Float64 = safe_ratio_mean(pt_tok.4 as Float64, pt_acc.4)
+    let tm5: Float64 = safe_ratio_mean(pt_tok.5 as Float64, pt_acc.5)
+    let tm6: Float64 = safe_ratio_mean(pt_tok.6 as Float64, pt_acc.6)
+    let tm7: Float64 = safe_ratio_mean(pt_tok.7 as Float64, pt_acc.7)
+    let cm0: Float64 = safe_ratio_mean(pt_cost.0, pt_acc.0)
+    let cm1: Float64 = safe_ratio_mean(pt_cost.1, pt_acc.1)
+    let cm2: Float64 = safe_ratio_mean(pt_cost.2, pt_acc.2)
+    let cm3: Float64 = safe_ratio_mean(pt_cost.3, pt_acc.3)
+    let cm4: Float64 = safe_ratio_mean(pt_cost.4, pt_acc.4)
+    let cm5: Float64 = safe_ratio_mean(pt_cost.5, pt_acc.5)
+    let cm6: Float64 = safe_ratio_mean(pt_cost.6, pt_acc.6)
+    let cm7: Float64 = safe_ratio_mean(pt_cost.7, pt_acc.7)
+    let am0: Float64 = (pt_acc.0 as Float64) / nf
+    let am1: Float64 = (pt_acc.1 as Float64) / nf
+    let am2: Float64 = (pt_acc.2 as Float64) / nf
+    let am3: Float64 = (pt_acc.3 as Float64) / nf
+    let am4: Float64 = (pt_acc.4 as Float64) / nf
+    let am5: Float64 = (pt_acc.5 as Float64) / nf
+    let am6: Float64 = (pt_acc.6 as Float64) / nf
+    let am7: Float64 = (pt_acc.7 as Float64) / nf
+
+    # Compute bootstrap CIs one contrast index k in 0..6 at a time with identical resample seed!
+    let base_rng: UInt64 = u64_add_wrap(seed ^ 2447445413u64, 625341585u64)
+    let effs: (Seq<FactorialEffectOut, 0, 8>, Seq<FactorialEffectOut, 0, 8>, Seq<FactorialEffectOut, 0, 8>) = repeat max_iters 8 with k: Int64 = 0i64, te: Seq<FactorialEffectOut, 0, 8> = [], ce: Seq<FactorialEffectOut, 0, 8> = [], ae: Seq<FactorialEffectOut, 0, 8> = []
+        let ck: Int64 = k
+        let cte: Seq<FactorialEffectOut, 0, 8> = te
+        let cce: Seq<FactorialEffectOut, 0, 8> = ce
+        let cae: Seq<FactorialEffectOut, 0, 8> = ae
+        if ck >= 7i64 then
+            break (cte, cce, cae)
+        end
+        let boots: (Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = repeat max_iters 8193 with r: Int64 = 0i64, st: UInt64 = base_rng, bt: Seq<Float64, 0, 8192> = [], bc: Seq<Float64, 0, 8192> = [], ba: Seq<Float64, 0, 8192> = []
+            let cr: Int64 = r
+            let cst: UInt64 = st
+            let cbt: Seq<Float64, 0, 8192> = bt
+            let cbc: Seq<Float64, 0, 8192> = bc
+            let cba: Seq<Float64, 0, 8192> = ba
+            if cr >= resamples then
+                break (cbt, cbc, cba)
+            end
+            let draw: (UInt64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Float64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64) = repeat max_iters 1025 with j: Int64 = 0i64, rst: UInt64 = cst, t0: Int64 = 0i64, t1: Int64 = 0i64, t2: Int64 = 0i64, t3: Int64 = 0i64, t4: Int64 = 0i64, t5: Int64 = 0i64, t6: Int64 = 0i64, t7: Int64 = 0i64, c0: Float64 = 0.0, c1: Float64 = 0.0, c2: Float64 = 0.0, c3: Float64 = 0.0, c4: Float64 = 0.0, c5: Float64 = 0.0, c6: Float64 = 0.0, c7: Float64 = 0.0, a0: Int64 = 0i64, a1: Int64 = 0i64, a2: Int64 = 0i64, a3: Int64 = 0i64, a4: Int64 = 0i64, a5: Int64 = 0i64, a6: Int64 = 0i64, a7: Int64 = 0i64
+                            let cj: Int64 = j
+                            let crst: UInt64 = rst
+                            let ct0: Int64 = t0
+                            let ct1: Int64 = t1
+                            let ct2: Int64 = t2
+                            let ct3: Int64 = t3
+                            let ct4: Int64 = t4
+                            let ct5: Int64 = t5
+                            let ct6: Int64 = t6
+                            let ct7: Int64 = t7
+                            let cc0: Float64 = c0
+                            let cc1: Float64 = c1
+                            let cc2: Float64 = c2
+                            let cc3: Float64 = c3
+                            let cc4: Float64 = c4
+                            let cc5: Float64 = c5
+                            let cc6: Float64 = c6
+                            let cc7: Float64 = c7
+                            let ca0: Int64 = a0
+                            let ca1: Int64 = a1
+                            let ca2: Int64 = a2
+                            let ca3: Int64 = a3
+                            let ca4: Int64 = a4
+                            let ca5: Int64 = a5
+                            let ca6: Int64 = a6
+                            let ca7: Int64 = a7
+                            if cj >= n then
+                                break (crst, ct0, ct1, ct2, ct3, ct4, ct5, ct6, ct7, cc0, cc1, cc2, cc3, cc4, cc5, cc6, cc7, ca0, ca1, ca2, ca3, ca4, ca5, ca6, ca7)
+                            end
+                            let step: (UInt64, Int64) = rng_int_n(crst, n)
+                            let b: FactorialArmBlockIn = blocks.get(step.1 as UInt64).unwrap_or(empty_fb)
+                            continue(
+                                cj + 1i64, step.0,
+                                ct0 + b.tok_0, ct1 + b.tok_1, ct2 + b.tok_2, ct3 + b.tok_3, ct4 + b.tok_4, ct5 + b.tok_5, ct6 + b.tok_6, ct7 + b.tok_7,
+                                cc0 + b.cost_0, cc1 + b.cost_1, cc2 + b.cost_2, cc3 + b.cost_3, cc4 + b.cost_4, cc5 + b.cost_5, cc6 + b.cost_6, cc7 + b.cost_7,
+                                ca0 + (if b.acc_0 then 1i64 else 0i64 end), ca1 + (if b.acc_1 then 1i64 else 0i64 end),
+                                ca2 + (if b.acc_2 then 1i64 else 0i64 end), ca3 + (if b.acc_3 then 1i64 else 0i64 end),
+                                ca4 + (if b.acc_4 then 1i64 else 0i64 end), ca5 + (if b.acc_5 then 1i64 else 0i64 end),
+                                ca6 + (if b.acc_6 then 1i64 else 0i64 end), ca7 + (if b.acc_7 then 1i64 else 0i64 end),
+                            )
+                        end
+                    let tv: Float64 = contrast_k_of_8(ck,
+                        safe_ratio_mean(draw.1 as Float64, draw.17), safe_ratio_mean(draw.2 as Float64, draw.18),
+                        safe_ratio_mean(draw.3 as Float64, draw.19), safe_ratio_mean(draw.4 as Float64, draw.20),
+                        safe_ratio_mean(draw.5 as Float64, draw.21), safe_ratio_mean(draw.6 as Float64, draw.22),
+                        safe_ratio_mean(draw.7 as Float64, draw.23), safe_ratio_mean(draw.8 as Float64, draw.24))
+                    let cv: Float64 = contrast_k_of_8(ck,
+                        safe_ratio_mean(draw.9, draw.17), safe_ratio_mean(draw.10, draw.18),
+                        safe_ratio_mean(draw.11, draw.19), safe_ratio_mean(draw.12, draw.20),
+                        safe_ratio_mean(draw.13, draw.21), safe_ratio_mean(draw.14, draw.22),
+                        safe_ratio_mean(draw.15, draw.23), safe_ratio_mean(draw.16, draw.24))
+                    let av: Float64 = contrast_k_of_8(ck,
+                        (draw.17 as Float64) / nf, (draw.18 as Float64) / nf,
+                        (draw.19 as Float64) / nf, (draw.20 as Float64) / nf,
+                        (draw.21 as Float64) / nf, (draw.22 as Float64) / nf,
+                        (draw.23 as Float64) / nf, (draw.24 as Float64) / nf)
+                    let rt: Result<Seq<Float64, 0, 8192>, Unit> = cbt.append(tv)
+                    let nbt: Seq<Float64, 0, 8192> = match rt Ok(o) -> o Err(_) -> cbt end
+                    let rc: Result<Seq<Float64, 0, 8192>, Unit> = cbc.append(cv)
+                    let nbc: Seq<Float64, 0, 8192> = match rc Ok(o) -> o Err(_) -> cbc end
+                    let ra: Result<Seq<Float64, 0, 8192>, Unit> = cba.append(av)
+                    let nba: Seq<Float64, 0, 8192> = match ra Ok(o) -> o Err(_) -> cba end
+                    continue(cr + 1i64, draw.0, nbt, nbc, nba)
+                end
+            let st_t: Seq<Float64, 0, 8192> = boots.0.sort()
+            let st_c: Seq<Float64, 0, 8192> = boots.1.sort()
+            let st_a: Seq<Float64, 0, 8192> = boots.2.sort()
+            let nm: Utf8<0, 8> = contrast_name(ck)
+            let fe_t: FactorialEffectOut = FactorialEffectOut {
+                name: nm, estimate: contrast_k_of_8(ck, tm0, tm1, tm2, tm3, tm4, tm5, tm6, tm7),
+                ci_low: percentile_f64_sorted(st_t, 0.025), ci_high: percentile_f64_sorted(st_t, 0.975),
+            }
+            let fe_c: FactorialEffectOut = FactorialEffectOut {
+                name: nm, estimate: contrast_k_of_8(ck, cm0, cm1, cm2, cm3, cm4, cm5, cm6, cm7),
+                ci_low: percentile_f64_sorted(st_c, 0.025), ci_high: percentile_f64_sorted(st_c, 0.975),
+            }
+            let fe_a: FactorialEffectOut = FactorialEffectOut {
+                name: nm, estimate: contrast_k_of_8(ck, am0, am1, am2, am3, am4, am5, am6, am7),
+                ci_low: percentile_f64_sorted(st_a, 0.025), ci_high: percentile_f64_sorted(st_a, 0.975),
+            }
+            let r1: Result<Seq<FactorialEffectOut, 0, 8>, Unit> = cte.append(fe_t)
+            let nte: Seq<FactorialEffectOut, 0, 8> = match r1 Ok(o) -> o Err(_) -> cte end
+            let r2: Result<Seq<FactorialEffectOut, 0, 8>, Unit> = cce.append(fe_c)
+            let nce: Seq<FactorialEffectOut, 0, 8> = match r2 Ok(o) -> o Err(_) -> cce end
+            let r3: Result<Seq<FactorialEffectOut, 0, 8>, Unit> = cae.append(fe_a)
+            let nae: Seq<FactorialEffectOut, 0, 8> = match r3 Ok(o) -> o Err(_) -> cae end
+            continue(ck + 1i64, nte, nce, nae)
+        end
+
+    FactorialEffectsOut {
+        ok: true,
+        point_tok_means: [tm0, tm1, tm2, tm3, tm4, tm5, tm6, tm7],
+        point_cost_means: [cm0, cm1, cm2, cm3, cm4, cm5, cm6, cm7],
+        point_acc_means: [am0, am1, am2, am3, am4, am5, am6, am7],
+        tok_effects: effs.0,
+        cost_effects: effs.1,
+        acc_effects: effs.2,
+    }
+end
+
+export record PairedBlockIn
+    cluster_idx: Int64
+    t_tokens: Int64
+    r_tokens: Int64
+    t_calls: Int64
+    r_calls: Int64
+    t_cost: Float64
+    r_cost: Float64
+    t_cost_known: Bool
+    r_cost_known: Bool
+    t_gen1: Bool
+    r_gen1: Bool
+    t_ev: Bool
+    r_ev: Bool
+    t_late_eval: Bool
+    r_late_eval: Bool
+    t_late_pass: Bool
+    r_late_pass: Bool
+    t_hid_eval: Bool
+    r_hid_eval: Bool
+    t_hid_fail: Bool
+    r_hid_fail: Bool
+    t_lat_ms: Float64
+    r_lat_ms: Float64
+end
+
+export record ClusterRangeIn
+    start_idx: Int64
+    length: Int64
+end
+
+export record PairedContrastCfgIn
+    resamples: Int64
+    adj_alpha: Float64
+    call_target: Float64
+    metering: Utf8<0, 32>
+    seed: UInt64
+end
+
+export record PairedContrastOut
+    ok: Bool
+    tok_def: Bool
+    tok_ratio_pt: Float64
+    tok_red_pt: Float64
+    tok_red_lo: Float64
+    tok_red_hi: Float64
+    tok_red_ci_lo: Float64
+    tok_red_ci_hi: Float64
+    cost_def: Bool
+    cost_ratio_pt: Float64
+    cost_red_pt: Float64
+    cost_red_lo: Float64
+    cost_red_hi: Float64
+    cost_red_ci_lo: Float64
+    cost_red_ci_hi: Float64
+    call_def: Bool
+    call_red_pt: Float64
+    call_red_lo: Float64
+    gen1_diff_pt: Float64
+    gen1_diff_lo: Float64
+    gen1_diff_hi: Float64
+    gen1_diff_ci_lo: Float64
+    gen1_diff_ci_hi: Float64
+    ev_diff_pt: Float64
+    ev_diff_lo: Float64
+    ev_diff_hi: Float64
+    ev_diff_ci_lo: Float64
+    ev_diff_ci_hi: Float64
+    lat_p95_pt: Float64
+    lat_p95_lo: Float64
+    lat_p95_hi: Float64
+    lat_p95_ci_lo: Float64
+    lat_p95_ci_hi: Float64
+    late_diff_pt: Float64
+    hidden_diff_pt: Float64
+    boot_gate_p_value: Float64
+end
+
+pure fn empty_paired_out(ok_v: Bool) -> PairedContrastOut
+    PairedContrastOut {
+        ok: ok_v,
+        tok_def: false, tok_ratio_pt: 0.0, tok_red_pt: 0.0, tok_red_lo: 0.0, tok_red_hi: 0.0, tok_red_ci_lo: 0.0, tok_red_ci_hi: 0.0,
+        cost_def: false, cost_ratio_pt: 0.0, cost_red_pt: 0.0, cost_red_lo: 0.0, cost_red_hi: 0.0, cost_red_ci_lo: 0.0, cost_red_ci_hi: 0.0,
+        call_def: false, call_red_pt: 0.0, call_red_lo: 0.0,
+        gen1_diff_pt: 0.0, gen1_diff_lo: 0.0, gen1_diff_hi: 0.0, gen1_diff_ci_lo: 0.0, gen1_diff_ci_hi: 0.0,
+        ev_diff_pt: 0.0, ev_diff_lo: 0.0, ev_diff_hi: 0.0, ev_diff_ci_lo: 0.0, ev_diff_ci_hi: 0.0,
+        lat_p95_pt: 0.0, lat_p95_lo: 0.0, lat_p95_hi: 0.0, lat_p95_ci_lo: 0.0, lat_p95_ci_hi: 0.0,
+        late_diff_pt: 0.0, hidden_diff_pt: 0.0, boot_gate_p_value: 0.0,
+    }
+end
+
+pure fn boot_p_lt(vals: Seq<Float64, 0, 8192>, thresh: Float64) -> Float64
+    let n: UInt64 = vals.len()
+    if n == 0u64 then
+        return 1.0
+    end
+    let fails: Int64 = repeat max_iters 8193 with i: UInt64 = 0u64, c: Int64 = 0i64
+        let ci: UInt64 = i
+        let cc: Int64 = c
+        if ci >= n then
+            break cc
+        end
+        let v: Float64 = vals.get(ci).unwrap_or(0.0)
+        continue(ci + 1u64, cc + (if v < thresh then 1i64 else 0i64 end))
+    end
+    ((fails + 1i64) as Float64) / ((n as Int64 + 1i64) as Float64)
+end
+
+pure fn boot_p_gt(vals: Seq<Float64, 0, 8192>, thresh: Float64) -> Float64
+    let n: UInt64 = vals.len()
+    if n == 0u64 then
+        return 1.0
+    end
+    let fails: Int64 = repeat max_iters 8193 with i: UInt64 = 0u64, c: Int64 = 0i64
+        let ci: UInt64 = i
+        let cc: Int64 = c
+        if ci >= n then
+            break cc
+        end
+        let v: Float64 = vals.get(ci).unwrap_or(0.0)
+        continue(ci + 1u64, cc + (if v > thresh then 1i64 else 0i64 end))
+    end
+    ((fails + 1i64) as Float64) / ((n as Int64 + 1i64) as Float64)
+end
+
+pure fn max_f64(a: Float64, b: Float64) -> Float64
+    if a >= b then a else b end
+end
+
+export pure fn f5_exp_compute_paired_contrast(blocks: Seq<PairedBlockIn, 0, 1024>, clusters: Seq<ClusterRangeIn, 0, 1024>, cfg: PairedContrastCfgIn) -> PairedContrastOut
+    let n_u: UInt64 = blocks.len()
+    let n: Int64 = n_u as Int64
+    let n_cl: Int64 = clusters.len() as Int64
+    let resamples: Int64 = if cfg.resamples <= 0i64 then 400i64 else cfg.resamples end
+    if n == 0i64 || resamples > 8192i64 then
+        return empty_paired_out(n == 0i64)
+    end
+    let empty_pb: PairedBlockIn = PairedBlockIn {
+        cluster_idx: 0i64, t_tokens: 0i64, r_tokens: 0i64, t_calls: 0i64, r_calls: 0i64,
+        t_cost: 0.0, r_cost: 0.0, t_cost_known: false, r_cost_known: false,
+        t_gen1: false, r_gen1: false, t_ev: false, r_ev: false,
+        t_late_eval: false, r_late_eval: false, t_late_pass: false, r_late_pass: false,
+        t_hid_eval: false, r_hid_eval: false, t_hid_fail: false, r_hid_fail: false,
+        t_lat_ms: 0.0, r_lat_ms: 0.0,
+    }
+    let empty_cr: ClusterRangeIn = ClusterRangeIn { start_idx: 0i64, length: 0i64 }
+    let is_call: Bool = cfg.metering == "call"
+    let is_tok: Bool = cfg.metering == "token"
+
+    # Point sample over all n blocks
+    let pt_agg: (Int64, Int64, Int64, Int64, Float64, Float64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Int64, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = repeat max_iters 1025 with i: UInt64 = 0u64, tt: Int64 = 0i64, rt: Int64 = 0i64, tc: Int64 = 0i64, rc: Int64 = 0i64, tco: Float64 = 0.0, rco: Float64 = 0.0, tcm: Int64 = 0i64, rcm: Int64 = 0i64, tg1: Int64 = 0i64, rg1: Int64 = 0i64, tev: Int64 = 0i64, rev: Int64 = 0i64, tle: Int64 = 0i64, rle: Int64 = 0i64, tlp: Int64 = 0i64, rlp: Int64 = 0i64, the: Int64 = 0i64, rhe: Int64 = 0i64, thf: Int64 = 0i64, rhf: Int64 = 0i64, tl: Seq<Float64, 0, 8192> = [], rl: Seq<Float64, 0, 8192> = []
+            let ci: UInt64 = i
+            let ctt: Int64 = tt
+            let crt: Int64 = rt
+            let ctc: Int64 = tc
+            let crc: Int64 = rc
+            let ctco: Float64 = tco
+            let crco: Float64 = rco
+            let ctcm: Int64 = tcm
+            let crcm: Int64 = rcm
+            let ctg1: Int64 = tg1
+            let crg1: Int64 = rg1
+            let ctev: Int64 = tev
+            let crev: Int64 = rev
+            let ctle: Int64 = tle
+            let crle: Int64 = rle
+            let ctlp: Int64 = tlp
+            let crlp: Int64 = rlp
+            let cthe: Int64 = the
+            let crhe: Int64 = rhe
+            let cthf: Int64 = thf
+            let crhf: Int64 = rhf
+            let ctl: Seq<Float64, 0, 8192> = tl
+            let crl: Seq<Float64, 0, 8192> = rl
+            if ci >= n_u then
+                break (ctt, crt, ctc, crc, ctco, crco, ctcm, crcm, ctg1, crg1, ctev, crev, ctle, crle, ctlp, crlp, cthe, crhe, cthf, crhf, ctl, crl)
+            end
+            let b: PairedBlockIn = blocks.get(ci).unwrap_or(empty_pb)
+            let rtl: Result<Seq<Float64, 0, 8192>, Unit> = ctl.append(b.t_lat_ms)
+            let ntl: Seq<Float64, 0, 8192> = match rtl Ok(o) -> o Err(_) -> ctl end
+            let rrl: Result<Seq<Float64, 0, 8192>, Unit> = crl.append(b.r_lat_ms)
+            let nrl: Seq<Float64, 0, 8192> = match rrl Ok(o) -> o Err(_) -> crl end
+            continue(
+                ci + 1u64,
+                ctt + b.t_tokens, crt + b.r_tokens, ctc + b.t_calls, crc + b.r_calls,
+                ctco + (if b.t_cost_known then b.t_cost else 0.0 end), crco + (if b.r_cost_known then b.r_cost else 0.0 end),
+                ctcm + (if !b.t_cost_known then 1i64 else 0i64 end), crcm + (if !b.r_cost_known then 1i64 else 0i64 end),
+                ctg1 + (if b.t_gen1 then 1i64 else 0i64 end), crg1 + (if b.r_gen1 then 1i64 else 0i64 end),
+                ctev + (if b.t_ev then 1i64 else 0i64 end), crev + (if b.r_ev then 1i64 else 0i64 end),
+                ctle + (if b.t_late_eval then 1i64 else 0i64 end), crle + (if b.r_late_eval then 1i64 else 0i64 end),
+                ctlp + (if b.t_late_eval && b.t_late_pass then 1i64 else 0i64 end), crlp + (if b.r_late_eval && b.r_late_pass then 1i64 else 0i64 end),
+                cthe + (if b.t_hid_eval then 1i64 else 0i64 end), crhe + (if b.r_hid_eval then 1i64 else 0i64 end),
+                cthf + (if b.t_hid_eval && b.t_hid_fail then 1i64 else 0i64 end), crhf + (if b.r_hid_eval && b.r_hid_fail then 1i64 else 0i64 end),
+                ntl, nrl,
+            )
+        end
+
+    let nf: Float64 = n as Float64
+    let pt_gen1_diff: Float64 = ((pt_agg.8 - pt_agg.9) as Float64) / nf
+    let pt_ev_diff: Float64 = ((pt_agg.10 - pt_agg.11) as Float64) / nf
+    let pt_tok_def: Bool = pt_agg.10 > 0i64 && pt_agg.11 > 0i64 && pt_agg.1 > 0i64
+    let pt_tok_ratio: Float64 = if pt_tok_def then ((pt_agg.0 as Float64) / (pt_agg.10 as Float64)) / ((pt_agg.1 as Float64) / (pt_agg.11 as Float64)) else 0.0 end
+    let pt_tok_red: Float64 = if pt_tok_def then 1.0 - pt_tok_ratio else 0.0 end
+    let pt_cost_def: Bool = pt_tok_def && pt_agg.6 == 0i64 && pt_agg.7 == 0i64 && pt_agg.5 > 0.0
+    let pt_cost_ratio: Float64 = if pt_cost_def then (pt_agg.4 / (pt_agg.10 as Float64)) / (pt_agg.5 / (pt_agg.11 as Float64)) else 0.0 end
+    let pt_cost_red: Float64 = if pt_cost_def then 1.0 - pt_cost_ratio else 0.0 end
+    let pt_call_def: Bool = pt_tok_def && is_call && pt_agg.3 > 0i64
+    let pt_call_red: Float64 = if pt_call_def then 1.0 - (((pt_agg.2 as Float64) / (pt_agg.10 as Float64)) / ((pt_agg.3 as Float64) / (pt_agg.11 as Float64))) else 0.0 end
+    let pt_tp95: Float64 = percentile_f64_sorted(pt_agg.20.sort(), 0.95)
+    let pt_rp95: Float64 = percentile_f64_sorted(pt_agg.21.sort(), 0.95)
+    let pt_lat_ratio: Float64 = if pt_rp95 > 0.0 then pt_tp95 / pt_rp95 else 1.0 end
+    let pt_late_diff: Float64 = if pt_agg.12 > 0i64 && pt_agg.13 > 0i64 then ((pt_agg.14 as Float64) / (pt_agg.12 as Float64)) - ((pt_agg.15 as Float64) / (pt_agg.13 as Float64)) else 0.0 end
+    let pt_hid_diff: Float64 = if pt_agg.16 > 0i64 && pt_agg.17 > 0i64 then ((pt_agg.18 as Float64) / (pt_agg.16 as Float64)) - ((pt_agg.19 as Float64) / (pt_agg.17 as Float64)) else 0.0 end
+
+    # Cluster-aware bootstrap resampling
+    let use_clusters: Bool = n_cl >= 3i64
+    let r0: UInt64 = u64_add_wrap(cfg.seed ^ 2779096485u64, 1013904242u64)
+    let boot: (Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = repeat max_iters 8193 with r: Int64 = 0i64, st: UInt64 = r0, tr: Seq<Float64, 0, 8192> = [], cr: Seq<Float64, 0, 8192> = [], clr: Seq<Float64, 0, 8192> = [], g1r: Seq<Float64, 0, 8192> = [], evr: Seq<Float64, 0, 8192> = [], latr: Seq<Float64, 0, 8192> = []
+        let cr_idx: Int64 = r
+        let cst: UInt64 = st
+        let ctr: Seq<Float64, 0, 8192> = tr
+        let ccr: Seq<Float64, 0, 8192> = cr
+        let cclr: Seq<Float64, 0, 8192> = clr
+        let cg1r: Seq<Float64, 0, 8192> = g1r
+        let cevr: Seq<Float64, 0, 8192> = evr
+        let clatr: Seq<Float64, 0, 8192> = latr
+        if cr_idx >= resamples then
+            break (ctr, ccr, cclr, cg1r, cevr, clatr)
+        end
+        let draw_n: Int64 = if use_clusters then n_cl else n end
+        let sa: (UInt64, Int64, Int64, Int64, Int64, Int64, Float64, Float64, Int64, Int64, Int64, Int64, Int64, Int64, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = repeat max_iters 1025 with j: Int64 = 0i64, rst: UInt64 = cst, cnt: Int64 = 0i64, tt: Int64 = 0i64, rt: Int64 = 0i64, tc: Int64 = 0i64, rc: Int64 = 0i64, tco: Float64 = 0.0, rco: Float64 = 0.0, tcm: Int64 = 0i64, rcm: Int64 = 0i64, tg1: Int64 = 0i64, rg1: Int64 = 0i64, tev: Int64 = 0i64, rev: Int64 = 0i64, tl: Seq<Float64, 0, 8192> = [], rl: Seq<Float64, 0, 8192> = []
+            let cj: Int64 = j
+            let crst: UInt64 = rst
+            let ccnt: Int64 = cnt
+            let ctt: Int64 = tt
+            let crt: Int64 = rt
+            let ctc: Int64 = tc
+            let crc: Int64 = rc
+            let ctco: Float64 = tco
+            let crco: Float64 = rco
+            let ctcm: Int64 = tcm
+            let crcm: Int64 = rcm
+            let ctg1: Int64 = tg1
+            let crg1: Int64 = rg1
+            let ctev: Int64 = tev
+            let crev: Int64 = rev
+            let ctl: Seq<Float64, 0, 8192> = tl
+            let crl: Seq<Float64, 0, 8192> = rl
+            if cj >= draw_n then
+                break (crst, ccnt, ctt, crt, ctc, crc, ctco, crco, ctcm, crcm, ctg1, crg1, ctev, crev, ctl, crl)
+            end
+            let step: (UInt64, Int64) = rng_int_n(crst, draw_n)
+            if use_clusters then
+                let crng: ClusterRangeIn = clusters.get(step.1 as UInt64).unwrap_or(empty_cr)
+                let sub: (Int64, Int64, Int64, Int64, Int64, Float64, Float64, Int64, Int64, Int64, Int64, Int64, Int64, Seq<Float64, 0, 8192>, Seq<Float64, 0, 8192>) = repeat max_iters 1025 with k: Int64 = 0i64, scnt: Int64 = ccnt, stt: Int64 = ctt, srt: Int64 = crt, stc: Int64 = ctc, src: Int64 = crc, stco: Float64 = ctco, srco: Float64 = crco, stcm: Int64 = ctcm, srcm: Int64 = crcm, stg1: Int64 = ctg1, srg1: Int64 = crg1, stev: Int64 = ctev, srev: Int64 = crev, stl: Seq<Float64, 0, 8192> = ctl, srl: Seq<Float64, 0, 8192> = crl
+                                let ck: Int64 = k
+                                let kcnt: Int64 = scnt
+                                let ktt: Int64 = stt
+                                let krt: Int64 = srt
+                                let ktc: Int64 = stc
+                                let krc: Int64 = src
+                                let ktco: Float64 = stco
+                                let krco: Float64 = srco
+                                let ktcm: Int64 = stcm
+                                let krcm: Int64 = srcm
+                                let ktg1: Int64 = stg1
+                                let krg1: Int64 = srg1
+                                let ktev: Int64 = stev
+                                let krev: Int64 = srev
+                                let ktl: Seq<Float64, 0, 8192> = stl
+                                let krl: Seq<Float64, 0, 8192> = srl
+                                if ck >= crng.length then
+                                    break (kcnt, ktt, krt, ktc, krc, ktco, krco, ktcm, krcm, ktg1, krg1, ktev, krev, ktl, krl)
+                                end
+                                let b: PairedBlockIn = blocks.get((crng.start_idx + ck) as UInt64).unwrap_or(empty_pb)
+                                let rtl: Result<Seq<Float64, 0, 8192>, Unit> = ktl.append(b.t_lat_ms)
+                                let ntl: Seq<Float64, 0, 8192> = match rtl Ok(o) -> o Err(_) -> ktl end
+                                let rrl: Result<Seq<Float64, 0, 8192>, Unit> = krl.append(b.r_lat_ms)
+                                let nrl: Seq<Float64, 0, 8192> = match rrl Ok(o) -> o Err(_) -> krl end
+                                continue(
+                                    ck + 1i64, kcnt + 1i64,
+                                    ktt + b.t_tokens, krt + b.r_tokens, ktc + b.t_calls, krc + b.r_calls,
+                                    ktco + (if b.t_cost_known then b.t_cost else 0.0 end), krco + (if b.r_cost_known then b.r_cost else 0.0 end),
+                                    ktcm + (if !b.t_cost_known then 1i64 else 0i64 end), krcm + (if !b.r_cost_known then 1i64 else 0i64 end),
+                                    ktg1 + (if b.t_gen1 then 1i64 else 0i64 end), krg1 + (if b.r_gen1 then 1i64 else 0i64 end),
+                                    ktev + (if b.t_ev then 1i64 else 0i64 end), krev + (if b.r_ev then 1i64 else 0i64 end),
+                                    ntl, nrl,
+                                )
+                            end
+                        continue(cj + 1i64, step.0, sub.0, sub.1, sub.2, sub.3, sub.4, sub.5, sub.6, sub.7, sub.8, sub.9, sub.10, sub.11, sub.12, sub.13, sub.14)
+                    end
+                    let b: PairedBlockIn = blocks.get(step.1 as UInt64).unwrap_or(empty_pb)
+                    let rtl: Result<Seq<Float64, 0, 8192>, Unit> = ctl.append(b.t_lat_ms)
+                    let ntl: Seq<Float64, 0, 8192> = match rtl Ok(o) -> o Err(_) -> ctl end
+                    let rrl: Result<Seq<Float64, 0, 8192>, Unit> = crl.append(b.r_lat_ms)
+                    let nrl: Seq<Float64, 0, 8192> = match rrl Ok(o) -> o Err(_) -> crl end
+                    continue(
+                        cj + 1i64, step.0, ccnt + 1i64,
+                        ctt + b.t_tokens, crt + b.r_tokens, ctc + b.t_calls, crc + b.r_calls,
+                        ctco + (if b.t_cost_known then b.t_cost else 0.0 end), crco + (if b.r_cost_known then b.r_cost else 0.0 end),
+                        ctcm + (if !b.t_cost_known then 1i64 else 0i64 end), crcm + (if !b.r_cost_known then 1i64 else 0i64 end),
+                        ctg1 + (if b.t_gen1 then 1i64 else 0i64 end), crg1 + (if b.r_gen1 then 1i64 else 0i64 end),
+                        ctev + (if b.t_ev then 1i64 else 0i64 end), crev + (if b.r_ev then 1i64 else 0i64 end),
+                        ntl, nrl,
+                    )
+                end
+            let snf: Float64 = if sa.1 > 0i64 then (sa.1 as Float64) else 1.0 end
+            let s_g1: Float64 = ((sa.10 - sa.11) as Float64) / snf
+            let s_ev: Float64 = ((sa.12 - sa.13) as Float64) / snf
+            let s_tok_def: Bool = sa.12 > 0i64 && sa.13 > 0i64 && sa.3 > 0i64
+            let s_tok_red: Float64 = if s_tok_def then 1.0 - (((sa.2 as Float64) / (sa.12 as Float64)) / ((sa.3 as Float64) / (sa.13 as Float64))) else 0.0 end
+            let s_cost_def: Bool = s_tok_def && sa.8 == 0i64 && sa.9 == 0i64 && sa.7 > 0.0
+            let s_cost_red: Float64 = if s_cost_def then 1.0 - ((sa.6 / (sa.12 as Float64)) / (sa.7 / (sa.13 as Float64))) else 0.0 end
+            let s_call_def: Bool = s_tok_def && is_call && sa.5 > 0i64
+            let s_call_red: Float64 = if s_call_def then 1.0 - (((sa.4 as Float64) / (sa.12 as Float64)) / ((sa.5 as Float64) / (sa.13 as Float64))) else 0.0 end
+            let s_tp95: Float64 = percentile_f64_sorted(sa.14.sort(), 0.95)
+            let s_rp95: Float64 = percentile_f64_sorted(sa.15.sort(), 0.95)
+            let s_lat: Float64 = if s_rp95 > 0.0 then s_tp95 / s_rp95 else 1.0 end
+
+            let r_tr: Result<Seq<Float64, 0, 8192>, Unit> = ctr.append(s_tok_red)
+            let ntr: Seq<Float64, 0, 8192> = if s_tok_def then match r_tr Ok(o) -> o Err(_) -> ctr end else ctr end
+            let r_cr: Result<Seq<Float64, 0, 8192>, Unit> = ccr.append(s_cost_red)
+            let ncr: Seq<Float64, 0, 8192> = if s_cost_def then match r_cr Ok(o) -> o Err(_) -> ccr end else ccr end
+            let r_clr: Result<Seq<Float64, 0, 8192>, Unit> = cclr.append(s_call_red)
+            let nclr: Seq<Float64, 0, 8192> = if s_call_def then match r_clr Ok(o) -> o Err(_) -> cclr end else cclr end
+            let r_g1: Result<Seq<Float64, 0, 8192>, Unit> = cg1r.append(s_g1)
+            let ng1: Seq<Float64, 0, 8192> = match r_g1 Ok(o) -> o Err(_) -> cg1r end
+            let r_ev: Result<Seq<Float64, 0, 8192>, Unit> = cevr.append(s_ev)
+            let nev: Seq<Float64, 0, 8192> = match r_ev Ok(o) -> o Err(_) -> cevr end
+            let r_lat: Result<Seq<Float64, 0, 8192>, Unit> = clatr.append(s_lat)
+            let nlat: Seq<Float64, 0, 8192> = match r_lat Ok(o) -> o Err(_) -> clatr end
+            continue(cr_idx + 1i64, sa.0, ntr, ncr, nclr, ng1, nev, nlat)
+        end
+
+    let lo_q: Float64 = cfg.adj_alpha
+    let hi_q: Float64 = 1.0 - cfg.adj_alpha
+    let two_lo: Float64 = cfg.adj_alpha / 2.0
+    let two_hi: Float64 = 1.0 - cfg.adj_alpha / 2.0
+
+    let s_tr: Seq<Float64, 0, 8192> = boot.0.sort()
+    let s_cr: Seq<Float64, 0, 8192> = boot.1.sort()
+    let s_clr: Seq<Float64, 0, 8192> = boot.2.sort()
+    let s_g1: Seq<Float64, 0, 8192> = boot.3.sort()
+    let s_ev: Seq<Float64, 0, 8192> = boot.4.sort()
+    let s_lat: Seq<Float64, 0, 8192> = boot.5.sort()
+
+    let p_tok: Float64 = boot_p_lt(s_tr, 0.30)
+    let p_cost: Float64 = if is_tok then boot_p_lt(s_cr, 0.15) else if is_call then boot_p_lt(s_clr, cfg.call_target) else 1.0 end end
+    let p_g1: Float64 = boot_p_lt(s_g1, -0.01)
+    let p_ev: Float64 = boot_p_lt(s_ev, -0.01)
+    let p_lat: Float64 = boot_p_gt(s_lat, 1.05)
+    let p_gate: Float64 = max_f64(p_tok, max_f64(p_cost, max_f64(p_g1, max_f64(p_ev, p_lat))))
+
+    PairedContrastOut {
+        ok: true,
+        tok_def: pt_tok_def,
+        tok_ratio_pt: pt_tok_ratio,
+        tok_red_pt: pt_tok_red,
+        tok_red_lo: if s_tr.len() > 0u64 then percentile_f64_sorted(s_tr, lo_q) else 0.0 end,
+        tok_red_hi: if s_tr.len() > 0u64 then percentile_f64_sorted(s_tr, hi_q) else 0.0 end,
+        tok_red_ci_lo: if s_tr.len() > 0u64 then percentile_f64_sorted(s_tr, two_lo) else 0.0 end,
+        tok_red_ci_hi: if s_tr.len() > 0u64 then percentile_f64_sorted(s_tr, two_hi) else 0.0 end,
+        cost_def: pt_cost_def,
+        cost_ratio_pt: pt_cost_ratio,
+        cost_red_pt: pt_cost_red,
+        cost_red_lo: if s_cr.len() > 0u64 then percentile_f64_sorted(s_cr, lo_q) else 0.0 end,
+        cost_red_hi: if s_cr.len() > 0u64 then percentile_f64_sorted(s_cr, hi_q) else 0.0 end,
+        cost_red_ci_lo: if s_cr.len() > 0u64 then percentile_f64_sorted(s_cr, two_lo) else 0.0 end,
+        cost_red_ci_hi: if s_cr.len() > 0u64 then percentile_f64_sorted(s_cr, two_hi) else 0.0 end,
+        call_def: pt_call_def,
+        call_red_pt: pt_call_red,
+        call_red_lo: if s_clr.len() > 0u64 then percentile_f64_sorted(s_clr, lo_q) else 0.0 end,
+        gen1_diff_pt: pt_gen1_diff,
+        gen1_diff_lo: percentile_f64_sorted(s_g1, lo_q),
+        gen1_diff_hi: percentile_f64_sorted(s_g1, hi_q),
+        gen1_diff_ci_lo: percentile_f64_sorted(s_g1, two_lo),
+        gen1_diff_ci_hi: percentile_f64_sorted(s_g1, two_hi),
+        ev_diff_pt: pt_ev_diff,
+        ev_diff_lo: percentile_f64_sorted(s_ev, lo_q),
+        ev_diff_hi: percentile_f64_sorted(s_ev, hi_q),
+        ev_diff_ci_lo: percentile_f64_sorted(s_ev, two_lo),
+        ev_diff_ci_hi: percentile_f64_sorted(s_ev, two_hi),
+        lat_p95_pt: pt_lat_ratio,
+        lat_p95_lo: percentile_f64_sorted(s_lat, lo_q),
+        lat_p95_hi: percentile_f64_sorted(s_lat, hi_q),
+        lat_p95_ci_lo: percentile_f64_sorted(s_lat, two_lo),
+        lat_p95_ci_hi: percentile_f64_sorted(s_lat, two_hi),
+        late_diff_pt: pt_late_diff,
+        hidden_diff_pt: pt_hid_diff,
+        boot_gate_p_value: p_gate,
+    }
+end
+
+# =============================================================================
+# Section 5: EstimatePower Monte Carlo Sample Size Calculator
+# =============================================================================
+
+export record PowerCfgIn
+    baseline_acceptance: Float64
+    paired_discordance_rate: Float64
+    expected_acceptance_diff: Float64
+    acceptance_margin: Float64
+    expected_token_reduction: Float64
+    target_token_reduction: Float64
+    expected_cost_reduction: Float64
+    target_cost_reduction: Float64
+    cost_cv: Float64
+    cluster_size: Int64
+    cluster_icc: Float64
+    missingness_rate: Float64
+    target_power: Float64
+    alpha: Float64
+    num_cohorts: Int64
+    simulations: Int64
+    seed: UInt64
+    adj_alpha: Float64
+    z_crit: Float64
+    avg_calls_per_root: Float64
+    baseline_tokens_per_acc: Float64
+    avg_cost_usd_per_root: Float64
+    avg_wall_seconds_per_root: Float64
+end
+
+export record PowerResultOut
+    ok: Bool
+    err_msg: Utf8<0, 128>
+    target_power: Float64
+    alpha: Float64
+    num_cohorts: Int64
+    simulations: Int64
+    cluster_size: Int64
+    cost_cv: Float64
+    seed: UInt64
+    design_effect: Float64
+    required_roots_per_arm: Int64
+    effective_complete_n: Int64
+    achieved_joint_power: Float64
+    acceptance_gate_power: Float64
+    token_gate_power: Float64
+    cost_gate_power: Float64
+    binding_gate: Utf8<0, 64>
+    total_root_runs_9_arms: Int64
+    forecast_total_calls: Int64
+    forecast_total_tokens: Int64
+    forecast_total_cost_usd: Float64
+    forecast_wall_hours: Float64
+end
+
+pure fn empty_power_err(msg: Utf8<0, 128>) -> PowerResultOut
+    PowerResultOut {
+        ok: false, err_msg: msg,
+        target_power: 0.0, alpha: 0.0, num_cohorts: 0i64, simulations: 0i64, cluster_size: 0i64, cost_cv: 0.0, seed: 0u64,
+        design_effect: 0.0, required_roots_per_arm: 0i64, effective_complete_n: 0i64,
+        achieved_joint_power: 0.0, acceptance_gate_power: 0.0, token_gate_power: 0.0, cost_gate_power: 0.0,
+        binding_gate: "", total_root_runs_9_arms: 0i64, forecast_total_calls: 0i64, forecast_total_tokens: 0i64,
+        forecast_total_cost_usd: 0.0, forecast_wall_hours: 0.0,
+    }
+end
+
+pure fn sim_power_at(
+    n_assigned: Int64,
+    missingness: Float64,
+    seed: UInt64,
+    discordance: Float64,
+    design_eff: Float64,
+    cost_cv: Float64,
+    sims: Int64,
+    exp_acc: Float64,
+    exp_tok: Float64,
+    exp_cost: Float64,
+    z_crit: Float64,
+    acc_margin: Float64,
+    tok_target: Float64,
+    cost_target: Float64,
+) -> (Float64, Float64, Float64, Float64, Int64)
+    let eff_n: Int64 = floor_i64((n_assigned as Float64) * (1.0 - missingness))
+    if eff_n < 10i64 then
+        return (0.0, 0.0, 0.0, 0.0, eff_n)
+    end
+    let n_u: UInt64 = n_assigned as UInt64
+    let s0: UInt64 = u64_add_wrap(seed ^ u64_mul_wrap(n_u, 2654435769u64), 1367130551u64)
+    let sq_n: Float64 = sqrt_f64(eff_n as Float64)
+    let acc_sd: Float64 = sqrt_f64(discordance * design_eff) / sq_n
+    let tok_sd: Float64 = (cost_cv * sqrt_f64(0.5 * design_eff)) / sq_n
+    let cost_sd: Float64 = (cost_cv * sqrt_f64(0.6 * design_eff)) / sq_n
+    let cnts: (Int64, Int64, Int64, Int64) = repeat max_iters 16385 with s: Int64 = 0i64, st: UInt64 = s0, pj: Int64 = 0i64, pa: Int64 = 0i64, pt: Int64 = 0i64, pc: Int64 = 0i64
+            let cs: Int64 = s
+            let cst: UInt64 = st
+            let cpj: Int64 = pj
+            let cpa: Int64 = pa
+            let cpt: Int64 = pt
+            let cpc: Int64 = pc
+            if cs >= sims then
+                break (cpj, cpa, cpt, cpc)
+            end
+            let z1: (UInt64, Float64) = rng_norm_f64(cst)
+            let z2: (UInt64, Float64) = rng_norm_f64(z1.0)
+            let z3: (UInt64, Float64) = rng_norm_f64(z2.0)
+            let ok_acc: Bool = (exp_acc + z1.1 * acc_sd - z_crit * acc_sd) >= acc_margin
+            let ok_tok: Bool = (exp_tok + z2.1 * tok_sd - z_crit * tok_sd) >= tok_target
+            let ok_cost: Bool = (exp_cost + z3.1 * cost_sd - z_crit * cost_sd) >= cost_target
+            continue(
+                cs + 1i64, z3.0,
+                cpj + (if ok_acc && ok_tok && ok_cost then 1i64 else 0i64 end),
+                cpa + (if ok_acc then 1i64 else 0i64 end),
+                cpt + (if ok_tok then 1i64 else 0i64 end),
+                cpc + (if ok_cost then 1i64 else 0i64 end),
+            )
+        end
+    let sf: Float64 = sims as Float64
+    ((cnts.0 as Float64) / sf, (cnts.1 as Float64) / sf, (cnts.2 as Float64) / sf, (cnts.3 as Float64) / sf, eff_n)
+end
+
+export pure fn f5_exp_estimate_power(cfg: PowerCfgIn) -> PowerResultOut
+    if is_nan(cfg.baseline_acceptance) || is_inf(cfg.baseline_acceptance) || cfg.baseline_acceptance <= 0.0 || cfg.baseline_acceptance > 1.0 then
+        return empty_power_err("baseline_acceptance must be in (0,1]")
+    end
+    if is_nan(cfg.paired_discordance_rate) || is_inf(cfg.paired_discordance_rate) || cfg.paired_discordance_rate <= 0.0 || cfg.paired_discordance_rate > 1.0 then
+        return empty_power_err("paired_discordance_rate must be in (0,1]")
+    end
+    if is_nan(cfg.missingness_rate) || is_inf(cfg.missingness_rate) || cfg.missingness_rate < 0.0 || cfg.missingness_rate >= 0.9 then
+        return empty_power_err("missingness_rate must be in [0,0.9)")
+    end
+    if cfg.simulations > 16384i64 then
+        return empty_power_err("simulations exceeds cap 16384")
+    end
+    let target_power: Float64 = if is_nan(cfg.target_power) || cfg.target_power <= 0.0 || cfg.target_power >= 1.0 then 0.90 else cfg.target_power end
+    let alpha: Float64 = if is_nan(cfg.alpha) || cfg.alpha <= 0.0 || cfg.alpha >= 0.5 then 0.05 else cfg.alpha end
+    let num_cohorts: Int64 = if cfg.num_cohorts <= 0i64 then 1i64 else cfg.num_cohorts end
+    let sims: Int64 = if cfg.simulations <= 0i64 then 600i64 else cfg.simulations end
+    let cl_sz: Int64 = if cfg.cluster_size <= 0i64 then 1i64 else cfg.cluster_size end
+    let cost_cv: Float64 = if is_nan(cfg.cost_cv) || cfg.cost_cv <= 0.0 then 0.30 else cfg.cost_cv end
+    let seed: UInt64 = if cfg.seed == 0u64 then 20261220u64 else cfg.seed end
+    let icc_clamped: Float64 = if is_nan(cfg.cluster_icc) || cfg.cluster_icc < 0.0 then 0.0 else cfg.cluster_icc end
+    let design_eff_raw: Float64 = 1.0 + (max_i64(0i64, cl_sz - 1i64) as Float64) * icc_clamped
+    let design_eff: Float64 = if design_eff_raw < 1.0 then 1.0 else design_eff_raw end
+
+    # Exponential bracket search up to 50,000 roots/arm
+    let brk: (Int64, Int64) = repeat max_iters 16 with lo: Int64 = 20i64, hi: Int64 = 20i64
+        let clo: Int64 = lo
+        let chi: Int64 = hi
+        if chi >= 50000i64 then
+            break (clo, 50000i64)
+        end
+        let sp: (Float64, Float64, Float64, Float64, Int64) = sim_power_at(
+            chi, cfg.missingness_rate, seed, cfg.paired_discordance_rate, design_eff, cost_cv, sims,
+            cfg.expected_acceptance_diff, cfg.expected_token_reduction, cfg.expected_cost_reduction,
+            cfg.z_crit, cfg.acceptance_margin, cfg.target_token_reduction, cfg.target_cost_reduction,
+        )
+        if sp.0 >= target_power then
+            break (clo, chi)
+        end
+        let next_hi: Int64 = if chi * 2i64 > 50000i64 then 50000i64 else chi * 2i64 end
+        continue(chi, next_hi)
+    end
+    let best_n: Int64 = repeat max_iters 20 with lo: Int64 = brk.0, hi: Int64 = brk.1, best: Int64 = brk.1
+        let clo: Int64 = lo
+        let chi: Int64 = hi
+        let cbest: Int64 = best
+        if clo + 5i64 >= chi then
+            break cbest
+        end
+        let mid: Int64 = (clo + chi) / 2i64
+        let sp: (Float64, Float64, Float64, Float64, Int64) = sim_power_at(
+            mid, cfg.missingness_rate, seed, cfg.paired_discordance_rate, design_eff, cost_cv, sims,
+            cfg.expected_acceptance_diff, cfg.expected_token_reduction, cfg.expected_cost_reduction,
+            cfg.z_crit, cfg.acceptance_margin, cfg.target_token_reduction, cfg.target_cost_reduction,
+        )
+        if sp.0 >= target_power then
+            continue(clo, mid, mid)
+        end
+        continue(mid, chi, cbest)
+    end
+    let fin: (Float64, Float64, Float64, Float64, Int64) = sim_power_at(
+        best_n, cfg.missingness_rate, seed, cfg.paired_discordance_rate, design_eff, cost_cv, sims,
+        cfg.expected_acceptance_diff, cfg.expected_token_reduction, cfg.expected_cost_reduction,
+        cfg.z_crit, cfg.acceptance_margin, cfg.target_token_reduction, cfg.target_cost_reduction,
+    )
+    let lo_probe: (Float64, Float64, Float64, Float64, Int64) = sim_power_at(
+        max_i64(20i64, (best_n * 2i64) / 3i64), cfg.missingness_rate, seed, cfg.paired_discordance_rate, design_eff, cost_cv, sims,
+        cfg.expected_acceptance_diff, cfg.expected_token_reduction, cfg.expected_cost_reduction,
+        cfg.z_crit, cfg.acceptance_margin, cfg.target_token_reduction, cfg.target_cost_reduction,
+    )
+    let b1: (Utf8<0, 64>, Float64) = if lo_probe.2 < lo_probe.1 then ("token_reduction", lo_probe.2) else ("acceptance_non_inferiority", lo_probe.1) end
+    let binding: Utf8<0, 64> = if lo_probe.3 < b1.1 then "metered_cost_reduction" else b1.0 end
+    let total_runs: Int64 = best_n * 9i64
+    let trf: Float64 = total_runs as Float64
+    PowerResultOut {
+        ok: true,
+        err_msg: "",
+        target_power: target_power,
+        alpha: alpha,
+        num_cohorts: num_cohorts,
+        simulations: sims,
+        cluster_size: cl_sz,
+        cost_cv: cost_cv,
+        seed: seed,
+        design_effect: design_eff,
+        required_roots_per_arm: best_n,
+        effective_complete_n: fin.4,
+        achieved_joint_power: fin.0,
+        acceptance_gate_power: fin.1,
+        token_gate_power: fin.2,
+        cost_gate_power: fin.3,
+        binding_gate: binding,
+        total_root_runs_9_arms: total_runs,
+        forecast_total_calls: if is_nan(trf * cfg.avg_calls_per_root) || trf * cfg.avg_calls_per_root <= 0.0 then 0i64 else if is_inf(trf * cfg.avg_calls_per_root) || trf * cfg.avg_calls_per_root >= 9223372036854774784.0 then 9223372036854775807i64 else ceil_i64(trf * cfg.avg_calls_per_root) end end,
+        forecast_total_tokens: if is_nan(trf * cfg.baseline_tokens_per_acc) || trf * cfg.baseline_tokens_per_acc <= 0.0 then 0i64 else if is_inf(trf * cfg.baseline_tokens_per_acc) || trf * cfg.baseline_tokens_per_acc >= 9223372036854774784.0 then 9223372036854775807i64 else ceil_i64(trf * cfg.baseline_tokens_per_acc) end end,
+        forecast_total_cost_usd: trf * cfg.avg_cost_usd_per_root,
+        forecast_wall_hours: (trf * cfg.avg_wall_seconds_per_root) / 3600.0,
+    }
+end
+
+# =============================================================================
+# Section 6: Differential Spec Entry Points (eval == go)
+# =============================================================================
+
+export pure fn f5_exp_spec_smoke(_x: Int64) -> Bool
+    let prices: Seq<PriceEntryOut, 0, 8> = f5_exp_default_price_entries()
+    let fx30: SyntheticFixtureOut = f5_exp_build_single_fixture(20261220u64, 10i64, 0i64, 2i64, 21i64)
+    let fx_ok: Bool = (prices.len() as Int64) == 3i64 && (fx30.turns.len() as Int64) == 30i64 && fx30.has_late_constraint_30 && fx30.has_hidden_checks
+
+    let rt: ReplayTurnOut = f5_exp_plan_replay_turn(ReplayTurnIn {
+        block_id: "blk_001", base_model: "catēna-日本語", turn: 2u64,
+        raw_tokens: 10000i64, output_tokens: 500i64, thinking_tokens: 200i64,
+        cache_warm: true, prev_prompt_tokens: 8000i64, active_blocks_count: 3i64,
+    })
+    let rt_ok: Bool = rt.prompt_tokens == 18000i64 && rt.cache_read_tokens == 6000i64 && rt.payload_json == "{\"turn\":2,\"model\":\"catēna-日本語\",\"blocks\":3}"
+
+    let ord: Seq<Int64Item, 0, 64> = f5_exp_randomized_arm_order_indices(42u64, 0i64, 9i64)
+    let adh_ok: AdherenceCheckOut = f5_exp_verify_arm_adherence(true, false, false, false, [ActionCountIn { action: "change_model", count: 2i64 }])
+    let adh_bad: AdherenceCheckOut = f5_exp_verify_arm_adherence(true, false, false, false, [ActionCountIn { action: "compact", count: 1i64 }])
+    let adh_pass: Bool = (ord.len() as Int64) == 9i64 && adh_ok.ok && !adh_bad.ok && adh_bad.bad_action == "compact"
+
+    let fnv_h: UInt64 = f5_exp_fnv64a_bytes("cohort_token_direct".to_bytes())
+    let adm_t: Int64 = f5_exp_plan_admitted_tokens("build_success", 10000i64, 5000i64, false)
+    let pc: ProdCompactOut = f5_exp_plan_production_compact_step(false, 12u64, 0u64, 70000i64, 2000i64, 3i64)
+    let opts: Seq<JointOptOut, 0, 8> = f5_exp_plan_joint_candidates(JointCandidatesIn {
+        model_taper: true, context_manage: true, is_joint_policy: true, is_token_metered: true,
+        current_model: "model-tier-a", taper_model: "model-tier-b", current_effort: "high",
+        turn: 4u64, demotable_count: 2i64, demotable_tokens: 5000i64, sys_prefix: 2000i64, interrupted: false,
+    })
+    let ov: ArbiterOverrideOut = f5_exp_apply_learned_arbiter_override(
+        "joint_transition", false, 0.90, true, true, true, true,
+        [EvalCandIn { action: "project", eligible: true, passed_break_even: true, total_units: 12.0 }],
+    )
+    let tu: TurnUsageOut = f5_exp_compute_turn_usage_and_latency(TurnUsageIn {
+        projected_after_tokens: 10000i64, restore_tokens: 0i64, summary_call_tokens: 0i64,
+        prev_resident_tokens: 12000i64, sys_prefix_tokens: 2000i64, turn: 2u64,
+        prev_cache_warm: true, forced_cold_start: false, cache_rewritten: false,
+        interrupted_request: false, is_independent_policy: false, selected_compact: false, base_latency_ms: 800.0,
+    })
+    let sim_ok: Bool = fnv_h != 0u64 && adm_t == 1200i64 && pc.compact && (opts.len() as Int64) == 3i64 && ov.overridden && ov.selected_action == "project" && tu.cache_read == 8000i64
+
+    let pb0: PairedBlockIn = PairedBlockIn {
+        cluster_idx: 0i64, t_tokens: 60000i64, r_tokens: 100000i64, t_calls: 10i64, r_calls: 10i64,
+        t_cost: 0.72, r_cost: 1.00, t_cost_known: true, r_cost_known: true,
+        t_gen1: true, r_gen1: true, t_ev: true, r_ev: true,
+        t_late_eval: false, r_late_eval: false, t_late_pass: false, r_late_pass: false,
+        t_hid_eval: false, r_hid_eval: false, t_hid_fail: false, r_hid_fail: false,
+        t_lat_ms: 5000.0, r_lat_ms: 5000.0,
+    }
+    let pc_res: PairedContrastOut = f5_exp_compute_paired_contrast([pb0, pb0, pb0], [
+        ClusterRangeIn { start_idx: 0i64, length: 1i64 },
+        ClusterRangeIn { start_idx: 1i64, length: 1i64 },
+        ClusterRangeIn { start_idx: 2i64, length: 1i64 },
+    ], PairedContrastCfgIn { resamples: 6i64, adj_alpha: 0.05, call_target: 0.15, metering: "token", seed: 7u64 })
+    let pw_bad: PowerResultOut = f5_exp_estimate_power(PowerCfgIn {
+        baseline_acceptance: 0.0, paired_discordance_rate: 0.04, expected_acceptance_diff: 0.0, acceptance_margin: -0.01,
+        expected_token_reduction: 0.35, target_token_reduction: 0.30, expected_cost_reduction: 0.22, target_cost_reduction: 0.15,
+        cost_cv: 0.30, cluster_size: 1i64, cluster_icc: 0.0, missingness_rate: 0.05, target_power: 0.90, alpha: 0.05,
+        num_cohorts: 1i64, simulations: 40i64, seed: 42u64, adj_alpha: 0.05, z_crit: 1.6448536269514722,
+        avg_calls_per_root: 10.0, baseline_tokens_per_acc: 100000.0, avg_cost_usd_per_root: 1.0, avg_wall_seconds_per_root: 60.0,
+    })
+    let stat_ok: Bool = pc_res.ok && pc_res.tok_def && pc_res.tok_red_pt > 0.39 && pc_res.tok_red_pt < 0.41 && !pw_bad.ok
+
+    fx_ok && rt_ok && adh_pass && sim_ok && stat_ok
+end
+
+export pure fn f5_exp_prop_arm_mask_bits(m: Int64) -> Bool
+    let mt: Bool = (m % 2i64) != 0i64
+    let cm: Bool = ((m / 2i64) % 2i64) != 0i64
+    let ad: Bool = ((m / 4i64) % 2i64) != 0i64
+    let bits: Int64 = f5_exp_arm_mask_bits(mt, cm, ad)
+    bits >= 0i64 && bits <= 7i64
+end
+
+
+# ==============================================================================
+# Wave 4 Module E2: BudgetLedger Graph Settlement & Atomic Subtree Closure
+# ==============================================================================
+
+export record F5W4BudgetNodeState
+    node_idx: Int64
+    parent_idx: Int64
+    is_root: Bool
+    state_code: Int64
+    allocated_units: Int64
+    direct_spent_units: Int64
+    child_allocated_sum: Int64
+    lent_units: Int64
+    borrowed_units: Int64
+    reserved_units: Int64
+    restart_count: Int64
+    clear_reservations: Bool
+    children: Seq<Int64, 0, 512>
+end
+
+export record F5W4BorrowState
+    borrower_idx: Int64
+    donor_idx: Int64
+    units: Int64
+    returned: Bool
+end
+
+export record F5W4BorrowGraphOut
+    donor_is_descendant: Bool
+    circular_borrow: Bool
+end
+
+export record F5W4BudgetMutationOut
+    ok: Bool
+    err_kind: Utf8<0, 32>
+    err_msg: Utf8<0, 128>
+    err_node_idx: Int64
+    err_val: Int64
+    rev_delta: Int64
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>
+    borrows: Seq<F5W4BorrowState, 0, 512>
+end
+
+record W4SettleFrame
+    borrower_idx: Int64
+    donor_idx: Int64
+    used: Int64
+    lease_idx: Int64
+end
+
+record W4CloseFrame
+    node_idx: Int64
+    expanded: Bool
+end
+
+pure fn w4_b_empty_node() -> F5W4BudgetNodeState
+    F5W4BudgetNodeState {
+        node_idx: -1i64, parent_idx: -1i64, is_root: false, state_code: 0i64,
+        allocated_units: 0i64, direct_spent_units: 0i64, child_allocated_sum: 0i64,
+        lent_units: 0i64, borrowed_units: 0i64, reserved_units: 0i64,
+        restart_count: 0i64, clear_reservations: false, children: [],
+    }
+end
+
+pure fn w4_b_empty_borrow() -> F5W4BorrowState
+    F5W4BorrowState { borrower_idx: -1i64, donor_idx: -1i64, units: 0i64, returned: true }
+end
+
+pure fn w4_b_err(
+    kind: Utf8<0, 32>,
+    msg: Utf8<0, 128>,
+    nidx: Int64,
+    val: Int64,
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+) -> F5W4BudgetMutationOut
+    F5W4BudgetMutationOut {
+        ok: false, err_kind: kind, err_msg: msg, err_node_idx: nidx, err_val: val,
+        rev_delta: 0i64, nodes: nodes, borrows: borrows,
+    }
+end
+
+pure fn w4_b_set_node(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    idx: Int64,
+    val: F5W4BudgetNodeState,
+) -> Seq<F5W4BudgetNodeState, 0, 512>
+    let n: Int64 = nodes.len() as Int64
+    repeat max_iters 514 with i: Int64 = 0i64, acc: Seq<F5W4BudgetNodeState, 0, 512> = []
+        let ci: Int64 = i
+        let cacc: Seq<F5W4BudgetNodeState, 0, 512> = acc
+        if ci >= n then
+            break cacc
+        end
+        let item: F5W4BudgetNodeState = if ci == idx then val else nodes.get(ci as UInt64).unwrap_or(w4_b_empty_node()) end
+        let ar: Result<Seq<F5W4BudgetNodeState, 0, 512>, Unit> = cacc.append(item)
+        let na: Seq<F5W4BudgetNodeState, 0, 512> = match ar Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+end
+
+pure fn w4_b_set_borrow(
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    idx: Int64,
+    val: F5W4BorrowState,
+) -> Seq<F5W4BorrowState, 0, 512>
+    let n: Int64 = borrows.len() as Int64
+    repeat max_iters 514 with i: Int64 = 0i64, acc: Seq<F5W4BorrowState, 0, 512> = []
+        let ci: Int64 = i
+        let cacc: Seq<F5W4BorrowState, 0, 512> = acc
+        if ci >= n then
+            break cacc
+        end
+        let item: F5W4BorrowState = if ci == idx then val else borrows.get(ci as UInt64).unwrap_or(w4_b_empty_borrow()) end
+        let ar: Result<Seq<F5W4BorrowState, 0, 512>, Unit> = cacc.append(item)
+        let na: Seq<F5W4BorrowState, 0, 512> = match ar Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+end
+
+pure fn w4_b_i64_set_add(s: Set<Int64, 512>, v: Int64) -> Set<Int64, 512>
+    let r: Result<Set<Int64, 512>, Unit> = s.add(v)
+    match r Ok(o) -> o Err(_) -> s end
+end
+
+pure fn w4_b_i64_seq_append(xs: Seq<Int64, 0, 512>, v: Int64) -> Seq<Int64, 0, 512>
+    let r: Result<Seq<Int64, 0, 512>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn w4_b_is_ancestor(nodes: Seq<F5W4BudgetNodeState, 0, 512>, start_idx: Int64, target_anc: Int64) -> Bool
+    let n: Int64 = nodes.len() as Int64
+    if start_idx < 0i64 || start_idx >= n || target_anc < 0i64 || target_anc >= n then
+        return false
+    end
+    let first_p: Int64 = nodes.get(start_idx as UInt64).unwrap_or(w4_b_empty_node()).parent_idx
+    repeat max_iters 514 with cur: Int64 = first_p
+        let ccur: Int64 = cur
+        if ccur < 0i64 || ccur >= n then
+            break false
+        end
+        if ccur == target_anc then
+            break true
+        end
+        let nxt: Int64 = nodes.get(ccur as UInt64).unwrap_or(w4_b_empty_node()).parent_idx
+        continue(nxt)
+    end
+end
+
+pure fn w4_b_lca(nodes: Seq<F5W4BudgetNodeState, 0, 512>, a: Int64, b: Int64) -> Int64
+    let n: Int64 = nodes.len() as Int64
+    if a < 0i64 || a >= n || b < 0i64 || b >= n then
+        return -1i64
+    end
+    let init_set: Set<Int64, 512> = w4_b_i64_set_add(set_new<Int64, 512>(), a)
+    let first_pa: Int64 = nodes.get(a as UInt64).unwrap_or(w4_b_empty_node()).parent_idx
+    let set_a: Set<Int64, 512> = repeat max_iters 514 with cur: Int64 = first_pa, sa: Set<Int64, 512> = init_set
+        let ccur: Int64 = cur
+        let csa: Set<Int64, 512> = sa
+        if ccur < 0i64 || ccur >= n then
+            break csa
+        end
+        let nsa: Set<Int64, 512> = w4_b_i64_set_add(csa, ccur)
+        let nxt: Int64 = nodes.get(ccur as UInt64).unwrap_or(w4_b_empty_node()).parent_idx
+        continue(nxt, nsa)
+    end
+    if set_a.has(b) then
+        return b
+    end
+    let first_pb: Int64 = nodes.get(b as UInt64).unwrap_or(w4_b_empty_node()).parent_idx
+    repeat max_iters 514 with cur: Int64 = first_pb
+        let ccur: Int64 = cur
+        if ccur < 0i64 || ccur >= n then
+            break -1i64
+        end
+        if set_a.has(ccur) then
+            break ccur
+        end
+        let nxt: Int64 = nodes.get(ccur as UInt64).unwrap_or(w4_b_empty_node()).parent_idx
+        continue(nxt)
+    end
+end
+
+pure fn w4_b_adjust_ancestor_chain(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    start_idx: Int64,
+    stop_excl: Int64,
+    delta: Int64,
+) -> Seq<F5W4BudgetNodeState, 0, 512>
+    let n: Int64 = nodes.len() as Int64
+    repeat max_iters 514 with cur: Int64 = start_idx, ns: Seq<F5W4BudgetNodeState, 0, 512> = nodes
+        let ccur: Int64 = cur
+        let cns: Seq<F5W4BudgetNodeState, 0, 512> = ns
+        if ccur < 0i64 || ccur >= n || ccur == stop_excl then
+            break cns
+        end
+        let cn: F5W4BudgetNodeState = cns.get(ccur as UInt64).unwrap_or(w4_b_empty_node())
+        let upd_cn: F5W4BudgetNodeState = F5W4BudgetNodeState {
+            node_idx: cn.node_idx, parent_idx: cn.parent_idx, is_root: cn.is_root, state_code: cn.state_code,
+            allocated_units: cn.allocated_units + delta,
+            direct_spent_units: cn.direct_spent_units, child_allocated_sum: cn.child_allocated_sum,
+            lent_units: cn.lent_units, borrowed_units: cn.borrowed_units, reserved_units: cn.reserved_units,
+            restart_count: cn.restart_count, clear_reservations: cn.clear_reservations, children: cn.children,
+        }
+        let ns1: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_set_node(cns, ccur, upd_cn)
+        if cn.parent_idx < 0i64 || cn.parent_idx >= n then
+            break ns1
+        end
+        let pn: F5W4BudgetNodeState = ns1.get(cn.parent_idx as UInt64).unwrap_or(w4_b_empty_node())
+        let upd_pn: F5W4BudgetNodeState = F5W4BudgetNodeState {
+            node_idx: pn.node_idx, parent_idx: pn.parent_idx, is_root: pn.is_root, state_code: pn.state_code,
+            allocated_units: pn.allocated_units, direct_spent_units: pn.direct_spent_units,
+            child_allocated_sum: pn.child_allocated_sum + delta,
+            lent_units: pn.lent_units, borrowed_units: pn.borrowed_units, reserved_units: pn.reserved_units,
+            restart_count: pn.restart_count, clear_reservations: pn.clear_reservations, children: pn.children,
+        }
+        let ns2: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_set_node(ns1, cn.parent_idx, upd_pn)
+        continue(cn.parent_idx, ns2)
+    end
+end
+
+pure fn w4_b_has_borrow_path(
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    start_idx: Int64,
+    target_idx: Int64,
+) -> Bool
+    let nb: Int64 = borrows.len() as Int64
+    let init_seen: Set<Int64, 512> = w4_b_i64_set_add(set_new<Int64, 512>(), start_idx)
+    let init_q: Seq<Int64, 0, 512> = [start_idx]
+    repeat max_iters 514 with qpos: Int64 = 0i64, seen: Set<Int64, 512> = init_seen, q: Seq<Int64, 0, 512> = init_q
+        let cqpos: Int64 = qpos
+        let cseen: Set<Int64, 512> = seen
+        let cq: Seq<Int64, 0, 512> = q
+        let qlen: Int64 = cq.len() as Int64
+        if cqpos >= qlen then
+            break false
+        end
+        let curr: Int64 = cq.get(cqpos as UInt64).unwrap_or(-1i64)
+        let step: (Bool, Set<Int64, 512>, Seq<Int64, 0, 512>) = repeat max_iters 514 with bi: Int64 = 0i64, hit: Bool = false, sn: Set<Int64, 512> = cseen, qq: Seq<Int64, 0, 512> = cq
+            let cbi: Int64 = bi
+            let chit: Bool = hit
+            let csn: Set<Int64, 512> = sn
+            let cqq: Seq<Int64, 0, 512> = qq
+            if chit || cbi >= nb then
+                break (chit, csn, cqq)
+            end
+            let br: F5W4BorrowState = borrows.get(cbi as UInt64).unwrap_or(w4_b_empty_borrow())
+            if br.returned || br.donor_idx != curr then
+                continue(cbi + 1i64, false, csn, cqq)
+            else
+                if br.borrower_idx == target_idx then
+                    break (true, csn, cqq)
+                end
+                if !csn.has(br.borrower_idx) then
+                    let nsn: Set<Int64, 512> = w4_b_i64_set_add(csn, br.borrower_idx)
+                    let nqq: Seq<Int64, 0, 512> = w4_b_i64_seq_append(cqq, br.borrower_idx)
+                    continue(cbi + 1i64, false, nsn, nqq)
+                else
+                    continue(cbi + 1i64, false, csn, cqq)
+                end
+            end
+        end
+        if step.0 then
+            break true
+        end
+        continue(cqpos + 1i64, step.1, step.2)
+    end
+end
+
+export pure fn f5_w4_budget_check_borrow_graph(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    borrower_idx: Int64,
+    donor_idx: Int64,
+) -> F5W4BorrowGraphOut
+    F5W4BorrowGraphOut {
+        donor_is_descendant: w4_b_is_ancestor(nodes, donor_idx, borrower_idx),
+        circular_borrow: w4_b_has_borrow_path(borrows, borrower_idx, donor_idx),
+    }
+end
+
+pure fn w4_b_pop_settle(stk: Seq<W4SettleFrame, 0, 512>) -> Seq<W4SettleFrame, 0, 512>
+    let n: Int64 = (stk.len() as Int64) - 1i64
+    if n <= 0i64 then
+        return []
+    end
+    let def_f: W4SettleFrame = W4SettleFrame { borrower_idx: -1i64, donor_idx: -1i64, used: 0i64, lease_idx: -1i64 }
+    repeat max_iters 514 with i: Int64 = 0i64, acc: Seq<W4SettleFrame, 0, 512> = []
+        let ci: Int64 = i
+        let cacc: Seq<W4SettleFrame, 0, 512> = acc
+        if ci >= n then
+            break cacc
+        end
+        let ar: Result<Seq<W4SettleFrame, 0, 512>, Unit> = cacc.append(stk.get(ci as UInt64).unwrap_or(def_f))
+        let na: Seq<W4SettleFrame, 0, 512> = match ar Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+end
+
+pure fn w4_b_stk_has_borrower(stk: Seq<W4SettleFrame, 0, 512>, target: Int64) -> Bool
+    let n: Int64 = stk.len() as Int64
+    let def_f: W4SettleFrame = W4SettleFrame { borrower_idx: -1i64, donor_idx: -1i64, used: 0i64, lease_idx: -1i64 }
+    repeat max_iters 514 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        if stk.get(ci as UInt64).unwrap_or(def_f).borrower_idx == target then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn w4_b_find_incoming_borrow(borrows: Seq<F5W4BorrowState, 0, 512>, borrower_idx: Int64) -> Int64
+    let nb: Int64 = borrows.len() as Int64
+    repeat max_iters 514 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nb then
+            break -1i64
+        end
+        let br: F5W4BorrowState = borrows.get(ci as UInt64).unwrap_or(w4_b_empty_borrow())
+        if !br.returned && br.borrower_idx == borrower_idx && br.units > 0i64 then
+            break ci
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn w4_b_settle_consumed_borrow(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    root_borrower: Int64,
+    root_donor: Int64,
+    root_used: Int64,
+) -> F5W4BudgetMutationOut
+    if root_used <= 0i64 then
+        return F5W4BudgetMutationOut {
+            ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+            rev_delta: 0i64, nodes: nodes, borrows: borrows,
+        }
+    end
+    let def_f: W4SettleFrame = W4SettleFrame { borrower_idx: -1i64, donor_idx: -1i64, used: 0i64, lease_idx: -1i64 }
+    let init_stk: Seq<W4SettleFrame, 0, 512> = [W4SettleFrame {
+        borrower_idx: root_borrower, donor_idx: root_donor, used: root_used, lease_idx: -1i64,
+    }]
+    repeat max_iters 2048 with stk: Seq<W4SettleFrame, 0, 512> = init_stk, ns: Seq<F5W4BudgetNodeState, 0, 512> = nodes, bs: Seq<F5W4BorrowState, 0, 512> = borrows
+        let cstk: Seq<W4SettleFrame, 0, 512> = stk
+        let cns: Seq<F5W4BudgetNodeState, 0, 512> = ns
+        let cbs: Seq<F5W4BorrowState, 0, 512> = bs
+        let slen: Int64 = cstk.len() as Int64
+        if slen <= 0i64 then
+            break F5W4BudgetMutationOut {
+                ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+                rev_delta: 0i64, nodes: cns, borrows: cbs,
+            }
+        end
+        let top: W4SettleFrame = cstk.get((slen - 1i64) as UInt64).unwrap_or(def_f)
+        if top.used <= 0i64 then
+            continue(w4_b_pop_settle(cstk), cns, cbs)
+        else
+            let dn: F5W4BudgetNodeState = cns.get(top.donor_idx as UInt64).unwrap_or(w4_b_empty_node())
+            let donor_free: Int64 = dn.allocated_units - dn.direct_spent_units - dn.reserved_units - dn.child_allocated_sum
+            if donor_free < top.used then
+                let shortfall: Int64 = top.used - donor_free
+                let in_bi: Int64 = w4_b_find_incoming_borrow(cbs, top.donor_idx)
+                if in_bi < 0i64 then
+                    break w4_b_err("exceeded", "node lacks incoming borrow capacity", top.donor_idx, shortfall, cns, cbs)
+                end
+                if w4_b_stk_has_borrower(cstk, top.donor_idx) then
+                    break w4_b_err("policy", "circular borrow settlement", top.donor_idx, shortfall, cns, cbs)
+                end
+                let in_br: F5W4BorrowState = cbs.get(in_bi as UInt64).unwrap_or(w4_b_empty_borrow())
+                let take: Int64 = if shortfall < in_br.units then shortfall else in_br.units end
+                let nf: W4SettleFrame = W4SettleFrame {
+                    borrower_idx: top.donor_idx, donor_idx: in_br.donor_idx, used: take, lease_idx: in_bi,
+                }
+                let pr: Result<Seq<W4SettleFrame, 0, 512>, Unit> = cstk.append(nf)
+                let nstk: Seq<W4SettleFrame, 0, 512> = match pr Ok(o) -> o Err(_) -> cstk end
+                continue(nstk, cns, cbs)
+            else
+                let is_anc: Bool = w4_b_is_ancestor(cns, top.borrower_idx, top.donor_idx)
+                let lca_idx: Int64 = if is_anc then top.donor_idx else w4_b_lca(cns, top.borrower_idx, top.donor_idx) end
+                if !is_anc && lca_idx < 0i64 then
+                    break w4_b_err("invalid", "no common ancestor between borrower and donor", top.borrower_idx, top.donor_idx, cns, cbs)
+                end
+                let ns1: Seq<F5W4BudgetNodeState, 0, 512> = if is_anc then
+                    w4_b_adjust_ancestor_chain(cns, top.borrower_idx, top.donor_idx, top.used)
+                else
+                    let tmp_ns: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_adjust_ancestor_chain(cns, top.donor_idx, lca_idx, -top.used)
+                    w4_b_adjust_ancestor_chain(tmp_ns, top.borrower_idx, lca_idx, top.used)
+                end
+                if top.lease_idx >= 0i64 then
+                    let lr: F5W4BorrowState = cbs.get(top.lease_idx as UInt64).unwrap_or(w4_b_empty_borrow())
+                    let rem_u: Int64 = lr.units - top.used
+                    let upd_lr: F5W4BorrowState = F5W4BorrowState {
+                        borrower_idx: lr.borrower_idx, donor_idx: lr.donor_idx,
+                        units: rem_u, returned: rem_u == 0i64,
+                    }
+                    let bs1: Seq<F5W4BorrowState, 0, 512> = w4_b_set_borrow(cbs, top.lease_idx, upd_lr)
+                    let ud: F5W4BudgetNodeState = ns1.get(top.donor_idx as UInt64).unwrap_or(w4_b_empty_node())
+                    let ns2: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_set_node(ns1, top.donor_idx, F5W4BudgetNodeState {
+                        node_idx: ud.node_idx, parent_idx: ud.parent_idx, is_root: ud.is_root, state_code: ud.state_code,
+                        allocated_units: ud.allocated_units, direct_spent_units: ud.direct_spent_units,
+                        child_allocated_sum: ud.child_allocated_sum, lent_units: ud.lent_units - top.used,
+                        borrowed_units: ud.borrowed_units, reserved_units: ud.reserved_units,
+                        restart_count: ud.restart_count, clear_reservations: ud.clear_reservations, children: ud.children,
+                    })
+                    let ub: F5W4BudgetNodeState = ns2.get(top.borrower_idx as UInt64).unwrap_or(w4_b_empty_node())
+                    let ns3: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_set_node(ns2, top.borrower_idx, F5W4BudgetNodeState {
+                        node_idx: ub.node_idx, parent_idx: ub.parent_idx, is_root: ub.is_root, state_code: ub.state_code,
+                        allocated_units: ub.allocated_units, direct_spent_units: ub.direct_spent_units,
+                        child_allocated_sum: ub.child_allocated_sum, lent_units: ub.lent_units,
+                        borrowed_units: ub.borrowed_units - top.used, reserved_units: ub.reserved_units,
+                        restart_count: ub.restart_count, clear_reservations: ub.clear_reservations, children: ub.children,
+                    })
+                    continue(w4_b_pop_settle(cstk), ns3, bs1)
+                else
+                    continue(w4_b_pop_settle(cstk), ns1, cbs)
+                end
+            end
+        end
+    end
+end
+
+pure fn w4_b_release_lease(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    bi: Int64,
+) -> (Seq<F5W4BudgetNodeState, 0, 512>, Seq<F5W4BorrowState, 0, 512>)
+    let lr: F5W4BorrowState = borrows.get(bi as UInt64).unwrap_or(w4_b_empty_borrow())
+    let dn: F5W4BudgetNodeState = nodes.get(lr.donor_idx as UInt64).unwrap_or(w4_b_empty_node())
+    let ns1: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_set_node(nodes, lr.donor_idx, F5W4BudgetNodeState {
+        node_idx: dn.node_idx, parent_idx: dn.parent_idx, is_root: dn.is_root, state_code: dn.state_code,
+        allocated_units: dn.allocated_units, direct_spent_units: dn.direct_spent_units,
+        child_allocated_sum: dn.child_allocated_sum, lent_units: dn.lent_units - lr.units,
+        borrowed_units: dn.borrowed_units, reserved_units: dn.reserved_units,
+        restart_count: dn.restart_count, clear_reservations: dn.clear_reservations, children: dn.children,
+    })
+    let bn: F5W4BudgetNodeState = ns1.get(lr.borrower_idx as UInt64).unwrap_or(w4_b_empty_node())
+    let ns2: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_set_node(ns1, lr.borrower_idx, F5W4BudgetNodeState {
+        node_idx: bn.node_idx, parent_idx: bn.parent_idx, is_root: bn.is_root, state_code: bn.state_code,
+        allocated_units: bn.allocated_units, direct_spent_units: bn.direct_spent_units,
+        child_allocated_sum: bn.child_allocated_sum, lent_units: bn.lent_units,
+        borrowed_units: bn.borrowed_units - lr.units, reserved_units: bn.reserved_units,
+        restart_count: bn.restart_count, clear_reservations: bn.clear_reservations, children: bn.children,
+    })
+    let bs1: Seq<F5W4BorrowState, 0, 512> = w4_b_set_borrow(borrows, bi, F5W4BorrowState {
+        borrower_idx: lr.borrower_idx, donor_idx: lr.donor_idx, units: lr.units, returned: true,
+    })
+    (ns2, bs1)
+end
+
+export pure fn f5_w4_budget_return_borrow(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    borrow_idx: Int64,
+    consumed_units: Int64,
+) -> F5W4BudgetMutationOut
+    let nb: Int64 = borrows.len() as Int64
+    if borrow_idx < 0i64 || borrow_idx >= nb then
+        return w4_b_err("invalid", "borrow index out of range", -1i64, borrow_idx, nodes, borrows)
+    end
+    let lr: F5W4BorrowState = borrows.get(borrow_idx as UInt64).unwrap_or(w4_b_empty_borrow())
+    if lr.returned then
+        return F5W4BudgetMutationOut {
+            ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+            rev_delta: 0i64, nodes: nodes, borrows: borrows,
+        }
+    end
+    let settled: F5W4BudgetMutationOut = if consumed_units > 0i64 then
+        w4_b_settle_consumed_borrow(nodes, borrows, lr.borrower_idx, lr.donor_idx, consumed_units)
+    else
+        F5W4BudgetMutationOut {
+            ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+            rev_delta: 0i64, nodes: nodes, borrows: borrows,
+        }
+    end
+    if !settled.ok then
+        return settled
+    end
+    let rel: (Seq<F5W4BudgetNodeState, 0, 512>, Seq<F5W4BorrowState, 0, 512>) = w4_b_release_lease(settled.nodes, settled.borrows, borrow_idx)
+    F5W4BudgetMutationOut {
+        ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+        rev_delta: 1i64, nodes: rel.0, borrows: rel.1,
+    }
+end
+
+pure fn w4_b_close_node(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    u: Int64,
+    target_state: Int64,
+    settle_outgoing: Bool,
+    rev_in: Int64,
+) -> F5W4BudgetMutationOut
+    let nu0: F5W4BudgetNodeState = nodes.get(u as UInt64).unwrap_or(w4_b_empty_node())
+    # 1. Release all outstanding unspent reservations.
+    let ns0: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_set_node(nodes, u, F5W4BudgetNodeState {
+        node_idx: nu0.node_idx, parent_idx: nu0.parent_idx, is_root: nu0.is_root, state_code: nu0.state_code,
+        allocated_units: nu0.allocated_units, direct_spent_units: nu0.direct_spent_units,
+        child_allocated_sum: nu0.child_allocated_sum, lent_units: nu0.lent_units,
+        borrowed_units: nu0.borrowed_units, reserved_units: 0i64,
+        restart_count: nu0.restart_count, clear_reservations: true, children: nu0.children,
+    })
+
+    # 2. Settle incoming borrows first (borrows already sorted by BorrowID).
+    let nb: Int64 = borrows.len() as Int64
+    let in_ids: Seq<Int64, 0, 512> = repeat max_iters 514 with bi: Int64 = 0i64, acc: Seq<Int64, 0, 512> = []
+        let cbi: Int64 = bi
+        let cacc: Seq<Int64, 0, 512> = acc
+        if cbi >= nb then
+            break cacc
+        end
+        let br: F5W4BorrowState = borrows.get(cbi as UInt64).unwrap_or(w4_b_empty_borrow())
+        let na: Seq<Int64, 0, 512> = if !br.returned && br.borrower_idx == u then w4_b_i64_seq_append(cacc, cbi) else cacc end
+        continue(cbi + 1i64, na)
+    end
+    let committed0: Int64 = nu0.direct_spent_units + nu0.child_allocated_sum + nu0.lent_units
+    let def0: Int64 = if committed0 > nu0.allocated_units then committed0 - nu0.allocated_units else 0i64 end
+    let in_len: Int64 = in_ids.len() as Int64
+    let st_in: (F5W4BudgetMutationOut, Int64) = repeat max_iters 514 with i: Int64 = 0i64, def_rem: Int64 = def0, ns: Seq<F5W4BudgetNodeState, 0, 512> = ns0, bs: Seq<F5W4BorrowState, 0, 512> = borrows
+        let ci: Int64 = i
+        let cdef: Int64 = def_rem
+        let cns: Seq<F5W4BudgetNodeState, 0, 512> = ns
+        let cbs: Seq<F5W4BorrowState, 0, 512> = bs
+        if ci >= in_len then
+            break (F5W4BudgetMutationOut {
+                ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+                rev_delta: rev_in, nodes: cns, borrows: cbs,
+            }, cdef)
+        end
+        let bi: Int64 = in_ids.get(ci as UInt64).unwrap_or(-1i64)
+        let lr: F5W4BorrowState = cbs.get(bi as UInt64).unwrap_or(w4_b_empty_borrow())
+        let used: Int64 = if cdef < lr.units then cdef else lr.units end
+        let settled: F5W4BudgetMutationOut = if used > 0i64 then
+            w4_b_settle_consumed_borrow(cns, cbs, u, lr.donor_idx, used)
+        else
+            F5W4BudgetMutationOut {
+                ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+                rev_delta: rev_in, nodes: cns, borrows: cbs,
+            }
+        end
+        if !settled.ok then
+            break (settled, cdef)
+        end
+        let rel: (Seq<F5W4BudgetNodeState, 0, 512>, Seq<F5W4BorrowState, 0, 512>) = w4_b_release_lease(settled.nodes, settled.borrows, bi)
+        continue(ci + 1i64, cdef - used, rel.0, rel.1)
+    end
+    if !st_in.0.ok then
+        return st_in.0
+    end
+
+    # 3. Settle outgoing borrows where u is donor.
+    let nu_after_in: F5W4BudgetNodeState = st_in.0.nodes.get(u as UInt64).unwrap_or(w4_b_empty_node())
+    let st_out: F5W4BudgetMutationOut = if settle_outgoing && nu_after_in.lent_units > 0i64 then
+        let out_ids: Seq<Int64, 0, 512> = repeat max_iters 514 with bi: Int64 = 0i64, acc: Seq<Int64, 0, 512> = []
+            let cbi: Int64 = bi
+            let cacc: Seq<Int64, 0, 512> = acc
+            if cbi >= nb then
+                break cacc
+            end
+            let br: F5W4BorrowState = st_in.0.borrows.get(cbi as UInt64).unwrap_or(w4_b_empty_borrow())
+            let na: Seq<Int64, 0, 512> = if !br.returned && br.donor_idx == u then w4_b_i64_seq_append(cacc, cbi) else cacc end
+            continue(cbi + 1i64, na)
+        end
+        let out_len: Int64 = out_ids.len() as Int64
+        repeat max_iters 514 with i: Int64 = 0i64, ns: Seq<F5W4BudgetNodeState, 0, 512> = st_in.0.nodes, bs: Seq<F5W4BorrowState, 0, 512> = st_in.0.borrows
+            let ci: Int64 = i
+            let cns: Seq<F5W4BudgetNodeState, 0, 512> = ns
+            let cbs: Seq<F5W4BorrowState, 0, 512> = bs
+            if ci >= out_len then
+                break F5W4BudgetMutationOut {
+                    ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+                    rev_delta: rev_in, nodes: cns, borrows: cbs,
+                }
+            end
+            let bi: Int64 = out_ids.get(ci as UInt64).unwrap_or(-1i64)
+            let lr: F5W4BorrowState = cbs.get(bi as UInt64).unwrap_or(w4_b_empty_borrow())
+            let bn: F5W4BudgetNodeState = cns.get(lr.borrower_idx as UInt64).unwrap_or(w4_b_empty_node())
+            let b_comm: Int64 = bn.direct_spent_units + bn.reserved_units + bn.child_allocated_sum + bn.lent_units
+            let without_lr: Int64 = bn.allocated_units + (bn.borrowed_units - lr.units)
+            let needed: Int64 = if b_comm > without_lr then
+                let diff: Int64 = b_comm - without_lr
+                if lr.units < diff then lr.units else diff end
+            else
+                0i64
+            end
+            let settled: F5W4BudgetMutationOut = if needed > 0i64 then
+                w4_b_settle_consumed_borrow(cns, cbs, lr.borrower_idx, u, needed)
+            else
+                F5W4BudgetMutationOut {
+                    ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+                    rev_delta: rev_in, nodes: cns, borrows: cbs,
+                }
+            end
+            if !settled.ok then
+                break settled
+            end
+            let rel: (Seq<F5W4BudgetNodeState, 0, 512>, Seq<F5W4BorrowState, 0, 512>) = w4_b_release_lease(settled.nodes, settled.borrows, bi)
+            continue(ci + 1i64, rel.0, rel.1)
+        end
+    else
+        st_in.0
+    end
+    if !st_out.ok then
+        return st_out
+    end
+
+    # 4. Reclaim unused base allocation back to parent while retaining spent history.
+    let nu_fin: F5W4BudgetNodeState = st_out.nodes.get(u as UInt64).unwrap_or(w4_b_empty_node())
+    let comm_fin: Int64 = nu_fin.direct_spent_units + nu_fin.child_allocated_sum + nu_fin.lent_units
+    let has_reclaim: Bool = nu_fin.parent_idx >= 0i64 && nu_fin.allocated_units > comm_fin
+    let unused: Int64 = if has_reclaim then nu_fin.allocated_units - comm_fin else 0i64 end
+    let final_alloc: Int64 = if has_reclaim then comm_fin else nu_fin.allocated_units end
+    let ns_u: Seq<F5W4BudgetNodeState, 0, 512> = w4_b_set_node(st_out.nodes, u, F5W4BudgetNodeState {
+        node_idx: nu_fin.node_idx, parent_idx: nu_fin.parent_idx, is_root: nu_fin.is_root, state_code: target_state,
+        allocated_units: final_alloc, direct_spent_units: nu_fin.direct_spent_units,
+        child_allocated_sum: nu_fin.child_allocated_sum, lent_units: nu_fin.lent_units,
+        borrowed_units: nu_fin.borrowed_units, reserved_units: nu_fin.reserved_units,
+        restart_count: nu_fin.restart_count, clear_reservations: nu_fin.clear_reservations, children: nu_fin.children,
+    })
+    let ns_fin: Seq<F5W4BudgetNodeState, 0, 512> = if has_reclaim then
+        let pn: F5W4BudgetNodeState = ns_u.get(nu_fin.parent_idx as UInt64).unwrap_or(w4_b_empty_node())
+        w4_b_set_node(ns_u, nu_fin.parent_idx, F5W4BudgetNodeState {
+            node_idx: pn.node_idx, parent_idx: pn.parent_idx, is_root: pn.is_root, state_code: pn.state_code,
+            allocated_units: pn.allocated_units, direct_spent_units: pn.direct_spent_units,
+            child_allocated_sum: pn.child_allocated_sum - unused, lent_units: pn.lent_units,
+            borrowed_units: pn.borrowed_units, reserved_units: pn.reserved_units,
+            restart_count: pn.restart_count, clear_reservations: pn.clear_reservations, children: pn.children,
+        })
+    else
+        ns_u
+    end
+    F5W4BudgetMutationOut {
+        ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+        rev_delta: rev_in + 1i64, nodes: ns_fin, borrows: st_out.borrows,
+    }
+end
+
+export pure fn f5_w4_budget_complete_node(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    node_idx: Int64,
+) -> F5W4BudgetMutationOut
+    let n: Int64 = nodes.len() as Int64
+    if node_idx < 0i64 || node_idx >= n then
+        return w4_b_err("invalid", "node index out of range", node_idx, 0i64, nodes, borrows)
+    end
+    let nd: F5W4BudgetNodeState = nodes.get(node_idx as UInt64).unwrap_or(w4_b_empty_node())
+    if nd.state_code != 0i64 then
+        return w4_b_err("transition", "node is already closed", node_idx, nd.state_code, nodes, borrows)
+    end
+    let nch: Int64 = nd.children.len() as Int64
+    let active_child: Int64 = repeat max_iters 514 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nch then
+            break -1i64
+        end
+        let cid: Int64 = nd.children.get(ci as UInt64).unwrap_or(-1i64)
+        if cid >= 0i64 && cid < n && nodes.get(cid as UInt64).unwrap_or(w4_b_empty_node()).state_code == 0i64 then
+            break cid
+        end
+        continue(ci + 1i64)
+    end
+    if active_child >= 0i64 then
+        return w4_b_err("transition", "cannot complete node while child is active", active_child, 0i64, nodes, borrows)
+    end
+    if nd.lent_units > 0i64 then
+        return w4_b_err("transition", "cannot complete node while lent units remain active", node_idx, nd.lent_units, nodes, borrows)
+    end
+    w4_b_close_node(nodes, borrows, node_idx, 1i64, false, 0i64)
+end
+
+pure fn w4_b_pop_close(stk: Seq<W4CloseFrame, 0, 1024>) -> Seq<W4CloseFrame, 0, 1024>
+    let n: Int64 = (stk.len() as Int64) - 1i64
+    if n <= 0i64 then
+        return []
+    end
+    let def_f: W4CloseFrame = W4CloseFrame { node_idx: -1i64, expanded: false }
+    repeat max_iters 1026 with i: Int64 = 0i64, acc: Seq<W4CloseFrame, 0, 1024> = []
+        let ci: Int64 = i
+        let cacc: Seq<W4CloseFrame, 0, 1024> = acc
+        if ci >= n then
+            break cacc
+        end
+        let ar: Result<Seq<W4CloseFrame, 0, 1024>, Unit> = cacc.append(stk.get(ci as UInt64).unwrap_or(def_f))
+        let na: Seq<W4CloseFrame, 0, 1024> = match ar Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+end
+
+pure fn w4_b_push_close(stk: Seq<W4CloseFrame, 0, 1024>, fr: W4CloseFrame) -> Seq<W4CloseFrame, 0, 1024>
+    let r: Result<Seq<W4CloseFrame, 0, 1024>, Unit> = stk.append(fr)
+    match r Ok(o) -> o Err(_) -> stk end
+end
+
+export pure fn f5_w4_budget_close_subtree(
+    nodes: Seq<F5W4BudgetNodeState, 0, 512>,
+    borrows: Seq<F5W4BorrowState, 0, 512>,
+    root_idx: Int64,
+    target_state: Int64,
+    count_restart: Bool,
+) -> F5W4BudgetMutationOut
+    let n: Int64 = nodes.len() as Int64
+    if root_idx < 0i64 || root_idx >= n then
+        return w4_b_err("invalid", "node index out of range", root_idx, 0i64, nodes, borrows)
+    end
+    let def_f: W4CloseFrame = W4CloseFrame { node_idx: -1i64, expanded: false }
+    let init_stk: Seq<W4CloseFrame, 0, 1024> = [W4CloseFrame { node_idx: root_idx, expanded: false }]
+    repeat max_iters 2050 with stk: Seq<W4CloseFrame, 0, 1024> = init_stk, ns: Seq<F5W4BudgetNodeState, 0, 512> = nodes, bs: Seq<F5W4BorrowState, 0, 512> = borrows, rev: Int64 = 0i64
+        let cstk: Seq<W4CloseFrame, 0, 1024> = stk
+        let cns: Seq<F5W4BudgetNodeState, 0, 512> = ns
+        let cbs: Seq<F5W4BorrowState, 0, 512> = bs
+        let crev: Int64 = rev
+        let slen: Int64 = cstk.len() as Int64
+        if slen <= 0i64 then
+            break F5W4BudgetMutationOut {
+                ok: true, err_kind: "", err_msg: "", err_node_idx: -1i64, err_val: 0i64,
+                rev_delta: crev, nodes: cns, borrows: cbs,
+            }
+        end
+        let top: W4CloseFrame = cstk.get((slen - 1i64) as UInt64).unwrap_or(def_f)
+        let popped: Seq<W4CloseFrame, 0, 1024> = w4_b_pop_close(cstk)
+        let nd: F5W4BudgetNodeState = cns.get(top.node_idx as UInt64).unwrap_or(w4_b_empty_node())
+        if !top.expanded then
+            if nd.is_root then
+                break w4_b_err("transition", "cannot cancel or restart root node directly", top.node_idx, 0i64, cns, cbs)
+            end
+            let stk1: Seq<W4CloseFrame, 0, 1024> = w4_b_push_close(popped, W4CloseFrame { node_idx: top.node_idx, expanded: true })
+            let nch: Int64 = nd.children.len() as Int64
+            let stk2: Seq<W4CloseFrame, 0, 1024> = repeat max_iters 514 with k: Int64 = nch - 1i64, acc: Seq<W4CloseFrame, 0, 1024> = stk1
+                let ck: Int64 = k
+                let cacc: Seq<W4CloseFrame, 0, 1024> = acc
+                if ck < 0i64 then
+                    break cacc
+                end
+                let cid: Int64 = nd.children.get(ck as UInt64).unwrap_or(-1i64)
+                let na: Seq<W4CloseFrame, 0, 1024> = if cid >= 0i64 && cid < n && cns.get(cid as UInt64).unwrap_or(w4_b_empty_node()).state_code == 0i64 then
+                    w4_b_push_close(cacc, W4CloseFrame { node_idx: cid, expanded: false })
+                else
+                    cacc
+                end
+                continue(ck - 1i64, na)
+            end
+            continue(stk2, cns, cbs, crev)
+        else
+            let ns1: Seq<F5W4BudgetNodeState, 0, 512> = if top.node_idx == root_idx && count_restart then
+                w4_b_set_node(cns, top.node_idx, F5W4BudgetNodeState {
+                    node_idx: nd.node_idx, parent_idx: nd.parent_idx, is_root: nd.is_root, state_code: nd.state_code,
+                    allocated_units: nd.allocated_units, direct_spent_units: nd.direct_spent_units,
+                    child_allocated_sum: nd.child_allocated_sum, lent_units: nd.lent_units,
+                    borrowed_units: nd.borrowed_units, reserved_units: nd.reserved_units,
+                    restart_count: nd.restart_count + 1i64, clear_reservations: nd.clear_reservations, children: nd.children,
+                })
+            else
+                cns
+            end
+            if nd.state_code != 0i64 then
+                continue(popped, ns1, cbs, crev + 1i64)
+            else
+                let closed: F5W4BudgetMutationOut = w4_b_close_node(ns1, cbs, top.node_idx, target_state, true, crev)
+                if !closed.ok then
+                    break closed
+                end
+                continue(popped, closed.nodes, closed.borrows, closed.rev_delta)
+            end
+        end
+    end
+end
+
+export pure fn f5_w4_budget_spec_smoke(tick: Int64) -> Bool
+    let n0: F5W4BudgetNodeState = F5W4BudgetNodeState {
+        node_idx: 0i64, parent_idx: -1i64, is_root: true, state_code: 0i64,
+        allocated_units: 1000i64, direct_spent_units: 0i64, child_allocated_sum: 700i64,
+        lent_units: 0i64, borrowed_units: 0i64, reserved_units: 0i64,
+        restart_count: 0i64, clear_reservations: false, children: [1i64, 2i64],
+    }
+    let n1: F5W4BudgetNodeState = F5W4BudgetNodeState {
+        node_idx: 1i64, parent_idx: 0i64, is_root: false, state_code: 0i64,
+        allocated_units: 400i64, direct_spent_units: 100i64, child_allocated_sum: 0i64,
+        lent_units: 100i64, borrowed_units: 0i64, reserved_units: 0i64,
+        restart_count: 0i64, clear_reservations: false, children: [],
+    }
+    let n2: F5W4BudgetNodeState = F5W4BudgetNodeState {
+        node_idx: 2i64, parent_idx: 0i64, is_root: false, state_code: 0i64,
+        allocated_units: 300i64, direct_spent_units: 350i64, child_allocated_sum: 0i64,
+        lent_units: 0i64, borrowed_units: 100i64, reserved_units: 0i64,
+        restart_count: 0i64, clear_reservations: false, children: [],
+    }
+    let bs: Seq<F5W4BorrowState, 0, 512> = [F5W4BorrowState { borrower_idx: 2i64, donor_idx: 1i64, units: 100i64, returned: false }]
+    let g: F5W4BorrowGraphOut = f5_w4_budget_check_borrow_graph([n0, n1, n2], bs, 1i64, 2i64)
+    let r: F5W4BudgetMutationOut = f5_w4_budget_return_borrow([n0, n1, n2], bs, 0i64, 50i64)
+    let c_root: F5W4BudgetMutationOut = f5_w4_budget_close_subtree(r.nodes, r.borrows, 0i64, 2i64, false)
+    let c2: F5W4BudgetMutationOut = f5_w4_budget_complete_node(r.nodes, r.borrows, 2i64)
+    let c1: F5W4BudgetMutationOut = f5_w4_budget_close_subtree(c2.nodes, c2.borrows, 1i64, 3i64, true)
+    let n1_after: F5W4BudgetNodeState = r.nodes.get(1u64).unwrap_or(w4_b_empty_node())
+    let n2_after: F5W4BudgetNodeState = r.nodes.get(2u64).unwrap_or(w4_b_empty_node())
+    let n1_restarted: F5W4BudgetNodeState = c1.nodes.get(1u64).unwrap_or(w4_b_empty_node())
+    tick >= 0i64 && !g.donor_is_descendant && g.circular_borrow && r.ok && n1_after.allocated_units == 350i64 && n2_after.allocated_units == 350i64 && !c_root.ok && c2.ok && c1.ok && n1_restarted.restart_count == 1i64 && n1_restarted.state_code == 3i64
 end

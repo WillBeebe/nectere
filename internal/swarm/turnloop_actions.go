@@ -1462,12 +1462,48 @@ func (c *TurnLoopController) filterAssignableReadyTasks(swarmID string, requeste
 		if !ls.taskDepsAndGatesReadyLocked(tk) {
 			continue
 		}
+		if c.guidedReviewLacksVerifiersLocked(ls, tk) {
+			continue
+		}
 		if len(tk.OwnedPaths) > 0 && c.mgr.findOwnedPathConflictLocked(ls, tk, WorkspaceInherit) != nil {
 			continue
 		}
 		out = append(out, tn)
 	}
 	return out
+}
+
+// guidedReviewLacksVerifiersLocked reports whether guided_review=true will
+// deterministically reject claiming t because no (or too few) live independent
+// verifiers are enrolled yet. Keeping such tasks out of ReadyTasks and
+// execExpand prevents TurnLoop from spawning duplicate @tlw-* worker waves that
+// immediately hit coordinator_fallback_blocked.
+func (c *TurnLoopController) guidedReviewLacksVerifiersLocked(ls *liveSwarm, t *TaskRecord) bool {
+	if ls == nil || t == nil || !guidedReviewEnabledForSwarm(ls) {
+		return false
+	}
+	if ls.depth > 0 {
+		return false
+	}
+	wantCount := max(1, ls.aggregate.DefaultWitnessCount())
+	if len(t.RequiredWitnesses) >= wantCount {
+		livePinned := 0
+		for _, wn := range t.RequiredWitnesses {
+			if m := ls.aggregate.Member(wn); m != nil && m.State != MemberStateKilled && m.Role == RoleVerifier {
+				livePinned++
+			}
+		}
+		if livePinned >= wantCount {
+			return false
+		}
+	}
+	liveVerifiers := 0
+	for _, m := range ls.aggregate.Members() {
+		if m != nil && m.State != MemberStateKilled && m.Role == RoleVerifier {
+			liveVerifiers++
+		}
+	}
+	return liveVerifiers < wantCount
 }
 
 const maxActionPairRejections = 32

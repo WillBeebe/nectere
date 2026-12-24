@@ -8,6 +8,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/pactum"
 	"log"
 	"strings"
 	"time"
@@ -35,6 +36,13 @@ type packetMeshCapabilityProvider interface {
 
 type packetMeshFetcherProvider interface {
 	PacketMeshFetcher() PacketMeshFetcher
+}
+
+type pactumDispatchProvider interface {
+	PactumBoundary() *CircuitPactumBoundary
+	LocalPactumPolicy() *pactum.Policy
+	LocalPactumKeypair(partyID string) (pactum.Keypair, error)
+	PeerPactumPinnedKeys(peerNum, localPartyID, peerPartyID string) (map[string]string, error)
 }
 
 func (f *RemoteOperations) tryPublishPacketMeshArtifact(
@@ -385,6 +393,53 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 		}
 	}
 
+	var (
+		pactumDigest    string
+		pactumRev       int
+		pactumAmendment *pactum.Agreement
+	)
+	if prov, ok := f.delivery.(pactumDispatchProvider); ok {
+		if boundary := prov.PactumBoundary(); boundary != nil {
+			if active := boundary.CachedAgreement(peerNum); active != nil {
+				localPol := prov.LocalPactumPolicy()
+				localPartyID := ""
+				if localPol != nil {
+					localPartyID = localPol.PartyID
+				} else if kp, kErr := prov.LocalPactumKeypair(""); kErr == nil {
+					localPartyID = kp.PartyID
+				}
+				var basePol pactum.Policy
+				if localPol != nil {
+					basePol = *localPol
+				} else {
+					basePol = policyFromAgreedTerms(localPartyID, active.Terms)
+				}
+				taskPol := NarrowPolicyForTask(basePol, task, len(witnessNames))
+				if PolicyCoveredByTerms(taskPol, active.Terms) {
+					pactumDigest = active.AgreementDigest
+					pactumRev = active.Revision
+				} else {
+					localKey, kErr := prov.LocalPactumKeypair(taskPol.PartyID)
+					if kErr != nil {
+						return kErr
+					}
+					peerPartyID := otherAgreementParty(active.Terms.Parties, taskPol.PartyID)
+					pinnedKeys, pErr := prov.PeerPactumPinnedKeys(peerNum, taskPol.PartyID, peerPartyID)
+					if pErr != nil {
+						return pErr
+					}
+					amended, aErr := boundary.EnsureAttenuatedAgreement(ctx, peerNum, active, taskPol, localKey, pinnedKeys[peerPartyID])
+					if aErr != nil {
+						return aErr
+					}
+					pactumAmendment = amended
+					pactumDigest = amended.AgreementDigest
+					pactumRev = amended.Revision
+				}
+			}
+		}
+	}
+
 	now := time.Now().UTC()
 	rec := RemoteDispatchRecord{
 		SwarmID:      swarmID,
@@ -399,35 +454,38 @@ func (f *RemoteOperations) DispatchRemoteTaskWithNotes(ctx context.Context, swar
 	}
 
 	op := remoteOpMessage{
-		NectereOp:          OpTaskDispatch,
-		ProtoVersion:       protoVer,
-		MsgID:              newMsgID(),
-		SwarmID:            swarmID,
-		MemberName:         normMem,
-		TaskName:           task.Name,
-		TaskID:             task.TaskID,
-		Generation:         task.Generation,
-		Purpose:            task.Purpose,
-		AcceptanceCriteria: task.AcceptanceCriteria,
-		Outputs:            append([]string(nil), task.Outputs...),
-		DissentPolicy:      task.DissentPolicy,
-		Witnesses:          append([]string(nil), witnessNames...),
-		Brief:              mem.Brief,
-		Agent:              mem.Agent,
-		ModelRequested:     mem.ModelRequested,
-		ModelEnum:          mem.ModelEnum,
-		ModelLabel:         mem.ModelLabel,
-		CostTier:           costTier,
-		PermissionPolicy:   permPolicy,
-		WorkspaceURIs:      wsURIs,
-		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
-		ReadPaths:          append([]string(nil), task.ReadPaths...),
-		ReadOnly:           task.ReadOnly,
-		ReworkNotes:        strings.TrimSpace(reworkNotes),
-		CodeSync:           codeSyncSpec,
-		CodeSyncSHA256:     codeSyncSHA,
-		CodeSyncs:          codeSyncs,
-		CodeSyncSHA256s:    codeSyncSHAs,
+		NectereOp:             OpTaskDispatch,
+		ProtoVersion:          protoVer,
+		MsgID:                 newMsgID(),
+		SwarmID:               swarmID,
+		MemberName:            normMem,
+		TaskName:              task.Name,
+		TaskID:                task.TaskID,
+		Generation:            task.Generation,
+		Purpose:               task.Purpose,
+		AcceptanceCriteria:    task.AcceptanceCriteria,
+		Outputs:               append([]string(nil), task.Outputs...),
+		DissentPolicy:         task.DissentPolicy,
+		Witnesses:             append([]string(nil), witnessNames...),
+		Brief:                 mem.Brief,
+		Agent:                 mem.Agent,
+		ModelRequested:        mem.ModelRequested,
+		ModelEnum:             mem.ModelEnum,
+		ModelLabel:            mem.ModelLabel,
+		CostTier:              costTier,
+		PermissionPolicy:      permPolicy,
+		WorkspaceURIs:         wsURIs,
+		OwnedPaths:            append([]string(nil), task.OwnedPaths...),
+		ReadPaths:             append([]string(nil), task.ReadPaths...),
+		ReadOnly:              task.ReadOnly,
+		ReworkNotes:           strings.TrimSpace(reworkNotes),
+		CodeSync:              codeSyncSpec,
+		CodeSyncSHA256:        codeSyncSHA,
+		CodeSyncs:             codeSyncs,
+		CodeSyncSHA256s:       codeSyncSHAs,
+		PactumAgreement:       pactumAmendment,
+		PactumAgreementDigest: pactumDigest,
+		PactumRevision:        pactumRev,
 	}
 	dispatchGuide(&op, task.ModelGuide)
 	payload, err := json.Marshal(op)

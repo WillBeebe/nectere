@@ -301,14 +301,15 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		return nil, errors.New("active Scriptum draft requires nex_workspace action scriptum_report")
 	}
 	preSlot := sanitizeName(req.Slot)
-	if preSlot == VerifyReceiptSlotName {
+	if preSlot == VerifyReceiptSlotName || preSlot == SpeculumQuorumSlotName {
 		ls.mu.RUnlock()
-		return nil, fmt.Errorf("the %s slot is server-generated", VerifyReceiptSlotName)
+		return nil, fmt.Errorf("the %s slot is server-generated", preSlot)
 	}
 	for key := range req.AdditionalSlots {
-		if sanitizeName(key) == VerifyReceiptSlotName {
+		ck := sanitizeName(key)
+		if ck == VerifyReceiptSlotName || ck == SpeculumQuorumSlotName {
 			ls.mu.RUnlock()
-			return nil, fmt.Errorf("the %s slot is server-generated", VerifyReceiptSlotName)
+			return nil, fmt.Errorf("the %s slot is server-generated", ck)
 		}
 	}
 	if mth := taskMethod(preRec); mth.slot != "" {
@@ -652,6 +653,18 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	autoVerifyWorkspace, autoVerifyBaseRef := resolveTaskWorkspaceAndBaseRefLocked(ls, callerMem)
 	autoVerifyOwnedPaths := slices.Clone(rec.OwnedPaths)
 	autoVerifyReadOnly := rec.ReadOnly
+	autoReproTask := &TaskRecord{
+		Name:               rec.Name,
+		ReproductionSHA256: rec.ReproductionSHA256,
+		CostTier:           rec.CostTier,
+		ReadOnly:           rec.ReadOnly,
+		OwnedPaths:         slices.Clone(rec.OwnedPaths),
+	}
+	autoReproTransport := ""
+	if callerMem != nil {
+		autoReproTransport = callerMem.Transport
+	}
+	autoReproHasRelease := swarmHasReleaseDeliveryTargetLocked(ls)
 	slotInput := buildPreparedReviewSlotInputLocked(ls, rec, workerPub, callerMem)
 	preCriticTask := &TaskRecord{
 		Name:               rec.Name,
@@ -730,6 +743,15 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			if isHex64(vr.ReceiptDigest) {
 				manifestClaims = append(manifestClaims, vr.ReceiptDigest)
 			}
+			manifestClaims = sortUniqueStrings(manifestClaims)
+		}
+		if qr, qrRef, qrErr := m.maybeAutoSpeculumQuorumOnReport(arts, parentSwarmID, autoReproTask, gen, workOutcome, autoReproTransport, autoReproHasRelease, autoVerifyWorkspace, autoVerifyBaseRef, autoVerifyOwnedPaths); qrErr != nil {
+			log.Printf("[swarm] speculum_quorum receipt skipped for %s/%s: %v", parentSwarmID, taskName, qrErr)
+		} else if qr != nil && qrRef.Digest != "" {
+			extraTaskArtifacts[SpeculumQuorumSlotName] = qrRef
+			extraOutputs = append(extraOutputs, nex.NamedArtifact{Name: SpeculumQuorumSlotName, Ref: qrRef})
+			extraEvidence = append(extraEvidence, qrRef.Digest)
+			manifestClaims = append(manifestClaims, qrRef.Digest)
 			manifestClaims = sortUniqueStrings(manifestClaims)
 		}
 	}

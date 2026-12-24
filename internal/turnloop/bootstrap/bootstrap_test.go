@@ -487,53 +487,45 @@ func TestInventoryOverlap_FailClosedLegacyAndExchange(t *testing.T) {
 		t.Fatalf("missing exchange config: got %v, want ErrInventoryOverlap", err)
 	}
 
-	// Active exchange config under strict Linux systemd+bwrap -> rejected fail-closed
-	// (shared nectere-lease-*.service systemd namespace & P2P disabled for cutover).
+	// Active exchange config under strict Linux systemd+bwrap, PGID without
+	// AllowDisjointExchange, and shared Commons pool capacity all pass
+	// validation because exchange.ServeWithStore shares commons.Service's single
+	// scheduler and SQLite WAL rather than running a second ledger.
 	activeExDir := t.TempDir()
 	activeExCfg := exFix.writeVariant(t, true, 2000, 2048, activeExDir)
 	cStrictEx := baseCfg
 	cStrictEx.ComputeConfigPath = activeExCfg
-	cStrictEx.AllowDisjointExchange = true
-	if _, _, err := Validate(cStrictEx); !errors.Is(err, ErrInventoryOverlap) {
-		t.Fatalf("active exchange under strict systemd: got %v, want ErrInventoryOverlap", err)
+	if _, rep, err := Validate(cStrictEx); err != nil {
+		t.Fatalf("unified exchange under strict systemd should pass: %v", err)
+	} else if !rep.ExchangeDisjointProven || rep.ExchangeCPUMilli != 2000 || rep.ExchangeMemoryMiB != 2048 {
+		t.Fatalf("unexpected strict systemd unified exchange report: %+v", rep)
 	}
 
-	// Active exchange under PGID fallback:
-	// - without AllowDisjointExchange -> rejected.
 	cPGIDNoOpt := baseCfg
 	cPGIDNoOpt.EnforcementMode = contract.EnforcementProcessGroupBounded
 	cPGIDNoOpt.AllowPGIDFallback = true
 	cPGIDNoOpt.ComputeConfigPath = activeExCfg
-	if _, _, err := Validate(cPGIDNoOpt); !errors.Is(err, ErrInventoryOverlap) {
-		t.Fatalf("active exchange without disjoint opt-in: got %v, want ErrInventoryOverlap", err)
+	if _, rep, err := Validate(cPGIDNoOpt); err != nil {
+		t.Fatalf("unified exchange without AllowDisjointExchange should pass: %v", err)
+	} else if !rep.ExchangeDisjointProven || rep.ExchangeCPUMilli != 2000 || rep.ExchangeMemoryMiB != 2048 {
+		t.Fatalf("unexpected PGID unified exchange report: %+v", rep)
 	}
 
-	// - with AllowDisjointExchange but overlapping CPU/RAM (> ParentLimits) -> rejected.
 	oversizedExCfg := exFix.writeVariant(t, true, 5000, 2048, t.TempDir())
-	cPGIDOver := cPGIDNoOpt
-	cPGIDOver.AllowDisjointExchange = true
-	cPGIDOver.ComputeConfigPath = oversizedExCfg
-	if _, _, err := Validate(cPGIDOver); !errors.Is(err, ErrInventoryOverlap) {
-		t.Fatalf("oversized exchange CPU overlap: got %v, want ErrInventoryOverlap", err)
+	cPGIDShared := cPGIDNoOpt
+	cPGIDShared.ComputeConfigPath = oversizedExCfg
+	if _, rep, err := Validate(cPGIDShared); err != nil {
+		t.Fatalf("unified exchange sharing commons scheduler should pass: %v", err)
+	} else if !rep.ExchangeDisjointProven || rep.ExchangeCPUMilli != 5000 || rep.ExchangeMemoryMiB != 2048 {
+		t.Fatalf("unexpected shared exchange report: %+v", rep)
 	}
 
-	// - with AllowDisjointExchange and overlapping state directory -> rejected.
+	// Overlapping exchange state directory with commons/turnloop DB still rejects fail-closed.
 	overlapDirExCfg := exFix.writeVariant(t, true, 2000, 2048, filepath.Join(dataDir, "turnloop", "exchange"))
 	cPGIDDir := cPGIDNoOpt
-	cPGIDDir.AllowDisjointExchange = true
 	cPGIDDir.ComputeConfigPath = overlapDirExCfg
 	if _, _, err := Validate(cPGIDDir); !errors.Is(err, ErrInventoryOverlap) {
 		t.Fatalf("overlapping exchange state dir: got %v, want ErrInventoryOverlap", err)
-	}
-
-	// - with AllowDisjointExchange, disjoint dir, and Commons(4000m,4096MiB) + Exchange(2000m,2048MiB) <= Parent(8000m,8192MiB) -> ACCEPTED!
-	cPGIDOK := cPGIDNoOpt
-	cPGIDOK.AllowDisjointExchange = true
-	cPGIDOK.ComputeConfigPath = activeExCfg
-	if _, rep, err := Validate(cPGIDOK); err != nil {
-		t.Fatalf("provably disjoint exchange partition should pass: %v", err)
-	} else if !rep.ExchangeDisjointProven || rep.ExchangeCPUMilli != 2000 || rep.ExchangeMemoryMiB != 2048 {
-		t.Fatalf("unexpected disjoint report: %+v", rep)
 	}
 }
 
@@ -710,13 +702,13 @@ func TestStartDispatchReceiptsDiagnosticsAndEventPump_ProcessGroupRealOS(t *test
 
 	// 6. Driver event ingestion (noise ignored, real Exec event evaluated) + pressure update.
 	normNoise, _, err := stack.ObserveDriverEvent(ctx, cogito.StreamIdentity{
-		Runtime:            contract.RuntimeExec,
-		Source:             contract.SourceExec,
-		Mode:               cogito.ModeDriver,
-		SwarmID:            swSnap.SwarmID,
-		RootSwarmID:        swSnap.SwarmID,
-		MemberName:         "exec-1",
-		MemberRole:         contract.RoleExec,
+		Runtime:     contract.RuntimeExec,
+		Source:      contract.SourceExec,
+		Mode:        cogito.ModeDriver,
+		SwarmID:     swSnap.SwarmID,
+		RootSwarmID: swSnap.SwarmID,
+		MemberName:  "exec-1",
+		MemberRole:  contract.RoleExec,
 	}, cogito.ExecRawEvent{
 		Type: "heartbeat",
 	})
@@ -980,10 +972,9 @@ func TestStart_AllowsExchangeBooleanMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("enabled_overlapping_exchange_refused_fail_closed", func(t *testing.T) {
+	t.Run("enabled_state_dir_overlap_refused_fail_closed", func(t *testing.T) {
 		dataDir, cfg := newBaseCfg(t)
-		cfg.AllowDisjointExchange = true
-		cfg.ComputeConfigPath = exFix.writeVariant(t, true, 5000, 2048, filepath.Join(t.TempDir(), "overlap-ex-state"))
+		cfg.ComputeConfigPath = exFix.writeVariant(t, true, 2000, 2048, filepath.Join(dataDir, "turnloop", "overlap-ex-state"))
 		sm := testSwarmManager(t, dataDir)
 
 		stack, _, err := Start(ctx, sm, cfg)
@@ -991,30 +982,29 @@ func TestStart_AllowsExchangeBooleanMatrix(t *testing.T) {
 			if stack != nil {
 				_ = stack.Close(context.Background())
 			}
-			t.Fatalf("overlapping exchange Start: got err=%v, want ErrInventoryOverlap", err)
+			t.Fatalf("overlapping exchange dir Start: got err=%v, want ErrInventoryOverlap", err)
 		}
 		if sm.TurnLoop() != nil {
-			t.Fatalf("rejected overlapping startup must leave TurnLoop nil")
+			t.Fatalf("rejected overlapping dir startup must leave TurnLoop nil")
 		}
 	})
 
-	t.Run("enabled_disjoint_exchange_allows_serve", func(t *testing.T) {
+	t.Run("enabled_unified_exchange_allows_serve", func(t *testing.T) {
 		dataDir, cfg := newBaseCfg(t)
-		cfg.AllowDisjointExchange = true
-		cfg.ComputeConfigPath = exFix.writeVariant(t, true, 2000, 2048, filepath.Join(t.TempDir(), "disjoint-ex-state"))
+		cfg.ComputeConfigPath = exFix.writeVariant(t, true, 5000, 2048, filepath.Join(t.TempDir(), "unified-ex-state"))
 		sm := testSwarmManager(t, dataDir)
 
 		stack, rep, err := Start(ctx, sm, cfg)
 		if err != nil {
-			t.Fatalf("Start with provably disjoint exchange: %v", err)
+			t.Fatalf("Start with unified exchange: %v", err)
 		}
 		defer func() { _ = stack.Close(context.Background()) }()
 
 		if !rep.InventoryCheck.ExchangeConfigChecked || !rep.InventoryCheck.ExchangeEnabled || !rep.InventoryCheck.ExchangeDisjointProven {
-			t.Fatalf("expected enabled+disjoint inventory check, got %+v", rep.InventoryCheck)
+			t.Fatalf("expected enabled unified inventory check, got %+v", rep.InventoryCheck)
 		}
 		if !rep.AllowsExchange || !stack.AllowsExchangeServe() {
-			t.Fatalf("enabled provably-disjoint exchange must yield AllowsExchange=true (rep=%v method=%v)",
+			t.Fatalf("enabled unified exchange must yield AllowsExchange=true (rep=%v method=%v)",
 				rep.AllowsExchange, stack.AllowsExchangeServe())
 		}
 	})

@@ -1,0 +1,1132 @@
+fari 5
+
+export application decisions_ceadapt
+
+profile
+    name "decisions_ceadapt_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 16777216
+    max_call_depth 32
+    max_type_nodes 65536
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+pure fn clamp_i64(v: Int64, lo: Int64, hi: Int64) -> Int64
+    if v < lo then
+        return lo
+    end
+    if v > hi then
+        return hi
+    end
+    v
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a > b then a else b end
+end
+
+pure fn clamp_unit_safe(v: Float64) -> Float64
+    if is_nan(v) then
+        return 0.0
+    end
+    if is_inf(v) then
+        if v < 0.0 then
+            return 0.0
+        end
+        return 1.0
+    end
+    if v < 0.0 then
+        return 0.0
+    end
+    if v > 1.0 then
+        return 1.0
+    end
+    v
+end
+
+export pure fn bin_i64_3(v: Int64, c0: Int64, c1: Int64, c2: Int64) -> Int64
+    if v <= c0 then
+        return 0i64
+    end
+    if v <= c1 then
+        return 1i64
+    end
+    if v <= c2 then
+        return 2i64
+    end
+    3i64
+end
+
+pure fn bin_f64_3(v: Float64, c0: Float64, c1: Float64, c2: Float64) -> Int64
+    if is_nan(v) then
+        return 3i64
+    end
+    if v <= c0 then
+        return 0i64
+    end
+    if v <= c1 then
+        return 1i64
+    end
+    if v <= c2 then
+        return 2i64
+    end
+    3i64
+end
+
+# Returns 0=ok, 1=negative count, 2=invalid float (NaN/Inf/<0).
+export pure fn validate_counts_and_floats(counts: Seq<Int64, 0, 16>, floats: Seq<Float64, 0, 16>) -> Int64
+    let nc: Int64 = counts.len() as Int64
+    let neg_c: Bool = repeat max_iters 18 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nc then
+            break false
+        end
+        if counts.get(ci as UInt64).unwrap_or(0i64) < 0i64 then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+    if neg_c then
+        return 1i64
+    end
+    let nf: Int64 = floats.len() as Int64
+    let bad_f: Bool = repeat max_iters 18 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nf then
+            break false
+        end
+        let v: Float64 = floats.get(ci as UInt64).unwrap_or(0.0)
+        if is_nan(v) || is_inf(v) || v < 0.0 then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+    if bad_f then
+        return 2i64
+    end
+    0i64
+end
+
+export pure fn resolve_batch_limit(opt_max: Int64, backend_max: Int64, def_max: Int64, hard_cap: Int64) -> Int64
+    let m1: Int64 = if opt_max > 0i64 then opt_max else backend_max end
+    let m2: Int64 = if m1 > 0i64 then m1 else def_max end
+    if hard_cap > 0i64 && m2 > hard_cap then
+        return hard_cap
+    end
+    m2
+end
+
+export record BudgetPctOut
+    exhausted: Bool
+    configured: Bool
+    rem_pct: Float64
+end
+
+export pure fn compute_budget_rem_pct(
+    has_node: Bool,
+    eff: Int64,
+    subtree_spent: Int64,
+    configured: Bool,
+    rem_pct: Float64,
+) -> BudgetPctOut
+    if has_node then
+        if eff <= 0i64 then
+            return BudgetPctOut { exhausted: true, configured: true, rem_pct: 0.0 }
+        end
+        let diff: Int64 = max_i64(0i64, eff - subtree_spent)
+        let pct: Float64 = ((diff as Float64) / (eff as Float64)) * 100.0
+        return BudgetPctOut { exhausted: false, configured: true, rem_pct: pct }
+    end
+    BudgetPctOut { exhausted: false, configured: configured, rem_pct: rem_pct }
+end
+
+export pure fn validate_specialist_bounds(kind: Utf8<0, 16>, v0: Int64, v1: Int64, v2: Int64) -> Bool
+    if kind == "admission" then
+        return v0 >= 0i64 && v0 <= 3i64 && v1 >= 0i64 && v1 <= 3i64
+    end
+    if kind == "value" then
+        return v0 >= 0i64 && v0 <= 3i64
+    end
+    if kind == "taper" then
+        return v0 >= 0i64 && v0 <= 4i64 && v1 >= 0i64 && v1 <= 3i64
+    end
+    if kind == "restore" then
+        return v0 >= 0i64 && v0 <= 3i64 && v1 >= 0i64 && v1 <= 3i64
+    end
+    if kind == "affinity" then
+        return v0 >= 0i64 && v0 <= 3i64 && v1 >= 0i64 && v1 <= 3i64
+    end
+    if kind == "arbiter" then
+        return v0 >= 0i64 && v0 <= 6i64 && v1 >= 1i64 && v1 <= 4i64 && v2 >= 0i64 && v2 <= 3i64
+    end
+    false
+end
+
+# ==============================================================================
+# 1. Pre-Inclusion Admission Adapter
+# ==============================================================================
+
+export record AdmissionFeatIn
+    req_kind: Utf8<0, 32>
+    req_kind_valid: Bool
+    is_tool_generic: Bool
+    restore_avail: Bool
+    still_visible: Bool
+    exact_req: Bool
+    payload_partial_or_mal: Bool
+    live_unsafe: Bool
+    prior_ver: UInt64
+    curr_ver: UInt64
+    prior_dig: Utf8<0, 128>
+    curr_dig: Utf8<0, 128>
+    board_partial_or_mal: Bool
+    board_urgent_oblig: Bool
+    omitted_obligations: Int64
+    handle_present: Bool
+    handle_can_materialize: Bool
+    orig_tokens: Int64
+    hard_window_tokens: Int64
+    base_blocked: Bool
+end
+
+export record AdmissionFeatOut
+    kind: Int64
+    size_bin: Int64
+    has_valid_ref: Bool
+    is_exact_request: Bool
+    is_partial_or_malformed: Bool
+    has_urgent_obligation: Bool
+    is_duplicate_version: Bool
+    exceeds_hard_limit: Bool
+    allowlisted: Bool
+end
+
+export pure fn encode_admission_features(in: AdmissionFeatIn) -> AdmissionFeatOut
+    let kind: Int64 = if in.req_kind == "build_success" then
+        1i64
+    else
+        if in.req_kind == "failed_test" then
+            2i64
+        else
+            if in.req_kind == "unchanged_read" then
+                3i64
+            else
+                if in.req_kind == "board_delta" then
+                    4i64
+                else
+                    if in.req_kind == "unknown" && in.is_tool_generic then 5i64 else 0i64 end
+                end
+            end
+        end
+    end
+    let dup_ver: Bool = in.req_kind == "unchanged_read" && in.prior_ver > 0u64 && in.prior_ver == in.curr_ver && ((in.prior_dig == "" && in.curr_dig == "") || in.prior_dig == in.curr_dig)
+    let partial_mal: Bool = in.payload_partial_or_mal || in.board_partial_or_mal || in.live_unsafe
+    let urgent: Bool = in.board_urgent_oblig || in.omitted_obligations > 0i64
+    let eff_restore: Bool = if in.req_kind == "unchanged_read" then (in.restore_avail || in.still_visible) else in.restore_avail end
+    let has_valid_ref: Bool = if eff_restore && in.handle_present then
+        in.handle_can_materialize
+    else
+        in.req_kind == "unchanged_read" && in.still_visible
+    end
+    let exceeds: Bool = in.base_blocked || (in.hard_window_tokens > 0i64 && in.orig_tokens > in.hard_window_tokens)
+    let allow: Bool = in.req_kind != "unknown" && in.req_kind_valid
+    AdmissionFeatOut {
+        kind: kind,
+        size_bin: bin_i64_3(in.orig_tokens, 512i64, 2048i64, 8192i64),
+        has_valid_ref: has_valid_ref,
+        is_exact_request: in.exact_req,
+        is_partial_or_malformed: partial_mal,
+        has_urgent_obligation: urgent,
+        is_duplicate_version: dup_ver,
+        exceeds_hard_limit: exceeds,
+        allowlisted: allow,
+    }
+end
+
+export pure fn admission_action_choice(mode: Utf8<0, 32>, blocked: Bool, outcome: Utf8<0, 32>) -> Utf8<0, 32>
+    if mode == "off" && !blocked then
+        return "keep"
+    end
+    if outcome == "shortened" then
+        return "excerpt"
+    end
+    if outcome == "deduped" then
+        return "dedupe_ref"
+    end
+    if outcome == "block_hard_limit" then
+        return "block_split"
+    end
+    "full"
+end
+
+export record ReconcileAdmissionOut
+    should_revert: Bool
+    reset_outcome: Bool
+end
+
+export pure fn reconcile_admission_decision(
+    blocked: Bool,
+    res_action: Int64,
+    mutated: Bool,
+    mode_can_mutate: Bool,
+) -> ReconcileAdmissionOut
+    let rev: Bool = !blocked && res_action == 0i64 && mutated
+    ReconcileAdmissionOut {
+        should_revert: rev,
+        reset_outcome: rev && mode_can_mutate,
+    }
+end
+
+# ==============================================================================
+# 2. Multi-Horizon Value Adapter
+# ==============================================================================
+
+export record ValueFeatIn
+    tier_rank: Int64
+    log_size_bucket: Int64
+    inventory_complete: Bool
+    liveness: Utf8<0, 32>
+    has_unknown: Bool
+    live_consumer_count: Int64
+    dep_distance: Int64
+    recent_error_nearby: Bool
+    recent_edit_nearby: Bool
+    version_changes: Int64
+    cache_pos_ratio: Float64
+    turns_since_use: UInt64
+    repeated_addr_count: Int64
+    recon_cost_tokens: Int64
+end
+
+export record ValueFeatOut
+    tier: Int64
+    size_bin: Int64
+    age_bin: Int64
+    reuse_bin: Int64
+    cons_bin: Int64
+    dep_bin: Int64
+    err_bin: Int64
+    cache_pos: Int64
+    restore_cost_bin: Int64
+end
+
+export pure fn encode_value_features(in: ValueFeatIn) -> ValueFeatOut
+    let cons_bin: Int64 = if !in.inventory_complete || in.liveness == "unknown" || in.has_unknown then
+        3i64
+    else
+        if in.live_consumer_count >= 2i64 then
+            2i64
+        else
+            if in.live_consumer_count == 1i64 || in.liveness == "live" then 1i64 else 0i64 end
+        end
+    end
+    let dep_bin: Int64 = if in.dep_distance >= 0i64 then bin_i64_3(in.dep_distance, 1i64, 3i64, 8i64) else 3i64 end
+    let err_bin: Int64 = if in.recent_error_nearby then
+        if in.version_changes > 0i64 then 3i64 else 2i64 end
+    else
+        if in.recent_edit_nearby || in.version_changes > 0i64 then 1i64 else 0i64 end
+    end
+    let cache_pos: Int64 = if !is_nan(in.cache_pos_ratio) && in.cache_pos_ratio < 0.33 then
+        0i64
+    else
+        if !is_nan(in.cache_pos_ratio) && in.cache_pos_ratio >= 0.67 then 2i64 else 1i64 end
+    end
+    let age_capped: Int64 = if in.turns_since_use >= 1000u64 then 1000i64 else (in.turns_since_use as Int64) end
+    ValueFeatOut {
+        tier: clamp_i64(in.tier_rank, 0i64, 4i64),
+        size_bin: clamp_i64(in.log_size_bucket - 1i64, 0i64, 3i64),
+        age_bin: bin_i64_3(age_capped, 1i64, 4i64, 12i64),
+        reuse_bin: bin_i64_3(in.repeated_addr_count, 0i64, 2i64, 5i64),
+        cons_bin: cons_bin,
+        dep_bin: dep_bin,
+        err_bin: err_bin,
+        cache_pos: cache_pos,
+        restore_cost_bin: bin_i64_3(in.recon_cost_tokens, 512i64, 2048i64, 8192i64),
+    }
+end
+
+export record AdaptValueIn
+    r1: Float64
+    r4: Float64
+    r16: Float64
+    miss_risk: Float64
+    res_keep: Bool
+    certainty: Float64
+    inventory_complete: Bool
+    liveness: Utf8<0, 32>
+    has_unknown: Bool
+    live_consumer_count: Int64
+    recent_error_nearby: Bool
+    pinned: Bool
+    restore_available: Bool
+    size_tokens: Int64
+    recon_cost_tokens: Int64
+end
+
+export record AdaptValueOut
+    p1: Float64
+    p4: Float64
+    p16: Float64
+    p_close: Float64
+    miss: Float64
+    expected_restore_cost: Float64
+    eviction_priority: Float64
+    keep: Bool
+    reason: Utf8<0, 64>
+end
+
+export pure fn adapt_value_score(in: AdaptValueIn) -> AdaptValueOut
+    let p1: Float64 = clamp_unit_safe(in.r1)
+    let r4c: Float64 = clamp_unit_safe(in.r4)
+    let p4: Float64 = if p1 > r4c then p1 else r4c end
+    let r16c: Float64 = clamp_unit_safe(in.r16)
+    let p16: Float64 = if p4 > r16c then p4 else r16c end
+    let p16_plus: Float64 = if p16 + 0.05 < 1.0 then p16 + 0.05 else 1.0 end
+    let p_close: Float64 = if p16 > p16_plus then p16 else p16_plus end
+    let miss: Float64 = clamp_unit_safe(in.miss_risk)
+    let uncertain: Bool = !is_nan(in.certainty) && in.certainty < 0.5
+    let missing_ev: Bool = !in.inventory_complete || in.liveness == "unknown" || in.has_unknown
+    let active_prot: Bool = in.live_consumer_count > 0i64 || in.recent_error_nearby
+    let keep: Bool = in.res_keep || in.pinned || missing_ev || !in.restore_available || uncertain || active_prot
+    let reason: Utf8<0, 64> = if in.pinned then
+        "pin_protected"
+    else
+        if missing_ev then
+            "missing_evidence"
+        else
+            if !in.restore_available then
+                "irrecoverable_source"
+            else
+                if uncertain then
+                    "uncertain_benefit"
+                else
+                    if keep then "active_group_protected" else "ok" end
+                end
+            end
+        end
+    end
+    let sz_frac: Float64 = clamp_unit_safe((in.size_tokens as Float64) / 32000.0)
+    let raw_prio: Float64 = clamp_unit_safe((1.0 - miss) * 0.75 + sz_frac * 0.25)
+    let evict_prio: Float64 = if keep then 0.0 else raw_prio end
+    AdaptValueOut {
+        p1: p1,
+        p4: p4,
+        p16: p16,
+        p_close: p_close,
+        miss: miss,
+        expected_restore_cost: miss * (in.recon_cost_tokens as Float64),
+        eviction_priority: evict_prio,
+        keep: keep,
+        reason: reason,
+    }
+end
+
+# ==============================================================================
+# 3. Working-Set Taper Adapter
+# ==============================================================================
+
+export record TaperFeatIn
+    cache_preserved: Bool
+    cache_state_str: Utf8<0, 32>
+    arm_allows_project: Bool
+    cap_supports_project: Bool
+    cap_supports_demote: Bool
+    arm_allows_compact: Bool
+    cap_supports_compact: Bool
+    arm_allows_rotate: Bool
+    cap_supports_rotate: Bool
+    at_idle_boundary: Bool
+    clean_lease: Bool
+    rem_min: Int64
+    rem_max: Int64
+    dormant_block_count: Int64
+    dormant_tokens: Int64
+    recent_error_count: Int64
+    dissent_count: Int64
+    gen_rework: Bool
+    streaming: Bool
+    pending_review: Bool
+    incomplete_group: Bool
+    observed_cov_pct: Int64
+    cov_gap_count: Int64
+    metering: Utf8<0, 32>
+end
+
+export record TaperFeatOut
+    cache_state: Int64
+    can_prune: Bool
+    can_compact: Bool
+    can_rotate: Bool
+    use_kv_econ: Bool
+    rem_calls_est: Int64
+    has_rem_calls: Bool
+    dormant_bin: Int64
+    err_bin: Int64
+    clean_boundary: Bool
+    has_gap: Bool
+    call_metered: Bool
+end
+
+export pure fn encode_taper_features(in: TaperFeatIn) -> TaperFeatOut
+    let cache_state: Int64 = if in.cache_preserved then
+        2i64
+    else
+        if in.cache_state_str == "cold" then 1i64 else 0i64 end
+    end
+    let can_prune: Bool = in.arm_allows_project && (in.cap_supports_project || in.cap_supports_demote)
+    let can_compact: Bool = in.arm_allows_compact && in.cap_supports_compact
+    let can_rotate: Bool = in.arm_allows_rotate && in.cap_supports_rotate && in.at_idle_boundary && in.clean_lease
+    let use_kv: Bool = in.cache_state_str == "warm" || in.cache_state_str == "cold" || in.cache_preserved
+    let has_rem: Bool = in.rem_max > 0i64 || in.rem_min > 0i64
+    let mid_rem: Int64 = (in.rem_min + in.rem_max) / 2i64
+    let rem_est: Int64 = if has_rem then max_i64(in.rem_min, mid_rem) else 0i64 end
+    let dormant_bin: Int64 = if in.dormant_block_count == 0i64 && in.dormant_tokens == 0i64 then
+        0i64
+    else
+        if in.dormant_block_count <= 2i64 && in.dormant_tokens <= 2048i64 then
+            1i64
+        else
+            if in.dormant_block_count <= 6i64 && in.dormant_tokens <= 8192i64 then 2i64 else 3i64 end
+        end
+    end
+    let base_err: Int64 = if in.recent_error_count < 3i64 then in.recent_error_count else 3i64 end
+    let err_bin: Int64 = if in.dissent_count > 0i64 then
+        let d1: Int64 = if in.dissent_count + 1i64 < 3i64 then in.dissent_count + 1i64 else 3i64 end
+        max_i64(2i64, d1)
+    else
+        if in.gen_rework && base_err == 0i64 then 1i64 else base_err end
+    end
+    let unsafe_b: Bool = in.streaming || in.pending_review || in.incomplete_group
+    let clean_b: Bool = !unsafe_b && (in.at_idle_boundary || in.clean_lease)
+    let has_gap: Bool = in.observed_cov_pct < 100i64 || in.cov_gap_count > 0i64 || unsafe_b
+    TaperFeatOut {
+        cache_state: cache_state,
+        can_prune: can_prune,
+        can_compact: can_compact,
+        can_rotate: can_rotate,
+        use_kv_econ: use_kv,
+        rem_calls_est: rem_est,
+        has_rem_calls: has_rem,
+        dormant_bin: dormant_bin,
+        err_bin: err_bin,
+        clean_boundary: clean_b,
+        has_gap: has_gap,
+        call_metered: in.metering == "call",
+    }
+end
+
+export pure fn resolve_taper_candidate_action(
+    act: Int64,
+    unsafe_boundary: Bool,
+    cap_project: Bool,
+    cap_demote: Bool,
+    at_idle_boundary: Bool,
+    clean_lease: Bool,
+    mode_off: Bool,
+) -> Utf8<0, 32>
+    if unsafe_boundary || mode_off then
+        return "keep"
+    end
+    if act == 1i64 then
+        return "defer"
+    end
+    if act == 2i64 then
+        if cap_project then
+            return "project"
+        end
+        if cap_demote then
+            return "demote"
+        end
+        return "keep"
+    end
+    if act == 3i64 then
+        return "compact"
+    end
+    if act == 4i64 then
+        if !at_idle_boundary || !clean_lease then
+            return "keep"
+        end
+        return "rotate"
+    end
+    "keep"
+end
+
+# ==============================================================================
+# 4. Evidence Restoration Adapter
+# ==============================================================================
+
+export record RestoreAuthzFeatIn
+    has_record: Bool
+    expired_or_missing_in: Bool
+    authz_ok: Bool
+    restore_avail: Bool
+    has_expiry: Bool
+    now_before_exp: Bool
+    version_mismatch: Bool
+    expected_ver: UInt64
+    record_ver: UInt64
+    in_cooldown_in: Bool
+    has_last_restore: Bool
+    has_now: Bool
+    elapsed_ns: Int64
+    cooldown_ns: Int64
+    miss_count: Int64
+    rec_tokens: Int64
+    has_budget: Bool
+    budget_eff: Int64
+    budget_avail: Int64
+    req_is_restore_requested: Bool
+end
+
+export record RestoreAuthzFeatOut
+    authorized: Bool
+    version_exact: Bool
+    expired_or_missing: Bool
+    in_cooldown: Bool
+    miss_cnt: Int64
+    size_bin: Int64
+    headroom: Int64
+    explicit_req: Bool
+end
+
+export pure fn eval_restore_authz_and_features(in: RestoreAuthzFeatIn) -> RestoreAuthzFeatOut
+    if !in.has_record || in.expired_or_missing_in then
+        let eff_hr: Int64 = if in.has_budget then
+            let denom: Int64 = max_i64(1i64, in.budget_eff)
+            if in.budget_avail <= 0i64 then
+                0i64
+            else
+                if (in.budget_avail as Float64) < 0.20 * (denom as Float64) then
+                    1i64
+                else
+                    if (in.budget_avail as Float64) >= 0.50 * (denom as Float64) then 3i64 else 2i64 end
+                end
+            end
+        else
+            2i64
+        end
+        return RestoreAuthzFeatOut {
+            authorized: false, version_exact: false, expired_or_missing: true, in_cooldown: in.in_cooldown_in,
+            miss_cnt: if in.has_record then clamp_i64(in.miss_count, 0i64, 3i64) else 0i64 end,
+            size_bin: if in.has_record then bin_i64_3(in.rec_tokens, 512i64, 2048i64, 8192i64) else 0i64 end,
+            headroom: eff_hr, explicit_req: in.req_is_restore_requested,
+        }
+    end
+    let exp_miss: Bool = !in.restore_avail || (in.has_expiry && !in.now_before_exp)
+    let target_ver: UInt64 = if in.expected_ver == 0u64 then in.record_ver else in.expected_ver end
+    let ver_exact: Bool = !in.version_mismatch && target_ver == in.record_ver
+    let in_cd: Bool = in.in_cooldown_in || (in.has_last_restore && in.has_now && in.elapsed_ns < in.cooldown_ns)
+    let headroom: Int64 = if in.has_budget then
+        let denom: Int64 = max_i64(1i64, in.budget_eff)
+        if in.budget_avail <= 0i64 || in.budget_avail < in.rec_tokens then
+            0i64
+        else
+            if (in.budget_avail as Float64) < 0.20 * (denom as Float64) then
+                1i64
+            else
+                if (in.budget_avail as Float64) >= 0.50 * (denom as Float64) then 3i64 else 2i64 end
+            end
+        end
+    else
+        2i64
+    end
+    RestoreAuthzFeatOut {
+        authorized: in.authz_ok,
+        version_exact: ver_exact,
+        expired_or_missing: exp_miss,
+        in_cooldown: in_cd,
+        miss_cnt: clamp_i64(in.miss_count, 0i64, 3i64),
+        size_bin: bin_i64_3(in.rec_tokens, 512i64, 2048i64, 8192i64),
+        headroom: headroom,
+        explicit_req: in.req_is_restore_requested,
+    }
+end
+
+export record RestoreOutcomeOut
+    action_kind: Utf8<0, 32>
+    action_name: Utf8<0, 32>
+    res_action: Int64
+    priority_rank: Int64
+    disable_eviction: Bool
+    fallback_reason: Utf8<0, 64>
+end
+
+export pure fn resolve_restore_outcome(
+    is_fallback: Bool,
+    res_action: Int64,
+    res_rank: Int64,
+    res_disable_evict: Bool,
+    authorized: Bool,
+    version_exact: Bool,
+    expired_or_missing: Bool,
+    in_cooldown: Bool,
+    explicit_req: Bool,
+    has_record: Bool,
+    miss_count: Int64,
+    miss_threshold: Int64,
+) -> RestoreOutcomeOut
+    if is_fallback then
+        if !authorized then
+            return RestoreOutcomeOut {
+                action_kind: "keep", action_name: "abstain", res_action: 0i64,
+                priority_rank: 0i64, disable_eviction: false, fallback_reason: "authority_denied",
+            }
+        end
+        if !version_exact || expired_or_missing then
+            return RestoreOutcomeOut {
+                action_kind: "keep", action_name: "abstain", res_action: 0i64,
+                priority_rank: 0i64, disable_eviction: false, fallback_reason: "missing_evidence",
+            }
+        end
+        if explicit_req && !in_cooldown then
+            let dis: Bool = has_record && miss_threshold > 0i64 && miss_count >= miss_threshold
+            return RestoreOutcomeOut {
+                action_kind: "restore", action_name: "immediate", res_action: 2i64,
+                priority_rank: 3i64, disable_eviction: dis, fallback_reason: "fallback_deterministic",
+            }
+        end
+        return RestoreOutcomeOut {
+            action_kind: "keep", action_name: "abstain", res_action: 0i64,
+            priority_rank: 0i64, disable_eviction: false, fallback_reason: "fallback_deterministic",
+        }
+    end
+    let hard_deny: Bool = !authorized || !version_exact || expired_or_missing
+    let eff_act: Int64 = if hard_deny then 0i64 else res_action end
+    let eff_rank: Int64 = if hard_deny then 0i64 else res_rank end
+    let eff_dis: Bool = if hard_deny then false else res_disable_evict end
+    let mapped: Utf8<0, 32> = if eff_act != 0i64 && !hard_deny then "restore" else "keep" end
+    RestoreOutcomeOut {
+        action_kind: mapped, action_name: "", res_action: eff_act,
+        priority_rank: eff_rank, disable_eviction: eff_dis, fallback_reason: "",
+    }
+end
+
+# ==============================================================================
+# 5. Worker Affinity Adapter
+# ==============================================================================
+
+export record AffinityFeatIn
+    rec_present: Bool
+    rec_eligible: Bool
+    overlap_tokens: Int64
+    overlap_path_hits: Int64
+    has_cand: Bool
+    stale_baggage_tokens: Int64
+    cache_compatible: Bool
+    projection_supported: Bool
+    startup_cost_units: Float64
+    queue_delay_units: Float64
+    starvation_guarded: Bool
+    pin_mismatch: Bool
+    bounded_score_units: Float64
+    coverage_complete: Bool
+    used_fallback: Bool
+end
+
+export record AffinityFeatOut
+    overlap_bin: Int64
+    baggage_bin: Int64
+    cache_compat: Int64
+    startup_bin: Int64
+    queue_bin: Int64
+    proj_sav_bin: Int64
+    eligible: Bool
+    has_coverage: Bool
+    pin_match: Bool
+end
+
+export pure fn encode_affinity_features(in: AffinityFeatIn) -> AffinityFeatOut
+    if !in.rec_present || !in.rec_eligible then
+        return AffinityFeatOut {
+            overlap_bin: 0i64, baggage_bin: 0i64, cache_compat: 0i64, startup_bin: 0i64,
+            queue_bin: 0i64, proj_sav_bin: 0i64, eligible: false, has_coverage: in.coverage_complete, pin_match: false,
+        }
+    end
+    let ov_bin: Int64 = if in.overlap_tokens >= 4000i64 || in.overlap_path_hits >= 3i64 then
+        3i64
+    else
+        if in.overlap_tokens >= 1500i64 || in.overlap_path_hits >= 2i64 then
+            2i64
+        else
+            if in.overlap_tokens > 0i64 || in.overlap_path_hits > 0i64 then 1i64 else 0i64 end
+        end
+    end
+    let bag_bin: Int64 = if in.has_cand then bin_i64_3(in.stale_baggage_tokens, 0i64, 1000i64, 4000i64) else 0i64 end
+    let cc_bin: Int64 = if in.has_cand then
+        if in.cache_compatible then
+            2i64
+        else
+            if in.projection_supported then 1i64 else 0i64 end
+        end
+    else
+        0i64
+    end
+    let st_bin: Int64 = if in.has_cand then bin_f64_3(in.startup_cost_units, 0.0, 1.499, 2.999) else 1i64 end
+    let q_bin: Int64 = if in.starvation_guarded then
+        3i64
+    else
+        if in.has_cand then bin_f64_3(in.queue_delay_units, 0.0, 1.499, 2.999) else 0i64 end
+    end
+    let pin_ok: Bool = if in.has_cand then !in.pin_mismatch else true end
+    AffinityFeatOut {
+        overlap_bin: ov_bin,
+        baggage_bin: bag_bin,
+        cache_compat: cc_bin,
+        startup_bin: st_bin,
+        queue_bin: q_bin,
+        proj_sav_bin: bin_f64_3(in.bounded_score_units, 0.0, 1.499, 3.499),
+        eligible: in.rec_eligible,
+        has_coverage: in.coverage_complete && !in.used_fallback,
+        pin_match: pin_ok,
+    }
+end
+
+export record AffinityOutcomeOut
+    choice: Utf8<0, 32>
+    choice_name: Utf8<0, 32>
+    mark_used_fallback: Bool
+end
+
+export pure fn resolve_affinity_outcome(
+    is_fallback: Bool,
+    res_choice: Int64,
+    top_choice: Utf8<0, 32>,
+    starvation_guarded: Bool,
+    eligible: Bool,
+    has_coverage: Bool,
+    pin_match: Bool,
+    rec_present: Bool,
+    rec_eligible: Bool,
+    base_used_fallback: Bool,
+) -> AffinityOutcomeOut
+    if is_fallback then
+        if rec_present && rec_eligible && !base_used_fallback then
+            let cname: Utf8<0, 32> = if top_choice != "" then top_choice else "fresh_dispatch" end
+            return AffinityOutcomeOut { choice: top_choice, choice_name: cname, mark_used_fallback: false }
+        end
+        return AffinityOutcomeOut { choice: "fresh_dispatch", choice_name: "abstain_fairness", mark_used_fallback: false }
+    end
+    let reuse_ok: Bool = !starvation_guarded && eligible && has_coverage && pin_match
+    if res_choice == 0i64 then
+        return AffinityOutcomeOut { choice: "fresh_dispatch", choice_name: "", mark_used_fallback: false }
+    end
+    if res_choice == 1i64 then
+        let ch: Utf8<0, 32> = if reuse_ok then "reuse_direct" else top_choice end
+        return AffinityOutcomeOut { choice: ch, choice_name: "", mark_used_fallback: false }
+    end
+    if res_choice == 2i64 then
+        let ch: Utf8<0, 32> = if reuse_ok then "reuse_projected" else top_choice end
+        return AffinityOutcomeOut { choice: ch, choice_name: "", mark_used_fallback: false }
+    end
+    if res_choice == 3i64 then
+        return AffinityOutcomeOut { choice: "fresh_dispatch", choice_name: "", mark_used_fallback: true }
+    end
+    AffinityOutcomeOut { choice: top_choice, choice_name: "", mark_used_fallback: false }
+end
+
+# ==============================================================================
+# 6. Joint Arbiter V2 Adapter
+# ==============================================================================
+
+export record ArbiterFeatIn
+    admission_prop: Int64
+    context_taper_prop: Int64
+    model_taper_prop: Int64
+    arm_model_taper: Bool
+    arm_context_manage: Bool
+    arm_admission: Bool
+    has_be_override: Bool
+    be_override: Int64
+    has_joint_nonkeep: Bool
+    joint_be_ratio: Float64
+    has_usd_signal: Bool
+    computed_kv_econ: Int64
+    has_distress_override: Bool
+    distress_override: Int64
+    recent_error_count: Int64
+    dissent_count: Int64
+    gen_rework: Bool
+    joint_distress_active: Bool
+    has_stakes_override: Bool
+    stakes_override: Int64
+    derived_stakes: Int64
+    observed_cov_pct: Int64
+    cov_gap_count: Int64
+    streaming: Bool
+    pending_review: Bool
+    incomplete_group: Bool
+    joint_cov_incomplete: Bool
+    at_idle_boundary: Bool
+    clean_lease: Bool
+    metering: Utf8<0, 32>
+end
+
+export record ArbiterFeatOut
+    ok: Bool
+    err_msg: Utf8<0, 64>
+    arm_mask: Int64
+    kv_bin: Int64
+    distress: Int64
+    stakes: Int64
+    has_gap: Bool
+    clean_boundary: Bool
+    call_metered: Bool
+end
+
+export pure fn encode_arbiter_features(in: ArbiterFeatIn) -> ArbiterFeatOut
+    if in.admission_prop < 0i64 || in.admission_prop > 3i64 || in.context_taper_prop < 0i64 || in.context_taper_prop > 4i64 || in.model_taper_prop < 0i64 || in.model_taper_prop > 3i64 then
+        return ArbiterFeatOut { ok: false, err_msg: "out-of-range proposal", arm_mask: 0i64, kv_bin: 0i64, distress: 0i64, stakes: 0i64, has_gap: false, clean_boundary: false, call_metered: false }
+    end
+    if in.has_be_override && (in.be_override < 0i64 || in.be_override > 4i64) then
+        return ArbiterFeatOut { ok: false, err_msg: "out-of-range break-even bin", arm_mask: 0i64, kv_bin: 0i64, distress: 0i64, stakes: 0i64, has_gap: false, clean_boundary: false, call_metered: false }
+    end
+    if in.has_distress_override && (in.distress_override < 0i64 || in.distress_override > 3i64) then
+        return ArbiterFeatOut { ok: false, err_msg: "out-of-range distress bin", arm_mask: 0i64, kv_bin: 0i64, distress: 0i64, stakes: 0i64, has_gap: false, clean_boundary: false, call_metered: false }
+    end
+    if in.has_stakes_override && (in.stakes_override < 0i64 || in.stakes_override > 3i64) then
+        return ArbiterFeatOut { ok: false, err_msg: "out-of-range stakes bin", arm_mask: 0i64, kv_bin: 0i64, distress: 0i64, stakes: 0i64, has_gap: false, clean_boundary: false, call_metered: false }
+    end
+    let arm_mask: Int64 = (if in.arm_model_taper then 1i64 else 0i64 end) + (if in.arm_context_manage then 2i64 else 0i64 end) + (if in.arm_admission then 4i64 else 0i64 end)
+    let kv_bin: Int64 = if in.has_be_override then
+        in.be_override
+    else
+        if in.has_joint_nonkeep then
+            let r: Float64 = in.joint_be_ratio
+            if (is_inf(r) && r > 0.0) || (!is_nan(r) && r > 2.5) then
+                4i64
+            else
+                if !is_nan(r) && r > 1.25 then
+                    3i64
+                else
+                    if !is_nan(r) && r >= 1.0 then 2i64 else 1i64 end
+                end
+            end
+        else
+            if in.has_usd_signal then in.computed_kv_econ else 0i64 end
+        end
+    end
+    let distress: Int64 = if in.has_distress_override then
+        in.distress_override
+    else
+        if in.recent_error_count >= 3i64 || in.dissent_count >= 2i64 || (in.gen_rework && in.recent_error_count >= 2i64) then
+            3i64
+        else
+            if in.recent_error_count >= 2i64 || in.dissent_count == 1i64 || (in.gen_rework && in.recent_error_count >= 1i64) then
+                2i64
+            else
+                if in.recent_error_count == 1i64 || in.gen_rework || in.joint_distress_active then 1i64 else 0i64 end
+            end
+        end
+    end
+    let stakes: Int64 = if in.has_stakes_override then in.stakes_override else in.derived_stakes end
+    let unsafe_b: Bool = in.streaming || in.pending_review || in.incomplete_group
+    let has_gap: Bool = in.observed_cov_pct < 100i64 || in.cov_gap_count > 0i64 || unsafe_b || in.joint_cov_incomplete
+    let clean_b: Bool = !unsafe_b && (in.at_idle_boundary || in.clean_lease)
+    ArbiterFeatOut {
+        ok: true, err_msg: "", arm_mask: arm_mask, kv_bin: kv_bin, distress: distress, stakes: stakes,
+        has_gap: has_gap, clean_boundary: clean_b, call_metered: in.metering == "call",
+    }
+end
+
+export pure fn arbiter_restore_reason(arm_allows: Bool, cap_ok: Bool, role_ok: Bool) -> Utf8<0, 64>
+    if !arm_allows then
+        return "arm_disallowed"
+    end
+    if !cap_ok then
+        return "capability_missing"
+    end
+    if !role_ok then
+        return "authority_denied"
+    end
+    "restore_requested"
+end
+
+export record MapArbiterPreOut
+    done: Bool
+    action: Utf8<0, 32>
+    reason: Utf8<0, 64>
+end
+
+export pure fn resolve_arbiter_candidate(
+    dir: Int64,
+    restore_urgent: Bool,
+    restore_auth_reason: Utf8<0, 64>,
+    mode_off: Bool,
+    ctx_taper_prop: Int64,
+    model_taper_prop: Int64,
+    cap_project: Bool,
+    can_escalate: Bool,
+    unsafe_boundary: Bool,
+    at_idle_boundary: Bool,
+    clean_lease: Bool,
+) -> MapArbiterPreOut
+    if restore_urgent then
+        if restore_auth_reason != "restore_requested" then
+            return MapArbiterPreOut { done: true, action: "keep", reason: restore_auth_reason }
+        end
+        return MapArbiterPreOut { done: true, action: "restore", reason: "restore_requested" }
+    end
+    if mode_off then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "mode_off" }
+    end
+    if dir == 6i64 then
+        if !can_escalate then
+            return MapArbiterPreOut { done: true, action: "keep", reason: "authority_denied" }
+        end
+        return MapArbiterPreOut { done: true, action: "escalate", reason: "escalation_rescue" }
+    end
+    if dir == 5i64 then
+        if restore_auth_reason != "restore_requested" then
+            return MapArbiterPreOut { done: true, action: "keep", reason: restore_auth_reason }
+        end
+        return MapArbiterPreOut { done: true, action: "restore", reason: "restore_requested" }
+    end
+    let act: Utf8<0, 32> = if dir == 1i64 then
+        "admit"
+    else
+        if dir == 2i64 then
+            if ctx_taper_prop == 3i64 then
+                "compact"
+            else
+                if ctx_taper_prop == 4i64 then
+                    "rotate"
+                else
+                    if ctx_taper_prop == 1i64 then
+                        "defer"
+                    else
+                        if cap_project then "project" else "demote" end
+                    end
+                end
+            end
+        else
+            if dir == 3i64 then
+                if model_taper_prop == 1i64 then "change_effort" else "change_model" end
+            else
+                if dir == 4i64 then "joint_transition" else "keep" end
+            end
+        end
+    end
+    if act == "keep" then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "no_change" }
+    end
+    if unsafe_boundary then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "unsafe_boundary" }
+    end
+    if act == "rotate" && (!at_idle_boundary || !clean_lease) then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "unsafe_boundary" }
+    end
+    if act == "joint_transition" && ctx_taper_prop == 4i64 && (!at_idle_boundary || !clean_lease) then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "unsafe_boundary" }
+    end
+    MapArbiterPreOut { done: false, action: act, reason: "ok" }
+end
+
+export pure fn finalize_arbiter_action(
+    act: Utf8<0, 32>,
+    arm_allows: Bool,
+    cap_ok: Bool,
+    role_ok: Bool,
+    base_joint_keep: Bool,
+) -> MapArbiterPreOut
+    if !arm_allows then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "arm_disallowed" }
+    end
+    if !cap_ok then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "capability_missing" }
+    end
+    if !role_ok then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "authority_denied" }
+    end
+    if base_joint_keep && act != "escalate" then
+        return MapArbiterPreOut { done: true, action: "keep", reason: "break_even_loss" }
+    end
+    MapArbiterPreOut { done: true, action: act, reason: "ok" }
+end
+
+export pure fn directive_name_for_action(a: Utf8<0, 32>) -> Utf8<0, 32>
+    if a == "admit" then
+        return "admit_only"
+    end
+    if a == "demote" || a == "project" || a == "compact" || a == "rotate" then
+        return "context_step"
+    end
+    if a == "change_effort" || a == "change_model" then
+        return "model_step"
+    end
+    if a == "joint_transition" then
+        return "joint_transition"
+    end
+    if a == "restore" then
+        return "restore"
+    end
+    if a == "escalate" then
+        return "rescue_escalate"
+    end
+    "hold"
+end
+
+export pure fn spec_ceadapt_smoke(tick: Int64) -> Bool
+    let v_ok: Bool = validate_counts_and_floats([0i64, 5i64], [0.0, 1.5]) == 0i64 && validate_counts_and_floats([-1i64], [0.0]) == 1i64 && validate_counts_and_floats([1i64], [-0.1]) == 2i64
+    let b_ok: Bool = resolve_batch_limit(0i64, 0i64, 64i64, 512i64) == 64i64 && resolve_batch_limit(999i64, 64i64, 64i64, 512i64) == 512i64
+    let bp: BudgetPctOut = compute_budget_rem_pct(true, 1000i64, 250i64, false, 0.0)
+    let adm: AdmissionFeatOut = encode_admission_features(AdmissionFeatIn {
+        req_kind: "unchanged_read", req_kind_valid: true, is_tool_generic: false,
+        restore_avail: false, still_visible: true, exact_req: false, payload_partial_or_mal: false,
+        live_unsafe: false, prior_ver: 2u64, curr_ver: 2u64, prior_dig: "abc", curr_dig: "abc",
+        board_partial_or_mal: false, board_urgent_oblig: false, omitted_obligations: 0i64,
+        handle_present: false, handle_can_materialize: false, orig_tokens: 3000i64, hard_window_tokens: 8000i64, base_blocked: false,
+    })
+    let val_f: ValueFeatOut = encode_value_features(ValueFeatIn {
+        tier_rank: 2i64, log_size_bucket: 3i64, inventory_complete: true, liveness: "dormant",
+        has_unknown: false, live_consumer_count: 0i64, dep_distance: 4i64, recent_error_nearby: false,
+        recent_edit_nearby: true, version_changes: 0i64, cache_pos_ratio: 0.8, turns_since_use: 5u64,
+        repeated_addr_count: 1i64, recon_cost_tokens: 1024i64,
+    })
+    let val_a: AdaptValueOut = adapt_value_score(AdaptValueIn {
+        r1: 0.2, r4: 0.1, r16: 0.4, miss_risk: 0.15, res_keep: false, certainty: 0.9,
+        inventory_complete: true, liveness: "dormant", has_unknown: false, live_consumer_count: 0i64,
+        recent_error_nearby: false, pinned: false, restore_available: true, size_tokens: 16000i64, recon_cost_tokens: 1000i64,
+    })
+    let tap: TaperFeatOut = encode_taper_features(TaperFeatIn {
+        cache_preserved: false, cache_state_str: "cold", arm_allows_project: true, cap_supports_project: true,
+        cap_supports_demote: true, arm_allows_compact: true, cap_supports_compact: true,
+        arm_allows_rotate: true, cap_supports_rotate: true, at_idle_boundary: true, clean_lease: true,
+        rem_min: 2i64, rem_max: 6i64, dormant_block_count: 3i64, dormant_tokens: 4000i64,
+        recent_error_count: 0i64, dissent_count: 0i64, gen_rework: true, streaming: false,
+        pending_review: false, incomplete_group: false, observed_cov_pct: 100i64, cov_gap_count: 0i64, metering: "token",
+    })
+    let rst: RestoreAuthzFeatOut = eval_restore_authz_and_features(RestoreAuthzFeatIn {
+        has_record: true, expired_or_missing_in: false, authz_ok: true, restore_avail: true,
+        has_expiry: true, now_before_exp: true, version_mismatch: false, expected_ver: 0u64, record_ver: 5u64,
+        in_cooldown_in: false, has_last_restore: true, has_now: true, elapsed_ns: 60000000000i64, cooldown_ns: 30000000000i64,
+        miss_count: 2i64, rec_tokens: 1000i64, has_budget: true, budget_eff: 10000i64, budget_avail: 6000i64, req_is_restore_requested: true,
+    })
+    let rst_o: RestoreOutcomeOut = resolve_restore_outcome(true, 0i64, 0i64, false, true, true, false, false, true, true, 3i64, 2i64)
+    let aff: AffinityFeatOut = encode_affinity_features(AffinityFeatIn {
+        rec_present: true, rec_eligible: true, overlap_tokens: 2000i64, overlap_path_hits: 1i64,
+        has_cand: true, stale_baggage_tokens: 500i64, cache_compatible: true, projection_supported: true,
+        startup_cost_units: 1.0, queue_delay_units: 0.5, starvation_guarded: false, pin_mismatch: false,
+        bounded_score_units: 2.0, coverage_complete: true, used_fallback: false,
+    })
+    let arb: ArbiterFeatOut = encode_arbiter_features(ArbiterFeatIn {
+        admission_prop: 1i64, context_taper_prop: 2i64, model_taper_prop: 1i64,
+        arm_model_taper: true, arm_context_manage: true, arm_admission: false,
+        has_be_override: false, be_override: 0i64, has_joint_nonkeep: true, joint_be_ratio: 1.5,
+        has_usd_signal: false, computed_kv_econ: 0i64, has_distress_override: false, distress_override: 0i64,
+        recent_error_count: 1i64, dissent_count: 0i64, gen_rework: false, joint_distress_active: false,
+        has_stakes_override: false, stakes_override: 0i64, derived_stakes: 2i64,
+        observed_cov_pct: 100i64, cov_gap_count: 0i64, streaming: false, pending_review: false,
+        incomplete_group: false, joint_cov_incomplete: false, at_idle_boundary: true, clean_lease: true, metering: "token",
+    })
+    let arb_c: MapArbiterPreOut = resolve_arbiter_candidate(2i64, false, "restore_requested", false, 3i64, 0i64, true, true, false, true, true)
+    let arb_f: MapArbiterPreOut = finalize_arbiter_action(arb_c.action, true, true, true, false)
+    tick >= 0i64 && v_ok && b_ok && !bp.exhausted && bp.rem_pct > 74.9 && adm.kind == 3i64 && adm.is_duplicate_version && adm.has_valid_ref && val_f.cache_pos == 2i64 && !val_a.keep && val_a.p4 == 0.2 && tap.dormant_bin == 2i64 && tap.err_bin == 1i64 && rst.authorized && rst.headroom == 3i64 && rst_o.action_kind == "restore" && rst_o.disable_eviction && aff.overlap_bin == 2i64 && aff.cache_compat == 2i64 && arb.ok && arb.arm_mask == 3i64 && arb.kv_bin == 3i64 && arb_f.action == "compact" && directive_name_for_action("compact") == "context_step"
+end
+
+export pure fn prop_bin_i64_3_range(v: Int64) -> Bool
+    let b: Int64 = bin_i64_3(v, 512i64, 2048i64, 8192i64)
+    b >= 0i64 && b <= 3i64
+end

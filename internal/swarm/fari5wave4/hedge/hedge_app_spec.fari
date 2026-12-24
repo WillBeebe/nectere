@@ -1,0 +1,21 @@
+generator keep_vals
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 6
+end
+
+property hedge_invariants_hold
+    forall k: Int64 from keep_vals
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_verify_hedge(k) == true
+end
+
+scenario hedge_sanity
+    entry spec_verify_hedge
+    seed 42
+    given k 2
+    at 0ms spec_verify_hedge
+    expect hedge_ok spec_verify_hedge(k) == true "hedge policy, ticket reserve, and scoring invariants hold"
+end

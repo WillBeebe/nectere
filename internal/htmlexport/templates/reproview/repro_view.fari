@@ -1,0 +1,63 @@
+fari 4
+
+choice Intent
+    Noop
+end
+
+record ReproSummaryModel
+    heading_count : Ascii<1,128>
+    reproduced : Ascii<1,32>
+    signed_mismatch : Ascii<1,32>
+    unverifiable : Ascii<1,32>
+    unavailable : Ascii<1,32>
+    inconclusive : Ascii<1,32>
+    stale : Ascii<1,32>
+    expired : Ascii<1,32>
+    revoked : Ascii<1,32>
+    quorum_met : Ascii<1,32>
+end
+
+export surface repro_summary_view(m: ReproSummaryModel) emits Intent profile "surface-v3"
+    group(class="section-heading", label="Speculum Reproduction Explorer")
+        text(class="section-title", value="Speculum Reproduction Explorer")
+        text(class="section-count", value=m.heading_count)
+    end
+    group(class="repro-kpi-grid", label="Speculum 8-state verdict summary")
+        group(class="repro-kpi", label="Reproduced")
+            text(class="repro-kpi-label", value="Reproduced")
+            text(class="repro-kpi-val", value=m.reproduced)
+        end
+        group(class="repro-kpi", label="Signed Mismatch")
+            text(class="repro-kpi-label", value="Signed Mismatch")
+            text(class="repro-kpi-val", value=m.signed_mismatch)
+        end
+        group(class="repro-kpi", label="Unverifiable")
+            text(class="repro-kpi-label", value="Unverifiable")
+            text(class="repro-kpi-val", value=m.unverifiable)
+        end
+        group(class="repro-kpi", label="Unavailable")
+            text(class="repro-kpi-label", value="Unavailable")
+            text(class="repro-kpi-val", value=m.unavailable)
+        end
+        group(class="repro-kpi", label="Inconclusive")
+            text(class="repro-kpi-label", value="Inconclusive")
+            text(class="repro-kpi-val", value=m.inconclusive)
+        end
+        group(class="repro-kpi", label="Stale")
+            text(class="repro-kpi-label", value="Stale")
+            text(class="repro-kpi-val", value=m.stale)
+        end
+        group(class="repro-kpi", label="Expired")
+            text(class="repro-kpi-label", value="Expired")
+            text(class="repro-kpi-val", value=m.expired)
+        end
+        group(class="repro-kpi", label="Revoked")
+            text(class="repro-kpi-label", value="Revoked")
+            text(class="repro-kpi-val", value=m.revoked)
+        end
+        group(class="repro-kpi", label="Quorum Met")
+            text(class="repro-kpi-label", value="Quorum Met")
+            text(class="repro-kpi-val", value=m.quorum_met)
+        end
+    end
+end

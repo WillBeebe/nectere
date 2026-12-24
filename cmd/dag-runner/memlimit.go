@@ -11,11 +11,12 @@ import (
 )
 
 const (
-	// DefaultSoftMemLimitBytes sets a conservative default Go soft memory limit
-	// (Step F runtime calibration) when neither GOMEMLIMIT nor NECTERE_MEM_LIMIT
-	// nor a tighter cgroup v2 limit is active, preventing post-burst RSS pinning
-	// while keeping plenty of headroom above dag-runner's ~30.5 MiB physical floor.
-	DefaultSoftMemLimitBytes int64 = 128 << 20
+	// DefaultSoftMemLimitBytes sets the default Go soft memory limit when neither
+	// GOMEMLIMIT nor NECTERE_MEM_LIMIT nor a tighter cgroup v2 limit is active.
+	// 1 GiB prevents GC thrashing under heavy multi-swarm load (~100 MiB live heap)
+	// while still preventing unbounded RSS growth; tighter cgroup v2 limits
+	// automatically clamp below this ceiling.
+	DefaultSoftMemLimitBytes int64 = 1 << 30
 	minConfiguredMemLimit    int64 = 32 << 20
 )
 

@@ -25,10 +25,12 @@ const (
 
 // A task has at most one required method. Its primary output is derived by
 // the server, and the second slot carries the reviewed evidence. Aggregation
-// tasks carry the provider selected for them; there is no global override.
+// and counterexample tasks carry the provider selected for them; there is no
+// global override for aggregation.
 type requiredMethod struct {
 	slot, pin string
 	agg       aggregationProvider
+	cex       counterexampleProvider
 }
 
 func taskMethod(t *TaskRecord) requiredMethod {
@@ -36,10 +38,10 @@ func taskMethod(t *TaskRecord) requiredMethod {
 		return requiredMethod{slot: reproductionSlot, pin: t.ReproductionSHA256}
 	}
 	if t.AggregationSHA256 != "" {
-		return requiredMethod{slot: aggregationSlot, pin: t.AggregationSHA256, agg: builtinAggregationProvider()}
+		return requiredMethod{slot: aggregationSlot, pin: t.AggregationSHA256, agg: defaultAggregationProvider()}
 	}
 	if t.CounterexampleSHA256 != "" {
-		return requiredMethod{slot: counterexampleSlot, pin: t.CounterexampleSHA256}
+		return requiredMethod{slot: counterexampleSlot, pin: t.CounterexampleSHA256, cex: defaultCounterexampleProvider()}
 	}
 	return requiredMethod{}
 }
@@ -73,6 +75,11 @@ func (r CreateTaskRequest) methodOutputs(outputs []string, now time.Time) ([]str
 			return nil, fmt.Errorf("cannot load reproduction policy: %w", err)
 		}
 	}
+	if m.slot == aggregationSlot {
+		if _, err := checkExternalConcordiaBin(os.Getenv(concordiaBinEnv)); err != nil {
+			return nil, fmt.Errorf("cannot configure aggregation verifier: %w", err)
+		}
+	}
 	if len(outputs) != 1 || sanitizeName(outputs[0]) == m.slot {
 		return nil, fmt.Errorf("declare one primary artifact slot, %q is reserved for server-generated evidence", m.slot)
 	}
@@ -86,7 +93,7 @@ func (m requiredMethod) hash() string {
 	case aggregationSlot:
 		return aggregationMethodHash(m.agg, m.pin)
 	case counterexampleSlot:
-		return nex.Hash([2]string{"nectere/instantia-gate/v1", m.pin})
+		return counterexampleMethodHash(m.cex, m.pin)
 	default:
 		return ""
 	}
@@ -118,7 +125,7 @@ func (m requiredMethod) report(arts *ArtifactStore, content string, now time.Tim
 		proof = []byte(content)
 		var report []byte
 		if m.slot == counterexampleSlot {
-			report, err = verifyCounterexample(proof, m.pin)
+			report, err = verifyCounterexampleWith(m.cex, proof, m.pin)
 		} else {
 			report, err = verifyAggregation(m.agg, proof, m.pin)
 		}
@@ -184,7 +191,7 @@ func checkMethodAcceptance(ls *liveSwarm, task *TaskRecord, now time.Time) error
 			return err
 		}
 	case counterexampleSlot:
-		expected, err := verifyCounterexample(proof, m.pin)
+		expected, err := verifyCounterexampleWith(m.cex, proof, m.pin)
 		if err != nil {
 			return fmt.Errorf("revalidate counterexample: %w", err)
 		}
@@ -353,6 +360,18 @@ func checkMethodAcceptance(ls *liveSwarm, task *TaskRecord, now time.Time) error
 				if isHex64(vr.ReceiptDigest) {
 					claims = append(claims, vr.ReceiptDigest)
 				}
+				claims = sortUniqueStrings(claims)
+			}
+		}
+	}
+	if qrRef, ok := task.Artifacts[SpeculumQuorumSlotName]; ok && qrRef.Digest != "" {
+		if qrRaw, qErr := ls.artifacts.GetVerified(qrRef); qErr == nil {
+			if _, pErr := ParseSpeculumQuorumReceipt(qrRaw); pErr == nil {
+				outputs = append(outputs, nex.NamedArtifact{Name: SpeculumQuorumSlotName, Ref: qrRef})
+				if !slices.Contains(evidence, qrRef.Digest) {
+					evidence = append(evidence, qrRef.Digest)
+				}
+				claims = append(claims, qrRef.Digest)
 				claims = sortUniqueStrings(claims)
 			}
 		}

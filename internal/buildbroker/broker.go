@@ -164,6 +164,11 @@ func VerifiedCallerFromContext(ctx context.Context) (VerifiedCaller, bool) {
 // GoToolchainProvider resolves the active Go toolchain version string for InputManifest binding.
 type GoToolchainProvider func(ctx context.Context, env []string) (string, error)
 
+// AttestFunc produces an optional Tier-1 Speculum AttestationRef for a signed
+// ExecutionReceipt. Pure stdlib callback so internal/buildbroker keeps zero
+// internal dependencies.
+type AttestFunc func(ctx context.Context, receipt ExecutionReceipt, privKey ed25519.PrivateKey, id ProvenanceIdentity) (*AttestationRef, error)
+
 // Config configures a BuildBroker instance.
 type Config struct {
 	RunnerID             string
@@ -210,6 +215,15 @@ type Config struct {
 
 	// RequireManagedAuth fails closed in NewBroker if ManagedAuthorize is nil.
 	RequireManagedAuth bool
+
+	// Identity configures the operator/host/isolation provenance metadata passed
+	// to AttestOnRun for Tier-1 Speculum attestations.
+	Identity ProvenanceIdentity
+
+	// AttestOnRun optionally generates a Tier-1 AttestationRef for each brokered
+	// run and retains it on execFlight so coalesced followers share the exact
+	// same signed attestation.
+	AttestOnRun AttestFunc
 }
 
 // NormalizedCommand is the validated, canonicalized execution plan for a request.
@@ -224,17 +238,17 @@ type NormalizedCommand struct {
 
 // RunRequest specifies a command to run (or coalesce/cache-serve) in WorkspaceDir.
 type RunRequest struct {
-	WorkspaceDir       string            `json:"workspace_dir"`
-	WorkspaceKey       string            `json:"workspace_key,omitempty"`
-	BaseCommitSHA      string            `json:"base_commit_sha,omitempty"`
+	WorkspaceDir  string `json:"workspace_dir"`
+	WorkspaceKey  string `json:"workspace_key,omitempty"`
+	BaseCommitSHA string `json:"base_commit_sha,omitempty"`
 	// TreeSHA256 and PkgClosureHash are ignored on input; Broker.Run always
 	// measures workspace tree and package closure hashes server-side from WorkspaceDir.
-	TreeSHA256         string            `json:"tree_sha256,omitempty"`
-	PkgClosureHash     string            `json:"pkg_closure_hash,omitempty"`
-	Argv               []string          `json:"argv"`
-	Env                map[string]string `json:"env,omitempty"`
-	Timeout            time.Duration     `json:"timeout,omitempty"`
-	BypassCache        bool              `json:"bypass_cache,omitempty"`
+	TreeSHA256     string            `json:"tree_sha256,omitempty"`
+	PkgClosureHash string            `json:"pkg_closure_hash,omitempty"`
+	Argv           []string          `json:"argv"`
+	Env            map[string]string `json:"env,omitempty"`
+	Timeout        time.Duration     `json:"timeout,omitempty"`
+	BypassCache    bool              `json:"bypass_cache,omitempty"`
 	// CallerMeta carries optional opaque caller metadata (e.g. swarm_id,
 	// task_id, lease_id, local_run_id, profile_id) forwarded to ManagedAuthorize
 	// and ManagedLaunch without introducing internal package dependencies.
@@ -272,6 +286,7 @@ type RunResult struct {
 	SharedCount         int              `json:"shared_count"`
 	Capacity            HostCapacity     `json:"capacity"`
 	EffectiveCap        int              `json:"effective_cap"`
+	Attestation         *AttestationRef  `json:"attestation,omitempty"`
 }
 
 // BrokerStats summarizes broker execution, coalescing, concurrency, and cache metrics.
@@ -298,13 +313,14 @@ type execFlight struct {
 	finished         bool
 	aborted          bool
 
-	receipt       ExecutionReceipt
-	finalCacheKey string
-	capacity      HostCapacity
-	effectiveCap  int
-	cacheHit      bool
-	reusable      bool
-	err           error
+	receipt        ExecutionReceipt
+	attestationRef *AttestationRef
+	finalCacheKey  string
+	capacity       HostCapacity
+	effectiveCap   int
+	cacheHit       bool
+	reusable       bool
+	err            error
 }
 
 type hostSemaphore struct {
@@ -863,6 +879,7 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 				b.cacheHits++
 				b.statsMu.Unlock()
 				capInfo := b.HostCapacity(ctx)
+				attestRef := b.attestReceipt(ctx, cached)
 				return RunResult{
 					Receipt:             cached,
 					CacheKey:            cacheKey,
@@ -876,6 +893,7 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 					SharedCount:         1,
 					Capacity:            capInfo,
 					EffectiveCap:        b.effectiveCapFor(capInfo),
+					Attestation:         attestRef.Clone(),
 				}, nil
 			}
 		}
@@ -1002,6 +1020,7 @@ func (b *Broker) Run(ctx context.Context, req RunRequest) (RunResult, error) {
 			SharedCount:         sharedCount,
 			Capacity:            fl.capacity,
 			EffectiveCap:        fl.effectiveCap,
+			Attestation:         fl.attestationRef.Clone(),
 		}, nil
 	case <-ctx.Done():
 		if managedMode {
@@ -1324,6 +1343,7 @@ func (b *Broker) runFlight(
 
 	var (
 		receipt       ExecutionReceipt
+		attestRef     *AttestationRef
 		finalCacheKey = cacheKey
 		capInfo       HostCapacity
 		effCap        int
@@ -1336,6 +1356,7 @@ func (b *Broker) runFlight(
 		b.flightsMu.Lock()
 		if fl.managed && fl.sponsorCancelled && !fl.publishing {
 			receipt = ExecutionReceipt{}
+			attestRef = nil
 			cacheHit = false
 			if isPureCancelErr(runErr) {
 				runErr = ErrSponsorCancelled
@@ -1344,6 +1365,7 @@ func (b *Broker) runFlight(
 			}
 		}
 		fl.receipt = receipt
+		fl.attestationRef = attestRef
 		fl.finalCacheKey = finalCacheKey
 		fl.capacity = capInfo
 		fl.effectiveCap = effCap
@@ -1370,6 +1392,7 @@ func (b *Broker) runFlight(
 				capInfo = b.HostCapacity(flightCtx)
 				effCap = b.effectiveCapFor(capInfo)
 				receipt = cached
+				attestRef = b.attestReceipt(flightCtx, cached)
 				cacheHit = true
 				reusable = manifest.Reusable()
 				return
@@ -1585,9 +1608,24 @@ func (b *Broker) runFlight(
 	}
 
 	receipt = signed
+	attestRef = b.attestReceipt(flightCtx, signed)
 	if canCacheWrite && b.cache != nil && (signed.ExitCode == 0 || b.cfg.CacheNonZeroExit) {
 		_ = b.cache.Put(context.Background(), manifestCacheKey, signed)
 	}
+}
+
+func (b *Broker) attestReceipt(ctx context.Context, receipt ExecutionReceipt) *AttestationRef {
+	if b == nil || b.cfg.AttestOnRun == nil {
+		return nil
+	}
+	ref, err := b.cfg.AttestOnRun(ctx, receipt.Clone(), b.privKey, b.cfg.Identity)
+	if err != nil {
+		return &AttestationRef{
+			Verdict: "error",
+			Reason:  err.Error(),
+		}
+	}
+	return ref.Clone()
 }
 
 // Stats returns live broker execution, coalescing, concurrency, and cache statistics.

@@ -1,0 +1,20 @@
+scenario prompts_invariants
+  entry spec_prompts_smoke
+  seed 42
+  at 0ms spec_prompts_smoke
+  expect smoke spec_prompts_smoke() == true "all 9 prompt templates, UTF-8 preservation, and hedge boundaries pass"
+end
+
+generator gen_take_count
+  kind int_range
+  output Int64
+  min_int -1
+  max_int 10
+end
+
+property hedge_take_bounds
+  forall n: Int64 from gen_take_count
+  max_cases 12
+  shrink_max_steps 4
+  expect prop_hedge_take_bounds(n) == true
+end

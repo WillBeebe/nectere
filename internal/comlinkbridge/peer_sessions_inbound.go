@@ -664,6 +664,17 @@ func (f *PeerSessions) handleSay(ctx context.Context, ev Event) bool {
 				log.Printf("[comlinkbridge/federation] decision eval op (peer=%.16s): %v", peerNum, err)
 			}
 		})
+	case OpSpeculumExecResp:
+		if err := f.HandleSpeculumExecOp(ctx, peerNum, ev.Call, op); err != nil {
+			log.Printf("[comlinkbridge/federation] speculum exec response (peer=%.16s): %v", peerNum, err)
+		}
+	case OpSpeculumExecReq:
+		callID := ev.Call
+		f.dispatchInboundControlAsync(ctx, op.NectereOp, maxSpeculumExecTimeout+2*time.Second, func(runCtx context.Context) {
+			if err := f.HandleSpeculumExecOp(runCtx, peerNum, callID, op); err != nil {
+				log.Printf("[comlinkbridge/federation] speculum exec op (peer=%.16s): %v", peerNum, err)
+			}
+		})
 	case OpComputeResp:
 		if err := f.HandleComputeOp(ctx, peerNum, ev.Call, op); err != nil {
 			log.Printf("[comlinkbridge/federation] compute response (peer=%.16s): %v", peerNum, err)

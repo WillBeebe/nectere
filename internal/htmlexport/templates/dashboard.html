@@ -1,0 +1,552 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="{{.CSP}}">
+  <title>{{.Title}}</title>
+  <style>/* @fari:templates/dashboard.css */</style>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to reports</a>
+
+  <div class="container">
+    <header class="site-header">
+      <div class="header-top">
+        <div class="header-title-wrap">
+          <p class="eyebrow">WillBeebe Agent Ecosystem · Offline Operator Console</p>
+          <h1>{{.Title}}</h1>
+        </div>
+        <span class="badge fleet-{{.FleetStatus}}" aria-label="Overall fleet status: {{.FleetStatus.Label}}">
+          {{.FleetStatus.Label}}
+        </span>
+      </div>
+      <div class="header-meta">
+        <span class="meta-item">Schema <code>{{.Schema}}</code></span>
+        <span class="meta-item">Generated <code>{{.GeneratedAt}}</code></span>
+        <span class="meta-item">Dedupe Policy <code>{{.DedupePolicy}}</code></span>
+        <span class="meta-item">Generator <code>{{.Generator}}</code></span>
+        <span class="meta-item">Mode <code>offline · zero-network</code></span>
+      </div>
+    </header>
+
+<!-- @fari:summary -->
+
+    <main id="main-content">
+<!-- @fari:repro-kpi -->
+        <section class="toolbar" aria-label="Filter Speculum reproductions">
+          <div class="toolbar-row">
+            <div class="search-wrap">
+              <label for="repro-search" class="sr-only">Filter reproductions by artifact, digest, revision, mode, signer, or capsule</label>
+              <input id="repro-search" class="search-input" type="search" placeholder="Filter by artifact, digest, mode, quorum, disclosure, or capsule…" autocomplete="off">
+            </div>
+            <div class="filter-group" role="group" aria-label="Filter reproductions by 8-state verdict">
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="all" aria-pressed="true">All ({{.ReproductionSummary.Total}})</button>
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="reproduced" aria-pressed="false">Reproduced ({{.ReproductionSummary.Reproduced}})</button>
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="signed_mismatch" aria-pressed="false">Mismatch ({{.ReproductionSummary.SignedMismatch}})</button>
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="unverifiable" aria-pressed="false">Unverifiable ({{.ReproductionSummary.Unverifiable}})</button>
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="unavailable" aria-pressed="false">Unavailable ({{.ReproductionSummary.Unavailable}})</button>
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="inconclusive" aria-pressed="false">Inconclusive ({{.ReproductionSummary.Inconclusive}})</button>
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="stale" aria-pressed="false">Stale ({{.ReproductionSummary.Stale}})</button>
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="expired" aria-pressed="false">Expired ({{.ReproductionSummary.Expired}})</button>
+              <button type="button" class="btn repro-filter-btn" data-repro-filter="revoked" aria-pressed="false">Revoked ({{.ReproductionSummary.Revoked}})</button>
+            </div>
+          </div>
+          <div class="toolbar-footer">
+            <span id="repro-filter-status" role="status" aria-live="polite">Showing {{len .Reproductions}} of {{len .Reproductions}} reproductions</span>
+            <div class="toolbar-actions">
+              <button type="button" class="btn btn-quiet" id="btn-repro-expand">Expand all details</button>
+              <button type="button" class="btn btn-quiet" id="btn-repro-collapse">Collapse all</button>
+              <button type="button" class="btn btn-quiet" id="btn-repro-reset">Reset filters</button>
+            </div>
+          </div>
+        </section>
+
+        <div id="repro-filter-empty" class="empty-state" hidden>
+          <h3>No matching reproduction records</h3>
+          <p>No Speculum evaluations match the active verdict filter or search query.</p>
+        </div>
+
+        <div class="report-list" id="repro-list">
+          {{range .Reproductions}}
+          <article class="report-card repro-card {{.VerdictClass}}"
+                   data-verdict="{{.Verdict}}"
+                   data-search="{{.SearchIndex}}">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="badge {{.VerdictClass}}" aria-label="Verdict {{.VerdictLabel}}">
+                  <span aria-hidden="true">{{.VerdictSymbol}}</span>
+                  <span>{{.VerdictLabel}}</span>
+                </span>
+                <h3 class="project-name">{{.DisplayTarget}}</h3>
+                {{if .Method}}
+                <span class="badge badge-mode">Mode: {{.Method}}</span>
+                {{end}}
+                {{if .HasQuorum}}
+                <span class="badge {{.QuorumClass}}">{{.QuorumBadge}}</span>
+                {{end}}
+                {{if .IndependenceBadge}}
+                <span class="badge {{.IndependenceClass}}">{{.IndependenceBadge}}</span>
+                {{end}}
+                {{if .DisclosureBadge}}
+                <span class="badge {{.DisclosureClass}}">{{.DisclosureBadge}}</span>
+                {{end}}
+                {{if .SealBadge}}
+                <span class="badge {{.SealClass}}">{{.SealBadge}}</span>
+                {{end}}
+              </div>
+              <span class="card-index">{{.Project}}{{if gt .InputIndex 0}} · #{{.InputIndex}}{{end}}</span>
+            </div>
+
+            {{if .Summary}}
+            <p class="card-summary">{{.Summary}}</p>
+            {{end}}
+
+            <div class="card-provenance-strip">
+              <span>Source: <code>{{.Source}}</code></span>
+              {{if .ArtifactSHA256}}<span>Artifact SHA-256: <code>{{.ShortArtifactSHA}}</code></span>{{end}}
+              {{if .SecondarySHA256}}<span>Conflicting SHA-256: <code>{{.ShortSecondarySHA}}</code></span>{{end}}
+              {{if .SourceRevision}}<span>Revision: <code>{{.SourceRevision}}</code></span>{{end}}
+              {{if .CapsuleSHA256}}<span>Capsule SHA-256: <code>{{.ShortCapsuleSHA}}</code></span>{{end}}
+              {{if .EnvironmentSummary}}<span>Env: <code>{{.EnvironmentSummary}}</code></span>{{end}}
+              <span>Time: <code>{{.EffectiveTime}}</code></span>
+            </div>
+
+            <details class="evidence-panel">
+              <summary>
+                <span class="summary-left">Inspect reproduction, quorum &amp; capsule metadata</span>
+                <span class="summary-meta">{{if .ReportKind}}{{.ReportKind}}{{else}}{{.Verdict}}{{end}}</span>
+              </summary>
+              <div class="evidence-body">
+                <table class="kv-table">
+                  <tbody>
+                    <tr><th scope="row">Lifecycle Verdict</th><td>{{.Verdict}} ({{.VerdictLabel}})</td></tr>
+                    {{if .Method}}<tr><th scope="row">Verification Mode</th><td>{{.Method}}{{if .MethodPolicySHA256}} (policy {{.MethodPolicySHA256}}){{end}}</td></tr>{{end}}
+                    {{if .HasQuorum}}<tr><th scope="row">Quorum Policy</th><td>{{.QuorumK}}-of-{{.QuorumN}} (valid={{.ValidCount}}, agreeing={{.AgreeingCount}})</td></tr>{{end}}
+                    {{if or (gt .DistinctOperators 0) (gt .DistinctHosts 0) (ne .IndependenceBadge "")}}
+                    <tr><th scope="row">Independence</th><td>{{if .IndependenceBadge}}{{.IndependenceBadge}} · {{end}}operators={{.DistinctOperators}}, hosts={{.DistinctHosts}}, signers={{.DistinctSigners}}</td></tr>
+                    {{end}}
+                    {{if .DisclosureMode}}
+                    <tr><th scope="row">Selective Disclosure</th><td>mode={{.DisclosureMode}}{{if .DisclosurePolicyMode}} (policy={{.DisclosurePolicyMode}}){{end}} · entries={{.EntryCount}} · redacted={{.RedactedCount}} · encrypted(.farix)={{.EncryptedCount}}</td></tr>
+                    {{end}}
+                    {{if .ArtifactName}}<tr><th scope="row">Artifact Target</th><td>{{.ArtifactName}}</td></tr>{{end}}
+                    {{if .ArtifactSHA256}}<tr><th scope="row">Artifact SHA-256</th><td>{{.ArtifactSHA256}}</td></tr>{{end}}
+                    {{if .SecondarySHA256}}<tr><th scope="row">Secondary / Conflicting SHA-256</th><td>{{.SecondarySHA256}}</td></tr>{{end}}
+                    {{if .SourceRevision}}<tr><th scope="row">Source Revision</th><td>{{.SourceRevision}}</td></tr>{{end}}
+                    {{if .RecipeDigest}}<tr><th scope="row">Recipe Digest</th><td>{{.RecipeDigest}}</td></tr>{{end}}
+                    {{if or (ne .EnvironmentSummary "") (ne .EnvironmentDigest "")}}
+                    <tr><th scope="row">Environment</th><td>{{.EnvironmentSummary}}{{if and (ne .EnvironmentSummary "") (ne .EnvironmentDigest "")}} · {{end}}{{if .EnvironmentDigest}}digest={{.EnvironmentDigest}}{{end}}</td></tr>
+                    {{end}}
+                    {{if .CapsuleID}}<tr><th scope="row">Capsule ID</th><td>{{.CapsuleID}}</td></tr>{{end}}
+                    {{if .CapsuleSHA256}}<tr><th scope="row">Capsule SHA-256</th><td>{{.CapsuleSHA256}}</td></tr>{{end}}
+                    {{if .ParentCapsuleSHA256}}<tr><th scope="row">Parent Capsule SHA-256</th><td>{{.ParentCapsuleSHA256}}</td></tr>{{end}}
+                    {{if .TreeSHA256}}<tr><th scope="row">Capsule Tree SHA-256</th><td>{{.TreeSHA256}}</td></tr>{{end}}
+                    {{if .SealSignerID}}<tr><th scope="row">Capsule Seal (.faris)</th><td>signer={{.SealSignerID}} · verified={{.SealVerified}}</td></tr>{{end}}
+                    {{if gt (len .Signers) 0}}<tr><th scope="row">Signers</th><td>{{range $i, $s := .Signers}}{{if $i}}, {{end}}{{$s}}{{end}}</td></tr>{{end}}
+                    {{if gt (len .ReasonCodes) 0}}<tr><th scope="row">Reason Codes</th><td>{{range $i, $c := .ReasonCodes}}{{if $i}}, {{end}}{{$c}}{{end}}</td></tr>{{end}}
+                    {{if .ExpiresAtUTC}}<tr><th scope="row">Expires At (UTC)</th><td>{{.ExpiresAtUTC}}</td></tr>{{end}}
+                    <tr><th scope="row">Timestamp (UTC)</th><td>{{.EffectiveTime}}</td></tr>
+                    <tr><th scope="row">Source</th><td>{{.Source}}</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </article>
+          {{end}}
+        </div>
+<!-- @fari:history-reports -->
+      {{if gt (len .HistoricalComparisons) 0}}
+      <section id="historical-comparison" aria-labelledby="history-heading">
+        <div class="section-heading">
+          <h2 id="history-heading">Historical Comparison</h2>
+          <span class="section-count">{{len .HistoricalComparisons}} artifact target{{if ne (len .HistoricalComparisons) 1}}s{{end}}</span>
+        </div>
+        <div class="report-list">
+          {{range .HistoricalComparisons}}
+          <article class="history-card{{if .StateRegression}} history-regressed{{else if .DigestFlip}} history-flip{{else if eq .Transition "improved"}} history-improved{{end}}">
+            <div class="card-header">
+              <div class="card-title-group">
+                <span class="badge {{.LatestVerdictClass}}">
+                  <span aria-hidden="true">{{.LatestVerdictSymbol}}</span>
+                  <span>{{.LatestVerdictLabel}}</span>
+                </span>
+                <h3 class="project-name">{{.ArtifactName}}</h3>
+                {{if .SourceRevision}}
+                <span class="badge badge-neutral">rev: {{.SourceRevision}}</span>
+                {{end}}
+                <span class="badge {{.TransitionClass}}">{{.TransitionLabel}}</span>
+                {{if .StateRegression}}
+                <span class="badge pill-regress">State Regression ({{.PreviousVerdictLabel}} → {{.LatestVerdictLabel}})</span>
+                {{end}}
+                {{if .DigestFlip}}
+                <span class="badge pill-flip">Digest Flip ({{.DigestFlipCount}}×)</span>
+                {{end}}
+                {{if .MethodChanged}}
+                <span class="badge pill-drift">Method Changed{{if and .PreviousMethod .LatestMethod}} ({{.PreviousMethod}} → {{.LatestMethod}}){{end}}</span>
+                {{end}}
+                {{if .EnvironmentChanged}}
+                <span class="badge pill-drift">Environment Changed</span>
+                {{end}}
+              </div>
+              <span class="card-index">{{.RunCount}} run{{if ne .RunCount 1}}s{{end}}</span>
+            </div>
+
+            {{if gt (len .Changes) 0}}
+            <ul class="change-list" aria-label="Detected historical changes">
+              {{range .Changes}}
+              <li>{{.}}</li>
+              {{end}}
+            </ul>
+            {{end}}
+
+            <div class="history-table-wrap">
+              <table class="history-table">
+                <thead>
+                  <tr>
+                    <th scope="col">Run</th>
+                    <th scope="col">Timestamp (UTC)</th>
+                    <th scope="col">Verdict</th>
+                    <th scope="col">Mode</th>
+                    <th scope="col">Artifact SHA-256</th>
+                    <th scope="col">Quorum / Independence</th>
+                    <th scope="col">Environment</th>
+                    <th scope="col">Source</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {{range $idx, $run := .Records}}
+                  <tr>
+                    <td>#{{$idx}}</td>
+                    <td><code>{{$run.EffectiveTime}}</code></td>
+                    <td{{if eq $run.VerdictTransition "regressed"}} class="cell-alert"{{end}}>
+                      <span class="badge {{$run.VerdictClass}}">{{$run.VerdictLabel}}</span>
+                      {{if eq $run.VerdictTransition "regressed"}}<span class="mini-flag pill-regress">Regressed</span>{{end}}
+                      {{if eq $run.VerdictTransition "improved"}}<span class="mini-flag badge-ok">Improved</span>{{end}}
+                    </td>
+                    <td{{if $run.MethodChangedFromPrev}} class="cell-alert"{{end}}>
+                      <code>{{$run.Method}}</code>
+                      {{if $run.MethodChangedFromPrev}}<span class="mini-flag pill-drift">Changed</span>{{end}}
+                    </td>
+                    <td{{if $run.DigestFlippedFromPrev}} class="cell-alert"{{end}}>
+                      <code>{{$run.ShortArtifactSHA}}</code>
+                      {{if $run.DigestFlippedFromPrev}}<span class="mini-flag pill-flip">Flip</span>{{end}}
+                    </td>
+                    <td>
+                      {{if $run.HasQuorum}}{{$run.QuorumBadge}}{{end}}{{if and $run.HasQuorum (ne $run.IndependenceBadge "")}} · {{end}}{{$run.IndependenceBadge}}
+                    </td>
+                    <td{{if $run.EnvironmentChangedFromPrev}} class="cell-alert"{{end}}>
+                      {{if $run.EnvironmentSummary}}<code>{{$run.EnvironmentSummary}}</code>{{else if $run.EnvironmentDigest}}<code>{{$run.EnvironmentDigest}}</code>{{else}}—{{end}}
+                      {{if $run.EnvironmentChangedFromPrev}}<span class="mini-flag pill-drift">Changed</span>{{end}}
+                    </td>
+                    <td><code>{{$run.Source}}</code></td>
+                  </tr>
+                  {{end}}
+                </tbody>
+              </table>
+            </div>
+          </article>
+          {{end}}
+        </div>
+      </section>
+      {{end}}
+
+      {{if gt (len .Reports) 0}}
+      <section class="toolbar" aria-label="Local report filter">
+        <div class="toolbar-row">
+          <div class="search-wrap">
+            <label for="filter-search" class="sr-only">Filter reports by project, summary, source path, or evidence key</label>
+            <input id="filter-search" class="search-input" type="search" placeholder="Filter by project, summary, source, or evidence…" autocomplete="off">
+          </div>
+          <div class="filter-group" role="group" aria-label="Filter reports by status">
+            <button type="button" class="btn filter-btn" data-filter="all" aria-pressed="true">All ({{len .Reports}})</button>
+            <button type="button" class="btn filter-btn" data-filter="ok" aria-pressed="false">OK ({{.Counts.OK}})</button>
+            <button type="button" class="btn filter-btn" data-filter="attention" aria-pressed="false">Attention ({{.Counts.Attention}})</button>
+            <button type="button" class="btn filter-btn" data-filter="error" aria-pressed="false">Error ({{.Counts.Error}})</button>
+            <button type="button" class="btn filter-btn" data-filter="duplicate" aria-pressed="false">Duplicates</button>
+          </div>
+          <div class="filter-group" role="group" aria-label="Filter reports by cryptographic verification">
+            <button type="button" class="btn filter-btn" data-filter="verify:current" aria-pressed="false">Current ({{.VerificationCounts.Current}})</button>
+            <button type="button" class="btn filter-btn" data-filter="verify:historical_only" aria-pressed="false">Historical Only ({{.VerificationCounts.HistoricalOnly}})</button>
+            <button type="button" class="btn filter-btn" data-filter="verify:unsigned" aria-pressed="false">Unsigned ({{.VerificationCounts.Unsigned}})</button>
+            <button type="button" class="btn filter-btn" data-filter="verify:invalid" aria-pressed="false">Invalid Sig ({{.VerificationCounts.Invalid}})</button>
+            <button type="button" class="btn filter-btn" data-filter="verify:trust_out_of_date" aria-pressed="false">Trust Out of Date ({{.VerificationCounts.TrustOutOfDate}})</button>
+          </div>
+        </div>
+        <div class="toolbar-footer">
+          <span id="filter-status" role="status" aria-live="polite">Showing {{len .Reports}} of {{len .Reports}} reports</span>
+          <div class="toolbar-actions">
+            <button type="button" class="btn btn-quiet" id="btn-expand-all">Expand all evidence</button>
+            <button type="button" class="btn btn-quiet" id="btn-collapse-all">Collapse all</button>
+            <button type="button" class="btn btn-quiet" id="btn-reset-filter">Reset filters</button>
+          </div>
+        </div>
+        <noscript>
+          <p class="noscript-note">JavaScript is disabled. All reports, provenance metadata, and expandable evidence panels remain accessible without JavaScript; only live filtering is inactive.</p>
+        </noscript>
+      </section>
+
+      <div class="section-heading">
+        <h2>Ingested Reports</h2>
+        <span class="section-count">{{len .Reports}} displayed report{{if ne (len .Reports) 1}}s{{end}}</span>
+      </div>
+
+      <div id="filter-empty" class="empty-state" hidden>
+        <h3>No matching reports</h3>
+        <p>No ingested reports match the current local filter criteria. Clear the search query or switch back to <strong>All</strong>.</p>
+      </div>
+
+      <section class="report-list" id="report-list" aria-label="Valid ecosystem reports">
+        {{range .Reports}}
+        <article class="report-card status-{{.Report.Status}}"
+                 data-status="{{.Report.Status}}"
+                 data-verification="{{.Verification.State}}"
+                 data-duplicate="{{.DuplicateFilterTag}}"
+                 data-search="{{.SearchIndex}}">
+          <div class="card-header">
+            <div class="card-title-group">
+              <span class="badge badge-{{.Report.Status}}" aria-label="Status {{.Report.Status.Label}}">
+                <span aria-hidden="true">{{.Report.Status.Symbol}}</span>
+                <span>{{.Report.Status.Label}}</span>
+              </span>
+              <span class="badge {{.Verification.State.BadgeClass}}" aria-label="Verification {{.Verification.State.Label}}" title="{{.Verification.State.AuthorityNote}}">
+                <span aria-hidden="true">{{.Verification.State.Symbol}}</span>
+                <span>{{.Verification.State.Label}}</span>
+              </span>
+              <h3 class="project-name">{{.Report.Project}}</h3>
+              {{if .DuplicateBadge}}
+              <span class="badge badge-dup">{{.DuplicateBadge}}</span>
+              {{end}}
+              {{if gt (len .ExtraTopKeys) 0}}
+              <span class="badge badge-neutral">+{{len .ExtraTopKeys}} extra top-level field{{if ne (len .ExtraTopKeys) 1}}s{{end}}</span>
+              {{end}}
+            </div>
+            <span class="card-index">Input #{{.Provenance.InputIndex}}</span>
+          </div>
+
+          <p class="card-summary">{{.Report.Summary}}</p>
+
+          <div class="card-provenance-strip">
+            <span>Source: <code>{{.Provenance.Source}}</code></span>
+            <span>Raw SHA-256: <code>{{.Provenance.ShortRawSHA}}</code></span>
+            <span>Size: <code>{{.Provenance.SizeBytes}} B</code></span>
+          </div>
+
+          {{if gt (len .PreviewFields) 0}}
+          <div class="preview-chips" aria-label="Top-level evidence preview">
+            {{range .PreviewFields}}
+            <span class="chip">
+              <span class="chip-key">{{.Key}}:</span>
+              <span class="chip-val">{{.SummaryVal}}</span>
+            </span>
+            {{end}}
+          </div>
+          {{end}}
+
+          <details class="evidence-panel">
+            <summary>
+              <span class="summary-left">Inspect evidence &amp; provenance</span>
+              <span class="summary-meta">{{.ResultKeyCount}} key{{if ne .ResultKeyCount 1}}s{{end}}</span>
+            </summary>
+            <div class="evidence-body">
+              <h4 class="sub-heading">Structured Evidence (result)</h4>
+              {{if gt (len .EvidenceFields) 0}}
+              <table class="kv-table">
+                <tbody>
+                  {{range .EvidenceFields}}
+                  <tr>
+                    <th scope="row">{{.Key}}</th>
+                    <td>{{if .IsComplex}}<pre class="code-block"><code>{{.Value}}</code></pre>{{else}}{{.Value}}{{end}}</td>
+                  </tr>
+                  {{end}}
+                </tbody>
+              </table>
+              {{else}}
+              <p class="kpi-sub">Empty result object (<code>{}</code>).</p>
+              {{end}}
+
+              <h4 class="sub-heading spaced">Raw Canonical Result JSON</h4>
+              <pre class="code-block"><code>{{.ResultPrettyJSON}}</code></pre>
+
+              <h4 class="sub-heading spaced">Provenance &amp; Integrity</h4>
+              <table class="kv-table">
+                <tbody>
+                  <tr>
+                    <th scope="row">Source Path</th>
+                    <td>{{.Provenance.Source}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Ingestion Index</th>
+                    <td>#{{.Provenance.InputIndex}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Raw File SHA-256</th>
+                    <td>{{.Provenance.RawSHA256}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Canonical Payload SHA-256</th>
+                    <td>{{.Provenance.CanonicalSHA256}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Size (Bytes)</th>
+                    <td>{{.Provenance.SizeBytes}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Ingested At (UTC)</th>
+                    <td>{{.Provenance.IngestedAt}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Schema</th>
+                    <td>{{.Report.Schema}}</td>
+                  </tr>
+                  <tr>
+                    <th scope="row">Verification State</th>
+                    <td>{{.Verification.State}} ({{.Verification.State.Label}}) — {{.Verification.State.AuthorityNote}}</td>
+                  </tr>
+                  {{if .Verification.PacketID}}
+                  <tr>
+                    <th scope="row">Attestation Packet ID</th>
+                    <td>{{.Verification.PacketID}}</td>
+                  </tr>
+                  {{end}}
+                  {{if .Verification.SignerID}}
+                  <tr>
+                    <th scope="row">Verified Signer ID</th>
+                    <td>{{.Verification.SignerID}}</td>
+                  </tr>
+                  {{end}}
+                  {{if .Verification.Domain}}
+                  <tr>
+                    <th scope="row">Trust Context</th>
+                    <td>domain={{.Verification.Domain}}{{if .Verification.Principal}} · principal={{.Verification.Principal}}{{end}}{{if .Verification.Role}} · role={{.Verification.Role}}{{end}}{{if .Verification.Scope}} · scope={{.Verification.Scope}}{{end}}{{if .Verification.Audience}} · audience={{.Verification.Audience}}{{end}}</td>
+                  </tr>
+                  {{end}}
+                  {{if .Verification.CheckedHeadSeq}}
+                  <tr>
+                    <th scope="row">Checked Trust Head</th>
+                    <td>seq {{.Verification.CheckedHeadSeq}} ({{.Verification.CheckedHeadHash}})</td>
+                  </tr>
+                  {{end}}
+                  {{if .Verification.SignedAtUTC}}
+                  <tr>
+                    <th scope="row">Signed At (UTC)</th>
+                    <td>{{.Verification.SignedAtUTC}}</td>
+                  </tr>
+                  {{end}}
+                  {{if .Verification.HasTimeBracket}}
+                  <tr>
+                    <th scope="row">Independent Time Bracket</th>
+                    <td>[{{.Verification.EarliestUTC}}, {{.Verification.LatestUTC}}] ({{.Verification.Witnesses}} clock witness{{if ne .Verification.Witnesses 1}}es{{end}}{{if .Verification.ProfileSHA256}} · profile {{.Verification.ProfileSHA256}}{{end}})</td>
+                  </tr>
+                  {{end}}
+                  {{if .Verification.FailureCode}}
+                  <tr>
+                    <th scope="row">Verification Failure Code</th>
+                    <td>{{.Verification.FailureCode}}</td>
+                  </tr>
+                  {{end}}
+                  {{if .Verification.Detail}}
+                  <tr>
+                    <th scope="row">Verification Detail</th>
+                    <td>{{.Verification.Detail}}</td>
+                  </tr>
+                  {{end}}
+                  {{if .IsDuplicate}}
+                  <tr>
+                    <th scope="row">Duplicate Reference</th>
+                    <td>{{.DuplicateKind}} duplicate of input #{{.DuplicateOfIndex}} ({{.DuplicateOfSource}})</td>
+                  </tr>
+                  {{end}}
+                  {{if gt (len .ExtraTopKeys) 0}}
+                  <tr>
+                    <th scope="row">Extra Top-Level Keys</th>
+                    <td>{{range $i, $k := .ExtraTopKeys}}{{if $i}}, {{end}}{{$k}}{{end}}</td>
+                  </tr>
+                  {{end}}
+                </tbody>
+              </table>
+            </div>
+          </details>
+        </article>
+        {{end}}
+      </section>
+      {{end}}
+<!-- @fari:diagnostics -->
+    </main>
+  </div>
+
+  <script>
+/* @fari:templates/filter/filter_gen.js */
+(function () {
+  "use strict";
+  var F = window.LegatusFilter;
+  var REPORT_KIND = {
+    all: F.FilterAll, ok: F.FilterOk, attention: F.FilterAttention, error: F.FilterError, duplicate: F.FilterDuplicate,
+    "verify:current": F.FilterVerifyCurrent, "verify:historical_only": F.FilterVerifyHistoricalOnly,
+    "verify:unsigned": F.FilterVerifyUnsigned, "verify:invalid": F.FilterVerifyInvalid, "verify:trust_out_of_date": F.FilterVerifyTrustOutOfDate
+  };
+
+  function wireFilter(cfg) {
+    var container = document.getElementById(cfg.listId);
+    if (!container) return;
+    var cards = Array.prototype.slice.call(container.querySelectorAll(cfg.cardSelector));
+    var searchInput = document.getElementById(cfg.searchId), statusText = document.getElementById(cfg.statusId);
+    var emptyBox = document.getElementById(cfg.emptyId), buttons = Array.prototype.slice.call(document.querySelectorAll(cfg.btnSelector));
+    var expandBtn = document.getElementById(cfg.expandId), collapseBtn = document.getElementById(cfg.collapseId), resetBtn = document.getElementById(cfg.resetId);
+    var active = "all";
+
+    function apply() {
+      var query = searchInput ? searchInput.value.trim().toLowerCase() : "";
+      var visible = 0;
+      for (var i = 0; i < cards.length; i++) {
+        var card = cards[i], hay = card.getAttribute("data-search") || "";
+        var match = cfg.matchFilter(card, active, query === "" || hay.indexOf(query) !== -1);
+        card.hidden = !match;
+        if (match) visible++;
+      }
+      if (statusText) statusText.textContent = "Showing " + visible + " of " + cards.length + " " + cfg.noun;
+      if (emptyBox) emptyBox.hidden = visible !== 0;
+    }
+
+    for (var j = 0; j < buttons.length; j++) {
+      buttons[j].addEventListener("click", function (ev) {
+        var btn = ev.currentTarget;
+        active = btn.getAttribute(cfg.filterAttr) || "all";
+        for (var k = 0; k < buttons.length; k++) buttons[k].setAttribute("aria-pressed", buttons[k] === btn ? "true" : "false");
+        apply();
+      });
+    }
+    if (searchInput) searchInput.addEventListener("input", apply);
+    if (expandBtn) expandBtn.addEventListener("click", function () {
+      var panels = container.querySelectorAll("details.evidence-panel");
+      for (var i = 0; i < panels.length; i++) panels[i].open = true;
+    });
+    if (collapseBtn) collapseBtn.addEventListener("click", function () {
+      var panels = container.querySelectorAll("details.evidence-panel");
+      for (var i = 0; i < panels.length; i++) panels[i].open = false;
+    });
+    if (resetBtn) resetBtn.addEventListener("click", function () {
+      active = "all";
+      if (searchInput) searchInput.value = "";
+      for (var k = 0; k < buttons.length; k++) buttons[k].setAttribute("aria-pressed", buttons[k].getAttribute(cfg.filterAttr) === "all" ? "true" : "false");
+      apply();
+    });
+  }
+
+  wireFilter({
+    listId: "report-list", cardSelector: ".report-card", searchId: "filter-search", statusId: "filter-status", emptyId: "filter-empty",
+    btnSelector: ".filter-btn", filterAttr: "data-filter", expandId: "btn-expand-all", collapseId: "btn-collapse-all", resetId: "btn-reset-filter", noun: "reports",
+    matchFilter: function (card, active, textMatch) {
+      return F.matchReportFilter(REPORT_KIND[active] || F.FilterAll, card.getAttribute("data-status") || "", card.getAttribute("data-duplicate") || "", card.getAttribute("data-verification") || "", textMatch);
+    }
+  });
+  wireFilter({
+    listId: "repro-list", cardSelector: ".repro-card", searchId: "repro-search", statusId: "repro-filter-status", emptyId: "repro-filter-empty",
+    btnSelector: ".repro-filter-btn", filterAttr: "data-repro-filter", expandId: "btn-repro-expand", collapseId: "btn-repro-collapse", resetId: "btn-repro-reset", noun: "reproductions",
+    matchFilter: function (card, active, textMatch) {
+      return F.matchReproFilter(active === "all", (card.getAttribute("data-verdict") || "") === active, textMatch);
+    }
+  });
+})();
+  </script>
+</body>
+</html>

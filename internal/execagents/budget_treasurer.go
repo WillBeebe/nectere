@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
@@ -12,6 +13,8 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/compute"
+	"github.com/WillBeebe/nexum/v3/chargeledger"
 )
 
 const (
@@ -53,18 +56,88 @@ type MemberUsageSample struct {
 	Tokens     uint64 `json:"tokens"`
 }
 
+// ComputeCreditSnapshot captures the local compute credit envelope (from
+// nexum/v3/chargeledger ScopeSnapshot) alongside per-peer reciprocity balances
+// (from compute.ReciprocityLedger) for deterministic budget evaluation.
+type ComputeCreditSnapshot struct {
+	ScopeName           string                       `json:"scope_name,omitempty"`
+	TotalCredits        uint64                       `json:"total_credits,omitempty"`
+	Available           uint64                       `json:"available"`
+	Reserved            uint64                       `json:"reserved,omitempty"`
+	Spent               uint64                       `json:"spent,omitempty"`
+	MinRequired         uint64                       `json:"min_required,omitempty"`
+	ChargeLedger        *chargeledger.ScopeSnapshot  `json:"charge_ledger,omitempty"`
+	ReciprocityBalances []compute.ReciprocityBalance `json:"reciprocity_balances,omitempty"`
+}
+
+// ComputeCreditProvider optionally fetches a live ComputeCreditSnapshot from
+// local chargeledger and ReciprocityLedger state when not supplied inline.
+type ComputeCreditProvider func(ctx context.Context, swarmID string) (*ComputeCreditSnapshot, error)
+
+// ComputeCreditSnapshotFromChargeLedger builds a ComputeCreditSnapshot from a
+// verified chargeledger.ScopeSnapshot for scope (defaulting to snap.RootScope).
+func ComputeCreditSnapshotFromChargeLedger(snap chargeledger.ScopeSnapshot, scope string) ComputeCreditSnapshot {
+	target := strings.TrimSpace(scope)
+	if target == "" {
+		target = snap.RootScope
+	}
+	out := ComputeCreditSnapshot{
+		ScopeName:    target,
+		TotalCredits: snap.RootMax,
+	}
+	if acct, ok := snap.Scopes[target]; ok {
+		out.Available = acct.Available
+		out.Reserved = acct.Reserved
+		out.Spent = acct.Spent
+		if acctTotal, err := acct.Total(); err == nil && acctTotal > 0 {
+			if target != snap.RootScope || out.TotalCredits == 0 {
+				out.TotalCredits = acctTotal
+			}
+		}
+	}
+	return out
+}
+
+// PeerCreditsFromReciprocity projects bilateral ReciprocityBalance entries into
+// a deterministic map of peer party ID -> locally available compute credits.
+func PeerCreditsFromReciprocity(balances []compute.ReciprocityBalance) map[string]int64 {
+	if len(balances) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(balances))
+	for _, b := range balances {
+		peer := strings.TrimSpace(b.PeerParty)
+		if peer == "" {
+			continue
+		}
+		avail := clampUint64ToInt64(b.LocalAvailable)
+		if prev, exists := out[peer]; !exists || avail < prev {
+			out[peer] = avail
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
 // BudgetTreasurerInput is the deterministic turn payload for tree-budget-treasurer.
 type BudgetTreasurerInput struct {
-	SwarmID              string                `json:"swarm_id,omitempty"`
-	NowUTC               string                `json:"now_utc,omitempty"`
-	Budget               TreeBudgetSnapshot    `json:"budget"`
-	Children             []ChildBudgetSnapshot `json:"children,omitempty"`
-	MemberUsages         []MemberUsageSample   `json:"member_usages,omitempty"`
-	WarnThresholdPct     float64               `json:"warn_threshold_pct,omitempty"`
-	CriticalThresholdPct float64               `json:"critical_threshold_pct,omitempty"`
-	HardLimitPct         float64               `json:"hard_limit_pct,omitempty"`
-	FetchFromSidecar     bool                  `json:"fetch_from_sidecar,omitempty"`
-	EmitAdvisory         bool                  `json:"emit_advisory,omitempty"`
+	SwarmID                 string                 `json:"swarm_id,omitempty"`
+	NowUTC                  string                 `json:"now_utc,omitempty"`
+	Budget                  TreeBudgetSnapshot     `json:"budget"`
+	Children                []ChildBudgetSnapshot  `json:"children,omitempty"`
+	MemberUsages            []MemberUsageSample    `json:"member_usages,omitempty"`
+	WarnThresholdPct        float64                `json:"warn_threshold_pct,omitempty"`
+	CriticalThresholdPct    float64                `json:"critical_threshold_pct,omitempty"`
+	HardLimitPct            float64                `json:"hard_limit_pct,omitempty"`
+	ComputeCreditsRemaining *int64                 `json:"compute_credits_remaining,omitempty"`
+	ComputeCreditsTotal     uint64                 `json:"compute_credits_total,omitempty"`
+	MinComputeCredit        uint64                 `json:"min_compute_credit,omitempty"`
+	PeerCredits             map[string]int64       `json:"peer_credits,omitempty"`
+	ComputeSnapshot         *ComputeCreditSnapshot `json:"compute_snapshot,omitempty"`
+	FetchFromSidecar        bool                   `json:"fetch_from_sidecar,omitempty"`
+	EmitAdvisory            bool                   `json:"emit_advisory,omitempty"`
 }
 
 // BudgetAction recommends a concrete deterministic budget-enforcement step.
@@ -100,6 +173,11 @@ type BudgetTreasurerReport struct {
 	NewlyCrossedWarn        bool                `json:"newly_crossed_warn,omitempty"`
 	DeadlineExceeded        bool                `json:"deadline_exceeded,omitempty"`
 	IdleExpired             bool                `json:"idle_expired,omitempty"`
+	ComputeCreditsRemaining *int64              `json:"compute_credits_remaining,omitempty"`
+	ComputeUtilizationPct   float64             `json:"compute_utilization_pct,omitempty"`
+	ComputeCreditsDepleted  bool                `json:"compute_credits_depleted,omitempty"`
+	PeerCredits             map[string]int64    `json:"peer_credits,omitempty"`
+	DepletedPeers           []string            `json:"depleted_peers,omitempty"`
 	ChildReports            []ChildBudgetReport `json:"child_reports,omitempty"`
 	RecommendedActions      []BudgetAction      `json:"recommended_actions,omitempty"`
 	AdvisoryPosted          bool                `json:"advisory_posted,omitempty"`
@@ -113,9 +191,10 @@ type budgetObservation struct {
 
 // BudgetTreasurerEngine implements Core-20 Agent "tree-budget-treasurer".
 type BudgetTreasurerEngine struct {
-	mu      sync.Mutex
-	history map[string]budgetObservation
-	now     func() time.Time
+	mu             sync.Mutex
+	history        map[string]budgetObservation
+	now            func() time.Time
+	creditProvider ComputeCreditProvider
 }
 
 // NewBudgetTreasurerEngine creates a deterministic tree-budget-treasurer engine.
@@ -123,9 +202,20 @@ func NewBudgetTreasurerEngine() *BudgetTreasurerEngine {
 	return &BudgetTreasurerEngine{history: make(map[string]budgetObservation), now: func() time.Time { return time.Now().UTC() }}
 }
 
+// SetComputeCreditProvider installs (or clears when fn == nil) an optional live
+// compute credit snapshot provider backed by chargeledger + ReciprocityLedger.
+func (e *BudgetTreasurerEngine) SetComputeCreditProvider(fn ComputeCreditProvider) {
+	if e == nil {
+		return
+	}
+	e.mu.Lock()
+	e.creditProvider = fn
+	e.mu.Unlock()
+}
+
 func (e *BudgetTreasurerEngine) Name() string { return "tree-budget-treasurer" }
 func (e *BudgetTreasurerEngine) Capabilities() []string {
-	return []string{"tree_budget_monitor", "wtu_accounting", "burn_rate_tte", "child_cap_enforcement", "ttl_check"}
+	return []string{"tree_budget_monitor", "wtu_accounting", "burn_rate_tte", "child_cap_enforcement", "ttl_check", "compute_credit_accounting"}
 }
 
 // CostTierWeight matches swarm.CostTierWeight: trivial=1, standard=2, complex=4, critical=8.
@@ -184,21 +274,34 @@ func (e *BudgetTreasurerEngine) HandleTurn(ctx context.Context, client SidecarCl
 	if in.FetchFromSidecar && client != nil && swarmID != "default" {
 		e.enrichFromSidecar(ctx, client, swarmID, &in)
 	}
+	e.mu.Lock()
+	creditProvider := e.creditProvider
+	e.mu.Unlock()
+	if creditProvider != nil && in.ComputeSnapshot == nil {
+		if snap, pErr := creditProvider(ctx, swarmID); pErr == nil && snap != nil {
+			in.ComputeSnapshot = snap
+		}
+	}
 	rep := e.evaluate(swarmID, in, now)
 	mcpCalls := 0
-	if in.EmitAdvisory && swarmID != "default" && len(rep.RecommendedActions) > 0 && rep.Status != "ok" && (rep.Status != "warn_80" || rep.NewlyCrossedWarn) {
+	if in.EmitAdvisory && swarmID != "default" && len(rep.RecommendedActions) > 0 && rep.Status != "ok" && (rep.Status != "warn_80" || rep.NewlyCrossedWarn || rep.ComputeCreditsDepleted) {
 		kind := "finding"
-		if rep.Status == "exceeded" || rep.Status == "deadline_exceeded" || rep.Status == "critical_95" {
+		if rep.Status == "exceeded" || rep.Status == "deadline_exceeded" || rep.Status == "critical_95" || rep.ComputeCreditsDepleted {
 			kind = "hazard"
 		}
 		reasons := mapSlice(rep.RecommendedActions, func(a BudgetAction) string { return fmt.Sprintf("[%s] %s: %s", a.Severity, a.Kind, a.Reason) })
 		rep.AdvisoryPosted = tryPostAdvisory(ctx, client, swarmID, kind, "budget",
 			fmt.Sprintf("TreeBudget %s (%.1f%%)", rep.Status, rep.EffectiveUtilizationPct), strings.Join(reasons, "\n"), "budget", &mcpCalls)
 	}
+	summary := fmt.Sprintf("budget-treasurer %s on %s: util=%.1f%% (tokens=%d/%d, wtu=%d/%d, actions=%d)",
+		rep.Status, swarmID, rep.EffectiveUtilizationPct, rep.EffectiveUsedTokens, in.Budget.MaxTokens, rep.EffectiveUsedWTU, in.Budget.MaxWeightedUnits, len(rep.RecommendedActions))
+	if rep.ComputeCreditsRemaining != nil {
+		summary = fmt.Sprintf("budget-treasurer %s on %s: util=%.1f%% (tokens=%d/%d, wtu=%d/%d, compute_credits=%d, actions=%d)",
+			rep.Status, swarmID, rep.EffectiveUtilizationPct, rep.EffectiveUsedTokens, in.Budget.MaxTokens, rep.EffectiveUsedWTU, in.Budget.MaxWeightedUnits, *rep.ComputeCreditsRemaining, len(rep.RecommendedActions))
+	}
 	return TurnResponse{
 		Action: rep.Status, Data: rep, MCPCalls: mcpCalls,
-		Summary: fmt.Sprintf("budget-treasurer %s on %s: util=%.1f%% (tokens=%d/%d, wtu=%d/%d, actions=%d)",
-			rep.Status, swarmID, rep.EffectiveUtilizationPct, rep.EffectiveUsedTokens, in.Budget.MaxTokens, rep.EffectiveUsedWTU, in.Budget.MaxWeightedUnits, len(rep.RecommendedActions)),
+		Summary: summary,
 	}, nil
 }
 
@@ -283,7 +386,159 @@ func (e *BudgetTreasurerEngine) evaluate(swarmID string, in BudgetTreasurerInput
 		}
 		rep.ChildReports = append(rep.ChildReports, cr)
 	}
+
+	evaluateComputeCredits(swarmID, in, warnPct, critPct, &rep)
 	return rep
+}
+
+func evaluateComputeCredits(swarmID string, in BudgetTreasurerInput, warnPct, critPct float64, rep *BudgetTreasurerReport) {
+	if in.ComputeCreditsRemaining == nil && len(in.PeerCredits) == 0 && in.ComputeSnapshot == nil {
+		return
+	}
+
+	var (
+		hasRemaining bool
+		remaining    int64
+		totalCredits = in.ComputeCreditsTotal
+		minRequired  = in.MinComputeCredit
+	)
+	if in.ComputeCreditsRemaining != nil {
+		hasRemaining = true
+		remaining = *in.ComputeCreditsRemaining
+	}
+
+	peerCredits := make(map[string]int64, len(in.PeerCredits))
+	for peer, credits := range in.PeerCredits {
+		if trimmed := strings.TrimSpace(peer); trimmed != "" {
+			peerCredits[trimmed] = credits
+		}
+	}
+
+	if snap := in.ComputeSnapshot; snap != nil {
+		if snap.MinRequired > minRequired {
+			minRequired = snap.MinRequired
+		}
+		effSnap := *snap
+		hasLocalSnap := snap.TotalCredits > 0 || snap.Available > 0 || snap.Reserved > 0 || snap.Spent > 0
+		if snap.ChargeLedger != nil {
+			fromLedger := ComputeCreditSnapshotFromChargeLedger(*snap.ChargeLedger, snap.ScopeName)
+			if !hasLocalSnap || fromLedger.Available < effSnap.Available {
+				effSnap.Available = fromLedger.Available
+			}
+			if fromLedger.TotalCredits > effSnap.TotalCredits {
+				effSnap.TotalCredits = fromLedger.TotalCredits
+			}
+			if fromLedger.Reserved > effSnap.Reserved {
+				effSnap.Reserved = fromLedger.Reserved
+			}
+			if fromLedger.Spent > effSnap.Spent {
+				effSnap.Spent = fromLedger.Spent
+			}
+			hasLocalSnap = true
+		}
+		if hasLocalSnap {
+			avail := clampUint64ToInt64(effSnap.Available)
+			if !hasRemaining || avail < remaining {
+				remaining = avail
+				hasRemaining = true
+			}
+			totalCredits = max(totalCredits, effSnap.TotalCredits)
+			if sum := saturatingAddUint64(saturatingAddUint64(effSnap.Available, effSnap.Reserved), effSnap.Spent); sum > totalCredits {
+				totalCredits = sum
+			}
+		}
+		for peer, avail := range PeerCreditsFromReciprocity(snap.ReciprocityBalances) {
+			if prev, exists := peerCredits[peer]; !exists || avail < prev {
+				peerCredits[peer] = avail
+			}
+		}
+	}
+
+	if hasRemaining {
+		remCopy := remaining
+		rep.ComputeCreditsRemaining = &remCopy
+		if totalCredits > 0 {
+			var util float64
+			if remaining <= 0 {
+				util = 100.0
+			} else {
+				remU := uint64(remaining)
+				if remU < totalCredits {
+					util = pctOf(totalCredits-remU, totalCredits)
+				}
+			}
+			rep.ComputeUtilizationPct = round1(util)
+		}
+		depleted := remaining <= 0 || (minRequired > 0 && uint64(remaining) < minRequired)
+		switch {
+		case depleted:
+			rep.ComputeCreditsDepleted = true
+			rep.RecommendedActions = append(rep.RecommendedActions, BudgetAction{
+				Kind:     "insufficient_compute_credit",
+				Target:   swarmID,
+				Severity: "critical",
+				Reason:   fmt.Sprintf("local compute credits remaining %d below required %d", remaining, max(minRequired, 1)),
+			})
+			if rep.Status != "deadline_exceeded" {
+				rep.Status = "exceeded"
+			}
+		case totalCredits > 0 && rep.ComputeUtilizationPct >= critPct:
+			rep.RecommendedActions = append(rep.RecommendedActions, BudgetAction{
+				Kind:     "throttle_remote_compute",
+				Target:   swarmID,
+				Severity: "critical",
+				Reason:   fmt.Sprintf("compute credit utilization critical (%.1f%% >= %.1f%%, remaining=%d/%d)", rep.ComputeUtilizationPct, critPct, remaining, totalCredits),
+			})
+			if rep.Status == "ok" || rep.Status == "warn_80" {
+				rep.Status = "critical_95"
+			}
+		case totalCredits > 0 && rep.ComputeUtilizationPct >= warnPct:
+			rep.RecommendedActions = append(rep.RecommendedActions, BudgetAction{
+				Kind:     "warn_compute_credit",
+				Target:   swarmID,
+				Severity: "warn",
+				Reason:   fmt.Sprintf("compute credit utilization crossed %.0f%% warning threshold (%.1f%%, remaining=%d/%d)", warnPct, rep.ComputeUtilizationPct, remaining, totalCredits),
+			})
+			if rep.Status == "ok" {
+				rep.Status = "warn_80"
+			}
+		}
+	}
+
+	if len(peerCredits) > 0 {
+		rep.PeerCredits = maps.Clone(peerCredits)
+		peers := make([]string, 0, len(peerCredits))
+		for p := range peerCredits {
+			peers = append(peers, p)
+		}
+		slices.Sort(peers)
+		for _, peer := range peers {
+			avail := peerCredits[peer]
+			if avail <= 0 || (minRequired > 0 && uint64(avail) < minRequired) {
+				rep.DepletedPeers = append(rep.DepletedPeers, peer)
+				rep.RecommendedActions = append(rep.RecommendedActions, BudgetAction{
+					Kind:     "insufficient_compute_credit",
+					Target:   peer,
+					Severity: "warn",
+					Reason:   fmt.Sprintf("peer %s compute credit %d below required %d", peer, avail, max(minRequired, 1)),
+				})
+			}
+		}
+	}
+}
+
+func clampUint64ToInt64(v uint64) int64 {
+	if v > math.MaxInt64 {
+		return math.MaxInt64
+	}
+	return int64(v)
+}
+
+func saturatingAddUint64(a, b uint64) uint64 {
+	if math.MaxUint64-a < b {
+		return math.MaxUint64
+	}
+	return a + b
 }
 
 func (e *BudgetTreasurerEngine) enrichFromSidecar(ctx context.Context, client SidecarClient, swarmID string, in *BudgetTreasurerInput) {

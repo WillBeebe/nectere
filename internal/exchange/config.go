@@ -28,7 +28,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 	"github.com/WillBeebe/nexum/v3/chargeledger"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/pactum"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 const ConfigEnv = "NECTERE_COMPUTE_CONFIG"

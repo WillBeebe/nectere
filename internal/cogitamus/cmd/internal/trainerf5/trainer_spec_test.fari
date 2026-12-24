@@ -1,0 +1,20 @@
+generator gen_seeds
+  kind int_range
+  output Int64
+  min_int 1
+  max_int 10000
+end
+
+property value_oracle_monotone
+  forall s: Int64 from gen_seeds
+  invariant prop_value_monotone(s)
+  max_cases 32
+  shrink_max_steps 8
+end
+
+scenario trainer_smoke
+  entry spec_trainer_smoke
+  seed 42
+  event at 0ms call 0
+  assert smoke_pass spec_trainer_smoke(0) == true "all 10 cost-taper and context-elasticity oracles and SplitMix64 generators pass"
+end

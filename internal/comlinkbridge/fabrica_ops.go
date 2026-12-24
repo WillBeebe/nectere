@@ -14,7 +14,6 @@ import (
 	"weak"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
 	"github.com/WillBeebe/nectere/v2/internal/portusfetch"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
@@ -32,17 +31,90 @@ const (
 	OpFabricaCapacity = "fabrica_capacity"
 	OpFabricaResp     = "fabrica_resp"
 
+	fabricaRequestIDDomain = "nectere/fabrica/request/v1"
+
 	defaultFabricaRPCTimeout = 10 * time.Second
 	maxFabricaRPCTimeout     = 30 * time.Second
 	maxFabricaPayloadBytes   = 48 * 1024
 )
 
 var (
-	ErrNoFabricaPeer        = errors.New("comlinkbridge: no eligible peer advertising fabrica_compute capability")
-	ErrFabricaDisabled      = errors.New("comlinkbridge: remote fabrica admission disabled on peer")
-	ErrFabricaAuthInvalid   = errors.New("comlinkbridge: invalid Nexum authorization for fabrica request")
-	ErrFabricaOwnerMismatch = errors.New("comlinkbridge: fabrica request owner must match verified peer")
+	ErrNoFabricaPeer          = errors.New("comlinkbridge: no eligible peer advertising fabrica_compute capability")
+	ErrFabricaDisabled        = errors.New("comlinkbridge: remote fabrica admission disabled on peer")
+	ErrFabricaAuthInvalid     = errors.New("comlinkbridge: invalid Nexum authorization for fabrica request")
+	ErrFabricaOwnerMismatch   = errors.New("comlinkbridge: fabrica request owner must match verified peer")
+	ErrFabricaBindingMismatch = errors.New("comlinkbridge: fabrica reservation does not match Nexum lease binding")
 )
+
+// FabricaLeaseRef identifies the signed Nexum task lease (and optional Comlink
+// agreement protocol ID) bound to a remote Fabrica reservation.
+type FabricaLeaseRef struct {
+	GoalID      string `json:"goal_id"`
+	TaskID      string `json:"task_id"`
+	ProtocolID  string `json:"protocol_id"`
+	Generation  uint64 `json:"generation"`
+	WorkerID    string `json:"worker_id"`
+	GrantDigest string `json:"grant_digest"`
+	AgreementID string `json:"agreement_id,omitempty"`
+}
+
+func fabricaRequestIDForLease(ref FabricaLeaseRef) string {
+	return nex.Hash(struct {
+		Domain string          `json:"domain"`
+		Ref    FabricaLeaseRef `json:"ref"`
+	}{fabricaRequestIDDomain, ref})
+}
+
+// FabricaLeaseBinding persists the link between a Fabrica reservation, its
+// monotonic fence token, the Nexum lease, and physical visible devices.
+type FabricaLeaseBinding struct {
+	ReservationID  string                    `json:"reservation_id"`
+	FenceToken     uint64                    `json:"fence_token"`
+	RequestID      string                    `json:"request_id"`
+	GrantsSHA256   string                    `json:"grants_sha256,omitempty"`
+	Lease          FabricaLeaseRef           `json:"lease"`
+	Profile        string                    `json:"profile,omitempty"`
+	RunID          string                    `json:"run_id,omitempty"`
+	NodeID         string                    `json:"node_id,omitempty"`
+	Unit           string                    `json:"unit,omitempty"`
+	VisibleDevices []int64                   `json:"visible_devices,omitempty"`
+	Before         fabrica.MachineStatus     `json:"before"`
+	During         fabrica.MachineStatus     `json:"during"`
+	Status         fabrica.ReservationStatus `json:"status"`
+}
+
+// FabricaGrant is returned when a remote Fabrica reservation or extension commits.
+type FabricaGrant struct {
+	Reservation fabrica.Reservation   `json:"reservation"`
+	Binding     FabricaLeaseBinding   `json:"binding"`
+	Preempted   []fabrica.Reservation `json:"preempted,omitempty"`
+}
+
+// FabricaTranscript captures verifiable capacity state for a released reservation.
+type FabricaTranscript struct {
+	Reservation fabrica.Reservation   `json:"reservation"`
+	Binding     FabricaLeaseBinding   `json:"binding"`
+	After       fabrica.MachineStatus `json:"after"`
+	Digest      string                `json:"digest"`
+}
+
+// FabricaComputeOwner is the single local compute pool owner interface backing
+// inbound Comlink Fabrica compute RPCs (implemented directly by
+// *commons.Service without introducing SQLite driver imports into comlinkbridge).
+type FabricaComputeOwner interface {
+	FabricaSnapshot(ctx context.Context) (fabrica.Snapshot, error)
+	FabricaGet(ctx context.Context, reservationID string) (fabrica.Reservation, bool, error)
+	FabricaReserve(ctx context.Context, owner, leaseBindingDigest string, req fabrica.ReserveRequest, allowPreemption bool) (fabrica.Reservation, []int64, fabrica.MachineStatus, fabrica.MachineStatus, []fabrica.Reservation, error)
+	FabricaExtend(ctx context.Context, reservationID string, fenceToken uint64, leaseBindingDigest string, extra time.Duration) (fabrica.Reservation, []int64, error)
+	FabricaRelease(ctx context.Context, reservationID string, fenceToken uint64, leaseBindingDigest string) (fabrica.Reservation, fabrica.MachineStatus, error)
+}
+
+func fabricaLeaseBindingDigest(ref FabricaLeaseRef) string {
+	return nex.Hash(struct {
+		Domain string          `json:"domain"`
+		Lease  FabricaLeaseRef `json:"lease"`
+	}{"nectere/comlink/fabrica-lease-binding/v1", ref})
+}
 
 // IsFabricaOp reports whether op is a cross-host Fabrica compute wire op.
 func IsFabricaOp(op string) bool {
@@ -188,12 +260,12 @@ type fabricaWireRequest struct {
 }
 
 type fabricaWireResponse struct {
-	RequestID  string                   `json:"request_id"`
-	Grant      *fabricaadmit.Grant      `json:"grant,omitempty"`
-	Transcript *fabricaadmit.Transcript `json:"transcript,omitempty"`
-	Snapshot   *fabrica.Snapshot        `json:"snapshot,omitempty"`
-	ErrorCode  string                   `json:"error_code,omitempty"`
-	Error      string                   `json:"error,omitempty"`
+	RequestID  string             `json:"request_id"`
+	Grant      *FabricaGrant      `json:"grant,omitempty"`
+	Transcript *FabricaTranscript `json:"transcript,omitempty"`
+	Snapshot   *fabrica.Snapshot  `json:"snapshot,omitempty"`
+	ErrorCode  string             `json:"error_code,omitempty"`
+	Error      string             `json:"error,omitempty"`
 }
 
 // RemoteFabricaMember describes one peer slot in a cross-host gang reservation.
@@ -204,10 +276,10 @@ type RemoteFabricaMember struct {
 	AllowPreemption bool
 }
 
-// RemoteFabricaGrant pairs a remote peer identifier with its admitted Grant.
+// RemoteFabricaGrant pairs a remote peer identifier with its admitted FabricaGrant.
 type RemoteFabricaGrant struct {
-	Peer  string             `json:"peer"`
-	Grant fabricaadmit.Grant `json:"grant"`
+	Peer  string       `json:"peer"`
+	Grant FabricaGrant `json:"grant"`
 }
 
 type pendingFabricaRPC struct {
@@ -216,9 +288,9 @@ type pendingFabricaRPC struct {
 }
 
 type peerFabricaState struct {
-	mu       sync.Mutex
-	admitter *fabricaadmit.Admitter
-	pending  map[string]pendingFabricaRPC
+	mu      sync.Mutex
+	owner   FabricaComputeOwner
+	pending map[string]pendingFabricaRPC
 }
 
 var (
@@ -265,29 +337,30 @@ func (f *PeerSessions) loadFabricaState() *peerFabricaState {
 	return st
 }
 
-// SetFabricaAdmitter attaches (or clears when a == nil) the durable local
-// Fabrica admitter serving inbound Comlink compute RPCs.
-func (f *PeerSessions) SetFabricaAdmitter(a *fabricaadmit.Admitter) {
+// SetFabricaComputeOwner attaches (or clears when owner == nil) the unified
+// local Fabrica Commons compute pool owner (*commons.Service) serving inbound
+// Comlink compute RPCs.
+func (f *PeerSessions) SetFabricaComputeOwner(owner FabricaComputeOwner) {
 	if f == nil {
 		return
 	}
 	defer runtime.KeepAlive(f)
-	if a == nil {
+	if owner == nil {
 		if st := f.loadFabricaState(); st != nil {
 			st.mu.Lock()
-			st.admitter = nil
+			st.owner = nil
 			st.mu.Unlock()
 		}
 		return
 	}
 	st := f.getOrCreateFabricaState()
 	st.mu.Lock()
-	st.admitter = a
+	st.owner = owner
 	st.mu.Unlock()
 }
 
-// FabricaAdmitter returns the local Fabrica admitter, or nil.
-func (f *PeerSessions) FabricaAdmitter() *fabricaadmit.Admitter {
+// FabricaComputeOwner returns the unified local Fabrica compute owner, or nil.
+func (f *PeerSessions) FabricaComputeOwner() FabricaComputeOwner {
 	if f == nil {
 		return nil
 	}
@@ -297,26 +370,43 @@ func (f *PeerSessions) FabricaAdmitter() *fabricaadmit.Admitter {
 		return nil
 	}
 	st.mu.Lock()
-	a := st.admitter
+	owner := st.owner
 	st.mu.Unlock()
-	return a
+	return owner
 }
 
-func (f *PeerSessions) RequestFabricaReserve(ctx context.Context, peer string, auth FabricaNexumAuth, req fabrica.ReserveRequest, allowPreemption bool) (fabricaadmit.Grant, string, error) {
+// HasFabricaComputeOwner reports whether a unified FabricaComputeOwner is
+// attached for serving inbound compute RPCs.
+func (f *PeerSessions) HasFabricaComputeOwner() bool {
+	if f == nil {
+		return false
+	}
+	defer runtime.KeepAlive(f)
+	st := f.loadFabricaState()
+	if st == nil {
+		return false
+	}
+	st.mu.Lock()
+	ok := st.owner != nil
+	st.mu.Unlock()
+	return ok
+}
+
+func (f *PeerSessions) RequestFabricaReserve(ctx context.Context, peer string, auth FabricaNexumAuth, req fabrica.ReserveRequest, allowPreemption bool) (FabricaGrant, string, error) {
 	resp, peerNum, err := f.callFabricaRPC(ctx, peer, nil, OpFabricaReserve, fabricaWireRequest{
 		Auth:            &auth,
 		Reserve:         &req,
 		AllowPreemption: allowPreemption,
 	})
 	if err != nil || resp.Grant == nil {
-		return fabricaadmit.Grant{}, peerNum, err
+		return FabricaGrant{}, peerNum, err
 	}
 	return *resp.Grant, peerNum, nil
 }
 
-func (f *PeerSessions) RequestFabricaExtend(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64, extra time.Duration) (fabricaadmit.Grant, string, error) {
+func (f *PeerSessions) RequestFabricaExtend(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64, extra time.Duration) (FabricaGrant, string, error) {
 	if extra <= 0 {
-		return fabricaadmit.Grant{}, "", fmt.Errorf("%w: extension duration must be positive", fabrica.ErrInvalidRequest)
+		return FabricaGrant{}, "", fmt.Errorf("%w: extension duration must be positive", fabrica.ErrInvalidRequest)
 	}
 	sec := int64(extra / time.Second)
 	if extra%time.Second != 0 {
@@ -329,19 +419,19 @@ func (f *PeerSessions) RequestFabricaExtend(ctx context.Context, peer string, au
 		ExtendSeconds: sec,
 	})
 	if err != nil || resp.Grant == nil {
-		return fabricaadmit.Grant{}, peerNum, err
+		return FabricaGrant{}, peerNum, err
 	}
 	return *resp.Grant, peerNum, nil
 }
 
-func (f *PeerSessions) RequestFabricaRelease(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64) (fabricaadmit.Transcript, string, error) {
+func (f *PeerSessions) RequestFabricaRelease(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64) (FabricaTranscript, string, error) {
 	resp, peerNum, err := f.callFabricaRPC(ctx, peer, nil, OpFabricaRelease, fabricaWireRequest{
 		Auth:          &auth,
 		ReservationID: reservationID,
 		FenceToken:    fenceToken,
 	})
 	if err != nil || resp.Transcript == nil {
-		return fabricaadmit.Transcript{}, peerNum, err
+		return FabricaTranscript{}, peerNum, err
 	}
 	return *resp.Transcript, peerNum, nil
 }
@@ -699,8 +789,8 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 		return err
 	}
 
-	admitter := f.FabricaAdmitter()
-	if admitter == nil {
+	owner := f.FabricaComputeOwner()
+	if owner == nil {
 		return replyErr(ErrFabricaDisabled)
 	}
 	timeout := defaultFabricaRPCTimeout
@@ -711,7 +801,7 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 	defer cancel()
 
 	if opKind == OpFabricaCapacity {
-		snap, err := admitter.Snapshot()
+		snap, err := owner.FabricaSnapshot(opCtx)
 		if err != nil {
 			return replyErr(err)
 		}
@@ -728,6 +818,7 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 		return replyErr(err)
 	}
 	expectedOwner := "peer:" + peerPubID
+	bindingDigest := fabricaLeaseBindingDigest(leaseRef)
 
 	switch opKind {
 	case OpFabricaReserve:
@@ -748,14 +839,28 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 			}
 		}
 		req.Owner = expectedOwner
-		grant, err := admitter.Reserve(fabricaadmit.ReserveInput{
-			Owner:           expectedOwner,
-			Lease:           leaseRef,
-			Request:         &req,
-			AllowPreemption: wireReq.AllowPreemption,
-		})
+		leaseReqID := fabricaRequestIDForLease(leaseRef)
+		if req.RequestID != "" && req.RequestID != leaseReqID {
+			return replyErr(fmt.Errorf("%w: request_id must match deterministic lease digest", fabrica.ErrRequestConflict))
+		}
+		req.RequestID = leaseReqID
+		res, visDevs, before, during, preempted, err := owner.FabricaReserve(opCtx, expectedOwner, bindingDigest, req, wireReq.AllowPreemption)
 		if err != nil {
 			return replyErr(err)
+		}
+		grant := FabricaGrant{
+			Reservation: res,
+			Binding: FabricaLeaseBinding{
+				ReservationID:  res.ID,
+				FenceToken:     res.FenceToken,
+				RequestID:      res.RequestID,
+				Lease:          leaseRef,
+				VisibleDevices: visDevs,
+				Before:         before,
+				During:         during,
+				Status:         res.Status,
+			},
+			Preempted: preempted,
 		}
 		return sendReply(fabricaWireResponse{Grant: &grant})
 
@@ -767,14 +872,25 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 		if extra/time.Second != time.Duration(wireReq.ExtendSeconds) {
 			return replyErr(fabrica.ErrOverflow)
 		}
-		if cur, ok, gErr := admitter.Get(wireReq.ReservationID); gErr == nil && ok {
+		if cur, ok, gErr := owner.FabricaGet(opCtx, wireReq.ReservationID); gErr == nil && ok {
 			if cur.ExpiresAt.Add(extra).After(wireReq.Auth.Deadline) {
 				return replyErr(fmt.Errorf("%w: extended expiry exceeds signed deadline", ErrFabricaAuthInvalid))
 			}
 		}
-		grant, err := admitter.Extend(wireReq.ReservationID, wireReq.FenceToken, leaseRef, extra)
+		ext, visDevs, err := owner.FabricaExtend(opCtx, wireReq.ReservationID, wireReq.FenceToken, bindingDigest, extra)
 		if err != nil {
 			return replyErr(err)
+		}
+		grant := FabricaGrant{
+			Reservation: ext,
+			Binding: FabricaLeaseBinding{
+				ReservationID:  ext.ID,
+				FenceToken:     ext.FenceToken,
+				RequestID:      ext.RequestID,
+				Lease:          leaseRef,
+				VisibleDevices: visDevs,
+				Status:         ext.Status,
+			},
 		}
 		return sendReply(fabricaWireResponse{Grant: &grant})
 
@@ -782,9 +898,27 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 		if wireReq.ReservationID == "" {
 			return replyErr(fmt.Errorf("%w: missing reservation_id", fabrica.ErrInvalidRequest))
 		}
-		tr, err := admitter.Release(wireReq.ReservationID, wireReq.FenceToken, leaseRef)
+		rel, after, err := owner.FabricaRelease(opCtx, wireReq.ReservationID, wireReq.FenceToken, bindingDigest)
 		if err != nil {
 			return replyErr(err)
+		}
+		binding := FabricaLeaseBinding{
+			ReservationID: rel.ID,
+			FenceToken:    rel.FenceToken,
+			RequestID:     rel.RequestID,
+			Lease:         leaseRef,
+			Status:        rel.Status,
+		}
+		tr := FabricaTranscript{
+			Reservation: rel,
+			Binding:     binding,
+			After:       after,
+			Digest: nex.Hash(struct {
+				Domain      string                `json:"domain"`
+				Reservation fabrica.Reservation   `json:"reservation"`
+				Binding     FabricaLeaseBinding   `json:"binding"`
+				After       fabrica.MachineStatus `json:"after"`
+			}{"nectere/comlink/fabrica-transcript/v1", rel, binding, after}),
 		}
 		return sendReply(fabricaWireResponse{Transcript: &tr})
 
@@ -794,26 +928,26 @@ func (f *PeerSessions) handleFabricaReq(ctx context.Context, peerNum, peerPubID,
 	}
 }
 
-func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubID string, client Carrier, now time.Time, requireFuture bool) (fabricaadmit.LeaseRef, error) {
+func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubID string, client Carrier, now time.Time, requireFuture bool) (FabricaLeaseRef, error) {
 	client = normalizeCarrier(client)
 	if err := auth.Authority.Validate(); err != nil {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: %v", ErrFabricaAuthInvalid, err)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: %v", ErrFabricaAuthInvalid, err)
 	}
 	if auth.Authority.ID() != peerPubID || auth.Task.Authority.ID() != peerPubID {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: authority does not match peer identity", ErrFabricaAuthInvalid)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: authority does not match peer identity", ErrFabricaAuthInvalid)
 	}
 	if auth.GrantDigest == "" {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: empty grant_digest", ErrFabricaAuthInvalid)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: empty grant_digest", ErrFabricaAuthInvalid)
 	}
 	if auth.Spec.Version != nex.ProtocolVersionV3 {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: unsupported protocol version %d", ErrFabricaAuthInvalid, auth.Spec.Version)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: unsupported protocol version %d", ErrFabricaAuthInvalid, auth.Spec.Version)
 	}
 	if err := auth.Spec.Validate(); err != nil {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: invalid spec: %v", ErrFabricaAuthInvalid, err)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: invalid spec: %v", ErrFabricaAuthInvalid, err)
 	}
 	specDigest, err := auth.Spec.Digest()
 	if err != nil {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: spec digest: %v", ErrFabricaAuthInvalid, err)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: spec digest: %v", ErrFabricaAuthInvalid, err)
 	}
 	if auth.Claim.AuthorityID != peerPubID ||
 		auth.Task.GoalID == "" ||
@@ -824,13 +958,13 @@ func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubI
 		specDigest != auth.Claim.SpecDigest ||
 		auth.Claim.Generation == 0 || auth.Claim.ExpectedGeneration == ^uint64(0) ||
 		auth.Claim.Generation != auth.Claim.ExpectedGeneration+1 {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: task/spec/claim binding mismatch", ErrFabricaAuthInvalid)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: task/spec/claim binding mismatch", ErrFabricaAuthInvalid)
 	}
 	if auth.Deadline.IsZero() {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: missing deadline", ErrFabricaAuthInvalid)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: missing deadline", ErrFabricaAuthInvalid)
 	}
 	if requireFuture && !now.Before(auth.Deadline) {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: deadline elapsed", ErrFabricaAuthInvalid)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: deadline elapsed", ErrFabricaAuthInvalid)
 	}
 	wantLimits := nexumledger.WorkerLimitsHash(auth.GrantDigest, auth.Deadline)
 	workerMatched := false
@@ -843,17 +977,17 @@ func verifyFabricaNexumAuth(ctx context.Context, auth FabricaNexumAuth, peerPubI
 		}
 	}
 	if !workerMatched {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: worker role cutoff mismatch", ErrFabricaAuthInvalid)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: worker role cutoff mismatch", ErrFabricaAuthInvalid)
 	}
 	if err := nex.VerifyTaskClaimV3(auth.Authority, auth.Claim); err != nil {
-		return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: %v", ErrFabricaAuthInvalid, err)
+		return FabricaLeaseRef{}, fmt.Errorf("%w: %v", ErrFabricaAuthInvalid, err)
 	}
 	if auth.AgreementID != "" && client != nil {
 		if _, err := client.AgreementView(ctx, auth.AgreementID); err != nil {
-			return fabricaadmit.LeaseRef{}, fmt.Errorf("%w: agreement_view failed: %v", ErrFabricaAuthInvalid, err)
+			return FabricaLeaseRef{}, fmt.Errorf("%w: agreement_view failed: %v", ErrFabricaAuthInvalid, err)
 		}
 	}
-	return fabricaadmit.LeaseRef{
+	return FabricaLeaseRef{
 		GoalID:      auth.Task.GoalID,
 		TaskID:      auth.Claim.TaskID,
 		ProtocolID:  auth.Claim.ProtocolID,
@@ -894,29 +1028,35 @@ func decodeFabricaWireError(code, errText string) error {
 			return fmt.Errorf("%w: %s", ErrFabricaAuthInvalid, errText)
 		case strings.Contains(errText, ErrFabricaOwnerMismatch.Error()):
 			return fmt.Errorf("%w: %s", ErrFabricaOwnerMismatch, errText)
+		case strings.Contains(errText, ErrFabricaBindingMismatch.Error()) || strings.Contains(errText, "does not match lease binding") || strings.Contains(errText, "does not match Nexum task lease binding"):
+			return fmt.Errorf("%w: %s", ErrFabricaBindingMismatch, errText)
 		default:
 			return decodeDecisionEvalWireError(errText)
 		}
 	}
 }
 
-func (f *FederationBridge) SetFabricaAdmitter(a *fabricaadmit.Admitter) {
-	f.sessionOwner().SetFabricaAdmitter(a)
+func (f *FederationBridge) SetFabricaComputeOwner(owner FabricaComputeOwner) {
+	f.sessionOwner().SetFabricaComputeOwner(owner)
 }
 
-func (f *FederationBridge) FabricaAdmitter() *fabricaadmit.Admitter {
-	return f.sessionOwner().FabricaAdmitter()
+func (f *FederationBridge) FabricaComputeOwner() FabricaComputeOwner {
+	return f.sessionOwner().FabricaComputeOwner()
 }
 
-func (f *FederationBridge) RequestFabricaReserve(ctx context.Context, peer string, auth FabricaNexumAuth, req fabrica.ReserveRequest, allowPreemption bool) (fabricaadmit.Grant, string, error) {
+func (f *FederationBridge) HasFabricaComputeOwner() bool {
+	return f.sessionOwner().HasFabricaComputeOwner()
+}
+
+func (f *FederationBridge) RequestFabricaReserve(ctx context.Context, peer string, auth FabricaNexumAuth, req fabrica.ReserveRequest, allowPreemption bool) (FabricaGrant, string, error) {
 	return f.sessionOwner().RequestFabricaReserve(ctx, peer, auth, req, allowPreemption)
 }
 
-func (f *FederationBridge) RequestFabricaExtend(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64, extra time.Duration) (fabricaadmit.Grant, string, error) {
+func (f *FederationBridge) RequestFabricaExtend(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64, extra time.Duration) (FabricaGrant, string, error) {
 	return f.sessionOwner().RequestFabricaExtend(ctx, peer, auth, reservationID, fenceToken, extra)
 }
 
-func (f *FederationBridge) RequestFabricaRelease(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64) (fabricaadmit.Transcript, string, error) {
+func (f *FederationBridge) RequestFabricaRelease(ctx context.Context, peer string, auth FabricaNexumAuth, reservationID string, fenceToken uint64) (FabricaTranscript, string, error) {
 	return f.sessionOwner().RequestFabricaRelease(ctx, peer, auth, reservationID, fenceToken)
 }
 

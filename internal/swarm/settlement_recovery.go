@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"time"
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
@@ -136,7 +137,15 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 	if op.record.Phase == state.OperationQuarantined {
 		return retain(errors.New("settlement remains quarantined"))
 	}
-	receipt, err := commitment.RecoverResolveReceipt(stores.Protocols, stores.Coordination, ls.artifacts, ls.vault, cp.Commit, ls.projectHandoff)
+	var workerComlinkPeer string
+	if wm := ls.aggregate.Member(cp.Worker.Name); wm != nil {
+		workerComlinkPeer = strings.TrimSpace(wm.ComlinkPeer)
+	}
+	taskSnap := cloneTask(task)
+	observeHandoff := func(h nex.TaskHandoffV3, tID, resHash string) {
+		m.observeSettlementHandoff(ls, taskSnap, workerComlinkPeer, h, tID, resHash)
+	}
+	receipt, err := commitment.RecoverResolveReceipt(stores.Protocols, stores.Coordination, ls.artifacts, ls.vault, cp.Commit, observeHandoff)
 	if err != nil {
 		return retain(err)
 	}
@@ -204,6 +213,24 @@ func (m *Manager) recoverSettlementLocked(ls *liveSwarm, stores *statebackend.Ne
 	}
 	if task.ReviewSlotState != nil && (m.reviewPort == nil || !m.reviewPort.hasEvent(ls.swarmID, task.Name, task.ReviewSlotState.SubjectDigest, evnectere.EventStageSettled)) {
 		m.recordReviewPortSettledLocked(ls, task, cp.Commit.Outcome, saved.ProjectedAt)
+	}
+	if m != nil && task != nil && task.ResultHash != "" {
+		m.BindSwarmStanding(ls.swarmID)
+		if workerComlinkPeer != "" && cp.Commit.WorkerID != "" {
+			m.StandingStore().BindComlinkPeer(cp.Commit.WorkerID, workerComlinkPeer)
+		}
+		hasDissent := slices.ContainsFunc(task.Reviews, func(r ReviewRecord) bool { return r.Dissent })
+		m.StandingStore().RecordDelta(StandingDelta{
+			ResultHash:       task.ResultHash,
+			TaskID:           task.TaskID,
+			SwarmID:          ls.swarmID,
+			WorkerPubID:      cp.Commit.WorkerID,
+			ComlinkPeerPubID: workerComlinkPeer,
+			Outcome:          receipt.Result.Outcome,
+			Breach:           strings.EqualFold(strings.TrimSpace(cp.Commit.Outcome), "breach"),
+			WithDissent:      hasDissent,
+			ObservedAt:       saved.ProjectedAt,
+		})
 	}
 	if cp.Commit.Outcome != "incomplete" && receipt.FinalizeHeight >= ls.aggregate.Height() {
 		ls.aggregate.AdvanceCommitmentHeight(receipt.FinalizeHeight + 1)

@@ -255,6 +255,18 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 				})
 				continue
 			}
+			// Under guided_review=true, unclaimed root-swarm tasks cannot be
+			// claimed until sufficient independent verifiers are enrolled
+			// (coordinator_fallback_blocked). Hold them out of ReadyTasks so
+			// TurnLoop does not fire duplicate @tlw-* worker spawn waves.
+			if c.guidedReviewLacksVerifiersLocked(ls, t) {
+				blockedTasks = append(blockedTasks, contract.BlockedTaskView{
+					TaskName: tn,
+					Blocker:  contract.BlockerEvidence,
+					Reason:   contract.ReasonWaitingInput,
+				})
+				continue
+			}
 			// Check OwnedPaths conflict against active leases on shared filesystem.
 			if len(t.OwnedPaths) > 0 && c.mgr.findOwnedPathConflictLocked(ls, t, WorkspaceInherit) != nil {
 				blockedTasks = append(blockedTasks, contract.BlockedTaskView{

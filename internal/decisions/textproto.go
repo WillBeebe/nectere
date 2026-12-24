@@ -7,8 +7,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
-	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/decisions/internal/textprotof5"
 )
 
 // TextprotoMapping preserves round-trip mapping when question or option IDs are sanitized.
@@ -20,21 +20,14 @@ type TextprotoMapping struct {
 // MarshalQuotaBucketExtensionTextproto builds the Stubby request_extensions_file
 // payload for Beyond's QuotaBucketExtension (e.g. "my-team/my-quota-bucket").
 func MarshalQuotaBucketExtensionTextproto(bucket string) (string, error) {
-	b := strings.TrimSpace(bucket)
-	team, name, ok := strings.Cut(b, "/")
-	team = strings.TrimSpace(team)
-	name = strings.TrimSpace(name)
-	if !ok || team == "" || name == "" || strings.Contains(name, "/") {
-		return "", fmt.Errorf("decisions: invalid quota bucket %q (want team/name)", bucket)
+	res, err := textprotof5.TryMarshalQuotaBucketExtension(bucket)
+	if err != nil {
+		return "", fmt.Errorf("decisions: invalid quota bucket %q: %w", bucket, err)
 	}
-	var out strings.Builder
-	out.WriteString("[beyond.QuotaBucketExtension.message_set_extension] {\n")
-	out.WriteString("  quota_bucket_key {\n")
-	fmt.Fprintf(&out, "    team: %s\n", quoteTextprotoString(team))
-	fmt.Fprintf(&out, "    name: %s\n", quoteTextprotoString(name))
-	out.WriteString("  }\n")
-	out.WriteString("}\n")
-	return out.String(), nil
+	if !res.Ok {
+		return "", fmt.Errorf("%s: %q", res.ErrMsg, bucket)
+	}
+	return res.Value, nil
 }
 
 // MarshalCreateDecisionTextproto serializes a CreateDecisionRequest into Beyond
@@ -52,69 +45,66 @@ func MarshalCreateDecisionTextprotoWithMapping(req CreateDecisionRequest) (strin
 	if err != nil {
 		return "", TextprotoMapping{}, err
 	}
-
-	var b strings.Builder
-	fmt.Fprintf(&b, "model: %s\n", quoteTextprotoString(sanReq.Model))
-	for _, c := range sanReq.Input {
-		b.WriteString("input {\n  text {\n")
-		fmt.Fprintf(&b, "    text: %s\n", quoteTextprotoString(c.Text.Text))
-		b.WriteString("  }\n}\n")
+	inTexts := make([][]byte, len(sanReq.Input))
+	for i, c := range sanReq.Input {
+		inTexts[i] = []byte(c.Text.Text)
 	}
+	tempStr := ""
 	if sanReq.Temperature > 0 {
-		fmt.Fprintf(&b, "temperature: %s\n", strconv.FormatFloat(sanReq.Temperature, 'g', -1, 64))
+		tempStr = strconv.FormatFloat(sanReq.Temperature, 'g', -1, 64)
 	}
-	if sanReq.ExecutionMode != "" {
-		fmt.Fprintf(&b, "execution_mode: %s\n", sanReq.ExecutionMode)
-	}
-
-	for _, sKey := range sanReq.QuestionOrder {
+	qs := make([]textprotof5.MarshalQuestionIn, len(sanReq.QuestionOrder))
+	for i, sKey := range sanReq.QuestionOrder {
 		q := sanReq.Questions[sKey]
-		b.WriteString("questions {\n")
-		fmt.Fprintf(&b, "  key: %s\n", quoteTextprotoString(sKey))
-		b.WriteString("  value {\n")
-		for _, inst := range q.Instructions {
-			b.WriteString("    instructions {\n      text {\n")
-			fmt.Fprintf(&b, "        text: %s\n", quoteTextprotoString(inst.Text.Text))
-			b.WriteString("      }\n    }\n")
+		insts := make([][]byte, len(q.Instructions))
+		for j, inst := range q.Instructions {
+			insts[j] = []byte(inst.Text.Text)
+		}
+		mq := textprotof5.MarshalQuestionIn{
+			Key:          []byte(sKey),
+			Instructions: insts,
 		}
 		switch {
 		case q.Noul != nil:
-			if q.Noul.Criteria != nil && (q.Noul.Criteria.TrueDescription != "" || q.Noul.Criteria.FalseDescription != "") {
-				b.WriteString("    noul {\n      criteria {\n")
-				if q.Noul.Criteria.TrueDescription != "" {
-					fmt.Fprintf(&b, "        true_description: %s\n", quoteTextprotoString(q.Noul.Criteria.TrueDescription))
-				}
-				if q.Noul.Criteria.FalseDescription != "" {
-					fmt.Fprintf(&b, "        false_description: %s\n", quoteTextprotoString(q.Noul.Criteria.FalseDescription))
-				}
-				b.WriteString("      }\n    }\n")
-			} else {
-				b.WriteString("    noul {}\n")
+			mq.Kind = 1
+			if q.Noul.Criteria != nil {
+				mq.NoulHasCriteria = true
+				mq.NoulTrueDesc = []byte(q.Noul.Criteria.TrueDescription)
+				mq.NoulFalseDesc = []byte(q.Noul.Criteria.FalseDescription)
 			}
 		case q.Choice != nil:
-			b.WriteString("    choice {\n")
-			for _, optID := range q.Choice.OrderedIDs {
-				b.WriteString("      criteria {\n")
-				fmt.Fprintf(&b, "        key: %s\n", quoteTextprotoString(optID))
-				fmt.Fprintf(&b, "        value: %s\n", quoteTextprotoString(q.Choice.Criteria[optID]))
-				b.WriteString("      }\n")
+			mq.Kind = 2
+			mq.ChoiceIncludeNone = q.Choice.IncludeNoneOfAbove
+			mq.ChoiceOpts = make([]textprotof5.MarshalChoiceOptIn, len(q.Choice.OrderedIDs))
+			for j, optID := range q.Choice.OrderedIDs {
+				mq.ChoiceOpts[j] = textprotof5.MarshalChoiceOptIn{
+					Key: []byte(optID),
+					Val: []byte(q.Choice.Criteria[optID]),
+				}
 			}
-			if q.Choice.IncludeNoneOfAbove {
-				b.WriteString("      include_none_of_above: true\n")
-			}
-			b.WriteString("    }\n")
 		case q.Score != nil:
-			b.WriteString("    score {\n")
-			for _, lvl := range q.Score.Criteria {
-				fmt.Fprintf(&b, "      criteria: %s\n", quoteTextprotoString(lvl))
+			mq.Kind = 3
+			mq.ScoreLevels = make([][]byte, len(q.Score.Criteria))
+			for j, lvl := range q.Score.Criteria {
+				mq.ScoreLevels[j] = []byte(lvl)
 			}
-			b.WriteString("    }\n")
 		}
-		b.WriteString("  }\n")
-		b.WriteString("}\n")
+		qs[i] = mq
 	}
-
-	return b.String(), mapping, nil
+	res, err := textprotof5.TryMarshalCreateDecisionTextproto(textprotof5.MarshalReqIn{
+		Model:         []byte(sanReq.Model),
+		InputTexts:    inTexts,
+		TempStr:       tempStr,
+		ExecutionMode: sanReq.ExecutionMode,
+		Questions:     qs,
+	})
+	if err != nil {
+		return "", TextprotoMapping{}, fmt.Errorf("decisions: marshal textproto: %w", err)
+	}
+	if !res.Ok {
+		return "", TextprotoMapping{}, errors.New(res.ErrMsg)
+	}
+	return res.Value, mapping, nil
 }
 
 func prepareCreateDecisionRequest(req CreateDecisionRequest) (CreateDecisionRequest, TextprotoMapping, error) {
@@ -134,7 +124,6 @@ func prepareCreateDecisionRequest(req CreateDecisionRequest) (CreateDecisionRequ
 	if req.Temperature < 0 || math.IsNaN(req.Temperature) || math.IsInf(req.Temperature, 0) {
 		return CreateDecisionRequest{}, TextprotoMapping{}, fmt.Errorf("decisions: invalid temperature %v", req.Temperature)
 	}
-
 	var cleanInput []Content
 	for _, c := range req.Input {
 		if c.Text == nil || strings.TrimSpace(c.Text.Text) == "" {
@@ -146,8 +135,19 @@ func prepareCreateDecisionRequest(req CreateDecisionRequest) (CreateDecisionRequ
 		return CreateDecisionRequest{}, TextprotoMapping{}, errors.New("decisions: CreateDecisionRequest input has no non-empty text content")
 	}
 
-	qKeys := orderedQuestionKeys(req)
-	usedQKeys := make(map[string]bool, len(qKeys))
+	qKeys, err := orderedQuestionKeysE(req)
+	if err != nil {
+		return CreateDecisionRequest{}, TextprotoMapping{}, err
+	}
+	baseSan := make([]string, len(qKeys))
+	for i, origQKey := range qKeys {
+		baseSan[i] = SanitizeQuestionID(origQKey)
+	}
+	uniqueSan, err := textprotof5.TryUniqueSanitizedQuestionIds(baseSan)
+	if err != nil {
+		return CreateDecisionRequest{}, TextprotoMapping{}, fmt.Errorf("decisions: sanitize question IDs: %w", err)
+	}
+
 	mapping := TextprotoMapping{
 		QuestionKeyToOrig:  make(map[string]string, len(qKeys)),
 		ChoiceOptionToOrig: make(map[string]map[string]string),
@@ -160,10 +160,9 @@ func prepareCreateDecisionRequest(req CreateDecisionRequest) (CreateDecisionRequ
 		Questions:     make(map[string]Question, len(qKeys)),
 		QuestionOrder: make([]string, 0, len(qKeys)),
 	}
-
-	for _, origQKey := range qKeys {
+	for idx, origQKey := range qKeys {
 		q := req.Questions[origQKey]
-		sKey := uniqueSanitizedQuestionID(origQKey, usedQKeys)
+		sKey := uniqueSan[idx]
 		mapping.QuestionKeyToOrig[sKey] = origQKey
 
 		var cleanInstr []Content
@@ -176,7 +175,6 @@ func prepareCreateDecisionRequest(req CreateDecisionRequest) (CreateDecisionRequ
 		if len(cleanInstr) == 0 {
 			return CreateDecisionRequest{}, TextprotoMapping{}, fmt.Errorf("decisions: question %q has no instructions", origQKey)
 		}
-
 		kindCount := 0
 		if q.Noul != nil {
 			kindCount++
@@ -190,7 +188,6 @@ func prepareCreateDecisionRequest(req CreateDecisionRequest) (CreateDecisionRequ
 		if kindCount != 1 {
 			return CreateDecisionRequest{}, TextprotoMapping{}, fmt.Errorf("decisions: question %q must set exactly one of noul, choice, or score", origQKey)
 		}
-
 		cpQ := Question{Instructions: cleanInstr}
 		switch {
 		case q.Noul != nil:
@@ -251,9 +248,7 @@ func UnmapResponse(resp CreateDecisionResponse, m TextprotoMapping) CreateDecisi
 		}
 		if ans.Choice != nil {
 			if revOpts := m.ChoiceOptionToOrig[sKey]; len(revOpts) > 0 {
-				cpChoice := &ChoiceAnswer{
-					Choice: ans.Choice.Choice,
-				}
+				cpChoice := &ChoiceAnswer{Choice: ans.Choice.Choice}
 				if origOpt, ok := revOpts[cpChoice.Choice]; ok {
 					cpChoice.Choice = origOpt
 				}
@@ -285,1070 +280,148 @@ func UnmapResponse(resp CreateDecisionResponse, m TextprotoMapping) CreateDecisi
 	return out
 }
 
-func orderedQuestionKeys(req CreateDecisionRequest) []string {
-	seen := make(map[string]bool, len(req.Questions))
-	out := make([]string, 0, len(req.Questions))
-	for _, k := range req.QuestionOrder {
-		if _, ok := req.Questions[k]; ok && !seen[k] {
-			seen[k] = true
-			out = append(out, k)
-		}
-	}
-	var rest []string
+func orderedQuestionKeysE(req CreateDecisionRequest) ([]string, error) {
+	rawKeys := make([]string, 0, len(req.Questions))
 	for k := range req.Questions {
-		if !seen[k] {
-			rest = append(rest, k)
+		rawKeys = append(rawKeys, k)
+	}
+	if len(rawKeys) > MaxQuestions {
+		return nil, fmt.Errorf("decisions: too many questions (%d > %d)", len(rawKeys), MaxQuestions)
+	}
+	slices.Sort(rawKeys)
+	proxyToOrig := make(map[string]string, len(rawKeys))
+	origToProxy := make(map[string]string, len(rawKeys))
+	proxyKeys := make([]string, len(rawKeys))
+	for i, orig := range rawKeys {
+		// Sanitize before Fari's key bound while preserving exact sorted raw-key rank.
+		san := SanitizeQuestionID(orig)
+		if len(san) > 48 {
+			san = san[:48]
+		}
+		proxy := fmt.Sprintf("%04d_%s", i, san)
+		proxyKeys[i] = proxy
+		proxyToOrig[proxy] = orig
+		origToProxy[orig] = proxy
+	}
+	dedupOrder := make([]string, 0, min(len(req.QuestionOrder), len(rawKeys)))
+	seenOrder := make(map[string]bool, len(rawKeys))
+	for _, k := range req.QuestionOrder {
+		if proxy, ok := origToProxy[k]; ok && !seenOrder[proxy] {
+			seenOrder[proxy] = true
+			dedupOrder = append(dedupOrder, proxy)
 		}
 	}
-	slices.Sort(rest)
-	return append(out, rest...)
+	orderedProxies, err := textprotof5.TryOrderedQuestionKeys(proxyKeys, dedupOrder)
+	if err != nil {
+		return nil, fmt.Errorf("decisions: order question keys: %w", err)
+	}
+	out := make([]string, len(orderedProxies))
+	for i, p := range orderedProxies {
+		out[i] = proxyToOrig[p]
+	}
+	return out, nil
 }
 
-func uniqueSanitizedQuestionID(orig string, used map[string]bool) string {
-	base := SanitizeQuestionID(orig)
-	cand := base
-	for suffix := 2; used[cand]; suffix++ {
-		tag := "_" + strconv.Itoa(suffix)
-		keep := MaxQuestionIDLen - len(tag)
-		if keep < 1 {
-			keep = 1
-		}
-		prefix := base
-		if len(prefix) > keep {
-			prefix = prefix[:keep]
-		}
-		cand = prefix + tag
+func orderedQuestionKeys(req CreateDecisionRequest) []string {
+	out, err := orderedQuestionKeysE(req)
+	if err != nil {
+		return nil
 	}
-	used[cand] = true
-	return cand
-}
-
-func quoteTextprotoString(s string) string {
-	var b strings.Builder
-	b.Grow(len(s) + 2)
-	b.WriteByte('"')
-	for i := 0; i < len(s); {
-		r, width := utf8.DecodeRuneInString(s[i:])
-		if r == utf8.RuneError && width == 1 {
-			fmt.Fprintf(&b, "\\x%02x", s[i])
-			i++
-			continue
-		}
-		switch r {
-		case '"':
-			b.WriteString(`\"`)
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			if r < 0x20 || r == 0x7f {
-				fmt.Fprintf(&b, "\\x%02x", r)
-			} else {
-				b.WriteRune(r)
-			}
-		}
-		i += width
-	}
-	b.WriteByte('"')
-	return b.String()
+	return out
 }
 
 // ParseCreateDecisionTextproto parses a CreateDecisionResponse from protobuf text format.
 func ParseCreateDecisionTextproto(raw string) (CreateDecisionResponse, error) {
-	p := &tpParser{src: raw}
+	res, err := textprotof5.TryParseCreateDecisionTextproto([]byte(raw))
+	if err != nil {
+		return CreateDecisionResponse{}, fmt.Errorf("textproto: %w", err)
+	}
+	if !res.Ok {
+		return CreateDecisionResponse{}, errors.New(res.ErrMsg)
+	}
 	var resp CreateDecisionResponse
-	for {
-		tok, err := p.peek()
-		if err != nil {
-			return CreateDecisionResponse{}, err
+	if len(res.Answers) > 0 {
+		resp.Answers = make(map[string]Answer, len(res.Answers))
+		for _, a := range res.Answers {
+			ans := Answer{
+				Confidence:              a.Confidence,
+				Applicability:           a.Applicability,
+				AbstentionLogLikelihood: a.AbstentionLl,
+			}
+			if a.Noul.Present {
+				ans.Noul = &NoulAnswer{
+					Value:              a.Noul.Value,
+					Noul:               a.Noul.Noul,
+					TrueProbability:    a.Noul.TrueProb,
+					FalseProbability:   a.Noul.FalseProb,
+					TrueLogLikelihood:  a.Noul.TrueLl,
+					FalseLogLikelihood: a.Noul.FalseLl,
+				}
+			}
+			if a.Choice.Present {
+				ca := &ChoiceAnswer{Choice: a.Choice.Choice}
+				if len(a.Choice.Probs) > 0 {
+					ca.Probabilities = make(map[string]float64, len(a.Choice.Probs))
+					for _, e := range a.Choice.Probs {
+						ca.Probabilities[e.Key] = e.Val
+					}
+				}
+				if len(a.Choice.Lls) > 0 {
+					ca.LogLikelihoods = make(map[string]float64, len(a.Choice.Lls))
+					for _, e := range a.Choice.Lls {
+						ca.LogLikelihoods[e.Key] = e.Val
+					}
+				}
+				ans.Choice = ca
+			}
+			if a.Score.Present {
+				sa := &ScoreAnswer{
+					Score:           a.Score.Score,
+					MostLikelyLevel: int(a.Score.MostLikelyLevel),
+					Variance:        a.Score.Variance,
+				}
+				if len(a.Score.Probs) > 0 {
+					sa.Probabilities = make(map[int]float64, len(a.Score.Probs))
+					for _, e := range a.Score.Probs {
+						sa.Probabilities[int(e.Key)] = e.Val
+					}
+				}
+				if len(a.Score.Lls) > 0 {
+					sa.LogLikelihoods = make(map[int]float64, len(a.Score.Lls))
+					for _, e := range a.Score.Lls {
+						sa.LogLikelihoods[int(e.Key)] = e.Val
+					}
+				}
+				if len(a.Score.Legend) > 0 {
+					sa.Legend = make(map[int]string, len(a.Score.Legend))
+					for _, e := range a.Score.Legend {
+						sa.Legend[int(e.Key)] = e.Val
+					}
+				}
+				ans.Score = sa
+			}
+			resp.Answers[a.Key] = ans
 		}
-		if tok.kind == tpEOF {
-			break
+	}
+	if res.HasFeedback {
+		resp.PromptFeedback = &PromptFeedback{
+			BlockReason:        res.BlockReason,
+			BlockReasonMessage: res.BlockReasonMsg,
 		}
-		name, err := p.parseFieldName()
-		if err != nil {
-			return CreateDecisionResponse{}, err
+	}
+	if res.HasUsage {
+		u := &Usage{
+			TotalInputTokens:  res.TotalInputTokens,
+			TotalOutputTokens: res.TotalOutputTokens,
+			TotalTokens:       res.TotalTokens,
 		}
-		switch name {
-		case "answers":
-			k, ans, err := p.parseAnswerMapEntry()
-			if err != nil {
-				return CreateDecisionResponse{}, err
-			}
-			if resp.Answers == nil {
-				resp.Answers = make(map[string]Answer)
-			}
-			resp.Answers[k] = ans
-		case "prompt_feedback":
-			pf, err := p.parsePromptFeedbackBlock()
-			if err != nil {
-				return CreateDecisionResponse{}, err
-			}
-			resp.PromptFeedback = &pf
-		case "usage":
-			u, err := p.parseUsageBlock()
-			if err != nil {
-				return CreateDecisionResponse{}, err
-			}
-			resp.Usage = &u
-		default:
-			if err := p.skipFieldValue(); err != nil {
-				return CreateDecisionResponse{}, err
+		if len(res.InputByModality) > 0 {
+			u.InputTokensByModality = make(map[string]int64, len(res.InputByModality))
+			for _, e := range res.InputByModality {
+				u.InputTokensByModality[e.Key] = e.Val
 			}
 		}
-		p.skipOptionalSep()
+		resp.Usage = u
 	}
 	return resp, nil
-}
-
-type tpTokKind int
-
-const (
-	tpEOF tpTokKind = iota
-	tpIdent
-	tpString
-	tpNumber
-	tpPunct // : { } < > [ ] , ;
-)
-
-type tpToken struct {
-	text string
-	kind tpTokKind
-}
-
-type tpParser struct {
-	src    string
-	pos    int
-	hasBuf bool
-	buf    tpToken
-}
-
-func (p *tpParser) skipWSAndComments() {
-	for p.pos < len(p.src) {
-		c := p.src[p.pos]
-		if c == ' ' || c == '\t' || c == '\n' || c == '\r' {
-			p.pos++
-			continue
-		}
-		if c == '#' {
-			for p.pos < len(p.src) && p.src[p.pos] != '\n' {
-				p.pos++
-			}
-			continue
-		}
-		break
-	}
-}
-
-func (p *tpParser) peek() (tpToken, error) {
-	if p.hasBuf {
-		return p.buf, nil
-	}
-	tok, err := p.nextRaw()
-	if err != nil {
-		return tpToken{}, err
-	}
-	p.buf = tok
-	p.hasBuf = true
-	return tok, nil
-}
-
-func (p *tpParser) next() (tpToken, error) {
-	if p.hasBuf {
-		p.hasBuf = false
-		return p.buf, nil
-	}
-	return p.nextRaw()
-}
-
-func (p *tpParser) nextRaw() (tpToken, error) {
-	p.skipWSAndComments()
-	if p.pos >= len(p.src) {
-		return tpToken{kind: tpEOF}, nil
-	}
-	c := p.src[p.pos]
-	switch c {
-	case ':', '{', '}', '<', '>', '[', ']', ',', ';':
-		p.pos++
-		return tpToken{kind: tpPunct, text: string(c)}, nil
-	case '"', '\'':
-		s, err := p.readString()
-		if err != nil {
-			return tpToken{}, err
-		}
-		// Protobuf text format concatenates adjacent string literals.
-		for {
-			p.skipWSAndComments()
-			if p.pos >= len(p.src) || (p.src[p.pos] != '"' && p.src[p.pos] != '\'') {
-				break
-			}
-			more, err := p.readString()
-			if err != nil {
-				return tpToken{}, err
-			}
-			s += more
-		}
-		return tpToken{kind: tpString, text: s}, nil
-	}
-	if c == '-' || c == '+' || (c >= '0' && c <= '9') || c == '.' {
-		start := p.pos
-		p.pos++
-		for p.pos < len(p.src) {
-			ch := p.src[p.pos]
-			if (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '.' || ch == '+' || ch == '-' {
-				p.pos++
-			} else {
-				break
-			}
-		}
-		return tpToken{kind: tpNumber, text: p.src[start:p.pos]}, nil
-	}
-	if isIdentStart(c) {
-		start := p.pos
-		p.pos++
-		for p.pos < len(p.src) && isIdentCont(p.src[p.pos]) {
-			p.pos++
-		}
-		return tpToken{kind: tpIdent, text: p.src[start:p.pos]}, nil
-	}
-	return tpToken{}, fmt.Errorf("textproto: unexpected byte %q at offset %d", c, p.pos)
-}
-
-func isIdentStart(c byte) bool {
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'
-}
-
-func isIdentCont(c byte) bool {
-	return isIdentStart(c) || (c >= '0' && c <= '9')
-}
-
-func (p *tpParser) readString() (string, error) {
-	quote := p.src[p.pos]
-	p.pos++
-	var b strings.Builder
-	for p.pos < len(p.src) {
-		c := p.src[p.pos]
-		if c == quote {
-			p.pos++
-			return b.String(), nil
-		}
-		if c == '\n' || c == '\r' {
-			return "", fmt.Errorf("textproto: newline inside string at offset %d", p.pos)
-		}
-		if c != '\\' {
-			b.WriteByte(c)
-			p.pos++
-			continue
-		}
-		p.pos++
-		if p.pos >= len(p.src) {
-			return "", errors.New("textproto: unterminated escape sequence")
-		}
-		esc := p.src[p.pos]
-		p.pos++
-		switch esc {
-		case 'n':
-			b.WriteByte('\n')
-		case 'r':
-			b.WriteByte('\r')
-		case 't':
-			b.WriteByte('\t')
-		case 'a':
-			b.WriteByte('\a')
-		case 'b':
-			b.WriteByte('\b')
-		case 'f':
-			b.WriteByte('\f')
-		case 'v':
-			b.WriteByte('\v')
-		case '\\', '"', '\'', '?':
-			b.WriteByte(esc)
-		case 'x', 'X':
-			val, err := p.readHexBytes(2)
-			if err != nil {
-				return "", err
-			}
-			b.WriteByte(byte(val))
-		case 'u':
-			val, err := p.readHexBytes(4)
-			if err != nil {
-				return "", err
-			}
-			b.WriteRune(rune(val))
-		case 'U':
-			val, err := p.readHexBytes(8)
-			if err != nil {
-				return "", err
-			}
-			b.WriteRune(rune(val))
-		default:
-			if esc >= '0' && esc <= '7' {
-				val := int(esc - '0')
-				for k := 0; k < 2 && p.pos < len(p.src) && p.src[p.pos] >= '0' && p.src[p.pos] <= '7'; k++ {
-					val = val*8 + int(p.src[p.pos]-'0')
-					p.pos++
-				}
-				b.WriteByte(byte(val))
-			} else {
-				b.WriteByte(esc)
-			}
-		}
-	}
-	return "", errors.New("textproto: unterminated string literal")
-}
-
-func (p *tpParser) readHexBytes(n int) (uint64, error) {
-	if p.pos+n > len(p.src) {
-		return 0, errors.New("textproto: truncated hex escape")
-	}
-	v, err := strconv.ParseUint(p.src[p.pos:p.pos+n], 16, 64)
-	if err != nil {
-		return 0, fmt.Errorf("textproto: invalid hex escape: %w", err)
-	}
-	p.pos += n
-	return v, nil
-}
-
-func (p *tpParser) skipOptionalSep() {
-	for {
-		tok, err := p.peek()
-		if err != nil || tok.kind != tpPunct || (tok.text != "," && tok.text != ";") {
-			return
-		}
-		_, _ = p.next()
-	}
-}
-
-func (p *tpParser) parseFieldName() (string, error) {
-	tok, err := p.next()
-	if err != nil {
-		return "", err
-	}
-	if tok.kind != tpIdent {
-		return "", fmt.Errorf("textproto: expected field name, got %q", tok.text)
-	}
-	return tok.text, nil
-}
-
-func (p *tpParser) consumeOptionalColon() error {
-	tok, err := p.peek()
-	if err != nil {
-		return err
-	}
-	if tok.kind == tpPunct && tok.text == ":" {
-		_, _ = p.next()
-	}
-	return nil
-}
-
-func (p *tpParser) expectColon() error {
-	tok, err := p.next()
-	if err != nil {
-		return err
-	}
-	if tok.kind != tpPunct || tok.text != ":" {
-		return fmt.Errorf("textproto: expected ':', got %q", tok.text)
-	}
-	return nil
-}
-
-func (p *tpParser) openBlock() (string, error) {
-	if err := p.consumeOptionalColon(); err != nil {
-		return "", err
-	}
-	tok, err := p.next()
-	if err != nil {
-		return "", err
-	}
-	switch {
-	case tok.kind == tpPunct && tok.text == "{":
-		return "}", nil
-	case tok.kind == tpPunct && tok.text == "<":
-		return ">", nil
-	default:
-		return "", fmt.Errorf("textproto: expected '{' or '<', got %q", tok.text)
-	}
-}
-
-func (p *tpParser) isCloseBlock(closeDelim string) (bool, error) {
-	tok, err := p.peek()
-	if err != nil {
-		return false, err
-	}
-	if tok.kind == tpEOF {
-		return false, fmt.Errorf("textproto: unexpected EOF before %q", closeDelim)
-	}
-	if tok.kind == tpPunct && tok.text == closeDelim {
-		_, _ = p.next()
-		return true, nil
-	}
-	return false, nil
-}
-
-func (p *tpParser) parseStringScalar() (string, error) {
-	if err := p.expectColon(); err != nil {
-		return "", err
-	}
-	tok, err := p.next()
-	if err != nil {
-		return "", err
-	}
-	if tok.kind != tpString {
-		return "", fmt.Errorf("textproto: expected string, got %q", tok.text)
-	}
-	return tok.text, nil
-}
-
-func (p *tpParser) parseIdentOrStringScalar() (string, error) {
-	if err := p.expectColon(); err != nil {
-		return "", err
-	}
-	tok, err := p.next()
-	if err != nil {
-		return "", err
-	}
-	if tok.kind != tpIdent && tok.kind != tpString && tok.kind != tpNumber {
-		return "", fmt.Errorf("textproto: expected scalar, got %q", tok.text)
-	}
-	return tok.text, nil
-}
-
-func (p *tpParser) parseBoolScalar() (bool, error) {
-	if err := p.expectColon(); err != nil {
-		return false, err
-	}
-	tok, err := p.next()
-	if err != nil {
-		return false, err
-	}
-	switch strings.ToLower(tok.text) {
-	case "true", "1", "t":
-		return true, nil
-	case "false", "0", "f":
-		return false, nil
-	default:
-		return false, fmt.Errorf("textproto: expected bool, got %q", tok.text)
-	}
-}
-
-func (p *tpParser) parseFloatScalar() (float64, error) {
-	if err := p.expectColon(); err != nil {
-		return 0, err
-	}
-	tok, err := p.next()
-	if err != nil {
-		return 0, err
-	}
-	if tok.kind != tpNumber && tok.kind != tpIdent {
-		return 0, fmt.Errorf("textproto: expected float, got %q", tok.text)
-	}
-	v, err := strconv.ParseFloat(strings.TrimSuffix(tok.text, "f"), 64)
-	if err != nil {
-		return 0, fmt.Errorf("textproto: invalid float %q: %w", tok.text, err)
-	}
-	return v, nil
-}
-
-func (p *tpParser) parseIntScalar() (int64, error) {
-	if err := p.expectColon(); err != nil {
-		return 0, err
-	}
-	tok, err := p.next()
-	if err != nil {
-		return 0, err
-	}
-	if tok.kind != tpNumber {
-		return 0, fmt.Errorf("textproto: expected int, got %q", tok.text)
-	}
-	v, err := strconv.ParseInt(tok.text, 0, 64)
-	if err != nil {
-		return 0, fmt.Errorf("textproto: invalid int %q: %w", tok.text, err)
-	}
-	return v, nil
-}
-
-func (p *tpParser) skipFieldValue() error {
-	if err := p.consumeOptionalColon(); err != nil {
-		return err
-	}
-	return p.skipAnyValue()
-}
-
-func (p *tpParser) skipAnyValue() error {
-	tok, err := p.next()
-	if err != nil {
-		return err
-	}
-	switch tok.kind {
-	case tpString, tpNumber, tpIdent:
-		return nil
-	case tpPunct:
-		switch tok.text {
-		case "{", "<":
-			closeDelim := "}"
-			if tok.text == "<" {
-				closeDelim = ">"
-			}
-			for {
-				done, err := p.isCloseBlock(closeDelim)
-				if err != nil {
-					return err
-				}
-				if done {
-					return nil
-				}
-				if _, err := p.parseFieldName(); err != nil {
-					return err
-				}
-				if err := p.skipFieldValue(); err != nil {
-					return err
-				}
-				p.skipOptionalSep()
-			}
-		case "[":
-			for {
-				nxt, err := p.peek()
-				if err != nil {
-					return err
-				}
-				if nxt.kind == tpPunct && nxt.text == "]" {
-					_, _ = p.next()
-					return nil
-				}
-				if err := p.skipAnyValue(); err != nil {
-					return err
-				}
-				p.skipOptionalSep()
-			}
-		}
-	}
-	return fmt.Errorf("textproto: unexpected token %q while skipping field", tok.text)
-}
-
-func (p *tpParser) parseAnswerMapEntry() (string, Answer, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return "", Answer{}, err
-	}
-	var key string
-	var val Answer
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return "", Answer{}, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return "", Answer{}, err
-		}
-		switch field {
-		case "key":
-			key, err = p.parseStringScalar()
-		case "value":
-			val, err = p.parseAnswerBlock()
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return "", Answer{}, err
-		}
-		p.skipOptionalSep()
-	}
-	return key, val, nil
-}
-
-func (p *tpParser) parseAnswerBlock() (Answer, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return Answer{}, err
-	}
-	var ans Answer
-	hasApplicability := false
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return Answer{}, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return Answer{}, err
-		}
-		switch field {
-		case "confidence":
-			ans.Confidence, err = p.parseFloatScalar()
-		case "applicability":
-			hasApplicability = true
-			ans.Applicability, err = p.parseFloatScalar()
-		case "abstention_log_likelihood":
-			ans.AbstentionLogLikelihood, err = p.parseFloatScalar()
-		case "noul":
-			var na NoulAnswer
-			na, err = p.parseNoulAnswerBlock()
-			if err == nil {
-				ans.Noul = &na
-			}
-		case "choice":
-			var ca ChoiceAnswer
-			ca, err = p.parseChoiceAnswerBlock()
-			if err == nil {
-				ans.Choice = &ca
-			}
-		case "score":
-			var sa ScoreAnswer
-			sa, err = p.parseScoreAnswerBlock()
-			if err == nil {
-				ans.Score = &sa
-			}
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return Answer{}, err
-		}
-		p.skipOptionalSep()
-	}
-	if !hasApplicability && ans.AbstentionLogLikelihood == 0 {
-		ans.Applicability = 1.0
-	}
-	return ans, nil
-}
-
-func (p *tpParser) parseNoulAnswerBlock() (NoulAnswer, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return NoulAnswer{}, err
-	}
-	var out NoulAnswer
-	hasValue, hasNoul, hasTrueP, hasFalseP := false, false, false, false
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return NoulAnswer{}, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return NoulAnswer{}, err
-		}
-		switch field {
-		case "value":
-			hasValue = true
-			out.Value, err = p.parseBoolScalar()
-		case "noul":
-			hasNoul = true
-			out.Noul, err = p.parseFloatScalar()
-		case "true_probability":
-			hasTrueP = true
-			out.TrueProbability, err = p.parseFloatScalar()
-		case "false_probability":
-			hasFalseP = true
-			out.FalseProbability, err = p.parseFloatScalar()
-		case "true_log_likelihood":
-			out.TrueLogLikelihood, err = p.parseFloatScalar()
-		case "false_log_likelihood":
-			out.FalseLogLikelihood, err = p.parseFloatScalar()
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return NoulAnswer{}, err
-		}
-		p.skipOptionalSep()
-	}
-	if !hasNoul && hasTrueP {
-		out.Noul = out.TrueProbability
-		hasNoul = true
-	}
-	if !hasTrueP && hasNoul {
-		out.TrueProbability = out.Noul
-	}
-	if !hasFalseP && hasNoul {
-		out.FalseProbability = math.Max(0, 1.0-out.Noul)
-	}
-	if !hasValue && hasNoul {
-		out.Value = out.Noul >= 0.5
-	}
-	return out, nil
-}
-
-func (p *tpParser) parseChoiceAnswerBlock() (ChoiceAnswer, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return ChoiceAnswer{}, err
-	}
-	var out ChoiceAnswer
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return ChoiceAnswer{}, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return ChoiceAnswer{}, err
-		}
-		switch field {
-		case "choice":
-			out.Choice, err = p.parseStringScalar()
-		case "probabilities":
-			var k string
-			var v float64
-			k, v, err = p.parseStrFloatEntry()
-			if err == nil {
-				if out.Probabilities == nil {
-					out.Probabilities = make(map[string]float64)
-				}
-				out.Probabilities[k] = v
-			}
-		case "log_likelihoods":
-			var k string
-			var v float64
-			k, v, err = p.parseStrFloatEntry()
-			if err == nil {
-				if out.LogLikelihoods == nil {
-					out.LogLikelihoods = make(map[string]float64)
-				}
-				out.LogLikelihoods[k] = v
-			}
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return ChoiceAnswer{}, err
-		}
-		p.skipOptionalSep()
-	}
-	return out, nil
-}
-
-func (p *tpParser) parseScoreAnswerBlock() (ScoreAnswer, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return ScoreAnswer{}, err
-	}
-	var out ScoreAnswer
-	hasLevel := false
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return ScoreAnswer{}, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return ScoreAnswer{}, err
-		}
-		switch field {
-		case "score":
-			out.Score, err = p.parseFloatScalar()
-		case "most_likely_level":
-			hasLevel = true
-			var lvl int64
-			lvl, err = p.parseIntScalar()
-			out.MostLikelyLevel = int(lvl)
-		case "variance":
-			out.Variance, err = p.parseFloatScalar()
-		case "probabilities":
-			var k int
-			var v float64
-			k, v, err = p.parseIntFloatEntry()
-			if err == nil {
-				if out.Probabilities == nil {
-					out.Probabilities = make(map[int]float64)
-				}
-				out.Probabilities[k] = v
-			}
-		case "log_likelihoods":
-			var k int
-			var v float64
-			k, v, err = p.parseIntFloatEntry()
-			if err == nil {
-				if out.LogLikelihoods == nil {
-					out.LogLikelihoods = make(map[int]float64)
-				}
-				out.LogLikelihoods[k] = v
-			}
-		case "legend":
-			var k int
-			var v string
-			k, v, err = p.parseIntStringEntry()
-			if err == nil {
-				if out.Legend == nil {
-					out.Legend = make(map[int]string)
-				}
-				out.Legend[k] = v
-			}
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return ScoreAnswer{}, err
-		}
-		p.skipOptionalSep()
-	}
-	if !hasLevel && len(out.Probabilities) > 0 {
-		bestLvl := 0
-		bestProb := -1.0
-		for lvl, prob := range out.Probabilities {
-			if prob > bestProb || (prob == bestProb && lvl < bestLvl) {
-				bestProb = prob
-				bestLvl = lvl
-			}
-		}
-		out.MostLikelyLevel = bestLvl
-	}
-	return out, nil
-}
-
-func (p *tpParser) parsePromptFeedbackBlock() (PromptFeedback, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return PromptFeedback{}, err
-	}
-	var out PromptFeedback
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return PromptFeedback{}, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return PromptFeedback{}, err
-		}
-		switch field {
-		case "block_reason":
-			out.BlockReason, err = p.parseIdentOrStringScalar()
-		case "block_reason_message":
-			out.BlockReasonMessage, err = p.parseStringScalar()
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return PromptFeedback{}, err
-		}
-		p.skipOptionalSep()
-	}
-	return out, nil
-}
-
-func (p *tpParser) parseUsageBlock() (Usage, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return Usage{}, err
-	}
-	var out Usage
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return Usage{}, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return Usage{}, err
-		}
-		switch field {
-		case "total_input_tokens":
-			out.TotalInputTokens, err = p.parseIntScalar()
-		case "total_output_tokens":
-			out.TotalOutputTokens, err = p.parseIntScalar()
-		case "total_tokens":
-			out.TotalTokens, err = p.parseIntScalar()
-		case "input_tokens_by_modality":
-			var k string
-			var v int64
-			k, v, err = p.parseStrIntEntry()
-			if err == nil {
-				if out.InputTokensByModality == nil {
-					out.InputTokensByModality = make(map[string]int64)
-				}
-				out.InputTokensByModality[k] = v
-			}
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return Usage{}, err
-		}
-		p.skipOptionalSep()
-	}
-	return out, nil
-}
-
-func (p *tpParser) parseStrFloatEntry() (string, float64, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return "", 0, err
-	}
-	var k string
-	var v float64
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return "", 0, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return "", 0, err
-		}
-		switch field {
-		case "key":
-			k, err = p.parseStringScalar()
-		case "value":
-			v, err = p.parseFloatScalar()
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return "", 0, err
-		}
-		p.skipOptionalSep()
-	}
-	return k, v, nil
-}
-
-func (p *tpParser) parseStrIntEntry() (string, int64, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return "", 0, err
-	}
-	var k string
-	var v int64
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return "", 0, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return "", 0, err
-		}
-		switch field {
-		case "key":
-			k, err = p.parseIdentOrStringScalar()
-		case "value":
-			v, err = p.parseIntScalar()
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return "", 0, err
-		}
-		p.skipOptionalSep()
-	}
-	return k, v, nil
-}
-
-func (p *tpParser) parseIntFloatEntry() (int, float64, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return 0, 0, err
-	}
-	var k int
-	var v float64
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return 0, 0, err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return 0, 0, err
-		}
-		switch field {
-		case "key":
-			var raw int64
-			raw, err = p.parseIntScalar()
-			k = int(raw)
-		case "value":
-			v, err = p.parseFloatScalar()
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return 0, 0, err
-		}
-		p.skipOptionalSep()
-	}
-	return k, v, nil
-}
-
-func (p *tpParser) parseIntStringEntry() (int, string, error) {
-	closeDelim, err := p.openBlock()
-	if err != nil {
-		return 0, "", err
-	}
-	var k int
-	var v string
-	for {
-		done, err := p.isCloseBlock(closeDelim)
-		if err != nil {
-			return 0, "", err
-		}
-		if done {
-			break
-		}
-		field, err := p.parseFieldName()
-		if err != nil {
-			return 0, "", err
-		}
-		switch field {
-		case "key":
-			var raw int64
-			raw, err = p.parseIntScalar()
-			k = int(raw)
-		case "value":
-			v, err = p.parseStringScalar()
-		default:
-			err = p.skipFieldValue()
-		}
-		if err != nil {
-			return 0, "", err
-		}
-		p.skipOptionalSep()
-	}
-	return k, v, nil
-}
-
-func isPrintableASCIIWord(s string) bool {
-	if s == "" || len(s) > MaxOptionIDLen {
-		return false
-	}
-	for i := 0; i < len(s); i++ {
-		if s[i] > unicode.MaxASCII || s[i] < 0x20 || s[i] == 0x7f {
-			return false
-		}
-	}
-	return true
 }

@@ -1,0 +1,21 @@
+generator tf_k
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 16
+end
+
+property taskflow_invariants_hold
+    forall k: Int64 from tf_k
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_verify_taskflow(k) == true
+end
+
+scenario taskflow_sanity
+    entry spec_verify_taskflow
+    seed 42
+    given k 2
+    at 0ms spec_verify_taskflow
+    expect tf_ok spec_verify_taskflow(k) == true "dispatch, healer replacement, rework selection, and auto-pause invariants hold"
+end

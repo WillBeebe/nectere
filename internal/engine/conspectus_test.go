@@ -4,9 +4,10 @@ package engine
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,16 +15,18 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
 	"github.com/WillBeebe/nectere/v2/internal/schema"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/commons"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/supervisor"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-// Use a minimal two-message protocol double in normal package tests. Set
-// NECTERE_TEST_CONSPECTUS_BIN to run the same cases with real signatures.
+// By default tests run the in-process speculum/conspectus observer with real
+// Ed25519 signatures. observerDouble is retained for testing the deprecated
+// NECTERE_CONSPECTUS_BIN subprocess fallback and phase failure injection.
 const observerDouble = `#!/bin/sh
 set -eu
 case "$1" in
@@ -76,18 +79,24 @@ func conspectusFixture(t *testing.T) (*Manager, []string, leaseworker.Spec) {
 		t.Fatal(err)
 	}
 	bin, key := os.Getenv("NECTERE_TEST_CONSPECTUS_BIN"), filepath.Join(private, "key")
+	t.Setenv(conspectusBinEnv, "")
 	if bin == "" {
-		bin = filepath.Join(private, "test-observer")
-		if err := os.WriteFile(bin, []byte(observerDouble), 0700); err != nil {
+		if err := os.Unsetenv(conspectusBinEnv); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(key, []byte("dummy"), 0600); err != nil {
+		_, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
 			t.Fatal(err)
 		}
-	} else if err := exec.CommandContext(t.Context(), bin, "keygen", "--key", key).Run(); err != nil {
-		t.Fatal(err)
+		if err := os.WriteFile(key, priv.Seed(), 0600); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := exec.CommandContext(t.Context(), bin, "keygen", "--key", key).Run(); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv(conspectusBinEnv, bin)
 	}
-	t.Setenv(conspectusBinEnv, bin)
 	t.Setenv(conspectusKeyEnv, key)
 	return m, ws, spec
 }
@@ -105,28 +114,43 @@ func startObservedRun(t *testing.T, m *Manager, ws []string) string {
 	return st.RunID
 }
 
-func observerAdmitter(t *testing.T, grantedDir string) *fabricaadmit.Admitter {
+func observerPoolOwner(t *testing.T, available bool, clk contract.Clock) *commons.Service {
 	t.Helper()
-	inv, err := fabrica.LoadInventoryJSON(strings.NewReader(fmt.Sprintf(`{"machines":[{"id":"host","cpu_milli":1000,"memory_mib":1024,"controls":{"cpu":true,"memory":true,"model_gate":true,"workspace_isolation":true,"workspace":[{"kind":"directory","path":%q,"access":"read_write"}]}}]}`, grantedDir)))
+	cpu := int64(2000)
+	if !available {
+		cpu = 100
+	}
+	dir := t.TempDir()
+	svc, err := commons.Open(context.Background(), commons.Config{
+		DBPath:          filepath.Join(dir, "commons.sqlite"),
+		PoolID:          "pool-conspectus",
+		PoolIncarnation: "inc-conspectus-1",
+		OperatorCaps:    contract.ResourceVector{CPUMilli: cpu, MemoryMiB: 2048},
+		ParentLimits:    contract.ResourceVector{CPUMilli: cpu, MemoryMiB: 2048},
+		EnforcementMode: contract.EnforcementTestDouble,
+		Clock:           clk,
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	admitter, err := fabricaadmit.Open(filepath.Join(t.TempDir(), "state.json"), inv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return admitter
+	t.Cleanup(func() { _ = svc.Close() })
+	return svc
 }
 
 func TestConspectusRejectedRetryClearsPriorReservation(t *testing.T) {
-	m, ws, spec := conspectusFixture(t)
-	m.SetFabricaAdmitter(observerAdmitter(t, spec.Workspace))
-	unavailable := observerAdmitter(t, t.TempDir())
+	m, ws, _ := conspectusFixture(t)
+	clk, err := supervisor.NewExplicitBootClock("boot-conspectus-1", time.Now().UTC().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetPoolClock(clk)
+	m.SetPoolOwner(observerPoolOwner(t, true, clk))
+	unavailable := observerPoolOwner(t, false, clk)
 	calls := 0
 	m.runWorker = func(_ context.Context, _ leaseworker.Spec, _ string, _ time.Time) (string, error) {
 		calls++
-		// The next admission can only grant a different workspace.
-		m.SetFabricaAdmitter(unavailable)
+		// The next admission fails closed on insufficient pool capacity.
+		m.SetPoolOwner(unavailable)
 		return "", errors.New("retry this worker")
 	}
 	id := startObservedRun(t, m, ws)
@@ -143,7 +167,12 @@ func TestConspectusRejectedRetryClearsPriorReservation(t *testing.T) {
 
 func TestConspectusLeaseWorkerRetryAndResume(t *testing.T) {
 	m, ws, spec := conspectusFixture(t)
-	m.SetFabricaAdmitter(observerAdmitter(t, spec.Workspace))
+	clk, err := supervisor.NewExplicitBootClock("boot-conspectus-2", time.Now().UTC().Add(-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.SetPoolClock(clk)
+	m.SetPoolOwner(observerPoolOwner(t, true, clk))
 	calls := 0
 	m.runWorker = func(_ context.Context, _ leaseworker.Spec, root string, _ time.Time) (string, error) {
 		calls++
@@ -208,11 +237,6 @@ func TestConspectusLeaseWorkerRetryAndResume(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := first.Record.Binding
-	if os.Getenv("NECTERE_TEST_CONSPECTUS_BIN") == "" {
-		if err := json.Unmarshal([]byte(line), &b); err != nil {
-			t.Fatal(err)
-		}
-	}
 	lease := ns.Finalized.Result.Lease
 	if b.Agent != lease.WorkerID || b.Generation != lease.Generation || b.Protocol != lease.ProtocolID || b.Task != lease.TaskID ||
 		b.Grant != spec.Digest(spec.Workspace) || b.Session != last.Session || b.Run != id || b.Node != "edit" ||
@@ -308,8 +332,54 @@ func TestConspectusFailClosed(t *testing.T) {
 	}
 }
 
+func TestConspectusDeprecatedBinFallback(t *testing.T) {
+	m, ws, spec := conspectusFixture(t)
+	bin := filepath.Join(t.TempDir(), "test-observer")
+	if err := os.WriteFile(bin, []byte(observerDouble), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(conspectusBinEnv, bin)
+	cfg, err := m.observerConfig(spec)
+	if err != nil || cfg == nil || cfg.bin == "" {
+		t.Fatalf("expected deprecated external bin config, got cfg=%+v err=%v", cfg, err)
+	}
+	m.runWorker = func(_ context.Context, _ leaseworker.Spec, root string, _ time.Time) (string, error) {
+		return "accepted-via-bin", os.WriteFile(filepath.Join(root, "result"), []byte("after-marker"), 0600)
+	}
+	id := startObservedRun(t, m, ws)
+	m.WaitAll()
+	st, _ := m.GetRun(id)
+	ns := st.Nodes["edit"]
+	if st.Status != RunStatusCompleted || len(ns.Conspectus) != 1 || ns.Conspectus[0].Event != "complete" || ns.Output != "accepted-via-bin" {
+		t.Fatalf("deprecated bin fallback failed: status=%s records=%+v err=%q", st.Status, ns.Conspectus, ns.Error)
+	}
+}
+
+func TestConspectusInProcessFailClosed(t *testing.T) {
+	m, ws, _ := conspectusFixture(t)
+	// Replace key with invalid length (not 32-byte Ed25519 seed); must fail before running worker.
+	if err := os.WriteFile(os.Getenv(conspectusKeyEnv), []byte("short-key"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	m.runWorker = func(context.Context, leaseworker.Spec, string, time.Time) (string, error) {
+		calls++
+		return "discard", nil
+	}
+	id := startObservedRun(t, m, ws)
+	m.WaitAll()
+	st, _ := m.GetRun(id)
+	ns := st.Nodes["edit"]
+	if st.Status != RunStatusFailed || calls != 0 || ns.Output != "" || ns.Outcome != schema.OutcomeRejected || !strings.Contains(ns.Error, "Conspectus") {
+		t.Fatalf("in-process bad key should fail closed: status=%s calls=%d outcome=%s err=%q", st.Status, calls, ns.Outcome, ns.Error)
+	}
+}
+
 func TestConspectusConfigAndOverlap(t *testing.T) {
 	m, _, spec := conspectusFixture(t)
+	if cfg, err := m.observerConfig(spec); err != nil || cfg == nil || cfg.bin != "" {
+		t.Fatalf("expected in-process config by default, got cfg=%+v err=%v", cfg, err)
+	}
 	if _, err := m.observerConfig(leaseworker.Spec{Workspace: spec.Workspace}); err == nil {
 		t.Fatal("accepted legacy workspace")
 	}

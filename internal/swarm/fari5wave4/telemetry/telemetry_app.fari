@@ -1,0 +1,1088 @@
+fari 5
+export application telemetry_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 4194304
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5QuotaSampleIn
+    ts_ns: Int64
+    reset_ns: Int64
+    has_reset: Bool
+    rem_pct: Float64<reject, reject, half_even>
+end
+
+export record F5BurnedWindowOut
+    burned_pct: Float64<reject, reject, half_even>
+    covered_ns: Int64
+end
+
+export record F5BucketObsEvalIn
+    now_ns: Int64
+    anchor_known: Bool
+    anchor_observed_ns: Int64
+    anchor_reset_ns: Int64
+    raw_reset_ns: Int64
+    has_raw_reset: Bool
+    raw_expired: Bool
+    raw_quota_known: Bool
+    raw_quota_pct: Float64<reject, reject, half_even>
+    period_ns: Int64
+    period_hours: Float64<reject, reject, half_even>
+    soft_floor_pct: Float64<reject, reject, half_even>
+    freeze_floor_pct: Float64<reject, reject, half_even>
+    bv_frozen: Bool
+    bv_expired: Bool
+    bv_has_reset: Bool
+    bv_reset_ns: Int64
+    hours_left: Float64<reject, reject, half_even>
+    rollover_confirmed: Bool
+    rollover_partial: Bool
+    rollover_provisional: Bool
+    rollover_pending: Bool
+    rollover_prev_reset_ns: Int64
+    rollover_obs_ns: Int64
+    rollover_has_obs: Bool
+    rollover_epoch_key: Utf8<0, 128>
+    rollover_evidence: Utf8<0, 64>
+    rollover_skipped_epochs: Int64
+    rollover_expired_unused_pct: Float64<reject, reject, half_even>
+    rollover_reset_to_pct: Float64<reject, reject, half_even>
+    reconcile: Bool
+    prev_ts_ns: Int64
+    prev_reset_ns: Int64
+    prev_soft: Bool
+    prev_frozen: Bool
+    cycle_start_ns: Int64
+    first_floor_ns: Int64
+    hit_floor: Bool
+    covered_ns: Int64
+    minutes_soft: Float64<reject, reject, half_even>
+    minutes_frozen: Float64<reject, reject, half_even>
+    pace_area_error: Float64<reject, reject, half_even>
+    last_closed_epoch_key: Utf8<0, 128>
+    last_closed_reset_ns: Int64
+    pace_slack_pct: Float64<reject, reject, half_even>
+    max_covered_step_ns: Int64
+end
+
+export record F5BucketObsEvalOut
+    skip: Bool
+    pending: Bool
+    soft: Bool
+    frozen: Bool
+    reset_detected: Bool
+    close_cycle: Bool
+    prev_reset_ns: Int64
+    obs_rollover_ns: Int64
+    sample_age_sec: Float64<reject, reject, half_even>
+    time_to_floor_hr: Float64<reject, reject, half_even>
+    coverage_pct: Float64<reject, reject, half_even>
+    evidence: Utf8<0, 64>
+    expired_unused_pct: Float64<reject, reject, half_even>
+    covered_ns_delta: Int64
+    minutes_soft_delta: Float64<reject, reject, half_even>
+    minutes_frozen_delta: Float64<reject, reject, half_even>
+    pace_area_error_delta: Float64<reject, reject, half_even>
+    target_pace_pct: Float64<reject, reject, half_even>
+end
+
+export record F5BurnSampleIn
+    conv_idx: Int64
+    has_snap: Bool
+    is_working: Bool
+    has_prev: Bool
+    cur_tokens: UInt64
+    prev_tokens: UInt64
+    cur_tokens_valid: Bool
+    prev_tokens_valid: Bool
+    cur_calls: UInt64
+    prev_calls: UInt64
+    cur_calls_valid: Bool
+    prev_calls_valid: Bool
+    bucket_changed: Bool
+    wtu_weight: Float64<reject, reject, half_even>
+    role_group: Int64
+end
+
+export record F5BurnMemberIn
+    is_remote: Bool
+    has_conv: Bool
+    is_working: Bool
+    conv_idx: Int64
+end
+
+export record F5BurnAttributionIn
+    unit: Utf8<0, 32>
+    capacity: Float64<reject, reject, half_even>
+    remaining_pct: Float64<reject, reject, half_even>
+    total_delta_pct: Float64<reject, reject, half_even>
+    total_delta_wtu_est: Float64<reject, reject, half_even>
+    active_workers: Int64
+    active_verifiers: Int64
+    active_coordinators: Int64
+    remote_members: Int64
+    missing_usage_init: Bool
+end
+
+export record F5BurnAttributionOut
+    worker_delta: Float64<reject, reject, half_even>
+    verifier_delta: Float64<reject, reject, half_even>
+    coordinator_delta: Float64<reject, reject, half_even>
+    known_local_delta: Float64<reject, reject, half_even>
+    observed_delta: Float64<reject, reject, half_even>
+    signed_residual: Float64<reject, reject, half_even>
+    unattributed: Float64<reject, reject, half_even>
+    invalidity_reason: Utf8<0, 64>
+    coverage_pct: Float64<reject, reject, half_even>
+end
+
+export record F5RouteBucketIn
+    from_bv: Bool
+    from_ctrl: Bool
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+    capacity: Float64<reject, reject, half_even>
+    known_deadline: Bool
+    reset_after_now: Bool
+    expired: Bool
+    frozen: Bool
+    disabled_all: Bool
+    rate_limited_429: Bool
+    degraded_quota: Bool
+    recent_429s: Int64
+    verifier_reserve_active: Bool
+    freeze_floor_pct: Float64<reject, reject, half_even>
+    verifier_reserve_pct: Float64<reject, reject, half_even>
+    uses_reserve: Bool
+    stale_age_exceeded: Bool
+    in_flight: Int64
+    is_calls_unit: Bool
+    est_calls_per_task: Float64<reject, reject, half_even>
+end
+
+export record F5RouteBucketOut
+    quota_pct: Float64<reject, reject, half_even>
+    frozen: Bool
+    degraded: Bool
+    fresh: Bool
+    remaining_units: Float64<reject, reject, half_even>
+    target_reserve_units: Float64<reject, reject, half_even>
+    outstanding_commit_units: Float64<reject, reject, half_even>
+end
+
+export record F5RouteCandidateIn
+    orig_idx: Int64
+    has_bv: Bool
+    disabled: Bool
+    role_ineligible: Bool
+    guide_disallowed: Bool
+    guide_reason: Utf8<0, 64>
+    strict_pin: Bool
+    uses_reserve: Bool
+    require_strict_cf: Bool
+    same_family_diff: Bool
+    avoid_checkpoint: Bool
+    effective_rank_floor: Int64
+    rank: Int64
+    is_rework: Bool
+    cur_rank: Int64
+    bv_frozen_for_floor: Bool
+    bv_rate_limited_429: Bool
+    bv_verifier_reserve_active: Bool
+    cong_degraded: Bool
+end
+
+export record F5RouteCandidateOut
+    orig_idx: Int64
+    strict_family_blocked: Bool
+    rank_floor_blocked: Bool
+    rework_blocked: Bool
+    quality_eligible: Bool
+    reject_reason: Utf8<0, 128>
+end
+
+export record F5CursorHydrationOut
+    update_closed_reset: Bool
+    take_closed_epoch: Bool
+    skip_anchor: Bool
+    hydrate_anchor: Bool
+end
+
+export record F5ReconcileDecOut
+    action: Utf8<0, 16>
+end
+
+export record F5BurnCounterOut
+    tokens_valid: Bool
+    calls_valid: Bool
+end
+
+export record F5RouteQueueTaskIn
+    is_terminal: Bool
+    is_active_or_review: Bool
+    is_waiting_state: Bool
+    is_waiting_paths: Bool
+    is_unclaimed: Bool
+    plan_registered: Bool
+    deps_and_gates_ready: Bool
+    has_dispatch_err: Bool
+    member_matches_req: Bool
+    ro_blocked: Bool
+    prefix_mismatch: Bool
+    req_rank: Int64
+    obligation_blocked: Bool
+end
+
+export record F5RouteQueueOut
+    ready: Int64
+    blocked: Int64
+    stalled: Int64
+    ineligible: Int64
+end
+
+export record F5RouteSnapPolicyIn
+    mode: Int64
+    entry_point: Utf8<0, 64>
+    hard_pinned: Bool
+    is_rework: Bool
+    multi_file_conc: Bool
+    read_only: Bool
+    has_strong_comp: Bool
+    comp_min_rank: Int64
+    comp_profile: Utf8<0, 64>
+    mem_rank: Int64
+    declared_rank: Int64
+    tier_for_reason: Utf8<0, 64>
+    baseline_tier_profile: Utf8<0, 64>
+    base_prof_name: Utf8<0, 64>
+    is_zero_token: Bool
+    operator: Utf8<0, 64>
+    switched: Bool
+    dec_operator: Utf8<0, 64>
+    has_dec: Bool
+    model_empty: Bool
+    prep_active: Bool
+    prep_base_prof: Utf8<0, 64>
+    prep_start_prof: Utf8<0, 64>
+    prep_exp_id: Utf8<0, 128>
+    prep_arm: Utf8<0, 64>
+    prep_applied: Bool
+    e1_canary_eligible: Bool
+    phase2_e1_reason: Utf8<0, 64>
+    cur_exp_id: Utf8<0, 128>
+    cur_arm: Utf8<0, 64>
+    cur_flag_read: Bool
+end
+
+export record F5RouteSnapPolicyOut
+    floor_rank: Int64
+    floor_reason: Utf8<0, 128>
+    pre_prof: Utf8<0, 64>
+    post_arb_prof: Utf8<0, 64>
+    post_rule_prof: Utf8<0, 64>
+    baseline_op: Utf8<0, 128>
+    e1_granted: Bool
+    exp_id: Utf8<0, 128>
+    arm: Utf8<0, 64>
+    use_prep_prev_model: Bool
+    flag_read: Bool
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn max_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a >= b then a else b end
+end
+
+pure fn min_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a <= b then a else b end
+end
+
+pure fn abs_f64(a: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a < 0.0 then 0.0 - a else a end
+end
+
+export pure fn app_prune_sample_start(ts_ns: Seq<Int64, 0, 1024>, cutoff_ns: Int64, max_per_bucket: Int64) -> Int64
+    let n: Int64 = ts_ns.len() as Int64
+    let mut drop: Int64 = 0i64
+    repeat max_iters 1025 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        if ts_ns.get(i as UInt64).unwrap_or(0i64) >= cutoff_ns then
+            break
+        end
+        drop = i + 1i64
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    let rem: Int64 = n - drop
+    if rem > max_per_bucket then
+        n - max_per_bucket
+    else
+        drop
+    end
+end
+
+pure fn default_sample() -> F5QuotaSampleIn
+    F5QuotaSampleIn { ts_ns: 0i64, reset_ns: 0i64, has_reset: false, rem_pct: 0.0 }
+end
+
+export pure fn app_burned_pct_in_window(
+    samples: Seq<F5QuotaSampleIn, 0, 1024>,
+    start_ns: Int64,
+    end_ns: Int64,
+    jump_thresh_pct: Float64<reject, reject, half_even>,
+    hour_ns: Int64
+) -> F5BurnedWindowOut
+    let n: Int64 = samples.len() as Int64
+    if n < 2i64 || end_ns <= start_ns then
+        return F5BurnedWindowOut { burned_pct: 0.0, covered_ns: 0i64 }
+    end
+    let mut burned: Float64<reject, reject, half_even> = 0.0
+    let mut covered: Int64 = 0i64
+    repeat max_iters 1025 with i: Int64 = 1i64
+        if i >= n then
+            break
+        end
+        let prev: F5QuotaSampleIn = samples.get((i - 1i64) as UInt64).unwrap_or(default_sample())
+        let cur: F5QuotaSampleIn = samples.get(i as UInt64).unwrap_or(default_sample())
+        let step_ns: Int64 = cur.ts_ns - prev.ts_ns
+        let mut include: Bool = step_ns > 0i64 && cur.ts_ns >= start_ns && prev.ts_ns < end_ns
+        if include && (cur.rem_pct - prev.rem_pct) >= jump_thresh_pct then
+            include = false
+        end
+        if include && prev.has_reset && cur.has_reset && (cur.reset_ns - prev.reset_ns) >= hour_ns then
+            include = false
+        end
+        if include then
+            let ov_start: Int64 = max_i64(prev.ts_ns, start_ns)
+            let ov_end: Int64 = min_i64(cur.ts_ns, end_ns)
+            let ov_ns: Int64 = ov_end - ov_start
+            if ov_ns > 0i64 then
+                covered = covered + ov_ns
+                if prev.rem_pct > cur.rem_pct then
+                    let frac: Float64<reject, reject, half_even> = (ov_ns as Float64<reject, reject, half_even>) / (step_ns as Float64<reject, reject, half_even>)
+                    burned = burned + (prev.rem_pct - cur.rem_pct) * frac
+                end
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5BurnedWindowOut { burned_pct: burned, covered_ns: covered }
+end
+
+pure fn target_pace_remaining(floor_pct: Float64<reject, reject, half_even>, hours_left: Float64<reject, reject, half_even>, period_hours: Float64<reject, reject, half_even>, slack_pct: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if period_hours <= 0.0 then
+        return max_f64(0.0, floor_pct)
+    end
+    let ratio: Float64<reject, reject, half_even> = max_f64(0.0, min_f64(1.0, hours_left / period_hours))
+    let raw: Float64<reject, reject, half_even> = floor_pct + (100.0 - floor_pct) * ratio - slack_pct
+    max_f64(0.0, min_f64(100.0, raw))
+end
+
+export pure fn app_eval_bucket_observation(in: F5BucketObsEvalIn) -> F5BucketObsEvalOut
+    let mut skip: Bool = false
+    if in.anchor_known then
+        if in.anchor_observed_ns != 0i64 && in.now_ns < in.anchor_observed_ns then
+            skip = true
+        end
+        let eigth: Int64 = in.period_ns / 8i64
+        let skew_tol: Int64 = min_i64(900000000000i64, eigth)
+        if !skip && in.anchor_reset_ns != 0i64 && in.has_raw_reset && (in.raw_reset_ns - in.anchor_reset_ns) < (0i64 - skew_tol) then
+            skip = true
+        end
+    end
+    if skip then
+        return F5BucketObsEvalOut {
+            skip: true, pending: false, soft: false, frozen: false, reset_detected: false, close_cycle: false,
+            prev_reset_ns: 0i64, obs_rollover_ns: 0i64, sample_age_sec: 0.0, time_to_floor_hr: -1.0, coverage_pct: 0.0,
+            evidence: "", expired_unused_pct: 0.0, covered_ns_delta: 0i64, minutes_soft_delta: 0.0,
+            minutes_frozen_delta: 0.0, pace_area_error_delta: 0.0, target_pace_pct: 0.0
+        }
+    end
+    let soft: Bool = in.bv_frozen || (!in.raw_expired && in.raw_quota_known && in.raw_quota_pct <= in.soft_floor_pct)
+    let frozen: Bool = in.bv_frozen
+    if in.rollover_pending then
+        return F5BucketObsEvalOut {
+            skip: false, pending: true, soft: soft, frozen: frozen, reset_detected: false, close_cycle: false,
+            prev_reset_ns: 0i64, obs_rollover_ns: 0i64, sample_age_sec: 0.0, time_to_floor_hr: -1.0, coverage_pct: 0.0,
+            evidence: "", expired_unused_pct: 0.0, covered_ns_delta: 0i64, minutes_soft_delta: 0.0,
+            minutes_frozen_delta: 0.0, pace_area_error_delta: 0.0, target_pace_pct: 0.0
+        }
+    end
+    let reset_detected: Bool = in.rollover_confirmed || in.rollover_partial || in.rollover_provisional
+    let mut covered_delta: Int64 = 0i64
+    let mut min_soft_delta: Float64<reject, reject, half_even> = 0.0
+    let mut min_frozen_delta: Float64<reject, reject, half_even> = 0.0
+    let mut pace_delta: Float64<reject, reject, half_even> = 0.0
+    let mut target_pace: Float64<reject, reject, half_even> = 0.0
+
+    if in.prev_ts_ns > 0i64 then
+        let mut end_ns: Int64 = in.now_ns
+        if reset_detected && in.rollover_prev_reset_ns > in.prev_ts_ns && in.rollover_prev_reset_ns < in.now_ns then
+            end_ns = in.rollover_prev_reset_ns
+        else if reset_detected && in.prev_reset_ns > in.prev_ts_ns && in.prev_reset_ns < in.now_ns then
+            end_ns = in.prev_reset_ns
+        end end
+        let dt_ns: Int64 = end_ns - in.prev_ts_ns
+        if dt_ns > 0i64 then
+            if dt_ns <= in.max_covered_step_ns then
+                covered_delta = dt_ns
+            end
+            let dt_min: Float64<reject, reject, half_even> = (dt_ns as Float64<reject, reject, half_even>) / 60000000000.0
+            if in.prev_soft then
+                min_soft_delta = dt_min
+            end
+            if in.prev_frozen then
+                min_frozen_delta = dt_min
+            end
+            if !reset_detected && !in.bv_expired && in.bv_has_reset then
+                target_pace = target_pace_remaining(in.freeze_floor_pct, in.hours_left, in.period_hours, in.pace_slack_pct)
+                let dt_hr: Float64<reject, reject, half_even> = (dt_ns as Float64<reject, reject, half_even>) / 3600000000000.0
+                pace_delta = abs_f64(in.raw_quota_pct - target_pace) * dt_hr
+            end
+        end
+    end
+
+    let mut close_cycle: Bool = false
+    let mut prev_res_out: Int64 = 0i64
+    let mut obs_roll_out: Int64 = in.now_ns
+    let mut sample_age: Float64<reject, reject, half_even> = 0.0
+    let mut ttf: Float64<reject, reject, half_even> = -1.0
+    let mut cov_pct: Float64<reject, reject, half_even> = 0.0
+    let mut ev: Utf8<0, 64> = in.rollover_evidence
+
+    if reset_detected then
+        prev_res_out = in.rollover_prev_reset_ns
+        let eq_ep: Bool = !in.last_closed_epoch_key.eq("") && !in.rollover_epoch_key.eq("") && in.last_closed_epoch_key.eq(in.rollover_epoch_key)
+        let le_res: Bool = prev_res_out > 0i64 && in.last_closed_reset_ns > 0i64 && prev_res_out <= in.last_closed_reset_ns
+        if !eq_ep && !le_res then
+            close_cycle = true
+            if in.hit_floor && in.first_floor_ns > 0i64 && in.cycle_start_ns > 0i64 then
+                ttf = max_f64(0.0, ((in.first_floor_ns - in.cycle_start_ns) as Float64<reject, reject, half_even>) / 3600000000000.0)
+            end
+            if in.rollover_has_obs then
+                obs_roll_out = in.rollover_obs_ns
+            end
+            if in.prev_ts_ns > 0i64 then
+                sample_age = max_f64(0.0, ((in.now_ns - in.prev_ts_ns) as Float64<reject, reject, half_even>) / 1000000000.0)
+            end
+            let total_cov_ns: Int64 = in.covered_ns + covered_delta
+            let total_win_hr: Float64<reject, reject, half_even> = in.period_hours * (max_i64(1i64, in.rollover_skipped_epochs + 1i64) as Float64<reject, reject, half_even>)
+            if total_win_hr > 0.0 && total_cov_ns > 0i64 then
+                let cov_hr: Float64<reject, reject, half_even> = (total_cov_ns as Float64<reject, reject, half_even>) / 3600000000000.0
+                cov_pct = min_f64(100.0, (cov_hr / total_win_hr) * 100.0)
+            end
+            if in.reconcile then
+                ev = "reconcile"
+            end
+        end
+    end
+
+    F5BucketObsEvalOut {
+        skip: false,
+        pending: false,
+        soft: soft,
+        frozen: frozen,
+        reset_detected: reset_detected,
+        close_cycle: close_cycle,
+        prev_reset_ns: prev_res_out,
+        obs_rollover_ns: obs_roll_out,
+        sample_age_sec: sample_age,
+        time_to_floor_hr: ttf,
+        coverage_pct: cov_pct,
+        evidence: ev,
+        expired_unused_pct: max_f64(0.0, in.rollover_expired_unused_pct),
+        covered_ns_delta: covered_delta,
+        minutes_soft_delta: min_soft_delta,
+        minutes_frozen_delta: min_frozen_delta,
+        pace_area_error_delta: pace_delta,
+        target_pace_pct: target_pace
+    }
+end
+
+# Unit delta states: 0=ok, 1=missing_counter, 2=bucket_switch_gap, 3=counter_reset
+pure fn eval_unit_delta(cur: UInt64, prev: UInt64, cur_ok: Bool, has_prev: Bool, prev_ok: Bool, bucket_changed: Bool) -> (UInt64, Int64)
+    if !cur_ok then
+        return (0u64, 1i64)
+    end
+    if !has_prev || !prev_ok then
+        if cur == 0u64 then
+            return (0u64, 0i64)
+        end
+        return (0u64, 1i64)
+    end
+    if cur < prev then
+        return (0u64, 3i64)
+    end
+    if bucket_changed then
+        if cur == prev then
+            return (0u64, 0i64)
+        end
+        return (0u64, 2i64)
+    end
+    (cur - prev, 0i64)
+end
+
+pure fn default_burn_sample() -> F5BurnSampleIn
+    F5BurnSampleIn {
+        conv_idx: -1i64, has_snap: false, is_working: false, has_prev: false,
+        cur_tokens: 0u64, prev_tokens: 0u64, cur_tokens_valid: false, prev_tokens_valid: false,
+        cur_calls: 0u64, prev_calls: 0u64, cur_calls_valid: false, prev_calls_valid: false,
+        bucket_changed: false, wtu_weight: 1.0, role_group: 0i64
+    }
+end
+
+pure fn default_burn_member() -> F5BurnMemberIn
+    F5BurnMemberIn { is_remote: false, has_conv: false, is_working: false, conv_idx: -1i64 }
+end
+
+export pure fn app_eval_burn_attribution(
+    in: F5BurnAttributionIn,
+    samples: Seq<F5BurnSampleIn, 0, 256>,
+    members: Seq<F5BurnMemberIn, 0, 256>
+) -> F5BurnAttributionOut
+    let sn: Int64 = samples.len() as Int64
+    let mut worker_delta: Float64<reject, reject, half_even> = 0.0
+    let mut verifier_delta: Float64<reject, reject, half_even> = 0.0
+    let mut coord_delta: Float64<reject, reject, half_even> = 0.0
+    let mut total_call_delta: UInt64 = 0u64
+    let mut missing_counters: Bool = in.missing_usage_init
+    let mut cross_bucket_unk: Bool = false
+    let mut counter_reset: Bool = false
+
+    let mut conv_cov: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= sn then
+            break
+        end
+        let s: F5BurnSampleIn = samples.get(i as UInt64).unwrap_or(default_burn_sample())
+        let mut cov_flag: Int64 = 0i64
+        if !s.has_snap then
+            if s.is_working || s.has_prev then
+                missing_counters = true
+                cov_flag = 0i64
+            else
+                cov_flag = 1i64
+            end
+        else
+            let td: (UInt64, Int64) = eval_unit_delta(s.cur_tokens, s.prev_tokens, s.cur_tokens_valid, s.has_prev, s.prev_tokens_valid, s.bucket_changed)
+            let cd: (UInt64, Int64) = eval_unit_delta(s.cur_calls, s.prev_calls, s.cur_calls_valid, s.has_prev, s.prev_calls_valid, s.bucket_changed)
+            if td.1 == 0i64 && td.0 > 0u64 then
+                let w: Float64<reject, reject, half_even> = if s.wtu_weight > 0.0 then s.wtu_weight else 1.0 end
+                let wtu: Float64<reject, reject, half_even> = (td.0 as Float64<reject, reject, half_even>) * w
+                if s.role_group == 2i64 then
+                    coord_delta = coord_delta + wtu
+                else if s.role_group == 1i64 then
+                    verifier_delta = verifier_delta + wtu
+                else
+                    worker_delta = worker_delta + wtu
+                end end
+            end
+            if cd.1 == 0i64 && cd.0 > 0u64 then
+                total_call_delta = total_call_delta + cd.0
+            end
+            let native_state: Int64 = if in.unit.eq("WTU") then td.1 else cd.1 end
+            if native_state == 0i64 then
+                cov_flag = 1i64
+            else if native_state == 2i64 then
+                cross_bucket_unk = true
+            else if native_state == 3i64 then
+                counter_reset = true
+            else
+                missing_counters = true
+            end end end
+        end
+        let r: Result<Seq<Int64, 0, 256>, Unit> = conv_cov.append(cov_flag)
+        conv_cov = match r Ok(ns) -> ns Err(_) -> conv_cov end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    let mn: Int64 = members.len() as Int64
+    let mut covered_members: Int64 = 0i64
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= mn then
+            break
+        end
+        let m: F5BurnMemberIn = members.get(i as UInt64).unwrap_or(default_burn_member())
+        if !m.is_remote then
+            if !m.has_conv && !m.is_working then
+                covered_members = covered_members + 1i64
+            else if m.has_conv && m.conv_idx >= 0i64 && m.conv_idx < sn && conv_cov.get(m.conv_idx as UInt64).unwrap_or(0i64) == 1i64 then
+                covered_members = covered_members + 1i64
+            end end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    let mut known_local: Float64<reject, reject, half_even> = 0.0
+    let mut observed: Float64<reject, reject, half_even> = 0.0
+    if in.unit.eq("WTU") then
+        known_local = worker_delta + verifier_delta + coord_delta
+        observed = in.total_delta_wtu_est
+        if observed == 0.0 && in.total_delta_pct < 0.0 && in.capacity > 0.0 then
+            observed = ((0.0 - in.total_delta_pct) / 100.0) * in.capacity
+        end
+    else
+        known_local = total_call_delta as Float64<reject, reject, half_even>
+        if in.capacity > 0.0 && in.total_delta_pct != 0.0 then
+            observed = ((0.0 - in.total_delta_pct) / 100.0) * in.capacity
+        end
+    end
+    let signed_res: Float64<reject, reject, half_even> = observed - known_local
+    let mut inv_reason: Utf8<0, 64> = ""
+    if in.total_delta_pct > 0.0 then
+        inv_reason = "reset_or_upward_delta"
+    else if in.unit.eq("calls") && in.capacity <= 0.0 && (in.total_delta_pct != 0.0 || in.total_delta_wtu_est != 0.0) then
+        inv_reason = "unknown_capacity"
+    else if in.remote_members > 0i64 then
+        inv_reason = "remote_gap"
+    else if missing_counters then
+        inv_reason = "missing_usage_counters"
+    else if cross_bucket_unk then
+        inv_reason = "bucket_switch_gap"
+    else if counter_reset then
+        inv_reason = "counter_reset"
+    else if signed_res < -0.000001 then
+        inv_reason = "negative_residual"
+    end end end end end end end
+
+    let unattrib: Float64<reject, reject, half_even> = if inv_reason.eq("") && signed_res > 0.0 then signed_res else 0.0 end
+    let tot_mems: Int64 = in.active_workers + in.active_verifiers + in.active_coordinators
+    let mut cov_pct: Float64<reject, reject, half_even> = 100.0
+    if tot_mems > 0i64 then
+        cov_pct = ((covered_members as Float64<reject, reject, half_even>) / (tot_mems as Float64<reject, reject, half_even>)) * 100.0
+    else if !inv_reason.eq("") then
+        cov_pct = 0.0
+    end end
+
+    F5BurnAttributionOut {
+        worker_delta: worker_delta,
+        verifier_delta: verifier_delta,
+        coordinator_delta: coord_delta,
+        known_local_delta: known_local,
+        observed_delta: observed,
+        signed_residual: signed_res,
+        unattributed: unattrib,
+        invalidity_reason: inv_reason,
+        coverage_pct: cov_pct
+    }
+end
+
+export pure fn app_eval_route_bucket_trace(in: F5RouteBucketIn) -> F5RouteBucketOut
+    let qpct: Float64<reject, reject, half_even> = if in.quota_known then in.quota_pct else -1.0 end
+    let mut frozen: Bool = false
+    let mut degraded: Bool = false
+    let mut fresh: Bool = false
+    let mut rem_units: Float64<reject, reject, half_even> = 0.0
+    let mut target_res: Float64<reject, reject, half_even> = 0.0
+
+    if in.from_bv then
+        frozen = in.frozen || in.disabled_all
+        degraded = in.rate_limited_429 || in.degraded_quota
+        fresh = !in.expired && in.quota_known && !in.stale_age_exceeded
+        if in.quota_known && in.capacity > 0.0 then
+            rem_units = in.capacity * max_f64(0.0, in.quota_pct) / 100.0
+        end
+        let mut rpct: Float64<reject, reject, half_even> = in.freeze_floor_pct
+        if !in.uses_reserve && in.verifier_reserve_pct > rpct then
+            rpct = in.verifier_reserve_pct
+        end
+        if in.capacity > 0.0 && rpct > 0.0 then
+            target_res = in.capacity * rpct / 100.0
+        end
+    else if in.from_ctrl then
+        frozen = in.frozen || in.disabled_all
+        degraded = in.degraded_quota || in.recent_429s >= 2i64
+        fresh = in.quota_known && (!in.known_deadline || in.reset_after_now) && !in.stale_age_exceeded
+        if in.quota_known && in.capacity > 0.0 then
+            rem_units = in.capacity * max_f64(0.0, in.quota_pct) / 100.0
+        end
+    end end
+
+    let out_commit: Float64<reject, reject, half_even> = if in.from_ctrl && in.in_flight > 0i64 && in.is_calls_unit then
+        (in.in_flight as Float64<reject, reject, half_even>) * in.est_calls_per_task
+    else
+        0.0
+    end
+    F5RouteBucketOut {
+        quota_pct: qpct,
+        frozen: frozen,
+        degraded: degraded,
+        fresh: fresh,
+        remaining_units: rem_units,
+        target_reserve_units: target_res,
+        outstanding_commit_units: out_commit
+    }
+end
+
+pure fn default_route_cand() -> F5RouteCandidateIn
+    F5RouteCandidateIn {
+        orig_idx: 0i64, has_bv: false, disabled: false, role_ineligible: false,
+        guide_disallowed: false, guide_reason: "", strict_pin: false, uses_reserve: false,
+        require_strict_cf: false, same_family_diff: false, avoid_checkpoint: false,
+        effective_rank_floor: 0i64, rank: 0i64, is_rework: false, cur_rank: 0i64,
+        bv_frozen_for_floor: false, bv_rate_limited_429: false,
+        bv_verifier_reserve_active: false, cong_degraded: false
+    }
+end
+
+export pure fn app_filter_route_candidates(cands: Seq<F5RouteCandidateIn, 0, 256>) -> Seq<F5RouteCandidateOut, 0, 256>
+    let n: Int64 = cands.len() as Int64
+    let mut out: Seq<F5RouteCandidateOut, 0, 256> = []
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let c: F5RouteCandidateIn = cands.get(i as UInt64).unwrap_or(default_route_cand())
+        let mut reason: Utf8<0, 128> = ""
+        let mut strict_blk: Bool = false
+        let mut rank_blk: Bool = false
+        let mut rework_blk: Bool = false
+
+        if c.disabled then
+            reason = "model_disabled"
+        end
+        if reason.eq("") && !c.strict_pin && c.role_ineligible then
+            reason = "role_ineligible"
+        end
+        if c.guide_disallowed && reason.eq("") then
+            let gr: Utf8<0, 64> = if !c.guide_reason.eq("") then c.guide_reason else "disallowed" end
+            reason = "model_guide:".concat(gr)
+        end
+        if c.require_strict_cf && (c.same_family_diff || c.avoid_checkpoint) then
+            strict_blk = true
+            if reason.eq("") then
+                reason = "strict_family_blocked"
+            end
+        end
+        if c.effective_rank_floor > 0i64 && c.rank > 0i64 && c.rank < c.effective_rank_floor then
+            rank_blk = true
+            if reason.eq("") then
+                reason = "rank_floor_blocked"
+            end
+        end
+        if c.is_rework && c.cur_rank > 0i64 && c.rank > 0i64 && c.rank < c.cur_rank then
+            rework_blk = true
+            if reason.eq("") then
+                reason = "rework_blocked"
+            end
+        end
+        if reason.eq("") && c.has_bv then
+            if c.bv_frozen_for_floor then
+                reason = "bucket_frozen"
+            else if c.bv_rate_limited_429 then
+                reason = "rate_limited_429"
+            else if !c.uses_reserve && c.bv_verifier_reserve_active then
+                reason = "verifier_reserve_active"
+            end end end
+        end
+        if reason.eq("") && c.cong_degraded then
+            reason = "congestion_degraded"
+        end
+
+        let item: F5RouteCandidateOut = F5RouteCandidateOut {
+            orig_idx: c.orig_idx,
+            strict_family_blocked: strict_blk,
+            rank_floor_blocked: rank_blk,
+            rework_blocked: rework_blk,
+            quality_eligible: reason.eq(""),
+            reject_reason: reason
+        }
+        let r: Result<Seq<F5RouteCandidateOut, 0, 256>, Unit> = out.append(item)
+        out = match r Ok(s) -> s Err(_) -> out end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    out
+end
+
+pure fn default_queue_task() -> F5RouteQueueTaskIn
+    F5RouteQueueTaskIn {
+        is_terminal: false, is_active_or_review: false, is_waiting_state: false,
+        is_waiting_paths: false, is_unclaimed: false, plan_registered: false,
+        deps_and_gates_ready: false, has_dispatch_err: false, member_matches_req: true,
+        ro_blocked: false, prefix_mismatch: false, req_rank: 0i64, obligation_blocked: false
+    }
+end
+
+export pure fn app_compute_queue_breakdown(
+    tasks: Seq<F5RouteQueueTaskIn, 0, 512>,
+    mem_has: Bool,
+    mem_rank: Int64
+) -> F5RouteQueueOut
+    let n: Int64 = tasks.len() as Int64
+    let mut ready: Int64 = 0i64
+    let mut blocked: Int64 = 0i64
+    let mut stalled: Int64 = 0i64
+    let mut ineligible: Int64 = 0i64
+
+    repeat max_iters 513 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let t: F5RouteQueueTaskIn = tasks.get(i as UInt64).unwrap_or(default_queue_task())
+        if !t.is_terminal && !t.is_active_or_review then
+            if t.is_waiting_state then
+                blocked = blocked + 1i64
+            else if t.is_waiting_paths then
+                stalled = stalled + 1i64
+            else if t.is_unclaimed then
+                if !t.plan_registered || !t.deps_and_gates_ready then
+                    blocked = blocked + 1i64
+                else if mem_has && (!t.member_matches_req || t.ro_blocked || t.prefix_mismatch || t.obligation_blocked || (t.req_rank > 0i64 && mem_rank > 0i64 && mem_rank < t.req_rank)) then
+                    ineligible = ineligible + 1i64
+                else if t.has_dispatch_err then
+                    stalled = stalled + 1i64
+                else
+                    ready = ready + 1i64
+                end end end
+            end end end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5RouteQueueOut { ready: ready, blocked: blocked, stalled: stalled, ineligible: ineligible }
+end
+
+# mode: 0=claim, 1=spawn, 2=recovery
+export pure fn app_resolve_route_snapshot_policy(in: F5RouteSnapPolicyIn) -> F5RouteSnapPolicyOut
+    let mut floor_rank: Int64 = in.declared_rank
+    let mut floor_reason: Utf8<0, 128> = "none"
+    if in.hard_pinned then
+        floor_rank = in.mem_rank
+        floor_reason = "hard_pinned"
+    else if in.mode == 1i64 then
+        if in.multi_file_conc && !in.read_only then
+            if floor_rank < 3i64 then
+                floor_rank = 3i64
+            end
+            floor_reason = "multi_file_concurrency"
+        else if in.read_only then
+            floor_rank = 1i64
+            floor_reason = "read_only"
+        else if floor_rank > 0i64 then
+            floor_reason = "cost_tier:".concat(in.tier_for_reason)
+        end end end
+    else
+        if in.is_rework && in.mem_rank > floor_rank then
+            floor_rank = in.mem_rank
+            floor_reason = "rework_no_stepdown"
+        else if in.mode == 0i64 && in.has_strong_comp && in.comp_min_rank > floor_rank then
+            floor_rank = in.comp_min_rank
+            floor_reason = "complexity_signals"
+        else if floor_rank > 0i64 then
+            floor_reason = "cost_tier:".concat(in.tier_for_reason)
+        end end end
+    end end
+
+    let mut pre_prof: Utf8<0, 64> = if in.mode == 0i64 then in.baseline_tier_profile else in.base_prof_name end
+    let mut post_arb_prof: Utf8<0, 64> = pre_prof
+    let mut post_rule_prof: Utf8<0, 64> = if in.mode == 0i64 && !in.comp_profile.eq("") then in.comp_profile else pre_prof end
+    if in.mode == 1i64 then
+        if in.is_zero_token then
+            pre_prof = "zero_token"
+            post_arb_prof = pre_prof
+            post_rule_prof = "zero_token"
+        else if in.dec_operator.eq("model_guide") then
+            post_rule_prof = "model_guide"
+        end end
+    end
+
+    let ep128: Utf8<0, 128> = in.entry_point
+    let dec_op128: Utf8<0, 128> = in.dec_operator
+    let mut baseline_op: Utf8<0, 128> = ""
+    if in.mode == 0i64 then
+        baseline_op = in.operator
+        if baseline_op.eq("") then
+            let sw_op: Utf8<0, 128> = in.entry_point.concat("_switched")
+            baseline_op = if in.switched then sw_op else ep128 end
+        end
+    else if in.mode == 1i64 then
+        baseline_op = "spawn"
+        if in.has_dec && !in.dec_operator.eq("") then
+            baseline_op = dec_op128
+        else if in.is_zero_token then
+            baseline_op = "zero_token"
+        else if in.model_empty then
+            baseline_op = "deferred"
+        end end end
+    else
+        baseline_op = if !in.dec_operator.eq("") then dec_op128 else "recovery_keep" end
+    end end
+
+    let mut exp_id: Utf8<0, 128> = in.cur_exp_id
+    let mut arm: Utf8<0, 64> = in.cur_arm
+    let mut flag_read: Bool = in.cur_flag_read
+    let mut use_prep_prev: Bool = false
+    if in.mode == 0i64 && in.prep_active then
+        if !in.prep_base_prof.eq("") then
+            pre_prof = in.prep_base_prof
+        end
+        if !in.prep_start_prof.eq("") then
+            post_arb_prof = in.prep_start_prof
+            post_rule_prof = in.prep_start_prof
+        end
+        if exp_id.eq("") && !in.prep_exp_id.eq("") then
+            exp_id = in.prep_exp_id
+            arm = in.prep_arm
+        end
+        if in.prep_applied then
+            use_prep_prev = true
+            baseline_op = "prepared_start_applied"
+            flag_read = true
+        end
+    end
+
+    let mut e1_granted: Bool = false
+    if (in.mode == 0i64 && (in.operator.eq("phase2_e1_flash_surplus") || in.e1_canary_eligible)) || (in.mode != 0i64 && in.dec_operator.eq("phase2_e1_flash_surplus")) then
+        e1_granted = true
+        floor_rank = in.declared_rank
+        floor_reason = in.phase2_e1_reason
+        if in.mode == 0i64 then
+            post_rule_prof = pre_prof
+        end
+    end
+    if in.mode == 2i64 then
+        flag_read = true
+    end
+
+    F5RouteSnapPolicyOut {
+        floor_rank: floor_rank,
+        floor_reason: floor_reason,
+        pre_prof: pre_prof,
+        post_arb_prof: post_arb_prof,
+        post_rule_prof: post_rule_prof,
+        baseline_op: baseline_op,
+        e1_granted: e1_granted,
+        exp_id: exp_id,
+        arm: arm,
+        use_prep_prev_model: use_prep_prev,
+        flag_read: flag_read
+    }
+end
+
+export pure fn app_eval_cursor_hydration(
+    cur_closed_reset_ns: Int64, b_closed_reset_ns: Int64,
+    cur_closed_epoch_nonempty: Bool, b_closed_epoch_nonempty: Bool,
+    anchor_known: Bool, anchor_obs_ns: Int64, cur_obs_ns: Int64,
+    cur_rel_reset_ns: Int64, cur_prov_nonempty: Bool, cur_rem_pct: Float64<reject, reject, half_even>
+) -> F5CursorHydrationOut
+    let upd_cr: Bool = cur_closed_reset_ns > b_closed_reset_ns
+    let take_ce: Bool = (upd_cr && cur_closed_epoch_nonempty) || (!upd_cr && cur_closed_epoch_nonempty && !b_closed_epoch_nonempty)
+    let skip_anc: Bool = anchor_known && anchor_obs_ns > 0i64 && (cur_obs_ns <= 0i64 || cur_obs_ns <= anchor_obs_ns)
+    let placeholder: Bool = cur_closed_epoch_nonempty && cur_rel_reset_ns == 0i64 && !cur_prov_nonempty && cur_rem_pct == 0.0
+    let hyd_anc: Bool = !skip_anc && !placeholder && (cur_rel_reset_ns > 0i64 || cur_obs_ns > 0i64 || cur_prov_nonempty)
+    F5CursorHydrationOut { update_closed_reset: upd_cr, take_closed_epoch: take_ce, skip_anchor: skip_anc, hydrate_anchor: hyd_anc }
+end
+
+export pure fn app_eval_reconcile_decision(
+    overdue_count: Int64, has_probe: Bool, has_last_reconcile: Bool, since_last_ns: Int64, min_iv_ns: Int64
+) -> F5ReconcileDecOut
+    if overdue_count <= 0i64 || !has_probe then
+        return F5ReconcileDecOut { action: "noop" }
+    end
+    if has_last_reconcile && since_last_ns < min_iv_ns then
+        return F5ReconcileDecOut { action: "cooldown" }
+    end
+    F5ReconcileDecOut { action: "probe" }
+end
+
+export pure fn app_eval_overdue_bucket(anchor_known: Bool, anchor_reset_ns: Int64, now_ns: Int64, last_closed_reset_ns: Int64) -> Bool
+    if !anchor_known || anchor_reset_ns <= 0i64 || now_ns < anchor_reset_ns then
+        return false
+    end
+    last_closed_reset_ns <= 0i64 || anchor_reset_ns > last_closed_reset_ns
+end
+
+export pure fn app_eval_overshoot_eligibility(
+    fam_nonempty: Bool, fam_is_3p: Bool, quota_known: Bool, quota_pct: Float64<reject, reject, half_even>,
+    floor_pct: Float64<reject, reject, half_even>, frozen: Bool
+) -> Bool
+    if fam_nonempty && !fam_is_3p then
+        return false
+    end
+    if quota_known then
+        return quota_pct <= floor_pct
+    end
+    frozen
+end
+
+export pure fn app_eval_burn_counter_validity(has_snap: Bool, tokens: UInt64, calls: Int64) -> F5BurnCounterOut
+    F5BurnCounterOut {
+        tokens_valid: has_snap && (tokens > 0u64 || calls == 0i64),
+        calls_valid: has_snap && (calls > 0i64 || tokens == 0u64)
+    }
+end
+
+export pure fn app_baseline_profile_for_tier(tier_low: Utf8<0, 32>, read_only: Bool) -> Utf8<0, 32>
+    if tier_low == "critical" then
+        return "frontier_heavy"
+    end
+    if tier_low == "complex" then
+        return "reasoning_high"
+    end
+    if tier_low == "trivial" then
+        return "lite_mechanical"
+    end
+    if tier_low == "standard" then
+        return "fast_standard"
+    end
+    if read_only then "lite_mechanical" else "fast_standard" end
+end
+
+pure fn spec_verify_telemetry(pct: Int64) -> Bool
+    let clamped: Int64 = max_i64(0i64, min_i64(100i64, pct))
+    let win: F5BurnedWindowOut = app_burned_pct_in_window(
+        [
+            F5QuotaSampleIn { ts_ns: 1000000000i64, reset_ns: 0i64, has_reset: false, rem_pct: 90.0 },
+            F5QuotaSampleIn { ts_ns: 2000000000i64, reset_ns: 0i64, has_reset: false, rem_pct: 80.0 }
+        ],
+        1000000000i64,
+        2000000000i64,
+        15.0,
+        3600000000000i64
+    )
+    let ok_burn: Bool = win.burned_pct >= 9.9 && win.burned_pct <= 10.1
+    let attr: F5BurnAttributionOut = app_eval_burn_attribution(
+        F5BurnAttributionIn {
+            unit: "calls", capacity: 100.0, remaining_pct: clamped as Float64<reject, reject, half_even>,
+            total_delta_pct: -10.0, total_delta_wtu_est: 0.0,
+            active_workers: 1i64, active_verifiers: 0i64, active_coordinators: 0i64,
+            remote_members: 0i64, missing_usage_init: false
+        },
+        [F5BurnSampleIn {
+            conv_idx: 0i64, has_snap: true, is_working: true, has_prev: true,
+            cur_tokens: 100u64, prev_tokens: 50u64, cur_tokens_valid: true, prev_tokens_valid: true,
+            cur_calls: 10u64, prev_calls: 5u64, cur_calls_valid: true, prev_calls_valid: true,
+            bucket_changed: false, wtu_weight: 1.0, role_group: 0i64
+        }],
+        [F5BurnMemberIn { is_remote: false, has_conv: true, is_working: true, conv_idx: 0i64 }]
+    )
+    let ch: F5CursorHydrationOut = app_eval_cursor_hydration(200i64, 100i64, true, false, false, 0i64, 50i64, 200i64, true, 50.0)
+    let rd: F5ReconcileDecOut = app_eval_reconcile_decision(1i64, true, false, 0i64, 300i64)
+    let ob: Bool = app_eval_overdue_bucket(true, 100i64, 150i64, 50i64)
+    let os: Bool = app_eval_overshoot_eligibility(true, true, true, 10.0, 15.0, true)
+    let bc: F5BurnCounterOut = app_eval_burn_counter_validity(true, 10u64, 2i64)
+    let bp: Utf8<0, 32> = app_baseline_profile_for_tier("complex", false)
+    let ok1: Bool = attr.unattributed >= 4.9 && attr.coverage_pct == 100.0 && ok_burn
+    let ok2: Bool = ch.update_closed_reset && ch.hydrate_anchor && rd.action == "probe" && ob && os && bc.tokens_valid && bp == "reasoning_high"
+    ok1 && ok2
+end

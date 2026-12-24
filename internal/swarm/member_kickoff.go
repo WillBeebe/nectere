@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 )
 
@@ -186,11 +187,12 @@ func resolveAutoModelWithQuotaClassAndFamily(role, quotaClass string, effectiveW
 		if lt != nil && lt.VerifierFamilyForSlot(verifierSlot, totalVerifiers) == "google" {
 			return googleAlias
 		}
+		threePAlias := selectAuto3PVerifierAlias(prof, normTier, opusAlias, openaiAlias)
 		if lt != nil && lt.PreferTwoToOneAnthropic(totalVerifiers) {
-			return opusAlias
+			return threePAlias
 		}
 		if verifierSlot%2 == 0 {
-			return opusAlias
+			return threePAlias
 		}
 		return googleAlias
 	}
@@ -225,6 +227,39 @@ func resolveAutoModelWithQuotaClassAndFamily(role, quotaClass string, effectiveW
 		// Default untagged auto workers to the standard call-metered flash tier regardless of swarm width.
 		return standardAlias
 	}
+}
+
+// selectAuto3PVerifierAlias picks between the Anthropic and OpenAI 3P verifier
+// aliases for an unpinned auto verifier slot. It prefers the OpenAI 3P verifier
+// (e.g. astra-medium at 1.0x WTU) whenever the Anthropic candidate is denied by
+// the active model guide or strictly outscored for read-only review, while
+// preserving canonical Anthropic defaults on profiles without a higher-scoring
+// OpenAI verifier guide.
+func selectAuto3PVerifierAlias(prof *compiledProfile, normTier, opusAlias, openaiAlias string) string {
+	if openaiAlias == "" || strings.EqualFold(openaiAlias, "codex") {
+		return opusAlias
+	}
+	candidate := openaiAlias
+	if prof != nil && (normTier == "" || normTier == CostTierStandard || normTier == CostTierComplex) {
+		if primary := prof.cascadePrimaryAlias("openai-verifier"); primary != "" {
+			work := modelguide.Work{Role: "review", Tier: normTier, ReadOnly: true}
+			primAdv := modelGuideAdvice(work, primary)
+			candAdv := modelGuideAdvice(work, candidate)
+			if primAdv.Allowed && (!candAdv.Allowed || primAdv.Score >= candAdv.Score) {
+				candidate = primary
+			}
+		}
+	}
+	work := modelguide.Work{Role: "review", Tier: normTier, ReadOnly: true}
+	anthAdv := modelGuideAdvice(work, opusAlias)
+	openaiAdv := modelGuideAdvice(work, candidate)
+	if !openaiAdv.Allowed {
+		return opusAlias
+	}
+	if !anthAdv.Allowed || openaiAdv.Score > anthAdv.Score {
+		return candidate
+	}
+	return opusAlias
 }
 
 // resolveAutoModelWithReadOnly routes untagged or trivial ReadOnly worker spawns to flash-lite

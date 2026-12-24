@@ -115,6 +115,12 @@ var forbiddenEnvKeys = map[string]struct{}{
 	"GIT_TEMPLATE_DIR":          {},
 }
 
+func isSafeGoOfflineEnv(upper, val string) bool {
+	return (upper == "GOPROXY" && val == "off") ||
+		(upper == "GOENV" && val == "off") ||
+		(upper == "GOTOOLCHAIN" && val == "local")
+}
+
 func isForbiddenEnvKey(upper string) bool {
 	if _, banned := forbiddenEnvKeys[upper]; banned {
 		return true
@@ -138,6 +144,7 @@ var trackedSubsetEnvKeys = []string{
 	"GOMAXPROCS",
 	"GOCACHE",
 	"GOENV",
+	"GOPROXY",
 	"GOOS",
 	"GOARCH",
 	"CGO_ENABLED",
@@ -629,6 +636,29 @@ func (b *Broker) validateAndBuildEnv(wsDir string, reqEnv map[string]string) (ch
 			return nil, nil, "", 0, fmt.Errorf("%w: NUL byte in environment variable %q", ErrForbiddenEnv, k)
 		}
 		upper := strings.ToUpper(k)
+		// Permit safe offline Go defaults explicitly requested by callers while
+		// keeping arbitrary values (and ambient host overrides) fail-closed.
+		if upper == "GOPROXY" {
+			if v != "off" {
+				return nil, nil, "", 0, fmt.Errorf("%w: forbidden environment variable %q (only GOPROXY=off is allowed)", ErrForbiddenEnv, k)
+			}
+			validatedCustom["GOPROXY"] = "off"
+			continue
+		}
+		if upper == "GOENV" {
+			if v != "off" {
+				return nil, nil, "", 0, fmt.Errorf("%w: forbidden environment variable %q (only GOENV=off is allowed)", ErrForbiddenEnv, k)
+			}
+			validatedCustom["GOENV"] = "off"
+			continue
+		}
+		if upper == "GOTOOLCHAIN" {
+			if v != "local" {
+				return nil, nil, "", 0, fmt.Errorf("%w: forbidden environment variable %q (only GOTOOLCHAIN=local is allowed)", ErrForbiddenEnv, k)
+			}
+			validatedCustom["GOTOOLCHAIN"] = "local"
+			continue
+		}
 		if isForbiddenEnvKey(upper) || upper == "PATH" || upper == "HOME" || upper == "XDG_CONFIG_HOME" {
 			return nil, nil, "", 0, fmt.Errorf("%w: forbidden environment variable %q", ErrForbiddenEnv, k)
 		}

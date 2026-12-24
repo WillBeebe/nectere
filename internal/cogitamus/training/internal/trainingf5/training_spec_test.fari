@@ -17,6 +17,7 @@ scenario training_invariants
   expect hindsight_hit is_hindsight_source("post_hoc_escalation") == true "hindsight source rejected"
   expect metric_ok bootstrap_metric_valid("log_loss") == true "log_loss valid"
   expect metric_bad bootstrap_metric_valid("auc") == false "unknown metric rejected"
+  expect wave4_fit_boot spec_wave4_fit_boot_ok() == true "logistic fit, root bootstrap, and synthetic starter pass"
 end
 
 generator gen_p_bps

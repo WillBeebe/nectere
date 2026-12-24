@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 )
 
@@ -351,4 +352,204 @@ func TestSelectHostForTaskProfile_Top3RankedPeers(t *testing.T) {
 	})
 	check(t, selLocal.Local && selLocal.Peer == "local", "expected local winner, got %+v", selLocal)
 	check(t, slices.Equal(selLocal.RankedPeers, wantTop3), "local-win RankedPeers=%v, want %v", selLocal.RankedPeers, wantTop3)
+
+	// SelectHostForTaskProfile forwards PeerStandingDeltas from swarm.RemoteHostProfileRequest into ScoreHost.
+	// peers[0] beats peers[1] by +30 on CPUIdlePct (95 vs 85 -> 30 pts), so penalizing peers[0] by -100 promotes peers[1].
+	selStanding := fed.SelectHostForTaskProfile(swarm.RemoteHostProfileRequest{
+		SwarmID:         "swm-rank-standing",
+		TaskKind:        TaskKindVerifier,
+		PlacementPolicy: PlacementPolicyAutoResource,
+		PreferredRole:   "verifier_farm",
+		ModelFamily:     "anthropic",
+		ModelBucket:     "anthropic-3p",
+		PeerStandingDeltas: map[string]int64{
+			peers[0]: -100,
+			peers[1]: +50,
+		},
+		Now: now,
+	})
+	check(t, !selStanding.Local && selStanding.Peer == peers[1],
+		"expected standing delta forwarded through SelectHostForTaskProfile to promote peers[1], got %+v", selStanding)
+
+	// SelectHostForTaskProfile forwards RequireComputeQuote fail-closed gating cleanly.
+	selQuoteFail := fed.SelectHostForTaskProfile(swarm.RemoteHostProfileRequest{
+		SwarmID:             "swm-rank-quote-fail",
+		TaskKind:            TaskKindLLMWorker,
+		PlacementPolicy:     PlacementPolicyMeshOnly,
+		RequireComputeQuote: true,
+		Now:                 now,
+	})
+	check(t, selQuoteFail.FailClosedError != "" && strings.Contains(selQuoteFail.FailClosedError, "missing_compute_quote"),
+		"expected RequireComputeQuote forwarded through SelectHostForTaskProfile to fail closed, got %+v", selQuoteFail)
+}
+
+func TestScoreHost_FidesPeerStandingDeltasSoftAdvisory(t *testing.T) {
+	now := time.Date(2026, 12, 23, 20, 0, 0, 0, time.UTC)
+	localCand := makeVerifierScoringCandidate("local", true, "general", now)
+	peerA := syntheticPeerNumber(450)
+	peerB := syntheticPeerNumber(451)
+	candA := makeVerifierScoringCandidate(peerA, false, "worker", now)
+	candB := makeVerifierScoringCandidate(peerB, false, "worker", now)
+
+	// 1. Extreme standing deltas are clamped to [-150..+150] and re-rank equal peers softly.
+	res := ScoreHost(localCand, []HostCandidate{candA, candB}, TaskProfile{
+		TaskKind:        TaskKindLLMWorker,
+		PlacementPolicy: PlacementPolicyMeshOnly,
+		ModelFamily:     "anthropic",
+		ModelBucket:     "anthropic-3p",
+		PeerStandingDeltas: map[string]int64{
+			peerA: -999, // must clamp to -150
+			peerB: +999, // must clamp to +150
+		},
+		Now: now,
+	})
+	check(t, res.Winner != nil && res.Winner.PeerID == peerB && len(res.Ranked) == 2,
+		"expected boosted peerB to win with both peers ranked, got winner=%+v ranked=%+v", res.Winner, res.Ranked)
+	var scoreA, scoreB int64
+	for _, c := range res.Ranked {
+		if c.PeerID == peerA {
+			scoreA = c.Score
+		}
+		if c.PeerID == peerB {
+			scoreB = c.Score
+		}
+	}
+	wantSpan := ScoreHostStandingDeltaMax - ScoreHostStandingDeltaMin
+	check(t, scoreB-scoreA == wantSpan, "clamped standing delta span = %d, want %d (scoreA=%d scoreB=%d)",
+		scoreB-scoreA, wantSpan, scoreA, scoreB)
+
+	// 2. Standing penalty is strictly advisory: NEVER blocks mesh_only when only a penalized peer exists.
+	resMeshOnly := ScoreHost(localCand, []HostCandidate{candA}, TaskProfile{
+		TaskKind:        TaskKindLLMWorker,
+		PlacementPolicy: PlacementPolicyMeshOnly,
+		ModelFamily:     "anthropic",
+		ModelBucket:     "anthropic-3p",
+		PeerStandingDeltas: map[string]int64{
+			peerA: -500,
+		},
+		Now: now,
+	})
+	check(t, resMeshOnly.Winner != nil && resMeshOnly.Winner.PeerID == peerA && resMeshOnly.FailClosedError == "",
+		"standing penalty must never block mesh_only, got %+v", resMeshOnly)
+
+	// 3. Standing bonus NEVER overrides hard selectors (RequiredHostKind).
+	candA.Capacity.HostKinds = []string{"mac"}
+	candB.Capacity.HostKinds = []string{"linux"}
+	resHard := ScoreHost(localCand, []HostCandidate{candA, candB}, TaskProfile{
+		TaskKind:         TaskKindLLMWorker,
+		PlacementPolicy:  PlacementPolicyMeshOnly,
+		RequiredHostKind: "mac",
+		ModelFamily:      "anthropic",
+		ModelBucket:      "anthropic-3p",
+		PeerStandingDeltas: map[string]int64{
+			peerA: -150,
+			peerB: +150,
+		},
+		Now: now,
+	})
+	check(t, resHard.Winner != nil && resHard.Winner.PeerID == peerA,
+		"standing bonus must never override RequiredHostKind, got %+v", resHard)
+	check(t, slices.ContainsFunc(resHard.Rejected, func(r RejectedHostCandidate) bool {
+		return r.PeerID == peerB && r.Reason == "host_kind_mismatch"
+	}), "expected peerB rejected by host_kind_mismatch, got %+v", resHard.Rejected)
+}
+
+func TestScoreHost_ComputeQuoteFailClosedHooks(t *testing.T) {
+	now := time.Date(2026, 12, 23, 20, 5, 0, 0, time.UTC)
+	localCand := makeVerifierScoringCandidate("local", true, "general", now)
+	peerA := syntheticPeerNumber(460)
+	peerB := syntheticPeerNumber(461)
+
+	mkQuote := func(provider string, exp time.Time, charge int64) *compute.Quote {
+		return &compute.Quote{
+			Provider:   provider,
+			FreeCPU:    4000,
+			FreeMemory: 8192,
+			Expires:    exp,
+			Isolation:  compute.Cooperative,
+			Profiles: []compute.ProfileQuote{{
+				Name:      "go-test",
+				MaxCharge: charge,
+			}},
+		}
+	}
+
+	// 1. Missing or expired ComputeQuote fails closed with missing_compute_quote when RequireComputeQuote=true.
+	noQuote := makeVerifierScoringCandidate(peerA, false, "worker", now)
+	expiredQuote := makeVerifierScoringCandidate(peerB, false, "worker", now)
+	expiredQuote.Capacity.ComputeQuote = mkQuote(peerB, now.Add(-time.Second), 10)
+	resMissing := ScoreHost(localCand, []HostCandidate{noQuote, expiredQuote}, TaskProfile{
+		TaskKind:            TaskKindLLMWorker,
+		PlacementPolicy:     PlacementPolicyMeshOnly,
+		RequireComputeQuote: true,
+		Now:                 now,
+	})
+	check(t, resMissing.Winner == nil && strings.Contains(resMissing.FailClosedError, "missing_compute_quote"),
+		"expected fail-closed missing_compute_quote, got %+v", resMissing)
+
+	// 2. Named ComputeProfile mismatch fails closed with missing_compute_quote.
+	validA := makeVerifierScoringCandidate(peerA, false, "worker", now)
+	validA.Capacity.ComputeQuote = mkQuote(peerA, now.Add(5*time.Minute), 50)
+	resBadProf := ScoreHost(localCand, []HostCandidate{validA}, TaskProfile{
+		TaskKind:                TaskKindLLMWorker,
+		PlacementPolicy:         PlacementPolicyMeshOnly,
+		ComputeProfile:          "gpu-train",
+		ComputeCreditsRemaining: 100,
+		Now:                     now,
+	})
+	check(t, resBadProf.Winner == nil && strings.Contains(resBadProf.FailClosedError, "missing_compute_quote"),
+		"expected missing_compute_quote for absent profile, got %+v", resBadProf)
+
+	// 3. Insufficient global or per-peer compute credits fails closed with insufficient_compute_credit.
+	resLowGlobal := ScoreHost(localCand, []HostCandidate{validA}, TaskProfile{
+		TaskKind:                TaskKindLLMWorker,
+		PlacementPolicy:         PlacementPolicyMeshOnly,
+		RequireComputeQuote:     true,
+		ComputeProfile:          "go-test",
+		ComputeCreditsRemaining: 25,
+		Now:                     now,
+	})
+	check(t, resLowGlobal.Winner == nil && strings.Contains(resLowGlobal.FailClosedError, "insufficient_compute_credit"),
+		"expected insufficient_compute_credit, got %+v", resLowGlobal)
+
+	// 4. Per-peer credit override admits affordable peerA while rejecting unaffordable peerB.
+	validB := makeVerifierScoringCandidate(peerB, false, "worker", now)
+	validB.Capacity.ComputeQuote = mkQuote(peerB, now.Add(5*time.Minute), 80)
+	resPeerCredits := ScoreHost(localCand, []HostCandidate{validA, validB}, TaskProfile{
+		TaskKind:                TaskKindLLMWorker,
+		PlacementPolicy:         PlacementPolicyMeshOnly,
+		RequireComputeQuote:     true,
+		ComputeProfile:          "go-test",
+		ComputeCreditsRemaining: 0,
+		PeerCredits: map[string]int64{
+			peerA: 60, // >= 50 -> eligible
+			peerB: 40, // < 80  -> insufficient_compute_credit
+		},
+		Now: now,
+	})
+	check(t, resPeerCredits.Winner != nil && resPeerCredits.Winner.PeerID == peerA,
+		"expected peerA selected via PeerCredits, got %+v", resPeerCredits)
+	check(t, slices.ContainsFunc(resPeerCredits.Rejected, func(r RejectedHostCandidate) bool {
+		return r.PeerID == peerB && r.Reason == "insufficient_compute_credit"
+	}), "expected peerB rejected with insufficient_compute_credit, got %+v", resPeerCredits.Rejected)
+
+	// 5. Passive ComputeCreditsRemaining without RequireComputeQuote never rejects non-compute LLM peers lacking a quote,
+	//    yet still rejects quoted peers whose MaxCharge exceeds available credits.
+	resPassiveNoQuote := ScoreHost(localCand, []HostCandidate{noQuote}, TaskProfile{
+		TaskKind:                TaskKindLLMWorker,
+		PlacementPolicy:         PlacementPolicyMeshOnly,
+		ComputeCreditsRemaining: 100,
+		Now:                     now,
+	})
+	check(t, resPassiveNoQuote.Winner != nil && resPassiveNoQuote.Winner.PeerID == peerA,
+		"non-compute peer without quote must remain eligible when RequireComputeQuote=false, got %+v", resPassiveNoQuote)
+
+	resPassiveOverCharge := ScoreHost(localCand, []HostCandidate{validA}, TaskProfile{
+		TaskKind:                TaskKindLLMWorker,
+		PlacementPolicy:         PlacementPolicyMeshOnly,
+		ComputeCreditsRemaining: 10, // < 50 MaxCharge
+		Now:                     now,
+	})
+	check(t, resPassiveOverCharge.Winner == nil && strings.Contains(resPassiveOverCharge.FailClosedError, "insufficient_compute_credit"),
+		"quoted peer exceeding passive ComputeCreditsRemaining must fail closed, got %+v", resPassiveOverCharge)
 }

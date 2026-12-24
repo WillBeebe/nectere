@@ -1,7 +1,10 @@
 package provenance_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -333,3 +336,190 @@ func recordFinalized(t *testing.T, path string, fin *nexumledger.FinalizedNode, 
 }
 
 func testClaimID(taskID string) string { return "task-" + taskID }
+
+func TestRecordWithMetaPopulatesNativeClaimFieldsAndUncompacted32PinsBudget(t *testing.T) {
+	t.Setenv("NECTERE_EVIDENCE_TTL", "2h")
+	dir := t.TempDir()
+	key := make([]byte, 32)
+	ledger, err := nexumledger.OpenRunLedger(dir, "provenance-meta", "purpose", "constraints", "policy", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := ledger.RegisterAndClaimTask("build_release", "build work", "accepted", nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fin, err := ledger.CompleteAttempt(att, nex.TaskAccepted, "binary payload", "accepted", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handoff nex.TaskHandoffV3
+	if err := json.Unmarshal(fin.HandoffJSON, &handoff); err != nil {
+		t.Fatal(err)
+	}
+	resultHash := nex.Hash(fin.Result)
+	now := time.Now().UTC()
+	capSHA := vestigium.DigestString("speculum-capsule-v1")
+	longTaskName := strings.Repeat("task_name_segment_", 12) // > 128 bytes; must bound cleanly
+
+	graphPath := filepath.Join(t.TempDir(), "vestigium.json")
+	if err := provenance.RecordWithMeta(graphPath, handoff, fin.TaskID, resultHash, now, 2*time.Hour, provenance.RecordMeta{
+		TaskName:           longTaskName,
+		CapsuleSHA256:      strings.ToUpper(capSHA),
+		VerificationMethod: "Provenance",
+	}); err != nil {
+		t.Fatalf("RecordWithMeta: %v", err)
+	}
+
+	g, err := vestigium.Load(graphPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim, ok := g.Get(provenance.ClaimID(fin.TaskID))
+	if !ok {
+		t.Fatal("missing recorded claim")
+	}
+	if claim.CapsuleSHA256 != capSHA {
+		t.Fatalf("Claim.CapsuleSHA256 = %q, want %q", claim.CapsuleSHA256, capSHA)
+	}
+	if claim.VerificationMethod != "provenance" {
+		t.Fatalf("Claim.VerificationMethod = %q, want provenance", claim.VerificationMethod)
+	}
+	// Native fields must consume 0 statement bytes.
+	if strings.Contains(claim.Statement, capSHA) || strings.Contains(claim.Statement, "capsule_sha256") || strings.Contains(claim.Statement, "verification_method") {
+		t.Fatalf("native claim metadata leaked into Claim.Statement: %s", claim.Statement)
+	}
+	ev, err := provenance.ParseHandoffEvidence(claim.Statement)
+	if err != nil {
+		t.Fatalf("ParseHandoffEvidence: %v", err)
+	}
+	if len(ev.TaskName) == 0 || len(ev.TaskName) > provenance.MaxTaskNameBytes {
+		t.Fatalf("TaskName byte len = %d, want (0..%d]", len(ev.TaskName), provenance.MaxTaskNameBytes)
+	}
+	if len(ev.ArtifactPins) != len(fin.Result.Artifacts) {
+		t.Fatalf("ArtifactPins len = %d, want uncompacted %d", len(ev.ArtifactPins), len(fin.Result.Artifacts))
+	}
+
+	// Verify statement budget at Nexum maximum 32 output slots + 128B TaskName (< 4096B).
+	synthetic := fin.Result
+	synthetic.Artifacts = make([]nex.TaskArtifact, 32)
+	for i := range synthetic.Artifacts {
+		synthetic.Artifacts[i] = nex.TaskArtifact{
+			Slot:   fmt.Sprintf("slot_%02d", i),
+			Digest: vestigium.DigestString(fmt.Sprintf("artifact-%d", i)),
+		}
+	}
+	stmt32, err := provenance.BuildStatement(handoff, synthetic, fin.TaskID, resultHash, provenance.RecordMeta{
+		TaskName:           strings.Repeat("x", 200),
+		CapsuleSHA256:      capSHA,
+		VerificationMethod: "byte",
+	})
+	if err != nil {
+		t.Fatalf("BuildStatement(32 pins): %v", err)
+	}
+	if len(stmt32) >= provenance.MaxStatementBytes {
+		t.Fatalf("32-pin statement = %d bytes, want < %d", len(stmt32), provenance.MaxStatementBytes)
+	}
+	ev32, err := provenance.ParseHandoffEvidence(stmt32)
+	if err != nil {
+		t.Fatalf("ParseHandoffEvidence(32 pins): %v", err)
+	}
+	if len(ev32.ArtifactPins) != 32 {
+		t.Fatalf("32-pin ArtifactPins len = %d, want 32 (uncompacted)", len(ev32.ArtifactPins))
+	}
+	for _, art := range synthetic.Artifacts {
+		if !slices.Contains(ev32.ArtifactPins, nex.Hash(art)) {
+			t.Fatalf("missing uncompacted pin for slot %q", art.Slot)
+		}
+	}
+	if len(ev32.TaskName) != provenance.MaxTaskNameBytes {
+		t.Fatalf("bounded TaskName len = %d, want %d", len(ev32.TaskName), provenance.MaxTaskNameBytes)
+	}
+
+	// Reject invalid CapsuleSHA256 and control chars in VerificationMethod fail-closed.
+	badGraph := filepath.Join(t.TempDir(), "bad.json")
+	if err := provenance.RecordWithMeta(badGraph, handoff, fin.TaskID, resultHash, now, time.Hour, provenance.RecordMeta{
+		CapsuleSHA256: "not-hex",
+	}); err == nil {
+		t.Fatal("expected invalid capsule_sha256 rejection")
+	}
+	if err := provenance.RecordWithMeta(badGraph, handoff, fin.TaskID, resultHash, now, time.Hour, provenance.RecordMeta{
+		VerificationMethod: "byte\nforged",
+	}); err == nil {
+		t.Fatal("expected control-char verification_method rejection")
+	}
+	if _, err := os.Stat(badGraph); !os.IsNotExist(err) {
+		t.Fatalf("invalid metadata created graph file: err=%v", err)
+	}
+}
+
+func TestProjectWithMetaSkipGraphRecordAndArtifactExtraction(t *testing.T) {
+	dir := t.TempDir()
+	key := make([]byte, 32)
+	ledger, err := nexumledger.OpenRunLedger(dir, "provenance-skip", "purpose", "constraints", "policy", key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	att, err := ledger.RegisterAndClaimTask("recheck_worker", "recheck work", "accepted", nil, nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fin, err := ledger.CompleteAttempt(att, nex.TaskAccepted, "rechecked artifact", "accepted", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var handoff nex.TaskHandoffV3
+	if err := json.Unmarshal(fin.HandoffJSON, &handoff); err != nil {
+		t.Fatal(err)
+	}
+	resultHash := nex.Hash(fin.Result)
+
+	// SkipGraphRecord must verify handoff and publish report without creating orphan vestigium.json node.
+	projDir := filepath.Join(t.TempDir(), "swarm-recheck")
+	if !provenance.ProjectWithMeta(projDir, handoff, fin.TaskID, resultHash, time.Now().UTC(), provenance.RecordMeta{
+		TaskName:        "recheck_orig",
+		SkipGraphRecord: true,
+	}) {
+		t.Fatal("ProjectWithMeta(SkipGraphRecord) returned false for valid handoff")
+	}
+	if _, err := os.Stat(filepath.Join(projDir, "vestigium.json")); !os.IsNotExist(err) {
+		t.Fatalf("SkipGraphRecord must not create orphan vestigium.json entry (stat err=%v)", err)
+	}
+	repRaw, err := os.ReadFile(filepath.Join(projDir, "reports", resultHash+".json"))
+	if err != nil {
+		t.Fatalf("missing report projection: %v", err)
+	}
+	if !strings.Contains(string(repRaw), `"deferred_in_place_recheck"`) {
+		t.Fatalf("expected deferred_in_place_recheck graphState in report: %s", repRaw)
+	}
+
+	// ExtractArtifactMeta prioritizes speculum_quorum -> reproduction -> verify_receipt and rejects tampered payloads.
+	capSHA := vestigium.DigestString("quorum-capsule")
+	artDir := filepath.Join(t.TempDir(), "artifacts")
+	if err := os.MkdirAll(artDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	quorumPayload := []byte(fmt.Sprintf(`{"capsule_sha256":%q,"verification_method":"byte"}`, capSHA))
+	quorumSum := sha256.Sum256(quorumPayload)
+	quorumDigest := hex.EncodeToString(quorumSum[:])
+	if err := os.WriteFile(filepath.Join(artDir, quorumDigest), quorumPayload, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := provenance.ExtractArtifactMeta(
+		[]nex.TaskArtifact{{Slot: "speculum_quorum", Digest: quorumDigest}},
+		func(d string) ([]byte, error) {
+			raw, err := os.ReadFile(filepath.Join(artDir, d))
+			if err != nil {
+				return nil, err
+			}
+			s := sha256.Sum256(raw)
+			if hex.EncodeToString(s[:]) != d {
+				return nil, os.ErrInvalid
+			}
+			return raw, nil
+		},
+	)
+	if got.CapsuleSHA256 != capSHA || got.VerificationMethod != "byte" {
+		t.Fatalf("ExtractArtifactMeta = %+v, want capsule=%s method=byte", got, capSHA)
+	}
+}

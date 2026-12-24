@@ -14,9 +14,9 @@ import (
 
 // TestSuiteSpec defines one Go consumer/integration test command executed in offline or clean-cache mode.
 type TestSuiteSpec struct {
-	Name    string   `json:"name"`
-	Dir     string   `json:"dir"`
-	Args    []string `json:"args"`
+	Name string   `json:"name"`
+	Dir  string   `json:"dir"`
+	Args []string `json:"args"`
 }
 
 // DefaultTestSuites matches docs/dependencies.md underlying verification commands.
@@ -30,7 +30,7 @@ func DefaultTestSuites() []TestSuiteSpec {
 		{
 			Name: "cooperation-contracts",
 			Dir:  ".",
-			Args: []string{"test", "-mod=readonly", "-count=1", "./fides", "./internal/reproduction", "./internal/aggregation", "./internal/discovery", "./internal/recheck", "./internal/provenance", "./internal/fabricaadmit"},
+			Args: []string{"test", "-mod=readonly", "-count=1", "./fides", "./internal/reproduction", "./internal/discovery", "./internal/recheck", "./internal/provenance", "./internal/turnloop/commons"},
 		},
 		{
 			Name: "compute-contracts",
@@ -73,14 +73,14 @@ type Options struct {
 
 // ModuleVerifySummary records verification details for one Go module.
 type ModuleVerifySummary struct {
-	Module           string                 `json:"module"`
-	Dir              string                 `json:"dir"`
-	Verified         bool                   `json:"verified"`
-	TidyClean        bool                   `json:"tidy_clean"`
-	Selected         map[string]ModuleEntry `json:"selected"`
-	RawListOutput    string                 `json:"-"`
-	BaseGraphSource  string                 `json:"base_graph_source,omitempty"`
-	DiffFromBase     *ModuleGraphDiff       `json:"diff_from_base,omitempty"`
+	Module          string                 `json:"module"`
+	Dir             string                 `json:"dir"`
+	Verified        bool                   `json:"verified"`
+	TidyClean       bool                   `json:"tidy_clean"`
+	Selected        map[string]ModuleEntry `json:"selected"`
+	RawListOutput   string                 `json:"-"`
+	BaseGraphSource string                 `json:"base_graph_source,omitempty"`
+	DiffFromBase    *ModuleGraphDiff       `json:"diff_from_base,omitempty"`
 }
 
 // SuiteResult records execution status for one test suite.

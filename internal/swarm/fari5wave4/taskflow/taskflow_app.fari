@@ -1,0 +1,623 @@
+fari 5
+export application taskflow_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5AutoPauseOut
+    trigger: Bool
+    failed_tripped: Bool
+    ratio_tripped: Bool
+    tamper_tripped: Bool
+    ratio: Float64<reject, reject, half_even>
+end
+
+export record F5DispatchWorkerIn
+    orig_idx: Int64
+    pfx_len: Int64
+    score: Int64
+    rank: Int64
+    mem_bonus: Float64<reject, reject, half_even>
+    kickoff: Bool
+    lex_rank: Int64
+    is_waiting_unbusy: Bool
+    has_caps: Bool
+    zero_token_blocked: Bool
+    guide_allowed: Bool
+    ro_blocked: Bool
+    rank_blocked: Bool
+    path_blocked: Bool
+    pfx_ok: Bool
+    obligation_ok: Bool
+    low_cost_eligible: Bool
+end
+
+export record F5GateBucketOut
+    need_cascade: Bool
+    need_spillover: Bool
+    post_block: Bool
+    mark_bucket_deferred: Bool
+    mark_family_deferred: Bool
+end
+
+export record F5WorkerTaskPickOut
+    err_code: Int64
+    picked_idx: Int64
+    best_score: Int64
+    best_gap: Int64
+    best_is_stolen: Bool
+end
+
+export record F5HealerOverlapOut
+    err_code: Int64
+    overlap: Bool
+end
+
+export record F5DispatchPickOut
+    picked_idx: Int64
+    mismatch_code: Int64
+end
+
+export record F5ReworkWorkerIn
+    orig_idx: Int64
+    waiting: Bool
+    score: Int64
+    rank: Int64
+    kickoff: Bool
+    lex_rank: Int64
+    pool_match: Bool
+    tier_ok: Bool
+    no_conflict: Bool
+    can_sign: Bool
+end
+
+export record F5HealerWitCandIn
+    orig_idx: Int64
+    active_verifier: Bool
+    diff_from_stalled: Bool
+    not_already_req: Bool
+    cross_tree_disjoint: Bool
+    strict_cf: Bool
+    fallback_3p: Bool
+    old_fam_low: Utf8<0, 32>
+    old_fam_other_present: Bool
+    cand_fam_low: Utf8<0, 32>
+    single_witness: Bool
+    assignee_fam_low: Utf8<0, 32>
+    needs_rotation: Bool
+    in_flight: Int64
+    reviews_completed: Int64
+    lex_rank: Int64
+end
+
+export record F5HealerPreOut
+    err_code: Int64
+    dissent_policy: Utf8<0, 16>
+    quorum_m: Int64
+end
+
+pure fn default_disp_worker() -> F5DispatchWorkerIn
+    F5DispatchWorkerIn {
+        orig_idx: -1i64, pfx_len: 0i64, score: 0i64, rank: 99i64, mem_bonus: 0.0,
+        kickoff: false, lex_rank: 999999i64, is_waiting_unbusy: false, has_caps: false,
+        zero_token_blocked: true, guide_allowed: false, ro_blocked: true, rank_blocked: true,
+        path_blocked: true, pfx_ok: false, obligation_ok: false, low_cost_eligible: false
+    }
+end
+
+pure fn default_rework_worker() -> F5ReworkWorkerIn
+    F5ReworkWorkerIn {
+        orig_idx: -1i64, waiting: false, score: 0i64, rank: 99i64, kickoff: false,
+        lex_rank: 999999i64, pool_match: false, tier_ok: false, no_conflict: false, can_sign: false
+    }
+end
+
+pure fn default_healer_cand() -> F5HealerWitCandIn
+    F5HealerWitCandIn {
+        orig_idx: -1i64, active_verifier: false, diff_from_stalled: false, not_already_req: false,
+        cross_tree_disjoint: false, strict_cf: false, fallback_3p: false, old_fam_low: "",
+        old_fam_other_present: false, cand_fam_low: "", single_witness: false, assignee_fam_low: "",
+        needs_rotation: true, in_flight: 0i64, reviews_completed: 999999i64, lex_rank: 999999i64
+    }
+end
+
+pure fn better_dispatch(a: F5DispatchWorkerIn, b: F5DispatchWorkerIn) -> Bool
+    if b.orig_idx < 0i64 then
+        return true
+    end
+    if a.pfx_len != b.pfx_len then
+        return a.pfx_len > b.pfx_len
+    end
+    if a.score != b.score then
+        return a.score > b.score
+    end
+    if a.rank != b.rank then
+        return a.rank < b.rank
+    end
+    if a.mem_bonus != b.mem_bonus then
+        return a.mem_bonus > b.mem_bonus
+    end
+    if a.kickoff != b.kickoff then
+        return a.kickoff
+    end
+    a.lex_rank < b.lex_rank
+end
+
+export pure fn app_eval_auto_pause(max_failed: Int64, failed: Int64, max_ratio: Float64<reject, reject, half_even>, issues: Int64, eff_total: Int64, pause_tamper: Bool, tampered: Int64) -> F5AutoPauseOut
+    let fail_hit: Bool = max_failed > 0i64 && failed >= max_failed
+    let ratio: Float64<reject, reject, half_even> = if max_ratio > 0.0 && eff_total > 0i64 && issues > 0i64 then (issues as Float64<reject, reject, half_even>) / (eff_total as Float64<reject, reject, half_even>) else 0.0 end
+    let ratio_hit: Bool = max_ratio > 0.0 && eff_total > 0i64 && issues > 0i64 && ratio >= max_ratio
+    let tamp_hit: Bool = pause_tamper && tampered > 0i64
+    F5AutoPauseOut {
+        trigger: fail_hit || ratio_hit || tamp_hit,
+        failed_tripped: fail_hit,
+        ratio_tripped: ratio_hit,
+        tamper_tripped: tamp_hit,
+        ratio: ratio
+    }
+end
+
+export pure fn app_select_dispatch_worker(cands: Seq<F5DispatchWorkerIn, 0, 512>, is_low_cost_task: Bool) -> F5DispatchPickOut
+    let n: Int64 = cands.len() as Int64
+    if n > 512i64 then
+        return F5DispatchPickOut { picked_idx: -1i64, mismatch_code: -1i64 }
+    end
+    let mut best_low: F5DispatchWorkerIn = default_disp_worker()
+    let mut best_any: F5DispatchWorkerIn = default_disp_worker()
+    let mut m_path: Int64 = 0i64
+    let mut m_pfx: Int64 = 0i64
+    let mut m_rank: Int64 = 0i64
+    let mut m_ro: Int64 = 0i64
+    let mut m_duty: Int64 = 0i64
+    let mut m_guide: Int64 = 0i64
+    let mut m_req: Int64 = 0i64
+    repeat max_iters 513 with idx: Int64 = 0i64
+        if idx >= n then
+            break
+        end
+        let c: F5DispatchWorkerIn = cands.get(idx as UInt64).unwrap_or(default_disp_worker())
+        if !c.is_waiting_unbusy then
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if !c.has_caps || c.zero_token_blocked then
+            m_req = m_req + 1i64
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if !c.guide_allowed then
+            m_guide = m_guide + 1i64
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if c.ro_blocked then
+            m_ro = m_ro + 1i64
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if c.rank_blocked then
+            m_rank = m_rank + 1i64
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if c.path_blocked then
+            m_path = m_path + 1i64
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if !c.pfx_ok then
+            m_pfx = m_pfx + 1i64
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if !c.obligation_ok then
+            m_duty = m_duty + 1i64
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if (!is_low_cost_task || c.rank <= 2i64) && better_dispatch(c, best_low) then
+            best_low = c
+        end
+        if better_dispatch(c, best_any) then
+            best_any = c
+        end
+        let ni: Int64 = idx + 1i64
+        continue(ni)
+    end
+    let chosen: Int64 = if is_low_cost_task && best_low.orig_idx >= 0i64 then best_low.orig_idx else best_any.orig_idx end
+    if chosen >= 0i64 then
+        return F5DispatchPickOut { picked_idx: chosen, mismatch_code: 0i64 }
+    end
+    let code: Int64 = if m_path > 0i64 then 1i64 else if m_pfx > 0i64 then 2i64 else if m_rank > 0i64 then 3i64 else if m_ro > 0i64 then 4i64 else if m_duty > 0i64 then 5i64 else if m_guide > 0i64 then 6i64 else if m_req > 0i64 then 7i64 else 8i64 end end end end end end end
+    F5DispatchPickOut { picked_idx: -1i64, mismatch_code: code }
+end
+
+export pure fn app_pick_best_rework_worker(cands: Seq<F5ReworkWorkerIn, 0, 256>) -> Int64
+    let n: Int64 = cands.len() as Int64
+    let mut best: F5ReworkWorkerIn = default_rework_worker()
+    repeat max_iters 257 with idx: Int64 = 0i64
+        if idx >= n then
+            break
+        end
+        let c: F5ReworkWorkerIn = cands.get(idx as UInt64).unwrap_or(default_rework_worker())
+        let elig: Bool = c.pool_match && c.tier_ok && c.no_conflict && c.can_sign
+        if elig then
+            let wins: Bool = if best.orig_idx < 0i64 then
+                true
+            else if c.waiting != best.waiting then
+                c.waiting
+            else if c.score != best.score then
+                c.score > best.score
+            else if c.rank != best.rank then
+                c.rank < best.rank
+            else if c.kickoff != best.kickoff then
+                c.kickoff
+            else
+                c.lex_rank < best.lex_rank
+            end end end end end
+            if wins then
+                best = c
+            end
+        end
+        let ni: Int64 = idx + 1i64
+        continue(ni)
+    end
+    best.orig_idx
+end
+
+export pure fn app_validate_replacement_witness(c: F5HealerWitCandIn) -> Int64
+    if !c.active_verifier || !c.diff_from_stalled || !c.not_already_req || !c.cross_tree_disjoint then
+        return 1i64
+    end
+    if c.strict_cf then
+        if c.fallback_3p then
+            return 2i64
+        end
+        let old_specific: Bool = c.old_fam_low != "" && c.old_fam_low != "other" && !c.old_fam_other_present
+        if old_specific && c.cand_fam_low != c.old_fam_low then
+            return 3i64
+        end
+        let same_as_assignee: Bool = c.single_witness && c.assignee_fam_low != "" && c.assignee_fam_low != "other" && c.cand_fam_low == c.assignee_fam_low
+        if same_as_assignee then
+            return 4i64
+        end
+    end
+    0i64
+end
+
+export pure fn app_pick_best_replacement_witness(cands: Seq<F5HealerWitCandIn, 0, 256>) -> Int64
+    let n: Int64 = cands.len() as Int64
+    let mut best: F5HealerWitCandIn = default_healer_cand()
+    repeat max_iters 257 with idx: Int64 = 0i64
+        if idx >= n then
+            break
+        end
+        let c: F5HealerWitCandIn = cands.get(idx as UInt64).unwrap_or(default_healer_cand())
+        if app_validate_replacement_witness(c) == 0i64 then
+            let same_c: Bool = c.old_fam_low != "" && c.old_fam_low != "other" && c.cand_fam_low == c.old_fam_low
+            let same_b: Bool = best.old_fam_low != "" && best.old_fam_low != "other" && best.cand_fam_low == best.old_fam_low
+            let wins: Bool = if best.orig_idx < 0i64 then
+                true
+            else if c.needs_rotation != best.needs_rotation then
+                !c.needs_rotation
+            else if same_c != same_b then
+                same_c
+            else if c.in_flight != best.in_flight then
+                c.in_flight < best.in_flight
+            else if c.reviews_completed != best.reviews_completed then
+                c.reviews_completed < best.reviews_completed
+            else
+                c.lex_rank < best.lex_rank
+            end end end end end
+            if wins then
+                best = c
+            end
+        end
+        let ni: Int64 = idx + 1i64
+        continue(ni)
+    end
+    best.orig_idx
+end
+
+export pure fn app_eval_healer_swap_preconditions(swarm_active: Bool, has_task: Bool, status_awaiting_review: Bool, is_req_wit: Bool, already_reviewed: Bool, has_dissent: Bool, stalled_ns: Int64, min_stall_ns: Int64, has_assignee: Bool, dissent_policy_in: Utf8<0, 16>, policy_explicit: Bool, wit_count: Int64) -> F5HealerPreOut
+    if !swarm_active then
+        return F5HealerPreOut { err_code: 1i64, dissent_policy: "", quorum_m: 0i64 }
+    end
+    if !has_task then
+        return F5HealerPreOut { err_code: 2i64, dissent_policy: "", quorum_m: 0i64 }
+    end
+    if !status_awaiting_review then
+        return F5HealerPreOut { err_code: 3i64, dissent_policy: "", quorum_m: 0i64 }
+    end
+    if !is_req_wit then
+        return F5HealerPreOut { err_code: 4i64, dissent_policy: "", quorum_m: 0i64 }
+    end
+    if already_reviewed then
+        return F5HealerPreOut { err_code: 5i64, dissent_policy: "", quorum_m: 0i64 }
+    end
+    if has_dissent then
+        return F5HealerPreOut { err_code: 6i64, dissent_policy: "", quorum_m: 0i64 }
+    end
+    if stalled_ns <= min_stall_ns then
+        return F5HealerPreOut { err_code: 7i64, dissent_policy: "", quorum_m: 0i64 }
+    end
+    if !has_assignee then
+        return F5HealerPreOut { err_code: 8i64, dissent_policy: "", quorum_m: 0i64 }
+    end
+    let pol: Utf8<0, 16> = if dissent_policy_in == "" then
+        if wit_count >= 2i64 then "block_fast" else "block" end
+    else
+        if !policy_explicit && dissent_policy_in == "block" && wit_count >= 2i64 then "block_fast" else dissent_policy_in end
+    end
+    let qm: Int64 = if pol == "majority" && wit_count > 0i64 then (wit_count / 2i64) + 1i64 else wit_count end
+    F5HealerPreOut { err_code: 0i64, dissent_policy: pol, quorum_m: qm }
+end
+
+export pure fn app_eval_livelock_pin_break(blocked_writers: Int64, is_terminal: Bool, pin_age_ns: Int64, min_stall_ns: Int64) -> Bool
+    blocked_writers > 0i64 || is_terminal || pin_age_ns > min_stall_ns
+end
+
+export pure fn app_eval_indep_rework_witness(strategy_low: Utf8<0, 32>, has_verifiers: Bool, has_non_auto: Bool, has_healthy_non_fb_3p: Bool, strict_cf: Bool, three_p_exhausted: Bool, has_pool_cand: Bool, coord_eligible: Bool) -> Bool
+    if !has_verifiers then
+        return has_pool_cand || coord_eligible
+    end
+    if strategy_low != "cross_family" then
+        return true
+    end
+    if !has_non_auto then
+        return false
+    end
+    if strict_cf && (three_p_exhausted || !has_healthy_non_fb_3p) then
+        return false
+    end
+    true
+end
+
+export pure fn app_eval_gate_worker_bucket(
+    initial_issue: Bool,
+    has_bucket_ctrl: Bool,
+    has_quota_ctrl: Bool,
+    is_codex: Bool,
+    casc_ok: Bool,
+    post_bucket_blocked: Bool,
+    post_fam_frozen: Bool,
+    spill_possible: Bool,
+    spill_ok: Bool,
+    spill_bid_nonempty: Bool,
+    spill_target_blocked: Bool,
+    spill_guide_ok: Bool,
+    post_spill_bucket_blocked: Bool,
+    post_spill_fam_frozen: Bool,
+    final_bid_nonempty: Bool,
+    final_fam_tracked: Bool
+) -> F5GateBucketOut
+    if !initial_issue then
+        return F5GateBucketOut { need_cascade: false, need_spillover: false, post_block: false, mark_bucket_deferred: false, mark_family_deferred: false }
+    end
+    let still_blocked: Bool = post_bucket_blocked || post_fam_frozen
+    let can_spill: Bool = still_blocked && has_quota_ctrl && !is_codex && spill_possible
+    let do_spill: Bool = can_spill && spill_ok && !spill_target_blocked && spill_guide_ok
+    let mut blk_bucket: Bool = post_bucket_blocked
+    let mut blk_fam: Bool = post_fam_frozen
+    if do_spill then
+        blk_bucket = post_spill_bucket_blocked
+        blk_fam = post_spill_fam_frozen
+    end
+    if has_bucket_ctrl && blk_bucket && final_bid_nonempty then
+        return F5GateBucketOut {
+            need_cascade: true, need_spillover: do_spill, post_block: true,
+            mark_bucket_deferred: true, mark_family_deferred: has_quota_ctrl && final_fam_tracked
+        }
+    end
+    if blk_fam && has_quota_ctrl && final_fam_tracked then
+        return F5GateBucketOut {
+            need_cascade: true, need_spillover: do_spill, post_block: true,
+            mark_bucket_deferred: has_bucket_ctrl && final_bid_nonempty, mark_family_deferred: true
+        }
+    end
+    F5GateBucketOut {
+        need_cascade: true, need_spillover: do_spill, post_block: false,
+        mark_bucket_deferred: false, mark_family_deferred: false
+    }
+end
+
+export pure fn app_find_task_for_worker(
+    my_rank: Int64,
+    elig: Seq<Bool, 0, 1024>,
+    scores: Seq<Int64, 0, 1024>,
+    req_ranks: Seq<Int64, 0, 1024>,
+    is_stols: Seq<Bool, 0, 1024>,
+    has_qualifying: Seq<Bool, 0, 1024>,
+    has_cheaper_idle: Seq<Bool, 0, 1024>
+) -> F5WorkerTaskPickOut
+    let n: Int64 = elig.len() as Int64
+    if n > 1024i64 || n != (scores.len() as Int64) || n != (req_ranks.len() as Int64) || n != (is_stols.len() as Int64) || n != (has_qualifying.len() as Int64) || n != (has_cheaper_idle.len() as Int64) then
+        return F5WorkerTaskPickOut { err_code: 1i64, picked_idx: -1i64, best_score: 0i64, best_gap: 999i64, best_is_stolen: false }
+    end
+    let mut best_idx: Int64 = -1i64
+    let mut best_score: Int64 = 0i64
+    let mut best_gap: Int64 = 999i64
+    let mut best_stolen: Bool = false
+    repeat max_iters 1025 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let ok_t: Bool = elig.get(i as UInt64).unwrap_or(false)
+        if !ok_t then
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        let r_rank: Int64 = req_ranks.get(i as UInt64).unwrap_or(0i64)
+        let qual_blk: Bool = r_rank > 0i64 && my_rank < r_rank && has_qualifying.get(i as UInt64).unwrap_or(false)
+        let cheap_blk: Bool = r_rank > 0i64 && my_rank > r_rank && has_cheaper_idle.get(i as UInt64).unwrap_or(false)
+        if qual_blk || cheap_blk then
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        let mut gap: Int64 = 50i64
+        if r_rank > 0i64 then
+            gap = my_rank - r_rank
+            if gap < 0i64 then
+                gap = 100i64 - gap
+            end
+        end
+        let sc: Int64 = scores.get(i as UInt64).unwrap_or(0i64)
+        let st: Bool = is_stols.get(i as UInt64).unwrap_or(false)
+        let mut wins: Bool = false
+        if best_idx < 0i64 || (!st && best_stolen) then
+            wins = true
+        else
+            if st == best_stolen && (sc > best_score || (sc == best_score && r_rank > 0i64 && gap < best_gap)) then
+                wins = true
+            end
+        end
+        if wins then
+            best_idx = i
+            best_score = sc
+            best_gap = gap
+            best_stolen = st
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5WorkerTaskPickOut { err_code: 0i64, picked_idx: best_idx, best_score: best_score, best_gap: best_gap, best_is_stolen: best_stolen }
+end
+
+export pure fn app_check_any_string_overlap(a: Seq<Utf8<0, 256>, 0, 256>, b: Seq<Utf8<0, 256>, 0, 256>) -> F5HealerOverlapOut
+    let an: Int64 = a.len() as Int64
+    let bn: Int64 = b.len() as Int64
+    if an > 256i64 || bn > 256i64 then
+        return F5HealerOverlapOut { err_code: 1i64, overlap: true }
+    end
+    if an == 0i64 || bn == 0i64 then
+        return F5HealerOverlapOut { err_code: 0i64, overlap: false }
+    end
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= an then
+            break
+        end
+        let av: Utf8<0, 256> = a.get(i as UInt64).unwrap_or("")
+        repeat max_iters 257 with j: Int64 = 0i64
+            if j >= bn then
+                break
+            end
+            if av == b.get(j as UInt64).unwrap_or("") then
+                return F5HealerOverlapOut { err_code: 0i64, overlap: true }
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5HealerOverlapOut { err_code: 0i64, overlap: false }
+end
+
+export pure fn app_normalize_eval_class_cand(
+    orig_idx: Int64,
+    pfx_len: Int64,
+    score: Int64,
+    rank: Int64,
+    mem_bonus: Float64<reject, reject, half_even>,
+    kickoff: Bool,
+    lex_rank: Int64,
+    has_req_caps: Bool,
+    first_has_caps: Bool,
+    zero_token: Bool,
+    req_agent_empty: Bool,
+    prefix_matched: Bool,
+    guide_allowed: Bool,
+    task_read_only: Bool,
+    prior_ro: Bool,
+    require_qualifying: Bool,
+    req_rank: Int64,
+    path_conflict: Bool,
+    pfx_ok: Bool,
+    obligation_ok: Bool,
+    is_low_cost_task: Bool
+) -> F5DispatchWorkerIn
+    let zt_blk: Bool = zero_token && req_agent_empty && !has_req_caps && !prefix_matched
+    let caps_ok: Bool = (!has_req_caps || first_has_caps) && !zt_blk
+    let ro_blk: Bool = !task_read_only && prior_ro && !prefix_matched
+    let rk_blk: Bool = require_qualifying && rank < req_rank
+    F5DispatchWorkerIn {
+        orig_idx: orig_idx, pfx_len: pfx_len, score: score, rank: rank, mem_bonus: mem_bonus,
+        kickoff: kickoff, lex_rank: lex_rank, is_waiting_unbusy: true,
+        has_caps: caps_ok, zero_token_blocked: zt_blk, guide_allowed: guide_allowed,
+        ro_blocked: ro_blk, rank_blocked: rk_blk, path_blocked: path_conflict,
+        pfx_ok: pfx_ok, obligation_ok: obligation_ok, low_cost_eligible: !is_low_cost_task || rank <= 2i64
+    }
+end
+
+export pure fn app_eval_paths_overlap_any(clean_a: Seq<Utf8<0, 256>, 0, 256>, clean_b: Seq<Utf8<0, 256>, 0, 256>) -> F5HealerOverlapOut
+    let an: Int64 = clean_a.len() as Int64
+    let bn: Int64 = clean_b.len() as Int64
+    if an > 256i64 || bn > 256i64 then
+        return F5HealerOverlapOut { err_code: 1i64, overlap: false }
+    end
+    if an == 0i64 || bn == 0i64 then
+        return F5HealerOverlapOut { err_code: 0i64, overlap: false }
+    end
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= an then
+            break
+        end
+        let pa: Utf8<0, 256> = clean_a.get(i as UInt64).unwrap_or("")
+        repeat max_iters 257 with j: Int64 = 0i64
+            if j >= bn then
+                break
+            end
+            let pb: Utf8<0, 256> = clean_b.get(j as UInt64).unwrap_or("")
+            if pa == "." || pb == "." || pa == pb || pa.starts_with(pb) || pb.starts_with(pa) then
+                return F5HealerOverlapOut { err_code: 0i64, overlap: true }
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5HealerOverlapOut { err_code: 0i64, overlap: false }
+end
+
+export pure fn app_is_surgery_resolve_outcome(out_low: Utf8<0, 32>) -> Bool
+    out_low == "skip" || out_low == "supersede" || out_low == "cancel"
+end
+
+pure fn spec_verify_taskflow(k: Int64) -> Bool
+    let ap: F5AutoPauseOut = app_eval_auto_pause(2i64, 2i64, 0.5, 1i64, 4i64, true, 0i64)
+    let dp: F5DispatchPickOut = app_select_dispatch_worker([F5DispatchWorkerIn {
+        orig_idx: 3i64, pfx_len: 4i64, score: 100i64 + k, rank: 2i64, mem_bonus: 1.0,
+        kickoff: true, lex_rank: 0i64, is_waiting_unbusy: true, has_caps: true,
+        zero_token_blocked: false, guide_allowed: true, ro_blocked: false, rank_blocked: false,
+        path_blocked: false, pfx_ok: true, obligation_ok: true, low_cost_eligible: true
+    }], true)
+    let rw: Int64 = app_pick_best_rework_worker([F5ReworkWorkerIn {
+        orig_idx: 1i64, waiting: true, score: 50i64, rank: 2i64, kickoff: true,
+        lex_rank: 0i64, pool_match: true, tier_ok: true, no_conflict: true, can_sign: true
+    }])
+    let hw: Int64 = app_pick_best_replacement_witness([F5HealerWitCandIn {
+        orig_idx: 5i64, active_verifier: true, diff_from_stalled: true, not_already_req: true,
+        cross_tree_disjoint: true, strict_cf: true, fallback_3p: false, old_fam_low: "anthropic",
+        old_fam_other_present: false, cand_fam_low: "anthropic", single_witness: false, assignee_fam_low: "google",
+        needs_rotation: false, in_flight: 0i64, reviews_completed: 2i64, lex_rank: 0i64
+    }])
+    let pre: F5HealerPreOut = app_eval_healer_swap_preconditions(true, true, true, true, false, false, 120i64, 90i64, true, "block", false, 2i64)
+    let ll: Bool = app_eval_livelock_pin_break(0i64, false, 120i64, 90i64)
+    let iw: Bool = app_eval_indep_rework_witness("cross_family", true, true, true, true, false, false, false)
+    let gb: F5GateBucketOut = app_eval_gate_worker_bucket(true, true, true, false, false, true, false, true, true, true, false, true, false, false, true, true)
+    let ft: F5WorkerTaskPickOut = app_find_task_for_worker(3i64, [true, true], [80i64, 90i64], [2i64, 2i64], [false, true], [false, false], [false, false])
+    let ov: F5HealerOverlapOut = app_check_any_string_overlap(["a", "α"], ["b", "α"])
+    let po: F5HealerOverlapOut = app_eval_paths_overlap_any(["pkg/sub/a.go"], ["pkg/sub"])
+    let nc: F5DispatchWorkerIn = app_normalize_eval_class_cand(0i64, 2i64, 10i64, 2i64, 1.0, true, 0i64, false, true, false, true, true, true, false, false, false, 1i64, false, true, true, true)
+    let ok1: Bool = ap.trigger && ap.failed_tripped && dp.picked_idx == 3i64 && rw == 1i64 && hw == 5i64 && pre.dissent_policy == "block_fast" && ll && iw
+    let ok2: Bool = gb.need_spillover && !gb.post_block && ft.picked_idx == 0i64 && ov.overlap && po.overlap && nc.has_caps && !nc.ro_blocked && app_is_surgery_resolve_outcome("skip")
+    ok1 && ok2
+end

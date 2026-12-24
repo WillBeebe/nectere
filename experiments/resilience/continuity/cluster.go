@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/forum"
+	"github.com/WillBeebe/comlink/forum"
 	"github.com/WillBeebe/nectere/v2/cogitamus/memread"
 	"github.com/WillBeebe/nectere/v2/experiments/resilience/bridge"
 	"github.com/WillBeebe/nectere/v2/experiments/resilience/fari"

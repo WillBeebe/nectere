@@ -28,26 +28,31 @@ import (
 	"path/filepath"
 	"runtime"
 
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/cmd/internal/trainerf5"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 )
 
-// deterministic SplitMix64 PRNG so training is 100% reproducible across platforms.
-type rng struct {
-	state uint64
-}
+type rng struct{ state uint64 }
 
 func newRNG(seed uint64) *rng { return &rng{state: seed} }
 
+func mustF5[T any](v T, err error) T {
+	if err != nil {
+		log.Fatalf("trainerf5: %v", err)
+	}
+	return v
+}
+
 func (r *rng) nextU64() uint64 {
-	r.state += 0x9e3779b97f4a7c15
-	z := r.state
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
-	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
-	return z ^ (z >> 31)
+	o := mustF5(trainerf5.TrySplitmix64Next(r.state))
+	r.state = o.State
+	return o.Val
 }
 
 func (r *rng) float64() float64 {
-	return float64(r.nextU64()>>11) / (1 << 53)
+	o := mustF5(trainerf5.TrySplitmix64Next(r.state))
+	r.state = o.State
+	return o.F64
 }
 
 func (r *rng) normal() float64 {
@@ -59,9 +64,7 @@ func (r *rng) normal() float64 {
 	return math.Sqrt(-2*math.Log(u1)) * math.Cos(2*math.Pi*u2)
 }
 
-func (r *rng) intn(n int) int {
-	return int(r.nextU64() % uint64(n))
-}
+func (r *rng) intn(n int) int { return int(r.nextU64() % uint64(n)) }
 
 func (r *rng) shuffle(n int) []int {
 	idx := make([]int, n)
@@ -75,13 +78,16 @@ func (r *rng) shuffle(n int) []int {
 	return idx
 }
 
+func (r *rng) sampleTokens(kind int64, i, nTotal int) []uint16 {
+	o := mustF5(trainerf5.TryGenSampleTokens(kind, r.state, int64(i), int64(nTotal)))
+	r.state = o.State
+	return o.Tokens
+}
+
 type linear struct {
-	in, out int
-	w       []float64 // [out][in]
-	b       []float64 // [out]
-	gw, gb  []float64
-	mw, vw  []float64
-	mb, vb  []float64
+	in, out        int
+	w, b, gw, gb   []float64
+	mw, vw, mb, vb []float64
 }
 
 func newLinear(in, out int, r *rng) *linear {
@@ -91,18 +97,14 @@ func newLinear(in, out int, r *rng) *linear {
 		w[i] = r.normal() * scale
 	}
 	return &linear{
-		in: in, out: out,
-		w: w, b: make([]float64, out),
+		in: in, out: out, w: w, b: make([]float64, out),
 		gw: make([]float64, out*in), gb: make([]float64, out),
 		mw: make([]float64, out*in), vw: make([]float64, out*in),
 		mb: make([]float64, out), vb: make([]float64, out),
 	}
 }
 
-func (l *linear) zeroGrad() {
-	clear(l.gw)
-	clear(l.gb)
-}
+func (l *linear) zeroGrad() { clear(l.gw); clear(l.gb) }
 
 func (l *linear) forward(x, out []float64, relu bool) {
 	for o := 0; o < l.out; o++ {
@@ -128,8 +130,7 @@ func (l *linear) backward(x, y, dy, dx []float64, relu bool) {
 			continue
 		}
 		l.gb[o] += g
-		rowW := l.w[o*l.in : (o+1)*l.in]
-		rowG := l.gw[o*l.in : (o+1)*l.in]
+		rowW, rowG := l.w[o*l.in:(o+1)*l.in], l.gw[o*l.in:(o+1)*l.in]
 		for i, v := range x {
 			rowG[i] += g * v
 			if dx != nil {
@@ -141,23 +142,18 @@ func (l *linear) backward(x, y, dy, dx []float64, relu bool) {
 
 func (l *linear) stepAdamW(lr, wd, invBatch float64, step int) {
 	const b1, b2, eps = 0.9, 0.999, 1e-8
-	bc1 := 1.0 - math.Pow(b1, float64(step))
-	bc2 := 1.0 - math.Pow(b2, float64(step))
+	bc1, bc2 := 1.0-math.Pow(b1, float64(step)), 1.0-math.Pow(b2, float64(step))
 	for i := range l.w {
 		g := l.gw[i] * invBatch
 		l.mw[i] = b1*l.mw[i] + (1-b1)*g
 		l.vw[i] = b2*l.vw[i] + (1-b2)*g*g
-		mh := l.mw[i] / bc1
-		vh := l.vw[i] / bc2
-		l.w[i] -= lr * (mh/(math.Sqrt(vh)+eps) + wd*l.w[i])
+		l.w[i] -= lr * ((l.mw[i]/bc1)/(math.Sqrt(l.vw[i]/bc2)+eps) + wd*l.w[i])
 	}
 	for i := range l.b {
 		g := l.gb[i] * invBatch
 		l.mb[i] = b1*l.mb[i] + (1-b1)*g
 		l.vb[i] = b2*l.vb[i] + (1-b2)*g*g
-		mh := l.mb[i] / bc1
-		vh := l.vb[i] / bc2
-		l.b[i] -= lr * (mh / (math.Sqrt(vh) + eps))
+		l.b[i] -= lr * ((l.mb[i] / bc1) / (math.Sqrt(l.vb[i]/bc2) + eps))
 	}
 }
 
@@ -191,47 +187,28 @@ func softmax(logits []float64) []float64 {
 
 func sigmoid(x float64) float64 {
 	if x >= 0 {
-		z := math.Exp(-x)
-		return 1 / (1 + z)
+		return 1 / (1 + math.Exp(-x))
 	}
 	z := math.Exp(x)
 	return z / (1 + z)
 }
 
-func argmax(v []float64) int {
-	best := 0
-	for i := 1; i < len(v); i++ {
-		if v[i] > v[best] {
-			best = i
-		}
-	}
-	return best
-}
-
-func clamp01(v float64) float64 {
-	if v < 0 {
-		return 0
-	}
-	if v > 1 {
-		return 1
-	}
-	return v
-}
+func argmax(v []float64) int { return int(mustF5(trainerf5.TryArgmaxF64(v))) }
 
 type headSpec struct {
 	name      string
-	dim       int // 1 for sigmoid, >=2 for softmax
+	dim       int
 	isSigmoid bool
-	weighted  bool // inverse-sqrt class weighting for softmax heads
+	weighted  bool
 	lossScale float64
-	minAcc    float64 // required classification accuracy (if > 0)
-	maxMAE    float64 // max allowed MAE for continuous sigmoid heads (if > 0)
+	minAcc    float64
+	maxMAE    float64
 }
 
 type mlpSample struct {
 	x       []float64
-	classes []int     // class label per head (ignored for continuous sigmoid heads)
-	targets []float64 // probability target per sigmoid head
+	classes []int
+	targets []float64
 }
 
 func fitTwoLayerMLP(
@@ -247,7 +224,6 @@ func fitTwoLayerMLP(
 	nHold := len(samples) * 15 / 100
 	holdIdx, trainIdx := perm[:nHold], perm[nHold:]
 
-	// Per-head inverse-sqrt class weights where requested.
 	classWeights := make([][]float64, len(specs))
 	for h, sp := range specs {
 		if !sp.isSigmoid && sp.weighted {
@@ -263,27 +239,20 @@ func fitTwoLayerMLP(
 		}
 	}
 
-	l1 := newLinear(inDim, h1Dim, r)
-	l2 := newLinear(h1Dim, h2Dim, r)
+	l1, l2 := newLinear(inDim, h1Dim, r), newLinear(h1Dim, h2Dim, r)
 	heads := make([]*linear, len(specs))
-	layers := make([]*linear, 0, 2+len(specs))
-	layers = append(layers, l1, l2)
-	outs := make([][]float64, len(specs))
-	dOuts := make([][]float64, len(specs))
+	layers := append(make([]*linear, 0, 2+len(specs)), l1, l2)
+	outs, dOuts := make([][]float64, len(specs)), make([][]float64, len(specs))
 	for h, sp := range specs {
-		hl := newLinear(h2Dim, sp.dim, r)
-		heads[h] = hl
-		layers = append(layers, hl)
-		outs[h] = make([]float64, sp.dim)
-		dOuts[h] = make([]float64, sp.dim)
+		heads[h] = newLinear(h2Dim, sp.dim, r)
+		layers = append(layers, heads[h])
+		outs[h], dOuts[h] = make([]float64, sp.dim), make([]float64, sp.dim)
 	}
 
 	const batchSize = 128
 	step := 0
-	h1 := make([]float64, h1Dim)
-	h2 := make([]float64, h2Dim)
-	dh2 := make([]float64, h2Dim)
-	dh1 := make([]float64, h1Dim)
+	h1, h2 := make([]float64, h1Dim), make([]float64, h2Dim)
+	dh2, dh1 := make([]float64, h2Dim), make([]float64, h1Dim)
 
 	for ep := 0; ep < epochs; ep++ {
 		lr := lr0 * (0.1 + 0.9*0.5*(1+math.Cos(math.Pi*float64(ep)/float64(epochs))))
@@ -330,9 +299,7 @@ func fitTwoLayerMLP(
 		}
 	}
 
-	// Evaluate on held-out split.
-	okCounts := make([]int, len(specs))
-	maeSums := make([]float64, len(specs))
+	okCounts, maeSums := make([]int, len(specs)), make([]float64, len(specs))
 	for _, idx := range holdIdx {
 		s := &samples[idx]
 		l1.forward(s.x, h1, true)
@@ -378,586 +345,111 @@ func fitTwoLayerMLP(
 	return buf.Bytes(), nil
 }
 
-// ============================================================================
-// 1. Pre-Inclusion Admission Specialist (context_admission_v1.f32)
-// ============================================================================
-
-func encodeAdmission(t [6]uint16) []float64 {
-	return routingf5.EncodeContextAdmissionTokens(t[:])
-}
-
-func admissionOracle(t [6]uint16) (act, sizeClass int, needsSplit float64) {
-	kind, sizeBin, press, budget := int(t[0]), int(t[1]), int(t[2]), int(t[3])
-	validRef, exactReq, partialOrMal, urgentOblig := (t[4]&1) != 0, (t[4]&2) != 0, (t[4]&4) != 0, (t[4]&8) != 0
-	dupVer, hardLimit, allowlisted := (t[5]&1) != 0, (t[5]&2) != 0, (t[5]&4) != 0
-
-	mustRetain := kind == 0 || !allowlisted || !validRef || exactReq || partialOrMal || urgentOblig
-	if mustRetain {
-		if hardLimit {
-			return 3, sizeBin, 1.0
-		}
-		return 0, sizeBin, 0.0
-	}
-	if dupVer || (kind == 3 && sizeBin >= 1) {
-		return 2, 0, 0.0
-	}
-	if hardLimit || sizeBin >= 2 || (sizeBin == 1 && (press >= 1 || budget >= 3)) {
-		sc := 0
-		if sizeBin >= 2 {
-			sc = 1
-		}
-		return 1, sc, 0.0
-	}
-	return 0, sizeBin, 0.0
-}
-
 func trainAdmission() ([]byte, error) {
-	r := newRNG(20261)
-	const nTotal = 14000
+	r, nTotal := newRNG(20261), 14000
 	samples := make([]mlpSample, 0, nTotal)
 	for i := 0; i < nTotal; i++ {
-		kind := uint16(r.intn(6))
-		if i < nTotal/2 && kind == 0 {
-			kind = uint16(1 + r.intn(5))
-		}
-		var flagsA, flagsB uint16
-		if i < 2*nTotal/3 {
-			if r.float64() < 0.85 {
-				flagsA |= 1
-			}
-			if r.float64() < 0.15 {
-				flagsA |= 2
-			}
-			if r.float64() < 0.15 {
-				flagsA |= 4
-			}
-			if r.float64() < 0.15 {
-				flagsA |= 8
-			}
-			if r.float64() < 0.25 {
-				flagsB |= 1
-			}
-			if r.float64() < 0.25 {
-				flagsB |= 2
-			}
-			if r.float64() < 0.85 {
-				flagsB |= 4
-			}
-		} else {
-			flagsA = uint16(r.intn(16))
-			flagsB = uint16(r.intn(8))
-		}
-		tok := [6]uint16{kind, uint16(r.intn(4)), uint16(r.intn(4)), uint16(r.intn(6)), flagsA, flagsB}
-		act, sc, sp := admissionOracle(tok)
+		tok := r.sampleTokens(4, i, nTotal)
+		o := mustF5(trainerf5.TryAdmissionOracle(tok))
 		samples = append(samples, mlpSample{
-			x:       encodeAdmission(tok),
-			classes: []int{act, sc, 0},
-			targets: []float64{0, 0, sp},
+			x: routingf5.EncodeContextAdmissionTokens(tok), classes: []int{int(o.Act), int(o.SizeClass), 0},
+			targets: []float64{0, 0, o.NeedsSplit},
 		})
 	}
-	specs := []headSpec{
+	return fitTwoLayerMLP("context_admission_v1", 29, 40, 24, []headSpec{
 		{name: "act", dim: 4, weighted: true, lossScale: 1.0, minAcc: 0.99},
 		{name: "size", dim: 4, lossScale: 0.6, minAcc: 0.99},
 		{name: "split", dim: 1, isSigmoid: true, lossScale: 0.8, minAcc: 0.99},
-	}
-	return fitTwoLayerMLP("context_admission_v1", 29, 40, 24, specs, samples, 70, 0.009, r)
-}
-
-// ============================================================================
-// 2. Multi-Horizon Value & Regret Specialist (context_value_v1.f32)
-// ============================================================================
-
-func encodeValue(t [11]uint16) []float64 {
-	return routingf5.EncodeContextValueTokens(t[:])
-}
-
-func valueOracle(t [11]uint16) (r1, r4, r16, miss float64, restoreCls int) {
-	tier, age, reuseCnt, liveCons := int(t[0]), int(t[3]), int(t[4]), int(t[5])
-	depDist, errRework, restoreCost := int(t[6]), int(t[7]), int(t[9])
-	recoverable, superseded, pinned := (t[10]&1) != 0, (t[10]&2) != 0, (t[10]&4) != 0
-
-	restoreCls = restoreCost
-	if !recoverable {
-		restoreCls = 3
-	}
-	if pinned || tier == 0 {
-		return 0.90, 0.96, 0.99, 0.99, restoreCls
-	}
-	if superseded && errRework == 0 && liveCons == 0 {
-		return 0.05, 0.08, 0.12, 0.05, restoreCls
-	}
-	d := 0
-	if age == 0 {
-		d += 3
-	} else if age == 1 {
-		d += 2
-	} else if age == 2 {
-		d++
-	}
-	if liveCons >= 2 {
-		d += 2
-	} else if liveCons == 1 {
-		d++
-	}
-	if errRework >= 2 {
-		d += 2
-	} else if errRework == 1 {
-		d++
-	}
-	if reuseCnt >= 2 {
-		d += 2
-	} else if reuseCnt == 1 {
-		d++
-	}
-	if depDist == 0 {
-		d++
-	}
-	if superseded {
-		d -= 2
-	}
-	if tier >= 3 {
-		d--
-	}
-	if tier == 1 {
-		d++
-	}
-	d = min(10, max(0, d))
-	u := float64(d) / 10.0
-	r1 = clamp01(0.05 + 0.85*math.Pow(u, 1.35))
-	r4 = clamp01(math.Max(r1, 0.10+0.85*math.Pow(u, 1.05)))
-	r16 = clamp01(math.Max(r4, 0.16+0.82*math.Pow(u, 0.80)))
-	miss = clamp01(0.55*r16 + 0.25*float64(errRework)/3.0 + 0.20*float64(restoreCls)/3.0)
-	if !recoverable && liveCons > 0 {
-		miss = math.Max(miss, 0.85)
-	}
-	if liveCons == 3 {
-		miss = math.Max(miss, 0.75)
-	}
-	return r1, r4, r16, miss, restoreCls
+	}, samples, 70, 0.009, r)
 }
 
 func trainValue() ([]byte, error) {
-	r := newRNG(20262)
-	const nTotal = 14000
+	r, nTotal := newRNG(20262), 14000
 	samples := make([]mlpSample, 0, nTotal)
-	for len(samples) < nTotal {
-		tok := [11]uint16{
-			uint16(r.intn(5)), uint16(r.intn(6)), uint16(r.intn(4)), uint16(r.intn(4)),
-			uint16(r.intn(4)), uint16(r.intn(4)), uint16(r.intn(4)), uint16(r.intn(4)),
-			uint16(r.intn(3)), uint16(r.intn(4)), uint16(r.intn(8)),
-		}
-		r1, r4, r16, miss, rc := valueOracle(tok)
+	for i := 0; i < nTotal; i++ {
+		tok := r.sampleTokens(5, i, nTotal)
+		o := mustF5(trainerf5.TryValueOracle(tok))
 		samples = append(samples, mlpSample{
-			x:       encodeValue(tok),
-			classes: []int{0, 0, 0, 0, rc},
-			targets: []float64{r1, r4, r16, miss, 0},
+			x: routingf5.EncodeContextValueTokens(tok), classes: []int{0, 0, 0, 0, int(o.RestoreCls)},
+			targets: []float64{o.R1, o.R4, o.R16, o.Miss, 0},
 		})
 	}
-	specs := []headSpec{
+	return fitTwoLayerMLP("context_value_v1", 45, 48, 32, []headSpec{
 		{name: "r1", dim: 1, isSigmoid: true, lossScale: 1.0, maxMAE: 0.04},
 		{name: "r4", dim: 1, isSigmoid: true, lossScale: 1.0, maxMAE: 0.04},
 		{name: "r16", dim: 1, isSigmoid: true, lossScale: 1.0, maxMAE: 0.04},
 		{name: "miss", dim: 1, isSigmoid: true, lossScale: 1.0, maxMAE: 0.04},
 		{name: "restore_cls", dim: 4, lossScale: 1.0, minAcc: 0.99},
-	}
-	return fitTwoLayerMLP("context_value_v1", 45, 48, 32, specs, samples, 70, 0.008, r)
-}
-
-// ============================================================================
-// 3. Context Working-Set Taper Specialist (context_taper_v1.f32)
-// ============================================================================
-
-func encodeContextTaper(t [11]uint16) []float64 {
-	return routingf5.EncodeContextTaperTokens(t[:])
-}
-
-func contextTaperOracle(t [11]uint16) (act, urgency int) {
-	ctx, cache, kvEcon, dormant := int(t[0]), int(t[1]), int(t[2]), int(t[4])
-	errDissent, budget, quota := int(t[5]), int(t[6]), int(t[7])
-	cleanB, recov, covGap, callMetered := (t[9]&1) != 0, (t[9]&2) != 0, (t[9]&4) != 0, (t[9]&8) != 0
-	canPrune, canCompact, canRotate := (t[10]&1) != 0, (t[10]&2) != 0, (t[10]&4) != 0
-
-	tight := budget >= 3 || quota >= 2
-	crit := budget >= 4 || quota >= 3
-
-	u := 0
-	if ctx >= 2 {
-		u++
-	}
-	if ctx == 3 {
-		u++
-	}
-	if tight {
-		u++
-	}
-	if dormant >= 2 && u < 3 {
-		u++
-	}
-	if covGap || !recov || errDissent >= 2 {
-		return 0, 0
-	}
-	if dormant == 0 && ctx <= 1 && !crit {
-		return 0, u
-	}
-	if cache == 0 && kvEcon == 1 && !crit && ctx < 3 {
-		return 0, u
-	}
-	if !cleanB {
-		if (ctx >= 2 || tight || dormant >= 2) && (canPrune || canCompact || canRotate) {
-			return 1, max(1, u)
-		}
-		return 0, u
-	}
-	if canRotate && ctx == 3 && dormant >= 2 && (crit || kvEcon >= 3) && errDissent == 0 {
-		return 4, 3
-	}
-	if canPrune && dormant >= 1 && (kvEcon >= 2 || cache != 0 || ctx >= 2 || tight) {
-		return 2, max(1, u)
-	}
-	if canCompact && !callMetered && ctx >= 2 && (kvEcon >= 3 || cache == 1 || crit) {
-		return 3, max(2, u)
-	}
-	if ctx >= 2 && tight {
-		return 1, max(1, u)
-	}
-	return 0, u
+	}, samples, 70, 0.008, r)
 }
 
 func trainContextTaper() ([]byte, error) {
-	r := newRNG(20263)
-	const nTotal = 20000
+	r, nTotal := newRNG(20263), 20000
 	samples := make([]mlpSample, 0, nTotal)
 	for i := 0; i < nTotal; i++ {
-		var stateFlags, capFlags uint16
-		errD := uint16(r.intn(4))
-		if i < 2*nTotal/3 {
-			stateFlags |= 2
-			if r.float64() < 0.70 {
-				stateFlags |= 1
-			}
-			if r.float64() < 0.10 {
-				stateFlags |= 4
-			}
-			if r.float64() < 0.25 {
-				stateFlags |= 8
-			}
-			if r.float64() < 0.75 {
-				capFlags |= 1
-			}
-			if r.float64() < 0.55 {
-				capFlags |= 2
-			}
-			if r.float64() < 0.50 {
-				capFlags |= 4
-			}
-			if r.float64() < 0.80 {
-				errD = uint16(r.intn(2))
-			}
-		} else {
-			stateFlags = uint16(r.intn(16))
-			capFlags = uint16(r.intn(8))
-		}
-		tok := [11]uint16{
-			uint16(r.intn(4)), uint16(r.intn(3)), uint16(r.intn(5)), uint16(r.intn(3)),
-			uint16(r.intn(4)), errD, uint16(r.intn(6)), uint16(r.intn(4)), uint16(r.intn(4)),
-			stateFlags, capFlags,
-		}
-		act, urg := contextTaperOracle(tok)
+		tok := r.sampleTokens(6, i, nTotal)
+		o := mustF5(trainerf5.TryContextTaperOracle(tok))
 		samples = append(samples, mlpSample{
-			x:       encodeContextTaper(tok),
-			classes: []int{act, urg},
+			x: routingf5.EncodeContextTaperTokens(tok), classes: []int{int(o.Act), int(o.Urgency)},
 		})
 	}
-	specs := []headSpec{
+	return fitTwoLayerMLP("context_taper_v1", 44, 48, 32, []headSpec{
 		{name: "act", dim: 5, weighted: true, lossScale: 1.0, minAcc: 0.98},
 		{name: "urgency", dim: 4, lossScale: 0.7, minAcc: 0.98},
-	}
-	return fitTwoLayerMLP("context_taper_v1", 44, 48, 32, specs, samples, 75, 0.008, r)
-}
-
-// ============================================================================
-// 4. Evidence Restoration Specialist (context_restore_v1.f32)
-// ============================================================================
-
-func encodeRestore(t [6]uint16) []float64 {
-	return routingf5.EncodeContextRestoreTokens(t[:])
-}
-
-func restoreOracle(t [6]uint16) (act, rank int, disableEvict float64) {
-	repMiss, size, headroom := int(t[0]), int(t[1]), int(t[2])
-	explicit, auth, exactVer, expiredOrMiss := (t[4]&1) != 0, (t[4]&2) != 0, (t[4]&4) != 0, (t[4]&8) != 0
-	cooldown, checkFail, repRead := (t[5]&1) != 0, (t[5]&2) != 0, (t[5]&4) != 0
-
-	if !auth || !exactVer || expiredOrMiss {
-		return 0, 0, 0.0
-	}
-	if cooldown && !explicit {
-		return 0, 0, 0.0
-	}
-	if headroom == 0 && !explicit && !checkFail {
-		return 0, 0, 0.0
-	}
-	if repMiss >= 2 {
-		return 3, 3, 1.0
-	}
-	if explicit || checkFail {
-		de := 0.0
-		if repMiss >= 1 {
-			de = 1.0
-		}
-		return 2, 3, de
-	}
-	if repRead || repMiss == 1 {
-		rk := 2
-		if size == 3 && headroom == 1 {
-			rk = 1
-		}
-		return 1, rk, 0.0
-	}
-	return 0, 0, 0.0
+	}, samples, 75, 0.008, r)
 }
 
 func trainRestore() ([]byte, error) {
-	r := newRNG(20264)
-	const nTotal = 12000
+	r, nTotal := newRNG(20264), 12000
 	samples := make([]mlpSample, 0, nTotal)
 	for i := 0; i < nTotal; i++ {
-		var authFlags uint16
-		if i < 2*nTotal/3 {
-			if r.float64() < 0.30 {
-				authFlags |= 1
-			}
-			if r.float64() < 0.85 {
-				authFlags |= 2
-			}
-			if r.float64() < 0.85 {
-				authFlags |= 4
-			}
-			if r.float64() < 0.12 {
-				authFlags |= 8
-			}
-		} else {
-			authFlags = uint16(r.intn(16))
-		}
-		tok := [6]uint16{
-			uint16(r.intn(4)), uint16(r.intn(4)), uint16(r.intn(4)), uint16(r.intn(4)),
-			authFlags, uint16(r.intn(8)),
-		}
-		act, rk, de := restoreOracle(tok)
+		tok := r.sampleTokens(7, i, nTotal)
+		o := mustF5(trainerf5.TryRestoreOracle(tok))
 		samples = append(samples, mlpSample{
-			x:       encodeRestore(tok),
-			classes: []int{act, rk, 0},
-			targets: []float64{0, 0, de},
+			x: routingf5.EncodeContextRestoreTokens(tok), classes: []int{int(o.Act), int(o.Rank), 0},
+			targets: []float64{0, 0, o.DisableEvict},
 		})
 	}
-	specs := []headSpec{
+	return fitTwoLayerMLP("context_restore_v1", 23, 32, 24, []headSpec{
 		{name: "act", dim: 4, weighted: true, lossScale: 1.0, minAcc: 0.99},
 		{name: "rank", dim: 4, lossScale: 0.7, minAcc: 0.99},
 		{name: "widen", dim: 1, isSigmoid: true, lossScale: 0.7, minAcc: 0.99},
-	}
-	return fitTwoLayerMLP("context_restore_v1", 23, 32, 24, specs, samples, 70, 0.009, r)
-}
-
-// ============================================================================
-// 5. Worker Affinity Specialist (context_affinity_v1.f32)
-// ============================================================================
-
-func encodeAffinity(t [7]uint16) []float64 {
-	return routingf5.EncodeContextAffinityTokens(t[:])
-}
-
-func affinityOracle(t [7]uint16) (choice, savingsBin int, riskProb float64) {
-	overlap, baggage, cacheCompat, startup := int(t[0]), int(t[1]), int(t[2]), int(t[3])
-	queueDelay, projSav := int(t[4]), int(t[5])
-	eligible, cov, pinMatch := (t[6]&1) != 0, (t[6]&2) != 0, (t[6]&4) != 0
-
-	if !eligible || !cov || !pinMatch {
-		return 3, 0, 1.0
-	}
-	if queueDelay == 3 {
-		return 0, 0, 0.85
-	}
-	net := overlap + cacheCompat + startup + projSav - 2*baggage - queueDelay
-	if baggage <= 1 && overlap >= 2 && (cacheCompat >= 1 || startup >= 2) && net >= 3 {
-		sav := min(3, max(1, (overlap+cacheCompat+startup)/2))
-		return 1, sav, 0.15
-	}
-	if baggage >= 2 && overlap >= 2 && (startup >= 2 || projSav >= 2) && net >= 1 {
-		sav := min(3, max(1, (overlap+projSav)/2))
-		return 2, sav, 0.35
-	}
-	return 0, 0, 0.25
+	}, samples, 70, 0.009, r)
 }
 
 func trainAffinity() ([]byte, error) {
-	r := newRNG(20265)
-	const nTotal = 14000
+	r, nTotal := newRNG(20265), 14000
 	samples := make([]mlpSample, 0, nTotal)
 	for i := 0; i < nTotal; i++ {
-		var flags uint16
-		if i < 2*nTotal/3 {
-			flags = 7
-			if r.float64() < 0.15 {
-				flags &^= 1
-			}
-			if r.float64() < 0.15 {
-				flags &^= 2
-			}
-			if r.float64() < 0.10 {
-				flags &^= 4
-			}
-		} else {
-			flags = uint16(r.intn(8))
-		}
-		tok := [7]uint16{
-			uint16(r.intn(4)), uint16(r.intn(4)), uint16(r.intn(3)), uint16(r.intn(4)),
-			uint16(r.intn(4)), uint16(r.intn(4)), flags,
-		}
-		ch, sav, rk := affinityOracle(tok)
+		tok := r.sampleTokens(8, i, nTotal)
+		o := mustF5(trainerf5.TryAffinityOracle(tok))
 		samples = append(samples, mlpSample{
-			x:       encodeAffinity(tok),
-			classes: []int{ch, sav, 0},
-			targets: []float64{0, 0, rk},
+			x: routingf5.EncodeContextAffinityTokens(tok), classes: []int{int(o.Choice), int(o.SavingsBin), 0},
+			targets: []float64{0, 0, o.RiskProb},
 		})
 	}
-	specs := []headSpec{
+	return fitTwoLayerMLP("context_affinity_v1", 26, 32, 24, []headSpec{
 		{name: "choice", dim: 4, weighted: true, lossScale: 1.0, minAcc: 0.985},
 		{name: "savings", dim: 4, lossScale: 0.7, minAcc: 0.985},
 		{name: "risk", dim: 1, isSigmoid: true, lossScale: 0.7, maxMAE: 0.04},
-	}
-	return fitTwoLayerMLP("context_affinity_v1", 26, 32, 24, specs, samples, 70, 0.008, r)
-}
-
-// ============================================================================
-// 6. Joint Model + Context Arbiter V2 (context_arbiter_v2.f32)
-// ============================================================================
-
-func encodeContextArbiterV2(t [10]uint16) []float64 {
-	return routingf5.EncodeContextArbiterV2Tokens(t[:])
-}
-
-func contextArbiterV2Oracle(t [10]uint16) (dir, capIdx, effCap int) {
-	allowM, allowC, allowA := (t[0]&1) != 0, (t[0]&2) != 0, (t[0]&4) != 0
-	admProp, ctxProp, modProp := int(t[1]), int(t[2]), int(t[3])
-	kvEcon, budget, quota, distress, stakes := int(t[4]), int(t[5]), int(t[6]), int(t[7]), int(t[8])
-	restoreUrgent, covGap, cleanB := (t[9]&1) != 0, (t[9]&2) != 0, (t[9]&4) != 0
-	callMet, canEsc := (t[9]&8) != 0, (t[9]&16) != 0
-
-	tight := budget >= 3 || quota >= 2
-	crit := budget >= 4 || quota >= 3
-
-	capRank := 4
-	eff := 2
-	if stakes < 3 && distress < 2 {
-		switch {
-		case budget == 5:
-			if stakes == 0 {
-				capRank = 1
-			} else {
-				capRank = 2
-			}
-			eff = 0
-		case crit:
-			if stakes <= 1 {
-				capRank = 2
-			} else {
-				capRank = 3
-			}
-			eff = 1
-		case tight:
-			if stakes == 0 {
-				capRank = 2
-			} else {
-				capRank = 3
-			}
-			eff = 1
-		default:
-			if stakes == 3 {
-				eff = 3
-			}
-		}
-	} else {
-		capRank = 4
-		if distress >= 2 {
-			eff = 3
-		}
-	}
-	capIdx = capRank - 1
-
-	if restoreUrgent {
-		return 5, capIdx, max(eff, 2)
-	}
-	if distress >= 2 && canEsc {
-		return 6, 3, 3
-	}
-	if distress >= 2 {
-		return 0, 3, max(eff, 2)
-	}
-
-	wantA := allowA && (admProp == 1 || admProp == 2)
-	wantC := allowC && !covGap && (ctxProp == 2 || ((ctxProp == 3 || ctxProp == 4) && cleanB)) && !(ctxProp == 3 && callMet) && (kvEcon >= 2 || crit)
-	wantM := allowM && (modProp == 1 || modProp == 2) && (kvEcon >= 2 || crit) && stakes < 3
-
-	if wantM && wantC {
-		return 4, capIdx, eff
-	}
-	if wantM {
-		return 3, capIdx, eff
-	}
-	if wantC {
-		return 2, capIdx, eff
-	}
-	if wantA {
-		return 1, capIdx, eff
-	}
-	return 0, capIdx, eff
+	}, samples, 70, 0.008, r)
 }
 
 func trainContextArbiterV2() ([]byte, error) {
-	r := newRNG(20266)
-	const nTotal = 22000
+	r, nTotal := newRNG(20266), 22000
 	samples := make([]mlpSample, 0, nTotal)
 	for i := 0; i < nTotal; i++ {
-		var flags uint16
-		distress := uint16(r.intn(4))
-		if i < 2*nTotal/3 {
-			if r.float64() < 0.12 {
-				flags |= 1
-			}
-			if r.float64() < 0.12 {
-				flags |= 2
-			}
-			if r.float64() < 0.70 {
-				flags |= 4
-			}
-			if r.float64() < 0.25 {
-				flags |= 8
-			}
-			if r.float64() < 0.85 {
-				flags |= 16
-			}
-			if r.float64() < 0.80 {
-				distress = uint16(r.intn(2))
-			}
-		} else {
-			flags = uint16(r.intn(32))
-		}
-		tok := [10]uint16{
-			uint16(r.intn(8)), uint16(r.intn(4)), uint16(r.intn(5)), uint16(r.intn(4)),
-			uint16(r.intn(5)), uint16(r.intn(6)), uint16(r.intn(4)), distress, uint16(r.intn(4)), flags,
-		}
-		dir, capIdx, eff := contextArbiterV2Oracle(tok)
+		tok := r.sampleTokens(9, i, nTotal)
+		o := mustF5(trainerf5.TryContextArbiterV2Oracle(tok))
 		samples = append(samples, mlpSample{
-			x:       encodeContextArbiterV2(tok),
-			classes: []int{dir, capIdx, eff},
+			x: routingf5.EncodeContextArbiterV2Tokens(tok), classes: []int{int(o.Dir), int(o.CapIdx), int(o.EffCap)},
 		})
 	}
-	specs := []headSpec{
+	return fitTwoLayerMLP("context_arbiter_v2", 44, 48, 32, []headSpec{
 		{name: "dir", dim: 7, weighted: true, lossScale: 1.0, minAcc: 0.985},
 		{name: "cap", dim: 4, lossScale: 0.7, minAcc: 0.99},
 		{name: "eff", dim: 4, lossScale: 0.7, minAcc: 0.99},
-	}
-	return fitTwoLayerMLP("context_arbiter_v2", 44, 48, 32, specs, samples, 75, 0.008, r)
+	}, samples, 75, 0.008, r)
 }
 
 func sha256Hex(b []byte) string {

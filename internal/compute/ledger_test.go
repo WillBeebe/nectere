@@ -20,7 +20,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/pactum"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 var unitPattern = regexp.MustCompile(`^nectere-lease-[0-9a-f]{32}\.service$`)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"database/sql"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -17,8 +18,8 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/pactum"
 	"github.com/WillBeebe/nexum/v3/session"
-	"github.com/WillBeebe/pactum"
 )
 
 type Command struct {
@@ -73,7 +74,7 @@ type endpoint struct {
 	config                Config
 	keys                  secrets
 	bridge                *comlinkbridge.Bridge
-	ledger                *compute.Ledger
+	ledger                compute.Store
 	authority             *compute.Authority
 	reciprocity           *compute.ReciprocityLedger
 	mu                    sync.Mutex
@@ -90,6 +91,16 @@ type endpoint struct {
 	agreementOpenFn       func(context.Context, comlinkbridge.Carrier, map[string]any) ([]byte, error)
 	verifyProtocolFn      func(context.Context, comlinkbridge.Carrier, string, compute.Request) error
 	beforeLedgerReserveFn func(string)
+}
+
+func (e *endpoint) ledgerDB() *sql.DB {
+	if e == nil || e.ledger == nil {
+		return nil
+	}
+	if dp, ok := e.ledger.(interface{ DB() *sql.DB }); ok {
+		return dp.DB()
+	}
+	return nil
 }
 
 var errUnavailable = errors.New("compute peer unavailable or bidirectional verification pending")

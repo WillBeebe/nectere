@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker/speculumattest"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -371,4 +372,82 @@ func TestWorkReport_AutoVerifyAndScopedDiffIntegration(t *testing.T) {
 	wantTrue(t, strings.Contains(prompt, "Auto-Verify:") && strings.Contains(prompt, "PASS exit=0"), "missing Auto-Verify in wake brief: %s", prompt)
 	wantTrue(t, strings.Contains(prompt, "Scoped Diff:") && strings.Contains(prompt, "internal/svc/owned.go"), "missing owned file in Scoped Diff wake brief: %s", prompt)
 	wantTrue(t, !strings.Contains(prompt, "internal/svc/peer.go"), "peer dirty file must NOT leak into Scoped Diff wake brief: %s", prompt)
+}
+
+func TestReportVerifyReceipt_SpeculumTier1AttestationAndMutableUnverifiable(t *testing.T) {
+	t.Setenv(AutoVerifyOnReportEnv, "")
+	wsDir := t.TempDir()
+	noErr(t, os.MkdirAll(filepath.Join(wsDir, "internal", "alpha"), 0o755), "mkdir alpha")
+	writeTestFile(t, filepath.Join(wsDir, "internal", "alpha", "alpha.go"), "package alpha\nfunc V() int { return 1 }\n")
+
+	broker, err := buildbroker.NewBroker(buildbroker.Config{
+		RunnerID: "speculum-tier1-broker",
+		HomeDir:  t.TempDir(),
+		Identity: buildbroker.ProvenanceIdentity{
+			OperatorID:      "op-local",
+			HostID:          "host-local",
+			IsolationDomain: "local-sandbox",
+		},
+		AttestOnRun: speculumattest.AttestReceipt,
+		HostCapacityProvider: func(context.Context) (buildbroker.HostCapacity, error) {
+			return buildbroker.HostCapacity{CPUCores: 8, LoadAvg1m: 0.1, FreeRAMBytes: 8 << 30, TotalRAMBytes: 16 << 30}, nil
+		},
+		TreeHashProvider: func(context.Context, string) (string, string, error) {
+			return strings.Repeat("1", 40), strings.Repeat("a", 64), nil
+		},
+		PkgClosureProvider: func(context.Context, string, []string) (string, error) {
+			return strings.Repeat("b", 64), nil
+		},
+		Runner: func(_ context.Context, _ buildbroker.ExecSpec) (buildbroker.ExecOutput, error) {
+			out := "ok  \tinternal/alpha\t0.005s\n"
+			return buildbroker.ExecOutput{ExitCode: 0, StdoutSHA256: sha256HexString(out), StdoutTail: out, StdoutBytes: int64(len(out)), DurationMs: 5}, nil
+		},
+	})
+	noErr(t, err, "NewBroker")
+	t.Cleanup(func() { _ = broker.Close() })
+
+	h := newFastHarness(t, withStoppedPromptSupervisor())
+	h.mgr.SetBuildBroker(broker)
+	defer h.mgr.SetBuildBroker(nil)
+
+	f := h.initSwarm("conv-coord-sp-t1", "Speculum Tier 1", "Verify Tier-1 Speculum attestation on ReportWork", func(r *InitSwarmRequest) {
+		r.WorkspaceURIs = []string{"file://" + wsDir}
+		auto := false
+		r.AutoDispatch = &auto
+	})
+	f.spawn("w1", RoleWorker, "", parked)
+	f.spawn("v1", RoleVerifier, "", parked)
+	f.task("t_sp", "Update alpha", func(r *CreateTaskRequest) {
+		r.OwnedPaths = []string{"internal/alpha/alpha.go"}
+		r.Witnesses = []string{"v1"}
+	})
+	f.claim("t_sp", "w1")
+
+	rec := f.report("w1", "t_sp", "Done")
+	ref, ok := rec.Artifacts[VerifyReceiptSlotName]
+	wantTrue(t, ok && isHex64(ref.Digest), "expected verify_receipt artifact")
+
+	raw, err := f.live().artifacts.GetVerified(ref)
+	noErr(t, err, "GetVerified")
+	att, err := ParseReportVerifyReceipt(raw)
+	noErr(t, err, "ParseReportVerifyReceipt")
+	wantEq(t, att.SpeculumVerdict, speculumattest.VerdictAttested, "expected attested verdict")
+	wantTrue(t, att.SpeculumEnvelope != nil && att.SpeculumPublicKey != nil && isHex64(att.SpeculumDigest), "expected Speculum envelope/key/digest")
+	noErr(t, VerifyReportReceipt(att), "VerifyReportReceipt offline")
+
+	// Tampered Speculum envelope must fail offline verification.
+	tampered := att
+	envCopy := *att.SpeculumEnvelope
+	envCopy.Payload.HostID = "tampered-host"
+	tampered.SpeculumEnvelope = &envCopy
+	wantErr(t, VerifyReportReceipt(tampered), "VerifyExtendedAttestation")
+
+	// Mutable receipt without envelope must still validate as unverifiable.
+	unverifiable := att
+	unverifiable.SpeculumEnvelope = nil
+	unverifiable.SpeculumPublicKey = nil
+	unverifiable.SpeculumDigest = ""
+	unverifiable.SpeculumVerdict = speculumattest.VerdictUnverifiable
+	unverifiable.SpeculumReason = "mutable execution inputs"
+	noErr(t, VerifyReportReceipt(unverifiable), "unverifiable receipt must remain parseable and valid")
 }

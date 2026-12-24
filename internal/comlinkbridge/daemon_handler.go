@@ -19,6 +19,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 const (
@@ -133,6 +134,15 @@ type InboundDaemonOptions struct {
 	// when maxActive >= 2). When 0 and effective RoleHint == "verifier_farm",
 	// defaults to max(1, maxActive/2).
 	VerifierReservedSlots int
+
+	// PactumBoundary optionally supplies a custom Pactum cross-host boundary
+	// negotiator/verifier; when nil and fed != nil, defaults to fed.PactumBoundary().
+	PactumBoundary PactumBoundary
+	// LocalPactumPolicy optionally pins this host's Pactum policy for child swarm
+	// attenuation and inbound verification.
+	LocalPactumPolicy *pactum.Policy
+	// SpeculumExecHandler optionally serves verified inbound OpSpeculumExecReq frames.
+	SpeculumExecHandler SpeculumExecHandler
 }
 
 // SwarmRPCHandler handles verified inbound OpSwarmRPC invocations routed
@@ -167,8 +177,9 @@ type RemoteChildDispatchPayload struct {
 	AutoDispatch       *bool                   `json:"auto_dispatch,omitempty"`
 	WorkspaceURIs      []string                `json:"workspace_uris,omitempty"`
 	CoordinatorConvID  string                  `json:"coordinator_conversation_id,omitempty"`
-	AncestorWitnessIDs []string                `json:"ancestor_witness_ids,omitempty"`
-	RepoDir            string                  `json:"repo_dir,omitempty"`
+	AncestorWitnessIDs []string          `json:"ancestor_witness_ids,omitempty"`
+	RepoDir            string            `json:"repo_dir,omitempty"`
+	PactumAgreement    *pactum.Agreement `json:"pactum_agreement,omitempty"`
 }
 
 // InboundDaemonHandler wires concrete *swarm.Manager nested child swarms,
@@ -192,6 +203,8 @@ type InboundDaemonHandler struct {
 	authProbeFunc         AuthProbeFunc
 	authProbeTimeout      time.Duration
 	peerPolicies          *PeerPolicySet
+	pactumBoundary        PactumBoundary
+	localPactumPolicy     *pactum.Policy
 	allowCrossOwner       *bool
 	peerSlotMu            sync.Mutex
 	peerActive            map[string]int
@@ -364,6 +377,8 @@ func NewInboundDaemonHandler(swarms *swarm.Manager, fed *FederationBridge, opts 
 		authProbeFunc:            opts.AuthProbeFunc,
 		authProbeTimeout:         authProbeTimeout,
 		peerPolicies:             peerPolicies,
+		pactumBoundary:           opts.PactumBoundary,
+		localPactumPolicy:        clonePactumPolicy(opts.LocalPactumPolicy),
 		allowCrossOwner:          allowCrossOwner,
 		peerActive:               make(map[string]int),
 		execCtx:                  execCtx,
@@ -540,6 +555,12 @@ func (h *InboundDaemonHandler) AttachToFederation(ctx context.Context) {
 	}
 	if h.hasExplicitOperatorReadHandler() {
 		h.fed.SetOperatorReadHandler(h.HandleOperatorRead)
+	}
+	if h.opts.SpeculumExecHandler != nil {
+		h.fed.SetSpeculumExecHandler(h.opts.SpeculumExecHandler)
+	}
+	if h.localPactumPolicy != nil && h.fed.LocalPactumPolicy() == nil {
+		h.fed.SetLocalPactumPolicy(h.localPactumPolicy)
 	}
 	h.StartWatcher(ctx)
 }

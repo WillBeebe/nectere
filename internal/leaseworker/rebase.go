@@ -2,6 +2,7 @@ package leaseworker
 
 import (
 	"errors"
+	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ func (s Spec) Clone() Spec {
 	s.Command = slices.Clone(s.Command)
 	s.WriteDirs = slices.Clone(s.WriteDirs)
 	s.Accelerators = slices.Clone(s.Accelerators)
+	s.Env = maps.Clone(s.Env)
 	if s.WorkspaceScopes != nil {
 		scopes := slices.Clone(*s.WorkspaceScopes)
 		s.WorkspaceScopes = &scopes

@@ -30,7 +30,7 @@ defaults:
 
 jobs:
   engine:
-    name: Engine (pinned Conspectus observer)
+    name: Engine (in-process Conspectus observer)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -42,20 +42,9 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
           go-version-file: go.mod
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
-        with:
-          repository: WillBeebe/conspectus
-          ref: 9390ae1ac705688ab9516077bfac784f85eedc78
-          path: .conspectus-src
-          persist-credentials: false
-      - name: Build the pinned observer
+      - name: Verify signed lease results and in-process Conspectus engine integration
         run: |
           set -euo pipefail
-          go -C .conspectus-src build -mod=readonly -o "$RUNNER_TEMP/conspectus" ./cmd/conspectus
-      - name: Verify signed lease results and engine integration
-        run: |
-          set -euo pipefail
-          export NECTERE_TEST_CONSPECTUS_BIN="$RUNNER_TEMP/conspectus"
           go test -mod=readonly -race -count=1 ./internal/engine
 
   packages:

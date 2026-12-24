@@ -167,6 +167,30 @@ func TestRepoSyncProbeCrossUserSearchRootsAndRenamedClone(t *testing.T) {
 	if gotDir != wantDir || gotFP != fp {
 		t.Fatalf("resolveInboundTaskGitRepo got (%q, %q) want (%q, %q)", gotDir, gotFP, renamedClone, fp)
 	}
+
+	// Case 3: nested container directory (e.g. ~/repos/Catena/<repo>) discovered
+	// automatically when only parent ~/repos is listed in NECTERE_COMLINK_REPO_ROOTS.
+	root3 := t.TempDir()
+	containerClone := filepath.Join(root3, "Catena", "myproj")
+	if err := os.MkdirAll(filepath.Dir(containerClone), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cloneTempGitRepoForProbe(t, srcRepo, containerClone)
+	t.Setenv(EnvComlinkRepoRoots, root3)
+	if err := os.RemoveAll(renamedClone); err != nil {
+		t.Fatal(err)
+	}
+	gotDir3, gotFP3 := h.resolveInboundTaskGitRepo(ctx, remoteOpMessage{
+		WorkspaceURIs: []string{"file:///nonexistent/alice/repos/Catena/myproj"},
+		CodeSync:      &CodeSyncSpec{RepoFingerprint: fp},
+	})
+	wantDir3, err := filepath.EvalSymlinks(containerClone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if gotDir3 != wantDir3 || gotFP3 != fp {
+		t.Fatalf("nested Catena container probe got (%q, %q) want (%q, %q)", gotDir3, gotFP3, wantDir3, fp)
+	}
 }
 
 func TestRepoSyncProbeFailClosedOnEmptyOrWrongFingerprint(t *testing.T) {

@@ -30,11 +30,14 @@ type LeaseWorkerPayload struct {
 // CommandPayload describes a bounded local command (e.g. BuildBroker or
 // execruntime) executed under a grant's fixed resource limits.
 type CommandPayload struct {
-	Workspace    string
-	Command      []string
-	WriteDirs    []string
-	MaxOpenFiles uint64
-	Timeout      time.Duration
+	Workspace       string
+	Command         []string
+	WriteDirs       []string
+	Env             map[string]string
+	GoModCacheDir   string
+	GoBuildCacheDir string
+	MaxOpenFiles    uint64
+	Timeout         time.Duration
 }
 
 // WorkloadPayload holds the concrete local execution target bound to a

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"maps"
 	"os"
 	"path/filepath"
@@ -12,12 +13,72 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/instantia"
-	"github.com/WillBeebe/instantia/calendar"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/speculum/regression"
 )
 
-func instantiaEvidence(t *testing.T, runner instantia.Runner, available bool) (string, []byte) {
+const (
+	testRegressionRule        = "speculum/normalize/v1"
+	testRegressionExploreRule = "speculum/normalize/explore/v1"
+)
+
+type inMemoryPlanResolver struct {
+	runners map[string]regression.Runner
+}
+
+func (r inMemoryPlanResolver) ResolvePlan(plan regression.Plan) (regression.Runner, error) {
+	installed, ok := r.runners[plan.Rule]
+	if !ok {
+		return regression.Runner{}, errors.New("unknown installed suite rule: " + plan.Rule)
+	}
+	if plan.CandidateSHA256 != installed.Plan.CandidateSHA256 || !slices.Equal(plan.Cases, installed.Plan.Cases) {
+		return regression.Runner{}, errors.New("claim plan does not match installed suite")
+	}
+	return installed, nil
+}
+
+func newTestRegressionRunner(rule, revision string) regression.Runner {
+	cases := []regression.Case{
+		{Input: "alpha ", Expected: "alpha"},
+		{Input: "  beta\t", Expected: "beta"},
+		{Input: "gamma\n", Expected: "gamma"},
+	}
+	if rule == testRegressionExploreRule {
+		cases = append(cases, regression.Case{Input: "  delta  ", Expected: "delta"})
+	}
+	plan := regression.Plan{
+		Rule:            rule,
+		CandidateSHA256: regression.SHA256([]byte("candidate:" + rule + ":" + revision)),
+		Cases:           cases,
+	}
+	switch revision {
+	case "before":
+		return regression.NewRunner(plan, regression.EvaluatorFunc(func(in string) (string, error) {
+			// Buggy revision fails to trim trailing tabs/newlines.
+			return strings.Trim(in, " "), nil
+		}))
+	case "after":
+		return regression.NewRunner(plan, regression.EvaluatorFunc(func(in string) (string, error) {
+			return strings.TrimSpace(in), nil
+		}))
+	default:
+		return regression.NewRunner(plan, nil)
+	}
+}
+
+func installTestCounterexampleResolver(t *testing.T, runners ...regression.Runner) inMemoryPlanResolver {
+	t.Helper()
+	m := make(map[string]regression.Runner, len(runners))
+	for _, r := range runners {
+		m[r.Plan.Rule] = r
+	}
+	res := inMemoryPlanResolver{runners: m}
+	prev := SetCounterexampleResolver(res)
+	t.Cleanup(func() { SetCounterexampleResolver(prev) })
+	return res
+}
+
+func instantiaEvidence(t *testing.T, runner regression.Runner, available bool) (string, []byte) {
 	t.Helper()
 	_, owner, err := ed25519.GenerateKey(nil)
 	noErr(t, err)
@@ -25,15 +86,15 @@ func instantiaEvidence(t *testing.T, runner instantia.Runner, available bool) (s
 	noErr(t, err)
 	reviewerPub, reviewer, err := ed25519.GenerateKey(nil)
 	noErr(t, err)
-	claim, err := instantia.Open(runner.Plan, owner, challengerPub, reviewerPub)
+	claim, err := regression.Open(runner.Plan, owner, challengerPub, reviewerPub)
 	noErr(t, err)
 	pin := claim.Digest()
-	challenge, err := instantia.Search(claim, pin, challenger, runner)
+	challenge, err := regression.Search(claim, pin, challenger, runner)
 	noErr(t, err)
 	if !available {
 		runner.Evaluate = nil
 	}
-	evidence, err := instantia.Replay(challenge, pin, reviewer, runner)
+	evidence, err := regression.Replay(challenge, pin, reviewer, runner)
 	noErr(t, err)
 	raw, err := json.Marshal(evidence)
 	noErr(t, err)
@@ -42,20 +103,20 @@ func instantiaEvidence(t *testing.T, runner instantia.Runner, available bool) (s
 
 func TestInstantiaGateRejectsUnsuccessfulReports(t *testing.T) {
 	for _, tc := range []struct{ revision, want string }{
-		{"before", instantia.Confirmed},
-		{"after", instantia.Inconclusive},
+		{"before", regression.Confirmed},
+		{"after", regression.Inconclusive},
 	} {
 		t.Run(tc.want, func(t *testing.T) {
-			runner, _, err := calendar.Resolve(tc.revision)
-			noErr(t, err)
-			pin, proof := instantiaEvidence(t, runner, tc.want != instantia.Inconclusive)
+			runner := newTestRegressionRunner(testRegressionRule, tc.revision)
+			installTestCounterexampleResolver(t, runner)
+			pin, proof := instantiaEvidence(t, runner, tc.want != regression.Inconclusive)
 			h := newTestHarness(t)
 			f := h.initSwarm("conv-rejected", "Reject", "Block incomplete checks")
 			w := f.spawn("worker", RoleWorker, "pro-max")
 			f.spawn("reviewer", RoleVerifier, "pro")
-			f.task("gate", "Verify signed calendar observations", func(r *CreateTaskRequest) { r.CounterexampleSHA256 = pin })
+			f.task("gate", "Verify signed regression observations", func(r *CreateTaskRequest) { r.CounterexampleSHA256 = pin })
 			f.claim("gate", "worker", func(r *ClaimTaskRequest) { r.Witness = "reviewer" })
-			_, err = h.mgr.ReportWork(ReportWorkRequest{SwarmID: f.id, CallerConvID: w.ConversationID, TaskName: "gate", Content: string(proof)})
+			_, err := h.mgr.ReportWork(ReportWorkRequest{SwarmID: f.id, CallerConvID: w.ConversationID, TaskName: "gate", Content: string(proof)})
 			wantErr(t, err, tc.want)
 			wantEq(t, f.state().Tasks["gate"].Status, TaskStatusActive, "blocked report")
 		})
@@ -63,40 +124,56 @@ func TestInstantiaGateRejectsUnsuccessfulReports(t *testing.T) {
 }
 
 func TestInstantiaGateRecomputesInstalledPlan(t *testing.T) {
-	exploration, err := calendar.Explore("after", "2024-03-01T00:30:00+01:00")
-	noErr(t, err)
-	runner, err := calendar.ResolvePlan(exploration.Plan)
-	noErr(t, err)
-	pin, proof := instantiaEvidence(t, runner, true)
-	_, err = verifyCounterexample(proof, pin)
-	noErr(t, err, "replay seeded exploration")
+	installed := newTestRegressionRunner(testRegressionExploreRule, "after")
+	installTestCounterexampleResolver(t, installed)
+
+	pin, proof := instantiaEvidence(t, installed, true)
+	_, err := verifyCounterexample(proof, pin)
+	noErr(t, err, "replay installed suite")
 
 	// Both signers agree, but a different implementation produced the observations.
-	runner.Evaluate = func(string) (string, error) { return "different", nil }
-	pin, proof = instantiaEvidence(t, runner, true)
+	divergent := installed
+	divergent.Evaluate = func(string) (string, error) { return "different", nil }
+	pin, proof = instantiaEvidence(t, divergent, true)
 	_, err = verifyCounterexample(proof, pin)
-	wantErr(t, err, instantia.Inconclusive)
+	wantErr(t, err, regression.Inconclusive)
 
 	// A signed subset must not silently weaken the installed suite.
-	runner.Plan.Cases = runner.Plan.Cases[:1]
-	pin, proof = instantiaEvidence(t, runner, true)
+	subset := installed
+	subset.Plan.Cases = slices.Clone(installed.Plan.Cases[:1])
+	pin, proof = instantiaEvidence(t, subset, true)
 	_, err = verifyCounterexample(proof, pin)
 	wantErr(t, err, "installed suite")
+
+	// Unconfigured provider fails closed on valid signed evidence while keeping
+	// the historical nectere/instantia-gate/v1 method hash intact.
+	validPin, validProof := instantiaEvidence(t, installed, true)
+	prev := SetCounterexampleResolver(nil)
+	t.Cleanup(func() { SetCounterexampleResolver(prev) })
+	m := taskMethod(&TaskRecord{CounterexampleSHA256: validPin})
+	wantEq(t, m.hash(), nex.Hash([2]string{"nectere/instantia-gate/v1", validPin}), "method hash without resolver")
+	_, err = verifyCounterexample(validProof, validPin)
+	wantTrue(t, errors.Is(err, errNoCounterexampleProvider), "unconfigured resolver: %v", err)
+	_, err = verifyCounterexampleWith(nil, validProof, validPin)
+	wantTrue(t, errors.Is(err, errNoCounterexampleProvider), "nil provider: %v", err)
+	_, err = verifyCounterexampleWith(defaultCounterexampleProvider(), validProof, "not-a-digest")
+	wantTrue(t, errors.Is(err, errCounterexamplePin), "bad pin: %v", err)
 }
 
 func TestSwarmInstantiaBinding(t *testing.T) { signedInstantia(t) }
 
 func signedInstantia(t *testing.T) methodFixture {
 	t.Helper()
-	runner, _, err := calendar.Resolve("after")
-	noErr(t, err)
+	runner := newTestRegressionRunner(testRegressionRule, "after")
+	res := installTestCounterexampleResolver(t, runner)
+
 	oldPin, oldProof := instantiaEvidence(t, runner, true)
 	pin, proof := instantiaEvidence(t, runner, true)
 	h := newTestHarness(t)
-	f := h.initSwarm("conv-instantia", "Calendar", "Check behavior before release")
+	f := h.initSwarm("conv-instantia", "Regression", "Check behavior before release")
 	w := f.spawn("worker", RoleWorker, "pro-max")
 	f.spawn("reviewer", RoleVerifier, "pro")
-	task := f.task("gate", "Verify the approved calendar suite", func(r *CreateTaskRequest) {
+	task := f.task("gate", "Verify the approved regression suite", func(r *CreateTaskRequest) {
 		r.CounterexampleSHA256, r.Witnesses = pin, []string{"reviewer"}
 	})
 	wantTrue(t, slices.Equal(task.Outputs, []string{"output", "counterexample"}), "wrong outputs %v", task.Outputs)
@@ -104,7 +181,7 @@ func signedInstantia(t *testing.T) methodFixture {
 	method := nex.Hash([2]string{"nectere/instantia-gate/v1", pin})
 	wantEq(t, taskAcceptanceHash(task), nex.Hash([4]string{"nex/required-method/v1", nex.Hash(task.AcceptanceCriteria), method, "counterexample"}))
 	f.claim("gate", "worker", func(r *ClaimTaskRequest) { r.Witness = "reviewer" })
-	changed, err := instantia.Decode[instantia.Evidence](proof)
+	changed, err := regression.Decode[regression.Evidence](proof)
 	noErr(t, err)
 	changed.Replay.Signature[0] ^= 1
 	badSignature, err := json.Marshal(changed)
@@ -127,9 +204,9 @@ func signedInstantia(t *testing.T) methodFixture {
 	wantTrue(t, bytes.Equal(raw, proof), "evidence bytes changed")
 	output, err := ls.artifacts.GetVerified(reported.Artifacts["output"])
 	noErr(t, err)
-	var result instantia.Result
+	var result regression.Result
 	noErr(t, json.Unmarshal(output, &result))
-	wantEq(t, result.Verdict, instantia.Survived)
+	wantEq(t, result.Verdict, regression.Survived)
 	wantEq(t, result.ClaimSHA256, pin)
 	wantEq(t, result.CandidateSHA256, runner.Plan.CandidateSHA256)
 	wantEq(t, result.Cases, len(runner.Plan.Cases))
@@ -150,7 +227,14 @@ func signedInstantia(t *testing.T) methodFixture {
 	stale.CounterexampleSHA256 = oldPin
 	wantErr(t, checkMethodAcceptance(ls, stale, time.Now()), "revalidate counterexample")
 
+	// Interruption between report and acceptance: removing the resolver fails
+	// closed, and restoring it allows acceptance without drift.
 	f.review("reviewer", "gate", false, "Checked the signed evidence and local result")
+	SetCounterexampleResolver(nil)
+	_, err = h.mgr.ResolveTask(ResolveTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "gate", Outcome: "accept", Reason: "reviewed"})
+	wantErr(t, err, "revalidate counterexample")
+	SetCounterexampleResolver(res)
+
 	path := filepath.Join(ls.artifacts.Directory(), ref.Digest)
 	noErr(t, os.WriteFile(path, badSignature, 0600))
 	_, err = h.mgr.ResolveTask(ResolveTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "gate", Outcome: "accept", Reason: "reviewed"})
@@ -163,7 +247,7 @@ func signedInstantia(t *testing.T) methodFixture {
 
 func TestInstantiaTaskDeclarationAndSplit(t *testing.T) {
 	h := newTestHarness(t)
-	f := h.initSwarm("conv-method", "Calendar", "Preserve claim binding")
+	f := h.initSwarm("conv-method", "Regression", "Preserve claim binding")
 	pin := nex.Hash("approved claim")
 	for _, bad := range []CreateTaskRequest{
 		{Outputs: []string{"counterexample"}}, {Outputs: []string{"a", "b"}},

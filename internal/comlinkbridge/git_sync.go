@@ -60,6 +60,7 @@ func RepoSearchRootsFromEnv() []string {
 		rawRoots = filepath.SplitList(env)
 	} else if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
 		rawRoots = []string{
+			filepath.Join(home, "repos", "Catena"),
 			filepath.Join(home, "repos"),
 			filepath.Join(home, "src"),
 			filepath.Join(home, "code"),
@@ -125,10 +126,39 @@ func resolveRepoByFingerprintInSearchRoots(ctx context.Context, wantFP string, w
 		}
 		return ""
 	}
-	// Pass 1: check exact repo basenames derived from workspace URI hints (cross-user portability).
+	// Pass 1: check exact repo basenames derived from workspace URI hints (cross-user portability),
+	// including 1-level nested multi-repo container directories (e.g. ~/repos/Catena/<repo>).
 	limit := len(wsURIs)
 	if limit > maxProbeWorkspaceURIs {
 		limit = maxProbeWorkspaceURIs
+	}
+	var containerDirs []string
+	seenContainer := make(map[string]struct{}, 8)
+	for _, root := range roots {
+		entries, err := os.ReadDir(root)
+		if err != nil {
+			continue
+		}
+		for _, e := range entries {
+			if !e.IsDir() {
+				continue
+			}
+			name := e.Name()
+			if name == "" || strings.HasPrefix(name, ".") || name == "node_modules" || name == "worktrees" {
+				continue
+			}
+			sub := filepath.Join(root, name)
+			if _, err := os.Stat(filepath.Join(sub, ".git")); err == nil {
+				continue
+			}
+			if _, dup := seenContainer[sub]; !dup {
+				seenContainer[sub] = struct{}{}
+				containerDirs = append(containerDirs, sub)
+				if len(containerDirs) >= maxRepoSearchRoots {
+					break
+				}
+			}
+		}
 	}
 	for i := 0; i < limit; i++ {
 		base := safeURIPathBasename(wsURIs[i])
@@ -140,10 +170,16 @@ func resolveRepoByFingerprintInSearchRoots(ctx context.Context, wantFP string, w
 				return dir
 			}
 		}
+		for _, cdir := range containerDirs {
+			if dir := checkCandidate(filepath.Join(cdir, base)); dir != "" {
+				return dir
+			}
+		}
 	}
-	// Pass 2: bounded 1-level scan across search roots for renamed clones sharing root-commit fingerprint.
+	// Pass 2: bounded scan across search roots and 1-level container dirs for renamed clones sharing root-commit fingerprint.
 	scanned := 0
-	for _, root := range roots {
+	scanDirs := append(append([]string(nil), roots...), containerDirs...)
+	for _, root := range scanDirs {
 		if ctx != nil && ctx.Err() != nil {
 			return ""
 		}

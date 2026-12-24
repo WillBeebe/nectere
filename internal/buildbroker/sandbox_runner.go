@@ -650,7 +650,7 @@ func validateSandboxExtraEnvKeys(extraEnv map[string]string) error {
 			return fmt.Errorf("%w: NUL byte in environment variable %q", ErrForbiddenEnv, k)
 		}
 		upper := strings.ToUpper(k)
-		if isSandboxForbiddenEnvKey(upper) {
+		if !isSafeGoOfflineEnv(upper, v) && isSandboxForbiddenEnvKey(upper) {
 			return fmt.Errorf("%w: forbidden environment variable %q", ErrForbiddenEnv, k)
 		}
 	}
@@ -679,6 +679,8 @@ func (e *SandboxExecutor) buildSandboxEnv(workDir, tmpHome, tmpDir, tmpGoCache s
 	for k, v := range extraEnv {
 		upper := strings.ToUpper(k)
 		switch upper {
+		case "GOPROXY", "GOENV", "GOTOOLCHAIN":
+			envMap[upper] = v
 		case "GOMAXPROCS":
 			n, err := strconv.Atoi(strings.TrimSpace(v))
 			if err != nil || n < 1 {

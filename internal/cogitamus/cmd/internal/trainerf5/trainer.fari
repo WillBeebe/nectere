@@ -1,0 +1,1106 @@
+fari 5
+
+export application cogitamus_trainer
+
+profile
+    name "cogitamus_trainer_f5"
+    max_loop_steps 262144
+    max_alloc_bytes 33554432
+    max_call_depth 32
+    max_type_nodes 65536
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+# ==============================================================================
+# Core Numeric & SplitMix64 PRNG Primitives
+# ==============================================================================
+
+pure fn u64_add_wrap(a: UInt64, b: UInt64) -> UInt64
+    let mask32: UInt64 = 4294967295u64
+    let lo_sum: UInt64 = (a & mask32) + (b & mask32)
+    let carry: UInt64 = lo_sum >> 32u64
+    let hi_sum: UInt64 = ((a >> 32u64) + (b >> 32u64) + carry) & mask32
+    (hi_sum << 32u64) | (lo_sum & mask32)
+end
+
+pure fn u64_mul_wrap(a: UInt64, b: UInt64) -> UInt64
+    let mask32: UInt64 = 4294967295u64
+    let a0: UInt64 = a & mask32
+    let a1: UInt64 = a >> 32u64
+    let b0: UInt64 = b & mask32
+    let b1: UInt64 = b >> 32u64
+    let p00: UInt64 = a0 * b0
+    let p01: UInt64 = (a0 * b1) & mask32
+    let p10: UInt64 = (a1 * b0) & mask32
+    let hi: UInt64 = ((p00 >> 32u64) + p01 + p10) & mask32
+    (hi << 32u64) | (p00 & mask32)
+end
+
+export record SplitMixOut
+    state: UInt64
+    val: UInt64
+    f64: Float64
+end
+
+export pure fn splitmix64_next(state: UInt64) -> SplitMixOut
+    let ns: UInt64 = u64_add_wrap(state, 11400714819323198485u64)
+    let z1: UInt64 = u64_mul_wrap(ns ^ (ns >> 30u64), 13787848793156543929u64)
+    let z2: UInt64 = u64_mul_wrap(z1 ^ (z1 >> 27u64), 10723151780598845931u64)
+    let v: UInt64 = z2 ^ (z2 >> 31u64)
+    let f: Float64 = ((v >> 11u64) as Float64) / 9007199254740992.0
+    SplitMixOut { state: ns, val: v, f64: f }
+end
+
+pure fn rng_u16(state: UInt64, bound: UInt64) -> (UInt64, UInt16)
+    let s: SplitMixOut = splitmix64_next(state)
+    let q: UInt64 = if bound == 0u64 then 0u64 else s.val % bound end
+    (s.state, q as UInt16)
+end
+
+pure fn rng_prob(state: UInt64, p: Float64) -> (UInt64, Bool)
+    let s: SplitMixOut = splitmix64_next(state)
+    (s.state, s.f64 < p)
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a > b then a else b end
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a < b then a else b end
+end
+
+pure fn max_f64(a: Float64, b: Float64) -> Float64
+    if a > b then a else b end
+end
+
+pure fn clamp01_f64(v: Float64) -> Float64
+    if is_nan(v) then
+        return 0.0
+    end
+    if v < 0.0 then
+        return 0.0
+    end
+    if v > 1.0 then
+        return 1.0
+    end
+    v
+end
+
+pure fn pow2_scale_f64(v: Float64, k: Int64) -> Float64
+    if k == 0i64 then
+        return v
+    end
+    let pos: Bool = k > 0i64
+    let steps: Int64 = if pos then k else 0i64 - k end
+    let factor: Float64 = if pos then 2.0 else 0.5 end
+    repeat max_iters 1200 with i: Int64 = 0i64, cur: Float64 = v
+        let ci: Int64 = i
+        let ccur: Float64 = cur
+        if ci >= steps then
+            break ccur
+        end
+        continue(ci + 1i64, ccur * factor)
+    end
+end
+
+pure fn fma_f64(a: Float64, b: Float64, c: Float64) -> Float64
+    a * b + c
+end
+
+pure fn exp_f64(x: Float64) -> Float64
+    if is_nan(x) then
+        return x
+    end
+    if x > 709.782712893384 then
+        return (x * 1e308) * 1e308
+    end
+    if x < -745.1332191019412 then
+        return 0.0
+    end
+    let k: Int64 = (1.4426950408889634073599246810018920 * x) as Int64
+    let kf: Float64 = k as Float64
+    let r_a: Float64 = fma_f64(0.0 - kf, 0.69314718055966295651160180568695068359375, x)
+    let r0: Float64 = fma_f64(0.0 - kf, 0.28235290563031577122588448175013436025525412068e-12, r_a) * 0.0625
+    let p1: Float64 = fma_f64(2.4801587301587301587e-5, r0, 1.9841269841269841270e-4)
+    let p2: Float64 = fma_f64(p1, r0, 1.3888888888888888889e-3)
+    let p3: Float64 = fma_f64(p2, r0, 8.3333333333333333333e-3)
+    let p4: Float64 = fma_f64(p3, r0, 4.1666666666666666667e-2)
+    let p5: Float64 = fma_f64(p4, r0, 1.6666666666666666667e-1)
+    let p6: Float64 = fma_f64(p5, r0, 0.5)
+    let p7: Float64 = fma_f64(p6, r0, 1.0)
+    let q0: Float64 = p7 * r0
+    let q1: Float64 = q0 * (q0 + 2.0)
+    let q2: Float64 = q1 * (q1 + 2.0)
+    let q3: Float64 = q2 * (q2 + 2.0)
+    let q4: Float64 = fma_f64(q3, q3 + 2.0, 1.0)
+    pow2_scale_f64(q4, k)
+end
+
+pure fn ln_f64(x: Float64) -> Float64
+    if is_nan(x) || is_inf(x) then
+        return x
+    end
+    if x <= 0.0 then
+        return 0.0
+    end
+    let red: (Float64, Int64) = repeat max_iters 2400 with m: Float64 = x, ki: Int64 = 0i64
+        let cm: Float64 = m
+        let ck: Int64 = ki
+        if cm >= 1.0 then
+            continue(cm * 0.5, ck + 1i64)
+        end
+        if cm < 0.5 then
+            continue(cm * 2.0, ck - 1i64)
+        end
+        break (cm, ck)
+    end
+    let f1_raw: Float64 = red.0
+    let ki_raw: Int64 = red.1
+    let half_sqrt2: Float64 = 0.7071067811865475244008443621048490392848359376887
+    let f1: Float64 = if f1_raw < half_sqrt2 then f1_raw * 2.0 else f1_raw end
+    let ki: Int64 = if f1_raw < half_sqrt2 then ki_raw - 1i64 else ki_raw end
+    let f: Float64 = f1 - 1.0
+    let k: Float64 = ki as Float64
+    let s: Float64 = f / (2.0 + f)
+    let s2: Float64 = s * s
+    let s4: Float64 = s2 * s2
+    let t1: Float64 = s2 * (6.666666666666735130e-01 + s4 * (2.857142874366239149e-01 + s4 * (1.818357216161805012e-01 + s4 * 1.479819860511658591e-01)))
+    let t2: Float64 = s4 * (3.999999999940941908e-01 + s4 * (2.222219843214978396e-01 + s4 * 1.531383769920937332e-01))
+    let r: Float64 = t1 + t2
+    let hfsq: Float64 = 0.5 * f * f
+    k * 6.93147180369123816490e-01 - ((hfsq - (s * (hfsq + r) + k * 1.90821492927058770002e-10)) - f)
+end
+
+pure fn pow_pos_f64(u: Float64, e: Float64) -> Float64
+    if u <= 0.0 then
+        return 0.0
+    end
+    if u == 1.0 then
+        return 1.0
+    end
+    exp_f64(e * ln_f64(u))
+end
+
+export pure fn argmax_f64(v: Seq<Float64, 0, 16>) -> Int64
+    let n: Int64 = v.len() as Int64
+    if n <= 1i64 then
+        return 0i64
+    end
+    let b0: Float64 = v.get(0u64).unwrap_or(0.0)
+    repeat max_iters 18 with i: Int64 = 1i64, best_i: Int64 = 0i64, best_v: Float64 = b0
+        let ci: Int64 = i
+        let cbi: Int64 = best_i
+        let cbv: Float64 = best_v
+        if ci >= n then
+            break cbi
+        end
+        let val: Float64 = v.get(ci as UInt64).unwrap_or(0.0)
+        if !is_nan(val) && val > cbv then
+            continue(ci + 1i64, ci, val)
+        else
+            continue(ci + 1i64, cbi, cbv)
+        end
+    end
+end
+
+pure fn tok_i64(t: Seq<UInt16, 0, 16>, idx: UInt64) -> Int64
+    (t.get(idx).unwrap_or(0u16)) as Int64
+end
+
+pure fn tok_bit(t: Seq<UInt16, 0, 16>, idx: UInt64, mask: UInt16) -> Bool
+    (t.get(idx).unwrap_or(0u16) & mask) != 0u16
+end
+
+# ==============================================================================
+# Part A: Cost-Taper Suite Oracles (taper_v2, start_v2, cost_v2, arbiter)
+# ==============================================================================
+
+export record TaperOracleOut
+    action: Int64
+    still_hard: Float64
+    rem_diff: Int64
+end
+
+export pure fn taper_oracle(t: Seq<UInt16, 0, 16>) -> TaperOracleOut
+    let cat: Int64 = tok_i64(t, 0u64)
+    let progress: Int64 = tok_i64(t, 1u64)
+    let err_bin: Int64 = tok_i64(t, 2u64)
+    let gen_rework: Bool = tok_bit(t, 3u64, 1u16)
+    let graph_rework: Bool = tok_bit(t, 3u64, 2u16)
+    let cache_state: Int64 = tok_i64(t, 5u64)
+    let kv_econ: Int64 = tok_i64(t, 6u64)
+    let rem_calls: Int64 = tok_i64(t, 7u64)
+    let prior_sw: Int64 = tok_i64(t, 8u64)
+    let think_burn: Int64 = tok_i64(t, 9u64)
+    let budget: Int64 = tok_i64(t, 10u64)
+    let quota: Int64 = tok_i64(t, 11u64)
+    let cost_rank: Int64 = tok_i64(t, 12u64)
+    let prior: Int64 = tok_i64(t, 13u64)
+    let can_think: Bool = tok_bit(t, 14u64, 1u16)
+    let can_model: Bool = tok_bit(t, 14u64, 2u16)
+    let can_esc: Bool = tok_bit(t, 14u64, 4u16)
+    let read_only: Bool = tok_bit(t, 14u64, 8u16)
+    let start_taper: Bool = tok_bit(t, 14u64, 16u16)
+
+    let tight: Bool = budget >= 3i64 || quota >= 2i64
+    let crit: Bool = budget >= 4i64 || quota >= 3i64
+    let hard: Bool = err_bin >= 2i64 || (gen_rework && err_bin >= 1i64) || (err_bin >= 1i64 && prior >= 3i64) || (prior >= 4i64 && progress <= 1i64) || (graph_rework && err_bin >= 1i64 && progress <= 2i64)
+    let still_hard: Float64 = if hard then 1.0 else 0.0 end
+
+    let rd0: Int64 = prior - (if read_only then 1i64 else 0i64 end) - (if progress >= 3i64 then 1i64 else 0i64 end) - (if progress >= 4i64 then 1i64 else 0i64 end) + (if err_bin >= 1i64 then 1i64 else 0i64 end) + (if err_bin >= 2i64 then 1i64 else 0i64 end) + (if gen_rework then 1i64 else 0i64 end)
+    let rem_diff: Int64 = max_i64(0i64, min_i64(4i64, rd0))
+
+    if can_esc && (err_bin >= 2i64 || (gen_rework && err_bin >= 1i64) || (err_bin >= 1i64 && cost_rank <= 2i64 && prior >= 3i64) || (graph_rework && err_bin >= 1i64 && progress <= 2i64)) then
+        return TaperOracleOut { action: 3i64, still_hard: still_hard, rem_diff: rem_diff }
+    end
+    if err_bin > 0i64 || gen_rework || (graph_rework && progress >= 2i64) then
+        return TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+    end
+    if prior_sw >= 2i64 && !crit then
+        return TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+    end
+    if cat == 0i64 && can_think then
+        if cache_state == 0i64 then
+            if kv_econ == 1i64 || (rem_calls == 0i64 && !crit) then
+                return TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+            end
+            let econ_ok: Bool = kv_econ >= 3i64 || (kv_econ == 2i64 && think_burn >= 2i64 && rem_calls == 2i64) || (kv_econ == 0i64 && think_burn >= 2i64 && rem_calls == 2i64)
+            let prog_ok: Bool = progress >= 2i64 || (progress >= 1i64 && (start_taper || read_only || tight))
+            if econ_ok && prog_ok then
+                return TaperOracleOut { action: 1i64, still_hard: still_hard, rem_diff: rem_diff }
+            end
+            return TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+        end
+        if progress >= 2i64 || (progress >= 1i64 && (start_taper || read_only || tight || think_burn >= 2i64)) then
+            return TaperOracleOut { action: 1i64, still_hard: still_hard, rem_diff: rem_diff }
+        end
+        return TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+    end
+    if cat == 1i64 && can_model then
+        if kv_econ == 1i64 && cache_state == 0i64 then
+            if crit && cost_rank >= 3i64 && rem_calls >= 1i64 && progress >= 2i64 then
+                return TaperOracleOut { action: 2i64, still_hard: still_hard, rem_diff: rem_diff }
+            end
+            return TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+        end
+        if cache_state == 0i64 && rem_calls == 0i64 && kv_econ <= 2i64 && !tight then
+            return TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+        end
+        let econ_ok: Bool = kv_econ >= 3i64 || cache_state != 0i64 || kv_econ == 0i64 || (kv_econ == 2i64 && (tight || rem_calls >= 1i64))
+        let prog_ok: Bool = progress >= 2i64 || (progress >= 1i64 && (start_taper || read_only || tight || kv_econ == 4i64))
+        if econ_ok && prog_ok then
+            return TaperOracleOut { action: 2i64, still_hard: still_hard, rem_diff: rem_diff }
+        end
+        return TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+    end
+    TaperOracleOut { action: 0i64, still_hard: still_hard, rem_diff: rem_diff }
+end
+
+export record StartOracleOut
+    prof: Int64
+    expect_taper: Float64
+    init_diff: Int64
+end
+
+export pure fn start_oracle(t: Seq<UInt16, 0, 16>) -> StartOracleOut
+    let rank: Int64 = tok_i64(t, 0u64)
+    let prior: Int64 = tok_i64(t, 1u64) - 2i64
+    let owned: Int64 = tok_i64(t, 2u64)
+    let up: Int64 = tok_i64(t, 3u64)
+    let down: Int64 = tok_i64(t, 4u64)
+    let ro: Bool = tok_i64(t, 5u64) != 0i64
+    let rework: Bool = tok_i64(t, 6u64) != 0i64
+    let crit_path: Bool = tok_i64(t, 7u64) != 0i64
+    let depth: Int64 = tok_i64(t, 8u64)
+    let budget: Int64 = tok_i64(t, 9u64)
+    let quota: Int64 = tok_i64(t, 10u64)
+
+    let floor0: Int64 = if rank > 0i64 then rank - 1i64 else 1i64 end
+    let floor: Int64 = if rework && floor0 < 2i64 then 2i64 else floor0 end
+    let prof0: Int64 = if prior == 2i64 then
+        3i64
+    else
+        let load: Int64 = 2i64 * owned + up + down + 3i64 * prior + (if !ro then 2i64 else 0i64 end) + (if crit_path then 2i64 else 0i64 end) + (if rework then 4i64 else 0i64 end) + (if depth >= 3i64 then 1i64 else 0i64 end)
+        let p: Int64 = (if load >= 4i64 then 1i64 else 0i64 end) + (if load >= 9i64 then 1i64 else 0i64 end) + (if load >= 16i64 then 1i64 else 0i64 end)
+        max_i64(floor, p)
+    end
+    let prof: Int64 = if !rework && rank < 4i64 && prior < 2i64 then
+        if budget >= 4i64 || quota >= 3i64 then
+            let min_f: Int64 = if ro || rank == 1i64 then 0i64 else 1i64 end
+            if prof0 > min_f then prof0 - 1i64 else prof0 end
+        else
+            if (budget == 3i64 || quota == 2i64) && !crit_path && prof0 >= 2i64 then
+                let min_f: Int64 = max_i64(1i64, floor)
+                if prof0 > min_f then prof0 - 1i64 else prof0 end
+            else
+                prof0
+            end
+        end
+    else
+        prof0
+    end
+    let expect_taper: Float64 = if prof >= 2i64 && !ro && !rework && rank < 4i64 && (owned >= 1i64 || down >= 1i64) then 1.0 else 0.0 end
+    let base_diff: Int64 = if prof == 0i64 then 0i64 else if prof == 1i64 then 1i64 else if prof == 2i64 then 3i64 else 4i64 end end end
+    let init_diff: Int64 = if prof == 2i64 && ro && !rework then
+        2i64
+    else
+        if prof == 1i64 && (owned >= 2i64 || crit_path) then 2i64 else base_diff end
+    end
+    StartOracleOut { prof: prof, expect_taper: expect_taper, init_diff: init_diff }
+end
+
+export record CostOracleOut
+    d0: Float64
+    d1: Float64
+    d2: Float64
+    d3: Float64
+    cls: Int64
+    ambiguous: Bool
+    needs_esc: Float64
+    complexity: Int64
+end
+
+export pure fn cost_oracle(t: Seq<UInt16, 0, 16>) -> CostOracleOut
+    let nb_best: Int64 = tok_i64(t, 0u64)
+    let nb_conf: Int64 = tok_i64(t, 1u64)
+    let nb_hits: Int64 = tok_i64(t, 2u64)
+    let nb_run0: Int64 = tok_i64(t, 3u64)
+    let ro: Bool = tok_i64(t, 4u64) != 0i64
+    let owned: Int64 = tok_i64(t, 5u64)
+    let deps: Int64 = tok_i64(t, 6u64)
+    let sig_conc: Bool = tok_bit(t, 7u64, 1u16)
+    let sig_sec: Bool = tok_bit(t, 7u64, 2u16)
+    let sig_recon: Bool = tok_bit(t, 7u64, 4u16)
+
+    let strong_struct: Bool = sig_sec || (!ro && owned >= 3i64 && sig_conc) || (!ro && owned >= 4i64 && deps >= 2i64) || (ro && sig_recon && !sig_sec && !sig_conc && owned == 0i64 && deps == 0i64 && nb_hits >= 1i64)
+    let weak_lex: Bool = nb_hits == 0i64 || nb_conf <= 2i64
+    if weak_lex && !strong_struct then
+        if nb_hits == 0i64 then
+            return CostOracleOut { d0: 0.25, d1: 0.25, d2: 0.25, d3: 0.25, cls: nb_best, ambiguous: true, needs_esc: 0.0, complexity: 1i64 }
+        end
+        let nb_run: Int64 = if nb_run0 == nb_best then (nb_best + 1i64) % 4i64 else nb_run0 end
+        let d0: Float64 = 0.10 + (if nb_best == 0i64 then 0.32 else 0.0 end) + (if nb_run == 0i64 then 0.28 else 0.0 end)
+        let d1: Float64 = 0.10 + (if nb_best == 1i64 then 0.32 else 0.0 end) + (if nb_run == 1i64 then 0.28 else 0.0 end)
+        let d2: Float64 = 0.10 + (if nb_best == 2i64 then 0.32 else 0.0 end) + (if nb_run == 2i64 then 0.28 else 0.0 end)
+        let d3: Float64 = 0.10 + (if nb_best == 3i64 then 0.32 else 0.0 end) + (if nb_run == 3i64 then 0.28 else 0.0 end)
+        return CostOracleOut { d0: d0, d1: d1, d2: d2, d3: d3, cls: nb_best, ambiguous: true, needs_esc: 0.0, complexity: 1i64 }
+    end
+    let t0: Int64 = if nb_hits == 0i64 then 1i64 else nb_best end
+    let tier: Int64 = if sig_sec && (nb_best == 3i64 || !ro || nb_conf >= 3i64 || nb_hits == 0i64) then
+        3i64
+    else
+        if !ro && owned >= 3i64 && sig_conc && t0 < 2i64 then
+            2i64
+        else
+            if !ro && owned >= 4i64 && deps >= 2i64 && t0 < 2i64 then
+                2i64
+            else
+                if ro && sig_recon && !sig_sec && !sig_conc && owned == 0i64 && deps == 0i64 && nb_best <= 1i64 then
+                    0i64
+                else
+                    if !ro && owned >= 3i64 && t0 == 0i64 then 1i64 else t0 end
+                end
+            end
+        end
+    end
+    let needs_esc: Float64 = if tier >= 3i64 || (tier == 2i64 && sig_conc && owned >= 3i64) then 1.0 else 0.0 end
+    let base_c: Int64 = if tier == 0i64 then 0i64 else if tier == 1i64 then 1i64 else if tier == 2i64 then 3i64 else 4i64 end end end
+    let comp: Int64 = if tier == 1i64 && (owned >= 2i64 || deps >= 2i64) then 2i64 else base_c end
+    CostOracleOut {
+        d0: if tier == 0i64 then 0.94 else 0.02 end,
+        d1: if tier == 1i64 then 0.94 else 0.02 end,
+        d2: if tier == 2i64 then 0.94 else 0.02 end,
+        d3: if tier == 3i64 then 0.94 else 0.02 end,
+        cls: tier, ambiguous: false, needs_esc: needs_esc, complexity: comp,
+    }
+end
+
+export record ArbiterOracleOut
+    directive: Int64
+    tier_cap_idx: Int64
+end
+
+export pure fn arbiter_oracle(t: Seq<UInt16, 0, 16>) -> ArbiterOracleOut
+    let stage: Int64 = tok_i64(t, 0u64)
+    let prop: Int64 = tok_i64(t, 1u64)
+    let budget: Int64 = tok_i64(t, 3u64)
+    let quota: Int64 = tok_i64(t, 4u64)
+    let kv_econ: Int64 = tok_i64(t, 5u64)
+    let distress: Int64 = tok_i64(t, 6u64)
+    let stakes: Int64 = tok_i64(t, 7u64)
+    let fari_hint: Int64 = tok_i64(t, 8u64)
+    let tight: Bool = budget >= 3i64 || quota >= 2i64
+    let crit: Bool = budget >= 4i64 || quota >= 3i64
+    let cap_rank: Int64 = if stakes < 3i64 && distress < 2i64 then
+        if budget == 5i64 then
+            if stakes == 0i64 then 1i64 else 2i64 end
+        else
+            if crit then
+                if stakes <= 1i64 then 2i64 else 3i64 end
+            else
+                if tight then
+                    if stakes == 0i64 then 2i64 else 3i64 end
+                else
+                    4i64
+                end
+            end
+        end
+    else
+        4i64
+    end
+    let cap_idx: Int64 = cap_rank - 1i64
+    if stage == 2i64 && (distress >= 2i64 || fari_hint == 3i64) then
+        return ArbiterOracleOut { directive: if prop == 3i64 then 0i64 else 3i64 end, tier_cap_idx: cap_idx }
+    end
+    if stage == 1i64 && distress >= 2i64 && prop < 2i64 then
+        return ArbiterOracleOut { directive: 3i64, tier_cap_idx: cap_idx }
+    end
+    if stage == 0i64 && stakes == 3i64 && prop < 2i64 then
+        return ArbiterOracleOut { directive: 3i64, tier_cap_idx: cap_idx }
+    end
+    if stage == 2i64 && (prop == 1i64 || prop == 2i64) && (kv_econ == 1i64 || fari_hint == 2i64) then
+        let emergency_x: Bool = budget == 5i64 && stakes <= 1i64 && prop == 2i64 && kv_econ != 1i64
+        if !emergency_x then
+            return ArbiterOracleOut { directive: 2i64, tier_cap_idx: cap_idx }
+        end
+    end
+    if stakes < 3i64 && distress == 0i64 then
+        if stage == 0i64 && ((crit && prop >= 2i64) || (tight && prop >= 3i64) || (budget == 5i64 && prop >= 1i64 && stakes == 0i64)) then
+            return ArbiterOracleOut { directive: 1i64, tier_cap_idx: cap_idx }
+        end
+        if stage == 1i64 && ((crit && prop >= 2i64) || (tight && prop >= 3i64)) then
+            return ArbiterOracleOut { directive: 1i64, tier_cap_idx: cap_idx }
+        end
+        if stage == 2i64 && prop == 0i64 && tight && kv_econ >= 3i64 && fari_hint != 2i64 then
+            return ArbiterOracleOut { directive: 1i64, tier_cap_idx: cap_idx }
+        end
+    end
+    ArbiterOracleOut { directive: 0i64, tier_cap_idx: cap_idx }
+end
+
+# ==============================================================================
+# Part B: Context Elasticity Suite Oracles (6 specialists)
+# ==============================================================================
+
+export record AdmissionOracleOut
+    act: Int64
+    size_class: Int64
+    needs_split: Float64
+end
+
+export pure fn admission_oracle(t: Seq<UInt16, 0, 16>) -> AdmissionOracleOut
+    let kind: Int64 = tok_i64(t, 0u64)
+    let size_bin: Int64 = tok_i64(t, 1u64)
+    let press: Int64 = tok_i64(t, 2u64)
+    let budget: Int64 = tok_i64(t, 3u64)
+    let valid_ref: Bool = tok_bit(t, 4u64, 1u16)
+    let exact_req: Bool = tok_bit(t, 4u64, 2u16)
+    let partial_mal: Bool = tok_bit(t, 4u64, 4u16)
+    let urgent_oblig: Bool = tok_bit(t, 4u64, 8u16)
+    let dup_ver: Bool = tok_bit(t, 5u64, 1u16)
+    let hard_limit: Bool = tok_bit(t, 5u64, 2u16)
+    let allowlisted: Bool = tok_bit(t, 5u64, 4u16)
+    let must_retain: Bool = kind == 0i64 || !allowlisted || !valid_ref || exact_req || partial_mal || urgent_oblig
+    if must_retain then
+        if hard_limit then
+            return AdmissionOracleOut { act: 3i64, size_class: size_bin, needs_split: 1.0 }
+        end
+        return AdmissionOracleOut { act: 0i64, size_class: size_bin, needs_split: 0.0 }
+    end
+    if dup_ver || (kind == 3i64 && size_bin >= 1i64) then
+        return AdmissionOracleOut { act: 2i64, size_class: 0i64, needs_split: 0.0 }
+    end
+    if hard_limit || size_bin >= 2i64 || (size_bin == 1i64 && (press >= 1i64 || budget >= 3i64)) then
+        let sc: Int64 = if size_bin >= 2i64 then 1i64 else 0i64 end
+        return AdmissionOracleOut { act: 1i64, size_class: sc, needs_split: 0.0 }
+    end
+    AdmissionOracleOut { act: 0i64, size_class: size_bin, needs_split: 0.0 }
+end
+
+export record ValueOracleOut
+    r1: Float64
+    r4: Float64
+    r16: Float64
+    miss: Float64
+    restore_cls: Int64
+end
+
+export pure fn value_oracle(t: Seq<UInt16, 0, 16>) -> ValueOracleOut
+    let tier: Int64 = tok_i64(t, 0u64)
+    let age: Int64 = tok_i64(t, 3u64)
+    let reuse_cnt: Int64 = tok_i64(t, 4u64)
+    let live_cons: Int64 = tok_i64(t, 5u64)
+    let dep_dist: Int64 = tok_i64(t, 6u64)
+    let err_rework: Int64 = tok_i64(t, 7u64)
+    let restore_cost: Int64 = tok_i64(t, 9u64)
+    let recoverable: Bool = tok_bit(t, 10u64, 1u16)
+    let superseded: Bool = tok_bit(t, 10u64, 2u16)
+    let pinned: Bool = tok_bit(t, 10u64, 4u16)
+    let restore_cls: Int64 = if !recoverable then 3i64 else restore_cost end
+    if pinned || tier == 0i64 then
+        return ValueOracleOut { r1: 0.90, r4: 0.96, r16: 0.99, miss: 0.99, restore_cls: restore_cls }
+    end
+    if superseded && err_rework == 0i64 && live_cons == 0i64 then
+        return ValueOracleOut { r1: 0.05, r4: 0.08, r16: 0.12, miss: 0.05, restore_cls: restore_cls }
+    end
+    let d_age: Int64 = if age == 0i64 then 3i64 else if age == 1i64 then 2i64 else if age == 2i64 then 1i64 else 0i64 end end end
+    let d_cons: Int64 = if live_cons >= 2i64 then 2i64 else if live_cons == 1i64 then 1i64 else 0i64 end end
+    let d_err: Int64 = if err_rework >= 2i64 then 2i64 else if err_rework == 1i64 then 1i64 else 0i64 end end
+    let d_reuse: Int64 = if reuse_cnt >= 2i64 then 2i64 else if reuse_cnt == 1i64 then 1i64 else 0i64 end end
+    let d_raw: Int64 = d_age + d_cons + d_err + d_reuse + (if dep_dist == 0i64 then 1i64 else 0i64 end) - (if superseded then 2i64 else 0i64 end) - (if tier >= 3i64 then 1i64 else 0i64 end) + (if tier == 1i64 then 1i64 else 0i64 end)
+    let d: Int64 = min_i64(10i64, max_i64(0i64, d_raw))
+    let u: Float64 = (d as Float64) / 10.0
+    let r1: Float64 = clamp01_f64(0.05 + 0.85 * pow_pos_f64(u, 1.35))
+    let r4: Float64 = clamp01_f64(max_f64(r1, 0.10 + 0.85 * pow_pos_f64(u, 1.05)))
+    let r16: Float64 = clamp01_f64(max_f64(r4, 0.16 + 0.82 * pow_pos_f64(u, 0.80)))
+    let m0: Float64 = clamp01_f64(0.55 * r16 + 0.25 * (err_rework as Float64) / 3.0 + 0.20 * (restore_cls as Float64) / 3.0)
+    let m1: Float64 = if !recoverable && live_cons > 0i64 then max_f64(m0, 0.85) else m0 end
+    let miss: Float64 = if live_cons == 3i64 then max_f64(m1, 0.75) else m1 end
+    ValueOracleOut { r1: r1, r4: r4, r16: r16, miss: miss, restore_cls: restore_cls }
+end
+
+export record ContextTaperOracleOut
+    act: Int64
+    urgency: Int64
+end
+
+export pure fn context_taper_oracle(t: Seq<UInt16, 0, 16>) -> ContextTaperOracleOut
+    let ctx: Int64 = tok_i64(t, 0u64)
+    let cache: Int64 = tok_i64(t, 1u64)
+    let kv_econ: Int64 = tok_i64(t, 2u64)
+    let dormant: Int64 = tok_i64(t, 4u64)
+    let err_dissent: Int64 = tok_i64(t, 5u64)
+    let budget: Int64 = tok_i64(t, 6u64)
+    let quota: Int64 = tok_i64(t, 7u64)
+    let clean_b: Bool = tok_bit(t, 9u64, 1u16)
+    let recov: Bool = tok_bit(t, 9u64, 2u16)
+    let cov_gap: Bool = tok_bit(t, 9u64, 4u16)
+    let call_metered: Bool = tok_bit(t, 9u64, 8u16)
+    let can_prune: Bool = tok_bit(t, 10u64, 1u16)
+    let can_compact: Bool = tok_bit(t, 10u64, 2u16)
+    let can_rotate: Bool = tok_bit(t, 10u64, 4u16)
+    let tight: Bool = budget >= 3i64 || quota >= 2i64
+    let crit: Bool = budget >= 4i64 || quota >= 3i64
+    let u0: Int64 = (if ctx >= 2i64 then 1i64 else 0i64 end) + (if ctx == 3i64 then 1i64 else 0i64 end) + (if tight then 1i64 else 0i64 end)
+    let u: Int64 = if dormant >= 2i64 && u0 < 3i64 then u0 + 1i64 else u0 end
+    if cov_gap || !recov || err_dissent >= 2i64 then
+        return ContextTaperOracleOut { act: 0i64, urgency: 0i64 }
+    end
+    if dormant == 0i64 && ctx <= 1i64 && !crit then
+        return ContextTaperOracleOut { act: 0i64, urgency: u }
+    end
+    if cache == 0i64 && kv_econ == 1i64 && !crit && ctx < 3i64 then
+        return ContextTaperOracleOut { act: 0i64, urgency: u }
+    end
+    if !clean_b then
+        if (ctx >= 2i64 || tight || dormant >= 2i64) && (can_prune || can_compact || can_rotate) then
+            return ContextTaperOracleOut { act: 1i64, urgency: max_i64(1i64, u) }
+        end
+        return ContextTaperOracleOut { act: 0i64, urgency: u }
+    end
+    if can_rotate && ctx == 3i64 && dormant >= 2i64 && (crit || kv_econ >= 3i64) && err_dissent == 0i64 then
+        return ContextTaperOracleOut { act: 4i64, urgency: 3i64 }
+    end
+    if can_prune && dormant >= 1i64 && (kv_econ >= 2i64 || cache != 0i64 || ctx >= 2i64 || tight) then
+        return ContextTaperOracleOut { act: 2i64, urgency: max_i64(1i64, u) }
+    end
+    if can_compact && !call_metered && ctx >= 2i64 && (kv_econ >= 3i64 || cache == 1i64 || crit) then
+        return ContextTaperOracleOut { act: 3i64, urgency: max_i64(2i64, u) }
+    end
+    if ctx >= 2i64 && tight then
+        return ContextTaperOracleOut { act: 1i64, urgency: max_i64(1i64, u) }
+    end
+    ContextTaperOracleOut { act: 0i64, urgency: u }
+end
+
+export record RestoreOracleOut
+    act: Int64
+    rank: Int64
+    disable_evict: Float64
+end
+
+export pure fn restore_oracle(t: Seq<UInt16, 0, 16>) -> RestoreOracleOut
+    let rep_miss: Int64 = tok_i64(t, 0u64)
+    let size: Int64 = tok_i64(t, 1u64)
+    let headroom: Int64 = tok_i64(t, 2u64)
+    let explicit: Bool = tok_bit(t, 4u64, 1u16)
+    let auth: Bool = tok_bit(t, 4u64, 2u16)
+    let exact_ver: Bool = tok_bit(t, 4u64, 4u16)
+    let expired_or_miss: Bool = tok_bit(t, 4u64, 8u16)
+    let cooldown: Bool = tok_bit(t, 5u64, 1u16)
+    let check_fail: Bool = tok_bit(t, 5u64, 2u16)
+    let rep_read: Bool = tok_bit(t, 5u64, 4u16)
+    if !auth || !exact_ver || expired_or_miss then
+        return RestoreOracleOut { act: 0i64, rank: 0i64, disable_evict: 0.0 }
+    end
+    if cooldown && !explicit then
+        return RestoreOracleOut { act: 0i64, rank: 0i64, disable_evict: 0.0 }
+    end
+    if headroom == 0i64 && !explicit && !check_fail then
+        return RestoreOracleOut { act: 0i64, rank: 0i64, disable_evict: 0.0 }
+    end
+    if rep_miss >= 2i64 then
+        return RestoreOracleOut { act: 3i64, rank: 3i64, disable_evict: 1.0 }
+    end
+    if explicit || check_fail then
+        return RestoreOracleOut { act: 2i64, rank: 3i64, disable_evict: if rep_miss >= 1i64 then 1.0 else 0.0 end }
+    end
+    if rep_read || rep_miss == 1i64 then
+        let rk: Int64 = if size == 3i64 && headroom == 1i64 then 1i64 else 2i64 end
+        return RestoreOracleOut { act: 1i64, rank: rk, disable_evict: 0.0 }
+    end
+    RestoreOracleOut { act: 0i64, rank: 0i64, disable_evict: 0.0 }
+end
+
+export record AffinityOracleOut
+    choice: Int64
+    savings_bin: Int64
+    risk_prob: Float64
+end
+
+export pure fn affinity_oracle(t: Seq<UInt16, 0, 16>) -> AffinityOracleOut
+    let overlap: Int64 = tok_i64(t, 0u64)
+    let baggage: Int64 = tok_i64(t, 1u64)
+    let cache_compat: Int64 = tok_i64(t, 2u64)
+    let startup: Int64 = tok_i64(t, 3u64)
+    let queue_delay: Int64 = tok_i64(t, 4u64)
+    let proj_sav: Int64 = tok_i64(t, 5u64)
+    let eligible: Bool = tok_bit(t, 6u64, 1u16)
+    let cov: Bool = tok_bit(t, 6u64, 2u16)
+    let pin_match: Bool = tok_bit(t, 6u64, 4u16)
+    if !eligible || !cov || !pin_match then
+        return AffinityOracleOut { choice: 3i64, savings_bin: 0i64, risk_prob: 1.0 }
+    end
+    if queue_delay == 3i64 then
+        return AffinityOracleOut { choice: 0i64, savings_bin: 0i64, risk_prob: 0.85 }
+    end
+    let net: Int64 = overlap + cache_compat + startup + proj_sav - 2i64 * baggage - queue_delay
+    if baggage <= 1i64 && overlap >= 2i64 && (cache_compat >= 1i64 || startup >= 2i64) && net >= 3i64 then
+        let sav: Int64 = min_i64(3i64, max_i64(1i64, (overlap + cache_compat + startup) / 2i64))
+        return AffinityOracleOut { choice: 1i64, savings_bin: sav, risk_prob: 0.15 }
+    end
+    if baggage >= 2i64 && overlap >= 2i64 && (startup >= 2i64 || proj_sav >= 2i64) && net >= 1i64 then
+        let sav: Int64 = min_i64(3i64, max_i64(1i64, (overlap + proj_sav) / 2i64))
+        return AffinityOracleOut { choice: 2i64, savings_bin: sav, risk_prob: 0.35 }
+    end
+    AffinityOracleOut { choice: 0i64, savings_bin: 0i64, risk_prob: 0.25 }
+end
+
+export record ContextArbiterV2OracleOut
+    dir: Int64
+    cap_idx: Int64
+    eff_cap: Int64
+end
+
+export pure fn context_arbiter_v2_oracle(t: Seq<UInt16, 0, 16>) -> ContextArbiterV2OracleOut
+    let allow_m: Bool = tok_bit(t, 0u64, 1u16)
+    let allow_c: Bool = tok_bit(t, 0u64, 2u16)
+    let allow_a: Bool = tok_bit(t, 0u64, 4u16)
+    let adm_prop: Int64 = tok_i64(t, 1u64)
+    let ctx_prop: Int64 = tok_i64(t, 2u64)
+    let mod_prop: Int64 = tok_i64(t, 3u64)
+    let kv_econ: Int64 = tok_i64(t, 4u64)
+    let budget: Int64 = tok_i64(t, 5u64)
+    let quota: Int64 = tok_i64(t, 6u64)
+    let distress: Int64 = tok_i64(t, 7u64)
+    let stakes: Int64 = tok_i64(t, 8u64)
+    let restore_urgent: Bool = tok_bit(t, 9u64, 1u16)
+    let cov_gap: Bool = tok_bit(t, 9u64, 2u16)
+    let clean_b: Bool = tok_bit(t, 9u64, 4u16)
+    let call_met: Bool = tok_bit(t, 9u64, 8u16)
+    let can_esc: Bool = tok_bit(t, 9u64, 16u16)
+    let tight: Bool = budget >= 3i64 || quota >= 2i64
+    let crit: Bool = budget >= 4i64 || quota >= 3i64
+
+    let cap_rank: Int64 = if stakes < 3i64 && distress < 2i64 then
+        if budget == 5i64 then
+            if stakes == 0i64 then 1i64 else 2i64 end
+        else
+            if crit then
+                if stakes <= 1i64 then 2i64 else 3i64 end
+            else
+                if tight then
+                    if stakes == 0i64 then 2i64 else 3i64 end
+                else
+                    4i64
+                end
+            end
+        end
+    else
+        4i64
+    end
+    let eff: Int64 = if stakes < 3i64 && distress < 2i64 then
+        if budget == 5i64 then
+            0i64
+        else
+            if crit || tight then
+                1i64
+            else
+                if stakes == 3i64 then 3i64 else 2i64 end
+            end
+        end
+    else
+        if distress >= 2i64 then 3i64 else 2i64 end
+    end
+    let cap_idx: Int64 = cap_rank - 1i64
+    if restore_urgent then
+        return ContextArbiterV2OracleOut { dir: 5i64, cap_idx: cap_idx, eff_cap: max_i64(eff, 2i64) }
+    end
+    if distress >= 2i64 && can_esc then
+        return ContextArbiterV2OracleOut { dir: 6i64, cap_idx: 3i64, eff_cap: 3i64 }
+    end
+    if distress >= 2i64 then
+        return ContextArbiterV2OracleOut { dir: 0i64, cap_idx: 3i64, eff_cap: max_i64(eff, 2i64) }
+    end
+    let want_a: Bool = allow_a && (adm_prop == 1i64 || adm_prop == 2i64)
+    let want_c: Bool = allow_c && !cov_gap && (ctx_prop == 2i64 || ((ctx_prop == 3i64 || ctx_prop == 4i64) && clean_b)) && !(ctx_prop == 3i64 && call_met) && (kv_econ >= 2i64 || crit)
+    let want_m: Bool = allow_m && (mod_prop == 1i64 || mod_prop == 2i64) && (kv_econ >= 2i64 || crit) && stakes < 3i64
+    if want_m && want_c then
+        return ContextArbiterV2OracleOut { dir: 4i64, cap_idx: cap_idx, eff_cap: eff }
+    end
+    if want_m then
+        return ContextArbiterV2OracleOut { dir: 3i64, cap_idx: cap_idx, eff_cap: eff }
+    end
+    if want_c then
+        return ContextArbiterV2OracleOut { dir: 2i64, cap_idx: cap_idx, eff_cap: eff }
+    end
+    if want_a then
+        return ContextArbiterV2OracleOut { dir: 1i64, cap_idx: cap_idx, eff_cap: eff }
+    end
+    ContextArbiterV2OracleOut { dir: 0i64, cap_idx: cap_idx, eff_cap: eff }
+end
+
+# ==============================================================================
+# Part C: Stratified Synthetic Token Generators (Bit-Exact SplitMix64 Order)
+# ==============================================================================
+
+export record SampleTokensOut
+    state: UInt64
+    tokens: Seq<UInt16, 0, 16>
+end
+
+pure fn gen_taper_v2_tokens(state: UInt64, i: Int64, n_total: Int64) -> SampleTokensOut
+    let r0: (UInt64, UInt16) = rng_u16(state, 2u64)
+    let r1: (UInt64, UInt16) = rng_u16(r0.0, 5u64)
+    let st_reg: (UInt64, UInt16, UInt16, UInt16) = if i < n_total / 2i64 then
+        let rp: (UInt64, Bool) = rng_prob(r1.0, 0.85)
+        if rp.1 then
+            let rsw: (UInt64, UInt16) = rng_u16(rp.0, 2u64)
+            (rsw.0, 0u16, 0u16, rsw.1)
+        else
+            let rsw: (UInt64, UInt16) = rng_u16(rp.0, 2u64)
+            (rsw.0, 0u16, 0u16, 2u16 + rsw.1)
+        end
+    else
+        if i < (3i64 * n_total) / 4i64 then
+            let re: (UInt64, UInt16) = rng_u16(r1.0, 4u64)
+            let rw: (UInt64, UInt16) = rng_u16(re.0, 4u64)
+            let re2: (UInt64, UInt16) = if re.1 == 0u16 && rw.1 == 0u16 then
+                let rx: (UInt64, UInt16) = rng_u16(rw.0, 3u64)
+                (rx.0, 1u16 + rx.1)
+            else
+                (rw.0, re.1)
+            end
+            let rsw: (UInt64, UInt16) = rng_u16(re2.0, 4u64)
+            (rsw.0, re2.1, rw.1, rsw.1)
+        else
+            let re: (UInt64, UInt16) = rng_u16(r1.0, 4u64)
+            let rw: (UInt64, UInt16) = rng_u16(re.0, 4u64)
+            let rsw: (UInt64, UInt16) = rng_u16(rw.0, 4u64)
+            (rsw.0, re.1, rw.1, rsw.1)
+        end
+    end
+    let r4: (UInt64, UInt16) = rng_u16(st_reg.0, 4u64)
+    let r5: (UInt64, UInt16) = rng_u16(r4.0, 3u64)
+    let r6: (UInt64, UInt16) = rng_u16(r5.0, 5u64)
+    let r7: (UInt64, UInt16) = rng_u16(r6.0, 3u64)
+    let r9: (UInt64, UInt16) = rng_u16(r7.0, 4u64)
+    let r10: (UInt64, UInt16) = rng_u16(r9.0, 6u64)
+    let r11: (UInt64, UInt16) = rng_u16(r10.0, 4u64)
+    let r12: (UInt64, UInt16) = rng_u16(r11.0, 4u64)
+    let r13: (UInt64, UInt16) = rng_u16(r12.0, 5u64)
+    let rf0: (UInt64, Bool) = rng_prob(r13.0, 0.90)
+    let fl0: UInt16 = if r0.1 == 0u16 then (if rf0.1 then 1u16 else 0u16 end) else (if rf0.1 then 2u16 else 0u16 end) end
+    let rf1: (UInt64, Bool) = rng_prob(rf0.0, 0.82)
+    let fl1: UInt16 = fl0 | (if rf1.1 then 4u16 else 0u16 end)
+    let rf2: (UInt64, Bool) = rng_prob(rf1.0, 0.25)
+    let fl2: UInt16 = fl1 | (if rf2.1 then 8u16 else 0u16 end)
+    let rf3: (UInt64, Bool) = rng_prob(rf2.0, 0.30)
+    let fl3: UInt16 = fl2 | (if rf3.1 then 16u16 else 0u16 end)
+    SampleTokensOut {
+        state: rf3.0,
+        tokens: [r0.1, r1.1, st_reg.1, st_reg.2, r4.1, r5.1, r6.1, r7.1, st_reg.3, r9.1, r10.1, r11.1, 1u16 + r12.1, r13.1, fl3],
+    }
+end
+
+pure fn gen_start_v2_tokens(state: UInt64) -> SampleTokensOut
+    let r0: (UInt64, UInt16) = rng_u16(state, 5u64)
+    let r1: (UInt64, UInt16) = rng_u16(r0.0, 5u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 5u64)
+    let r3: (UInt64, UInt16) = rng_u16(r2.0, 5u64)
+    let r4: (UInt64, UInt16) = rng_u16(r3.0, 5u64)
+    let r5: (UInt64, UInt16) = rng_u16(r4.0, 2u64)
+    let r6: (UInt64, UInt16) = rng_u16(r5.0, 2u64)
+    let r7: (UInt64, UInt16) = rng_u16(r6.0, 2u64)
+    let r8: (UInt64, UInt16) = rng_u16(r7.0, 4u64)
+    let r9: (UInt64, UInt16) = rng_u16(r8.0, 6u64)
+    let r10: (UInt64, UInt16) = rng_u16(r9.0, 4u64)
+    SampleTokensOut { state: r10.0, tokens: [r0.1, r1.1, r2.1, r3.1, r4.1, r5.1, r6.1, r7.1, r8.1, r9.1, r10.1] }
+end
+
+pure fn gen_cost_v2_tokens(state: UInt64) -> SampleTokensOut
+    let r0: (UInt64, UInt16) = rng_u16(state, 4u64)
+    let r1: (UInt64, UInt16) = rng_u16(r0.0, 8u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 4u64)
+    let conf_st: (UInt64, UInt16) = if r2.1 == 0u16 then
+        (r2.0, 0u16)
+    else
+        if r1.1 == 0u16 then
+            let rc: (UInt64, UInt16) = rng_u16(r2.0, 7u64)
+            (rc.0, 1u16 + rc.1)
+        else
+            (r2.0, r1.1)
+        end
+    end
+    let r3: (UInt64, UInt16) = rng_u16(conf_st.0, 4u64)
+    let nb_run: UInt16 = if r3.1 == r0.1 then ((r0.1 + 1u16) % 4u16) else r3.1 end
+    let r4: (UInt64, UInt16) = rng_u16(r3.0, 2u64)
+    let r5: (UInt64, UInt16) = rng_u16(r4.0, 5u64)
+    let r6: (UInt64, UInt16) = rng_u16(r5.0, 4u64)
+    let r7: (UInt64, UInt16) = rng_u16(r6.0, 8u64)
+    let r8: (UInt64, UInt16) = rng_u16(r7.0, 4u64)
+    SampleTokensOut { state: r8.0, tokens: [r0.1, conf_st.1, r2.1, nb_run, r4.1, r5.1, r6.1, r7.1, r8.1] }
+end
+
+pure fn gen_arbiter_tokens(state: UInt64) -> SampleTokensOut
+    let r0: (UInt64, UInt16) = rng_u16(state, 3u64)
+    let kv_fari: (UInt64, UInt16, UInt16) = if r0.1 == 2u16 then
+        let rkv: (UInt64, UInt16) = rng_u16(r0.0, 5u64)
+        let rfa: (UInt64, UInt16) = rng_u16(rkv.0, 4u64)
+        (rfa.0, rkv.1, rfa.1)
+    else
+        (r0.0, 0u16, 0u16)
+    end
+    let r1: (UInt64, UInt16) = rng_u16(kv_fari.0, 4u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 8u64)
+    let r3: (UInt64, UInt16) = rng_u16(r2.0, 6u64)
+    let r4: (UInt64, UInt16) = rng_u16(r3.0, 4u64)
+    let r6: (UInt64, UInt16) = rng_u16(r4.0, 4u64)
+    let r7: (UInt64, UInt16) = rng_u16(r6.0, 4u64)
+    SampleTokensOut { state: r7.0, tokens: [r0.1, r1.1, r2.1, r3.1, r4.1, kv_fari.1, r6.1, r7.1, kv_fari.2] }
+end
+
+pure fn gen_admission_tokens(state: UInt64, i: Int64, n_total: Int64) -> SampleTokensOut
+    let rk0: (UInt64, UInt16) = rng_u16(state, 6u64)
+    let rk: (UInt64, UInt16) = if i < n_total / 2i64 && rk0.1 == 0u16 then
+        let rx: (UInt64, UInt16) = rng_u16(rk0.0, 5u64)
+        (rx.0, 1u16 + rx.1)
+    else
+        rk0
+    end
+    let fl: (UInt64, UInt16, UInt16) = if i < (2i64 * n_total) / 3i64 then
+        let p0: (UInt64, Bool) = rng_prob(rk.0, 0.85)
+        let p1: (UInt64, Bool) = rng_prob(p0.0, 0.15)
+        let p2: (UInt64, Bool) = rng_prob(p1.0, 0.15)
+        let p3: (UInt64, Bool) = rng_prob(p2.0, 0.15)
+        let p4: (UInt64, Bool) = rng_prob(p3.0, 0.25)
+        let p5: (UInt64, Bool) = rng_prob(p4.0, 0.25)
+        let p6: (UInt64, Bool) = rng_prob(p5.0, 0.85)
+        let fa: UInt16 = (if p0.1 then 1u16 else 0u16 end) | (if p1.1 then 2u16 else 0u16 end) | (if p2.1 then 4u16 else 0u16 end) | (if p3.1 then 8u16 else 0u16 end)
+        let fb: UInt16 = (if p4.1 then 1u16 else 0u16 end) | (if p5.1 then 2u16 else 0u16 end) | (if p6.1 then 4u16 else 0u16 end)
+        (p6.0, fa, fb)
+    else
+        let rfa: (UInt64, UInt16) = rng_u16(rk.0, 16u64)
+        let rfb: (UInt64, UInt16) = rng_u16(rfa.0, 8u64)
+        (rfb.0, rfa.1, rfb.1)
+    end
+    let r1: (UInt64, UInt16) = rng_u16(fl.0, 4u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 4u64)
+    let r3: (UInt64, UInt16) = rng_u16(r2.0, 6u64)
+    SampleTokensOut { state: r3.0, tokens: [rk.1, r1.1, r2.1, r3.1, fl.1, fl.2] }
+end
+
+pure fn gen_value_tokens(state: UInt64) -> SampleTokensOut
+    let r0: (UInt64, UInt16) = rng_u16(state, 5u64)
+    let r1: (UInt64, UInt16) = rng_u16(r0.0, 6u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 4u64)
+    let r3: (UInt64, UInt16) = rng_u16(r2.0, 4u64)
+    let r4: (UInt64, UInt16) = rng_u16(r3.0, 4u64)
+    let r5: (UInt64, UInt16) = rng_u16(r4.0, 4u64)
+    let r6: (UInt64, UInt16) = rng_u16(r5.0, 4u64)
+    let r7: (UInt64, UInt16) = rng_u16(r6.0, 4u64)
+    let r8: (UInt64, UInt16) = rng_u16(r7.0, 3u64)
+    let r9: (UInt64, UInt16) = rng_u16(r8.0, 4u64)
+    let r10: (UInt64, UInt16) = rng_u16(r9.0, 8u64)
+    SampleTokensOut { state: r10.0, tokens: [r0.1, r1.1, r2.1, r3.1, r4.1, r5.1, r6.1, r7.1, r8.1, r9.1, r10.1] }
+end
+
+pure fn gen_context_taper_tokens(state: UInt64, i: Int64, n_total: Int64) -> SampleTokensOut
+    let red0: (UInt64, UInt16) = rng_u16(state, 4u64)
+    let fl: (UInt64, UInt16, UInt16, UInt16) = if i < (2i64 * n_total) / 3i64 then
+        let p0: (UInt64, Bool) = rng_prob(red0.0, 0.70)
+        let p1: (UInt64, Bool) = rng_prob(p0.0, 0.10)
+        let p2: (UInt64, Bool) = rng_prob(p1.0, 0.25)
+        let p3: (UInt64, Bool) = rng_prob(p2.0, 0.75)
+        let p4: (UInt64, Bool) = rng_prob(p3.0, 0.55)
+        let p5: (UInt64, Bool) = rng_prob(p4.0, 0.50)
+        let p6: (UInt64, Bool) = rng_prob(p5.0, 0.80)
+        let ed_st: (UInt64, UInt16) = if p6.1 then rng_u16(p6.0, 2u64) else (p6.0, red0.1) end
+        let sf: UInt16 = 2u16 | (if p0.1 then 1u16 else 0u16 end) | (if p1.1 then 4u16 else 0u16 end) | (if p2.1 then 8u16 else 0u16 end)
+        let cf: UInt16 = (if p3.1 then 1u16 else 0u16 end) | (if p4.1 then 2u16 else 0u16 end) | (if p5.1 then 4u16 else 0u16 end)
+        (ed_st.0, sf, cf, ed_st.1)
+    else
+        let rsf: (UInt64, UInt16) = rng_u16(red0.0, 16u64)
+        let rcf: (UInt64, UInt16) = rng_u16(rsf.0, 8u64)
+        (rcf.0, rsf.1, rcf.1, red0.1)
+    end
+    let r0: (UInt64, UInt16) = rng_u16(fl.0, 4u64)
+    let r1: (UInt64, UInt16) = rng_u16(r0.0, 3u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 5u64)
+    let r3: (UInt64, UInt16) = rng_u16(r2.0, 3u64)
+    let r4: (UInt64, UInt16) = rng_u16(r3.0, 4u64)
+    let r6: (UInt64, UInt16) = rng_u16(r4.0, 6u64)
+    let r7: (UInt64, UInt16) = rng_u16(r6.0, 4u64)
+    let r8: (UInt64, UInt16) = rng_u16(r7.0, 4u64)
+    SampleTokensOut { state: r8.0, tokens: [r0.1, r1.1, r2.1, r3.1, r4.1, fl.3, r6.1, r7.1, r8.1, fl.1, fl.2] }
+end
+
+pure fn gen_restore_tokens(state: UInt64, i: Int64, n_total: Int64) -> SampleTokensOut
+    let fl: (UInt64, UInt16) = if i < (2i64 * n_total) / 3i64 then
+        let p0: (UInt64, Bool) = rng_prob(state, 0.30)
+        let p1: (UInt64, Bool) = rng_prob(p0.0, 0.85)
+        let p2: (UInt64, Bool) = rng_prob(p1.0, 0.85)
+        let p3: (UInt64, Bool) = rng_prob(p2.0, 0.12)
+        let af: UInt16 = (if p0.1 then 1u16 else 0u16 end) | (if p1.1 then 2u16 else 0u16 end) | (if p2.1 then 4u16 else 0u16 end) | (if p3.1 then 8u16 else 0u16 end)
+        (p3.0, af)
+    else
+        rng_u16(state, 16u64)
+    end
+    let r0: (UInt64, UInt16) = rng_u16(fl.0, 4u64)
+    let r1: (UInt64, UInt16) = rng_u16(r0.0, 4u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 4u64)
+    let r3: (UInt64, UInt16) = rng_u16(r2.0, 4u64)
+    let r5: (UInt64, UInt16) = rng_u16(r3.0, 8u64)
+    SampleTokensOut { state: r5.0, tokens: [r0.1, r1.1, r2.1, r3.1, fl.1, r5.1] }
+end
+
+pure fn gen_affinity_tokens(state: UInt64, i: Int64, n_total: Int64) -> SampleTokensOut
+    let fl: (UInt64, UInt16) = if i < (2i64 * n_total) / 3i64 then
+        let p0: (UInt64, Bool) = rng_prob(state, 0.15)
+        let p1: (UInt64, Bool) = rng_prob(p0.0, 0.15)
+        let p2: (UInt64, Bool) = rng_prob(p1.0, 0.10)
+        let f: UInt16 = (if p0.1 then 0u16 else 1u16 end) | (if p1.1 then 0u16 else 2u16 end) | (if p2.1 then 0u16 else 4u16 end)
+        (p2.0, f)
+    else
+        rng_u16(state, 8u64)
+    end
+    let r0: (UInt64, UInt16) = rng_u16(fl.0, 4u64)
+    let r1: (UInt64, UInt16) = rng_u16(r0.0, 4u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 3u64)
+    let r3: (UInt64, UInt16) = rng_u16(r2.0, 4u64)
+    let r4: (UInt64, UInt16) = rng_u16(r3.0, 4u64)
+    let r5: (UInt64, UInt16) = rng_u16(r4.0, 4u64)
+    SampleTokensOut { state: r5.0, tokens: [r0.1, r1.1, r2.1, r3.1, r4.1, r5.1, fl.1] }
+end
+
+pure fn gen_context_arbiter_v2_tokens(state: UInt64, i: Int64, n_total: Int64) -> SampleTokensOut
+    let rd0: (UInt64, UInt16) = rng_u16(state, 4u64)
+    let fl: (UInt64, UInt16, UInt16) = if i < (2i64 * n_total) / 3i64 then
+        let p0: (UInt64, Bool) = rng_prob(rd0.0, 0.12)
+        let p1: (UInt64, Bool) = rng_prob(p0.0, 0.12)
+        let p2: (UInt64, Bool) = rng_prob(p1.0, 0.70)
+        let p3: (UInt64, Bool) = rng_prob(p2.0, 0.25)
+        let p4: (UInt64, Bool) = rng_prob(p3.0, 0.85)
+        let p5: (UInt64, Bool) = rng_prob(p4.0, 0.80)
+        let d_st: (UInt64, UInt16) = if p5.1 then rng_u16(p5.0, 2u64) else (p5.0, rd0.1) end
+        let f: UInt16 = (if p0.1 then 1u16 else 0u16 end) | (if p1.1 then 2u16 else 0u16 end) | (if p2.1 then 4u16 else 0u16 end) | (if p3.1 then 8u16 else 0u16 end) | (if p4.1 then 16u16 else 0u16 end)
+        (d_st.0, f, d_st.1)
+    else
+        let rf: (UInt64, UInt16) = rng_u16(rd0.0, 32u64)
+        (rf.0, rf.1, rd0.1)
+    end
+    let r0: (UInt64, UInt16) = rng_u16(fl.0, 8u64)
+    let r1: (UInt64, UInt16) = rng_u16(r0.0, 4u64)
+    let r2: (UInt64, UInt16) = rng_u16(r1.0, 5u64)
+    let r3: (UInt64, UInt16) = rng_u16(r2.0, 4u64)
+    let r4: (UInt64, UInt16) = rng_u16(r3.0, 5u64)
+    let r5: (UInt64, UInt16) = rng_u16(r4.0, 6u64)
+    let r6: (UInt64, UInt16) = rng_u16(r5.0, 4u64)
+    let r8: (UInt64, UInt16) = rng_u16(r6.0, 4u64)
+    SampleTokensOut { state: r8.0, tokens: [r0.1, r1.1, r2.1, r3.1, r4.1, r5.1, r6.1, fl.2, r8.1, fl.1] }
+end
+
+export pure fn gen_sample_tokens(model_kind: Int64, state: UInt64, idx: Int64, n_total: Int64) -> SampleTokensOut
+    if model_kind == 0i64 then
+        return gen_taper_v2_tokens(state, idx, n_total)
+    end
+    if model_kind == 1i64 then
+        return gen_start_v2_tokens(state)
+    end
+    if model_kind == 2i64 then
+        return gen_cost_v2_tokens(state)
+    end
+    if model_kind == 3i64 then
+        return gen_arbiter_tokens(state)
+    end
+    if model_kind == 4i64 then
+        return gen_admission_tokens(state, idx, n_total)
+    end
+    if model_kind == 5i64 then
+        return gen_value_tokens(state)
+    end
+    if model_kind == 6i64 then
+        return gen_context_taper_tokens(state, idx, n_total)
+    end
+    if model_kind == 7i64 then
+        return gen_restore_tokens(state, idx, n_total)
+    end
+    if model_kind == 8i64 then
+        return gen_affinity_tokens(state, idx, n_total)
+    end
+    if model_kind == 9i64 then
+        return gen_context_arbiter_v2_tokens(state, idx, n_total)
+    end
+    SampleTokensOut { state: state, tokens: [] }
+end
+
+# ==============================================================================
+# Differential Spec Entry Points (eval == go)
+# ==============================================================================
+
+export pure fn spec_trainer_smoke(tick: Int64) -> Bool
+    let sm: SplitMixOut = splitmix64_next(10901u64)
+    let am: Int64 = argmax_f64([1.0, 2.0, 3.0])
+    let g0: SampleTokensOut = gen_sample_tokens(0i64, 10901u64, 0i64, 100i64)
+    let o0: TaperOracleOut = taper_oracle(g0.tokens)
+    let g1: SampleTokensOut = gen_sample_tokens(1i64, 10902u64, 0i64, 100i64)
+    let o1: StartOracleOut = start_oracle(g1.tokens)
+    let g2: SampleTokensOut = gen_sample_tokens(2i64, 10903u64, 0i64, 100i64)
+    let o2: CostOracleOut = cost_oracle(g2.tokens)
+    let g3: SampleTokensOut = gen_sample_tokens(3i64, 10904u64, 0i64, 100i64)
+    let o3: ArbiterOracleOut = arbiter_oracle(g3.tokens)
+    let g4: SampleTokensOut = gen_sample_tokens(4i64, 20261u64, 0i64, 100i64)
+    let o4: AdmissionOracleOut = admission_oracle(g4.tokens)
+    let g5: SampleTokensOut = gen_sample_tokens(5i64, 20262u64, 0i64, 100i64)
+    let o5: ValueOracleOut = value_oracle(g5.tokens)
+    let g6: SampleTokensOut = gen_sample_tokens(6i64, 20263u64, 0i64, 100i64)
+    let o6: ContextTaperOracleOut = context_taper_oracle(g6.tokens)
+    let g7: SampleTokensOut = gen_sample_tokens(7i64, 20264u64, 0i64, 100i64)
+    let o7: RestoreOracleOut = restore_oracle(g7.tokens)
+    let g8: SampleTokensOut = gen_sample_tokens(8i64, 20265u64, 0i64, 100i64)
+    let o8: AffinityOracleOut = affinity_oracle(g8.tokens)
+    let g9: SampleTokensOut = gen_sample_tokens(9i64, 20266u64, 0i64, 100i64)
+    let o9: ContextArbiterV2OracleOut = context_arbiter_v2_oracle(g9.tokens)
+    tick >= 0i64 && sm.val != 0u64 && am == 2i64 && (g0.tokens.len() as Int64) == 15i64 && o0.action >= 0i64 && o1.prof >= 0i64 && o2.cls >= 0i64 && o3.directive >= 0i64 && o4.act >= 0i64 && o5.r16 >= o5.r4 && o5.r4 >= o5.r1 && o6.act >= 0i64 && o7.act >= 0i64 && o8.choice >= 0i64 && o9.dir >= 0i64
+end
+
+export pure fn prop_value_monotone(seed_in: Int64) -> Bool
+    let s: UInt64 = if seed_in < 0i64 then (0i64 - seed_in) as UInt64 else (seed_in + 1i64) as UInt64 end
+    let g: SampleTokensOut = gen_sample_tokens(5i64, s, 0i64, 100i64)
+    let o: ValueOracleOut = value_oracle(g.tokens)
+    o.r1 >= 0.0 && o.r4 >= o.r1 && o.r16 >= o.r4 && o.r16 <= 1.0 && o.miss >= 0.0 && o.miss <= 1.0 && o.restore_cls >= 0i64 && o.restore_cls <= 3i64
+end

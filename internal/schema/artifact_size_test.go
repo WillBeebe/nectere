@@ -17,6 +17,7 @@ const maxTrackedArtifactBytes = 1 << 20 // 1 MiB
 // exceed maxTrackedArtifactBytes, each pinned with its upper bound in bytes.
 var oversizedArtifactAllowlist = map[string]int64{
 	"experiments/latent-coordination/cogito/memory/elora/shared/learned/decisions.bin.gz": 4 << 20,
+	"internal/contextelastic/ce_app_fari_gen.go":                                          4 << 20,
 	"internal/swarm/testdata/member_pin_oracle.json":                                      4 << 20,
 }
 

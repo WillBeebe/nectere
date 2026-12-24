@@ -949,6 +949,8 @@ func (f *PeerSessions) ListFederationPeers(ctx context.Context, req swarm.Federa
 			if len(capInfo.AvailableTools) > 0 {
 				info.AvailableTools = slices.Clone(capInfo.AvailableTools)
 			}
+			info.SpeculumOperatorID = strings.TrimSpace(capInfo.SpeculumOperatorID)
+			info.SpeculumPublicKey = strings.TrimSpace(capInfo.SpeculumPublicKey)
 		} else {
 			info.State = "directory"
 			info.Online = online

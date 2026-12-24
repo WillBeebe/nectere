@@ -156,6 +156,8 @@ func main() {
 		}
 	case "context-serve":
 		cmdContextServe(args)
+	case "export":
+		cmdExport(args)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", cmd)
 		usage()
@@ -253,7 +255,9 @@ Commands:
   daemon <start|status|stop|url> [--host auto|antigravity|codex|cursor] [--json]
                                          Manage self-hosted Nectere daemon (dag-runner) lifecycle
   memoria metrics [--since 24h] [--json] Query durable Memoria daemon & root metrics via running daemon
-  context-serve                          Serve @nectere ContextProviderService over stdio JSON-RPC 2.0`)
+  context-serve                          Serve @nectere ContextProviderService over stdio JSON-RPC 2.0
+  export <--html|--validate|--repro|--demo> [flags] [files...]
+                                         Validate agent-report/v1 audits (-no-duplicates, -strict-events, -at) or render offline strict-CSP HTML`)
 }
 
 func cmdValidate(args []string) {

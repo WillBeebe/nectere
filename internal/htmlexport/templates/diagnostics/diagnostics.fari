@@ -1,0 +1,144 @@
+fari 4
+
+choice Intent
+    ToggleDetails
+end
+
+choice PanelState
+    Closed
+    Open
+end
+
+record SkippedItem
+    key : Ascii<1,32>
+    header : Utf8<1,160>
+    detail : Utf8<1,320>
+end
+
+record InvalidItem
+    key : Ascii<1,32>
+    code : Ascii<1,64>
+    source : Utf8<1,160>
+    index_label : Ascii<1,48>
+    message : Utf8<1,512>
+    has_raw_sha : Bool
+    raw_sha_short : Ascii<0,32>
+    size_label : Ascii<1,48>
+    checked_at : Ascii<1,64>
+    has_snippet : Bool
+    raw_snippet : Utf8<0,560>
+end
+
+record DiagnosticsModel
+    show_empty : Bool
+    empty_with_invalid : Bool
+    empty_no_inputs : Bool
+    empty_lead : Utf8<0,256>
+    schema : Ascii<1,64>
+    generator : Ascii<1,128>
+    dedupe_policy : Ascii<1,32>
+    show_skipped : Bool
+    skipped_heading : Utf8<0,128>
+    skipped_count_label : Ascii<0,64>
+    skipped_meta : Ascii<1,64>
+    skipped : Window<SkippedItem,16>
+    show_invalid : Bool
+    invalid_count_label : Ascii<0,64>
+    invalid : Window<InvalidItem,8>
+    show_footer : Bool
+end
+
+decision reduce(s: PanelState, e: Intent) -> PanelState ! {}
+    return match s | e
+        Closed | ToggleDetails -> Open
+        Open   | ToggleDetails -> Closed
+    end
+end
+
+export surface diagnostics_view(m: DiagnosticsModel) emits Intent using reduce from Closed profile "surface-v3"
+    when m.show_empty
+        group(class="empty-state", label="Empty dashboard state")
+            when m.empty_with_invalid
+                text(class="section-title", value="No valid reports to display")
+                text(class="empty-copy", value=m.empty_lead)
+            end
+            when m.empty_no_inputs
+                text(class="section-title", value="No reports ingested")
+                text(class="empty-copy", value="This standalone console was rendered with zero report inputs. Generate a dashboard by passing agent-report/v1 JSON files:")
+                pre(class="code-block", value="go run ./cmd/legatus render -out dashboard.html fixtures/*.json")
+            end
+        end
+    end
+    when m.show_skipped
+        group(class="skipped-section", label="Deduplicated Reports")
+            group(class="section-heading", label="Deduplicated Reports heading")
+                text(class="section-title", value=m.skipped_heading)
+                text(class="section-count", value=m.skipped_count_label)
+            end
+            disclosure(open=false, label="Inspect omitted duplicate provenance", summary=m.skipped_meta, toggle=ToggleDetails, class="evidence-panel")
+                group(class="evidence-body", label="Omitted duplicate table")
+                    table(label="Omitted duplicate provenance", class="kv-table")
+                        tbody()
+                            each s in m.skipped key s.key
+                                tr()
+                                    th(scope="row", text=s.header)
+                                    td()
+                                        text(value=s.detail)
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    when m.show_invalid
+        group(class="invalid-section", label="Invalid and Rejected Inputs")
+            group(class="section-heading", label="Invalid and Rejected Inputs")
+                text(class="section-title", value="Invalid & Rejected Inputs")
+                text(class="section-count", value=m.invalid_count_label)
+            end
+            group(class="report-list", label="Rejected inputs")
+                each inv in m.invalid key inv.key
+                    group(class="invalid-card", label=inv.source)
+                        group(class="card-header", label=inv.index_label)
+                            group(class="card-title-group", label=inv.code)
+                                text(class=classes("badge", "badge-invalid"), value=inv.code)
+                                text(class="project-name", value=inv.source)
+                            end
+                            text(class="card-index", value=inv.index_label)
+                        end
+                        text(class="invalid-message", value=inv.message)
+                        group(class="card-provenance-strip", label="Input provenance")
+                            when inv.has_raw_sha
+                                text(value="Raw SHA-256: ")
+                                code(value=inv.raw_sha_short)
+                            end
+                            text(value="Size: ")
+                            code(value=inv.size_label)
+                            text(value="Checked: ")
+                            code(value=inv.checked_at)
+                        end
+                        when inv.has_snippet
+                            disclosure(open=false, label="Inspect escaped raw excerpt", summary="Inspect escaped raw excerpt (truncated preview)", toggle=ToggleDetails, class="evidence-panel")
+                                group(class="evidence-body", label="Raw excerpt")
+                                    pre(class="code-block", value=inv.raw_snippet)
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    when m.show_footer
+        group(class="site-footer", label="Dashboard footer")
+            text(value="Generated offline by ")
+            code(value=m.generator)
+            text(value=" - schema ")
+            code(value=m.schema)
+            text(value="Zero external assets - Strict CSP - Checked Fari surfaces and Go html/template")
+        end
+    end
+end

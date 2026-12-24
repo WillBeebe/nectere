@@ -1,0 +1,21 @@
+generator rs_k
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 16
+end
+
+property reviewsettle_invariants_hold
+    forall k: Int64 from rs_k
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_verify_reviewsettle(k) == true
+end
+
+scenario reviewsettle_sanity
+    entry spec_verify_reviewsettle
+    seed 42
+    given k 2
+    at 0ms spec_verify_reviewsettle
+    expect rs_ok spec_verify_reviewsettle(k) == true "review board, precheck, auto-settle, resolution validation, rework escalation, and accept-all invariants hold"
+end

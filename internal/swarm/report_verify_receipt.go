@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -20,10 +21,12 @@ import (
 	"weak"
 
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker/speculumattest"
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/speculum"
 )
 
 const (
@@ -99,20 +102,25 @@ func (m *Manager) BuildBroker() *buildbroker.Broker {
 // TaskTerminalBindingV3.Manifest (slot="verify_receipt") so cross-family
 // witnesses share one verified zero-LLM-token BuildBroker execution receipt.
 type ReportVerifyReceipt struct {
-	SchemaVersion      string                       `json:"schema_version"`
-	TaskName           string                       `json:"task_name"`
-	Generation         uint64                       `json:"generation"`
-	Packages           []string                     `json:"packages"`
-	Status             string                       `json:"status"` // "pass" | "fail"
-	ExitCode           int                          `json:"exit_code"`
-	DurationMs         int64                        `json:"duration_ms"`
-	CacheKey           string                       `json:"cache_key,omitempty"`
-	CacheHit           bool                         `json:"cache_hit"`
-	Coalesced          bool                         `json:"coalesced"`
-	BrokerPublicKeyHex string                       `json:"broker_public_key_hex"`
-	ReceiptDigest      string                       `json:"receipt_digest"`
-	Summary            string                       `json:"summary"`
-	Receipt            buildbroker.ExecutionReceipt `json:"receipt"`
+	SchemaVersion      string                                `json:"schema_version"`
+	TaskName           string                                `json:"task_name"`
+	Generation         uint64                                `json:"generation"`
+	Packages           []string                              `json:"packages"`
+	Status             string                                `json:"status"` // "pass" | "fail"
+	ExitCode           int                                   `json:"exit_code"`
+	DurationMs         int64                                 `json:"duration_ms"`
+	CacheKey           string                                `json:"cache_key,omitempty"`
+	CacheHit           bool                                  `json:"cache_hit"`
+	Coalesced          bool                                  `json:"coalesced"`
+	BrokerPublicKeyHex string                                `json:"broker_public_key_hex"`
+	ReceiptDigest      string                                `json:"receipt_digest"`
+	Summary            string                                `json:"summary"`
+	Receipt            buildbroker.ExecutionReceipt          `json:"receipt"`
+	SpeculumEnvelope   *speculum.ExtendedAttestationEnvelope `json:"speculum_envelope,omitempty"`
+	SpeculumDigest     string                                `json:"speculum_digest,omitempty"`
+	SpeculumVerdict    string                                `json:"speculum_verdict,omitempty"`
+	SpeculumPublicKey  *nex.Public                           `json:"speculum_public_key,omitempty"`
+	SpeculumReason     string                                `json:"speculum_reason,omitempty"`
 }
 
 // ParseReportVerifyReceipt decodes a stored verify_receipt artifact payload.
@@ -143,6 +151,26 @@ func VerifyReportReceipt(att ReportVerifyReceipt) error {
 	wantDigest := nex.Hash(att.Receipt)
 	if att.ReceiptDigest != "" && att.ReceiptDigest != wantDigest {
 		return fmt.Errorf("verify_receipt digest mismatch: got %q want %q", att.ReceiptDigest, wantDigest)
+	}
+	if att.SpeculumVerdict == speculumattest.VerdictAttested && att.SpeculumEnvelope == nil {
+		return errors.New("verify_receipt: speculum_verdict is attested but speculum_envelope is missing")
+	}
+	if att.SpeculumEnvelope != nil {
+		if att.SpeculumPublicKey == nil {
+			return errors.New("verify_receipt: speculum_envelope present without speculum_public_key")
+		}
+		if _, _, err := speculum.VerifyExtendedAttestation(att.SpeculumEnvelope, *att.SpeculumPublicKey); err != nil {
+			return fmt.Errorf("verify_receipt: Speculum VerifyExtendedAttestation failed: %w", err)
+		}
+		if att.SpeculumDigest != "" {
+			if rawEnv, mErr := json.Marshal(att.SpeculumEnvelope); mErr == nil {
+				sum := sha256.Sum256(rawEnv)
+				wantSpecDigest := hex.EncodeToString(sum[:])
+				if att.SpeculumDigest != wantSpecDigest {
+					return fmt.Errorf("verify_receipt: speculum_digest mismatch: got %q want %q", att.SpeculumDigest, wantSpecDigest)
+				}
+			}
+		}
 	}
 	return nil
 }
@@ -710,6 +738,29 @@ func (m *Manager) maybeAutoVerifyOnReport(
 		ReceiptDigest:      receiptDigest,
 		Summary:            summary,
 		Receipt:            res.Receipt.Clone(),
+	}
+	if res.Attestation != nil {
+		att.SpeculumVerdict = res.Attestation.Verdict
+		att.SpeculumDigest = res.Attestation.Digest
+		att.SpeculumReason = res.Attestation.Reason
+		if len(res.Attestation.EnvelopeJSON) > 0 {
+			var env speculum.ExtendedAttestationEnvelope
+			if uErr := json.Unmarshal(res.Attestation.EnvelopeJSON, &env); uErr == nil {
+				att.SpeculumEnvelope = &env
+			}
+		}
+		if len(res.Attestation.PublicKeyJSON) > 0 {
+			var spPub nex.Public
+			if uErr := json.Unmarshal(res.Attestation.PublicKeyJSON, &spPub); uErr == nil {
+				att.SpeculumPublicKey = &spPub
+			}
+		}
+	} else if res.Receipt.InputManifest != nil && (res.Receipt.InputManifest.Mutable || !res.Receipt.InputManifest.Complete) {
+		att.SpeculumVerdict = speculumattest.VerdictUnverifiable
+		att.SpeculumReason = firstNonEmptyStr(strings.TrimSpace(res.Receipt.InputManifest.IncompleteReason), "mutable or incomplete execution inputs")
+	}
+	if err := VerifyReportReceipt(att); err != nil {
+		return nil, nex.ArtifactRef{}, fmt.Errorf("verify report receipt %s/%s: %w", swarmID, taskName, err)
 	}
 	raw, err := json.Marshal(att)
 	if err != nil {

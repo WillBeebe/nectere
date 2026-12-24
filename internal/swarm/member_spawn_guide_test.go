@@ -4,6 +4,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 )
@@ -228,5 +229,49 @@ func TestSpawnModelGuideRejectsWritablePinAndSwitch(t *testing.T) {
 	}
 	if h.mgr.dynamicModel.targetPassesCommitGuardsLocked(ls, task, member, TaperRungDecision{Enum: denied, CostRank: 2}) {
 		t.Fatal("taper accepted restricted model for writable work")
+	}
+}
+
+func TestSpawnModelGuideBlocks1PWorkerTo3PHijackAndAllows3PVerifierChoice(t *testing.T) {
+	h := newCascadeHarness(t)
+	now := time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC)
+	reset := now.Add(6 * time.Hour).Format(time.RFC3339)
+
+	// 1. An unpinned 1P Google worker on a "design" task must stay on 1P Google
+	// and never be silently hijacked onto 3P OpenAI (e.g. gpt-6.3-astra) solely
+	// because a 3P model guide scored higher.
+	workerModels := []lsclient.ModelInfo{
+		{Label: "Gemini Flash", ModelEnum: "flash", BucketID: "g-flash", QuotaKnown: true, QuotaPct: 90, ResetTime: reset},
+		{Label: "Gemini Pro Next", ModelEnum: "pro-next", BucketID: "g-pro", QuotaKnown: true, QuotaPct: 85, ResetTime: reset},
+		{Label: "architecture", ModelEnum: "gpt-6.3-astra", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
+	}
+	workerGuide := spawnModelGuide{work: modelGuideWork(RoleWorker, CostTierCritical, false, "Design the storage architecture")}
+	workerReq := CascadeRequest{Role: RoleWorker, QuotaClass: QuotaClassWorker, Requested: "pro-next", IsAuto: true, CostTier: CostTierCritical, Now: now}
+	gotWorker, err := h.mgr.resolveSpawnCascade(workerModels, workerReq, workerGuide, true)
+	noErr(t, err, "resolveSpawnCascade worker")
+	if Is3PQuotaFamily(gotWorker.Family) || gotWorker.Resolved.Enum == "gpt-6.3-astra" {
+		t.Fatalf("1P Google worker was hijacked onto 3P model: %+v", gotWorker)
+	}
+
+	// 2. A 3P verifier under RequireStrictCrossFamily can pick a higher-scoring
+	// 3P family (OpenAI over Anthropic) while staying strictly cross-family vs 1P Google.
+	verModels := []lsclient.ModelInfo{
+		{Label: "regular", ModelEnum: "claude-opus-4-6", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
+		{Label: "review-specialist", ModelEnum: "gpt-6.3-astra", BucketID: "3p-wtu-daily", QuotaKnown: true, QuotaPct: 95, ResetTime: reset},
+	}
+	verGuide := spawnModelGuide{work: modelGuideWork(RoleVerifier, CostTierComplex, true, "Review deliverable")}
+	verReq := CascadeRequest{
+		Role:                     RoleVerifier,
+		QuotaClass:               QuotaClassVerifier,
+		Requested:                "claude-opus-4-6",
+		IsAuto:                   true,
+		RequireStrictCrossFamily: true,
+		CostTier:                 CostTierComplex,
+		Now:                      now,
+	}
+	gotVer, err := h.mgr.resolveSpawnCascade(verModels, verReq, verGuide, true)
+	noErr(t, err, "resolveSpawnCascade verifier")
+	if gotVer.Resolved.Enum != "gpt-6.3-astra" {
+		t.Fatalf("expected 3P verifier to upgrade to higher-scoring 3P OpenAI reviewer, got %+v", gotVer)
 	}
 }

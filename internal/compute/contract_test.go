@@ -15,7 +15,7 @@ import (
 	"github.com/WillBeebe/fabrica"
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/nexum/v3/session"
-	"github.com/WillBeebe/pactum"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 func contractTestHash(label string) string {

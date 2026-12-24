@@ -1,0 +1,2245 @@
+fari 5
+
+export application decisions_textproto
+
+profile
+    name "decisions_textproto_f5"
+    max_loop_steps 67108864
+    max_alloc_bytes 268435456
+    max_call_depth 32
+    max_type_nodes 524288
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record StrResOut
+    ok: Bool
+    err_msg: Utf8<0, 256>
+    value: Utf8<0, 2097152>
+end
+
+export record MarshalChoiceOptIn
+    key: Bytes<0, 512>
+    val: Bytes<0, 8192>
+end
+
+export record MarshalQuestionIn
+    key: Bytes<0, 256>
+    instructions: Seq<Bytes<0, 32768>, 0, 32>
+    kind: Int64
+    noul_has_criteria: Bool
+    noul_true_desc: Bytes<0, 8192>
+    noul_false_desc: Bytes<0, 8192>
+    choice_opts: Seq<MarshalChoiceOptIn, 0, 64>
+    choice_include_none: Bool
+    score_levels: Seq<Bytes<0, 4096>, 0, 64>
+end
+
+export record MarshalReqIn
+    model: Bytes<0, 512>
+    input_texts: Seq<Bytes<0, 131072>, 0, 64>
+    temp_str: Utf8<0, 64>
+    execution_mode: Utf8<0, 128>
+    questions: Seq<MarshalQuestionIn, 0, 1000>
+end
+
+export record StrFloatEntryOut
+    key: Utf8<0, 512>
+    val: Float64
+end
+
+export record StrIntEntryOut
+    key: Utf8<0, 512>
+    val: Int64
+end
+
+export record IntFloatEntryOut
+    key: Int64
+    val: Float64
+end
+
+export record IntStrEntryOut
+    key: Int64
+    val: Utf8<0, 4096>
+end
+
+export record ParsedNoulOut
+    present: Bool
+    value: Bool
+    noul: Float64
+    true_prob: Float64
+    false_prob: Float64
+    true_ll: Float64
+    false_ll: Float64
+end
+
+export record ParsedChoiceOut
+    present: Bool
+    choice: Utf8<0, 512>
+    probs: Seq<StrFloatEntryOut, 0, 256>
+    lls: Seq<StrFloatEntryOut, 0, 256>
+end
+
+export record ParsedScoreOut
+    present: Bool
+    score: Float64
+    most_likely_level: Int64
+    variance: Float64
+    probs: Seq<IntFloatEntryOut, 0, 128>
+    lls: Seq<IntFloatEntryOut, 0, 128>
+    legend: Seq<IntStrEntryOut, 0, 128>
+end
+
+export record ParsedAnswerEntryOut
+    key: Utf8<0, 512>
+    confidence: Float64
+    applicability: Float64
+    abstention_ll: Float64
+    noul: ParsedNoulOut
+    choice: ParsedChoiceOut
+    score: ParsedScoreOut
+end
+
+export record ParsedRespOut
+    ok: Bool
+    err_msg: Utf8<0, 256>
+    answers: Seq<ParsedAnswerEntryOut, 0, 1000>
+    has_feedback: Bool
+    block_reason: Utf8<0, 256>
+    block_reason_msg: Utf8<0, 16384>
+    has_usage: Bool
+    total_input_tokens: Int64
+    total_output_tokens: Int64
+    total_tokens: Int64
+    input_by_modality: Seq<StrIntEntryOut, 0, 64>
+end
+
+record TpTok
+    kind: Int64
+    text: Utf8<0, 16384>
+end
+
+record TokChunk
+    items: Seq<TpTok, 0, 256>
+end
+
+pure fn hex_nibble(n: UInt8) -> Utf8<0, 2>
+    let h: Seq<Utf8<0, 2>, 0, 16> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    h.get((n & 15u8) as UInt64).unwrap_or("0")
+end
+
+pure fn hex_byte_str(b: UInt8) -> Utf8<0, 4>
+    let hi: Utf8<0, 2> = hex_nibble(b >> 4u8)
+    let lo: Utf8<0, 2> = hex_nibble(b & 15u8)
+    let parts: Seq<Utf8<0, 2>, 0, 2> = [hi, lo]
+    let r: Result<Utf8<0, 4>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "00" end
+end
+
+pure fn esc_hex_byte(b: UInt8) -> Utf8<0, 131072>
+    let pfx: Utf8<0, 4> = "\\x"
+    let hx: Utf8<0, 4> = hex_byte_str(b)
+    let parts: Seq<Utf8<0, 4>, 0, 2> = [pfx, hx]
+    let r: Result<Utf8<0, 131072>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "\\x00" end
+end
+
+pure fn dec_digit_str(d: Int64) -> Utf8<0, 2>
+    let digs: Seq<Utf8<0, 2>, 0, 10> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    if d < 0i64 || d > 9i64 then "0" else digs.get(d as UInt64).unwrap_or("0") end
+end
+
+pure fn fmt_pos_i64(n_in: Int64) -> Utf8<0, 24>
+    if n_in <= 0i64 then
+        return "0"
+    end
+    let digs: Seq<Utf8<0, 2>, 0, 24> = repeat max_iters 24 with v: Int64 = n_in, acc: Seq<Utf8<0, 2>, 0, 24> = []
+        let cv: Int64 = v
+        let cacc: Seq<Utf8<0, 2>, 0, 24> = acc
+        if cv <= 0i64 then
+            break cacc
+        end
+        let r: Result<Seq<Utf8<0, 2>, 0, 24>, Unit> = cacc.append(dec_digit_str(cv % 10i64))
+        let na: Seq<Utf8<0, 2>, 0, 24> = match r Ok(o) -> o Err(_) -> cacc end
+        continue(cv / 10i64, na)
+    end
+    let rev: Seq<Utf8<0, 2>, 0, 24> = digs.reverse()
+    let r: Result<Utf8<0, 24>, Unit> = str_join(rev, "")
+    match r Ok(s) -> s Err(_) -> "0" end
+end
+
+pure fn utf8_valid_width(raw: Bytes<0, 131072>, i: Int64, n: Int64) -> Int64
+    let b0: UInt8 = raw.at(i as UInt64).unwrap_or(0u8)
+    if b0 < 128u8 then
+        return 1i64
+    end
+    if b0 >= 194u8 && b0 <= 223u8 then
+        if i + 1i64 < n then
+            let b1: UInt8 = raw.at((i + 1i64) as UInt64).unwrap_or(0u8)
+            if b1 >= 128u8 && b1 <= 191u8 then
+                return 2i64
+            end
+        end
+        return 0i64
+    end
+    if b0 >= 224u8 && b0 <= 239u8 then
+        if i + 2i64 < n then
+            let b1: UInt8 = raw.at((i + 1i64) as UInt64).unwrap_or(0u8)
+            let b2: UInt8 = raw.at((i + 2i64) as UInt64).unwrap_or(0u8)
+            let b1_lo: UInt8 = if b0 == 224u8 then 160u8 else 128u8 end
+            let b1_hi: UInt8 = if b0 == 237u8 then 159u8 else 191u8 end
+            if b1 >= b1_lo && b1 <= b1_hi && b2 >= 128u8 && b2 <= 191u8 then
+                return 3i64
+            end
+        end
+        return 0i64
+    end
+    if b0 >= 240u8 && b0 <= 244u8 then
+        if i + 3i64 < n then
+            let b1: UInt8 = raw.at((i + 1i64) as UInt64).unwrap_or(0u8)
+            let b2: UInt8 = raw.at((i + 2i64) as UInt64).unwrap_or(0u8)
+            let b3: UInt8 = raw.at((i + 3i64) as UInt64).unwrap_or(0u8)
+            let b1_lo: UInt8 = if b0 == 240u8 then 144u8 else 128u8 end
+            let b1_hi: UInt8 = if b0 == 244u8 then 143u8 else 191u8 end
+            if b1 >= b1_lo && b1 <= b1_hi && b2 >= 128u8 && b2 <= 191u8 && b3 >= 128u8 && b3 <= 191u8 then
+                return 4i64
+            end
+        end
+        return 0i64
+    end
+    0i64
+end
+
+pure fn app_qpart(xs: Seq<Utf8<0, 131072>, 0, 1024>, v: Utf8<0, 131072>) -> Seq<Utf8<0, 131072>, 0, 1024>
+    let r: Result<Seq<Utf8<0, 131072>, 0, 1024>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_chunk_524k(chunks: Seq<Utf8<0, 1048576>, 0, 256>, s: Utf8<0, 1048576>) -> (Bool, Seq<Utf8<0, 1048576>, 0, 256>)
+    let ar: Result<Seq<Utf8<0, 1048576>, 0, 256>, Unit> = chunks.append(s)
+    match ar Ok(o) -> (true, o) Err(_) -> (false, chunks) end
+end
+
+pure fn bytes_to_utf8_131k(bs: Bytes<0, 131072>) -> Utf8<0, 131072>
+    let fr: Result<Utf8<0, 131072>, Unit> = from_bytes(bs)
+    match fr Ok(u) -> u Err(_) -> "" end
+end
+
+pure fn bytes_to_utf8_16k(bs: Bytes<0, 16384>) -> Utf8<0, 16384>
+    let fr: Result<Utf8<0, 16384>, Unit> = from_bytes(bs)
+    match fr Ok(u) -> u Err(_) -> "" end
+end
+
+pure fn flush_qparts(chunks: Seq<Utf8<0, 1048576>, 0, 256>, cur: Seq<Utf8<0, 131072>, 0, 1024>) -> (Bool, Seq<Utf8<0, 1048576>, 0, 256>)
+    if (cur.len() as Int64) == 0i64 then
+        return (true, chunks)
+    end
+    let jr: Result<Utf8<0, 1048576>, Unit> = str_join(cur, "")
+    match jr
+        Ok(s) -> app_chunk_524k(chunks, s)
+        Err(_) -> (false, chunks)
+    end
+end
+
+pure fn push_qpart(chunks: Seq<Utf8<0, 1048576>, 0, 256>, cur: Seq<Utf8<0, 131072>, 0, 1024>, s: Utf8<0, 131072>) -> (Bool, Seq<Utf8<0, 1048576>, 0, 256>, Seq<Utf8<0, 131072>, 0, 1024>)
+    if (cur.len() as Int64) >= 1024i64 then
+        let fl: (Bool, Seq<Utf8<0, 1048576>, 0, 256>) = flush_qparts(chunks, cur)
+        if !fl.0 then
+            return (false, chunks, cur)
+        end
+        return (true, fl.1, app_qpart([], s))
+    end
+    (true, chunks, app_qpart(cur, s))
+end
+
+export pure fn quote_textproto_bytes(raw: Bytes<0, 131072>) -> StrResOut
+    let n: Int64 = raw.len() as Int64
+    let st: (Bool, Seq<Utf8<0, 1048576>, 0, 256>, Seq<Utf8<0, 131072>, 0, 1024>, Int64) = repeat max_iters 131074 with i: Int64 = 0i64, run_start: Int64 = 0i64, ok: Bool = true, chunks: Seq<Utf8<0, 1048576>, 0, 256> = [], cur: Seq<Utf8<0, 131072>, 0, 1024> = ["\""]
+        let ci: Int64 = i
+        let crs: Int64 = run_start
+        let cok: Bool = ok
+        let cch: Seq<Utf8<0, 1048576>, 0, 256> = chunks
+        let ccur: Seq<Utf8<0, 131072>, 0, 1024> = cur
+        if !cok || ci >= n then
+            break (cok, cch, ccur, crs)
+        end
+        let b0: UInt8 = raw.at(ci as UInt64).unwrap_or(0u8)
+        let w: Int64 = if b0 < 128u8 then 1i64 else utf8_valid_width(raw, ci, n) end
+        let is_plain: Bool = if w > 1i64 then true else if w == 1i64 then (b0 >= 32u8 && b0 <= 126u8 && b0 != 34u8 && b0 != 92u8) else false end end
+        if is_plain then
+            continue(ci + w, crs, true, cch, ccur)
+        end
+        let p1: (Bool, Seq<Utf8<0, 1048576>, 0, 256>, Seq<Utf8<0, 131072>, 0, 1024>) = if ci > crs then
+            let sl: Result<Bytes<0, 131072>, Unit> = raw.slice(crs as UInt64, ci as UInt64)
+            let run_s: Utf8<0, 131072> = match sl Ok(bs) -> bytes_to_utf8_131k(bs) Err(_) -> "" end
+            push_qpart(cch, ccur, run_s)
+        else
+            (true, cch, ccur)
+        end
+        if !p1.0 then
+            break (false, cch, ccur, crs)
+        end
+        let esc: Utf8<0, 131072> = if w == 0i64 then
+            esc_hex_byte(b0)
+        else if b0 == 34u8 then
+            "\\\""
+        else if b0 == 92u8 then
+            "\\\\"
+        else if b0 == 10u8 then
+            "\\n"
+        else if b0 == 13u8 then
+            "\\r"
+        else if b0 == 9u8 then
+            "\\t"
+        else
+            esc_hex_byte(b0)
+        end end end end end end
+        let p2: (Bool, Seq<Utf8<0, 1048576>, 0, 256>, Seq<Utf8<0, 131072>, 0, 1024>) = push_qpart(p1.1, p1.2, esc)
+        continue(ci + 1i64, ci + 1i64, p2.0, p2.1, p2.2)
+    end
+    if !st.0 then
+        return StrResOut { ok: false, err_msg: "textproto: quoted string exceeded capacity", value: "" }
+    end
+    let p_tail: (Bool, Seq<Utf8<0, 1048576>, 0, 256>, Seq<Utf8<0, 131072>, 0, 1024>) = if n > st.3 then
+        let sl: Result<Bytes<0, 131072>, Unit> = raw.slice(st.3 as UInt64, n as UInt64)
+        let run_s: Utf8<0, 131072> = match sl Ok(bs) -> bytes_to_utf8_131k(bs) Err(_) -> "" end
+        push_qpart(st.1, st.2, run_s)
+    else
+        (true, st.1, st.2)
+    end
+    if !p_tail.0 then
+        return StrResOut { ok: false, err_msg: "textproto: quoted string exceeded capacity", value: "" }
+    end
+    let p_end: (Bool, Seq<Utf8<0, 1048576>, 0, 256>, Seq<Utf8<0, 131072>, 0, 1024>) = push_qpart(p_tail.1, p_tail.2, "\"")
+    if !p_end.0 then
+        return StrResOut { ok: false, err_msg: "textproto: quoted string exceeded capacity", value: "" }
+    end
+    let fl: (Bool, Seq<Utf8<0, 1048576>, 0, 256>) = flush_qparts(p_end.1, p_end.2)
+    if !fl.0 then
+        return StrResOut { ok: false, err_msg: "textproto: quoted string exceeded capacity", value: "" }
+    end
+    let joined: Result<Utf8<0, 2097152>, Unit> = str_join(fl.1, "")
+    match joined
+        Ok(out) -> StrResOut { ok: true, err_msg: "", value: out }
+        Err(_) -> StrResOut { ok: false, err_msg: "textproto: quoted string exceeded 2 MiB", value: "" }
+    end
+end
+
+export pure fn marshal_quota_bucket_extension(bucket: Utf8<0, 2048>) -> StrResOut
+    let b: Utf8<0, 2048> = bucket.trim()
+    let n: Int64 = b.byte_len() as Int64
+    let slash: Int64 = repeat max_iters 2050 with i: Int64 = 0i64, pos: Int64 = -1i64
+        let ci: Int64 = i
+        let cp: Int64 = pos
+        if cp >= 0i64 || ci >= n then
+            break cp
+        end
+        let ch: UInt8 = b.byte_at(ci as UInt64).unwrap_or(0u8)
+        continue(ci + 1i64, if ch == 47u8 then ci else -1i64 end)
+    end
+    if slash < 0i64 then
+        return StrResOut { ok: false, err_msg: "decisions: invalid quota bucket (want team/name)", value: "" }
+    end
+    let t_res: Result<Utf8<0, 2048>, Unit> = b.byte_slice(0u64, slash as UInt64)
+    let n_res: Result<Utf8<0, 2048>, Unit> = b.byte_slice((slash + 1i64) as UInt64, n as UInt64)
+    let team: Utf8<0, 2048> = match t_res Ok(s) -> s.trim() Err(_) -> "" end
+    let name: Utf8<0, 2048> = match n_res Ok(s) -> s.trim() Err(_) -> "" end
+    if team == "" || name == "" || name.contains("/") then
+        return StrResOut { ok: false, err_msg: "decisions: invalid quota bucket (want team/name)", value: "" }
+    end
+    let qt: StrResOut = quote_textproto_bytes(team.to_bytes())
+    let qn: StrResOut = quote_textproto_bytes(name.to_bytes())
+    if !qt.ok || !qn.ok then
+        return StrResOut { ok: false, err_msg: "decisions: quota bucket quote failed", value: "" }
+    end
+    let parts: Seq<Utf8<0, 2097152>, 0, 5> = [
+        "[beyond.QuotaBucketExtension.message_set_extension] {\n  quota_bucket_key {\n    team: ",
+        qt.value,
+        "\n    name: ",
+        qn.value,
+        "\n  }\n}\n"
+    ]
+    let out: Result<Utf8<0, 2097152>, Unit> = str_join(parts, "")
+    match out
+        Ok(s) -> StrResOut { ok: true, err_msg: "", value: s }
+        Err(_) -> StrResOut { ok: false, err_msg: "decisions: quota bucket output overflow", value: "" }
+    end
+end
+
+pure fn put_str512_bool(m: Map<Utf8<0, 512>, Bool, 1000>, k: Utf8<0, 512>, v: Bool) -> Map<Utf8<0, 512>, Bool, 1000>
+    let r: Result<Map<Utf8<0, 512>, Bool, 1000>, Unit> = m.put(k, v)
+    match r Ok(o) -> o Err(_) -> m end
+end
+
+pure fn app_str512_1000(xs: Seq<Utf8<0, 512>, 0, 1000>, v: Utf8<0, 512>) -> Seq<Utf8<0, 512>, 0, 1000>
+    let r: Result<Seq<Utf8<0, 512>, 0, 1000>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+export pure fn ordered_question_keys(
+    keys: Seq<Utf8<0, 512>, 0, 1000>,
+    order: Seq<Utf8<0, 512>, 0, 1000>
+) -> Seq<Utf8<0, 512>, 0, 1000>
+    let nk: Int64 = keys.len() as Int64
+    let init_pres: Map<Utf8<0, 512>, Bool, 1000> = map_new()
+    let present: Map<Utf8<0, 512>, Bool, 1000> = repeat max_iters 1002 with i: Int64 = 0i64, m: Map<Utf8<0, 512>, Bool, 1000> = init_pres
+        let ci: Int64 = i
+        let cm: Map<Utf8<0, 512>, Bool, 1000> = m
+        if ci >= nk then
+            break cm
+        end
+        let k: Utf8<0, 512> = keys.get(ci as UInt64).unwrap_or("")
+        continue(ci + 1i64, put_str512_bool(cm, k, true))
+    end
+    let no: Int64 = order.len() as Int64
+    let init_seen: Map<Utf8<0, 512>, Bool, 1000> = map_new()
+    let st: (Map<Utf8<0, 512>, Bool, 1000>, Seq<Utf8<0, 512>, 0, 1000>) = repeat max_iters 1002 with i: Int64 = 0i64, seen: Map<Utf8<0, 512>, Bool, 1000> = init_seen, out: Seq<Utf8<0, 512>, 0, 1000> = []
+        let ci: Int64 = i
+        let cseen: Map<Utf8<0, 512>, Bool, 1000> = seen
+        let cout: Seq<Utf8<0, 512>, 0, 1000> = out
+        if ci >= no then
+            break (cseen, cout)
+        end
+        let k: Utf8<0, 512> = order.get(ci as UInt64).unwrap_or("")
+        if present.get(k).unwrap_or(false) && !cseen.get(k).unwrap_or(false) then
+            continue(ci + 1i64, put_str512_bool(cseen, k, true), app_str512_1000(cout, k))
+        end
+        continue(ci + 1i64, cseen, cout)
+    end
+    let seen: Map<Utf8<0, 512>, Bool, 1000> = st.0
+    let sorted_keys: Seq<Utf8<0, 512>, 0, 1000> = present.keys()
+    let nsk: Int64 = sorted_keys.len() as Int64
+    repeat max_iters 1002 with i: Int64 = 0i64, out: Seq<Utf8<0, 512>, 0, 1000> = st.1
+        let ci: Int64 = i
+        let cout: Seq<Utf8<0, 512>, 0, 1000> = out
+        if ci >= nsk then
+            break cout
+        end
+        let k: Utf8<0, 512> = sorted_keys.get(ci as UInt64).unwrap_or("")
+        if !seen.get(k).unwrap_or(false) then
+            continue(ci + 1i64, app_str512_1000(cout, k))
+        end
+        continue(ci + 1i64, cout)
+    end
+end
+
+pure fn put_str64_bool(m: Map<Utf8<0, 64>, Bool, 1000>, k: Utf8<0, 64>, v: Bool) -> Map<Utf8<0, 64>, Bool, 1000>
+    let r: Result<Map<Utf8<0, 64>, Bool, 1000>, Unit> = m.put(k, v)
+    match r Ok(o) -> o Err(_) -> m end
+end
+
+pure fn app_str64_1000(xs: Seq<Utf8<0, 64>, 0, 1000>, v: Utf8<0, 64>) -> Seq<Utf8<0, 64>, 0, 1000>
+    let r: Result<Seq<Utf8<0, 64>, 0, 1000>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+export pure fn unique_sanitized_question_ids(base_san: Seq<Utf8<0, 64>, 0, 1000>) -> Seq<Utf8<0, 64>, 0, 1000>
+    let n: Int64 = base_san.len() as Int64
+    let init_used: Map<Utf8<0, 64>, Bool, 1000> = map_new()
+    let st: (Map<Utf8<0, 64>, Bool, 1000>, Seq<Utf8<0, 64>, 0, 1000>) = repeat max_iters 1002 with i: Int64 = 0i64, used: Map<Utf8<0, 64>, Bool, 1000> = init_used, out: Seq<Utf8<0, 64>, 0, 1000> = []
+        let ci: Int64 = i
+        let cused: Map<Utf8<0, 64>, Bool, 1000> = used
+        let cout: Seq<Utf8<0, 64>, 0, 1000> = out
+        if ci >= n then
+            break (cused, cout)
+        end
+        let base: Utf8<0, 64> = base_san.get(ci as UInt64).unwrap_or("q")
+        let cand: Utf8<0, 64> = if !cused.get(base).unwrap_or(false) then
+            base
+        else
+            repeat max_iters 1005 with sfx: Int64 = 2i64, cur: Utf8<0, 64> = base
+                let csfx: Int64 = sfx
+                let ccur: Utf8<0, 64> = cur
+                if csfx > 1002i64 then
+                    break ccur
+                end
+                let p_u: Utf8<0, 24> = "_"
+                let p_n: Utf8<0, 24> = fmt_pos_i64(csfx)
+                let tag_r: Result<Utf8<0, 32>, Unit> = str_join([p_u, p_n], "")
+                let tag: Utf8<0, 32> = match tag_r Ok(s) -> s Err(_) -> "_2" end
+                let keep_raw: Int64 = 64i64 - (tag.byte_len() as Int64)
+                let keep: Int64 = if keep_raw < 1i64 then 1i64 else keep_raw end
+                let blen: Int64 = base.byte_len() as Int64
+                let pfx: Utf8<0, 64> = if blen > keep then
+                    let sr: Result<Utf8<0, 64>, Unit> = base.byte_slice(0u64, keep as UInt64)
+                    match sr Ok(s) -> s Err(_) -> base end
+                else
+                    base
+                end
+                let c_p1: Utf8<0, 64> = pfx
+                let c_p2: Utf8<0, 64> = tag
+                let cr: Result<Utf8<0, 64>, Unit> = str_join([c_p1, c_p2], "")
+                let try_c: Utf8<0, 64> = match cr Ok(s) -> s Err(_) -> base end
+                if !cused.get(try_c).unwrap_or(false) then
+                    break try_c
+                end
+                continue(csfx + 1i64, try_c)
+            end
+        end
+        continue(ci + 1i64, put_str64_bool(cused, cand, true), app_str64_1000(cout, cand))
+    end
+    st.1
+end
+
+pure fn app_buf_1m(chunks: Seq<Utf8<0, 2097152>, 0, 512>, merged: Utf8<0, 2097152>, s: Utf8<0, 2097152>) -> (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>)
+    let ar: Result<Seq<Utf8<0, 2097152>, 0, 512>, Unit> = chunks.append(merged)
+    match ar
+        Ok(nch) -> (true, nch, [s])
+        Err(_) -> (false, chunks, [])
+    end
+end
+
+pure fn app_buf_fin(chunks: Seq<Utf8<0, 2097152>, 0, 512>, merged: Utf8<0, 2097152>) -> (Bool, Seq<Utf8<0, 2097152>, 0, 512>)
+    let ar: Result<Seq<Utf8<0, 2097152>, 0, 512>, Unit> = chunks.append(merged)
+    match ar Ok(o) -> (true, o) Err(_) -> (false, chunks) end
+end
+
+pure fn append_buf_chunk(chunks: Seq<Utf8<0, 2097152>, 0, 512>, cur: Seq<Utf8<0, 2097152>, 0, 256>, s: Utf8<0, 2097152>) -> (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>)
+    if (cur.len() as Int64) >= 256i64 then
+        let jr: Result<Utf8<0, 2097152>, Unit> = str_join(cur, "")
+        match jr
+            Ok(merged) -> app_buf_1m(chunks, merged, s)
+            Err(_) -> (false, chunks, cur)
+        end
+    else
+        let ar: Result<Seq<Utf8<0, 2097152>, 0, 256>, Unit> = cur.append(s)
+        match ar Ok(ncur) -> (true, chunks, ncur) Err(_) -> (false, chunks, cur) end
+    end
+end
+
+export pure fn marshal_create_decision_textproto(req: MarshalReqIn) -> StrResOut
+    let qm: StrResOut = quote_textproto_bytes(req.model)
+    if !qm.ok then
+        return qm
+    end
+    let b0: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk([], [], "model: ")
+    let b1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(b0.1, b0.2, qm.value)
+    let b2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(b1.1, b1.2, "\n")
+    let n_in: Int64 = req.input_texts.len() as Int64
+    let st_in: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = repeat max_iters 66 with i: Int64 = 0i64, ok: Bool = b2.0, ch: Seq<Utf8<0, 2097152>, 0, 512> = b2.1, cur: Seq<Utf8<0, 2097152>, 0, 256> = b2.2
+        let ci: Int64 = i
+        let cok: Bool = ok
+        let cch: Seq<Utf8<0, 2097152>, 0, 512> = ch
+        let ccur: Seq<Utf8<0, 2097152>, 0, 256> = cur
+        if !cok || ci >= n_in then
+            break (cok, cch, ccur)
+        end
+        let raw_t: Bytes<0, 131072> = req.input_texts.get(ci as UInt64).unwrap_or("".to_bytes())
+        let qt: StrResOut = quote_textproto_bytes(raw_t)
+        if !qt.ok then
+            break (false, cch, ccur)
+        end
+        let p1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(cch, ccur, "input {\n  text {\n    text: ")
+        let p2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if p1.0 then append_buf_chunk(p1.1, p1.2, qt.value) else p1 end
+        let p3: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if p2.0 then append_buf_chunk(p2.1, p2.2, "\n  }\n}\n") else p2 end
+        continue(ci + 1i64, p3.0, p3.1, p3.2)
+    end
+    if !st_in.0 then
+        return StrResOut { ok: false, err_msg: "textproto: input serialization overflow", value: "" }
+    end
+    let st_t: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if req.temp_str != "" then
+        let p1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(st_in.1, st_in.2, "temperature: ")
+        let p2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if p1.0 then append_buf_chunk(p1.1, p1.2, req.temp_str) else p1 end
+        if p2.0 then append_buf_chunk(p2.1, p2.2, "\n") else p2 end
+    else
+        st_in
+    end
+    let st_em: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if st_t.0 && req.execution_mode != "" then
+        let p1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(st_t.1, st_t.2, "execution_mode: ")
+        let p2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if p1.0 then append_buf_chunk(p1.1, p1.2, req.execution_mode) else p1 end
+        if p2.0 then append_buf_chunk(p2.1, p2.2, "\n") else p2 end
+    else
+        st_t
+    end
+    let nq: Int64 = req.questions.len() as Int64
+    let empty_q: MarshalQuestionIn = MarshalQuestionIn {
+        key: "".to_bytes(), instructions: [], kind: 0i64,
+        noul_has_criteria: false, noul_true_desc: "".to_bytes(), noul_false_desc: "".to_bytes(),
+        choice_opts: [], choice_include_none: false, score_levels: []
+    }
+    let st_q: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = repeat max_iters 1002 with qi: Int64 = 0i64, ok: Bool = st_em.0, ch: Seq<Utf8<0, 2097152>, 0, 512> = st_em.1, cur: Seq<Utf8<0, 2097152>, 0, 256> = st_em.2
+        let cqi: Int64 = qi
+        let cok: Bool = ok
+        let cch: Seq<Utf8<0, 2097152>, 0, 512> = ch
+        let ccur: Seq<Utf8<0, 2097152>, 0, 256> = cur
+        if !cok || cqi >= nq then
+            break (cok, cch, ccur)
+        end
+        let q: MarshalQuestionIn = req.questions.get(cqi as UInt64).unwrap_or(empty_q)
+        let qk: StrResOut = quote_textproto_bytes(q.key)
+        if !qk.ok then
+            break (false, cch, ccur)
+        end
+        let h1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(cch, ccur, "questions {\n  key: ")
+        let h2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if h1.0 then append_buf_chunk(h1.1, h1.2, qk.value) else h1 end
+        let h3: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if h2.0 then append_buf_chunk(h2.1, h2.2, "\n  value {\n") else h2 end
+        let n_inst: Int64 = q.instructions.len() as Int64
+        let si: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = repeat max_iters 34 with ii: Int64 = 0i64, iok: Bool = h3.0, ich: Seq<Utf8<0, 2097152>, 0, 512> = h3.1, icur: Seq<Utf8<0, 2097152>, 0, 256> = h3.2
+            let cii: Int64 = ii
+            let ciok: Bool = iok
+            let cich: Seq<Utf8<0, 2097152>, 0, 512> = ich
+            let cicur: Seq<Utf8<0, 2097152>, 0, 256> = icur
+            if !ciok || cii >= n_inst then
+                break (ciok, cich, cicur)
+            end
+            let qinst: StrResOut = quote_textproto_bytes(q.instructions.get(cii as UInt64).unwrap_or("".to_bytes()))
+            if !qinst.ok then
+                break (false, cich, cicur)
+            end
+            let a1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(cich, cicur, "    instructions {\n      text {\n        text: ")
+            let a2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if a1.0 then append_buf_chunk(a1.1, a1.2, qinst.value) else a1 end
+            let a3: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if a2.0 then append_buf_chunk(a2.1, a2.2, "\n      }\n    }\n") else a2 end
+            continue(cii + 1i64, a3.0, a3.1, a3.2)
+        end
+        let sb: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if !si.0 then
+            si
+        else if q.kind == 1i64 then
+            if q.noul_has_criteria && ((q.noul_true_desc.len() as Int64) > 0i64 || (q.noul_false_desc.len() as Int64) > 0i64) then
+                let n1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(si.1, si.2, "    noul {\n      criteria {\n")
+                let n2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if n1.0 && (q.noul_true_desc.len() as Int64) > 0i64 then
+                    let qtd: StrResOut = quote_textproto_bytes(q.noul_true_desc)
+                    if !qtd.ok then
+                        (false, n1.1, n1.2)
+                    else
+                        let x1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(n1.1, n1.2, "        true_description: ")
+                        let x2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if x1.0 then append_buf_chunk(x1.1, x1.2, qtd.value) else x1 end
+                        if x2.0 then append_buf_chunk(x2.1, x2.2, "\n") else x2 end
+                    end
+                else
+                    n1
+                end
+                let n3: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if n2.0 && (q.noul_false_desc.len() as Int64) > 0i64 then
+                    let qfd: StrResOut = quote_textproto_bytes(q.noul_false_desc)
+                    if !qfd.ok then
+                        (false, n2.1, n2.2)
+                    else
+                        let x1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(n2.1, n2.2, "        false_description: ")
+                        let x2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if x1.0 then append_buf_chunk(x1.1, x1.2, qfd.value) else x1 end
+                        if x2.0 then append_buf_chunk(x2.1, x2.2, "\n") else x2 end
+                    end
+                else
+                    n2
+                end
+                if n3.0 then append_buf_chunk(n3.1, n3.2, "      }\n    }\n") else n3 end
+            else
+                append_buf_chunk(si.1, si.2, "    noul {}\n")
+            end
+        else if q.kind == 2i64 then
+            let c0: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(si.1, si.2, "    choice {\n")
+            let nopt: Int64 = q.choice_opts.len() as Int64
+            let c1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = repeat max_iters 66 with oi: Int64 = 0i64, ook: Bool = c0.0, och: Seq<Utf8<0, 2097152>, 0, 512> = c0.1, ocur: Seq<Utf8<0, 2097152>, 0, 256> = c0.2
+                let coi: Int64 = oi
+                let cook: Bool = ook
+                let coch: Seq<Utf8<0, 2097152>, 0, 512> = och
+                let cocur: Seq<Utf8<0, 2097152>, 0, 256> = ocur
+                if !cook || coi >= nopt then
+                    break (cook, coch, cocur)
+                end
+                let opt: MarshalChoiceOptIn = q.choice_opts.get(coi as UInt64).unwrap_or(MarshalChoiceOptIn { key: "".to_bytes(), val: "".to_bytes() })
+                let qok: StrResOut = quote_textproto_bytes(opt.key)
+                let qov: StrResOut = quote_textproto_bytes(opt.val)
+                if !qok.ok || !qov.ok then
+                    break (false, coch, cocur)
+                end
+                let x1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(coch, cocur, "      criteria {\n        key: ")
+                let x2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if x1.0 then append_buf_chunk(x1.1, x1.2, qok.value) else x1 end
+                let x3: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if x2.0 then append_buf_chunk(x2.1, x2.2, "\n        value: ") else x2 end
+                let x4: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if x3.0 then append_buf_chunk(x3.1, x3.2, qov.value) else x3 end
+                let x5: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if x4.0 then append_buf_chunk(x4.1, x4.2, "\n      }\n") else x4 end
+                continue(coi + 1i64, x5.0, x5.1, x5.2)
+            end
+            let c2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if c1.0 && q.choice_include_none then append_buf_chunk(c1.1, c1.2, "      include_none_of_above: true\n") else c1 end
+            if c2.0 then append_buf_chunk(c2.1, c2.2, "    }\n") else c2 end
+        else
+            let s0: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(si.1, si.2, "    score {\n")
+            let nlvl: Int64 = q.score_levels.len() as Int64
+            let s1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = repeat max_iters 66 with li: Int64 = 0i64, lok: Bool = s0.0, lch: Seq<Utf8<0, 2097152>, 0, 512> = s0.1, lcur: Seq<Utf8<0, 2097152>, 0, 256> = s0.2
+                let c_li: Int64 = li
+                let clok: Bool = lok
+                let clch: Seq<Utf8<0, 2097152>, 0, 512> = lch
+                let clcur: Seq<Utf8<0, 2097152>, 0, 256> = lcur
+                if !clok || c_li >= nlvl then
+                    break (clok, clch, clcur)
+                end
+                let ql: StrResOut = quote_textproto_bytes(q.score_levels.get(c_li as UInt64).unwrap_or("".to_bytes()))
+                if !ql.ok then
+                    break (false, clch, clcur)
+                end
+                let x1: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = append_buf_chunk(clch, clcur, "      criteria: ")
+                let x2: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if x1.0 then append_buf_chunk(x1.1, x1.2, ql.value) else x1 end
+                let x3: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if x2.0 then append_buf_chunk(x2.1, x2.2, "\n") else x2 end
+                continue(c_li + 1i64, x3.0, x3.1, x3.2)
+            end
+            if s1.0 then append_buf_chunk(s1.1, s1.2, "    }\n") else s1 end
+        end end end
+        let sf: (Bool, Seq<Utf8<0, 2097152>, 0, 512>, Seq<Utf8<0, 2097152>, 0, 256>) = if sb.0 then append_buf_chunk(sb.1, sb.2, "  }\n}\n") else sb end
+        continue(cqi + 1i64, sf.0, sf.1, sf.2)
+    end
+    if !st_q.0 then
+        return StrResOut { ok: false, err_msg: "textproto: request serialization exceeded 1 MiB", value: "" }
+    end
+    let fin_chunks: (Bool, Seq<Utf8<0, 2097152>, 0, 512>) = if (st_q.2.len() as Int64) > 0i64 then
+        let jr: Result<Utf8<0, 2097152>, Unit> = str_join(st_q.2, "")
+        match jr
+            Ok(merged) -> app_buf_fin(st_q.1, merged)
+            Err(_) -> (false, st_q.1)
+        end
+    else
+        (true, st_q.1)
+    end
+    if !fin_chunks.0 then
+        return StrResOut { ok: false, err_msg: "textproto: request serialization exceeded 2 MiB", value: "" }
+    end
+    let out: Result<Utf8<0, 2097152>, Unit> = str_join(fin_chunks.1, "")
+    match out
+        Ok(s) -> StrResOut { ok: true, err_msg: "", value: s }
+        Err(_) -> StrResOut { ok: false, err_msg: "textproto: request serialization exceeded 2 MiB", value: "" }
+    end
+end
+
+# ---- Textproto Lexer & Recursive-Descent Parser ----
+
+pure fn is_ident_start_b(c: UInt8) -> Bool
+    (c >= 97u8 && c <= 122u8) || (c >= 65u8 && c <= 90u8) || c == 95u8
+end
+
+pure fn is_ident_cont_b(c: UInt8) -> Bool
+    is_ident_start_b(c) || (c >= 48u8 && c <= 57u8)
+end
+
+pure fn hex_val(c: UInt8) -> Int64
+    if c >= 48u8 && c <= 57u8 then
+        return (c - 48u8) as Int64
+    end
+    if c >= 97u8 && c <= 102u8 then
+        return 10i64 + ((c - 97u8) as Int64)
+    end
+    if c >= 65u8 && c <= 70u8 then
+        return 10i64 + ((c - 65u8) as Int64)
+    end
+    -1i64
+end
+
+pure fn empty_b4() -> Bytes<0, 4>
+    let r: Bytes<0, 4> = "".to_bytes()
+    r
+end
+
+pure fn byte_to_bytes1(b: UInt8) -> Bytes<0, 4>
+    let hx: Utf8<0, 4> = hex_byte_str(b)
+    let r: Result<Bytes<0, 4>, Unit> = hex_decode(hx)
+    match r Ok(bs) -> bs Err(_) -> empty_b4() end
+end
+
+pure fn encode_codepoint_bytes(cp_in: Int64) -> Bytes<0, 4>
+    let cp: Int64 = if cp_in < 0i64 || cp_in > 1114111i64 || (cp_in >= 55296i64 && cp_in <= 57343i64) then 65533i64 else cp_in end
+    if cp < 128i64 then
+        return byte_to_bytes1(cp as UInt8)
+    end
+    if cp < 2048i64 then
+        let b0: Utf8<0, 4> = hex_byte_str((192i64 | (cp >> 6i64)) as UInt8)
+        let b1: Utf8<0, 4> = hex_byte_str((128i64 | (cp & 63i64)) as UInt8)
+        let jr: Result<Utf8<0, 8>, Unit> = str_join([b0, b1], "")
+        let hx: Utf8<0, 8> = match jr Ok(s) -> s Err(_) -> "efbfbd" end
+        let dr: Result<Bytes<0, 4>, Unit> = hex_decode(hx)
+        return match dr Ok(bs) -> bs Err(_) -> empty_b4() end
+    end
+    if cp < 65536i64 then
+        let b0: Utf8<0, 4> = hex_byte_str((224i64 | (cp >> 12i64)) as UInt8)
+        let b1: Utf8<0, 4> = hex_byte_str((128i64 | ((cp >> 6i64) & 63i64)) as UInt8)
+        let b2: Utf8<0, 4> = hex_byte_str((128i64 | (cp & 63i64)) as UInt8)
+        let jr: Result<Utf8<0, 12>, Unit> = str_join([b0, b1, b2], "")
+        let hx: Utf8<0, 12> = match jr Ok(s) -> s Err(_) -> "efbfbd" end
+        let dr: Result<Bytes<0, 4>, Unit> = hex_decode(hx)
+        return match dr Ok(bs) -> bs Err(_) -> empty_b4() end
+    end
+    let b0: Utf8<0, 4> = hex_byte_str((240i64 | (cp >> 18i64)) as UInt8)
+    let b1: Utf8<0, 4> = hex_byte_str((128i64 | ((cp >> 12i64) & 63i64)) as UInt8)
+    let b2: Utf8<0, 4> = hex_byte_str((128i64 | ((cp >> 6i64) & 63i64)) as UInt8)
+    let b3: Utf8<0, 4> = hex_byte_str((128i64 | (cp & 63i64)) as UInt8)
+    let jr: Result<Utf8<0, 16>, Unit> = str_join([b0, b1, b2, b3], "")
+    let hx: Utf8<0, 16> = match jr Ok(s) -> s Err(_) -> "efbfbd" end
+    let dr: Result<Bytes<0, 4>, Unit> = hex_decode(hx)
+    match dr Ok(bs) -> bs Err(_) -> empty_b4() end
+end
+
+pure fn concat_bs16k(a: Bytes<0, 16384>, b: Bytes<0, 16384>) -> (Bool, Bytes<0, 16384>)
+    let r: Result<Bytes<0, 16384>, Unit> = a.concat(b)
+    match r Ok(o) -> (true, o) Err(_) -> (false, a) end
+end
+
+pure fn read_hex_n(raw: Bytes<0, 1048576>, pos: Int64, n_raw: Int64, count: Int64) -> (Bool, Int64, Int64)
+    if pos + count > n_raw then
+        return (false, pos, 0i64)
+    end
+    repeat max_iters 10 with k: Int64 = 0i64, acc: Int64 = 0i64
+        let ck: Int64 = k
+        let cacc: Int64 = acc
+        if ck >= count then
+            break (true, pos + count, cacc)
+        end
+        let d: Int64 = hex_val(raw.at((pos + ck) as UInt64).unwrap_or(0u8))
+        if d < 0i64 then
+            break (false, pos, 0i64)
+        end
+        continue(ck + 1i64, cacc * 16i64 + d)
+    end
+end
+
+pure fn skip_ws_comments_pos(raw: Bytes<0, 1048576>, start_pos: Int64, n: Int64) -> Int64
+    repeat max_iters 1048578 with p: Int64 = start_pos
+        let cp: Int64 = p
+        if cp >= n then
+            break cp
+        end
+        let c: UInt8 = raw.at(cp as UInt64).unwrap_or(0u8)
+        if c == 32u8 || c == 9u8 || c == 10u8 || c == 13u8 then
+            continue(cp + 1i64)
+        end
+        if c == 35u8 then
+            let eol: Int64 = repeat max_iters 1048578 with q: Int64 = cp + 1i64
+                let cq: Int64 = q
+                if cq >= n then
+                    break cq
+                end
+                if raw.at(cq as UInt64).unwrap_or(0u8) == 10u8 then
+                    break cq
+                end
+                continue(cq + 1i64)
+            end
+            continue(eol)
+        end
+        break cp
+    end
+end
+
+pure fn read_one_quoted_bytes(raw: Bytes<0, 1048576>, start_pos: Int64, n: Int64) -> (Bool, Utf8<0, 256>, Int64, Bytes<0, 16384>)
+    let quote: UInt8 = raw.at(start_pos as UInt64).unwrap_or(34u8)
+    let empty_b: Bytes<0, 16384> = "".to_bytes()
+    repeat max_iters 16386 with p: Int64 = start_pos + 1i64, run_start: Int64 = start_pos + 1i64, acc: Bytes<0, 16384> = empty_b
+        let cp: Int64 = p
+        let crs: Int64 = run_start
+        let cacc: Bytes<0, 16384> = acc
+        if cp >= n then
+            break (false, "textproto: unterminated string literal", cp, cacc)
+        end
+        let c: UInt8 = raw.at(cp as UInt64).unwrap_or(0u8)
+        if c == quote then
+            let fin: (Bool, Bytes<0, 16384>) = if cp > crs then
+                let sl: Result<Bytes<0, 16384>, Unit> = raw.slice(crs as UInt64, cp as UInt64)
+                match sl Ok(bs) -> concat_bs16k(cacc, bs) Err(_) -> (false, cacc) end
+            else
+                (true, cacc)
+            end
+            if !fin.0 then
+                break (false, "textproto: string literal exceeds 16 KiB", cp, cacc)
+            end
+            break (true, "", cp + 1i64, fin.1)
+        end
+        if c == 10u8 || c == 13u8 then
+            break (false, "textproto: newline inside string", cp, cacc)
+        end
+        if c != 92u8 then
+            continue(cp + 1i64, crs, cacc)
+        end
+        let flushed: (Bool, Bytes<0, 16384>) = if cp > crs then
+            let sl: Result<Bytes<0, 16384>, Unit> = raw.slice(crs as UInt64, cp as UInt64)
+            match sl Ok(bs) -> concat_bs16k(cacc, bs) Err(_) -> (false, cacc) end
+        else
+            (true, cacc)
+        end
+        if !flushed.0 then
+            break (false, "textproto: string literal exceeds 16 KiB", cp, cacc)
+        end
+        if cp + 1i64 >= n then
+            break (false, "textproto: unterminated escape sequence", cp + 1i64, flushed.1)
+        end
+        let esc: UInt8 = raw.at((cp + 1i64) as UInt64).unwrap_or(0u8)
+        let after_esc: Int64 = cp + 2i64
+        let dec: (Bool, Utf8<0, 256>, Int64, Bytes<0, 4>) = if esc == 110u8 then
+            (true, "", after_esc, byte_to_bytes1(10u8))
+        else if esc == 114u8 then
+            (true, "", after_esc, byte_to_bytes1(13u8))
+        else if esc == 116u8 then
+            (true, "", after_esc, byte_to_bytes1(9u8))
+        else if esc == 97u8 then
+            (true, "", after_esc, byte_to_bytes1(7u8))
+        else if esc == 98u8 then
+            (true, "", after_esc, byte_to_bytes1(8u8))
+        else if esc == 102u8 then
+            (true, "", after_esc, byte_to_bytes1(12u8))
+        else if esc == 118u8 then
+            (true, "", after_esc, byte_to_bytes1(11u8))
+        else if esc == 92u8 || esc == 34u8 || esc == 39u8 || esc == 63u8 then
+            (true, "", after_esc, byte_to_bytes1(esc))
+        else if esc == 120u8 || esc == 88u8 then
+            let hx: (Bool, Int64, Int64) = read_hex_n(raw, after_esc, n, 2i64)
+            if !hx.0 then (false, "textproto: invalid hex escape", after_esc, empty_b4()) else (true, "", hx.1, byte_to_bytes1((hx.2 & 255i64) as UInt8)) end
+        else if esc == 117u8 then
+            let hx: (Bool, Int64, Int64) = read_hex_n(raw, after_esc, n, 4i64)
+            if !hx.0 then (false, "textproto: invalid unicode escape", after_esc, empty_b4()) else (true, "", hx.1, encode_codepoint_bytes(hx.2)) end
+        else if esc == 85u8 then
+            let hx: (Bool, Int64, Int64) = read_hex_n(raw, after_esc, n, 8i64)
+            if !hx.0 then (false, "textproto: invalid unicode escape", after_esc, empty_b4()) else (true, "", hx.1, encode_codepoint_bytes(hx.2)) end
+        else if esc >= 48u8 && esc <= 55u8 then
+            let v0: Int64 = (esc - 48u8) as Int64
+            let oct: (Int64, Int64) = repeat max_iters 4 with k: Int64 = 0i64, op: Int64 = after_esc, ov: Int64 = v0
+                let ck: Int64 = k
+                let cop: Int64 = op
+                let cov: Int64 = ov
+                if ck >= 2i64 || cop >= n then
+                    break (cop, cov)
+                end
+                let oc: UInt8 = raw.at(cop as UInt64).unwrap_or(0u8)
+                if oc >= 48u8 && oc <= 55u8 then
+                    continue(ck + 1i64, cop + 1i64, cov * 8i64 + ((oc - 48u8) as Int64))
+                end
+                break (cop, cov)
+            end
+            (true, "", oct.0, byte_to_bytes1((oct.1 & 255i64) as UInt8))
+        else
+            (true, "", after_esc, byte_to_bytes1(esc))
+        end end end end end end end end end end end end
+        if !dec.0 then
+            break (false, dec.1, dec.2, flushed.1)
+        end
+        let merged: (Bool, Bytes<0, 16384>) = concat_bs16k(flushed.1, dec.3)
+        if !merged.0 then
+            break (false, "textproto: string literal exceeds 16 KiB", dec.2, flushed.1)
+        end
+        continue(dec.2, dec.2, merged.1)
+    end
+end
+
+pure fn punct_str(c: UInt8) -> Utf8<0, 2>
+    if c == 58u8 then
+        return ":"
+    end
+    if c == 123u8 then
+        return "{"
+    end
+    if c == 125u8 then
+        return "}"
+    end
+    if c == 60u8 then
+        return "<"
+    end
+    if c == 62u8 then
+        return ">"
+    end
+    if c == 91u8 then
+        return "["
+    end
+    if c == 93u8 then
+        return "]"
+    end
+    if c == 44u8 then
+        return ","
+    end
+    ";"
+end
+
+pure fn push_tok(chunks: Seq<TokChunk, 0, 512>, cur: Seq<TpTok, 0, 256>, tok: TpTok) -> (Bool, Seq<TokChunk, 0, 512>, Seq<TpTok, 0, 256>)
+    if (cur.len() as Int64) >= 256i64 then
+        let ar: Result<Seq<TokChunk, 0, 512>, Unit> = chunks.append(TokChunk { items: cur })
+        match ar
+            Ok(nch) -> (true, nch, [tok])
+            Err(_) -> (false, chunks, cur)
+        end
+    else
+        let ar: Result<Seq<TpTok, 0, 256>, Unit> = cur.append(tok)
+        match ar Ok(ncur) -> (true, chunks, ncur) Err(_) -> (false, chunks, cur) end
+    end
+end
+
+pure fn tokenize_textproto(raw: Bytes<0, 1048576>) -> (Bool, Utf8<0, 256>, Seq<TpTok, 0, 131072>)
+    let n: Int64 = raw.len() as Int64
+    let st: (Bool, Utf8<0, 256>, Seq<TokChunk, 0, 512>, Seq<TpTok, 0, 256>) = repeat max_iters 131074 with p: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", ch: Seq<TokChunk, 0, 512> = [], cur: Seq<TpTok, 0, 256> = []
+        let cp_in: Int64 = p
+        let cok: Bool = ok
+        let cmsg: Utf8<0, 256> = msg
+        let cch: Seq<TokChunk, 0, 512> = ch
+        let ccur: Seq<TpTok, 0, 256> = cur
+        if !cok then
+            break (false, cmsg, cch, ccur)
+        end
+        let cp: Int64 = skip_ws_comments_pos(raw, cp_in, n)
+        if cp >= n then
+            break (true, "", cch, ccur)
+        end
+        let c: UInt8 = raw.at(cp as UInt64).unwrap_or(0u8)
+        if c == 58u8 || c == 123u8 || c == 125u8 || c == 60u8 || c == 62u8 || c == 91u8 || c == 93u8 || c == 44u8 || c == 59u8 then
+            let pt: (Bool, Seq<TokChunk, 0, 512>, Seq<TpTok, 0, 256>) = push_tok(cch, ccur, TpTok { kind: 4i64, text: punct_str(c) })
+            continue(cp + 1i64, pt.0, if pt.0 then "" else "textproto: token limit 131072 exceeded" end, pt.1, pt.2)
+        end
+        if c == 34u8 || c == 39u8 then
+            let empty_b: Bytes<0, 16384> = "".to_bytes()
+            let s_st: (Bool, Utf8<0, 256>, Int64, Bytes<0, 16384>) = repeat max_iters 512 with sp: Int64 = cp, sacc: Bytes<0, 16384> = empty_b
+                let csp: Int64 = sp
+                let csacc: Bytes<0, 16384> = sacc
+                let one: (Bool, Utf8<0, 256>, Int64, Bytes<0, 16384>) = read_one_quoted_bytes(raw, csp, n)
+                if !one.0 then
+                    break (false, one.1, one.2, csacc)
+                end
+                let cat: (Bool, Bytes<0, 16384>) = concat_bs16k(csacc, one.3)
+                if !cat.0 then
+                    break (false, "textproto: concatenated string exceeds 16 KiB", one.2, csacc)
+                end
+                let nxt_p: Int64 = skip_ws_comments_pos(raw, one.2, n)
+                if nxt_p < n then
+                    let nc: UInt8 = raw.at(nxt_p as UInt64).unwrap_or(0u8)
+                    if nc == 34u8 || nc == 39u8 then
+                        continue(nxt_p, cat.1)
+                    end
+                end
+                break (true, "", one.2, cat.1)
+            end
+            if !s_st.0 then
+                break (false, s_st.1, cch, ccur)
+            end
+            let u_res: Result<Utf8<0, 16384>, Unit> = from_bytes(s_st.3)
+            let ok_u: Bool = match u_res Ok(_) -> true Err(_) -> false end
+            if !ok_u then
+                break (false, "textproto: string literal is not valid UTF-8", cch, ccur)
+            end
+            let s_val: Utf8<0, 16384> = match u_res Ok(u) -> u Err(_) -> "" end
+            let pt: (Bool, Seq<TokChunk, 0, 512>, Seq<TpTok, 0, 256>) = push_tok(cch, ccur, TpTok { kind: 2i64, text: s_val })
+            continue(s_st.2, pt.0, if pt.0 then "" else "textproto: token limit 131072 exceeded" end, pt.1, pt.2)
+        end
+        if c == 45u8 || c == 43u8 || (c >= 48u8 && c <= 57u8) || c == 46u8 then
+            let end_p: Int64 = repeat max_iters 256 with q: Int64 = cp + 1i64
+                let cq: Int64 = q
+                if cq >= n then
+                    break cq
+                end
+                let ch_b: UInt8 = raw.at(cq as UInt64).unwrap_or(0u8)
+                if (ch_b >= 48u8 && ch_b <= 57u8) || (ch_b >= 97u8 && ch_b <= 122u8) || (ch_b >= 65u8 && ch_b <= 90u8) || ch_b == 46u8 || ch_b == 43u8 || ch_b == 45u8 then
+                    continue(cq + 1i64)
+                end
+                break cq
+            end
+            let sl: Result<Bytes<0, 16384>, Unit> = raw.slice(cp as UInt64, end_p as UInt64)
+            let num_s: Utf8<0, 16384> = match sl Ok(bs) -> bytes_to_utf8_16k(bs) Err(_) -> "" end
+            let pt: (Bool, Seq<TokChunk, 0, 512>, Seq<TpTok, 0, 256>) = push_tok(cch, ccur, TpTok { kind: 3i64, text: num_s })
+            continue(end_p, pt.0, if pt.0 then "" else "textproto: token limit 131072 exceeded" end, pt.1, pt.2)
+        end
+        if is_ident_start_b(c) then
+            let end_p: Int64 = repeat max_iters 512 with q: Int64 = cp + 1i64
+                let cq: Int64 = q
+                if cq >= n then
+                    break cq
+                end
+                if is_ident_cont_b(raw.at(cq as UInt64).unwrap_or(0u8)) then
+                    continue(cq + 1i64)
+                end
+                break cq
+            end
+            let sl: Result<Bytes<0, 16384>, Unit> = raw.slice(cp as UInt64, end_p as UInt64)
+            let id_s: Utf8<0, 16384> = match sl Ok(bs) -> bytes_to_utf8_16k(bs) Err(_) -> "" end
+            let pt: (Bool, Seq<TokChunk, 0, 512>, Seq<TpTok, 0, 256>) = push_tok(cch, ccur, TpTok { kind: 1i64, text: id_s })
+            continue(end_p, pt.0, if pt.0 then "" else "textproto: token limit 131072 exceeded" end, pt.1, pt.2)
+        end
+        break (false, "textproto: unexpected byte", cch, ccur)
+    end
+    if !st.0 then
+        return (false, st.1, [])
+    end
+    let all_ch: (Bool, Seq<TokChunk, 0, 512>) = if (st.3.len() as Int64) > 0i64 then
+        let ar: Result<Seq<TokChunk, 0, 512>, Unit> = st.2.append(TokChunk { items: st.3 })
+        match ar Ok(o) -> (true, o) Err(_) -> (false, st.2) end
+    else
+        (true, st.2)
+    end
+    if !all_ch.0 then
+        return (false, "textproto: token limit 131072 exceeded", [])
+    end
+    let nch: Int64 = all_ch.1.len() as Int64
+    let flat: Seq<TpTok, 0, 131072> = repeat max_iters 514 with i: Int64 = 0i64, acc: Seq<TpTok, 0, 131072> = []
+        let ci: Int64 = i
+        let cacc: Seq<TpTok, 0, 131072> = acc
+        if ci >= nch then
+            break cacc
+        end
+        let chunk: TokChunk = all_ch.1.get(ci as UInt64).unwrap_or(TokChunk { items: [] })
+        let cr: Result<Seq<TpTok, 0, 131072>, Unit> = cacc.concat(chunk.items)
+        continue(ci + 1i64, match cr Ok(o) -> o Err(_) -> cacc end)
+    end
+    (true, "", flat)
+end
+
+pure fn parse_int64_str(s: Utf8<0, 16384>) -> (Bool, Int64)
+    let n: Int64 = s.byte_len() as Int64
+    if n == 0i64 || n > 64i64 then
+        return (false, 0i64)
+    end
+    let b0: UInt8 = s.byte_at(0u64).unwrap_or(0u8)
+    let neg: Bool = b0 == 45u8
+    let start0: Int64 = if b0 == 45u8 || b0 == 43u8 then 1i64 else 0i64 end
+    if start0 >= n then
+        return (false, 0i64)
+    end
+    let c0: UInt8 = s.byte_at(start0 as UInt64).unwrap_or(0u8)
+    let c1: UInt8 = if start0 + 1i64 < n then s.byte_at((start0 + 1i64) as UInt64).unwrap_or(0u8) else 0u8 end
+    let base: Int64 = if c0 == 48u8 && (c1 == 120u8 || c1 == 88u8) then 16i64 else if c0 == 48u8 && start0 + 1i64 < n then 8i64 else 10i64 end end
+    let start: Int64 = if base == 16i64 then start0 + 2i64 else start0 end
+    if start >= n then
+        return (false, 0i64)
+    end
+    let parsed: (Bool, UInt64) = repeat max_iters 66 with i: Int64 = start, acc: UInt64 = 0u64
+        let ci: Int64 = i
+        let cacc: UInt64 = acc
+        if ci >= n then
+            break (true, cacc)
+        end
+        let d: Int64 = hex_val(s.byte_at(ci as UInt64).unwrap_or(0u8))
+        if d < 0i64 || d >= base then
+            break (false, 0u64)
+        end
+        let ub: UInt64 = base as UInt64
+        let ud: UInt64 = d as UInt64
+        let max_lim: UInt64 = if neg then 9223372036854775808u64 else 9223372036854775807u64 end
+        if cacc > (max_lim - ud) / ub then
+            break (false, 0u64)
+        end
+        continue(ci + 1i64, cacc * ub + ud)
+    end
+    if !parsed.0 then
+        return (false, 0i64)
+    end
+    if neg then
+        if parsed.1 == 9223372036854775808u64 then
+            return (true, -9223372036854775807i64 - 1i64)
+        end
+        return (true, 0i64 - (parsed.1 as Int64))
+    end
+    (true, parsed.1 as Int64)
+end
+
+pure fn ascii_lower_short(s: Utf8<0, 16384>) -> Utf8<0, 64>
+    let n: Int64 = s.byte_len() as Int64
+    if n > 64i64 then
+        return ""
+    end
+    let has_upper: Bool = repeat max_iters 66 with i: Int64 = 0i64, u: Bool = false
+        let ci: Int64 = i
+        let cu: Bool = u
+        if cu || ci >= n then
+            break cu
+        end
+        let b: UInt8 = s.byte_at(ci as UInt64).unwrap_or(0u8)
+        continue(ci + 1i64, b >= 65u8 && b <= 90u8)
+    end
+    if !has_upper then
+        let sr: Result<Utf8<0, 64>, Unit> = s.byte_slice(0u64, n as UInt64)
+        return match sr Ok(o) -> o Err(_) -> "" end
+    end
+    let empty_b: Bytes<0, 64> = "".to_bytes()
+    let bs: Bytes<0, 64> = repeat max_iters 66 with i: Int64 = 0i64, acc: Bytes<0, 64> = empty_b
+        let ci: Int64 = i
+        let cacc: Bytes<0, 64> = acc
+        if ci >= n then
+            break cacc
+        end
+        let b: UInt8 = s.byte_at(ci as UInt64).unwrap_or(0u8)
+        let lb: UInt8 = if b >= 65u8 && b <= 90u8 then b + 32u8 else b end
+        let cr: Result<Bytes<0, 64>, Unit> = cacc.concat(byte_to_bytes1(lb))
+        continue(ci + 1i64, match cr Ok(o) -> o Err(_) -> cacc end)
+    end
+    let fr: Result<Utf8<0, 64>, Unit> = from_bytes(bs)
+    match fr Ok(o) -> o Err(_) -> "" end
+end
+
+pure fn pow10_f64(exp_in: Int64) -> Float64
+    let small: Seq<Float64, 0, 23> = [
+        1e0, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11,
+        1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22
+    ]
+    if exp_in >= 0i64 && exp_in <= 22i64 then
+        return small.get(exp_in as UInt64).unwrap_or(1.0)
+    end
+    let neg: Bool = exp_in < 0i64
+    let mag: Int64 = if neg then 0i64 - exp_in else exp_in end
+    let steps: Int64 = if mag > 325i64 then 325i64 else mag end
+    let res: Float64 = repeat max_iters 340 with rem: Int64 = steps, acc: Float64 = 1.0
+        let crem: Int64 = rem
+        let cacc: Float64 = acc
+        if crem <= 0i64 then
+            break cacc
+        end
+        if crem >= 22i64 then
+            continue(crem - 22i64, if neg then cacc / 1e22 else cacc * 1e22 end)
+        end
+        let f: Float64 = small.get(crem as UInt64).unwrap_or(1.0)
+        break (if neg then cacc / f else cacc * f end)
+    end
+    res
+end
+
+export pure fn parse_float64_str(s_in: Utf8<0, 16384>) -> (Bool, Float64)
+    let n0: Int64 = s_in.byte_len() as Int64
+    if n0 == 0i64 || n0 > 128i64 then
+        return (false, 0.0)
+    end
+    let low: Utf8<0, 64> = ascii_lower_short(s_in)
+    if low == "inf" || low == "+inf" || low == "infinity" || low == "+infinity" then
+        let big: Float64 = 1e308
+        return (true, big * big)
+    end
+    if low == "-inf" || low == "-infinity" then
+        let big: Float64 = 1e308
+        return (true, 0.0 - (big * big))
+    end
+    if low == "nan" || low == "+nan" || low == "-nan" then
+        let big: Float64 = 1e308
+        let inf_v: Float64 = big * big
+        return (true, inf_v - inf_v)
+    end
+    let last_b: UInt8 = s_in.byte_at((n0 - 1i64) as UInt64).unwrap_or(0u8)
+    let n: Int64 = if last_b == 102u8 || last_b == 70u8 then n0 - 1i64 else n0 end
+    if n <= 0i64 then
+        return (false, 0.0)
+    end
+    let b0: UInt8 = s_in.byte_at(0u64).unwrap_or(0u8)
+    let neg: Bool = b0 == 45u8
+    let pos0: Int64 = if b0 == 45u8 || b0 == 43u8 then 1i64 else 0i64 end
+    let st: (Bool, UInt64, Int64, Int64, Bool, Int64) = repeat max_iters 130 with i: Int64 = pos0, mant: UInt64 = 0u64, sig_cnt: Int64 = 0i64, dec_exp: Int64 = 0i64, seen_dot: Bool = false, seen_dig: Bool = false
+        let ci: Int64 = i
+        let cm: UInt64 = mant
+        let csc: Int64 = sig_cnt
+        let cde: Int64 = dec_exp
+        let cdot: Bool = seen_dot
+        let cdig: Bool = seen_dig
+        if ci >= n then
+            break (cdig, cm, cde, ci, false, 0i64)
+        end
+        let c: UInt8 = s_in.byte_at(ci as UInt64).unwrap_or(0u8)
+        if c >= 48u8 && c <= 57u8 then
+            let d: UInt64 = (c - 48u8) as UInt64
+            if csc == 0i64 && d == 0u64 then
+                continue(ci + 1i64, cm, 0i64, if cdot then cde - 1i64 else cde end, cdot, true)
+            end
+            if csc < 18i64 then
+                continue(ci + 1i64, cm * 10u64 + d, csc + 1i64, if cdot then cde - 1i64 else cde end, cdot, true)
+            end
+            continue(ci + 1i64, cm, csc, if cdot then cde else cde + 1i64 end, cdot, true)
+        end
+        if c == 46u8 && !cdot then
+            continue(ci + 1i64, cm, csc, cde, true, cdig)
+        end
+        if (c == 101u8 || c == 69u8) && cdig then
+            break (true, cm, cde, ci + 1i64, true, 0i64)
+        end
+        break (false, 0u64, 0i64, ci, false, 0i64)
+    end
+    if !st.0 then
+        return (false, 0.0)
+    end
+    let exp_part: (Bool, Int64) = if st.4 then
+        let ep: Int64 = st.3
+        if ep >= n then
+            (false, 0i64)
+        else
+            let eb0: UInt8 = s_in.byte_at(ep as UInt64).unwrap_or(0u8)
+            let eneg: Bool = eb0 == 45u8
+            let es: Int64 = if eb0 == 45u8 || eb0 == 43u8 then ep + 1i64 else ep end
+            if es >= n then
+                (false, 0i64)
+            else
+                let er: (Bool, Int64) = repeat max_iters 130 with j: Int64 = es, ev: Int64 = 0i64
+                    let cj: Int64 = j
+                    let cev: Int64 = ev
+                    if cj >= n then
+                        break (true, cev)
+                    end
+                    let ec: UInt8 = s_in.byte_at(cj as UInt64).unwrap_or(0u8)
+                    if ec < 48u8 || ec > 57u8 then
+                        break (false, 0i64)
+                    end
+                    let nev: Int64 = if cev < 10000i64 then cev * 10i64 + ((ec - 48u8) as Int64) else cev end
+                    continue(cj + 1i64, nev)
+                end
+                (er.0, if eneg then 0i64 - er.1 else er.1 end)
+            end
+        end
+    else
+        (true, 0i64)
+    end
+    if !exp_part.0 then
+        return (false, 0.0)
+    end
+    if st.1 == 0u64 then
+        return (true, if neg then -0.0 else 0.0 end)
+    end
+    let tot_exp: Int64 = st.2 + exp_part.1
+    if tot_exp > 309i64 then
+        let big: Float64 = 1e308
+        let inf_v: Float64 = big * big
+        return (true, if neg then 0.0 - inf_v else inf_v end)
+    end
+    if tot_exp < -340i64 then
+        return (true, if neg then -0.0 else 0.0 end)
+    end
+    let mf: Float64 = st.1 as Float64
+    let val: Float64 = if tot_exp == 0i64 then
+        mf
+    else if tot_exp > 0i64 then
+        if tot_exp <= 308i64 then
+            mf * pow10_f64(tot_exp)
+        else
+            (mf * pow10_f64(22i64)) * pow10_f64(tot_exp - 22i64)
+        end
+    else
+        let mag: Int64 = 0i64 - tot_exp
+        if mag <= 308i64 then
+            mf / pow10_f64(mag)
+        else
+            let d1: Float64 = mf / 1e22
+            let rem1: Int64 = mag - 22i64
+            if rem1 <= 308i64 then
+                d1 / pow10_f64(rem1)
+            else
+                (d1 / 1e22) / pow10_f64(rem1 - 22i64)
+            end
+        end
+    end end
+    (true, if neg then 0.0 - val else val end)
+end
+
+pure fn skip_opt_sep(toks: Seq<TpTok, 0, 131072>, pos: Int64, ntok: Int64) -> Int64
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 1024 with p: Int64 = pos
+        let cp: Int64 = p
+        if cp >= ntok then
+            break cp
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && (t.text == "," || t.text == ";") then
+            continue(cp + 1i64)
+        end
+        break cp
+    end
+end
+
+pure fn expect_colon_tok(toks: Seq<TpTok, 0, 131072>, pos: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64)
+    if pos >= ntok then
+        return (false, "textproto: expected ':'", pos)
+    end
+    let t: TpTok = toks.get(pos as UInt64).unwrap_or(TpTok { kind: 0i64, text: "" })
+    if t.kind != 4i64 || t.text != ":" then
+        return (false, "textproto: expected ':'", pos)
+    end
+    (true, "", pos + 1i64)
+end
+
+pure fn open_block_tok(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>)
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    let t0: TpTok = if pos_in < ntok then toks.get(pos_in as UInt64).unwrap_or(eof) else eof end
+    let pos: Int64 = if t0.kind == 4i64 && t0.text == ":" then pos_in + 1i64 else pos_in end
+    if pos >= ntok then
+        return (false, "textproto: expected '{' or '<'", pos, "")
+    end
+    let t: TpTok = toks.get(pos as UInt64).unwrap_or(eof)
+    if t.kind == 4i64 && t.text == "{" then
+        return (true, "", pos + 1i64, "}")
+    end
+    if t.kind == 4i64 && t.text == "<" then
+        return (true, "", pos + 1i64, ">")
+    end
+    (false, "textproto: expected '{' or '<'", pos, "")
+end
+
+pure fn skip_field_value_toks(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64)
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    let t0: TpTok = if pos_in < ntok then toks.get(pos_in as UInt64).unwrap_or(eof) else eof end
+    let start: Int64 = if t0.kind == 4i64 && t0.text == ":" then pos_in + 1i64 else pos_in end
+    if start >= ntok then
+        return (false, "textproto: unexpected EOF while skipping field", start)
+    end
+    let first: TpTok = toks.get(start as UInt64).unwrap_or(eof)
+    if first.kind == 1i64 || first.kind == 2i64 || first.kind == 3i64 then
+        return (true, "", start + 1i64)
+    end
+    if first.kind != 4i64 || (first.text != "{" && first.text != "<" && first.text != "[") then
+        return (false, "textproto: unexpected token while skipping field", start)
+    end
+    let init_close: Utf8<0, 16384> = if first.text == "{" then "}" else if first.text == "<" then ">" else "]" end end
+    let init_stack: Seq<Utf8<0, 16384>, 0, 64> = [init_close]
+    repeat max_iters 32770 with p: Int64 = start + 1i64, stk: Seq<Utf8<0, 16384>, 0, 64> = init_stack
+        let cp: Int64 = p
+        let cstk: Seq<Utf8<0, 16384>, 0, 64> = stk
+        let slen: Int64 = cstk.len() as Int64
+        if slen == 0i64 then
+            break (true, "", cp)
+        end
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in skipped block", cp)
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        let top: Utf8<0, 16384> = cstk.get((slen - 1i64) as UInt64).unwrap_or("")
+        if t.kind == 4i64 && t.text == top then
+            let popped: Seq<Utf8<0, 16384>, 0, 64> = repeat max_iters 66 with j: Int64 = 0i64, acc: Seq<Utf8<0, 16384>, 0, 64> = []
+                let cj: Int64 = j
+                let cacc: Seq<Utf8<0, 16384>, 0, 64> = acc
+                if cj >= slen - 1i64 then
+                    break cacc
+                end
+                let ar: Result<Seq<Utf8<0, 16384>, 0, 64>, Unit> = cacc.append(cstk.get(cj as UInt64).unwrap_or(""))
+                continue(cj + 1i64, match ar Ok(o) -> o Err(_) -> cacc end)
+            end
+            continue(cp + 1i64, popped)
+        end
+        if t.kind == 4i64 && (t.text == "{" || t.text == "<" || t.text == "[") then
+            let nc: Utf8<0, 16384> = if t.text == "{" then "}" else if t.text == "<" then ">" else "]" end end
+            let ar: Result<Seq<Utf8<0, 16384>, 0, 64>, Unit> = cstk.append(nc)
+            let ok_p: Bool = match ar Ok(_) -> true Err(_) -> false end
+            if !ok_p then
+                break (false, "textproto: nesting depth > 64 exceeded", cp)
+            end
+            let nstk: Seq<Utf8<0, 16384>, 0, 64> = match ar Ok(o) -> o Err(_) -> cstk end
+            continue(cp + 1i64, nstk)
+        end
+        if t.kind == 4i64 && (t.text == "}" || t.text == ">" || t.text == "]") then
+            break (false, "textproto: mismatched closing delimiter", cp)
+        end
+        continue(cp + 1i64, cstk)
+    end
+end
+
+pure fn parse_str_scalar(toks: Seq<TpTok, 0, 131072>, pos: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>)
+    let col: (Bool, Utf8<0, 256>, Int64) = expect_colon_tok(toks, pos, ntok)
+    if !col.0 || col.2 >= ntok then
+        return (false, "textproto: expected string scalar", pos, "")
+    end
+    let t: TpTok = toks.get(col.2 as UInt64).unwrap_or(TpTok { kind: 0i64, text: "" })
+    if t.kind != 2i64 then
+        return (false, "textproto: expected string", col.2, "")
+    end
+    (true, "", col.2 + 1i64, t.text)
+end
+
+pure fn parse_ident_or_str_scalar(toks: Seq<TpTok, 0, 131072>, pos: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>)
+    let col: (Bool, Utf8<0, 256>, Int64) = expect_colon_tok(toks, pos, ntok)
+    if !col.0 || col.2 >= ntok then
+        return (false, "textproto: expected scalar", pos, "")
+    end
+    let t: TpTok = toks.get(col.2 as UInt64).unwrap_or(TpTok { kind: 0i64, text: "" })
+    if t.kind != 1i64 && t.kind != 2i64 && t.kind != 3i64 then
+        return (false, "textproto: expected scalar", col.2, "")
+    end
+    (true, "", col.2 + 1i64, t.text)
+end
+
+pure fn parse_bool_scalar(toks: Seq<TpTok, 0, 131072>, pos: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, Bool)
+    let col: (Bool, Utf8<0, 256>, Int64) = expect_colon_tok(toks, pos, ntok)
+    if !col.0 || col.2 >= ntok then
+        return (false, "textproto: expected bool", pos, false)
+    end
+    let t: TpTok = toks.get(col.2 as UInt64).unwrap_or(TpTok { kind: 0i64, text: "" })
+    let low: Utf8<0, 64> = ascii_lower_short(t.text)
+    if low == "true" || low == "1" || low == "t" then
+        return (true, "", col.2 + 1i64, true)
+    end
+    if low == "false" || low == "0" || low == "f" then
+        return (true, "", col.2 + 1i64, false)
+    end
+    (false, "textproto: expected bool", col.2, false)
+end
+
+pure fn parse_float_scalar(toks: Seq<TpTok, 0, 131072>, pos: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, Float64)
+    let col: (Bool, Utf8<0, 256>, Int64) = expect_colon_tok(toks, pos, ntok)
+    if !col.0 || col.2 >= ntok then
+        return (false, "textproto: expected float", pos, 0.0)
+    end
+    let t: TpTok = toks.get(col.2 as UInt64).unwrap_or(TpTok { kind: 0i64, text: "" })
+    if t.kind != 3i64 && t.kind != 1i64 then
+        return (false, "textproto: expected float", col.2, 0.0)
+    end
+    let pf: (Bool, Float64) = parse_float64_str(t.text)
+    if !pf.0 then
+        return (false, "textproto: invalid float", col.2, 0.0)
+    end
+    (true, "", col.2 + 1i64, pf.1)
+end
+
+pure fn parse_int_scalar(toks: Seq<TpTok, 0, 131072>, pos: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, Int64)
+    let col: (Bool, Utf8<0, 256>, Int64) = expect_colon_tok(toks, pos, ntok)
+    if !col.0 || col.2 >= ntok then
+        return (false, "textproto: expected int", pos, 0i64)
+    end
+    let t: TpTok = toks.get(col.2 as UInt64).unwrap_or(TpTok { kind: 0i64, text: "" })
+    if t.kind != 3i64 then
+        return (false, "textproto: expected int", col.2, 0i64)
+    end
+    let pi: (Bool, Int64) = parse_int64_str(t.text)
+    if !pi.0 then
+        return (false, "textproto: invalid int", col.2, 0i64)
+    end
+    (true, "", col.2 + 1i64, pi.1)
+end
+
+pure fn narrow_utf8_512(s: Utf8<0, 16384>) -> (Bool, Utf8<0, 512>)
+    let n: Int64 = s.byte_len() as Int64
+    if n > 512i64 then
+        return (false, "")
+    end
+    let r: Result<Utf8<0, 512>, Unit> = s.byte_slice(0u64, n as UInt64)
+    match r Ok(o) -> (true, o) Err(_) -> (false, "") end
+end
+
+pure fn narrow_utf8_4096(s: Utf8<0, 16384>) -> (Bool, Utf8<0, 4096>)
+    let n: Int64 = s.byte_len() as Int64
+    if n > 4096i64 then
+        return (false, "")
+    end
+    let r: Result<Utf8<0, 4096>, Unit> = s.byte_slice(0u64, n as UInt64)
+    match r Ok(o) -> (true, o) Err(_) -> (false, "") end
+end
+
+pure fn narrow_utf8_256(s: Utf8<0, 16384>) -> (Bool, Utf8<0, 256>)
+    let n: Int64 = s.byte_len() as Int64
+    if n > 256i64 then
+        return (false, "")
+    end
+    let r: Result<Utf8<0, 256>, Unit> = s.byte_slice(0u64, n as UInt64)
+    match r Ok(o) -> (true, o) Err(_) -> (false, "") end
+end
+
+pure fn parse_str_float_entry(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, StrFloatEntryOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, StrFloatEntryOut { key: "", val: 0.0 })
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 256 with p: Int64 = ob.2, k: Utf8<0, 512> = "", v: Float64 = 0.0
+        let cp: Int64 = p
+        let ck: Utf8<0, 512> = k
+        let cv: Float64 = v
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in map entry", cp, StrFloatEntryOut { key: ck, val: cv })
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, StrFloatEntryOut { key: ck, val: cv })
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, StrFloatEntryOut { key: ck, val: cv })
+        end
+        if t.text == "key" then
+            let sr: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = parse_str_scalar(toks, cp + 1i64, ntok)
+            if !sr.0 then
+                break (false, sr.1, sr.2, StrFloatEntryOut { key: ck, val: cv })
+            end
+            let nk: (Bool, Utf8<0, 512>) = narrow_utf8_512(sr.3)
+            if !nk.0 then
+                break (false, "textproto: map key exceeds 512 bytes", sr.2, StrFloatEntryOut { key: ck, val: cv })
+            end
+            continue(skip_opt_sep(toks, sr.2, ntok), nk.1, cv)
+        end
+        if t.text == "value" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then
+                break (false, fr.1, fr.2, StrFloatEntryOut { key: ck, val: cv })
+            end
+            continue(skip_opt_sep(toks, fr.2, ntok), ck, fr.3)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then
+            break (false, sk.1, sk.2, StrFloatEntryOut { key: ck, val: cv })
+        end
+        continue(skip_opt_sep(toks, sk.2, ntok), ck, cv)
+    end
+end
+
+pure fn parse_str_int_entry(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, StrIntEntryOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, StrIntEntryOut { key: "", val: 0i64 })
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 256 with p: Int64 = ob.2, k: Utf8<0, 512> = "", v: Int64 = 0i64
+        let cp: Int64 = p
+        let ck: Utf8<0, 512> = k
+        let cv: Int64 = v
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in map entry", cp, StrIntEntryOut { key: ck, val: cv })
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, StrIntEntryOut { key: ck, val: cv })
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, StrIntEntryOut { key: ck, val: cv })
+        end
+        if t.text == "key" then
+            let sr: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = parse_ident_or_str_scalar(toks, cp + 1i64, ntok)
+            if !sr.0 then
+                break (false, sr.1, sr.2, StrIntEntryOut { key: ck, val: cv })
+            end
+            let nk: (Bool, Utf8<0, 512>) = narrow_utf8_512(sr.3)
+            if !nk.0 then
+                break (false, "textproto: map key exceeds 512 bytes", sr.2, StrIntEntryOut { key: ck, val: cv })
+            end
+            continue(skip_opt_sep(toks, sr.2, ntok), nk.1, cv)
+        end
+        if t.text == "value" then
+            let ir: (Bool, Utf8<0, 256>, Int64, Int64) = parse_int_scalar(toks, cp + 1i64, ntok)
+            if !ir.0 then
+                break (false, ir.1, ir.2, StrIntEntryOut { key: ck, val: cv })
+            end
+            continue(skip_opt_sep(toks, ir.2, ntok), ck, ir.3)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then
+            break (false, sk.1, sk.2, StrIntEntryOut { key: ck, val: cv })
+        end
+        continue(skip_opt_sep(toks, sk.2, ntok), ck, cv)
+    end
+end
+
+pure fn parse_int_float_entry(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, IntFloatEntryOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, IntFloatEntryOut { key: 0i64, val: 0.0 })
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 256 with p: Int64 = ob.2, k: Int64 = 0i64, v: Float64 = 0.0
+        let cp: Int64 = p
+        let ck: Int64 = k
+        let cv: Float64 = v
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in map entry", cp, IntFloatEntryOut { key: ck, val: cv })
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, IntFloatEntryOut { key: ck, val: cv })
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, IntFloatEntryOut { key: ck, val: cv })
+        end
+        if t.text == "key" then
+            let ir: (Bool, Utf8<0, 256>, Int64, Int64) = parse_int_scalar(toks, cp + 1i64, ntok)
+            if !ir.0 then
+                break (false, ir.1, ir.2, IntFloatEntryOut { key: ck, val: cv })
+            end
+            continue(skip_opt_sep(toks, ir.2, ntok), ir.3, cv)
+        end
+        if t.text == "value" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then
+                break (false, fr.1, fr.2, IntFloatEntryOut { key: ck, val: cv })
+            end
+            continue(skip_opt_sep(toks, fr.2, ntok), ck, fr.3)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then
+            break (false, sk.1, sk.2, IntFloatEntryOut { key: ck, val: cv })
+        end
+        continue(skip_opt_sep(toks, sk.2, ntok), ck, cv)
+    end
+end
+
+pure fn parse_int_str_entry(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, IntStrEntryOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, IntStrEntryOut { key: 0i64, val: "" })
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 256 with p: Int64 = ob.2, k: Int64 = 0i64, v: Utf8<0, 4096> = ""
+        let cp: Int64 = p
+        let ck: Int64 = k
+        let cv: Utf8<0, 4096> = v
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in map entry", cp, IntStrEntryOut { key: ck, val: cv })
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, IntStrEntryOut { key: ck, val: cv })
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, IntStrEntryOut { key: ck, val: cv })
+        end
+        if t.text == "key" then
+            let ir: (Bool, Utf8<0, 256>, Int64, Int64) = parse_int_scalar(toks, cp + 1i64, ntok)
+            if !ir.0 then
+                break (false, ir.1, ir.2, IntStrEntryOut { key: ck, val: cv })
+            end
+            continue(skip_opt_sep(toks, ir.2, ntok), ir.3, cv)
+        end
+        if t.text == "value" then
+            let sr: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = parse_str_scalar(toks, cp + 1i64, ntok)
+            if !sr.0 then
+                break (false, sr.1, sr.2, IntStrEntryOut { key: ck, val: cv })
+            end
+            let nv: (Bool, Utf8<0, 4096>) = narrow_utf8_4096(sr.3)
+            if !nv.0 then
+                break (false, "textproto: legend value exceeds 4096 bytes", sr.2, IntStrEntryOut { key: ck, val: cv })
+            end
+            continue(skip_opt_sep(toks, sr.2, ntok), ck, nv.1)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then
+            break (false, sk.1, sk.2, IntStrEntryOut { key: ck, val: cv })
+        end
+        continue(skip_opt_sep(toks, sk.2, ntok), ck, cv)
+    end
+end
+
+pure fn empty_noul() -> ParsedNoulOut
+    ParsedNoulOut { present: false, value: false, noul: 0.0, true_prob: 0.0, false_prob: 0.0, true_ll: 0.0, false_ll: 0.0 }
+end
+
+pure fn empty_choice() -> ParsedChoiceOut
+    ParsedChoiceOut { present: false, choice: "", probs: [], lls: [] }
+end
+
+pure fn empty_score() -> ParsedScoreOut
+    ParsedScoreOut { present: false, score: 0.0, most_likely_level: 0i64, variance: 0.0, probs: [], lls: [], legend: [] }
+end
+
+pure fn parse_noul_block(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, ParsedNoulOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, empty_noul())
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    let st: (Bool, Utf8<0, 256>, Int64, Bool, Float64, Float64, Float64, Float64, Float64, Bool, Bool, Bool, Bool) = repeat max_iters 256 with p: Int64 = ob.2, val: Bool = false, nl: Float64 = 0.0, tp: Float64 = 0.0, fp: Float64 = 0.0, tll: Float64 = 0.0, fll: Float64 = 0.0, hv: Bool = false, hn: Bool = false, htp: Bool = false, hfp: Bool = false
+        let cp: Int64 = p
+        let cval: Bool = val
+        let cnl: Float64 = nl
+        let ctp: Float64 = tp
+        let cfp: Float64 = fp
+        let ctll: Float64 = tll
+        let cfll: Float64 = fll
+        let chv: Bool = hv
+        let chn: Bool = hn
+        let chtp: Bool = htp
+        let chfp: Bool = hfp
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in noul block", cp, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp)
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp)
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp)
+        end
+        if t.text == "value" then
+            let br: (Bool, Utf8<0, 256>, Int64, Bool) = parse_bool_scalar(toks, cp + 1i64, ntok)
+            if !br.0 then break (false, br.1, br.2, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp) end
+            continue(skip_opt_sep(toks, br.2, ntok), br.3, cnl, ctp, cfp, ctll, cfll, true, chn, chtp, chfp)
+        end
+        if t.text == "noul" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp) end
+            continue(skip_opt_sep(toks, fr.2, ntok), cval, fr.3, ctp, cfp, ctll, cfll, chv, true, chtp, chfp)
+        end
+        if t.text == "true_probability" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp) end
+            continue(skip_opt_sep(toks, fr.2, ntok), cval, cnl, fr.3, cfp, ctll, cfll, chv, chn, true, chfp)
+        end
+        if t.text == "false_probability" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp) end
+            continue(skip_opt_sep(toks, fr.2, ntok), cval, cnl, ctp, fr.3, ctll, cfll, chv, chn, chtp, true)
+        end
+        if t.text == "true_log_likelihood" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp) end
+            continue(skip_opt_sep(toks, fr.2, ntok), cval, cnl, ctp, cfp, fr.3, cfll, chv, chn, chtp, chfp)
+        end
+        if t.text == "false_log_likelihood" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp) end
+            continue(skip_opt_sep(toks, fr.2, ntok), cval, cnl, ctp, cfp, ctll, fr.3, chv, chn, chtp, chfp)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then break (false, sk.1, sk.2, cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp) end
+        continue(skip_opt_sep(toks, sk.2, ntok), cval, cnl, ctp, cfp, ctll, cfll, chv, chn, chtp, chfp)
+    end
+    if !st.0 then
+        return (false, st.1, st.2, empty_noul())
+    end
+    let has_noul: Bool = st.10 || st.11
+    let noul_v: Float64 = if !st.10 && st.11 then st.5 else st.4 end
+    let true_p: Float64 = if !st.11 && has_noul then noul_v else st.5 end
+    let rem_fp: Float64 = 1.0 - noul_v
+    let false_p: Float64 = if !st.12 && has_noul then (if !is_nan(rem_fp) && rem_fp > 0.0 then rem_fp else 0.0 end) else st.6 end
+    let val_v: Bool = if !st.9 && has_noul then (!is_nan(noul_v) && noul_v >= 0.5) else st.3 end
+    (true, "", st.2, ParsedNoulOut {
+        present: true, value: val_v, noul: noul_v,
+        true_prob: true_p, false_prob: false_p, true_ll: st.7, false_ll: st.8
+    })
+end
+
+pure fn parse_choice_block(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, ParsedChoiceOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, empty_choice())
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 1024 with p: Int64 = ob.2, ch: Utf8<0, 512> = "", probs: Seq<StrFloatEntryOut, 0, 256> = [], lls: Seq<StrFloatEntryOut, 0, 256> = []
+        let cp: Int64 = p
+        let cch: Utf8<0, 512> = ch
+        let cpr: Seq<StrFloatEntryOut, 0, 256> = probs
+        let cll: Seq<StrFloatEntryOut, 0, 256> = lls
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in choice block", cp, empty_choice())
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, ParsedChoiceOut { present: true, choice: cch, probs: cpr, lls: cll })
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, empty_choice())
+        end
+        if t.text == "choice" then
+            let sr: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = parse_str_scalar(toks, cp + 1i64, ntok)
+            if !sr.0 then break (false, sr.1, sr.2, empty_choice()) end
+            let nc: (Bool, Utf8<0, 512>) = narrow_utf8_512(sr.3)
+            if !nc.0 then break (false, "textproto: choice option exceeds 512 bytes", sr.2, empty_choice()) end
+            continue(skip_opt_sep(toks, sr.2, ntok), nc.1, cpr, cll)
+        end
+        if t.text == "probabilities" then
+            let er: (Bool, Utf8<0, 256>, Int64, StrFloatEntryOut) = parse_str_float_entry(toks, cp + 1i64, ntok)
+            if !er.0 then break (false, er.1, er.2, empty_choice()) end
+            let ar: Result<Seq<StrFloatEntryOut, 0, 256>, Unit> = cpr.append(er.3)
+            let ok_a: Bool = match ar Ok(_) -> true Err(_) -> false end
+            if !ok_a then break (false, "textproto: choice probabilities exceed 256 entries", er.2, empty_choice()) end
+            let npr: Seq<StrFloatEntryOut, 0, 256> = match ar Ok(o) -> o Err(_) -> cpr end
+            continue(skip_opt_sep(toks, er.2, ntok), cch, npr, cll)
+        end
+        if t.text == "log_likelihoods" then
+            let er: (Bool, Utf8<0, 256>, Int64, StrFloatEntryOut) = parse_str_float_entry(toks, cp + 1i64, ntok)
+            if !er.0 then break (false, er.1, er.2, empty_choice()) end
+            let ar: Result<Seq<StrFloatEntryOut, 0, 256>, Unit> = cll.append(er.3)
+            let ok_a: Bool = match ar Ok(_) -> true Err(_) -> false end
+            if !ok_a then break (false, "textproto: choice log_likelihoods exceed 256 entries", er.2, empty_choice()) end
+            let nll: Seq<StrFloatEntryOut, 0, 256> = match ar Ok(o) -> o Err(_) -> cll end
+            continue(skip_opt_sep(toks, er.2, ntok), cch, cpr, nll)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then break (false, sk.1, sk.2, empty_choice()) end
+        continue(skip_opt_sep(toks, sk.2, ntok), cch, cpr, cll)
+    end
+end
+
+pure fn parse_score_block(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, ParsedScoreOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, empty_score())
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    let st: (Bool, Utf8<0, 256>, Int64, Float64, Int64, Bool, Float64, Seq<IntFloatEntryOut, 0, 128>, Seq<IntFloatEntryOut, 0, 128>, Seq<IntStrEntryOut, 0, 128>) = repeat max_iters 1024 with p: Int64 = ob.2, sc: Float64 = 0.0, lvl: Int64 = 0i64, hl: Bool = false, vr: Float64 = 0.0, prs: Seq<IntFloatEntryOut, 0, 128> = [], lls: Seq<IntFloatEntryOut, 0, 128> = [], leg: Seq<IntStrEntryOut, 0, 128> = []
+        let cp: Int64 = p
+        let csc: Float64 = sc
+        let clvl: Int64 = lvl
+        let chl: Bool = hl
+        let cvr: Float64 = vr
+        let cprs: Seq<IntFloatEntryOut, 0, 128> = prs
+        let clls: Seq<IntFloatEntryOut, 0, 128> = lls
+        let cleg: Seq<IntStrEntryOut, 0, 128> = leg
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in score block", cp, csc, clvl, chl, cvr, cprs, clls, cleg)
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, csc, clvl, chl, cvr, cprs, clls, cleg)
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, csc, clvl, chl, cvr, cprs, clls, cleg)
+        end
+        if t.text == "score" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            continue(skip_opt_sep(toks, fr.2, ntok), fr.3, clvl, chl, cvr, cprs, clls, cleg)
+        end
+        if t.text == "most_likely_level" then
+            let ir: (Bool, Utf8<0, 256>, Int64, Int64) = parse_int_scalar(toks, cp + 1i64, ntok)
+            if !ir.0 then break (false, ir.1, ir.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            continue(skip_opt_sep(toks, ir.2, ntok), csc, ir.3, true, cvr, cprs, clls, cleg)
+        end
+        if t.text == "variance" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            continue(skip_opt_sep(toks, fr.2, ntok), csc, clvl, chl, fr.3, cprs, clls, cleg)
+        end
+        if t.text == "probabilities" then
+            let er: (Bool, Utf8<0, 256>, Int64, IntFloatEntryOut) = parse_int_float_entry(toks, cp + 1i64, ntok)
+            if !er.0 then break (false, er.1, er.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            let ar: Result<Seq<IntFloatEntryOut, 0, 128>, Unit> = cprs.append(er.3)
+            let ok_a: Bool = match ar Ok(_) -> true Err(_) -> false end
+            if !ok_a then break (false, "textproto: score probabilities exceed 128 entries", er.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            let nprs: Seq<IntFloatEntryOut, 0, 128> = match ar Ok(o) -> o Err(_) -> cprs end
+            continue(skip_opt_sep(toks, er.2, ntok), csc, clvl, chl, cvr, nprs, clls, cleg)
+        end
+        if t.text == "log_likelihoods" then
+            let er: (Bool, Utf8<0, 256>, Int64, IntFloatEntryOut) = parse_int_float_entry(toks, cp + 1i64, ntok)
+            if !er.0 then break (false, er.1, er.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            let ar: Result<Seq<IntFloatEntryOut, 0, 128>, Unit> = clls.append(er.3)
+            let ok_a: Bool = match ar Ok(_) -> true Err(_) -> false end
+            if !ok_a then break (false, "textproto: score log_likelihoods exceed 128 entries", er.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            let nlls: Seq<IntFloatEntryOut, 0, 128> = match ar Ok(o) -> o Err(_) -> clls end
+            continue(skip_opt_sep(toks, er.2, ntok), csc, clvl, chl, cvr, cprs, nlls, cleg)
+        end
+        if t.text == "legend" then
+            let er: (Bool, Utf8<0, 256>, Int64, IntStrEntryOut) = parse_int_str_entry(toks, cp + 1i64, ntok)
+            if !er.0 then break (false, er.1, er.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            let ar: Result<Seq<IntStrEntryOut, 0, 128>, Unit> = cleg.append(er.3)
+            let ok_a: Bool = match ar Ok(_) -> true Err(_) -> false end
+            if !ok_a then break (false, "textproto: score legend exceeds 128 entries", er.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+            let nleg: Seq<IntStrEntryOut, 0, 128> = match ar Ok(o) -> o Err(_) -> cleg end
+            continue(skip_opt_sep(toks, er.2, ntok), csc, clvl, chl, cvr, cprs, clls, nleg)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then break (false, sk.1, sk.2, csc, clvl, chl, cvr, cprs, clls, cleg) end
+        continue(skip_opt_sep(toks, sk.2, ntok), csc, clvl, chl, cvr, cprs, clls, cleg)
+    end
+    if !st.0 then
+        return (false, st.1, st.2, empty_score())
+    end
+    let n_pr: Int64 = st.7.len() as Int64
+    let final_lvl: Int64 = if !st.5 && n_pr > 0i64 then
+        let init_m: Map<Int64, Float64, 128> = map_new()
+        let pm: Map<Int64, Float64, 128> = repeat max_iters 130 with i: Int64 = 0i64, m: Map<Int64, Float64, 128> = init_m
+            let ci: Int64 = i
+            let cm: Map<Int64, Float64, 128> = m
+            if ci >= n_pr then
+                break cm
+            end
+            let e: IntFloatEntryOut = st.7.get(ci as UInt64).unwrap_or(IntFloatEntryOut { key: 0i64, val: 0.0 })
+            let pr: Result<Map<Int64, Float64, 128>, Unit> = cm.put(e.key, e.val)
+            continue(ci + 1i64, match pr Ok(o) -> o Err(_) -> cm end)
+        end
+        let pkeys: Seq<Int64, 0, 128> = pm.keys()
+        let npk: Int64 = pkeys.len() as Int64
+        let best: (Int64, Float64) = repeat max_iters 130 with i: Int64 = 0i64, bl: Int64 = 0i64, bp: Float64 = -1.0
+            let ci: Int64 = i
+            let cbl: Int64 = bl
+            let cbp: Float64 = bp
+            if ci >= npk then
+                break (cbl, cbp)
+            end
+            let lk: Int64 = pkeys.get(ci as UInt64).unwrap_or(0i64)
+            let lv: Float64 = pm.get(lk).unwrap_or(0.0)
+            if !is_nan(lv) && (lv > cbp || (lv == cbp && lk < cbl)) then
+                continue(ci + 1i64, lk, lv)
+            end
+            continue(ci + 1i64, cbl, cbp)
+        end
+        best.0
+    else
+        st.4
+    end
+    (true, "", st.2, ParsedScoreOut {
+        present: true, score: st.3, most_likely_level: final_lvl, variance: st.6,
+        probs: st.7, lls: st.8, legend: st.9
+    })
+end
+
+pure fn empty_ans_entry() -> ParsedAnswerEntryOut
+    ParsedAnswerEntryOut {
+        key: "", confidence: 0.0, applicability: 0.0, abstention_ll: 0.0,
+        noul: empty_noul(), choice: empty_choice(), score: empty_score()
+    }
+end
+
+pure fn parse_answer_block(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, ParsedAnswerEntryOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, empty_ans_entry())
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    let st: (Bool, Utf8<0, 256>, Int64, Float64, Float64, Bool, Float64, ParsedNoulOut, ParsedChoiceOut, ParsedScoreOut) = repeat max_iters 512 with p: Int64 = ob.2, conf: Float64 = 0.0, app: Float64 = 0.0, happ: Bool = false, abll: Float64 = 0.0, nl: ParsedNoulOut = empty_noul(), ch: ParsedChoiceOut = empty_choice(), sc: ParsedScoreOut = empty_score()
+        let cp: Int64 = p
+        let cconf: Float64 = conf
+        let capp: Float64 = app
+        let chapp: Bool = happ
+        let cabll: Float64 = abll
+        let cnl: ParsedNoulOut = nl
+        let cch: ParsedChoiceOut = ch
+        let csc: ParsedScoreOut = sc
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in answer block", cp, cconf, capp, chapp, cabll, cnl, cch, csc)
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, cconf, capp, chapp, cabll, cnl, cch, csc)
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, cconf, capp, chapp, cabll, cnl, cch, csc)
+        end
+        if t.text == "confidence" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, cconf, capp, chapp, cabll, cnl, cch, csc) end
+            continue(skip_opt_sep(toks, fr.2, ntok), fr.3, capp, chapp, cabll, cnl, cch, csc)
+        end
+        if t.text == "applicability" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, cconf, capp, chapp, cabll, cnl, cch, csc) end
+            continue(skip_opt_sep(toks, fr.2, ntok), cconf, fr.3, true, cabll, cnl, cch, csc)
+        end
+        if t.text == "abstention_log_likelihood" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Float64) = parse_float_scalar(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, fr.2, cconf, capp, chapp, cabll, cnl, cch, csc) end
+            continue(skip_opt_sep(toks, fr.2, ntok), cconf, capp, chapp, fr.3, cnl, cch, csc)
+        end
+        if t.text == "noul" then
+            let nr: (Bool, Utf8<0, 256>, Int64, ParsedNoulOut) = parse_noul_block(toks, cp + 1i64, ntok)
+            if !nr.0 then break (false, nr.1, nr.2, cconf, capp, chapp, cabll, cnl, cch, csc) end
+            continue(skip_opt_sep(toks, nr.2, ntok), cconf, capp, chapp, cabll, nr.3, cch, csc)
+        end
+        if t.text == "choice" then
+            let cr: (Bool, Utf8<0, 256>, Int64, ParsedChoiceOut) = parse_choice_block(toks, cp + 1i64, ntok)
+            if !cr.0 then break (false, cr.1, cr.2, cconf, capp, chapp, cabll, cnl, cch, csc) end
+            continue(skip_opt_sep(toks, cr.2, ntok), cconf, capp, chapp, cabll, cnl, cr.3, csc)
+        end
+        if t.text == "score" then
+            let sr: (Bool, Utf8<0, 256>, Int64, ParsedScoreOut) = parse_score_block(toks, cp + 1i64, ntok)
+            if !sr.0 then break (false, sr.1, sr.2, cconf, capp, chapp, cabll, cnl, cch, csc) end
+            continue(skip_opt_sep(toks, sr.2, ntok), cconf, capp, chapp, cabll, cnl, cch, sr.3)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then break (false, sk.1, sk.2, cconf, capp, chapp, cabll, cnl, cch, csc) end
+        continue(skip_opt_sep(toks, sk.2, ntok), cconf, capp, chapp, cabll, cnl, cch, csc)
+    end
+    if !st.0 then
+        return (false, st.1, st.2, empty_ans_entry())
+    end
+    let final_app: Float64 = if !st.5 && st.6 == 0.0 then 1.0 else st.4 end
+    (true, "", st.2, ParsedAnswerEntryOut {
+        key: "", confidence: st.3, applicability: final_app, abstention_ll: st.6,
+        noul: st.7, choice: st.8, score: st.9
+    })
+end
+
+pure fn parse_answer_map_entry(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, ParsedAnswerEntryOut)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, empty_ans_entry())
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 256 with p: Int64 = ob.2, k: Utf8<0, 512> = "", ans: ParsedAnswerEntryOut = empty_ans_entry()
+        let cp: Int64 = p
+        let ck: Utf8<0, 512> = k
+        let cans: ParsedAnswerEntryOut = ans
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in answers entry", cp, cans)
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, ParsedAnswerEntryOut {
+                key: ck, confidence: cans.confidence, applicability: cans.applicability,
+                abstention_ll: cans.abstention_ll, noul: cans.noul, choice: cans.choice, score: cans.score
+            })
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, cans)
+        end
+        if t.text == "key" then
+            let sr: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = parse_str_scalar(toks, cp + 1i64, ntok)
+            if !sr.0 then break (false, sr.1, sr.2, cans) end
+            let nk: (Bool, Utf8<0, 512>) = narrow_utf8_512(sr.3)
+            if !nk.0 then break (false, "textproto: answer key exceeds 512 bytes", sr.2, cans) end
+            continue(skip_opt_sep(toks, sr.2, ntok), nk.1, cans)
+        end
+        if t.text == "value" then
+            let ar: (Bool, Utf8<0, 256>, Int64, ParsedAnswerEntryOut) = parse_answer_block(toks, cp + 1i64, ntok)
+            if !ar.0 then break (false, ar.1, ar.2, cans) end
+            continue(skip_opt_sep(toks, ar.2, ntok), ck, ar.3)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then break (false, sk.1, sk.2, cans) end
+        continue(skip_opt_sep(toks, sk.2, ntok), ck, cans)
+    end
+end
+
+pure fn parse_feedback_block(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, Utf8<0, 256>, Utf8<0, 16384>)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, "", "")
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 256 with p: Int64 = ob.2, br: Utf8<0, 256> = "", bm: Utf8<0, 16384> = ""
+        let cp: Int64 = p
+        let cbr: Utf8<0, 256> = br
+        let cbm: Utf8<0, 16384> = bm
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in prompt_feedback", cp, cbr, cbm)
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, cbr, cbm)
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, cbr, cbm)
+        end
+        if t.text == "block_reason" then
+            let sr: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = parse_ident_or_str_scalar(toks, cp + 1i64, ntok)
+            if !sr.0 then break (false, sr.1, sr.2, cbr, cbm) end
+            let nr: (Bool, Utf8<0, 256>) = narrow_utf8_256(sr.3)
+            if !nr.0 then break (false, "textproto: block_reason exceeds 256 bytes", sr.2, cbr, cbm) end
+            continue(skip_opt_sep(toks, sr.2, ntok), nr.1, cbm)
+        end
+        if t.text == "block_reason_message" then
+            let sr: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = parse_str_scalar(toks, cp + 1i64, ntok)
+            if !sr.0 then break (false, sr.1, sr.2, cbr, cbm) end
+            continue(skip_opt_sep(toks, sr.2, ntok), cbr, sr.3)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then break (false, sk.1, sk.2, cbr, cbm) end
+        continue(skip_opt_sep(toks, sk.2, ntok), cbr, cbm)
+    end
+end
+
+pure fn parse_usage_block(toks: Seq<TpTok, 0, 131072>, pos_in: Int64, ntok: Int64) -> (Bool, Utf8<0, 256>, Int64, Int64, Int64, Int64, Seq<StrIntEntryOut, 0, 64>)
+    let ob: (Bool, Utf8<0, 256>, Int64, Utf8<0, 16384>) = open_block_tok(toks, pos_in, ntok)
+    if !ob.0 then
+        return (false, ob.1, ob.2, 0i64, 0i64, 0i64, [])
+    end
+    let close_d: Utf8<0, 16384> = ob.3
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    repeat max_iters 256 with p: Int64 = ob.2, tin: Int64 = 0i64, tout: Int64 = 0i64, ttot: Int64 = 0i64, mods: Seq<StrIntEntryOut, 0, 64> = []
+        let cp: Int64 = p
+        let ctin: Int64 = tin
+        let ctout: Int64 = tout
+        let cttot: Int64 = ttot
+        let cmods: Seq<StrIntEntryOut, 0, 64> = mods
+        if cp >= ntok then
+            break (false, "textproto: unexpected EOF in usage", cp, ctin, ctout, cttot, cmods)
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind == 4i64 && t.text == close_d then
+            break (true, "", cp + 1i64, ctin, ctout, cttot, cmods)
+        end
+        if t.kind != 1i64 then
+            break (false, "textproto: expected field name", cp, ctin, ctout, cttot, cmods)
+        end
+        if t.text == "total_input_tokens" then
+            let ir: (Bool, Utf8<0, 256>, Int64, Int64) = parse_int_scalar(toks, cp + 1i64, ntok)
+            if !ir.0 then break (false, ir.1, ir.2, ctin, ctout, cttot, cmods) end
+            continue(skip_opt_sep(toks, ir.2, ntok), ir.3, ctout, cttot, cmods)
+        end
+        if t.text == "total_output_tokens" then
+            let ir: (Bool, Utf8<0, 256>, Int64, Int64) = parse_int_scalar(toks, cp + 1i64, ntok)
+            if !ir.0 then break (false, ir.1, ir.2, ctin, ctout, cttot, cmods) end
+            continue(skip_opt_sep(toks, ir.2, ntok), ctin, ir.3, cttot, cmods)
+        end
+        if t.text == "total_tokens" then
+            let ir: (Bool, Utf8<0, 256>, Int64, Int64) = parse_int_scalar(toks, cp + 1i64, ntok)
+            if !ir.0 then break (false, ir.1, ir.2, ctin, ctout, cttot, cmods) end
+            continue(skip_opt_sep(toks, ir.2, ntok), ctin, ctout, ir.3, cmods)
+        end
+        if t.text == "input_tokens_by_modality" then
+            let er: (Bool, Utf8<0, 256>, Int64, StrIntEntryOut) = parse_str_int_entry(toks, cp + 1i64, ntok)
+            if !er.0 then break (false, er.1, er.2, ctin, ctout, cttot, cmods) end
+            let ar: Result<Seq<StrIntEntryOut, 0, 64>, Unit> = cmods.append(er.3)
+            let ok_a: Bool = match ar Ok(_) -> true Err(_) -> false end
+            if !ok_a then break (false, "textproto: modality map exceeds 64 entries", er.2, ctin, ctout, cttot, cmods) end
+            let nmods: Seq<StrIntEntryOut, 0, 64> = match ar Ok(o) -> o Err(_) -> cmods end
+            continue(skip_opt_sep(toks, er.2, ntok), ctin, ctout, cttot, nmods)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then break (false, sk.1, sk.2, ctin, ctout, cttot, cmods) end
+        continue(skip_opt_sep(toks, sk.2, ntok), ctin, ctout, cttot, cmods)
+    end
+end
+
+pure fn bad_resp(msg: Utf8<0, 256>) -> ParsedRespOut
+    ParsedRespOut {
+        ok: false, err_msg: msg, answers: [],
+        has_feedback: false, block_reason: "", block_reason_msg: "",
+        has_usage: false, total_input_tokens: 0i64, total_output_tokens: 0i64, total_tokens: 0i64,
+        input_by_modality: []
+    }
+end
+
+export pure fn parse_create_decision_textproto(raw: Bytes<0, 1048576>) -> ParsedRespOut
+    let lex: (Bool, Utf8<0, 256>, Seq<TpTok, 0, 131072>) = tokenize_textproto(raw)
+    if !lex.0 then
+        return bad_resp(lex.1)
+    end
+    let toks: Seq<TpTok, 0, 131072> = lex.2
+    let ntok: Int64 = toks.len() as Int64
+    let eof: TpTok = TpTok { kind: 0i64, text: "" }
+    let st: (Bool, Utf8<0, 256>, Seq<ParsedAnswerEntryOut, 0, 1000>, Bool, Utf8<0, 256>, Utf8<0, 16384>, Bool, Int64, Int64, Int64, Seq<StrIntEntryOut, 0, 64>) = repeat max_iters 4096 with p: Int64 = 0i64, ans: Seq<ParsedAnswerEntryOut, 0, 1000> = [], hfb: Bool = false, br: Utf8<0, 256> = "", bm: Utf8<0, 16384> = "", hu: Bool = false, tin: Int64 = 0i64, tout: Int64 = 0i64, ttot: Int64 = 0i64, mods: Seq<StrIntEntryOut, 0, 64> = []
+        let cp: Int64 = p
+        let cans: Seq<ParsedAnswerEntryOut, 0, 1000> = ans
+        let chfb: Bool = hfb
+        let cbr: Utf8<0, 256> = br
+        let cbm: Utf8<0, 16384> = bm
+        let chu: Bool = hu
+        let ctin: Int64 = tin
+        let ctout: Int64 = tout
+        let cttot: Int64 = ttot
+        let cmods: Seq<StrIntEntryOut, 0, 64> = mods
+        if cp >= ntok then
+            break (true, "", cans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods)
+        end
+        let t: TpTok = toks.get(cp as UInt64).unwrap_or(eof)
+        if t.kind != 1i64 then
+            break (false, "textproto: expected top-level field name", cans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods)
+        end
+        if t.text == "answers" then
+            let ar: (Bool, Utf8<0, 256>, Int64, ParsedAnswerEntryOut) = parse_answer_map_entry(toks, cp + 1i64, ntok)
+            if !ar.0 then break (false, ar.1, cans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods) end
+            let app_r: Result<Seq<ParsedAnswerEntryOut, 0, 1000>, Unit> = cans.append(ar.3)
+            let ok_a: Bool = match app_r Ok(_) -> true Err(_) -> false end
+            if !ok_a then break (false, "textproto: answers exceed max 1000", cans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods) end
+            let nans: Seq<ParsedAnswerEntryOut, 0, 1000> = match app_r Ok(o) -> o Err(_) -> cans end
+            continue(skip_opt_sep(toks, ar.2, ntok), nans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods)
+        end
+        if t.text == "prompt_feedback" then
+            let fr: (Bool, Utf8<0, 256>, Int64, Utf8<0, 256>, Utf8<0, 16384>) = parse_feedback_block(toks, cp + 1i64, ntok)
+            if !fr.0 then break (false, fr.1, cans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods) end
+            continue(skip_opt_sep(toks, fr.2, ntok), cans, true, fr.3, fr.4, chu, ctin, ctout, cttot, cmods)
+        end
+        if t.text == "usage" then
+            let ur: (Bool, Utf8<0, 256>, Int64, Int64, Int64, Int64, Seq<StrIntEntryOut, 0, 64>) = parse_usage_block(toks, cp + 1i64, ntok)
+            if !ur.0 then break (false, ur.1, cans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods) end
+            continue(skip_opt_sep(toks, ur.2, ntok), cans, chfb, cbr, cbm, true, ur.3, ur.4, ur.5, ur.6)
+        end
+        let sk: (Bool, Utf8<0, 256>, Int64) = skip_field_value_toks(toks, cp + 1i64, ntok)
+        if !sk.0 then break (false, sk.1, cans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods) end
+        continue(skip_opt_sep(toks, sk.2, ntok), cans, chfb, cbr, cbm, chu, ctin, ctout, cttot, cmods)
+    end
+    if !st.0 then
+        return bad_resp(st.1)
+    end
+    ParsedRespOut {
+        ok: true, err_msg: "", answers: st.2,
+        has_feedback: st.3, block_reason: st.4, block_reason_msg: st.5,
+        has_usage: st.6, total_input_tokens: st.7, total_output_tokens: st.8, total_tokens: st.9,
+        input_by_modality: st.10
+    }
+end
+
+export pure fn spec_textproto_smoke() -> Bool
+    let qb: StrResOut = marshal_quota_bucket_extension("team-a/bucket-b")
+    let qb_bad: StrResOut = marshal_quota_bucket_extension("no-slash")
+    let qt: StrResOut = quote_textproto_bytes("catēna \"hi\"\n🚀".to_bytes())
+    let raw: Bytes<0, 1048576> = "answers { key: \"q1\" value { confidence: 0.91 noul { noul: 0.25 } } } prompt_feedback { block_reason: SAFETY block_reason_message: \"a \" \"b\" } usage { total_input_tokens: 42 } unknown { x: [1, 2] }".to_bytes()
+    let pr: ParsedRespOut = parse_create_decision_textproto(raw)
+    let ans0: ParsedAnswerEntryOut = pr.answers.get(0u64).unwrap_or(empty_ans_entry())
+    let ok_f: (Bool, Float64) = parse_float64_str("-0.0725f")
+    qb.ok && !qb_bad.ok && qt.ok && qt.value == "\"catēna \\\"hi\\\"\\n🚀\"" && pr.ok && ((pr.answers.len() as Int64) == 1i64) && ans0.noul.present && !ans0.noul.value && pr.has_feedback && pr.block_reason_msg == "a b" && pr.has_usage && pr.total_input_tokens == 42i64 && ok_f.0
+end
+
+export pure fn prop_quote_always_delimited(x: Int64) -> Bool
+    let s: Utf8<0, 24> = fmt_pos_i64(if x < 0i64 then 0i64 - x else x end)
+    let q: StrResOut = quote_textproto_bytes(s.to_bytes())
+    q.ok && q.value.starts_with("\"") && q.value.ends_with("\"")
+end

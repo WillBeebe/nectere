@@ -18,6 +18,7 @@ import (
 	"weak"
 
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 const (
@@ -97,19 +98,23 @@ type JoinExternalMemberRequest struct {
 	CallID           string   `json:"call_id,omitempty"`
 	TaskPrefix       string   `json:"task_prefix,omitempty"`
 	Subscriptions    []string `json:"subscriptions,omitempty"`
-	ActorRoleClass   string   `json:"actor_role_class,omitempty"`
-	SessionToken     string   `json:"session_token,omitempty"`
+	ActorRoleClass   string           `json:"actor_role_class,omitempty"`
+	SessionToken     string           `json:"session_token,omitempty"`
+	PactumPolicy     *pactum.Policy   `json:"pactum_policy,omitempty"`
+	PactumApproval   *pactum.Approval `json:"pactum_approval,omitempty"`
 }
 
 // JoinExternalMemberResult returns the enrolled external member metadata and assigned identity.
 type JoinExternalMemberResult struct {
-	SwarmID      string        `json:"swarm_id"`
-	Member       *MemberRecord `json:"member"`
-	PublicID     string        `json:"public_id"`
-	ConvID       string        `json:"conv_id"`
-	SessionToken string        `json:"session_token,omitempty"`
-	HostKind     string        `json:"host_kind,omitempty"`
-	JoinedAt     time.Time     `json:"joined_at"`
+	SwarmID         string            `json:"swarm_id"`
+	Member          *MemberRecord     `json:"member"`
+	PublicID        string            `json:"public_id"`
+	ConvID          string            `json:"conv_id"`
+	SessionToken    string            `json:"session_token,omitempty"`
+	HostKind        string            `json:"host_kind,omitempty"`
+	JoinedAt        time.Time         `json:"joined_at"`
+	Agreement       *pactum.Agreement `json:"agreement,omitempty"`
+	AgreementDigest string            `json:"agreement_digest,omitempty"`
 }
 
 // RemoteSwarmRPCRequest invokes a swarm control-plane method against an attached remote swarm.

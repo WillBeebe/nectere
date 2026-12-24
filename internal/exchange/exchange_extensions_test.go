@@ -29,7 +29,7 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/nexum/v3/portus"
 	"github.com/WillBeebe/nexum/v3/session"
-	"github.com/WillBeebe/pactum"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 func evalTempDir(t *testing.T) string {

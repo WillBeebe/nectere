@@ -17,13 +17,13 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/coordinator"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
-	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
 	"github.com/WillBeebe/nectere/v2/internal/notify"
 	"github.com/WillBeebe/nectere/v2/internal/schema"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 // Manager owns DAG run lifecycle, persistence, cancellation, and checkpoint resume.
@@ -34,7 +34,9 @@ type Manager struct {
 	jevRunner           *decisions.ShadowRunner
 	fallbackBucketCtrl  *swarm.BucketQuotaController
 	fallbackCongestion  *swarm.CongestionLoader
-	fabrica             *fabricaadmit.Admitter
+	poolOwner           contract.PoolOwner
+	poolClock           contract.Clock
+	poolStateDirs       []string
 	onChange            atomic.Pointer[func(runID, status string)]
 	runWorker           func(context.Context, leaseworker.Spec, string, time.Time) (string, error)
 	runWorkerWithGrant  func(context.Context, leaseworker.Spec, string, time.Time, leaseworker.RuntimeGrant) (string, error)
@@ -127,25 +129,68 @@ func (m *Manager) SetJevRunner(r *decisions.ShadowRunner) {
 	m.jevRunner = r
 }
 
-// SetFabricaAdmitter attaches (or clears when a == nil) the durable Fabrica
-// admission controller used to gate lease_worker executions on this host.
-func (m *Manager) SetFabricaAdmitter(a *fabricaadmit.Admitter) {
+// SetPoolOwner attaches (or clears when owner == nil) the single-owner
+// contract.PoolOwner (*commons.Service) used to gate lease_worker executions
+// on this host.
+func (m *Manager) SetPoolOwner(owner contract.PoolOwner) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.fabrica = a
+	m.poolOwner = owner
 }
 
-// FabricaAdmitter returns the configured Fabrica admitter, or nil.
-func (m *Manager) FabricaAdmitter() *fabricaadmit.Admitter {
+// PoolOwner returns the configured contract.PoolOwner, or nil.
+func (m *Manager) PoolOwner() contract.PoolOwner {
 	if m == nil {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.fabrica
+	return m.poolOwner
+}
+
+// SetPoolClock sets the monotonic host clock paired with PoolOwner for
+// boot-scoped execution deadlines and scope empty evidence.
+func (m *Manager) SetPoolClock(clk contract.Clock) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.poolClock = clk
+}
+
+// PoolClock returns the configured pool clock, or nil.
+func (m *Manager) PoolClock() contract.Clock {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.poolClock
+}
+
+// SetPoolStateDirs records external state directories owned by the configured
+// PoolOwner that must remain disjoint from worker workspaces.
+func (m *Manager) SetPoolStateDirs(dirs ...string) {
+	if m == nil {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.poolStateDirs = slices.Clone(dirs)
+}
+
+// PoolStateDirs returns a copy of configured external pool state directories.
+func (m *Manager) PoolStateDirs() []string {
+	if m == nil {
+		return nil
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.poolStateDirs)
 }
 
 // JevRunner returns the currently attached Jev shadow evaluation runner, if any.

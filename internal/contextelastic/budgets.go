@@ -3,7 +3,6 @@ package contextelastic
 import (
 	"errors"
 	"fmt"
-	"slices"
 	"sort"
 	"sync"
 )
@@ -597,12 +596,20 @@ func (l *BudgetLedger) BorrowSoft(borrowerID, donorID, borrowID string, units in
 	if !ok {
 		return BorrowLease{}, fmt.Errorf("%w: donor %q not found", ErrInvalidRecord, donorID)
 	}
+	fNodes, fBorrows, _, _, nodeIdx, _, gErr := l.packBudgetGraphLocked(false, "", borrowerID, donorID)
+	if gErr != nil {
+		return BorrowLease{}, gErr
+	}
+	bg, gErr := TryF5W4BudgetCheckBorrowGraph(fNodes, fBorrows, nodeIdx[borrowerID], nodeIdx[donorID])
+	if gErr != nil {
+		return BorrowLease{}, fmt.Errorf("%w: %v", ErrInvalidRecord, gErr)
+	}
 	chk, err := TryF5CheckBorrowSoft(F5BorrowSoftIn{
 		BorrowerState: fariUtf8(string(borrower.state), 32), DonorState: fariUtf8(string(donor.state), 32),
 		BorrowerLane: fariUtf8(string(borrower.lane), 32), DonorLane: fariUtf8(string(donor.lane), 32),
 		DonorLevel: fariUtf8(string(donor.cfg.Level), 32), DonorAllowLend: donor.cfg.AllowLend,
-		DonorIsDescendant: slices.Contains(l.ancestorChain(donor), borrowerID),
-		CircularBorrow: l.hasActiveBorrowPathLocked(borrowerID, donorID),
+		DonorIsDescendant: bg.DonorIsDescendant,
+		CircularBorrow:    bg.CircularBorrow,
 		BorrowerSoftLimit: borrower.cfg.SoftBorrowLimit, BorrowerBorrowed: borrower.borrowedUnits,
 		DonorSpareCapacity: donor.spareSoftCapacity(), Units: units,
 	})
@@ -642,10 +649,7 @@ func (l *BudgetLedger) ReturnBorrow(borrowID string) error {
 		return nil
 	}
 
-	snap := l.saveSnapshotLocked()
 	borrower := l.nodes[lease.BorrowerID]
-	donor := l.nodes[lease.DonorID]
-
 	retChk, err := TryF5CheckReturnBorrow(borrower.cfg.AllocatedUnits, borrower.borrowedUnits, lease.Units,
 		borrower.directSpentUnits, borrower.childAllocatedSum, borrower.lentUnits, borrower.reservedUnits)
 	if err != nil {
@@ -654,16 +658,18 @@ func (l *BudgetLedger) ReturnBorrow(borrowID string) error {
 	if retChk.F0 {
 		return fmt.Errorf("%w: release active reservations on %q before returning borrow %q", ErrBudgetExceeded, borrower.cfg.NodeID, borrowID)
 	}
-	if retChk.F1 > 0 {
-		if err := l.settleConsumedBorrowLocked(borrower, donor, retChk.F1, make(map[string]bool)); err != nil {
-			l.restoreSnapshotLocked(snap)
-			return err
-		}
+	fNodes, fBorrows, nodeOrder, borrowOrder, _, borrowIdx, err := l.packBudgetGraphLocked(false, "", lease.BorrowerID, lease.DonorID)
+	if err != nil {
+		return err
 	}
-	donor.lentUnits -= lease.Units
-	borrower.borrowedUnits -= lease.Units
-	lease.Returned = true
-	l.revision++
+	out, err := TryF5W4BudgetReturnBorrow(fNodes, fBorrows, borrowIdx[borrowID], retChk.F1)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	if !out.Ok {
+		return budgetW4Err(out)
+	}
+	l.applyBudgetMutationLocked(out, nodeOrder, borrowOrder)
 	return nil
 }
 
@@ -770,26 +776,21 @@ func (l *BudgetLedger) CompleteNode(nodeID string) error {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 
-	n, ok := l.nodes[nodeID]
-	if !ok {
+	if _, ok := l.nodes[nodeID]; !ok {
 		return fmt.Errorf("%w: node %q not found", ErrInvalidRecord, nodeID)
 	}
-	if n.state != BudgetNodeActive {
-		return fmt.Errorf("%w: node %q is already %s", ErrInvalidTransition, nodeID, n.state)
-	}
-	for _, cid := range n.children {
-		if l.nodes[cid].state == BudgetNodeActive {
-			return fmt.Errorf("%w: cannot complete %q while child %q is active", ErrInvalidTransition, nodeID, cid)
-		}
-	}
-	if n.lentUnits > 0 {
-		return fmt.Errorf("%w: cannot complete %q while %d lent units remain active", ErrInvalidTransition, nodeID, n.lentUnits)
-	}
-	snap := l.saveSnapshotLocked()
-	if err := l.closeNodeLocked(l.nodes[nodeID], BudgetNodeCompleted, false); err != nil {
-		l.restoreSnapshotLocked(snap)
+	fNodes, fBorrows, nodeOrder, borrowOrder, nodeIdx, _, err := l.packBudgetGraphLocked(false, nodeID, nodeID)
+	if err != nil {
 		return err
 	}
+	out, err := TryF5W4BudgetCompleteNode(fNodes, fBorrows, nodeIdx[nodeID])
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	if !out.Ok {
+		return budgetW4Err(out)
+	}
+	l.applyBudgetMutationLocked(out, nodeOrder, borrowOrder)
 	return nil
 }
 
@@ -813,298 +814,258 @@ func (l *BudgetLedger) closeSubtreeAtomically(nodeID string, targetState BudgetN
 	if _, ok := l.nodes[nodeID]; !ok {
 		return fmt.Errorf("%w: node %q not found", ErrInvalidRecord, nodeID)
 	}
-	snap := l.saveSnapshotLocked()
-	if err := l.cascadeCloseLocked(l.nodes[nodeID], targetState, countRestart); err != nil {
-		l.restoreSnapshotLocked(snap)
+	fNodes, fBorrows, nodeOrder, borrowOrder, nodeIdx, _, err := l.packBudgetGraphLocked(true, nodeID, nodeID)
+	if err != nil {
 		return err
 	}
+	out, err := TryF5W4BudgetCloseSubtree(fNodes, fBorrows, nodeIdx[nodeID], budgetStateToCode(targetState), countRestart)
+	if err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+	}
+	if !out.Ok {
+		return budgetW4Err(out)
+	}
+	l.applyBudgetMutationLocked(out, nodeOrder, borrowOrder)
 	return nil
 }
 
-func (l *BudgetLedger) cascadeCloseLocked(n *budgetNode, targetState BudgetNodeState, countRestart bool) error {
-	if n.cfg.Level == BudgetLevelRoot {
-		return fmt.Errorf("%w: cannot cancel or restart root node directly", ErrInvalidTransition)
+func budgetStateToCode(s BudgetNodeState) int64 {
+	switch s {
+	case BudgetNodeCompleted:
+		return 1
+	case BudgetNodeCanceled:
+		return 2
+	case BudgetNodeRestarted:
+		return 3
+	default:
+		return 0
 	}
-	for _, cid := range n.children {
-		child := l.nodes[cid]
-		if child.state == BudgetNodeActive {
-			if err := l.cascadeCloseLocked(child, targetState, false); err != nil {
-				return err
+}
+
+func budgetCodeToState(c int64) BudgetNodeState {
+	switch c {
+	case 1:
+		return BudgetNodeCompleted
+	case 2:
+		return BudgetNodeCanceled
+	case 3:
+		return BudgetNodeRestarted
+	default:
+		return BudgetNodeActive
+	}
+}
+
+func budgetW4Err(out F5W4BudgetMutationOut) error {
+	switch out.ErrKind {
+	case "transition":
+		return fmt.Errorf("%w: %s", ErrInvalidTransition, out.ErrMsg)
+	case "policy":
+		return fmt.Errorf("%w: %s", ErrPolicyDenied, out.ErrMsg)
+	case "exceeded":
+		return fmt.Errorf("%w: %s (%d)", ErrBudgetExceeded, out.ErrMsg, out.ErrVal)
+	default:
+		return fmt.Errorf("%w: %s", ErrInvalidRecord, out.ErrMsg)
+	}
+}
+
+func (l *BudgetLedger) packBudgetGraphLocked(
+	includeSubtree bool,
+	childrenTargetID string,
+	seeds ...string,
+) (
+	[]F5W4BudgetNodeState, []F5W4BorrowState, []*budgetNode, []*BorrowLease, map[string]int64, map[string]int64, error,
+) {
+	activeBorrowsCount := 0
+	for _, b := range l.borrows {
+		if !b.Returned {
+			activeBorrowsCount++
+		}
+	}
+	needSubset := len(l.nodes) > 512 || activeBorrowsCount > 512
+	if !needSubset {
+		for _, n := range l.nodes {
+			if len(n.children) > 512 {
+				needSubset = true
+				break
 			}
 		}
 	}
-	if countRestart {
-		n.restartCount++
-	}
-	if n.state != BudgetNodeActive {
-		l.revision++
-		return nil
-	}
-	return l.closeNodeLocked(n, targetState, true)
-}
 
-func (l *BudgetLedger) closeNodeLocked(n *budgetNode, targetState BudgetNodeState, settleOutgoing bool) error {
-	// 1. Release all outstanding unspent reservations.
-	clear(n.reservations)
-	n.reservedUnits = 0
-
-	// 2. Settle incoming borrows first (including lentUnits in committed) so any
-	// multi-hop donor+borrower node consolidates its incoming capacity before settling outgoing lends.
-	if err := l.settleIncomingBorrowsLocked(n); err != nil {
-		return err
-	}
-
-	// 3. Settle outgoing borrows where n is donor before reclaiming n's unused allocation.
-	if settleOutgoing && n.lentUnits > 0 {
-		if err := l.settleOutgoingBorrowsLocked(n); err != nil {
-			return err
-		}
-	}
-
-	// 4. Reclaim unused base allocation back to parent while retaining spent history.
-	if n.cfg.ParentID != "" {
-		parent := l.nodes[n.cfg.ParentID]
-		committed := n.directSpentUnits + n.childAllocatedSum + n.lentUnits
-		if n.cfg.AllocatedUnits > committed {
-			unused := n.cfg.AllocatedUnits - committed
-			n.cfg.AllocatedUnits = committed
-			parent.childAllocatedSum -= unused
-		}
-	}
-	n.state = targetState
-	l.revision++
-	return nil
-}
-
-func (l *BudgetLedger) settleIncomingBorrowsLocked(n *budgetNode) error {
-	var borrowIDs []string
-	for id, lease := range l.borrows {
-		if !lease.Returned && lease.BorrowerID == n.cfg.NodeID {
-			borrowIDs = append(borrowIDs, id)
-		}
-	}
-	sort.Strings(borrowIDs)
-
-	committed := n.directSpentUnits + n.childAllocatedSum + n.lentUnits
-	deficit := committed - n.cfg.AllocatedUnits
-	if deficit < 0 {
-		deficit = 0
-	}
-	for _, id := range borrowIDs {
-		lease := l.borrows[id]
-		donor := l.nodes[lease.DonorID]
-		used := min(deficit, lease.Units)
-		if used > 0 {
-			if err := l.settleConsumedBorrowLocked(n, donor, used, make(map[string]bool)); err != nil {
-				return err
-			}
-			deficit -= used
-		}
-		donor.lentUnits -= lease.Units
-		n.borrowedUnits -= lease.Units
-		lease.Returned = true
-	}
-	return nil
-}
-
-func (l *BudgetLedger) settleOutgoingBorrowsLocked(n *budgetNode) error {
-	var keys []string
-	for id, lease := range l.borrows {
-		if !lease.Returned && lease.DonorID == n.cfg.NodeID {
-			keys = append(keys, id)
-		}
-	}
-	sort.Strings(keys)
-	for _, id := range keys {
-		lease := l.borrows[id]
-		b := l.nodes[lease.BorrowerID]
-		committed := b.directSpentUnits + b.reservedUnits + b.childAllocatedSum + b.lentUnits
-		withoutLease := b.cfg.AllocatedUnits + (b.borrowedUnits - lease.Units)
-		if committed > withoutLease {
-			needed := min(lease.Units, committed-withoutLease)
-			if err := l.settleConsumedBorrowLocked(b, n, needed, make(map[string]bool)); err != nil {
-				return err
+	var nodeIDs []string
+	includeChildren := make(map[string]bool)
+	if !needSubset {
+		nodeIDs = make([]string, 0, len(l.nodes))
+		for id, n := range l.nodes {
+			nodeIDs = append(nodeIDs, id)
+			if len(n.children) > 0 {
+				includeChildren[id] = true
 			}
 		}
-		b.borrowedUnits -= lease.Units
-		n.lentUnits -= lease.Units
-		lease.Returned = true
-	}
-	return nil
-}
-
-func (l *BudgetLedger) settleConsumedBorrowLocked(borrower, donor *budgetNode, used int64, visited map[string]bool) error {
-	if used <= 0 {
-		return nil
-	}
-	if visited == nil {
-		visited = make(map[string]bool)
-	}
-	if visited[borrower.cfg.NodeID] {
-		return fmt.Errorf("%w: circular borrow settlement involving %q", ErrPolicyDenied, borrower.cfg.NodeID)
-	}
-	visited[borrower.cfg.NodeID] = true
-	defer delete(visited, borrower.cfg.NodeID)
-
-	donorBaseFree := donor.cfg.AllocatedUnits - donor.directSpentUnits - donor.reservedUnits - donor.childAllocatedSum
-	if donorBaseFree < used {
-		shortfall := used - donorBaseFree
-		if err := l.pullIncomingBorrowsLocked(donor, shortfall, visited); err != nil {
-			return err
+	} else {
+		keep := make(map[string]bool)
+		addWithAncestors := func(id string) {
+			for cur := id; cur != "" && !keep[cur]; {
+				n, ok := l.nodes[cur]
+				if !ok {
+					break
+				}
+				keep[cur] = true
+				cur = n.cfg.ParentID
+			}
 		}
-		donorBaseFree = donor.cfg.AllocatedUnits - donor.directSpentUnits - donor.reservedUnits - donor.childAllocatedSum
-		if donorBaseFree < used {
-			return fmt.Errorf("%w: donor %s lacks capacity to settle %d consumed units", ErrBudgetExceeded, donor.cfg.NodeID, used)
+		for _, s := range seeds {
+			addWithAncestors(s)
+		}
+		if childrenTargetID != "" {
+			if includeSubtree {
+				queue := []string{childrenTargetID}
+				for len(queue) > 0 {
+					cur := queue[0]
+					queue = queue[1:]
+					if includeChildren[cur] {
+						continue
+					}
+					n, ok := l.nodes[cur]
+					if !ok {
+						continue
+					}
+					addWithAncestors(cur)
+					includeChildren[cur] = true
+					for _, cid := range n.children {
+						if ch, ok := l.nodes[cid]; ok && ch.state == BudgetNodeActive {
+							addWithAncestors(cid)
+							queue = append(queue, cid)
+						}
+					}
+				}
+			} else if n, ok := l.nodes[childrenTargetID]; ok {
+				addWithAncestors(childrenTargetID)
+				includeChildren[childrenTargetID] = true
+				for _, cid := range n.children {
+					if ch, ok := l.nodes[cid]; ok && ch.state == BudgetNodeActive {
+						keep[cid] = true
+					}
+				}
+			}
+		}
+		changed := true
+		for changed {
+			changed = false
+			for _, b := range l.borrows {
+				if b.Returned {
+					continue
+				}
+				if keep[b.BorrowerID] || keep[b.DonorID] {
+					if !keep[b.BorrowerID] {
+						addWithAncestors(b.BorrowerID)
+						changed = true
+					}
+					if !keep[b.DonorID] {
+						addWithAncestors(b.DonorID)
+						changed = true
+					}
+				}
+			}
+		}
+		nodeIDs = make([]string, 0, len(keep))
+		for id := range keep {
+			nodeIDs = append(nodeIDs, id)
+		}
+		if len(nodeIDs) > 512 {
+			return nil, nil, nil, nil, nil, nil, fmt.Errorf("%w: active budget subgraph (%d) exceeds Fari capacity (512)", ErrInvalidRecord, len(nodeIDs))
 		}
 	}
-
-	// Check whether donor is an ancestor of borrower.
-	ancestors := l.ancestorChain(borrower)
-	if slices.Contains(ancestors, donor.cfg.NodeID) {
-		l.adjustAncestorChainLocked(borrower, donor.cfg.NodeID, used)
-		return nil
+	sort.Strings(nodeIDs)
+	nodeIdx := make(map[string]int64, len(nodeIDs))
+	nodeOrder := make([]*budgetNode, len(nodeIDs))
+	for i, id := range nodeIDs {
+		nodeIdx[id] = int64(i)
+		nodeOrder[i] = l.nodes[id]
 	}
-
-	// Otherwise donor is a sibling/peer: move committed capacity up to LCA.
-	lcaID := l.lowestCommonAncestor(borrower.cfg.NodeID, donor.cfg.NodeID)
-	if lcaID == "" {
-		return fmt.Errorf("%w: no common ancestor between %s and %s", ErrInvalidRecord, borrower.cfg.NodeID, donor.cfg.NodeID)
-	}
-	l.adjustAncestorChainLocked(donor, lcaID, -used)
-	l.adjustAncestorChainLocked(borrower, lcaID, used)
-	return nil
-}
-
-func (l *BudgetLedger) adjustAncestorChainLocked(start *budgetNode, stopExclusive string, delta int64) {
-	for curr := start; curr != nil && curr.cfg.NodeID != stopExclusive; {
-		curr.cfg.AllocatedUnits += delta
-		if curr.cfg.ParentID == "" {
-			break
+	fNodes := make([]F5W4BudgetNodeState, len(nodeOrder))
+	for i, n := range nodeOrder {
+		pIdx := int64(-1)
+		if n.cfg.ParentID != "" {
+			if pi, ok := nodeIdx[n.cfg.ParentID]; ok {
+				pIdx = pi
+			}
 		}
-		p := l.nodes[curr.cfg.ParentID]
-		p.childAllocatedSum += delta
-		curr = p
-	}
-}
-
-func (l *BudgetLedger) pullIncomingBorrowsLocked(node *budgetNode, shortfall int64, visited map[string]bool) error {
-	if shortfall <= 0 {
-		return nil
-	}
-	var inIDs []string
-	for id, lease := range l.borrows {
-		if !lease.Returned && lease.BorrowerID == node.cfg.NodeID {
-			inIDs = append(inIDs, id)
+		var ch []int64
+		if includeChildren[n.cfg.NodeID] {
+			ch = make([]int64, 0, len(n.children))
+			for _, cid := range n.children {
+				ci, ok := nodeIdx[cid]
+				if !ok {
+					continue
+				}
+				if needSubset && l.nodes[cid].state != BudgetNodeActive {
+					continue
+				}
+				ch = append(ch, ci)
+			}
+			if len(ch) > 512 {
+				return nil, nil, nil, nil, nil, nil, fmt.Errorf("%w: node %s active children count %d exceeds Fari capacity (512)", ErrInvalidRecord, n.cfg.NodeID, len(ch))
+			}
+		}
+		fNodes[i] = F5W4BudgetNodeState{
+			NodeIdx: int64(i), ParentIdx: pIdx, IsRoot: n.cfg.Level == BudgetLevelRoot,
+			StateCode: budgetStateToCode(n.state), AllocatedUnits: n.cfg.AllocatedUnits,
+			DirectSpentUnits: n.directSpentUnits, ChildAllocatedSum: n.childAllocatedSum,
+			LentUnits: n.lentUnits, BorrowedUnits: n.borrowedUnits, ReservedUnits: n.reservedUnits,
+			RestartCount: int64(n.restartCount), Children: ch,
 		}
 	}
-	sort.Strings(inIDs)
-	for _, id := range inIDs {
-		if shortfall <= 0 {
-			break
-		}
-		lease := l.borrows[id]
-		upstreamDonor := l.nodes[lease.DonorID]
-		take := min(shortfall, lease.Units)
-		if take <= 0 {
+	borrowIDs := make([]string, 0, len(l.borrows))
+	for id, b := range l.borrows {
+		if b.Returned {
 			continue
 		}
-		if err := l.settleConsumedBorrowLocked(node, upstreamDonor, take, visited); err != nil {
-			return err
+		if _, bOk := nodeIdx[b.BorrowerID]; !bOk {
+			continue
 		}
-		lease.Units -= take
-		upstreamDonor.lentUnits -= take
-		node.borrowedUnits -= take
-		if lease.Units == 0 {
-			lease.Returned = true
+		if _, dOk := nodeIdx[b.DonorID]; !dOk {
+			continue
 		}
-		shortfall -= take
+		borrowIDs = append(borrowIDs, id)
 	}
-	if shortfall > 0 {
-		return fmt.Errorf("%w: node %s lacks incoming borrow capacity for %d units", ErrBudgetExceeded, node.cfg.NodeID, shortfall)
+	sort.Strings(borrowIDs)
+	if len(borrowIDs) > 512 {
+		return nil, nil, nil, nil, nil, nil, fmt.Errorf("%w: active borrow subgraph (%d) exceeds Fari capacity (512)", ErrInvalidRecord, len(borrowIDs))
 	}
-	return nil
-}
-
-func (l *BudgetLedger) hasActiveBorrowPathLocked(startID, targetID string) bool {
-	seen := map[string]bool{startID: true}
-	queue := []string{startID}
-	for len(queue) > 0 {
-		curr := queue[0]
-		queue = queue[1:]
-		for _, lease := range l.borrows {
-			if lease.Returned || lease.DonorID != curr {
-				continue
-			}
-			if lease.BorrowerID == targetID {
-				return true
-			}
-			if !seen[lease.BorrowerID] {
-				seen[lease.BorrowerID] = true
-				queue = append(queue, lease.BorrowerID)
-			}
+	borrowIdx := make(map[string]int64, len(borrowIDs))
+	borrowOrder := make([]*BorrowLease, len(borrowIDs))
+	fBorrows := make([]F5W4BorrowState, len(borrowIDs))
+	for i, id := range borrowIDs {
+		borrowIdx[id] = int64(i)
+		b := l.borrows[id]
+		borrowOrder[i] = b
+		fBorrows[i] = F5W4BorrowState{
+			BorrowerIdx: nodeIdx[b.BorrowerID], DonorIdx: nodeIdx[b.DonorID],
+			Units: b.Units, Returned: b.Returned,
 		}
 	}
-	return false
+	return fNodes, fBorrows, nodeOrder, borrowOrder, nodeIdx, borrowIdx, nil
 }
 
-type ledgerSnapshot struct {
-	revision uint64
-	nodes    map[string]*budgetNode
-	borrows  map[string]*BorrowLease
-}
-
-func (l *BudgetLedger) saveSnapshotLocked() ledgerSnapshot {
-	nodes := make(map[string]*budgetNode, len(l.nodes))
-	for k, n := range l.nodes {
-		cp := *n
-		cp.children = slices.Clone(n.children)
-		cp.reservations = make(map[string]int64, len(n.reservations))
-		for rk, rv := range n.reservations {
-			cp.reservations[rk] = rv
-		}
-		nodes[k] = &cp
-	}
-	borrows := make(map[string]*BorrowLease, len(l.borrows))
-	for k, b := range l.borrows {
-		cp := *b
-		borrows[k] = &cp
-	}
-	return ledgerSnapshot{
-		revision: l.revision,
-		nodes:    nodes,
-		borrows:  borrows,
-	}
-}
-
-func (l *BudgetLedger) restoreSnapshotLocked(snap ledgerSnapshot) {
-	l.revision = snap.revision
-	l.nodes = snap.nodes
-	l.borrows = snap.borrows
-}
-
-func (l *BudgetLedger) ancestorChain(n *budgetNode) []string {
-	var out []string
-	for curr := n; curr != nil && curr.cfg.ParentID != ""; {
-		out = append(out, curr.cfg.ParentID)
-		curr = l.nodes[curr.cfg.ParentID]
-	}
-	return out
-}
-
-func (l *BudgetLedger) lowestCommonAncestor(a, b string) string {
-	setA := map[string]bool{a: true}
-	for _, id := range l.ancestorChain(l.nodes[a]) {
-		setA[id] = true
-	}
-	if setA[b] {
-		return b
-	}
-	for _, id := range l.ancestorChain(l.nodes[b]) {
-		if setA[id] {
-			return id
+func (l *BudgetLedger) applyBudgetMutationLocked(out F5W4BudgetMutationOut, nodeOrder []*budgetNode, borrowOrder []*BorrowLease) {
+	for i, ns := range out.Nodes {
+		n := nodeOrder[i]
+		n.state = budgetCodeToState(ns.StateCode)
+		n.cfg.AllocatedUnits = ns.AllocatedUnits
+		n.childAllocatedSum = ns.ChildAllocatedSum
+		n.lentUnits = ns.LentUnits
+		n.borrowedUnits = ns.BorrowedUnits
+		n.reservedUnits = ns.ReservedUnits
+		n.restartCount = int(ns.RestartCount)
+		if ns.ClearReservations {
+			clear(n.reservations)
 		}
 	}
-	return ""
+	for i, bs := range out.Borrows {
+		borrowOrder[i].Units = bs.Units
+		borrowOrder[i].Returned = bs.Returned
+	}
+	l.revision += uint64(out.RevDelta)
 }
 
 // SetLocalCaps configures local CPU, memory, and backing-store limits separately
@@ -1229,51 +1190,144 @@ func ComputeAdmissionBudgetPreview(node BudgetNodeSnapshot, req BudgetPreviewReq
 // VerifyConservation audits all tree invariants: single-count subtree sums,
 // child<=parent allowances, window monotonicity, borrow conservation, and
 // zero verifier-reserve borrows by non-verifier nodes.
+func conservOutErr(out F5BudgetErrOut) error {
+	switch out.ErrKind {
+	case "authority":
+		return fmt.Errorf("%w: %s", ErrAuthorityDenied, out.Message)
+	case "exceeded":
+		return fmt.Errorf("%w: %s (%d vs %d)", ErrBudgetExceeded, out.Message, out.ValA, out.ValB)
+	default:
+		return fmt.Errorf("%w: %s (%d vs %d)", ErrInvalidRecord, out.Message, out.ValA, out.ValB)
+	}
+}
+
 func (l *BudgetLedger) VerifyConservation() error {
 	l.mu.RLock()
 	defer l.mu.RUnlock()
-	if len(l.nodes) > 512 || len(l.borrows) > 512 {
-		return fmt.Errorf("%w: ledger exceeds Fari conservation verifier capacity", ErrInvalidRecord)
-	}
-	nodes := make([]F5ConservNodeIn, 0, len(l.nodes))
+
+	maxChildren := 0
 	for _, n := range l.nodes {
-		if len(n.children) > 128 {
-			return fmt.Errorf("%w: node %s children count %d exceeds Fari capacity", ErrInvalidRecord, n.cfg.NodeID, len(n.children))
+		if len(n.children) > maxChildren {
+			maxChildren = len(n.children)
 		}
-		nodes = append(nodes, F5ConservNodeIn{
+	}
+	activeBorrows := make([]*BorrowLease, 0, len(l.borrows))
+	for _, lease := range l.borrows {
+		if !lease.Returned {
+			activeBorrows = append(activeBorrows, lease)
+		}
+	}
+
+	localCapsIn := F5LocalCapsIn{MaxCpuMillis: l.localCaps.MaxCPUMillis, MaxMemoryBytes: l.localCaps.MaxMemoryBytes, MaxBackingStoreBytes: l.localCaps.MaxBackingStoreBytes}
+	localUsageIn := F5LocalUsageIn{CpuMillis: l.localUsage.CPUMillis, MemoryBytes: l.localUsage.MemoryBytes, BackingStoreBytes: l.localUsage.BackingStoreBytes}
+
+	if len(l.nodes) <= 512 && len(activeBorrows) <= 512 && maxChildren <= 128 {
+		nodes := make([]F5ConservNodeIn, 0, len(l.nodes))
+		for _, n := range l.nodes {
+			nodes = append(nodes, F5ConservNodeIn{
+				NodeId: fariUtf8(n.cfg.NodeID, 128), ParentId: fariUtf8(n.cfg.ParentID, 128),
+				Level: fariUtf8(string(n.cfg.Level), 32), Lane: fariUtf8(string(n.lane), 32),
+				AllocatedUnits: n.cfg.AllocatedUnits, HardWindowTokens: n.cfg.HardWindowTokens,
+				ElasticTargetTokens: n.cfg.ElasticTargetTokens, DirectSpentUnits: n.directSpentUnits,
+				SubtreeSpentUnits: n.subtreeSpentUnits, ReservedUnits: n.reservedUnits,
+				BorrowedUnits: n.borrowedUnits, LentUnits: n.lentUnits, ChildAllocatedSum: n.childAllocatedSum,
+				Children: fariUtf8Slice(n.children, 128, 128),
+			})
+		}
+		borrows := make([]F5ConservBorrowIn, 0, len(activeBorrows))
+		for _, lease := range activeBorrows {
+			borrows = append(borrows, F5ConservBorrowIn{
+				BorrowId: fariUtf8(lease.BorrowID, 128), BorrowerId: fariUtf8(lease.BorrowerID, 128),
+				DonorId: fariUtf8(lease.DonorID, 128), Units: lease.Units, Returned: lease.Returned,
+			})
+		}
+		out, err := TryF5VerifyConservationTree(nodes, borrows, l.hasOverrun, localCapsIn, localUsageIn)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+		}
+		if !out.Ok {
+			return conservOutErr(out)
+		}
+		return nil
+	}
+
+	nodeIDs := make([]string, 0, len(l.nodes))
+	fNodesByID := make(map[string]F5ConservNodeIn, len(l.nodes))
+	for id, n := range l.nodes {
+		nodeIDs = append(nodeIDs, id)
+		fNodesByID[id] = F5ConservNodeIn{
 			NodeId: fariUtf8(n.cfg.NodeID, 128), ParentId: fariUtf8(n.cfg.ParentID, 128),
 			Level: fariUtf8(string(n.cfg.Level), 32), Lane: fariUtf8(string(n.lane), 32),
 			AllocatedUnits: n.cfg.AllocatedUnits, HardWindowTokens: n.cfg.HardWindowTokens,
 			ElasticTargetTokens: n.cfg.ElasticTargetTokens, DirectSpentUnits: n.directSpentUnits,
 			SubtreeSpentUnits: n.subtreeSpentUnits, ReservedUnits: n.reservedUnits,
 			BorrowedUnits: n.borrowedUnits, LentUnits: n.lentUnits, ChildAllocatedSum: n.childAllocatedSum,
-			Children: fariUtf8Slice(n.children, 128, 128),
-		})
+		}
 	}
-	borrows := make([]F5ConservBorrowIn, 0, len(l.borrows))
-	for _, lease := range l.borrows {
-		borrows = append(borrows, F5ConservBorrowIn{
+	sort.Strings(nodeIDs)
+
+	bTotals := make(map[string]int64, len(l.nodes))
+	dTotals := make(map[string]int64, len(l.nodes))
+	for _, lease := range activeBorrows {
+		bNode, bOk := fNodesByID[lease.BorrowerID]
+		dNode, dOk := fNodesByID[lease.DonorID]
+		if !bOk || !dOk {
+			return fmt.Errorf("%w: borrow references missing node: %s", ErrInvalidRecord, lease.BorrowID)
+		}
+		fb := F5ConservBorrowIn{
 			BorrowId: fariUtf8(lease.BorrowID, 128), BorrowerId: fariUtf8(lease.BorrowerID, 128),
 			DonorId: fariUtf8(lease.DonorID, 128), Units: lease.Units, Returned: lease.Returned,
-		})
+		}
+		out, err := TryF5VerifyConservationBorrowEntry(fb, bNode, dNode)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+		}
+		if !out.Ok {
+			return conservOutErr(out)
+		}
+		bTotals[lease.BorrowerID] += lease.Units
+		dTotals[lease.DonorID] += lease.Units
 	}
-	out, err := TryF5VerifyConservationTree(
-		nodes, borrows, l.hasOverrun,
-		F5LocalCapsIn{MaxCpuMillis: l.localCaps.MaxCPUMillis, MaxMemoryBytes: l.localCaps.MaxMemoryBytes, MaxBackingStoreBytes: l.localCaps.MaxBackingStoreBytes},
-		F5LocalUsageIn{CpuMillis: l.localUsage.CPUMillis, MemoryBytes: l.localUsage.MemoryBytes, BackingStoreBytes: l.localUsage.BackingStoreBytes},
-	)
+
+	for _, id := range nodeIDs {
+		n := l.nodes[id]
+		fn := fNodesByID[id]
+		var sumCAlloc, sumCSpent int64
+		for off := 0; off < len(n.children); off += 128 {
+			end := min(len(n.children), off+128)
+			chunk := make([]F5ConservNodeIn, 0, end-off)
+			for _, cid := range n.children[off:end] {
+				cn, ok := fNodesByID[cid]
+				if !ok {
+					return fmt.Errorf("%w: missing child %s", ErrInvalidRecord, cid)
+				}
+				chunk = append(chunk, cn)
+			}
+			chOut, err := TryF5VerifyConservationChildChunk(fn, chunk)
+			if err != nil {
+				return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+			}
+			if !chOut.Err.Ok {
+				return conservOutErr(chOut.Err)
+			}
+			sumCAlloc += chOut.SumAlloc
+			sumCSpent += chOut.SumSpent
+		}
+		selfOut, err := TryF5VerifyConservationNodeSelf(fn, bTotals[id], dTotals[id], sumCAlloc, sumCSpent, l.hasOverrun)
+		if err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
+		}
+		if !selfOut.Ok {
+			return conservOutErr(selfOut)
+		}
+	}
+
+	capOut, err := TryF5CheckLocalWithinCaps(localCapsIn, localUsageIn, F5LocalUsageIn{})
 	if err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	if !out.Ok {
-		switch out.ErrKind {
-		case "authority":
-			return fmt.Errorf("%w: %s", ErrAuthorityDenied, out.Message)
-		case "exceeded":
-			return fmt.Errorf("%w: %s (%d vs %d)", ErrBudgetExceeded, out.Message, out.ValA, out.ValB)
-		default:
-			return fmt.Errorf("%w: %s (%d vs %d)", ErrInvalidRecord, out.Message, out.ValA, out.ValB)
-		}
+	if !capOut.Ok {
+		return conservOutErr(capOut)
 	}
 	return nil
 }

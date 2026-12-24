@@ -1,0 +1,553 @@
+fari 5
+
+export application legatus_core
+
+profile
+  name "legatus_core_p1_p7"
+  max_loop_steps 4096
+  max_alloc_bytes 262144
+  max_call_depth 32
+  max_type_nodes 8192
+  allow_float64 false
+  require_serializable_checkpoints true
+end
+
+export record ReproSummaryAcc
+  total: Int64
+  reproduced: Int64
+  signed_mismatch: Int64
+  unverifiable: Int64
+  unavailable: Int64
+  inconclusive: Int64
+  stale: Int64
+  expired: Int64
+  revoked: Int64
+  quorum_met: Int64
+end
+
+export pure fn status_valid(s: Utf8<0, 64>) -> Bool
+  str_eq(s, "ok") || str_eq(s, "attention") || str_eq(s, "error")
+end
+
+export pure fn status_label(s: Utf8<0, 64>) -> Utf8<1, 16>
+  if str_eq(s, "ok") then
+    "OK"
+  else
+    if str_eq(s, "attention") then
+      "ATTENTION"
+    else
+      if str_eq(s, "error") then
+        "ERROR"
+      else
+        "UNKNOWN"
+      end
+    end
+  end
+end
+
+export pure fn status_symbol(s: Utf8<0, 64>) -> Utf8<1, 8>
+  if str_eq(s, "ok") then
+    "✓"
+  else
+    if str_eq(s, "attention") then
+      "!"
+    else
+      if str_eq(s, "error") then
+        "✕"
+      else
+        "?"
+      end
+    end
+  end
+end
+
+export pure fn dedupe_policy_valid(raw: Utf8<0, 64>) -> Bool
+  str_eq(raw, "") || str_eq(raw, "keep") || str_eq(raw, "first") || str_eq(raw, "last")
+end
+
+export pure fn normalize_dedupe_policy(raw: Utf8<0, 64>) -> Utf8<1, 16>
+  if str_eq(raw, "first") then
+    "first"
+  else
+    if str_eq(raw, "last") then
+      "last"
+    else
+      "keep"
+    end
+  end
+end
+
+export pure fn fleet_status_label(f: Utf8<0, 64>) -> Utf8<1, 32>
+  if str_eq(f, "ok") then
+    "ALL SYSTEMS OK"
+  else
+    if str_eq(f, "attention") then
+      "ATTENTION NEEDED"
+    else
+      if str_eq(f, "error") then
+        "ERRORS DETECTED"
+      else
+        "NO VALID REPORTS"
+      end
+    end
+  end
+end
+
+export pure fn duplicate_filter_tag(dup_kind: Utf8<0, 32>, has_later: Bool) -> Utf8<1, 16>
+  if !str_eq(dup_kind, "") || has_later then
+    "duplicate"
+  else
+    "unique"
+  end
+end
+
+export pure fn duplicate_badge_label(dup_kind: Utf8<0, 32>, dup_of_idx: Utf8<0, 32>, has_later: Bool) -> Utf8<0, 96>
+  if str_eq(dup_kind, "exact") then
+    str_concat("Exact duplicate of #", dup_of_idx)
+  else
+    if str_eq(dup_kind, "conflict") then
+      str_concat("Project collision with #", dup_of_idx)
+    else
+      if has_later then
+        "Multiple reports for project"
+      else
+        ""
+      end
+    end
+  end
+end
+
+export pure fn verification_valid(v: Utf8<0, 64>) -> Bool
+  str_eq(v, "current") || str_eq(v, "historical_only") || str_eq(v, "unsigned") || str_eq(v, "invalid") || str_eq(v, "trust_out_of_date")
+end
+
+export pure fn verification_label(v: Utf8<0, 64>) -> Utf8<1, 32>
+  if str_eq(v, "current") then
+    "VERIFIED · CURRENT"
+  else
+    if str_eq(v, "historical_only") then
+      "HISTORICAL ONLY"
+    else
+      if str_eq(v, "unsigned") then
+        "UNSIGNED"
+      else
+        if str_eq(v, "trust_out_of_date") then
+          "TRUST OUT OF DATE"
+        else
+          "INVALID SIG"
+        end
+      end
+    end
+  end
+end
+
+export pure fn verification_symbol(v: Utf8<0, 64>) -> Utf8<1, 8>
+  if str_eq(v, "current") then
+    "✓"
+  else
+    if str_eq(v, "historical_only") then
+      "◷"
+    else
+      if str_eq(v, "unsigned") then
+        "○"
+      else
+        if str_eq(v, "trust_out_of_date") then
+          "↻"
+        else
+          "✕"
+        end
+      end
+    end
+  end
+end
+
+export pure fn verification_badge_class(v: Utf8<0, 64>) -> Utf8<1, 48>
+  if str_eq(v, "current") then
+    "badge-verify-current"
+  else
+    if str_eq(v, "historical_only") then
+      "badge-verify-historical_only"
+    else
+      if str_eq(v, "unsigned") then
+        "badge-verify-unsigned"
+      else
+        if str_eq(v, "trust_out_of_date") then
+          "badge-verify-trust_out_of_date"
+        else
+          "badge-verify-invalid"
+        end
+      end
+    end
+  end
+end
+
+export pure fn verification_authority_note(v: Utf8<0, 64>) -> Utf8<1, 128>
+  if str_eq(v, "current") then
+    "Verified against current trust snapshot (signature only; does not validate payload claims)"
+  else
+    if str_eq(v, "historical_only") then
+      "Historical review only — no live authority"
+    else
+      if str_eq(v, "unsigned") then
+        "Unsigned — no detached attestation verified"
+      else
+        if str_eq(v, "trust_out_of_date") then
+          "Trust checkpoint or time-authority status is out of date — refresh required"
+        else
+          "Cryptographic verification failed — do not rely on signature"
+        end
+      end
+    end
+  end
+end
+
+export pure fn check_matched_verification(state_valid: Bool, expected_sha: Utf8<0, 128>, raw_sha: Utf8<0, 128>, expected_size: Int64, actual_size: Int64) -> Utf8<0, 32>
+  if !state_valid then
+    "malformed"
+  else
+    if !str_eq(expected_sha, "") && !str_eq(expected_sha, raw_sha) then
+      "digest_mismatch"
+    else
+      if expected_size > 0i64 && expected_size != actual_size then
+        "size_mismatch"
+      else
+        ""
+      end
+    end
+  end
+end
+
+export pure fn is_valid_verdict(v: Utf8<0, 64>) -> Bool
+  str_eq(v, "reproduced") || str_eq(v, "signed_mismatch") || str_eq(v, "unverifiable") || str_eq(v, "unavailable") || str_eq(v, "inconclusive") || str_eq(v, "stale") || str_eq(v, "expired") || str_eq(v, "revoked")
+end
+
+export pure fn verdict_health_rank(v: Utf8<0, 64>) -> Int64
+  if str_eq(v, "reproduced") then
+    7i64
+  else
+    if str_eq(v, "stale") then
+      6i64
+    else
+      if str_eq(v, "inconclusive") then
+        5i64
+      else
+        if str_eq(v, "unavailable") then
+          4i64
+        else
+          if str_eq(v, "expired") then
+            3i64
+          else
+            if str_eq(v, "signed_mismatch") then
+              2i64
+            else
+              if str_eq(v, "unverifiable") then
+                1i64
+              else
+                if str_eq(v, "revoked") then
+                  0i64
+                else
+                  -1i64
+                end
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+export pure fn verdict_label(v: Utf8<0, 64>) -> Utf8<1, 32>
+  if str_eq(v, "reproduced") then
+    "REPRODUCED"
+  else
+    if str_eq(v, "signed_mismatch") then
+      "SIGNED MISMATCH"
+    else
+      if str_eq(v, "unavailable") then
+        "UNAVAILABLE"
+      else
+        if str_eq(v, "inconclusive") then
+          "INCONCLUSIVE"
+        else
+          if str_eq(v, "stale") then
+            "STALE"
+          else
+            if str_eq(v, "expired") then
+              "EXPIRED"
+            else
+              if str_eq(v, "revoked") then
+                "REVOKED"
+              else
+                "UNVERIFIABLE"
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+export pure fn verdict_symbol(v: Utf8<0, 64>) -> Utf8<1, 8>
+  if str_eq(v, "reproduced") then
+    "✓"
+  else
+    if str_eq(v, "signed_mismatch") then
+      "≠"
+    else
+      if str_eq(v, "unverifiable") then
+        "✕"
+      else
+        if str_eq(v, "unavailable") then
+          "◌"
+        else
+          if str_eq(v, "stale") then
+            "↺"
+          else
+            if str_eq(v, "expired") then
+              "⏱"
+            else
+              if str_eq(v, "revoked") then
+                "⊘"
+              else
+                "?"
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+export pure fn verdict_css_class(v: Utf8<0, 64>) -> Utf8<1, 48>
+  if str_eq(v, "reproduced") then
+    "repro-reproduced"
+  else
+    if str_eq(v, "signed_mismatch") then
+      "repro-signed_mismatch"
+    else
+      if str_eq(v, "unavailable") then
+        "repro-unavailable"
+      else
+        if str_eq(v, "inconclusive") then
+          "repro-inconclusive"
+        else
+          if str_eq(v, "stale") then
+            "repro-stale"
+          else
+            if str_eq(v, "expired") then
+              "repro-expired"
+            else
+              if str_eq(v, "revoked") then
+                "repro-revoked"
+              else
+                "repro-unverifiable"
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+export pure fn has_quorum(qk: Int64, qn: Int64) -> Bool
+  qk > 0i64 || qn > 0i64
+end
+
+export pure fn quorum_satisfied(qk: Int64, agreeing: Int64, verdict: Utf8<0, 64>) -> Bool
+  if qk <= 0i64 || !str_eq(verdict, "reproduced") then
+    false
+  else
+    if agreeing > 0i64 && agreeing < qk then
+      false
+    else
+      true
+    end
+  end
+end
+
+export pure fn quorum_class(qk: Int64, agreeing: Int64, verdict: Utf8<0, 64>) -> Utf8<1, 32>
+  if quorum_satisfied(qk, agreeing, verdict) then
+    "badge-ok"
+  else
+    if str_eq(verdict, "unverifiable") || str_eq(verdict, "expired") || str_eq(verdict, "revoked") then
+      "badge-error"
+    else
+      "badge-attention"
+    end
+  end
+end
+
+export pure fn independence_class(status: Utf8<0, 64>) -> Utf8<1, 32>
+  if str_eq(status, "independent") then
+    "badge-ok"
+  else
+    if str_eq(status, "same_operator") || str_eq(status, "same_host") || str_eq(status, "insufficient") then
+      "badge-error"
+    else
+      if str_eq(status, "distinct_keys_only") then
+        "badge-attention"
+      else
+        "badge-neutral"
+      end
+    end
+  end
+end
+
+export pure fn disclosure_class(mode: Utf8<0, 64>) -> Utf8<1, 32>
+  if str_eq(mode, "full") then
+    "badge-ok"
+  else
+    if str_eq(mode, "redacted") then
+      "badge-attention"
+    else
+      if str_eq(mode, "encrypted") then
+        "badge-dup"
+      else
+        "badge-neutral"
+      end
+    end
+  end
+end
+
+export pure fn seal_badge(verified: Bool, has_capsule: Bool) -> Utf8<0, 32>
+  if verified then
+    "Seal: Ed25519 Verified"
+  else
+    if has_capsule then
+      "Unsealed Capsule"
+    else
+      ""
+    end
+  end
+end
+
+export pure fn seal_class(verified: Bool) -> Utf8<1, 32>
+  if verified then
+    "badge-ok"
+  else
+    "badge-attention"
+  end
+end
+
+export pure fn transition_label(t: Utf8<0, 64>) -> Utf8<1, 32>
+  if str_eq(t, "improved") then
+    "IMPROVED"
+  else
+    if str_eq(t, "regressed") then
+      "REGRESSED"
+    else
+      if str_eq(t, "unchanged") then
+        "UNCHANGED"
+      else
+        "NEW"
+      end
+    end
+  end
+end
+
+export pure fn transition_class(t: Utf8<0, 64>) -> Utf8<1, 32>
+  if str_eq(t, "improved") then
+    "badge-ok"
+  else
+    if str_eq(t, "regressed") then
+      "badge-error"
+    else
+      "badge-neutral"
+    end
+  end
+end
+
+export pure fn classify_transition(prev_verdict: Utf8<0, 64>, curr_verdict: Utf8<0, 64>) -> Utf8<1, 16>
+  if str_eq(prev_verdict, curr_verdict) then
+    "unchanged"
+  else
+    if verdict_health_rank(curr_verdict) < verdict_health_rank(prev_verdict) then
+      "regressed"
+    else
+      "improved"
+    end
+  end
+end
+
+export pure fn empty_repro_summary_acc() -> ReproSummaryAcc
+  ReproSummaryAcc {
+    total: 0i64,
+    reproduced: 0i64,
+    signed_mismatch: 0i64,
+    unverifiable: 0i64,
+    unavailable: 0i64,
+    inconclusive: 0i64,
+    stale: 0i64,
+    expired: 0i64,
+    revoked: 0i64,
+    quorum_met: 0i64
+  }
+end
+
+export pure fn step_repro_summary(acc: ReproSummaryAcc, verdict: Utf8<0, 64>, q_sat: Bool) -> ReproSummaryAcc
+  let q_inc: Int64 = if q_sat then 1i64 else 0i64 end
+  let next_q: Int64 = acc.quorum_met + q_inc
+  let next_tot: Int64 = acc.total + 1i64
+  if str_eq(verdict, "reproduced") then
+    ReproSummaryAcc { ..acc, total: next_tot, reproduced: acc.reproduced + 1i64, quorum_met: next_q }
+  else
+    if str_eq(verdict, "signed_mismatch") then
+      ReproSummaryAcc { ..acc, total: next_tot, signed_mismatch: acc.signed_mismatch + 1i64, quorum_met: next_q }
+    else
+      if str_eq(verdict, "unavailable") then
+        ReproSummaryAcc { ..acc, total: next_tot, unavailable: acc.unavailable + 1i64, quorum_met: next_q }
+      else
+        if str_eq(verdict, "inconclusive") then
+          ReproSummaryAcc { ..acc, total: next_tot, inconclusive: acc.inconclusive + 1i64, quorum_met: next_q }
+        else
+          if str_eq(verdict, "stale") then
+            ReproSummaryAcc { ..acc, total: next_tot, stale: acc.stale + 1i64, quorum_met: next_q }
+          else
+            if str_eq(verdict, "expired") then
+              ReproSummaryAcc { ..acc, total: next_tot, expired: acc.expired + 1i64, quorum_met: next_q }
+            else
+              if str_eq(verdict, "revoked") then
+                ReproSummaryAcc { ..acc, total: next_tot, revoked: acc.revoked + 1i64, quorum_met: next_q }
+              else
+                ReproSummaryAcc { ..acc, total: next_tot, unverifiable: acc.unverifiable + 1i64, quorum_met: next_q }
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
+
+export pure fn compute_fleet_status_rule(displayed: Int64, invalid: Int64, err_cnt: Int64, attn_cnt: Int64, conflict_dups: Int64, has_standalone_spec: Bool, repro_total: Int64, repro_unver: Int64, repro_exp: Int64, repro_rev: Int64, repro_mm: Int64, repro_stale: Int64, repro_inconc: Int64, repro_unavail: Int64) -> Utf8<1, 16>
+  let has_repro: Bool = has_standalone_spec && repro_total > 0i64
+  if displayed == 0i64 && invalid == 0i64 && !has_repro then
+    "empty"
+  else
+    if err_cnt > 0i64 || (has_repro && (repro_unver > 0i64 || repro_exp > 0i64 || repro_rev > 0i64)) then
+      "error"
+    else
+      if attn_cnt > 0i64 || invalid > 0i64 || conflict_dups > 0i64 || (has_repro && (repro_mm > 0i64 || repro_stale > 0i64 || repro_inconc > 0i64 || repro_unavail > 0i64)) then
+        "attention"
+      else
+        if displayed == 0i64 && !has_repro then
+          "empty"
+        else
+          "ok"
+        end
+      end
+    end
+  end
+end
+
+export pure fn first_non_empty_str(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 256>
+  if !str_eq(str_trim(a), "") then
+    a
+  else
+    b
+  end
+end

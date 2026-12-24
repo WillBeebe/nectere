@@ -1,13 +1,13 @@
 package swarm
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -17,6 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/fari"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/scriptum/link"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/hedge"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -69,45 +70,26 @@ type HedgeRoundEvalResult struct {
 // traffic isolation, and optional model override), and parses the response
 // fail-closed.
 func (m *Manager) EvaluateHedgeRound(ctx context.Context, req HedgeRoundEvalRequest) (HedgeRoundEvalResult, error) {
-	in := req.Input
-	if strings.TrimSpace(in.SwarmID) == "" && strings.TrimSpace(req.SwarmID) != "" {
-		in.SwarmID = strings.TrimSpace(req.SwarmID)
-	}
-	if strings.TrimSpace(in.TaskName) == "" && strings.TrimSpace(req.TaskName) != "" {
-		in.TaskName = strings.TrimSpace(req.TaskName)
-	}
-
+	in, model := req.Input, strings.TrimSpace(req.Model)
+	in.SwarmID, in.TaskName = nonEmpty(in.SwarmID, strings.TrimSpace(req.SwarmID)), nonEmpty(in.TaskName, strings.TrimSpace(req.TaskName))
 	spec, err := decisions.BuildHedgeRoundPrompt(in)
 	if err != nil {
 		return HedgeRoundEvalResult{}, err
 	}
-	model := strings.TrimSpace(req.Model)
 	if model != "" {
 		spec.Request.Model = model
 	}
-
 	evalRes, evalErr := m.EvaluateDecision(ctx, DecisionEvalRequest{
-		Spec:      &spec,
-		Meta:      req.Meta,
-		Hook:      decisions.HookHedgeRound,
-		SwarmID:   nonEmpty(strings.TrimSpace(req.SwarmID), in.SwarmID),
-		TaskName:  nonEmpty(strings.TrimSpace(req.TaskName), in.TaskName),
-		Peer:      strings.TrimSpace(req.Peer),
-		Model:     model,
-		Timeout:   req.Timeout,
-		LocalOnly: req.LocalOnly,
+		Spec: &spec, Meta: req.Meta, Hook: decisions.HookHedgeRound,
+		SwarmID: nonEmpty(strings.TrimSpace(req.SwarmID), in.SwarmID), TaskName: nonEmpty(strings.TrimSpace(req.TaskName), in.TaskName),
+		Peer: strings.TrimSpace(req.Peer), Model: model, Timeout: req.Timeout, LocalOnly: req.LocalOnly,
 	})
 	if evalErr != nil {
 		return HedgeRoundEvalResult{Eval: evalErrWrap(evalRes, evalErr)}, evalErr
 	}
 	if !evalRes.OK || evalRes.Blocked || evalRes.Source == "fail_open" || strings.HasPrefix(evalRes.Source, "isolated:") {
-		msg := strings.TrimSpace(evalRes.Error)
-		if msg == "" {
-			msg = decisions.ErrDecisionsUnavailable.Error()
-		}
-		return HedgeRoundEvalResult{Eval: evalRes}, fmt.Errorf("%w (%s): %s", ErrFariHedgeJudge, evalRes.Source, msg)
+		return HedgeRoundEvalResult{Eval: evalRes}, fmt.Errorf("%w (%s): %s", ErrFariHedgeJudge, evalRes.Source, nonEmpty(strings.TrimSpace(evalRes.Error), decisions.ErrDecisionsUnavailable.Error()))
 	}
-
 	marks, parseErr := decisions.ParseHedgeRoundResponse(evalRes.Result.Response, len(in.Takes))
 	if parseErr != nil {
 		return HedgeRoundEvalResult{Eval: evalRes}, fmt.Errorf("%w: %w", ErrFariHedgeJudge, parseErr)
@@ -131,22 +113,15 @@ type FariHedgePolicy struct {
 }
 
 func normalizeHedgePolicy(p FariHedgePolicy, disableFloor bool) (FariHedgePolicy, error) {
-	if !disableFloor && p.Floor == 0 {
-		p.Floor = DefaultHedgeFloorPct
+	res, err := hedge.TryAppNormalizeHedgePolicy(p.Floor, p.WidenAt, p.Stop, p.Clear, disableFloor)
+	if err != nil {
+		return FariHedgePolicy{}, fmt.Errorf("fari hedge: %w", err)
 	}
-	if p.WidenAt == 0 {
-		p.WidenAt = DefaultHedgeWidenAtPct
+	out := FariHedgePolicy{Floor: res.Floor, WidenAt: res.WidenAt, Stop: res.Stop, Clear: res.Clear}
+	if !res.Valid {
+		return FariHedgePolicy{}, fmt.Errorf("fari hedge: thresholds must be in [0,100], got %+v", out)
 	}
-	if p.Stop == 0 {
-		p.Stop = DefaultHedgeStopPct
-	}
-	if p.Clear == 0 {
-		p.Clear = DefaultHedgeClearPct
-	}
-	if p.Floor > 100 || p.WidenAt > 100 || p.Stop > 100 || p.Clear > 100 {
-		return FariHedgePolicy{}, fmt.Errorf("fari hedge: thresholds must be in [0,100], got %+v", p)
-	}
-	return p, nil
+	return out, nil
 }
 
 // FariHedgeVoiceRequest describes one signed prompt sent to a voice actor.
@@ -292,26 +267,13 @@ func (m *Manager) RunFariHedge(ctx context.Context, cfg FariHedgeConfig) (FariHe
 		if m == nil {
 			return FariHedgeResult{}, fmt.Errorf("%w: nil swarm manager and no Judge callback", ErrFariHedgeJudge)
 		}
-		swarmID := strings.TrimSpace(cfg.SwarmID)
-		taskName := strings.TrimSpace(cfg.TaskName)
-		peer := strings.TrimSpace(cfg.JudgePeer)
-		model := strings.TrimSpace(cfg.JudgeModel)
-		timeout := cfg.JudgeTimeout
-		localOnly := cfg.JudgeLocalOnly
 		cfg.Judge = func(jctx context.Context, in decisions.HedgeRoundInput) (decisions.HedgeRoundMarks, error) {
 			res, err := m.EvaluateHedgeRound(jctx, HedgeRoundEvalRequest{
-				SwarmID:   swarmID,
-				TaskName:  taskName,
-				Peer:      peer,
-				Model:     model,
-				Timeout:   timeout,
-				LocalOnly: localOnly,
-				Input:     in,
+				SwarmID: strings.TrimSpace(cfg.SwarmID), TaskName: strings.TrimSpace(cfg.TaskName),
+				Peer: strings.TrimSpace(cfg.JudgePeer), Model: strings.TrimSpace(cfg.JudgeModel),
+				Timeout: cfg.JudgeTimeout, LocalOnly: cfg.JudgeLocalOnly, Input: in,
 			})
-			if err != nil {
-				return decisions.HedgeRoundMarks{}, err
-			}
-			return res.Marks, nil
+			return res.Marks, err
 		}
 	}
 	return RunFariHedge(ctx, cfg)
@@ -353,13 +315,10 @@ func asWireError(err error) error {
 // RunFariHedge executes a bounded tree of signed fari/stream/v1 voice and
 // judge rounds governed by compiled HedgePolicyScreen and HedgePolicyTriage.
 func RunFariHedge(ctx context.Context, cfg FariHedgeConfig) (FariHedgeResult, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
+	ctx = cmp.Or(ctx, context.Background())
 	if err := ctx.Err(); err != nil {
 		return FariHedgeResult{}, err
 	}
-
 	question := strings.TrimSpace(cfg.Question)
 	if question == "" {
 		return FariHedgeResult{}, errors.New("fari hedge: non-empty question required")
@@ -370,161 +329,86 @@ func RunFariHedge(ctx context.Context, cfg FariHedgeConfig) (FariHedgeResult, er
 	if cfg.Judge == nil {
 		return FariHedgeResult{}, fmt.Errorf("%w: Judge callback required", ErrFariHedgeJudge)
 	}
-
 	voices, err := resolveHedgeVoices(cfg.Voices, cfg.Arms)
 	if err != nil {
 		return FariHedgeResult{}, err
 	}
-	arms := len(voices)
-
-	keep := cfg.Keep
-	if keep <= 0 {
-		keep = DefaultFariHedgeKeep
-	}
-	depth := cfg.Depth
-	if depth <= 0 {
-		depth = DefaultFariHedgeDepth
-	}
+	arms, keep, depth := len(voices), cmp.Or(cfg.Keep, DefaultFariHedgeKeep), cmp.Or(cfg.Depth, DefaultFariHedgeDepth)
 	policy, err := normalizeHedgePolicy(cfg.Policy, cfg.DisableFloor)
 	if err != nil {
 		return FariHedgeResult{}, err
 	}
-
-	budgetCap := MaxFariHedgeTickets
-	if cfg.MaxTickets > 0 {
-		if cfg.MaxTickets > MaxFariHedgeTickets {
-			return FariHedgeResult{}, fmt.Errorf("fari hedge: max_tickets %d exceeds cap %d", cfg.MaxTickets, MaxFariHedgeTickets)
-		}
-		budgetCap = cfg.MaxTickets
+	if cfg.MaxTickets > MaxFariHedgeTickets {
+		return FariHedgeResult{}, fmt.Errorf("fari hedge: max_tickets %d exceeds cap %d", cfg.MaxTickets, MaxFariHedgeTickets)
 	}
-	reservedTickets, err := computeReservedHedgeTickets(keep, depth, arms, budgetCap)
+	reservedTickets, err := computeReservedHedgeTickets(keep, depth, arms, cmp.Or(cfg.MaxTickets, MaxFariHedgeTickets))
 	if err != nil {
 		return FariHedgeResult{}, err
 	}
-
 	actorKeys, cleanupKeys, err := resolveHedgeIdentities(cfg, arms)
 	if err != nil {
 		return FariHedgeResult{}, asWireError(err)
 	}
 	defer cleanupKeys()
-
 	baseModel := strings.TrimSpace(cfg.BaseModel)
 	if baseModel == "" && len(cfg.Ladder) > 0 {
 		baseModel = strings.TrimSpace(cfg.Ladder[0])
 	}
-
-	var (
-		rounds          []FariHedgeRound
-		usedTickets     int
-		nextTakeID      = 1
-		result          = FariHedgeResult{ReservedTickets: reservedTickets}
-		lastLevelRounds []int // indices into rounds
-	)
-
-	finishCanceled := func(err error) (FariHedgeResult, error) {
-		result.Rounds = rounds
-		result.UsedTickets = usedTickets
-		result.RoundsRun = len(rounds)
-		result.TreeRoot = computeHedgeTreeRoot(rounds)
+	var rounds, usedTickets, nextTakeID, lastLevelRounds = []FariHedgeRound(nil), 0, 1, []int(nil)
+	result := FariHedgeResult{ReservedTickets: reservedTickets}
+	finish := func(ruling, val, reason string, winR, winT int, err error) (FariHedgeResult, error) {
+		result.Ruling, result.Value, result.Reason = ruling, val, reason
+		if winR >= 0 && winR < len(rounds) {
+			rounds[winR].Won, result.WinningRoundID = true, rounds[winR].ID
+			if winT >= 0 && winT < len(rounds[winR].Takes) {
+				winner := rounds[winR].Takes[winT]
+				result.Answer, result.WinningTake = winner.Text, &winner
+			}
+		}
+		result.Rounds, result.UsedTickets, result.RoundsRun, result.TreeRoot = rounds, usedTickets, len(rounds), computeHedgeTreeRoot(rounds)
 		return result, err
 	}
 	failRound := func(round FariHedgeRound, reason string, err error) (FariHedgeResult, error) {
-		round.Ruling = "escalate"
-		round.RulingValue = "caller"
-		round.RulingReason = reason
+		round.Ruling, round.RulingValue, round.RulingReason = "escalate", "caller", reason
 		round.Receipt = computeHedgeRoundReceipt(round)
 		rounds = append(rounds, round)
-		result.Ruling = "escalate"
-		result.Value = "caller"
-		result.Reason = reason
-		return finishCanceled(err)
+		return finish("escalate", "caller", reason, -1, -1, err)
 	}
-
-	frontier := []hedgeFrontierNode{
-		{
-			anchorKind: "root",
-			tier:       0,
-			model:      baseModel,
-		},
-	}
-
+	frontier := []hedgeFrontierNode{{anchorKind: "root", model: baseModel}}
 	for d := 1; d <= depth && len(frontier) > 0; d++ {
 		result.LevelsUsed = d
-		levelRoundIdxs := make([]int, 0, len(frontier))
-		depthLeft := uint64(depth - d)
-
-		type roundGrant struct {
-			roundIdx int
-			takeIdx  int
-			score    float64
-		}
-		var grants []roundGrant
-		var nominees []hedgeNominee
-
+		levelRoundIdxs, depthLeft, grants, nominees := make([]int, 0, len(frontier)), uint64(depth-d), []hedge.F5GrantOrDeferCandIn(nil), []hedgeNominee(nil)
 		for _, fnode := range frontier {
 			if err := ctx.Err(); err != nil {
-				return finishCanceled(err)
+				return finish(result.Ruling, result.Value, result.Reason, -1, -1, err)
 			}
-
 			roundID := len(rounds) + 1
-			round := FariHedgeRound{
-				ID:            roundID,
-				Depth:         d,
-				Tier:          fnode.tier,
-				Model:         fnode.model,
-				AnchorKind:    fnode.anchorKind,
-				AnchorID:      fnode.anchorID,
-				BaseTakeID:    fnode.baseTakeID,
-				BaseText:      fnode.baseText,
-				ParentReceipt: fnode.parentReceipt,
-			}
-
-			// Step 1 & 2: Ask all voices in parallel over independent fari/stream/v1 dialogues.
+			round := FariHedgeRound{ID: roundID, Depth: d, Tier: fnode.tier, Model: fnode.model, AnchorKind: fnode.anchorKind, AnchorID: fnode.anchorID, BaseTakeID: fnode.baseTakeID, BaseText: fnode.baseText, ParentReceipt: fnode.parentReceipt}
 			takes, wireErr := askRoundVoices(ctx, cfg, actorKeys, roundID, d, fnode, voices)
 			usedTickets += arms
 			for i := range takes {
-				takes[i].ID = nextTakeID
-				nextTakeID++
+				takes[i].ID, nextTakeID = nextTakeID, nextTakeID+1
 			}
 			round.Takes = takes
 			if wireErr != nil {
 				return failRound(round, wireErr.Error(), asWireError(wireErr))
 			}
 			if err := ctx.Err(); err != nil {
-				return finishCanceled(err)
+				return finish(result.Ruling, result.Value, result.Reason, -1, -1, err)
 			}
-
-			var collectedIdxs []int
+			var collectedIdxs, rankedAlive []int
 			for i := range takes {
 				if takes[i].Error == "" && !takes[i].TimedOut && strings.TrimSpace(takes[i].Text) != "" {
 					collectedIdxs = append(collectedIdxs, i)
 				}
 			}
-
-			var rankedAlive []int
 			var judgeMarks *decisions.HedgeRoundMarks
-			var nobodyPct, donePct, leadPct uint64
-
-			if len(collectedIdxs) == 0 {
-				nobodyPct = 100
-			} else {
-				judgeIn := decisions.HedgeRoundInput{
-					SwarmID:  cfg.SwarmID,
-					TaskName: cfg.TaskName,
-					Question: question,
-					Context:  cfg.Context,
-					Depth:    d,
-					Tier:     fnode.tier,
-					Takes:    make([]decisions.HedgeTake, len(collectedIdxs)),
-				}
+			nobodyPct, donePct, leadPct := uint64(100), uint64(0), uint64(0)
+			if len(collectedIdxs) > 0 {
+				judgeIn := decisions.HedgeRoundInput{SwarmID: cfg.SwarmID, TaskName: cfg.TaskName, Question: question, Context: cfg.Context, Depth: d, Tier: fnode.tier, Takes: make([]decisions.HedgeTake, len(collectedIdxs))}
 				for j, tkIdx := range collectedIdxs {
-					judgeIn.Takes[j] = decisions.HedgeTake{
-						Voice: takes[tkIdx].VoiceName,
-						Text:  takes[tkIdx].Text,
-						Base:  fnode.baseText,
-					}
+					judgeIn.Takes[j] = decisions.HedgeTake{Voice: takes[tkIdx].VoiceName, Text: takes[tkIdx].Text, Base: fnode.baseText}
 				}
-
 				marks, jEx, judgeErr := runRoundJudge(ctx, cfg, actorKeys, roundID, d, fnode, judgeIn, takes)
 				usedTickets++
 				round.JudgeExchange = jEx
@@ -533,324 +417,188 @@ func RunFariHedge(ctx context.Context, cfg FariHedgeConfig) (FariHedgeResult, er
 					if errors.As(judgeErr, &werr) {
 						return failRound(round, judgeErr.Error(), asWireError(werr.err))
 					}
-					if errors.Is(judgeErr, ErrFariHedgeJudge) {
-						return failRound(round, judgeErr.Error(), judgeErr)
+					if !errors.Is(judgeErr, ErrFariHedgeJudge) {
+						judgeErr = fmt.Errorf("%w: %w", ErrFariHedgeJudge, judgeErr)
 					}
-					return failRound(round, judgeErr.Error(), fmt.Errorf("%w: %w", ErrFariHedgeJudge, judgeErr))
+					return failRound(round, judgeErr.Error(), judgeErr)
 				}
-				judgeMarks = &marks
-				round.Marks = judgeMarks
-
-				// Step 3: Screen every collected take using compiled HedgePolicyScreen.
+				judgeMarks, round.Marks = &marks, &marks
+				takeIns := make([]hedge.F5RoundTakeIn, len(collectedIdxs))
 				for j, tkIdx := range collectedIdxs {
-					soundPct := probToPercent(marks.SoundProbs[j])
-					doneTakePct := probToPercent(marks.DoneProbs[j])
-					takes[tkIdx].SoundPct = soundPct
-					takes[tkIdx].DonePct = doneTakePct
-
-					scr, scrErr := HedgePolicyScreen(HedgePolicyScreenInput{
-						Sound: soundPct,
-						Floor: policy.Floor,
-					})
+					takes[tkIdx].SoundPct, takes[tkIdx].DonePct = probToPercent(marks.SoundProbs[j]), probToPercent(marks.DoneProbs[j])
+					scr, scrErr := HedgePolicyScreen(HedgePolicyScreenInput{Sound: takes[tkIdx].SoundPct, Floor: policy.Floor})
 					if scrErr != nil {
 						return result, fmt.Errorf("%w: screen: %w", ErrFariHedgeJudge, scrErr)
 					}
-					takes[tkIdx].ScreenReason = scr.Reason
-					if scr.Ruling == "deny" {
-						takes[tkIdx].Denied = true
-					} else {
-						rankedAlive = append(rankedAlive, j)
+					takes[tkIdx].ScreenReason, takes[tkIdx].Denied = scr.Reason, scr.Ruling == "deny"
+					takeIns[j] = hedge.F5RoundTakeIn{OrigIdx: int64(tkIdx), SoundProb: marks.SoundProbs[j], DoneProb: marks.DoneProbs[j], TakeProb: marks.TakeProbs[j], SoundPct: takes[tkIdx].SoundPct, DonePct: takes[tkIdx].DonePct, Denied: takes[tkIdx].Denied}
+				}
+				scOut, scErr := hedge.TryAppScoreRoundTakes(marks.NoneProb, takeIns)
+				if scErr != nil {
+					return result, fmt.Errorf("%w: score: %w", ErrFariHedgeJudge, scErr)
+				}
+				nobodyPct, donePct, leadPct = scOut.NobodyPct, scOut.DonePct, scOut.LeadPct
+				for j, tkIdx := range collectedIdxs {
+					if j < len(scOut.PickPcts) {
+						takes[tkIdx].PickPct = scOut.PickPcts[j]
 					}
 				}
-
-				// Compute round marks (nobody, done, lead) over surviving takes.
-				if len(rankedAlive) == 0 {
-					nobodyPct = 100
-				} else {
-					total := marks.NoneProb
-					for _, j := range rankedAlive {
-						total += marks.TakeProbs[j]
-					}
-					if total > 0 {
-						nobodyPct = probToPercent(marks.NoneProb / total)
-						for _, j := range rankedAlive {
-							tkIdx := collectedIdxs[j]
-							takes[tkIdx].PickPct = probToPercent(marks.TakeProbs[j] / total)
-						}
-					} else {
-						nobodyPct = 100
-					}
-
-					slices.SortFunc(rankedAlive, func(a, b int) int {
-						if marks.TakeProbs[a] != marks.TakeProbs[b] {
-							if marks.TakeProbs[a] > marks.TakeProbs[b] {
-								return -1
-							}
-							return 1
-						}
-						ta, tb := takes[collectedIdxs[a]], takes[collectedIdxs[b]]
-						if ta.SoundPct != tb.SoundPct {
-							if ta.SoundPct > tb.SoundPct {
-								return -1
-							}
-							return 1
-						}
-						if ta.DonePct != tb.DonePct {
-							if ta.DonePct > tb.DonePct {
-								return -1
-							}
-							return 1
-						}
-						return collectedIdxs[a] - collectedIdxs[b]
-					})
-
-					topJ := rankedAlive[0]
-					donePct = takes[collectedIdxs[topJ]].DonePct
-					topMass := marks.TakeProbs[topJ]
-					secondMass := 0.0
-					if len(rankedAlive) > 1 {
-						secondMass = marks.TakeProbs[rankedAlive[1]]
-					}
-					if total > 0 {
-						leadPct = probToPercent(math.Max(0, topMass-secondMass) / total)
-					}
+				rankedAlive = make([]int, len(scOut.RankedAliveIndices))
+				for k, v := range scOut.RankedAliveIndices {
+					rankedAlive[k] = int(v)
 				}
 			}
-
-			round.Survivors = len(rankedAlive)
-			round.NobodyPct = nobodyPct
-			round.DonePct = donePct
-			round.LeadPct = leadPct
-
-			// Step 4: Rule on the round using compiled HedgePolicyTriage.
-			triageRes, triageErr := HedgePolicyTriage(HedgePolicyTriageInput{
-				Survivors: uint64(len(rankedAlive)),
-				Nobody:    nobodyPct,
-				Done:      donePct,
-				Lead:      leadPct,
-				DepthLeft: depthLeft,
-				WidenAt:   policy.WidenAt,
-				Stop:      policy.Stop,
-				Clear:     policy.Clear,
-			})
+			round.Survivors, round.NobodyPct, round.DonePct, round.LeadPct = len(rankedAlive), nobodyPct, donePct, leadPct
+			triageRes, triageErr := HedgePolicyTriage(HedgePolicyTriageInput{Survivors: uint64(len(rankedAlive)), Nobody: nobodyPct, Done: donePct, Lead: leadPct, DepthLeft: depthLeft, WidenAt: policy.WidenAt, Stop: policy.Stop, Clear: policy.Clear})
 			if triageErr != nil {
 				return result, fmt.Errorf("%w: triage: %w", ErrFariHedgeJudge, triageErr)
 			}
-
-			round.Ruling = triageRes.Ruling
-			round.RulingValue = triageRes.Value
-			round.RulingReason = triageRes.Reason
+			round.Ruling, round.RulingValue, round.RulingReason = triageRes.Ruling, triageRes.Value, triageRes.Reason
 			round.Receipt = computeHedgeRoundReceipt(round)
-
 			roundIdx := len(rounds)
-			rounds = append(rounds, round)
-			levelRoundIdxs = append(levelRoundIdxs, roundIdx)
-
-			switch {
-			case triageRes.Ruling == "grant":
-				if len(rankedAlive) > 0 {
+			rounds, levelRoundIdxs = append(rounds, round), append(levelRoundIdxs, roundIdx)
+			var nextModel string
+			var nextTierOK bool
+			if triageRes.Ruling == "escalate" && triageRes.Value == "next-tier" {
+				nextModel, nextTierOK = resolveNextTierModel(cfg, fnode.tier+1, fnode.model)
+			}
+			br, _ := hedge.TryAppPlanHedgeBranch(triageRes.Ruling, triageRes.Value, depthLeft, int64(len(rankedAlive)), int64(keep), nextTierOK)
+			switch br.Action {
+			case "grant":
+				if br.TakeLimit > 0 {
 					topTkIdx := collectedIdxs[rankedAlive[0]]
-					grants = append(grants, roundGrant{
-						roundIdx: roundIdx,
-						takeIdx:  topTkIdx,
-						score:    takeNomineeScore(takes[topTkIdx], judgeMarks, rankedAlive[0]),
-					})
+					grants = append(grants, hedge.F5GrantOrDeferCandIn{RoundIdx: int64(roundIdx), TakeIdx: int64(topTkIdx), Score: takeNomineeScore(takes[topTkIdx], judgeMarks, rankedAlive[0])})
 				}
-			case triageRes.Ruling == "escalate" && triageRes.Value == "next-tier":
-				nextModel, ok := resolveNextTierModel(cfg, fnode.tier+1, fnode.model)
-				if !ok {
-					rounds[roundIdx].LadderExhausted = true
-					rounds[roundIdx].RulingValue = "caller"
-					rounds[roundIdx].RulingReason = "ladder exhausted"
-					rounds[roundIdx].Receipt = computeHedgeRoundReceipt(rounds[roundIdx])
-				} else {
-					bestScore := 0.0
-					for i := range takes {
-						if s := float64(takes[i].SoundPct); s > bestScore {
-							bestScore = s
-						}
-					}
-					nominees = append(nominees, hedgeNominee{
-						node: hedgeFrontierNode{
-							anchorKind:    "round",
-							anchorID:      roundID,
-							baseTakeID:    fnode.baseTakeID,
-							baseText:      fnode.baseText,
-							tier:          fnode.tier + 1,
-							model:         nextModel,
-							parentReceipt: rounds[roundIdx].Receipt,
-						},
-						score: bestScore,
-						order: len(nominees),
-					})
+			case "exhausted":
+				rounds[roundIdx].LadderExhausted, rounds[roundIdx].RulingValue, rounds[roundIdx].RulingReason = true, "caller", "ladder exhausted"
+				rounds[roundIdx].Receipt = computeHedgeRoundReceipt(rounds[roundIdx])
+			case "escalate_next":
+				bestScore := 0.0
+				for i := range takes {
+					bestScore = max(bestScore, float64(takes[i].SoundPct))
 				}
-			case triageRes.Ruling == "defer" && triageRes.Value == "top" && depthLeft > 0:
-				if len(rankedAlive) > 0 {
-					topTkIdx := collectedIdxs[rankedAlive[0]]
-					tk := takes[topTkIdx]
-					nominees = append(nominees, hedgeNominee{
-						node: hedgeFrontierNode{
-							anchorKind:    "take",
-							anchorID:      tk.ID,
-							baseTakeID:    tk.ID,
-							baseText:      tk.Text,
-							tier:          fnode.tier,
-							model:         fnode.model,
-							parentReceipt: tk.Receipt,
-						},
-						score: takeNomineeScore(tk, judgeMarks, rankedAlive[0]),
-						order: len(nominees),
-					})
-				}
-			case triageRes.Ruling == "defer" && triageRes.Value == "keep" && depthLeft > 0:
-				limit := min(keep, len(rankedAlive))
-				for _, j := range rankedAlive[:limit] {
-					tkIdx := collectedIdxs[j]
-					tk := takes[tkIdx]
-					nominees = append(nominees, hedgeNominee{
-						node: hedgeFrontierNode{
-							anchorKind:    "take",
-							anchorID:      tk.ID,
-							baseTakeID:    tk.ID,
-							baseText:      tk.Text,
-							tier:          fnode.tier,
-							model:         fnode.model,
-							parentReceipt: tk.Receipt,
-						},
-						score: takeNomineeScore(tk, judgeMarks, j),
-						order: len(nominees),
-					})
+				nominees = append(nominees, hedgeNominee{node: hedgeFrontierNode{anchorKind: "round", anchorID: roundID, baseTakeID: fnode.baseTakeID, baseText: fnode.baseText, tier: fnode.tier + 1, model: nextModel, parentReceipt: rounds[roundIdx].Receipt}, score: bestScore, order: len(nominees)})
+			case "defer_top", "defer_keep":
+				for _, j := range rankedAlive[:int(br.TakeLimit)] {
+					tk := takes[collectedIdxs[j]]
+					nominees = append(nominees, hedgeNominee{node: hedgeFrontierNode{anchorKind: "take", anchorID: tk.ID, baseTakeID: tk.ID, baseText: tk.Text, tier: fnode.tier, model: fnode.model, parentReceipt: tk.Receipt}, score: takeNomineeScore(tk, judgeMarks, j), order: len(nominees)})
 				}
 			}
 		}
-
 		lastLevelRounds = levelRoundIdxs
-
 		if len(grants) > 0 {
-			slices.SortFunc(grants, func(a, b roundGrant) int {
-				if a.score != b.score {
-					if a.score > b.score {
-						return -1
-					}
-					return 1
-				}
-				return a.roundIdx - b.roundIdx
-			})
-			win := grants[0]
-			rounds[win.roundIdx].Won = true
-			winner := rounds[win.roundIdx].Takes[win.takeIdx]
-			result.Ruling = "grant"
-			result.Value = "top"
-			result.Reason = rounds[win.roundIdx].RulingReason
-			result.Answer = winner.Text
-			result.WinningTake = &winner
-			result.WinningRoundID = rounds[win.roundIdx].ID
-			result.Rounds = rounds
-			result.UsedTickets = usedTickets
-			result.RoundsRun = len(rounds)
-			result.TreeRoot = computeHedgeTreeRoot(rounds)
-			return result, nil
+			if win, wErr := pickBestHedgeCandChunked(grants); wErr == nil && win.Found {
+				return finish("grant", "top", rounds[win.RoundIdx].RulingReason, int(win.RoundIdx), int(win.TakeIdx), nil)
+			}
 		}
-
 		if depthLeft == 0 {
-			frontier = nil
 			break
 		}
-
-		slices.SortFunc(nominees, func(a, b hedgeNominee) int {
-			if a.score != b.score {
-				if a.score > b.score {
-					return -1
-				}
-				return 1
-			}
-			return a.order - b.order
-		})
-		if len(nominees) > keep {
-			nominees = nominees[:keep]
-		}
-		frontier = make([]hedgeFrontierNode, len(nominees))
-		for i, nom := range nominees {
-			frontier[i] = nom.node
-		}
+		frontier = rankHedgeFrontier(nominees, keep)
 	}
+	return finalizeHedgeOutcome(rounds, lastLevelRounds, finish)
+}
 
-	// No round granted; pick best deferred round from the final reached level if present.
-	type bestDefer struct {
-		roundIdx int
-		takeIdx  int
-		score    float64
-	}
-	var defers []bestDefer
+func finalizeHedgeOutcome(rounds []FariHedgeRound, lastLevelRounds []int, finish func(string, string, string, int, int, error) (FariHedgeResult, error)) (FariHedgeResult, error) {
+	var dCands []hedge.F5GrantOrDeferCandIn
+	anyLadderExhausted, failReason := false, "no viable survivor"
 	for _, rIdx := range lastLevelRounds {
 		r := rounds[rIdx]
+		if r.LadderExhausted && !anyLadderExhausted {
+			anyLadderExhausted, failReason = true, r.RulingReason
+		} else if !anyLadderExhausted && r.RulingReason != "" {
+			failReason = r.RulingReason
+		}
 		if r.Ruling != "defer" || r.Survivors == 0 {
 			continue
 		}
-		bestIdx := -1
-		bestScore := -1.0
+		bestScore, bestIdx := -1.0, -1
 		for i, tk := range r.Takes {
-			if tk.Denied || tk.Error != "" || tk.TimedOut || strings.TrimSpace(tk.Text) == "" {
-				continue
-			}
-			sc := float64(tk.PickPct)*1000.0 + float64(tk.SoundPct)
-			if bestIdx < 0 || sc > bestScore {
-				bestIdx = i
-				bestScore = sc
+			if !tk.Denied && tk.Error == "" && !tk.TimedOut && strings.TrimSpace(tk.Text) != "" {
+				if sc := float64(tk.PickPct)*1000.0 + float64(tk.SoundPct); sc > bestScore {
+					bestIdx, bestScore = i, sc
+				}
 			}
 		}
 		if bestIdx >= 0 {
-			defers = append(defers, bestDefer{roundIdx: rIdx, takeIdx: bestIdx, score: bestScore})
+			dCands = append(dCands, hedge.F5GrantOrDeferCandIn{RoundIdx: int64(rIdx), TakeIdx: int64(bestIdx), Score: bestScore})
 		}
 	}
-
-	result.Rounds = rounds
-	result.UsedTickets = usedTickets
-	result.RoundsRun = len(rounds)
-	result.TreeRoot = computeHedgeTreeRoot(rounds)
-
-	if len(defers) > 0 {
-		slices.SortFunc(defers, func(a, b bestDefer) int {
-			if a.score != b.score {
-				if a.score > b.score {
-					return -1
-				}
-				return 1
-			}
-			return a.roundIdx - b.roundIdx
-		})
-		best := defers[0]
-		rounds[best.roundIdx].Won = true
-		winner := rounds[best.roundIdx].Takes[best.takeIdx]
-		result.Ruling = "defer"
-		result.Value = "top"
-		result.Reason = rounds[best.roundIdx].RulingReason
-		result.Answer = winner.Text
-		result.WinningTake = &winner
-		result.WinningRoundID = rounds[best.roundIdx].ID
-		result.Rounds = rounds
-		return result, nil
+	if len(dCands) > 256 {
+		if win, _ := pickBestHedgeCandChunked(dCands); win.Found {
+			return finish("defer", "top", rounds[win.RoundIdx].RulingReason, int(win.RoundIdx), int(win.TakeIdx), nil)
+		}
 	}
-
-	// Fail closed on escalate / ladder exhaustion / depth spent with no viable survivor.
-	result.Ruling = "escalate"
-	result.Value = "caller"
-	result.Reason = "no viable survivor"
-	anyLadderExhausted := false
-	for _, rIdx := range lastLevelRounds {
-		if rounds[rIdx].LadderExhausted {
+	if finOut, fErr := hedge.TryAppEvalHedgeFinalOutcome(dCands, anyLadderExhausted); fErr == nil {
+		if finOut.Action == "defer_win" {
+			return finish("defer", "top", rounds[finOut.RoundIdx].RulingReason, int(finOut.RoundIdx), int(finOut.TakeIdx), nil)
+		}
+		if finOut.Action == "ladder_exhaust" {
 			anyLadderExhausted = true
-			result.Reason = rounds[rIdx].RulingReason
-			break
-		}
-		if rounds[rIdx].RulingReason != "" {
-			result.Reason = rounds[rIdx].RulingReason
 		}
 	}
+	targetErr := ErrFariHedgeEscalated
 	if anyLadderExhausted {
-		return result, fmt.Errorf("%w: %s", ErrFariHedgeLadderExhausted, result.Reason)
+		targetErr = ErrFariHedgeLadderExhausted
 	}
-	return result, fmt.Errorf("%w: %s", ErrFariHedgeEscalated, result.Reason)
+	return finish("escalate", "caller", failReason, -1, -1, fmt.Errorf("%w: %s", targetErr, failReason))
+}
+
+func pickBestHedgeCandChunked(cands []hedge.F5GrantOrDeferCandIn) (hedge.F5GrantOrDeferOut, error) {
+	if len(cands) <= 256 {
+		return hedge.TryAppPickBestRoundCand(cands)
+	}
+	var pool []hedge.F5GrantOrDeferCandIn
+	for start := 0; start < len(cands); start += 256 {
+		sub := cands[start:min(len(cands), start+256)]
+		out, err := hedge.TryAppPickBestRoundCand(sub)
+		if err != nil {
+			return hedge.F5GrantOrDeferOut{}, err
+		}
+		if out.Found {
+			if idx := slices.IndexFunc(sub, func(c hedge.F5GrantOrDeferCandIn) bool { return c.RoundIdx == out.RoundIdx && c.TakeIdx == out.TakeIdx }); idx >= 0 {
+				pool = append(pool, sub[idx])
+			}
+		}
+	}
+	return hedge.TryAppPickBestRoundCand(pool)
+}
+
+func makeNomineeInputs(sub []hedgeNominee, offset int) []hedge.F5HedgeNomineeIn {
+	ins := make([]hedge.F5HedgeNomineeIn, len(sub))
+	for i, n := range sub {
+		ins[i] = hedge.F5HedgeNomineeIn{OrigIdx: int64(offset + i), Score: f5FiniteOrZero(n.score), Order: int64(n.order)}
+	}
+	return ins
+}
+
+func rankHedgeFrontier(nominees []hedgeNominee, keep int) []hedgeFrontierNode {
+	if len(nominees) == 0 || keep <= 0 {
+		return nil
+	}
+	pool, chunkKeep := nominees, min(keep, 255)
+	for len(pool) > 256 {
+		var reduced []hedgeNominee
+		for start := 0; start < len(pool); start += 256 {
+			rk, err := hedge.TryAppRankHedgeNominees(makeNomineeInputs(pool[start:min(len(pool), start+256)], start), int64(chunkKeep))
+			if err != nil || rk.ErrCode != 0 {
+				return nil
+			}
+			for _, idx := range rk.KeptIndices {
+				reduced = append(reduced, pool[idx])
+			}
+		}
+		pool = reduced
+	}
+	rk, err := hedge.TryAppRankHedgeNominees(makeNomineeInputs(pool, 0), int64(keep))
+	if err != nil || rk.ErrCode != 0 {
+		return nil
+	}
+	frontier := make([]hedgeFrontierNode, len(rk.KeptIndices))
+	for i, idx := range rk.KeptIndices {
+		frontier[i] = pool[idx].node
+	}
+	return frontier
 }
 
 func takeNomineeScore(tk FariHedgeTake, marks *decisions.HedgeRoundMarks, collectedIdx int) float64 {
@@ -862,13 +610,8 @@ func takeNomineeScore(tk FariHedgeTake, marks *decisions.HedgeRoundMarks, collec
 }
 
 func probToPercent(p float64) uint64 {
-	if math.IsNaN(p) || p <= 0 {
-		return 0
-	}
-	if p >= 1 {
-		return 100
-	}
-	return uint64(math.Round(p * 100))
+	v, _ := hedge.TryAppProbToPercent(p)
+	return v
 }
 
 func resolveHedgeVoices(voices []string, arms int) ([]string, error) {
@@ -900,52 +643,48 @@ func resolveHedgeVoices(voices []string, arms int) ([]string, error) {
 }
 
 func computeReservedHedgeTickets(keep, depth, arms, capTickets int) (int, error) {
-	if keep < 1 || depth < 1 || arms < 1 {
-		return 0, errors.New("fari hedge: keep, depth, and arms must be positive")
-	}
-	k64 := int64(keep)
-	d64 := int64(depth - 1)
-	a64 := int64(arms + 1)
-	if d64 > 0 && k64 > int64(capTickets)/d64 {
+	out, err := hedge.TryAppComputeReservedTickets(int64(keep), int64(depth), int64(arms), int64(capTickets))
+	if err != nil || !out.Valid {
+		if out.ErrKind == 1 {
+			return 0, errors.New("fari hedge: keep, depth, and arms must be positive")
+		}
 		return 0, fmt.Errorf("fari hedge: reserved tickets exceed cap %d", capTickets)
 	}
-	rounds := 1 + k64*d64
-	if rounds > int64(capTickets)/a64 {
-		return 0, fmt.Errorf("fari hedge: reserved tickets (%d * %d) exceed cap %d", rounds, a64, capTickets)
-	}
-	total := int(rounds * a64)
-	if total > capTickets {
-		return 0, fmt.Errorf("fari hedge: reserved tickets %d exceed cap %d", total, capTickets)
-	}
-	return total, nil
+	return int(out.Total), nil
 }
 
 func resolveNextTierModel(cfg FariHedgeConfig, nextTier int, currentModel string) (string, bool) {
-	if cfg.MaxTier > 0 && nextTier > cfg.MaxTier {
-		return "", false
-	}
+	var cbVal, ladderVal string
+	var cbOK, hasLadder, nextInLadder bool
 	if cfg.EscalateModel != nil {
-		next, ok := cfg.EscalateModel(nextTier, currentModel)
-		next = strings.TrimSpace(next)
-		if !ok || next == "" {
-			return "", false
-		}
-		return next, true
+		v, ok := cfg.EscalateModel(nextTier, currentModel)
+		cbVal, cbOK = strings.TrimSpace(v), ok
 	}
 	if len(cfg.Ladder) > 0 {
-		if nextTier >= len(cfg.Ladder) {
-			return "", false
+		hasLadder = true
+		if nextTier >= 0 && nextTier < len(cfg.Ladder) {
+			nextInLadder = true
+			ladderVal = strings.TrimSpace(cfg.Ladder[nextTier])
 		}
-		next := strings.TrimSpace(cfg.Ladder[nextTier])
-		if next == "" {
-			return "", false
-		}
-		return next, true
 	}
-	if cfg.MaxTier > 0 && nextTier <= cfg.MaxTier {
+	plan, err := hedge.TryAppPlanHedgeNextTier(
+		cfg.EscalateModel != nil, cbOK, cbVal == "",
+		hasLadder, nextInLadder, ladderVal == "",
+		currentModel == "", int64(cfg.MaxTier), int64(nextTier),
+	)
+	if err != nil || !plan.Ok {
+		return "", false
+	}
+	switch plan.Mode {
+	case "cb":
+		return cbVal, true
+	case "ladder":
+		return ladderVal, true
+	case "cur":
 		return currentModel, true
+	default:
+		return "", false
 	}
-	return "", false
 }
 
 type hedgeActorKeys struct {
@@ -965,14 +704,10 @@ func resolveHedgeIdentities(cfg FariHedgeConfig, arms int) (hedgeActorKeys, func
 			clear(owned[i].Encryption)
 		}
 	}
-
 	makeKey := func(provided *nex.Identity) (nex.Identity, nex.Public, error) {
 		if provided != nil {
 			pub, err := provided.Public()
-			if err != nil {
-				return nex.Identity{}, nex.Public{}, err
-			}
-			return *provided, pub, nil
+			return *provided, pub, err
 		}
 		id, err := nex.NewIdentity()
 		if err != nil {
@@ -987,336 +722,190 @@ func resolveHedgeIdentities(cfg FariHedgeConfig, arms int) (hedgeActorKeys, func
 		owned = append(owned, id)
 		return id, pub, nil
 	}
-
-	var keys hedgeActorKeys
+	keys, fail := hedgeActorKeys{voiceKeys: make([]nex.Identity, arms), voicePubs: make([]nex.Public, arms)}, func(err error) (hedgeActorKeys, func(), error) {
+		cleanup()
+		return hedgeActorKeys{}, func() {}, err
+	}
 	var err error
-	keys.conductorKey, keys.conductorPub, err = makeKey(cfg.ConductorKey)
-	if err != nil {
-		cleanup()
-		return hedgeActorKeys{}, func() {}, err
+	if keys.conductorKey, keys.conductorPub, err = makeKey(cfg.ConductorKey); err != nil {
+		return fail(err)
 	}
-	keys.judgeKey, keys.judgePub, err = makeKey(cfg.JudgeKey)
-	if err != nil {
-		cleanup()
-		return hedgeActorKeys{}, func() {}, err
+	if keys.judgeKey, keys.judgePub, err = makeKey(cfg.JudgeKey); err != nil {
+		return fail(err)
 	}
-	keys.voiceKeys = make([]nex.Identity, arms)
-	keys.voicePubs = make([]nex.Public, arms)
 	for i := range arms {
 		var provided *nex.Identity
 		if i < len(cfg.VoiceKeys) {
 			provided = &cfg.VoiceKeys[i]
 		}
-		keys.voiceKeys[i], keys.voicePubs[i], err = makeKey(provided)
-		if err != nil {
-			cleanup()
-			return hedgeActorKeys{}, func() {}, err
+		if keys.voiceKeys[i], keys.voicePubs[i], err = makeKey(provided); err != nil {
+			return fail(err)
 		}
 	}
 	return keys, cleanup, nil
 }
 
-func askRoundVoices(
-	ctx context.Context,
-	cfg FariHedgeConfig,
-	keys hedgeActorKeys,
-	roundID int,
-	depth int,
-	fnode hedgeFrontierNode,
-	voices []string,
-) ([]FariHedgeTake, error) {
-	arms := len(voices)
-	takes := make([]FariHedgeTake, arms)
+func runFariHedgeDialogue(ctx context.Context, filter func(string, int, []byte) ([]byte, error), bundle, role, actor, parentReceipt, receiptTag, askPayload string, roundID int, timeout time.Duration, condKey nex.Identity, condPub nex.Public, peerKey nex.Identity, peerPub nex.Public, call func(context.Context) (string, error)) (string, *FariHedgeExchange, bool, bool, error) {
+	session, err := openFariHedgePair(bundle, condPub, peerPub)
+	if err != nil {
+		return "", nil, false, true, err
+	}
+	defer session.close()
+	askFrame, askDigest, askCommitted, err := session.sendFrame(ctx, filter, role, "ask", roundID, condKey, condPub, "", askPayload)
+	if err != nil {
+		return "", nil, false, true, err
+	}
+	callCtx, cancel := ctx, context.CancelFunc(nil)
+	if timeout > 0 {
+		callCtx, cancel = context.WithTimeout(ctx, timeout)
+	}
+	replyText, callErr := call(callCtx)
+	callTimedOut := callCtx.Err() != nil && ctx.Err() == nil
+	if cancel != nil {
+		cancel()
+	}
+	if ctx.Err() != nil {
+		return "", nil, true, false, ctx.Err()
+	}
+	if callErr != nil {
+		return "", nil, errors.Is(callErr, context.DeadlineExceeded) || callTimedOut, false, callErr
+	}
+	if strings.TrimSpace(replyText) == "" {
+		return "", nil, false, false, errors.New("empty " + role + " reply")
+	}
+	repFrame, repDigest, repCommitted, err := session.sendFrame(ctx, filter, role, "reply", roundID, peerKey, peerPub, askFrame.ID, replyText)
+	if err != nil {
+		return "", nil, false, true, err
+	}
+	receipt := hedgeSHA256Hex(fmt.Sprintf("%s|%s|%s|%s|%s|%s", receiptTag, repFrame.ID, repFrame.Root, parentReceipt, askDigest, repDigest))
+	return replyText, &FariHedgeExchange{
+		Role: role, Actor: actor, CallID: session.callID, Bundle: bundle, AskFrameID: askFrame.ID, ReplyFrameID: repFrame.ID,
+		StreamRoot: repFrame.Root, AskDigest: askDigest, ReplyDigest: repDigest, AskCommitted: askCommitted, ReplyCommitted: repCommitted, Receipt: receipt,
+	}, false, false, nil
+}
+
+func askRoundVoices(ctx context.Context, cfg FariHedgeConfig, keys hedgeActorKeys, roundID, depth int, fnode hedgeFrontierNode, voices []string) ([]FariHedgeTake, error) {
+	takes := make([]FariHedgeTake, len(voices))
 	var wireErrMu sync.Mutex
 	var firstWireErr error
-	recordWireErr := func(err error) {
-		wireErrMu.Lock()
-		if firstWireErr == nil {
-			firstWireErr = err
-		}
-		wireErrMu.Unlock()
-	}
-
+	q, c := strings.TrimSpace(cfg.Question), strings.TrimSpace(cfg.Context)
 	askPayloadBytes, err := json.Marshal(struct {
-		Question      string `json:"question"`
-		Context       string `json:"context,omitempty"`
-		BaseTake      string `json:"base_take,omitempty"`
-		ParentReceipt string `json:"parent_receipt,omitempty"`
-		Depth         int    `json:"depth"`
-		Tier          int    `json:"tier"`
-	}{
-		Question:      strings.TrimSpace(cfg.Question),
-		Context:       strings.TrimSpace(cfg.Context),
-		BaseTake:      fnode.baseText,
-		ParentReceipt: fnode.parentReceipt,
-		Depth:         depth,
-		Tier:          fnode.tier,
-	})
+		Question, Context, BaseTake, ParentReceipt string
+		Depth, Tier                                int
+	}{q, c, fnode.baseText, fnode.parentReceipt, depth, fnode.tier})
 	if err != nil {
 		return nil, err
 	}
-	askPayload := string(askPayloadBytes)
-
-	var wg sync.WaitGroup
+	askPayload, wg := string(askPayloadBytes), sync.WaitGroup{}
 	for idx, vName := range voices {
 		wg.Add(1)
 		go func(vIdx int, voiceName string) {
 			defer wg.Done()
-			tk := FariHedgeTake{
-				RoundID:    roundID,
-				Depth:      depth,
-				Tier:       fnode.tier,
-				VoiceIndex: vIdx,
-				VoiceName:  voiceName,
-				Model:      fnode.model,
-			}
-
-			bundle := hedgeSHA256Hex(fmt.Sprintf("nectere/fari-hedge/v1|voice|round=%d|depth=%d|tier=%d|voice=%d|name=%s|parent=%s",
-				roundID, depth, fnode.tier, vIdx, voiceName, fnode.parentReceipt))
-
-			session, err := openFariHedgePair(bundle, keys.conductorPub, keys.voicePubs[vIdx])
-			if err != nil {
-				recordWireErr(err)
-				takes[vIdx] = tk
-				return
-			}
-			defer session.close()
-
-			askFrame, askDigest, askCommitted, err := session.sendAsk(
-				ctx, cfg.wireFilter, "voice", roundID, keys.conductorKey, keys.conductorPub, askPayload,
-			)
-			if err != nil {
-				recordWireErr(err)
-				takes[vIdx] = tk
-				return
-			}
-
-			voiceCtx := ctx
-			var voiceCancel context.CancelFunc
-			if cfg.VoiceTimeout > 0 {
-				voiceCtx, voiceCancel = context.WithTimeout(ctx, cfg.VoiceTimeout)
-			}
-			replyText, voiceErr := cfg.AskVoice(voiceCtx, FariHedgeVoiceRequest{
-				Question:      strings.TrimSpace(cfg.Question),
-				Context:       strings.TrimSpace(cfg.Context),
-				BaseTake:      fnode.baseText,
-				ParentReceipt: fnode.parentReceipt,
-				RoundID:       roundID,
-				Depth:         depth,
-				Tier:          fnode.tier,
-				VoiceIndex:    vIdx,
-				VoiceName:     voiceName,
-				Model:         fnode.model,
-			})
-			voiceTimedOut := voiceCtx.Err() != nil && ctx.Err() == nil
-			if voiceCancel != nil {
-				voiceCancel()
-			}
-			if ctx.Err() != nil {
-				tk.TimedOut = true
-				tk.Error = ctx.Err().Error()
-				takes[vIdx] = tk
-				return
-			}
-			if voiceErr != nil {
-				tk.Error = voiceErr.Error()
-				if errors.Is(voiceErr, context.DeadlineExceeded) || voiceTimedOut {
-					tk.TimedOut = true
-				}
-				takes[vIdx] = tk
-				return
-			}
-			if strings.TrimSpace(replyText) == "" {
-				tk.Error = "empty voice reply"
-				takes[vIdx] = tk
-				return
-			}
-
-			repFrame, repDigest, repCommitted, err := session.sendReply(
-				ctx, cfg.wireFilter, "voice", roundID, keys.voiceKeys[vIdx], keys.voicePubs[vIdx], askFrame.ID, replyText,
-			)
-			if err != nil {
-				recordWireErr(err)
-				takes[vIdx] = tk
-				return
-			}
-
-			receipt := hedgeSHA256Hex(fmt.Sprintf("take|%s|%s|%s|%s|%s",
-				repFrame.ID, repFrame.Root, fnode.parentReceipt, askDigest, repDigest))
-			tk.Text = replyText
-			tk.Receipt = receipt
-			tk.Exchange = &FariHedgeExchange{
-				Role:           "voice",
-				Actor:          voiceName,
-				CallID:         session.callID,
-				Bundle:         bundle,
-				AskFrameID:     askFrame.ID,
-				ReplyFrameID:   repFrame.ID,
-				StreamRoot:     repFrame.Root,
-				AskDigest:      askDigest,
-				ReplyDigest:    repDigest,
-				AskCommitted:   askCommitted,
-				ReplyCommitted: repCommitted,
-				Receipt:        receipt,
+			tk := FariHedgeTake{RoundID: roundID, Depth: depth, Tier: fnode.tier, VoiceIndex: vIdx, VoiceName: voiceName, Model: fnode.model}
+			bundle := hedgeSHA256Hex(fmt.Sprintf("nectere/fari-hedge/v1|voice|round=%d|depth=%d|tier=%d|voice=%d|name=%s|parent=%s", roundID, depth, fnode.tier, vIdx, voiceName, fnode.parentReceipt))
+			replyText, ex, timedOut, wireErr, callErr := runFariHedgeDialogue(ctx, cfg.wireFilter, bundle, "voice", voiceName, fnode.parentReceipt, "take", askPayload, roundID, cfg.VoiceTimeout,
+				keys.conductorKey, keys.conductorPub, keys.voiceKeys[vIdx], keys.voicePubs[vIdx],
+				func(vctx context.Context) (string, error) {
+					return cfg.AskVoice(vctx, FariHedgeVoiceRequest{Question: q, Context: c, BaseTake: fnode.baseText, ParentReceipt: fnode.parentReceipt, RoundID: roundID, Depth: depth, Tier: fnode.tier, VoiceIndex: vIdx, VoiceName: voiceName, Model: fnode.model})
+				})
+			if wireErr {
+				wireErrMu.Lock()
+				firstWireErr = cmp.Or(firstWireErr, callErr)
+				wireErrMu.Unlock()
+			} else if callErr != nil {
+				tk.TimedOut, tk.Error = timedOut, callErr.Error()
+			} else {
+				tk.Text, tk.Receipt, tk.Exchange = replyText, ex.Receipt, ex
 			}
 			takes[vIdx] = tk
 		}(idx, vName)
 	}
 	wg.Wait()
-
-	if firstWireErr != nil {
-		return takes, firstWireErr
-	}
-	return takes, nil
+	return takes, firstWireErr
 }
 
-func runRoundJudge(
-	ctx context.Context,
-	cfg FariHedgeConfig,
-	keys hedgeActorKeys,
-	roundID int,
-	depth int,
-	fnode hedgeFrontierNode,
-	judgeIn decisions.HedgeRoundInput,
-	takes []FariHedgeTake,
-) (decisions.HedgeRoundMarks, *FariHedgeExchange, error) {
-	var takeReceipts strings.Builder
+func runRoundJudge(ctx context.Context, cfg FariHedgeConfig, keys hedgeActorKeys, roundID, depth int, fnode hedgeFrontierNode, judgeIn decisions.HedgeRoundInput, takes []FariHedgeTake) (decisions.HedgeRoundMarks, *FariHedgeExchange, error) {
+	var recParts []string
 	for _, tk := range takes {
 		if tk.Receipt != "" {
-			if takeReceipts.Len() > 0 {
-				takeReceipts.WriteByte(',')
-			}
-			takeReceipts.WriteString(tk.Receipt)
+			recParts = append(recParts, tk.Receipt)
 		}
 	}
-
-	bundle := hedgeSHA256Hex(fmt.Sprintf("nectere/fari-hedge/v1|judge|round=%d|depth=%d|tier=%d|parent=%s|takes=%s",
-		roundID, depth, fnode.tier, fnode.parentReceipt, takeReceipts.String()))
-
-	session, err := openFariHedgePair(bundle, keys.conductorPub, keys.judgePub)
-	if err != nil {
-		return decisions.HedgeRoundMarks{}, nil, &hedgeWireError{err: err}
-	}
-	defer session.close()
-
+	bundle := hedgeSHA256Hex(fmt.Sprintf("nectere/fari-hedge/v1|judge|round=%d|depth=%d|tier=%d|parent=%s|takes=%s", roundID, depth, fnode.tier, fnode.parentReceipt, strings.Join(recParts, ",")))
 	askBytes, err := json.Marshal(judgeIn)
 	if err != nil {
 		return decisions.HedgeRoundMarks{}, nil, err
 	}
-
-	askFrame, askDigest, askCommitted, err := session.sendAsk(
-		ctx, cfg.wireFilter, "judge", roundID, keys.conductorKey, keys.conductorPub, string(askBytes),
-	)
-	if err != nil {
-		return decisions.HedgeRoundMarks{}, nil, &hedgeWireError{err: err}
+	var judged decisions.HedgeRoundMarks
+	_, ex, _, wireErr, callErr := runFariHedgeDialogue(ctx, cfg.wireFilter, bundle, "judge", "judge", fnode.parentReceipt, "judge", string(askBytes), roundID, cfg.JudgeTimeout,
+		keys.conductorKey, keys.conductorPub, keys.judgeKey, keys.judgePub,
+		func(jctx context.Context) (string, error) {
+			m, jErr := cfg.Judge(jctx, judgeIn)
+			if jErr != nil {
+				return "", jErr
+			}
+			if vErr := validateHedgeRoundMarks(m, len(judgeIn.Takes)); vErr != nil {
+				return "", vErr
+			}
+			b, mErr := json.Marshal(m)
+			if mErr != nil {
+				return "", mErr
+			}
+			judged = m
+			return string(b), nil
+		})
+	if callErr != nil {
+		if wireErr {
+			return decisions.HedgeRoundMarks{}, nil, &hedgeWireError{err: callErr}
+		}
+		return decisions.HedgeRoundMarks{}, nil, callErr
 	}
-
-	judgeCtx := ctx
-	var judgeCancel context.CancelFunc
-	if cfg.JudgeTimeout > 0 {
-		judgeCtx, judgeCancel = context.WithTimeout(ctx, cfg.JudgeTimeout)
-	}
-	marks, judgeErr := cfg.Judge(judgeCtx, judgeIn)
-	if judgeCancel != nil {
-		judgeCancel()
-	}
-	if judgeErr != nil {
-		return decisions.HedgeRoundMarks{}, nil, judgeErr
-	}
-	if err := validateHedgeRoundMarks(marks, len(judgeIn.Takes)); err != nil {
-		return decisions.HedgeRoundMarks{}, nil, err
-	}
-
-	marksBytes, err := json.Marshal(marks)
-	if err != nil {
-		return decisions.HedgeRoundMarks{}, nil, err
-	}
-	repFrame, repDigest, repCommitted, err := session.sendReply(
-		ctx, cfg.wireFilter, "judge", roundID, keys.judgeKey, keys.judgePub, askFrame.ID, string(marksBytes),
-	)
-	if err != nil {
-		return decisions.HedgeRoundMarks{}, nil, &hedgeWireError{err: err}
-	}
-
-	receipt := hedgeSHA256Hex(fmt.Sprintf("judge|%s|%s|%s|%s|%s",
-		repFrame.ID, repFrame.Root, fnode.parentReceipt, askDigest, repDigest))
-	ex := &FariHedgeExchange{
-		Role:           "judge",
-		Actor:          "judge",
-		CallID:         session.callID,
-		Bundle:         bundle,
-		AskFrameID:     askFrame.ID,
-		ReplyFrameID:   repFrame.ID,
-		StreamRoot:     repFrame.Root,
-		AskDigest:      askDigest,
-		ReplyDigest:    repDigest,
-		AskCommitted:   askCommitted,
-		ReplyCommitted: repCommitted,
-		Receipt:        receipt,
-	}
-	return marks, ex, nil
+	return judged, ex, nil
 }
 
 func validateHedgeRoundMarks(m decisions.HedgeRoundMarks, takeCount int) error {
-	if len(m.SoundProbs) != takeCount || len(m.DoneProbs) != takeCount || len(m.TakeProbs) != takeCount {
-		return fmt.Errorf("judge returned mismatched slice lengths (%d,%d,%d) for %d takes",
-			len(m.SoundProbs), len(m.DoneProbs), len(m.TakeProbs), takeCount)
+	msg, err := hedge.TryAppValidateHedgeMarks(m.NoneProb, m.SoundProbs, m.DoneProbs, m.TakeProbs, int64(takeCount))
+	if err != nil {
+		return fmt.Errorf("judge returned invalid marks: %w", err)
 	}
-	checkProb := func(name string, v float64) error {
-		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 1 {
-			return fmt.Errorf("judge returned invalid %s=%v", name, v)
-		}
+	switch msg {
+	case "":
 		return nil
+	case "len_mismatch":
+		return fmt.Errorf("judge returned mismatched slice lengths (%d,%d,%d) for %d takes", len(m.SoundProbs), len(m.DoneProbs), len(m.TakeProbs), takeCount)
+	default:
+		return fmt.Errorf("judge returned invalid %s", msg)
 	}
-	if err := checkProb("none_prob", m.NoneProb); err != nil {
-		return err
-	}
-	for i := range takeCount {
-		if err := checkProb("sound_prob", m.SoundProbs[i]); err != nil {
-			return err
-		}
-		if err := checkProb("done_prob", m.DoneProbs[i]); err != nil {
-			return err
-		}
-		if err := checkProb("take_prob", m.TakeProbs[i]); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 type fariHedgePairSession struct {
 	wire   *link.Mesh
 	callID string
-	sA     *fari.Stream
-	sB     *fari.Stream
+	sA, sB *fari.Stream
 }
 
 func openFariHedgePair(bundle string, pubA, pubB nex.Public) (*fariHedgePairSession, error) {
 	var wire *link.Mesh
-	var callID string
+	callID := hedgeSHA256Hex("call|" + bundle)
 	var err error
 	if link.Available {
-		wire, callID, err = link.NewPair(fari.PrefixV1)
-		if err != nil {
+		if wire, callID, err = link.NewPair(fari.PrefixV1); err != nil {
 			return nil, err
 		}
-	} else {
-		callID = hedgeSHA256Hex("call|" + bundle)
+	}
+	closeWire := func(err error) (*fariHedgePairSession, error) {
+		if wire != nil {
+			_ = wire.Close()
+		}
+		return nil, err
 	}
 	sA, err := fari.NewV1(callID, bundle, pubA, pubB)
 	if err != nil {
-		if wire != nil {
-			_ = wire.Close()
-		}
-		return nil, err
+		return closeWire(err)
 	}
 	sB, err := fari.NewV1(callID, bundle, pubA, pubB)
 	if err != nil {
-		if wire != nil {
-			_ = wire.Close()
-		}
-		return nil, err
+		return closeWire(err)
 	}
 	return &fariHedgePairSession{wire: wire, callID: callID, sA: sA, sB: sB}, nil
 }
@@ -1327,94 +916,39 @@ func (s *fariHedgePairSession) close() {
 	}
 }
 
-func (s *fariHedgePairSession) sendAsk(
-	ctx context.Context,
-	filter func(role string, roundID int, raw []byte) ([]byte, error),
-	role string,
-	roundID int,
-	keyA nex.Identity,
-	pubA nex.Public,
-	text string,
-) (fari.Frame, string, bool, error) {
+func (s *fariHedgePairSession) sendFrame(ctx context.Context, filter func(role string, roundID int, raw []byte) ([]byte, error), role, stage string, roundID int, key nex.Identity, pub nex.Public, askFrameID, text string) (fari.Frame, string, bool, error) {
 	tokens, digest, committed, wireText, err := encodeFariHedgePayload(text)
 	if err != nil {
 		return fari.Frame{}, "", false, err
 	}
-	raw, signedFrame, err := s.sA.SignAs(pubA.ID(), keyA, "say", tokens, "")
+	kind, srcIdx, dstIdx, sender, receiver := "say", 0, 1, s.sA, s.sB
+	if stage == "reply" {
+		kind, srcIdx, dstIdx, sender, receiver = "refer", 1, 0, s.sB, s.sA
+	}
+	raw, signedFrame, err := sender.SignAs(pub.ID(), key, kind, tokens, askFrameID)
+	if err == nil && filter != nil {
+		raw, err = filter(role+":"+stage, roundID, raw)
+	}
+	if err == nil && s.wire != nil {
+		raw, err = s.wire.Send(ctx, srcIdx, dstIdx, raw)
+	}
 	if err != nil {
 		return fari.Frame{}, "", false, err
 	}
-	if filter != nil {
-		raw, err = filter(role+":ask", roundID, raw)
-		if err != nil {
-			return fari.Frame{}, "", false, err
-		}
-	}
-	if s.wire != nil {
-		raw, err = s.wire.Send(ctx, 0, 1, raw)
-		if err != nil {
-			return fari.Frame{}, "", false, err
-		}
-	}
-	opened, err := s.sB.Open(pubA.ID(), raw)
-	if err != nil {
-		return fari.Frame{}, "", false, err
-	}
-	if opened.Root != signedFrame.Root || opened.ID != signedFrame.ID {
-		return fari.Frame{}, "", false, errors.New("fari hedge: stream root mismatch on ask")
-	}
-	decoded, err := decodeFariUTF8Tokens(opened.Tokens)
-	if err != nil || decoded != wireText {
-		return fari.Frame{}, "", false, errors.New("fari hedge: decoded ask payload mismatch")
-	}
-	return opened, digest, committed, nil
-}
-
-func (s *fariHedgePairSession) sendReply(
-	ctx context.Context,
-	filter func(role string, roundID int, raw []byte) ([]byte, error),
-	role string,
-	roundID int,
-	keyB nex.Identity,
-	pubB nex.Public,
-	askFrameID string,
-	text string,
-) (fari.Frame, string, bool, error) {
-	tokens, digest, committed, wireText, err := encodeFariHedgePayload(text)
-	if err != nil {
-		return fari.Frame{}, "", false, err
-	}
-	raw, signedFrame, err := s.sB.SignAs(pubB.ID(), keyB, "refer", tokens, askFrameID)
-	if err != nil {
-		return fari.Frame{}, "", false, err
-	}
-	if filter != nil {
-		raw, err = filter(role+":reply", roundID, raw)
-		if err != nil {
-			return fari.Frame{}, "", false, err
-		}
-	}
-	if s.wire != nil {
-		raw, err = s.wire.Send(ctx, 1, 0, raw)
-		if err != nil {
-			return fari.Frame{}, "", false, err
-		}
-	}
-	opened, err := s.sA.Open(pubB.ID(), raw)
+	opened, err := receiver.Open(pub.ID(), raw)
 	if err != nil {
 		return fari.Frame{}, "", false, err
 	}
 	if opened.Root != signedFrame.Root || opened.ID != signedFrame.ID {
-		return fari.Frame{}, "", false, errors.New("fari hedge: stream root mismatch on reply")
+		return fari.Frame{}, "", false, fmt.Errorf("fari hedge: stream root mismatch on %s", stage)
 	}
-	decoded, err := decodeFariUTF8Tokens(opened.Tokens)
-	if err != nil || decoded != wireText {
-		return fari.Frame{}, "", false, errors.New("fari hedge: decoded reply payload mismatch")
+	if decoded, err := decodeFariUTF8Tokens(opened.Tokens); err != nil || decoded != wireText {
+		return fari.Frame{}, "", false, fmt.Errorf("fari hedge: decoded %s payload mismatch", stage)
 	}
 	return opened, digest, committed, nil
 }
 
-func encodeFariHedgePayload(text string) (tokens []uint16, digest string, committed bool, wireText string, err error) {
+func encodeFariHedgePayload(text string) ([]uint16, string, bool, string, error) {
 	if !utf8.ValidString(text) {
 		return nil, "", false, "", errors.New("fari hedge: payload must be valid UTF-8")
 	}
@@ -1422,13 +956,11 @@ func encodeFariHedgePayload(text string) (tokens []uint16, digest string, commit
 		return nil, "", false, "", errors.New("fari hedge: payload must be non-empty")
 	}
 	sum := sha256.Sum256([]byte(text))
-	digest = "sha256:" + hex.EncodeToString(sum[:])
-	wireText = text
+	digest, wireText, committed := "sha256:"+hex.EncodeToString(sum[:]), text, false
 	if len(text) > fari.MaxTokensV1 {
-		wireText = digest
-		committed = true
+		wireText, committed = digest, true
 	}
-	tokens = make([]uint16, len(wireText))
+	tokens := make([]uint16, len(wireText))
 	for i, b := range []byte(wireText) {
 		tokens[i] = 0xfd00 + uint16(b)
 	}

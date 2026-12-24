@@ -17,6 +17,13 @@ import (
 // The return value covers the signed handoff alone. It does not attest to
 // artifact availability or successful projection to the local graph.
 func Project(dir string, h nex.TaskHandoffV3, taskID, resultHash string, now time.Time) bool {
+	return ProjectWithMeta(dir, h, taskID, resultHash, now, RecordMeta{})
+}
+
+// ProjectWithMeta derives local, repairable views from a finalized attempt with
+// optional native Vestigium Claim metadata (CapsuleSHA256, VerificationMethod,
+// bounded TaskName) and in-place recheck skip semantics (SkipGraphRecord).
+func ProjectWithMeta(dir string, h nex.TaskHandoffV3, taskID, resultHash string, now time.Time, meta RecordMeta) bool {
 	if dir == "" {
 		return false
 	}
@@ -25,21 +32,36 @@ func Project(dir string, h nex.TaskHandoffV3, taskID, resultHash string, now tim
 	graphState := "not_applicable"
 	verified, _, err := nex.VerifyTaskHandoffV3(h, nex.TaskHandoffV3Pins{ExpectedTaskID: taskID, ExpectedResultHash: resultHash})
 	handoffVerified := err == nil
+
+	effectiveMeta := meta
 	if err != nil {
 		status, summary = "error", "Handoff verification failed."
 	} else if result.Outcome == nex.TaskAccepted {
-		ttl := 24 * time.Hour
-		if configured := os.Getenv("NECTERE_EVIDENCE_TTL"); configured != "" {
-			ttl, err = time.ParseDuration(configured)
+		if effectiveMeta.CapsuleSHA256 == "" || effectiveMeta.VerificationMethod == "" {
+			extracted := ExtractArtifactMeta(verified.Artifacts, dirArtifactLookup(filepath.Join(dir, "artifacts")))
+			if effectiveMeta.CapsuleSHA256 == "" {
+				effectiveMeta.CapsuleSHA256 = extracted.CapsuleSHA256
+			}
+			if effectiveMeta.VerificationMethod == "" {
+				effectiveMeta.VerificationMethod = extracted.VerificationMethod
+			}
 		}
-		if err == nil {
-			err = recordVerified(filepath.Join(dir, "vestigium.json"), h, verified, taskID, resultHash, now, ttl)
-		}
-		if err == nil {
-			status, graphState = "ok", "recorded"
+		if effectiveMeta.SkipGraphRecord {
+			status, graphState = "ok", "deferred_in_place_recheck"
 		} else {
-			graphState = "unrecorded"
-			summary += " Vestigium could not record the handoff."
+			ttl := 24 * time.Hour
+			if configured := os.Getenv("NECTERE_EVIDENCE_TTL"); configured != "" {
+				ttl, err = time.ParseDuration(configured)
+			}
+			if err == nil {
+				err = recordVerified(filepath.Join(dir, "vestigium.json"), h, verified, taskID, resultHash, now, ttl, effectiveMeta)
+			}
+			if err == nil {
+				status, graphState = "ok", "recorded"
+			} else {
+				graphState = "unrecorded"
+				summary += " Vestigium could not record the handoff."
+			}
 		}
 	}
 	if err != nil {
@@ -49,14 +71,21 @@ func Project(dir string, h nex.TaskHandoffV3, taskID, resultHash string, now tim
 	// Legatus groups by project. Distinct finalized attempts must coexist
 	// without being classified as conflicting reports for one project.
 	reportID := nex.Hash(result)
+	resultMap := map[string]any{
+		"task_id": taskID, "result_hash": resultHash, "protocol_id": result.Lease.ProtocolID,
+		"generation": result.Lease.Generation, "outcome": result.Outcome,
+		"artifacts": result.Artifacts, "head": result.Head, "observed_at": now.UTC(),
+		"vestigium": graphState, "handoff_verified": handoffVerified,
+	}
+	if effectiveMeta.CapsuleSHA256 != "" {
+		resultMap["capsule_sha256"] = effectiveMeta.CapsuleSHA256
+	}
+	if effectiveMeta.VerificationMethod != "" {
+		resultMap["verification_method"] = effectiveMeta.VerificationMethod
+	}
 	report := map[string]any{
 		"schema": "agent-report/v1", "project": "nectere/" + reportID, "status": status, "summary": summary,
-		"result": map[string]any{
-			"task_id": taskID, "result_hash": resultHash, "protocol_id": result.Lease.ProtocolID,
-			"generation": result.Lease.Generation, "outcome": result.Outcome,
-			"artifacts": result.Artifacts, "head": result.Head, "observed_at": now.UTC(),
-			"vestigium": graphState, "handoff_verified": handoffVerified,
-		},
+		"result": resultMap,
 	}
 	data, err := json.Marshal(report)
 	if err == nil {

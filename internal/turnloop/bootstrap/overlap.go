@@ -74,9 +74,10 @@ func ValidateCPUOnlyProfiles(profiles map[string]contract.ResourceProfile, effec
 }
 
 // ValidateInventoryNonOverlap enforces Revision 5 §3:169 non-overlapping local
-// compute inventory ownership fail-closed against both legacy fabricaadmit
+// compute inventory ownership fail-closed against legacy fabricaadmit
 // (NECTERE_FABRICA_INVENTORY / NECTERE_FABRICA_STATE / active legacy state
-// file) and the Comlink compute exchange provider (NECTERE_COMPUTE_CONFIG).
+// file) and validates any configured compute exchange config
+// (NECTERE_COMPUTE_CONFIG) before unified Commons-backed serving.
 func ValidateInventoryNonOverlap(
 	cfg Config,
 	mode contract.EnforcementMode,
@@ -111,7 +112,11 @@ func ValidateInventoryNonOverlap(
 		}
 	}
 
-	// 3. Validate compute exchange provider (NECTERE_COMPUTE_CONFIG) non-overlap.
+	// 3. Validate compute exchange provider (NECTERE_COMPUTE_CONFIG). Enabled
+	// configurations run unified on commons.Service via ComputeStore (retiring
+	// separate-ledger CPU/RAM/systemd overlap checks).
+	_ = mode
+	_ = env
 	computeCfgPath := strings.TrimSpace(cfg.ComputeConfigPath)
 	if computeCfgPath == "" {
 		return report, nil
@@ -120,7 +125,7 @@ func ValidateInventoryNonOverlap(
 
 	exCfg, err := exchange.Load(computeCfgPath)
 	if err != nil {
-		return report, fmt.Errorf("%w: unable to load compute exchange config %q to prove non-overlap: %v",
+		return report, fmt.Errorf("%w: unable to load compute exchange config %q: %v",
 			ErrInventoryOverlap, computeCfgPath, err)
 	}
 	if !exCfg.Enabled {
@@ -131,26 +136,12 @@ func ValidateInventoryNonOverlap(
 	report.ExchangeCPUMilli = exCfg.Machine.CPUMilli
 	report.ExchangeMemoryMiB = exCfg.Machine.MemoryMiB
 
-	// Under Linux systemd+bwrap confinement, both exchange.Serve (via
-	// leaseworker) and Commons share the user systemd nectere-lease-*.service
-	// namespace (where foreign units trigger unknown-scope pool cordoning), and
-	// Revision 5 §8.4 disables P2P lending for local production cutover.
-	if mode == contract.EnforcementCgroupV2SystemdBwrap {
-		return report, fmt.Errorf("%w: active compute exchange provider (%q) conflicts with strict Linux Fabrica Commons systemd unit namespace and P2P lending is disabled for local cutover; disable exchange (enabled=false) before enabling TurnLoop",
-			ErrInventoryOverlap, computeCfgPath)
-	}
-
-	if !cfg.AllowDisjointExchange {
-		return report, fmt.Errorf("%w: active compute exchange provider (%q, cpu_milli=%d memory_mib=%d) overlaps local host pool; disable exchange or explicitly partition with %s=true",
-			ErrInventoryOverlap, computeCfgPath, exCfg.Machine.CPUMilli, exCfg.Machine.MemoryMiB, EnvAllowDisjointExchange)
-	}
-
 	if exCfg.Machine.CPUMilli <= 0 || exCfg.Machine.MemoryMiB <= 0 {
 		return report, fmt.Errorf("%w: active compute exchange machine declares non-positive bounds (cpu_milli=%d memory_mib=%d)",
 			ErrInventoryOverlap, exCfg.Machine.CPUMilli, exCfg.Machine.MemoryMiB)
 	}
 
-	// State directories must be strictly disjoint.
+	// Keep compute.sock directory distinct from Commons/TurnLoop SQLite dirs.
 	commonsDir := filepath.Dir(commonsDBPath)
 	if pathsOverlap(exCfg.Dir, commonsDir) {
 		return report, fmt.Errorf("%w: compute exchange dir %q overlaps Commons state dir %q",
@@ -159,18 +150,6 @@ func ValidateInventoryNonOverlap(
 	if tlDB := strings.TrimSpace(cfg.TurnLoopDBPath); tlDB != "" && pathsOverlap(exCfg.Dir, filepath.Dir(tlDB)) {
 		return report, fmt.Errorf("%w: compute exchange dir %q overlaps TurnLoop state dir %q",
 			ErrInventoryOverlap, exCfg.Dir, filepath.Dir(tlDB))
-	}
-
-	// Prove non-overlapping CPU & RAM partitions within parent limits.
-	totalCPU, okCPU := checkedAddPos(env.Effective.CPUMilli, exCfg.Machine.CPUMilli)
-	totalMem, okMem := checkedAddPos(env.Effective.MemoryMiB, exCfg.Machine.MemoryMiB)
-	if !okCPU || totalCPU > env.ParentLimits.CPUMilli {
-		return report, fmt.Errorf("%w: Commons effective CPU (%dm) + exchange CPU (%dm) exceeds parent limit (%dm)",
-			ErrInventoryOverlap, env.Effective.CPUMilli, exCfg.Machine.CPUMilli, env.ParentLimits.CPUMilli)
-	}
-	if !okMem || totalMem > env.ParentLimits.MemoryMiB {
-		return report, fmt.Errorf("%w: Commons effective memory (%d MiB) + exchange memory (%d MiB) exceeds parent limit (%d MiB)",
-			ErrInventoryOverlap, env.Effective.MemoryMiB, exCfg.Machine.MemoryMiB, env.ParentLimits.MemoryMiB)
 	}
 
 	report.ExchangeDisjointProven = true

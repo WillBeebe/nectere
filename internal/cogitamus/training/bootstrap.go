@@ -2,9 +2,6 @@ package training
 
 import (
 	"fmt"
-	"math"
-	"slices"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training/internal/trainingf5"
@@ -110,94 +107,120 @@ type ScalarMetrics struct {
 	Accuracy float64 `json:"accuracy"`
 }
 
+func wrapF5Err(code int64, msg string) error {
+	switch code {
+	case 2:
+		return fmt.Errorf("%w: %s", ErrDuplicateTaskGrade, msg)
+	case 3:
+		return fmt.Errorf("%w: %s", ErrInvalidRootWeight, msg)
+	case 4:
+		return fmt.Errorf("%w: %s", ErrBootstrapMismatch, msg)
+	default:
+		return fmt.Errorf("%w: %s", ErrInvalidRecord, msg)
+	}
+}
+
+func pairedObsFromF5(in []trainingf5.PairedObsOut) []PairedObservation {
+	out := make([]PairedObservation, len(in))
+	for i, o := range in {
+		out[i] = PairedObservation{
+			RootID:    o.RootId,
+			TaskID:    o.TaskId,
+			Target:    o.Target,
+			Weight:    o.Weight,
+			Control:   o.Control,
+			Candidate: o.Candidate,
+		}
+	}
+	return out
+}
+
+func pairedObsToCols(obs []PairedObservation) (roots, tasks []string, targets, weights, controls, candidates []float64) {
+	n := len(obs)
+	roots = make([]string, n)
+	tasks = make([]string, n)
+	targets = make([]float64, n)
+	weights = make([]float64, n)
+	controls = make([]float64, n)
+	candidates = make([]float64, n)
+	for i, o := range obs {
+		roots[i] = o.RootID
+		tasks[i] = o.TaskID
+		targets[i] = o.Target
+		weights[i] = o.Weight
+		controls[i] = o.Control
+		candidates[i] = o.Candidate
+	}
+	return roots, tasks, targets, weights, controls, candidates
+}
+
+func bootResultFromF5(r trainingf5.PairedBootOut) PairedBootstrapResult {
+	return PairedBootstrapResult{
+		Metric:            BootstrapMetric(r.Metric),
+		ControlEstimate:   r.ControlEstimate,
+		CandidateEstimate: r.CandidateEstimate,
+		ObservedDelta:     r.ObservedDelta,
+		MeanDelta:         r.MeanDelta,
+		StdError:          r.StdError,
+		CI95Low:           r.Ci95Low,
+		CI95High:          r.Ci95High,
+		TwoSidedPValue:    r.TwoSidedPValue,
+		FracCandidateLess: r.FracCandidateLess,
+		FracCandidateMore: r.FracCandidateMore,
+		Resamples:         int(r.Resamples),
+		RootClusters:      int(r.RootClusters),
+		TaskCount:         int(r.TaskCount),
+		Seed:              r.Seed,
+	}
+}
+
 // PairArmPredictions matches control and candidate predictions strictly by (RootID, TaskID),
 // rejecting duplicate task keys, mismatched lengths, or conflicting targets/weights.
 func PairArmPredictions(control, candidate []ArmPrediction) ([]PairedObservation, error) {
-	if len(control) == 0 || len(control) != len(candidate) {
-		return nil, fmt.Errorf("%w: arm sizes differ (%d vs %d)", ErrBootstrapMismatch, len(control), len(candidate))
+	nc, nb := len(control), len(candidate)
+	if nc == 0 || nc != nb {
+		return nil, fmt.Errorf("%w: arm sizes differ (%d vs %d)", ErrBootstrapMismatch, nc, nb)
 	}
-	ctrlMap := make(map[TaskKey]ArmPrediction, len(control))
-	keys := make([]TaskKey, 0, len(control))
+	cRoots, cTasks := make([]string, nc), make([]string, nc)
+	cTargets, cWeights, cVals := make([]float64, nc), make([]float64, nc), make([]float64, nc)
 	for i, c := range control {
-		r := strings.TrimSpace(c.RootID)
-		t := strings.TrimSpace(c.TaskID)
-		if r == "" || t == "" {
-			return nil, fmt.Errorf("%w: control[%d] requires root_id and task_id", ErrInvalidRecord, i)
-		}
-		k := TaskKey{RootID: r, TaskID: t}
-		if _, dup := ctrlMap[k]; dup {
-			return nil, fmt.Errorf("%w: duplicate task (%s/%s) in control arm", ErrDuplicateTaskGrade, r, t)
-		}
-		ctrlMap[k] = c
-		keys = append(keys, k)
+		cRoots[i], cTasks[i], cTargets[i], cWeights[i], cVals[i] = c.RootID, c.TaskID, c.Target, c.Weight, c.Value
 	}
-
-	candMap := make(map[TaskKey]ArmPrediction, len(candidate))
+	bRoots, bTasks := make([]string, nb), make([]string, nb)
+	bTargets, bWeights, bVals := make([]float64, nb), make([]float64, nb), make([]float64, nb)
 	for i, c := range candidate {
-		r := strings.TrimSpace(c.RootID)
-		t := strings.TrimSpace(c.TaskID)
-		if r == "" || t == "" {
-			return nil, fmt.Errorf("%w: candidate[%d] requires root_id and task_id", ErrInvalidRecord, i)
-		}
-		k := TaskKey{RootID: r, TaskID: t}
-		if _, dup := candMap[k]; dup {
-			return nil, fmt.Errorf("%w: duplicate task (%s/%s) in candidate arm", ErrDuplicateTaskGrade, r, t)
-		}
-		candMap[k] = c
+		bRoots[i], bTasks[i], bTargets[i], bWeights[i], bVals[i] = c.RootID, c.TaskID, c.Target, c.Weight, c.Value
 	}
-
-	slices.SortFunc(keys, compareTaskKey)
-	out := make([]PairedObservation, 0, len(keys))
-	for _, k := range keys {
-		ctrl, ok1 := ctrlMap[k]
-		cand, ok2 := candMap[k]
-		if !ok1 || !ok2 {
-			return nil, fmt.Errorf("%w: candidate arm missing task (%s/%s)", ErrBootstrapMismatch, k.RootID, k.TaskID)
-		}
-		switch trainingf5.ValidatePairedArmItem(ctrl.Target, cand.Target, ctrl.Weight, cand.Weight, ctrl.Value, cand.Value) {
-		case 1:
-			return nil, fmt.Errorf("%w: target mismatch on task (%s/%s)", ErrBootstrapMismatch, k.RootID, k.TaskID)
-		case 2:
-			return nil, fmt.Errorf("%w: weight mismatch or invalid weight on task (%s/%s)", ErrInvalidRootWeight, k.RootID, k.TaskID)
-		case 3:
-			return nil, fmt.Errorf("%w: non-finite prediction on task (%s/%s)", ErrInvalidRecord, k.RootID, k.TaskID)
-		}
-		out = append(out, PairedObservation{
-			RootID:    k.RootID,
-			TaskID:    k.TaskID,
-			Target:    ctrl.Target,
-			Weight:    ctrl.Weight,
-			Control:   ctrl.Value,
-			Candidate: cand.Value,
-		})
+	res, err := trainingf5.TryPairArmPredictions(cRoots, cTasks, cTargets, cWeights, cVals, bRoots, bTasks, bTargets, bWeights, bVals)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	return out, nil
+	if res.ErrCode != 0 {
+		return nil, wrapF5Err(res.ErrCode, res.ErrMsg)
+	}
+	return pairedObsFromF5(res.Obs), nil
 }
 
 // ComputeScalarMetrics evaluates weighted LogLoss, Brier, ECE, and Accuracy for both arms.
 func ComputeScalarMetrics(obs []PairedObservation) (control, candidate ScalarMetrics, err error) {
-	clusters, err := buildRootClusters(obs)
-	if err != nil {
-		return ScalarMetrics{}, ScalarMetrics{}, err
+	roots, tasks, targets, weights, controls, candidates := pairedObsToCols(obs)
+	res, callErr := trainingf5.TryComputeScalarMetricsF5(roots, tasks, targets, weights, controls, candidates)
+	if callErr != nil {
+		return ScalarMetrics{}, ScalarMetrics{}, fmt.Errorf("%w: %v", ErrInvalidRecord, callErr)
 	}
-	allIdx := make([]int, len(clusters))
-	for i := range clusters {
-		allIdx[i] = i
+	if res.ErrCode != 0 {
+		return ScalarMetrics{}, ScalarMetrics{}, wrapF5Err(res.ErrCode, res.ErrMsg)
 	}
-	ctrlLoss, candLoss := evalClusterPair(clusters, allIdx, MetricLogLoss)
-	ctrlBrier, candBrier := evalClusterPair(clusters, allIdx, MetricBrier)
-	ctrlECE, candECE := evalClusterPair(clusters, allIdx, MetricECE)
-	ctrlAcc, candAcc := evalClusterPair(clusters, allIdx, MetricAccuracy)
 	return ScalarMetrics{
-			LogLoss:  ctrlLoss,
-			Brier:    ctrlBrier,
-			ECE:      ctrlECE,
-			Accuracy: ctrlAcc,
+			LogLoss:  res.CtrlLogLoss,
+			Brier:    res.CtrlBrier,
+			ECE:      res.CtrlEce,
+			Accuracy: res.CtrlAccuracy,
 		}, ScalarMetrics{
-			LogLoss:  candLoss,
-			Brier:    candBrier,
-			ECE:      candECE,
-			Accuracy: candAcc,
+			LogLoss:  res.CandLogLoss,
+			Brier:    res.CandBrier,
+			ECE:      res.CandEce,
+			Accuracy: res.CandAccuracy,
 		}, nil
 }
 
@@ -207,297 +230,36 @@ func EvaluatePairedBootstrap(obs []PairedObservation, cfg BootstrapConfig) (Pair
 	if !cfg.Metric.Valid() {
 		return PairedBootstrapResult{}, fmt.Errorf("%w: unknown bootstrap metric %q", ErrInvalidRecord, cfg.Metric)
 	}
-	if cfg.Resamples <= 0 {
-		cfg.Resamples = DefaultBootstrapResamples
-	}
-	if cfg.Seed == 0 {
-		cfg.Seed = DefaultBootstrapSeed
-	}
-	clusters, err := buildRootClusters(obs)
+	roots, tasks, targets, weights, controls, candidates := pairedObsToCols(obs)
+	res, err := trainingf5.TryEvaluatePairedBootstrapF5(roots, tasks, targets, weights, controls, candidates, string(cfg.Metric), int64(cfg.Resamples), cfg.Seed)
 	if err != nil {
-		return PairedBootstrapResult{}, err
+		return PairedBootstrapResult{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	return runClusterBootstrap(clusters, len(obs), cfg), nil
+	if res.ErrCode != 0 {
+		return PairedBootstrapResult{}, wrapF5Err(res.ErrCode, res.ErrMsg)
+	}
+	return bootResultFromF5(res), nil
 }
 
 // EvaluateBootstrapSuite runs LogLoss, Brier, ECE, and Accuracy root-clustered
 // paired bootstraps over obs with consistent resamples.
 func EvaluateBootstrapSuite(obs []PairedObservation, resamples int, seed uint64) (BootstrapSuite, error) {
-	if resamples <= 0 {
-		resamples = DefaultBootstrapResamples
-	}
-	if seed == 0 {
-		seed = DefaultBootstrapSeed
-	}
-	clusters, err := buildRootClusters(obs)
+	roots, tasks, targets, weights, controls, candidates := pairedObsToCols(obs)
+	res, err := trainingf5.TryEvaluateBootstrapSuiteF5(roots, tasks, targets, weights, controls, candidates, int64(resamples), seed)
 	if err != nil {
-		return BootstrapSuite{}, err
+		return BootstrapSuite{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-	n := len(obs)
+	if res.ErrCode != 0 {
+		return BootstrapSuite{}, wrapF5Err(res.ErrCode, res.ErrMsg)
+	}
 	return BootstrapSuite{
-		LogLoss:  runClusterBootstrap(clusters, n, BootstrapConfig{Metric: MetricLogLoss, Resamples: resamples, Seed: seed}),
-		Brier:    runClusterBootstrap(clusters, n, BootstrapConfig{Metric: MetricBrier, Resamples: resamples, Seed: seed}),
-		ECE:      runClusterBootstrap(clusters, n, BootstrapConfig{Metric: MetricECE, Resamples: resamples, Seed: seed}),
-		Accuracy: runClusterBootstrap(clusters, n, BootstrapConfig{Metric: MetricAccuracy, Resamples: resamples, Seed: seed}),
+		LogLoss:  bootResultFromF5(res.LogLoss),
+		Brier:    bootResultFromF5(res.Brier),
+		ECE:      bootResultFromF5(res.Ece),
+		Accuracy: bootResultFromF5(res.Accuracy),
 	}, nil
-}
-
-type eceBinStat struct {
-	sumWP float64
-	sumWY float64
-}
-
-type rootCluster struct {
-	rootID      string
-	sumW        float64
-	ctrlLogLoss float64
-	candLogLoss float64
-	ctrlBrier   float64
-	candBrier   float64
-	ctrlAcc     float64
-	candAcc     float64
-	ctrlVal     float64
-	candVal     float64
-	ctrlBins    [eceNumBins]eceBinStat
-	candBins    [eceNumBins]eceBinStat
-}
-
-func buildRootClusters(obs []PairedObservation) ([]rootCluster, error) {
-	if len(obs) == 0 {
-		return nil, fmt.Errorf("%w: bootstrap requires at least 1 observation", ErrBootstrapMismatch)
-	}
-	seenTasks := make(map[TaskKey]struct{}, len(obs))
-	clusterMap := make(map[string]*rootCluster)
-	for i, o := range obs {
-		rootID := strings.TrimSpace(o.RootID)
-		taskID := strings.TrimSpace(o.TaskID)
-		if rootID == "" || taskID == "" {
-			return nil, fmt.Errorf("%w: obs[%d] missing root_id or task_id", ErrInvalidRecord, i)
-		}
-		key := TaskKey{RootID: rootID, TaskID: taskID}
-		if _, dup := seenTasks[key]; dup {
-			return nil, fmt.Errorf("%w: duplicate task (%s/%s) in bootstrap observations", ErrDuplicateTaskGrade, rootID, taskID)
-		}
-		seenTasks[key] = struct{}{}
-
-		if isInvalidFloat(o.Weight) || o.Weight <= 0 ||
-			isInvalidFloat(o.Target) || isInvalidFloat(o.Control) || isInvalidFloat(o.Candidate) {
-			return nil, fmt.Errorf("%w: non-finite value or invalid weight on obs[%d] (%s/%s)", ErrInvalidRecord, i, rootID, taskID)
-		}
-
-		rc, ok := clusterMap[rootID]
-		if !ok {
-			rc = &rootCluster{rootID: rootID}
-			clusterMap[rootID] = rc
-		}
-		w := o.Weight
-		y := o.Target
-		pA := clampProbEps(o.Control)
-		pB := clampProbEps(o.Candidate)
-
-		rc.sumW += w
-		rc.ctrlLogLoss += w * binaryLogLoss(y, pA)
-		rc.candLogLoss += w * binaryLogLoss(y, pB)
-		rc.ctrlBrier += w * (pA - y) * (pA - y)
-		rc.candBrier += w * (pB - y) * (pB - y)
-		if (pA >= 0.5) == (y >= 0.5) {
-			rc.ctrlAcc += w
-		}
-		if (pB >= 0.5) == (y >= 0.5) {
-			rc.candAcc += w
-		}
-		rc.ctrlVal += w * o.Control
-		rc.candVal += w * o.Candidate
-
-		bA := eceBinIndex(pA)
-		rc.ctrlBins[bA].sumWP += w * pA
-		rc.ctrlBins[bA].sumWY += w * y
-		bB := eceBinIndex(pB)
-		rc.candBins[bB].sumWP += w * pB
-		rc.candBins[bB].sumWY += w * y
-	}
-
-	clusters := make([]rootCluster, 0, len(clusterMap))
-	for _, rc := range clusterMap {
-		if rc.sumW <= 0 {
-			return nil, fmt.Errorf("%w: root %q has zero weight", ErrInvalidRootWeight, rc.rootID)
-		}
-		clusters = append(clusters, *rc)
-	}
-	slices.SortFunc(clusters, func(a, b rootCluster) int {
-		return strings.Compare(a.rootID, b.rootID)
-	})
-	return clusters, nil
-}
-
-func runClusterBootstrap(clusters []rootCluster, taskCount int, cfg BootstrapConfig) PairedBootstrapResult {
-	rCount := len(clusters)
-	allIdx := make([]int, rCount)
-	for i := range clusters {
-		allIdx[i] = i
-	}
-	obsCtrl, obsCand := evalClusterPair(clusters, allIdx, cfg.Metric)
-	obsDelta := obsCand - obsCtrl
-
-	prng := newSplitMix64(cfg.Seed)
-	drawIdx := make([]int, rCount)
-	deltas := make([]float64, cfg.Resamples)
-	var sumDelta, sumSqDelta float64
-	lessCount, moreCount, leqZeroCount, geqZeroCount := 0, 0, 0, 0
-
-	for b := 0; b < cfg.Resamples; b++ {
-		for k := 0; k < rCount; k++ {
-			drawIdx[k] = prng.intn(rCount)
-		}
-		cA, cB := evalClusterPair(clusters, drawIdx, cfg.Metric)
-		d := cB - cA
-		deltas[b] = d
-		sumDelta += d
-		sumSqDelta += d * d
-		if d < 0 {
-			lessCount++
-		}
-		if d > 0 {
-			moreCount++
-		}
-		if d <= 0 {
-			leqZeroCount++
-		}
-		if d >= 0 {
-			geqZeroCount++
-		}
-	}
-
-	stats := trainingf5.SummarizeBootstrapStats(
-		int64(cfg.Resamples), sumDelta, sumSqDelta,
-		int64(lessCount), int64(moreCount), int64(leqZeroCount), int64(geqZeroCount),
-	)
-	slices.Sort(deltas)
-	ciLow := quantileSorted(deltas, 0.025)
-	ciHigh := quantileSorted(deltas, 0.975)
-
-	return PairedBootstrapResult{
-		Metric:            cfg.Metric,
-		ControlEstimate:   obsCtrl,
-		CandidateEstimate: obsCand,
-		ObservedDelta:     obsDelta,
-		MeanDelta:         stats.MeanDelta,
-		StdError:          math.Sqrt(stats.Variance),
-		CI95Low:           ciLow,
-		CI95High:          ciHigh,
-		TwoSidedPValue:    stats.PVal,
-		FracCandidateLess: stats.FracLess,
-		FracCandidateMore: stats.FracMore,
-		Resamples:         cfg.Resamples,
-		RootClusters:      rCount,
-		TaskCount:         taskCount,
-		Seed:              cfg.Seed,
-	}
-}
-
-func evalClusterPair(clusters []rootCluster, indices []int, metric BootstrapMetric) (float64, float64) {
-	var totalW float64
-	if metric == MetricECE {
-		var ctrlBins, candBins [eceNumBins]eceBinStat
-		for _, idx := range indices {
-			c := &clusters[idx]
-			totalW += c.sumW
-			for b := 0; b < eceNumBins; b++ {
-				ctrlBins[b].sumWP += c.ctrlBins[b].sumWP
-				ctrlBins[b].sumWY += c.ctrlBins[b].sumWY
-				candBins[b].sumWP += c.candBins[b].sumWP
-				candBins[b].sumWY += c.candBins[b].sumWY
-			}
-		}
-		var ctrlWP, ctrlWY, candWP, candWY [eceNumBins]float64
-		for b := 0; b < eceNumBins; b++ {
-			ctrlWP[b] = ctrlBins[b].sumWP
-			ctrlWY[b] = ctrlBins[b].sumWY
-			candWP[b] = candBins[b].sumWP
-			candWY[b] = candBins[b].sumWY
-		}
-		pair := trainingf5.EvalEceBins(ctrlWP[:], ctrlWY[:], candWP[:], candWY[:], totalW)
-		return pair.A, pair.B
-	}
-
-	var sumA, sumB float64
-	for _, idx := range indices {
-		c := &clusters[idx]
-		totalW += c.sumW
-		switch metric {
-		case MetricLogLoss:
-			sumA += c.ctrlLogLoss
-			sumB += c.candLogLoss
-		case MetricBrier:
-			sumA += c.ctrlBrier
-			sumB += c.candBrier
-		case MetricAccuracy:
-			sumA += c.ctrlAcc
-			sumB += c.candAcc
-		case MetricMeanDiff:
-			sumA += c.ctrlVal
-			sumB += c.candVal
-		}
-	}
-	if totalW <= 0 {
-		return 0, 0
-	}
-	return sumA / totalW, sumB / totalW
-}
-
-func eceBinIndex(p float64) int {
-	return int(trainingf5.EceBinIndex(p))
-}
-
-func quantileSorted(sorted []float64, q float64) float64 {
-	n := len(sorted)
-	if n == 0 {
-		return 0
-	}
-	w := trainingf5.QuantileWeights(int64(n), q)
-	if w.Lo == w.Hi {
-		return sorted[w.Lo]
-	}
-	return sorted[w.Lo]*(1.0-w.Frac) + sorted[w.Hi]*w.Frac
-}
-
-func binaryLogLoss(y, p float64) float64 {
-	p = clampProbEps(p)
-	return -(y*math.Log(p) + (1.0-y)*math.Log(1.0-p))
 }
 
 func clampProbEps(p float64) float64 {
 	return trainingf5.ClampProbEps(p)
-}
-
-func compareTaskKey(a, b TaskKey) int {
-	if c := strings.Compare(a.RootID, b.RootID); c != 0 {
-		return c
-	}
-	return strings.Compare(a.TaskID, b.TaskID)
-}
-
-// splitMix64 gives bit-for-bit reproducible PRNG draws across architectures.
-type splitMix64 struct {
-	state uint64
-}
-
-func newSplitMix64(seed uint64) *splitMix64 {
-	return &splitMix64{state: seed}
-}
-
-func (r *splitMix64) nextU64() uint64 {
-	r.state += 0x9e3779b97f4a7c15
-	z := r.state
-	z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9
-	z = (z ^ (z >> 27)) * 0x94d049bb133111eb
-	return z ^ (z >> 31)
-}
-
-func (r *splitMix64) float64() float64 {
-	return float64(r.nextU64()>>11) / (1 << 53)
-}
-
-func (r *splitMix64) intn(n int) int {
-	return int(r.nextU64() % uint64(n))
 }

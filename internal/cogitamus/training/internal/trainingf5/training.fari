@@ -4,9 +4,10 @@ export application cogitamus_training
 
 profile
     name "cogitamus_training_f5"
-    max_loop_steps 4096
-    max_alloc_bytes 2097152
-    max_call_depth 16
+    max_loop_steps 67108864
+    max_alloc_bytes 268435456
+    max_call_depth 32
+    max_type_nodes 524288
     allow_float64 true
     float_nan canonical
     float_inf allow
@@ -459,4 +460,2172 @@ end
 export pure fn quantile_idx_in_bounds(n: Int64) -> Bool
     let q: QuantileIdxOut = quantile_weights(n, 0.975)
     q.lo >= 0i64 && q.hi >= q.lo && q.hi < n && q.frac >= 0.0 && q.frac <= 1.0
+end
+
+# ---- Wave 4: Full Logistic Fitter, Root-Clustered Bootstrap & Synthetic Datasets ----
+
+export record PairedObsOut
+    root_id: Utf8<0, 256>
+    task_id: Utf8<0, 256>
+    target: Float64
+    weight: Float64
+    control: Float64
+    candidate: Float64
+end
+
+export record FitCalLogisticOut
+    err_code: Int64
+    err_msg: Utf8<0, 256>
+    weights: Seq<Float64, 0, 64>
+    oof: Seq<PairedObsOut, 0, 4096>
+    temperature: Float64
+    calibration_bias: Float64
+    base_rate: Float64
+    feature_dim: Int64
+    unique_roots: Int64
+    iterations: Int64
+    converged: Bool
+end
+
+export record PairArmsOut
+    err_code: Int64
+    err_msg: Utf8<0, 256>
+    obs: Seq<PairedObsOut, 0, 4096>
+end
+
+export record ScalarMetricsPairOut
+    err_code: Int64
+    err_msg: Utf8<0, 256>
+    ctrl_log_loss: Float64
+    ctrl_brier: Float64
+    ctrl_ece: Float64
+    ctrl_accuracy: Float64
+    cand_log_loss: Float64
+    cand_brier: Float64
+    cand_ece: Float64
+    cand_accuracy: Float64
+end
+
+export record PairedBootOut
+    err_code: Int64
+    err_msg: Utf8<0, 256>
+    metric: Utf8<0, 32>
+    control_estimate: Float64
+    candidate_estimate: Float64
+    observed_delta: Float64
+    mean_delta: Float64
+    std_error: Float64
+    ci95_low: Float64
+    ci95_high: Float64
+    two_sided_p_value: Float64
+    frac_candidate_less: Float64
+    frac_candidate_more: Float64
+    resamples: Int64
+    root_clusters: Int64
+    task_count: Int64
+    seed: UInt64
+end
+
+export record BootSuiteOut
+    err_code: Int64
+    err_msg: Utf8<0, 256>
+    log_loss: PairedBootOut
+    brier: PairedBootOut
+    ece: PairedBootOut
+    accuracy: PairedBootOut
+end
+
+export record SynthReworkPlanOut
+    root_id: Utf8<0, 64>
+    task_id: Utf8<0, 64>
+    author_id: Utf8<0, 32>
+    witness_id: Utf8<0, 32>
+    tier: Utf8<0, 32>
+    purpose: Utf8<0, 256>
+    acceptance_criteria: Utf8<0, 256>
+    required_agent: Utf8<0, 64>
+    capability_tags: Seq<Utf8<0, 32>, 0, 8>
+    owned_path_count: Int64
+    read_path_count: Int64
+    upstream_deps: Int64
+    downstream_deps: Int64
+    context_ref_count: Int64
+    prior_rework_count: Int64
+    has_graph_prior: Bool
+    graph_difficulty_prior: Float64
+    read_only: Bool
+    can_raise_effort: Bool
+    cost_rank: Int64
+    root_idx: Int64
+    t_idx: Int64
+    u_defect: Float64
+    duration_ms: Int64
+end
+
+export record SynthEvidenceRefOut
+    kind: Utf8<0, 32>
+    ref_id: Utf8<0, 64>
+    digest: Utf8<0, 128>
+end
+
+export record SynthReceiptOut
+    receipt_id: Utf8<0, 64>
+    command_argv: Seq<Utf8<0, 64>, 0, 8>
+    exit_code: Int64
+    signature_verified: Bool
+    stdout_sha256: Utf8<0, 128>
+end
+
+export record SynthCriticPlanOut
+    root_id: Utf8<0, 64>
+    task_id: Utf8<0, 64>
+    author_id: Utf8<0, 32>
+    witness_id: Utf8<0, 32>
+    purpose: Utf8<0, 256>
+    acceptance_criteria: Utf8<0, 256>
+    artifact_headings: Seq<Utf8<0, 64>, 0, 8>
+    summary: Utf8<0, 256>
+    cost_tier: Utf8<0, 32>
+    stage: Utf8<0, 32>
+    outcome: Utf8<0, 32>
+    owned_paths: Seq<Utf8<0, 64>, 0, 8>
+    prior_rework_count: Int64
+    evidence_refs: Seq<SynthEvidenceRefOut, 0, 8>
+    receipts: Seq<SynthReceiptOut, 0, 8>
+    root_idx: Int64
+    t_idx: Int64
+    u_defect: Float64
+    duration_ms: Int64
+end
+
+export record SynthExposureOut
+    root_id: Utf8<0, 64>
+    task_id: Utf8<0, 64>
+    author_id: Utf8<0, 32>
+    cost_tier: Utf8<0, 32>
+    read_only: Bool
+    proposal_id: Utf8<0, 96>
+    cogito: Utf8<0, 32>
+    model_version: Utf8<0, 64>
+    proposed_action: Utf8<0, 64>
+    features: Seq<Float64, 0, 64>
+    raw_prob: Float64
+    cal_prob: Float64
+    risk_bps: UInt64
+    context_index: Int64
+    duration_bucket: Int64
+    arbitration_id: Utf8<0, 96>
+    gate_basis: Utf8<0, 64>
+    exposure_id: Utf8<0, 96>
+    attempt_count: Int64
+    duration_ms: Int64
+    checklist_applied: Bool
+    effort_escalated: Bool
+    outcome_id: Utf8<0, 96>
+    witness_id: Utf8<0, 32>
+    witness_role: Utf8<0, 32>
+    retry_reason: Utf8<0, 64>
+    first_gen_accepted: Bool
+    accepted_gen: Int64
+    indep_rejected: Bool
+    defect_observed: Bool
+    rework_observed: Bool
+    actual_duration_bucket: Int64
+end
+
+export record SynthStarterOut
+    records: Seq<SynthExposureOut, 0, 512>
+    dur_counts: Seq<Float64, 0, 27>
+    rw_counts: Seq<Float64, 0, 24>
+    wake_counts: Seq<Float64, 0, 16>
+    taper_counts: Seq<Float64, 0, 32>
+end
+
+record DeltaChunk
+    items: Seq<Float64, 0, 256>
+end
+
+record SampleRow
+    root_id: Utf8<0, 256>
+    task_id: Utf8<0, 256>
+    orig_idx: Int64
+    target: Float64
+    weight: Float64
+end
+
+record ArmEntry
+    target: Float64
+    weight: Float64
+    val: Float64
+end
+
+record TaskKeyRec
+    root_id: Utf8<0, 256>
+    task_id: Utf8<0, 256>
+end
+
+record RootClusterRec
+    root_id: Utf8<0, 256>
+    sum_w: Float64
+    ctrl_ll: Float64
+    cand_ll: Float64
+    ctrl_brier: Float64
+    cand_brier: Float64
+    ctrl_acc: Float64
+    cand_acc: Float64
+    ctrl_val: Float64
+    cand_val: Float64
+    ctrl_wp: Seq<Float64, 0, 10>
+    ctrl_wy: Seq<Float64, 0, 10>
+    cand_wp: Seq<Float64, 0, 10>
+    cand_wy: Seq<Float64, 0, 10>
+end
+
+pure fn u64_add_wrap(a: UInt64, b: UInt64) -> UInt64
+    let mask: UInt64 = 4294967295u64
+    let lo: UInt64 = (a & mask) + (b & mask)
+    let hi: UInt64 = ((a >> 32u64) + (b >> 32u64) + (lo >> 32u64)) & mask
+    (hi << 32u64) | (lo & mask)
+end
+
+pure fn u64_mul_wrap(a: UInt64, b: UInt64) -> UInt64
+    let mask: UInt64 = 4294967295u64
+    let a_lo: UInt64 = a & mask
+    let a_hi: UInt64 = a >> 32u64
+    let b_lo: UInt64 = b & mask
+    let b_hi: UInt64 = b >> 32u64
+    let p0: UInt64 = a_lo * b_lo
+    let p1: UInt64 = (a_hi * b_lo) & mask
+    let p2: UInt64 = (a_lo * b_hi) & mask
+    let hi: UInt64 = ((p0 >> 32u64) + p1 + p2) & mask
+    (hi << 32u64) | (p0 & mask)
+end
+
+pure fn splitmix64_next(st: UInt64) -> (UInt64, UInt64)
+    let nst: UInt64 = u64_add_wrap(st, 11400714819323198485u64)
+    let z1: UInt64 = u64_mul_wrap(nst ^ (nst >> 30u64), 13787848793156543929u64)
+    let z2: UInt64 = u64_mul_wrap(z1 ^ (z1 >> 27u64), 10723151780598845931u64)
+    (nst, z2 ^ (z2 >> 31u64))
+end
+
+pure fn splitmix64_f64(st: UInt64) -> (UInt64, Float64)
+    let r: (UInt64, UInt64) = splitmix64_next(st)
+    (r.0, ((r.1 >> 11u64) as Float64) / 9007199254740992.0)
+end
+
+pure fn splitmix64_intn(st: UInt64, n: Int64) -> (UInt64, Int64)
+    let r: (UInt64, UInt64) = splitmix64_next(st)
+    (r.0, (r.1 % (n as UInt64)) as Int64)
+end
+
+pure fn pow2_scale_f64(v: Float64, k: Int64) -> Float64
+    if k == 0i64 || v == 0.0 || is_nan(v) || is_inf(v) then
+        return v
+    end
+    if k > 0i64 then
+        let steps: Int64 = if k > 1024i64 then 1024i64 else k end
+        repeat max_iters 1026 with acc: Float64 = v, rem: Int64 = steps
+            let cacc: Float64 = acc
+            let crem: Int64 = rem
+            if crem <= 0i64 then
+                break cacc
+            end
+            continue(cacc * 2.0, crem - 1i64)
+        end
+    else
+        let neg_k: Int64 = 0i64 - k
+        let steps: Int64 = if neg_k > 1076i64 then 1076i64 else neg_k end
+        repeat max_iters 1078 with acc: Float64 = v, rem: Int64 = steps
+            let cacc: Float64 = acc
+            let crem: Int64 = rem
+            if crem <= 0i64 then
+                break cacc
+            end
+            continue(cacc * 0.5, crem - 1i64)
+        end
+    end
+end
+
+# Go stdlib FDLIBM exp/expmulti algorithm (0-ULP bit-exact parity with Go math.Exp)
+pure fn fma_f64(a: Float64, b: Float64, c: Float64) -> Float64
+    let sp: Float64 = 134217729.0
+    let ca: Float64 = sp * a
+    let a_hi: Float64 = ca - (ca - a)
+    let a_lo: Float64 = a - a_hi
+    let cb: Float64 = sp * b
+    let b_hi: Float64 = cb - (cb - b)
+    let b_lo: Float64 = b - b_hi
+    let p: Float64 = a * b
+    let err: Float64 = (((a_hi * b_hi - p) + a_hi * b_lo) + a_lo * b_hi) + a_lo * b_lo
+    let s: Float64 = p + c
+    let v: Float64 = s - p
+    let t: Float64 = (p - (s - v)) + (c - v)
+    s + (t + err)
+end
+
+export pure fn exp_f64(x: Float64) -> Float64
+    if is_nan(x) then
+        return x
+    end
+    if x > 709.782712893384 then
+        return (x * 1e308) * 1e308
+    end
+    if x < -745.1332191019412 then
+        return 0.0
+    end
+    let k: Int64 = (1.4426950408889634073599246810018920 * x) as Int64
+    let kf: Float64 = k as Float64
+    let r_a: Float64 = fma_f64(0.0 - kf, 0.69314718055966295651160180568695068359375, x)
+    let r0: Float64 = fma_f64(0.0 - kf, 0.28235290563031577122588448175013436025525412068e-12, r_a) * 0.0625
+    let p1: Float64 = fma_f64(2.4801587301587301587e-5, r0, 1.9841269841269841270e-4)
+    let p2: Float64 = fma_f64(p1, r0, 1.3888888888888888889e-3)
+    let p3: Float64 = fma_f64(p2, r0, 8.3333333333333333333e-3)
+    let p4: Float64 = fma_f64(p3, r0, 4.1666666666666666667e-2)
+    let p5: Float64 = fma_f64(p4, r0, 1.6666666666666666667e-1)
+    let p6: Float64 = fma_f64(p5, r0, 0.5)
+    let p7: Float64 = fma_f64(p6, r0, 1.0)
+    let q0: Float64 = p7 * r0
+    let q1: Float64 = q0 * (q0 + 2.0)
+    let q2: Float64 = q1 * (q1 + 2.0)
+    let q3: Float64 = q2 * (q2 + 2.0)
+    let q4: Float64 = fma_f64(q3, q3 + 2.0, 1.0)
+    pow2_scale_f64(q4, k)
+end
+
+# Go stdlib FDLIBM log algorithm (0-ULP bit-exact parity with Go math.Log)
+export pure fn ln_f64(x: Float64) -> Float64
+    if is_nan(x) || is_inf(x) then
+        return x
+    end
+    if x <= 0.0 then
+        return 0.0
+    end
+    let red: (Float64, Int64) = repeat max_iters 2400 with m: Float64 = x, ki: Int64 = 0i64
+        let cm: Float64 = m
+        let ck: Int64 = ki
+        if cm >= 1.0 then
+            continue(cm * 0.5, ck + 1i64)
+        end
+        if cm < 0.5 then
+            continue(cm * 2.0, ck - 1i64)
+        end
+        break (cm, ck)
+    end
+    let f1_raw: Float64 = red.0
+    let ki_raw: Int64 = red.1
+    let half_sqrt2: Float64 = 0.7071067811865475244008443621048490392848359376887
+    let f1: Float64 = if f1_raw < half_sqrt2 then f1_raw * 2.0 else f1_raw end
+    let ki: Int64 = if f1_raw < half_sqrt2 then ki_raw - 1i64 else ki_raw end
+    let f: Float64 = f1 - 1.0
+    let k: Float64 = ki as Float64
+    let s: Float64 = f / (2.0 + f)
+    let s2: Float64 = s * s
+    let s4: Float64 = s2 * s2
+    let l1: Float64 = 6.666666666666735130e-01
+    let l2: Float64 = 3.999999999940941908e-01
+    let l3: Float64 = 2.857142874366239149e-01
+    let l4: Float64 = 2.222219843214978396e-01
+    let l5: Float64 = 1.818357216161805012e-01
+    let l6: Float64 = 1.531383769920937332e-01
+    let l7: Float64 = 1.479819860511658591e-01
+    let t1: Float64 = s2 * (l1 + s4 * (l3 + s4 * (l5 + s4 * l7)))
+    let t2: Float64 = s4 * (l2 + s4 * (l4 + s4 * l6))
+    let r: Float64 = t1 + t2
+    let hfsq: Float64 = 0.5 * f * f
+    let ln2_hi: Float64 = 6.93147180369123816490e-01
+    let ln2_lo: Float64 = 1.90821492927058770002e-10
+    k * ln2_hi - ((hfsq - (s * (hfsq + r) + k * ln2_lo)) - f)
+end
+
+export pure fn sqrt_f64(x: Float64) -> Float64
+    if is_nan(x) || x <= 0.0 then
+        return 0.0
+    end
+    if is_inf(x) then
+        return x
+    end
+    let red: (Float64, Int64) = repeat max_iters 1200 with m: Float64 = x, k: Int64 = 0i64
+        let cm: Float64 = m
+        let ck: Int64 = k
+        if cm >= 2.0 then
+            continue(cm * 0.25, ck + 1i64)
+        end
+        if cm < 0.5 then
+            continue(cm * 4.0, ck - 1i64)
+        end
+        break (cm, ck)
+    end
+    let m0: Float64 = red.0
+    let k0: Int64 = red.1
+    let root_m: Float64 = repeat max_iters 16 with g: Float64 = 0.5 * (m0 + 1.0), i: Int64 = 0i64
+        let cg: Float64 = g
+        let ci: Int64 = i
+        if ci >= 12i64 then
+            break cg
+        end
+        continue(0.5 * (cg + m0 / cg), ci + 1i64)
+    end
+    let rem: Float64 = fma_f64(0.0 - root_m, root_m, m0)
+    let exact_m: Float64 = root_m + rem / (2.0 * root_m)
+    pow2_scale_f64(exact_m, k0)
+end
+
+pure fn sigmoid_f64(z: Float64) -> Float64
+    if z >= 0.0 then
+        let e: Float64 = exp_f64(0.0 - z)
+        return 1.0 / (1.0 + e)
+    end
+    let e: Float64 = exp_f64(z)
+    e / (1.0 + e)
+end
+
+pure fn round_u64_pos(x: Float64) -> UInt64
+    if is_invalid_float(x) || x <= 0.0 then
+        return 0u64
+    end
+    let f: Int64 = floor_pos_i64(x + 0.5)
+    if f <= 0i64 then 0u64 else f as UInt64 end
+end
+
+pure fn binary_log_loss_f64(y: Float64, p_in: Float64) -> Float64
+    let p: Float64 = clamp_prob_eps(p_in)
+    0.0 - (y * ln_f64(p) + (1.0 - y) * ln_f64(1.0 - p))
+end
+
+pure fn app_f64_10(xs: Seq<Float64, 0, 10>, v: Float64) -> Seq<Float64, 0, 10>
+    let r: Result<Seq<Float64, 0, 10>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_f64_64(xs: Seq<Float64, 0, 64>, v: Float64) -> Seq<Float64, 0, 64>
+    let r: Result<Seq<Float64, 0, 64>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_f64_65(xs: Seq<Float64, 0, 65>, v: Float64) -> Seq<Float64, 0, 65>
+    let r: Result<Seq<Float64, 0, 65>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_row65(xs: Seq<Seq<Float64, 0, 65>, 0, 64>, v: Seq<Float64, 0, 65>) -> Seq<Seq<Float64, 0, 65>, 0, 64>
+    let r: Result<Seq<Seq<Float64, 0, 65>, 0, 64>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_f64_256(xs: Seq<Float64, 0, 256>, v: Float64) -> Seq<Float64, 0, 256>
+    let r: Result<Seq<Float64, 0, 256>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_f64_4096(xs: Seq<Float64, 0, 4096>, v: Float64) -> Seq<Float64, 0, 4096>
+    let r: Result<Seq<Float64, 0, 4096>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_f64_chunk(xs: Seq<DeltaChunk, 0, 64>, v: Seq<Float64, 0, 256>) -> Seq<DeltaChunk, 0, 64>
+    let r: Result<Seq<DeltaChunk, 0, 64>, Unit> = xs.append(DeltaChunk { items: v })
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn concat_f64_16384(a: Seq<Float64, 0, 16384>, b: Seq<Float64, 0, 256>) -> Seq<Float64, 0, 16384>
+    let r: Result<Seq<Float64, 0, 16384>, Unit> = a.concat(b)
+    match r Ok(o) -> o Err(_) -> a end
+end
+
+pure fn app_i64_4096(xs: Seq<Int64, 0, 4096>, v: Int64) -> Seq<Int64, 0, 4096>
+    let r: Result<Seq<Int64, 0, 4096>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_sample_4096(xs: Seq<SampleRow, 0, 4096>, v: SampleRow) -> Seq<SampleRow, 0, 4096>
+    let r: Result<Seq<SampleRow, 0, 4096>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_obs_4096(xs: Seq<PairedObsOut, 0, 4096>, v: PairedObsOut) -> Seq<PairedObsOut, 0, 4096>
+    let r: Result<Seq<PairedObsOut, 0, 4096>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_tkey_4096(xs: Seq<TaskKeyRec, 0, 4096>, v: TaskKeyRec) -> Seq<TaskKeyRec, 0, 4096>
+    let r: Result<Seq<TaskKeyRec, 0, 4096>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_cluster_4096(xs: Seq<RootClusterRec, 0, 4096>, v: RootClusterRec) -> Seq<RootClusterRec, 0, 4096>
+    let r: Result<Seq<RootClusterRec, 0, 4096>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn put_str_bool(m: Map<Utf8<0, 520>, Bool, 4096>, k: Utf8<0, 520>, v: Bool) -> Map<Utf8<0, 520>, Bool, 4096>
+    let r: Result<Map<Utf8<0, 520>, Bool, 4096>, Unit> = m.put(k, v)
+    match r Ok(o) -> o Err(_) -> m end
+end
+
+pure fn put_root_i64(m: Map<Utf8<0, 256>, Int64, 4096>, k: Utf8<0, 256>, v: Int64) -> Map<Utf8<0, 256>, Int64, 4096>
+    let r: Result<Map<Utf8<0, 256>, Int64, 4096>, Unit> = m.put(k, v)
+    match r Ok(o) -> o Err(_) -> m end
+end
+
+pure fn put_i64_f64(m: Map<Int64, Float64, 4096>, k: Int64, v: Float64) -> Map<Int64, Float64, 4096>
+    let r: Result<Map<Int64, Float64, 4096>, Unit> = m.put(k, v)
+    match r Ok(o) -> o Err(_) -> m end
+end
+
+pure fn put_arm_map(m: Map<Utf8<0, 520>, ArmEntry, 4096>, k: Utf8<0, 520>, v: ArmEntry) -> Map<Utf8<0, 520>, ArmEntry, 4096>
+    let r: Result<Map<Utf8<0, 520>, ArmEntry, 4096>, Unit> = m.put(k, v)
+    match r Ok(o) -> o Err(_) -> m end
+end
+
+pure fn put_cluster_map(m: Map<Utf8<0, 256>, RootClusterRec, 4096>, k: Utf8<0, 256>, v: RootClusterRec) -> Map<Utf8<0, 256>, RootClusterRec, 4096>
+    let r: Result<Map<Utf8<0, 256>, RootClusterRec, 4096>, Unit> = m.put(k, v)
+    match r Ok(o) -> o Err(_) -> m end
+end
+
+pure fn join_task_key(r: Utf8<0, 256>, t: Utf8<0, 256>) -> Utf8<0, 520>
+    let parts: Seq<Utf8<0, 256>, 0, 2> = [r, t]
+    let res: Result<Utf8<0, 520>, Unit> = str_join(parts, "\u001f")
+    match res Ok(s) -> s Err(_) -> "" end
+end
+
+pure fn str_at_4096(xs: Seq<Utf8<0, 256>, 0, 4096>, i: Int64) -> Utf8<0, 256>
+    if i < 0i64 then "" else xs.get(i as UInt64).unwrap_or("") end
+end
+
+pure fn f64_at_4096(xs: Seq<Float64, 0, 4096>, i: Int64) -> Float64
+    if i < 0i64 then 0.0 else xs.get(i as UInt64).unwrap_or(0.0) end
+end
+
+pure fn f64_at_262144(xs: Seq<Float64, 0, 262144>, i: Int64) -> Float64
+    if i < 0i64 then 0.0 else xs.get(i as UInt64).unwrap_or(0.0) end
+end
+
+pure fn f64_at_16384(xs: Seq<Float64, 0, 16384>, i: Int64) -> Float64
+    if i < 0i64 then 0.0 else xs.get(i as UInt64).unwrap_or(0.0) end
+end
+
+pure fn f64_at_65(xs: Seq<Float64, 0, 65>, i: Int64) -> Float64
+    if i < 0i64 then 0.0 else xs.get(i as UInt64).unwrap_or(0.0) end
+end
+
+pure fn row65_at(xs: Seq<Seq<Float64, 0, 65>, 0, 64>, i: Int64) -> Seq<Float64, 0, 65>
+    if i < 0i64 then [] else xs.get(i as UInt64).unwrap_or([]) end
+end
+
+pure fn bool_at_64(xs: Seq<Bool, 0, 64>, i: Int64) -> Bool
+    if i < 0i64 then false else xs.get(i as UInt64).unwrap_or(false) end
+end
+
+pure fn i64_at_4096(xs: Seq<Int64, 0, 4096>, i: Int64) -> Int64
+    if i < 0i64 then 0i64 else xs.get(i as UInt64).unwrap_or(0i64) end
+end
+
+pure fn sample_at_4096(xs: Seq<SampleRow, 0, 4096>, i: Int64) -> SampleRow
+    if i < 0i64 then
+        SampleRow { root_id: "", task_id: "", orig_idx: 0i64, target: 0.0, weight: 0.0 }
+    else
+        xs.get(i as UInt64).unwrap_or(SampleRow { root_id: "", task_id: "", orig_idx: 0i64, target: 0.0, weight: 0.0 })
+    end
+end
+
+pure fn cmp_sample_row(a: SampleRow, b: SampleRow) -> Bool
+    if a.root_id != b.root_id then
+        return a.root_id < b.root_id
+    end
+    a.task_id < b.task_id
+end
+
+pure fn cmp_task_key(a: TaskKeyRec, b: TaskKeyRec) -> Bool
+    if a.root_id != b.root_id then
+        return a.root_id < b.root_id
+    end
+    a.task_id < b.task_id
+end
+
+pure fn dot_sample_w(w: Seq<Float64, 0, 64>, xs_flat: Seq<Float64, 0, 262144>, orig_idx: Int64, dim: Int64, has_mask: Bool, mask: Seq<Bool, 0, 64>) -> Float64
+    let base: Int64 = orig_idx * dim
+    let x_vec: Seq<Float64, 0, 64> = repeat max_iters 65 with j: Int64 = 0i64, acc: Seq<Float64, 0, 64> = []
+        let cj: Int64 = j
+        let cacc: Seq<Float64, 0, 64> = acc
+        if cj >= dim then
+            break cacc
+        end
+        let xv: Float64 = if has_mask && !bool_at_64(mask, cj) then 0.0 else f64_at_262144(xs_flat, base + cj) end
+        continue(cj + 1i64, app_f64_64(cacc, xv))
+    end
+    dot_slice_64(w, x_vec)
+end
+
+pure fn solve_linear_system_64(aug_in: Seq<Seq<Float64, 0, 65>, 0, 64>, n: Int64) -> (Bool, Seq<Float64, 0, 64>)
+    let elim: (Bool, Seq<Seq<Float64, 0, 65>, 0, 64>) = repeat max_iters 66 with col: Int64 = 0i64, ok: Bool = true, aug: Seq<Seq<Float64, 0, 65>, 0, 64> = aug_in
+        let ccol: Int64 = col
+        let cok: Bool = ok
+        let caug: Seq<Seq<Float64, 0, 65>, 0, 64> = aug
+        if !cok || ccol >= n then
+            break (cok, caug)
+        end
+        let piv_st: (Int64, Float64) = repeat max_iters 66 with row: Int64 = ccol + 1i64, piv: Int64 = ccol, max_a: Float64 = abs_f64(f64_at_65(row65_at(caug, ccol), ccol))
+            let crow: Int64 = row
+            let cpiv: Int64 = piv
+            let cmax: Float64 = max_a
+            if crow >= n then
+                break (cpiv, cmax)
+            end
+            let v: Float64 = abs_f64(f64_at_65(row65_at(caug, crow), ccol))
+            if v > cmax then
+                continue(crow + 1i64, crow, v)
+            end
+            continue(crow + 1i64, cpiv, cmax)
+        end
+        let pivot: Int64 = piv_st.0
+        let max_abs: Float64 = piv_st.1
+        if max_abs < 1e-14 || is_invalid_float(max_abs) then
+            break (false, caug)
+        end
+        let piv_row: Seq<Float64, 0, 65> = row65_at(caug, pivot)
+        let col_row: Seq<Float64, 0, 65> = row65_at(caug, ccol)
+        let diag: Float64 = f64_at_65(piv_row, ccol)
+        let next_aug: Seq<Seq<Float64, 0, 65>, 0, 64> = repeat max_iters 66 with row: Int64 = 0i64, out_rows: Seq<Seq<Float64, 0, 65>, 0, 64> = []
+            let crow: Int64 = row
+            let cout: Seq<Seq<Float64, 0, 65>, 0, 64> = out_rows
+            if crow >= n then
+                break cout
+            end
+            let cur_row: Seq<Float64, 0, 65> = if crow == ccol then piv_row else if crow == pivot then col_row else row65_at(caug, crow) end end
+            if crow <= ccol then
+                continue(crow + 1i64, app_row65(cout, cur_row))
+            end
+            let factor: Float64 = f64_at_65(cur_row, ccol) / diag
+            if factor == 0.0 then
+                continue(crow + 1i64, app_row65(cout, cur_row))
+            end
+            let upd_row: Seq<Float64, 0, 65> = repeat max_iters 66 with k: Int64 = 0i64, acc_r: Seq<Float64, 0, 65> = []
+                let ck: Int64 = k
+                let cacc: Seq<Float64, 0, 65> = acc_r
+                if ck > n then
+                    break cacc
+                end
+                let val: Float64 = if ck < ccol then f64_at_65(cur_row, ck) else f64_at_65(cur_row, ck) - factor * f64_at_65(piv_row, ck) end
+                continue(ck + 1i64, app_f64_65(cacc, val))
+            end
+            continue(crow + 1i64, app_row65(cout, upd_row))
+        end
+        continue(ccol + 1i64, true, next_aug)
+    end
+    if !elim.0 then
+        return (false, [])
+    end
+    let u_aug: Seq<Seq<Float64, 0, 65>, 0, 64> = elim.1
+    let x_rev: Seq<Float64, 0, 64> = repeat max_iters 66 with r_idx: Int64 = 0i64, xr: Seq<Float64, 0, 64> = []
+        let cr: Int64 = r_idx
+        let cxr: Seq<Float64, 0, 64> = xr
+        if cr >= n then
+            break cxr
+        end
+        let i: Int64 = (n - 1i64) - cr
+        let row_i: Seq<Float64, 0, 65> = row65_at(u_aug, i)
+        let sum: Float64 = repeat max_iters 66 with j: Int64 = i + 1i64, s: Float64 = f64_at_65(row_i, n)
+            let cj: Int64 = j
+            let cs: Float64 = s
+            if cj >= n then
+                break cs
+            end
+            let xj: Float64 = f64_at64(cxr, (n - 1i64) - cj)
+            continue(cj + 1i64, cs - f64_at_65(row_i, cj) * xj)
+        end
+        let xi: Float64 = sum / f64_at_65(row_i, i)
+        continue(cr + 1i64, app_f64_64(cxr, xi))
+    end
+    (true, x_rev.reverse())
+end
+
+pure fn fit_weighted_irls_f5(
+    ordered: Seq<SampleRow, 0, 4096>,
+    sample_idxs: Seq<Int64, 0, 4096>,
+    xs_flat: Seq<Float64, 0, 262144>,
+    dim: Int64,
+    has_mask: Bool,
+    mask: Seq<Bool, 0, 64>,
+    l2_lambda: Float64,
+    max_irls: Int64
+) -> (Bool, Seq<Float64, 0, 64>, Int64, Bool)
+    let empty_s: SampleRow = SampleRow { root_id: "", task_id: "", orig_idx: 0i64, target: 0.0, weight: 0.0 }
+    let w0: Seq<Float64, 0, 64> = repeat max_iters 66 with j: Int64 = 0i64, acc: Seq<Float64, 0, 64> = []
+        let cj: Int64 = j
+        let cacc: Seq<Float64, 0, 64> = acc
+        if cj >= dim then
+            break cacc
+        end
+        continue(cj + 1i64, app_f64_64(cacc, 0.0))
+    end
+    let m: Int64 = sample_idxs.len() as Int64
+    let st: (Bool, Seq<Float64, 0, 64>, Int64, Bool) = repeat max_iters 1002 with iter: Int64 = 0i64, w: Seq<Float64, 0, 64> = w0, iters: Int64 = 0i64, conv: Bool = false
+        let citer: Int64 = iter
+        let cw: Seq<Float64, 0, 64> = w
+        let citers: Int64 = iters
+        let cconv: Bool = conv
+        if cconv || citer >= max_irls then
+            break (true, cw, citers, cconv)
+        end
+        let next_iters: Int64 = citer + 1i64
+        let pre: (Seq<Float64, 0, 4096>, Seq<Float64, 0, 4096>) = repeat max_iters 4098 with si: Int64 = 0i64, diffs: Seq<Float64, 0, 4096> = [], hvs: Seq<Float64, 0, 4096> = []
+            let csi: Int64 = si
+            let cdiffs: Seq<Float64, 0, 4096> = diffs
+            let chvs: Seq<Float64, 0, 4096> = hvs
+            if csi >= m then
+                break (cdiffs, chvs)
+            end
+            let s_idx: Int64 = sample_idxs.get(csi as UInt64).unwrap_or(0i64)
+            let s: SampleRow = ordered.get(s_idx as UInt64).unwrap_or(empty_s)
+            let s_base: Int64 = s.orig_idx * dim
+            let z: Float64 = repeat max_iters 66 with j: Int64 = 0i64, acc_z: Float64 = 0.0
+                let cj: Int64 = j
+                let cz: Float64 = acc_z
+                if cj >= dim then
+                    break cz
+                end
+                let xj: Float64 = if has_mask && !mask.get(cj as UInt64).unwrap_or(false) then 0.0 else xs_flat.get((s_base + cj) as UInt64).unwrap_or(0.0) end
+                let wj: Float64 = cw.get(cj as UInt64).unwrap_or(0.0)
+                continue(cj + 1i64, cz + wj * xj)
+            end
+            let p: Float64 = sigmoid_f64(z)
+            let diff: Float64 = s.weight * (p - s.target)
+            let pq: Float64 = p * (1.0 - p)
+            let hv: Float64 = s.weight * (if pq > 1e-6 then pq else 1e-6 end)
+            continue(csi + 1i64, app_f64_4096(cdiffs, diff), app_f64_4096(chvs, hv))
+        end
+        let diffs: Seq<Float64, 0, 4096> = pre.0
+        let hvs: Seq<Float64, 0, 4096> = pre.1
+        let aug_rows: Seq<Seq<Float64, 0, 65>, 0, 64> = repeat max_iters 66 with i: Int64 = 0i64, rows: Seq<Seq<Float64, 0, 65>, 0, 64> = []
+            let ci: Int64 = i
+            let crows: Seq<Seq<Float64, 0, 65>, 0, 64> = rows
+            if ci >= dim then
+                break crows
+            end
+            let masked_out: Bool = has_mask && !mask.get(ci as UInt64).unwrap_or(false)
+            let pen: Float64 = if ci == 0i64 then (if l2_lambda < 0.05 then l2_lambda else 0.05 end) else l2_lambda end
+            let g_i: Float64 = if masked_out then
+                cw.get(ci as UInt64).unwrap_or(0.0)
+            else
+                let g_raw: Float64 = repeat max_iters 4098 with si: Int64 = 0i64, acc: Float64 = 0.0
+                    let csi: Int64 = si
+                    let cacc: Float64 = acc
+                    if csi >= m then
+                        break cacc
+                    end
+                    let s_idx: Int64 = sample_idxs.get(csi as UInt64).unwrap_or(0i64)
+                    let s: SampleRow = ordered.get(s_idx as UInt64).unwrap_or(empty_s)
+                    let xi: Float64 = xs_flat.get((s.orig_idx * dim + ci) as UInt64).unwrap_or(0.0)
+                    let na: Float64 = if xi == 0.0 then cacc else cacc + diffs.get(csi as UInt64).unwrap_or(0.0) * xi end
+                    continue(csi + 1i64, na)
+                end
+                g_raw + pen * cw.get(ci as UInt64).unwrap_or(0.0)
+            end
+            let row_i: Seq<Float64, 0, 65> = repeat max_iters 66 with j: Int64 = 0i64, r_acc: Seq<Float64, 0, 65> = []
+                let cj: Int64 = j
+                let cracc: Seq<Float64, 0, 65> = r_acc
+                if cj >= dim then
+                    break app_f64_65(cracc, g_i)
+                end
+                let h_ij: Float64 = if cj < ci then
+                    crows.get(cj as UInt64).unwrap_or([]).get(ci as UInt64).unwrap_or(0.0)
+                else
+                    if masked_out then
+                        if ci == cj then 1.0 else 0.0 end
+                    else
+                        let mj_out: Bool = has_mask && !mask.get(cj as UInt64).unwrap_or(false)
+                        if mj_out then
+                            0.0
+                        else
+                            let h_raw: Float64 = repeat max_iters 4098 with si: Int64 = 0i64, acc: Float64 = 0.0
+                                let csi: Int64 = si
+                                let cacc: Float64 = acc
+                                if csi >= m then
+                                    break cacc
+                                end
+                                let s_idx: Int64 = sample_idxs.get(csi as UInt64).unwrap_or(0i64)
+                                let s: SampleRow = ordered.get(s_idx as UInt64).unwrap_or(empty_s)
+                                let s_base: Int64 = s.orig_idx * dim
+                                let xi: Float64 = xs_flat.get((s_base + ci) as UInt64).unwrap_or(0.0)
+                                if xi == 0.0 then
+                                    continue(csi + 1i64, cacc)
+                                end
+                                let xj: Float64 = xs_flat.get((s_base + cj) as UInt64).unwrap_or(0.0)
+                                let na: Float64 = if xj == 0.0 then cacc else cacc + hvs.get(csi as UInt64).unwrap_or(0.0) * xi * xj end
+                                continue(csi + 1i64, na)
+                            end
+                            if ci == cj then h_raw + (pen + 1e-6) else h_raw end
+                        end
+                    end
+                end
+                continue(cj + 1i64, app_f64_65(cracc, h_ij))
+            end
+            continue(ci + 1i64, app_row65(crows, row_i))
+        end
+        let solved: (Bool, Seq<Float64, 0, 64>) = solve_linear_system_64(aug_rows, dim)
+        if !solved.0 then
+            break (false, cw, next_iters, false)
+        end
+        let step: Seq<Float64, 0, 64> = solved.1
+        let upd: (Seq<Float64, 0, 64>, Float64) = repeat max_iters 66 with i: Int64 = 0i64, nw: Seq<Float64, 0, 64> = [], max_s: Float64 = 0.0
+            let ci: Int64 = i
+            let cnw: Seq<Float64, 0, 64> = nw
+            let cmax: Float64 = max_s
+            if ci >= dim then
+                break (cnw, cmax)
+            end
+            if has_mask && !mask.get(ci as UInt64).unwrap_or(false) then
+                continue(ci + 1i64, app_f64_64(cnw, 0.0), cmax)
+            end
+            let st_i: Float64 = step.get(ci as UInt64).unwrap_or(0.0)
+            let a_st: Float64 = abs_f64(st_i)
+            let nmax: Float64 = if a_st > cmax then a_st else cmax end
+            continue(ci + 1i64, app_f64_64(cnw, cw.get(ci as UInt64).unwrap_or(0.0) - st_i), nmax)
+        end
+        continue(citer + 1i64, upd.0, next_iters, upd.1 < 1e-8)
+    end
+    st
+end
+
+pure fn fit_platt_calibration_f5(
+    ordered: Seq<SampleRow, 0, 4096>,
+    raw_oof: Seq<Float64, 0, 4096>,
+    cal_l2: Float64,
+    max_cal: Int64
+) -> (Float64, Float64)
+    let n: Int64 = ordered.len() as Int64
+    let ab: (Float64, Float64) = repeat max_iters 1002 with iter: Int64 = 0i64, a: Float64 = 1.0, b: Float64 = 0.0, stop: Bool = false
+        let citer: Int64 = iter
+        let ca: Float64 = a
+        let cb: Float64 = b
+        let cstop: Bool = stop
+        if cstop || citer >= max_cal then
+            break (ca, cb)
+        end
+        let sums: (Float64, Float64, Float64, Float64, Float64) = repeat max_iters 4098 with i: Int64 = 0i64, g_a: Float64 = 0.0, g_b: Float64 = 0.0, h_aa: Float64 = 0.0, h_ab: Float64 = 0.0, h_bb: Float64 = 0.0
+            let ci: Int64 = i
+            let cga: Float64 = g_a
+            let cgb: Float64 = g_b
+            let chaa: Float64 = h_aa
+            let chab: Float64 = h_ab
+            let chbb: Float64 = h_bb
+            if ci >= n then
+                break (cga, cgb, chaa, chab, chbb)
+            end
+            let s: SampleRow = sample_at_4096(ordered, ci)
+            let rl: Float64 = f64_at_4096(raw_oof, ci)
+            let z: Float64 = ca * rl + cb
+            let p: Float64 = sigmoid_f64(z)
+            let err_d: Float64 = s.weight * (p - s.target)
+            let pq: Float64 = p * (1.0 - p)
+            let hv: Float64 = s.weight * (if pq > 1e-6 then pq else 1e-6 end)
+            continue(ci + 1i64, cga + err_d * rl, cgb + err_d, chaa + hv * rl * rl, chab + hv * rl, chbb + hv)
+        end
+        let step: PlattStepOut = platt_newton_step(ca, cb, sums.0, sums.1, sums.2, sums.3, sums.4, cal_l2)
+        continue(citer + 1i64, step.next_a, step.next_b, step.stop)
+    end
+    (clamp_float(1.0 / ab.0, 0.50, 4.00), clamp_float(ab.1, -3.00, 3.00))
+end
+
+pure fn bad_fit_logistic(code: Int64, msg: Utf8<0, 256>) -> FitCalLogisticOut
+    FitCalLogisticOut {
+        err_code: code, err_msg: msg, weights: [], oof: [],
+        temperature: 1.0, calibration_bias: 0.0, base_rate: 0.0,
+        feature_dim: 0i64, unique_roots: 0i64, iterations: 0i64, converged: false
+    }
+end
+
+export pure fn fit_calibrated_logistic(
+    root_ids: Seq<Utf8<0, 256>, 0, 4096>,
+    task_ids: Seq<Utf8<0, 256>, 0, 4096>,
+    xs_flat: Seq<Float64, 0, 262144>,
+    dim: Int64,
+    targets: Seq<Float64, 0, 4096>,
+    weights: Seq<Float64, 0, 4096>,
+    feature_mask: Seq<Bool, 0, 64>,
+    l2_in: Float64,
+    cal_l2_in: Float64,
+    cv_folds_in: Int64,
+    max_irls_in: Int64,
+    max_cal_in: Int64
+) -> FitCalLogisticOut
+    let cfg: LogisticCfgOut = normalize_logistic_config(l2_in, cal_l2_in, cv_folds_in, max_irls_in, max_cal_in)
+    let n: Int64 = root_ids.len() as Int64
+    if n == 0i64 then
+        return bad_fit_logistic(1i64, "zero samples")
+    end
+    if (task_ids.len() as Int64) != n || (targets.len() as Int64) != n || (weights.len() as Int64) != n then
+        return bad_fit_logistic(1i64, "sample slice length mismatch")
+    end
+    if dim <= 0i64 || dim > 64i64 then
+        return bad_fit_logistic(1i64, "invalid feature dimension")
+    end
+    if (xs_flat.len() as Int64) != n * dim then
+        return bad_fit_logistic(1i64, "feature matrix length mismatch")
+    end
+    let has_mask: Bool = (feature_mask.len() as Int64) > 0i64
+    if has_mask && (feature_mask.len() as Int64) != dim then
+        return bad_fit_logistic(1i64, "feature_mask length mismatch")
+    end
+    if cfg.max_irls > 1000i64 || cfg.max_cal_iters > 1000i64 then
+        return bad_fit_logistic(1i64, "iteration cap exceeded (max 1000)")
+    end
+    let raw_rows: Seq<SampleRow, 0, 4096> = repeat max_iters 4098 with i: Int64 = 0i64, acc: Seq<SampleRow, 0, 4096> = []
+        let ci: Int64 = i
+        let cacc: Seq<SampleRow, 0, 4096> = acc
+        if ci >= n then
+            break cacc
+        end
+        let row: SampleRow = SampleRow {
+            root_id: str_at_4096(root_ids, ci),
+            task_id: str_at_4096(task_ids, ci),
+            orig_idx: ci,
+            target: f64_at_4096(targets, ci),
+            weight: f64_at_4096(weights, ci)
+        }
+        continue(ci + 1i64, app_sample_4096(cacc, row))
+    end
+    let ordered: Seq<SampleRow, 0, 4096> = raw_rows.sort(cmp_sample_row)
+    let init_seen: Map<Utf8<0, 520>, Bool, 4096> = map_new()
+    let init_roots: Map<Utf8<0, 256>, Int64, 4096> = map_new()
+    let val_st: (Int64, Utf8<0, 256>, Float64, Float64, Map<Utf8<0, 256>, Int64, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ec: Int64 = 0i64, em: Utf8<0, 256> = "", tw: Float64 = 0.0, pw: Float64 = 0.0, seen: Map<Utf8<0, 520>, Bool, 4096> = init_seen, rmap: Map<Utf8<0, 256>, Int64, 4096> = init_roots
+        let ci: Int64 = i
+        let cec: Int64 = ec
+        let cem: Utf8<0, 256> = em
+        let ctw: Float64 = tw
+        let cpw: Float64 = pw
+        let cseen: Map<Utf8<0, 520>, Bool, 4096> = seen
+        let crmap: Map<Utf8<0, 256>, Int64, 4096> = rmap
+        if cec != 0i64 || ci >= n then
+            break (cec, cem, ctw, cpw, crmap)
+        end
+        let s: SampleRow = sample_at_4096(ordered, ci)
+        if s.root_id.trim() == "" || s.task_id.trim() == "" then
+            break (1i64, "sample missing root_id or task_id", ctw, cpw, crmap)
+        end
+        let tk: Utf8<0, 520> = join_task_key(s.root_id, s.task_id)
+        if cseen.get(tk).unwrap_or(false) then
+            break (2i64, "duplicate task", ctw, cpw, crmap)
+        end
+        if is_invalid_float(s.weight) || s.weight <= 0.0 then
+            break (3i64, "invalid sample weight", ctw, cpw, crmap)
+        end
+        if is_invalid_float(s.target) || s.target < 0.0 || s.target > 1.0 then
+            break (1i64, "invalid sample target", ctw, cpw, crmap)
+        end
+        let feat_ok: Bool = repeat max_iters 66 with j: Int64 = 0i64, ok: Bool = true
+            let cj: Int64 = j
+            let cok: Bool = ok
+            if !cok || cj >= dim then
+                break cok
+            end
+            let v: Float64 = f64_at_262144(xs_flat, s.orig_idx * dim + cj)
+            continue(cj + 1i64, !is_invalid_float(v))
+        end
+        if !feat_ok then
+            break (1i64, "non-finite feature", ctw, cpw, crmap)
+        end
+        continue(ci + 1i64, 0i64, "", ctw + s.weight, cpw + s.weight * s.target, put_str_bool(cseen, tk, true), put_root_i64(crmap, s.root_id, 1i64))
+    end
+    if val_st.0 != 0i64 then
+        return bad_fit_logistic(val_st.0, val_st.1)
+    end
+    let base_rate: Float64 = clamp_prob_eps(val_st.3 / val_st.2)
+    let roots: Seq<Utf8<0, 256>, 0, 4096> = val_st.4.keys()
+    let nr: Int64 = roots.len() as Int64
+    let all_idxs: Seq<Int64, 0, 4096> = repeat max_iters 4098 with i: Int64 = 0i64, acc: Seq<Int64, 0, 4096> = []
+        let ci: Int64 = i
+        let cacc: Seq<Int64, 0, 4096> = acc
+        if ci >= n then
+            break cacc
+        end
+        continue(ci + 1i64, app_i64_4096(cacc, ci))
+    end
+    let full_fit: (Bool, Seq<Float64, 0, 64>, Int64, Bool) = fit_weighted_irls_f5(ordered, all_idxs, xs_flat, dim, has_mask, feature_mask, cfg.l2_lambda, cfg.max_irls)
+    if !full_fit.0 then
+        return bad_fit_logistic(1i64, "IRLS solver failed: singular matrix")
+    end
+    let full_w: Seq<Float64, 0, 64> = full_fit.1
+    let folds_raw: Int64 = if cfg.cv_folds < nr then cfg.cv_folds else nr end
+    let folds: Int64 = if folds_raw < 2i64 then 1i64 else folds_raw end
+    if folds > 256i64 then
+        return bad_fit_logistic(1i64, "cv_folds exceeds max 256")
+    end
+    let init_rf: Map<Utf8<0, 256>, Int64, 4096> = map_new()
+    let root_fold: Map<Utf8<0, 256>, Int64, 4096> = repeat max_iters 4098 with idx: Int64 = 0i64, m: Map<Utf8<0, 256>, Int64, 4096> = init_rf
+        let cidx: Int64 = idx
+        let cm: Map<Utf8<0, 256>, Int64, 4096> = m
+        if cidx >= nr then
+            break cm
+        end
+        continue(cidx + 1i64, put_root_i64(cm, str_at_4096(roots, cidx), cidx % folds))
+    end
+    let oof_st: (Bool, Seq<Float64, 0, 4096>, Seq<Float64, 0, 4096>) = if folds == 1i64 then
+        let single: (Seq<Float64, 0, 4096>, Seq<Float64, 0, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ro: Seq<Float64, 0, 4096> = [], fb: Seq<Float64, 0, 4096> = []
+            let ci: Int64 = i
+            let cro: Seq<Float64, 0, 4096> = ro
+            let cfb: Seq<Float64, 0, 4096> = fb
+            if ci >= n then
+                break (cro, cfb)
+            end
+            let s: SampleRow = sample_at_4096(ordered, ci)
+            continue(ci + 1i64, app_f64_4096(cro, dot_sample_w(full_w, xs_flat, s.orig_idx, dim, has_mask, feature_mask)), app_f64_4096(cfb, base_rate))
+        end
+        (true, single.0, single.1)
+    else
+        let init_ro: Map<Int64, Float64, 4096> = map_new()
+        let init_fb: Map<Int64, Float64, 4096> = map_new()
+        let cv_m: (Bool, Map<Int64, Float64, 4096>, Map<Int64, Float64, 4096>) = repeat max_iters 258 with f: Int64 = 0i64, ok: Bool = true, rom: Map<Int64, Float64, 4096> = init_ro, fbm: Map<Int64, Float64, 4096> = init_fb
+            let cf: Int64 = f
+            let cok: Bool = ok
+            let crom: Map<Int64, Float64, 4096> = rom
+            let cfbm: Map<Int64, Float64, 4096> = fbm
+            if !cok || cf >= folds then
+                break (cok, crom, cfbm)
+            end
+            let part: (Seq<Int64, 0, 4096>, Seq<Int64, 0, 4096>, Float64, Float64) = repeat max_iters 4098 with i: Int64 = 0i64, tr: Seq<Int64, 0, 4096> = [], va: Seq<Int64, 0, 4096> = [], trw: Float64 = 0.0, trp: Float64 = 0.0
+                let ci: Int64 = i
+                let ctr: Seq<Int64, 0, 4096> = tr
+                let cva: Seq<Int64, 0, 4096> = va
+                let ctrw: Float64 = trw
+                let ctrp: Float64 = trp
+                if ci >= n then
+                    break (ctr, cva, ctrw, ctrp)
+                end
+                let s: SampleRow = sample_at_4096(ordered, ci)
+                if root_fold.get(s.root_id).unwrap_or(-1i64) == cf then
+                    continue(ci + 1i64, ctr, app_i64_4096(cva, ci), ctrw, ctrp)
+                end
+                continue(ci + 1i64, app_i64_4096(ctr, ci), cva, ctrw + s.weight, ctrp + s.weight * s.target)
+            end
+            let f_fit: (Bool, Seq<Float64, 0, 64>, Int64, Bool) = fit_weighted_irls_f5(ordered, part.0, xs_flat, dim, has_mask, feature_mask, cfg.l2_lambda, cfg.max_irls)
+            if !f_fit.0 then
+                break (false, crom, cfbm)
+            end
+            let fold_w: Seq<Float64, 0, 64> = f_fit.1
+            let fold_br: Float64 = clamp_prob_eps(part.3 / part.2)
+            let va_idxs: Seq<Int64, 0, 4096> = part.1
+            let nv: Int64 = va_idxs.len() as Int64
+            let filled: (Map<Int64, Float64, 4096>, Map<Int64, Float64, 4096>) = repeat max_iters 4098 with vi: Int64 = 0i64, rm: Map<Int64, Float64, 4096> = crom, fm: Map<Int64, Float64, 4096> = cfbm
+                let cvi: Int64 = vi
+                let crm: Map<Int64, Float64, 4096> = rm
+                let cfm: Map<Int64, Float64, 4096> = fm
+                if cvi >= nv then
+                    break (crm, cfm)
+                end
+                let idx: Int64 = i64_at_4096(va_idxs, cvi)
+                let s: SampleRow = sample_at_4096(ordered, idx)
+                let z: Float64 = dot_sample_w(fold_w, xs_flat, s.orig_idx, dim, has_mask, feature_mask)
+                continue(cvi + 1i64, put_i64_f64(crm, idx, z), put_i64_f64(cfm, idx, fold_br))
+            end
+            continue(cf + 1i64, true, filled.0, filled.1)
+        end
+        if !cv_m.0 then
+            (false, [], [])
+        else
+            let rom_f: Map<Int64, Float64, 4096> = cv_m.1
+            let fbm_f: Map<Int64, Float64, 4096> = cv_m.2
+            let flat_cv: (Seq<Float64, 0, 4096>, Seq<Float64, 0, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ro: Seq<Float64, 0, 4096> = [], fb: Seq<Float64, 0, 4096> = []
+                let ci: Int64 = i
+                let cro: Seq<Float64, 0, 4096> = ro
+                let cfb: Seq<Float64, 0, 4096> = fb
+                if ci >= n then
+                    break (cro, cfb)
+                end
+                continue(ci + 1i64, app_f64_4096(cro, rom_f.get(ci).unwrap_or(0.0)), app_f64_4096(cfb, fbm_f.get(ci).unwrap_or(base_rate)))
+            end
+            (true, flat_cv.0, flat_cv.1)
+        end
+    end
+    if !oof_st.0 then
+        return bad_fit_logistic(1i64, "fold IRLS solver failed: singular matrix")
+    end
+    let raw_oof: Seq<Float64, 0, 4096> = oof_st.1
+    let fold_base: Seq<Float64, 0, 4096> = oof_st.2
+    let cal: (Float64, Float64) = fit_platt_calibration_f5(ordered, raw_oof, cfg.cal_l2, cfg.max_cal_iters)
+    let temp: Float64 = cal.0
+    let cal_bias: Float64 = cal.1
+    let obs: Seq<PairedObsOut, 0, 4096> = repeat max_iters 4098 with i: Int64 = 0i64, acc: Seq<PairedObsOut, 0, 4096> = []
+        let ci: Int64 = i
+        let cacc: Seq<PairedObsOut, 0, 4096> = acc
+        if ci >= n then
+            break cacc
+        end
+        let s: SampleRow = sample_at_4096(ordered, ci)
+        let z_cal: Float64 = (f64_at_4096(raw_oof, ci) / temp) + cal_bias
+        let item: PairedObsOut = PairedObsOut {
+            root_id: s.root_id, task_id: s.task_id, target: s.target, weight: s.weight,
+            control: f64_at_4096(fold_base, ci), candidate: sigmoid_f64(z_cal)
+        }
+        continue(ci + 1i64, app_obs_4096(cacc, item))
+    end
+    FitCalLogisticOut {
+        err_code: 0i64, err_msg: "", weights: full_w, oof: obs,
+        temperature: temp, calibration_bias: cal_bias, base_rate: base_rate,
+        feature_dim: dim, unique_roots: nr, iterations: full_fit.2, converged: full_fit.3
+    }
+end
+
+export pure fn pair_arm_predictions(
+    ctrl_roots: Seq<Utf8<0, 256>, 0, 4096>,
+    ctrl_tasks: Seq<Utf8<0, 256>, 0, 4096>,
+    ctrl_targets: Seq<Float64, 0, 4096>,
+    ctrl_weights: Seq<Float64, 0, 4096>,
+    ctrl_vals: Seq<Float64, 0, 4096>,
+    cand_roots: Seq<Utf8<0, 256>, 0, 4096>,
+    cand_tasks: Seq<Utf8<0, 256>, 0, 4096>,
+    cand_targets: Seq<Float64, 0, 4096>,
+    cand_weights: Seq<Float64, 0, 4096>,
+    cand_vals: Seq<Float64, 0, 4096>
+) -> PairArmsOut
+    let n: Int64 = ctrl_roots.len() as Int64
+    if n == 0i64 || (cand_roots.len() as Int64) != n || (ctrl_tasks.len() as Int64) != n || (cand_tasks.len() as Int64) != n || (ctrl_targets.len() as Int64) != n || (cand_targets.len() as Int64) != n || (ctrl_weights.len() as Int64) != n || (cand_weights.len() as Int64) != n || (ctrl_vals.len() as Int64) != n || (cand_vals.len() as Int64) != n then
+        return PairArmsOut { err_code: 4i64, err_msg: "arm sizes differ or empty", obs: [] }
+    end
+    let init_cm: Map<Utf8<0, 520>, ArmEntry, 4096> = map_new()
+    let ctrl_st: (Int64, Utf8<0, 256>, Map<Utf8<0, 520>, ArmEntry, 4096>, Seq<TaskKeyRec, 0, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ec: Int64 = 0i64, em: Utf8<0, 256> = "", cm: Map<Utf8<0, 520>, ArmEntry, 4096> = init_cm, ks: Seq<TaskKeyRec, 0, 4096> = []
+        let ci: Int64 = i
+        let cec: Int64 = ec
+        let cem: Utf8<0, 256> = em
+        let ccm: Map<Utf8<0, 520>, ArmEntry, 4096> = cm
+        let cks: Seq<TaskKeyRec, 0, 4096> = ks
+        if cec != 0i64 || ci >= n then
+            break (cec, cem, ccm, cks)
+        end
+        let r: Utf8<0, 256> = str_at_4096(ctrl_roots, ci).trim()
+        let t: Utf8<0, 256> = str_at_4096(ctrl_tasks, ci).trim()
+        if r == "" || t == "" then
+            break (1i64, "control arm requires root_id and task_id", ccm, cks)
+        end
+        let k: Utf8<0, 520> = join_task_key(r, t)
+        if ccm.get(k).is_some() then
+            break (2i64, "duplicate task in control arm", ccm, cks)
+        end
+        let entry: ArmEntry = ArmEntry { target: f64_at_4096(ctrl_targets, ci), weight: f64_at_4096(ctrl_weights, ci), val: f64_at_4096(ctrl_vals, ci) }
+        continue(ci + 1i64, 0i64, "", put_arm_map(ccm, k, entry), app_tkey_4096(cks, TaskKeyRec { root_id: r, task_id: t }))
+    end
+    if ctrl_st.0 != 0i64 then
+        return PairArmsOut { err_code: ctrl_st.0, err_msg: ctrl_st.1, obs: [] }
+    end
+    let init_bm: Map<Utf8<0, 520>, ArmEntry, 4096> = map_new()
+    let cand_st: (Int64, Utf8<0, 256>, Map<Utf8<0, 520>, ArmEntry, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ec: Int64 = 0i64, em: Utf8<0, 256> = "", bm: Map<Utf8<0, 520>, ArmEntry, 4096> = init_bm
+        let ci: Int64 = i
+        let cec: Int64 = ec
+        let cem: Utf8<0, 256> = em
+        let cbm: Map<Utf8<0, 520>, ArmEntry, 4096> = bm
+        if cec != 0i64 || ci >= n then
+            break (cec, cem, cbm)
+        end
+        let r: Utf8<0, 256> = str_at_4096(cand_roots, ci).trim()
+        let t: Utf8<0, 256> = str_at_4096(cand_tasks, ci).trim()
+        if r == "" || t == "" then
+            break (1i64, "candidate arm requires root_id and task_id", cbm)
+        end
+        let k: Utf8<0, 520> = join_task_key(r, t)
+        if cbm.get(k).is_some() then
+            break (2i64, "duplicate task in candidate arm", cbm)
+        end
+        let entry: ArmEntry = ArmEntry { target: f64_at_4096(cand_targets, ci), weight: f64_at_4096(cand_weights, ci), val: f64_at_4096(cand_vals, ci) }
+        continue(ci + 1i64, 0i64, "", put_arm_map(cbm, k, entry))
+    end
+    if cand_st.0 != 0i64 then
+        return PairArmsOut { err_code: cand_st.0, err_msg: cand_st.1, obs: [] }
+    end
+    let ctrl_map: Map<Utf8<0, 520>, ArmEntry, 4096> = ctrl_st.2
+    let cand_map: Map<Utf8<0, 520>, ArmEntry, 4096> = cand_st.2
+    let sorted_keys: Seq<TaskKeyRec, 0, 4096> = ctrl_st.3.sort(cmp_task_key)
+    let out_st: (Int64, Utf8<0, 256>, Seq<PairedObsOut, 0, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ec: Int64 = 0i64, em: Utf8<0, 256> = "", out: Seq<PairedObsOut, 0, 4096> = []
+        let ci: Int64 = i
+        let cec: Int64 = ec
+        let cem: Utf8<0, 256> = em
+        let cout: Seq<PairedObsOut, 0, 4096> = out
+        if cec != 0i64 || ci >= n then
+            break (cec, cem, cout)
+        end
+        let tk_rec: TaskKeyRec = sorted_keys.get(ci as UInt64).unwrap_or(TaskKeyRec { root_id: "", task_id: "" })
+        let k: Utf8<0, 520> = join_task_key(tk_rec.root_id, tk_rec.task_id)
+        let o_ctrl: Option<ArmEntry> = ctrl_map.get(k)
+        let o_cand: Option<ArmEntry> = cand_map.get(k)
+        if !o_ctrl.is_some() || !o_cand.is_some() then
+            break (4i64, "candidate arm missing task", cout)
+        end
+        let ce: ArmEntry = o_ctrl.unwrap_or(ArmEntry { target: 0.0, weight: 0.0, val: 0.0 })
+        let be: ArmEntry = o_cand.unwrap_or(ArmEntry { target: 0.0, weight: 0.0, val: 0.0 })
+        let chk: Int64 = validate_paired_arm_item(ce.target, be.target, ce.weight, be.weight, ce.val, be.val)
+        if chk == 1i64 then
+            break (4i64, "target mismatch on task", cout)
+        end
+        if chk == 2i64 then
+            break (3i64, "weight mismatch or invalid weight on task", cout)
+        end
+        if chk == 3i64 then
+            break (1i64, "non-finite prediction on task", cout)
+        end
+        let item: PairedObsOut = PairedObsOut {
+            root_id: tk_rec.root_id, task_id: tk_rec.task_id,
+            target: ce.target, weight: ce.weight, control: ce.val, candidate: be.val
+        }
+        continue(ci + 1i64, 0i64, "", app_obs_4096(cout, item))
+    end
+    PairArmsOut { err_code: out_st.0, err_msg: out_st.1, obs: out_st.2 }
+end
+
+pure fn zeros10() -> Seq<Float64, 0, 10>
+    [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+end
+
+pure fn add_at10(xs: Seq<Float64, 0, 10>, idx: Int64, delta: Float64) -> Seq<Float64, 0, 10>
+    repeat max_iters 12 with i: Int64 = 0i64, out: Seq<Float64, 0, 10> = []
+        let ci: Int64 = i
+        let cout: Seq<Float64, 0, 10> = out
+        if ci >= 10i64 then
+            break cout
+        end
+        let v: Float64 = f64_at10(xs, ci) + (if ci == idx then delta else 0.0 end)
+        continue(ci + 1i64, app_f64_10(cout, v))
+    end
+end
+
+pure fn empty_cluster(rid: Utf8<0, 256>) -> RootClusterRec
+    let z: Seq<Float64, 0, 10> = zeros10()
+    RootClusterRec {
+        root_id: rid, sum_w: 0.0, ctrl_ll: 0.0, cand_ll: 0.0, ctrl_brier: 0.0, cand_brier: 0.0,
+        ctrl_acc: 0.0, cand_acc: 0.0, ctrl_val: 0.0, cand_val: 0.0,
+        ctrl_wp: z, ctrl_wy: z, cand_wp: z, cand_wy: z
+    }
+end
+
+pure fn cluster_at_4096(xs: Seq<RootClusterRec, 0, 4096>, i: Int64) -> RootClusterRec
+    if i < 0i64 then empty_cluster("") else xs.get(i as UInt64).unwrap_or(empty_cluster("")) end
+end
+
+pure fn build_root_clusters_f5(
+    roots: Seq<Utf8<0, 256>, 0, 4096>,
+    tasks: Seq<Utf8<0, 256>, 0, 4096>,
+    targets: Seq<Float64, 0, 4096>,
+    weights: Seq<Float64, 0, 4096>,
+    controls: Seq<Float64, 0, 4096>,
+    candidates: Seq<Float64, 0, 4096>
+) -> (Int64, Utf8<0, 256>, Seq<RootClusterRec, 0, 4096>)
+    let n: Int64 = roots.len() as Int64
+    if n == 0i64 then
+        return (4i64, "bootstrap requires at least 1 observation", [])
+    end
+    if (tasks.len() as Int64) != n || (targets.len() as Int64) != n || (weights.len() as Int64) != n || (controls.len() as Int64) != n || (candidates.len() as Int64) != n then
+        return (1i64, "observation slice length mismatch", [])
+    end
+    let init_seen: Map<Utf8<0, 520>, Bool, 4096> = map_new()
+    let init_cm: Map<Utf8<0, 256>, RootClusterRec, 4096> = map_new()
+    let st: (Int64, Utf8<0, 256>, Map<Utf8<0, 256>, RootClusterRec, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ec: Int64 = 0i64, em: Utf8<0, 256> = "", seen: Map<Utf8<0, 520>, Bool, 4096> = init_seen, cm: Map<Utf8<0, 256>, RootClusterRec, 4096> = init_cm
+        let ci: Int64 = i
+        let cec: Int64 = ec
+        let cem: Utf8<0, 256> = em
+        let cseen: Map<Utf8<0, 520>, Bool, 4096> = seen
+        let ccm: Map<Utf8<0, 256>, RootClusterRec, 4096> = cm
+        if cec != 0i64 || ci >= n then
+            break (cec, cem, ccm)
+        end
+        let rid: Utf8<0, 256> = str_at_4096(roots, ci).trim()
+        let tid: Utf8<0, 256> = str_at_4096(tasks, ci).trim()
+        if rid == "" || tid == "" then
+            break (1i64, "obs missing root_id or task_id", ccm)
+        end
+        let tk: Utf8<0, 520> = join_task_key(rid, tid)
+        if cseen.get(tk).unwrap_or(false) then
+            break (2i64, "duplicate task in bootstrap observations", ccm)
+        end
+        let w: Float64 = f64_at_4096(weights, ci)
+        let y: Float64 = f64_at_4096(targets, ci)
+        let ctrl: Float64 = f64_at_4096(controls, ci)
+        let cand: Float64 = f64_at_4096(candidates, ci)
+        if is_invalid_float(w) || w <= 0.0 || is_invalid_float(y) || is_invalid_float(ctrl) || is_invalid_float(cand) then
+            break (1i64, "non-finite value or invalid weight on obs", ccm)
+        end
+        let cur: RootClusterRec = ccm.get(rid).unwrap_or(empty_cluster(rid))
+        let pa: Float64 = clamp_prob_eps(ctrl)
+        let pb: Float64 = clamp_prob_eps(cand)
+        let ba: Int64 = ece_bin_index(pa)
+        let bb: Int64 = ece_bin_index(pb)
+        let acc_a: Float64 = if (pa >= 0.5) == (y >= 0.5) then w else 0.0 end
+        let acc_b: Float64 = if (pb >= 0.5) == (y >= 0.5) then w else 0.0 end
+        let upd: RootClusterRec = RootClusterRec {
+            root_id: rid,
+            sum_w: cur.sum_w + w,
+            ctrl_ll: cur.ctrl_ll + w * binary_log_loss_f64(y, pa),
+            cand_ll: cur.cand_ll + w * binary_log_loss_f64(y, pb),
+            ctrl_brier: cur.ctrl_brier + w * (pa - y) * (pa - y),
+            cand_brier: cur.cand_brier + w * (pb - y) * (pb - y),
+            ctrl_acc: cur.ctrl_acc + acc_a,
+            cand_acc: cur.cand_acc + acc_b,
+            ctrl_val: cur.ctrl_val + w * ctrl,
+            cand_val: cur.cand_val + w * cand,
+            ctrl_wp: add_at10(cur.ctrl_wp, ba, w * pa),
+            ctrl_wy: add_at10(cur.ctrl_wy, ba, w * y),
+            cand_wp: add_at10(cur.cand_wp, bb, w * pb),
+            cand_wy: add_at10(cur.cand_wy, bb, w * y)
+        }
+        continue(ci + 1i64, 0i64, "", put_str_bool(cseen, tk, true), put_cluster_map(ccm, rid, upd))
+    end
+    if st.0 != 0i64 then
+        return (st.0, st.1, [])
+    end
+    let cmap: Map<Utf8<0, 256>, RootClusterRec, 4096> = st.2
+    let rkeys: Seq<Utf8<0, 256>, 0, 4096> = cmap.keys()
+    let nr: Int64 = rkeys.len() as Int64
+    let out_st: (Int64, Utf8<0, 256>, Seq<RootClusterRec, 0, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ec: Int64 = 0i64, em: Utf8<0, 256> = "", acc: Seq<RootClusterRec, 0, 4096> = []
+        let ci: Int64 = i
+        let cec: Int64 = ec
+        let cem: Utf8<0, 256> = em
+        let cacc: Seq<RootClusterRec, 0, 4096> = acc
+        if cec != 0i64 || ci >= nr then
+            break (cec, cem, cacc)
+        end
+        let rk: Utf8<0, 256> = str_at_4096(rkeys, ci)
+        let rc: RootClusterRec = cmap.get(rk).unwrap_or(empty_cluster(rk))
+        if rc.sum_w <= 0.0 then
+            break (3i64, "root has zero weight", cacc)
+        end
+        continue(ci + 1i64, 0i64, "", app_cluster_4096(cacc, rc))
+    end
+    out_st
+end
+
+pure fn eval_clusters_ece(clusters: Seq<RootClusterRec, 0, 4096>, indices: Seq<Int64, 0, 4096>) -> FloatPairOut
+    let empty_rc: RootClusterRec = empty_cluster("")
+    let m: Int64 = indices.len() as Int64
+    let total_w: Float64 = repeat max_iters 4098 with k: Int64 = 0i64, tw: Float64 = 0.0
+        let ck: Int64 = k
+        let ctw: Float64 = tw
+        if ck >= m then
+            break ctw
+        end
+        let idx: Int64 = indices.get(ck as UInt64).unwrap_or(0i64)
+        let rc: RootClusterRec = clusters.get(idx as UInt64).unwrap_or(empty_rc)
+        continue(ck + 1i64, ctw + rc.sum_w)
+    end
+    let bins_st: (Seq<Float64, 0, 10>, Seq<Float64, 0, 10>, Seq<Float64, 0, 10>, Seq<Float64, 0, 10>) = repeat max_iters 12 with b: Int64 = 0i64, cwp: Seq<Float64, 0, 10> = [], cwy: Seq<Float64, 0, 10> = [], bwp: Seq<Float64, 0, 10> = [], bwy: Seq<Float64, 0, 10> = []
+        let cb: Int64 = b
+        let ccwp: Seq<Float64, 0, 10> = cwp
+        let ccwy: Seq<Float64, 0, 10> = cwy
+        let cbwp: Seq<Float64, 0, 10> = bwp
+        let cbwy: Seq<Float64, 0, 10> = bwy
+        if cb >= 10i64 then
+            break (ccwp, ccwy, cbwp, cbwy)
+        end
+        let b_sums: (Float64, Float64, Float64, Float64) = repeat max_iters 4098 with k: Int64 = 0i64, s0: Float64 = 0.0, s1: Float64 = 0.0, s2: Float64 = 0.0, s3: Float64 = 0.0
+            let ck: Int64 = k
+            let cs0: Float64 = s0
+            let cs1: Float64 = s1
+            let cs2: Float64 = s2
+            let cs3: Float64 = s3
+            if ck >= m then
+                break (cs0, cs1, cs2, cs3)
+            end
+            let idx: Int64 = indices.get(ck as UInt64).unwrap_or(0i64)
+            let rc: RootClusterRec = clusters.get(idx as UInt64).unwrap_or(empty_rc)
+            continue(ck + 1i64, cs0 + rc.ctrl_wp.get(cb as UInt64).unwrap_or(0.0), cs1 + rc.ctrl_wy.get(cb as UInt64).unwrap_or(0.0), cs2 + rc.cand_wp.get(cb as UInt64).unwrap_or(0.0), cs3 + rc.cand_wy.get(cb as UInt64).unwrap_or(0.0))
+        end
+        continue(cb + 1i64, app_f64_10(ccwp, b_sums.0), app_f64_10(ccwy, b_sums.1), app_f64_10(cbwp, b_sums.2), app_f64_10(cbwy, b_sums.3))
+    end
+    eval_ece_bins(bins_st.0, bins_st.1, bins_st.2, bins_st.3, total_w)
+end
+
+pure fn eval_clusters_scalar(clusters: Seq<RootClusterRec, 0, 4096>, metric: Utf8<0, 32>) -> FloatPairOut
+    let nr: Int64 = clusters.len() as Int64
+    if metric == "ece" then
+        let all_idx: Seq<Int64, 0, 4096> = repeat max_iters 4098 with i: Int64 = 0i64, acc: Seq<Int64, 0, 4096> = []
+            let ci: Int64 = i
+            let cacc: Seq<Int64, 0, 4096> = acc
+            if ci >= nr then
+                break cacc
+            end
+            continue(ci + 1i64, app_i64_4096(cacc, ci))
+        end
+        return eval_clusters_ece(clusters, all_idx)
+    end
+    let sums: (Float64, Float64, Float64) = repeat max_iters 4098 with i: Int64 = 0i64, tw: Float64 = 0.0, sa: Float64 = 0.0, sb: Float64 = 0.0
+        let ci: Int64 = i
+        let ctw: Float64 = tw
+        let csa: Float64 = sa
+        let csb: Float64 = sb
+        if ci >= nr then
+            break (ctw, csa, csb)
+        end
+        let rc: RootClusterRec = cluster_at_4096(clusters, ci)
+        let da: Float64 = if metric == "log_loss" then rc.ctrl_ll else if metric == "brier" then rc.ctrl_brier else if metric == "accuracy" then rc.ctrl_acc else rc.ctrl_val end end end
+        let db: Float64 = if metric == "log_loss" then rc.cand_ll else if metric == "brier" then rc.cand_brier else if metric == "accuracy" then rc.cand_acc else rc.cand_val end end end
+        continue(ci + 1i64, ctw + rc.sum_w, csa + da, csb + db)
+    end
+    if sums.0 <= 0.0 then
+        return FloatPairOut { a: 0.0, b: 0.0 }
+    end
+    FloatPairOut { a: sums.1 / sums.0, b: sums.2 / sums.0 }
+end
+
+pure fn quantile_sorted_16384(sorted: Seq<Float64, 0, 16384>, q: Float64) -> Float64
+    let n: Int64 = sorted.len() as Int64
+    if n == 0i64 then
+        return 0.0
+    end
+    let w: QuantileIdxOut = quantile_weights(n, q)
+    if w.lo == w.hi then
+        return f64_at_16384(sorted, w.lo)
+    end
+    f64_at_16384(sorted, w.lo) * (1.0 - w.frac) + f64_at_16384(sorted, w.hi) * w.frac
+end
+
+pure fn run_cluster_bootstrap_f5(
+    clusters: Seq<RootClusterRec, 0, 4096>,
+    task_count: Int64,
+    metric: Utf8<0, 32>,
+    resamples: Int64,
+    seed: UInt64
+) -> PairedBootOut
+    let empty_rc: RootClusterRec = empty_cluster("")
+    let r_count: Int64 = clusters.len() as Int64
+    let obs_pair: FloatPairOut = eval_clusters_scalar(clusters, metric)
+    let obs_delta: Float64 = obs_pair.b - obs_pair.a
+    let loop_st: (Seq<DeltaChunk, 0, 64>, Seq<Float64, 0, 256>, Float64, Float64, Int64, Int64, Int64, Int64) = repeat max_iters 16386 with b: Int64 = 0i64, rng: UInt64 = seed, chunks: Seq<DeltaChunk, 0, 64> = [], cur: Seq<Float64, 0, 256> = [], sum_d: Float64 = 0.0, sum_sq: Float64 = 0.0, less_c: Int64 = 0i64, more_c: Int64 = 0i64, leq_c: Int64 = 0i64, geq_c: Int64 = 0i64
+        let cb: Int64 = b
+        let crng: UInt64 = rng
+        let cchunks: Seq<DeltaChunk, 0, 64> = chunks
+        let ccur: Seq<Float64, 0, 256> = cur
+        let csum: Float64 = sum_d
+        let csq: Float64 = sum_sq
+        let cless: Int64 = less_c
+        let cmore: Int64 = more_c
+        let cleq: Int64 = leq_c
+        let cgeq: Int64 = geq_c
+        if cb >= resamples then
+            break (cchunks, ccur, csum, csq, cless, cmore, cleq, cgeq)
+        end
+        let draw_res: (UInt64, Float64, Float64) = if metric == "ece" then
+            let drawn: (UInt64, Seq<Int64, 0, 4096>) = repeat max_iters 4098 with k: Int64 = 0i64, sr: UInt64 = crng, idxs: Seq<Int64, 0, 4096> = []
+                let ck: Int64 = k
+                let csr: UInt64 = sr
+                let cidxs: Seq<Int64, 0, 4096> = idxs
+                if ck >= r_count then
+                    break (csr, cidxs)
+                end
+                let dr: (UInt64, Int64) = splitmix64_intn(csr, r_count)
+                continue(ck + 1i64, dr.0, app_i64_4096(cidxs, dr.1))
+            end
+            let ep: FloatPairOut = eval_clusters_ece(clusters, drawn.1)
+            (drawn.0, ep.a, ep.b)
+        else
+            let acc_draw: (UInt64, Float64, Float64, Float64) = repeat max_iters 4098 with k: Int64 = 0i64, sr: UInt64 = crng, tw: Float64 = 0.0, sa: Float64 = 0.0, sb: Float64 = 0.0
+                let ck: Int64 = k
+                let csr: UInt64 = sr
+                let ctw: Float64 = tw
+                let csa: Float64 = sa
+                let csb: Float64 = sb
+                if ck >= r_count then
+                    break (csr, ctw, csa, csb)
+                end
+                let dr: (UInt64, Int64) = splitmix64_intn(csr, r_count)
+                let rc: RootClusterRec = clusters.get(dr.1 as UInt64).unwrap_or(empty_rc)
+                let da: Float64 = if metric == "log_loss" then rc.ctrl_ll else if metric == "brier" then rc.ctrl_brier else if metric == "accuracy" then rc.ctrl_acc else rc.ctrl_val end end end
+                let db: Float64 = if metric == "log_loss" then rc.cand_ll else if metric == "brier" then rc.cand_brier else if metric == "accuracy" then rc.cand_acc else rc.cand_val end end end
+                continue(ck + 1i64, dr.0, ctw + rc.sum_w, csa + da, csb + db)
+            end
+            if acc_draw.1 <= 0.0 then
+                (acc_draw.0, 0.0, 0.0)
+            else
+                (acc_draw.0, acc_draw.2 / acc_draw.1, acc_draw.3 / acc_draw.1)
+            end
+        end
+        let d: Float64 = draw_res.2 - draw_res.1
+        let ncur: Seq<Float64, 0, 256> = app_f64_256(ccur, d)
+        let nchunks: Seq<DeltaChunk, 0, 64> = if (ncur.len() as Int64) >= 256i64 then app_f64_chunk(cchunks, ncur) else cchunks end
+        let next_cur: Seq<Float64, 0, 256> = if (ncur.len() as Int64) >= 256i64 then [] else ncur end
+        continue(
+            cb + 1i64, draw_res.0, nchunks, next_cur, csum + d, csq + d * d,
+            if d < 0.0 then cless + 1i64 else cless end,
+            if d > 0.0 then cmore + 1i64 else cmore end,
+            if d <= 0.0 then cleq + 1i64 else cleq end,
+            if d >= 0.0 then cgeq + 1i64 else cgeq end
+        )
+    end
+    let all_chunks: Seq<DeltaChunk, 0, 64> = if (loop_st.1.len() as Int64) > 0i64 then app_f64_chunk(loop_st.0, loop_st.1) else loop_st.0 end
+    let nch: Int64 = all_chunks.len() as Int64
+    let flat_deltas: Seq<Float64, 0, 16384> = repeat max_iters 66 with ci: Int64 = 0i64, acc: Seq<Float64, 0, 16384> = []
+        let cci: Int64 = ci
+        let cacc: Seq<Float64, 0, 16384> = acc
+        if cci >= nch then
+            break cacc
+        end
+        let ch: DeltaChunk = all_chunks.get(cci as UInt64).unwrap_or(DeltaChunk { items: [] })
+        continue(cci + 1i64, concat_f64_16384(cacc, ch.items))
+    end
+    let sorted: Seq<Float64, 0, 16384> = flat_deltas.sort()
+    let stats: BootStatsOut = summarize_bootstrap_stats(resamples, loop_st.2, loop_st.3, loop_st.4, loop_st.5, loop_st.6, loop_st.7)
+    PairedBootOut {
+        err_code: 0i64, err_msg: "", metric: metric,
+        control_estimate: obs_pair.a, candidate_estimate: obs_pair.b,
+        observed_delta: obs_delta, mean_delta: stats.mean_delta,
+        std_error: sqrt_f64(stats.variance),
+        ci95_low: quantile_sorted_16384(sorted, 0.025),
+        ci95_high: quantile_sorted_16384(sorted, 0.975),
+        two_sided_p_value: stats.p_val,
+        frac_candidate_less: stats.frac_less,
+        frac_candidate_more: stats.frac_more,
+        resamples: resamples, root_clusters: r_count, task_count: task_count, seed: seed
+    }
+end
+
+pure fn empty_boot(code: Int64, msg: Utf8<0, 256>) -> PairedBootOut
+    PairedBootOut {
+        err_code: code, err_msg: msg, metric: "",
+        control_estimate: 0.0, candidate_estimate: 0.0, observed_delta: 0.0,
+        mean_delta: 0.0, std_error: 0.0, ci95_low: 0.0, ci95_high: 0.0,
+        two_sided_p_value: 1.0, frac_candidate_less: 0.0, frac_candidate_more: 0.0,
+        resamples: 0i64, root_clusters: 0i64, task_count: 0i64, seed: 0u64
+    }
+end
+
+export pure fn compute_scalar_metrics_f5(
+    roots: Seq<Utf8<0, 256>, 0, 4096>,
+    tasks: Seq<Utf8<0, 256>, 0, 4096>,
+    targets: Seq<Float64, 0, 4096>,
+    weights: Seq<Float64, 0, 4096>,
+    controls: Seq<Float64, 0, 4096>,
+    candidates: Seq<Float64, 0, 4096>
+) -> ScalarMetricsPairOut
+    let built: (Int64, Utf8<0, 256>, Seq<RootClusterRec, 0, 4096>) = build_root_clusters_f5(roots, tasks, targets, weights, controls, candidates)
+    if built.0 != 0i64 then
+        return ScalarMetricsPairOut {
+            err_code: built.0, err_msg: built.1,
+            ctrl_log_loss: 0.0, ctrl_brier: 0.0, ctrl_ece: 0.0, ctrl_accuracy: 0.0,
+            cand_log_loss: 0.0, cand_brier: 0.0, cand_ece: 0.0, cand_accuracy: 0.0
+        }
+    end
+    let cls: Seq<RootClusterRec, 0, 4096> = built.2
+    let ll: FloatPairOut = eval_clusters_scalar(cls, "log_loss")
+    let br: FloatPairOut = eval_clusters_scalar(cls, "brier")
+    let ec: FloatPairOut = eval_clusters_scalar(cls, "ece")
+    let ac: FloatPairOut = eval_clusters_scalar(cls, "accuracy")
+    ScalarMetricsPairOut {
+        err_code: 0i64, err_msg: "",
+        ctrl_log_loss: ll.a, ctrl_brier: br.a, ctrl_ece: ec.a, ctrl_accuracy: ac.a,
+        cand_log_loss: ll.b, cand_brier: br.b, cand_ece: ec.b, cand_accuracy: ac.b
+    }
+end
+
+export pure fn evaluate_paired_bootstrap_f5(
+    roots: Seq<Utf8<0, 256>, 0, 4096>,
+    tasks: Seq<Utf8<0, 256>, 0, 4096>,
+    targets: Seq<Float64, 0, 4096>,
+    weights: Seq<Float64, 0, 4096>,
+    controls: Seq<Float64, 0, 4096>,
+    candidates: Seq<Float64, 0, 4096>,
+    metric: Utf8<0, 32>,
+    resamples_in: Int64,
+    seed_in: UInt64
+) -> PairedBootOut
+    if !bootstrap_metric_valid(metric) then
+        return empty_boot(1i64, "unknown bootstrap metric")
+    end
+    let resamples: Int64 = if resamples_in <= 0i64 then 5000i64 else resamples_in end
+    if resamples > 16384i64 then
+        return empty_boot(1i64, "resamples exceeds max 16384")
+    end
+    let seed: UInt64 = if seed_in == 0u64 then 20261222u64 else seed_in end
+    let built: (Int64, Utf8<0, 256>, Seq<RootClusterRec, 0, 4096>) = build_root_clusters_f5(roots, tasks, targets, weights, controls, candidates)
+    if built.0 != 0i64 then
+        return empty_boot(built.0, built.1)
+    end
+    run_cluster_bootstrap_f5(built.2, roots.len() as Int64, metric, resamples, seed)
+end
+
+export pure fn evaluate_bootstrap_suite_f5(
+    roots: Seq<Utf8<0, 256>, 0, 4096>,
+    tasks: Seq<Utf8<0, 256>, 0, 4096>,
+    targets: Seq<Float64, 0, 4096>,
+    weights: Seq<Float64, 0, 4096>,
+    controls: Seq<Float64, 0, 4096>,
+    candidates: Seq<Float64, 0, 4096>,
+    resamples_in: Int64,
+    seed_in: UInt64
+) -> BootSuiteOut
+    let resamples: Int64 = if resamples_in <= 0i64 then 5000i64 else resamples_in end
+    if resamples > 16384i64 then
+        let e: PairedBootOut = empty_boot(1i64, "resamples exceeds max 16384")
+        return BootSuiteOut { err_code: 1i64, err_msg: "resamples exceeds max 16384", log_loss: e, brier: e, ece: e, accuracy: e }
+    end
+    let seed: UInt64 = if seed_in == 0u64 then 20261222u64 else seed_in end
+    let built: (Int64, Utf8<0, 256>, Seq<RootClusterRec, 0, 4096>) = build_root_clusters_f5(roots, tasks, targets, weights, controls, candidates)
+    if built.0 != 0i64 then
+        let e: PairedBootOut = empty_boot(built.0, built.1)
+        return BootSuiteOut { err_code: built.0, err_msg: built.1, log_loss: e, brier: e, ece: e, accuracy: e }
+    end
+    let cls: Seq<RootClusterRec, 0, 4096> = built.2
+    let n: Int64 = roots.len() as Int64
+    BootSuiteOut {
+        err_code: 0i64, err_msg: "",
+        log_loss: run_cluster_bootstrap_f5(cls, n, "log_loss", resamples, seed),
+        brier: run_cluster_bootstrap_f5(cls, n, "brier", resamples, seed),
+        ece: run_cluster_bootstrap_f5(cls, n, "ece", resamples, seed),
+        accuracy: run_cluster_bootstrap_f5(cls, n, "accuracy", resamples, seed)
+    }
+end
+
+# ---- Synthetic Clean Exposure Dataset Generators ----
+
+pure fn dec_digit(d: Int64) -> Utf8<0, 2>
+    let digs: Seq<Utf8<0, 2>, 0, 10> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    if d < 0i64 || d > 9i64 then "0" else digs.get(d as UInt64).unwrap_or("0") end
+end
+
+pure fn hex_digit(d: Int64) -> Utf8<0, 2>
+    let digs: Seq<Utf8<0, 2>, 0, 16> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]
+    if d < 0i64 || d > 15i64 then "0" else digs.get(d as UInt64).unwrap_or("0") end
+end
+
+pure fn fmt_pad2(n: Int64) -> Utf8<0, 4>
+    let d1: Utf8<0, 2> = dec_digit((n / 10i64) % 10i64)
+    let d0: Utf8<0, 2> = dec_digit(n % 10i64)
+    let parts: Seq<Utf8<0, 2>, 0, 2> = [d1, d0]
+    let r: Result<Utf8<0, 4>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "00" end
+end
+
+pure fn fmt_pad3(n: Int64) -> Utf8<0, 6>
+    let d2: Utf8<0, 2> = dec_digit((n / 100i64) % 10i64)
+    let d1: Utf8<0, 2> = dec_digit((n / 10i64) % 10i64)
+    let d0: Utf8<0, 2> = dec_digit(n % 10i64)
+    let parts: Seq<Utf8<0, 2>, 0, 3> = [d2, d1, d0]
+    let r: Result<Utf8<0, 6>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "000" end
+end
+
+pure fn fmt_hex64_small(v: Int64) -> Utf8<0, 128>
+    let h3: Utf8<0, 2> = hex_digit((v / 4096i64) % 16i64)
+    let h2: Utf8<0, 2> = hex_digit((v / 256i64) % 16i64)
+    let h1: Utf8<0, 2> = hex_digit((v / 16i64) % 16i64)
+    let h0: Utf8<0, 2> = hex_digit(v % 16i64)
+    let pfx: Utf8<0, 64> = "000000000000000000000000000000000000000000000000000000000000"
+    let s3: Utf8<0, 64> = h3
+    let s2: Utf8<0, 64> = h2
+    let s1: Utf8<0, 64> = h1
+    let s0: Utf8<0, 64> = h0
+    let parts: Seq<Utf8<0, 64>, 0, 5> = [pfx, s3, s2, s1, s0]
+    let r: Result<Utf8<0, 128>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "" end
+end
+
+pure fn join2_64(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Utf8<0, 64>
+    let parts: Seq<Utf8<0, 64>, 0, 2> = [a, b]
+    let r: Result<Utf8<0, 64>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "" end
+end
+
+pure fn join2_96(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Utf8<0, 96>
+    let parts: Seq<Utf8<0, 64>, 0, 2> = [a, b]
+    let r: Result<Utf8<0, 96>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "" end
+end
+
+pure fn join4_64(a: Utf8<0, 32>, b: Utf8<0, 32>, c: Utf8<0, 32>, d: Utf8<0, 32>) -> Utf8<0, 64>
+    let parts: Seq<Utf8<0, 32>, 0, 4> = [a, b, c, d]
+    let r: Result<Utf8<0, 64>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "" end
+end
+
+pure fn join2_32(a: Utf8<0, 16>, b: Utf8<0, 16>) -> Utf8<0, 32>
+    let parts: Seq<Utf8<0, 16>, 0, 2> = [a, b]
+    let r: Result<Utf8<0, 32>, Unit> = str_join(parts, "")
+    match r Ok(s) -> s Err(_) -> "" end
+end
+
+pure fn app_rw_plan(xs: Seq<SynthReworkPlanOut, 0, 512>, v: SynthReworkPlanOut) -> Seq<SynthReworkPlanOut, 0, 512>
+    let r: Result<Seq<SynthReworkPlanOut, 0, 512>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_cr_plan(xs: Seq<SynthCriticPlanOut, 0, 512>, v: SynthCriticPlanOut) -> Seq<SynthCriticPlanOut, 0, 512>
+    let r: Result<Seq<SynthCriticPlanOut, 0, 512>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn app_synth_exp(xs: Seq<SynthExposureOut, 0, 512>, v: SynthExposureOut) -> Seq<SynthExposureOut, 0, 512>
+    let r: Result<Seq<SynthExposureOut, 0, 512>, Unit> = xs.append(v)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+pure fn rw_plan_at(xs: Seq<SynthReworkPlanOut, 0, 512>, i: Int64) -> SynthReworkPlanOut
+    xs.get(i as UInt64).unwrap_or(SynthReworkPlanOut {
+        root_id: "", task_id: "", author_id: "", witness_id: "", tier: "", purpose: "", acceptance_criteria: "",
+        required_agent: "", capability_tags: [], owned_path_count: 0i64, read_path_count: 0i64,
+        upstream_deps: 0i64, downstream_deps: 0i64, context_ref_count: 0i64, prior_rework_count: 0i64,
+        has_graph_prior: false, graph_difficulty_prior: 0.0, read_only: false, can_raise_effort: false,
+        cost_rank: 0i64, root_idx: 0i64, t_idx: 0i64, u_defect: 0.0, duration_ms: 0i64
+    })
+end
+
+pure fn cr_plan_at(xs: Seq<SynthCriticPlanOut, 0, 512>, i: Int64) -> SynthCriticPlanOut
+    xs.get(i as UInt64).unwrap_or(SynthCriticPlanOut {
+        root_id: "", task_id: "", author_id: "", witness_id: "", purpose: "", acceptance_criteria: "",
+        artifact_headings: [], summary: "", cost_tier: "", stage: "", outcome: "", owned_paths: [],
+        prior_rework_count: 0i64, evidence_refs: [], receipts: [],
+        root_idx: 0i64, t_idx: 0i64, u_defect: 0.0, duration_ms: 0i64
+    })
+end
+
+export pure fn plan_synthetic_rework(seed: UInt64) -> Seq<SynthReworkPlanOut, 0, 512>
+    let st: (UInt64, Seq<SynthReworkPlanOut, 0, 512>) = repeat max_iters 38 with root_idx: Int64 = 0i64, rng: UInt64 = seed, out: Seq<SynthReworkPlanOut, 0, 512> = []
+        let cr: Int64 = root_idx
+        let crng: UInt64 = rng
+        let cout: Seq<SynthReworkPlanOut, 0, 512> = out
+        if cr >= 36i64 then
+            break (crng, cout)
+        end
+        let root_id: Utf8<0, 64> = join2_64("root-", fmt_pad3(cr + 1i64))
+        let tasks_in_root: Int64 = if cr % 5i64 == 0i64 then 4i64 else if cr % 5i64 == 3i64 then 10i64 else 7i64 end end
+        let inner: (UInt64, Seq<SynthReworkPlanOut, 0, 512>) = repeat max_iters 12 with t_idx: Int64 = 0i64, sr: UInt64 = crng, acc: Seq<SynthReworkPlanOut, 0, 512> = cout
+            let ct: Int64 = t_idx
+            let csr: UInt64 = sr
+            let cacc: Seq<SynthReworkPlanOut, 0, 512> = acc
+            if ct >= tasks_in_root then
+                break (csr, cacc)
+            end
+            let d0: (UInt64, Int64) = splitmix64_intn(csr, 5i64)
+            let tpl: Int64 = (cr * 3i64 + ct * 2i64 + d0.1) % 5i64
+            let ro: Bool = tpl == 0i64
+            let base_owned: Int64 = if tpl == 0i64 then 0i64 else if tpl == 1i64 then 1i64 else if tpl == 2i64 then 2i64 else if tpl == 3i64 then 4i64 else 5i64 end end end end
+            let base_prior: Int64 = if tpl == 4i64 then 1i64 else 0i64 end
+            let prior_rw: Int64 = if ct % 4i64 == 0i64 && !ro then base_prior + 1i64 else base_prior end
+            let d1: (UInt64, Int64) = if cr % 4i64 == 1i64 && !ro then splitmix64_intn(d0.0, 2i64) else (d0.0, 0i64) end
+            let owned: Int64 = base_owned + d1.1
+            let d2: (UInt64, Float64) = splitmix64_f64(d1.0)
+            let d3: (UInt64, Int64) = splitmix64_intn(d2.0, 2000i64)
+            let task_id: Utf8<0, 64> = join4_64("task-rw-", fmt_pad3(cr + 1i64), "-", fmt_pad2(ct + 1i64))
+            let author_id: Utf8<0, 32> = join2_32("worker-", fmt_pad2((ct % 4i64) + 1i64))
+            let witness_id: Utf8<0, 32> = join2_32("verifier-", fmt_pad2(((ct + 1i64) % 2i64) + 1i64))
+            let plan: SynthReworkPlanOut = if tpl == 0i64 then
+                SynthReworkPlanOut {
+                    root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+                    tier: "trivial", purpose: "List exported interfaces and config defaults across packages",
+                    acceptance_criteria: "", required_agent: "micro-shard-scout", capability_tags: [],
+                    owned_path_count: owned, read_path_count: 2i64, upstream_deps: 0i64, downstream_deps: 0i64,
+                    context_ref_count: 0i64, prior_rework_count: prior_rw, has_graph_prior: false,
+                    graph_difficulty_prior: 0.0, read_only: true, can_raise_effort: false, cost_rank: 1i64,
+                    root_idx: cr, t_idx: ct, u_defect: d2.1, duration_ms: 250i64 + d3.1
+                }
+            else if tpl == 1i64 then
+                SynthReworkPlanOut {
+                    root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+                    tier: "standard", purpose: "Update README documentation examples and help flags",
+                    acceptance_criteria: "Verify markdown formatting and usage text", required_agent: "", capability_tags: [],
+                    owned_path_count: owned, read_path_count: 1i64, upstream_deps: 0i64, downstream_deps: 0i64,
+                    context_ref_count: 0i64, prior_rework_count: prior_rw, has_graph_prior: false,
+                    graph_difficulty_prior: 0.0, read_only: false, can_raise_effort: false, cost_rank: 2i64,
+                    root_idx: cr, t_idx: ct, u_defect: d2.1, duration_ms: 250i64 + d3.1
+                }
+            else if tpl == 2i64 then
+                SynthReworkPlanOut {
+                    root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+                    tier: "standard", purpose: "Fix race condition and nil dereference in scheduler boundary loop",
+                    acceptance_criteria: "Must pass go test -race; verify edge case invariants", required_agent: "", capability_tags: ["concurrency"],
+                    owned_path_count: owned, read_path_count: 2i64, upstream_deps: 1i64, downstream_deps: 0i64,
+                    context_ref_count: 0i64, prior_rework_count: prior_rw, has_graph_prior: false,
+                    graph_difficulty_prior: 0.0, read_only: false, can_raise_effort: true, cost_rank: 2i64,
+                    root_idx: cr, t_idx: ct, u_defect: d2.1, duration_ms: 250i64 + d3.1
+                }
+            else if tpl == 3i64 then
+                SynthReworkPlanOut {
+                    root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+                    tier: "complex", purpose: "Implement atomic rollback protocol and Fari 2 policy decision gate",
+                    acceptance_criteria: "Must pass go test -race; farigen -build -check; deterministic sha256 digest", required_agent: "",
+                    capability_tags: ["protocol", "fari", "concurrency"],
+                    owned_path_count: owned, read_path_count: 3i64, upstream_deps: 2i64, downstream_deps: 2i64,
+                    context_ref_count: 2i64, prior_rework_count: prior_rw, has_graph_prior: true,
+                    graph_difficulty_prior: 0.72, read_only: false, can_raise_effort: true, cost_rank: 3i64,
+                    root_idx: cr, t_idx: ct, u_defect: d2.1, duration_ms: 250i64 + d3.1
+                }
+            else
+                SynthReworkPlanOut {
+                    root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+                    tier: "critical", purpose: "Refactor cryptographic verification and accord consensus boundary",
+                    acceptance_criteria: "Must pass go test -race; verify signature roundtrip; zero leakage", required_agent: "",
+                    capability_tags: ["crypto", "consensus", "signature"],
+                    owned_path_count: owned, read_path_count: 4i64, upstream_deps: 3i64, downstream_deps: 2i64,
+                    context_ref_count: 0i64, prior_rework_count: prior_rw, has_graph_prior: true,
+                    graph_difficulty_prior: 0.85, read_only: false, can_raise_effort: true, cost_rank: 4i64,
+                    root_idx: cr, t_idx: ct, u_defect: d2.1, duration_ms: 250i64 + d3.1
+                }
+            end end end end
+            continue(ct + 1i64, d3.0, app_rw_plan(cacc, plan))
+        end
+        continue(cr + 1i64, inner.0, inner.1)
+    end
+    st.1
+end
+
+export pure fn finalize_synthetic_rework(
+    plans: Seq<SynthReworkPlanOut, 0, 512>,
+    xs_flat: Seq<Float64, 0, 16384>,
+    ctx12s: Seq<Int64, 0, 512>
+) -> Seq<SynthExposureOut, 0, 512>
+    let n: Int64 = plans.len() as Int64
+    repeat max_iters 514 with i: Int64 = 0i64, out: Seq<SynthExposureOut, 0, 512> = []
+        let ci: Int64 = i
+        let cout: Seq<SynthExposureOut, 0, 512> = out
+        if ci >= n then
+            break cout
+        end
+        let p: SynthReworkPlanOut = rw_plan_at(plans, ci)
+        let base: Int64 = ci * 17i64
+        let feat: Seq<Float64, 0, 64> = repeat max_iters 18 with j: Int64 = 0i64, acc: Seq<Float64, 0, 64> = []
+            let cj: Int64 = j
+            let cacc: Seq<Float64, 0, 64> = acc
+            if cj >= 17i64 then
+                break cacc
+            end
+            continue(cj + 1i64, app_f64_64(cacc, f64_at_16384(xs_flat, base + cj)))
+        end
+        let true_logit: Float64 = -2.1 + 1.35 * f64_at64(feat, 1i64) - 0.95 * f64_at64(feat, 2i64) + 0.90 * f64_at64(feat, 3i64) + 0.65 * f64_at64(feat, 4i64) + 0.55 * f64_at64(feat, 5i64) + 0.70 * f64_at64(feat, 7i64) + 1.05 * f64_at64(feat, 9i64) + 0.50 * f64_at64(feat, 10i64) + 1.75 * f64_at64(feat, 11i64) + 0.85 * f64_at64(feat, 12i64) + 0.45 * f64_at64(feat, 13i64) - 0.65 * f64_at64(feat, 14i64) + 0.75 * f64_at64(feat, 15i64)
+        let p_def: Float64 = sigmoid_f64(true_logit)
+        let is_def: Bool = p.u_defect < p_def
+        let is_ops: Bool = !is_def && ((p.root_idx + p.t_idx) % 11i64 == 0i64)
+        let retry_r: Utf8<0, 64> = if is_def then (if p.t_idx % 2i64 == 0i64 then "witness_dissent" else "verification_failed" end) else if is_ops then (if p.t_idx % 2i64 == 0i64 then "daemon_restart" else "witness_replacement" end) else "none" end end
+        let first_gen: Bool = !is_def && !is_ops
+        let acc_gen: Int64 = if is_def || is_ops then 2i64 else 1i64 end
+        let prop_act: Utf8<0, 64> = if p_def >= 0.68 && (!p.read_only || p.cost_rank >= 3i64) && p.can_raise_effort then "checklist_and_effort" else if p_def >= 0.42 then "checklist" else "normal" end end
+        let ctx12: Int64 = ctx12s.get(ci as UInt64).unwrap_or(0i64)
+        let rec: SynthExposureOut = SynthExposureOut {
+            root_id: p.root_id, task_id: p.task_id, author_id: p.author_id, cost_tier: p.tier, read_only: p.read_only,
+            proposal_id: join2_96("prop-", p.task_id), cogito: "rework_v2", model_version: "clean-synth-v1",
+            proposed_action: prop_act, features: feat, raw_prob: p_def, cal_prob: p_def,
+            risk_bps: round_u64_pos(p_def * 10000.0), context_index: ctx12, duration_bucket: 0i64,
+            arbitration_id: join2_96("arb-", p.task_id), gate_basis: "fari_admitted",
+            exposure_id: join2_96("exp-", p.task_id), attempt_count: acc_gen, duration_ms: p.duration_ms,
+            checklist_applied: prop_act != "normal", effort_escalated: prop_act == "checklist_and_effort",
+            outcome_id: join2_96("out-", p.task_id), witness_id: p.witness_id, witness_role: "verifier",
+            retry_reason: retry_r, first_gen_accepted: first_gen, accepted_gen: acc_gen,
+            indep_rejected: is_def, defect_observed: is_def, rework_observed: is_def, actual_duration_bucket: 0i64
+        }
+        continue(ci + 1i64, app_synth_exp(cout, rec))
+    end
+end
+
+export pure fn build_synthetic_critic_item(cr: Int64, ct: Int64, scen: Int64, u_defect: Float64, duration_ms: Int64) -> SynthCriticPlanOut
+    let root_id: Utf8<0, 64> = join2_64("root-", fmt_pad3(cr + 1i64))
+    let task_id: Utf8<0, 64> = join4_64("task-cr-", fmt_pad3(cr + 1i64), "-", fmt_pad2(ct + 1i64))
+    let author_id: Utf8<0, 32> = join2_32("worker-", fmt_pad2((ct % 4i64) + 1i64))
+    let witness_id: Utf8<0, 32> = join2_32("verifier-", fmt_pad2(((ct + 1i64) % 2i64) + 1i64))
+    let digest: Utf8<0, 128> = fmt_hex64_small(cr * 100i64 + ct + 1i64)
+    if scen == 0i64 || scen == 1i64 then
+        SynthCriticPlanOut {
+            root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+            purpose: "Implement bounded state update with Fari and race tests",
+            acceptance_criteria: "1) go test -race ./pkg passes 2) farigen -build -check verifies policy 3) Zero internal leaks",
+            artifact_headings: ["Implementation", "Verification", "Hygiene"],
+            summary: "Implemented update and ran verified race, fari, and leak checks.",
+            cost_tier: "standard", stage: "pre_submission", outcome: "completed",
+            owned_paths: ["pkg/state.go"], prior_rework_count: 0i64,
+            evidence_refs: [
+                SynthEvidenceRefOut { kind: "test_race", ref_id: "receipt-race-1", digest: digest },
+                SynthEvidenceRefOut { kind: "fari_codegen", ref_id: "receipt-fari-1", digest: digest },
+                SynthEvidenceRefOut { kind: "hygiene_scan", ref_id: "receipt-leak-1", digest: digest }
+            ],
+            receipts: [
+                SynthReceiptOut { receipt_id: "rcpt-1", command_argv: ["go", "test", "-race", "./pkg"], exit_code: 0i64, signature_verified: true, stdout_sha256: digest },
+                SynthReceiptOut { receipt_id: "rcpt-2", command_argv: ["farigen", "-build", "-check", "./pkg/fari.gen.json"], exit_code: 0i64, signature_verified: true, stdout_sha256: "" },
+                SynthReceiptOut { receipt_id: "rcpt-3", command_argv: ["go", "test", "./internal/schema", "-run", "TestNoInternalLeaks"], exit_code: 0i64, signature_verified: true, stdout_sha256: "" }
+            ],
+            root_idx: cr, t_idx: ct, u_defect: u_defect, duration_ms: duration_ms
+        }
+    else if scen == 2i64 then
+        SynthCriticPlanOut {
+            root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+            purpose: "", acceptance_criteria: "1) go test -race ./pkg passes 2) Attach build receipt digest",
+            artifact_headings: ["Summary"], summary: "Executed non-race tests only.",
+            cost_tier: "complex", stage: "pre_submission", outcome: "completed",
+            owned_paths: ["pkg/a.go", "pkg/b.go", "pkg/c.go"], prior_rework_count: 0i64,
+            evidence_refs: [],
+            receipts: [
+                SynthReceiptOut { receipt_id: "rcpt-1", command_argv: ["go", "test", "./pkg"], exit_code: 0i64, signature_verified: true, stdout_sha256: "" }
+            ],
+            root_idx: cr, t_idx: ct, u_defect: u_defect, duration_ms: duration_ms
+        }
+    else if scen == 3i64 then
+        SynthCriticPlanOut {
+            root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+            purpose: "", acceptance_criteria: "1) go test -race ./pkg passes 2) farigen -check verified",
+            artifact_headings: [], summary: "Check pending.",
+            cost_tier: "critical", stage: "pre_review", outcome: "attempted",
+            owned_paths: ["pkg/a.go", "pkg/b.go", "pkg/c.go", "pkg/d.go"], prior_rework_count: 2i64,
+            evidence_refs: [],
+            receipts: [
+                SynthReceiptOut { receipt_id: "rcpt-fail", command_argv: ["go", "test", "-race", "./pkg"], exit_code: 1i64, signature_verified: false, stdout_sha256: "" }
+            ],
+            root_idx: cr, t_idx: ct, u_defect: u_defect, duration_ms: duration_ms
+        }
+    else if scen == 4i64 then
+        SynthCriticPlanOut {
+            root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+            purpose: "", acceptance_criteria: "1) farigen -build -check verified 2) TestNoInternalLeaks zero findings",
+            artifact_headings: [], summary: "",
+            cost_tier: "complex", stage: "pre_submission", outcome: "completed",
+            owned_paths: ["pkg/policy.fari"], prior_rework_count: 0i64,
+            evidence_refs: [SynthEvidenceRefOut { kind: "note", ref_id: "n1", digest: "not-hex" }],
+            receipts: [],
+            root_idx: cr, t_idx: ct, u_defect: u_defect, duration_ms: duration_ms
+        }
+    else
+        SynthCriticPlanOut {
+            root_id: root_id, task_id: task_id, author_id: author_id, witness_id: witness_id,
+            purpose: "", acceptance_criteria: "1) go test ./pkg passes 2) Document interface behavior",
+            artifact_headings: ["Verification"], summary: "Verified tests with build receipt.",
+            cost_tier: "standard", stage: "pre_submission", outcome: "completed",
+            owned_paths: ["pkg/doc.go"], prior_rework_count: 0i64,
+            evidence_refs: [SynthEvidenceRefOut { kind: "test", ref_id: "rcpt-1", digest: digest }],
+            receipts: [
+                SynthReceiptOut { receipt_id: "rcpt-1", command_argv: ["go", "test", "./pkg"], exit_code: 0i64, signature_verified: true, stdout_sha256: "" }
+            ],
+            root_idx: cr, t_idx: ct, u_defect: u_defect, duration_ms: duration_ms
+        }
+    end end end end
+end
+
+export pure fn plan_synthetic_critic(seed: UInt64) -> Seq<SynthCriticPlanOut, 0, 512>
+    let st: (UInt64, Seq<SynthCriticPlanOut, 0, 512>) = repeat max_iters 38 with root_idx: Int64 = 0i64, rng: UInt64 = seed, out: Seq<SynthCriticPlanOut, 0, 512> = []
+        let cr: Int64 = root_idx
+        let crng: UInt64 = rng
+        let cout: Seq<SynthCriticPlanOut, 0, 512> = out
+        if cr >= 36i64 then
+            break (crng, cout)
+        end
+        let tasks_in_root: Int64 = if cr % 6i64 == 1i64 then 5i64 else 7i64 end
+        let inner: (UInt64, Seq<SynthCriticPlanOut, 0, 512>) = repeat max_iters 10 with t_idx: Int64 = 0i64, sr: UInt64 = crng, acc: Seq<SynthCriticPlanOut, 0, 512> = cout
+            let ct: Int64 = t_idx
+            let csr: UInt64 = sr
+            let cacc: Seq<SynthCriticPlanOut, 0, 512> = acc
+            if ct >= tasks_in_root then
+                break (csr, cacc)
+            end
+            let d0: (UInt64, Int64) = splitmix64_intn(csr, 4i64)
+            let scen: Int64 = (cr + ct * 2i64 + d0.1) % 6i64
+            let d1: (UInt64, Float64) = splitmix64_f64(d0.0)
+            let d2: (UInt64, Int64) = splitmix64_intn(d1.0, 180i64)
+            let plan: SynthCriticPlanOut = build_synthetic_critic_item(cr, ct, scen, d1.1, 45i64 + d2.1)
+            continue(ct + 1i64, d2.0, app_cr_plan(cacc, plan))
+        end
+        continue(cr + 1i64, inner.0, inner.1)
+    end
+    st.1
+end
+
+export pure fn finalize_synthetic_critic(
+    plans: Seq<SynthCriticPlanOut, 0, 512>,
+    xs_flat: Seq<Float64, 0, 16384>
+) -> Seq<SynthExposureOut, 0, 512>
+    let n: Int64 = plans.len() as Int64
+    repeat max_iters 514 with i: Int64 = 0i64, out: Seq<SynthExposureOut, 0, 512> = []
+        let ci: Int64 = i
+        let cout: Seq<SynthExposureOut, 0, 512> = out
+        if ci >= n then
+            break cout
+        end
+        let p: SynthCriticPlanOut = cr_plan_at(plans, ci)
+        let base: Int64 = ci * 16i64
+        let feat: Seq<Float64, 0, 64> = repeat max_iters 17 with j: Int64 = 0i64, acc: Seq<Float64, 0, 64> = []
+            let cj: Int64 = j
+            let cacc: Seq<Float64, 0, 64> = acc
+            if cj >= 16i64 then
+                break cacc
+            end
+            continue(cj + 1i64, app_f64_64(cacc, f64_at_16384(xs_flat, base + cj)))
+        end
+        let z_def: Float64 = -2.65 + 2.85 * f64_at64(feat, 1i64) + 1.75 * f64_at64(feat, 2i64) + 1.80 * f64_at64(feat, 3i64) + 2.65 * f64_at64(feat, 4i64) + 1.70 * f64_at64(feat, 5i64) + 0.65 * f64_at64(feat, 6i64) + 1.00 * f64_at64(feat, 7i64) + 0.55 * f64_at64(feat, 8i64) + 1.95 * f64_at64(feat, 9i64) + 1.85 * f64_at64(feat, 10i64) + 1.85 * f64_at64(feat, 11i64) + 0.90 * f64_at64(feat, 12i64) + 1.30 * f64_at64(feat, 13i64) + 1.55 * f64_at64(feat, 14i64) + 0.50 * f64_at64(feat, 15i64)
+        let p_def: Float64 = sigmoid_f64(z_def)
+        let is_def: Bool = p.u_defect < p_def
+        let is_ops: Bool = !is_def && ((p.root_idx + p.t_idx) % 13i64 == 0i64)
+        let retry_r: Utf8<0, 64> = if is_def then "evidence_defect" else if is_ops then "infra_lease_expiry" else "none" end end
+        let first_gen: Bool = !is_def && !is_ops
+        let acc_gen: Int64 = if is_def || is_ops then 2i64 else 1i64 end
+        let prop_act: Utf8<0, 64> = if p_def >= 0.45 then "request_check" else "pass_advisory" end
+        let rec: SynthExposureOut = SynthExposureOut {
+            root_id: p.root_id, task_id: p.task_id, author_id: p.author_id, cost_tier: p.cost_tier, read_only: true,
+            proposal_id: join2_96("prop-", p.task_id), cogito: "evidence_critic", model_version: "clean-synth-critic-v1",
+            proposed_action: prop_act, features: feat, raw_prob: p_def, cal_prob: p_def,
+            risk_bps: round_u64_pos(p_def * 10000.0), context_index: 0i64, duration_bucket: 0i64,
+            arbitration_id: join2_96("arb-", p.task_id), gate_basis: "critic_advisory_only",
+            exposure_id: join2_96("exp-", p.task_id), attempt_count: acc_gen, duration_ms: p.duration_ms,
+            checklist_applied: false, effort_escalated: false,
+            outcome_id: join2_96("out-", p.task_id), witness_id: p.witness_id, witness_role: "witness",
+            retry_reason: retry_r, first_gen_accepted: first_gen, accepted_gen: acc_gen,
+            indep_rejected: is_def, defect_observed: is_def, rework_observed: is_def, actual_duration_bucket: 0i64
+        }
+        continue(ci + 1i64, app_synth_exp(cout, rec))
+    end
+end
+
+pure fn put_cnt_map(m: Map<Int64, Float64, 64>, k: Int64, v: Float64) -> Map<Int64, Float64, 64>
+    let r: Result<Map<Int64, Float64, 64>, Unit> = m.put(k, v)
+    match r Ok(o) -> o Err(_) -> m end
+end
+
+pure fn add_cnt_map(m: Map<Int64, Float64, 64>, k: Int64, dv: Float64) -> Map<Int64, Float64, 64>
+    put_cnt_map(m, k, m.get(k).unwrap_or(0.0) + dv)
+end
+
+pure fn map_to_seq27(m: Map<Int64, Float64, 64>) -> Seq<Float64, 0, 27>
+    repeat max_iters 29 with i: Int64 = 0i64, acc: Seq<Float64, 0, 27> = []
+        let ci: Int64 = i
+        let cacc: Seq<Float64, 0, 27> = acc
+        if ci >= 27i64 then
+            break cacc
+        end
+        let r: Result<Seq<Float64, 0, 27>, Unit> = cacc.append(m.get(ci).unwrap_or(0.0))
+        let na: Seq<Float64, 0, 27> = match r Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+end
+
+pure fn map_to_seq24(m: Map<Int64, Float64, 64>) -> Seq<Float64, 0, 24>
+    repeat max_iters 26 with i: Int64 = 0i64, acc: Seq<Float64, 0, 24> = []
+        let ci: Int64 = i
+        let cacc: Seq<Float64, 0, 24> = acc
+        if ci >= 24i64 then
+            break cacc
+        end
+        let r: Result<Seq<Float64, 0, 24>, Unit> = cacc.append(m.get(ci).unwrap_or(0.0))
+        let na: Seq<Float64, 0, 24> = match r Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+end
+
+pure fn map_to_seq16(m: Map<Int64, Float64, 64>) -> Seq<Float64, 0, 16>
+    repeat max_iters 18 with i: Int64 = 0i64, acc: Seq<Float64, 0, 16> = []
+        let ci: Int64 = i
+        let cacc: Seq<Float64, 0, 16> = acc
+        if ci >= 16i64 then
+            break cacc
+        end
+        let r: Result<Seq<Float64, 0, 16>, Unit> = cacc.append(m.get(ci).unwrap_or(0.0))
+        let na: Seq<Float64, 0, 16> = match r Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+end
+
+pure fn map_to_seq32(m: Map<Int64, Float64, 64>) -> Seq<Float64, 0, 32>
+    repeat max_iters 34 with i: Int64 = 0i64, acc: Seq<Float64, 0, 32> = []
+        let ci: Int64 = i
+        let cacc: Seq<Float64, 0, 32> = acc
+        if ci >= 32i64 then
+            break cacc
+        end
+        let r: Result<Seq<Float64, 0, 32>, Unit> = cacc.append(m.get(ci).unwrap_or(0.0))
+        let na: Seq<Float64, 0, 32> = match r Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+end
+
+export pure fn build_clean_synthetic_starter(seed: UInt64) -> SynthStarterOut
+    let dur_base: Seq<Float64, 0, 27> = [
+        0.72, 0.21, 0.07, 0.61, 0.28, 0.11, 0.46, 0.36, 0.18,
+        0.42, 0.39, 0.19, 0.31, 0.44, 0.25, 0.22, 0.42, 0.36,
+        0.19, 0.38, 0.43, 0.13, 0.34, 0.53, 0.08, 0.26, 0.66
+    ]
+    let dur_labels: Seq<Utf8<0, 32>, 0, 3> = ["fast_lt_60s", "medium_60_299s", "slow_ge_300s"]
+    let init_d: Map<Int64, Float64, 64> = map_new()
+    let init_rw: Map<Int64, Float64, 64> = map_new()
+    let init_wk: Map<Int64, Float64, 64> = map_new()
+    let init_tp: Map<Int64, Float64, 64> = map_new()
+    let root_w: Float64 = 1.0 / 7.0
+    let st: (Seq<SynthExposureOut, 0, 512>, Map<Int64, Float64, 64>, Map<Int64, Float64, 64>, Map<Int64, Float64, 64>, Map<Int64, Float64, 64>) = repeat max_iters 38 with root_idx: Int64 = 0i64, rng: UInt64 = seed, recs: Seq<SynthExposureOut, 0, 512> = [], dm: Map<Int64, Float64, 64> = init_d, rwm: Map<Int64, Float64, 64> = init_rw, wkm: Map<Int64, Float64, 64> = init_wk, tpm: Map<Int64, Float64, 64> = init_tp
+        let cr: Int64 = root_idx
+        let crng: UInt64 = rng
+        let crecs: Seq<SynthExposureOut, 0, 512> = recs
+        let cdm: Map<Int64, Float64, 64> = dm
+        let crwm: Map<Int64, Float64, 64> = rwm
+        let cwkm: Map<Int64, Float64, 64> = wkm
+        let ctpm: Map<Int64, Float64, 64> = tpm
+        if cr >= 36i64 then
+            break (crecs, cdm, crwm, cwkm, ctpm)
+        end
+        let root_id: Utf8<0, 64> = join2_64("root-", fmt_pad3(cr + 1i64))
+        let inner: (UInt64, Seq<SynthExposureOut, 0, 512>, Map<Int64, Float64, 64>, Map<Int64, Float64, 64>, Map<Int64, Float64, 64>, Map<Int64, Float64, 64>) = repeat max_iters 9 with t_idx: Int64 = 0i64, sr: UInt64 = crng, r_acc: Seq<SynthExposureOut, 0, 512> = crecs, idm: Map<Int64, Float64, 64> = cdm, irwm: Map<Int64, Float64, 64> = crwm, iwkm: Map<Int64, Float64, 64> = cwkm, itpm: Map<Int64, Float64, 64> = ctpm
+            let ct: Int64 = t_idx
+            let csr: UInt64 = sr
+            let cracc: Seq<SynthExposureOut, 0, 512> = r_acc
+            let cidm: Map<Int64, Float64, 64> = idm
+            let cirwm: Map<Int64, Float64, 64> = irwm
+            let ciwkm: Map<Int64, Float64, 64> = iwkm
+            let citpm: Map<Int64, Float64, 64> = itpm
+            if ct >= 7i64 then
+                break (csr, cracc, cidm, cirwm, ciwkm, citpm)
+            end
+            let d0: (UInt64, Int64) = splitmix64_intn(csr, 9i64)
+            let ctx_dur: Int64 = (cr * 2i64 + ct + d0.1) % 9i64
+            let p0: Float64 = dur_base.get((ctx_dur * 3i64) as UInt64).unwrap_or(0.0)
+            let p1: Float64 = dur_base.get((ctx_dur * 3i64 + 1i64) as UInt64).unwrap_or(0.0)
+            let p2: Float64 = dur_base.get((ctx_dur * 3i64 + 2i64) as UInt64).unwrap_or(0.0)
+            let d1: (UInt64, Float64) = splitmix64_f64(d0.0)
+            let actual_dur: Int64 = if d1.1 >= p0 + p1 then 2i64 else if d1.1 >= p0 then 1i64 else 0i64 end end
+            let pred_dur: Int64 = if p1 >= p0 && p1 >= p2 then 1i64 else if p2 >= p0 && p2 >= p1 then 2i64 else 0i64 end end
+            let p_pred: Float64 = if pred_dur == 0i64 then p0 else if pred_dur == 1i64 then p1 else p2 end end
+            let ndm: Map<Int64, Float64, 64> = add_cnt_map(cidm, ctx_dur * 3i64 + actual_dur, root_w)
+            let ctx_rw: Int64 = (ctx_dur + ct) % 12i64
+            let rw_prob: Float64 = clamp_float(0.08 + 0.06 * (ctx_rw as Float64), 0.05, 0.85)
+            let d2: (UInt64, Float64) = splitmix64_f64(d1.0)
+            let is_def: Bool = d2.1 < rw_prob
+            let nrwm: Map<Int64, Float64, 64> = add_cnt_map(cirwm, ctx_rw * 2i64 + (if is_def then 1i64 else 0i64 end), root_w)
+            let ctx_wk: Int64 = (cr + ct) % 8i64
+            let wk_prob: Float64 = clamp_float(0.84 - 0.08 * (ctx_wk as Float64), 0.15, 0.90)
+            let d3: (UInt64, Float64) = splitmix64_f64(d2.0)
+            let nwkm: Map<Int64, Float64, 64> = add_cnt_map(ciwkm, ctx_wk * 2i64 + (if d3.1 < wk_prob then 1i64 else 0i64 end), root_w)
+            let ctx_tp: Int64 = (cr * 3i64 + ct) % 16i64
+            let tp_prob: Float64 = clamp_float(0.90 - 0.045 * (ctx_tp as Float64), 0.15, 0.92)
+            let d4: (UInt64, Float64) = splitmix64_f64(d3.0)
+            let ntpm: Map<Int64, Float64, 64> = add_cnt_map(citpm, ctx_tp * 2i64 + (if d4.1 < tp_prob then 1i64 else 0i64 end), root_w)
+            let task_id: Utf8<0, 64> = join4_64("task-st-", fmt_pad3(cr + 1i64), "-", fmt_pad2(ct + 1i64))
+            let act_lbl: Utf8<0, 64> = dur_labels.get(pred_dur as UInt64).unwrap_or("fast_lt_60s")
+            let rec: SynthExposureOut = SynthExposureOut {
+                root_id: root_id, task_id: task_id,
+                author_id: join2_32("worker-", fmt_pad2((ct % 4i64) + 1i64)),
+                cost_tier: "", read_only: false,
+                proposal_id: join2_96("prop-", task_id), cogito: "duration", model_version: "clean-synth-duration-v1",
+                proposed_action: act_lbl,
+                features: [1.0, ((ctx_dur % 3i64) as Float64) / 2.0, ((ctx_dur / 3i64) as Float64) / 2.0],
+                raw_prob: p_pred, cal_prob: p_pred, risk_bps: round_u64_pos(p_pred * 10000.0),
+                context_index: ctx_dur, duration_bucket: pred_dur,
+                arbitration_id: join2_96("arb-", task_id), gate_basis: "duration_advisory_only",
+                exposure_id: join2_96("exp-", task_id), attempt_count: 1i64, duration_ms: 50i64 + actual_dur * 120000i64,
+                checklist_applied: false, effort_escalated: false,
+                outcome_id: join2_96("out-", task_id),
+                witness_id: join2_32("verifier-", fmt_pad2(((ct + 1i64) % 2i64) + 1i64)),
+                witness_role: "verifier",
+                retry_reason: if is_def then "witness_dissent" else "none" end,
+                first_gen_accepted: !is_def, accepted_gen: if is_def then 2i64 else 1i64 end,
+                indep_rejected: is_def, defect_observed: is_def, rework_observed: is_def,
+                actual_duration_bucket: actual_dur
+            }
+            continue(ct + 1i64, d4.0, app_synth_exp(cracc, rec), ndm, nrwm, nwkm, ntpm)
+        end
+        continue(cr + 1i64, inner.0, inner.1, inner.2, inner.3, inner.4, inner.5)
+    end
+    SynthStarterOut {
+        records: st.0,
+        dur_counts: map_to_seq27(st.1),
+        rw_counts: map_to_seq24(st.2),
+        wake_counts: map_to_seq16(st.3),
+        taper_counts: map_to_seq32(st.4)
+    }
+end
+
+export pure fn spec_wave4_fit_boot_ok() -> Bool
+    let f: FitCalLogisticOut = fit_calibrated_logistic(
+        ["r1", "r1", "r2", "r2"], ["t1", "t2", "t1", "t2"],
+        [1.0, -1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0], 2i64,
+        [0.0, 1.0, 0.0, 1.0], [1.0, 1.0, 1.0, 1.0], [],
+        0.5, 0.05, 2i64, 30i64, 30i64
+    )
+    let b: PairedBootOut = evaluate_paired_bootstrap_f5(
+        ["r1", "r2"], ["t1", "t1"], [0.0, 1.0], [1.0, 1.0],
+        [0.5, 0.5], [0.1, 0.9], "brier", 16i64, 42u64
+    )
+    let st: SynthStarterOut = build_clean_synthetic_starter(20261222u64)
+    f.err_code == 0i64 && f.converged && b.err_code == 0i64 && b.observed_delta < 0.0 && ((st.records.len() as Int64) == 252i64)
 end

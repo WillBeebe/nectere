@@ -6,11 +6,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework/internal/reworkf5"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/rework/internal/trainf5"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 )
 
@@ -568,18 +568,8 @@ func dotV2(w, x FeaturesV2) float64 {
 	return reworkf5.DotF64Seq(w[:], x[:])
 }
 
-func sigmoid(z float64) float64 {
-	if z >= 0 {
-		e := math.Exp(-z)
-		return 1.0 / (1.0 + e)
-	}
-	e := math.Exp(z)
-	return e / (1.0 + e)
-}
-
-func logit(p float64) float64 {
-	return math.Log(p / (1.0 - p))
-}
+func sigmoid(z float64) float64 { return trainf5.SigmoidF64(z) }
+func logit(p float64) float64   { return trainf5.LogitF64(p) }
 
 func clamp01(v float64) float64     { return reworkf5.Clamp01(v) }
 func clampProb(p float64) float64   { return reworkf5.ClampProb(p) }

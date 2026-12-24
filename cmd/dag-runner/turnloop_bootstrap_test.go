@@ -19,7 +19,6 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/v2/internal/engine"
 	"github.com/WillBeebe/nectere/v2/internal/exchange"
-	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/server"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
@@ -152,7 +151,7 @@ func TestDagRunnerTurnLoop_FailClosedOnOverlapGPUShadowAndTestDouble(t *testing.
 		},
 		{
 			name:      "legacy fabrica inventory overlap rejected",
-			overrides: map[string]string{fabricaadmit.InventoryEnv: filepath.Join(dataDir, "inv.json")},
+			overrides: map[string]string{"NECTERE_FABRICA_INVENTORY": filepath.Join(dataDir, "inv.json")},
 			wantErr:   turnloopbootstrap.ErrInventoryOverlap,
 		},
 		{
@@ -619,45 +618,46 @@ func TestDagRunnerTurnLoop_ExchangeServeGuardMatrix(t *testing.T) {
 		}
 	})
 
-	t.Run("enabled_overlapping_exchange_refused_fail_closed", func(t *testing.T) {
+	t.Run("unified_exchange_configs_allowed_and_dir_overlap_rejected", func(t *testing.T) {
 		dataDir := t.TempDir()
 		wsDir := t.TempDir()
-		enabledOverlapPath := writeExCfg(true, 5000, 2048, filepath.Join(t.TempDir(), "overlap-provider-state"))
+		enabledSharedPath := writeExCfg(true, 5000, 2048, filepath.Join(t.TempDir(), "shared-provider-state"))
 
-		// 1. Strict Linux systemd+bwrap rejects any enabled exchange provider.
-		_, err := loadDagRunnerTurnLoopConfig(dataDir, dataDir, "antigravity", "runner-ex-strict", func(k string) string {
+		// 1. Strict Linux systemd+bwrap allows enabled exchange sharing commons.Service.
+		cfgStrict, err := loadDagRunnerTurnLoopConfig(dataDir, dataDir, "antigravity", "runner-ex-strict", func(k string) string {
 			m := map[string]string{
-				turnloopbootstrap.EnvEnable:                "1",
-				turnloopbootstrap.EnvCPUMilli:              "4000",
-				turnloopbootstrap.EnvMemoryMiB:             "4096",
-				turnloopbootstrap.EnvParentCPUMilli:        "8000",
-				turnloopbootstrap.EnvParentMemoryMiB:       "8192",
-				turnloopbootstrap.EnvEnforcementMode:       string(contract.EnforcementCgroupV2SystemdBwrap),
-				turnloopbootstrap.EnvWorkspaces:            wsDir,
-				turnloopbootstrap.EnvAllowDisjointExchange: "true",
-				exchange.ConfigEnv:                         enabledOverlapPath,
+				turnloopbootstrap.EnvEnable:          "1",
+				turnloopbootstrap.EnvCPUMilli:        "4000",
+				turnloopbootstrap.EnvMemoryMiB:       "4096",
+				turnloopbootstrap.EnvParentCPUMilli:  "8000",
+				turnloopbootstrap.EnvParentMemoryMiB: "8192",
+				turnloopbootstrap.EnvEnforcementMode: string(contract.EnforcementCgroupV2SystemdBwrap),
+				turnloopbootstrap.EnvWorkspaces:      wsDir,
+				exchange.ConfigEnv:                   enabledSharedPath,
 			}
 			return m[k]
 		})
-		if !errors.Is(err, turnloopbootstrap.ErrInventoryOverlap) {
-			t.Fatalf("strict systemd enabled exchange: got %v, want ErrInventoryOverlap", err)
+		if err != nil {
+			t.Fatalf("strict systemd unified exchange: %v", err)
+		}
+		if cfgStrict.ComputeConfigPath != enabledSharedPath {
+			t.Fatalf("ComputeConfigPath=%q, want %q", cfgStrict.ComputeConfigPath, enabledSharedPath)
 		}
 
-		// 2. PGID fallback without AllowDisjointExchange rejects enabled exchange.
-		_, err = loadDagRunnerTurnLoopConfig(dataDir, dataDir, "antigravity", "runner-ex-noopt", basePGIDEnv(wsDir, map[string]string{
-			exchange.ConfigEnv: enabledOverlapPath,
-		}))
-		if !errors.Is(err, turnloopbootstrap.ErrInventoryOverlap) {
-			t.Fatalf("PGID without disjoint opt-in: got %v, want ErrInventoryOverlap", err)
+		// 2. PGID fallback without AllowDisjointExchange allows enabled unified exchange.
+		if _, err := loadDagRunnerTurnLoopConfig(dataDir, dataDir, "antigravity", "runner-ex-noopt", basePGIDEnv(wsDir, map[string]string{
+			exchange.ConfigEnv: enabledSharedPath,
+		})); err != nil {
+			t.Fatalf("PGID unified exchange without opt-in: %v", err)
 		}
 
-		// 3. PGID fallback with AllowDisjointExchange but Commons(4000m) + Exchange(5000m) > Parent(8000m) rejects.
-		_, err = loadDagRunnerTurnLoopConfig(dataDir, dataDir, "antigravity", "runner-ex-overcap", basePGIDEnv(wsDir, map[string]string{
-			turnloopbootstrap.EnvAllowDisjointExchange: "true",
-			exchange.ConfigEnv:                         enabledOverlapPath,
+		// 3. Exchange state directory overlapping turnloop directory still fails closed.
+		overlapDirPath := writeExCfg(true, 2000, 2048, filepath.Join(dataDir, "turnloop", "exchange"))
+		_, err = loadDagRunnerTurnLoopConfig(dataDir, dataDir, "antigravity", "runner-ex-dir", basePGIDEnv(wsDir, map[string]string{
+			exchange.ConfigEnv: overlapDirPath,
 		}))
 		if !errors.Is(err, turnloopbootstrap.ErrInventoryOverlap) {
-			t.Fatalf("PGID over-capacity exchange: got %v, want ErrInventoryOverlap", err)
+			t.Fatalf("overlapping exchange dir: got %v, want ErrInventoryOverlap", err)
 		}
 	})
 

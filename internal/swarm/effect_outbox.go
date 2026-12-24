@@ -73,6 +73,7 @@ type EnqueueExternalEffectRequest struct {
 	WinningOptionID   string                `json:"winning_option_id,omitempty"`
 	WinningCommitment string                `json:"winning_commitment,omitempty"`
 	TaskName          string                `json:"task_name,omitempty"`
+	SourceTasks       []string              `json:"source_tasks,omitempty"`
 	IdempotencyKey    string                `json:"idempotency_key,omitempty"`
 	EffectType        string                `json:"effect_type,omitempty"`
 	Target            string                `json:"target,omitempty"`

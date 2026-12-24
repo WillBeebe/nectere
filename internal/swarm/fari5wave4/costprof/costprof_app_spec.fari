@@ -1,0 +1,21 @@
+generator rank_vals
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 6
+end
+
+property costprof_invariants_hold
+    forall r: Int64 from rank_vals
+    max_cases 16
+    shrink_max_steps 4
+    expect spec_verify_costprof(r) == true
+end
+
+scenario costprof_sanity
+    entry spec_verify_costprof
+    seed 42
+    given rank 1
+    at 0ms spec_verify_costprof
+    expect costprof_ok spec_verify_costprof(rank) == true "costprof role tag and 3p verifier alias hold"
+end

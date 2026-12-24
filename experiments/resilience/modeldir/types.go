@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/WillBeebe/forum"
+	"github.com/WillBeebe/comlink/forum"
 )
 
 const (

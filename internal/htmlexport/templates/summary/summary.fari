@@ -1,0 +1,72 @@
+fari 4
+
+choice Intent
+    Noop
+end
+
+record SummaryModel
+    valid_count : Ascii<1,32>
+    unique_sub : Ascii<1,128>
+    ok_count : Ascii<1,32>
+    attention_count : Ascii<1,32>
+    error_count : Ascii<1,32>
+    dup_count : Ascii<1,32>
+    dup_sub : Ascii<1,128>
+    invalid_count : Ascii<1,32>
+    show_dup_callout : Bool
+    dup_callout_text : Utf8<0,512>
+    dedupe_policy : Ascii<1,32>
+    dup_omitted_note : Utf8<0,128>
+    show_invalid_callout : Bool
+    invalid_callout_text : Utf8<0,512>
+end
+
+export surface summary_strip(m: SummaryModel) emits Intent profile "surface-v3"
+    group(class="kpi-grid", label="Summary counts")
+        group(class="kpi-card", label="Valid Reports")
+            text(class="kpi-label", value="Valid Reports")
+            text(class="kpi-value", value=m.valid_count)
+            text(class="kpi-sub", value=m.unique_sub)
+        end
+        group(class=classes("kpi-card", "kpi-ok"), label="OK")
+            text(class="kpi-label", value="OK")
+            text(class="kpi-value", value=m.ok_count)
+            text(class="kpi-sub", value="Healthy checks")
+        end
+        group(class=classes("kpi-card", "kpi-attention"), label="Attention")
+            text(class="kpi-label", value="Attention")
+            text(class="kpi-value", value=m.attention_count)
+            text(class="kpi-sub", value="Warnings / review")
+        end
+        group(class=classes("kpi-card", "kpi-error"), label="Error")
+            text(class="kpi-label", value="Error")
+            text(class="kpi-value", value=m.error_count)
+            text(class="kpi-sub", value="Failed checks")
+        end
+        group(class=classes("kpi-card", "kpi-dup"), label="Duplicates")
+            text(class="kpi-label", value="Duplicates")
+            text(class="kpi-value", value=m.dup_count)
+            text(class="kpi-sub", value=m.dup_sub)
+        end
+        group(class=classes("kpi-card", "kpi-invalid"), label="Invalid Inputs")
+            text(class="kpi-label", value="Invalid Inputs")
+            text(class="kpi-value", value=m.invalid_count)
+            text(class="kpi-sub", value="Rejected before display")
+        end
+    end
+    when m.show_dup_callout
+        group(class=classes("callout", "callout-dup"), label="Duplicate reports detected")
+            text(class="callout-title", value="Duplicate reports detected: ")
+            text(value=m.dup_callout_text)
+            text(value=" Active policy: ")
+            code(value=m.dedupe_policy)
+            text(value=m.dup_omitted_note)
+        end
+    end
+    when m.show_invalid_callout
+        group(class=classes("callout", "callout-invalid"), label="Invalid inputs isolated")
+            text(class="callout-title", value="Invalid inputs isolated: ")
+            text(value=m.invalid_callout_text)
+        end
+    end
+end

@@ -152,6 +152,8 @@ const (
 	ScoreHostSpreadSlotPenalty   int64 = 60
 	ScoreHostAvoidPeerPenalty    int64 = 200
 	ScoreHostVerifierFarmBonus   int64 = 350
+	ScoreHostStandingDeltaMin    int64 = -150
+	ScoreHostStandingDeltaMax    int64 = 150
 	DefaultMaxInboundQueueFactor       = 2
 	ScoreHostSwitchCooldown            = 45 * time.Second
 	ScoreHostStickyTTL                 = 30 * time.Minute
@@ -195,6 +197,14 @@ type TaskProfile struct {
 	SpreadBatch          bool           // when true (batch/pool/verifier spawns), bypass 45s sticky hold & apply per-slot load spreading
 	ReserveSlotKey       string         // optional virtual slot reservation key recorded atomically on selection
 	AvoidPeerCounts      map[string]int // optional soft per-peer anti-affinity counts ("local" or peer number)
+	// PeerStandingDeltas carries advisory Fides standing deltas keyed by peer ID
+	// (clamped to [-150..+150]; soft ranking only — never blocks mesh_only or hard selectors).
+	PeerStandingDeltas map[string]int64
+	// Optional Fabrica / exchange compute quote & credit gates (fail-closed when active).
+	RequireComputeQuote     bool
+	ComputeProfile          string
+	ComputeCreditsRemaining int64
+	PeerCredits             map[string]int64
 	// NodeSelector hard-filters hosts by merged node labels (Kubernetes selector syntax).
 	NodeSelector string
 	// PreferredNodeSelector adds ScoreNodePreferredSelectorBonus to matching hosts.
@@ -423,6 +433,11 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 	if len(profile.RequiredCapabilities) > 0 && !hasAllCapabilitiesFold(capInfo.Capabilities, profile.RequiredCapabilities) {
 		return 0, false, "missing_required_capability"
 	}
+	if !h.IsLocal {
+		if rej := checkComputeQuoteEligibility(peerID, capInfo, profile, cfg.now); rej != "" {
+			return 0, false, rej
+		}
+	}
 	nodeDelta, nodeReject := evaluateNodePlacement(h, &cfg.placement, cfg.now)
 	if nodeReject != "" {
 		return 0, false, nodeReject
@@ -572,8 +587,79 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 			score -= int64(count) * ScoreHostAvoidPeerPenalty
 		}
 	}
+	if len(profile.PeerStandingDeltas) > 0 {
+		standingKey := peerID
+		if h.IsLocal && standingKey != "local" {
+			if _, ok := profile.PeerStandingDeltas[standingKey]; !ok {
+				standingKey = "local"
+			}
+		}
+		if rawDelta, ok := profile.PeerStandingDeltas[standingKey]; ok && rawDelta != 0 {
+			score += clampStandingDelta(rawDelta)
+		}
+	}
 	score += nodeDelta
 	return score, degraded, ""
+}
+
+func clampStandingDelta(delta int64) int64 {
+	if delta < ScoreHostStandingDeltaMin {
+		return ScoreHostStandingDeltaMin
+	}
+	if delta > ScoreHostStandingDeltaMax {
+		return ScoreHostStandingDeltaMax
+	}
+	return delta
+}
+
+// checkComputeQuoteEligibility enforces fail-closed compute quote presence,
+// freshness, profile match, and credit sufficiency when compute quote or
+// credit gating is requested via TaskProfile.
+func checkComputeQuoteEligibility(peerID string, capInfo *HostCapacity, profile *TaskProfile, now time.Time) string {
+	wantProfile := strings.TrimSpace(profile.ComputeProfile)
+	peerCredit, hasPeerCredit := profile.PeerCredits[peerID]
+	requireQuote := profile.RequireComputeQuote || wantProfile != ""
+	checkCredits := requireQuote || profile.ComputeCreditsRemaining != 0 || hasPeerCredit
+	if !requireQuote && !checkCredits {
+		return ""
+	}
+	hasFreshQuote := capInfo != nil && capInfo.ComputeQuote != nil && isFreshComputeQuote(*capInfo.ComputeQuote, now)
+	if !hasFreshQuote {
+		if requireQuote {
+			return "missing_compute_quote"
+		}
+		return ""
+	}
+	q := capInfo.ComputeQuote
+	var requiredCharge int64
+	if wantProfile != "" {
+		found := false
+		for i := range q.Profiles {
+			if strings.EqualFold(strings.TrimSpace(q.Profiles[i].Name), wantProfile) {
+				requiredCharge = q.Profiles[i].MaxCharge
+				found = true
+				break
+			}
+		}
+		if !found {
+			return "missing_compute_quote"
+		}
+	} else if len(q.Profiles) > 0 {
+		for i := range q.Profiles {
+			c := q.Profiles[i].MaxCharge
+			if c > 0 && (requiredCharge == 0 || c < requiredCharge) {
+				requiredCharge = c
+			}
+		}
+	}
+	avail := profile.ComputeCreditsRemaining
+	if hasPeerCredit {
+		avail = peerCredit
+	}
+	if avail < 0 || (requiredCharge > 0 && avail < requiredCharge) {
+		return "insufficient_compute_credit"
+	}
+	return ""
 }
 
 func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCandidate, profile TaskProfile) ScoreHostResult {

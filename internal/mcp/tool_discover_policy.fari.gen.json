@@ -1,0 +1,10 @@
+{
+  "package": "mcp",
+  "programs": [
+    {
+      "source": "tool_discover_policy.fari",
+      "func": "Decide",
+      "output": "tool_discover_policy_gen.go"
+    }
+  ]
+}

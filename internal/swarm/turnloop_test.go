@@ -2799,3 +2799,75 @@ func TestTurnLoopReviewerZeroWakeTypedRejectionsAndUnchangedRevision(t *testing.
 		t.Fatalf("reviewer race zero-wake bumped workforceRev from %d to %d", wfRevBeforeRace, wfRevAfterRace)
 	}
 }
+
+func TestTurnLoop_GuidedReviewHoldsReadyTasksUntilVerifiersEnrolled(t *testing.T) {
+	ctx := context.Background()
+	mgr, _, dir := newTurnLoopTestManager(t, 16)
+	clk := contract.NewFakeClock(time.Date(2026, 12, 23, 15, 0, 0, 0, time.UTC), "boot-guided-tl")
+
+	coordConv := "conv-coord-guided-tl"
+	snap, err := mgr.InitSwarm(ctx, InitSwarmRequest{
+		CoordinatorConvID:   coordConv,
+		Title:               "Guided Review TurnLoop Guard",
+		GoalPurpose:         "Prevent duplicate worker expand waves before verifiers enroll",
+		GuidedReview:        true,
+		DefaultWitnessCount: 1,
+		AutoDispatch:        boolPtr(false),
+	})
+	if err != nil {
+		t.Fatalf("InitSwarm: %v", err)
+	}
+	if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
+		{Name: "t_design", Purpose: "Design module", OwnedPaths: []string{"pkg/a.go"}},
+		{Name: "t_impl", Purpose: "Implement module", OwnedPaths: []string{"pkg/b.go"}},
+	}); err != nil {
+		t.Fatalf("CreateTasksBatch: %v", err)
+	}
+
+	ctrl, err := mgr.EnableTurnLoop(ctx, TurnLoopConfig{
+		DBPath:           filepath.Join(dir, "tl-guided.sqlite"),
+		Clock:            clk,
+		HostRuntime:      contract.RuntimeCodex,
+		DriverHooksWired: true,
+		DisableAutoHooks: true,
+	})
+	if err != nil {
+		t.Fatalf("EnableTurnLoop: %v", err)
+	}
+
+	// 1. With 0 verifiers enrolled under guided_review=true, both tasks must be
+	// held in BlockedTasks (0 ReadyTasks, 0 filterAssignableReadyTasks) so
+	// TurnLoop never fires duplicate @tlw-* expand waves.
+	st0, err := ctrl.ReadSwarmState(ctx, snap.SwarmID)
+	if err != nil {
+		t.Fatalf("ReadSwarmState(no verifiers): %v", err)
+	}
+	if len(st0.Frontier.ReadyTasks) != 0 {
+		t.Fatalf("expected 0 ReadyTasks before verifiers enroll, got %+v", st0.Frontier.ReadyTasks)
+	}
+	if len(st0.Frontier.BlockedTasks) != 2 {
+		t.Fatalf("expected 2 BlockedTasks waiting on verifiers, got %+v", st0.Frontier.BlockedTasks)
+	}
+	if assignable := ctrl.filterAssignableReadyTasks(snap.SwarmID, []string{"t_design", "t_impl"}); len(assignable) != 0 {
+		t.Fatalf("expected filterAssignableReadyTasks to withhold tasks without verifiers, got %v", assignable)
+	}
+
+	// 2. Once an independent verifier enrolls, both tasks immediately become
+	// ready and assignable on the next ReadSwarmState.
+	if _, err := mgr.SpawnMember(ctx, SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "ver-1",
+		Role: RoleVerifier, StartParked: true, Brief: "Independent verifier",
+	}); err != nil {
+		t.Fatalf("SpawnMember(ver-1): %v", err)
+	}
+	st1, err := ctrl.ReadSwarmState(ctx, snap.SwarmID)
+	if err != nil {
+		t.Fatalf("ReadSwarmState(with verifier): %v", err)
+	}
+	if len(st1.Frontier.ReadyTasks) != 2 {
+		t.Fatalf("expected 2 ReadyTasks after verifier enrolled, got %+v", st1.Frontier.ReadyTasks)
+	}
+	if assignable := ctrl.filterAssignableReadyTasks(snap.SwarmID, []string{"t_design", "t_impl"}); len(assignable) != 2 {
+		t.Fatalf("expected 2 assignable tasks after verifier enrolled, got %v", assignable)
+	}
+}

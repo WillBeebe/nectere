@@ -468,6 +468,7 @@ func (m *Manager) EnqueueExternalEffect(ctx context.Context, req EnqueueExternal
 			EffectID: effectID, SwarmID: ls.swarmID, Namespace: ns, Action: req.Action,
 			AgreementID: agreementID, AccordGateID: accordGateID, AccordID: accordID, AccordHead: accordHead,
 			WinningOptionID: winningOpt, WinningCommitment: winningCommit, TaskName: req.TaskName,
+			SourceTasks:    slices.Clone(req.SourceTasks),
 			IdempotencyKey: req.IdempotencyKey, EffectType: req.EffectType, Target: req.Target,
 			CanonicalPayload: canonicalPayload, PayloadSHA256: payloadSHA, Evidence: evidence,
 			OutboxOperationID: outboxOpID, RequestedBy: requestedBy, DryRun: req.DryRun,
@@ -539,6 +540,9 @@ func (m *Manager) ApplyExternalEffect(ctx context.Context, req ApplyExternalEffe
 	}
 
 	if err := m.verifyDurableAccordEffect(eo.swarmID, record); err != nil {
+		return nil, err
+	}
+	if err := m.verifyReleaseQuorumGate(eo.swarmID, record); err != nil {
 		return nil, err
 	}
 	now := time.Now().UTC()
@@ -820,6 +824,12 @@ func (m *Manager) reconcilePendingEffectsInternal(ctx context.Context, swarmID s
 		}
 
 		if err := m.verifyDurableAccordEffect(eo.swarmID, rec); err != nil {
+			report.Quarantined++
+			report.Records = append(report.Records, m.quarantineEffectAndAlert(eo, effectID, err.Error()))
+			unlock()
+			continue
+		}
+		if err := m.verifyReleaseQuorumGate(eo.swarmID, rec); err != nil {
 			report.Quarantined++
 			report.Records = append(report.Records, m.quarantineEffectAndAlert(eo, effectID, err.Error()))
 			unlock()

@@ -79,6 +79,41 @@ var (
 	ErrNoSQLiteDriver = errors.New("buildbroker: no SQLite database/sql driver registered")
 )
 
+// ProvenanceIdentity identifies the operator, host, and isolation domain
+// attached to Tier-1 Speculum provenance attestations.
+type ProvenanceIdentity struct {
+	OperatorID      string `json:"operator_id,omitempty"`
+	HostID          string `json:"host_id,omitempty"`
+	IsolationDomain string `json:"isolation_domain,omitempty"`
+}
+
+// AttestationRef carries an optional Tier-1 Speculum attestation envelope and
+// verification metadata attached to a BuildBroker run without introducing any
+// internal or third-party imports into internal/buildbroker.
+type AttestationRef struct {
+	EnvelopeJSON  json.RawMessage `json:"envelope_json,omitempty"`
+	Digest        string          `json:"digest,omitempty"`
+	Verdict       string          `json:"verdict,omitempty"` // "attested" | "unverifiable" | "error"
+	PublicKeyJSON json.RawMessage `json:"public_key_json,omitempty"`
+	SignerID      string          `json:"signer_id,omitempty"`
+	Reason        string          `json:"reason,omitempty"`
+}
+
+// Clone returns a deep copy of a.
+func (a *AttestationRef) Clone() *AttestationRef {
+	if a == nil {
+		return nil
+	}
+	cp := *a
+	if a.EnvelopeJSON != nil {
+		cp.EnvelopeJSON = append(json.RawMessage(nil), a.EnvelopeJSON...)
+	}
+	if a.PublicKeyJSON != nil {
+		cp.PublicKeyJSON = append(json.RawMessage(nil), a.PublicKeyJSON...)
+	}
+	return &cp
+}
+
 // ExecutionReceipt is the Ed25519-signed attestation of a brokered command run.
 type ExecutionReceipt struct {
 	Domain               string         `json:"domain"`

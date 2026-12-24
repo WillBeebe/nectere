@@ -1,0 +1,19 @@
+fari 2
+# Cross-plugin dynamic tool discovery tier and schema-budget policy.
+# Classifies normalized relevance scores (0..100) and read-only/role safety
+# into crisp exposure tiers so agents pay minimal prompt schema tokens.
+
+decision tool_discover_tier
+    input score_band ""
+    input role_allowed true
+    input include_weak false
+
+    match role_allowed | score_band | include_weak
+        false | _          | _     -> deny because "Tool is outside the caller's role profile."
+        true  | "exact"    | _     -> grant "exact" because "Exact tool name or high-confidence intent match."
+        true  | "strong"   | _     -> grant "strong" because "Strong cross-plugin semantic and parameter match."
+        true  | "moderate" | _     -> grant "moderate" because "Relevant candidate; return compact parameter summary."
+        true  | "weak"     | true  -> grant "weak" because "Low-confidence candidate requested via include_weak."
+        _     | _          | _     -> deny because "Below relevance cutoff; omit to save prompt context tokens."
+    end
+end

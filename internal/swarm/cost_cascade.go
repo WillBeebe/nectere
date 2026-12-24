@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/cascade"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/placement"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/resources"
 )
@@ -140,30 +142,21 @@ func buildCascadeEvalContext(models []lsclient.ModelInfo, bc *BucketQuotaControl
 
 func buildCascadeEvalContextWithProfile(models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot, now time.Time, profile string) *cascadeEvalContext {
 	if now.IsZero() {
-		now = time.Now()
-		if bc != nil {
-			now = bc.now()
-		}
+		now = bc.now()
 	}
 	prof := currentCompiledProfile()
 	agg := aggregateModelBucketsWithProfile(models, now, prof, profile)
-	byEnum := make(map[string]lsclient.ModelInfo, len(models))
-	byLabel := make(map[string]lsclient.ModelInfo, len(models))
-	byAliasHint := make(map[string]lsclient.ModelInfo, len(models))
+	byEnum, byLabel, byAliasHint := make(map[string]lsclient.ModelInfo, len(models)), make(map[string]lsclient.ModelInfo, len(models)), make(map[string]lsclient.ModelInfo, len(models))
 	for _, m := range models {
 		if enum := strings.TrimSpace(m.ModelEnum); enum != "" {
 			byEnum[strings.ToUpper(enum)] = m
 		}
-		if lbl := strings.ToLower(strings.TrimSpace(m.Label)); lbl != "" {
-			if _, exists := byLabel[lbl]; !exists {
-				byLabel[lbl] = m
-			}
+		if lbl := strings.ToLower(strings.TrimSpace(m.Label)); lbl != "" && byLabel[lbl].ModelEnum == "" {
+			byLabel[lbl] = m
 		}
 		for _, h := range m.AliasHints {
-			if hl := strings.ToLower(strings.TrimSpace(h)); hl != "" {
-				if _, exists := byAliasHint[hl]; !exists {
-					byAliasHint[hl] = m
-				}
+			if hl := strings.ToLower(strings.TrimSpace(h)); hl != "" && byAliasHint[hl].ModelEnum == "" {
+				byAliasHint[hl] = m
 			}
 		}
 	}
@@ -172,11 +165,7 @@ func buildCascadeEvalContextWithProfile(models []lsclient.ModelInfo, bc *BucketQ
 			bv.recent429s = bc.Recent429Count(bid)
 		}
 	}
-	return &cascadeEvalContext{
-		prof: prof, models: models, byEnum: byEnum, byLabel: byLabel, byAliasHint: byAliasHint,
-		bucketMeta: agg.metaMap, buckets: agg.byBucket,
-		now: now, cong: cong, live3PCount: agg.live3PCount, has3PCatalog: agg.has3PCatalog,
-	}
+	return &cascadeEvalContext{prof: prof, models: models, byEnum: byEnum, byLabel: byLabel, byAliasHint: byAliasHint, bucketMeta: agg.metaMap, buckets: agg.byBucket, now: now, cong: cong, live3PCount: agg.live3PCount, has3PCatalog: agg.has3PCatalog}
 }
 
 func (e *cascadeEvalContext) modelByEnum(enum string) (lsclient.ModelInfo, bool) {
@@ -252,27 +241,30 @@ func (e *cascadeEvalContext) isBucketFrozenForFloor(bv *cascadeBucketView, floor
 }
 
 func (e *cascadeEvalContext) isModelAvailableForQuotaClass(m lsclient.ModelInfo, quotaClass, role string, floorPct float64, requireAboveSoft, overflowOnly bool) bool {
-	if m.Disabled {
-		return false
+	in := cascade.F5CascadeAvailIn{
+		Disabled: m.Disabled, FloorPct: f5FiniteOrZero(floorPct), RequireAboveSoft: requireAboveSoft,
+		UsesReserve: UsesVerifierReserve(quotaClass, role), OverflowOnly: overflowOnly,
+		VerifierReservePct: f5FiniteOrZero(VerifierReservePct()),
 	}
-	bv := e.bucketOfModel(m)
-	if bv == nil {
-		return true
+	if bv := e.bucketOfModel(m); bv != nil {
+		in.HasBucket = true
+		in.BucketDisabledAll, in.BucketFrozen, in.Expired = bv.disabledAll, bv.frozen, bv.expired
+		in.QuotaKnown, in.QuotaPct = bv.quotaKnown, f5FiniteOrZero(bv.quotaPct)
+		in.Recent429s = int64(bv.recent429s)
+		in.SoftFloorPct = f5FiniteOrZero(resources.SoftQuotaFloorPctForFamily(bv.meta.Family))
+		in.VerifierReserveActive = bv.verifierReserveActive
 	}
-	if e.isBucketFrozenForFloor(bv, floorPct) || isBucketRateLimited429(bv) {
-		return false
-	}
-	if requireAboveSoft && !bv.expired && bv.quotaKnown && bv.quotaPct <= resources.SoftQuotaFloorPctForFamily(bv.meta.Family) {
-		return false
-	}
-	if !UsesVerifierReserve(quotaClass, role) && (bv.verifierReserveActive || (overflowOnly && !bv.expired && bv.quotaKnown && bv.quotaPct <= VerifierReservePct())) {
-		return false
-	}
-	return true
+	ok, err := cascade.TryAppIsModelAvailable(in)
+	return err == nil && ok
 }
 
-func matchModelInCatalog(models []lsclient.ModelInfo, query string) (lsclient.ModelInfo, string, bool) {
-	return matchModelInCatalogWithProfile(models, query, currentCompiledProfile())
+func findModelWhere(models []lsclient.ModelInfo, pred func(lsclient.ModelInfo) bool) (lsclient.ModelInfo, bool) {
+	for _, m := range models {
+		if pred(m) {
+			return m, true
+		}
+	}
+	return lsclient.ModelInfo{}, false
 }
 
 func matchModelInCatalogWithProfile(models []lsclient.ModelInfo, query string, prof *compiledProfile) (lsclient.ModelInfo, string, bool) {
@@ -280,55 +272,44 @@ func matchModelInCatalogWithProfile(models []lsclient.ModelInfo, query string, p
 	if q == "" {
 		return lsclient.ModelInfo{}, "", false
 	}
+	hasAlias := func(m lsclient.ModelInfo, target string) bool {
+		return slices.ContainsFunc(m.AliasHints, func(h string) bool { return strings.EqualFold(strings.TrimSpace(h), target) })
+	}
 	if entry, ok := prof.lookup(q); ok {
-		for _, m := range models {
-			if strings.EqualFold(strings.TrimSpace(m.ModelEnum), entry.enum) {
-				return m, prof.canonicalAliasForModel(m), true
-			}
+		if m, hit := findModelWhere(models, func(m lsclient.ModelInfo) bool { return strings.EqualFold(strings.TrimSpace(m.ModelEnum), entry.enum) }); hit {
+			return m, prof.canonicalAliasForModel(m), true
 		}
-		for _, m := range models {
-			if strings.EqualFold(strings.TrimSpace(m.Label), entry.label) ||
-				slices.ContainsFunc(m.AliasHints, func(h string) bool { return strings.EqualFold(strings.TrimSpace(h), entry.alias) }) {
-				return m, entry.alias, true
-			}
+		if m, hit := findModelWhere(models, func(m lsclient.ModelInfo) bool {
+			return strings.EqualFold(strings.TrimSpace(m.Label), entry.label) || hasAlias(m, entry.alias)
+		}); hit {
+			return m, entry.alias, true
 		}
 	}
 	qLow := strings.ToLower(q)
 	for _, pred := range []func(lsclient.ModelInfo) bool{
 		func(m lsclient.ModelInfo) bool { return strings.EqualFold(strings.TrimSpace(m.ModelEnum), q) },
 		func(m lsclient.ModelInfo) bool { return strings.EqualFold(strings.TrimSpace(m.Label), q) },
-		func(m lsclient.ModelInfo) bool {
-			return slices.ContainsFunc(m.AliasHints, func(h string) bool { return strings.EqualFold(strings.TrimSpace(h), qLow) })
-		},
+		func(m lsclient.ModelInfo) bool { return hasAlias(m, qLow) },
 		func(m lsclient.ModelInfo) bool { return strings.Contains(strings.ToLower(m.Label), qLow) },
 	} {
-		for _, m := range models {
-			if pred(m) {
-				return m, prof.canonicalAliasForModel(m), true
-			}
+		if m, hit := findModelWhere(models, pred); hit {
+			return m, prof.canonicalAliasForModel(m), true
 		}
 	}
 	return lsclient.ModelInfo{}, "", false
 }
 
 func decisionFromModel(e *cascadeEvalContext, m lsclient.ModelInfo, alias, operator string, cascaded, fallbackFrom3P bool, warning, note string) CascadeDecision {
-	var prof *compiledProfile
+	prof := currentCompiledProfile()
 	if e != nil && e.prof != nil {
 		prof = e.prof
-	} else {
-		prof = currentCompiledProfile()
 	}
 	alias = nonEmpty(alias, prof.canonicalAliasForModel(m))
-	enrolled := prof.autoEnrollModel(m)
-	bid := ""
+	enrolled, bid, bucketPct := prof.autoEnrollModel(m), "", -1.0
 	if e != nil {
 		bid = e.bucketMeta[strings.TrimSpace(m.ModelEnum)].BucketID
 	}
-	if bid == "" {
-		bid = staticOrUnmappedBucketID(prof, m.ModelEnum, m.Label, enrolled.family)
-	}
-	wtuWeight := prof.modelWTUWeight(m.Label, m.ModelEnum, alias)
-	bucketPct := -1.0
+	bid = nonEmpty(bid, staticOrUnmappedBucketID(prof, m.ModelEnum, m.Label, enrolled.family))
 	var hoursToReset, targetPacePct float64
 	if e != nil {
 		if bv := e.buckets[bid]; bv != nil {
@@ -337,30 +318,18 @@ func decisionFromModel(e *cascadeEvalContext, m lsclient.ModelInfo, alias, opera
 			}
 			if !bv.expired && !bv.resetAt.IsZero() {
 				hoursToReset = max(0.0, bv.resetAt.Sub(e.now).Hours())
-				windowHours := placement.ResolveWindowHours(bv.meta.Window)
-				hoursLeft := max(0.25, min(windowHours, hoursToReset))
-				targetPacePct = placement.TargetPaceRemainingPct(bv.freezeFloorPct, hoursLeft, windowHours, 10.0)
+				winH := placement.ResolveWindowHours(bv.meta.Window)
+				targetPacePct = placement.TargetPaceRemainingPct(bv.freezeFloorPct, max(0.25, min(winH, hoursToReset)), winH, 10.0)
 			}
 		}
 	} else if m.QuotaKnown {
 		bucketPct = m.QuotaPct
 	}
 	return CascadeDecision{
-		Resolved:        lsclient.ResolvedModel{Enum: m.ModelEnum, Label: m.Label, Warning: warning},
-		Alias:           alias,
-		BucketID:        bid,
-		Family:          enrolled.family,
-		Checkpoint:      prof.inferCheckpoint(m.Label, m.ModelEnum, alias),
-		Operator:        operator,
-		Warning:         warning,
-		Note:            note,
-		TelemetryReason: operator,
-		BucketPct:       bucketPct,
-		HoursToReset:    hoursToReset,
-		TargetPacePct:   targetPacePct,
-		WTUWeight:       wtuWeight,
-		Cascaded:        cascaded,
-		FallbackFrom3P:  fallbackFrom3P,
+		Resolved: lsclient.ResolvedModel{Enum: m.ModelEnum, Label: m.Label, Warning: warning}, Alias: alias, BucketID: bid, Family: enrolled.family,
+		Checkpoint: prof.inferCheckpoint(m.Label, m.ModelEnum, alias), Operator: operator, Warning: warning, Note: note, TelemetryReason: operator,
+		BucketPct: bucketPct, HoursToReset: hoursToReset, TargetPacePct: targetPacePct, WTUWeight: prof.modelWTUWeight(m.Label, m.ModelEnum, alias),
+		Cascaded: cascaded, FallbackFrom3P: fallbackFrom3P,
 	}
 }
 
@@ -380,97 +349,74 @@ func makeAvoidCheckpointSet(avoid []string) map[string]bool {
 
 // GoogleFallbackFor3P selects the best healthy equivalent-rank Google model when
 // 3P (Anthropic) quota is exhausted (<=2%) or all 3P variants are disabled.
-func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot) (lsclient.ResolvedModel, string, bool) {
-	prof := currentCompiledProfile()
-	avoid, targetRank := makeAvoidCheckpointSet(avoidCheckpoints), max(2, min(4, rank))
+func appendFlashNextRungs(prof *compiledProfile, dst []string) []string {
+	for _, r2 := range prof.googleByRank[2] {
+		if e2, ok := prof.entryByUpperEnum[strings.ToUpper(r2)]; ok && prof.isFlashNextBucket(e2.bucketID) && !slices.Contains(dst, r2) {
+			dst = append(dst, r2)
+		}
+	}
+	return dst
+}
 
+func buildFallbackCands(prof *compiledProfile, eval *cascadeEvalContext, avoid map[string]bool, enums []string, resolvedModels *[]lsclient.ModelInfo) []placement.FallbackCandidate {
+	out := make([]placement.FallbackCandidate, len(enums))
+	for i, enum := range enums {
+		m, ok := eval.modelByEnum(enum)
+		if !ok {
+			out[i] = placement.FallbackCandidate{Index: -1, Disabled: true}
+			continue
+		}
+		*resolvedModels = append(*resolvedModels, m)
+		c := placement.FallbackCandidate{Index: len(*resolvedModels) - 1, Rank: prof.inferCostRank(m.Label, m.ModelEnum, ""), Disabled: m.Disabled, Avoid: avoid[prof.inferCheckpoint(m.Label, m.ModelEnum, "")], Degraded: eval.cong.IsDegraded(m.ModelEnum, m.Label)}
+		if bv := eval.bucketOfModel(m); bv != nil {
+			c.Frozen, c.Recent429s, c.QuotaKnown, c.QuotaPct, c.IsWTU = bv.frozen || bv.disabledAll || isBucketRateLimited429(bv), bv.recent429s, bv.quotaKnown, bv.quotaPct, strings.EqualFold(bv.meta.Unit, "WTU")
+		}
+		out[i] = c
+	}
+	return out
+}
+
+func GoogleFallbackFor3P(rank int, avoidCheckpoints []string, models []lsclient.ModelInfo, bc *BucketQuotaController, cong CongestionSnapshot) (lsclient.ResolvedModel, string, bool) {
+	prof, avoid, targetRank := currentCompiledProfile(), makeAvoidCheckpointSet(avoidCheckpoints), max(2, min(4, rank))
 	primaryEnums := slices.Clone(prof.googleByRank[targetRank])
 	if targetRank == 3 {
-		var withFlashNext []string
-		insertedFlash := false
+		var withFlash []string
+		inserted := false
 		for _, en := range primaryEnums {
-			e := prof.entryByUpperEnum[strings.ToUpper(en)]
-			if !insertedFlash && prof.isBucketWTU(e.bucketID) {
-				for _, r2 := range prof.googleByRank[2] {
-					if e2, ok := prof.entryByUpperEnum[strings.ToUpper(r2)]; ok && prof.isFlashNextBucket(e2.bucketID) && !slices.Contains(withFlashNext, r2) {
-						withFlashNext = append(withFlashNext, r2)
-					}
-				}
-				insertedFlash = true
+			if e := prof.entryByUpperEnum[strings.ToUpper(en)]; !inserted && prof.isBucketWTU(e.bucketID) {
+				withFlash, inserted = appendFlashNextRungs(prof, withFlash), true
 			}
-			withFlashNext = append(withFlashNext, en)
+			withFlash = append(withFlash, en)
 		}
-		if !insertedFlash {
-			for _, r2 := range prof.googleByRank[2] {
-				if e2, ok := prof.entryByUpperEnum[strings.ToUpper(r2)]; ok && prof.isFlashNextBucket(e2.bucketID) && !slices.Contains(withFlashNext, r2) {
-					withFlashNext = append(withFlashNext, r2)
-				}
-			}
+		if !inserted {
+			withFlash = appendFlashNextRungs(prof, withFlash)
 		}
-		primaryEnums = withFlashNext
+		primaryEnums = withFlash
 	}
-	var backupEnums []string
-	switch targetRank {
-	case 2:
-		backupEnums = slices.Concat(prof.googleByRank[3], prof.googleByRank[4], prof.googleByRank[1])
-	case 3:
-		backupEnums = slices.Concat(prof.googleByRank[4], prof.googleByRank[2])
-	default:
-		backupEnums = slices.Concat(prof.googleByRank[3], prof.googleByRank[2])
-	}
-
 	if len(models) == 0 {
-		for _, noAvoid := range []bool{true, false} {
+		for _, checkAvoid := range []bool{true, false} {
 			for _, enum := range primaryEnums {
-				if e, ok := prof.lookup(enum); ok && (!noAvoid || !avoid[prof.inferCheckpoint(e.label, e.enum, "")]) {
+				if e, ok := prof.lookup(enum); ok && (!checkAvoid || !avoid[prof.inferCheckpoint(e.label, e.enum, "")]) {
 					return lsclient.ResolvedModel{Enum: e.enum, Label: e.label}, e.alias, true
 				}
 			}
 		}
 		return lsclient.ResolvedModel{}, "", false
 	}
-	eval := buildCascadeEvalContext(models, bc, cong, time.Time{})
-	softFloor := resources.SoftQuotaFloorPctForFamily("google")
-	var resolvedModels []lsclient.ModelInfo
-	buildFallbackCands := func(enums []string) []placement.FallbackCandidate {
-		out := make([]placement.FallbackCandidate, len(enums))
-		for i, enum := range enums {
-			m, ok := eval.modelByEnum(enum)
-			if !ok {
-				out[i] = placement.FallbackCandidate{Index: -1, Disabled: true}
-				continue
-			}
-			idx := len(resolvedModels)
-			resolvedModels = append(resolvedModels, m)
-			bv := eval.bucketOfModel(m)
-			var frozen, quotaKnown, isWTU bool
-			var recent429s int
-			var quotaPct float64
-			if bv != nil {
-				frozen = bv.frozen || bv.disabledAll || isBucketRateLimited429(bv)
-				recent429s = bv.recent429s
-				quotaKnown = bv.quotaKnown
-				quotaPct = bv.quotaPct
-				isWTU = strings.EqualFold(bv.meta.Unit, "WTU")
-			}
-			out[i] = placement.FallbackCandidate{
-				Index:      idx,
-				Rank:       prof.inferCostRank(m.Label, m.ModelEnum, ""),
-				Disabled:   m.Disabled,
-				Frozen:     frozen,
-				Recent429s: recent429s,
-				Avoid:      avoid[prof.inferCheckpoint(m.Label, m.ModelEnum, "")],
-				Degraded:   cong.IsDegraded(m.ModelEnum, m.Label),
-				QuotaKnown: quotaKnown,
-				QuotaPct:   quotaPct,
-				IsWTU:      isWTU,
-			}
-		}
-		return out
+	backupEnums := map[int][]string{
+		2: slices.Concat(prof.googleByRank[3], prof.googleByRank[4], prof.googleByRank[1]),
+		3: slices.Concat(prof.googleByRank[4], prof.googleByRank[2]),
+	}[targetRank]
+	if backupEnums == nil {
+		backupEnums = slices.Concat(prof.googleByRank[3], prof.googleByRank[2])
 	}
-	primaryCands := buildFallbackCands(primaryEnums)
-	backupCands := buildFallbackCands(backupEnums)
-	picked, ok := placement.SelectGoogleFallbackFor3P(primaryCands, backupCands, targetRank, softFloor)
+	eval := buildCascadeEvalContext(models, bc, cong, time.Time{})
+	var resolvedModels []lsclient.ModelInfo
+	picked, ok := placement.SelectGoogleFallbackFor3P(
+		buildFallbackCands(prof, eval, avoid, primaryEnums, &resolvedModels),
+		buildFallbackCands(prof, eval, avoid, backupEnums, &resolvedModels),
+		targetRank, resources.SoftQuotaFloorPctForFamily("google"),
+	)
 	if !ok || picked.Index < 0 || picked.Index >= len(resolvedModels) {
 		return lsclient.ResolvedModel{}, "", false
 	}
@@ -515,17 +461,11 @@ func prependRung(prof *compiledProfile, primEnum string, rungs []cascadeRung) []
 }
 
 func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto bool, effectiveTier string) cascadeProfile {
-	prof := eval.prof
-	role := strings.TrimSpace(req.Role)
+	prof, role, requested := eval.prof, strings.TrimSpace(req.Role), strings.TrimSpace(req.Requested)
 	qc := EffectiveQuotaClass(req.QuotaClass, role)
 	verifier, orchestrator := qc == QuotaClassVerifier, strings.EqualFold(role, "orchestrator")
-	requested := strings.TrimSpace(req.Requested)
-	if effectiveTier == "" && isAuto {
-		effectiveTier = placement.QuotaClassDefaultTier(qc)
-	}
-
 	var reqEnum, reqLabel, reqFam string
-	reqRank := 0
+	var reqRank int
 	if !isAuto && requested != "" {
 		if m, _, ok := matchModelInCatalogWithProfile(eval.models, requested, prof); ok {
 			enrolled := prof.autoEnrollModel(m)
@@ -534,42 +474,37 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 			reqEnum, reqLabel, reqFam, reqRank, _ = resolveModelOrInfer(requested)
 		}
 	}
-
 	reqEntry, reqKnown := prof.entryByUpperEnum[strings.ToUpper(strings.TrimSpace(reqEnum))]
 	if reqKnown && reqEntry.rank > 0 {
 		reqRank = reqEntry.rank
 	} else if reqRank <= 0 && reqEnum != "" {
 		reqRank = prof.inferCostRank(nonEmpty(reqLabel, requested), reqEnum, requested)
 	}
-
-	liteAliasQuery := IsLiteCascadeQuery(requested)
-	isConcreteLiteReq := !verifier && !isAuto && !liteAliasQuery && reqEnum != "" && reqRank == 1 && !placement.Is3PQuotaFamily(reqFam)
-	if liteAliasQuery || (!verifier && isAuto && effectiveTier == CostTierTrivial) || isConcreteLiteReq {
+	_, hasOpenAIVer := prof.raw.CascadeProfiles["openai-verifier"]
+	profOut, _ := cascade.TryAppEvalResolveCascadeProfile(
+		verifier, orchestrator, isAuto, f5LowUTF8(effectiveTier, 32), f5LowUTF8(placement.QuotaClassDefaultTier(qc), 32),
+		IsLiteCascadeQuery(requested), reqEnum != "", f5LowUTF8(reqFam, 32), placement.Is3PQuotaFamily(reqFam),
+		reqKnown, int64(reqRank), reqKnown && prof.isProNextBucket(reqEntry.bucketID),
+		reqKnown && prof.isWTUOffloadBucket(reqEntry.bucketID), hasOpenAIVer, req.NoWidthDowngrade, int64(req.WorkerWidth),
+	)
+	if profOut.UseTrivial {
 		floorPct := LiteQuotaFloorPct()
-		liteEnum, _, liteAlias := prof.defaultLiteSpec()
-		primEnum := liteEnum
-		primAlias := liteAlias
-		if isConcreteLiteReq {
-			primEnum = reqEnum
-			if alias := prof.canonicalAliasForEnum(reqEnum); alias != "" {
-				primAlias = alias
-			}
+		primEnum, _, primAlias := prof.defaultLiteSpec()
+		if !verifier && !isAuto && !IsLiteCascadeQuery(requested) && reqEnum != "" {
+			primEnum, primAlias = reqEnum, nonEmpty(prof.canonicalAliasForEnum(reqEnum), primAlias)
 		} else if best, ok := SelectHighestLiteModel(eval.models, floorPct); ok {
 			primEnum = strings.TrimSpace(best.ModelEnum)
 		}
 		var baseOpA, baseOpC []cascadeRung
 		if prof.hasDefaultLiteModel {
-			upperLite := strings.ToUpper(specEnum(prof.defaultLiteModel))
-			baseOpA = slices.Clone(prof.opAMap[upperLite])
-			baseOpC = slices.Clone(prof.opCMap[upperLite])
-		}
-		if len(baseOpA) == 0 {
+			u := strings.ToUpper(specEnum(prof.defaultLiteModel))
+			baseOpA, baseOpC = slices.Clone(prof.opAMap[u]), slices.Clone(prof.opCMap[u])
+		} else {
 			for _, c := range prof.liteSpilloverCandidates {
 				baseOpA = append(baseOpA, cascadeRung{enum: c.enum, alias: c.alias})
 			}
 		}
-		opA := prependRung(prof, primEnum, baseOpA)
-		opC := baseOpC
+		opA, opC := prependRung(prof, primEnum, baseOpA), baseOpC
 		if len(opC) == 0 && len(opA) > 1 {
 			opC = slices.Clone(opA[1:])
 		}
@@ -585,50 +520,22 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 				en := prof.anthPrimaryByRank[2][0]
 				extra = append(extra, cascadeRung{enum: en, alias: prof.canonicalAliasForEnum(en), overflowOnly: true})
 			}
-			opA = append(opA, extra...)
-			opC = append(slices.Clone(opC), extra...)
+			opA, opC = append(opA, extra...), append(slices.Clone(opC), extra...)
 		}
 		return cascadeProfile{name: "trivial", primaryEnum: primEnum, primaryAlias: primAlias, hardFloorPct: floorPct, hardFloorSet: true, opARungs: opA, opCRungs: opC, isTrivial: true}
 	}
-
-	profileName := "complex-deep"
-	switch {
-	case verifier && reqFam == "google":
-		profileName = "google-verifier"
-	case verifier && reqFam == "openai":
-		if _, ok := prof.raw.CascadeProfiles["openai-verifier"]; ok {
-			profileName = "openai-verifier"
-		} else {
-			profileName = "anthropic-verifier"
-		}
-	case verifier && (reqFam == "" || reqFam == "anthropic"):
-		profileName = "anthropic-verifier"
-	case placement.Is3PQuotaFamily(reqFam):
-		profileName = "3p-worker"
-	case orchestrator || (isAuto && effectiveTier == CostTierCritical) ||
-		(reqKnown && reqRank == 4 && prof.isProNextBucket(reqEntry.bucketID)):
-		profileName = "critical"
-	case (isAuto && effectiveTier == CostTierStandard) || (reqEnum != "" && reqRank == 2):
-		profileName = "standard"
-	case (reqKnown && reqRank == 3 && !prof.isWTUOffloadBucket(reqEntry.bucketID) && !prof.isProNextBucket(reqEntry.bucketID) && !req.NoWidthDowngrade) ||
-		(isAuto && req.WorkerWidth >= 6 && !req.NoWidthDowngrade):
-		profileName = "complex-wide"
-	}
-
+	profileName := profOut.ProfileName
 	spec := prof.cascadeProfileSpec(profileName)
 	defaultPrimEnum := prof.resolveRefEnum(spec.DefaultPrimary)
 	prim := nonEmpty(reqEnum, defaultPrimEnum)
 	if reqEnum == "" && profileName == "critical" && orchestrator {
-		if orchEnum := prof.findOrchestratorEnum(); orchEnum != "" {
-			prim = orchEnum
-		}
+		prim = nonEmpty(prof.findOrchestratorEnum(), prim)
 	}
 	if spec.Uses3P() {
 		peers := slices.Clone(prof.opCMap[strings.ToUpper(strings.TrimSpace(prim))])
 		if len(peers) == 0 && len(spec.OpC) > 0 {
 			peers = prof.makeRungs(spec.OpC)
-		}
-		if len(peers) == 0 && defaultPrimEnum != "" {
+		} else if len(peers) == 0 && defaultPrimEnum != "" {
 			peers = slices.Clone(prof.opCMap[strings.ToUpper(strings.TrimSpace(defaultPrimEnum))])
 		}
 		primAlias := prof.canonicalAliasForEnum(prim)
@@ -640,8 +547,7 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 		return cascadeProfile{
 			name: profileName, primaryEnum: prim, primaryAlias: primAlias,
 			hardFloorPct: HardQuotaFloorPctForFamily(nonEmpty(reqFam, "anthropic")), hardFloorSet: true,
-			opARungs: []cascadeRung{{enum: prim, alias: primAlias}},
-			opCRungs: peers, isAnthropic: true,
+			opARungs: []cascadeRung{{enum: prim, alias: primAlias}}, opCRungs: peers, isAnthropic: true,
 		}
 	}
 	primFam := reqFam
@@ -652,12 +558,10 @@ func resolveCascadeProfile(req CascadeRequest, eval *cascadeEvalContext, isAuto 
 			primFam = e.family
 		}
 	}
-	opA := prependRung(prof, prim, prof.makeRungs(spec.OpA))
 	return cascadeProfile{
 		name: profileName, primaryEnum: prim, primaryAlias: prof.canonicalAliasForEnum(prim),
 		hardFloorPct: HardQuotaFloorPctForFamily(primFam), hardFloorSet: true,
-		opARungs: opA, opCRungs: prof.makeRungs(spec.OpC),
-		scoreEligible: spec.ScoreEligible,
+		opARungs: prependRung(prof, prim, prof.makeRungs(spec.OpA)), opCRungs: prof.makeRungs(spec.OpC), scoreEligible: spec.ScoreEligible,
 	}
 }
 
@@ -668,46 +572,25 @@ func fullBucketTasks(e *cascadeEvalContext, m lsclient.ModelInfo, req CascadeReq
 	}
 	isWTU, capVal := strings.EqualFold(bv.meta.Unit, "WTU"), bv.meta.Capacity
 	if capVal <= 0 {
-		capVal = 20000
-		if isWTU {
-			capVal = 50000000
-		}
+		capVal = map[bool]float64{false: 20000, true: 50000000}[isWTU]
 	}
 	if isWTU {
-		baseTokens := max(250000.0, float64(req.EstCtxTokens)*2.0)
-		return capVal / (baseTokens * e.prof.modelWTUWeight(m.Label, m.ModelEnum, ""))
+		return capVal / (max(250000.0, float64(req.EstCtxTokens)*2.0) * e.prof.modelWTUWeight(m.Label, m.ModelEnum, ""))
 	}
 	return capVal / DefaultEstCallsPerTask
 }
 
-func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx int, req CascadeRequest, primFullTasks float64, primBid string) float64 {
-	_ = primFullTasks
-	prof := e.prof
-	bv := e.bucketOfModel(m)
+func scoreCascadeCandidate(e *cascadeEvalContext, m lsclient.ModelInfo, rungIdx int, req CascadeRequest, _ float64, primBid string) float64 {
+	prof, bv := e.prof, e.bucketOfModel(m)
 	in := placement.CascadeScoreInput{
-		Now:               e.now,
-		LeadMarginPct:     NextLeadMarginPct(),
-		HardFloorPct:      e.hardFloorForModel(m),
-		HardFloorSet:      true,
-		RungIdx:           rungIdx,
-		PrimIsNext:        prof.isNextModelBucket(primBid),
-		PrimIsProNext:     prof.isProNextBucket(primBid),
-		PrimIsFlashNext:   prof.isFlashNextBucket(primBid),
-		WorkerWidth:       req.WorkerWidth,
-		EstCtxTokens:      req.EstCtxTokens,
-		CongestionPenalty: e.cong.Penalty(m.ModelEnum, m.Label),
+		Now: e.now, LeadMarginPct: NextLeadMarginPct(), HardFloorPct: e.hardFloorForModel(m), HardFloorSet: true, RungIdx: rungIdx,
+		PrimIsNext: prof.isNextModelBucket(primBid), PrimIsProNext: prof.isProNextBucket(primBid), PrimIsFlashNext: prof.isFlashNextBucket(primBid),
+		WorkerWidth: req.WorkerWidth, EstCtxTokens: req.EstCtxTokens, CongestionPenalty: e.cong.Penalty(m.ModelEnum, m.Label),
 	}
 	if bv != nil {
 		candBid := bv.meta.BucketID
-		in.HasBucket = true
-		in.IsWTU = strings.EqualFold(bv.meta.Unit, "WTU")
-		in.QuotaKnown = bv.quotaKnown
-		in.QuotaPct = bv.quotaPct
-		in.ResetAt = bv.resetAt
-		in.CandIsNext = prof.isNextModelBucket(candBid)
-		in.CandIsSecondary = prof.isSecondaryGoogleBucket(candBid)
-		in.CandIsProNext = prof.isProNextBucket(candBid)
-		in.CandIsFlashNext = prof.isFlashNextBucket(candBid)
+		in.HasBucket, in.IsWTU, in.QuotaKnown, in.QuotaPct, in.ResetAt = true, strings.EqualFold(bv.meta.Unit, "WTU"), bv.quotaKnown, bv.quotaPct, bv.resetAt
+		in.CandIsNext, in.CandIsSecondary, in.CandIsProNext, in.CandIsFlashNext = prof.isNextModelBucket(candBid), prof.isSecondaryGoogleBucket(candBid), prof.isProNextBucket(candBid), prof.isFlashNextBucket(candBid)
 	}
 	if req.CallBalanceEnabled {
 		in.CallBalanceEnabled = true
@@ -732,48 +615,28 @@ func applyMidLeaseStickiness(e *cascadeEvalContext, req CascadeRequest, profile 
 	if !curFound || strings.EqualFold(strings.TrimSpace(curModel.ModelEnum), strings.TrimSpace(dec.Resolved.Enum)) {
 		return dec
 	}
-	curBV := e.bucketOfModel(curModel)
-	curFam := e.familyOfModel(curModel)
+	curBV, curFam := e.bucketOfModel(curModel), e.familyOfModel(curModel)
 	floorPct := HardQuotaFloorPctForFamily(curFam)
 	if profile.hardFloorSet && (profile.isTrivial || placement.Is3PQuotaFamily(curFam) == profile.isAnthropic) {
 		floorPct = profile.hardFloorPct
 	}
 	in := placement.StickinessInput{
-		Operator:            dec.Operator,
-		UsesVerifierReserve: UsesVerifierReserve(req.QuotaClass, req.Role),
-		CurAlias:            curAlias,
-		CurDisabled:         curModel.Disabled,
-		CurHardUnavailable:  curBV != nil && (e.isBucketFrozenForFloor(curBV, floorPct) || isBucketRateLimited429(curBV)),
-		HorizontalSwitches:  req.HorizontalSwitches,
-		LastSwitchAt:        req.LastSwitchAt,
-		Now:                 e.now,
-		HardFloorPct:        floorPct,
-		HardFloorSet:        true,
+		Operator: dec.Operator, UsesVerifierReserve: UsesVerifierReserve(req.QuotaClass, req.Role), CurAlias: curAlias, CurDisabled: curModel.Disabled,
+		CurHardUnavailable: curBV != nil && (e.isBucketFrozenForFloor(curBV, floorPct) || isBucketRateLimited429(curBV)),
+		HorizontalSwitches: req.HorizontalSwitches, LastSwitchAt: req.LastSwitchAt, Now: e.now, HardFloorPct: floorPct, HardFloorSet: true,
 	}
+	var curBid string
 	if curBV != nil {
-		in.CurHasBucket = true
-		in.CurBucketID = curBV.meta.BucketID
-		in.CurBucketFamily = curBV.meta.Family
-		in.CurBucketFrozen = curBV.frozen
-		in.CurBucketDisabledAll = curBV.disabledAll
-		in.CurRecent429s = curBV.recent429s
-		in.CurQuotaKnown = curBV.quotaKnown
-		in.CurQuotaPct = curBV.quotaPct
+		curBid = curBV.meta.BucketID
+		in.CurHasBucket, in.CurBucketID, in.CurBucketFamily = true, curBid, curBV.meta.Family
+		in.CurBucketFrozen, in.CurBucketDisabledAll, in.CurRecent429s = curBV.frozen, curBV.disabledAll, curBV.recent429s
+		in.CurQuotaKnown, in.CurQuotaPct = curBV.quotaKnown, curBV.quotaPct
 	}
 	if dec.Operator != "3p_google_fallback" && !in.CurDisabled && !in.CurHardUnavailable &&
-		in.HorizontalSwitches < MaxHorizontalSwitchesPerLease &&
-		(in.LastSwitchAt.IsZero() || in.Now.Sub(in.LastSwitchAt) >= MinSwitchCooldown) {
-		candModel, _, candFound := matchModelInCatalogWithProfile(e.models, dec.Resolved.Enum, e.prof)
-		if candFound {
-			in.CandFound = true
-			curFull, curBid := fullBucketTasks(e, curModel, req), ""
-			if curBV != nil {
-				curBid = curBV.meta.BucketID
-			}
-			in.CurBaseScore = scoreCascadeCandidate(e, curModel, 0, req, curFull, curBid)
-			in.CandBaseScore = scoreCascadeCandidate(e, candModel, 0, req, curFull, curBid)
-			in.CurFamily = e.prof.autoEnrollModel(curModel).family
-			in.CandFamily = e.prof.autoEnrollModel(candModel).family
+		in.HorizontalSwitches < MaxHorizontalSwitchesPerLease && (in.LastSwitchAt.IsZero() || in.Now.Sub(in.LastSwitchAt) >= MinSwitchCooldown) {
+		if candModel, _, candFound := matchModelInCatalogWithProfile(e.models, dec.Resolved.Enum, e.prof); candFound {
+			in.CandFound, in.CurBaseScore, in.CandBaseScore = true, scoreCascadeCandidate(e, curModel, 0, req, 0, curBid), scoreCascadeCandidate(e, candModel, 0, req, 0, curBid)
+			in.CurFamily, in.CandFamily = e.prof.autoEnrollModel(curModel).family, e.prof.autoEnrollModel(candModel).family
 		}
 	}
 	if keep, note := placement.EvaluateStickiness(in); keep {
@@ -786,73 +649,127 @@ func stickDecision(e *cascadeEvalContext, req CascadeRequest, p cascadeProfile, 
 	return applyMidLeaseStickiness(e, req, p, decisionFromModel(e, m, alias, op, cascaded, fb3P, "", note))
 }
 
+func appendFariRepEnums(prof *compiledProfile, dst []string, label, enum, alias string) []string {
+	for _, repEnum := range prof.fariReplacementEnums(label, enum, alias) {
+		if !slices.ContainsFunc(dst, func(s string) bool { return strings.EqualFold(s, repEnum) }) {
+			dst = append(dst, repEnum)
+		}
+	}
+	return dst
+}
+
+func pickFirstOpCandIdx(n int, eligible func(int) bool) int {
+	cands := make([]cascade.F5CascadeOpCandIn, n)
+	for i := 0; i < n; i++ {
+		cands[i] = cascade.F5CascadeOpCandIn{OrigIdx: int64(i), Eligible: eligible(i)}
+	}
+	for start := 0; start < len(cands); start += 256 {
+		end := min(len(cands), start+256)
+		if idx, err := cascade.TryAppPickFirstOpCand(cands[start:end]); err == nil && idx >= 0 {
+			return int(idx)
+		}
+	}
+	return -1
+}
+
 func tryResolve3P(eval *cascadeEvalContext, req CascadeRequest, profile cascadeProfile, primModel lsclient.ModelInfo, primBV *cascadeBucketView) (CascadeDecision, bool, error) {
 	if !profile.isAnthropic {
 		return CascadeDecision{}, false, nil
 	}
-	primRank := eval.prof.inferCostRank(primModel.Label, profile.primaryEnum, profile.primaryAlias)
-	fb3P := func(op, note string) (CascadeDecision, bool) {
-		res, alias, ok := GoogleFallbackFor3P(primRank, req.AvoidCheckpoints, eval.models, req.Buckets, req.Congestion)
-		if !ok {
-			return CascadeDecision{}, false
-		}
-		fbModel, found := eval.modelByEnum(res.Enum)
-		if !found {
-			fbModel = lsclient.ModelInfo{ModelEnum: res.Enum, Label: res.Label}
-		}
-		return stickDecision(eval, req, profile, fbModel, alias, op, true, true, fmt.Sprintf("%s %s (%s)", note, fbModel.Label, alias)), true
+	in := cascade.F5Cascade3PIn{
+		IsAnthropic: true, Exhausted3p: eval.is3PExhausted(), HasPrimBv: primBV != nil,
+		UsesReserve: UsesVerifierReserve(req.QuotaClass, req.Role), StrictCf: req.RequireStrictCrossFamily,
+		PaceEnabled: req.PaceEnvelopeEnabled, IsCriticalTier: strings.EqualFold(strings.TrimSpace(req.CostTier), CostTierCritical),
+		Rolling30mBurn: f5FiniteOrZero(req.Rolling30mBurnPctPerHr),
 	}
-	if eval.is3PExhausted() || (primBV != nil && (primBV.frozen || primBV.disabledAll || isBucketRateLimited429(primBV))) {
-		if UsesVerifierReserve(req.QuotaClass, req.Role) && req.RequireStrictCrossFamily {
-			return CascadeDecision{}, false, ErrStrictCrossFamilyExhausted
+	if primBV != nil {
+		in.PrimFrozen, in.PrimDisabledAll, in.PrimRecent429s = primBV.frozen, primBV.disabledAll, int64(primBV.recent429s)
+		in.PrimExpired, in.PrimQuotaKnown, in.PrimQuotaPct = primBV.expired, primBV.quotaKnown, f5FiniteOrZero(primBV.quotaPct)
+		in.PrimHardFloor, in.PrimFreezeFloor = f5FiniteOrZero(HardQuotaFloorPctForFamily(primBV.meta.Family)), f5FiniteOrZero(primBV.freezeFloorPct)
+		in.PrimResActive, in.PrimResPct = primBV.verifierReserveActive, f5FiniteOrZero(primBV.verifierReservePct)
+		if !primBV.resetAt.IsZero() {
+			in.HasReset, in.WindowHours, in.HoursToReset = true, f5FiniteOrZero(placement.ResolveWindowHours(primBV.meta.Window)), f5FiniteOrZero(primBV.resetAt.Sub(eval.now).Hours())
 		}
-		note := "3P exhausted/disabled -> automatic equivalent-rank Google fallback"
-		if primBV != nil && isBucketRateLimited429(primBV) && !eval.is3PExhausted() && !primBV.frozen && !primBV.disabledAll {
-			note = fmt.Sprintf("3P rate-limited (recent_429s=%d) -> automatic equivalent-rank Google fallback", primBV.recent429s)
-		} else if primBV != nil && !primBV.disabledAll && !primBV.expired && primBV.quotaKnown && primBV.quotaPct > HardQuotaFloorPctForFamily(primBV.meta.Family) {
-			note = fmt.Sprintf("%s at %.1f%% <= %.1f%% 3P verifier floor -> automatic equivalent-rank Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.freezeFloorPct)
-		}
-		if dec, ok := fb3P("3p_google_fallback", note); ok {
-			return dec, true, nil
+	}
+	out, cErr := cascade.TryAppEval3pCascadeDecision(in)
+	if cErr != nil || out.Action == "none" {
+		return CascadeDecision{}, false, nil
+	}
+	if out.Action == "strict_err" {
+		return CascadeDecision{}, false, ErrStrictCrossFamilyExhausted
+	}
+	primRank, op, note := eval.prof.inferCostRank(primModel.Label, profile.primaryEnum, profile.primaryAlias), "3p_google_fallback", "3P exhausted/disabled -> automatic equivalent-rank Google fallback"
+	switch out.Action {
+	case "fb_429":
+		note = fmt.Sprintf("3P rate-limited (recent_429s=%d) -> automatic equivalent-rank Google fallback", primBV.recent429s)
+	case "fb_verifier_floor":
+		note = fmt.Sprintf("%s at %.1f%% <= %.1f%% 3P verifier floor -> automatic equivalent-rank Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.freezeFloorPct)
+	case "fb_reserve":
+		note = fmt.Sprintf("%s at %.1f%% <= %.0f%% verifier reserve -> Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.verifierReservePct)
+	case "fb_pace_behind":
+		op, note = "pace_shed", fmt.Sprintf("%s at %.1f%% < %.1f%% target pace (%.1fh to reset) -> Google fallback", primBV.meta.BucketID, primBV.quotaPct, out.TargetPace, out.HoursLeft)
+	case "fb_pace_burn":
+		op, note = "pace_shed", fmt.Sprintf("%s burn %.1f%%/h > 2.5x sustainable %.1f%%/h -> Google fallback", primBV.meta.BucketID, req.Rolling30mBurnPctPerHr, out.SustainablePace)
+	}
+	res, alias, ok := GoogleFallbackFor3P(primRank, req.AvoidCheckpoints, eval.models, req.Buckets, req.Congestion)
+	if !ok {
+		if strings.HasPrefix(out.Action, "fb_pace") || out.Action == "fb_reserve" {
+			return CascadeDecision{}, false, nil
 		}
 		return CascadeDecision{}, false, fmt.Errorf("3P quota exhausted and no healthy Google fallback model available")
 	}
-	if !UsesVerifierReserve(req.QuotaClass, req.Role) && primBV != nil && primBV.verifierReserveActive {
-		if dec, ok := fb3P("3p_google_fallback", fmt.Sprintf("%s at %.1f%% <= %.0f%% verifier reserve -> Google fallback", primBV.meta.BucketID, primBV.quotaPct, primBV.verifierReservePct)); ok {
-			return dec, true, nil
-		}
+	fbModel, found := eval.modelByEnum(res.Enum)
+	if !found {
+		fbModel = lsclient.ModelInfo{ModelEnum: res.Enum, Label: res.Label}
 	}
-	if req.PaceEnvelopeEnabled && !req.RequireStrictCrossFamily &&
-		!strings.EqualFold(strings.TrimSpace(req.CostTier), CostTierCritical) &&
-		primBV != nil && primBV.quotaKnown && !primBV.expired && !primBV.resetAt.IsZero() {
-		windowHours := placement.ResolveWindowHours(primBV.meta.Window)
-		hoursLeft := max(0.25, min(windowHours, primBV.resetAt.Sub(eval.now).Hours()))
-		targetPace := placement.TargetPaceRemainingPct(primBV.freezeFloorPct, hoursLeft, windowHours, 10.0)
-		sustainablePace := primBV.quotaPct / hoursLeft
-		behindPace := primBV.quotaPct < targetPace
-		burnSpike := req.Rolling30mBurnPctPerHr > 0 && req.Rolling30mBurnPctPerHr > 2.5*sustainablePace
-		if behindPace || burnSpike {
-			paceNote := fmt.Sprintf("%s at %.1f%% < %.1f%% target pace (%.1fh to reset) -> Google fallback",
-				primBV.meta.BucketID, primBV.quotaPct, targetPace, hoursLeft)
-			if !behindPace && burnSpike {
-				paceNote = fmt.Sprintf("%s burn %.1f%%/h > 2.5x sustainable %.1f%%/h -> Google fallback",
-					primBV.meta.BucketID, req.Rolling30mBurnPctPerHr, sustainablePace)
-			}
-			if dec, ok := fb3P("pace_shed", paceNote); ok {
-				if dec.Operator == "pace_shed" {
-					dec.TelemetryReason = "pace_shed"
-					if dec.TargetPacePct == 0 {
-						dec.TargetPacePct = targetPace
-					}
-					if dec.HoursToReset == 0 {
-						dec.HoursToReset = hoursLeft
-					}
-				}
-				return dec, true, nil
-			}
-		}
+	dec := stickDecision(eval, req, profile, fbModel, alias, op, true, true, fmt.Sprintf("%s %s (%s)", note, fbModel.Label, alias))
+	if op == "pace_shed" && dec.Operator == "pace_shed" {
+		dec.TelemetryReason, dec.TargetPacePct, dec.HoursToReset = "pace_shed", cmp.Or(dec.TargetPacePct, out.TargetPace), cmp.Or(dec.HoursToReset, out.HoursLeft)
 	}
-	return CascadeDecision{}, false, nil
+	return dec, true, nil
+}
+
+func resolveExternalHostCascade(models []lsclient.ModelInfo, profile string, prof *compiledProfile, req CascadeRequest, forLite bool) (dec CascadeDecision, note string, matched bool, err error) {
+	codexMatch := !strings.EqualFold(profile, "cursor") && !strings.EqualFold(profile, "claude") && !strings.EqualFold(profile, "opencode") && isCodexModelCatalogWithProfile(models, prof)
+	for _, h := range []struct {
+		ok      bool
+		fn      func([]lsclient.ModelInfo, CascadeRequest) (CascadeDecision, error)
+		prefix  string
+		hardErr bool
+		codex   bool
+	}{
+		{IsClaudeModelCatalog(models, profile), resolveClaudeCascade, "Claude haiku spillover", true, false},
+		{IsOpenCodeModelCatalog(models, profile), resolveOpenCodeCascade, "OpenCode lite spillover", true, false},
+		{IsCursorModelCatalog(models, profile), resolveCursorCascade, "Cursor lite spillover", false, false},
+		{codexMatch, resolveCodexCascade, "Codex mini/nano spillover", false, true},
+	} {
+		if !h.ok {
+			continue
+		}
+		r := req
+		if forLite && h.codex {
+			r.ModelProfile = ""
+		}
+		d, e := h.fn(models, r)
+		if !forLite {
+			return d, "", true, e
+		}
+		if e != nil {
+			if h.hardErr {
+				return CascadeDecision{}, "", true, e
+			}
+			continue
+		}
+		rank := InferModelCostRank(d.Resolved.Label, d.Resolved.Enum, "")
+		if h.prefix == "Cursor lite spillover" {
+			rank = inferCursorModelRankForRef(d.Resolved.Label, d.Resolved.Enum, "")
+		}
+		if rank > 1 {
+			note = fmt.Sprintf("%s -> %s", h.prefix, d.Resolved.Enum)
+		}
+		return d, note, true, nil
+	}
+	return CascadeDecision{}, "", false, nil
 }
 
 func tryResolveOpD(eval *cascadeEvalContext, req CascadeRequest, profile cascadeProfile, primModel lsclient.ModelInfo, primBV *cascadeBucketView) (CascadeDecision, bool) {
@@ -862,168 +779,133 @@ func tryResolveOpD(eval *cascadeEvalContext, req CascadeRequest, profile cascade
 	if (!primModel.Disabled && !roleDisallowed) || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || isBucketRateLimited429(primBV))) {
 		return CascadeDecision{}, false
 	}
-	primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
-	enumU := strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
+	primWeight, enumU := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, ""), strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
 	if primKnown {
 		enumU = strings.ToUpper(primEntry.enum)
 	}
-	subs := slices.Clone(prof.opDSubMap[enumU])
-	for _, repEnum := range prof.fariReplacementEnums(primModel.Label, primModel.ModelEnum, profile.primaryAlias) {
-		if !slices.ContainsFunc(subs, func(s string) bool { return strings.EqualFold(s, repEnum) }) {
-			subs = append(subs, repEnum)
-		}
-	}
-	reasonPrefix := "Op D disabled substitution"
-	if roleDisallowed && !primModel.Disabled {
-		reasonPrefix = "Op D role-ineligible substitution"
-	}
-	for _, subEnum := range subs {
-		if sub, ok := eval.modelByEnum(subEnum); ok && !sub.Disabled && prof.modelWTUWeight(sub.Label, sub.ModelEnum, "") <= primWeight &&
-			eval.isModelAvailableForQuotaClass(sub, req.QuotaClass, req.Role, profile.hardFloorPct, false, false) {
-			if se, sKnown := prof.lookupModelInfo(sub); sKnown && !se.allowsRole(req.Role) {
-				continue
+	pickSub := func(list []string, checkWeight, overflowOnly bool) (lsclient.ModelInfo, bool) {
+		idx := pickFirstOpCandIdx(len(list), func(i int) bool {
+			cand, ok := eval.modelByEnum(list[i])
+			if !ok || cand.Disabled || (checkWeight && prof.modelWTUWeight(cand.Label, cand.ModelEnum, "") > primWeight) {
+				return false
 			}
-			alias := prof.canonicalAliasForModel(sub)
-			return stickDecision(eval, req, profile, sub, alias, "op_d", true, false,
-				fmt.Sprintf("%s: %s -> %s (%s)", reasonPrefix, primModel.Label, sub.Label, alias)), true
+			floor := profile.hardFloorPct
+			if !checkWeight {
+				floor = eval.hardFloorForModel(cand)
+			}
+			if !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, floor, false, overflowOnly) {
+				return false
+			}
+			se, sKnown := prof.lookupModelInfo(cand)
+			return !sKnown || se.allowsRole(req.Role)
+		})
+		if idx < 0 {
+			return lsclient.ModelInfo{}, false
 		}
+		m, _ := eval.modelByEnum(list[idx])
+		return m, true
+	}
+	subs := appendFariRepEnums(prof, slices.Clone(prof.opDSubMap[enumU]), primModel.Label, primModel.ModelEnum, profile.primaryAlias)
+	if sub, ok := pickSub(subs, true, false); ok {
+		alias, pfx := prof.canonicalAliasForModel(sub), "Op D disabled substitution"
+		if roleDisallowed && !primModel.Disabled {
+			pfx = "Op D role-ineligible substitution"
+		}
+		return stickDecision(eval, req, profile, sub, alias, "op_d", true, false, fmt.Sprintf("%s: %s -> %s (%s)", pfx, primModel.Label, sub.Label, alias)), true
 	}
 	primCP := prof.inferCheckpoint(primModel.Label, primModel.ModelEnum, "")
-	allPrimaryDisabled := (prof.primaryAnthCheckpoint != "" && strings.EqualFold(primCP, prof.primaryAnthCheckpoint) && allPrimaryAnthropicDisabled(eval)) ||
+	allPrimDis := (prof.primaryAnthCheckpoint != "" && strings.EqualFold(primCP, prof.primaryAnthCheckpoint) && allPrimaryAnthropicDisabled(eval)) ||
 		(primCP != "" && primCP != "other" && allCheckpointModelsDisabled(eval, primCP))
-	if allPrimaryDisabled {
-		ver := UsesVerifierReserve(req.QuotaClass, req.Role)
-		eligible3P := primBV == nil || (ver && !primBV.frozen) || (!ver && !primBV.verifierReserveActive && (!primBV.quotaKnown || primBV.quotaPct > VerifierReservePct()))
-		if eligible3P {
-			fallbacks := slices.Clone(prof.outageFBMap[enumU])
-			for _, repEnum := range prof.fariReplacementEnums(primModel.Label, primModel.ModelEnum, profile.primaryAlias) {
-				if !slices.ContainsFunc(fallbacks, func(s string) bool { return strings.EqualFold(s, repEnum) }) {
-					fallbacks = append(fallbacks, repEnum)
-				}
+	ver := UsesVerifierReserve(req.QuotaClass, req.Role)
+	if allPrimDis && (primBV == nil || (ver && !primBV.frozen) || (!ver && !primBV.verifierReserveActive && (!primBV.quotaKnown || primBV.quotaPct > VerifierReservePct()))) {
+		fbs := appendFariRepEnums(prof, slices.Clone(prof.outageFBMap[enumU]), primModel.Label, primModel.ModelEnum, profile.primaryAlias)
+		if len(fbs) == 0 {
+			if defAnth := prof.resolveRefEnum(prof.cascadeProfileSpec("anthropic-verifier").DefaultPrimary); defAnth != "" {
+				fbs = prof.outageFBMap[strings.ToUpper(defAnth)]
 			}
-			if len(fallbacks) == 0 {
-				defAnth := prof.resolveRefEnum(prof.cascadeProfileSpec("anthropic-verifier").DefaultPrimary)
-				if defAnth != "" {
-					fallbacks = prof.outageFBMap[strings.ToUpper(defAnth)]
-				}
-			}
-			for _, fbEnum := range fallbacks {
-				if fb, ok := eval.modelByEnum(fbEnum); ok && !fb.Disabled && eval.isModelAvailableForQuotaClass(fb, req.QuotaClass, req.Role, eval.hardFloorForModel(fb), false, !ver) {
-					if fe, fKnown := prof.lookupModelInfo(fb); fKnown && !fe.allowsRole(req.Role) {
-						continue
-					}
-					alias := prof.canonicalAliasForModel(fb)
-					return stickDecision(eval, req, profile, fb, alias, "op_d", true, false,
-						fmt.Sprintf("Op D full primary-3P outage fallback -> %s (%s)", fb.Label, alias)), true
-				}
-			}
+		}
+		if fb, ok := pickSub(fbs, false, !ver); ok {
+			alias := prof.canonicalAliasForModel(fb)
+			return stickDecision(eval, req, profile, fb, alias, "op_d", true, false, fmt.Sprintf("Op D full primary-3P outage fallback -> %s (%s)", fb.Label, alias)), true
 		}
 	}
 	return CascadeDecision{}, false
 }
 
 func tryResolveOpA(eval *cascadeEvalContext, req CascadeRequest, profile cascadeProfile, primModel lsclient.ModelInfo, primFound bool, primBV *cascadeBucketView) (CascadeDecision, bool) {
-	visited := map[string]bool{}
+	reason, visited := "quota/availability spillover", map[string]bool{}
 	if primFound && primBV != nil {
 		visited[primBV.meta.BucketID] = true
 	}
-	reason := "quota/availability spillover"
 	if primFound && primModel.Disabled {
-		reason = fmt.Sprintf("%s disabled", primModel.Label)
+		reason = primModel.Label + " disabled"
 	} else if isBucketRateLimited429(primBV) {
 		reason = fmt.Sprintf("%s hit %d recent 429s", primBV.meta.BucketID, primBV.recent429s)
 	} else if primBV != nil && primBV.quotaKnown {
 		reason = fmt.Sprintf("%s at %.1f%% <= %.0f%% floor", primBV.meta.BucketID, primBV.quotaPct, profile.hardFloorPct)
 	}
-	for _, rung := range profile.opARungs {
-		if strings.EqualFold(rung.enum, profile.primaryEnum) {
-			continue
-		}
+	idx := pickFirstOpCandIdx(len(profile.opARungs), func(i int) bool {
+		rung := profile.opARungs[i]
 		m, ok := eval.modelByEnum(rung.enum)
-		if !ok || m.Disabled {
-			continue
+		if !ok || m.Disabled || strings.EqualFold(rung.enum, profile.primaryEnum) {
+			return false
 		}
 		if bv := eval.bucketOfModel(m); bv != nil {
 			if visited[bv.meta.BucketID] {
-				continue
+				return false
 			}
 			visited[bv.meta.BucketID] = true
 		}
-		if eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, rung.overflowOnly) {
-			return stickDecision(eval, req, profile, m, rung.alias, "op_a", true, false,
-				fmt.Sprintf("Op A cross-bucket spillover (%s) -> %s (%s)", reason, m.Label, rung.alias)), true
-		}
+		return eval.isModelAvailableForQuotaClass(m, req.QuotaClass, req.Role, eval.hardFloorForModel(m), false, rung.overflowOnly)
+	})
+	if idx < 0 {
+		return CascadeDecision{}, false
 	}
-	return CascadeDecision{}, false
+	rung := profile.opARungs[idx]
+	m, _ := eval.modelByEnum(rung.enum)
+	return stickDecision(eval, req, profile, m, rung.alias, "op_a", true, false, fmt.Sprintf("Op A cross-bucket spillover (%s) -> %s (%s)", reason, m.Label, rung.alias)), true
 }
 
 // ResolveModelWithCascadeFromModels runs the pure unified Op D / Op A / Op B / Op C /
 // Headroom x TTR / mid-lease stickiness cascade pipeline against models.
 func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeRequest) (CascadeDecision, error) {
 	effProfile := nonEmpty(strings.TrimSpace(req.ModelProfile), bucketsModelProfile(req.Buckets))
-	if req.ModelProfile == "" && effProfile != "" {
-		req.ModelProfile = effProfile
-	}
-	eval := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, req.Now, effProfile)
+	req.ModelProfile = nonEmpty(req.ModelProfile, effProfile)
+	eval, requestedTrim := buildCascadeEvalContextWithProfile(models, req.Buckets, req.Congestion, req.Now, effProfile), strings.TrimSpace(req.Requested)
 	prof := eval.prof
-	requestedTrim := strings.TrimSpace(req.Requested)
 	isAuto, effectiveTier := placement.ParseAutoRequest(requestedTrim, req.CostTier, req.IsAuto)
 	quota := resolveMemberQuota(req.QuotaClass, req.Role)
-	if quota.ZeroTokenExec && isAuto {
-		return CascadeDecision{
-			Operator:        "zero_token",
-			TelemetryReason: "zero_token",
-			BucketPct:       -1,
-			Note:            "quota_class=zero_token: executable agent bypasses LLM model cascade",
-		}, nil
-	}
-	origDeclaredTier := NormalizeCostTier(nonEmpty(req.DeclaredCostTier, req.CostTier))
-	if origDeclaredTier == "" && isAuto {
-		origDeclaredTier = NormalizeCostTier(effectiveTier)
-	}
-	origNoWidthDowngrade := req.NoWidthDowngrade
-	origHardPinned := req.StrictPin || (req.ExplicitConcreteModel && !req.AllowSpillover)
-	// Pre-claim task_start_router complexity evaluation runs BEFORE resolveCascadeProfile
-	// and Headroom x TTR scoring so strong complexity signals elevate tier and guard against
-	// width/quota demotion below rank 3 whenever primary headroom >= ComplexDemoteFloorPct().
 	var startComp TaskStartComplexity
 	hasExplicitTaskSignals := len(req.OwnedPaths) >= 3 || countDistinctPathDirs(req.OwnedPaths) >= 2 ||
 		req.GraphDifficultyPrior >= 1 || req.DownstreamCount >= DefaultPlanLintCutVertexMinDownstream ||
 		strings.TrimSpace(req.TaskPurpose) != "" || strings.TrimSpace(req.TaskAcceptance) != ""
-	if !req.MidTaskTaper && !quota.UsesReserve && !strings.EqualFold(strings.TrimSpace(req.Role), "orchestrator") {
+	if !(quota.ZeroTokenExec && isAuto) && !req.MidTaskTaper && !quota.UsesReserve && !strings.EqualFold(strings.TrimSpace(req.Role), "orchestrator") {
 		startComp = AssessTaskStartComplexity(TaskStartComplexityInput{
-			CostTier:             effectiveTier,
-			Role:                 req.Role,
-			Purpose:              req.TaskPurpose,
-			AcceptanceCriteria:   req.TaskAcceptance,
-			OwnedPaths:           req.OwnedPaths,
-			ReadPaths:            req.ReadPaths,
-			GraphDifficultyPrior: req.GraphDifficultyPrior,
-			DownstreamCount:      req.DownstreamCount,
+			CostTier: effectiveTier, Role: req.Role, Purpose: req.TaskPurpose, AcceptanceCriteria: req.TaskAcceptance,
+			OwnedPaths: req.OwnedPaths, ReadPaths: req.ReadPaths, GraphDifficultyPrior: req.GraphDifficultyPrior, DownstreamCount: req.DownstreamCount,
 		})
-		if (isAuto || requestedTrim == "") && startComp.HasStrongComplexitySignals && CostTierRank(startComp.EffectiveCostTier) > CostTierRank(effectiveTier) {
-			effectiveTier = startComp.EffectiveCostTier
-			if strings.TrimSpace(req.CostTier) == "" || CostTierRank(effectiveTier) > CostTierRank(req.CostTier) {
-				req.CostTier = effectiveTier
-			}
-		}
-		if hasExplicitTaskSignals && startComp.HasStrongComplexitySignals && (effectiveTier == CostTierComplex || effectiveTier == CostTierCritical) {
-			req.NoWidthDowngrade = true
-		}
 	}
-	if IsClaudeModelCatalog(models, effProfile) {
-		return resolveClaudeCascade(models, req)
+	prepOut, _ := cascade.TryAppEvalCascadePrep(
+		quota.ZeroTokenExec, isAuto, requestedTrim == "", req.StrictPin, req.ExplicitConcreteModel, req.AllowSpillover, quota.UsesReserve,
+		f5LowUTF8(NormalizeCostTier(nonEmpty(req.DeclaredCostTier, req.CostTier)), 32), f5LowUTF8(effectiveTier, 32), int64(CostTierRank(effectiveTier)),
+		hasExplicitTaskSignals, startComp.HasStrongComplexitySignals, f5LowUTF8(startComp.EffectiveCostTier, 32), int64(CostTierRank(startComp.EffectiveCostTier)),
+		startComp.ForceRank3, req.MidTaskTaper, req.NoWidthDowngrade, req.CallBalanceEnabled, false, false, 0, 0, 0,
+	)
+	if prepOut.ZeroTokenBypass {
+		return CascadeDecision{Operator: "zero_token", TelemetryReason: "zero_token", BucketPct: -1, Note: "quota_class=zero_token: executable agent bypasses LLM model cascade"}, nil
 	}
-	if IsOpenCodeModelCatalog(models, effProfile) {
-		return resolveOpenCodeCascade(models, req)
+	origDeclaredTier, origHardPinned := prepOut.OrigDeclaredTier, prepOut.OrigHardPinned
+	origNoWidthDowngrade := req.NoWidthDowngrade
+	effectiveTier, req.NoWidthDowngrade = prepOut.EffTier, prepOut.SetNoWidthDowngrade
+	if prepOut.UseCompTier && (strings.TrimSpace(req.CostTier) == "" || CostTierRank(effectiveTier) > CostTierRank(req.CostTier)) {
+		req.CostTier = effectiveTier
 	}
-	if IsCursorModelCatalog(models, effProfile) {
-		return resolveCursorCascade(models, req)
+	if dec, _, ok, cErr := resolveExternalHostCascade(models, effProfile, prof, req, false); ok {
+		return dec, cErr
 	}
-	if !strings.EqualFold(effProfile, "cursor") && !strings.EqualFold(effProfile, "claude") && !strings.EqualFold(effProfile, "opencode") && isCodexModelCatalogWithProfile(models, prof) {
-		return resolveCodexCascade(models, req)
-	}
-	if placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
+	var reqEnum, primLabel string
+	_ = reqEnum
+	if prepOut.UseStrictPin && placement.ShouldUseStrictPin(requestedTrim, isAuto, req.StrictPin, req.AllowSpillover) {
 		if m, alias, ok := matchModelInCatalogWithProfile(models, requestedTrim, prof); ok {
 			warn := ""
 			if bv := eval.bucketOfModel(m); !quota.UsesReserve && bv != nil && bv.verifierReserveActive {
@@ -1036,26 +918,23 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		}
 		return CascadeDecision{}, fmt.Errorf("model %q not found in live catalog", requestedTrim)
 	}
-
 	profile := resolveCascadeProfile(req, eval, isAuto, effectiveTier)
 	primModel, primFound := eval.modelByEnum(profile.primaryEnum)
 	var primBV *cascadeBucketView
 	if primFound {
-		primBV = eval.bucketOfModel(primModel)
+		primBV, primLabel = eval.bucketOfModel(primModel), primModel.Label
 	}
-
-	if dec, ok, err := tryResolve3P(eval, req, profile, primModel, primBV); err != nil {
-		return CascadeDecision{}, err
-	} else if ok {
-		return dec, nil
+	_ = primLabel
+	if dec, ok, cErr := tryResolve3P(eval, req, profile, primModel, primBV); cErr != nil || ok {
+		return dec, cErr
 	}
 	if primFound {
 		if dec, ok := tryResolveOpD(eval, req, profile, primModel, primBV); ok {
 			return dec, nil
 		}
 	}
-	primHardUnavailable := !primFound || primModel.Disabled || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || isBucketRateLimited429(primBV)))
-	if primHardUnavailable && !profile.isAnthropic {
+	primHardUnavail := !primFound || primModel.Disabled || (primBV != nil && (eval.isBucketFrozenForFloor(primBV, profile.hardFloorPct) || isBucketRateLimited429(primBV)))
+	if primHardUnavail && !profile.isAnthropic {
 		if dec, ok := tryResolveOpA(eval, req, profile, primModel, primFound, primBV); ok {
 			return dec, nil
 		}
@@ -1066,185 +945,188 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		}
 		return CascadeDecision{}, fmt.Errorf("no eligible live model found for %q", req.Requested)
 	}
-
-	if !primHardUnavailable && !primModel.Disabled && primBV != nil {
-		isGoogleWTUOffload := prof.isWTUOffloadBucket(primBV.meta.BucketID) ||
-			(strings.EqualFold(primBV.meta.Family, "google") && strings.EqualFold(primBV.meta.Unit, "WTU"))
-		wtuExpiring := !primBV.resetAt.IsZero() && primBV.resetAt.Sub(eval.now) <= DefaultExpiringPrimaryProtectHours*time.Hour
-		quotaLow := !primBV.expired && !wtuExpiring && primBV.quotaKnown && primBV.quotaPct <= WTUSoftOffloadPct()
-		if profile.name == "complex-deep" && isGoogleWTUOffload && (quotaLow || req.EstCtxTokens >= DefaultWTUOffloadCtxTokens) {
-			reason := fmt.Sprintf("est_ctx_tokens %d >= %d", req.EstCtxTokens, DefaultWTUOffloadCtxTokens)
-			if quotaLow {
-				reason = fmt.Sprintf("%s at %.1f%% <= %.0f%% soft offload", primBV.meta.BucketID, primBV.quotaPct, WTUSoftOffloadPct())
-			}
-			if best, alias, ok := selectBestFlashTrustPair(eval, req, prof.wtuOffloadRungs, true); ok {
-				return stickDecision(eval, req, profile, best, alias, "wtu_soft_offload", true, false, fmt.Sprintf("WTU soft-offload (%s) -> %s (%s)", reason, best.Label, alias)), nil
-			}
+	var primOffload cascade.F5CascadeOffloadOut
+	primDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) || req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 || (primBV != nil && primBV.recent429s > 0)
+	wtuOffPct, critOffPct, opBFloor := WTUSoftOffloadPct(), CriticalOffloadPct(), WTUOpBFloorPct()
+	if primBV != nil {
+		primOffload, _ = cascade.TryAppEvalCascadeOffloads(
+			primModel.Disabled, primHardUnavail, true, primBV.expired, primBV.quotaKnown, f5FiniteOrZero(primBV.quotaPct),
+			!primBV.resetAt.IsZero() && primBV.resetAt.Sub(eval.now) <= DefaultExpiringPrimaryProtectHours*time.Hour,
+			wtuOffPct, critOffPct, opBFloor, f5FiniteOrZero(max(profile.hardFloorPct, HardQuotaFloorPctForFamily(primBV.meta.Family))),
+			profile.name == "complex-deep", profile.name == "critical",
+			prof.isWTUOffloadBucket(primBV.meta.BucketID) || (strings.EqualFold(primBV.meta.Family, "google") && strings.EqualFold(primBV.meta.Unit, "WTU")),
+			strings.EqualFold(primBV.meta.Unit, "WTU"), prof.isProNextBucket(primBV.meta.BucketID), prof.isOrchestratorModel(profile.primaryEnum),
+			int64(prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)), int64(req.EstCtxTokens), int64(DefaultWTUOffloadCtxTokens), primDegraded,
+		)
+	}
+	if primOffload.WtuOffload {
+		reason := fmt.Sprintf("est_ctx_tokens %d >= %d", req.EstCtxTokens, DefaultWTUOffloadCtxTokens)
+		if primOffload.WtuQuotaLow {
+			reason = fmt.Sprintf("%s at %.1f%% <= %.0f%% soft offload", primBV.meta.BucketID, primBV.quotaPct, wtuOffPct)
 		}
-		primRank := prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
-		critOffloadPct := CriticalOffloadPct()
-		if (profile.name == "critical" || profile.name == "complex-deep") &&
-			primRank == 4 && prof.isProNextBucket(primBV.meta.BucketID) && !prof.isOrchestratorModel(profile.primaryEnum) &&
-			!primBV.expired && primBV.quotaKnown && primBV.quotaPct > profile.hardFloorPct && primBV.quotaPct <= critOffloadPct {
-			if best, alias, ok := selectBestFlashTrustPair(eval, req, prof.flashTrustRungs, true); ok {
-				return stickDecision(eval, req, profile, best, alias, "orchestrator_offload", true, false,
-					fmt.Sprintf("Critical offload (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, critOffloadPct, best.Label, alias)), nil
-			}
-		}
-		wtuOpBFloor := WTUOpBFloorPct()
-		if !primBV.expired && strings.EqualFold(primBV.meta.Unit, "WTU") && primBV.quotaKnown && primBV.quotaPct > HardQuotaFloorPctForFamily(primBV.meta.Family) && primBV.quotaPct <= wtuOpBFloor {
-			primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
-			enumU := strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
-			if e, ok := prof.lookupModelInfo(primModel); ok {
-				enumU = strings.ToUpper(e.enum)
-			}
-			for _, candEnum := range prof.opBChainMap[enumU] {
-				if cand, ok := eval.modelByEnum(candEnum); ok && !cand.Disabled && prof.modelWTUWeight(cand.Label, cand.ModelEnum, "") <= primWeight {
-					alias := prof.canonicalAliasForModel(cand)
-					return stickDecision(eval, req, profile, cand, alias, "op_b", true, false,
-						fmt.Sprintf("Op B WTU soft throttle (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, wtuOpBFloor, cand.Label, alias)), nil
-				}
-			}
+		if best, alias, ok := selectBestFlashTrustPair(eval, req, prof.wtuOffloadRungs, true); ok {
+			return stickDecision(eval, req, profile, best, alias, "wtu_soft_offload", true, false, fmt.Sprintf("WTU soft-offload (%s) -> %s (%s)", reason, best.Label, alias)), nil
 		}
 	}
-
+	if primOffload.CritOffload {
+		if best, alias, ok := selectBestFlashTrustPair(eval, req, prof.flashTrustRungs, true); ok {
+			return stickDecision(eval, req, profile, best, alias, "orchestrator_offload", true, false, fmt.Sprintf("Critical offload (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, critOffPct, best.Label, alias)), nil
+		}
+	}
+	if primOffload.OpBThrottle {
+		primWeight, enumU := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, ""), strings.ToUpper(strings.TrimSpace(primModel.ModelEnum))
+		if e, ok := prof.lookupModelInfo(primModel); ok {
+			enumU = strings.ToUpper(e.enum)
+		}
+		chain := prof.opBChainMap[enumU]
+		if idx := pickFirstOpCandIdx(len(chain), func(i int) bool {
+			cand, ok := eval.modelByEnum(chain[i])
+			return ok && !cand.Disabled && prof.modelWTUWeight(cand.Label, cand.ModelEnum, "") <= primWeight
+		}); idx >= 0 {
+			cand, _ := eval.modelByEnum(chain[idx])
+			alias := prof.canonicalAliasForModel(cand)
+			return stickDecision(eval, req, profile, cand, alias, "op_b", true, false, fmt.Sprintf("Op B WTU soft throttle (%s at %.1f%% <= %.0f%%) -> %s (%s)", primBV.meta.BucketID, primBV.quotaPct, opBFloor, cand.Label, alias)), nil
+		}
+	}
 	if req.Congestion.Available && !req.Congestion.Stale && req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) {
-		primWeight := prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
-		for _, rung := range profile.opCRungs {
-			cand, ok := eval.modelByEnum(rung.enum)
-			if !ok || strings.EqualFold(rung.enum, primModel.ModelEnum) ||
-				!eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, eval.hardFloorForModel(cand), true, rung.overflowOnly) {
-				continue
-			}
-			candBV := eval.bucketOfModel(cand)
-			if prof.modelWTUWeight(cand.Label, cand.ModelEnum, "") > primWeight && candBV != nil && !candBV.expired && candBV.quotaKnown && candBV.quotaPct <= DefaultUpWeight3PFloorPct {
-				continue
-			}
-			if p, pok := req.Congestion.Lookup(cand.ModelEnum, cand.Label); (pok && p.DegradedArmShare >= DegradedArmShareThreshold) ||
-				req.Congestion.PoolOverlap(primModel.ModelEnum, primModel.Label, cand.ModelEnum, cand.Label) >= PoolOverlapThreshold {
-				continue
-			}
-			return stickDecision(eval, req, profile, cand, rung.alias, "op_c", true, false,
-				fmt.Sprintf("Op C congestion reroute (%s degraded) -> %s (%s)", primModel.Label, cand.Label, rung.alias)), nil
+		if dec, ok := tryResolveOpC(eval, req, profile, primModel); ok {
+			return dec, nil
 		}
 	}
-
-	skipScoreForExplicitVerifier := req.ExplicitConcreteModel && quota.UsesReserve
-	if profile.scoreEligible && !skipScoreForExplicitVerifier && primBV != nil && !primBV.expired && primBV.quotaKnown {
-		primDegraded := req.Congestion.IsDegraded(primModel.ModelEnum, primModel.Label) || req.Congestion.Penalty(primModel.ModelEnum, primModel.Label) > 0 || primBV.recent429s > 0
-		if !primDegraded && prof.isProNextBucket(primBV.meta.BucketID) && !primBV.resetAt.IsZero() &&
-			primBV.resetAt.Sub(eval.now) <= DefaultExpiringPrimaryProtectHours*time.Hour &&
-			primBV.quotaPct > CriticalOffloadPct() {
-			return stickDecision(eval, req, profile, primModel, profile.primaryAlias, "primary", false, false, ""), nil
-		}
-		bestModel, bestAlias, bestIdx := primModel, profile.primaryAlias, 0
-		primFull := fullBucketTasks(eval, primModel, req)
-		bestScore := scoreCascadeCandidate(eval, primModel, 0, req, primFull, primBV.meta.BucketID)
-		visited, sameBucketSkipped := map[string]bool{primBV.meta.BucketID: true}, 0
-		primIsNext := prof.isNextModelBucket(primBV.meta.BucketID)
-		primIsProNext := prof.isProNextBucket(primBV.meta.BucketID)
-		primRank := prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
-		leadMargin := NextLeadMarginPct()
-		softFloor := resources.SoftQuotaFloorPctForFamily(primBV.meta.Family)
-		complexDemoteFloor := ComplexDemoteFloorPct()
-		isComplexOrCritical := effectiveTier == CostTierComplex || effectiveTier == CostTierCritical || startComp.ForceRank3
-		explicitCallBalanceOverride := req.CallBalanceEnabled && !hasExplicitTaskSignals && !req.NoWidthDowngrade
-		preserveComplexRank3 := !req.MidTaskTaper && !explicitCallBalanceOverride && isComplexOrCritical && !primDegraded &&
-			(!primBV.quotaKnown || primBV.quotaPct >= complexDemoteFloor) && primRank >= 3
-		p2Cfg := loadPhase2WindowPolicyConfig()
-		p2Arm := ""
-		if p2Cfg.Mode == placement.Phase2WindowModeCanary && p2Cfg.CanaryPct > 0 {
-			p2Arm = strings.TrimSpace(req.Phase2Arm)
-			if p2Arm == "" {
-				p2Arm = p2Cfg.AssignArm(req.SwarmID, req.TaskName).Arm
-			}
-		}
-		e1WinnerIdx, e1WinnerModel, e1WinnerAlias, e1WinnerReason := -1, lsclient.ModelInfo{}, "", ""
-		for idx := 1; idx < len(profile.opARungs); idx++ {
-			rung := profile.opARungs[idx]
-			cand, ok := eval.modelByEnum(rung.enum)
-			candBV := eval.bucketOfModel(cand)
-			if rung.overflowOnly || strings.EqualFold(rung.enum, primModel.ModelEnum) || !ok || cand.Disabled || candBV == nil || visited[candBV.meta.BucketID] {
-				if ok && candBV != nil && strings.EqualFold(candBV.meta.BucketID, primBV.meta.BucketID) {
-					sameBucketSkipped++
-				}
-				continue
-			}
-			visited[candBV.meta.BucketID] = true
-			if !strings.EqualFold(candBV.meta.Family, "google") || req.Congestion.IsDegraded(cand.ModelEnum, cand.Label) {
-				continue
-			}
-			candRank := prof.inferCostRank(cand.Label, cand.ModelEnum, rung.alias)
-			candIsFlashNext := prof.isFlashNextBucket(candBV.meta.BucketID)
-			var e1Dec placement.E1ReliefDecision
-			if primIsProNext && candIsFlashNext {
-				e1Dec = evaluatePhase2E1CascadeGrant(eval, req, p2Cfg, p2Arm, origDeclaredTier, origNoWidthDowngrade, origHardPinned, startComp, primModel, primBV, cand, candBV, primRank)
-			}
-			if preserveComplexRank3 && candRank > 0 && candRank < 3 && !e1Dec.Granted {
-				continue
-			}
-			candIsNext := prof.isNextModelBucket(candBV.meta.BucketID)
-			candIsSec := prof.isSecondaryGoogleBucket(candBV.meta.BucketID)
-			candFloor, candRequireSoft := HardQuotaFloorPctForFamily(candBV.meta.Family), true
-			if candIsNext {
-				candRequireSoft = false
-			} else if candIsSec {
-				candFloor, candRequireSoft = max(HardQuotaFloorPctForFamily(candBV.meta.Family), DefaultSecondaryScoreFloorPct), false
-			}
-			if !eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, candFloor, candRequireSoft, false) {
-				continue
-			}
-			effNoWidthDowngrade := req.NoWidthDowngrade
-			if e1Dec.Granted {
-				effNoWidthDowngrade = false
-			}
-			if !placement.AllowStep7Candidate(placement.Step7GuardInput{
-				PrimIsNext:                primIsNext,
-				PrimIsProNext:             primIsProNext,
-				PrimDegraded:              primDegraded,
-				PrimQuotaKnown:            primBV.quotaKnown,
-				PrimQuotaPct:              primBV.quotaPct,
-				PrimResetAt:               primBV.resetAt,
-				PrimRank:                  primRank,
-				CandIsSecondary:           candIsSec,
-				CandIsFlashNext:           candIsFlashNext,
-				CandQuotaKnown:            candBV.quotaKnown,
-				CandQuotaPct:              candBV.quotaPct,
-				CandResetAt:               candBV.resetAt,
-				CandRank:                  candRank,
-				LeadMarginPct:             leadMargin,
-				SoftFloorPct:              softFloor,
-				NoWidthDowngrade:          effNoWidthDowngrade,
-				Phase2E1FlashSurplusGrant: e1Dec.Granted,
-				Now:                       eval.now,
-			}) {
-				continue
-			}
-			if e1Dec.Granted && e1WinnerIdx < 0 {
-				e1WinnerIdx, e1WinnerModel, e1WinnerAlias, e1WinnerReason = idx, cand, rung.alias, e1Dec.Reason
-			}
-			if s := scoreCascadeCandidate(eval, cand, max(1, idx-sameBucketSkipped), req, primFull, primBV.meta.BucketID); s > bestScore {
-				bestScore, bestModel, bestAlias, bestIdx = s, cand, rung.alias, idx
-			}
-		}
-		if e1WinnerIdx > 0 {
-			return stickDecision(eval, req, profile, e1WinnerModel, e1WinnerAlias, "phase2_e1_flash_surplus", true, false,
-				fmt.Sprintf("Phase 2 E1 Flash Next surplus relief promoted %s (%s) over %s (%s)", e1WinnerModel.Label, e1WinnerAlias, primModel.Label, e1WinnerReason)), nil
-		}
-		if bestIdx > 0 {
-			return stickDecision(eval, req, profile, bestModel, bestAlias, "score", true, false,
-				fmt.Sprintf("Headroom x TTR scoring promoted %s (%s) over %s", bestModel.Label, bestAlias, primModel.Label)), nil
+	if profile.scoreEligible && !prepOut.SkipScoreExplicitVerifier && primBV != nil && !primBV.expired && primBV.quotaKnown && !primOffload.ExpiringProtect {
+		if dec, ok := tryResolveStep7Score(eval, prof, req, profile, primModel, primBV, quota, isAuto, requestedTrim, effectiveTier, origDeclaredTier, origNoWidthDowngrade, origHardPinned, startComp, prepOut.HasExplicitSignals, primDegraded); ok {
+			return dec, nil
 		}
 	}
 	return stickDecision(eval, req, profile, primModel, profile.primaryAlias, "primary", false, false, ""), nil
 }
 
-func allPrimaryAnthropicDisabled(e *cascadeEvalContext) bool {
-	if e == nil || e.prof == nil || len(e.prof.anthVerifierLadder) == 0 {
-		return false
+func tryResolveOpC(eval *cascadeEvalContext, req CascadeRequest, profile cascadeProfile, primModel lsclient.ModelInfo) (CascadeDecision, bool) {
+	primWeight := eval.prof.modelWTUWeight(primModel.Label, primModel.ModelEnum, "")
+	idx := pickFirstOpCandIdx(len(profile.opCRungs), func(i int) bool {
+		rung := profile.opCRungs[i]
+		cand, ok := eval.modelByEnum(rung.enum)
+		if !ok || strings.EqualFold(rung.enum, primModel.ModelEnum) ||
+			!eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, eval.hardFloorForModel(cand), true, rung.overflowOnly) {
+			return false
+		}
+		candBV := eval.bucketOfModel(cand)
+		if eval.prof.modelWTUWeight(cand.Label, cand.ModelEnum, "") > primWeight && candBV != nil && !candBV.expired && candBV.quotaKnown && candBV.quotaPct <= DefaultUpWeight3PFloorPct {
+			return false
+		}
+		p, pok := req.Congestion.Lookup(cand.ModelEnum, cand.Label)
+		return !(pok && p.DegradedArmShare >= DegradedArmShareThreshold) && req.Congestion.PoolOverlap(primModel.ModelEnum, primModel.Label, cand.ModelEnum, cand.Label) < PoolOverlapThreshold
+	})
+	if idx < 0 {
+		return CascadeDecision{}, false
 	}
-	return !slices.ContainsFunc(e.prof.anthVerifierLadder, func(step anthVerifierStep) bool {
-		m, ok := e.modelByEnum(step.enum)
+	rung := profile.opCRungs[idx]
+	cand, _ := eval.modelByEnum(rung.enum)
+	return stickDecision(eval, req, profile, cand, rung.alias, "op_c", true, false, fmt.Sprintf("Op C congestion reroute (%s degraded) -> %s (%s)", primModel.Label, cand.Label, rung.alias)), true
+}
+
+func tryResolveStep7Score(eval *cascadeEvalContext, prof *compiledProfile, req CascadeRequest, profile cascadeProfile, primModel lsclient.ModelInfo, primBV *cascadeBucketView, quota DecideMemberQuotaResult, isAuto bool, requestedTrim, effectiveTier, origDeclaredTier string, origNoWidthDowngrade, origHardPinned bool, startComp TaskStartComplexity, hasExplicitSignals, primDegraded bool) (CascadeDecision, bool) {
+	primIsNext, primIsProNext := prof.isNextModelBucket(primBV.meta.BucketID), prof.isProNextBucket(primBV.meta.BucketID)
+	bestWinScore, primRank := scoreCascadeCandidate(eval, primModel, 0, req, 0, primBV.meta.BucketID), prof.inferCostRank(primModel.Label, primModel.ModelEnum, profile.primaryAlias)
+	leadMargin, softFloor := NextLeadMarginPct(), resources.SoftQuotaFloorPctForFamily(primBV.meta.Family)
+	step7Prep, _ := cascade.TryAppEvalCascadePrep(
+		quota.ZeroTokenExec, isAuto, requestedTrim == "", req.StrictPin, req.ExplicitConcreteModel, req.AllowSpillover, quota.UsesReserve,
+		f5LowUTF8(origDeclaredTier, 32), f5LowUTF8(effectiveTier, 32), int64(CostTierRank(effectiveTier)),
+		hasExplicitSignals, startComp.HasStrongComplexitySignals, f5LowUTF8(startComp.EffectiveCostTier, 32), int64(CostTierRank(startComp.EffectiveCostTier)),
+		startComp.ForceRank3, req.MidTaskTaper, req.NoWidthDowngrade, req.CallBalanceEnabled,
+		primDegraded, primBV.quotaKnown, f5FiniteOrZero(primBV.quotaPct), f5FiniteOrZero(ComplexDemoteFloorPct()), int64(primRank),
+	)
+	p2Cfg, p2Arm := loadPhase2WindowPolicyConfig(), strings.TrimSpace(req.Phase2Arm)
+	if p2Cfg.Mode == placement.Phase2WindowModeCanary && p2Cfg.CanaryPct > 0 && p2Arm == "" {
+		p2Arm = p2Cfg.AssignArm(req.SwarmID, req.TaskName).Arm
+	}
+	cands, e1Reasons := make([]cascade.F5Step7CandIn, 0, max(0, len(profile.opARungs)-1)), make(map[int]string)
+	seenBuckets, sameSkipped := map[string]bool{primBV.meta.BucketID: true}, 0
+	for idx := 1; idx < len(profile.opARungs); idx++ {
+		rung := profile.opARungs[idx]
+		cand, ok := eval.modelByEnum(rung.enum)
+		candBV, candBid := eval.bucketOfModel(cand), ""
+		if ok && candBV != nil {
+			candBid = candBV.meta.BucketID
+		}
+		cIn := cascade.F5Step7CandIn{OrigIdx: int64(idx), BucketId: f5ClampUTF8(candBid, 128), SameAsPrimModel: strings.EqualFold(rung.enum, primModel.ModelEnum), SameAsPrimBucket: candBV != nil && strings.EqualFold(candBid, primBV.meta.BucketID), Disabled: !ok || cand.Disabled, OverflowOnly: rung.overflowOnly}
+		if rung.overflowOnly || cIn.SameAsPrimModel || cIn.Disabled || candBid == "" || seenBuckets[candBid] {
+			if cIn.SameAsPrimBucket {
+				sameSkipped++
+			}
+			cands = append(cands, cIn)
+			continue
+		}
+		seenBuckets[candBid] = true
+		cIn.IsGoogle, cIn.Degraded = strings.EqualFold(candBV.meta.Family, "google"), req.Congestion.IsDegraded(cand.ModelEnum, cand.Label)
+		if cIn.IsGoogle && !cIn.Degraded {
+			candRank, candIsFlashNext, candIsNext, candIsSec := prof.inferCostRank(cand.Label, cand.ModelEnum, rung.alias), prof.isFlashNextBucket(candBid), prof.isNextModelBucket(candBid), prof.isSecondaryGoogleBucket(candBid)
+			var e1Dec placement.E1ReliefDecision
+			if primIsProNext && candIsFlashNext {
+				e1Dec = evaluatePhase2E1CascadeGrant(eval, req, p2Cfg, p2Arm, origDeclaredTier, origNoWidthDowngrade, origHardPinned, startComp, primModel, primBV, cand, candBV, primRank)
+			}
+			candFloor, candRequireSoft, effNWD := HardQuotaFloorPctForFamily(candBV.meta.Family), !candIsNext && !candIsSec, req.NoWidthDowngrade
+			if candIsSec {
+				candFloor = max(candFloor, DefaultSecondaryScoreFloorPct)
+			}
+			if e1Dec.Granted {
+				effNWD, e1Reasons[idx] = false, e1Dec.Reason
+			}
+			cIn.CandRank, cIn.E1Granted, cIn.Available = int64(candRank), e1Dec.Granted, eval.isModelAvailableForQuotaClass(cand, req.QuotaClass, req.Role, candFloor, candRequireSoft, false)
+			cIn.AllowStep7 = placement.AllowStep7Candidate(placement.Step7GuardInput{
+				PrimIsNext: primIsNext, PrimIsProNext: primIsProNext, PrimDegraded: primDegraded, PrimQuotaKnown: primBV.quotaKnown, PrimQuotaPct: primBV.quotaPct, PrimResetAt: primBV.resetAt, PrimRank: primRank,
+				CandIsSecondary: candIsSec, CandIsFlashNext: candIsFlashNext, CandQuotaKnown: candBV.quotaKnown, CandQuotaPct: candBV.quotaPct, CandResetAt: candBV.resetAt, CandRank: candRank,
+				LeadMarginPct: leadMargin, SoftFloorPct: softFloor, NoWidthDowngrade: effNWD, Phase2E1FlashSurplusGrant: e1Dec.Granted, Now: eval.now,
+			})
+			if (!step7Prep.PreserveComplexRank3 || candRank == 0 || candRank >= 3 || e1Dec.Granted) && cIn.Available && cIn.AllowStep7 {
+				cIn.Score = f5FiniteOrZero(scoreCascadeCandidate(eval, cand, max(1, idx-sameSkipped), req, 0, primBV.meta.BucketID))
+			}
+		}
+		cands = append(cands, cIn)
+	}
+	e1WinnerIdx, bestIdx := -1, -1
+	for start := 0; start < len(cands); start += 128 {
+		chunk := cands[start:min(len(cands), start+128)]
+		out, err := cascade.TryAppEvalStep7Candidates(f5ClampUTF8(primBV.meta.BucketID, 128), step7Prep.PreserveComplexRank3, f5FiniteOrZero(bestWinScore), chunk)
+		if err != nil || out.ErrCode != 0 {
+			break
+		}
+		if out.WinnerMode == "e1" && out.WinnerIdx > 0 && e1WinnerIdx < 0 {
+			e1WinnerIdx = int(out.WinnerIdx)
+			break
+		}
+		if out.WinnerMode == "score" && int(out.WinnerIdx) > 0 {
+			wi := int(out.WinnerIdx)
+			for _, ci := range chunk {
+				if int(ci.OrigIdx) == wi && ci.Score > bestWinScore {
+					bestWinScore, bestIdx = ci.Score, wi
+				}
+			}
+		}
+	}
+	for _, w := range []struct {
+		idx     int
+		op, msg string
+	}{
+		{e1WinnerIdx, "phase2_e1_flash_surplus", "Phase 2 E1 Flash Next surplus relief promoted %s (%s) over %s (%s)"},
+		{bestIdx, "score", "Headroom x TTR scoring promoted %s (%s) over %s"},
+	} {
+		if w.idx > 0 {
+			rung := profile.opARungs[w.idx]
+			m, _ := eval.modelByEnum(rung.enum)
+			note := fmt.Sprintf(w.msg, m.Label, rung.alias, primModel.Label)
+			if w.op == "phase2_e1_flash_surplus" {
+				note = fmt.Sprintf(w.msg, m.Label, rung.alias, primModel.Label, e1Reasons[w.idx])
+			}
+			return stickDecision(eval, req, profile, m, rung.alias, w.op, true, false, note), true
+		}
+	}
+	return CascadeDecision{}, false
+}
+
+func allPrimaryAnthropicDisabled(e *cascadeEvalContext) bool {
+	return e != nil && e.prof != nil && len(e.prof.anthVerifierLadder) > 0 && !slices.ContainsFunc(e.prof.anthVerifierLadder, func(st anthVerifierStep) bool {
+		m, ok := e.modelByEnum(st.enum)
 		return ok && !m.Disabled
 	})
 }
@@ -1255,22 +1137,16 @@ func allCheckpointModelsDisabled(e *cascadeEvalContext, cp string) bool {
 	}
 	foundAny := false
 	for _, s := range e.prof.models {
-		if !strings.EqualFold(strings.TrimSpace(s.Checkpoint), cp) {
-			continue
-		}
-		if m, ok := e.modelByEnum(specEnum(s)); ok {
-			foundAny = true
+		if m, ok := e.modelByEnum(specEnum(s)); ok && strings.EqualFold(strings.TrimSpace(s.Checkpoint), cp) {
 			if !m.Disabled {
 				return false
 			}
+			foundAny = true
 		}
 	}
 	return foundAny
 }
 
-// fetchBucketCatalog serves callers that refresh bucket availability without
-// updating family admission. The second result identifies a superseded fetch
-// whose replacement may have explicitly invalidated the catalog.
 func fetchBucketCatalog(ctx context.Context, ls lsclient.API, buckets *BucketQuotaController, profile string) ([]lsclient.ModelInfo, bool) {
 	seq := buckets.BeginObservation()
 	models, err := ls.GetModels(ctx)
@@ -1306,42 +1182,12 @@ func ResolveModelWithCascade(ctx context.Context, ls lsclient.API, req CascadeRe
 			return CascadeDecision{}, fmt.Errorf("model catalog invalidated during refresh")
 		}
 		target := strings.TrimSpace(req.Requested)
-		isAuto, tier := placement.ParseAutoRequest(target, req.CostTier, false)
-		if isAuto {
-			switch strings.ToLower(strings.TrimSpace(req.ModelProfile)) {
-			case "claude":
-				switch tier {
-				case CostTierTrivial:
-					target = DefaultClaudeEscalationLadder[0]
-				case CostTierComplex, CostTierCritical:
-					target = DefaultClaudeEscalationLadder[2]
-				default:
-					target = DefaultClaudeEscalationLadder[1]
+		if isAuto, tier := placement.ParseAutoRequest(target, req.CostTier, false); isAuto {
+			target = resolveAutoModel(req.Role, req.WorkerWidth, 0, tier)
+			if extIdx, xErr := cascade.TryAppResolveExternalAutoIdx(f5LowUTF8(req.ModelProfile, 32), f5LowUTF8(tier, 32)); xErr == nil && extIdx >= 0 {
+				if ladder := map[string][]string{"claude": DefaultClaudeEscalationLadder, "opencode": DefaultOpenCodeEscalationLadder, "cursor": DefaultCursorEscalationLadder}[strings.ToLower(strings.TrimSpace(req.ModelProfile))]; int(extIdx) < len(ladder) {
+					target = ladder[extIdx]
 				}
-			case "opencode":
-				switch tier {
-				case CostTierTrivial:
-					target = DefaultOpenCodeEscalationLadder[0]
-				case CostTierComplex:
-					target = DefaultOpenCodeEscalationLadder[2]
-				case CostTierCritical:
-					target = DefaultOpenCodeEscalationLadder[3]
-				default:
-					target = DefaultOpenCodeEscalationLadder[1]
-				}
-			case "cursor":
-				switch tier {
-				case CostTierTrivial:
-					target = DefaultCursorEscalationLadder[0]
-				case CostTierComplex:
-					target = DefaultCursorEscalationLadder[2]
-				case CostTierCritical:
-					target = DefaultCursorEscalationLadder[3]
-				default:
-					target = DefaultCursorEscalationLadder[1]
-				}
-			default:
-				target = resolveAutoModel(req.Role, req.WorkerWidth, 0, tier)
 			}
 		}
 		res, rErr := ls.ResolveModel(ctx, target)

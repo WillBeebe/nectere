@@ -1,0 +1,705 @@
+fari 5
+export application cascade_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5CascadeAvailIn
+    disabled: Bool
+    has_bucket: Bool
+    bucket_disabled_all: Bool
+    bucket_frozen: Bool
+    expired: Bool
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+    floor_pct: Float64<reject, reject, half_even>
+    recent_429s: Int64
+    require_above_soft: Bool
+    soft_floor_pct: Float64<reject, reject, half_even>
+    uses_reserve: Bool
+    verifier_reserve_active: Bool
+    overflow_only: Bool
+    verifier_reserve_pct: Float64<reject, reject, half_even>
+end
+
+export record F5Cascade3PIn
+    is_anthropic: Bool
+    exhausted_3p: Bool
+    has_prim_bv: Bool
+    prim_frozen: Bool
+    prim_disabled_all: Bool
+    prim_recent_429s: Int64
+    prim_expired: Bool
+    prim_quota_known: Bool
+    prim_quota_pct: Float64<reject, reject, half_even>
+    prim_hard_floor: Float64<reject, reject, half_even>
+    prim_freeze_floor: Float64<reject, reject, half_even>
+    uses_reserve: Bool
+    strict_cf: Bool
+    prim_res_active: Bool
+    prim_res_pct: Float64<reject, reject, half_even>
+    pace_enabled: Bool
+    is_critical_tier: Bool
+    has_reset: Bool
+    window_hours: Float64<reject, reject, half_even>
+    hours_to_reset: Float64<reject, reject, half_even>
+    rolling_30m_burn: Float64<reject, reject, half_even>
+end
+
+export record F5Cascade3POut
+    action: Utf8<0, 32>
+    target_pace: Float64<reject, reject, half_even>
+    hours_left: Float64<reject, reject, half_even>
+    sustainable_pace: Float64<reject, reject, half_even>
+end
+
+export record F5CascadeOpCandIn
+    orig_idx: Int64
+    bucket_key: Int64
+    eligible: Bool
+end
+
+export record F5CascadeOffloadOut
+    wtu_offload: Bool
+    wtu_quota_low: Bool
+    crit_offload: Bool
+    op_b_throttle: Bool
+    expiring_protect: Bool
+end
+
+export record F5HeadroomModelIn
+    rank: Int64
+    disabled: Bool
+    family_match: Bool
+    degraded: Bool
+    has_bucket: Bool
+    reserve_active: Bool
+    expired: Bool
+    frozen: Bool
+    recent_429s: Int64
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+end
+
+export record F5StartComplexityIn
+    tier_low: Utf8<0, 32>
+    read_only: Bool
+    owned_count: Int64
+    pkg_count: Int64
+    has_concurrency: Bool
+    has_sqlite: Bool
+    has_crypto: Bool
+    has_split: Bool
+    ddp_prior: Int64
+    downstream_count: Int64
+    cut_vertex_min_down: Int64
+end
+
+export record F5StartComplexityOut
+    score: Int64
+    tech_matches: Int64
+    has_strong: Bool
+    effective_tier: Utf8<0, 16>
+    profile: Utf8<0, 32>
+    min_rank: Int64
+    force_rank3: Bool
+end
+
+export record F5StartRankPlanIn
+    has_choice: Bool
+    chosen_empty: Bool
+    chosen_profile_in: Utf8<0, 32>
+    base_profile: Utf8<0, 32>
+    comp_has_strong: Bool
+    comp_min_rank: Int64
+    comp_profile: Utf8<0, 32>
+    headroom_ok: Bool
+    e1_granted: Bool
+    task_tier_rank: Int64
+    cur_rank: Int64
+    max_rank: Int64
+    is_rework: Bool
+    hard_pinned: Bool
+    e1_floor_reason: Utf8<0, 64>
+    base_floor_reason: Utf8<0, 64>
+end
+
+export record F5StartRankPlanOut
+    chosen_profile: Utf8<0, 32>
+    post_rule_profile: Utf8<0, 32>
+    floor_rank: Int64
+    floor_reason_kind: Utf8<0, 32>
+end
+
+export record F5StartDirOut
+    dir: Utf8<0, 16>
+    switch_kind: Utf8<0, 32>
+end
+
+export record F5CascadeProfOut
+    eff_tier: Utf8<0, 32>
+    use_trivial: Bool
+    profile_name: Utf8<0, 32>
+end
+
+export record F5CascadePrepOut
+    zero_token_bypass: Bool
+    orig_declared_tier: Utf8<0, 32>
+    orig_hard_pinned: Bool
+    has_explicit_signals: Bool
+    eff_tier: Utf8<0, 32>
+    use_comp_tier: Bool
+    set_no_width_downgrade: Bool
+    use_strict_pin: Bool
+    skip_score_explicit_verifier: Bool
+    explicit_call_balance_override: Bool
+    preserve_complex_rank3: Bool
+end
+
+export record F5Step7CandIn
+    orig_idx: Int64
+    bucket_id: Utf8<0, 128>
+    is_google: Bool
+    same_as_prim_model: Bool
+    same_as_prim_bucket: Bool
+    disabled: Bool
+    overflow_only: Bool
+    degraded: Bool
+    cand_rank: Int64
+    e1_granted: Bool
+    available: Bool
+    allow_step7: Bool
+    score: Float64<reject, reject, half_even>
+end
+
+export record F5Step7Out
+    err_code: Int64
+    winner_mode: Utf8<0, 16>
+    winner_idx: Int64
+    same_bucket_skipped: Int64
+end
+
+pure fn def_step7_cand() -> F5Step7CandIn
+    F5Step7CandIn {
+        orig_idx: -1i64, bucket_id: "", is_google: false, same_as_prim_model: false,
+        same_as_prim_bucket: false, disabled: true, overflow_only: true, degraded: true,
+        cand_rank: 0i64, e1_granted: false, available: false, allow_step7: false, score: 0.0
+    }
+end
+
+pure fn has_bucket_128(xs: Seq<Utf8<0, 128>, 0, 128>, b: Utf8<0, 128>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n || i >= 128i64 then
+            break
+        end
+        if xs.get(i as UInt64).unwrap_or("") == b then
+            return true
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    false
+end
+
+pure fn append_str_128(xs: Seq<Utf8<0, 128>, 0, 128>, s: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 128>
+    let r: Result<Seq<Utf8<0, 128>, 0, 128>, Unit> = xs.append(s)
+    match r Ok(ns) -> ns Err(_) -> xs end
+end
+
+pure fn default_op_cand() -> F5CascadeOpCandIn
+    F5CascadeOpCandIn { orig_idx: -1i64, bucket_key: -1i64, eligible: false }
+end
+
+pure fn default_headroom_model() -> F5HeadroomModelIn
+    F5HeadroomModelIn {
+        rank: 0i64, disabled: true, family_match: false, degraded: true,
+        has_bucket: false, reserve_active: false, expired: false, frozen: true,
+        recent_429s: 0i64, quota_known: false, quota_pct: 0.0
+    }
+end
+
+pure fn clamp_f64_min(v: Float64<reject, reject, half_even>, lo: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if v >= lo then v else lo end
+end
+
+export pure fn app_is_model_available(in: F5CascadeAvailIn) -> Bool
+    if in.disabled then
+        return false
+    end
+    if !in.has_bucket then
+        return true
+    end
+    let rate_429: Bool = in.recent_429s >= 2i64 || (in.recent_429s >= 1i64 && !in.expired && in.quota_known && in.quota_pct <= 1.0)
+    let frozen_floor: Bool = in.bucket_disabled_all || in.bucket_frozen || (!in.expired && in.quota_known && in.quota_pct <= in.floor_pct)
+    if rate_429 || frozen_floor then
+        return false
+    end
+    if in.require_above_soft && !in.expired && in.quota_known && in.quota_pct <= in.soft_floor_pct then
+        return false
+    end
+    if !in.uses_reserve && (in.verifier_reserve_active || (in.overflow_only && !in.expired && in.quota_known && in.quota_pct <= in.verifier_reserve_pct)) then
+        return false
+    end
+    true
+end
+
+export pure fn app_eval_3p_cascade_decision(in: F5Cascade3PIn) -> F5Cascade3POut
+    if !in.is_anthropic then
+        return F5Cascade3POut { action: "none", target_pace: 0.0, hours_left: 0.0, sustainable_pace: 0.0 }
+    end
+    let rate_429: Bool = in.has_prim_bv && (in.prim_recent_429s >= 2i64 || (in.prim_recent_429s >= 1i64 && !in.prim_expired && in.prim_quota_known && in.prim_quota_pct <= 1.0))
+    if in.exhausted_3p || (in.has_prim_bv && (in.prim_frozen || in.prim_disabled_all || rate_429)) then
+        if in.uses_reserve && in.strict_cf then
+            return F5Cascade3POut { action: "strict_err", target_pace: 0.0, hours_left: 0.0, sustainable_pace: 0.0 }
+        end
+        if in.has_prim_bv && rate_429 && !in.exhausted_3p && !in.prim_frozen && !in.prim_disabled_all then
+            return F5Cascade3POut { action: "fb_429", target_pace: 0.0, hours_left: 0.0, sustainable_pace: 0.0 }
+        end
+        if in.has_prim_bv && !in.prim_disabled_all && !in.prim_expired && in.prim_quota_known && in.prim_quota_pct > in.prim_hard_floor then
+            return F5Cascade3POut { action: "fb_verifier_floor", target_pace: 0.0, hours_left: 0.0, sustainable_pace: 0.0 }
+        end
+        return F5Cascade3POut { action: "fb_exhausted", target_pace: 0.0, hours_left: 0.0, sustainable_pace: 0.0 }
+    end
+    if !in.uses_reserve && in.has_prim_bv && in.prim_res_active then
+        return F5Cascade3POut { action: "fb_reserve", target_pace: 0.0, hours_left: 0.0, sustainable_pace: 0.0 }
+    end
+    if in.pace_enabled && !in.strict_cf && !in.is_critical_tier && in.has_prim_bv && in.prim_quota_known && !in.prim_expired && in.has_reset then
+        let win_h: Float64<reject, reject, half_even> = clamp_f64_min(in.window_hours, 0.25)
+        let raw_hl: Float64<reject, reject, half_even> = if in.hours_to_reset < win_h then in.hours_to_reset else win_h end
+        let hl: Float64<reject, reject, half_even> = clamp_f64_min(raw_hl, 0.25)
+        let sustain: Float64<reject, reject, half_even> = in.prim_quota_pct / hl
+        let mut target_pace: Float64<reject, reject, half_even> = in.prim_freeze_floor + (100.0 - in.prim_freeze_floor) * (hl / win_h) - 10.0
+        if target_pace < in.prim_freeze_floor then
+            target_pace = in.prim_freeze_floor
+        end
+        if in.prim_quota_pct < target_pace then
+            return F5Cascade3POut { action: "fb_pace_behind", target_pace: target_pace, hours_left: hl, sustainable_pace: sustain }
+        end
+        if in.rolling_30m_burn > 0.0 && in.rolling_30m_burn > 2.5 * sustain then
+            return F5Cascade3POut { action: "fb_pace_burn", target_pace: target_pace, hours_left: hl, sustainable_pace: sustain }
+        end
+    end
+    F5Cascade3POut { action: "none", target_pace: 0.0, hours_left: 0.0, sustainable_pace: 0.0 }
+end
+
+export pure fn app_pick_first_op_cand(cands: Seq<F5CascadeOpCandIn, 0, 256>) -> Int64
+    let n: Int64 = cands.len() as Int64
+    repeat max_iters 257 with idx: Int64 = 0i64
+        if idx >= n then
+            break
+        end
+        let c: F5CascadeOpCandIn = cands.get(idx as UInt64).unwrap_or(default_op_cand())
+        if c.eligible then
+            return c.orig_idx
+        end
+        let ni: Int64 = idx + 1i64
+        continue(ni)
+    end
+    -1i64
+end
+
+export pure fn app_eval_cascade_offloads(prim_disabled: Bool, prim_hard_unavail: Bool, has_bv: Bool, expired: Bool, quota_known: Bool, quota_pct: Float64<reject, reject, half_even>, reset_le_protect: Bool, wtu_offload_pct: Float64<reject, reject, half_even>, crit_offload_pct: Float64<reject, reject, half_even>, op_b_floor_pct: Float64<reject, reject, half_even>, hard_floor_pct: Float64<reject, reject, half_even>, is_complex_deep: Bool, is_critical: Bool, is_google_wtu_offload: Bool, is_wtu_unit: Bool, is_pro_next_bucket: Bool, is_orchestrator: Bool, prim_rank: Int64, est_ctx: Int64, wtu_ctx_thresh: Int64, prim_degraded: Bool) -> F5CascadeOffloadOut
+    if prim_hard_unavail || prim_disabled || !has_bv then
+        return F5CascadeOffloadOut { wtu_offload: false, wtu_quota_low: false, crit_offload: false, op_b_throttle: false, expiring_protect: false }
+    end
+    let wtu_low: Bool = !expired && !reset_le_protect && quota_known && quota_pct <= wtu_offload_pct
+    let wtu_off: Bool = is_complex_deep && is_google_wtu_offload && (wtu_low || est_ctx >= wtu_ctx_thresh)
+    let crit_off: Bool = (is_critical || is_complex_deep) && prim_rank == 4i64 && is_pro_next_bucket && !is_orchestrator && !expired && quota_known && quota_pct > hard_floor_pct && quota_pct <= crit_offload_pct
+    let op_b: Bool = !expired && is_wtu_unit && quota_known && quota_pct > hard_floor_pct && quota_pct <= op_b_floor_pct
+    let exp_prot: Bool = !prim_degraded && is_pro_next_bucket && reset_le_protect && quota_pct > crit_offload_pct
+    F5CascadeOffloadOut { wtu_offload: wtu_off, wtu_quota_low: wtu_low, crit_offload: crit_off, op_b_throttle: op_b, expiring_protect: exp_prot }
+end
+
+export pure fn app_eval_primary_rank3_headroom(models: Seq<F5HeadroomModelIn, 0, 256>, floor_pct: Float64<reject, reject, half_even>, uses_reserve: Bool) -> Bool
+    let n: Int64 = models.len() as Int64
+    let mut best_pct: Float64<reject, reject, half_even> = -1.0
+    let mut any_unknown: Bool = false
+    repeat max_iters 257 with idx: Int64 = 0i64
+        if idx >= n then
+            break
+        end
+        let m: F5HeadroomModelIn = models.get(idx as UInt64).unwrap_or(default_headroom_model())
+        let skip: Bool = m.disabled || m.rank < 3i64 || !m.family_match || m.degraded || (!uses_reserve && m.reserve_active) || m.expired || m.frozen || m.recent_429s >= 2i64
+        if !skip then
+            if !m.has_bucket || !m.quota_known then
+                any_unknown = true
+            else
+                if m.quota_pct > best_pct then
+                    best_pct = m.quota_pct
+                end
+            end
+        end
+        let ni: Int64 = idx + 1i64
+        continue(ni)
+    end
+    if best_pct >= 0.0 then
+        return best_pct >= floor_pct
+    end
+    any_unknown
+end
+
+export pure fn app_assess_task_start_complexity(in: F5StartComplexityIn) -> F5StartComplexityOut
+    let mut score: Int64 = 0i64
+    let mut tech: Int64 = 0i64
+    if in.tier_low == "critical" then
+        score = score + 4i64
+    else
+        if in.tier_low == "complex" then
+            score = score + 2i64
+        end
+    end
+    if !in.read_only then
+        if in.owned_count >= 5i64 then
+            score = score + 3i64
+        else
+            if in.owned_count >= 3i64 then
+                score = score + 2i64
+            end
+        end
+        if in.pkg_count >= 3i64 then
+            score = score + 3i64
+        else
+            if in.pkg_count >= 2i64 then
+                score = score + 2i64
+            end
+        end
+        if in.has_concurrency then
+            score = score + 2i64
+            tech = tech + 1i64
+        end
+        if in.has_sqlite then
+            score = score + 2i64
+            tech = tech + 1i64
+        end
+        if in.has_crypto then
+            score = score + 2i64
+            tech = tech + 1i64
+        end
+        if in.has_split then
+            score = score + 2i64
+            tech = tech + 1i64
+        end
+    end
+    if in.ddp_prior >= 2i64 then
+        score = score + 3i64
+    else
+        if in.ddp_prior == 1i64 then
+            score = score + 2i64
+        end
+    end
+    if in.downstream_count >= in.cut_vertex_min_down then
+        score = score + 1i64
+    end
+    let has_strong: Bool = !in.read_only && (in.tier_low == "critical" || in.owned_count >= 3i64 || in.pkg_count >= 2i64 || tech > 0i64 || in.ddp_prior >= 1i64 || (in.tier_low == "complex" && in.downstream_count >= in.cut_vertex_min_down))
+    if in.read_only && in.tier_low != "critical" && in.ddp_prior < 2i64 then
+        if in.tier_low == "complex" then
+            return F5StartComplexityOut { score: score, tech_matches: tech, has_strong: has_strong, effective_tier: "complex", profile: "reasoning_high", min_rank: 3i64, force_rank3: false }
+        end
+        return F5StartComplexityOut { score: score, tech_matches: tech, has_strong: has_strong, effective_tier: "trivial", profile: "lite_mechanical", min_rank: 1i64, force_rank3: false }
+    end
+    let is_crit_multi: Bool = !in.read_only && score >= 5i64 && (in.tier_low == "complex" || in.pkg_count >= 3i64 || tech >= 2i64)
+    if in.tier_low == "critical" || in.ddp_prior >= 2i64 || is_crit_multi then
+        return F5StartComplexityOut { score: score, tech_matches: tech, has_strong: has_strong, effective_tier: "critical", profile: "frontier_heavy", min_rank: 4i64, force_rank3: true }
+    end
+    if in.tier_low == "complex" || has_strong || score >= 2i64 then
+        return F5StartComplexityOut { score: score, tech_matches: tech, has_strong: has_strong, effective_tier: "complex", profile: "reasoning_high", min_rank: 3i64, force_rank3: true }
+    end
+    if in.tier_low == "trivial" then
+        return F5StartComplexityOut { score: score, tech_matches: tech, has_strong: has_strong, effective_tier: "trivial", profile: "lite_mechanical", min_rank: 1i64, force_rank3: false }
+    end
+    F5StartComplexityOut { score: score, tech_matches: tech, has_strong: has_strong, effective_tier: "standard", profile: "fast_standard", min_rank: 2i64, force_rank3: false }
+end
+
+export pure fn app_eval_start_rank_plan(in: F5StartRankPlanIn) -> F5StartRankPlanOut
+    let mut chosen: Utf8<0, 32> = in.chosen_profile_in
+    if !in.has_choice || in.chosen_empty then
+        if in.comp_has_strong && in.headroom_ok && !in.e1_granted then
+            chosen = in.comp_profile
+        else
+            chosen = in.base_profile
+        end
+    end
+    let mut floor_rank: Int64 = in.task_tier_rank
+    let mut reason_kind: Utf8<0, 32> = if floor_rank > 0i64 then "cost_tier" else "none" end
+    if in.hard_pinned then
+        floor_rank = in.cur_rank
+        reason_kind = "hard_pinned"
+    else
+        if in.e1_granted then
+            reason_kind = "phase2_e1"
+        else
+            if in.comp_has_strong && in.headroom_ok then
+                let eff_min: Int64 = if in.max_rank > 0i64 && in.comp_min_rank > in.max_rank then in.max_rank else in.comp_min_rank end
+                if eff_min > floor_rank then
+                    floor_rank = eff_min
+                    reason_kind = "complexity_signals"
+                end
+            end
+        end
+    end
+    if in.is_rework && in.cur_rank > floor_rank then
+        floor_rank = in.cur_rank
+        reason_kind = "rework_no_stepdown"
+    end
+    let is_below_r3: Bool = chosen == "lite_mechanical" || chosen == "fast_standard"
+    let mut post_rule: Utf8<0, 32> = chosen
+    if in.comp_has_strong && in.headroom_ok && !in.e1_granted && is_below_r3 then
+        post_rule = in.comp_profile
+    end
+    F5StartRankPlanOut { chosen_profile: chosen, post_rule_profile: post_rule, floor_rank: floor_rank, floor_reason_kind: reason_kind }
+end
+
+export pure fn app_classify_start_direction(is_thinking: Bool, cur_idx: Int64, tgt_idx: Int64, from_rank: Int64, to_rank: Int64) -> F5StartDirOut
+    if is_thinking && cur_idx >= 0i64 && tgt_idx >= 0i64 && cur_idx != tgt_idx then
+        if tgt_idx < cur_idx then
+            return F5StartDirOut { dir: "up", switch_kind: "cold_start_upgrade" }
+        end
+        return F5StartDirOut { dir: "down", switch_kind: "cold_start_downgrade" }
+    end
+    if from_rank > 0i64 && to_rank > 0i64 && from_rank != to_rank then
+        if to_rank > from_rank then
+            return F5StartDirOut { dir: "up", switch_kind: "cold_start_upgrade" }
+        end
+        return F5StartDirOut { dir: "down", switch_kind: "cold_start_downgrade" }
+    end
+    F5StartDirOut { dir: "unknown", switch_kind: "unknown" }
+end
+
+export pure fn app_eval_needs_start_eval(has_refs: Bool, backend_avail: Bool, mode_enabled: Bool, start_routing: Bool, mem_protected: Bool, mem_pinned: Bool, claimable_status: Bool, oblig_ok: Bool, cat_non_empty: Bool) -> Bool
+    has_refs && backend_avail && mode_enabled && start_routing && !mem_protected && !mem_pinned && claimable_status && oblig_ok && cat_non_empty
+end
+
+export pure fn app_eval_resolve_cascade_profile(
+    verifier: Bool,
+    orchestrator: Bool,
+    is_auto: Bool,
+    eff_tier_in: Utf8<0, 32>,
+    def_qc_tier: Utf8<0, 32>,
+    lite_alias_query: Bool,
+    req_enum_non_empty: Bool,
+    req_fam_low: Utf8<0, 32>,
+    req_is_3p: Bool,
+    req_known: Bool,
+    req_rank: Int64,
+    is_pro_next: Bool,
+    is_wtu_offload: Bool,
+    has_openai_verifier_prof: Bool,
+    no_width_downgrade: Bool,
+    worker_width: Int64
+) -> F5CascadeProfOut
+    let mut eff_tier: Utf8<0, 32> = eff_tier_in
+    if eff_tier == "" && is_auto then
+        eff_tier = def_qc_tier
+    end
+    let concrete_lite: Bool = !verifier && !is_auto && !lite_alias_query && req_enum_non_empty && req_rank == 1i64 && !req_is_3p
+    let use_triv: Bool = lite_alias_query || (!verifier && is_auto && eff_tier == "trivial") || concrete_lite
+    if use_triv then
+        return F5CascadeProfOut { eff_tier: eff_tier, use_trivial: true, profile_name: "trivial" }
+    end
+    let mut pname: Utf8<0, 32> = "complex-deep"
+    if verifier && req_fam_low == "google" then
+        pname = "google-verifier"
+    else
+        if verifier && req_fam_low == "openai" then
+            pname = if has_openai_verifier_prof then "openai-verifier" else "anthropic-verifier" end
+        else
+            if verifier && (req_fam_low == "" || req_fam_low == "anthropic") then
+                pname = "anthropic-verifier"
+            else
+                if req_is_3p then
+                    pname = "3p-worker"
+                else
+                    if orchestrator || (is_auto && eff_tier == "critical") || (req_known && req_rank == 4i64 && is_pro_next) then
+                        pname = "critical"
+                    else
+                        if (is_auto && eff_tier == "standard") || (req_enum_non_empty && req_rank == 2i64) then
+                            pname = "standard"
+                        else
+                            if (req_known && req_rank == 3i64 && !is_wtu_offload && !is_pro_next && !no_width_downgrade) || (is_auto && worker_width >= 6i64 && !no_width_downgrade) then
+                                pname = "complex-wide"
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    F5CascadeProfOut { eff_tier: eff_tier, use_trivial: false, profile_name: pname }
+end
+
+export pure fn app_eval_cascade_prep(
+    zero_token_exec: Bool,
+    is_auto: Bool,
+    req_empty: Bool,
+    strict_pin: Bool,
+    explicit_concrete: Bool,
+    allow_spillover: Bool,
+    uses_reserve: Bool,
+    decl_tier_norm: Utf8<0, 32>,
+    eff_tier_in: Utf8<0, 32>,
+    eff_tier_rank: Int64,
+    has_explicit_sig: Bool,
+    comp_strong: Bool,
+    comp_tier: Utf8<0, 32>,
+    comp_rank: Int64,
+    comp_force_rank3: Bool,
+    mid_task_taper: Bool,
+    no_width_downgrade_in: Bool,
+    call_balance_enabled: Bool,
+    prim_degraded: Bool,
+    prim_quota_known: Bool,
+    prim_quota_pct: Float64<reject, reject, half_even>,
+    complex_demote_floor: Float64<reject, reject, half_even>,
+    prim_rank: Int64
+) -> F5CascadePrepOut
+    let zt: Bool = zero_token_exec && is_auto
+    let decl: Utf8<0, 32> = if decl_tier_norm == "" && is_auto then eff_tier_in else decl_tier_norm end
+    let hard_pin: Bool = strict_pin || (explicit_concrete && !allow_spillover)
+    let use_comp: Bool = !zt && (is_auto || req_empty) && comp_strong && comp_rank > eff_tier_rank
+    let eff: Utf8<0, 32> = if use_comp then comp_tier else eff_tier_in end
+    let set_nwd: Bool = no_width_downgrade_in || (has_explicit_sig && comp_strong && (eff == "complex" || eff == "critical"))
+    let use_strict: Bool = !req_empty && !is_auto && (strict_pin || !allow_spillover)
+    let skip_ver: Bool = explicit_concrete && uses_reserve
+    let explicit_cb: Bool = call_balance_enabled && !has_explicit_sig && !set_nwd
+    let is_cc: Bool = eff == "complex" || eff == "critical" || comp_force_rank3
+    let pres_r3: Bool = !mid_task_taper && !explicit_cb && is_cc && !prim_degraded && (!prim_quota_known || prim_quota_pct >= complex_demote_floor) && prim_rank >= 3i64
+    F5CascadePrepOut {
+        zero_token_bypass: zt, orig_declared_tier: decl, orig_hard_pinned: hard_pin,
+        has_explicit_signals: has_explicit_sig, eff_tier: eff, use_comp_tier: use_comp,
+        set_no_width_downgrade: set_nwd, use_strict_pin: use_strict,
+        skip_score_explicit_verifier: skip_ver, explicit_call_balance_override: explicit_cb,
+        preserve_complex_rank3: pres_r3
+    }
+end
+
+export pure fn app_eval_step7_candidates(
+    prim_bucket_id: Utf8<0, 128>,
+    preserve_complex_rank3: Bool,
+    best_score_init: Float64<reject, reject, half_even>,
+    cands: Seq<F5Step7CandIn, 0, 128>
+) -> F5Step7Out
+    let n: Int64 = cands.len() as Int64
+    if n > 128i64 then
+        return F5Step7Out { err_code: 1i64, winner_mode: "primary", winner_idx: -1i64, same_bucket_skipped: 0i64 }
+    end
+    let mut visited: Seq<Utf8<0, 128>, 0, 128> = [prim_bucket_id]
+    let mut same_skip: Int64 = 0i64
+    let mut e1_idx: Int64 = -1i64
+    let mut best_idx: Int64 = -1i64
+    let mut best_score: Float64<reject, reject, half_even> = best_score_init
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let c: F5Step7CandIn = cands.get(i as UInt64).unwrap_or(def_step7_cand())
+        let mut vis_hit: Bool = false
+        if c.bucket_id != "" then
+            vis_hit = has_bucket_128(visited, c.bucket_id)
+        end
+        if c.overflow_only || c.same_as_prim_model || c.disabled || c.bucket_id == "" || vis_hit then
+            if c.same_as_prim_bucket then
+                same_skip = same_skip + 1i64
+            end
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        visited = append_str_128(visited, c.bucket_id)
+        if !c.is_google || c.degraded then
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        if preserve_complex_rank3 && c.cand_rank > 0i64 && c.cand_rank < 3i64 && !c.e1_granted then
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        if !c.available || !c.allow_step7 then
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        if c.e1_granted && e1_idx < 0i64 then
+            e1_idx = c.orig_idx
+        end
+        if c.score > best_score then
+            best_score = c.score
+            best_idx = c.orig_idx
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if e1_idx > 0i64 then
+        return F5Step7Out { err_code: 0i64, winner_mode: "e1", winner_idx: e1_idx, same_bucket_skipped: same_skip }
+    end
+    if best_idx > 0i64 then
+        return F5Step7Out { err_code: 0i64, winner_mode: "score", winner_idx: best_idx, same_bucket_skipped: same_skip }
+    end
+    F5Step7Out { err_code: 0i64, winner_mode: "primary", winner_idx: 0i64, same_bucket_skipped: same_skip }
+end
+
+export pure fn app_resolve_external_auto_idx(prof: Utf8<0, 32>, tier: Utf8<0, 32>) -> Int64
+    let is_triv: Bool = tier == "trivial"
+    let is_comp: Bool = tier == "complex"
+    let is_crit: Bool = tier == "critical"
+    if prof == "claude" then
+        if is_triv then
+            return 0i64
+        end
+        if is_comp || is_crit then
+            return 2i64
+        end
+        return 1i64
+    end
+    if prof == "opencode" || prof == "cursor" then
+        if is_triv then
+            return 0i64
+        end
+        if is_comp then
+            return 2i64
+        end
+        if is_crit then
+            return 3i64
+        end
+        return 1i64
+    end
+    -1i64
+end
+
+pure fn spec_verify_cascade(k: Int64) -> Bool
+    let avail: Bool = app_is_model_available(F5CascadeAvailIn {
+        disabled: false, has_bucket: true, bucket_disabled_all: false, bucket_frozen: false,
+        expired: false, quota_known: true, quota_pct: 60.0 + (k as Float64<reject, reject, half_even>),
+        floor_pct: 10.0, recent_429s: 0i64, require_above_soft: true, soft_floor_pct: 20.0,
+        uses_reserve: false, verifier_reserve_active: false, overflow_only: false, verifier_reserve_pct: 15.0
+    })
+    let c3p: F5Cascade3POut = app_eval_3p_cascade_decision(F5Cascade3PIn {
+        is_anthropic: true, exhausted_3p: true, has_prim_bv: true, prim_frozen: true,
+        prim_disabled_all: false, prim_recent_429s: 0i64, prim_expired: false, prim_quota_known: true,
+        prim_quota_pct: 5.0, prim_hard_floor: 10.0, prim_freeze_floor: 15.0, uses_reserve: false,
+        strict_cf: false, prim_res_active: false, prim_res_pct: 15.0, pace_enabled: false,
+        is_critical_tier: false, has_reset: false, window_hours: 24.0, hours_to_reset: 12.0, rolling_30m_burn: 0.0
+    })
+    let op_pick: Int64 = app_pick_first_op_cand([F5CascadeOpCandIn { orig_idx: 2i64, bucket_key: 0i64, eligible: true }])
+    let comp: F5StartComplexityOut = app_assess_task_start_complexity(F5StartComplexityIn {
+        tier_low: "complex", read_only: false, owned_count: 3i64, pkg_count: 2i64,
+        has_concurrency: true, has_sqlite: false, has_crypto: false, has_split: false,
+        ddp_prior: 1i64, downstream_count: 1i64, cut_vertex_min_down: 2i64
+    })
+    let hd: Bool = app_eval_primary_rank3_headroom([F5HeadroomModelIn {
+        rank: 3i64, disabled: false, family_match: true, degraded: false, has_bucket: true,
+        reserve_active: false, expired: false, frozen: false, recent_429s: 0i64,
+        quota_known: true, quota_pct: 50.0
+    }], 20.0, false)
+    let dir: F5StartDirOut = app_classify_start_direction(false, -1i64, -1i64, 2i64, 3i64)
+    let cp: F5CascadeProfOut = app_eval_resolve_cascade_profile(false, false, true, "", "complex", false, false, "google", false, false, 0i64, false, false, false, false, 2i64)
+    let prep: F5CascadePrepOut = app_eval_cascade_prep(false, true, true, false, false, true, false, "", "standard", 2i64, true, true, "complex", 3i64, true, false, false, false, false, true, 50.0, 20.0, 3i64)
+    let s7: F5Step7Out = app_eval_step7_candidates("b1", true, 10.0, [F5Step7CandIn { orig_idx: 1i64, bucket_id: "b2", is_google: true, same_as_prim_model: false, same_as_prim_bucket: false, disabled: false, overflow_only: false, degraded: false, cand_rank: 3i64, e1_granted: false, available: true, allow_step7: true, score: 25.0 }])
+    let ext_idx_ok: Bool = app_resolve_external_auto_idx("claude", "critical") == 2i64 && app_resolve_external_auto_idx("cursor", "critical") == 3i64
+    avail && c3p.action == "fb_exhausted" && op_pick == 2i64 && comp.has_strong && comp.force_rank3 && hd && dir.dir == "up" && cp.profile_name == "complex-deep" && prep.use_comp_tier && s7.winner_mode == "score" && ext_idx_ok
+end

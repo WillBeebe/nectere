@@ -21,7 +21,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/pactum"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 type offerHarness struct {

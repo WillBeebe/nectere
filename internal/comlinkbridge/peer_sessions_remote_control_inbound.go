@@ -11,6 +11,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 // HandleRemoteControlOp processes an inbound Comlink v2 remote control-plane op.
@@ -245,6 +246,50 @@ func (f *PeerSessions) handleInboundSwarmJoin(ctx context.Context, meta InboundM
 	// Bind peer identity from the authenticated Comlink circuit so callers cannot spoof Peer.
 	joinReq := p.Request
 	joinReq.Peer = meta.PeerNumber
+	if joinReq.PactumPolicy == nil && op.PactumPolicy != nil {
+		joinReq.PactumPolicy = clonePactumPolicy(op.PactumPolicy)
+	}
+	if joinReq.PactumApproval == nil && op.PactumApproval != nil {
+		appCopy := *op.PactumApproval
+		joinReq.PactumApproval = &appCopy
+	}
+
+	var boundAgreement *pactum.Agreement
+	if localPol := f.LocalPactumPolicy(); localPol != nil && joinReq.PactumPolicy != nil {
+		rejectJoin := func(pErr error) error {
+			_ = f.sendControlResp(ctx, meta.PeerNumber, OpSwarmJoinResp, reqID, joinReq.SwarmID, joinReq.MemberName, joinReq.RemoteConvID, SwarmJoinRespPayload{
+				RequestID: reqID,
+				OK:        false,
+				Error:     pErr.Error(),
+			})
+			return pErr
+		}
+		if joinReq.PactumApproval != nil {
+			localKey, kErr := f.LocalPactumKeypair(localPol.PartyID)
+			if kErr != nil {
+				return rejectJoin(kErr)
+			}
+			peerPub, pErr := PactumPublicKeyFromNex(meta.PeerPub)
+			if pErr != nil {
+				return rejectJoin(&PermanentPactumError{Err: pErr})
+			}
+			ag, _, negErr := f.PactumBoundary().NegotiateSessionWithApproval(meta.PeerNumber, *localPol, *joinReq.PactumPolicy, localKey, peerPub, *joinReq.PactumApproval)
+			if negErr != nil {
+				return rejectJoin(negErr)
+			}
+			boundAgreement = ag
+		} else {
+			negRes, negErr := pactum.Negotiate(*localPol, *joinReq.PactumPolicy)
+			if negErr != nil {
+				return rejectJoin(&PermanentPactumError{Err: negErr})
+			}
+			if !negRes.Feasible || negRes.Proposal == nil {
+				return rejectJoin(&PactumConflictError{PeerNumber: meta.PeerNumber, Conflicts: negRes.Conflicts})
+			}
+			f.SetPeerPactumPolicy(meta.PeerNumber, joinReq.PactumPolicy)
+		}
+	}
+
 	joinRes, joinErr := swarms.JoinExternalMember(ctx, joinReq)
 	if joinErr != nil {
 		_ = f.sendControlResp(ctx, meta.PeerNumber, OpSwarmJoinResp, reqID, joinReq.SwarmID, joinReq.MemberName, joinReq.RemoteConvID, SwarmJoinRespPayload{
@@ -253,6 +298,10 @@ func (f *PeerSessions) handleInboundSwarmJoin(ctx context.Context, meta InboundM
 			Error:     joinErr.Error(),
 		})
 		return joinErr
+	}
+	if boundAgreement != nil {
+		joinRes.Agreement = clonePactumAgreement(boundAgreement)
+		joinRes.AgreementDigest = boundAgreement.AgreementDigest
 	}
 
 	hostKind := rcNonEmpty(joinRes.HostKind, joinReq.HostKind, f.resolvedHostKind())

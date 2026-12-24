@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"path/filepath"
 	"strings"
@@ -150,14 +151,17 @@ func SpecFromCommandAndGrant(cmd CommandPayload, grant contract.ComputeGrant) (l
 	}
 
 	spec := leaseworker.Spec{
-		Workspace:      cmd.Workspace,
-		Command:        append([]string(nil), cmd.Command...),
-		WriteDirs:      append([]string(nil), cmd.WriteDirs...),
-		MemoryBytes:    memBytes,
-		CPUPercent:     cpuPercent,
-		TimeoutSeconds: timeoutSec,
-		Accelerators:   accels,
-		MaxOpenFiles:   cmd.MaxOpenFiles,
+		Workspace:       cmd.Workspace,
+		Command:         append([]string(nil), cmd.Command...),
+		WriteDirs:       append([]string(nil), cmd.WriteDirs...),
+		MemoryBytes:     memBytes,
+		CPUPercent:      cpuPercent,
+		TimeoutSeconds:  timeoutSec,
+		Accelerators:    accels,
+		MaxOpenFiles:    cmd.MaxOpenFiles,
+		Env:             maps.Clone(cmd.Env),
+		GoModCacheDir:   cmd.GoModCacheDir,
+		GoBuildCacheDir: cmd.GoBuildCacheDir,
 	}
 	if err := spec.Validate(); err != nil {
 		return leaseworker.Spec{}, fmt.Errorf("%w: invalid command spec: %v", contract.ErrInvalidGrant, err)

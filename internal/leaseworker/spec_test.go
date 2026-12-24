@@ -83,11 +83,70 @@ func TestGrantDigestBindsEveryResource(t *testing.T) {
 		func(s *Spec) { s.MemoryBytes++ },
 		func(s *Spec) { s.CPUPercent++ },
 		func(s *Spec) { s.TimeoutSeconds++ },
+		func(s *Spec) { s.Env = map[string]string{"GOWORK": "off"} },
+		func(s *Spec) { s.GoModCacheDir = "/srv/gomodcache" },
+		func(s *Spec) { s.GoBuildCacheDir = "/srv/gobuildcache" },
 	} {
 		other := spec
 		mutate(&other)
 		if other.Digest(other.Workspace) == spec.Digest(spec.Workspace) {
 			t.Fatal("changed grant has identical digest")
+		}
+	}
+}
+
+func TestSpecSandboxEnvAndCacheDirValidation(t *testing.T) {
+	spec := testProfile(t)
+	spec.Env = map[string]string{
+		"GOWORK":      "off",
+		"GOPROXY":     "off",
+		"GOENV":       "off",
+		"GOTOOLCHAIN": "local",
+		"GOMAXPROCS":  "2",
+	}
+	spec.GoModCacheDir = "/srv/gomodcache"
+	spec.GoBuildCacheDir = "/srv/gobuildcache"
+	if err := spec.Validate(); err != nil {
+		t.Fatalf("valid env/cache spec rejected: %v", err)
+	}
+
+	for _, badEnv := range []map[string]string{
+		{"PATH": "/tmp"},
+		{"HOME": "/tmp"},
+		{"CUDA_VISIBLE_DEVICES": "0"},
+		{"LD_PRELOAD": "/tmp/evil.so"},
+		{"GOPROXY": "https://attacker.invalid"},
+		{"GOENV": "/tmp/evil"},
+		{"GOTOOLCHAIN": "go1.99.0"},
+		{"GOCACHE": "/tmp/evil"},
+		{"GOMODCACHE": "/tmp/evil"},
+		{"BAD=KEY": "1"},
+	} {
+		s := testProfile(t)
+		s.Env = badEnv
+		if err := s.Validate(); err == nil {
+			t.Errorf("accepted forbidden spec env %v", badEnv)
+		}
+	}
+
+	// Overlapping workspace or runtime paths or mutually overlapping cache dirs fail closed.
+	for _, tc := range []struct {
+		name     string
+		modCache string
+		bldCache string
+	}{
+		{"mod_overlaps_ws", spec.Workspace + "/mod", ""},
+		{"build_overlaps_ws", "", spec.Workspace + "/cache"},
+		{"mod_overlaps_usr_share", "/usr/share/mod", ""},
+		{"build_overlaps_usr_include", "", "/usr/include/cache"},
+		{"mod_and_build_overlap", "/srv/cache", "/srv/cache/sub"},
+		{"relative_mod", "relative/mod", ""},
+	} {
+		s := spec.Clone()
+		s.GoModCacheDir = tc.modCache
+		s.GoBuildCacheDir = tc.bldCache
+		if err := s.Validate(); err == nil {
+			t.Errorf("accepted invalid cache dir case %s", tc.name)
 		}
 	}
 }

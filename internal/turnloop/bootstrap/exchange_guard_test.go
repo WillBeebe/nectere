@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -196,36 +197,23 @@ func TestExchangeGuard_PolicyMatrixThroughStart(t *testing.T) {
 			t.Fatalf("chmod insecure config: %v", err)
 		}
 
-		noOptStateDir := filepath.Join(t.TempDir(), "no-opt-state")
-		noOptPath := exFix.writeVariant(t, true, 2000, 2048, noOptStateDir)
-
 		cases := []struct {
-			name        string
-			path        string
-			allowDisj   bool
-			exStateDir  string
+			name       string
+			path       string
+			exStateDir string
 		}{
 			{
-				name:      "missing_file",
-				path:      filepath.Join(t.TempDir(), "missing-compute.json"),
-				allowDisj: true,
+				name: "missing_file",
+				path: filepath.Join(t.TempDir(), "missing-compute.json"),
 			},
 			{
-				name:      "corrupt_json",
-				path:      corruptPath,
-				allowDisj: true,
+				name: "corrupt_json",
+				path: corruptPath,
 			},
 			{
-				name:       "insecure_0644_file_permissions",
+				name:       "insecure_0644_permissions",
 				path:       insecurePath,
-				allowDisj:  true,
 				exStateDir: insecureStateDir,
-			},
-			{
-				name:       "enabled_pgid_without_allow_disjoint_opt_in",
-				path:       noOptPath,
-				allowDisj:  false,
-				exStateDir: noOptStateDir,
 			},
 		}
 
@@ -233,7 +221,6 @@ func TestExchangeGuard_PolicyMatrixThroughStart(t *testing.T) {
 			t.Run(tc.name, func(t *testing.T) {
 				dataDir, cfg := newPGIDCfg(t)
 				cfg.ComputeConfigPath = tc.path
-				cfg.AllowDisjointExchange = tc.allowDisj
 				sm := testSwarmManager(t, dataDir)
 
 				stack, rep, err := Start(ctx, sm, cfg)
@@ -257,46 +244,15 @@ func TestExchangeGuard_PolicyMatrixThroughStart(t *testing.T) {
 		}
 	})
 
-	t.Run("overlapping_exchange_configs_fail_closed_before_opening_state", func(t *testing.T) {
+	t.Run("overlapping_exchange_state_dirs_fail_closed_before_opening_state", func(t *testing.T) {
 		cases := []struct {
 			name      string
 			configure func(t *testing.T, dataDir string, cfg *Config) string
 		}{
 			{
-				name: "strict_linux_systemd_rejects_enabled_even_with_disjoint_opt_in",
-				configure: func(t *testing.T, _ string, cfg *Config) string {
-					exDir := filepath.Join(t.TempDir(), "strict-enabled")
-					cfg.EnforcementMode = contract.EnforcementCgroupV2SystemdBwrap
-					cfg.HostOS = "linux"
-					cfg.AllowPGIDFallback = false
-					cfg.AllowDisjointExchange = true
-					cfg.ComputeConfigPath = exFix.writeVariant(t, true, 2000, 2048, exDir)
-					return exDir
-				},
-			},
-			{
-				name: "pgid_cpu_exceeds_parent_limit",
-				configure: func(t *testing.T, _ string, cfg *Config) string {
-					exDir := filepath.Join(t.TempDir(), "cpu-over")
-					cfg.AllowDisjointExchange = true
-					cfg.ComputeConfigPath = exFix.writeVariant(t, true, 5000, 2048, exDir)
-					return exDir
-				},
-			},
-			{
-				name: "pgid_memory_exceeds_parent_limit_when_cpu_fits",
-				configure: func(t *testing.T, _ string, cfg *Config) string {
-					exDir := filepath.Join(t.TempDir(), "mem-over")
-					cfg.AllowDisjointExchange = true
-					cfg.ComputeConfigPath = exFix.writeVariant(t, true, 2000, 5120, exDir)
-					return exDir
-				},
-			},
-			{
 				name: "pgid_state_dir_overlaps_commons_dir",
 				configure: func(t *testing.T, dataDir string, cfg *Config) string {
 					exDir := filepath.Join(dataDir, "turnloop", "exchange")
-					cfg.AllowDisjointExchange = true
 					cfg.ComputeConfigPath = exFix.writeVariant(t, true, 2000, 2048, exDir)
 					return exDir
 				},
@@ -307,8 +263,35 @@ func TestExchangeGuard_PolicyMatrixThroughStart(t *testing.T) {
 					tlRoot := filepath.Join(t.TempDir(), "custom-tl")
 					exDir := filepath.Join(tlRoot, "exchange")
 					cfg.TurnLoopDBPath = filepath.Join(tlRoot, "turnloop.sqlite")
-					cfg.AllowDisjointExchange = true
 					cfg.ComputeConfigPath = exFix.writeVariant(t, true, 2000, 2048, exDir)
+					return exDir
+				},
+			},
+			{
+				name: "zero_machine_cpu_rejected",
+				configure: func(t *testing.T, _ string, cfg *Config) string {
+					exDir := filepath.Join(t.TempDir(), "zero-cpu")
+					validPath := exFix.writeVariant(t, true, 2000, 2048, exDir)
+					raw, err := os.ReadFile(validPath)
+					if err != nil {
+						t.Fatalf("read valid exchange cfg: %v", err)
+					}
+					var doc map[string]any
+					if err := json.Unmarshal(raw, &doc); err != nil {
+						t.Fatalf("unmarshal exchange cfg: %v", err)
+					}
+					if mach, ok := doc["machine"].(map[string]any); ok {
+						mach["cpu_milli"] = 0
+					}
+					zeroRaw, err := json.Marshal(doc)
+					if err != nil {
+						t.Fatalf("marshal zero-cpu exchange cfg: %v", err)
+					}
+					badPath := filepath.Join(t.TempDir(), "zero-cpu-compute.json")
+					if err := os.WriteFile(badPath, zeroRaw, 0o600); err != nil {
+						t.Fatalf("write zero-cpu exchange cfg: %v", err)
+					}
+					cfg.ComputeConfigPath = badPath
 					return exDir
 				},
 			},
@@ -332,6 +315,47 @@ func TestExchangeGuard_PolicyMatrixThroughStart(t *testing.T) {
 				}
 				if sm.TurnLoop() != nil {
 					t.Fatalf("rejected overlapping exchange must leave TurnLoop nil")
+				}
+				assertDirEmptyOrAbsent(t, exDir)
+			})
+		}
+	})
+
+	t.Run("unified_exchange_allows_serve_under_strict_and_shared_pool_configs", func(t *testing.T) {
+		_, strictCfg := newPGIDCfg(t)
+		strictExDir := filepath.Join(t.TempDir(), "strict-unified")
+		strictCfg.EnforcementMode = contract.EnforcementCgroupV2SystemdBwrap
+		strictCfg.HostOS = "linux"
+		strictCfg.AllowPGIDFallback = false
+		strictCfg.ComputeConfigPath = exFix.writeVariant(t, true, 2000, 2048, strictExDir)
+		if _, invRep, err := Validate(strictCfg); err != nil {
+			t.Fatalf("Validate strict systemd unified exchange: %v", err)
+		} else if !invRep.ExchangeEnabled || !invRep.ExchangeDisjointProven {
+			t.Fatalf("unexpected strict unified exchange report: %+v", invRep)
+		}
+
+		for _, tc := range []struct {
+			name string
+			cpu  int64
+			mem  int64
+		}{
+			{name: "without_allow_disjoint_opt_in", cpu: 2000, mem: 2048},
+			{name: "shared_cpu_beyond_static_split", cpu: 5000, mem: 2048},
+			{name: "shared_mem_beyond_static_split", cpu: 2000, mem: 5120},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				d, cfg := newPGIDCfg(t)
+				exDir := filepath.Join(t.TempDir(), tc.name)
+				cfg.ComputeConfigPath = exFix.writeVariant(t, true, tc.cpu, tc.mem, exDir)
+				sm := testSwarmManager(t, d)
+
+				stack, rep, err := Start(ctx, sm, cfg)
+				if err != nil {
+					t.Fatalf("Start unified exchange (%s): %v", tc.name, err)
+				}
+				defer func() { _ = stack.Close(context.Background()) }()
+				if !rep.AllowsExchange || !stack.AllowsExchangeServe() {
+					t.Fatalf("unified exchange (%s) must yield AllowsExchange=true", tc.name)
 				}
 				assertDirEmptyOrAbsent(t, exDir)
 			})

@@ -1423,15 +1423,17 @@ func TestEndToEnd_DissentBlockers_SponsorWaitSameKeyRetryUnstartedStateAndLinuxE
 			mu         sync.Mutex
 			unitStates = make(map[string]string)
 			runCalls   int
+			lastSpec   leaseworker.Spec
 		)
 		linuxBackend, err := supervisor.NewLinuxSystemdBackend(clk, &supervisor.LinuxSystemdOps{
 			HostOS: "linux", CgroupRoot: cgRoot, GetEUID: func() int { return 1000 },
 			VerifyBinaries: func() error { return nil }, VerifyCgroupV2: func() error { return nil },
 			UserCgroupSubtree: func(context.Context) (string, error) { return subtree, nil },
 			Probe:             func(context.Context, leaseworker.Spec) error { return nil },
-			RunWithGrant: func(_ context.Context, _ leaseworker.Spec, _ string, _ time.Time, grant leaseworker.RuntimeGrant) (string, error) {
+			RunWithGrant: func(_ context.Context, spec leaseworker.Spec, _ string, _ time.Time, grant leaseworker.RuntimeGrant) (string, error) {
 				mu.Lock()
 				runCalls++
+				lastSpec = spec.Clone()
 				unitStates[grant.Unit] = "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=6666\n"
 				mu.Unlock()
 				dir := filepath.Join(subtree, "app.slice", grant.Unit)
@@ -1559,6 +1561,40 @@ func TestEndToEnd_DissentBlockers_SponsorWaitSameKeyRetryUnstartedStateAndLinuxE
 			t.Fatalf("expected cache hit on repeat CPU-only Linux command: res=%+v err=%v calls=%d", res2, err, runCalls)
 		}
 
+		// 3b. Allowlisted safe Go env overrides (GOWORK=off, GOPROXY=off, GOMAXPROCS=2)
+		// pass through into leaseworker.Spec.Env, produce a distinct CacheKey, and
+		// reuse cache on repeat.
+		resGoEnv, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir,
+			TreeSHA256:   tree,
+			Argv:         []string{"go", "test", "./..."},
+			Env:          map[string]string{"GOWORK": "off", "GOPROXY": "off", "GOMAXPROCS": "2"},
+		})
+		if err != nil || resGoEnv.CacheHit || runCalls != 2 {
+			t.Fatalf("allowlisted Go env run failed: res=%+v err=%v calls=%d", resGoEnv, err, runCalls)
+		}
+		if resGoEnv.CacheKey == res1.CacheKey {
+			t.Fatalf("GOWORK=off/GOPROXY=off must produce a distinct CacheKey from default env")
+		}
+		mu.Lock()
+		gotSpec := lastSpec.Clone()
+		mu.Unlock()
+		if gotSpec.Env["GOWORK"] != "off" || gotSpec.Env["GOPROXY"] != "off" || gotSpec.Env["GOMAXPROCS"] != "2" {
+			t.Fatalf("expected allowlisted env plumbed into leaseworker.Spec.Env, got %+v", gotSpec.Env)
+		}
+		if gotSpec.GoBuildCacheDir == "" {
+			t.Fatalf("expected GoBuildCacheDir plumbed into leaseworker.Spec for go command")
+		}
+		resGoEnvHit, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir,
+			TreeSHA256:   tree,
+			Argv:         []string{"go", "test", "./..."},
+			Env:          map[string]string{"GOWORK": "off", "GOPROXY": "off", "GOMAXPROCS": "2"},
+		})
+		if err != nil || !resGoEnvHit.CacheHit || runCalls != 2 {
+			t.Fatalf("expected cache hit on repeat GOWORK=off/GOPROXY=off run: res=%+v err=%v calls=%d", resGoEnvHit, err, runCalls)
+		}
+
 		// 4. resolveAbsoluteExecutable failure settles cleanly without leaking holds.
 		t.Setenv("PATH", t.TempDir())
 		if _, err := broker.Run(ctx, buildbroker.RunRequest{
@@ -1570,9 +1606,9 @@ func TestEndToEnd_DissentBlockers_SponsorWaitSameKeyRetryUnstartedStateAndLinuxE
 		if st.HeldCount+st.StartingCount+st.RunningCount+st.DrainingCount+st.QuarantinedCount != 0 {
 			t.Fatalf("leaked hold on resolveAbsoluteExecutable failure: %+v", st)
 		}
-		// Should have 2 closed receipts: 1 succeeded run + 1 NoStart cleanup settlement (with ReasonNoChange).
+		// Should have 3 closed receipts: 2 succeeded runs + 1 NoStart cleanup settlement (with ReasonNoChange).
 		recs := evStore.TerminalReceipts()
-		if len(recs) != 2 || recs[1].TerminationReason != contract.TerminationNoStart || recs[1].Disposition != contract.ReasonNoChange {
+		if len(recs) != 3 || recs[2].TerminationReason != contract.TerminationNoStart || recs[2].Disposition != contract.ReasonNoChange {
 			t.Fatalf("expected TerminationNoStart/ReasonNoChange cleanup receipt, got %+v", recs)
 		}
 	})

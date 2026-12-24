@@ -17,7 +17,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/exchange"
 	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 	"github.com/WillBeebe/nexum/v3/nex"
-	"github.com/WillBeebe/pactum"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 func makeCLIPeerPins(t *testing.T, id string) exchange.Pins {

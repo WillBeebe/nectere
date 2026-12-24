@@ -318,306 +318,50 @@ func ExtractLogisticSamples(ts TrainingSet, expectedDim int) ([]LogisticSample, 
 // out-of-fold logits, fits temperature + Platt bias on out-of-fold logits, and
 // returns paired out-of-fold predictions against the constant weighted base rate.
 func FitCalibratedLogistic(samples []LogisticSample, cfg LogisticFitConfig) (CalibratedLogisticResult, error) {
-	cfg = normalizeLogisticConfig(cfg)
-	if len(samples) == 0 {
+	n := len(samples)
+	if n == 0 {
 		return CalibratedLogisticResult{}, fmt.Errorf("%w: zero samples", ErrInvalidRecord)
 	}
-	ordered := slices.Clone(samples)
-	for i := range ordered {
-		ordered[i].Features = slices.Clone(ordered[i].Features)
-	}
-	slices.SortFunc(ordered, func(a, b LogisticSample) int {
-		if c := strings.Compare(a.RootID, b.RootID); c != 0 {
-			return c
-		}
-		return strings.Compare(a.TaskID, b.TaskID)
-	})
-
-	dim := len(ordered[0].Features)
+	dim := len(samples[0].Features)
 	if dim == 0 || dim > MaxFeatureDim {
 		return CalibratedLogisticResult{}, fmt.Errorf("%w: invalid feature dimension %d", ErrInvalidRecord, dim)
 	}
-	if len(cfg.FeatureMask) > 0 && len(cfg.FeatureMask) != dim {
-		return CalibratedLogisticResult{}, fmt.Errorf("%w: feature_mask length %d != dim %d", ErrInvalidRecord, len(cfg.FeatureMask), dim)
-	}
-
-	seen := make(map[TaskKey]struct{}, len(ordered))
-	rootSet := make(map[string]struct{})
-	var totalW, posW float64
-	for i, s := range ordered {
-		if strings.TrimSpace(s.RootID) == "" || strings.TrimSpace(s.TaskID) == "" {
-			return CalibratedLogisticResult{}, fmt.Errorf("%w: sample[%d] missing root_id or task_id", ErrInvalidRecord, i)
-		}
+	rootIDs := make([]string, n)
+	taskIDs := make([]string, n)
+	xsFlat := make([]float64, n*dim)
+	targets := make([]float64, n)
+	weights := make([]float64, n)
+	for i, s := range samples {
 		if len(s.Features) != dim {
 			return CalibratedLogisticResult{}, fmt.Errorf("%w: sample[%d] feature dim mismatch (%d vs %d)", ErrInvalidRecord, i, len(s.Features), dim)
 		}
-		k := TaskKey{RootID: s.RootID, TaskID: s.TaskID}
-		if _, dup := seen[k]; dup {
-			return CalibratedLogisticResult{}, fmt.Errorf("%w: duplicate task (%s/%s)", ErrDuplicateTaskGrade, s.RootID, s.TaskID)
-		}
-		seen[k] = struct{}{}
-		rootSet[s.RootID] = struct{}{}
-
-		if isInvalidFloat(s.Weight) || s.Weight <= 0 {
-			return CalibratedLogisticResult{}, fmt.Errorf("%w: sample[%d] invalid weight %v", ErrInvalidRootWeight, i, s.Weight)
-		}
-		if isInvalidFloat(s.Target) || s.Target < 0 || s.Target > 1 {
-			return CalibratedLogisticResult{}, fmt.Errorf("%w: sample[%d] invalid target %v", ErrInvalidRecord, i, s.Target)
-		}
-		for j, v := range s.Features {
-			if isInvalidFloat(v) {
-				return CalibratedLogisticResult{}, fmt.Errorf("%w: sample[%d] non-finite feature[%d]", ErrInvalidRecord, i, j)
-			}
-			if len(cfg.FeatureMask) > 0 && !cfg.FeatureMask[j] {
-				ordered[i].Features[j] = 0
-			}
-		}
-		totalW += s.Weight
-		posW += s.Weight * s.Target
+		rootIDs[i] = s.RootID
+		taskIDs[i] = s.TaskID
+		copy(xsFlat[i*dim:(i+1)*dim], s.Features)
+		targets[i] = s.Target
+		weights[i] = s.Weight
 	}
-
-	baseRate := clampProbEps(posW / totalW)
-	roots := make([]string, 0, len(rootSet))
-	for r := range rootSet {
-		roots = append(roots, r)
-	}
-	slices.Sort(roots)
-
-	fullWeights, iters, conv, err := fitWeightedIRLS(ordered, dim, cfg)
+	res, err := trainingf5.TryFitCalibratedLogistic(
+		rootIDs, taskIDs, xsFlat, int64(dim), targets, weights, cfg.FeatureMask,
+		cfg.L2Lambda, cfg.CalL2, int64(cfg.CVFolds), int64(cfg.MaxIRLS), int64(cfg.MaxCalIters),
+	)
 	if err != nil {
-		return CalibratedLogisticResult{}, err
+		return CalibratedLogisticResult{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-
-	rootFold := make(map[string]int, len(roots))
-	folds := min(cfg.CVFolds, len(roots))
-	if folds < 2 {
-		folds = 1
+	if res.ErrCode != 0 {
+		return CalibratedLogisticResult{}, wrapF5Err(res.ErrCode, res.ErrMsg)
 	}
-	for idx, r := range roots {
-		rootFold[r] = idx % folds
-	}
-
-	rawOOF := make([]float64, len(ordered))
-	foldBase := make([]float64, len(ordered))
-	if folds == 1 {
-		for i, s := range ordered {
-			rawOOF[i] = dotSlice(fullWeights, s.Features)
-			foldBase[i] = baseRate
-		}
-	} else {
-		for f := 0; f < folds; f++ {
-			var trainFold []LogisticSample
-			var valIdx []int
-			var trW, trPos float64
-			for i, s := range ordered {
-				if rootFold[s.RootID] == f {
-					valIdx = append(valIdx, i)
-				} else {
-					trainFold = append(trainFold, s)
-					trW += s.Weight
-					trPos += s.Weight * s.Target
-				}
-			}
-			foldW, _, _, fErr := fitWeightedIRLS(trainFold, dim, cfg)
-			if fErr != nil {
-				return CalibratedLogisticResult{}, fErr
-			}
-			foldBR := clampProbEps(trPos / trW)
-			for _, idx := range valIdx {
-				rawOOF[idx] = dotSlice(foldW, ordered[idx].Features)
-				foldBase[idx] = foldBR
-			}
-		}
-	}
-
-	temp, calBias := fitPlattCalibration(ordered, rawOOF, cfg)
-
-	obs := make([]PairedObservation, len(ordered))
-	for i, s := range ordered {
-		zCal := (rawOOF[i] / temp) + calBias
-		obs[i] = PairedObservation{
-			RootID:    s.RootID,
-			TaskID:    s.TaskID,
-			Target:    s.Target,
-			Weight:    s.Weight,
-			Control:   foldBase[i],
-			Candidate: sigmoid(zCal),
-		}
-	}
-
 	return CalibratedLogisticResult{
-		Weights:         fullWeights,
-		OOFObservations: obs,
-		Temperature:     temp,
-		CalibrationBias: calBias,
-		BaseRate:        baseRate,
-		FeatureDim:      dim,
-		UniqueRoots:     len(roots),
-		Iterations:      iters,
-		Converged:       conv,
+		Weights:         res.Weights,
+		OOFObservations: pairedObsFromF5(res.Oof),
+		Temperature:     res.Temperature,
+		CalibrationBias: res.CalibrationBias,
+		BaseRate:        res.BaseRate,
+		FeatureDim:      int(res.FeatureDim),
+		UniqueRoots:     int(res.UniqueRoots),
+		Iterations:      int(res.Iterations),
+		Converged:       res.Converged,
 	}, nil
-}
-
-func normalizeLogisticConfig(cfg LogisticFitConfig) LogisticFitConfig {
-	out := trainingf5.NormalizeLogisticConfig(cfg.L2Lambda, cfg.CalL2, int64(cfg.CVFolds), int64(cfg.MaxIRLS), int64(cfg.MaxCalIters))
-	cfg.L2Lambda = out.L2Lambda
-	cfg.CalL2 = out.CalL2
-	cfg.CVFolds = int(out.CvFolds)
-	cfg.MaxIRLS = int(out.MaxIrls)
-	cfg.MaxCalIters = int(out.MaxCalIters)
-	return cfg
-}
-
-func fitWeightedIRLS(samples []LogisticSample, dim int, cfg LogisticFitConfig) ([]float64, int, bool, error) {
-	w := make([]float64, dim)
-	hess := make([][]float64, dim)
-	for i := range hess {
-		hess[i] = make([]float64, dim)
-	}
-	grad := make([]float64, dim)
-
-	converged := false
-	iters := 0
-	for iter := 0; iter < cfg.MaxIRLS; iter++ {
-		iters = iter + 1
-		for i := 0; i < dim; i++ {
-			grad[i] = 0
-			for j := 0; j < dim; j++ {
-				hess[i][j] = 0
-			}
-		}
-
-		for _, s := range samples {
-			z := dotSlice(w, s.Features)
-			p := sigmoid(z)
-			diff := s.Weight * (p - s.Target)
-			hv := s.Weight * math.Max(1e-6, p*(1.0-p))
-			for i := 0; i < dim; i++ {
-				xi := s.Features[i]
-				if xi == 0 {
-					continue
-				}
-				grad[i] += diff * xi
-				for j := i; j < dim; j++ {
-					xj := s.Features[j]
-					if xj == 0 {
-						continue
-					}
-					hess[i][j] += hv * xi * xj
-				}
-			}
-		}
-
-		for i := 0; i < dim; i++ {
-			for j := 0; j < i; j++ {
-				hess[i][j] = hess[j][i]
-			}
-			pen := cfg.L2Lambda
-			if i == 0 {
-				pen = min(cfg.L2Lambda, 0.05)
-			}
-			if len(cfg.FeatureMask) > 0 && !cfg.FeatureMask[i] {
-				hess[i][i] = 1.0
-				grad[i] = w[i]
-				continue
-			}
-			grad[i] += pen * w[i]
-			hess[i][i] += pen + 1e-6
-		}
-
-		step, err := solveLinearSystem(hess, grad)
-		if err != nil {
-			return nil, iters, false, fmt.Errorf("%w: IRLS solver failed: %v", ErrInvalidRecord, err)
-		}
-		maxStep := 0.0
-		for i := 0; i < dim; i++ {
-			if len(cfg.FeatureMask) > 0 && !cfg.FeatureMask[i] {
-				w[i] = 0
-				continue
-			}
-			w[i] -= step[i]
-			if math.Abs(step[i]) > maxStep {
-				maxStep = math.Abs(step[i])
-			}
-		}
-		if maxStep < 1e-8 {
-			converged = true
-			break
-		}
-	}
-	return w, iters, converged, nil
-}
-
-func fitPlattCalibration(samples []LogisticSample, rawLogits []float64, cfg LogisticFitConfig) (temp, bias float64) {
-	a := 1.0
-	b := 0.0
-	for iter := 0; iter < cfg.MaxCalIters; iter++ {
-		var gA, gB, hAA, hAB, hBB float64
-		for i, s := range samples {
-			z := a*rawLogits[i] + b
-			p := sigmoid(z)
-			errDiff := s.Weight * (p - s.Target)
-			hv := s.Weight * math.Max(1e-6, p*(1.0-p))
-			gA += errDiff * rawLogits[i]
-			gB += errDiff
-			hAA += hv * rawLogits[i] * rawLogits[i]
-			hAB += hv * rawLogits[i]
-			hBB += hv
-		}
-		step := trainingf5.PlattNewtonStep(a, b, gA, gB, hAA, hAB, hBB, cfg.CalL2)
-		a, b = step.NextA, step.NextB
-		if step.Stop {
-			break
-		}
-	}
-	return clampFloat(1.0/a, calibrationTempMin, calibrationTempMax), clampFloat(b, calibrationBiasMin, calibrationBiasMax)
-}
-
-func solveLinearSystem(a [][]float64, b []float64) ([]float64, error) {
-	n := len(b)
-	aug := make([][]float64, n)
-	for i := 0; i < n; i++ {
-		aug[i] = make([]float64, n+1)
-		copy(aug[i][:n], a[i])
-		aug[i][n] = b[i]
-	}
-
-	for col := 0; col < n; col++ {
-		pivot := col
-		maxAbs := math.Abs(aug[col][col])
-		for row := col + 1; row < n; row++ {
-			if v := math.Abs(aug[row][col]); v > maxAbs {
-				maxAbs = v
-				pivot = row
-			}
-		}
-		if maxAbs < 1e-14 {
-			return nil, fmt.Errorf("singular matrix at column %d", col)
-		}
-		if pivot != col {
-			aug[col], aug[pivot] = aug[pivot], aug[col]
-		}
-		diag := aug[col][col]
-		for row := col + 1; row < n; row++ {
-			factor := aug[row][col] / diag
-			if factor == 0 {
-				continue
-			}
-			for k := col; k <= n; k++ {
-				aug[row][k] -= factor * aug[col][k]
-			}
-		}
-	}
-
-	x := make([]float64, n)
-	for i := n - 1; i >= 0; i-- {
-		sum := aug[i][n]
-		for j := i + 1; j < n; j++ {
-			sum -= aug[i][j] * x[j]
-		}
-		x[i] = sum / aug[i][i]
-	}
-	return x, nil
 }
 
 // FitStarterTables turns root-weighted empirical contingency counts into valid
@@ -902,26 +646,6 @@ func computeDatasetsDigest(datasets ...Dataset) (string, error) {
 	}
 	sum := sha256.Sum256(raw)
 	return hex.EncodeToString(sum[:]), nil
-}
-
-func dotSlice(w, x []float64) float64 {
-	if len(w) <= MaxFeatureDim && len(x) <= MaxFeatureDim {
-		return trainingf5.DotSlice64(w, x)
-	}
-	var sum float64
-	for i := 0; i < len(w) && i < len(x); i++ {
-		sum += w[i] * x[i]
-	}
-	return sum
-}
-
-func sigmoid(z float64) float64 {
-	if z >= 0 {
-		e := math.Exp(-z)
-		return 1.0 / (1.0 + e)
-	}
-	e := math.Exp(z)
-	return e / (1.0 + e)
 }
 
 func clampFloat(v, lo, hi float64) float64 {

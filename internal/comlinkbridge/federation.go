@@ -26,6 +26,7 @@ import (
 	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 const (
@@ -98,6 +99,8 @@ const (
 	OpCustodyApplyReply   = "custody_apply_reply"
 	OpCustodyStatus       = "custody_status"
 	OpCustodyStatusReply  = "custody_status_reply"
+	OpSpeculumExecReq     = "speculum_exec_req"
+	OpSpeculumExecResp    = "speculum_exec_resp"
 
 	// EnvComlinkDualLane enables an optional second Comlink callID per peer circuit
 	// dedicated to bulk OpArtifactChunk / OpArtifactAck frames (up to 64 peers per 128-call handset).
@@ -118,8 +121,11 @@ func IsDecisionEvalOp(op string) bool {
 
 // IsKnownFederationOp reports whether op is a registered Comlink wire op across
 // core execution, workspace bus, packet mesh, custody, remote control (Track 2),
-// or remote decision evaluation (Track 4).
+// remote decision evaluation (Track 4), or Speculum remote execution (Wave 3).
 func IsKnownFederationOp(op string) bool {
+	if IsSpeculumExecOp(op) {
+		return true
+	}
 	if !bridgeAPrintableASCII(op) {
 		return false
 	}
@@ -282,6 +288,8 @@ type HostCapacity struct {
 	WarmRepoFingerprints      []string          `json:"warm_repo_fps,omitempty"`
 	GoCacheWarm               bool              `json:"gocache_warm,omitempty"`
 	AvailableTools            []string          `json:"available_tools,omitempty"`
+	SpeculumOperatorID        string            `json:"speculum_operator_id,omitempty"`
+	SpeculumPublicKey         string            `json:"speculum_public_key,omitempty"`
 	ComputeQuote              *compute.Quote    `json:"compute_quote,omitempty"`
 	AuthExpiresAt             time.Time         `json:"auth_expires_at,omitempty,omitzero"`
 	AuthCheckedAt             time.Time         `json:"auth_checked_at,omitempty,omitzero"`
@@ -453,6 +461,8 @@ type hostCircuit struct {
 	redialCancel               context.CancelFunc
 	redialWake                 chan struct{} // per-attempt cap-1 wake signal (never closed)
 	redialing                  bool
+	pactumAgreement            *pactum.Agreement
+	pactumPeerPolicy           *pactum.Policy
 }
 
 // remoteOpMessage is the v2 Comlink JSON frame envelope.
@@ -589,6 +599,13 @@ type remoteOpMessage struct {
 	SignedWorkReport  *SignedWorkReportManifest `json:"signed_work_report,omitempty"`
 	ArtifactRangeReq  *ArtifactRangeRequest     `json:"artifact_range_req,omitempty"`
 	ArtifactRangeResp *ArtifactRangeResponse    `json:"artifact_range_resp,omitempty"`
+
+	// Pactum cross-host boundary negotiation & enforcement (Wave 3C)
+	PactumPolicy          *pactum.Policy    `json:"pactum_policy,omitempty"`
+	PactumApproval        *pactum.Approval  `json:"pactum_approval,omitempty"`
+	PactumAgreement       *pactum.Agreement `json:"pactum_agreement,omitempty"`
+	PactumAgreementDigest string            `json:"pactum_agreement_digest,omitempty"`
+	PactumRevision        int               `json:"pactum_revision,omitempty"`
 }
 
 type signedHelloPayload struct {

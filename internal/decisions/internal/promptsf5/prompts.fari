@@ -1,0 +1,1290 @@
+fari 5
+
+export application decisions_prompts
+
+profile
+    name "decisions_prompts_f5"
+    max_loop_steps 1048576
+    max_alloc_bytes 67108864
+    max_call_depth 32
+    max_type_nodes 262144
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record PromptFieldSlot
+    key: Utf8<0, 64>
+    source_idx: Int64
+    prefix: Utf8<0, 128>
+    computed_value: Utf8<0, 256>
+    limit: Int64
+end
+
+export record ChoiceCriterion
+    id: Utf8<0, 64>
+    description: Utf8<0, 1024>
+end
+
+export record ScoreLevel
+    text: Utf8<0, 512>
+end
+
+export record QuestionDef
+    qid: Utf8<0, 64>
+    kind: Utf8<0, 16>
+    instruction: Utf8<0, 1024>
+    true_desc: Utf8<0, 1024>
+    false_desc: Utf8<0, 1024>
+    choice_criteria: Seq<ChoiceCriterion, 0, 63>
+    include_none: Bool
+    score_levels: Seq<ScoreLevel, 0, 8>
+end
+
+export record PromptTemplate
+    hook: Utf8<0, 64>
+    primary_qid: Utf8<0, 64>
+    max_input_bytes: Int64
+    fields: Seq<PromptFieldSlot, 0, 72>
+    questions: Seq<QuestionDef, 0, 128>
+end
+
+export record DAGReflexMeta
+    budget_remaining_pct: Float64
+    attempt: Int64
+    max_retries: Int64
+    downstream_count: Int64
+    active_nodes: Int64
+    total_nodes: Int64
+    dag_depth: Int64
+    kahn_depth: Int64
+    graph_difficulty_prior: Int64
+    available_compute: Int64
+    target_parallelism: Int64
+    max_input_bytes: Int64
+end
+
+export record PlanLintMeta
+    node_count: Int64
+    gate_count: Int64
+    available_compute: Int64
+    target_parallelism: Int64
+    max_input_bytes: Int64
+    coordinator_enabled: Bool
+    has_permission_policy: Bool
+    has_warnings: Bool
+end
+
+export record CostRouterMeta
+    read_only: Bool
+    max_input_bytes: Int64
+end
+
+export record DissentTriageMeta
+    generation: UInt64
+    max_input_bytes: Int64
+end
+
+export record BranchPruneMeta
+    depth: Int64
+    elapsed_seconds: Int64
+    tokens_spent: Int64
+    tasks_done: Int64
+    tasks_total: Int64
+    sibling_winner_found: Bool
+    max_input_bytes: Int64
+end
+
+export record TaskStartRouterMeta
+    budget_remaining_pct: Float64
+    generation: UInt64
+    graph_difficulty_prior: Int64
+    downstream_count: Int64
+    max_input_bytes: Int64
+    read_only: Bool
+    budget_configured: Bool
+end
+
+export record ModelTaperMeta
+    budget_remaining_pct: Float64
+    generation: UInt64
+    elapsed_seconds: Int64
+    thinking_tokens: Int64
+    total_tokens: Int64
+    context_tokens: Int64
+    graph_difficulty_prior: Int64
+    model_calls: Int64
+    edit_count: Int64
+    test_run_count: Int64
+    error_count: Int64
+    recent_error_count: Int64
+    prior_switches: Int64
+    max_input_bytes: Int64
+    step_count: UInt64
+    can_taper_thinking: Bool
+    can_taper_model: Bool
+    can_escalate: Bool
+    read_only: Bool
+    cache_cold: Bool
+    budget_configured: Bool
+    can_cross_tier_escalate: Bool
+    has_recent_errors: Bool
+end
+
+export record ContextCompactMeta
+    metering_class: Utf8<0, 128>
+    budget_remaining_pct: Float64
+    cache_hit_ratio_pct: Float64
+    generation: UInt64
+    last_call_ctx_tokens: Int64
+    cumulative_in_tokens: Int64
+    cumulative_cache_read: Int64
+    cumulative_out_tokens: Int64
+    idle_seconds: Int64
+    elapsed_seconds: Int64
+    model_rank: Int64
+    model_calls: Int64
+    step_count: Int64
+    checkpoint_count: Int64
+    steps_since_checkpt: Int64
+    read_steps: Int64
+    edit_steps: Int64
+    command_steps: Int64
+    error_steps: Int64
+    recent_errors_count: Int64
+    prior_compactions: Int64
+    max_input_bytes: Int64
+    cache_cold: Bool
+    recently_switched: Bool
+    read_only: Bool
+end
+
+export record HedgeVoiceIn
+    voice: Utf8<0, 64>
+end
+
+export record HedgeRoundMeta
+    question_empty: Bool
+    has_swarm_id: Bool
+    has_task_name: Bool
+    has_context: Bool
+    depth: Int64
+    tier: Int64
+    take_count: Int64
+    max_input_bytes: Int64
+    voice_redacted: Seq<HedgeVoiceIn, 0, 64>
+end
+
+export record HedgePromptResult
+    ok: Bool
+    err_code: Utf8<0, 32>
+    template: PromptTemplate
+end
+
+pure fn dec_digit(d: UInt64) -> Utf8<0, 2>
+    let digs: Seq<Utf8<0, 2>, 0, 10> = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+    if d > 9u64 then "0" else digs.get(d).unwrap_or("0") end
+end
+
+pure fn cat2_32(a: Utf8<0, 32>, b: Utf8<0, 32>) -> Utf8<0, 32>
+    let r: Result<Utf8<0, 32>, Unit> = a.concat(b)
+    match r Ok(s) -> s Err(_) -> a end
+end
+
+pure fn cat5_32(a: Utf8<0, 32>, b: Utf8<0, 32>, c: Utf8<0, 32>, d: Utf8<0, 32>, e: Utf8<0, 32>) -> Utf8<0, 32>
+    cat2_32(cat2_32(cat2_32(cat2_32(a, b), c), d), e)
+end
+
+pure fn cat2_64(a: Utf8<0, 64>, b: Utf8<0, 64>) -> Utf8<0, 64>
+    let r: Result<Utf8<0, 64>, Unit> = a.concat(b)
+    match r Ok(s) -> s Err(_) -> a end
+end
+
+pure fn cat3_128(a: Utf8<0, 128>, b: Utf8<0, 128>, c: Utf8<0, 128>) -> Utf8<0, 128>
+    let r1: Result<Utf8<0, 128>, Unit> = a.concat(b)
+    let ab: Utf8<0, 128> = match r1 Ok(s) -> s Err(_) -> a end
+    let r2: Result<Utf8<0, 128>, Unit> = ab.concat(c)
+    match r2 Ok(s) -> s Err(_) -> ab end
+end
+
+pure fn cat2_256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Utf8<0, 256>
+    let r: Result<Utf8<0, 256>, Unit> = a.concat(b)
+    match r Ok(s) -> s Err(_) -> a end
+end
+
+pure fn cat3_256(a: Utf8<0, 256>, b: Utf8<0, 256>, c: Utf8<0, 256>) -> Utf8<0, 256>
+    cat2_256(cat2_256(a, b), c)
+end
+
+pure fn cat4_256(a: Utf8<0, 256>, b: Utf8<0, 256>, c: Utf8<0, 256>, d: Utf8<0, 256>) -> Utf8<0, 256>
+    cat2_256(cat2_256(cat2_256(a, b), c), d)
+end
+
+pure fn cat6_256(a: Utf8<0, 256>, b: Utf8<0, 256>, c: Utf8<0, 256>, d: Utf8<0, 256>, e: Utf8<0, 256>, f: Utf8<0, 256>) -> Utf8<0, 256>
+    cat2_256(cat4_256(a, b, c, d), cat2_256(e, f))
+end
+
+pure fn cat8_256(a: Utf8<0, 256>, b: Utf8<0, 256>, c: Utf8<0, 256>, d: Utf8<0, 256>, e: Utf8<0, 256>, f: Utf8<0, 256>, g: Utf8<0, 256>, h: Utf8<0, 256>) -> Utf8<0, 256>
+    cat2_256(cat4_256(a, b, c, d), cat4_256(e, f, g, h))
+end
+
+pure fn cat2_1024(a: Utf8<0, 1024>, b: Utf8<0, 1024>) -> Utf8<0, 1024>
+    let r: Result<Utf8<0, 1024>, Unit> = a.concat(b)
+    match r Ok(s) -> s Err(_) -> a end
+end
+
+pure fn cat3_1024(a: Utf8<0, 1024>, b: Utf8<0, 1024>, c: Utf8<0, 1024>) -> Utf8<0, 1024>
+    cat2_1024(cat2_1024(a, b), c)
+end
+
+pure fn cat4_1024(a: Utf8<0, 1024>, b: Utf8<0, 1024>, c: Utf8<0, 1024>, d: Utf8<0, 1024>) -> Utf8<0, 1024>
+    cat2_1024(cat2_1024(cat2_1024(a, b), c), d)
+end
+
+pure fn fmt_u64(v_in: UInt64) -> Utf8<0, 32>
+    if v_in == 0u64 then
+        return "0"
+    end
+    let digs: Seq<Utf8<0, 2>, 0, 24> = repeat max_iters 24 with cur: UInt64 = v_in, acc: Seq<Utf8<0, 2>, 0, 24> = []
+        let cc_v: UInt64 = cur
+        let cacc: Seq<Utf8<0, 2>, 0, 24> = acc
+        if cc_v == 0u64 then
+            break cacc
+        end
+        let r: Result<Seq<Utf8<0, 2>, 0, 24>, Unit> = cacc.append(dec_digit(cc_v % 10u64))
+        let na: Seq<Utf8<0, 2>, 0, 24> = match r Ok(o) -> o Err(_) -> cacc end
+        continue(cc_v / 10u64, na)
+    end
+    let rev: Seq<Utf8<0, 2>, 0, 24> = digs.reverse()
+    let jr: Result<Utf8<0, 32>, Unit> = str_join(rev, "")
+    match jr Ok(s) -> s Err(_) -> "0" end
+end
+
+pure fn fmt_i64(v: Int64) -> Utf8<0, 32>
+    if v == 0i64 then
+        return "0"
+    end
+    if v > 0i64 then
+        return fmt_u64(v as UInt64)
+    end
+    if v == (-9223372036854775807i64 - 1i64) then
+        return "-9223372036854775808"
+    end
+    let mag: Utf8<0, 32> = fmt_u64((0i64 - v) as UInt64)
+    cat2_32("-", mag)
+end
+
+pure fn fmt_signed_i64(v: Int64) -> Utf8<0, 32>
+    if v >= 0i64 then
+        return cat2_32("+", fmt_i64(v))
+    end
+    fmt_i64(v)
+end
+
+pure fn fmt_bool(b: Bool) -> Utf8<0, 8>
+    if b then "true" else "false" end
+end
+
+pure fn fmt_pct1(v: Float64) -> Utf8<0, 32>
+    if is_nan(v) then
+        return "NaN%"
+    end
+    if is_inf(v) then
+        return if v > 0.0 then "+Inf%" else "-Inf%" end
+    end
+    let neg: Bool = v < 0.0
+    let av: Float64 = if neg then 0.0 - v else v end
+    if av > 900000000000000.0 then
+        return if neg then "-Inf%" else "+Inf%" end
+    end
+    let scaled_i: Int64 = (av * 10.0) as Int64
+    let scaled: UInt64 = if scaled_i < 0i64 then 0u64 else (scaled_i as UInt64) end
+    let whole: Utf8<0, 32> = fmt_u64(scaled / 10u64)
+    let frac: Utf8<0, 2> = dec_digit(scaled % 10u64)
+    if neg then
+        cat5_32("-", whole, ".", frac, "%")
+    else
+        cat5_32("", whole, ".", frac, "%")
+    end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn is_ascii_ws(b: UInt8) -> Bool
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8
+end
+
+pure fn ascii_lower_byte(b: UInt8) -> Bytes<0, 1>
+    let letters: Seq<Utf8<0, 2>, 0, 26> = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+        "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    ]
+    let idx: UInt64 = (b - 65u8) as UInt64
+    let s: Utf8<0, 2> = letters.get(idx).unwrap_or("a")
+    let bs: Bytes<0, 2> = s.to_bytes()
+    let sl: Result<Bytes<0, 1>, Unit> = bs.slice(0u64, 1u64)
+    match sl Ok(o) -> o Err(_) -> "".to_bytes() end
+end
+
+pure fn normalize_metering_class(raw: Utf8<0, 128>) -> Utf8<0, 128>
+    let bs: Bytes<0, 128> = raw.to_bytes()
+    let n: UInt64 = bs.len()
+    let start: UInt64 = repeat max_iters 129 with i: UInt64 = 0u64
+        let ci: UInt64 = i
+        if ci >= n then
+            break ci
+        end
+        let b: UInt8 = bs.at(ci).unwrap_or(0u8)
+        if !is_ascii_ws(b) then
+            break ci
+        end
+        continue(ci + 1u64)
+    end
+    let stop: UInt64 = repeat max_iters 129 with j: UInt64 = n
+        let cj: UInt64 = j
+        if cj <= start then
+            break cj
+        end
+        let idx: UInt64 = cj - 1u64
+        let b: UInt8 = bs.at(idx).unwrap_or(0u8)
+        if !is_ascii_ws(b) then
+            break cj
+        end
+        continue(idx)
+    end
+    if stop <= start then
+        return "unknown"
+    end
+    let empty_b: Bytes<0, 128> = "".to_bytes()
+    let out_bs: Bytes<0, 128> = repeat max_iters 130 with i: UInt64 = start, run_start: UInt64 = start, acc: Bytes<0, 128> = empty_b
+        let ci: UInt64 = i
+        let crs: UInt64 = run_start
+        let cacc: Bytes<0, 128> = acc
+        if ci >= stop then
+            let tail_r: Result<Bytes<0, 128>, Unit> = bs.slice(crs, stop)
+            let tail: Bytes<0, 128> = match tail_r Ok(o) -> o Err(_) -> empty_b end
+            let fin_r: Result<Bytes<0, 128>, Unit> = cacc.concat(tail)
+            let fin: Bytes<0, 128> = match fin_r Ok(o) -> o Err(_) -> cacc end
+            break fin
+        end
+        let b: UInt8 = bs.at(ci).unwrap_or(0u8)
+        if b >= 65u8 && b <= 90u8 then
+            let chunk_r: Result<Bytes<0, 128>, Unit> = bs.slice(crs, ci)
+            let chunk: Bytes<0, 128> = match chunk_r Ok(o) -> o Err(_) -> empty_b end
+            let a1_r: Result<Bytes<0, 128>, Unit> = cacc.concat(chunk)
+            let a1: Bytes<0, 128> = match a1_r Ok(o) -> o Err(_) -> cacc end
+            let lo: Bytes<0, 1> = ascii_lower_byte(b)
+            let a2_r: Result<Bytes<0, 128>, Unit> = a1.concat(lo)
+            let a2: Bytes<0, 128> = match a2_r Ok(o) -> o Err(_) -> a1 end
+            continue(ci + 1u64, ci + 1u64, a2)
+        end
+        continue(ci + 1u64, crs, cacc)
+    end
+    let fr: Result<Utf8<0, 128>, Unit> = from_bytes(out_bs)
+    match fr Ok(s) -> s Err(_) -> "unknown" end
+end
+
+pure fn raw_slot(key: Utf8<0, 64>, source_idx: Int64, limit: Int64) -> PromptFieldSlot
+    PromptFieldSlot {
+        key: key,
+        source_idx: source_idx,
+        prefix: "",
+        computed_value: "",
+        limit: limit,
+    }
+end
+
+pure fn val_slot(key: Utf8<0, 64>, val: Utf8<0, 256>, limit: Int64) -> PromptFieldSlot
+    PromptFieldSlot {
+        key: key,
+        source_idx: -1i64,
+        prefix: "",
+        computed_value: val,
+        limit: limit,
+    }
+end
+
+pure fn noul_q(qid: Utf8<0, 64>, instr: Utf8<0, 1024>, true_d: Utf8<0, 1024>, false_d: Utf8<0, 1024>) -> QuestionDef
+    QuestionDef {
+        qid: qid,
+        kind: "noul",
+        instruction: instr,
+        true_desc: true_d,
+        false_desc: false_d,
+        choice_criteria: [],
+        include_none: false,
+        score_levels: [],
+    }
+end
+
+pure fn choice_q(qid: Utf8<0, 64>, instr: Utf8<0, 1024>, criteria: Seq<ChoiceCriterion, 0, 63>, include_none: Bool) -> QuestionDef
+    QuestionDef {
+        qid: qid,
+        kind: "choice",
+        instruction: instr,
+        true_desc: "",
+        false_desc: "",
+        choice_criteria: criteria,
+        include_none: include_none,
+        score_levels: [],
+    }
+end
+
+pure fn score_q(qid: Utf8<0, 64>, instr: Utf8<0, 1024>, levels: Seq<ScoreLevel, 0, 8>) -> QuestionDef
+    QuestionDef {
+        qid: qid,
+        kind: "score",
+        instruction: instr,
+        true_desc: "",
+        false_desc: "",
+        choice_criteria: [],
+        include_none: false,
+        score_levels: levels,
+    }
+end
+
+pure fn cc(id: Utf8<0, 64>, desc: Utf8<0, 1024>) -> ChoiceCriterion
+    ChoiceCriterion { id: id, description: desc }
+end
+
+pure fn sl(text: Utf8<0, 512>) -> ScoreLevel
+    ScoreLevel { text: text }
+end
+
+pure fn app_slot(xs: Seq<PromptFieldSlot, 0, 72>, item: PromptFieldSlot) -> Seq<PromptFieldSlot, 0, 72>
+    let r: Result<Seq<PromptFieldSlot, 0, 72>, Unit> = xs.append(item)
+    match r Ok(o) -> o Err(_) -> xs end
+end
+
+export pure fn take_option_id(idx: Int64) -> Utf8<0, 32>
+    cat2_32("take_", fmt_i64(idx))
+end
+
+export pure fn build_dag_reflex_template(meta: DAGReflexMeta) -> PromptTemplate
+    let topology: Utf8<0, 256> = if meta.total_nodes > 0i64 || meta.active_nodes > 0i64 || meta.dag_depth > 0i64 || meta.kahn_depth > 0i64 then
+        let base: Utf8<0, 256> = cat6_256("active=", fmt_i64(meta.active_nodes), " total=", fmt_i64(meta.total_nodes), " depth=", fmt_i64(meta.dag_depth))
+        if meta.kahn_depth > 0i64 then
+            cat3_256(base, " kahn_depth=", fmt_i64(meta.kahn_depth))
+        else
+            base
+        end
+    else
+        ""
+    end
+    let compute_budget: Utf8<0, 256> = if meta.target_parallelism > 0i64 then
+        cat6_256("available=", fmt_i64(meta.available_compute), " target_parallelism=", fmt_i64(meta.target_parallelism), " (50% available)", "")
+    else
+        ""
+    end
+    let e32: Utf8<0, 32> = ""
+    let budget: Utf8<0, 256> = if !is_nan(meta.budget_remaining_pct) && meta.budget_remaining_pct > 0.0 then fmt_pct1(meta.budget_remaining_pct) else e32 end
+    let next_retry_cap: Int64 = if meta.max_retries >= 9223372036854775807i64 then 9223372036854775807i64 else meta.max_retries + 1i64 end
+    let attempt: Utf8<0, 256> = if meta.attempt > 0i64 || meta.max_retries > 0i64 then
+        cat3_256(fmt_i64(max_i64(1i64, meta.attempt)), "/", fmt_i64(max_i64(1i64, next_retry_cap)))
+    else
+        ""
+    end
+    let fields: Seq<PromptFieldSlot, 0, 72> = [
+        raw_slot("run_id", 0i64, 96i64),
+        raw_slot("trigger", 1i64, 64i64),
+        raw_slot("swarm_goal", 2i64, 400i64),
+        val_slot("topology", topology, 96i64),
+        val_slot("compute_budget", compute_budget, 96i64),
+        val_slot("budget_remaining", budget, 24i64),
+        raw_slot("node_id", 3i64, 96i64),
+        raw_slot("node_name", 4i64, 160i64),
+        raw_slot("agent", 5i64, 96i64),
+        raw_slot("model", 6i64, 96i64),
+        val_slot("attempt", attempt, 32i64),
+        raw_slot("policy", 7i64, 48i64),
+        val_slot("ddp_prior", fmt_signed_i64(meta.graph_difficulty_prior), 16i64),
+        val_slot("downstream_dependents", fmt_i64(meta.downstream_count), 32i64),
+        raw_slot("siblings", 8i64, 400i64),
+        raw_slot("task_summary", 9i64, 700i64),
+        raw_slot("event_detail", 10i64, 1000i64),
+        raw_slot("output_excerpt", 11i64, 1000i64),
+    ]
+    let questions: Seq<QuestionDef, 0, 128> = [
+        choice_q(
+            "action",
+            "Should the coordinator edit the DAG topology after this event, and if so which graph edit fits best? Be greedy with compute: heavily favor parallel decomposition (split_task or sprout_subswarm) whenever active parallelism is below target_parallelism (half of available compute).",
+            [
+                cc("none", "Current DAG topology is healthy and already well-parallelized; proceed without editing tasks or edges (normal continuation, waiting on existing deps, or a plain same-scope retry/rework handles it)."),
+                cc("add_followup", "Output, review, or blackboard finding uncovered a concrete gap, missing integration/test check, or follow-up item to append as a new parallel or downstream task while keeping this node intact."),
+                cc("split_task", "Task is overloaded, spans separable deliverables or multiple disjoint file scopes, runs serially while compute is under-utilized below target_parallelism, or failed partway across distinct pieces; replace/split it into smaller independent parallel subtasks."),
+                cc("prune_branch", "Task or downstream branch is now redundant, obsolete, already covered elsewhere, or invalidated by a new finding; skip or cancel it instead of burning budget."),
+                cc("rewire", "Dependency ordering, missing prerequisite, spec defect, owned-path boundary, or contract mismatch makes the current edge/scope wrong; update dependencies (removing unnecessary serial edges to unlock parallelism), edit task contract, or renegotiate a successor."),
+                cc("sprout_subswarm", "Event exposed a deep multi-angle sub-problem, broad search space, or competing hypotheses that warrants delegating a dedicated parallel child swarm rather than adding one flat task."),
+            ],
+            false,
+        ),
+        noul_q(
+            "should_mutate",
+            "Should the coordinator mutate the DAG graph right now (add, split, prune, rewire, or sprout a sub-swarm) rather than leaving the plan unchanged?",
+            "True if editing the graph unblocks work, closes a real uncovered gap, removes wasted branches, fixes broken prerequisites/scope, or decomposes coarse/serial work to unlock parallelism toward target_parallelism (half of available compute).",
+            "False if the existing graph already matches the work, utilizes parallel tracks well, and normal completion, waiting, or routine rework suffices.",
+        ),
+        score_q(
+            "edit_urgency",
+            "Rate the urgency of changing the DAG topology now (0=no edit needed to 3=immediate surgery).",
+            [
+                sl("No edit needed: existing graph structure handles this cleanly."),
+                sl("Optional polish: minor follow-up or cleanup that can wait until the current wave settles."),
+                sl("Recommended soon: graph edit saves rework, closes a clear gap, or unlocks parallel tracks toward target_parallelism."),
+                sl("Immediate surgery: keeping current topology wastes budget, serializes parallelizable work well below target_parallelism, duplicates work, or blocks on a broken contract."),
+            ],
+        ),
+    ]
+    PromptTemplate {
+        hook: "dag_reflex",
+        primary_qid: "action",
+        max_input_bytes: meta.max_input_bytes,
+        fields: fields,
+        questions: questions,
+    }
+end
+
+export pure fn build_plan_lint_template(meta: PlanLintMeta) -> PromptTemplate
+    let perm_slot: PromptFieldSlot = if meta.has_permission_policy then raw_slot("permission_policy", 2i64, 48i64) else val_slot("permission_policy", "default", 48i64) end
+    let warn_slot: PromptFieldSlot = if meta.has_warnings then raw_slot("warnings", 3i64, 900i64) else val_slot("warnings", "none", 900i64) end
+    let gate_count: Utf8<0, 256> = if meta.gate_count <= 0i64 then "0 (optional)" else cat2_256(fmt_i64(meta.gate_count), "") end
+    let compute_budget: Utf8<0, 256> = if meta.target_parallelism > 0i64 then
+        cat6_256("available=", fmt_i64(meta.available_compute), " target_parallelism=", fmt_i64(meta.target_parallelism), " (50% available)", "")
+    else
+        ""
+    end
+    let fields: Seq<PromptFieldSlot, 0, 72> = [
+        raw_slot("pipeline", 0i64, 160i64),
+        raw_slot("description", 1i64, 512i64),
+        val_slot("coordinator_enabled", fmt_bool(meta.coordinator_enabled), 16i64),
+        perm_slot,
+        val_slot("node_count", fmt_i64(meta.node_count), 32i64),
+        val_slot("gate_count", gate_count, 32i64),
+        val_slot("compute_budget", compute_budget, 96i64),
+        warn_slot,
+        raw_slot("dag_width", 4i64, 320i64),
+        raw_slot("split_advisories", 5i64, 480i64),
+        raw_slot("plan_summary", 6i64, 1600i64),
+    ]
+    let questions: Seq<QuestionDef, 0, 128> = [
+        noul_q(
+            "plan_sound",
+            "Given this compact pre-flight plan summary, is the execution plan sound to launch with no explicitly evidenced structural, verification, or safety defects? Omitted optional fields (timeouts, retry/budget caps, failure policies, Accord gates/gate_count=0, per-task acceptance text, or default policy/witness config) are handled by runtime defaults and MUST NOT be treated as defects.",
+            "True when the plan states a coherent goal and structure with no concrete structural blocker, missing acceptance criteria, or unguarded safety hazard evidenced in the provided fields or warnings (default to true when warnings are none and no issue is shown, even when optional fields like timeouts, retry/budget caps, failure policies, Accord gates/gate_count=0, or per-task details are omitted or summarized concisely).",
+            "False ONLY when the provided fields or warnings explicitly evidence a concrete defect — such as an empty/missing/contradictory goal, dependency cycle, warnings reporting missing acceptance criteria or mutating tasks explicitly lacking required witnesses, overlapping owned_paths, narrow-waist cut-vertex funnel or non-terminal layer width below min_width, an unsafe/destructive policy on untrusted work, or broken topology; NOT false merely because optional fields are omitted, gate_count is 0, or runtime defaults apply.",
+        ),
+        choice_q(
+            "issue_category",
+            "Identify the primary explicitly evidenced lint defect in this compact plan summary, or select 'none' when no concrete defect is shown (do NOT treat omitted optional fields or gate_count=0 as defects).",
+            [
+                cc("none", "No concrete structural, verification, or safety defect is evidenced in the provided goal, summary, or warnings; omitted optional fields (timeouts, retries/budgets, failure policies, Accord gates/gate_count=0, per-task acceptance text) use runtime defaults and are NOT defects."),
+                cc("missing_verification", "Input or warnings explicitly report mutating tasks missing required witnesses/verification or missing acceptance criteria; NOT merely because gate_count=0 or per-task verification details are omitted from the compact summary."),
+                cc("ambiguous_goal", "Goal or task description is explicitly empty, missing, contradictory, or unactionably vague; NOT merely because the description is concise."),
+                cc("unsafe_policy", "Input or warnings explicitly evidence an unsafe execution policy (e.g. yolo on untrusted/destructive work) or unguarded destructive side-effect; NOT when permission_policy is bounded or default."),
+                cc("dependency_or_budget_risk", "Input or warnings explicitly report a dependency cycle, owned_paths overlap, broken edge/fan-out structure, narrow-waist cut-vertex bottleneck or non-terminal layer width < min_width, or explicit budget/timeout violation; NOT merely because timeout/retry/budget fields are omitted."),
+            ],
+            false,
+        ),
+        score_q(
+            "plan_quality",
+            "Grade launch readiness of this compact plan summary from 0 (defective) to 3 (sound to launch), scoring ONLY evidenced defects and NOT penalizing omitted optional fields or gate_count=0.",
+            [
+                sl("Defective: explicit structural blocker evidenced (dependency cycle, missing/contradictory goal, overlapping owned_paths, or unsafe policy)."),
+                sl("Needs fixes: explicit warnings report missing acceptance criteria, unverified mutating tasks without witnesses, or concrete topology/policy risks."),
+                sl("Acceptable: coherent goal and structure with only minor or advisory warnings."),
+                sl("Sound to launch: clear goal and coherent structure with no evidenced defects or warnings (omitted optional fields rely on runtime defaults)."),
+            ],
+        ),
+    ]
+    PromptTemplate {
+        hook: "plan_lint",
+        primary_qid: "plan_sound",
+        max_input_bytes: meta.max_input_bytes,
+        fields: fields,
+        questions: questions,
+    }
+end
+
+export pure fn build_cost_router_template(meta: CostRouterMeta) -> PromptTemplate
+    let fields: Seq<PromptFieldSlot, 0, 72> = [
+        raw_slot("task_name", 0i64, 120i64),
+        raw_slot("agent", 1i64, 96i64),
+        raw_slot("current_tier", 2i64, 48i64),
+        val_slot("read_only", fmt_bool(meta.read_only), 16i64),
+        raw_slot("owned_paths", 3i64, 400i64),
+        raw_slot("purpose", 4i64, 1200i64),
+        raw_slot("acceptance_criteria", 5i64, 900i64),
+        raw_slot("context", 6i64, 800i64),
+    ]
+    let questions: Seq<QuestionDef, 0, 128> = [
+        choice_q(
+            "cost_tier",
+            "Which cost tier best fits this task's cognitive and verification complexity?",
+            [
+                cc("trivial", "Atomic read-only lookup, single-check verification, or mechanical 1-2 file edit with zero ambiguity; suitable for flash-lite/scout."),
+                cc("standard", "Bounded single-package implementation, unit tests, or straightforward refactor with clear requirements; fits flash-next."),
+                cc("complex", "Multi-module integration, subtle concurrency/state logic, or non-trivial debugging across several files; warrants pro-high."),
+                cc("critical", "Security-critical, cryptographic/consensus invariant, or high-blast-radius architecture with subtle edge cases; requires pro-next/opus."),
+            ],
+            false,
+        ),
+        noul_q(
+            "needs_escalation",
+            "Does this task require escalating above standard/fast worker tiers to high-reasoning models?",
+            "True if multi-step architectural reasoning, subtle race/security analysis, or cross-module design is essential.",
+            "False if task is bounded, mechanical, read-only, or well-specified within a single module.",
+        ),
+        score_q(
+            "complexity",
+            "Rate task difficulty from 0 (trivial) to 4 (frontier).",
+            [
+                sl("Trivial: deterministic lookup or mechanical edit."),
+                sl("Routine: single-file implementation with clear spec."),
+                sl("Moderate: multi-file module work with standard tests."),
+                sl("Hard: cross-cutting concurrency, protocol, or tricky debugging."),
+                sl("Frontier: novel architecture or safety/cryptographic invariants."),
+            ],
+        ),
+    ]
+    PromptTemplate {
+        hook: "cost_router",
+        primary_qid: "cost_tier",
+        max_input_bytes: meta.max_input_bytes,
+        fields: fields,
+        questions: questions,
+    }
+end
+
+export pure fn build_dissent_triage_template(meta: DissentTriageMeta) -> PromptTemplate
+    let fields: Seq<PromptFieldSlot, 0, 72> = [
+        raw_slot("swarm_id", 0i64, 96i64),
+        raw_slot("task_name", 1i64, 120i64),
+        val_slot("generation", fmt_u64(meta.generation), 24i64),
+        raw_slot("dissent_policy", 2i64, 48i64),
+        raw_slot("witness", 3i64, 64i64),
+        raw_slot("worker", 4i64, 64i64),
+        raw_slot("review_severity", 5i64, 48i64),
+        raw_slot("report_summary", 6i64, 700i64),
+        raw_slot("dissent_assessment", 7i64, 1200i64),
+        raw_slot("challenge_assessment", 8i64, 700i64),
+    ]
+    let questions: Seq<QuestionDef, 0, 128> = [
+        choice_q(
+            "triage_action",
+            "How should the coordinator triage this witness dissent?",
+            [
+                cc("rework", "Witness identified a concrete, fixable code/test/spec defect; re-lease task for worker rework next generation."),
+                cc("override_accept", "Dissent is a non-blocking nit, stale observation, or unsupported claim while artifact clearly passes criteria; safe to accept."),
+                cc("escalate_witness", "Conflicting evidence or ambiguous defect claim requires an additional independent witness or Accord before deciding."),
+                cc("reject_or_abort", "Severe invariant violation, impossible specification, or unfixable defect requiring task rejection or swarm abort."),
+            ],
+            false,
+        ),
+        noul_q(
+            "is_blocking_defect",
+            "Does the witness assessment identify a genuine blocking defect rather than a non-blocking nit?",
+            "True if the cited bug, failing test, race, or missing criterion compromises correctness or acceptance requirements.",
+            "False if the concern is purely stylistic, already addressed, or speculative without primary-source evidence.",
+        ),
+        score_q(
+            "severity",
+            "Rate the severity of the dissented issue (0=nit to 3=blocking/critical).",
+            [
+                sl("Nit or style preference with zero functional impact."),
+                sl("Minor gap or non-critical documentation/edge polish."),
+                sl("Major defect affecting correctness, error handling, or test coverage."),
+                sl("Blocking or critical violation breaking invariants, security, or core acceptance."),
+            ],
+        ),
+    ]
+    PromptTemplate {
+        hook: "dissent_triage",
+        primary_qid: "triage_action",
+        max_input_bytes: meta.max_input_bytes,
+        fields: fields,
+        questions: questions,
+    }
+end
+
+export pure fn build_branch_prune_template(meta: BranchPruneMeta) -> PromptTemplate
+    let tasks_progress: Utf8<0, 256> = cat3_256(fmt_i64(meta.tasks_done), "/", fmt_i64(meta.tasks_total))
+    let fields: Seq<PromptFieldSlot, 0, 72> = [
+        raw_slot("parent_swarm_id", 0i64, 96i64),
+        raw_slot("child_swarm_id", 1i64, 96i64),
+        val_slot("depth", fmt_i64(meta.depth), 16i64),
+        val_slot("elapsed_seconds", fmt_i64(meta.elapsed_seconds), 24i64),
+        val_slot("tokens_spent", fmt_i64(meta.tokens_spent), 24i64),
+        val_slot("tasks_progress", tasks_progress, 32i64),
+        val_slot("sibling_winner_found", fmt_bool(meta.sibling_winner_found), 16i64),
+        raw_slot("hypothesis", 2i64, 900i64),
+        raw_slot("latest_summary", 3i64, 1200i64),
+    ]
+    let questions: Seq<QuestionDef, 0, 128> = [
+        choice_q(
+            "disposition",
+            "Which lifecycle disposition applies to this child swarm branch?",
+            [
+                cc("keep", "Branch shows active progress, unique signal, and budget headroom; no winning sibling supersedes it."),
+                cc("prune_lost", "Competing hypothesis branch falsified or superseded by a verified winning sibling branch."),
+                cc("prune_stalled", "Branch is deadlocked, looping without task progress, or exhausting budget without viable output."),
+                cc("escalate", "Partial valuable findings exist despite slow progress; inspect/merge before deciding to prune."),
+            ],
+            false,
+        ),
+        noul_q(
+            "should_prune",
+            "Should this child branch be pruned now to save budget and avoid wasted work?",
+            "True if superseded by a winning tournament branch, falsified, or stalled with poor marginal ROI.",
+            "False if branch is actively producing unique required deliverables within budget.",
+        ),
+        score_q(
+            "viability",
+            "Rate branch viability from 0 (dead/falsified) to 3 (strong/viable).",
+            [
+                sl("Dead or falsified: superseded or blocked on failed hypothesis."),
+                sl("Stalled: minimal progress and high marginal token burn."),
+                sl("Uncertain: partial signal, unclear whether merge adds value."),
+                sl("Viable: steady task completion and clear unique value."),
+            ],
+        ),
+    ]
+    PromptTemplate {
+        hook: "branch_prune",
+        primary_qid: "disposition",
+        max_input_bytes: meta.max_input_bytes,
+        fields: fields,
+        questions: questions,
+    }
+end
+
+pure fn format_configured_budget(configured: Bool, pct: Float64) -> Utf8<0, 256>
+    let e256: Utf8<0, 256> = ""
+    if configured then
+        if !is_nan(pct) && pct <= 0.0 then "0.0% (exhausted)" else cat2_256(fmt_pct1(pct), "") end
+    else
+        if !is_nan(pct) && pct > 0.0 then cat2_256(fmt_pct1(pct), "") else e256 end
+    end
+end
+
+export pure fn build_task_start_router_template(meta: TaskStartRouterMeta) -> PromptTemplate
+    let e32: Utf8<0, 32> = ""
+    let gen_str: Utf8<0, 256> = if meta.generation > 0u64 then fmt_u64(meta.generation) else e32 end
+    let downstream_str: Utf8<0, 256> = if meta.downstream_count > 0i64 then fmt_i64(meta.downstream_count) else e32 end
+    let budget_str: Utf8<0, 256> = format_configured_budget(meta.budget_configured, meta.budget_remaining_pct)
+    let fields: Seq<PromptFieldSlot, 0, 72> = [
+        raw_slot("swarm_id", 0i64, 96i64),
+        raw_slot("task_name", 1i64, 120i64),
+        raw_slot("role", 2i64, 64i64),
+        raw_slot("default_model", 3i64, 96i64),
+        raw_slot("experiment_category", 4i64, 48i64),
+        raw_slot("checkpoint_group", 5i64, 48i64),
+        raw_slot("cost_tier", 6i64, 32i64),
+        val_slot("ddp_prior", fmt_signed_i64(meta.graph_difficulty_prior), 16i64),
+        val_slot("generation", gen_str, 24i64),
+        val_slot("downstream_dependents", downstream_str, 24i64),
+        val_slot("budget_remaining", budget_str, 24i64),
+        val_slot("read_only", fmt_bool(meta.read_only), 16i64),
+        raw_slot("owned_paths", 7i64, 400i64),
+        raw_slot("read_paths", 8i64, 300i64),
+        raw_slot("depends_on", 9i64, 256i64),
+        raw_slot("purpose", 10i64, 1100i64),
+        raw_slot("acceptance_criteria", 11i64, 900i64),
+        raw_slot("upstream_context", 12i64, 700i64),
+    ]
+    let questions: Seq<QuestionDef, 0, 128> = [
+        choice_q(
+            "start_profile",
+            "Which initial intelligence/thinking profile should this task start with?",
+            [
+                cc("frontier_heavy", "Deep architectural design, cross-package concurrency/race invariants, cryptographic/consensus protocol work, ambiguous root-cause debugging, or high positive DDP difficulty prior (+2); warrants maximum thinking/model headroom at start; NOT routine single-file edits or read-only lookups."),
+                cc("reasoning_high", "Multi-file module implementation, non-trivial state or API contract design, or rework generation after witness dissent requiring deliberate reasoning before coding; NOT open-ended frontier invention and NOT mechanical boilerplate."),
+                cc("fast_standard", "Well-specified single-package implementation, targeted unit tests, straightforward wiring/plumbing, or negative DDP prior where contracts are already settled; fits standard/medium tier without heavy upfront thinking; NOT subtle race/security design or trivial read-only lookup."),
+                cc("lite_mechanical", "Atomic read-only search, status/lint verification, trivial config/typo tweak, or strictly mechanical 1-2 file edit with zero design ambiguity; fits low thinking or lite tier; NOT multi-file logic, complex debugging, or critical invariant mutation."),
+            ],
+            false,
+        ),
+        noul_q(
+            "expect_mid_task_taper",
+            "Is this task likely to benefit from mid-task tapering (starting stronger for planning/diagnosis, then stepping down once remaining work is mechanical)?",
+            "True if the task combines an upfront architecture, root-cause diagnosis, or cross-file planning phase followed by straightforward edits, tests, or reporting.",
+            "False if the task is uniformly trivial/mechanical from start to finish (no heavy start needed) OR uniformly high-stakes/hard throughout where mid-flight tapering risks missed invariants.",
+        ),
+        score_q(
+            "initial_difficulty",
+            "Rate initial task difficulty at dispatch from 0 (trivial) to 4 (frontier).",
+            [
+                sl("Trivial: read-only lookup, formatting, or deterministic 1-file mechanical edit."),
+                sl("Routine: bounded single-file implementation or straightforward test addition with explicit contract."),
+                sl("Moderate: multi-file module work or integration with clear API contract and standard tests."),
+                sl("Hard: cross-module state/concurrency logic, non-trivial debugging, or rework after blocking dissent."),
+                sl("Frontier: novel architecture, cryptographic/consensus invariants, or high-blast-radius design under ambiguity."),
+            ],
+        ),
+    ]
+    PromptTemplate {
+        hook: "task_start_router",
+        primary_qid: "start_profile",
+        max_input_bytes: meta.max_input_bytes,
+        fields: fields,
+        questions: questions,
+    }
+end
+
+export pure fn build_model_taper_template(meta: ModelTaperMeta) -> PromptTemplate
+    let e32: Utf8<0, 32> = ""
+    let gen_str: Utf8<0, 256> = if meta.generation > 0u64 then fmt_u64(meta.generation) else e32 end
+    let budget_str: Utf8<0, 256> = format_configured_budget(meta.budget_configured, meta.budget_remaining_pct)
+    let transitions: Utf8<0, 256> = cat8_256(
+        "taper_thinking=", fmt_bool(meta.can_taper_thinking),
+        ", taper_model=", fmt_bool(meta.can_taper_model),
+        ", escalate=", fmt_bool(meta.can_escalate),
+        ", cross_tier_escalate=", fmt_bool(meta.can_cross_tier_escalate),
+    )
+    let ctx_tok_str: Utf8<0, 256> = if meta.context_tokens > 0i64 then
+        if meta.cache_cold then
+            cat2_256(fmt_i64(meta.context_tokens), " (cache_cold)")
+        else
+            cat2_256(fmt_i64(meta.context_tokens), "")
+        end
+    else
+        ""
+    end
+    let edits_str: Utf8<0, 256> = cat6_256(
+        "edits=", fmt_i64(meta.edit_count),
+        " tests=", fmt_i64(meta.test_run_count),
+        " errors=", fmt_i64(meta.error_count),
+    )
+    let tokens_str: Utf8<0, 256> = cat4_256(
+        "thinking=", fmt_i64(meta.thinking_tokens),
+        " total=", fmt_i64(meta.total_tokens),
+    )
+    let err_slot: PromptFieldSlot = if meta.recent_error_count > 0i64 then
+        if meta.has_recent_errors then
+            PromptFieldSlot {
+                key: "recent_errors",
+                source_idx: 13i64,
+                prefix: cat3_128("count=", fmt_i64(meta.recent_error_count), "; "),
+                computed_value: "",
+                limit: 700i64,
+            }
+        else
+            val_slot("recent_errors", cat2_256("count=", fmt_i64(meta.recent_error_count)), 700i64)
+        end
+    else
+        raw_slot("recent_errors", 13i64, 700i64)
+    end
+    let fields: Seq<PromptFieldSlot, 0, 72> = [
+        raw_slot("swarm_id", 0i64, 96i64),
+        raw_slot("task_name", 1i64, 120i64),
+        raw_slot("current_model", 2i64, 96i64),
+        raw_slot("current_model_label", 3i64, 96i64),
+        raw_slot("experiment_category", 4i64, 48i64),
+        raw_slot("checkpoint_group", 5i64, 48i64),
+        raw_slot("strategy", 6i64, 32i64),
+        val_slot("allowed_transitions", transitions, 128i64),
+        val_slot("can_escalate", fmt_bool(meta.can_escalate), 16i64),
+        val_slot("ddp_prior", fmt_signed_i64(meta.graph_difficulty_prior), 16i64),
+        val_slot("generation", gen_str, 24i64),
+        val_slot("read_only", fmt_bool(meta.read_only), 16i64),
+        val_slot("step_count", fmt_u64(meta.step_count), 24i64),
+        val_slot("model_calls", fmt_i64(meta.model_calls), 24i64),
+        val_slot("edits_tests_errors", edits_str, 64i64),
+        val_slot("prior_switches", fmt_i64(meta.prior_switches), 24i64),
+        val_slot("elapsed_seconds", fmt_i64(meta.elapsed_seconds), 24i64),
+        val_slot("tokens", tokens_str, 64i64),
+        val_slot("ctx_tokens", ctx_tok_str, 48i64),
+        raw_slot("cache_bust_warning", 7i64, 220i64),
+        val_slot("budget_remaining", budget_str, 24i64),
+        raw_slot("owned_paths", 8i64, 320i64),
+        raw_slot("recent_tools", 9i64, 256i64),
+        raw_slot("purpose", 10i64, 700i64),
+        raw_slot("acceptance_criteria", 11i64, 600i64),
+        raw_slot("phase_summary", 12i64, 1000i64),
+        err_slot,
+    ]
+    let questions: Seq<QuestionDef, 0, 128> = [
+        choice_q(
+            "taper_action",
+            "At this safe step boundary, which mid-task model or thinking-level action should apply?",
+            [
+                cc("keep", "Worker is actively solving core design, concurrency, or root-cause reasoning at the right capability tier, OR nearly done reporting where switching adds interrupt or warm KV-cache re-prefill overhead without net savings; NOT already in long mechanical tail work and NOT stuck/failing."),
+                cc("taper_thinking", "Architecture/diagnosis is settled (edits and tests progressing cleanly with low errors) in a thinking_effort experiment where stepping down thinking budget within the SAME model checkpoint cuts enough thinking tokens to outweigh any warm KV-cache bust cost; NOT when errors are rising, NOT when cache_bust_warning shows bust exceeds remaining savings, and NEVER for model_tier-only experiments."),
+                cc("taper_model", "Core reasoning is settled and remaining steps are mechanical edits, boilerplate, or test/report wrap-up in a model_tier experiment where stepping down model tier (e.g. pro-next to flash-next) preserves quality and outweighs any warm KV-cache bust cost; NOT when hard bugs remain and NEVER for thinking_effort-only experiments."),
+                cc("escalate", "Climb upward whenever can_escalate=true and the agent is stuck or under-powered: repeated tool/test failures, rising recent_errors, circular edits, or unexpected cross-file race/invariant complexity. Climbs low->medium->high->xhigh within a checkpoint, flash-lite->flash-next->pro-next within model_tier, or cross-tier to a stronger model when already at the top rung of a cheaper checkpoint (never blocked by KV-cache bust cost); NOT normal steady progress."),
+            ],
+            false,
+        ),
+        noul_q(
+            "still_hard",
+            "Does the remaining work on this task still require high-reasoning or deep-thinking effort?",
+            "True if core root cause is unresolved, tricky concurrency/protocol/state design remains, or test failures expose non-trivial bugs.",
+            "False if architecture and edits are settled and only routine implementation, test verification, or work report formatting remains.",
+        ),
+        score_q(
+            "remaining_difficulty",
+            "Rate the difficulty of remaining work from 0 (wrap-up only) to 4 (critical/stalled).",
+            [
+                sl("Wrap-up: core work finished; only final test confirmation or work report submission remains."),
+                sl("Mechanical: concrete design settled; remaining edits and tests are straightforward."),
+                sl("Moderate: bounded implementation or minor test fixes still in progress."),
+                sl("Hard: unresolved bugs, tricky cross-file integration, or subtle race/edge-case reasoning active."),
+                sl("Critical or stalled: stuck on deep architectural/invariant flaw or repeated failures needing escalation."),
+            ],
+        ),
+    ]
+    PromptTemplate {
+        hook: "model_taper",
+        primary_qid: "taper_action",
+        max_input_bytes: meta.max_input_bytes,
+        fields: fields,
+        questions: questions,
+    }
+end
+
+export pure fn build_context_compact_template(meta: ContextCompactMeta) -> PromptTemplate
+    let e32: Utf8<0, 32> = ""
+    let gen_str: Utf8<0, 256> = if meta.generation > 0u64 then fmt_u64(meta.generation) else e32 end
+    let budget_str: Utf8<0, 256> = if !is_nan(meta.budget_remaining_pct) && meta.budget_remaining_pct > 0.0 then fmt_pct1(meta.budget_remaining_pct) else e32 end
+    let metering: Utf8<0, 256> = normalize_metering_class(meta.metering_class)
+    let cache_posture: Utf8<0, 256> = cat8_256(
+        "hit=", fmt_pct1(meta.cache_hit_ratio_pct),
+        " cold=", fmt_bool(meta.cache_cold),
+        " idle_s=", fmt_i64(meta.idle_seconds),
+        " switched=", fmt_bool(meta.recently_switched),
+    )
+    let step_p1: Utf8<0, 256> = cat8_256(
+        "steps=", fmt_i64(meta.step_count),
+        " reads=", fmt_i64(meta.read_steps),
+        " edits=", fmt_i64(meta.edit_steps),
+        " cmds=", fmt_i64(meta.command_steps),
+    )
+    let step_p2: Utf8<0, 256> = cat8_256(
+        " errs=", fmt_i64(meta.error_steps),
+        " recent_errs=", fmt_i64(meta.recent_errors_count),
+        " checkpoints=", fmt_i64(meta.checkpoint_count),
+        " since_ckpt=", fmt_i64(meta.steps_since_checkpt),
+    )
+    let step_profile: Utf8<0, 256> = cat2_256(step_p1, step_p2)
+    let tok_p1: Utf8<0, 256> = cat8_256(
+        "last_ctx=", fmt_i64(meta.last_call_ctx_tokens),
+        " cum_in=", fmt_i64(meta.cumulative_in_tokens),
+        " cum_cache_read=", fmt_i64(meta.cumulative_cache_read),
+        " cum_out=", fmt_i64(meta.cumulative_out_tokens),
+    )
+    let tok_profile: Utf8<0, 256> = cat3_256(tok_p1, " calls=", fmt_i64(meta.model_calls))
+    let fields: Seq<PromptFieldSlot, 0, 72> = [
+        raw_slot("swarm_id", 0i64, 96i64),
+        raw_slot("task_name", 1i64, 120i64),
+        raw_slot("member", 2i64, 64i64),
+        raw_slot("role", 3i64, 32i64),
+        raw_slot("trigger", 4i64, 32i64),
+        raw_slot("model", 5i64, 96i64),
+        raw_slot("model_label", 6i64, 96i64),
+        val_slot("model_rank", fmt_i64(meta.model_rank), 16i64),
+        val_slot("metering_class", metering, 16i64),
+        val_slot("generation", gen_str, 24i64),
+        val_slot("read_only", fmt_bool(meta.read_only), 16i64),
+        val_slot("prior_compactions", fmt_i64(meta.prior_compactions), 16i64),
+        val_slot("elapsed_seconds", fmt_i64(meta.elapsed_seconds), 24i64),
+        val_slot("budget_remaining", budget_str, 24i64),
+        val_slot("tokens", tok_profile, 160i64),
+        val_slot("cache_posture", cache_posture, 128i64),
+        val_slot("step_profile", step_profile, 160i64),
+        raw_slot("owned_paths", 7i64, 320i64),
+        raw_slot("recent_tools", 8i64, 256i64),
+        raw_slot("purpose", 9i64, 650i64),
+        raw_slot("acceptance_criteria", 10i64, 550i64),
+        raw_slot("phase_summary", 11i64, 900i64),
+        raw_slot("recent_errors", 12i64, 600i64),
+    ]
+    let questions: Seq<QuestionDef, 0, 128> = [
+        choice_q(
+            "compact_action",
+            "Given prompt size, cache posture, metering class (wtu vs call), and remaining work, which context management action maximizes net efficiency without losing needed working state?",
+            [
+                cc("keep", "Keep full context uncompacted because prompt size is modest, prompt cache is warm and task is nearly done (few turns left to amortize summarization + cache rewrite), model is call-metered without context bloat, or active multi-file details from recent reads are still directly needed; NOT when a large WTU context has many turns ahead or stale history dominates."),
+                cc("compact_now", "Compact immediately via /compact and continue because context is large and dominated by stale exploration, resolved errors, or prior phases, with enough remaining work (or an already-cold cache / just-switched model) to repay the summarization and cache-rewrite cost; NOT when the task is about to report, recently compacted, or on a tiny prompt."),
+                cc("defer_to_boundary", "Context is growing heavy, so schedule compaction at the next natural boundary (after finishing the current edit/test cycle, entering idle/park, or before the next task) rather than interrupting mid-flight and busting a hot cache now; NOT when context is already small/fresh and NOT when immediate cold-cache compaction pays off right now."),
+                cc("rotate_session", "Rotate to a brand-new conversation session at zero summarization cost instead of compacting because a completed task/review boundary was reached with little reusable working state, or repeated compaction/error loops left the thread degraded; NOT mid-task when active in-flight edits or reasoning state would be lost."),
+            ],
+            false,
+        ),
+        noul_q(
+            "context_bloated",
+            "Is a large share of the current conversation context stale relative to the active working set (e.g., finished exploration reads, superseded errors, or prior completed tasks)?",
+            "True if accumulated reads, errors, or completed steps outweigh the active files/decisions needed for the remaining turns.",
+            "False if the session is short, freshly checkpointed, or actively referencing most of the accumulated context.",
+        ),
+        score_q(
+            "compaction_urgency",
+            "Rate urgency to shrink context from 0 (none) to 4 (critical).",
+            [
+                sl("None: fresh or small context; shrinking would waste a call and bust cache."),
+                sl("Low: moderate growth, still well within budget and warm cache."),
+                sl("Moderate: notable stale history; worthwhile at the next boundary or cold-cache turn."),
+                sl("High: heavy bloated context with substantial remaining work on a token-metered model."),
+                sl("Critical: extreme context bloat or post-compaction-overdue long session burning heavy token overhead every turn."),
+            ],
+        ),
+    ]
+    PromptTemplate {
+        hook: "context_compact",
+        primary_qid: "compact_action",
+        max_input_bytes: meta.max_input_bytes,
+        fields: fields,
+        questions: questions,
+    }
+end
+
+pure fn empty_template() -> PromptTemplate
+    PromptTemplate {
+        hook: "",
+        primary_qid: "",
+        max_input_bytes: 0i64,
+        fields: [],
+        questions: [],
+    }
+end
+
+export pure fn build_hedge_round_template(meta: HedgeRoundMeta) -> HedgePromptResult
+    if meta.question_empty then
+        return HedgePromptResult { ok: false, err_code: "empty_question", template: empty_template() }
+    end
+    if meta.take_count < 1i64 || meta.take_count > 63i64 then
+        return HedgePromptResult { ok: false, err_code: "invalid_take_count", template: empty_template() }
+    end
+    if (meta.voice_redacted.len() as Int64) != meta.take_count then
+        return HedgePromptResult { ok: false, err_code: "voice_count_mismatch", template: empty_template() }
+    end
+    let n: Int64 = meta.take_count
+    let max_bytes: Int64 = if meta.max_input_bytes <= 0i64 then 16384i64 else meta.max_input_bytes end
+    let per_take_limit: Int64 = max_i64(192i64, (max_bytes - 2048i64) / n)
+    let question_limit: Int64 = min_i64(4096i64, max_i64(512i64, max_bytes / 4i64))
+    let context_limit: Int64 = min_i64(4096i64, max_i64(512i64, max_bytes / 4i64))
+
+    let f0: Seq<PromptFieldSlot, 0, 72> = []
+    let f1: Seq<PromptFieldSlot, 0, 72> = if meta.has_swarm_id then app_slot(f0, raw_slot("swarm_id", 0i64, 96i64)) else f0 end
+    let f2: Seq<PromptFieldSlot, 0, 72> = if meta.has_task_name then app_slot(f1, raw_slot("task_name", 1i64, 120i64)) else f1 end
+    let f3: Seq<PromptFieldSlot, 0, 72> = if meta.depth > 0i64 || meta.tier > 0i64 then
+        let rval: Utf8<0, 256> = cat6_256("depth=", fmt_i64(meta.depth), " tier=", fmt_i64(meta.tier), " takes=", fmt_i64(n))
+        app_slot(f2, val_slot("round", rval, 64i64))
+    else
+        f2
+    end
+    let f4: Seq<PromptFieldSlot, 0, 72> = app_slot(f3, raw_slot("question", 2i64, question_limit))
+    let f5: Seq<PromptFieldSlot, 0, 72> = if meta.has_context then app_slot(f4, raw_slot("context", 3i64, context_limit)) else f4 end
+
+    let fields: Seq<PromptFieldSlot, 0, 72> = repeat max_iters 64 with i: Int64 = 0i64, acc: Seq<PromptFieldSlot, 0, 72> = f5
+        let ci: Int64 = i
+        let cacc: Seq<PromptFieldSlot, 0, 72> = acc
+        if ci >= n then
+            break cacc
+        end
+        let slot: PromptFieldSlot = raw_slot(take_option_id(ci), 4i64 + ci, per_take_limit)
+        let ar: Result<Seq<PromptFieldSlot, 0, 72>, Unit> = cacc.append(slot)
+        let nacc: Seq<PromptFieldSlot, 0, 72> = match ar Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, nacc)
+    end
+
+    let q_pairs: Seq<QuestionDef, 0, 128> = repeat max_iters 64 with i: Int64 = 0i64, acc: Seq<QuestionDef, 0, 128> = []
+        let ci: Int64 = i
+        let cacc: Seq<QuestionDef, 0, 128> = acc
+        if ci >= n then
+            break cacc
+        end
+        let opt_id: Utf8<0, 32> = take_option_id(ci)
+        let idx_s: Utf8<0, 32> = fmt_i64(ci)
+        let sound_q: QuestionDef = noul_q(
+            cat2_64("sound_", idx_s),
+            cat3_1024("Is ", opt_id, " sound, accurate, directly responsive to the question, and worth ranking against other takes?"),
+            cat3_1024("True if ", opt_id, " directly addresses the question with sound reasoning and no fatal error or fabrication."),
+            cat3_1024("False if ", opt_id, " is incorrect, off-topic, empty, contradictory, or too weak to be worth ranking."),
+        )
+        let done_q: QuestionDef = noul_q(
+            cat2_64("done_", idx_s),
+            cat3_1024("Is ", opt_id, " complete and strong enough to return as the final answer right now without another round?"),
+            cat3_1024("True if ", opt_id, " fully resolves the question with high clarity and needs no further refinement or verification."),
+            cat3_1024("False if ", opt_id, " has gaps, remaining uncertainty, or could meaningfully improve in another round."),
+        )
+        let r1: Result<Seq<QuestionDef, 0, 128>, Unit> = cacc.append(sound_q)
+        let a1: Seq<QuestionDef, 0, 128> = match r1 Ok(o) -> o Err(_) -> cacc end
+        let r2: Result<Seq<QuestionDef, 0, 128>, Unit> = a1.append(done_q)
+        let a2: Seq<QuestionDef, 0, 128> = match r2 Ok(o) -> o Err(_) -> a1 end
+        continue(ci + 1i64, a2)
+    end
+
+    if n == 1i64 then
+        let any_q: QuestionDef = noul_q(
+            "any_fit",
+            "Does take_0 fit the question well enough that a viable candidate exists in this round rather than none fitting?",
+            "True if take_0 is a viable, relevant candidate that fits the question (even if further refinement could help).",
+            "False if take_0 does not fit the question or fails so badly that stronger voices are needed.",
+        )
+        let r_any: Result<Seq<QuestionDef, 0, 128>, Unit> = q_pairs.append(any_q)
+        let qs_any: Seq<QuestionDef, 0, 128> = match r_any Ok(o) -> o Err(_) -> q_pairs end
+        return HedgePromptResult {
+            ok: true,
+            err_code: "",
+            template: PromptTemplate {
+                hook: "hedge_round",
+                primary_qid: "any_fit",
+                max_input_bytes: max_bytes,
+                fields: fields,
+                questions: qs_any,
+            },
+        }
+    end
+
+    let criteria: Seq<ChoiceCriterion, 0, 63> = repeat max_iters 64 with i: Int64 = 0i64, acc: Seq<ChoiceCriterion, 0, 63> = []
+        let ci: Int64 = i
+        let cacc: Seq<ChoiceCriterion, 0, 63> = acc
+        if ci >= n then
+            break cacc
+        end
+        let opt_id: Utf8<0, 32> = take_option_id(ci)
+        let hv: HedgeVoiceIn = meta.voice_redacted.get(ci as UInt64).unwrap_or(HedgeVoiceIn { voice: "" })
+        let desc: Utf8<0, 1024> = if hv.voice != "" then
+            cat4_1024(opt_id, " (", hv.voice, ") is the strongest, most accurate, and best-supported candidate answer.")
+        else
+            cat2_1024(opt_id, " is the strongest, most accurate, and best-supported candidate answer.")
+        end
+        let rc: Result<Seq<ChoiceCriterion, 0, 63>, Unit> = cacc.append(cc(opt_id, desc))
+        let nc: Seq<ChoiceCriterion, 0, 63> = match rc Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, nc)
+    end
+    let best_q: QuestionDef = choice_q(
+        "best",
+        "Which candidate take best answers the question, or select none_of_the_above if none of the takes fit?",
+        criteria,
+        true,
+    )
+    let r_best: Result<Seq<QuestionDef, 0, 128>, Unit> = q_pairs.append(best_q)
+    let qs_best: Seq<QuestionDef, 0, 128> = match r_best Ok(o) -> o Err(_) -> q_pairs end
+    HedgePromptResult {
+        ok: true,
+        err_code: "",
+        template: PromptTemplate {
+            hook: "hedge_round",
+            primary_qid: "best",
+            max_input_bytes: max_bytes,
+            fields: fields,
+            questions: qs_best,
+        },
+    }
+end
+
+export pure fn spec_prompts_smoke() -> Bool
+    let empty_slot: PromptFieldSlot = val_slot("", "", 0i64)
+    let dr: PromptTemplate = build_dag_reflex_template(DAGReflexMeta {
+        budget_remaining_pct: 82.5, attempt: 1i64, max_retries: 2i64, downstream_count: 3i64,
+        active_nodes: 1i64, total_nodes: 4i64, dag_depth: 0i64, kahn_depth: 4i64,
+        graph_difficulty_prior: 2i64, available_compute: 8i64, target_parallelism: 4i64, max_input_bytes: 0i64,
+    })
+    let dr_ok1: Bool = dr.hook == "dag_reflex" && dr.primary_qid == "action" && (dr.questions.len() as Int64) == 3i64
+    let dr_ok2: Bool = dr.fields.get(3u64).unwrap_or(empty_slot).computed_value == "active=1 total=4 depth=0 kahn_depth=4"
+    let dr_ok3: Bool = dr.fields.get(4u64).unwrap_or(empty_slot).computed_value == "available=8 target_parallelism=4 (50% available)"
+    let dr_ok4: Bool = dr.fields.get(5u64).unwrap_or(empty_slot).computed_value == "82.5%" && dr.fields.get(12u64).unwrap_or(empty_slot).computed_value == "+2"
+    let dr_ok: Bool = dr_ok1 && dr_ok2 && dr_ok3 && dr_ok4
+
+    let pl: PromptTemplate = build_plan_lint_template(PlanLintMeta {
+        node_count: 3i64, gate_count: 0i64, available_compute: 0i64, target_parallelism: 0i64,
+        max_input_bytes: 0i64, coordinator_enabled: true, has_permission_policy: false, has_warnings: false,
+    })
+    let pl_ok1: Bool = pl.hook == "plan_lint" && pl.primary_qid == "plan_sound"
+    let pl_ok2: Bool = pl.fields.get(3u64).unwrap_or(empty_slot).computed_value == "default" && pl.fields.get(5u64).unwrap_or(empty_slot).computed_value == "0 (optional)"
+    let pl_ok3: Bool = pl.fields.get(7u64).unwrap_or(empty_slot).computed_value == "none"
+    let pl_ok: Bool = pl_ok1 && pl_ok2 && pl_ok3
+
+    let cr: PromptTemplate = build_cost_router_template(CostRouterMeta { read_only: true, max_input_bytes: 4096i64 })
+    let dt: PromptTemplate = build_dissent_triage_template(DissentTriageMeta { generation: 7u64, max_input_bytes: 4096i64 })
+    let bp: PromptTemplate = build_branch_prune_template(BranchPruneMeta {
+        depth: 2i64, elapsed_seconds: 95i64, tokens_spent: 14000i64, tasks_done: 1i64, tasks_total: 4i64,
+        sibling_winner_found: true, max_input_bytes: 4096i64,
+    })
+    let ts: PromptTemplate = build_task_start_router_template(TaskStartRouterMeta {
+        budget_remaining_pct: 0.0, generation: 2u64, graph_difficulty_prior: -1i64, downstream_count: 5i64,
+        max_input_bytes: 0i64, read_only: false, budget_configured: true,
+    })
+    let mt: PromptTemplate = build_model_taper_template(ModelTaperMeta {
+        budget_remaining_pct: 55.0, generation: 1u64, elapsed_seconds: 30i64, thinking_tokens: 300i64, total_tokens: 900i64,
+        context_tokens: 80000i64, graph_difficulty_prior: 0i64, model_calls: 5i64, edit_count: 2i64, test_run_count: 1i64,
+        error_count: 2i64, recent_error_count: 2i64, prior_switches: 0i64, max_input_bytes: 0i64, step_count: 12u64,
+        can_taper_thinking: true, can_taper_model: false, can_escalate: true, read_only: false,
+        cache_cold: true, budget_configured: false, can_cross_tier_escalate: true, has_recent_errors: true,
+    })
+    let cc_utf8: PromptTemplate = build_context_compact_template(ContextCompactMeta {
+        metering_class: " Catēna-日本語 ", budget_remaining_pct: 40.0, cache_hit_ratio_pct: 91.2, generation: 1u64,
+        last_call_ctx_tokens: 180000i64, cumulative_in_tokens: 40000i64, cumulative_cache_read: 1600000i64, cumulative_out_tokens: 5000i64,
+        idle_seconds: 420i64, elapsed_seconds: 600i64, model_rank: 4i64, model_calls: 14i64, step_count: 36i64, checkpoint_count: 1i64,
+        steps_since_checkpt: 35i64, read_steps: 20i64, edit_steps: 8i64, command_steps: 6i64, error_steps: 2i64, recent_errors_count: 1i64,
+        prior_compactions: 0i64, max_input_bytes: 0i64, cache_cold: true, recently_switched: false, read_only: false,
+    })
+    let mid_ok1: Bool = cr.hook == "cost_router" && dt.hook == "dissent_triage" && bp.hook == "branch_prune"
+    let mid_ok2: Bool = ts.fields.get(10u64).unwrap_or(empty_slot).computed_value == "0.0% (exhausted)"
+    let mid_ok3: Bool = mt.fields.get(18u64).unwrap_or(empty_slot).computed_value == "80000 (cache_cold)"
+    let mid_ok4: Bool = mt.fields.get(26u64).unwrap_or(empty_slot).prefix == "count=2; "
+    let mid_ok5: Bool = cc_utf8.fields.get(8u64).unwrap_or(empty_slot).computed_value == "catēna-日本語"
+    let mid_ok: Bool = mid_ok1 && mid_ok2 && mid_ok3 && mid_ok4 && mid_ok5
+
+    let h_bad0: HedgePromptResult = build_hedge_round_template(HedgeRoundMeta {
+        question_empty: false, has_swarm_id: false, has_task_name: false, has_context: false,
+        depth: 0i64, tier: 0i64, take_count: 0i64, max_input_bytes: 0i64, voice_redacted: [],
+    })
+    let h_bad64: HedgePromptResult = build_hedge_round_template(HedgeRoundMeta {
+        question_empty: false, has_swarm_id: false, has_task_name: false, has_context: false,
+        depth: 0i64, tier: 0i64, take_count: 64i64, max_input_bytes: 0i64, voice_redacted: [],
+    })
+    let h_one: HedgePromptResult = build_hedge_round_template(HedgeRoundMeta {
+        question_empty: false, has_swarm_id: true, has_task_name: true, has_context: true,
+        depth: 1i64, tier: 2i64, take_count: 1i64, max_input_bytes: 0i64,
+        voice_redacted: [HedgeVoiceIn { voice: "catēna 🚀" }],
+    })
+    let h_two: HedgePromptResult = build_hedge_round_template(HedgeRoundMeta {
+        question_empty: false, has_swarm_id: false, has_task_name: false, has_context: false,
+        depth: 0i64, tier: 0i64, take_count: 2i64, max_input_bytes: 0i64,
+        voice_redacted: [HedgeVoiceIn { voice: "résumé 日本語" }, HedgeVoiceIn { voice: "" }],
+    })
+    let empty_q: QuestionDef = noul_q("", "", "", "")
+    let best_q: QuestionDef = h_two.template.questions.get(4u64).unwrap_or(empty_q)
+    let c0: ChoiceCriterion = best_q.choice_criteria.get(0u64).unwrap_or(cc("", ""))
+    let h_ok1: Bool = !h_bad0.ok && h_bad0.err_code == "invalid_take_count" && !h_bad64.ok && h_bad64.err_code == "invalid_take_count"
+    let h_ok2: Bool = h_one.ok && h_one.template.primary_qid == "any_fit" && (h_one.template.questions.len() as Int64) == 3i64
+    let h_ok3: Bool = h_two.ok && h_two.template.primary_qid == "best" && best_q.include_none
+    let h_ok4: Bool = c0.description == "take_0 (résumé 日本語) is the strongest, most accurate, and best-supported candidate answer."
+    let hedge_ok: Bool = h_ok1 && h_ok2 && h_ok3 && h_ok4
+
+    dr_ok && pl_ok && mid_ok && hedge_ok
+end
+
+export pure fn prop_hedge_take_bounds(n: Int64) -> Bool
+    if n < 1i64 || n > 63i64 then
+        let r: HedgePromptResult = build_hedge_round_template(HedgeRoundMeta {
+            question_empty: false, has_swarm_id: false, has_task_name: false, has_context: false,
+            depth: 0i64, tier: 0i64, take_count: n, max_input_bytes: 0i64, voice_redacted: [],
+        })
+        return !r.ok && r.err_code == "invalid_take_count"
+    end
+    let vs: Seq<HedgeVoiceIn, 0, 64> = repeat max_iters 64 with i: Int64 = 0i64, acc: Seq<HedgeVoiceIn, 0, 64> = []
+        let ci: Int64 = i
+        let cacc: Seq<HedgeVoiceIn, 0, 64> = acc
+        if ci >= n then
+            break cacc
+        end
+        let ar: Result<Seq<HedgeVoiceIn, 0, 64>, Unit> = cacc.append(HedgeVoiceIn { voice: "v" })
+        let na: Seq<HedgeVoiceIn, 0, 64> = match ar Ok(o) -> o Err(_) -> cacc end
+        continue(ci + 1i64, na)
+    end
+    let r: HedgePromptResult = build_hedge_round_template(HedgeRoundMeta {
+        question_empty: false, has_swarm_id: false, has_task_name: false, has_context: false,
+        depth: 0i64, tier: 0i64, take_count: n, max_input_bytes: 0i64, voice_redacted: vs,
+    })
+    let want_primary: Utf8<0, 64> = if n == 1i64 then "any_fit" else "best" end
+    r.ok && r.template.primary_qid == want_primary && (r.template.questions.len() as Int64) == (2i64 * n + 1i64)
+end

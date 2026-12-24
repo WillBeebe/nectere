@@ -192,6 +192,66 @@ func ComputeStanding(pins Pins, receipts Receipts) (Standing, error) {
 	return s, nil
 }
 
+// HandoffObservation summarizes one cryptographically verified Nexum V3 handoff
+// for incremental local standing indexing. Like Standing, it exposes only
+// identifiers, digests, normalized provider families, and outcome flags —
+// never private report bodies or review text — and grants no authority.
+type HandoffObservation struct {
+	TaskID            string          `json:"task_id"`
+	ResultHash        string          `json:"result_hash"`
+	Generation        uint64          `json:"generation"`
+	WorkerID          string          `json:"worker_id"`
+	AuthorityID       string          `json:"authority_id"`
+	Outcome           nex.TaskOutcome `json:"outcome"`
+	ResolutionOutcome string          `json:"resolution_outcome,omitempty"`
+	Breach            bool            `json:"breach,omitempty"`
+	WithDissent       bool            `json:"with_dissent,omitempty"`
+	WitnessIDs        []string        `json:"witness_ids"`
+	WitnessFamilies   []string        `json:"witness_families"`
+	EvidenceMethod    string          `json:"evidence_method,omitempty"`
+}
+
+// ObserveVerifiedHandoff replays and verifies a single Nexum V3 task handoff
+// against its independently pinned task ID and result hash, returning a
+// canonical, sanitized HandoffObservation. Tampered, unpinned, or mismatched
+// handoffs fail closed with a zero observation and an error.
+func ObserveVerifiedHandoff(h nex.TaskHandoffV3, pin HandoffPin) (HandoffObservation, error) {
+	if strings.TrimSpace(pin.TaskID) == "" || strings.TrimSpace(pin.ResultHash) == "" {
+		return HandoffObservation{}, errors.New("fides: handoff pin requires non-empty task_id and result_hash")
+	}
+	if h.Claim.TaskID != pin.TaskID || nex.Hash(h.Result) != pin.ResultHash {
+		return HandoffObservation{}, errors.New("fides: handoff does not match pin")
+	}
+	result, fact, err := nex.VerifyTaskHandoffV3(h, nex.TaskHandoffV3Pins{
+		ExpectedTaskID:     pin.TaskID,
+		ExpectedResultHash: pin.ResultHash,
+	})
+	if err != nil {
+		return HandoffObservation{}, fmt.Errorf("fides: invalid handoff: %w", err)
+	}
+	var scratch Standing
+	scratch.observe(h, fact)
+	methodHash := ""
+	if len(scratch.EvidenceMethods) > 0 {
+		methodHash = scratch.EvidenceMethods[0]
+	}
+	resOutcome := strings.ToLower(strings.TrimSpace(h.Terminal.ResolutionOutcome))
+	return HandoffObservation{
+		TaskID:            pin.TaskID,
+		ResultHash:        pin.ResultHash,
+		Generation:        h.Claim.Generation,
+		WorkerID:          h.Claim.WorkerID,
+		AuthorityID:       h.Task.Authority.ID(),
+		Outcome:           result.Outcome,
+		ResolutionOutcome: resOutcome,
+		Breach:            resOutcome == "breach",
+		WithDissent:       fact.HasWitnessDissent,
+		WitnessIDs:        sortedSet(scratch.WitnessIDs),
+		WitnessFamilies:   sortedSet(scratch.WitnessFamilies),
+		EvidenceMethod:    methodHash,
+	}, nil
+}
+
 // VerifyStanding recomputes all fields, including coverage and canonical order.
 func VerifyStanding(standing Standing, pins Pins, receipts Receipts) error {
 	want, err := ComputeStanding(pins, receipts)

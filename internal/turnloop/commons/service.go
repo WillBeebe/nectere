@@ -292,6 +292,9 @@ func (s *Service) initOrReload(
 	if err := ensureSchemaColumns(ctx, tx); err != nil {
 		return err
 	}
+	if err := ensureUnifiedComputeSchema(ctx, tx); err != nil {
+		return err
+	}
 
 	meta, exists, err := loadPoolMeta(ctx, tx)
 	if err != nil {
@@ -419,6 +422,52 @@ func (s *Service) initOrReload(
 	if err != nil {
 		return err
 	}
+	rebooted := meta.BootID != bootID
+	nextEpoch := meta.OwnerEpoch + 1
+
+	// Sweep expired Comlink FabricaComputeOwner holds on reopen so remote leases
+	// that expired while stopped do not linger in executions or block admission.
+	hasFabricaOwnerRows := false
+	for _, row := range unsettled {
+		if row.RunnerID == fabricaOwnerRunnerID {
+			hasFabricaOwnerRows = true
+			break
+		}
+	}
+	if hasFabricaOwnerRows {
+		sched.Expire()
+	}
+	liveUnsettled := make([]*execRow, 0, len(unsettled))
+	for _, row := range unsettled {
+		if row.RunnerID == fabricaOwnerRunnerID {
+			res, ok := sched.Get(row.ReservationID)
+			if !ok || res.Status != fabrica.StatusActive {
+				closedAt := nowUTC
+				closedBoot := s.clock.BootElapsed()
+				row.State = contract.ExecClosed
+				row.GateSealed = true
+				row.ClosedAtUTC = &closedAt
+				row.ClosedAtBoot = &closedBoot
+				if err := upsertExecRow(ctx, tx, row); err != nil {
+					return err
+				}
+				status := string(fabrica.StatusExpired)
+				if ok && res.Status != "" {
+					status = string(res.Status)
+				}
+				if _, err := tx.ExecContext(ctx,
+					`UPDATE fabrica_remote_bindings SET status = ?, updated_at_ns = ? WHERE reservation_id = ?`,
+					status, nowUTC.UnixNano(), row.ReservationID,
+				); err != nil {
+					return fmt.Errorf("%w: mark expired remote fabrica binding %s: %v", ErrStorageFailure, row.ReservationID, err)
+				}
+				continue
+			}
+		}
+		liveUnsettled = append(liveUnsettled, row)
+	}
+	unsettled = liveUnsettled
+
 	// Backfill legacy pre-patch unsettled GPU rows from persisted Fabrica state
 	// and verify concrete accelerator assignments + grant consistency on reload.
 	for _, row := range unsettled {
@@ -473,9 +522,33 @@ func (s *Service) initOrReload(
 		meta.CordonReason = contract.ReasonPoolCordoned
 	}
 
+	// Preserve ComputeStore and Comlink FabricaComputeOwner holds across same-boot
+	// restarts without letting local LaunchSupervisor reconciliation evict them
+	// (ComputeStore reconciles via compute.Authority.Reconcile -> Finish/Ready;
+	// remote Comlink holds remain governed by their Fabrica TTL and fence token).
+	hasLocalUnsettled := false
+	unsettledByRes := make(map[string]*execRow, len(unsettled))
+	for _, row := range unsettled {
+		if row.ReservationID != "" {
+			unsettledByRes[row.ReservationID] = row
+		}
+		if row.RunnerID == computeStoreRunnerID || row.RunnerID == fabricaOwnerRunnerID {
+			if !rebooted && row.Grant != nil && row.Grant.OwnerEpoch != nextEpoch {
+				row.OwnerEpoch = nextEpoch
+				row.Grant.OwnerEpoch = nextEpoch
+				if err := upsertExecRow(ctx, tx, row); err != nil {
+					return err
+				}
+			}
+			continue
+		}
+		hasLocalUnsettled = true
+	}
+
 	// Verify unsettled holds fit within effective envelope on reopen.
+	activeRes := sched.ListReservations(true)
 	if len(unsettled) > 0 {
-		fabricaActive, holds, buildErr := buildHeldEntriesFromSlice(sched.ListReservations(true), unsettled)
+		fabricaActive, holds, buildErr := buildHeldEntriesFromSlice(activeRes, unsettled)
 		if buildErr != nil {
 			meta.Cordoned = true
 			meta.CordonReason = contract.ReasonPoolCordoned
@@ -490,14 +563,21 @@ func (s *Service) initOrReload(
 		}
 	}
 
-	rebooted := meta.BootID != bootID
-	meta.OwnerEpoch++
+	hasOrphanFabricaRes := false
+	for _, res := range activeRes {
+		if _, known := unsettledByRes[res.ID]; !known {
+			hasOrphanFabricaRes = true
+			break
+		}
+	}
+
+	meta.OwnerEpoch = nextEpoch
 	meta.PoolRev++
 	meta.PolicyRevision = policyRev
 	meta.BootID = bootID
 	meta.Envelope = env
 	meta.DeviceMap = effectiveDeviceMap
-	if len(unsettled) > 0 || len(sched.ListReservations(true)) > 0 || rebooted {
+	if hasLocalUnsettled || hasOrphanFabricaRes || rebooted {
 		meta.ReconcileRequired = true
 	}
 
@@ -557,12 +637,53 @@ func (s *Service) PoolIncarnation() string {
 	return s.meta.PoolIncarnation
 }
 
+// PoolID returns the immutable pool identifier owned by this Service.
+func (s *Service) PoolID() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.meta.PoolID
+}
+
+// Envelope returns a defensive copy of the pool's effective resource envelope.
+func (s *Service) Envelope() contract.PoolEnvelope {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	env := s.meta.Envelope
+	env.OperatorCaps = env.OperatorCaps.Clone()
+	env.ParentLimits = env.ParentLimits.Clone()
+	env.Effective = env.Effective.Clone()
+	return env
+}
+
 // AcceleratorDeviceMap returns a defensive copy of the pool's persisted
 // explicit physical accelerator device mapping, or nil if unmapped.
 func (s *Service) AcceleratorDeviceMap() map[string][]int64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return cloneDeviceMap(s.meta.DeviceMap)
+}
+
+// ValidateAcceleratorDeviceMap validates candidate against this Service's live
+// effective pool envelope without mutating persisted state.
+func (s *Service) ValidateAcceleratorDeviceMap(candidate map[string][]int64) (map[string][]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, fmt.Errorf("%w: %w", contract.ErrOwnerUnavailable, ErrOwnerClosed)
+	}
+	return normalizeAndValidateDeviceMap(s.meta.Envelope, candidate)
+}
+
+// ResolveVisibleDevices translates concrete model-local Fabrica accelerator
+// assignments into host-global physical ordinals using this Service's validated
+// AcceleratorDeviceMap and enforcement mode.
+func (s *Service) ResolveVisibleDevices(assignments []AcceleratorAssignment) ([]int64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return nil, fmt.Errorf("%w: %w", contract.ErrOwnerUnavailable, ErrOwnerClosed)
+	}
+	return resolveVisibleDevices(assignments, s.meta.DeviceMap, isStrictEnforcementMode(s.enforcementMode))
 }
 
 func (s *Service) hasCompleteDeviceMapLocked() bool {
@@ -1213,13 +1334,17 @@ func buildHeldEntriesFromSlice(activeRes []fabrica.Reservation, unsettled []*exe
 			return nil, nil, fmt.Errorf("%w: unsettled execution %s missing grant/reservation_id", contract.ErrPoolCordoned, row.CanonKey)
 		}
 		_, stillActive := activeSet[row.ReservationID]
+		// Remote Comlink FabricaComputeOwner holds expire automatically with
+		// their Fabrica TTL (no local OS scope), whereas local Submit and
+		// ComputeStore holds stay pinned until CloseHold / Finish settles them.
+		settled := !stillActive && row.RunnerID == fabricaOwnerRunnerID
 		unsettledEntries = append(unsettledEntries, contract.HeldEntry{
 			ReservationID:    row.ReservationID,
 			ScopeName:        row.ScopeName,
 			OwnerKnown:       true,
 			ScopeRecognized:  row.ScopeName != "",
 			FabricaExpired:   !stillActive,
-			ExecutionSettled: false,
+			ExecutionSettled: settled,
 			Vector:           row.Grant.GrantedVector.Clone(),
 		})
 	}

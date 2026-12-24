@@ -1,0 +1,23 @@
+scenario train_invariants
+  entry spec_smoke_check
+  seed 42
+  given seed_val 42
+  at 0ms spec_smoke_check
+  expect smoke spec_smoke_check(42) == true "calibration, folds, platt, and corpus checks hold"
+  expect math_id spec_math_ok() == true "IEEE-754 sqrt, exp, ln, log1p, sigmoid identities hold"
+  expect cfg_bad spec_cfg_bad_ok() == true "invalid calibration mode fails closed"
+end
+
+generator gen_logit_step
+  kind int_range
+  output Int64
+  min_int -12
+  max_int 12
+end
+
+property sigmoid_strictly_unit
+  forall x_i: Int64 from gen_logit_step
+  max_cases 32
+  shrink_max_steps 8
+  expect prop_sigmoid_unit(x_i) == true
+end

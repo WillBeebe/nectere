@@ -11,7 +11,9 @@ import (
 )
 
 const (
-	maxTasks = 64
+	maxTasks                 = 64
+	sandboxGoModCacheMount   = "/go/pkg/mod"
+	sandboxGoBuildCacheMount = "/gocache"
 )
 
 // verifyCgroupValues checks a single unified cgroup v2 line from /proc/self/cgroup
@@ -159,10 +161,27 @@ func verifySandboxMountInfoForSpec(mountinfo string, spec Spec) error {
 	}
 
 	// 5. Reject leaked host hierarchies, writable system mounts, or unapproved
-	// writable mounts under /workspace.
+	// writable mounts under /workspace. Also verify optional Go cache mounts.
+	if spec.GoModCacheDir != "" {
+		entry, ok := mounts[sandboxGoModCacheMount]
+		if !ok || !entry.isReadOnly() {
+			return fmt.Errorf("sandbox Go module cache mount %q is missing or not read-only", sandboxGoModCacheMount)
+		}
+	} else if _, leaked := mounts[sandboxGoModCacheMount]; leaked {
+		return fmt.Errorf("sandbox exposes unexpected Go module cache mount %q", sandboxGoModCacheMount)
+	}
+	if spec.GoBuildCacheDir != "" {
+		entry, ok := mounts[sandboxGoBuildCacheMount]
+		if !ok || !entry.isReadWrite() {
+			return fmt.Errorf("sandbox Go build cache mount %q is missing or not read-write", sandboxGoBuildCacheMount)
+		}
+	} else if _, leaked := mounts[sandboxGoBuildCacheMount]; leaked {
+		return fmt.Errorf("sandbox exposes unexpected Go build cache mount %q", sandboxGoBuildCacheMount)
+	}
 	forbiddenPrefixes := []string{"/home", "/root", "/etc", "/var", "/run", "/sys"}
 	roSystemPaths := map[string]bool{
 		"/usr/bin": true, "/usr/lib": true, "/usr/lib64": true,
+		"/usr/include": true, "/usr/share": true,
 		"/bin": true, "/lib": true, "/lib64": true,
 	}
 	for mp, entry := range mounts {

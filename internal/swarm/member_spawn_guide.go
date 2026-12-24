@@ -174,8 +174,20 @@ func (m *Manager) resolveSpawnCascade(models []lsclient.ModelInfo, req CascadeRe
 			avoid = makeAvoidCheckpointSet(req.AvoidCheckpoints)
 		}
 		fam := inferModelFamily(label, enum, "")
+		// Never silently promote an unpinned non-verifier 1P worker (e.g. Google)
+		// into a 3P provider family solely on model-guide score while 1P quota is
+		// healthy; keep 3P WTU reserved for cross-family verifiers and explicit
+		// 3P requests.
+		if !UsesVerifierReserve(req.QuotaClass, req.Role) && !Is3PQuotaFamily(base.Family) && Is3PQuotaFamily(fam) {
+			continue
+		}
+		// Under RequireStrictCrossFamily, preserve 1P vs 3P family boundaries,
+		// while still letting 3P verifiers pick the highest-scoring 3P family
+		// (e.g. preferring a healthy 3P provider over a denied/2x 3P provider).
+		crossFamilyBlocked := req.RequireStrictCrossFamily && base.Family != fam &&
+			!(UsesVerifierReserve(req.QuotaClass, req.Role) && Is3PQuotaFamily(base.Family) && Is3PQuotaFamily(fam))
 		if guide.family != "" && guide.family != fam ||
-			req.RequireStrictCrossFamily && base.Family != fam ||
+			crossFamilyBlocked ||
 			avoid[InferModelCheckpoint(label, enum, "")] ||
 			!eval.isModelAvailableForQuotaClass(candidate, req.QuotaClass, req.Role, eval.hardFloorForModel(candidate), true, false) ||
 			req.Congestion.IsDegraded(enum, label) ||

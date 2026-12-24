@@ -9,6 +9,7 @@
 package commons
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -75,6 +76,7 @@ var (
 	ErrPeerUnauthorized       = errors.New("commons: local peer credentials rejected")
 	ErrDeviceMappingAmbiguous = errors.New("commons: accelerator physical device mapping missing or ambiguous")
 	ErrDeviceMappingMismatch  = errors.New("commons: accelerator physical device mapping conflicts with persisted pool state")
+	ErrFabricaBindingMismatch = errors.New("commons: fabrica reservation does not match lease binding")
 )
 
 // StorageLimits configures bounded storage, outbox retention, high-water
@@ -320,6 +322,31 @@ type ExecutionRecord struct {
 	DrainingAtUTC    *time.Time                `json:"draining_at_utc,omitempty"`
 	ClosedAtUTC      *time.Time                `json:"closed_at_utc,omitempty"`
 	ClosedAtBoot     *time.Duration            `json:"closed_at_boot_ns,omitempty"`
+}
+
+// ComputeStoreConfig configures a compute.Store view backed by a single-owner
+// Service scheduler and SQLite WAL database.
+type ComputeStoreConfig struct {
+	// Key is the Ed25519 private key used to sign compute.Decision snapshots
+	// and tamper-evident ledger seals (must remain stable across reopens).
+	Key ed25519.PrivateKey
+
+	// Isolation declares the advertised compute isolation mode
+	// (compute.Cooperative or compute.Isolated). Defaults to compute.Isolated
+	// when Service enforces Linux cgroupv2/systemd scopes, else compute.Cooperative.
+	Isolation string
+
+	// Now optionally overrides wall-clock time for ComputeStore expiry and
+	// quote timestamps. Defaults to Service's configured clock.
+	Now func() time.Time
+}
+
+// ValidateAcceleratorDeviceMap validates an explicit operator-supplied mapping
+// from concrete accelerator model -> host physical GPU ordinals against env.
+// An empty map returns (nil, nil); invalid, partial, out-of-range, negative,
+// or aliased mappings fail closed with ErrInvalidConfig + ErrDeviceMappingAmbiguous.
+func ValidateAcceleratorDeviceMap(env contract.PoolEnvelope, raw map[string][]int64) (map[string][]int64, error) {
+	return normalizeAndValidateDeviceMap(env, raw)
 }
 
 func validateIncarnationID(id string) error {

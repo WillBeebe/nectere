@@ -202,6 +202,67 @@ func witnessCountResult(count int, result SwarmAuthorityWitnessMinimumResult, er
 	return count
 }
 
+// standingWitnessFloorLocked queries the local Fides standing index for the
+// task assignee (WorkerPubID, bound PrincipalID, and ComlinkPeer) and returns
+// the monotonic witness floor. It never lowers baseline quorum or weakens policy.
+func (m *Manager) standingWitnessFloorLocked(ls *liveSwarm, assignee string) StandingWitnessFloor {
+	if ls == nil || strings.TrimSpace(assignee) == "" {
+		return StandingWitnessFloor{}
+	}
+	var pub, peer string
+	var subjects []string
+	if mem := ls.aggregate.Member(assignee); mem != nil {
+		if pub = strings.TrimSpace(mem.PublicID); pub != "" {
+			subjects = append(subjects, pub)
+		}
+		if peer = strings.TrimSpace(mem.ComlinkPeer); peer != "" {
+			subjects = append(subjects, peer)
+		}
+	}
+	if len(subjects) == 0 {
+		return StandingWitnessFloor{}
+	}
+	var floor StandingWitnessFloor
+	if m != nil {
+		mgrStore := m.StandingStore()
+		if pub != "" && peer != "" {
+			mgrStore.BindComlinkPeer(pub, peer)
+		}
+		floor = mergeStandingWitnessFloors(floor, mgrStore.WitnessFloor(subjects...))
+		if swarmID := strings.TrimSpace(ls.swarmID); swarmID != "" {
+			if existing, ok := swarmStandingStores.Load(swarmID); ok {
+				swStore := existing.(*LocalStandingStore)
+				if swStore != mgrStore {
+					if pub != "" && peer != "" {
+						swStore.BindComlinkPeer(pub, peer)
+					}
+					floor = mergeStandingWitnessFloors(floor, swStore.WitnessFloor(subjects...))
+				}
+			} else {
+				swarmStandingStores.Store(swarmID, mgrStore)
+			}
+		}
+	} else if swarmID := strings.TrimSpace(ls.swarmID); swarmID != "" {
+		if existing, ok := swarmStandingStores.Load(swarmID); ok {
+			swStore := existing.(*LocalStandingStore)
+			if pub != "" && peer != "" {
+				swStore.BindComlinkPeer(pub, peer)
+			}
+			floor = mergeStandingWitnessFloors(floor, swStore.WitnessFloor(subjects...))
+		}
+	}
+	return floor
+}
+
+func applyStandingBlockFastUpgrade(rec *TaskRecord, floor StandingWitnessFloor) {
+	if !floor.RequireBlockFast || rec == nil || rec.DissentPolicyExplicit {
+		return
+	}
+	if rec.DissentPolicy == "" || rec.DissentPolicy == "block" {
+		rec.DissentPolicy = "block_fast"
+	}
+}
+
 // selectWitnessesLocked keeps the slice-only contract for legacy callers and
 // tests. Claim and rework use selectWitnessesWithPolicyLocked to surface the
 // actionable error when guided review cannot satisfy the assignment.
@@ -326,6 +387,10 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 			} else {
 				wantCount = 1
 			}
+		}
+		standingFloor := m.standingWitnessFloorLocked(ls, assignee)
+		if standingFloor.MinWitnessCount > wantCount {
+			wantCount = standingFloor.MinWitnessCount
 		}
 
 		assigneeMem := ls.aggregate.Member(assignee)
@@ -798,9 +863,11 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
 			}
 		}
+		applyStandingBlockFastUpgrade(rec, standingFloor)
 		selectedWitnesses = witnessNames
 		return witnessNames, nil
 	}
+	standingFloor := m.standingWitnessFloorLocked(ls, assignee)
 	if guided {
 		// Explicit, pinned and singular requests must satisfy the same policy,
 		// regardless of which syntax the caller used to name reviewers.
@@ -835,7 +902,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				}
 			}
 		}
-		minCount := max(swarmMinCount, req.WitnessCount)
+		minCount := max(swarmMinCount, req.WitnessCount, standingFloor.MinWitnessCount)
 		if len(witnessNames) < minCount {
 			description := fmt.Sprintf("named witnesses (%d)", len(witnessNames))
 			if len(explicitPlural) == 0 && len(pinnedWitnesses) == 0 {
@@ -869,6 +936,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 			return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
 		}
 	}
+	applyStandingBlockFastUpgrade(rec, standingFloor)
 	return witnessNames, nil
 }
 

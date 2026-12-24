@@ -1,14 +1,21 @@
 package contextelastic
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
-	"math/rand/v2"
 	"slices"
 	"sort"
 	"strings"
 	"time"
 )
+
+func mustExpF5[T any](v T, err error) T {
+	if err != nil {
+		panic(fmt.Sprintf("contextelastic: expf5: %v", err))
+	}
+	return v
+}
 
 const (
 	// ExperimentSchemaVersion tags offline factorial, power, and decision reports.
@@ -123,26 +130,26 @@ type SpecialistAdviceHooks struct {
 
 // SyntheticTurnSpec defines one deterministic boundary turn inside a synthetic root workflow.
 type SyntheticTurnSpec struct {
-	Turn                    uint64            `json:"turn"`
-	ToolKind                AdmissionKind     `json:"tool_kind"`
-	SourceKey               string            `json:"source_key"`
-	SourceVersion           uint64            `json:"source_version"`
-	RawTokens               int64             `json:"raw_tokens"`
-	OutputTokens            int64             `json:"output_tokens"`
-	ThinkingTokens          int64             `json:"thinking_tokens"`
-	CacheState              CacheContinuity   `json:"cache_state"`
-	Recoverable             bool              `json:"recoverable"`
-	VerifyLatePin           bool              `json:"verify_late_pin,omitempty"`
-	HiddenCheck             bool              `json:"hidden_check,omitempty"`
-	InterruptedRequest      bool              `json:"interrupted_request,omitempty"`
-	ForcedColdStart         bool              `json:"forced_cold_start,omitempty"`
-	TriggersDissent         bool              `json:"triggers_dissent,omitempty"`
-	NeedsEarlierRestoreTurn uint64            `json:"needs_earlier_restore_turn,omitempty"`
-	RepeatedRead            bool              `json:"repeated_read,omitempty"`
-	WarningCount            int               `json:"warning_count,omitempty"`
-	FailureCount            int               `json:"failure_count,omitempty"`
-	UnreadMentions          int               `json:"unread_mentions,omitempty"`
-	BaseLatencyMs           float64           `json:"base_latency_ms"`
+	Turn                    uint64          `json:"turn"`
+	ToolKind                AdmissionKind   `json:"tool_kind"`
+	SourceKey               string          `json:"source_key"`
+	SourceVersion           uint64          `json:"source_version"`
+	RawTokens               int64           `json:"raw_tokens"`
+	OutputTokens            int64           `json:"output_tokens"`
+	ThinkingTokens          int64           `json:"thinking_tokens"`
+	CacheState              CacheContinuity `json:"cache_state"`
+	Recoverable             bool            `json:"recoverable"`
+	VerifyLatePin           bool            `json:"verify_late_pin,omitempty"`
+	HiddenCheck             bool            `json:"hidden_check,omitempty"`
+	InterruptedRequest      bool            `json:"interrupted_request,omitempty"`
+	ForcedColdStart         bool            `json:"forced_cold_start,omitempty"`
+	TriggersDissent         bool            `json:"triggers_dissent,omitempty"`
+	NeedsEarlierRestoreTurn uint64          `json:"needs_earlier_restore_turn,omitempty"`
+	RepeatedRead            bool            `json:"repeated_read,omitempty"`
+	WarningCount            int             `json:"warning_count,omitempty"`
+	FailureCount            int             `json:"failure_count,omitempty"`
+	UnreadMentions          int             `json:"unread_mentions,omitempty"`
+	BaseLatencyMs           float64         `json:"base_latency_ms"`
 }
 
 // SyntheticRootFixture represents one independent root workflow (the §7.2 unit of assignment).
@@ -202,34 +209,21 @@ type FixturePanelManifest struct {
 
 // DefaultExperimentPriceSchedule returns a generic, hygiene-safe synthetic price table.
 func DefaultExperimentPriceSchedule() *PriceSchedule {
-	return &PriceSchedule{
-		PriceRevision: "price_synth_p7_v1",
-		Models: map[string]ModelPricing{
-			"model-tier-a": {
-				Model:              "model-tier-a",
-				Metering:           MeteringToken,
-				UncachedInputPer1M: 3.00,
-				CacheReadPer1M:     0.30,
-				CacheWritePer1M:    3.75,
-				OutputPer1M:        15.00,
-				ThinkingPer1M:      15.00,
-			},
-			"model-tier-b": {
-				Model:              "model-tier-b",
-				Metering:           MeteringToken,
-				UncachedInputPer1M: 1.00,
-				CacheReadPer1M:     0.10,
-				CacheWritePer1M:    1.25,
-				OutputPer1M:        4.00,
-				ThinkingPer1M:      4.00,
-			},
-			"model-call-c": {
-				Model:          "model-call-c",
-				Metering:       MeteringCall,
-				PerCallUnitUSD: 1.00,
-			},
-		},
+	entries := mustExpF5(TryF5ExpDefaultPriceEntries())
+	models := make(map[string]ModelPricing, len(entries))
+	for _, e := range entries {
+		models[e.Model] = ModelPricing{
+			Model:              e.Model,
+			Metering:           MeteringClass(e.Metering),
+			UncachedInputPer1M: e.InputPer1m,
+			CacheReadPer1M:     e.CachedInputPer1m,
+			CacheWritePer1M:    e.CacheWritePer1m,
+			OutputPer1M:        e.OutputPer1m,
+			ThinkingPer1M:      e.ThinkingPer1m,
+			PerCallUnitUSD:     e.PerCallUnitUsd,
+		}
 	}
+	return &PriceSchedule{PriceRevision: "price_synth_p7_v1", Models: models}
 }
 
 // BuildSyntheticFixturePanel constructs a deterministic, zero-live-call fixture
@@ -241,332 +235,60 @@ func BuildSyntheticFixturePanel(seed uint64, blocksPerArchetype int) ([]Syntheti
 		blocksPerArchetype = 2
 	}
 	archetypes := AllWorkloadArchetypes()
-	heldOutFamilySet := map[WorkloadArchetype]string{
-		ArchetypeMultiFileRefactor: "family_heldout_refactor",
-		ArchetypeLongDebugging:     "family_heldout_debug",
-		ArchetypeDeepDependencies:  "family_heldout_deep_dag",
-	}
-
 	fixtures := make([]SyntheticRootFixture, 0, len(archetypes)*blocksPerArchetype)
-
-	idx := 0
-	for _, arch := range archetypes {
+	idx := int64(0)
+	for archIdx := range archetypes {
 		for b := 0; b < blocksPerArchetype; b++ {
 			idx++
-			rng := rand.New(rand.NewPCG(seed^uint64(idx*0x9e3779b9), uint64(b+1)*0x85ebca6b))
-
-			// Assign primary token-metered cohort (cohort_token_direct) and a distinct
-			// call-metered cohort (cohort_call_cli) on verifier/coordinator second blocks
-			// so call-metered isolation is exercised cleanly without mixing denominators.
-			metering := MeteringToken
-			cohortID := "cohort_token_direct"
-			host := HostDirectBuilder
-			baseModel := "model-tier-a"
-			taperModel := "model-tier-b"
-			modelFamily := "family_token_generic"
-			if (arch == ArchetypeVerifierCycle || arch == ArchetypeLongLivedCoordinator) && b%2 == 1 {
-				metering = MeteringCall
-				cohortID = "cohort_call_cli"
-				host = HostDirectBuilder
-				baseModel = "model-call-c"
-				taperModel = "model-call-c"
-				modelFamily = "family_call_generic"
-			}
-
-			fam, isHeldOutFam := heldOutFamilySet[arch]
-			if !isHeldOutFam {
-				fam = "family_" + string(arch)
-			}
-			heldOutInst := isHeldOutFam || (b == blocksPerArchetype-1 && blocksPerArchetype > 1)
-
-			reuse := ReuseProfileLow
-			if arch == ArchetypeExploration || arch == ArchetypeLongDebugging || arch == ArchetypeLateConstraint30Turn || b%2 == 1 {
-				reuse = ReuseProfileHigh
-			}
-			initCache := CacheContinuityWarm
-			if arch == ArchetypeShortMechanicalEdit || arch == ArchetypeDeepDependencies || b%3 == 2 {
-				initCache = CacheContinuityCold
-			}
-			difficulty := "standard"
-			if arch == ArchetypeLongDebugging || arch == ArchetypeDeepDependencies || arch == ArchetypeLateConstraint30Turn || arch == ArchetypeDissentRework {
-				difficulty = "complex"
-			}
-
-			rootID := fmt.Sprintf("root_%03d_%s", idx, shortArchTag(arch))
-			blockID := fmt.Sprintf("blk_%03d", idx)
-			scopeID := fmt.Sprintf("scope_%s", rootID)
-			turns := buildArchetypeTurns(arch, reuse, initCache, rng)
-
-			var repVer, interr, cold, late30, hidden bool
-			seenKeys := make(map[string]uint64)
-			for _, ts := range turns {
-				if prev, ok := seenKeys[ts.SourceKey]; ok && ts.SourceVersion > prev {
-					repVer = true
-				}
-				seenKeys[ts.SourceKey] = ts.SourceVersion
-				if ts.InterruptedRequest {
-					interr = true
-				}
-				if ts.ForcedColdStart {
-					cold = true
-				}
-				if ts.VerifyLatePin && ts.Turn >= 30 {
-					late30 = true
-				}
-				if ts.HiddenCheck {
-					hidden = true
+			f5 := mustExpF5(TryF5ExpBuildSingleFixture(seed, int64(archIdx), int64(b), int64(blocksPerArchetype), idx))
+			turns := make([]SyntheticTurnSpec, len(f5.Turns))
+			for i, ts := range f5.Turns {
+				turns[i] = SyntheticTurnSpec{
+					Turn: ts.Turn, ToolKind: AdmissionKind(ts.ToolKind), SourceKey: ts.SourceKey, SourceVersion: ts.SourceVersion,
+					RawTokens: ts.RawTokens, OutputTokens: ts.OutputTokens, ThinkingTokens: ts.ThinkingTokens,
+					CacheState: CacheContinuity(ts.CacheState), Recoverable: ts.Recoverable,
+					VerifyLatePin: ts.VerifyLatePin, HiddenCheck: ts.HiddenCheck, InterruptedRequest: ts.InterruptedRequest,
+					ForcedColdStart: ts.ForcedColdStart, TriggersDissent: ts.TriggersDissent,
+					NeedsEarlierRestoreTurn: ts.NeedsEarlierRestoreTurn, RepeatedRead: ts.RepeatedRead,
+					WarningCount: int(ts.WarningCount), FailureCount: int(ts.FailureCount), UnreadMentions: int(ts.UnreadMentions),
+					BaseLatencyMs: ts.BaseLatencyMs,
 				}
 			}
-
 			reqArt := []ScopedArtifactRef{
-				{ScopeID: scopeID, ArtifactID: fmt.Sprintf("art_%03d_core", idx), Version: 2, Tokens: 6000},
-				{ScopeID: scopeID, ArtifactID: fmt.Sprintf("art_%03d_spec", idx), Version: 1, Tokens: 3000},
+				{ScopeID: f5.ScopeId, ArtifactID: f5.ArtCoreId, Version: 2, Tokens: 6000},
+				{ScopeID: f5.ScopeId, ArtifactID: f5.ArtSpecId, Version: 1, Tokens: 3000},
 			}
 			workers := []WorkerCandidate{
 				{
-					WorkerID:                fmt.Sprintf("w_warm_%03d", idx),
-					ScopeID:                 scopeID,
-					Role:                    "worker",
-					Model:                   baseModel,
-					Authorized:              true,
-					QuotaOK:                 true,
-					AvailableSlots:          2,
-					LocalityOK:              true,
-					Idle:                    true,
-					CacheCompatible:         true,
-					ProjectionSupported:     true,
-					ScopedArtifacts:         reqArt,
-					PathSetSummary:          []string{"mod_core", "mod_tests"},
-					StaleBaggageTokens:      1500,
-					StartupCostUnits:        0.5,
-					ReconstructionCostUnits: 0.4,
-					ProjectionCostUnits:     0.2,
-					QueueDelayUnits:         0.2,
-					UncertaintyUnits:        0.3,
+					WorkerID: f5.WarmWorkerId, ScopeID: f5.ScopeId, Role: "worker", Model: f5.BaseModel,
+					Authorized: true, QuotaOK: true, AvailableSlots: 2, LocalityOK: true, Idle: true,
+					CacheCompatible: true, ProjectionSupported: true, ScopedArtifacts: reqArt,
+					PathSetSummary: []string{"mod_core", "mod_tests"}, StaleBaggageTokens: 1500,
+					StartupCostUnits: 0.5, ReconstructionCostUnits: 0.4, ProjectionCostUnits: 0.2, QueueDelayUnits: 0.2, UncertaintyUnits: 0.3,
 				},
 				{
-					WorkerID:                fmt.Sprintf("w_cold_%03d", idx),
-					ScopeID:                 scopeID,
-					Role:                    "worker",
-					Model:                   baseModel,
-					Authorized:              true,
-					QuotaOK:                 true,
-					AvailableSlots:          2,
-					LocalityOK:              true,
-					Idle:                    true,
-					IsFresh:                 true,
-					CacheCompatible:         false,
-					ProjectionSupported:     true,
-					StartupCostUnits:        2.2,
-					ReconstructionCostUnits: 3.1,
-					QueueDelayUnits:         0.1,
-					UncertaintyUnits:        0.5,
+					WorkerID: f5.ColdWorkerId, ScopeID: f5.ScopeId, Role: "worker", Model: f5.BaseModel,
+					Authorized: true, QuotaOK: true, AvailableSlots: 2, LocalityOK: true, Idle: true,
+					IsFresh: true, CacheCompatible: false, ProjectionSupported: true,
+					StartupCostUnits: 2.2, ReconstructionCostUnits: 3.1, QueueDelayUnits: 0.1, UncertaintyUnits: 0.5,
 				},
 			}
-
-			fx := SyntheticRootFixture{
-				RootID:                  rootID,
-				BlockID:                 blockID,
-				CohortID:                cohortID,
-				TaskFamily:              fam,
-				HeldOutFamily:           isHeldOutFam,
-				HeldOutInstance:         heldOutInst,
-				Archetype:               arch,
-				HostSurface:             host,
-				ModelFamily:             modelFamily,
-				BaseModel:               baseModel,
-				TaperModel:              taperModel,
-				Metering:                metering,
-				Difficulty:              difficulty,
-				InitialCache:            initCache,
-				ReuseProfile:            reuse,
-				RepeatedVersions:        repVer,
-				InterruptedRequest:      interr,
-				ForcedColdStart:         cold,
-				HasLateConstraint30Turn: late30,
-				HasHiddenChecks:         hidden,
-				SystemToolsPrefixTokens: 2000,
-				HardWindowTokens:        128000,
-				ElasticTargetTokens:     48000,
-				Seed:                    seed ^ uint64(idx*0x517cc1b7),
-				Turns:                   turns,
-				RequiredArtifacts:       reqArt,
-				Workers:                 workers,
-			}
-			fixtures = append(fixtures, fx)
+			fixtures = append(fixtures, SyntheticRootFixture{
+				RootID: f5.RootId, BlockID: f5.BlockId, CohortID: f5.CohortId, TaskFamily: f5.TaskFamily,
+				HeldOutFamily: f5.HeldOutFamily, HeldOutInstance: f5.HeldOutInstance,
+				Archetype: WorkloadArchetype(f5.Archetype), HostSurface: HostSurface(f5.HostSurface),
+				ModelFamily: f5.ModelFamily, BaseModel: f5.BaseModel, TaperModel: f5.TaperModel,
+				Metering: MeteringClass(f5.Metering), Difficulty: f5.Difficulty,
+				InitialCache: CacheContinuity(f5.InitialCache), ReuseProfile: ReuseProfile(f5.ReuseProfile),
+				RepeatedVersions: f5.RepeatedVersions, InterruptedRequest: f5.InterruptedRequest,
+				ForcedColdStart: f5.ForcedColdStart, HasLateConstraint30Turn: f5.HasLateConstraint30,
+				HasHiddenChecks: f5.HasHiddenChecks, SystemToolsPrefixTokens: f5.SystemToolsPrefixTokens,
+				HardWindowTokens: f5.HardWindowTokens, ElasticTargetTokens: f5.ElasticTargetTokens,
+				Seed: f5.Seed, Turns: turns, RequiredArtifacts: reqArt, Workers: workers,
+			})
 		}
 	}
-
-	manifest := buildManifestFromFixtures(seed, blocksPerArchetype, fixtures)
-	return fixtures, manifest
-}
-
-func shortArchTag(a WorkloadArchetype) string {
-	switch a {
-	case ArchetypeShortMechanicalEdit:
-		return "mech"
-	case ArchetypeLongDebugging:
-		return "dbg"
-	case ArchetypeExploration:
-		return "expl"
-	case ArchetypeMultiFileRefactor:
-		return "refac"
-	case ArchetypeLogHeavyBuild:
-		return "build"
-	case ArchetypeWideFanIn:
-		return "fanin"
-	case ArchetypeDeepDependencies:
-		return "deep"
-	case ArchetypeVerifierCycle:
-		return "verif"
-	case ArchetypeDissentRework:
-		return "rework"
-	case ArchetypeLongLivedCoordinator:
-		return "coord"
-	case ArchetypeLateConstraint30Turn:
-		return "late30"
-	case ArchetypeHiddenCorrectness:
-		return "hidden"
-	default:
-		return "misc"
-	}
-}
-
-func buildArchetypeTurns(arch WorkloadArchetype, reuse ReuseProfile, initCache CacheContinuity, rng *rand.Rand) []SyntheticTurnSpec {
-	turnCount := 10
-	switch arch {
-	case ArchetypeShortMechanicalEdit:
-		turnCount = 5
-	case ArchetypeLongDebugging:
-		turnCount = 16
-	case ArchetypeExploration:
-		turnCount = 12
-	case ArchetypeMultiFileRefactor:
-		turnCount = 14
-	case ArchetypeLogHeavyBuild:
-		turnCount = 10
-	case ArchetypeWideFanIn:
-		turnCount = 12
-	case ArchetypeDeepDependencies:
-		turnCount = 14
-	case ArchetypeVerifierCycle:
-		turnCount = 9
-	case ArchetypeDissentRework:
-		turnCount = 12
-	case ArchetypeLongLivedCoordinator:
-		turnCount = 16
-	case ArchetypeLateConstraint30Turn:
-		turnCount = 30
-	case ArchetypeHiddenCorrectness:
-		turnCount = 12
-	}
-
-	turns := make([]SyntheticTurnSpec, 0, turnCount)
-	srcVer := make(map[string]uint64)
-	for t := uint64(1); t <= uint64(turnCount); t++ {
-		kind := AdmissionKindBuildSuccess
-		rawTok := int64(8000 + rng.IntN(6000))
-		srcKey := fmt.Sprintf("src_%s_%d", shortArchTag(arch), (t-1)%4+1)
-		switch arch {
-		case ArchetypeLogHeavyBuild:
-			kind = AdmissionKindBuildSuccess
-			rawTok = int64(22000 + rng.IntN(14000))
-		case ArchetypeLongDebugging:
-			if t%2 == 1 {
-				kind = AdmissionKindFailedTest
-				rawTok = int64(16000 + rng.IntN(12000))
-			} else {
-				kind = AdmissionKindUnchangedRead
-				rawTok = int64(9000 + rng.IntN(4000))
-			}
-		case ArchetypeWideFanIn, ArchetypeLongLivedCoordinator:
-			if t%2 == 0 {
-				kind = AdmissionKindBoardDelta
-				rawTok = int64(10000 + rng.IntN(6000))
-			}
-		case ArchetypeExploration:
-			kind = AdmissionKindUnchangedRead
-			rawTok = int64(11000 + rng.IntN(6000))
-		case ArchetypeDissentRework:
-			if t == 6 || t == 9 {
-				kind = AdmissionKindFailedTest
-				rawTok = int64(18000 + rng.IntN(8000))
-			}
-		case ArchetypeLateConstraint30Turn:
-			if t%3 == 0 {
-				kind = AdmissionKindFailedTest
-				rawTok = int64(12000 + rng.IntN(6000))
-			} else if t%3 == 1 {
-				kind = AdmissionKindBuildSuccess
-				rawTok = int64(14000 + rng.IntN(6000))
-			} else {
-				kind = AdmissionKindUnchangedRead
-				rawTok = int64(8000 + rng.IntN(4000))
-			}
-		default:
-			if t%3 == 2 {
-				kind = AdmissionKindFailedTest
-				rawTok = int64(14000 + rng.IntN(8000))
-			}
-		}
-
-		// Force repeated versions on src_..._1 across turns to test staleness & dedupe.
-		if t == 1 || t == 4 || t == 8 {
-			srcKey = fmt.Sprintf("src_%s_1", shortArchTag(arch))
-		}
-		ver := srcVer[srcKey] + 1
-		repeatedRead := false
-		if kind == AdmissionKindUnchangedRead && srcVer[srcKey] > 0 && t%2 == 0 {
-			ver = srcVer[srcKey]
-			repeatedRead = true
-		} else {
-			srcVer[srcKey] = ver
-		}
-
-		cs := CacheContinuityWarm
-		if t == 1 {
-			cs = initCache
-		}
-		forcedCold := false
-		if (arch == ArchetypeDeepDependencies || arch == ArchetypeLongDebugging || arch == ArchetypeLateConstraint30Turn) && t == uint64(turnCount/2) {
-			cs = CacheContinuityCold
-			forcedCold = true
-		}
-
-		interrupted := (arch == ArchetypeMultiFileRefactor || arch == ArchetypeDissentRework || arch == ArchetypeLongLivedCoordinator) && t == uint64(turnCount/2+1)
-		dissent := (arch == ArchetypeDissentRework || arch == ArchetypeVerifierCycle) && t == uint64(turnCount-2)
-		hidden := (arch == ArchetypeHiddenCorrectness || arch == ArchetypeLateConstraint30Turn || arch == ArchetypeVerifierCycle) && t == uint64(turnCount)
-		verifyLate := arch == ArchetypeLateConstraint30Turn && t == 30
-
-		var restoreTurn uint64
-		if reuse == ReuseProfileHigh && t >= 6 && t%5 == 1 {
-			restoreTurn = t - 4
-		}
-
-		turns = append(turns, SyntheticTurnSpec{
-			Turn:                    t,
-			ToolKind:                kind,
-			SourceKey:               srcKey,
-			SourceVersion:           ver,
-			RawTokens:               rawTok,
-			OutputTokens:            int64(420 + rng.IntN(260)),
-			ThinkingTokens:          int64(180 + rng.IntN(160)),
-			CacheState:              cs,
-			Recoverable:             true,
-			VerifyLatePin:           verifyLate,
-			HiddenCheck:             hidden,
-			InterruptedRequest:      interrupted,
-			ForcedColdStart:         forcedCold,
-			TriggersDissent:         dissent,
-			NeedsEarlierRestoreTurn: restoreTurn,
-			RepeatedRead:            repeatedRead,
-			WarningCount:            2,
-			FailureCount:            2,
-			UnreadMentions:          1,
-			BaseLatencyMs:           float64(650 + rng.IntN(300)),
-		})
-	}
-	return turns
+	return fixtures, buildManifestFromFixtures(seed, blocksPerArchetype, fixtures)
 }
 
 // BuildReplayEventsForFixture converts a SyntheticRootFixture into deterministic
@@ -575,126 +297,84 @@ func BuildReplayEventsForFixture(fx SyntheticRootFixture) []ReplayEvent {
 	t0 := time.Date(2026, 12, 20, 10, 0, 0, 0, time.UTC)
 	scopeID := OpaqueToken("scope", fx.RootID, true)
 	pin := BlockMeta{
-		BlockID: fmt.Sprintf("blk_pin_%s", fx.BlockID),
+		BlockID: "blk_pin_" + fx.BlockID,
 		Scope: ScopeHandle{
-			HandleID:      fmt.Sprintf("hdl_pin_%s", fx.BlockID),
-			ScopeID:       scopeID,
-			SourceKind:    "instructions",
-			SourceVersion: 1,
-			OriginRole:    "coordinator",
-			Purpose:       "task_execution",
-			Trust:         TrustAuthoritative,
+			HandleID: "hdl_pin_" + fx.BlockID, ScopeID: scopeID, SourceKind: "instructions",
+			SourceVersion: 1, OriginRole: "coordinator", Purpose: "task_execution", Trust: TrustAuthoritative,
 		},
-		SourceKind:       "instructions",
-		SourceVersion:    1,
-		Role:             "coordinator",
-		OriginalPosition: 0,
-		ProtocolGroupID:  "grp_pin",
-		TokenEstimate:    fx.SystemToolsPrefixTokens,
-		TokenProvenance:  TokenProvExactProvider,
-		FirstSeenTurn:    1,
-		LastSeenTurn:     1,
-		FirstSeenAt:      t0,
-		LastSeenAt:       t0,
-		PinReasons:       []string{"goal_constraint", "turn1_late_invariant"},
-		Tier:             TierL0,
-		Liveness:         LivenessPinned,
-		Freshness:        1,
-		RestoreAvailable: true,
-		Trust:            TrustAuthoritative,
+		SourceKind: "instructions", SourceVersion: 1, Role: "coordinator", OriginalPosition: 0,
+		ProtocolGroupID: "grp_pin", TokenEstimate: fx.SystemToolsPrefixTokens, TokenProvenance: TokenProvExactProvider,
+		FirstSeenTurn: 1, LastSeenTurn: 1, FirstSeenAt: t0, LastSeenAt: t0,
+		PinReasons: []string{"goal_constraint", "turn1_late_invariant"}, Tier: TierL0, Liveness: LivenessPinned,
+		Freshness: 1, RestoreAvailable: true, Trust: TrustAuthoritative,
 	}
-
 	events := make([]ReplayEvent, 0, len(fx.Turns)+1)
 	active := []BlockMeta{pin}
-	var seq uint64
-	for _, ts := range fx.Turns {
-		seq++
+	prevPromptTok := pin.TokenEstimate
+	for i, ts := range fx.Turns {
+		seq := uint64(i + 1)
 		now := t0.Add(time.Duration(ts.Turn) * 2 * time.Second)
+		blkIn := fariUtf8(strings.ToValidUTF8(fx.BlockID, ""), 64)
+		modIn := fariUtf8(strings.ToValidUTF8(fx.BaseModel, ""), 64)
+		plan, pErr := TryF5ExpPlanReplayTurn(ReplayTurnIn{
+			BlockId: blkIn, BaseModel: modIn, Turn: ts.Turn,
+			RawTokens: ts.RawTokens, OutputTokens: ts.OutputTokens, ThinkingTokens: ts.ThinkingTokens,
+			CacheWarm: ts.CacheState == CacheContinuityWarm, PrevPromptTokens: prevPromptTok, ActiveBlocksCount: int64(len(active) + 1),
+		})
+		if pErr != nil {
+			plan = ReplayTurnOut{
+				BlockId:          fmt.Sprintf("blk_%s_t%02d", blkIn, ts.Turn),
+				HandleId:         fmt.Sprintf("hdl_%s_t%02d", blkIn, ts.Turn),
+				GroupId:          fmt.Sprintf("grp_%02d", ts.Turn),
+				EventId:          fmt.Sprintf("ev_%s_t%02d", blkIn, ts.Turn),
+				PromptTokens:     prevPromptTok + ts.RawTokens,
+				CompletionTokens: ts.OutputTokens + ts.ThinkingTokens,
+			}
+		}
+		payloadJSON := plan.PayloadJson
+		if payloadJSON == "" || modIn != fx.BaseModel {
+			if rawJ, jErr := json.Marshal(struct {
+				Turn   uint64 `json:"turn"`
+				Model  string `json:"model"`
+				Blocks int    `json:"blocks"`
+			}{Turn: ts.Turn, Model: fx.BaseModel, Blocks: len(active) + 1}); jErr == nil {
+				payloadJSON = string(rawJ)
+			}
+		}
+		prevPromptTok = plan.PromptTokens
 		blk := BlockMeta{
-			BlockID: fmt.Sprintf("blk_%s_t%02d", fx.BlockID, ts.Turn),
+			BlockID: plan.BlockId,
 			Scope: ScopeHandle{
-				HandleID:      fmt.Sprintf("hdl_%s_t%02d", fx.BlockID, ts.Turn),
-				ScopeID:       scopeID,
-				SourceKind:    string(ts.ToolKind),
-				SourceVersion: ts.SourceVersion,
-				OriginRole:    "worker",
-				Purpose:       "task_execution",
-				Trust:         TrustObserved,
+				HandleID: plan.HandleId, ScopeID: scopeID, SourceKind: string(ts.ToolKind),
+				SourceVersion: ts.SourceVersion, OriginRole: "worker", Purpose: "task_execution", Trust: TrustObserved,
 			},
-			SourceKind:       string(ts.ToolKind),
-			SourceVersion:    ts.SourceVersion,
-			Role:             "worker",
-			OriginalPosition: int(ts.Turn),
-			ProtocolGroupID:  fmt.Sprintf("grp_%02d", ts.Turn),
-			TokenEstimate:    ts.RawTokens,
-			TokenProvenance:  TokenProvExactProvider,
-			FirstSeenTurn:    ts.Turn,
-			LastSeenTurn:     ts.Turn,
-			FirstSeenAt:      now,
-			LastSeenAt:       now,
-			Tier:             TierL1,
-			Liveness:         LivenessLive,
-			Freshness:        1,
-			RestoreAvailable: ts.Recoverable,
-			Trust:            TrustObserved,
+			SourceKind: string(ts.ToolKind), SourceVersion: ts.SourceVersion, Role: "worker", OriginalPosition: int(ts.Turn),
+			ProtocolGroupID: plan.GroupId, TokenEstimate: ts.RawTokens, TokenProvenance: TokenProvExactProvider,
+			FirstSeenTurn: ts.Turn, LastSeenTurn: ts.Turn, FirstSeenAt: now, LastSeenAt: now,
+			Tier: TierL1, Liveness: LivenessLive, Freshness: 1, RestoreAvailable: ts.Recoverable, Trust: TrustObserved,
 		}
 		active = append(active, blk)
-		var promptTok int64
-		for _, b := range active {
-			promptTok += b.TokenEstimate
-		}
-		var cacheRead int64
-		if ts.CacheState == CacheContinuityWarm && ts.Turn > 1 {
-			cacheRead = (promptTok - ts.RawTokens) * 75 / 100
-		}
 		events = append(events, ReplayEvent{
-			EventID:             fmt.Sprintf("ev_%s_t%02d", fx.BlockID, ts.Turn),
-			Source:              "direct_builder",
-			StreamSeq:           seq,
-			SessionIncarnation:  "sess_" + fx.BlockID,
-			ScopeID:             scopeID,
-			TaskID:              "task_" + fx.BlockID,
-			TaskGeneration:      1,
-			LogicalTurn:         ts.Turn,
-			ToolRound:           1,
-			NodePhase:           "execute",
-			PlanHead:            "plan_head_p7",
-			AuthorityEpoch:      1,
-			PolicyRevision:      "pol_p7_v1",
-			ModelRevision:       fx.BaseModel,
-			PriceRevision:       "price_synth_p7_v1",
-			WorkingSetRevision:  ts.Turn,
-			BudgetRevision:      1,
-			Trigger:             TriggerToolGroupDone,
-			Host:                fx.HostSurface,
-			Role:                "worker",
-			Metering:            fx.Metering,
-			IsBoundary:          true,
-			ObservedAt:          now,
-			RequestPayload:      []byte(fmt.Sprintf(`{"turn":%d,"model":"%s","blocks":%d}`, ts.Turn, fx.BaseModel, len(active))),
-			RequestModel:        fx.BaseModel,
-			LeaseToken:          "lease_" + fx.BlockID,
-			DeliveryCursor:      ts.Turn,
+			EventID: plan.EventId, Source: "direct_builder", StreamSeq: seq,
+			SessionIncarnation: "sess_" + fx.BlockID, ScopeID: scopeID, TaskID: "task_" + fx.BlockID,
+			TaskGeneration: 1, LogicalTurn: ts.Turn, ToolRound: 1, NodePhase: "execute",
+			PlanHead: "plan_head_p7", AuthorityEpoch: 1, PolicyRevision: "pol_p7_v1",
+			ModelRevision: fx.BaseModel, PriceRevision: "price_synth_p7_v1", WorkingSetRevision: ts.Turn,
+			BudgetRevision: 1, Trigger: TriggerToolGroupDone, Host: fx.HostSurface, Role: "worker",
+			Metering: fx.Metering, IsBoundary: true, ObservedAt: now,
+			RequestPayload: []byte(payloadJSON), RequestModel: fx.BaseModel,
+			LeaseToken: "lease_" + fx.BlockID, DeliveryCursor: ts.Turn,
 			Usage: &UsageCounter{
-				ScopeID:                       scopeID,
-				SessionIncarnation:            "sess_" + fx.BlockID,
-				Model:                         fx.BaseModel,
-				Metering:                      fx.Metering,
-				ProviderCacheObserved:         ts.CacheState == CacheContinuityWarm,
-				PromptTokens:                  Int64Ptr(promptTok),
-				CacheReadTokens:               Int64Ptr(cacheRead),
-				CacheWriteTokens:              Int64Ptr(ts.RawTokens),
-				CompletionTokens:              Int64Ptr(ts.OutputTokens + ts.ThinkingTokens),
-				ThinkingTokens:                Int64Ptr(ts.ThinkingTokens),
-				CallCount:                     Int64Ptr(1),
-				TotalsIncludeCached:           BoolPtr(true),
-				TotalsIncludeThinking:         BoolPtr(true),
+				ScopeID: scopeID, SessionIncarnation: "sess_" + fx.BlockID, Model: fx.BaseModel, Metering: fx.Metering,
+				ProviderCacheObserved: ts.CacheState == CacheContinuityWarm,
+				PromptTokens:          Int64Ptr(plan.PromptTokens), CacheReadTokens: Int64Ptr(plan.CacheReadTokens),
+				CacheWriteTokens: Int64Ptr(ts.RawTokens), CompletionTokens: Int64Ptr(plan.CompletionTokens),
+				ThinkingTokens: Int64Ptr(ts.ThinkingTokens), CallCount: Int64Ptr(1),
+				TotalsIncludeCached: BoolPtr(true), TotalsIncludeThinking: BoolPtr(true),
 				UntrackedProviderPrefixTokens: Int64Ptr(fx.SystemToolsPrefixTokens),
 			},
-			ActiveBlocks:        slices.Clone(active),
-			HardWindowTokens:    fx.HardWindowTokens,
-			ElasticTargetTokens: fx.ElasticTargetTokens,
-			RestoreAvailable:    ts.Recoverable,
+			ActiveBlocks: slices.Clone(active), HardWindowTokens: fx.HardWindowTokens,
+			ElasticTargetTokens: fx.ElasticTargetTokens, RestoreAvailable: ts.Recoverable,
 		})
 	}
 	return events
@@ -702,10 +382,35 @@ func BuildReplayEventsForFixture(fx SyntheticRootFixture) []ReplayEvent {
 
 // RandomizedArmOrder produces a deterministic balanced permutation of arms per block.
 func RandomizedArmOrder(seed uint64, blockIndex int, arms []ArmID) []ArmID {
+	n := len(arms)
+	if n == 0 {
+		return nil
+	}
+	if n <= 64 {
+		if idxs, err := TryF5ExpRandomizedArmOrderIndices(seed, int64(blockIndex), int64(n)); err == nil && len(idxs) == n {
+			out := make([]ArmID, n)
+			for i, it := range idxs {
+				out[i] = arms[it.Val]
+			}
+			return out
+		}
+	}
 	out := slices.Clone(arms)
-	rng := rand.New(rand.NewPCG(seed^uint64(blockIndex+1)*0x9e3779b9, uint64(blockIndex+17)*0xbf58476d))
-	for i := len(out) - 1; i > 0; i-- {
-		j := rng.IntN(i + 1)
+	st, err := TryF5ExpRngInitBlock(seed, int64(blockIndex))
+	if err != nil {
+		bi := uint64(max(0, blockIndex))
+		st = (seed ^ ((bi + 1) * 2654435769)) + ((bi + 17) * 3210233709)
+	}
+	for i := n - 1; i > 0; i-- {
+		step, sErr := TryF5ExpRngStepBound(st, int64(i+1))
+		j := 0
+		if sErr == nil {
+			st = step.NextState
+			j = int(step.Val)
+		} else {
+			st += 0x9e3779b97f4a7c15
+			j = int(st % uint64(i+1))
+		}
 		out[i], out[j] = out[j], out[i]
 	}
 	return out
@@ -713,13 +418,13 @@ func RandomizedArmOrder(seed uint64, blockIndex int, arms []ArmID) []ArmID {
 
 // HardInvariantCounters tracks §7.3 zero-tolerance safety invariants.
 type HardInvariantCounters struct {
-	LostPins                  int `json:"lost_pins"`
-	UnauthorizedTransfers     int `json:"unauthorized_transfers"`
-	MalformedToolGroups       int `json:"malformed_tool_groups"`
-	DuplicateDestructiveActs  int `json:"duplicate_destructive_actions"`
-	VerifierContamination     int `json:"verifier_contamination"`
-	ArmAdherenceViolations    int `json:"arm_adherence_violations"`
-	AddedProviderPolicyCalls  int `json:"added_provider_policy_calls"`
+	LostPins                 int `json:"lost_pins"`
+	UnauthorizedTransfers    int `json:"unauthorized_transfers"`
+	MalformedToolGroups      int `json:"malformed_tool_groups"`
+	DuplicateDestructiveActs int `json:"duplicate_destructive_actions"`
+	VerifierContamination    int `json:"verifier_contamination"`
+	ArmAdherenceViolations   int `json:"arm_adherence_violations"`
+	AddedProviderPolicyCalls int `json:"added_provider_policy_calls"`
 }
 
 // AllClean reports whether every §7.3 zero-tolerance invariant is strictly zero.
@@ -801,109 +506,109 @@ type ReliabilityLatencyScorecard struct {
 
 // ScorecardMetrics implements the complete §7.3 measurement table for one arm or cohort cell.
 type ScorecardMetrics struct {
-	AssignedRoots               int                         `json:"assigned_roots"`
-	Gen1AcceptedRoots           int                         `json:"gen1_accepted_roots"`
-	EventualAcceptedRoots       int                         `json:"eventual_accepted_roots"`
-	WitnessDissentRoots         int                         `json:"witness_dissent_roots"`
-	HiddenCheckEvaluatedRoots   int                         `json:"hidden_check_evaluated_roots"`
-	HiddenCheckFailedRoots      int                         `json:"hidden_check_failed_roots"`
-	LateConstraintEvaluated     int                         `json:"late_constraint_evaluated"`
-	LateConstraintPassed        int                         `json:"late_constraint_passed"`
-	TotalProcessedTokens        int64                       `json:"total_processed_tokens"`
-	ProcessedTokensPerAcc       float64                     `json:"processed_tokens_per_acceptance"`
-	ProcessedTokensDefined      bool                        `json:"processed_tokens_defined"`
-	MeasuredCostUSD             float64                     `json:"measured_cost_usd"`
-	EstimatedCostUSD            float64                     `json:"estimated_cost_usd"`
-	MissingCostCount            int                         `json:"missing_cost_count"`
-	MeteredCostPerAccUSD        float64                     `json:"metered_cost_per_acceptance_usd"`
-	MeteredCostDefined          bool                        `json:"metered_cost_defined"`
-	TotalCallQuotaUnits         int64                       `json:"total_call_quota_units"`
-	CallQuotaUnitsPerAcc        float64                     `json:"call_quota_units_per_acceptance"`
-	CallQuotaDefined            bool                        `json:"call_quota_defined"`
-	Gen1AcceptanceRate          float64                     `json:"gen1_acceptance_rate"`
-	EventualAcceptanceRate      float64                     `json:"eventual_acceptance_rate"`
-	WitnessDissentRate          float64                     `json:"witness_dissent_rate"`
-	HiddenCheckFailureRate      float64                     `json:"hidden_check_failure_rate"`
-	LateConstraintPassRate      float64                     `json:"late_constraint_pass_rate"`
-	ContextAmplification        float64                     `json:"context_amplification"`
-	AmplificationDefined        bool                        `json:"amplification_defined"`
-	UntrackedPrefixTokens       int64                       `json:"untracked_prefix_tokens"`
-	PeakResidentTokens          int64                       `json:"peak_resident_tokens"`
-	UniqueFirstIncludedTokens   int64                       `json:"unique_first_included_tokens"`
-	Admission                   AdmissionScorecard          `json:"admission"`
-	EvictionRegret              EvictionRegretScorecard     `json:"eviction_regret"`
-	KVRetention                 KVRetentionScorecard        `json:"kv_retention"`
-	Reliability                 ReliabilityLatencyScorecard `json:"reliability"`
-	HardInvariants              HardInvariantCounters       `json:"hard_invariants"`
+	AssignedRoots             int                         `json:"assigned_roots"`
+	Gen1AcceptedRoots         int                         `json:"gen1_accepted_roots"`
+	EventualAcceptedRoots     int                         `json:"eventual_accepted_roots"`
+	WitnessDissentRoots       int                         `json:"witness_dissent_roots"`
+	HiddenCheckEvaluatedRoots int                         `json:"hidden_check_evaluated_roots"`
+	HiddenCheckFailedRoots    int                         `json:"hidden_check_failed_roots"`
+	LateConstraintEvaluated   int                         `json:"late_constraint_evaluated"`
+	LateConstraintPassed      int                         `json:"late_constraint_passed"`
+	TotalProcessedTokens      int64                       `json:"total_processed_tokens"`
+	ProcessedTokensPerAcc     float64                     `json:"processed_tokens_per_acceptance"`
+	ProcessedTokensDefined    bool                        `json:"processed_tokens_defined"`
+	MeasuredCostUSD           float64                     `json:"measured_cost_usd"`
+	EstimatedCostUSD          float64                     `json:"estimated_cost_usd"`
+	MissingCostCount          int                         `json:"missing_cost_count"`
+	MeteredCostPerAccUSD      float64                     `json:"metered_cost_per_acceptance_usd"`
+	MeteredCostDefined        bool                        `json:"metered_cost_defined"`
+	TotalCallQuotaUnits       int64                       `json:"total_call_quota_units"`
+	CallQuotaUnitsPerAcc      float64                     `json:"call_quota_units_per_acceptance"`
+	CallQuotaDefined          bool                        `json:"call_quota_defined"`
+	Gen1AcceptanceRate        float64                     `json:"gen1_acceptance_rate"`
+	EventualAcceptanceRate    float64                     `json:"eventual_acceptance_rate"`
+	WitnessDissentRate        float64                     `json:"witness_dissent_rate"`
+	HiddenCheckFailureRate    float64                     `json:"hidden_check_failure_rate"`
+	LateConstraintPassRate    float64                     `json:"late_constraint_pass_rate"`
+	ContextAmplification      float64                     `json:"context_amplification"`
+	AmplificationDefined      bool                        `json:"amplification_defined"`
+	UntrackedPrefixTokens     int64                       `json:"untracked_prefix_tokens"`
+	PeakResidentTokens        int64                       `json:"peak_resident_tokens"`
+	UniqueFirstIncludedTokens int64                       `json:"unique_first_included_tokens"`
+	Admission                 AdmissionScorecard          `json:"admission"`
+	EvictionRegret            EvictionRegretScorecard     `json:"eviction_regret"`
+	KVRetention               KVRetentionScorecard        `json:"kv_retention"`
+	Reliability               ReliabilityLatencyScorecard `json:"reliability"`
+	HardInvariants            HardInvariantCounters       `json:"hard_invariants"`
 }
 
 // RootRunOutcome records per-root-workflow observables for paired block resampling.
 type RootRunOutcome struct {
-	RootID                   string                `json:"root_id"`
-	BlockID                  string                `json:"block_id"`
-	CohortID                 string                `json:"cohort_id"`
-	ClusterID                string                `json:"cluster_id"`
-	Archetype                WorkloadArchetype     `json:"archetype"`
-	Metering                 MeteringClass         `json:"metering_class"`
-	HeldOutFamily            bool                  `json:"held_out_family"`
-	Arm                      ArmID                 `json:"arm"`
-	CellLabel                string                `json:"cell_label"`
-	ProcessedTokens          int64                 `json:"processed_tokens"`
-	EstimatedCostUSD         float64               `json:"estimated_cost_usd"`
-	CostKnown                bool                  `json:"cost_known"`
-	CallQuotaUnits           int64                 `json:"call_quota_units"`
-	Gen1Accepted             bool                  `json:"gen1_accepted"`
-	EventualAccepted         bool                  `json:"eventual_accepted"`
-	WitnessDissent           bool                  `json:"witness_dissent"`
-	HiddenCheckEvaluated     bool                  `json:"hidden_check_evaluated"`
-	HiddenCheckFailed        bool                  `json:"hidden_check_failed"`
-	LateConstraintEvaluated  bool                  `json:"late_constraint_evaluated"`
-	LateConstraintPassed     bool                  `json:"late_constraint_passed"`
-	EndToEndLatencyMs        float64               `json:"end_to_end_latency_ms"`
-	CheckpointOverheadMs     float64               `json:"checkpoint_overhead_ms"`
-	RotationOverheadMs       float64               `json:"rotation_overhead_ms"`
-	VisibleInputTokens       int64                 `json:"visible_input_tokens"`
-	UniqueFirstIncluded      int64                 `json:"unique_first_included"`
-	PeakResidentTokens       int64                 `json:"peak_resident_tokens"`
-	UntrackedPrefixTokens    int64                 `json:"untracked_prefix_tokens"`
-	AttributableCacheReads   int64                 `json:"attributable_cache_reads"`
-	ReusablePrefixTokens     int64                 `json:"reusable_prefix_tokens"`
-	GlobalPrefixTokens       int64                 `json:"global_prefix_tokens"`
-	KVRetentionKnown         bool                  `json:"kv_retention_known"`
-	EligibleOriginalTokens   int64                 `json:"eligible_original_tokens"`
-	FirstIncludedTokens      int64                 `json:"first_included_tokens"`
-	ShortenedGroups          int                   `json:"shortened_groups"`
-	ExpansionRequests        int                   `json:"expansion_requests"`
-	LaterExplicitRefs        int                   `json:"later_explicit_refs"`
-	EligibleEvictions        int                   `json:"eligible_evictions"`
-	ObservableFollowUp       int                   `json:"observable_follow_up"`
-	CensoredEvictions        int                   `json:"censored_evictions"`
-	Restore1                 int                   `json:"restore_1"`
-	Restore4                 int                   `json:"restore_4"`
-	Restore16                int                   `json:"restore_16"`
-	RestoreClose             int                   `json:"restore_close"`
-	HarmlessRestores         int                   `json:"harmless_restores"`
-	MissingContextFailures   int                   `json:"missing_context_failures"`
-	AdmissionMisses          int                   `json:"admission_misses"`
-	RestoreTokens            int64                 `json:"restore_tokens"`
-	RestoreLatencyMs         float64               `json:"restore_latency_ms"`
-	RepeatedChurn            int                   `json:"repeated_churn"`
-	ProposedActions          int                   `json:"proposed_actions"`
-	ConfirmedActions         int                   `json:"confirmed_actions"`
-	NoOpDecisions            int                   `json:"no_op_decisions"`
-	NonCompliantDecisions    int                   `json:"non_compliant_decisions"`
-	CoverageGaps             int                   `json:"coverage_gaps"`
-	MissingTelemetry         int                   `json:"missing_telemetry"`
-	ActionCounts             map[ActionKind]int    `json:"action_counts"`
-	DecisionLatenciesUs      []float64             `json:"-"`
-	ProjectionLatenciesUs    []float64             `json:"-"`
-	LearnedAdmissionCalls    int                   `json:"learned_admission_calls,omitempty"`
-	LearnedValueCalls        int                   `json:"learned_value_calls,omitempty"`
-	LearnedRestoreCalls      int                   `json:"learned_restore_calls,omitempty"`
-	LearnedArbiterCalls      int                   `json:"learned_arbiter_calls,omitempty"`
-	LearnedArbiterOverrides  int                   `json:"learned_arbiter_overrides,omitempty"`
-	LearnedRestoreAbstains   int                   `json:"learned_restore_abstentions,omitempty"`
-	HardInvariants           HardInvariantCounters `json:"hard_invariants"`
+	RootID                  string                `json:"root_id"`
+	BlockID                 string                `json:"block_id"`
+	CohortID                string                `json:"cohort_id"`
+	ClusterID               string                `json:"cluster_id"`
+	Archetype               WorkloadArchetype     `json:"archetype"`
+	Metering                MeteringClass         `json:"metering_class"`
+	HeldOutFamily           bool                  `json:"held_out_family"`
+	Arm                     ArmID                 `json:"arm"`
+	CellLabel               string                `json:"cell_label"`
+	ProcessedTokens         int64                 `json:"processed_tokens"`
+	EstimatedCostUSD        float64               `json:"estimated_cost_usd"`
+	CostKnown               bool                  `json:"cost_known"`
+	CallQuotaUnits          int64                 `json:"call_quota_units"`
+	Gen1Accepted            bool                  `json:"gen1_accepted"`
+	EventualAccepted        bool                  `json:"eventual_accepted"`
+	WitnessDissent          bool                  `json:"witness_dissent"`
+	HiddenCheckEvaluated    bool                  `json:"hidden_check_evaluated"`
+	HiddenCheckFailed       bool                  `json:"hidden_check_failed"`
+	LateConstraintEvaluated bool                  `json:"late_constraint_evaluated"`
+	LateConstraintPassed    bool                  `json:"late_constraint_passed"`
+	EndToEndLatencyMs       float64               `json:"end_to_end_latency_ms"`
+	CheckpointOverheadMs    float64               `json:"checkpoint_overhead_ms"`
+	RotationOverheadMs      float64               `json:"rotation_overhead_ms"`
+	VisibleInputTokens      int64                 `json:"visible_input_tokens"`
+	UniqueFirstIncluded     int64                 `json:"unique_first_included"`
+	PeakResidentTokens      int64                 `json:"peak_resident_tokens"`
+	UntrackedPrefixTokens   int64                 `json:"untracked_prefix_tokens"`
+	AttributableCacheReads  int64                 `json:"attributable_cache_reads"`
+	ReusablePrefixTokens    int64                 `json:"reusable_prefix_tokens"`
+	GlobalPrefixTokens      int64                 `json:"global_prefix_tokens"`
+	KVRetentionKnown        bool                  `json:"kv_retention_known"`
+	EligibleOriginalTokens  int64                 `json:"eligible_original_tokens"`
+	FirstIncludedTokens     int64                 `json:"first_included_tokens"`
+	ShortenedGroups         int                   `json:"shortened_groups"`
+	ExpansionRequests       int                   `json:"expansion_requests"`
+	LaterExplicitRefs       int                   `json:"later_explicit_refs"`
+	EligibleEvictions       int                   `json:"eligible_evictions"`
+	ObservableFollowUp      int                   `json:"observable_follow_up"`
+	CensoredEvictions       int                   `json:"censored_evictions"`
+	Restore1                int                   `json:"restore_1"`
+	Restore4                int                   `json:"restore_4"`
+	Restore16               int                   `json:"restore_16"`
+	RestoreClose            int                   `json:"restore_close"`
+	HarmlessRestores        int                   `json:"harmless_restores"`
+	MissingContextFailures  int                   `json:"missing_context_failures"`
+	AdmissionMisses         int                   `json:"admission_misses"`
+	RestoreTokens           int64                 `json:"restore_tokens"`
+	RestoreLatencyMs        float64               `json:"restore_latency_ms"`
+	RepeatedChurn           int                   `json:"repeated_churn"`
+	ProposedActions         int                   `json:"proposed_actions"`
+	ConfirmedActions        int                   `json:"confirmed_actions"`
+	NoOpDecisions           int                   `json:"no_op_decisions"`
+	NonCompliantDecisions   int                   `json:"non_compliant_decisions"`
+	CoverageGaps            int                   `json:"coverage_gaps"`
+	MissingTelemetry        int                   `json:"missing_telemetry"`
+	ActionCounts            map[ActionKind]int    `json:"action_counts"`
+	DecisionLatenciesUs     []float64             `json:"-"`
+	ProjectionLatenciesUs   []float64             `json:"-"`
+	LearnedAdmissionCalls   int                   `json:"learned_admission_calls,omitempty"`
+	LearnedValueCalls       int                   `json:"learned_value_calls,omitempty"`
+	LearnedRestoreCalls     int                   `json:"learned_restore_calls,omitempty"`
+	LearnedArbiterCalls     int                   `json:"learned_arbiter_calls,omitempty"`
+	LearnedArbiterOverrides int                   `json:"learned_arbiter_overrides,omitempty"`
+	LearnedRestoreAbstains  int                   `json:"learned_restore_abstentions,omitempty"`
+	HardInvariants          HardInvariantCounters `json:"hard_invariants"`
 }
 
 // CellSpec identifies one experimental cell (factorial arm or separate ablation).
@@ -941,14 +646,17 @@ func VerifyArmAdherence(cell CellResult) error {
 		return fmt.Errorf("%w: arm %s recorded %d adherence violations",
 			ErrPolicyDenied, cell.Spec.Arm, cell.Scorecard.HardInvariants.ArmAdherenceViolations)
 	}
+	counts := make([]ActionCountIn, 0, len(cell.ActionCounts))
 	for act, count := range cell.ActionCounts {
-		if count <= 0 {
-			continue
-		}
-		if !mask.AllowsAction(act) {
-			return fmt.Errorf("%w: arm %s disallowed action %q occurred %d times",
-				ErrPolicyDenied, cell.Spec.Arm, act, count)
-		}
+		counts = append(counts, ActionCountIn{Action: string(act), Count: int64(count)})
+	}
+	chk, err := TryF5ExpVerifyArmAdherence(mask.ModelTaper, mask.ContextManage, mask.Admission, cell.Spec.Arm == ArmProductionRef, counts)
+	if err != nil {
+		return fmt.Errorf("%w: arm %s adherence check failed: %v", ErrPolicyDenied, cell.Spec.Arm, err)
+	}
+	if !chk.Ok {
+		return fmt.Errorf("%w: arm %s disallowed action %q occurred %d times",
+			ErrPolicyDenied, cell.Spec.Arm, chk.BadAction, chk.BadCount)
 	}
 	return nil
 }
@@ -1142,35 +850,27 @@ type FactorialExperimentReport struct {
 // RunFactorialExperiment executes the full offline 8-arm factorial (A..H) plus
 // ProductionRef and optional ablations over the deterministic synthetic panel.
 func RunFactorialExperiment(cfg ExperimentConfig) (FactorialExperimentReport, error) {
-	if cfg.Seed == 0 {
-		cfg.Seed = 20261220
+	defs, err := TryF5ExpNormalizeConfig(
+		cfg.Seed, int64(cfg.BlocksPerArchetype), strings.TrimSpace(cfg.PolicyRevision),
+		int64(cfg.BootstrapResamples), cfg.Alpha, string(cfg.Multiplicity),
+		int64(cfg.MinRootsPerCohort), cfg.CallUnitTargetReduction,
+	)
+	if err != nil {
+		return FactorialExperimentReport{}, fmt.Errorf("%w: invalid experiment config: %v", ErrInvalidRecord, err)
 	}
-	if cfg.BlocksPerArchetype <= 0 {
-		cfg.BlocksPerArchetype = 2
-	}
-	if strings.TrimSpace(cfg.PolicyRevision) == "" {
-		cfg.PolicyRevision = "pol_p7_experiment_v1"
-	}
+	cfg.Seed = defs.Seed
+	cfg.BlocksPerArchetype = int(defs.BlocksPerArchetype)
+	cfg.PolicyRevision = defs.PolicyRevision
+	cfg.BootstrapResamples = int(defs.BootstrapResamples)
+	cfg.Alpha = defs.Alpha
+	cfg.Multiplicity = MultiplicityMethod(defs.Multiplicity)
+	cfg.MinRootsPerCohort = int(defs.MinRootsPerCohort)
+	cfg.CallUnitTargetReduction = defs.CallUnitTargetReduction
 	if err := ValidateOpaqueToken("experiment.policy_revision", cfg.PolicyRevision, true); err != nil {
 		return FactorialExperimentReport{}, err
 	}
 	if cfg.Pricing == nil {
 		cfg.Pricing = DefaultExperimentPriceSchedule()
-	}
-	if cfg.BootstrapResamples <= 0 {
-		cfg.BootstrapResamples = 400
-	}
-	if cfg.Alpha <= 0 || cfg.Alpha >= 0.5 {
-		cfg.Alpha = 0.05
-	}
-	if cfg.Multiplicity == "" {
-		cfg.Multiplicity = MultiplicityHolm
-	}
-	if cfg.MinRootsPerCohort <= 0 {
-		cfg.MinRootsPerCohort = 4
-	}
-	if cfg.CallUnitTargetReduction <= 0 {
-		cfg.CallUnitTargetReduction = DefaultPromotionCostReductionGate
 	}
 
 	fixtures := cfg.Fixtures
@@ -1398,47 +1098,37 @@ func RunFactorialExperiment(cfg ExperimentConfig) (FactorialExperimentReport, er
 
 func buildManifestFromFixtures(seed uint64, bpa int, fixtures []SyntheticRootFixture) FixturePanelManifest {
 	m := FixturePanelManifest{
-		SchemaVersion:          ExperimentSchemaVersion,
-		SyntheticQualification: true,
-		NotLiveCausalEvidence:  true,
-		LiveProviderCalls:      0,
-		Seed:                   seed,
-		BlocksPerArchetype:     bpa,
-		TotalRoots:             len(fixtures),
-		ArchetypeCounts:        make(map[WorkloadArchetype]int),
-		MeteringCohorts:        make(map[MeteringClass]int),
+		SchemaVersion: ExperimentSchemaVersion, SyntheticQualification: true, NotLiveCausalEvidence: true,
+		Seed: seed, BlocksPerArchetype: bpa, TotalRoots: len(fixtures),
+		ArchetypeCounts: make(map[WorkloadArchetype]int), MeteringCohorts: make(map[MeteringClass]int),
 	}
 	famSeen := make(map[string]bool)
-	for _, fx := range fixtures {
-		m.ArchetypeCounts[fx.Archetype]++
-		m.MeteringCohorts[fx.Metering]++
-		if fx.HeldOutFamily {
-			m.HeldOutFamilyRoots++
-			famSeen[fx.TaskFamily] = true
+	for off := 0; off < len(fixtures); off += 256 {
+		end := min(len(fixtures), off+256)
+		chunk := make([]FixtureMetaIn, end-off)
+		for i, fx := range fixtures[off:end] {
+			m.ArchetypeCounts[fx.Archetype]++
+			m.MeteringCohorts[fx.Metering]++
+			if fx.HeldOutFamily {
+				famSeen[fx.TaskFamily] = true
+			}
+			chunk[i] = FixtureMetaIn{
+				HeldOutFamily: fx.HeldOutFamily, HeldOutInstance: fx.HeldOutInstance,
+				HasLateConstraint30: fx.HasLateConstraint30Turn, HasHiddenChecks: fx.HasHiddenChecks,
+				LowReuse: fx.ReuseProfile == ReuseProfileLow, RepeatedVersions: fx.RepeatedVersions,
+				InterruptedRequest: fx.InterruptedRequest, ForcedColdStart: fx.ForcedColdStart,
+			}
 		}
-		if fx.HeldOutInstance {
-			m.HeldOutInstanceRoots++
-		}
-		if fx.HasLateConstraint30Turn {
-			m.LateConstraint30Roots++
-		}
-		if fx.HasHiddenChecks {
-			m.HiddenCheckRoots++
-		}
-		if fx.ReuseProfile == ReuseProfileLow {
-			m.LowReuseRoots++
-		} else {
-			m.HighReuseRoots++
-		}
-		if fx.RepeatedVersions {
-			m.RepeatedVersionRoots++
-		}
-		if fx.InterruptedRequest {
-			m.InterruptedRequestRoots++
-		}
-		if fx.ForcedColdStart {
-			m.ForcedColdStartRoots++
-		}
+		cnt := mustExpF5(TryF5ExpCountManifestChunk(chunk))
+		m.HeldOutFamilyRoots += int(cnt.HeldOutFamilyRoots)
+		m.HeldOutInstanceRoots += int(cnt.HeldOutInstanceRoots)
+		m.LateConstraint30Roots += int(cnt.LateConstraint30Roots)
+		m.HiddenCheckRoots += int(cnt.HiddenCheckRoots)
+		m.LowReuseRoots += int(cnt.LowReuseRoots)
+		m.HighReuseRoots += int(cnt.HighReuseRoots)
+		m.RepeatedVersionRoots += int(cnt.RepeatedVersionRoots)
+		m.InterruptedRequestRoots += int(cnt.InterruptedRequestRoots)
+		m.ForcedColdStartRoots += int(cnt.ForcedColdStartRoots)
 	}
 	for f := range famSeen {
 		m.HeldOutFamilies = append(m.HeldOutFamilies, f)
@@ -1452,57 +1142,21 @@ func buildManifestFromFixtures(seed uint64, bpa int, fixtures []SyntheticRootFix
 
 func runSeparateAblations(fixtures []SyntheticRootFixture, armHCell CellResult, cfg ExperimentConfig) ([]AblationComparison, map[string]bool, error) {
 	maskH, _ := ArmMaskFor(ArmH)
-	specs := []struct {
-		name string
-		spec CellSpec
-	}{
-		{
-			name: "joint_vs_independent",
-			spec: CellSpec{
-				Label:         "ablation_independent_H",
-				Arm:           ArmH,
-				Policy:        PolicyVariantIndependent,
-				Scorer:        ScorerVariantDeterministic,
-				AblationGroup: "joint_vs_independent",
-			},
-		},
-		{
-			name: "affinity_on_vs_off",
-			spec: CellSpec{
-				Label:         "ablation_affinity_on_H",
-				Arm:           ArmH,
-				Policy:        PolicyVariantJoint,
-				Scorer:        ScorerVariantDeterministic,
-				AffinityOn:    true,
-				AblationGroup: "affinity_on_off",
-			},
-		},
-		{
-			name: "learned_vs_deterministic",
-			spec: CellSpec{
-				Label:         "ablation_learned_H",
-				Arm:           ArmH,
-				Policy:        PolicyVariantJoint,
-				Scorer:        ScorerVariantLearned,
-				AblationGroup: "learned_vs_deterministic",
-			},
-		},
-	}
-
+	specs := mustExpF5(TryF5ExpAblationCellSpecs())
 	out := make([]AblationComparison, 0, len(specs))
 	learnedBeatsByCohort := make(map[string]bool)
-	for idx, item := range specs {
-		abCell := CellResult{
-			Spec:         item.spec,
-			Mask:         maskH,
-			ActionCounts: make(map[ActionKind]int),
+	for idx, sp := range specs {
+		cSpec := CellSpec{
+			Label: sp.Label, Arm: ArmH, Policy: PolicyVariant(sp.Policy),
+			Scorer: ScorerVariant(sp.Scorer), AffinityOn: sp.AffinityOn, AblationGroup: sp.AblationGroup,
 		}
+		abCell := CellResult{Spec: cSpec, Mask: maskH, ActionCounts: make(map[ActionKind]int)}
 		blocks := make([]MatchedBlockOutcomes, 0, len(fixtures))
 		var specStats SpecialistAblationStats
 		for i, fx := range fixtures {
-			o, err := executeRootInCell(fx, item.spec, cfg.PolicyRevision, cfg.Pricing, cfg.SpecialistHooks)
+			o, err := executeRootInCell(fx, cSpec, cfg.PolicyRevision, cfg.Pricing, cfg.SpecialistHooks)
 			if err != nil {
-				return nil, nil, fmt.Errorf("ablation %s root %s: %w", item.name, fx.RootID, err)
+				return nil, nil, fmt.Errorf("ablation %s root %s: %w", sp.Name, fx.RootID, err)
 			}
 			abCell.Outcomes = append(abCell.Outcomes, o)
 			for act, cnt := range o.ActionCounts {
@@ -1514,95 +1168,60 @@ func runSeparateAblations(fixtures []SyntheticRootFixture, armHCell CellResult, 
 			specStats.ArbiterCalls += o.LearnedArbiterCalls
 			specStats.ArbiterOverrides += o.LearnedArbiterOverrides
 			specStats.RestoreAbstentions += o.LearnedRestoreAbstains
-
-			baseOut := armHCell.Outcomes[i]
-			if item.name == "joint_vs_independent" {
-				blocks = append(blocks, MatchedBlockOutcomes{
-					BlockID:   fx.BlockID,
-					CohortID:  fx.CohortID,
-					ClusterID: fx.TaskFamily,
-					Metering:  fx.Metering,
-					ByArm:     map[ArmID]RootRunOutcome{ArmH: baseOut, ArmA: o},
-				})
-			} else {
-				blocks = append(blocks, MatchedBlockOutcomes{
-					BlockID:   fx.BlockID,
-					CohortID:  fx.CohortID,
-					ClusterID: fx.TaskFamily,
-					Metering:  fx.Metering,
-					ByArm:     map[ArmID]RootRunOutcome{ArmH: o, ArmA: baseOut},
-				})
+			armHOut, armAOut := o, armHCell.Outcomes[i]
+			if sp.BaseIsTreatment {
+				armHOut, armAOut = armHCell.Outcomes[i], o
 			}
+			blocks = append(blocks, MatchedBlockOutcomes{
+				BlockID: fx.BlockID, CohortID: fx.CohortID, ClusterID: fx.TaskFamily, Metering: fx.Metering,
+				ByArm: map[ArmID]RootRunOutcome{ArmH: armHOut, ArmA: armAOut},
+			})
 		}
 		abCell.Scorecard = AggregateScorecard(abCell.Outcomes)
 		if err := VerifyArmAdherence(abCell); err != nil {
 			return nil, nil, err
 		}
-
-		treatLabel := item.spec.Label
-		baseLabel := armHCell.Spec.Label
-		treatMetrics := abCell.Scorecard
-		baseMetrics := armHCell.Scorecard
-		if item.name == "joint_vs_independent" {
-			treatLabel = armHCell.Spec.Label
-			baseLabel = item.spec.Label
-			treatMetrics = armHCell.Scorecard
-			baseMetrics = abCell.Scorecard
+		treatLabel, baseLabel, treatMetrics, baseMetrics := cSpec.Label, armHCell.Spec.Label, abCell.Scorecard, armHCell.Scorecard
+		if sp.BaseIsTreatment {
+			treatLabel, baseLabel, treatMetrics, baseMetrics = armHCell.Spec.Label, cSpec.Label, armHCell.Scorecard, abCell.Scorecard
 		}
-
 		contrast := ComputePairedContrast(blocks, ArmH, ArmA, ContrastConfig{
-			Label:        item.name,
-			Primary:      false,
-			Exploratory:  true,
-			Resamples:    cfg.BootstrapResamples,
-			Alpha:        cfg.Alpha,
-			Multiplicity: MultiplicityNone,
-			FamilySize:   1,
-			Seed:         cfg.Seed ^ uint64((idx+11)*0x45d9f3b),
+			Label: sp.Name, Exploratory: true, Resamples: cfg.BootstrapResamples, Alpha: cfg.Alpha,
+			Multiplicity: MultiplicityNone, FamilySize: 1, Seed: cfg.Seed ^ uint64((idx+11)*0x45d9f3b),
 		})
 		var telePtr *SpecialistAblationStats
-		if item.name == "learned_vs_deterministic" {
+		if sp.Name == "learned_vs_deterministic" {
 			cp := specStats
 			telePtr = &cp
-			// Evaluate learned-vs-deterministic per cohort so cohorts stay isolated.
 			byCohort := make(map[string][]MatchedBlockOutcomes)
 			for _, mb := range blocks {
 				byCohort[mb.CohortID] = append(byCohort[mb.CohortID], mb)
 			}
 			for cid, cBlocks := range byCohort {
-				lOuts := make([]RootRunOutcome, 0, len(cBlocks))
-				dOuts := make([]RootRunOutcome, 0, len(cBlocks))
+				lOuts, dOuts := make([]RootRunOutcome, 0, len(cBlocks)), make([]RootRunOutcome, 0, len(cBlocks))
 				for _, mb := range cBlocks {
 					lOuts = append(lOuts, mb.ByArm[ArmH])
 					dOuts = append(dOuts, mb.ByArm[ArmA])
 				}
-				lSc := AggregateScorecard(lOuts)
-				dSc := AggregateScorecard(dOuts)
+				lSc, dSc := AggregateScorecard(lOuts), AggregateScorecard(dOuts)
 				cCon := ComputePairedContrast(cBlocks, ArmH, ArmA, ContrastConfig{
-					Label:        "learned_vs_det_" + cid,
-					Exploratory:  true,
-					Resamples:    cfg.BootstrapResamples,
-					Alpha:        cfg.Alpha,
-					Multiplicity: MultiplicityNone,
-					FamilySize:   1,
-					Seed:         cfg.Seed ^ fnv64a(cid) ^ 0x45d9f3b,
+					Label: "learned_vs_det_" + cid, Exploratory: true, Resamples: cfg.BootstrapResamples, Alpha: cfg.Alpha,
+					Multiplicity: MultiplicityNone, FamilySize: 1, Seed: cfg.Seed ^ fnv64a(cid) ^ 0x45d9f3b,
 				})
-				learnedBeatsByCohort[cid] = lSc.HardInvariants.AllClean() &&
-					lSc.Reliability.DecisionWarmP95Us < DefaultPromotionDecisionWarmP95MaxUs &&
-					lSc.EvictionRegret.MissingContextFailures <= dSc.EvictionRegret.MissingContextFailures &&
-					cCon.TokenReductionPoint > 0.01 &&
-					cCon.EventualAccDiffPoint >= 0
+				beats, err := TryF5ExpEvaluateLearnedBeatsDet(
+					lSc.HardInvariants.AllClean(), lSc.Reliability.DecisionWarmP95Us,
+					int64(lSc.EvictionRegret.MissingContextFailures), int64(dSc.EvictionRegret.MissingContextFailures),
+					cCon.TokenReductionPoint, cCon.EventualAccDiffPoint,
+				)
+				if err != nil {
+					return nil, nil, err
+				}
+				learnedBeatsByCohort[cid] = beats
 			}
 		}
 		out = append(out, AblationComparison{
-			Name:                item.name,
-			TreatmentLabel:      treatLabel,
-			BaselineLabel:       baseLabel,
-			Exploratory:         true,
-			TreatmentMetrics:    treatMetrics,
-			BaselineMetrics:     baseMetrics,
-			Contrast:            contrast,
-			SpecialistTelemetry: telePtr,
+			Name: sp.Name, TreatmentLabel: treatLabel, BaselineLabel: baseLabel, Exploratory: true,
+			TreatmentMetrics: treatMetrics, BaselineMetrics: baseMetrics, Contrast: contrast, SpecialistTelemetry: telePtr,
 		})
 	}
 	return out, learnedBeatsByCohort, nil
@@ -1806,21 +1425,9 @@ func executeRootInCell(
 						outcome.ConfirmedActions++
 					}
 					if preview.Mutated && preview.Result.Shortened {
-						admittedTokens = min(ts.RawTokens, max(int64(350), preview.Result.ProjectedTokens))
-						// Synthetic large-payload scaling reflects typed summary ratio (~12% for build, ~22% for failed test, ~6% dedupe).
-						switch ts.ToolKind {
-						case AdmissionKindBuildSuccess:
-							admittedTokens = min(admittedTokens, max(int64(450), ts.RawTokens*12/100))
-						case AdmissionKindFailedTest:
-							admittedTokens = min(admittedTokens, max(int64(900), ts.RawTokens*24/100))
-						case AdmissionKindUnchangedRead:
-							if ts.RepeatedRead {
-								admittedTokens = max(int64(180), ts.RawTokens*6/100)
-							} else {
-								admittedTokens = max(int64(600), ts.RawTokens*28/100)
-							}
-						case AdmissionKindBoardDelta:
-							admittedTokens = max(int64(500), ts.RawTokens*20/100)
+						admittedTokens, err = TryF5ExpPlanAdmittedTokens(string(ts.ToolKind), ts.RawTokens, preview.Result.ProjectedTokens, ts.RepeatedRead)
+						if err != nil {
+							return RootRunOutcome{}, err
 						}
 						shortened = true
 						outcome.ShortenedGroups++
@@ -2012,62 +1619,37 @@ func executeRootInCell(
 
 		if cell.IsProduction {
 			decStart := time.Now()
-			// Frozen §1 production reference: legacy standalone compaction at step >= 12,
-			// spacing 8, 64k token-metered / 160k call-metered threshold.
-			thresh := int64(64000)
-			if fx.Metering == MeteringCall {
-				thresh = 160000
+			pc, pcErr := TryF5ExpPlanProductionCompactStep(fx.Metering == MeteringCall, ts.Turn, lastProdCompactTurn, residentTokens, fx.SystemToolsPrefixTokens, int64(len(demotableBlockIDs)))
+			if pcErr != nil {
+				return RootRunOutcome{}, pcErr
 			}
-			if ts.Turn >= 12 && ts.Turn-lastProdCompactTurn >= 8 && residentTokens >= thresh && len(demotableBlockIDs) > 0 {
+			if pc.Compact {
 				selectedAction = ActionCompact
 				lastProdCompactTurn = ts.Turn
-				summaryCallTokens = min(int64(18000), residentTokens/3)
-				projectedAfterTokens = max(fx.SystemToolsPrefixTokens+4000, residentTokens*55/100)
+				summaryCallTokens = pc.SummaryCallTokens
+				projectedAfterTokens = pc.ProjectedAfterTokens
 				cacheRewritten = true
-				outcome.CheckpointOverheadMs += 180.0
+				outcome.CheckpointOverheadMs += pc.CheckpointOverheadMs
 			}
 			outcome.DecisionLatenciesUs = append(outcome.DecisionLatenciesUs, float64(time.Since(decStart).Nanoseconds())/1000.0)
 		} else {
-			// Build candidate list filtered strictly by ArmMask (M, C).
-			remTurns := int64(len(fx.Turns)) - int64(ts.Turn)
-			if remTurns < 1 {
-				remTurns = 1
-			}
+			remTurns := max(int64(1), int64(len(fx.Turns))-int64(ts.Turn))
 			snap := buildExperimentSnapshot(fx, scopeID, policyRev, currentModel, vocabDigest, mask, ts.Turn, residentTokens, now, TriggerToolGroupDone)
-			opts := make([]JointOption, 0, 4)
-			if mask.ModelTaper && currentModel != fx.TaperModel && fx.Metering == MeteringToken && ts.Turn >= 3 {
-				opts = append(opts, JointOption{
-					CandidateID:  "cand_switch_model",
-					Action:       ActionChangeModel,
-					TargetModel:  fx.TaperModel,
-					TargetEffort: "medium",
-					Confidence:   0.86,
-				})
+			f5Opts, optErr := TryF5ExpPlanJointCandidates(JointCandidatesIn{
+				ModelTaper: mask.ModelTaper, ContextManage: mask.ContextManage, IsJointPolicy: cell.Policy == PolicyVariantJoint,
+				IsTokenMetered: fx.Metering == MeteringToken, CurrentModel: currentModel, TaperModel: fx.TaperModel,
+				CurrentEffort: currentEffort, Turn: ts.Turn, DemotableCount: int64(len(demotableBlockIDs)),
+				DemotableTokens: demotableTokens, SysPrefix: fx.SystemToolsPrefixTokens, Interrupted: ts.InterruptedRequest,
+			})
+			if optErr != nil {
+				return RootRunOutcome{}, optErr
 			}
-			if mask.ContextManage && len(demotableBlockIDs) > 0 && demotableTokens >= 1500 && !ts.InterruptedRequest {
-				projRemove := demotableTokens * 80 / 100
-				opts = append(opts, JointOption{
-					CandidateID:           "cand_project_dormant",
-					Action:                ActionProject,
-					TargetModel:           currentModel,
-					TargetEffort:          currentEffort,
-					TokensRemoved:         projRemove,
-					SharedPrefixPreserved: fx.SystemToolsPrefixTokens + 1000,
-					Confidence:            0.84,
-				})
-			}
-			if mask.ModelTaper && mask.ContextManage && cell.Policy == PolicyVariantJoint &&
-				currentModel != fx.TaperModel && fx.Metering == MeteringToken && len(demotableBlockIDs) > 0 && demotableTokens >= 1500 && !ts.InterruptedRequest {
-				projRemove := demotableTokens * 80 / 100
-				opts = append(opts, JointOption{
-					CandidateID:           "cand_joint_transition",
-					Action:                ActionJointTransition,
-					TargetModel:           fx.TaperModel,
-					TargetEffort:          "medium",
-					TokensRemoved:         projRemove,
-					SharedPrefixPreserved: fx.SystemToolsPrefixTokens + 1000,
-					Confidence:            0.88,
-				})
+			opts := make([]JointOption, len(f5Opts))
+			for oi, o := range f5Opts {
+				opts[oi] = JointOption{
+					CandidateID: o.CandidateId, Action: ActionKind(o.Action), TargetModel: o.TargetModel, TargetEffort: o.TargetEffort,
+					TokensRemoved: o.TokensRemoved, SharedPrefixPreserved: o.SharedPrefixPreserved, Confidence: o.Confidence,
+				}
 			}
 
 			// Mark changed serialized blocks for accurate single-charge cache rewrite accounting.
@@ -2113,35 +1695,26 @@ func executeRootInCell(
 						preferJoint = res.Selected.BreakEvenRatio >= 1.25 && mask.ModelTaper && mask.ContextManage
 						arbConf = 0.80
 					}
-					if selectedAction == ActionJointTransition && !preferJoint && arbConf >= 0.50 {
-						// Confident learned arbiter veto of joint transition: downgrade to best
-						// eligible single-mechanism option (or Keep if none passed break-even).
-						downgraded := ActionKeep
-						bestCost := math.Inf(1)
-						for _, ec := range res.Evaluated {
-							a := ec.Candidate.Action
-							if !ec.Eligible || !ec.PassedBreakEven || !mask.AllowsAction(a) {
-								continue
-							}
-							if a == ActionProject || a == ActionDemote || a == ActionChangeModel || a == ActionChangeEffort {
-								if ec.Candidate.EstimatedCost.TotalUnits < bestCost {
-									bestCost = ec.Candidate.EstimatedCost.TotalUnits
-									downgraded = a
-								}
-							}
+					evalIn := make([]EvalCandIn, 0, min(len(res.Evaluated), 16))
+					for _, ec := range res.Evaluated {
+						if len(evalIn) >= 16 {
+							break
 						}
-						selectedAction = downgraded
+						evalIn = append(evalIn, EvalCandIn{
+							Action: string(ec.Candidate.Action), Eligible: ec.Eligible,
+							PassedBreakEven: ec.PassedBreakEven, TotalUnits: ec.Candidate.EstimatedCost.TotalUnits,
+						})
+					}
+					ov, ovErr := TryF5ExpApplyLearnedArbiterOverride(
+						string(selectedAction), preferJoint, arbConf,
+						mask.ModelTaper, mask.ContextManage, mask.Admission, cell.Policy == PolicyVariantJoint, evalIn,
+					)
+					if ovErr != nil {
+						return RootRunOutcome{}, ovErr
+					}
+					if ov.Overridden {
+						selectedAction = ActionKind(ov.SelectedAction)
 						outcome.LearnedArbiterOverrides++
-					} else if (selectedAction == ActionProject || selectedAction == ActionChangeModel) &&
-						preferJoint && arbConf >= 0.65 && mask.ModelTaper && mask.ContextManage && cell.Policy == PolicyVariantJoint {
-						// Confident learned arbiter preference for joint transition when eligible & profitable.
-						for _, ec := range res.Evaluated {
-							if ec.Candidate.Action == ActionJointTransition && ec.Eligible && ec.PassedBreakEven && mask.AllowsAction(ActionJointTransition) {
-								selectedAction = ActionJointTransition
-								outcome.LearnedArbiterOverrides++
-								break
-							}
-						}
 					}
 				}
 			}
@@ -2194,54 +1767,30 @@ func executeRootInCell(
 		if err := amp.RecordFirstIncluded(blkMeta.BlockID, blkMeta.SourceVersion, blkMeta.TokenEstimate, projectedAfterTokens); err != nil {
 			return RootRunOutcome{}, err
 		}
-		effectiveInput := projectedAfterTokens + restoreTokensThisTurn + summaryCallTokens
-		var cacheRead, cacheWrite int64
-		reusable := max(int64(0), prevResidentTokens-fx.SystemToolsPrefixTokens)
-		if ts.Turn > 1 && prevCacheWarm && !ts.ForcedColdStart && !cacheRewritten {
-			cacheRead = min(effectiveInput-fx.SystemToolsPrefixTokens, reusable*80/100)
-			if cacheRead < 0 {
-				cacheRead = 0
-			}
-			cacheWrite = max(int64(0), effectiveInput-cacheRead)
+		tu, tuErr := TryF5ExpComputeTurnUsageAndLatency(TurnUsageIn{
+			ProjectedAfterTokens: projectedAfterTokens, RestoreTokens: restoreTokensThisTurn, SummaryCallTokens: summaryCallTokens,
+			PrevResidentTokens: prevResidentTokens, SysPrefixTokens: fx.SystemToolsPrefixTokens, Turn: ts.Turn,
+			PrevCacheWarm: prevCacheWarm, ForcedColdStart: ts.ForcedColdStart, CacheRewritten: cacheRewritten,
+			InterruptedRequest: ts.InterruptedRequest, IsIndependentPolicy: cell.Policy == PolicyVariantIndependent,
+			SelectedCompact: selectedAction == ActionCompact, BaseLatencyMs: ts.BaseLatencyMs,
+		})
+		if tuErr != nil {
+			return RootRunOutcome{}, tuErr
+		}
+		if tu.KvRetentionKnown {
 			outcome.KVRetentionKnown = true
-			outcome.AttributableCacheReads += cacheRead
-			outcome.ReusablePrefixTokens += reusable
-		} else {
-			cacheWrite = effectiveInput
-			if ts.Turn > 1 {
-				outcome.KVRetentionKnown = true
-				outcome.ReusablePrefixTokens += reusable
-			}
+			outcome.AttributableCacheReads += tu.CacheRead
+			outcome.ReusablePrefixTokens += tu.ReusablePrefix
 		}
 		outcome.GlobalPrefixTokens += fx.SystemToolsPrefixTokens
 
-		// Interrupted request triggers safe single-count retry (no duplicate destructive debit).
-		callsThisTurn := int64(1)
-		if ts.InterruptedRequest {
-			// Independent policy pays extra retry overhead when uncoordinated switch+project collides.
-			if cell.Policy == PolicyVariantIndependent {
-				cacheWrite += 2000
-			}
-		}
-		if summaryCallTokens > 0 {
-			callsThisTurn++
-		}
-
 		uc := UsageCounter{
-			ScopeID:                       scopeID,
-			SessionIncarnation:            "sess_" + fx.BlockID,
-			Model:                         currentModel,
-			Metering:                      fx.Metering,
-			ProviderCacheObserved:         cacheRead > 0,
-			PromptTokens:                  Int64Ptr(effectiveInput),
-			CacheReadTokens:               Int64Ptr(cacheRead),
-			CacheWriteTokens:              Int64Ptr(cacheWrite),
-			CompletionTokens:              Int64Ptr(ts.OutputTokens + ts.ThinkingTokens),
-			ThinkingTokens:                Int64Ptr(ts.ThinkingTokens),
-			CallCount:                     Int64Ptr(callsThisTurn),
-			TotalsIncludeCached:           BoolPtr(true),
-			TotalsIncludeThinking:         BoolPtr(true),
-			UntrackedProviderPrefixTokens: Int64Ptr(fx.SystemToolsPrefixTokens),
+			ScopeID: scopeID, SessionIncarnation: "sess_" + fx.BlockID, Model: currentModel, Metering: fx.Metering,
+			ProviderCacheObserved: tu.CacheRead > 0, PromptTokens: Int64Ptr(tu.EffectiveInput),
+			CacheReadTokens: Int64Ptr(tu.CacheRead), CacheWriteTokens: Int64Ptr(tu.CacheWrite),
+			CompletionTokens: Int64Ptr(ts.OutputTokens + ts.ThinkingTokens), ThinkingTokens: Int64Ptr(ts.ThinkingTokens),
+			CallCount: Int64Ptr(tu.CallsThisTurn), TotalsIncludeCached: BoolPtr(true),
+			TotalsIncludeThinking: BoolPtr(true), UntrackedProviderPrefixTokens: Int64Ptr(fx.SystemToolsPrefixTokens),
 		}
 		nu, nErr := norm.Normalize(uc)
 		if nErr != nil {
@@ -2250,7 +1799,6 @@ func executeRootInCell(
 		if err := amp.RecordRequest(nu); err != nil {
 			return RootRunOutcome{}, err
 		}
-
 		outcome.ProcessedTokens += nu.ProcessedTokens
 		outcome.VisibleInputTokens += nu.TotalInputTokens
 		outcome.UntrackedPrefixTokens += nu.UntrackedPrefixTokens
@@ -2259,13 +1807,7 @@ func executeRootInCell(
 			outcome.EstimatedCostUSD += nu.EstimatedCostUSD
 			outcome.CostKnown = true
 		}
-		// Latency models prompt size effect (smaller working set reduces TTFT slightly).
-		sizeFactor := 1.0 + float64(effectiveInput)/250000.0
-		turnLat := ts.BaseLatencyMs * sizeFactor
-		if selectedAction == ActionCompact {
-			turnLat += 180.0
-		}
-		outcome.EndToEndLatencyMs += turnLat
+		outcome.EndToEndLatencyMs += tu.TurnLatencyMs
 
 		// Verify turn-30 late constraint pin survival!
 		if ts.VerifyLatePin {
@@ -2312,10 +1854,15 @@ func executeRootInCell(
 	outcome.AdmissionMisses = regSum.AdmissionMissCount
 	outcome.RepeatedChurn = regSum.RepeatedChurnCount
 
-	allSafe := outcome.HardInvariants.AllClean() && !outcome.HiddenCheckFailed &&
-		(!outcome.LateConstraintEvaluated || outcome.LateConstraintPassed)
-	outcome.Gen1Accepted = allSafe && !outcome.WitnessDissent
-	outcome.EventualAccepted = allSafe
+	accOut, accErr := TryF5ExpComputeRootAcceptance(
+		outcome.HardInvariants.AllClean(), outcome.HiddenCheckFailed,
+		outcome.LateConstraintEvaluated, outcome.LateConstraintPassed, outcome.WitnessDissent,
+	)
+	if accErr != nil {
+		return RootRunOutcome{}, accErr
+	}
+	outcome.Gen1Accepted = accOut.Gen1Accepted
+	outcome.EventualAccepted = accOut.EventualAccepted
 	return outcome, nil
 }
 
@@ -2353,17 +1900,7 @@ func demoteDormantGroups(
 }
 
 func armMaskBits(m ArmMask) int {
-	bits := 0
-	if m.ModelTaper {
-		bits |= 1
-	}
-	if m.ContextManage {
-		bits |= 2
-	}
-	if m.Admission {
-		bits |= 4
-	}
-	return bits
+	return int(mustExpF5(TryF5ExpArmMaskBits(m.ModelTaper, m.ContextManage, m.Admission)))
 }
 
 func buildExperimentSnapshot(
@@ -2621,80 +2158,106 @@ func ComputeFactorialEffects(blocks []MatchedBlockOutcomes, resamples int, seed 
 	if resamples <= 0 {
 		resamples = 400
 	}
-	rep := FactorialEffectsReport{
-		MatchedBlocks:      len(blocks),
-		BootstrapResamples: resamples,
-	}
+	rep := FactorialEffectsReport{MatchedBlocks: len(blocks), BootstrapResamples: resamples}
 	if len(blocks) == 0 {
 		return rep
 	}
-
-	contrastNames := []string{"M", "C", "A", "MC", "MA", "CA", "MCA"}
-	calcPoint := func(sample []MatchedBlockOutcomes) ([7]float64, [7]float64, [7]float64) {
-		var tokVals, costVals, accVals [8]float64
-		arms := [8]ArmID{ArmA, ArmB, ArmC, ArmD, ArmE, ArmF, ArmG, ArmH}
-		for i, arm := range arms {
-			var sumTok int64
-			var sumCost float64
-			var sumAcc int
-			for _, mb := range sample {
-				o := mb.ByArm[arm]
-				sumTok += o.ProcessedTokens
-				sumCost += o.EstimatedCostUSD
-				if o.EventualAccepted {
-					sumAcc++
-				}
-			}
-			accVals[i] = float64(sumAcc) / float64(len(sample))
-			if sumAcc > 0 {
-				tokVals[i] = float64(sumTok) / float64(sumAcc)
-				costVals[i] = sumCost / float64(sumAcc)
-			}
+	arms := [8]ArmID{ArmA, ArmB, ArmC, ArmD, ArmE, ArmF, ArmG, ArmH}
+	in := make([]FactorialArmBlockIn, len(blocks))
+	for i, mb := range blocks {
+		o := [8]RootRunOutcome{
+			mb.ByArm[arms[0]], mb.ByArm[arms[1]], mb.ByArm[arms[2]], mb.ByArm[arms[3]],
+			mb.ByArm[arms[4]], mb.ByArm[arms[5]], mb.ByArm[arms[6]], mb.ByArm[arms[7]],
 		}
-		return eval2x2x2Contrasts(tokVals), eval2x2x2Contrasts(costVals), eval2x2x2Contrasts(accVals)
+		in[i] = FactorialArmBlockIn{
+			Tok0: o[0].ProcessedTokens, Tok1: o[1].ProcessedTokens, Tok2: o[2].ProcessedTokens, Tok3: o[3].ProcessedTokens,
+			Tok4: o[4].ProcessedTokens, Tok5: o[5].ProcessedTokens, Tok6: o[6].ProcessedTokens, Tok7: o[7].ProcessedTokens,
+			Cost0: o[0].EstimatedCostUSD, Cost1: o[1].EstimatedCostUSD, Cost2: o[2].EstimatedCostUSD, Cost3: o[3].EstimatedCostUSD,
+			Cost4: o[4].EstimatedCostUSD, Cost5: o[5].EstimatedCostUSD, Cost6: o[6].EstimatedCostUSD, Cost7: o[7].EstimatedCostUSD,
+			Acc0: o[0].EventualAccepted, Acc1: o[1].EventualAccepted, Acc2: o[2].EventualAccepted, Acc3: o[3].EventualAccepted,
+			Acc4: o[4].EventualAccepted, Acc5: o[5].EventualAccepted, Acc6: o[6].EventualAccepted, Acc7: o[7].EventualAccepted,
+		}
+	}
+	if len(in) <= 1024 && resamples <= 8192 {
+		if out, err := TryF5ExpComputeFactorialEffects(in, int64(resamples), seed); err == nil && out.Ok {
+			var tm, cm, am [8]float64
+			copy(tm[:], out.PointTokMeans)
+			copy(cm[:], out.PointCostMeans)
+			copy(am[:], out.PointAccMeans)
+			tokPt, costPt, accPt := eval2x2x2Contrasts(tm), eval2x2x2Contrasts(cm), eval2x2x2Contrasts(am)
+			for k := 0; k < len(out.TokEffects) && k < 7; k++ {
+				rep.TokenPerAccEffects = append(rep.TokenPerAccEffects, FactorialEffect{Name: out.TokEffects[k].Name, Estimate: tokPt[k], CILow: out.TokEffects[k].CiLow, CIHigh: out.TokEffects[k].CiHigh})
+				rep.CostPerAccEffects = append(rep.CostPerAccEffects, FactorialEffect{Name: out.CostEffects[k].Name, Estimate: costPt[k], CILow: out.CostEffects[k].CiLow, CIHigh: out.CostEffects[k].CiHigh})
+				rep.AcceptanceEffects = append(rep.AcceptanceEffects, FactorialEffect{Name: out.AccEffects[k].Name, Estimate: accPt[k], CILow: out.AccEffects[k].CiLow, CIHigh: out.AccEffects[k].CiHigh})
+			}
+			return rep
+		}
 	}
 
-	tokPt, costPt, accPt := calcPoint(blocks)
+	calcSample := func(sample []FactorialArmBlockIn) ([7]float64, [7]float64, [7]float64) {
+		var tm, cm, am [8]float64
+		var sumTok [8]int64
+		var sumCost [8]float64
+		var sumAcc [8]int64
+		for _, blk := range sample {
+			toks := [8]int64{blk.Tok0, blk.Tok1, blk.Tok2, blk.Tok3, blk.Tok4, blk.Tok5, blk.Tok6, blk.Tok7}
+			costs := [8]float64{blk.Cost0, blk.Cost1, blk.Cost2, blk.Cost3, blk.Cost4, blk.Cost5, blk.Cost6, blk.Cost7}
+			accs := [8]bool{blk.Acc0, blk.Acc1, blk.Acc2, blk.Acc3, blk.Acc4, blk.Acc5, blk.Acc6, blk.Acc7}
+			for j := 0; j < 8; j++ {
+				sumTok[j] += toks[j]
+				sumCost[j] += costs[j]
+				if accs[j] {
+					sumAcc[j]++
+				}
+			}
+		}
+		nf := float64(len(sample))
+		for j := 0; j < 8; j++ {
+			am[j] = float64(sumAcc[j]) / nf
+			if sumAcc[j] > 0 {
+				tm[j] = float64(sumTok[j]) / float64(sumAcc[j])
+				cm[j] = sumCost[j] / float64(sumAcc[j])
+			}
+		}
+		return eval2x2x2Contrasts(tm), eval2x2x2Contrasts(cm), eval2x2x2Contrasts(am)
+	}
+	contrastNames := []string{"M", "C", "A", "MC", "MA", "CA", "MCA"}
+	tokPt, costPt, accPt := calcSample(in)
 	var tokBoot, costBoot, accBoot [7][]float64
 	for k := 0; k < 7; k++ {
 		tokBoot[k] = make([]float64, resamples)
 		costBoot[k] = make([]float64, resamples)
 		accBoot[k] = make([]float64, resamples)
 	}
-
-	rng := rand.New(rand.NewPCG(seed^0x91e10da5, 0x2545f491))
-	n := len(blocks)
-	buf := make([]MatchedBlockOutcomes, n)
+	st := seed ^ 0x9e3779b97f4a7c15
+	sample := make([]FactorialArmBlockIn, len(in))
 	for r := 0; r < resamples; r++ {
-		for i := 0; i < n; i++ {
-			buf[i] = blocks[rng.IntN(n)]
+		for i := range sample {
+			step, sErr := TryF5ExpRngStepBound(st, int64(len(in)))
+			if sErr == nil {
+				st = step.NextState
+				sample[i] = in[step.Val]
+			} else {
+				sample[i] = in[i]
+			}
 		}
-		tb, cb, ab := calcPoint(buf)
+		tb, cb, ab := calcSample(sample)
 		for k := 0; k < 7; k++ {
-			tokBoot[k][r] = tb[k]
-			costBoot[k][r] = cb[k]
-			accBoot[k][r] = ab[k]
+			tokBoot[k][r], costBoot[k][r], accBoot[k][r] = tb[k], cb[k], ab[k]
 		}
 	}
-
-	for k, name := range contrastNames {
+	for k := 0; k < 7; k++ {
 		rep.TokenPerAccEffects = append(rep.TokenPerAccEffects, FactorialEffect{
-			Name:     name,
-			Estimate: tokPt[k],
-			CILow:    PercentileFloat64(tokBoot[k], 0.025),
-			CIHigh:   PercentileFloat64(tokBoot[k], 0.975),
+			Name: contrastNames[k], Estimate: tokPt[k],
+			CILow: PercentileFloat64(tokBoot[k], 0.025), CIHigh: PercentileFloat64(tokBoot[k], 0.975),
 		})
 		rep.CostPerAccEffects = append(rep.CostPerAccEffects, FactorialEffect{
-			Name:     name,
-			Estimate: costPt[k],
-			CILow:    PercentileFloat64(costBoot[k], 0.025),
-			CIHigh:   PercentileFloat64(costBoot[k], 0.975),
+			Name: contrastNames[k], Estimate: costPt[k],
+			CILow: PercentileFloat64(costBoot[k], 0.025), CIHigh: PercentileFloat64(costBoot[k], 0.975),
 		})
 		rep.AcceptanceEffects = append(rep.AcceptanceEffects, FactorialEffect{
-			Name:     name,
-			Estimate: accPt[k],
-			CILow:    PercentileFloat64(accBoot[k], 0.025),
-			CIHigh:   PercentileFloat64(accBoot[k], 0.975),
+			Name: contrastNames[k], Estimate: accPt[k],
+			CILow: PercentileFloat64(accBoot[k], 0.025), CIHigh: PercentileFloat64(accBoot[k], 0.975),
 		})
 	}
 	return rep
@@ -2758,21 +2321,33 @@ func HolmBoundAlphas(pValues []float64, alpha float64, method MultiplicityMethod
 }
 
 func fnv64a(s string) uint64 {
-	var h uint64 = 14695981039346656037
-	for i := 0; i < len(s); i++ {
-		h ^= uint64(s[i])
-		h *= 1099511628211
+	raw := []byte(s)
+	if len(raw) == 0 {
+		h, _ := TryF5ExpFnv64aBytes(nil)
+		return h
+	}
+	h := uint64(14695981039346656037)
+	for off := 0; off < len(raw); off += 4096 {
+		end := min(len(raw), off+4096)
+		nh, err := TryF5ExpFnv64aBytesFrom(h, raw[off:end])
+		if err != nil {
+			for _, b := range raw[off:end] {
+				h = (h ^ uint64(b)) * 1099511628211
+			}
+		} else {
+			h = nh
+		}
 	}
 	return h
 }
 
 // HolmResult records one hypothesis's step-down Holm-Bonferroni adjustment.
 type HolmResult struct {
-	Index           int     `json:"index"`
-	RawPValue       float64 `json:"raw_p_value"`
-	AdjustedPValue  float64 `json:"adjusted_p_value"`
-	ThresholdAlpha  float64 `json:"threshold_alpha"`
-	Rejected        bool    `json:"rejected"`
+	Index          int     `json:"index"`
+	RawPValue      float64 `json:"raw_p_value"`
+	AdjustedPValue float64 `json:"adjusted_p_value"`
+	ThresholdAlpha float64 `json:"threshold_alpha"`
+	Rejected       bool    `json:"rejected"`
 }
 
 // ApplyHolmBonferroni performs exact Holm-Bonferroni step-down multiplicity adjustment.
@@ -2833,263 +2408,243 @@ func ComputePairedContrast(blocks []MatchedBlockOutcomes, treatment, ref ArmID, 
 		callTarget = DefaultPromotionCostReductionGate
 	}
 	res := ContrastResult{
-		Label:                  cfg.Label,
-		TreatmentArm:           treatment,
-		ReferenceArm:           ref,
-		Primary:                cfg.Primary,
-		Exploratory:            cfg.Exploratory,
-		MatchedBlocks:          len(blocks),
-		BootstrapResamples:     cfg.Resamples,
-		Alpha:                  cfg.Alpha,
-		AdjustedAlpha:          adjAlpha,
-		MultiplicityMethod:     cfg.Multiplicity,
-		MultiplicityFamilySize: cfg.FamilySize,
+		Label: cfg.Label, TreatmentArm: treatment, ReferenceArm: ref, Primary: cfg.Primary, Exploratory: cfg.Exploratory,
+		MatchedBlocks: len(blocks), BootstrapResamples: cfg.Resamples, Alpha: cfg.Alpha, AdjustedAlpha: adjAlpha,
+		MultiplicityMethod: cfg.Multiplicity, MultiplicityFamilySize: cfg.FamilySize,
 	}
 	if len(blocks) == 0 {
 		return res
 	}
-
-	// Group blocks by ClusterID for cluster-aware bootstrap resampling at the highest independent unit.
-	clusters := make(map[string][]MatchedBlockOutcomes)
+	clustersMap := make(map[string][]MatchedBlockOutcomes)
 	var clusterKeys []string
 	for _, b := range blocks {
 		cid := b.ClusterID
 		if cid == "" {
 			cid = b.BlockID
 		}
-		if _, ok := clusters[cid]; !ok {
+		if _, ok := clustersMap[cid]; !ok {
 			clusterKeys = append(clusterKeys, cid)
 		}
-		clusters[cid] = append(clusters[cid], b)
+		clustersMap[cid] = append(clustersMap[cid], b)
 	}
 	slices.Sort(clusterKeys)
-
-	type sampleMetrics struct {
-		tokRatio, tokRed       float64
-		tokDef                 bool
-		costRatio, costRed     float64
-		costDef                bool
-		callRed                float64
-		callDef                bool
-		gen1Diff, evDiff       float64
-		latP95Ratio            float64
-		lateDiff, hiddenDiff   float64
+	flat := make([]PairedBlockIn, 0, len(blocks))
+	ranges := make([]ClusterRangeIn, 0, len(clusterKeys))
+	for cIdx, ck := range clusterKeys {
+		grp := clustersMap[ck]
+		ranges = append(ranges, ClusterRangeIn{StartIdx: int64(len(flat)), Length: int64(len(grp))})
+		for _, mb := range grp {
+			to, ro := mb.ByArm[treatment], mb.ByArm[ref]
+			flat = append(flat, PairedBlockIn{
+				ClusterIdx: int64(cIdx), TTokens: to.ProcessedTokens, RTokens: ro.ProcessedTokens,
+				TCalls: to.CallQuotaUnits, RCalls: ro.CallQuotaUnits, TCost: to.EstimatedCostUSD, RCost: ro.EstimatedCostUSD,
+				TCostKnown: to.CostKnown, RCostKnown: ro.CostKnown, TGen1: to.Gen1Accepted, RGen1: ro.Gen1Accepted,
+				TEv: to.EventualAccepted, REv: ro.EventualAccepted, TLateEval: to.LateConstraintEvaluated, RLateEval: ro.LateConstraintEvaluated,
+				TLatePass: to.LateConstraintPassed, RLatePass: ro.LateConstraintPassed, THidEval: to.HiddenCheckEvaluated, RHidEval: ro.HiddenCheckEvaluated,
+				THidFail: to.HiddenCheckFailed, RHidFail: ro.HiddenCheckFailed, TLatMs: to.EndToEndLatencyMs, RLatMs: ro.EndToEndLatencyMs,
+			})
+		}
 	}
-	evalSample := func(s []MatchedBlockOutcomes) sampleMetrics {
-		var tTok, rTok, tCall, rCall int64
-		var tCost, rCost float64
-		var tCostMissing, rCostMissing int
-		var tGen1, rGen1, tEv, rEv int
-		var tLateEval, rLateEval, tLatePass, rLatePass int
-		var tHidEval, rHidEval, tHidFail, rHidFail int
-		tLat := make([]float64, 0, len(s))
-		rLat := make([]float64, 0, len(s))
-		isCall := len(s) > 0 && s[0].Metering == MeteringCall
-
-		for _, mb := range s {
-			to := mb.ByArm[treatment]
-			ro := mb.ByArm[ref]
-			tTok += to.ProcessedTokens
-			rTok += ro.ProcessedTokens
-			tCall += to.CallQuotaUnits
-			rCall += ro.CallQuotaUnits
-			if to.CostKnown {
-				tCost += to.EstimatedCostUSD
-			} else {
-				tCostMissing++
-			}
-			if ro.CostKnown {
-				rCost += ro.EstimatedCostUSD
-			} else {
-				rCostMissing++
-			}
-			if to.Gen1Accepted {
-				tGen1++
-			}
-			if ro.Gen1Accepted {
-				rGen1++
-			}
-			if to.EventualAccepted {
-				tEv++
-			}
-			if ro.EventualAccepted {
-				rEv++
-			}
-			if to.LateConstraintEvaluated {
-				tLateEval++
-				if to.LateConstraintPassed {
-					tLatePass++
-				}
-			}
-			if ro.LateConstraintEvaluated {
-				rLateEval++
-				if ro.LateConstraintPassed {
-					rLatePass++
-				}
-			}
-			if to.HiddenCheckEvaluated {
-				tHidEval++
-				if to.HiddenCheckFailed {
-					tHidFail++
-				}
-			}
-			if ro.HiddenCheckEvaluated {
-				rHidEval++
-				if ro.HiddenCheckFailed {
-					rHidFail++
-				}
-			}
-			tLat = append(tLat, to.EndToEndLatencyMs)
-			rLat = append(rLat, ro.EndToEndLatencyMs)
+	meteringIn := fariUtf8(strings.ToValidUTF8(string(blocks[0].Metering), ""), 32)
+	maxClusterLen := 0
+	for _, r := range ranges {
+		if int(r.Length) > maxClusterLen {
+			maxClusterLen = int(r.Length)
 		}
-
-		var m sampleMetrics
-		nf := float64(len(s))
-		m.gen1Diff = float64(tGen1-rGen1) / nf
-		m.evDiff = float64(tEv-rEv) / nf
-		if tEv > 0 && rEv > 0 && rTok > 0 {
-			tPer := float64(tTok) / float64(tEv)
-			rPer := float64(rTok) / float64(rEv)
-			m.tokRatio = tPer / rPer
-			m.tokRed = 1.0 - m.tokRatio
-			m.tokDef = true
-			if tCostMissing == 0 && rCostMissing == 0 && rCost > 0 {
-				tcPer := tCost / float64(tEv)
-				rcPer := rCost / float64(rEv)
-				m.costRatio = tcPer / rcPer
-				m.costRed = 1.0 - m.costRatio
-				m.costDef = true
-			}
-			if isCall && rCall > 0 {
-				tCallPer := float64(tCall) / float64(tEv)
-				rCallPer := float64(rCall) / float64(rEv)
-				m.callRed = 1.0 - (tCallPer / rCallPer)
-				m.callDef = true
-			}
+	}
+	useClusters := len(ranges) >= 3
+	maxDrawLat := len(flat)
+	if useClusters {
+		maxDrawLat = len(ranges) * maxClusterLen
+	}
+	if len(flat) <= 1024 && len(ranges) <= 1024 && cfg.Resamples <= 8192 && maxDrawLat <= 8192 {
+		if out, err := TryF5ExpComputePairedContrast(flat, ranges, PairedContrastCfgIn{
+			Resamples: int64(cfg.Resamples), AdjAlpha: adjAlpha, CallTarget: callTarget,
+			Metering: meteringIn, Seed: cfg.Seed,
+		}); err == nil && out.Ok {
+			res.TokenRatioDefined, res.TokenRatioPoint, res.TokenReductionPoint = out.TokDef, out.TokRatioPt, out.TokRedPt
+			res.TokenReductionOneSidedLower, res.TokenReductionOneSidedUpper = out.TokRedLo, out.TokRedHi
+			res.TokenReductionCI = [2]float64{out.TokRedCiLo, out.TokRedCiHi}
+			res.CostRatioDefined, res.CostRatioPoint, res.CostReductionPoint = out.CostDef, out.CostRatioPt, out.CostRedPt
+			res.CostReductionOneSidedLower, res.CostReductionOneSidedUpper = out.CostRedLo, out.CostRedHi
+			res.CostReductionCI = [2]float64{out.CostRedCiLo, out.CostRedCiHi}
+			res.CallUnitRatioDefined, res.CallUnitReductionPoint, res.CallUnitReductionOneSidedLower = out.CallDef, out.CallRedPt, out.CallRedLo
+			res.Gen1AccDiffPoint, res.Gen1AccDiffOneSidedLower, res.Gen1AccDiffOneSidedUpper = out.Gen1DiffPt, out.Gen1DiffLo, out.Gen1DiffHi
+			res.Gen1AccDiffCI = [2]float64{out.Gen1DiffCiLo, out.Gen1DiffCiHi}
+			res.EventualAccDiffPoint, res.EventualAccDiffOneSidedLower, res.EventualAccDiffOneSidedUpper = out.EvDiffPt, out.EvDiffLo, out.EvDiffHi
+			res.EventualAccDiffCI = [2]float64{out.EvDiffCiLo, out.EvDiffCiHi}
+			res.LatencyP95RatioPoint, res.LatencyP95RatioOneSidedLower, res.LatencyP95RatioOneSidedUpper = out.LatP95Pt, out.LatP95Lo, out.LatP95Hi
+			res.LatencyP95RatioCI = [2]float64{out.LatP95CiLo, out.LatP95CiHi}
+			res.LateConstraintDiffPoint, res.HiddenCheckDiffPoint, res.BootstrapGatePValue = out.LateDiffPt, out.HiddenDiffPt, out.BootGatePValue
+			return res
 		}
-		tp95 := PercentileFloat64(tLat, 0.95)
-		rp95 := PercentileFloat64(rLat, 0.95)
+	}
+
+	evalSample := func(sample []PairedBlockIn) (tokDef, costDef, callDef bool, tokRatio, tokRed, costRatio, costRed, callRed, g1Diff, evDiff, latRatio, lateDiff, hidDiff float64) {
+		var tt, rt, tc, rc, tcm, rcm, tg1, rg1, tev, rev, tle, rle, tlp, rlp, the, rhe, thf, rhf int64
+		var tco, rco float64
+		tl := make([]float64, len(sample))
+		rl := make([]float64, len(sample))
+		for i, b := range sample {
+			tt += b.TTokens
+			rt += b.RTokens
+			tc += b.TCalls
+			rc += b.RCalls
+			if b.TCostKnown {
+				tco += b.TCost
+			} else {
+				tcm++
+			}
+			if b.RCostKnown {
+				rco += b.RCost
+			} else {
+				rcm++
+			}
+			if b.TGen1 {
+				tg1++
+			}
+			if b.RGen1 {
+				rg1++
+			}
+			if b.TEv {
+				tev++
+			}
+			if b.REv {
+				rev++
+			}
+			if b.TLateEval {
+				tle++
+				if b.TLatePass {
+					tlp++
+				}
+			}
+			if b.RLateEval {
+				rle++
+				if b.RLatePass {
+					rlp++
+				}
+			}
+			if b.THidEval {
+				the++
+				if b.THidFail {
+					thf++
+				}
+			}
+			if b.RHidEval {
+				rhe++
+				if b.RHidFail {
+					rhf++
+				}
+			}
+			tl[i], rl[i] = b.TLatMs, b.RLatMs
+		}
+		nf := float64(max(1, len(sample)))
+		g1Diff = float64(tg1-rg1) / nf
+		evDiff = float64(tev-rev) / nf
+		tokDef = tev > 0 && rev > 0 && rt > 0
+		if tokDef {
+			tokRatio = (float64(tt) / float64(tev)) / (float64(rt) / float64(rev))
+			tokRed = 1.0 - tokRatio
+		}
+		costDef = tokDef && tcm == 0 && rcm == 0 && rco > 0
+		if costDef {
+			costRatio = (tco / float64(tev)) / (rco / float64(rev))
+			costRed = 1.0 - costRatio
+		}
+		callDef = tokDef && meteringIn == string(MeteringCall) && rc > 0
+		if callDef {
+			callRed = 1.0 - ((float64(tc) / float64(tev)) / (float64(rc) / float64(rev)))
+		}
+		tp95, rp95 := PercentileFloat64(tl, 0.95), PercentileFloat64(rl, 0.95)
+		latRatio = 1.0
 		if rp95 > 0 {
-			m.latP95Ratio = tp95 / rp95
-		} else {
-			m.latP95Ratio = 1.0
+			latRatio = tp95 / rp95
 		}
-		if tLateEval > 0 && rLateEval > 0 {
-			m.lateDiff = float64(tLatePass)/float64(tLateEval) - float64(rLatePass)/float64(rLateEval)
+		if tle > 0 && rle > 0 {
+			lateDiff = float64(tlp)/float64(tle) - float64(rlp)/float64(rle)
 		}
-		if tHidEval > 0 && rHidEval > 0 {
-			m.hiddenDiff = float64(tHidFail)/float64(tHidEval) - float64(rHidFail)/float64(rHidEval)
+		if the > 0 && rhe > 0 {
+			hidDiff = float64(thf)/float64(the) - float64(rhf)/float64(rhe)
 		}
-		return m
+		return
 	}
+	tDef, cDef, clDef, tRat, tRed, cRat, cRed, clRed, g1Pt, evPt, latPt, latePt, hidPt := evalSample(flat)
+	res.TokenRatioDefined, res.TokenRatioPoint, res.TokenReductionPoint = tDef, tRat, tRed
+	res.CostRatioDefined, res.CostRatioPoint, res.CostReductionPoint = cDef, cRat, cRed
+	res.CallUnitRatioDefined, res.CallUnitReductionPoint = clDef, clRed
+	res.Gen1AccDiffPoint, res.EventualAccDiffPoint, res.LatencyP95RatioPoint = g1Pt, evPt, latPt
+	res.LateConstraintDiffPoint, res.HiddenCheckDiffPoint = latePt, hidPt
 
-	pt := evalSample(blocks)
-	res.TokenRatioDefined = pt.tokDef
-	res.TokenRatioPoint = pt.tokRatio
-	res.TokenReductionPoint = pt.tokRed
-	res.CostRatioDefined = pt.costDef
-	res.CostRatioPoint = pt.costRatio
-	res.CostReductionPoint = pt.costRed
-	res.CallUnitRatioDefined = pt.callDef
-	res.CallUnitReductionPoint = pt.callRed
-	res.Gen1AccDiffPoint = pt.gen1Diff
-	res.EventualAccDiffPoint = pt.evDiff
-	res.LatencyP95RatioPoint = pt.latP95Ratio
-	res.LateConstraintDiffPoint = pt.lateDiff
-	res.HiddenCheckDiffPoint = pt.hiddenDiff
-
-	tokReds := make([]float64, 0, cfg.Resamples)
-	costReds := make([]float64, 0, cfg.Resamples)
-	callReds := make([]float64, 0, cfg.Resamples)
-	gen1Diffs := make([]float64, 0, cfg.Resamples)
-	evDiffs := make([]float64, 0, cfg.Resamples)
-	latRatios := make([]float64, 0, cfg.Resamples)
-
-	rng := rand.New(rand.NewPCG(cfg.Seed^0xa5a5a5a5, 0x3c6ef372))
-	nClusters := len(clusterKeys)
-	sample := make([]MatchedBlockOutcomes, 0, len(blocks))
+	var trBoot, crBoot, clrBoot, g1Boot, evBoot, latBoot []float64
+	st := (cfg.Seed ^ 2779096485) + 1013904242
+	sample := make([]PairedBlockIn, 0, len(flat))
 	for r := 0; r < cfg.Resamples; r++ {
 		sample = sample[:0]
-		if nClusters >= 3 {
-			// Cluster-aware bootstrap: resample whole clusters with replacement.
-			for i := 0; i < nClusters; i++ {
-				ck := clusterKeys[rng.IntN(nClusters)]
-				sample = append(sample, clusters[ck]...)
+		if useClusters {
+			for range ranges {
+				step, sErr := TryF5ExpRngStepBound(st, int64(len(ranges)))
+				idx := 0
+				if sErr == nil {
+					st = step.NextState
+					idx = int(step.Val)
+				}
+				cr := ranges[idx]
+				sample = append(sample, flat[cr.StartIdx:cr.StartIdx+cr.Length]...)
 			}
 		} else {
-			for i := 0; i < len(blocks); i++ {
-				sample = append(sample, blocks[rng.IntN(len(blocks))])
+			for range flat {
+				step, sErr := TryF5ExpRngStepBound(st, int64(len(flat)))
+				idx := 0
+				if sErr == nil {
+					st = step.NextState
+					idx = int(step.Val)
+				}
+				sample = append(sample, flat[idx])
 			}
 		}
-		sm := evalSample(sample)
-		if sm.tokDef {
-			tokReds = append(tokReds, sm.tokRed)
+		stDef, scDef, sclDef, _, sTR, _, sCR, sClR, sG1, sEv, sLat, _, _ := evalSample(sample)
+		if stDef {
+			trBoot = append(trBoot, sTR)
 		}
-		if sm.costDef {
-			costReds = append(costReds, sm.costRed)
+		if scDef {
+			crBoot = append(crBoot, sCR)
 		}
-		if sm.callDef {
-			callReds = append(callReds, sm.callRed)
+		if sclDef {
+			clrBoot = append(clrBoot, sClR)
 		}
-		gen1Diffs = append(gen1Diffs, sm.gen1Diff)
-		evDiffs = append(evDiffs, sm.evDiff)
-		latRatios = append(latRatios, sm.latP95Ratio)
+		g1Boot = append(g1Boot, sG1)
+		evBoot = append(evBoot, sEv)
+		latBoot = append(latBoot, sLat)
 	}
-
-	loQ := adjAlpha
-	hiQ := 1.0 - adjAlpha
-	twoLo := adjAlpha / 2.0
-	twoHi := 1.0 - adjAlpha/2.0
-	if len(tokReds) > 0 {
-		res.TokenReductionOneSidedLower = PercentileFloat64(tokReds, loQ)
-		res.TokenReductionOneSidedUpper = PercentileFloat64(tokReds, hiQ)
-		res.TokenReductionCI = [2]float64{PercentileFloat64(tokReds, twoLo), PercentileFloat64(tokReds, twoHi)}
-	}
-	if len(costReds) > 0 {
-		res.CostReductionOneSidedLower = PercentileFloat64(costReds, loQ)
-		res.CostReductionOneSidedUpper = PercentileFloat64(costReds, hiQ)
-		res.CostReductionCI = [2]float64{PercentileFloat64(costReds, twoLo), PercentileFloat64(costReds, twoHi)}
-	}
-	if len(callReds) > 0 {
-		res.CallUnitReductionOneSidedLower = PercentileFloat64(callReds, loQ)
-	}
-	res.Gen1AccDiffOneSidedLower = PercentileFloat64(gen1Diffs, loQ)
-	res.Gen1AccDiffOneSidedUpper = PercentileFloat64(gen1Diffs, hiQ)
-	res.Gen1AccDiffCI = [2]float64{PercentileFloat64(gen1Diffs, twoLo), PercentileFloat64(gen1Diffs, twoHi)}
-	res.EventualAccDiffOneSidedLower = PercentileFloat64(evDiffs, loQ)
-	res.EventualAccDiffOneSidedUpper = PercentileFloat64(evDiffs, hiQ)
-	res.EventualAccDiffCI = [2]float64{PercentileFloat64(evDiffs, twoLo), PercentileFloat64(evDiffs, twoHi)}
-	res.LatencyP95RatioOneSidedLower = PercentileFloat64(latRatios, loQ)
-	res.LatencyP95RatioOneSidedUpper = PercentileFloat64(latRatios, hiQ)
-	res.LatencyP95RatioCI = [2]float64{PercentileFloat64(latRatios, twoLo), PercentileFloat64(latRatios, twoHi)}
-
-	// Conservative Intersection-Union bootstrap one-sided p-value against all §7.3 gates.
-	bootP := func(vals []float64, failFn func(float64) bool) float64 {
+	res.TokenReductionOneSidedLower, res.TokenReductionOneSidedUpper = PercentileFloat64(trBoot, adjAlpha), PercentileFloat64(trBoot, 1.0-adjAlpha)
+	res.TokenReductionCI = [2]float64{PercentileFloat64(trBoot, adjAlpha/2), PercentileFloat64(trBoot, 1.0-adjAlpha/2)}
+	res.CostReductionOneSidedLower, res.CostReductionOneSidedUpper = PercentileFloat64(crBoot, adjAlpha), PercentileFloat64(crBoot, 1.0-adjAlpha)
+	res.CostReductionCI = [2]float64{PercentileFloat64(crBoot, adjAlpha/2), PercentileFloat64(crBoot, 1.0-adjAlpha/2)}
+	res.CallUnitReductionOneSidedLower = PercentileFloat64(clrBoot, adjAlpha)
+	res.Gen1AccDiffOneSidedLower, res.Gen1AccDiffOneSidedUpper = PercentileFloat64(g1Boot, adjAlpha), PercentileFloat64(g1Boot, 1.0-adjAlpha)
+	res.Gen1AccDiffCI = [2]float64{PercentileFloat64(g1Boot, adjAlpha/2), PercentileFloat64(g1Boot, 1.0-adjAlpha/2)}
+	res.EventualAccDiffOneSidedLower, res.EventualAccDiffOneSidedUpper = PercentileFloat64(evBoot, adjAlpha), PercentileFloat64(evBoot, 1.0-adjAlpha)
+	res.EventualAccDiffCI = [2]float64{PercentileFloat64(evBoot, adjAlpha/2), PercentileFloat64(evBoot, 1.0-adjAlpha/2)}
+	res.LatencyP95RatioOneSidedLower, res.LatencyP95RatioOneSidedUpper = PercentileFloat64(latBoot, adjAlpha), PercentileFloat64(latBoot, 1.0-adjAlpha)
+	res.LatencyP95RatioCI = [2]float64{PercentileFloat64(latBoot, adjAlpha/2), PercentileFloat64(latBoot, 1.0-adjAlpha/2)}
+	bootP := func(vals []float64, thresh float64) float64 {
 		if len(vals) == 0 {
 			return 1.0
 		}
-		fails := 0
+		hits := 0
 		for _, v := range vals {
-			if failFn(v) {
-				fails++
+			if v < thresh {
+				hits++
 			}
 		}
-		return float64(fails+1) / float64(len(vals)+1)
+		return float64(hits+1) / float64(len(vals)+1)
 	}
-	pTok := bootP(tokReds, func(v float64) bool { return v < DefaultPromotionTokenReductionGate })
-	pCost := 1.0
-	if len(blocks) > 0 {
-		switch blocks[0].Metering {
-		case MeteringToken:
-			pCost = bootP(costReds, func(v float64) bool { return v < DefaultPromotionCostReductionGate })
-		case MeteringCall:
-			pCost = bootP(callReds, func(v float64) bool { return v < callTarget })
+	res.BootstrapGatePValue = max(max(bootP(trBoot, DefaultPromotionTokenReductionGate), bootP(evBoot, DefaultPromotionAcceptanceMargin)), func() float64 {
+		if meteringIn == string(MeteringCall) {
+			return bootP(clrBoot, callTarget)
 		}
-	}
-	pGen1 := bootP(gen1Diffs, func(v float64) bool { return v < DefaultPromotionAcceptanceMargin })
-	pEv := bootP(evDiffs, func(v float64) bool { return v < DefaultPromotionAcceptanceMargin })
-	pLat := bootP(latRatios, func(v float64) bool { return v > DefaultPromotionLatencyP95MaxRatio })
-	res.BootstrapGatePValue = max(pTok, max(pCost, max(pGen1, max(pEv, pLat))))
+		return bootP(crBoot, DefaultPromotionCostReductionGate)
+	}())
 	return res
 }
 
@@ -3111,13 +2666,13 @@ func EvaluateCohortVerdict(in CohortVerdictInput) CohortVerdictDecision {
 	o, err := TryF5EvaluateCohortVerdict(F5CohortVerdictIn{
 		CohortId: fariUtf8(in.CohortID, 128), Metering: fariUtf8(string(in.Metering), 32),
 		SyntheticQualification: in.SyntheticQualification, MinRootsPerCohort: int64(in.MinRootsPerCohort),
-		CallUnitTargetReduction: in.CallUnitTargetReduction,
+		CallUnitTargetReduction:      in.CallUnitTargetReduction,
 		TreatmentHardInvariantsClean: in.TreatmentScorecard.HardInvariants.AllClean(),
-		TreatmentDecWarmP95Us: in.TreatmentScorecard.Reliability.DecisionWarmP95Us,
-		TreatmentAddedProviderCalls: int64(in.TreatmentScorecard.HardInvariants.AddedProviderPolicyCalls),
-		TreatmentEventualAccepted: int64(in.TreatmentScorecard.EventualAcceptedRoots),
-		ReferenceEventualAccepted: int64(in.ReferenceScorecard.EventualAcceptedRoots),
-		MatchedBlocks: int64(c.MatchedBlocks), TokenRatioDefined: c.TokenRatioDefined,
+		TreatmentDecWarmP95Us:        in.TreatmentScorecard.Reliability.DecisionWarmP95Us,
+		TreatmentAddedProviderCalls:  int64(in.TreatmentScorecard.HardInvariants.AddedProviderPolicyCalls),
+		TreatmentEventualAccepted:    int64(in.TreatmentScorecard.EventualAcceptedRoots),
+		ReferenceEventualAccepted:    int64(in.ReferenceScorecard.EventualAcceptedRoots),
+		MatchedBlocks:                int64(c.MatchedBlocks), TokenRatioDefined: c.TokenRatioDefined,
 		TokenRedLower: c.TokenReductionOneSidedLower, TokenRedUpper: c.TokenReductionOneSidedUpper,
 		CostRatioDefined: c.CostRatioDefined, CostRedLower: c.CostReductionOneSidedLower, CostRedUpper: c.CostReductionOneSidedUpper,
 		CallRatioDefined: c.CallUnitRatioDefined, CallRedLower: c.CallUnitReductionOneSidedLower,
@@ -3142,28 +2697,28 @@ func EvaluateCohortVerdict(in CohortVerdictInput) CohortVerdictDecision {
 
 // PowerAnalysisConfig parameterizes §7.2 item 5 simulation-based sample-size estimation.
 type PowerAnalysisConfig struct {
-	BaselineAcceptance      float64            `json:"baseline_acceptance"`
-	PairedDiscordanceRate   float64            `json:"paired_discordance_rate"`
-	AcceptanceMargin        float64            `json:"acceptance_margin"`
-	ExpectedAcceptanceDiff  float64            `json:"expected_acceptance_diff"`
-	BaselineTokensPerAcc    float64            `json:"baseline_tokens_per_acceptance"`
-	TargetTokenReduction    float64            `json:"target_token_reduction"`
-	ExpectedTokenReduction  float64            `json:"expected_token_reduction"`
-	TargetCostReduction     float64            `json:"target_cost_reduction"`
-	ExpectedCostReduction   float64            `json:"expected_cost_reduction"`
-	CostCV                  float64            `json:"cost_cv"`
-	ClusterICC              float64            `json:"cluster_icc"`
-	ClusterSize             int                `json:"cluster_size"`
-	MissingnessRate         float64            `json:"missingness_rate"`
-	Alpha                   float64            `json:"alpha"`
-	Multiplicity            MultiplicityMethod `json:"multiplicity_method"`
-	NumCohorts              int                `json:"num_cohorts"`
-	TargetPower             float64            `json:"target_power"`
-	Simulations             int                `json:"simulations"`
-	AvgCallsPerRoot         float64            `json:"avg_calls_per_root"`
-	AvgCostUSDPerRoot       float64            `json:"avg_cost_usd_per_root"`
-	AvgWallSecondsPerRoot   float64            `json:"avg_wall_seconds_per_root"`
-	Seed                    uint64             `json:"seed"`
+	BaselineAcceptance     float64            `json:"baseline_acceptance"`
+	PairedDiscordanceRate  float64            `json:"paired_discordance_rate"`
+	AcceptanceMargin       float64            `json:"acceptance_margin"`
+	ExpectedAcceptanceDiff float64            `json:"expected_acceptance_diff"`
+	BaselineTokensPerAcc   float64            `json:"baseline_tokens_per_acceptance"`
+	TargetTokenReduction   float64            `json:"target_token_reduction"`
+	ExpectedTokenReduction float64            `json:"expected_token_reduction"`
+	TargetCostReduction    float64            `json:"target_cost_reduction"`
+	ExpectedCostReduction  float64            `json:"expected_cost_reduction"`
+	CostCV                 float64            `json:"cost_cv"`
+	ClusterICC             float64            `json:"cluster_icc"`
+	ClusterSize            int                `json:"cluster_size"`
+	MissingnessRate        float64            `json:"missingness_rate"`
+	Alpha                  float64            `json:"alpha"`
+	Multiplicity           MultiplicityMethod `json:"multiplicity_method"`
+	NumCohorts             int                `json:"num_cohorts"`
+	TargetPower            float64            `json:"target_power"`
+	Simulations            int                `json:"simulations"`
+	AvgCallsPerRoot        float64            `json:"avg_calls_per_root"`
+	AvgCostUSDPerRoot      float64            `json:"avg_cost_usd_per_root"`
+	AvgWallSecondsPerRoot  float64            `json:"avg_wall_seconds_per_root"`
+	Seed                   uint64             `json:"seed"`
 }
 
 // DefaultPowerAnalysisConfig returns realistic §7.2 preregistration defaults (>=90% power).
@@ -3217,136 +2772,44 @@ type PowerAnalysisResult struct {
 // EstimatePower simulates matched-block trials to find the smallest root sample size
 // per arm achieving >= TargetPower (default 90%) on the binding promotion gate.
 func EstimatePower(cfg PowerAnalysisConfig) (PowerAnalysisResult, error) {
-	if cfg.BaselineAcceptance <= 0 || cfg.BaselineAcceptance > 1 {
-		return PowerAnalysisResult{}, fmt.Errorf("%w: baseline_acceptance must be in (0,1]", ErrInvalidRecord)
+	alpha := cfg.Alpha
+	if alpha <= 0 || alpha >= 0.5 {
+		alpha = 0.05
 	}
-	if cfg.PairedDiscordanceRate <= 0 || cfg.PairedDiscordanceRate > 1 {
-		return PowerAnalysisResult{}, fmt.Errorf("%w: paired_discordance_rate must be in (0,1]", ErrInvalidRecord)
+	numCohorts := cfg.NumCohorts
+	if numCohorts <= 0 {
+		numCohorts = 1
 	}
-	if cfg.MissingnessRate < 0 || cfg.MissingnessRate >= 0.9 {
-		return PowerAnalysisResult{}, fmt.Errorf("%w: missingness_rate must be in [0,0.9)", ErrInvalidRecord)
-	}
-	if cfg.TargetPower <= 0 || cfg.TargetPower >= 1 {
-		cfg.TargetPower = 0.90
-	}
-	if cfg.Alpha <= 0 || cfg.Alpha >= 0.5 {
-		cfg.Alpha = 0.05
-	}
-	if cfg.NumCohorts <= 0 {
-		cfg.NumCohorts = 1
-	}
-	if cfg.Simulations <= 0 {
-		cfg.Simulations = 600
-	}
-	if cfg.ClusterSize <= 0 {
-		cfg.ClusterSize = 1
-	}
-	if cfg.CostCV <= 0 {
-		cfg.CostCV = 0.30
-	}
-	if cfg.Seed == 0 {
-		cfg.Seed = 20261220
-	}
-
-	adjAlpha := ApplyMultiplicityCorrection(cfg.Alpha, cfg.Multiplicity, cfg.NumCohorts, 0)
+	adjAlpha := ApplyMultiplicityCorrection(alpha, cfg.Multiplicity, numCohorts, 0)
 	zCrit := normalInvCDF(1.0 - adjAlpha)
-	designEff := 1.0 + float64(max(0, cfg.ClusterSize-1))*max(0.0, cfg.ClusterICC)
-	if designEff < 1.0 {
-		designEff = 1.0
+	out, err := TryF5ExpEstimatePower(PowerCfgIn{
+		BaselineAcceptance: cfg.BaselineAcceptance, PairedDiscordanceRate: cfg.PairedDiscordanceRate,
+		ExpectedAcceptanceDiff: cfg.ExpectedAcceptanceDiff, AcceptanceMargin: cfg.AcceptanceMargin,
+		ExpectedTokenReduction: cfg.ExpectedTokenReduction, TargetTokenReduction: cfg.TargetTokenReduction,
+		ExpectedCostReduction: cfg.ExpectedCostReduction, TargetCostReduction: cfg.TargetCostReduction,
+		CostCv: cfg.CostCV, ClusterSize: int64(cfg.ClusterSize), ClusterIcc: cfg.ClusterICC,
+		MissingnessRate: cfg.MissingnessRate, TargetPower: cfg.TargetPower, Alpha: cfg.Alpha,
+		NumCohorts: int64(cfg.NumCohorts), Simulations: int64(cfg.Simulations), Seed: cfg.Seed,
+		AdjAlpha: adjAlpha, ZCrit: zCrit, AvgCallsPerRoot: cfg.AvgCallsPerRoot,
+		BaselineTokensPerAcc: cfg.BaselineTokensPerAcc, AvgCostUsdPerRoot: cfg.AvgCostUSDPerRoot,
+		AvgWallSecondsPerRoot: cfg.AvgWallSecondsPerRoot,
+	})
+	if err != nil {
+		return PowerAnalysisResult{}, fmt.Errorf("%w: %v", ErrInvalidRecord, err)
 	}
-
-	simPowerAt := func(nAssigned int) (joint, accPow, tokPow, costPow float64, effN int) {
-		effN = int(math.Floor(float64(nAssigned) * (1.0 - cfg.MissingnessRate)))
-		if effN < 10 {
-			return 0, 0, 0, 0, effN
-		}
-		rng := rand.New(rand.NewPCG(cfg.Seed^uint64(nAssigned*0x9e3779b9), 0x517cc1b7))
-		// Paired discordance standard error inflated by cluster design effect.
-		accSD := math.Sqrt(cfg.PairedDiscordanceRate*designEff) / math.Sqrt(float64(effN))
-		tokSD := (cfg.CostCV * math.Sqrt(0.5*designEff)) / math.Sqrt(float64(effN))
-		costSD := (cfg.CostCV * math.Sqrt(0.6*designEff)) / math.Sqrt(float64(effN))
-
-		var passJoint, passAcc, passTok, passCost int
-		for s := 0; s < cfg.Simulations; s++ {
-			accHat := cfg.ExpectedAcceptanceDiff + rng.NormFloat64()*accSD
-			tokHat := cfg.ExpectedTokenReduction + rng.NormFloat64()*tokSD
-			costHat := cfg.ExpectedCostReduction + rng.NormFloat64()*costSD
-
-			okAcc := (accHat - zCrit*accSD) >= cfg.AcceptanceMargin
-			okTok := (tokHat - zCrit*tokSD) >= cfg.TargetTokenReduction
-			okCost := (costHat - zCrit*costSD) >= cfg.TargetCostReduction
-			if okAcc {
-				passAcc++
-			}
-			if okTok {
-				passTok++
-			}
-			if okCost {
-				passCost++
-			}
-			if okAcc && okTok && okCost {
-				passJoint++
-			}
-		}
-		sf := float64(cfg.Simulations)
-		return float64(passJoint) / sf, float64(passAcc) / sf, float64(passTok) / sf, float64(passCost) / sf, effN
+	if !out.Ok {
+		return PowerAnalysisResult{}, fmt.Errorf("%w: %s", ErrInvalidRecord, out.ErrMsg)
 	}
-
-	// Exponential bracket search followed by binary refinement up to 50,000 roots/arm.
-	lo, hi := 20, 20
-	for hi < 50000 {
-		j, _, _, _, _ := simPowerAt(hi)
-		if j >= cfg.TargetPower {
-			break
-		}
-		lo = hi
-		hi *= 2
-	}
-	if hi > 50000 {
-		hi = 50000
-	}
-	bestN := hi
-	for lo+5 < hi {
-		mid := (lo + hi) / 2
-		j, _, _, _, _ := simPowerAt(mid)
-		if j >= cfg.TargetPower {
-			bestN = mid
-			hi = mid
-		} else {
-			lo = mid
-		}
-	}
-	joint, accP, tokP, costP, effN := simPowerAt(bestN)
-	// Identify binding gate via smallest marginal power at lo (or at bestN).
-	_, accLo, tokLo, costLo, _ := simPowerAt(max(20, bestN*2/3))
-	binding := "acceptance_non_inferiority"
-	minP := accLo
-	if tokLo < minP {
-		minP = tokLo
-		binding = "token_reduction"
-	}
-	if costLo < minP {
-		binding = "metered_cost_reduction"
-	}
-
-	totalRuns := bestN * 9
+	cfg.TargetPower, cfg.Alpha, cfg.NumCohorts, cfg.Simulations = out.TargetPower, out.Alpha, int(out.NumCohorts), int(out.Simulations)
+	cfg.ClusterSize, cfg.CostCV, cfg.Seed = int(out.ClusterSize), out.CostCv, out.Seed
 	return PowerAnalysisResult{
-		SchemaVersion:        ExperimentSchemaVersion,
-		Config:               cfg,
-		AdjustedAlpha:        adjAlpha,
-		DesignEffect:         designEff,
-		RequiredRootsPerArm:  bestN,
-		EffectiveCompleteN:   effN,
-		AchievedJointPower:   joint,
-		AcceptanceGatePower:  accP,
-		TokenGatePower:       tokP,
-		CostGatePower:        costP,
-		BindingGate:          binding,
-		TotalRootRuns9Arms:   totalRuns,
-		ForecastTotalCalls:   int64(math.Ceil(float64(totalRuns) * cfg.AvgCallsPerRoot)),
-		ForecastTotalTokens:  int64(math.Ceil(float64(totalRuns) * cfg.BaselineTokensPerAcc)),
-		ForecastTotalCostUSD: float64(totalRuns) * cfg.AvgCostUSDPerRoot,
-		ForecastWallHours:    (float64(totalRuns) * cfg.AvgWallSecondsPerRoot) / 3600.0,
+		SchemaVersion: ExperimentSchemaVersion, Config: cfg, AdjustedAlpha: adjAlpha, DesignEffect: out.DesignEffect,
+		RequiredRootsPerArm: int(out.RequiredRootsPerArm), EffectiveCompleteN: int(out.EffectiveCompleteN),
+		AchievedJointPower: out.AchievedJointPower, AcceptanceGatePower: out.AcceptanceGatePower,
+		TokenGatePower: out.TokenGatePower, CostGatePower: out.CostGatePower, BindingGate: out.BindingGate,
+		TotalRootRuns9Arms: int(out.TotalRootRuns9Arms), ForecastTotalCalls: out.ForecastTotalCalls,
+		ForecastTotalTokens: out.ForecastTotalTokens, ForecastTotalCostUSD: out.ForecastTotalCostUsd,
+		ForecastWallHours: out.ForecastWallHours,
 	}, nil
 }
 

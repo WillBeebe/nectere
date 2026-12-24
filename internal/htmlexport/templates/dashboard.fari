@@ -1,0 +1,972 @@
+fari 4
+export stylesheet dashboard
+  rule ":root"
+    token bg_page = "#f6f8fa"
+    token bg_surface = "#ffffff"
+    token bg_subtle = "#f0f3f6"
+    token bg_code = "#f6f8fa"
+    token border = "#d0d7de"
+    token border_strong = "#afb8c1"
+    token text_primary = "#1f2328"
+    token text_secondary = "#59636e"
+    token accent = "#0969da"
+    token accent_bg = "#ddf4ff"
+    token accent_border = "#80ccff"
+    token ok_text = "#116329"
+    token ok_bg = "#dafbe1"
+    token ok_border = "#82e596"
+    token attn_text = "#7d4e00"
+    token attn_bg = "#fff8c5"
+    token attn_border = "#e3c159"
+    token err_text = "#a40e26"
+    token err_bg = "#ffebe9"
+    token err_border = "#ff9c98"
+    token dup_text = "#3b4998"
+    token dup_bg = "#edf2ff"
+    token dup_border = "#b3c4ff"
+    token inv_text = "#9a2c1f"
+    token inv_bg = "#fff1ee"
+    token inv_border = "#f3b3a8"
+    token radius_sm = "6px"
+    token radius_md = "10px"
+    token radius_lg = "14px"
+    token shadow_sm = "0 1px 2px rgba(31, 35, 40, 0.05)"
+    token font_sans = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, Helvetica, Arial, sans-serif"
+    token font_mono = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", monospace"
+  end
+
+  rule "*, *::before, *::after"
+    box_sizing = "border-box"
+  end
+
+  rule "html"
+    font_size = "16px"
+  end
+
+  rule "body"
+    margin = "0"
+    font_family = "var(--font-sans)"
+    background_color = "var(--bg-page)"
+    color = "var(--text-primary)"
+    line_height = "1.5"
+  end
+
+  rule ".skip-link"
+    position = "absolute"
+    left = "0.75rem"
+    top = "-4rem"
+    background = "var(--text-primary)"
+    color = "#ffffff"
+    padding = "0.5rem 0.875rem"
+    border_radius = "var(--radius-sm)"
+    font_weight = "600"
+    text_decoration = "none"
+    z_index = "100"
+  end
+
+  rule ".skip-link:focus"
+    top = "0.75rem"
+  end
+
+  rule ":focus-visible"
+    outline = "2px solid var(--accent)"
+    outline_offset = "2px"
+  end
+
+  rule ".container"
+    max_width = "1120px"
+    margin = "0 auto"
+    padding = "1.25rem 1rem 3rem"
+  end
+
+  rule ".site-header"
+    background = "var(--bg-surface)"
+    border = "1px solid var(--border)"
+    border_radius = "var(--radius-lg)"
+    padding = "1.25rem 1.5rem"
+    box_shadow = "var(--shadow-sm)"
+    margin_bottom = "1.25rem"
+  end
+
+  rule ".header-top"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "flex-start"
+    justify_content = "space-between"
+    gap = "0.75rem 1rem"
+  end
+
+  rule ".header-title-wrap"
+    min_width = "0"
+    flex = "1 1 18rem"
+  end
+
+  rule ".eyebrow"
+    font_size = "0.75rem"
+    font_weight = "700"
+    letter_spacing = "0.06em"
+    text_transform = "uppercase"
+    color = "var(--text-secondary)"
+    margin = "0 0 0.25rem"
+  end
+
+  rule "h1"
+    margin = "0"
+    font_size = "clamp(1.35rem, 2.5vw, 1.75rem)"
+    line_height = "1.25"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".header-meta"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "0.5rem 1.25rem"
+    margin_top = "0.85rem"
+    padding_top = "0.85rem"
+    border_top = "1px solid var(--border)"
+    font_size = "0.85rem"
+    color = "var(--text-secondary)"
+  end
+
+  rule ".meta-item"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "0.35rem"
+  end
+
+  rule ".meta-item code"
+    font_family = "var(--font-mono)"
+    font_size = "0.8rem"
+    background = "var(--bg-subtle)"
+    color = "var(--text-primary)"
+    padding = "0.1rem 0.4rem"
+    border_radius = "4px"
+  end
+
+  rule ".badge"
+    display = "inline-flex"
+    align_items = "center"
+    gap = "0.35rem"
+    padding = "0.25rem 0.65rem"
+    border_radius = "999px"
+    font_size = "0.78rem"
+    font_weight = "700"
+    letter_spacing = "0.03em"
+    border = "1px solid transparent"
+    white_space = "nowrap"
+  end
+
+  rule ".badge-ok, .fleet-ok"
+    color = "var(--ok-text)"
+    background = "var(--ok-bg)"
+    border_color = "var(--ok-border)"
+  end
+
+  rule ".badge-attention, .fleet-attention"
+    color = "var(--attn-text)"
+    background = "var(--attn-bg)"
+    border_color = "var(--attn-border)"
+  end
+
+  rule ".badge-error, .fleet-error"
+    color = "var(--err-text)"
+    background = "var(--err-bg)"
+    border_color = "var(--err-border)"
+  end
+
+  rule ".fleet-empty"
+    color = "var(--text-secondary)"
+    background = "var(--bg-subtle)"
+    border_color = "var(--border)"
+  end
+
+  rule ".badge-dup"
+    color = "var(--dup-text)"
+    background = "var(--dup-bg)"
+    border_color = "var(--dup-border)"
+  end
+
+  rule ".badge-invalid"
+    color = "var(--inv-text)"
+    background = "var(--inv-bg)"
+    border_color = "var(--inv-border)"
+  end
+
+  rule ".badge-neutral"
+    color = "var(--text-secondary)"
+    background = "var(--bg-subtle)"
+    border_color = "var(--border)"
+    font_weight = "600"
+  end
+  rule ".badge-mode"
+    color = "var(--accent)"
+    background = "var(--accent-bg)"
+    border_color = "var(--accent-border)"
+  end
+
+  rule ".badge-verify-current"
+    color = "#0f5132"
+    background = "#e6f9ee"
+    border_color = "#6fd098"
+  end
+
+  rule ".badge-verify-historical_only"
+    color = "#0c4a6e"
+    background = "#e0f2fe"
+    border_color = "#7dd3fc"
+  end
+
+  rule ".badge-verify-unsigned"
+    color = "var(--text-secondary)"
+    background = "var(--bg-subtle)"
+    border_color = "var(--border-strong)"
+  end
+
+  rule ".badge-verify-invalid"
+    color = "var(--err-text)"
+    background = "var(--err-bg)"
+    border_color = "var(--err-border)"
+  end
+
+  rule ".badge-verify-trust_out_of_date"
+    color = "var(--attn-text)"
+    background = "var(--attn-bg)"
+    border_color = "var(--attn-border)"
+  end
+
+  rule ".badge.repro-reproduced"
+    color = "var(--ok-text)"
+    background = "var(--ok-bg)"
+    border_color = "var(--ok-border)"
+  end
+
+  rule ".repro-card.repro-reproduced"
+    border_left_color = "#2da44e"
+  end
+
+  rule ".badge.repro-signed_mismatch"
+    color = "#9a3412"
+    background = "#ffedd5"
+    border_color = "#fdba74"
+  end
+
+  rule ".repro-card.repro-signed_mismatch"
+    border_left_color = "#ea580c"
+  end
+
+  rule ".badge.repro-unverifiable"
+    color = "var(--err-text)"
+    background = "var(--err-bg)"
+    border_color = "var(--err-border)"
+  end
+
+  rule ".repro-card.repro-unverifiable"
+    border_left_color = "#cf222e"
+  end
+
+  rule ".badge.repro-unavailable"
+    color = "#334155"
+    background = "#f1f5f9"
+    border_color = "#cbd5e1"
+  end
+
+  rule ".repro-card.repro-unavailable"
+    border_left_color = "#64748b"
+  end
+
+  rule ".badge.repro-inconclusive"
+    color = "#5b21b6"
+    background = "#f3e8ff"
+    border_color = "#d8b4fe"
+  end
+
+  rule ".repro-card.repro-inconclusive"
+    border_left_color = "#7c3aed"
+  end
+
+  rule ".badge.repro-stale"
+    color = "var(--attn-text)"
+    background = "var(--attn-bg)"
+    border_color = "var(--attn-border)"
+  end
+
+  rule ".repro-card.repro-stale"
+    border_left_color = "#bf8700"
+  end
+
+  rule ".badge.repro-expired"
+    color = "#9f1239"
+    background = "#ffe4e6"
+    border_color = "#fda4af"
+  end
+
+  rule ".repro-card.repro-expired"
+    border_left_color = "#e11d48"
+  end
+
+  rule ".badge.repro-revoked"
+    color = "#7f1d1d"
+    background = "#fee2e2"
+    border_color = "#f87171"
+  end
+
+  rule ".repro-card.repro-revoked"
+    border_left_color = "#991b1b"
+  end
+
+  rule ".repro-kpi-grid"
+    display = "grid"
+    grid_template_columns = "repeat(auto-fit, minmax(112px, 1fr))"
+    gap = "0.55rem"
+    margin_bottom = "1rem"
+  end
+
+  rule ".repro-kpi"
+    background = "var(--bg-surface)"
+    border = "1px solid var(--border)"
+    border_radius = "var(--radius-sm)"
+    padding = "0.55rem 0.7rem"
+    box_shadow = "var(--shadow-sm)"
+  end
+
+  rule ".repro-kpi-label"
+    display = "block"
+    font_size = "0.7rem"
+    font_weight = "700"
+    text_transform = "uppercase"
+    letter_spacing = "0.03em"
+    color = "var(--text-secondary)"
+    margin = "0"
+  end
+
+  rule ".repro-kpi-val"
+    display = "block"
+    font_size = "1.25rem"
+    font_weight = "700"
+    line_height = "1.25"
+    margin = "0.15rem 0 0"
+    font_variant_numeric = "tabular-nums"
+  end
+
+  rule ".pill-flip"
+    color = "#9a3412"
+    background = "#ffedd5"
+    border_color = "#fdba74"
+  end
+
+  rule ".pill-regress"
+    color = "var(--err-text)"
+    background = "var(--err-bg)"
+    border_color = "var(--err-border)"
+  end
+
+  rule ".pill-drift"
+    color = "#5b21b6"
+    background = "#f3e8ff"
+    border_color = "#d8b4fe"
+  end
+
+  rule ".history-card"
+    background = "var(--bg-surface)"
+    border = "1px solid var(--border)"
+    border_left = "4px solid var(--accent)"
+    border_radius = "var(--radius-md)"
+    padding = "1rem 1.15rem"
+    box_shadow = "var(--shadow-sm)"
+  end
+
+  rule ".history-card.history-regressed"
+    border_left_color = "#cf222e"
+  end
+
+  rule ".history-card.history-improved"
+    border_left_color = "#2da44e"
+  end
+
+  rule ".history-card.history-flip"
+    border_left_color = "#ea580c"
+  end
+
+  rule ".change-list"
+    margin = "0.6rem 0 0.75rem"
+    padding_left = "1.25rem"
+    font_size = "0.86rem"
+    color = "var(--text-primary)"
+  end
+
+  rule ".change-list li"
+    margin = "0.2rem 0"
+  end
+
+  rule ".history-table-wrap"
+    overflow_x = "auto"
+    margin_top = "0.65rem"
+  end
+
+  rule ".history-table"
+    width = "100%"
+    border_collapse = "collapse"
+    font_size = "0.8rem"
+  end
+
+  rule ".history-table th, .history-table td"
+    border = "1px solid var(--border)"
+    padding = "0.4rem 0.55rem"
+    text_align = "left"
+    vertical_align = "middle"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".history-table th"
+    background = "var(--bg-subtle)"
+    font_weight = "700"
+    color = "var(--text-secondary)"
+    white_space = "nowrap"
+  end
+
+  rule ".history-table code"
+    font_family = "var(--font-mono)"
+    font_size = "0.76rem"
+  end
+
+  rule ".cell-alert"
+    background = "#fff7ed"
+  end
+
+  rule ".mini-flag"
+    display = "inline-block"
+    margin_left = "0.3rem"
+    padding = "0.05rem 0.35rem"
+    border_radius = "4px"
+    font_size = "0.68rem"
+    font_weight = "700"
+    text_transform = "uppercase"
+    vertical_align = "middle"
+  end
+
+
+  rule ".kpi-grid"
+    display = "grid"
+    grid_template_columns = "repeat(auto-fit, minmax(145px, 1fr))"
+    gap = "0.75rem"
+    margin_bottom = "1.25rem"
+  end
+
+  rule ".kpi-card"
+    background = "var(--bg-surface)"
+    border = "1px solid var(--border)"
+    border_radius = "var(--radius-md)"
+    padding = "0.85rem 1rem"
+    box_shadow = "var(--shadow-sm)"
+  end
+
+  rule ".kpi-label"
+    display = "block"
+    font_size = "0.78rem"
+    font_weight = "600"
+    color = "var(--text-secondary)"
+    text_transform = "uppercase"
+    letter_spacing = "0.04em"
+    margin = "0"
+  end
+
+  rule ".kpi-value"
+    display = "block"
+    font_size = "1.65rem"
+    font_weight = "700"
+    line_height = "1.2"
+    margin = "0.25rem 0 0"
+    font_variant_numeric = "tabular-nums"
+  end
+
+  rule ".kpi-sub"
+    display = "block"
+    font_size = "0.78rem"
+    color = "var(--text-secondary)"
+    margin = "0.15rem 0 0"
+  end
+
+  rule ".kpi-ok .kpi-value"
+    color = "var(--ok-text)"
+  end
+
+  rule ".kpi-attention .kpi-value"
+    color = "var(--attn-text)"
+  end
+
+  rule ".kpi-error .kpi-value"
+    color = "var(--err-text)"
+  end
+
+  rule ".kpi-dup .kpi-value"
+    color = "var(--dup-text)"
+  end
+
+  rule ".kpi-invalid .kpi-value"
+    color = "var(--inv-text)"
+  end
+
+  rule ".callout"
+    border_radius = "var(--radius-md)"
+    padding = "0.9rem 1.1rem"
+    margin_bottom = "1rem"
+    border = "1px solid var(--border)"
+    background = "var(--bg-surface)"
+    font_size = "0.92rem"
+  end
+
+  rule ".callout-dup"
+    background = "var(--dup-bg)"
+    border_color = "var(--dup-border)"
+    color = "var(--dup-text)"
+  end
+
+  rule ".callout-invalid"
+    background = "var(--inv-bg)"
+    border_color = "var(--inv-border)"
+    color = "var(--inv-text)"
+  end
+
+  rule ".callout strong, .callout-title"
+    font_weight = "700"
+  end
+
+  rule ".toolbar"
+    background = "var(--bg-surface)"
+    border = "1px solid var(--border)"
+    border_radius = "var(--radius-md)"
+    padding = "0.9rem 1rem"
+    margin_bottom = "1.25rem"
+    box_shadow = "var(--shadow-sm)"
+  end
+
+  rule ".toolbar-row"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    gap = "0.75rem"
+  end
+
+  rule ".search-wrap"
+    flex = "1 1 15rem"
+    display = "flex"
+    flex_direction = "column"
+    gap = "0.25rem"
+  end
+
+  rule ".sr-only"
+    position = "absolute"
+    width = "1px"
+    height = "1px"
+    padding = "0"
+    margin = "-1px"
+    overflow = "hidden"
+    clip = "rect(0, 0, 0, 0)"
+    white_space = "nowrap"
+    border = "0"
+  end
+
+  rule ".search-input"
+    width = "100%"
+    padding = "0.5rem 0.75rem"
+    border = "1px solid var(--border-strong)"
+    border_radius = "var(--radius-sm)"
+    font_size = "0.92rem"
+    font_family = "var(--font-sans)"
+    color = "var(--text-primary)"
+    background = "var(--bg-surface)"
+  end
+
+  rule ".filter-group"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "0.4rem"
+  end
+
+  rule ".btn"
+    appearance = "none"
+    border = "1px solid var(--border-strong)"
+    background = "var(--bg-surface)"
+    color = "var(--text-primary)"
+    border_radius = "var(--radius-sm)"
+    padding = "0.42rem 0.75rem"
+    font_size = "0.84rem"
+    font_weight = "600"
+    font_family = "var(--font-sans)"
+    cursor = "pointer"
+  end
+
+  rule ".btn:hover"
+    background = "var(--bg-subtle)"
+  end
+
+  rule ".btn[aria-pressed=\"true\"]"
+    background = "var(--text-primary)"
+    color = "#ffffff"
+    border_color = "var(--text-primary)"
+  end
+
+  rule ".toolbar-footer"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "0.5rem"
+    margin_top = "0.7rem"
+    padding_top = "0.65rem"
+    border_top = "1px solid var(--border)"
+    font_size = "0.84rem"
+    color = "var(--text-secondary)"
+  end
+
+  rule ".toolbar-actions"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "0.4rem"
+  end
+
+  rule ".btn-quiet"
+    padding = "0.3rem 0.6rem"
+    font_size = "0.8rem"
+    border_color = "var(--border)"
+    color = "var(--text-secondary)"
+  end
+
+  rule ".noscript-note"
+    margin = "0.5rem 0 0"
+    font_size = "0.82rem"
+    color = "var(--text-secondary)"
+  end
+
+  rule ".section-heading"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "baseline"
+    justify_content = "space-between"
+    gap = "0.5rem"
+    margin = "1.5rem 0 0.75rem"
+  end
+
+  rule ".section-heading h2, .section-heading .section-title"
+    margin = "0"
+    font_size = "1.15rem"
+    font_weight = "700"
+  end
+
+  rule ".section-heading .section-count"
+    font_size = "0.85rem"
+    color = "var(--text-secondary)"
+  end
+
+  rule ".report-list"
+    display = "flex"
+    flex_direction = "column"
+    gap = "0.9rem"
+  end
+
+  rule ".report-card"
+    background = "var(--bg-surface)"
+    border = "1px solid var(--border)"
+    border_left_width = "4px"
+    border_radius = "var(--radius-md)"
+    padding = "1rem 1.15rem"
+    box_shadow = "var(--shadow-sm)"
+  end
+
+  rule ".report-card.status-ok"
+    border_left_color = "#2da44e"
+  end
+
+  rule ".report-card.status-attention"
+    border_left_color = "#bf8700"
+  end
+
+  rule ".report-card.status-error"
+    border_left_color = "#cf222e"
+  end
+
+  rule ".card-header"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "0.5rem 0.75rem"
+  end
+
+  rule ".card-title-group"
+    display = "flex"
+    flex_wrap = "wrap"
+    align_items = "center"
+    gap = "0.5rem"
+    min_width = "0"
+  end
+
+  rule ".project-name"
+    margin = "0"
+    font_size = "1.08rem"
+    font_weight = "700"
+    font_family = "var(--font-mono)"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".card-index"
+    font_size = "0.78rem"
+    font_family = "var(--font-mono)"
+    color = "var(--text-secondary)"
+  end
+
+  rule ".card-summary"
+    margin = "0.6rem 0 0.75rem"
+    font_size = "0.96rem"
+    color = "var(--text-primary)"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".card-provenance-strip"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "0.4rem 1rem"
+    font_size = "0.8rem"
+    color = "var(--text-secondary)"
+    margin_bottom = "0.75rem"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".card-provenance-strip code"
+    font_family = "var(--font-mono)"
+    font_size = "0.78rem"
+    color = "var(--text-primary)"
+    background = "var(--bg-subtle)"
+    padding = "0.08rem 0.35rem"
+    border_radius = "4px"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".preview-chips"
+    display = "flex"
+    flex_wrap = "wrap"
+    gap = "0.4rem"
+    margin_bottom = "0.75rem"
+  end
+
+  rule ".chip"
+    display = "inline-flex"
+    align_items = "baseline"
+    gap = "0.3rem"
+    background = "var(--bg-subtle)"
+    border = "1px solid var(--border)"
+    border_radius = "var(--radius-sm)"
+    padding = "0.2rem 0.5rem"
+    font_size = "0.78rem"
+    max_width = "100%"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".chip-key"
+    font_family = "var(--font-mono)"
+    color = "var(--text-secondary)"
+    font_weight = "600"
+  end
+
+  rule ".chip-val"
+    font_family = "var(--font-mono)"
+    color = "var(--text-primary)"
+  end
+
+  rule "details.evidence-panel"
+    border = "1px solid var(--border)"
+    border_radius = "var(--radius-sm)"
+    background = "var(--bg-page)"
+  end
+
+  rule "details.evidence-panel summary"
+    cursor = "pointer"
+    padding = "0.55rem 0.8rem"
+    font_size = "0.86rem"
+    font_weight = "600"
+    color = "var(--accent)"
+    list_style = "none"
+    display = "flex"
+    align_items = "center"
+    justify_content = "space-between"
+    gap = "0.5rem"
+  end
+
+  rule "details.evidence-panel summary::-webkit-details-marker"
+    display = "none"
+  end
+
+  rule "details.evidence-panel summary::before"
+    content = "\"\u25b8\""
+    display = "inline-block"
+    margin_right = "0.4rem"
+    color = "var(--text-secondary)"
+  end
+
+  rule "details.evidence-panel[open] summary::before"
+    content = "\"\u25be\""
+  end
+
+  rule "details.evidence-panel[open] summary"
+    border_bottom = "1px solid var(--border)"
+  end
+
+  rule ".summary-left"
+    display = "inline-flex"
+    align_items = "center"
+  end
+
+  rule ".summary-meta"
+    font_size = "0.78rem"
+    font_weight = "500"
+    color = "var(--text-secondary)"
+    font_family = "var(--font-mono)"
+  end
+
+  rule ".evidence-body"
+    padding = "0.85rem"
+    background = "var(--bg-surface)"
+    border_bottom_left_radius = "var(--radius-sm)"
+    border_bottom_right_radius = "var(--radius-sm)"
+  end
+
+  rule ".sub-heading"
+    margin = "0 0 0.5rem"
+    font_size = "0.8rem"
+    font_weight = "700"
+    text_transform = "uppercase"
+    letter_spacing = "0.05em"
+    color = "var(--text-secondary)"
+  end
+
+  rule ".sub-heading.spaced"
+    margin_top = "1rem"
+  end
+
+  rule ".kv-table"
+    width = "100%"
+    border_collapse = "collapse"
+    font_size = "0.84rem"
+    table_layout = "fixed"
+  end
+
+  rule ".kv-table th, .kv-table td"
+    border = "1px solid var(--border)"
+    padding = "0.45rem 0.6rem"
+    text_align = "left"
+    vertical_align = "top"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".kv-table th"
+    width = "28%"
+    background = "var(--bg-subtle)"
+    font_family = "var(--font-mono)"
+    font_weight = "600"
+    color = "var(--text-primary)"
+  end
+
+  rule ".kv-table td"
+    font_family = "var(--font-mono)"
+    color = "var(--text-primary)"
+  end
+
+  rule "pre.code-block"
+    margin = "0"
+    padding = "0.75rem"
+    background = "var(--bg-code)"
+    border = "1px solid var(--border)"
+    border_radius = "var(--radius-sm)"
+    overflow_x = "auto"
+    font_family = "var(--font-mono)"
+    font_size = "0.8rem"
+    line_height = "1.45"
+    white_space = "pre-wrap"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".invalid-card"
+    background = "var(--bg-surface)"
+    border = "1px solid var(--inv-border)"
+    border_left = "4px solid #cf222e"
+    border_radius = "var(--radius-md)"
+    padding = "0.95rem 1.1rem"
+    box_shadow = "var(--shadow-sm)"
+  end
+
+  rule ".invalid-message"
+    display = "block"
+    margin = "0.5rem 0 0.65rem"
+    font_size = "0.92rem"
+    color = "var(--inv-text)"
+    overflow_wrap = "anywhere"
+  end
+
+  rule ".empty-state"
+    background = "var(--bg-surface)"
+    border = "1px dashed var(--border-strong)"
+    border_radius = "var(--radius-md)"
+    padding = "2rem 1.5rem"
+    text_align = "center"
+    color = "var(--text-secondary)"
+  end
+
+  rule ".empty-state h2, .empty-state h3, .empty-state .section-title"
+    display = "block"
+    font_size = "1.35rem"
+    font_weight = "700"
+    margin = "0 0 0.5rem"
+    color = "var(--text-primary)"
+  end
+
+  rule ".empty-state p, .empty-state .empty-copy"
+    display = "block"
+    margin = "0.35rem auto"
+    max_width = "40rem"
+  end
+
+  rule ".empty-state pre"
+    display = "inline-block"
+    text_align = "left"
+    margin_top = "0.75rem"
+  end
+
+  rule ".site-footer"
+    margin_top = "2rem"
+    padding_top = "1rem"
+    border_top = "1px solid var(--border)"
+    font_size = "0.8rem"
+    color = "var(--text-secondary)"
+    display = "flex"
+    flex_wrap = "wrap"
+    justify_content = "space-between"
+    gap = "0.5rem 1rem"
+  end
+
+  rule ".site-footer code"
+    font_family = "var(--font-mono)"
+  end
+
+  rule "[hidden]"
+    display = "none" important
+  end
+
+  media "(max-width: 640px)"
+    rule ".container"
+      padding = "0.85rem 0.75rem 2rem"
+    end
+    rule ".site-header"
+      padding = "1rem"
+    end
+    rule ".kv-table th"
+      width = "38%"
+    end
+  end
+
+  media "(prefers-reduced-motion: reduce)"
+    rule "*"
+      transition = "none" important
+      animation = "none" important
+    end
+  end
+end

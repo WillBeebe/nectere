@@ -53,6 +53,7 @@ type ExternalEffectRecord struct {
 	WinningOptionID     string          `json:"winning_option_id,omitempty"`
 	WinningCommitment   string          `json:"winning_commitment,omitempty"`
 	TaskName            string          `json:"task_name,omitempty"`
+	SourceTasks         []string        `json:"source_tasks,omitempty"`
 	IdempotencyKey      string          `json:"idempotency_key,omitempty"`
 	EffectType          string          `json:"effect_type,omitempty"`
 	Target              string          `json:"target,omitempty"`
@@ -124,7 +125,7 @@ type ExternalCustodianApplyResult struct {
 // CloneExternalEffectRecord returns a deep copy of r's mutable slices and pointers.
 func CloneExternalEffectRecord(r ExternalEffectRecord) ExternalEffectRecord {
 	cp := r
-	cp.Payload, cp.PhaseHistory = slices.Clone(r.Payload), slices.Clone(r.PhaseHistory)
+	cp.Payload, cp.PhaseHistory, cp.SourceTasks = slices.Clone(r.Payload), slices.Clone(r.PhaseHistory), slices.Clone(r.SourceTasks)
 	if r.ReconciledAt != nil {
 		t := *r.ReconciledAt
 		cp.ReconciledAt = &t
@@ -423,6 +424,7 @@ type IntendEffectInput struct {
 	WinningOptionID   string
 	WinningCommitment string
 	TaskName          string
+	SourceTasks       []string
 	IdempotencyKey    string
 	EffectType        string
 	Target            string
@@ -455,6 +457,7 @@ func ApplyEffectIntendTransition(rec *ExternalEffectRecord, in IntendEffectInput
 			WinningOptionID:   in.WinningOptionID,
 			WinningCommitment: in.WinningCommitment,
 			TaskName:          strings.TrimSpace(in.TaskName),
+			SourceTasks:       normalizeSourceTasks(in.SourceTasks),
 			IdempotencyKey:    strings.TrimSpace(in.IdempotencyKey),
 			EffectType:        strings.TrimSpace(in.EffectType),
 			Target:            strings.TrimSpace(in.Target),
@@ -467,11 +470,39 @@ func ApplyEffectIntendTransition(rec *ExternalEffectRecord, in IntendEffectInput
 			CreatedAt:         in.Now,
 		}
 		isNew = true
-	} else if in.OutboxOperationID != "" && rec.OutboxOperationID == "" {
-		rec.OutboxOperationID = in.OutboxOperationID
+	} else {
+		if in.OutboxOperationID != "" && rec.OutboxOperationID == "" {
+			rec.OutboxOperationID = in.OutboxOperationID
+		}
+		if len(in.SourceTasks) > 0 && len(rec.SourceTasks) == 0 {
+			rec.SourceTasks = normalizeSourceTasks(in.SourceTasks)
+		}
 	}
 	SyncEffectRecordFromAdapter(rec, in.AdapterRecord, in.Now)
 	return isNew
+}
+
+func normalizeSourceTasks(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		t := strings.TrimSpace(raw)
+		if t == "" {
+			continue
+		}
+		if _, dup := seen[t]; dup {
+			continue
+		}
+		seen[t] = struct{}{}
+		out = append(out, t)
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // CheckEffectApplyPrecondition checks whether rec is already confirmed or blocked by quarantine.

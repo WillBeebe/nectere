@@ -1,0 +1,477 @@
+fari 5
+export application hedge_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5HedgePolicyOut
+    floor: UInt64
+    widen_at: UInt64
+    stop: UInt64
+    clear: UInt64
+    valid: Bool
+end
+
+export record F5ReservedTicketsOut
+    total: Int64
+    valid: Bool
+    err_kind: Int64
+end
+
+export record F5RoundTakeIn
+    orig_idx: Int64
+    sound_prob: Float64<reject, reject, half_even>
+    done_prob: Float64<reject, reject, half_even>
+    take_prob: Float64<reject, reject, half_even>
+    sound_pct: UInt64
+    done_pct: UInt64
+    denied: Bool
+end
+
+export record F5RoundScoreOut
+    nobody_pct: UInt64
+    done_pct: UInt64
+    lead_pct: UInt64
+    pick_pcts: Seq<UInt64, 0, 64>
+    ranked_alive_indices: Seq<Int64, 0, 64>
+    survivors: Int64
+    top_nominee_score: Float64<reject, reject, half_even>
+end
+
+export record F5GrantOrDeferCandIn
+    round_idx: Int64
+    take_idx: Int64
+    score: Float64<reject, reject, half_even>
+end
+
+export record F5GrantOrDeferOut
+    found: Bool
+    round_idx: Int64
+    take_idx: Int64
+end
+
+export record F5HedgeNextTierOut
+    ok: Bool
+    mode: Utf8<0, 16>
+end
+
+export record F5HedgeBranchOut
+    action: Utf8<0, 16>
+    take_limit: Int64
+end
+
+export record F5HedgeNomineeIn
+    orig_idx: Int64
+    score: Float64<reject, reject, half_even>
+    order: Int64
+end
+
+export record F5HedgeNomineeRankOut
+    err_code: Int64
+    kept_indices: Seq<Int64, 0, 256>
+end
+
+export record F5HedgeFinalOut
+    action: Utf8<0, 16>
+    round_idx: Int64
+    take_idx: Int64
+end
+
+pure fn min_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a <= b then a else b end
+end
+
+pure fn max_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a >= b then a else b end
+end
+
+pure fn append_u64_64(s: Seq<UInt64, 0, 64>, v: UInt64) -> Seq<UInt64, 0, 64>
+    let r: Result<Seq<UInt64, 0, 64>, Unit> = s.append(v)
+    match r Ok(ns) -> ns Err(_) -> s end
+end
+
+pure fn append_i64_64(s: Seq<Int64, 0, 64>, v: Int64) -> Seq<Int64, 0, 64>
+    let r: Result<Seq<Int64, 0, 64>, Unit> = s.append(v)
+    match r Ok(ns) -> ns Err(_) -> s end
+end
+
+export pure fn app_prob_to_percent(p: Float64<reject, reject, half_even>) -> UInt64
+    if is_nan(p) || is_inf(p) || p <= 0.0 then
+        return 0u64
+    end
+    if p >= 1.0 then
+        return 100u64
+    end
+    ((p * 100.0) + 0.5) as UInt64
+end
+
+export pure fn app_normalize_hedge_policy(
+    floor_in: UInt64,
+    widen_in: UInt64,
+    stop_in: UInt64,
+    clear_in: UInt64,
+    disable_floor: Bool
+) -> F5HedgePolicyOut
+    let fl: UInt64 = if !disable_floor && floor_in == 0u64 then 40u64 else floor_in end
+    let wi: UInt64 = if widen_in == 0u64 then 50u64 else widen_in end
+    let st: UInt64 = if stop_in == 0u64 then 80u64 else stop_in end
+    let cl: UInt64 = if clear_in == 0u64 then 25u64 else clear_in end
+    let ok: Bool = fl <= 100u64 && wi <= 100u64 && st <= 100u64 && cl <= 100u64
+    F5HedgePolicyOut { floor: fl, widen_at: wi, stop: st, clear: cl, valid: ok }
+end
+
+export pure fn app_compute_reserved_tickets(keep: Int64, depth: Int64, arms: Int64, cap_tickets: Int64) -> F5ReservedTicketsOut
+    if keep < 1i64 || depth < 1i64 || arms < 1i64 then
+        return F5ReservedTicketsOut { total: 0i64, valid: false, err_kind: 1i64 }
+    end
+    let d64: Int64 = depth - 1i64
+    let a64: Int64 = arms + 1i64
+    if d64 > 0i64 && keep > (cap_tickets / d64) then
+        return F5ReservedTicketsOut { total: 0i64, valid: false, err_kind: 2i64 }
+    end
+    let rounds: Int64 = 1i64 + keep * d64
+    if rounds > (cap_tickets / a64) then
+        return F5ReservedTicketsOut { total: 0i64, valid: false, err_kind: 2i64 }
+    end
+    let total: Int64 = rounds * a64
+    if total > cap_tickets then
+        return F5ReservedTicketsOut { total: total, valid: false, err_kind: 2i64 }
+    end
+    F5ReservedTicketsOut { total: total, valid: true, err_kind: 0i64 }
+end
+
+export pure fn app_validate_hedge_marks(
+    none_prob: Float64<reject, reject, half_even>,
+    sound_probs: Seq<Float64<reject, reject, half_even>, 0, 64>,
+    done_probs: Seq<Float64<reject, reject, half_even>, 0, 64>,
+    take_probs: Seq<Float64<reject, reject, half_even>, 0, 64>,
+    take_count: Int64
+) -> Utf8<0, 64>
+    if (sound_probs.len() as Int64) != take_count || (done_probs.len() as Int64) != take_count || (take_probs.len() as Int64) != take_count then
+        return "len_mismatch"
+    end
+    if is_nan(none_prob) || is_inf(none_prob) || none_prob < 0.0 || none_prob > 1.0 then
+        return "none_prob"
+    end
+    repeat max_iters 65 with i: Int64 = 0i64
+        if i >= take_count then
+            break ""
+        end
+        let sp: Float64<reject, reject, half_even> = sound_probs.get(i as UInt64).unwrap_or(-1.0)
+        if is_nan(sp) || is_inf(sp) || sp < 0.0 || sp > 1.0 then
+            break "sound_prob"
+        end
+        let dp: Float64<reject, reject, half_even> = done_probs.get(i as UInt64).unwrap_or(-1.0)
+        if is_nan(dp) || is_inf(dp) || dp < 0.0 || dp > 1.0 then
+            break "done_prob"
+        end
+        let tp: Float64<reject, reject, half_even> = take_probs.get(i as UInt64).unwrap_or(-1.0)
+        if is_nan(tp) || is_inf(tp) || tp < 0.0 || tp > 1.0 then
+            break "take_prob"
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+end
+
+pure fn default_round_take() -> F5RoundTakeIn
+    F5RoundTakeIn {
+        orig_idx: 0i64, sound_prob: 0.0, done_prob: 0.0, take_prob: 0.0,
+        sound_pct: 0u64, done_pct: 0u64, denied: false
+    }
+end
+
+export pure fn app_score_round_takes(none_prob: Float64<reject, reject, half_even>, takes: Seq<F5RoundTakeIn, 0, 64>) -> F5RoundScoreOut
+    let n: Int64 = takes.len() as Int64
+    let mut alive: Seq<Int64, 0, 64> = []
+    let mut total: Float64<reject, reject, half_even> = none_prob
+    repeat max_iters 65 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let t: F5RoundTakeIn = takes.get(i as UInt64).unwrap_or(default_round_take())
+        if !t.denied then
+            alive = append_i64_64(alive, i)
+            total = total + t.take_prob
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    let an: Int64 = alive.len() as Int64
+    if an == 0i64 then
+        return F5RoundScoreOut {
+            nobody_pct: 100u64, done_pct: 0u64, lead_pct: 0u64,
+            pick_pcts: [], ranked_alive_indices: [], survivors: 0i64, top_nominee_score: 0.0
+        }
+    end
+    let mut picks: Seq<UInt64, 0, 64> = []
+    let nobody_pct: UInt64 = if total > 0.0 then app_prob_to_percent(none_prob / total) else 100u64 end
+    repeat max_iters 65 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let t: F5RoundTakeIn = takes.get(i as UInt64).unwrap_or(default_round_take())
+        let pk: UInt64 = if !t.denied && total > 0.0 then app_prob_to_percent(t.take_prob / total) else 0u64 end
+        picks = append_u64_64(picks, pk)
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    # Sort alive indices by take_prob desc, sound_pct desc, done_pct desc, orig_idx asc.
+    let mut ranked: Seq<Int64, 0, 64> = alive
+    repeat max_iters 65 with i: Int64 = 0i64
+        if i >= an then
+            break
+        end
+        let mut best_pos: Int64 = i
+        let mut best_idx: Int64 = ranked.get(i as UInt64).unwrap_or(0i64)
+        repeat max_iters 65 with j: Int64 = i + 1i64
+            if j >= an then
+                break
+            end
+            let ji: Int64 = ranked.get(j as UInt64).unwrap_or(0i64)
+            let ta: F5RoundTakeIn = takes.get(ji as UInt64).unwrap_or(default_round_take())
+            let tb: F5RoundTakeIn = takes.get(best_idx as UInt64).unwrap_or(default_round_take())
+            let better: Bool = if ta.take_prob != tb.take_prob then
+                ta.take_prob > tb.take_prob
+            else if ta.sound_pct != tb.sound_pct then
+                ta.sound_pct > tb.sound_pct
+            else if ta.done_pct != tb.done_pct then
+                ta.done_pct > tb.done_pct
+            else
+                ta.orig_idx < tb.orig_idx
+            end end end
+            if better then
+                best_pos = j
+                best_idx = ji
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        if best_pos != i then
+            let orig_val: Int64 = ranked.get(i as UInt64).unwrap_or(0i64)
+            let empty_64: Seq<Int64, 0, 64> = []
+            ranked = repeat max_iters 65 with k: Int64 = 0i64, s_out: Seq<Int64, 0, 64> = empty_64
+                if k >= an then
+                    break s_out
+                end
+                let v: Int64 = if k == i then best_idx else if k == best_pos then orig_val else ranked.get(k as UInt64).unwrap_or(0i64) end end
+                let nk: Int64 = k + 1i64
+                continue(nk, append_i64_64(s_out, v))
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    let top_slot: Int64 = ranked.get(0u64).unwrap_or(0i64)
+    let top_take: F5RoundTakeIn = takes.get(top_slot as UInt64).unwrap_or(default_round_take())
+    let second_mass: Float64<reject, reject, half_even> = if an > 1i64 then
+        takes.get(ranked.get(1u64).unwrap_or(0i64) as UInt64).unwrap_or(default_round_take()).take_prob
+    else
+        0.0
+    end
+    let lead_pct: UInt64 = if total > 0.0 then
+        app_prob_to_percent(max_f64(0.0, top_take.take_prob - second_mass) / total)
+    else
+        0u64
+    end
+    let nom_score: Float64<reject, reject, half_even> = (top_take.sound_pct as Float64<reject, reject, half_even>) + top_take.take_prob * 10.0 + (top_take.done_pct as Float64<reject, reject, half_even>) * 0.01
+
+    F5RoundScoreOut {
+        nobody_pct: nobody_pct,
+        done_pct: top_take.done_pct,
+        lead_pct: lead_pct,
+        pick_pcts: picks,
+        ranked_alive_indices: ranked,
+        survivors: an,
+        top_nominee_score: nom_score
+    }
+end
+
+pure fn default_gd_cand() -> F5GrantOrDeferCandIn
+    F5GrantOrDeferCandIn { round_idx: 0i64, take_idx: 0i64, score: 0.0 }
+end
+
+export pure fn app_pick_best_round_cand(cands: Seq<F5GrantOrDeferCandIn, 0, 256>) -> F5GrantOrDeferOut
+    let n: Int64 = cands.len() as Int64
+    if n == 0i64 then
+        return F5GrantOrDeferOut { found: false, round_idx: -1i64, take_idx: -1i64 }
+    end
+    let mut best: F5GrantOrDeferCandIn = cands.get(0u64).unwrap_or(default_gd_cand())
+    repeat max_iters 257 with i: Int64 = 1i64
+        if i >= n then
+            break
+        end
+        let c: F5GrantOrDeferCandIn = cands.get(i as UInt64).unwrap_or(default_gd_cand())
+        if c.score > best.score || (c.score == best.score && c.round_idx < best.round_idx) then
+            best = c
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5GrantOrDeferOut { found: true, round_idx: best.round_idx, take_idx: best.take_idx }
+end
+
+pure fn append_i64_256(s: Seq<Int64, 0, 256>, v: Int64) -> Seq<Int64, 0, 256>
+    let r: Result<Seq<Int64, 0, 256>, Unit> = s.append(v)
+    match r Ok(ns) -> ns Err(_) -> s end
+end
+
+pure fn def_nom() -> F5HedgeNomineeIn
+    F5HedgeNomineeIn { orig_idx: 0i64, score: 0.0, order: 0i64 }
+end
+
+export pure fn app_plan_hedge_next_tier(
+    has_cb: Bool, cb_ok: Bool, cb_empty: Bool,
+    has_ladder: Bool, next_in_ladder: Bool, ladder_entry_empty: Bool,
+    cur_empty: Bool, max_tier: Int64, next_tier: Int64
+) -> F5HedgeNextTierOut
+    if max_tier > 0i64 && next_tier > max_tier then
+        return F5HedgeNextTierOut { ok: false, mode: "exhausted" }
+    end
+    if has_cb then
+        if !cb_ok || cb_empty then
+            return F5HedgeNextTierOut { ok: false, mode: "exhausted" }
+        end
+        return F5HedgeNextTierOut { ok: true, mode: "cb" }
+    end
+    if has_ladder then
+        if !next_in_ladder || ladder_entry_empty then
+            return F5HedgeNextTierOut { ok: false, mode: "exhausted" }
+        end
+        return F5HedgeNextTierOut { ok: true, mode: "ladder" }
+    end
+    if max_tier > 0i64 && next_tier <= max_tier && !cur_empty then
+        return F5HedgeNextTierOut { ok: true, mode: "cur" }
+    end
+    F5HedgeNextTierOut { ok: false, mode: "exhausted" }
+end
+
+export pure fn app_plan_hedge_branch(
+    ruling: Utf8<0, 32>, ruling_value: Utf8<0, 32>,
+    depth_left: UInt64, alive_count: Int64, keep: Int64, next_tier_ok: Bool
+) -> F5HedgeBranchOut
+    if ruling == "grant" then
+        return F5HedgeBranchOut { action: "grant", take_limit: if alive_count > 0i64 then 1i64 else 0i64 end }
+    end
+    if ruling == "escalate" && ruling_value == "next-tier" then
+        return F5HedgeBranchOut { action: if next_tier_ok then "escalate_next" else "exhausted" end, take_limit: 0i64 }
+    end
+    if ruling == "defer" && depth_left > 0u64 then
+        if ruling_value == "top" then
+            return F5HedgeBranchOut { action: "defer_top", take_limit: if alive_count > 0i64 then 1i64 else 0i64 end }
+        end
+        if ruling_value == "keep" then
+            let lim: Int64 = if keep < alive_count then keep else alive_count end
+            return F5HedgeBranchOut { action: "defer_keep", take_limit: if lim > 0i64 then lim else 0i64 end }
+        end
+    end
+    F5HedgeBranchOut { action: "none", take_limit: 0i64 }
+end
+
+export pure fn app_rank_hedge_nominees(nominees: Seq<F5HedgeNomineeIn, 0, 256>, keep: Int64) -> F5HedgeNomineeRankOut
+    let n: Int64 = nominees.len() as Int64
+    if n > 256i64 then
+        return F5HedgeNomineeRankOut { err_code: 1i64, kept_indices: [] }
+    end
+    let mut ranked: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        ranked = append_i64_256(ranked, i)
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let mut best_pos: Int64 = i
+        let mut best_idx: Int64 = ranked.get(i as UInt64).unwrap_or(0i64)
+        repeat max_iters 257 with j: Int64 = i + 1i64
+            if j >= n then
+                break
+            end
+            let ji: Int64 = ranked.get(j as UInt64).unwrap_or(0i64)
+            let na: F5HedgeNomineeIn = nominees.get(ji as UInt64).unwrap_or(def_nom())
+            let nb: F5HedgeNomineeIn = nominees.get(best_idx as UInt64).unwrap_or(def_nom())
+            let better: Bool = if na.score != nb.score then na.score > nb.score else na.order < nb.order end
+            if better then
+                best_pos = j
+                best_idx = ji
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        if best_pos != i then
+            let orig_val: Int64 = ranked.get(i as UInt64).unwrap_or(0i64)
+            let empty_256: Seq<Int64, 0, 256> = []
+            ranked = repeat max_iters 257 with k: Int64 = 0i64, s_out: Seq<Int64, 0, 256> = empty_256
+                if k >= n then
+                    break s_out
+                end
+                let v: Int64 = if k == i then best_idx else if k == best_pos then orig_val else ranked.get(k as UInt64).unwrap_or(0i64) end end
+                let nk: Int64 = k + 1i64
+                continue(nk, append_i64_256(s_out, v))
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    let lim: Int64 = if keep < n then if keep < 0i64 then 0i64 else keep end else n end
+    let mut kept: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= lim then
+            break
+        end
+        let pos: Int64 = ranked.get(i as UInt64).unwrap_or(0i64)
+        kept = append_i64_256(kept, nominees.get(pos as UInt64).unwrap_or(def_nom()).orig_idx)
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5HedgeNomineeRankOut { err_code: 0i64, kept_indices: kept }
+end
+
+export pure fn app_eval_hedge_final_outcome(d_cands: Seq<F5GrantOrDeferCandIn, 0, 256>, any_ladder_exhausted: Bool) -> F5HedgeFinalOut
+    let best: F5GrantOrDeferOut = app_pick_best_round_cand(d_cands)
+    if best.found then
+        return F5HedgeFinalOut { action: "defer_win", round_idx: best.round_idx, take_idx: best.take_idx }
+    end
+    if any_ladder_exhausted then
+        return F5HedgeFinalOut { action: "ladder_exhaust", round_idx: -1i64, take_idx: -1i64 }
+    end
+    F5HedgeFinalOut { action: "escalate", round_idx: -1i64, take_idx: -1i64 }
+end
+
+pure fn spec_verify_hedge(k: Int64) -> Bool
+    let kk: Int64 = if k < 1i64 then 1i64 else if k > 4i64 then 4i64 else k end end
+    let pol: F5HedgePolicyOut = app_normalize_hedge_policy(0u64, 0u64, 0u64, 0u64, false)
+    let res: F5ReservedTicketsOut = app_compute_reserved_tickets(kk, 3i64, 2i64, 65536i64)
+    let sc: F5RoundScoreOut = app_score_round_takes(
+        0.1,
+        [
+            F5RoundTakeIn { orig_idx: 0i64, sound_prob: 0.7, done_prob: 0.6, take_prob: 0.5, sound_pct: 70u64, done_pct: 60u64, denied: false },
+            F5RoundTakeIn { orig_idx: 1i64, sound_prob: 0.8, done_prob: 0.7, take_prob: 0.4, sound_pct: 80u64, done_pct: 70u64, denied: false }
+        ]
+    )
+    let nt: F5HedgeNextTierOut = app_plan_hedge_next_tier(false, false, false, true, true, false, false, 3i64, 1i64)
+    let br: F5HedgeBranchOut = app_plan_hedge_branch("defer", "keep", 1u64, 2i64, kk, nt.ok)
+    let rk: F5HedgeNomineeRankOut = app_rank_hedge_nominees(
+        [F5HedgeNomineeIn { orig_idx: 0i64, score: 10.0, order: 0i64 }, F5HedgeNomineeIn { orig_idx: 1i64, score: 25.0, order: 1i64 }],
+        1i64
+    )
+    let fin: F5HedgeFinalOut = app_eval_hedge_final_outcome([F5GrantOrDeferCandIn { round_idx: 0i64, take_idx: 1i64, score: 15.0 }], false)
+    let ok1: Bool = pol.valid && pol.floor == 40u64 && res.valid && res.total > 0i64 && sc.survivors == 2i64
+    let ok2: Bool = sc.ranked_alive_indices.get(0u64).unwrap_or(-1i64) == 0i64 && nt.ok && nt.mode == "ladder" && br.action == "defer_keep"
+    let ok3: Bool = rk.err_code == 0i64 && rk.kept_indices.get(0u64).unwrap_or(-1i64) == 1i64 && fin.action == "defer_win"
+    ok1 && ok2 && ok3
+end

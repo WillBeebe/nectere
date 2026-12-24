@@ -16,6 +16,7 @@ import (
 	"weak"
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 // Compile-time check that PeerSessions and FederationBridge satisfy swarm.RemoteControlBridge.
@@ -876,7 +877,51 @@ func (f *PeerSessions) InitRemoteSwarm(ctx context.Context, peer string, req swa
 }
 
 // JoinRemoteSwarm sends OpSwarmJoin to peer and correlates OpSwarmJoinResp.
+// When Pactum policies are configured on the circuit/request, attaches the
+// caller's policy and deterministic Approval (ApprovedAt="") once at join time,
+// verifies the returned Agreement against pinned circuit keys, and caches it
+// on hostCircuit.pactumAgreement for 0-RTT task dispatch.
 func (f *PeerSessions) JoinRemoteSwarm(ctx context.Context, peer string, req swarm.JoinExternalMemberRequest) (swarm.JoinExternalMemberResult, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if req.PactumPolicy == nil {
+		if localPol := f.LocalPactumPolicy(); localPol != nil {
+			req.PactumPolicy = localPol
+		}
+	}
+	var resolvedPeerNum string
+	if req.PactumPolicy != nil {
+		peerNum, protoVer, err := f.ensureRemoteControlCircuit(ctx, peer)
+		if err != nil {
+			return swarm.JoinExternalMemberResult{}, err
+		}
+		if protoVer != ComlinkProtoV2 {
+			return swarm.JoinExternalMemberResult{}, fmt.Errorf("%w: peer %.16s uses protocol v%d (require v2)", ErrRemoteParentUnsupported, peerNum, protoVer)
+		}
+		resolvedPeerNum = peerNum
+		if req.PactumApproval == nil {
+			if peerPol := f.PeerPactumPolicy(peerNum); peerPol != nil {
+				negRes, negErr := pactum.Negotiate(*req.PactumPolicy, *peerPol)
+				if negErr != nil {
+					return swarm.JoinExternalMemberResult{}, &PermanentPactumError{Err: negErr}
+				}
+				if !negRes.Feasible || negRes.Proposal == nil {
+					return swarm.JoinExternalMemberResult{}, &PactumConflictError{PeerNumber: peerNum, Conflicts: negRes.Conflicts}
+				}
+				localKey, keyErr := f.LocalPactumKeypair(req.PactumPolicy.PartyID)
+				if keyErr != nil {
+					return swarm.JoinExternalMemberResult{}, keyErr
+				}
+				app, appErr := pactum.ApproveProposal(*negRes.Proposal, localKey, "")
+				if appErr != nil {
+					return swarm.JoinExternalMemberResult{}, &PermanentPactumError{Err: appErr}
+				}
+				req.PactumApproval = &app
+			}
+		}
+	}
+
 	reqID := "rc-join-" + generateRandomHex(12)
 	msg, err := encodeRemoteControlOp(OpSwarmJoin, reqID, reqID, req.SwarmID, req.MemberName, req.RemoteConvID, SwarmJoinOpPayload{
 		RequestID: reqID,
@@ -884,6 +929,13 @@ func (f *PeerSessions) JoinRemoteSwarm(ctx context.Context, peer string, req swa
 	})
 	if err != nil {
 		return swarm.JoinExternalMemberResult{}, err
+	}
+	if req.PactumPolicy != nil {
+		msg.PactumPolicy = clonePactumPolicy(req.PactumPolicy)
+	}
+	if req.PactumApproval != nil {
+		appCopy := *req.PactumApproval
+		msg.PactumApproval = &appCopy
 	}
 	respMsg, err := f.sendAndAwaitRemoteControl(ctx, peer, reqID, OpSwarmJoinResp, msg)
 	if err != nil {
@@ -894,7 +946,43 @@ func (f *PeerSessions) JoinRemoteSwarm(ctx context.Context, peer string, req swa
 		return swarm.JoinExternalMemberResult{}, err
 	}
 	if !resp.OK {
-		return swarm.JoinExternalMemberResult{}, errors.New(rcNonEmpty(resp.Error, "remote swarm_join failed"))
+		errText := rcNonEmpty(resp.Error, "remote swarm_join failed")
+		lower := strings.ToLower(errText)
+		if strings.Contains(lower, "pactum policy conflict") || strings.Contains(lower, "pactum conflict") {
+			return swarm.JoinExternalMemberResult{}, &PactumConflictError{PeerNumber: resolvedPeerNum, Detail: errText}
+		}
+		if strings.Contains(lower, "stale amendment") {
+			return swarm.JoinExternalMemberResult{}, &PermanentPactumError{Err: fmt.Errorf("%w: %s", pactum.ErrStaleAmendment, errText)}
+		}
+		return swarm.JoinExternalMemberResult{}, errors.New(errText)
+	}
+	if resp.Result.Agreement != nil {
+		peerNum := resolvedPeerNum
+		if peerNum == "" {
+			if pNum, _, rErr := f.resolvePeerCircuit(ctx, peer); rErr == nil {
+				peerNum = pNum
+			}
+		}
+		localPartyID := ""
+		if req.PactumPolicy != nil {
+			localPartyID = req.PactumPolicy.PartyID
+		} else if lp := f.LocalPactumPolicy(); lp != nil {
+			localPartyID = lp.PartyID
+		}
+		peerPartyID := otherAgreementParty(resp.Result.Agreement.Terms.Parties, localPartyID)
+		pinnedKeys, kErr := f.PeerPactumPinnedKeys(peerNum, localPartyID, peerPartyID)
+		if kErr != nil {
+			return swarm.JoinExternalMemberResult{}, &PermanentPactumError{Err: kErr}
+		}
+		if vErr := pactum.VerifyAgreement(*resp.Result.Agreement, pinnedKeys, pactum.VerifyOptions{}); vErr != nil {
+			return swarm.JoinExternalMemberResult{}, &PermanentPactumError{Err: fmt.Errorf("verify join pactum agreement: %w", vErr)}
+		}
+		if sErr := f.PactumBoundary().storeAgreementMonotonic(peerNum, resp.Result.Agreement, nil); sErr != nil {
+			return swarm.JoinExternalMemberResult{}, sErr
+		}
+		if resp.Result.AgreementDigest == "" {
+			resp.Result.AgreementDigest = resp.Result.Agreement.AgreementDigest
+		}
 	}
 	return resp.Result, nil
 }

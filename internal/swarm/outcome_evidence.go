@@ -34,6 +34,7 @@ func failedOutcomeHandoff(swarmID, taskID, resultHash string) {
 // Called only after Nexum verified the full V3 handoff against the independently
 // pinned task and result. Keep hashes, never proof bytes or report bodies.
 func indexOutcomeHandoff(swarmID string, h nex.TaskHandoffV3, resultHash string, artifactsChecked bool) {
+	recordAutoStandingHandoff(swarmID, h, resultHash)
 	if h.Result.Outcome != nex.TaskAccepted || h.Result.Lease.TaskID == "" || resultHash == "" {
 		return
 	}

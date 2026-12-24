@@ -4,15 +4,117 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/WillBeebe/fabrica"
-	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
 )
 
-func newTestFabricaAdmitter(t *testing.T, statePath, machineID string, gpus int64) *fabricaadmit.Admitter {
+type testFabricaOwner struct {
+	mu       sync.Mutex
+	store    *fabrica.Store
+	bindings map[string]string
+}
+
+func openTestFabricaOwner(t *testing.T, statePath string, inv fabrica.Inventory) *testFabricaOwner {
+	t.Helper()
+	st, err := fabrica.OpenStore(statePath, inv)
+	must(t, err)
+	return &testFabricaOwner{store: st, bindings: make(map[string]string)}
+}
+
+func (o *testFabricaOwner) FabricaSnapshot(context.Context) (fabrica.Snapshot, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.store.Snapshot()
+}
+
+func (o *testFabricaOwner) FabricaGet(_ context.Context, reservationID string) (fabrica.Reservation, bool, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var res fabrica.Reservation
+	var ok bool
+	err := o.store.Read(func(s *fabrica.Scheduler) error {
+		res, ok = s.Get(reservationID)
+		return nil
+	})
+	return res, ok, err
+}
+
+func (o *testFabricaOwner) FabricaReserve(_ context.Context, owner, leaseBindingDigest string, req fabrica.ReserveRequest, allowPreemption bool) (fabrica.Reservation, []int64, fabrica.MachineStatus, fabrica.MachineStatus, []fabrica.Reservation, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var res fabrica.Reservation
+	var before, during fabrica.MachineStatus
+	var preempted []fabrica.Reservation
+	err := o.store.Update(func(s *fabrica.Scheduler) error {
+		if prev, ok := o.bindings[req.RequestID]; ok && prev != leaseBindingDigest {
+			return fmt.Errorf("%w: %s", ErrFabricaBindingMismatch, req.RequestID)
+		}
+		if req.Owner == "" {
+			req.Owner = owner
+		}
+		snapBefore := s.Snapshot()
+		if len(snapBefore.Machines) > 0 {
+			before = snapBefore.Machines[0]
+		}
+		var rErr error
+		if allowPreemption {
+			res, preempted, rErr = s.ReserveWithPreemption(req)
+		} else {
+			res, rErr = s.Reserve(req)
+		}
+		if rErr != nil {
+			return rErr
+		}
+		o.bindings[res.ID] = leaseBindingDigest
+		o.bindings[req.RequestID] = leaseBindingDigest
+		snapDuring := s.Snapshot()
+		if len(snapDuring.Machines) > 0 {
+			during = snapDuring.Machines[0]
+		}
+		return nil
+	})
+	return res, nil, before, during, preempted, err
+}
+
+func (o *testFabricaOwner) FabricaExtend(_ context.Context, reservationID string, fenceToken uint64, leaseBindingDigest string, extra time.Duration) (fabrica.Reservation, []int64, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if prev, ok := o.bindings[reservationID]; ok && prev != leaseBindingDigest {
+		return fabrica.Reservation{}, nil, ErrFabricaBindingMismatch
+	}
+	res, err := o.store.ExtendFenced(reservationID, fenceToken, extra)
+	return res, nil, err
+}
+
+func (o *testFabricaOwner) FabricaRelease(_ context.Context, reservationID string, fenceToken uint64, leaseBindingDigest string) (fabrica.Reservation, fabrica.MachineStatus, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if prev, ok := o.bindings[reservationID]; ok && prev != leaseBindingDigest {
+		return fabrica.Reservation{}, fabrica.MachineStatus{}, ErrFabricaBindingMismatch
+	}
+	var res fabrica.Reservation
+	var after fabrica.MachineStatus
+	err := o.store.Update(func(s *fabrica.Scheduler) error {
+		var rErr error
+		res, rErr = s.ReleaseFenced(reservationID, fenceToken)
+		if rErr != nil {
+			return rErr
+		}
+		snap := s.Snapshot()
+		if len(snap.Machines) > 0 {
+			after = snap.Machines[0]
+		}
+		return nil
+	})
+	return res, after, err
+}
+
+func newTestFabricaOwner(t *testing.T, statePath, machineID string, gpus int64) *testFabricaOwner {
 	t.Helper()
 	m := fabrica.Machine{
 		ID:        machineID,
@@ -23,9 +125,7 @@ func newTestFabricaAdmitter(t *testing.T, statePath, machineID string, gpus int6
 	if gpus > 0 {
 		m.Accelerators = []fabrica.Accelerator{{Model: "nvidia-l4", Count: gpus, VRAMMiB: 24576}}
 	}
-	a, err := fabricaadmit.Open(statePath, fabrica.Inventory{TotalBudget: 10000, Machines: []fabrica.Machine{m}})
-	must(t, err)
-	return a
+	return openTestFabricaOwner(t, statePath, fabrica.Inventory{TotalBudget: 10000, Machines: []fabrica.Machine{m}})
 }
 
 type fabricaRoute struct {
@@ -99,9 +199,9 @@ func TestFabricaOps_BidirectionalNexumExchangeRestartAndAuth(t *testing.T) {
 	stateA := filepath.Join(t.TempDir(), "a.json")
 	stateB := filepath.Join(t.TempDir(), "b.json")
 	stateC := filepath.Join(t.TempDir(), "c.json")
-	fedA.SetFabricaAdmitter(newTestFabricaAdmitter(t, stateA, "host-a", 1))
-	fedB.SetFabricaAdmitter(newTestFabricaAdmitter(t, stateB, "host-b", 1))
-	fedC.SetFabricaAdmitter(newTestFabricaAdmitter(t, stateC, "host-c", 0))
+	fedA.SetFabricaComputeOwner(newTestFabricaOwner(t, stateA, "host-a", 1))
+	fedB.SetFabricaComputeOwner(newTestFabricaOwner(t, stateB, "host-b", 1))
+	fedC.SetFabricaComputeOwner(newTestFabricaOwner(t, stateC, "host-c", 0))
 
 	caps := append(DefaultFederationCapabilities(), CapabilityFabricaCompute)
 	seedVerifiedDecisionCircuit(fedA, numB, "call-ab", pubB.ID(), ComlinkProtoV3, 4, caps)
@@ -155,10 +255,9 @@ func TestFabricaOps_BidirectionalNexumExchangeRestartAndAuth(t *testing.T) {
 	must(t, err)
 	check(t, extAB.Reservation.DurationSeconds == 30, "expected 30s duration, got %d", extAB.Reservation.DurationSeconds)
 
-	// Restart B's admitter; contending request for B's GPU still hits ErrInsufficientCapacity.
-	restartedB, err := fabricaadmit.Open(stateB, fabrica.Inventory{Machines: []fabrica.Machine{{ID: "ignored", CPUMilli: 1}}})
-	must(t, err)
-	fedB.SetFabricaAdmitter(restartedB)
+	// Restart B's owner; contending request for B's GPU still hits ErrInsufficientCapacity.
+	restartedB := openTestFabricaOwner(t, stateB, fabrica.Inventory{Machines: []fabrica.Machine{{ID: "ignored", CPUMilli: 1}}})
+	fedB.SetFabricaComputeOwner(restartedB)
 
 	authAB2, err := SignFabricaNexumAuth(idA, "goal-ex", "r1-contend", "fabrica/r1c", grantDigest, "", 1, deadline, workerPub)
 	must(t, err)

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -25,13 +26,13 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
+	"github.com/WillBeebe/nectere/v2/internal/buildbroker/speculumattest"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/engine"
 	"github.com/WillBeebe/nectere/v2/internal/exchange"
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
-	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/v2/internal/harness"
 	"github.com/WillBeebe/nectere/v2/internal/harness/antigravity"
 	_ "github.com/WillBeebe/nectere/v2/internal/harness/claude"
@@ -39,7 +40,6 @@ import (
 	_ "github.com/WillBeebe/nectere/v2/internal/harness/cursor"
 	_ "github.com/WillBeebe/nectere/v2/internal/harness/opencode"
 	_ "github.com/WillBeebe/nectere/v2/internal/harness/vertexmaas"
-	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/metricmemory"
@@ -50,6 +50,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile"
 	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
 	turnloopbootstrap "github.com/WillBeebe/nectere/v2/internal/turnloop/bootstrap"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/commons"
 	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"gopkg.in/yaml.v3"
 )
@@ -590,22 +591,24 @@ func main() {
 		log.Fatalf("[dag-runner] invalid turnloop configuration: %v", tlCfgErr)
 	}
 	applyDagRunnerDriverWiring(&turnloopCfg, driverWiring)
-	var fabricaAdmitter *fabricaadmit.Admitter
-	if !turnloopCfg.Enabled {
-		fabricaAdmitter, err = fabricaadmit.OpenFromEnv(dataDir)
-		if err != nil {
-			closeEarly()
-			log.Fatalf("init fabrica admitter: %v", err)
+	brokerPrivKey, keyErr := loadDagRunnerBrokerKey(dataDir)
+	if keyErr != nil {
+		log.Printf("[dag-runner] warning: preload buildbroker signing key failed: %v", keyErr)
+	} else {
+		if strings.TrimSpace(turnloopCfg.BrokerConfig.RunnerID) == "" {
+			turnloopCfg.BrokerConfig.RunnerID = hostLabel
 		}
-		if fabricaAdmitter != nil {
-			rec, rErr := fabricaAdmitter.Reconcile(context.Background(), leaseworker.UnitActive, nil)
-			if rErr != nil {
-				closeEarly()
-				log.Fatalf("reconcile fabrica state: %v", rErr)
+		if len(turnloopCfg.BrokerConfig.SigningKey) == 0 {
+			turnloopCfg.BrokerConfig.SigningKey = brokerPrivKey
+		}
+		if strings.TrimSpace(turnloopCfg.BrokerConfig.Identity.OperatorID) == "" {
+			turnloopCfg.BrokerConfig.Identity = buildbroker.ProvenanceIdentity{
+				OperatorID: hostLabel,
+				HostID:     hostLabel,
 			}
-			log.Printf("[fabrica] enabled state=%s expired=%d released=%d retained=%d",
-				fabricaAdmitter.StatePath(), len(rec.Expired), len(rec.Released), len(rec.Retained))
-			mgr.SetFabricaAdmitter(fabricaAdmitter)
+		}
+		if turnloopCfg.BrokerConfig.AttestOnRun == nil {
+			turnloopCfg.BrokerConfig.AttestOnRun = speculumattest.AttestReceipt
 		}
 	}
 
@@ -684,10 +687,37 @@ func main() {
 		}
 	}
 	if broker == nil {
-		broker, brokerErr = initBuildBroker(dataDir, newModeAHostCapacityProvider(dataDir, lc), swarmMgr)
+		broker, brokerErr = initBuildBrokerWithKey(dataDir, brokerPrivKey, newModeAHostCapacityProvider(dataDir, lc), swarmMgr)
 		if brokerErr != nil {
 			log.Printf("[dag-runner] warning: init Phase 0B buildbroker failed: %v (nex_verify_run / /api/verify/run disabled)", brokerErr)
 		}
+	}
+	var cbFedRef atomic.Pointer[comlinkbridge.FederationBridge]
+	var fabricaOwner comlinkbridge.FabricaComputeOwner
+	isolationDomain := host
+	if turnloopStack != nil && turnloopStack.ManagedComputeEnrolled() {
+		if coord := turnloopStack.Coordinator(); coord != nil {
+			if commonsSvc := coord.Owner(); commonsSvc != nil {
+				fabricaOwner = commonsSvc
+				mgr.SetPoolOwner(commonsSvc)
+				if turnloopCfg.Clock != nil {
+					mgr.SetPoolClock(turnloopCfg.Clock)
+				} else {
+					mgr.SetPoolClock(commons.NewSystemClock())
+				}
+				if stateDir := filepath.Dir(turnloopCfg.CommonsDBPath); stateDir != "" && stateDir != "." {
+					mgr.SetPoolStateDirs(stateDir)
+				}
+			}
+		}
+		if em := strings.TrimSpace(string(turnloopStack.StartReport().EnforcementMode)); em != "" {
+			isolationDomain = em
+		}
+	}
+	if broker != nil && len(brokerPrivKey) == ed25519.PrivateKeySize {
+		swarmMgr.SetSpeculumQuorumHostResolver(newDagRunnerSpeculumQuorumHostResolver(
+			swarmMgr, &cbFedRef, broker, brokerPrivKey, hostLabel, isolationDomain,
+		))
 	}
 	startHostHygiene(refSweepCtx, pluginDataDir, dataDir, broker, 60*time.Minute)
 	jevRunner := wireJevShadowRunner(dataDir, swarmMgr, mgr)
@@ -723,12 +753,14 @@ func main() {
 					_ = wtMgr.Close()
 				}
 				if swarmMgr != nil {
+					swarmMgr.SetSpeculumQuorumHostResolver(nil)
 					swarmMgr.SetRemoteControlBridge(nil)
 					swarmMgr.SetRemoteDecisionEvaluator(nil)
 					swarmMgr.SetRemoteMidTaskTaperFunc(nil)
 					swarmMgr.FlushDirty()
 					swarmMgr.Close()
 				}
+				cbFedRef.Store(nil)
 				clearSwarmAndEngineRunners(swarmMgr, mgr)
 				if err := drv.Close(); err != nil {
 					log.Printf("[dag-runner] warning: driver close failed: %v", err)
@@ -831,6 +863,19 @@ func main() {
 			eventumRec = rec
 		}
 	}
+	var eventumProvRec *eventumProvenanceReconciler
+	if !eventumReconcilerDisabled() {
+		pRec, pErr := startEventumProvenanceReconciler(eventumProvenanceConfig{
+			DataDir:     dataDir,
+			SwarmMgr:    swarmMgr,
+			BuildBroker: broker,
+		})
+		if pErr != nil {
+			log.Printf("[dag-runner] warning: eventum provenance reconciler unavailable: %v", pErr)
+		} else {
+			eventumProvRec = pRec
+		}
+	}
 
 	if err := swarmMgr.EnableExecutableRuntime(pluginRoot); err != nil {
 		log.Fatalf("[dag-runner] executable process runtime unavailable: %v", err)
@@ -864,12 +909,18 @@ func main() {
 	histSvc = initSharedRunHistory(dataDir, hostLabel, host, swarmMgr, srv, cbCfg, cbEnabled)
 	lc.startAsync(cbEnabled, cbCfg, swarmMgr, comlinkbridge.Start, func(cb *comlinkbridge.Bridge) {
 		wireComlinkBridgeHandlers(cb, swarmMgr, mcpExec, jevRunner)
+		if cb.Federation != nil {
+			cbFedRef.Store(cb.Federation)
+			cb.Federation.SetSpeculumExecHandler(newDagRunnerSpeculumExecHandler(
+				swarmMgr, broker, brokerPrivKey, hostLabel, isolationDomain,
+			))
+		}
 		if histSvc != nil {
 			histSvc.AttachBridge(cb)
 		}
 		policyRt.attachBridge(cb)
-		maybeStartDagRunnerExchangeServe(lc, cb, os.Getenv(exchange.ConfigEnv), turnloopStack, exchange.Serve)
-		cb.SetFabricaAdmitter(fabricaAdmitter)
+		maybeStartDagRunnerExchangeServe(lc, cb, os.Getenv(exchange.ConfigEnv), turnloopStack, nil)
+		cb.SetFabricaComputeOwner(fabricaOwner)
 	})
 
 	httpSrv := &http.Server{
@@ -891,6 +942,9 @@ func main() {
 			closeWatcher()
 			if eventumRec != nil {
 				eventumRec.Stop()
+			}
+			if eventumProvRec != nil {
+				eventumProvRec.Stop()
 			}
 			srv.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), timeout)
@@ -1389,7 +1443,7 @@ func newBuildBrokerAuthorizer(swarmMgr *swarm.Manager) buildbroker.Authorizer {
 	}
 }
 
-func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider, swarmMgr *swarm.Manager) (*buildbroker.Broker, error) {
+func loadDagRunnerBrokerKey(dataDir string) (ed25519.PrivateKey, error) {
 	if err := os.MkdirAll(dataDir, 0o700); err != nil {
 		return nil, fmt.Errorf("create buildbroker dataDir: %w", err)
 	}
@@ -1397,19 +1451,40 @@ func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider, s
 	if err != nil {
 		return nil, fmt.Errorf("load/create buildbroker signing key: %w", err)
 	}
+	return privKey, nil
+}
+
+func initBuildBroker(dataDir string, hostCap buildbroker.HostCapacityProvider, swarmMgr *swarm.Manager) (*buildbroker.Broker, error) {
+	return initBuildBrokerWithKey(dataDir, nil, hostCap, swarmMgr)
+}
+
+func initBuildBrokerWithKey(dataDir string, privKey ed25519.PrivateKey, hostCap buildbroker.HostCapacityProvider, swarmMgr *swarm.Manager) (*buildbroker.Broker, error) {
+	if len(privKey) != ed25519.PrivateKeySize {
+		var err error
+		privKey, err = loadDagRunnerBrokerKey(dataDir)
+		if err != nil {
+			return nil, err
+		}
+	}
 	maxConc := 0
 	if raw := strings.TrimSpace(os.Getenv("NECTERE_BUILD_BROKER_MAX_CONCURRENT")); raw != "" {
 		if n, pErr := strconv.Atoi(raw); pErr == nil && n > 0 {
 			maxConc = n
 		}
 	}
+	hostLabel := comlinkbridge.DefaultHostLabel()
 	return buildbroker.NewBroker(buildbroker.Config{
-		RunnerID:             comlinkbridge.DefaultHostLabel(),
+		RunnerID:             hostLabel,
 		SigningKey:           privKey,
 		MaxConcurrent:        maxConc,
 		CacheDBPath:          filepath.Join(dataDir, "build_broker_receipts.db"),
 		HostCapacityProvider: hostCap,
 		Authorizer:           newBuildBrokerAuthorizer(swarmMgr),
+		Identity: buildbroker.ProvenanceIdentity{
+			OperatorID: hostLabel,
+			HostID:     hostLabel,
+		},
+		AttestOnRun: speculumattest.AttestReceipt,
 	})
 }
 

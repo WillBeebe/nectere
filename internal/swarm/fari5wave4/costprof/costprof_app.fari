@@ -1,0 +1,1904 @@
+fari 5
+export application costprof_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 4194304
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5ModelSpecIn
+    orig_idx: Int64
+    enum_str: Utf8<0, 128>
+    upper_enum: Utf8<0, 128>
+    alias_str: Utf8<0, 128>
+    label_str: Utf8<0, 128>
+    low_ckpt: Utf8<0, 128>
+    low_family: Utf8<0, 64>
+    low_icon: Utf8<0, 64>
+    rank: Int64
+    bucket_id: Utf8<0, 128>
+    low_bucket_id: Utf8<0, 128>
+    wtu_weight: Float64<reject, reject, half_even>
+    deprecated: Bool
+    is_orchestrator: Bool
+    is_wtu: Bool
+    is_next: Bool
+    is_ft: Bool
+    is_pro_next: Bool
+    is_flash_next: Bool
+    is_lite_bucket: Bool
+    is_3p_reserve_bucket: Bool
+    low_alias: Utf8<0, 128>
+    think_score: Int64
+    effort_score: Int64
+    has_op_c: Bool
+    low_search_tok: Utf8<0, 256>
+end
+
+export record F5CompiledModelOut
+    orig_idx: Int64
+    enum_str: Utf8<0, 128>
+    alias_str: Utf8<0, 128>
+    bucket_id: Utf8<0, 128>
+    class_pri: Int64
+    is_orch: Int64
+    think_score: Int64
+    rank: Int64
+    wtu_weight: Float64<reject, reject, half_even>
+    is_wtu: Bool
+    is_next: Bool
+    is_ft: Bool
+    is_pro_next: Bool
+    is_primary_anth: Bool
+    is_primary_openai: Bool
+end
+
+export record F5ProfileCompileOut
+    primary_anth_ckpt: Utf8<0, 128>
+    primary_openai_ckpt: Utf8<0, 128>
+    default_lite_idx: Int64
+    has_default_lite: Bool
+    has_3p_openai: Bool
+    non_google_markers: Seq<Utf8<0, 128>, 0, 256>
+    non_openai_markers: Seq<Utf8<0, 128>, 0, 256>
+    google_sorted_indices: Seq<Int64, 0, 256>
+    anth_ladder_indices: Seq<Int64, 0, 256>
+    anth_peer_indices: Seq<Int64, 0, 256>
+    openai_ladder_indices: Seq<Int64, 0, 256>
+    openai_peer_indices: Seq<Int64, 0, 256>
+    flash_trust_indices: Seq<Int64, 0, 128>
+    r2_flash_trust_indices: Seq<Int64, 0, 128>
+    r2_secondary_indices: Seq<Int64, 0, 128>
+    wtu_offload_indices: Seq<Int64, 0, 128>
+    lite_spill_base_indices: Seq<Int64, 0, 128>
+    lite_spill_r3_indices: Seq<Int64, 0, 128>
+    next_tier_indices: Seq<Int64, 0, 128>
+    thinking_group_keys: Seq<Utf8<0, 128>, 0, 128>
+    thinking_group_indices: Seq<Int64, 0, 256>
+    thinking_group_starts: Seq<Int64, 0, 129>
+end
+
+export record F5ReplacementCandIn
+    orig_idx: Int64
+    effort_score: Int64
+    rank: Int64
+end
+
+export record F5MatchEntryIn
+    low_tok1: Utf8<0, 128>
+    low_tok2: Utf8<0, 128>
+    low_tok3: Utf8<0, 128>
+    low_tok4: Utf8<0, 128>
+    rank: Int64
+    family: Utf8<0, 64>
+    checkpoint: Utf8<0, 128>
+    is_codex_ckpt: Bool
+end
+
+export record F5RoleTagIn
+    low_text: Utf8<0, 512>
+    enum_str: Utf8<0, 128>
+    bucket_id: Utf8<0, 128>
+    rank: Int64
+    known: Bool
+    is_lite: Bool
+    is_pro_next: Bool
+    is_orch: Bool
+    is_flash_next: Bool
+    is_flash_trust: Bool
+    is_next: Bool
+end
+
+export record F5VirtualBucketItemIn
+    orig_idx: Int64
+    low_fam: Utf8<0, 64>
+    enum_str: Utf8<0, 128>
+    low_bucket_id: Utf8<0, 128>
+    bucket_id: Utf8<0, 128>
+    hint_bucket_id: Utf8<0, 128>
+    hint_unit: Utf8<0, 64>
+    hint_window: Utf8<0, 64>
+    hint_family: Utf8<0, 64>
+    hint_capacity: Float64<reject, reject, half_even>
+    has_hint: Bool
+    quota_unit: Utf8<0, 64>
+    quota_window: Utf8<0, 64>
+    quota_capacity: Float64<reject, reject, half_even>
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+    reset_unix: Int64
+    has_reset: Bool
+end
+
+export record F5VirtualBucketOut
+    orig_idx: Int64
+    tier: Int64
+    cluster_id: Int64
+    anchor_idx: Int64
+    bucket_id: Utf8<0, 128>
+    family: Utf8<0, 64>
+    unit: Utf8<0, 64>
+    window: Utf8<0, 64>
+    capacity: Float64<reject, reject, half_even>
+    is_static_hint: Bool
+end
+
+export record F5BucketEvalIn
+    low_fam: Utf8<0, 64>
+    has_3p_fam: Bool
+    is_single_3p_res_fam: Bool
+    matches_anthropic: Bool
+    matches_openai: Bool
+    any_enabled: Bool
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+    expired: Bool
+    hard_floor_pct: Float64<reject, reject, half_even>
+    verifier_3p_floor_pct: Float64<reject, reject, half_even>
+    reserve_pct: Float64<reject, reject, half_even>
+    has_3p_reserve_role: Bool
+    bid_in_profile: Bool
+    prof_has_any_3p_reserve: Bool
+    live_enabled_in_fam: Int64
+    hours_to_reset: Float64<reject, reject, half_even>
+    has_reset: Bool
+    multi_pool: Bool
+    sole_claude: Bool
+    codex_catalog: Bool
+end
+
+export record F5BucketEvalOut
+    disabled_all: Bool
+    freeze_floor_pct: Float64<reject, reject, half_even>
+    frozen: Bool
+    verifier_reserve_pct: Float64<reject, reject, half_even>
+    verifier_reserve_active: Bool
+end
+
+export record F5ModelEnrollIn
+    family: Utf8<0, 64>
+    checkpoint: Utf8<0, 128>
+    rank: Int64
+    has_op_rank: Bool
+    op_rank: Int64
+    has_claude_rank: Bool
+    claude_rank: Int64
+    has_codex_rank: Bool
+    codex_rank: Int64
+    has_cursor_rank: Bool
+    cursor_rank: Int64
+    is_lite: Bool
+    is_literal_lite: Bool
+    has_lite_tok: Bool
+    has_max_tok: Bool
+    has_low_tok: Bool
+    has_high_tok: Bool
+    has_med_tok: Bool
+    pro_high_rank: Int64
+    has_top_effort_in_cat: Bool
+    fallback_inferred_rank: Int64
+end
+
+export record F5LiteCatalogItemIn
+    orig_idx: Int64
+    is_lite: Bool
+    disabled: Bool
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+    enum_low: Utf8<0, 128>
+    label_low: Utf8<0, 128>
+end
+
+export record F5LiteSpillCandIn
+    orig_idx: Int64
+    enum_low: Utf8<0, 128>
+    label_low: Utf8<0, 128>
+end
+
+export record F5LiteSummaryOut
+    err_code: Int64
+    has_lite_catalog: Bool
+    any_lite_enabled: Bool
+    any_lite_quota_known: Bool
+    max_lite_quota: Float64<reject, reject, half_even>
+    reason_kind: Utf8<0, 16>
+    spill_model_idx: Int64
+    spill_cand_idx: Int64
+end
+
+pure fn default_model_spec_in() -> F5ModelSpecIn
+    F5ModelSpecIn {
+        orig_idx: 0i64, enum_str: "", upper_enum: "", alias_str: "", label_str: "",
+        low_ckpt: "", low_family: "", low_icon: "", rank: 0i64, bucket_id: "",
+        low_bucket_id: "", wtu_weight: 1.0, deprecated: false, is_orchestrator: false,
+        is_wtu: false, is_next: false, is_ft: false, is_pro_next: false,
+        is_flash_next: false, is_lite_bucket: false, is_3p_reserve_bucket: false,
+        low_alias: "", think_score: 0i64,
+        effort_score: 0i64, has_op_c: false, low_search_tok: ""
+    }
+end
+
+pure fn default_replacement_cand() -> F5ReplacementCandIn
+    F5ReplacementCandIn { orig_idx: 0i64, effort_score: 0i64, rank: 0i64 }
+end
+
+pure fn default_match_entry() -> F5MatchEntryIn
+    F5MatchEntryIn {
+        low_tok1: "", low_tok2: "", low_tok3: "", low_tok4: "",
+        rank: 0i64, family: "", checkpoint: "", is_codex_ckpt: false
+    }
+end
+
+pure fn default_vb_item() -> F5VirtualBucketItemIn
+    F5VirtualBucketItemIn {
+        orig_idx: 0i64, low_fam: "", enum_str: "", low_bucket_id: "", bucket_id: "",
+        hint_bucket_id: "", hint_unit: "", hint_window: "", hint_family: "",
+        hint_capacity: 0.0, has_hint: false, quota_unit: "", quota_window: "",
+        quota_capacity: 0.0, quota_known: false, quota_pct: 0.0, reset_unix: 0i64,
+        has_reset: false
+    }
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn max_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a >= b then a else b end
+end
+
+pure fn abs_i64(a: Int64) -> Int64
+    if a < 0i64 then 0i64 - a else a end
+end
+
+pure fn bool_int(b: Bool) -> Int64
+    if b then 1i64 else 0i64 end
+end
+
+pure fn non_empty_str(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Utf8<0, 128>
+    if !a.eq("") then a else b end
+end
+
+pure fn append_i64_128(s: Seq<Int64, 0, 128>, v: Int64) -> Seq<Int64, 0, 128>
+    let r: Result<Seq<Int64, 0, 128>, Unit> = s.append(v)
+    match r
+        Ok(ns) -> ns
+        Err(_) -> s
+    end
+end
+
+pure fn append_i64_129(s: Seq<Int64, 0, 129>, v: Int64) -> Seq<Int64, 0, 129>
+    let r: Result<Seq<Int64, 0, 129>, Unit> = s.append(v)
+    match r
+        Ok(ns) -> ns
+        Err(_) -> s
+    end
+end
+
+pure fn append_i64_256(s: Seq<Int64, 0, 256>, v: Int64) -> Seq<Int64, 0, 256>
+    let r: Result<Seq<Int64, 0, 256>, Unit> = s.append(v)
+    match r
+        Ok(ns) -> ns
+        Err(_) -> s
+    end
+end
+
+pure fn append_str_128(s: Seq<Utf8<0, 128>, 0, 128>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 128>
+    let r: Result<Seq<Utf8<0, 128>, 0, 128>, Unit> = s.append(v)
+    match r
+        Ok(ns) -> ns
+        Err(_) -> s
+    end
+end
+
+pure fn append_str_256(s: Seq<Utf8<0, 128>, 0, 256>, v: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 256>
+    let r: Result<Seq<Utf8<0, 128>, 0, 256>, Unit> = s.append(v)
+    match r
+        Ok(ns) -> ns
+        Err(_) -> s
+    end
+end
+
+pure fn is_ambiguous_sub_token(low: Utf8<0, 128>) -> Bool
+    (low.eq("pro") || low.eq("max") || low.eq("min") || low.eq("low") || low.eq("med") || low.eq("medium") || low.eq("high") || low.eq("xhigh") || low.eq("mini") || low.eq("nano") || low.eq("spark") || low.eq("other"))
+end
+
+pure fn seq_has_str_256(s: Seq<Utf8<0, 128>, 0, 256>, needle: Utf8<0, 128>) -> Bool
+    let n: Int64 = s.len() as Int64
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break false
+        end
+        if s.get(i as UInt64).unwrap_or("").eq(needle) then
+            break true
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+end
+
+pure fn seq_has_str_128(s: Seq<Utf8<0, 128>, 0, 128>, needle: Utf8<0, 128>) -> Bool
+    let n: Int64 = s.len() as Int64
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break false
+        end
+        if s.get(i as UInt64).unwrap_or("").eq(needle) then
+            break true
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+end
+
+pure fn seq_has_i64_128(s: Seq<Int64, 0, 128>, val: Int64) -> Bool
+    let n: Int64 = s.len() as Int64
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break false
+        end
+        if s.get(i as UInt64).unwrap_or(-1i64) == val then
+            break true
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+end
+
+pure fn add_marker_256(markers: Seq<Utf8<0, 128>, 0, 256>, tok: Utf8<0, 128>) -> Seq<Utf8<0, 128>, 0, 256>
+    let low: Utf8<0, 128> = tok.trim()
+    if low.byte_len() < 4u64 || is_ambiguous_sub_token(low) || seq_has_str_256(markers, low) then
+        return markers
+    end
+    append_str_256(markers, low)
+end
+
+pure fn infer_unit_from_bid(low_bid: Utf8<0, 128>) -> Utf8<0, 64>
+    if low_bid.contains("wtu") then
+        "WTU"
+    else
+        "calls"
+    end
+end
+
+pure fn compare_models_google(a: F5ModelSpecIn, b: F5ModelSpecIn) -> Int64
+    if a.rank != b.rank then
+        return if a.rank < b.rank then -1i64 else 1i64 end
+    end
+    let ca: Int64 = if a.is_next && !a.is_wtu then 0i64 else if a.is_wtu then 2i64 else 1i64 end end
+    let cb: Int64 = if b.is_next && !b.is_wtu then 0i64 else if b.is_wtu then 2i64 else 1i64 end end
+    if ca != cb then
+        return if ca < cb then -1i64 else 1i64 end
+    end
+    let oa: Int64 = bool_int(a.is_orchestrator)
+    let ob: Int64 = bool_int(b.is_orchestrator)
+    if oa != ob then
+        return if oa < ob then -1i64 else 1i64 end
+    end
+    if b.think_score != a.think_score then
+        return if b.think_score < a.think_score then -1i64 else 1i64 end
+    end
+    if a.orig_idx < b.orig_idx then -1i64 else if a.orig_idx > b.orig_idx then 1i64 else 0i64 end end
+end
+
+pure fn compare_verifier_step(a: F5ModelSpecIn, b: F5ModelSpecIn) -> Int64
+    if a.rank != b.rank then
+        return if a.rank < b.rank then -1i64 else 1i64 end
+    end
+    if a.think_score != b.think_score then
+        return if a.think_score < b.think_score then -1i64 else 1i64 end
+    end
+    if a.orig_idx < b.orig_idx then -1i64 else if a.orig_idx > b.orig_idx then 1i64 else 0i64 end end
+end
+
+pure fn compare_peer_step(a: F5ModelSpecIn, b: F5ModelSpecIn) -> Int64
+    if a.rank != b.rank then
+        return if a.rank < b.rank then -1i64 else 1i64 end
+    end
+    if a.wtu_weight != b.wtu_weight then
+        return if a.wtu_weight < b.wtu_weight then -1i64 else 1i64 end
+    end
+    if a.orig_idx < b.orig_idx then -1i64 else if a.orig_idx > b.orig_idx then 1i64 else 0i64 end end
+end
+
+pure fn compare_next_tier(a: F5ModelSpecIn, b: F5ModelSpecIn) -> Int64
+    if b.rank != a.rank then
+        return if b.rank < a.rank then -1i64 else 1i64 end
+    end
+    if b.think_score != a.think_score then
+        return if b.think_score < a.think_score then -1i64 else 1i64 end
+    end
+    if a.orig_idx < b.orig_idx then -1i64 else if a.orig_idx > b.orig_idx then 1i64 else 0i64 end end
+end
+
+pure fn compare_effort_entry(a: F5ModelSpecIn, b: F5ModelSpecIn) -> Int64
+    if b.effort_score != a.effort_score then
+        return if b.effort_score < a.effort_score then -1i64 else 1i64 end
+    end
+    if b.rank != a.rank then
+        return if b.rank < a.rank then -1i64 else 1i64 end
+    end
+    if a.orig_idx < b.orig_idx then -1i64 else if a.orig_idx > b.orig_idx then 1i64 else 0i64 end end
+end
+
+pure fn sort_indices_by_mode(models: Seq<F5ModelSpecIn, 0, 256>, idxs: Seq<Int64, 0, 256>, mode: Int64) -> Seq<Int64, 0, 256>
+    let n: Int64 = idxs.len() as Int64
+    if n <= 1i64 then
+        return idxs
+    end
+    let mut cur: Seq<Int64, 0, 256> = idxs
+    let mut i: Int64 = 0i64
+    repeat max_iters 257 with step_i: Int64 = 0i64
+        if step_i >= n then
+            break
+        end
+        let mut best_pos: Int64 = step_i
+        let mut best_idx: Int64 = cur.get(step_i as UInt64).unwrap_or(0i64)
+        repeat max_iters 257 with step_j: Int64 = step_i + 1i64
+            if step_j >= n then
+                break
+            end
+            let j_idx: Int64 = cur.get(step_j as UInt64).unwrap_or(0i64)
+            let ma: F5ModelSpecIn = models.get(j_idx as UInt64).unwrap_or(models.get(0u64).unwrap_or(default_model_spec_in()))
+            let mb: F5ModelSpecIn = models.get(best_idx as UInt64).unwrap_or(models.get(0u64).unwrap_or(default_model_spec_in()))
+            let cmp_v: Int64 = if mode == 0i64 then
+                compare_models_google(ma, mb)
+            else if mode == 1i64 then
+                compare_verifier_step(ma, mb)
+            else if mode == 2i64 then
+                compare_peer_step(ma, mb)
+            else if mode == 3i64 then
+                compare_next_tier(ma, mb)
+            else
+                compare_effort_entry(ma, mb)
+            end end end end
+            if cmp_v < 0i64 then
+                best_pos = step_j
+                best_idx = j_idx
+            end
+            let nj: Int64 = step_j + 1i64
+            continue(nj)
+        end
+        if best_pos != step_i then
+            let empty_s: Seq<Int64, 0, 256> = []
+            let orig_val: Int64 = cur.get(step_i as UInt64).unwrap_or(0i64)
+            cur = repeat max_iters 257 with k: Int64 = 0i64, out: Seq<Int64, 0, 256> = empty_s
+                if k >= n then
+                    break out
+                end
+                let item: Int64 = if k == step_i then best_idx else if k == best_pos then orig_val else cur.get(k as UInt64).unwrap_or(0i64) end end
+                let nk: Int64 = k + 1i64
+                continue(nk, append_i64_256(out, item))
+            end
+        end
+        i = step_i + 1i64
+        continue(i)
+    end
+    cur
+end
+
+pure fn compare_ft_rep(a: F5ModelSpecIn, b: F5ModelSpecIn) -> Int64
+    let bn: Int64 = bool_int(b.is_next) - bool_int(a.is_next)
+    if bn != 0i64 then
+        return bn
+    end
+    if a.orig_idx < b.orig_idx then -1i64 else if a.orig_idx > b.orig_idx then 1i64 else 0i64 end end
+end
+
+pure fn offload_class(g: F5ModelSpecIn) -> Int64
+    if g.is_next && g.is_ft then
+        0i64
+    else if g.is_next then
+        1i64
+    else
+        2i64
+    end end
+end
+
+pure fn compare_offload_rep(a: F5ModelSpecIn, b: F5ModelSpecIn) -> Int64
+    let ca: Int64 = offload_class(a)
+    let cb: Int64 = offload_class(b)
+    if ca != cb then
+        return if ca < cb then -1i64 else 1i64 end
+    end
+    if a.orig_idx < b.orig_idx then -1i64 else if a.orig_idx > b.orig_idx then 1i64 else 0i64 end end
+end
+
+pure fn sort_128_by_mode(models: Seq<F5ModelSpecIn, 0, 256>, idxs: Seq<Int64, 0, 128>, mode: Int64) -> Seq<Int64, 0, 128>
+    let n: Int64 = idxs.len() as Int64
+    if n <= 1i64 then
+        return idxs
+    end
+    let mut cur: Seq<Int64, 0, 128> = idxs
+    repeat max_iters 129 with step_i: Int64 = 0i64
+        if step_i >= n then
+            break
+        end
+        let mut best_pos: Int64 = step_i
+        let mut best_idx: Int64 = cur.get(step_i as UInt64).unwrap_or(0i64)
+        repeat max_iters 129 with step_j: Int64 = step_i + 1i64
+            if step_j >= n then
+                break
+            end
+            let j_idx: Int64 = cur.get(step_j as UInt64).unwrap_or(0i64)
+            let ma: F5ModelSpecIn = models.get(j_idx as UInt64).unwrap_or(models.get(0u64).unwrap_or(default_model_spec_in()))
+            let mb: F5ModelSpecIn = models.get(best_idx as UInt64).unwrap_or(models.get(0u64).unwrap_or(default_model_spec_in()))
+            let cmp_v: Int64 = if mode == 0i64 then
+                compare_ft_rep(ma, mb)
+            else
+                compare_offload_rep(ma, mb)
+            end
+            if cmp_v < 0i64 then
+                best_pos = step_j
+                best_idx = j_idx
+            end
+            let nj: Int64 = step_j + 1i64
+            continue(nj)
+        end
+        if best_pos != step_i then
+            let empty_s: Seq<Int64, 0, 128> = []
+            let orig_val: Int64 = cur.get(step_i as UInt64).unwrap_or(0i64)
+            cur = repeat max_iters 129 with k: Int64 = 0i64, out: Seq<Int64, 0, 128> = empty_s
+                if k >= n then
+                    break out
+                end
+                let item: Int64 = if k == step_i then best_idx else if k == best_pos then orig_val else cur.get(k as UInt64).unwrap_or(0i64) end end
+                let nk: Int64 = k + 1i64
+                continue(nk, append_i64_128(out, item))
+            end
+        end
+        let ni: Int64 = step_i + 1i64
+        continue(ni)
+    end
+    cur
+end
+
+pure fn ft_better(g: F5ModelSpecIn, prev: F5ModelSpecIn) -> Bool
+    if g.rank != prev.rank then
+        return g.rank > prev.rank
+    end
+    if g.think_score != prev.think_score then
+        return g.think_score > prev.think_score
+    end
+    bool_int(prev.is_orchestrator) > bool_int(g.is_orchestrator)
+end
+
+pure fn r2_ft_better(g: F5ModelSpecIn, prev: F5ModelSpecIn) -> Bool
+    if g.think_score != prev.think_score then
+        return g.think_score > prev.think_score
+    end
+    prev.orig_idx > g.orig_idx
+end
+
+pure fn offload_better(g: F5ModelSpecIn, prev: F5ModelSpecIn) -> Bool
+    let po: Int64 = bool_int(prev.is_orchestrator)
+    let go_val: Int64 = bool_int(g.is_orchestrator)
+    if po != go_val then
+        return po > go_val
+    end
+    if g.rank != prev.rank then
+        return g.rank > prev.rank
+    end
+    g.think_score > prev.think_score
+end
+
+export pure fn app_compile_profile(
+    models: Seq<F5ModelSpecIn, 0, 256>,
+    lite_matchers: Seq<Utf8<0, 128>, 0, 64>,
+    next_lite_matchers: Seq<Utf8<0, 128>, 0, 64>,
+    anth_default_ckpt: Utf8<0, 128>,
+    openai_default_ckpt: Utf8<0, 128>
+) -> F5ProfileCompileOut
+    let n: Int64 = models.len() as Int64
+    let mut non_google: Seq<Utf8<0, 128>, 0, 256> = []
+    let mut non_openai: Seq<Utf8<0, 128>, 0, 256> = []
+
+    let lmn: Int64 = lite_matchers.len() as Int64
+    repeat max_iters 65 with i: Int64 = 0i64
+        if i >= lmn then
+            break
+        end
+        non_openai = add_marker_256(non_openai, lite_matchers.get(i as UInt64).unwrap_or(""))
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    let nlmn: Int64 = next_lite_matchers.len() as Int64
+    repeat max_iters 65 with i: Int64 = 0i64
+        if i >= nlmn then
+            break
+        end
+        non_openai = add_marker_256(non_openai, next_lite_matchers.get(i as UInt64).unwrap_or(""))
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    let mut default_lite_idx: Int64 = -1i64
+    let mut has_default_lite: Bool = false
+    let mut has_3p_openai: Bool = false
+
+    let mut prim_anth: Utf8<0, 128> = anth_default_ckpt.trim()
+    let mut prim_anth_dep: Utf8<0, 128> = ""
+    let mut prim_openai: Utf8<0, 128> = openai_default_ckpt.trim()
+    let mut prim_openai_any: Utf8<0, 128> = ""
+
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let m: F5ModelSpecIn = models.get(i as UInt64).unwrap_or(default_model_spec_in())
+        if m.low_family.eq("openai") && m.is_3p_reserve_bucket then
+            has_3p_openai = true
+        end
+        if m.low_family.eq("google") && (m.rank == 1i64 || m.is_lite_bucket) && !has_default_lite then
+            default_lite_idx = i
+            has_default_lite = true
+        end
+        if !m.low_family.eq("") && !m.low_family.eq("google") then
+            non_google = add_marker_256(non_google, m.low_ckpt)
+            non_google = add_marker_256(non_google, m.low_alias)
+        end
+        if !m.low_family.eq("") && !m.low_family.eq("openai") then
+            non_openai = add_marker_256(non_openai, m.low_ckpt)
+        end
+        if m.low_family.eq("anthropic") && !m.low_ckpt.eq("") then
+            if !m.deprecated && prim_anth.eq("") then
+                prim_anth = m.low_ckpt
+            end
+            if prim_anth_dep.eq("") then
+                prim_anth_dep = m.low_ckpt
+            end
+        end
+        if m.low_family.eq("openai") && !m.low_ckpt.eq("") then
+            if !m.deprecated && !m.low_ckpt.eq("codex") && prim_openai.eq("") then
+                prim_openai = m.low_ckpt
+            end
+            if prim_openai_any.eq("") then
+                prim_openai_any = m.low_ckpt
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if prim_anth.eq("") then
+        prim_anth = prim_anth_dep
+    end
+    if prim_openai.eq("") then
+        prim_openai = prim_openai_any
+    end
+
+    let mut google_raw: Seq<Int64, 0, 256> = []
+    let mut anth_lad_raw: Seq<Int64, 0, 256> = []
+    let mut anth_peer_raw: Seq<Int64, 0, 256> = []
+    let mut openai_lad_raw: Seq<Int64, 0, 256> = []
+    let mut openai_peer_raw: Seq<Int64, 0, 256> = []
+    let mut next_tier_raw: Seq<Int64, 0, 256> = []
+
+    let mut ft_bids: Seq<Utf8<0, 128>, 0, 128> = []
+    let mut ft_idxs: Seq<Int64, 0, 128> = []
+    let mut r2_bids: Seq<Utf8<0, 128>, 0, 128> = []
+    let mut r2_idxs: Seq<Int64, 0, 128> = []
+    let mut off_bids: Seq<Utf8<0, 128>, 0, 128> = []
+    let mut off_idxs: Seq<Int64, 0, 128> = []
+
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let m: F5ModelSpecIn = models.get(i as UInt64).unwrap_or(default_model_spec_in())
+        if m.low_family.eq("google") then
+            google_raw = append_i64_256(google_raw, i)
+            if m.is_next && !m.is_orchestrator && m.rank > 1i64 && !m.is_lite_bucket then
+                next_tier_raw = append_i64_256(next_tier_raw, i)
+            end
+            if !m.is_wtu && m.rank > 1i64 then
+                if m.is_ft then
+                    let fn_cnt: Int64 = ft_bids.len() as Int64
+                    let mut found_ft: Int64 = -1i64
+                    repeat max_iters 129 with fi: Int64 = 0i64
+                        if fi >= fn_cnt then
+                            break
+                        end
+                        if ft_bids.get(fi as UInt64).unwrap_or("").eq(m.low_bucket_id) then
+                            found_ft = fi
+                            break
+                        end
+                        let nfi: Int64 = fi + 1i64
+                        continue(nfi)
+                    end
+                    if found_ft < 0i64 then
+                        ft_bids = append_str_128(ft_bids, m.low_bucket_id)
+                        ft_idxs = append_i64_128(ft_idxs, i)
+                    else
+                        let prev_idx: Int64 = ft_idxs.get(found_ft as UInt64).unwrap_or(0i64)
+                        let prev_m: F5ModelSpecIn = models.get(prev_idx as UInt64).unwrap_or(default_model_spec_in())
+                        if ft_better(m, prev_m) then
+                            let empty_128: Seq<Int64, 0, 128> = []
+                            ft_idxs = repeat max_iters 129 with k: Int64 = 0i64, out: Seq<Int64, 0, 128> = empty_128
+                                if k >= fn_cnt then
+                                    break out
+                                end
+                                let v: Int64 = if k == found_ft then i else ft_idxs.get(k as UInt64).unwrap_or(0i64) end
+                                let nk: Int64 = k + 1i64
+                                continue(nk, append_i64_128(out, v))
+                            end
+                        end
+                    end
+                    if m.rank == 2i64 then
+                        let rn_cnt: Int64 = r2_bids.len() as Int64
+                        let mut found_r2: Int64 = -1i64
+                        repeat max_iters 129 with ri: Int64 = 0i64
+                            if ri >= rn_cnt then
+                                break
+                            end
+                            if r2_bids.get(ri as UInt64).unwrap_or("").eq(m.low_bucket_id) then
+                                found_r2 = ri
+                                break
+                            end
+                            let nri: Int64 = ri + 1i64
+                            continue(nri)
+                        end
+                        if found_r2 < 0i64 then
+                            r2_bids = append_str_128(r2_bids, m.low_bucket_id)
+                            r2_idxs = append_i64_128(r2_idxs, i)
+                        else
+                            let prev_idx: Int64 = r2_idxs.get(found_r2 as UInt64).unwrap_or(0i64)
+                            let prev_m: F5ModelSpecIn = models.get(prev_idx as UInt64).unwrap_or(default_model_spec_in())
+                            if r2_ft_better(m, prev_m) then
+                                let empty_128: Seq<Int64, 0, 128> = []
+                                r2_idxs = repeat max_iters 129 with k: Int64 = 0i64, out: Seq<Int64, 0, 128> = empty_128
+                                    if k >= rn_cnt then
+                                        break out
+                                    end
+                                    let v: Int64 = if k == found_r2 then i else r2_idxs.get(k as UInt64).unwrap_or(0i64) end
+                                    let nk: Int64 = k + 1i64
+                                    continue(nk, append_i64_128(out, v))
+                                end
+                            end
+                        end
+                    end
+                end
+                if m.is_ft || m.is_next then
+                    let on_cnt: Int64 = off_bids.len() as Int64
+                    let mut found_off: Int64 = -1i64
+                    repeat max_iters 129 with oi: Int64 = 0i64
+                        if oi >= on_cnt then
+                            break
+                        end
+                        if off_bids.get(oi as UInt64).unwrap_or("").eq(m.low_bucket_id) then
+                            found_off = oi
+                            break
+                        end
+                        let noi: Int64 = oi + 1i64
+                        continue(noi)
+                    end
+                    if found_off < 0i64 then
+                        off_bids = append_str_128(off_bids, m.low_bucket_id)
+                        off_idxs = append_i64_128(off_idxs, i)
+                    else
+                        let prev_idx: Int64 = off_idxs.get(found_off as UInt64).unwrap_or(0i64)
+                        let prev_m: F5ModelSpecIn = models.get(prev_idx as UInt64).unwrap_or(default_model_spec_in())
+                        if offload_better(m, prev_m) then
+                            let empty_128: Seq<Int64, 0, 128> = []
+                            off_idxs = repeat max_iters 129 with k: Int64 = 0i64, out: Seq<Int64, 0, 128> = empty_128
+                                if k >= on_cnt then
+                                    break out
+                                end
+                                let v: Int64 = if k == found_off then i else off_idxs.get(k as UInt64).unwrap_or(0i64) end
+                                let nk: Int64 = k + 1i64
+                                continue(nk, append_i64_128(out, v))
+                            end
+                        end
+                    end
+                end
+            end
+        else if m.low_family.eq("anthropic") then
+            let is_p: Bool = (!prim_anth.eq("") && m.low_ckpt.eq(prim_anth)) || (prim_anth.eq("") && m.wtu_weight <= 1.0)
+            if is_p then
+                anth_lad_raw = append_i64_256(anth_lad_raw, i)
+            else
+                anth_peer_raw = append_i64_256(anth_peer_raw, i)
+            end
+        else if m.low_family.eq("openai") then
+            let is_p: Bool = (!prim_openai.eq("") && m.low_ckpt.eq(prim_openai)) || (prim_openai.eq("") && m.wtu_weight <= 1.0)
+            if is_p then
+                openai_lad_raw = append_i64_256(openai_lad_raw, i)
+            else
+                openai_peer_raw = append_i64_256(openai_peer_raw, i)
+            end
+        end end end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    let google_sorted: Seq<Int64, 0, 256> = sort_indices_by_mode(models, google_raw, 0i64)
+    let anth_lad: Seq<Int64, 0, 256> = sort_indices_by_mode(models, anth_lad_raw, 1i64)
+    let anth_peers: Seq<Int64, 0, 256> = sort_indices_by_mode(models, anth_peer_raw, 2i64)
+    let openai_lad: Seq<Int64, 0, 256> = sort_indices_by_mode(models, openai_lad_raw, 1i64)
+    let openai_peers: Seq<Int64, 0, 256> = sort_indices_by_mode(models, openai_peer_raw, 2i64)
+    let ft_sorted: Seq<Int64, 0, 128> = sort_128_by_mode(models, ft_idxs, 0i64)
+    let r2_sorted: Seq<Int64, 0, 128> = sort_128_by_mode(models, r2_idxs, 0i64)
+    let mut r2_sec: Seq<Int64, 0, 128> = []
+    let r2n: Int64 = r2_sorted.len() as Int64
+    repeat max_iters 129 with ri: Int64 = 0i64
+        if ri >= r2n then
+            break
+        end
+        let idx: Int64 = r2_sorted.get(ri as UInt64).unwrap_or(0i64)
+        let gm: F5ModelSpecIn = models.get(idx as UInt64).unwrap_or(default_model_spec_in())
+        if !gm.is_next then
+            r2_sec = append_i64_128(r2_sec, idx)
+        end
+        let nri: Int64 = ri + 1i64
+        continue(nri)
+    end
+    let off_sorted: Seq<Int64, 0, 128> = sort_128_by_mode(models, off_idxs, 1i64)
+
+    let next_sorted: Seq<Int64, 0, 256> = sort_indices_by_mode(models, next_tier_raw, 3i64)
+    let mut next_tier_dedup: Seq<Int64, 0, 128> = []
+    let mut next_seen_upper: Seq<Utf8<0, 128>, 0, 128> = []
+    let nsn: Int64 = next_sorted.len() as Int64
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= nsn then
+            break
+        end
+        let idx: Int64 = next_sorted.get(i as UInt64).unwrap_or(0i64)
+        let gm: F5ModelSpecIn = models.get(idx as UInt64).unwrap_or(default_model_spec_in())
+        if !seq_has_str_128(next_seen_upper, gm.upper_enum) then
+            next_seen_upper = append_str_128(next_seen_upper, gm.upper_enum)
+            next_tier_dedup = append_i64_128(next_tier_dedup, idx)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    let mut spill_base: Seq<Int64, 0, 128> = []
+    let mut spill_r3: Seq<Int64, 0, 128> = []
+    let gsn: Int64 = google_sorted.len() as Int64
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= gsn then
+            break
+        end
+        let idx: Int64 = google_sorted.get(i as UInt64).unwrap_or(0i64)
+        let gm: F5ModelSpecIn = models.get(idx as UInt64).unwrap_or(default_model_spec_in())
+        if gm.rank == 2i64 && !gm.is_wtu && !seq_has_i64_128(spill_base, idx) then
+            spill_base = append_i64_128(spill_base, idx)
+        end
+        if gm.rank == 3i64 && !gm.is_wtu && !seq_has_i64_128(spill_r3, idx) then
+            spill_r3 = append_i64_128(spill_r3, idx)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    # Thinking effort groups per checkpoint.
+    let mut ckpt_keys: Seq<Utf8<0, 128>, 0, 128> = []
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let m: F5ModelSpecIn = models.get(i as UInt64).unwrap_or(default_model_spec_in())
+        if !seq_has_str_128(next_seen_upper, m.upper_enum) && !m.is_orchestrator && m.rank > 1i64 && !m.is_lite_bucket && !m.low_ckpt.eq("") && m.effort_score > 0i64 then
+            if !seq_has_str_128(ckpt_keys, m.low_ckpt) then
+                ckpt_keys = append_str_128(ckpt_keys, m.low_ckpt)
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    let mut tg_keys: Seq<Utf8<0, 128>, 0, 128> = []
+    let mut tg_indices: Seq<Int64, 0, 256> = []
+    let mut tg_starts: Seq<Int64, 0, 129> = [0i64]
+    let ckn: Int64 = ckpt_keys.len() as Int64
+    repeat max_iters 129 with ci: Int64 = 0i64
+        if ci >= ckn then
+            break
+        end
+        let ck: Utf8<0, 128> = ckpt_keys.get(ci as UInt64).unwrap_or("")
+        let mut raw_list: Seq<Int64, 0, 256> = []
+        repeat max_iters 257 with i: Int64 = 0i64
+            if i >= n then
+                break
+            end
+            let m: F5ModelSpecIn = models.get(i as UInt64).unwrap_or(default_model_spec_in())
+            if m.low_ckpt.eq(ck) && !seq_has_str_128(next_seen_upper, m.upper_enum) && !m.is_orchestrator && m.rank > 1i64 && !m.is_lite_bucket && m.effort_score > 0i64 then
+                raw_list = append_i64_256(raw_list, i)
+            end
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        let sorted_list: Seq<Int64, 0, 256> = sort_indices_by_mode(models, raw_list, 4i64)
+        let mut dedup_upper: Seq<Utf8<0, 128>, 0, 128> = []
+        let mut dedup_idx: Seq<Int64, 0, 128> = []
+        let sln: Int64 = sorted_list.len() as Int64
+        repeat max_iters 257 with j: Int64 = 0i64
+            if j >= sln then
+                break
+            end
+            let idx: Int64 = sorted_list.get(j as UInt64).unwrap_or(0i64)
+            let m: F5ModelSpecIn = models.get(idx as UInt64).unwrap_or(default_model_spec_in())
+            if !seq_has_str_128(dedup_upper, m.upper_enum) then
+                dedup_upper = append_str_128(dedup_upper, m.upper_enum)
+                dedup_idx = append_i64_128(dedup_idx, idx)
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        if dedup_idx.len() >= 2u64 then
+            tg_keys = append_str_128(tg_keys, ck)
+            let dlen: Int64 = dedup_idx.len() as Int64
+            repeat max_iters 129 with j: Int64 = 0i64
+                if j >= dlen then
+                    break
+                end
+                tg_indices = append_i64_256(tg_indices, dedup_idx.get(j as UInt64).unwrap_or(0i64))
+                let nj: Int64 = j + 1i64
+                continue(nj)
+            end
+            tg_starts = append_i64_129(tg_starts, tg_indices.len() as Int64)
+        end
+        let nci: Int64 = ci + 1i64
+        continue(nci)
+    end
+
+    F5ProfileCompileOut {
+        primary_anth_ckpt: prim_anth,
+        primary_openai_ckpt: prim_openai,
+        default_lite_idx: default_lite_idx,
+        has_default_lite: has_default_lite,
+        has_3p_openai: has_3p_openai,
+        non_google_markers: non_google,
+        non_openai_markers: non_openai,
+        google_sorted_indices: google_sorted,
+        anth_ladder_indices: anth_lad,
+        anth_peer_indices: anth_peers,
+        openai_ladder_indices: openai_lad,
+        openai_peer_indices: openai_peers,
+        flash_trust_indices: ft_sorted,
+        r2_flash_trust_indices: r2_sorted,
+        r2_secondary_indices: r2_sec,
+        wtu_offload_indices: off_sorted,
+        lite_spill_base_indices: spill_base,
+        lite_spill_r3_indices: spill_r3,
+        next_tier_indices: next_tier_dedup,
+        thinking_group_keys: tg_keys,
+        thinking_group_indices: tg_indices,
+        thinking_group_starts: tg_starts
+    }
+end
+
+export pure fn app_three_p_verifier_alias(
+    low_fam: Utf8<0, 64>,
+    norm_tier: Utf8<0, 64>,
+    openai_ladder_ranks: Seq<Int64, 0, 128>,
+    openai_ladder_aliases: Seq<Utf8<0, 128>, 0, 128>,
+    openai_peer_aliases: Seq<Utf8<0, 128>, 0, 128>,
+    openai_verifier_primary_alias: Utf8<0, 128>,
+    opus_deprecated: Bool,
+    anth_ladder_ranks: Seq<Int64, 0, 128>,
+    anth_ladder_aliases: Seq<Utf8<0, 128>, 0, 128>,
+    first_rep_alias: Utf8<0, 128>
+) -> Utf8<0, 128>
+    let want_rank: Int64 = if norm_tier.eq("complex") then 3i64 else if norm_tier.eq("critical") then 4i64 else 2i64 end end
+    if low_fam.eq("openai") then
+        let ln: Int64 = openai_ladder_ranks.len() as Int64
+        repeat max_iters 129 with i: Int64 = 0i64
+            if i >= ln then
+                break
+            end
+            if openai_ladder_ranks.get(i as UInt64).unwrap_or(0i64) == want_rank then
+                return openai_ladder_aliases.get(i as UInt64).unwrap_or("")
+            end
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        if openai_peer_aliases.len() > 0u64 then
+            let pa: Utf8<0, 128> = openai_peer_aliases.get(0u64).unwrap_or("")
+            if !pa.eq("") then
+                return pa
+            end
+        end
+        if openai_ladder_aliases.len() > 0u64 then
+            return openai_ladder_aliases.get(0u64).unwrap_or("codex")
+        end
+        if !openai_verifier_primary_alias.eq("") then
+            return openai_verifier_primary_alias
+        end
+        return "codex"
+    end
+    let def_opus: Utf8<0, 128> = if norm_tier.eq("complex") then "opus-medium" else if norm_tier.eq("critical") then "opus-high" else "opus-low" end end
+    if opus_deprecated then
+        let an: Int64 = anth_ladder_ranks.len() as Int64
+        repeat max_iters 129 with i: Int64 = 0i64
+            if i >= an then
+                break
+            end
+            if anth_ladder_ranks.get(i as UInt64).unwrap_or(0i64) == want_rank then
+                return anth_ladder_aliases.get(i as UInt64).unwrap_or(def_opus)
+            end
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+        if !first_rep_alias.eq("") then
+            return first_rep_alias
+        end
+    end
+    def_opus
+end
+
+pure fn norm_eff_pair(p_eff: Int64, c_eff: Int64) -> Int64
+    let pe: Int64 = if p_eff == 5i64 && c_eff == 4i64 then 4i64 else p_eff end
+    let ce: Int64 = if p_eff == 4i64 && c_eff == 5i64 then 4i64 else c_eff end
+    abs_i64(pe - ce)
+end
+
+export pure fn app_rank_fari_replacements(
+    prim_eff: Int64,
+    prim_rank: Int64,
+    cands: Seq<F5ReplacementCandIn, 0, 128>
+) -> Seq<Int64, 0, 128>
+    let n: Int64 = cands.len() as Int64
+    if n == 0i64 then
+        return []
+    end
+    let mut idxs: Seq<Int64, 0, 128> = []
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        idxs = append_i64_128(idxs, i)
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let mut best_pos: Int64 = i
+        let mut best_i: Int64 = idxs.get(i as UInt64).unwrap_or(0i64)
+        repeat max_iters 129 with j: Int64 = i + 1i64
+            if j >= n then
+                break
+            end
+            let ji: Int64 = idxs.get(j as UInt64).unwrap_or(0i64)
+            let ca: F5ReplacementCandIn = cands.get(ji as UInt64).unwrap_or(default_replacement_cand())
+            let cb: F5ReplacementCandIn = cands.get(best_i as UInt64).unwrap_or(default_replacement_cand())
+            let ea: Int64 = norm_eff_pair(prim_eff, ca.effort_score)
+            let eb: Int64 = norm_eff_pair(prim_eff, cb.effort_score)
+            let ra: Int64 = abs_i64(prim_rank - ca.rank)
+            let rb: Int64 = abs_i64(prim_rank - cb.rank)
+            let better: Bool = (ea < eb) || (ea == eb && ra < rb) || (ea == eb && ra == rb && ca.orig_idx < cb.orig_idx)
+            if better then
+                best_pos = j
+                best_i = ji
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        if best_pos != i then
+            let orig_val: Int64 = idxs.get(i as UInt64).unwrap_or(0i64)
+            let empty_128: Seq<Int64, 0, 128> = []
+            idxs = repeat max_iters 129 with k: Int64 = 0i64, out: Seq<Int64, 0, 128> = empty_128
+                if k >= n then
+                    break out
+                end
+                let v: Int64 = if k == i then best_i else if k == best_pos then orig_val else idxs.get(k as UInt64).unwrap_or(0i64) end end
+                let nk: Int64 = k + 1i64
+                continue(nk, append_i64_128(out, v))
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    let mut out: Seq<Int64, 0, 128> = []
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let c: F5ReplacementCandIn = cands.get(idxs.get(i as UInt64).unwrap_or(0i64) as UInt64).unwrap_or(default_replacement_cand())
+        out = append_i64_128(out, c.orig_idx)
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    out
+end
+
+export pure fn app_public_rank_rule(joined_low: Utf8<0, 512>) -> Int64
+    check_public_rank_rules(joined_low)
+end
+
+pure fn check_public_rank_rules(joined_low: Utf8<0, 512>) -> Int64
+    if joined_low.contains("flash-lite") || joined_low.contains("flash lite") || joined_low.contains("flash_lite") || joined_low.contains("4.0-flash-lite") || joined_low.contains("4-flash-lite") || joined_low.contains("4.0 flash lite") || joined_low.contains("4 flash lite") then
+        return 1i64
+    end
+    if joined_low.contains("pro-max") || joined_low.contains("pro max") || joined_low.contains("pro-next") || joined_low.contains("pro next") || joined_low.contains("pro-orchestrator") || joined_low.contains("pro orchestrator") || joined_low.contains("opus-high") || joined_low.contains("opus-max") || joined_low.contains("opus (high)") || joined_low.contains("opus (max)") then
+        return 4i64
+    end
+    if joined_low.contains("flash-next") || joined_low.contains("flash next") || joined_low.contains("opus-low") || joined_low.contains("opus (low)") then
+        return 2i64
+    end
+    0i64
+end
+
+export pure fn app_infer_cost_rank(
+    joined_low: Utf8<0, 512>,
+    has_non_google: Bool,
+    has_lite_match: Bool,
+    entries: Seq<F5MatchEntryIn, 0, 256>,
+    pro_high_rank: Int64,
+    has_max: Bool,
+    has_xhigh: Bool,
+    has_highest: Bool,
+    has_pro: Bool,
+    has_opus: Bool,
+    has_high: Bool,
+    has_low: Bool,
+    has_med: Bool,
+    has_flash: Bool
+) -> Int64
+    if !has_non_google && has_lite_match then
+        return 1i64
+    end
+    let n: Int64 = entries.len() as Int64
+    let mut best_len: Int64 = 0i64
+    let mut best_rank: Int64 = 0i64
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let e: F5MatchEntryIn = entries.get(i as UInt64).unwrap_or(default_match_entry())
+        if e.rank > 0i64 && !e.is_codex_ckpt then
+            let toks: Seq<Utf8<0, 128>, 0, 4> = [e.low_tok1, e.low_tok2, e.low_tok3]
+            repeat max_iters 4 with ti: Int64 = 0i64
+                if ti >= 3i64 then
+                    break
+                end
+                let tok: Utf8<0, 128> = toks.get(ti as UInt64).unwrap_or("")
+                let tlen: Int64 = tok.byte_len() as Int64
+                if tlen >= 4i64 && !is_ambiguous_sub_token(tok) && joined_low.contains(tok) && tlen > best_len then
+                    best_len = tlen
+                    best_rank = e.rank
+                end
+                let nti: Int64 = ti + 1i64
+                continue(nti)
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if best_rank > 0i64 then
+        return best_rank
+    end
+    let pub_r: Int64 = check_public_rank_rules(joined_low)
+    if pub_r > 0i64 then
+        return pub_r
+    end
+    if has_max || has_xhigh || has_highest then
+        return 4i64
+    end
+    if (has_pro || has_opus) && has_high && !has_low && !has_med then
+        if !has_opus && pro_high_rank > 0i64 then
+            return pro_high_rank
+        end
+        return 4i64
+    end
+    if has_low then
+        return 2i64
+    end
+    if has_flash && !has_pro && !has_high then
+        return 2i64
+    end
+    3i64
+end
+
+export pure fn app_infer_checkpoint(
+    joined_low: Utf8<0, 512>,
+    has_non_google: Bool,
+    has_lite_match: Bool,
+    entries: Seq<F5MatchEntryIn, 0, 256>
+) -> Utf8<0, 128>
+    if !has_non_google && has_lite_match then
+        return "flash-lite"
+    end
+    let n: Int64 = entries.len() as Int64
+    let mut best_len: Int64 = 0i64
+    let mut best_cp: Utf8<0, 128> = ""
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let e: F5MatchEntryIn = entries.get(i as UInt64).unwrap_or(default_match_entry())
+        if !e.checkpoint.eq("") && !e.is_codex_ckpt then
+            let toks: Seq<Utf8<0, 128>, 0, 4> = [e.low_tok1, e.low_tok2, e.low_tok3, e.low_tok4]
+            repeat max_iters 5 with ti: Int64 = 0i64
+                if ti >= 4i64 then
+                    break
+                end
+                let tok: Utf8<0, 128> = toks.get(ti as UInt64).unwrap_or("")
+                let tlen: Int64 = tok.byte_len() as Int64
+                if tlen >= 4i64 && !is_ambiguous_sub_token(tok) && joined_low.contains(tok) && tlen > best_len then
+                    best_len = tlen
+                    best_cp = e.checkpoint
+                end
+                let nti: Int64 = ti + 1i64
+                continue(nti)
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if !best_cp.eq("") then
+        return best_cp
+    end
+    if joined_low.contains("flash-lite") || joined_low.contains("flash lite") then
+        return "flash-lite"
+    end
+    if joined_low.contains("pro-max") || joined_low.contains("pro max") || joined_low.contains("pro-next") || joined_low.contains("pro next") || joined_low.contains("pro-high") || joined_low.contains("pro high") || joined_low.contains("pro-orchestrator") || joined_low.contains("pro orchestrator") then
+        return "pro"
+    end
+    if joined_low.contains("flash-next") || joined_low.contains("flash next") || joined_low.contains("flash") then
+        return "flash"
+    end
+    if joined_low.contains("6.3-astra") || joined_low.contains("6-3-astra") || joined_low.contains("6.3 astra") || joined_low.contains("astra-low") || joined_low.contains("astra-medium") || joined_low.contains("astra-high") || joined_low.contains("astra-xhigh") || joined_low.contains("astra-max") || joined_low.contains("astra (") then
+        return "gpt-6.3-astra"
+    end
+    if joined_low.contains("6.2-sol") || joined_low.contains("6-2-sol") || joined_low.contains("6.2 sol") || joined_low.contains("sol-low") || joined_low.contains("sol-medium") || joined_low.contains("sol-high") || joined_low.contains("sol-xhigh") || joined_low.contains("sol-max") || joined_low.contains("sol (") then
+        return "gpt-6.2-sol"
+    end
+    if joined_low.contains("opus") then
+        return "opus"
+    end
+    if joined_low.contains("sonnet") then
+        return "sonnet"
+    end
+    if joined_low.contains("haiku") then
+        return "haiku"
+    end
+    "other"
+end
+
+export pure fn app_infer_family(
+    joined_low: Utf8<0, 512>,
+    has_non_google: Bool,
+    has_lite_match: Bool,
+    has_xai: Bool,
+    entries: Seq<F5MatchEntryIn, 0, 256>
+) -> Utf8<0, 64>
+    if !has_non_google && has_lite_match then
+        return "google"
+    end
+    if has_xai then
+        return "xai"
+    end
+    let n: Int64 = entries.len() as Int64
+    let mut best_len: Int64 = 0i64
+    let mut best_fam: Utf8<0, 64> = ""
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let e: F5MatchEntryIn = entries.get(i as UInt64).unwrap_or(default_match_entry())
+        if !e.family.eq("") then
+            let toks: Seq<Utf8<0, 128>, 0, 4> = [e.low_tok1, e.low_tok3, e.low_tok4]
+            repeat max_iters 4 with ti: Int64 = 0i64
+                if ti >= 3i64 then
+                    break
+                end
+                let tok: Utf8<0, 128> = toks.get(ti as UInt64).unwrap_or("")
+                let tlen: Int64 = tok.byte_len() as Int64
+                if tlen >= 4i64 && !is_ambiguous_sub_token(tok) && joined_low.contains(tok) && tlen > best_len then
+                    best_len = tlen
+                    best_fam = e.family
+                end
+                let nti: Int64 = ti + 1i64
+                continue(nti)
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    best_fam
+end
+
+export pure fn app_auto_enroll_rank(in: F5ModelEnrollIn) -> Int64
+    if in.has_op_rank then
+        return in.op_rank
+    end
+    if in.has_claude_rank then
+        return in.claude_rank
+    end
+    if in.has_codex_rank && in.family.eq("openai") then
+        return in.codex_rank
+    end
+    if in.has_cursor_rank then
+        return in.cursor_rank
+    end
+    if in.is_lite || in.is_literal_lite || in.has_lite_tok then
+        return 1i64
+    end
+    if in.has_max_tok then
+        return 4i64
+    end
+    if in.has_low_tok then
+        return 2i64
+    end
+    if in.has_high_tok then
+        if in.pro_high_rank > 0i64 then
+            return in.pro_high_rank
+        end
+        if !in.has_top_effort_in_cat then
+            return 4i64
+        end
+        return 3i64
+    end
+    if !in.has_med_tok then
+        return in.fallback_inferred_rank
+    end
+    3i64
+end
+
+export pure fn app_model_role_tag(in: F5RoleTagIn, tier_label: Utf8<0, 64>) -> Utf8<0, 64>
+    if in.is_lite || in.rank == 1i64 then
+        return "trivial · primary lite"
+    end
+    if (in.known && in.rank == 4i64 && in.is_pro_next && !in.is_orch) || in.low_text.contains("pro-next") || in.low_text.contains("pro next") || in.low_text.contains("pro-max") || in.low_text.contains("pro max") then
+        return "complex/critical · primary pro next"
+    end
+    if (in.known && in.rank == 2i64 && in.is_flash_next) || in.low_text.contains("flash-next") || in.low_text.contains("flash next") then
+        return "standard · primary flash"
+    end
+    if in.known && in.rank == 4i64 && in.is_flash_trust && !in.is_next then
+        return "complex/critical · call-metered flash trust"
+    end
+    tier_label
+end
+
+export pure fn app_next_escalation_idx(
+    cur_enum: Utf8<0, 128>,
+    cur_label: Utf8<0, 128>,
+    cur_requested: Utf8<0, 128>,
+    cur_rank: Int64,
+    rung_enums: Seq<Utf8<0, 128>, 0, 128>,
+    rung_labels: Seq<Utf8<0, 128>, 0, 128>,
+    rung_reqs: Seq<Utf8<0, 128>, 0, 128>,
+    rung_ranks: Seq<Int64, 0, 128>,
+    rung_known: Seq<Bool, 0, 128>
+) -> Int64
+    let n: Int64 = rung_enums.len() as Int64
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let re: Utf8<0, 128> = rung_enums.get(i as UInt64).unwrap_or("")
+        let rl: Utf8<0, 128> = rung_labels.get(i as UInt64).unwrap_or("")
+        let rq: Utf8<0, 128> = rung_reqs.get(i as UInt64).unwrap_or("")
+        let kn: Bool = rung_known.get(i as UInt64).unwrap_or(false)
+        let match_cur: Bool = rq.eq(cur_requested) || (kn && ((!cur_enum.eq("") && re.eq(cur_enum)) || (!cur_label.eq("") && rl.eq(cur_label))))
+        if match_cur then
+            repeat max_iters 129 with j: Int64 = i + 1i64
+                if j >= n then
+                    break
+                end
+                let ne: Utf8<0, 128> = rung_enums.get(j as UInt64).unwrap_or("")
+                let nq: Utf8<0, 128> = rung_reqs.get(j as UInt64).unwrap_or("")
+                let nkn: Bool = rung_known.get(j as UInt64).unwrap_or(false)
+                if !nq.eq("") && (!nkn || cur_enum.eq("") || !ne.eq(cur_enum)) then
+                    return j
+                end
+                let nj: Int64 = j + 1i64
+                continue(nj)
+            end
+            return -1i64
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    repeat max_iters 129 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let ne: Utf8<0, 128> = rung_enums.get(i as UInt64).unwrap_or("")
+        let nrk: Int64 = rung_ranks.get(i as UInt64).unwrap_or(0i64)
+        let nkn: Bool = rung_known.get(i as UInt64).unwrap_or(false)
+        if nkn && nrk > cur_rank && !ne.eq(cur_enum) then
+            return i
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    -1i64
+end
+
+pure fn compare_tier2_vb(a: F5VirtualBucketItemIn, b: F5VirtualBucketItemIn) -> Int64
+    if !a.low_fam.eq(b.low_fam) then
+        return if a.low_fam < b.low_fam then -1i64 else 1i64 end
+    end
+    if a.quota_pct != b.quota_pct then
+        return if a.quota_pct < b.quota_pct then -1i64 else 1i64 end
+    end
+    if a.reset_unix != b.reset_unix then
+        return if a.reset_unix < b.reset_unix then -1i64 else 1i64 end
+    end
+    if a.enum_str < b.enum_str then -1i64 else if a.enum_str > b.enum_str then 1i64 else 0i64 end end
+end
+
+export pure fn app_resolve_virtual_buckets(items: Seq<F5VirtualBucketItemIn, 0, 256>) -> Seq<F5VirtualBucketOut, 0, 256>
+    let n: Int64 = items.len() as Int64
+    let mut out: Seq<F5VirtualBucketOut, 0, 256> = []
+    let mut tier2_idxs: Seq<Int64, 0, 256> = []
+
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let it: F5VirtualBucketItemIn = items.get(i as UInt64).unwrap_or(default_vb_item())
+        if !it.bucket_id.eq("") then
+            let mut u: Utf8<0, 64> = it.quota_unit
+            let mut w: Utf8<0, 64> = it.quota_window
+            let mut cap: Float64<reject, reject, half_even> = it.quota_capacity
+            let mut fam: Utf8<0, 64> = it.low_fam
+            if it.has_hint then
+                if u.eq("") then
+                    u = it.hint_unit
+                end
+                if cap <= 0.0 then
+                    cap = it.hint_capacity
+                end
+                if w.eq("") then
+                    w = it.hint_window
+                end
+                if fam.eq("") || fam.eq("other") then
+                    fam = it.hint_family
+                end
+            end
+            if u.eq("") then
+                u = infer_unit_from_bid(it.low_bucket_id)
+            end
+            let rec: F5VirtualBucketOut = F5VirtualBucketOut {
+                orig_idx: it.orig_idx,
+                tier: 1i64,
+                cluster_id: 0i64,
+                anchor_idx: it.orig_idx,
+                bucket_id: it.bucket_id,
+                family: fam,
+                unit: u,
+                window: w,
+                capacity: cap,
+                is_static_hint: false
+            }
+            let r: Result<Seq<F5VirtualBucketOut, 0, 256>, Unit> = out.append(rec)
+            out = match r Ok(s) -> s Err(_) -> out end
+        else if it.quota_known && it.quota_pct < 100.0 && it.has_reset then
+            tier2_idxs = append_i64_256(tier2_idxs, i)
+        else
+            let bid: Utf8<0, 128> = if !it.hint_bucket_id.eq("") then it.hint_bucket_id else "" end
+            let mut fam: Utf8<0, 64> = if !it.low_fam.eq("") && !it.low_fam.eq("other") then it.low_fam else "" end
+            let mut u: Utf8<0, 64> = if !bid.eq("") && it.has_hint then it.hint_unit else "" end
+            let mut w: Utf8<0, 64> = if !bid.eq("") && it.has_hint then it.hint_window else "" end
+            let mut cap: Float64<reject, reject, half_even> = if !bid.eq("") && it.has_hint then it.hint_capacity else 0.0 end
+            if it.has_hint && (fam.eq("") || fam.eq("other")) then
+                fam = it.hint_family
+            end
+            if u.eq("") then
+                u = if !bid.eq("") then infer_unit_from_bid(it.hint_bucket_id) else "calls" end
+            end
+            if !it.quota_unit.eq("") then
+                u = it.quota_unit
+            end
+            if !it.quota_window.eq("") then
+                w = it.quota_window
+            end
+            if it.quota_capacity > 0.0 then
+                cap = it.quota_capacity
+            end
+            let rec: F5VirtualBucketOut = F5VirtualBucketOut {
+                orig_idx: it.orig_idx,
+                tier: 3i64,
+                cluster_id: 0i64,
+                anchor_idx: it.orig_idx,
+                bucket_id: bid,
+                family: fam,
+                unit: u,
+                window: w,
+                capacity: cap,
+                is_static_hint: !bid.eq("")
+            }
+            let r: Result<Seq<F5VirtualBucketOut, 0, 256>, Unit> = out.append(rec)
+            out = match r Ok(s) -> s Err(_) -> out end
+        end end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    # Sort tier2 indices.
+    let t2n: Int64 = tier2_idxs.len() as Int64
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= t2n then
+            break
+        end
+        let mut best_pos: Int64 = i
+        let mut best_idx: Int64 = tier2_idxs.get(i as UInt64).unwrap_or(0i64)
+        repeat max_iters 257 with j: Int64 = i + 1i64
+            if j >= t2n then
+                break
+            end
+            let j_idx: Int64 = tier2_idxs.get(j as UInt64).unwrap_or(0i64)
+            let ma: F5VirtualBucketItemIn = items.get(j_idx as UInt64).unwrap_or(default_vb_item())
+            let mb: F5VirtualBucketItemIn = items.get(best_idx as UInt64).unwrap_or(default_vb_item())
+            if compare_tier2_vb(ma, mb) < 0i64 then
+                best_pos = j
+                best_idx = j_idx
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        if best_pos != i then
+            let orig_val: Int64 = tier2_idxs.get(i as UInt64).unwrap_or(0i64)
+            let empty_256: Seq<Int64, 0, 256> = []
+            tier2_idxs = repeat max_iters 257 with k: Int64 = 0i64, s_out: Seq<Int64, 0, 256> = empty_256
+                if k >= t2n then
+                    break s_out
+                end
+                let v: Int64 = if k == i then best_idx else if k == best_pos then orig_val else tier2_idxs.get(k as UInt64).unwrap_or(0i64) end end
+                let nk: Int64 = k + 1i64
+                continue(nk, append_i64_256(s_out, v))
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    # Cluster tier2 items.
+    let mut i2: Int64 = 0i64
+    let mut cid: Int64 = 1i64
+    repeat max_iters 257 with step: Int64 = 0i64
+        if i2 >= t2n then
+            break
+        end
+        let anchor_idx: Int64 = tier2_idxs.get(i2 as UInt64).unwrap_or(0i64)
+        let anchor: F5VirtualBucketItemIn = items.get(anchor_idx as UInt64).unwrap_or(default_vb_item())
+        let mut j2: Int64 = i2 + 1i64
+        repeat max_iters 257 with inner: Int64 = 0i64
+            if j2 >= t2n then
+                break
+            end
+            let cand_idx: Int64 = tier2_idxs.get(j2 as UInt64).unwrap_or(0i64)
+            let cand: F5VirtualBucketItemIn = items.get(cand_idx as UInt64).unwrap_or(default_vb_item())
+            if !cand.low_fam.eq(anchor.low_fam) || cand.quota_pct != anchor.quota_pct || (cand.reset_unix - anchor.reset_unix) > 1i64 then
+                break
+            end
+            j2 = j2 + 1i64
+            let n_inner: Int64 = inner + 1i64
+            continue(n_inner)
+        end
+
+        let mut u: Utf8<0, 64> = ""
+        let mut w: Utf8<0, 64> = ""
+        let mut cap: Float64<reject, reject, half_even> = 0.0
+        let mut hint_u: Utf8<0, 64> = ""
+        let mut hint_w: Utf8<0, 64> = ""
+        let mut hint_cap: Float64<reject, reject, half_even> = 0.0
+        let mut hint_conflict: Bool = false
+
+        repeat max_iters 257 with k2: Int64 = i2
+            if k2 >= j2 then
+                break
+            end
+            let it: F5VirtualBucketItemIn = items.get(tier2_idxs.get(k2 as UInt64).unwrap_or(0i64) as UInt64).unwrap_or(default_vb_item())
+            if !it.quota_unit.eq("") then
+                u = it.quota_unit
+            end
+            if !it.quota_window.eq("") then
+                w = it.quota_window
+            end
+            if it.quota_capacity > 0.0 then
+                cap = it.quota_capacity
+            end
+            if it.has_hint && !it.hint_bucket_id.eq("") then
+                if hint_u.eq("") then
+                    hint_u = it.hint_unit
+                    hint_cap = it.hint_capacity
+                    hint_w = it.hint_window
+                else if !hint_u.eq(it.hint_unit) then
+                    hint_conflict = true
+                end end
+            end
+            let nk2: Int64 = k2 + 1i64
+            continue(nk2)
+        end
+        if !hint_conflict && !hint_u.eq("") then
+            if u.eq("") then
+                u = hint_u
+            end
+            if cap <= 0.0 then
+                cap = hint_cap
+            end
+            if w.eq("") then
+                w = hint_w
+            end
+        end
+        if u.eq("") then
+            u = "calls"
+        end
+        repeat max_iters 257 with k2: Int64 = i2
+            if k2 >= j2 then
+                break
+            end
+            let it: F5VirtualBucketItemIn = items.get(tier2_idxs.get(k2 as UInt64).unwrap_or(0i64) as UInt64).unwrap_or(default_vb_item())
+            let rec: F5VirtualBucketOut = F5VirtualBucketOut {
+                orig_idx: it.orig_idx,
+                tier: 2i64,
+                cluster_id: cid,
+                anchor_idx: anchor.orig_idx,
+                bucket_id: "",
+                family: it.low_fam,
+                unit: u,
+                window: w,
+                capacity: cap,
+                is_static_hint: false
+            }
+            let r: Result<Seq<F5VirtualBucketOut, 0, 256>, Unit> = out.append(rec)
+            out = match r Ok(s) -> s Err(_) -> out end
+            let nk2: Int64 = k2 + 1i64
+            continue(nk2)
+        end
+        i2 = j2
+        cid = cid + 1i64
+        let n_step: Int64 = step + 1i64
+        continue(n_step)
+    end
+    out
+end
+
+export pure fn app_eval_bucket_aggregate(in: F5BucketEvalIn) -> F5BucketEvalOut
+    let disabled_all: Bool = !in.any_enabled
+    let mut freeze_floor: Float64<reject, reject, half_even> = in.hard_floor_pct
+    if in.has_3p_fam && in.multi_pool && !in.sole_claude && !in.codex_catalog then
+        let max_floor: Float64<reject, reject, half_even> = max_f64(freeze_floor, in.verifier_3p_floor_pct)
+        if max_floor <= in.hard_floor_pct || !in.has_reset || in.hours_to_reset >= 6.0 then
+            freeze_floor = max_floor
+        else
+            if in.hours_to_reset <= 1.0 then
+                freeze_floor = in.hard_floor_pct
+            else
+                freeze_floor = in.hard_floor_pct + (max_floor - in.hard_floor_pct) * ((in.hours_to_reset - 1.0) / 5.0)
+            end
+        end
+    end
+    let frozen: Bool = disabled_all || (!in.expired && in.quota_known && in.quota_pct <= freeze_floor)
+    let single_3p_res: Bool = in.has_3p_fam && in.is_single_3p_res_fam && in.live_enabled_in_fam == 1i64 && !(in.codex_catalog && in.matches_openai)
+    let no_role_fb: Bool = in.has_3p_fam && (!in.prof_has_any_3p_reserve || !in.bid_in_profile) && in.is_single_3p_res_fam && in.live_enabled_in_fam == 1i64
+    let mut res_pct: Float64<reject, reject, half_even> = 0.0
+    let mut res_active: Bool = false
+    if (in.has_3p_reserve_role || single_3p_res || no_role_fb) && in.multi_pool && in.any_enabled && !(in.sole_claude && in.matches_anthropic) && !(in.codex_catalog && in.matches_openai) then
+        res_pct = in.reserve_pct
+        res_active = !in.expired && in.quota_known && in.quota_pct <= in.reserve_pct
+    end
+    F5BucketEvalOut {
+        disabled_all: disabled_all,
+        freeze_floor_pct: freeze_floor,
+        frozen: frozen,
+        verifier_reserve_pct: res_pct,
+        verifier_reserve_active: res_active
+    }
+end
+
+export pure fn app_latency_ema(has_sample: Bool, old_ema: Float64<reject, reject, half_even>, sample_ms: Float64<reject, reject, half_even>, alpha: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if !has_sample then
+        return sample_ms
+    end
+    alpha * sample_ms + (1.0 - alpha) * old_ema
+end
+
+export pure fn app_latency_score(ema_ms: Float64<reject, reject, half_even>, in_flight: Int64, reviews_completed: Int64) -> Float64<reject, reject, half_even>
+    let inf: Int64 = if in_flight < 0i64 then 0i64 else in_flight end
+    let rev: Int64 = if reviews_completed < 0i64 then 0i64 else reviews_completed end
+    let load_mult: Float64<reject, reject, half_even> = (inf + 1i64) as Float64<reject, reject, half_even>
+    let rot_mult: Float64<reject, reject, half_even> = min_f64(1.15, 1.0 + 0.015 * (rev as Float64<reject, reject, half_even>))
+    load_mult * ema_ms * rot_mult
+end
+
+export pure fn app_eval_wtu_model_query(
+    entry_known: Bool, entry_is_wtu: Bool, hint_known: Bool, hint_is_wtu: Bool,
+    fam_is_3p: Bool, any_antigravity_ref: Bool, any_3p_wtu_bucket: Bool
+) -> Bool
+    if entry_known then
+        return entry_is_wtu
+    end
+    if hint_known then
+        return hint_is_wtu
+    end
+    fam_is_3p && any_antigravity_ref && any_3p_wtu_bucket
+end
+
+export pure fn app_rotation_threshold(is_wtu: Bool, wtu_thresh: Int64, std_thresh: Int64) -> Int64
+    if is_wtu then wtu_thresh else std_thresh end
+end
+
+export pure fn app_eval_is_lite_model(
+    has_non_google: Bool, next_gen_match: Bool, label_lite_match: Bool, joined_lite_match: Bool, known_google_lite: Bool
+) -> Bool
+    if has_non_google then
+        return false
+    end
+    next_gen_match || label_lite_match || joined_lite_match || known_google_lite
+end
+
+export pure fn app_eval_lite_family_gen(has_ng_non_flash: Bool, has_ver: Bool, ver_major: Int64, ver_minor: Int64, has_ng_tok: Bool) -> Int64
+    if has_ng_non_flash then
+        return 1000i64
+    end
+    if has_ver then
+        return ver_major * 100i64 + ver_minor * 10i64
+    end
+    if has_ng_tok then
+        return 400i64
+    end
+    300i64
+end
+
+pure fn def_lite_item() -> F5LiteCatalogItemIn
+    F5LiteCatalogItemIn { orig_idx: 0i64, is_lite: false, disabled: true, quota_known: false, quota_pct: 0.0, enum_low: "", label_low: "" }
+end
+
+pure fn def_lite_spill() -> F5LiteSpillCandIn
+    F5LiteSpillCandIn { orig_idx: 0i64, enum_low: "", label_low: "" }
+end
+
+export pure fn app_eval_resolve_lite_summary(
+    items: Seq<F5LiteCatalogItemIn, 0, 256>,
+    spills: Seq<F5LiteSpillCandIn, 0, 64>,
+    floor_pct: Float64<reject, reject, half_even>
+) -> F5LiteSummaryOut
+    let n: Int64 = items.len() as Int64
+    let m_len: Int64 = spills.len() as Int64
+    if n > 256i64 || m_len > 64i64 then
+        return F5LiteSummaryOut {
+            err_code: 1i64, has_lite_catalog: false, any_lite_enabled: false, any_lite_quota_known: false,
+            max_lite_quota: -1.0, reason_kind: "cap_err", spill_model_idx: -1i64, spill_cand_idx: -1i64
+        }
+    end
+    let mut has_lite: Bool = false
+    let mut any_en: Bool = false
+    let mut any_qk: Bool = false
+    let mut max_q: Float64<reject, reject, half_even> = -1.0
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let it: F5LiteCatalogItemIn = items.get(i as UInt64).unwrap_or(def_lite_item())
+        if it.is_lite then
+            has_lite = true
+            if !it.disabled then
+                any_en = true
+                if it.quota_known && (!any_qk || it.quota_pct > max_q) then
+                    any_qk = true
+                    max_q = it.quota_pct
+                end
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    let rk: Utf8<0, 16> = if !any_en then "disabled" else if any_qk then "quota_floor" else "no_headroom" end end
+    let mut spill_m: Int64 = -1i64
+    let mut spill_c: Int64 = -1i64
+    repeat max_iters 65 with c_i: Int64 = 0i64
+        if c_i >= m_len || spill_m >= 0i64 then
+            break
+        end
+        let sc: F5LiteSpillCandIn = spills.get(c_i as UInt64).unwrap_or(def_lite_spill())
+        let mut best_m_idx: Int64 = -1i64
+        let mut best_q: Float64<reject, reject, half_even> = -1.0
+        repeat max_iters 257 with j: Int64 = 0i64
+            if j >= n then
+                break
+            end
+            let it: F5LiteCatalogItemIn = items.get(j as UInt64).unwrap_or(def_lite_item())
+            let ok_q: Bool = !it.disabled && (!it.quota_known || it.quota_pct > floor_pct)
+            let matches: Bool = it.enum_low == sc.enum_low || (sc.label_low != "" && it.label_low.contains(sc.label_low))
+            if ok_q && matches && (best_m_idx < 0i64 || it.quota_pct > best_q) then
+                best_m_idx = it.orig_idx
+                best_q = it.quota_pct
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        if best_m_idx >= 0i64 then
+            spill_m = best_m_idx
+            spill_c = sc.orig_idx
+        end
+        let nci: Int64 = c_i + 1i64
+        continue(nci)
+    end
+    F5LiteSummaryOut {
+        err_code: 0i64, has_lite_catalog: has_lite, any_lite_enabled: any_en, any_lite_quota_known: any_qk,
+        max_lite_quota: max_q, reason_kind: rk, spill_model_idx: spill_m, spill_cand_idx: spill_c
+    }
+end
+
+export pure fn app_resolve_enroll_family(
+    inferred_fam: Utf8<0, 64>,
+    joined_low: Utf8<0, 512>,
+    has_xai: Bool,
+    is_opencode: Bool,
+    opencode_fam: Utf8<0, 64>,
+    is_claude: Bool,
+    is_codex: Bool
+) -> Utf8<0, 64>
+    if !inferred_fam.eq("other") then
+        return inferred_fam
+    end
+    if has_xai then
+        return "xai"
+    end
+    if is_opencode && !opencode_fam.eq("") then
+        return opencode_fam
+    end
+    if is_claude then
+        return "anthropic"
+    end
+    if is_codex || joined_low.contains("gpt") || joined_low.contains("o1-") || joined_low.contains("o3-") || joined_low.contains("o4-") || joined_low.contains("codex") || joined_low.contains("openai") then
+        return "openai"
+    end
+    "other"
+end
+
+pure fn min_f64(a: Float64<reject, reject, half_even>, b: Float64<reject, reject, half_even>) -> Float64<reject, reject, half_even>
+    if a <= b then a else b end
+end
+
+pure fn spec_verify_costprof(rank: Int64) -> Bool
+    let nr: Int64 = if rank < 1i64 then 1i64 else if rank > 4i64 then 4i64 else rank end end
+    let al: Utf8<0, 128> = app_three_p_verifier_alias("anthropic", "complex", [], [], [], "", false, [], [], "")
+    let ok_alias: Bool = al.eq("opus-medium")
+    let rt: Utf8<0, 64> = app_model_role_tag(
+        F5RoleTagIn {
+            low_text: "flash-lite", enum_str: "MODEL_FLASH_LITE", bucket_id: "google-lite", rank: nr,
+            known: true, is_lite: nr == 1i64, is_pro_next: false, is_orch: false,
+            is_flash_next: false, is_flash_trust: false, is_next: false
+        },
+        "standard"
+    )
+    let ok_tag: Bool = if nr == 1i64 then rt.eq("trivial · primary lite") else !rt.eq("") end
+    let ema: Float64<reject, reject, half_even> = app_latency_ema(true, 100.0, 200.0, 0.25)
+    let sc: Float64<reject, reject, half_even> = app_latency_score(ema, 1i64, 2i64)
+    let ls: F5LiteSummaryOut = app_eval_resolve_lite_summary(
+        [F5LiteCatalogItemIn { orig_idx: 0i64, is_lite: false, disabled: false, quota_known: true, quota_pct: 50.0, enum_low: "flash", label_low: "flash" }],
+        [F5LiteSpillCandIn { orig_idx: 0i64, enum_low: "flash", label_low: "flash" }],
+        10.0
+    )
+    let wtu_ok: Bool = app_eval_wtu_model_query(false, false, false, false, true, true, true)
+    let rot_ok: Bool = app_rotation_threshold(wtu_ok, 2i64, 10i64) == 2i64
+    let lt_ok: Bool = app_eval_is_lite_model(false, false, true, true, false) && app_eval_lite_family_gen(false, true, 3i64, 5i64, false) == 350i64
+    let ef_ok: Bool = app_resolve_enroll_family("other", "gpt-5", false, false, "", false, false).eq("openai")
+    ok_alias && ok_tag && ema == 125.0 && sc > 200.0 && ls.err_code == 0i64 && ls.spill_model_idx == 0i64 && wtu_ok && rot_ok && lt_ok && ef_ok
+end

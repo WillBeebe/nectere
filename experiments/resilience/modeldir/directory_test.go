@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/forum"
+	"github.com/WillBeebe/comlink/forum"
 	"github.com/WillBeebe/nexum/v3/circuit"
 )
 

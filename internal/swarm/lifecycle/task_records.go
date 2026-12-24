@@ -114,3 +114,21 @@ func (a *Aggregate) SetTaskGraphDifficultyPrior(name string, prior int, now time
 	}
 	return model.CloneTask(task), true
 }
+
+// SetTaskRecheckTarget binds an in-place Vestigium target claim ID and Eventum
+// RepairKey onto a task so settlement avoids creating an orphan claim node.
+func (a *Aggregate) SetTaskRecheckTarget(name, targetClaimID, repairKey string, now time.Time) (*model.TaskRecord, bool) {
+	if a == nil {
+		return nil, false
+	}
+	task := a.tasks[name]
+	if task == nil {
+		return nil, false
+	}
+	task.RecheckTargetClaimID = targetClaimID
+	task.RecheckRepairKey = repairKey
+	if !now.IsZero() {
+		task.UpdatedAt = now
+	}
+	return model.CloneTask(task), true
+}

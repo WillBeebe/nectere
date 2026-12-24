@@ -1,0 +1,2232 @@
+fari 5
+
+export application rework_train
+
+profile
+  name "rework_train_f5"
+  max_loop_steps 16777216
+  max_alloc_bytes 268435456
+  max_call_depth 32
+  max_type_nodes 524288
+  allow_float64 true
+  float_nan canonical
+  float_inf allow
+  float_rounding half_even
+end
+
+export record TrainConfigOut
+  ok: Bool
+  err_msg: Utf8<0, 256>
+  calibration_mode: Utf8<0, 64>
+  l2_lambda: Float64
+  tolerance: Float64
+  prior_scale: Float64
+  checklist_bps: UInt64
+  effort_bps: UInt64
+  max_iter: Int64
+  cv_folds: Int64
+  ece_bins: Int64
+end
+
+export record EvalCalOut
+  ok: Bool
+  err_msg: Utf8<0, 256>
+  brier_score: Float64
+  ece: Float64
+  log_loss: Float64
+  base_rate_brier: Float64
+  base_rate_log_loss: Float64
+  positive_rate: Float64
+  mean_predicted: Float64
+  samples: Int64
+  positives: Int64
+  ece_bins: Int64
+end
+
+export record ErrOut
+  ok: Bool
+  err_msg: Utf8<0, 256>
+end
+
+export record FoldsOut
+  ok: Bool
+  err_msg: Utf8<0, 256>
+  folds: Seq<Seq<Int64, 0, 4096>, 0, 256>
+  fold_roots: Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256>
+end
+
+export record FitLogOut
+  ok: Bool
+  err_msg: Utf8<0, 256>
+  w: Seq<Float64, 0, 17>
+  iters: Int64
+  converged: Bool
+end
+
+export record FitCalOut
+  ok: Bool
+  err_msg: Utf8<0, 256>
+  temperature: Float64
+  bias: Float64
+end
+
+export record FoldSummaryOut
+  fold_index: Int64
+  validation_roots: Seq<Utf8<0, 256>, 0, 4096>
+  metrics: EvalCalOut
+  raw_metrics: EvalCalOut
+  temperature: Float64
+  calibration_bias: Float64
+  train_samples: Int64
+  val_samples: Int64
+  train_positives: Int64
+  val_positives: Int64
+end
+
+export record TrainModelOut
+  ok: Bool
+  err_msg: Utf8<0, 256>
+  weights: Seq<Float64, 0, 17>
+  temperature: Float64
+  calibration_bias: Float64
+  base_rate: Float64
+  prior_scale: Float64
+  checklist_bps: UInt64
+  effort_bps: UInt64
+  samples: Int64
+  revisions: Int64
+  unique_roots: Int64
+  iterations: Int64
+  converged: Bool
+  folds: Seq<FoldSummaryOut, 0, 256>
+  cal_oof_probs: Seq<Float64, 0, 4096>
+  raw_oof_probs: Seq<Float64, 0, 4096>
+  raw_oof_metrics: EvalCalOut
+  cv_metrics: EvalCalOut
+  train_metrics: EvalCalOut
+end
+
+export record CanonicalExampleOut
+  root_id: Utf8<0, 64>
+  task_id: Utf8<0, 128>
+  purpose: Utf8<0, 512>
+  acceptance_criteria: Utf8<0, 512>
+  cost_tier: Utf8<0, 32>
+  required_agent: Utf8<0, 64>
+  capability_tags: Seq<Utf8<0, 64>, 0, 8>
+  owned_path_count: Int64
+  read_path_count: Int64
+  upstream_deps: Int64
+  downstream_deps: Int64
+  context_ref_count: Int64
+  dag_depth: Int64
+  prior_rework_count: Int64
+  has_graph_prior: Bool
+  graph_difficulty_prior: Float64
+  read_only: Bool
+  can_raise_effort: Bool
+  weight: Float64
+  rework: Bool
+end
+
+record BinAcc
+  w: Float64
+  pred_sum: Float64
+  label_sum: Float64
+end
+
+record RootCluster
+  root_id: Utf8<0, 256>
+  indices: Seq<Int64, 0, 4096>
+  positives: Int64
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+  if a < b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+  if a > b then a else b end
+end
+
+pure fn is_invalid_f64(v: Float64) -> Bool
+  is_nan(v) || is_inf(v)
+end
+
+pure fn abs_f64(v: Float64) -> Float64
+  if v < 0.0 then 0.0 - v else v end
+end
+
+pure fn floor_i64(x: Float64) -> Int64
+  let t: Int64 = x as Int64
+  if (t as Float64) > x then t - 1i64 else t end
+end
+
+pure fn pow2_scale_f64(v: Float64, k: Int64) -> Float64
+  if k == 0i64 || v == 0.0 || is_nan(v) || is_inf(v) then
+    return v
+  end
+  if k > 0i64 then
+    let steps: Int64 = if k > 1024i64 then 1024i64 else k end
+    repeat max_iters 1026 with acc: Float64 = v, rem: Int64 = steps
+      let c_acc: Float64 = acc
+      let c_rem: Int64 = rem
+      if c_rem <= 0i64 then
+        break c_acc
+      end
+      continue(c_acc * 2.0, c_rem - 1i64)
+    end
+  else
+    let neg_k: Int64 = 0i64 - k
+    let steps: Int64 = if neg_k > 1076i64 then 1076i64 else neg_k end
+    repeat max_iters 1078 with acc: Float64 = v, rem: Int64 = steps
+      let c_acc: Float64 = acc
+      let c_rem: Int64 = rem
+      if c_rem <= 0i64 then
+        break c_acc
+      end
+      continue(c_acc * 0.5, c_rem - 1i64)
+    end
+  end
+end
+
+export pure fn sqrt_f64(x: Float64) -> Float64
+  if is_nan(x) || x <= 0.0 then
+    return 0.0
+  end
+  if is_inf(x) then
+    return x
+  end
+  let red: (Float64, Int64) = repeat max_iters 1200 with m: Float64 = x, k: Int64 = 0i64
+    let cm: Float64 = m
+    let ck: Int64 = k
+    if cm >= 2.0 then
+      continue(cm * 0.25, ck + 1i64)
+    end
+    if cm < 0.5 then
+      continue(cm * 4.0, ck - 1i64)
+    end
+    break (cm, ck)
+  end
+  let m0: Float64 = red.0
+  let k0: Int64 = red.1
+  let root_m: Float64 = repeat max_iters 16 with g: Float64 = 0.5 * (m0 + 1.0), i: Int64 = 0i64
+    let cg: Float64 = g
+    let ci: Int64 = i
+    if ci >= 12i64 then
+      break cg
+    end
+    continue(0.5 * (cg + m0 / cg), ci + 1i64)
+  end
+  pow2_scale_f64(root_m, k0)
+end
+
+export pure fn exp_f64(x: Float64) -> Float64
+  if is_nan(x) then
+    return x
+  end
+  if x == 0.0 then
+    return 1.0
+  end
+  if x > 709.782712893384 then
+    return (x * 1e308) * 1e308
+  end
+  if x < -745.1332191019412 then
+    return 0.0
+  end
+  let ln2_hi: Float64 = 0.6931471803691238
+  let ln2_lo: Float64 = 1.9082149292705877e-10
+  let inv_ln2: Float64 = 1.44269504088896340736
+  let kf: Float64 = if x >= 0.0 then (floor_i64(x * inv_ln2 + 0.5) as Float64) else (floor_i64(x * inv_ln2 - 0.5) as Float64) end
+  let k: Int64 = kf as Int64
+  let r: Float64 = (x - kf * ln2_hi) - kf * ln2_lo
+  let poly: Float64 = repeat max_iters 28 with sum: Float64 = 1.0, term: Float64 = 1.0, i: Int64 = 1i64
+    let cs: Float64 = sum
+    let ct: Float64 = term
+    let ci: Int64 = i
+    if ci > 24i64 then
+      break cs
+    end
+    let nt: Float64 = ct * r / (ci as Float64)
+    continue(cs + nt, nt, ci + 1i64)
+  end
+  pow2_scale_f64(poly, k)
+end
+
+export pure fn ln_f64(x: Float64) -> Float64
+  if is_nan(x) || x <= 0.0 then
+    return 0.0
+  end
+  if is_inf(x) then
+    return x
+  end
+  let ln2_hi: Float64 = 0.6931471803691238
+  let ln2_lo: Float64 = 1.9082149292705877e-10
+  let hi_cut: Float64 = 1.4142135623730950488
+  let lo_cut: Float64 = 0.7071067811865475244
+  let red: (Float64, Int64) = repeat max_iters 2400 with m: Float64 = x, e: Int64 = 0i64
+    let cm: Float64 = m
+    let ce: Int64 = e
+    if cm > hi_cut then
+      continue(cm * 0.5, ce + 1i64)
+    end
+    if cm < lo_cut then
+      continue(cm * 2.0, ce - 1i64)
+    end
+    break (cm, ce)
+  end
+  let m: Float64 = red.0
+  let e: Int64 = red.1
+  let t: Float64 = (m - 1.0) / (m + 1.0)
+  let t2: Float64 = t * t
+  let s19: Float64 = 1.0 / 19.0
+  let s17: Float64 = 1.0 / 17.0 + t2 * s19
+  let s15: Float64 = 1.0 / 15.0 + t2 * s17
+  let s13: Float64 = 1.0 / 13.0 + t2 * s15
+  let s11: Float64 = 1.0 / 11.0 + t2 * s13
+  let s9: Float64 = 1.0 / 9.0 + t2 * s11
+  let s7: Float64 = 1.0 / 7.0 + t2 * s9
+  let s5: Float64 = 1.0 / 5.0 + t2 * s7
+  let s3: Float64 = 1.0 / 3.0 + t2 * s5
+  let s1: Float64 = 1.0 + t2 * s3
+  let ef: Float64 = e as Float64
+  (2.0 * t * s1 + ef * ln2_lo) + ef * ln2_hi
+end
+
+export pure fn log1p_f64(x: Float64) -> Float64
+  if is_nan(x) || x <= -1.0 then
+    return 0.0
+  end
+  if is_inf(x) then
+    return x
+  end
+  if x == 0.0 then
+    return 0.0
+  end
+  let u: Float64 = 1.0 + x
+  if u == 1.0 then
+    return x
+  end
+  if abs_f64(x) < 1e-4 then
+    let x2: Float64 = x * x
+    return x * (1.0 - x * (0.5 - x * (1.0 / 3.0 - x * (0.25 - x * (0.2 - x / 6.0)))))
+  end
+  ln_f64(u) * (x / (u - 1.0))
+end
+
+pure fn clamp_prob_f64(p: Float64) -> Float64
+  if is_invalid_f64(p) || p < 0.01 then
+    return 0.01
+  end
+  if p > 0.99 then
+    return 0.99
+  end
+  p
+end
+
+pure fn softplus_f64(z: Float64) -> Float64
+  if z > 40.0 then
+    return z
+  end
+  if z < -40.0 then
+    return exp_f64(z)
+  end
+  if z > 0.0 then
+    return z + log1p_f64(exp_f64(0.0 - z))
+  end
+  log1p_f64(exp_f64(z))
+end
+
+export pure fn sigmoid_f64(z: Float64) -> Float64
+  if z >= 0.0 then
+    let e: Float64 = exp_f64(0.0 - z)
+    return 1.0 / (1.0 + e)
+  end
+  let e: Float64 = exp_f64(z)
+  e / (1.0 + e)
+end
+
+export pure fn logit_f64(p: Float64) -> Float64
+  ln_f64(p / (1.0 - p))
+end
+
+pure fn round_half_away_f64(x: Float64) -> Float64
+  if is_nan(x) || is_inf(x) || abs_f64(x) >= 4503599627370496.0 then
+    return x
+  end
+  if x >= 0.0 then
+    let f: Int64 = floor_i64(x + 0.5)
+    return f as Float64
+  end
+  let f: Int64 = floor_i64(0.5 - x)
+  if f == 0i64 then
+    return 0.0
+  end
+  0.0 - (f as Float64)
+end
+
+pure fn round6_f64(v: Float64) -> Float64
+  let r: Float64 = round_half_away_f64(v * 1000000.0) / 1000000.0
+  if r == 0.0 then 0.0 else r end
+end
+
+pure fn append_f64_17(xs: Seq<Float64, 0, 17>, v: Float64) -> Seq<Float64, 0, 17>
+  let r: Result<Seq<Float64, 0, 17>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_f64_289(xs: Seq<Float64, 0, 289>, v: Float64) -> Seq<Float64, 0, 289>
+  let r: Result<Seq<Float64, 0, 289>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_f64_4096(xs: Seq<Float64, 0, 4096>, v: Float64) -> Seq<Float64, 0, 4096>
+  let r: Result<Seq<Float64, 0, 4096>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_f64_69632(xs: Seq<Float64, 0, 69632>, v: Float64) -> Seq<Float64, 0, 69632>
+  let r: Result<Seq<Float64, 0, 69632>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_bool_4096(xs: Seq<Bool, 0, 4096>, v: Bool) -> Seq<Bool, 0, 4096>
+  let r: Result<Seq<Bool, 0, 4096>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_i64_4096(xs: Seq<Int64, 0, 4096>, v: Int64) -> Seq<Int64, 0, 4096>
+  let r: Result<Seq<Int64, 0, 4096>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn concat_i64_4096(a: Seq<Int64, 0, 4096>, b: Seq<Int64, 0, 4096>) -> Seq<Int64, 0, 4096>
+  let r: Result<Seq<Int64, 0, 4096>, Unit> = a.concat(b)
+  match r Ok(out) -> out Err(_) -> a end
+end
+
+pure fn append_str_4096(xs: Seq<Utf8<0, 256>, 0, 4096>, v: Utf8<0, 256>) -> Seq<Utf8<0, 256>, 0, 4096>
+  let r: Result<Seq<Utf8<0, 256>, 0, 4096>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_seq_i64(xs: Seq<Seq<Int64, 0, 4096>, 0, 256>, v: Seq<Int64, 0, 4096>) -> Seq<Seq<Int64, 0, 4096>, 0, 256>
+  let r: Result<Seq<Seq<Int64, 0, 4096>, 0, 256>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_seq_str(xs: Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256>, v: Seq<Utf8<0, 256>, 0, 4096>) -> Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256>
+  let r: Result<Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_cluster_4096(xs: Seq<RootCluster, 0, 4096>, v: RootCluster) -> Seq<RootCluster, 0, 4096>
+  let r: Result<Seq<RootCluster, 0, 4096>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_fold_sum(xs: Seq<FoldSummaryOut, 0, 256>, v: FoldSummaryOut) -> Seq<FoldSummaryOut, 0, 256>
+  let r: Result<Seq<FoldSummaryOut, 0, 256>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn append_canon_ex(xs: Seq<CanonicalExampleOut, 0, 256>, v: CanonicalExampleOut) -> Seq<CanonicalExampleOut, 0, 256>
+  let r: Result<Seq<CanonicalExampleOut, 0, 256>, Unit> = xs.append(v)
+  match r Ok(out) -> out Err(_) -> xs end
+end
+
+pure fn put_bin_acc(m: Map<Int64, BinAcc, 4096>, k: Int64, v: BinAcc) -> Map<Int64, BinAcc, 4096>
+  let r: Result<Map<Int64, BinAcc, 4096>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn put_cluster_map(m: Map<Utf8<0, 256>, RootCluster, 4096>, k: Utf8<0, 256>, v: RootCluster) -> Map<Utf8<0, 256>, RootCluster, 4096>
+  let r: Result<Map<Utf8<0, 256>, RootCluster, 4096>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn put_fold_idxs(m: Map<Int64, Seq<Int64, 0, 4096>, 256>, k: Int64, v: Seq<Int64, 0, 4096>) -> Map<Int64, Seq<Int64, 0, 4096>, 256>
+  let r: Result<Map<Int64, Seq<Int64, 0, 4096>, 256>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn put_fold_roots(m: Map<Int64, Seq<Utf8<0, 256>, 0, 4096>, 256>, k: Int64, v: Seq<Utf8<0, 256>, 0, 4096>) -> Map<Int64, Seq<Utf8<0, 256>, 0, 4096>, 256>
+  let r: Result<Map<Int64, Seq<Utf8<0, 256>, 0, 4096>, 256>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn put_fold_count(m: Map<Int64, Int64, 256>, k: Int64, v: Int64) -> Map<Int64, Int64, 256>
+  let r: Result<Map<Int64, Int64, 256>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn put_str_i64(m: Map<Utf8<0, 256>, Int64, 4096>, k: Utf8<0, 256>, v: Int64) -> Map<Utf8<0, 256>, Int64, 4096>
+  let r: Result<Map<Utf8<0, 256>, Int64, 4096>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn put_str_bool(m: Map<Utf8<0, 256>, Bool, 4096>, k: Utf8<0, 256>, v: Bool) -> Map<Utf8<0, 256>, Bool, 4096>
+  let r: Result<Map<Utf8<0, 256>, Bool, 4096>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn put_i64_bool(m: Map<Int64, Bool, 4096>, k: Int64, v: Bool) -> Map<Int64, Bool, 4096>
+  let r: Result<Map<Int64, Bool, 4096>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn put_i64_f64(m: Map<Int64, Float64, 4096>, k: Int64, v: Float64) -> Map<Int64, Float64, 4096>
+  let r: Result<Map<Int64, Float64, 4096>, Unit> = m.put(k, v)
+  match r Ok(out) -> out Err(_) -> m end
+end
+
+pure fn f64_at_17(xs: Seq<Float64, 0, 17>, i: Int64) -> Float64
+  if i < 0i64 then 0.0 else xs.get(i as UInt64).unwrap_or(0.0) end
+end
+
+pure fn f64_at_289(xs: Seq<Float64, 0, 289>, i: Int64) -> Float64
+  if i < 0i64 then 0.0 else xs.get(i as UInt64).unwrap_or(0.0) end
+end
+
+pure fn f64_at_4096(xs: Seq<Float64, 0, 4096>, i: Int64) -> Float64
+  if i < 0i64 then 0.0 else xs.get(i as UInt64).unwrap_or(0.0) end
+end
+
+pure fn f64_at_69632(xs: Seq<Float64, 0, 69632>, i: Int64) -> Float64
+  if i < 0i64 then 0.0 else xs.get(i as UInt64).unwrap_or(0.0) end
+end
+
+pure fn bool_at_4096(xs: Seq<Bool, 0, 4096>, i: Int64) -> Bool
+  if i < 0i64 then false else xs.get(i as UInt64).unwrap_or(false) end
+end
+
+pure fn i64_at_4096(xs: Seq<Int64, 0, 4096>, i: Int64) -> Int64
+  if i < 0i64 then 0i64 else xs.get(i as UInt64).unwrap_or(0i64) end
+end
+
+pure fn str_at_4096(xs: Seq<Utf8<0, 256>, 0, 4096>, i: Int64) -> Utf8<0, 256>
+  if i < 0i64 then "" else xs.get(i as UInt64).unwrap_or("") end
+end
+
+pure fn dot17_flat(w: Seq<Float64, 0, 17>, xs_flat: Seq<Float64, 0, 69632>, sample_idx: Int64) -> Float64
+  let base: Int64 = sample_idx * 17i64
+  repeat max_iters 18 with j: Int64 = 0i64, s: Float64 = 0.0
+    let cj: Int64 = j
+    let cs: Float64 = s
+    if cj >= 17i64 then
+      break cs
+    end
+    let wj: Float64 = f64_at_17(w, cj)
+    let xij: Float64 = f64_at_69632(xs_flat, base + cj)
+    continue(cj + 1i64, cs + wj * xij)
+  end
+end
+
+pure fn bad_train_config(msg: Utf8<0, 256>) -> TrainConfigOut
+  TrainConfigOut {
+    ok: false, err_msg: msg, calibration_mode: "", l2_lambda: 0.0, tolerance: 0.0,
+    prior_scale: 0.0, checklist_bps: 0u64, effort_bps: 0u64, max_iter: 0i64, cv_folds: 0i64, ece_bins: 0i64
+  }
+end
+
+pure fn normalize_train_config(
+  cal_mode: Utf8<0, 64>,
+  l2_lambda: Float64,
+  tolerance: Float64,
+  prior_scale: Float64,
+  checklist_bps: UInt64,
+  effort_bps: UInt64,
+  max_iter: Int64,
+  cv_folds: Int64,
+  ece_bins: Int64
+) -> TrainConfigOut
+  let mode: Utf8<0, 64> = if cal_mode.trim() == "" then "platt" else cal_mode end
+  if mode != "platt" && mode != "temperature" then
+    return bad_train_config("rework v2 train: unsupported calibration mode")
+  end
+  let l2: Float64 = if l2_lambda == 0.0 then 0.05 else l2_lambda end
+  if is_invalid_f64(l2) || l2 < 0.0 then
+    return bad_train_config("rework v2 train: l2_lambda must be finite and >= 0")
+  end
+  let tol: Float64 = if tolerance == 0.0 then 1e-10 else tolerance end
+  if is_invalid_f64(tol) || tol <= 0.0 then
+    return bad_train_config("rework v2 train: tolerance must be finite and > 0")
+  end
+  let ps: Float64 = if prior_scale == 0.0 then 1.0 else prior_scale end
+  if is_invalid_f64(ps) || ps < 0.0 || ps > 1.0 then
+    return bad_train_config("rework v2 train: prior_scale must be finite and in [0, 1]")
+  end
+  let cb: UInt64 = if checklist_bps == 0u64 then 4200u64 else checklist_bps end
+  let eb: UInt64 = if effort_bps == 0u64 then 6800u64 else effort_bps end
+  if cb > 10000u64 || eb < cb then
+    return bad_train_config("rework v2 train: invalid policy thresholds")
+  end
+  let mi: Int64 = if max_iter == 0i64 then 200i64 else max_iter end
+  if mi < 1i64 || mi > 4096i64 then
+    return bad_train_config("rework v2 train: max_iter must be in [1, 4096]")
+  end
+  let cv: Int64 = if cv_folds == 0i64 then 6i64 else cv_folds end
+  if cv < 2i64 || cv > 256i64 then
+    return bad_train_config("rework v2 train: cv_folds must be in [2, 256]")
+  end
+  let bins: Int64 = if ece_bins == 0i64 then 10i64 else ece_bins end
+  if bins < 1i64 then
+    return bad_train_config("rework v2 train: ece_bins must be >= 1")
+  end
+  TrainConfigOut {
+    ok: true, err_msg: "", calibration_mode: mode, l2_lambda: l2, tolerance: tol,
+    prior_scale: ps, checklist_bps: cb, effort_bps: eb, max_iter: mi, cv_folds: cv, ece_bins: bins
+  }
+end
+
+pure fn bad_eval_cal(msg: Utf8<0, 256>) -> EvalCalOut
+  EvalCalOut {
+    ok: false, err_msg: msg,
+    brier_score: 0.0, ece: 0.0, log_loss: 0.0, base_rate_brier: 0.0, base_rate_log_loss: 0.0,
+    positive_rate: 0.0, mean_predicted: 0.0, samples: 0i64, positives: 0i64, ece_bins: 0i64
+  }
+end
+
+export pure fn evaluate_calibration(
+  probs: Seq<Float64, 0, 4096>,
+  labels: Seq<Bool, 0, 4096>,
+  weights: Seq<Float64, 0, 4096>,
+  bins_in: Int64
+) -> EvalCalOut
+  let n: Int64 = probs.len() as Int64
+  if n == 0i64 then
+    return bad_eval_cal("rework v2 metrics: empty input")
+  end
+  if (labels.len() as Int64) != n then
+    return bad_eval_cal("rework v2 metrics: labels length mismatch")
+  end
+  let wn: Int64 = weights.len() as Int64
+  if wn != 0i64 && wn != n then
+    return bad_eval_cal("rework v2 metrics: weights length mismatch")
+  end
+  let bins: Int64 = if bins_in <= 0i64 then 10i64 else if bins_in > 4096i64 then 4096i64 else bins_in end end
+  let eps: Float64 = 1e-12
+  let init_bins: Map<Int64, BinAcc, 4096> = map_new()
+
+  let loop_st: (Bool, Utf8<0, 256>, Float64, Float64, Float64, Float64, Float64, Int64, Map<Int64, BinAcc, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", total_w: Float64 = 0.0, pos_w: Float64 = 0.0, pred_w: Float64 = 0.0, brier_sum: Float64 = 0.0, ll_sum: Float64 = 0.0, positives: Int64 = 0i64, bmap: Map<Int64, BinAcc, 4096> = init_bins
+      let ci: Int64 = i
+      let cok: Bool = ok
+      let cmsg: Utf8<0, 256> = msg
+      let ctw: Float64 = total_w
+      let cpw: Float64 = pos_w
+      let cprw: Float64 = pred_w
+      let cbs: Float64 = brier_sum
+      let cll: Float64 = ll_sum
+      let cpos: Int64 = positives
+      let cmap: Map<Int64, BinAcc, 4096> = bmap
+      if !cok || ci >= n then
+        break (cok, cmsg, ctw, cpw, cprw, cbs, cll, cpos, cmap)
+      end
+      let p: Float64 = f64_at_4096(probs, ci)
+      if is_invalid_f64(p) || p < 0.0 || p > 1.0 then
+        break (false, "rework v2 metrics: invalid probability", ctw, cpw, cprw, cbs, cll, cpos, cmap)
+      end
+      let w: Float64 = if wn == n then f64_at_4096(weights, ci) else 1.0 end
+      if is_invalid_f64(w) || w <= 0.0 then
+        break (false, "rework v2 metrics: invalid sample weight", ctw, cpw, cprw, cbs, cll, cpos, cmap)
+      end
+      let lbl: Bool = bool_at_4096(labels, ci)
+      let y: Float64 = if lbl then 1.0 else 0.0 end
+      let next_pos: Int64 = if lbl then cpos + 1i64 else cpos end
+      let diff: Float64 = p - y
+      let pc: Float64 = if p < eps then eps else if p > 1.0 - eps then 1.0 - eps else p end end
+      let ll_term: Float64 = if lbl then w * ln_f64(pc) else w * ln_f64(1.0 - pc) end
+      let b_raw: Int64 = floor_i64(p * (bins as Float64))
+      let b: Int64 = if b_raw >= bins then bins - 1i64 else if b_raw < 0i64 then 0i64 else b_raw end end
+      let prev_bin: BinAcc = cmap.get(b).unwrap_or(BinAcc { w: 0.0, pred_sum: 0.0, label_sum: 0.0 })
+      let next_bin: BinAcc = BinAcc {
+        w: prev_bin.w + w,
+        pred_sum: prev_bin.pred_sum + w * p,
+        label_sum: prev_bin.label_sum + w * y
+      }
+      let next_map: Map<Int64, BinAcc, 4096> = put_bin_acc(cmap, b, next_bin)
+      continue(ci + 1i64, true, "", ctw + w, cpw + w * y, cprw + w * p, cbs + w * diff * diff, cll - ll_term, next_pos, next_map)
+    end
+
+  if !loop_st.0 then
+    return bad_eval_cal(loop_st.1)
+  end
+  let total_w: Float64 = loop_st.2
+  let pos_w: Float64 = loop_st.3
+  let pred_w: Float64 = loop_st.4
+  let brier_sum: Float64 = loop_st.5
+  let ll_sum: Float64 = loop_st.6
+  let positives: Int64 = loop_st.7
+  let final_map: Map<Int64, BinAcc, 4096> = loop_st.8
+  if is_invalid_f64(total_w) || total_w <= 0.0 then
+    return bad_eval_cal("rework v2 metrics: non-positive total weight")
+  end
+  let keys: Seq<Int64, 0, 4096> = final_map.keys()
+  let nk: Int64 = keys.len() as Int64
+  let ece: Float64 = repeat max_iters 4098 with ki: Int64 = 0i64, acc: Float64 = 0.0
+    let cki: Int64 = ki
+    let cacc: Float64 = acc
+    if cki >= nk then
+      break cacc
+    end
+    let bk: Int64 = i64_at_4096(keys, cki)
+    let ba: BinAcc = final_map.get(bk).unwrap_or(BinAcc { w: 0.0, pred_sum: 0.0, label_sum: 0.0 })
+    let next_acc: Float64 = if ba.w > 0.0 then
+      let mp: Float64 = ba.pred_sum / ba.w
+      let my: Float64 = ba.label_sum / ba.w
+      cacc + (ba.w / total_w) * abs_f64(mp - my)
+    else
+      cacc
+    end
+    continue(cki + 1i64, next_acc)
+  end
+  let pos_rate: Float64 = pos_w / total_w
+  let base_brier: Float64 = pos_rate * (1.0 - pos_rate)
+  let base_p: Float64 = if pos_rate < eps then eps else if pos_rate > 1.0 - eps then 1.0 - eps else pos_rate end end
+  let base_ll: Float64 = 0.0 - (pos_rate * ln_f64(base_p) + (1.0 - pos_rate) * ln_f64(1.0 - base_p))
+  EvalCalOut {
+    ok: true, err_msg: "",
+    brier_score: brier_sum / total_w,
+    ece: ece,
+    log_loss: ll_sum / total_w,
+    base_rate_brier: base_brier,
+    base_rate_log_loss: base_ll,
+    positive_rate: pos_rate,
+    mean_predicted: pred_w / total_w,
+    samples: n,
+    positives: positives,
+    ece_bins: bins
+  }
+end
+
+pure fn cmp_cluster(a: RootCluster, b: RootCluster) -> Bool
+  let la: Int64 = a.indices.len() as Int64
+  let lb: Int64 = b.indices.len() as Int64
+  if la != lb then
+    return la > lb
+  end
+  if a.positives != b.positives then
+    return a.positives > b.positives
+  end
+  a.root_id < b.root_id
+end
+
+pure fn cluster_at(xs: Seq<RootCluster, 0, 4096>, i: Int64) -> RootCluster
+  if i < 0i64 then
+    RootCluster { root_id: "", indices: [], positives: 0i64 }
+  else
+    xs.get(i as UInt64).unwrap_or(RootCluster { root_id: "", indices: [], positives: 0i64 })
+  end
+end
+
+pure fn bad_folds(msg: Utf8<0, 256>) -> FoldsOut
+  FoldsOut { ok: false, err_msg: msg, folds: [], fold_roots: [] }
+end
+
+export pure fn build_root_disjoint_folds(
+  root_ids: Seq<Utf8<0, 256>, 0, 4096>,
+  labels: Seq<Bool, 0, 4096>,
+  requested_folds: Int64
+) -> FoldsOut
+  let n: Int64 = root_ids.len() as Int64
+  if n < 2i64 || (labels.len() as Int64) != n then
+    return bad_folds("rework v2 cv: need at least 2 examples")
+  end
+  if requested_folds < 2i64 || requested_folds > 256i64 then
+    return bad_folds("rework v2 cv: requestedFolds must be in [2, 256]")
+  end
+  let init_by_root: Map<Utf8<0, 256>, RootCluster, 4096> = map_new()
+  let st: (Bool, Utf8<0, 256>, Map<Utf8<0, 256>, RootCluster, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", by_root: Map<Utf8<0, 256>, RootCluster, 4096> = init_by_root
+    let ci: Int64 = i
+    let cok: Bool = ok
+    let cmsg: Utf8<0, 256> = msg
+    let cm: Map<Utf8<0, 256>, RootCluster, 4096> = by_root
+    if !cok || ci >= n then
+      break (cok, cmsg, cm)
+    end
+    let rid: Utf8<0, 256> = str_at_4096(root_ids, ci).trim()
+    if rid == "" then
+      break (false, "rework v2 cv: example missing RootID", cm)
+    end
+    let cur: RootCluster = cm.get(rid).unwrap_or(RootCluster { root_id: rid, indices: [], positives: 0i64 })
+    let next_idx: Seq<Int64, 0, 4096> = append_i64_4096(cur.indices, ci)
+    let next_pos: Int64 = if bool_at_4096(labels, ci) then cur.positives + 1i64 else cur.positives end
+    let next_c: RootCluster = RootCluster { root_id: rid, indices: next_idx, positives: next_pos }
+    continue(ci + 1i64, true, "", put_cluster_map(cm, rid, next_c))
+  end
+  if !st.0 then
+    return bad_folds(st.1)
+  end
+  let by_root: Map<Utf8<0, 256>, RootCluster, 4096> = st.2
+  let rkeys: Seq<Utf8<0, 256>, 0, 4096> = by_root.keys()
+  let nr: Int64 = rkeys.len() as Int64
+  if nr < 2i64 then
+    return bad_folds("rework v2 cv: need at least 2 unique RootIDs")
+  end
+  let raw_clusters: Seq<RootCluster, 0, 4096> = repeat max_iters 4098 with i: Int64 = 0i64, acc: Seq<RootCluster, 0, 4096> = []
+    let ci: Int64 = i
+    let cacc: Seq<RootCluster, 0, 4096> = acc
+    if ci >= nr then
+      break cacc
+    end
+    let rk: Utf8<0, 256> = str_at_4096(rkeys, ci)
+    let cl: RootCluster = by_root.get(rk).unwrap_or(RootCluster { root_id: rk, indices: [], positives: 0i64 })
+    let next_acc: Seq<RootCluster, 0, 4096> = append_cluster_4096(cacc, cl)
+    continue(ci + 1i64, next_acc)
+  end
+  let clusters: Seq<RootCluster, 0, 4096> = raw_clusters.sort(cmp_cluster)
+  let k: Int64 = min_i64(requested_folds, nr)
+  let init_f: Map<Int64, Seq<Int64, 0, 4096>, 256> = map_new()
+  let init_fr: Map<Int64, Seq<Utf8<0, 256>, 0, 4096>, 256> = map_new()
+  let init_fs: Map<Int64, Int64, 256> = map_new()
+  let init_fp: Map<Int64, Int64, 256> = map_new()
+
+  let lpt: (Map<Int64, Seq<Int64, 0, 4096>, 256>, Map<Int64, Seq<Utf8<0, 256>, 0, 4096>, 256>, Map<Int64, Int64, 256>, Map<Int64, Int64, 256>) = repeat max_iters 4098 with ci_idx: Int64 = 0i64, fm: Map<Int64, Seq<Int64, 0, 4096>, 256> = init_f, frm: Map<Int64, Seq<Utf8<0, 256>, 0, 4096>, 256> = init_fr, fsm: Map<Int64, Int64, 256> = init_fs, fpm: Map<Int64, Int64, 256> = init_fp
+      let ci: Int64 = ci_idx
+      let cfm: Map<Int64, Seq<Int64, 0, 4096>, 256> = fm
+      let cfrm: Map<Int64, Seq<Utf8<0, 256>, 0, 4096>, 256> = frm
+      let cfsm: Map<Int64, Int64, 256> = fsm
+      let cfpm: Map<Int64, Int64, 256> = fpm
+      if ci >= nr then
+        break (cfm, cfrm, cfsm, cfpm)
+      end
+      let cl: RootCluster = cluster_at(clusters, ci)
+      let best: Int64 = repeat max_iters 258 with f: Int64 = 1i64, b: Int64 = 0i64
+        let cf: Int64 = f
+        let cb: Int64 = b
+        if cf >= k then
+          break cb
+        end
+        let sf: Int64 = cfsm.get(cf).unwrap_or(0i64)
+        let sb: Int64 = cfsm.get(cb).unwrap_or(0i64)
+        let pf: Int64 = cfpm.get(cf).unwrap_or(0i64)
+        let pb: Int64 = cfpm.get(cb).unwrap_or(0i64)
+        let nb: Int64 = if sf < sb || (sf == sb && pf < pb) then cf else cb end
+        continue(cf + 1i64, nb)
+      end
+      let prev_idxs: Seq<Int64, 0, 4096> = cfm.get(best).unwrap_or([])
+      let prev_roots: Seq<Utf8<0, 256>, 0, 4096> = cfrm.get(best).unwrap_or([])
+      let merged_idxs: Seq<Int64, 0, 4096> = concat_i64_4096(prev_idxs, cl.indices)
+      let merged_roots: Seq<Utf8<0, 256>, 0, 4096> = append_str_4096(prev_roots, cl.root_id)
+      let prev_s: Int64 = cfsm.get(best).unwrap_or(0i64)
+      let prev_p: Int64 = cfpm.get(best).unwrap_or(0i64)
+      continue(
+        ci + 1i64,
+        put_fold_idxs(cfm, best, merged_idxs),
+        put_fold_roots(cfrm, best, merged_roots),
+        put_fold_count(cfsm, best, prev_s + (cl.indices.len() as Int64)),
+        put_fold_count(cfpm, best, prev_p + cl.positives)
+      )
+    end
+
+  let final_fm: Map<Int64, Seq<Int64, 0, 4096>, 256> = lpt.0
+  let final_frm: Map<Int64, Seq<Utf8<0, 256>, 0, 4096>, 256> = lpt.1
+  let out_st: (Bool, Utf8<0, 256>, Seq<Seq<Int64, 0, 4096>, 0, 256>, Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256>) = repeat max_iters 258 with f: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", fs: Seq<Seq<Int64, 0, 4096>, 0, 256> = [], frs: Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256> = []
+      let cf: Int64 = f
+      let cok: Bool = ok
+      let cmsg: Utf8<0, 256> = msg
+      let cfs: Seq<Seq<Int64, 0, 4096>, 0, 256> = fs
+      let cfrs: Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256> = frs
+      if !cok || cf >= k then
+        break (cok, cmsg, cfs, cfrs)
+      end
+      let idxs: Seq<Int64, 0, 4096> = final_fm.get(cf).unwrap_or([])
+      if (idxs.len() as Int64) == 0i64 then
+        break (false, "rework v2 cv: empty fold", cfs, cfrs)
+      end
+      let roots: Seq<Utf8<0, 256>, 0, 4096> = final_frm.get(cf).unwrap_or([])
+      continue(cf + 1i64, true, "", append_seq_i64(cfs, idxs.sort()), append_seq_str(cfrs, roots.sort()))
+    end
+  if !out_st.0 then
+    return bad_folds(out_st.1)
+  end
+  FoldsOut { ok: true, err_msg: "", folds: out_st.2, fold_roots: out_st.3 }
+end
+
+pure fn fold_at(folds: Seq<Seq<Int64, 0, 4096>, 0, 256>, f: Int64) -> Seq<Int64, 0, 4096>
+  if f < 0i64 then [] else folds.get(f as UInt64).unwrap_or([]) end
+end
+
+pure fn fold_roots_at(frs: Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256>, f: Int64) -> Seq<Utf8<0, 256>, 0, 4096>
+  if f < 0i64 then [] else frs.get(f as UInt64).unwrap_or([]) end
+end
+
+pure fn verify_root_disjoint_folds(
+  root_ids: Seq<Utf8<0, 256>, 0, 4096>,
+  folds: Seq<Seq<Int64, 0, 4096>, 0, 256>
+) -> ErrOut
+  let n: Int64 = root_ids.len() as Int64
+  let kf: Int64 = folds.len() as Int64
+  let init_rf: Map<Utf8<0, 256>, Int64, 4096> = map_new()
+  let init_si: Map<Int64, Bool, 4096> = map_new()
+  let st: (Bool, Utf8<0, 256>, Map<Int64, Bool, 4096>) = repeat max_iters 258 with f: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", seen_root: Map<Utf8<0, 256>, Int64, 4096> = init_rf, seen_idx: Map<Int64, Bool, 4096> = init_si
+      let cf: Int64 = f
+      let cok: Bool = ok
+      let cmsg: Utf8<0, 256> = msg
+      let csr: Map<Utf8<0, 256>, Int64, 4096> = seen_root
+      let csi: Map<Int64, Bool, 4096> = seen_idx
+      if !cok || cf >= kf then
+        break (cok, cmsg, csi)
+      end
+      let idxs: Seq<Int64, 0, 4096> = fold_at(folds, cf)
+      let ni: Int64 = idxs.len() as Int64
+      let inner: (Bool, Utf8<0, 256>, Map<Utf8<0, 256>, Int64, 4096>, Map<Int64, Bool, 4096>) = repeat max_iters 4098 with j: Int64 = 0i64, iok: Bool = true, imsg: Utf8<0, 256> = "", isr: Map<Utf8<0, 256>, Int64, 4096> = csr, isi: Map<Int64, Bool, 4096> = csi
+          let cj: Int64 = j
+          let ciok: Bool = iok
+          let cimsg: Utf8<0, 256> = imsg
+          let cisr: Map<Utf8<0, 256>, Int64, 4096> = isr
+          let cisi: Map<Int64, Bool, 4096> = isi
+          if !ciok || cj >= ni then
+            break (ciok, cimsg, cisr, cisi)
+          end
+          let idx: Int64 = i64_at_4096(idxs, cj)
+          if idx < 0i64 || idx >= n || cisi.get(idx).unwrap_or(false) then
+            break (false, "rework v2 cv: invalid or duplicate sample index", cisr, cisi)
+          end
+          let rid: Utf8<0, 256> = str_at_4096(root_ids, idx).trim()
+          let prev_opt: Option<Int64> = cisr.get(rid)
+          if prev_opt.is_some() && prev_opt.unwrap_or(-1i64) != cf then
+            break (false, "rework v2 cv: root spans multiple folds", cisr, cisi)
+          end
+          continue(cj + 1i64, true, "", put_str_i64(cisr, rid, cf), put_i64_bool(cisi, idx, true))
+        end
+      continue(cf + 1i64, inner.0, inner.1, inner.2, inner.3)
+    end
+  if !st.0 then
+    return ErrOut { ok: false, err_msg: st.1 }
+  end
+  let seen: Map<Int64, Bool, 4096> = st.2
+  if (seen.len() as Int64) != n then
+    return ErrOut { ok: false, err_msg: "rework v2 cv: unassigned sample" }
+  end
+  ErrOut { ok: true, err_msg: "" }
+end
+
+pure fn fold_roots_from_indices(
+  root_ids: Seq<Utf8<0, 256>, 0, 4096>,
+  folds: Seq<Seq<Int64, 0, 4096>, 0, 256>
+) -> Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256>
+  let kf: Int64 = folds.len() as Int64
+  repeat max_iters 258 with f: Int64 = 0i64, out: Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256> = []
+    let cf: Int64 = f
+    let cout: Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256> = out
+    if cf >= kf then
+      break cout
+    end
+    let idxs: Seq<Int64, 0, 4096> = fold_at(folds, cf)
+    let ni: Int64 = idxs.len() as Int64
+    let init_s: Map<Utf8<0, 256>, Bool, 4096> = map_new()
+    let seen: Map<Utf8<0, 256>, Bool, 4096> = repeat max_iters 4098 with j: Int64 = 0i64, m: Map<Utf8<0, 256>, Bool, 4096> = init_s
+      let cj: Int64 = j
+      let cm: Map<Utf8<0, 256>, Bool, 4096> = m
+      if cj >= ni then
+        break cm
+      end
+      let rid: Utf8<0, 256> = str_at_4096(root_ids, i64_at_4096(idxs, cj)).trim()
+      continue(cj + 1i64, put_str_bool(cm, rid, true))
+    end
+    continue(cf + 1i64, append_seq_str(cout, seen.keys()))
+  end
+end
+
+pure fn solve_spd17(a_flat: Seq<Float64, 0, 289>, b: Seq<Float64, 0, 17>) -> (Bool, Seq<Float64, 0, 17>)
+  let chol: (Bool, Seq<Float64, 0, 289>) = repeat max_iters 18 with i: Int64 = 0i64, ok: Bool = true, l_flat: Seq<Float64, 0, 289> = []
+    let ci: Int64 = i
+    let cok: Bool = ok
+    let cl: Seq<Float64, 0, 289> = l_flat
+    if !cok || ci >= 17i64 then
+      break (cok, cl)
+    end
+    let row_st: (Bool, Seq<Float64, 0, 17>) = repeat max_iters 18 with j: Int64 = 0i64, rok: Bool = true, row: Seq<Float64, 0, 17> = []
+      let cj: Int64 = j
+      let crok: Bool = rok
+      let crow: Seq<Float64, 0, 17> = row
+      if !crok || cj > ci then
+        break (crok, crow)
+      end
+      let aij: Float64 = f64_at_289(a_flat, ci * 17i64 + cj)
+      let jbase: Int64 = cj * 17i64
+      let sum: Float64 = repeat max_iters 18 with k: Int64 = 0i64, s: Float64 = aij
+        let ck: Int64 = k
+        let cs: Float64 = s
+        if ck >= cj then
+          break cs
+        end
+        let lik: Float64 = f64_at_17(crow, ck)
+        let ljk: Float64 = f64_at_289(cl, jbase + ck)
+        continue(ck + 1i64, cs - lik * ljk)
+      end
+      if ci == cj then
+        if sum <= 1e-15 || is_invalid_f64(sum) then
+          break (false, crow)
+        end
+        continue(cj + 1i64, true, append_f64_17(crow, sqrt_f64(sum)))
+      end
+      let ljj: Float64 = f64_at_289(cl, jbase + cj)
+      continue(cj + 1i64, true, append_f64_17(crow, sum / ljj))
+    end
+    if !row_st.0 then
+      break (false, cl)
+    end
+    let padded_flat: Seq<Float64, 0, 289> = repeat max_iters 18 with k: Int64 = 0i64, acc: Seq<Float64, 0, 289> = cl
+      let ck: Int64 = k
+      let cacc: Seq<Float64, 0, 289> = acc
+      if ck >= 17i64 then
+        break cacc
+      end
+      let v: Float64 = if ck <= ci then f64_at_17(row_st.1, ck) else 0.0 end
+      continue(ck + 1i64, append_f64_289(cacc, v))
+    end
+    continue(ci + 1i64, true, padded_flat)
+  end
+  if !chol.0 then
+    return (false, [])
+  end
+  let l_flat: Seq<Float64, 0, 289> = chol.1
+  let y: Seq<Float64, 0, 17> = repeat max_iters 18 with i: Int64 = 0i64, ys: Seq<Float64, 0, 17> = []
+    let ci: Int64 = i
+    let cys: Seq<Float64, 0, 17> = ys
+    if ci >= 17i64 then
+      break cys
+    end
+    let ibase: Int64 = ci * 17i64
+    let sum: Float64 = repeat max_iters 18 with k: Int64 = 0i64, s: Float64 = f64_at_17(b, ci)
+      let ck: Int64 = k
+      let cs: Float64 = s
+      if ck >= ci then
+        break cs
+      end
+      continue(ck + 1i64, cs - f64_at_289(l_flat, ibase + ck) * f64_at_17(cys, ck))
+    end
+    let lii: Float64 = f64_at_289(l_flat, ibase + ci)
+    continue(ci + 1i64, append_f64_17(cys, sum / lii))
+  end
+  let bwd: (Bool, Seq<Float64, 0, 17>) = repeat max_iters 18 with idx_rev: Int64 = 0i64, ok: Bool = true, x_rev: Seq<Float64, 0, 17> = []
+    let cir: Int64 = idx_rev
+    let cok: Bool = ok
+    let cxr: Seq<Float64, 0, 17> = x_rev
+    if !cok || cir >= 17i64 then
+      break (cok, cxr)
+    end
+    let i: Int64 = 16i64 - cir
+    let yi: Float64 = f64_at_17(y, i)
+    let sum: Float64 = repeat max_iters 18 with k: Int64 = i + 1i64, s: Float64 = yi
+      let ck: Int64 = k
+      let cs: Float64 = s
+      if ck >= 17i64 then
+        break cs
+      end
+      let lki: Float64 = f64_at_289(l_flat, ck * 17i64 + i)
+      let xk: Float64 = f64_at_17(cxr, 16i64 - ck)
+      continue(ck + 1i64, cs - lki * xk)
+    end
+    let lii: Float64 = f64_at_289(l_flat, i * 17i64 + i)
+    let xi: Float64 = sum / lii
+    if is_invalid_f64(xi) then
+      break (false, cxr)
+    end
+    continue(cir + 1i64, true, append_f64_17(cxr, xi))
+  end
+  if !bwd.0 then
+    return (false, [])
+  end
+  (true, bwd.1.reverse())
+end
+
+pure fn logistic_loss_flat(
+  cand: Seq<Float64, 0, 17>,
+  xs_flat: Seq<Float64, 0, 69632>,
+  labels: Seq<Bool, 0, 4096>,
+  ws: Seq<Float64, 0, 4096>,
+  total_w: Float64,
+  l2_lambda: Float64,
+  n: Int64
+) -> Float64
+  let sum: Float64 = repeat max_iters 4098 with i: Int64 = 0i64, acc: Float64 = 0.0
+    let ci: Int64 = i
+    let cacc: Float64 = acc
+    if ci >= n then
+      break cacc
+    end
+    let z: Float64 = dot17_flat(cand, xs_flat, ci)
+    let y: Float64 = if bool_at_4096(labels, ci) then 1.0 else 0.0 end
+    let wi: Float64 = f64_at_4096(ws, ci)
+    continue(ci + 1i64, cacc + wi * (softplus_f64(z) - y * z))
+  end
+  let reg: Float64 = repeat max_iters 18 with j: Int64 = 1i64, acc: Float64 = 0.0
+    let cj: Int64 = j
+    let cacc: Float64 = acc
+    if cj >= 17i64 then
+      break cacc
+    end
+    let wj: Float64 = f64_at_17(cand, cj)
+    continue(cj + 1i64, cacc + wj * wj)
+  end
+  (sum / total_w) + 0.5 * l2_lambda * reg
+end
+
+pure fn bad_fit_log(msg: Utf8<0, 256>) -> FitLogOut
+  FitLogOut { ok: false, err_msg: msg, w: [], iters: 0i64, converged: false }
+end
+
+export pure fn fit_l2_logistic(
+  xs_flat: Seq<Float64, 0, 69632>,
+  labels: Seq<Bool, 0, 4096>,
+  weights: Seq<Float64, 0, 4096>,
+  l2_lambda: Float64,
+  max_iter_in: Int64,
+  tol_in: Float64
+) -> FitLogOut
+  let n: Int64 = labels.len() as Int64
+  if n == 0i64 || (xs_flat.len() as Int64) != n * 17i64 then
+    return bad_fit_log("rework v2 fit: invalid sample/label slice lengths")
+  end
+  let wn: Int64 = weights.len() as Int64
+  if wn != 0i64 && wn != n then
+    return bad_fit_log("rework v2 fit: weights length mismatch")
+  end
+  if is_invalid_f64(l2_lambda) || l2_lambda < 0.0 then
+    return bad_fit_log("rework v2 fit: l2Lambda must be finite and >= 0")
+  end
+  let max_iter: Int64 = if max_iter_in < 1i64 then 200i64 else max_iter_in end
+  if max_iter > 4096i64 then
+    return bad_fit_log("rework v2 fit: max_iter exceeds cap 4096")
+  end
+  let tol: Float64 = if is_invalid_f64(tol_in) || tol_in <= 0.0 then 1e-10 else tol_in end
+
+  let prep: (Bool, Utf8<0, 256>, Seq<Float64, 0, 4096>, Float64, Float64) = repeat max_iters 4098 with i: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", ws: Seq<Float64, 0, 4096> = [], total_w: Float64 = 0.0, pos_w: Float64 = 0.0
+      let ci: Int64 = i
+      let cok: Bool = ok
+      let cmsg: Utf8<0, 256> = msg
+      let cws: Seq<Float64, 0, 4096> = ws
+      let ctw: Float64 = total_w
+      let cpw: Float64 = pos_w
+      if !cok || ci >= n then
+        break (cok, cmsg, cws, ctw, cpw)
+      end
+      let fbase: Int64 = ci * 17i64
+      let f_ok: Bool = repeat max_iters 18 with j: Int64 = 0i64, okf: Bool = true
+        let cj: Int64 = j
+        let cokf: Bool = okf
+        if !cokf || cj >= 17i64 then
+          break cokf
+        end
+        if is_invalid_f64(f64_at_69632(xs_flat, fbase + cj)) then
+          break false
+        end
+        continue(cj + 1i64, true)
+      end
+      if !f_ok then
+        break (false, "rework v2 fit: non-finite feature", cws, ctw, cpw)
+      end
+      let wi: Float64 = if wn == n then f64_at_4096(weights, ci) else 1.0 end
+      if is_invalid_f64(wi) || wi <= 0.0 then
+        break (false, "rework v2 fit: invalid sample weight", cws, ctw, cpw)
+      end
+      let next_pw: Float64 = if bool_at_4096(labels, ci) then cpw + wi else cpw end
+      continue(ci + 1i64, true, "", append_f64_4096(cws, wi), ctw + wi, next_pw)
+    end
+  if !prep.0 then
+    return bad_fit_log(prep.1)
+  end
+  let ws: Seq<Float64, 0, 4096> = prep.2
+  let total_w: Float64 = prep.3
+  let pos_w: Float64 = prep.4
+  if is_invalid_f64(total_w) || total_w <= 0.0 then
+    return bad_fit_log("rework v2 fit: non-positive total weight")
+  end
+
+  let w0: Float64 = logit_f64(clamp_prob_f64(pos_w / total_w))
+  let init_w: Seq<Float64, 0, 17> = [
+    w0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+  ]
+  let init_loss: Float64 = logistic_loss_flat(init_w, xs_flat, labels, ws, total_w, l2_lambda, n)
+  let diag_ridge: Float64 = 1e-8
+
+  let fit_st: (Seq<Float64, 0, 17>, Int64, Bool) = repeat max_iters 4098 with iter: Int64 = 1i64, done: Bool = false, conv: Bool = false, res_iters: Int64 = max_iter, w: Seq<Float64, 0, 17> = init_w, cur_loss: Float64 = init_loss
+      let citer: Int64 = iter
+      let cdone: Bool = done
+      let cconv: Bool = conv
+      let cres_iters: Int64 = res_iters
+      let cw: Seq<Float64, 0, 17> = w
+      let ccur: Float64 = cur_loss
+      if cdone || citer > max_iter then
+        break (cw, cres_iters, cconv)
+      end
+
+      let rv: (Seq<Float64, 0, 4096>, Seq<Float64, 0, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, rs: Seq<Float64, 0, 4096> = [], vs: Seq<Float64, 0, 4096> = []
+          let ci: Int64 = i
+          let crs: Seq<Float64, 0, 4096> = rs
+          let cvs: Seq<Float64, 0, 4096> = vs
+          if ci >= n then
+            break (crs, cvs)
+          end
+          let z: Float64 = dot17_flat(cw, xs_flat, ci)
+          let p: Float64 = sigmoid_f64(z)
+          let y: Float64 = if bool_at_4096(labels, ci) then 1.0 else 0.0 end
+          let wn_i: Float64 = f64_at_4096(ws, ci) / total_w
+          let r: Float64 = wn_i * (p - y)
+          let v: Float64 = wn_i * p * (1.0 - p)
+          continue(ci + 1i64, append_f64_4096(crs, r), append_f64_4096(cvs, v))
+        end
+      let r_vec: Seq<Float64, 0, 4096> = rv.0
+      let v_vec: Seq<Float64, 0, 4096> = rv.1
+
+      let grad: Seq<Float64, 0, 17> = repeat max_iters 18 with j: Int64 = 0i64, g: Seq<Float64, 0, 17> = []
+        let cj: Int64 = j
+        let cg: Seq<Float64, 0, 17> = g
+        if cj >= 17i64 then
+          break cg
+        end
+        let g_data: Float64 = repeat max_iters 4098 with i: Int64 = 0i64, acc: Float64 = 0.0
+          let ci: Int64 = i
+          let cacc: Float64 = acc
+          if ci >= n then
+            break cacc
+          end
+          let xj: Float64 = f64_at_69632(xs_flat, ci * 17i64 + cj)
+          if xj == 0.0 then
+            continue(ci + 1i64, cacc)
+          end
+          continue(ci + 1i64, cacc + f64_at_4096(r_vec, ci) * xj)
+        end
+        let g_tot: Float64 = if cj > 0i64 then g_data + l2_lambda * f64_at_17(cw, cj) else g_data end
+        continue(cj + 1i64, append_f64_17(cg, g_tot))
+      end
+
+      let max_g: Float64 = repeat max_iters 18 with j: Int64 = 0i64, m: Float64 = 0.0
+        let cj: Int64 = j
+        let cm: Float64 = m
+        if cj >= 17i64 then
+          break cm
+        end
+        let ag: Float64 = abs_f64(f64_at_17(grad, cj))
+        continue(cj + 1i64, if ag > cm then ag else cm end)
+      end
+      if max_g <= tol then
+        break (cw, citer - 1i64, true)
+      end
+
+      let hess_flat: Seq<Float64, 0, 289> = repeat max_iters 290 with idx: Int64 = 0i64, hf: Seq<Float64, 0, 289> = []
+        let cidx: Int64 = idx
+        let chf: Seq<Float64, 0, 289> = hf
+        if cidx >= 289i64 then
+          break chf
+        end
+        let row: Int64 = cidx / 17i64
+        let col: Int64 = cidx % 17i64
+        let j: Int64 = if row <= col then row else col end
+        let k: Int64 = if row <= col then col else row end
+        let h_val: Float64 = if row > col then
+          f64_at_289(chf, col * 17i64 + row)
+        else
+          let h_data: Float64 = repeat max_iters 4098 with i: Int64 = 0i64, acc: Float64 = 0.0
+            let ci: Int64 = i
+            let cacc: Float64 = acc
+            if ci >= n then
+              break cacc
+            end
+            let base: Int64 = ci * 17i64
+            let xj: Float64 = f64_at_69632(xs_flat, base + j)
+            if xj == 0.0 then
+              continue(ci + 1i64, cacc)
+            end
+            continue(ci + 1i64, cacc + f64_at_4096(v_vec, ci) * xj * f64_at_69632(xs_flat, base + k))
+          end
+          if row == col then
+            let reg_d: Float64 = if row > 0i64 then l2_lambda else 0.0 end
+            h_data + reg_d + diag_ridge
+          else
+            h_data
+          end
+        end
+        continue(cidx + 1i64, append_f64_289(chf, h_val))
+      end
+
+      let neg_grad: Seq<Float64, 0, 17> = repeat max_iters 18 with j: Int64 = 0i64, ng: Seq<Float64, 0, 17> = []
+        let cj: Int64 = j
+        let cng: Seq<Float64, 0, 17> = ng
+        if cj >= 17i64 then
+          break cng
+        end
+        continue(cj + 1i64, append_f64_17(cng, 0.0 - f64_at_17(grad, cj)))
+      end
+
+      let solved: (Bool, Seq<Float64, 0, 17>) = solve_spd17(hess_flat, neg_grad)
+      let raw_step: Seq<Float64, 0, 17> = if solved.0 then solved.1 else neg_grad end
+      let raw_gds: Float64 = if solved.0 then
+        repeat max_iters 18 with j: Int64 = 0i64, acc: Float64 = 0.0
+          let cj: Int64 = j
+          let cacc: Float64 = acc
+          if cj >= 17i64 then
+            break cacc
+          end
+          continue(cj + 1i64, cacc + f64_at_17(grad, cj) * f64_at_17(raw_step, cj))
+        end
+      else 0.0 end
+      let use_steepest: Bool = !solved.0 || is_invalid_f64(raw_gds) || raw_gds >= 0.0
+      let step: Seq<Float64, 0, 17> = if use_steepest then neg_grad else raw_step end
+      let g_dot_step: Float64 = if use_steepest then
+        repeat max_iters 18 with j: Int64 = 0i64, acc: Float64 = 0.0
+          let cj: Int64 = j
+          let cacc: Float64 = acc
+          if cj >= 17i64 then
+            break cacc
+          end
+          continue(cj + 1i64, cacc + f64_at_17(grad, cj) * f64_at_17(neg_grad, cj))
+        end
+      else raw_gds end
+
+      let ls_st: (Bool, Seq<Float64, 0, 17>, Float64) = repeat max_iters 34 with ls: Int64 = 0i64, alpha: Float64 = 1.0, acc_ok: Bool = false, nw: Seq<Float64, 0, 17> = cw, nloss: Float64 = ccur
+          let cls: Int64 = ls
+          let calpha: Float64 = alpha
+          let cacc: Bool = acc_ok
+          let cnw: Seq<Float64, 0, 17> = nw
+          let cnloss: Float64 = nloss
+          if cacc || cls >= 32i64 then
+            break (cacc, cnw, cnloss)
+          end
+          let cand: Seq<Float64, 0, 17> = repeat max_iters 18 with j: Int64 = 0i64, cw2: Seq<Float64, 0, 17> = []
+            let cj: Int64 = j
+            let ccw2: Seq<Float64, 0, 17> = cw2
+            if cj >= 17i64 then
+              break ccw2
+            end
+            continue(cj + 1i64, append_f64_17(ccw2, f64_at_17(cw, cj) + calpha * f64_at_17(step, cj)))
+          end
+          let nl: Float64 = logistic_loss_flat(cand, xs_flat, labels, ws, total_w, l2_lambda, n)
+          if !is_invalid_f64(nl) && nl <= ccur + 1e-4 * calpha * g_dot_step then
+            break (true, cand, nl)
+          end
+          continue(cls + 1i64, calpha * 0.5, false, cnw, cnloss)
+        end
+      if !ls_st.0 then
+        break (cw, citer, false)
+      end
+      let next_w: Seq<Float64, 0, 17> = ls_st.1
+      let next_loss: Float64 = ls_st.2
+      let max_delta: Float64 = repeat max_iters 18 with j: Int64 = 0i64, md: Float64 = 0.0
+        let cj: Int64 = j
+        let cmd: Float64 = md
+        if cj >= 17i64 then
+          break cmd
+        end
+        let d: Float64 = abs_f64(f64_at_17(next_w, cj) - f64_at_17(cw, cj))
+        continue(cj + 1i64, if d > cmd then d else cmd end)
+      end
+      if max_delta <= tol then
+        break (next_w, citer, true)
+      end
+      continue(citer + 1i64, false, false, max_iter, next_w, next_loss)
+    end
+  FitLogOut { ok: true, err_msg: "", w: fit_st.0, iters: fit_st.1, converged: fit_st.2 }
+end
+
+pure fn bad_fit_cal(msg: Utf8<0, 256>) -> FitCalOut
+  FitCalOut { ok: false, err_msg: msg, temperature: 1.0, bias: 0.0 }
+end
+
+pure fn cal_obj(
+  tau: Float64,
+  b: Float64,
+  logits: Seq<Float64, 0, 4096>,
+  labels: Seq<Bool, 0, 4096>,
+  ws: Seq<Float64, 0, 4096>,
+  total_w: Float64,
+  n: Int64
+) -> Float64
+  let a: Float64 = exp_f64(tau)
+  let sum: Float64 = repeat max_iters 4098 with i: Int64 = 0i64, acc: Float64 = 0.0
+    let ci: Int64 = i
+    let cacc: Float64 = acc
+    if ci >= n then
+      break cacc
+    end
+    let u: Float64 = a * f64_at_4096(logits, ci) + b
+    let y: Float64 = if bool_at_4096(labels, ci) then 1.0 else 0.0 end
+    continue(ci + 1i64, cacc + f64_at_4096(ws, ci) * (softplus_f64(u) - y * u))
+  end
+  (sum / total_w) + 0.5 * 1e-3 * (tau * tau + b * b)
+end
+
+export pure fn fit_calibration(
+  logits: Seq<Float64, 0, 4096>,
+  labels: Seq<Bool, 0, 4096>,
+  weights: Seq<Float64, 0, 4096>,
+  mode_in: Utf8<0, 64>
+) -> FitCalOut
+  let n: Int64 = logits.len() as Int64
+  if n == 0i64 || (labels.len() as Int64) != n then
+    return bad_fit_cal("rework v2 cal: invalid logits/labels length")
+  end
+  let wn: Int64 = weights.len() as Int64
+  if wn != 0i64 && wn != n then
+    return bad_fit_cal("rework v2 cal: weights length mismatch")
+  end
+  let mode: Utf8<0, 64> = if mode_in == "" then "platt" else mode_in end
+  if mode != "platt" && mode != "temperature" then
+    return bad_fit_cal("rework v2 cal: unsupported calibration mode")
+  end
+  let prep: (Bool, Utf8<0, 256>, Seq<Float64, 0, 4096>, Float64) = repeat max_iters 4098 with i: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", ws: Seq<Float64, 0, 4096> = [], tw: Float64 = 0.0
+      let ci: Int64 = i
+      let cok: Bool = ok
+      let cmsg: Utf8<0, 256> = msg
+      let cws: Seq<Float64, 0, 4096> = ws
+      let ctw: Float64 = tw
+      if !cok || ci >= n then
+        break (cok, cmsg, cws, ctw)
+      end
+      if is_invalid_f64(f64_at_4096(logits, ci)) then
+        break (false, "rework v2 cal: non-finite logit", cws, ctw)
+      end
+      let wi: Float64 = if wn == n then f64_at_4096(weights, ci) else 1.0 end
+      if is_invalid_f64(wi) || wi <= 0.0 then
+        break (false, "rework v2 cal: invalid weight", cws, ctw)
+      end
+      continue(ci + 1i64, true, "", append_f64_4096(cws, wi), ctw + wi)
+    end
+  if !prep.0 then
+    return bad_fit_cal(prep.1)
+  end
+  let ws: Seq<Float64, 0, 4096> = prep.2
+  let total_w: Float64 = prep.3
+  if is_invalid_f64(total_w) || total_w <= 0.0 then
+    return bad_fit_cal("rework v2 cal: non-positive total weight")
+  end
+  let min_tau: Float64 = 0.0 - ln_f64(4.0)
+  let max_tau: Float64 = 0.0 - ln_f64(0.25)
+  let cal_reg: Float64 = 1e-3
+  let init_obj: Float64 = cal_obj(0.0, 0.0, logits, labels, ws, total_w, n)
+
+  let st: (Bool, Float64, Float64) = repeat max_iters 122 with iter: Int64 = 0i64, early: Bool = false, tau: Float64 = 0.0, b: Float64 = 0.0, cur_obj: Float64 = init_obj
+      let citer: Int64 = iter
+      let cearly: Bool = early
+      let ctau: Float64 = tau
+      let cb: Float64 = b
+      let cobj: Float64 = cur_obj
+      if cearly || citer >= 120i64 then
+        break (cearly, ctau, cb)
+      end
+      let a: Float64 = exp_f64(ctau)
+      let gh: (Float64, Float64, Float64, Float64, Float64) = repeat max_iters 4098 with i: Int64 = 0i64, g_t: Float64 = 0.0, g_b: Float64 = 0.0, h_tt: Float64 = 0.0, h_tb: Float64 = 0.0, h_bb: Float64 = 0.0
+          let ci: Int64 = i
+          let cgt: Float64 = g_t
+          let cgb: Float64 = g_b
+          let chtt: Float64 = h_tt
+          let chtb: Float64 = h_tb
+          let chbb: Float64 = h_bb
+          if ci >= n then
+            break (cgt, cgb, chtt, chtb, chbb)
+          end
+          let az: Float64 = a * f64_at_4096(logits, ci)
+          let u: Float64 = az + cb
+          let p: Float64 = sigmoid_f64(u)
+          let y: Float64 = if bool_at_4096(labels, ci) then 1.0 else 0.0 end
+          let wn_i: Float64 = f64_at_4096(ws, ci) / total_w
+          let r: Float64 = wn_i * (p - y)
+          let v: Float64 = wn_i * p * (1.0 - p)
+          if mode == "platt" then
+            continue(ci + 1i64, cgt + r * az, cgb + r, chtt + v * az * az, chtb + v * az, chbb + v)
+          else
+            continue(ci + 1i64, cgt + r * az, cgb, chtt + v * az * az, chtb, chbb)
+          end
+        end
+      let g_tau: Float64 = gh.0 + cal_reg * ctau
+      let h_tt: Float64 = gh.2 + cal_reg + 1e-8
+      let g_b: Float64 = gh.1 + cal_reg * cb
+      let h_tb: Float64 = gh.3
+      let h_bb: Float64 = gh.4 + cal_reg + 1e-8
+      if mode == "temperature" && abs_f64(g_tau) <= 1e-10 then
+        break (false, ctau, cb)
+      end
+      if mode != "temperature" && abs_f64(g_tau) <= 1e-10 && abs_f64(g_b) <= 1e-10 then
+        break (false, ctau, cb)
+      end
+      let d_pair: (Float64, Float64) = if mode == "temperature" then
+        (0.0 - g_tau / h_tt, 0.0)
+      else
+        let det: Float64 = h_tt * h_bb - h_tb * h_tb
+        if det <= 1e-15 || is_invalid_f64(det) then
+          (0.0 - g_tau / h_tt, 0.0 - g_b / h_bb)
+        else
+          (0.0 - (h_bb * g_tau - h_tb * g_b) / det, 0.0 - (h_tt * g_b - h_tb * g_tau) / det)
+        end
+      end
+      let d_tau: Float64 = d_pair.0
+      let d_b: Float64 = d_pair.1
+      let ls_st: (Bool, Bool, Float64, Float64, Float64) = repeat max_iters 32 with ls: Int64 = 0i64, alpha: Float64 = 1.0, imp: Bool = false, early_ret: Bool = false, n_tau: Float64 = ctau, n_b: Float64 = cb, n_obj: Float64 = cobj
+          let cls: Int64 = ls
+          let calpha: Float64 = alpha
+          let cimp: Bool = imp
+          let cer: Bool = early_ret
+          let cnt: Float64 = n_tau
+          let cnb: Float64 = n_b
+          let cno: Float64 = n_obj
+          if cimp || cls >= 30i64 then
+            break (cimp, cer, cnt, cnb, cno)
+          end
+          let raw_t: Float64 = ctau + calpha * d_tau
+          let next_tau: Float64 = if raw_t < min_tau then min_tau else if raw_t > max_tau then max_tau else raw_t end end
+          let next_b: Float64 = if mode == "platt" then cb + calpha * d_b else cb end
+          let next_o: Float64 = cal_obj(next_tau, next_b, logits, labels, ws, total_w, n)
+          if !is_invalid_f64(next_o) && next_o < cobj then
+            let dt: Float64 = abs_f64(next_tau - ctau)
+            let db: Float64 = abs_f64(next_b - cb)
+            if dt <= 1e-10 && db <= 1e-10 then
+              break (true, true, next_tau, next_b, next_o)
+            end
+            break (true, false, next_tau, next_b, next_o)
+          end
+          continue(cls + 1i64, calpha * 0.5, false, false, cnt, cnb, cno)
+        end
+      if !ls_st.0 then
+        break (false, ctau, cb)
+      end
+      if ls_st.1 then
+        let rt_e: Float64 = exp_f64(0.0 - ls_st.2)
+        let tc_e: Float64 = if rt_e < 0.25 then 0.25 else if rt_e > 4.0 then 4.0 else rt_e end end
+        let b_e: Float64 = if mode == "temperature" then 0.0 else ls_st.3 end
+        return FitCalOut { ok: true, err_msg: "", temperature: tc_e, bias: b_e }
+      end
+      continue(citer + 1i64, false, ls_st.2, ls_st.3, ls_st.4)
+    end
+  let raw_temp: Float64 = exp_f64(0.0 - st.1)
+  let temp: Float64 = if raw_temp < 0.25 then 0.25 else if raw_temp > 4.0 then 4.0 else raw_temp end end
+  let bias: Float64 = if mode == "temperature" then 0.0 else st.2 end
+  FitCalOut { ok: true, err_msg: "", temperature: temp, bias: bias }
+end
+
+pure fn fit_nested_outer_fold_cal(
+  root_ids: Seq<Utf8<0, 256>, 0, 4096>,
+  xs_flat: Seq<Float64, 0, 69632>,
+  labels: Seq<Bool, 0, 4096>,
+  ws: Seq<Float64, 0, 4096>,
+  outer_folds: Seq<Seq<Int64, 0, 4096>, 0, 256>,
+  outer_fold: Int64,
+  outer_train_idx: Seq<Int64, 0, 4096>,
+  cal_mode: Utf8<0, 64>,
+  l2_lambda: Float64,
+  max_iter: Int64,
+  tol: Float64,
+  cv_folds: Int64
+) -> FitCalOut
+  let k: Int64 = outer_folds.len() as Int64
+  let n_ot: Int64 = outer_train_idx.len() as Int64
+  let inner_setup: (Bool, Utf8<0, 256>, Bool, Seq<Seq<Int64, 0, 4096>, 0, 256>) = if k >= 3i64 then
+    let ifs: Seq<Seq<Int64, 0, 4096>, 0, 256> = repeat max_iters 258 with g: Int64 = 0i64, acc: Seq<Seq<Int64, 0, 4096>, 0, 256> = []
+      let cg: Int64 = g
+      let cacc: Seq<Seq<Int64, 0, 4096>, 0, 256> = acc
+      if cg >= k then
+        break cacc
+      end
+      if cg == outer_fold then
+        continue(cg + 1i64, cacc)
+      end
+      continue(cg + 1i64, append_seq_i64(cacc, fold_at(outer_folds, cg)))
+    end
+    (true, "", false, ifs)
+  else
+    let init_rset: Map<Utf8<0, 256>, Bool, 4096> = map_new()
+    let ex_prep: (Seq<Utf8<0, 256>, 0, 4096>, Seq<Bool, 0, 4096>, Map<Utf8<0, 256>, Bool, 4096>) = repeat max_iters 4098 with j: Int64 = 0i64, r_out: Seq<Utf8<0, 256>, 0, 4096> = [], l_out: Seq<Bool, 0, 4096> = [], rset: Map<Utf8<0, 256>, Bool, 4096> = init_rset
+        let cj: Int64 = j
+        let cro: Seq<Utf8<0, 256>, 0, 4096> = r_out
+        let clo: Seq<Bool, 0, 4096> = l_out
+        let crset: Map<Utf8<0, 256>, Bool, 4096> = rset
+        if cj >= n_ot then
+          break (cro, clo, crset)
+        end
+        let gidx: Int64 = i64_at_4096(outer_train_idx, cj)
+        let rid: Utf8<0, 256> = str_at_4096(root_ids, gidx).trim()
+        continue(cj + 1i64, append_str_4096(cro, str_at_4096(root_ids, gidx)), append_bool_4096(clo, bool_at_4096(labels, gidx)), put_str_bool(crset, rid, true))
+      end
+    let nroots: Int64 = ex_prep.2.len() as Int64
+    if nroots < 2i64 then
+      (true, "", true, [])
+    else
+      let req1: Int64 = min_i64(cv_folds, nroots)
+      let req: Int64 = max_i64(req1, 2i64)
+      let lf: FoldsOut = build_root_disjoint_folds(ex_prep.0, ex_prep.1, req)
+      if !lf.ok then
+        (false, lf.err_msg, false, [])
+      else
+        let nlf: Int64 = lf.folds.len() as Int64
+        let mapped: Seq<Seq<Int64, 0, 4096>, 0, 256> = repeat max_iters 258 with g: Int64 = 0i64, acc: Seq<Seq<Int64, 0, 4096>, 0, 256> = []
+          let cg: Int64 = g
+          let cacc: Seq<Seq<Int64, 0, 4096>, 0, 256> = acc
+          if cg >= nlf then
+            break cacc
+          end
+          let loc: Seq<Int64, 0, 4096> = fold_at(lf.folds, cg)
+          let nloc: Int64 = loc.len() as Int64
+          let glb: Seq<Int64, 0, 4096> = repeat max_iters 4098 with j: Int64 = 0i64, gacc: Seq<Int64, 0, 4096> = []
+            let cj: Int64 = j
+            let cgacc: Seq<Int64, 0, 4096> = gacc
+            if cj >= nloc then
+              break cgacc
+            end
+            let gidx: Int64 = i64_at_4096(outer_train_idx, i64_at_4096(loc, cj))
+            continue(cj + 1i64, append_i64_4096(cgacc, gidx))
+          end
+          continue(cg + 1i64, append_seq_i64(cacc, glb))
+        end
+        (true, "", false, mapped)
+      end
+    end
+  end
+  if !inner_setup.0 then
+    return bad_fit_cal(inner_setup.1)
+  end
+  if inner_setup.2 then
+    return FitCalOut { ok: true, err_msg: "", temperature: 1.0, bias: 0.0 }
+  end
+  let inner_folds: Seq<Seq<Int64, 0, 4096>, 0, 256> = inner_setup.3
+  let nif: Int64 = inner_folds.len() as Int64
+  let init_otm: Map<Int64, Bool, 4096> = map_new()
+  let ot_mask: Map<Int64, Bool, 4096> = repeat max_iters 4098 with j: Int64 = 0i64, m: Map<Int64, Bool, 4096> = init_otm
+    let cj: Int64 = j
+    let cm: Map<Int64, Bool, 4096> = m
+    if cj >= n_ot then
+      break cm
+    end
+    continue(cj + 1i64, put_i64_bool(cm, i64_at_4096(outer_train_idx, cj), true))
+  end
+
+  let oof_st: (Bool, Utf8<0, 256>, Seq<Float64, 0, 4096>, Seq<Bool, 0, 4096>, Seq<Float64, 0, 4096>) = repeat max_iters 258 with g: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", in_z: Seq<Float64, 0, 4096> = [], in_y: Seq<Bool, 0, 4096> = [], in_w: Seq<Float64, 0, 4096> = []
+      let cg: Int64 = g
+      let cok: Bool = ok
+      let cmsg: Utf8<0, 256> = msg
+      let ciz: Seq<Float64, 0, 4096> = in_z
+      let ciy: Seq<Bool, 0, 4096> = in_y
+      let ciw: Seq<Float64, 0, 4096> = in_w
+      if !cok || cg >= nif then
+        break (cok, cmsg, ciz, ciy, ciw)
+      end
+      let iv: Seq<Int64, 0, 4096> = fold_at(inner_folds, cg)
+      let niv: Int64 = iv.len() as Int64
+      let init_ivm: Map<Int64, Bool, 4096> = map_new()
+      let iv_mask: Map<Int64, Bool, 4096> = repeat max_iters 4098 with j: Int64 = 0i64, m: Map<Int64, Bool, 4096> = init_ivm
+        let cj: Int64 = j
+        let cm: Map<Int64, Bool, 4096> = m
+        if cj >= niv then
+          break cm
+        end
+        continue(cj + 1i64, put_i64_bool(cm, i64_at_4096(iv, cj), true))
+      end
+      let in_data: (Seq<Float64, 0, 69632>, Seq<Bool, 0, 4096>, Seq<Float64, 0, 4096>) = repeat max_iters 4098 with j: Int64 = 0i64, ix: Seq<Float64, 0, 69632> = [], iy: Seq<Bool, 0, 4096> = [], iw: Seq<Float64, 0, 4096> = []
+          let cj: Int64 = j
+          let cix: Seq<Float64, 0, 69632> = ix
+          let ciy2: Seq<Bool, 0, 4096> = iy
+          let ciw2: Seq<Float64, 0, 4096> = iw
+          if cj >= n_ot then
+            break (cix, ciy2, ciw2)
+          end
+          let idx: Int64 = i64_at_4096(outer_train_idx, cj)
+          if !ot_mask.get(idx).unwrap_or(false) || iv_mask.get(idx).unwrap_or(false) then
+            continue(cj + 1i64, cix, ciy2, ciw2)
+          end
+          let base: Int64 = idx * 17i64
+          let nx: Seq<Float64, 0, 69632> = repeat max_iters 18 with d: Int64 = 0i64, acc: Seq<Float64, 0, 69632> = cix
+            let cd: Int64 = d
+            let cacc: Seq<Float64, 0, 69632> = acc
+            if cd >= 17i64 then
+              break cacc
+            end
+            continue(cd + 1i64, append_f64_69632(cacc, f64_at_69632(xs_flat, base + cd)))
+          end
+          continue(cj + 1i64, nx, append_bool_4096(ciy2, bool_at_4096(labels, idx)), append_f64_4096(ciw2, f64_at_4096(ws, idx)))
+        end
+      let infit: FitLogOut = fit_l2_logistic(in_data.0, in_data.1, in_data.2, l2_lambda, max_iter, tol)
+      if !infit.ok then
+        break (false, infit.err_msg, ciz, ciy, ciw)
+      end
+      let val_add: (Seq<Float64, 0, 4096>, Seq<Bool, 0, 4096>, Seq<Float64, 0, 4096>) = repeat max_iters 4098 with j: Int64 = 0i64, az: Seq<Float64, 0, 4096> = ciz, ay: Seq<Bool, 0, 4096> = ciy, aw: Seq<Float64, 0, 4096> = ciw
+          let cj: Int64 = j
+          let caz: Seq<Float64, 0, 4096> = az
+          let cay: Seq<Bool, 0, 4096> = ay
+          let caw: Seq<Float64, 0, 4096> = aw
+          if cj >= niv then
+            break (caz, cay, caw)
+          end
+          let idx: Int64 = i64_at_4096(iv, cj)
+          let z: Float64 = dot17_flat(infit.w, xs_flat, idx)
+          continue(cj + 1i64, append_f64_4096(caz, z), append_bool_4096(cay, bool_at_4096(labels, idx)), append_f64_4096(caw, f64_at_4096(ws, idx)))
+        end
+      continue(cg + 1i64, true, "", val_add.0, val_add.1, val_add.2)
+    end
+  if !oof_st.0 then
+    return bad_fit_cal(oof_st.1)
+  end
+  fit_calibration(oof_st.2, oof_st.3, oof_st.4, cal_mode)
+end
+
+pure fn bad_train_model(msg: Utf8<0, 256>) -> TrainModelOut
+  let zcal: EvalCalOut = bad_eval_cal("")
+  TrainModelOut {
+    ok: false, err_msg: msg, weights: [], temperature: 1.0, calibration_bias: 0.0,
+    base_rate: 0.5, prior_scale: 1.0, checklist_bps: 4200u64, effort_bps: 6800u64,
+    samples: 0i64, revisions: 0i64, unique_roots: 0i64, iterations: 0i64, converged: false,
+    folds: [], cal_oof_probs: [], raw_oof_probs: [],
+    raw_oof_metrics: zcal, cv_metrics: zcal, train_metrics: zcal
+  }
+end
+
+export pure fn train_model_v2(
+  root_ids: Seq<Utf8<0, 256>, 0, 4096>,
+  xs_flat: Seq<Float64, 0, 69632>,
+  labels: Seq<Bool, 0, 4096>,
+  weights_in: Seq<Float64, 0, 4096>,
+  cal_mode_in: Utf8<0, 64>,
+  l2_lambda_in: Float64,
+  tol_in: Float64,
+  prior_scale_in: Float64,
+  checklist_bps_in: UInt64,
+  effort_bps_in: UInt64,
+  max_iter_in: Int64,
+  cv_folds_in: Int64,
+  ece_bins_in: Int64,
+  fixed_folds_in: Seq<Seq<Int64, 0, 4096>, 0, 256>
+) -> TrainModelOut
+  let cfg: TrainConfigOut = normalize_train_config(cal_mode_in, l2_lambda_in, tol_in, prior_scale_in, checklist_bps_in, effort_bps_in, max_iter_in, cv_folds_in, ece_bins_in)
+  if !cfg.ok then
+    return bad_train_model(cfg.err_msg)
+  end
+  let n: Int64 = root_ids.len() as Int64
+  if n < 4i64 then
+    return bad_train_model("rework v2 train: need at least 4 examples")
+  end
+  if (labels.len() as Int64) != n || (xs_flat.len() as Int64) != n * 17i64 || (weights_in.len() as Int64) != n then
+    return bad_train_model("rework v2 train: array length mismatch")
+  end
+
+  let prep: (Bool, Utf8<0, 256>, Seq<Float64, 0, 4096>, Float64, Float64, Int64) = repeat max_iters 4098 with i: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", ws: Seq<Float64, 0, 4096> = [], tw: Float64 = 0.0, pw: Float64 = 0.0, pos: Int64 = 0i64
+      let ci: Int64 = i
+      let cok: Bool = ok
+      let cmsg: Utf8<0, 256> = msg
+      let cws: Seq<Float64, 0, 4096> = ws
+      let ctw: Float64 = tw
+      let cpw: Float64 = pw
+      let cpos: Int64 = pos
+      if !cok || ci >= n then
+        break (cok, cmsg, cws, ctw, cpw, cpos)
+      end
+      if str_at_4096(root_ids, ci).trim() == "" then
+        break (false, "rework v2 train: example missing RootID", cws, ctw, cpw, cpos)
+      end
+      let w_raw: Float64 = f64_at_4096(weights_in, ci)
+      let wi: Float64 = if w_raw == 0.0 then 1.0 else w_raw end
+      if is_invalid_f64(wi) || wi <= 0.0 then
+        break (false, "rework v2 train: invalid weight", cws, ctw, cpw, cpos)
+      end
+      let lbl: Bool = bool_at_4096(labels, ci)
+      let npw: Float64 = if lbl then cpw + wi else cpw end
+      let npos: Int64 = if lbl then cpos + 1i64 else cpos end
+      continue(ci + 1i64, true, "", append_f64_4096(cws, wi), ctw + wi, npw, npos)
+    end
+  if !prep.0 then
+    return bad_train_model(prep.1)
+  end
+  let ws: Seq<Float64, 0, 4096> = prep.2
+  let total_w: Float64 = prep.3
+  let pos_w: Float64 = prep.4
+  let positives: Int64 = prep.5
+  if positives == 0i64 || positives == n then
+    return bad_train_model("rework v2 train: dataset must contain both positive and negative outcomes")
+  end
+
+  let n_fixed: Int64 = fixed_folds_in.len() as Int64
+  let folds_st: FoldsOut = if n_fixed > 0i64 then
+    if n_fixed < 2i64 then
+      bad_folds("rework v2 cv: fixed_folds must have at least 2 folds")
+    else
+      let non_empty_ok: Bool = repeat max_iters 258 with f: Int64 = 0i64, ok: Bool = true
+        let cf: Int64 = f
+        let cok: Bool = ok
+        if !cok || cf >= n_fixed then
+          break cok
+        end
+        if (fold_at(fixed_folds_in, cf).len() as Int64) == 0i64 then
+          break false
+        end
+        continue(cf + 1i64, true)
+      end
+      if !non_empty_ok then
+        bad_folds("rework v2 cv: fixed fold is empty")
+      else
+        let vres: ErrOut = verify_root_disjoint_folds(root_ids, fixed_folds_in)
+        if !vres.ok then
+          bad_folds(vres.err_msg)
+        else
+          let sorted_ff: Seq<Seq<Int64, 0, 4096>, 0, 256> = repeat max_iters 258 with f: Int64 = 0i64, acc: Seq<Seq<Int64, 0, 4096>, 0, 256> = []
+            let cf: Int64 = f
+            let cacc: Seq<Seq<Int64, 0, 4096>, 0, 256> = acc
+            if cf >= n_fixed then
+              break cacc
+            end
+            continue(cf + 1i64, append_seq_i64(cacc, fold_at(fixed_folds_in, cf).sort()))
+          end
+          FoldsOut { ok: true, err_msg: "", folds: sorted_ff, fold_roots: fold_roots_from_indices(root_ids, sorted_ff) }
+        end
+      end
+    end
+  else
+    let auto_f: FoldsOut = build_root_disjoint_folds(root_ids, labels, cfg.cv_folds)
+    if !auto_f.ok then
+      auto_f
+    else
+      let vres: ErrOut = verify_root_disjoint_folds(root_ids, auto_f.folds)
+      if !vres.ok then bad_folds(vres.err_msg) else auto_f end
+    end
+  end
+  if !folds_st.ok then
+    return bad_train_model(folds_st.err_msg)
+  end
+
+  let folds: Seq<Seq<Int64, 0, 4096>, 0, 256> = folds_st.folds
+  let fold_roots: Seq<Seq<Utf8<0, 256>, 0, 4096>, 0, 256> = folds_st.fold_roots
+  let k: Int64 = folds.len() as Int64
+  let init_ur: Map<Utf8<0, 256>, Bool, 4096> = map_new()
+  let ur_map: Map<Utf8<0, 256>, Bool, 4096> = repeat max_iters 258 with f: Int64 = 0i64, um: Map<Utf8<0, 256>, Bool, 4096> = init_ur
+    let cf: Int64 = f
+    let cum: Map<Utf8<0, 256>, Bool, 4096> = um
+    if cf >= k then
+      break cum
+    end
+    let fr: Seq<Utf8<0, 256>, 0, 4096> = fold_roots_at(fold_roots, cf)
+    let nfr: Int64 = fr.len() as Int64
+    let next_um: Map<Utf8<0, 256>, Bool, 4096> = repeat max_iters 4098 with j: Int64 = 0i64, m2: Map<Utf8<0, 256>, Bool, 4096> = cum
+      let cj: Int64 = j
+      let cm2: Map<Utf8<0, 256>, Bool, 4096> = m2
+      if cj >= nfr then
+        break cm2
+      end
+      continue(cj + 1i64, put_str_bool(cm2, str_at_4096(fr, cj), true))
+    end
+    continue(cf + 1i64, next_um)
+  end
+  let unique_roots: Int64 = ur_map.len() as Int64
+
+  let init_oof_z: Map<Int64, Float64, 4096> = map_new()
+  let init_oof_r: Map<Int64, Float64, 4096> = map_new()
+  let init_oof_c: Map<Int64, Float64, 4096> = map_new()
+  let cv_st: (Bool, Utf8<0, 256>, Seq<FoldSummaryOut, 0, 256>, Map<Int64, Float64, 4096>, Map<Int64, Float64, 4096>, Map<Int64, Float64, 4096>) = repeat max_iters 258 with f: Int64 = 0i64, ok: Bool = true, msg: Utf8<0, 256> = "", fouts: Seq<FoldSummaryOut, 0, 256> = [], mz: Map<Int64, Float64, 4096> = init_oof_z, mr: Map<Int64, Float64, 4096> = init_oof_r, mc: Map<Int64, Float64, 4096> = init_oof_c
+      let cf: Int64 = f
+      let cok: Bool = ok
+      let cmsg: Utf8<0, 256> = msg
+      let cfouts: Seq<FoldSummaryOut, 0, 256> = fouts
+      let cmz: Map<Int64, Float64, 4096> = mz
+      let cmr: Map<Int64, Float64, 4096> = mr
+      let cmc: Map<Int64, Float64, 4096> = mc
+      if !cok || cf >= k then
+        break (cok, cmsg, cfouts, cmz, cmr, cmc)
+      end
+      let vf: Seq<Int64, 0, 4096> = fold_at(folds, cf)
+      let nvf: Int64 = vf.len() as Int64
+      let init_vs: Map<Int64, Bool, 4096> = map_new()
+      let val_set: Map<Int64, Bool, 4096> = repeat max_iters 4098 with j: Int64 = 0i64, vm: Map<Int64, Bool, 4096> = init_vs
+        let cj: Int64 = j
+        let cvm: Map<Int64, Bool, 4096> = vm
+        if cj >= nvf then
+          break cvm
+        end
+        continue(cj + 1i64, put_i64_bool(cvm, i64_at_4096(vf, cj), true))
+      end
+
+      let tr_data: (Seq<Int64, 0, 4096>, Seq<Float64, 0, 69632>, Seq<Bool, 0, 4096>, Seq<Float64, 0, 4096>, Int64) = repeat max_iters 4098 with i: Int64 = 0i64, otid: Seq<Int64, 0, 4096> = [], tx: Seq<Float64, 0, 69632> = [], ty: Seq<Bool, 0, 4096> = [], tw: Seq<Float64, 0, 4096> = [], tpos: Int64 = 0i64
+          let ci: Int64 = i
+          let cot: Seq<Int64, 0, 4096> = otid
+          let ctx: Seq<Float64, 0, 69632> = tx
+          let cty: Seq<Bool, 0, 4096> = ty
+          let ctw: Seq<Float64, 0, 4096> = tw
+          let ctpos: Int64 = tpos
+          if ci >= n then
+            break (cot, ctx, cty, ctw, ctpos)
+          end
+          if val_set.get(ci).unwrap_or(false) then
+            continue(ci + 1i64, cot, ctx, cty, ctw, ctpos)
+          end
+          let base: Int64 = ci * 17i64
+          let nx: Seq<Float64, 0, 69632> = repeat max_iters 18 with d: Int64 = 0i64, acc: Seq<Float64, 0, 69632> = ctx
+            let cd: Int64 = d
+            let cacc: Seq<Float64, 0, 69632> = acc
+            if cd >= 17i64 then
+              break cacc
+            end
+            continue(cd + 1i64, append_f64_69632(cacc, f64_at_69632(xs_flat, base + cd)))
+          end
+          let lbl: Bool = bool_at_4096(labels, ci)
+          let ntpos: Int64 = if lbl then ctpos + 1i64 else ctpos end
+          continue(ci + 1i64, append_i64_4096(cot, ci), nx, append_bool_4096(cty, lbl), append_f64_4096(ctw, f64_at_4096(ws, ci)), ntpos)
+        end
+      let outer_train_idx: Seq<Int64, 0, 4096> = tr_data.0
+      let outer_fit: FitLogOut = fit_l2_logistic(tr_data.1, tr_data.2, tr_data.3, cfg.l2_lambda, cfg.max_iter, cfg.tolerance)
+      if !outer_fit.ok then
+        break (false, outer_fit.err_msg, cfouts, cmz, cmr, cmc)
+      end
+      let nested_cal: FitCalOut = fit_nested_outer_fold_cal(root_ids, xs_flat, labels, ws, folds, cf, outer_train_idx, cfg.calibration_mode, cfg.l2_lambda, cfg.max_iter, cfg.tolerance, cfg.cv_folds)
+      if !nested_cal.ok then
+        break (false, nested_cal.err_msg, cfouts, cmz, cmr, cmc)
+      end
+      let temp_k: Float64 = nested_cal.temperature
+      let bias_k: Float64 = nested_cal.bias
+
+      let val_st: (Seq<Float64, 0, 4096>, Seq<Float64, 0, 4096>, Seq<Bool, 0, 4096>, Seq<Float64, 0, 4096>, Int64, Map<Int64, Float64, 4096>, Map<Int64, Float64, 4096>, Map<Int64, Float64, 4096>) = repeat max_iters 4098 with j: Int64 = 0i64, vr: Seq<Float64, 0, 4096> = [], vc: Seq<Float64, 0, 4096> = [], vy: Seq<Bool, 0, 4096> = [], vw: Seq<Float64, 0, 4096> = [], vp: Int64 = 0i64, nmz: Map<Int64, Float64, 4096> = cmz, nmr: Map<Int64, Float64, 4096> = cmr, nmc: Map<Int64, Float64, 4096> = cmc
+          let cj: Int64 = j
+          let cvr: Seq<Float64, 0, 4096> = vr
+          let cvc: Seq<Float64, 0, 4096> = vc
+          let cvy: Seq<Bool, 0, 4096> = vy
+          let cvw: Seq<Float64, 0, 4096> = vw
+          let cvp: Int64 = vp
+          let cnmz: Map<Int64, Float64, 4096> = nmz
+          let cnmr: Map<Int64, Float64, 4096> = nmr
+          let cnmc: Map<Int64, Float64, 4096> = nmc
+          if cj >= nvf then
+            break (cvr, cvc, cvy, cvw, cvp, cnmz, cnmr, cnmc)
+          end
+          let idx: Int64 = i64_at_4096(vf, cj)
+          let z: Float64 = dot17_flat(outer_fit.w, xs_flat, idx)
+          let p_raw: Float64 = sigmoid_f64(z)
+          let p_cal: Float64 = sigmoid_f64((z / temp_k) + bias_k)
+          let lbl: Bool = bool_at_4096(labels, idx)
+          let nvp: Int64 = if lbl then cvp + 1i64 else cvp end
+          continue(
+            cj + 1i64,
+            append_f64_4096(cvr, p_raw), append_f64_4096(cvc, p_cal), append_bool_4096(cvy, lbl), append_f64_4096(cvw, f64_at_4096(ws, idx)), nvp,
+            put_i64_f64(cnmz, idx, z), put_i64_f64(cnmr, idx, p_raw), put_i64_f64(cnmc, idx, p_cal)
+          )
+        end
+      let f_raw_m: EvalCalOut = evaluate_calibration(val_st.0, val_st.2, val_st.3, cfg.ece_bins)
+      if !f_raw_m.ok then
+        break (false, f_raw_m.err_msg, cfouts, cmz, cmr, cmc)
+      end
+      let f_cal_m: EvalCalOut = evaluate_calibration(val_st.1, val_st.2, val_st.3, cfg.ece_bins)
+      if !f_cal_m.ok then
+        break (false, f_cal_m.err_msg, cfouts, cmz, cmr, cmc)
+      end
+      let fs: FoldSummaryOut = FoldSummaryOut {
+        fold_index: cf,
+        validation_roots: fold_roots_at(fold_roots, cf),
+        metrics: f_cal_m,
+        raw_metrics: f_raw_m,
+        temperature: temp_k,
+        calibration_bias: bias_k,
+        train_samples: outer_train_idx.len() as Int64,
+        val_samples: nvf,
+        train_positives: tr_data.4,
+        val_positives: val_st.4
+      }
+      let nfouts: Seq<FoldSummaryOut, 0, 256> = append_fold_sum(cfouts, fs)
+      continue(cf + 1i64, true, "", nfouts, val_st.5, val_st.6, val_st.7)
+    end
+  if !cv_st.0 then
+    return bad_train_model(cv_st.1)
+  end
+
+  let oof_vecs: (Seq<Float64, 0, 4096>, Seq<Float64, 0, 4096>, Seq<Float64, 0, 4096>) = repeat max_iters 4098 with i: Int64 = 0i64, zs: Seq<Float64, 0, 4096> = [], rps: Seq<Float64, 0, 4096> = [], cps: Seq<Float64, 0, 4096> = []
+      let ci: Int64 = i
+      let czs: Seq<Float64, 0, 4096> = zs
+      let crps: Seq<Float64, 0, 4096> = rps
+      let ccps: Seq<Float64, 0, 4096> = cps
+      if ci >= n then
+        break (czs, crps, ccps)
+      end
+      continue(
+        ci + 1i64,
+        append_f64_4096(czs, cv_st.3.get(ci).unwrap_or(0.0)),
+        append_f64_4096(crps, cv_st.4.get(ci).unwrap_or(0.0)),
+        append_f64_4096(ccps, cv_st.5.get(ci).unwrap_or(0.0))
+      )
+    end
+  let oof_logits: Seq<Float64, 0, 4096> = oof_vecs.0
+  let oof_raw_probs: Seq<Float64, 0, 4096> = oof_vecs.1
+  let oof_cal_probs: Seq<Float64, 0, 4096> = oof_vecs.2
+
+  let raw_oof_metrics: EvalCalOut = evaluate_calibration(oof_raw_probs, labels, ws, cfg.ece_bins)
+  if !raw_oof_metrics.ok then
+    return bad_train_model(raw_oof_metrics.err_msg)
+  end
+  let cv_metrics: EvalCalOut = evaluate_calibration(oof_cal_probs, labels, ws, cfg.ece_bins)
+  if !cv_metrics.ok then
+    return bad_train_model(cv_metrics.err_msg)
+  end
+
+  let final_fit: FitLogOut = fit_l2_logistic(xs_flat, labels, ws, cfg.l2_lambda, cfg.max_iter, cfg.tolerance)
+  if !final_fit.ok then
+    return bad_train_model(final_fit.err_msg)
+  end
+  let final_cal: FitCalOut = fit_calibration(oof_logits, labels, ws, cfg.calibration_mode)
+  if !final_cal.ok then
+    return bad_train_model(final_cal.err_msg)
+  end
+
+  let rounded_w: Seq<Float64, 0, 17> = repeat max_iters 18 with j: Int64 = 0i64, rw: Seq<Float64, 0, 17> = []
+    let cj: Int64 = j
+    let crw: Seq<Float64, 0, 17> = rw
+    if cj >= 17i64 then
+      break crw
+    end
+    continue(cj + 1i64, append_f64_17(crw, round6_f64(f64_at_17(final_fit.w, cj))))
+  end
+  let r_temp: Float64 = round6_f64(final_cal.temperature)
+  let r_bias: Float64 = round6_f64(final_cal.bias)
+  let r_base: Float64 = round6_f64(clamp_prob_f64(pos_w / total_w))
+  let r_ps: Float64 = round6_f64(cfg.prior_scale)
+
+  let train_probs: Seq<Float64, 0, 4096> = repeat max_iters 4098 with i: Int64 = 0i64, tp: Seq<Float64, 0, 4096> = []
+    let ci: Int64 = i
+    let ctp: Seq<Float64, 0, 4096> = tp
+    if ci >= n then
+      break ctp
+    end
+    let z: Float64 = dot17_flat(rounded_w, xs_flat, ci)
+    let p: Float64 = sigmoid_f64((z / r_temp) + r_bias)
+    continue(ci + 1i64, append_f64_4096(ctp, p))
+  end
+  let train_metrics: EvalCalOut = evaluate_calibration(train_probs, labels, ws, cfg.ece_bins)
+  if !train_metrics.ok then
+    return bad_train_model(train_metrics.err_msg)
+  end
+
+  TrainModelOut {
+    ok: true, err_msg: "",
+    weights: rounded_w,
+    temperature: r_temp,
+    calibration_bias: r_bias,
+    base_rate: r_base,
+    prior_scale: r_ps,
+    checklist_bps: cfg.checklist_bps,
+    effort_bps: cfg.effort_bps,
+    samples: n,
+    revisions: positives,
+    unique_roots: unique_roots,
+    iterations: final_fit.iters,
+    converged: final_fit.converged,
+    folds: cv_st.2,
+    cal_oof_probs: oof_cal_probs,
+    raw_oof_probs: oof_raw_probs,
+    raw_oof_metrics: raw_oof_metrics,
+    cv_metrics: cv_metrics,
+    train_metrics: train_metrics
+  }
+end
+
+pure fn pad2(v: Int64) -> Utf8<0, 8>
+  let table: Seq<Utf8<0, 8>, 0, 16> = ["00", "01", "02", "03", "04", "05", "06", "07", "08", "09", "10", "11", "12"]
+  if v >= 0i64 && v <= 12i64 then table.get(v as UInt64).unwrap_or("00") else "00" end
+end
+
+pure fn join_str(a: Utf8<0, 128>, b: Utf8<0, 128>) -> Utf8<0, 128>
+  let parts: Seq<Utf8<0, 128>, 0, 2> = [a, b]
+  let r: Result<Utf8<0, 128>, Unit> = str_join(parts, "")
+  match r Ok(out) -> out Err(_) -> "" end
+end
+
+pure fn join_purpose(a: Utf8<0, 512>, b: Utf8<0, 512>) -> Utf8<0, 512>
+  let parts: Seq<Utf8<0, 512>, 0, 2> = [a, b]
+  let r: Result<Utf8<0, 512>, Unit> = str_join(parts, "")
+  match r Ok(out) -> out Err(_) -> "" end
+end
+
+pure fn has_root(rs: Seq<Int64, 0, 16>, r: Int64) -> Bool
+  let nr: Int64 = rs.len() as Int64
+  repeat max_iters 18 with i: Int64 = 0i64
+    let ci: Int64 = i
+    if ci >= nr then
+      break false
+    end
+    if rs.get(ci as UInt64).unwrap_or(-1i64) == r then
+      break true
+    end
+    continue(ci + 1i64)
+  end
+end
+
+record ArchetypeSpec
+  name: Utf8<0, 64>
+  purpose: Utf8<0, 512>
+  criteria: Utf8<0, 512>
+  cost_tier: Utf8<0, 32>
+  required_agent: Utf8<0, 64>
+  tags: Seq<Utf8<0, 64>, 0, 8>
+  owned: Int64
+  reads: Int64
+  up: Int64
+  down: Int64
+  ctx: Int64
+  depth: Int64
+  prior_rw: Int64
+  has_gp: Bool
+  gp: Float64
+  ro: Bool
+  raise: Bool
+  rework_at: Seq<Int64, 0, 16>
+end
+
+pure fn archetype_at(xs: Seq<ArchetypeSpec, 0, 16>, i: Int64) -> ArchetypeSpec
+  let def: ArchetypeSpec = ArchetypeSpec {
+    name: "", purpose: "", criteria: "", cost_tier: "", required_agent: "", tags: [],
+    owned: 0i64, reads: 0i64, up: 0i64, down: 0i64, ctx: 0i64, depth: 0i64, prior_rw: 0i64,
+    has_gp: false, gp: 0.0, ro: false, raise: false, rework_at: []
+  }
+  if i < 0i64 then def else xs.get(i as UInt64).unwrap_or(def) end
+end
+
+export pure fn canonical_training_corpus_v2(prefix: Utf8<0, 512>) -> Seq<CanonicalExampleOut, 0, 256>
+  let specs: Seq<ArchetypeSpec, 0, 16> = [
+    ArchetypeSpec {
+      name: "scout-readonly-list",
+      purpose: "List exported interfaces and package dependencies in target module",
+      criteria: "", cost_tier: "trivial", required_agent: "micro-shard-scout", tags: [],
+      owned: 0i64, reads: 2i64, up: 0i64, down: 0i64, ctx: 0i64, depth: 0i64, prior_rw: 0i64,
+      has_gp: false, gp: 0.0, ro: true, raise: true, rework_at: []
+    },
+    ArchetypeSpec {
+      name: "readonly-audit-summary",
+      purpose: "Summarize existing API contracts and inspect test fixture coverage",
+      criteria: "Verify exact file paths in summary", cost_tier: "standard", required_agent: "", tags: [],
+      owned: 0i64, reads: 3i64, up: 0i64, down: 0i64, ctx: 1i64, depth: 1i64, prior_rw: 0i64,
+      has_gp: false, gp: 0.0, ro: true, raise: true, rework_at: [11i64]
+    },
+    ArchetypeSpec {
+      name: "docs-readme-typo",
+      purpose: "Update README documentation and fix spelling typo in CLI help",
+      criteria: "Verify formatting and links", cost_tier: "trivial", required_agent: "", tags: [],
+      owned: 1i64, reads: 0i64, up: 0i64, down: 0i64, ctx: 0i64, depth: 0i64, prior_rw: 0i64,
+      has_gp: false, gp: 0.0, ro: false, raise: true, rework_at: [9i64]
+    },
+    ArchetypeSpec {
+      name: "narrow-comment-rename",
+      purpose: "Rename internal helper and clarify package doc comment",
+      criteria: "Verify go test passes cleanly", cost_tier: "standard", required_agent: "", tags: [],
+      owned: 1i64, reads: 1i64, up: 0i64, down: 0i64, ctx: 0i64, depth: 1i64, prior_rw: 0i64,
+      has_gp: false, gp: 0.0, ro: false, raise: true, rework_at: [4i64, 10i64]
+    },
+    ArchetypeSpec {
+      name: "standard-single-feature",
+      purpose: "Add optional timeout flag and validation to task claim helper",
+      criteria: "Verify unit tests and error messages", cost_tier: "standard", required_agent: "", tags: [],
+      owned: 1i64, reads: 2i64, up: 1i64, down: 0i64, ctx: 0i64, depth: 1i64, prior_rw: 0i64,
+      has_gp: false, gp: 0.0, ro: false, raise: true, rework_at: [1i64, 5i64, 8i64]
+    },
+    ArchetypeSpec {
+      name: "legacy-go-snippet-repair",
+      purpose: join_purpose(prefix, "func merge(a, b []int) ([]int, error) { if len(a) == 0 { return nil, errEmpty }; for _, v := range b { a = append(a, v) }; return a, nil }"),
+      criteria: "Verify edge case handling and unit test parity", cost_tier: "standard", required_agent: "", tags: [],
+      owned: 1i64, reads: 1i64, up: 0i64, down: 0i64, ctx: 0i64, depth: 1i64, prior_rw: 0i64,
+      has_gp: false, gp: 0.0, ro: false, raise: true, rework_at: [0i64, 3i64, 6i64, 9i64]
+    },
+    ArchetypeSpec {
+      name: "standard-missing-criteria-write",
+      purpose: "Refactor routing priority ordering across two handler files",
+      criteria: "", cost_tier: "standard", required_agent: "", tags: [],
+      owned: 2i64, reads: 2i64, up: 2i64, down: 0i64, ctx: 0i64, depth: 2i64, prior_rw: 0i64,
+      has_gp: false, gp: 0.0, ro: false, raise: true, rework_at: [0i64, 2i64, 4i64, 6i64, 8i64, 10i64]
+    },
+    ArchetypeSpec {
+      name: "moderate-race-boundary-fix",
+      purpose: "Fix race condition and nil dereference in scheduler boundary handling",
+      criteria: "Must pass go test -race and preserve existing API parity", cost_tier: "standard", required_agent: "",
+      tags: ["concurrency", "regression"],
+      owned: 2i64, reads: 2i64, up: 1i64, down: 1i64, ctx: 0i64, depth: 2i64, prior_rw: 0i64,
+      has_gp: false, gp: 0.0, ro: false, raise: true, rework_at: [0i64, 1i64, 3i64, 5i64, 7i64, 9i64, 11i64]
+    },
+    ArchetypeSpec {
+      name: "complex-readonly-security-audit",
+      purpose: "Audit cryptographic signature verification and fail-closed boundary invariants across protocol state machine",
+      criteria: "Must verify exact digest parity; check nil and overflow edge cases; document all invariant regressions", cost_tier: "complex", required_agent: "",
+      tags: ["security", "crypto", "audit"],
+      owned: 0i64, reads: 5i64, up: 2i64, down: 0i64, ctx: 3i64, depth: 3i64, prior_rw: 0i64,
+      has_gp: true, gp: 0.72, ro: true, raise: true, rework_at: [1i64, 2i64, 4i64, 6i64, 8i64, 10i64]
+    },
+    ArchetypeSpec {
+      name: "retry-requeued-mutating-task",
+      purpose: "Fix rejected lease recovery and atomic state transition after prior witness dissent",
+      criteria: "Must pass go test -race; verify rollback invariant; preserve backward compatibility", cost_tier: "standard", required_agent: "",
+      tags: ["lease", "rollback"],
+      owned: 2i64, reads: 2i64, up: 2i64, down: 1i64, ctx: 0i64, depth: 3i64, prior_rw: 1i64,
+      has_gp: false, gp: 0.0, ro: false, raise: true, rework_at: [0i64, 1i64, 2i64, 3i64, 5i64, 6i64, 7i64, 8i64, 10i64, 11i64]
+    },
+    ArchetypeSpec {
+      name: "complex-multifile-fari-protocol",
+      purpose: "Implement atomic rollback protocol, Fari policy compilation, and calibrated replay harness across coordinator state machine",
+      criteria: "Must pass go test -race; farigen -check; deterministic sha256 digest parity; zero leakage", cost_tier: "complex", required_agent: "",
+      tags: ["concurrency", "fari", "protocol"],
+      owned: 4i64, reads: 3i64, up: 2i64, down: 2i64, ctx: 2i64, depth: 4i64, prior_rw: 0i64,
+      has_gp: true, gp: 0.80, ro: false, raise: true, rework_at: [0i64, 1i64, 2i64, 3i64, 4i64, 5i64, 7i64, 8i64, 9i64, 10i64, 11i64]
+    },
+    ArchetypeSpec {
+      name: "critical-deep-retry-migration",
+      purpose: "Migrate consensus accord lease lock, crypto signature verification, and deadlock recovery across six packages",
+      criteria: "Must pass go test -race; integration test; exact schema and sha256 digest verification; fail-closed rollback", cost_tier: "critical", required_agent: "",
+      tags: ["consensus", "crypto", "migration", "deadlock"],
+      owned: 6i64, reads: 4i64, up: 3i64, down: 3i64, ctx: 3i64, depth: 5i64, prior_rw: 2i64,
+      has_gp: true, gp: 0.95, ro: false, raise: true, rework_at: [0i64, 1i64, 2i64, 3i64, 4i64, 5i64, 6i64, 7i64, 8i64, 9i64, 10i64, 11i64]
+    }
+  ]
+
+  repeat max_iters 14 with r: Int64 = 0i64, out: Seq<CanonicalExampleOut, 0, 256> = []
+    let cr: Int64 = r
+    let cout: Seq<CanonicalExampleOut, 0, 256> = out
+    if cr >= 12i64 then
+      break cout
+    end
+    let r_pfx: Utf8<0, 8> = "root-"
+    let rid_parts: Seq<Utf8<0, 8>, 0, 2> = [r_pfx, pad2(cr + 1i64)]
+    let rid_res: Result<Utf8<0, 64>, Unit> = str_join(rid_parts, "")
+    let rid: Utf8<0, 64> = match rid_res Ok(s) -> s Err(_) -> "" end
+    let next_out: Seq<CanonicalExampleOut, 0, 256> = repeat max_iters 14 with ai: Int64 = 0i64, aout: Seq<CanonicalExampleOut, 0, 256> = cout
+      let cai: Int64 = ai
+      let caout: Seq<CanonicalExampleOut, 0, 256> = aout
+      if cai >= 12i64 then
+        break caout
+      end
+      let sp: ArchetypeSpec = archetype_at(specs, cai)
+      let p_rid: Utf8<0, 64> = rid
+      let p_dash: Utf8<0, 64> = "-"
+      let p_pad: Utf8<0, 64> = pad2(cai + 1i64)
+      let p_name: Utf8<0, 64> = sp.name
+      let tid_parts: Seq<Utf8<0, 64>, 0, 5> = [p_rid, p_dash, p_pad, p_dash, p_name]
+      let tid_res: Result<Utf8<0, 128>, Unit> = str_join(tid_parts, "")
+      let tid: Utf8<0, 128> = match tid_res Ok(s) -> s Err(_) -> "" end
+      let ex: CanonicalExampleOut = CanonicalExampleOut {
+        root_id: rid, task_id: tid, purpose: sp.purpose, acceptance_criteria: sp.criteria,
+        cost_tier: sp.cost_tier, required_agent: sp.required_agent, capability_tags: sp.tags,
+        owned_path_count: sp.owned, read_path_count: sp.reads, upstream_deps: sp.up,
+        downstream_deps: sp.down, context_ref_count: sp.ctx, dag_depth: sp.depth,
+        prior_rework_count: sp.prior_rw, has_graph_prior: sp.has_gp, graph_difficulty_prior: sp.gp,
+        read_only: sp.ro, can_raise_effort: sp.raise, weight: 1.0, rework: has_root(sp.rework_at, cr)
+      }
+      let appended: Seq<CanonicalExampleOut, 0, 256> = append_canon_ex(caout, ex)
+      continue(cai + 1i64, appended)
+    end
+    continue(cr + 1i64, next_out)
+  end
+end
+
+export pure fn spec_smoke_check(seed_val: Int64) -> Bool
+  let r6: Float64 = round6_f64(0.1234567)
+  let ec: EvalCalOut = evaluate_calibration([0.2, 0.2, 0.8, 0.8], [false, false, true, true], [], 2i64)
+  let folds: FoldsOut = build_root_disjoint_folds(["r1", "r1", "r2", "r2"], [false, true, false, true], 2i64)
+  let fc: FitCalOut = fit_calibration([-2.0, -2.0, 2.0, 2.0], [false, false, true, true], [], "platt")
+  let corp: Seq<CanonicalExampleOut, 0, 256> = canonical_training_corpus_v2("Repair this Go snippet. ")
+  (seed_val >= 0i64) && (abs_f64(r6 - 0.123457) < 1e-12) && ec.ok && (abs_f64(ec.brier_score - 0.04) < 1e-12) && folds.ok && fc.ok && ((corp.len() as Int64) == 144i64)
+end
+
+export pure fn spec_math_ok() -> Bool
+  let sq: Float64 = abs_f64(sqrt_f64(4.0) - 2.0)
+  let el: Float64 = abs_f64(ln_f64(exp_f64(1.25)) - 1.25)
+  let lp: Float64 = abs_f64(log1p_f64(0.0001) - ln_f64(1.0001))
+  let sg: Float64 = abs_f64(sigmoid_f64(0.0) - 0.5)
+  (sq < 1e-12) && (el < 1e-12) && (lp < 1e-12) && (sg < 1e-12)
+end
+
+export pure fn spec_cfg_bad_ok() -> Bool
+  let c1: TrainConfigOut = normalize_train_config("unknown", 0.0, 0.0, 0.0, 0u64, 0u64, 0i64, 0i64, 0i64)
+  let c2: TrainConfigOut = normalize_train_config("platt", 0.0, 0.0, 0.0, 0u64, 0u64, 0i64, 0i64, 0i64)
+  !c1.ok && c2.ok
+end
+
+export pure fn prop_sigmoid_unit(x_i: Int64) -> Bool
+  let s: Float64 = sigmoid_f64((x_i as Float64) * 0.5)
+  s > 0.0 && s < 1.0
+end

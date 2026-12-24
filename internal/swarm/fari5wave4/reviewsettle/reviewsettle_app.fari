@@ -1,0 +1,1007 @@
+fari 5
+export application reviewsettle_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5ReviewBoardPlanOut
+    verdict_label: Utf8<0, 32>
+    mention_coordinator: Bool
+    mention_assignee: Bool
+    board_text_cap: Int64
+    post_witness_thread: Bool
+end
+
+export record F5PrecheckStateOut
+    err_code: Int64
+    catch_on_dissent: Bool
+    wake_deferred: Bool
+    all_non_deferred_reviewed: Bool
+    any_prior_dissent: Bool
+end
+
+export record F5ReviewAutoSettleOut
+    max_rework: Int64
+    infra_budget: Int64
+    action: Utf8<0, 32>
+    wake_after_accept: Utf8<0, 32>
+    rework_exhausted_signal: Bool
+    auto_escalate_on_rework: Bool
+    is_infra_retry: Bool
+    final_top_rung_reheat: Bool
+    coord_wake_mode: Utf8<0, 32>
+    urgent_wake: Bool
+    fan_in_wake: Bool
+    escalated_prefix_mode: Int64
+end
+
+export record F5ReworkPolicyOut
+    max_rework: Int64
+    infra_budget: Int64
+    jump_to_ceiling_on_dissent: Bool
+    can_attempt_final_reheat: Bool
+end
+
+export record F5TopRungGateOut
+    err_code: Int64
+    eligible: Bool
+    effective_max_rank: Int64
+    has_live_catalog: Bool
+end
+
+export record F5ResolveValidationOut
+    ok: Bool
+    err_code: Int64
+    err_arg_idx: Int64
+    effective_disposition: Utf8<0, 32>
+    infra_incomplete_reclaim: Bool
+    should_attest_deferred: Bool
+    should_drain_waiting_paths: Bool
+    check_method_acceptance: Bool
+    requires_reclaim: Bool
+end
+
+export record F5ReworkEscalateOut
+    next_gen: Int64
+    set_anneal_block: Bool
+    do_infra_cascade: Bool
+    try_escalate: Bool
+    jump_to_ceiling: Bool
+    escalate_tag_mode: Int64
+end
+
+export record F5AcceptAllOut
+    err_code: Int64
+    accepted_indices: Seq<Int64, 0, 1024>
+end
+
+export record F5WitnessPrecheckOut
+    err_code: Int64
+    try_late_slot: Bool
+    challenge_only: Bool
+end
+
+export record F5AutoReclaimTargetOut
+    try_idle_fallback: Bool
+    defer_rework: Bool
+    err_code: Int64
+end
+
+export record F5ResolvePostFlagsOut
+    clear_calibration: Bool
+    wake_rejected_assignee: Bool
+    should_post_dispatch: Bool
+    newly_accepted: Bool
+    append_all_terminal_hint: Bool
+end
+
+export record F5SettleBoardFlagsOut
+    show_disposition: Bool
+    show_successor_specs: Bool
+    show_unlocked: Bool
+    show_reject_hint: Bool
+    infra_reclaim_note: Bool
+end
+
+pure fn append_i64_1024(xs: Seq<Int64, 0, 1024>, v: Int64) -> Seq<Int64, 0, 1024>
+    let r: Result<Seq<Int64, 0, 1024>, Unit> = xs.append(v)
+    match r Ok(ns) -> ns Err(_) -> xs end
+end
+
+pure fn str_in_slice_256(xs: Seq<Utf8<0, 64>, 0, 256>, target: Utf8<0, 64>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    if n <= 0i64 then
+        return false
+    end
+    let mut lim: Int64 = n
+    if lim > 256i64 then
+        lim = 256i64
+    end
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= lim then
+            break
+        end
+        if xs.get(i as UInt64).unwrap_or("") == target then
+            return true
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    false
+end
+
+pure fn find_review_idx_256(revs: Seq<Utf8<0, 64>, 0, 256>, target: Utf8<0, 64>) -> Int64
+    let n: Int64 = revs.len() as Int64
+    if n <= 0i64 then
+        return -1i64
+    end
+    let mut lim: Int64 = n
+    if lim > 256i64 then
+        lim = 256i64
+    end
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= lim then
+            break
+        end
+        if revs.get(i as UInt64).unwrap_or("") == target then
+            return i
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    -1i64
+end
+
+pure fn find_str_range(xs: Seq<Utf8<0, 64>, 0, 4096>, start_idx: Int64, count: Int64, target: Utf8<0, 64>) -> Int64
+    if count <= 0i64 || start_idx < 0i64 then
+        return -1i64
+    end
+    let total: Int64 = xs.len() as Int64
+    let mut end_idx: Int64 = start_idx + count
+    if end_idx > total then
+        end_idx = total
+    end
+    repeat max_iters 257 with k: Int64 = 0i64
+        let pos: Int64 = start_idx + k
+        if pos >= end_idx || k >= 256i64 then
+            break
+        end
+        if xs.get(pos as UInt64).unwrap_or("") == target then
+            return pos
+        end
+        let nk: Int64 = k + 1i64
+        continue(nk)
+    end
+    -1i64
+end
+
+pure fn is_blocking_dissent_pol(pol: Utf8<0, 16>) -> Bool
+    pol == "" || pol == "block" || pol == "block_fast"
+end
+
+pure fn is_surgery_outcome(out: Utf8<0, 32>) -> Bool
+    out == "skip" || out == "supersede" || out == "cancel"
+end
+
+export pure fn app_eval_review_board_plan(
+    effective_dissent: Bool,
+    is_block_policy: Bool,
+    all_reviewed: Bool,
+    dissent_policy_low: Utf8<0, 16>,
+    auto_settle: Bool,
+    ready_for_coord: Bool,
+    any_blocking_dissent: Bool,
+    has_assignee: Bool,
+    first_block_fast_dissent: Bool,
+    is_split: Bool,
+    max_review_len: Int64,
+    max_dissent_len: Int64
+) -> F5ReviewBoardPlanOut
+    let mut label: Utf8<0, 32> = "APPROVED"
+    if effective_dissent then
+        label = "DISSENTED (blocking)"
+        if !is_block_policy then
+            label = "DISSENTED (recorded)"
+        end
+        if is_block_policy && dissent_policy_low == "block_fast" && !all_reviewed then
+            label = "DISSENTED (block_fast)"
+        end
+    end
+    let mut cap: Int64 = max_review_len
+    if effective_dissent then
+        cap = max_dissent_len
+    end
+    F5ReviewBoardPlanOut {
+        verdict_label: label,
+        mention_coordinator: ready_for_coord && !auto_settle,
+        mention_assignee: all_reviewed && !any_blocking_dissent && has_assignee,
+        board_text_cap: cap,
+        post_witness_thread: first_block_fast_dissent || is_split
+    }
+end
+
+export pure fn app_eval_precheck_deferred_state(
+    req_witnesses: Seq<Utf8<0, 64>, 0, 256>,
+    def_witnesses: Seq<Utf8<0, 64>, 0, 256>,
+    rev_witnesses: Seq<Utf8<0, 64>, 0, 256>,
+    rev_dissents: Seq<Bool, 0, 256>,
+    effective_dissent: Bool
+) -> F5PrecheckStateOut
+    let req_n: Int64 = req_witnesses.len() as Int64
+    let def_n: Int64 = def_witnesses.len() as Int64
+    let rev_n: Int64 = rev_witnesses.len() as Int64
+    let dis_n: Int64 = rev_dissents.len() as Int64
+    if req_n > 256i64 || def_n > 256i64 || rev_n > 256i64 || rev_n != dis_n then
+        return F5PrecheckStateOut {
+            err_code: 1i64,
+            catch_on_dissent: false,
+            wake_deferred: false,
+            all_non_deferred_reviewed: false,
+            any_prior_dissent: false
+        }
+    end
+    if effective_dissent then
+        return F5PrecheckStateOut {
+            err_code: 0i64,
+            catch_on_dissent: true,
+            wake_deferred: false,
+            all_non_deferred_reviewed: false,
+            any_prior_dissent: true
+        }
+    end
+    if def_n == 0i64 then
+        return F5PrecheckStateOut {
+            err_code: 0i64,
+            catch_on_dissent: false,
+            wake_deferred: false,
+            all_non_deferred_reviewed: false,
+            any_prior_dissent: false
+        }
+    end
+    let mut all_non_def: Bool = true
+    let mut any_prior: Bool = false
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= req_n then
+            break
+        end
+        let rw: Utf8<0, 64> = req_witnesses.get(i as UInt64).unwrap_or("")
+        if !str_in_slice_256(def_witnesses, rw) then
+            let idx: Int64 = find_review_idx_256(rev_witnesses, rw)
+            if idx < 0i64 then
+                all_non_def = false
+                break
+            end
+            if rev_dissents.get(idx as UInt64).unwrap_or(false) then
+                any_prior = true
+            end
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5PrecheckStateOut {
+        err_code: 0i64,
+        catch_on_dissent: false,
+        wake_deferred: all_non_def && !any_prior,
+        all_non_deferred_reviewed: all_non_def,
+        any_prior_dissent: any_prior
+    }
+end
+
+export pure fn app_eval_review_auto_settle_route(
+    auto_settle: Bool,
+    settlement_low: Utf8<0, 24>,
+    will_grant_final_reheat: Bool,
+    is_infra_failure: Bool,
+    auto_escalate: Bool,
+    report_spec_defect: Bool,
+    fast_reject_ready: Bool,
+    all_reviewed: Bool,
+    any_blocking_dissent: Bool,
+    all_tasks_terminal: Bool,
+    has_open_accords: Bool,
+    ready_for_coord: Bool,
+    caller_is_coordinator: Bool,
+    auto_settle_failed: Bool,
+    raw_max_rework: Int64,
+    raw_infra_budget: Int64,
+    def_max_rework: Int64,
+    def_infra_budget: Int64
+) -> F5ReviewAutoSettleOut
+    let mut max_rework: Int64 = raw_max_rework
+    if max_rework <= 0i64 then
+        max_rework = def_max_rework
+    end
+    let mut infra_budget: Int64 = raw_infra_budget
+    if infra_budget <= 0i64 then
+        infra_budget = def_infra_budget
+    end
+
+    let exhausted: Bool = settlement_low == "exhausted"
+    let rework_exhausted_sig: Bool = auto_settle && exhausted && !will_grant_final_reheat
+    let mut act: Utf8<0, 32> = "manual"
+    let mut is_infra: Bool = false
+    let mut auto_esc_rework: Bool = false
+    let mut final_reheat: Bool = false
+    let mut wake_acc: Utf8<0, 32> = "none"
+
+    if auto_settle then
+        if settlement_low == "wait" then
+            act = "wait_flush"
+        end
+        if settlement_low == "renegotiate" then
+            act = "renegotiate"
+        end
+        if settlement_low == "accept" then
+            act = "accept"
+            if all_tasks_terminal && !has_open_accords then
+                wake_acc = "swarm_complete"
+            end
+            if !(all_tasks_terminal && !has_open_accords) && !has_open_accords then
+                wake_acc = "check_stalled_rejected"
+            end
+        end
+        if settlement_low == "infra_retry" then
+            act = "infra_retry"
+            is_infra = true
+        end
+        if settlement_low == "rework" then
+            act = "rework"
+            auto_esc_rework = auto_escalate
+        end
+        if exhausted then
+            is_infra = is_infra_failure
+            if will_grant_final_reheat then
+                act = "final_reheat"
+                auto_esc_rework = true
+                final_reheat = true
+            end
+            if !will_grant_final_reheat then
+                act = "exhaust_incomplete"
+            end
+        end
+    end
+
+    let mut coord_mode: Utf8<0, 32> = "none"
+    let mut urgent: Bool = false
+    let mut fan_in: Bool = false
+    let mut pfx_mode: Int64 = 0i64
+    if auto_settle then
+        if auto_settle_failed then
+            pfx_mode = 1i64
+        end
+        if !auto_settle_failed && is_infra_failure then
+            pfx_mode = 2i64
+        end
+        if !auto_settle_failed && !is_infra_failure then
+            pfx_mode = 3i64
+        end
+    end
+    if ready_for_coord && !caller_is_coordinator then
+        if report_spec_defect then
+            coord_mode = "spec_defect"
+            urgent = true
+        end
+        if !report_spec_defect && fast_reject_ready && !all_reviewed then
+            coord_mode = "block_fast_dissent"
+            urgent = true
+        end
+        if !report_spec_defect && !(fast_reject_ready && !all_reviewed) && all_reviewed && any_blocking_dissent then
+            coord_mode = "all_reviewed_dissent"
+            urgent = true
+        end
+        if !report_spec_defect && !(fast_reject_ready && !all_reviewed) && !(all_reviewed && any_blocking_dissent) && all_reviewed then
+            coord_mode = "ready_accept"
+            fan_in = true
+        end
+        if !report_spec_defect && !(fast_reject_ready && !all_reviewed) && !all_reviewed then
+            coord_mode = "early_blocking_dissent"
+            urgent = true
+        end
+        if auto_settle_failed then
+            urgent = true
+            fan_in = false
+        end
+    end
+
+    F5ReviewAutoSettleOut {
+        max_rework: max_rework,
+        infra_budget: infra_budget,
+        action: act,
+        wake_after_accept: wake_acc,
+        rework_exhausted_signal: rework_exhausted_sig,
+        auto_escalate_on_rework: auto_esc_rework,
+        is_infra_retry: is_infra,
+        final_top_rung_reheat: final_reheat,
+        coord_wake_mode: coord_mode,
+        urgent_wake: urgent,
+        fan_in_wake: fan_in,
+        escalated_prefix_mode: pfx_mode
+    }
+end
+
+export pure fn app_eval_rework_policy_and_ceiling(
+    cost_tier_low: Utf8<0, 32>,
+    read_only: Bool,
+    multi_file: Bool,
+    raw_max_rework: Int64,
+    raw_infra_budget: Int64,
+    def_max_rework: Int64,
+    def_infra_budget: Int64,
+    hydrated: Bool,
+    has_rec: Bool,
+    auto_escalate: Bool,
+    final_reheat_granted: Bool,
+    has_target: Bool,
+    is_spec_or_missing_dissent: Bool,
+    is_trivial_scout: Bool
+) -> F5ReworkPolicyOut
+    let mut max_rework: Int64 = raw_max_rework
+    if max_rework <= 0i64 then
+        max_rework = def_max_rework
+    end
+    let mut infra_budget: Int64 = raw_infra_budget
+    if infra_budget <= 0i64 then
+        infra_budget = def_infra_budget
+    end
+    let mut jump: Bool = false
+    if has_rec && !read_only then
+        if cost_tier_low == "complex" || cost_tier_low == "critical" || multi_file then
+            jump = true
+        end
+    end
+    let scout_blocked: Bool = is_spec_or_missing_dissent && is_trivial_scout
+    let can_reheat: Bool = hydrated && has_rec && auto_escalate && !final_reheat_granted && has_target && !scout_blocked
+    F5ReworkPolicyOut {
+        max_rework: max_rework,
+        infra_budget: infra_budget,
+        jump_to_ceiling_on_dissent: jump,
+        can_attempt_final_reheat: can_reheat
+    }
+end
+
+export pure fn app_eval_top_rung_escalation_gate(
+    has_member: Bool,
+    is_killed: Bool,
+    explicit_pin: Bool,
+    allow_spillover: Bool,
+    is_codex: Bool,
+    has_codex_catalog: Bool,
+    swarm_max_rank: Int64,
+    is_trivial_scout: Bool,
+    model_quota_known: Seq<Bool, 0, 4096>,
+    model_disabled: Seq<Bool, 0, 4096>,
+    model_has_bucket: Seq<Bool, 0, 4096>
+) -> F5TopRungGateOut
+    let n: Int64 = model_quota_known.len() as Int64
+    let nd: Int64 = model_disabled.len() as Int64
+    let nb: Int64 = model_has_bucket.len() as Int64
+    if n > 4096i64 || n != nd || n != nb then
+        return F5TopRungGateOut {
+            err_code: 1i64,
+            eligible: false,
+            effective_max_rank: swarm_max_rank,
+            has_live_catalog: false
+        }
+    end
+    let pin_blocked: Bool = explicit_pin && (!allow_spillover || is_codex)
+    let codex_blocked: Bool = is_codex && !has_codex_catalog
+    let eligible: Bool = has_member && !is_killed && !pin_blocked && !codex_blocked
+    let mut eff_rank: Int64 = swarm_max_rank
+    if is_trivial_scout && (eff_rank <= 0i64 || eff_rank > 2i64) then
+        eff_rank = 2i64
+    end
+    let mut has_live: Bool = is_codex
+    if !has_live then
+        repeat max_iters 4097 with i: Int64 = 0i64
+            if i >= n then
+                break
+            end
+            let qk: Bool = model_quota_known.get(i as UInt64).unwrap_or(false)
+            let md: Bool = model_disabled.get(i as UInt64).unwrap_or(false)
+            let hb: Bool = model_has_bucket.get(i as UInt64).unwrap_or(false)
+            if qk || md || hb then
+                has_live = true
+                break
+            end
+            let ni: Int64 = i + 1i64
+            continue(ni)
+        end
+    end
+    F5TopRungGateOut {
+        err_code: 0i64,
+        eligible: eligible,
+        effective_max_rank: eff_rank,
+        has_live_catalog: has_live
+    }
+end
+
+pure fn resolve_err_out(code: Int64, arg_idx: Int64) -> F5ResolveValidationOut
+    F5ResolveValidationOut {
+        ok: false, err_code: code, err_arg_idx: arg_idx,
+        effective_disposition: "", infra_incomplete_reclaim: false,
+        should_attest_deferred: false, should_drain_waiting_paths: false,
+        check_method_acceptance: false, requires_reclaim: false
+    }
+end
+
+export pure fn app_validate_resolve_input(
+    has_lease: Bool,
+    has_protocol_id: Bool,
+    has_report_hash: Bool,
+    report_spec_defect: Bool,
+    report_failed_safely: Bool,
+    witness_wake_skipped: Bool,
+    is_infra_failure: Bool,
+    safety_hold: Bool,
+    req_witness_cnt: Int64,
+    reviews_cnt: Int64,
+    outcome_low: Utf8<0, 32>,
+    disp_low: Utf8<0, 32>,
+    auto_reclaim: Bool,
+    successor_specs: Seq<Utf8<0, 96>, 0, 257>,
+    successor_hex_ok: Seq<Bool, 0, 256>
+) -> F5ResolveValidationOut
+    let sn: Int64 = successor_specs.len() as Int64
+    let hn: Int64 = successor_hex_ok.len() as Int64
+    let surgery: Bool = is_surgery_outcome(outcome_low)
+
+    if sn != hn || sn > 256i64 then
+        return resolve_err_out(10i64, -1i64)
+    end
+    if !has_lease || !has_protocol_id then
+        return resolve_err_out(1i64, -1i64)
+    end
+    let is_incomplete: Bool = outcome_low == "incomplete"
+    if !is_incomplete then
+        if outcome_low != "accept" && outcome_low != "reject" && outcome_low != "breach" then
+            return resolve_err_out(2i64, -1i64)
+        end
+        if !has_report_hash then
+            return resolve_err_out(3i64, -1i64)
+        end
+    end
+    if disp_low != "" && disp_low != "continue" && disp_low != "retry" && disp_low != "renegotiate" && disp_low != "refuse" then
+        return resolve_err_out(4i64, -1i64)
+    end
+    if sn > 16i64 then
+        return resolve_err_out(5i64, sn)
+    end
+    repeat max_iters 17 with i: Int64 = 0i64
+        if i >= sn then
+            break
+        end
+        let hex_ok: Bool = successor_hex_ok.get(i as UInt64).unwrap_or(false)
+        if !hex_ok then
+            return resolve_err_out(6i64, i)
+        end
+        let cur: Utf8<0, 96> = successor_specs.get(i as UInt64).unwrap_or("")
+        repeat max_iters 17 with j: Int64 = 0i64
+            if j >= i then
+                break
+            end
+            if successor_specs.get(j as UInt64).unwrap_or("") == cur then
+                return resolve_err_out(7i64, i)
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if is_incomplete && (disp_low != "" || sn > 0i64) then
+        return resolve_err_out(8i64, -1i64)
+    end
+    let mut eff_disp: Utf8<0, 32> = disp_low
+    if eff_disp == "" && !is_incomplete then
+        eff_disp = "retry"
+        if outcome_low == "accept" then
+            eff_disp = "continue"
+        end
+        if outcome_low != "accept" && report_spec_defect && !auto_reclaim then
+            eff_disp = "renegotiate"
+        end
+    end
+    if auto_reclaim && (eff_disp == "renegotiate" || eff_disp == "refuse") then
+        return F5ResolveValidationOut {
+            ok: false, err_code: 9i64, err_arg_idx: -1i64,
+            effective_disposition: eff_disp, infra_incomplete_reclaim: false,
+            should_attest_deferred: false, should_drain_waiting_paths: false,
+            check_method_acceptance: false, requires_reclaim: false
+        }
+    end
+    let infra_awaiting: Bool = req_witness_cnt > 0i64 && reviews_cnt == 0i64 && report_failed_safely && (witness_wake_skipped || is_infra_failure)
+    let infra_inc_reclaim: Bool = outcome_low == "reject" && auto_reclaim && infra_awaiting
+    if outcome_low == "accept" && safety_hold then
+        return resolve_err_out(11i64, -1i64)
+    end
+    if outcome_low == "reject" && !infra_inc_reclaim && req_witness_cnt > 0i64 && reviews_cnt == 0i64 then
+        return resolve_err_out(12i64, -1i64)
+    end
+    let attest: Bool = !surgery && (outcome_low != "reject" || (!auto_reclaim && (eff_disp == "renegotiate" || eff_disp == "refuse")))
+    let drain: Bool = outcome_low == "accept" || outcome_low == "incomplete" || outcome_low == "breach"
+    F5ResolveValidationOut {
+        ok: true,
+        err_code: 0i64,
+        err_arg_idx: -1i64,
+        effective_disposition: eff_disp,
+        infra_incomplete_reclaim: infra_inc_reclaim,
+        should_attest_deferred: attest,
+        should_drain_waiting_paths: drain,
+        check_method_acceptance: outcome_low == "accept",
+        requires_reclaim: outcome_low == "reject" && auto_reclaim
+    }
+end
+
+export pure fn app_eval_rework_escalate_plan(
+    has_member: Bool,
+    generation: Int64,
+    anneal_blocked_gen: Int64,
+    anneal_step: Int64,
+    code_rework_count: Int64,
+    infra_retry_count: Int64,
+    is_infra_retry: Bool,
+    final_top_rung_reheat: Bool,
+    auto_escalate_on_rework: Bool,
+    is_spec_or_missing_dissent: Bool,
+    is_trivial_scout: Bool,
+    cost_tier_jump: Bool,
+    same_assignee: Bool
+) -> F5ReworkEscalateOut
+    let next_gen: Int64 = generation + 1i64
+    if !has_member then
+        return F5ReworkEscalateOut {
+            next_gen: next_gen, set_anneal_block: false, do_infra_cascade: false,
+            try_escalate: false, jump_to_ceiling: false, escalate_tag_mode: 0i64
+        }
+    end
+    let set_block: Bool = (!is_infra_retry || final_top_rung_reheat || code_rework_count > 0i64) && anneal_blocked_gen < next_gen
+    let scout_skip: Bool = is_spec_or_missing_dissent && is_trivial_scout
+    let can_esc: Bool = auto_escalate_on_rework && (!is_infra_retry || final_top_rung_reheat) && !scout_skip
+    let first_code: Bool = code_rework_count <= 1i64 && (generation - infra_retry_count) <= 1i64
+    let jump: Bool = final_top_rung_reheat || (first_code && cost_tier_jump)
+    let try_esc: Bool = can_esc && (final_top_rung_reheat || same_assignee || anneal_step > 0i64 || jump)
+    let mut tag_mode: Int64 = 0i64
+    if final_top_rung_reheat then
+        tag_mode = 1i64
+    end
+    if !final_top_rung_reheat && (same_assignee || (jump && anneal_step == 0i64)) then
+        tag_mode = 2i64
+    end
+    F5ReworkEscalateOut {
+        next_gen: next_gen,
+        set_anneal_block: set_block,
+        do_infra_cascade: is_infra_retry,
+        try_escalate: try_esc,
+        jump_to_ceiling: jump,
+        escalate_tag_mode: tag_mode
+    }
+end
+
+export pure fn app_select_accept_all_reviewed(
+    statuses_low: Seq<Utf8<0, 32>, 0, 1024>,
+    policies_low: Seq<Utf8<0, 16>, 0, 1025>,
+    req_counts: Seq<Int64, 0, 1024>,
+    req_witnesses_flat: Seq<Utf8<0, 64>, 0, 4096>,
+    rev_counts: Seq<Int64, 0, 1024>,
+    rev_witnesses_flat: Seq<Utf8<0, 64>, 0, 4096>,
+    rev_dissents: Seq<Bool, 0, 4096>,
+    already_seen: Seq<Bool, 0, 1024>
+) -> F5AcceptAllOut
+    let mut picked: Seq<Int64, 0, 1024> = []
+    let tn: Int64 = statuses_low.len() as Int64
+    let pn: Int64 = policies_low.len() as Int64
+    let rcn: Int64 = req_counts.len() as Int64
+    let vcn: Int64 = rev_counts.len() as Int64
+    let sn: Int64 = already_seen.len() as Int64
+    let rw_total: Int64 = req_witnesses_flat.len() as Int64
+    let vw_total: Int64 = rev_witnesses_flat.len() as Int64
+    let vd_total: Int64 = rev_dissents.len() as Int64
+
+    if tn > 1024i64 || tn != pn || tn != rcn || tn != vcn || tn != sn || rw_total > 4096i64 || vw_total > 4096i64 || vw_total != vd_total then
+        return F5AcceptAllOut { err_code: 1i64, accepted_indices: picked }
+    end
+
+    let mut req_off: Int64 = 0i64
+    let mut rev_off: Int64 = 0i64
+    repeat max_iters 1025 with i: Int64 = 0i64
+        if i >= tn then
+            break
+        end
+        let req_cnt: Int64 = req_counts.get(i as UInt64).unwrap_or(0i64)
+        let rev_cnt: Int64 = rev_counts.get(i as UInt64).unwrap_or(0i64)
+        if req_cnt < 0i64 || rev_cnt < 0i64 || (req_off + req_cnt) > rw_total || (rev_off + rev_cnt) > vw_total then
+            return F5AcceptAllOut { err_code: 2i64, accepted_indices: picked }
+        end
+
+        let seen: Bool = already_seen.get(i as UInt64).unwrap_or(false)
+        let st: Utf8<0, 32> = statuses_low.get(i as UInt64).unwrap_or("")
+        if !seen && st == "reviewed" then
+            let block_pol: Bool = is_blocking_dissent_pol(policies_low.get(i as UInt64).unwrap_or(""))
+            let mut has_block_dis: Bool = false
+            if block_pol then
+                repeat max_iters 257 with rj: Int64 = 0i64
+                    if rj >= rev_cnt || rj >= 256i64 then
+                        break
+                    end
+                    if rev_dissents.get((rev_off + rj) as UInt64).unwrap_or(false) then
+                        has_block_dis = true
+                        break
+                    end
+                    let nrj: Int64 = rj + 1i64
+                    continue(nrj)
+                end
+            end
+            if !has_block_dis then
+                let mut all_rev: Bool = true
+                repeat max_iters 257 with qj: Int64 = 0i64
+                    if qj >= req_cnt || qj >= 256i64 then
+                        break
+                    end
+                    let req_w: Utf8<0, 64> = req_witnesses_flat.get((req_off + qj) as UInt64).unwrap_or("")
+                    if find_str_range(rev_witnesses_flat, rev_off, rev_cnt, req_w) < 0i64 then
+                        all_rev = false
+                        break
+                    end
+                    let nqj: Int64 = qj + 1i64
+                    continue(nqj)
+                end
+                if all_rev && req_cnt <= 256i64 then
+                    picked = append_i64_1024(picked, i)
+                end
+            end
+        end
+        req_off = req_off + req_cnt
+        rev_off = rev_off + rev_cnt
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5AcceptAllOut { err_code: 0i64, accepted_indices: picked }
+end
+
+pure fn spec_verify_reviewsettle(k: Int64) -> Bool
+    let b1: F5ReviewBoardPlanOut = app_eval_review_board_plan(true, true, false, "block_fast", true, true, true, false, true, false, 400i64, 8192i64)
+    if b1.verdict_label != "DISSENTED (block_fast)" || b1.mention_coordinator || b1.mention_assignee || b1.board_text_cap != 8192i64 || !b1.post_witness_thread then
+        return false
+    end
+    let b2: F5ReviewBoardPlanOut = app_eval_review_board_plan(false, true, true, "block", false, true, false, true, false, true, 400i64, 8192i64)
+    if b2.verdict_label != "APPROVED" || !b2.mention_coordinator || !b2.mention_assignee || b2.board_text_cap != 400i64 || !b2.post_witness_thread then
+        return false
+    end
+
+    let pre1: F5PrecheckStateOut = app_eval_precheck_deferred_state(["w-α", "w-β"], ["w-β"], ["w-α"], [false], false)
+    if pre1.err_code != 0i64 || !pre1.wake_deferred || pre1.any_prior_dissent then
+        return false
+    end
+    let pre2: F5PrecheckStateOut = app_eval_precheck_deferred_state(["w-α", "w-β"], ["w-β"], ["w-α"], [true], false)
+    if pre2.err_code != 0i64 || pre2.wake_deferred || !pre2.any_prior_dissent then
+        return false
+    end
+
+    let rte: F5ReviewAutoSettleOut = app_eval_review_auto_settle_route(true, "exhausted", k >= 8i64, k == 3i64, true, false, false, true, true, false, false, true, false, false, 0i64, 0i64, 3i64, 3i64)
+    if k >= 8i64 && (rte.action != "final_reheat" || rte.rework_exhausted_signal || !rte.final_top_rung_reheat) then
+        return false
+    end
+    if k < 8i64 && (rte.action != "exhaust_incomplete" || !rte.rework_exhausted_signal || rte.final_top_rung_reheat) then
+        return false
+    end
+
+    let pol: F5ReworkPolicyOut = app_eval_rework_policy_and_ceiling("complex", false, false, 0i64, 0i64, 3i64, 3i64, true, true, true, false, true, false, false)
+    if pol.max_rework != 3i64 || !pol.jump_to_ceiling_on_dissent || !pol.can_attempt_final_reheat then
+        return false
+    end
+
+    let gate: F5TopRungGateOut = app_eval_top_rung_escalation_gate(true, false, false, true, false, false, 4i64, true, [false, true], [false, false], [false, false])
+    if gate.err_code != 0i64 || !gate.eligible || gate.effective_max_rank != 2i64 || !gate.has_live_catalog then
+        return false
+    end
+
+    let v_ok: F5ResolveValidationOut = app_validate_resolve_input(true, true, true, false, false, false, false, false, 1i64, 1i64, "reject", "", true, ["0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"], [true])
+    if !v_ok.ok || v_ok.effective_disposition != "retry" || !v_ok.requires_reclaim || v_ok.should_attest_deferred then
+        return false
+    end
+    let v_dup: F5ResolveValidationOut = app_validate_resolve_input(true, true, true, false, false, false, false, false, 1i64, 1i64, "accept", "", false, ["aa", "aa"], [true, true])
+    if v_dup.ok || v_dup.err_code != 7i64 then
+        return false
+    end
+
+    let esc: F5ReworkEscalateOut = app_eval_rework_escalate_plan(true, 1i64, 0i64, 0i64, 1i64, 0i64, false, false, true, false, false, true, true)
+    if !esc.set_anneal_block || !esc.try_escalate || !esc.jump_to_ceiling || esc.escalate_tag_mode != 2i64 then
+        return false
+    end
+
+    let acc: F5AcceptAllOut = app_select_accept_all_reviewed(["reviewed", "reviewed", "active"], ["block", "record", "block"], [1i64, 1i64, 0i64], ["w1", "w2"], [1i64, 1i64, 0i64], ["w1", "w2"], [true, true], [false, false, false])
+    if acc.err_code != 0i64 || (acc.accepted_indices.len() as Int64) != 1i64 || acc.accepted_indices.get(0u64).unwrap_or(-1i64) != 1i64 then
+        return false
+    end
+
+    let wp1: F5WitnessPrecheckOut = app_eval_witness_review_precheck(false, true, false, true, true, true, true, true, false, true, 1i64, 1i64, true)
+    if wp1.err_code != 0i64 || !wp1.challenge_only then
+        return false
+    end
+    let wp2: F5WitnessPrecheckOut = app_eval_witness_review_precheck(false, true, true, false, true, true, true, false, true, false, 0i64, 1i64, false)
+    if wp2.err_code != 5i64 || !wp2.try_late_slot then
+        return false
+    end
+
+    if !app_eval_resolve_auth(false, true, false, ["skip", "cancel"]) || app_eval_resolve_auth(false, true, false, ["skip", "accept"]) then
+        return false
+    end
+
+    let ar: F5AutoReclaimTargetOut = app_eval_auto_reclaim_target(false, true, true, true, true, false, true, true)
+    if !ar.try_idle_fallback || ar.defer_rework || ar.err_code != 0i64 then
+        return false
+    end
+
+    let pf: F5ResolvePostFlagsOut = app_eval_resolve_post_flags("accept", false, "continue", true, false, "accepted", "reviewed", true, true, true, true, false)
+    if !pf.clear_calibration || pf.wake_rejected_assignee || !pf.should_post_dispatch || !pf.newly_accepted || !pf.append_all_terminal_hint then
+        return false
+    end
+    let sb: F5SettleBoardFlagsOut = app_eval_settle_board_flags("reject", "renegotiate", 2i64, 1i64, false, true)
+    if !sb.show_disposition || !sb.show_successor_specs || !sb.show_unlocked || sb.show_reject_hint || !sb.infra_reclaim_note then
+        return false
+    end
+    true
+end
+
+export pure fn app_eval_settle_board_flags(
+    outcome: Utf8<0, 32>,
+    eff_disp: Utf8<0, 32>,
+    succ_count: Int64,
+    unlocked_count: Int64,
+    auto_reclaim: Bool,
+    infra_incomplete_reclaim: Bool
+) -> F5SettleBoardFlagsOut
+    let show_disp: Bool = eff_disp != "" && eff_disp != "continue" && eff_disp != "retry"
+    let rej_hint: Bool = outcome == "reject" && !auto_reclaim && eff_disp != "renegotiate" && eff_disp != "refuse"
+    F5SettleBoardFlagsOut {
+        show_disposition: show_disp,
+        show_successor_specs: succ_count > 0i64,
+        show_unlocked: unlocked_count > 0i64,
+        show_reject_hint: rej_hint,
+        infra_reclaim_note: infra_incomplete_reclaim
+    }
+end
+
+export pure fn app_eval_witness_review_precheck(
+    has_meta_hash: Bool,
+    task_found: Bool,
+    late_slot_state: Bool,
+    assign_valid: Bool,
+    exec_witness_ok: Bool,
+    has_expected_hash: Bool,
+    expected_match: Bool,
+    has_existing_review: Bool,
+    has_assessment: Bool,
+    has_challenge: Bool,
+    challenge_count: Int64,
+    max_challenges: Int64,
+    has_split_verdict: Bool
+) -> F5WitnessPrecheckOut
+    if has_meta_hash then
+        return F5WitnessPrecheckOut { err_code: 1i64, try_late_slot: false, challenge_only: false }
+    end
+    if !task_found then
+        return F5WitnessPrecheckOut { err_code: 2i64, try_late_slot: false, challenge_only: false }
+    end
+    if !exec_witness_ok then
+        return F5WitnessPrecheckOut { err_code: 3i64, try_late_slot: false, challenge_only: false }
+    end
+    if has_expected_hash && !expected_match then
+        return F5WitnessPrecheckOut { err_code: 4i64, try_late_slot: false, challenge_only: false }
+    end
+    if !assign_valid then
+        return F5WitnessPrecheckOut { err_code: 5i64, try_late_slot: late_slot_state, challenge_only: false }
+    end
+    if has_existing_review then
+        return F5WitnessPrecheckOut { err_code: 0i64, try_late_slot: false, challenge_only: true }
+    end
+    if !has_assessment then
+        return F5WitnessPrecheckOut { err_code: 6i64, try_late_slot: false, challenge_only: false }
+    end
+    if has_challenge && challenge_count >= max_challenges then
+        return F5WitnessPrecheckOut { err_code: 7i64, try_late_slot: false, challenge_only: false }
+    end
+    if has_challenge && !has_split_verdict then
+        return F5WitnessPrecheckOut { err_code: 8i64, try_late_slot: false, challenge_only: false }
+    end
+    F5WitnessPrecheckOut { err_code: 0i64, try_late_slot: false, challenge_only: false }
+end
+
+export pure fn app_eval_resolve_auth(
+    caller_is_coord: Bool,
+    can_surgery: Bool,
+    accept_all: Bool,
+    outcomes: Seq<Utf8<0, 32>, 0, 1024>
+) -> Bool
+    if caller_is_coord then
+        return true
+    end
+    let n: Int64 = outcomes.len() as Int64
+    if accept_all || !can_surgery || n <= 0i64 then
+        return false
+    end
+    let mut lim: Int64 = n
+    if lim > 1024i64 then
+        lim = 1024i64
+    end
+    repeat max_iters 1025 with i: Int64 = 0i64
+        if i >= lim then
+            break
+        end
+        let out: Utf8<0, 32> = outcomes.get(i as UInt64).unwrap_or("")
+        if !is_surgery_outcome(out) then
+            return false
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    true
+end
+
+export pure fn app_eval_auto_reclaim_target(
+    explicit_reassign: Bool,
+    auto_settled: Bool,
+    reassign_unavailable: Bool,
+    idle_found: Bool,
+    target_exists: Bool,
+    target_killed: Bool,
+    target_has_id: Bool,
+    wits_ok: Bool
+) -> F5AutoReclaimTargetOut
+    let fallback_ok: Bool = auto_settled || !explicit_reassign
+    if reassign_unavailable then
+        if !fallback_ok || !idle_found then
+            return F5AutoReclaimTargetOut { try_idle_fallback: fallback_ok, defer_rework: true, err_code: 0i64 }
+        end
+    end
+    if !target_exists then
+        return F5AutoReclaimTargetOut { try_idle_fallback: fallback_ok, defer_rework: false, err_code: 1i64 }
+    end
+    if target_killed then
+        return F5AutoReclaimTargetOut { try_idle_fallback: fallback_ok, defer_rework: false, err_code: 2i64 }
+    end
+    if !target_has_id then
+        return F5AutoReclaimTargetOut { try_idle_fallback: fallback_ok, defer_rework: false, err_code: 3i64 }
+    end
+    if !wits_ok then
+        return F5AutoReclaimTargetOut { try_idle_fallback: fallback_ok, defer_rework: false, err_code: 4i64 }
+    end
+    F5AutoReclaimTargetOut { try_idle_fallback: fallback_ok, defer_rework: false, err_code: 0i64 }
+end
+
+export pure fn app_eval_resolve_post_flags(
+    outcome: Utf8<0, 32>,
+    auto_reclaim: Bool,
+    eff_disp: Utf8<0, 32>,
+    auto_dispatch: Bool,
+    wake_assignee: Bool,
+    status_after: Utf8<0, 32>,
+    status_before: Utf8<0, 32>,
+    has_prior_assignee: Bool,
+    has_active_member: Bool,
+    worker_has_conv: Bool,
+    all_terminal: Bool,
+    has_open_accords: Bool
+) -> F5ResolvePostFlagsOut
+    let ren_ref: Bool = eff_disp == "renegotiate" || eff_disp == "refuse"
+    let clear_cal: Bool = outcome != "reject" || (!auto_reclaim && ren_ref)
+    let wake_rej: Bool = outcome == "reject" && !auto_reclaim && wake_assignee && has_prior_assignee && has_active_member && worker_has_conv
+    let st_done: Bool = status_after == "accepted" || status_after == "incomplete" || status_after == "unclaimed" || is_surgery_outcome(status_after)
+    let st_surg: Bool = status_after == "skipped" || status_after == "superseded" || status_after == "cancelled"
+    let post_disp: Bool = auto_dispatch && (st_done || st_surg)
+    let newly_acc: Bool = status_after == "accepted" && status_before != "accepted"
+    F5ResolvePostFlagsOut {
+        clear_calibration: clear_cal,
+        wake_rejected_assignee: wake_rej,
+        should_post_dispatch: post_disp,
+        newly_accepted: newly_acc,
+        append_all_terminal_hint: all_terminal && !has_open_accords
+    }
+end

@@ -429,6 +429,8 @@ type TaskRecord struct {
 	ReviewSubjectDigest        string                     `json:"review_subject_digest,omitempty"`
 	ReviewSlotSettlementDigest string                     `json:"review_slot_settlement_digest,omitempty"`
 	ReviewSlotState            *ReviewSlotTaskState       `json:"review_slot_state,omitempty"`
+	RecheckTargetClaimID       string                     `json:"recheck_target_claim_id,omitempty"`
+	RecheckRepairKey           string                     `json:"recheck_repair_key,omitempty"`
 	CreatedAt                  time.Time                  `json:"created_at"`
 	UpdatedAt             time.Time                  `json:"updated_at"`
 

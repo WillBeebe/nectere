@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -346,19 +347,14 @@ func TestDagRunnerExchangeGuard_ManagedPolicyMatrixThroughDaemonGate(t *testing.
 		if err := os.Chmod(insecurePath, 0o644); err != nil {
 			t.Fatalf("chmod insecure config: %v", err)
 		}
-		noOptStateDir := filepath.Join(t.TempDir(), "no-opt-state")
-		noOptPath := writeExCfg(true, 2000, 2048, noOptStateDir)
-
 		cases := []struct {
 			name       string
 			cfgPath    string
-			allowDisj  string
 			exStateDir string
 		}{
-			{name: "missing_file", cfgPath: filepath.Join(t.TempDir(), "missing.json"), allowDisj: "true"},
-			{name: "corrupt_json", cfgPath: corruptPath, allowDisj: "true"},
-			{name: "insecure_0644_permissions", cfgPath: insecurePath, allowDisj: "true", exStateDir: insecureStateDir},
-			{name: "enabled_pgid_without_allow_disjoint_opt_in", cfgPath: noOptPath, allowDisj: "false", exStateDir: noOptStateDir},
+			{name: "missing_file", cfgPath: filepath.Join(t.TempDir(), "missing.json")},
+			{name: "corrupt_json", cfgPath: corruptPath},
+			{name: "insecure_0644_permissions", cfgPath: insecurePath, exStateDir: insecureStateDir},
 		}
 
 		for _, tc := range cases {
@@ -366,8 +362,7 @@ func TestDagRunnerExchangeGuard_ManagedPolicyMatrixThroughDaemonGate(t *testing.
 				dataDir := t.TempDir()
 				wsDir := t.TempDir()
 				getenv := pgidEnv(wsDir, map[string]string{
-					turnloopbootstrap.EnvAllowDisjointExchange: tc.allowDisj,
-					exchange.ConfigEnv:                         tc.cfgPath,
+					exchange.ConfigEnv: tc.cfgPath,
 				})
 				if _, err := loadDagRunnerTurnLoopConfig(dataDir, dataDir, "antigravity", "runner-unproven", getenv); !errors.Is(err, turnloopbootstrap.ErrInventoryOverlap) {
 					t.Fatalf("loadDagRunnerTurnLoopConfig: got %v, want ErrInventoryOverlap", err)
@@ -395,7 +390,6 @@ func TestDagRunnerExchangeGuard_ManagedPolicyMatrixThroughDaemonGate(t *testing.
 					AllowPGIDFallback:       true,
 					PermittedWorkspaceRoots: []string{wsDir},
 					ComputeConfigPath:       tc.cfgPath,
-					AllowDisjointExchange:   tc.allowDisj == "true",
 					Clock:                   clk,
 				}
 				stack, rep, err := startDagRunnerTurnLoop(ctx, sm, dataDir, directCfg, nil)
@@ -416,54 +410,47 @@ func TestDagRunnerExchangeGuard_ManagedPolicyMatrixThroughDaemonGate(t *testing.
 		}
 	})
 
-	t.Run("overlapping_exchange_configs_fail_closed_at_daemon_gate", func(t *testing.T) {
+	t.Run("overlapping_exchange_state_dirs_fail_closed_at_daemon_gate", func(t *testing.T) {
 		cases := []struct {
 			name     string
 			buildEnv func(t *testing.T, dataDir, wsDir string) (func(string) string, string)
 		}{
-			{
-				name: "strict_linux_systemd_bwrap_rejects_enabled_exchange",
-				buildEnv: func(t *testing.T, _, wsDir string) (func(string) string, string) {
-					exDir := filepath.Join(t.TempDir(), "overlap-strict")
-					p := writeExCfg(true, 2000, 2048, exDir)
-					return pgidEnv(wsDir, map[string]string{
-						turnloopbootstrap.EnvEnforcementMode:       string(contract.EnforcementCgroupV2SystemdBwrap),
-						turnloopbootstrap.EnvAllowPGIDFallback:     "false",
-						turnloopbootstrap.EnvAllowDisjointExchange: "true",
-						exchange.ConfigEnv:                         p,
-					}), exDir
-				},
-			},
-			{
-				name: "pgid_cpu_overflow",
-				buildEnv: func(t *testing.T, _, wsDir string) (func(string) string, string) {
-					exDir := filepath.Join(t.TempDir(), "overlap-cpu")
-					p := writeExCfg(true, 5000, 2048, exDir)
-					return pgidEnv(wsDir, map[string]string{
-						turnloopbootstrap.EnvAllowDisjointExchange: "true",
-						exchange.ConfigEnv:                         p,
-					}), exDir
-				},
-			},
-			{
-				name: "pgid_memory_overflow_when_cpu_fits",
-				buildEnv: func(t *testing.T, _, wsDir string) (func(string) string, string) {
-					exDir := filepath.Join(t.TempDir(), "overlap-mem")
-					p := writeExCfg(true, 2000, 5120, exDir)
-					return pgidEnv(wsDir, map[string]string{
-						turnloopbootstrap.EnvAllowDisjointExchange: "true",
-						exchange.ConfigEnv:                         p,
-					}), exDir
-				},
-			},
 			{
 				name: "pgid_state_dir_overlaps_turnloop_dir",
 				buildEnv: func(t *testing.T, dataDir, wsDir string) (func(string) string, string) {
 					exDir := filepath.Join(dataDir, "turnloop", "exchange")
 					p := writeExCfg(true, 2000, 2048, exDir)
 					return pgidEnv(wsDir, map[string]string{
-						turnloopbootstrap.EnvAllowDisjointExchange: "true",
-						exchange.ConfigEnv:                         p,
+						exchange.ConfigEnv: p,
+					}), exDir
+				},
+			},
+			{
+				name: "zero_machine_cpu_rejected",
+				buildEnv: func(t *testing.T, _, wsDir string) (func(string) string, string) {
+					exDir := filepath.Join(t.TempDir(), "zero-cpu")
+					validPath := writeExCfg(true, 2000, 2048, exDir)
+					raw, err := os.ReadFile(validPath)
+					if err != nil {
+						t.Fatalf("read valid exchange cfg: %v", err)
+					}
+					var doc map[string]any
+					if err := json.Unmarshal(raw, &doc); err != nil {
+						t.Fatalf("unmarshal exchange cfg: %v", err)
+					}
+					if mach, ok := doc["machine"].(map[string]any); ok {
+						mach["cpu_milli"] = 0
+					}
+					zeroRaw, err := json.Marshal(doc)
+					if err != nil {
+						t.Fatalf("marshal zero-cpu exchange cfg: %v", err)
+					}
+					badPath := filepath.Join(t.TempDir(), "zero-cpu-compute.json")
+					if err := os.WriteFile(badPath, zeroRaw, 0o600); err != nil {
+						t.Fatalf("write zero-cpu exchange cfg: %v", err)
+					}
+					return pgidEnv(wsDir, map[string]string{
+						exchange.ConfigEnv: badPath,
 					}), exDir
 				},
 			},
@@ -478,6 +465,51 @@ func TestDagRunnerExchangeGuard_ManagedPolicyMatrixThroughDaemonGate(t *testing.
 					t.Fatalf("loadDagRunnerTurnLoopConfig: got %v, want ErrInventoryOverlap", err)
 				}
 				assertExchangeStateDirClean(t, exDir)
+			})
+		}
+	})
+
+	t.Run("unified_exchange_configs_allowed_through_daemon_gate", func(t *testing.T) {
+		for _, tc := range []struct {
+			name     string
+			buildEnv func(t *testing.T, wsDir string) func(string) string
+		}{
+			{
+				name: "strict_linux_systemd_bwrap",
+				buildEnv: func(t *testing.T, wsDir string) func(string) string {
+					p := writeExCfg(true, 2000, 2048, filepath.Join(t.TempDir(), "unified-strict"))
+					return pgidEnv(wsDir, map[string]string{
+						turnloopbootstrap.EnvEnforcementMode:   string(contract.EnforcementCgroupV2SystemdBwrap),
+						turnloopbootstrap.EnvAllowPGIDFallback: "false",
+						exchange.ConfigEnv:                     p,
+					})
+				},
+			},
+			{
+				name: "pgid_without_allow_disjoint_opt_in",
+				buildEnv: func(t *testing.T, wsDir string) func(string) string {
+					p := writeExCfg(true, 2000, 2048, filepath.Join(t.TempDir(), "unified-noopt"))
+					return pgidEnv(wsDir, map[string]string{
+						exchange.ConfigEnv: p,
+					})
+				},
+			},
+			{
+				name: "pgid_shared_pool_cpu",
+				buildEnv: func(t *testing.T, wsDir string) func(string) string {
+					p := writeExCfg(true, 5000, 2048, filepath.Join(t.TempDir(), "unified-cpu"))
+					return pgidEnv(wsDir, map[string]string{
+						exchange.ConfigEnv: p,
+					})
+				},
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				dataDir := t.TempDir()
+				wsDir := t.TempDir()
+				if _, err := loadDagRunnerTurnLoopConfig(dataDir, dataDir, "antigravity", "runner-unified", tc.buildEnv(t, wsDir)); err != nil {
+					t.Fatalf("loadDagRunnerTurnLoopConfig (%s): %v", tc.name, err)
+				}
 			})
 		}
 	})

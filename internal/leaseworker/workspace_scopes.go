@@ -22,7 +22,7 @@ type WorkspaceScope struct {
 	Access string `json:"access"`
 }
 
-var runtimePaths = []string{"/usr/bin", "/usr/lib", "/usr/lib64", "/bin", "/lib", "/lib64"}
+var runtimePaths = []string{"/usr/bin", "/usr/lib", "/usr/lib64", "/usr/include", "/usr/share", "/bin", "/lib", "/lib64"}
 
 // IsRuntimePath reports whether a canonical host path is under a system
 // mount visible to workers independently of the workspace grant.

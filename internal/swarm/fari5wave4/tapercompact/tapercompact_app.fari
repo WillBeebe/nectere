@@ -1,0 +1,703 @@
+fari 5
+export application tapercompact_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5SwitchCompactOut
+    compact: Bool
+    need_checkpoint_model: Bool
+end
+
+export record F5CompactTrialEvIn
+    orig_idx: Int64
+    action: Utf8<0, 32>
+    baseline_action: Utf8<0, 32>
+    trigger_point: Utf8<0, 32>
+    decision_id: Utf8<0, 128>
+    ctx_before: Int64
+    calls_at_eval: Int64
+    applied: Bool
+    s_tok: Int64
+    s_usd: Float64<reject, reject, half_even>
+end
+
+export record F5CompactOutcomeOut
+    decision_id: Utf8<0, 128>
+    baseline_label: Utf8<0, 32>
+    actual_label: Utf8<0, 32>
+    beneficial: Bool
+    accepted: Bool
+    rem_calls: Int64
+    ctx_before: Int64
+    cf_usd: Float64<reject, reject, half_even>
+    cf_tok: Int64
+end
+
+export record F5CompactSummaryOut
+    shadow_compacts: Int64
+    shadow_rotates: Int64
+    applied_compacts: Int64
+    baseline_compacts: Int64
+    cf_saved_tok: Int64
+    cf_saved_usd: Float64<reject, reject, half_even>
+    outcomes: Seq<F5CompactOutcomeOut, 0, 256>
+end
+
+export record F5CkptModelIn
+    orig_idx: Int64
+    enum_low: Utf8<0, 128>
+    label_low: Utf8<0, 128>
+    matches_flash_alias: Bool
+    disabled: Bool
+    quota_known: Bool
+    quota_pct: Float64<reject, reject, half_even>
+end
+
+export record F5CkptPickOut
+    direct_idx: Int64
+    flash_fallback_idx: Int64
+    flash_enum_blocked: Bool
+    resolved_enum_blocked: Bool
+end
+
+export record F5CompactTrialGateOut
+    allow: Bool
+    reset_gen_compactions: Bool
+end
+
+export record F5CompactMetricsIn
+    last_call_ctx: Int64
+    last_in: Int64
+    last_cache_r: Int64
+    last_cache_w: Int64
+    cum_in: Int64
+    cum_cache_r: Int64
+    cum_cache_w: Int64
+    model_calls: Int64
+    steps_since_ckpt: Int64
+    ckpt_count: Int64
+    step_count: Int64
+    is_mid_task: Bool
+    is_task_boundary: Bool
+    min_ctx_for_metering: Int64
+    rotate_boundary_ctx: Int64
+    min_steps_since_ckpt: Int64
+    idle_sec: Int64
+    cold_idle_sec: Int64
+    recently_switched: Bool
+end
+
+export record F5CompactMetricsOut
+    allow: Bool
+    last_ctx: Int64
+    eff_steps_since_ckpt: Int64
+    eff_min_ctx: Int64
+    cache_cold: Bool
+    cache_hit_pct: Float64<reject, reject, half_even>
+end
+
+export record F5StepSafetyOut
+    action: Utf8<0, 16>
+    next_saw_planner: Bool
+    queue_deferred_flag: Bool
+    sleep_ns: Int64
+end
+
+export record F5MidRungValidIn
+    cat: Utf8<0, 32>
+    is_verifier: Bool
+    no_taper_down: Bool
+    has_down: Bool
+    down_rank: Int64
+    cur_rank: Int64
+    floor_rank: Int64
+    has_up: Bool
+    same_family_up_only: Bool
+    cur_family: Utf8<0, 32>
+    up_family: Utf8<0, 32>
+    has_cross_tier: Bool
+    pol_cross_tier: Bool
+    graph_prop: Bool
+    owned_paths: Int64
+    min_owned_paths: Int64
+end
+
+export record F5MidRungValidOut
+    keep_down: Bool
+    keep_up: Bool
+    is_cross_tier_up: Bool
+    early_return: Bool
+    return_action: Utf8<0, 16>
+    can_taper_thinking: Bool
+    can_taper_model: Bool
+    can_escalate: Bool
+end
+
+export record F5MidDecisionIn
+    should_switch: Bool
+    direction_up: Bool
+    is_verifier: Bool
+    recorded_action: Utf8<0, 32>
+    effective_action: Utf8<0, 32>
+    taper_action: Utf8<0, 32>
+    target_empty: Bool
+    target_same_as_cur: Bool
+    cat: Utf8<0, 32>
+    cp_group: Utf8<0, 64>
+    tgt_cat: Utf8<0, 32>
+    tgt_group: Utf8<0, 64>
+    is_single_jump: Bool
+    cache_cross_tier: Bool
+    is_cross_tier_up: Bool
+    pol_cross_tier: Bool
+    fari_denied: Bool
+    cache_bust_blocked: Bool
+    same_family_up_only: Bool
+    cur_family: Utf8<0, 32>
+    tgt_family: Utf8<0, 32>
+    should_actuate: Bool
+end
+
+export record F5MidDecisionOut
+    proceed_commit: Bool
+    return_val: Bool
+    return_action: Utf8<0, 32>
+    rec_to_self: Bool
+    trial_note: Utf8<0, 32>
+    shadow_record: Bool
+    cross_tier: Bool
+end
+
+export record F5MidEligibilityOut
+    allow: Bool
+    codex_shortcut: Bool
+    upward_only: Bool
+    same_family_up_only: Bool
+    eff_max_rank: Int64
+    budget_configured: Bool
+    budget_rem_pct: Float64<reject, reject, half_even>
+end
+
+export record F5MidPendingPreviewOut
+    stale_delete: Bool
+    action: Utf8<0, 16>
+    deferred_flag: Bool
+    preview_cold: Bool
+    elapsed_sec: Int64
+    eval_timeout_ms: Int64
+end
+
+export record F5CompactPrecheckOut
+    allow: Bool
+    eff_rank: Int64
+    budget_rem_pct: Float64<reject, reject, half_even>
+end
+
+pure fn default_trial_ev() -> F5CompactTrialEvIn
+    F5CompactTrialEvIn {
+        orig_idx: 0i64, action: "", baseline_action: "", trigger_point: "",
+        decision_id: "", ctx_before: 0i64, calls_at_eval: 0i64, applied: false,
+        s_tok: 0i64, s_usd: 0.0
+    }
+end
+
+pure fn default_ckpt_model() -> F5CkptModelIn
+    F5CkptModelIn {
+        orig_idx: 0i64, enum_low: "", label_low: "", matches_flash_alias: false,
+        disabled: true, quota_known: false, quota_pct: 0.0
+    }
+end
+
+pure fn append_outcome_256(s: Seq<F5CompactOutcomeOut, 0, 256>, v: F5CompactOutcomeOut) -> Seq<F5CompactOutcomeOut, 0, 256>
+    let r: Result<Seq<F5CompactOutcomeOut, 0, 256>, Unit> = s.append(v)
+    match r Ok(ns) -> ns Err(_) -> s end
+end
+
+export pure fn app_classify_model_metering(low_bucket: Utf8<0, 128>, prof_wtu: Bool, lookup_wtu: Bool, has_ref: Bool) -> Utf8<0, 16>
+    if low_bucket.contains("wtu") || prof_wtu || lookup_wtu then
+        return "wtu"
+    end
+    if has_ref then
+        return "call"
+    end
+    "unknown"
+end
+
+export pure fn app_session_context_tokens(last_ctx: Int64, last_in: Int64, last_cr: Int64, last_cw: Int64, cum_in: Int64, cum_cr: Int64, cum_cw: Int64, model_calls: Int64) -> Int64
+    if last_ctx > 0i64 then
+        return last_ctx
+    end
+    let last_sum: Int64 = last_in + last_cr + last_cw
+    if last_sum > 0i64 then
+        return last_sum
+    end
+    let tot: Int64 = cum_in + cum_cr + cum_cw
+    if model_calls > 0i64 then
+        return tot / model_calls
+    end
+    tot
+end
+
+export pure fn app_can_compact_on_switch(compact_on_switch: Bool, mode_enabled: Bool, elastic_can_mutate: Bool, arm_allows: Bool, gate_allows: Bool, has_trial: Bool, finalized: Bool, reported: Bool, same_gen: Bool, compactions_in_gen: Int64, max_compactions: Int64, last_compact_zero: Bool, elapsed_ns: Int64, cooldown_ns: Int64) -> Bool
+    let mode_ok: Bool = mode_enabled || elastic_can_mutate
+    if !compact_on_switch || !mode_ok || !arm_allows || !gate_allows then
+        return false
+    end
+    if !has_trial then
+        return true
+    end
+    let active_ok: Bool = !finalized && !reported && same_gen && compactions_in_gen < max_compactions
+    let cool_ok: Bool = last_compact_zero || elapsed_ns >= cooldown_ns
+    active_ok && cool_ok
+end
+
+export pure fn app_eval_mid_task_switch_compact(compact_mode_off: Bool, elastic_mode_off: Bool, arm_allows: Bool, can_compact_switch: Bool, is_model_tier: Bool, from_ckpt_low: Utf8<0, 128>, to_ckpt_low: Utf8<0, 128>, cp_group_low: Utf8<0, 64>, tgt_group_low: Utf8<0, 64>, min_wtu_ctx: Int64, rotate_ctx: Int64, session_ctx: Int64, target_rank: Int64, target_metering: Utf8<0, 16>, has_cc: Bool) -> F5SwitchCompactOut
+    if (compact_mode_off && elastic_mode_off) || !arm_allows then
+        return F5SwitchCompactOut { compact: false, need_checkpoint_model: false }
+    end
+    let ckpt_diff: Bool = from_ckpt_low != "" && to_ckpt_low != "" && from_ckpt_low != to_ckpt_low
+    let grp_diff: Bool = tgt_group_low != "" && cp_group_low != "" && tgt_group_low != cp_group_low
+    let cross_ckpt: Bool = is_model_tier || ckpt_diff || grp_diff
+    let rot_lower: Bool = rotate_ctx > 0i64 && (min_wtu_ctx <= 0i64 || rotate_ctx < min_wtu_ctx)
+    let eff_min: Int64 = if is_model_tier && rot_lower then rotate_ctx else min_wtu_ctx end
+    let do_compact: Bool = cross_ckpt && can_compact_switch && eff_min > 0i64 && session_ctx >= eff_min
+    let need_ckpt: Bool = has_cc && (do_compact || target_metering == "wtu" || target_rank >= 3i64)
+    F5SwitchCompactOut { compact: do_compact, need_checkpoint_model: need_ckpt }
+end
+
+export pure fn app_summarize_compact_trial(events: Seq<F5CompactTrialEvIn, 0, 256>, comparable: Bool, latest_calls: Int64, rotate_boundary_ctx: Int64, accepted: Bool) -> F5CompactSummaryOut
+    let n: Int64 = events.len() as Int64
+    let mut sh_cmp: Int64 = 0i64
+    let mut sh_rot: Int64 = 0i64
+    let mut app_cmp: Int64 = 0i64
+    let mut base_cmp: Int64 = 0i64
+    let mut cf_tok: Int64 = 0i64
+    let mut cf_usd: Float64<reject, reject, half_even> = 0.0
+    let mut counted: Bool = false
+    let mut outs: Seq<F5CompactOutcomeOut, 0, 256> = []
+    repeat max_iters 257 with idx: Int64 = 0i64
+        if idx >= n then
+            break
+        end
+        let ev: F5CompactTrialEvIn = events.get(idx as UInt64).unwrap_or(default_trial_ev())
+        if ev.baseline_action == "compact_now" || ev.baseline_action == "rotate_session" then
+            base_cmp = base_cmp + 1i64
+        end
+        if ev.applied then
+            app_cmp = app_cmp + 1i64
+            let ni: Int64 = idx + 1i64
+            continue(ni)
+        end
+        if ev.action == "compact_now" then
+            sh_cmp = sh_cmp + 1i64
+        else
+            if ev.action == "rotate_session" then
+                sh_rot = sh_rot + 1i64
+            end
+        end
+        if comparable then
+            let raw_rem: Int64 = latest_calls - ev.calls_at_eval
+            let rem_calls: Int64 = if raw_rem > 0i64 then raw_rem else 0i64 end
+            if ev.action == "compact_now" && !counted then
+                cf_tok = cf_tok + ev.s_tok
+                cf_usd = cf_usd + ev.s_usd
+                counted = true
+            end
+            if ev.decision_id != "" && (rem_calls > 0i64 || ev.trigger_point == "task_boundary") then
+                let act_lbl: Utf8<0, 32> = if ev.trigger_point == "task_boundary" && ev.ctx_before >= rotate_boundary_ctx then
+                    "rotate_session"
+                else
+                    if ev.s_usd > 0.0 then "compact_now" else "keep" end
+                end
+                outs = append_outcome_256(outs, F5CompactOutcomeOut {
+                    decision_id: ev.decision_id,
+                    baseline_label: ev.baseline_action,
+                    actual_label: act_lbl,
+                    beneficial: ev.s_usd > 0.0,
+                    accepted: accepted,
+                    rem_calls: rem_calls,
+                    ctx_before: ev.ctx_before,
+                    cf_usd: ev.s_usd,
+                    cf_tok: ev.s_tok
+                })
+            end
+        end
+        let ni: Int64 = idx + 1i64
+        continue(ni)
+    end
+    F5CompactSummaryOut {
+        shadow_compacts: sh_cmp,
+        shadow_rotates: sh_rot,
+        applied_compacts: app_cmp,
+        baseline_compacts: base_cmp,
+        cf_saved_tok: cf_tok,
+        cf_saved_usd: cf_usd,
+        outcomes: outs
+    }
+end
+
+export pure fn app_should_offload_checkpoint(offload: Bool, rank: Int64, force_if_offload: Bool, metering: Utf8<0, 16>) -> Bool
+    if !offload || rank == 1i64 then
+        return false
+    end
+    force_if_offload || metering == "wtu" || rank >= 3i64
+end
+
+export pure fn app_pick_flash_next_fallback(floor_pct: Float64<reject, reject, half_even>, flash_enum_low: Utf8<0, 128>, resolved_enum_low: Utf8<0, 128>, cands: Seq<F5CkptModelIn, 0, 256>) -> F5CkptPickOut
+    let n: Int64 = cands.len() as Int64
+    let mut dir_idx: Int64 = -1i64
+    let mut fb_idx: Int64 = -1i64
+    let mut fe_blk: Bool = false
+    let mut re_blk: Bool = false
+    repeat max_iters 257 with idx: Int64 = 0i64
+        if idx >= n then
+            break
+        end
+        let c: F5CkptModelIn = cands.get(idx as UInt64).unwrap_or(default_ckpt_model())
+        let is_blk: Bool = c.disabled || (c.quota_known && c.quota_pct <= floor_pct)
+        let is_flash_match: Bool = flash_enum_low != "" && c.enum_low == flash_enum_low
+        let is_res_match: Bool = resolved_enum_low != "" && c.enum_low == resolved_enum_low
+        if is_flash_match && is_blk then
+            fe_blk = true
+        end
+        if is_res_match && is_blk then
+            re_blk = true
+        end
+        if fb_idx < 0i64 && !is_blk && (is_flash_match || c.label_low.contains("flash next") || c.matches_flash_alias) then
+            fb_idx = c.orig_idx
+        end
+        if dir_idx < 0i64 && is_flash_match then
+            dir_idx = c.orig_idx
+        end
+        let ni: Int64 = idx + 1i64
+        continue(ni)
+    end
+    F5CkptPickOut {
+        direct_idx: dir_idx,
+        flash_fallback_idx: fb_idx,
+        flash_enum_blocked: fe_blk,
+        resolved_enum_blocked: re_blk
+    }
+end
+
+export pure fn app_eval_compact_trial_gate(has_trial: Bool, trigger_point: Utf8<0, 32>, has_canon_task: Bool, trial_reported: Bool, conv_match: Bool, mem_match: Bool, same_gen: Bool, snap_gen: Int64, trial_gen: Int64, last_compact_zero: Bool, elapsed_ns: Int64, cooldown_ns: Int64, compactions_in_gen: Int64, max_compactions: Int64) -> F5CompactTrialGateOut
+    let is_boundary: Bool = trigger_point == "task_boundary"
+    let is_mid: Bool = trigger_point == "mid_task"
+    if !has_trial then
+        let deny: Bool = is_boundary && has_canon_task
+        return F5CompactTrialGateOut { allow: !deny, reset_gen_compactions: false }
+    end
+    let eff_comp: Int64 = if snap_gen > trial_gen then 0i64 else compactions_in_gen end
+    let mid_blocked: Bool = is_mid && trial_reported
+    let bnd_blocked: Bool = is_boundary && has_canon_task && (!trial_reported || !conv_match || !mem_match || !same_gen)
+    let cool_blocked: Bool = !last_compact_zero && elapsed_ns < cooldown_ns
+    let cap_blocked: Bool = is_mid && eff_comp >= max_compactions
+    let ok: Bool = !mid_blocked && !bnd_blocked && !cool_blocked && !cap_blocked
+    F5CompactTrialGateOut { allow: ok, reset_gen_compactions: snap_gen > trial_gen }
+end
+
+export pure fn app_eval_compact_session_metrics(in: F5CompactMetricsIn) -> F5CompactMetricsOut
+    let last_ctx: Int64 = app_session_context_tokens(in.last_call_ctx, in.last_in, in.last_cache_r, in.last_cache_w, in.cum_in, in.cum_cache_r, in.cum_cache_w, in.model_calls)
+    let eff_steps: Int64 = if in.steps_since_ckpt <= 0i64 && in.ckpt_count == 0i64 then in.step_count else in.steps_since_ckpt end
+    let eff_min: Int64 = if in.is_task_boundary && in.rotate_boundary_ctx < in.min_ctx_for_metering then in.rotate_boundary_ctx else in.min_ctx_for_metering end
+    if last_ctx < eff_min || (in.is_mid_task && eff_steps < in.min_steps_since_ckpt) then
+        return F5CompactMetricsOut { allow: false, last_ctx: last_ctx, eff_steps_since_ckpt: eff_steps, eff_min_ctx: eff_min, cache_cold: false, cache_hit_pct: 0.0 }
+    end
+    let cold: Bool = in.idle_sec >= in.cold_idle_sec || in.recently_switched
+    let denom: Int64 = in.last_in + in.last_cache_r + in.last_cache_w
+    let hit_pct: Float64<reject, reject, half_even> = if denom > 0i64 then 100.0 * (in.last_cache_r as Float64<reject, reject, half_even>) / (denom as Float64<reject, reject, half_even>) else 0.0 end
+    F5CompactMetricsOut { allow: true, last_ctx: last_ctx, eff_steps_since_ckpt: eff_steps, eff_min_ctx: eff_min, cache_cold: cold, cache_hit_pct: hit_pct }
+end
+
+export pure fn app_eval_compact_commit_gate(trial_current: Bool, finalized: Bool, same_gen: Bool, is_mid_task: Bool, reported: Bool, policy_same: Bool, should_actuate: Bool, has_delivery: Bool) -> Bool
+    let state_ok: Bool = trial_current && !finalized && same_gen && (!is_mid_task || !reported)
+    state_ok && policy_same && should_actuate && has_delivery
+end
+
+export pure fn app_eval_step_safety(has_ss: Bool, reporting: Bool, unsafe_step: Bool, active_planner: Bool, is_escalation: Bool, safe_step_gate: Bool, saw_active_planner: Bool, rem_ns: Int64, poll_ns: Int64) -> F5StepSafetyOut
+    if !has_ss || reporting then
+        return F5StepSafetyOut { action: "abort", next_saw_planner: saw_active_planner, queue_deferred_flag: false, sleep_ns: 0i64 }
+    end
+    let next_saw: Bool = saw_active_planner || active_planner
+    if !unsafe_step then
+        return F5StepSafetyOut { action: "proceed", next_saw_planner: next_saw, queue_deferred_flag: false, sleep_ns: 0i64 }
+    end
+    if !is_escalation && active_planner then
+        return F5StepSafetyOut { action: "defer", next_saw_planner: next_saw, queue_deferred_flag: true, sleep_ns: 0i64 }
+    end
+    if !safe_step_gate || rem_ns <= 0i64 then
+        return F5StepSafetyOut { action: "defer", next_saw_planner: next_saw, queue_deferred_flag: next_saw, sleep_ns: 0i64 }
+    end
+    let slp: Int64 = if poll_ns > 0i64 && poll_ns < rem_ns then poll_ns else rem_ns end
+    F5StepSafetyOut { action: "poll", next_saw_planner: next_saw, queue_deferred_flag: false, sleep_ns: slp }
+end
+
+export pure fn app_should_trigger_step_compact(has_task: Bool, is_exec: Bool, elastic_off: Bool, has_runner: Bool, taper_enabled: Bool, is_remote: Bool, comlink_enabled: Bool, remote_ok: Bool, remote_runnable: Bool, remote_ckpts: Int64, remote_steps_since: Int64, sum_killed: Bool, sum_waiting: Int64, status_upper: Utf8<0, 64>, step_count: Int64, min_steps_ckpt: Int64) -> Bool
+    let back_ok: Bool = !elastic_off || (has_runner && taper_enabled)
+    if !has_task || is_exec || !back_ok then
+        return false
+    end
+    if is_remote then
+        let ckpt_ok: Bool = remote_ckpts == 0i64 || remote_steps_since >= min_steps_ckpt
+        return comlink_enabled && remote_ok && remote_runnable && ckpt_ok && step_count >= min_steps_ckpt
+    end
+    !sum_killed && sum_waiting == 0i64 && status_upper.contains("RUNNING") && step_count >= min_steps_ckpt
+end
+
+export pure fn app_should_trigger_mid_task_taper(taper_eligible: Bool, has_task: Bool, is_exec: Bool, mode_enabled: Bool, is_remote: Bool, comlink_enabled: Bool, remote_ok: Bool, remote_runnable: Bool, sum_killed: Bool, sum_waiting: Int64, status_upper: Utf8<0, 64>, step_count: Int64, min_steps: Int64, prev_step: Int64, check_interval: Int64) -> Bool
+    if !taper_eligible || !has_task || is_exec || !mode_enabled then
+        return false
+    end
+    let run_ok: Bool = if is_remote then
+        comlink_enabled && remote_ok && remote_runnable
+    else
+        !sum_killed && sum_waiting == 0i64 && status_upper.contains("RUNNING")
+    end
+    let ivl: Int64 = if check_interval < 1i64 then 1i64 else check_interval end
+    let cooled: Bool = prev_step > 0i64 && step_count >= prev_step && step_count < prev_step + ivl
+    run_ok && step_count >= min_steps && !cooled
+end
+
+export pure fn app_select_mid_task_rungs(in: F5MidRungValidIn) -> F5MidRungValidOut
+    let floor_blk: Bool = in.has_down && in.floor_rank > 0i64 && in.down_rank < in.floor_rank && in.down_rank < in.cur_rank
+    let keep_down: Bool = !in.no_taper_down && in.cat != "" && in.has_down && !floor_blk
+    let fam_blk: Bool = in.same_family_up_only && in.has_up && (in.cur_family == "" || in.up_family != in.cur_family)
+    let base_up: Bool = in.has_up && !fam_blk
+    let cross_up: Bool = !base_up && in.has_cross_tier && in.pol_cross_tier
+    let keep_up: Bool = base_up || cross_up
+    let verifier_stop: Bool = (in.cat == "" || in.is_verifier) && !keep_up
+    let need_graph_only: Bool = !keep_down && !keep_up && (!in.graph_prop || in.owned_paths < in.min_owned_paths)
+    let early: Bool = verifier_stop || need_graph_only
+    let ret_act: Utf8<0, 16> = if verifier_stop then "" else if need_graph_only then "keep" else "" end end
+    F5MidRungValidOut {
+        keep_down: keep_down,
+        keep_up: keep_up,
+        is_cross_tier_up: cross_up,
+        early_return: early,
+        return_action: ret_act,
+        can_taper_thinking: in.cat == "thinking_effort" && keep_down,
+        can_taper_model: in.cat == "model_tier" && keep_down,
+        can_escalate: keep_up
+    }
+end
+
+export pure fn app_eval_mid_task_decision(in: F5MidDecisionIn) -> F5MidDecisionOut
+    if !in.should_switch then
+        return F5MidDecisionOut { proceed_commit: false, return_val: false, return_action: in.effective_action, rec_to_self: true, trial_note: "", shadow_record: false, cross_tier: false }
+    end
+    if in.is_verifier && !in.direction_up then
+        return F5MidDecisionOut { proceed_commit: false, return_val: false, return_action: "keep", rec_to_self: false, trial_note: "", shadow_record: false, cross_tier: false }
+    end
+    if in.target_empty || in.target_same_as_cur then
+        return F5MidDecisionOut { proceed_commit: false, return_val: false, return_action: "keep", rec_to_self: true, trial_note: "", shadow_record: false, cross_tier: false }
+    end
+    let cross: Bool = if !in.direction_up then in.cache_cross_tier else in.is_cross_tier_up && in.pol_cross_tier end
+    if !cross && (in.tgt_cat != in.cat || in.tgt_group != in.cp_group) then
+        return F5MidDecisionOut { proceed_commit: false, return_val: false, return_action: "keep", rec_to_self: true, trial_note: "", shadow_record: false, cross_tier: cross }
+    end
+    if !in.direction_up && in.fari_denied then
+        return F5MidDecisionOut { proceed_commit: false, return_val: false, return_action: "keep", rec_to_self: true, trial_note: "fari_policy_denied", shadow_record: false, cross_tier: cross }
+    end
+    if !in.direction_up && in.cache_bust_blocked then
+        return F5MidDecisionOut { proceed_commit: false, return_val: false, return_action: "keep", rec_to_self: true, trial_note: "cache_bust_blocked", shadow_record: false, cross_tier: cross }
+    end
+    if in.direction_up && in.same_family_up_only && (in.cur_family == "" || in.tgt_family != in.cur_family) then
+        return F5MidDecisionOut { proceed_commit: false, return_val: false, return_action: "keep", rec_to_self: false, trial_note: "", shadow_record: false, cross_tier: cross }
+    end
+    if !in.should_actuate then
+        return F5MidDecisionOut { proceed_commit: false, return_val: false, return_action: in.taper_action, rec_to_self: false, trial_note: "", shadow_record: true, cross_tier: cross }
+    end
+    F5MidDecisionOut { proceed_commit: true, return_val: true, return_action: in.taper_action, rec_to_self: false, trial_note: "", shadow_record: false, cross_tier: cross }
+end
+
+export pure fn app_eval_midtask_eligibility(
+    swarm_active: Bool,
+    backend_avail: Bool,
+    mode_enabled: Bool,
+    mem_valid: Bool,
+    mem_waiting: Bool,
+    mem_protected: Bool,
+    is_verifier: Bool,
+    has_rec: Bool,
+    rec_valid: Bool,
+    resident: Bool,
+    is_remote: Bool,
+    is_codex_prof: Bool,
+    has_claimed_at: Bool,
+    cat_empty: Bool,
+    cross_tier_esc: Bool,
+    has_conv: Bool,
+    is_scout: Bool,
+    swarm_max_rank: Int64,
+    bud_max: Int64,
+    bud_used: Int64,
+    last_switch_zero: Bool,
+    cooldown_elapsed_ns: Int64,
+    cooldown_req_ns: Int64,
+    switches_in_gen: Int64,
+    max_switches: Int64
+) -> F5MidEligibilityOut
+    let mut rem_pct: Float64<reject, reject, half_even> = 0.0
+    let bud_cfg: Bool = bud_max > 0i64
+    if bud_cfg && bud_used < bud_max then
+        rem_pct = 100.0 * ((bud_max - bud_used) as Float64<reject, reject, half_even>) / (bud_max as Float64<reject, reject, half_even>)
+    end
+    let mut max_rk: Int64 = swarm_max_rank
+    if is_scout && (max_rk <= 0i64 || max_rk > 2i64) then
+        max_rk = 2i64
+    end
+    if !swarm_active || !backend_avail || !mode_enabled || !mem_valid || mem_waiting || mem_protected || !has_rec || !rec_valid then
+        return F5MidEligibilityOut { allow: false, codex_shortcut: false, upward_only: is_verifier, same_family_up_only: is_verifier, eff_max_rank: max_rk, budget_configured: bud_cfg, budget_rem_pct: rem_pct }
+    end
+    if !is_verifier && resident && !is_remote && is_codex_prof then
+        return F5MidEligibilityOut { allow: has_claimed_at, codex_shortcut: true, upward_only: false, same_family_up_only: false, eff_max_rank: max_rk, budget_configured: bud_cfg, budget_rem_pct: rem_pct }
+    end
+    let up_only: Bool = is_verifier || (cat_empty && cross_tier_esc)
+    if (cat_empty && !cross_tier_esc) || !has_conv || (!last_switch_zero && cooldown_elapsed_ns < cooldown_req_ns) || switches_in_gen >= max_switches then
+        return F5MidEligibilityOut { allow: false, codex_shortcut: false, upward_only: up_only, same_family_up_only: is_verifier, eff_max_rank: max_rk, budget_configured: bud_cfg, budget_rem_pct: rem_pct }
+    end
+    F5MidEligibilityOut { allow: true, codex_shortcut: false, upward_only: up_only, same_family_up_only: is_verifier, eff_max_rank: max_rk, budget_configured: bud_cfg, budget_rem_pct: rem_pct }
+end
+
+export pure fn app_eval_midtask_pending_and_preview(
+    has_pending: Bool,
+    pending_expired: Bool,
+    pending_match: Bool,
+    from_watchdog: Bool,
+    rep_work: Bool,
+    unsafe_step: Bool,
+    pending_def_planner: Bool,
+    idle_sec: Int64,
+    cold_idle_sec_in: Int64,
+    def_cold_idle_sec: Int64,
+    last_cache_read: Int64,
+    started_zero: Bool,
+    now_ns: Int64,
+    started_ns: Int64,
+    sync_timeout_ms: Int64,
+    def_timeout_ms: Int64
+) -> F5MidPendingPreviewOut
+    let mut stale: Bool = false
+    let mut act: Utf8<0, 16> = "none"
+    let mut def_flag: Bool = false
+    if has_pending then
+        if pending_expired || !pending_match then
+            stale = true
+        else
+            if !from_watchdog then
+                if rep_work then
+                    stale = true
+                    act = "return_false"
+                else
+                    if !unsafe_step then
+                        act = "flush"
+                    else
+                        stale = true
+                        def_flag = pending_def_planner
+                    end
+                end
+            end
+        end
+    end
+    let mut cold_s: Int64 = cold_idle_sec_in
+    if cold_s <= 0i64 then
+        cold_s = def_cold_idle_sec
+    end
+    let mut el_s: Int64 = 0i64
+    if !started_zero && now_ns >= started_ns then
+        el_s = (now_ns - started_ns) / 1000000000i64
+    end
+    let mut tout: Int64 = sync_timeout_ms
+    if tout <= 0i64 then
+        tout = def_timeout_ms
+    end
+    F5MidPendingPreviewOut {
+        stale_delete: stale, action: act, deferred_flag: def_flag,
+        preview_cold: idle_sec >= cold_s || last_cache_read == 0i64,
+        elapsed_sec: el_s, eval_timeout_ms: tout
+    }
+end
+
+export pure fn app_eval_compact_precheck(
+    taper_mode_on: Bool,
+    elastic_off: Bool,
+    swarm_active: Bool,
+    has_runner: Bool,
+    mem_valid: Bool,
+    mem_exec: Bool,
+    is_coord: Bool,
+    allow_coord_shadow: Bool,
+    trigger_point: Utf8<0, 32>,
+    rec_active_assigned: Bool,
+    has_conv: Bool,
+    is_remote: Bool,
+    supports_compact: Bool,
+    remote_midtask_enabled: Bool,
+    taper_in_flight: Bool,
+    raw_rank: Int64,
+    bud_max: Int64,
+    bud_used: Int64
+) -> F5CompactPrecheckOut
+    let mut rk: Int64 = raw_rank
+    if rk <= 0i64 then
+        rk = 2i64
+    end
+    let mut rem: Float64<reject, reject, half_even> = 0.0
+    if bud_max > 0i64 && bud_used < bud_max then
+        rem = 100.0 * ((bud_max - bud_used) as Float64<reject, reject, half_even>) / (bud_max as Float64<reject, reject, half_even>)
+    end
+    let mid: Bool = trigger_point == "mid_task"
+    let base_ok: Bool = (taper_mode_on || !elastic_off) && swarm_active && (has_runner || !elastic_off) && mem_valid && !mem_exec
+    let role_task_ok: Bool = (!is_coord || allow_coord_shadow) && (!mid || rec_active_assigned) && has_conv
+    let rem_ok: Bool = (is_remote || supports_compact) && (!is_remote || !mid || remote_midtask_enabled) && !taper_in_flight
+    let ok: Bool = base_ok && role_task_ok && rem_ok
+    F5CompactPrecheckOut { allow: ok, eff_rank: rk, budget_rem_pct: rem }
+end
+
+pure fn spec_verify_tapercompact(k: Int64) -> Bool
+    let m: Utf8<0, 16> = app_classify_model_metering("antigravity_wtu_pool", false, false, true)
+    let sw: Bool = app_can_compact_on_switch(true, true, false, true, true, false, false, false, true, 0i64, 2i64, true, 0i64, 60000000000i64)
+    let sc: F5SwitchCompactOut = app_eval_mid_task_switch_compact(false, false, true, true, true, "pro", "flash", "g1", "g1", 80000i64, 60000i64, 90000i64 + k * 1000i64, 2i64, "wtu", true)
+    let mt: F5CompactMetricsOut = app_eval_compact_session_metrics(F5CompactMetricsIn {
+        last_call_ctx: 95000i64, last_in: 5000i64, last_cache_r: 90000i64, last_cache_w: 0i64,
+        cum_in: 5000i64, cum_cache_r: 90000i64, cum_cache_w: 0i64, model_calls: 2i64,
+        steps_since_ckpt: 4i64, ckpt_count: 0i64, step_count: 4i64, is_mid_task: true,
+        is_task_boundary: false, min_ctx_for_metering: 80000i64, rotate_boundary_ctx: 60000i64,
+        min_steps_since_ckpt: 3i64, idle_sec: 120i64, cold_idle_sec: 300i64, recently_switched: false
+    })
+    let ss: F5StepSafetyOut = app_eval_step_safety(true, false, true, false, false, true, false, 1000000000i64, 200000000i64)
+    let sum: F5CompactSummaryOut = app_summarize_compact_trial([
+        F5CompactTrialEvIn {
+            orig_idx: 0i64, action: "compact_now", baseline_action: "compact_now",
+            trigger_point: "mid_task", decision_id: "d1", ctx_before: 100000i64,
+            calls_at_eval: 2i64, applied: false, s_tok: 5000i64, s_usd: 0.25
+        }
+    ], true, 5i64, 60000i64, true)
+    let tg: F5CompactTrialGateOut = app_eval_compact_trial_gate(true, "mid_task", true, false, true, true, true, 1i64, 1i64, true, 0i64, 60000000000i64, 0i64, 2i64)
+    let rg: F5MidRungValidOut = app_select_mid_task_rungs(F5MidRungValidIn {
+        cat: "model_tier", is_verifier: false, no_taper_down: false,
+        has_down: true, down_rank: 2i64, cur_rank: 3i64, floor_rank: 2i64,
+        has_up: false, same_family_up_only: false, cur_family: "google", up_family: "google",
+        has_cross_tier: false, pol_cross_tier: false, graph_prop: true, owned_paths: 4i64, min_owned_paths: 3i64
+    })
+    let dc: F5MidDecisionOut = app_eval_mid_task_decision(F5MidDecisionIn {
+        should_switch: true, direction_up: false, is_verifier: false,
+        recorded_action: "taper_model", effective_action: "taper_model", taper_action: "taper_model",
+        target_empty: false, target_same_as_cur: false, cat: "model_tier", cp_group: "g1",
+        tgt_cat: "model_tier", tgt_group: "g1", is_single_jump: false, cache_cross_tier: false,
+        is_cross_tier_up: false, pol_cross_tier: false, fari_denied: false, cache_bust_blocked: false,
+        same_family_up_only: false, cur_family: "google", tgt_family: "google", should_actuate: true
+    })
+    let ok_mid: Bool = app_eval_midtask_eligibility(true, true, true, true, false, false, false, true, true, false, false, false, true, false, false, true, true, 4i64, 1000i64, 250i64, true, 0i64, 0i64, 0i64, 2i64).eff_max_rank == 2i64
+    let ok_pend: Bool = app_eval_midtask_pending_and_preview(true, false, true, false, false, false, false, 10i64, 0i64, 300i64, 0i64, true, 0i64, 0i64, 0i64, 1500i64).action == "flush"
+    let ok_pre: Bool = app_eval_compact_precheck(true, false, true, true, true, false, false, false, "mid_task", true, true, false, true, true, false, 0i64, 1000i64, 200i64).allow
+    dc.proceed_commit && ok_mid && ok_pend && ok_pre
+end

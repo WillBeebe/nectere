@@ -259,6 +259,7 @@ type Manager struct {
 	wsDebounceTimers          map[string]*time.Timer
 	onChange                  atomic.Pointer[func(swarmID string, boardSeq uint64)]
 	onReviewPortEvent         atomic.Pointer[func(swarmID string)]
+	onProvenanceEvent         atomic.Pointer[func(swarmID string)]
 	reviewPort                *reviewPortStore
 	metricNotify              atomic.Pointer[func(string)]
 	execProcesses             atomic.Pointer[execruntime.Pool]

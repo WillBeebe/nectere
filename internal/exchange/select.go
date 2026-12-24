@@ -145,13 +145,13 @@ func validateBoundReleaseReceipt(r compute.BilateralReceipt, requestID, localPar
 }
 
 func (e *endpoint) recordBoundRemoteSettlement(ctx context.Context, peerParty, requestID string, receipt compute.BilateralReceipt, receiptDigest string, wantConsumed uint64, peerPub ed25519.PublicKey) (compute.BilateralReceipt, error) {
-	if e.ledger == nil {
-		return compute.BilateralReceipt{}, errors.New("ledger unavailable for remote settlement tracking")
+	db := e.ledgerDB()
+	if db == nil {
+		return compute.BilateralReceipt{}, errors.New("ledger database unavailable for remote settlement tracking")
 	}
 	e.settleMu.Lock()
 	defer e.settleMu.Unlock()
 
-	db := e.ledger.DB()
 	if err := ensureRemoteSettlementSchema(ctx, db); err != nil {
 		return compute.BilateralReceipt{}, err
 	}

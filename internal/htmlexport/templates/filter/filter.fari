@@ -1,0 +1,33 @@
+fari 4
+
+choice ReportFilterKind
+    FilterAll
+    FilterOk
+    FilterAttention
+    FilterError
+    FilterDuplicate
+    FilterVerifyCurrent
+    FilterVerifyHistoricalOnly
+    FilterVerifyUnsigned
+    FilterVerifyInvalid
+    FilterVerifyTrustOutOfDate
+end
+
+export refrain match_report_filter(kind: ReportFilterKind, status: Ascii<0,32>, dup: Ascii<0,32>, ver: Ascii<0,32>, text_match: Bool) -> Bool ! {}
+    return text_match and match kind
+        FilterAll                  -> true
+        FilterOk                   -> status == "ok"
+        FilterAttention            -> status == "attention"
+        FilterError                -> status == "error"
+        FilterDuplicate            -> dup == "duplicate"
+        FilterVerifyCurrent        -> ver == "current"
+        FilterVerifyHistoricalOnly -> ver == "historical_only"
+        FilterVerifyUnsigned       -> ver == "unsigned"
+        FilterVerifyInvalid        -> ver == "invalid"
+        FilterVerifyTrustOutOfDate -> ver == "trust_out_of_date"
+    end
+end
+
+export refrain match_repro_filter(all_selected: Bool, verdict_match: Bool, text_match: Bool) -> Bool ! {}
+    return (all_selected or verdict_match) and text_match
+end

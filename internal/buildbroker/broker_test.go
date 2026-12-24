@@ -1065,20 +1065,36 @@ func TestFailClosedCommandAllowlistAndFlags(t *testing.T) {
 	}{
 		{"GOTOOLCHAIN", "go1.99.0"},
 		{"GOPROXY", "https://attacker.invalid"},
+		{"GOPROXY", "direct"},
+		{"GOENV", "/tmp/evil.env"},
 		{"GOSUMDB", "off"},
 		{"GONOSUMDB", "*"},
 		{"GONOSUMCHECK", "*"},
 		{"GOINSECURE", "*"},
 	} {
-		t.Run("err_forbidden_env_"+tc.key, func(t *testing.T) {
+		t.Run("err_forbidden_env_"+tc.key+"_"+tc.val, func(t *testing.T) {
 			env := map[string]string{tc.key: tc.val}
 			if _, vErr := b.ValidateCommand(wsDir, []string{"go", "test", "./..."}, env); !errors.Is(vErr, ErrForbiddenEnv) {
-				t.Fatalf("ValidateCommand(%s) = %v, want ErrForbiddenEnv", tc.key, vErr)
+				t.Fatalf("ValidateCommand(%s=%s) = %v, want ErrForbiddenEnv", tc.key, tc.val, vErr)
 			}
 			if _, rErr := b.Run(context.Background(), RunRequest{WorkspaceDir: wsDir, Argv: []string{"go", "test", "./..."}, Env: env}); !errors.Is(rErr, ErrForbiddenEnv) {
-				t.Fatalf("Run(%s) = %v, want ErrForbiddenEnv", tc.key, rErr)
+				t.Fatalf("Run(%s=%s) = %v, want ErrForbiddenEnv", tc.key, tc.val, rErr)
 			}
 		})
+	}
+
+	// Safe offline Go defaults (GOPROXY=off, GOENV=off, GOTOOLCHAIN=local, GOWORK=off) are permitted.
+	normSafe, err := b.ValidateCommand(wsDir, []string{"go", "test", "./..."}, map[string]string{
+		"GOWORK":      "off",
+		"GOPROXY":     "off",
+		"GOENV":       "off",
+		"GOTOOLCHAIN": "local",
+	})
+	if err != nil {
+		t.Fatalf("expected safe offline Go env to pass validation: %v", err)
+	}
+	if normSafe.EnvSubset["GOPROXY"] != "off" || normSafe.EnvSubset["GOWORK"] != "off" {
+		t.Fatalf("expected GOPROXY=off and GOWORK=off in EnvSubset, got %+v", normSafe.EnvSubset)
 	}
 }
 

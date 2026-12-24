@@ -25,7 +25,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -400,38 +399,20 @@ func (a *Adapter) noteEnforcementMode(mode contract.EnforcementMode) {
 	a.mu.Unlock()
 }
 
-func validateLinuxSandboxCallerEnv(callerEnv map[string]string) error {
-	if len(callerEnv) == 0 {
-		return nil
-	}
-	fixed := LinuxSandboxEnvSubset()
-	keys := make([]string, 0, len(callerEnv))
-	for k := range callerEnv {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
-	for _, k := range keys {
-		expected, ok := fixed[k]
-		if !ok || callerEnv[k] != expected {
-			return fmt.Errorf("%w: %q cannot be applied inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
-		}
-	}
-	return nil
-}
-
 // EnvSubsetFunc returns the pure-stdlib buildbroker.ManagedEnvSubsetFunc invoked
 // BEFORE ComputeCacheKey and ReceiptCache lookup. When Linux systemd+bwrap
 // --clearenv confinement applies, it rejects unsupported caller env overrides
-// fail-closed and binds cache identity strictly to LinuxSandboxEnvSubset().
+// fail-closed and binds cache identity strictly to the effective sandbox env.
 func (a *Adapter) EnvSubsetFunc() buildbroker.ManagedEnvSubsetFunc {
 	return func(_ context.Context, req buildbroker.ManagedAuthorizeRequest) (map[string]string, error) {
 		if !a.usesLinuxSandboxEnv() {
 			return nil, nil
 		}
-		if err := validateLinuxSandboxCallerEnv(req.CallerEnv); err != nil {
+		effectiveSubset, _, err := resolveLinuxSandboxEnv(req.WorkspaceDir, req.CallerEnv)
+		if err != nil {
 			return nil, err
 		}
-		return LinuxSandboxEnvSubset(), nil
+		return effectiveSubset, nil
 	}
 }
 
@@ -595,13 +576,19 @@ func (a *Adapter) LaunchFunc() buildbroker.ManagedLaunchFunc {
 			(a.strategy == StrategyAuto && grant.EnforcementMode == contract.EnforcementCgroupV2SystemdBwrap)
 
 		var (
-			workload    supervisor.WorkloadPayload
-			capturedOut buildbroker.ExecOutput
-			capturedErr error
-			runnerRan   atomic.Bool
+			workload             supervisor.WorkloadPayload
+			capturedOut          buildbroker.ExecOutput
+			capturedErr          error
+			runnerRan            atomic.Bool
+			linuxEffectiveEnvSub map[string]string
 		)
 		if useLinuxCommand {
-			if envErr := validateLinuxSandboxCallerEnv(req.CallerEnv); envErr != nil {
+			var (
+				extraEnv map[string]string
+				envErr   error
+			)
+			linuxEffectiveEnvSub, extraEnv, envErr = resolveLinuxSandboxEnv(req.Spec.Dir, req.CallerEnv)
+			if envErr != nil {
 				_, _, _, closeErr := a.settleUnstarted(grant, contract.TerminationNoStart)
 				a.failures.Add(1)
 				return buildbroker.ExecOutput{}, joinErr(envErr, closeErr)
@@ -612,13 +599,17 @@ func (a *Adapter) LaunchFunc() buildbroker.ManagedLaunchFunc {
 				a.failures.Add(1)
 				return buildbroker.ExecOutput{}, joinErr(lookErr, closeErr)
 			}
+			goModCacheDir, goBuildCacheDir := resolveLinuxSandboxGoCaches(req.Spec.Dir, req.Spec.Argv, req.Spec.Env)
 			cmdArgv := append([]string{absExe}, req.Spec.Argv[1:]...)
 			workload = supervisor.WorkloadPayload{
 				Command: &supervisor.CommandPayload{
-					Workspace: req.Spec.Dir,
-					Command:   cmdArgv,
-					WriteDirs: append([]string(nil), res.WriteDirs...),
-					Timeout:   req.Timeout,
+					Workspace:       req.Spec.Dir,
+					Command:         cmdArgv,
+					WriteDirs:       append([]string(nil), res.WriteDirs...),
+					Env:             extraEnv,
+					GoModCacheDir:   goModCacheDir,
+					GoBuildCacheDir: goBuildCacheDir,
+					Timeout:         req.Timeout,
 				},
 			}
 		} else {
@@ -688,7 +679,11 @@ func (a *Adapter) LaunchFunc() buildbroker.ManagedLaunchFunc {
 			durMs := max(int64(0), managed.Launch.Usage.WallDuration.Milliseconds())
 			capturedOut = buildbroker.ExecOutputFromBytes(managed.Launch.ExitCode, []byte(managed.Output), durMs)
 			capturedOut.Executed = true
-			capturedOut.EffectiveEnvSubset = LinuxSandboxEnvSubset()
+			if linuxEffectiveEnvSub != nil {
+				capturedOut.EffectiveEnvSubset = linuxEffectiveEnvSub
+			} else {
+				capturedOut.EffectiveEnvSubset = LinuxSandboxEnvSubset()
+			}
 		}
 		errOut := buildbroker.ExecOutput{Executed: directExecuted}
 

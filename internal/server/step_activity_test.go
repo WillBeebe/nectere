@@ -24,7 +24,7 @@ func TestFormatToolStepSummary_SanitizedAndCompact(t *testing.T) {
 		{
 			name: "edit strips home path",
 			tool: "edit_file",
-			args: map[string]any{"Path": "/Users/alice/secret-repo/internal/server/04_graph_nodes.js"},
+			args: map[string]any{"Path": "/workspace/secret-repo/internal/server/04_graph_nodes.js"},
 			want: "Editing 04_graph_nodes.js…",
 		},
 		{
@@ -42,7 +42,7 @@ func TestFormatToolStepSummary_SanitizedAndCompact(t *testing.T) {
 		{
 			name: "command extracts tool and subcommand without secrets",
 			tool: "run_command",
-			args: map[string]any{"CommandLine": "cd /home/alice/repo && API_KEY=shh go test -v ./internal/server"},
+			args: map[string]any{"CommandLine": "cd /workspace/repo && API_KEY=shh go test -v ./internal/server"},
 			want: "Running go test…",
 		},
 		{
@@ -73,7 +73,7 @@ func TestFormatToolStepSummary_SanitizedAndCompact(t *testing.T) {
 			name: "error does not leak stderr",
 			tool: "run_command",
 			args: map[string]any{"CommandLine": "go test ./..."},
-			err:  "secret-token-xyz failed at /Users/alice/foo.go:12",
+			err:  "secret-token-xyz failed at /workspace/foo.go:12",
 			want: "Retrying step…",
 		},
 		{
@@ -213,7 +213,7 @@ func TestStepActivity_DeltaAndETagViaHooks(t *testing.T) {
 		"conversationId": w1Conv,
 		"toolCall": map[string]any{
 			"name": "edit_file",
-			"args": map[string]any{"Path": "/home/alice/repo/prefs.go"},
+			"args": map[string]any{"Path": "/workspace/repo/prefs.go"},
 		},
 	})
 

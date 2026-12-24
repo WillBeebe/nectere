@@ -26,6 +26,7 @@ const (
 	MCPProfileWorker      = "worker"
 	MCPProfileVerifier    = "verifier"
 	MCPProfileCoordinator = "coordinator"
+	MCPProfileDynamic     = "dynamic"
 )
 
 var (
@@ -57,6 +58,8 @@ func NormalizeMCPProfile(raw string) string {
 		return MCPProfileVerifier
 	case MCPProfileCoordinator:
 		return MCPProfileCoordinator
+	case MCPProfileDynamic:
+		return MCPProfileDynamic
 	default:
 		return MCPProfileAll
 	}
@@ -85,6 +88,7 @@ var (
 		"nex_workspace":        true,
 		"nex_scriptum":         true,
 		"nex_verify_run":       true,
+		"nex_tool_discover":    true,
 	}
 	verifierProfileTools = map[string]bool{
 		"nex_swarm_status":     true,
@@ -101,6 +105,14 @@ var (
 		"nex_codex":            true,
 		"nex_scriptum":         true,
 		"nex_workspace":        true,
+		"nex_tool_discover":    true,
+	}
+	dynamicProfileTools = map[string]bool{
+		"nex_tool_discover":  true,
+		"nex_swarm_status":   true,
+		"nex_work_report":    true,
+		"nex_witness_review": true,
+		"nex_wait":           true,
 	}
 	coordinatorExcludedTools = map[string]bool{
 		"nex_work_report":    true,
@@ -121,6 +133,8 @@ func ToolAllowedInProfile(toolName, profile string) bool {
 		return verifierProfileTools[toolName]
 	case MCPProfileCoordinator:
 		return !coordinatorExcludedTools[toolName]
+	case MCPProfileDynamic:
+		return dynamicProfileTools[toolName]
 	default:
 		return true
 	}
@@ -1541,6 +1555,18 @@ func buildToolDefinitions() []ToolDef {
 				"out_dir":      str("Detached artifact directory"),
 				"max_wait_sec": intP("Max wait s for run (default 60, max 300)"),
 			}, "action"),
+		},
+		{
+			Name:        "nex_tool_discover",
+			Description: "Dynamically discover the best matching MCP tools across all installed plugins (Gmail, Chat, Docs, Sheets, Drive, Calendar, Chrome DevTools, Doc Review, Nectere, etc.) in one call using Fari-gated relevance scoring and compact parameter summaries to save prompt context tokens.",
+			InputSchema: obj(map[string]any{
+				"query":          str("Natural-language task intent or keywords (e.g. 'search unread gmail threads and post to chat')"),
+				"servers":        strArr("Optional MCP server name filters"),
+				"role":           enumStr("Role filter (auto-detected from swarm when omitted)", "all", "worker", "verifier", "coordinator"),
+				"limit":          intP("Max matching tools to return (default 6, max 15)"),
+				"include_schema": boolP("Include full JSON inputSchema for matched tools (default false for minimal context tokens)"),
+				"include_weak":   boolP("Include low-confidence fallback matches (default false)"),
+			}, "query"),
 		},
 	}
 }

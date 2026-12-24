@@ -18,7 +18,6 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
-	"github.com/WillBeebe/nectere/v2/internal/fabricaadmit"
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
@@ -357,21 +356,32 @@ func (b *Bridge) DecisionsRunner() *decisions.ShadowRunner {
 	return b.Federation.DecisionsRunner()
 }
 
-// SetFabricaAdmitter attaches (or clears when a == nil) the durable Fabrica
-// admitter used to serve inbound Comlink compute RPCs and advertise fabrica_compute.
-func (b *Bridge) SetFabricaAdmitter(a *fabricaadmit.Admitter) {
+// SetFabricaComputeOwner attaches (or clears when owner == nil) the unified
+// local Fabrica Commons compute owner (*commons.Service) used to serve inbound
+// Comlink compute RPCs and advertise fabrica_compute.
+func (b *Bridge) SetFabricaComputeOwner(owner FabricaComputeOwner) {
 	if b == nil || b.Federation == nil {
 		return
 	}
-	b.Federation.SetFabricaAdmitter(a)
+	b.Federation.SetFabricaComputeOwner(owner)
 }
 
-// FabricaAdmitter returns the Fabrica admitter attached to b.Federation, or nil.
-func (b *Bridge) FabricaAdmitter() *fabricaadmit.Admitter {
+// FabricaComputeOwner returns the unified Fabrica compute owner attached to
+// b.Federation, or nil.
+func (b *Bridge) FabricaComputeOwner() FabricaComputeOwner {
 	if b == nil || b.Federation == nil {
 		return nil
 	}
-	return b.Federation.FabricaAdmitter()
+	return b.Federation.FabricaComputeOwner()
+}
+
+// HasFabricaComputeOwner reports whether a unified Fabrica compute owner is
+// attached to b.Federation.
+func (b *Bridge) HasFabricaComputeOwner() bool {
+	if b == nil || b.Federation == nil {
+		return false
+	}
+	return b.Federation.HasFabricaComputeOwner()
 }
 
 // SetPacketMeshFetcher attaches (or clears when fetcher == nil) the PacketMeshFetcher

@@ -1,0 +1,20 @@
+generator gen_tok_sizes
+  kind int_range
+  output Int64
+  min_int -100
+  max_int 20000
+end
+
+property bin_i64_3_bounded
+  forall v: Int64 from gen_tok_sizes
+  invariant prop_bin_i64_3_range(v)
+  max_cases 32
+  shrink_max_steps 8
+end
+
+scenario ceadapt_smoke
+  entry spec_ceadapt_smoke
+  seed 42
+  event at 0ms call 0
+  assert smoke_pass spec_ceadapt_smoke(0) == true "ceadapt feature encoding, validation, mapping, and fallback decisions pass"
+end

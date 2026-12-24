@@ -172,6 +172,8 @@ func TestVerifySandboxMountInfo(t *testing.T) {
 		"100 99 0:42 / / ro,nosuid,nodev - tmpfs tmpfs rw,size=1024k",
 		"101 100 8:1 /usr/bin /usr/bin ro,nosuid,nodev - ext4 /dev/sda1 rw",
 		"102 100 8:1 /usr/lib /usr/lib ro,nosuid,nodev - ext4 /dev/sda1 rw",
+		"111 100 8:1 /usr/include /usr/include ro,nosuid,nodev - ext4 /dev/sda1 rw",
+		"112 100 8:1 /usr/share /usr/share ro,nosuid,nodev - ext4 /dev/sda1 rw",
 		"103 100 0:43 / /proc rw,nosuid,nodev,noexec - proc proc rw",
 		"104 100 0:44 / /dev rw,nosuid - tmpfs tmpfs rw",
 		"105 100 0:45 / /tmp rw,nosuid,nodev - tmpfs tmpfs rw",
@@ -245,6 +247,26 @@ func TestVerifySandboxMountInfo(t *testing.T) {
 			writeDirs: []string{"out", "sub dir"},
 		},
 		{
+			name:      "writable /usr/share",
+			info:      strings.Replace(validMountInfo, "/usr/share ro,", "/usr/share rw,", 1),
+			writeDirs: []string{"out", "sub dir"},
+		},
+		{
+			name:      "writable /usr/include",
+			info:      strings.Replace(validMountInfo, "/usr/include ro,", "/usr/include rw,", 1),
+			writeDirs: []string{"out", "sub dir"},
+		},
+		{
+			name:      "unexpected /go/pkg/mod mount",
+			info:      validMountInfo + "\n113 100 8:1 /srv/mod /go/pkg/mod ro,nosuid,nodev - ext4 /dev/sda1 rw",
+			writeDirs: []string{"out", "sub dir"},
+		},
+		{
+			name:      "unexpected /gocache mount",
+			info:      validMountInfo + "\n114 100 8:1 /srv/gocache /gocache rw,nosuid,nodev - ext4 /dev/sda1 rw",
+			writeDirs: []string{"out", "sub dir"},
+		},
+		{
 			name:      "malformed line",
 			info:      validMountInfo + "\ngarbage line",
 			writeDirs: []string{"out", "sub dir"},
@@ -257,6 +279,28 @@ func TestVerifySandboxMountInfo(t *testing.T) {
 				t.Fatalf("expected mountinfo check to reject %s", tc.name)
 			}
 		})
+	}
+
+	// Verify declared Go cache mounts enforce exact ro/rw access.
+	cacheSpec := Spec{
+		WriteDirs:       []string{"out", "sub dir"},
+		GoModCacheDir:   "/srv/mod",
+		GoBuildCacheDir: "/srv/gocache",
+	}
+	withCaches := validMountInfo +
+		"\n113 100 8:1 /srv/mod /go/pkg/mod ro,nosuid,nodev - ext4 /dev/sda1 rw" +
+		"\n114 100 8:1 /srv/gocache /gocache rw,nosuid,nodev - ext4 /dev/sda1 rw"
+	if err := verifySandboxMountInfoForSpec(withCaches, cacheSpec); err != nil {
+		t.Fatalf("valid Go cache mountinfo rejected: %v", err)
+	}
+	if err := verifySandboxMountInfoForSpec(strings.Replace(withCaches, "/go/pkg/mod ro,", "/go/pkg/mod rw,", 1), cacheSpec); err == nil {
+		t.Fatal("expected writable /go/pkg/mod to be rejected")
+	}
+	if err := verifySandboxMountInfoForSpec(strings.Replace(withCaches, "/gocache rw,", "/gocache ro,", 1), cacheSpec); err == nil {
+		t.Fatal("expected read-only /gocache to be rejected")
+	}
+	if err := verifySandboxMountInfoForSpec(validMountInfo, cacheSpec); err == nil {
+		t.Fatal("expected missing declared Go cache mounts to be rejected")
 	}
 }
 

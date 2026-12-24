@@ -4,18 +4,31 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/provenance"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/reviewsettle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/taskflow"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
+
+func (m *Manager) releaseTaskPathsAndNotifyLocked(ls *liveSwarm, taskName string) []string {
+	if m == nil || m.pathIndex == nil {
+		return nil
+	}
+	aff := m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), taskName)
+	m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
+	return aff
+}
 
 func (ls *liveSwarm) projectHandoff(h nex.TaskHandoffV3, taskID, resultHash string) {
 	if provenance.Project(ls.dir, h, taskID, resultHash, time.Now()) {
@@ -23,11 +36,34 @@ func (ls *liveSwarm) projectHandoff(h nex.TaskHandoffV3, taskID, resultHash stri
 	}
 }
 
-func shouldAttestDeferredAccordOnResolve(outcome string, autoReclaim bool, disposition string) bool {
-	if isSurgeryResolveOutcome(outcome) {
-		return false
+func (m *Manager) observeSettlementHandoff(ls *liveSwarm, rec *TaskRecord, comlinkPeer string, h nex.TaskHandoffV3, taskID, resultHash string) {
+	if ls == nil {
+		return
 	}
-	return outcome != "reject" || (!autoReclaim && (disposition == "renegotiate" || disposition == "refuse"))
+	if m != nil {
+		m.BindSwarmStanding(ls.swarmID)
+		if peer := strings.TrimSpace(comlinkPeer); peer != "" && strings.TrimSpace(h.Claim.WorkerID) != "" {
+			m.StandingStore().BindComlinkPeer(h.Claim.WorkerID, peer)
+		}
+	}
+	projected := ls.projectHandoffWithProvenance(m, h, taskID, resultHash, rec)
+	if m != nil && !projected {
+		// In-memory swarms (ls.dir == "") skip file projection, so verify and
+		// index the terminal handoff directly into LocalStandingStore and wake
+		// provenance listeners once verified offline.
+		if _, vErr := m.StandingStore().RecordVerifiedHandoff(ls.swarmID, h, resultHash, "", comlinkPeer); vErr == nil {
+			m.NotifyProvenanceEvent(ls.swarmID)
+		}
+	}
+}
+
+func shouldAttestDeferredAccordOnResolve(outcome string, autoReclaim bool, disposition string) bool {
+	res, err := reviewsettle.TryAppValidateResolveInput(
+		true, true, true, false, false, false, false, false, 0, 0,
+		strings.ToLower(strings.TrimSpace(outcome)), strings.ToLower(strings.TrimSpace(disposition)),
+		autoReclaim, nil, nil,
+	)
+	return err == nil && res.Ok && res.ShouldAttestDeferred
 }
 
 // ResolveTaskRequest finalizes a reported & reviewed task (accept | reject | breach)
@@ -83,96 +119,44 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	}
 	// DAG surgery outcomes (skip, supersede, cancel) operate cleanly on unclaimed, waiting,
 	// held, reported, or active tasks and therefore run BEFORE rec.Lease==nil guards.
-	switch outcome {
-	case "skip", "supersede":
-		cp, w, aff, sErr := m.skipTaskLocked(ls, caller, SkipTaskRequest{
-			SwarmID:      ls.aggregate.SwarmID(),
-			CallerConvID: req.CallerConvID,
-			TaskName:     taskName,
-			SupersededBy: req.SupersededBy,
-			Reason:       req.Reason,
-			Cascade:      req.Cascade,
-		}, outcome == "supersede", deferPersist)
+	if isSurg, sErr := taskflow.TryAppIsSurgeryResolveOutcome(f5LowUTF8(outcome, 32)); sErr == nil && isSurg {
+		if outcome == "cancel" {
+			cp, w, aff, cancelRemote, staleSeq, staleMembers, cErr := m.cancelTaskLocked(ls, caller, CancelTaskRequest{SwarmID: ls.aggregate.SwarmID(), CallerConvID: req.CallerConvID, TaskName: taskName, Reason: req.Reason, Cascade: req.Cascade}, deferPersist)
+			if cErr == nil {
+				ls.queueSurgeryCancelEffectsLocked(ls.aggregate.SwarmID(), cancelRemote, staleSeq, staleMembers)
+			}
+			return cp, nil, w, aff, cErr
+		}
+		cp, w, aff, sErr := m.skipTaskLocked(ls, caller, SkipTaskRequest{SwarmID: ls.aggregate.SwarmID(), CallerConvID: req.CallerConvID, TaskName: taskName, SupersededBy: req.SupersededBy, Reason: req.Reason, Cascade: req.Cascade}, outcome == "supersede", deferPersist)
 		return cp, nil, w, aff, sErr
-	case "cancel":
-		cp, w, aff, cancelRemote, staleSeq, staleMembers, cErr := m.cancelTaskLocked(ls, caller, CancelTaskRequest{
-			SwarmID:      ls.aggregate.SwarmID(),
-			CallerConvID: req.CallerConvID,
-			TaskName:     taskName,
-			Reason:       req.Reason,
-			Cascade:      req.Cascade,
-		}, deferPersist)
-		if cErr == nil {
-			ls.queueSurgeryCancelEffectsLocked(ls.aggregate.SwarmID(), cancelRemote, staleSeq, staleMembers)
-		}
-		return cp, nil, w, aff, cErr
 	}
-	if rec.Lease == nil || rec.ProtocolID == "" {
-		return nil, nil, nil, nil, fmt.Errorf("task %q has no active lease to resolve", taskName)
-	}
-	if outcome != "incomplete" {
-		if outcome != "accept" && outcome != "reject" && outcome != "breach" {
-			return nil, nil, nil, nil, fmt.Errorf("invalid resolve outcome %q (want accept, reject, breach, or incomplete)", req.Outcome)
-		}
-		if rec.ReportHash == "" {
-			return nil, nil, nil, nil, fmt.Errorf("task %q has no StageReport yet (use outcome=incomplete to close without a report)", taskName)
-		}
-	}
-
 	reqDisp := strings.ToLower(strings.TrimSpace(req.Disposition))
-	if reqDisp != "" {
-		switch reqDisp {
-		case "continue", "retry", "renegotiate", "refuse":
-		default:
-			return nil, nil, nil, nil, fmt.Errorf("invalid resolve disposition %q (want continue, retry, renegotiate, or refuse)", req.Disposition)
-		}
+	successorSpecsCopy := make([]string, len(req.SuccessorSpecs))
+	successorHexOK := make([]bool, len(req.SuccessorSpecs))
+	for i, rawH := range req.SuccessorSpecs {
+		h := strings.ToLower(strings.TrimSpace(rawH))
+		successorSpecsCopy[i] = h
+		successorHexOK[i] = isHex64(h)
 	}
-	var successorSpecsCopy []string
-	if len(req.SuccessorSpecs) > 0 {
-		if len(req.SuccessorSpecs) > maxReturnSuccessorSpecs {
-			return nil, nil, nil, nil, fmt.Errorf("successor_specs supports at most %d entries (got %d)", maxReturnSuccessorSpecs, len(req.SuccessorSpecs))
-		}
-		seenSucc := make(map[string]bool, len(req.SuccessorSpecs))
-		successorSpecsCopy = make([]string, 0, len(req.SuccessorSpecs))
-		for _, rawH := range req.SuccessorSpecs {
-			h := strings.ToLower(strings.TrimSpace(rawH))
-			if !isHex64(h) {
-				return nil, nil, nil, nil, fmt.Errorf("invalid successor_specs hash %q (want 64-char lowercase hex SHA-256)", rawH)
-			}
-			if seenSucc[h] {
-				return nil, nil, nil, nil, fmt.Errorf("duplicate successor_specs hash %q", h)
-			}
-			seenSucc[h] = true
-			successorSpecsCopy = append(successorSpecsCopy, h)
-		}
+	valOut, vErr := reviewsettle.TryAppValidateResolveInput(
+		rec.Lease != nil, rec.ProtocolID != "", rec.ReportHash != "",
+		rec.ReportOutcome == nex.WorkSpecDefect, rec.ReportOutcome == nex.WorkFailedSafely,
+		rec.WitnessWakeSkipped, reviewpolicy.IsInfraFailure(rec, nil),
+		rec.ReviewSlotState != nil && rec.ReviewSlotState.SafetyHold,
+		int64(len(rec.RequiredWitnesses)), int64(len(rec.Reviews)),
+		outcome, reqDisp, req.AutoReclaim, successorSpecsCopy, successorHexOK,
+	)
+	if vErr != nil {
+		return nil, nil, nil, nil, vErr
 	}
-	if outcome == "incomplete" && (reqDisp != "" || len(successorSpecsCopy) > 0) {
-		return nil, nil, nil, nil, errors.New("disposition and successor_specs require outcome accept, reject, or breach (not incomplete)")
+	if !valOut.Ok {
+		return nil, nil, nil, nil, resolveValidationErr(taskName, outcome, req, rec, successorSpecsCopy, valOut)
 	}
-	effectiveDisposition := reqDisp
-	if effectiveDisposition == "" && outcome != "incomplete" {
-		switch {
-		case outcome == "accept":
-			effectiveDisposition = "continue"
-		case rec.ReportOutcome == nex.WorkSpecDefect && !req.AutoReclaim:
-			effectiveDisposition = "renegotiate"
-		default:
-			effectiveDisposition = "retry"
-		}
+	if len(successorSpecsCopy) == 0 {
+		successorSpecsCopy = nil
 	}
-	if req.AutoReclaim && (effectiveDisposition == "renegotiate" || effectiveDisposition == "refuse") {
-		return nil, nil, nil, nil, fmt.Errorf("auto_reclaim=true cannot be combined with disposition=%q", effectiveDisposition)
-	}
-	// Deterministic infra failed_safely reports may skip waking witnesses entirely (see
-	// ReportWork). Nexum cannot resolve such an attempt as "reject" without every required
-	// witness review, so a coordinator retry closes it as incomplete and reclaims gen+1.
-	infraIncompleteReclaim := outcome == "reject" && req.AutoReclaim && infraFailureAwaitingWitnesses(rec)
-	if outcome == "accept" && rec.ReviewSlotState != nil && rec.ReviewSlotState.SafetyHold {
-		return nil, nil, nil, nil, fmt.Errorf("task %q blocked by safety hold: %s", taskName, nonEmpty(rec.ReviewSlotState.SafetyHoldReason, rec.HoldReason))
-	}
-	if outcome == "reject" && !infraIncompleteReclaim && len(rec.RequiredWitnesses) > 0 && len(rec.Reviews) == 0 {
-		return nil, nil, nil, nil, fmt.Errorf("task %q requires witness review before %q settlement", taskName, outcome)
-	}
+	effectiveDisposition := valOut.EffectiveDisposition
+	infraIncompleteReclaim := valOut.InfraIncompleteReclaim
 
 	opTok, opOwned, opErr := ls.acquireTaskOpLocked(taskName, inheritedOpTok)
 	if opErr != nil {
@@ -197,48 +181,14 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	var deferRework bool
 	if outcome == "reject" && req.AutoReclaim {
 		explicitReassign := strings.TrimSpace(req.ReassignTo) != ""
-		autoReclaimAssignee = normalizeMemberName(req.ReassignTo)
-		if autoReclaimAssignee == "" {
-			autoReclaimAssignee = priorAssignee
-		}
-		if m.reworkAssigneeUnavailableLocked(ls, rec, autoReclaimAssignee) {
-			if req.AutoSettled || !explicitReassign {
-				if idle := m.findIdleReworkWorkerLocked(ls, rec, autoReclaimAssignee); idle != nil {
-					autoReclaimAssignee = idle.Name
-				} else {
-					deferRework = true
-				}
-			} else {
-				deferRework = true
-			}
-		}
-		if !deferRework {
-			am, exists := ls.aggregate.LookupMember(autoReclaimAssignee)
-			if !exists {
-				return nil, nil, nil, nil, fmt.Errorf("auto_reclaim assignee @%s not found", autoReclaimAssignee)
-			}
-			if am.State == MemberStateKilled {
-				return nil, nil, nil, nil, fmt.Errorf("auto_reclaim assignee @%s is killed", autoReclaimAssignee)
-			}
-			if _, _, hasID, idErr := ls.vault.Identity(autoReclaimAssignee); idErr != nil || !hasID {
-				return nil, nil, nil, nil, fmt.Errorf("auto_reclaim assignee @%s identity missing", autoReclaimAssignee)
-			}
-			wits, wOK, wErr := m.selectIndependentReworkWitnessesWithErrLocked(ls, rec, autoReclaimAssignee)
-			if !wOK {
-				if wErr != nil {
-					return nil, nil, nil, nil, fmt.Errorf("auto_reclaim blocked for assignee @%s: %w", autoReclaimAssignee, wErr)
-				}
-				return nil, nil, nil, nil, fmt.Errorf("auto_reclaim cannot satisfy Nexum witness independence for assignee @%s", autoReclaimAssignee)
-			}
-			autoReclaimWitnesses = wits
+		var tErr error
+		autoReclaimAssignee, autoReclaimWitnesses, deferRework, tErr = m.resolveAutoReclaimTargetLocked(ls, rec, normalizeMemberName(req.ReassignTo), priorAssignee, explicitReassign, req.AutoSettled)
+		if tErr != nil {
+			return nil, nil, nil, nil, tErr
 		}
 	}
 
-	// Snapshot inputs for pure Nexum/Artifact I/O outside ls.mu.
-	protoID := rec.ProtocolID
-	scope := rec.Scope
-	taskID := rec.TaskID
-	leaseCopy := *cloneNexTaskLease(rec.Lease)
+	protoID, scope, taskID, leaseCopy := rec.ProtocolID, rec.Scope, rec.TaskID, *cloneNexTaskLease(rec.Lease)
 	resolveActorPub, resolveGrantID, resolverName := coordPub, "owner", RoleCoordinator
 	if hasSubleaseOrDelegationLineage(ls.aggregate.Metadata(), leaseCopy.ParentLease != nil) {
 		dPub, dOK, dErr := ls.vault.PublicKey(subleaseDeciderVaultKey)
@@ -247,30 +197,19 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 		resolveActorPub, resolveGrantID, resolverName = dPub, "decider", subleaseDeciderVaultKey
 	}
-	reportHash := rec.ReportHash
-	attemptH := rec.AttemptHeight
-	returnByH := rec.ReturnByHeight
-	outputsCopy := slices.Clone(rec.Outputs)
-	failOutputsCopy := slices.Clone(rec.FailureOutputs)
-	artifactsCopy := make(map[string]nex.ArtifactRef, len(rec.Artifacts))
-	for k, v := range rec.Artifacts {
-		artifactsCopy[k] = v
+	artifactsCopy := maps.Clone(rec.Artifacts)
+	if artifactsCopy == nil {
+		artifactsCopy = make(map[string]nex.ArtifactRef)
 	}
 	primaryDigestSnap, _, _ := primaryTaskArtifact(rec)
 	artsStore := ls.artifacts
-	vault := ls.vault
 	resolveInput := lifecycle.ResolveCommit{
-		TaskName: taskName, TaskID: taskID, ProtocolID: protoID, Scope: scope,
-		Expected: lifecycle.VersionOf(rec), Lease: leaseCopy,
+		TaskName: taskName, TaskID: taskID, ProtocolID: protoID, Scope: scope, Expected: lifecycle.VersionOf(rec), Lease: leaseCopy,
 		CoordinatorID: coordPub.ID(), WorkerID: workerPub.ID(), ResolverID: resolveActorPub.ID(), ResolverGrant: resolveGrantID,
-		Outcome: outcome, Disposition: effectiveDisposition, Reason: req.Reason, PartialNote: req.PartialNote,
-		PrimaryDigest: primaryDigestSnap, ReportHash: reportHash, AttemptHeight: attemptH, ReturnByHeight: returnByH,
-		Outputs: outputsCopy, FailureOutputs: failOutputsCopy, SuccessorSpecs: slices.Clone(successorSpecsCopy), Artifacts: artifactsCopy,
-		CloseIncomplete: infraIncompleteReclaim,
+		Outcome: outcome, Disposition: effectiveDisposition, Reason: req.Reason, PartialNote: req.PartialNote, PrimaryDigest: primaryDigestSnap,
+		ReportHash: rec.ReportHash, AttemptHeight: rec.AttemptHeight, ReturnByHeight: rec.ReturnByHeight, Outputs: slices.Clone(rec.Outputs),
+		FailureOutputs: slices.Clone(rec.FailureOutputs), SuccessorSpecs: slices.Clone(successorSpecsCopy), Artifacts: artifactsCopy, CloseIncomplete: infraIncompleteReclaim,
 	}
-
-	// Keep the operation reservation, but release the aggregate lock for file
-	// verification. A failed check must never start a settlement journal.
 	if outcome == "accept" && taskMethod(rec).slot != "" {
 		snapshot := cloneTask(rec)
 		ls.mu.Unlock()
@@ -298,23 +237,17 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			Actor:       lifecycle.MemberIdentity{Name: actor.Name, ConversationID: actor.ConversationID, PublicID: actor.PublicID, CreatedAt: actor.CreatedAt},
 			Worker:      lifecycle.MemberIdentity{Name: worker.Name, ConversationID: worker.ConversationID, PublicID: worker.PublicID, CreatedAt: worker.CreatedAt},
 			AutoReclaim: req.AutoReclaim, ReclaimAssignee: autoReclaimAssignee, ReclaimWitnesses: slices.Clone(autoReclaimWitnesses)}
-		var artifactRefs []nex.ArtifactRef
-		for _, ref := range resolveInput.Artifacts {
-			artifactRefs = append(artifactRefs, ref)
-		}
-		if err := artsStore.SyncArtifacts(artifactRefs); err != nil {
+		if err := artsStore.SyncArtifacts(slices.Collect(maps.Values(resolveInput.Artifacts))); err != nil {
 			return nil, nil, nil, nil, err
 		}
 		var journalErr error
-		settlementJournal, journalErr = m.beginTaskJournalLocked(ls, settlementOperationKind, caller, taskName, resolveInput.Expected, settlementIntent)
-		if journalErr != nil {
+		if settlementJournal, journalErr = m.beginTaskJournalLocked(ls, settlementOperationKind, caller, taskName, resolveInput.Expected, settlementIntent); journalErr != nil {
 			if settlementJournal != nil {
 				journalErr = ls.retainTaskJournalLocked(settlementJournal, opTok, ErrSettlementOutcomeUnknown, journalErr)
 			}
 			return nil, nil, nil, nil, journalErr
 		}
 	}
-
 	methodHash := taskMethod(rec).hash()
 	var resolveManifestClaims []string
 	if vrRef, ok := resolveInput.Artifacts[VerifyReceiptSlotName]; ok && isHex64(vrRef.Digest) {
@@ -326,70 +259,26 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 		resolveManifestClaims = sortUniqueStrings(resolveManifestClaims)
 	}
+	if qrRef, ok := resolveInput.Artifacts[SpeculumQuorumSlotName]; ok && isHex64(qrRef.Digest) {
+		resolveManifestClaims = append(resolveManifestClaims, qrRef.Digest)
+		resolveManifestClaims = sortUniqueStrings(resolveManifestClaims)
+	}
 	observation := guideObservation(rec, outcome)
+	recSnap := cloneTask(rec)
+	var workerComlinkPeer string
+	if wm := ls.aggregate.Member(priorAssignee); wm != nil {
+		workerComlinkPeer = strings.TrimSpace(wm.ComlinkPeer)
+	}
 	var slotRecSnap *TaskRecord
 	if rec.ReviewSlotState != nil {
-		slotRecSnap = cloneTask(rec)
+		slotRecSnap = recSnap
+	}
+	observeHandoff := func(h nex.TaskHandoffV3, tID, resHash string) {
+		m.observeSettlementHandoff(ls, recSnap, workerComlinkPeer, h, tID, resHash)
 	}
 	ls.mu.Unlock()
-
-	var resolveReceipt lifecycle.ResolveReceipt
-	var slotSettDig, slotSettArtDig string
-	var ioErr error
-	stores, _, releaseStores, sErr := ls.residency.Acquire()
-	if sErr != nil {
-		ioErr = fmt.Errorf("acquire swarm stores for resolve %q: %w", taskName, sErr)
-	} else {
-		adapter := commitment.ResolveAdapter{
-			Observe:        ls.projectHandoff,
-			Protocols:      stores.Protocols,
-			Coordination:   stores.Coordination,
-			Goals:          stores.Goals,
-			Artifacts:      artsStore,
-			Claims:         vault,
-			MethodHash:     methodHash,
-			ManifestClaims: resolveManifestClaims,
-			Coordinator:    memberSigner{vault, RoleCoordinator},
-			Worker:         memberSigner{vault, priorAssignee},
-			Resolver:       memberSigner{vault, resolverName},
-		}
-		if settlementJournal != nil {
-			adapter.Artifacts = durableSettlementArtifacts{artsStore}
-		}
-		if stores.ShardedGoals != nil {
-			adapter.Complete = WrapShardedGoalStore(stores.ShardedGoals, "swarm")
-		}
-		// Build, sign, self-verify, and persist ReviewSlotSettlement BEFORE calling
-		// adapter.CommitResolve so any settlement-build, verification, or artifact-write
-		// failure aborts cleanly BEFORE irreversibly finalizing TaskAccepted in Nexum's
-		// protocol/coordination stores!
-		if slotRecSnap != nil && slotRecSnap.ReviewSlotState != nil && outcome != "incomplete" && !infraIncompleteReclaim {
-			expectedTaskOut := nex.TaskAccepted
-			if outcome != "accept" {
-				expectedTaskOut = nex.TaskRejected
-			}
-			expectedFinH := resolveInput.AttemptHeight
-			if expectedFinH >= resolveInput.ReturnByHeight && resolveInput.ReturnByHeight > 1 {
-				expectedFinH = resolveInput.ReturnByHeight - 1
-			}
-			var settErr error
-			slotSettDig, slotSettArtDig, settErr = buildAndPersistReviewSlotSettlement(
-				ls, stores, adapter.Artifacts, slotRecSnap, expectedTaskOut, expectedFinH, outcome, effectiveDisposition, req.Reason,
-			)
-			if settErr != nil && outcome == "accept" {
-				ioErr = settErr
-			}
-		}
-		if ioErr == nil {
-			resolveReceipt, ioErr = adapter.CommitResolve(resolveInput)
-		}
-		releaseStores()
-		if ioErr == nil {
-			ls.recordGuideOutcome(observation, resolveReceipt.FinalHead)
-		}
-	}
+	resolveReceipt, slotSettDig, slotSettArtDig, ioErr := runResolveNexumIO(ls, taskName, priorAssignee, resolverName, methodHash, resolveManifestClaims, resolveInput, slotRecSnap, outcome, effectiveDisposition, req.Reason, infraIncompleteReclaim, observation, settlementJournal != nil, observeHandoff)
 	finalHead, finalizeH, result := resolveReceipt.FinalHead, resolveReceipt.FinalizeHeight, resolveReceipt.Result
-
 	ls.mu.Lock()
 	if ioErr != nil {
 		if settlementJournal != nil {
@@ -405,15 +294,12 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 		return nil, nil, nil, nil, err
 	}
-
-	// Capture witness dissent summaries before potential AutoReclaim clears rec.Reviews.
 	var dissentNotes []string
 	for _, rev := range rec.Reviews {
 		if rev.Dissent {
 			dissentNotes = append(dissentNotes, fmt.Sprintf("@%s: %s", rev.Witness, truncateText(rev.Assessment, maxReworkDissentAssessmentLen)))
 		}
 	}
-
 	now := time.Now().UTC()
 	if settlementJournal != nil {
 		if err := settlementJournal.receipt(savedSettlement{Receipt: resolveReceipt, SettlementDigest: slotSettDig, SettlementArtifactDig: slotSettArtDig, ProjectedAt: now}); err != nil {
@@ -433,14 +319,33 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	rec = resolved.Task
 	if slotSettDig != "" && rec.ReviewSlotState != nil {
 		nextSlotState := model.CloneReviewSlotTaskState(rec.ReviewSlotState)
-		nextSlotState.SettlementDigest = slotSettDig
-		nextSlotState.SettlementArtifactDig = slotSettArtDig
+		nextSlotState.SettlementDigest, nextSlotState.SettlementArtifactDig = slotSettDig, slotSettArtDig
 		if nextRec, sErr := ls.aggregate.SetTaskReviewSlotState(taskName, nextSlotState, nextSlotState.SubjectDigest, slotSettDig); sErr == nil {
 			rec = nextRec
 		}
 	}
 	m.recordReviewPortSettledLocked(ls, rec, outcome, now)
-
+	if m != nil && rec != nil && rec.ResultHash != "" {
+		m.BindSwarmStanding(ls.swarmID)
+		if workerComlinkPeer != "" && workerPub.ID() != "" {
+			m.StandingStore().BindComlinkPeer(workerPub.ID(), workerComlinkPeer)
+		}
+		// Idempotent by ResultHash: ensures all terminal outcomes (accept, reject,
+		// breach, incomplete) update LocalStandingStore even if a legacy claim
+		// skipped ExportHandoffV3, without ever double-counting verified handoffs.
+		hasDissent := slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Dissent })
+		m.StandingStore().RecordDelta(StandingDelta{
+			ResultHash:       rec.ResultHash,
+			TaskID:           rec.TaskID,
+			SwarmID:          ls.swarmID,
+			WorkerPubID:      workerPub.ID(),
+			ComlinkPeerPubID: workerComlinkPeer,
+			Outcome:          result.Outcome,
+			Breach:           outcome == "breach",
+			WithDissent:      hasDissent,
+			ObservedAt:       now,
+		})
+	}
 	if outcome != "incomplete" && finalizeH >= ls.aggregate.Height() {
 		ls.aggregate.AdvanceCommitmentHeight(finalizeH + 1)
 	}
@@ -449,12 +354,10 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	ls.dirtySet.MarkTask(taskName)
 	if ls.treeTracker != nil {
 		ls.treeTracker.touchSubtreeActivity(ls.swarmID, now)
-
-		if ls.aggregate.Lineage() != nil && ls.aggregate.Lineage().VerifierPoolSwarmID != "" {
-			poolID := ls.aggregate.Lineage().VerifierPoolSwarmID
+		if lin := ls.aggregate.Lineage(); lin != nil && lin.VerifierPoolSwarmID != "" {
 			for _, wn := range rec.RequiredWitnesses {
 				if !slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
-					ls.treeTracker.AdjustPoolVerifierInFlight(poolID, wn, -1)
+					ls.treeTracker.AdjustPoolVerifierInFlight(lin.VerifierPoolSwarmID, wn, -1)
 				}
 			}
 		}
@@ -472,88 +375,30 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 			ls.dirtySet.MarkMember(priorAssignee)
 		}
 	}
-
 	if !deferUnlock {
 		unlocked = m.unlockDownstreamTasksLocked(ls)
 		for _, u := range unlocked {
 			ls.dirtySet.MarkTask(u)
 		}
 	}
-
 	var primaryDigest string
 	if len(result.Artifacts) > 0 {
 		primaryDigest = result.Artifacts[0].Digest
 	}
 	var settlementBoardErr error
 	if !deferBoard || settlementJournal != nil {
-		msg := fmt.Sprintf("Finalized task %q -> %s (handoff verified offline)", taskName, strings.ToUpper(string(result.Outcome)))
-		if effectiveDisposition != "" && effectiveDisposition != "continue" && effectiveDisposition != "retry" {
-			msg += fmt.Sprintf(" [disposition=%s]", effectiveDisposition)
-		}
-		if len(successorSpecsCopy) > 0 {
-			msg += fmt.Sprintf(" [successor_specs=%d]", len(successorSpecsCopy))
-		}
-		if len(unlocked) > 0 {
-			msg += fmt.Sprintf("; unlocked downstream task(s): %s", strings.Join(unlocked, ", "))
-		}
-		if outcome == "reject" && !req.AutoReclaim && effectiveDisposition != "renegotiate" && effectiveDisposition != "refuse" {
-			msg += " (call nex_task_claim or resolve with auto_reclaim=true to issue gen+1)"
-		}
-		meta := map[string]string{
-			"outcome":     string(result.Outcome),
-			"result_hash": shortStr(rec.ResultHash, 16),
-			"channel":     "task:" + taskName,
-		}
-		if effectiveDisposition != "" {
-			meta["disposition"] = effectiveDisposition
-		}
-		if len(successorSpecsCopy) > 0 {
-			meta["successor_specs"] = strings.Join(successorSpecsCopy, ",")
-		}
-		if req.AutoSettled {
-			meta["auto_settled"] = "true"
-		}
-		if req.isInfraRetry {
-			meta["infra_retry"] = "true"
-		}
-		if infraIncompleteReclaim {
-			meta["infra_incomplete_reclaim"] = "true"
-			msg += " (infra failure closed as incomplete without witness review; retrying gen+1)"
-		}
-		if req.reworkExhausted {
-			meta["rework_exhausted"] = "true"
-		}
-		if settlementJournal != nil {
-			meta["operation_id"] = settlementJournal.record.OperationID
-		}
-		_, settlementBoardErr = m.appendBoardLocked(ls, BoardEntry{
-			Kind:        BoardKindCommitment,
-			Action:      "task_finalized",
-			Author:      caller,
-			Mentions:    []string{priorAssignee},
-			TaskName:    taskName,
-			Channel:     "task:" + taskName,
-			Text:        msg,
-			ReceiptHash: finalHead,
-			Digest:      primaryDigest,
-			Head:        finalHead,
-			Meta:        delivery.meta(meta),
-		})
+		msg, meta := m.buildSettlementBoardTextMeta(ls, taskName, outcome, effectiveDisposition, req, result, rec, unlocked, successorSpecsCopy, infraIncompleteReclaim, settlementJournal)
+		_, settlementBoardErr = m.appendBoardLocked(ls, BoardEntry{Kind: BoardKindCommitment, Action: "task_finalized", Author: caller, Mentions: []string{priorAssignee}, TaskName: taskName, Channel: "task:" + taskName, Text: msg, ReceiptHash: finalHead, Digest: primaryDigest, Head: finalHead, Meta: delivery.meta(meta)})
 	}
-
 	if settlementJournal != nil {
-		// Persist the requested successor separately from the terminal receipt.
-		// A restart queues this intent through the existing journaled claim path.
 		var intentErr error
-		rec, intentErr = ls.aggregate.RecordReclaimIntent(taskName, lifecycle.VersionOf(rec), opTok, settlementPendingReclaim(settlementIntent, now))
-		if intentErr != nil {
+		if rec, intentErr = ls.aggregate.RecordReclaimIntent(taskName, lifecycle.VersionOf(rec), opTok, settlementPendingReclaim(settlementIntent, now)); intentErr != nil {
 			return nil, unlocked, wakes, affectedSwarms, intentErr
 		}
 		if err := ls.finishTaskJournalLocked(settlementJournal, settlementBoardErr); err != nil {
 			return nil, unlocked, wakes, affectedSwarms, ls.retainTaskJournalLocked(settlementJournal, opTok, ErrSettlementOutcomeUnknown, err)
 		}
 	}
-
 	m.jevEnqueueTaskFinalizedLocked(ls, rec, caller, outcome, effectiveDisposition, req.AutoReclaim, req.AutoSettled, req.reworkExhausted)
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
@@ -562,236 +407,270 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	if m.contextCompact != nil {
 		m.contextCompact.onTaskFinalizedLocked(ls, rec, priorAssignee, outcome, req.AutoReclaim)
 	}
-
-	// AutoReclaim on reject: atomically drop own review_pin first and either claim gen+1
-	// immediately, reroute to an idle pool worker / defer to ready queue (preventing dual active
-	// leases on one worker), OR park cleanly in TaskStatusWaitingPaths with PendingReclaim (Option C3)!
 	if outcome == "reject" && req.AutoReclaim {
-		reclaimReason := fmt.Sprintf("task %q rejected (gen %d) and re-leased as gen %d: %s",
-			taskName, rec.Generation, rec.Generation+1, nonEmpty(req.Reason, "revise per witness feedback"))
-		if len(dissentNotes) > 0 {
-			reclaimReason += " | Dissent: " + strings.Join(dissentNotes, "; ")
-		}
-
-		// Re-check dual-active-lease invariant after re-acquiring ls.mu.Lock().
-		if !deferRework && m.reworkAssigneeUnavailableLocked(ls, rec, autoReclaimAssignee) {
-			if req.AutoSettled || strings.TrimSpace(req.ReassignTo) == "" {
-				if idle := m.findIdleReworkWorkerLocked(ls, rec, autoReclaimAssignee); idle != nil {
-					if wits, wOK := m.selectIndependentReworkWitnessesLocked(ls, rec, idle.Name); wOK {
-						autoReclaimAssignee = idle.Name
-						autoReclaimWitnesses = wits
-					} else {
-						deferRework = true
-					}
-				} else {
-					deferRework = true
-				}
-			} else {
-				deferRework = true
-			}
-		}
-		if deferRework {
-			affectedSwarms = append(affectedSwarms, m.deferRejectedTaskReadyLocked(ls, rec, caller, reclaimReason, now, opTok)...)
-			if req.finalTopRungReheat {
-				if marked, mErr := ls.aggregate.MarkTaskFinalReheatGranted(taskName, lifecycle.VersionOf(rec), opTok); mErr == nil && marked != nil {
-					rec = marked
-					ls.dirtySet.MarkTask(taskName)
-				}
-			}
-			ls.aggregate.Touch(now)
-			if !deferPersist {
-				m.scheduleDirtyFlushLocked(ls)
-			}
-			return rec, unlocked, wakes, affectedSwarms, nil
-		}
-
-		am := ls.aggregate.Member(autoReclaimAssignee)
-		var (
-			finalReheatApplied bool
-			finalReheatFrom    string
-			finalReheatTo      string
-		)
-		// Mesh Bugs #3, #7, #9:
-		//  - Always pin AnnealBlockedGen >= rec.Generation+1 on the member ACTUALLY receiving the gen+1 lease
-		//    so thermostat annealing never downgrades a gen>=2 rework worker (even when AutoEscalate=false).
-		//  - Only escalate/re-heat the member actually receiving the gen+1 lease (never re-heat priorAssignee
-		//    if they already moved on to another task).
-		//  - Never auto-escalate trivial/read_only micro-shard-scout workers on spec_defect / missing-file dissent.
-		if am != nil {
-			nextGen := rec.Generation + 1
-			if (!req.isInfraRetry || req.finalTopRungReheat || rec.CodeReworkCount > 0) && am.AnnealBlockedGen < nextGen {
-				if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(am), nextGen); err == nil {
-					*am = *next
-				}
-				ls.dirtySet.MarkMember(autoReclaimAssignee)
-			}
-			if req.isInfraRetry {
-				if m.maybeCascadeRemoteWorkerForDispatchLocked(ls, am, taskName) {
-					if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil {
-						am = cur
-					}
-					reclaimReason += fmt.Sprintf(" [quota-cascaded @%s -> %s]", autoReclaimAssignee, am.ModelLabel)
-				}
-			}
-			if req.autoEscalateOnRework && (!req.isInfraRetry || req.finalTopRungReheat) {
-				skipScoutSpecDefect := isSpecDefectOrMissingFileDissent(rec, req.dissentAssessment) &&
-					isTrivialReadOnlyScoutMemberOrTask(am, rec)
-				if !skipScoutSpecDefect {
-					escReason := fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
-					if req.finalTopRungReheat {
-						escReason = fmt.Sprintf("final rework-exhausted top-rung re-heat on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
-					}
-					isFirstCodeRework := rec.CodeReworkCount <= 1 && int(rec.Generation)-rec.InfraRetryCount <= 1
-					jumpToCeiling := req.finalTopRungReheat || (isFirstCodeRework && shouldJumpToCeilingOnDissentLocked(ls, rec))
-					if req.finalTopRungReheat || autoReclaimAssignee == priorAssignee || am.AnnealStep > 0 || jumpToCeiling {
-						finalReheatFrom = nonEmpty(am.ModelLabel, nonEmpty(am.ModelRequested, "default"))
-						if newLabel, escalated := m.escalateMemberForTaskWithOptionsLocked(ls, autoReclaimAssignee, escReason, rec, jumpToCeiling, req.liveCodexModels); escalated {
-							if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil && cur.AnnealBlockedGen < nextGen {
-								if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(cur), nextGen); err == nil {
-									*cur = *next
-								}
-							}
-							am = ls.aggregate.Member(autoReclaimAssignee)
-							tag := "re-heated"
-							if req.finalTopRungReheat {
-								tag = "final-reheat"
-								finalReheatApplied = true
-								finalReheatTo = newLabel
-							} else if autoReclaimAssignee == priorAssignee || (jumpToCeiling && am != nil && am.AnnealStep == 0) {
-								tag = "auto-escalated"
-							}
-							reclaimReason += fmt.Sprintf(" [%s @%s -> %s]", tag, autoReclaimAssignee, newLabel)
-							ls.dirtySet.MarkMember(autoReclaimAssignee)
-						}
-					}
-				}
-			}
-		}
-		leaseHeld := false
-		if !memberBypassesLocalPathIndex(am) && m != nil && m.pathIndex != nil && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
-			acquired, conflict, aff, pErr := m.pathIndex.ReclaimOrQueueWrite(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, autoReclaimAssignee))
-			affectedSwarms = append(affectedSwarms, aff...)
-			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
-			if pErr != nil {
-				return nil, unlocked, wakes, affectedSwarms, fmt.Errorf("resolved %q as reject, but auto_reclaim path validation failed: %w", taskName, pErr)
-			}
-			if !acquired {
-				// Park cleanly in TaskStatusWaitingPaths with writer preference (pendingWriters already registered).
-				var queueErr error
-				rec, queueErr = ls.aggregate.QueueTaskRework(taskName, lifecycle.VersionOf(rec), opTok, caller, autoReclaimAssignee, autoReclaimWitnesses, reclaimReason, now)
-				if queueErr != nil {
-					return nil, unlocked, wakes, affectedSwarms, queueErr
-				}
-				ls.aggregate.Touch(now)
-				ls.dirtySet.MarkMeta()
-				ls.dirtySet.MarkTask(taskName)
-				conflictDesc := "active path lease"
-				if conflict != nil {
-					conflictDesc = fmt.Sprintf("%q held by @%s on %q", conflict.TaskName, conflict.Assignee, conflict.Path)
-				}
-				_, _ = m.appendBoardLocked(ls, BoardEntry{
-					Kind:     BoardKindCommitment,
-					Action:   "task_waiting_paths",
-					Author:   caller,
-					TaskName: taskName,
-					Text:     fmt.Sprintf("Queued gen %d rework for %q (assignee=@%s) in waiting_paths pending %s", rec.Generation+1, taskName, autoReclaimAssignee, conflictDesc),
-					Head:     finalHead,
-					Meta: map[string]string{
-						"assignee": autoReclaimAssignee,
-						"status":   TaskStatusWaitingPaths,
-					},
-				})
-				if req.finalTopRungReheat {
-					rec = m.recordFinalTopRungReheatLocked(ls, rec, caller, autoReclaimAssignee, finalReheatFrom, finalReheatTo, finalHead, finalReheatApplied, req.isInfraRetry, opTok)
-				}
-				if !deferPersist {
-					m.scheduleDirtyFlushLocked(ls)
-				}
-				return rec, unlocked, wakes, affectedSwarms, nil
-			}
-			leaseHeld = true
-		} else if m != nil && m.pathIndex != nil {
-			affectedSwarms = append(affectedSwarms, m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), taskName)...)
-			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
-		}
-
-		// Guided assignments retain their pins even if the new claim fails.
-		// Legacy claims can replace the previous generation's reviewers.
-		var prepareErr error
-		rec, prepareErr = ls.aggregate.PrepareTaskReclaim(taskName, lifecycle.VersionOf(rec), opTok, guidedReviewEnabledForSwarm(ls))
-		if prepareErr != nil {
-			return nil, unlocked, wakes, affectedSwarms, prepareErr
-		}
-		reclaimed, wk, claimErr := m.claimTaskLocked(ls, caller, ClaimTaskRequest{
-			SwarmID:   ls.aggregate.SwarmID(),
-			TaskName:  taskName,
-			Assignee:  autoReclaimAssignee,
-			Witnesses: autoReclaimWitnesses,
-		}, deferPersist, reclaimReason, opTok, leaseHeld)
-		if claimErr != nil {
-			return nil, unlocked, wakes, affectedSwarms, fmt.Errorf("resolved %q as reject, but auto_reclaim failed: %w", taskName, claimErr)
-		}
-		if wk != nil {
-			wakes = append(wakes, *wk)
-		}
-		if req.finalTopRungReheat {
-			reclaimed = m.recordFinalTopRungReheatLocked(ls, reclaimed, caller, autoReclaimAssignee, finalReheatFrom, finalReheatTo, finalHead, finalReheatApplied, req.isInfraRetry, opTok)
-		}
-		if autoReclaimAssignee != "" && autoReclaimAssignee != priorAssignee {
-			ls.pruneTaskSubscriptionsLocked(taskName)
-		}
-		ls.aggregate.Touch(now)
-		if !deferPersist {
-			m.scheduleDirtyFlushLocked(ls)
-		}
-		return reclaimed, unlocked, wakes, affectedSwarms, nil
-	} else {
-		var clearErr error
-		rec, clearErr = ls.aggregate.RecordReclaimIntent(taskName, lifecycle.VersionOf(rec), opTok, nil)
-		if clearErr != nil {
-			return nil, unlocked, wakes, affectedSwarms, clearErr
-		}
-		if m != nil && m.pathIndex != nil {
-			affectedSwarms = append(affectedSwarms, m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), taskName)...)
-			m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
-		}
-		if outcome == "reject" && req.WakeAssignee && priorAssignee != "" {
-			if am := ls.aggregate.Member(priorAssignee); am != nil && am.State != MemberStateKilled && am.ConversationID != "" {
-				wakes = append(wakes, wakeRequest{
-					swarmID:    ls.aggregate.SwarmID(),
-					memberName: priorAssignee,
-					convID:     am.ConversationID,
-					modelEnum:  am.ModelEnum,
-					seq:        ls.aggregate.BoardSeq(),
-					reason:     fmt.Sprintf("task %q rejected: %s", taskName, nonEmpty(req.Reason, "awaiting re-lease")),
-					commitment: true,
-				})
-			}
-		}
+		return m.autoReclaimRejectedTaskLocked(ls, caller, taskName, priorAssignee, finalHead, autoReclaimAssignee, autoReclaimWitnesses, dissentNotes, rec, unlocked, req, deferRework, deferPersist, opTok, now)
 	}
-
-	// Auto-attest any open Accord with a deferred EvidenceSlot referencing this finalized task,
-	// prune completed task:<name> / witness:<name> subscriptions, and clear split calibration.
-	if outcome != "reject" || (!req.AutoReclaim && (effectiveDisposition == "renegotiate" || effectiveDisposition == "refuse")) {
-		var clearErr error
-		rec, clearErr = ls.aggregate.ClearTaskCalibration(taskName, lifecycle.VersionOf(rec), opTok)
-		if clearErr != nil {
+	var clearErr error
+	if rec, clearErr = ls.aggregate.RecordReclaimIntent(taskName, lifecycle.VersionOf(rec), opTok, nil); clearErr != nil {
+		return nil, unlocked, wakes, affectedSwarms, clearErr
+	}
+	affectedSwarms = append(affectedSwarms, m.releaseTaskPathsAndNotifyLocked(ls, taskName)...)
+	am := ls.aggregate.Member(priorAssignee)
+	pf, _ := reviewsettle.TryAppEvalResolvePostFlags(outcome, req.AutoReclaim, effectiveDisposition, true, req.WakeAssignee, "", "", priorAssignee != "", am != nil && am.State != MemberStateKilled, am != nil && am.ConversationID != "", false, false)
+	if pf.WakeRejectedAssignee {
+		wakes = append(wakes, wakeRequest{swarmID: ls.aggregate.SwarmID(), memberName: priorAssignee, convID: am.ConversationID, modelEnum: am.ModelEnum, seq: ls.aggregate.BoardSeq(), reason: fmt.Sprintf("task %q rejected: %s", taskName, nonEmpty(req.Reason, "awaiting re-lease")), commitment: true})
+	}
+	if pf.ClearCalibration {
+		if rec, clearErr = ls.aggregate.ClearTaskCalibration(taskName, lifecycle.VersionOf(rec), opTok); clearErr != nil {
 			return nil, unlocked, wakes, affectedSwarms, clearErr
 		}
 		ls.pruneTaskSubscriptionsLocked(taskName)
 	}
-
-	// Drain any same-swarm waiting_paths reclaims first (writer preference); auto-dispatch
-	// of unlocked tasks runs off-lock in runPostSettlementAutoDispatch after releasing ls.mu.
-	if !deferUnlock && (outcome == "accept" || outcome == "incomplete" || outcome == "breach") {
+	if !deferUnlock && valOut.ShouldDrainWaitingPaths {
 		wakes = append(wakes, m.drainWaitingPathsLocked(ls, deferPersist)...)
 	}
-
 	ls.aggregate.Touch(now)
 	if !deferPersist {
 		m.scheduleDirtyFlushLocked(ls)
 	}
 	return rec, unlocked, wakes, affectedSwarms, nil
+}
+
+func (m *Manager) buildSettlementBoardTextMeta(_ *liveSwarm, taskName, outcome, effDisp string, req ResolveTaskRequest, res nex.TaskResult, rec *TaskRecord, unlocked, succ []string, infraIncomplete bool, journal *taskJournal) (string, map[string]string) {
+	sb, _ := reviewsettle.TryAppEvalSettleBoardFlags(outcome, effDisp, int64(len(succ)), int64(len(unlocked)), req.AutoReclaim, infraIncomplete)
+	msg := fmt.Sprintf("Finalized task %q -> %s (handoff verified offline)", taskName, strings.ToUpper(string(res.Outcome)))
+	meta := map[string]string{"outcome": string(res.Outcome), "result_hash": shortStr(rec.ResultHash, 16), "channel": "task:" + taskName}
+	if sb.ShowDisposition {
+		msg += fmt.Sprintf(" [disposition=%s]", effDisp)
+	}
+	if effDisp != "" {
+		meta["disposition"] = effDisp
+	}
+	if sb.ShowSuccessorSpecs {
+		msg += fmt.Sprintf(" [successor_specs=%d]", len(succ))
+		meta["successor_specs"] = strings.Join(succ, ",")
+	}
+	if sb.ShowUnlocked {
+		msg += fmt.Sprintf("; unlocked downstream task(s): %s", strings.Join(unlocked, ", "))
+	}
+	if sb.ShowRejectHint {
+		msg += " (call nex_task_claim or resolve with auto_reclaim=true to issue gen+1)"
+	}
+	if req.AutoSettled {
+		meta["auto_settled"] = "true"
+	}
+	if req.isInfraRetry {
+		meta["infra_retry"] = "true"
+	}
+	if sb.InfraReclaimNote {
+		meta["infra_incomplete_reclaim"] = "true"
+		msg += " (infra failure closed as incomplete without witness review; retrying gen+1)"
+	}
+	if req.reworkExhausted {
+		meta["rework_exhausted"] = "true"
+	}
+	if journal != nil {
+		meta["operation_id"] = journal.record.OperationID
+	}
+	return msg, meta
+}
+
+func resolveValidationErr(taskName, outcome string, req ResolveTaskRequest, rec *TaskRecord, succ []string, valOut reviewsettle.F5ResolveValidationOut) error {
+	if valOut.ErrCode == 6 && int(valOut.ErrArgIdx) < len(req.SuccessorSpecs) {
+		return fmt.Errorf("invalid successor_specs hash %q (want 64-char lowercase hex SHA-256)", req.SuccessorSpecs[valOut.ErrArgIdx])
+	}
+	if valOut.ErrCode == 7 && int(valOut.ErrArgIdx) < len(succ) {
+		return fmt.Errorf("duplicate successor_specs hash %q", succ[valOut.ErrArgIdx])
+	}
+	msgs := map[int64]string{
+		1:  fmt.Sprintf("task %q has no active lease to resolve", taskName),
+		2:  fmt.Sprintf("invalid resolve outcome %q (want accept, reject, breach, or incomplete)", req.Outcome),
+		3:  fmt.Sprintf("task %q has no StageReport yet (use outcome=incomplete to close without a report)", taskName),
+		4:  fmt.Sprintf("invalid resolve disposition %q (want continue, retry, renegotiate, or refuse)", req.Disposition),
+		5:  fmt.Sprintf("successor_specs supports at most %d entries (got %d)", maxReturnSuccessorSpecs, valOut.ErrArgIdx),
+		8:  "disposition and successor_specs require outcome accept, reject, or breach (not incomplete)",
+		9:  fmt.Sprintf("auto_reclaim=true cannot be combined with disposition=%q", valOut.EffectiveDisposition),
+		11: fmt.Sprintf("task %q blocked by safety hold: %s", taskName, nonEmpty(rec.ReviewSlotState.SafetyHoldReason, rec.HoldReason)),
+		12: fmt.Sprintf("task %q requires witness review before %q settlement", taskName, outcome),
+	}
+	if msg := msgs[valOut.ErrCode]; msg != "" {
+		return errors.New(msg)
+	}
+	return fmt.Errorf("invalid resolve input (code=%d)", valOut.ErrCode)
+}
+
+func runResolveNexumIO(ls *liveSwarm, taskName, priorAssignee, resolverName, methodHash string, manifestClaims []string, resolveInput lifecycle.ResolveCommit, slotRecSnap *TaskRecord, outcome, effDisp, reason string, infraIncomplete bool, obs modelguide.Observation, durable bool, observeHandoff func(nex.TaskHandoffV3, string, string)) (lifecycle.ResolveReceipt, string, string, error) {
+	stores, _, releaseStores, err := ls.residency.Acquire()
+	if err != nil {
+		return lifecycle.ResolveReceipt{}, "", "", fmt.Errorf("acquire swarm stores for resolve %q: %w", taskName, err)
+	}
+	defer releaseStores()
+	var arts commitment.ResolveArtifacts = ls.artifacts
+	if durable {
+		arts = durableSettlementArtifacts{ls.artifacts}
+	}
+	if observeHandoff == nil {
+		observeHandoff = ls.projectHandoff
+	}
+	adapter := commitment.ResolveAdapter{
+		Observe: observeHandoff, Protocols: stores.Protocols, Coordination: stores.Coordination, Goals: stores.Goals,
+		Artifacts: arts, Claims: ls.vault, MethodHash: methodHash, ManifestClaims: manifestClaims,
+		Coordinator: memberSigner{ls.vault, RoleCoordinator}, Worker: memberSigner{ls.vault, priorAssignee}, Resolver: memberSigner{ls.vault, resolverName},
+	}
+	if stores.ShardedGoals != nil {
+		adapter.Complete = WrapShardedGoalStore(stores.ShardedGoals, "swarm")
+	}
+	var slotSettDig, slotSettArtDig string
+	if slotRecSnap != nil && slotRecSnap.ReviewSlotState != nil && outcome != "incomplete" && !infraIncomplete {
+		expOut, expFinH := nex.TaskAccepted, resolveInput.AttemptHeight
+		if outcome != "accept" {
+			expOut = nex.TaskRejected
+		}
+		if expFinH >= resolveInput.ReturnByHeight && resolveInput.ReturnByHeight > 1 {
+			expFinH = resolveInput.ReturnByHeight - 1
+		}
+		var sErr error
+		slotSettDig, slotSettArtDig, sErr = buildAndPersistReviewSlotSettlement(ls, stores, arts, slotRecSnap, expOut, expFinH, outcome, effDisp, reason)
+		if sErr != nil && outcome == "accept" {
+			return lifecycle.ResolveReceipt{}, "", "", sErr
+		}
+	}
+	receipt, err := adapter.CommitResolve(resolveInput)
+	if err == nil {
+		ls.recordGuideOutcome(obs, receipt.FinalHead)
+	}
+	return receipt, slotSettDig, slotSettArtDig, err
+}
+
+func (m *Manager) autoReclaimRejectedTaskLocked(ls *liveSwarm, caller, taskName, priorAssignee, finalHead, autoReclaimAssignee string, autoReclaimWitnesses, dissentNotes []string, rec *TaskRecord, unlocked []string, req ResolveTaskRequest, deferRework, deferPersist bool, opTok uint64, now time.Time) (*TaskRecord, []string, []wakeRequest, []string, error) {
+	var wakes []wakeRequest
+	var affectedSwarms []string
+	var finalReheatFrom, finalReheatTo string
+	var finalReheatApplied bool
+	reclaimReason := fmt.Sprintf("task %q rejected (gen %d) and re-leased as gen %d: %s", taskName, rec.Generation, rec.Generation+1, nonEmpty(req.Reason, "revise per witness feedback"))
+	if len(dissentNotes) > 0 {
+		reclaimReason += " | Dissent: " + strings.Join(dissentNotes, "; ")
+	}
+	if !deferRework && m.reworkAssigneeUnavailableLocked(ls, rec, autoReclaimAssignee) {
+		if picked, wits, defR, _ := m.resolveAutoReclaimTargetLocked(ls, rec, autoReclaimAssignee, priorAssignee, strings.TrimSpace(req.ReassignTo) != "", req.AutoSettled); !defR && len(wits) > 0 {
+			autoReclaimAssignee, autoReclaimWitnesses = picked, wits
+		} else {
+			deferRework = true
+		}
+	}
+	finish := func(outRec *TaskRecord) (*TaskRecord, []string, []wakeRequest, []string, error) {
+		ls.aggregate.Touch(now)
+		if !deferPersist {
+			m.scheduleDirtyFlushLocked(ls)
+		}
+		return outRec, unlocked, wakes, affectedSwarms, nil
+	}
+	if deferRework {
+		affectedSwarms = append(affectedSwarms, m.deferRejectedTaskReadyLocked(ls, rec, caller, reclaimReason, now, opTok)...)
+		if req.finalTopRungReheat {
+			if marked, mErr := ls.aggregate.MarkTaskFinalReheatGranted(taskName, lifecycle.VersionOf(rec), opTok); mErr == nil && marked != nil {
+				rec = marked
+				ls.dirtySet.MarkTask(taskName)
+			}
+		}
+		return finish(rec)
+	}
+	if am := ls.aggregate.Member(autoReclaimAssignee); am != nil {
+		escPlan, epErr := reviewsettle.TryAppEvalReworkEscalatePlan(
+			true, int64(rec.Generation), int64(am.AnnealBlockedGen), int64(am.AnnealStep),
+			int64(rec.CodeReworkCount), int64(rec.InfraRetryCount), req.isInfraRetry,
+			req.finalTopRungReheat, req.autoEscalateOnRework,
+			isSpecDefectOrMissingFileDissent(rec, req.dissentAssessment), isTrivialReadOnlyScoutMemberOrTask(am, rec),
+			shouldJumpToCeilingOnDissentLocked(ls, rec), autoReclaimAssignee == priorAssignee,
+		)
+		if epErr != nil {
+			return nil, unlocked, wakes, affectedSwarms, epErr
+		}
+		nextGen := uint64(escPlan.NextGen)
+		setBlock := func(mRec *MemberRecord) {
+			if mRec != nil {
+				if next, err := ls.aggregate.SetAnnealBlock(lifecycle.ObserveEnrollment(mRec), nextGen); err == nil {
+					*mRec = *next
+				}
+			}
+		}
+		if escPlan.SetAnnealBlock {
+			setBlock(am)
+			ls.dirtySet.MarkMember(autoReclaimAssignee)
+		}
+		if escPlan.DoInfraCascade && m.maybeCascadeRemoteWorkerForDispatchLocked(ls, am, taskName) {
+			am = ls.aggregate.Member(autoReclaimAssignee)
+			reclaimReason += fmt.Sprintf(" [quota-cascaded @%s -> %s]", autoReclaimAssignee, am.ModelLabel)
+		}
+		if escPlan.TryEscalate {
+			escReason := fmt.Sprintf("blocking witness dissent on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
+			if req.finalTopRungReheat {
+				escReason = fmt.Sprintf("final rework-exhausted top-rung re-heat on %q (gen %d->%d)", taskName, rec.Generation, nextGen)
+			}
+			finalReheatFrom = nonEmpty(am.ModelLabel, nonEmpty(am.ModelRequested, "default"))
+			if newLabel, escalated := m.escalateMemberForTaskWithOptionsLocked(ls, autoReclaimAssignee, escReason, rec, escPlan.JumpToCeiling, req.liveCodexModels); escalated {
+				if cur := ls.aggregate.Member(autoReclaimAssignee); cur != nil && cur.AnnealBlockedGen < nextGen {
+					setBlock(cur)
+				}
+				am = ls.aggregate.Member(autoReclaimAssignee)
+				tag := []string{"re-heated", "final-reheat", "auto-escalated"}[escPlan.EscalateTagMode]
+				if escPlan.EscalateTagMode == 1 {
+					finalReheatApplied, finalReheatTo = true, newLabel
+				}
+				reclaimReason += fmt.Sprintf(" [%s @%s -> %s]", tag, autoReclaimAssignee, newLabel)
+				ls.dirtySet.MarkMember(autoReclaimAssignee)
+			}
+		}
+	}
+	leaseHeld := false
+	if am := ls.aggregate.Member(autoReclaimAssignee); !memberBypassesLocalPathIndex(am) && m != nil && m.pathIndex != nil && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
+		acquired, conflict, aff, pErr := m.pathIndex.ReclaimOrQueueWrite(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, autoReclaimAssignee))
+		affectedSwarms = append(affectedSwarms, aff...)
+		m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
+		if pErr != nil {
+			return nil, unlocked, wakes, affectedSwarms, fmt.Errorf("resolved %q as reject, but auto_reclaim path validation failed: %w", taskName, pErr)
+		}
+		if !acquired {
+			var queueErr error
+			if rec, queueErr = ls.aggregate.QueueTaskRework(taskName, lifecycle.VersionOf(rec), opTok, caller, autoReclaimAssignee, autoReclaimWitnesses, reclaimReason, now); queueErr != nil {
+				return nil, unlocked, wakes, affectedSwarms, queueErr
+			}
+			ls.dirtySet.MarkMeta()
+			ls.dirtySet.MarkTask(taskName)
+			desc := "active path lease"
+			if conflict != nil {
+				desc = fmt.Sprintf("%q held by @%s on %q", conflict.TaskName, conflict.Assignee, conflict.Path)
+			}
+			m.emitBoardLocked(ls, BoardKindCommitment, "task_waiting_paths", caller, taskName, "", "", "", "", finalHead,
+				fmt.Sprintf("Queued gen %d rework for %q (assignee=@%s) in waiting_paths pending %s", rec.Generation+1, taskName, autoReclaimAssignee, desc),
+				map[string]string{"assignee": autoReclaimAssignee, "status": TaskStatusWaitingPaths})
+			if req.finalTopRungReheat {
+				rec = m.recordFinalTopRungReheatLocked(ls, rec, caller, autoReclaimAssignee, finalReheatFrom, finalReheatTo, finalHead, finalReheatApplied, req.isInfraRetry, opTok)
+			}
+			return finish(rec)
+		}
+		leaseHeld = true
+	} else {
+		affectedSwarms = append(affectedSwarms, m.releaseTaskPathsAndNotifyLocked(ls, taskName)...)
+	}
+	var prepareErr error
+	if rec, prepareErr = ls.aggregate.PrepareTaskReclaim(taskName, lifecycle.VersionOf(rec), opTok, guidedReviewEnabledForSwarm(ls)); prepareErr != nil {
+		return nil, unlocked, wakes, affectedSwarms, prepareErr
+	}
+	reclaimed, wk, claimErr := m.claimTaskLocked(ls, caller, ClaimTaskRequest{SwarmID: ls.aggregate.SwarmID(), TaskName: taskName, Assignee: autoReclaimAssignee, Witnesses: autoReclaimWitnesses}, deferPersist, reclaimReason, opTok, leaseHeld)
+	if claimErr != nil {
+		return nil, unlocked, wakes, affectedSwarms, fmt.Errorf("resolved %q as reject, but auto_reclaim failed: %w", taskName, claimErr)
+	}
+	if wk != nil {
+		wakes = append(wakes, *wk)
+	}
+	if req.finalTopRungReheat {
+		reclaimed = m.recordFinalTopRungReheatLocked(ls, reclaimed, caller, autoReclaimAssignee, finalReheatFrom, finalReheatTo, finalHead, finalReheatApplied, req.isInfraRetry, opTok)
+	}
+	if autoReclaimAssignee != "" && autoReclaimAssignee != priorAssignee {
+		ls.pruneTaskSubscriptionsLocked(taskName)
+	}
+	return finish(reclaimed)
 }
 
 func (m *Manager) recordFinalTopRungReheatLocked(ls *liveSwarm, rec *TaskRecord, caller, assignee, fromModel, toModel, head string, escalated, isInfraRetry bool, opTok uint64) *TaskRecord {
@@ -808,23 +687,10 @@ func (m *Manager) recordFinalTopRungReheatLocked(ls *liveSwarm, rec *TaskRecord,
 			budgetKind = "infra_retry_budget"
 		}
 		_, _ = m.appendBoardLocked(ls, BoardEntry{
-			Kind:     BoardKindSystem,
-			Action:   "rework_final_reheat",
-			Author:   nonEmpty(caller, RoleCoordinator),
-			TaskName: rec.Name,
-			Channel:  "task:" + rec.Name,
-			Text: fmt.Sprintf("Granted single final top-rung re-heat for %q (gen=%d, assignee=@%s, %s -> %s) upon %s exhaustion",
-				rec.Name, rec.Generation, assignee, fromModel, toModel, budgetKind),
-			Head: head,
-			Meta: map[string]string{
-				"assignee":     assignee,
-				"from_model":   fromModel,
-				"to_model":     toModel,
-				"generation":   fmt.Sprintf("%d", rec.Generation),
-				"budget_kind":  budgetKind,
-				"auto_settled": "true",
-				"channel":      "task:" + rec.Name,
-			},
+			Kind: BoardKindSystem, Action: "rework_final_reheat", Author: nonEmpty(caller, RoleCoordinator),
+			TaskName: rec.Name, Channel: "task:" + rec.Name, Head: head,
+			Text: fmt.Sprintf("Granted single final top-rung re-heat for %q (gen=%d, assignee=@%s, %s -> %s) upon %s exhaustion", rec.Name, rec.Generation, assignee, fromModel, toModel, budgetKind),
+			Meta: map[string]string{"assignee": assignee, "from_model": fromModel, "to_model": toModel, "generation": fmt.Sprintf("%d", rec.Generation), "budget_kind": budgetKind, "auto_settled": "true", "channel": "task:" + rec.Name},
 		})
 	}
 	return rec
@@ -876,55 +742,33 @@ func (m *Manager) selectIndependentReworkWitnessesWithErrLocked(ls *liveSwarm, r
 		wits = selected
 	} else if rec != nil {
 		for _, wn := range rec.RequiredWitnesses {
-			if wn == assignee {
-				continue
+			if ls.isEligibleDisjointWitnessLocked(wn, assignee, am) {
+				wits = append(wits, wn)
 			}
-			wm := ls.aggregate.Member(wn)
-			if wm == nil || wm.State == MemberStateKilled || wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role) {
-				continue
-			}
-			if !ls.isCrossTreeWitnessDisjointLocked(wn, wm.PublicID, wm.ConversationID, am) {
-				continue
-			}
-			wits = append(wits, wn)
 		}
 	}
 	if len(wits) == 0 {
 		wits = m.selectWitnessesLocked(ls, &TaskRecord{}, assignee, ClaimTaskRequest{})
 	}
-	if len(wits) == 0 || slices.Contains(wits, assignee) {
+	if len(wits) == 0 || slices.ContainsFunc(wits, func(wn string) bool { return !ls.isEligibleDisjointWitnessLocked(wn, assignee, am) }) {
 		return nil, false, nil
-	}
-	for _, wn := range wits {
-		if ls.depth > 0 && wn == RoleCoordinator {
-			return nil, false, nil
-		}
-		wm := ls.aggregate.Member(wn)
-		if wm == nil || wm.State == MemberStateKilled || wm.Role == RolePlanner || IsAttenuatedSubRole(wm.Role) {
-			return nil, false, nil
-		}
-		if !ls.isCrossTreeWitnessDisjointLocked(wn, wm.PublicID, wm.ConversationID, am) {
-			return nil, false, nil
-		}
 	}
 	return wits, true, nil
 }
 
 func (m *Manager) findIdleReworkWorkerLocked(ls *liveSwarm, rec *TaskRecord, excludeMember string) *MemberRecord {
 	return m.bestIdleReworkWorkerLocked(ls, rec, excludeMember, func(name string) bool {
-		if _, _, hasID, err := ls.vault.Identity(name); err != nil || !hasID {
-			return false
-		}
-		_, ok := m.selectIndependentReworkWitnessesLocked(ls, rec, name)
-		return ok
+		_, _, hasID, err := ls.vault.Identity(name)
+		_, witOK := m.selectIndependentReworkWitnessesLocked(ls, rec, name)
+		return err == nil && hasID && witOK
 	})
 }
 
 func (m *Manager) deferRejectedTaskReadyLocked(ls *liveSwarm, rec *TaskRecord, caller, reason string, now time.Time, token uint64) []string {
-	var affected []string
 	if ls == nil || !ls.aggregate.Hydrated() || rec == nil {
 		return nil
 	}
+	var affected []string
 	if m != nil && m.pathIndex != nil {
 		affected = append(affected, m.pathIndex.ReleaseTask(ls.aggregate.SwarmID(), rec.Name)...)
 		m.notifyWorkspaceLeaseChanged(ls.aggregate.SwarmID(), ls.aggregate.WorkspaceURIs())
@@ -933,42 +777,117 @@ func (m *Manager) deferRejectedTaskReadyLocked(ls *liveSwarm, rec *TaskRecord, c
 	if updateErr != nil {
 		return affected
 	}
-	*rec = *updated // detached caller view
-	if ls.aggregate.AutoDispatch() && m != nil && m.pathIndex != nil && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
-		m.pathIndex.RegisterWaitingTask(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, ""))
+	*rec = *updated
+	if ls.aggregate.AutoDispatch() {
+		registerWaitingTaskPathsLocked(m, ls, rec, nil)
 	}
 	deferReason := "avoided stacking dual active lease"
 	if m.hasObligationsLocked(ls) {
 		deferReason = "no eligible worker for immediate rework"
 	}
-	_, _ = m.appendBoardLocked(ls, BoardEntry{
-		Kind:     BoardKindCommitment,
-		Action:   "task_rework_deferred",
-		Author:   nonEmpty(caller, RoleCoordinator),
-		TaskName: rec.Name,
-		Channel:  "task:" + rec.Name,
-		Text:     fmt.Sprintf("Deferred gen %d rework for %q to ready queue (%s): %s", rec.Generation+1, rec.Name, deferReason, truncateText(reason, 220)),
-		Head:     rec.ProtocolHead,
-		Meta: map[string]string{
-			"status":     TaskStatusUnclaimed,
-			"generation": fmt.Sprintf("%d", rec.Generation+1),
-		},
-	})
+	m.emitBoardLocked(ls, BoardKindCommitment, "task_rework_deferred", nonEmpty(caller, RoleCoordinator), rec.Name, "", "task:"+rec.Name, "", rec.ProtocolHead, rec.ProtocolHead,
+		fmt.Sprintf("Deferred gen %d rework for %q to ready queue (%s): %s", rec.Generation+1, rec.Name, deferReason, truncateText(reason, 220)),
+		map[string]string{"status": TaskStatusUnclaimed, "generation": fmt.Sprintf("%d", rec.Generation+1)})
 	ls.dirtySet.MarkMeta()
 	ls.dirtySet.MarkTask(rec.Name)
 	return affected
 }
 
-func (ls *liveSwarm) allTasksTerminalLocked() bool {
-	return allTasksTerminalWithSurgeryLocked(ls)
+func (ls *liveSwarm) allTasksTerminalLocked() bool { return allTasksTerminalWithSurgeryLocked(ls) }
+func (ls *liveSwarm) hasOpenAccordsLocked() bool {
+	return ls != nil && ls.aggregate.Hydrated() && ls.aggregate.Accords().HasOpen()
 }
 
-// hasOpenAccordsLocked reports whether any Accord in ls is still in AccordPhaseOpen.
-func (ls *liveSwarm) hasOpenAccordsLocked() bool {
-	if ls == nil || !ls.aggregate.Hydrated() {
-		return false
+func (m *Manager) resolveAutoReclaimTargetLocked(ls *liveSwarm, rec *TaskRecord, target, fallback string, explicitReassign, autoSettled bool) (string, []string, bool, error) {
+	chosen := nonEmpty(target, fallback)
+	unavail := m.reworkAssigneeUnavailableLocked(ls, rec, chosen)
+	var idle *MemberRecord
+	if unavail && (autoSettled || !explicitReassign) {
+		idle = m.findIdleReworkWorkerLocked(ls, rec, chosen)
+		if idle != nil {
+			chosen = idle.Name
+		}
 	}
-	return ls.aggregate.Accords().HasOpen()
+	am, exists := ls.aggregate.LookupMember(chosen)
+	hasID := false
+	if exists && ls.vault != nil {
+		_, _, hasID, _ = ls.vault.Identity(chosen)
+	}
+	var wits []string
+	var wOK bool
+	var wErr error
+	if exists && am.State != MemberStateKilled && hasID {
+		wits, wOK, wErr = m.selectIndependentReworkWitnessesWithErrLocked(ls, rec, chosen)
+	}
+	arOut, arErr := reviewsettle.TryAppEvalAutoReclaimTarget(explicitReassign, autoSettled, unavail, idle != nil, exists, exists && am.State == MemberStateKilled, hasID, wOK)
+	if arErr != nil {
+		return "", nil, false, arErr
+	}
+	if arOut.DeferRework {
+		return chosen, nil, true, nil
+	}
+	switch arOut.ErrCode {
+	case 1:
+		return "", nil, false, fmt.Errorf("auto_reclaim assignee @%s not found", chosen)
+	case 2:
+		return "", nil, false, fmt.Errorf("auto_reclaim assignee @%s is killed", chosen)
+	case 3:
+		return "", nil, false, fmt.Errorf("auto_reclaim assignee @%s identity missing", chosen)
+	case 4:
+		if wErr != nil {
+			return "", nil, false, fmt.Errorf("auto_reclaim blocked for assignee @%s: %w", chosen, wErr)
+		}
+		return "", nil, false, fmt.Errorf("auto_reclaim cannot satisfy Nexum witness independence for assignee @%s", chosen)
+	}
+	return chosen, wits, false, nil
+}
+
+func (m *Manager) authorizeResolveLocked(ls *liveSwarm, caller string, acceptAll bool, items []ResolveTaskRequest) error {
+	outs := make([]string, len(items))
+	for i, it := range items {
+		outs[i] = strings.ToLower(strings.TrimSpace(it.Outcome))
+	}
+	for start := 0; start < len(outs) || (start == 0 && len(outs) == 0); start += 1024 {
+		end := min(start+1024, len(outs))
+		ok, err := reviewsettle.TryAppEvalResolveAuth(caller == RoleCoordinator, canPerformDagSurgery(ls.aggregate.Member(caller)), acceptAll, outs[start:end])
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("only @coordinator may resolve or close tasks")
+		}
+		if end >= len(outs) {
+			break
+		}
+	}
+	return nil
+}
+
+func collectRemoteCancelsForResolveLocked(ls *liveSwarm, taskName, outcome string) ([]RemoteTaskCancelRequest, string) {
+	existing := ls.aggregate.Task(strings.TrimSpace(taskName))
+	if existing == nil {
+		return nil, ""
+	}
+	var cancels []RemoteTaskCancelRequest
+	reason := "coordinator_resolve_" + strings.ToLower(strings.TrimSpace(outcome))
+	addRemote := func(memberName string) {
+		if m := ls.aggregate.Member(memberName); m != nil && m.Transport == TransportComlink && m.ComlinkPeer != "" {
+			cancels = append(cancels, RemoteTaskCancelRequest{
+				SwarmID: ls.aggregate.SwarmID(), Peer: m.ComlinkPeer, MemberName: m.Name,
+				TaskName: existing.Name, Generation: existing.Generation, ConvID: m.ConversationID, Reason: reason,
+			})
+		}
+	}
+	if existing.Status == TaskStatusActive && existing.Assignee != "" {
+		addRemote(existing.Assignee)
+	} else if existing.Status == TaskStatusReported {
+		for _, wn := range existing.RequiredWitnesses {
+			if !slices.ContainsFunc(existing.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+				addRemote(wn)
+			}
+		}
+	}
+	return cancels, existing.Status
 }
 
 // ResolveTask executes ProtocolVersionV3 resolve+return via ProtocolV3Store.Finalize,
@@ -980,86 +899,36 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 		return nil, err
 	}
 	ls.mu.Lock()
-	if caller != RoleCoordinator && (!isSurgeryResolveOutcome(req.Outcome) || !canPerformDagSurgery(ls.aggregate.Member(caller))) {
+	if authErr := m.authorizeResolveLocked(ls, caller, false, []ResolveTaskRequest{req}); authErr != nil {
 		ls.mu.Unlock()
-		return nil, errors.New("only @coordinator may resolve or close tasks")
+		return nil, authErr
 	}
-	var cancelRemotes []RemoteTaskCancelRequest
-	var priorStatus string
-	if existing := ls.aggregate.Task(strings.TrimSpace(req.TaskName)); existing != nil {
-		priorStatus = existing.Status
-		reason := "coordinator_resolve_" + strings.ToLower(strings.TrimSpace(req.Outcome))
-		if existing.Status == TaskStatusActive && existing.Assignee != "" {
-			if am := ls.aggregate.Member(existing.Assignee); am != nil && am.Transport == TransportComlink && am.ComlinkPeer != "" {
-				cancelRemotes = append(cancelRemotes, RemoteTaskCancelRequest{
-					SwarmID:    ls.aggregate.SwarmID(),
-					Peer:       am.ComlinkPeer,
-					MemberName: am.Name,
-					TaskName:   existing.Name,
-					Generation: existing.Generation,
-					ConvID:     am.ConversationID,
-					Reason:     reason,
-				})
-			}
-		} else if existing.Status == TaskStatusReported {
-			for _, wName := range existing.RequiredWitnesses {
-				if slices.ContainsFunc(existing.Reviews, func(r ReviewRecord) bool { return r.Witness == wName }) {
-					continue
-				}
-				if wm := ls.aggregate.Member(wName); wm != nil && wm.Transport == TransportComlink && wm.ComlinkPeer != "" {
-					cancelRemotes = append(cancelRemotes, RemoteTaskCancelRequest{
-						SwarmID:    ls.aggregate.SwarmID(),
-						Peer:       wm.ComlinkPeer,
-						MemberName: wm.Name,
-						TaskName:   existing.Name,
-						Generation: existing.Generation,
-						ConvID:     wm.ConversationID,
-						Reason:     reason,
-					})
-				}
+	cancelRemotes, priorStatus := collectRemoteCancelsForResolveLocked(ls, req.TaskName, req.Outcome)
+	cp, _, wakes, affectedSwarms, err := m.resolveTaskLocked(ls, caller, req, false, false, false, 0)
+	var shouldPostDispatch bool
+	var attestedTasks []string
+	var accepted [][2]string
+	if err == nil && cp != nil {
+		pf, pfErr := reviewsettle.TryAppEvalResolvePostFlags(
+			strings.ToLower(strings.TrimSpace(req.Outcome)), req.AutoReclaim, strings.ToLower(strings.TrimSpace(cp.ResolutionDisposition)),
+			ls.aggregate.AutoDispatch(), false, cp.Status, priorStatus, false, false, false, false, false,
+		)
+		if pfErr == nil {
+			shouldPostDispatch = pf.ShouldPostDispatch
+			if pf.NewlyAccepted {
+				accepted = [][2]string{{cp.Name, cp.Assignee}}
 			}
 		}
+		if shouldAttestDeferredAccordOnResolve(strings.ToLower(strings.TrimSpace(req.Outcome)), req.AutoReclaim, cp.ResolutionDisposition) {
+			attestedTasks = []string{cp.Name}
+		}
 	}
-	cp, _, wakes, affectedSwarms, err := m.resolveTaskLocked(ls, caller, req, false, false, false, 0)
-	shouldPostDispatch := err == nil && ls.aggregate.AutoDispatch() && cp != nil && (cp.Status == TaskStatusAccepted || cp.Status == TaskStatusIncomplete || cp.Status == TaskStatusUnclaimed || cp.Status == TaskStatusSkipped || cp.Status == TaskStatusSuperseded || cp.Status == TaskStatusCancelled)
 	eff := ls.takePostUnlockEffectsLocked()
-	var acceptedTask, acceptedAssignee string
-	if err == nil && cp != nil && cp.Status == TaskStatusAccepted && priorStatus != TaskStatusAccepted {
-		acceptedTask = cp.Name
-		acceptedAssignee = cp.Assignee
-	}
 	ls.mu.Unlock()
-	m.runPostUnlockEffects(eff)
-	if err == nil && cp != nil && shouldAttestDeferredAccordOnResolve(strings.ToLower(strings.TrimSpace(req.Outcome)), req.AutoReclaim, cp.ResolutionDisposition) {
-		m.attestTaskEvidenceIfDeferred(ls, cp.Name)
-	}
-	if acceptedTask != "" {
-		m.NotifyTaskReportedOrAccepted(ls.swarmID, acceptedTask)
-		m.landAcceptedTaskCoWIfActive(context.Background(), ls.swarmID, acceptedTask, acceptedAssignee)
-	}
+	m.finalizeResolvePostUnlock(ls, req.CallerConvID, eff, attestedTasks, accepted, cancelRemotes, priorStatus, cp, wakes, affectedSwarms, shouldPostDispatch, true, err == nil)
 	if err != nil {
 		return nil, err
 	}
-	if len(cancelRemotes) > 0 && cp != nil && cp.Status != priorStatus {
-		for _, cr := range cancelRemotes {
-			go func(cr RemoteTaskCancelRequest) {
-				cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer cCancel()
-				_ = m.cancelRemoteTask(cCtx, cr)
-			}(cr)
-		}
-	}
-	if shouldPostDispatch {
-		m.runPostSettlementAutoDispatch(ls)
-	}
-	if len(affectedSwarms) > 0 {
-		m.scheduleDrainWaitingPathsAndDispatch(affectedSwarms)
-	}
-	m.scheduleActiveConvsSync()
-	for _, wk := range wakes {
-		m.waker.ScheduleEvent(wk)
-	}
-	m.RecordMCPActivity(req.CallerConvID)
 	m.onTurnLoopTaskResolved(ls.swarmID, cp, priorStatus)
 	return cp, nil
 }
@@ -1071,81 +940,39 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	if err != nil {
 		return nil, err
 	}
-
 	ls.mu.Lock()
-	if caller != RoleCoordinator {
-		allSurgery := !req.AcceptAllReviewed && len(req.Tasks) > 0 && canPerformDagSurgery(ls.aggregate.Member(caller))
-		for _, item := range req.Tasks {
-			if !isSurgeryResolveOutcome(item.Outcome) {
-				allSurgery = false
-				break
-			}
-		}
-		if !allSurgery {
-			ls.mu.Unlock()
-			return nil, errors.New("only @coordinator may resolve or close tasks")
-		}
+	if authErr := m.authorizeResolveLocked(ls, caller, req.AcceptAllReviewed, req.Tasks); authErr != nil {
+		ls.mu.Unlock()
+		return nil, authErr
 	}
-	items := make([]ResolveTaskRequest, 0, len(req.Tasks))
-	seen := make(map[string]bool, len(req.Tasks))
+	items, seen := make([]ResolveTaskRequest, 0, len(req.Tasks)), make(map[string]bool, len(req.Tasks))
 	for _, item := range req.Tasks {
 		tn := sanitizeName(item.TaskName)
 		if tn == "" || seen[tn] {
 			continue
 		}
 		seen[tn] = true
-		if item.Reason == "" {
-			item.Reason = req.Reason
-		}
+		item.Reason = nonEmpty(item.Reason, req.Reason)
 		items = append(items, item)
 	}
 	if req.AcceptAllReviewed {
-		for _, tn := range ls.aggregate.TaskOrder() {
-			if seen[tn] {
-				continue
-			}
-			t := ls.aggregate.Task(tn)
-			if t == nil || t.Status != TaskStatusReviewed {
-				continue
-			}
-			// Only auto-accept tasks where every required witness reviewed with no blocking dissent.
-			hasBlockingDissent := false
-			for _, rv := range t.Reviews {
-				if rv.Dissent && isBlockingDissentPolicy(t.DissentPolicy) {
-					hasBlockingDissent = true
-					break
-				}
-			}
-			if hasBlockingDissent {
-				continue
-			}
-			allRev := true
-			for _, rw := range t.RequiredWitnesses {
-				if !slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == rw }) {
-					allRev = false
-					break
-				}
-			}
-			if !allRev {
-				continue
-			}
+		acceptedNames, accErr := selectAcceptAllReviewedChunkedLocked(ls, seen)
+		if accErr != nil {
+			ls.mu.Unlock()
+			return nil, accErr
+		}
+		for _, tn := range acceptedNames {
 			seen[tn] = true
-			items = append(items, ResolveTaskRequest{
-				TaskName: tn,
-				Outcome:  "accept",
-				Reason:   nonEmpty(req.Reason, "batch accepted after independent witness approval"),
-			})
+			items = append(items, ResolveTaskRequest{TaskName: tn, Outcome: "accept", Reason: nonEmpty(req.Reason, "batch accepted after independent witness approval")})
 		}
 	}
 	if len(items) == 0 {
 		ls.mu.Unlock()
 		return &ResolveBatchResult{Resolved: []*TaskRecord{}}, nil
 	}
-
 	res := &ResolveBatchResult{Resolved: make([]*TaskRecord, 0, len(items))}
-	var attestedTasks []string
+	var attestedTasks, affectedSwarms []string
 	var wakes []wakeRequest
-	var affectedSwarms []string
 	single := len(items) == 1
 	for _, item := range items {
 		item.SwarmID, item.CallerConvID = ls.swarmID, req.CallerConvID
@@ -1154,15 +981,11 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", item.TaskName, rErr))
 			continue
 		}
-		res.Resolved = append(res.Resolved, cp)
-		res.UnlockedTasks = append(res.UnlockedTasks, ul...)
-		wakes = append(wakes, wks...)
-		affectedSwarms = append(affectedSwarms, aff...)
+		res.Resolved, res.UnlockedTasks, wakes, affectedSwarms = append(res.Resolved, cp), append(res.UnlockedTasks, ul...), append(wakes, wks...), append(affectedSwarms, aff...)
 		if cp != nil && shouldAttestDeferredAccordOnResolve(strings.ToLower(strings.TrimSpace(item.Outcome)), item.AutoReclaim, cp.ResolutionDisposition) {
 			attestedTasks = append(attestedTasks, cp.Name)
 		}
 	}
-
 	if len(res.Resolved) > 0 {
 		if !single {
 			res.UnlockedTasks = m.unlockDownstreamTasksLocked(ls)
@@ -1182,65 +1005,110 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 			if len(res.UnlockedTasks) > 0 {
 				msg += fmt.Sprintf("; unlocked: %s", strings.Join(res.UnlockedTasks, ", "))
 			}
-			_, _ = m.appendBoardLocked(ls, BoardEntry{
-				Kind:   BoardKindCommitment,
-				Action: "tasks_batch_finalized",
-				Author: caller,
-				Text:   truncateText(msg, 400),
-				Head:   ls.aggregate.NexumPlanHead(),
-				Meta: map[string]string{
-					"count":    fmt.Sprintf("%d", len(res.Resolved)),
-					"unlocked": fmt.Sprintf("%d", len(res.UnlockedTasks)),
-				},
-			})
+			m.emitBoardLocked(ls, BoardKindCommitment, "tasks_batch_finalized", caller, "", "", "", "", ls.aggregate.NexumPlanHead(), ls.aggregate.NexumPlanHead(),
+				truncateText(msg, 400), map[string]string{"count": fmt.Sprintf("%d", len(res.Resolved)), "unlocked": fmt.Sprintf("%d", len(res.UnlockedTasks))})
 		}
 		m.scheduleDirtyFlushLocked(ls)
 	}
 	shouldPostDispatch := len(res.Resolved) > 0 && ls.aggregate.AutoDispatch()
 	eff := ls.takePostUnlockEffectsLocked()
-	type acceptedLandingTarget struct {
-		name     string
-		assignee string
-	}
-	var acceptedTasks []acceptedLandingTarget
+	var acceptedTasks [][2]string
 	for _, cp := range res.Resolved {
 		if cp != nil && cp.Status == TaskStatusAccepted {
-			acceptedTasks = append(acceptedTasks, acceptedLandingTarget{name: cp.Name, assignee: cp.Assignee})
+			acceptedTasks = append(acceptedTasks, [2]string{cp.Name, cp.Assignee})
 		}
 	}
 	ls.mu.Unlock()
-	m.runPostUnlockEffects(eff)
-	for _, atName := range attestedTasks {
-		m.attestTaskEvidenceIfDeferred(ls, atName)
-	}
-	for _, at := range acceptedTasks {
-		m.NotifyTaskReportedOrAccepted(ls.swarmID, at.name)
-		m.landAcceptedTaskCoWIfActive(context.Background(), ls.swarmID, at.name, at.assignee)
-	}
-	if shouldPostDispatch {
-		m.runPostSettlementAutoDispatch(ls)
-	}
-
-	if len(affectedSwarms) > 0 {
-		m.scheduleDrainWaitingPathsAndDispatch(affectedSwarms)
-	}
-	if len(res.Resolved) > 0 {
-		m.scheduleActiveConvsSync()
-	}
-	for _, wk := range wakes {
-		m.waker.ScheduleEvent(wk)
-	}
-	m.RecordMCPActivity(req.CallerConvID)
+	m.finalizeResolvePostUnlock(ls, req.CallerConvID, eff, attestedTasks, acceptedTasks, nil, "", nil, wakes, affectedSwarms, shouldPostDispatch, len(res.Resolved) > 0, true)
 	m.onTurnLoopTasksResolvedBatch(ls.swarmID, res.Resolved)
 	return res, nil
 }
 
-// infraFailureAwaitingWitnesses reports whether rec is a deterministic infra failed_safely
-// attempt with required witnesses but no reviews (typically because ReportWork skipped
-// the witness wake). Nexum requires every required witness review before "reject".
-func infraFailureAwaitingWitnesses(rec *TaskRecord) bool {
-	if rec == nil || len(rec.RequiredWitnesses) == 0 || len(rec.Reviews) > 0 || rec.ReportOutcome != nex.WorkFailedSafely {
-		return false
+func (m *Manager) cancelRemoteTasksAsync(cancels ...RemoteTaskCancelRequest) {
+	for _, cr := range cancels {
+		go func(cr RemoteTaskCancelRequest) {
+			cCtx, cCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cCancel()
+			_ = m.cancelRemoteTask(cCtx, cr)
+		}(cr)
 	}
-	return rec.WitnessWakeSkipped || reviewpolicy.IsInfraFailure(rec, nil)
+}
+
+func (m *Manager) finalizeResolvePostUnlock(ls *liveSwarm, callerConvID string, eff postUnlockEffects, attested []string, accepted [][2]string, cancelRemotes []RemoteTaskCancelRequest, priorStatus string, resolvedCP *TaskRecord, wakes []wakeRequest, affectedSwarms []string, shouldPostDispatch, syncConvs, ok bool) {
+	m.runPostUnlockEffects(eff)
+	if !ok {
+		return
+	}
+	for _, atName := range attested {
+		m.attestTaskEvidenceIfDeferred(ls, atName)
+	}
+	m.notifyAndLandAcceptedTasks(ls.swarmID, accepted...)
+	if len(accepted) > 0 {
+		// Post-commit provenance wake after ls.aggregate has published
+		// TaskStatusAccepted so eventumProvenanceReconciler immediately observes
+		// newly accepted tasks and recheck candidates without a lock race.
+		m.NotifyProvenanceEvent(ls.swarmID)
+	}
+	if len(cancelRemotes) > 0 && resolvedCP != nil && resolvedCP.Status != priorStatus {
+		m.cancelRemoteTasksAsync(cancelRemotes...)
+	}
+	m.dispatchPostUnlockSettlementWakes(ls, callerConvID, wakes, affectedSwarms, shouldPostDispatch, false, syncConvs)
+}
+
+func selectAcceptAllReviewedChunkedLocked(ls *liveSwarm, seen map[string]bool) ([]string, error) {
+	order := ls.aggregate.TaskOrder()
+	var accepted []string
+	var names, statuses, policies []string
+	var reqCounts, revCounts []int64
+	var reqFlat, revFlat []string
+	var revDissents, alreadySeen []bool
+	flush := func() error {
+		if len(names) == 0 {
+			return nil
+		}
+		out, err := reviewsettle.TryAppSelectAcceptAllReviewed(statuses, policies, reqCounts, reqFlat, revCounts, revFlat, revDissents, alreadySeen)
+		if err != nil {
+			return err
+		}
+		if out.ErrCode != 0 {
+			return fmt.Errorf("accept_all_reviewed evaluation error code=%d", out.ErrCode)
+		}
+		for _, idx := range out.AcceptedIndices {
+			accepted = append(accepted, names[idx])
+		}
+		names, statuses, policies = names[:0], statuses[:0], policies[:0]
+		reqCounts, revCounts = reqCounts[:0], revCounts[:0]
+		reqFlat, revFlat = reqFlat[:0], revFlat[:0]
+		revDissents, alreadySeen = revDissents[:0], alreadySeen[:0]
+		return nil
+	}
+	for _, tn := range order {
+		t := ls.aggregate.Task(tn)
+		if t == nil {
+			continue
+		}
+		if len(names) >= 512 || len(reqFlat)+len(t.RequiredWitnesses) > 4096 || len(revFlat)+len(t.Reviews) > 4096 {
+			if err := flush(); err != nil {
+				return nil, err
+			}
+		}
+		if len(t.RequiredWitnesses) > 256 || len(t.Reviews) > 256 {
+			return nil, fmt.Errorf("task %q exceeds witness/review verification limit (req=%d rev=%d)", tn, len(t.RequiredWitnesses), len(t.Reviews))
+		}
+		names = append(names, tn)
+		statuses = append(statuses, strings.ToLower(strings.TrimSpace(t.Status)))
+		policies = append(policies, strings.ToLower(strings.TrimSpace(t.DissentPolicy)))
+		reqCounts = append(reqCounts, int64(len(t.RequiredWitnesses)))
+		revCounts = append(revCounts, int64(len(t.Reviews)))
+		reqFlat = append(reqFlat, t.RequiredWitnesses...)
+		for _, rv := range t.Reviews {
+			revFlat = append(revFlat, rv.Witness)
+			revDissents = append(revDissents, rv.Dissent)
+		}
+		alreadySeen = append(alreadySeen, seen[tn])
+	}
+	if err := flush(); err != nil {
+		return nil, err
+	}
+	return accepted, nil
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
+	"github.com/WillBeebe/nexum/v3/pactum"
 )
 
 func (h *InboundDaemonHandler) checkAndRecordNonce(nonceKey string, expiresAt, now time.Time) bool {
@@ -115,6 +116,40 @@ func (h *InboundDaemonHandler) DispatchRemoteChildSwarm(
 	if protoVer == ComlinkProtoV1 {
 		return ErrRemoteParentUnsupported
 	}
+	if payload.PactumAgreement == nil {
+		if boundary := h.resolvedPactumBoundary(); boundary != nil {
+			if prev := h.fed.CachedPactumAgreement(peerNum); prev != nil {
+				localPol := h.resolvedLocalPactumPolicy()
+				localPartyID := ""
+				if localPol != nil {
+					localPartyID = localPol.PartyID
+				} else if kp, kErr := h.fed.LocalPactumKeypair(""); kErr == nil {
+					localPartyID = kp.PartyID
+				}
+				var basePol pactum.Policy
+				if localPol != nil {
+					basePol = *localPol
+				} else {
+					basePol = policyFromAgreedTerms(localPartyID, prev.Terms)
+				}
+				childPol := NarrowPolicyForChild(basePol, payload.Grant, payload.AncestorWitnessIDs, payload.PermissionPolicy)
+				localKey, kErr := h.fed.LocalPactumKeypair(childPol.PartyID)
+				if kErr != nil {
+					return kErr
+				}
+				peerPartyID := otherAgreementParty(prev.Terms.Parties, childPol.PartyID)
+				pinnedKeys, pErr := h.fed.PeerPactumPinnedKeys(peerNum, childPol.PartyID, peerPartyID)
+				if pErr != nil {
+					return pErr
+				}
+				amended, aErr := boundary.EnsureAttenuatedAgreement(ctx, peerNum, prev, childPol, localKey, pinnedKeys[peerPartyID])
+				if aErr != nil {
+					return aErr
+				}
+				payload.PactumAgreement = amended
+			}
+		}
+	}
 	var seedRaw json.RawMessage
 	if seed, err := h.swarms.SnapshotBlackboardForRemoteChild(parentSwarmID); err == nil && len(seed) > 0 {
 		seedRaw, _ = json.Marshal(seed)
@@ -167,6 +202,105 @@ func (h *InboundDaemonHandler) DispatchRemoteChildSwarm(
 	return nil
 }
 
+func (h *InboundDaemonHandler) resolvedPactumBoundary() PactumBoundary {
+	if h == nil {
+		return nil
+	}
+	if h.pactumBoundary != nil {
+		return h.pactumBoundary
+	}
+	if h.fed != nil {
+		return h.fed.PactumBoundary()
+	}
+	return nil
+}
+
+func (h *InboundDaemonHandler) resolvedLocalPactumPolicy() *pactum.Policy {
+	if h == nil {
+		return nil
+	}
+	if h.localPactumPolicy != nil {
+		return clonePactumPolicy(h.localPactumPolicy)
+	}
+	if h.fed != nil {
+		return h.fed.LocalPactumPolicy()
+	}
+	return nil
+}
+
+func (h *InboundDaemonHandler) pactumPinnedKeysForInbound(meta InboundMessageContext, ag *pactum.Agreement) (map[string]string, error) {
+	if h == nil || h.fed == nil {
+		return nil, errors.New("comlinkbridge: federation bridge unavailable for pactum verification")
+	}
+	localPub := h.fed.DaemonPublic()
+	localB64, err := PactumPublicKeyFromNex(&localPub)
+	if err != nil {
+		return nil, err
+	}
+	peerPub := meta.PeerPub
+	if peerPub == nil {
+		h.fed.mu.Lock()
+		if c := h.fed.circuits[meta.PeerNumber]; c != nil {
+			peerPub = c.peerPub
+		}
+		h.fed.mu.Unlock()
+	}
+	peerB64, err := PactumPublicKeyFromNex(peerPub)
+	if err != nil {
+		return nil, err
+	}
+	var parties []string
+	if ag != nil && len(ag.Terms.Parties) == 2 {
+		parties = ag.Terms.Parties
+	} else if cur := h.fed.CachedPactumAgreement(meta.PeerNumber); cur != nil && len(cur.Terms.Parties) == 2 {
+		parties = cur.Terms.Parties
+	}
+	localPartyID := ""
+	if lp := h.resolvedLocalPactumPolicy(); lp != nil && lp.PartyID != "" {
+		localPartyID = lp.PartyID
+	}
+	if localPartyID == "" && ag != nil {
+		for _, app := range ag.Approvals {
+			if app.PublicKey == localB64 {
+				localPartyID = app.PartyID
+				break
+			}
+		}
+	}
+	if localPartyID == "" {
+		h.fed.mu.Lock()
+		localPartyID = strings.TrimSpace(h.fed.selfNumber)
+		h.fed.mu.Unlock()
+		if localPartyID == "" {
+			localPartyID = localPub.ID()
+		}
+	}
+	peerPartyID := otherAgreementParty(parties, localPartyID)
+	if peerPartyID == "" {
+		peerPartyID = meta.PeerNumber
+	}
+	return map[string]string{
+		localPartyID: localB64,
+		peerPartyID:  peerB64,
+	}, nil
+}
+
+func (h *InboundDaemonHandler) verifyInboundPactumDispatch(meta InboundMessageContext, op remoteOpMessage) error {
+	boundary := h.resolvedPactumBoundary()
+	if boundary == nil {
+		return nil
+	}
+	var pinnedKeys map[string]string
+	if op.PactumAgreement != nil {
+		var err error
+		pinnedKeys, err = h.pactumPinnedKeysForInbound(meta, op.PactumAgreement)
+		if err != nil {
+			return &PermanentPactumError{Err: err}
+		}
+	}
+	return boundary.VerifyInboundDispatch(meta.PeerNumber, op.PactumAgreementDigest, op.PactumRevision, op.PactumAgreement, pinnedKeys)
+}
+
 // HandleTaskDispatch processes an inbound task_dispatch frame strictly fail-closed
 // against NECTERE_COMLINK_ALLOWED_PARENTS. When running via the built-in LS inbound
 // runner (OnInboundTaskDispatch == nil && !isNilLS(h.opts.LS)), any attached
@@ -174,6 +308,9 @@ func (h *InboundDaemonHandler) DispatchRemoteChildSwarm(
 // remote host's base checkout is never modified.
 func (h *InboundDaemonHandler) HandleTaskDispatch(ctx context.Context, meta InboundMessageContext, op remoteOpMessage) (retErr error) {
 	if err := h.requireAllowedParent(meta); err != nil {
+		return err
+	}
+	if err := h.verifyInboundPactumDispatch(meta, op); err != nil {
 		return err
 	}
 	if err := h.checkInboundPolicyPreflight(ctx, meta.PeerNumber, op.SwarmID, op.TaskName, op.RepoFingerprint, op.CodeSync, op.CodeSyncs, op.WorkspaceURIs, "", false); err != nil {
@@ -495,6 +632,15 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 	}
 	if err := h.checkInboundPolicyPreflight(ctx, meta.PeerNumber, swarmID, parentTaskName, "", codeSync, nil, payload.WorkspaceURIs, payload.RepoDir, true); err != nil {
 		return err
+	}
+	if boundary := h.resolvedPactumBoundary(); boundary != nil && payload.PactumAgreement != nil {
+		pinnedKeys, pkErr := h.pactumPinnedKeysForInbound(meta, payload.PactumAgreement)
+		if pkErr != nil {
+			return &PermanentPactumError{Err: pkErr}
+		}
+		if vErr := boundary.VerifyInboundDispatch(meta.PeerNumber, payload.PactumAgreement.AgreementDigest, payload.PactumAgreement.Revision, payload.PactumAgreement, pinnedKeys); vErr != nil {
+			return vErr
+		}
 	}
 	if grant.ChildSwarmID == "" || grant.ChildSwarmID != childSwarmID {
 		return fmt.Errorf("comlinkbridge: delegation grant child_swarm_id %q != %q", grant.ChildSwarmID, childSwarmID)

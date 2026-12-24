@@ -68,6 +68,9 @@ type Spec struct {
 	TimeoutSeconds  int               `json:"timeout_seconds"`
 	Accelerators    []AcceleratorSpec `json:"accelerators,omitempty"`
 	MaxOpenFiles    uint64            `json:"max_open_files,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	GoModCacheDir   string            `json:"go_mod_cache_dir,omitempty"`
+	GoBuildCacheDir string            `json:"go_build_cache_dir,omitempty"`
 }
 
 func (s Spec) Validate() error {
@@ -123,6 +126,91 @@ func (s Spec) Validate() error {
 				return fmt.Errorf("duplicate accelerator model %q", a.Model)
 			}
 			seenModels[a.Model] = struct{}{}
+		}
+	}
+	for k, v := range s.Env {
+		if err := validateSpecEnvEntry(k, v); err != nil {
+			return err
+		}
+	}
+	if err := s.validateCacheDir("go_mod_cache_dir", s.GoModCacheDir); err != nil {
+		return err
+	}
+	if err := s.validateCacheDir("go_build_cache_dir", s.GoBuildCacheDir); err != nil {
+		return err
+	}
+	if s.GoModCacheDir != "" && s.GoBuildCacheDir != "" {
+		if within(s.GoModCacheDir, s.GoBuildCacheDir) || within(s.GoBuildCacheDir, s.GoModCacheDir) {
+			return errors.New("go_mod_cache_dir and go_build_cache_dir must not overlap")
+		}
+	}
+	return nil
+}
+
+func (s Spec) validateCacheDir(field, dir string) error {
+	if dir == "" {
+		return nil
+	}
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" || strings.IndexByte(dir, 0) >= 0 {
+		return fmt.Errorf("%s must be a clean absolute directory below /", field)
+	}
+	for i := 0; i < len(dir); i++ {
+		if dir[i] < 0x20 || dir[i] == 0x7f {
+			return fmt.Errorf("%s contains control character", field)
+		}
+	}
+	if within(s.Workspace, dir) || within(dir, s.Workspace) {
+		return fmt.Errorf("%s must not overlap workspace", field)
+	}
+	for _, runtime := range runtimePaths {
+		if within(runtime, dir) || within(dir, runtime) {
+			return fmt.Errorf("%s must not overlap runtime mount %q", field, runtime)
+		}
+	}
+	return nil
+}
+
+func validateSpecEnvEntry(k, v string) error {
+	if k == "" || strings.IndexByte(v, 0) >= 0 {
+		return fmt.Errorf("invalid sandbox env entry %q", k)
+	}
+	for i := 0; i < len(k); i++ {
+		c := k[i]
+		valid := (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9')
+		if !valid {
+			return fmt.Errorf("invalid sandbox env key %q", k)
+		}
+	}
+	upper := strings.ToUpper(k)
+	switch upper {
+	case "GOPROXY":
+		if v != "off" {
+			return fmt.Errorf("sandbox env %q only permits \"off\"", k)
+		}
+		return nil
+	case "GOENV":
+		if v != "off" {
+			return fmt.Errorf("sandbox env %q only permits \"off\"", k)
+		}
+		return nil
+	case "GOTOOLCHAIN":
+		if v != "local" {
+			return fmt.Errorf("sandbox env %q only permits \"local\"", k)
+		}
+		return nil
+	case "PATH", "HOME", "TMPDIR", "LANG", "CUDA_VISIBLE_DEVICES",
+		"GOCACHE", "GOMODCACHE", "GOPATH", "GOROOT",
+		"BASH_ENV", "ENV", "IFS", "CDPATH", "SHELLOPTS", "BASHOPTS", "PS4", "ZDOTDIR", "SHELL",
+		"CC", "CXX", "FC", "AR", "AS", "LD", "PKG_CONFIG", "SWIG",
+		"GOSUMDB", "GONOSUMDB", "GONOSUMCHECK", "GOINSECURE",
+		"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+		"NODE_OPTIONS", "MAKE", "MAKEFLAGS", "MFLAGS", "GNUMAKEFLAGS", "MAKEFILES",
+		"PERL5OPT", "RUBYOPT", "JAVA_TOOL_OPTIONS", "_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS":
+		return fmt.Errorf("sandbox env key %q is forbidden", k)
+	}
+	for _, prefix := range []string{"LD_", "DYLD_", "GIT_", "CGO_", "PYTHON", "RUSTC", "CARGO_", "NPM_CONFIG_"} {
+		if strings.HasPrefix(upper, prefix) {
+			return fmt.Errorf("sandbox env key %q is forbidden", k)
 		}
 	}
 	return nil

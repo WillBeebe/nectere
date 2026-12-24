@@ -351,4 +351,87 @@ func TestPerStageReviewPolicyOverrideDissent(t *testing.T) {
 	if s2.Rejected != 1 || s2.WithDissent != 1 {
 		t.Fatalf("stage override BlockOnCritical=true got Rejected=%d WithDissent=%d, want Rejected=1 WithDissent=1", s2.Rejected, s2.WithDissent)
 	}
+
+	// ObserveVerifiedHandoff must match per-stage ReviewPolicy override dissent semantics identically.
+	obsNonBlock, err := fides.ObserveVerifiedHandoff(nonBlocking, p.Handoffs[0])
+	if err != nil {
+		t.Fatalf("ObserveVerifiedHandoff(nonBlocking): %v", err)
+	}
+	if obsNonBlock.Outcome != nex.TaskAccepted || obsNonBlock.WithDissent {
+		t.Fatalf("ObserveVerifiedHandoff(nonBlocking) = %+v, want Accepted without dissent", obsNonBlock)
+	}
+	obsBlock, err := fides.ObserveVerifiedHandoff(blocking, p2.Handoffs[0])
+	if err != nil {
+		t.Fatalf("ObserveVerifiedHandoff(blocking): %v", err)
+	}
+	if obsBlock.Outcome != nex.TaskRejected || !obsBlock.WithDissent {
+		t.Fatalf("ObserveVerifiedHandoff(blocking) = %+v, want Rejected with dissent", obsBlock)
+	}
+}
+
+func TestObserveVerifiedHandoff(t *testing.T) {
+	f := fidestest.New(t)
+	rej := f.Handoff(t, 1, nex.TaskRejected, true)
+	inc := f.Handoff(t, 2, nex.TaskIncomplete, false)
+	acc := f.Handoff(t, 3, nex.TaskAccepted, true)
+
+	accPin := fides.HandoffPin{TaskID: acc.Task.ID(), ResultHash: nex.Hash(acc.Result)}
+	obsAcc, err := fides.ObserveVerifiedHandoff(acc, accPin)
+	if err != nil {
+		t.Fatalf("ObserveVerifiedHandoff(acc): %v", err)
+	}
+	if obsAcc.TaskID != accPin.TaskID || obsAcc.ResultHash != accPin.ResultHash || obsAcc.Generation != 3 ||
+		obsAcc.WorkerID != acc.Claim.WorkerID || obsAcc.AuthorityID != acc.Task.Authority.ID() ||
+		obsAcc.Outcome != nex.TaskAccepted || obsAcc.Breach || !obsAcc.WithDissent ||
+		obsAcc.EvidenceMethod != nex.Hash("method") ||
+		!slices.Equal(obsAcc.WitnessFamilies, []string{"google"}) || len(obsAcc.WitnessIDs) != 1 {
+		t.Fatalf("unexpected accepted observation: %+v", obsAcc)
+	}
+
+	rejPin := fides.HandoffPin{TaskID: rej.Task.ID(), ResultHash: nex.Hash(rej.Result)}
+	obsRej, err := fides.ObserveVerifiedHandoff(rej, rejPin)
+	if err != nil {
+		t.Fatalf("ObserveVerifiedHandoff(rej): %v", err)
+	}
+	if obsRej.Outcome != nex.TaskRejected || !obsRej.WithDissent || obsRej.EvidenceMethod != "" {
+		t.Fatalf("unexpected rejected observation: %+v", obsRej)
+	}
+
+	incPin := fides.HandoffPin{TaskID: inc.Task.ID(), ResultHash: nex.Hash(inc.Result)}
+	obsInc, err := fides.ObserveVerifiedHandoff(inc, incPin)
+	if err != nil {
+		t.Fatalf("ObserveVerifiedHandoff(inc): %v", err)
+	}
+	if obsInc.Outcome != nex.TaskIncomplete || obsInc.WithDissent || len(obsInc.WitnessIDs) != 0 || len(obsInc.WitnessFamilies) != 0 {
+		t.Fatalf("unexpected incomplete observation: %+v", obsInc)
+	}
+
+	// Ensure private text never leaks into serialized observation.
+	encoded, err := json.Marshal(obsAcc)
+	if err != nil || strings.Contains(string(encoded), "Sample") {
+		t.Fatalf("unexpected encoded observation: %s (%v)", string(encoded), err)
+	}
+
+	// Fail-closed negative cases: empty pin, mismatched task/result pin, tampered review.
+	for name, tc := range map[string]struct {
+		h   nex.TaskHandoffV3
+		pin fides.HandoffPin
+	}{
+		"empty_pin":      {acc, fides.HandoffPin{}},
+		"missing_result": {acc, fides.HandoffPin{TaskID: accPin.TaskID}},
+		"wrong_task_id":  {acc, fides.HandoffPin{TaskID: nex.Hash("other"), ResultHash: accPin.ResultHash}},
+		"wrong_res_hash": {acc, fides.HandoffPin{TaskID: accPin.TaskID, ResultHash: nex.Hash("other")}},
+	} {
+		if obs, err := fides.ObserveVerifiedHandoff(tc.h, tc.pin); err == nil || !reflect.DeepEqual(obs, fides.HandoffObservation{}) {
+			t.Fatalf("%s: expected fail-closed zero observation, got %+v err=%v", name, obs, err)
+		}
+	}
+
+	tampered := acc
+	tampered.Transcript.Stages = slices.Clone(acc.Transcript.Stages)
+	tampered.Transcript.Stages[0].Reviews = slices.Clone(acc.Transcript.Stages[0].Reviews)
+	tampered.Transcript.Stages[0].Reviews[0].Approve = !tampered.Transcript.Stages[0].Reviews[0].Approve
+	if obs, err := fides.ObserveVerifiedHandoff(tampered, accPin); err == nil || !reflect.DeepEqual(obs, fides.HandoffObservation{}) {
+		t.Fatalf("tampered handoff unexpectedly accepted: %+v err=%v", obs, err)
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
+	"github.com/WillBeebe/nexum/v3/pactum"
 	"os"
 	"strings"
 	"time"
@@ -94,6 +95,38 @@ type RemotePeerSelector interface {
 	SelectBestRemotePeerForTask(req RemotePeerSelectionRequest) (peer string, ok bool)
 }
 
+// ErrPactumConflict indicates two hosts' Pactum policies have no mutually feasible intersection.
+var ErrPactumConflict = errors.New("pactum policy conflict")
+
+// RemoteSpeculumExecRequest carries a data-only Speculum execution request
+// (speculum/execution-request/v1 JSON) to a verified Comlink peer host.
+type RemoteSpeculumExecRequest struct {
+	RequestID       string          `json:"request_id,omitempty"`
+	SwarmID         string          `json:"swarm_id,omitempty"`
+	TaskName        string          `json:"task_name,omitempty"`
+	SourceRevision  string          `json:"source_revision,omitempty"`
+	RecipeDigest    string          `json:"recipe_digest,omitempty"`
+	ExecutionReqRaw json.RawMessage `json:"execution_req_raw"`
+	TimeoutMs       int64           `json:"timeout_ms,omitempty"`
+}
+
+// RemoteSpeculumExecResult carries the remote peer's Speculum execution result
+// (speculum/execution-result/v1 JSON) and signer/operator metadata.
+type RemoteSpeculumExecResult struct {
+	RequestID        string          `json:"request_id,omitempty"`
+	PeerNumber       string          `json:"peer_number,omitempty"`
+	OperatorID       string          `json:"operator_id,omitempty"`
+	PublicKey        string          `json:"public_key,omitempty"`
+	ExecutionRespRaw json.RawMessage `json:"execution_resp_raw,omitempty"`
+	Error            string          `json:"error,omitempty"`
+}
+
+// RemoteSpeculumExecutor is an optional extension of FederationDispatcher that
+// executes data-only Speculum requests over OpSpeculumExecReq / OpSpeculumExecResp.
+type RemoteSpeculumExecutor interface {
+	ExecuteSpeculumRemote(ctx context.Context, peer string, req RemoteSpeculumExecRequest) (RemoteSpeculumExecResult, error)
+}
+
 // RemoteHostPicker is an optional extension of FederationDispatcher exposing PickHostForTaskFamily.
 type RemoteHostPicker interface {
 	PickHostForTaskFamily(modelFamily string) (peer string, freeSlots int, ok bool)
@@ -122,6 +155,14 @@ type RemoteHostProfileRequest struct {
 	ReserveSlotKey       string         `json:"reserve_slot_key,omitempty"`
 	SpreadBatch          bool           `json:"spread_batch,omitempty"`
 	AvoidPeerCounts      map[string]int `json:"avoid_peer_counts,omitempty"`
+	// PeerStandingDeltas carries advisory Fides standing deltas keyed by peer ID
+	// (clamped to [-150..+150]; soft ranking only — never blocks mesh_only or hard selectors).
+	PeerStandingDeltas map[string]int64 `json:"peer_standing_deltas,omitempty"`
+	// Optional Fabrica / exchange compute quote & credit gates (fail-closed when active).
+	RequireComputeQuote     bool             `json:"require_compute_quote,omitempty"`
+	ComputeProfile          string           `json:"compute_profile,omitempty"`
+	ComputeCreditsRemaining int64            `json:"compute_credits_remaining,omitempty"`
+	PeerCredits             map[string]int64 `json:"peer_credits,omitempty"`
 	// NodeSelector hard-filters hosts by merged node labels; PreferredNodeSelector
 	// boosts matching hosts; Tolerations admit tainted hosts.
 	NodeSelector          string    `json:"node_selector,omitempty"`
@@ -250,6 +291,8 @@ type FederationPeerInfo struct {
 	WarmRepoFingerprints      []string `json:"warm_repo_fps,omitempty"`
 	GoCacheWarm               bool     `json:"gocache_warm,omitempty"`
 	AvailableTools            []string `json:"available_tools,omitempty"`
+	SpeculumOperatorID        string   `json:"speculum_operator_id,omitempty"`
+	SpeculumPublicKey         string   `json:"speculum_public_key,omitempty"`
 }
 
 // FederationStatusSnapshot summarizes the local Comlink bridge capabilities and status.
@@ -638,6 +681,10 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 		return res, nil
 	}
 
+	if len(req.PeerStandingDeltas) == 0 {
+		req.PeerStandingDeltas = m.standingPlacementDeltasForSwarm(req.SwarmID)
+	}
+
 	if sel, ok := disp.(RemoteHostProfileSelector); ok {
 		return finishSelector(m.applyMemroutingHostPartnerSelection(req, sel.SelectHostForProfile(req)))
 	}
@@ -760,7 +807,7 @@ func isNonRetryableRemoteDispatchErr(err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, ErrRemoteParentUnsupported) {
+	if errors.Is(err, ErrRemoteParentUnsupported) || errors.Is(err, ErrPactumConflict) || errors.Is(err, pactum.ErrStaleAmendment) {
 		return true
 	}
 	var perm interface{ Permanent() bool }
@@ -780,6 +827,9 @@ func isNonRetryableRemoteDispatchErr(err error) bool {
 		"key pin",
 		"not allowlisted",
 		"not in allowed",
+		"pactum policy conflict",
+		"pactum conflict",
+		"stale amendment",
 	} {
 		if strings.Contains(msg, needle) {
 			return true

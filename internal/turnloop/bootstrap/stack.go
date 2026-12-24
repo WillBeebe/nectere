@@ -866,15 +866,15 @@ func (s *Stack) RoleCoverageMatrix() []swarm.RuntimeCoverageEntry {
 	return s.swarmMgr.TurnLoopRoleCoverageMatrix()
 }
 
-// AllowsExchangeServe reports whether dag-runner may launch exchange.Serve
-// alongside this Stack. When a managed Fabrica Commons Stack is active
-// (ManagedComputeEnrolled=true), this returns true ONLY when an exchange config
-// is explicitly enabled AND provably disjoint from Fabrica Commons (never when
-// exchange is absent or enabled=false, since exchange.Serve otherwise opens
-// provider.sqlite and compute.sock regardless of Config.Enabled). A zero-value
-// *Stack fails closed (returns false). When s is nil (default-off legacy path)
-// or cleanly started in reasoning-only mode (no local compute pool enrolled),
-// existing unmanaged compute exchange eligibility is preserved.
+// AllowsExchangeServe reports whether dag-runner may launch the compute
+// exchange server alongside this Stack. When a managed Fabrica Commons Stack
+// is active (ManagedComputeEnrolled=true), dag-runner runs exchange unified
+// atop commons.Service.ComputeStore and this returns true whenever an exchange
+// config is explicitly enabled and validated (never when exchange is absent or
+// enabled=false, since ServeWithStore still binds compute.sock). A zero-value
+// *Stack fails closed (returns false). When s is nil or cleanly started in
+// reasoning-only mode (no local pool enrolled), existing unmanaged compute
+// exchange eligibility is preserved.
 func (s *Stack) AllowsExchangeServe() bool {
 	if s == nil {
 		return true

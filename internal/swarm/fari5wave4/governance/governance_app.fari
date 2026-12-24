@@ -1,0 +1,699 @@
+fari 5
+export application governance_app
+
+profile
+    max_loop_steps 1048576
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record F5V3OpenParamsOut
+    err_code: Int64
+    threshold_enabled: Bool
+    local_custody: Bool
+    eff_threshold: Int64
+    eff_bits: Int64
+    max_opts: Int64
+    enforce_custody: Bool
+end
+
+export record F5V3BallotCompletionOut
+    quorum_met_before: Bool
+    quorum_met_after: Bool
+    quorum_just_reached: Bool
+    all_voted: Bool
+    should_handle_completion: Bool
+    should_wake_coord: Bool
+    wake_mode: Utf8<0, 24>
+end
+
+export record F5PendingEvidenceOut
+    err_code: Int64
+    pending: Bool
+end
+
+export record F5RollupPinOut
+    err_code: Int64
+    rollup_digest: Utf8<0, 96>
+    remote_archive_digest: Utf8<0, 96>
+end
+
+export record F5ArchiveCrossCheckOut
+    err_code: Int64
+    rollup_mismatch: Bool
+    bad_leaf_indices: Seq<Int64, 0, 512>
+    bad_accord_indices: Seq<Int64, 0, 256>
+end
+
+export record F5RollupAccordFilterOut
+    err_code: Int64
+    included_indices: Seq<Int64, 0, 256>
+end
+
+export record F5DedupIdxOut
+    err_code: Int64
+    keep_indices: Seq<Int64, 0, 1024>
+end
+
+export record F5V3ResolveGateOut
+    err_code: Int64
+    resolve_height: Int64
+end
+
+export record F5RemoteDelegationOut
+    err_code: Int64
+    delegation_verified: Bool
+end
+
+export record F5V3OpenScheduleOut
+    consensus_mode: Utf8<0, 48>
+    proposal_by: Int64
+    vote_by: Int64
+    resolve_by: Int64
+end
+
+pure fn append_i64_256(xs: Seq<Int64, 0, 256>, v: Int64) -> Seq<Int64, 0, 256>
+    let r: Result<Seq<Int64, 0, 256>, Unit> = xs.append(v)
+    match r Ok(ns) -> ns Err(_) -> xs end
+end
+
+pure fn append_i64_512(xs: Seq<Int64, 0, 512>, v: Int64) -> Seq<Int64, 0, 512>
+    let r: Result<Seq<Int64, 0, 512>, Unit> = xs.append(v)
+    match r Ok(ns) -> ns Err(_) -> xs end
+end
+
+pure fn append_i64_1024(xs: Seq<Int64, 0, 1024>, v: Int64) -> Seq<Int64, 0, 1024>
+    let r: Result<Seq<Int64, 0, 1024>, Unit> = xs.append(v)
+    match r Ok(ns) -> ns Err(_) -> xs end
+end
+
+pure fn has_str_64_256(xs: Seq<Utf8<0, 64>, 0, 256>, target: Utf8<0, 64>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    let mut lim: Int64 = n
+    if lim > 256i64 then
+        lim = 256i64
+    end
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= lim then
+            break
+        end
+        if xs.get(i as UInt64).unwrap_or("") == target then
+            return true
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    false
+end
+
+pure fn find_str_96_512(xs: Seq<Utf8<0, 96>, 0, 512>, target: Utf8<0, 96>) -> Int64
+    let n: Int64 = xs.len() as Int64
+    let mut lim: Int64 = n
+    if lim > 512i64 then
+        lim = 512i64
+    end
+    repeat max_iters 513 with i: Int64 = 0i64
+        if i >= lim then
+            break
+        end
+        if xs.get(i as UInt64).unwrap_or("") == target then
+            return i
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    -1i64
+end
+
+pure fn find_str_96_257(xs: Seq<Utf8<0, 96>, 0, 257>, target: Utf8<0, 96>) -> Int64
+    let n: Int64 = xs.len() as Int64
+    let mut lim: Int64 = n
+    if lim > 257i64 then
+        lim = 257i64
+    end
+    repeat max_iters 258 with i: Int64 = 0i64
+        if i >= lim then
+            break
+        end
+        if xs.get(i as UInt64).unwrap_or("") == target then
+            return i
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    -1i64
+end
+
+pure fn has_str_192_1024(xs: Seq<Utf8<0, 192>, 0, 1024>, target: Utf8<0, 192>, upto: Int64) -> Bool
+    let n: Int64 = xs.len() as Int64
+    let mut lim: Int64 = upto
+    if lim > n then
+        lim = n
+    end
+    if lim > 1024i64 then
+        lim = 1024i64
+    end
+    repeat max_iters 1025 with i: Int64 = 0i64
+        if i >= lim then
+            break
+        end
+        if xs.get(i as UInt64).unwrap_or("") == target then
+            return true
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    false
+end
+
+export pure fn app_eval_v3_open_params(
+    allow_proposals: Bool,
+    opt_count: Int64,
+    max_accord_options: Int64,
+    allow_veto: Bool,
+    veto_overridable: Bool,
+    is_threshold_privacy: Bool,
+    req_threshold_enabled: Bool,
+    req_threshold: Int64,
+    req_thresh_auth_count: Int64,
+    has_ext_bundle: Bool,
+    ext_auth_count: Int64,
+    ext_threshold: Int64,
+    resolved_thresh_pubs: Int64,
+    raw_paillier_bits: Int64,
+    raw_threshold_bits: Int64,
+    ext_pk_bits: Int64,
+    has_custom_gate: Bool,
+    runtime_enforce: Bool
+) -> F5V3OpenParamsOut
+    if !allow_proposals && opt_count < 1i64 then
+        return F5V3OpenParamsOut { err_code: 1i64, threshold_enabled: false, local_custody: false, eff_threshold: 0i64, eff_bits: 0i64, max_opts: 0i64, enforce_custody: false }
+    end
+    if opt_count > max_accord_options then
+        return F5V3OpenParamsOut { err_code: 2i64, threshold_enabled: false, local_custody: false, eff_threshold: 0i64, eff_bits: 0i64, max_opts: 0i64, enforce_custody: false }
+    end
+    if allow_veto || veto_overridable then
+        return F5V3OpenParamsOut { err_code: 3i64, threshold_enabled: false, local_custody: false, eff_threshold: 0i64, eff_bits: 0i64, max_opts: 0i64, enforce_custody: false }
+    end
+    let th_en: Bool = is_threshold_privacy || req_threshold_enabled || req_threshold >= 2i64 || req_thresh_auth_count >= 2i64 || has_ext_bundle
+    if th_en && has_ext_bundle && ext_auth_count < 2i64 then
+        return F5V3OpenParamsOut { err_code: 4i64, threshold_enabled: true, local_custody: false, eff_threshold: 0i64, eff_bits: 0i64, max_opts: 0i64, enforce_custody: false }
+    end
+    let local_cust: Bool = !th_en || !has_ext_bundle
+    if th_en && !has_ext_bundle && raw_threshold_bits > 0i64 && raw_threshold_bits < 3072i64 then
+        return F5V3OpenParamsOut { err_code: 5i64, threshold_enabled: true, local_custody: local_cust, eff_threshold: 0i64, eff_bits: raw_threshold_bits, max_opts: 0i64, enforce_custody: false }
+    end
+
+    let mut eff_th: Int64 = req_threshold
+    if th_en then
+        if has_ext_bundle && eff_th == 0i64 then
+            eff_th = ext_threshold
+        end
+        if eff_th == 0i64 && resolved_thresh_pubs >= 2i64 then
+            eff_th = (resolved_thresh_pubs / 2i64) + 1i64
+            if eff_th < 2i64 then
+                eff_th = 2i64
+            end
+        end
+    end
+    let mut bits: Int64 = raw_paillier_bits
+    if th_en then
+        bits = raw_threshold_bits
+        if has_ext_bundle && bits == 0i64 && ext_pk_bits > 0i64 then
+            bits = ext_pk_bits
+        end
+    end
+    if bits == 0i64 then
+        bits = 3072i64
+    end
+    let mut max_opts: Int64 = opt_count
+    if allow_proposals then
+        max_opts = max_accord_options
+    end
+    let enforce: Bool = !has_custom_gate && runtime_enforce
+    F5V3OpenParamsOut {
+        err_code: 0i64,
+        threshold_enabled: th_en,
+        local_custody: local_cust,
+        eff_threshold: eff_th,
+        eff_bits: bits,
+        max_opts: max_opts,
+        enforce_custody: enforce
+    }
+end
+
+export pure fn app_eval_v3_ballot_completion(
+    voter_count: Int64,
+    total_voter_weight: Int64,
+    prev_part_count: Int64,
+    prev_part_weight: Int64,
+    cur_part_count: Int64,
+    cur_part_weight: Int64,
+    auto_resolve: Bool,
+    has_pending_evidence: Bool,
+    phase_open_after: Bool,
+    has_outcome: Bool,
+    awaiting_partials: Bool
+) -> F5V3BallotCompletionOut
+    let q_before: Bool = prev_part_count > 0i64 && prev_part_count >= voter_count && prev_part_weight >= total_voter_weight
+    let q_after: Bool = cur_part_count > 0i64 && cur_part_count >= voter_count && cur_part_weight >= total_voter_weight
+    let q_just: Bool = !q_before && q_after
+    let all_voted: Bool = cur_part_count >= voter_count
+    let all_attested: Bool = !has_pending_evidence
+    let handle_comp: Bool = all_voted && auto_resolve && all_attested
+    let wake_coord: Bool = !phase_open_after || all_voted || (!auto_resolve && q_just)
+
+    let mut mode: Utf8<0, 24> = "none"
+    if wake_coord then
+        if !phase_open_after && has_outcome then
+            mode = "resolved"
+        end
+        if mode == "none" && awaiting_partials then
+            mode = "awaiting_partials"
+        end
+        if mode == "none" && all_voted && !all_attested then
+            mode = "awaiting_evidence"
+        end
+        if mode == "none" && all_voted then
+            mode = "all_voted"
+        end
+        if mode == "none" then
+            mode = "quorum_reached"
+        end
+    end
+
+    F5V3BallotCompletionOut {
+        quorum_met_before: q_before,
+        quorum_met_after: q_after,
+        quorum_just_reached: q_just,
+        all_voted: all_voted,
+        should_handle_completion: handle_comp,
+        should_wake_coord: wake_coord,
+        wake_mode: mode
+    }
+end
+
+export pure fn app_has_pending_deferred_evidence(
+    ev_tasks: Seq<Utf8<0, 64>, 0, 256>,
+    ev_protos: Seq<Utf8<0, 64>, 0, 256>,
+    attested_ids: Seq<Utf8<0, 64>, 0, 256>,
+    allow_unattested_ids: Seq<Utf8<0, 64>, 0, 256>
+) -> F5PendingEvidenceOut
+    let tn: Int64 = ev_tasks.len() as Int64
+    let pn: Int64 = ev_protos.len() as Int64
+    let an: Int64 = attested_ids.len() as Int64
+    let un: Int64 = allow_unattested_ids.len() as Int64
+    if tn > 256i64 || pn > 256i64 || an > 256i64 || un > 256i64 then
+        return F5PendingEvidenceOut { err_code: 1i64, pending: true }
+    end
+    if tn == 0i64 && pn == 0i64 then
+        return F5PendingEvidenceOut { err_code: 0i64, pending: false }
+    end
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= tn then
+            break
+        end
+        let id: Utf8<0, 64> = ev_tasks.get(i as UInt64).unwrap_or("")
+        if id != "" && !has_str_64_256(attested_ids, id) && !has_str_64_256(allow_unattested_ids, id) then
+            return F5PendingEvidenceOut { err_code: 0i64, pending: true }
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    repeat max_iters 257 with j: Int64 = 0i64
+        if j >= pn then
+            break
+        end
+        let pid: Utf8<0, 64> = ev_protos.get(j as UInt64).unwrap_or("")
+        if pid != "" && !has_str_64_256(attested_ids, pid) && !has_str_64_256(allow_unattested_ids, pid) then
+            return F5PendingEvidenceOut { err_code: 0i64, pending: true }
+        end
+        let nj: Int64 = j + 1i64
+        continue(nj)
+    end
+    F5PendingEvidenceOut { err_code: 0i64, pending: false }
+end
+
+export pure fn app_eval_parent_child_rollup_pin(
+    has_manifest: Bool,
+    want_slot: Utf8<0, 96>,
+    want_arch_slot: Utf8<0, 96>,
+    out_names: Seq<Utf8<0, 96>, 0, 512>,
+    out_digests: Seq<Utf8<0, 96>, 0, 512>,
+    term_digests: Seq<Utf8<0, 96>, 0, 512>,
+    single_child: Bool,
+    has_work_att: Bool,
+    work_att_meta: Utf8<0, 96>
+) -> F5RollupPinOut
+    let on: Int64 = out_names.len() as Int64
+    let dn: Int64 = out_digests.len() as Int64
+    let tn: Int64 = term_digests.len() as Int64
+    if on > 512i64 || on != dn || tn > 512i64 then
+        return F5RollupPinOut { err_code: 10i64, rollup_digest: "", remote_archive_digest: "" }
+    end
+    if !has_manifest then
+        return F5RollupPinOut { err_code: 1i64, rollup_digest: "", remote_archive_digest: "" }
+    end
+    let mut r_dig: Utf8<0, 96> = ""
+    let mut a_dig: Utf8<0, 96> = ""
+    repeat max_iters 513 with i: Int64 = 0i64
+        if i >= on then
+            break
+        end
+        let nm: Utf8<0, 96> = out_names.get(i as UInt64).unwrap_or("")
+        let dg: Utf8<0, 96> = out_digests.get(i as UInt64).unwrap_or("")
+        if nm == want_slot then
+            r_dig = dg
+        end
+        if nm == want_arch_slot then
+            a_dig = dg
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    if r_dig == "" then
+        return F5RollupPinOut { err_code: 2i64, rollup_digest: "", remote_archive_digest: a_dig }
+    end
+    if find_str_96_512(term_digests, r_dig) < 0i64 then
+        return F5RollupPinOut { err_code: 3i64, rollup_digest: r_dig, remote_archive_digest: a_dig }
+    end
+    if single_child then
+        if !has_work_att || work_att_meta != r_dig then
+            return F5RollupPinOut { err_code: 4i64, rollup_digest: r_dig, remote_archive_digest: a_dig }
+        end
+    end
+    if !single_child && (!has_work_att || work_att_meta == "") then
+        return F5RollupPinOut { err_code: 5i64, rollup_digest: r_dig, remote_archive_digest: a_dig }
+    end
+    F5RollupPinOut { err_code: 0i64, rollup_digest: r_dig, remote_archive_digest: a_dig }
+end
+
+export pure fn app_verify_remote_archive_cross_checks(
+    has_expected_rollup: Bool,
+    expected_rollup_hash: Utf8<0, 96>,
+    arch_rollup_hash: Utf8<0, 96>,
+    leaf_task_ids: Seq<Utf8<0, 96>, 0, 512>,
+    leaf_result_hashes: Seq<Utf8<0, 96>, 0, 512>,
+    ho_task_ids: Seq<Utf8<0, 96>, 0, 512>,
+    ho_result_hashes: Seq<Utf8<0, 96>, 0, 512>,
+    accord_ref_ids: Seq<Utf8<0, 96>, 0, 257>,
+    accord_ref_heads: Seq<Utf8<0, 96>, 0, 257>,
+    bundle_ids: Seq<Utf8<0, 96>, 0, 257>,
+    bundle_heads: Seq<Utf8<0, 96>, 0, 257>
+) -> F5ArchiveCrossCheckOut
+    let mut bad_leaves: Seq<Int64, 0, 512> = []
+    let mut bad_accords: Seq<Int64, 0, 256> = []
+    let ltn: Int64 = leaf_task_ids.len() as Int64
+    let lhn: Int64 = leaf_result_hashes.len() as Int64
+    let htn: Int64 = ho_task_ids.len() as Int64
+    let hhn: Int64 = ho_result_hashes.len() as Int64
+    let arn: Int64 = accord_ref_ids.len() as Int64
+    let ahn: Int64 = accord_ref_heads.len() as Int64
+    let bin: Int64 = bundle_ids.len() as Int64
+    let bhn: Int64 = bundle_heads.len() as Int64
+
+    if ltn > 512i64 || ltn != lhn || htn > 512i64 || htn != hhn || arn > 256i64 || arn != ahn || bin > 256i64 || bin != bhn then
+        return F5ArchiveCrossCheckOut { err_code: 1i64, rollup_mismatch: false, bad_leaf_indices: bad_leaves, bad_accord_indices: bad_accords }
+    end
+    let rmismatch: Bool = has_expected_rollup && expected_rollup_hash != arch_rollup_hash
+    if rmismatch then
+        return F5ArchiveCrossCheckOut { err_code: 0i64, rollup_mismatch: true, bad_leaf_indices: bad_leaves, bad_accord_indices: bad_accords }
+    end
+    repeat max_iters 513 with i: Int64 = 0i64
+        if i >= ltn then
+            break
+        end
+        let tid: Utf8<0, 96> = leaf_task_ids.get(i as UInt64).unwrap_or("")
+        let want_h: Utf8<0, 96> = leaf_result_hashes.get(i as UInt64).unwrap_or("")
+        let pos: Int64 = find_str_96_512(ho_task_ids, tid)
+        if pos < 0i64 || ho_result_hashes.get(pos as UInt64).unwrap_or("") != want_h then
+            bad_leaves = append_i64_512(bad_leaves, i)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    repeat max_iters 257 with j: Int64 = 0i64
+        if j >= arn then
+            break
+        end
+        let aid: Utf8<0, 96> = accord_ref_ids.get(j as UInt64).unwrap_or("")
+        let want_hd: Utf8<0, 96> = accord_ref_heads.get(j as UInt64).unwrap_or("")
+        let apos: Int64 = find_str_96_257(bundle_ids, aid)
+        if apos < 0i64 || bundle_heads.get(apos as UInt64).unwrap_or("") != want_hd then
+            bad_accords = append_i64_256(bad_accords, j)
+        end
+        let nj: Int64 = j + 1i64
+        continue(nj)
+    end
+    F5ArchiveCrossCheckOut {
+        err_code: 0i64,
+        rollup_mismatch: false,
+        bad_leaf_indices: bad_leaves,
+        bad_accord_indices: bad_accords
+    }
+end
+
+export pure fn app_select_rollup_accords(
+    is_nil: Seq<Bool, 0, 256>,
+    is_open: Seq<Bool, 0, 256>,
+    is_v3: Seq<Bool, 0, 256>,
+    is_expired: Seq<Bool, 0, 256>
+) -> F5RollupAccordFilterOut
+    let mut kept: Seq<Int64, 0, 256> = []
+    let n: Int64 = is_nil.len() as Int64
+    let on: Int64 = is_open.len() as Int64
+    let vn: Int64 = is_v3.len() as Int64
+    let en: Int64 = is_expired.len() as Int64
+    if n > 256i64 || n != on || n != vn || n != en then
+        return F5RollupAccordFilterOut { err_code: 1i64, included_indices: kept }
+    end
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let nil_a: Bool = is_nil.get(i as UInt64).unwrap_or(true)
+        let opn_a: Bool = is_open.get(i as UInt64).unwrap_or(true)
+        let v3_a: Bool = is_v3.get(i as UInt64).unwrap_or(false)
+        let exp_a: Bool = is_expired.get(i as UInt64).unwrap_or(false)
+        if !nil_a && !opn_a && !(v3_a && exp_a) then
+            kept = append_i64_256(kept, i)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5RollupAccordFilterOut { err_code: 0i64, included_indices: kept }
+end
+
+export pure fn app_filter_dedup_strings(
+    keys: Seq<Utf8<0, 192>, 0, 1024>,
+    already_seen: Seq<Utf8<0, 192>, 0, 1024>
+) -> F5DedupIdxOut
+    let mut kept: Seq<Int64, 0, 1024> = []
+    let kn: Int64 = keys.len() as Int64
+    let sn: Int64 = already_seen.len() as Int64
+    if kn > 1024i64 || sn > 1024i64 then
+        return F5DedupIdxOut { err_code: 1i64, keep_indices: kept }
+    end
+    repeat max_iters 1025 with i: Int64 = 0i64
+        if i >= kn then
+            break
+        end
+        let k: Utf8<0, 192> = keys.get(i as UInt64).unwrap_or("")
+        if !has_str_192_1024(already_seen, k, sn) && !has_str_192_1024(keys, k, i) then
+            kept = append_i64_1024(kept, i)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+    F5DedupIdxOut { err_code: 0i64, keep_indices: kept }
+end
+
+pure fn spec_verify_governance(k: Int64) -> Bool
+    let o1: F5V3OpenParamsOut = app_eval_v3_open_params(false, 2i64, 16i64, false, false, true, false, 0i64, 3i64, false, 0i64, 0i64, 3i64, 0i64, 0i64, 0i64, false, true)
+    if o1.err_code != 0i64 || !o1.threshold_enabled || !o1.local_custody || o1.eff_threshold != 2i64 || o1.eff_bits != 3072i64 || !o1.enforce_custody then
+        return false
+    end
+    let o_err: F5V3OpenParamsOut = app_eval_v3_open_params(false, 2i64, 16i64, false, false, true, false, 0i64, 3i64, false, 0i64, 0i64, 3i64, 0i64, 2048i64, 0i64, false, true)
+    if o_err.err_code != 5i64 then
+        return false
+    end
+
+    let bc: F5V3BallotCompletionOut = app_eval_v3_ballot_completion(2i64, 2i64, 1i64, 1i64, 2i64, 2i64, k >= 8i64, false, k >= 8i64, k >= 8i64, false)
+    if !bc.quorum_just_reached || !bc.all_voted || !bc.should_wake_coord then
+        return false
+    end
+
+    let pe1: F5PendingEvidenceOut = app_has_pending_deferred_evidence(["t-α", "t-β"], ["p-1"], ["t-α"], ["t-β"])
+    if pe1.err_code != 0i64 || !pe1.pending then
+        return false
+    end
+    let pe2: F5PendingEvidenceOut = app_has_pending_deferred_evidence(["t-α"], [], ["t-α"], [])
+    if pe2.err_code != 0i64 || pe2.pending then
+        return false
+    end
+
+    let pin: F5RollupPinOut = app_eval_parent_child_rollup_pin(true, "child_rollup:c1", "remote_proof_archive:c1", ["child_rollup:c1"], ["deadbeef"], ["deadbeef"], true, true, "deadbeef")
+    if pin.err_code != 0i64 || pin.rollup_digest != "deadbeef" then
+        return false
+    end
+
+    let xchk: F5ArchiveCrossCheckOut = app_verify_remote_archive_cross_checks(true, "h1", "h1", ["t1", "t2"], ["rh1", "rh2"], ["t1"], ["rh1"], ["a1"], ["ah1"], ["a1"], ["ah2"])
+    if xchk.err_code != 0i64 || (xchk.bad_leaf_indices.len() as Int64) != 1i64 || (xchk.bad_accord_indices.len() as Int64) != 1i64 then
+        return false
+    end
+
+    let acc: F5RollupAccordFilterOut = app_select_rollup_accords([false, false, false], [true, false, false], [false, true, false], [false, true, true])
+    if acc.err_code != 0i64 || (acc.included_indices.len() as Int64) != 1i64 || acc.included_indices.get(0u64).unwrap_or(-1i64) != 2i64 then
+        return false
+    end
+
+    let dd: F5DedupIdxOut = app_filter_dedup_strings(["a|b", "c|d", "a|b"], ["c|d"])
+    if dd.err_code != 0i64 || (dd.keep_indices.len() as Int64) != 1i64 || dd.keep_indices.get(0u64).unwrap_or(-1i64) != 0i64 then
+        return false
+    end
+
+    if app_eval_v3_ballot_precheck(false, false, true, 1i64, true) != 0i64 || app_eval_v3_ballot_precheck(true, false, true, 1i64, true) != 1i64 then
+        return false
+    end
+    let rg: F5V3ResolveGateOut = app_eval_v3_resolve_gate(true, true, false, true, 2i64, 2i64, 5i64, 7i64, 7i64)
+    if rg.err_code != 0i64 || rg.resolve_height != 6i64 then
+        return false
+    end
+    let dl: F5RemoteDelegationOut = app_eval_remote_delegation_checks(true, true, true, true, true, true, true, true, 1i64, true)
+    if dl.err_code != 0i64 || !dl.delegation_verified then
+        return false
+    end
+    let sc: F5V3OpenScheduleOut = app_eval_v3_open_schedule(true, true, false, 2i64, 3i64)
+    let sc2: F5V3OpenScheduleOut = app_eval_v3_open_schedule(false, false, true, 2i64, 3i64)
+    if sc.consensus_mode != "threshold_paillier" || sc.proposal_by != 0i64 || sc.vote_by != 52i64 || sc.resolve_by != 92i64 || sc2.proposal_by != 25i64 || sc2.vote_by != 75i64 || sc2.resolve_by != 115i64 then
+        return false
+    end
+    true
+end
+
+export pure fn app_eval_v3_open_schedule(
+    threshold_enabled: Bool,
+    zero_single_custody: Bool,
+    allow_proposals: Bool,
+    attest_count: Int64,
+    voter_slots: Int64
+) -> F5V3OpenScheduleOut
+    let mut mode: Utf8<0, 48> = "two_phase_sealed"
+    if threshold_enabled then
+        if zero_single_custody then
+            mode = "threshold_paillier"
+        else
+            mode = "threshold_paillier_local_split"
+        end
+    end
+    let mut vw: Int64 = voter_slots * 2i64 + attest_count + 32i64
+    if vw < 50i64 then
+        vw = 50i64
+    end
+    let mut pb: Int64 = 0i64
+    if allow_proposals then
+        let mut vs: Int64 = voter_slots + 20i64
+        if vs < 20i64 then
+            vs = 20i64
+        end
+        pb = attest_count + vs
+    end
+    let mut vb_base: Int64 = attest_count
+    if pb > vb_base then
+        vb_base = pb
+    end
+    let vb: Int64 = vb_base + vw
+    F5V3OpenScheduleOut { consensus_mode: mode, proposal_by: pb, vote_by: vb, resolve_by: vb + 40i64 }
+end
+
+export pure fn app_eval_v3_ballot_precheck(
+    is_veto: Bool,
+    has_prop_window_err: Bool,
+    has_voter_id: Bool,
+    choice_count: Int64,
+    v3_phase_is_sealed: Bool
+) -> Int64
+    if is_veto then
+        return 1i64
+    end
+    if has_prop_window_err then
+        return 2i64
+    end
+    if !has_voter_id then
+        return 3i64
+    end
+    if choice_count <= 0i64 then
+        return 4i64
+    end
+    if !v3_phase_is_sealed then
+        return 5i64
+    end
+    0i64
+end
+
+export pure fn app_eval_v3_resolve_gate(
+    accord_exists: Bool,
+    accord_open: Bool,
+    v3_open_proposals: Bool,
+    is_threshold: Bool,
+    partial_count: Int64,
+    threshold: Int64,
+    height: Int64,
+    vote_by_height: Int64,
+    resolve_by_height: Int64
+) -> F5V3ResolveGateOut
+    if !accord_exists then
+        return F5V3ResolveGateOut { err_code: 1i64, resolve_height: 0i64 }
+    end
+    if !accord_open then
+        return F5V3ResolveGateOut { err_code: 2i64, resolve_height: 0i64 }
+    end
+    if v3_open_proposals then
+        return F5V3ResolveGateOut { err_code: 3i64, resolve_height: 0i64 }
+    end
+    if is_threshold && partial_count < threshold then
+        return F5V3ResolveGateOut { err_code: 4i64, resolve_height: 0i64 }
+    end
+    let mut rh: Int64 = height
+    if vote_by_height > rh then
+        rh = vote_by_height
+    end
+    if resolve_by_height > 0i64 && rh >= resolve_by_height then
+        rh = resolve_by_height - 1i64
+    end
+    F5V3ResolveGateOut { err_code: 0i64, resolve_height: rh }
+end
+
+export pure fn app_eval_remote_delegation_checks(
+    arch_id_match: Bool,
+    has_grant: Bool,
+    has_goal_plan: Bool,
+    has_rollup: Bool,
+    has_parent_ho: Bool,
+    parent_auth_match: Bool,
+    delegate_match: Bool,
+    constraints_match: Bool,
+    planner_count: Int64,
+    planner_id_match: Bool
+) -> F5RemoteDelegationOut
+    if !arch_id_match || !has_grant || !has_goal_plan || !has_rollup then
+        return F5RemoteDelegationOut { err_code: 1i64, delegation_verified: true }
+    end
+    if has_parent_ho && !parent_auth_match then
+        return F5RemoteDelegationOut { err_code: 2i64, delegation_verified: false }
+    end
+    if has_parent_ho && !delegate_match then
+        return F5RemoteDelegationOut { err_code: 3i64, delegation_verified: false }
+    end
+    if !constraints_match then
+        return F5RemoteDelegationOut { err_code: 4i64, delegation_verified: false }
+    end
+    if planner_count != 1i64 || !planner_id_match then
+        return F5RemoteDelegationOut { err_code: 5i64, delegation_verified: false }
+    end
+    F5RemoteDelegationOut { err_code: 0i64, delegation_verified: true }
+end

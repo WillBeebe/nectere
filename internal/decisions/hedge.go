@@ -6,6 +6,8 @@ import (
 	"maps"
 	"math"
 	"strings"
+
+	"github.com/WillBeebe/nectere/v2/internal/decisions/internal/promptsf5"
 )
 
 const (
@@ -54,7 +56,11 @@ type HedgeRoundMarks struct {
 
 // TakeOptionID returns the canonical Choice option ID for take index i.
 func TakeOptionID(i int) string {
-	return fmt.Sprintf("take_%d", i)
+	s, err := promptsf5.TryTakeOptionId(int64(i))
+	if err != nil {
+		panic(fmt.Sprintf("decisions: promptsf5 take_option_id(%d): %v", i, err))
+	}
+	return s
 }
 
 // BuildHedgeRoundPrompt builds a Beyond Decisions PromptSpec for HookHedgeRound.
@@ -64,124 +70,63 @@ func TakeOptionID(i int) string {
 // n>=2) or any_fit (Noul for n==1).
 func BuildHedgeRoundPrompt(in HedgeRoundInput) (PromptSpec, error) {
 	question := strings.TrimSpace(in.Question)
-	if question == "" {
-		return PromptSpec{}, errors.New("decisions: hedge_round requires non-empty question")
-	}
 	n := len(in.Takes)
-	if n < 1 || n > MaxChoiceOptions {
-		return PromptSpec{}, fmt.Errorf("decisions: hedge_round requires 1..%d takes, got %d", MaxChoiceOptions, n)
+	var voices []promptsf5.HedgeVoiceIn
+	if n >= 1 && n <= MaxChoiceOptions {
+		voices = make([]promptsf5.HedgeVoiceIn, n)
+		for i, tk := range in.Takes {
+			if v := strings.TrimSpace(tk.Voice); v != "" {
+				voices[i] = promptsf5.HedgeVoiceIn{Voice: RedactAndCompact(v, 64)}
+			}
+		}
+	}
+	res, err := promptsf5.TryBuildHedgeRoundTemplate(promptsf5.HedgeRoundMeta{
+		QuestionEmpty: question == "",
+		HasSwarmId:    strings.TrimSpace(in.SwarmID) != "",
+		HasTaskName:   strings.TrimSpace(in.TaskName) != "",
+		HasContext:    strings.TrimSpace(in.Context) != "",
+		Depth:         int64(in.Depth),
+		Tier:          int64(in.Tier),
+		TakeCount:     int64(n),
+		MaxInputBytes: int64(in.MaxInputBytes),
+		VoiceRedacted: voices,
+	})
+	if err != nil {
+		return PromptSpec{}, fmt.Errorf("decisions: hedge_round template error: %w", err)
+	}
+	if !res.Ok {
+		switch res.ErrCode {
+		case "empty_question":
+			return PromptSpec{}, errors.New("decisions: hedge_round requires non-empty question")
+		default:
+			return PromptSpec{}, fmt.Errorf("decisions: hedge_round requires 1..%d takes, got %d", MaxChoiceOptions, n)
+		}
 	}
 
-	maxBytes := in.MaxInputBytes
-	if maxBytes <= 0 {
-		maxBytes = DefaultHedgeMaxInputBytes
-	}
-
-	// Reserve headroom for header, question, and context while bounding each take.
-	perTakeLimit := max(192, (maxBytes-2048)/n)
-	questionLimit := min(4096, max(512, maxBytes/4))
-	contextLimit := min(4096, max(512, maxBytes/4))
-
-	fields := make([]promptField, 0, 5+n)
-	if strings.TrimSpace(in.SwarmID) != "" {
-		fields = append(fields, promptField{Key: "swarm_id", Value: in.SwarmID, Limit: 96})
-	}
-	if strings.TrimSpace(in.TaskName) != "" {
-		fields = append(fields, promptField{Key: "task_name", Value: in.TaskName, Limit: 120})
-	}
-	if in.Depth > 0 || in.Tier > 0 {
-		fields = append(fields, promptField{
-			Key:   "round",
-			Value: fmt.Sprintf("depth=%d tier=%d takes=%d", in.Depth, in.Tier, n),
-			Limit: 64,
-		})
-	}
-	fields = append(fields, promptField{Key: "question", Value: question, Limit: questionLimit})
-	if strings.TrimSpace(in.Context) != "" {
-		fields = append(fields, promptField{Key: "context", Value: in.Context, Limit: contextLimit})
-	}
-
+	rawTexts := make([]string, 4+n)
+	rawTexts[0] = in.SwarmID
+	rawTexts[1] = in.TaskName
+	rawTexts[2] = question
+	rawTexts[3] = in.Context
 	for i, tk := range in.Takes {
 		body := strings.TrimSpace(tk.Text)
 		if body == "" {
 			body = "(empty)"
 		}
-		var val string
 		voice := strings.TrimSpace(tk.Voice)
 		base := strings.TrimSpace(tk.Base)
 		switch {
 		case voice != "" && base != "":
-			val = fmt.Sprintf("[voice=%s base=%s] %s", voice, RedactAndCompact(base, 128), body)
+			rawTexts[4+i] = fmt.Sprintf("[voice=%s base=%s] %s", voice, RedactAndCompact(base, 128), body)
 		case voice != "":
-			val = fmt.Sprintf("[voice=%s] %s", voice, body)
+			rawTexts[4+i] = fmt.Sprintf("[voice=%s] %s", voice, body)
 		case base != "":
-			val = fmt.Sprintf("[base=%s] %s", RedactAndCompact(base, 128), body)
+			rawTexts[4+i] = fmt.Sprintf("[base=%s] %s", RedactAndCompact(base, 128), body)
 		default:
-			val = body
+			rawTexts[4+i] = body
 		}
-		fields = append(fields, promptField{
-			Key:   TakeOptionID(i),
-			Value: val,
-			Limit: perTakeLimit,
-		})
 	}
-
-	compact, digest := buildCompactInput(HookHedgeRound, maxBytes, fields)
-
-	questions := make(map[string]Question, 2*n+1)
-	order := make([]string, 0, 2*n+1)
-
-	for i := range in.Takes {
-		optID := TakeOptionID(i)
-		soundQID := fmt.Sprintf("sound_%d", i)
-		doneQID := fmt.Sprintf("done_%d", i)
-
-		questions[soundQID] = noulQ(
-			fmt.Sprintf("Is %s sound, accurate, directly responsive to the question, and worth ranking against other takes?", optID),
-			fmt.Sprintf("True if %s directly addresses the question with sound reasoning and no fatal error or fabrication.", optID),
-			fmt.Sprintf("False if %s is incorrect, off-topic, empty, contradictory, or too weak to be worth ranking.", optID),
-		)
-		order = append(order, soundQID)
-
-		questions[doneQID] = noulQ(
-			fmt.Sprintf("Is %s complete and strong enough to return as the final answer right now without another round?", optID),
-			fmt.Sprintf("True if %s fully resolves the question with high clarity and needs no further refinement or verification.", optID),
-			fmt.Sprintf("False if %s has gaps, remaining uncertainty, or could meaningfully improve in another round.", optID),
-		)
-		order = append(order, doneQID)
-	}
-
-	primaryQID := "best"
-	if n == 1 {
-		primaryQID = "any_fit"
-		questions["any_fit"] = noulQ(
-			"Does take_0 fit the question well enough that a viable candidate exists in this round rather than none fitting?",
-			"True if take_0 is a viable, relevant candidate that fits the question (even if further refinement could help).",
-			"False if take_0 does not fit the question or fails so badly that stronger voices are needed.",
-		)
-		order = append(order, "any_fit")
-	} else {
-		criteria := make(map[string]string, n)
-		choiceOrder := make([]string, 0, n)
-		for i, tk := range in.Takes {
-			optID := TakeOptionID(i)
-			choiceOrder = append(choiceOrder, optID)
-			if v := strings.TrimSpace(tk.Voice); v != "" {
-				criteria[optID] = fmt.Sprintf("%s (%s) is the strongest, most accurate, and best-supported candidate answer.", optID, RedactAndCompact(v, 64))
-			} else {
-				criteria[optID] = fmt.Sprintf("%s is the strongest, most accurate, and best-supported candidate answer.", optID)
-			}
-		}
-		questions["best"] = choiceQ(
-			"Which candidate take best answers the question, or select none_of_the_above if none of the takes fit?",
-			criteria,
-			choiceOrder,
-			true,
-		)
-		order = append(order, "best")
-	}
-
-	return makePromptSpec(HookHedgeRound, primaryQID, compact, digest, questions, order), nil
+	return materializePromptTemplate(res.Template, rawTexts), nil
 }
 
 // ParseHedgeRoundResponse parses and strictly validates a Beyond Decisions
@@ -204,15 +149,12 @@ func ParseHedgeRoundResponse(resp CreateDecisionResponse, takeCount int) (HedgeR
 	soundProbs := make([]float64, takeCount)
 	doneProbs := make([]float64, takeCount)
 	for i := range takeCount {
-		sQID := fmt.Sprintf("sound_%d", i)
-		sProb, err := extractValidNoulProb(resp.Answers, sQID)
+		sProb, err := extractValidNoulProb(resp.Answers, fmt.Sprintf("sound_%d", i))
 		if err != nil {
 			return HedgeRoundMarks{}, err
 		}
 		soundProbs[i] = sProb
-
-		dQID := fmt.Sprintf("done_%d", i)
-		dProb, err := extractValidNoulProb(resp.Answers, dQID)
+		dProb, err := extractValidNoulProb(resp.Answers, fmt.Sprintf("done_%d", i))
 		if err != nil {
 			return HedgeRoundMarks{}, err
 		}
@@ -248,10 +190,10 @@ func ParseHedgeRoundResponse(resp CreateDecisionResponse, takeCount int) (HedgeR
 	if !ok || ans.Choice == nil {
 		return HedgeRoundMarks{}, errors.New("decisions: hedge_round missing best choice answer")
 	}
-	if err := validateUnitOptional("best.confidence", ans.Confidence); err != nil {
+	if err := validateUnitProb("best.confidence", ans.Confidence); err != nil {
 		return HedgeRoundMarks{}, err
 	}
-	if err := validateUnitOptional("best.applicability", ans.Applicability); err != nil {
+	if err := validateUnitProb("best.applicability", ans.Applicability); err != nil {
 		return HedgeRoundMarks{}, err
 	}
 	if len(ans.Choice.Probabilities) == 0 {
@@ -339,20 +281,19 @@ func extractValidNoulProb(answers map[string]Answer, qid string) (float64, error
 	if !ok || ans.Noul == nil {
 		return 0, fmt.Errorf("decisions: hedge_round missing noul answer %q", qid)
 	}
-	if err := validateUnitOptional(qid+".confidence", ans.Confidence); err != nil {
-		return 0, err
-	}
-	if err := validateUnitOptional(qid+".applicability", ans.Applicability); err != nil {
-		return 0, err
-	}
-	if err := validateUnitProb(qid+".noul", ans.Noul.Noul); err != nil {
-		return 0, err
-	}
-	if err := validateUnitProb(qid+".true_probability", ans.Noul.TrueProbability); err != nil {
-		return 0, err
-	}
-	if err := validateUnitProb(qid+".false_probability", ans.Noul.FalseProbability); err != nil {
-		return 0, err
+	for _, chk := range []struct {
+		name string
+		val  float64
+	}{
+		{qid + ".confidence", ans.Confidence},
+		{qid + ".applicability", ans.Applicability},
+		{qid + ".noul", ans.Noul.Noul},
+		{qid + ".true_probability", ans.Noul.TrueProbability},
+		{qid + ".false_probability", ans.Noul.FalseProbability},
+	} {
+		if err := validateUnitProb(chk.name, chk.val); err != nil {
+			return 0, err
+		}
 	}
 	p := ans.Noul.Noul
 	if p == 0 && ans.Noul.TrueProbability != 0 {
@@ -366,10 +307,6 @@ func validateUnitProb(field string, v float64) error {
 		return fmt.Errorf("decisions: hedge_round %s out of range [0,1]: %v", field, v)
 	}
 	return nil
-}
-
-func validateUnitOptional(field string, v float64) error {
-	return validateUnitProb(field, v)
 }
 
 var explicitNoneOptionKeys = []string{

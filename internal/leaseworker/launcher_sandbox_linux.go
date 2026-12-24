@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -45,13 +46,24 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 		"--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C",
 		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
 	}
+	if len(spec.Env) > 0 {
+		keys := make([]string, 0, len(spec.Env))
+		for k := range spec.Env {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			args = append(args, "--setenv", k, spec.Env[k])
+		}
+	}
 	// Pin CUDA_VISIBLE_DEVICES solely from the admitted reservation grant.
 	// Host GPU device nodes (/dev/nvidia*) are intentionally not auto-mounted.
 	if cudaVisible != "" {
 		args = append(args, "--setenv", "CUDA_VISIBLE_DEVICES", cudaVisible)
 	}
-	// Provide only installed runtime binaries and libraries. User homes,
-	// runtime sockets, /etc, and the host's cgroup hierarchy stay outside.
+	// Provide only installed runtime binaries, libraries, headers, and shared
+	// toolchain data (such as /usr/share/go-* and /usr/share/zoneinfo). User
+	// homes, runtime sockets, /etc, and the host's cgroup hierarchy stay outside.
 	for _, path := range runtimePaths {
 		if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
 			continue
@@ -70,6 +82,28 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 		args = append(args, "--ro-bind", path, path)
 	}
 	args = append(args, mountArgs...)
+	var cacheFiles []*os.File
+	defer func() { closeFiles(cacheFiles) }()
+	if spec.GoModCacheDir != "" {
+		f, err := openCacheDirBinding(spec.GoModCacheDir, spec.Workspace, false)
+		if err != nil {
+			return fmt.Errorf("open go_mod_cache_dir %q: %w", spec.GoModCacheDir, err)
+		}
+		cacheFiles = append(cacheFiles, f)
+		args = append(args, "--ro-bind-fd", strconv.Itoa(3+len(extra)), sandboxGoModCacheMount,
+			"--setenv", "GOMODCACHE", sandboxGoModCacheMount)
+		extra = append(extra, f)
+	}
+	if spec.GoBuildCacheDir != "" {
+		f, err := openCacheDirBinding(spec.GoBuildCacheDir, spec.Workspace, true)
+		if err != nil {
+			return fmt.Errorf("open go_build_cache_dir %q: %w", spec.GoBuildCacheDir, err)
+		}
+		cacheFiles = append(cacheFiles, f)
+		args = append(args, "--bind-fd", strconv.Itoa(3+len(extra)), sandboxGoBuildCacheMount,
+			"--setenv", "GOCACHE", sandboxGoBuildCacheMount)
+		extra = append(extra, f)
+	}
 	filter, err := workerSocketFilter()
 	if err != nil {
 		return err
@@ -171,6 +205,42 @@ func closeFiles(files []*os.File) {
 	for _, f := range files {
 		_ = f.Close()
 	}
+}
+
+func openCacheDirBinding(hostDir, workspace string, writable bool) (*os.File, error) {
+	canonical, err := filepath.EvalSymlinks(hostDir)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(canonical)
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() {
+		return nil, fmt.Errorf("cache path %q is not a directory", canonical)
+	}
+	if within(workspace, canonical) || within(canonical, workspace) {
+		return nil, fmt.Errorf("cache path %q overlaps workspace", canonical)
+	}
+	for _, rt := range runtimePaths {
+		if within(rt, canonical) || within(canonical, rt) {
+			return nil, fmt.Errorf("cache path %q overlaps runtime mount %q", canonical, rt)
+		}
+	}
+	if writable {
+		executable, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		if within(canonical, executable) {
+			return nil, errors.New("writable cache directory contains the lease worker launcher")
+		}
+	}
+	fd, err := unix.Open(canonical, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(fd), canonical), nil
 }
 
 // Shared locks on ancestors and an exclusive lock on the workspace prevent
