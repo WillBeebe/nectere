@@ -1,19 +1,24 @@
 package swarm
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"math"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 )
 
 const (
-	EnvPlanLintMinWidth                  = "NECTERE_PLAN_LINT_MIN_WIDTH"
-	DefaultPlanLintMinWidth              = 2
+	EnvPlanLintMinWidth                   = "NECTERE_PLAN_LINT_MIN_WIDTH"
+	DefaultPlanLintMinWidth               = 2
 	DefaultPlanLintCutVertexMinDownstream = 3
 )
 
@@ -28,6 +33,103 @@ type DAGBottleneck struct {
 	IsHeavy          bool
 }
 
+// SplitProposalChild describes one recommended disjoint child shard in a SplitProposal.
+type SplitProposalChild struct {
+	ChildTaskName      string   `json:"child_task_name"`
+	InputPinDigest     string   `json:"input_pin_digest"`
+	WritePaths         []string `json:"write_paths,omitempty"`
+	IsolatedOutputSlot string   `json:"isolated_output_slot"`
+	AcceptanceCriteria string   `json:"acceptance_criteria"`
+}
+
+// SplitProposal captures a structured, actionable task decomposition proposal
+// combining DAG parallelism deficits, scope/complexity signals, bottleneck checks,
+// and Phase 3 task difficulty predictions.
+type SplitProposal struct {
+	// Pointer-containing fields first so GC skips scalar tail.
+	ParentTaskName string               `json:"parent_task_name"`
+	JoinTaskName   string               `json:"join_task_name"`
+	Reason         string               `json:"reason"`
+	Signals        []string             `json:"signals,omitempty"`
+	DifficultyTier string               `json:"difficulty_tier,omitempty"`
+	Children       []SplitProposalChild `json:"children,omitempty"`
+
+	// Pointer-free scalar tail.
+	DifficultyScore       float64 `json:"difficulty_score,omitempty"`
+	SplitProb             float64 `json:"split_prob,omitempty"`
+	ParallelDeficit       int     `json:"parallel_deficit"`
+	OwnedPathsCount       int     `json:"owned_paths_count"`
+	DistinctSubpackages   int     `json:"distinct_subpackages"`
+	DownstreamCount       int     `json:"downstream_count,omitempty"`
+	EstimatedChildren     int     `json:"estimated_children"`
+	IsBottleneck          bool    `json:"is_bottleneck,omitempty"`
+	DifficultySplitSignal bool    `json:"difficulty_split_signal,omitempty"`
+	ScopeBroadSignal      bool    `json:"scope_broad_signal,omitempty"`
+	SubpackageSignal      bool    `json:"subpackage_signal,omitempty"`
+	FariComplexitySignal  bool    `json:"fari_complexity_signal,omitempty"`
+}
+
+// ToContractSplitSpec converts p into a validated Revision 5 SplitSpec anchored
+// at planHead and joined under joinOwner.
+func (p SplitProposal) ToContractSplitSpec(planHead, joinOwner string) (contract.SplitSpec, bool) {
+	if strings.TrimSpace(p.ParentTaskName) == "" || strings.TrimSpace(p.JoinTaskName) == "" || len(p.Children) < 2 {
+		return contract.SplitSpec{}, false
+	}
+	head := strings.TrimSpace(planHead)
+	if head == "" {
+		head = "plan-head"
+	}
+	owner := strings.TrimSpace(joinOwner)
+	if owner == "" {
+		owner = RoleCoordinator
+	}
+	children := make([]contract.SplitChildSpec, len(p.Children))
+	for i, ch := range p.Children {
+		children[i] = contract.SplitChildSpec{
+			ChildTaskName:      ch.ChildTaskName,
+			InputPinDigest:     ch.InputPinDigest,
+			WritePaths:         slices.Clone(ch.WritePaths),
+			IsolatedOutputSlot: ch.IsolatedOutputSlot,
+			AcceptanceCriteria: ch.AcceptanceCriteria,
+		}
+	}
+	spec := contract.SplitSpec{
+		ParentTaskName:        p.ParentTaskName,
+		ParentPlanHead:        head,
+		Children:              children,
+		JoinTaskName:          p.JoinTaskName,
+		JoinOwner:             owner,
+		ReviewPolicyPreserved: true,
+	}
+	if spec.Validate() != nil {
+		return contract.SplitSpec{}, false
+	}
+	return spec, true
+}
+
+// ToSplitCandidateHint projects p into a compact TurnLoop SplitCandidateHint.
+func (p SplitProposal) ToSplitCandidateHint() contract.SplitCandidateHint {
+	h := sha256.New()
+	_, _ = h.Write([]byte(p.ParentTaskName))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(p.JoinTaskName))
+	for _, ch := range p.Children {
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(ch.ChildTaskName))
+		for _, wp := range ch.WritePaths {
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(wp))
+		}
+	}
+	return contract.SplitCandidateHint{
+		CandidateID:               p.ParentTaskName,
+		ScopeDigest:               hex.EncodeToString(h.Sum(nil)),
+		EstimatedChildren:         max(2, len(p.Children)),
+		SharedMutableOutput:       false,
+		HasIsolatedOutputsAndJoin: len(p.Children) >= 2 && p.JoinTaskName != "",
+	}
+}
+
 // DAGWidthLintResult captures deterministic DAG layer-width, cut-vertex, and
 // greedy compute-utilization analysis.
 type DAGWidthLintResult struct {
@@ -38,6 +140,7 @@ type DAGWidthLintResult struct {
 	NonTerminalLayers []int
 	NarrowLayers      []int
 	Bottlenecks       []DAGBottleneck
+	SplitProposals    []SplitProposal
 	MinWidth          int
 	AvailableCompute  int
 	TargetParallelism int
@@ -302,6 +405,7 @@ func AnalyzeDAGWidthAndBottlenecksWithCompute(bctx jevBatchContext, tasks []jevT
 	if len(splitAdvisories) > 0 {
 		res.SplitAdvisories = strings.Join(splitAdvisories, "; ")
 	}
+	res.SplitProposals = buildPlanSplitProposals(names, idxByName, metaByName, taskInfoByName, adj, nodeLayers, res)
 	return res
 }
 
@@ -469,4 +573,380 @@ func formatIntWidths(widths []int) string {
 		parts[i] = strconv.Itoa(w)
 	}
 	return "[" + strings.Join(parts, ",") + "]"
+}
+
+func buildPlanSplitProposals(
+	names []string,
+	idxByName map[string]int,
+	metaByName map[string]jevTaskCreateItem,
+	taskInfoByName map[string]F5PlanTaskIn,
+	adj [][]int,
+	nodeLayers []int,
+	res DAGWidthLintResult,
+) []SplitProposal {
+	if res.HasCycle || res.ParallelDeficit <= 0 || len(metaByName) == 0 {
+		return nil
+	}
+	bnByName := make(map[string]DAGBottleneck, len(res.Bottlenecks))
+	for _, b := range res.Bottlenecks {
+		bnByName[b.TaskName] = b
+	}
+
+	var proposals []SplitProposal
+	for _, taskName := range names {
+		meta, hasMeta := metaByName[taskName]
+		if !hasMeta || meta.readOnly {
+			continue
+		}
+		u, ok := idxByName[taskName]
+		if !ok {
+			continue
+		}
+
+		ownedPaths := dedupeSplitPaths(meta.ownedPaths)
+		ownedCount := len(ownedPaths)
+		distinctSubpkgs := countDistinctPathDirs(ownedPaths)
+		ti := taskInfoByName[taskName]
+		bnInfo, isBn := bnByName[taskName]
+
+		depth := 0
+		if u >= 0 && u < len(nodeLayers) {
+			depth = nodeLayers[u]
+		}
+		fanOut := len(adj[u])
+
+		diff := AssessTaskDifficulty(TaskDifficultyInput{
+			OwnedPaths:            ownedPaths,
+			DistinctSubreposCount: distinctSubpkgs,
+			ReadOnly:              meta.readOnly,
+			DepFanIn:              meta.depCount,
+			DepFanOut:             fanOut,
+			IsArticulationPoint:   bnInfo.IsArticulation,
+			GraphDepth:            depth,
+			WitnessCount:          meta.witnessCount,
+		})
+		diffSplit := ShouldProposeSplitFromDifficulty(diff, res.ParallelDeficit)
+		schedDec := EvaluateTaskSchedule(TaskScheduleInput{
+			ReadOnly:   meta.readOnly,
+			OwnedPaths: ownedPaths,
+			Name:       meta.name,
+			Purpose:    meta.purpose,
+		})
+
+		scopeBroad := ownedCount >= 4
+		multiSubpkg := distinctSubpkgs >= 2
+		fariComplex := AppIsHeavyPlanTask(ti) || schedDec.HeavyCompute || (isBn && bnInfo.IsHeavy)
+
+		if !diffSplit && !scopeBroad && !multiSubpkg && !(isBn && (fariComplex || ownedCount >= 2)) {
+			continue
+		}
+
+		var signals []string
+		signals = append(signals, fmt.Sprintf("parallel_deficit=%d", res.ParallelDeficit))
+		if diffSplit {
+			signals = append(signals, "difficulty_split_candidate")
+		}
+		if scopeBroad {
+			signals = append(signals, fmt.Sprintf("owned_paths_count=%d>=4", ownedCount))
+		}
+		if multiSubpkg {
+			signals = append(signals, fmt.Sprintf("independent_subpackages=%d", distinctSubpkgs))
+		}
+		if isBn {
+			signals = append(signals, fmt.Sprintf("dag_bottleneck(down=%d)", bnInfo.DownstreamCount))
+		}
+		if fariComplex {
+			signals = append(signals, "fari_complexity_heavy")
+		}
+
+		shards := buildSplitProposalShards(taskName, meta, ownedPaths, res.ParallelDeficit)
+		if len(shards) < 2 {
+			continue
+		}
+		joinName := sanitizeName(taskName + "_join")
+		parentSanitized := sanitizeName(taskName)
+		if joinName == "" || parentSanitized == "" || joinName == parentSanitized {
+			continue
+		}
+
+		downstreamCnt := 0
+		if isBn {
+			downstreamCnt = bnInfo.DownstreamCount
+		} else {
+			downstreamCnt = fanOut
+		}
+		reason := fmt.Sprintf("split %s into %d parallel shards (deficit=%d, owned_paths=%d, subpkgs=%d, diff_tier=%s, diff_split=%v)",
+			taskName, len(shards), res.ParallelDeficit, ownedCount, distinctSubpkgs, nonEmpty(diff.Tier, "unknown"), diffSplit)
+
+		proposals = append(proposals, SplitProposal{
+			ParentTaskName:        parentSanitized,
+			JoinTaskName:          joinName,
+			Reason:                reason,
+			Signals:               signals,
+			DifficultyTier:        diff.Tier,
+			Children:              shards,
+			DifficultyScore:       swarmFiniteFloat(diff.DifficultyScore),
+			SplitProb:             swarmFiniteFloat(diff.SplitProb),
+			ParallelDeficit:       res.ParallelDeficit,
+			OwnedPathsCount:       ownedCount,
+			DistinctSubpackages:   distinctSubpkgs,
+			DownstreamCount:       downstreamCnt,
+			EstimatedChildren:     len(shards),
+			IsBottleneck:          isBn,
+			DifficultySplitSignal: diffSplit,
+			ScopeBroadSignal:      scopeBroad,
+			SubpackageSignal:      multiSubpkg,
+			FariComplexitySignal:  fariComplex,
+		})
+	}
+	return proposals
+}
+
+func dedupeSplitPaths(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, p := range raw {
+		norm := strings.Trim(filepath.ToSlash(strings.TrimSpace(p)), "/")
+		norm = strings.TrimPrefix(norm, "./")
+		norm = strings.Trim(norm, "/")
+		if norm == "" {
+			continue
+		}
+		if _, dup := seen[norm]; dup {
+			continue
+		}
+		seen[norm] = struct{}{}
+		out = append(out, norm)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func splitPathsOverlap(a, b string) bool {
+	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+func partitionDisjointPathUnits(paths []string) [][]string {
+	if len(paths) == 0 {
+		return nil
+	}
+	// Step 1: Group any pairwise-overlapping paths into atomic clusters so
+	// distributing clusters across shards never violates SplitSpec disjointness.
+	n := len(paths)
+	comp := make([]int, n)
+	for i := range comp {
+		comp[i] = -1
+	}
+	var clusters [][]string
+	for i := 0; i < n; i++ {
+		if comp[i] >= 0 {
+			continue
+		}
+		cid := len(clusters)
+		comp[i] = cid
+		q := []int{i}
+		var cluster []string
+		for h := 0; h < len(q); h++ {
+			u := q[h]
+			cluster = append(cluster, paths[u])
+			for v := 0; v < n; v++ {
+				if comp[v] < 0 && splitPathsOverlap(paths[u], paths[v]) {
+					comp[v] = cid
+					q = append(q, v)
+				}
+			}
+		}
+		clusters = append(clusters, cluster)
+	}
+	if len(clusters) <= 1 {
+		return clusters
+	}
+
+	// Step 2: Merge single-path non-overlapping clusters sharing a sub-package directory
+	// when multiple sub-packages exist so each sub-package forms one clean shard unit.
+	bySubpkg := make(map[string][]string)
+	var subpkgKeys []string
+	for _, cl := range clusters {
+		key := filepath.ToSlash(path.Dir(cl[0]))
+		if key == "." {
+			key = cl[0]
+		}
+		if _, exists := bySubpkg[key]; !exists {
+			subpkgKeys = append(subpkgKeys, key)
+		}
+		bySubpkg[key] = append(bySubpkg[key], cl...)
+	}
+	slices.Sort(subpkgKeys)
+	if len(subpkgKeys) >= 2 {
+		units := make([][]string, len(subpkgKeys))
+		for i, k := range subpkgKeys {
+			units[i] = bySubpkg[k]
+		}
+		return units
+	}
+	return clusters
+}
+
+func buildSplitProposalShards(taskName string, meta jevTaskCreateItem, ownedPaths []string, parallelDeficit int) []SplitProposalChild {
+	parentSanitized := sanitizeName(taskName)
+	units := partitionDisjointPathUnits(ownedPaths)
+	targetShards := max(2, min(4, parallelDeficit+1))
+
+	var shardPaths [][]string
+	if len(units) >= 2 {
+		k := min(len(units), targetShards)
+		shardPaths = make([][]string, k)
+		for i, u := range units {
+			bucket := i % k
+			shardPaths[bucket] = append(shardPaths[bucket], u...)
+		}
+	} else {
+		shardPaths = [][]string{
+			slices.Clone(ownedPaths),
+			nil,
+		}
+	}
+
+	baseAC := strings.TrimSpace(meta.acceptance)
+	if baseAC == "" {
+		baseAC = strings.TrimSpace(meta.purpose)
+	}
+	if baseAC == "" {
+		baseAC = fmt.Sprintf("Complete shard of %s cleanly and verify checks", taskName)
+	}
+
+	k := len(shardPaths)
+	children := make([]SplitProposalChild, k)
+	for i := 0; i < k; i++ {
+		childName := sanitizeName(fmt.Sprintf("%s_part_%d", parentSanitized, i+1))
+		h := sha256.New()
+		_, _ = h.Write([]byte(taskName))
+		_, _ = h.Write([]byte{0})
+		_, _ = h.Write([]byte(childName))
+		for _, wp := range shardPaths[i] {
+			_, _ = h.Write([]byte{0})
+			_, _ = h.Write([]byte(wp))
+		}
+		children[i] = SplitProposalChild{
+			ChildTaskName:      childName,
+			InputPinDigest:     hex.EncodeToString(h.Sum(nil))[:16],
+			WritePaths:         shardPaths[i],
+			IsolatedOutputSlot: fmt.Sprintf("slot_%d", i+1),
+			AcceptanceCriteria: fmt.Sprintf("%s [shard %d/%d]", baseAC, i+1, k),
+		}
+	}
+	return children
+}
+
+// AnalyzeTaskRecordsDAGWidth evaluates DAG layer-width, bottlenecks, and
+// structured SplitProposals directly from live swarm TaskRecords.
+func AnalyzeTaskRecordsDAGWidth(tasks map[string]*TaskRecord, order []string, budget DAGComputeBudget) DAGWidthLintResult {
+	if len(tasks) == 0 {
+		return DAGWidthLintResult{
+			MinWidth:          PlanLintMinWidth(),
+			AvailableCompute:  budget.TotalAvailable,
+			TargetParallelism: budget.TargetParallelism,
+		}
+	}
+	orderedNames := make([]string, 0, len(tasks))
+	seen := make(map[string]bool, len(tasks))
+	for _, tn := range order {
+		if tk := tasks[tn]; tk != nil && !IsTaskTerminalStatus(tk.Status) && !seen[tn] {
+			seen[tn] = true
+			orderedNames = append(orderedNames, tn)
+		}
+	}
+	var extra []string
+	for tn, tk := range tasks {
+		if tk != nil && !IsTaskTerminalStatus(tk.Status) && !seen[tn] {
+			seen[tn] = true
+			extra = append(extra, tn)
+		}
+	}
+	if len(extra) > 0 {
+		slices.Sort(extra)
+		orderedNames = append(orderedNames, extra...)
+	}
+
+	bctx := jevBatchContext{
+		allDeps: make(map[string][]string, len(orderedNames)),
+	}
+	items := make([]jevTaskCreateItem, 0, len(orderedNames))
+	for _, tn := range orderedNames {
+		tk := tasks[tn]
+		if tk == nil {
+			continue
+		}
+		var deps []string
+		for _, dep := range tk.PendingDeps {
+			if dep.TaskName == "" {
+				continue
+			}
+			dt := tasks[dep.TaskName]
+			if dt != nil && !IsTaskTerminalStatus(dt.Status) {
+				deps = append(deps, dep.TaskName)
+			}
+		}
+		if len(deps) > 0 {
+			bctx.allDeps[tn] = deps
+		}
+		items = append(items, jevTaskCreateItem{
+			name:             tk.Name,
+			purpose:          tk.Purpose,
+			acceptance:       tk.AcceptanceCriteria,
+			requiredAgent:    tk.RequiredAgent,
+			dissentPolicy:    tk.DissentPolicy,
+			explicitCostTier: tk.CostTier,
+			ownedPaths:       slices.Clone(tk.OwnedPaths),
+			depCount:         len(deps),
+			gateDepCount:     len(tk.GateDeps),
+			witnessCount:     len(tk.RequiredWitnesses),
+			heavyCompute:     tk.HeavyCompute,
+			readOnly:         tk.ReadOnly,
+		})
+	}
+	return AnalyzeDAGWidthAndBottlenecksWithCompute(bctx, items, budget)
+}
+
+// BuildActionableSplitSpecsFromLint filters lint SplitProposals to unclaimed,
+// plan-registered non-split parent tasks and converts them to validated
+// contract.SplitSpecs safe for SetSwarmCandidateSplits.
+func BuildActionableSplitSpecsFromLint(lint DAGWidthLintResult, planHead, joinOwner string, tasks map[string]*TaskRecord) []contract.SplitSpec {
+	if len(lint.SplitProposals) == 0 || len(tasks) == 0 {
+		return nil
+	}
+	var specs []contract.SplitSpec
+	for _, prop := range lint.SplitProposals {
+		parent := tasks[prop.ParentTaskName]
+		if parent == nil || !parent.PlanRegistered || parent.Status != TaskStatusUnclaimed || parent.ReadOnly {
+			continue
+		}
+		if parent.SupersededFrom != "" || len(parent.SupersededBy) > 0 || parent.SpeculativeGroup != "" {
+			continue
+		}
+		// Require concrete multi-file or multi-subpkg write decomposition for autonomous SplitSpec.
+		if prop.OwnedPathsCount < 2 {
+			continue
+		}
+		if _, dup := tasks[prop.JoinTaskName]; dup {
+			continue
+		}
+		collision := false
+		for _, ch := range prop.Children {
+			if _, dup := tasks[ch.ChildTaskName]; dup {
+				collision = true
+				break
+			}
+		}
+		if collision {
+			continue
+		}
+		if spec, ok := prop.ToContractSplitSpec(planHead, joinOwner); ok {
+			specs = append(specs, spec)
+		}
+	}
+	return specs
 }

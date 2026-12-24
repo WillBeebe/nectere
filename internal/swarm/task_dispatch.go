@@ -1,6 +1,7 @@
 package swarm
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -53,6 +54,17 @@ func (m *Manager) scheduleDispatchWakes(wakes []wakeRequest, changed bool) {
 		m.scheduleActiveConvsSync()
 	}
 	for _, wk := range wakes {
+		if m != nil && !wk.cancelRemote && wk.swarmID != "" && wk.memberName != "" {
+			var res QuotaTurnGuardResult
+			if normalizeMemberName(wk.memberName) == RoleCoordinator {
+				res = m.GuardCoordinatorWake(context.Background(), wk.swarmID, wk.taskName)
+			} else {
+				res = m.GuardMemberTurn(context.Background(), wk.swarmID, wk.memberName, wk.taskName, WithGuardTrigger("dispatch_wake"))
+			}
+			if res.Switched && res.ToEnum != "" {
+				wk.modelEnum = res.ToEnum
+			}
+		}
 		m.waker.ScheduleEvent(wk)
 	}
 }
@@ -249,7 +261,11 @@ func (m *Manager) findAutoDispatchTaskForWorkerLocked(ls *liveSwarm, mem *Member
 		if t == nil || !t.PlanRegistered || t.Status != TaskStatusUnclaimed || !ls.taskDepsAndGatesReadyLocked(t) || m.checkObligationLocked(ls, mem, t) != nil {
 			continue
 		}
-		if conflict := m.findOwnedPathConflictForMemberLocked(ls, t, mem, mem.WorkspaceMode); conflict != nil {
+		wsMode := mem.WorkspaceMode
+		if wsMode == "" {
+			wsMode = m.ResolveTaskWorkspaceModeLocked(ls, t, mem.Role, mem.Transport == TransportComlink || strings.TrimSpace(mem.ComlinkPeer) != "").Mode
+		}
+		if conflict := m.findOwnedPathConflictForMemberLocked(ls, t, mem, wsMode); conflict != nil {
 			registerWaitingTaskPathsLocked(m, ls, t, conflict)
 			continue
 		}
@@ -683,6 +699,35 @@ func (m *Manager) autoDispatchUnlockedLocked(ls *liveSwarm, deferPersist bool) [
 	return wakes
 }
 
+func (m *Manager) isWorkerBlockedByLocalCap(mem *MemberRecord) bool {
+	if mem == nil || m == nil || m.localActive == nil {
+		return false
+	}
+	if mem.Transport == TransportComlink || strings.TrimSpace(mem.ComlinkPeer) != "" {
+		return false
+	}
+	if !isLocalActiveConvEligible(mem.ConversationID, mem.Transport) {
+		return false
+	}
+	maxLoc := m.maxLocalActiveLimit()
+	return maxLoc > 0 && m.localActive.Count() >= maxLoc
+}
+
+func (m *Manager) nextEligibleIdle(cls *dispatchClass, busy map[string]bool) *dispatchWorker {
+	if cls == nil {
+		return nil
+	}
+	if first := cls.nextIdle(busy); first != nil && !m.isWorkerBlockedByLocalCap(first.mem) {
+		return first
+	}
+	for i := cls.head; i < len(cls.members); i++ {
+		if w := cls.members[i]; w.mem != nil && w.mem.State == MemberStateWaiting && !busy[w.mem.Name] && !m.isWorkerBlockedByLocalCap(w.mem) {
+			return w
+		}
+	}
+	return nil
+}
+
 func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord, idx *dispatchIndex, busyWorkers map[string]bool, guideCache map[string]modelguide.Advice, now time.Time) (*dispatchWorker, int) {
 	guideCached := func(mem *MemberRecord, modelSig string) modelguide.Advice {
 		if a, ok := guideCache[modelSig]; ok {
@@ -700,7 +745,7 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 	var localPathChecked, localConflict bool
 	var idleSamples []*dispatchWorker
 	for _, gc := range idx.globalClasses {
-		if cur := gc.nextIdle(busyWorkers); cur != nil {
+		if cur := m.nextEligibleIdle(gc, busyWorkers); cur != nil {
 			idleSamples = append(idleSamples, cur)
 		}
 	}
@@ -712,7 +757,7 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 		f5Cands, candDWs = append(f5Cands, taskflow.F5DispatchWorkerIn{OrigIdx: int64(len(candDWs)), IsWaitingUnbusy: true, GuideAllowed: true, PfxOk: true, ObligationOk: true}), append(candDWs, nil)
 	}
 	evalClass := func(cls *dispatchClass, prefixMatched bool, pfxLen int, pfxOK bool) {
-		first := cls.nextIdle(busyWorkers)
+		first := m.nextEligibleIdle(cls, busyWorkers)
 		if first == nil {
 			return
 		}
@@ -724,7 +769,11 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 		if !first.bypassesPath {
 			if !localPathChecked {
 				localPathChecked = true
-				if c := m.findOwnedPathConflictLocked(ls, t, first.mem.WorkspaceMode); c != nil {
+				wsMode := first.mem.WorkspaceMode
+				if wsMode == "" {
+					wsMode = m.ResolveTaskWorkspaceModeLocked(ls, t, first.mem.Role, first.mem.Transport == TransportComlink || strings.TrimSpace(first.mem.ComlinkPeer) != "").Mode
+				}
+				if c := m.findOwnedPathConflictLocked(ls, t, wsMode); c != nil {
 					localConflict = true
 					registerWaitingTaskPathsLocked(m, ls, t, c)
 				}
@@ -748,7 +797,7 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 			return
 		}
 		for i := cls.head; i < len(cls.members); i++ {
-			if dw := cls.members[i]; dw.mem != nil && dw.mem.State == MemberStateWaiting && !busyWorkers[dw.mem.Name] {
+			if dw := cls.members[i]; dw.mem != nil && dw.mem.State == MemberStateWaiting && !busyWorkers[dw.mem.Name] && !m.isWorkerBlockedByLocalCap(dw.mem) {
 				obOK := m.checkObligationLocked(ls, dw.mem, t) == nil
 				if c2, err := norm(dw, obOK); err == nil {
 					f5Cands, candDWs = append(f5Cands, c2), append(candDWs, dw)
@@ -799,7 +848,7 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 	}
 	if !stealable && (hasDedicatedPool || len(idx.prefixedBuckets) > 0) {
 		for _, gc := range idx.globalClasses {
-			cur := gc.nextIdle(busyWorkers)
+			cur := m.nextEligibleIdle(gc, busyWorkers)
 			if cur == nil {
 				continue
 			}
@@ -825,7 +874,7 @@ func (m *Manager) claimDispatchedTaskLocked(ls *liveSwarm, t *TaskRecord, chosen
 		markDispatchDeferred(m, "", "")
 		return nil, false
 	}
-	if isLocalActiveConvEligible(chosen.ConversationID, chosen.Transport) && m != nil && m.localActive != nil && m.localActive.Count() >= m.maxLocalActiveLimit() {
+	if m != nil && m.isWorkerBlockedByLocalCap(chosen) {
 		markDispatchDeferred(m, chosen.ModelFamily, chosen.BucketID)
 		return nil, false
 	}

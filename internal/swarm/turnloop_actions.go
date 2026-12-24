@@ -168,6 +168,9 @@ func (c *TurnLoopController) ExecuteAction(
 		return c.executeProposalOnlyAction(ctx, swarmID, decisionID, action)
 	}
 
+	// Warm mesh free-slot budget off-lock before building deterministic action plan.
+	c.mgr.warmMeshFreeSlotsBudget(ctx)
+
 	// Build deterministic plan BEFORE crossing the Manager visibility point.
 	plan, coordConv, prepErr := c.prepareActionPlan(swarmID, decisionID, action)
 	if prepErr != nil {
@@ -256,7 +259,8 @@ func (c *TurnLoopController) prepareActionPlan(swarmID, decisionID string, actio
 
 	switch action.Kind {
 	case contract.ActionExpand:
-		spawnCount := min(action.Params.SpawnBatchCount, c.cfg.MaxAutoSpawnPerBatch)
+		maxBatch, _ := c.effectiveMaxAutoSpawnPerBatchLocked(ls, action.Params.AssignTaskNames)
+		spawnCount := min(action.Params.SpawnBatchCount, maxBatch)
 		if spawnCount > 0 {
 			base := "tlw-" + tag
 			plan.SpawnBaseName = base
@@ -467,6 +471,9 @@ func (c *TurnLoopController) execExpand(
 	action contract.Action,
 	plan actionExecPlan,
 ) (contract.ActionResult, error) {
+	// Warm mesh capacity off-lock before filtering ready work and computing batch cap.
+	c.mgr.warmMeshFreeSlotsBudget(ctx)
+
 	// Step 1: Collect currently unclaimed ready tasks (excluding any already claimed
 	// by an earlier ActionWakeMember in the same batch or with path conflicts).
 	remainingTasks := c.filterAssignableReadyTasks(swarmID, action.Params.AssignTaskNames)
@@ -482,7 +489,9 @@ func (c *TurnLoopController) execExpand(
 	}
 
 	// Step 3: Batch-spawn missing workers in ONE authorized SpawnMemberBatch call.
-	spawnCap := min(action.Params.SpawnBatchCount, c.cfg.MaxAutoSpawnPerBatch)
+	// Scale MaxAutoSpawnPerBatch dynamically from min(readyHeavyCount, freeMeshSlotsBudget).
+	maxBatch, policy := c.effectiveMaxAutoSpawnPerBatchAndPolicy(swarmID, remainingTasks)
+	spawnCap := min(action.Params.SpawnBatchCount, maxBatch)
 	if len(action.Params.AssignTaskNames) > 0 && spawnCap > len(remainingTasks) {
 		spawnCap = len(remainingTasks)
 	}
@@ -502,15 +511,23 @@ func (c *TurnLoopController) execExpand(
 		if baseName == "" {
 			baseName = "tlw-" + shortSHA256Hex(decisionID, action.ActionID)[:8]
 		}
+		wsDec := c.mgr.ResolveMemberWorkspaceMode(ctx, WorkspaceModePlacementRequest{
+			SwarmID:       swarmID,
+			Role:          RoleWorker,
+			TaskNames:     spawnTasks,
+			TransportMode: TransportAuto,
+		})
 		c.adjustStarting(swarmID, spawnCap)
 		spawned, spawnErr := c.mgr.SpawnMemberBatch(ctx, SpawnMemberBatchRequest{
-			SwarmID:      swarmID,
-			CallerConvID: coordConv,
-			Name:         baseName,
-			N:            spawnCap,
-			Tasks:        spawnTasks,
-			Role:         RoleWorker,
-			Brief:        fmt.Sprintf("Authorized elastic worker expansion (decision %s). Execute assigned task and submit verified report.", sanitizeTurnLoopToken(decisionID, 24)),
+			SwarmID:         swarmID,
+			CallerConvID:    coordConv,
+			Name:            baseName,
+			N:               spawnCap,
+			Tasks:           spawnTasks,
+			Role:            RoleWorker,
+			Workspace:       wsDec.Mode,
+			PlacementPolicy: policy,
+			Brief:           fmt.Sprintf("Authorized elastic worker expansion (decision %s). Execute assigned task and submit verified report.", sanitizeTurnLoopToken(decisionID, 24)),
 		})
 		c.adjustStarting(swarmID, -spawnCap)
 		spawnedCount = len(spawned)
@@ -522,6 +539,9 @@ func (c *TurnLoopController) execExpand(
 			}, nil
 		}
 	}
+
+	// Evaluate stalled or gen>=2 blocking-dissent active tasks for p6 hedged racers.
+	c.CheckAndRaceStalledTasks(ctx, swarmID, coordConv)
 
 	// Update demand revision and notify external PoolOwner if bound.
 	demandRev := c.recordDemandTarget(ctx, swarmID, action.Params.TargetSlots, false)
@@ -796,8 +816,15 @@ func (c *TurnLoopController) execModelSwitch(
 		target = pickUnpinnedWorkerLocked(ls)
 	}
 	var mem *MemberRecord
+	var activeTaskForTarget string
 	if target != "" {
 		mem = cloneMember(ls.aggregate.Member(target))
+		for _, t := range ls.aggregate.Tasks() {
+			if t != nil && t.Status == TaskStatusActive && t.Assignee == target {
+				activeTaskForTarget = t.Name
+				break
+			}
+		}
 	}
 	ls.mu.Unlock()
 
@@ -805,6 +832,9 @@ func (c *TurnLoopController) execModelSwitch(
 		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonPinProtected, RecordedAt: c.clk.NowUTC()}, nil
 	}
 	if isMemberHardPinnedFromTaper(mem) {
+		if action.Kind == contract.ActionEscalateModel && activeTaskForTarget != "" {
+			_, _, _ = c.MaybeTriggerOnStallRacer(ctx, swarmID, coordConv, activeTaskForTarget, true, true, false)
+		}
 		return contract.ActionResult{Status: contract.ApplyRejected, Reason: contract.ReasonPinProtected, RecordedAt: c.clk.NowUTC()}, nil
 	}
 
@@ -815,11 +845,17 @@ func (c *TurnLoopController) execModelSwitch(
 
 	updated, err := c.mgr.SwitchModel(ctx, swarmID, coordConv, target, modelQuery)
 	if err != nil {
+		if action.Kind == contract.ActionEscalateModel && activeTaskForTarget != "" {
+			_, _, _ = c.MaybeTriggerOnStallRacer(ctx, swarmID, coordConv, activeTaskForTarget, true, true, false)
+		}
 		return contract.ActionResult{
 			Status:     contract.ApplyRejected,
 			Reason:     reasonForManagerActionErr(err),
 			RecordedAt: c.clk.NowUTC(),
 		}, nil
+	}
+	if action.Kind == contract.ActionEscalateModel && activeTaskForTarget != "" {
+		_, _, _ = c.MaybeTriggerOnStallRacer(ctx, swarmID, coordConv, activeTaskForTarget, true, false, false)
 	}
 	// Preserve soft-pin / allow_spillover semantics if the member was NOT hard-pinned before taper.
 	if action.Kind == contract.ActionTaperModel && updated != nil && !mem.ExplicitModelPin {
@@ -869,10 +905,11 @@ func (c *TurnLoopController) execInvokeHelper(swarmID, decisionID string, action
 	}
 	c.markHelperInvoked(swarmID, decisionID, action.ActionID, targetMem.Name)
 	if c.mgr.waker != nil {
-		c.mgr.waker.ScheduleEvent(wakeRequest{
+		c.guardAndScheduleWake(context.Background(), wakeRequest{
 			swarmID:    swarmID,
 			memberName: targetMem.Name,
 			convID:     targetMem.ConversationID,
+			modelEnum:  targetMem.ModelEnum,
 			seq:        boardSeq,
 			reason:     fmt.Sprintf("turnloop helper invocation (%s)", sanitizeTurnLoopToken(targetMem.Agent, 32)),
 			urgent:     true,
@@ -1439,6 +1476,7 @@ func (c *TurnLoopController) filterAssignableReadyTasks(swarmID string, requeste
 	if err != nil {
 		return nil
 	}
+	targetHasFuse := c.mgr.TargetHostHasFuseOverlayFS(context.Background(), "", "")
 	if err := c.mgr.lockHydrated(ls); err != nil {
 		return nil
 	}
@@ -1465,7 +1503,11 @@ func (c *TurnLoopController) filterAssignableReadyTasks(swarmID string, requeste
 		if c.guidedReviewLacksVerifiersLocked(ls, tk) {
 			continue
 		}
-		if len(tk.OwnedPaths) > 0 && c.mgr.findOwnedPathConflictLocked(ls, tk, WorkspaceInherit) != nil {
+		wsMode := WorkspaceInherit
+		if dec := c.mgr.ResolveTaskWorkspaceModeLocked(ls, tk, RoleWorker, targetHasFuse); dec.Mode != "" {
+			wsMode = dec.Mode
+		}
+		if len(tk.OwnedPaths) > 0 && c.mgr.findOwnedPathConflictLocked(ls, tk, wsMode) != nil {
 			continue
 		}
 		out = append(out, tn)
@@ -1559,6 +1601,20 @@ func (c *TurnLoopController) assignTasksToIdleWorkers(
 		triedAny := false
 		for _, workerName := range ce.EligibleWorkers {
 			if usedWorkers[workerName] {
+				continue
+			}
+			guardRes := c.mgr.GuardMemberTurn(ctx, swarmID, workerName, ce.TaskName)
+			if guardRes.Action == QuotaGuardActionStrictPin || guardRes.Action == QuotaGuardActionEscalate {
+				reason := contract.EligibilityRejectQuotaBlocked
+				if guardRes.BlockedByStrictPin {
+					reason = contract.EligibilityRejectPinProtected
+				}
+				appendRej(contract.PairRejection{
+					TaskName:   ce.TaskName,
+					MemberName: workerName,
+					Reason:     reason,
+					Detail:     nonEmpty(guardRes.Reason, "pre-turn quota guard blocked"),
+				})
 				continue
 			}
 			triedAny = true
@@ -1971,13 +2027,15 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 				actionPrompt: fmt.Sprintf("- Independent review ready for task %q (gen=%d). Inspect artifact and submit `nex_witness_review`.", tk.Name, tk.Generation),
 				urgent:       true,
 				commitment:   true,
+				taskName:     tk.Name,
+				generation:   tk.Generation,
 			})
 		}
 	}
 
 	if c.mgr.waker != nil {
 		for _, wk := range wakes {
-			c.mgr.waker.ScheduleEvent(wk)
+			c.guardAndScheduleWake(context.Background(), wk)
 		}
 	}
 	return len(wokenVerifiers), raceWonCount > 0, rejections, nil
@@ -2005,5 +2063,309 @@ func reasonForManagerActionErr(err error) contract.ReasonCode {
 		return contract.ReasonWaitingDependency
 	default:
 		return revision.ReasonCodeForError(err)
+	}
+}
+
+func (c *TurnLoopController) remainingLocalActiveSlotsLocked() int {
+	if c == nil || c.mgr == nil {
+		return 0
+	}
+	localLim := c.mgr.maxLocalActiveLimit()
+	if localLim <= 0 {
+		localLim = DefaultMaxLocalActive
+	}
+	localAct := 0
+	if c.mgr.localActive != nil {
+		localAct = c.mgr.localActive.Count()
+	}
+	return max(0, localLim-localAct)
+}
+
+func (c *TurnLoopController) effectiveMaxAutoSpawnPerBatchLocked(ls *liveSwarm, taskNames []string) (int, string) {
+	baseCap := defaultTurnLoopMaxAutoSpawn
+	if c != nil && c.cfg.MaxAutoSpawnPerBatch > 0 {
+		baseCap = c.cfg.MaxAutoSpawnPerBatch
+	}
+	if baseCap > MaxBatchSpawnMembers {
+		baseCap = MaxBatchSpawnMembers
+	}
+	policy := PlacementPolicyLocalOnly
+	if c != nil && c.mgr != nil {
+		swarmPolicy := ""
+		if ls != nil && ls.aggregate.Hydrated() {
+			swarmPolicy = ls.aggregate.PlacementPolicy()
+		}
+		policy = c.mgr.resolveEffectivePlacementPolicy("", swarmPolicy)
+	}
+	if c == nil || c.mgr == nil || ls == nil || !ls.aggregate.Hydrated() {
+		return baseCap, policy
+	}
+	meshFree := c.mgr.cachedMeshFree()
+	meshEnabled := policy == PlacementPolicyAutoResource || policy == PlacementPolicyPreferMesh || policy == PlacementPolicyMeshOnly
+	if !meshEnabled || meshFree <= 0 {
+		return baseCap, policy
+	}
+
+	readyHeavyCount, readyLightCount := countReadyTasksByHeavinessLocked(ls, taskNames, policy, meshFree)
+	if readyHeavyCount <= 0 {
+		if policy == PlacementPolicyPreferMesh || policy == PlacementPolicyMeshOnly {
+			if readyLightCount > 0 {
+				scaled := min(readyLightCount, meshFree)
+				if policy == PlacementPolicyPreferMesh {
+					if localCap := min(readyLightCount, c.remainingLocalActiveSlotsLocked()); scaled < localCap {
+						scaled = localCap
+					}
+				}
+				return max(1, min(scaled, MaxBatchSpawnMembers)), policy
+			}
+		}
+		return baseCap, policy
+	}
+
+	// Scale dynamically from min(readyHeavyCount, freeMeshSlotsBudget), plus any
+	// local slots reserved for light tasks when policy allows local placement.
+	scaled := min(readyHeavyCount, meshFree)
+	if policy != PlacementPolicyMeshOnly && readyLightCount > 0 {
+		scaled += min(readyLightCount, min(baseCap, c.remainingLocalActiveSlotsLocked()))
+	}
+	if scaled < 1 {
+		scaled = 1
+	}
+	if scaled > MaxBatchSpawnMembers {
+		scaled = MaxBatchSpawnMembers
+	}
+	return scaled, policy
+}
+
+func (c *TurnLoopController) effectiveMaxAutoSpawnPerBatchAndPolicy(swarmID string, taskNames []string) (int, string) {
+	if c == nil || c.mgr == nil {
+		return defaultTurnLoopMaxAutoSpawn, PlacementPolicyLocalOnly
+	}
+	_ = c.mgr.warmMeshFreeSlotsBudget(context.Background())
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		baseCap := c.cfg.MaxAutoSpawnPerBatch
+		if baseCap <= 0 {
+			baseCap = defaultTurnLoopMaxAutoSpawn
+		}
+		return min(baseCap, MaxBatchSpawnMembers), c.mgr.resolveEffectivePlacementPolicy("", "")
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		baseCap := c.cfg.MaxAutoSpawnPerBatch
+		if baseCap <= 0 {
+			baseCap = defaultTurnLoopMaxAutoSpawn
+		}
+		return min(baseCap, MaxBatchSpawnMembers), c.mgr.resolveEffectivePlacementPolicy("", "")
+	}
+	defer ls.mu.Unlock()
+	return c.effectiveMaxAutoSpawnPerBatchLocked(ls, taskNames)
+}
+
+// EffectiveMaxAutoSpawnPerBatch returns the mesh-scaled per-batch auto-spawn
+// ceiling for swarmID, derived from min(readyHeavyCount, freeMeshSlotsBudget)
+// plus remaining local capacity for non-heavy tasks when placement allows mesh routing.
+func (c *TurnLoopController) EffectiveMaxAutoSpawnPerBatch(swarmID string) int {
+	n, _ := c.effectiveMaxAutoSpawnPerBatchAndPolicy(swarmID, nil)
+	return n
+}
+
+func (c *TurnLoopController) guardAndScheduleWake(ctx context.Context, wk wakeRequest) {
+	if c == nil || c.mgr == nil || c.mgr.waker == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !wk.cancelRemote && wk.swarmID != "" && wk.memberName != "" {
+		var res QuotaTurnGuardResult
+		if normalizeMemberName(wk.memberName) == RoleCoordinator {
+			res = c.mgr.GuardCoordinatorWake(ctx, wk.swarmID, wk.taskName)
+		} else {
+			res = c.mgr.GuardMemberTurn(ctx, wk.swarmID, wk.memberName, wk.taskName, WithGuardTrigger("wake"))
+		}
+		if res.Switched && res.ToEnum != "" {
+			wk.modelEnum = res.ToEnum
+		}
+	}
+	c.mgr.waker.ScheduleEvent(wk)
+}
+
+// MaybeTriggerOnStallRacer evaluates Phase 6 on_stall racer policy (stall, 429
+// without fast resume, or generation>=2 blocking dissent) and spawns 1-2
+// backup racer tasks on distinct healthy quota pools when eligible.
+func (c *TurnLoopController) MaybeTriggerOnStallRacer(
+	ctx context.Context,
+	swarmID, coordConv, taskName string,
+	stalledNoProgress, rateLimitedNoResume, hasBlockingDissent bool,
+) (RacerStallReportResult, bool, error) {
+	normTask := sanitizeName(taskName)
+	if c == nil || c.mgr == nil || strings.TrimSpace(swarmID) == "" || normTask == "" {
+		return RacerStallReportResult{}, false, nil
+	}
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return RacerStallReportResult{}, false, err
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return RacerStallReportResult{}, false, err
+	}
+	tk := ls.aggregate.Task(normTask)
+	if tk == nil || IsTaskTerminalStatus(tk.Status) || tk.SpeculativeWinner {
+		ls.mu.Unlock()
+		return RacerStallReportResult{}, false, nil
+	}
+	gen := tk.Generation
+	specGroup := strings.TrimSpace(tk.SpeculativeGroup)
+	if !hasBlockingDissent {
+		dissentPol := strings.ToLower(strings.TrimSpace(tk.DissentPolicy))
+		if dissentPol == "" || dissentPol == "block" || dissentPol == "block_fast" {
+			for _, rev := range tk.Reviews {
+				if rev.Dissent {
+					hasBlockingDissent = true
+					break
+				}
+			}
+		}
+	}
+	alreadyRacing := specGroup != "" && hasSpeculativeSiblingsLocked(ls, tk.Name, specGroup)
+	ls.mu.Unlock()
+
+	if alreadyRacing {
+		return RacerStallReportResult{}, false, nil
+	}
+
+	cfg := DefaultRacerPolicyConfig()
+	if !(stalledNoProgress || rateLimitedNoResume || (gen >= 2 && hasBlockingDissent)) {
+		dec, err := ShouldTriggerOnStallRacer(cfg, OnStallTriggerInput{
+			SwarmID:             swarmID,
+			TaskName:            normTask,
+			Generation:          gen,
+			HasBlockingDissent:  hasBlockingDissent,
+			StalledNoProgress:   stalledNoProgress,
+			RateLimitedNoResume: rateLimitedNoResume,
+		})
+		return RacerStallReportResult{
+			Triggered:        dec.ShouldTrigger,
+			TriggerReason:    dec.TriggerReason,
+			SpeculativeGroup: specGroup,
+			Decision:         dec.Decision,
+		}, false, err
+	}
+
+	res, err := c.mgr.ReportStallForRacer(ctx, RacerStallReportRequest{
+		SwarmID:             swarmID,
+		CallerConvID:        coordConv,
+		TaskName:            normTask,
+		SpeculativeGroup:    specGroup,
+		Generation:          gen,
+		HasBlockingDissent:  hasBlockingDissent,
+		StalledNoProgress:   stalledNoProgress,
+		RateLimitedNoResume: rateLimitedNoResume,
+		Policy:              cfg,
+		SpawnBackups:        true,
+	})
+	if err != nil {
+		return res, false, err
+	}
+	if res.Triggered && len(res.CreatedTasks) > 0 {
+		c.bumpWorkforceRev(swarmID)
+		return res, true, nil
+	}
+	return res, false, nil
+}
+
+// CheckAndRaceStalledTasks inspects active tasks for stall/429 signals and
+// gen>=2 tasks with blocking dissent off-lock, spawning Phase 6 backup racers
+// when healthy distinct quota pools are available.
+func (c *TurnLoopController) CheckAndRaceStalledTasks(ctx context.Context, swarmID, coordConv string) {
+	if c == nil || c.mgr == nil || strings.TrimSpace(swarmID) == "" {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	type raceCandidate struct {
+		name               string
+		assignee           string
+		poolKey            string
+		generation         uint64
+		isActive           bool
+		hasBlockingDissent bool
+	}
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return
+	}
+	var cands []raceCandidate
+	for _, tn := range ls.aggregate.TaskOrder() {
+		tk := ls.aggregate.Task(tn)
+		if tk == nil || IsTaskTerminalStatus(tk.Status) || tk.SpeculativeWinner {
+			continue
+		}
+		if tk.SpeculativeGroup != "" && hasSpeculativeSiblingsLocked(ls, tk.Name, tk.SpeculativeGroup) {
+			continue
+		}
+		hasDissent := false
+		dissentPol := strings.ToLower(strings.TrimSpace(tk.DissentPolicy))
+		if dissentPol == "" || dissentPol == "block" || dissentPol == "block_fast" {
+			for _, rev := range tk.Reviews {
+				if rev.Dissent {
+					hasDissent = true
+					break
+				}
+			}
+		}
+		isActive := tk.Status == TaskStatusActive && tk.Assignee != ""
+		if !isActive && !(tk.Generation >= 2 && hasDissent) {
+			continue
+		}
+		poolKey := ""
+		if tk.Assignee != "" {
+			if mem := ls.aggregate.Member(tk.Assignee); mem != nil {
+				poolKey = nonEmpty(mem.BucketID, nonEmpty(mem.ModelEnum, mem.ModelLabel))
+			}
+		}
+		cands = append(cands, raceCandidate{
+			name:               tk.Name,
+			assignee:           tk.Assignee,
+			poolKey:            poolKey,
+			generation:         tk.Generation,
+			isActive:           isActive,
+			hasBlockingDissent: hasDissent,
+		})
+	}
+	ls.mu.Unlock()
+
+	if len(cands) == 0 {
+		return
+	}
+	slices.SortFunc(cands, func(a, b raceCandidate) int {
+		return strings.Compare(a.name, b.name)
+	})
+	now := c.clk.NowUTC()
+	for _, cand := range cands {
+		stalled := false
+		rateLimited := false
+		if cand.isActive && cand.assignee != "" {
+			if cand.poolKey != "" && c.mgr.IsPoolCooledDown(cand.poolKey, now) {
+				rateLimited = true
+			}
+			wd := c.mgr.EvaluateStallWatchdog(ctx, StallWatchdogRequest{
+				SwarmID:        swarmID,
+				MemberName:     cand.assignee,
+				TaskName:       cand.name,
+				Now:            now,
+				SkipAutoSwitch: true,
+			})
+			if wd.Stalled {
+				stalled = true
+			}
+		}
+		if stalled || rateLimited || (cand.generation >= 2 && cand.hasBlockingDissent) {
+			_, _, _ = c.MaybeTriggerOnStallRacer(ctx, swarmID, coordConv, cand.name, stalled, rateLimited, cand.hasBlockingDissent)
+		}
 	}
 }

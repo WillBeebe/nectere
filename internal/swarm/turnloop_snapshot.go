@@ -37,6 +37,11 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 		}
 		return turnloopruntime.LiveSwarmState{}, err
 	}
+	// Probe host fuse_overlayfs capability and warm live mesh free-slot budget
+	// strictly off-lock before acquiring ls.mu.
+	targetHasFuse := c.mgr.TargetHostHasFuseOverlayFS(ctx, "", "")
+	meshFree := c.mgr.warmMeshFreeSlotsBudget(ctx)
+
 	if err := c.mgr.lockHydrated(ls); err != nil {
 		return turnloopruntime.LiveSwarmState{}, err
 	}
@@ -267,8 +272,12 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 				})
 				continue
 			}
-			// Check OwnedPaths conflict against active leases on shared filesystem.
-			if len(t.OwnedPaths) > 0 && c.mgr.findOwnedPathConflictLocked(ls, t, WorkspaceInherit) != nil {
+			// Check OwnedPaths conflict against active leases using p2 auto-CoW workspace mode policy.
+			wsMode := WorkspaceInherit
+			if dec := c.mgr.ResolveTaskWorkspaceModeLocked(ls, t, RoleWorker, targetHasFuse); dec.Mode != "" {
+				wsMode = dec.Mode
+			}
+			if len(t.OwnedPaths) > 0 && c.mgr.findOwnedPathConflictLocked(ls, t, wsMode) != nil {
 				blockedTasks = append(blockedTasks, contract.BlockedTaskView{
 					TaskName: tn,
 					Blocker:  contract.BlockerWorkspaceConflict,
@@ -480,6 +489,23 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 	// Build live revision.GraphState before unlocking ls.mu.
 	graphState := c.buildLiveGraphStateLocked(ls, planHead, rootID, desired, activeCount)
 
+	// Compute structured SplitProposals (Phase 3 difficulty + ParallelDeficit + scope/complexity)
+	// and convert eligible unclaimed parents into candidate splits when none are manually pinned.
+	allTasksSnap := ls.aggregate.Tasks()
+	lintBudget := c.mgr.dagComputeBudgetLocked(ls, maxSlots, meshFree)
+	lintRes := AnalyzeTaskRecordsDAGWidth(allTasksSnap, taskOrder, lintBudget)
+	var splitHints []contract.SplitCandidateHint
+	if len(lintRes.SplitProposals) > 0 {
+		splitHints = make([]contract.SplitCandidateHint, 0, len(lintRes.SplitProposals))
+		for _, prop := range lintRes.SplitProposals {
+			splitHints = append(splitHints, prop.ToSplitCandidateHint())
+		}
+	}
+	var autoCandidateSplits []contract.SplitSpec
+	if len(candSplits) == 0 && len(lintRes.SplitProposals) > 0 {
+		autoCandidateSplits = BuildActionableSplitSpecsFromLint(lintRes, planHead, RoleCoordinator, allTasksSnap)
+	}
+
 	ls.mu.Unlock()
 
 	// Update per-swarm monotonic revisions & wait-aging timers under c.mu.
@@ -520,6 +546,12 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 		}
 	}
 
+	if len(candSplits) == 0 && len(autoCandidateSplits) > 0 {
+		candSplits = slices.Clone(autoCandidateSplits)
+		if len(swSt.candidateSplits) == 0 {
+			swSt.candidateSplits = slices.Clone(autoCandidateSplits)
+		}
+	}
 	wfRev := swSt.workforceRev
 	demandRev := swSt.demandRev
 	qRev := swSt.quotaRev
@@ -553,6 +585,7 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 			EligibleReviews: eligibleReviews,
 			BlockedTasks:    blockedTasks,
 			ActiveLeases:    activeLeases,
+			SplitCandidates: splitHints,
 			PendingLaunches: starting,
 			SerialFrontier:  serialFrontier,
 		},
@@ -626,16 +659,206 @@ func (c *TurnLoopController) effectiveMaxMemberSlotsLocked(ls *liveSwarm) int {
 	if c.cfg.MaxMemberSlots > 0 {
 		return c.cfg.MaxMemberSlots
 	}
-	limit := c.mgr.maxLocalActiveLimit()
-	if limit <= 0 {
-		limit = DefaultMaxLocalActive
+	localLimit := c.mgr.maxLocalActiveLimit()
+	if localLimit <= 0 {
+		localLimit = DefaultMaxLocalActive
+	}
+	limit := localLimit
+	if c.mgr != nil && ls != nil && ls.aggregate.Hydrated() {
+		policy := c.mgr.resolveEffectivePlacementPolicy("", ls.aggregate.PlacementPolicy())
+		if policy == PlacementPolicyAutoResource || policy == PlacementPolicyPreferMesh || policy == PlacementPolicyMeshOnly {
+			meshFree := c.mgr.cachedMeshFree()
+			busy := collectBusyWorkersLocked(ls)
+			activeLocal, activeRemote := countActiveWorkersByTransportLocked(ls, busy)
+			if meshFree > 0 || activeRemote > 0 {
+				readyHeavy, _ := countReadyTasksByHeavinessLocked(ls, nil, policy, meshFree)
+				meshCap := activeRemote + meshFree
+				if policy == PlacementPolicyAutoResource {
+					meshCap = activeRemote + min(meshFree, readyHeavy)
+				}
+				combined := max(localLimit, activeLocal) + meshCap
+				if combined > limit {
+					limit = combined
+				}
+			}
+		}
 	}
 	if ls != nil && ls.treeTracker != nil {
 		if treeLim := ls.treeTracker.ConcurrentActiveLimit(); treeLim > 0 && treeLim < limit {
 			limit = treeLim
 		}
 	}
+	if limit > HardMaxConcurrentActive {
+		limit = HardMaxConcurrentActive
+	}
 	return limit
+}
+
+// warmMeshFreeSlotsBudget probes online eligible mesh peer free slots off-lock
+// when the mesh budget cache is cold or stale, keeping DAGComputeBudget and
+// TurnLoop mesh fanout accurate without holding ls.mu across federation queries.
+func (m *Manager) warmMeshFreeSlotsBudget(ctx context.Context) int {
+	if m == nil {
+		return 0
+	}
+	disp := m.getFederationDispatcher()
+	dir, ok := disp.(FederationPeerDirectory)
+	if !ok || isNilPeerDirectory(dir) {
+		return 0
+	}
+	entry := meshCacheForManager(m)
+	now := nowMeshCache()
+	entry.mu.Lock()
+	if !samePeerDirectory(entry.disp, dir) {
+		entry.disp = dir
+		entry.meshFree = 0
+		entry.hasValue = false
+		entry.fetchedAt = time.Time{}
+		entry.refreshing = false
+		entry.gen++
+	}
+	if entry.hasValue && now.Sub(entry.fetchedAt) < dagComputeMeshCacheTTL {
+		free := entry.meshFree
+		entry.mu.Unlock()
+		return free
+	}
+	gen := entry.gen
+	entry.mu.Unlock()
+
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, dagComputeMeshProbeTimeout)
+	defer cancel()
+	peers, err := dir.ListFederationPeersForSwarm(probeCtx, FederationPeerQuery{RequireOnline: true})
+	if err != nil {
+		return m.cachedMeshFree()
+	}
+	sum := 0
+	for _, p := range peers {
+		if (p.Online || strings.EqualFold(strings.TrimSpace(p.State), "online")) &&
+			strings.TrimSpace(p.IneligibleReason) == "" && p.FreeSlots > 0 {
+			sum += p.FreeSlots
+		}
+	}
+	doneAt := nowMeshCache()
+	entry.mu.Lock()
+	if entry.gen == gen {
+		entry.meshFree = sum
+		entry.hasValue = true
+		entry.fetchedAt = doneAt
+		entry.refreshing = false
+	}
+	entry.mu.Unlock()
+	return sum
+}
+
+func (m *Manager) localBusyRatioLocked() float64 {
+	if m == nil || m.localActive == nil {
+		return 0
+	}
+	lim := m.maxLocalActiveLimit()
+	if lim <= 0 {
+		return 0
+	}
+	return float64(m.localActive.Count()) / float64(lim)
+}
+
+func (m *Manager) dagComputeBudgetLocked(ls *liveSwarm, maxSlots, meshFree int) DAGComputeBudget {
+	frac := DAGPlanComputeFraction()
+	localMax := DefaultMaxLocalActive
+	localActive := 0
+	if m != nil {
+		if lim := m.maxLocalActiveLimit(); lim > 0 {
+			localMax = lim
+		}
+		if m.localActive != nil {
+			localActive = m.localActive.Count()
+		}
+	}
+	localFree := max(0, localMax-localActive)
+	if m != nil {
+		if meshFree <= 0 {
+			meshFree = m.cachedMeshFree()
+		}
+	}
+	totalAvail := max(localFree+meshFree, maxSlots-activeMembersCountLocked(ls))
+	if totalAvail < 0 {
+		totalAvail = 0
+	}
+	return DAGComputeBudget{
+		LocalMax:          localMax,
+		LocalActive:       localActive,
+		LocalFree:         localFree,
+		MeshFree:          meshFree,
+		TotalAvailable:    totalAvail,
+		ComputeFraction:   frac,
+		TargetParallelism: greedyParallelTargetForFraction(totalAvail, frac),
+	}
+}
+
+func activeMembersCountLocked(ls *liveSwarm) int {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return 0
+	}
+	n := 0
+	for _, mem := range ls.aggregate.Members() {
+		if mem != nil && mem.State != MemberStateKilled && mem.Role != RoleCoordinator && mem.State == MemberStateWorking {
+			n++
+		}
+	}
+	return n
+}
+
+func countActiveWorkersByTransportLocked(ls *liveSwarm, busy map[string]bool) (localCnt, remoteCnt int) {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return 0, 0
+	}
+	for name, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.State == MemberStateKilled || mem.Role == RoleCoordinator {
+			continue
+		}
+		if mem.State != MemberStateWorking && !busy[name] {
+			continue
+		}
+		if mem.Transport == TransportComlink || strings.TrimSpace(mem.ComlinkPeer) != "" {
+			remoteCnt++
+		} else {
+			localCnt++
+		}
+	}
+	return localCnt, remoteCnt
+}
+
+func countReadyTasksByHeavinessLocked(ls *liveSwarm, filter []string, policy string, meshFree int) (readyHeavy, readyLight int) {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return 0, 0
+	}
+	candidates := filter
+	if len(candidates) == 0 {
+		candidates = ls.aggregate.TaskOrder()
+	}
+	seen := make(map[string]bool, len(candidates))
+	for _, tn := range candidates {
+		if seen[tn] {
+			continue
+		}
+		seen[tn] = true
+		t := ls.aggregate.Task(tn)
+		if t == nil || t.Status != TaskStatusUnclaimed || !t.PlanRegistered || ls.aggregate.TaskOperationToken(tn) != 0 {
+			continue
+		}
+		if !ls.taskDepsAndGatesReadyLocked(t) {
+			continue
+		}
+		dec := taskRecordHeavyDecision(t, policy, 0, meshFree)
+		if dec.HeavyCompute {
+			readyHeavy++
+		} else {
+			readyLight++
+		}
+	}
+	return readyHeavy, readyLight
 }
 
 func (c *TurnLoopController) computeLiveQuotaLocked(
@@ -1495,13 +1718,20 @@ func (c *TurnLoopController) checkWorkerTaskEligibilityLocked(
 		}
 	}
 
-	if isLocalActiveConvEligible(mem.ConversationID, mem.Transport) && c.mgr.localActive != nil {
+	if mem.Transport != TransportComlink && strings.TrimSpace(mem.ComlinkPeer) == "" &&
+		isLocalActiveConvEligible(mem.ConversationID, mem.Transport) && c.mgr.localActive != nil {
 		if maxLoc := c.mgr.maxLocalActiveLimit(); maxLoc > 0 && c.mgr.localActive.Count() >= maxLoc {
 			return contract.EligibilityRejectQuotaBlocked, "local active conversation cap reached"
 		}
 	}
 
-	wsMode := nonEmpty(mem.WorkspaceMode, WorkspaceInherit)
+	wsMode := strings.TrimSpace(mem.WorkspaceMode)
+	if wsMode == "" {
+		wsMode = c.mgr.ResolveTaskWorkspaceModeLocked(ls, tk, mem.Role, false).Mode
+		if wsMode == "" {
+			wsMode = WorkspaceInherit
+		}
+	}
 	if _, _, pErr := ValidateTaskPathsAgainstEnvelope(
 		tk.Name, tk.OwnedPaths, tk.ReadPaths, tk.ReadOnly, ls.depth, pathEnvelope, wsMode, true,
 	); pErr != nil {
