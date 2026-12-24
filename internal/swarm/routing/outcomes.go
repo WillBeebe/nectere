@@ -1,6 +1,11 @@
 package routing
 
-import "fmt"
+import (
+	"fmt"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing/internal/routew5"
+)
 
 // DecisionOutcome is the pure correlated outcome label for a start-router or
 // mid-task taper decision. Pointer-containing fields precede the scalar tail.
@@ -72,8 +77,8 @@ type UsageDelta struct {
 	HasDelta             bool
 }
 
-func toF5Usage(u TokenUsage) F5TokenUsage {
-	return F5TokenUsage{
+func toW5Usage(u TokenUsage) routew5.W5TokenUsage {
+	return routew5.W5TokenUsage{
 		InputTokens:      u.InputTokens,
 		CacheReadTokens:  u.CacheReadTokens,
 		CacheWriteTokens: u.CacheWriteTokens,
@@ -83,7 +88,7 @@ func toF5Usage(u TokenUsage) F5TokenUsage {
 	}
 }
 
-func fromF5Usage(u F5TokenUsage) TokenUsage {
+func fromW5Usage(u routew5.W5TokenUsage) TokenUsage {
 	return TokenUsage{
 		InputTokens:      u.InputTokens,
 		CacheReadTokens:  u.CacheReadTokens,
@@ -94,10 +99,10 @@ func fromF5Usage(u F5TokenUsage) TokenUsage {
 	}
 }
 
-func fromF5Delta(d F5UsageDelta) UsageDelta {
+func fromW5Delta(d routew5.W5UsageDelta) UsageDelta {
 	return UsageDelta{
-		Delta:                fromF5Usage(d.Delta),
-		NextLastAccounted:    fromF5Usage(d.NextLastAccounted),
+		Delta:                fromW5Usage(d.Delta),
+		NextLastAccounted:    fromW5Usage(d.NextLastAccounted),
 		CostUSD:              d.CostUsd,
 		BillableOutputTokens: d.BillableOutputTokens,
 		PricingRank:          int(d.PricingRank),
@@ -108,9 +113,10 @@ func fromF5Delta(d F5UsageDelta) UsageDelta {
 	}
 }
 
-// CorrelateStartOutcome calculates the actual label and success bit via Fari 5.
+// CorrelateStartOutcome calculates the actual label and success bit via routew5.
 func CorrelateStartOutcome(in StartOutcomeInput) DecisionOutcome {
-	res := AppCorrelateStartOutcome(F5StartOutcomeInput{
+	notes := fmt.Sprintf("outcome=%s gen=%d switches=%d start_switched=%t", in.Outcome, in.Generation, in.MidSwitchCount, in.StartSwitched)
+	res, err := routew5.TryW5CorrelateStartOutcome(routew5.W5StartOutcomeInput{
 		StartProfile:      clampStr(in.StartProfile, 64),
 		BaselineProfile:   clampStr(in.BaselineProfile, 64),
 		EscalationCount:   int64(in.EscalationCount),
@@ -120,30 +126,8 @@ func CorrelateStartOutcome(in StartOutcomeInput) DecisionOutcome {
 		Gen1Accepted:      in.Gen1Accepted,
 		IsNonWorkTerminal: in.IsNonWorkTerminal,
 	})
-	return DecisionOutcome{
-		DecisionID:    in.DecisionID,
-		BaselineLabel: res.BaselineLabel,
-		ActualLabel:   res.ActualLabel,
-		Success:       res.Success,
-		Notes:         fmt.Sprintf("outcome=%s gen=%d switches=%d start_switched=%t", in.Outcome, in.Generation, in.MidSwitchCount, in.StartSwitched),
-	}
-}
-
-// CorrelateMidTaperOutcome calculates the actual label and success bit via Fari 5.
-func CorrelateMidTaperOutcome(in MidTaperOutcomeInput) DecisionOutcome {
-	res := AppCorrelateMidTaperOutcome(F5MidTaperOutcomeInput{
-		Action:                  clampStr(in.Action, 64),
-		BaselineAction:          clampStr(in.BaselineAction, 64),
-		EscalationCount:         int64(in.EscalationCount),
-		Actuated:                in.Actuated,
-		SubsequentActuatedTaper: in.SubsequentActuatedTaper,
-		Accepted:                in.Accepted,
-		Gen1Accepted:            in.Gen1Accepted,
-		IsNonWorkTerminal:       in.IsNonWorkTerminal,
-	})
-	notes := fmt.Sprintf("outcome=%s gen=%d %s->%s actuated=%t", in.Outcome, in.Generation, in.FromModel, in.ToModel, in.Actuated)
-	if in.SubsequentActuatedTaper {
-		notes += " subsequent_taper=true"
+	if err != nil {
+		return DecisionOutcome{DecisionID: in.DecisionID, Notes: notes}
 	}
 	return DecisionOutcome{
 		DecisionID:    in.DecisionID,
@@ -154,44 +138,84 @@ func CorrelateMidTaperOutcome(in MidTaperOutcomeInput) DecisionOutcome {
 	}
 }
 
-// OutcomeToTrialStatus maps a task resolution outcome to its canonical trial status via Fari 5.
+// CorrelateMidTaperOutcome calculates the actual label and success bit via routew5.
+func CorrelateMidTaperOutcome(in MidTaperOutcomeInput) DecisionOutcome {
+	notes := fmt.Sprintf("outcome=%s gen=%d %s->%s actuated=%t", in.Outcome, in.Generation, in.FromModel, in.ToModel, in.Actuated)
+	if in.SubsequentActuatedTaper {
+		notes += " subsequent_taper=true"
+	}
+	res, err := routew5.TryW5CorrelateMidTaperOutcome(routew5.W5MidTaperOutcomeInput{
+		Action:                  clampStr(in.Action, 64),
+		BaselineAction:          clampStr(in.BaselineAction, 64),
+		EscalationCount:         int64(in.EscalationCount),
+		Actuated:                in.Actuated,
+		SubsequentActuatedTaper: in.SubsequentActuatedTaper,
+		Accepted:                in.Accepted,
+		Gen1Accepted:            in.Gen1Accepted,
+		IsNonWorkTerminal:       in.IsNonWorkTerminal,
+	})
+	if err != nil {
+		return DecisionOutcome{DecisionID: in.DecisionID, Notes: notes}
+	}
+	return DecisionOutcome{
+		DecisionID:    in.DecisionID,
+		BaselineLabel: res.BaselineLabel,
+		ActualLabel:   res.ActualLabel,
+		Success:       res.Success,
+		Notes:         notes,
+	}
+}
+
+// OutcomeToTrialStatus maps a task resolution outcome to its canonical trial status via routew5.
 func OutcomeToTrialStatus(outcome string) string {
-	mapped := AppOutcomeToTrialStatus(lowerClamp(outcome, 64))
-	if mapped != "" {
+	if mapped, err := routew5.TryW5OutcomeToTrialStatus(lowerClamp(outcome, 64)); err == nil && mapped != "" {
 		return mapped
 	}
 	return outcome
 }
 
 // IsNonWorkTerminalOutcome reports whether an outcome terminated a task without
-// work-quality evaluation (e.g., skip, supersede, cancel).
+// work-quality evaluation (e.g., skip, supersede, cancel) via routew5.
 func IsNonWorkTerminalOutcome(outcome string) bool {
-	if len(outcome) > maxFariTextBytes {
+	if len(outcome) > 64 || !utf8.ValidString(outcome) {
 		return true
 	}
-	res, err := DecideNonWorkTerminal(DecideNonWorkTerminalInput{Outcome: outcome})
+	res, err := routew5.TryW5IsNonWorkTerminalOutcome(outcome)
 	if err != nil {
 		return true
 	}
-	return res == "yes"
+	return res
 }
 
-// ClampMonotonicTokenUsage returns the element-wise maximum of cur and prev via Fari 5.
+// ClampMonotonicTokenUsage returns the element-wise maximum of cur and prev via routew5.
 func ClampMonotonicTokenUsage(cur, prev TokenUsage) TokenUsage {
-	return fromF5Usage(AppClampMonotonicTokenUsage(toF5Usage(cur), toF5Usage(prev)))
+	if res, err := routew5.TryW5ClampMonotonicTokenUsage(toW5Usage(cur), toW5Usage(prev)); err == nil {
+		return fromW5Usage(res)
+	}
+	return prev
 }
 
-// EstimateSegmentCostUSD uses approximate per-rank prices via Fari 5.
+// EstimateSegmentCostUSD uses approximate per-rank prices via routew5.
 func EstimateSegmentCostUSD(rank int, dIn, dCache, dCacheWrite, dOut, dThink int64, dCalls int) float64 {
-	return AppEstimateSegmentCostForRank(int64(rank), dIn, dCache, dCacheWrite, dOut, dThink, int64(dCalls), false)
+	if cost, err := routew5.TryW5EstimateSegmentCostForRank(int64(rank), dIn, dCache, dCacheWrite, dOut, dThink, int64(dCalls), false); err == nil {
+		return cost
+	}
+	return 0
 }
 
-// ComputeUsageDelta computes the monotonic token delta, heavy/light call split, and cost via Fari 5.
+// ComputeUsageDelta computes the monotonic token delta, heavy/light call split, and cost via routew5.
 func ComputeUsageDelta(prev, cur TokenUsage, rank int, isRemote bool) UsageDelta {
-	return fromF5Delta(AppComputeUsageDeltaForRank(toF5Usage(prev), toF5Usage(cur), int64(rank), isRemote, false))
+	if res, err := routew5.TryW5ComputeUsageDeltaForRank(toW5Usage(prev), toW5Usage(cur), int64(rank), isRemote, false); err == nil {
+		return fromW5Delta(res)
+	}
+	return UsageDelta{NextLastAccounted: prev}
 }
 
-// ComputeModelUsageDelta computes checkpoint-aware delta and cost via Fari 5.
+// ComputeModelUsageDelta computes checkpoint-aware delta and cost via routew5.
 func ComputeModelUsageDelta(prev, cur TokenUsage, pricing CheckpointPricingInput, isRemote, thinkIncludedInOutput bool) UsageDelta {
-	return fromF5Delta(AppComputeModelUsageDelta(toF5Usage(prev), toF5Usage(cur), toF5Pricing(pricing), isRemote, thinkIncludedInOutput))
+	rank := CheckpointPricingRank(pricing)
+	if res, err := routew5.TryW5ComputeUsageDeltaForRank(toW5Usage(prev), toW5Usage(cur), int64(rank), isRemote, thinkIncludedInOutput); err == nil {
+		return fromW5Delta(res)
+	}
+	return UsageDelta{NextLastAccounted: prev}
 }

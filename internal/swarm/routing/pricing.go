@@ -4,6 +4,8 @@ import (
 	"math"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/swarm/routing/internal/routew5"
 )
 
 const (
@@ -124,19 +126,37 @@ func toF5Pricing(in CheckpointPricingInput) F5CheckpointPricingInput {
 	}
 }
 
-// PriceRatesForRank returns approximate per-rank USD pricing rates via Fari 5.
+// PriceRatesForRank returns approximate per-rank USD pricing rates via routew5.
 func PriceRatesForRank(rank int) PriceRates {
-	return AppPriceRatesForRank(int64(rank))
+	if r, err := routew5.TryW5PriceRatesForRank(int64(rank)); err == nil {
+		return PriceRates{
+			InputPerM:      r.InputPerM,
+			CacheReadPerM:  r.CacheReadPerM,
+			CacheWritePerM: r.CacheWritePerM,
+			OutputPerM:     r.OutputPerM,
+			PerCallFloor:   r.PerCallFloor,
+		}
+	}
+	if r, err := TryAppPriceRatesForRank(int64(rank)); err == nil {
+		return r
+	}
+	return PriceRates{InputPerM: 3.0, CacheReadPerM: 0.30, CacheWritePerM: 3.75, OutputPerM: 12.0, PerCallFloor: 0.001}
 }
 
 // CheckpointPricingRank returns the single base pricing rank (1..4) via Fari 5.
 func CheckpointPricingRank(in CheckpointPricingInput) int {
-	return int(AppCheckpointPricingRank(toF5Pricing(in)))
+	if r, err := TryAppCheckpointPricingRank(toF5Pricing(in)); err == nil {
+		return int(r)
+	}
+	if n, err := routew5.TryW5NormalizePricingRank(int64(in.FallbackRank)); err == nil {
+		return int(n)
+	}
+	return 3
 }
 
 // EstimateModelSegmentCostUSD estimates USD cost for one usage segment via Fari 5.
 func EstimateModelSegmentCostUSD(in SegmentCostInput) float64 {
-	return AppEstimateModelSegmentCostUsd(F5SegmentCostInput{
+	if c, err := TryAppEstimateModelSegmentCostUsd(F5SegmentCostInput{
 		Pricing:               toF5Pricing(in.Pricing),
 		InputTokens:           in.InputTokens,
 		CacheReadTokens:       in.CacheReadTokens,
@@ -145,13 +165,23 @@ func EstimateModelSegmentCostUSD(in SegmentCostInput) float64 {
 		ThinkingTokens:        in.ThinkingTokens,
 		Calls:                 int64(in.Calls),
 		ThinkIncludedInOutput: in.ThinkIncludedInOutput,
-	})
+	}); err == nil {
+		return c
+	}
+	rank := CheckpointPricingRank(in.Pricing)
+	if c, err := routew5.TryW5EstimateSegmentCostForRank(
+		int64(rank), in.InputTokens, in.CacheReadTokens, in.CacheWriteTokens,
+		in.OutputTokens, in.ThinkingTokens, int64(in.Calls), in.ThinkIncludedInOutput,
+	); err == nil {
+		return c
+	}
+	return 0
 }
 
 // EvaluateTaperCacheBreakEven evaluates whether a mid-task switch clears its
 // immediate KV-cache re-prefill penalty via Fari 5.
 func EvaluateTaperCacheBreakEven(in CacheBreakEvenInput) CacheBreakEvenResult {
-	res := AppEvaluateTaperCacheBreakEven(F5CacheBreakEvenInput{
+	res, err := TryAppEvaluateTaperCacheBreakEven(F5CacheBreakEvenInput{
 		FromPricing:                 toF5Pricing(in.FromPricing),
 		ToPricing:                   toF5Pricing(in.ToPricing),
 		Margin:                      finiteOrZero(in.Margin),
@@ -168,6 +198,9 @@ func EvaluateTaperCacheBreakEven(in CacheBreakEvenInput) CacheBreakEvenResult {
 		CachePreserved:              in.CachePreserved,
 		IsEscalation:                in.IsEscalation,
 	})
+	if err != nil {
+		return CacheBreakEvenResult{Allow: false, BlockedByCacheBust: true, Reason: "fari_eval_error"}
+	}
 	return CacheBreakEvenResult{
 		Reason:             res.Reason,
 		CacheBustUSD:       res.CacheBustUsd,

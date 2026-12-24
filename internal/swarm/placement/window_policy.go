@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/swarm/placement/internal/placew5"
 )
 
 const (
@@ -164,7 +166,7 @@ func ClassifyQuotaWindow(
 	period time.Duration,
 	now time.Time,
 ) WindowRollover {
-	res := AppClassifyQuotaWindow(
+	res, err := TryAppClassifyQuotaWindow(
 		F5WindowAnchor{
 			ResetAtNs:       prev.ResetAt.UnixNano(),
 			ObservedAtNs:    prev.ObservedAt.UnixNano(),
@@ -189,6 +191,13 @@ func ClassifyQuotaWindow(
 		now.UnixNano(),
 		!now.IsZero(),
 	)
+	if err != nil {
+		return WindowRollover{
+			PrevResetAt:      prev.ResetAt,
+			PreviousEpochKey: buildWindowEpochKey(scopeKey, bucketID, prev),
+			Confidence:       "ignore",
+		}
+	}
 	var obsRoll time.Time
 	if res.HasObservedRollover {
 		obsRoll = time.Unix(0, res.ObservedRolloverNs).UTC()
@@ -223,11 +232,18 @@ func buildWindowEpochKey(scopeKey, bucketID string, prev QuotaWindowAnchor) stri
 }
 
 func clampPct(v float64) float64 {
-	return AppClampPct(finiteFloat(v))
+	if out, err := TryAppClampPct(finiteFloat(v)); err == nil {
+		return out
+	}
+	f := finiteFloat(v)
+	return max(0.0, min(100.0, f))
 }
 
 func sanitizeNonNeg(v float64) float64 {
-	return AppSanitizeNonNeg(finiteFloat(v))
+	if out, err := TryAppSanitizeNonNeg(finiteFloat(v)); err == nil {
+		return out
+	}
+	return max(0.0, finiteFloat(v))
 }
 
 // EstimateDemandForecast computes empirical-Bayes shrunk [Low, Mid, High] remaining
@@ -250,13 +266,16 @@ func EstimateDemandForecast(
 			SampleCount:      int64(cs.SampleCount),
 		})
 	}
-	res := AppEstimateDemandForecast(
+	res, err := TryAppEstimateDemandForecast(
 		finiteFloat(hoursLeft),
 		int64(queuedEligible),
 		stats,
 		finiteFloat(pooledMedianCalls),
 		finiteFloat(pooledP90Calls),
 	)
+	if err != nil {
+		return DemandForecast{PooledFallback: true}
+	}
 	return DemandForecast{
 		NaturalCallsLow:  res.NaturalCallsLow,
 		NaturalCallsMid:  res.NaturalCallsMid,
@@ -268,7 +287,7 @@ func EstimateDemandForecast(
 type evaluatedShadowCandidate struct {
 	cand              ShadowCandidate
 	modelID           string
-	guard             DecideWindowGuardResult
+	guard             placew5.W5WindowGuardOut
 	spendableUnits    float64
 	strandedUnits     float64
 	requiredRatePerHr float64
@@ -313,7 +332,19 @@ func EvaluateShadowWindowPolicy(in ShadowWindowInput) ShadowWindowDecision {
 		})
 	}
 
-	sel := AppSelectShadowWindowDecision(evals, clampStr(in.BaselineModel, 128), clampStr(in.BaselineBucket, 128))
+	sel, selErr := TryAppSelectShadowWindowDecision(evals, clampStr(in.BaselineModel, 128), clampStr(in.BaselineBucket, 128))
+	if selErr != nil {
+		guardRes, gErr := placew5.TryW5EvalWindowGuard(placew5.W5WindowGuardIn{})
+		if gErr != nil {
+			guardRes = placew5.W5WindowGuardOut{Ruling: "deny", Reason: gErr.Error()}
+		}
+		return ShadowWindowDecision{
+			RecommendedModel:  in.BaselineModel,
+			RecommendedBucket: in.BaselineBucket,
+			Reason:            guardRes.Reason,
+			GuardRuling:       guardRes.Ruling,
+		}
+	}
 	out := ShadowWindowDecision{
 		RecommendedModel:  sel.RecommendedModel,
 		RecommendedBucket: sel.RecommendedBucket,
@@ -328,8 +359,7 @@ func EvaluateShadowWindowPolicy(in ShadowWindowInput) ShadowWindowDecision {
 		return out
 	}
 
-	guardIn := DefaultDecideWindowGuardInput()
-	if guardRes, err := DecideWindowGuard(guardIn); err == nil {
+	if guardRes, err := placew5.TryW5EvalWindowGuard(placew5.W5WindowGuardIn{}); err == nil {
 		out.Reason = guardRes.Reason
 		out.GuardRuling = guardRes.Ruling
 	} else {
@@ -350,23 +380,40 @@ func EvaluateShadowWindowPolicy(in ShadowWindowInput) ShadowWindowDecision {
 	return out
 }
 
+func normGuardUnit(s string) string {
+	t := strings.Trim(s, " ")
+	if t == "" {
+		return ""
+	}
+	if len(t) > 32 {
+		return "!"
+	}
+	for i := range len(t) {
+		if t[i] < 0x20 || t[i] > 0x7e {
+			return "!"
+		}
+	}
+	return strings.ToLower(t)
+}
+
 func evaluateShadowCandidate(in ShadowWindowInput, cand ShadowCandidate, baselineHardPinned bool) evaluatedShadowCandidate {
 	modelID := shadowCandidateIdentifier(cand)
 	bucket, okBucket := in.Buckets[cand.BucketID]
 	forecast, okForecast := in.ForecastByBucket[cand.BucketID]
 
-	guardIn := DefaultDecideWindowGuardInput()
-	guardIn.CandidatePresent = true
-	guardIn.SameModel = isSameShadowModel(cand, in.BaselineModel)
-	guardIn.QualityEligible = cand.QualityEligible
-	guardIn.SameWindow = cand.SameWindow
-	guardIn.HardPinned = cand.HardPinned || baselineHardPinned
-	guardIn.StrictFamilyBlocked = cand.StrictFamilyBlocked
-	guardIn.RankFloorBlocked = cand.RankFloorBlocked
-	guardIn.ReworkBlocked = cand.ReworkBlocked
-	guardIn.BucketPresent = okBucket
-	guardIn.HasForecast = okForecast
-	guardIn.ForecastUnit = "calls"
+	guardIn := placew5.W5WindowGuardIn{
+		CandidatePresent:    true,
+		SameModel:           isSameShadowModel(cand, in.BaselineModel),
+		QualityEligible:     cand.QualityEligible,
+		SameWindow:          cand.SameWindow,
+		HardPinned:          cand.HardPinned || baselineHardPinned,
+		StrictFamilyBlocked: cand.StrictFamilyBlocked,
+		RankFloorBlocked:    cand.RankFloorBlocked,
+		ReworkBlocked:       cand.ReworkBlocked,
+		BucketPresent:       okBucket,
+		HasForecast:         okForecast,
+		ForecastUnitLow:     "calls",
+	}
 
 	var spendable, stranded, reqRate float64
 	var expired, unitOK bool
@@ -375,7 +422,7 @@ func evaluateShadowCandidate(in ShadowWindowInput, cand ShadowCandidate, baselin
 		guardIn.KnownDeadline = bucket.KnownDeadline
 		guardIn.Frozen = bucket.Frozen
 		guardIn.Degraded = bucket.Degraded
-		guardIn.BucketUnit = bucket.Unit
+		guardIn.BucketUnitLow = normGuardUnit(bucket.Unit)
 
 		spendable, stranded, reqRate, expired, unitOK = computeBucketEconomics(in.Now, bucket, forecast, okForecast)
 		guardIn.DeadlineExpired = expired
@@ -392,9 +439,9 @@ func evaluateShadowCandidate(in ShadowWindowInput, cand ShadowCandidate, baselin
 		}
 	}
 
-	guardRes, err := DecideWindowGuard(guardIn)
+	guardRes, err := placew5.TryW5EvalWindowGuard(guardIn)
 	if err != nil {
-		guardRes = DecideWindowGuardResult{Ruling: "deny", Value: false, Reason: err.Error()}
+		guardRes = placew5.W5WindowGuardOut{Ruling: "deny", Value: false, Reason: err.Error()}
 	}
 	return evaluatedShadowCandidate{
 		cand:              cand,
@@ -418,7 +465,7 @@ func computeBucketEconomics(
 	if !bucket.ResetAt.IsZero() {
 		hoursUntilReset = finiteFloat(bucket.ResetAt.Sub(now).Hours())
 	}
-	res := AppComputeBucketEconomics(
+	res, err := TryAppComputeBucketEconomics(
 		clampStr(strings.ToLower(strings.TrimSpace(bucket.Unit)), 32),
 		finiteFloat(bucket.RemainingUnits),
 		finiteFloat(bucket.TargetReserveUnits),
@@ -429,13 +476,24 @@ func computeBucketEconomics(
 		finiteFloat(forecast.NaturalCallsHigh),
 		hasForecast,
 	)
+	if err != nil {
+		return 0, 0, 0, false, false
+	}
 	return res.Spendable, res.Stranded, res.ReqRate, res.Expired, res.UnitOk
 }
 
 func shadowCandidateIdentifier(c ShadowCandidate) string {
-	for _, s := range []string{c.ModelEnum, c.ModelLabel, c.Alias} {
-		if trimmed := strings.TrimSpace(s); trimmed != "" {
-			return trimmed
+	e := strings.TrimSpace(c.ModelEnum)
+	l := strings.TrimSpace(c.ModelLabel)
+	a := strings.TrimSpace(c.Alias)
+	if len(e) <= 256 && len(l) <= 256 && len(a) <= 256 && utf8.ValidString(e) && utf8.ValidString(l) && utf8.ValidString(a) {
+		if id, err := placew5.TryW5ShadowCandId(e, l, a); err == nil {
+			return id
+		}
+	}
+	for _, s := range []string{e, l, a} {
+		if s != "" {
+			return s
 		}
 	}
 	return ""
@@ -461,5 +519,8 @@ func isSameShadowBucket(c ShadowCandidate, baselineBucket string) bool {
 }
 
 func unitsToMilliRound(v float64) uint64 {
-	return AppUnitsToMilliRound(finiteFloat(v))
+	if out, err := TryAppUnitsToMilliRound(finiteFloat(v)); err == nil {
+		return out
+	}
+	return 0
 }
