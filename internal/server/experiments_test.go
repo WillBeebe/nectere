@@ -540,11 +540,18 @@ func TestTelemetryScheduleAndQuota_AuthEmptyValidationAndFlow(t *testing.T) {
 		Entry              decisions.ScheduledExperimentEntry `json:"entry"`
 	}
 	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/experiments/schedule/replay", map[string]any{
-		"experiment_id":   "exp-3p-verifier-tiering",
+		"experiment_id":   "exp-dual-google-verify-std",
 		"now_sec":         1797552000,
 		"schedule_sha256": decisions.ExperimentScheduleSHA256(),
 	}, &replayResp); code != http.StatusOK || replayResp.Status != decisions.ScheduleReplayMatch || replayResp.Entry.State != decisions.ExperimentStateRunning {
 		t.Fatalf("replay match code=%d resp=%+v", code, replayResp)
+	}
+	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/experiments/schedule/replay", map[string]any{
+		"experiment_id":   "exp-3p-verifier-tiering",
+		"now_sec":         1797552000,
+		"schedule_sha256": decisions.ExperimentScheduleSHA256(),
+	}, &replayResp); code != http.StatusOK || replayResp.Status != decisions.ScheduleReplayMatch || replayResp.Entry.State != decisions.ExperimentStateKilled {
+		t.Fatalf("replay killed code=%d resp=%+v", code, replayResp)
 	}
 	if code := h.recJSON(t, http.MethodPost, "/api/telemetry/experiments/schedule/replay", map[string]any{
 		"experiment_id":   "exp-3p-verifier-tiering",

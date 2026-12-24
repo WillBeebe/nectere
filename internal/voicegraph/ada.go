@@ -3,6 +3,7 @@ package voicegraph
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -24,6 +25,16 @@ const (
 
 	maxAdaResponseBytes = 256 << 10
 )
+
+var sharedVoiceHTTPClient = &http.Client{
+	Timeout: 12 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        32,
+		MaxIdleConnsPerHost: 16,
+		IdleConnTimeout:     90 * time.Second,
+		DisableCompression:  true,
+	},
+}
 
 // AdaConfig configures the audio transcription and optional semantic-parse client
 // backed by ada.containerlabs.io or a local STT server (e.g. whisper.cpp).
@@ -103,7 +114,7 @@ func NewAdaClient(cfg AdaConfig) *AdaClient {
 
 	hc := cfg.HTTPClient
 	if hc == nil {
-		hc = &http.Client{Timeout: 12 * time.Second}
+		hc = sharedVoiceHTTPClient
 	}
 
 	return &AdaClient{
@@ -132,6 +143,37 @@ func (c *AdaClient) AudioBaseURLOverride() string { return c.audioBaseURL }
 
 // IsLocalSTT reports whether audio transcription is routed to a local on-box STT server.
 func (c *AdaClient) IsLocalSTT() bool { return isLocalEndpoint(c.audioBaseURL) }
+
+// HTTPClient returns the underlying HTTP client so derived clients preserve keep-alive pools.
+func (c *AdaClient) HTTPClient() *http.Client { return c.httpClient }
+
+// WarmLocalSTT sends a short 300 ms silent 16 kHz WAV to a local STT server
+// (e.g. whisper.cpp Metal server) so GPU shaders and KV buffers warm before
+// the first live spoken utterance.
+func (c *AdaClient) WarmLocalSTT(ctx context.Context) error {
+	if !c.IsLocalSTT() {
+		return nil
+	}
+	const samples = 16000 * 300 / 1000 // 300 ms
+	const dataLen = uint32(samples * 2)
+	wav := make([]byte, 44+dataLen)
+	copy(wav[0:4], "RIFF")
+	binary.LittleEndian.PutUint32(wav[4:8], 36+dataLen)
+	copy(wav[8:16], "WAVEfmt ")
+	binary.LittleEndian.PutUint32(wav[16:20], 16)
+	binary.LittleEndian.PutUint16(wav[20:22], 1) // PCM
+	binary.LittleEndian.PutUint16(wav[22:24], 1) // mono
+	binary.LittleEndian.PutUint32(wav[24:28], 16000)
+	binary.LittleEndian.PutUint32(wav[28:32], 32000)
+	binary.LittleEndian.PutUint16(wav[32:34], 2)
+	binary.LittleEndian.PutUint16(wav[34:36], 16)
+	copy(wav[36:40], "data")
+	binary.LittleEndian.PutUint32(wav[40:44], dataLen)
+	wctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	_, err := c.TranscribeAudio(wctx, wav, "warmup.wav", "", "")
+	return err
+}
 
 func isLocalEndpoint(raw string) bool {
 	u := strings.ToLower(strings.TrimSpace(raw))

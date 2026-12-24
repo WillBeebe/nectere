@@ -43,11 +43,16 @@
     pcmSink: null,
     pcmRecording: false,
     pcmChunks: [],
+    pcmSamples: 0,
+    pcmSumSq: 0,
+    pcmLeft: 0,
+    pcmAcc: 0,
     pcmGen: undefined,
     pcmSwarm: '',
     pcmLastSamples: 0,
     pcmPartInFlight: false,
     lastSeqBySwarm: {},
+    lastSwarmAppliedAt: 0,
     sse: null,
   };
 
@@ -557,13 +562,13 @@
     state.lastMetrics.paintMs = paintMs.toFixed(1) + ' ms';
     renderHUD();
 
-    if (state.swarmId) {
+    if (state.swarmId && kind !== 'provisional') {
       fetch('/api/telemetry/graph-paint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           swarm_id: state.swarmId,
-          kind: kind === 'provisional' ? 'provisional' : 'authoritative',
+          kind: 'authoritative',
           origin: 'selection',
           milliseconds: paintMs,
         }),
@@ -611,6 +616,7 @@
         : (ev.error ? `Rejected: ${ev.error}` : `Verified: ${ev.transcript || 'noop'}`);
       if (ev.swarm && ev.swarm.swarm) {
         state.swarm = ev.swarm.swarm;
+        state.lastSwarmAppliedAt = performance.now();
         renderGraph('authoritative');
       } else if (ev.applied) {
         fetchSwarm(state.swarmId);
@@ -669,7 +675,9 @@
     sse.addEventListener('swarm', e => {
       try {
         const d = JSON.parse(e.data);
-        if (d.swarm_id && d.swarm_id === state.swarmId) fetchSwarm(state.swarmId);
+        if (d.swarm_id && d.swarm_id === state.swarmId && performance.now() - state.lastSwarmAppliedAt > 250) {
+          fetchSwarm(state.swarmId);
+        }
       } catch (_) {}
     });
   }
@@ -678,7 +686,7 @@
   // other clients' previews and must never choose what this client commits.
   const voiceTurns = new Map();
   const pendingVoice = new Map();
-  function sendTurn(kind, key, post) {
+  function sendTurn(kind, key, post, abortable) {
     const swarm = state.swarmId;
     if (!swarm) return;
     key = swarm + '/' + key;
@@ -687,6 +695,11 @@
       turn.latest = post;
       voiceTurns.set(key, turn);
     } else {
+      // Cancel any in-flight slow audio <part> STT upload so <end>/<cancel> never blocks behind stale transcription.
+      if (turn.partAbort) {
+        try { turn.partAbort.abort(); } catch (_) {}
+        turn.partAbort = null;
+      }
       voiceTurns.delete(key);
     }
     // Never promote a failed preview to a standalone command. Serialize the
@@ -694,9 +707,23 @@
     const previous = pendingVoice.get(key) || Promise.resolve();
     const pending = previous.then(async () => {
       if (kind === 'part' && turn.latest !== post) return;
+      if (kind === 'part' && abortable && voiceTurns.get(key) !== turn) return;
       if (turn.failed && kind !== 'cancel') return;
       const wireKind = kind === 'end' && !turn.draft ? 'say' : kind;
-      const res = await post(encodeURIComponent(swarm), wireKind, turn.draft || {});
+      let ctrl = null;
+      if (kind === 'part' && abortable && typeof AbortController !== 'undefined') {
+        ctrl = new AbortController();
+        turn.partAbort = ctrl;
+      }
+      let res;
+      try {
+        res = await post(encodeURIComponent(swarm), wireKind, turn.draft || {}, ctrl ? ctrl.signal : undefined);
+      } catch (e) {
+        if (kind === 'part' && e && e.name === 'AbortError') return;
+        throw e;
+      } finally {
+        if (ctrl && turn.partAbort === ctrl) turn.partAbort = null;
+      }
       if (!res.ok) throw new Error((await res.text()).slice(0, 100));
       const data = await res.json();
       if (kind === 'part') {
@@ -834,18 +861,59 @@
     return '';
   }
 
-  // --- Direct 16kHz Mono PCM WAV builder (zero-ffmpeg local Whisper fast path) ---
-  function encodePCM16kWAV(chunks, inputRate) {
-    let totalIn = 0;
-    for (let i = 0; i < chunks.length; i++) totalIn += chunks[i].length;
-    if (totalIn === 0) return { blob: null, rms: 0, durationMs: 0 };
-    const ratio = inputRate / 16000;
-    const outLen = Math.max(1, Math.floor(totalIn / ratio));
-    const buf = new ArrayBuffer(44 + outLen * 2);
+  // --- Incremental 16kHz Mono PCM WAV accumulator (O(1) per callback, ~0.05ms snapshot) ---
+  function pcm16kReset(rate) {
+    state.pcmChunks = [];
+    state.pcmSamples = 0;
+    state.pcmSumSq = 0;
+    state.pcmLeft = rate || 48000;
+    state.pcmAcc = 0;
+  }
+
+  function pcm16kPush(floatSamples, inputRate) {
+    const rate = inputRate || 48000;
+    if (!state.pcmLeft) state.pcmLeft = rate;
+    const maxOut = Math.ceil((floatSamples.length * 16000) / rate) + 2;
+    const out = new Int16Array(maxOut);
+    let n = 0;
+    let left = state.pcmLeft;
+    let acc = state.pcmAcc;
+    let sumSq = 0;
+    for (let i = 0; i < floatSamples.length; i++) {
+      const v = floatSamples[i];
+      let width = 16000;
+      while (width > 0) {
+        const overlap = left < width ? left : width;
+        acc += v * overlap;
+        left -= overlap;
+        width -= overlap;
+        if (left === 0) {
+          const sample = acc / rate;
+          sumSq += sample * sample;
+          const clamped = sample < -1 ? -1 : sample > 1 ? 1 : sample;
+          out[n++] = clamped < 0 ? Math.round(clamped * 32768) : Math.round(clamped * 32767);
+          acc = 0;
+          left = rate;
+        }
+      }
+    }
+    state.pcmLeft = left;
+    state.pcmAcc = acc;
+    if (n > 0) {
+      state.pcmChunks.push(out.subarray(0, n));
+      state.pcmSamples += n;
+      state.pcmSumSq += sumSq;
+    }
+  }
+
+  function pcm16kBuildWAV(chunks, totalSamples, sumSq) {
+    if (!totalSamples || !chunks.length) return { blob: null, rms: 0, durationMs: 0 };
+    const dataLen = totalSamples * 2;
+    const buf = new ArrayBuffer(44 + dataLen);
     const view = new DataView(buf);
     const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
     writeStr(0, 'RIFF');
-    view.setUint32(4, 36 + outLen * 2, true);
+    view.setUint32(4, 36 + dataLen, true);
     writeStr(8, 'WAVEfmt ');
     view.setUint32(16, 16, true);
     view.setUint16(20, 1, true);
@@ -855,31 +923,17 @@
     view.setUint16(32, 2, true);
     view.setUint16(34, 16, true);
     writeStr(36, 'data');
-    view.setUint32(40, outLen * 2, true);
-
-    const merged = new Float32Array(totalIn);
+    view.setUint32(40, dataLen, true);
+    const dst = new Int16Array(buf, 44, totalSamples);
     let offset = 0;
     for (let i = 0; i < chunks.length; i++) {
-      merged.set(chunks[i], offset);
+      dst.set(chunks[i], offset);
       offset += chunks[i].length;
-    }
-    let sumSq = 0;
-    let byteOff = 44;
-    for (let i = 0; i < outLen; i++) {
-      const idx = i * ratio;
-      const i0 = Math.floor(idx);
-      const i1 = Math.min(totalIn - 1, i0 + 1);
-      const frac = idx - i0;
-      const sample = merged[i0] + (merged[i1] - merged[i0]) * frac;
-      sumSq += sample * sample;
-      const clamped = Math.max(-1, Math.min(1, sample));
-      view.setInt16(byteOff, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
-      byteOff += 2;
     }
     return {
       blob: new Blob([buf], { type: 'audio/wav' }),
-      rms: Math.sqrt(sumSq / outLen),
-      durationMs: (outLen / 16000) * 1000,
+      rms: Math.sqrt(sumSq / totalSamples),
+      durationMs: (totalSamples / 16000) * 1000,
     };
   }
 
@@ -903,7 +957,7 @@
       renderHUD();
     }
     const key = gen === undefined ? 'vad' : 'ptt/' + gen;
-    return sendTurn(targetKind, key, (swarm, wireKind, draft) => {
+    return sendTurn(targetKind, key, (swarm, wireKind, draft, signal) => {
       const fd = new FormData();
       fd.append('file', blob, 'utterance.' + ext);
       fd.append('kind', wireKind);
@@ -913,9 +967,10 @@
       return fetch(`/api/swarms/${swarm}/voice-audio?use_ada_llm=${targetKind === 'part' ? '0' : '1'}`, {
         method: 'POST',
         headers: authHeaders(),
+        signal,
         body: fd,
       });
-    });
+    }, true);
   }
 
   async function ensureMic() {
@@ -934,15 +989,14 @@
       const analyser = state.audioCtx.createAnalyser();
       analyser.fftSize = 512;
       src.connect(analyser);
-      // Lightweight PCM tap for zero-ffmpeg local 16kHz WAV streaming.
+      // Lightweight incremental 16kHz PCM tap for zero-ffmpeg local Whisper streaming.
       if (typeof state.audioCtx.createScriptProcessor === 'function') {
         const proc = state.audioCtx.createScriptProcessor(2048, 1, 1);
         const zeroGain = state.audioCtx.createGain();
         zeroGain.gain.value = 0;
         proc.onaudioprocess = e => {
           if (!state.pcmRecording) return;
-          const ch = e.inputBuffer.getChannelData(0);
-          state.pcmChunks.push(new Float32Array(ch));
+          pcm16kPush(e.inputBuffer.getChannelData(0), state.audioCtx.sampleRate);
         };
         src.connect(proc);
         proc.connect(zeroGain);
@@ -1013,7 +1067,7 @@
 
     // Fast path when local Metal Whisper is configured: stream raw 16kHz PCM WAV (zero ffmpeg overhead!)
     if (state.localSTT && state.pcmNode && state.audioCtx) {
-      state.pcmChunks = [];
+      pcm16kReset(state.audioCtx.sampleRate);
       state.pcmGen = gen;
       state.pcmSwarm = swarm;
       state.pcmLastSamples = 0;
@@ -1024,9 +1078,9 @@
         const active = mode === 'vad' ? state.vadSpeaking : state.recording;
         if (!active || !state.pcmRecording || state.pcmPartInFlight || swarm !== state.swarmId) return;
         if (mode === 'ptt' && gen !== state.turnGen) return;
-        const count = state.pcmChunks.length;
+        const count = state.pcmSamples;
         if (count <= state.pcmLastSamples) return;
-        const snap = encodePCM16kWAV(state.pcmChunks.slice(), state.audioCtx.sampleRate);
+        const snap = pcm16kBuildWAV(state.pcmChunks.slice(), count, state.pcmSumSq);
         if (!snap.blob || snap.durationMs < 240 || snap.rms < 0.005) return;
         state.pcmLastSamples = count;
         state.pcmPartInFlight = true;
@@ -1086,11 +1140,13 @@
     if (state.pcmRecording) {
       state.pcmRecording = false;
       const chunks = state.pcmChunks.slice();
+      const total = state.pcmSamples;
+      const sumSq = state.pcmSumSq;
       const gen = state.pcmGen;
       const swarm = state.pcmSwarm;
-      state.pcmChunks = [];
+      pcm16kReset(state.audioCtx ? state.audioCtx.sampleRate : 48000);
       if (cancelOnly) return;
-      const snap = encodePCM16kWAV(chunks, state.audioCtx ? state.audioCtx.sampleRate : 48000);
+      const snap = pcm16kBuildWAV(chunks, total, sumSq);
       if (swarm === state.swarmId && snap.blob && snap.durationMs >= 120) {
         uploadAudioBlob(snap.blob, 'end', gen);
       } else {

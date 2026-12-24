@@ -7,7 +7,12 @@ class PCM extends AudioWorkletProcessor {
   this.n=0
   this.converter=new SpeechPCM(sampleRate,v=>{
    this.frame[this.n++]=pcm16(v)
-   if(this.n===this.frame.length){this.port.postMessage(this.frame);this.n=0}
+   if(this.n===this.frame.length){
+    const out=this.frame
+    this.frame=new Int16Array(320)
+    this.n=0
+    this.port.postMessage(out,[out.buffer])
+   }
   })
  }
  process(inputs){

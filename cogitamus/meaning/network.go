@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
 )
 
 // Entities are copied, never assigned a learned embedding. Only grammatical
@@ -37,12 +38,16 @@ var frozen = func() (n network) {
 	return
 }()
 
-// Fingerprint identifies the frozen classifier, including its input and output vocabulary.
-func Fingerprint() string {
+var fingerprintOnce = sync.OnceValue(func() string {
 	h := sha256.New()
 	fmt.Fprintln(h, cues, labels, width)
 	h.Write(artifact)
 	return fmt.Sprintf("%x", h.Sum(nil))
+})
+
+// Fingerprint identifies the frozen classifier, including its input and output vocabulary.
+func Fingerprint() string {
+	return fingerprintOnce()
 }
 
 var cueIndex = func() map[string]int {

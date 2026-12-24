@@ -133,3 +133,97 @@ func TestLiveSpeech(t *testing.T) {
 		t.Fatal("stream leak")
 	}
 }
+
+func TestCoughAndNoiseSilence(t *testing.T) {
+	if os.Getenv("VOICE_INTEGRATION") != "1" {
+		t.Skip("set VOICE_INTEGRATION=1 with speech dependencies installed")
+	}
+	e := NewStreaming()
+	defer e.Close()
+	if err := e.Start(); err != nil {
+		t.Fatal(err)
+	}
+	wav, err := e.Speak("My keys are in the green bag.", "orion")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("ffmpeg", "-v", "error", "-f", "wav", "-i", "pipe:0", "-ar", "16000", "-ac", "1", "-f", "s16le", "pipe:1")
+	cmd.Stdin = bytes.NewReader(wav)
+	speechPCM, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Deterministic broadband impulsive cough burst (140 ms explosive + turbulent decay).
+	makeCough := func(seed uint64, amp float64) []byte {
+		const n = 140 * 16
+		out := make([]byte, n*2)
+		s := seed
+		next := func() float64 {
+			s = s*6364136223846793005 + 1442695040888963407
+			return (float64(int64(s>>33)) / float64(1<<30)) - 1.0
+		}
+		for i := range n {
+			frac := float64(i) / float64(n)
+			env := amp
+			if frac < 0.25 {
+				env *= frac / 0.25
+			} else {
+				env *= (1.0 - frac) * (1.0 - frac)
+			}
+			v := int16(max(-32767.0, min(32767.0, next()*env*32767.0)))
+			out[2*i] = byte(v)
+			out[2*i+1] = byte(v >> 8)
+		}
+		return out
+	}
+
+	// 1. Speech followed by 1,200 ms silence containing 3 coughs (at +200ms, +520ms, +840ms).
+	const block = 5 * frameBytes // 100 ms
+	tail := make([]byte, 1200*32)
+	for idx, ms := range []int{200, 520, 840} {
+		c := makeCough(uint64(101+idx*37), 0.55)
+		copy(tail[ms*32:], c)
+	}
+	full := append(append([]byte(nil), speechPCM...), tail...)
+	if rem := len(full) % block; rem != 0 {
+		full = append(full, make([]byte, block-rem)...)
+	}
+	var reached800At int
+	for off := 0; off < len(full); off += block {
+		p, err := e.Feed("cough-after-speech", full[off:off+block], false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Voiced && p.QuietMS >= 800 && reached800At == 0 {
+			reached800At = (off + block - len(speechPCM)) / 32
+		}
+	}
+	got, err := e.Feed("cough-after-speech", nil, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("speech + 3 coughs: reached 800ms quiet at +%dms after speech end, final=%+v", reached800At, got)
+	if !got.Voiced || reached800At == 0 || reached800At > 1050 || got.Text != "my keys are in the green bag" {
+		t.Fatalf("coughs stalled silence endpoint: reached800At=%dms final=%+v", reached800At, got)
+	}
+
+	// 2. Cough-only clip must never trigger voiced=true.
+	coughOnly := make([]byte, 1600*32)
+	for idx, ms := range []int{150, 550, 950} {
+		c := makeCough(uint64(202+idx*53), 0.65)
+		copy(coughOnly[ms*32:], c)
+	}
+	for off := 0; off < len(coughOnly); off += block {
+		p, err := e.Feed("cough-only", coughOnly[off:off+block], false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p.Voiced {
+			t.Fatalf("cough-only falsely triggered voiced at %dms", (off+block)/32)
+		}
+	}
+	if _, err := e.Feed("cough-only", nil, true); err != nil {
+		t.Fatal(err)
+	}
+}

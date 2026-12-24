@@ -4,7 +4,7 @@ package timing
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/binary"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -245,6 +245,108 @@ func (p *Pair) Caption(b Binding, revision uint64, text string, partial bool) (E
 	return p.send(b, observation{Track: "caption", Span: media.Interval{End: end}, Revision: revision, Text: text, Partial: partial})
 }
 
+const (
+	obsWireVersion  = 1
+	obsTrackStill   = 1
+	obsTrackFrames  = 2
+	obsTrackCaption = 3
+)
+
+func marshalObservation(o observation) ([]byte, error) {
+	var trackCode byte
+	var payload []byte
+	switch o.Track {
+	case "still":
+		trackCode = obsTrackStill
+		payload = o.Gray
+	case "frames":
+		trackCode = obsTrackFrames
+		payload = o.Gray
+	case "caption":
+		trackCode = obsTrackCaption
+		payload = []byte(o.Text)
+	default:
+		return nil, media.ErrPermit
+	}
+	if len(o.ProducerID) > 255 || len(payload) > Width*Height {
+		return nil, media.ErrInvalid
+	}
+	// Fixed compact binary layout (eliminates double JSON+base64 of 2,304B gray8 frames):
+	// [1B ver][1B track][1B flags][1B prodLen][prodID][8B epoch][8B start][8B end][8B rev][4B payloadLen][payload]
+	out := make([]byte, 4+len(o.ProducerID)+36+len(payload))
+	out[0] = obsWireVersion
+	out[1] = trackCode
+	if o.Partial {
+		out[2] = 1
+	}
+	out[3] = byte(len(o.ProducerID))
+	pos := 4
+	pos += copy(out[pos:], o.ProducerID)
+	binary.LittleEndian.PutUint64(out[pos:], o.Epoch)
+	pos += 8
+	binary.LittleEndian.PutUint64(out[pos:], uint64(o.Span.Start))
+	pos += 8
+	binary.LittleEndian.PutUint64(out[pos:], uint64(o.Span.End))
+	pos += 8
+	binary.LittleEndian.PutUint64(out[pos:], o.Revision)
+	pos += 8
+	binary.LittleEndian.PutUint32(out[pos:], uint32(len(payload)))
+	pos += 4
+	copy(out[pos:], payload)
+	return out, nil
+}
+
+func unmarshalObservation(body []byte) (observation, error) {
+	if len(body) < 40 || body[0] != obsWireVersion {
+		return observation{}, media.ErrInvalid
+	}
+	prodLen := int(body[3])
+	if len(body) < 4+prodLen+36 {
+		return observation{}, media.ErrInvalid
+	}
+	var o observation
+	switch body[1] {
+	case obsTrackStill:
+		o.Track = "still"
+	case obsTrackFrames:
+		o.Track = "frames"
+	case obsTrackCaption:
+		o.Track = "caption"
+	default:
+		return observation{}, media.ErrPermit
+	}
+	if body[2]&^1 != 0 {
+		return observation{}, media.ErrInvalid
+	}
+	o.Partial = body[2]&1 != 0
+	pos := 4
+	o.ProducerID = string(body[pos : pos+prodLen])
+	pos += prodLen
+	o.Epoch = binary.LittleEndian.Uint64(body[pos:])
+	pos += 8
+	o.Span.Start = int64(binary.LittleEndian.Uint64(body[pos:]))
+	pos += 8
+	o.Span.End = int64(binary.LittleEndian.Uint64(body[pos:]))
+	pos += 8
+	o.Revision = binary.LittleEndian.Uint64(body[pos:])
+	pos += 8
+	payloadLen := int(binary.LittleEndian.Uint32(body[pos:]))
+	pos += 4
+	if payloadLen < 0 || pos+payloadLen != len(body) {
+		return observation{}, media.ErrInvalid
+	}
+	payload := body[pos:]
+	if o.Track == "caption" {
+		if !utf8.Valid(payload) {
+			return observation{}, media.ErrInvalid
+		}
+		o.Text = string(payload)
+	} else {
+		o.Gray = append([]byte(nil), payload...)
+	}
+	return o, nil
+}
+
 func (p *Pair) send(b Binding, o observation) (Evidence, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -255,7 +357,7 @@ func (p *Pair) send(b Binding, o observation) (Evidence, error) {
 		return Evidence{}, media.ErrInvalid
 	}
 	o.ProducerID, o.Epoch = b.ProducerID, b.Epoch
-	body, err := json.Marshal(o)
+	body, err := marshalObservation(o)
 	if err != nil {
 		return Evidence{}, err
 	}
@@ -271,9 +373,9 @@ func (p *Pair) receiveData(packet circuit.Packet) (Evidence, error) {
 	if err != nil {
 		return Evidence{}, err
 	}
-	var o observation
-	if err := json.Unmarshal(body, &o); err != nil {
-		return Evidence{}, media.ErrInvalid
+	o, err := unmarshalObservation(body)
+	if err != nil {
+		return Evidence{}, err
 	}
 	if o.ProducerID != p.binding.ProducerID || o.Epoch != p.binding.Epoch {
 		return Evidence{}, media.ErrEpoch
