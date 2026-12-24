@@ -18,9 +18,9 @@ const (
 	FariTarget          = "go_lib"
 	FariSchemaVersion   = "1"
 	FariCompilerProfile = "fari5app-default"
-	FariSourceDigest    = "6c342b24ef2e47034fc90a69ac207b4d3dbe513f9c18c51aaf5b8c5cb948c276"
+	FariSourceDigest    = "0425f3c5f16e6ed81dc793da3ad035563b7bc9e7790385f6cca7cec66568e961"
 	FariInterfaceDigest = "4e81542f065df6cf7b742a091b9db955260da210b6ff21b65531d303c0243b2f"
-	FariPlanDigest      = "520e606d72bc9b147d6b618f1de3b4492d5ed569cd3613b60e0f8361b40afd2a"
+	FariPlanDigest      = "52c83a6e6803309745661d6500478d393a4be5686673c2ca9c429cfa5f180840"
 )
 
 type F5TrapError struct {
@@ -2494,13 +2494,13 @@ func f5Impl_app_eval_default_dynamic_policy(f5Depth int, v_in_329 F5DefaultDynPa
 		var _tmp_363 int64
 		_ = _tmp_363
 		_tmp_363 = v_in_329.MinCalls
-		_tmp_362 = f5Impl_app_norm_positive_int(f5Depth, _tmp_363, int64(1))
+		_tmp_362 = f5Impl_app_norm_positive_int(f5Depth, _tmp_363, int64(2))
 		var _tmp_364 int64
 		_ = _tmp_364
 		var _tmp_365 int64
 		_ = _tmp_365
 		_tmp_365 = v_in_329.MinSteps
-		_tmp_364 = f5Impl_app_norm_positive_int(f5Depth, _tmp_365, int64(2))
+		_tmp_364 = f5Impl_app_norm_positive_int(f5Depth, _tmp_365, int64(6))
 		var _tmp_366 int64
 		_ = _tmp_366
 		var _tmp_367 int64
@@ -2512,13 +2512,13 @@ func f5Impl_app_eval_default_dynamic_policy(f5Depth int, v_in_329 F5DefaultDynPa
 		var _tmp_369 int64
 		_ = _tmp_369
 		_tmp_369 = v_in_329.ChkSteps
-		_tmp_368 = f5Impl_app_norm_positive_int(f5Depth, _tmp_369, int64(2))
+		_tmp_368 = f5Impl_app_norm_positive_int(f5Depth, _tmp_369, int64(6))
 		var _tmp_370 int64
 		_ = _tmp_370
 		var _tmp_371 int64
 		_ = _tmp_371
 		_tmp_371 = v_in_329.CooldownS
-		_tmp_370 = f5Impl_app_norm_positive_int(f5Depth, _tmp_371, int64(15))
+		_tmp_370 = f5Impl_app_norm_positive_int(f5Depth, _tmp_371, int64(30))
 		var _tmp_372 int64
 		_ = _tmp_372
 		var _tmp_373 int64
@@ -2530,7 +2530,7 @@ func f5Impl_app_eval_default_dynamic_policy(f5Depth int, v_in_329 F5DefaultDynPa
 		var _tmp_375 int64
 		_ = _tmp_375
 		_tmp_375 = v_in_329.TimeoutMs
-		_tmp_374 = f5Impl_app_norm_positive_int(f5Depth, _tmp_375, int64(1500))
+		_tmp_374 = f5Impl_app_norm_positive_int(f5Depth, _tmp_375, int64(2500))
 		var _tmp_376 int64
 		_ = _tmp_376
 		var _tmp_377 int64

@@ -101,7 +101,10 @@ func DefaultTreatmentPctForMode(mode string) int {
 // active mid-task tapering (100% treatment) with task_start_router enabled by
 // default (Q8; supersedes external cost_router).
 func DefaultDynamicModelPolicy() DynamicModelPolicy {
-	fp := modeltaper.ParamsFor("default")
+	return defaultDynamicModelPolicyFromParams(modeltaper.ParamsFor("default"))
+}
+
+func defaultDynamicModelPolicyFromParams(fp modeltaper.Params) DynamicModelPolicy {
 	minConfThink := DefaultTaperMinConfThinking
 	minConfModel := DefaultTaperMinConfModel
 	minConfEsc := DefaultTaperMinConfEscalate

@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/hostw5"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/internal/polw5"
 )
@@ -61,18 +62,49 @@ func TestWave5Polw5AndHostw5Boundaries(t *testing.T) {
 		t.Fatal("TryAppAggregateCompositeArms(129) expected bound error, got nil")
 	}
 
-	// Default dynamic policy threshold bounds (<50 keeps fallback, 50..99 divides by 100).
+	// Default dynamic policy threshold bounds (<50 keeps fallback, 50..99 divides by 100)
+	// and exact ef4a68e7 fallback defaults (2, 6, 2, 6, 30, 2, 2500).
 	defPol, err := polw5.TryAppEvalDefaultDynamicPolicy(polw5.F5DefaultDynParamsIn{
 		ThinkPct: 49, ModelPct: 50, EscPct: 99, DefThink: 0.68, DefModel: 0.75, DefEsc: 0.75,
-		MinCalls: 0, MinSteps: -3, ChkCalls: 4, ChkSteps: 0, CooldownS: 0, MaxSw: -1, TimeoutMs: 2500, TreatmentPct: 150,
+		MinCalls: 0, MinSteps: -3, ChkCalls: 4, ChkSteps: 0, CooldownS: 0, MaxSw: -1, TimeoutMs: 0, TreatmentPct: 150,
 	})
 	if err != nil {
 		t.Fatalf("TryAppEvalDefaultDynamicPolicy unexpected err: %v", err)
 	}
 	if defPol.MinConfThinking != 0.68 || defPol.MinConfModel != 0.50 || defPol.MinConfEscalate != 0.99 ||
-		defPol.MinModelCalls != 1 || defPol.MinSteps != 2 || defPol.CheckIntervalCalls != 4 ||
-		defPol.TreatmentPct != 100 || defPol.SyncTimeoutMs != 2500 {
+		defPol.MinModelCalls != DefaultTaperMinModelCalls || defPol.MinSteps != DefaultTaperMinSteps ||
+		defPol.CheckIntervalCalls != 4 || defPol.CheckIntervalSteps != DefaultTaperCheckIntervalSteps ||
+		defPol.SwitchCooldownSec != DefaultTaperSwitchCooldownSec || defPol.MaxSwitchesPerGen != DefaultTaperMaxSwitchesPerGen ||
+		defPol.SyncTimeoutMs != DefaultTaperSyncDecisionTimeoutMs || defPol.TreatmentPct != 100 {
 		t.Fatalf("TryAppEvalDefaultDynamicPolicy mismatch: %+v", defPol)
+	}
+	defZeroPol, err := polw5.TryAppEvalDefaultDynamicPolicy(polw5.F5DefaultDynParamsIn{
+		DefThink: DefaultTaperMinConfThinking, DefModel: DefaultTaperMinConfModel, DefEsc: DefaultTaperMinConfEscalate,
+		TreatmentPct: DefaultTaperActiveTreatmentPct,
+	})
+	if err != nil {
+		t.Fatalf("TryAppEvalDefaultDynamicPolicy(all-zero ints) unexpected err: %v", err)
+	}
+	if defZeroPol.MinModelCalls != 2 || defZeroPol.MinSteps != 6 ||
+		defZeroPol.CheckIntervalCalls != 2 || defZeroPol.CheckIntervalSteps != 6 ||
+		defZeroPol.SwitchCooldownSec != 30 || defZeroPol.MaxSwitchesPerGen != 2 ||
+		defZeroPol.SyncTimeoutMs != 2500 || defZeroPol.TreatmentPct != 100 {
+		t.Fatalf("TryAppEvalDefaultDynamicPolicy(all-zero ints) mismatch: %+v", defZeroPol)
+	}
+	// End-to-end DefaultDynamicModelPolicy parity when modeltaper.Params has zeroed ints.
+	zeroParamsPol := defaultDynamicModelPolicyFromParams(modeltaper.Params{})
+	if zeroParamsPol.MinConfThinking != DefaultTaperMinConfThinking ||
+		zeroParamsPol.MinConfModel != DefaultTaperMinConfModel ||
+		zeroParamsPol.MinConfEscalate != DefaultTaperMinConfEscalate ||
+		zeroParamsPol.MinModelCallsBeforeTaper != DefaultTaperMinModelCalls ||
+		zeroParamsPol.MinStepsBeforeTaper != DefaultTaperMinSteps ||
+		zeroParamsPol.CheckIntervalCalls != DefaultTaperCheckIntervalCalls ||
+		zeroParamsPol.CheckIntervalSteps != DefaultTaperCheckIntervalSteps ||
+		zeroParamsPol.SwitchCooldownSec != DefaultTaperSwitchCooldownSec ||
+		zeroParamsPol.MaxSwitchesPerGen != DefaultTaperMaxSwitchesPerGen ||
+		zeroParamsPol.SyncDecisionTimeoutMs != DefaultTaperSyncDecisionTimeoutMs ||
+		zeroParamsPol.TreatmentPct != DefaultTaperActiveTreatmentPct {
+		t.Fatalf("defaultDynamicModelPolicyFromParams(zero) mismatch: %+v", zeroParamsPol)
 	}
 
 	// Rung selection and model tier step boundaries (64 OK, 65 rejected).

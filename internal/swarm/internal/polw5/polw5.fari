@@ -305,13 +305,13 @@ export pure fn app_eval_default_dynamic_policy(in: F5DefaultDynParamsIn) -> F5De
         min_conf_thinking: th,
         min_conf_model: md,
         min_conf_escalate: es,
-        min_model_calls: app_norm_positive_int(in.min_calls, 1i64),
-        min_steps: app_norm_positive_int(in.min_steps, 2i64),
+        min_model_calls: app_norm_positive_int(in.min_calls, 2i64),
+        min_steps: app_norm_positive_int(in.min_steps, 6i64),
         check_interval_calls: app_norm_positive_int(in.chk_calls, 2i64),
-        check_interval_steps: app_norm_positive_int(in.chk_steps, 2i64),
-        switch_cooldown_sec: app_norm_positive_int(in.cooldown_s, 15i64),
+        check_interval_steps: app_norm_positive_int(in.chk_steps, 6i64),
+        switch_cooldown_sec: app_norm_positive_int(in.cooldown_s, 30i64),
         max_switches_per_gen: app_norm_positive_int(in.max_sw, 2i64),
-        sync_timeout_ms: app_norm_positive_int(in.timeout_ms, 1500i64),
+        sync_timeout_ms: app_norm_positive_int(in.timeout_ms, 2500i64),
         treatment_pct: app_clamp_int_range(in.treatment_pct, 0i64, 100i64)
     }
 end
