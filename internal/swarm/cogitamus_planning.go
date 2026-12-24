@@ -137,7 +137,10 @@ func (m *Manager) commitInitialPlan(root *SwarmSnapshot, tasks []cogitamus.PlanT
 		var ready []string
 		ready, err = m.ReadyTasks(root.SwarmID)
 		if err == nil && len(ready) == 0 {
-			err = errors.New("no executable roots returned by the coordination store")
+			cur, _ := m.GetSwarm(root.SwarmID)
+			if !snapshotHasStartedPlanTask(snap) && !snapshotHasStartedPlanTask(cur) {
+				err = errors.New("no executable roots returned by the coordination store")
+			}
 		}
 	}
 	telemetry.Default().GraphLaunch.SignedPlan(time.Since(started), err == nil)
@@ -152,6 +155,22 @@ func (m *Manager) commitInitialPlan(root *SwarmSnapshot, tasks []cogitamus.PlanT
 		m.startPlanRefinement(cloneSwarmSnapshot(snap))
 	}
 	return snap, nil
+}
+
+func snapshotHasStartedPlanTask(snap *SwarmSnapshot) bool {
+	if snap == nil {
+		return false
+	}
+	for _, t := range snap.Tasks {
+		if t == nil || !t.PlanRegistered {
+			continue
+		}
+		switch t.Status {
+		case TaskStatusActive, TaskStatusReported, TaskStatusReviewed, TaskStatusAccepted:
+			return true
+		}
+	}
+	return false
 }
 
 // Each pass consumes only the last successfully signed graph. The pass limit

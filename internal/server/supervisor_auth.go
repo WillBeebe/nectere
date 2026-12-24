@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -19,6 +20,7 @@ import (
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
 	"github.com/WillBeebe/eventum/contract"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
@@ -30,6 +32,7 @@ const (
 	PrincipalEventumdSupervisor = "eventumd-supervisor"
 
 	supervisorTokenFileName = "supervisor.token"
+	supervisorURLFileName   = "supervisor.url"
 	supervisorTokenNumBytes = 32
 )
 
@@ -41,6 +44,7 @@ type Supervisor struct {
 	mu            sync.RWMutex
 	pluginDataDir string
 	tokenPath     string
+	urlPath       string
 	inProcess     bool
 	token         string
 }
@@ -60,6 +64,7 @@ func NewSupervisor(pluginDataDir string, inProcess bool) (*Supervisor, error) {
 	sup := &Supervisor{
 		pluginDataDir: dir,
 		tokenPath:     tokPath,
+		urlPath:       filepath.Join(dir, supervisorURLFileName),
 		inProcess:     inProcess,
 	}
 	tok, err := sup.loadOrCreateToken()
@@ -112,6 +117,57 @@ func (s *Supervisor) TokenPath() string {
 		return ""
 	}
 	return s.tokenPath
+}
+
+// URLPath returns the absolute path to the token-free supervisor.url file.
+func (s *Supervisor) URLPath() string {
+	if s == nil {
+		return ""
+	}
+	return s.urlPath
+}
+
+// WriteURL atomically writes a token-free loopback base URL to supervisor.url
+// (0600, symlink-free) so external supervisors track ephemeral ports without
+// reading admin runtime.json.
+func (s *Supervisor) WriteURL(rawURL string) error {
+	if s == nil {
+		return errors.New("nil supervisor")
+	}
+	trimmed := strings.TrimSpace(rawURL)
+	u, err := url.Parse(trimmed)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil || !activeconv.IsLoopbackURL(trimmed) {
+		return fmt.Errorf("supervisor.url must be a loopback http(s) URL without credentials: %q", rawURL)
+	}
+	if err := verifyDirNoSymlink(s.pluginDataDir); err != nil {
+		return err
+	}
+	if lst, err := os.Lstat(s.urlPath); err == nil {
+		if lst.Mode()&os.ModeSymlink != 0 {
+			return errors.New("supervisor.url must not be a symlink")
+		}
+		if !lst.Mode().IsRegular() {
+			return errors.New("supervisor.url must be a regular file")
+		}
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("stat supervisor url: %w", err)
+	}
+	tmp := fmt.Sprintf("%s.tmp.%d.%d", s.urlPath, os.Getpid(), time.Now().UnixNano())
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return fmt.Errorf("create supervisor url temp: %w", err)
+	}
+	_, wErr := io.WriteString(f, trimmed+"\n")
+	cErr := f.Close()
+	if wErr != nil || cErr != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("write supervisor url: %w", errors.Join(wErr, cErr))
+	}
+	if err := os.Rename(tmp, s.urlPath); err != nil {
+		_ = os.Remove(tmp)
+		return fmt.Errorf("install supervisor url: %w", err)
+	}
+	return nil
 }
 
 // CurrentToken returns the active supervisor token (64 lowercase hex).

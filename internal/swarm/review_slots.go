@@ -528,6 +528,29 @@ func signAndRecordActiveSlotVerdict(
 	assessment string,
 	assessHash string,
 ) (*slotVerdictCommitOutput, error) {
+	record, err := signActiveSlotVerdict(ls, taskName, st, caller, witVault, witPub, witFamily, severity, score, dissent, assessment, assessHash)
+	if err != nil || record == nil {
+		return nil, err
+	}
+	return record()
+}
+
+// signActiveSlotVerdict validates and signs a P2A ReviewSlotVerdict without
+// mutating ReviewSlotSession or Nexum logs until the returned commit closure runs.
+func signActiveSlotVerdict(
+	ls *liveSwarm,
+	taskName string,
+	st *model.ReviewSlotTaskState,
+	caller string,
+	witVault *KeyVault,
+	witPub nex.Public,
+	witFamily string,
+	severity nex.ReviewSeverity,
+	score float64,
+	dissent bool,
+	assessment string,
+	assessHash string,
+) (func() (*slotVerdictCommitOutput, error), error) {
 	if st == nil || len(st.SubjectCanonicalJSON) == 0 {
 		return nil, nil
 	}
@@ -577,39 +600,41 @@ func signAndRecordActiveSlotVerdict(
 	if err != nil {
 		return nil, fmt.Errorf("sign P2A ReviewSlotVerdict(%s): %w", slotRef.SlotID, err)
 	}
-	receipt, err := sess.SubmitVerdict(signedVerdict)
-	if err != nil {
-		return nil, fmt.Errorf("record P2A ReviewSlotVerdict(%s): %w", slotRef.SlotID, err)
-	}
-	rawBytes, ok := sess.VerdictBytes(slotRef.SlotID)
-	if !ok {
-		rawBytes, err = nex.EncodeReviewSlotVerdictCanonical(signedVerdict)
+	return func() (*slotVerdictCommitOutput, error) {
+		receipt, err := sess.SubmitVerdict(signedVerdict)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("record P2A ReviewSlotVerdict(%s): %w", slotRef.SlotID, err)
 		}
-	}
-	nextState := model.CloneReviewSlotTaskState(st)
-	ref := model.ReviewSlotVerdictRef{
-		SlotID:          slotRef.SlotID,
-		MemberName:      caller,
-		PrincipalID:     witPub.ID(),
-		AssignmentEpoch: curTr.NextEpoch,
-		VerdictDigest:   receipt.VerdictDigest,
-		CanonicalJSON:   rawBytes,
-		Approve:         !dissent,
-	}
-	idx := slices.IndexFunc(nextState.CountedVerdicts, func(v model.ReviewSlotVerdictRef) bool { return v.SlotID == slotRef.SlotID })
-	if idx >= 0 {
-		nextState.CountedVerdicts[idx] = ref
-	} else {
-		nextState.CountedVerdicts = append(nextState.CountedVerdicts, ref)
-	}
-	return &slotVerdictCommitOutput{
-		slotID:        slotRef.SlotID,
-		epoch:         curTr.NextEpoch,
-		verdictDigest: receipt.VerdictDigest,
-		canonicalJSON: rawBytes,
-		updatedState:  nextState,
+		rawBytes, ok := sess.VerdictBytes(slotRef.SlotID)
+		if !ok {
+			rawBytes, err = nex.EncodeReviewSlotVerdictCanonical(signedVerdict)
+			if err != nil {
+				return nil, err
+			}
+		}
+		nextState := model.CloneReviewSlotTaskState(st)
+		ref := model.ReviewSlotVerdictRef{
+			SlotID:          slotRef.SlotID,
+			MemberName:      caller,
+			PrincipalID:     witPub.ID(),
+			AssignmentEpoch: curTr.NextEpoch,
+			VerdictDigest:   receipt.VerdictDigest,
+			CanonicalJSON:   rawBytes,
+			Approve:         !dissent,
+		}
+		idx := slices.IndexFunc(nextState.CountedVerdicts, func(v model.ReviewSlotVerdictRef) bool { return v.SlotID == slotRef.SlotID })
+		if idx >= 0 {
+			nextState.CountedVerdicts[idx] = ref
+		} else {
+			nextState.CountedVerdicts = append(nextState.CountedVerdicts, ref)
+		}
+		return &slotVerdictCommitOutput{
+			slotID:        slotRef.SlotID,
+			epoch:         curTr.NextEpoch,
+			verdictDigest: receipt.VerdictDigest,
+			canonicalJSON: rawBytes,
+			updatedState:  nextState,
+		}, nil
 	}, nil
 }
 
@@ -781,7 +806,9 @@ func (m *Manager) handleLateFencedSlotVerdictLocked(
 func buildAndPersistReviewSlotSettlement(
 	ls *liveSwarm,
 	stores *statebackend.NexumStores,
-	artsStore interface{ Put([]byte, string) (nex.ArtifactRef, error) },
+	artsStore interface {
+		Put([]byte, string) (nex.ArtifactRef, error)
+	},
 	rec *TaskRecord,
 	taskOut nex.TaskOutcome,
 	finH uint64,

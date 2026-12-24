@@ -413,9 +413,20 @@ type v3WitnessReviewResult struct {
 }
 
 func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessReviewParams) (*v3WitnessReviewResult, error) {
-	sodMgr, err := m.ensureV3CausalSoDMgr(ls, p.swarmID)
+	res, commit, err := m.prepareV3WitnessReview(ls, p)
 	if err != nil {
 		return nil, err
+	}
+	if err := commit(); err != nil {
+		return nil, err
+	}
+	return res, nil
+}
+
+func (m *Manager) prepareV3WitnessReview(ls *liveSwarm, p v3WitnessReviewParams) (*v3WitnessReviewResult, func() error, error) {
+	sodMgr, err := m.ensureV3CausalSoDMgr(ls, p.swarmID)
+	if err != nil {
+		return nil, nil, err
 	}
 	if len(p.deciderPub.Signing) > 0 && p.deciderPub.Validate() == nil {
 		deciderName := subleaseDeciderVaultKey
@@ -423,7 +434,7 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 			deciderName = ""
 		}
 		if _, err := sodMgr.RegisterActorWithPublic(deciderName, p.deciderPub, "", "", "", "", false); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if err := sodMgr.EnsureStage(nex.StageArtifactEvent{
@@ -431,15 +442,15 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 		Generation: max(p.generation, 1),
 		WorkerID:   p.workerPubID,
 	}); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if p.workerPubID != "" {
 		if err := sodMgr.AdmitWorker(p.stageID, p.workerPubID); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	if err := sodMgr.AdmitReviewer(p.stageID, p.witPub.ID()); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	plan := proof.AssembleV3WitnessReviewSpecPlan(proof.V3WitnessReviewSpecInput{
@@ -509,11 +520,11 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 			sodMgr,
 		)
 		if bErr != nil {
-			return nil, bErr
+			return nil, nil, bErr
 		}
 		builtSess, sErr := NewV3ProtocolSession(builtSpec, sodMgr)
 		if sErr != nil {
-			return nil, sErr
+			return nil, nil, sErr
 		}
 		if p.workerPubID != "" && p.reportHash != "" {
 			if wid, _, wOK, _ := ls.vault.Identity(p.workerName); wOK {
@@ -544,19 +555,19 @@ func (m *Manager) prepareAndRecordV3WitnessReview(ls *liveSwarm, p v3WitnessRevi
 		ChallengeDigest: p.challengeDigest,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	blocking, err := V3StageReviewIsBlocking(spec, p.stageID, review)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if _, err := sess.SubmitGradedReview(review); err != nil {
-		return nil, err
+	commit := func() error {
+		if _, err := sess.SubmitGradedReview(review); err != nil {
+			return err
+		}
+		return sodMgr.RecordReviewOutcome(p.stageID, p.witPub.ID(), !p.dissent, plan.EffectiveSeverity, plan.Policy)
 	}
-	if err := sodMgr.RecordReviewOutcome(p.stageID, p.witPub.ID(), !p.dissent, plan.EffectiveSeverity, plan.Policy); err != nil {
-		return nil, err
-	}
-	return &v3WitnessReviewResult{review: review, blocking: blocking}, nil
+	return &v3WitnessReviewResult{review: review, blocking: blocking}, commit, nil
 }
 
 // BuildSwarmCausalSoD constructs and syncs a tree-aware V3CausalSoDManager from

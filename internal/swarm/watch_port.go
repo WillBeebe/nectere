@@ -42,10 +42,34 @@ const (
 	WatchClassAccordVoter = "accord"
 	WatchClassBridge      = "bridge"
 
-	WatchEscalationDispatchUnmatchable  = "dispatch_unmatchable"
-	WatchEscalationReviewStalled        = "review_stalled"
-	WatchEscalationBridgeUnavailable    = "bridge_unavailable"
-	WatchEscalationAccordVoterIncapable = "accord_voter_incapable"
+	WatchEscalationDispatchUnmatchable       = "dispatch_unmatchable"
+	WatchEscalationDispatchPaused            = "dispatch_paused"
+	WatchEscalationRemoteLeaseOrphaned       = "remote_lease_orphaned"
+	WatchEscalationReviewStalled             = "review_stalled"
+	WatchEscalationBridgeUnavailable         = "bridge_unavailable"
+	WatchEscalationBridgeZeroOnlinePeers     = "bridge_zero_online_peers"
+	WatchEscalationBridgeReconnectExhausted  = "bridge_reconnect_exhausted"
+	WatchEscalationAccordVoterIncapable      = "accord_voter_incapable"
+	WatchEscalationAccordQuorumStalled       = "accord_quorum_stalled"
+	WatchEscalationUnresolvedAttentionStall  = "unresolved_attention_stall"
+	WatchEscalationDeadLetterStall           = "dead_letter_stall"
+	WatchEscalationCoordinatorZeroProgress   = "coordinator_zero_progress"
+	WatchEscalationDeadlineExceeded          = "deadline_exceeded"
+	WatchEscalationConfirmedTerminalLoss     = "confirmed_terminal_loss"
+	WatchEscalationConfirmedExplicitRelease  = "confirmed_explicit_release"
+	WatchEscalationConfirmedAuthorizedRevoke = "confirmed_authorized_revocation"
+	WatchEscalationOrphanLease               = "orphan_lease"
+	WatchEscalationSafetyHold                = "safety_hold"
+	WatchEscalationDissentHeld               = "dissent_held"
+	WatchEscalationIncidentOpened            = "incident_opened"
+	WatchEscalationClockRegression           = "clock_regression"
+	WatchEscalationProofInvalid              = "proof_invalid"
+	WatchEscalationProofMissing              = "proof_missing"
+	WatchEscalationPreconditionRequired      = "precondition_required"
+	WatchEscalationCapabilityMissing         = "capability_missing"
+	WatchEscalationRejected                  = "rejected"
+	WatchEscalationDispatchUnknown           = "dispatch_unknown"
+	WatchEscalationSupervisorEscalated       = "supervisor_escalated"
 )
 
 // WatchVerifiedLineageEdge represents a cryptographically verified ChildSwarmSprouted
@@ -718,10 +742,15 @@ func (m *Manager) WatchObligations(
 					reasonCode = "orphan_lease"
 				case tk.Status == TaskStatusReported || tk.Status == TaskStatusReviewed:
 					state = "pending"
+					if mem != nil && isRemoteSwarmMember(mem) && m != nil && m.dynamicModel != nil {
+						if pSnap, pOK := m.dynamicModel.latestFreshRemoteProgressForTask(swarmID, sl.CurrentMember, tk.Name, gen); pOK && remoteProgressRunnableForTaper(pSnap) {
+							state = "running"
+						}
+					}
 				}
 
 				probeEligible := swarmActive && !paused && !settled && !hasVerdict && !tk.ReviewSlotState.SafetyHold &&
-					sodOK && (tk.Status == TaskStatusReported || tk.Status == TaskStatusReviewed) &&
+					state != "running" && sodOK && (tk.Status == TaskStatusReported || tk.Status == TaskStatusReviewed) &&
 					(sl.CurrentMember != "" || orphaned)
 
 				obligations = append(obligations, WatchObligation{

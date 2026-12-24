@@ -32,7 +32,7 @@ const (
 	EnvRemoteGoCacheRoot       = "NECTERE_REMOTE_GOCACHE_ROOT"
 	defaultRemoteGoCacheSubdir = "nectere-go-build"
 
-	defaultInboundTaskTimeout           = 35 * time.Minute
+	defaultInboundTaskTimeout           = 60 * time.Minute
 	defaultInboundWaitPollInterval      = 500 * time.Millisecond
 	defaultTaskProgressInterval         = 2 * time.Second
 	defaultMidTaskSafeStepTimeout       = 5 * time.Second
@@ -431,7 +431,7 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	}
 
 	var preparedCS *PreparedCodeSync
-	if !op.ReadOnly && taskWT != nil && !taskWT.readOnly && (outcome == nex.WorkCompleted || outcome == nex.WorkAttempted) {
+	if !op.ReadOnly && taskWT != nil && !taskWT.readOnly && (outcome == nex.WorkCompleted || outcome == nex.WorkAttempted || outcome == nex.WorkSpecDefect) {
 		syncCtx, syncCancel := context.WithTimeout(h.execCtx, defaultInboundCodeSyncSendTimeout)
 		cs, syncErr := h.captureRemoteTaskReverseCodeSync(syncCtx, meta, op, taskWT)
 		syncCancel()
@@ -439,12 +439,16 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 			if h.isClosing() || h.isRunCanceled(handle) {
 				return false
 			}
-			log.Printf("[comlinkbridge/inbound_runner] reverse code_sync failed (swarm=%s member=%s task=%s): %v",
-				op.SwarmID, memberNorm, op.TaskName, syncErr)
-			sendFailure(fmt.Sprintf("remote worker reverse code_sync failed: %v", syncErr), tokenUsage, usageDetail)
-			return true
-		}
-		if cs != nil && cs.Spec.Mode != "" && cs.Spec.Mode != CodeSyncModeNone {
+			if outcome == nex.WorkSpecDefect {
+				log.Printf("[comlinkbridge/inbound_runner] best-effort reverse code_sync failed on spec defect (swarm=%s member=%s task=%s): %v",
+					op.SwarmID, memberNorm, op.TaskName, syncErr)
+			} else {
+				log.Printf("[comlinkbridge/inbound_runner] reverse code_sync failed (swarm=%s member=%s task=%s): %v",
+					op.SwarmID, memberNorm, op.TaskName, syncErr)
+				sendFailure(fmt.Sprintf("remote worker reverse code_sync failed: %v", syncErr), tokenUsage, usageDetail)
+				return true
+			}
+		} else if cs != nil && cs.Spec.Mode != "" && cs.Spec.Mode != CodeSyncModeNone {
 			preparedCS = cs
 			summary = appendCodeSyncSummaryLine(summary, op.SwarmID, op.TaskName, taskWT.gen, cs.Spec)
 		}
@@ -772,7 +776,7 @@ func (h *InboundDaemonHandler) driveInboundCascade(
 		}
 	}
 
-	emitProgressEnabled := handle != nil && handle.key.opKind == OpTaskDispatch && handle.key.peerNumber != "" && h.fed != nil
+	emitProgressEnabled := handle != nil && (handle.key.opKind == OpTaskDispatch || handle.key.opKind == OpReviewRequest) && handle.key.peerNumber != "" && h.fed != nil
 	if handle != nil && handle.key.opKind == OpTaskDispatch {
 		handle.openForTaper()
 		defer handle.closeForTaper()

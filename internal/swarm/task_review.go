@@ -492,11 +492,22 @@ func witnessReviewPrecheckErr(code int64, req WitnessReviewRequest, rec *TaskRec
 
 func (m *Manager) commitReviewNexumIO(ls *liveSwarm, caller string, witVault *KeyVault, witPub nex.Public, witFamily, taskName string, gen uint64, normSeverity nex.ReviewSeverity, req WitnessReviewRequest, isV3 bool, v3Params v3WitnessReviewParams, reviewCommit lifecycle.ReviewCommit, slotStateSnap *ReviewSlotTaskState, assessHash string, reviewerGuide modelguide.Advice, needCodex bool) (head string, receipt lifecycle.ReviewReceipt, effDissent bool, v3Meta *v3WitnessReviewResult, slotOut *slotVerdictCommitOutput, codexModels []lsclient.ModelInfo, ioErr error) {
 	effDissent = req.Dissent
+	var commitV3 func() error
 	if isV3 {
-		v3Meta, ioErr = m.prepareAndRecordV3WitnessReview(ls, v3Params)
+		v3Meta, commitV3, ioErr = m.prepareV3WitnessReview(ls, v3Params)
 		if ioErr == nil && v3Meta != nil && v3Meta.blocking {
 			effDissent = true
 		}
+	}
+	var recordSlot func() (*slotVerdictCommitOutput, error)
+	if ioErr == nil && slotStateSnap != nil {
+		// Sign and validate the P2A ReviewSlotVerdict BEFORE recording into v3
+		// quorum state or stores.Protocols so a signing error cannot burn a
+		// quorum slot (leaving swap_stalled_witness hitting total_n exceeded).
+		recordSlot, ioErr = signActiveSlotVerdict(ls, taskName, slotStateSnap, caller, witVault, witPub, witFamily, normSeverity, req.ReviewScore, effDissent, req.Assessment, assessHash)
+	}
+	if ioErr == nil && commitV3 != nil {
+		ioErr = commitV3()
 	}
 	if ioErr == nil && needCodex {
 		codexModels = m.refreshCodexRecoveryModels()
@@ -515,8 +526,8 @@ func (m *Manager) commitReviewNexumIO(ls *liveSwarm, caller string, witVault *Ke
 	head = receipt.Head
 	if ioErr == nil {
 		ls.recordGuideOutcome(reviewObservation(reviewerGuide, gen, effDissent), head)
-		if slotStateSnap != nil {
-			slotOut, ioErr = signAndRecordActiveSlotVerdict(ls, taskName, slotStateSnap, caller, witVault, witPub, witFamily, normSeverity, req.ReviewScore, effDissent, req.Assessment, assessHash)
+		if recordSlot != nil {
+			slotOut, ioErr = recordSlot()
 		}
 	}
 	return

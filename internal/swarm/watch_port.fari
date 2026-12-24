@@ -4,7 +4,7 @@ fari 2
 decision watch_port_escalation_reason
     input reason_code ""
 
-    set valid_reasons "dispatch_unmatchable review_stalled bridge_unavailable accord_voter_incapable"
+    set valid_reasons "dispatch_unmatchable dispatch_paused remote_lease_orphaned review_stalled bridge_unavailable bridge_zero_online_peers bridge_reconnect_exhausted accord_voter_incapable accord_quorum_stalled unresolved_attention_stall dead_letter_stall coordinator_zero_progress deadline_exceeded confirmed_terminal_loss confirmed_explicit_release confirmed_authorized_revocation orphan_lease safety_hold dissent_held incident_opened clock_regression proof_invalid proof_missing precondition_required capability_missing rejected dispatch_unknown supervisor_escalated"
 
     match reason_code
         in valid_reasons -> grant "allow" because "Typed Watch & Repair Port coordinator escalation reason admitted."

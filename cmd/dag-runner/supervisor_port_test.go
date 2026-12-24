@@ -95,6 +95,38 @@ func TestSupervisorPort_SeparateTokenNoRuntimeJSONCopyAndSIGHUP(t *testing.T) {
 	if sup.CurrentToken() != rotatedTok {
 		t.Fatalf("SIGHUP did not reload supervisor.token: got %q, want %q", sup.CurrentToken(), rotatedTok)
 	}
+
+	// Verify supervisor.url is 0600, token-free, and rejects non-loopback/userinfo/symlink.
+	if err := sup.WriteURL("http://example.com:8080"); err == nil {
+		t.Fatal("expected non-loopback supervisor.url to be rejected")
+	}
+	if err := sup.WriteURL("http://user:pass@127.0.0.1:8080"); err == nil {
+		t.Fatal("expected credentialed supervisor.url to be rejected")
+	}
+	if err := sup.WriteURL("http://127.0.0.1:43559"); err != nil {
+		t.Fatalf("WriteURL: %v", err)
+	}
+	st, err := os.Lstat(sup.URLPath())
+	if err != nil {
+		t.Fatalf("Lstat supervisor.url: %v", err)
+	}
+	if st.Mode().Perm() != 0o600 {
+		t.Fatalf("supervisor.url mode = %04o, want 0600", st.Mode().Perm())
+	}
+	rawURL, err := os.ReadFile(sup.URLPath())
+	if err != nil {
+		t.Fatalf("read supervisor.url: %v", err)
+	}
+	if strings.TrimSpace(string(rawURL)) != "http://127.0.0.1:43559" || strings.Contains(string(rawURL), origTok) || strings.Contains(string(rawURL), rotatedTok) || strings.Contains(string(rawURL), adminTok) {
+		t.Fatalf("unexpected supervisor.url content: %q", string(rawURL))
+	}
+	_ = os.Remove(sup.URLPath())
+	if err := os.Symlink(rtPath, sup.URLPath()); err != nil {
+		t.Fatalf("symlink supervisor.url: %v", err)
+	}
+	if err := sup.WriteURL("http://127.0.0.1:43560"); err == nil {
+		t.Fatal("expected symlink supervisor.url to be rejected")
+	}
 }
 
 type fakeSIGHUP struct{}

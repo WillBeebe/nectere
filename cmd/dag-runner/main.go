@@ -897,6 +897,11 @@ func main() {
 		log.Fatalf("marshal runtime.json: %v", err)
 	}
 	writeRuntimeFile(filepath.Join(pluginDataDir, "runtime.json"), rtBytes)
+	if sup != nil && actualPort > 0 {
+		if uErr := sup.WriteURL(fmt.Sprintf("http://127.0.0.1:%d", actualPort)); uErr != nil {
+			log.Printf("[dag-runner] warning: write supervisor.url: %v", uErr)
+		}
+	}
 	if filepath.Clean(pluginDataDir) != filepath.Clean(dataDir) {
 		writeRuntimeFile(filepath.Join(dataDir, "runtime.json"), rtBytes)
 	}

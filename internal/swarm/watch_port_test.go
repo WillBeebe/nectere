@@ -39,9 +39,33 @@ func TestWatchPort_FariCheckGeneratedAndDecisions(t *testing.T) {
 
 	for _, rc := range []string{
 		WatchEscalationDispatchUnmatchable,
+		WatchEscalationDispatchPaused,
+		WatchEscalationRemoteLeaseOrphaned,
 		WatchEscalationReviewStalled,
 		WatchEscalationBridgeUnavailable,
+		WatchEscalationBridgeZeroOnlinePeers,
+		WatchEscalationBridgeReconnectExhausted,
 		WatchEscalationAccordVoterIncapable,
+		WatchEscalationAccordQuorumStalled,
+		WatchEscalationUnresolvedAttentionStall,
+		WatchEscalationDeadLetterStall,
+		WatchEscalationCoordinatorZeroProgress,
+		WatchEscalationDeadlineExceeded,
+		WatchEscalationConfirmedTerminalLoss,
+		WatchEscalationConfirmedExplicitRelease,
+		WatchEscalationConfirmedAuthorizedRevoke,
+		WatchEscalationOrphanLease,
+		WatchEscalationSafetyHold,
+		WatchEscalationDissentHeld,
+		WatchEscalationIncidentOpened,
+		WatchEscalationClockRegression,
+		WatchEscalationProofInvalid,
+		WatchEscalationProofMissing,
+		WatchEscalationPreconditionRequired,
+		WatchEscalationCapabilityMissing,
+		WatchEscalationRejected,
+		WatchEscalationDispatchUnknown,
+		WatchEscalationSupervisorEscalated,
 	} {
 		res, err := WatchPortEscalationReason(WatchPortEscalationReasonInput{ReasonCode: rc})
 		noErr(t, err, "WatchPortEscalationReason", rc)
