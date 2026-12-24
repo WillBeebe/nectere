@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views/internal/viewsw5"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -153,6 +154,11 @@ func sanitizeMetricToken(raw string, sanitize func(string) string) string {
 	if sanitize != nil {
 		return sanitize(raw)
 	}
+	if canF5Str(raw, 512) {
+		if tok, err := viewsw5.TrySanitizeMetricFallback(raw); err == nil {
+			return tok
+		}
+	}
 	if s := strings.TrimSpace(raw); s != "" {
 		return s
 	}
@@ -211,6 +217,31 @@ func orderedNamedTasksFromSnapshot(snap *SwarmSnapshot) []orderedNamedTask {
 // order. With no active assignment the hint still supplies the difficulty prior.
 func ActiveTaskContext(snap *SwarmSnapshot, author, hint string) (name string, difficulty, active, total int) {
 	tasks := orderedNamedTasksFromSnapshot(snap)
+	if len(tasks) <= 512 && canF5Str(author, 256) {
+		statuses := make([]string, len(tasks))
+		assignees := make([]string, len(tasks))
+		canF5 := true
+		for i, t := range tasks {
+			if !canF5Str(t.rec.Status, 64) || !canF5Str(t.rec.Assignee, 256) {
+				canF5 = false
+				break
+			}
+			statuses[i] = t.rec.Status
+			assignees[i] = t.rec.Assignee
+		}
+		if canF5 {
+			if res, err := viewsw5.TryActiveTaskContextPick(statuses, assignees, author); err == nil {
+				if res.FirstIdx >= 0 && int(res.FirstIdx) < len(tasks) {
+					first := tasks[res.FirstIdx].rec
+					return first.Name, first.GraphDifficultyPrior, int(res.ActiveCount), len(tasks)
+				}
+				if snap != nil && hint != "" && snap.Tasks[hint] != nil {
+					difficulty = snap.Tasks[hint].GraphDifficultyPrior
+				}
+				return hint, difficulty, int(res.ActiveCount), len(tasks)
+			}
+		}
+	}
 	var first *TaskRecord
 	for _, t := range tasks {
 		if t.rec.Status != model.TaskStatusActive {
@@ -281,9 +312,9 @@ func computeStaticDAGShape(topo *DAGTopology, tasks []orderedNamedTask) {
 		return 0, false
 	}
 
-	inDegree := make([]int, n)
-	outDegree := make([]int, n)
-	adj := make([][]int, n)
+	depsByNode := make([][]int64, n)
+	totalUniqueEdges := 0
+	maxNodeDeps := 0
 
 	for vIdx, nt := range tasks {
 		rec := nt.rec
@@ -293,10 +324,8 @@ func computeStaticDAGShape(topo *DAGTopology, tasks []orderedNamedTask) {
 				return
 			}
 			seenUp[uIdx] = struct{}{}
-			adj[uIdx] = append(adj[uIdx], vIdx)
-			inDegree[vIdx]++
-			outDegree[uIdx]++
-			topo.DAGEdges++
+			depsByNode[vIdx] = append(depsByNode[vIdx], int64(uIdx))
+			totalUniqueEdges++
 		}
 
 		for _, d := range rec.PendingDeps {
@@ -315,6 +344,9 @@ func computeStaticDAGShape(topo *DAGTopology, tasks []orderedNamedTask) {
 			if uIdx, ok := resolveNameIdx(d.Input); ok {
 				addDep(uIdx)
 			}
+		}
+		if len(depsByNode[vIdx]) > maxNodeDeps {
+			maxNodeDeps = len(depsByNode[vIdx])
 		}
 
 		if len(rec.GateDeps) > 0 {
@@ -351,6 +383,42 @@ func computeStaticDAGShape(topo *DAGTopology, tasks []orderedNamedTask) {
 					topo.ContextRefEdges++
 				}
 			}
+		}
+	}
+
+	if n <= 128 && totalUniqueEdges <= 2048 && maxNodeDeps <= 128 {
+		dagNodes := make([]viewsw5.DAGNodeIn, n)
+		for i := range n {
+			dagNodes[i] = viewsw5.DAGNodeIn{Deps: depsByNode[i]}
+		}
+		if shape, err := viewsw5.TryComputeDagShape(dagNodes); err == nil && shape.Ok {
+			topo.DAGDepth = int(shape.DagDepth)
+			topo.MaxPathEdges = int(shape.MaxPathEdges)
+			topo.DAGEdges = int(shape.DagEdges)
+			topo.MaxWidth = int(shape.MaxWidth)
+			topo.RootCount = int(shape.RootCount)
+			topo.LeafCount = int(shape.LeafCount)
+			topo.MaxInDegree = int(shape.MaxInDegree)
+			topo.MaxOutDegree = int(shape.MaxOutDegree)
+			topo.HasCycle = shape.HasCycle
+			topo.LayerWidths = make([]int, len(shape.LayerWidths))
+			for i, w := range shape.LayerWidths {
+				topo.LayerWidths[i] = int(w)
+			}
+			return
+		}
+	}
+
+	inDegree := make([]int, n)
+	outDegree := make([]int, n)
+	adj := make([][]int, n)
+	for vIdx, ups := range depsByNode {
+		for _, u := range ups {
+			uIdx := int(u)
+			adj[uIdx] = append(adj[uIdx], vIdx)
+			inDegree[vIdx]++
+			outDegree[uIdx]++
+			topo.DAGEdges++
 		}
 	}
 
@@ -425,20 +493,22 @@ func sortBoardEntriesForMetrics(board []model.BoardEntry) []model.BoardEntry {
 }
 
 func parseCreatedTaskCount(e model.BoardEntry, snap *SwarmSnapshot) int {
-	switch e.Action {
-	case "task_created":
-		return 1
+	act := strings.ToLower(strings.TrimSpace(e.Action))
+	var in viewsw5.CreatedTaskCountIn
+	in.ActionLow = act
+	switch act {
 	case "tasks_batch_created":
 		if e.Meta != nil {
 			if c, err := strconv.Atoi(strings.TrimSpace(e.Meta["count"])); err == nil && c > 0 {
-				return c
+				in.MetaCount = int64(c)
+				in.MetaCountValid = true
 			}
 		}
 		var parsed int
 		if n, err := fmt.Sscanf(e.Text, "Batch declared %d ", &parsed); err == nil && n == 1 && parsed > 0 {
-			return parsed
+			in.TextCount = int64(parsed)
+			in.TextCountValid = true
 		}
-		return 1
 	case "task_split":
 		if e.Meta != nil {
 			if raw := strings.TrimSpace(e.Meta["superseded_by"]); raw != "" {
@@ -448,31 +518,53 @@ func parseCreatedTaskCount(e model.BoardEntry, snap *SwarmSnapshot) int {
 						cnt++
 					}
 				}
-				if cnt > 0 {
-					return cnt
-				}
+				in.CsvSupersededCount = int64(cnt)
 			}
 		}
 		if snap != nil && e.TaskName != "" {
 			if parent := snap.Tasks[e.TaskName]; parent != nil && len(parent.SupersededBy) > 0 {
-				return len(parent.SupersededBy)
-			}
-			cnt := 0
-			for _, t := range snap.Tasks {
-				if t != nil && t.SupersededFrom == e.TaskName {
-					cnt++
+				in.SnapSupersededCount = int64(len(parent.SupersededBy))
+			} else {
+				cnt := 0
+				for _, t := range snap.Tasks {
+					if t != nil && t.SupersededFrom == e.TaskName {
+						cnt++
+					}
 				}
-			}
-			if cnt > 0 {
-				return cnt
+				in.SnapFromCount = int64(cnt)
 			}
 		}
-		return 0
 	case "accord_binding_actuated":
-		if e.Meta != nil && strings.TrimSpace(e.Meta["created_task"]) != "" {
-			return 1
+		in.HasCreatedTaskMeta = e.Meta != nil && strings.TrimSpace(e.Meta["created_task"]) != ""
+		in.HasTaskName = strings.TrimSpace(e.TaskName) != ""
+		in.IsBindingDisposition = e.Meta != nil && e.Meta["binding_kind"] == string(nex.BindingDisposition)
+	}
+	if canF5Str(act, 64) {
+		if cnt, err := viewsw5.TryResolveCreatedTaskCount(in); err == nil {
+			return int(cnt)
 		}
-		if strings.TrimSpace(e.TaskName) != "" && (e.Meta == nil || e.Meta["binding_kind"] != string(nex.BindingDisposition)) {
+	}
+	switch e.Action {
+	case "task_created":
+		return 1
+	case "tasks_batch_created":
+		if in.MetaCountValid {
+			return int(in.MetaCount)
+		}
+		if in.TextCountValid {
+			return int(in.TextCount)
+		}
+		return 1
+	case "task_split":
+		if in.CsvSupersededCount > 0 {
+			return int(in.CsvSupersededCount)
+		}
+		if in.SnapSupersededCount > 0 {
+			return int(in.SnapSupersededCount)
+		}
+		return int(in.SnapFromCount)
+	case "accord_binding_actuated":
+		if in.HasCreatedTaskMeta || (in.HasTaskName && !in.IsBindingDisposition) {
 			return 1
 		}
 		return 0
@@ -530,6 +622,12 @@ func isManualCoordinatorMidRunEntry(e model.BoardEntry, snap *SwarmSnapshot) boo
 	}
 	action := strings.ToLower(strings.TrimSpace(e.Action))
 	kind := strings.ToLower(strings.TrimSpace(e.Kind))
+	isSurgery := isSurgeryBoardAction(action)
+	if canF5Str(action, 64) && canF5Str(kind, 64) {
+		if ok, err := viewsw5.TryIsManualCoordinatorMidrun(true, action, kind, isSurgery); err == nil {
+			return ok
+		}
+	}
 	if kind == model.BoardKindSystem && action != "swarm_paused" && action != "swarm_resumed" {
 		return false
 	}
@@ -540,10 +638,51 @@ func isManualCoordinatorMidRunEntry(e model.BoardEntry, snap *SwarmSnapshot) boo
 		return true
 	case action == "task_created" || action == "tasks_batch_created":
 		return true
-	case isSurgeryBoardAction(action):
+	case isSurgery:
 		return true
 	default:
 		return false
+	}
+}
+
+func isMidflightSettleActionF5(act string) bool {
+	if canF5Str(act, 64) {
+		if ok, err := viewsw5.TryIsMidflightSettleAction(act); err == nil {
+			return ok
+		}
+	}
+	return act == "swarm_completed" || act == "swarm_cancelled" || act == "swarm_pruned"
+}
+
+func isPlanRevisionActionF5(act string) bool {
+	if canF5Str(act, 64) {
+		if ok, err := viewsw5.TryIsPlanRevisionAction(act); err == nil {
+			return ok
+		}
+	}
+	switch act {
+	case "task_created", "tasks_batch_created", "task_split", "task_rewired", "task_updated", "accord_binding_actuated":
+		return true
+	default:
+		return false
+	}
+}
+
+func removedTaskStatusForActionF5(act string) string {
+	if canF5Str(act, 64) {
+		if st, err := viewsw5.TryRemovedTaskStatusForAction(act); err == nil {
+			return st
+		}
+	}
+	switch act {
+	case "task_skipped":
+		return TaskStatusSkipped
+	case "task_cancelled":
+		return TaskStatusCancelled
+	case "task_superseded", "task_split":
+		return TaskStatusSuperseded
+	default:
+		return ""
 	}
 }
 
@@ -557,7 +696,7 @@ func computeMidFlightTopology(topo *DAGTopology, snap *SwarmSnapshot, tasks []or
 		if firstClaimIdx < 0 && act == "task_claimed" {
 			firstClaimIdx = i
 		}
-		if act == "swarm_completed" || act == "swarm_cancelled" || act == "swarm_pruned" {
+		if isMidflightSettleActionF5(act) {
 			if firstClaimIdx < 0 || i > firstClaimIdx {
 				finalSettleIdx = i
 			}
@@ -587,11 +726,7 @@ func computeMidFlightTopology(topo *DAGTopology, snap *SwarmSnapshot, tasks []or
 		}
 
 		// Track GoalStore PlanRevision waves across task-plan declarations & revisions.
-		switch act {
-		case "task_created", "tasks_batch_created", "task_split", "task_rewired", "task_updated", "accord_binding_actuated":
-			if act == "accord_binding_actuated" && parseCreatedTaskCount(normEntry, snap) == 0 {
-				break
-			}
+		if isPlanRevisionActionF5(act) && (act != "accord_binding_actuated" || parseCreatedTaskCount(normEntry, snap) > 0) {
 			head := strings.TrimSpace(e.Head)
 			if head != "" {
 				if !seenPlanHeads[head] {
@@ -615,18 +750,9 @@ func computeMidFlightTopology(topo *DAGTopology, snap *SwarmSnapshot, tasks []or
 		}
 
 		if snap == nil {
-			switch act {
-			case "task_skipped":
+			if remSt := removedTaskStatusForActionF5(act); remSt != "" {
 				if tn := strings.TrimSpace(e.TaskName); tn != "" {
-					removedTasksFromBoard[tn] = TaskStatusSkipped
-				}
-			case "task_cancelled":
-				if tn := strings.TrimSpace(e.TaskName); tn != "" {
-					removedTasksFromBoard[tn] = TaskStatusCancelled
-				}
-			case "task_superseded", "task_split":
-				if tn := strings.TrimSpace(e.TaskName); tn != "" {
-					removedTasksFromBoard[tn] = TaskStatusSuperseded
+					removedTasksFromBoard[tn] = remSt
 				}
 			}
 			if e.Meta != nil {
@@ -660,6 +786,20 @@ func computeMidFlightTopology(topo *DAGTopology, snap *SwarmSnapshot, tasks []or
 		}
 	}
 
+	if fin, err := viewsw5.TryFinalizeMidflightTopology(viewsw5.FinalizeMidflightIn{
+		HasSnap:         snap != nil,
+		FirstClaimIdx:   int64(firstClaimIdx),
+		FinalNodes:      int64(topo.FinalNodes),
+		PreClaimCreates: int64(preClaimCreates),
+		RawAdded:        int64(topo.NodesAddedMidFlight),
+		TotalSurgery:    int64(topo.TotalSurgeryActions),
+		NodesRemoved:    int64(topo.NodesRemovedMidFlight),
+	}); err == nil {
+		topo.InitialNodes = int(fin.InitialNodes)
+		topo.NodesAddedMidFlight = int(fin.NodesAddedMidFlight)
+		topo.MutationScore = int(fin.MutationScore)
+		return
+	}
 	if firstClaimIdx < 0 {
 		topo.NodesAddedMidFlight = 0
 		if snap != nil {
@@ -672,6 +812,7 @@ func computeMidFlightTopology(topo *DAGTopology, snap *SwarmSnapshot, tasks []or
 	} else if snap != nil {
 		topo.InitialNodes = max(0, topo.FinalNodes-topo.NodesAddedMidFlight)
 	}
+	topo.MutationScore = topo.TotalSurgeryActions + topo.NodesAddedMidFlight + topo.NodesRemovedMidFlight
 }
 
 // BuildSwarmGraphRecord builds a SwarmGraphRecord from an already-loaded snapshot,
@@ -728,6 +869,24 @@ func computeIntPercentiles(vals []int) IntPercentiles {
 	if n == 0 {
 		return IntPercentiles{}
 	}
+	if n <= 2048 {
+		v64 := make([]int64, n)
+		for i, v := range vals {
+			v64[i] = int64(v)
+		}
+		if out, err := viewsw5.TryComputeIntPercentiles(v64); err == nil && out.Ok {
+			return IntPercentiles{
+				Count: int(out.Count),
+				Min:   int(out.MinVal),
+				P50:   int(out.P50),
+				P90:   int(out.P90),
+				P95:   int(out.P95),
+				Max:   int(out.MaxVal),
+				Sum:   out.Sum,
+				Mean:  out.Mean,
+			}
+		}
+	}
 	sorted := slices.Clone(vals)
 	slices.Sort(sorted)
 	var sum int64
@@ -751,6 +910,15 @@ func computeIntPercentiles(vals []int) IntPercentiles {
 }
 
 func resolveLeaderboardTopN(topN []int) int {
+	var hasArg bool
+	var firstVal int64
+	if len(topN) > 0 {
+		hasArg = true
+		firstVal = int64(topN[0])
+	}
+	if res, err := viewsw5.TryResolveLeaderboardTopN(hasArg, firstVal); err == nil {
+		return int(res)
+	}
 	if len(topN) > 0 && topN[0] > 0 {
 		return topN[0]
 	}
@@ -886,7 +1054,17 @@ func AggregateGraphMetrics(records []SwarmGraphRecord, sanitize func(string) str
 		if t.HasCycle {
 			lb.CycleSwarmCount++
 		}
-		if t.MutationScore > 0 || t.TotalSurgeryActions > 0 || t.NodesAddedMidFlight > 0 || t.NodesRemovedMidFlight > 0 {
+		mutated, mutErr := viewsw5.TryIsMutatedSwarm(
+			int64(t.MutationScore),
+			int64(t.TotalSurgeryActions),
+			int64(t.NodesAddedMidFlight),
+			int64(t.NodesRemovedMidFlight),
+		)
+		if mutErr == nil {
+			if mutated {
+				lb.MutatedSwarmCount++
+			}
+		} else if t.MutationScore > 0 || t.TotalSurgeryActions > 0 || t.NodesAddedMidFlight > 0 || t.NodesRemovedMidFlight > 0 {
 			lb.MutatedSwarmCount++
 		}
 
@@ -928,6 +1106,50 @@ func AggregateGraphMetrics(records []SwarmGraphRecord, sanitize func(string) str
 		PlanRevisionWaves:        computeIntPercentiles(revWaves),
 		SurgeryActions:           computeIntPercentiles(surgeryActs),
 		CoordinatorMidRunActions: computeIntPercentiles(coordActs),
+	}
+
+	if k <= 0 {
+		return lb
+	}
+	if len(records) <= 512 {
+		rankKeys := make([]viewsw5.SwarmRankKeyIn, len(records))
+		canRankF5 := true
+		for i, r := range records {
+			if !canF5Str(r.SwarmID, 256) {
+				canRankF5 = false
+				break
+			}
+			rankKeys[i] = viewsw5.SwarmRankKeyIn{
+				OrigIdx:                  int64(i),
+				SwarmId:                  r.SwarmID,
+				FinalNodes:               int64(r.Topology.FinalNodes),
+				DagEdges:                 int64(r.Topology.DAGEdges),
+				DagDepth:                 int64(r.Topology.DAGDepth),
+				MaxPathEdges:             int64(r.Topology.MaxPathEdges),
+				MutationScore:            int64(r.Topology.MutationScore),
+				TotalSurgeryActions:      int64(r.Topology.TotalSurgeryActions),
+				CoordinatorMidRunActions: int64(r.Topology.CoordinatorMidRunActions),
+				PlanRevisionWaves:        int64(r.Topology.PlanRevisionWaves),
+			}
+		}
+		if canRankF5 {
+			idxsL, errL := viewsw5.TryTopKIndices(rankKeys, 0, int64(k))
+			idxsD, errD := viewsw5.TryTopKIndices(rankKeys, 1, int64(k))
+			idxsM, errM := viewsw5.TryTopKIndices(rankKeys, 2, int64(k))
+			if errL == nil && errD == nil && errM == nil {
+				cloneByIdx := func(idxs []int64) []SwarmGraphRecord {
+					res := make([]SwarmGraphRecord, len(idxs))
+					for i, idx := range idxs {
+						res[i] = cloneSwarmGraphRecord(records[idx])
+					}
+					return res
+				}
+				lb.TopLargest = cloneByIdx(idxsL)
+				lb.TopDeepest = cloneByIdx(idxsD)
+				lb.TopMostMutated = cloneByIdx(idxsM)
+				return lb
+			}
+		}
 	}
 
 	lb.TopLargest = topKRecords(records, k, func(a, b SwarmGraphRecord) int {

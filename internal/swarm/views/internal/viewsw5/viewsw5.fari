@@ -1,0 +1,953 @@
+fari 5
+
+export application viewsw5
+
+profile
+    name "swarm_views_viewsw5"
+    max_loop_steps 4194304
+    max_alloc_bytes 33554432
+    max_call_depth 32
+    max_type_nodes 262144
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record BoardFilterIn
+    since_seq: UInt64
+    author: Utf8<0, 256>
+    task: Utf8<0, 256>
+    accord: Utf8<0, 256>
+    channel: Utf8<0, 256>
+    thread: Utf8<0, 256>
+    intent: Utf8<0, 256>
+    mention: Utf8<0, 256>
+    kinds: Seq<Utf8<0, 128>, 0, 64>
+    actions: Seq<Utf8<0, 128>, 0, 64>
+end
+
+export record BoardEntryMatchIn
+    seq: UInt64
+    author: Utf8<0, 256>
+    task_name: Utf8<0, 256>
+    accord_gate_id: Utf8<0, 256>
+    channel: Utf8<0, 256>
+    thread_id: Utf8<0, 256>
+    intent: Utf8<0, 256>
+    kind: Utf8<0, 128>
+    action: Utf8<0, 128>
+    mentions: Seq<Utf8<0, 256>, 0, 128>
+end
+
+export record BoardActionKeyOut
+    key: Utf8<0, 260>
+    ok: Bool
+end
+
+export record OwnerPathsIn
+    paths: Seq<Utf8<0, 512>, 0, 128>
+end
+
+export record OrphanCovOut
+    all_covered: Bool
+    owner_indices: Seq<Int64, 0, 128>
+end
+
+export record ActiveCtxOut
+    first_idx: Int64
+    active_count: Int64
+end
+
+export record DAGNodeIn
+    deps: Seq<Int64, 0, 128>
+end
+
+export record DAGShapeOut
+    ok: Bool
+    dag_depth: Int64
+    max_path_edges: Int64
+    dag_edges: Int64
+    max_width: Int64
+    layer_widths: Seq<Int64, 0, 128>
+    root_count: Int64
+    leaf_count: Int64
+    max_in_degree: Int64
+    max_out_degree: Int64
+    has_cycle: Bool
+end
+
+export record CreatedTaskCountIn
+    action_low: Utf8<0, 64>
+    meta_count: Int64
+    meta_count_valid: Bool
+    text_count: Int64
+    text_count_valid: Bool
+    csv_superseded_count: Int64
+    snap_superseded_count: Int64
+    snap_from_count: Int64
+    has_created_task_meta: Bool
+    has_task_name: Bool
+    is_binding_disposition: Bool
+end
+
+export record FinalizeMidflightIn
+    has_snap: Bool
+    first_claim_idx: Int64
+    final_nodes: Int64
+    pre_claim_creates: Int64
+    raw_added: Int64
+    total_surgery: Int64
+    nodes_removed: Int64
+end
+
+export record FinalizeMidflightOut
+    initial_nodes: Int64
+    nodes_added_mid_flight: Int64
+    mutation_score: Int64
+end
+
+export record IntPercentilesOut
+    ok: Bool
+    count: Int64
+    min_val: Int64
+    p50: Int64
+    p90: Int64
+    p95: Int64
+    max_val: Int64
+    sum: Int64
+    mean: Float64
+end
+
+export record SwarmRankKeyIn
+    orig_idx: Int64
+    swarm_id: Utf8<0, 256>
+    final_nodes: Int64
+    dag_edges: Int64
+    dag_depth: Int64
+    max_path_edges: Int64
+    mutation_score: Int64
+    total_surgery_actions: Int64
+    coordinator_mid_run_actions: Int64
+    plan_revision_waves: Int64
+end
+
+pure fn ascii_lower_byte_u8(b: UInt8) -> UInt8
+    if b >= 65u8 && b <= 90u8 then
+        return b + 32u8
+    end
+    b
+end
+
+pure fn ascii_lower_byte_b1(b: UInt8) -> Bytes<0, 1>
+    let letters: Seq<Utf8<0, 2>, 0, 26> = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+        "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    ]
+    let idx: UInt64 = (b - 65u8) as UInt64
+    let s: Utf8<0, 2> = letters.get(idx).unwrap_or("a")
+    let bs: Bytes<0, 2> = s.to_bytes()
+    let sl: Result<Bytes<0, 1>, Unit> = bs.slice(0u64, 1u64)
+    match sl Ok(o) -> o Err(_) -> "".to_bytes() end
+end
+
+pure fn concat_bytes_128(a: Bytes<0, 128>, b: Bytes<0, 128>) -> (Bool, Bytes<0, 128>)
+    let r: Result<Bytes<0, 128>, Unit> = a.concat(b)
+    match r
+        Ok(o) -> (true, o)
+        Err(_) -> (false, a)
+    end
+end
+
+pure fn eq_ascii_fold_256(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Bool
+    let ba: Bytes<0, 256> = a.to_bytes()
+    let bb: Bytes<0, 256> = b.to_bytes()
+    let na: Int64 = ba.len() as Int64
+    let nb: Int64 = bb.len() as Int64
+    if na != nb then
+        return false
+    end
+    repeat max_iters 258 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= na then
+            break true
+        end
+        let ca: UInt8 = ascii_lower_byte_u8(ba.at(ci as UInt64).unwrap_or(0u8))
+        let cb: UInt8 = ascii_lower_byte_u8(bb.at(ci as UInt64).unwrap_or(0u8))
+        if ca != cb then
+            break false
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn ascii_lower_128(raw: Utf8<0, 128>) -> (Bool, Utf8<0, 128>)
+    let bs: Bytes<0, 128> = raw.to_bytes()
+    let n: Int64 = bs.len() as Int64
+    if n <= 0i64 then
+        return (true, "")
+    end
+    let empty_b: Bytes<0, 128> = "".to_bytes()
+    let st: (Bool, Bytes<0, 128>) = repeat max_iters 130 with i: Int64 = 0i64, run_start: Int64 = 0i64, acc: Bytes<0, 128> = empty_b
+        let ci: Int64 = i
+        let crs: Int64 = run_start
+        let cacc: Bytes<0, 128> = acc
+        if ci >= n then
+            let tr: Result<Bytes<0, 128>, Unit> = bs.slice(crs as UInt64, n as UInt64)
+            let tail: (Bool, Bytes<0, 128>) = match tr
+                Ok(t) -> (true, t)
+                Err(_) -> (false, empty_b)
+            end
+            if !tail.0 then
+                break (false, empty_b)
+            end
+            let j1: (Bool, Bytes<0, 128>) = concat_bytes_128(cacc, tail.1)
+            if !j1.0 then
+                break (false, empty_b)
+            end
+            break (true, j1.1)
+        end
+        let b: UInt8 = bs.at(ci as UInt64).unwrap_or(0u8)
+        if b >= 65u8 && b <= 90u8 then
+            let cr: Result<Bytes<0, 128>, Unit> = bs.slice(crs as UInt64, ci as UInt64)
+            let chunk: (Bool, Bytes<0, 128>) = match cr
+                Ok(c) -> (true, c)
+                Err(_) -> (false, empty_b)
+            end
+            if !chunk.0 then
+                break (false, empty_b)
+            end
+            let j1: (Bool, Bytes<0, 128>) = concat_bytes_128(cacc, chunk.1)
+            if !j1.0 then
+                break (false, empty_b)
+            end
+            let lo: Bytes<0, 128> = ascii_lower_byte_b1(b)
+            let j2: (Bool, Bytes<0, 128>) = concat_bytes_128(j1.1, lo)
+            if !j2.0 then
+                break (false, empty_b)
+            end
+            continue(ci + 1i64, ci + 1i64, j2.1)
+        end
+        continue(ci + 1i64, crs, cacc)
+    end
+    if !st.0 then
+        return (false, "")
+    end
+    let fr: Result<Utf8<0, 128>, Unit> = from_bytes(st.1)
+    match fr
+        Ok(s) -> (true, s)
+        Err(_) -> (false, "")
+    end
+end
+
+pure fn seq_contains_128(xs: Seq<Utf8<0, 128>, 0, 64>, target: Utf8<0, 128>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        if xs.get(ci as UInt64).unwrap_or("") == target then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn seq_contains_256(xs: Seq<Utf8<0, 256>, 0, 128>, target: Utf8<0, 256>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        if xs.get(ci as UInt64).unwrap_or("") == target then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn seq_contains_i64_128(xs: Seq<Int64, 0, 128>, target: Int64) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        if xs.get(ci as UInt64).unwrap_or(-1i64) == target then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn board_entry_matches(q: BoardFilterIn, e: BoardEntryMatchIn) -> Bool
+    if e.seq <= q.since_seq then
+        return false
+    end
+    if q.author != "" && !eq_ascii_fold_256(e.author, q.author) then
+        return false
+    end
+    if q.task != "" && !eq_ascii_fold_256(e.task_name, q.task) then
+        return false
+    end
+    if q.accord != "" && !eq_ascii_fold_256(e.accord_gate_id, q.accord) then
+        return false
+    end
+    if q.channel != "" && e.channel != q.channel then
+        return false
+    end
+    if q.thread != "" && e.thread_id != q.thread then
+        return false
+    end
+    if q.intent != "" && e.intent != q.intent then
+        return false
+    end
+    if (q.kinds.len() as Int64) > 0i64 then
+        let kl: (Bool, Utf8<0, 128>) = ascii_lower_128(e.kind)
+        if !kl.0 || !seq_contains_128(q.kinds, kl.1) then
+            return false
+        end
+    end
+    if (q.actions.len() as Int64) > 0i64 then
+        let al: (Bool, Utf8<0, 128>) = ascii_lower_128(e.action)
+        if !al.0 || !seq_contains_128(q.actions, al.1) then
+            return false
+        end
+    end
+    if q.mention != "" then
+        if !seq_contains_256(e.mentions, q.mention) && !seq_contains_256(e.mentions, "all") then
+            return false
+        end
+    end
+    true
+end
+
+export pure fn board_action_key(kind: Utf8<0, 128>, action: Utf8<0, 128>) -> BoardActionKeyOut
+    if action == "" then
+        let wk: Utf8<0, 260> = kind
+        return BoardActionKeyOut { key: wk, ok: true }
+    end
+    let parts: Seq<Utf8<0, 128>, 0, 3> = [kind, "/", action]
+    let r: Result<Utf8<0, 260>, Unit> = str_join(parts, "")
+    match r
+        Ok(k) -> BoardActionKeyOut { key: k, ok: true }
+        Err(_) -> BoardActionKeyOut { key: "", ok: false }
+    end
+end
+
+export pure fn select_board_window(matched_indices: Seq<Int64, 0, 512>, mode: Utf8<0, 32>, limit: Int64) -> Seq<Int64, 0, 512>
+    let empty_out: Seq<Int64, 0, 512> = []
+    if limit <= 0i64 then
+        return empty_out
+    end
+    let n: Int64 = matched_indices.len() as Int64
+    if n == 0i64 then
+        return empty_out
+    end
+    if mode == "tail" then
+        let rev: Seq<Int64, 0, 512> = repeat max_iters 514 with i: Int64 = n - 1i64, acc: Seq<Int64, 0, 512> = empty_out
+            let ci: Int64 = i
+            let cacc: Seq<Int64, 0, 512> = acc
+            if ci < 0i64 || (cacc.len() as Int64) >= limit then
+                break cacc
+            end
+            let v: Int64 = matched_indices.get(ci as UInt64).unwrap_or(-1i64)
+            let ar: Result<Seq<Int64, 0, 512>, Unit> = cacc.append(v)
+            let next: (Bool, Seq<Int64, 0, 512>) = match ar Ok(o) -> (true, o) Err(_) -> (false, empty_out) end
+            if !next.0 then
+                break empty_out
+            end
+            continue(ci - 1i64, next.1)
+        end
+        return rev.reverse()
+    end
+    repeat max_iters 514 with i: Int64 = 0i64, acc: Seq<Int64, 0, 512> = empty_out
+        let ci: Int64 = i
+        let cacc: Seq<Int64, 0, 512> = acc
+        if ci >= n || (cacc.len() as Int64) >= limit then
+            break cacc
+        end
+        let v: Int64 = matched_indices.get(ci as UInt64).unwrap_or(-1i64)
+        let ar: Result<Seq<Int64, 0, 512>, Unit> = cacc.append(v)
+        let next: (Bool, Seq<Int64, 0, 512>) = match ar Ok(o) -> (true, o) Err(_) -> (false, empty_out) end
+        if !next.0 then
+            break empty_out
+        end
+        continue(ci + 1i64, next.1)
+    end
+end
+
+export pure fn is_orphan_candidate_status(status_trimmed_low: Utf8<0, 64>) -> Bool
+    status_trimmed_low == "unclaimed" || status_trimmed_low == "waiting_deps" || status_trimmed_low == "waiting_gate" || status_trimmed_low == "waiting_paths" || status_trimmed_low == "waiting_hold"
+end
+
+export pure fn path_covered_by_owner(p: Utf8<0, 512>, owner_paths: Seq<Utf8<0, 512>, 0, 128>) -> Bool
+    let n: Int64 = owner_paths.len() as Int64
+    let np: Int64 = p.byte_len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        let ap: Utf8<0, 512> = owner_paths.get(ci as UInt64).unwrap_or("")
+        if ap == "." || p == ap then
+            break true
+        end
+        let nap: Int64 = ap.byte_len() as Int64
+        if nap > 0i64 && np > nap && p.starts_with(ap) && p.byte_at(nap as UInt64).unwrap_or(0u8) == 47u8 then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn eval_orphan_coverage(cand_paths: Seq<Utf8<0, 512>, 0, 128>, owners: Seq<OwnerPathsIn, 0, 128>) -> OrphanCovOut
+    let empty_idx: Seq<Int64, 0, 128> = []
+    let np: Int64 = cand_paths.len() as Int64
+    let no: Int64 = owners.len() as Int64
+    if np == 0i64 || no == 0i64 then
+        return OrphanCovOut { all_covered: false, owner_indices: empty_idx }
+    end
+    let res: (Bool, Seq<Int64, 0, 128>) = repeat max_iters 130 with pi: Int64 = 0i64, covered_by: Seq<Int64, 0, 128> = empty_idx
+        let cpi: Int64 = pi
+        let ccov: Seq<Int64, 0, 128> = covered_by
+        if cpi >= np then
+            break (true, ccov)
+        end
+        let p: Utf8<0, 512> = cand_paths.get(cpi as UInt64).unwrap_or("")
+        let o_st: (Bool, Seq<Int64, 0, 128>) = repeat max_iters 130 with oi: Int64 = 0i64, hit: Bool = false, acc: Seq<Int64, 0, 128> = ccov
+            let coi: Int64 = oi
+            let chit: Bool = hit
+            let cacc: Seq<Int64, 0, 128> = acc
+            if coi >= no then
+                break (chit, cacc)
+            end
+            let own: OwnerPathsIn = owners.get(coi as UInt64).unwrap_or(OwnerPathsIn { paths: [] })
+            if path_covered_by_owner(p, own.paths) then
+                if !seq_contains_i64_128(cacc, coi) then
+                    let ar: Result<Seq<Int64, 0, 128>, Unit> = cacc.append(coi)
+                    let na: (Bool, Seq<Int64, 0, 128>) = match ar Ok(o) -> (true, o) Err(_) -> (false, empty_idx) end
+                    if !na.0 then
+                        break (false, empty_idx)
+                    end
+                    continue(coi + 1i64, true, na.1)
+                end
+                continue(coi + 1i64, true, cacc)
+            end
+            continue(coi + 1i64, chit, cacc)
+        end
+        if !o_st.0 then
+            break (false, empty_idx)
+        end
+        continue(cpi + 1i64, o_st.1)
+    end
+    OrphanCovOut {
+        all_covered: res.0 && ((res.1.len() as Int64) > 0i64),
+        owner_indices: if res.0 then res.1 else empty_idx end,
+    }
+end
+
+export pure fn sanitize_metric_fallback(raw: Utf8<0, 512>) -> Utf8<0, 512>
+    let s: Utf8<0, 512> = raw.trim()
+    if s != "" then
+        return s
+    end
+    "other"
+end
+
+export pure fn active_task_context_pick(statuses: Seq<Utf8<0, 64>, 0, 512>, assignees: Seq<Utf8<0, 256>, 0, 512>, author: Utf8<0, 256>) -> ActiveCtxOut
+    let n: Int64 = statuses.len() as Int64
+    let m: Int64 = assignees.len() as Int64
+    let lim: Int64 = if n < m then n else m end
+    let st: (Int64, Int64) = repeat max_iters 514 with i: Int64 = 0i64, first_idx: Int64 = -1i64, active_cnt: Int64 = 0i64
+        let ci: Int64 = i
+        let cfirst: Int64 = first_idx
+        let cact: Int64 = active_cnt
+        if ci >= lim then
+            break (cfirst, cact)
+        end
+        if statuses.get(ci as UInt64).unwrap_or("") != "active" then
+            continue(ci + 1i64, cfirst, cact)
+        end
+        let nf: Int64 = if cfirst < 0i64 && author != "" && assignees.get(ci as UInt64).unwrap_or("") == author then
+            ci
+        else
+            cfirst
+        end
+        continue(ci + 1i64, nf, cact + 1i64)
+    end
+    ActiveCtxOut { first_idx: st.0, active_count: st.1 }
+end
+
+pure fn dag_bad_shape() -> DAGShapeOut
+    DAGShapeOut {
+        ok: false, dag_depth: 0i64, max_path_edges: 0i64, dag_edges: 0i64,
+        max_width: 0i64, layer_widths: [], root_count: 0i64, leaf_count: 0i64,
+        max_in_degree: 0i64, max_out_degree: 0i64, has_cycle: false,
+    }
+end
+
+pure fn node_all_deps_done(deps: Seq<Int64, 0, 128>, done: Seq<Bool, 0, 128>) -> Bool
+    let nd: Int64 = deps.len() as Int64
+    repeat max_iters 130 with j: Int64 = 0i64
+        let cj: Int64 = j
+        if cj >= nd then
+            break true
+        end
+        let u: Int64 = deps.get(cj as UInt64).unwrap_or(-1i64)
+        if u < 0i64 || !done.get(u as UInt64).unwrap_or(false) then
+            break false
+        end
+        continue(cj + 1i64)
+    end
+end
+
+pure fn dedup_deps_128(deps: Seq<Int64, 0, 128>, n: Int64) -> (Bool, Seq<Int64, 0, 128>)
+    let empty_d: Seq<Int64, 0, 128> = []
+    let nd: Int64 = deps.len() as Int64
+    repeat max_iters 130 with j: Int64 = 0i64, acc: Seq<Int64, 0, 128> = empty_d
+        let cj: Int64 = j
+        let cacc: Seq<Int64, 0, 128> = acc
+        if cj >= nd then
+            break (true, cacc)
+        end
+        let u: Int64 = deps.get(cj as UInt64).unwrap_or(-1i64)
+        if u < 0i64 || u >= n then
+            break (false, empty_d)
+        end
+        if seq_contains_i64_128(cacc, u) then
+            continue(cj + 1i64, cacc)
+        end
+        let ar: Result<Seq<Int64, 0, 128>, Unit> = cacc.append(u)
+        let na: (Bool, Seq<Int64, 0, 128>) = match ar Ok(o) -> (true, o) Err(_) -> (false, empty_d) end
+        if !na.0 then
+            break (false, empty_d)
+        end
+        continue(cj + 1i64, na.1)
+    end
+end
+
+export pure fn compute_dag_shape(nodes_raw: Seq<DAGNodeIn, 0, 128>) -> DAGShapeOut
+    let n: Int64 = nodes_raw.len() as Int64
+    if n == 0i64 then
+        return DAGShapeOut {
+            ok: true, dag_depth: 0i64, max_path_edges: 0i64, dag_edges: 0i64,
+            max_width: 0i64, layer_widths: [], root_count: 0i64, leaf_count: 0i64,
+            max_in_degree: 0i64, max_out_degree: 0i64, has_cycle: false,
+        }
+    end
+    let empty_nodes: Seq<DAGNodeIn, 0, 128> = []
+    let chk: (Bool, Int64, Int64, Int64, Seq<DAGNodeIn, 0, 128>) = repeat max_iters 130 with v: Int64 = 0i64, edges: Int64 = 0i64, roots: Int64 = 0i64, max_in: Int64 = 0i64, norm: Seq<DAGNodeIn, 0, 128> = empty_nodes
+        let cv: Int64 = v
+        let ce: Int64 = edges
+        let cr: Int64 = roots
+        let cmi: Int64 = max_in
+        let cnorm: Seq<DAGNodeIn, 0, 128> = norm
+        if cv >= n then
+            break (true, ce, cr, cmi, cnorm)
+        end
+        let dr: (Bool, Seq<Int64, 0, 128>) = dedup_deps_128(nodes_raw.get(cv as UInt64).unwrap_or(DAGNodeIn { deps: [] }).deps, n)
+        if !dr.0 then
+            break (false, 0i64, 0i64, 0i64, empty_nodes)
+        end
+        let nar: Result<Seq<DAGNodeIn, 0, 128>, Unit> = cnorm.append(DAGNodeIn { deps: dr.1 })
+        let nn: (Bool, Seq<DAGNodeIn, 0, 128>) = match nar Ok(o) -> (true, o) Err(_) -> (false, empty_nodes) end
+        if !nn.0 then
+            break (false, 0i64, 0i64, 0i64, empty_nodes)
+        end
+        let nd: Int64 = dr.1.len() as Int64
+        let nr: Int64 = if nd == 0i64 then cr + 1i64 else cr end
+        let nmi: Int64 = if nd > cmi then nd else cmi end
+        continue(cv + 1i64, ce + nd, nr, nmi, nn.1)
+    end
+    if !chk.0 || chk.1 > 2048i64 then
+        return dag_bad_shape()
+    end
+    let nodes: Seq<DAGNodeIn, 0, 128> = chk.4
+    let deg_st: (Bool, Int64, Int64) = repeat max_iters 130 with u: Int64 = 0i64, leaves: Int64 = 0i64, max_out: Int64 = 0i64
+        let cu: Int64 = u
+        let cl: Int64 = leaves
+        let cmo: Int64 = max_out
+        if cu >= n then
+            break (true, cl, cmo)
+        end
+        let od: Int64 = repeat max_iters 130 with v: Int64 = 0i64, cnt: Int64 = 0i64
+            let cv: Int64 = v
+            let cc: Int64 = cnt
+            if cv >= n then
+                break cc
+            end
+            let deps: Seq<Int64, 0, 128> = nodes.get(cv as UInt64).unwrap_or(DAGNodeIn { deps: [] }).deps
+            if seq_contains_i64_128(deps, cu) then
+                continue(cv + 1i64, cc + 1i64)
+            end
+            continue(cv + 1i64, cc)
+        end
+        let nl: Int64 = if od == 0i64 then cl + 1i64 else cl end
+        let nmo: Int64 = if od > cmo then od else cmo end
+        continue(cu + 1i64, nl, nmo)
+    end
+    let init_done: Seq<Bool, 0, 128> = repeat max_iters 130 with i: Int64 = 0i64, acc: Seq<Bool, 0, 128> = []
+        let ci: Int64 = i
+        let cacc: Seq<Bool, 0, 128> = acc
+        if ci >= n then
+            break cacc
+        end
+        let ar: Result<Seq<Bool, 0, 128>, Unit> = cacc.append(false)
+        let nb: (Bool, Seq<Bool, 0, 128>) = match ar Ok(o) -> (true, o) Err(_) -> (false, []) end
+        if !nb.0 then
+            break []
+        end
+        continue(ci + 1i64, nb.1)
+    end
+    let empty_widths: Seq<Int64, 0, 128> = []
+    let kahn: (Bool, Seq<Int64, 0, 128>, Int64, Int64) = repeat max_iters 130 with wave: Int64 = 0i64, done: Seq<Bool, 0, 128> = init_done, widths: Seq<Int64, 0, 128> = empty_widths, max_w: Int64 = 0i64, visited: Int64 = 0i64
+        let cwave: Int64 = wave
+        let cdone: Seq<Bool, 0, 128> = done
+        let cw: Seq<Int64, 0, 128> = widths
+        let cmw: Int64 = max_w
+        let cvis: Int64 = visited
+        let pass: (Bool, Seq<Bool, 0, 128>, Int64) = repeat max_iters 130 with v: Int64 = 0i64, next_done: Seq<Bool, 0, 128> = [], w: Int64 = 0i64
+            let cv: Int64 = v
+            let cnd: Seq<Bool, 0, 128> = next_done
+            let cw_cnt: Int64 = w
+            if cv >= n then
+                break (true, cnd, cw_cnt)
+            end
+            let already: Bool = cdone.get(cv as UInt64).unwrap_or(false)
+            let deps: Seq<Int64, 0, 128> = nodes.get(cv as UInt64).unwrap_or(DAGNodeIn { deps: [] }).deps
+            let ready_now: Bool = !already && node_all_deps_done(deps, cdone)
+            let mark: Bool = already || ready_now
+            let ar: Result<Seq<Bool, 0, 128>, Unit> = cnd.append(mark)
+            let na: (Bool, Seq<Bool, 0, 128>) = match ar Ok(o) -> (true, o) Err(_) -> (false, []) end
+            if !na.0 then
+                break (false, [], 0i64)
+            end
+            let nw: Int64 = if ready_now then cw_cnt + 1i64 else cw_cnt end
+            continue(cv + 1i64, na.1, nw)
+        end
+        if !pass.0 then
+            break (false, empty_widths, 0i64, 0i64)
+        end
+        if pass.2 == 0i64 then
+            break (true, cw, cmw, cvis)
+        end
+        let war: Result<Seq<Int64, 0, 128>, Unit> = cw.append(pass.2)
+        let nwa: (Bool, Seq<Int64, 0, 128>) = match war Ok(o) -> (true, o) Err(_) -> (false, empty_widths) end
+        if !nwa.0 then
+            break (false, empty_widths, 0i64, 0i64)
+        end
+        let nmw: Int64 = if pass.2 > cmw then pass.2 else cmw end
+        continue(cwave + 1i64, pass.1, nwa.1, nmw, cvis + pass.2)
+    end
+    if !kahn.0 then
+        return dag_bad_shape()
+    end
+    let depth: Int64 = kahn.1.len() as Int64
+    let mpe: Int64 = if depth > 0i64 then depth - 1i64 else 0i64 end
+    DAGShapeOut {
+        ok: true,
+        dag_depth: depth,
+        max_path_edges: mpe,
+        dag_edges: chk.1,
+        max_width: kahn.2,
+        layer_widths: kahn.1,
+        root_count: chk.2,
+        leaf_count: deg_st.1,
+        max_in_degree: chk.3,
+        max_out_degree: deg_st.2,
+        has_cycle: kahn.3 < n,
+    }
+end
+
+export pure fn is_midflight_settle_action(act_low: Utf8<0, 64>) -> Bool
+    act_low == "swarm_completed" || act_low == "swarm_cancelled" || act_low == "swarm_pruned"
+end
+
+export pure fn is_plan_revision_action(act_low: Utf8<0, 64>) -> Bool
+    act_low == "task_created" || act_low == "tasks_batch_created" || act_low == "task_split" || act_low == "task_rewired" || act_low == "task_updated" || act_low == "accord_binding_actuated"
+end
+
+export pure fn resolve_created_task_count(in: CreatedTaskCountIn) -> Int64
+    if in.action_low == "task_created" then
+        return 1i64
+    end
+    if in.action_low == "tasks_batch_created" then
+        if in.meta_count_valid && in.meta_count > 0i64 then
+            return in.meta_count
+        end
+        if in.text_count_valid && in.text_count > 0i64 then
+            return in.text_count
+        end
+        return 1i64
+    end
+    if in.action_low == "task_split" then
+        if in.csv_superseded_count > 0i64 then
+            return in.csv_superseded_count
+        end
+        if in.snap_superseded_count > 0i64 then
+            return in.snap_superseded_count
+        end
+        if in.snap_from_count > 0i64 then
+            return in.snap_from_count
+        end
+        return 0i64
+    end
+    if in.action_low == "accord_binding_actuated" then
+        if in.has_created_task_meta then
+            return 1i64
+        end
+        if in.has_task_name && !in.is_binding_disposition then
+            return 1i64
+        end
+        return 0i64
+    end
+    0i64
+end
+
+export pure fn is_manual_coordinator_midrun(is_coord_author: Bool, action_low: Utf8<0, 64>, kind_low: Utf8<0, 64>, is_surgery: Bool) -> Bool
+    if !is_coord_author then
+        return false
+    end
+    if kind_low == "system" && action_low != "swarm_paused" && action_low != "swarm_resumed" then
+        return false
+    end
+    if action_low == "post" && (kind_low == "" || kind_low == "chat") then
+        return true
+    end
+    if kind_low == "chat" && action_low == "" then
+        return true
+    end
+    if action_low == "task_created" || action_low == "tasks_batch_created" then
+        return true
+    end
+    is_surgery
+end
+
+export pure fn removed_task_status_for_action(act_low: Utf8<0, 64>) -> Utf8<0, 32>
+    if act_low == "task_skipped" then
+        return "skipped"
+    end
+    if act_low == "task_cancelled" then
+        return "cancelled"
+    end
+    if act_low == "task_superseded" || act_low == "task_split" then
+        return "superseded"
+    end
+    ""
+end
+
+export pure fn finalize_midflight_topology(in: FinalizeMidflightIn) -> FinalizeMidflightOut
+    let nodes_added: Int64 = if in.first_claim_idx < 0i64 then 0i64 else in.raw_added end
+    let init_nodes: Int64 = if in.first_claim_idx < 0i64 then
+        if in.has_snap then in.final_nodes else in.pre_claim_creates end
+    else if in.pre_claim_creates > 0i64 then
+        in.pre_claim_creates
+    else if in.has_snap then
+        let diff: Int64 = in.final_nodes - nodes_added
+        if diff > 0i64 then diff else 0i64 end
+    else
+        0i64
+    end end end
+    let mut_score: Int64 = in.total_surgery + nodes_added + in.nodes_removed
+    FinalizeMidflightOut {
+        initial_nodes: init_nodes,
+        nodes_added_mid_flight: nodes_added,
+        mutation_score: mut_score,
+    }
+end
+
+pure fn add_would_overflow_i64(a: Int64, b: Int64) -> Bool
+    let max_i64: Int64 = 9223372036854775807i64
+    let min_i64: Int64 = -9223372036854775807i64 - 1i64
+    if b > 0i64 && a > (max_i64 - b) then
+        return true
+    end
+    if b < 0i64 && a < (min_i64 - b) then
+        return true
+    end
+    false
+end
+
+pure fn ceil_pos_i64(x: Float64) -> Int64
+    let t: Int64 = x as Int64
+    if (t as Float64) < x then t + 1i64 else t end
+end
+
+pure fn pct_idx(n: Int64, pct: Float64) -> Int64
+    let raw: Int64 = ceil_pos_i64(pct * (n as Float64)) - 1i64
+    if raw < 0i64 then
+        return 0i64
+    end
+    if raw >= n then
+        return n - 1i64
+    end
+    raw
+end
+
+export pure fn compute_int_percentiles(vals: Seq<Int64, 0, 2048>) -> IntPercentilesOut
+    let n: Int64 = vals.len() as Int64
+    if n == 0i64 then
+        return IntPercentilesOut {
+            ok: true, count: 0i64, min_val: 0i64, p50: 0i64, p90: 0i64,
+            p95: 0i64, max_val: 0i64, sum: 0i64, mean: 0.0,
+        }
+    end
+    let sorted: Seq<Int64, 0, 2048> = vals.sort()
+    let st: (Bool, Int64) = repeat max_iters 2050 with i: Int64 = 0i64, acc: Int64 = 0i64
+        let ci: Int64 = i
+        let cacc: Int64 = acc
+        if ci >= n then
+            break (true, cacc)
+        end
+        let v: Int64 = sorted.get(ci as UInt64).unwrap_or(0i64)
+        if add_would_overflow_i64(cacc, v) then
+            break (false, 0i64)
+        end
+        continue(ci + 1i64, cacc + v)
+    end
+    if !st.0 then
+        return IntPercentilesOut {
+            ok: false, count: n, min_val: 0i64, p50: 0i64, p90: 0i64,
+            p95: 0i64, max_val: 0i64, sum: 0i64, mean: 0.0,
+        }
+    end
+    let i50: Int64 = pct_idx(n, 0.50)
+    let i90: Int64 = pct_idx(n, 0.90)
+    let i95: Int64 = pct_idx(n, 0.95)
+    IntPercentilesOut {
+        ok: true,
+        count: n,
+        min_val: sorted.get(0u64).unwrap_or(0i64),
+        p50: sorted.get(i50 as UInt64).unwrap_or(0i64),
+        p90: sorted.get(i90 as UInt64).unwrap_or(0i64),
+        p95: sorted.get(i95 as UInt64).unwrap_or(0i64),
+        max_val: sorted.get((n - 1i64) as UInt64).unwrap_or(0i64),
+        sum: st.1,
+        mean: (st.1 as Float64) / (n as Float64),
+    }
+end
+
+export pure fn resolve_leaderboard_top_n(has_arg: Bool, val: Int64) -> Int64
+    if has_arg && val > 0i64 then
+        return val
+    end
+    if has_arg && val == 0i64 then
+        return 0i64
+    end
+    10i64
+end
+
+export pure fn is_mutated_swarm(mutation_score: Int64, total_surgery: Int64, nodes_added: Int64, nodes_removed: Int64) -> Bool
+    mutation_score > 0i64 || total_surgery > 0i64 || nodes_added > 0i64 || nodes_removed > 0i64
+end
+
+pure fn cmp_str_lt(a: Utf8<0, 256>, b: Utf8<0, 256>) -> Bool
+    let ba: Bytes<0, 256> = a.to_bytes()
+    let bb: Bytes<0, 256> = b.to_bytes()
+    let na: Int64 = ba.len() as Int64
+    let nb: Int64 = bb.len() as Int64
+    let lim: Int64 = if na < nb then na else nb end
+    repeat max_iters 258 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= lim then
+            break na < nb
+        end
+        let ca: UInt8 = ba.at(ci as UInt64).unwrap_or(0u8)
+        let cb: UInt8 = bb.at(ci as UInt64).unwrap_or(0u8)
+        if ca != cb then
+            break ca < cb
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn less_top_largest(a: SwarmRankKeyIn, b: SwarmRankKeyIn) -> Bool
+    if a.final_nodes != b.final_nodes then
+        return a.final_nodes > b.final_nodes
+    end
+    if a.dag_edges != b.dag_edges then
+        return a.dag_edges > b.dag_edges
+    end
+    if a.dag_depth != b.dag_depth then
+        return a.dag_depth > b.dag_depth
+    end
+    if a.swarm_id != b.swarm_id then
+        return cmp_str_lt(a.swarm_id, b.swarm_id)
+    end
+    a.orig_idx < b.orig_idx
+end
+
+pure fn less_top_deepest(a: SwarmRankKeyIn, b: SwarmRankKeyIn) -> Bool
+    if a.dag_depth != b.dag_depth then
+        return a.dag_depth > b.dag_depth
+    end
+    if a.max_path_edges != b.max_path_edges then
+        return a.max_path_edges > b.max_path_edges
+    end
+    if a.final_nodes != b.final_nodes then
+        return a.final_nodes > b.final_nodes
+    end
+    if a.swarm_id != b.swarm_id then
+        return cmp_str_lt(a.swarm_id, b.swarm_id)
+    end
+    a.orig_idx < b.orig_idx
+end
+
+pure fn less_top_most_mutated(a: SwarmRankKeyIn, b: SwarmRankKeyIn) -> Bool
+    if a.mutation_score != b.mutation_score then
+        return a.mutation_score > b.mutation_score
+    end
+    if a.total_surgery_actions != b.total_surgery_actions then
+        return a.total_surgery_actions > b.total_surgery_actions
+    end
+    if a.coordinator_mid_run_actions != b.coordinator_mid_run_actions then
+        return a.coordinator_mid_run_actions > b.coordinator_mid_run_actions
+    end
+    if a.plan_revision_waves != b.plan_revision_waves then
+        return a.plan_revision_waves > b.plan_revision_waves
+    end
+    if a.final_nodes != b.final_nodes then
+        return a.final_nodes > b.final_nodes
+    end
+    if a.swarm_id != b.swarm_id then
+        return cmp_str_lt(a.swarm_id, b.swarm_id)
+    end
+    a.orig_idx < b.orig_idx
+end
+
+export pure fn top_k_indices(recs: Seq<SwarmRankKeyIn, 0, 512>, kind: Int64, k: Int64) -> Seq<Int64, 0, 512>
+    let empty_out: Seq<Int64, 0, 512> = []
+    let n: Int64 = recs.len() as Int64
+    if k <= 0i64 || n == 0i64 then
+        return empty_out
+    end
+    let sorted: Seq<SwarmRankKeyIn, 0, 512> = if kind == 0i64 then
+        recs.sort(less_top_largest)
+    else if kind == 1i64 then
+        recs.sort(less_top_deepest)
+    else
+        recs.sort(less_top_most_mutated)
+    end end
+    let lim: Int64 = if k < n then k else n end
+    repeat max_iters 514 with i: Int64 = 0i64, acc: Seq<Int64, 0, 512> = empty_out
+        let ci: Int64 = i
+        let cacc: Seq<Int64, 0, 512> = acc
+        if ci >= lim then
+            break cacc
+        end
+        let oi: Int64 = sorted.get(ci as UInt64).unwrap_or(SwarmRankKeyIn {
+            orig_idx: 0i64, swarm_id: "", final_nodes: 0i64, dag_edges: 0i64, dag_depth: 0i64,
+            max_path_edges: 0i64, mutation_score: 0i64, total_surgery_actions: 0i64,
+            coordinator_mid_run_actions: 0i64, plan_revision_waves: 0i64,
+        }).orig_idx
+        let ar: Result<Seq<Int64, 0, 512>, Unit> = cacc.append(oi)
+        let na: (Bool, Seq<Int64, 0, 512>) = match ar Ok(o) -> (true, o) Err(_) -> (false, empty_out) end
+        if !na.0 then
+            break empty_out
+        end
+        continue(ci + 1i64, na.1)
+    end
+end

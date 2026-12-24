@@ -1,0 +1,747 @@
+fari 5
+
+export application profw5
+
+profile
+    name "modelprofile_profw5"
+    max_loop_steps 1048576
+    max_alloc_bytes 33554432
+    max_call_depth 32
+    max_type_nodes 262144
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record StrPairIn
+    key: Utf8<0, 512>
+    val: Utf8<0, 512>
+end
+
+export record StrPairOut
+    key: Utf8<0, 512>
+    val: Utf8<0, 512>
+    ok: Bool
+end
+
+export record StrOptOut
+    found: Bool
+    val: Utf8<0, 512>
+    ok: Bool
+end
+
+export record StrSeqOut512
+    items: Seq<Utf8<0, 512>, 0, 128>
+    ok: Bool
+end
+
+export record ValidateModelIn
+    alias: Utf8<0, 256>
+    code: Utf8<0, 256>
+    rank: Int64
+    wtu_weight: Float64
+end
+
+export record ValidateBucketIn
+    bucket_id: Utf8<0, 256>
+    capacity: Float64
+end
+
+export record ValidateProfileIn
+    name: Utf8<0, 512>
+    models: Seq<ValidateModelIn, 0, 128>
+    buckets: Seq<ValidateBucketIn, 0, 128>
+end
+
+export record ValidateProfileOut
+    ok: Bool
+    err_code: Int64
+    bad_index: Int64
+end
+
+export record FindModelIn
+    alias: Utf8<0, 256>
+    code: Utf8<0, 256>
+    label: Utf8<0, 256>
+    aliases: Seq<Utf8<0, 256>, 0, 64>
+end
+
+export record ResolveRefOut
+    found_index: Int64
+    overflow_only: Bool
+    ok: Bool
+end
+
+export record CongestionOut
+    ro_path: Utf8<0, 512>
+    rw_path: Utf8<0, 512>
+    async_swr: Bool
+end
+
+export record NormalizeProfileMetaIn
+    name: Utf8<0, 512>
+    host_brand: Utf8<0, 512>
+    congestion_ro_path: Utf8<0, 512>
+    congestion_rw_path: Utf8<0, 512>
+    mcp_server_name: Utf8<0, 512>
+    mcp_schema_dir: Utf8<0, 512>
+    decisions_default_mode: Utf8<0, 512>
+    decisions_quota_bucket: Utf8<0, 512>
+    decisions_stubby_target: Utf8<0, 512>
+    decisions_local_proxy_url: Utf8<0, 512>
+end
+
+export record NormalizeProfileMetaOut
+    name: Utf8<0, 512>
+    host_brand: Utf8<0, 512>
+    congestion_ro_path: Utf8<0, 512>
+    congestion_rw_path: Utf8<0, 512>
+    mcp_server_name: Utf8<0, 512>
+    mcp_schema_dir: Utf8<0, 512>
+    decisions_default_mode: Utf8<0, 512>
+    decisions_quota_bucket: Utf8<0, 512>
+    decisions_stubby_target: Utf8<0, 512>
+    decisions_local_proxy_url: Utf8<0, 512>
+end
+
+export record NormalizeModelScalarsIn
+    code: Utf8<0, 256>
+    alias: Utf8<0, 256>
+    label: Utf8<0, 256>
+    family: Utf8<0, 256>
+    checkpoint: Utf8<0, 256>
+    icon: Utf8<0, 256>
+    bucket_id: Utf8<0, 256>
+end
+
+export record NormalizeModelScalarsOut
+    code: Utf8<0, 256>
+    alias: Utf8<0, 256>
+    label: Utf8<0, 256>
+    family: Utf8<0, 256>
+    checkpoint: Utf8<0, 256>
+    icon: Utf8<0, 256>
+    bucket_id: Utf8<0, 256>
+    ok: Bool
+end
+
+export record NormalizeBucketScalarsIn
+    bucket_id: Utf8<0, 256>
+    family: Utf8<0, 256>
+    unit: Utf8<0, 256>
+    window: Utf8<0, 256>
+    role: Utf8<0, 512>
+end
+
+export record NormalizeBucketScalarsOut
+    bucket_id: Utf8<0, 256>
+    family: Utf8<0, 256>
+    unit: Utf8<0, 256>
+    window: Utf8<0, 256>
+    role: Utf8<0, 512>
+end
+
+pure fn ascii_lower_byte_u8(b: UInt8) -> UInt8
+    if b >= 65u8 && b <= 90u8 then
+        return b + 32u8
+    end
+    b
+end
+
+pure fn ascii_lower_byte_b1(b: UInt8) -> Bytes<0, 1>
+    let letters: Seq<Utf8<0, 2>, 0, 26> = [
+        "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m",
+        "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z",
+    ]
+    let idx: UInt64 = (b - 65u8) as UInt64
+    let s: Utf8<0, 2> = letters.get(idx).unwrap_or("a")
+    let bs: Bytes<0, 2> = s.to_bytes()
+    let sl: Result<Bytes<0, 1>, Unit> = bs.slice(0u64, 1u64)
+    match sl Ok(o) -> o Err(_) -> "".to_bytes() end
+end
+
+pure fn concat_bytes_512(a: Bytes<0, 512>, b: Bytes<0, 512>) -> (Bool, Bytes<0, 512>)
+    let r: Result<Bytes<0, 512>, Unit> = a.concat(b)
+    match r
+        Ok(o) -> (true, o)
+        Err(_) -> (false, a)
+    end
+end
+
+pure fn ascii_lower_512(raw: Utf8<0, 512>) -> StrOptOut
+    let bs: Bytes<0, 512> = raw.to_bytes()
+    let n: Int64 = bs.len() as Int64
+    if n <= 0i64 then
+        return StrOptOut { found: true, val: "", ok: true }
+    end
+    let empty_b: Bytes<0, 512> = "".to_bytes()
+    let st: (Bool, Bytes<0, 512>) = repeat max_iters 514 with i: Int64 = 0i64, run_start: Int64 = 0i64, acc: Bytes<0, 512> = empty_b
+        let ci: Int64 = i
+        let crs: Int64 = run_start
+        let cacc: Bytes<0, 512> = acc
+        if ci >= n then
+            let tr: Result<Bytes<0, 512>, Unit> = bs.slice(crs as UInt64, n as UInt64)
+            let tail: (Bool, Bytes<0, 512>) = match tr
+                Ok(t) -> (true, t)
+                Err(_) -> (false, empty_b)
+            end
+            if !tail.0 then
+                break (false, empty_b)
+            end
+            let j1: (Bool, Bytes<0, 512>) = concat_bytes_512(cacc, tail.1)
+            if !j1.0 then
+                break (false, empty_b)
+            end
+            break (true, j1.1)
+        end
+        let b: UInt8 = bs.at(ci as UInt64).unwrap_or(0u8)
+        if b >= 65u8 && b <= 90u8 then
+            let cr: Result<Bytes<0, 512>, Unit> = bs.slice(crs as UInt64, ci as UInt64)
+            let chunk: (Bool, Bytes<0, 512>) = match cr
+                Ok(c) -> (true, c)
+                Err(_) -> (false, empty_b)
+            end
+            if !chunk.0 then
+                break (false, empty_b)
+            end
+            let j1: (Bool, Bytes<0, 512>) = concat_bytes_512(cacc, chunk.1)
+            if !j1.0 then
+                break (false, empty_b)
+            end
+            let lo: Bytes<0, 512> = ascii_lower_byte_b1(b)
+            let j2: (Bool, Bytes<0, 512>) = concat_bytes_512(j1.1, lo)
+            if !j2.0 then
+                break (false, empty_b)
+            end
+            continue(ci + 1i64, ci + 1i64, j2.1)
+        end
+        continue(ci + 1i64, crs, cacc)
+    end
+    if !st.0 then
+        return StrOptOut { found: false, val: "", ok: false }
+    end
+    let fr: Result<Utf8<0, 512>, Unit> = from_bytes(st.1)
+    match fr
+        Ok(s) -> StrOptOut { found: true, val: s, ok: true }
+        Err(_) -> StrOptOut { found: false, val: "", ok: false }
+    end
+end
+
+pure fn ascii_lower_256(raw: Utf8<0, 256>) -> (Bool, Utf8<0, 256>)
+    let r: StrOptOut = ascii_lower_512(raw)
+    if !r.ok then
+        return (false, "")
+    end
+    let nb: Int64 = r.val.byte_len() as Int64
+    if nb > 256i64 then
+        return (false, "")
+    end
+    let sr: Result<Utf8<0, 256>, Unit> = r.val.byte_slice(0u64, nb as UInt64)
+    match sr
+        Ok(s) -> (true, s)
+        Err(_) -> (false, "")
+    end
+end
+
+pure fn eq_ascii_fold_512(a: Utf8<0, 512>, b: Utf8<0, 512>) -> Bool
+    let ba: Bytes<0, 512> = a.to_bytes()
+    let bb: Bytes<0, 512> = b.to_bytes()
+    let na: Int64 = ba.len() as Int64
+    let nb: Int64 = bb.len() as Int64
+    if na != nb then
+        return false
+    end
+    repeat max_iters 514 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= na then
+            break true
+        end
+        let ca: UInt8 = ascii_lower_byte_u8(ba.at(ci as UInt64).unwrap_or(0u8))
+        let cb: UInt8 = ascii_lower_byte_u8(bb.at(ci as UInt64).unwrap_or(0u8))
+        if ca != cb then
+            break false
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn seq_contains_512(xs: Seq<Utf8<0, 512>, 0, 128>, target: Utf8<0, 512>) -> Bool
+    let n: Int64 = xs.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        if xs.get(ci as UInt64).unwrap_or("") == target then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+pure fn seq_append_512(xs: Seq<Utf8<0, 512>, 0, 128>, item: Utf8<0, 512>) -> (Bool, Seq<Utf8<0, 512>, 0, 128>)
+    let r: Result<Seq<Utf8<0, 512>, 0, 128>, Unit> = xs.append(item)
+    match r
+        Ok(next) -> (true, next)
+        Err(_) -> (false, xs)
+    end
+end
+
+export pure fn first_non_empty(a: Utf8<0, 512>, b: Utf8<0, 512>) -> Utf8<0, 512>
+    let ta: Utf8<0, 512> = a.trim()
+    if ta != "" then
+        return ta
+    end
+    b.trim()
+end
+
+export pure fn cascade_uses_3p(is_anthropic: Bool, is_3p: Bool) -> Bool
+    is_anthropic || is_3p
+end
+
+export pure fn allows_role(eligible_roles: Seq<Utf8<0, 256>, 0, 64>, role: Utf8<0, 256>) -> Bool
+    let n: Int64 = eligible_roles.len() as Int64
+    if n == 0i64 then
+        return true
+    end
+    let want: Utf8<0, 256> = role.trim()
+    if want == "" then
+        return true
+    end
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        let cand: Utf8<0, 256> = eligible_roles.get(ci as UInt64).unwrap_or("").trim()
+        if eq_ascii_fold_512(cand, want) then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn bucket_has_family(family: Utf8<0, 256>, families: Seq<Utf8<0, 256>, 0, 64>, query: Utf8<0, 256>) -> Bool
+    let want: Utf8<0, 256> = query.trim()
+    if want == "" then
+        return false
+    end
+    if eq_ascii_fold_512(family.trim(), want) then
+        return true
+    end
+    let n: Int64 = families.len() as Int64
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break false
+        end
+        let f: Utf8<0, 256> = families.get(ci as UInt64).unwrap_or("").trim()
+        if eq_ascii_fold_512(f, want) then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn bucket_all_families(family: Utf8<0, 256>, families: Seq<Utf8<0, 256>, 0, 64>) -> StrSeqOut512
+    let empty_out: Seq<Utf8<0, 512>, 0, 128> = []
+    let f0: Utf8<0, 512> = family.trim()
+    let st0: (Bool, Seq<Utf8<0, 512>, 0, 128>) = if f0 == "" then
+        (true, empty_out)
+    else
+        let lf0: StrOptOut = ascii_lower_512(f0)
+        if !lf0.ok then
+            (false, empty_out)
+        else if lf0.val != "" then
+            seq_append_512(empty_out, lf0.val)
+        else
+            (true, empty_out)
+        end end
+    end
+    if !st0.0 then
+        return StrSeqOut512 { items: empty_out, ok: false }
+    end
+    let n: Int64 = families.len() as Int64
+    let st1: (Bool, Seq<Utf8<0, 512>, 0, 128>) = repeat max_iters 66 with i: Int64 = 0i64, acc: Seq<Utf8<0, 512>, 0, 128> = st0.1
+        let ci: Int64 = i
+        let cacc: Seq<Utf8<0, 512>, 0, 128> = acc
+        if ci >= n then
+            break (true, cacc)
+        end
+        let raw: Utf8<0, 512> = families.get(ci as UInt64).unwrap_or("").trim()
+        if raw == "" then
+            continue(ci + 1i64, cacc)
+        end
+        let lr: StrOptOut = ascii_lower_512(raw)
+        if !lr.ok then
+            break (false, empty_out)
+        end
+        if lr.val == "" || seq_contains_512(cacc, lr.val) then
+            continue(ci + 1i64, cacc)
+        end
+        let app: (Bool, Seq<Utf8<0, 512>, 0, 128>) = seq_append_512(cacc, lr.val)
+        if !app.0 then
+            break (false, empty_out)
+        end
+        continue(ci + 1i64, app.1)
+    end
+    StrSeqOut512 { items: st1.1, ok: st1.0 }
+end
+
+export pure fn bucket_has_role(role_csv: Utf8<0, 512>, roles: Seq<Utf8<0, 256>, 0, 64>, query: Utf8<0, 256>) -> Bool
+    let want: Utf8<0, 256> = query.trim()
+    if want == "" then
+        return false
+    end
+    let nr: Int64 = roles.len() as Int64
+    let hit_roles: Bool = repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nr then
+            break false
+        end
+        let r: Utf8<0, 256> = roles.get(ci as UInt64).unwrap_or("").trim()
+        if eq_ascii_fold_512(r, want) then
+            break true
+        end
+        continue(ci + 1i64)
+    end
+    if hit_roles then
+        return true
+    end
+    let csv_bytes: Int64 = role_csv.byte_len() as Int64
+    if csv_bytes == 0i64 then
+        return false
+    end
+    repeat max_iters 514 with i: Int64 = 0i64, start: Int64 = 0i64
+        let ci: Int64 = i
+        let cstart: Int64 = start
+        if ci >= csv_bytes then
+            let sr: Result<Utf8<0, 512>, Unit> = role_csv.byte_slice(cstart as UInt64, csv_bytes as UInt64)
+            let part_match: Bool = match sr
+                Ok(part) -> eq_ascii_fold_512(part.trim(), want)
+                Err(_) -> false
+            end
+            break part_match
+        end
+        if role_csv.byte_at(ci as UInt64).unwrap_or(0u8) == 44u8 then
+            let sr: Result<Utf8<0, 512>, Unit> = role_csv.byte_slice(cstart as UInt64, ci as UInt64)
+            let hit: Bool = match sr
+                Ok(part) -> eq_ascii_fold_512(part.trim(), want)
+                Err(_) -> false
+            end
+            if hit then
+                break true
+            end
+            continue(ci + 1i64, ci + 1i64)
+        end
+        continue(ci + 1i64, cstart)
+    end
+end
+
+export pure fn validate_profile(in: ValidateProfileIn) -> ValidateProfileOut
+    if in.name.trim() == "" then
+        return ValidateProfileOut { ok: false, err_code: 1i64, bad_index: 0i64 }
+    end
+    let nm: Int64 = in.models.len() as Int64
+    let m_res: ValidateProfileOut = repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nm then
+            break ValidateProfileOut { ok: true, err_code: 0i64, bad_index: 0i64 }
+        end
+        let m: ValidateModelIn = in.models.get(ci as UInt64).unwrap_or(ValidateModelIn { alias: "", code: "", rank: 0i64, wtu_weight: 0.0 })
+        if m.alias.trim() == "" && m.code.trim() == "" then
+            break ValidateProfileOut { ok: false, err_code: 2i64, bad_index: ci }
+        end
+        if m.rank < 0i64 || m.rank > 4i64 then
+            break ValidateProfileOut { ok: false, err_code: 3i64, bad_index: ci }
+        end
+        if !is_nan(m.wtu_weight) && m.wtu_weight < 0.0 then
+            break ValidateProfileOut { ok: false, err_code: 4i64, bad_index: ci }
+        end
+        continue(ci + 1i64)
+    end
+    if !m_res.ok then
+        return m_res
+    end
+    let nb: Int64 = in.buckets.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nb then
+            break ValidateProfileOut { ok: true, err_code: 0i64, bad_index: 0i64 }
+        end
+        let b: ValidateBucketIn = in.buckets.get(ci as UInt64).unwrap_or(ValidateBucketIn { bucket_id: "", capacity: 0.0 })
+        if b.bucket_id.trim() == "" then
+            break ValidateProfileOut { ok: false, err_code: 5i64, bad_index: ci }
+        end
+        if !is_nan(b.capacity) && b.capacity < 0.0 then
+            break ValidateProfileOut { ok: false, err_code: 6i64, bad_index: ci }
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn model_for_tier(entries: Seq<StrPairIn, 0, 64>, tier: Utf8<0, 256>) -> StrOptOut
+    let trimmed_tier: Utf8<0, 512> = tier.trim()
+    if trimmed_tier == "" || (entries.len() as Int64) == 0i64 then
+        return StrOptOut { found: false, val: "", ok: true }
+    end
+    let kl_r: StrOptOut = ascii_lower_512(trimmed_tier)
+    if !kl_r.ok then
+        return StrOptOut { found: false, val: "", ok: false }
+    end
+    let key: Utf8<0, 512> = kl_r.val
+    let n: Int64 = entries.len() as Int64
+    let exact: StrOptOut = repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break StrOptOut { found: false, val: "", ok: true }
+        end
+        let e: StrPairIn = entries.get(ci as UInt64).unwrap_or(StrPairIn { key: "", val: "" })
+        if e.key == key then
+            break StrOptOut { found: true, val: e.val.trim(), ok: true }
+        end
+        continue(ci + 1i64)
+    end
+    if exact.found then
+        return exact
+    end
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break StrOptOut { found: false, val: "", ok: true }
+        end
+        let e: StrPairIn = entries.get(ci as UInt64).unwrap_or(StrPairIn { key: "", val: "" })
+        if eq_ascii_fold_512(e.key.trim(), key) then
+            break StrOptOut { found: true, val: e.val.trim(), ok: true }
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn find_model_index(models: Seq<FindModelIn, 0, 128>, query: Utf8<0, 256>) -> Int64
+    let q: Utf8<0, 512> = query.trim()
+    if q == "" then
+        return -1i64
+    end
+    let nm: Int64 = models.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= nm then
+            break -1i64
+        end
+        let m: FindModelIn = models.get(ci as UInt64).unwrap_or(FindModelIn { alias: "", code: "", label: "", aliases: [] })
+        if eq_ascii_fold_512(m.alias, q) || eq_ascii_fold_512(m.code, q) || eq_ascii_fold_512(m.label, q) then
+            break ci
+        end
+        let na: Int64 = m.aliases.len() as Int64
+        let hit_a: Bool = repeat max_iters 66 with j: Int64 = 0i64
+            let cj: Int64 = j
+            if cj >= na then
+                break false
+            end
+            let al: Utf8<0, 256> = m.aliases.get(cj as UInt64).unwrap_or("")
+            if eq_ascii_fold_512(al, q) then
+                break true
+            end
+            continue(cj + 1i64)
+        end
+        if hit_a then
+            break ci
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn resolve_model_ref(models: Seq<FindModelIn, 0, 128>, ref_str: Utf8<0, 256>) -> ResolveRefOut
+    let trimmed: Utf8<0, 256> = ref_str.trim()
+    if trimmed == "" then
+        return ResolveRefOut { found_index: -1i64, overflow_only: false, ok: true }
+    end
+    let overflow: Bool = trimmed.byte_at(0u64).unwrap_or(0u8) == 33u8
+    let q_res: (Bool, Utf8<0, 256>) = if overflow then
+        let nb: Int64 = trimmed.byte_len() as Int64
+        let sr: Result<Utf8<0, 256>, Unit> = trimmed.byte_slice(1u64, nb as UInt64)
+        match sr
+            Ok(rest) -> (true, rest.trim())
+            Err(_) -> (false, "")
+        end
+    else
+        (true, trimmed)
+    end
+    if !q_res.0 then
+        return ResolveRefOut { found_index: -1i64, overflow_only: overflow, ok: false }
+    end
+    let idx: Int64 = find_model_index(models, q_res.1)
+    ResolveRefOut { found_index: idx, overflow_only: overflow, ok: true }
+end
+
+export pure fn bucket_for_id_index(bucket_ids: Seq<Utf8<0, 256>, 0, 128>, bucket_id: Utf8<0, 256>) -> Int64
+    let q: Utf8<0, 512> = bucket_id.trim()
+    if q == "" then
+        return -1i64
+    end
+    let n: Int64 = bucket_ids.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break -1i64
+        end
+        let bid: Utf8<0, 512> = bucket_ids.get(ci as UInt64).unwrap_or("")
+        if eq_ascii_fold_512(bid, q) then
+            break ci
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn resolve_host_alias(entries: Seq<StrPairIn, 0, 64>, alias: Utf8<0, 256>) -> StrOptOut
+    let trimmed_a: Utf8<0, 512> = alias.trim()
+    if trimmed_a == "" || (entries.len() as Int64) == 0i64 then
+        return StrOptOut { found: false, val: "", ok: true }
+    end
+    let ql_r: StrOptOut = ascii_lower_512(trimmed_a)
+    if !ql_r.ok then
+        return StrOptOut { found: false, val: "", ok: false }
+    end
+    let q: Utf8<0, 512> = ql_r.val
+    let n: Int64 = entries.len() as Int64
+    let exact: StrOptOut = repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break StrOptOut { found: false, val: "", ok: true }
+        end
+        let e: StrPairIn = entries.get(ci as UInt64).unwrap_or(StrPairIn { key: "", val: "" })
+        let tv: Utf8<0, 512> = e.val.trim()
+        if e.key == q && tv != "" then
+            break StrOptOut { found: true, val: tv, ok: true }
+        end
+        continue(ci + 1i64)
+    end
+    if exact.found then
+        return exact
+    end
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break StrOptOut { found: false, val: "", ok: true }
+        end
+        let e: StrPairIn = entries.get(ci as UInt64).unwrap_or(StrPairIn { key: "", val: "" })
+        let tv: Utf8<0, 512> = e.val.trim()
+        if eq_ascii_fold_512(e.key.trim(), q) && tv != "" then
+            break StrOptOut { found: true, val: tv, ok: true }
+        end
+        continue(ci + 1i64)
+    end
+end
+
+export pure fn congestion_paths(ro_path: Utf8<0, 512>, rw_path: Utf8<0, 512>, async_swr: Bool) -> CongestionOut
+    CongestionOut {
+        ro_path: ro_path.trim(),
+        rw_path: rw_path.trim(),
+        async_swr: async_swr,
+    }
+end
+
+export pure fn trim_string_slice(items: Seq<Utf8<0, 512>, 0, 128>) -> StrSeqOut512
+    let empty_out: Seq<Utf8<0, 512>, 0, 128> = []
+    let n: Int64 = items.len() as Int64
+    let st: (Bool, Seq<Utf8<0, 512>, 0, 128>) = repeat max_iters 130 with i: Int64 = 0i64, acc: Seq<Utf8<0, 512>, 0, 128> = empty_out
+        let ci: Int64 = i
+        let cacc: Seq<Utf8<0, 512>, 0, 128> = acc
+        if ci >= n then
+            break (true, cacc)
+        end
+        let ts: Utf8<0, 512> = items.get(ci as UInt64).unwrap_or("").trim()
+        if ts == "" then
+            continue(ci + 1i64, cacc)
+        end
+        let app: (Bool, Seq<Utf8<0, 512>, 0, 128>) = seq_append_512(cacc, ts)
+        if !app.0 then
+            break (false, empty_out)
+        end
+        continue(ci + 1i64, app.1)
+    end
+    StrSeqOut512 { items: st.1, ok: st.0 }
+end
+
+export pure fn normalize_kv_entries(entries: Seq<StrPairIn, 0, 128>, lower_all: Bool, drop_empty_val: Bool) -> Seq<StrPairOut, 0, 128>
+    let empty_out: Seq<StrPairOut, 0, 128> = []
+    let n: Int64 = entries.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64, acc: Seq<StrPairOut, 0, 128> = empty_out
+        let ci: Int64 = i
+        let cacc: Seq<StrPairOut, 0, 128> = acc
+        if ci >= n then
+            break cacc
+        end
+        let e: StrPairIn = entries.get(ci as UInt64).unwrap_or(StrPairIn { key: "", val: "" })
+        let ck_raw: Utf8<0, 512> = e.key.trim()
+        let cv_raw: Utf8<0, 512> = e.val.trim()
+        if ck_raw == "" || (drop_empty_val && cv_raw == "") then
+            continue(ci + 1i64, cacc)
+        end
+        let item: StrPairOut = if lower_all then
+            let lk: StrOptOut = ascii_lower_512(ck_raw)
+            let lv: StrOptOut = ascii_lower_512(cv_raw)
+            if !lk.ok || !lv.ok then
+                StrPairOut { key: "", val: "", ok: false }
+            else
+                StrPairOut { key: lk.val, val: lv.val, ok: true }
+            end
+        else
+            StrPairOut { key: ck_raw, val: cv_raw, ok: true }
+        end
+        if !item.ok then
+            let app_bad: Result<Seq<StrPairOut, 0, 128>, Unit> = empty_out.append(item)
+            break match app_bad Ok(s) -> s Err(_) -> empty_out end
+        end
+        let app: Result<Seq<StrPairOut, 0, 128>, Unit> = cacc.append(item)
+        let next_acc: (Bool, Seq<StrPairOut, 0, 128>) = match app
+            Ok(s) -> (true, s)
+            Err(_) -> (false, empty_out)
+        end
+        if !next_acc.0 then
+            break empty_out
+        end
+        continue(ci + 1i64, next_acc.1)
+    end
+end
+
+export pure fn normalize_profile_meta(in: NormalizeProfileMetaIn) -> NormalizeProfileMetaOut
+    NormalizeProfileMetaOut {
+        name: in.name.trim(),
+        host_brand: in.host_brand.trim(),
+        congestion_ro_path: in.congestion_ro_path.trim(),
+        congestion_rw_path: in.congestion_rw_path.trim(),
+        mcp_server_name: in.mcp_server_name.trim(),
+        mcp_schema_dir: in.mcp_schema_dir.trim(),
+        decisions_default_mode: in.decisions_default_mode.trim(),
+        decisions_quota_bucket: in.decisions_quota_bucket.trim(),
+        decisions_stubby_target: in.decisions_stubby_target.trim(),
+        decisions_local_proxy_url: in.decisions_local_proxy_url.trim(),
+    }
+end
+
+export pure fn normalize_model_scalars(in: NormalizeModelScalarsIn) -> NormalizeModelScalarsOut
+    let icon_r: (Bool, Utf8<0, 256>) = ascii_lower_256(in.icon.trim())
+    NormalizeModelScalarsOut {
+        code: in.code.trim(),
+        alias: in.alias.trim(),
+        label: in.label.trim(),
+        family: in.family.trim(),
+        checkpoint: in.checkpoint.trim(),
+        icon: icon_r.1,
+        bucket_id: in.bucket_id.trim(),
+        ok: icon_r.0,
+    }
+end
+
+export pure fn normalize_bucket_scalars(in: NormalizeBucketScalarsIn) -> NormalizeBucketScalarsOut
+    NormalizeBucketScalarsOut {
+        bucket_id: in.bucket_id.trim(),
+        family: in.family.trim(),
+        unit: in.unit.trim(),
+        window: in.window.trim(),
+        role: in.role.trim(),
+    }
+end

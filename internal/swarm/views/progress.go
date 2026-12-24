@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
+	"github.com/WillBeebe/nectere/v2/internal/swarm/views/internal/viewsw5"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/views/progress"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
 )
@@ -36,11 +37,7 @@ func DetectOrphanTaskHints(snap *SwarmSnapshot) []OrphanTaskHint {
 	}
 	tasks := OrderedTasksFromSnapshot(snap)
 
-	type acceptedOwner struct {
-		name  string
-		paths []string
-	}
-	var accepted []acceptedOwner
+	var accepted []acceptedPathOwner
 	for _, t := range tasks {
 		if strings.ToLower(strings.TrimSpace(t.Status)) != TaskStatusAccepted || len(t.OwnedPaths) == 0 {
 			continue
@@ -56,7 +53,7 @@ func DetectOrphanTaskHints(snap *SwarmSnapshot) []OrphanTaskHint {
 			}
 		}
 		if len(clean) > 0 {
-			accepted = append(accepted, acceptedOwner{name: t.Name, paths: clean})
+			accepted = append(accepted, acceptedPathOwner{name: t.Name, paths: clean})
 		}
 	}
 	if len(accepted) == 0 {
@@ -64,11 +61,10 @@ func DetectOrphanTaskHints(snap *SwarmSnapshot) []OrphanTaskHint {
 	}
 
 	var hints []OrphanTaskHint
+	ownerInputs, canUseOwnerF5 := buildF5OwnerPaths(accepted)
 	for _, t := range tasks {
 		st := strings.ToLower(strings.TrimSpace(t.Status))
-		switch st {
-		case TaskStatusUnclaimed, TaskStatusWaitingDeps, TaskStatusWaitingGate, TaskStatusWaitingPaths, TaskStatusWaitingHold:
-		default:
+		if !isOrphanCandidateStatusF5(st) {
 			continue
 		}
 		if len(t.OwnedPaths) == 0 {
@@ -89,24 +85,23 @@ func DetectOrphanTaskHints(snap *SwarmSnapshot) []OrphanTaskHint {
 			continue
 		}
 
-		allCovered := true
+		allCovered := false
 		var coveredBy []string
-		for _, p := range normOwned {
-			pathCovered := false
-			for _, owner := range accepted {
-				for _, ap := range owner.paths {
-					if ap == "." || p == ap || strings.HasPrefix(p, ap+"/") {
-						pathCovered = true
-						if !slices.Contains(coveredBy, owner.name) {
-							coveredBy = append(coveredBy, owner.name)
-						}
+		if canUseOwnerF5 && len(normOwned) <= 128 && allF5Strs(normOwned, 512) {
+			cov, err := viewsw5.TryEvalOrphanCoverage(normOwned, ownerInputs)
+			if err == nil {
+				allCovered = cov.AllCovered
+				if allCovered {
+					coveredBy = make([]string, len(cov.OwnerIndices))
+					for i, oi := range cov.OwnerIndices {
+						coveredBy[i] = accepted[oi].name
 					}
 				}
+			} else {
+				allCovered, coveredBy = evalOrphanCoverageFallback(normOwned, accepted)
 			}
-			if !pathCovered {
-				allCovered = false
-				break
-			}
+		} else {
+			allCovered, coveredBy = evalOrphanCoverageFallback(normOwned, accepted)
 		}
 		if allCovered && len(coveredBy) > 0 {
 			hints = append(hints, OrphanTaskHint{
@@ -118,4 +113,61 @@ func DetectOrphanTaskHints(snap *SwarmSnapshot) []OrphanTaskHint {
 		}
 	}
 	return hints
+}
+
+func isOrphanCandidateStatusF5(st string) bool {
+	if canF5Str(st, 64) {
+		ok, err := viewsw5.TryIsOrphanCandidateStatus(st)
+		if err == nil {
+			return ok
+		}
+	}
+	switch st {
+	case TaskStatusUnclaimed, TaskStatusWaitingDeps, TaskStatusWaitingGate, TaskStatusWaitingPaths, TaskStatusWaitingHold:
+		return true
+	default:
+		return false
+	}
+}
+
+type acceptedPathOwner struct {
+	name  string
+	paths []string
+}
+
+func buildF5OwnerPaths(accepted []acceptedPathOwner) ([]viewsw5.OwnerPathsIn, bool) {
+	if len(accepted) > 128 {
+		return nil, false
+	}
+	out := make([]viewsw5.OwnerPathsIn, len(accepted))
+	for i, owner := range accepted {
+		if len(owner.paths) > 128 || !allF5Strs(owner.paths, 512) {
+			return nil, false
+		}
+		out[i] = viewsw5.OwnerPathsIn{Paths: owner.paths}
+	}
+	return out, true
+}
+
+func evalOrphanCoverageFallback(normOwned []string, accepted []acceptedPathOwner) (bool, []string) {
+	allCovered := true
+	var coveredBy []string
+	for _, p := range normOwned {
+		pathCovered := false
+		for _, owner := range accepted {
+			for _, ap := range owner.paths {
+				if ap == "." || p == ap || strings.HasPrefix(p, ap+"/") {
+					pathCovered = true
+					if !slices.Contains(coveredBy, owner.name) {
+						coveredBy = append(coveredBy, owner.name)
+					}
+				}
+			}
+		}
+		if !pathCovered {
+			allCovered = false
+			break
+		}
+	}
+	return allCovered, coveredBy
 }
