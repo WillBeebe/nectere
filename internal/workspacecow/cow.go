@@ -64,41 +64,49 @@ type Config struct {
 
 // ProvisionRequest describes one isolated worker CoW workspace to provision.
 type ProvisionRequest struct {
-	RepoDir    string
-	SwarmID    string
-	WorkerName string
-	TaskName   string
-	BaseCommit string // optional; defaults to RepoDir HEAD
-	Branch     string // optional branch name; empty => detached HEAD
-	Backend    string // optional override: auto | overlay | worktree
+	RepoDir      string
+	SwarmID      string
+	WorkerName   string
+	TaskName     string
+	BaseCommit   string   // optional; defaults to RepoDir HEAD
+	Branch       string   // optional branch name; empty => detached HEAD
+	Backend      string   // optional override: auto | overlay | worktree
+	OwnedPaths   []string // optional; resolves sub-repo root when RepoDir is a multi-repo container
+	ContainerDir string   // optional; multi-repo parent dir when RepoDir was already resolved to <container>/<subrepo>
+	SubRepoName  string   // optional; child git repo directory name under ContainerDir
+	SiblingRepos []string // optional; sibling directory names under ContainerDir to expose read-only alongside ws.Path
 }
 
 // Workspace represents a live provisioned local CoW worker workspace.
 type Workspace struct {
-	ID              string    `json:"id"`
-	SwarmID         string    `json:"swarm_id,omitempty"`
-	WorkerName      string    `json:"worker_name,omitempty"`
-	TaskName        string    `json:"task_name,omitempty"`
-	Backend         string    `json:"backend"` // "overlay" | "worktree"
-	RepoRoot        string    `json:"repo_root"`
-	CommonGitDir    string    `json:"common_git_dir"`
-	RepoFingerprint string    `json:"repo_fingerprint"`
-	BaseCommit      string    `json:"base_commit"`
-	Branch          string    `json:"branch,omitempty"`
-	Path            string    `json:"path"` // working directory visible to the worker (MergedDir on overlay)
-	SlotDir         string    `json:"slot_dir"`
-	LowerDir        string    `json:"lower_dir,omitempty"`
-	UpperDir        string    `json:"upper_dir,omitempty"`
-	WorkDir         string    `json:"work_dir,omitempty"`
-	MergedDir       string    `json:"merged_dir,omitempty"`
-	GoCacheDir      string    `json:"gocache_dir,omitempty"`
-	BuildEnv        []string  `json:"-"`
-	CreatedAt       time.Time `json:"created_at"`
-	ProvisionMs     int64     `json:"provision_ms"`
+	ID              string            `json:"id"`
+	SwarmID         string            `json:"swarm_id,omitempty"`
+	WorkerName      string            `json:"worker_name,omitempty"`
+	TaskName        string            `json:"task_name,omitempty"`
+	Backend         string            `json:"backend"` // "overlay" | "worktree"
+	RepoRoot        string            `json:"repo_root"`
+	ContainerDir    string            `json:"container_dir,omitempty"`
+	SubRepoName     string            `json:"sub_repo_name,omitempty"`
+	SiblingReadDirs map[string]string `json:"sibling_read_dirs,omitempty"`
+	CommonGitDir    string            `json:"common_git_dir"`
+	RepoFingerprint string            `json:"repo_fingerprint"`
+	BaseCommit      string            `json:"base_commit"`
+	Branch          string            `json:"branch,omitempty"`
+	Path            string            `json:"path"` // working directory visible to the worker (MergedDir on overlay)
+	SlotDir         string            `json:"slot_dir"`
+	LowerDir        string            `json:"lower_dir,omitempty"`
+	UpperDir        string            `json:"upper_dir,omitempty"`
+	WorkDir         string            `json:"work_dir,omitempty"`
+	MergedDir       string            `json:"merged_dir,omitempty"`
+	GoCacheDir      string            `json:"gocache_dir,omitempty"`
+	BuildEnv        []string          `json:"-"`
+	CreatedAt       time.Time         `json:"created_at"`
+	ProvisionMs     int64             `json:"provision_ms"`
 
-	releaseBase func()
-	teardownMu  sync.Mutex
-	tornDown    bool
+	siblingLinks []string
+	releaseBase  func()
+	teardownMu   sync.Mutex
+	tornDown     bool
 }
 
 // WorktreeInfo returns a worktree.Info projection suitable for Workspace Bus registration.
@@ -244,10 +252,48 @@ func (m *Manager) lockCommonDir(commonDir string) func(context.Context) (func(),
 	}
 }
 
+// ResolveRepoDir resolves repoDir directly when it is a Git repository, or
+// resolves the single child Git sub-repo (<repoDir>/<subrepo>) when repoDir is
+// a multi-repo container directory and all ownedPaths share one child prefix.
+func ResolveRepoDir(repoDir string, ownedPaths []string) (resolvedRepoDir, containerDir, subRepoName string, strippedPaths []string, isMultiRepo bool, err error) {
+	raw := strings.TrimSpace(repoDir)
+	if raw == "" {
+		return "", "", "", nil, false, fmt.Errorf("%w: RepoDir is required", ErrInvalidRequest)
+	}
+	if strings.HasPrefix(raw, "file://") {
+		if u, uErr := url.Parse(raw); uErr == nil && strings.TrimSpace(u.Path) != "" {
+			raw = u.Path
+		}
+	}
+	cleanDir := filepath.Clean(raw)
+	if absDir, aErr := filepath.Abs(cleanDir); aErr == nil {
+		cleanDir = filepath.Clean(absDir)
+	}
+	if worktree.IsGitRepoDir(cleanDir) {
+		return cleanDir, "", "", slices.Clone(ownedPaths), false, nil
+	}
+	children, cErr := worktree.DiscoverChildGitRepos(cleanDir)
+	if cErr == nil && len(children) > 0 {
+		resolved, stripped, childName, _, rErr := worktree.ResolveChildRepoForScopedPaths(cleanDir, ownedPaths)
+		if rErr != nil {
+			return "", cleanDir, "", nil, true, rErr
+		}
+		if absResolved, aErr := filepath.Abs(resolved); aErr == nil {
+			resolved = filepath.Clean(absResolved)
+		}
+		return filepath.Clean(resolved), cleanDir, childName, stripped, true, nil
+	}
+	return cleanDir, "", "", slices.Clone(ownedPaths), false, nil
+}
+
 // Provision creates an isolated local CoW workspace for a worker. On Linux when
 // fuse-overlayfs is supported (and backend is auto or overlay), it mounts an
 // upperdir over the cached clean lowerdir (~5ms on warm base). On darwin or
 // non-FUSE hosts (or backend=worktree), it falls back cleanly to git worktree.
+// When req.RepoDir is a multi-repo container directory and req.OwnedPaths all
+// resolve under one child Git repository, Provision targets <container>/<subrepo>
+// and links sibling directories read-only alongside the slot checkout so
+// relative ../<sibling> references continue to work.
 func (m *Manager) Provision(ctx context.Context, req ProvisionRequest) (*Workspace, error) {
 	if m == nil {
 		return nil, fmt.Errorf("%w: manager is nil", ErrInvalidRequest)
@@ -255,12 +301,27 @@ func (m *Manager) Provision(ctx context.Context, req ProvisionRequest) (*Workspa
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	repoDir := strings.TrimSpace(req.RepoDir)
-	if repoDir == "" {
-		return nil, fmt.Errorf("%w: RepoDir is required", ErrInvalidRequest)
+	resolvedRepoDir, containerDir, subRepoName, _, _, err := ResolveRepoDir(req.RepoDir, req.OwnedPaths)
+	if err != nil {
+		return nil, err
+	}
+	if containerDir == "" && strings.TrimSpace(req.ContainerDir) != "" {
+		candContainer := filepath.Clean(strings.TrimSpace(req.ContainerDir))
+		if absC, aErr := filepath.Abs(candContainer); aErr == nil {
+			candContainer = filepath.Clean(absC)
+		}
+		if rel, rErr := filepath.Rel(candContainer, resolvedRepoDir); rErr == nil && rel != "." && rel != ".." && !strings.Contains(rel, string(filepath.Separator)) {
+			containerDir = candContainer
+			if subRepoName == "" {
+				subRepoName = strings.TrimSpace(req.SubRepoName)
+			}
+			if subRepoName == "" {
+				subRepoName = rel
+			}
+		}
 	}
 	start := time.Now()
-	repoRoot, commonDir, headSHA, repoFP, err := m.inspectRepo(ctx, repoDir)
+	repoRoot, commonDir, headSHA, repoFP, err := m.inspectRepo(ctx, resolvedRepoDir)
 	if err != nil {
 		return nil, err
 	}
@@ -364,10 +425,86 @@ func (m *Manager) Provision(ctx context.Context, req ProvisionRequest) (*Workspa
 		}
 	}
 
+	if containerDir != "" {
+		ws.ContainerDir = containerDir
+		ws.SubRepoName = subRepoName
+		ws.SiblingReadDirs, ws.siblingLinks = m.exposeContainerSiblings(containerDir, subRepoName, ws.SlotDir, req.SiblingRepos)
+	}
+
 	m.mu.Lock()
 	m.workspaces[ws.ID] = ws
 	m.mu.Unlock()
 	return ws, nil
+}
+
+func isReservedSlotEntryName(name string) bool {
+	switch name {
+	case "", ".", "..", "merged", "upper", "work", "wt", ".git", worktree.OverlaySidecarFilename:
+		return true
+	}
+	return strings.HasPrefix(name, ".") || strings.ContainsAny(name, "/\\\x00")
+}
+
+// exposeContainerSiblings records read-only sibling directory paths under
+// containerDir and (when symlinks are allowed) creates safe sibling symlinks
+// directly under slotDir so relative ../<sibling> references from ws.Path
+// (<slotDir>/merged or <slotDir>/wt) remain readable without entering the git
+// working tree or affecting ExtractDiff.
+func (m *Manager) exposeContainerSiblings(containerDir, subRepoName, slotDir string, requested []string) (map[string]string, []string) {
+	if containerDir == "" || slotDir == "" {
+		return nil, nil
+	}
+	candidates := make(map[string]struct{})
+	if childRepos, err := worktree.DiscoverChildGitRepos(containerDir); err == nil {
+		for _, ch := range childRepos {
+			if ch != subRepoName && !isReservedSlotEntryName(ch) {
+				candidates[ch] = struct{}{}
+			}
+		}
+	}
+	for _, raw := range requested {
+		name := strings.TrimSpace(raw)
+		if name != subRepoName && !isReservedSlotEntryName(name) {
+			candidates[name] = struct{}{}
+		}
+	}
+	if len(candidates) == 0 {
+		return nil, nil
+	}
+	names := make([]string, 0, len(candidates))
+	for name := range candidates {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+
+	readDirs := make(map[string]string, len(names))
+	var links []string
+	for _, name := range names {
+		target := filepath.Join(containerDir, name)
+		rel, rErr := filepath.Rel(containerDir, target)
+		if rErr != nil || rel != name {
+			continue
+		}
+		fi, err := os.Lstat(target)
+		if err != nil || !fi.IsDir() || fi.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		readDirs[name] = target
+		if !m.allowSymlinks {
+			continue
+		}
+		linkPath := filepath.Join(slotDir, name)
+		if _, lErr := os.Lstat(linkPath); lErr == nil {
+			continue
+		}
+		if err := os.Symlink(target, linkPath); err == nil {
+			links = append(links, linkPath)
+		}
+	}
+	if len(readDirs) == 0 {
+		return nil, nil
+	}
+	return readDirs, links
 }
 
 func (m *Manager) provisionWorktreeFallback(ctx context.Context, repoRoot, commonDir, slotDir, baseCommit, branch string) (string, error) {
@@ -481,6 +618,11 @@ func (m *Manager) teardownWorkspaceInternal(ctx context.Context, ws *Workspace) 
 
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	for _, linkPath := range ws.siblingLinks {
+		if fi, err := os.Lstat(linkPath); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(linkPath)
+		}
 	}
 	if ws.Backend == BackendOverlay {
 		return worktree.TeardownOverlayGitWorktree(ctx, worktree.TeardownOverlayWorktreeRequest{

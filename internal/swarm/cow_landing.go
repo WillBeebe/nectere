@@ -6,18 +6,23 @@ import (
 	"fmt"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
 	"github.com/WillBeebe/nectere/v2/internal/workspacecow"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 type swarmCoWEntry struct {
-	mu    sync.Mutex
-	mgr   *workspacecow.Manager
-	queue *workspacecow.LandingQueue
+	mu             sync.Mutex
+	mgr            *workspacecow.Manager
+	queue          *workspacecow.LandingQueue
+	verifyFn       workspacecow.VerifyFunc
+	verifySet      bool
+	landedTaskGens map[string]string // "swarmID\x00taskName\x00gen" -> landedCommit
 }
 
 var swarmCoWRegistry sync.Map // *Manager -> *swarmCoWEntry
@@ -171,9 +176,156 @@ func (m *Manager) CoWLandingQueue() (*workspacecow.LandingQueue, error) {
 	return q, err
 }
 
+// SetCoWLandingVerifier overrides the incremental verification hook run by
+// automatic CoW acceptance landings (passing nil disables verification). When
+// never set, settlement landings default to workspacecow.IncrementalGoTestVerifier().
+func (m *Manager) SetCoWLandingVerifier(fn workspacecow.VerifyFunc) {
+	ent, err := m.cowEntry(true)
+	if err != nil || ent == nil {
+		return
+	}
+	ent.mu.Lock()
+	ent.verifyFn = fn
+	ent.verifySet = true
+	ent.mu.Unlock()
+}
+
+func (m *Manager) effectiveCoWVerifyFunc() workspacecow.VerifyFunc {
+	ent, err := m.cowEntry(false)
+	if err == nil && ent != nil {
+		ent.mu.Lock()
+		set := ent.verifySet
+		fn := ent.verifyFn
+		ent.mu.Unlock()
+		if set {
+			return fn
+		}
+	}
+	return workspacecow.IncrementalGoTestVerifier()
+}
+
+func cowTaskGenKey(swarmID, taskName string, gen uint64) string {
+	return fmt.Sprintf("%s\x00%s\x00%d", strings.TrimSpace(swarmID), sanitizeName(taskName), gen)
+}
+
+func (m *Manager) markCoWTaskGenLanded(swarmID, taskName string, gen uint64, commit string) {
+	ent, err := m.cowEntry(true)
+	if err != nil || ent == nil {
+		return
+	}
+	ent.mu.Lock()
+	if ent.landedTaskGens == nil {
+		ent.landedTaskGens = make(map[string]string)
+	}
+	ent.landedTaskGens[cowTaskGenKey(swarmID, taskName, gen)] = commit
+	ent.mu.Unlock()
+}
+
+func (m *Manager) isCoWTaskGenLanded(swarmID, taskName string, gen uint64) bool {
+	ent, err := m.cowEntry(false)
+	if err != nil || ent == nil {
+		return false
+	}
+	ent.mu.Lock()
+	_, ok := ent.landedTaskGens[cowTaskGenKey(swarmID, taskName, gen)]
+	ent.mu.Unlock()
+	return ok
+}
+
+type settlementCoWLandingPlan struct {
+	ws         *workspacecow.Workspace
+	repoDir    string
+	ownedPaths []string
+	wsURIs     []string
+	workerName string
+	gen        uint64
+}
+
+// prepareCoWLandingForSettlementLocked inspects whether an accepted task is
+// backed by a live local WorkspaceCoW checkout that has not yet been landed
+// for this generation. Caller MUST hold ls.mu.
+func (m *Manager) prepareCoWLandingForSettlementLocked(ls *liveSwarm, taskName, workerName string, rec *TaskRecord) *settlementCoWLandingPlan {
+	if m == nil || ls == nil || rec == nil || workerName == "" {
+		return nil
+	}
+	mem := ls.aggregate.Member(workerName)
+	if mem == nil || mem.WorkspaceMode != WorkspaceCoW {
+		return nil
+	}
+	ent, err := m.cowEntry(false)
+	if err != nil || ent == nil {
+		return nil
+	}
+	key := cowTaskGenKey(ls.swarmID, taskName, rec.Generation)
+	ent.mu.Lock()
+	mgr := ent.mgr
+	_, alreadyLanded := ent.landedTaskGens[key]
+	ent.mu.Unlock()
+	if alreadyLanded || mgr == nil {
+		return nil
+	}
+	ws, ok := mgr.LookupByWorker(ls.swarmID, workerName)
+	if !ok || ws == nil {
+		return nil
+	}
+	wsURIs := slices.Clone(ls.aggregate.WorkspaceURIs())
+	ownedPaths := slices.Clone(rec.OwnedPaths)
+	repoDir := strings.TrimSpace(ws.RepoRoot)
+	if repoDir == "" {
+		repoDir = firstLocalPathFromURIs(wsURIs)
+	}
+	if repoDir != "" && !worktree.IsGitRepoDir(repoDir) {
+		if sub := ResolveSubRepoTarget(repoDir, ownedPaths, rec.ReadPaths); sub.IsMultiRepoParent && sub.SingleGitRepo && sub.ResolvedRepoDir != "" {
+			repoDir = sub.ResolvedRepoDir
+		}
+	}
+	return &settlementCoWLandingPlan{
+		ws:         ws,
+		repoDir:    repoDir,
+		ownedPaths: ownedPaths,
+		wsURIs:     wsURIs,
+		workerName: workerName,
+		gen:        rec.Generation,
+	}
+}
+
+// executeCoWLandingForSettlement runs atomic 3-way hunk merge + incremental
+// verification through the Continuous Atomic Landing Queue outside ls.mu.
+func (m *Manager) executeCoWLandingForSettlement(ctx context.Context, swarmID, taskName string, plan *settlementCoWLandingPlan) (*workspacecow.LandingResult, error) {
+	if plan == nil {
+		return nil, nil
+	}
+	_, q, err := m.ensureCoW(nil)
+	if err != nil {
+		return nil, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	landRes, landErr := q.Land(ctx, workspacecow.LandingRequest{
+		RepoDir:    plan.repoDir,
+		SwarmID:    swarmID,
+		TaskName:   taskName,
+		WorkerName: plan.workerName,
+		Generation: plan.gen,
+		Workspace:  plan.ws,
+		OwnedPaths: plan.ownedPaths,
+		Verify:     m.effectiveCoWVerifyFunc(),
+	})
+	if landErr != nil {
+		if coord := m.workspaceCoordinator(); coord != nil && plan.repoDir != "" {
+			landErr = coord.AnnotateCoWLandingError(plan.repoDir, landErr)
+		}
+		return nil, landErr
+	}
+	return landRes, nil
+}
+
 // ProvisionWorkerCoW provisions a local CoW workspace (fuse-overlayfs on Linux
 // with automatic git worktree fallback) for a swarm worker and registers it on
-// the Workspace Bus.
+// the Workspace Bus. When the swarm workspace is a multi-repo container
+// directory and owned_paths resolve to one git sub-repo, RepoDir resolves to
+// <workspace>/<subrepo> while keeping sibling repos readable.
 func (m *Manager) ProvisionWorkerCoW(ctx context.Context, req workspacecow.ProvisionRequest) (*workspacecow.Workspace, error) {
 	mgr, _, err := m.ensureCoW(nil)
 	if err != nil {
@@ -182,6 +334,37 @@ func (m *Manager) ProvisionWorkerCoW(ctx context.Context, req workspacecow.Provi
 	if strings.TrimSpace(req.RepoDir) == "" && strings.TrimSpace(req.SwarmID) != "" {
 		if repoDir := m.primarySwarmRepoDir(req.SwarmID); repoDir != "" {
 			req.RepoDir = repoDir
+		}
+	}
+	var readPaths []string
+	if strings.TrimSpace(req.SwarmID) != "" && strings.TrimSpace(req.TaskName) != "" {
+		if ls, lErr := m.getLiveShallow(req.SwarmID); lErr == nil && ls != nil {
+			ls.mu.RLock()
+			if ls.aggregate.Hydrated() {
+				if t := ls.aggregate.Task(sanitizeName(req.TaskName)); t != nil {
+					if len(req.OwnedPaths) == 0 {
+						req.OwnedPaths = slices.Clone(t.OwnedPaths)
+					}
+					readPaths = slices.Clone(t.ReadPaths)
+				}
+			}
+			ls.mu.RUnlock()
+		}
+	}
+	if strings.TrimSpace(req.RepoDir) != "" && !worktree.IsGitRepoDir(req.RepoDir) {
+		sub := ResolveSubRepoTarget(req.RepoDir, req.OwnedPaths, readPaths)
+		if sub.IsMultiRepoParent {
+			if sub.Err != nil {
+				return nil, sub.Err
+			}
+			req.RepoDir = sub.ResolvedRepoDir
+			req.ContainerDir = sub.ContainerDir
+			req.SubRepoName = sub.SubRepoName
+			for _, sib := range sub.SiblingReadRepos {
+				if !slices.Contains(req.SiblingRepos, sib) {
+					req.SiblingRepos = append(req.SiblingRepos, sib)
+				}
+			}
 		}
 	}
 	ws, err := mgr.Provision(ctx, req)
@@ -289,9 +472,10 @@ func (m *Manager) LandAcceptedTaskCoW(ctx context.Context, req CoWLandTaskReques
 	taskName := sanitizeName(req.TaskName)
 	workerName := normalizeMemberName(req.WorkerName)
 	var (
-		ls     *liveSwarm
-		gen    uint64
-		wsURIs []string
+		ls             *liveSwarm
+		gen            uint64
+		wsURIs         []string
+		taskOwnedPaths []string
 	)
 	if swarmID != "" && taskName != "" {
 		ls, err = m.getLiveShallow(swarmID)
@@ -318,6 +502,7 @@ func (m *Manager) LandAcceptedTaskCoW(ctx context.Context, req CoWLandTaskReques
 		}
 		gen = rec.Generation
 		wsURIs = append([]string(nil), ls.aggregate.WorkspaceURIs()...)
+		taskOwnedPaths = slices.Clone(rec.OwnedPaths)
 		ls.mu.RUnlock()
 	}
 
@@ -334,6 +519,22 @@ func (m *Manager) LandAcceptedTaskCoW(ctx context.Context, req CoWLandTaskReques
 	if repoDir == "" {
 		repoDir = firstLocalPathFromURIs(wsURIs)
 	}
+	if repoDir != "" && !worktree.IsGitRepoDir(repoDir) {
+		if ws != nil && worktree.IsGitRepoDir(ws.RepoRoot) {
+			repoDir = ws.RepoRoot
+		} else {
+			candidates := taskOwnedPaths
+			if len(candidates) == 0 {
+				candidates = req.TouchedPaths
+			}
+			if sub := ResolveSubRepoTarget(repoDir, candidates, nil); sub.IsMultiRepoParent {
+				if sub.Err != nil {
+					return nil, sub.Err
+				}
+				repoDir = sub.ResolvedRepoDir
+			}
+		}
+	}
 
 	landRes, err := q.Land(ctx, workspacecow.LandingRequest{
 		RepoDir:            repoDir,
@@ -346,6 +547,7 @@ func (m *Manager) LandAcceptedTaskCoW(ctx context.Context, req CoWLandTaskReques
 		SourceRef:          req.SourceRef,
 		BaseCommit:         req.BaseCommit,
 		Patch:              req.Patch,
+		OwnedPaths:         taskOwnedPaths,
 		TouchedPaths:       req.TouchedPaths,
 		DeletedPaths:       req.DeletedPaths,
 		Mode:               req.Mode,
@@ -385,7 +587,11 @@ func (m *Manager) recordCoWLandingSuccess(ls *liveSwarm, taskName, workerName st
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if !ls.aggregate.Hydrated() {
+	return m.recordCoWLandingSuccessLocked(ls, taskName, workerName, gen, res, false)
+}
+
+func (m *Manager) recordCoWLandingSuccessLocked(ls *liveSwarm, taskName, workerName string, gen uint64, res *workspacecow.LandingResult, deferPersist bool) uint64 {
+	if ls == nil || res == nil || !ls.aggregate.Hydrated() {
 		return 0
 	}
 	summary := fmt.Sprintf("Atomically landed task %q (gen %d, @%s) onto %s", taskName, gen, nonEmpty(workerName, RoleCoordinator), shortStr(res.LandedCommit, 12))
@@ -394,6 +600,19 @@ func (m *Manager) recordCoWLandingSuccess(ls *liveSwarm, taskName, workerName st
 	} else if res.ThreeWayMerged {
 		summary += fmt.Sprintf(" via 3-way merge (%s)", strings.Join(res.MergedFiles, ","))
 	}
+	meta := map[string]string{
+		"prior_head":       res.PriorHEAD,
+		"landed_commit":    res.LandedCommit,
+		"mode":             string(res.Mode),
+		"three_way_merged": fmt.Sprintf("%t", res.ThreeWayMerged),
+		"empty_diff":       fmt.Sprintf("%t", res.EmptyDiff),
+		"verified":         fmt.Sprintf("%t", res.Verified),
+		"staging_backend":  res.StagingBackend,
+		"touched_paths":    strings.Join(res.TouchedPaths, ","),
+	}
+	if res.SubRepoName != "" {
+		meta["sub_repo"] = res.SubRepoName
+	}
 	entry, err := m.appendBoardLocked(ls, BoardEntry{
 		Kind:     BoardKindCommitment,
 		Action:   "cow_task_landed",
@@ -401,23 +620,16 @@ func (m *Manager) recordCoWLandingSuccess(ls *liveSwarm, taskName, workerName st
 		TaskName: taskName,
 		Channel:  "task:" + taskName,
 		Text:     summary,
-		Meta: map[string]string{
-			"prior_head":       res.PriorHEAD,
-			"landed_commit":    res.LandedCommit,
-			"mode":             string(res.Mode),
-			"three_way_merged": fmt.Sprintf("%t", res.ThreeWayMerged),
-			"empty_diff":       fmt.Sprintf("%t", res.EmptyDiff),
-			"verified":         fmt.Sprintf("%t", res.Verified),
-			"staging_backend":  res.StagingBackend,
-			"touched_paths":    strings.Join(res.TouchedPaths, ","),
-		},
+		Meta:     meta,
 	})
 	if err != nil {
 		return 0
 	}
 	ls.aggregate.Touch(time.Now().UTC())
 	ls.dirtySet.MarkMeta()
-	m.scheduleDirtyFlushLocked(ls)
+	if !deferPersist {
+		m.scheduleDirtyFlushLocked(ls)
+	}
 	return entry.Seq
 }
 
@@ -427,7 +639,11 @@ func (m *Manager) recordCoWLandingFailure(ls *liveSwarm, taskName, workerName st
 	}
 	ls.mu.Lock()
 	defer ls.mu.Unlock()
-	if !ls.aggregate.Hydrated() {
+	m.recordCoWLandingFailureLocked(ls, taskName, workerName, gen, landErr, false)
+}
+
+func (m *Manager) recordCoWLandingFailureLocked(ls *liveSwarm, taskName, workerName string, gen uint64, landErr error, deferPersist bool) {
+	if ls == nil || landErr == nil || !ls.aggregate.Hydrated() {
 		return
 	}
 	var hc *workspacecow.HunkConflictError
@@ -478,7 +694,9 @@ func (m *Manager) recordCoWLandingFailure(ls *liveSwarm, taskName, workerName st
 	}
 	ls.aggregate.Touch(time.Now().UTC())
 	ls.dirtySet.MarkMeta()
-	m.scheduleDirtyFlushLocked(ls)
+	if !deferPersist {
+		m.scheduleDirtyFlushLocked(ls)
+	}
 }
 
 func (m *Manager) primarySwarmRepoDir(swarmID string) string {

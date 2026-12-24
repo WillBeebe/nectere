@@ -136,6 +136,7 @@ type LandingRequest struct {
 	SourceRef       string
 	BaseCommit      string
 	Patch           []byte
+	OwnedPaths      []string // optional; resolves sub-repo root when RepoDir is a multi-repo container
 	TouchedPaths    []string
 	DeletedPaths    []string
 
@@ -154,6 +155,8 @@ type LandingResult struct {
 	TaskName         string      `json:"task_name,omitempty"`
 	WorkerName       string      `json:"worker_name,omitempty"`
 	Generation       uint64      `json:"generation,omitempty"`
+	RepoRoot         string      `json:"repo_root,omitempty"`
+	SubRepoName      string      `json:"sub_repo_name,omitempty"`
 	Mode             LandingMode `json:"mode"`
 	PriorHEAD        string      `json:"prior_head"`
 	LandedCommit     string      `json:"landed_commit,omitempty"`
@@ -255,11 +258,42 @@ func (q *LandingQueue) Land(ctx context.Context, req LandingRequest) (*LandingRe
 	}
 	start := time.Now()
 	repoDir := strings.TrimSpace(req.RepoDir)
+	subRepoName := ""
+	if req.Workspace != nil && strings.TrimSpace(req.Workspace.SubRepoName) != "" {
+		subRepoName = strings.TrimSpace(req.Workspace.SubRepoName)
+	}
 	if repoDir == "" && req.Workspace != nil {
 		repoDir = req.Workspace.RepoRoot
 	}
 	if repoDir == "" {
 		return nil, fmt.Errorf("%w: RepoDir or Workspace is required", ErrInvalidRequest)
+	}
+	if !worktree.IsGitRepoDir(repoDir) {
+		if req.Workspace != nil && worktree.IsGitRepoDir(req.Workspace.RepoRoot) {
+			repoDir = req.Workspace.RepoRoot
+		} else {
+			candidates := req.OwnedPaths
+			if len(candidates) == 0 {
+				candidates = req.TouchedPaths
+			}
+			if len(candidates) == 0 && len(req.Patch) > 0 {
+				candidates = parsePatchTouchedPaths(req.Patch)
+			}
+			resolved, _, childName, _, isMulti, rErr := ResolveRepoDir(repoDir, candidates)
+			if rErr != nil {
+				return nil, rErr
+			}
+			if isMulti {
+				repoDir = resolved
+				if subRepoName == "" {
+					subRepoName = childName
+				}
+				if childName != "" {
+					req.TouchedPaths = stripSubRepoPrefixFromPaths(req.TouchedPaths, childName)
+					req.DeletedPaths = stripSubRepoPrefixFromPaths(req.DeletedPaths, childName)
+				}
+			}
+		}
 	}
 	mode := req.Mode
 	if mode == "" {
@@ -305,6 +339,8 @@ func (q *LandingQueue) Land(ctx context.Context, req LandingRequest) (*LandingRe
 			TaskName:     req.TaskName,
 			WorkerName:   req.WorkerName,
 			Generation:   req.Generation,
+			RepoRoot:     repoRoot,
+			SubRepoName:  subRepoName,
 			Mode:         mode,
 			PriorHEAD:    baseHEAD,
 			LandedCommit: baseHEAD,
@@ -384,6 +420,8 @@ func (q *LandingQueue) Land(ctx context.Context, req LandingRequest) (*LandingRe
 			TaskName:         req.TaskName,
 			WorkerName:       req.WorkerName,
 			Generation:       req.Generation,
+			RepoRoot:         repoRoot,
+			SubRepoName:      subRepoName,
 			Mode:             mode,
 			PriorHEAD:        baseHEAD,
 			LandedCommit:     baseHEAD,
@@ -427,6 +465,8 @@ func (q *LandingQueue) Land(ctx context.Context, req LandingRequest) (*LandingRe
 		TaskName:         req.TaskName,
 		WorkerName:       req.WorkerName,
 		Generation:       req.Generation,
+		RepoRoot:         repoRoot,
+		SubRepoName:      subRepoName,
 		Mode:             mode,
 		PriorHEAD:        baseHEAD,
 		LandedCommit:     landedCommit,
@@ -504,6 +544,18 @@ func (q *LandingQueue) applyThreeWayInStaging(ctx context.Context, stagingDir st
 
 	if applyErr != nil {
 		conflicts := q.collectHunkConflicts(ctx, stagingDir, combined, diff.TouchedPaths)
+		// Idempotent crash-recovery guard: if baseHEAD moved past diff.BaseCommit
+		// because this exact patch (including additions/deletions) was already
+		// landed before a prior crash, a reverse-apply check against clean HEAD
+		// succeeds and we can treat the landing as an idempotent empty-diff no-op.
+		if diff.BaseCommit != "" && baseHEAD != diff.BaseCommit && len(bytes.TrimSpace(diff.Patch)) > 0 {
+			if q.patchAlreadyPresentInHEAD(ctx, stagingDir, diff.Patch) {
+				return &stagingApplyOutcome{
+					touchedPaths: slices.Clone(diff.TouchedPaths),
+					deletedPaths: slices.Clone(diff.DeletedPaths),
+				}, nil
+			}
+		}
 		conflictPaths := make([]string, 0, len(conflicts))
 		for _, c := range conflicts {
 			conflictPaths = append(conflictPaths, c.Path)
@@ -978,6 +1030,33 @@ func parsePatchTouchedPaths(patch []byte) []string {
 		}
 	}
 	slices.Sort(out)
+	return out
+}
+
+func (q *LandingQueue) patchAlreadyPresentInHEAD(ctx context.Context, stagingDir string, patch []byte) bool {
+	if _, err := q.cow.runGit(ctx, stagingDir, nil, nil, "reset", "--hard", "-q", "HEAD"); err != nil {
+		return false
+	}
+	_, _ = q.cow.runGit(ctx, stagingDir, nil, nil, "clean", "-fdq")
+	_, err := q.cow.runGit(ctx, stagingDir, nil, patch, "apply", "--reverse", "--check", "--whitespace=nowarn")
+	return err == nil
+}
+
+func stripSubRepoPrefixFromPaths(paths []string, subRepoName string) []string {
+	if len(paths) == 0 || subRepoName == "" {
+		return paths
+	}
+	prefix := subRepoName + "/"
+	out := make([]string, 0, len(paths))
+	for _, raw := range paths {
+		p := filepath.ToSlash(strings.TrimSpace(raw))
+		p = strings.TrimPrefix(p, "./")
+		if p == subRepoName {
+			out = append(out, ".")
+			continue
+		}
+		out = append(out, strings.TrimPrefix(p, prefix))
+	}
 	return out
 }
 

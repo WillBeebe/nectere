@@ -1,0 +1,70 @@
+fari 2
+# Automatic workspace isolation mode policy (Phase 2).
+# Selects "cow" for single-repo write workers when the target host advertises
+# fuse_overlayfs, falls back to "worktree" when FUSE is unavailable, and keeps
+# "inherit" for read-only tasks, verifiers, non-worker roles, forked sessions,
+# non-git workspaces, and multi-repo spanning owned_paths.
+
+set valid_explicit "inherit worktree cow"
+
+decision select
+    input explicit_mode ""
+    input worker_like false
+    input is_verifier false
+    input read_only false
+    input has_fork_from false
+    input has_git_workspace false
+    input single_git_repo false
+    input spans_multi_repo false
+    input target_has_fuse_overlayfs false
+
+    explicit_valid = match explicit_mode
+        in valid_explicit -> true
+        _                 -> false
+    end
+
+    if explicit_mode != "" and explicit_mode != "auto"
+        if explicit_valid == false
+            deny because "unsupported explicit workspace mode"
+        else
+            match explicit_mode
+                "inherit"  -> grant "inherit" because "explicit workspace=inherit requested"
+                "worktree" -> grant "worktree" because "explicit workspace=worktree requested"
+                "cow"      -> grant "cow" because "explicit workspace=cow requested"
+                _          -> deny because "unsupported explicit workspace mode"
+            end
+        end
+    else
+        if is_verifier == true
+            grant "inherit" because "verifiers run read-only in inherit workspace"
+        else
+            if worker_like == false
+                grant "inherit" because "non-worker roles default to inherit workspace"
+            else
+                if read_only == true
+                    grant "inherit" because "read-only tasks default to inherit workspace"
+                else
+                    if has_fork_from == true
+                        grant "inherit" because "forked conversations require shared inherit workspace"
+                    else
+                        if spans_multi_repo == true
+                            grant "inherit" because "owned_paths span multiple git repositories"
+                        else
+                            if has_git_workspace == false or single_git_repo == false
+                                grant "inherit" because "workspace does not resolve to a single git repository"
+                            else
+                                if target_has_fuse_overlayfs == true
+                                    grant "cow" because "single-repo write worker on fuse_overlayfs host uses cow"
+                                else
+                                    grant "worktree" because "single-repo write worker falls back to worktree without fuse_overlayfs"
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+recourse as err
+    deny because err
+end

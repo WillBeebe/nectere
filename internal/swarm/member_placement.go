@@ -726,6 +726,211 @@ func lookupPeerHostKinds(peers []FederationPeerInfo, peerRef string) []string {
 	return nil
 }
 
+func lookupPeerAvailableTools(peers []FederationPeerInfo, peerRef string) ([]string, bool) {
+	ref := strings.TrimSpace(peerRef)
+	if ref == "" || len(peers) == 0 {
+		return nil, false
+	}
+	refLow := strings.ToLower(ref)
+	var prefixMatch []string
+	prefixHits := 0
+	for i := range peers {
+		p := &peers[i]
+		if strings.EqualFold(strings.TrimSpace(p.PeerNumber), ref) ||
+			strings.EqualFold(strings.TrimSpace(p.PeerShortID), ref) ||
+			(strings.TrimSpace(p.HostLabel) != "" && strings.EqualFold(strings.TrimSpace(p.HostLabel), ref)) ||
+			(strings.TrimSpace(p.ProfileName) != "" && strings.EqualFold(strings.TrimSpace(p.ProfileName), ref)) {
+			return slices.Clone(p.AvailableTools), true
+		}
+		if len(refLow) >= 6 && strings.HasPrefix(strings.ToLower(strings.TrimSpace(p.PeerNumber)), refLow) {
+			prefixMatch = p.AvailableTools
+			prefixHits++
+		}
+	}
+	if prefixHits == 1 {
+		return slices.Clone(prefixMatch), true
+	}
+	return nil, false
+}
+
+// WorkspaceModePlacementRequest describes inputs for resolving a member's
+// default workspace isolation mode ("cow" | "worktree" | "inherit") via the
+// compiled Fari workspace_mode_policy.
+type WorkspaceModePlacementRequest struct {
+	SwarmID       string
+	ExplicitMode  string
+	Role          string
+	TaskName      string
+	TaskPrefix    string
+	TaskNames     []string // optional batch tasks (e.g. from TurnLoop expansion)
+	ReadOnly      bool
+	HasForkFrom   bool
+	ScopedPaths   []string
+	ReadPaths     []string
+	TransportMode string // local | comlink | exec | auto
+	ComlinkPeer   string // target remote peer ref when TransportMode == TransportComlink
+	WorkspaceURIs []string
+	// TargetHasFuseOverlayFS overrides host fuse_overlayfs probing when non-nil
+	// (useful for tests or callers that already resolved target host capabilities).
+	TargetHasFuseOverlayFS *bool
+}
+
+// TargetHostHasFuseOverlayFS reports whether the target host advertises
+// "fuse_overlayfs" (via remote peer AvailableTools for Comlink targets, or
+// local live overlay support probe otherwise).
+func (m *Manager) TargetHostHasFuseOverlayFS(ctx context.Context, transportMode, comlinkPeer string) bool {
+	if strings.EqualFold(strings.TrimSpace(transportMode), TransportComlink) {
+		peerRef := strings.TrimSpace(comlinkPeer)
+		if peerRef == "" || m == nil {
+			return false
+		}
+		peers, ok := listOnlineFederationPeers(ctx, m.getFederationDispatcher())
+		if !ok {
+			return false
+		}
+		tools, found := lookupPeerAvailableTools(peers, peerRef)
+		return found && HostAdvertisesFuseOverlayFS(tools)
+	}
+	return LocalHostAdvertisesFuseOverlayFS(ctx)
+}
+
+// ResolveMemberWorkspaceMode evaluates the compiled Fari workspace_mode_policy
+// for member placement and TurnLoop worker expansion, replacing hardcoded
+// WorkspaceInherit defaults with single-repo auto-CoW ("cow" when the target
+// host advertises fuse_overlayfs, "worktree" fallback when FUSE is unavailable,
+// and "inherit" for read-only tasks, verifiers, forked sessions, or multi-repo
+// spanning owned_paths).
+func (m *Manager) ResolveMemberWorkspaceMode(ctx context.Context, req WorkspaceModePlacementRequest) WorkspaceModeDecision {
+	role := strings.ToLower(strings.TrimSpace(req.Role))
+	if role == "" {
+		role = RoleWorker
+	}
+	wsURIs := slices.Clone(req.WorkspaceURIs)
+	ownedPaths := slices.Clone(req.ScopedPaths)
+	readPaths := slices.Clone(req.ReadPaths)
+	readOnly := req.ReadOnly
+
+	if m != nil && strings.TrimSpace(req.SwarmID) != "" {
+		if ls, err := m.getLiveShallow(req.SwarmID); err == nil && ls != nil {
+			ls.mu.RLock()
+			if ls.aggregate.Hydrated() {
+				if len(wsURIs) == 0 {
+					wsURIs = slices.Clone(ls.aggregate.WorkspaceURIs())
+				}
+				if len(req.TaskNames) > 0 {
+					matched := 0
+					allRO := true
+					for _, rawTN := range req.TaskNames {
+						tn := strings.TrimSpace(rawTN)
+						if tn == "" {
+							continue
+						}
+						t := ls.aggregate.Task(sanitizeName(tn))
+						if t == nil {
+							t = ls.aggregate.Task(tn)
+						}
+						if t == nil {
+							continue
+						}
+						matched++
+						if !t.ReadOnly {
+							allRO = false
+						}
+						if len(req.ScopedPaths) == 0 {
+							for _, p := range t.OwnedPaths {
+								if !slices.Contains(ownedPaths, p) {
+									ownedPaths = append(ownedPaths, p)
+								}
+							}
+						}
+						for _, p := range t.ReadPaths {
+							if !slices.Contains(readPaths, p) {
+								readPaths = append(readPaths, p)
+							}
+						}
+					}
+					if matched > 0 && !readOnly {
+						readOnly = allRO
+					}
+				} else if strings.TrimSpace(req.TaskName) != "" || strings.TrimSpace(req.TaskPrefix) != "" {
+					tOwned, tRead, tRO := collectMemberTaskPathsLocked(&ls.aggregate, SpawnMemberRequest{
+						TaskName:    req.TaskName,
+						TaskPrefix:  req.TaskPrefix,
+						ScopedPaths: req.ScopedPaths,
+					})
+					if len(ownedPaths) == 0 {
+						ownedPaths = tOwned
+					}
+					for _, p := range tRead {
+						if !slices.Contains(readPaths, p) {
+							readPaths = append(readPaths, p)
+						}
+					}
+					if !readOnly {
+						readOnly = tRO
+					}
+				}
+			}
+			ls.mu.RUnlock()
+		}
+	}
+
+	targetHasFuse := false
+	if req.TargetHasFuseOverlayFS != nil {
+		targetHasFuse = *req.TargetHasFuseOverlayFS
+	} else {
+		targetHasFuse = m.TargetHostHasFuseOverlayFS(ctx, req.TransportMode, req.ComlinkPeer)
+	}
+
+	dec, err := EvaluateWorkspaceMode(WorkspaceModeInput{
+		ExplicitMode:           req.ExplicitMode,
+		Role:                   role,
+		ReadOnly:               readOnly,
+		HasForkFrom:            req.HasForkFrom,
+		WorkspaceDir:           firstLocalPathFromURIs(wsURIs),
+		OwnedPaths:             ownedPaths,
+		ReadPaths:              readPaths,
+		TargetHasFuseOverlayFS: targetHasFuse,
+	})
+	if err != nil {
+		return WorkspaceModeDecision{Mode: WorkspaceInherit, Reason: err.Error()}
+	}
+	return dec
+}
+
+// ResolveTaskWorkspaceModeLocked evaluates workspace_mode_policy for a single
+// task while the caller already holds ls.mu (performing no RPCs and never
+// re-locking ls.mu). Designed as the clean helper for TurnLoop readiness and
+// worker-expansion placement checks (e.g. turnloop_actions.go).
+func (m *Manager) ResolveTaskWorkspaceModeLocked(ls *liveSwarm, tk *TaskRecord, role string, targetHasFuse bool) WorkspaceModeDecision {
+	var (
+		wsDir      string
+		ownedPaths []string
+		readPaths  []string
+		readOnly   bool
+	)
+	if ls != nil && ls.aggregate.Hydrated() {
+		wsDir = firstLocalPathFromURIs(ls.aggregate.WorkspaceURIs())
+	}
+	if tk != nil {
+		ownedPaths = tk.OwnedPaths
+		readPaths = tk.ReadPaths
+		readOnly = tk.ReadOnly
+	}
+	dec, err := EvaluateWorkspaceMode(WorkspaceModeInput{
+		Role:                   role,
+		ReadOnly:               readOnly,
+		WorkspaceDir:           wsDir,
+		OwnedPaths:             ownedPaths,
+		ReadPaths:              readPaths,
+		TargetHasFuseOverlayFS: targetHasFuse,
+	})
+	if err != nil {
+		return WorkspaceModeDecision{Mode: WorkspaceInherit, Reason: err.Error()}
+	}
+	return dec
+}
+
 func peerHasHostKind(hostKinds []string, want string) bool {
 	normWant := NormalizeHostKind(want)
 	if normWant == "" {
@@ -1142,8 +1347,15 @@ func (m *Manager) resolveForkTarget(ctx context.Context, ls *liveSwarm, forkFrom
 	if strings.EqualFold(strings.TrimSpace(targetRole), RoleVerifier) {
 		return nil, fmt.Errorf("nexum witness independence violation: RoleVerifier cannot use fork_from=%q (verifiers must start with an independent context window)", forkFromName)
 	}
-	if targetWSMode == "" {
-		targetWSMode = WorkspaceInherit
+	if strings.TrimSpace(targetWSMode) == "" {
+		if dec, decErr := EvaluateWorkspaceMode(WorkspaceModeInput{
+			Role:        targetRole,
+			HasForkFrom: true,
+		}); decErr == nil && dec.Mode != "" {
+			targetWSMode = dec.Mode
+		} else {
+			targetWSMode = WorkspaceInherit
+		}
 	}
 
 	ls.mu.RLock()
@@ -1157,16 +1369,23 @@ func (m *Manager) resolveForkTarget(ctx context.Context, ls *liveSwarm, forkFrom
 	if forkRootConvID == "" {
 		forkRootConvID = forkConvID
 	}
-	srcWSMode := fm.WorkspaceMode
+	srcWSMode := strings.ToLower(strings.TrimSpace(fm.WorkspaceMode))
 	if srcWSMode == "" {
-		srcWSMode = WorkspaceInherit
+		if dec, decErr := EvaluateWorkspaceMode(WorkspaceModeInput{
+			Role:        fm.Role,
+			HasForkFrom: true,
+		}); decErr == nil && dec.Mode != "" {
+			srcWSMode = dec.Mode
+		} else {
+			srcWSMode = WorkspaceInherit
+		}
 	}
 	ls.mu.RUnlock()
 
-	// Reject cross-worktree forks (a newly spawned worktree or a worktree source
+	// Reject cross-worktree/cow forks (an isolated worktree or CoW workspace
 	// operates on a distinct working tree whose relative file paths/HEAD diverge).
-	if srcWSMode == WorkspaceWorktree || targetWSMode == WorkspaceWorktree {
-		return nil, fmt.Errorf("fork_from @%s (workspace=%s) cannot fork into different worktree workspace (workspace=%s)", normFrom, srcWSMode, targetWSMode)
+	if srcWSMode == WorkspaceWorktree || srcWSMode == WorkspaceCoW || targetWSMode == WorkspaceWorktree || targetWSMode == WorkspaceCoW {
+		return nil, fmt.Errorf("fork_from @%s (workspace=%s) cannot fork into different worktree/cow workspace (workspace=%s)", normFrom, srcWSMode, targetWSMode)
 	}
 
 	var stepIdx int32
