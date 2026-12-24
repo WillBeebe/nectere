@@ -4656,7 +4656,6 @@ func f5Impl_insert_sorted_root(f5Depth int, v_roots_702 []string, v_rk_703 strin
 						var _tmp_761 []string
 						_ = _tmp_761
 						_tmp_761 = f5Impl_push_str_64(f5Depth, v_acc_752, v_rk_703)
-						v_i_750 = v_i_750
 						v_inserted_751 = true
 						v_acc_752 = _tmp_761
 						continue f5Loop_753
@@ -4968,7 +4967,6 @@ func f5Impl_sorted_for_root(f5Depth int, v_cands_772 []W5FairCand, v_rk_773 stri
 									var _tmp_847 []int64
 									_ = _tmp_847
 									_tmp_847 = f5Impl_push_i64_64(f5Depth, v_acc_838, v_idx_786)
-									v_j_836 = v_j_836
 									v_did_837 = true
 									v_acc_838 = _tmp_847
 									continue f5Loop_839
@@ -5186,7 +5184,6 @@ func f5Impl_insert_sorted_i64(f5Depth int, v_xs_861 []int64, v_v_862 int64) []in
 						var _tmp_902 []int64
 						_ = _tmp_902
 						_tmp_902 = f5Impl_push_i64_64(f5Depth, v_acc_893, v_v_862)
-						v_i_891 = v_i_891
 						v_did_892 = true
 						v_acc_893 = _tmp_902
 						continue f5Loop_894

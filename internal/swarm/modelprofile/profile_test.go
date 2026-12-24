@@ -361,6 +361,7 @@ func TestActiveConcurrency(t *testing.T) {
 }
 
 func TestModelProfileHasZeroInternalSwarmDependency(t *testing.T) {
+	const allowedProfW5 = "github.com/WillBeebe/nectere/v2/internal/swarm/modelprofile/internal/profw5"
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -379,8 +380,33 @@ func TestModelProfileHasZeroInternalSwarmDependency(t *testing.T) {
 			if err != nil {
 				t.Fatalf("Unquote(%s): %v", spec.Path.Value, err)
 			}
+			if imp == allowedProfW5 {
+				continue
+			}
 			if strings.Contains(imp, "internal/swarm") || strings.Contains(imp, "github.com/WillBeebe/nectere/v2") {
 				t.Fatalf("%s imports %q; modelprofile must remain a pure zero-internal-dependency value/loader package", entry.Name(), imp)
+			}
+		}
+	}
+	subEntries, err := os.ReadDir(filepath.Join("internal", "profw5"))
+	if err != nil {
+		t.Fatalf("ReadDir(internal/profw5): %v", err)
+	}
+	for _, entry := range subEntries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".go") || strings.HasSuffix(entry.Name(), "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, filepath.Join("internal", "profw5", entry.Name()), nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("ParseFile(internal/profw5/%s): %v", entry.Name(), err)
+		}
+		for _, spec := range file.Imports {
+			imp, err := strconv.Unquote(spec.Path.Value)
+			if err != nil {
+				t.Fatalf("Unquote(internal/profw5/%s): %v", entry.Name(), err)
+			}
+			if strings.Contains(imp, ".") || imp == "unsafe" || imp == "C" {
+				t.Fatalf("internal/profw5/%s imports non-stdlib package %q", entry.Name(), imp)
 			}
 		}
 	}

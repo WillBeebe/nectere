@@ -6566,7 +6566,6 @@ func f5Impl_detect_graph_cycle(f5Depth int, v_num_nodes_1110 int64, v_row_start_
 									var _cArg_1204 []int64 = v_col_1155
 									var _cArg_1205 []int64 = v_st_n_1156
 									var _cArg_1206 []int64 = v_next_st_e_1194
-									v_sp_1154 = v_sp_1154
 									v_col_1155 = _cArg_1204
 									v_st_n_1156 = _cArg_1205
 									v_st_e_1157 = _cArg_1206
@@ -6620,7 +6619,6 @@ func f5Impl_detect_graph_cycle(f5Depth int, v_num_nodes_1110 int64, v_row_start_
 									var _cArg_1218 []int64 = v_col_1155
 									var _cArg_1219 []int64 = v_st_n_1156
 									var _cArg_1220 []int64 = v_next_st_e_1194
-									v_sp_1154 = v_sp_1154
 									v_col_1155 = _cArg_1218
 									v_st_n_1156 = _cArg_1219
 									v_st_e_1157 = _cArg_1220

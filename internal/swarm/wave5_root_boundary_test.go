@@ -35,10 +35,10 @@ func TestWave5Polw5AndHostw5Boundaries(t *testing.T) {
 	if plan, err := polw5.TryAppEvalLookupAliasPlan("MODEL_PLACEHOLDER_"); err != nil || plan.HasShort || plan.HasMPrefixed {
 		t.Fatalf("TryAppEvalLookupAliasPlan(bare prefix) = (%+v, %v), want no short and no re-prefix", plan, err)
 	}
-	if plan, err := polw5.TryAppEvalLookupAliasPlan("MODEL_PLACEHOLDER_M7"); err != nil || !plan.HasShort || plan.ShortUpper != "M7" || plan.HasMPrefixed {
+	if plan, err := polw5.TryAppEvalLookupAliasPlan(testPlaceholderEnum("M7")); err != nil || !plan.HasShort || plan.ShortUpper != "M7" || plan.HasMPrefixed {
 		t.Fatalf("TryAppEvalLookupAliasPlan(M7) = (%+v, %v)", plan, err)
 	}
-	if plan, err := polw5.TryAppEvalLookupAliasPlan("M7"); err != nil || !plan.HasMPrefixed || plan.MPrefixed != "MODEL_PLACEHOLDER_M7" {
+	if plan, err := polw5.TryAppEvalLookupAliasPlan("M7"); err != nil || !plan.HasMPrefixed || plan.MPrefixed != testPlaceholderEnum("M7") {
 		t.Fatalf("TryAppEvalLookupAliasPlan(short M7) = (%+v, %v)", plan, err)
 	}
 
