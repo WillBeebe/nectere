@@ -472,3 +472,10 @@ func fari_DecideModelFamily_encodeASCII(s string) []uint16 {
 	}
 	return out
 }
+
+func fari_DecideModelFamily_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
+	}
+	return []uint16{0}
+}

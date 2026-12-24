@@ -879,7 +879,10 @@ func ReportStallForRacer(ctx context.Context, mgr *Manager, req RacerStallReport
 
 	existingCount := 1
 	if ls != nil && req.SpawnBackups {
-		_ = mgr.lockHydrated(ls)
+		if hErr := mgr.lockHydrated(ls); hErr != nil {
+			res.Triggered = false
+			return res, fmt.Errorf("hydrate swarm for racer backup spawn: %w", hErr)
+		}
 		for _, t := range ls.aggregate.Tasks() {
 			if t != nil && t.Name != taskName && strings.EqualFold(strings.TrimSpace(t.SpeculativeGroup), specGroup) {
 				existingCount++

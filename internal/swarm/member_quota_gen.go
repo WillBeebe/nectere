@@ -250,6 +250,21 @@ func fari_DecideMemberQuota_validateText(s string) error {
 	return nil
 }
 
+func fari_DecideMemberQuota_encodeASCII(s string) []uint16 {
+	if len(s) == 0 {
+		return []uint16{}
+	}
+	out := make([]uint16, 0, 2*len(s))
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch < 32 || ch > 126 {
+			ch = '?'
+		}
+		out = append(out, uint16(ch>>4), uint16(ch&15))
+	}
+	return out
+}
+
 func fari_DecideMemberQuota_encodeBool(b bool) []uint16 {
 	if b {
 		return []uint16{1}

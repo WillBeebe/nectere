@@ -93,6 +93,7 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 	flash := resolveCanonicalTestModel("flash-next", 95, false, future)
 	complexM := resolveCanonicalTestModel(swarm.ModelForCostTier(swarm.CostTierComplex), 85, false, future)
 	proMax := resolveCanonicalTestModel("pro-next", 60, false, future)
+	opusMedium := resolveCanonicalTestModel("opus-medium", 60, false, future)
 	opusHigh := resolveCanonicalTestModel("opus-high", 60, false, future)
 
 	ls := newMockLS(fullRunnerTestCatalog(60, false)...)
@@ -108,7 +109,7 @@ func TestRunnerCascade_AutoTiersAndLiteSpillover(t *testing.T) {
 		{"auto:complex", swarm.RoleWorker, []string{flash.ModelEnum, complexM.ModelEnum}},
 		{"auto:critical", swarm.RoleWorker, []string{proMax.ModelEnum}},
 		{"auto", swarm.RoleWorker, []string{proMax.ModelEnum, complexM.ModelEnum}},
-		{"auto", swarm.RoleVerifier, []string{opusHigh.ModelEnum}},
+		{"auto", swarm.RoleVerifier, []string{opusMedium.ModelEnum, opusHigh.ModelEnum}},
 		{"flash-lite", swarm.RoleWorker, []string{lite.ModelEnum}},
 	} {
 		res, _, err := mgr.resolveModelWithCascade(ctx, tc.req, tc.role, 0, "", "")

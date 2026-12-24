@@ -65,6 +65,7 @@ type CascadeRequest struct {
 	MidTaskTaper             bool // true only during post-edit mid-task downward tapering
 	OnCriticalCutVertex      bool
 	IsRework                 bool
+	ReadOnly                 bool
 	Phase2E1TreatmentGranted bool
 }
 
@@ -901,6 +902,7 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 		diff := AssessTaskDifficulty(TaskDifficultyInput{
 			OwnedPaths:            req.OwnedPaths,
 			ReadPaths:             req.ReadPaths,
+			ReadOnly:              req.ReadOnly,
 			DistinctSubreposCount: req.DistinctPkgs,
 			DepFanOut:             req.DownstreamCount,
 			GraphDifficultyPrior:  req.GraphDifficultyPrior,

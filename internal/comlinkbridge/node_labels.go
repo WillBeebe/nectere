@@ -120,11 +120,6 @@ func loadOperatorNodeConfig(now time.Time) *operatorNodeConfig {
 	if path == "" {
 		return nil
 	}
-	if snap := c.snapshot.Load(); snap != nil && c.path == path {
-		if elapsed := now.Sub(c.checked); elapsed >= 0 && elapsed < nodeLabelsReloadEvery {
-			return snap
-		}
-	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if snap := c.snapshot.Load(); snap != nil && c.path == path {

@@ -659,6 +659,7 @@ type phase2CascadeTaskContext struct {
 	DistinctPkgs        int
 	OnCriticalCutVertex bool
 	IsRework            bool
+	ReadOnly            bool
 }
 
 func captureCascadeTaskContextLocked(ls *liveSwarm, taskName string, mem *MemberRecord) phase2CascadeTaskContext {
@@ -693,6 +694,7 @@ func captureCascadeTaskContextLocked(ls *liveSwarm, taskName string, mem *Member
 	out.GraphDifficultyPrio = tr.GraphDifficultyPrior
 	out.Generation = int(tr.Generation)
 	out.DistinctPkgs = countDistinctPathDirs(tr.OwnedPaths)
+	out.ReadOnly = tr.ReadOnly
 	out.IsRework = tr.Generation > 1 || (mem != nil && mem.AnnealBlockedGen > 0 && tr.Generation <= mem.AnnealBlockedGen)
 	dagSnap := &SwarmSnapshot{Tasks: ls.aggregate.Tasks(), TaskOrder: ls.aggregate.TaskOrder()}
 	_, _, critRem, onCrit, fanOut, transFan := computeTaskStartDAGMetricsLocked(dagSnap, tr.Name)
@@ -720,6 +722,7 @@ func populateCascadePhase2Fields(req *CascadeRequest, m *Manager, fallbackSwarmI
 	req.DistinctPkgs = tc.DistinctPkgs
 	req.OnCriticalCutVertex = tc.OnCriticalCutVertex
 	req.IsRework = tc.IsRework
+	req.ReadOnly = tc.ReadOnly
 	req.Phase2Mode = p2Exp.Mode
 	req.Phase2ExperimentID = p2Exp.ExperimentID
 	req.Phase2Arm = p2Exp.Arm

@@ -721,6 +721,13 @@ func fari_ClassifyTaskTier_encodeASCII(s string) []uint16 {
 	return out
 }
 
+func fari_ClassifyTaskTier_encodeBool(b bool) []uint16 {
+	if b {
+		return []uint16{1}
+	}
+	return []uint16{0}
+}
+
 func fari_ClassifyTaskTier_anyInMap(s string, m map[string]struct{}) bool {
 	i, n := 0, len(s)
 	for i < n {

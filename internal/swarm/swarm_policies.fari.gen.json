@@ -31,6 +31,26 @@
       "func": "DecideCostTierUpgrade",
       "route": "/upgrade",
       "output": "cost_tier_upgrade_gen.go"
+    },
+    {
+      "source": "task_schedule_policy.fari",
+      "func": "DecideTaskSchedule",
+      "output": "task_schedule_policy_gen.go"
+    },
+    {
+      "source": "workspace_mode_policy.fari",
+      "func": "WorkspaceModePolicy",
+      "output": "workspace_mode_policy_gen.go"
+    },
+    {
+      "source": "quota_turn_guard.fari",
+      "func": "QuotaTurnGuard",
+      "output": "quota_turn_guard_gen.go"
+    },
+    {
+      "source": "racer_policy.fari",
+      "func": "RacerPolicy",
+      "output": "racer_policy_gen.go"
     }
   ]
 }
