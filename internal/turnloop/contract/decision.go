@@ -6,6 +6,9 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/decw5"
 )
 
 // Dimension identifies one of the eight mandatory evaluation dimensions checked
@@ -136,7 +139,23 @@ func (e EightDispositions) Validate() error {
 
 // HasUnknown reports whether any of the eight dimensions returned unknown.
 func (e EightDispositions) HasUnknown() bool {
-	for _, d := range e.Slice() {
+	items := e.Slice()
+	statuses := make([]string, len(items))
+	allFit := true
+	for i, d := range items {
+		s := string(d.Status)
+		if len(s) > 32 || !utf8.ValidString(s) {
+			allFit = false
+			break
+		}
+		statuses[i] = s
+	}
+	if allFit {
+		if unk, err := decw5.TryDispositionsHasUnknown(statuses); err == nil {
+			return unk
+		}
+	}
+	for _, d := range items {
 		if d.Status == DispositionUnknown {
 			return true
 		}
@@ -346,6 +365,9 @@ func (s SplitSpec) Validate() error {
 	); !res.Ok {
 		return contractErr(res.ErrCode, res.Msg)
 	}
+	if ok, err := validateSplitChildrenDecW5(s); ok {
+		return err
+	}
 	seenNames := map[string]struct{}{s.ParentTaskName: {}}
 	seenSlots := make(map[string]struct{}, len(s.Children))
 	seenPaths := make(map[string]string)
@@ -382,7 +404,80 @@ func (s SplitSpec) Validate() error {
 	return nil
 }
 
+func validateSplitChildrenDecW5(s SplitSpec) (bool, error) {
+	if len(s.Children) > 64 || len(s.ParentTaskName) > 256 || len(s.JoinTaskName) > 256 ||
+		!utf8.ValidString(s.ParentTaskName) || !utf8.ValidString(s.JoinTaskName) {
+		return false, nil
+	}
+	childrenIn := make([]decw5.SplitChildIn, len(s.Children))
+	writePathsIn := make([]decw5.SplitWritePathIn, 0, len(s.Children))
+	type wpMeta struct {
+		childName string
+		norm      string
+	}
+	wpMetaList := make([]wpMeta, 0, len(s.Children))
+	for i, c := range s.Children {
+		if len(c.ChildTaskName) > 256 || len(c.IsolatedOutputSlot) > 256 ||
+			!utf8.ValidString(c.ChildTaskName) || !utf8.ValidString(c.IsolatedOutputSlot) {
+			return false, nil
+		}
+		childrenIn[i] = decw5.SplitChildIn{
+			HasRequiredFields: strings.TrimSpace(c.ChildTaskName) != "" &&
+				strings.TrimSpace(c.InputPinDigest) != "" &&
+				strings.TrimSpace(c.IsolatedOutputSlot) != "" &&
+				strings.TrimSpace(c.AcceptanceCriteria) != "",
+			ChildTaskName:      c.ChildTaskName,
+			IsolatedOutputSlot: c.IsolatedOutputSlot,
+		}
+		for _, wp := range c.WritePaths {
+			if len(writePathsIn) >= 128 {
+				return false, nil
+			}
+			norm := strings.Trim(strings.TrimSpace(wp), "/")
+			if len(norm) > 512 || !utf8.ValidString(norm) {
+				return false, nil
+			}
+			writePathsIn = append(writePathsIn, decw5.SplitWritePathIn{
+				ChildIndex: int64(i),
+				NormPath:   norm,
+				IsEmpty:    norm == "",
+			})
+			wpMetaList = append(wpMetaList, wpMeta{childName: c.ChildTaskName, norm: norm})
+		}
+	}
+	res, err := decw5.TryValidateSplitChildren(s.ParentTaskName, s.JoinTaskName, childrenIn, writePathsIn)
+	if err != nil {
+		return false, nil
+	}
+	if res.Ok {
+		return true, nil
+	}
+	i1, i2 := int(res.BadIndex), int(res.BadIndex2)
+	switch res.Msg {
+	case "missing_required":
+		return true, fmt.Errorf("%w: split child[%d] missing required fields", ErrInvalidDecision, i1)
+	case "join_cycle":
+		return true, fmt.Errorf("%w: split child %q cycles with join task", ErrActionDependencyCycle, s.Children[i1].ChildTaskName)
+	case "dup_child":
+		return true, fmt.Errorf("%w: duplicate split child %q", ErrInvalidDecision, s.Children[i1].ChildTaskName)
+	case "dup_slot":
+		return true, fmt.Errorf("%w: duplicate isolated_output_slot %q", ErrInvalidDecision, s.Children[i1].IsolatedOutputSlot)
+	case "empty_write_path":
+		return true, fmt.Errorf("%w: empty write path in split child %q", ErrInvalidDecision, s.Children[i1].ChildTaskName)
+	case "path_overlap":
+		return true, fmt.Errorf("%w: split child %q write path %q overlaps %q (%q)",
+			ErrIncompatibleActions, wpMetaList[i1].childName, wpMetaList[i1].norm, wpMetaList[i2].childName, wpMetaList[i2].norm)
+	default:
+		return true, contractErr(res.ErrCode, res.Msg)
+	}
+}
+
 func pathsOverlap(a, b string) bool {
+	if len(a) <= 512 && len(b) <= 512 && utf8.ValidString(a) && utf8.ValidString(b) {
+		if overlap, err := decw5.TryPathsOverlap(a, b); err == nil {
+			return overlap
+		}
+	}
 	return a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
@@ -492,48 +587,29 @@ func (a Action) Validate() error {
 // ValidateActionCompatibility checks uniqueness, acyclicity of dependencies,
 // and pairwise Fari compatibility across all actions targeting the same subject.
 func ValidateActionCompatibility(actions []Action) error {
-	byID := make(map[string]Action, len(actions))
-	for _, a := range actions {
+	idxByID := make(map[string]int, len(actions))
+	ids := make([]string, len(actions))
+	allIDsFit := len(actions) <= 64
+	for i, a := range actions {
 		if err := a.Validate(); err != nil {
 			return err
 		}
-		if _, dup := byID[a.ActionID]; dup {
+		if _, dup := idxByID[a.ActionID]; dup {
 			return fmt.Errorf("%w: duplicate action_id %q", ErrInvalidDecision, a.ActionID)
 		}
-		byID[a.ActionID] = a
+		idxByID[a.ActionID] = i
+		ids[i] = a.ActionID
+		if len(a.ActionID) > 128 || !utf8.ValidString(a.ActionID) {
+			allIDsFit = false
+		}
 	}
 
-	// Detect missing or cyclic dependencies via DFS color marking.
-	const (
-		unvisited = 0
-		visiting  = 1
-		visited   = 2
-	)
-	state := make(map[string]int, len(actions))
-	var visit func(id string) error
-	visit = func(id string) error {
-		switch state[id] {
-		case visiting:
-			return fmt.Errorf("%w: cycle involving %q", ErrActionDependencyCycle, id)
-		case visited:
-			return nil
-		}
-		state[id] = visiting
-		for _, dep := range byID[id].DependsOnActions {
-			if _, ok := byID[dep]; !ok {
-				return fmt.Errorf("%w: action %q depends on unknown action %q", ErrActionDependencyCycle, id, dep)
-			}
-			if err := visit(dep); err != nil {
-				return err
-			}
-		}
-		state[id] = visited
-		return nil
-	}
-	for _, a := range actions {
-		if err := visit(a.ActionID); err != nil {
+	if ok, err := checkActionDAGDecW5(actions, ids, idxByID, allIDsFit); ok {
+		if err != nil {
 			return err
 		}
+	} else if err := checkActionDAGFallback(actions, idxByID); err != nil {
+		return err
 	}
 
 	// Pairwise compatibility across every shared subject key (deterministic key order).
@@ -573,6 +649,78 @@ func ValidateActionCompatibility(actions []Action) error {
 	return nil
 }
 
+func checkActionDAGDecW5(actions []Action, ids []string, idxByID map[string]int, allIDsFit bool) (bool, error) {
+	if !allIDsFit {
+		return false, nil
+	}
+	edges := make([]decw5.ActionDepEdge, 0, len(actions))
+	for i, a := range actions {
+		for _, dep := range a.DependsOnActions {
+			depIdx, ok := idxByID[dep]
+			if !ok {
+				return true, fmt.Errorf("%w: action %q depends on unknown action %q", ErrActionDependencyCycle, a.ActionID, dep)
+			}
+			if len(edges) >= 256 {
+				return false, nil
+			}
+			edges = append(edges, decw5.ActionDepEdge{FromIdx: int64(i), ToIdx: int64(depIdx)})
+		}
+	}
+	res, err := decw5.TryCheckActionIdsAndCycles(ids, edges)
+	if err != nil {
+		return false, nil
+	}
+	if res.Ok {
+		return true, nil
+	}
+	idx := int(res.BadIndex)
+	switch res.Msg {
+	case "dup_action_id":
+		return true, fmt.Errorf("%w: duplicate action_id %q", ErrInvalidDecision, actions[idx].ActionID)
+	case "cycle":
+		return true, fmt.Errorf("%w: cycle involving %q", ErrActionDependencyCycle, actions[idx].ActionID)
+	default:
+		return true, contractErr(res.ErrCode, res.Msg)
+	}
+}
+
+func checkActionDAGFallback(actions []Action, idxByID map[string]int) error {
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[string]int, len(actions))
+	var visit func(idx int) error
+	visit = func(idx int) error {
+		id := actions[idx].ActionID
+		switch state[id] {
+		case visiting:
+			return fmt.Errorf("%w: cycle involving %q", ErrActionDependencyCycle, id)
+		case visited:
+			return nil
+		}
+		state[id] = visiting
+		for _, dep := range actions[idx].DependsOnActions {
+			depIdx, ok := idxByID[dep]
+			if !ok {
+				return fmt.Errorf("%w: action %q depends on unknown action %q", ErrActionDependencyCycle, id, dep)
+			}
+			if err := visit(depIdx); err != nil {
+				return err
+			}
+		}
+		state[id] = visited
+		return nil
+	}
+	for i := range actions {
+		if err := visit(i); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // SortActionsForExecution returns a deterministically ordered copy of actions
 // matching Revision 5 §1.3 phase priority, breaking ties by ActionID.
 func SortActionsForExecution(actions []Action) ([]Action, error) {
@@ -581,12 +729,27 @@ func SortActionsForExecution(actions []Action) ([]Action, error) {
 	}
 	out := slices.Clone(actions)
 	ranks := make(map[string]int, len(out))
-	for _, a := range out {
+	items := make([]decw5.ActionSortItem, len(out))
+	canF5 := len(out) <= 64
+	for i, a := range out {
 		r, err := a.Kind.PhaseRank()
 		if err != nil {
 			return nil, err
 		}
 		ranks[a.ActionID] = r
+		if len(a.ActionID) > 128 || !utf8.ValidString(a.ActionID) {
+			canF5 = false
+		}
+		items[i] = decw5.ActionSortItem{OrigIdx: int64(i), PhaseRank: int64(r), ActionId: a.ActionID}
+	}
+	if canF5 {
+		if order, err := decw5.TrySortActionIndices(items); err == nil && len(order) == len(out) {
+			sorted := make([]Action, len(out))
+			for i, idx := range order {
+				sorted[i] = out[idx]
+			}
+			return sorted, nil
+		}
 	}
 	slices.SortStableFunc(out, func(a, b Action) int {
 		if ra, rb := ranks[a.ActionID], ranks[b.ActionID]; ra != rb {
@@ -604,25 +767,25 @@ func SortActionsForExecution(actions []Action) ([]Action, error) {
 // non-turn trigger containing all eight dispositions and zero or more
 // compatible actions (Revision 5 §5:251,259).
 type DecisionBatch struct {
-	SchemaVersion          string            `json:"schema_version"`
-	VocabularyVersion      string            `json:"vocabulary_version"`
-	VocabularyDigest       string            `json:"vocabulary_digest"`
-	DecisionID             string            `json:"decision_id"`
-	SnapshotID             string            `json:"snapshot_id"`
-	SnapshotDigest         string            `json:"snapshot_digest"`
-	TriggerEventID         string            `json:"trigger_event_id"`
-	SwarmID                string            `json:"swarm_id"`
-	PolicyVersion          string            `json:"policy_version"`
-	Fallback               bool              `json:"fallback,omitempty"`
-	FallbackReason         ReasonCode        `json:"fallback_reason,omitempty"`
-	Dispositions           EightDispositions `json:"dispositions"`
-	TargetActive           int               `json:"target_active"`
-	ExpectedWorkforceRev   uint64            `json:"expected_workforce_rev"`
-	ExpectedDemandRev      uint64            `json:"expected_demand_rev"`
-	ExpectedPlanHead       string            `json:"expected_plan_head"`
-	Actions                []Action          `json:"actions,omitempty"`
-	NoChangeReason         ReasonCode        `json:"no_change_reason,omitempty"`
-	NoChangeExplanation    string            `json:"no_change_explanation,omitempty"`
+	SchemaVersion          string               `json:"schema_version"`
+	VocabularyVersion      string               `json:"vocabulary_version"`
+	VocabularyDigest       string               `json:"vocabulary_digest"`
+	DecisionID             string               `json:"decision_id"`
+	SnapshotID             string               `json:"snapshot_id"`
+	SnapshotDigest         string               `json:"snapshot_digest"`
+	TriggerEventID         string               `json:"trigger_event_id"`
+	SwarmID                string               `json:"swarm_id"`
+	PolicyVersion          string               `json:"policy_version"`
+	Fallback               bool                 `json:"fallback,omitempty"`
+	FallbackReason         ReasonCode           `json:"fallback_reason,omitempty"`
+	Dispositions           EightDispositions    `json:"dispositions"`
+	TargetActive           int                  `json:"target_active"`
+	ExpectedWorkforceRev   uint64               `json:"expected_workforce_rev"`
+	ExpectedDemandRev      uint64               `json:"expected_demand_rev"`
+	ExpectedPlanHead       string               `json:"expected_plan_head"`
+	Actions                []Action             `json:"actions,omitempty"`
+	NoChangeReason         ReasonCode           `json:"no_change_reason,omitempty"`
+	NoChangeExplanation    string               `json:"no_change_explanation,omitempty"`
 	UnusedSlotsExplanation string               `json:"unused_slots_explanation,omitempty"`
 	Deliberation           *DeliberationSummary `json:"deliberation,omitempty"`
 	EvaluatedAt            time.Time            `json:"evaluated_at"`
@@ -651,10 +814,17 @@ func (b DecisionBatch) Validate() error {
 	if err := ValidateActionCompatibility(b.Actions); err != nil {
 		return err
 	}
-	if b.Dispositions.HasUnknown() || b.Fallback {
-		for _, a := range b.Actions {
-			if a.Params.Speculation != nil || a.Kind == ActionSplitTask || a.Kind == ActionMergeTasks || a.Kind == ActionProposeSettlement {
-				return fmt.Errorf("%w: action %s (%s) forbidden on unknown disposition or degraded fallback", ErrInvalidDecision, a.ActionID, a.Kind)
+	hasUnknown := b.Dispositions.HasUnknown()
+	if hasUnknown || b.Fallback {
+		if ok, err := checkDecisionBatchSafetyDecW5(hasUnknown, b.Fallback, b.Actions); ok {
+			if err != nil {
+				return err
+			}
+		} else {
+			for _, a := range b.Actions {
+				if a.Params.Speculation != nil || a.Kind == ActionSplitTask || a.Kind == ActionMergeTasks || a.Kind == ActionProposeSettlement {
+					return fmt.Errorf("%w: action %s (%s) forbidden on unknown disposition or degraded fallback", ErrInvalidDecision, a.ActionID, a.Kind)
+				}
 			}
 		}
 	}
@@ -821,7 +991,13 @@ type DecisionCard struct {
 
 // ValidatePublicSafe enforces Revision 5 §§8.2 and 8.5 privacy rules on c.
 func (c DecisionCard) ValidatePublicSafe() error {
-	if strings.TrimSpace(c.DecisionID) == "" || !c.Phase.Valid() || strings.TrimSpace(c.PolicyVersion) == "" {
+	if res, err := decw5.TryValidateDecisionCardHeader(
+		strings.TrimSpace(c.DecisionID) != "", c.Phase.Valid(), strings.TrimSpace(c.PolicyVersion) != "",
+	); err == nil {
+		if !res.Ok {
+			return contractErr(res.ErrCode, res.Msg)
+		}
+	} else if strings.TrimSpace(c.DecisionID) == "" || !c.Phase.Valid() || strings.TrimSpace(c.PolicyVersion) == "" {
 		return fmt.Errorf("%w: incomplete decision card metadata", ErrInvalidDecision)
 	}
 	if err := c.Workforce.Validate(); err != nil {
@@ -830,9 +1006,36 @@ func (c DecisionCard) ValidatePublicSafe() error {
 	if err := c.Dispositions.Validate(); err != nil {
 		return err
 	}
-	for rc, cnt := range c.BlockerCounts {
-		if !rc.Valid() || cnt < 0 {
-			return fmt.Errorf("%w: invalid blocker count (%q=%d)", ErrInvalidDecision, rc, cnt)
+	if len(c.BlockerCounts) > 0 && len(c.BlockerCounts) <= 128 {
+		keys := make([]string, 0, len(c.BlockerCounts))
+		for rc := range c.BlockerCounts {
+			keys = append(keys, string(rc))
+		}
+		slices.Sort(keys)
+		in := make([]decw5.BlockerCountIn, len(keys))
+		for i, k := range keys {
+			rc := ReasonCode(k)
+			in[i] = decw5.BlockerCountIn{ReasonValid: rc.Valid(), Count: int64(c.BlockerCounts[rc])}
+		}
+		if res, err := decw5.TryValidateBlockerCounts(in); err == nil {
+			if !res.Ok {
+				rc := ReasonCode(keys[res.BadIndex])
+				return fmt.Errorf("%w: invalid blocker count (%q=%d)", ErrInvalidDecision, rc, c.BlockerCounts[rc])
+			}
+			keys = nil
+		}
+		if keys != nil {
+			for rc, cnt := range c.BlockerCounts {
+				if !rc.Valid() || cnt < 0 {
+					return fmt.Errorf("%w: invalid blocker count (%q=%d)", ErrInvalidDecision, rc, cnt)
+				}
+			}
+		}
+	} else {
+		for rc, cnt := range c.BlockerCounts {
+			if !rc.Valid() || cnt < 0 {
+				return fmt.Errorf("%w: invalid blocker count (%q=%d)", ErrInvalidDecision, rc, cnt)
+			}
 		}
 	}
 	for i, line := range c.ActionSummary {
@@ -902,7 +1105,32 @@ func validateOpaqueToken(field, val string) error {
 	return nil
 }
 
-// ValidatePublicText rejects raw host paths, email addresses, swarm IDs, or
+func checkDecisionBatchSafetyDecW5(hasUnknown, fallback bool, actions []Action) (bool, error) {
+	if len(actions) > 128 {
+		return false, nil
+	}
+	in := make([]decw5.BatchActionSafetyIn, len(actions))
+	for i, a := range actions {
+		k := string(a.Kind)
+		if len(k) > 32 || !utf8.ValidString(k) {
+			return false, nil
+		}
+		in[i] = decw5.BatchActionSafetyIn{
+			HasSpeculation: a.Params.Speculation != nil,
+			Kind:           k,
+		}
+	}
+	res, err := decw5.TryValidateDecisionBatchSafety(hasUnknown, fallback, in)
+	if err != nil {
+		return false, nil
+	}
+	if res.Ok {
+		return true, nil
+	}
+	a := actions[res.BadIndex]
+	return true, fmt.Errorf("%w: action %s (%s) forbidden on unknown disposition or degraded fallback", ErrInvalidDecision, a.ActionID, a.Kind)
+}
+
 // control characters in operator-facing text fields via Fari 5 AppValidatePublicText.
 func ValidatePublicText(field, text string) error {
 	c := contractClampStr(text, 512)

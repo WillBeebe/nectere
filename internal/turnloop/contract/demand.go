@@ -3,8 +3,11 @@ package contract
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/resw5"
 )
 
 // DefaultWaitAgingInterval is the frozen v1 continuous runnable wait interval
@@ -32,12 +35,33 @@ type DemandSpec struct {
 // Validate checks demand bounds and monotonic revision fields via Fari 5.
 func (d DemandSpec) Validate() error {
 	sum, badProf := 0, false
-	for pid, cnt := range d.ProfileCounts {
-		if strings.TrimSpace(pid) == "" || cnt < 0 {
-			badProf = true
-			break
+	if len(d.ProfileCounts) > 0 && len(d.ProfileCounts) <= 128 {
+		keys := make([]string, 0, len(d.ProfileCounts))
+		for pid := range d.ProfileCounts {
+			keys = append(keys, pid)
 		}
-		sum += cnt
+		slices.Sort(keys)
+		entries := make([]resw5.ProfileCountEntry, len(keys))
+		for i, pid := range keys {
+			entries[i] = resw5.ProfileCountEntry{
+				ValidKey: strings.TrimSpace(pid) != "",
+				Count:    int64(d.ProfileCounts[pid]),
+			}
+		}
+		if agg, err := resw5.TryAggregateProfileCounts(entries); err == nil {
+			if !agg.Ok {
+				if agg.ErrCode == "overflow" {
+					return contractErr(agg.ErrCode, agg.Msg)
+				}
+				badProf = true
+			} else {
+				sum = int(agg.Sum)
+			}
+		} else {
+			sum, badProf = fallbackProfileCounts(d.ProfileCounts)
+		}
+	} else if len(d.ProfileCounts) > 128 {
+		sum, badProf = fallbackProfileCounts(d.ProfileCounts)
 	}
 	res := AppValidateDemandSpecCore(
 		strings.TrimSpace(d.PoolID) != "" && strings.TrimSpace(d.SwarmID) != "" && strings.TrimSpace(d.RootSwarmID) != "",
@@ -48,6 +72,18 @@ func (d DemandSpec) Validate() error {
 		return contractErr(res.ErrCode, res.Msg)
 	}
 	return nil
+}
+
+func fallbackProfileCounts(counts map[string]int) (int, bool) {
+	sum, badProf := 0, false
+	for pid, cnt := range counts {
+		if strings.TrimSpace(pid) == "" || cnt < 0 {
+			badProf = true
+			break
+		}
+		sum += cnt
+	}
+	return sum, badProf
 }
 
 // Digest returns a canonical SHA-256 digest over the substantive demand fields
@@ -221,6 +257,12 @@ func (p ContentionPolicy) ExpansionScore(cpuUsedFrac, memUsedFrac float64, effec
 }
 
 func validateFiniteFloat(_ string, v float64) error {
+	if res, err := resw5.TryValidateFiniteFraction(v); err == nil {
+		if !res.Ok {
+			return contractErr(res.ErrCode, res.Msg)
+		}
+		return nil
+	}
 	if v != v || v > 1.7976931348623157e+308 || v < -1.7976931348623157e+308 {
 		return fmt.Errorf("%w: non-finite fraction", ErrInvalidDecision)
 	}

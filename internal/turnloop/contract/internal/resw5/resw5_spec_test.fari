@@ -1,0 +1,20 @@
+generator gen_res_counts
+    kind int_range
+    output Int64
+    min_int -10
+    max_int 1000
+end
+
+property resw5_nonneg_usage
+    forall v: Int64 from gen_res_counts
+    invariant prop_usage_nonneg(v)
+    max_cases 32
+    shrink_max_steps 8
+end
+
+scenario resw5_smoke
+    entry spec_resw5_smoke
+    seed 1
+    event at 0ms call 1
+    assert smoke_pass spec_resw5_smoke(1) == true "resw5 baseline checks pass"
+end

@@ -5,6 +5,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/decw5"
 )
 
 // EvidenceRef is an opaque, privacy-safe reference to a verified artifact,
@@ -94,14 +97,33 @@ func (o CogitoObservation) Validate() error {
 	if err := o.Progress.Validate(); err != nil {
 		return err
 	}
-	if !o.Blocker.Valid() {
-		return fmt.Errorf("%w: unknown blocker kind %q", ErrInvalidEvent, o.Blocker)
-	}
-	if o.BlockerReason != "" && !o.BlockerReason.Valid() {
-		return fmt.Errorf("%w: unknown blocker reason %q", ErrInvalidEvent, o.BlockerReason)
-	}
-	if o.SmallerProfileFeasible && strings.TrimSpace(o.SuggestedProfileID) == "" {
-		return fmt.Errorf("%w: smaller_profile_feasible requires suggested_profile_id", ErrInvalidEvent)
+	if res, err := decw5.TryValidateCogitoHeader(
+		o.Blocker.Valid(),
+		o.BlockerReason == "",
+		o.BlockerReason.Valid(),
+		o.SmallerProfileFeasible,
+		strings.TrimSpace(o.SuggestedProfileID) != "",
+	); err == nil {
+		if !res.Ok {
+			switch res.Msg {
+			case "bad_blocker":
+				return fmt.Errorf("%w: unknown blocker kind %q", ErrInvalidEvent, o.Blocker)
+			case "bad_blocker_reason":
+				return fmt.Errorf("%w: unknown blocker reason %q", ErrInvalidEvent, o.BlockerReason)
+			default:
+				return contractErr(res.ErrCode, res.Msg)
+			}
+		}
+	} else {
+		if !o.Blocker.Valid() {
+			return fmt.Errorf("%w: unknown blocker kind %q", ErrInvalidEvent, o.Blocker)
+		}
+		if o.BlockerReason != "" && !o.BlockerReason.Valid() {
+			return fmt.Errorf("%w: unknown blocker reason %q", ErrInvalidEvent, o.BlockerReason)
+		}
+		if o.SmallerProfileFeasible && strings.TrimSpace(o.SuggestedProfileID) == "" {
+			return fmt.Errorf("%w: smaller_profile_feasible requires suggested_profile_id", ErrInvalidEvent)
+		}
 	}
 	if o.MissingFactRef != "" {
 		if err := validateOpaqueToken("missing_fact_ref", o.MissingFactRef); err != nil {
@@ -118,6 +140,12 @@ func (o CogitoObservation) Validate() error {
 
 // HasBlocker reports whether o carries an explicit non-none local blocker.
 func (o CogitoObservation) HasBlocker() bool {
+	s := string(o.Blocker)
+	if len(s) <= 64 && utf8.ValidString(s) {
+		if ok, err := decw5.TryCogitoHasBlocker(s); err == nil {
+			return ok
+		}
+	}
 	return o.Blocker != "" && o.Blocker != BlockerNone
 }
 
@@ -276,17 +304,37 @@ func (t *TurnSequenceTracker) Observe(ev TurnEvent) (SequenceObserveResult, erro
 	defer t.mu.Unlock()
 
 	dk := ev.DedupeKey()
-	if _, dup := t.seen[dk]; dup {
+	_, isDup := t.seen[dk]
+	sk := ev.StreamKey()
+	prev := t.lastSeq[sk]
+
+	if out, err := decw5.TryObserveTurnSequence(isDup, prev, ev.MonotonicSeq, t.missingGaps); err == nil && !out.Overflow {
+		if !isDup {
+			t.seen[dk] = struct{}{}
+			if out.RecordSeq {
+				t.lastSeq[sk] = out.NextLastSeq
+				t.missingGaps = out.NextMissingGaps
+			}
+		}
+		return SequenceObserveResult{
+			Duplicate:    out.Duplicate,
+			OutOfOrder:   out.OutOfOrder,
+			GapDetected:  out.GapDetected,
+			ExpectedSeq:  out.ExpectedSeq,
+			ObservedSeq:  out.ObservedSeq,
+			MissingCount: out.MissingCount,
+		}, nil
+	}
+
+	if isDup {
 		return SequenceObserveResult{
 			Duplicate:   true,
-			ExpectedSeq: t.lastSeq[ev.StreamKey()] + 1,
+			ExpectedSeq: prev + 1,
 			ObservedSeq: ev.MonotonicSeq,
 		}, nil
 	}
 	t.seen[dk] = struct{}{}
 
-	sk := ev.StreamKey()
-	prev := t.lastSeq[sk]
 	expected := prev + 1
 	res := SequenceObserveResult{
 		ExpectedSeq: expected,

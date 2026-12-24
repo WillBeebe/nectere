@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/decw5"
 )
 
 // DeliberationPolicySourceSHA256 returns the exact SHA-256 digest of
@@ -70,11 +73,20 @@ type PairRejection struct {
 
 // Validate checks required fields, closed rejection reason, and public safety.
 func (p PairRejection) Validate() error {
-	if strings.TrimSpace(p.TaskName) == "" {
-		return fmt.Errorf("%w: pair_rejection requires task_name", ErrInvalidDecision)
-	}
-	if !p.Reason.Valid() {
-		return fmt.Errorf("%w: pair_rejection has invalid reason %q", ErrInvalidDecision, p.Reason)
+	if res, err := decw5.TryValidatePairRejection(strings.TrimSpace(p.TaskName) != "", p.Reason.Valid()); err == nil {
+		if !res.Ok {
+			if res.Msg == "invalid_reason" {
+				return fmt.Errorf("%w: pair_rejection has invalid reason %q", ErrInvalidDecision, p.Reason)
+			}
+			return contractErr(res.ErrCode, res.Msg)
+		}
+	} else {
+		if strings.TrimSpace(p.TaskName) == "" {
+			return fmt.Errorf("%w: pair_rejection requires task_name", ErrInvalidDecision)
+		}
+		if !p.Reason.Valid() {
+			return fmt.Errorf("%w: pair_rejection has invalid reason %q", ErrInvalidDecision, p.Reason)
+		}
 	}
 	if p.Detail != "" {
 		if err := ValidatePublicText("pair_rejection.detail", p.Detail); err != nil {
@@ -98,6 +110,9 @@ type CandidateEligibility struct {
 // HasEligibleWorker reports whether at least one compatible idle worker can
 // currently claim this task and the task race was not already won elsewhere.
 func (c CandidateEligibility) HasEligibleWorker() bool {
+	if ok, err := decw5.TryCandidateHasEligibleWorker(c.RaceWonElsewhere, int64(len(c.EligibleWorkers))); err == nil {
+		return ok
+	}
 	return !c.RaceWonElsewhere && len(c.EligibleWorkers) > 0
 }
 
@@ -115,15 +130,37 @@ func (c CandidateEligibility) Clone() CandidateEligibility {
 
 // Validate checks task identity, race consistency, and every rejected pair.
 func (c CandidateEligibility) Validate() error {
-	if strings.TrimSpace(c.TaskName) == "" {
-		return fmt.Errorf("%w: candidate_eligibility requires task_name", ErrInvalidDecision)
+	validatedWorkers := false
+	if len(c.EligibleWorkers) <= 128 {
+		nonblank := make([]bool, len(c.EligibleWorkers))
+		for i, w := range c.EligibleWorkers {
+			nonblank[i] = strings.TrimSpace(w) != ""
+		}
+		if res, err := decw5.TryValidateCandidateEligibility(strings.TrimSpace(c.TaskName) != "", c.RaceWonElsewhere, nonblank); err == nil {
+			if !res.Ok {
+				switch res.Msg {
+				case "race_and_workers":
+					return fmt.Errorf("%w: candidate_eligibility for %q cannot report both race_won_elsewhere and eligible_workers", ErrInvalidDecision, c.TaskName)
+				case "empty_worker":
+					return fmt.Errorf("%w: candidate_eligibility.%s.eligible_workers[%d] cannot be empty", ErrInvalidDecision, c.TaskName, res.BadIndex)
+				default:
+					return contractErr(res.ErrCode, res.Msg)
+				}
+			}
+			validatedWorkers = true
+		}
 	}
-	if c.RaceWonElsewhere && len(c.EligibleWorkers) > 0 {
-		return fmt.Errorf("%w: candidate_eligibility for %q cannot report both race_won_elsewhere and eligible_workers", ErrInvalidDecision, c.TaskName)
-	}
-	for i, w := range c.EligibleWorkers {
-		if strings.TrimSpace(w) == "" {
-			return fmt.Errorf("%w: candidate_eligibility.%s.eligible_workers[%d] cannot be empty", ErrInvalidDecision, c.TaskName, i)
+	if !validatedWorkers {
+		if strings.TrimSpace(c.TaskName) == "" {
+			return fmt.Errorf("%w: candidate_eligibility requires task_name", ErrInvalidDecision)
+		}
+		if c.RaceWonElsewhere && len(c.EligibleWorkers) > 0 {
+			return fmt.Errorf("%w: candidate_eligibility for %q cannot report both race_won_elsewhere and eligible_workers", ErrInvalidDecision, c.TaskName)
+		}
+		for i, w := range c.EligibleWorkers {
+			if strings.TrimSpace(w) == "" {
+				return fmt.Errorf("%w: candidate_eligibility.%s.eligible_workers[%d] cannot be empty", ErrInvalidDecision, c.TaskName, i)
+			}
 		}
 	}
 	for i, pr := range c.RejectedPairs {
@@ -155,11 +192,20 @@ type DeliberationPassTrace struct {
 
 // Validate checks pass bounds, opaque tokens, and non-negative latency.
 func (t DeliberationPassTrace) Validate() error {
-	if t.PassIndex < 1 {
-		return fmt.Errorf("%w: deliberation pass_index must be >= 1, got %d", ErrInvalidDecision, t.PassIndex)
-	}
-	if strings.TrimSpace(t.QuestionKind) == "" {
-		return fmt.Errorf("%w: deliberation pass %d requires question_kind", ErrInvalidDecision, t.PassIndex)
+	if res, err := decw5.TryValidateDelibPassTrace(int64(t.PassIndex), strings.TrimSpace(t.QuestionKind) != "", 0); err == nil {
+		if !res.Ok {
+			if res.Msg == "bad_pass_index" {
+				return fmt.Errorf("%w: deliberation pass_index must be >= 1, got %d", ErrInvalidDecision, t.PassIndex)
+			}
+			return fmt.Errorf("%w: deliberation pass %d requires question_kind", ErrInvalidDecision, t.PassIndex)
+		}
+	} else {
+		if t.PassIndex < 1 {
+			return fmt.Errorf("%w: deliberation pass_index must be >= 1, got %d", ErrInvalidDecision, t.PassIndex)
+		}
+		if strings.TrimSpace(t.QuestionKind) == "" {
+			return fmt.Errorf("%w: deliberation pass %d requires question_kind", ErrInvalidDecision, t.PassIndex)
+		}
 	}
 	if err := validateOpaqueToken("deliberation_pass.question_kind", t.QuestionKind); err != nil {
 		return err
@@ -178,6 +224,12 @@ func (t DeliberationPassTrace) Validate() error {
 		if err := validateOpaqueToken("deliberation_pass.stop_reason", t.StopReason); err != nil {
 			return err
 		}
+	}
+	if res, err := decw5.TryValidateDelibPassTrace(1, true, t.LatencyNs); err == nil {
+		if !res.Ok {
+			return fmt.Errorf("%w: deliberation pass %d latency_ns cannot be negative (%d)", ErrInvalidDecision, t.PassIndex, t.LatencyNs)
+		}
+		return nil
 	}
 	if t.LatencyNs < 0 {
 		return fmt.Errorf("%w: deliberation pass %d latency_ns cannot be negative (%d)", ErrInvalidDecision, t.PassIndex, t.LatencyNs)
@@ -211,14 +263,27 @@ func (s *DeliberationSummary) Clone() *DeliberationSummary {
 // Validate checks depth consistency, strictly increasing pass indices, and
 // public-safety constraints on operator-visible summary text.
 func (s DeliberationSummary) Validate() error {
-	if s.Depth < 0 {
-		return fmt.Errorf("%w: deliberation depth cannot be negative (%d)", ErrInvalidDecision, s.Depth)
-	}
-	if len(s.Passes) > 0 && s.Depth < len(s.Passes) {
-		return fmt.Errorf("%w: deliberation depth (%d) cannot be less than pass trace count (%d)", ErrInvalidDecision, s.Depth, len(s.Passes))
-	}
-	if s.ChallengeChanged && s.Depth < 2 {
-		return fmt.Errorf("%w: challenge_changed requires deliberation depth >= 2 (got %d)", ErrInvalidDecision, s.Depth)
+	if res, err := decw5.TryValidateDelibSummaryHeader(int64(s.Depth), int64(len(s.Passes)), s.ChallengeChanged); err == nil {
+		if !res.Ok {
+			switch res.Msg {
+			case "neg_depth":
+				return fmt.Errorf("%w: deliberation depth cannot be negative (%d)", ErrInvalidDecision, s.Depth)
+			case "depth_lt_passes":
+				return fmt.Errorf("%w: deliberation depth (%d) cannot be less than pass trace count (%d)", ErrInvalidDecision, s.Depth, len(s.Passes))
+			case "challenge_lt_2":
+				return fmt.Errorf("%w: challenge_changed requires deliberation depth >= 2 (got %d)", ErrInvalidDecision, s.Depth)
+			}
+		}
+	} else {
+		if s.Depth < 0 {
+			return fmt.Errorf("%w: deliberation depth cannot be negative (%d)", ErrInvalidDecision, s.Depth)
+		}
+		if len(s.Passes) > 0 && s.Depth < len(s.Passes) {
+			return fmt.Errorf("%w: deliberation depth (%d) cannot be less than pass trace count (%d)", ErrInvalidDecision, s.Depth, len(s.Passes))
+		}
+		if s.ChallengeChanged && s.Depth < 2 {
+			return fmt.Errorf("%w: challenge_changed requires deliberation depth >= 2 (got %d)", ErrInvalidDecision, s.Depth)
+		}
 	}
 	if s.TriggeredBy != "" {
 		if err := ValidatePublicText("deliberation.triggered_by", s.TriggeredBy); err != nil {
@@ -235,11 +300,20 @@ func (s DeliberationSummary) Validate() error {
 		if err := p.Validate(); err != nil {
 			return fmt.Errorf("deliberation.passes[%d]: %w", i, err)
 		}
-		if p.PassIndex <= prevPass {
-			return fmt.Errorf("%w: deliberation pass_index must strictly increase (got %d after %d)", ErrInvalidDecision, p.PassIndex, prevPass)
-		}
-		if p.PassIndex > s.Depth {
-			return fmt.Errorf("%w: deliberation pass_index (%d) exceeds depth (%d)", ErrInvalidDecision, p.PassIndex, s.Depth)
+		if res, err := decw5.TryValidateDelibPassStep(int64(p.PassIndex), int64(prevPass), int64(s.Depth)); err == nil {
+			if !res.Ok {
+				if res.Msg == "non_increasing_pass" {
+					return fmt.Errorf("%w: deliberation pass_index must strictly increase (got %d after %d)", ErrInvalidDecision, p.PassIndex, prevPass)
+				}
+				return fmt.Errorf("%w: deliberation pass_index (%d) exceeds depth (%d)", ErrInvalidDecision, p.PassIndex, s.Depth)
+			}
+		} else {
+			if p.PassIndex <= prevPass {
+				return fmt.Errorf("%w: deliberation pass_index must strictly increase (got %d after %d)", ErrInvalidDecision, p.PassIndex, prevPass)
+			}
+			if p.PassIndex > s.Depth {
+				return fmt.Errorf("%w: deliberation pass_index (%d) exceeds depth (%d)", ErrInvalidDecision, p.PassIndex, s.Depth)
+			}
 		}
 		prevPass = p.PassIndex
 	}
@@ -270,11 +344,25 @@ func (b *BlockerOverlay) Clone() *BlockerOverlay {
 // Validate checks that b names a real non-none blocker, valid reason code, and
 // privacy-safe opaque missing_fact_ref when present.
 func (b BlockerOverlay) Validate() error {
-	if !b.Blocker.Valid() || b.Blocker == BlockerNone {
-		return fmt.Errorf("%w: blocker_overlay requires a non-none valid blocker kind, got %q", ErrInvalidDecision, b.Blocker)
+	blk := string(b.Blocker)
+	if len(blk) <= 64 && utf8.ValidString(blk) {
+		if res, err := decw5.TryValidateBlockerOverlayCore(blk, b.Blocker.Valid(), b.Reason.Valid()); err == nil {
+			if !res.Ok {
+				if res.Msg == "invalid_blocker" {
+					return fmt.Errorf("%w: blocker_overlay requires a non-none valid blocker kind, got %q", ErrInvalidDecision, b.Blocker)
+				}
+				return fmt.Errorf("%w: blocker_overlay has invalid reason %q", ErrInvalidDecision, b.Reason)
+			}
+			blk = ""
+		}
 	}
-	if !b.Reason.Valid() {
-		return fmt.Errorf("%w: blocker_overlay has invalid reason %q", ErrInvalidDecision, b.Reason)
+	if blk != "" || len(string(b.Blocker)) > 64 || !utf8.ValidString(string(b.Blocker)) {
+		if !b.Blocker.Valid() || b.Blocker == BlockerNone {
+			return fmt.Errorf("%w: blocker_overlay requires a non-none valid blocker kind, got %q", ErrInvalidDecision, b.Blocker)
+		}
+		if !b.Reason.Valid() {
+			return fmt.Errorf("%w: blocker_overlay has invalid reason %q", ErrInvalidDecision, b.Reason)
+		}
 	}
 	if b.MissingFactRef != "" {
 		if err := validateOpaqueToken("blocker_overlay.missing_fact_ref", b.MissingFactRef); err != nil {
@@ -294,6 +382,14 @@ func ClaimCountPtr(n int) *int {
 // IsZeroClaimNoOp reports whether r explicitly represents a zero-claim no-op
 // (either via ZeroClaimNoOp or an explicit ActualClaimedCount of 0).
 func (r ActionResult) IsZeroClaimNoOp() bool {
+	hasClaimed := r.ActualClaimedCount != nil
+	var claimed int64
+	if hasClaimed {
+		claimed = int64(*r.ActualClaimedCount)
+	}
+	if ok, err := decw5.TryIsZeroClaimNoOp(hasClaimed, claimed, r.ZeroClaimNoOp); err == nil {
+		return ok
+	}
 	return r.ZeroClaimNoOp || (r.ActualClaimedCount != nil && *r.ActualClaimedCount == 0)
 }
 
@@ -316,6 +412,12 @@ const (
 // ShouldChallenge reports whether a authorizes spending a targeted Challenge
 // pass (pass 2) instead of committing after pass 1.
 func (a DeliberationTriggerAction) ShouldChallenge() bool {
+	s := string(a)
+	if len(s) <= 64 && utf8.ValidString(s) {
+		if ok, err := decw5.TryDelibTriggerShouldChallenge(s); err == nil {
+			return ok
+		}
+	}
 	switch a {
 	case DeliberationTriggerChallengePriorZeroClaim,
 		DeliberationTriggerChallengeEligibility,
@@ -367,6 +469,12 @@ const (
 
 // ShouldStop reports whether deliberation must stop before starting another pass.
 func (a DeliberationStopAction) ShouldStop() bool {
+	s := string(a)
+	if len(s) <= 64 && utf8.ValidString(s) {
+		if ok, err := decw5.TryDelibStopShouldStop(s); err == nil {
+			return ok
+		}
+	}
 	return a != DeliberationContinue
 }
 
@@ -408,6 +516,12 @@ const (
 // DispositionStatus vocabulary. Both unknown and unknown_with_blocker map to
 // DispositionUnknown so speculative graph mutations and settlement stay blocked.
 func (o ScopedProgressOutcome) DispositionStatus() DispositionStatus {
+	s := string(o)
+	if len(s) <= 64 && utf8.ValidString(s) {
+		if st, err := decw5.TryScopedProgressDispositionStatus(s); err == nil {
+			return DispositionStatus(st)
+		}
+	}
 	switch o {
 	case ScopedProgressKeep:
 		return DispositionKeep
@@ -423,6 +537,12 @@ func (o ScopedProgressOutcome) DispositionStatus() DispositionStatus {
 // PreserveBlockerOverlay reports whether callers should attach a BlockerOverlay
 // alongside DispositionUnknown so local blocker diagnostics are never discarded.
 func (o ScopedProgressOutcome) PreserveBlockerOverlay() bool {
+	s := string(o)
+	if len(s) <= 64 && utf8.ValidString(s) {
+		if ok, err := decw5.TryScopedProgressPreserveOverlay(s); err == nil {
+			return ok
+		}
+	}
 	return o == ScopedProgressUnknownWithBlocker
 }
 
@@ -466,6 +586,9 @@ type ScopedCoverageAssessment struct {
 // AssessScopedCoverage determines whether coverage gaps apply to the triggering
 // event's runtime, member role, and phase rather than an unrelated driver.
 func AssessScopedCoverage(phase TurnPhase, ev *TurnEvent, coverage []DriverCoverageStatus) ScopedCoverageAssessment {
+	if out, ok := assessScopedCoverageDecW5(phase, ev, coverage); ok {
+		return out
+	}
 	isNonTurn := phase.IsNonTurnTrigger()
 	if ev != nil && ev.Phase.IsNonTurnTrigger() {
 		isNonTurn = true
@@ -556,4 +679,61 @@ func driverSupportsPhase(dc DriverCoverageStatus, phase TurnPhase) bool {
 	default:
 		return true
 	}
+}
+
+func fitUTF8Bound(s string, maxBytes int) bool {
+	return len(s) <= maxBytes && utf8.ValidString(s)
+}
+
+func assessScopedCoverageDecW5(phase TurnPhase, ev *TurnEvent, coverage []DriverCoverageStatus) (ScopedCoverageAssessment, bool) {
+	if len(coverage) > 128 || !fitUTF8Bound(string(phase), 32) {
+		return ScopedCoverageAssessment{}, false
+	}
+	in := decw5.ScopedCoverageIn{
+		Phase:          string(phase),
+		PhaseIsNonTurn: phase.IsNonTurnTrigger(),
+		Coverage:       make([]decw5.DriverCoverageIn, len(coverage)),
+	}
+	if ev != nil {
+		if !fitUTF8Bound(string(ev.Phase), 32) || !fitUTF8Bound(string(ev.Runtime), 32) ||
+			!fitUTF8Bound(string(ev.MemberRole), 32) || !fitUTF8Bound(string(ev.CoverageGapReason), 64) {
+			return ScopedCoverageAssessment{}, false
+		}
+		in.HasEv = true
+		in.EvPhase = string(ev.Phase)
+		in.EvPhaseValid = ev.Phase.Valid()
+		in.EvPhaseIsNonTurn = ev.Phase.IsNonTurnTrigger()
+		in.EvRuntime = string(ev.Runtime)
+		in.EvMemberRole = string(ev.MemberRole)
+		in.EvMissingHook = ev.MissingHook
+		in.EvGapReason = string(ev.CoverageGapReason)
+		in.EvGapReasonValid = ev.CoverageGapReason.Valid()
+	}
+	for i, dc := range coverage {
+		if !fitUTF8Bound(string(dc.Runtime), 32) || !fitUTF8Bound(string(dc.MemberRole), 32) || !fitUTF8Bound(string(dc.GapReason), 64) {
+			return ScopedCoverageAssessment{}, false
+		}
+		in.Coverage[i] = decw5.DriverCoverageIn{
+			Runtime:          string(dc.Runtime),
+			MemberRole:       string(dc.MemberRole),
+			SupportsPreTurn:  dc.SupportsPreTurn,
+			SupportsPostTurn: dc.SupportsPostTurn,
+			SupportsFailure:  dc.SupportsFailure,
+			SupportsCancel:   dc.SupportsCancel,
+			CoverageGap:      dc.CoverageGap,
+			GapReason:        string(dc.GapReason),
+			GapReasonValid:   dc.GapReason.Valid(),
+		}
+	}
+	out, err := decw5.TryAssessScopedCoverage(in)
+	if err != nil {
+		return ScopedCoverageAssessment{}, false
+	}
+	return ScopedCoverageAssessment{
+		IsNonTurnTrigger:   out.IsNonTurnTrigger,
+		EventCoverageKnown: out.EventCoverageKnown,
+		ScopedCoverageGap:  out.ScopedCoverageGap,
+		GlobalCoverageGap:  out.GlobalCoverageGap,
+		GapReason:          ReasonCode(out.GapReason),
+	}, true
 }

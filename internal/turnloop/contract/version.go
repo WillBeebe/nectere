@@ -16,6 +16,9 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
+
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract/internal/resw5"
 )
 
 const (
@@ -352,6 +355,11 @@ const (
 
 // Valid reports whether m is a valid authority mode.
 func (m AuthorityMode) Valid() bool {
+	if len(m) <= 32 && utf8.ValidString(string(m)) {
+		if ok, err := resw5.TryAuthorityModeValid(string(m)); err == nil {
+			return ok
+		}
+	}
 	return m == AuthorityAutoApply || m == AuthorityProposalOnly
 }
 
@@ -449,13 +457,36 @@ func VocabularyDigest() string {
 // vocabulary digest commitments. Empty digest skips digest pinning only when
 // requireDigest is false.
 func CheckVersionCompatibility(schema, vocab, digest string, requireDigest bool) error {
+	wantDigest := VocabularyDigest()
+	if len(schema) <= 64 && utf8.ValidString(schema) &&
+		len(vocab) <= 64 && utf8.ValidString(vocab) &&
+		len(digest) <= 128 && utf8.ValidString(digest) {
+		if res, err := resw5.TryCheckVersionCompatibility(
+			schema, SchemaVersion, vocab, VocabularyVersion, digest, wantDigest, requireDigest,
+		); err == nil {
+			if res.Ok {
+				return nil
+			}
+			switch res.Msg {
+			case "schema":
+				return fmt.Errorf("%w: got %q, want %q", ErrIncompatibleSchema, schema, SchemaVersion)
+			case "vocab":
+				return fmt.Errorf("%w: got %q, want %q", ErrIncompatibleVocabulary, vocab, VocabularyVersion)
+			case "missing_digest":
+				return fmt.Errorf("%w: missing vocabulary digest (want %s)", ErrIncompatibleVocabulary, wantDigest)
+			case "digest_mismatch":
+				return fmt.Errorf("%w: digest %q does not match %q", ErrIncompatibleVocabulary, digest, wantDigest)
+			default:
+				return contractErr(res.ErrCode, res.Msg)
+			}
+		}
+	}
 	if schema != SchemaVersion {
 		return fmt.Errorf("%w: got %q, want %q", ErrIncompatibleSchema, schema, SchemaVersion)
 	}
 	if vocab != VocabularyVersion {
 		return fmt.Errorf("%w: got %q, want %q", ErrIncompatibleVocabulary, vocab, VocabularyVersion)
 	}
-	wantDigest := VocabularyDigest()
 	if digest == "" {
 		if requireDigest {
 			return fmt.Errorf("%w: missing vocabulary digest (want %s)", ErrIncompatibleVocabulary, wantDigest)
