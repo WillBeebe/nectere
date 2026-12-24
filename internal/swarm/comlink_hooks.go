@@ -134,28 +134,30 @@ type RemoteHostPicker interface {
 
 // RemoteHostProfileRequest mirrors comlinkbridge.TaskProfile without introducing a reverse dependency.
 type RemoteHostProfileRequest struct {
-	SwarmID              string         `json:"swarm_id,omitempty"`
-	TaskName             string         `json:"task_name,omitempty"`
-	TaskKind             string         `json:"task_kind,omitempty"` // llm_worker | verifier | build_test | gate_witness
-	HeavyCompute         bool           `json:"heavy_compute,omitempty"`
-	PlacementPolicy      string         `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
-	PreferredRole        string         `json:"preferred_role,omitempty"`   // general | worker | verifier_farm | edge
-	PreferredHostKind    string         `json:"preferred_host_kind,omitempty"`
-	RequiredHostKind     string         `json:"required_host_kind,omitempty"`
-	RequiredCapabilities []string       `json:"required_capabilities,omitempty"`
-	ModelFamily          string         `json:"model_family,omitempty"`
-	ModelBucket          string         `json:"model_bucket,omitempty"`
-	RepoFP               string         `json:"repo_fp,omitempty"`
-	StickyPeer           string         `json:"sticky_peer,omitempty"`
-	RequireGitRef        bool           `json:"require_git_ref,omitempty"`
-	MinFreeSlots         int            `json:"min_free_slots,omitempty"`
-	MinAvailRAMBytes     uint64         `json:"min_avail_ram_bytes,omitempty"`
-	MaxStaleness         time.Duration  `json:"max_staleness,omitempty"`
-	LocalUnderPressure   bool           `json:"local_under_pressure,omitempty"`
-	ReserveSlotKey       string         `json:"reserve_slot_key,omitempty"`
-	SpreadBatch          bool           `json:"spread_batch,omitempty"`
-	AntiAffinity         string         `json:"anti_affinity,omitempty"`
-	AvoidPeerCounts      map[string]int `json:"avoid_peer_counts,omitempty"`
+	SwarmID               string         `json:"swarm_id,omitempty"`
+	TaskName              string         `json:"task_name,omitempty"`
+	TaskPrefix            string         `json:"task_prefix,omitempty"`
+	TaskKind              string         `json:"task_kind,omitempty"` // llm_worker | verifier | build_test | gate_witness
+	HeavyCompute          bool           `json:"heavy_compute,omitempty"`
+	ExplicitLightOverride bool           `json:"explicit_light_override,omitempty"`
+	PlacementPolicy       string         `json:"placement_policy,omitempty"` // local_only | auto_resource | prefer_mesh | mesh_only
+	PreferredRole         string         `json:"preferred_role,omitempty"`   // general | worker | verifier_farm | edge
+	PreferredHostKind     string         `json:"preferred_host_kind,omitempty"`
+	RequiredHostKind      string         `json:"required_host_kind,omitempty"`
+	RequiredCapabilities  []string       `json:"required_capabilities,omitempty"`
+	ModelFamily           string         `json:"model_family,omitempty"`
+	ModelBucket           string         `json:"model_bucket,omitempty"`
+	RepoFP                string         `json:"repo_fp,omitempty"`
+	StickyPeer            string         `json:"sticky_peer,omitempty"`
+	RequireGitRef         bool           `json:"require_git_ref,omitempty"`
+	MinFreeSlots          int            `json:"min_free_slots,omitempty"`
+	MinAvailRAMBytes      uint64         `json:"min_avail_ram_bytes,omitempty"`
+	MaxStaleness          time.Duration  `json:"max_staleness,omitempty"`
+	LocalUnderPressure    bool           `json:"local_under_pressure,omitempty"`
+	ReserveSlotKey        string         `json:"reserve_slot_key,omitempty"`
+	SpreadBatch           bool           `json:"spread_batch,omitempty"`
+	AntiAffinity          string         `json:"anti_affinity,omitempty"`
+	AvoidPeerCounts       map[string]int `json:"avoid_peer_counts,omitempty"`
 	// PeerStandingDeltas carries advisory Fides standing deltas keyed by peer ID
 	// (clamped to [-150..+150]; soft ranking only — never blocks mesh_only or hard selectors).
 	PeerStandingDeltas map[string]int64 `json:"peer_standing_deltas,omitempty"`
@@ -665,26 +667,31 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 	if m == nil {
 		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "swarm_manager_nil"}, errors.New("swarm manager unavailable")
 	}
+	return m.selectHostForTaskProfileWithDispatcher(m.getFederationDispatcher(), req)
+}
+
+func (m *Manager) selectHostForTaskProfileWithDispatcher(disp FederationDispatcher, req RemoteHostProfileRequest) (RemoteHostProfileSelection, error) {
+	if m == nil {
+		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "swarm_manager_nil"}, errors.New("swarm manager unavailable")
+	}
 
 	rawPolicy := strings.TrimSpace(req.PlacementPolicy)
+	taskName := strings.TrimSpace(req.TaskName)
+	taskPrefix := strings.TrimSpace(req.TaskPrefix)
 	var taskSnap *TaskRecord
-	if req.SwarmID != "" && (rawPolicy == "" || req.TaskName != "") {
+	if req.SwarmID != "" && (rawPolicy == "" || taskName != "" || taskPrefix != "") {
 		if ls, err := m.getLiveShallow(req.SwarmID); err == nil && ls != nil {
 			ls.mu.RLock()
 			if rawPolicy == "" && ls.aggregate.Hydrated() {
 				rawPolicy = strings.TrimSpace(ls.aggregate.PlacementPolicy())
 			}
-			if req.TaskName != "" && ls.aggregate.Hydrated() {
-				if t := lookupComlinkTaskLocked(ls, req.TaskName); t != nil {
-					taskSnap = &TaskRecord{
-						Name:           t.Name,
-						Purpose:        t.Purpose,
-						HeavyCompute:   t.HeavyCompute,
-						ReadOnly:       t.ReadOnly,
-						CapabilityTags: append([]string(nil), t.CapabilityTags...),
-						OwnedPaths:     append([]string(nil), t.OwnedPaths...),
-					}
+			if taskName != "" && ls.aggregate.Hydrated() {
+				if t := lookupComlinkTaskLocked(ls, taskName); t != nil {
+					taskSnap = snapshotTaskForSchedule(t)
 				}
+			}
+			if taskSnap == nil && taskPrefix != "" && ls.aggregate.Hydrated() {
+				taskSnap, _ = resolveTaskPrefixScheduleSnapLocked(ls, taskPrefix)
 			}
 			ls.mu.RUnlock()
 		}
@@ -698,7 +705,6 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 		req.MinFreeSlots = 1
 	}
 
-	disp := m.getFederationDispatcher()
 	if disp == nil {
 		if policy == PlacementPolicyMeshOnly {
 			errMsg := "mesh_only placement failed: Comlink federation dispatcher unavailable"
@@ -718,24 +724,32 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 			PlacementPolicy: policy,
 			LocalBusyRatio:  m.localBusyRatio(),
 		}
-		if taskSnap != nil {
+		if req.ExplicitLightOverride {
+			v := false
+			schedIn.ExplicitHeavyCompute = &v
+		} else if taskSnap != nil {
 			schedIn.ReadOnly = taskSnap.ReadOnly
 			schedIn.OwnedPaths = taskSnap.OwnedPaths
 			schedIn.Name = taskSnap.Name
 			schedIn.Purpose = taskSnap.Purpose
 			schedIn.CapabilityTags = taskSnap.CapabilityTags
-			if req.HeavyCompute || taskSnap.HeavyCompute {
+			if taskSnap.HeavyComputeExplicit {
+				v := taskSnap.HeavyCompute || req.HeavyCompute
+				schedIn.ExplicitHeavyCompute = &v
+			} else if req.HeavyCompute || taskSnap.HeavyCompute {
 				v := true
 				schedIn.ExplicitHeavyCompute = &v
-			} else if InferHeavyCompute(taskSnap.Name, taskSnap.Purpose, taskSnap.CapabilityTags) {
+			} else if !taskSnap.ReadOnly && InferHeavyCompute(taskSnap.Name, taskSnap.Purpose, taskSnap.CapabilityTags) {
 				v := false
 				schedIn.ExplicitHeavyCompute = &v
 			}
 		} else if req.HeavyCompute || taskKindLow == TaskKindBuildTest {
 			v := true
 			schedIn.ExplicitHeavyCompute = &v
-		} else if req.TaskName != "" {
-			schedIn.Name = req.TaskName
+		} else if taskName != "" {
+			schedIn.Name = taskName
+		} else if taskPrefix != "" {
+			schedIn.Name = taskPrefix
 		}
 
 		sched := EvaluateTaskSchedule(schedIn)
@@ -748,6 +762,9 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 		}
 		if sched.HeavyCompute {
 			req.HeavyCompute = true
+			if taskKindLow == "" || taskKindLow == TaskKindLLMWorker {
+				req.TaskKind = TaskKindBuildTest
+			}
 			req.SpreadBatch = sched.SpreadBatch
 			req.AntiAffinity = sched.AntiAffinity
 			if sched.PreferMesh && req.PlacementPolicy == PlacementPolicyAutoResource {

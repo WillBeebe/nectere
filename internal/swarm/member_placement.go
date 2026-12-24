@@ -174,9 +174,71 @@ func (ls *liveSwarm) inferSpawnTaskRoutingLocked(taskName, taskPrefix, memberNam
 	return "", false, false
 }
 
+func snapshotTaskForSchedule(t *TaskRecord) *TaskRecord {
+	if t == nil {
+		return nil
+	}
+	return &TaskRecord{
+		Name:                 t.Name,
+		Purpose:              t.Purpose,
+		HeavyCompute:         t.HeavyCompute,
+		HeavyComputeExplicit: t.HeavyComputeExplicit,
+		ReadOnly:             t.ReadOnly,
+		CapabilityTags:       append([]string(nil), t.CapabilityTags...),
+		OwnedPaths:           append([]string(nil), t.OwnedPaths...),
+	}
+}
+
+func resolveTaskPrefixScheduleSnapLocked(ls *liveSwarm, prefix string) (snap *TaskRecord, explicitLight bool) {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return nil, false
+	}
+	raw := strings.TrimSpace(prefix)
+	if raw == "" {
+		return nil, false
+	}
+	sanitized := sanitizeName(raw)
+	var bestHeavy *TaskRecord
+	var bestLight *TaskRecord
+	matched := 0
+	explicitLightCount := 0
+	for _, t := range ls.aggregate.Tasks() {
+		if t == nil || IsTaskTerminalStatus(t.Status) {
+			continue
+		}
+		if !(strings.HasPrefix(t.Name, sanitized) || strings.HasPrefix(t.Name, raw)) {
+			continue
+		}
+		matched++
+		dec := taskRecordHeavyDecision(t, "", 0, 0)
+		if dec.HeavyCompute {
+			if bestHeavy == nil || len(t.OwnedPaths) > len(bestHeavy.OwnedPaths) ||
+				(len(t.OwnedPaths) == len(bestHeavy.OwnedPaths) && t.Name < bestHeavy.Name) {
+				bestHeavy = t
+			}
+			continue
+		}
+		if t.HeavyComputeExplicit || (!t.ReadOnly && InferHeavyCompute(t.Name, t.Purpose, t.CapabilityTags)) {
+			explicitLightCount++
+		}
+		if bestLight == nil || len(t.OwnedPaths) < len(bestLight.OwnedPaths) ||
+			(len(t.OwnedPaths) == len(bestLight.OwnedPaths) && t.Name < bestLight.Name) {
+			bestLight = t
+		}
+	}
+	if bestHeavy != nil {
+		return snapshotTaskForSchedule(bestHeavy), false
+	}
+	if matched > 0 {
+		return snapshotTaskForSchedule(bestLight), explicitLightCount > 0
+	}
+	return nil, false
+}
+
 // inferSpawnHeavyComputeLocked resolves whether the target task(s) or member brief
 // represent heavy compute/build/test work. explicitLightOverride is true when an
-// existing TaskRecord explicitly suppressed keyword-inferred heavy compute to false.
+// existing TaskRecord explicitly suppressed heavy compute (or keyword-inferred heavy
+// compute) to false.
 // Caller MUST hold ls.mu.
 func (ls *liveSwarm) inferSpawnHeavyComputeLocked(taskName, taskPrefix, memberName, brief string, tags []string) (heavy bool, explicitLightOverride bool) {
 	if ls != nil && ls.aggregate.Hydrated() {
@@ -186,28 +248,18 @@ func (ls *liveSwarm) inferSpawnHeavyComputeLocked(taskName, taskPrefix, memberNa
 				t = ls.aggregate.Task(rawTask)
 			}
 			if t != nil {
-				if !t.HeavyCompute && InferHeavyCompute(t.Name, t.Purpose, t.CapabilityTags) {
+				dec := taskRecordHeavyDecision(t, "", 0, 0)
+				if !dec.HeavyCompute && (t.HeavyComputeExplicit || (!t.ReadOnly && InferHeavyCompute(t.Name, t.Purpose, t.CapabilityTags))) {
 					return false, true
 				}
-				return t.HeavyCompute, false
+				return dec.HeavyCompute, false
 			}
 			return InferHeavyCompute(rawTask, brief, tags), false
 		}
 		if prefix := strings.TrimSpace(taskPrefix); prefix != "" {
-			matched := false
-			for _, t := range ls.aggregate.Tasks() {
-				if t == nil || t.Status == TaskStatusAccepted || t.Status == TaskStatusRejected {
-					continue
-				}
-				if strings.HasPrefix(t.Name, prefix) {
-					matched = true
-					if t.HeavyCompute {
-						return true, false
-					}
-				}
-			}
-			if matched {
-				return false, false
+			if snap, explicitLight := resolveTaskPrefixScheduleSnapLocked(ls, prefix); snap != nil {
+				dec := taskRecordHeavyDecision(snap, "", 0, 0)
+				return dec.HeavyCompute, !dec.HeavyCompute && explicitLight
 			}
 			return InferHeavyCompute(prefix, brief, tags), false
 		}
@@ -325,11 +377,9 @@ func (ls *liveSwarm) releaseInFlightVerifierPeer(name string) {
 	ls.verifierPlaceMu.Unlock()
 }
 
-// selectSpawnHostForProfile delegates spawn placement to m.selectHostForTaskProfile,
-// except when an existing TaskRecord explicitly overrode InferHeavyCompute to false:
-// comlink_hooks.go:selectHostForTaskProfile re-runs InferHeavyCompute whenever
-// !req.HeavyCompute && req.TaskName != "", which would otherwise flip HeavyCompute
-// back to true before scoring.
+// selectSpawnHostForProfile normalizes host/model hints, preserves PeerStandingDeltas
+// and explicit light overrides, and delegates spawn placement through unified
+// comlink_hooks host profile selection.
 func (m *Manager) selectSpawnHostForProfile(disp FederationDispatcher, req RemoteHostProfileRequest, explicitLightOverride bool) (RemoteHostProfileSelection, error) {
 	if m == nil {
 		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "swarm_manager_nil"}, errors.New("swarm manager unavailable")
@@ -337,44 +387,16 @@ func (m *Manager) selectSpawnHostForProfile(disp FederationDispatcher, req Remot
 	req.RequiredHostKind = NormalizeHostKind(req.RequiredHostKind)
 	req.PreferredHostKind = NormalizeHostKind(req.PreferredHostKind)
 	req.ModelFamily = NormalizeProviderFamily(req.ModelFamily)
-	if !explicitLightOverride {
-		return m.selectHostForTaskProfile(req)
+	if len(req.PeerStandingDeltas) == 0 {
+		req.PeerStandingDeltas = m.standingPlacementDeltasForSwarm(req.SwarmID)
 	}
-	policy := NormalizePlacementPolicy(req.PlacementPolicy)
-	req.PlacementPolicy = policy
-	if req.MinFreeSlots <= 0 {
-		req.MinFreeSlots = 1
+	if explicitLightOverride {
+		req.ExplicitLightOverride = true
+		req.HeavyCompute = false
 	}
-	finishSelector := func(res RemoteHostProfileSelection) (RemoteHostProfileSelection, error) {
-		if res.FailClosedError != "" {
-			return res, errors.New(res.FailClosedError)
-		}
-		if !res.Local && strings.TrimSpace(res.Peer) == "" {
-			if policy == PlacementPolicyMeshOnly {
-				res.FailClosedError = "mesh_only placement failed: profile selector returned empty peer"
-				return res, errors.New(res.FailClosedError)
-			}
-			return RemoteHostProfileSelection{
-				Local:  true,
-				Peer:   "local",
-				Score:  res.Score,
-				Reason: nonEmpty(strings.TrimSpace(res.Reason), "selector_empty_peer_fallback_local"),
-			}, nil
-		}
-		if res.Local && strings.TrimSpace(res.Peer) == "" {
-			res.Peer = "local"
-		}
-		return res, nil
+	if disp != nil {
+		return m.selectHostForTaskProfileWithDispatcher(disp, req)
 	}
-	if sel, ok := disp.(RemoteHostProfileSelector); ok {
-		return finishSelector(m.applyMemroutingHostPartnerSelection(req, sel.SelectHostForProfile(req)))
-	}
-	if sel, ok := disp.(RemoteHostTaskProfileSelector); ok {
-		return finishSelector(m.applyMemroutingHostPartnerSelection(req, sel.SelectHostForTaskProfile(req)))
-	}
-	// Legacy fallbacks (RemotePeerSelector / RemoteHostPicker / nil) do not read req.TaskName;
-	// clearing TaskName prevents comlink_hooks re-inference while reusing its fallback/mesh_only checks.
-	req.TaskName = ""
 	return m.selectHostForTaskProfile(req)
 }
 

@@ -513,11 +513,18 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 	now := time.Now().UTC()
 	staged := make([]*TaskRecord, 0, len(prepared))
 	for i, pt := range prepared {
+		heavyComputeExplicit := pt.req.HeavyCompute != nil
 		heavyCompute := false
-		if pt.req.HeavyCompute != nil {
+		if heavyComputeExplicit {
 			heavyCompute = *pt.req.HeavyCompute
 		} else {
-			heavyCompute = InferHeavyCompute(pt.name, pt.req.Purpose, pt.capabilityTags)
+			heavyCompute = EvaluateTaskSchedule(TaskScheduleInput{
+				ReadOnly:       pt.req.ReadOnly,
+				OwnedPaths:     pt.ownedPaths,
+				Name:           pt.name,
+				Purpose:        pt.req.Purpose,
+				CapabilityTags: pt.capabilityTags,
+			}).HeavyCompute
 		}
 		rec := &TaskRecord{
 			Name:                  pt.name,
@@ -529,6 +536,7 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 			Scope:                 nonEmpty(pt.req.Scope, "swarm/"+pt.name),
 			CostTier:              pt.costTier,
 			HeavyCompute:          heavyCompute,
+			HeavyComputeExplicit:  heavyComputeExplicit,
 			RequiredAgent:         pt.requiredAgent,
 			CapabilityTags:        slices.Clone(pt.capabilityTags),
 			OwnedPaths:            slices.Clone(pt.ownedPaths),

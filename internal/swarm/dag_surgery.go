@@ -615,14 +615,15 @@ func (m *Manager) unlockSurgeryDownstreamWithModeLocked(ls *liveSwarm, now time.
 
 func surgeryTaskEdit(rec *TaskRecord) lifecycle.SurgeryTaskEdit {
 	return lifecycle.SurgeryTaskEdit{
-		Purpose:            rec.Purpose,
-		AcceptanceCriteria: rec.AcceptanceCriteria,
-		OwnedPaths:         rec.OwnedPaths,
-		ReadPaths:          rec.ReadPaths,
-		RequiredWitnesses:  rec.RequiredWitnesses,
-		ReadOnly:           rec.ReadOnly,
-		HeavyCompute:       rec.HeavyCompute,
-		CostTier:           rec.CostTier,
-		Now:                rec.UpdatedAt,
+		Purpose:              rec.Purpose,
+		AcceptanceCriteria:   rec.AcceptanceCriteria,
+		OwnedPaths:           rec.OwnedPaths,
+		ReadPaths:            rec.ReadPaths,
+		RequiredWitnesses:    rec.RequiredWitnesses,
+		ReadOnly:             rec.ReadOnly,
+		HeavyCompute:         rec.HeavyCompute,
+		HeavyComputeExplicit: rec.HeavyComputeExplicit,
+		CostTier:             rec.CostTier,
+		Now:                  rec.UpdatedAt,
 	}
 }

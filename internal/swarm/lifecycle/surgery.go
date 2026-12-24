@@ -233,6 +233,7 @@ type SurgeryTaskEdit struct {
 	Purpose, AcceptanceCriteria              string
 	OwnedPaths, ReadPaths, RequiredWitnesses []string
 	ReadOnly, HeavyCompute                   bool
+	HeavyComputeExplicit                     bool
 	CostTier                                 string
 	Now                                      time.Time
 }
@@ -256,6 +257,7 @@ func (a *Aggregate) EditSurgeryTask(name string, expected TaskVersion, in Surger
 	r.RequiredWitnesses = slices.Clone(in.RequiredWitnesses)
 	r.ReadOnly = in.ReadOnly
 	r.HeavyCompute = in.HeavyCompute
+	r.HeavyComputeExplicit = in.HeavyComputeExplicit
 	r.CostTier = in.CostTier
 	r.UpdatedAt = in.Now
 	return model.CloneTask(r), nil

@@ -691,8 +691,10 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		profileReq := RemoteHostProfileRequest{
 			SwarmID:               swarmID,
 			TaskName:              strings.TrimSpace(req.TaskName),
+			TaskPrefix:            strings.TrimSpace(req.TaskPrefix),
 			TaskKind:              taskKind,
 			HeavyCompute:          spawnHeavyCompute,
+			ExplicitLightOverride: explicitLightOverride,
 			PlacementPolicy:       policyForProfile,
 			PreferredRole:         preferredRole,
 			PreferredHostKind:     prefHostKind,

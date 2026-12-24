@@ -361,69 +361,69 @@ func (t *TaskRecord) VerificationInstructions() string {
 
 type TaskRecord struct {
 	// Pointer-containing fields first (strings, slices, maps, pointers, time.Time).
-	ModelGuide            policy.Advice              `json:"model_guide,omitzero"`
-	ClaimModelSHA256      string                     `json:"claim_model_sha256,omitempty"`
-	Name                  string                     `json:"name"`
-	Purpose               string                     `json:"purpose"`
-	AcceptanceCriteria    string                     `json:"acceptance_criteria"`
-	ReproductionSHA256    string                     `json:"reproduction_sha256,omitempty"`
-	AggregationSHA256     string                     `json:"aggregation_sha256,omitempty"`
-	CounterexampleSHA256  string                     `json:"counterexample_sha256,omitempty"`
-	Scope                 string                     `json:"scope"`
-	CostTier              string                     `json:"cost_tier,omitempty"`
-	RequiredAgent         string                     `json:"required_agent,omitempty"`
-	CapabilityTags        []string                   `json:"capability_tags,omitempty"`
-	OwnedPaths            []string                   `json:"owned_paths,omitempty"`
-	ReadPaths             []string                   `json:"read_paths,omitempty"`
-	DelegatedChildSwarmID string                     `json:"delegated_child_swarm_id,omitempty"`
-	ChildSwarmIDs         []string                   `json:"child_swarm_ids,omitempty"`
-	ChildRollupDigests    []string                   `json:"child_rollup_digests,omitempty"`
-	PendingReclaim        *PendingReclaimSpec        `json:"pending_reclaim,omitempty"`
-	Outputs               []string                   `json:"outputs"`
-	FailureOutputs        []string                   `json:"failure_outputs"`
-	PendingDeps           []PendingTaskDep           `json:"pending_deps,omitempty"`
-	PinnedDeps            []nex.TaskDependency       `json:"pinned_deps,omitempty"`
-	ContextRefs           []ContextRef               `json:"context_refs,omitempty"`
-	GateDeps              []TaskGateDepSpec          `json:"gate_deps,omitempty"`
-	RequiredWitnesses     []string                   `json:"required_witnesses,omitempty"`
-	DissentPolicy         string                     `json:"dissent_policy"`
-	Status                string                     `json:"status"`
-	Outcome               nex.TaskOutcome            `json:"outcome,omitempty"`
-	Assignee              string                     `json:"assignee,omitempty"`
-	TaskID                string                     `json:"task_id,omitempty"`
-	ProtocolID            string                     `json:"protocol_id,omitempty"`
-	ProtocolHead          string                     `json:"protocol_head,omitempty"`
-	Lease                 *nex.TaskLease             `json:"lease,omitempty"`
-	ReportHash            string                     `json:"report_hash,omitempty"`
-	ReportOutcome         nex.WorkOutcome            `json:"report_outcome,omitempty"`
-	ReportSummary         string                     `json:"report_summary,omitempty"`
-	ReportAttestation     *nex.ExecutionAttestation  `json:"report_attestation,omitempty"`
-	ReportedAt            *time.Time                 `json:"reported_at,omitempty"`
-	ClaimedAt             *time.Time                 `json:"claimed_at,omitempty"`
-	FirstReadyAt          *time.Time                 `json:"first_ready_at,omitempty"`
-	PhaseEnteredAt        *time.Time                 `json:"phase_entered_at,omitempty"`
-	PhaseDurationsMs      map[string]int64           `json:"phase_durations_ms,omitempty"`
-	Artifacts             map[string]nex.ArtifactRef `json:"artifacts,omitempty"`
-	Reviews               []ReviewRecord             `json:"reviews,omitempty"`
-	PriorSplitCalibration string                     `json:"prior_split_calibration,omitempty"`
-	PriorSplitApprovers   []string                   `json:"prior_split_approvers,omitempty"`
-	ResolutionOutcome     string                     `json:"resolution_outcome,omitempty"`
-	ResolutionDisposition string                     `json:"resolution_disposition,omitempty"`
-	ResolutionReason      string                     `json:"resolution_reason,omitempty"`
-	SuccessorSpecs        []string                   `json:"successor_specs,omitempty"`
-	MissingObligations    []string                   `json:"missing_obligations,omitempty"`
-	Result                *nex.TaskResult            `json:"result,omitempty"`
-	ResultHash            string                     `json:"result_hash,omitempty"`
-	StreamingRootDigest   string                     `json:"streaming_root_digest,omitempty"`
-	SpeculativeGroup      string                     `json:"speculative_group,omitempty"`
-	SpeculativeAttemptID  string                     `json:"speculative_attempt_id,omitempty"`
-	CausalStageID         string                     `json:"causal_stage_id,omitempty"`
-	SupersededBy          []string                   `json:"superseded_by,omitempty"`
-	SupersededFrom        string                     `json:"superseded_from,omitempty"`
-	BypassedByTask        string                     `json:"bypassed_by_task,omitempty"`
-	BypassedByGate        string                     `json:"bypassed_by_gate,omitempty"`
-	HoldReason            string                     `json:"hold_reason,omitempty"`
-	PreHoldStatus         string                     `json:"pre_hold_status,omitempty"`
+	ModelGuide                 policy.Advice              `json:"model_guide,omitzero"`
+	ClaimModelSHA256           string                     `json:"claim_model_sha256,omitempty"`
+	Name                       string                     `json:"name"`
+	Purpose                    string                     `json:"purpose"`
+	AcceptanceCriteria         string                     `json:"acceptance_criteria"`
+	ReproductionSHA256         string                     `json:"reproduction_sha256,omitempty"`
+	AggregationSHA256          string                     `json:"aggregation_sha256,omitempty"`
+	CounterexampleSHA256       string                     `json:"counterexample_sha256,omitempty"`
+	Scope                      string                     `json:"scope"`
+	CostTier                   string                     `json:"cost_tier,omitempty"`
+	RequiredAgent              string                     `json:"required_agent,omitempty"`
+	CapabilityTags             []string                   `json:"capability_tags,omitempty"`
+	OwnedPaths                 []string                   `json:"owned_paths,omitempty"`
+	ReadPaths                  []string                   `json:"read_paths,omitempty"`
+	DelegatedChildSwarmID      string                     `json:"delegated_child_swarm_id,omitempty"`
+	ChildSwarmIDs              []string                   `json:"child_swarm_ids,omitempty"`
+	ChildRollupDigests         []string                   `json:"child_rollup_digests,omitempty"`
+	PendingReclaim             *PendingReclaimSpec        `json:"pending_reclaim,omitempty"`
+	Outputs                    []string                   `json:"outputs"`
+	FailureOutputs             []string                   `json:"failure_outputs"`
+	PendingDeps                []PendingTaskDep           `json:"pending_deps,omitempty"`
+	PinnedDeps                 []nex.TaskDependency       `json:"pinned_deps,omitempty"`
+	ContextRefs                []ContextRef               `json:"context_refs,omitempty"`
+	GateDeps                   []TaskGateDepSpec          `json:"gate_deps,omitempty"`
+	RequiredWitnesses          []string                   `json:"required_witnesses,omitempty"`
+	DissentPolicy              string                     `json:"dissent_policy"`
+	Status                     string                     `json:"status"`
+	Outcome                    nex.TaskOutcome            `json:"outcome,omitempty"`
+	Assignee                   string                     `json:"assignee,omitempty"`
+	TaskID                     string                     `json:"task_id,omitempty"`
+	ProtocolID                 string                     `json:"protocol_id,omitempty"`
+	ProtocolHead               string                     `json:"protocol_head,omitempty"`
+	Lease                      *nex.TaskLease             `json:"lease,omitempty"`
+	ReportHash                 string                     `json:"report_hash,omitempty"`
+	ReportOutcome              nex.WorkOutcome            `json:"report_outcome,omitempty"`
+	ReportSummary              string                     `json:"report_summary,omitempty"`
+	ReportAttestation          *nex.ExecutionAttestation  `json:"report_attestation,omitempty"`
+	ReportedAt                 *time.Time                 `json:"reported_at,omitempty"`
+	ClaimedAt                  *time.Time                 `json:"claimed_at,omitempty"`
+	FirstReadyAt               *time.Time                 `json:"first_ready_at,omitempty"`
+	PhaseEnteredAt             *time.Time                 `json:"phase_entered_at,omitempty"`
+	PhaseDurationsMs           map[string]int64           `json:"phase_durations_ms,omitempty"`
+	Artifacts                  map[string]nex.ArtifactRef `json:"artifacts,omitempty"`
+	Reviews                    []ReviewRecord             `json:"reviews,omitempty"`
+	PriorSplitCalibration      string                     `json:"prior_split_calibration,omitempty"`
+	PriorSplitApprovers        []string                   `json:"prior_split_approvers,omitempty"`
+	ResolutionOutcome          string                     `json:"resolution_outcome,omitempty"`
+	ResolutionDisposition      string                     `json:"resolution_disposition,omitempty"`
+	ResolutionReason           string                     `json:"resolution_reason,omitempty"`
+	SuccessorSpecs             []string                   `json:"successor_specs,omitempty"`
+	MissingObligations         []string                   `json:"missing_obligations,omitempty"`
+	Result                     *nex.TaskResult            `json:"result,omitempty"`
+	ResultHash                 string                     `json:"result_hash,omitempty"`
+	StreamingRootDigest        string                     `json:"streaming_root_digest,omitempty"`
+	SpeculativeGroup           string                     `json:"speculative_group,omitempty"`
+	SpeculativeAttemptID       string                     `json:"speculative_attempt_id,omitempty"`
+	CausalStageID              string                     `json:"causal_stage_id,omitempty"`
+	SupersededBy               []string                   `json:"superseded_by,omitempty"`
+	SupersededFrom             string                     `json:"superseded_from,omitempty"`
+	BypassedByTask             string                     `json:"bypassed_by_task,omitempty"`
+	BypassedByGate             string                     `json:"bypassed_by_gate,omitempty"`
+	HoldReason                 string                     `json:"hold_reason,omitempty"`
+	PreHoldStatus              string                     `json:"pre_hold_status,omitempty"`
 	PriorTaskIDs               []string                   `json:"prior_task_ids,omitempty"`
 	LifecycleReceipt           *TaskLifecycleReceipt      `json:"lifecycle_receipt,omitempty"`
 	ReviewSubjectDigest        string                     `json:"review_subject_digest,omitempty"`
@@ -432,7 +432,7 @@ type TaskRecord struct {
 	RecheckTargetClaimID       string                     `json:"recheck_target_claim_id,omitempty"`
 	RecheckRepairKey           string                     `json:"recheck_repair_key,omitempty"`
 	CreatedAt                  time.Time                  `json:"created_at"`
-	UpdatedAt             time.Time                  `json:"updated_at"`
+	UpdatedAt                  time.Time                  `json:"updated_at"`
 
 	// Pointer-free scalar tail (8-byte aligned then 1-byte bools; zero GC scan overhead).
 	Generation            uint64 `json:"generation"`
@@ -449,6 +449,7 @@ type TaskRecord struct {
 	SpecRevision          int    `json:"spec_revision,omitempty"`
 	GraphDifficultyPrior  int    `json:"graph_difficulty_prior,omitempty"`
 	HeavyCompute          bool   `json:"heavy_compute,omitempty"`
+	HeavyComputeExplicit  bool   `json:"heavy_compute_explicit,omitempty"`
 	ReadOnly              bool   `json:"read_only,omitempty"`
 	DissentPolicyExplicit bool   `json:"dissent_policy_explicit,omitempty"`
 	PlanRegistered        bool   `json:"plan_registered"`

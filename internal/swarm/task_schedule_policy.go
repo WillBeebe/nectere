@@ -169,12 +169,15 @@ func taskRecordHeavyDecision(t *TaskRecord, policy string, localBusyRatio float6
 		return TaskScheduleDecision{}
 	}
 	var explicit *bool
-	if t.HeavyCompute {
+	if t.HeavyComputeExplicit {
+		v := t.HeavyCompute
+		explicit = &v
+	} else if t.HeavyCompute {
 		v := true
 		explicit = &v
-	} else if InferHeavyCompute(t.Name, t.Purpose, t.CapabilityTags) {
-		// InferHeavyCompute was true yet TaskRecord.HeavyCompute remained false,
-		// indicating an explicit caller false override at task creation.
+	} else if !t.ReadOnly && InferHeavyCompute(t.Name, t.Purpose, t.CapabilityTags) {
+		// Backward-compatible inference for TaskRecords constructed directly
+		// without HeavyComputeExplicit: InferHeavyCompute matched yet HeavyCompute is false.
 		v := false
 		explicit = &v
 	}

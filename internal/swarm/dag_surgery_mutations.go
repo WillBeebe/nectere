@@ -231,11 +231,18 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 	parentPrior := clampIntRange(parent.GraphDifficultyPrior, defaultDDPMinPrior, defaultDDPMaxPrior)
 	created := make([]*TaskRecord, 0, len(prepared))
 	for i, pt := range prepared {
+		heavyComputeExplicit := pt.req.HeavyCompute != nil
 		heavyCompute := false
-		if pt.req.HeavyCompute != nil {
+		if heavyComputeExplicit {
 			heavyCompute = *pt.req.HeavyCompute
 		} else {
-			heavyCompute = InferHeavyCompute(pt.name, pt.req.Purpose, pt.capabilityTags)
+			heavyCompute = EvaluateTaskSchedule(TaskScheduleInput{
+				ReadOnly:       pt.req.ReadOnly,
+				OwnedPaths:     pt.ownedPaths,
+				Name:           pt.name,
+				Purpose:        pt.req.Purpose,
+				CapabilityTags: pt.capabilityTags,
+			}).HeavyCompute
 		}
 		rec := &TaskRecord{
 			Name:                  pt.name,
@@ -247,6 +254,7 @@ func (m *Manager) splitTaskWithPreview(req SplitTaskRequest) (*DagSurgeryPreview
 			Scope:                 nonEmpty(pt.req.Scope, "swarm/"+pt.name),
 			CostTier:              NormalizeCostTier(pt.req.CostTier),
 			HeavyCompute:          heavyCompute,
+			HeavyComputeExplicit:  heavyComputeExplicit,
 			RequiredAgent:         pt.requiredAgent,
 			CapabilityTags:        slices.Clone(pt.capabilityTags),
 			OwnedPaths:            slices.Clone(pt.ownedPaths),
@@ -827,6 +835,16 @@ func (m *Manager) updateTaskWithPreview(req UpdateTaskRequest) (*DagSurgeryPrevi
 	}
 	if req.HeavyCompute != nil {
 		edit.HeavyCompute = *req.HeavyCompute
+		edit.HeavyComputeExplicit = true
+	} else if !rec.HeavyComputeExplicit {
+		edit.HeavyCompute = EvaluateTaskSchedule(TaskScheduleInput{
+			ReadOnly:       newReadOnly,
+			OwnedPaths:     cleanOwned,
+			Name:           rec.Name,
+			Purpose:        newPurpose,
+			CapabilityTags: rec.CapabilityTags,
+		}).HeavyCompute
+		edit.HeavyComputeExplicit = false
 	}
 	edit.Now = now
 	next, err = ls.aggregate.EditSurgeryTask(rec.Name, lifecycle.VersionOf(rec), edit)

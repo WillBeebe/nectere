@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/WillBeebe/nectere/v2/internal/faribuild"
+	"github.com/WillBeebe/nexum/v3/nex"
 )
 
 type taskSchedProfileFed struct {
@@ -332,4 +333,266 @@ func TestSnapshotActiveHeavyPeerCountsAndSelectHostProfile(t *testing.T) {
 	wantTrue(t, ok, "expected SelectHostForProfile call for docs_light")
 	wantTrue(t, !reqLight.HeavyCompute && !reqLight.SpreadBatch && reqLight.AntiAffinity == "" && len(reqLight.AvoidPeerCounts) == 0,
 		"doc-only task should remain non-heavy sticky without AvoidPeerCounts, got %+v", reqLight)
+}
+
+func TestHeavyComputeExplicitAndTaskPrefixSurgeryParity(t *testing.T) {
+	t.Setenv(EnvMeshPlacementPolicy, "")
+	h := newFastHarness(t)
+	h.mgr.SetMaxLocalActiveForTests(16)
+
+	const badPeer = "peer-standing-low"
+	h.mgr.StandingStore().RecordDelta(StandingDelta{
+		ResultHash:       "sched-standing-breach-1",
+		ComlinkPeerPubID: badPeer,
+		Outcome:          nex.TaskRejected,
+		Breach:           true,
+	})
+
+	fed := &taskSchedProfileFed{
+		dirPeers: []FederationPeerInfo{
+			{PeerNumber: "peer-a", Online: true, State: "online", Eligible: true, FreeSlots: 16},
+			{PeerNumber: badPeer, Online: true, State: "online", Eligible: true, FreeSlots: 16},
+		},
+		selectFn: func(req RemoteHostProfileRequest) RemoteHostProfileSelection {
+			if req.HeavyCompute {
+				return RemoteHostProfileSelection{Local: false, Peer: "peer-a", Reason: "selected_remote_heavy"}
+			}
+			return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "selected_local_light"}
+		},
+	}
+	h.mgr.SetFederationDispatcher(fed)
+
+	sw := h.initSwarm("conv-coord-v2-parity", "Explicit Light & TaskPrefix Parity", "Verify HeavyComputeExplicit across create, placement, TaskPrefix, and surgery", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtrTest(false)
+	})
+	sw.spawnDualVerifiers()
+	sw.spawn("w-active-exp-light", RoleWorker, "", func(r *SpawnMemberRequest) {
+		r.Transport = TransportComlink
+		r.ComlinkPeer = "peer-a"
+		r.StartParked = true
+	})
+	sw.spawn("w-active-def-go", RoleWorker, "", func(r *SpawnMemberRequest) {
+		r.Transport = TransportComlink
+		r.ComlinkPeer = "peer-a"
+		r.StartParked = true
+	})
+
+	falseOverride := false
+	created := sw.tasks(
+		CreateTaskRequest{
+			SwarmID:      sw.id,
+			CallerConvID: sw.coordConv,
+			Name:         "explicit_light_go_nopathkw",
+			Purpose:      "Adjust constants",
+			OwnedPaths:   []string{"a.go"},
+			HeavyCompute: &falseOverride,
+		},
+		CreateTaskRequest{
+			SwarmID:      sw.id,
+			CallerConvID: sw.coordConv,
+			Name:         "default_go_nokeywords",
+			Purpose:      "Refactor handler",
+			OwnedPaths:   []string{"b.go"},
+			HeavyCompute: nil,
+		},
+		CreateTaskRequest{
+			SwarmID:      sw.id,
+			CallerConvID: sw.coordConv,
+			Name:         "pfxlight_worker_item",
+			Purpose:      "Adjust config constants",
+			OwnedPaths:   []string{"c.go"},
+			HeavyCompute: &falseOverride,
+		},
+		CreateTaskRequest{
+			SwarmID:      sw.id,
+			CallerConvID: sw.coordConv,
+			Name:         "pfxgo_worker_item",
+			Purpose:      "Implement helper",
+			OwnedPaths:   []string{"d.go"},
+			HeavyCompute: nil,
+		},
+		CreateTaskRequest{
+			SwarmID:      sw.id,
+			CallerConvID: sw.coordConv,
+			Name:         "split_parent",
+			Purpose:      "Split across two files",
+			OwnedPaths:   []string{"internal/split_a.go", "internal/split_b.go"},
+		},
+		CreateTaskRequest{
+			SwarmID:      sw.id,
+			CallerConvID: sw.coordConv,
+			Name:         "upd_doc_to_go",
+			Purpose:      "Maintain documentation",
+			OwnedPaths:   []string{"docs/upd.md"},
+		},
+		CreateTaskRequest{
+			SwarmID:      sw.id,
+			CallerConvID: sw.coordConv,
+			Name:         "upd_explicit_light_go",
+			Purpose:      "Keep non-heavy go task light",
+			OwnedPaths:   []string{"internal/keep1.go"},
+			HeavyCompute: &falseOverride,
+		},
+	)
+	wantTrue(t, !created[0].HeavyCompute && created[0].HeavyComputeExplicit,
+		"explicit false task = (%v, explicit=%v), want (false, true)", created[0].HeavyCompute, created[0].HeavyComputeExplicit)
+	wantTrue(t, created[1].HeavyCompute && !created[1].HeavyComputeExplicit,
+		"default nil .go task = (%v, explicit=%v), want (true, false)", created[1].HeavyCompute, created[1].HeavyComputeExplicit)
+	wantEq(t, taskRecordHeavyDecision(created[0], "", 0, 0).HeavyCompute, false, "taskRecordHeavyDecision explicit light")
+	wantEq(t, taskRecordHeavyDecision(created[1], "", 0, 0).HeavyCompute, true, "taskRecordHeavyDecision default .go")
+
+	// snapshotActiveHeavyPeerCounts must exclude active explicit-false .go tasks while counting default-nil .go tasks.
+	sw.claim("explicit_light_go_nopathkw", "w-active-exp-light")
+	sw.claim("default_go_nokeywords", "w-active-def-go")
+	counts := h.mgr.snapshotActiveHeavyPeerCounts()
+	wantEq(t, counts["peer-a"], 1, "snapshotActiveHeavyPeerCounts must count only default .go task and exclude explicit-false .go task")
+	wantTrue(t, len(counts) == 1, "expected only peer-a in heavy counts, got %v", counts)
+
+	// Direct selectHostForTaskProfile on explicit-false .go task must stay light and preserve PeerStandingDeltas.
+	_, err := h.mgr.selectHostForTaskProfile(RemoteHostProfileRequest{
+		SwarmID:  sw.id,
+		TaskName: "explicit_light_go_nopathkw",
+		TaskKind: TaskKindLLMWorker,
+	})
+	noErr(t, err, "selectHostForTaskProfile(explicit_light_go_nopathkw)")
+	reqDirectLight, ok := fed.lastReq()
+	wantTrue(t, ok, "expected profile request for explicit_light_go_nopathkw")
+	wantTrue(t, !reqDirectLight.HeavyCompute && reqDirectLight.TaskKind == TaskKindLLMWorker &&
+		!reqDirectLight.SpreadBatch && reqDirectLight.AntiAffinity == "" && len(reqDirectLight.AvoidPeerCounts) == 0,
+		"explicit-false .go task flipped or promoted: %+v", reqDirectLight)
+	wantTrue(t, reqDirectLight.PeerStandingDeltas[badPeer] < 0,
+		"expected negative PeerStandingDeltas for %s on direct explicit-false task, got %+v", badPeer, reqDirectLight.PeerStandingDeltas)
+
+	// Direct selectHostForTaskProfile on default-nil .go task (no heavy keywords) must promote HeavyCompute=true & TaskKind=build_test.
+	_, err = h.mgr.selectHostForTaskProfile(RemoteHostProfileRequest{
+		SwarmID:  sw.id,
+		TaskName: "default_go_nokeywords",
+	})
+	noErr(t, err, "selectHostForTaskProfile(default_go_nokeywords)")
+	reqDirectHeavy, ok := fed.lastReq()
+	wantTrue(t, ok, "expected profile request for default_go_nokeywords")
+	wantTrue(t, reqDirectHeavy.HeavyCompute && reqDirectHeavy.TaskKind == TaskKindBuildTest &&
+		reqDirectHeavy.SpreadBatch && reqDirectHeavy.AntiAffinity == AntiAffinityPreferred,
+		"default .go task without keywords must become HeavyCompute=true TaskKind=build_test, got %+v", reqDirectHeavy)
+	wantEq(t, reqDirectHeavy.AvoidPeerCounts["peer-a"], 1, "AvoidPeerCounts[peer-a] on default .go task")
+
+	// selectSpawnHostForProfile with explicitLightOverride=true must preserve PeerStandingDeltas.
+	_, err = h.mgr.selectSpawnHostForProfile(fed, RemoteHostProfileRequest{
+		SwarmID:  sw.id,
+		TaskName: "explicit_light_go_nopathkw",
+		TaskKind: TaskKindLLMWorker,
+	}, true)
+	noErr(t, err, "selectSpawnHostForProfile(explicitLightOverride=true)")
+	reqSpawnOverride, ok := fed.lastReq()
+	wantTrue(t, ok, "expected profile request from selectSpawnHostForProfile(explicitLightOverride=true)")
+	wantTrue(t, !reqSpawnOverride.HeavyCompute && reqSpawnOverride.TaskKind == TaskKindLLMWorker,
+		"explicitLightOverride must keep HeavyCompute=false TaskKind=llm_worker, got %+v", reqSpawnOverride)
+	wantTrue(t, reqSpawnOverride.PeerStandingDeltas[badPeer] < 0,
+		"selectSpawnHostForProfile(explicitLightOverride=true) dropped PeerStandingDeltas: %+v", reqSpawnOverride.PeerStandingDeltas)
+
+	// Pool worker spawned via TaskPrefix (TaskName="") over explicit-false .go task:
+	// keeps HeavyCompute=false, TaskKind=llm_worker, and preserves PeerStandingDeltas.
+	_, err = h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
+		SwarmID:      sw.id,
+		CallerConvID: sw.coordConv,
+		Name:         "w-pool-exp-light",
+		Role:         RoleWorker,
+		Model:        "pro",
+		TaskPrefix:   "pfxlight_",
+		StartParked:  true,
+		Brief:        "Handle prefix light queue",
+	})
+	noErr(t, err, "SpawnMember(TaskPrefix=pfxlight_)")
+	reqPoolLight, ok := fed.lastReq()
+	wantTrue(t, ok, "expected profile request for TaskPrefix=pfxlight_")
+	wantTrue(t, !reqPoolLight.HeavyCompute && reqPoolLight.TaskKind == TaskKindLLMWorker &&
+		!reqPoolLight.SpreadBatch && reqPoolLight.AntiAffinity == "" && reqPoolLight.TaskPrefix == "pfxlight_",
+		"TaskPrefix explicit-light pool worker flipped: %+v", reqPoolLight)
+	wantTrue(t, reqPoolLight.PeerStandingDeltas[badPeer] < 0,
+		"expected negative PeerStandingDeltas on TaskPrefix explicit-light spawn, got %+v", reqPoolLight.PeerStandingDeltas)
+
+	// Direct selectHostForTaskProfile with TaskPrefix="pfxlight_" (taskSnap==nil for TaskName): must remain light.
+	_, err = h.mgr.selectHostForTaskProfile(RemoteHostProfileRequest{
+		SwarmID:    sw.id,
+		TaskPrefix: "pfxlight_",
+		TaskKind:   TaskKindLLMWorker,
+	})
+	noErr(t, err, "selectHostForTaskProfile(TaskPrefix=pfxlight_)")
+	reqDirectPoolLight, ok := fed.lastReq()
+	wantTrue(t, ok && !reqDirectPoolLight.HeavyCompute && reqDirectPoolLight.TaskKind == TaskKindLLMWorker,
+		"direct selectHostForTaskProfile(TaskPrefix=pfxlight_) should stay light, got %+v", reqDirectPoolLight)
+
+	// Pool worker spawned via TaskPrefix (TaskName="") over default-nil .go task (no keywords):
+	// resolves HeavyCompute=true and TaskKind=build_test.
+	_, err = h.mgr.SpawnMember(h.ctx, SpawnMemberRequest{
+		SwarmID:      sw.id,
+		CallerConvID: sw.coordConv,
+		Name:         "w-pool-def-go",
+		Role:         RoleWorker,
+		Model:        "pro",
+		TaskPrefix:   "pfxgo_",
+		StartParked:  true,
+		Brief:        "Handle prefix go queue",
+	})
+	noErr(t, err, "SpawnMember(TaskPrefix=pfxgo_)")
+	reqPoolHeavy, ok := fed.lastReq()
+	wantTrue(t, ok, "expected profile request for TaskPrefix=pfxgo_")
+	wantTrue(t, reqPoolHeavy.HeavyCompute && reqPoolHeavy.TaskKind == TaskKindBuildTest &&
+		reqPoolHeavy.SpreadBatch && reqPoolHeavy.AntiAffinity == AntiAffinityPreferred && reqPoolHeavy.TaskPrefix == "pfxgo_",
+		"TaskPrefix default .go pool worker must be HeavyCompute=true TaskKind=build_test, got %+v", reqPoolHeavy)
+	wantEq(t, reqPoolHeavy.AvoidPeerCounts["peer-a"], 1, "AvoidPeerCounts[peer-a] for TaskPrefix=pfxgo_")
+
+	// Direct selectHostForTaskProfile with TaskPrefix="pfxgo_" (taskSnap==nil for TaskName): must promote HeavyCompute=true & TaskKind=build_test.
+	_, err = h.mgr.selectHostForTaskProfile(RemoteHostProfileRequest{
+		SwarmID:    sw.id,
+		TaskPrefix: "pfxgo_",
+	})
+	noErr(t, err, "selectHostForTaskProfile(TaskPrefix=pfxgo_)")
+	reqDirectPoolHeavy, ok := fed.lastReq()
+	wantTrue(t, ok && reqDirectPoolHeavy.HeavyCompute && reqDirectPoolHeavy.TaskKind == TaskKindBuildTest &&
+		reqDirectPoolHeavy.SpreadBatch && reqDirectPoolHeavy.AntiAffinity == AntiAffinityPreferred,
+		"direct selectHostForTaskProfile(TaskPrefix=pfxgo_) should promote heavy build_test, got %+v", reqDirectPoolHeavy)
+
+	// SplitTask parity: EvaluateTaskSchedule default + HeavyComputeExplicit preservation.
+	_, err = h.mgr.SplitTask(SplitTaskRequest{
+		SwarmID:      sw.id,
+		CallerConvID: sw.coordConv,
+		TaskName:     "split_parent",
+		Reason:       "verify split heavy compute parity",
+		Subtasks: []CreateTaskRequest{
+			{Name: "split_default_go", Purpose: "Part A", OwnedPaths: []string{"internal/split_a.go"}},
+			{Name: "split_explicit_light_go", Purpose: "Part B", OwnedPaths: []string{"internal/split_b.go"}, HeavyCompute: &falseOverride},
+		},
+	})
+	noErr(t, err, "SplitTask")
+	stSplit := sw.state()
+	subDef := stSplit.Tasks["split_default_go"]
+	subExp := stSplit.Tasks["split_explicit_light_go"]
+	wantTrue(t, subDef != nil && subDef.HeavyCompute && !subDef.HeavyComputeExplicit,
+		"split default .go subtask = %+v, want HeavyCompute=true HeavyComputeExplicit=false", subDef)
+	wantTrue(t, subExp != nil && !subExp.HeavyCompute && subExp.HeavyComputeExplicit,
+		"split explicit-false .go subtask = %+v, want HeavyCompute=false HeavyComputeExplicit=true", subExp)
+
+	// UpdateTask parity: doc->.go promotes when !HeavyComputeExplicit; explicit-false stays false when OwnedPaths change.
+	updPromoted, err := h.mgr.UpdateTask(UpdateTaskRequest{
+		SwarmID:      sw.id,
+		CallerConvID: sw.coordConv,
+		TaskName:     "upd_doc_to_go",
+		OwnedPaths:   []string{"internal/upd.go"},
+		Reason:       "promote doc task to go source task",
+	})
+	noErr(t, err, "UpdateTask(upd_doc_to_go)")
+	wantTrue(t, updPromoted.HeavyCompute && !updPromoted.HeavyComputeExplicit,
+		"UpdateTask doc->.go = (%v, explicit=%v), want (true, false)", updPromoted.HeavyCompute, updPromoted.HeavyComputeExplicit)
+
+	updKeptLight, err := h.mgr.UpdateTask(UpdateTaskRequest{
+		SwarmID:      sw.id,
+		CallerConvID: sw.coordConv,
+		TaskName:     "upd_explicit_light_go",
+		OwnedPaths:   []string{"internal/keep1.go", "internal/keep2.go"},
+		Reason:       "expand paths without overriding explicit light flag",
+	})
+	noErr(t, err, "UpdateTask(upd_explicit_light_go)")
+	wantTrue(t, !updKeptLight.HeavyCompute && updKeptLight.HeavyComputeExplicit,
+		"UpdateTask explicit-false kept = (%v, explicit=%v), want (false, true)", updKeptLight.HeavyCompute, updKeptLight.HeavyComputeExplicit)
 }
