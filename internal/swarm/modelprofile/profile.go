@@ -1022,14 +1022,21 @@ func normalizeLowerStringMap(src map[string]string) map[string]string {
 	if pairs, ok := buildF5MapPairs(src, 128, true, true); ok {
 		entries, err := profw5.TryNormalizeKvEntries(pairs, true, true)
 		if err == nil {
-			if len(entries) == 0 {
-				return nil
-			}
+			allOK := true
 			out := make(map[string]string, len(entries))
 			for _, e := range entries {
+				if !e.Ok {
+					allOK = false
+					break
+				}
 				out[e.Key] = e.Val
 			}
-			return out
+			if allOK {
+				if len(out) == 0 {
+					return nil
+				}
+				return out
+			}
 		}
 	}
 	out := make(map[string]string, len(src))
