@@ -8,7 +8,7 @@ Nectere includes a SQLite-backed, layered experimentation platform covering dete
 
 See the [experiment register](../experiments/latent-coordination/cogito/PROMOTIONS.md) for the current baselines and rejected changes. With only one dependency left to visit the controller skips the vote, records observed rework and updates the same task-local memory.
 
-The [bounded inline Cogito experiment](../experiments/inline-inquiry/README.md) tests how eight readers share a parent budget. Its offline Go replay compares equal shares, evidence-driven escalation and a control that reassigns the same reads and rounds. Live turn handling is unchanged.
+The [bounded inline Cogito experiment](https://github.com/WillBeebe/catena-labs/blob/main/nectere/inline-inquiry/README.md) tests how eight readers share a parent budget. Its offline Go replay compares equal shares, evidence-driven escalation and a control that reassigns the same reads and rounds. Live turn handling is unchanged.
 
 ### Reading shared Memoria evidence
 
