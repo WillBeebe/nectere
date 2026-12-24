@@ -675,10 +675,12 @@ func (m *Manager) GetPoolCooldown(poolOrModel string, now time.Time) (PoolCooldo
 		}
 		gst := guardStateForManager(m)
 		gst.mu.Lock()
-		defer gst.mu.Unlock()
 		if entry := gst.poolCooldowns[sp]; entry != nil && now.Before(entry.cooldownUntil.UTC()) {
-			return cooldownStatusFromEntry(entry, now), true
+			st := cooldownStatusFromEntry(entry, now)
+			gst.mu.Unlock()
+			return st, true
 		}
+		gst.mu.Unlock()
 	}
 	gst := guardStateForManager(m)
 	k := normalizeCooldownPoolKey(poolOrModel)
