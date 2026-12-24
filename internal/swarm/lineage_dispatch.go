@@ -1371,6 +1371,67 @@ func (m *Manager) isLocalActiveUnderPressure() bool {
 	return m.localActive.Count()*4 >= limit*3
 }
 
+func (m *Manager) localBusyRatio() float64 {
+	if m == nil || m.localActive == nil {
+		return 0
+	}
+	limit := m.maxLocalActiveLimit()
+	if limit <= 0 {
+		limit = DefaultMaxLocalActive
+	}
+	if limit <= 0 {
+		return 0
+	}
+	return float64(m.localActive.Count()) / float64(limit)
+}
+
+// snapshotActiveHeavyPeerCounts aggregates active HeavyCompute leases per host
+// ("local" and remote Comlink peers) across ALL active swarms on the daemon.
+// It copies active *liveSwarm pointers under m.mu.RLock() and releases m.mu
+// before acquiring ls.mu.RLock() to avoid nested lock inversion.
+func (m *Manager) snapshotActiveHeavyPeerCounts() map[string]int {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	candidates := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls != nil && ls.active.Load() {
+			candidates = append(candidates, ls)
+		}
+	}
+	m.mu.RUnlock()
+
+	var counts map[string]int
+	for _, ls := range candidates {
+		if !ls.active.Load() {
+			continue
+		}
+		ls.mu.RLock()
+		if ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive {
+			for _, t := range ls.aggregate.Tasks() {
+				if t == nil || t.Status != TaskStatusActive || t.Assignee == "" {
+					continue
+				}
+				if !taskRecordHeavyDecision(t, "", 0, 0).HeavyCompute {
+					continue
+				}
+				mem := ls.aggregate.Member(t.Assignee)
+				if mem == nil || mem.State == MemberStateKilled {
+					continue
+				}
+				peer := memberPlacementPeerKey(mem.Transport, mem.ComlinkPeer)
+				if counts == nil {
+					counts = make(map[string]int)
+				}
+				counts[peer]++
+			}
+		}
+		ls.mu.RUnlock()
+	}
+	return counts
+}
+
 func orderSwarmsFairly(targets []*liveSwarm, cursor uint64, preferDeep bool) {
 	if len(targets) <= 1 {
 		return

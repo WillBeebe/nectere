@@ -154,6 +154,7 @@ type RemoteHostProfileRequest struct {
 	LocalUnderPressure   bool           `json:"local_under_pressure,omitempty"`
 	ReserveSlotKey       string         `json:"reserve_slot_key,omitempty"`
 	SpreadBatch          bool           `json:"spread_batch,omitempty"`
+	AntiAffinity         string         `json:"anti_affinity,omitempty"`
 	AvoidPeerCounts      map[string]int `json:"avoid_peer_counts,omitempty"`
 	// PeerStandingDeltas carries advisory Fides standing deltas keyed by peer ID
 	// (clamped to [-150..+150]; soft ranking only — never blocks mesh_only or hard selectors).
@@ -612,6 +613,50 @@ func (m *Manager) selectAutoRemotePeer(role, modelFamily, bucketID string, requi
 	return "", false
 }
 
+func (m *Manager) remoteFreeSlotsForSchedule(disp FederationDispatcher) int {
+	if disp == nil {
+		return 0
+	}
+	dir, ok := disp.(FederationPeerDirectory)
+	if !ok || isNilPeerDirectory(dir) {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	peers, err := dir.ListFederationPeersForSwarm(ctx, FederationPeerQuery{})
+	if err != nil {
+		return 0
+	}
+	sum := 0
+	for _, p := range peers {
+		if (p.Online || strings.EqualFold(strings.TrimSpace(p.State), "online")) && p.FreeSlots > 0 {
+			sum += p.FreeSlots
+		}
+	}
+	return sum
+}
+
+func mergeAvoidPeerCounts(existing, extra map[string]int) map[string]int {
+	if len(extra) == 0 {
+		return existing
+	}
+	merged := make(map[string]int, len(existing)+len(extra))
+	for k, v := range existing {
+		if v > 0 {
+			merged[k] = v
+		}
+	}
+	for k, v := range extra {
+		if v > 0 {
+			merged[k] += v
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	return merged
+}
+
 // selectHostForTaskProfile evaluates unified Mode A host placement (local vs remote peer)
 // via RemoteHostProfileSelector / RemoteHostTaskProfileSelector, normalizing placement policy
 // and HeavyCompute defaults from SwarmSnapshot/TaskRecord and suppressing legacy PickHostForTask
@@ -622,16 +667,23 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 	}
 
 	rawPolicy := strings.TrimSpace(req.PlacementPolicy)
-	needTaskHeavy := !req.HeavyCompute && req.TaskName != ""
-	if req.SwarmID != "" && (rawPolicy == "" || needTaskHeavy) {
+	var taskSnap *TaskRecord
+	if req.SwarmID != "" && (rawPolicy == "" || req.TaskName != "") {
 		if ls, err := m.getLiveShallow(req.SwarmID); err == nil && ls != nil {
 			ls.mu.RLock()
 			if rawPolicy == "" && ls.aggregate.Hydrated() {
 				rawPolicy = strings.TrimSpace(ls.aggregate.PlacementPolicy())
 			}
-			if needTaskHeavy && ls.aggregate.Hydrated() {
+			if req.TaskName != "" && ls.aggregate.Hydrated() {
 				if t := lookupComlinkTaskLocked(ls, req.TaskName); t != nil {
-					req.HeavyCompute = t.HeavyCompute || InferHeavyCompute(t.Name, t.Purpose, t.CapabilityTags)
+					taskSnap = &TaskRecord{
+						Name:           t.Name,
+						Purpose:        t.Purpose,
+						HeavyCompute:   t.HeavyCompute,
+						ReadOnly:       t.ReadOnly,
+						CapabilityTags: append([]string(nil), t.CapabilityTags...),
+						OwnedPaths:     append([]string(nil), t.OwnedPaths...),
+					}
 				}
 			}
 			ls.mu.RUnlock()
@@ -657,6 +709,53 @@ func (m *Manager) selectHostForTaskProfile(req RemoteHostProfileRequest) (Remote
 			return RemoteHostProfileSelection{Reason: "node_selector_no_federation_dispatcher", FailClosedError: errMsg}, errors.New(errMsg)
 		}
 		return RemoteHostProfileSelection{Local: true, Peer: "local", Reason: "no_federation_dispatcher"}, nil
+	}
+
+	taskKindLow := strings.ToLower(strings.TrimSpace(req.TaskKind))
+	isVerifierOrGate := taskKindLow == TaskKindVerifier || taskKindLow == TaskKindGateWitness
+	if !isVerifierOrGate {
+		schedIn := TaskScheduleInput{
+			PlacementPolicy: policy,
+			LocalBusyRatio:  m.localBusyRatio(),
+		}
+		if taskSnap != nil {
+			schedIn.ReadOnly = taskSnap.ReadOnly
+			schedIn.OwnedPaths = taskSnap.OwnedPaths
+			schedIn.Name = taskSnap.Name
+			schedIn.Purpose = taskSnap.Purpose
+			schedIn.CapabilityTags = taskSnap.CapabilityTags
+			if req.HeavyCompute || taskSnap.HeavyCompute {
+				v := true
+				schedIn.ExplicitHeavyCompute = &v
+			} else if InferHeavyCompute(taskSnap.Name, taskSnap.Purpose, taskSnap.CapabilityTags) {
+				v := false
+				schedIn.ExplicitHeavyCompute = &v
+			}
+		} else if req.HeavyCompute || taskKindLow == TaskKindBuildTest {
+			v := true
+			schedIn.ExplicitHeavyCompute = &v
+		} else if req.TaskName != "" {
+			schedIn.Name = req.TaskName
+		}
+
+		sched := EvaluateTaskSchedule(schedIn)
+		if sched.HeavyCompute && policy == PlacementPolicyAutoResource &&
+			(clampLocalBusyPct(schedIn.LocalBusyRatio) >= 50 || sched.OwnedPathsCount >= 3) {
+			if freeSlots := m.remoteFreeSlotsForSchedule(disp); freeSlots > 0 {
+				schedIn.RemoteFreeSlots = freeSlots
+				sched = EvaluateTaskSchedule(schedIn)
+			}
+		}
+		if sched.HeavyCompute {
+			req.HeavyCompute = true
+			req.SpreadBatch = sched.SpreadBatch
+			req.AntiAffinity = sched.AntiAffinity
+			if sched.PreferMesh && req.PlacementPolicy == PlacementPolicyAutoResource {
+				req.PlacementPolicy = PlacementPolicyPreferMesh
+				policy = PlacementPolicyPreferMesh
+			}
+			req.AvoidPeerCounts = mergeAvoidPeerCounts(req.AvoidPeerCounts, m.snapshotActiveHeavyPeerCounts())
+		}
 	}
 
 	finishSelector := func(res RemoteHostProfileSelection) (RemoteHostProfileSelection, error) {

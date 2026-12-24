@@ -1,0 +1,56 @@
+fari 2
+# Compile-heavy task classification, soft anti-affinity, and mesh offload policy.
+
+input read_only false
+input explicit_heavy_set false
+input explicit_heavy false
+input touches_go_files false
+input touches_fari_files false
+input touches_gomod_or_ci false
+input infer_heavy_keywords false
+input placement_policy ""
+input remote_free_slots 0
+input local_busy_pct 0%
+input owned_paths_count 0
+
+inferred_heavy = match read_only | touches_go_files | touches_fari_files | touches_gomod_or_ci | infer_heavy_keywords
+    true | _    | _    | _    | _    -> false
+    _    | true | _    | _    | _    -> true
+    _    | _    | true | _    | _    -> true
+    _    | _    | _    | true | _    -> true
+    _    | _    | _    | _    | true -> true
+    _    | _    | _    | _    | _    -> false
+end
+
+heavy_compute = match explicit_heavy_set | explicit_heavy | inferred_heavy
+    true | true  | _    -> true
+    true | false | _    -> false
+    _    | _     | true -> true
+    _    | _     | _    -> false
+end
+
+# Soft anti-affinity only when heavy_compute is active ("preferred", never "required").
+anti_affinity = match heavy_compute
+    true -> "preferred"
+    _    -> "none"
+end
+
+spread_batch = match heavy_compute
+    true -> true
+    _    -> false
+end
+
+prefer_mesh = match heavy_compute | placement_policy | remote_free_slots | local_busy_pct | owned_paths_count
+    true | "auto_resource" | > 0 | >= 50% | _    -> true
+    true | "auto_resource" | > 0 | _      | >= 3 -> true
+    _    | _               | _   | _      | _    -> false
+end
+
+f_heavy = a <say> $heavy_compute
+serve /heavy_compute $f_heavy
+f_anti = a <say> $anti_affinity
+serve /anti_affinity $f_anti
+f_spread = a <say> $spread_batch
+serve /spread_batch $f_spread
+f_mesh = a <say> $prefer_mesh
+serve /prefer_mesh $f_mesh

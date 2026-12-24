@@ -147,18 +147,19 @@ const (
 	DefaultMaxSwapLowRAMBytes uint64 = 2 << 30 // 2 GiB
 	DefaultLowRAMSwapCeiling  uint64 = 6 << 30 // 6 GiB
 
-	ScoreHostStickyBonus         int64 = 150
-	ScoreHostSwitchMargin        int64 = 150
-	ScoreHostSpreadSlotPenalty   int64 = 60
-	ScoreHostAvoidPeerPenalty    int64 = 200
-	ScoreHostVerifierFarmBonus   int64 = 350
-	ScoreHostStandingDeltaMin    int64 = -150
-	ScoreHostStandingDeltaMax    int64 = 150
-	DefaultMaxInboundQueueFactor       = 2
-	ScoreHostSwitchCooldown            = 45 * time.Second
-	ScoreHostStickyTTL                 = 30 * time.Minute
-	VirtualSlotReservationTTL          = 30 * time.Second
-	VirtualSlotMinHold                 = 15 * time.Second
+	ScoreHostStickyBonus           int64 = 150
+	ScoreHostSwitchMargin          int64 = 150
+	ScoreHostSpreadSlotPenalty     int64 = 60
+	ScoreHostAvoidPeerPenalty      int64 = 200
+	ScoreHostHeavyAvoidPeerPenalty int64 = 250
+	ScoreHostVerifierFarmBonus     int64 = 350
+	ScoreHostStandingDeltaMin      int64 = -150
+	ScoreHostStandingDeltaMax      int64 = 150
+	DefaultMaxInboundQueueFactor         = 2
+	ScoreHostSwitchCooldown              = 45 * time.Second
+	ScoreHostStickyTTL                   = 30 * time.Minute
+	VirtualSlotReservationTTL            = 30 * time.Second
+	VirtualSlotMinHold                   = 15 * time.Second
 )
 
 // NormalizePlacementPolicy canonicalizes placement policy names, defaulting to auto_resource.
@@ -584,7 +585,12 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 			}
 		}
 		if count := profile.AvoidPeerCounts[avoidKey]; count > 0 {
-			score -= int64(count) * ScoreHostAvoidPeerPenalty
+			if profile.HeavyCompute {
+				cores := max(capInfo.CPUCores, 1)
+				score -= (int64(count) * ScoreHostHeavyAvoidPeerPenalty * 64) / int64(cores)
+			} else {
+				score -= int64(count) * ScoreHostAvoidPeerPenalty
+			}
 		}
 	}
 	if len(profile.PeerStandingDeltas) > 0 {
