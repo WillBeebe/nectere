@@ -1,0 +1,59 @@
+fari 2
+# Fail-closed outer HTTP scope gate and single-writer guard for supervisor credentials.
+
+decision supervisor_route_gate
+    input ambiguous_credentials false
+    input is_supervisor_token false
+    input admin_collision false
+    input in_process false
+    input route_kind ""
+    input method_allowed false
+    input is_mutation false
+    input principal ""
+
+    set watch_routes "watch_swarms watch_obligations watch_probe watch_escalate watch_reconnect"
+    set review_routes "review_capabilities review_observe review_snapshot review_repair review_lookup"
+
+    if ambiguous_credentials == true
+        grant "forbid_ambiguous" because "Ambiguous or conflicting credentials rejected fail-closed."
+    else
+        if is_supervisor_token == true and admin_collision == true
+            grant "forbid_collision" because "Supervisor token must never collide with daemon admin token."
+        else
+            if is_supervisor_token == false
+                grant "legacy_auth" because "Caller did not present supervisor token; proceed to legacy auth."
+            else
+                if method_allowed == false
+                    grant "forbid_scope" because "Supervisor token forbidden on unsupported method."
+                else
+                    match route_kind | principal | in_process | is_mutation
+                        in watch_routes  | _                     | true | true -> grant "forbid_in_process" because "In-process mode forbids external supervisor mutations."
+                        in watch_routes  | _                     | _    | _    -> grant "allow_watch" because "Supervisor token admitted to Watch Port endpoint."
+                        in review_routes | ""                    | _    | _    -> grant "unauth_principal" because "Review port requires X-Nectere-Principal header."
+                        in review_routes | "eventumd-supervisor" | true | true -> grant "forbid_in_process" because "In-process mode enforces single-writer guard on review repairs."
+                        in review_routes | "eventumd-supervisor" | _    | _    -> grant "allow_review_port" because "Supervisor token admitted to scoped Review Port endpoint."
+                        in review_routes | _                     | _    | _    -> grant "forbid_principal" because "Supervisor token restricted to eventumd-supervisor principal."
+                        _                | _                     | _    | _    -> grant "forbid_scope" because "Supervisor token strictly forbidden outside Watch and Review Port."
+                    end
+                end
+            end
+        end
+    end
+end
+
+decision single_writer_review_guard
+    input has_supervisor false
+    input in_process false
+    input principal ""
+    input is_mutation false
+
+    if is_mutation == false or has_supervisor == false
+        grant "allow" because "Read-only review-port call or no supervisor single-writer active."
+    else
+        match principal | in_process
+            "eventumd-supervisor" | true  -> grant "forbid_in_process" because "External supervisor writes forbidden while in-process reconciler owns mutations."
+            "eventum-reconciler"  | false -> grant "forbid_external_mode" because "In-process reconciler principal forbidden while external supervisor owns mutations."
+            _                     | _     -> grant "allow" because "Review port writer permitted by single-writer guard."
+        end
+    end
+end

@@ -86,6 +86,11 @@ func (s *Server) handleHookPreInvocation(w http.ResponseWriter, r *http.Request)
 				out = res
 			}
 			if !req.ContextOnly {
+				seedLabel := "Thinking…"
+				if req.InvocationNum <= 1 {
+					seedLabel = "Planning…"
+				}
+				s.seedStepActivityIfEmpty(req.ConversationID, seedLabel)
 				eventSeq := firstNonEmpty(req.EventSeq, req.LogicalTurnID)
 				if eventSeq == "" && req.InvocationNum > 0 {
 					eventSeq = "inv-" + strconv.Itoa(req.InvocationNum)
@@ -110,6 +115,7 @@ func (s *Server) handleHookStop(w http.ResponseWriter, r *http.Request) {
 	if m := s.cfg.Swarms; m != nil {
 		var req hookStopReq
 		if decodeJSON(r, &req) == nil {
+			s.clearStepActivity(req.ConversationID)
 			if block, reason := m.CheckStopGuard(req.ConversationID); block {
 				out = map[string]any{"decision": "continue", "reason": reason}
 			}

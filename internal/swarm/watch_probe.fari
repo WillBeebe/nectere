@@ -1,0 +1,93 @@
+fari 2
+# Fail-closed admission, identity, SoD, and turn-state policy for Eventum silent review probes.
+
+decision remote_probe_action
+    input lifecycle_ok false
+    input assignment_ok false
+    input pinned_ok false
+    input identity_ok false
+    input sod_ok false
+    input transport_kind ""
+    input dispatcher_ready false
+    input turn_state ""
+
+    set active_turn_states "running in_flight"
+
+    if lifecycle_ok == false or assignment_ok == false or pinned_ok == false or identity_ok == false or sod_ok == false
+        grant "noop_not_pending" because "Review slot failed lifecycle, assignment, pin, identity, or separation admission."
+    else
+        match transport_kind | turn_state | dispatcher_ready
+            "local"   | _                     | _    -> grant "use_local_ls" because "Local reviewer uses bounded LS silence inspection."
+            "exec"    | _                     | _    -> grant "skipped_remote" because "Exec transport does not use Comlink remote review dispatch."
+            "comlink" | in active_turn_states | _    -> grant "running_ok" because "Pinned Comlink reviewer already has an active or in-flight review turn."
+            "comlink" | "killed"              | _    -> grant "confirmed_loss" because "Pinned Comlink reviewer conversation was confirmed terminated."
+            "comlink" | "quota_waiting"       | _    -> grant "quota_waiting" because "Pinned Comlink reviewer is waiting on quota reset."
+            "comlink" | "idle"                | true -> grant "redispatched_remote" because "All pinned custody, SoD, transport, reachability, and idle checks passed."
+            "comlink" | "idle"                | _    -> grant "unknown_remote_status" because "Comlink dispatcher or peer circuit is not verified online."
+            "comlink" | _                     | _    -> grant "unknown_remote_status" because "Remote reviewer turn state is unknown; fail closed."
+            _         | _                     | _    -> grant "noop_not_pending" because "Unsupported or invalid reviewer transport."
+        end
+    end
+end
+
+decision classify_progress_state
+    input status ""
+    input waiting_steps 0
+    input killed false
+
+    set active_statuses "RUNNING CASCADE_RUN_STATUS_RUNNING ACTIVE IN_PROGRESS WORKING STREAMING WAITING WAITING_TOOLS"
+    set idle_statuses "IDLE CASCADE_RUN_STATUS_IDLE COMPLETED DONE FINISHED CANCELLED STOPPED ERROR FAILED"
+    set killed_statuses "KILLED TERMINATED"
+    set quota_statuses "QUOTA_EXHAUSTED RESOURCE_EXHAUSTED RATE_LIMITED"
+
+    if killed == true
+        grant "killed" because "Remote progress snapshot reports terminated conversation."
+    else
+        if waiting_steps > 0
+            grant "running" because "Remote progress snapshot reports waiting execution steps."
+        else
+            match status
+                in active_statuses -> grant "running" because "Remote progress snapshot reports an active turn."
+                in idle_statuses   -> grant "idle" because "Remote progress snapshot reports no active turn."
+                in killed_statuses -> grant "killed" because "Remote progress snapshot reports terminated conversation."
+                in quota_statuses  -> grant "quota_waiting" because "Remote progress snapshot reports quota exhaustion."
+                _                  -> grant "unknown" because "Unrecognized or empty remote progress status; fail closed."
+            end
+        end
+    end
+end
+
+decision classify_turn_inspector
+    input known false
+    input active false
+    input in_flight false
+    input killed false
+    input quota_exhausted false
+    input idle false
+    input state ""
+
+    set active_states "running in_flight active working"
+    set idle_states "idle confirmed_drop"
+
+    if known == false
+        grant "unknown" because "Remote turn inspector did not assert known state; fail closed."
+    else
+        if killed == true or state == "killed"
+            grant "killed" because "Remote turn inspector reported confirmed terminated conversation."
+        else
+            if active == true or in_flight == true or state in active_states
+                grant "running" because "Remote turn inspector reported active or in-flight execution."
+            else
+                if quota_exhausted == true or state == "quota_waiting"
+                    grant "quota_waiting" because "Remote turn inspector reported quota exhaustion."
+                else
+                    if idle == true and (state == "" or state in idle_states)
+                        grant "idle" because "Remote turn inspector confirmed idle state."
+                    else
+                        grant "unknown" because "Remote turn inspector returned ambiguous or unrecognized state; fail closed."
+                    end
+                end
+            end
+        end
+    end
+end

@@ -4861,9 +4861,20 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
           host.variance.set(sk, v);
         }
       }
+      const drawSz = Math.max(12, Number(e.size) || 24);
       ctx.save();
       ctx.translate(Number(e.x) || 0, Number(e.y) || 0);
-      drawGyroElement(ctx, Math.max(12, Number(e.size) || 24), spec, gyroSimTime * v.speedMul + v.tOffset, light, bright, gyroSimTime);
+      drawGyroElement(ctx, drawSz, spec, gyroSimTime * v.speedMul + v.tOffset, light, bright, gyroSimTime);
+      if (e.tipOpen && typeof ctx.roundRect === 'function') {
+        ctx.save();
+        ctx.beginPath();
+        ctx.roundRect(0.5, 0.5, drawSz - 1, drawSz - 1, Math.max(4, Math.round(drawSz * 0.2)));
+        ctx.strokeStyle = light ? 'rgba(26,115,232,0.82)' : 'rgba(148,187,255,0.86)';
+        ctx.lineWidth = 1.5;
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (e.provider) drawProviderChitCanvas(ctx, drawSz, drawSz, e.provider, light);
       ctx.restore();
       drawn += 1;
     }
@@ -5192,6 +5203,132 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       overlayHosts: gyroOverlayHosts.size, poolSize: gyroPtPool.length,
     }),
   };
+  const CLAUDE_CHIT_RAYS = [
+    [12, 2.2, 12, 21.8], [2.6, 9.2, 21.4, 14.8], [5.2, 4.4, 18.8, 19.6],
+    [18.8, 4.4, 5.2, 19.6], [2.6, 14.8, 21.4, 9.2],
+  ];
+  const OPENAI_CHIT_ARMS = [
+    [11.6, 3.2, 15.6, 5.5, 17.1, 6.4, 17.6, 8.3, 16.7, 9.8, 12, 12.5],
+    [16.4, 6.2, 18.7, 10.2, 19.6, 11.7, 19.1, 13.6, 17.6, 14.5, 12.9, 11.8],
+    [17.2, 13.8, 14.9, 17.8, 14, 19.3, 12.1, 19.8, 10.6, 18.9, 10.6, 13.5],
+    [12.4, 20.8, 8.4, 18.5, 6.9, 17.6, 6.4, 15.7, 7.3, 14.2, 12, 11.5],
+    [7.6, 17.8, 5.3, 13.8, 4.4, 12.3, 4.9, 10.4, 6.4, 9.5, 11.1, 12.2],
+    [6.8, 10.2, 9.1, 6.2, 10, 4.7, 11.9, 4.2, 13.4, 5.1, 13.4, 10.5],
+  ];
+  const GEMINI_CHIT_QUADS = [
+    ['#EA4335', 'M12.25 12.25 L1.6 12 C8.4 11 11 8.4 12 1.6 Z', 12.25, 12.25, 1.6, 12, 8.4, 11, 11, 8.4, 12, 1.6],
+    ['#4285F4', 'M11.75 12.25 L12 1.6 C13 8.4 15.6 11 22.4 12 Z', 11.75, 12.25, 12, 1.6, 13, 8.4, 15.6, 11, 22.4, 12],
+    ['#34A853', 'M11.75 11.75 L22.4 12 C15.6 13 13 15.6 12 22.4 Z', 11.75, 11.75, 22.4, 12, 15.6, 13, 13, 15.6, 12, 22.4],
+    ['#FBBC05', 'M12.25 11.75 L12 22.4 C11 15.6 8.4 13 1.6 12 Z', 12.25, 11.75, 12, 22.4, 11, 15.6, 8.4, 13, 1.6, 12],
+  ];
+  function providerChitGeometry(w, h) {
+    const bw = Math.max(12, Number(w) || 24);
+    const bh = Math.max(12, Number(h) || 24);
+    const base = Math.min(bw, bh);
+    const d = Math.max(10, Math.min(16, Math.round(base * 0.46)));
+    const r = d / 2;
+    const overhang = Math.max(2, Math.round(base * 0.12));
+    return { d, r, cx: r - overhang, cy: bh - r + overhang, iconSize: Math.max(6, Math.round(d * 0.68)) };
+  }
+  function drawProviderChitCanvas(ctx, w, h, provider, isLight) {
+    if (!ctx || !provider) return;
+    if (provider !== 'gemini' && provider !== 'claude' && provider !== 'openai') return;
+    const g = providerChitGeometry(w, h);
+    const sc = g.iconSize / 24;
+    const ox = g.cx - g.iconSize / 2;
+    const oy = g.cy - g.iconSize / 2;
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(g.cx, g.cy, g.r, 0, Math.PI * 2);
+    ctx.fillStyle = isLight ? '#ffffff' : '#11151d';
+    ctx.fill();
+    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.2)' : 'rgba(255,255,255,0.24)';
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+    if (provider === 'gemini') {
+      for (let i = 0; i < GEMINI_CHIT_QUADS.length; i++) {
+        const q = GEMINI_CHIT_QUADS[i];
+        ctx.beginPath();
+        ctx.moveTo(ox + q[2] * sc, oy + q[3] * sc);
+        ctx.lineTo(ox + q[4] * sc, oy + q[5] * sc);
+        if (typeof ctx.bezierCurveTo === 'function') {
+          ctx.bezierCurveTo(ox + q[6] * sc, oy + q[7] * sc, ox + q[8] * sc, oy + q[9] * sc, ox + q[10] * sc, oy + q[11] * sc);
+        } else {
+          ctx.lineTo(ox + q[10] * sc, oy + q[11] * sc);
+        }
+        ctx.closePath();
+        ctx.fillStyle = q[0];
+        ctx.fill();
+      }
+    } else if (provider === 'claude') {
+      ctx.strokeStyle = '#e07a5f';
+      ctx.lineWidth = Math.max(0.9, 2.2 * sc);
+      ctx.lineCap = 'round';
+      for (let i = 0; i < CLAUDE_CHIT_RAYS.length; i++) {
+        const ray = CLAUDE_CHIT_RAYS[i];
+        ctx.beginPath();
+        ctx.moveTo(ox + ray[0] * sc, oy + ray[1] * sc);
+        ctx.lineTo(ox + ray[2] * sc, oy + ray[3] * sc);
+        ctx.stroke();
+      }
+      ctx.beginPath();
+      ctx.arc(ox + 12 * sc, oy + 12 * sc, Math.max(0.8, 2.2 * sc), 0, Math.PI * 2);
+      ctx.fillStyle = '#e07a5f';
+      ctx.fill();
+    } else {
+      ctx.strokeStyle = isLight ? '#1f2328' : '#e8eaed';
+      ctx.lineWidth = Math.max(0.8, 1.85 * sc);
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      for (let i = 0; i < OPENAI_CHIT_ARMS.length; i++) {
+        const a = OPENAI_CHIT_ARMS[i];
+        ctx.beginPath();
+        ctx.moveTo(ox + a[0] * sc, oy + a[1] * sc);
+        ctx.lineTo(ox + a[2] * sc, oy + a[3] * sc);
+        if (typeof ctx.bezierCurveTo === 'function') {
+          ctx.bezierCurveTo(ox + a[4] * sc, oy + a[5] * sc, ox + a[6] * sc, oy + a[7] * sc, ox + a[8] * sc, oy + a[9] * sc);
+        } else {
+          ctx.lineTo(ox + a[8] * sc, oy + a[9] * sc);
+        }
+        ctx.lineTo(ox + a[10] * sc, oy + a[11] * sc);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
+  function appendProviderChitSvg(host, w, h, provider, isDock) {
+    if (!host || (provider !== 'gemini' && provider !== 'claude' && provider !== 'openai')) return;
+    const g = providerChitGeometry(w, h);
+    const sc = g.iconSize / 24;
+    const ox = g.cx - g.iconSize / 2;
+    const oy = g.cy - g.iconSize / 2;
+    const wrap = addSvg(host, 'g', {
+      class: isDock ? 'dock-provider-chit' : 'node-provider-chit',
+      'data-provider': provider, 'aria-hidden': 'true',
+    });
+    addSvg(wrap, 'circle', { class: 'provider-chit-bg', cx: g.cx.toFixed(2), cy: g.cy.toFixed(2), r: g.r.toFixed(2) });
+    const mark = addSvg(wrap, 'g', { transform: `translate(${ox.toFixed(2)},${oy.toFixed(2)}) scale(${sc.toFixed(4)})` });
+    if (provider === 'gemini') {
+      for (let i = 0; i < GEMINI_CHIT_QUADS.length; i++) {
+        addSvg(mark, 'path', { d: GEMINI_CHIT_QUADS[i][1], fill: GEMINI_CHIT_QUADS[i][0] });
+      }
+    } else if (provider === 'claude') {
+      const rays = addSvg(mark, 'g', { stroke: '#e07a5f', 'stroke-width': '2.1', 'stroke-linecap': 'round' });
+      for (let i = 0; i < CLAUDE_CHIT_RAYS.length; i++) {
+        const r = CLAUDE_CHIT_RAYS[i];
+        addSvg(rays, 'line', { x1: r[0], y1: r[1], x2: r[2], y2: r[3] });
+      }
+      addSvg(mark, 'circle', { cx: 12, cy: 12, r: 2.2, fill: '#e07a5f' });
+    } else {
+      const arms = addSvg(mark, 'g', {
+        class: 'provider-chit-openai', fill: 'none', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      });
+      for (let i = 0; i < OPENAI_CHIT_ARMS.length; i++) {
+        const a = OPENAI_CHIT_ARMS[i];
+        addSvg(arms, 'path', { d: `M${a[0]} ${a[1]} L${a[2]} ${a[3]} C${a[4]} ${a[5]} ${a[6]} ${a[7]} ${a[8]} ${a[9]} L${a[10]} ${a[11]}` });
+      }
+    }
+  }
   function populateModelBadge(host, badge, opts = {}) {
     if (!host) return { w: 0, h: 0 };
     gyroUnregisterSubtree(host);
@@ -5200,6 +5337,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     host.classList?.remove('is-gyro');
     if (!badge || (!badge.fullLabel && !badge.text)) {
       host.removeAttribute('data-model-tone');
+      host.removeAttribute('data-provider');
       showEl(host, false);
       return { w: 0, h: 0 };
     }
@@ -5207,9 +5345,12 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     const pfx = isDock ? 'dock-task-model-' : 'node-model-';
     const maxH = opts.maxHeight > 0 ? opts.maxHeight : 0;
     const useVec = Boolean(isDock || (maxH && maxH < 24));
+    const provider = String(badge.provider || '').trim().toLowerCase();
     host.setAttribute('data-model-tone', badge.tone || '3p');
+    if (provider) host.setAttribute('data-provider', provider);
+    else host.removeAttribute('data-provider');
     showEl(host, true);
-    addTip(host, badge.fullLabel ? `Model: ${badge.fullLabel}` : String(badge.text || ''));
+    if (!opts.suppressNativeTip) addTip(host, badge.fullLabel ? `Model: ${badge.fullLabel}` : String(badge.text || ''));
     const elems = [];
     const add = (t, attrs, txt) => elems.push(svgEl(t, attrs, txt));
     const orbit = (r, sw, opacity) => add('circle', { class: `${pfx}orbit`, ...BADGE_ORBIT_BASE, r, 'stroke-width': sw, opacity });
@@ -5240,7 +5381,10 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       const seed = opts.seed || badge.seed || host.closest?.('[data-key]')?.getAttribute?.('data-key') || '';
       if (kind === 'celestial' || resolveGyroSpec(gyroKey).celestial) maybeLoadCelestialChunk(gyroKey);
       host.classList?.add('is-gyro');
-      return { w: foSize, h: foSize, rawW: foSize, rawH: foSize, scale: 1, overlayBadge: { elKey: gyroKey, size: foSize, seed } };
+      if (!isDock) {
+        addSvg(host, 'rect', { class: 'node-model-hit', x: -4, y: 0, width: foSize + 4, height: foSize + 4, rx: 6, fill: 'transparent' });
+      }
+      return { w: foSize, h: foSize, rawW: foSize, rawH: foSize, scale: 1, overlayBadge: { elKey: gyroKey, size: foSize, seed, provider } };
     }
     const wantGyro = opts.allowGyro !== false && !hostHidden && !lowPower && isPhys && HAS_CANVAS
       && typeof document.createElement === 'function' && gyroCanAcquire(gyroBasePrio + (gyroInVis ? 500 : 0));
@@ -5420,20 +5564,34 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       }
     }
     }
+    let outW = rawW;
+    let outH = rawH;
+    let scale = 1;
     if (maxH && rawH > maxH) {
-      const scale = maxH / rawH;
+      scale = maxH / rawH;
+      outW = Number((rawW * scale).toFixed(2));
+      outH = maxH;
       const art = addSvg(host, 'g', { transform: `scale(${scale.toFixed(4)})` });
       elems.forEach((el) => art.appendChild(el));
-      return { w: Number((rawW * scale).toFixed(2)), h: maxH, rawW, rawH, scale };
-    }
-    if (!host.classList?.contains('is-gyro') && kind !== 'pill' && opts.size > 28 && rawH > 0) {
-      const scale = opts.size / 28;
+    } else if (!host.classList?.contains('is-gyro') && kind !== 'pill' && opts.size > 28 && rawH > 0) {
+      scale = opts.size / 28;
+      outW = Number((rawW * scale).toFixed(2));
+      outH = Number((rawH * scale).toFixed(2));
       const art = addSvg(host, 'g', { transform: `scale(${scale.toFixed(4)})` });
       elems.forEach((el) => art.appendChild(el));
-      return { w: Number((rawW * scale).toFixed(2)), h: Number((rawH * scale).toFixed(2)), rawW, rawH, scale };
+    } else {
+      elems.forEach((el) => host.appendChild(el));
     }
-    elems.forEach((el) => host.appendChild(el));
-    return { w: rawW, h: rawH, rawW, rawH, scale: 1 };
+    if (kind !== 'pill' && provider) appendProviderChitSvg(host, outW, outH, provider, isDock);
+    if (!isDock) {
+      addSvg(host, 'rect', {
+        class: 'node-model-hit', x: kind === 'pill' ? 0 : -4, y: 0,
+        width: Number((outW + (kind === 'pill' ? 0 : 4)).toFixed(2)),
+        height: Number((outH + (kind === 'pill' ? 0 : 4)).toFixed(2)),
+        rx: 6, fill: 'transparent',
+      });
+    }
+    return { w: outW, h: outH, rawW, rawH, scale };
   }
 
 

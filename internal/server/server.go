@@ -59,6 +59,7 @@ type Config struct {
 	ComlinkReconnect                                   func() swarm.FederationLifecycleStatus
 	ComlinkStatus                                      func() swarm.FederationLifecycleStatus
 	SharedHistory                                      SharedHistoryProvider
+	Supervisor                                         *Supervisor
 	HostLabel                                          string
 	HostKind                                           string
 	ReviewPortAllowedPrincipals                        map[string][]string
@@ -201,6 +202,7 @@ type (
 		events             *eventHub
 		interactiveWakes   *InteractiveWakeHub
 		snapshotCache      *swarmSnapshotCache
+		stepActivity       *stepActivityCache
 		swarmListCache     cachedSwarmList
 		contextIndexCache  contextIndexCacheState
 		contextIndexGen    atomic.Uint64
@@ -258,6 +260,7 @@ type (
 		voiceSessions      *voicegraph.SessionHub
 		timingCalls        timingRegistry
 		voiceAda           *voicegraph.AdaClient
+		watchEffects       *watchEffectStore
 	}
 )
 
@@ -283,9 +286,11 @@ func New(cfg Config) *Server {
 		cfg: cfg, mux: http.NewServeMux(), started: time.Now().UTC(),
 		events: newEventHub(), interactiveWakes: interactiveWakes,
 		snapshotCache:     newSwarmSnapshotCache(defaultSwarmSnapshotCacheSize),
+		stepActivity:      newStepActivityCache(),
 		contextDraftCache: newContextPlanDraftCache(),
 		staticAssets:      buildStaticAssets(),
 		worktrees:         cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
+		watchEffects: newWatchEffectStore(cfg.DataDir, nil),
 	}
 	if m := s.cfg.MCP; m != nil && m.ContextResolver == nil {
 		m.ContextResolver = func(ctx context.Context, rawURI string) (mcp.ContextURIResolution, error) {
@@ -452,6 +457,11 @@ func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
+		if req, handled := s.supervisorOuterGate(w, r); handled {
+			return
+		} else if req != nil {
+			r = req
+		}
 		s.mux.ServeHTTP(w, r)
 	})
 }
@@ -830,6 +840,7 @@ func (s *Server) routes() {
 		s.mux.HandleFunc(rt.pat, s.auth(rt.fn))
 	}
 	s.RegisterDriverAndMCPRoutes(s.mux)
+	s.registerWatchRoutes()
 	s.registerReviewPortRoutes()
 	s.registerOptionalPprofRoutes()
 }

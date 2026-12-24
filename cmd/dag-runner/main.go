@@ -775,6 +775,11 @@ func main() {
 		ComputeClient:          exchangeComputeClient{},
 	}
 
+	sup, supInProcess, reviewPortPrincipals, supErr := newDagRunnerSupervisor(pluginDataDir, token)
+	if supErr != nil {
+		log.Fatalf("[dag-runner] supervisor auth init failed: %v", supErr)
+	}
+
 	srv := server.New(server.Config{
 		PluginRoot:                  pluginRoot,
 		DataDir:                     dataDir,
@@ -793,9 +798,10 @@ func main() {
 		Optimizer:                   policyRt.opt,
 		ComlinkReconnect:            lc.triggerReconnect,
 		ComlinkStatus:               lc.status,
+		Supervisor:                  sup,
 		HostLabel:                   hostLabel,
 		HostKind:                    host,
-		ReviewPortAllowedPrincipals: defaultReviewPortAllowedPrincipals(),
+		ReviewPortAllowedPrincipals: reviewPortPrincipals,
 	})
 	defer srv.Close()
 	wireDagRunnerTurnLoopServer(turnloopStack, srv)
@@ -812,7 +818,7 @@ func main() {
 	_ = swarmMgr.SetSidecarURL(fmt.Sprintf("http://127.0.0.1:%d", actualPort))
 
 	var eventumRec *eventumReviewReconciler
-	if !eventumReconcilerDisabled() {
+	if supInProcess && !eventumReconcilerDisabled() {
 		rec, recErr := startEventumReviewReconciler(eventumReviewConfig{
 			DataDir:     dataDir,
 			BaseURL:     fmt.Sprintf("http://127.0.0.1:%d", actualPort),
@@ -932,6 +938,7 @@ func main() {
 				log.Printf("[dag-runner] sighup_obligations_reloaded head=%s", head)
 			}
 		},
+		dagRunnerSupervisorSIGHUPCallback(sup, token),
 	)
 
 	bootMS := time.Since(bootStart).Milliseconds()

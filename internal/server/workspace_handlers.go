@@ -571,6 +571,9 @@ func (s *Server) handleWorkspaceEvents(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleHookPostToolUse(w http.ResponseWriter, r *http.Request) {
 	var req hookPostToolReq
 	decoded := s.cfg.Swarms != nil && decodeJSON(r, &req) == nil
+	if decoded && req.ToolCall != nil && strings.TrimSpace(req.ConversationID) != "" {
+		s.recordToolStepActivity(req.ConversationID, req.ToolCall.Name, req.ToolCall.Args, req.Error)
+	}
 	editedPath := ""
 	if decoded && req.ToolCall != nil && strings.TrimSpace(req.Error) == "" {
 		for _, key := range []string{"Path", "TargetFile", "file_path", "path"} {

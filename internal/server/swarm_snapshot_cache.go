@@ -51,6 +51,7 @@ type swarmSnapshotCacheKey struct {
 	updatedAtUnixNano int64
 	steeringEpoch     uint64
 	invalidationEpoch uint64
+	activityRev       uint64
 	memberCount       int
 	taskCount         int
 	blackboardCount   int
@@ -101,6 +102,9 @@ func (k swarmSnapshotCacheKey) etag() string {
 	buf = binary.LittleEndian.AppendUint64(buf, uint64(k.updatedAtUnixNano))
 	buf = binary.LittleEndian.AppendUint64(buf, k.steeringEpoch)
 	buf = binary.LittleEndian.AppendUint64(buf, k.invalidationEpoch)
+	if k.activityRev != 0 {
+		buf = binary.LittleEndian.AppendUint64(buf, k.activityRev)
+	}
 	buf = binary.LittleEndian.AppendUint64(buf, uint64(k.memberCount))
 	buf = binary.LittleEndian.AppendUint64(buf, uint64(k.taskCount))
 	buf = binary.LittleEndian.AppendUint64(buf, uint64(k.blackboardCount))
@@ -505,7 +509,8 @@ func (c *swarmSnapshotCache) put(key swarmSnapshotCacheKey, payload *cachedSwarm
 	vk := key.variant()
 	if prevEl, ok := c.byVariant[vk]; ok {
 		prevEnt := prevEl.Value.(*swarmSnapshotCacheEntry)
-		if prevEnt.key.invalidationEpoch == key.invalidationEpoch && prevEnt.key.boardSeq > key.boardSeq {
+		if prevEnt.key.invalidationEpoch == key.invalidationEpoch &&
+			(prevEnt.key.boardSeq > key.boardSeq || (prevEnt.key.boardSeq == key.boardSeq && prevEnt.key.activityRev > key.activityRev)) {
 			c.mu.Unlock()
 			return payload
 		}
@@ -748,9 +753,10 @@ type uiSwarmSnapshot struct {
 
 type uiMemberRecord struct {
 	swarm.MemberRecord
-	BriefOmitted         bool `json:"brief_omitted,omitempty"`
-	SubscriptionsOmitted bool `json:"subscriptions_omitted,omitempty"`
-	PinDecisionOmitted   bool `json:"pin_decision_omitted,omitempty"`
+	BriefOmitted         bool   `json:"brief_omitted,omitempty"`
+	SubscriptionsOmitted bool   `json:"subscriptions_omitted,omitempty"`
+	PinDecisionOmitted   bool   `json:"pin_decision_omitted,omitempty"`
+	LastStepSummary      string `json:"last_step_summary,omitempty"`
 }
 
 type uiTaskRecord struct {
@@ -1258,7 +1264,7 @@ func uiMemberRecordsEqual(a, b *uiMemberRecord) bool {
 	if a == nil || b == nil {
 		return false
 	}
-	if a.State != b.State || !a.LastActiveAt.Equal(b.LastActiveAt) || a.LastReadSeq != b.LastReadSeq ||
+	if a.State != b.State || a.LastStepSummary != b.LastStepSummary || !a.LastActiveAt.Equal(b.LastActiveAt) || a.LastReadSeq != b.LastReadSeq ||
 		a.PostCount != b.PostCount || a.RelevantBoardSeq != b.RelevantBoardSeq || a.HasLeasedTask != b.HasLeasedTask ||
 		a.PendingWakeSeq != b.PendingWakeSeq || a.LastWokenSeq != b.LastWokenSeq || a.LastSeenPromptSeq != b.LastSeenPromptSeq ||
 		a.TasksCompleted != b.TasksCompleted || a.ReviewsCompleted != b.ReviewsCompleted ||
@@ -1646,10 +1652,17 @@ func computeSwarmReadinessAndOrphans(m *swarm.Manager, snap *swarm.SwarmSnapshot
 }
 
 func buildSwarmUIDeltaEnvelope(m *swarm.Manager, snap *swarm.SwarmSnapshot, prev *swarmDeltaBaselineEntry, r *http.Request, operator bool, bbCount int) (*uiSwarmDelta, *uiSwarmSnapshot, swarmDeltaBaselineMeta, bool) {
+	return buildSwarmUIDeltaEnvelopeWithAnnotate(m, snap, prev, r, operator, bbCount, nil)
+}
+
+func buildSwarmUIDeltaEnvelopeWithAnnotate(m *swarm.Manager, snap *swarm.SwarmSnapshot, prev *swarmDeltaBaselineEntry, r *http.Request, operator bool, bbCount int, annotate func(*uiSwarmSnapshot)) (*uiSwarmDelta, *uiSwarmSnapshot, swarmDeltaBaselineMeta, bool) {
 	if snap == nil || prev == nil {
 		return nil, nil, swarmDeltaBaselineMeta{}, false
 	}
 	cur := projectSwarmForUI(snap)
+	if annotate != nil {
+		annotate(cur)
+	}
 	delta, ok := buildSwarmUIDelta(prev.proj, cur)
 	if !ok {
 		return nil, cur, swarmDeltaBaselineMeta{}, false
