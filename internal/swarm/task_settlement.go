@@ -550,25 +550,40 @@ func (m *Manager) buildSettlementBoardTextMeta(_ *liveSwarm, taskName, outcome, 
 }
 
 func resolveValidationErr(taskName, outcome string, req ResolveTaskRequest, rec *TaskRecord, succ []string, valOut reviewsettle.F5ResolveValidationOut) error {
-	if valOut.ErrCode == 6 && int(valOut.ErrArgIdx) < len(req.SuccessorSpecs) {
-		return fmt.Errorf("invalid successor_specs hash %q (want 64-char lowercase hex SHA-256)", req.SuccessorSpecs[valOut.ErrArgIdx])
-	}
-	if valOut.ErrCode == 7 && int(valOut.ErrArgIdx) < len(succ) {
-		return fmt.Errorf("duplicate successor_specs hash %q", succ[valOut.ErrArgIdx])
-	}
-	msgs := map[int64]string{
-		1:  fmt.Sprintf("task %q has no active lease to resolve", taskName),
-		2:  fmt.Sprintf("invalid resolve outcome %q (want accept, reject, breach, or incomplete)", req.Outcome),
-		3:  fmt.Sprintf("task %q has no StageReport yet (use outcome=incomplete to close without a report)", taskName),
-		4:  fmt.Sprintf("invalid resolve disposition %q (want continue, retry, renegotiate, or refuse)", req.Disposition),
-		5:  fmt.Sprintf("successor_specs supports at most %d entries (got %d)", maxReturnSuccessorSpecs, valOut.ErrArgIdx),
-		8:  "disposition and successor_specs require outcome accept, reject, or breach (not incomplete)",
-		9:  fmt.Sprintf("auto_reclaim=true cannot be combined with disposition=%q", valOut.EffectiveDisposition),
-		11: fmt.Sprintf("task %q blocked by safety hold: %s", taskName, nonEmpty(rec.ReviewSlotState.SafetyHoldReason, rec.HoldReason)),
-		12: fmt.Sprintf("task %q requires witness review before %q settlement", taskName, outcome),
-	}
-	if msg := msgs[valOut.ErrCode]; msg != "" {
-		return errors.New(msg)
+	switch valOut.ErrCode {
+	case 1:
+		return fmt.Errorf("task %q has no active lease to resolve", taskName)
+	case 2:
+		return fmt.Errorf("invalid resolve outcome %q (want accept, reject, breach, or incomplete)", req.Outcome)
+	case 3:
+		return fmt.Errorf("task %q has no StageReport yet (use outcome=incomplete to close without a report)", taskName)
+	case 4:
+		return fmt.Errorf("invalid resolve disposition %q (want continue, retry, renegotiate, or refuse)", req.Disposition)
+	case 5:
+		return fmt.Errorf("successor_specs supports at most %d entries (got %d)", maxReturnSuccessorSpecs, valOut.ErrArgIdx)
+	case 6:
+		if int(valOut.ErrArgIdx) < len(req.SuccessorSpecs) {
+			return fmt.Errorf("invalid successor_specs hash %q (want 64-char lowercase hex SHA-256)", req.SuccessorSpecs[valOut.ErrArgIdx])
+		}
+	case 7:
+		if int(valOut.ErrArgIdx) < len(succ) {
+			return fmt.Errorf("duplicate successor_specs hash %q", succ[valOut.ErrArgIdx])
+		}
+	case 8:
+		return errors.New("disposition and successor_specs require outcome accept, reject, or breach (not incomplete)")
+	case 9:
+		return fmt.Errorf("auto_reclaim=true cannot be combined with disposition=%q", valOut.EffectiveDisposition)
+	case 11:
+		var safetyReason, holdReason string
+		if rec != nil {
+			holdReason = rec.HoldReason
+			if rec.ReviewSlotState != nil {
+				safetyReason = rec.ReviewSlotState.SafetyHoldReason
+			}
+		}
+		return fmt.Errorf("task %q blocked by safety hold: %s", taskName, nonEmpty(safetyReason, holdReason))
+	case 12:
+		return fmt.Errorf("task %q requires witness review before %q settlement", taskName, outcome)
 	}
 	return fmt.Errorf("invalid resolve input (code=%d)", valOut.ErrCode)
 }
@@ -980,8 +995,13 @@ func (m *Manager) ResolveTaskWithCleanup(req ResolveTaskRequest) (*TaskRecord, [
 		return nil, nil, err
 	}
 	ls.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			ls.mu.Unlock()
+		}
+	}()
 	if authErr := m.authorizeResolveLocked(ls, caller, false, []ResolveTaskRequest{req}); authErr != nil {
-		ls.mu.Unlock()
 		return nil, nil, authErr
 	}
 	cancelRemotes, priorStatus := collectRemoteCancelsForResolveLocked(ls, req.TaskName, req.Outcome)
@@ -1007,6 +1027,7 @@ func (m *Manager) ResolveTaskWithCleanup(req ResolveTaskRequest) (*TaskRecord, [
 	}
 	eff := ls.takePostUnlockEffectsLocked()
 	cancelledLoserRecs := collectCancelledLoserRecordsLocked(ls, specActions)
+	locked = false
 	ls.mu.Unlock()
 	m.finalizeResolvePostUnlock(ls, req.CallerConvID, eff, attestedTasks, accepted, cancelRemotes, priorStatus, cp, wakes, affectedSwarms, shouldPostDispatch, true, err == nil)
 	if err != nil {
@@ -1027,8 +1048,13 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 		return nil, err
 	}
 	ls.mu.Lock()
+	locked := true
+	defer func() {
+		if locked {
+			ls.mu.Unlock()
+		}
+	}()
 	if authErr := m.authorizeResolveLocked(ls, caller, req.AcceptAllReviewed, req.Tasks); authErr != nil {
-		ls.mu.Unlock()
 		return nil, authErr
 	}
 	items, seen := make([]ResolveTaskRequest, 0, len(req.Tasks)), make(map[string]bool, len(req.Tasks))
@@ -1044,7 +1070,6 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	if req.AcceptAllReviewed {
 		acceptedNames, accErr := selectAcceptAllReviewedChunkedLocked(ls, seen)
 		if accErr != nil {
-			ls.mu.Unlock()
 			return nil, accErr
 		}
 		for _, tn := range acceptedNames {
@@ -1053,7 +1078,6 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 		}
 	}
 	if len(items) == 0 {
-		ls.mu.Unlock()
 		return &ResolveBatchResult{Resolved: []*TaskRecord{}}, nil
 	}
 	res := &ResolveBatchResult{Resolved: make([]*TaskRecord, 0, len(items))}
@@ -1106,6 +1130,7 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 			acceptedTasks = append(acceptedTasks, [2]string{cp.Name, cp.Assignee})
 		}
 	}
+	locked = false
 	ls.mu.Unlock()
 	m.finalizeResolvePostUnlock(ls, req.CallerConvID, eff, attestedTasks, acceptedTasks, nil, "", nil, wakes, affectedSwarms, shouldPostDispatch, len(res.Resolved) > 0, true)
 	m.onTurnLoopTasksResolvedBatch(ls.swarmID, res.Resolved)
