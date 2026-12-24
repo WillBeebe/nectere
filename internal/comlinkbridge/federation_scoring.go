@@ -8,7 +8,9 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge/internal/fedw5"
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 )
 
@@ -99,11 +101,15 @@ type virtualSlotReservation struct {
 }
 
 func emaInt64(prevVal, newVal int64) int64 {
-	num := 3*newVal + 7*prevVal
-	if num >= 0 {
-		return (num + 5) / 10
+	out, err := fedw5.TryEmaI64(prevVal, newVal)
+	if err != nil {
+		num := 3*newVal + 7*prevVal
+		if num >= 0 {
+			return (num + 5) / 10
+		}
+		return (num - 5) / 10
 	}
-	return (num - 5) / 10
+	return out
 }
 
 func emaInt(prevVal, newVal int) int {
@@ -117,18 +123,28 @@ func applyCapacityEMA(incoming *HostCapacity, prev HostCapacity) {
 	if incoming == nil {
 		return
 	}
-	if prev.Load1mMilli > 0 || incoming.Load1mMilli > 0 {
-		incoming.Load1mMilli = emaInt64(prev.Load1mMilli, incoming.Load1mMilli)
+	out, err := fedw5.TryApplyCapacityEma(fedw5.CapEmaIn{
+		PrevLoad: prev.Load1mMilli, InLoad: incoming.Load1mMilli,
+		PrevIdle: int64(prev.CPUIdlePct), InIdle: int64(incoming.CPUIdlePct),
+		PrevPsi: prev.CPUPressureSomeAvg10Milli, InPsi: incoming.CPUPressureSomeAvg10Milli,
+		PrevRtt: prev.RTTMs, InRtt: incoming.RTTMs,
+	})
+	if err != nil {
+		if prev.Load1mMilli > 0 || incoming.Load1mMilli > 0 {
+			incoming.Load1mMilli = emaInt64(prev.Load1mMilli, incoming.Load1mMilli)
+		}
+		if prev.CPUIdlePct > 0 || incoming.CPUIdlePct > 0 {
+			incoming.CPUIdlePct = clampIntRange(emaInt(prev.CPUIdlePct, incoming.CPUIdlePct), 0, 100)
+		}
+		if prev.CPUPressureSomeAvg10Milli > 0 || incoming.CPUPressureSomeAvg10Milli > 0 {
+			incoming.CPUPressureSomeAvg10Milli = emaInt64(prev.CPUPressureSomeAvg10Milli, incoming.CPUPressureSomeAvg10Milli)
+		}
+		if prev.RTTMs > 0 && incoming.RTTMs > 0 {
+			incoming.RTTMs = emaInt64(prev.RTTMs, incoming.RTTMs)
+		}
+		return
 	}
-	if prev.CPUIdlePct > 0 || incoming.CPUIdlePct > 0 {
-		incoming.CPUIdlePct = clampIntRange(emaInt(prev.CPUIdlePct, incoming.CPUIdlePct), 0, 100)
-	}
-	if prev.CPUPressureSomeAvg10Milli > 0 || incoming.CPUPressureSomeAvg10Milli > 0 {
-		incoming.CPUPressureSomeAvg10Milli = emaInt64(prev.CPUPressureSomeAvg10Milli, incoming.CPUPressureSomeAvg10Milli)
-	}
-	if prev.RTTMs > 0 && incoming.RTTMs > 0 {
-		incoming.RTTMs = emaInt64(prev.RTTMs, incoming.RTTMs)
-	}
+	incoming.Load1mMilli, incoming.CPUIdlePct, incoming.CPUPressureSomeAvg10Milli, incoming.RTTMs = out.Load, int(out.Idle), out.Psi, out.Rtt
 }
 
 const (
@@ -257,19 +273,11 @@ type ScoreHostResult struct {
 
 // IsHostDegraded reports whether a host shows load, PSI stall, swap pressure, or local pressure.
 func IsHostDegraded(capInfo HostCapacity, localUnderPressure bool) bool {
-	if localUnderPressure {
-		return true
+	deg, err := fedw5.TryIsHostDegraded(int64(capInfo.CPUCores), capInfo.Load1mMilli, capInfo.CPUPressureSomeAvg10Milli, capInfo.SwapUsedBytes, DefaultMaxSwapLowRAMBytes, localUnderPressure)
+	if err != nil {
+		return localUnderPressure || (capInfo.CPUCores > 0 && capInfo.Load1mMilli > int64(capInfo.CPUCores)*1500) || capInfo.CPUPressureSomeAvg10Milli > 25000 || capInfo.SwapUsedBytes > DefaultMaxSwapLowRAMBytes
 	}
-	if capInfo.CPUCores > 0 && capInfo.Load1mMilli > int64(capInfo.CPUCores)*1500 {
-		return true
-	}
-	if capInfo.CPUPressureSomeAvg10Milli > 25000 {
-		return true
-	}
-	if capInfo.SwapUsedBytes > DefaultMaxSwapLowRAMBytes {
-		return true
-	}
-	return false
+	return deg
 }
 
 // ScoreHost evaluates local and remote peer candidates deterministically using
@@ -299,50 +307,39 @@ type scoreHostConfig struct {
 	placement        nodePlacement
 }
 
+func fedw5BoundToken(s, fallback string) string {
+	if len(s) <= 32 && utf8.ValidString(s) {
+		return s
+	}
+	return fallback
+}
+
 func prepareScoreHostConfig(profile *TaskProfile) scoreHostConfig {
 	policy := NormalizePlacementPolicy(profile.PlacementPolicy)
-	taskKind := strings.ToLower(strings.TrimSpace(profile.TaskKind))
-	if taskKind == "" {
-		taskKind = TaskKindLLMWorker
-	}
-	minFree := profile.MinFreeSlots
-	if minFree <= 0 {
-		minFree = 1
-	}
-	maxStale := profile.MaxStaleness
-	if maxStale <= 0 {
-		maxStale = 90 * time.Second
-	}
-	minRAM := profile.MinAvailRAMBytes
-	if minRAM == 0 {
-		minRAM = DefaultMinAvailRAMBytes
-	}
-	maxQueueFactor := profile.MaxQueueFactor
-	if maxQueueFactor <= 0 {
-		maxQueueFactor = DefaultMaxInboundQueueFactor
-	}
+	rawKind := strings.ToLower(strings.TrimSpace(profile.TaskKind))
+	rawPref := strings.ToLower(strings.TrimSpace(profile.PreferredRole))
 	now := profile.Now
 	if now.IsZero() {
 		now = time.Now().UTC()
 	}
-	coreCap, ramCapGiB, slotCap := 8, 16, 16
-	if profile.HeavyCompute {
-		coreCap, ramCapGiB, slotCap = 64, 64, 32
+	out, err := fedw5.TryPrepareScoreConfig(
+		policy, fedw5BoundToken(rawKind, "__other__"), int64(profile.MinFreeSlots),
+		int64(profile.MaxStaleness), profile.MinAvailRAMBytes, DefaultMinAvailRAMBytes,
+		int64(profile.MaxQueueFactor), profile.HeavyCompute, fedw5BoundToken(rawPref, "__pref__"),
+	)
+	if err != nil {
+		panic(fmt.Sprintf("fedw5.TryPrepareScoreConfig: %v", err))
+	}
+	taskKind := rawKind
+	if taskKind == "" {
+		taskKind = out.TaskKind
 	}
 	return scoreHostConfig{
-		policy:           policy,
-		taskKind:         taskKind,
-		isZeroTokenModeB: taskKind == TaskKindBuildTest || taskKind == TaskKindGateWitness,
-		minFree:          minFree,
-		maxStale:         maxStale,
-		minRAM:           minRAM,
-		maxQueueFactor:   maxQueueFactor,
-		now:              now,
-		prefRole:         strings.ToLower(strings.TrimSpace(profile.PreferredRole)),
-		coreCap:          coreCap,
-		ramCapGiB:        ramCapGiB,
-		slotCap:          slotCap,
-		placement:        parseNodePlacement(profile.NodeSelector, profile.PreferredNodeSelector, profile.Tolerations),
+		policy: out.Policy, taskKind: taskKind, isZeroTokenModeB: out.IsModeB,
+		minFree: int(out.MinFree), maxStale: time.Duration(out.MaxStaleNs),
+		minRAM: out.MinRam, maxQueueFactor: int(out.MaxQueueFactor), now: now,
+		prefRole: rawPref, coreCap: int(out.CoreCap), ramCapGiB: int(out.RamCapGib), slotCap: int(out.SlotCap),
+		placement: parseNodePlacement(profile.NodeSelector, profile.PreferredNodeSelector, profile.Tolerations),
 	}
 }
 
@@ -372,7 +369,17 @@ func hasAllCapabilitiesFold(caps, required []string) bool {
 	return true
 }
 
-// scoreSingleCandidate evaluates one host candidate with zero heap allocations.
+var fedw5RejectReasons = [...]string{
+	"", "mesh_only_excludes_local", "insufficient_free_slots", "local_only_policy",
+	"offline", "proto_v2_required", "hello_unverified", "not_allowlisted",
+	"peer_rejects_self", "stale_capacity", "auth_breaker_quarantined", "",
+	"inbound_queue_full", "missing_git_ref_remote", "host_kind_mismatch", "missing_required_capability",
+	"missing_compute_quote", "insufficient_compute_credit", "", "missing_mode_b_tool",
+	"inbound_exec_sem_full", "low_avail_ram", "low_disk_space", "high_swap_low_ram",
+	"family_quota_exhausted", "bucket_quota_low",
+}
+
+// scoreSingleCandidate evaluates one host candidate via fedw5.
 // Returns rejectReason != "" when ineligible.
 func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskProfile) (score int64, degraded bool, rejectReason string) {
 	capInfo := &h.Capacity
@@ -380,203 +387,40 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 	if h.IsLocal && peerID == "" {
 		peerID = "local"
 	}
-
-	if h.IsLocal {
-		if cfg.policy == PlacementPolicyMeshOnly {
-			return 0, false, "mesh_only_excludes_local"
-		}
-		if (capInfo.MaxLocalWorkers > 0 || capInfo.CPUCores > 0) && capInfo.FreeSlots < cfg.minFree {
-			return 0, false, "insufficient_free_slots"
-		}
-	} else {
-		if cfg.policy == PlacementPolicyLocalOnly {
-			return 0, false, "local_only_policy"
-		}
-		if !h.Online {
-			return 0, false, "offline"
-		}
-		if h.ProtoVersion != ComlinkProtoV2 && h.ProtoVersion != ComlinkProtoV3 {
-			return 0, false, "proto_v2_required"
-		}
-		if !h.HelloVerified {
-			return 0, false, "hello_unverified"
-		}
-		if !h.Allowed {
-			return 0, false, "not_allowlisted"
-		}
-		if h.AcceptsSelfKnown && !capInfo.AcceptsSelf {
-			return 0, false, "peer_rejects_self"
-		}
-		if !capInfo.UpdatedAt.IsZero() && cfg.now.Sub(capInfo.UpdatedAt) > cfg.maxStale {
-			return 0, false, "stale_capacity"
-		}
-		if h.AuthQuarantined {
-			return 0, false, "auth_breaker_quarantined"
-		}
-		if ok, reason := isPeerAuthHealthy(capInfo, cfg.now); !ok {
-			return 0, false, reason
-		}
-		if !cfg.isZeroTokenModeB && (profile.SpreadBatch || cfg.taskKind == TaskKindVerifier) &&
-			capInfo.InboundMax > 0 && capInfo.InboundActive >= capInfo.InboundMax*cfg.maxQueueFactor {
-			return 0, false, "inbound_queue_full"
-		}
-		if capInfo.FreeSlots < cfg.minFree {
-			return 0, false, "insufficient_free_slots"
-		}
-		if profile.RequireGitRef && !capInfo.SupportsGitRefRemote {
-			return 0, false, "missing_git_ref_remote"
-		}
-	}
-
-	if reqHK := strings.TrimSpace(profile.RequiredHostKind); reqHK != "" && !sliceContainsFold(capInfo.HostKinds, reqHK) {
-		return 0, false, "host_kind_mismatch"
-	}
-	if len(profile.RequiredCapabilities) > 0 && !hasAllCapabilitiesFold(capInfo.Capabilities, profile.RequiredCapabilities) {
-		return 0, false, "missing_required_capability"
-	}
+	var authHealthy bool
+	var authReason string
 	if !h.IsLocal {
-		if rej := checkComputeQuoteEligibility(peerID, capInfo, profile, cfg.now); rej != "" {
-			return 0, false, rej
+		authHealthy, authReason = isPeerAuthHealthy(capInfo, cfg.now)
+	}
+	var quoteRej int64
+	if !h.IsLocal {
+		switch checkComputeQuoteEligibility(peerID, capInfo, profile, cfg.now) {
+		case "missing_compute_quote":
+			quoteRej = 1
+		case "insufficient_compute_credit":
+			quoteRej = 2
 		}
 	}
 	nodeDelta, nodeReject := evaluateNodePlacement(h, &cfg.placement, cfg.now)
-	if nodeReject != "" {
-		return 0, false, nodeReject
-	}
-
-	legacyPreModeARemote := !h.IsLocal && len(capInfo.AvailableTools) == 0 && capInfo.CPUCores == 0 && !h.AcceptsSelfKnown
-	if cfg.isZeroTokenModeB {
-		if (!h.IsLocal && !(legacyPreModeARemote && cfg.taskKind == TaskKindBuildTest)) || len(capInfo.AvailableTools) > 0 {
-			if !hasModeBTool(capInfo.AvailableTools, cfg.taskKind) {
-				return 0, false, "missing_mode_b_tool"
-			}
-		}
-		if capInfo.InboundMax > 0 && capInfo.InboundActive >= capInfo.InboundMax {
-			return 0, false, "inbound_exec_sem_full"
-		}
-	}
-
-	hasMemReported := capInfo.MemTotalBytes > 0 || capInfo.MemAvailBytes > 0
-	if hasMemReported && capInfo.MemAvailBytes < cfg.minRAM {
-		return 0, false, "low_avail_ram"
-	}
-	if capInfo.DiskFreeBytes > 0 && capInfo.DiskFreeBytes < DefaultMinDiskFreeBytes {
-		return 0, false, "low_disk_space"
-	}
-	if capInfo.SwapUsedBytes > DefaultMaxSwapLowRAMBytes && hasMemReported && capInfo.MemAvailBytes < DefaultLowRAMSwapCeiling {
-		return 0, false, "high_swap_low_ram"
-	}
-
 	famPct, famKnown := extractHostQuotaPct(capInfo.FamilyQuotaPct, profile.ModelFamily)
 	bucketPct, bucketKnown := extractHostQuotaPct(capInfo.BucketQuotaPct, profile.ModelBucket)
-	if !cfg.isZeroTokenModeB {
-		if famKnown && famPct <= 0 {
-			return 0, false, "family_quota_exhausted"
-		}
-		if bucketKnown && bucketPct <= 2 {
-			return 0, false, "bucket_quota_low"
-		}
-	}
-
-	memAvailGiB := int(capInfo.MemAvailBytes >> 30)
-	swapUsedGiB := int64(capInfo.SwapUsedBytes >> 30)
-	degraded = IsHostDegraded(*capInfo, h.IsLocal && profile.LocalUnderPressure)
-
-	score = int64(minInt(capInfo.FreeSlots, cfg.slotCap))*4 +
-		int64(minInt(capInfo.CPUCores, cfg.coreCap))*4 +
-		int64(clampIntRange(capInfo.CPUIdlePct, 0, 100))*3 +
-		int64(minInt(memAvailGiB, cfg.ramCapGiB))*4
-
-	swapPen := swapUsedGiB * 80
-	if swapPen > 400 {
-		swapPen = 400
-	}
-	psiPen := capInfo.CPUPressureSomeAvg10Milli / 250
-	if psiPen < 0 {
-		psiPen = 0
-	}
-	if psiPen > 200 {
-		psiPen = 200
-	}
-	score -= swapPen
-	score -= psiPen
-
-	if h.IsLocal {
-		if degraded {
-			score -= 250
+	reqHK := strings.TrimSpace(profile.RequiredHostKind)
+	prefHK := strings.TrimSpace(profile.PreferredHostKind)
+	candRole := strings.ToLower(strings.TrimSpace(capInfo.RoleHint))
+	prefRoleF5, candRoleF5 := cfg.prefRole, candRole
+	if len(prefRoleF5) > 32 || len(candRoleF5) > 32 || !utf8.ValidString(prefRoleF5) || !utf8.ValidString(candRoleF5) {
+		if prefRoleF5 != "" {
+			prefRoleF5 = "__pref__"
+			if candRole == cfg.prefRole {
+				candRoleF5 = "__pref__"
+			} else {
+				candRoleF5 = fedw5BoundToken(candRole, "__other__")
+			}
 		} else {
-			score += 300
-		}
-		if cfg.policy == PlacementPolicyPreferMesh {
-			score -= 500
+			candRoleF5 = fedw5BoundToken(candRole, "__other__")
 		}
 	}
-
-	role := strings.ToLower(strings.TrimSpace(capInfo.RoleHint))
-	switch {
-	case cfg.taskKind == TaskKindVerifier && cfg.prefRole == "verifier_farm" && cfg.policy != PlacementPolicyLocalOnly && role == "verifier_farm":
-		score += ScoreHostVerifierFarmBonus
-	case cfg.prefRole != "" && role == cfg.prefRole:
-		score += 120
-	case profile.HeavyCompute && role == "worker":
-		score += 80
-	case role == "edge" && cfg.prefRole != "edge":
-		score -= 200
-	}
-
-	if capInfo.SupportsGitRefRemote {
-		score += 75
-	}
-	if prefHK := strings.TrimSpace(profile.PreferredHostKind); prefHK != "" && sliceContainsFold(capInfo.HostKinds, prefHK) {
-		score += 140
-	}
-	if profile.RepoFP != "" && slices.Contains(capInfo.WarmRepoFingerprints, profile.RepoFP) {
-		score += 150
-	}
-	if capInfo.GoCacheWarm {
-		score += 50
-	}
-	if capInfo.DualLaneReady {
-		score += 40
-	}
-	if profile.StickyPeer != "" && peerID == profile.StickyPeer && !(h.IsLocal && (degraded || cfg.policy == PlacementPolicyPreferMesh)) {
-		score += ScoreHostStickyBonus
-	}
-
-	if !cfg.isZeroTokenModeB {
-		score += int64(bucketPct)*3 + int64(famPct)*2
-		if capInfo.WakeP95Ms > 0 {
-			pen := capInfo.WakeP95Ms / 50
-			if pen > 250 {
-				pen = 250
-			}
-			score -= pen
-		}
-	}
-	if capInfo.RTTMs > 0 {
-		pen := capInfo.RTTMs / 2
-		if pen > 200 {
-			pen = 200
-		}
-		score -= pen
-	}
-	if profile.SpreadBatch {
-		usedSlots := capInfo.ActiveWorkers
-		if capInfo.MaxLocalWorkers > 0 && capInfo.MaxLocalWorkers-capInfo.FreeSlots > usedSlots {
-			usedSlots = capInfo.MaxLocalWorkers - capInfo.FreeSlots
-		}
-		if usedSlots > 0 {
-			// Keep the per-slot penalty uncapped for SpreadBatch so oversubscribed
-			// waves (usedSlots > MaxLocalWorkers) keep spreading across hosts, scaled
-			// inversely by CPUCores relative to the largest eligible candidate so
-			// smaller hosts do not absorb the same queue depth as 64-core peers.
-			pen := int64(usedSlots) * ScoreHostSpreadSlotPenalty
-			if cfg.maxSpreadCores > 0 && capInfo.CPUCores > 0 && capInfo.CPUCores < cfg.maxSpreadCores {
-				pen = (pen * int64(cfg.maxSpreadCores)) / int64(capInfo.CPUCores)
-			}
-			score -= pen
-		}
-	}
+	var avoidCount int64
 	if len(profile.AvoidPeerCounts) > 0 {
 		avoidKey := peerID
 		if h.IsLocal && avoidKey != "local" {
@@ -584,15 +428,10 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 				avoidKey = "local"
 			}
 		}
-		if count := profile.AvoidPeerCounts[avoidKey]; count > 0 {
-			if profile.HeavyCompute {
-				cores := max(capInfo.CPUCores, 1)
-				score -= (int64(count) * ScoreHostHeavyAvoidPeerPenalty * 64) / int64(cores)
-			} else {
-				score -= int64(count) * ScoreHostAvoidPeerPenalty
-			}
-		}
+		avoidCount = int64(profile.AvoidPeerCounts[avoidKey])
 	}
+	var hasStanding bool
+	var standingDelta int64
 	if len(profile.PeerStandingDeltas) > 0 {
 		standingKey := peerID
 		if h.IsLocal && standingKey != "local" {
@@ -600,22 +439,62 @@ func scoreSingleCandidate(h *HostCandidate, cfg *scoreHostConfig, profile *TaskP
 				standingKey = "local"
 			}
 		}
-		if rawDelta, ok := profile.PeerStandingDeltas[standingKey]; ok && rawDelta != 0 {
-			score += clampStandingDelta(rawDelta)
-		}
+		standingDelta, hasStanding = profile.PeerStandingDeltas[standingKey]
 	}
-	score += nodeDelta
-	return score, degraded, ""
+	var staleAgeNs int64
+	if !capInfo.UpdatedAt.IsZero() {
+		staleAgeNs = int64(cfg.now.Sub(capInfo.UpdatedAt))
+	}
+	out, err := fedw5.TryScoreSingleCandidate(fedw5.CandEvalIn{
+		IsLocal: h.IsLocal, Policy: cfg.policy, TaskKind: fedw5BoundToken(cfg.taskKind, "__other__"), IsModeB: cfg.isZeroTokenModeB,
+		Online: h.Online, ProtoVer: int64(h.ProtoVersion), ProtoV2: ComlinkProtoV2, ProtoV3: ComlinkProtoV3,
+		HelloVerified: h.HelloVerified, Allowed: h.Allowed, AcceptsSelfKnown: h.AcceptsSelfKnown, AcceptsSelf: capInfo.AcceptsSelf,
+		StaleAgeNs: staleAgeNs, HasUpdatedAt: !capInfo.UpdatedAt.IsZero(), MaxStaleNs: int64(cfg.maxStale),
+		AuthQuarantined: h.AuthQuarantined, AuthHealthy: authHealthy, SpreadBatch: profile.SpreadBatch,
+		InboundMax: int64(capInfo.InboundMax), InboundActive: int64(capInfo.InboundActive), MaxQueueFactor: int64(cfg.maxQueueFactor),
+		FreeSlots: int64(capInfo.FreeSlots), MinFree: int64(cfg.minFree), MaxLocalWorkers: int64(capInfo.MaxLocalWorkers),
+		CpuCores: int64(capInfo.CPUCores), ReqGitRef: profile.RequireGitRef, SupportsGitRef: capInfo.SupportsGitRefRemote,
+		HasReqHk: reqHK != "", HasHkMatch: reqHK != "" && sliceContainsFold(capInfo.HostKinds, reqHK),
+		HasReqCaps: len(profile.RequiredCapabilities) > 0, HasAllCaps: len(profile.RequiredCapabilities) > 0 && hasAllCapabilitiesFold(capInfo.Capabilities, profile.RequiredCapabilities),
+		ComputeQuoteRej: quoteRej, NodeRej: nodeReject != "", NodeDelta: nodeDelta,
+		HasAvailTools: len(capInfo.AvailableTools) > 0, HasModeBTool: hasModeBTool(capInfo.AvailableTools, cfg.taskKind),
+		MemTotal: capInfo.MemTotalBytes, MemAvail: capInfo.MemAvailBytes, MinRam: cfg.minRAM,
+		DiskFree: capInfo.DiskFreeBytes, MinDiskFree: DefaultMinDiskFreeBytes, SwapUsed: capInfo.SwapUsedBytes,
+		MaxSwapLowRam: DefaultMaxSwapLowRAMBytes, LowRamSwapCeil: DefaultLowRAMSwapCeiling,
+		FamKnown: famKnown, FamPct: int64(famPct), BucketKnown: bucketKnown, BucketPct: int64(bucketPct),
+		CpuIdlePct: int64(capInfo.CPUIdlePct), Load1mMilli: capInfo.Load1mMilli, PsiMilli: capInfo.CPUPressureSomeAvg10Milli,
+		LocalPressure: profile.LocalUnderPressure, PrefRole: prefRoleF5, CandRole: candRoleF5, HeavyCompute: profile.HeavyCompute,
+		PrefHkMatch:   prefHK != "" && sliceContainsFold(capInfo.HostKinds, prefHK),
+		WarmRepoMatch: profile.RepoFP != "" && slices.Contains(capInfo.WarmRepoFingerprints, profile.RepoFP),
+		GoCacheWarm:   capInfo.GoCacheWarm, DualLaneReady: capInfo.DualLaneReady,
+		StickyMatch: profile.StickyPeer != "" && peerID == profile.StickyPeer,
+		WakeP95Ms:   capInfo.WakeP95Ms, RttMs: capInfo.RTTMs, ActiveWorkers: int64(capInfo.ActiveWorkers),
+		MaxSpreadCores: int64(cfg.maxSpreadCores), AvoidCount: avoidCount, HasStanding: hasStanding, StandingDelta: standingDelta,
+	}, int64(cfg.slotCap), int64(cfg.coreCap), int64(cfg.ramCapGiB))
+	if err != nil {
+		panic(fmt.Sprintf("fedw5.TryScoreSingleCandidate: %v", err))
+	}
+	switch out.RejectCode {
+	case 0:
+		return out.Score, out.Degraded, ""
+	case 11:
+		return 0, false, authReason
+	case 18:
+		return 0, false, nodeReject
+	default:
+		if out.RejectCode > 0 && int(out.RejectCode) < len(fedw5RejectReasons) {
+			return 0, false, fedw5RejectReasons[out.RejectCode]
+		}
+		return 0, false, "ineligible"
+	}
 }
 
 func clampStandingDelta(delta int64) int64 {
-	if delta < ScoreHostStandingDeltaMin {
-		return ScoreHostStandingDeltaMin
+	out, err := fedw5.TryClampStandingDelta(delta)
+	if err != nil {
+		return max(ScoreHostStandingDeltaMin, min(ScoreHostStandingDeltaMax, delta))
 	}
-	if delta > ScoreHostStandingDeltaMax {
-		return ScoreHostStandingDeltaMax
-	}
-	return delta
+	return out
 }
 
 // checkComputeQuoteEligibility enforces fail-closed compute quote presence,
@@ -624,48 +503,41 @@ func clampStandingDelta(delta int64) int64 {
 func checkComputeQuoteEligibility(peerID string, capInfo *HostCapacity, profile *TaskProfile, now time.Time) string {
 	wantProfile := strings.TrimSpace(profile.ComputeProfile)
 	peerCredit, hasPeerCredit := profile.PeerCredits[peerID]
-	requireQuote := profile.RequireComputeQuote || wantProfile != ""
-	checkCredits := requireQuote || profile.ComputeCreditsRemaining != 0 || hasPeerCredit
-	if !requireQuote && !checkCredits {
-		return ""
-	}
 	hasFreshQuote := capInfo != nil && capInfo.ComputeQuote != nil && isFreshComputeQuote(*capInfo.ComputeQuote, now)
-	if !hasFreshQuote {
-		if requireQuote {
-			return "missing_compute_quote"
+	var foundProf bool
+	var profCharge, minCharge int64
+	if hasFreshQuote {
+		q := capInfo.ComputeQuote
+		if wantProfile != "" {
+			for i := range q.Profiles {
+				if strings.EqualFold(strings.TrimSpace(q.Profiles[i].Name), wantProfile) {
+					profCharge, foundProf = q.Profiles[i].MaxCharge, true
+					break
+				}
+			}
+		} else {
+			for i := range q.Profiles {
+				if c := q.Profiles[i].MaxCharge; c > 0 && (minCharge == 0 || c < minCharge) {
+					minCharge = c
+				}
+			}
 		}
+	}
+	code, err := fedw5.TryEvalComputeQuoteElig(
+		profile.RequireComputeQuote, wantProfile != "", hasPeerCredit,
+		profile.ComputeCreditsRemaining, peerCredit, hasFreshQuote, foundProf, minCharge, profCharge,
+	)
+	if err != nil {
+		panic(fmt.Sprintf("fedw5.TryEvalComputeQuoteElig: %v", err))
+	}
+	switch code {
+	case 1:
+		return "missing_compute_quote"
+	case 2:
+		return "insufficient_compute_credit"
+	default:
 		return ""
 	}
-	q := capInfo.ComputeQuote
-	var requiredCharge int64
-	if wantProfile != "" {
-		found := false
-		for i := range q.Profiles {
-			if strings.EqualFold(strings.TrimSpace(q.Profiles[i].Name), wantProfile) {
-				requiredCharge = q.Profiles[i].MaxCharge
-				found = true
-				break
-			}
-		}
-		if !found {
-			return "missing_compute_quote"
-		}
-	} else if len(q.Profiles) > 0 {
-		for i := range q.Profiles {
-			c := q.Profiles[i].MaxCharge
-			if c > 0 && (requiredCharge == 0 || c < requiredCharge) {
-				requiredCharge = c
-			}
-		}
-	}
-	avail := profile.ComputeCreditsRemaining
-	if hasPeerCredit {
-		avail = peerCredit
-	}
-	if avail < 0 || (requiredCharge > 0 && avail < requiredCharge) {
-		return "insufficient_compute_credit"
-	}
-	return ""
 }
 
 func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCandidate, profile TaskProfile) ScoreHostResult {
@@ -801,7 +673,18 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 
 	winner := ranked[0]
 	var switched, retained bool
-	if profile.StickyPeer != "" {
+	if len(ranked) <= 256 {
+		in := make([]fedw5.CandRankIn, len(ranked))
+		for idx := range ranked {
+			in[idx] = fedw5.CandRankIn{
+				OrigIdx: int64(idx), IsLocal: ranked[idx].IsLocal, Score: ranked[idx].Score,
+				Degraded: ranked[idx].Degraded, IsSticky: profile.StickyPeer != "" && ranked[idx].PeerID == profile.StickyPeer,
+			}
+		}
+		if pick, err := fedw5.TrySelectStickyWinner(in, profile.StickyPeer != "", cfg.policy); err == nil && pick.WinnerIdx >= 0 && int(pick.WinnerIdx) < len(ranked) {
+			winner, switched, retained = ranked[pick.WinnerIdx], pick.Switched, pick.RetainedSticky
+		}
+	} else if profile.StickyPeer != "" {
 		if winner.PeerID == profile.StickyPeer {
 			retained = true
 		} else {
@@ -811,10 +694,8 @@ func scoreHostCandidates(local HostCandidate, includeLocal bool, peers []HostCan
 				}
 				stickyCand := ranked[idx]
 				allowStickyHold := !(stickyCand.IsLocal && (stickyCand.Degraded || cfg.policy == PlacementPolicyPreferMesh))
-				stickyRawScore := stickyCand.Score - ScoreHostStickyBonus
-				if allowStickyHold && (winner.Score-stickyRawScore) < ScoreHostSwitchMargin {
-					winner = stickyCand
-					retained = true
+				if allowStickyHold && (winner.Score-(stickyCand.Score-ScoreHostStickyBonus)) < ScoreHostSwitchMargin {
+					winner, retained = stickyCand, true
 				} else {
 					switched = true
 				}
@@ -837,11 +718,12 @@ func hasModeBTool(tools []string, taskKind string) bool {
 	if len(tools) == 0 {
 		return false
 	}
-	hasCmdExec := slices.Contains(tools, "cmd_exec")
-	if taskKind == TaskKindGateWitness {
-		return slices.Contains(tools, "gate_witness") || hasCmdExec
+	out, err := fedw5.TryHasModeBTool(slices.Contains(tools, "gate_witness"), slices.Contains(tools, "cmd_exec"), fedw5BoundToken(taskKind, "__other__"))
+	if err != nil {
+		hasCmdExec := slices.Contains(tools, "cmd_exec")
+		return (taskKind == TaskKindGateWitness && slices.Contains(tools, "gate_witness")) || hasCmdExec
 	}
-	return hasCmdExec
+	return out
 }
 
 func summarizeRejectedHosts(rejected []RejectedHostCandidate) string {
@@ -949,35 +831,16 @@ func collectRemoteCandidatesFromSnapshot(snap *peerDirectorySnapshot, exclude ma
 }
 
 func estimateDurationHistP95Ms(snap telemetry.DurationHistSnapshot) int64 {
-	if snap.Count == 0 {
-		return 0
+	buckets := []uint64{
+		snap.Buckets["<=1ms"], snap.Buckets["<=5ms"], snap.Buckets["<=25ms"], snap.Buckets["<=100ms"],
+		snap.Buckets["<=500ms"], snap.Buckets["<=2s"], snap.Buckets["<=10s"], snap.Buckets["<=60s"],
 	}
-	target := (snap.Count*95 + 99) / 100
-	if target < 1 {
-		target = 1
-	}
-	ordered := []struct {
-		label string
-		ms    int64
-	}{
-		{"<=1ms", 1},
-		{"<=5ms", 5},
-		{"<=25ms", 25},
-		{"<=100ms", 100},
-		{"<=500ms", 500},
-		{"<=2s", 2000},
-		{"<=10s", 10000},
-		{"<=60s", 60000},
-	}
-	var cum uint64
-	for _, b := range ordered {
-		cum += snap.Buckets[b.label]
-		if cum >= target {
-			return b.ms
+	out, err := fedw5.TryEstimateDurationHistP95Ms(buckets, snap.Count, snap.MaxNs)
+	if err != nil {
+		if snap.MaxNs > 0 {
+			return int64(snap.MaxNs / uint64(time.Millisecond))
 		}
+		return 60000
 	}
-	if snap.MaxNs > 0 {
-		return int64(snap.MaxNs / uint64(time.Millisecond))
-	}
-	return 60000
+	return out
 }

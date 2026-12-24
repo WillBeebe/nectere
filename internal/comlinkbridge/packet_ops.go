@@ -2,15 +2,14 @@ package comlinkbridge
 
 import (
 	"cmp"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"math"
-	"math/bits"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge/internal/pktw5"
 	"github.com/WillBeebe/nectere/v2/internal/faritext"
 )
 
@@ -77,8 +76,11 @@ func fariEncodeSignedInt(v int) uint64 {
 
 // IsPacketOp reports whether op is one of the six OpPacket identifiers.
 func IsPacketOp(op string) bool {
-	res, err := DecidePacketOp(DecidePacketOpInput{Op: fariExactASCII(op)})
-	return err == nil && res == "yes"
+	if len(op) > 64 || !utf8.ValidString(op) {
+		return false
+	}
+	ok, err := pktw5.TryIsPacketOpValid(op)
+	return err == nil && ok
 }
 
 // PacketBitsetEncoding selects the wire encoding for bitset payloads.
@@ -109,68 +111,85 @@ func (r PacketRange) Contains(seq uint64) bool {
 	return seq >= r.Start && seq < r.End
 }
 
+func rangeStartsStops(ranges []PacketRange) ([]uint64, []uint64) {
+	starts := make([]uint64, len(ranges))
+	stops := make([]uint64, len(ranges))
+	for i, r := range ranges {
+		starts[i] = r.Start
+		stops[i] = r.End
+	}
+	return starts, stops
+}
+
+func mapRangeCheckError(errCode int64, badIdx int64, badStart, badStop uint64, rawCount int) error {
+	switch errCode {
+	case 0:
+		return nil
+	case 1:
+		return fmt.Errorf("%w: range count %d exceeds max %d", ErrInvalidPacketOp, rawCount, MaxPacketRanges)
+	case 2:
+		return fmt.Errorf("%w: range[%d] invalid [%d,%d)", ErrInvalidPacketOp, badIdx, badStart, badStop)
+	default:
+		return fmt.Errorf("%w: range[%d] end %d exceeds max %d", ErrInvalidPacketOp, badIdx, badStop, MaxPacketStreamCount)
+	}
+}
+
 // ValidatePacketRanges validates a range list without mutating it.
 func ValidatePacketRanges(ranges []PacketRange) error {
 	if len(ranges) > MaxPacketRanges {
 		return fmt.Errorf("%w: range count %d exceeds max %d", ErrInvalidPacketOp, len(ranges), MaxPacketRanges)
 	}
-	for i, r := range ranges {
-		if r.Start >= r.End {
-			return fmt.Errorf("%w: range[%d] invalid [%d,%d)", ErrInvalidPacketOp, i, r.Start, r.End)
-		}
-		if r.End > MaxPacketStreamCount {
-			return fmt.Errorf("%w: range[%d] end %d exceeds max %d", ErrInvalidPacketOp, i, r.End, MaxPacketStreamCount)
-		}
+	starts, stops := rangeStartsStops(ranges)
+	chk, err := pktw5.TryValidatePacketRanges(starts, stops, int64(len(ranges)))
+	if err != nil {
+		return fmt.Errorf("%w: range check: %v", ErrInvalidPacketOp, err)
 	}
-	return nil
+	return mapRangeCheckError(chk.ErrCode, chk.BadIdx, chk.BadStart, chk.BadStop, len(ranges))
 }
 
 // NormalizePacketRanges validates, sorts, and merges overlapping or adjacent [Start, End) ranges.
 func NormalizePacketRanges(ranges []PacketRange) ([]PacketRange, error) {
-	if err := ValidatePacketRanges(ranges); err != nil {
-		return nil, err
+	if len(ranges) > MaxPacketRanges {
+		return nil, fmt.Errorf("%w: range count %d exceeds max %d", ErrInvalidPacketOp, len(ranges), MaxPacketRanges)
 	}
 	if len(ranges) == 0 {
 		return nil, nil
 	}
-	sorted := slices.Clone(ranges)
-	slices.SortFunc(sorted, func(a, b PacketRange) int {
-		if c := cmp.Compare(a.Start, b.Start); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.End, b.End)
-	})
-	merged := make([]PacketRange, 0, len(sorted))
-	cur := sorted[0]
-	for _, r := range sorted[1:] {
-		if r.Start <= cur.End {
-			if r.End > cur.End {
-				cur.End = r.End
-			}
-		} else {
-			merged = append(merged, cur)
-			cur = r
-		}
+	starts, stops := rangeStartsStops(ranges)
+	res, err := pktw5.TryNormalizePacketRanges(starts, stops, int64(len(ranges)))
+	if err != nil {
+		return nil, fmt.Errorf("%w: normalize ranges: %v", ErrInvalidPacketOp, err)
 	}
-	merged = append(merged, cur)
-	return merged, nil
+	if err := mapRangeCheckError(res.ErrCode, res.BadIdx, res.BadStart, res.BadStop, len(ranges)); err != nil {
+		return nil, err
+	}
+	out := make([]PacketRange, len(res.Ranges))
+	for i, r := range res.Ranges {
+		out[i] = PacketRange{Start: r.Start, End: r.Stop}
+	}
+	return out, nil
 }
 
 func validateBitsetSlice(bitCount uint64, bitset []byte) error {
-	if bitCount > MaxPacketStreamCount {
+	var lastB byte
+	if len(bitset) > 0 {
+		lastB = bitset[len(bitset)-1]
+	}
+	rc, err := pktw5.TryValidateBitsetSliceMeta(bitCount, int64(len(bitset)), lastB)
+	if err != nil {
+		return fmt.Errorf("%w: bitset validation: %v", ErrInvalidPacketOp, err)
+	}
+	switch rc {
+	case 0:
+		return nil
+	case 1:
 		return fmt.Errorf("%w: bit_count %d exceeds max %d", ErrInvalidPacketOp, bitCount, MaxPacketStreamCount)
-	}
-	wantBytes := int((bitCount + 7) / 8)
-	if len(bitset) != wantBytes {
+	case 2:
+		wantBytes := int((bitCount + 7) / 8)
 		return fmt.Errorf("%w: expected %d bitset bytes for %d bits, got %d", ErrInvalidPacketOp, wantBytes, bitCount, len(bitset))
+	default:
+		return fmt.Errorf("%w: non-zero padding bits in final bitset byte", ErrInvalidPacketOp)
 	}
-	if rem := bitCount % 8; rem != 0 && wantBytes > 0 {
-		unusedMask := byte(0xFF << rem)
-		if bitset[wantBytes-1]&unusedMask != 0 {
-			return fmt.Errorf("%w: non-zero padding bits in final bitset byte", ErrInvalidPacketOp)
-		}
-	}
-	return nil
 }
 
 // EncodeBitsetFromSeqs packs seqs relative to baseSeq into a canonical LSB-first bitset of bitCount bits.
@@ -179,16 +198,29 @@ func EncodeBitsetFromSeqs(baseSeq, bitCount uint64, seqs []uint64) ([]byte, erro
 		return nil, fmt.Errorf("%w: bit_count %d exceeds max %d", ErrInvalidPacketOp, bitCount, MaxPacketStreamCount)
 	}
 	if bitCount == 0 {
+		chk, err := pktw5.TryValidateEncodeBitsetSeqs(baseSeq, 0, nil)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidPacketOp, err)
+		}
+		_ = chk
 		if len(seqs) > 0 {
 			return nil, fmt.Errorf("%w: seqs provided for zero bit_count", ErrInvalidPacketOp)
 		}
 		return nil, nil
 	}
+	const seqChunkCap = int(MaxPacketStreamCount)
+	for off := 0; off < len(seqs); off += seqChunkCap {
+		chunk := seqs[off:min(off+seqChunkCap, len(seqs))]
+		chk, err := pktw5.TryValidateEncodeBitsetSeqs(baseSeq, bitCount, chunk)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidPacketOp, err)
+		}
+		if chk.ErrCode == 3 {
+			return nil, fmt.Errorf("%w: seq %d out of window [%d,%d)", ErrInvalidPacketOp, chk.BadSeq, baseSeq, baseSeq+bitCount)
+		}
+	}
 	out := make([]byte, (bitCount+7)/8)
 	for _, seq := range seqs {
-		if seq < baseSeq || seq-baseSeq >= bitCount {
-			return nil, fmt.Errorf("%w: seq %d out of window [%d,%d)", ErrInvalidPacketOp, seq, baseSeq, baseSeq+bitCount)
-		}
 		off := seq - baseSeq
 		out[off/8] |= 1 << (off % 8)
 	}
@@ -203,13 +235,20 @@ func DecodeSeqsFromBitset(baseSeq, bitCount uint64, bitset []byte) ([]uint64, er
 	if bitCount == 0 {
 		return nil, nil
 	}
-	var seqs []uint64
-	for byteIdx, b := range bitset {
-		for b != 0 {
-			bit := bits.TrailingZeros8(b)
-			seqs = append(seqs, baseSeq+uint64(byteIdx)*8+uint64(bit))
-			b &= b - 1
-		}
+	res, err := pktw5.TryDecodeSeqsFromBitset(baseSeq, bitCount, bitset)
+	if err != nil || res.ErrCode != 0 {
+		return nil, fmt.Errorf("%w: decode bitset: %v", ErrInvalidPacketOp, cmp.Or(err, fmt.Errorf("code %d", res.ErrCode)))
+	}
+	var totalLen int
+	for _, ch := range res.Chunks {
+		totalLen += len(ch.Items)
+	}
+	if totalLen == 0 {
+		return nil, nil
+	}
+	seqs := make([]uint64, 0, totalLen)
+	for _, ch := range res.Chunks {
+		seqs = append(seqs, ch.Items...)
 	}
 	return seqs, nil
 }
@@ -219,11 +258,11 @@ func BitsetHasSeq(baseSeq, bitCount uint64, bitset []byte, seq uint64) (bool, er
 	if err := validateBitsetSlice(bitCount, bitset); err != nil {
 		return false, err
 	}
-	if seq < baseSeq || seq-baseSeq >= bitCount {
-		return false, nil
+	res, err := pktw5.TryBitsetHasSeq(baseSeq, bitCount, bitset, seq)
+	if err != nil || res.ErrCode != 0 {
+		return false, fmt.Errorf("%w: bitset lookup: %v", ErrInvalidPacketOp, cmp.Or(err, fmt.Errorf("code %d", res.ErrCode)))
 	}
-	off := seq - baseSeq
-	return bitset[off/8]&(1<<(off%8)) != 0, nil
+	return res.Has, nil
 }
 
 // BitsetMissingRanges returns sorted, coalesced half-open [Start, End) intervals for all
@@ -235,47 +274,22 @@ func BitsetMissingRanges(baseSeq, bitCount uint64, bitset []byte) ([]PacketRange
 	if bitCount == 0 {
 		return nil, nil
 	}
-	var out []PacketRange
-	inGap := false
-	gapStart := uint64(0)
-	fullBytes := int(bitCount / 8)
-	for byteIdx := 0; byteIdx < len(bitset); byteIdx++ {
-		b := bitset[byteIdx]
-		limit := 8
-		if byteIdx == fullBytes {
-			limit = int(bitCount % 8)
-		}
-		if limit == 8 && b == 0xff {
-			if inGap {
-				out = append(out, PacketRange{Start: baseSeq + gapStart, End: baseSeq + uint64(byteIdx)*8})
-				inGap = false
-			}
-			continue
-		}
-		if limit == 8 && b == 0x00 {
-			if !inGap {
-				gapStart = uint64(byteIdx) * 8
-				inGap = true
-			}
-			continue
-		}
-		baseOff := uint64(byteIdx) * 8
-		for bit := 0; bit < limit; bit++ {
-			present := b&(1<<bit) != 0
-			off := baseOff + uint64(bit)
-			if !present {
-				if !inGap {
-					gapStart = off
-					inGap = true
-				}
-			} else if inGap {
-				out = append(out, PacketRange{Start: baseSeq + gapStart, End: baseSeq + off})
-				inGap = false
-			}
-		}
+	res, err := pktw5.TryBitsetMissingRanges(baseSeq, bitCount, bitset)
+	if err != nil || res.ErrCode != 0 {
+		return nil, fmt.Errorf("%w: bitset missing ranges: %v", ErrInvalidPacketOp, cmp.Or(err, fmt.Errorf("code %d", res.ErrCode)))
 	}
-	if inGap {
-		out = append(out, PacketRange{Start: baseSeq + gapStart, End: baseSeq + bitCount})
+	var totalLen int
+	for _, ch := range res.Chunks {
+		totalLen += len(ch.Items)
+	}
+	if totalLen == 0 {
+		return nil, nil
+	}
+	out := make([]PacketRange, 0, totalLen)
+	for _, ch := range res.Chunks {
+		for _, sp := range ch.Items {
+			out = append(out, PacketRange{Start: sp.Start, End: sp.Stop})
+		}
 	}
 	return out, nil
 }
@@ -286,46 +300,11 @@ func EncodeBitsetRLE(bitset []byte, bitCount uint64) ([]byte, error) {
 	if err := validateBitsetSlice(bitCount, bitset); err != nil {
 		return nil, err
 	}
-	if bitCount == 0 {
-		return []byte{packetRLEVersion1, 0}, nil
+	res, err := pktw5.TryEncodeBitsetRle(bitset, bitCount)
+	if err != nil || res.ErrCode != 0 {
+		return nil, fmt.Errorf("%w: encode bitset rle: %v", ErrInvalidPacketOp, cmp.Or(err, fmt.Errorf("code %d", res.ErrCode)))
 	}
-	firstBit := bitset[0] & 1
-	header := byte(packetRLEVersion1) | firstBit
-	out := make([]byte, 0, 16)
-	out = append(out, header)
-	out = binary.AppendUvarint(out, bitCount)
-
-	curBit := firstBit
-	runLen := uint64(0)
-	var processed uint64
-	for byteIdx, b := range bitset {
-		rem := int(bitCount - processed)
-		if rem <= 0 {
-			break
-		}
-		bitsInByte := min(8, rem)
-		if bitsInByte == 8 && ((curBit == 1 && b == 0xff) || (curBit == 0 && b == 0x00)) {
-			runLen += 8
-			processed += 8
-			continue
-		}
-		_ = byteIdx
-		for bit := 0; bit < bitsInByte; bit++ {
-			v := (b >> bit) & 1
-			if v == curBit {
-				runLen++
-			} else {
-				out = binary.AppendUvarint(out, runLen)
-				curBit = v
-				runLen = 1
-			}
-		}
-		processed += uint64(bitsInByte)
-	}
-	if runLen > 0 {
-		out = binary.AppendUvarint(out, runLen)
-	}
-	return out, nil
+	return res.Data, nil
 }
 
 // DecodeBitsetRLE decodes canonical RLE bytes back into an LSB-first bitset and bitCount,
@@ -334,50 +313,45 @@ func DecodeBitsetRLE(rle []byte, maxBits uint64) ([]byte, uint64, error) {
 	if len(rle) < 2 || len(rle) > MaxPacketBitsetBytes {
 		return nil, 0, fmt.Errorf("%w: invalid RLE length %d", ErrInvalidPacketOp, len(rle))
 	}
-	if maxBits == 0 || maxBits > MaxPacketStreamCount {
-		maxBits = MaxPacketStreamCount
+	effMax := maxBits
+	if effMax == 0 || effMax > MaxPacketStreamCount {
+		effMax = MaxPacketStreamCount
 	}
-	hdr := rle[0]
-	if hdr&packetRLEVersionMask != packetRLEVersion1 {
-		return nil, 0, fmt.Errorf("%w: unsupported RLE header 0x%02x", ErrInvalidPacketOp, hdr)
+	res, err := pktw5.TryDecodeBitsetRle(rle, effMax)
+	if err != nil {
+		return nil, 0, fmt.Errorf("%w: decode RLE: %v", ErrInvalidPacketOp, err)
 	}
-	curBit := hdr & 1
-	pos := 1
-	bitCount, n := binary.Uvarint(rle[pos:])
-	if n <= 0 {
+	switch res.ErrCode {
+	case 0:
+	case 1:
+		return nil, 0, fmt.Errorf("%w: invalid RLE length %d", ErrInvalidPacketOp, len(rle))
+	case 2:
+		return nil, 0, fmt.Errorf("%w: unsupported RLE header 0x%02x", ErrInvalidPacketOp, rle[0])
+	case 3:
 		return nil, 0, fmt.Errorf("%w: malformed RLE bit_count", ErrInvalidPacketOp)
+	case 4:
+		return nil, 0, fmt.Errorf("%w: RLE bit_count %d exceeds max %d", ErrInvalidPacketOp, res.BadDetail, effMax)
+	case 5:
+		return nil, 0, fmt.Errorf("%w: trailing bytes after empty RLE stream", ErrInvalidPacketOp)
+	case 6:
+		return nil, 0, fmt.Errorf("%w: invalid RLE run length", ErrInvalidPacketOp)
+	case 7:
+		return nil, 0, fmt.Errorf("%w: RLE run overflows bit_count %d", ErrInvalidPacketOp, res.BitCount)
+	case 9:
+		return nil, 0, fmt.Errorf("%w: RLE decoded %d bits, want %d", ErrInvalidPacketOp, res.BadDetail, res.BitCount)
+	default:
+		return nil, 0, fmt.Errorf("%w: RLE decode error %d", ErrInvalidPacketOp, res.ErrCode)
 	}
-	pos += n
-	if bitCount > maxBits {
-		return nil, 0, fmt.Errorf("%w: RLE bit_count %d exceeds max %d", ErrInvalidPacketOp, bitCount, maxBits)
-	}
-	if bitCount == 0 {
-		if pos != len(rle) {
-			return nil, 0, fmt.Errorf("%w: trailing bytes after empty RLE stream", ErrInvalidPacketOp)
-		}
+	if res.BitCount == 0 {
 		return nil, 0, nil
 	}
-	out := make([]byte, (bitCount+7)/8)
-	var offset uint64
-	for pos < len(rle) {
-		runLen, rn := binary.Uvarint(rle[pos:])
-		if rn <= 0 || runLen == 0 {
-			return nil, 0, fmt.Errorf("%w: invalid RLE run length", ErrInvalidPacketOp)
+	out := make([]byte, (res.BitCount+7)/8)
+	for _, ch := range res.SpanChunks {
+		for _, sp := range ch.Items {
+			setBitRange(out, sp.Start, sp.Stop)
 		}
-		pos += rn
-		if runLen > bitCount-offset {
-			return nil, 0, fmt.Errorf("%w: RLE run overflows bit_count %d", ErrInvalidPacketOp, bitCount)
-		}
-		if curBit == 1 {
-			setBitRange(out, offset, offset+runLen)
-		}
-		offset += runLen
-		curBit ^= 1
 	}
-	if offset != bitCount {
-		return nil, 0, fmt.Errorf("%w: RLE decoded %d bits, want %d", ErrInvalidPacketOp, offset, bitCount)
-	}
-	return out, bitCount, nil
+	return out, res.BitCount, nil
 }
 
 func setBitRange(dst []byte, start, end uint64) {
@@ -506,16 +480,22 @@ func newPacketHaveFromBitset(streamID, swarmID string, baseSeq, bitCount uint64,
 
 // Validate verifies structural bounds and decodability of h.
 func (h PacketHave) Validate() error {
-	if !validPacketToken(h.StreamID, false) || !validPacketToken(h.SwarmID, true) {
+	if len(h.StreamID) > 512 || len(h.SwarmID) > 512 {
 		return fmt.Errorf("%w: invalid stream/swarm id", ErrInvalidPacketOp)
 	}
-	if h.BitCount > MaxPacketStreamCount || len(h.Data) > MaxPacketBitsetBytes {
-		return fmt.Errorf("%w: PacketHave exceeds bounds", ErrInvalidPacketOp)
+	rc, err := pktw5.TryValidatePacketHaveMeta([]byte(h.StreamID), []byte(h.SwarmID), h.BaseSeq, h.BitCount, int64(len(h.Data)))
+	if err != nil {
+		return fmt.Errorf("%w: validate PacketHave: %v", ErrInvalidPacketOp, err)
 	}
-	if h.BaseSeq > math.MaxUint64-h.BitCount {
+	switch rc {
+	case 1:
+		return fmt.Errorf("%w: invalid stream/swarm id", ErrInvalidPacketOp)
+	case 2:
+		return fmt.Errorf("%w: PacketHave exceeds bounds", ErrInvalidPacketOp)
+	case 3:
 		return fmt.Errorf("%w: base_seq + bit_count overflow", ErrInvalidPacketOp)
 	}
-	_, err := decodeBitsetForMode(h.Data, h.BitCount, h.Encoding)
+	_, err = decodeBitsetForMode(h.Data, h.BitCount, h.Encoding)
 	return err
 }
 
@@ -598,16 +578,20 @@ func (w PacketWant) Validate() error {
 }
 
 // TotalWanted returns the total distinct packet count requested across normalized ranges.
+// TotalWanted returns the total distinct packet count requested across normalized ranges.
 func (w PacketWant) TotalWanted() (uint64, error) {
-	norm, err := NormalizePacketRanges(w.Ranges)
+	if len(w.Ranges) > MaxPacketRanges {
+		return 0, fmt.Errorf("%w: range count %d exceeds max %d", ErrInvalidPacketOp, len(w.Ranges), MaxPacketRanges)
+	}
+	starts, stops := rangeStartsStops(w.Ranges)
+	res, err := pktw5.TryNormalizePacketRanges(starts, stops, int64(len(w.Ranges)))
 	if err != nil {
+		return 0, fmt.Errorf("%w: total wanted: %v", ErrInvalidPacketOp, err)
+	}
+	if err := mapRangeCheckError(res.ErrCode, res.BadIdx, res.BadStart, res.BadStop, len(w.Ranges)); err != nil {
 		return 0, err
 	}
-	var sum uint64
-	for _, r := range norm {
-		sum += r.Count()
-	}
-	return sum, nil
+	return res.TotalWanted, nil
 }
 
 // Contains reports whether seq falls inside any range in w.
@@ -725,25 +709,32 @@ func NewPacketAckFromSeqs(
 
 // Validate checks bounds and selective bitset decodability on a.
 func (a PacketAck) Validate() error {
-	if !validPacketToken(a.StreamID, false) || !validPacketToken(a.SwarmID, true) {
+	if len(a.StreamID) > 512 || len(a.SwarmID) > 512 {
 		return fmt.Errorf("%w: invalid stream/swarm id", ErrInvalidPacketOp)
 	}
-	if a.CumulativeAck > MaxPacketStreamCount || a.SelectiveBitCount > MaxPacketStreamCount {
+	if len(a.Error) > MaxPacketSummaryBytes || !validPacketUTF8NoControl(a.Error) {
+		return fmt.Errorf("%w: invalid PacketAck error text", ErrInvalidPacketOp)
+	}
+	rc, err := pktw5.TryValidatePacketAckMeta([]byte(a.StreamID), []byte(a.SwarmID), a.CumulativeAck, a.SelectiveBaseSeq, a.SelectiveBitCount, int64(len(a.SelectiveBitset)), []byte(a.Error))
+	if err != nil {
+		return fmt.Errorf("%w: validate PacketAck: %v", ErrInvalidPacketOp, err)
+	}
+	switch rc {
+	case 1:
+		return fmt.Errorf("%w: invalid stream/swarm id", ErrInvalidPacketOp)
+	case 2:
 		return fmt.Errorf("%w: PacketAck sequence count exceeds max", ErrInvalidPacketOp)
-	}
-	if len(a.SelectiveBitset) > MaxPacketBitsetBytes {
+	case 3:
 		return fmt.Errorf("%w: PacketAck bitset size %d exceeds max", ErrInvalidPacketOp, len(a.SelectiveBitset))
-	}
-	if a.SelectiveBaseSeq > math.MaxUint64-a.SelectiveBitCount {
+	case 4:
 		return fmt.Errorf("%w: selective_base_seq + selective_bit_count overflow", ErrInvalidPacketOp)
+	case 5:
+		return fmt.Errorf("%w: invalid PacketAck error text", ErrInvalidPacketOp)
 	}
 	if a.SelectiveBitCount > 0 || len(a.SelectiveBitset) > 0 {
 		if _, err := decodeBitsetForMode(a.SelectiveBitset, a.SelectiveBitCount, a.SelectiveEncoding); err != nil {
 			return err
 		}
-	}
-	if len(a.Error) > MaxPacketSummaryBytes || !validPacketUTF8NoControl(a.Error) {
-		return fmt.Errorf("%w: invalid PacketAck error text", ErrInvalidPacketOp)
 	}
 	return nil
 }
@@ -881,79 +872,89 @@ func NewPacketSealEnvelope(msgID string, sentAtUnixMs int64, seal PacketStreamSe
 
 // Validate checks that e carries a single matching OpPacket* payload and valid bounds.
 func (e PacketWireEnvelope) Validate() error {
-	if !IsPacketOp(e.NectereOp) {
+	if len(e.NectereOp) > 64 || !utf8.ValidString(e.NectereOp) || !IsPacketOp(e.NectereOp) {
 		return fmt.Errorf("%w: unknown packet op %q", ErrInvalidPacketOp, e.NectereOp)
 	}
-	if !validPacketToken(e.StreamID, false) || !validPacketToken(e.SwarmID, true) || !validPacketToken(e.MsgID, true) {
+	if len(e.StreamID) > 512 || len(e.SwarmID) > 512 || len(e.MsgID) > 512 {
 		return fmt.Errorf("%w: invalid envelope identifier", ErrInvalidPacketOp)
 	}
-	nonNil := 0
-	for _, present := range []bool{e.Manifest != nil, e.Packet != nil, e.Have != nil, e.Want != nil, e.Ack != nil, e.Seal != nil} {
-		if present {
-			nonNil++
+	var mask uint64
+	var childStream, childSwarm string
+	var payloadErr error
+	if e.Manifest != nil {
+		mask |= 1
+		childStream, childSwarm = e.Manifest.StreamID, e.Manifest.SwarmID
+		if e.NectereOp == OpPacketManifest {
+			payloadErr = e.Manifest.Validate()
 		}
 	}
-	if nonNil != 1 {
-		return fmt.Errorf("%w: envelope must contain exactly one payload, got %d", ErrInvalidPacketOp, nonNil)
+	if e.Packet != nil {
+		mask |= 2
+		childStream, childSwarm = e.Packet.StreamID, e.Packet.SwarmID
+		if e.NectereOp == OpPacketData {
+			payloadErr = e.Packet.Validate()
+		}
 	}
-	checkStreamSwarm := func(streamID, swarmID string) error {
-		if streamID != e.StreamID || swarmID != e.SwarmID {
-			return fmt.Errorf("%w: envelope stream/swarm mismatch", ErrInvalidPacketOp)
+	if e.Have != nil {
+		mask |= 4
+		childStream, childSwarm = e.Have.StreamID, e.Have.SwarmID
+		if e.NectereOp == OpPacketHave {
+			payloadErr = e.Have.Validate()
 		}
-		return nil
 	}
-	switch e.NectereOp {
-	case OpPacketManifest:
-		if e.Manifest == nil {
-			return fmt.Errorf("%w: missing manifest payload", ErrInvalidPacketOp)
+	if e.Want != nil {
+		mask |= 8
+		childStream, childSwarm = e.Want.StreamID, e.Want.SwarmID
+		if e.NectereOp == OpPacketWant {
+			payloadErr = e.Want.Validate()
 		}
-		if err := e.Manifest.Validate(); err != nil {
-			return err
-		}
-		return checkStreamSwarm(e.Manifest.StreamID, e.Manifest.SwarmID)
-	case OpPacketData:
-		if e.Packet == nil {
-			return fmt.Errorf("%w: missing packet payload", ErrInvalidPacketOp)
-		}
-		if err := e.Packet.Validate(); err != nil {
-			return err
-		}
-		return checkStreamSwarm(e.Packet.StreamID, e.Packet.SwarmID)
-	case OpPacketHave:
-		if e.Have == nil {
-			return fmt.Errorf("%w: missing have payload", ErrInvalidPacketOp)
-		}
-		if err := e.Have.Validate(); err != nil {
-			return err
-		}
-		return checkStreamSwarm(e.Have.StreamID, e.Have.SwarmID)
-	case OpPacketWant:
-		if e.Want == nil {
-			return fmt.Errorf("%w: missing want payload", ErrInvalidPacketOp)
-		}
-		if err := e.Want.Validate(); err != nil {
-			return err
-		}
-		return checkStreamSwarm(e.Want.StreamID, e.Want.SwarmID)
-	case OpPacketAck:
-		if e.Ack == nil {
-			return fmt.Errorf("%w: missing ack payload", ErrInvalidPacketOp)
-		}
-		if err := e.Ack.Validate(); err != nil {
-			return err
-		}
-		return checkStreamSwarm(e.Ack.StreamID, e.Ack.SwarmID)
-	case OpPacketSeal:
-		if e.Seal == nil {
-			return fmt.Errorf("%w: missing seal payload", ErrInvalidPacketOp)
-		}
-		if err := e.Seal.Validate(); err != nil {
-			return err
-		}
-		return checkStreamSwarm(e.Seal.StreamID, e.Seal.SwarmID)
-	default:
-		return fmt.Errorf("%w: unsupported op %q", ErrInvalidPacketOp, e.NectereOp)
 	}
+	if e.Ack != nil {
+		mask |= 16
+		childStream, childSwarm = e.Ack.StreamID, e.Ack.SwarmID
+		if e.NectereOp == OpPacketAck {
+			payloadErr = e.Ack.Validate()
+		}
+	}
+	if e.Seal != nil {
+		mask |= 32
+		childStream, childSwarm = e.Seal.StreamID, e.Seal.SwarmID
+		if e.NectereOp == OpPacketSeal {
+			payloadErr = e.Seal.Validate()
+		}
+	}
+	if len(childStream) > 512 || len(childSwarm) > 512 {
+		return fmt.Errorf("%w: envelope stream/swarm mismatch", ErrInvalidPacketOp)
+	}
+	res, err := pktw5.TryValidatePacketEnvelopeMeta(pktw5.PacketEnvelopeIn{
+		Op:            e.NectereOp,
+		StreamId:      []byte(e.StreamID),
+		SwarmId:       []byte(e.SwarmID),
+		MsgId:         []byte(e.MsgID),
+		PresentMask:   mask,
+		ChildStreamId: []byte(childStream),
+		ChildSwarmId:  []byte(childSwarm),
+	})
+	if err != nil {
+		return fmt.Errorf("%w: validate envelope: %v", ErrInvalidPacketOp, err)
+	}
+	switch res.ErrCode {
+	case 1:
+		return fmt.Errorf("%w: unknown packet op %q", ErrInvalidPacketOp, e.NectereOp)
+	case 2:
+		return fmt.Errorf("%w: invalid envelope identifier", ErrInvalidPacketOp)
+	case 3:
+		return fmt.Errorf("%w: envelope must contain exactly one payload, got %d", ErrInvalidPacketOp, res.NonNilCount)
+	case 4:
+		return fmt.Errorf("%w: missing %s payload", ErrInvalidPacketOp, strings.TrimPrefix(e.NectereOp, "packet_"))
+	}
+	if payloadErr != nil {
+		return payloadErr
+	}
+	if res.ErrCode == 5 {
+		return fmt.Errorf("%w: envelope stream/swarm mismatch", ErrInvalidPacketOp)
+	}
+	return nil
 }
 
 // MarshalPacketEnvelope validates and serializes e within MaxPacketWireFrameBytes.

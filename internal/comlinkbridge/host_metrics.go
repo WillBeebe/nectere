@@ -11,9 +11,19 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
+	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge/internal/fedw5"
 	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
+
+func metricsTTLExpired(lastAt, now time.Time, ttl time.Duration) bool {
+	res, err := fedw5.TryCheckMetricsTtl(!lastAt.IsZero(), int64(now.Sub(lastAt)), int64(ttl))
+	if err != nil {
+		return lastAt.IsZero() || now.Sub(lastAt) < 0 || now.Sub(lastAt) >= ttl
+	}
+	return res != 0
+}
 
 const (
 	defaultHostMetricsTTL   = 5 * time.Second
@@ -172,16 +182,13 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 
 	now := c.now()
 	c.mu.Lock()
-	if !c.lastAt.IsZero() {
-		age := now.Sub(c.lastAt)
-		if age >= 0 && age < c.opts.TTL {
-			snap := cloneHostMetricsSnapshot(c.lastSnap)
-			if len(c.extraRepoFPs) > 0 {
-				snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
-			}
-			c.mu.Unlock()
-			return snap
+	if !metricsTTLExpired(c.lastAt, now, c.opts.TTL) {
+		snap := cloneHostMetricsSnapshot(c.lastSnap)
+		if len(c.extraRepoFPs) > 0 {
+			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
 		}
+		c.mu.Unlock()
+		return snap
 	}
 	c.mu.Unlock()
 
@@ -190,16 +197,13 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 
 	now = c.now()
 	c.mu.Lock()
-	if !c.lastAt.IsZero() {
-		age := now.Sub(c.lastAt)
-		if age >= 0 && age < c.opts.TTL {
-			snap := cloneHostMetricsSnapshot(c.lastSnap)
-			if len(c.extraRepoFPs) > 0 {
-				snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
-			}
-			c.mu.Unlock()
-			return snap
+	if !metricsTTLExpired(c.lastAt, now, c.opts.TTL) {
+		snap := cloneHostMetricsSnapshot(c.lastSnap)
+		if len(c.extraRepoFPs) > 0 {
+			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
 		}
+		c.mu.Unlock()
+		return snap
 	}
 	opts := c.opts
 	prevCPU := c.prevCPU
@@ -207,11 +211,11 @@ func (c *HostMetricsCollector) Collect(ctx context.Context) HostMetricsSnapshot 
 	hasPrevIdle := c.hasIdlePct
 	extraDirs := append([]string(nil), c.extraRepoDirs...)
 	extraFPs := append([]string(nil), c.extraRepoFPs...)
-	needRepoRefresh := c.lastRepoAt.IsZero() || now.Sub(c.lastRepoAt) >= c.opts.RepoTTL || now.Sub(c.lastRepoAt) < 0
+	needRepoRefresh := metricsTTLExpired(c.lastRepoAt, now, c.opts.RepoTTL)
 	cachedRepoFPs := append([]string(nil), c.lastRepoFPs...)
 	checkedGoBin := c.checkedGoBin
 	hasGoBin := c.hasGoBin
-	needGoEnv := opts.GoEnvFn != nil || c.lastGoEnvAt.IsZero() || now.Sub(c.lastGoEnvAt) >= defaultGoEnvTTL || now.Sub(c.lastGoEnvAt) < 0
+	needGoEnv := opts.GoEnvFn != nil || metricsTTLExpired(c.lastGoEnvAt, now, defaultGoEnvTTL)
 	goVer := c.cachedGoVer
 	goCacheDir := c.cachedGoDir
 	goModCacheDir := c.cachedModDir
@@ -429,16 +433,13 @@ func (c *HostMetricsCollector) CollectFast(launch func(func(context.Context))) H
 	}
 	now := c.now()
 	c.mu.Lock()
-	if !c.lastAt.IsZero() {
-		age := now.Sub(c.lastAt)
-		if age >= 0 && age < c.opts.TTL {
-			snap := cloneHostMetricsSnapshot(c.lastSnap)
-			if len(c.extraRepoFPs) > 0 {
-				snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
-			}
-			c.mu.Unlock()
-			return snap
+	if !metricsTTLExpired(c.lastAt, now, c.opts.TTL) {
+		snap := cloneHostMetricsSnapshot(c.lastSnap)
+		if len(c.extraRepoFPs) > 0 {
+			snap.WarmRepoFingerprints = mergeRepoFingerprints(c.extraRepoFPs, snap.WarmRepoFingerprints, maxWarmRepoFingerprints)
 		}
+		c.mu.Unlock()
+		return snap
 	}
 	opts := c.opts
 	prevCPU := c.prevCPU
@@ -451,8 +452,8 @@ func (c *HostMetricsCollector) CollectFast(launch func(func(context.Context))) H
 	goVer := c.cachedGoVer
 	goCacheDir := c.cachedGoDir
 	goModCacheDir := c.cachedModDir
-	needRepo := c.lastRepoAt.IsZero() || now.Sub(c.lastRepoAt) >= c.opts.RepoTTL || now.Sub(c.lastRepoAt) < 0
-	needGoEnv := c.lastGoEnvAt.IsZero() || now.Sub(c.lastGoEnvAt) >= defaultGoEnvTTL || now.Sub(c.lastGoEnvAt) < 0
+	needRepo := metricsTTLExpired(c.lastRepoAt, now, c.opts.RepoTTL)
+	needGoEnv := metricsTTLExpired(c.lastGoEnvAt, now, defaultGoEnvTTL)
 	c.mu.Unlock()
 
 	osSample, nextCPU, nextIdle, nextHasIdle := collectOSHostMetrics(opts, prevCPU, prevIdle, hasPrevIdle)
@@ -541,6 +542,11 @@ func boundedProbeContext(parent context.Context, d time.Duration) (context.Conte
 
 func formatGoMinorToolTag(raw string) string {
 	s := strings.TrimSpace(strings.ToLower(raw))
+	if len(s) <= 128 && utf8.ValidString(s) {
+		if out, err := fedw5.TryFormatGoMinorToolTag(s); err == nil {
+			return out
+		}
+	}
 	s = strings.TrimPrefix(s, "go")
 	if s == "" {
 		return ""
@@ -580,16 +586,14 @@ func probeGoEnvDirs(ctx context.Context) (string, string) {
 }
 
 func isTwoHexName(name string) bool {
-	if len(name) != 2 {
+	if len(name) > 64 {
 		return false
 	}
-	for i := 0; i < 2; i++ {
-		c := name[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
+	ok, err := fedw5.TryIsTwoHexName([]byte(name))
+	if err != nil {
+		return false
 	}
-	return true
+	return ok
 }
 
 func dirHasContent(dir string) bool {
@@ -682,10 +686,14 @@ func collectAvailableTools(goMinorTag, permPolicy string) []string {
 		tools = append(tools, strings.TrimSpace(goMinorTag))
 	}
 	tools = append(tools, "gate_witness")
-	switch strings.ToLower(strings.TrimSpace(permPolicy)) {
-	case "strict", "deny", "read_only", "readonly":
-		// Fail closed on arbitrary shell execution when daemon runs under strict/read-only policy.
-	default:
+	lowPerm := strings.ToLower(strings.TrimSpace(permPolicy))
+	allowExec := true
+	if len(lowPerm) <= 64 && utf8.ValidString(lowPerm) {
+		if ok, err := fedw5.TryCollectToolPermAllowsExec(lowPerm); err == nil {
+			allowExec = ok
+		}
+	}
+	if allowExec {
 		tools = append(tools, "cmd_exec")
 	}
 	if worktree.ResolveBackendMode() != worktree.BackendWorktree && worktree.ProbeOverlaySupport(context.Background()).Supported {
@@ -776,76 +784,79 @@ func collectWarmRepoFingerprints(ctx context.Context, defaultGitDir string, extr
 	return out
 }
 
+func normalizeAndCapStringsFedW5(xs []string, capLimit int) []string {
+	fit := len(xs) <= 256
+	for i := 0; fit && i < len(xs); i++ {
+		if len(xs[i]) > 256 || !utf8.ValidString(xs[i]) {
+			fit = false
+		}
+	}
+	if fit {
+		if out, err := fedw5.TryNormalizeAndCapStrings(xs, int64(capLimit)); err == nil {
+			if out == nil {
+				return []string{}
+			}
+			return out
+		}
+	}
+	seen := make(map[string]struct{}, len(xs))
+	out := make([]string, 0, len(xs))
+	for _, s := range xs {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	if capLimit > 0 && len(out) > capLimit {
+		out = out[:capLimit]
+	}
+	return out
+}
+
 func normalizeUniquePaths(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, len(in))
+	cleaned := make([]string, 0, len(in))
 	for _, raw := range in {
-		raw = strings.TrimSpace(raw)
-		if raw == "" {
-			continue
+		if raw = strings.TrimSpace(raw); raw != "" {
+			cleaned = append(cleaned, filepath.Clean(raw))
 		}
-		clean := filepath.Clean(raw)
-		if _, ok := seen[clean]; ok {
-			continue
-		}
-		seen[clean] = struct{}{}
-		out = append(out, clean)
 	}
-	sort.Strings(out)
-	return out
+	return normalizeAndCapStringsFedW5(cleaned, -1)
 }
 
 func normalizeRepoFingerprintList(in []string) []string {
 	if len(in) == 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(in))
-	out := make([]string, 0, minInt(len(in), maxWarmRepoFingerprints))
+	trimmed := make([]string, 0, len(in))
 	for _, fp := range in {
-		fp = strings.TrimSpace(fp)
-		if fp == "" {
-			continue
+		if fp = strings.TrimSpace(fp); fp != "" {
+			trimmed = append(trimmed, fp)
 		}
-		if _, ok := seen[fp]; ok {
-			continue
-		}
-		seen[fp] = struct{}{}
-		out = append(out, fp)
 	}
-	sort.Strings(out)
-	if len(out) > maxWarmRepoFingerprints {
-		out = out[:maxWarmRepoFingerprints]
-	}
-	return out
+	return normalizeAndCapStringsFedW5(trimmed, maxWarmRepoFingerprints)
 }
 
 func mergeRepoFingerprints(primary, secondary []string, capLimit int) []string {
 	if capLimit <= 0 {
 		return nil
 	}
-	seen := make(map[string]struct{}, len(primary)+len(secondary))
-	out := make([]string, 0, minInt(capLimit, len(primary)+len(secondary)))
+	merged := make([]string, 0, len(primary)+len(secondary))
 	for _, src := range [][]string{primary, secondary} {
 		for _, fp := range src {
-			fp = strings.TrimSpace(fp)
-			if fp == "" {
-				continue
+			if fp = strings.TrimSpace(fp); fp != "" {
+				merged = append(merged, fp)
 			}
-			if _, ok := seen[fp]; ok {
-				continue
-			}
-			seen[fp] = struct{}{}
-			out = append(out, fp)
 		}
 	}
-	sort.Strings(out)
-	if len(out) > capLimit {
-		out = out[:capLimit]
-	}
-	return out
+	return normalizeAndCapStringsFedW5(merged, capLimit)
 }
 
 func resolveDiskStatPath(diskPath, defaultGitDir string) string {
