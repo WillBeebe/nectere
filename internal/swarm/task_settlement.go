@@ -18,6 +18,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/reviewpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/workspacecow"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -244,6 +245,25 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 			return nil, nil, nil, nil, fmt.Errorf("task %q changed while verifying the required method", taskName)
 		}
 	}
+	var cowLandPlan *settlementCoWLandingPlan
+	var cowLandRes *workspacecow.LandingResult
+	if outcome == "accept" {
+		cowLandPlan = m.prepareCoWLandingForSettlementLocked(ls, taskName, priorAssignee, rec)
+		if cowLandPlan != nil {
+			ls.mu.Unlock()
+			var landErr error
+			cowLandRes, landErr = m.executeCoWLandingForSettlement(context.Background(), ls.swarmID, taskName, cowLandPlan)
+			ls.mu.Lock()
+			if landErr != nil {
+				m.recordCoWLandingFailureLocked(ls, taskName, priorAssignee, cowLandPlan.gen, landErr, deferPersist)
+				return nil, nil, nil, nil, landErr
+			}
+			if !ls.aggregate.MatchesTaskVersion(taskName, resolveInput.Expected) {
+				return nil, nil, nil, nil, fmt.Errorf("task %q changed while landing CoW workspace", taskName)
+			}
+			rec = ls.aggregate.Task(taskName)
+		}
+	}
 	delivery, err := ls.coordinateTaskChangeLocked(caller, req.CallerConvID, outcome, rec, req, false)
 	if err != nil {
 		return nil, nil, nil, nil, err
@@ -339,6 +359,10 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 		return nil, nil, nil, nil, transitionErr
 	}
 	rec = resolved.Task
+	if cowLandPlan != nil && cowLandRes != nil {
+		m.markCoWTaskGenLanded(ls.swarmID, taskName, cowLandPlan.gen, cowLandRes.LandedCommit)
+		m.recordCoWLandingSuccessLocked(ls, taskName, priorAssignee, cowLandPlan.gen, cowLandRes, deferPersist)
+	}
 	if slotSettDig != "" && rec.ReviewSlotState != nil {
 		nextSlotState := model.CloneReviewSlotTaskState(rec.ReviewSlotState)
 		nextSlotState.SettlementDigest, nextSlotState.SettlementArtifactDig = slotSettDig, slotSettArtDig
@@ -428,6 +452,14 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 			if len(specCancelledLosers) > 0 {
 				meta["speculative_cancelled_losers"] = strings.Join(specCancelledLosers, ",")
 				msg += fmt.Sprintf("; cancelled speculative loser(s): %s", strings.Join(specCancelledLosers, ", "))
+			}
+		}
+		if cowLandRes != nil {
+			meta["cow_landed_commit"] = cowLandRes.LandedCommit
+			meta["cow_three_way_merged"] = fmt.Sprintf("%t", cowLandRes.ThreeWayMerged)
+			meta["cow_verified"] = fmt.Sprintf("%t", cowLandRes.Verified)
+			if cowLandRes.SubRepoName != "" {
+				meta["cow_sub_repo"] = cowLandRes.SubRepoName
 			}
 		}
 		_, settlementBoardErr = m.appendBoardLocked(ls, BoardEntry{Kind: BoardKindCommitment, Action: "task_finalized", Author: caller, Mentions: []string{priorAssignee}, TaskName: taskName, Channel: "task:" + taskName, Text: msg, ReceiptHash: finalHead, Digest: primaryDigest, Head: finalHead, Meta: delivery.meta(meta)})
