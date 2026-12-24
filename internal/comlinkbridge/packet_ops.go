@@ -2,9 +2,11 @@ package comlinkbridge
 
 import (
 	"cmp"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/bits"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -294,17 +296,90 @@ func BitsetMissingRanges(baseSeq, bitCount uint64, bitset []byte) ([]PacketRange
 	return out, nil
 }
 
+const pktw5MaxRLERuns = 128*2048 - 2 // pktw5 encode_bitset_rle outer*cur token cap minus 2 header tokens
+
+func bitsetExceedsPktw5RLECapacity(bitset []byte, bitCount uint64) bool {
+	if bitCount <= pktw5MaxRLERuns {
+		return false
+	}
+	runs := uint64(1)
+	prevBit := bitset[0] & 1
+	fullBytes := int(bitCount / 8)
+	for i := 0; i < fullBytes; i++ {
+		b := bitset[i]
+		runs += uint64(bits.OnesCount8(b ^ ((b << 1) | prevBit)))
+		if runs > pktw5MaxRLERuns {
+			return true
+		}
+		prevBit = b >> 7
+	}
+	if rem := int(bitCount % 8); rem > 0 {
+		b := bitset[fullBytes]
+		mask := byte((1 << rem) - 1)
+		runs += uint64(bits.OnesCount8((b ^ ((b << 1) | prevBit)) & mask))
+	}
+	return runs > pktw5MaxRLERuns
+}
+
 // EncodeBitsetRLE encodes a bitCount-bit LSB-first bitset into canonical binary RLE:
 // [version|initialBit, uvarint(bitCount), uvarint(run0), uvarint(run1), ...].
 func EncodeBitsetRLE(bitset []byte, bitCount uint64) ([]byte, error) {
 	if err := validateBitsetSlice(bitCount, bitset); err != nil {
 		return nil, err
 	}
-	res, err := pktw5.TryEncodeBitsetRle(bitset, bitCount)
-	if err != nil || res.ErrCode != 0 {
-		return nil, fmt.Errorf("%w: encode bitset rle: %v", ErrInvalidPacketOp, cmp.Or(err, fmt.Errorf("code %d", res.ErrCode)))
+	if bitsetExceedsPktw5RLECapacity(bitset, bitCount) {
+		return encodeBitsetRLEFallback(bitset, bitCount), nil
 	}
-	return res.Data, nil
+	res, err := pktw5.TryEncodeBitsetRle(bitset, bitCount)
+	if err == nil && res.ErrCode == 0 {
+		return res.Data, nil
+	}
+	if err == nil && res.ErrCode != 8 {
+		return nil, fmt.Errorf("%w: encode bitset rle: code %d", ErrInvalidPacketOp, res.ErrCode)
+	}
+	return encodeBitsetRLEFallback(bitset, bitCount), nil
+}
+
+func encodeBitsetRLEFallback(bitset []byte, bitCount uint64) []byte {
+	if bitCount == 0 {
+		return []byte{packetRLEVersion1, 0}
+	}
+	firstBit := bitset[0] & 1
+	header := byte(packetRLEVersion1) | firstBit
+	out := make([]byte, 0, 16)
+	out = append(out, header)
+	out = binary.AppendUvarint(out, bitCount)
+
+	curBit := firstBit
+	runLen := uint64(0)
+	var processed uint64
+	for _, b := range bitset {
+		rem := int(bitCount - processed)
+		if rem <= 0 {
+			break
+		}
+		bitsInByte := min(8, rem)
+		if bitsInByte == 8 && ((curBit == 1 && b == 0xff) || (curBit == 0 && b == 0x00)) {
+			runLen += 8
+			processed += 8
+			continue
+		}
+		for bit := 0; bit < bitsInByte; bit++ {
+			v := (b >> bit) & 1
+			if v == curBit {
+				runLen++
+			} else {
+				out = binary.AppendUvarint(out, runLen)
+				curBit = v
+				runLen = 1
+			}
+		}
+		processed += uint64(bitsInByte)
+	}
+	if runLen > 0 {
+		out = binary.AppendUvarint(out, runLen)
+	}
+	return out
 }
 
 // DecodeBitsetRLE decodes canonical RLE bytes back into an LSB-first bitset and bitCount,

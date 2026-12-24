@@ -3,6 +3,8 @@ package comlinkbridge
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"math"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +75,53 @@ func TestWave5PacketRLEAndBitsetBoundaries(t *testing.T) {
 	}
 	if err := (PacketWireEnvelope{NectereOp: OpPacketAck, ProtoVersion: ComlinkProtoV3, StreamID: "s1", Ack: &PacketAck{StreamID: "s1", Error: "bad\x00ctrl"}}).Validate(); err == nil {
 		t.Fatalf("control byte in PacketAck error must fail validation")
+	}
+
+	// Regression boundary: valid alternating 0x55 bitset with 262,144 runs exceeds pktw5's
+	// 128*2048 hex-token buffer and must seamlessly fall back to exact ef4a68e7 RLE parity.
+	const highRunBits uint64 = 262144
+	altBitset := bytes.Repeat([]byte{0x55}, int(highRunBits/8))
+	rle262k, err := EncodeBitsetRLE(altBitset, highRunBits)
+	if err != nil {
+		t.Fatalf("EncodeBitsetRLE(262144 alternating) unexpected error: %v", err)
+	}
+	if wantLen := 1 + 3 + int(highRunBits); len(rle262k) != wantLen {
+		t.Fatalf("EncodeBitsetRLE(262144 alternating) len=%d, want %d", len(rle262k), wantLen)
+	}
+	dec262k, bc262k, err := DecodeBitsetRLE(rle262k, MaxPacketStreamCount)
+	if err != nil || bc262k != highRunBits || !bytes.Equal(dec262k, altBitset) {
+		t.Fatalf("DecodeBitsetRLE(262144 alternating) failed: bc=%d err=%v equal=%v", bc262k, err, bytes.Equal(dec262k, altBitset))
+	}
+	present262k := make([]uint64, 0, highRunBits/2)
+	for seq := uint64(0); seq < highRunBits; seq += 2 {
+		present262k = append(present262k, seq)
+	}
+	haveAuto, err := NewPacketHaveAuto("stream-262k", "swarm-1", 0, highRunBits, present262k)
+	if err != nil {
+		t.Fatalf("NewPacketHaveAuto(262144 alternating) unexpected error: %v", err)
+	}
+	if haveAuto.Encoding != BitsetEncodingBitset || !bytes.Equal(haveAuto.Data, altBitset) {
+		t.Fatalf("NewPacketHaveAuto(262144 alternating) got encoding=%q len=%d, want bitset len=%d", haveAuto.Encoding, len(haveAuto.Data), len(altBitset))
+	}
+	// Invalid bitset inputs must still fail closed with ErrInvalidPacketOp.
+	if _, err := EncodeBitsetRLE(nil, MaxPacketStreamCount+1); !errors.Is(err, ErrInvalidPacketOp) {
+		t.Fatalf("EncodeBitsetRLE(>MaxPacketStreamCount) got %v, want ErrInvalidPacketOp", err)
+	}
+	if _, err := EncodeBitsetRLE([]byte{0xff}, 3); !errors.Is(err, ErrInvalidPacketOp) {
+		t.Fatalf("EncodeBitsetRLE(non-zero padding) got %v, want ErrInvalidPacketOp", err)
+	}
+	// MaxPacketStreamCount alternating bitset: EncodeBitsetRLE & NewPacketHaveAuto succeed (choosing raw bitset),
+	// while NewPacketHaveRLE fails closed because RLE exceeds MaxPacketBitsetBytes (1,048,580 > 1,048,576).
+	maxAlt := bytes.Repeat([]byte{0x55}, int(MaxPacketStreamCount/8))
+	maxRLE, err := EncodeBitsetRLE(maxAlt, MaxPacketStreamCount)
+	if err != nil || len(maxRLE) != int(MaxPacketStreamCount)+4 {
+		t.Fatalf("EncodeBitsetRLE(MaxPacketStreamCount alternating) got len=%d err=%v", len(maxRLE), err)
+	}
+	if _, err := newPacketHaveFromBitset("stream-max-rle", "swarm-1", 0, MaxPacketStreamCount, maxAlt, BitsetEncodingRLE); !errors.Is(err, ErrInvalidPacketOp) {
+		t.Fatalf("NewPacketHaveRLE(>MaxPacketBitsetBytes) got %v, want ErrInvalidPacketOp", err)
+	}
+	if hMaxAuto, err := newPacketHaveFromBitset("stream-max-auto", "swarm-1", 0, MaxPacketStreamCount, maxAlt, BitsetEncodingAuto); err != nil || hMaxAuto.Encoding != BitsetEncodingBitset {
+		t.Fatalf("NewPacketHaveAuto(MaxPacketStreamCount alternating) got enc=%q err=%v", hMaxAuto.Encoding, err)
 	}
 }
 
@@ -153,6 +202,43 @@ func TestWave5FederationScoringBoundaries(t *testing.T) {
 
 	if p95 := estimateDurationHistP95Ms(telemetry.DurationHistSnapshot{Count: 20, Buckets: map[string]uint64{"<=5ms": 18, "<=25ms": 2}}); p95 != 25 {
 		t.Fatalf("estimateDurationHistP95Ms got %d, want 25", p95)
+	}
+
+	// Regression boundary: Int64 overflow traps in fedw5 (huge CPUCores / InboundMax / AvoidPeerCounts)
+	// must fall back cleanly to ef4a68e7 behavior instead of panicking.
+	hugeCores := math.MaxInt64 / 100
+	localHuge := HostCandidate{
+		IsLocal: true, PeerID: "local",
+		Capacity: HostCapacity{
+			CPUCores: hugeCores, FreeSlots: 4, CPUIdlePct: 90, Load1mMilli: 1000,
+			MemTotalBytes: 16 << 30, MemAvailBytes: 12 << 30, UpdatedAt: now,
+		},
+	}
+	peerHugeQueue := HostCandidate{
+		PeerID: "peer-huge-queue", Online: true, ProtoVersion: ComlinkProtoV2, HelloVerified: true, Allowed: true,
+		Capacity: HostCapacity{
+			CPUCores: 8, FreeSlots: 4, CPUIdlePct: 90,
+			InboundMax: math.MaxInt64, InboundActive: 1,
+			MemTotalBytes: 16 << 30, MemAvailBytes: 12 << 30, UpdatedAt: now,
+		},
+	}
+	ovfRes := ScoreHost(localHuge, []HostCandidate{peerHugeQueue}, TaskProfile{
+		SpreadBatch:     true,
+		MaxQueueFactor:  2,
+		AvoidPeerCounts: map[string]int{"local": math.MaxInt64 / 10},
+		Now:             now,
+	})
+	if ovfRes.Winner == nil || ovfRes.Winner.PeerID != "local" {
+		t.Fatalf("ScoreHost overflow fallback failed: winner=%+v rejected=%+v err=%q", ovfRes.Winner, ovfRes.Rejected, ovfRes.FailClosedError)
+	}
+	foundQueueReject := false
+	for _, r := range ovfRes.Rejected {
+		if r.PeerID == "peer-huge-queue" && r.Reason == "inbound_queue_full" {
+			foundQueueReject = true
+		}
+	}
+	if !foundQueueReject {
+		t.Fatalf("expected peer-huge-queue to be rejected with inbound_queue_full without panic, got rejected=%+v", ovfRes.Rejected)
 	}
 }
 
