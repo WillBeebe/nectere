@@ -1,0 +1,208 @@
+fari 2
+# Hedged Racer Mode policy decisions (Phase 6).
+# Enforces bounded speculative width, concurrency/headroom cost guards,
+# distinct healthy quota pool swaps on single-racer 429, and first-verified-wins.
+
+set valid_modes "off on_stall race"
+set valid_events "report witness_approve"
+
+decision validate_config
+    input mode "on_stall"
+    input width 2
+    input opt_in_width 3
+    input max_race_width 3
+    input max_concurrent_races 2
+    input min_pool_headroom_pct 25%
+    input distinct_pools true
+    input first_verified_wins true
+
+    expect min_pool_headroom_pct between 0% and 100% because "min_pool_headroom_pct out of range"
+
+    valid_mode = match mode
+        in valid_modes -> true
+        _              -> false
+    end
+
+    if valid_mode == false
+        deny because "unsupported racer mode"
+    else
+        if max_race_width < 1 or max_race_width > 3
+            deny because "max_race_width must be between 1 and 3"
+        else
+            if max_concurrent_races == 0
+                deny because "max_concurrent_races must be positive"
+            else
+                if distinct_pools == false
+                    deny because "distinct_pools must be true"
+                else
+                    if first_verified_wins == false
+                        deny because "first_verified_wins must be true"
+                    else
+                        if mode == "off"
+                            grant "off" because "racer mode disabled"
+                        else
+                            if width < 2 or width > max_race_width
+                                deny because "width must be between 2 and max_race_width"
+                            else
+                                if opt_in_width < 2 or opt_in_width > max_race_width
+                                    deny because "opt_in_width must be between 2 and max_race_width"
+                                else
+                                    match mode
+                                        "on_stall" -> grant "on_stall" because "valid racer policy"
+                                        "race"     -> grant "race" because "valid racer policy"
+                                        _          -> grant "off" because "valid racer policy"
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+recourse as err
+    deny because err
+end
+
+decision evaluate_launch
+    input mode "on_stall"
+    input requested_width 2
+    input max_race_width 3
+    input active_races 0
+    input max_concurrent_races 2
+    input healthy_pools 0
+    input max_pool_headroom_pct 100%
+    input min_pool_headroom_pct 25%
+    input distinct_pools true
+    input first_verified_wins true
+    input stalled false
+    input rate_limited_no_resume false
+    input gen_ge2_blocking_dissent false
+
+    expect max_pool_headroom_pct between 0% and 100% because "max_pool_headroom_pct out of range"
+    expect min_pool_headroom_pct between 0% and 100% because "min_pool_headroom_pct out of range"
+
+    valid_mode = match mode
+        in valid_modes -> true
+        _              -> false
+    end
+
+    triggered = match stalled | rate_limited_no_resume | gen_ge2_blocking_dissent
+        true | _    | _    -> true
+        _    | true | _    -> true
+        _    | _    | true -> true
+        _    | _    | _    -> false
+    end
+
+    wide3 = match requested_width | max_race_width | healthy_pools
+        >= 3 | >= 3 | >= 3 -> true
+        _    | _    | _    -> false
+    end
+
+    if valid_mode == false or mode == "off"
+        deny because "racer mode disabled or invalid"
+    else
+        if distinct_pools == false or first_verified_wins == false
+            deny because "racer safety invariants disabled"
+        else
+            if max_race_width < 2 or max_race_width > 3
+                deny because "max_race_width must be between 2 and 3"
+            else
+                if max_concurrent_races == 0 or active_races >= max_concurrent_races
+                    deny because "max_concurrent_races reached"
+                else
+                    if max_pool_headroom_pct < min_pool_headroom_pct
+                        deny because "pool headroom below min_pool_headroom_pct"
+                    else
+                        if healthy_pools < 2
+                            deny because "insufficient distinct healthy pools"
+                        else
+                            if mode == "on_stall"
+                                if triggered == false
+                                    deny because "on_stall waiting for stall, 429 with no fast resume, or gen>=2 blocking dissent"
+                                else
+                                    if wide3 == true
+                                        grant "3" because "on_stall trigger approved width 3"
+                                    else
+                                        grant "2" because "on_stall trigger approved width 2"
+                                    end
+                                end
+                            else
+                                if requested_width < 2
+                                    deny because "race mode requires width >= 2"
+                                else
+                                    if wide3 == true
+                                        grant "3" because "race mode approved width 3"
+                                    else
+                                        grant "2" because "race mode approved width 2"
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+recourse as err
+    deny because err
+end
+
+decision on_429
+    input active_width 2
+    input unused_healthy_pools 1
+    input swaps_used 0
+    input max_swaps 2
+
+    if active_width == 0
+        deny because "no active racers"
+    else
+        if unused_healthy_pools >= 1 and swaps_used < max_swaps
+            grant "swap_pool" because "swap single racer to next unused healthy pool"
+        else
+            if active_width >= 2
+                defer "drop_racer" because "no unused healthy pool available; continue with width-1"
+            else
+                deny because "no unused healthy pool and cannot shrink below width 1"
+            end
+        end
+    end
+recourse as err
+    deny because err
+end
+
+decision settlement_gate
+    input event "report"
+    input witness_approved false
+    input already_has_winner false
+    input first_verified_wins true
+
+    valid_ev = match event
+        in valid_events -> true
+        _               -> false
+    end
+
+    if first_verified_wins == false
+        deny because "first_verified_wins must be true"
+    else
+        if valid_ev == false
+            deny because "unsupported settlement gate event"
+        else
+            if event == "report"
+                defer "keep_backups" because "keep sibling racers alive during independent witness review"
+            else
+                if already_has_winner == true
+                    deny because "speculative_group already has a verified winner"
+                else
+                    if witness_approved == true
+                        grant "settle_winner" because "witness approved; mark speculative_winner and cancel losers"
+                    else
+                        deny because "witness approval required before settling speculative_winner"
+                    end
+                end
+            end
+        end
+    end
+recourse as err
+    deny because err
+end

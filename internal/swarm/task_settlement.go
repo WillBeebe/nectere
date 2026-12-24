@@ -104,12 +104,17 @@ type ResolveTasksBatchRequest struct {
 
 // ResolveBatchResult summarizes a ResolveTasksBatch call.
 type ResolveBatchResult struct {
-	Resolved      []*TaskRecord `json:"resolved"`
-	UnlockedTasks []string      `json:"unlocked_tasks,omitempty"`
-	Errors        []string      `json:"errors,omitempty"`
+	Resolved                 []*TaskRecord                   `json:"resolved"`
+	UnlockedTasks            []string                        `json:"unlocked_tasks,omitempty"`
+	SpeculativeCancellations []SpeculativeCancellationAction `json:"speculative_cancellations,omitempty"`
+	Errors                   []string                        `json:"errors,omitempty"`
 }
 
 func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTaskRequest, deferUnlock, deferBoard, deferPersist bool, inheritedOpTok uint64) (cp *TaskRecord, unlocked []string, wakes []wakeRequest, affectedSwarms []string, err error) {
+	return m.resolveTaskWithSpecCleanupLocked(ls, caller, req, deferUnlock, deferBoard, deferPersist, inheritedOpTok, nil)
+}
+
+func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string, req ResolveTaskRequest, deferUnlock, deferBoard, deferPersist bool, inheritedOpTok uint64, specOut *[]SpeculativeCancellationAction) (cp *TaskRecord, unlocked []string, wakes []wakeRequest, affectedSwarms []string, err error) {
 	taskName := sanitizeName(req.TaskName)
 	outcome := strings.ToLower(strings.TrimSpace(req.Outcome))
 
@@ -151,6 +156,23 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	}
 	if !valOut.Ok {
 		return nil, nil, nil, nil, resolveValidationErr(taskName, outcome, req, rec, successorSpecsCopy, valOut)
+	}
+	if outcome == "accept" {
+		if specGroup := strings.TrimSpace(rec.SpeculativeGroup); specGroup != "" {
+			alreadyWinner := hasVerifiedSpeculativeWinnerLocked(ls, taskName, specGroup)
+			gateOut, gErr := RacerPolicySettlementGate(RacerPolicySettlementGateInput{
+				Event:             "witness_approve",
+				WitnessApproved:   true,
+				AlreadyHasWinner:  alreadyWinner,
+				FirstVerifiedWins: true,
+			})
+			if gErr != nil {
+				return nil, nil, nil, nil, gErr
+			}
+			if gateOut.Ruling != "grant" {
+				return nil, nil, nil, nil, fmt.Errorf("cannot accept task %q: %s", taskName, gateOut.Reason)
+			}
+		}
 	}
 	if len(successorSpecsCopy) == 0 {
 		successorSpecsCopy = nil
@@ -325,6 +347,16 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 		}
 	}
 	m.recordReviewPortSettledLocked(ls, rec, outcome, now)
+	var specCancelledLosers []string
+	if outcome == "accept" && rec != nil && strings.TrimSpace(rec.SpeculativeGroup) != "" {
+		losers, specWakes, specAff, specActions := m.settleSpeculativeGroupLocked(ls, caller, rec, req, deferPersist, now)
+		specCancelledLosers = losers
+		wakes = append(wakes, specWakes...)
+		affectedSwarms = append(affectedSwarms, specAff...)
+		if specOut != nil && len(specActions) > 0 {
+			*specOut = append(*specOut, specActions...)
+		}
+	}
 	if m != nil && rec != nil && rec.ResultHash != "" {
 		m.BindSwarmStanding(ls.swarmID)
 		if workerComlinkPeer != "" && workerPub.ID() != "" {
@@ -388,6 +420,16 @@ func (m *Manager) resolveTaskLocked(ls *liveSwarm, caller string, req ResolveTas
 	var settlementBoardErr error
 	if !deferBoard || settlementJournal != nil {
 		msg, meta := m.buildSettlementBoardTextMeta(ls, taskName, outcome, effectiveDisposition, req, result, rec, unlocked, successorSpecsCopy, infraIncompleteReclaim, settlementJournal)
+		if outcome == "accept" && rec != nil && strings.TrimSpace(rec.SpeculativeGroup) != "" {
+			meta["speculative_group"] = strings.TrimSpace(rec.SpeculativeGroup)
+			if rec.SpeculativeWinner {
+				meta["speculative_winner"] = "true"
+			}
+			if len(specCancelledLosers) > 0 {
+				meta["speculative_cancelled_losers"] = strings.Join(specCancelledLosers, ",")
+				msg += fmt.Sprintf("; cancelled speculative loser(s): %s", strings.Join(specCancelledLosers, ", "))
+			}
+		}
 		_, settlementBoardErr = m.appendBoardLocked(ls, BoardEntry{Kind: BoardKindCommitment, Action: "task_finalized", Author: caller, Mentions: []string{priorAssignee}, TaskName: taskName, Channel: "task:" + taskName, Text: msg, ReceiptHash: finalHead, Digest: primaryDigest, Head: finalHead, Meta: delivery.meta(meta)})
 	}
 	if settlementJournal != nil {
@@ -894,17 +936,25 @@ func collectRemoteCancelsForResolveLocked(ls *liveSwarm, taskName, outcome strin
 // CoordinationStore.Finalize, ExportHandoffV3 (verified), optional AutoReclaim on reject,
 // DAG surgery (skip|supersede|cancel), and anchors any downstream tasks.
 func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
+	cp, _, err := m.ResolveTaskWithCleanup(req)
+	return cp, err
+}
+
+// ResolveTaskWithCleanup executes ResolveTask and returns any losing speculative-group
+// cancellation/cleanup actions emitted strictly after witness APPROVE settled the winner.
+func (m *Manager) ResolveTaskWithCleanup(req ResolveTaskRequest) (*TaskRecord, []SpeculativeCancellationAction, error) {
 	ls, caller, err := m.resolveSwarmAndMember(req.SwarmID, req.CallerConvID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	ls.mu.Lock()
 	if authErr := m.authorizeResolveLocked(ls, caller, false, []ResolveTaskRequest{req}); authErr != nil {
 		ls.mu.Unlock()
-		return nil, authErr
+		return nil, nil, authErr
 	}
 	cancelRemotes, priorStatus := collectRemoteCancelsForResolveLocked(ls, req.TaskName, req.Outcome)
-	cp, _, wakes, affectedSwarms, err := m.resolveTaskLocked(ls, caller, req, false, false, false, 0)
+	var specActions []SpeculativeCancellationAction
+	cp, _, wakes, affectedSwarms, err := m.resolveTaskWithSpecCleanupLocked(ls, caller, req, false, false, false, 0, &specActions)
 	var shouldPostDispatch bool
 	var attestedTasks []string
 	var accepted [][2]string
@@ -924,13 +974,17 @@ func (m *Manager) ResolveTask(req ResolveTaskRequest) (*TaskRecord, error) {
 		}
 	}
 	eff := ls.takePostUnlockEffectsLocked()
+	cancelledLoserRecs := collectCancelledLoserRecordsLocked(ls, specActions)
 	ls.mu.Unlock()
 	m.finalizeResolvePostUnlock(ls, req.CallerConvID, eff, attestedTasks, accepted, cancelRemotes, priorStatus, cp, wakes, affectedSwarms, shouldPostDispatch, true, err == nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	m.onTurnLoopTaskResolved(ls.swarmID, cp, priorStatus)
-	return cp, nil
+	for _, lr := range cancelledLoserRecs {
+		m.onTurnLoopTaskResolved(ls.swarmID, lr, "")
+	}
+	return cp, specActions, nil
 }
 
 // ResolveTasksBatch resolves multiple tasks (and/or all clean reviewed tasks when AcceptAllReviewed=true)
@@ -973,10 +1027,11 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 	res := &ResolveBatchResult{Resolved: make([]*TaskRecord, 0, len(items))}
 	var attestedTasks, affectedSwarms []string
 	var wakes []wakeRequest
+	var batchSpecActions []SpeculativeCancellationAction
 	single := len(items) == 1
 	for _, item := range items {
 		item.SwarmID, item.CallerConvID = ls.swarmID, req.CallerConvID
-		cp, ul, wks, aff, rErr := m.resolveTaskLocked(ls, caller, item, !single, !single, true, 0)
+		cp, ul, wks, aff, rErr := m.resolveTaskWithSpecCleanupLocked(ls, caller, item, !single, !single, true, 0, &batchSpecActions)
 		if rErr != nil {
 			res.Errors = append(res.Errors, fmt.Sprintf("%s: %v", item.TaskName, rErr))
 			continue
@@ -986,6 +1041,7 @@ func (m *Manager) ResolveTasksBatch(req ResolveTasksBatchRequest) (*ResolveBatch
 			attestedTasks = append(attestedTasks, cp.Name)
 		}
 	}
+	res.SpeculativeCancellations = batchSpecActions
 	if len(res.Resolved) > 0 {
 		if !single {
 			res.UnlockedTasks = m.unlockDownstreamTasksLocked(ls)
@@ -1053,6 +1109,150 @@ func (m *Manager) finalizeResolvePostUnlock(ls *liveSwarm, callerConvID string, 
 		m.cancelRemoteTasksAsync(cancelRemotes...)
 	}
 	m.dispatchPostUnlockSettlementWakes(ls, callerConvID, wakes, affectedSwarms, shouldPostDispatch, false, syncConvs)
+}
+
+func collectCancelledLoserRecordsLocked(ls *liveSwarm, actions []SpeculativeCancellationAction) []*TaskRecord {
+	if ls == nil || len(actions) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool, len(actions))
+	var out []*TaskRecord
+	for _, act := range actions {
+		if act.LoserTask == "" || seen[act.LoserTask] {
+			continue
+		}
+		seen[act.LoserTask] = true
+		if lr := ls.aggregate.Task(act.LoserTask); lr != nil {
+			out = append(out, lr)
+		}
+	}
+	return out
+}
+
+func (m *Manager) settleSpeculativeGroupLocked(ls *liveSwarm, caller string, rec *TaskRecord, req ResolveTaskRequest, deferPersist bool, now time.Time) ([]string, []wakeRequest, []string, []SpeculativeCancellationAction) {
+	if ls == nil || rec == nil {
+		return nil, nil, nil, nil
+	}
+	specGroup := strings.TrimSpace(rec.SpeculativeGroup)
+	if specGroup == "" {
+		return nil, nil, nil, nil
+	}
+	tasks := ls.aggregate.Tasks()
+	if wt := tasks[rec.Name]; wt != nil && !wt.SpeculativeWinner {
+		wt.SpeculativeWinner = true
+		wt.UpdatedAt = now
+		ls.aggregate.RestoreTasks(tasks, ls.aggregate.TaskOrder())
+	}
+	rec.SpeculativeWinner = true
+	ls.dirtySet.MarkTask(rec.Name)
+
+	// Reuse ProtocolV3 speculative stage primitives when present on the task session.
+	stageID := nonEmpty(rec.CausalStageID, rec.Name)
+	specKey := rec.Name + ":" + rec.ProtocolID
+	var v3Sess *V3ProtocolSession
+	ls.v3Mu.Lock()
+	if ls.v3Sessions != nil {
+		v3Sess = ls.v3Sessions[specKey]
+	}
+	ls.v3Mu.Unlock()
+	if v3Sess != nil {
+		if specSet, sErr := v3Sess.SpeculativeSet(stageID); sErr == nil && specSet != nil {
+			if decID, _, ok, _ := ls.vault.Identity(caller); ok {
+				attID := nonEmpty(rec.SpeculativeAttemptID, rec.Name)
+				_, _ = v3Sess.CommitSpeculativeWinner(stageID, decID, attID, req.Reason, now.UnixNano())
+				_, _ = v3Sess.PruneRemainingSpeculativeLosers(stageID, decID, fmt.Sprintf("speculative loser cancelled after verified winner %q", rec.Name), now.UnixNano())
+			}
+		}
+	}
+
+	loserNames := collectSpeculativeLoserNamesLocked(ls, rec.Name, specGroup)
+	if len(loserNames) == 0 {
+		return nil, nil, nil, nil
+	}
+	var cancelled []string
+	var wakes []wakeRequest
+	var affSwarms []string
+	var actions []SpeculativeCancellationAction
+	cancelReason := fmt.Sprintf("speculative loser cancelled after verified winner %q in group %q", rec.Name, specGroup)
+
+	for _, loserName := range loserNames {
+		loser := ls.aggregate.Task(loserName)
+		if loser == nil || IsTaskTerminalStatus(loser.Status) {
+			continue
+		}
+		loserPrevStatus := loser.Status
+		loserAssignee := loser.Assignee
+		loserGen := loser.Generation
+		loserAttempt := loser.SpeculativeAttemptID
+
+		var witnessRemotes []RemoteTaskCancelRequest
+		if loserPrevStatus == TaskStatusReported {
+			witnessRemotes, _ = collectRemoteCancelsForResolveLocked(ls, loserName, "cancel")
+		}
+
+		cpLoser, lw, laff, lRemote, staleSeq, staleMembers, cErr := m.cancelTaskLocked(ls, RoleCoordinator, CancelTaskRequest{
+			SwarmID:      ls.aggregate.SwarmID(),
+			CallerConvID: req.CallerConvID,
+			TaskName:     loserName,
+			Reason:       cancelReason,
+		}, deferPersist)
+		if cErr != nil {
+			continue
+		}
+		if cpLoser != nil {
+			cancelled = append(cancelled, loserName)
+		}
+		if loserPrevStatus == TaskStatusActive && m != nil {
+			m.taskResources.ReleaseExecution(ls.swarmID, loserName, loserGen)
+			m.releaseAIMDTaskSlot(ls.swarmID, loserName, loserGen, false)
+			m.releaseRemotePeerTaskSlot(ls.swarmID, loserName)
+		}
+		ls.queueSurgeryCancelEffectsLocked(ls.aggregate.SwarmID(), lRemote, staleSeq, staleMembers)
+		for i := range witnessRemotes {
+			wr := witnessRemotes[i]
+			ls.queueSurgeryCancelEffectsLocked(ls.aggregate.SwarmID(), &wr, 0, nil)
+			actions = append(actions, SpeculativeCancellationAction{
+				Kind:           "cancel_remote",
+				SwarmID:        ls.swarmID,
+				Group:          specGroup,
+				WinnerTask:     rec.Name,
+				WinnerAttempt:  rec.SpeculativeAttemptID,
+				LoserTask:      loserName,
+				LoserAttemptID: loserAttempt,
+				MemberName:     wr.MemberName,
+				Peer:           wr.Peer,
+				Reason:         cancelReason,
+			})
+		}
+		wakes = append(wakes, lw...)
+		affSwarms = append(affSwarms, laff...)
+		actions = append(actions, SpeculativeCancellationAction{
+			Kind:           "cancel_task",
+			SwarmID:        ls.swarmID,
+			Group:          specGroup,
+			WinnerTask:     rec.Name,
+			WinnerAttempt:  rec.SpeculativeAttemptID,
+			LoserTask:      loserName,
+			LoserAttemptID: loserAttempt,
+			MemberName:     loserAssignee,
+			Reason:         cancelReason,
+		})
+		if lRemote != nil {
+			actions = append(actions, SpeculativeCancellationAction{
+				Kind:           "cancel_remote",
+				SwarmID:        ls.swarmID,
+				Group:          specGroup,
+				WinnerTask:     rec.Name,
+				WinnerAttempt:  rec.SpeculativeAttemptID,
+				LoserTask:      loserName,
+				LoserAttemptID: loserAttempt,
+				MemberName:     lRemote.MemberName,
+				Peer:           lRemote.Peer,
+				Reason:         cancelReason,
+			})
+		}
+	}
+	return cancelled, wakes, affSwarms, actions
 }
 
 func selectAcceptAllReviewedChunkedLocked(ls *liveSwarm, seen map[string]bool) ([]string, error) {

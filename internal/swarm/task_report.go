@@ -543,6 +543,13 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		effProtoVer = ProtocolVersionV3
 	}
 	prevCausalStageID := strings.TrimSpace(rec.CausalStageID)
+	effSpecGroupCheck := nonEmpty(strings.TrimSpace(req.SpeculativeGroup), strings.TrimSpace(rec.SpeculativeGroup))
+	if effSpecGroupCheck != "" && hasVerifiedSpeculativeWinnerLocked(ls, taskName, effSpecGroupCheck) {
+		ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+		ls.mu.Unlock()
+		return nil, fmt.Errorf("speculative_group %q already has a verified winner", effSpecGroupCheck)
+	}
+	specReqWitnessCount := len(rec.RequiredWitnesses)
 	causalStageID := sanitizeName(req.CausalStageID)
 	if causalStageID == "" {
 		if rec.Generation > 1 {
@@ -889,6 +896,34 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 	now := m.nowForLineage().UTC()
 	reportTransition.Receipt, reportTransition.Now = reportReceipt, now
+	curTaskForSpec := ls.aggregate.Task(taskName)
+	effSpecGroup := strings.TrimSpace(reportTransition.SpeculativeGroup)
+	if effSpecGroup == "" && curTaskForSpec != nil {
+		effSpecGroup = strings.TrimSpace(curTaskForSpec.SpeculativeGroup)
+	}
+	keepSpeculativeBackups := false
+	if effSpecGroup != "" {
+		if hasVerifiedSpeculativeWinnerLocked(ls, taskName, effSpecGroup) {
+			err := fmt.Errorf("speculative_group %q already has a verified winner", effSpecGroup)
+			if journalReport != nil {
+				err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
+			}
+			ls.releaseTaskOpLocked(taskName, opTok, opOwned)
+			ls.mu.Unlock()
+			return nil, err
+		}
+		keepSpeculativeBackups = hasSpeculativeSiblingsLocked(ls, taskName, effSpecGroup)
+		if keepSpeculativeBackups && specReqWitnessCount > 0 && reportTransition.SpeculativeWinner {
+			if gateOut, gErr := RacerPolicySettlementGate(RacerPolicySettlementGateInput{
+				Event:             "report",
+				WitnessApproved:   false,
+				AlreadyHasWinner:  false,
+				FirstVerifiedWins: true,
+			}); gErr == nil && gateOut.Ruling != "grant" {
+				reportTransition.SpeculativeWinner = false
+			}
+		}
+	}
 	if journalReport != nil {
 		if err := journalReport.receipt(savedReport{Transition: reportTransition, SlotState: builtSlotState}); err != nil {
 			err = ls.retainTaskJournalLocked(journalReport, opTok, ErrReportOutcomeUnknown, err)
@@ -1082,6 +1117,16 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	}
 
 	reportMeta := map[string]string{"outcome": string(workOutcome), "slot": slot, "size": fmt.Sprintf("%d", artRef.Size), "channel": "task:" + taskName}
+	if effSpecGroup != "" {
+		reportMeta["speculative_group"] = effSpecGroup
+		if att := nonEmpty(rec.SpeculativeAttemptID, reportTransition.SpeculativeAttemptID); att != "" {
+			reportMeta["speculative_attempt_id"] = att
+		}
+		if keepSpeculativeBackups {
+			// Keep sibling racers alive during independent witness review; never cancel losers on raw report.
+			reportMeta["speculative_keep_backups"] = "true"
+		}
+	}
 	if precheckDeferredCount > 0 {
 		reportMeta["flash_precheck_deferred_count"] = strconv.Itoa(precheckDeferredCount)
 	}
