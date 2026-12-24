@@ -10,7 +10,7 @@ require (
 	github.com/WillBeebe/mater v0.3.0
 	github.com/WillBeebe/memoria v0.2.0
 	github.com/WillBeebe/nectere-extensions v1.3.0
-	github.com/WillBeebe/nexum/v3 v3.10.0
+	github.com/WillBeebe/nexum/v3 v3.10.1
 	github.com/WillBeebe/speculum v0.1.0
 	github.com/WillBeebe/vestigium v0.1.0
 	golang.org/x/sys v0.49.0

@@ -12,8 +12,8 @@ github.com/WillBeebe/memoria v0.2.0 h1:8qcJei2JfieIpc8MDeSv+9ofmMGOLpUfHR8bLShKi
 github.com/WillBeebe/memoria v0.2.0/go.mod h1:TfWytuMo+p6R+0d0Fd/tXbWElkLdm1F+NgFH6rNTPWY=
 github.com/WillBeebe/nectere-extensions v1.3.0 h1:Khx2m0ed2Cxwach0MvEkNBThA0t091A6hA6vh3J9Q98=
 github.com/WillBeebe/nectere-extensions v1.3.0/go.mod h1:4gEmSN5+gh5YvCgiDplc3RNL2ulU102AwJZrpxqlTmM=
-github.com/WillBeebe/nexum/v3 v3.10.0 h1:iBTBdUpu60nZcGWm1X126BfjZhFvjBcfqpU4j7bcMKk=
-github.com/WillBeebe/nexum/v3 v3.10.0/go.mod h1:0ksbOnhXFtjbDvaE72p7gzo8XjcN/lWOdPxCkhXcrOQ=
+github.com/WillBeebe/nexum/v3 v3.10.1 h1:K58o78zrxvtF+j5B/l4yy/hnTIkid3sI+dg8/oHUHA8=
+github.com/WillBeebe/nexum/v3 v3.10.1/go.mod h1:0ksbOnhXFtjbDvaE72p7gzo8XjcN/lWOdPxCkhXcrOQ=
 github.com/WillBeebe/speculum v0.1.0 h1:0QgPYuE1Q+VHYtWnw0KY5VE8yH02A4cd7aaKMEXsayg=
 github.com/WillBeebe/speculum v0.1.0/go.mod h1:hONEYwVYXRVy6IiT9xgyc5VTDjgEDfJVvG3WRuj9N8Y=
 github.com/WillBeebe/vestigium v0.1.0 h1:VA5esglq6emyJWqbxUnzAelSAgbkt7SQTJMQG+a2otc=

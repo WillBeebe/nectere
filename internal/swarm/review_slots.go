@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
@@ -557,9 +558,13 @@ func signAndRecordActiveSlotVerdict(
 	if effScore == 0 && !dissent {
 		effScore = 1.0
 	}
-	cleanAssess := strings.TrimSpace(assessment)
+	cleanAssess := strings.ReplaceAll(strings.TrimSpace(assessment), "\x00", "")
 	if len(cleanAssess) > nex.MaxProtocolV3TextBytes {
-		cleanAssess = cleanAssess[:nex.MaxProtocolV3TextBytes]
+		cut := nex.MaxProtocolV3TextBytes
+		for cut > 0 && !utf8.RuneStart(cleanAssess[cut]) {
+			cut--
+		}
+		cleanAssess = cleanAssess[:cut]
 	}
 	signedVerdict, err := witVault.SignReviewSlotVerdict(caller, subj, curTr, nex.ReviewSlotVerdict{
 		ModelFamily:      normalizeNexModelFamily(witFamily),
