@@ -499,9 +499,15 @@ func TestStoreConcurrentRaceSafety(t *testing.T) {
 }
 
 func TestPackageDependencyHygiene(t *testing.T) {
-	// Package H must stay a clean leaf package depending ONLY on Go stdlib and
-	// github.com/WillBeebe/nectere/v2/internal/turnloop/contract so Package I can
-	// wire it into server/telemetry/dag-runner without import cycles.
+	// Package H must stay a clean leaf package depending ONLY on Go stdlib,
+	// github.com/WillBeebe/nectere/v2/internal/turnloop/contract, and its own
+	// stdlib-only compiled Fari 5 subpackage
+	// github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5
+	// so Package I can wire it into server/telemetry/dag-runner without import cycles.
+	allowedImports := map[string]bool{
+		"github.com/WillBeebe/nectere/v2/internal/turnloop/contract":                 true,
+		"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5": true,
+	}
 	entries, err := os.ReadDir(".")
 	if err != nil {
 		t.Fatalf("ReadDir: %v", err)
@@ -517,9 +523,37 @@ func TestPackageDependencyHygiene(t *testing.T) {
 		}
 		for _, imp := range f.Imports {
 			path := strings.Trim(imp.Path.Value, `"`)
-			if strings.Contains(path, ".") && path != "github.com/WillBeebe/nectere/v2/internal/turnloop/contract" {
+			if strings.Contains(path, ".") && !allowedImports[path] {
 				t.Fatalf("production file %s imports disallowed external/internal package %q", e.Name(), path)
 			}
 		}
+	}
+
+	// Verify internal/evidw5 remains strictly stdlib-only (no dotted imports, no unsafe, no cgo).
+	evidw5Dir := filepath.Join("internal", "evidw5")
+	evidw5Entries, err := os.ReadDir(evidw5Dir)
+	if err != nil {
+		t.Fatalf("ReadDir %s: %v", evidw5Dir, err)
+	}
+	evidw5Checked := 0
+	for _, e := range evidw5Entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		fullPath := filepath.Join(evidw5Dir, e.Name())
+		f, err := parser.ParseFile(fset, fullPath, nil, parser.ImportsOnly)
+		if err != nil {
+			t.Fatalf("ParseFile %s: %v", fullPath, err)
+		}
+		evidw5Checked++
+		for _, imp := range f.Imports {
+			path := strings.Trim(imp.Path.Value, `"`)
+			if strings.Contains(path, ".") || path == "unsafe" || path == "C" {
+				t.Fatalf("internal/evidw5 file %s imports disallowed non-stdlib/unsafe package %q", fullPath, path)
+			}
+		}
+	}
+	if evidw5Checked == 0 {
+		t.Fatalf("expected at least one non-test .go file in %s", evidw5Dir)
 	}
 }
