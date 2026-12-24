@@ -1,0 +1,10 @@
+{
+  "package": "difficulty",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "DecideDifficultyPolicy",
+      "output": "policy_gen.go"
+    }
+  ]
+}

@@ -526,6 +526,13 @@ func (m *Manager) createTasksBatch(swarmID, callerConvID string, reqs []CreateTa
 				CapabilityTags: pt.capabilityTags,
 			}).HeavyCompute
 		}
+		diff := AssessTaskDifficulty(TaskDifficultyInput{
+			OwnedPaths: pt.ownedPaths,
+			ReadOnly:   pt.req.ReadOnly,
+		})
+		if pt.req.HeavyCompute == nil && diff.PredictedCompileHeavy && !pt.req.ReadOnly {
+			heavyCompute = true
+		}
 		rec := &TaskRecord{
 			Name:                  pt.name,
 			Purpose:               pt.req.Purpose,

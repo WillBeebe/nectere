@@ -897,7 +897,40 @@ func ResolveModelWithCascadeFromModels(models []lsclient.ModelInfo, req CascadeR
 	origDeclaredTier, origHardPinned := prepOut.OrigDeclaredTier, prepOut.OrigHardPinned
 	origNoWidthDowngrade := req.NoWidthDowngrade
 	effectiveTier, req.NoWidthDowngrade = prepOut.EffTier, prepOut.SetNoWidthDowngrade
-	if prepOut.UseCompTier && (strings.TrimSpace(req.CostTier) == "" || CostTierRank(effectiveTier) > CostTierRank(req.CostTier)) {
+	if len(req.OwnedPaths) > 0 && hasExplicitTaskSignals && !req.MidTaskTaper && !quota.ZeroTokenExec && !quota.UsesReserve && !strings.EqualFold(strings.TrimSpace(req.Role), "orchestrator") {
+		diff := AssessTaskDifficulty(TaskDifficultyInput{
+			OwnedPaths:            req.OwnedPaths,
+			ReadPaths:             req.ReadPaths,
+			DistinctSubreposCount: req.DistinctPkgs,
+			DepFanOut:             req.DownstreamCount,
+			GraphDifficultyPrior:  req.GraphDifficultyPrior,
+		})
+		if !req.StrictPin && !origHardPinned && !prepOut.UseStrictPin {
+			effNorm := NormalizeCostTier(effectiveTier)
+			floorRank := CostTierRank(effNorm)
+			if sRank := CostTierRank(NormalizeCostTier(startComp.EffectiveCostTier)); sRank > floorRank {
+				floorRank = sRank
+			}
+			if dRank := CostTierRank(NormalizeCostTier(origDeclaredTier)); dRank > floorRank {
+				floorRank = dRank
+			}
+			candidateTier := ""
+			if !startComp.HasStrongComplexitySignals && diff.Confidence >= 0.65 {
+				if t := NormalizeCostTier(diff.Tier); CostTierRank(t) > CostTierRank(effNorm) {
+					candidateTier = t
+				}
+			} else if effNorm == CostTierStandard && diff.DifficultyScore >= 70 && diff.Confidence >= 0.70 {
+				candidateTier = CostTierComplex
+			}
+			if candidateTier != "" && CostTierRank(candidateTier) >= floorRank && CostTierRank(candidateTier) > CostTierRank(effNorm) {
+				effectiveTier = candidateTier
+				if CostTierRank(effectiveTier) >= 3 {
+					req.NoWidthDowngrade = true
+				}
+			}
+		}
+	}
+	if (prepOut.UseCompTier || CostTierRank(effectiveTier) > CostTierRank(req.CostTier)) && (strings.TrimSpace(req.CostTier) == "" || CostTierRank(effectiveTier) > CostTierRank(req.CostTier)) {
 		req.CostTier = effectiveTier
 	}
 	if dec, _, ok, cErr := resolveExternalHostCascade(models, effProfile, prof, req, false); ok {

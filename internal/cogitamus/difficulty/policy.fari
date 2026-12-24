@@ -1,0 +1,70 @@
+fari 2
+# Pre-dispatch task difficulty policy clamps model predictions with deterministic
+# score bands, duration buckets, split-candidate gates, and read_only invariants.
+
+input raw_score 0
+input read_only false
+input owned_paths_count 0
+input model_compile_heavy false
+input model_duration "fast"
+input model_split_flag false
+
+# Clamp difficulty_score strictly to [0, 100].
+clamped_score = match raw_score
+    >= 100 -> 100
+    _      -> raw_score
+end
+
+# Clamp difficulty_score (0..100) -> cost tier.
+tier = match clamped_score
+    >= 85 -> "critical"
+    >= 70 -> "complex"
+    >= 25 -> "standard"
+    _     -> "trivial"
+end
+
+# Hard invariant: read_only => !predicted_compile_heavy.
+predicted_compile_heavy = match read_only | model_compile_heavy
+    true  | _    -> false
+    false | true -> true
+    _     | _    -> false
+end
+
+# Duration bucket (fast / med / heavy). Read-only inspection stays <= med.
+duration_bucket = match read_only | predicted_compile_heavy | clamped_score | model_duration
+    true  | _    | >= 70 | _       -> "med"
+    true  | _    | _     | _       -> "fast"
+    false | true | _     | _       -> "heavy"
+    false | _    | >= 75 | _       -> "heavy"
+    false | _    | >= 35 | _       -> "med"
+    false | _    | _     | "heavy" -> "heavy"
+    false | _    | _     | "med"   -> "med"
+    _     | _    | _     | _       -> "fast"
+end
+
+# Split candidate gating:
+#   - score >= 70 && owned_paths_count >= 4 && !read_only
+#   - model_split_flag && !read_only && owned_paths_count >= 2
+# Hard invariant: read_only => !split_candidate.
+split_candidate = match read_only | clamped_score | owned_paths_count | model_split_flag
+    true  | _     | _    | _    -> false
+    false | >= 70 | >= 4 | _    -> true
+    false | _     | >= 2 | true -> true
+    _     | _     | _    | _    -> false
+end
+
+score_capped = match raw_score
+    >= 100 -> true
+    _      -> false
+end
+
+f_tier = a <say> $tier
+serve /tier $f_tier
+f_dur = a <say> $duration_bucket
+serve /duration_bucket $f_dur
+f_heavy = a <say> $predicted_compile_heavy
+serve /predicted_compile_heavy $f_heavy
+f_split = a <say> $split_candidate
+serve /split_candidate $f_split
+f_cap = a <say> $score_capped
+serve /score_capped $f_cap
