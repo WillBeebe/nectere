@@ -660,7 +660,7 @@ func main() {
 		brokerErr     error
 	)
 	if turnloopCfg.Active() {
-		tlCtx, tlCancel := context.WithTimeout(context.Background(), 45*time.Second)
+		tlCtx, tlCancel := context.WithTimeout(context.Background(), 180*time.Second)
 		var tlReport turnloopbootstrap.StartReport
 		turnloopStack, tlReport, err = startDagRunnerTurnLoop(tlCtx, swarmMgr, dataDir, turnloopCfg, newModeAHostCapacityProvider(dataDir, lc))
 		tlCancel()
