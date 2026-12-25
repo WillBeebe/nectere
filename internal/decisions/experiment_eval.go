@@ -107,36 +107,42 @@ type ExperimentPValues struct {
 // statistical evidence for an experiment at a point in time.
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type ExperimentEvaluation struct {
-	ControllerAdvice    string                `json:"controller_advice,omitempty"`
-	ControllerReceipt   string                `json:"controller_receipt,omitempty"`
-	ExperimentID        string                `json:"experiment_id"`
-	FlagKey             string                `json:"flag_key"`
-	PrimaryMetric       string                `json:"primary_metric"`
-	Action              ExperimentAction      `json:"action"`
-	Reason              string                `json:"reason"`
-	FromState           ExperimentState       `json:"from_state"`
-	ToState             ExperimentState       `json:"to_state"`
-	GuardrailBreaches   []string              `json:"guardrail_breaches,omitempty"`
-	BakeStats           *ExperimentStats      `json:"bake_stats,omitempty"`
-	Completion          *ExperimentCompletion `json:"completion,omitempty"`
-	Stats               ExperimentStats       `json:"stats"`
-	SRM                 SRMResult             `json:"srm"`
-	EvaluatedAtNs       int64                 `json:"evaluated_at_ns"`
-	ObservedUpdatedAtNs int64                 `json:"observed_updated_at_ns,omitempty"`
-	ExperimentEpoch     int64                 `json:"experiment_epoch"`
-	CurrentEpoch        int64                 `json:"current_epoch"`
-	PValues             ExperimentPValues     `json:"p_values"`
-	AcceptDeltaPP       float64               `json:"accept_delta_pp"`
-	Gen1AcceptDeltaPP   float64               `json:"gen1_accept_delta_pp"`
-	ErrorDeltaPP        float64               `json:"error_delta_pp"`
-	CostSavedPct        float64               `json:"cost_saved_pct"`
-	WTUSavedPct         float64               `json:"wtu_saved_pct,omitempty"`
-	DurationSavedPct    float64               `json:"duration_saved_pct"`
-	P95DurationDeltaPct float64               `json:"p95_duration_delta_pct"`
-	BakeElapsedHours    float64               `json:"bake_elapsed_hours,omitempty"`
-	FromPct             int                   `json:"from_pct"`
-	ToPct               int                   `json:"to_pct"`
-	EpochDriftWarning   bool                  `json:"epoch_drift_warning"`
+	ControllerAdvice      string                `json:"controller_advice,omitempty"`
+	ControllerReceipt     string                `json:"controller_receipt,omitempty"`
+	ExperimentID          string                `json:"experiment_id"`
+	FlagKey               string                `json:"flag_key"`
+	PrimaryMetric         string                `json:"primary_metric"`
+	Action                ExperimentAction      `json:"action"`
+	Reason                string                `json:"reason"`
+	FromState             ExperimentState       `json:"from_state"`
+	ToState               ExperimentState       `json:"to_state"`
+	ManagedBy             string                `json:"managed_by,omitempty"`
+	Creator               string                `json:"creator,omitempty"`
+	PolicyRev             string                `json:"policy_rev,omitempty"`
+	OutcomeClassification string                `json:"outcome_classification,omitempty"`
+	ExpiryReason          string                `json:"expiry_reason,omitempty"`
+	GuardrailBreaches     []string              `json:"guardrail_breaches,omitempty"`
+	BakeStats             *ExperimentStats      `json:"bake_stats,omitempty"`
+	Completion            *ExperimentCompletion `json:"completion,omitempty"`
+	Stats                 ExperimentStats       `json:"stats"`
+	SRM                   SRMResult             `json:"srm"`
+	EvaluatedAtNs         int64                 `json:"evaluated_at_ns"`
+	ObservedUpdatedAtNs   int64                 `json:"observed_updated_at_ns,omitempty"`
+	ExperimentEpoch       int64                 `json:"experiment_epoch"`
+	CurrentEpoch          int64                 `json:"current_epoch"`
+	PValues               ExperimentPValues     `json:"p_values"`
+	AcceptDeltaPP         float64               `json:"accept_delta_pp"`
+	Gen1AcceptDeltaPP     float64               `json:"gen1_accept_delta_pp"`
+	ErrorDeltaPP          float64               `json:"error_delta_pp"`
+	CostSavedPct          float64               `json:"cost_saved_pct"`
+	WTUSavedPct           float64               `json:"wtu_saved_pct,omitempty"`
+	DurationSavedPct      float64               `json:"duration_saved_pct"`
+	P95DurationDeltaPct   float64               `json:"p95_duration_delta_pct"`
+	BakeElapsedHours      float64               `json:"bake_elapsed_hours,omitempty"`
+	FromPct               int                   `json:"from_pct"`
+	ToPct                 int                   `json:"to_pct"`
+	OpenGaps              int                   `json:"open_gaps,omitempty"`
+	EpochDriftWarning     bool                  `json:"epoch_drift_warning"`
 }
 
 // ExperimentTransition records an applied state/percentage transition row in
@@ -310,6 +316,9 @@ func (s *Store) ensureAllExperimentSchemas(ctx context.Context) (context.Context
 		return ctx, err
 	}
 	if err := s.ensureExperimentTrialsSchema(ctx); err != nil {
+		return ctx, err
+	}
+	if err := s.ensureExperimentFeedSchema(ctx); err != nil {
 		return ctx, err
 	}
 	return ctx, s.ensureExperimentEvalSchema(ctx)
@@ -691,7 +700,7 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 				}
 			} else if hold {
 				eval.Reason = cogitamusModel + " hold: first-pass acceptance and p95 duration regressed; " + winReason
-				return eval, nil
+				break
 			} else {
 				winReason = cogitamusModel + " advance: " + winReason
 			}
@@ -700,6 +709,7 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 	default:
 		eval.Action, eval.ToState, eval.ToPct, eval.Reason = lc.Action, lc.ToState, int(lc.ToPct), lc.StageCode
 	}
+	s.applyFeedPolicyAndExpiryEval(ctx, exp, stats, &eval, nowNs)
 	return eval, nil
 }
 
@@ -856,6 +866,9 @@ func (s *Store) ApplyEvaluationAction(ctx context.Context, eval ExperimentEvalua
 		if err != nil {
 			return err
 		}
+		if err := syncExperimentPolicyTransitionTx(ctx, tx, next, eval, who, epoch, nowNs); err != nil {
+			return err
+		}
 		savedExp = next
 		savedTr = &tr
 		return nil
@@ -911,4 +924,240 @@ func (r *ExperimentRegistry) ApplyEvaluationAction(ctx context.Context, eval Exp
 		return nil, nil, err
 	}
 	return st.ApplyEvaluationAction(ctx, eval, actor, now)
+}
+
+func isExperimentPromotionAction(act string) bool {
+	switch act {
+	case ExperimentActionRampUp, ExperimentActionStartBake, ExperimentActionAwaitGraduationApproval, ExperimentActionGraduate:
+		return true
+	default:
+		return false
+	}
+}
+
+func boundedNoWinExpiryReason(exp *ExperimentSpec, pol *ExperimentManagementPolicy, stats ExperimentStats, nowNs int64) string {
+	if exp == nil || pol == nil {
+		return ""
+	}
+	if pol.MaxTrials > 0 && stats.TotalTrials >= pol.MaxTrials {
+		return "max_trials_exceeded"
+	}
+	if pol.MaxCostUSD > 0 {
+		totalCost := float64(stats.Control.CostValidN)*stats.Control.MeanCostUSD +
+			float64(stats.Treatment.CostValidN)*stats.Treatment.MeanCostUSD
+		if totalCost >= pol.MaxCostUSD-1e-9 {
+			return "max_cost_exceeded"
+		}
+	}
+	if pol.MaxDurationSec > 0 && exp.CreatedAtNs > 0 && nowNs > exp.CreatedAtNs {
+		elapsedNs := nowNs - exp.CreatedAtNs
+		if elapsedNs/int64(time.Second) >= pol.MaxDurationSec {
+			return "max_duration_exceeded"
+		}
+	}
+	return ""
+}
+
+func (s *Store) applyFeedPolicyAndExpiryEval(ctx context.Context, exp *ExperimentSpec, stats ExperimentStats, eval *ExperimentEvaluation, nowNs int64) {
+	if exp == nil || eval == nil {
+		return
+	}
+	pol, pErr := s.GetExperimentPolicy(ctx, exp.ID)
+	if pErr == nil && pol != nil {
+		eval.ManagedBy = pol.ManagedBy
+		eval.Creator = pol.Creator
+		eval.PolicyRev = pol.PolicyRev
+	}
+	hasGap, gapCount, gErr := s.HasOpenTelemetryGaps(ctx, exp.ID)
+	if gErr != nil {
+		hasGap = true
+	} else {
+		eval.OpenGaps = gapCount
+	}
+	if hasGap && isExperimentPromotionAction(eval.Action) {
+		eval.Action = ExperimentActionHold
+		eval.ToState = exp.State
+		eval.ToPct = exp.TreatmentPct
+		eval.Reason = "incomplete_telemetry_gap"
+		return
+	}
+	if len(eval.GuardrailBreaches) > 0 || eval.Action == ExperimentActionKill {
+		eval.OutcomeClassification = ExperimentOutcomeHarm
+		return
+	}
+	if eval.Action == ExperimentActionGraduate {
+		eval.OutcomeClassification = ExperimentOutcomeWin
+		return
+	}
+	if hasGap {
+		return
+	}
+	if exp.State == ExperimentStateRunning && !isExperimentPromotionAction(eval.Action) &&
+		eval.Action != ExperimentActionRollBack && eval.Action != ExperimentActionRampDown {
+		if expiry := boundedNoWinExpiryReason(exp, pol, stats, nowNs); expiry != "" {
+			eval.Action = ExperimentActionRollBack
+			eval.ToState = ExperimentStateRolledBack
+			eval.ToPct = 0
+			eval.OutcomeClassification = ExperimentOutcomeInconclusive
+			eval.ExpiryReason = expiry
+			eval.Reason = "no_win_inconclusive:" + expiry
+		}
+	}
+}
+
+func syncExperimentPolicyTransitionTx(ctx context.Context, tx *sql.Tx, next ExperimentSpec, eval ExperimentEvaluation, actor string, epoch, nowNs int64) error {
+	cur, err := getExperimentPolicyTx(ctx, tx, next.ID)
+	if err != nil {
+		return err
+	}
+	if cur == nil && eval.ManagedBy == "" && eval.OutcomeClassification != ExperimentOutcomeInconclusive {
+		return nil
+	}
+	if cur == nil {
+		cur = &ExperimentManagementPolicy{
+			ExperimentID: next.ID,
+			ManagedBy:    eval.ManagedBy,
+			Creator:      eval.Creator,
+			PolicyRev:    eval.PolicyRev,
+		}
+	}
+	if cur.RolloutStages == nil {
+		cur.RolloutStages = make(map[string]ExperimentRolloutReceipt)
+	}
+	if eval.OutcomeClassification != "" {
+		cur.OutcomeClassification = eval.OutcomeClassification
+	}
+	if eval.ExpiryReason != "" {
+		cur.ExpiryReason = eval.ExpiryReason
+	}
+	switch {
+	case eval.OutcomeClassification == ExperimentOutcomeInconclusive:
+		cur.RolloutStage = ExperimentStageInconclusive
+		cur.RolloutStages[ExperimentStageInconclusive] = ExperimentRolloutReceipt{
+			Stage:         ExperimentStageInconclusive,
+			Status:        "returned_to_control",
+			Actor:         actor,
+			Reference:     eval.ExpiryReason,
+			Notes:         eval.Reason,
+			ConfirmedAtNs: nowNs,
+			TreatmentPct:  0,
+			RuntimeEpoch:  epoch,
+		}
+	case next.State == ExperimentStateGraduated:
+		cur.OutcomeClassification = ExperimentOutcomeWin
+		cur.RolloutStage = ExperimentStageBakeGraduation
+		cur.RolloutStages[ExperimentStageBakeGraduation] = ExperimentRolloutReceipt{
+			Stage:         ExperimentStageBakeGraduation,
+			Status:        "confirmed",
+			Actor:         actor,
+			Reference:     eval.PolicyRev,
+			Notes:         eval.Reason,
+			ConfirmedAtNs: nowNs,
+			TreatmentPct:  100,
+			RuntimeEpoch:  epoch,
+		}
+	case next.State == ExperimentStateBaking:
+		cur.RolloutStage = ExperimentStageBakeGraduation
+		cur.RolloutStages[ExperimentStageTrafficRamp] = ExperimentRolloutReceipt{
+			Stage:         ExperimentStageTrafficRamp,
+			Status:        "ramped_100_baking",
+			Actor:         actor,
+			Reference:     fmt.Sprintf("%d->%d%%", eval.FromPct, eval.ToPct),
+			ConfirmedAtNs: nowNs,
+			TreatmentPct:  next.TreatmentPct,
+			RuntimeEpoch:  epoch,
+		}
+	case eval.Action == ExperimentActionRampUp || eval.Action == ExperimentActionRampDown:
+		cur.RolloutStage = ExperimentStageTrafficRamp
+		cur.RolloutStages[ExperimentStageTrafficRamp] = ExperimentRolloutReceipt{
+			Stage:         ExperimentStageTrafficRamp,
+			Status:        "confirmed",
+			Actor:         actor,
+			Reference:     fmt.Sprintf("%d->%d%%", eval.FromPct, eval.ToPct),
+			ConfirmedAtNs: nowNs,
+			TreatmentPct:  next.TreatmentPct,
+			RuntimeEpoch:  epoch,
+		}
+	case next.State == ExperimentStateKilled:
+		cur.OutcomeClassification = ExperimentOutcomeHarm
+		cur.RolloutStage = string(ExperimentStateKilled)
+	}
+	cur.UpdatedAtNs = nowNs
+	_, err = upsertExperimentPolicyTx(ctx, tx, *cur)
+	return err
+}
+
+// EvaluateScopedExperiments performs event-driven evaluation ONLY for experimentIDs
+// affected by a committed outcome (zero polling or full-registry cron scan),
+// respecting source_kind isolation and existing transactional concurrency checks.
+func (s *Store) EvaluateScopedExperiments(ctx context.Context, experimentIDs []string, sourceKind, actor string, now time.Time) ([]ExperimentTransition, error) {
+	ctx, err := s.ensureAllExperimentSchemas(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(experimentIDs) == 0 {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	normSource := ""
+	if strings.TrimSpace(sourceKind) != "" {
+		if n, ok := NormalizeCompletionSourceKind(sourceKind); ok {
+			normSource = n
+		}
+	}
+	seen := make(map[string]struct{}, len(experimentIDs))
+	out := make([]ExperimentTransition, 0, len(experimentIDs))
+	for _, rawID := range experimentIDs {
+		id := strings.TrimSpace(rawID)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+
+		if pol, pErr := s.GetExperimentPolicy(ctx, id); pErr == nil && pol != nil && pol.AllowedSourceKind != "" && normSource != "" && pol.AllowedSourceKind != normSource {
+			continue
+		}
+		exp, gErr := s.GetExperiment(ctx, id)
+		if gErr != nil {
+			if errors.Is(gErr, ErrExperimentNotFound) {
+				continue
+			}
+			return out, gErr
+		}
+		if !IsActiveExperimentState(exp.State) {
+			continue
+		}
+		eval, eErr := s.EvaluateExperiment(ctx, id, now)
+		if eErr != nil {
+			return out, eErr
+		}
+		if eval.Action == ExperimentActionHold {
+			continue
+		}
+		tr, _, aErr := s.ApplyEvaluationAction(ctx, eval, actor, now)
+		if aErr != nil {
+			if errors.Is(aErr, ErrExperimentStateConflict) {
+				continue
+			}
+			return out, aErr
+		}
+		if tr != nil {
+			out = append(out, *tr)
+		}
+	}
+	return out, nil
+}
+
+// EvaluateScopedExperiments delegates to Store.EvaluateScopedExperiments.
+func (r *ExperimentRegistry) EvaluateScopedExperiments(ctx context.Context, experimentIDs []string, sourceKind, actor string, now time.Time) ([]ExperimentTransition, error) {
+	st, err := r.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	return st.EvaluateScopedExperiments(ctx, experimentIDs, sourceKind, actor, now)
 }

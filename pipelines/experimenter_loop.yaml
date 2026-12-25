@@ -74,14 +74,27 @@ nodes:
            otherwise run `dag-ctl exp evaluate --json`.
       3. Review SRM (`srm.detected`), sample gates (`min_trials_per_arm`),
          mSPRT p-values, hard/soft guardrails, cooldown hysteresis, bake
-         progress, and `epoch_drift_warning`.
-      4. If `{{inputs.apply_safe_actions}}` == `"true"`, apply safe transitions
-         (`ramp_up`, `ramp_down`, `start_bake`, `await_graduation_approval`,
-         `roll_back`, `kill`) via `dag-ctl exp evaluate [--id ...] --apply --json`.
-         NEVER call `dag-ctl exp graduate` in this step.
-      5. Emit `EXPERIMENT_ACTION_SUMMARY: <actions_or_states>` clearly in your
-         output, including literal `awaiting_graduation_approval` whenever any
-         experiment is in state `awaiting_graduation_approval`.
+         progress, open telemetry gaps (`open_gaps == 0`), bounded no-win
+         expiry ceilings, and `epoch_drift_warning`.
+      4. Confirm no unrelated experiment is auto-graduated: global default
+         `require_approval_for_graduate=true` stays enforced unless the
+         experiment is explicitly Tatrix-managed (`managed_by=tatrix` with
+         verified audit `creator` and `policy_rev`) and configured with
+         `require_approval_for_graduate=false`.
+      5. If `{{inputs.apply_safe_actions}}` == `"true"`, apply scoped
+         transitions (`ramp_up` along `10->25->50->75->100%`, `ramp_down`,
+         `start_bake`, `await_graduation_approval`, `roll_back` on guardrail or
+         bounded no-win expiry as `inconclusive` [never `kill` for harm],
+         `kill` on hard harm guardrails, and automatic `graduate` ONLY for
+         verified `managed_by=tatrix` campaigns with `require_approval_for_graduate=false`)
+         via `dag-ctl exp evaluate [--id ...] --apply --json`.
+      6. Emit `EXPERIMENT_ACTION_SUMMARY: <actions_or_states>` clearly in your
+         output, including:
+         - literal `awaiting_graduation_approval` whenever any unrelated
+           experiment requires human sign-off (`require_approval_for_graduate=true`)
+         - literal `tatrix_managed_graduated: <experiment_id>` whenever a
+           Tatrix-managed experiment confirms `registration`, `traffic_ramp`,
+           and `bake_graduation` via auto-graduation.
 
   - id: graduation_approval_gate
     name: Human Approval Gate Before Graduation
@@ -194,3 +207,82 @@ nodes:
          canary first, verify health, and roll out to remaining targets.
       4. Verify `dag-ctl exp epoch --json` and report the new epoch and rollout
          health results.
+
+  - id: managed_code_fold
+    name: Tatrix-Managed Graduation Code Fold
+    depends_on:
+      - node: evaluate_and_apply
+        outcome: accepted
+    condition: 'contains(nodes.evaluate_and_apply.output, "tatrix_managed_graduated")'
+    agent: experimenter
+    model: Gemini Flash Next
+    session_mode: new_session
+    permission_policy: yolo
+    goal: >-
+      For Tatrix-managed experiments (managed_by=tatrix,
+      require_approval_for_graduate=false) that completed automatic bake and
+      graduation, confirm separate registration, traffic ramp (10->25->50->75->100%),
+      and bake/graduation receipts before folding the winning treatment path into
+      production code.
+    acceptance_criteria: >-
+      Audit metadata (managed_by=tatrix, creator, policy_rev) and separate
+      confirmations for registration, traffic_ramp (10->25->50->75->100%), and
+      bake_graduation are verified; code fold patch builds cleanly with focused
+      tests passing and emits MANAGED_CODE_FOLD_CONFIRMED: <experiment_id>.
+    prompt: |
+      A Tatrix-managed experiment completed automatic bake/graduation without
+      weakening global require_approval_for_graduate=true for unrelated Nectere
+      experiments:
+
+      {{nodes.evaluate_and_apply.output}}
+
+      Execute the managed graduation code fold phase:
+      1. Verify policy audit metadata (`managed_by=tatrix`, non-empty `creator`
+         and `policy_rev`) and confirm each prior stage separately:
+         - `registration`: confirmed with `require_approval_for_graduate=false`
+         - `traffic_ramp`: confirmed progression along `10 -> 25 -> 50 -> 75 -> 100%`
+         - `bake_graduation`: confirmed clean bake at `100%` and `graduated` state
+      2. Fold the graduated treatment path into the production code path cleanly,
+         keeping flag cleanup separate for the next stage.
+      3. Run focused race-enabled tests across affected packages and verify clean
+         workspace hygiene.
+      4. Confirm `code_fold` separately (via `POST /api/telemetry/experiments` with
+         `rollout_stage="code_fold"`) and emit:
+         `MANAGED_CODE_FOLD_CONFIRMED: <experiment_id>`
+
+  - id: managed_flag_cleanup
+    name: Tatrix-Managed Flag Cleanup & Epoch Rollout
+    depends_on:
+      - node: managed_code_fold
+        outcome: accepted
+    condition: 'contains(nodes.managed_code_fold.output, "MANAGED_CODE_FOLD_CONFIRMED")'
+    agent: experimenter
+    model: Gemini Flash Next
+    session_mode: new_session
+    permission_policy: yolo
+    goal: >-
+      Complete the final Tatrix-managed graduation phase by removing obsolete
+      experiment flag guards, bumping the runtime epoch, confirming flag_cleanup
+      separately, and running canary health verification.
+    acceptance_criteria: >-
+      Obsolete flag guards are removed, flag_cleanup confirmation receipt is
+      recorded separately from registration/traffic_ramp/bake_graduation/code_fold,
+      dag-ctl exp epoch bump succeeds, and canary health checks pass.
+    prompt: |
+      Tatrix-managed code fold completed:
+      {{nodes.managed_code_fold.output}}
+
+      Canary target: `{{inputs.canary_target}}`
+      Fleet rollout targets: `{{inputs.rollout_targets}}`
+
+      1. Remove obsolete `IsExperimentEnabled` / flag checks for the folded
+         experiment and confirm tests pass cleanly after flag removal.
+      2. Record the dedicated `flag_cleanup` confirmation receipt separately from
+         `registration`, `traffic_ramp`, `bake_graduation`, and `code_fold`.
+      3. Record a fresh runtime epoch:
+         `dag-ctl exp epoch bump --reason "tatrix flag cleanup <experiment_id>" --graduated-id <experiment_id> --git-sha "$(git rev-parse --short HEAD)" --json`
+      4. Run `scripts/exp_fleet_rollout.sh --dry-run` and execute canary/fleet
+         verification if targets are provided.
+      5. Report separate status confirmations for all 5 lifecycle stages
+         (`registration`, `traffic_ramp`, `bake_graduation`, `code_fold`,
+         `flag_cleanup`).

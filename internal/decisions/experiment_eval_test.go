@@ -1079,3 +1079,293 @@ func TestExperimentStageCompletionIsDescriptive(t *testing.T) {
 		t.Fatalf("inferred a completion from an unkeyed row: %+v", c)
 	}
 }
+
+func TestEvaluateExperiment_GapBlocksPromotionAndBoundedNoWinExpiryInconclusive(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	now := time.Now().UTC()
+
+	// 1. Open telemetry gap blocks primary_win promotion; resolving gap unblocks it.
+	expWin, _, err := st.UpsertManagedExperiment(ctx, ExperimentSpec{
+		ID:            "exp-gap-block",
+		FlagKey:       "ada.gap_block",
+		Layer:         "gap",
+		LayerMode:     LayerModeOrthogonal,
+		TreatmentPct:  50,
+		State:         ExperimentStateRunning,
+		PrimaryMetric: "accept_rate",
+		Config: ExperimentConfig{
+			MinTrialsPerArm: 10,
+			RampSteps:       []int{10, 25, 50, 75, 100},
+			MSPRTTau:        0.05,
+		},
+	}, ExperimentManagementPolicy{
+		ManagedBy:         ExperimentManagedByTatrix,
+		Creator:           "tatrix-supervisor",
+		PolicyRev:         "rev-gap-1",
+		AllowedSourceKind: CompletionSourceProduct,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUniformTrials(t, st, expWin.ID, ArmControl, 20, 0, now.UnixNano()-1000, 1,
+		func(i int) bool { return i < 6 }, func(i int) bool { return i < 6 },
+		func(int) int { return 0 }, func(int) float64 { return 0.10 }, func(int) int64 { return 100 })
+	seedUniformTrials(t, st, expWin.ID, ArmTreatment, 20, 0, now.UnixNano()-1000, 1,
+		func(int) bool { return true }, func(int) bool { return true },
+		func(int) int { return 0 }, func(int) float64 { return 0.10 }, func(int) int64 { return 100 })
+
+	if err := st.RecordExperimentGap(ctx, ExperimentFeedGap{
+		GapID:        "gap:open:1",
+		JobID:        "job:1",
+		ExperimentID: expWin.ID,
+		Stage:        GapStageTrialWrite,
+		LastError:    "partial write",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	blockedEval, err := st.EvaluateExperiment(ctx, expWin.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if blockedEval.Action != ExperimentActionHold || blockedEval.Reason != "incomplete_telemetry_gap" || blockedEval.OpenGaps != 1 {
+		t.Fatalf("expected promotion hold on open gap, got %+v", blockedEval)
+	}
+	if err := st.ResolveExperimentGap(ctx, "gap:open:1", now); err != nil {
+		t.Fatal(err)
+	}
+	unblockedEval, err := st.EvaluateExperiment(ctx, expWin.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unblockedEval.Action != ExperimentActionRampUp || unblockedEval.ToPct != 75 {
+		t.Fatalf("expected ramp_up to 75%% after resolving gap, got %+v", unblockedEval)
+	}
+
+	// 2. Bounded no-win expiry: sample, cost, and duration ceilings return to control as inconclusive (never killed/harm).
+	cases := []struct {
+		name       string
+		policy     ExperimentManagementPolicy
+		evalTime   time.Time
+		costPerTr  float64
+		wantReason string
+	}{
+		{
+			name:       "max_trials",
+			policy:     ExperimentManagementPolicy{MaxTrials: 20},
+			evalTime:   now,
+			costPerTr:  0.01,
+			wantReason: "max_trials_exceeded",
+		},
+		{
+			name:       "max_cost_usd",
+			policy:     ExperimentManagementPolicy{MaxCostUSD: 0.50},
+			evalTime:   now,
+			costPerTr:  0.05,
+			wantReason: "max_cost_exceeded",
+		},
+		{
+			name:       "max_duration_sec",
+			policy:     ExperimentManagementPolicy{MaxDurationSec: 60},
+			evalTime:   now.Add(120 * time.Second),
+			costPerTr:  0.01,
+			wantReason: "max_duration_exceeded",
+		},
+	}
+	for i, tc := range cases {
+		id := fmt.Sprintf("exp-nowin-%d", i)
+		spec := ExperimentSpec{
+			ID:           id,
+			FlagKey:      "flag.nowin." + tc.name,
+			Layer:        "nowin-" + tc.name,
+			LayerMode:    LayerModeOrthogonal,
+			TreatmentPct: 25,
+			State:        ExperimentStateRunning,
+			CreatedAtNs:  now.UnixNano(),
+			Config: ExperimentConfig{
+				MinTrialsPerArm: 100, // won't promote cleanly
+			},
+		}
+		if _, _, err := st.UpsertManagedExperiment(ctx, spec, tc.policy); err != nil {
+			t.Fatalf("%s upsert: %v", tc.name, err)
+		}
+		seedUniformTrials(t, st, id, ArmControl, 10, 0, now.UnixNano()-100, 1,
+			func(int) bool { return true }, func(int) bool { return true },
+			func(int) int { return 0 }, func(int) float64 { return tc.costPerTr }, func(int) int64 { return 100 })
+		seedUniformTrials(t, st, id, ArmTreatment, 10, 0, now.UnixNano()-100, 1,
+			func(int) bool { return true }, func(int) bool { return true },
+			func(int) int { return 0 }, func(int) float64 { return tc.costPerTr }, func(int) int64 { return 100 })
+
+		ev, err := st.EvaluateExperiment(ctx, id, tc.evalTime)
+		if err != nil {
+			t.Fatalf("%s eval: %v", tc.name, err)
+		}
+		if ev.Action != ExperimentActionRollBack || ev.ToState != ExperimentStateRolledBack || ev.ToPct != 0 ||
+			ev.OutcomeClassification != ExperimentOutcomeInconclusive || ev.ExpiryReason != tc.wantReason {
+			t.Fatalf("%s unexpected expiry eval: %+v", tc.name, ev)
+		}
+		tr, savedSpec, err := st.ApplyEvaluationAction(ctx, ev, "eval-engine", tc.evalTime)
+		if err != nil || tr == nil || savedSpec.State != ExperimentStateRolledBack || savedSpec.TreatmentPct != 0 {
+			t.Fatalf("%s apply failed: tr=%+v spec=%+v err=%v", tc.name, tr, savedSpec, err)
+		}
+		pol, err := st.GetExperimentPolicy(ctx, id)
+		if err != nil || pol == nil || pol.OutcomeClassification != ExperimentOutcomeInconclusive || pol.ExpiryReason != tc.wantReason {
+			t.Fatalf("%s policy mismatch: %+v err=%v", tc.name, pol, err)
+		}
+	}
+}
+
+func TestEvaluateScopedExperiments_SourceIsolationAndManagedAutoGraduate(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	now := time.Now().UTC()
+	bakeStart := now.Add(-2 * time.Hour).UnixNano()
+
+	// 1. Tatrix-managed baking experiment (require_approval_for_graduate=false) +
+	//    Unrelated Nectere baking experiment (global default require_approval_for_graduate=true).
+	tatrixExp, _, err := st.UpsertManagedExperiment(ctx, ExperimentSpec{
+		ID:              "exp-tatrix-grad",
+		FlagKey:         "ada.tatrix.grad",
+		Layer:           "tatrix-grad",
+		LayerMode:       LayerModeOrthogonal,
+		TreatmentPct:    100,
+		State:           ExperimentStateBaking,
+		BakeStartedAtNs: bakeStart,
+		PrimaryMetric:   "accept_rate",
+		Config: ExperimentConfig{
+			MinTrialsPerArm: 5,
+			BakeHours:       1,
+			BakeMinTrials:   5,
+		},
+	}, ExperimentManagementPolicy{
+		ManagedBy:         ExperimentManagedByTatrix,
+		Creator:           "tatrix",
+		PolicyRev:         "rev-4a",
+		AllowedSourceKind: CompletionSourceProduct,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	unrelatedExp, err := st.UpsertExperiment(ctx, ExperimentSpec{
+		ID:              "exp-unrelated-bake",
+		FlagKey:         "nectere.unrelated.bake",
+		Layer:           "unrelated-bake",
+		LayerMode:       LayerModeOrthogonal,
+		TreatmentPct:    100,
+		State:           ExperimentStateBaking,
+		BakeStartedAtNs: bakeStart,
+		PrimaryMetric:   "accept_rate",
+		Config: ExperimentConfig{
+			MinTrialsPerArm: 5,
+			BakeHours:       1,
+			BakeMinTrials:   5,
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{tatrixExp.ID, unrelatedExp.ID} {
+		seedUniformTrials(t, st, id, ArmControl, 6, 0, bakeStart+1000, 1,
+			func(i int) bool { return i < 4 }, func(i int) bool { return i < 4 },
+			func(int) int { return 0 }, func(int) float64 { return 0.1 }, func(int) int64 { return 100 })
+		seedUniformTrials(t, st, id, ArmTreatment, 8, 0, bakeStart+1000, 1,
+			func(int) bool { return true }, func(int) bool { return true },
+			func(int) int { return 0 }, func(int) float64 { return 0.1 }, func(int) int64 { return 100 })
+	}
+
+	// Coding source_kind must NOT trigger product-isolated Tatrix experiment.
+	skipped, err := st.EvaluateScopedExperiments(ctx, []string{tatrixExp.ID}, CompletionSourceCoding, "feed-hook", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(skipped) != 0 {
+		t.Fatalf("coding completion triggered product-isolated experiment: %+v", skipped)
+	}
+
+	// Product source_kind evaluates ONLY scoped tatrixExp -> graduates automatically, leaving unrelatedExp untouched.
+	trs, err := st.EvaluateScopedExperiments(ctx, []string{tatrixExp.ID}, CompletionSourceProduct, "tatrix-auto", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(trs) != 1 || trs[0].ToState != ExperimentStateGraduated || trs[0].Action != ExperimentActionGraduate {
+		t.Fatalf("expected auto-graduate for tatrix, got %+v", trs)
+	}
+	afterUnrelated, err := st.GetExperiment(ctx, unrelatedExp.ID)
+	if err != nil || afterUnrelated.State != ExperimentStateBaking {
+		t.Fatalf("unrelated experiment should stay un-evaluated by scoped call, got %+v err=%v", afterUnrelated, err)
+	}
+	pol, err := st.GetExperimentPolicy(ctx, tatrixExp.ID)
+	if err != nil || pol == nil || pol.RolloutStage != ExperimentStageBakeGraduation || pol.RolloutStages[ExperimentStageBakeGraduation].Status != "confirmed" {
+		t.Fatalf("expected bake_graduation stage confirmed, got %+v err=%v", pol, err)
+	}
+
+	// Now explicitly evaluate unrelatedExp: global default require_approval_for_graduate=true puts it in awaiting_graduation_approval.
+	unrelTrs, err := st.EvaluateScopedExperiments(ctx, []string{unrelatedExp.ID}, CompletionSourceCoding, "experimenter", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(unrelTrs) != 1 || unrelTrs[0].ToState != ExperimentStateAwaitingGraduationApproval || unrelTrs[0].Action != ExperimentActionAwaitGraduationApproval {
+		t.Fatalf("unrelated experiment must await human approval, got %+v", unrelTrs)
+	}
+}
+
+func TestEvaluateExperiment_OpenTelemetryGapHoldsPromotionAndPreventsPrematureExpiry(t *testing.T) {
+	ctx := context.Background()
+	st := openTestExperimentStore(t)
+	now := time.Now().UTC()
+
+	exp, _, err := st.UpsertManagedExperiment(ctx, ExperimentSpec{
+		ID:            "exp-gap-hold",
+		FlagKey:       "ada.gap.hold",
+		Layer:         "gap-hold",
+		LayerMode:     LayerModeOrthogonal,
+		TreatmentPct:  50,
+		State:         ExperimentStateRunning,
+		PrimaryMetric: "accept_rate",
+		Config: ExperimentConfig{
+			MinTrialsPerArm: 20,
+			RampSteps:       []int{10, 25, 50, 75, 100},
+		},
+	}, ExperimentManagementPolicy{
+		ManagedBy: ExperimentManagedByTatrix,
+		Creator:   "tatrix",
+		PolicyRev: "rev-gap",
+		MaxTrials: 60, // ceiling reached, but open gap must hold rather than promote OR prematurely expire
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedUniformTrials(t, st, exp.ID, ArmControl, 30, 0, now.UnixNano()-100, 1,
+		func(i int) bool { return i < 12 }, func(i int) bool { return i < 12 },
+		func(int) int { return 0 }, func(int) float64 { return 0.1 }, func(int) int64 { return 100 })
+	seedUniformTrials(t, st, exp.ID, ArmTreatment, 30, 0, now.UnixNano()-100, 1,
+		func(int) bool { return true }, func(int) bool { return true },
+		func(int) int { return 0 }, func(int) float64 { return 0.1 }, func(int) int64 { return 100 })
+
+	gapID := "gap:swm:t1:g1:exp-gap-hold"
+	if err := st.RecordExperimentGap(ctx, ExperimentFeedGap{
+		GapID: gapID, JobID: "swm:t1", ExperimentID: exp.ID,
+		Stage: GapStageTrialWrite, TerminalGen: 1, LastError: "busy",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := st.EvaluateExperiment(ctx, exp.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Action != ExperimentActionHold || ev.Reason != "incomplete_telemetry_gap" || ev.OpenGaps != 1 {
+		t.Fatalf("expected hold on incomplete_telemetry_gap without premature expiry, got %+v", ev)
+	}
+	// Once gap resolves, the winning experiment advances to the next rung cleanly.
+	if err := st.ResolveExperimentGap(ctx, gapID, now); err != nil {
+		t.Fatal(err)
+	}
+	evAfter, err := st.EvaluateExperiment(ctx, exp.ID, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if evAfter.Action != ExperimentActionRampUp || evAfter.ToPct != 75 || evAfter.OpenGaps != 0 {
+		t.Fatalf("expected ramp_up to 75%% after gap resolved, got %+v", evAfter)
+	}
+}

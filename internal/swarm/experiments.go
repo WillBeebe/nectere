@@ -2,6 +2,10 @@ package swarm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
 	"maps"
 	"math"
 	"slices"
@@ -63,6 +67,7 @@ type claimTelemetrySnap struct {
 
 type expManagerRuntime struct {
 	cfgCache         atomic.Pointer[expConfigCache]
+	replayedStore    atomic.Pointer[decisions.Store]
 	stickyCache      sync.Map
 	deferredPrecheck sync.Map
 	precheckCaught   sync.Map
@@ -125,6 +130,7 @@ func (m *Manager) clearExperimentCache() {
 	if raw, ok := expRuntimeByManager.Load(m); ok {
 		rt := raw.(*expManagerRuntime)
 		rt.cfgCache.Store(nil)
+		rt.replayedStore.Store(nil)
 		rt.stickyCache.Clear()
 		rt.deferredPrecheck.Clear()
 		rt.precheckCaught.Clear()
@@ -192,16 +198,30 @@ func (m *Manager) RefreshExperimentCache(ctx context.Context) error {
 }
 
 // RefreshExperimentCacheAsync refreshes the lock-free experiment cache on a tracked
-// background goroutine without blocking the caller or holding locks.
+// background goroutine without blocking the caller or holding locks. When attached to
+// a new store with pending durable terminal intents or open telemetry gaps, it also
+// starts the experiment tracker immediately so outstanding work replays on startup.
 func (m *Manager) RefreshExperimentCacheAsync() {
 	if m == nil || m.closing.Load() {
 		return
 	}
-	if m.ExperimentRegistry() == nil {
+	reg := m.ExperimentRegistry()
+	if reg == nil {
 		return
 	}
 	rt := m.expRuntime()
-	if rt == nil || !rt.refreshing.CompareAndSwap(false, true) {
+	if rt == nil {
+		return
+	}
+	if st := m.resolveExperimentStore(); st != nil && rt.replayedStore.Swap(st) != st {
+		checkCtx, checkCancel := freshExperimentWriteCtx(nil)
+		hasPending, err := reg.HasPendingDurableWork(checkCtx)
+		checkCancel()
+		if err == nil && hasPending {
+			_ = m.ensureExperimentTracker()
+		}
+	}
+	if !rt.refreshing.CompareAndSwap(false, true) {
 		return
 	}
 	started := m.launchAsync(func() {
@@ -418,6 +438,7 @@ type expClaimPayload struct {
 type expFinalizePayload struct {
 	Registry            *decisions.ExperimentRegistry
 	Manager             *Manager
+	IntentKey           string
 	UnitKey             string
 	SwarmID             string
 	TaskName            string
@@ -433,6 +454,10 @@ type expFinalizePayload struct {
 	TaperGroup          string
 	TaperNotes          string
 	Outcome             string
+	ExplicitSourceKind  string
+	SourceKind          string
+	RuntimeRevision     string
+	TraceDigest         string
 	Mode                string
 	BucketID            string
 	FariScheduleSHA256  string
@@ -526,41 +551,441 @@ type expAsyncEvent struct {
 	kind     expEventKind
 }
 
+// expTerminalIntentPayload is the sanitized, zero-raw-content durable replay
+// representation of a terminal expFinalizePayload persisted in SQLite before
+// best-effort channel notification.
+type expTerminalIntentPayload struct {
+	UnitKey             string  `json:"unit_key"`
+	SwarmID             string  `json:"swarm_id"`
+	TaskName            string  `json:"task_name"`
+	MemberName          string  `json:"member_name,omitempty"`
+	Role                string  `json:"role,omitempty"`
+	CostTier            string  `json:"cost_tier,omitempty"`
+	ModelID             string  `json:"model_id,omitempty"`
+	CurEnum             string  `json:"cur_enum,omitempty"`
+	CurLabel            string  `json:"cur_label,omitempty"`
+	CurReq              string  `json:"cur_req,omitempty"`
+	TaperCategory       string  `json:"taper_category,omitempty"`
+	TaperGroup          string  `json:"taper_group,omitempty"`
+	TaperNotes          string  `json:"taper_notes,omitempty"`
+	Outcome             string  `json:"outcome"`
+	ExplicitSourceKind  string  `json:"explicit_source_kind,omitempty"`
+	SourceKind          string  `json:"source_kind,omitempty"`
+	RuntimeRevision     string  `json:"runtime_revision,omitempty"`
+	TraceDigest         string  `json:"trace_digest,omitempty"`
+	Mode                string  `json:"mode,omitempty"`
+	BucketID            string  `json:"bucket_id,omitempty"`
+	FariScheduleSHA256  string  `json:"fari_schedule_sha256,omitempty"`
+	StartedAtNs         int64   `json:"started_at_ns,omitempty"`
+	CompletedAtNs       int64   `json:"completed_at_ns,omitempty"`
+	Generation          uint64  `json:"generation"`
+	CostUSD             float64 `json:"cost_usd,omitempty"`
+	QuotaPctAtClaim     float64 `json:"quota_pct_at_claim,omitempty"`
+	WTUAvoidedEst       float64 `json:"wtu_avoided_est,omitempty"`
+	WorkerWTU           float64 `json:"worker_wtu,omitempty"`
+	VerifierWTU         float64 `json:"verifier_wtu,omitempty"`
+	TaperWTU            float64 `json:"taper_wtu,omitempty"`
+	TotalTokens         int64   `json:"total_tokens,omitempty"`
+	InputTokens         int64   `json:"input_tokens,omitempty"`
+	CacheReadTokens     int64   `json:"cache_read_tokens,omitempty"`
+	OutputTokens        int64   `json:"output_tokens,omitempty"`
+	PeakCtxTokens       int64   `json:"peak_ctx_tokens,omitempty"`
+	CurGenDissents      int     `json:"cur_gen_dissents,omitempty"`
+	TaperDissents       int     `json:"taper_dissents,omitempty"`
+	CompactDissents     int     `json:"compact_dissents,omitempty"`
+	TaperEscalations    int     `json:"taper_escalations,omitempty"`
+	MemberEscRung       int     `json:"member_esc_rung,omitempty"`
+	ErrorCount          int     `json:"error_count,omitempty"`
+	Bucket429Count      int     `json:"bucket_429_count,omitempty"`
+	Claim429SinceNs     int64   `json:"claim_429_since_ns,omitempty"`
+	Finalize429UntilNs  int64   `json:"finalize_429_until_ns,omitempty"`
+	CostValid           bool    `json:"cost_valid,omitempty"`
+	WorkerValid         bool    `json:"worker_valid,omitempty"`
+	VerifierValid       bool    `json:"verifier_valid,omitempty"`
+	Accepted            bool    `json:"accepted,omitempty"`
+	HasTaper            bool    `json:"has_taper,omitempty"`
+	HasCompact          bool    `json:"has_compact,omitempty"`
+	CompactReported     bool    `json:"compact_reported,omitempty"`
+	IsRemote            bool    `json:"is_remote,omitempty"`
+	FlashPrecheckCaught bool    `json:"flash_precheck_caught,omitempty"`
+}
+
+func encodeTerminalIntentPayload(p *expFinalizePayload) (string, error) {
+	if p == nil {
+		return "", fmt.Errorf("nil finalize payload")
+	}
+	wire := expTerminalIntentPayload{
+		UnitKey:             p.UnitKey,
+		SwarmID:             p.SwarmID,
+		TaskName:            p.TaskName,
+		MemberName:          p.MemberName,
+		Role:                p.Role,
+		CostTier:            p.CostTier,
+		ModelID:             p.ModelID,
+		CurEnum:             p.CurEnum,
+		CurLabel:            p.CurLabel,
+		CurReq:              p.CurReq,
+		TaperCategory:       p.TaperCategory,
+		TaperGroup:          p.TaperGroup,
+		TaperNotes:          p.TaperNotes,
+		Outcome:             p.Outcome,
+		ExplicitSourceKind:  p.ExplicitSourceKind,
+		SourceKind:          p.SourceKind,
+		RuntimeRevision:     p.RuntimeRevision,
+		TraceDigest:         p.TraceDigest,
+		Mode:                p.Mode,
+		BucketID:            p.BucketID,
+		FariScheduleSHA256:  p.FariScheduleSHA256,
+		StartedAtNs:         p.StartedAtFallback.UTC().UnixNano(),
+		CompletedAtNs:       p.Now.UTC().UnixNano(),
+		Generation:          p.Generation,
+		CostUSD:             p.CostUSD,
+		QuotaPctAtClaim:     p.QuotaPctAtClaim,
+		WTUAvoidedEst:       p.WTUAvoidedEst,
+		WorkerWTU:           p.WorkerWTU,
+		VerifierWTU:         p.VerifierWTU,
+		TaperWTU:            p.TaperWTU,
+		TotalTokens:         p.TotalTokens,
+		InputTokens:         p.InputTokens,
+		CacheReadTokens:     p.CacheReadTokens,
+		OutputTokens:        p.OutputTokens,
+		PeakCtxTokens:       p.PeakCtxTokens,
+		CurGenDissents:      p.CurGenDissents,
+		TaperDissents:       p.TaperDissents,
+		CompactDissents:     p.CompactDissents,
+		TaperEscalations:    p.TaperEscalations,
+		MemberEscRung:       p.MemberEscRung,
+		ErrorCount:          p.ErrorCount,
+		Bucket429Count:      p.Bucket429Count,
+		Claim429SinceNs:     p.Claim429SinceNs,
+		Finalize429UntilNs:  p.Finalize429UntilNs,
+		CostValid:           p.CostValid,
+		WorkerValid:         p.WorkerValid,
+		VerifierValid:       p.VerifierValid,
+		Accepted:            p.Accepted,
+		HasTaper:            p.HasTaper,
+		HasCompact:          p.HasCompact,
+		CompactReported:     p.CompactReported,
+		IsRemote:            p.IsRemote,
+		FlashPrecheckCaught: p.FlashPrecheckCaught,
+	}
+	b, err := json.Marshal(wire)
+	if err != nil {
+		return "", err
+	}
+	return string(b), nil
+}
+
+func decodeTerminalIntentPayload(raw string, reg *decisions.ExperimentRegistry, mgr *Manager, intentKey string) (*expFinalizePayload, error) {
+	var wire expTerminalIntentPayload
+	if err := json.Unmarshal([]byte(raw), &wire); err != nil {
+		return nil, err
+	}
+	var startedAt, completedAt time.Time
+	if wire.StartedAtNs > 0 {
+		startedAt = time.Unix(0, wire.StartedAtNs).UTC()
+	}
+	if wire.CompletedAtNs > 0 {
+		completedAt = time.Unix(0, wire.CompletedAtNs).UTC()
+	} else {
+		completedAt = time.Now().UTC()
+	}
+	return &expFinalizePayload{
+		Registry:            reg,
+		Manager:             mgr,
+		IntentKey:           intentKey,
+		UnitKey:             wire.UnitKey,
+		SwarmID:             wire.SwarmID,
+		TaskName:            wire.TaskName,
+		MemberName:          wire.MemberName,
+		Role:                wire.Role,
+		CostTier:            wire.CostTier,
+		ModelID:             wire.ModelID,
+		CurEnum:             wire.CurEnum,
+		CurLabel:            wire.CurLabel,
+		CurReq:              wire.CurReq,
+		TaperCategory:       wire.TaperCategory,
+		TaperGroup:          wire.TaperGroup,
+		TaperNotes:          wire.TaperNotes,
+		Outcome:             wire.Outcome,
+		ExplicitSourceKind:  wire.ExplicitSourceKind,
+		SourceKind:          wire.SourceKind,
+		RuntimeRevision:     wire.RuntimeRevision,
+		TraceDigest:         wire.TraceDigest,
+		Mode:                wire.Mode,
+		BucketID:            wire.BucketID,
+		FariScheduleSHA256:  wire.FariScheduleSHA256,
+		StartedAtFallback:   startedAt,
+		Now:                 completedAt,
+		Generation:          wire.Generation,
+		CostUSD:             wire.CostUSD,
+		QuotaPctAtClaim:     wire.QuotaPctAtClaim,
+		WTUAvoidedEst:       wire.WTUAvoidedEst,
+		WorkerWTU:           wire.WorkerWTU,
+		VerifierWTU:         wire.VerifierWTU,
+		TaperWTU:            wire.TaperWTU,
+		TotalTokens:         wire.TotalTokens,
+		InputTokens:         wire.InputTokens,
+		CacheReadTokens:     wire.CacheReadTokens,
+		OutputTokens:        wire.OutputTokens,
+		PeakCtxTokens:       wire.PeakCtxTokens,
+		CurGenDissents:      wire.CurGenDissents,
+		TaperDissents:       wire.TaperDissents,
+		CompactDissents:     wire.CompactDissents,
+		TaperEscalations:    wire.TaperEscalations,
+		MemberEscRung:       wire.MemberEscRung,
+		ErrorCount:          wire.ErrorCount,
+		Bucket429Count:      wire.Bucket429Count,
+		Claim429SinceNs:     wire.Claim429SinceNs,
+		Finalize429UntilNs:  wire.Finalize429UntilNs,
+		CostValid:           wire.CostValid,
+		WorkerValid:         wire.WorkerValid,
+		VerifierValid:       wire.VerifierValid,
+		Accepted:            wire.Accepted,
+		HasTaper:            wire.HasTaper,
+		HasCompact:          wire.HasCompact,
+		CompactReported:     wire.CompactReported,
+		IsRemote:            wire.IsRemote,
+		FlashPrecheckCaught: wire.FlashPrecheckCaught,
+	}, nil
+}
+
+type pendingExperimentRetry struct {
+	registry    *decisions.ExperimentRegistry
+	trials      []decisions.ExperimentTrial
+	trialGapIDs []string
+	completion  *decisions.ExperimentCompletionEvent
+	gapIDs      []string
+	intentKey   string
+}
+
 // experimentTracker serializes claim-time sticky evaluation snapshots and
 // terminal trial persistence off ls.mu via a single FIFO background worker.
 // Pointer-containing fields precede scalar fields for GC efficiency.
 type experimentTracker struct {
-	mgr    *Manager
-	events chan expAsyncEvent
-	stopCh chan struct{}
-	doneCh chan struct{}
-	claims map[string]*expClaimSnapshot
+	mgr                       *Manager
+	events                    chan expAsyncEvent
+	stopCh                    chan struct{}
+	doneCh                    chan struct{}
+	claims                    map[string]*expClaimSnapshot
+	claimPayloads             map[string]*expClaimPayload
+	overflowClaims            map[string]*expClaimPayload
+	overflowFinalizes         []*expFinalizePayload
+	finalizedJobs             map[string]struct{}
+	pendingRetries            []pendingExperimentRetry
+	onBeforeRecordTrial       atomic.Pointer[func(decisions.ExperimentTrial) error]
+	onBeforeRecordGap         atomic.Pointer[func(decisions.ExperimentFeedGap) error]
+	onBeforePublishCompletion atomic.Pointer[func(decisions.ExperimentCompletionEvent) error]
 
-	stopOnce sync.Once
-	closed   atomic.Bool
-	dropped  atomic.Uint64
+	overflowMu        sync.Mutex
+	stopOnce          sync.Once
+	closed            atomic.Bool
+	aborted           atomic.Bool
+	dropped           atomic.Uint64
+	gapWriteErrors    atomic.Uint64
+	intentWriteErrors atomic.Uint64
+	lastReplayedDrop  uint64
+}
+
+func freshExperimentWriteCtx(_ context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), experimentTrackerOpTimout)
+}
+
+func (tr *experimentTracker) setOnBeforeRecordTrial(fn func(decisions.ExperimentTrial) error) {
+	if tr == nil {
+		return
+	}
+	if fn == nil {
+		tr.onBeforeRecordTrial.Store(nil)
+		return
+	}
+	tr.onBeforeRecordTrial.Store(&fn)
+}
+
+func (tr *experimentTracker) beforeRecordTrial(trial decisions.ExperimentTrial) error {
+	if tr == nil {
+		return nil
+	}
+	if fn := tr.onBeforeRecordTrial.Load(); fn != nil && *fn != nil {
+		return (*fn)(trial)
+	}
+	return nil
+}
+
+func (tr *experimentTracker) setOnBeforeRecordGap(fn func(decisions.ExperimentFeedGap) error) {
+	if tr == nil {
+		return
+	}
+	if fn == nil {
+		tr.onBeforeRecordGap.Store(nil)
+		return
+	}
+	tr.onBeforeRecordGap.Store(&fn)
+}
+
+func (tr *experimentTracker) beforeRecordGap(gap decisions.ExperimentFeedGap) error {
+	if tr == nil {
+		return nil
+	}
+	if fn := tr.onBeforeRecordGap.Load(); fn != nil && *fn != nil {
+		return (*fn)(gap)
+	}
+	return nil
+}
+
+func (tr *experimentTracker) setOnBeforePublishCompletion(fn func(decisions.ExperimentCompletionEvent) error) {
+	if tr == nil {
+		return
+	}
+	if fn == nil {
+		tr.onBeforePublishCompletion.Store(nil)
+		return
+	}
+	tr.onBeforePublishCompletion.Store(&fn)
+}
+
+func (tr *experimentTracker) beforePublishCompletion(ev decisions.ExperimentCompletionEvent) error {
+	if tr == nil {
+		return nil
+	}
+	if fn := tr.onBeforePublishCompletion.Load(); fn != nil && *fn != nil {
+		return (*fn)(ev)
+	}
+	return nil
+}
+
+func (tr *experimentTracker) recordExperimentGapChecked(reg *decisions.ExperimentRegistry, gap decisions.ExperimentFeedGap) error {
+	if reg == nil {
+		return fmt.Errorf("nil experiment registry")
+	}
+	if err := tr.beforeRecordGap(gap); err != nil {
+		if tr != nil {
+			tr.gapWriteErrors.Add(1)
+		}
+		return err
+	}
+	gapCtx, gapCancel := freshExperimentWriteCtx(nil)
+	defer gapCancel()
+	if err := reg.RecordExperimentGap(gapCtx, gap); err != nil {
+		if tr != nil {
+			tr.gapWriteErrors.Add(1)
+		}
+		return err
+	}
+	return nil
+}
+
+func (tr *experimentTracker) persistTerminalIntent(reg *decisions.ExperimentRegistry, p *expFinalizePayload) (string, error) {
+	if p == nil {
+		return "", fmt.Errorf("nil finalize payload")
+	}
+	intentKey := nonEmpty(p.IntentKey, decisions.TerminalIntentKey(p.UnitKey, int(p.Generation)))
+	if reg == nil {
+		return intentKey, fmt.Errorf("nil experiment registry")
+	}
+	payloadJSON, err := encodeTerminalIntentPayload(p)
+	if err != nil {
+		if tr != nil {
+			tr.intentWriteErrors.Add(1)
+		}
+		return intentKey, err
+	}
+	iCtx, iCancel := freshExperimentWriteCtx(nil)
+	defer iCancel()
+	if err := reg.RecordTerminalIntent(iCtx, decisions.ExperimentTerminalIntent{
+		IntentKey:   intentKey,
+		JobID:       p.UnitKey,
+		SwarmID:     p.SwarmID,
+		TaskName:    p.TaskName,
+		TerminalGen: int(p.Generation),
+		Outcome:     p.Outcome,
+		PayloadJSON: payloadJSON,
+	}); err != nil {
+		if tr != nil {
+			tr.intentWriteErrors.Add(1)
+		}
+		return intentKey, err
+	}
+	return intentKey, nil
+}
+
+func (tr *experimentTracker) recordOverflowClaim(cp *expClaimPayload) {
+	if tr == nil || cp == nil || cp.UnitKey == "" {
+		return
+	}
+	tr.overflowMu.Lock()
+	if tr.overflowClaims == nil {
+		tr.overflowClaims = make(map[string]*expClaimPayload)
+	}
+	tr.overflowClaims[cp.UnitKey] = cp
+	tr.overflowMu.Unlock()
+}
+
+func (tr *experimentTracker) recordOverflowFinalize(fp *expFinalizePayload) {
+	if tr == nil || fp == nil || fp.UnitKey == "" {
+		return
+	}
+	tr.overflowMu.Lock()
+	tr.overflowFinalizes = append(tr.overflowFinalizes, fp)
+	tr.overflowMu.Unlock()
+}
+
+func (tr *experimentTracker) takeOverflowClaims() []*expClaimPayload {
+	if tr == nil {
+		return nil
+	}
+	tr.overflowMu.Lock()
+	defer tr.overflowMu.Unlock()
+	if len(tr.overflowClaims) == 0 {
+		return nil
+	}
+	out := make([]*expClaimPayload, 0, len(tr.overflowClaims))
+	for k, cp := range tr.overflowClaims {
+		out = append(out, cp)
+		delete(tr.overflowClaims, k)
+	}
+	return out
+}
+
+func (tr *experimentTracker) takeOverflowFinalizes() []*expFinalizePayload {
+	if tr == nil {
+		return nil
+	}
+	tr.overflowMu.Lock()
+	defer tr.overflowMu.Unlock()
+	if len(tr.overflowFinalizes) == 0 {
+		return nil
+	}
+	out := tr.overflowFinalizes
+	tr.overflowFinalizes = nil
+	return out
 }
 
 func newExperimentTracker(mgr *Manager) *experimentTracker {
 	tr := &experimentTracker{
-		mgr:    mgr,
-		events: make(chan expAsyncEvent, experimentTrackerQueueCap),
-		stopCh: make(chan struct{}),
-		doneCh: make(chan struct{}),
-		claims: make(map[string]*expClaimSnapshot),
+		mgr:            mgr,
+		events:         make(chan expAsyncEvent, experimentTrackerQueueCap),
+		stopCh:         make(chan struct{}),
+		doneCh:         make(chan struct{}),
+		claims:         make(map[string]*expClaimSnapshot),
+		claimPayloads:  make(map[string]*expClaimPayload),
+		overflowClaims: make(map[string]*expClaimPayload),
+		finalizedJobs:  make(map[string]struct{}),
 	}
 	go tr.run()
 	return tr
 }
 
-func (tr *experimentTracker) enqueue(ev expAsyncEvent) {
+func (tr *experimentTracker) enqueue(ev expAsyncEvent) bool {
 	if tr == nil || tr.closed.Load() {
-		return
+		return false
 	}
 	select {
 	case tr.events <- ev:
+		return true
 	default:
 		tr.dropped.Add(1)
+		return false
 	}
 }
 
@@ -601,18 +1026,43 @@ func (tr *experimentTracker) stop() {
 	<-tr.doneCh
 }
 
+// crashForTest stops the tracker goroutine immediately without draining queued
+// events or running shutdown replay, simulating an abrupt process crash cleanly
+// without leaking goroutines under -race.
+func (tr *experimentTracker) crashForTest() {
+	if tr == nil {
+		return
+	}
+	tr.aborted.Store(true)
+	tr.stop()
+}
+
 func (tr *experimentTracker) run() {
 	defer close(tr.doneCh)
+	if !tr.aborted.Load() {
+		tr.replayDurableWork()
+	}
 	for {
 		select {
 		case ev := <-tr.events:
+			if tr.aborted.Load() {
+				return
+			}
 			tr.dispatch(ev)
+			if curDrop := tr.dropped.Load(); curDrop > tr.lastReplayedDrop && !tr.aborted.Load() {
+				tr.lastReplayedDrop = curDrop
+				tr.replayDurableWork()
+			}
 		case <-tr.stopCh:
+			if tr.aborted.Load() {
+				return
+			}
 			for {
 				select {
 				case ev := <-tr.events:
 					tr.dispatch(ev)
 				default:
+					tr.replayDurableWork()
 					return
 				}
 			}
@@ -623,6 +1073,7 @@ func (tr *experimentTracker) run() {
 func (tr *experimentTracker) dispatch(ev expAsyncEvent) {
 	switch ev.kind {
 	case expEvBarrier:
+		tr.replayDurableWork()
 		if ev.barrier != nil {
 			close(ev.barrier)
 		}
@@ -734,8 +1185,16 @@ func (tr *experimentTracker) handleClaim(p *expClaimPayload) {
 			HasClaimBucket:  p.HasBucket,
 		}
 		tr.claims[p.UnitKey] = snap
+		if tr.claimPayloads == nil {
+			tr.claimPayloads = make(map[string]*expClaimPayload)
+		}
+		tr.claimPayloads[p.UnitKey] = p
 		return
 	}
+	if tr.claimPayloads == nil {
+		tr.claimPayloads = make(map[string]*expClaimPayload)
+	}
+	tr.claimPayloads[p.UnitKey] = p
 	if !snap.HasClaimBucket && p.HasBucket {
 		snap.BucketID = p.BucketID
 		snap.QuotaPctAtClaim = p.QuotaPctAtClaim
@@ -796,6 +1255,9 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 		return
 	}
 
+	intentKey := nonEmpty(p.IntentKey, decisions.TerminalIntentKey(p.UnitKey, int(p.Generation)))
+	p.IntentKey = intentKey
+
 	ctx, cancel := context.WithTimeout(context.Background(), experimentTrackerOpTimout)
 	defer cancel()
 
@@ -803,6 +1265,10 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 	// claim time never contaminate in-flight tasks.
 	exps, err := p.Registry.ListExperiments(ctx, decisions.ExperimentFilter{})
 	if err != nil {
+		uCtx, uCancel := freshExperimentWriteCtx(nil)
+		_ = p.Registry.UpdateTerminalIntentError(uCtx, intentKey, nil, err.Error())
+		uCancel()
+		tr.recordOverflowFinalize(p)
 		return
 	}
 	expByID := make(map[string]decisions.ExperimentSpec, len(exps))
@@ -812,6 +1278,7 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 
 	type activeTarget struct {
 		id           string
+		flagKey      string
 		arm          string
 		state        string
 		epoch        int64
@@ -832,6 +1299,7 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			seenIDs[a.ExperimentID] = struct{}{}
 			targets = append(targets, activeTarget{
 				id:           a.ExperimentID,
+				flagKey:      exp.FlagKey,
 				arm:          a.Arm,
 				state:        exp.State,
 				epoch:        a.RuntimeEpoch,
@@ -840,38 +1308,42 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			})
 		}
 	} else {
-		// Recovery fallback if Manager restarted between claim and finalize:
+		// Recovery fallback if Manager restarted or claim notification dropped:
 		// read persisted sticky rows from SQLite without creating new enrollments.
 		persisted, lErr := p.Registry.ListAssignmentsForUnit(ctx, p.UnitKey)
-		if lErr != nil || len(persisted) == 0 {
-			return
-		}
-		for _, a := range persisted {
-			exp, ok := expByID[a.ExperimentID]
-			if !ok || !decisions.IsOccupyingExperimentState(exp.State) {
-				continue
+		if lErr == nil {
+			for _, a := range persisted {
+				exp, ok := expByID[a.ExperimentID]
+				if !ok || !decisions.IsOccupyingExperimentState(exp.State) {
+					continue
+				}
+				if _, dup := seenIDs[a.ExperimentID]; dup {
+					continue
+				}
+				seenIDs[a.ExperimentID] = struct{}{}
+				targets = append(targets, activeTarget{
+					id:           a.ExperimentID,
+					flagKey:      exp.FlagKey,
+					arm:          a.Arm,
+					state:        exp.State,
+					epoch:        a.RuntimeEpoch,
+					stageAtNs:    a.StageAtNs,
+					treatmentPct: a.TreatmentPct,
+				})
 			}
-			if _, dup := seenIDs[a.ExperimentID]; dup {
-				continue
-			}
-			seenIDs[a.ExperimentID] = struct{}{}
-			targets = append(targets, activeTarget{
-				id:           a.ExperimentID,
-				arm:          a.Arm,
-				state:        exp.State,
-				epoch:        a.RuntimeEpoch,
-				stageAtNs:    a.StageAtNs,
-				treatmentPct: a.TreatmentPct,
-			})
 		}
-	}
-	if len(targets) == 0 {
-		return
 	}
 
 	curEpochNum := int64(1)
+	curRuntimeRev := strings.TrimSpace(p.RuntimeRevision)
 	if curEp, epErr := p.Registry.CurrentRuntimeEpoch(ctx); epErr == nil && curEp.Epoch > 0 {
 		curEpochNum = curEp.Epoch
+		if curRuntimeRev == "" {
+			curRuntimeRev = strings.TrimSpace(curEp.RuntimeVersion)
+			if curRuntimeRev == "" {
+				curRuntimeRev = strings.TrimSpace(curEp.GitSHA)
+			}
+		}
 	}
 
 	// If taper or compact state tracked a local conversation whose final tokens
@@ -1001,6 +1473,74 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 	}
 	schedSHA := nonEmpty(p.FariScheduleSHA256, decisions.ExperimentScheduleSHA256())
 
+	var (
+		expIDs         = make([]string, 0, len(targets))
+		failedTrials   []decisions.ExperimentTrial
+		failedGapIDs   []string
+		primaryExpID   string
+		primaryFlagKey string
+		primaryArm     string
+		exposurePct    int
+	)
+	for _, tgt := range targets {
+		expIDs = append(expIDs, tgt.id)
+		if primaryExpID == "" {
+			primaryExpID = tgt.id
+			primaryFlagKey = tgt.flagKey
+			primaryArm = tgt.arm
+			if tgt.treatmentPct > 0 {
+				exposurePct = tgt.treatmentPct
+			}
+		}
+	}
+	sourceKind := tr.resolveFinalizeSourceKind(p, primaryFlagKey)
+	wtuVal := p.WorkerWTU + p.VerifierWTU
+	if wtuVal == 0 {
+		wtuVal = p.TaperWTU
+	}
+	completionEv := decisions.ExperimentCompletionEvent{
+		ArmVector:           maps.Clone(armVector),
+		ExperimentIDs:       expIDs,
+		EventID:             decisions.NormalizeCompletionEventID(p.UnitKey, int(p.Generation), sourceKind),
+		JobID:               p.UnitKey,
+		SwarmID:             p.SwarmID,
+		TaskName:            p.TaskName,
+		SourceKind:          sourceKind,
+		TerminalStatus:      nonEmpty(p.Outcome, "failed"),
+		RuntimeRevision:     curRuntimeRev,
+		PrimaryExperimentID: primaryExpID,
+		PrimaryFlagKey:      primaryFlagKey,
+		PrimaryArm:          primaryArm,
+		BucketID:            bucketID,
+		ModelID:             p.ModelID,
+		CostTier:            p.CostTier,
+		UnitKey:             p.UnitKey,
+		TraceDigest:         p.TraceDigest,
+		RuntimeEpoch:        curEpochNum,
+		DurationMs:          durationMs,
+		TotalTokens:         p.TotalTokens,
+		InputTokens:         p.InputTokens,
+		OutputTokens:        p.OutputTokens,
+		PeakCtxTokens:       p.PeakCtxTokens,
+		CompletedAtNs:       completedNs,
+		CreatedAtNs:         completedNs,
+		CostUSD:             p.CostUSD,
+		WTUConsumedEst:      wtuVal,
+		TerminalGen:         int(p.Generation),
+		ExposurePct:         exposurePct,
+		ReworkCount:         reworkCount,
+		DissentCount:        dissentCount,
+		EscalationCount:     escalationCount,
+		ErrorCount:          p.ErrorCount,
+		HasExposure:         len(targets) > 0,
+		Accepted:            p.Accepted,
+		FirstPassAccepted:   gen1Accepted,
+		CostValid:           p.CostValid,
+		WTUValid:            p.WorkerValid && p.VerifierValid,
+		TelemetryComplete:   true,
+		PlanningEvent:       true,
+	}
+
 	for _, tgt := range targets {
 		epoch := tgt.epoch
 		if epoch <= 0 {
@@ -1050,16 +1590,645 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			CompletedAtNs:       completedNs,
 			CreatedAtNs:         completedNs,
 		}
-		_ = p.Registry.RecordExperimentTrial(ctx, trial)
-	}
-	if tr.mgr != nil {
-		if rt := tr.mgr.expRuntime(); rt != nil {
-			expIDs := make([]string, 0, len(targets))
-			for _, tgt := range targets {
-				expIDs = append(expIDs, tgt.id)
+		err := tr.beforeRecordTrial(trial)
+		if err == nil {
+			err = p.Registry.RecordExperimentTrial(ctx, trial)
+		}
+		if err != nil {
+			gapID := fmt.Sprintf("gap:%s:g%d:%s", p.UnitKey, p.Generation, tgt.id)
+			gapErr := tr.recordExperimentGapChecked(p.Registry, decisions.ExperimentFeedGap{
+				GapID:        gapID,
+				JobID:        p.UnitKey,
+				SwarmID:      p.SwarmID,
+				TaskName:     p.TaskName,
+				ExperimentID: tgt.id,
+				Stage:        decisions.GapStageTrialWrite,
+				TerminalGen:  int(p.Generation),
+				LastError:    err.Error(),
+				PayloadJSON:  decisions.EncodeGapRetryPayload(&trial, &completionEv),
+			})
+			lastErrMsg := err.Error()
+			if gapErr != nil {
+				lastErrMsg = err.Error() + "; gap_write: " + gapErr.Error()
 			}
+			uCtx, uCancel := freshExperimentWriteCtx(nil)
+			_ = p.Registry.UpdateTerminalIntentError(uCtx, intentKey, expIDs, lastErrMsg)
+			uCancel()
+			failedTrials = append(failedTrials, trial)
+			failedGapIDs = append(failedGapIDs, gapID)
+		}
+	}
+
+	if len(failedTrials) > 0 {
+		completionEv.TelemetryComplete = false
+		// Retain gap + unacknowledged intent and defer publishing completion / promotion until partial trial writes recover.
+		tr.pendingRetries = append(tr.pendingRetries, pendingExperimentRetry{
+			registry:    p.Registry,
+			trials:      failedTrials,
+			trialGapIDs: failedGapIDs,
+			completion:  &completionEv,
+			gapIDs:      failedGapIDs,
+			intentKey:   intentKey,
+		})
+	} else {
+		if retryItem, ok := tr.publishCompletionAndEval(ctx, p.Registry, completionEv, nil, intentKey); ok {
+			tr.pendingRetries = append(tr.pendingRetries, retryItem)
+		}
+	}
+
+	if tr.mgr != nil && len(targets) > 0 {
+		if rt := tr.mgr.expRuntime(); rt != nil {
 			rt.funnel.recordTerminal(p.UnitKey, p.Outcome, p.Accepted, expIDs, armVector)
 		}
+	}
+}
+
+func (tr *experimentTracker) resolveFinalizeSourceKind(p *expFinalizePayload, primaryFlagKey string) string {
+	if p == nil {
+		return decisions.CompletionSourceCoding
+	}
+	if p.ExplicitSourceKind != "" {
+		return p.ExplicitSourceKind
+	}
+	if primaryFlagKey != "" {
+		if p.SourceKind == "" || p.SourceKind == decisions.CompletionSourceCoding {
+			fkKind := decisions.ClassifyCompletionSourceKind("", primaryFlagKey, p.CostTier, nil)
+			if fkKind != decisions.CompletionSourceCoding {
+				return fkKind
+			}
+		}
+	}
+	if p.SourceKind != "" {
+		return p.SourceKind
+	}
+	return decisions.ClassifyCompletionSourceKind("", primaryFlagKey, p.TaskName, nil)
+}
+
+func mergeUniqueStrings(a, b []string) []string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(a)+len(b))
+	out := make([]string, 0, len(a)+len(b))
+	for _, s := range a {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	for _, s := range b {
+		if s == "" {
+			continue
+		}
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
+func (tr *experimentTracker) publishCompletionAndEval(ctx context.Context, reg *decisions.ExperimentRegistry, ev decisions.ExperimentCompletionEvent, resolvedGapIDs []string, intentKey string) (pendingExperimentRetry, bool) {
+	pubCtx, pubCancel := freshExperimentWriteCtx(ctx)
+	defer pubCancel()
+
+	var savedEv *decisions.ExperimentCompletionEvent
+	cErr := tr.beforePublishCompletion(ev)
+	if cErr == nil {
+		savedEv, cErr = reg.PublishCompletionAndAckAtomic(pubCtx, ev, resolvedGapIDs, intentKey, time.Now().UTC())
+	}
+	if cErr != nil {
+		// Atomic publication failed: do NOT resolve any prior gaps or acknowledge the
+		// durable terminal intent, and record feed_publish gap(s) on a fresh context.
+		var pubGapIDs []string
+		var gapErrs []string
+		expTargets := ev.ExperimentIDs
+		if len(expTargets) == 0 {
+			expTargets = []string{ev.PrimaryExperimentID}
+		}
+		for _, eid := range expTargets {
+			pubGap := fmt.Sprintf("gap:%s:g%d:%s", ev.JobID, ev.TerminalGen, decisions.GapStageFeedPublish)
+			if eid != "" && len(expTargets) > 1 {
+				pubGap = fmt.Sprintf("gap:%s:g%d:%s:%s", ev.JobID, ev.TerminalGen, decisions.GapStageFeedPublish, eid)
+			}
+			gErr := tr.recordExperimentGapChecked(reg, decisions.ExperimentFeedGap{
+				GapID:        pubGap,
+				JobID:        ev.JobID,
+				SwarmID:      ev.SwarmID,
+				TaskName:     ev.TaskName,
+				ExperimentID: eid,
+				Stage:        decisions.GapStageFeedPublish,
+				TerminalGen:  ev.TerminalGen,
+				LastError:    cErr.Error(),
+				PayloadJSON:  decisions.EncodeGapRetryPayload(nil, &ev),
+			})
+			if gErr != nil {
+				gapErrs = append(gapErrs, gErr.Error())
+			}
+			pubGapIDs = append(pubGapIDs, pubGap)
+		}
+		lastErrMsg := cErr.Error()
+		if len(gapErrs) > 0 {
+			lastErrMsg += "; gap_write: " + strings.Join(gapErrs, "; ")
+		}
+		if intentKey != "" {
+			uCtx, uCancel := freshExperimentWriteCtx(nil)
+			_ = reg.UpdateTerminalIntentError(uCtx, intentKey, ev.ExperimentIDs, lastErrMsg)
+			uCancel()
+		}
+		evCopy := ev
+		return pendingExperimentRetry{
+			registry:   reg,
+			completion: &evCopy,
+			gapIDs:     mergeUniqueStrings(resolvedGapIDs, pubGapIDs),
+			intentKey:  intentKey,
+		}, true
+	}
+
+	if tr.finalizedJobs == nil {
+		tr.finalizedJobs = make(map[string]struct{})
+	}
+	tr.finalizedJobs[savedEv.JobID] = struct{}{}
+	delete(tr.claimPayloads, savedEv.JobID)
+
+	if len(savedEv.ExperimentIDs) > 0 {
+		evalCtx, evalCancel := freshExperimentWriteCtx(ctx)
+		defer evalCancel()
+		cleanIDs := make([]string, 0, len(savedEv.ExperimentIDs))
+		for _, eid := range savedEv.ExperimentIDs {
+			if hasGap, _, gErr := reg.HasOpenTelemetryGaps(evalCtx, eid); gErr == nil && !hasGap {
+				cleanIDs = append(cleanIDs, eid)
+			}
+		}
+		if len(cleanIDs) > 0 {
+			trs, _ := reg.EvaluateScopedExperiments(evalCtx, cleanIDs, savedEv.SourceKind, "experiment-feed", time.Now().UTC())
+			if len(trs) > 0 && tr.mgr != nil {
+				_ = tr.mgr.RefreshExperimentCache(evalCtx)
+			}
+		}
+	}
+	return pendingExperimentRetry{}, false
+}
+
+func prepareRecoveredCompletionEvent(ev decisions.ExperimentCompletionEvent) decisions.ExperimentCompletionEvent {
+	ev.TelemetryComplete = true
+	if len(ev.MissingDataFlags) > 0 {
+		filtered := make([]string, 0, len(ev.MissingDataFlags))
+		for _, f := range ev.MissingDataFlags {
+			if f != "incomplete_telemetry" {
+				filtered = append(filtered, f)
+			}
+		}
+		ev.MissingDataFlags = filtered
+	}
+	return ev
+}
+
+func (tr *experimentTracker) retryPendingWrites() {
+	if tr == nil || len(tr.pendingRetries) == 0 {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), experimentTrackerOpTimout)
+	defer cancel()
+
+	var remaining []pendingExperimentRetry
+	for _, item := range tr.pendingRetries {
+		if item.registry == nil {
+			continue
+		}
+		var stillFailed []decisions.ExperimentTrial
+		var stillTrialGapIDs []string
+		var expIDs []string
+		if item.completion != nil {
+			expIDs = item.completion.ExperimentIDs
+		}
+		for i, trial := range item.trials {
+			err := tr.beforeRecordTrial(trial)
+			if err == nil {
+				err = item.registry.RecordExperimentTrial(ctx, trial)
+			}
+			gapID := fmt.Sprintf("gap:%s:g%d:%s", trial.UnitKey, 0, trial.ExperimentID)
+			if item.completion != nil {
+				gapID = fmt.Sprintf("gap:%s:g%d:%s", trial.UnitKey, item.completion.TerminalGen, trial.ExperimentID)
+			}
+			if i < len(item.trialGapIDs) && item.trialGapIDs[i] != "" {
+				gapID = item.trialGapIDs[i]
+			} else if len(item.trialGapIDs) == 0 && i < len(item.gapIDs) {
+				gapID = item.gapIDs[i]
+			}
+			if err != nil {
+				var termGen int
+				if item.completion != nil {
+					termGen = item.completion.TerminalGen
+				}
+				gapErr := tr.recordExperimentGapChecked(item.registry, decisions.ExperimentFeedGap{
+					GapID:        gapID,
+					JobID:        trial.UnitKey,
+					SwarmID:      trial.SwarmID,
+					TaskName:     trial.TaskName,
+					ExperimentID: trial.ExperimentID,
+					Stage:        decisions.GapStageTrialWrite,
+					TerminalGen:  termGen,
+					LastError:    err.Error(),
+					PayloadJSON:  decisions.EncodeGapRetryPayload(&trial, item.completion),
+				})
+				lastErrMsg := err.Error()
+				if gapErr != nil {
+					lastErrMsg += "; gap_write: " + gapErr.Error()
+				}
+				if item.intentKey != "" {
+					uCtx, uCancel := freshExperimentWriteCtx(nil)
+					_ = item.registry.UpdateTerminalIntentError(uCtx, item.intentKey, expIDs, lastErrMsg)
+					uCancel()
+				}
+				stillFailed = append(stillFailed, trial)
+				stillTrialGapIDs = append(stillTrialGapIDs, gapID)
+				continue
+			}
+			// Trial persisted cleanly, but do NOT resolve its gap yet: gaps are
+			// resolved atomically ONLY inside PublishCompletionAndAckAtomic once
+			// all trials AND the completion event commit cleanly.
+		}
+		if len(stillFailed) > 0 {
+			remaining = append(remaining, pendingExperimentRetry{
+				registry:    item.registry,
+				trials:      stillFailed,
+				trialGapIDs: stillTrialGapIDs,
+				completion:  item.completion,
+				gapIDs:      item.gapIDs,
+				intentKey:   item.intentKey,
+			})
+			continue
+		}
+		if item.completion != nil {
+			ev := prepareRecoveredCompletionEvent(*item.completion)
+			if retryItem, ok := tr.publishCompletionAndEval(ctx, item.registry, ev, item.gapIDs, item.intentKey); ok {
+				remaining = append(remaining, retryItem)
+			}
+		}
+	}
+	tr.pendingRetries = remaining
+}
+
+func (tr *experimentTracker) hasPendingRetryForJob(unitKey string) bool {
+	if tr == nil || unitKey == "" {
+		return false
+	}
+	for _, item := range tr.pendingRetries {
+		if item.completion != nil && item.completion.JobID == unitKey {
+			return true
+		}
+		for _, t := range item.trials {
+			if t.UnitKey == unitKey {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (tr *experimentTracker) replayDurableWork() {
+	if tr == nil || tr.aborted.Load() {
+		return
+	}
+	// 1. Drain any claim notifications that overflowed a saturated channel first
+	// so claim-time stickiness and claimPayloads are restored before finalization.
+	for _, cp := range tr.takeOverflowClaims() {
+		tr.handleClaim(cp)
+	}
+	// 2. Drain any finalize payloads that overflowed or hit transient intent write errors.
+	for _, fp := range tr.takeOverflowFinalizes() {
+		if fp.Registry != nil && fp.IntentKey == "" {
+			if key, err := tr.persistTerminalIntent(fp.Registry, fp); err == nil {
+				fp.IntentKey = key
+			}
+		}
+		tr.handleFinalize(fp)
+	}
+	// 3. Reconcile claimed tasks whose swarm/task terminated without a settlement hook (e.g. CancelTask).
+	tr.reconcileTerminalClaims()
+	// 4. Retry any in-memory pending writes from this tracker instance.
+	tr.retryPendingWrites()
+	// 5. Replay unacknowledged durable terminal intents and orphaned open gaps from SQLite
+	// (recovers dropped notifications and crashes/restarts between trial repair and publication).
+	tr.replayDurableIntentsAndGaps()
+}
+
+const experimentDurableReplayPageSize = 256
+
+func (tr *experimentTracker) replayDurableIntentsAndGaps() {
+	if tr == nil || tr.mgr == nil || tr.aborted.Load() {
+		return
+	}
+	reg := tr.mgr.ExperimentRegistry()
+	if reg == nil {
+		return
+	}
+
+	attemptedIntents := make(map[string]struct{}, len(tr.pendingRetries))
+	attemptedJobs := make(map[string]struct{}, len(tr.pendingRetries))
+	recordPendingAttempted := func() {
+		for _, item := range tr.pendingRetries {
+			if item.intentKey != "" {
+				attemptedIntents[item.intentKey] = struct{}{}
+			}
+			if item.completion != nil {
+				attemptedJobs[decisions.TerminalIntentKey(item.completion.JobID, item.completion.TerminalGen)] = struct{}{}
+			}
+		}
+	}
+	recordPendingAttempted()
+
+	// Phase A: Stable keyset pagination across ALL pending durable terminal intents
+	// ordered by (created_at_ns ASC, intent_key ASC) — zero page-boundary truncation.
+	var (
+		intentAfterCreatedAtNs int64 = -1
+		intentAfterKey         string
+	)
+	for !tr.aborted.Load() {
+		pCtx, pCancel := freshExperimentWriteCtx(nil)
+		intents, iErr := reg.ListPendingTerminalIntentsPage(pCtx, intentAfterCreatedAtNs, intentAfterKey, experimentDurableReplayPageSize)
+		pCancel()
+		if iErr != nil || len(intents) == 0 {
+			break
+		}
+		for _, intent := range intents {
+			if tr.aborted.Load() {
+				return
+			}
+			intentAfterCreatedAtNs = intent.CreatedAtNs
+			intentAfterKey = intent.IntentKey
+
+			jobGenKey := decisions.TerminalIntentKey(intent.JobID, intent.TerminalGen)
+			if _, seen := attemptedIntents[intent.IntentKey]; seen {
+				continue
+			}
+			if _, seen := attemptedJobs[jobGenKey]; seen {
+				continue
+			}
+			attemptedIntents[intent.IntentKey] = struct{}{}
+			attemptedJobs[jobGenKey] = struct{}{}
+			if strings.TrimSpace(intent.PayloadJSON) == "" {
+				continue
+			}
+			fp, dErr := decodeTerminalIntentPayload(intent.PayloadJSON, reg, tr.mgr, intent.IntentKey)
+			if dErr != nil {
+				uCtx, uCancel := freshExperimentWriteCtx(nil)
+				_ = reg.UpdateTerminalIntentError(uCtx, intent.IntentKey, intent.ExperimentIDs, "decode_intent: "+dErr.Error())
+				uCancel()
+				continue
+			}
+			tr.handleFinalize(fp)
+		}
+		if len(intents) < experimentDurableReplayPageSize {
+			break
+		}
+	}
+
+	// Recompute attempted set after replaying durable terminal intents.
+	recordPendingAttempted()
+
+	// Phase B: Stable keyset pagination across ALL distinct open gap (job_id, terminal_gen)
+	// pairs ordered by (job_id ASC, terminal_gen ASC). For each job/generation, fetch EVERY
+	// open gap before attempting repair so split multi-trial jobs are never partially
+	// grouped or partially published.
+	var (
+		gapAfterJobID string
+		gapAfterGen   = -1
+	)
+	for !tr.aborted.Load() {
+		pCtx, pCancel := freshExperimentWriteCtx(nil)
+		jobKeys, jErr := reg.ListOpenExperimentGapJobsPage(pCtx, gapAfterJobID, gapAfterGen, experimentDurableReplayPageSize)
+		pCancel()
+		if jErr != nil || len(jobKeys) == 0 {
+			break
+		}
+		for _, jk := range jobKeys {
+			if tr.aborted.Load() {
+				return
+			}
+			gapAfterJobID = jk.JobID
+			gapAfterGen = jk.TerminalGen
+
+			jobGenKey := decisions.TerminalIntentKey(jk.JobID, jk.TerminalGen)
+			if _, seen := attemptedJobs[jobGenKey]; seen {
+				continue
+			}
+			attemptedJobs[jobGenKey] = struct{}{}
+
+			gCtx, gCancel := freshExperimentWriteCtx(nil)
+			jobGaps, gErr := reg.ListOpenExperimentGapsForJob(gCtx, jk.JobID, jk.TerminalGen)
+			gCancel()
+			if gErr != nil || len(jobGaps) == 0 {
+				continue
+			}
+
+			var (
+				allGapIDs           = make([]string, 0, len(jobGaps))
+				trialsToRepair      = make([]decisions.ExperimentTrial, 0, len(jobGaps))
+				trialGapIDs         = make([]string, 0, len(jobGaps))
+				completion          *decisions.ExperimentCompletionEvent
+				hasUnrecoverableGap bool
+			)
+			for _, g := range jobGaps {
+				allGapIDs = append(allGapIDs, g.GapID)
+				trial, ev, ok := decisions.DecodeGapRetryPayload(g.PayloadJSON)
+				if !ok {
+					if g.Stage == decisions.GapStageTrialWrite {
+						hasUnrecoverableGap = true
+					}
+					continue
+				}
+				if trial != nil {
+					trialsToRepair = append(trialsToRepair, *trial)
+					trialGapIDs = append(trialGapIDs, g.GapID)
+				} else if g.Stage == decisions.GapStageTrialWrite {
+					hasUnrecoverableGap = true
+				}
+				if ev != nil && completion == nil {
+					evCopy := *ev
+					completion = &evCopy
+				}
+			}
+
+			var (
+				failedTrials      []decisions.ExperimentTrial
+				failedTrialGapIDs []string
+			)
+			for i, trial := range trialsToRepair {
+				if tr.aborted.Load() {
+					return
+				}
+				tCtx, tCancel := freshExperimentWriteCtx(nil)
+				tErr := tr.beforeRecordTrial(trial)
+				if tErr == nil {
+					tErr = reg.RecordExperimentTrial(tCtx, trial)
+				}
+				tCancel()
+				if tErr != nil {
+					gapID := trialGapIDs[i]
+					_ = tr.recordExperimentGapChecked(reg, decisions.ExperimentFeedGap{
+						GapID:        gapID,
+						JobID:        jk.JobID,
+						SwarmID:      trial.SwarmID,
+						TaskName:     trial.TaskName,
+						ExperimentID: trial.ExperimentID,
+						Stage:        decisions.GapStageTrialWrite,
+						TerminalGen:  jk.TerminalGen,
+						LastError:    tErr.Error(),
+						PayloadJSON:  decisions.EncodeGapRetryPayload(&trial, completion),
+					})
+					failedTrials = append(failedTrials, trial)
+					failedTrialGapIDs = append(failedTrialGapIDs, gapID)
+				}
+			}
+			if len(failedTrials) > 0 || hasUnrecoverableGap {
+				if len(failedTrials) > 0 {
+					tr.pendingRetries = append(tr.pendingRetries, pendingExperimentRetry{
+						registry:    reg,
+						trials:      failedTrials,
+						trialGapIDs: failedTrialGapIDs,
+						completion:  completion,
+						gapIDs:      allGapIDs,
+						intentKey:   jobGenKey,
+					})
+				}
+				continue
+			}
+			if completion != nil {
+				ev := prepareRecoveredCompletionEvent(*completion)
+				pubCtx, pubCancel := freshExperimentWriteCtx(nil)
+				retryItem, failed := tr.publishCompletionAndEval(pubCtx, reg, ev, allGapIDs, jobGenKey)
+				pubCancel()
+				if failed {
+					tr.pendingRetries = append(tr.pendingRetries, retryItem)
+				}
+			}
+		}
+		if len(jobKeys) < experimentDurableReplayPageSize {
+			break
+		}
+	}
+}
+
+func (tr *experimentTracker) reconcileTerminalClaims() {
+	if tr == nil || tr.mgr == nil || len(tr.claimPayloads) == 0 {
+		return
+	}
+	candidates := make([]*expClaimPayload, 0, len(tr.claimPayloads))
+	for uk, cp := range tr.claimPayloads {
+		if cp == nil {
+			continue
+		}
+		if _, done := tr.finalizedJobs[uk]; done {
+			delete(tr.claimPayloads, uk)
+			continue
+		}
+		if tr.hasPendingRetryForJob(uk) {
+			continue
+		}
+		candidates = append(candidates, cp)
+	}
+	if len(candidates) == 0 {
+		return
+	}
+
+	now := tr.mgr.expQuotaNow()
+	var synth []*expFinalizePayload
+	tr.mgr.mu.RLock()
+	for _, cp := range candidates {
+		ls := tr.mgr.swarms[cp.SwarmID]
+		if ls == nil {
+			continue
+		}
+		ls.mu.RLock()
+		if !ls.aggregate.Hydrated() {
+			ls.mu.RUnlock()
+			continue
+		}
+		swarmStatus := ls.aggregate.Status()
+		rec := ls.aggregate.Task(cp.TaskName)
+		timedOut := false
+		for _, ae := range ls.aggregate.Attention() {
+			if ae.TaskName != "" && ae.TaskName != cp.TaskName {
+				continue
+			}
+			if ae.TaskName == "" && swarmStatus == SwarmStatusActive {
+				continue
+			}
+			low := strings.ToLower(ae.Kind + " " + ae.Summary + " " + ae.Detail)
+			if strings.Contains(low, "ttl_expired") || strings.Contains(low, "idle_ttl_expired") || strings.Contains(low, "timed out") || strings.Contains(low, "timed_out") {
+				timedOut = true
+				break
+			}
+		}
+		var termOutcome string
+		if rec == nil {
+			if swarmStatus == SwarmStatusCancelled || swarmStatus == SwarmStatusPruned {
+				if timedOut {
+					termOutcome = "timed_out"
+				} else {
+					termOutcome = "cancelled"
+				}
+			}
+		} else {
+			lowReason := strings.ToLower(rec.ResolutionReason + " " + rec.ReportSummary)
+			if strings.Contains(lowReason, "ttl_expired") || strings.Contains(lowReason, "timeout") || strings.Contains(lowReason, "timed_out") {
+				timedOut = true
+			}
+			switch rec.Status {
+			case TaskStatusCancelled:
+				if timedOut {
+					termOutcome = "timed_out"
+				} else {
+					termOutcome = "cancelled"
+				}
+			case TaskStatusIncomplete:
+				if timedOut {
+					termOutcome = "timed_out"
+				} else {
+					termOutcome = "incomplete"
+				}
+			case TaskStatusSkipped, TaskStatusSuperseded, TaskStatusBypassed:
+				termOutcome = rec.Status
+			case TaskStatusAccepted:
+				termOutcome = "accept"
+			case TaskStatusRejected:
+				if swarmStatus != SwarmStatusActive {
+					termOutcome = "reject"
+				}
+			default:
+				if swarmStatus != SwarmStatusActive {
+					switch {
+					case timedOut:
+						termOutcome = "timed_out"
+					case swarmStatus == SwarmStatusCompleted:
+						termOutcome = "accept"
+					default:
+						termOutcome = "cancelled"
+					}
+				}
+			}
+		}
+		if termOutcome != "" {
+			if p := tr.mgr.buildFinalizePayloadLocked(ls, rec, cp, termOutcome, false, now); p != nil {
+				synth = append(synth, p)
+			}
+		}
+		ls.mu.RUnlock()
+	}
+	tr.mgr.mu.RUnlock()
+
+	for _, p := range synth {
+		if p.Registry != nil {
+			if key, err := tr.persistTerminalIntent(p.Registry, p); err == nil {
+				p.IntentKey = key
+			}
+		}
+		tr.handleFinalize(p)
 	}
 }
 
@@ -1136,23 +2305,26 @@ func (m *Manager) onExperimentTaskClaimedLocked(ls *liveSwarm, rec *TaskRecord, 
 		u.worker = m.startExperimentWindow(ls, rec, mem)
 		u.missingWorker = u.missingWorker || u.worker == nil
 	}
-	tr.enqueue(expAsyncEvent{
-		kind: expEvClaim,
-		claim: &expClaimPayload{
-			Registry:        reg,
-			UnitKey:         swarmID + ":" + rec.Name,
-			SwarmID:         swarmID,
-			TaskName:        rec.Name,
-			MemberName:      memberName,
-			BucketID:        claimBucketID,
-			Now:             now,
-			QuotaPctAtClaim: quotaPctAtClaim,
-			Generation:      rec.Generation,
-			MemberEscRng:    escRung,
-			Bucket429Count:  claim429Count,
-			HasBucket:       hasBucket,
-		},
-	})
+	claimPayload := &expClaimPayload{
+		Registry:        reg,
+		UnitKey:         swarmID + ":" + rec.Name,
+		SwarmID:         swarmID,
+		TaskName:        rec.Name,
+		MemberName:      memberName,
+		BucketID:        claimBucketID,
+		Now:             now,
+		QuotaPctAtClaim: quotaPctAtClaim,
+		Generation:      rec.Generation,
+		MemberEscRng:    escRung,
+		Bucket429Count:  claim429Count,
+		HasBucket:       hasBucket,
+	}
+	if !tr.enqueue(expAsyncEvent{kind: expEvClaim, claim: claimPayload}) {
+		tr.recordOverflowClaim(claimPayload)
+		cCtx, cCancel := freshExperimentWriteCtx(nil)
+		_, _ = reg.EvalAllExperiments(cCtx, claimPayload.UnitKey)
+		cCancel()
+	}
 }
 
 // onExperimentTaskFinalizedLocked snapshots task outcome and available taper or
@@ -1271,6 +2443,8 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 		startedFallback = rec.CreatedAt.UTC()
 	}
 
+	explicitSourceKind, classifiedSourceKind := classifyTaskSourceKindLocked(ls, rec)
+	traceDigest := computeTaskTraceDigestLocked(swarmID, rec)
 	payload := &expFinalizePayload{
 		Registry:            reg,
 		Manager:             m,
@@ -1286,6 +2460,9 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 		CurLabel:            curLabel,
 		CurReq:              curReq,
 		Outcome:             normOutcome,
+		ExplicitSourceKind:  explicitSourceKind,
+		SourceKind:          classifiedSourceKind,
+		TraceDigest:         traceDigest,
 		BucketID:            bucketID,
 		FariScheduleSHA256:  decisions.ExperimentScheduleSHA256(),
 		StartedAtFallback:   startedFallback,
@@ -1436,12 +2613,145 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 	}
 
 	errCount := max(0, rec.InfraRetryCount) + max(0, compactErrSteps)
-	if normOutcome == "breach" || normOutcome == "incomplete" || rec.ReportOutcome == nex.WorkFailedSafely {
+	if normOutcome == "breach" || normOutcome == "incomplete" || normOutcome == "failed" || normOutcome == "failed_safely" ||
+		normOutcome == "timed_out" || normOutcome == "timeout" || normOutcome == "ttl_expired" || normOutcome == "idle_ttl_expired" ||
+		rec.ReportOutcome == nex.WorkFailedSafely {
 		if errCount == 0 {
 			errCount = 1
 		}
 	}
 	payload.ErrorCount = errCount
 
-	tr.enqueue(expAsyncEvent{kind: expEvFinalize, finalize: payload})
+	// Persist a replayable terminal intent keyed by (job_id, generation) BEFORE
+	// best-effort channel notification so queue saturation or crashes never drop
+	// terminal completion events.
+	intentKey, intentErr := tr.persistTerminalIntent(reg, payload)
+	payload.IntentKey = intentKey
+	if !tr.enqueue(expAsyncEvent{kind: expEvFinalize, finalize: payload}) || intentErr != nil {
+		tr.recordOverflowFinalize(payload)
+	}
+}
+
+func classifyTaskSourceKindLocked(ls *liveSwarm, rec *TaskRecord) (explicit, classified string) {
+	if rec != nil {
+		for _, tag := range rec.CapabilityTags {
+			lt := strings.ToLower(strings.TrimSpace(tag))
+			if strings.HasPrefix(lt, "source_kind:") {
+				if norm, ok := decisions.NormalizeCompletionSourceKind(strings.TrimPrefix(lt, "source_kind:")); ok {
+					return norm, norm
+				}
+			}
+			if norm, ok := decisions.NormalizeCompletionSourceKind(lt); ok {
+				return norm, norm
+			}
+		}
+		if sc := strings.ToLower(strings.TrimSpace(rec.Scope)); sc != "" {
+			for _, tok := range strings.FieldsFunc(sc, func(r rune) bool { return r == ' ' || r == ',' || r == ';' }) {
+				if strings.HasPrefix(tok, "source_kind:") {
+					if norm, ok := decisions.NormalizeCompletionSourceKind(strings.TrimPrefix(tok, "source_kind:")); ok {
+						return norm, norm
+					}
+				}
+			}
+		}
+	}
+	var goalHint string
+	if ls != nil && ls.aggregate.Hydrated() {
+		goalHint = ls.aggregate.Title() + " " + ls.aggregate.GoalPurpose()
+	}
+	var ownedPaths []string
+	var flagHint string
+	if rec != nil {
+		ownedPaths = rec.OwnedPaths
+		flagHint = rec.RequiredAgent + " " + rec.Scope
+	}
+	return "", decisions.ClassifyCompletionSourceKind("", flagHint, goalHint, ownedPaths)
+}
+
+func computeTaskTraceDigestLocked(swarmID string, rec *TaskRecord) string {
+	if rec != nil && strings.TrimSpace(rec.ReportHash) != "" {
+		return rec.ReportHash
+	}
+	var taskName string
+	var gen uint64
+	if rec != nil {
+		taskName = rec.Name
+		gen = rec.Generation
+	}
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s:%s:g%d", swarmID, taskName, gen)))
+	return "sha256:" + hex.EncodeToString(sum[:16])
+}
+
+func (m *Manager) buildFinalizePayloadLocked(ls *liveSwarm, rec *TaskRecord, cp *expClaimPayload, normOutcome string, autoReclaim bool, now time.Time) *expFinalizePayload {
+	if cp == nil {
+		return nil
+	}
+	taskName := cp.TaskName
+	if rec != nil && rec.Name != "" {
+		taskName = rec.Name
+	}
+	swarmID := cp.SwarmID
+	if ls != nil && ls.aggregate.Hydrated() && ls.aggregate.SwarmID() != "" {
+		swarmID = ls.aggregate.SwarmID()
+	}
+	explicitSK, classifiedSK := classifyTaskSourceKindLocked(ls, rec)
+	var gen uint64 = cp.Generation
+	if gen == 0 {
+		gen = 1
+	}
+	var (
+		errCount        int
+		costTier        string
+		role            string
+		startedFallback = cp.Now
+	)
+	if ls != nil && ls.aggregate.Hydrated() && cp.MemberName != "" {
+		if mem := ls.aggregate.Member(cp.MemberName); mem != nil {
+			role = mem.Role
+			costTier = mem.CostTier
+		}
+	}
+	if rec != nil {
+		if rec.Generation > 0 {
+			gen = rec.Generation
+		}
+		if rec.CostTier != "" {
+			costTier = rec.CostTier
+		}
+		errCount = max(0, rec.InfraRetryCount)
+		if rec.ClaimedAt != nil && !rec.ClaimedAt.IsZero() {
+			startedFallback = rec.ClaimedAt.UTC()
+		} else if !rec.CreatedAt.IsZero() {
+			startedFallback = rec.CreatedAt.UTC()
+		}
+	}
+	if normOutcome == "timed_out" || normOutcome == "incomplete" || normOutcome == "failed" {
+		if errCount == 0 {
+			errCount = 1
+		}
+	}
+	return &expFinalizePayload{
+		Registry:           cp.Registry,
+		Manager:            m,
+		UnitKey:            swarmID + ":" + taskName,
+		SwarmID:            swarmID,
+		TaskName:           taskName,
+		MemberName:         cp.MemberName,
+		Role:               role,
+		CostTier:           costTier,
+		Outcome:            normOutcome,
+		ExplicitSourceKind: explicitSK,
+		SourceKind:         classifiedSK,
+		TraceDigest:        computeTaskTraceDigestLocked(swarmID, rec),
+		BucketID:           cp.BucketID,
+		FariScheduleSHA256: decisions.ExperimentScheduleSHA256(),
+		StartedAtFallback:  startedFallback,
+		Now:                now,
+		Generation:         gen,
+		QuotaPctAtClaim:    cp.QuotaPctAtClaim,
+		Bucket429Count:     cp.Bucket429Count,
+		ErrorCount:         errCount,
+		Accepted:           normOutcome == "accept",
+		AutoReclaim:        autoReclaim,
+	}
 }

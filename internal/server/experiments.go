@@ -58,19 +58,27 @@ func (s *Server) refreshSwarmExperimentCache(ctx context.Context) {
 }
 
 type experimentUpsertReq struct {
-	ExperimentID  string                      `json:"experiment_id"`
-	FlagKey       string                      `json:"flag_key"`
-	Layer         string                      `json:"layer"`
-	LayerMode     string                      `json:"layer_mode"`
-	Salt          string                      `json:"salt"`
-	State         string                      `json:"state"`
-	Description   string                      `json:"description"`
-	Owner         string                      `json:"owner"`
-	PrimaryMetric string                      `json:"primary_metric"`
-	Config        *decisions.ExperimentConfig `json:"config"`
-	BucketStart   *int                        `json:"bucket_start"`
-	BucketEnd     *int                        `json:"bucket_end"`
-	TreatmentPct  int                         `json:"treatment_pct"`
+	ExperimentID      string                      `json:"experiment_id"`
+	FlagKey           string                      `json:"flag_key"`
+	Layer             string                      `json:"layer"`
+	LayerMode         string                      `json:"layer_mode"`
+	Salt              string                      `json:"salt"`
+	State             string                      `json:"state"`
+	Description       string                      `json:"description"`
+	Owner             string                      `json:"owner"`
+	PrimaryMetric     string                      `json:"primary_metric"`
+	ManagedBy         string                      `json:"managed_by"`
+	Creator           string                      `json:"creator"`
+	PolicyRev         string                      `json:"policy_rev"`
+	AllowedSourceKind string                      `json:"allowed_source_kind"`
+	RolloutStage      string                      `json:"rollout_stage"`
+	Config            *decisions.ExperimentConfig `json:"config"`
+	BucketStart       *int                        `json:"bucket_start"`
+	BucketEnd         *int                        `json:"bucket_end"`
+	MaxCostUSD        float64                     `json:"max_cost_usd"`
+	MaxDurationSec    int64                       `json:"max_duration_sec"`
+	MaxTrials         int                         `json:"max_trials"`
+	TreatmentPct      int                         `json:"treatment_pct"`
 }
 
 type experimentEpochBumpReq struct {
@@ -252,9 +260,14 @@ func (s *Server) handleTelemetryExperimentsList(w http.ResponseWriter, r *http.R
 		writeExperimentStoreErr(w, "experiments_list_epoch", err)
 		return
 	}
+	policies, pErr := st.ListExperimentPolicies(r.Context())
+	if pErr != nil {
+		policies = map[string]decisions.ExperimentManagementPolicy{}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"experiments":   nonNilSlice(exps),
 		"current_epoch": curEpoch,
+		"policies":      policies,
 	})
 }
 
@@ -262,6 +275,10 @@ func (s *Server) handleTelemetryExperimentsUpsert(w http.ResponseWriter, r *http
 	var req experimentUpsertReq
 	if err := decodeExperimentJSONBody(r, &req, false); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(req.ExperimentID), "completions") {
+		writeErr(w, http.StatusBadRequest, "experiment_id \"completions\" is reserved")
 		return
 	}
 	bucketStart, bucketEnd := 0, 100
@@ -304,13 +321,54 @@ func (s *Server) handleTelemetryExperimentsUpsert(w http.ResponseWriter, r *http
 		writeErr(w, http.StatusServiceUnavailable, "experiment store unavailable")
 		return
 	}
-	saved, err := st.UpsertExperiment(r.Context(), spec)
+	var (
+		saved       *decisions.ExperimentSpec
+		savedPolicy *decisions.ExperimentManagementPolicy
+	)
+	hasPolicyMeta := strings.TrimSpace(req.ManagedBy) != "" ||
+		strings.TrimSpace(req.Creator) != "" ||
+		strings.TrimSpace(req.PolicyRev) != "" ||
+		strings.TrimSpace(req.AllowedSourceKind) != "" ||
+		strings.TrimSpace(req.RolloutStage) != "" ||
+		req.MaxTrials > 0 || req.MaxCostUSD > 0 || req.MaxDurationSec > 0
+	if hasPolicyMeta {
+		pol := decisions.ExperimentManagementPolicy{
+			ExperimentID:      spec.ID,
+			ManagedBy:         req.ManagedBy,
+			Creator:           req.Creator,
+			PolicyRev:         req.PolicyRev,
+			AllowedSourceKind: req.AllowedSourceKind,
+			RolloutStage:      req.RolloutStage,
+			MaxTrials:         req.MaxTrials,
+			MaxCostUSD:        req.MaxCostUSD,
+			MaxDurationSec:    req.MaxDurationSec,
+		}
+		saved, savedPolicy, err = st.UpsertManagedExperiment(r.Context(), spec, pol)
+		if err == nil && strings.TrimSpace(req.RolloutStage) != "" {
+			stageActor := firstNonEmpty(strings.TrimSpace(req.Creator), savedPolicy.Creator, saved.Owner)
+			stageRef := firstNonEmpty(strings.TrimSpace(req.PolicyRev), savedPolicy.PolicyRev)
+			savedPolicy, err = st.RecordExperimentRolloutStage(r.Context(), saved.ID, decisions.ExperimentRolloutReceipt{
+				Stage:        req.RolloutStage,
+				Status:       "confirmed",
+				Actor:        stageActor,
+				Reference:    stageRef,
+				TreatmentPct: saved.TreatmentPct,
+				RuntimeEpoch: saved.RuntimeEpoch,
+			})
+		}
+	} else {
+		saved, err = st.UpsertExperiment(r.Context(), spec)
+	}
 	if err != nil {
 		writeExperimentStoreErr(w, "experiments_upsert", err)
 		return
 	}
 	s.refreshSwarmExperimentCache(r.Context())
-	writeJSON(w, http.StatusCreated, map[string]any{"experiment": saved})
+	resp := map[string]any{"experiment": saved}
+	if savedPolicy != nil {
+		resp["policy"] = savedPolicy
+	}
+	writeJSON(w, http.StatusCreated, resp)
 }
 
 func (s *Server) handleTelemetryExperimentEpochsList(w http.ResponseWriter, r *http.Request) {
@@ -392,6 +450,10 @@ func (s *Server) handleTelemetryExperimentGet(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusBadRequest, "experiment id is required")
 		return
 	}
+	if strings.EqualFold(id, "completions") {
+		s.handleTelemetryExperimentsCompletions(w, r)
+		return
+	}
 	limit := defaultExperimentTransLimit
 	if rawLimit := strings.TrimSpace(r.URL.Query().Get("limit")); rawLimit != "" {
 		n, err := strconv.Atoi(rawLimit)
@@ -441,14 +503,98 @@ func (s *Server) handleTelemetryExperimentGet(w http.ResponseWriter, r *http.Req
 		writeExperimentStoreErr(w, "experiments_get_epoch", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	pol, _ := st.GetExperimentPolicy(ctx, id)
+	_, openGaps, _ := st.HasOpenTelemetryGaps(ctx, id)
+	resp := map[string]any{
 		"experiment":           exp,
 		"stats":                stats,
 		"evaluation":           eval,
 		"transitions":          nonNilSlice(transitions),
 		"current_epoch":        curEpoch,
+		"open_gaps":            openGaps,
 		"fari_schedule_sha256": decisions.ExperimentScheduleSHA256(),
+	}
+	if pol != nil {
+		resp["policy"] = pol
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func (s *Server) handleTelemetryExperimentsCompletions(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	var (
+		sinceSeq  int64
+		useCursor bool
+	)
+	if rawSince := strings.TrimSpace(q.Get("since_seq")); rawSince != "" {
+		n, err := strconv.ParseInt(rawSince, 10, 64)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, "since_seq must be a non-negative integer")
+			return
+		}
+		sinceSeq = n
+	} else if strings.TrimSpace(q.Get("cursor")) != "" {
+		useCursor = true
+	}
+
+	limit := 100
+	if rawLimit := strings.TrimSpace(q.Get("limit")); rawLimit != "" {
+		n, err := strconv.Atoi(rawLimit)
+		if err != nil || n < 0 {
+			writeErr(w, http.StatusBadRequest, "limit must be a non-negative integer")
+			return
+		}
+		if n > 0 {
+			limit = min(n, 1000)
+		}
+	}
+
+	sourceKind := strings.TrimSpace(q.Get("source_kind"))
+	if sourceKind != "" {
+		norm, ok := decisions.NormalizeCompletionSourceKind(sourceKind)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("invalid source_kind %q", sourceKind))
+			return
+		}
+		sourceKind = norm
+	}
+	cursorName := strings.TrimSpace(q.Get("cursor"))
+	if cursorName == "" {
+		cursorName = "default"
+	}
+
+	st, owned, err := s.resolveExperimentStore(false)
+	if err != nil {
+		writeExperimentStoreErr(w, "experiments_completions_open", err)
+		return
+	}
+	if owned != nil {
+		defer func() { _ = owned.Close() }()
+	}
+	if st == nil {
+		writeJSON(w, http.StatusOK, decisions.ExperimentCompletionFeedPage{
+			Events:     []decisions.ExperimentCompletionEvent{},
+			CursorName: cursorName,
+			SourceKind: sourceKind,
+			SinceSeq:   sinceSeq,
+			NextSeq:    sinceSeq,
+		})
+		return
+	}
+
+	page, err := st.ListExperimentCompletions(r.Context(), decisions.ExperimentCompletionFilter{
+		SourceKind:   sourceKind,
+		ExperimentID: strings.TrimSpace(q.Get("experiment_id")),
+		CursorName:   cursorName,
+		SinceSeq:     sinceSeq,
+		Limit:        limit,
+		UseCursor:    useCursor,
 	})
+	if err != nil {
+		writeExperimentStoreErr(w, "experiments_completions_list", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, page)
 }
 
 func recordManualTransitionAudit(parentCtx context.Context, st *decisions.Store, tr decisions.ExperimentTransition) (*decisions.ExperimentTransition, error) {

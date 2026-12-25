@@ -2,10 +2,15 @@ package swarm
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
@@ -512,4 +517,1317 @@ func TestExperimentHooks_ConcurrentFlushAndHookSafety(t *testing.T) {
 	trials, err := reg.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: "exp-conc"})
 	noErr(t, err, "ListExperimentTrials exp-conc")
 	wantEq(t, len(trials), numWorkers, "all concurrent tasks must record exactly 1 trial each")
+}
+
+func TestExperimentFeed_EveryJobAndNoRawUserContent(t *testing.T) {
+	h, _, _ := newTaperTestHarness(t, nil)
+	runner := newTestJevRunner(t, &taperTestTransport{})
+	h.mgr.SetJevRunner(runner)
+	reg := h.mgr.ExperimentRegistry()
+	ctx := context.Background()
+
+	// Two active experiments for multi-experiment single-planning-event check.
+	for _, id := range []string{"exp-feed-a", "exp-feed-b"} {
+		_, err := reg.UpsertExperiment(ctx, decisions.ExperimentSpec{
+			ID:           id,
+			FlagKey:      "ada." + id,
+			Layer:        id,
+			LayerMode:    decisions.LayerModeOrthogonal,
+			TreatmentPct: 100,
+			State:        decisions.ExperimentStateRunning,
+		})
+		noErr(t, err, "upsert "+id)
+	}
+
+	rawSecret := "RAW_USER_PROMPT_PII_DO_NOT_LEAK_TO_FEED"
+	f := h.initSwarm("conv-coord-feed-all", "Ada Product Eval", rawSecret, func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
+	})
+	w1 := spawnTaperable(f, "w1", "pro-next")
+	spawnParked(f, "v1", RoleVerifier, "opus-high")
+
+	// 1. Multi-experiment product job (accepted).
+	f.task("t-prod-multi", rawSecret, func(r *CreateTaskRequest) {
+		r.Scope = "source_kind:product"
+	})
+	f.claim("t-prod-multi", "w1")
+	f.report(w1.Name, "t-prod-multi", rawSecret)
+	f.review("v1", "t-prod-multi", false, "ok")
+	f.resolve("t-prod-multi", "accept", "ok")
+
+	// 2. Cancelled coding job via real CancelTask.
+	f.task("t-cancel-code", "Implement module", func(r *CreateTaskRequest) {
+		r.Scope = "source_kind:coding"
+		r.OwnedPaths = []string{"pkg/mod.go"}
+	})
+	f.claim("t-cancel-code", "w1")
+	_, cancelErr := h.mgr.CancelTask(CancelTaskRequest{
+		SwarmID:      f.id,
+		CallerConvID: f.coordConv,
+		TaskName:     "t-cancel-code",
+		Reason:       "operator cancelled",
+	})
+	noErr(t, cancelErr, "CancelTask")
+
+	// 3. Timed-out eval job via idle TTL / timeout reason.
+	f.task("t-timeout-eval", "Run benchmark suite", func(r *CreateTaskRequest) {
+		r.Scope = "source_kind:eval"
+	})
+	f.claim("t-timeout-eval", "w1")
+	ls := f.live()
+	ls.mu.Lock()
+	h.mgr.onExperimentTaskFinalizedLocked(ls, ls.aggregate.Task("t-timeout-eval"), w1.Name, "timed_out", false)
+	ls.mu.Unlock()
+
+	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments")
+
+	// Verify durable completion events without active experiments still work (ordinary job).
+	fOrd := h.initSwarm("conv-coord-feed-ord", "Ordinary Docs", "Document release", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
+	})
+	wOrd := spawnTaperable(fOrd, "w1", "pro-next")
+	vOrd := spawnParked(fOrd, "v1", RoleVerifier, "opus-high")
+	// Pause both active experiments so t-ordinary runs as an ordinary unenrolled job.
+	_, err := reg.SetExperimentState(ctx, "exp-feed-a", decisions.ExperimentStatePaused)
+	noErr(t, err, "pause exp-feed-a")
+	_, err = reg.SetExperimentState(ctx, "exp-feed-b", decisions.ExperimentStatePaused)
+	noErr(t, err, "pause exp-feed-b")
+	fOrd.task("t-ordinary-doc", "Write guide", func(r *CreateTaskRequest) {
+		r.Scope = "source_kind:doc"
+	})
+	fOrd.claim("t-ordinary-doc", wOrd.Name)
+	fOrd.report(wOrd.Name, "t-ordinary-doc", "done")
+	fOrd.review(vOrd.Name, "t-ordinary-doc", false, "ok")
+	fOrd.resolve("t-ordinary-doc", "accept", "ok")
+	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments ordinary")
+
+	allPage, err := reg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{Limit: 50})
+	noErr(t, err, "ListExperimentCompletions")
+	wantEq(t, len(allPage.Events), 4, "expected 4 durable completion events across ordinary/accepted/cancelled/timed_out")
+
+	rawJSON, mErr := json.Marshal(allPage)
+	noErr(t, mErr, "marshal completions page")
+	wantTrue(t, !strings.Contains(string(rawJSON), rawSecret), "completion feed must contain zero raw user content")
+
+	byTask := make(map[string]decisions.ExperimentCompletionEvent, len(allPage.Events))
+	for _, ev := range allPage.Events {
+		byTask[ev.TaskName] = ev
+	}
+	prodEv := byTask["t-prod-multi"]
+	wantEq(t, prodEv.SourceKind, decisions.CompletionSourceProduct, "product source_kind")
+	wantEq(t, len(prodEv.ExperimentIDs), 2, "single planning event captures both experiment IDs")
+	wantTrue(t, prodEv.PlanningEvent && prodEv.Accepted && prodEv.TelemetryComplete, "prodEv flags")
+
+	wantEq(t, byTask["t-cancel-code"].SourceKind, decisions.CompletionSourceCoding, "coding source_kind")
+	wantEq(t, byTask["t-cancel-code"].TerminalStatus, "cancelled", "cancelled status")
+
+	wantEq(t, byTask["t-timeout-eval"].SourceKind, decisions.CompletionSourceEval, "eval source_kind")
+	wantEq(t, byTask["t-timeout-eval"].TerminalStatus, "timed_out", "timed_out status")
+
+	wantEq(t, byTask["t-ordinary-doc"].SourceKind, decisions.CompletionSourceDoc, "doc source_kind")
+	wantEq(t, byTask["t-ordinary-doc"].Cohort, "ordinary", "ordinary cohort")
+	wantTrue(t, !byTask["t-ordinary-doc"].HasExposure, "ordinary job has HasExposure=false")
+
+	// Source kind filter must isolate product vs non-product.
+	prodOnly, err := reg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{SourceKind: decisions.CompletionSourceProduct})
+	noErr(t, err, "ListExperimentCompletions product")
+	wantEq(t, len(prodOnly.Events), 1, "product filter isolates non-product jobs")
+	wantEq(t, prodOnly.Events[0].TaskName, "t-prod-multi", "product filter returned t-prod-multi")
+}
+
+func TestExperimentFeed_TrialErrorRetainsGapRetriesAndNeverPromotesIncomplete(t *testing.T) {
+	h, _, _ := newTaperTestHarness(t, nil)
+	runner := newTestJevRunner(t, &taperTestTransport{})
+	h.mgr.SetJevRunner(runner)
+	reg := h.mgr.ExperimentRegistry()
+	ctx := context.Background()
+
+	_, _, err := reg.UpsertManagedExperiment(ctx, decisions.ExperimentSpec{
+		ID:            "exp-retry-gap",
+		FlagKey:       "ada.retry_gap",
+		Layer:         "retry",
+		LayerMode:     decisions.LayerModeOrthogonal,
+		TreatmentPct:  10,
+		State:         decisions.ExperimentStateRunning,
+		PrimaryMetric: "accept_rate",
+		Config: decisions.ExperimentConfig{
+			MinTrialsPerArm: 1,
+			RampSteps:       []int{10, 25, 50, 75, 100},
+		},
+	}, decisions.ExperimentManagementPolicy{
+		ManagedBy:         decisions.ExperimentManagedByTatrix,
+		Creator:           "tatrix",
+		PolicyRev:         "rev-retry",
+		AllowedSourceKind: decisions.CompletionSourceProduct,
+	})
+	noErr(t, err, "UpsertManagedExperiment")
+
+	tr := h.mgr.ensureExperimentTracker()
+	wantTrue(t, tr != nil, "expected tracker")
+	failErr := errors.New("injected sqlite write failure")
+	var injectFail atomicBool
+	injectFail.Store(true)
+	tr.setOnBeforeRecordTrial(func(trial decisions.ExperimentTrial) error {
+		if injectFail.Load() {
+			return failErr
+		}
+		return nil
+	})
+	t.Cleanup(func() { tr.setOnBeforeRecordTrial(nil) })
+
+	f := h.initSwarm("conv-coord-retry-gap", "Ada Retry Gap", "Test partial write", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
+	})
+	w1 := spawnTaperable(f, "w1", "pro-next")
+	v1 := spawnParked(f, "v1", RoleVerifier, "opus-high")
+	f.task("t-gap", "Task hitting write fault", func(r *CreateTaskRequest) {
+		r.Scope = "source_kind:product"
+	})
+	f.claim("t-gap", w1.Name)
+	f.report(w1.Name, "t-gap", "ok")
+	f.review(v1.Name, "t-gap", false, "ok")
+	f.resolve("t-gap", "accept", "ok")
+
+	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments while failing")
+
+	// Gap must be retained with durable retry payload, completion withheld ("publish only after persistence"), and experiment must NOT promote.
+	hasGap, count, gErr := reg.HasOpenTelemetryGaps(ctx, "exp-retry-gap")
+	noErr(t, gErr, "HasOpenTelemetryGaps")
+	wantTrue(t, hasGap && count == 1, "expected 1 retained gap after RecordExperimentTrial failure")
+	openGaps, lErr := reg.ListOpenExperimentGaps(ctx, "exp-retry-gap", 10)
+	noErr(t, lErr, "ListOpenExperimentGaps")
+	wantEq(t, len(openGaps), 1, "1 open gap row")
+	wantTrue(t, strings.TrimSpace(openGaps[0].PayloadJSON) != "", "durable gap must retain replayable PayloadJSON for restart recovery")
+	prePage, err := reg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: "exp-retry-gap"})
+	noErr(t, err, "ListExperimentCompletions before retry")
+	wantEq(t, len(prePage.Events), 0, "completion must not publish before failed trial recovers")
+	expBefore, err := reg.GetExperiment(ctx, "exp-retry-gap")
+	noErr(t, err, "GetExperiment before retry")
+	wantEq(t, expBefore.TreatmentPct, 10, "must not promote on incomplete telemetry")
+
+	// Clear fault and flush: retry commits missing trial, resolves gap, and publishes completion.
+	injectFail.Store(false)
+	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments after clearing fault")
+
+	hasGapAfter, _, gErr2 := reg.HasOpenTelemetryGaps(ctx, "exp-retry-gap")
+	noErr(t, gErr2, "HasOpenTelemetryGaps after retry")
+	wantTrue(t, !hasGapAfter, "gap should resolve on retry")
+	trials, err := reg.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: "exp-retry-gap"})
+	noErr(t, err, "ListExperimentTrials after retry")
+	wantEq(t, len(trials), 1, "retried trial must be persisted")
+	postPage, err := reg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: "exp-retry-gap"})
+	noErr(t, err, "ListExperimentCompletions after retry")
+	wantEq(t, len(postPage.Events), 1, "completion published once trial persisted cleanly")
+}
+
+type atomicBool struct {
+	mu sync.Mutex
+	v  bool
+}
+
+func (b *atomicBool) Store(v bool) { b.mu.Lock(); b.v = v; b.mu.Unlock() }
+func (b *atomicBool) Load() bool   { b.mu.Lock(); defer b.mu.Unlock(); return b.v }
+
+func newTestJevRunnerAtDB(t *testing.T, dbPath string) *decisions.ShadowRunner {
+	t.Helper()
+	cfg := decisions.DefaultConfig(filepath.Dir(dbPath))
+	cfg.Mode = decisions.ModeShadow
+	cfg.DBPath = dbPath
+	cfg.Transport = &taperTestTransport{}
+	cfg.MaxQPS = -1
+	cfg.MaxConcurrency = 2
+	cfg.QueueCap = 512
+	cfg.ABSampleRate = 0.20
+	cfg.CallTimeout = 2 * time.Second
+	r, err := decisions.NewShadowRunner(cfg)
+	noErr(t, err, "NewShadowRunnerAtDB")
+	t.Cleanup(func() { _ = r.Close() })
+	return r
+}
+
+func seedRampReadyExperiment(t *testing.T, ctx context.Context, reg *decisions.ExperimentRegistry, expID, flagKey string) {
+	t.Helper()
+	_, _, err := reg.UpsertManagedExperiment(ctx, decisions.ExperimentSpec{
+		ID:            expID,
+		FlagKey:       flagKey,
+		Layer:         expID,
+		LayerMode:     decisions.LayerModeOrthogonal,
+		TreatmentPct:  50,
+		State:         decisions.ExperimentStateRunning,
+		PrimaryMetric: "accept_rate",
+		Config: decisions.ExperimentConfig{
+			MinTrialsPerArm: 10,
+			RampSteps:       []int{10, 25, 50, 75, 100},
+			MSPRTTau:        0.05,
+		},
+	}, decisions.ExperimentManagementPolicy{
+		ManagedBy:         decisions.ExperimentManagedByTatrix,
+		Creator:           "tatrix",
+		PolicyRev:         "rev-durability",
+		AllowedSourceKind: decisions.CompletionSourceProduct,
+	})
+	noErr(t, err, "UpsertManagedExperiment "+expID)
+
+	nowNs := time.Now().UTC().UnixNano()
+	var ctrlKeys, treatKeys []string
+	for idx := 0; len(ctrlKeys) < 20 || len(treatKeys) < 20; idx++ {
+		uk := fmt.Sprintf("seed-%s:u-%d", expID, idx)
+		b := decisions.HashExperimentBucket(expID, uk)
+		if b < 50 && len(treatKeys) < 20 {
+			treatKeys = append(treatKeys, uk)
+		} else if b >= 50 && len(ctrlKeys) < 20 {
+			ctrlKeys = append(ctrlKeys, uk)
+		}
+	}
+	for i, uk := range ctrlKeys {
+		res, eErr := reg.EvalExperiment(ctx, flagKey, uk)
+		noErr(t, eErr, "EvalExperiment seed control")
+		wantEq(t, res.Arm, decisions.ArmControl, "seed control arm")
+		noErr(t, reg.RecordExperimentTrial(ctx, decisions.ExperimentTrial{
+			TrialID:       fmt.Sprintf("%s:seed-ctrl:%d", expID, i),
+			UnitKey:       uk,
+			ExperimentID:  expID,
+			StageAtNs:     res.StageAtNs,
+			TreatmentPct:  50,
+			Arm:           decisions.ArmControl,
+			Mode:          decisions.ExperimentStateRunning,
+			SwarmID:       "seed-ctrl",
+			TaskName:      fmt.Sprintf("t-c-%d", i),
+			Accepted:      i < 6,
+			Gen1Accepted:  i < 6,
+			CostUSD:       0.10,
+			CostValid:     true,
+			DurationMs:    100,
+			StartedAtNs:   nowNs - 2000,
+			CompletedAtNs: nowNs - 1000,
+			CreatedAtNs:   nowNs - 1000,
+		}), "seed control trial")
+	}
+	for i, uk := range treatKeys {
+		res, eErr := reg.EvalExperiment(ctx, flagKey, uk)
+		noErr(t, eErr, "EvalExperiment seed treatment")
+		wantEq(t, res.Arm, decisions.ArmTreatment, "seed treatment arm")
+		noErr(t, reg.RecordExperimentTrial(ctx, decisions.ExperimentTrial{
+			TrialID:       fmt.Sprintf("%s:seed-treat:%d", expID, i),
+			UnitKey:       uk,
+			ExperimentID:  expID,
+			StageAtNs:     res.StageAtNs,
+			TreatmentPct:  50,
+			Arm:           decisions.ArmTreatment,
+			Mode:          decisions.ExperimentStateRunning,
+			SwarmID:       "seed-treat",
+			TaskName:      fmt.Sprintf("t-t-%d", i),
+			Accepted:      true,
+			Gen1Accepted:  true,
+			CostUSD:       0.10,
+			CostValid:     true,
+			DurationMs:    100,
+			StartedAtNs:   nowNs - 2000,
+			CompletedAtNs: nowNs - 1000,
+			CreatedAtNs:   nowNs - 1000,
+		}), "seed treatment trial")
+	}
+}
+
+func pickTreatmentTaskName(t *testing.T, expID, swarmID, prefix string, pct int) string {
+	t.Helper()
+	for i := 0; i < 2000; i++ {
+		cand := fmt.Sprintf("%s-%d", prefix, i)
+		if decisions.HashExperimentBucket(expID, swarmID+":"+cand) < pct {
+			return cand
+		}
+	}
+	t.Fatalf("could not find task name hashing to treatment (<%d) for %s", pct, expID)
+	return ""
+}
+
+func countTaskCompletions(events []decisions.ExperimentCompletionEvent, swarmID, taskName string) (int, decisions.ExperimentCompletionEvent) {
+	var (
+		n    int
+		last decisions.ExperimentCompletionEvent
+	)
+	for _, ev := range events {
+		if ev.SwarmID == swarmID && ev.TaskName == taskName {
+			n++
+			last = ev
+		}
+	}
+	return n, last
+}
+
+func countTaskTrials(trials []decisions.ExperimentTrial, swarmID, taskName string) (int, decisions.ExperimentTrial) {
+	var (
+		n    int
+		last decisions.ExperimentTrial
+	)
+	for _, tr := range trials {
+		if tr.SwarmID == swarmID && tr.TaskName == taskName {
+			n++
+			last = tr
+		}
+	}
+	return n, last
+}
+
+func TestExperimentFeed_SaturatedQueueDropsClaimAndFinalizeRecoversOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		crash bool
+	}{
+		{name: "drain_after_saturation", crash: false},
+		{name: "crash_while_saturated_startup_replay", crash: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			dbPath := filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+
+			tls := newTaperTestLS()
+			mgr1 := newCascadeMgr(t, tls)
+			runner1 := newTestJevRunnerAtDB(t, dbPath)
+			mgr1.SetJevRunner(runner1)
+			reg1 := mgr1.ExperimentRegistry()
+			wantTrue(t, reg1 != nil, "expected ExperimentRegistry")
+
+			// Upsert an isolated blocker experiment FIRST and claim t-blocker before exp-sat exists
+			// so t-blocker never enrolls in or contaminates exp-sat.
+			_, err := reg1.UpsertExperiment(ctx, decisions.ExperimentSpec{
+				ID:           "exp-blocker",
+				FlagKey:      "ada.blocker",
+				Layer:        "blocker",
+				LayerMode:    decisions.LayerModeOrthogonal,
+				TreatmentPct: 100,
+				State:        decisions.ExperimentStateRunning,
+			})
+			noErr(t, err, "upsert exp-blocker")
+
+			h1 := &testHarness{t: t, ctx: ctx, ls: tls.testFakeLS, mgr: mgr1}
+			f := h1.initSwarm("conv-coord-sat-"+tc.name, "Ada Saturation", "Verify saturated queue durability", func(r *InitSwarmRequest) {
+				r.AutoDispatch = boolPtr(false)
+				r.AutoSettle = false
+				r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
+			})
+			w1 := spawnTaperable(f, "w1", "pro-next")
+			v1 := spawnParked(f, "v1", RoleVerifier, "opus-high")
+
+			f.task("t-blocker", "Blocker task", func(r *CreateTaskRequest) {
+				r.Scope = "source_kind:eval"
+			})
+			f.claim("t-blocker", w1.Name)
+			noErr(t, mgr1.FlushExperiments(ctx), "FlushExperiments after blocker claim")
+
+			// Now seed the ramp-ready Tatrix experiment (must NOT enroll already-claimed t-blocker).
+			const expID = "exp-sat"
+			seedRampReadyExperiment(t, ctx, reg1, expID, "ada.sat")
+
+			tr1 := mgr1.ensureExperimentTracker()
+			wantTrue(t, tr1 != nil, "expected tracker")
+
+			blockerEntered := make(chan struct{})
+			releaseWorker := make(chan struct{})
+			var enterOnce, releaseOnce sync.Once
+			release := func() {
+				releaseOnce.Do(func() { close(releaseWorker) })
+			}
+			t.Cleanup(func() {
+				tr1.setOnBeforeRecordTrial(nil)
+				release()
+			})
+			tr1.setOnBeforeRecordTrial(func(trial decisions.ExperimentTrial) error {
+				if trial.ExperimentID == "exp-blocker" {
+					enterOnce.Do(func() { close(blockerEntered) })
+					<-releaseWorker
+				}
+				return nil
+			})
+
+			// Settle t-blocker so tr1.run() parks deterministically inside beforeRecordTrial.
+			f.report(w1.Name, "t-blocker", "ok")
+			f.review(v1.Name, "t-blocker", false, "ok")
+			f.resolve("t-blocker", "accept", "ok")
+			select {
+			case <-blockerEntered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timed out waiting for experimentTracker worker to block")
+			}
+
+			// Saturate tr1.events completely to capacity (4096).
+			for len(tr1.events) < cap(tr1.events) {
+				tr1.events <- expAsyncEvent{kind: expEvPersistSticky}
+			}
+			wantEq(t, len(tr1.events), cap(tr1.events), "queue must be completely saturated")
+
+			satTask := pickTreatmentTaskName(t, expID, f.id, "t-sat", 50)
+			f.task(satTask, "Saturated queue task", func(r *CreateTaskRequest) {
+				r.Scope = "source_kind:product"
+			})
+
+			droppedBefore := tr1.dropped.Load()
+			// Both claim AND finalize arrive while tr1.events is completely full, so BOTH drop.
+			f.claim(satTask, w1.Name)
+			f.report(w1.Name, satTask, "ok")
+			f.review(v1.Name, satTask, false, "ok")
+			f.resolve(satTask, "accept", "ok")
+			droppedAfter := tr1.dropped.Load()
+			wantTrue(t, droppedAfter >= droppedBefore+2, "both claim and finalize notifications must have dropped on full channel (before=%d after=%d)", droppedBefore, droppedAfter)
+
+			// Mid-saturation invariants (before any drain or restart):
+			// durable intent exists, completion not yet published, premature evaluation blocked!
+			intentsMid, iErr := reg1.ListPendingTerminalIntents(ctx, 20)
+			noErr(t, iErr, "ListPendingTerminalIntents mid-saturation")
+			foundIntent := false
+			for _, it := range intentsMid {
+				if it.SwarmID == f.id && it.TaskName == satTask && !it.Acknowledged {
+					foundIntent = true
+					break
+				}
+			}
+			wantTrue(t, foundIntent, "expected durable unacknowledged terminal intent for %s during saturation", satTask)
+
+			midPage, pErr := reg1.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expID})
+			noErr(t, pErr, "ListExperimentCompletions mid-saturation")
+			midCnt, _ := countTaskCompletions(midPage.Events, f.id, satTask)
+			wantEq(t, midCnt, 0, "completion must not exist before replay")
+
+			hasGapMid, _, gErr := reg1.HasOpenTelemetryGaps(ctx, expID)
+			noErr(t, gErr, "HasOpenTelemetryGaps mid-saturation")
+			wantTrue(t, hasGapMid, "unacknowledged durable intent must block premature evaluation")
+
+			midEval, eErr := reg1.EvaluateExperiment(ctx, expID, time.Now().UTC())
+			noErr(t, eErr, "EvaluateExperiment mid-saturation")
+			wantEq(t, midEval.Action, decisions.ExperimentActionHold, "mid-saturation evaluation must Hold")
+			wantEq(t, midEval.Reason, "incomplete_telemetry_gap", "mid-saturation hold reason")
+
+			midTrs, sErr := reg1.EvaluateScopedExperiments(ctx, []string{expID}, decisions.CompletionSourceProduct, "premature-check", time.Now().UTC())
+			noErr(t, sErr, "EvaluateScopedExperiments mid-saturation")
+			wantEq(t, len(midTrs), 0, "no premature promotion during saturation")
+			expMid, gxErr := reg1.GetExperiment(ctx, expID)
+			noErr(t, gxErr, "GetExperiment mid-saturation")
+			wantEq(t, expMid.TreatmentPct, 50, "experiment must stay at 50% before publication")
+
+			var (
+				verifyReg *decisions.ExperimentRegistry
+				verifyMgr *Manager
+			)
+			if !tc.crash {
+				tr1.setOnBeforeRecordTrial(nil)
+				release()
+				noErr(t, mgr1.FlushExperiments(ctx), "FlushExperiments after saturation drain")
+				verifyReg = reg1
+				verifyMgr = mgr1
+			} else {
+				// Simulate abrupt crash while saturated: abort tracker without draining queued events.
+				tr1.aborted.Store(true)
+				tr1.setOnBeforeRecordTrial(nil)
+				release()
+				tr1.crashForTest()
+				mgr1.Close()
+				_ = runner1.Close()
+
+				// Start a brand-new Manager + ShadowRunner on the same SQLite DB (zero new tasks).
+				tls2 := newTaperTestLS()
+				mgr2 := newCascadeMgr(t, tls2)
+				runner2 := newTestJevRunnerAtDB(t, dbPath)
+				mgr2.SetJevRunner(runner2)
+				noErr(t, mgr2.FlushExperiments(ctx), "FlushExperiments after restart startup replay")
+				verifyReg = mgr2.ExperimentRegistry()
+				verifyMgr = mgr2
+			}
+
+			// Verify exactly one completion, one trial, zero open gaps/intents, and legitimate post-publish ramp.
+			postPage, err := verifyReg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expID})
+			noErr(t, err, "ListExperimentCompletions post-recovery")
+			compCnt, compEv := countTaskCompletions(postPage.Events, f.id, satTask)
+			wantEq(t, compCnt, 1, "must recover exactly one completion event after losing both notifications")
+			wantTrue(t, compEv.Accepted && compEv.TelemetryComplete, "recovered completion event flags")
+
+			postTrials, err := verifyReg.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: expID})
+			noErr(t, err, "ListExperimentTrials post-recovery")
+			trialCnt, trialRow := countTaskTrials(postTrials, f.id, satTask)
+			wantEq(t, trialCnt, 1, "must persist exactly one trial row")
+			wantEq(t, trialRow.Arm, decisions.ArmTreatment, "must preserve claim-time sticky arm")
+
+			hasGapAfter, gapCntAfter, err := verifyReg.HasOpenTelemetryGaps(ctx, expID)
+			noErr(t, err, "HasOpenTelemetryGaps post-recovery")
+			wantTrue(t, !hasGapAfter && gapCntAfter == 0, "all gaps/intents must be resolved after publication")
+
+			remIntents, err := verifyReg.ListPendingTerminalIntents(ctx, 20)
+			noErr(t, err, "ListPendingTerminalIntents post-recovery")
+			for _, it := range remIntents {
+				wantTrue(t, !(it.SwarmID == f.id && it.TaskName == satTask), "recovered intent must be acknowledged")
+			}
+
+			expAfter, err := verifyReg.GetExperiment(ctx, expID)
+			noErr(t, err, "GetExperiment post-recovery")
+			wantEq(t, expAfter.TreatmentPct, 75, "experiment should legitimately ramp 50->75% only after publication")
+
+			// Idempotency check: second flush must still leave exactly one completion with identical Seq & EventID.
+			noErr(t, verifyMgr.FlushExperiments(ctx), "second FlushExperiments idempotency")
+			idemPage, err := verifyReg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expID})
+			noErr(t, err, "ListExperimentCompletions idempotency")
+			idemCnt, idemEv := countTaskCompletions(idemPage.Events, f.id, satTask)
+			wantEq(t, idemCnt, 1, "idempotent replay must not duplicate completion")
+			wantEq(t, idemEv.Seq, compEv.Seq, "idempotent completion seq unchanged")
+			wantEq(t, idemEv.EventID, compEv.EventID, "idempotent completion event_id unchanged")
+		})
+	}
+}
+
+func TestExperimentFeed_CrashBetweenTrialRepairAndPublishRecoversOnceWithoutPrematureEval(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+
+	tls1 := newTaperTestLS()
+	mgr1 := newCascadeMgr(t, tls1)
+	runner1 := newTestJevRunnerAtDB(t, dbPath)
+	mgr1.SetJevRunner(runner1)
+	reg1 := mgr1.ExperimentRegistry()
+	wantTrue(t, reg1 != nil, "expected ExperimentRegistry")
+
+	const expID = "exp-crash-pub"
+	seedRampReadyExperiment(t, ctx, reg1, expID, "ada.crash_pub")
+
+	h1 := &testHarness{t: t, ctx: ctx, ls: tls1.testFakeLS, mgr: mgr1}
+	f := h1.initSwarm("conv-coord-crash-pub", "Ada Crash Window", "Verify restart between trial repair and publication", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
+	})
+	w1 := spawnTaperable(f, "w1", "pro-next")
+	v1 := spawnParked(f, "v1", RoleVerifier, "opus-high")
+
+	crashTask := pickTreatmentTaskName(t, expID, f.id, "t-crash-pub", 50)
+	f.task(crashTask, "Crash between repair and publish", func(r *CreateTaskRequest) {
+		r.Scope = "source_kind:product"
+	})
+
+	tr1 := mgr1.ensureExperimentTracker()
+	wantTrue(t, tr1 != nil, "expected tracker")
+
+	// Phase 1: Inject trial write failure -> gap retained, 0 trials, 0 completions, no premature eval.
+	var failTrial, failPublish atomicBool
+	failTrial.Store(true)
+	tr1.setOnBeforeRecordTrial(func(trial decisions.ExperimentTrial) error {
+		if failTrial.Load() && trial.TaskName == crashTask {
+			return errors.New("injected trial write failure")
+		}
+		return nil
+	})
+	tr1.setOnBeforePublishCompletion(func(ev decisions.ExperimentCompletionEvent) error {
+		if failPublish.Load() && ev.TaskName == crashTask {
+			return errors.New("injected crash before completion publication")
+		}
+		return nil
+	})
+
+	f.claim(crashTask, w1.Name)
+	f.report(w1.Name, crashTask, "ok")
+	f.review(v1.Name, crashTask, false, "ok")
+	f.resolve(crashTask, "accept", "ok")
+	noErr(t, mgr1.FlushExperiments(ctx), "FlushExperiments phase 1 (trial fail)")
+
+	p1Trials, err := reg1.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: expID})
+	noErr(t, err, "ListExperimentTrials phase 1")
+	p1TrialCnt, _ := countTaskTrials(p1Trials, f.id, crashTask)
+	wantEq(t, p1TrialCnt, 0, "phase 1: failed trial must not be persisted yet")
+
+	p1Comp, err := reg1.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expID})
+	noErr(t, err, "ListExperimentCompletions phase 1")
+	p1CompCnt, _ := countTaskCompletions(p1Comp.Events, f.id, crashTask)
+	wantEq(t, p1CompCnt, 0, "phase 1: completion withheld while trial failed")
+
+	// Phase 2: Allow trial repair to succeed, but fail right before completion publication!
+	failTrial.Store(false)
+	failPublish.Store(true)
+	noErr(t, mgr1.FlushExperiments(ctx), "FlushExperiments phase 2 (trial repaired, publish fails)")
+
+	// Trial IS now repaired in SQLite, but completion has NOT published yet!
+	p2Trials, err := reg1.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: expID})
+	noErr(t, err, "ListExperimentTrials phase 2")
+	p2TrialCnt, _ := countTaskTrials(p2Trials, f.id, crashTask)
+	wantEq(t, p2TrialCnt, 1, "phase 2: trial repair must have persisted trial")
+
+	p2Comp, err := reg1.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expID})
+	noErr(t, err, "ListExperimentCompletions phase 2")
+	p2CompCnt, _ := countTaskCompletions(p2Comp.Events, f.id, crashTask)
+	wantEq(t, p2CompCnt, 0, "phase 2: completion must still be unpublished")
+
+	// CRITICAL INVARIANT: gaps MUST NOT be resolved before completion publication!
+	openGapsP2, err := reg1.ListOpenExperimentGaps(ctx, expID, 10)
+	noErr(t, err, "ListOpenExperimentGaps phase 2")
+	wantTrue(t, len(openGapsP2) >= 1, "phase 2: open recovery gap(s) must remain unresolved before publication")
+	hasTrialGapStillOpen := false
+	for _, g := range openGapsP2 {
+		if g.Stage == decisions.GapStageTrialWrite && g.TaskName == crashTask {
+			hasTrialGapStillOpen = true
+			break
+		}
+	}
+	wantTrue(t, hasTrialGapStillOpen, "phase 2: original trial_write gap must NOT resolve before completion publication")
+
+	intentsP2, err := reg1.ListPendingTerminalIntents(ctx, 10)
+	noErr(t, err, "ListPendingTerminalIntents phase 2")
+	wantEq(t, len(intentsP2), 1, "phase 2: durable terminal intent must remain unacknowledged")
+
+	// Premature evaluation MUST be blocked even though repaired trial is in SQLite!
+	evalP2, err := reg1.EvaluateExperiment(ctx, expID, time.Now().UTC())
+	noErr(t, err, "EvaluateExperiment phase 2")
+	wantEq(t, evalP2.Action, decisions.ExperimentActionHold, "phase 2: must Hold before publication")
+	wantEq(t, evalP2.Reason, "incomplete_telemetry_gap", "phase 2: hold reason")
+	trsP2, err := reg1.EvaluateScopedExperiments(ctx, []string{expID}, decisions.CompletionSourceProduct, "premature-check", time.Now().UTC())
+	noErr(t, err, "EvaluateScopedExperiments phase 2")
+	wantEq(t, len(trsP2), 0, "phase 2: zero premature transitions before publication")
+	expP2, err := reg1.GetExperiment(ctx, expID)
+	noErr(t, err, "GetExperiment phase 2")
+	wantEq(t, expP2.TreatmentPct, 50, "phase 2: experiment must remain at 50%")
+
+	// Phase 3: Hard crash right between trial repair and completion publication.
+	tr1.crashForTest()
+	mgr1.Close()
+	_ = runner1.Close()
+
+	// Phase 4: Restart with brand-new Manager + ShadowRunner on the same SQLite DB (zero new tasks).
+	tls2 := newTaperTestLS()
+	mgr2 := newCascadeMgr(t, tls2)
+	runner2 := newTestJevRunnerAtDB(t, dbPath)
+	mgr2.SetJevRunner(runner2)
+	noErr(t, mgr2.FlushExperiments(ctx), "FlushExperiments after restart")
+	reg2 := mgr2.ExperimentRegistry()
+
+	postComp, err := reg2.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expID})
+	noErr(t, err, "ListExperimentCompletions post-restart")
+	postCompCnt, postCompEv := countTaskCompletions(postComp.Events, f.id, crashTask)
+	wantEq(t, postCompCnt, 1, "restart must publish exactly one completion event")
+	wantTrue(t, postCompEv.Accepted && postCompEv.TelemetryComplete, "post-restart completion flags")
+
+	postTrials, err := reg2.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: expID})
+	noErr(t, err, "ListExperimentTrials post-restart")
+	postTrialCnt, _ := countTaskTrials(postTrials, f.id, crashTask)
+	wantEq(t, postTrialCnt, 1, "restart must keep exactly one trial row without duplication")
+
+	hasGapPost, gapCntPost, err := reg2.HasOpenTelemetryGaps(ctx, expID)
+	noErr(t, err, "HasOpenTelemetryGaps post-restart")
+	wantTrue(t, !hasGapPost && gapCntPost == 0, "all gaps must be resolved after atomic publication")
+
+	postIntents, err := reg2.ListPendingTerminalIntents(ctx, 10)
+	noErr(t, err, "ListPendingTerminalIntents post-restart")
+	wantEq(t, len(postIntents), 0, "terminal intent must be acknowledged after atomic publication")
+
+	expPost, err := reg2.GetExperiment(ctx, expID)
+	noErr(t, err, "GetExperiment post-restart")
+	wantEq(t, expPost.TreatmentPct, 75, "experiment must ramp 50->75% only after restart publication")
+
+	// Phase 5: Another restart on the same DB must remain strictly idempotent (still 1 completion).
+	mgr2.Close()
+	_ = runner2.Close()
+	tls3 := newTaperTestLS()
+	mgr3 := newCascadeMgr(t, tls3)
+	runner3 := newTestJevRunnerAtDB(t, dbPath)
+	mgr3.SetJevRunner(runner3)
+	noErr(t, mgr3.FlushExperiments(ctx), "FlushExperiments second restart")
+	reg3 := mgr3.ExperimentRegistry()
+	finalComp, err := reg3.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expID})
+	noErr(t, err, "ListExperimentCompletions second restart")
+	finalCnt, finalEv := countTaskCompletions(finalComp.Events, f.id, crashTask)
+	wantEq(t, finalCnt, 1, "second restart must still yield exactly one completion")
+	wantEq(t, finalEv.Seq, postCompEv.Seq, "second restart seq unchanged")
+	wantEq(t, finalEv.EventID, postCompEv.EventID, "second restart event_id unchanged")
+}
+
+func TestExperimentFeed_GapWriteFailureCheckedAndRecovered(t *testing.T) {
+	ctx := context.Background()
+	h, _, _ := newTaperTestHarness(t, nil)
+	runner := newTestJevRunner(t, &taperTestTransport{})
+	h.mgr.SetJevRunner(runner)
+	reg := h.mgr.ExperimentRegistry()
+
+	const expID = "exp-gap-err"
+	seedRampReadyExperiment(t, ctx, reg, expID, "ada.gap_err")
+
+	tr := h.mgr.ensureExperimentTracker()
+	wantTrue(t, tr != nil, "expected tracker")
+
+	var failTrial, failGap atomicBool
+	failTrial.Store(true)
+	failGap.Store(true)
+	tr.setOnBeforeRecordTrial(func(trial decisions.ExperimentTrial) error {
+		if failTrial.Load() {
+			return errors.New("injected trial failure")
+		}
+		return nil
+	})
+	tr.setOnBeforeRecordGap(func(gap decisions.ExperimentFeedGap) error {
+		if failGap.Load() {
+			return errors.New("injected gap write failure")
+		}
+		return nil
+	})
+	t.Cleanup(func() {
+		tr.setOnBeforeRecordTrial(nil)
+		tr.setOnBeforeRecordGap(nil)
+	})
+
+	f := h.initSwarm("conv-coord-gap-err", "Ada Gap Write Check", "Verify checked gap writes", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
+	})
+	w1 := spawnTaperable(f, "w1", "pro-next")
+	v1 := spawnParked(f, "v1", RoleVerifier, "opus-high")
+	taskName := pickTreatmentTaskName(t, expID, f.id, "t-gap-err", 50)
+	f.task(taskName, "Gap write failure task", func(r *CreateTaskRequest) {
+		r.Scope = "source_kind:product"
+	})
+	f.claim(taskName, w1.Name)
+	f.report(w1.Name, taskName, "ok")
+	f.review(v1.Name, taskName, false, "ok")
+	f.resolve(taskName, "accept", "ok")
+	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments while trial and gap writes fail")
+
+	// Gap-write error MUST be checked and counted (not silently discarded), durable intent stays open,
+	// and premature evaluation is still blocked even when RecordExperimentGap failed!
+	wantTrue(t, tr.gapWriteErrors.Load() >= 1, "gap-write error must be checked and recorded")
+	intents, err := reg.ListPendingTerminalIntents(ctx, 10)
+	noErr(t, err, "ListPendingTerminalIntents")
+	wantEq(t, len(intents), 1, "durable intent must remain unacknowledged when gap write fails")
+	wantTrue(t, strings.Contains(intents[0].LastError, "gap_write"), "intent last_error must record gap write failure, got %q", intents[0].LastError)
+
+	hasGap, _, err := reg.HasOpenTelemetryGaps(ctx, expID)
+	noErr(t, err, "HasOpenTelemetryGaps when gap write failed")
+	wantTrue(t, hasGap, "unacknowledged intent must still block premature evaluation even if gap write failed")
+
+	evalMid, err := reg.EvaluateExperiment(ctx, expID, time.Now().UTC())
+	noErr(t, err, "EvaluateExperiment while failing")
+	wantEq(t, evalMid.Action, decisions.ExperimentActionHold, "must Hold while gap write failed")
+
+	// Clear faults and flush -> recovers cleanly to exactly one trial and one completion.
+	failTrial.Store(false)
+	failGap.Store(false)
+	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments after clearing faults")
+
+	postComp, err := reg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expID})
+	noErr(t, err, "ListExperimentCompletions after recovery")
+	cnt, _ := countTaskCompletions(postComp.Events, f.id, taskName)
+	wantEq(t, cnt, 1, "must publish exactly one completion once faults clear")
+	hasGapAfter, _, err := reg.HasOpenTelemetryGaps(ctx, expID)
+	noErr(t, err, "HasOpenTelemetryGaps after recovery")
+	wantTrue(t, !hasGapAfter, "must have zero open gaps after recovery")
+}
+
+func TestExperimentFeed_StartupReplay257IntentsWithoutFlush(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+
+	// Seed 257 unacknowledged ordinary terminal intents directly in SQLite (straddling
+	// the 256-row page boundary, including identical CreatedAtNs timestamp ties) and close.
+	runner1 := newTestJevRunnerAtDB(t, dbPath)
+	reg1 := decisions.NewExperimentRegistry(runner1.Store())
+	baseNow := time.Now().UTC().Add(-2 * time.Minute)
+	const totalIntents = 257
+	for i := 0; i < totalIntents; i++ {
+		taskName := fmt.Sprintf("ord-%03d", i)
+		unitKey := "swm-257:" + taskName
+		createdNs := baseNow.UnixNano() + int64(i/4) // deliberate timestamp ties
+		payloadJSON, encErr := encodeTerminalIntentPayload(&expFinalizePayload{
+			UnitKey:            unitKey,
+			SwarmID:            "swm-257",
+			TaskName:           taskName,
+			MemberName:         "w1",
+			Role:               RoleWorker,
+			CostTier:           "standard",
+			Outcome:            "accept",
+			ExplicitSourceKind: decisions.CompletionSourceProduct,
+			SourceKind:         decisions.CompletionSourceProduct,
+			TraceDigest:        fmt.Sprintf("sha256:%032x", i+1),
+			StartedAtFallback:  baseNow.Add(-time.Second),
+			Now:                baseNow,
+			Generation:         1,
+			Accepted:           true,
+		})
+		noErr(t, encErr, "encodeTerminalIntentPayload")
+		noErr(t, reg1.RecordTerminalIntent(ctx, decisions.ExperimentTerminalIntent{
+			IntentKey:   decisions.TerminalIntentKey(unitKey, 1),
+			JobID:       unitKey,
+			SwarmID:     "swm-257",
+			TaskName:    taskName,
+			TerminalGen: 1,
+			Outcome:     "accept",
+			PayloadJSON: payloadJSON,
+			CreatedAtNs: createdNs,
+			UpdatedAtNs: createdNs,
+		}), "RecordTerminalIntent")
+	}
+	_ = runner1.Close()
+
+	// Start a fresh Manager + ShadowRunner on the same DB. DO NOT call FlushExperiments,
+	// Close, or enqueue any events/drops — startup replay alone must publish all 257 jobs.
+	tls2 := newTaperTestLS()
+	mgr2 := newCascadeMgr(t, tls2)
+	runner2 := newTestJevRunnerAtDB(t, dbPath)
+	mgr2.SetJevRunner(runner2)
+	reg2 := mgr2.ExperimentRegistry()
+	wantTrue(t, reg2 != nil, "expected ExperimentRegistry on restart")
+
+	deadline := time.Now().Add(20 * time.Second)
+	var lastCount int
+	var lastPending int
+	for time.Now().Before(deadline) {
+		page, err := reg2.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{Limit: 500})
+		noErr(t, err, "ListExperimentCompletions polling startup replay")
+		lastCount = len(page.Events)
+		rem, pErr := reg2.ListPendingTerminalIntents(ctx, 500)
+		noErr(t, pErr, "ListPendingTerminalIntents polling startup replay")
+		lastPending = len(rem)
+		if lastCount == totalIntents && lastPending == 0 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	wantEq(t, lastCount, totalIntents, "startup replay without flush must publish all 257 pending intents (including #257)")
+	wantEq(t, lastPending, 0, "all 257 terminal intents must be acknowledged without flush")
+
+	hasPending, err := reg2.HasPendingDurableWork(ctx)
+	noErr(t, err, "HasPendingDurableWork")
+	wantTrue(t, !hasPending, "no durable work should remain pending")
+
+	// Verify job #257 specifically is present and no duplicates exist.
+	finalPage, err := reg2.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{Limit: 500})
+	noErr(t, err, "ListExperimentCompletions final")
+	cnt257, ev257 := countTaskCompletions(finalPage.Events, "swm-257", "ord-256")
+	wantEq(t, cnt257, 1, "257th pending ordinary job (ord-256) must publish exactly once")
+	wantTrue(t, ev257.Accepted && ev257.TelemetryComplete && ev257.Cohort == "ordinary", "257th completion flags")
+
+	// Follow-up flush must remain strictly idempotent (still exactly 257 completions).
+	noErr(t, mgr2.FlushExperiments(ctx), "idempotency flush after startup replay")
+	afterFlush, err := reg2.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{Limit: 500})
+	noErr(t, err, "ListExperimentCompletions after flush")
+	wantEq(t, len(afterFlush.Events), totalIntents, "re-flush must keep exactly 257 completions")
+}
+
+func TestExperimentFeed_SplitTwoTrialJobAcrossPageBoundaryWaitsForBothRepairs(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+
+	tls1 := newTaperTestLS()
+	mgr1 := newCascadeMgr(t, tls1)
+	runner1 := newTestJevRunnerAtDB(t, dbPath)
+	mgr1.SetJevRunner(runner1)
+	reg1 := mgr1.ExperimentRegistry()
+	wantTrue(t, reg1 != nil, "expected ExperimentRegistry")
+
+	// Seed two ramp-ready Tatrix experiments so any premature gap resolution / publication
+	// would immediately trigger a 50% -> 75% ramp transition.
+	const (
+		expA = "exp-split-a"
+		expB = "exp-split-b"
+	)
+	seedRampReadyExperiment(t, ctx, reg1, expA, "ada.split_a")
+	seedRampReadyExperiment(t, ctx, reg1, expB, "ada.split_b")
+
+	// Start tracker with second-trial repair fault armed BEFORE seeding the 255+2 orphan gaps.
+	tr1 := mgr1.ensureExperimentTracker()
+	wantTrue(t, tr1 != nil, "expected tracker")
+	var failSecondTrial atomicBool
+	failSecondTrial.Store(true)
+	tr1.setOnBeforeRecordTrial(func(trial decisions.ExperimentTrial) error {
+		if failSecondTrial.Load() && trial.ExperimentID == expB && trial.SwarmID == "swm-zzz" {
+			return errors.New("injected second trial repair failure")
+		}
+		return nil
+	})
+	t.Cleanup(func() { tr1.setOnBeforeRecordTrial(nil) })
+
+	// Seed 255 unrelated open gaps occupying rows 1..255 under BOTH updated_at_ns and (job_id, terminal_gen).
+	baseNs := time.Now().UTC().Add(-5 * time.Minute).UnixNano()
+	for i := 0; i < 255; i++ {
+		uJob := fmt.Sprintf("swm-aaa:unrelated-%03d", i)
+		ts := baseNs + int64(i)
+		noErr(t, reg1.RecordExperimentGap(ctx, decisions.ExperimentFeedGap{
+			GapID:        fmt.Sprintf("gap:%s:g1:exp-unrelated", uJob),
+			JobID:        uJob,
+			SwarmID:      "swm-aaa",
+			TaskName:     fmt.Sprintf("unrelated-%03d", i),
+			ExperimentID: "exp-unrelated",
+			Stage:        decisions.GapStageTrialWrite,
+			TerminalGen:  1,
+			LastError:    "unrelated open gap",
+			CreatedAtNs:  ts,
+			UpdatedAtNs:  ts,
+		}), "seed unrelated gap")
+	}
+
+	// Pick a split task hashing into treatment for BOTH exp-split-a and exp-split-b,
+	// enroll it via sticky assignments, and seed its TWO trial gaps at rows 256 and 257!
+	var splitTask string
+	for i := 0; i < 5000; i++ {
+		cand := fmt.Sprintf("t-split-%d", i)
+		uk := "swm-zzz:" + cand
+		if decisions.HashExperimentBucket(expA, uk) < 50 && decisions.HashExperimentBucket(expB, uk) < 50 {
+			splitTask = cand
+			break
+		}
+	}
+	wantTrue(t, splitTask != "", "must find task hashing to treatment for both split experiments")
+	splitJob := "swm-zzz:" + splitTask
+	resA, err := reg1.EvalExperiment(ctx, "ada.split_a", splitJob)
+	noErr(t, err, "EvalExperiment split A")
+	wantEq(t, resA.Arm, decisions.ArmTreatment, "split A arm")
+	resB, err := reg1.EvalExperiment(ctx, "ada.split_b", splitJob)
+	noErr(t, err, "EvalExperiment split B")
+	wantEq(t, resB.Arm, decisions.ArmTreatment, "split B arm")
+
+	nowNs := time.Now().UTC().UnixNano()
+	armVec := map[string]string{expA: decisions.ArmTreatment, expB: decisions.ArmTreatment}
+	evSplit := decisions.ExperimentCompletionEvent{
+		ArmVector:           armVec,
+		ExperimentIDs:       []string{expA, expB},
+		JobID:               splitJob,
+		SwarmID:             "swm-zzz",
+		TaskName:            splitTask,
+		SourceKind:          decisions.CompletionSourceProduct,
+		TerminalStatus:      "accepted",
+		TerminalGen:         1,
+		PrimaryExperimentID: expA,
+		PrimaryFlagKey:      "ada.split_a",
+		PrimaryArm:          decisions.ArmTreatment,
+		UnitKey:             splitJob,
+		Accepted:            true,
+		FirstPassAccepted:   true,
+		CostUSD:             0.10,
+		CostValid:           true,
+		WTUValid:            true,
+		TelemetryComplete:   false,
+		PlanningEvent:       true,
+		CompletedAtNs:       nowNs,
+		CreatedAtNs:         nowNs,
+	}
+	trA := decisions.ExperimentTrial{
+		TrialID: expA + ":swm-zzz:" + splitTask, UnitKey: splitJob, ExperimentID: expA,
+		StageAtNs: resA.StageAtNs, TreatmentPct: 50, Arm: decisions.ArmTreatment, Mode: decisions.ExperimentStateRunning,
+		SwarmID: "swm-zzz", TaskName: splitTask, ArmVector: armVec,
+		Accepted: true, Gen1Accepted: true, CostUSD: 0.10, CostValid: true, DurationMs: 100,
+		StartedAtNs: nowNs - 2000, CompletedAtNs: nowNs - 1000, CreatedAtNs: nowNs - 1000,
+	}
+	trB := decisions.ExperimentTrial{
+		TrialID: expB + ":swm-zzz:" + splitTask, UnitKey: splitJob, ExperimentID: expB,
+		StageAtNs: resB.StageAtNs, TreatmentPct: 50, Arm: decisions.ArmTreatment, Mode: decisions.ExperimentStateRunning,
+		SwarmID: "swm-zzz", TaskName: splitTask, ArmVector: armVec,
+		Accepted: true, Gen1Accepted: true, CostUSD: 0.10, CostValid: true, DurationMs: 100,
+		StartedAtNs: nowNs - 2000, CompletedAtNs: nowNs - 1000, CreatedAtNs: nowNs - 1000,
+	}
+	// Row 256 (expA) and Row 257 (expB) straddling the 256-row boundary.
+	noErr(t, reg1.RecordExperimentGap(ctx, decisions.ExperimentFeedGap{
+		GapID: "gap:" + splitJob + ":g1:" + expA, JobID: splitJob, SwarmID: "swm-zzz", TaskName: splitTask,
+		ExperimentID: expA, Stage: decisions.GapStageTrialWrite, TerminalGen: 1,
+		LastError: "split-a busy", PayloadJSON: decisions.EncodeGapRetryPayload(&trA, &evSplit),
+		CreatedAtNs: baseNs + 256, UpdatedAtNs: baseNs + 256,
+	}), "seed split gap A (row 256)")
+	noErr(t, reg1.RecordExperimentGap(ctx, decisions.ExperimentFeedGap{
+		GapID: "gap:" + splitJob + ":g1:" + expB, JobID: splitJob, SwarmID: "swm-zzz", TaskName: splitTask,
+		ExperimentID: expB, Stage: decisions.GapStageTrialWrite, TerminalGen: 1,
+		LastError: "split-b busy", PayloadJSON: decisions.EncodeGapRetryPayload(&trB, &evSplit),
+		CreatedAtNs: baseNs + 257, UpdatedAtNs: baseNs + 257,
+	}), "seed split gap B (row 257)")
+
+	// Phase 1: Replay while second trial repair fails -> trial A repairs, trial B fails.
+	// MUST NOT publish completion, MUST NOT resolve EITHER gap, MUST NOT transition EITHER experiment!
+	noErr(t, mgr1.FlushExperiments(ctx), "FlushExperiments while second repair fails")
+
+	trAList, err := reg1.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: expA})
+	noErr(t, err, "ListExperimentTrials expA phase 1")
+	trACnt, _ := countTaskTrials(trAList, "swm-zzz", splitTask)
+	wantEq(t, trACnt, 1, "phase 1: first trial repair must have persisted")
+
+	trBList, err := reg1.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: expB})
+	noErr(t, err, "ListExperimentTrials expB phase 1")
+	trBCnt, _ := countTaskTrials(trBList, "swm-zzz", splitTask)
+	wantEq(t, trBCnt, 0, "phase 1: second trial repair failed and must not be persisted")
+
+	// ZERO completion events published!
+	for _, eid := range []string{expA, expB} {
+		pg, pErr := reg1.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: eid})
+		noErr(t, pErr, "ListExperimentCompletions phase 1 "+eid)
+		cCnt, _ := countTaskCompletions(pg.Events, "swm-zzz", splitTask)
+		wantEq(t, cCnt, 0, "phase 1: no completion allowed while second trial repair fails ("+eid+")")
+	}
+
+	// BOTH trial gaps must stay OPEN!
+	splitGapsP1, err := reg1.ListOpenExperimentGapsForJob(ctx, splitJob, 1)
+	noErr(t, err, "ListOpenExperimentGapsForJob phase 1")
+	wantEq(t, len(splitGapsP1), 2, "phase 1: BOTH trial gaps must remain open until both trials repair and publish")
+
+	// NEITHER experiment may transition while second repair is failing!
+	for _, eid := range []string{expA, expB} {
+		hasGap, _, gErr := reg1.HasOpenTelemetryGaps(ctx, eid)
+		noErr(t, gErr, "HasOpenTelemetryGaps phase 1 "+eid)
+		wantTrue(t, hasGap, "phase 1: open gap must block %s", eid)
+		trs, sErr := reg1.EvaluateScopedExperiments(ctx, []string{eid}, decisions.CompletionSourceProduct, "premature-check", time.Now().UTC())
+		noErr(t, sErr, "EvaluateScopedExperiments phase 1 "+eid)
+		wantEq(t, len(trs), 0, "phase 1: zero transitions allowed before both repairs ("+eid+")")
+		sp, xErr := reg1.GetExperiment(ctx, eid)
+		noErr(t, xErr, "GetExperiment phase 1 "+eid)
+		wantEq(t, sp.TreatmentPct, 50, "phase 1: "+eid+" must remain at 50%")
+	}
+
+	// Phase 2: Crash mgr1 while split job is half-repaired, then restart fresh mgr2 on the same DB
+	// with NO fault and NO flush — startup replay paginates past all 255 unrelated gaps, repairs
+	// both trials, publishes exactly 1 completion, resolves both split gaps, and transitions BOTH experiments!
+	tr1.crashForTest()
+	mgr1.Close()
+	_ = runner1.Close()
+
+	tls2 := newTaperTestLS()
+	mgr2 := newCascadeMgr(t, tls2)
+	runner2 := newTestJevRunnerAtDB(t, dbPath)
+	mgr2.SetJevRunner(runner2)
+	reg2 := mgr2.ExperimentRegistry()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		pg, pErr := reg2.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expA})
+		noErr(t, pErr, "poll completion after restart")
+		cCnt, _ := countTaskCompletions(pg.Events, "swm-zzz", splitTask)
+		spA, aErr := reg2.GetExperiment(ctx, expA)
+		noErr(t, aErr, "poll expA")
+		spB, bErr := reg2.GetExperiment(ctx, expB)
+		noErr(t, bErr, "poll expB")
+		if cCnt == 1 && spA.TreatmentPct == 75 && spB.TreatmentPct == 75 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	// Verify both trials exist (1 each), exactly 1 completion published, both split gaps resolved,
+	// both experiments transitioned 50 -> 75%, and the 255 unrelated gaps remain isolated.
+	trA2, err := reg2.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: expA})
+	noErr(t, err, "ListExperimentTrials expA phase 2")
+	trACnt2, _ := countTaskTrials(trA2, "swm-zzz", splitTask)
+	wantEq(t, trACnt2, 1, "phase 2: exactly 1 trial for expA")
+
+	trB2, err := reg2.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: expB})
+	noErr(t, err, "ListExperimentTrials expB phase 2")
+	trBCnt2, _ := countTaskTrials(trB2, "swm-zzz", splitTask)
+	wantEq(t, trBCnt2, 1, "phase 2: exactly 1 repaired trial for expB")
+
+	pgA, err := reg2.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expA})
+	noErr(t, err, "ListExperimentCompletions expA phase 2")
+	compCntA, compEv := countTaskCompletions(pgA.Events, "swm-zzz", splitTask)
+	wantEq(t, compCntA, 1, "phase 2: exactly 1 completion published after both trials repaired")
+	wantTrue(t, compEv.TelemetryComplete && compEv.Accepted && len(compEv.ExperimentIDs) == 2, "phase 2: completion flags")
+
+	splitGapsP2, err := reg2.ListOpenExperimentGapsForJob(ctx, splitJob, 1)
+	noErr(t, err, "ListOpenExperimentGapsForJob phase 2")
+	wantEq(t, len(splitGapsP2), 0, "phase 2: both split trial gaps must be resolved atomically")
+
+	for _, eid := range []string{expA, expB} {
+		hasGap, _, gErr := reg2.HasOpenTelemetryGaps(ctx, eid)
+		noErr(t, gErr, "HasOpenTelemetryGaps phase 2 "+eid)
+		wantTrue(t, !hasGap, "phase 2: zero open gaps for %s", eid)
+		sp, xErr := reg2.GetExperiment(ctx, eid)
+		noErr(t, xErr, "GetExperiment phase 2 "+eid)
+		wantEq(t, sp.TreatmentPct, 75, "phase 2: "+eid+" must transition 50->75% after both repairs")
+	}
+
+	unrelatedOpen, err := reg2.ListOpenExperimentGaps(ctx, "exp-unrelated", 300)
+	noErr(t, err, "ListOpenExperimentGaps unrelated")
+	wantEq(t, len(unrelatedOpen), 255, "255 unrelated open gaps must remain untouched")
+}
+
+func TestExperimentFeed_CrossJobAndCrossGenAckRejectionPreservesHoldAndStartupReplay(t *testing.T) {
+	ctx := context.Background()
+	dbPath := filepath.Join(t.TempDir(), decisions.ShadowDBFileName)
+
+	runner1 := newTestJevRunnerAtDB(t, dbPath)
+	reg1 := decisions.NewExperimentRegistry(runner1.Store())
+
+	const (
+		expB  = "exp-cj-b"
+		expG2 = "exp-cg-g2"
+	)
+	seedRampReadyExperiment(t, ctx, reg1, expB, "ada.cj_b")
+	seedRampReadyExperiment(t, ctx, reg1, expG2, "ada.cg_g2")
+
+	// 1. Two-job case: Job A publishes cleanly (and attempts cross-job ack of Job B -> rejected).
+	// Job B is enrolled in expB with an unrepaired trial_write gap + replayable terminal intent.
+	taskB := pickTreatmentTaskName(t, expB, "swm-cj", "job-b", 50)
+	jobA := "swm-cj:job-a"
+	jobB := "swm-cj:" + taskB
+	resB, err := reg1.EvalExperiment(ctx, "ada.cj_b", jobB)
+	noErr(t, err, "EvalExperiment jobB")
+	wantEq(t, resB.Arm, decisions.ArmTreatment, "jobB arm")
+
+	now := time.Now().UTC()
+	intentB := decisions.TerminalIntentKey(jobB, 1)
+	gapB := "gap:" + jobB + ":g1:" + expB
+	payloadB, err := encodeTerminalIntentPayload(&expFinalizePayload{
+		UnitKey:            jobB,
+		SwarmID:            "swm-cj",
+		TaskName:           taskB,
+		MemberName:         "w1",
+		Role:               RoleWorker,
+		CostTier:           "standard",
+		Outcome:            "accept",
+		ExplicitSourceKind: decisions.CompletionSourceProduct,
+		SourceKind:         decisions.CompletionSourceProduct,
+		TraceDigest:        "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+		StartedAtFallback:  now.Add(-time.Second),
+		Now:                now,
+		Generation:         1,
+		CostUSD:            0.10,
+		CostValid:          true,
+		WorkerValid:        true,
+		VerifierValid:      true,
+		Accepted:           true,
+	})
+	noErr(t, err, "encode payloadB")
+	noErr(t, reg1.RecordExperimentGap(ctx, decisions.ExperimentFeedGap{
+		GapID: gapB, JobID: jobB, SwarmID: "swm-cj", TaskName: taskB,
+		ExperimentID: expB, Stage: decisions.GapStageTrialWrite, TerminalGen: 1, LastError: "busy-b",
+	}), "record gapB")
+	noErr(t, reg1.RecordTerminalIntent(ctx, decisions.ExperimentTerminalIntent{
+		IntentKey: intentB, JobID: jobB, SwarmID: "swm-cj", TaskName: taskB,
+		TerminalGen: 1, Outcome: "accept", ExperimentIDs: []string{expB}, PayloadJSON: payloadB,
+	}), "record intentB")
+
+	// 2. Same-job / different-generation case: swm-cg:job-same gen 1 publishes cleanly (and attempts
+	// cross-generation ack of gen 2 -> rejected), while gen 2 remains pending, blocked, and replayable.
+	sameTask := pickTreatmentTaskName(t, expG2, "swm-cg", "job-same", 50)
+	sameJob := "swm-cg:" + sameTask
+	resG2, err := reg1.EvalExperiment(ctx, "ada.cg_g2", sameJob)
+	noErr(t, err, "EvalExperiment sameJob")
+	wantEq(t, resG2.Arm, decisions.ArmTreatment, "sameJob arm")
+
+	intentG2 := decisions.TerminalIntentKey(sameJob, 2)
+	gapG2 := "gap:" + sameJob + ":g2:" + expG2
+	payloadG2, err := encodeTerminalIntentPayload(&expFinalizePayload{
+		UnitKey:            sameJob,
+		SwarmID:            "swm-cg",
+		TaskName:           sameTask,
+		MemberName:         "w1",
+		Role:               RoleWorker,
+		CostTier:           "standard",
+		Outcome:            "accept",
+		ExplicitSourceKind: decisions.CompletionSourceProduct,
+		SourceKind:         decisions.CompletionSourceProduct,
+		TraceDigest:        "sha256:cccccccccccccccccccccccccccccccc",
+		StartedAtFallback:  now.Add(-time.Second),
+		Now:                now,
+		Generation:         2,
+		CostUSD:            0.10,
+		CostValid:          true,
+		WorkerValid:        true,
+		VerifierValid:      true,
+		Accepted:           true,
+	})
+	noErr(t, err, "encode payloadG2")
+	noErr(t, reg1.RecordExperimentGap(ctx, decisions.ExperimentFeedGap{
+		GapID: gapG2, JobID: sameJob, SwarmID: "swm-cg", TaskName: sameTask,
+		ExperimentID: expG2, Stage: decisions.GapStageTrialWrite, TerminalGen: 2, LastError: "busy-g2",
+	}), "record gapG2")
+	noErr(t, reg1.RecordTerminalIntent(ctx, decisions.ExperimentTerminalIntent{
+		IntentKey: intentG2, JobID: sameJob, SwarmID: "swm-cg", TaskName: sameTask,
+		TerminalGen: 2, Outcome: "accept", ExperimentIDs: []string{expG2}, PayloadJSON: payloadG2,
+	}), "record intentG2")
+
+	// Cross-job attempt: publishing Job A with Job B's gapB and intentB MUST fail with ErrInvalidExperiment.
+	evA := decisions.ExperimentCompletionEvent{
+		JobID: jobA, SwarmID: "swm-cj", TaskName: "job-a", SourceKind: decisions.CompletionSourceProduct,
+		TerminalStatus: "accepted", TerminalGen: 1, Accepted: true, FirstPassAccepted: true, TelemetryComplete: true,
+	}
+	_, crossJobErr := reg1.PublishCompletionAndAckAtomic(ctx, evA, []string{gapB}, intentB, now)
+	wantTrue(t, errors.Is(crossJobErr, decisions.ErrInvalidExperiment), "cross-job ack must reject with ErrInvalidExperiment, got %v", crossJobErr)
+	_, err = reg1.PublishCompletionAndAckAtomic(ctx, evA, nil, decisions.TerminalIntentKey(jobA, 1), now)
+	noErr(t, err, "clean publish Job A")
+
+	// Cross-generation attempt: publishing sameJob gen 1 with gen 2's gapG2 and intentG2 MUST fail with ErrInvalidExperiment.
+	evSameG1 := decisions.ExperimentCompletionEvent{
+		JobID: sameJob, SwarmID: "swm-cg", TaskName: sameTask, SourceKind: decisions.CompletionSourceProduct,
+		TerminalStatus: "accepted", TerminalGen: 1, Accepted: true, FirstPassAccepted: true, TelemetryComplete: true,
+	}
+	_, crossGenErr := reg1.PublishCompletionAndAckAtomic(ctx, evSameG1, []string{gapG2}, intentG2, now)
+	wantTrue(t, errors.Is(crossGenErr, decisions.ErrInvalidExperiment), "cross-gen ack must reject with ErrInvalidExperiment, got %v", crossGenErr)
+	_, err = reg1.PublishCompletionAndAckAtomic(ctx, evSameG1, nil, decisions.TerminalIntentKey(sameJob, 1), now)
+	noErr(t, err, "clean publish sameJob gen 1")
+
+	// Verify BOTH Job B and sameJob gen 2 remain pending, blocked (promotion hold), and unpublished before startup replay!
+	for _, tc := range []struct {
+		expID, jobID string
+		gen          int
+	}{
+		{expID: expB, jobID: jobB, gen: 1},
+		{expID: expG2, jobID: sameJob, gen: 2},
+	} {
+		gaps, gErr := reg1.ListOpenExperimentGapsForJob(ctx, tc.jobID, tc.gen)
+		noErr(t, gErr, "ListOpenExperimentGapsForJob "+tc.expID)
+		wantEq(t, len(gaps), 1, tc.expID+" gap must stay open")
+
+		ev, eErr := reg1.EvaluateExperiment(ctx, tc.expID, time.Now().UTC())
+		noErr(t, eErr, "EvaluateExperiment "+tc.expID)
+		wantEq(t, ev.Action, decisions.ExperimentActionHold, tc.expID+" must Hold before replay")
+		wantEq(t, ev.Reason, "incomplete_telemetry_gap", tc.expID+" hold reason")
+
+		trs, sErr := reg1.EvaluateScopedExperiments(ctx, []string{tc.expID}, decisions.CompletionSourceProduct, "premature-check", time.Now().UTC())
+		noErr(t, sErr, "EvaluateScopedExperiments "+tc.expID)
+		wantEq(t, len(trs), 0, tc.expID+" must not transition before replay")
+	}
+	pendingBefore, err := reg1.ListPendingTerminalIntents(ctx, 20)
+	noErr(t, err, "ListPendingTerminalIntents before restart")
+	wantEq(t, len(pendingBefore), 2, "both Job B and sameJob gen 2 intents must remain pending")
+	_ = runner1.Close()
+
+	// Fresh Manager + ShadowRunner on the same DB without calling FlushExperiments:
+	// startup replay must replay BOTH Job B and sameJob gen 2, persist their trials,
+	// publish 1 completion each, resolve both gaps, ack both intents, and ramp both 50->75%!
+	tls2 := newTaperTestLS()
+	mgr2 := newCascadeMgr(t, tls2)
+	runner2 := newTestJevRunnerAtDB(t, dbPath)
+	mgr2.SetJevRunner(runner2)
+	reg2 := mgr2.ExperimentRegistry()
+
+	deadline := time.Now().Add(15 * time.Second)
+	for time.Now().Before(deadline) {
+		rem, pErr := reg2.ListPendingTerminalIntents(ctx, 20)
+		noErr(t, pErr, "poll pending intents")
+		spB, bErr := reg2.GetExperiment(ctx, expB)
+		noErr(t, bErr, "poll expB")
+		spG2, gErr := reg2.GetExperiment(ctx, expG2)
+		noErr(t, gErr, "poll expG2")
+		if len(rem) == 0 && spB.TreatmentPct == 75 && spG2.TreatmentPct == 75 {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+
+	remAfter, err := reg2.ListPendingTerminalIntents(ctx, 20)
+	noErr(t, err, "ListPendingTerminalIntents after startup replay")
+	wantEq(t, len(remAfter), 0, "both intents must be replayed and acknowledged on startup")
+
+	pgB, err := reg2.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expB})
+	noErr(t, err, "ListExperimentCompletions expB")
+	cntB, _ := countTaskCompletions(pgB.Events, "swm-cj", taskB)
+	wantEq(t, cntB, 1, "Job B must replay and publish exactly 1 completion")
+
+	pgG2, err := reg2.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{ExperimentID: expG2})
+	noErr(t, err, "ListExperimentCompletions expG2")
+	var g2Matched int
+	for _, ev := range pgG2.Events {
+		if ev.JobID == sameJob && ev.TerminalGen == 2 {
+			g2Matched++
+		}
+	}
+	wantEq(t, g2Matched, 1, "sameJob gen 2 must replay and publish exactly 1 completion")
+
+	for _, eid := range []string{expB, expG2} {
+		hasGap, _, gErr := reg2.HasOpenTelemetryGaps(ctx, eid)
+		noErr(t, gErr, "HasOpenTelemetryGaps after replay "+eid)
+		wantTrue(t, !hasGap, "%s must have 0 open gaps after replay", eid)
+		sp, xErr := reg2.GetExperiment(ctx, eid)
+		noErr(t, xErr, "GetExperiment after replay "+eid)
+		wantEq(t, sp.TreatmentPct, 75, eid+" must ramp 50->75% after replay")
+	}
 }
