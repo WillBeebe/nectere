@@ -280,6 +280,7 @@ func TestGreedyFanout_TurnLoopGlues_P2_P5_P6(t *testing.T) {
 		noErr(t, err, "EnableTurnLoop")
 
 		f := h.initSwarm("conv-coord-p2", "P2 Auto Workspace Mode", "verify auto worktree/CoW selection in TurnLoop & Dispatch", func(r *InitSwarmRequest) {
+			r.AutoDispatch = boolPtr(true)
 			r.WorkspaceURIs = []string{"file://" + repoDir}
 		})
 

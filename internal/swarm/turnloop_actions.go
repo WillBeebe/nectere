@@ -502,7 +502,9 @@ func (c *TurnLoopController) execExpand(
 	}
 
 	spawnedCount := 0
-	if spawnCap > 0 {
+	// Gate ONLY elastic @tlw-* worker SpawnMemberBatch on ls.aggregate.AutoDispatch().
+	// Idle-worker reuse (Step 2), ReadyTasks visibility, and ProbeWakeEligibility stay active.
+	if spawnCap > 0 && c.autoDispatchEnabled(swarmID) {
 		spawnTasks := remainingTasks
 		if len(spawnTasks) > spawnCap {
 			spawnTasks = spawnTasks[:spawnCap]
@@ -556,6 +558,21 @@ func (c *TurnLoopController) execExpand(
 		ResultingDemandRev:    demandRev,
 		RecordedAt:            c.clk.NowUTC(),
 	}, nil
+}
+
+func (c *TurnLoopController) autoDispatchEnabled(swarmID string) bool {
+	if c == nil || c.mgr == nil || strings.TrimSpace(swarmID) == "" {
+		return false
+	}
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return false
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return false
+	}
+	defer ls.mu.Unlock()
+	return ls.aggregate.AutoDispatch()
 }
 
 func (c *TurnLoopController) execStartVerification(

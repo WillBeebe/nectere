@@ -37,7 +37,7 @@ func TestTurnLoopIntegration_RealManagerLifecycleHooksEndToEnd(t *testing.T) {
 	}
 
 	// 1. InitSwarm -> fires PhaseStartup automatically.
-	snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "int-lifecycle", false)
+	snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "int-lifecycle", true)
 	if mgr.TurnLoopRevision() == 0 {
 		t.Fatal("expected InitSwarm hook to record startup decision")
 	}
@@ -262,7 +262,7 @@ func TestTurnLoopIntegration_LiveCommonsPoolOwnerWakeOnRelease(t *testing.T) {
 	}
 
 	// Create swarm + ready task while pool is 100% full -> must block cleanly, 0 workers spawned.
-	snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "pool-waiter", false)
+	snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "pool-waiter", true)
 	if _, err := mgr.CreateTask(CreateTaskRequest{
 		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "wait-for-pool", Purpose: "Needs 2c/2GiB",
 	}); err != nil {
@@ -492,7 +492,7 @@ func TestTurnLoopIntegration_DefaultOffDuplicateDriverAndStaleRebase(t *testing.
 		if err != nil {
 			t.Fatalf("EnableTurnLoop: %v", err)
 		}
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "drv-dup", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "drv-dup", true)
 		if _, err := mgr.CreateTask(CreateTaskRequest{
 			SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "drv-task-1", Purpose: "Driver normalization task",
 		}); err != nil {
@@ -575,7 +575,7 @@ func TestTurnLoopIntegration_DefaultOffDuplicateDriverAndStaleRebase(t *testing.
 		ctx := context.Background()
 		mgr, _, dir := newTurnLoopTestManager(t, 16)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 9, 20, 0, 0, time.UTC), "boot-stale-rebase")
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "stale-rebase", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "stale-rebase", true)
 
 		if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
 			{Name: "stale-a", Purpose: "Task A"},

@@ -286,7 +286,7 @@ func TestTurnLoopDriverIngestion_VisibilityBoundaryInterruptionsAndRecovery(t *t
 	dbPath := filepath.Join(dir, "tl-vis.sqlite")
 	ledgerPath := filepath.Join(dir, "tl-vis-actions.sqlite")
 
-	snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-boundary", false)
+	snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-boundary", true)
 	if _, err := mgr.CreateTask(CreateTaskRequest{
 		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "vis-task-1", Purpose: "Visibility boundary task",
 	}); err != nil {

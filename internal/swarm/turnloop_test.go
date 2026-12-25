@@ -157,7 +157,7 @@ func TestTurnLoop_FivePlusSixty_EligibleExpansionVsRestraint(t *testing.T) {
 		mgr, _, dir := newTurnLoopTestManager(t, 65)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 7, 10, 0, 0, time.UTC), "boot-5-60")
 
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "five-plus-sixty", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "five-plus-sixty", true)
 		// Create 65 independent ready tasks.
 		reqs := make([]CreateTaskRequest, 65)
 		for i := 0; i < 65; i++ {
@@ -251,7 +251,7 @@ func TestTurnLoop_FivePlusSixty_EligibleExpansionVsRestraint(t *testing.T) {
 		ctx := context.Background()
 		mgr, fakeLS, dir := newTurnLoopTestManager(t, 65)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 7, 15, 0, 0, time.UTC), "boot-1b")
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "work-plus-reviews", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "work-plus-reviews", true)
 
 		// Create 24 work tasks + 6 tasks to be reported for independent review.
 		var reqs []CreateTaskRequest
@@ -481,7 +481,7 @@ func TestTurnLoop_FivePlusSixty_EligibleExpansionVsRestraint(t *testing.T) {
 		ctx := context.Background()
 		mgr, _, dir := newTurnLoopTestManager(t, 65)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 7, 25, 0, 0, time.UTC), "boot-1d")
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "resource-cap-12", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "resource-cap-12", true)
 
 		reqs := make([]CreateTaskRequest, 25)
 		for i := range reqs {
@@ -802,7 +802,7 @@ func TestTurnLoop_VisibilityBoundaryInterruptionAndIdempotentRecovery(t *testing
 		ctx := context.Background()
 		mgr, _, dir := newTurnLoopTestManager(t, 16)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 7, 42, 0, 0, time.UTC), "boot-predisp")
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-predisp", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-predisp", true)
 		if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
 			{Name: "pd-1", Purpose: "Task 1"},
 			{Name: "pd-2", Purpose: "Task 2"},
@@ -875,7 +875,7 @@ func TestTurnLoop_VisibilityBoundaryInterruptionAndIdempotentRecovery(t *testing
 		ctx := context.Background()
 		mgr, _, dir := newTurnLoopTestManager(t, 16)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 7, 45, 0, 0, time.UTC), "boot-previs")
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-pre", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-pre", true)
 		if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
 			{Name: "pv-1", Purpose: "Task 1"},
 			{Name: "pv-2", Purpose: "Task 2"},
@@ -944,7 +944,7 @@ func TestTurnLoop_VisibilityBoundaryInterruptionAndIdempotentRecovery(t *testing
 		ctx := context.Background()
 		mgr, _, dir := newTurnLoopTestManager(t, 16)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 7, 50, 0, 0, time.UTC), "boot-postvis")
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-post", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-post", true)
 		if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
 			{Name: "post-1", Purpose: "Task 1"},
 			{Name: "post-2", Purpose: "Task 2"},
@@ -1035,7 +1035,7 @@ func TestTurnLoop_VisibilityBoundaryInterruptionAndIdempotentRecovery(t *testing
 		ctx := context.Background()
 		mgr, _, dir := newTurnLoopTestManager(t, 16)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 7, 55, 0, 0, time.UTC), "boot-lostreply")
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-lostreply", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-lostreply", true)
 		if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
 			{Name: "lr-1", Purpose: "Task 1"},
 		}); err != nil {
@@ -1203,7 +1203,7 @@ func TestTurnLoop_VisibilityBoundaryInterruptionAndIdempotentRecovery(t *testing
 		ctx := context.Background()
 		mgr, _, dir := newTurnLoopTestManager(t, 16)
 		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 7, 59, 0, 0, time.UTC), "boot-rec-clamp")
-		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-rec-clamp", false)
+		snap, coordConv := initTestSwarmForTurnLoop(t, mgr, "vis-rec-clamp", true)
 
 		if _, err := mgr.CreateTasksBatch(snap.SwarmID, coordConv, []CreateTaskRequest{
 			{Name: "cl-1", Purpose: "Clamped task 1"},
