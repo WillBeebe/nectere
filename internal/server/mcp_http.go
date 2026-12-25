@@ -549,9 +549,7 @@ func (s *Server) verifyMCPMemberHeaderSig(swarmID, memberName, sig string) bool 
 	// The sidecar token used to be accepted as an equivalent signing key. The
 	// sidecar token is a bearer credential handed to EVERY worker, so that
 	// made "sign a request as any member of the swarm" available to any
-	// process that could read runtime.json -- including every worker. On
-	// swarm swm-20261214-031656-85cdbb24 this was used to file 23 witness
-	// approvals under the coordinator's identity.
+	// process that could read runtime.json -- including every worker.
 	//
 	// The sidecar token remains valid for SIDECAR auth (X-Sidecar-Token) and
 	// for the conv header; it must never be a MEMBER-HEADER signing key.
@@ -587,7 +585,16 @@ func (s *Server) bindMemberHeaderToMCPArgs(r *http.Request, toolName string, raw
 	if existingConv, ok := args[activeconv.CallerConvField].(string); ok && strings.TrimSpace(existingConv) != "" && strings.TrimSpace(existingConv) != strings.TrimSpace(mem.ConversationID) {
 		return nil, "member header binding failed: caller identity mismatch"
 	}
-	signKey := cmp.Or(strings.TrimSpace(s.cfg.HMACKey), strings.TrimSpace(s.cfg.Token))
+	// SECURITY: the daemon HMAC key is the ONLY valid caller-signing key.
+	//
+	// The sidecar token is a bearer credential handed to EVERY worker, so
+	// using it here (or accepting it as a member-header key) made "sign a
+	// request as any member of the swarm" available to any process that
+	// could read runtime.json. Fail closed when no HMAC key is configured.
+	signKey := strings.TrimSpace(s.cfg.HMACKey)
+	if signKey == "" {
+		return nil, "member header binding failed: daemon signing key unavailable"
+	}
 	normTool := mcp.NormalizeToolName(toolName)
 	args[activeconv.CallerConvField] = mem.ConversationID
 	args[activeconv.CallerStepField] = 0
@@ -618,7 +625,13 @@ func (s *Server) bindConvHeaderToMCPArgs(r *http.Request, toolName string, rawAr
 			delete(args, k)
 		}
 	}
-	signKey := cmp.Or(strings.TrimSpace(s.cfg.HMACKey), strings.TrimSpace(s.cfg.Token))
+	// SECURITY: sign with the daemon HMAC key only. The sidecar token is a
+	// bearer credential held by every worker, so falling back to it would let
+	// any worker forge a caller stamp for any other member. Fail closed.
+	signKey := strings.TrimSpace(s.cfg.HMACKey)
+	if signKey == "" {
+		return nil, "conv header binding failed: daemon signing key unavailable"
+	}
 	normTool := mcp.NormalizeToolName(toolName)
 	args[activeconv.CallerConvField] = vc.ConvID
 	args[activeconv.CallerStepField] = 0

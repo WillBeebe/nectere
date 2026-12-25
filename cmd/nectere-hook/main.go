@@ -417,7 +417,13 @@ func handlePreToolUse(in hookInput) map[string]any {
 	if err != nil {
 		return allowWithoutSignature(isLazy, in.ToolCall.Args)
 	}
-	signKey := rt.EffectiveHMACKey()
+	// SECURITY: read the caller-signing key from the 0600 key file, not from
+	// runtime.json (which is worker-readable) and never from the sidecar
+	// token (which is a bearer credential held by every worker).
+	signKey := activeconv.LoadHMACKeyFromSearchPaths()
+	if signKey == "" {
+		signKey = strings.TrimSpace(rt.HMACKey)
+	}
 	if signKey == "" {
 		return allowWithoutSignature(isLazy, in.ToolCall.Args)
 	}

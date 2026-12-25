@@ -192,7 +192,13 @@ func (u *DirectHTTPUpstream) reloadCredentials() error {
 				tok = strings.TrimSpace(rt.Token)
 			}
 			if hmacKey == "" {
-				hmacKey = strings.TrimSpace(rt.EffectiveHMACKey())
+				// SECURITY: prefer the persisted 0600 key file over the value
+				// embedded in runtime.json, and never fall back to the sidecar
+				// token as a caller-signing key.
+				hmacKey = activeconv.ResolveHMACKey(rt, "")
+				if hmacKey == "" {
+					hmacKey = activeconv.LoadHMACKeyFromSearchPaths()
+				}
 			}
 		}
 	}
