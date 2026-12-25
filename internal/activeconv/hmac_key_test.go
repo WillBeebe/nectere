@@ -189,3 +189,100 @@ func assertOnlyHMACKey(t *testing.T, dir string) {
 		t.Fatalf("expected only hmac.key, got %v: %v", entries, err)
 	}
 }
+
+func TestHMACKeyLookupSplitSidecarLayout(t *testing.T) {
+	clearEnv := func(t *testing.T, home string) {
+		t.Helper()
+		t.Setenv("HOME", home)
+		for _, k := range []string{
+			"NECTERE_DATA_DIR", "PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR",
+			"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE",
+			"CODEX_HOME", "CURSOR_CONFIG_DIR", "CLAUDE_PLUGIN_DATA",
+			"CLAUDE_CONFIG_DIR", "OPENCODE_CONFIG_DIR",
+		} {
+			t.Setenv(k, "")
+		}
+	}
+
+	root := t.TempDir()
+	fakeHome := filepath.Join(root, "home")
+	pluginDir := filepath.Join(root, "surface", "plugin_data", "overlay-nectere")
+	sidecarDir := filepath.Join(root, "surface", "sidecar_data", "overlay-nectere", "dag_runner", "data")
+	decoyDir := filepath.Join(fakeHome, ".gemini", "antigravity", "sidecar_data", "nectere", "dag_runner", "data")
+	for _, d := range []string{pluginDir, sidecarDir, decoyDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := LoadOrCreateHMACKey(decoyDir); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("isolated_plugin_data_does_not_leak_home_fallback", func(t *testing.T) {
+		clearEnv(t, fakeHome)
+		t.Setenv("PLUGIN_DATA", pluginDir)
+		if got := LoadHMACKeyFromSearchPaths(); got != "" {
+			t.Fatalf("expected empty key when only HOME decoy exists, got %q", got)
+		}
+		if got := LoadPersistedHMACKeyForRuntime(filepath.Join(pluginDir, "runtime.json")); got != "" {
+			t.Fatalf("expected empty runtime key when only HOME decoy exists, got %q", got)
+		}
+	})
+
+	sidecarKey, err := LoadOrCreateHMACKey(sidecarDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("plugin_data_resolves_sibling_sidecar_key", func(t *testing.T) {
+		clearEnv(t, fakeHome)
+		t.Setenv("PLUGIN_DATA", pluginDir)
+		if got := LoadHMACKeyFromSearchPaths(); got != sidecarKey {
+			t.Fatalf("LoadHMACKeyFromSearchPaths() = %q, want sidecar key", got)
+		}
+		if got := LoadPersistedHMACKeyForRuntime(filepath.Join(pluginDir, "runtime.json")); got != sidecarKey {
+			t.Fatalf("LoadPersistedHMACKeyForRuntime() = %q, want sidecar key", got)
+		}
+	})
+
+	t.Run("sidecar_key_beats_stale_plugin_data_key", func(t *testing.T) {
+		clearEnv(t, fakeHome)
+		if _, err := LoadOrCreateHMACKey(pluginDir); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("NECTERE_RUNTIME_FILE", filepath.Join(pluginDir, "runtime.json"))
+		if got := LoadHMACKeyFromSearchPaths(); got != sidecarKey {
+			t.Fatalf("expected private sidecar key to beat plugin_data key")
+		}
+		if got := LoadPersistedHMACKeyForRuntime(filepath.Join(pluginDir, "runtime.json")); got != sidecarKey {
+			t.Fatalf("expected private sidecar key to beat plugin_data key for runtime")
+		}
+	})
+
+	t.Run("explicit_nectere_data_dir_override_wins", func(t *testing.T) {
+		clearEnv(t, fakeHome)
+		overrideDir := filepath.Join(root, "override")
+		if err := os.MkdirAll(overrideDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		overrideKey, err := LoadOrCreateHMACKey(overrideDir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("PLUGIN_DATA", pluginDir)
+		t.Setenv("NECTERE_DATA_DIR", overrideDir)
+		if got := LoadPersistedHMACKeyForRuntime(filepath.Join(pluginDir, "runtime.json")); got != overrideKey {
+			t.Fatalf("expected explicit NECTERE_DATA_DIR override to win")
+		}
+		if got := LoadHMACKeyFromSearchPaths(); got != overrideKey {
+			t.Fatalf("expected explicit NECTERE_DATA_DIR override to win in search paths")
+		}
+	})
+
+	t.Run("empty_env_falls_back_to_home_search_paths", func(t *testing.T) {
+		clearEnv(t, fakeHome)
+		if !slices.Contains(HMACKeyDataDirs(), decoyDir) {
+			t.Fatalf("expected %q in fallback HMACKeyDataDirs(): %v", decoyDir, HMACKeyDataDirs())
+		}
+	})
+}

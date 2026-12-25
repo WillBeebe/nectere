@@ -187,7 +187,7 @@ func (u *DirectHTTPUpstream) reloadCredentials() error {
 	}
 
 	if tok == "" || hmacKey == "" {
-		if rt, _, rtErr := activeconv.DiscoverRuntime(); rtErr == nil && rt != nil {
+		if rt, rtPath, rtErr := activeconv.DiscoverRuntime(); rtErr == nil && rt != nil {
 			if tok == "" {
 				tok = strings.TrimSpace(rt.Token)
 			}
@@ -195,9 +195,12 @@ func (u *DirectHTTPUpstream) reloadCredentials() error {
 				// SECURITY: prefer the persisted 0600 key file over the value
 				// embedded in runtime.json, and never fall back to the sidecar
 				// token as a caller-signing key.
-				hmacKey = activeconv.ResolveHMACKey(rt, "")
+				hmacKey = activeconv.LoadPersistedHMACKeyForRuntime(rtPath)
 				if hmacKey == "" {
 					hmacKey = activeconv.LoadHMACKeyFromSearchPaths()
+				}
+				if hmacKey == "" {
+					hmacKey = activeconv.ResolveHMACKey(rt, "")
 				}
 			}
 		}

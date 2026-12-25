@@ -411,9 +411,10 @@ func handlePreToolUse(in hookInput) map[string]any {
 	if in.ConversationID == "" {
 		return allowWithoutSignature(isLazy, in.ToolCall.Args)
 	}
-	rt, _, err := in.discoverRuntime()
+	rt, rtPath, err := in.discoverRuntime()
 	if err != nil && in.codex {
 		rt, err = startCodexRuntime()
+		rtPath = ""
 	}
 	if err != nil {
 		return allowWithoutSignature(isLazy, in.ToolCall.Args)
@@ -421,7 +422,10 @@ func handlePreToolUse(in hookInput) map[string]any {
 	// SECURITY: read the caller-signing key from the 0600 key file, not from
 	// runtime.json (which is worker-readable) and never from the sidecar
 	// token (which is a bearer credential held by every worker).
-	signKey := activeconv.LoadHMACKeyFromSearchPaths()
+	signKey := activeconv.LoadPersistedHMACKeyForRuntime(rtPath)
+	if signKey == "" {
+		signKey = activeconv.LoadHMACKeyFromSearchPaths()
+	}
 	if signKey == "" {
 		signKey = strings.TrimSpace(rt.HMACKey)
 	}

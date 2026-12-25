@@ -202,6 +202,32 @@ func RuntimePaths() []string {
 	return appendFallbackDataFilePaths(paths, "runtime.json")
 }
 
+func siblingSidecarDataDir(dir string) string {
+	clean := filepath.Clean(strings.TrimSpace(dir))
+	if clean == "" || clean == "." {
+		return ""
+	}
+	pluginName := filepath.Base(clean)
+	parent := filepath.Dir(clean)
+	if filepath.Base(parent) != "plugin_data" || pluginName == "" || pluginName == "." || pluginName == string(filepath.Separator) {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(parent), "sidecar_data", pluginName, "dag_runner", "data")
+}
+
+func addHMACKeyDir(dirs []string, dir string) []string {
+	d := strings.TrimSpace(dir)
+	if d == "" {
+		return dirs
+	}
+	// Prefer the private sibling sidecar data dir (<root>/sidecar_data/<plugin>/dag_runner/data)
+	// over the worker-readable plugin_data directory when both share a host layout.
+	if sib := siblingSidecarDataDir(d); sib != "" {
+		dirs = addCleanUniquePath(dirs, sib)
+	}
+	return addCleanUniquePath(dirs, d)
+}
+
 // HMACKeyDataDirs returns candidate directories that may hold the persisted
 // caller-signing key, in the same priority order as RuntimePaths.
 //
@@ -210,15 +236,46 @@ func RuntimePaths() []string {
 // readable by every spawned worker.
 func HMACKeyDataDirs() []string {
 	var dirs []string
-	for _, key := range []string{"NECTERE_DATA_DIR", "PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR"} {
-		if d := strings.TrimSpace(os.Getenv(key)); d != "" {
-			dirs = addCleanUniquePath(dirs, d)
+	if d := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")); d != "" {
+		dirs = addCleanUniquePath(dirs, d)
+	}
+	for _, key := range []string{"NECTERE_RUNTIME_FILE", "ANTIGRAVITY_DAG_RUNTIME_FILE"} {
+		if p := strings.TrimSpace(os.Getenv(key)); p != "" {
+			dirs = addHMACKeyDir(dirs, filepath.Dir(p))
 		}
 	}
 	for _, p := range envDataFilePaths("runtime.json") {
-		dirs = addCleanUniquePath(dirs, filepath.Dir(p))
+		dirs = addHMACKeyDir(dirs, filepath.Dir(p))
+	}
+	if len(dirs) == 0 {
+		for _, p := range appendFallbackDataFilePaths(nil, "runtime.json") {
+			dirs = addHMACKeyDir(dirs, filepath.Dir(p))
+		}
 	}
 	return dirs
+}
+
+// LoadPersistedHMACKeyForRuntime loads the persisted 0600 HMAC key matching the
+// daemon that wrote runtimePath. An explicit NECTERE_DATA_DIR override wins;
+// otherwise the sibling sidecar data directory is checked before runtimePath's
+// own directory.
+func LoadPersistedHMACKeyForRuntime(runtimePath string) string {
+	if d := strings.TrimSpace(os.Getenv("NECTERE_DATA_DIR")); d != "" {
+		if key := LoadPersistedHMACKey(d); key != "" {
+			return key
+		}
+	}
+	p := strings.TrimSpace(runtimePath)
+	if p == "" {
+		return ""
+	}
+	rtDir := filepath.Dir(filepath.Clean(p))
+	if sib := siblingSidecarDataDir(rtDir); sib != "" {
+		if key := LoadPersistedHMACKey(sib); key != "" {
+			return key
+		}
+	}
+	return LoadPersistedHMACKey(rtDir)
 }
 
 // LoadHMACKeyFromSearchPaths searches the standard data directories for the
