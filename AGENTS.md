@@ -14,6 +14,7 @@
 
 - Core build, Fari checks, and tests: `make build`, `make check-fari`, `make test`, `make test-race`
 - Static site build & tests: `sh site/vercel-build.sh` and `go test -count=1 ./cmd/nectere-site/...`
+- Keep `faric` current: whenever updating `fari` or installing/updating the latest `nectere`, rebuild `../fari/bin/faric` from `../fari/wire/cmd/faric` (`cd ../fari/wire && GOWORK=off go build -o ../bin/faric ./cmd/faric`) so Fari CSS/policy checks never run against a stale binary.
 
 ## Thin-Overlay Boundary
 
