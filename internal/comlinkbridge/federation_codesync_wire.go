@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -83,8 +85,23 @@ func isValidRemoteWorkOutcome(o nex.WorkOutcome) bool {
 }
 
 type resolvedGitRepo struct {
-	dir string
-	fp  string
+	dir                 string
+	fp                  string
+	scopedPaths         []string
+	fromMultiRepoParent bool
+}
+
+func dedupScopedPaths(paths []string) []string {
+	if len(paths) == 0 {
+		return nil
+	}
+	cp := slices.Clone(paths)
+	slices.Sort(cp)
+	cp = slices.Compact(cp)
+	if slices.Contains(cp, ".") {
+		return []string{"."}
+	}
+	return cp
 }
 
 func pathHasGitAncestor(dir string) bool {
@@ -103,11 +120,25 @@ func pathHasGitAncestor(dir string) bool {
 }
 
 func resolveAllLocalGitReposFromURIs(ctx context.Context, wsURIs []string) ([]resolvedGitRepo, error) {
+	return resolveTaskLocalGitReposFromURIs(ctx, wsURIs, nil, nil)
+}
+
+func resolveTaskLocalGitReposFromURIs(ctx context.Context, wsURIs, ownedPaths, readPaths []string) ([]resolvedGitRepo, error) {
 	if len(wsURIs) == 0 {
 		return nil, nil
 	}
-	seenFP := make(map[string]struct{}, len(wsURIs))
+	seenFP := make(map[string]int, len(wsURIs))
 	out := make([]resolvedGitRepo, 0, len(wsURIs))
+	addRepo := func(r resolvedGitRepo) {
+		if idx, dup := seenFP[r.fp]; dup {
+			if out[idx].fromMultiRepoParent && len(r.scopedPaths) > 0 {
+				out[idx].scopedPaths = dedupScopedPaths(append(out[idx].scopedPaths, r.scopedPaths...))
+			}
+			return
+		}
+		seenFP[r.fp] = len(out)
+		out = append(out, r)
+	}
 	for _, raw := range wsURIs {
 		localPath := workspaceURIToLocalPath(raw)
 		if localPath == "" {
@@ -132,13 +163,75 @@ func resolveAllLocalGitReposFromURIs(ctx context.Context, wsURIs []string) ([]re
 				}
 				return nil, fmt.Errorf("comlinkbridge: fail-closed resolving git repo %q", localPath)
 			}
+			if len(ownedPaths) == 0 && len(readPaths) == 0 {
+				continue
+			}
+			children, cErr := worktree.DiscoverChildGitRepos(localPath)
+			if cErr != nil || len(children) == 0 {
+				continue
+			}
+			childSet := make(map[string]bool, len(children))
+			for _, c := range children {
+				childSet[c] = true
+			}
+			referenced := make(map[string]bool)
+			ownedByChild := make(map[string][]string)
+			for _, rawP := range ownedPaths {
+				clean, sErr := sanitizeSyncScopedPattern(rawP)
+				if sErr != nil {
+					continue
+				}
+				head, rest, hasSlash := strings.Cut(clean, "/")
+				if !childSet[head] {
+					continue
+				}
+				referenced[head] = true
+				if !hasSlash || rest == "" {
+					ownedByChild[head] = append(ownedByChild[head], ".")
+				} else {
+					ownedByChild[head] = append(ownedByChild[head], rest)
+				}
+			}
+			for _, rawP := range readPaths {
+				clean, sErr := sanitizeSyncScopedPattern(rawP)
+				if sErr != nil {
+					continue
+				}
+				head, _, _ := strings.Cut(clean, "/")
+				if childSet[head] {
+					referenced[head] = true
+				}
+			}
+			if len(referenced) == 0 {
+				continue
+			}
+			matched := make([]string, 0, len(referenced))
+			for c := range referenced {
+				matched = append(matched, c)
+			}
+			slices.Sort(matched)
+			for _, child := range matched {
+				childDir := filepath.Join(localPath, child)
+				if ctx != nil && ctx.Err() != nil {
+					return nil, fmt.Errorf("comlinkbridge: cannot resolve child git repo %q: %w", childDir, ctx.Err())
+				}
+				cDir, cFP := resolveLocalGitRepoDir(ctx, childDir)
+				if cDir == "" || cFP == "" {
+					if ctx != nil && ctx.Err() != nil {
+						return nil, fmt.Errorf("comlinkbridge: cannot resolve child git repo %q: %w", childDir, ctx.Err())
+					}
+					return nil, fmt.Errorf("comlinkbridge: fail-closed resolving child git repo %q", childDir)
+				}
+				addRepo(resolvedGitRepo{
+					dir:                 cDir,
+					fp:                  cFP,
+					scopedPaths:         dedupScopedPaths(ownedByChild[child]),
+					fromMultiRepoParent: true,
+				})
+			}
 			continue
 		}
-		if _, dup := seenFP[fp]; dup {
-			continue
-		}
-		seenFP[fp] = struct{}{}
-		out = append(out, resolvedGitRepo{dir: dir, fp: fp})
+		addRepo(resolvedGitRepo{dir: dir, fp: fp})
 	}
 	return out, nil
 }

@@ -6,7 +6,7 @@ Teams can split work, change dependencies, reserve file paths and ask an
 independent reviewer to check a result. The shared board records updates.
 Private conversations stay between the two members. The
 [engineering page](https://nectere.fyi/engineering.html) has the drawings,
-limits, measurements and all 36 tools.
+limits, measurements and all 38 tools.
 
 ## Start a swarm
 

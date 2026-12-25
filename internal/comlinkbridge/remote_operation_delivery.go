@@ -10,6 +10,8 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/telemetry"
 	"github.com/WillBeebe/nexum/v3/pactum"
 	"log"
+	"net/url"
+	"path/filepath"
 	"strings"
 	"time"
 )
@@ -153,7 +155,7 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 	if f == nil || task == nil {
 		return nil, "", nil, nil, nil, nil
 	}
-	repos, repoErr := resolveAllLocalGitReposFromURIs(ctx, wsURIs)
+	repos, repoErr := resolveTaskLocalGitReposFromURIs(ctx, wsURIs, task.OwnedPaths, task.ReadPaths)
 	if repoErr != nil {
 		return nil, "", nil, nil, nil, repoErr
 	}
@@ -175,18 +177,25 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 	}
 
 	for _, repo := range repos {
-		needsScopedSnapshot := len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths))
+		repoOwned := task.OwnedPaths
+		probeURIs := wsURIs
+		if repo.fromMultiRepoParent {
+			repoOwned = repo.scopedPaths
+			probeURIs = append([]string{(&url.URL{Scheme: "file", Path: filepath.ToSlash(repo.dir)}).String()}, wsURIs...)
+		}
+		repoReadOnly := task.ReadOnly || (repo.fromMultiRepoParent && len(repoOwned) == 0)
+		needsScopedSnapshot := len(repoOwned) > 0 && (len(repos) == 1 || repo.fromMultiRepoParent || repoHasOwnedPathCandidate(repo.dir, repoOwned))
 		var (
 			priorCand        *PriorOutSeed
 			priorSeedErr     error
 			priorSeedChecked bool
 		)
-		if !task.ReadOnly && gen > 1 && !needsScopedSnapshot && !f.autoCheckpointWorkspace {
+		if !repoReadOnly && gen > 1 && !needsScopedSnapshot && !f.autoCheckpointWorkspace {
 			priorCand, priorSeedErr = ResolvePriorCleanOutRef(ctx, repo.dir, swarmID, task.Name, gen)
 			priorSeedChecked = true
 		}
-		if task.ReadOnly || (!needsScopedSnapshot && !f.autoCheckpointWorkspace && (gen <= 1 || (priorSeedErr == nil && priorCand == nil))) {
-			if !task.ReadOnly {
+		if repoReadOnly || (!needsScopedSnapshot && !f.autoCheckpointWorkspace && (gen <= 1 || (priorSeedErr == nil && priorCand == nil))) {
+			if !repoReadOnly {
 				dirty, dErr := IsWorktreeDirty(ctx, repo.dir)
 				if dErr != nil {
 					abortReleases(dErr)
@@ -204,7 +213,7 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			}
 			specCopy, totalSHA, rel, sErr := f.delivery.syncCommittedRepoToPeerSingleFlight(
 				ctx, peerNum, swarmID, normMem, task.Name, gen,
-				repo.dir, repo.fp, headSHA, wsURIs, peerSupportsGitRef, peerSupportsROSync,
+				repo.dir, repo.fp, headSHA, probeURIs, peerSupportsGitRef, peerSupportsROSync,
 			)
 			if sErr != nil {
 				abortReleases(sErr)
@@ -227,7 +236,7 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 		}
 
 		probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
-		peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
+		peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, probeURIs)
 		probeCancel()
 		if probeErr != nil {
 			abortReleases(probeErr)
@@ -286,10 +295,10 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 		if seed == nil {
 			// Gen 1, or no prior clean out ref: base HEAD (+ optional ephemeral scoped snapshot).
 			switch {
-			case len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)):
+			case len(repoOwned) > 0 && (len(repos) == 1 || repo.fromMultiRepoParent || repoHasOwnedPathCandidate(repo.dir, repoOwned)):
 				// ScopedPaths uses worktree.BuildScopedSnapshotCommit (ephemeral temp GIT_INDEX_FILE + commit-tree),
 				// NEVER mutating parent HEAD or .git/index.
-				prepReq.ScopedPaths = append([]string(nil), task.OwnedPaths...)
+				prepReq.ScopedPaths = append([]string(nil), repoOwned...)
 				prepReq.AutoCheckpoint = true
 			case f.autoCheckpointWorkspace:
 				// Opt-in whole-workspace ephemeral snapshot (still leaves parent HEAD and .git/index untouched).
@@ -563,7 +572,7 @@ func reviewDeliverableTargetSHA(ctx context.Context, swarmID string, task *swarm
 	}
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	repos, err := resolveAllLocalGitReposFromURIs(probeCtx, wsURIs)
+	repos, err := resolveTaskLocalGitReposFromURIs(probeCtx, wsURIs, task.OwnedPaths, task.ReadPaths)
 	if err != nil {
 		return ""
 	}
@@ -663,7 +672,7 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 	if f == nil || task == nil {
 		return nil, "", nil, nil, nil, nil
 	}
-	repos, repoErr := resolveAllLocalGitReposFromURIs(ctx, wsURIs)
+	repos, repoErr := resolveTaskLocalGitReposFromURIs(ctx, wsURIs, task.OwnedPaths, task.ReadPaths)
 	if repoErr != nil || len(repos) == 0 {
 		return nil, "", nil, nil, nil, repoErr
 	}
@@ -682,15 +691,22 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 	}
 
 	for _, repo := range repos {
+		repoOwned := task.OwnedPaths
+		probeURIs := wsURIs
+		if repo.fromMultiRepoParent {
+			repoOwned = repo.scopedPaths
+			probeURIs = append([]string{(&url.URL{Scheme: "file", Path: filepath.ToSlash(repo.dir)}).String()}, wsURIs...)
+		}
+		repoReadOnly := task.ReadOnly || (repo.fromMultiRepoParent && len(repoOwned) == 0)
 		// Worker deliverable for this generation; if swap_stalled_witness rolled task generation
 		// forward (g1 -> g2) without a new worker run, the newest prior landed out ref (g<gen-1>..g1).
 		targetSHA := resolveReviewDeliverableSHA(ctx, repo.dir, swarmID, task.Name, gen)
 
 		// Local-worker writable deliverable (no remote reverse code_sync ref): ephemerally snapshot
 		// OwnedPaths without mutating HEAD/.git/index so remote witnesses can inspect disk edits.
-		if targetSHA == "" && !task.ReadOnly && len(task.OwnedPaths) > 0 && (len(repos) == 1 || repoHasOwnedPathCandidate(repo.dir, task.OwnedPaths)) {
+		if targetSHA == "" && !repoReadOnly && len(repoOwned) > 0 && (len(repos) == 1 || repo.fromMultiRepoParent || repoHasOwnedPathCandidate(repo.dir, repoOwned)) {
 			probeCtx, probeCancel := context.WithTimeout(ctx, defaultRepoSyncProbeTimeout)
-			peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, wsURIs)
+			peerTips, probeErr := f.delivery.ProbeRepoHeadsWithURIs(probeCtx, peerNum, repo.fp, probeURIs)
 			probeCancel()
 			if probeErr != nil {
 				abortReleases(probeErr)
@@ -704,7 +720,7 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 				Generation:               gen,
 				Direction:                CodeSyncDirectionIn,
 				PeerTips:                 peerTips,
-				ScopedPaths:              append([]string(nil), task.OwnedPaths...),
+				ScopedPaths:              append([]string(nil), repoOwned...),
 				AutoCheckpoint:           true,
 				MaxBundleBytes:           f.maxTransferBytes,
 				PeerSupportsGitRefRemote: peerSupportsGitRef,
@@ -751,7 +767,7 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 
 		specCopy, totalSHA, rel, sErr := f.delivery.syncCommittedRepoToPeerSingleFlight(
 			ctx, peerNum, swarmID, normMem, task.Name, gen,
-			repo.dir, repo.fp, targetSHA, wsURIs, peerSupportsGitRef, peerSupportsROSync,
+			repo.dir, repo.fp, targetSHA, probeURIs, peerSupportsGitRef, peerSupportsROSync,
 		)
 		if sErr != nil {
 			abortReleases(sErr)

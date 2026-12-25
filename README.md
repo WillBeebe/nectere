@@ -40,7 +40,7 @@
 ![Example plan with two parallel steps, model icons, review status and coordinator chat](docs/graph-preview.png)
 
 > [!NOTE]
-> **Nectere [`2.5.2`](https://github.com/WillBeebe/nectere/tree/v2.5.2) · `17` Embedded `.f32` Models (`365 KB`) · `43` Shipped Agents · `36` `nex_*` MCP Tools** · Newest ready-made download [`2.2.0`](https://github.com/WillBeebe/nectere/releases/tag/v2.2.0) · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
+> **Nectere [`2.5.2`](https://github.com/WillBeebe/nectere/tree/v2.5.2) · `17` Embedded `.f32` Models (`365 KB`) · `43` Shipped Agents · `38` `nex_*` MCP Tools** · Newest ready-made download [`2.2.0`](https://github.com/WillBeebe/nectere/releases/tag/v2.2.0) · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
 
 ---
 
@@ -125,7 +125,7 @@ Start with the standard worker and verifier. The [agent catalog](docs/agent-cata
 
 ## Engineering
 
-[nectere.fyi](https://nectere.fyi) explains Nectere in plain words. [nectere.fyi/engineering.html](https://nectere.fyi/engineering.html) is the deep version: the seventeen models drawn at scale, a thousand agents in one ring, the thinking loop, the four-track call and all 36 tools.
+[nectere.fyi](https://nectere.fyi) explains Nectere in plain words. [nectere.fyi/engineering.html](https://nectere.fyi/engineering.html) is the deep version: the seventeen models drawn at scale, a thousand agents in one ring, the thinking loop, the four-track call and all 38 tools.
 
 | Subsystem | Verified Facts & Bounds | Reference |
 | :--- | :--- | :--- |
@@ -133,7 +133,7 @@ Start with the standard worker and verifier. The [agent catalog](docs/agent-cata
 | **Scale, Concurrency & Scriptum** | `MaxConcurrentActive = 2048` (`4096` hard cap), `MaxBatchSpawnMembers = 2048`; `nex_workspace` (`9` actions incl. `expand_lease`) with leaf-locked `PathIndex`; `Scriptum` 1,000-agent ring (`20` processes, `190` calls in `2.34 s`); `BuildBroker`, `ShardedGoalStore`. | [`internal/swarm/model/types.go`](internal/swarm/model/types.go) · [`internal/swarm/workspace/paths.go`](internal/swarm/workspace/paths.go) |
 | **Five-Plane Comlink Bridge** | Negotiated bridge (not all traffic is Fari): Plane 1 signed Fari v1 grammar (`coordination.Encode` `1.35×–2.03×` raw encode, `1.19×` 8-op `SayFrame` batch); Plane 2 raw JSON telemetry; Plane 3 `CLKD\x02` bulk xfer (`DualLane` `BindBulkCall`); Plane 4 `fari/stream/v1` (`7.25×` symbolic tokens vs prose); Plane 5 ActionCards. | [`internal/comlinkbridge/fari_wire.go`](internal/comlinkbridge/fari_wire.go) · [`internal/comlinkbridge/federation_facade.go`](internal/comlinkbridge/federation_facade.go) |
 | **Multipath Mesh & Annealing** | `PacketRouter` + `MultipathPacketScheduler` (opt-in congestion scheduling & hedging above Comlink); Mode A mesh, Reversible Annealing *(independent verifiers never anneal cross-family)*, and mid-task tapering (`comlink/mid-task-taper-v1`). | [`internal/comlinkbridge/packet_router.go`](internal/comlinkbridge/packet_router.go) · [`internal/comlinkbridge/packet_scheduler_dispatch.go`](internal/comlinkbridge/packet_scheduler_dispatch.go) · [`internal/comlinkbridge/federation.go`](internal/comlinkbridge/federation.go) |
-| **43 Agents, `36` Tools & Rollups** | `43` shipped agents (`6` core, `16` specialist, `11` experimental, `10` executable; `5` signed extensions), `36` `nex_*` MCP tools, embedded Fides, and `ChildSwarmProofRollup` pinned by SHA-256 digest into embedded Nexum manifests. | [`internal/swarm/agent_inventory.json`](internal/swarm/agent_inventory.json) |
+| **43 Agents, `38` Tools & Rollups** | `43` shipped agents (`6` core, `16` specialist, `11` experimental, `10` executable; `5` signed extensions), `38` `nex_*` MCP tools, embedded Fides, and `ChildSwarmProofRollup` pinned by SHA-256 digest into embedded Nexum manifests. | [`internal/swarm/agent_inventory.json`](internal/swarm/agent_inventory.json) |
 
 > [!CAUTION]
 > **Precision Notes:**
@@ -208,7 +208,7 @@ For a quick check while editing swarm policy, run `make test-swarm-fast`. It exe
 | [**Fari model guides**](docs/model-guides.md) | Match work to eligible models, tailor worker and reviewer briefs, and replay signed outcomes before changing a guide. |
 | [**Fari model tapers**](docs/model-tapers.md) | Editable Fari 2 tapering profiles, KV-cache pair tables, signed codifiable events (`.fari` export and `fari/stream/v1` over Comlink), and an in-process policy optimizer with hash-chained rollback snapshots. |
 | [**Live-Catalog Model Routing**](docs/token-efficiency.md) | Queries your host's live model catalog at runtime, auto-tiers by task width, routes around expiring quota windows, tapers multi-host starts, and pairs cross-family verifiers by default. |
-| **36 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server (`36` `nex_*` MCP tools), HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
+| **38 MCP Tools & Zero-CGo Binaries** | Local-first self-managed daemon (`dag-runner`), Streamable HTTP `/mcp` + stdio MCP server (`38` `nex_*` MCP tools), HMAC-authenticated hooks with a local fast path for passive events, multicall `nectere-exec`, signed extension verifier (`nectere-ext`, [docs/EXTENSIONS.md](docs/EXTENSIONS.md)), and OAuth relay (`nectere-relay`, [docs/RELAY.md](docs/RELAY.md)). |
 | **Starter Workflows (`pipelines/`)** | Ready-to-run YAML templates for sealed-accord swarms, specialist waves, [Brainstorm Swarm with an independent audit](pipelines/research_audit_synthesize.yaml), and fork-and-vote flows. |
 | [**Fari dashboard**](docs/fari.md#render-task-progress-with-fari-4) | Five Fari 4 surfaces define task selection, filters and the progress style picker. Compile typed components and transitions to Go and browser plans with `make generate-fari-ui`. |
 | [**Fari**](docs/fari.md) ([fari.fyi](https://fari.fyi)) | Nectere coordinates tasks over signed Fari streams on local and cross-machine Comlink calls. Agents can ask questions and verify replies with `nex_fari`. The [public Go package](fari/README.md) also connects to answered Comlink calls. |

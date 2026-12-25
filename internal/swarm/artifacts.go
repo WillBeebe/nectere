@@ -16,6 +16,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm/commitment/proof"
+	"github.com/WillBeebe/nectere/v2/internal/worktree"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
@@ -530,9 +531,77 @@ func truncateDiffUTF8(raw string, totalBytes, maxBytes int) (string, bool) {
 	return shown + exactTrailer, true
 }
 
+type scopedDiffTarget struct {
+	dir       string
+	prefix    string
+	diffRef   string
+	pathspecs []string
+}
+
+func resolveScopedDiffTargets(ctx context.Context, wsRoot, baseRef string, pathspecs []string) []scopedDiffTarget {
+	if isGit, diffRef := resolveGitDiffBaseRef(ctx, wsRoot, baseRef); isGit {
+		return []scopedDiffTarget{{
+			dir:       wsRoot,
+			diffRef:   diffRef,
+			pathspecs: pathspecs,
+		}}
+	}
+	children, err := worktree.DiscoverChildGitRepos(wsRoot)
+	if err != nil || len(children) == 0 {
+		return nil
+	}
+	childSet := make(map[string]bool, len(children))
+	for _, c := range children {
+		childSet[c] = true
+	}
+	byChild := make(map[string][]string)
+	for _, p := range pathspecs {
+		head, rest, hasSlash := strings.Cut(p, "/")
+		if !childSet[head] {
+			continue
+		}
+		if !hasSlash || rest == "" {
+			byChild[head] = append(byChild[head], ".")
+		} else {
+			byChild[head] = append(byChild[head], rest)
+		}
+	}
+	if len(byChild) == 0 {
+		return nil
+	}
+	matched := make([]string, 0, len(byChild))
+	for c := range byChild {
+		matched = append(matched, c)
+	}
+	slices.Sort(matched)
+	targets := make([]scopedDiffTarget, 0, len(matched))
+	for _, child := range matched {
+		childDir := filepath.Join(wsRoot, child)
+		isGit, diffRef := resolveGitDiffBaseRef(ctx, childDir, baseRef)
+		if !isGit {
+			continue
+		}
+		specs := byChild[child]
+		slices.Sort(specs)
+		specs = slices.Compact(specs)
+		if slices.Contains(specs, ".") {
+			specs = []string{"."}
+		}
+		targets = append(targets, scopedDiffTarget{
+			dir:       childDir,
+			prefix:    child + "/",
+			diffRef:   diffRef,
+			pathspecs: specs,
+		})
+	}
+	return targets
+}
+
 // ComputeScopedGitDiff computes a bounded unified diff and diff statistics
 // strictly scoped to ownedPaths within wsRoot (including untracked files inside
-// ownedPaths and never leaking peer-owned dirty paths).
+// ownedPaths and never leaking peer-owned dirty paths). When wsRoot is a
+// non-git parent directory containing immediate child git repositories, paths
+// are grouped and diffed per matching child repository with "<child>/" prefixes.
 func ComputeScopedGitDiff(ctx context.Context, wsRoot, baseRef string, ownedPaths []string, maxBytes int) (*ArtifactDiffAttachment, error) {
 	wsRoot = resolveWorkspaceRootURI(wsRoot)
 	capBytes := clampDiffMaxBytes(maxBytes)
@@ -555,78 +624,98 @@ func ComputeScopedGitDiff(ctx context.Context, wsRoot, baseRef string, ownedPath
 		defer cancel()
 	}
 
-	isGit, diffRef := resolveGitDiffBaseRef(ctx, wsRoot, baseRef)
-	if !isGit {
+	targets := resolveScopedDiffTargets(ctx, wsRoot, baseRef, pathspecs)
+	if len(targets) == 0 {
 		att.Unavailable = "workspace is not a git repository"
 		return att, nil
 	}
 
-	numstatArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--numstat"}
-	diffArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3"}
-	if diffRef != "" {
-		numstatArgs = append(numstatArgs, diffRef)
-		diffArgs = append(diffArgs, diffRef)
-	}
-	numstatArgs = append(numstatArgs, "--")
-	numstatArgs = append(numstatArgs, pathspecs...)
-	diffArgs = append(diffArgs, "--")
-	diffArgs = append(diffArgs, pathspecs...)
-
-	numstatRaw, _, err := runGitScoped(ctx, wsRoot, 256*1024, numstatArgs...)
-	if err != nil {
-		att.Unavailable = err.Error()
-		return att, nil
-	}
-	trackedFiles, ins, del := parseGitNumstat(numstatRaw)
-
-	lsArgs := append([]string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, pathspecs...)
-	untrackedRaw, _, _ := runGitScoped(ctx, wsRoot, 256*1024, lsArgs...)
-	untrackedFiles := parseNullDelimitedPaths(untrackedRaw)
-	if len(untrackedFiles) > maxUntrackedDiffFiles {
-		untrackedFiles = untrackedFiles[:maxUntrackedDiffFiles]
-	}
-
 	captureLimit := capBytes + 4096
-	diffRaw, totalDiffBytes, err := runGitScoped(ctx, wsRoot, captureLimit, diffArgs...)
-	if err != nil {
-		att.Unavailable = err.Error()
-		return att, nil
-	}
-
 	combined := &boundedBuffer{limit: captureLimit}
-	_, _ = combined.Write(diffRaw)
-	extraTrackedOverflow := totalDiffBytes - len(diffRaw)
-	if extraTrackedOverflow > 0 {
-		combined.total += extraTrackedOverflow
-	}
-
-	fileSet := make(map[string]bool, len(trackedFiles)+len(untrackedFiles))
-	allFiles := make([]string, 0, len(trackedFiles)+len(untrackedFiles))
-	for _, f := range trackedFiles {
-		fileSet[f] = true
-		allFiles = append(allFiles, f)
-	}
-	var newFiles []string
+	fileSet := make(map[string]bool)
+	var allFiles, newFiles []string
+	var ins, del int
 	readLimit := int64(min(captureLimit, 256*1024))
-	for _, rel := range untrackedFiles {
-		if fileSet[rel] {
-			continue
+	untrackedRemaining := maxUntrackedDiffFiles
+
+	for _, target := range targets {
+		numstatArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--numstat"}
+		diffArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--unified=3"}
+		if target.prefix != "" {
+			diffArgs = append(diffArgs, "--src-prefix=a/"+target.prefix, "--dst-prefix=b/"+target.prefix)
 		}
-		data, fileSize, ok := readContainedFileBounded(wsRoot, rel, readLimit)
-		if !ok {
-			continue
+		if target.diffRef != "" {
+			numstatArgs = append(numstatArgs, target.diffRef)
+			diffArgs = append(diffArgs, target.diffRef)
 		}
-		fileSet[rel] = true
-		allFiles = append(allFiles, rel)
-		newFiles = append(newFiles, rel)
-		chunk, added := formatUntrackedUnifiedDiff(rel, data, fileSize)
-		ins += added
-		if combined.buf.Len() > 0 && !bytes.HasSuffix(combined.buf.Bytes(), []byte{'\n'}) {
+		numstatArgs = append(numstatArgs, "--")
+		numstatArgs = append(numstatArgs, target.pathspecs...)
+		diffArgs = append(diffArgs, "--")
+		diffArgs = append(diffArgs, target.pathspecs...)
+
+		numstatRaw, _, err := runGitScoped(ctx, target.dir, 256*1024, numstatArgs...)
+		if err != nil {
+			att.Unavailable = err.Error()
+			return att, nil
+		}
+		trackedFiles, tIns, tDel := parseGitNumstat(numstatRaw)
+		ins += tIns
+		del += tDel
+
+		var untrackedFiles []string
+		if untrackedRemaining > 0 {
+			lsArgs := append([]string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, target.pathspecs...)
+			untrackedRaw, _, _ := runGitScoped(ctx, target.dir, 256*1024, lsArgs...)
+			untrackedFiles = parseNullDelimitedPaths(untrackedRaw)
+			if len(untrackedFiles) > untrackedRemaining {
+				untrackedFiles = untrackedFiles[:untrackedRemaining]
+			}
+			untrackedRemaining -= len(untrackedFiles)
+		}
+
+		// Keep stdoutLimit >= 1 because boundedBuffer treats <= 0 as unbounded.
+		remLimit := max(1, captureLimit-combined.buf.Len())
+		diffRaw, totalDiffBytes, err := runGitScoped(ctx, target.dir, remLimit, diffArgs...)
+		if err != nil {
+			att.Unavailable = err.Error()
+			return att, nil
+		}
+		if len(diffRaw) > 0 && combined.buf.Len() > 0 && !bytes.HasSuffix(combined.buf.Bytes(), []byte{'\n'}) {
 			_, _ = combined.Write([]byte{'\n'})
 		}
-		_, _ = combined.Write([]byte(chunk))
-		if fileSize > int64(len(data)) {
-			combined.total += int(fileSize - int64(len(data)))
+		_, _ = combined.Write(diffRaw)
+		if extra := totalDiffBytes - len(diffRaw); extra > 0 {
+			combined.total += extra
+		}
+
+		for _, f := range trackedFiles {
+			display := target.prefix + f
+			if !fileSet[display] {
+				fileSet[display] = true
+				allFiles = append(allFiles, display)
+			}
+		}
+		for _, rel := range untrackedFiles {
+			display := target.prefix + rel
+			if fileSet[display] {
+				continue
+			}
+			data, fileSize, ok := readContainedFileBounded(target.dir, rel, readLimit)
+			if !ok {
+				continue
+			}
+			fileSet[display] = true
+			allFiles = append(allFiles, display)
+			newFiles = append(newFiles, display)
+			chunk, added := formatUntrackedUnifiedDiff(display, data, fileSize)
+			ins += added
+			if combined.buf.Len() > 0 && !bytes.HasSuffix(combined.buf.Bytes(), []byte{'\n'}) {
+				_, _ = combined.Write([]byte{'\n'})
+			}
+			_, _ = combined.Write([]byte(chunk))
+			if fileSize > int64(len(data)) {
+				combined.total += int(fileSize - int64(len(data)))
+			}
 		}
 	}
 	slices.Sort(allFiles)
@@ -659,53 +748,64 @@ func ComputeScopedDiffSummary(ctx context.Context, wsRoot, baseRef string, owned
 		ctx, cancel = context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 	}
-	isGit, diffRef := resolveGitDiffBaseRef(ctx, wsRoot, baseRef)
-	if !isGit {
+	targets := resolveScopedDiffTargets(ctx, wsRoot, baseRef, pathspecs)
+	if len(targets) == 0 {
 		return ""
 	}
-	numstatArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--numstat"}
-	if diffRef != "" {
-		numstatArgs = append(numstatArgs, diffRef)
-	}
-	numstatArgs = append(numstatArgs, "--")
-	numstatArgs = append(numstatArgs, pathspecs...)
-	numstatRaw, _, err := runGitScoped(ctx, wsRoot, 256*1024, numstatArgs...)
-	if err != nil {
-		return ""
-	}
-	trackedFiles, ins, del := parseGitNumstat(numstatRaw)
-
-	lsArgs := append([]string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, pathspecs...)
-	untrackedRaw, _, _ := runGitScoped(ctx, wsRoot, 256*1024, lsArgs...)
-	untrackedFiles := parseNullDelimitedPaths(untrackedRaw)
-	if len(untrackedFiles) > maxUntrackedDiffFiles {
-		untrackedFiles = untrackedFiles[:maxUntrackedDiffFiles]
-	}
-
-	fileSet := make(map[string]bool, len(trackedFiles)+len(untrackedFiles))
-	allFiles := make([]string, 0, len(trackedFiles)+len(untrackedFiles))
-	for _, f := range trackedFiles {
-		fileSet[f] = true
-		allFiles = append(allFiles, f)
-	}
-	var newFiles []string
-	for _, rel := range untrackedFiles {
-		if fileSet[rel] {
+	fileSet := make(map[string]bool)
+	var allFiles, newFiles []string
+	var ins, del int
+	untrackedRemaining := maxUntrackedDiffFiles
+	for _, target := range targets {
+		numstatArgs := []string{"diff", "--no-ext-diff", "--no-textconv", "--no-color", "--numstat"}
+		if target.diffRef != "" {
+			numstatArgs = append(numstatArgs, target.diffRef)
+		}
+		numstatArgs = append(numstatArgs, "--")
+		numstatArgs = append(numstatArgs, target.pathspecs...)
+		numstatRaw, _, err := runGitScoped(ctx, target.dir, 256*1024, numstatArgs...)
+		if err != nil {
 			continue
 		}
-		data, _, ok := readContainedFileBounded(wsRoot, rel, maxUntrackedSummaryReadCap)
-		if !ok {
+		trackedFiles, tIns, tDel := parseGitNumstat(numstatRaw)
+		ins += tIns
+		del += tDel
+		for _, f := range trackedFiles {
+			display := target.prefix + f
+			if !fileSet[display] {
+				fileSet[display] = true
+				allFiles = append(allFiles, display)
+			}
+		}
+		if untrackedRemaining <= 0 {
 			continue
 		}
-		fileSet[rel] = true
-		allFiles = append(allFiles, rel)
-		newFiles = append(newFiles, rel)
-		sample := data
-		if len(sample) > 8192 {
-			sample = sample[:8192]
+		lsArgs := append([]string{"ls-files", "--others", "--exclude-standard", "-z", "--"}, target.pathspecs...)
+		untrackedRaw, _, _ := runGitScoped(ctx, target.dir, 256*1024, lsArgs...)
+		untrackedFiles := parseNullDelimitedPaths(untrackedRaw)
+		if len(untrackedFiles) > untrackedRemaining {
+			untrackedFiles = untrackedFiles[:untrackedRemaining]
 		}
-		if bytes.IndexByte(sample, 0) < 0 {
-			ins += countTextLines(data)
+		untrackedRemaining -= len(untrackedFiles)
+		for _, rel := range untrackedFiles {
+			display := target.prefix + rel
+			if fileSet[display] {
+				continue
+			}
+			data, _, ok := readContainedFileBounded(target.dir, rel, maxUntrackedSummaryReadCap)
+			if !ok {
+				continue
+			}
+			fileSet[display] = true
+			allFiles = append(allFiles, display)
+			newFiles = append(newFiles, display)
+			sample := data
+			if len(sample) > 8192 {
+				sample = sample[:8192]
+			}
+			if bytes.IndexByte(sample, 0) < 0 {
+				ins += countTextLines(data)
+			}
 		}
 	}
 	if len(allFiles) == 0 {

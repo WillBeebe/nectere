@@ -312,7 +312,11 @@ end
 			t.Fatalf("expected verified action, got %+v", r)
 		}
 	}
+	t.Setenv("FARIC", "")
+	t.Setenv("FARI_WIRE", "")
+	t.Setenv("PATH", strings.Join(noFaricDirs, string(os.PathListSeparator)))
 	autoRes, err := SyncManifest(manifestPath, Options{Auto: true})
+	t.Setenv("PATH", origPath)
 	if err != nil {
 		t.Fatalf("SyncManifest Auto offline digest check failed: %v", err)
 	}

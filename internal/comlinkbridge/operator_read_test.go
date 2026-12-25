@@ -31,6 +31,8 @@ func TestIsAllowedOperatorRead_StrictAllowlist(t *testing.T) {
 		{"nex_workspace", `{"Action":"STATUS"}`},
 		{"nex_worker_manage", `{"action":"models"}`},
 		{" nex_worker_manage ", `{"action":" Models "}`},
+		{"nex_inbox", `{"action":"list"}`},
+		{"nex_inbox", `{"action":"get","question_id":"q-1"}`},
 	}
 	for _, tc := range allowed {
 		if !IsAllowedOperatorRead(tc.method, json.RawMessage(tc.params)) {
@@ -44,6 +46,9 @@ func TestIsAllowedOperatorRead_StrictAllowlist(t *testing.T) {
 		params string
 	}{
 		{"empty_method", "", `{}`},
+		{"nex_inbox_answer", "nex_inbox", `{"action":"answer","question_id":"q-1","revision":"r1","answer":"yes"}`},
+		{"nex_inbox_empty", "nex_inbox", `{}`},
+		{"nex_inbox_conflicting", "nex_inbox", `{"action":"list","Action":"answer"}`},
 		{"nex_decision_eval", "nex_decision_eval", `{"question":"test"}`},
 		{"nex_swarm_init", "nex_swarm_init", `{"goal_purpose":"p"}`},
 		{"nex_task_create", "nex_task_create", `{"name":"t1"}`},

@@ -42,8 +42,8 @@ func TestScopes_AllToolsPlusDashboardLinkClassified(t *testing.T) {
 	if len(seen) != len(appDefs) || len(seen) != len(toolPolicies) {
 		t.Fatalf("expected one policy per unique app tool, got %d tools and %d policies", len(seen), len(toolPolicies))
 	}
-	if readCount != 6 || actionCount != 2 || coordCount != 25 || blockedCount != 6 {
-		t.Fatalf("unexpected scope counts: read=%d action=%d coord=%d blocked=%d (want 6, 2, 25, 6)",
+	if readCount != 6 || actionCount != 2 || coordCount != 26 || blockedCount != 5 {
+		t.Fatalf("unexpected scope counts: read=%d action=%d coord=%d blocked=%d (want 6, 2, 26, 5)",
 			readCount, actionCount, coordCount, blockedCount)
 	}
 }
@@ -75,18 +75,18 @@ func TestFilterToolsForScopes(t *testing.T) {
 			t.Fatalf("mcp:read filtered tools missing %q: %v", want, readNames)
 		}
 	}
-	for _, forbid := range []string{"nex_swarm_init", "nex_task_create", "nex_codex", "nex_fari", "nex_scriptum", "nex_decision_eval", "nex_compute", "nex_dashboard_link"} {
+	for _, forbid := range []string{"nex_swarm_init", "nex_task_create", "nex_inbox", "nex_codex", "nex_fari", "nex_scriptum", "nex_decision_eval", "nex_compute", "nex_dashboard_link"} {
 		if slices.Contains(readNames, forbid) {
 			t.Fatalf("mcp:read must not include %q", forbid)
 		}
 	}
 
 	coordOnly := FilterToolsForScopes(all, []string{ScopeCoord})
-	if len(coordOnly) != len(all)-6 {
-		t.Fatalf("mcp:coord should exclude exactly 6 hard-blocked tools, got %d", len(coordOnly))
+	if len(coordOnly) != len(all)-5 {
+		t.Fatalf("mcp:coord should exclude exactly 5 hard-blocked tools, got %d", len(coordOnly))
 	}
 	for _, td := range coordOnly {
-		if td.Name == "nex_decision_eval" || td.Name == "nex_compute" || td.Name == "nex_tool_discover" || td.Name == "nex_inbox" || td.Name == "nex_continuity" || td.Name == "nex_dashboard_link" {
+		if td.Name == "nex_decision_eval" || td.Name == "nex_compute" || td.Name == "nex_tool_discover" || td.Name == "nex_continuity" || td.Name == "nex_dashboard_link" {
 			t.Fatalf("hard-blocked tool %q leaked into FilterToolsForScopes", td.Name)
 		}
 	}
@@ -103,9 +103,9 @@ func TestAuthorizeToolCall(t *testing.T) {
 		"nex_accord_open", "nex_accord_propose", "nex_accord_vote", "nex_accord_resolve",
 		"nex_accord_attest", "nex_board_post", "nex_wait", "nex_blackboard_put",
 		"nex_accord_promote", "nex_external_effect", "nex_budget_transfer", "nex_steer",
-		"nex_verify_run", "nex_swarm_join", "nex_codex", "nex_fari", "nex_scriptum",
+		"nex_verify_run", "nex_swarm_join", "nex_inbox", "nex_codex", "nex_fari", "nex_scriptum",
 	}
-	hardBlocked := []string{"nex_decision_eval", "nex_compute", "nex_tool_discover", "nex_inbox", "nex_continuity", "nex_dashboard_link"}
+	hardBlocked := []string{"nex_decision_eval", "nex_compute", "nex_tool_discover", "nex_continuity", "nex_dashboard_link"}
 
 	for _, name := range fullRead {
 		if err := AuthorizeToolCall([]string{ScopeRead}, name, nil); err != nil {

@@ -97,6 +97,25 @@ func resolveLocalGitRepoFromURIsMatchingFP(ctx context.Context, wsURIs []string,
 	for _, raw := range wsURIs {
 		dir, fp := resolveLocalGitRepoDir(ctx, raw)
 		if dir == "" {
+			if wantFP == "" {
+				continue
+			}
+			localPath := workspaceURIToLocalPath(raw)
+			if localPath == "" {
+				continue
+			}
+			children, cErr := worktree.DiscoverChildGitRepos(localPath)
+			if cErr != nil || len(children) == 0 {
+				continue
+			}
+			for _, child := range children {
+				if ctx != nil && ctx.Err() != nil {
+					return "", ""
+				}
+				if cDir, cFP := resolveLocalGitRepoDir(ctx, filepath.Join(localPath, child)); cDir != "" && cFP == wantFP {
+					return cDir, cFP
+				}
+			}
 			continue
 		}
 		if wantFP != "" && fp == wantFP {

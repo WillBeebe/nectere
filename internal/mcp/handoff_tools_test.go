@@ -117,7 +117,7 @@ func TestMCPInboxAndContinuity_AuthAndWorkflows(t *testing.T) {
 	}
 
 	revA := seedMCPHandoff(t, h.Mgr, sA.SwarmID, "q-a", "Question A")
-	_ = seedMCPHandoff(t, h.Mgr, sB.SwarmID, "q-b", "Question B")
+	revB := seedMCPHandoff(t, h.Mgr, sB.SwarmID, "q-b", "Question B")
 
 	// Unverified read-only allowed.
 	if res := h.Exec.Execute(ctx, "nex_inbox", map[string]any{"action": "list"}); res.IsError {
@@ -265,5 +265,42 @@ func TestMCPInboxAndContinuity_AuthAndWorkflows(t *testing.T) {
 	}
 	if res := h.call("coord-b", "nex_continuity", map[string]any{"action": "mesh_status", "swarm_id": sB.SwarmID, "max_turn1_fanout": 0}); !res.IsError {
 		t.Fatalf("expected max_turn1_fanout=0 to fail")
+	}
+
+	// Verified relay operator (X-Sidecar-Token + HMAC-signed relay: conv ID, not exec-token,
+	// not enrolled as a non-coordinator member) can answer a question on a locally-created swarm.
+	relayConv := activeconv.RelayConvIDPrefix + "operator:abcdef012345"
+	// Without sidecar-token context, relay: caller is rejected on another swarm.
+	if res := h.call(relayConv, "nex_inbox", map[string]any{
+		"action": "answer", "swarm_id": sB.SwarmID, "question_id": "q-b", "revision": revB, "answer": "no-sidecar",
+	}); !res.IsError {
+		t.Fatalf("expected relay caller without sidecar auth to be rejected")
+	}
+	// With AllowUnverified=true, spoofed relay: caller_conv_id must stay rejected even with sidecar ctx.
+	if res := allowExec.Execute(WithSidecarTokenAuth(ctx), "nex_inbox", map[string]any{
+		"caller_conv_id": relayConv, "action": "answer", "swarm_id": sB.SwarmID, "question_id": "q-b", "revision": revB, "answer": "spoof",
+	}); !res.IsError {
+		t.Fatalf("expected AllowUnverified relay caller to be rejected")
+	}
+	// With verified HMAC stamp + sidecar auth context, relay operator succeeds and answered_by records relayConv.
+	h.step++
+	relayArgs := map[string]any{
+		CallerConvField: relayConv,
+		CallerStepField: h.step,
+		CallerSigField:  SignCaller(hmacKey, relayConv, h.step, "nex_inbox"),
+		"action":        "answer",
+		"swarm_id":      sB.SwarmID,
+		"question_id":   "q-b",
+		"revision":      revB,
+		"answer":        "approved-via-relay",
+		"answered_by":   "ignored-spoof",
+		"request_id":    "relay-req-1",
+	}
+	relayRes := h.Exec.Execute(WithSidecarTokenAuth(ctx), "nex_inbox", relayArgs)
+	if relayRes.IsError {
+		t.Fatalf("verified relay operator answer failed: %+v", relayRes)
+	}
+	if rawR, _ := json.Marshal(relayRes.StructuredContent); !strings.Contains(string(rawR), `"answered_by":"`+relayConv+`"`) {
+		t.Fatalf("expected answered_by=%q, got %s", relayConv, rawR)
 	}
 }

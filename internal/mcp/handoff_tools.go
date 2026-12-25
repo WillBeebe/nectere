@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
@@ -38,47 +39,59 @@ func normalizeMCPInboxStatusFilter(raw string) (status string, includeResolved b
 	}
 }
 
-func isAuthorizedMCPInboxCaller(m *swarm.Manager, swarmID, rootSwarmID, callerConvID string) bool {
+func isAuthorizedMCPInboxCaller(m *swarm.Manager, swarmID, rootSwarmID, callerConvID string, allowRelayOperator bool) bool {
 	callerConvID = strings.TrimSpace(callerConvID)
 	if m == nil || callerConvID == "" {
 		return false
 	}
-	checkSnap := func(sid string) (found, allowed bool) {
+	checkSnap := func(sid string) (found, explicit, allowed bool) {
 		sid = strings.TrimSpace(sid)
 		if sid == "" {
-			return false, false
+			return false, false, false
 		}
 		snap, ok := m.GetSwarm(sid)
 		if !ok || snap == nil {
-			return false, false
+			return false, false, false
 		}
 		if strings.TrimSpace(snap.CoordinatorConvID) == callerConvID {
-			return true, true
+			return true, true, true
 		}
 		for _, mem := range snap.Members {
 			if mem != nil && strings.TrimSpace(mem.ConversationID) == callerConvID {
-				return true, lifecycle.CanPerformDagSurgery(mem)
+				return true, true, lifecycle.CanPerformDagSurgery(mem)
 			}
 		}
-		return true, false
+		return true, false, false
 	}
-	if found, allowed := checkSnap(swarmID); found {
-		return allowed
+	if found, explicit, allowed := checkSnap(swarmID); found {
+		if explicit {
+			return allowed
+		}
+		return allowRelayOperator
 	}
 	if rootSwarmID != "" && rootSwarmID != swarmID {
-		if found, allowed := checkSnap(rootSwarmID); found {
-			return allowed
+		if found, explicit, allowed := checkSnap(rootSwarmID); found {
+			if explicit {
+				return allowed
+			}
+			return allowRelayOperator
 		}
 	}
 	if rec, err := m.SwarmHandoff(strings.TrimSpace(swarmID)); err == nil && rec != nil {
-		if found, allowed := checkSnap(rec.RootSwarmID); found {
-			return allowed
+		if found, explicit, allowed := checkSnap(rec.RootSwarmID); found {
+			if explicit {
+				return allowed
+			}
+			return allowRelayOperator
 		}
-		if found, allowed := checkSnap(rec.ParentSwarmID); found {
-			return allowed
+		if found, explicit, allowed := checkSnap(rec.ParentSwarmID); found {
+			if explicit {
+				return allowed
+			}
+			return allowRelayOperator
 		}
 	}
-	return false
+	return allowRelayOperator
 }
 
 func (e *Executor) enforceExecSwarmFilter(ctx context.Context, swarmID string) (string, string, bool, error) {
@@ -213,7 +226,10 @@ func (e *Executor) dispatchInbox(ctx context.Context, callerConvID string, args 
 		if isExec && cur.SwarmID != boundSwarm {
 			return nil, "", fmt.Errorf("exec token scope mismatch: question belongs to swarm %q, token bound to %q", cur.SwarmID, boundSwarm)
 		}
-		if !isAuthorizedMCPInboxCaller(e.Swarms, cur.SwarmID, cur.RootSwarmID, caller) {
+		allowRelayOperator := !isExec && !e.AllowUnverified && isSidecarTokenAuth(ctx) &&
+			strings.HasPrefix(caller, activeconv.RelayConvIDPrefix) &&
+			len(caller) > len(activeconv.RelayConvIDPrefix)
+		if !isAuthorizedMCPInboxCaller(e.Swarms, cur.SwarmID, cur.RootSwarmID, caller, allowRelayOperator) {
 			return nil, "", errors.New("only coordinator or planner may answer swarm questions")
 		}
 		// Always bind Verified caller identity; ignore any caller-supplied answered_by.

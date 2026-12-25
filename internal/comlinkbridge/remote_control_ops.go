@@ -394,10 +394,11 @@ type OperatorReadRespPayload struct {
 	Spill     *RemotePayloadSpillRef `json:"spill,omitempty"`
 }
 
-// IsAllowedOperatorRead strictly permits ONLY the 8 read-only MCP methods over
+// IsAllowedOperatorRead strictly permits ONLY the 9 read-only MCP methods over
 // Comlink OpOperatorRead: nex_swarm_status, nex_board_read, nex_artifact_read,
 // nex_proof_export, nex_blackboard_query, nex_federation_peers,
-// nex_workspace(action=status), and nex_worker_manage(action=models).
+// nex_workspace(action=status), nex_worker_manage(action=models), and
+// nex_inbox(action=list|get).
 func IsAllowedOperatorRead(method string, params json.RawMessage) bool {
 	switch strings.ToLower(strings.TrimSpace(method)) {
 	case "nex_swarm_status",
@@ -411,6 +412,9 @@ func IsAllowedOperatorRead(method string, params json.RawMessage) bool {
 		return extractOperatorReadAction(params) == "status"
 	case "nex_worker_manage":
 		return extractOperatorReadAction(params) == "models"
+	case "nex_inbox":
+		act := extractOperatorReadAction(params)
+		return act == "list" || act == "get"
 	default:
 		return false
 	}

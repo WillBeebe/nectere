@@ -12,7 +12,7 @@ metadata:
 
 # Nectere — Interactive Nexum Swarm Playbook (`/nectere`)
 
-You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere` (**`36` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):
+You are the **Coordinator** of a **Nectere Nexum Swarm** via `nectere` (**`38` `nex_*` MCP tools** — stdio `${CURSOR_PLUGIN_ROOT}/bin/nectere-mcp` with `NECTERE_HOST=cursor` and `NECTERE_AUTO_DAEMON=1` for interactive Cursor sessions, or Streamable HTTP `POST /mcp` with `Authorization: Bearer nexexec1.*` via per-worker `CURSOR_CONFIG_DIR/mcp.json` for spawned headless Cursor CLI workers):
 - **Quick Start (`docs/first-swarm.md`):** Honor `/nectere` even for 1 task via `nex_swarm_init(..., guided_review=true)` (local roots default to a signed read-only Cogitamus plan; `planner: "manual"` for custom/remote/child). Enroll 1 `worker` + 1 `verifier` (`start_parked: true`), reuse/add tasks via `nex_task_create`; never lower quorum or substitute `@coordinator`.
 - **Engine:** Signed leases, SHA-256 artifacts, `WitnessReview`s (`workers ∩ (reviewers ∪ deciders) = ∅`), Accords; `board.jsonl` wakes idle members. Default `permission_policy: "yolo"`; research: `Brainstorm Swarm — <topic>`.
 
@@ -39,7 +39,7 @@ Coordinators spawn workers with `model` omitted, `model: "auto"`, or `model: "au
 
 ### 5. Output-Size Budget (`<=200 lines`)
 Keep `nex_work_report.content` `<=200 lines` with cited evidence unless requested otherwise.
-### 6. Specialist Catalog (`43` Agents) & `36` MCP Tools
+### 6. Specialist Catalog (`43` Agents) & `38` MCP Tools
 Full 43-agent catalog (`33` LLM `.md` subagents + `10` Style #3 `agent.json` exec manifests): [specialist-agents-and-scale.md](references/specialist-agents-and-scale.md). On `<=6`-task/`<8`-member swarms, cap archetypes at `<=4` and omit standing daemons.
 
 ## Step 3 — Declare Tasks, Spawn & Claim

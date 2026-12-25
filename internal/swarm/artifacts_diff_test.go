@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -123,4 +124,56 @@ func TestArtifactRead_IncludeDiffWorktreeCommittedAndGuards(t *testing.T) {
 		noErr(t, err, "empty owned_paths")
 		wantEq(t, emptyAtt.Summary.Summary, "no owned_paths", "empty owned_paths summary")
 	})
+}
+
+func TestScopedGitDiff_MultiRepoParentDirectory(t *testing.T) {
+	parent := t.TempDir()
+	initChild := func(name string, files ...string) string {
+		dir := filepath.Join(parent, name)
+		noErr(t, os.MkdirAll(dir, 0o755), "mkdir "+name)
+		gitRun(t, dir, "init", "-b", "main")
+		gitRun(t, dir, "config", "user.name", "Test")
+		gitRun(t, dir, "config", "user.email", "test@example.com")
+		for _, rel := range files {
+			writeTestFile(t, filepath.Join(dir, rel), "package p\n// base "+rel+"\n")
+		}
+		gitRun(t, dir, "add", ".")
+		gitRun(t, dir, "commit", "-m", "init")
+		return dir
+	}
+	repoA := initChild("alpha", "a.go", "peer.go")
+	repoB := initChild("beta", "b.go", "secret.go")
+	_ = initChild("gamma", "g.go")
+	outside := initTestGitRepo(t, "ext.go")
+	writeTestFile(t, filepath.Join(outside, "ext.go"), "package ext\n// outside\n")
+	noErr(t, os.Symlink(outside, filepath.Join(parent, "symrepo")), "symlink child repo")
+
+	writeTestFile(t, filepath.Join(repoA, "a.go"), "package p\nfunc Alpha() {}\n")
+	writeTestFile(t, filepath.Join(repoA, "peer.go"), "package p\n// peer-secret\n")
+	writeTestFile(t, filepath.Join(repoA, "new_a.go"), "package p\nfunc NewAlpha() {}\n")
+	writeTestFile(t, filepath.Join(repoB, "b.go"), "package p\nfunc Beta() {}\n")
+	writeTestFile(t, filepath.Join(repoB, "secret.go"), "package p\n// beta-secret\n")
+	writeTestFile(t, filepath.Join(parent, "notes", "plain.txt"), "not a git repo\n")
+
+	// Cross-child scoped diff prefixes paths and headers and never leaks peers.
+	att, err := ComputeScopedGitDiff(context.Background(), parent, "", []string{"alpha/a.go", "alpha/new_a.go", "beta/b.go"}, DefaultArtifactDiffMaxBytes)
+	noErr(t, err, "ComputeScopedGitDiff multi-repo")
+	wantEq(t, att.Unavailable, "", "expected available multi-repo diff")
+	wantEq(t, att.Summary.FilesChanged, 3, "expected 3 files changed")
+	wantTrue(t, slices.Equal(att.Summary.Files, []string{"alpha/a.go", "alpha/new_a.go", "beta/b.go"}), "files=%v", att.Summary.Files)
+	wantTrue(t, slices.Equal(att.Summary.Untracked, []string{"alpha/new_a.go"}), "untracked=%v", att.Summary.Untracked)
+	wantTrue(t, strings.Contains(att.Diff, "diff --git a/alpha/a.go b/alpha/a.go"), "missing alpha header: %s", att.Diff)
+	wantTrue(t, strings.Contains(att.Diff, "diff --git a/alpha/new_a.go b/alpha/new_a.go"), "missing untracked alpha header: %s", att.Diff)
+	wantTrue(t, strings.Contains(att.Diff, "diff --git a/beta/b.go b/beta/b.go"), "missing beta header: %s", att.Diff)
+	wantTrue(t, !strings.Contains(att.Diff, "peer-secret") && !strings.Contains(att.Diff, "beta-secret"), "peer leaked: %s", att.Diff)
+
+	summary := ComputeScopedDiffSummary(context.Background(), parent, "", []string{"alpha/a.go", "beta/b.go"})
+	wantTrue(t, strings.Contains(summary, "2 files") && strings.Contains(summary, "alpha/a.go") && strings.Contains(summary, "beta/b.go"), "summary=%q", summary)
+
+	// Non-git sibling path and symlinked child repo stay unavailable.
+	for _, paths := range [][]string{{"notes/plain.txt"}, {"symrepo/ext.go"}} {
+		miss, mErr := ComputeScopedGitDiff(context.Background(), parent, "", paths, 0)
+		noErr(t, mErr, "ComputeScopedGitDiff non-matching")
+		wantTrue(t, strings.Contains(miss.Unavailable, "not a git repository"), "paths=%v got %+v", paths, miss)
+	}
 }

@@ -16,7 +16,7 @@ const (
 	FariABI             = "fari.application/1"
 	FariEdition         = "fari 5"
 	FariModule          = "cogitamus_training"
-	FariTarget          = "go_app"
+	FariTarget          = "go_lib"
 	FariSchemaVersion   = "1"
 	FariCompilerProfile = "cogitamus_training_f5"
 	FariSourceDigest    = "0eec2c83cf5ee3c9674c148440875fb211545f33a3ed06c7e7f9bb0bf490e6a6"
