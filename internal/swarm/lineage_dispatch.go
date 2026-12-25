@@ -945,7 +945,7 @@ func (m *Manager) CheckChildSwarmTTLs(ctx context.Context, now time.Time) []stri
 			depth:       ls.depth,
 			deadlineStr: deadlineStr,
 			idleTTLSec:  idleTTLSec,
-			paused:      m.isSwarmPurelyAdmissionQueuedLocked(ls),
+			paused:      ls.aggregate.Paused() || m.isSwarmPurelyAdmissionQueuedLocked(ls),
 			tracker:     ls.treeTracker,
 		})
 		ls.mu.RUnlock()
