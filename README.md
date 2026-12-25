@@ -40,7 +40,7 @@
 ![Example plan with two parallel steps, model icons, review status and coordinator chat](docs/graph-preview.png)
 
 > [!NOTE]
-> **Nectere [`2.5.2`](https://github.com/WillBeebe/nectere/tree/v2.5.2) · `17` Embedded `.f32` Models (`365 KB`) · `43` Shipped Agents · `38` `nex_*` MCP Tools** · Newest ready-made download [`2.2.0`](https://github.com/WillBeebe/nectere/releases/tag/v2.2.0) · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
+> **Nectere [`2.6.0`](https://github.com/WillBeebe/nectere/tree/v2.6.0) · `17` Embedded `.f32` Models (`365 KB`) · `43` Shipped Agents · `38` `nex_*` MCP Tools** · Newest ready-made download [`2.2.0`](https://github.com/WillBeebe/nectere/releases/tag/v2.2.0) · **[Apache-2.0](LICENSE)** · Zero-CGo Go `1.26+` binaries + `modernc.org/sqlite`. Default scale ceilings: `MaxConcurrentActive = 2048` (`4096` hard tree cap), `MaxBatchSpawnMembers = 2048`. Local swarms run egress-free by default (`"sandbox": {}`). Cryptography has not received an independent third-party audit.
 
 ---
 

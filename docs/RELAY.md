@@ -15,7 +15,7 @@ Caddy / TLS Proxy (flush_interval -1)  ──►  nectere-relay (127.0.0.1:8787)
                  ▼                                                           ▼
    Comlink FederationBridge (HostKind="claude-web")              Single Nectere HTTP /mcp
    OpSwarmList / OpSwarmInit / OpSwarmJoin / OpSwarmRPC          (X-Sidecar-Token + HMAC
-   OpOperatorRead (8 allowlisted reads) + OpMemberWake SSE        X-Nectere-Conv-ID / Sig)
+   OpOperatorRead (9 allowlisted reads) + OpMemberWake SSE        X-Nectere-Conv-ID / Sig)
                  │
                  ▼
    Remote Nectere Daemon (NECTERE_COMLINK_ALLOWED_OPERATORS pinned)
@@ -204,7 +204,7 @@ export NECTERE_COMLINK_ALLOWED_OPERATORS="<relay_peer_128>=<relay_ed25519_pub_64
 ### Relay-Side Peer Allowlisting & Read vs. Join Semantics
 
 - `StartComlinkUpstream` collects all configured `users[].peers`, clears `AllowedParents`, and programs `AllowedWorkers` + `AllowedOperators` (for `OpMemberWake` delivery) so `NECTERE_COMLINK_ALLOWED_PARENTS` / `NECTERE_COMLINK_ALLOWED_WORKERS` env vars cannot widen relay access.
-- **Pre-join read-only tools (`OpOperatorRead`):** Before calling `nex_swarm_init` or `nex_swarm_join`, a relay user with `mcp:read` can inspect the peer directly via `OpOperatorRead`, which strictly permits **only 8 read-only methods**:
+- **Pre-join read-only tools (`OpOperatorRead`):** Before calling `nex_swarm_init` or `nex_swarm_join`, a relay user with `mcp:read` can inspect the peer directly via `OpOperatorRead`, which strictly permits **only 9 read-only methods**:
   1. `nex_swarm_status`
   2. `nex_board_read`
   3. `nex_artifact_read`
@@ -213,6 +213,7 @@ export NECTERE_COMLINK_ALLOWED_OPERATORS="<relay_peer_128>=<relay_ed25519_pub_64
   6. `nex_federation_peers`
   7. `nex_workspace` (`action="status"` only)
   8. `nex_worker_manage` (`action="models"` only)
+  9. `nex_inbox` (`action="list"|"get"` only)
 - **Swarm attachments (`OpSwarmInit`, `OpSwarmJoin`, `OpSwarmRPC`):** Mutating tools require `mcp:coord` and a persisted `SwarmAttachment` scoped to `(user_id, peer, swarm_id)` with an HMAC-SHA256 `RemoteSessionToken` (`nst1.*`) and synthetic `ConvID` (`relay:<userID>:<shortSHA256>`).
 
 ---
