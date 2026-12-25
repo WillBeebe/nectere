@@ -100,6 +100,7 @@ var appJSManifest = []appJSFamily{
 		name: "workspace_graph",
 		modules: []string{
 			"assets/js/06_workspace_graph.js",
+			"assets/js/06_posta_invitations.js",
 			"assets/js/06_workspace_graph_render.js",
 		},
 	},
@@ -142,6 +143,7 @@ var appJSChunkManifest = []appJSFamily{
 			"assets/js/05_decision_cards.js",
 			"assets/js/05_question_inbox.js",
 			"assets/js/05_swarm_events.js",
+			"assets/js/06_posta_invitations.js",
 			"assets/js/07_boot.js",
 		},
 	},
@@ -816,6 +818,7 @@ func buildStaticAssets() map[string]cachedStaticAsset {
 		{"assets/styles.css", "text/css; charset=utf-8"},
 		{"assets/aurora.css", "text/css; charset=utf-8"},
 		{"assets/question_inbox.css", "text/css; charset=utf-8"},
+		{"assets/posta_invitations.css", "text/css; charset=utf-8"},
 		{"assets/preload.js", "application/javascript; charset=utf-8"},
 		{"assets/logo.svg", "image/svg+xml"},
 		{"assets/shared-worker.js", "application/javascript; charset=utf-8"},

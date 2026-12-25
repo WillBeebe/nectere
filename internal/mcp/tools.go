@@ -1573,6 +1573,7 @@ func buildToolDefinitions() []ToolDef {
 			Description: "List, inspect, or answer cross-swarm human questions with optimistic revision guards.",
 			InputSchema: obj(map[string]any{
 				"action":           enumStr("Inbox action", "list", "get", "answer"),
+				"view":             enumStr("questions (default), or invitations: a read-only summary the operator must first share with you", "questions", "invitations"),
 				"swarm_id":         str("Filter or target swarm ID"),
 				"question_id":      str("Question ID or dedup key"),
 				"status":           enumStr("Status filter or answer target", "unresolved", "answered", "dismissed", "superseded", "all"),

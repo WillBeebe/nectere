@@ -51,6 +51,7 @@ type Config struct {
 	Swarms                                             *swarm.Manager
 	MCP                                                *mcp.Executor
 	BuildBroker                                        *buildbroker.Broker
+	Posta                                              PostaRuntime
 	Worktrees                                          *worktree.Manager
 	Jev                                                *decisions.ShadowRunner
 	Events                                             *codevents.Store
@@ -191,6 +192,7 @@ type (
 	}
 	// Server serves the Nectere UI and authenticated JSON API.
 	Server struct {
+		posta              *postaInbox
 		graphPaintMu       sync.Mutex
 		graphPaintCounts   map[string]graphPaintMetric
 		cfg                Config
@@ -291,6 +293,7 @@ func New(cfg Config) *Server {
 		staticAssets:      buildStaticAssets(),
 		worktrees:         cfg.Worktrees, authorityState: newAuthorityClusterTracker(),
 		watchEffects: newWatchEffectStore(cfg.DataDir, nil),
+		posta:        openPostaInbox(cfg.DataDir, cfg.Posta),
 	}
 	if m := s.cfg.MCP; m != nil && m.ContextResolver == nil {
 		m.ContextResolver = func(ctx context.Context, rawURI string) (mcp.ContextURIResolution, error) {
@@ -426,6 +429,7 @@ func (s *Server) Close() {
 		s.stopHookTurns()
 	}
 	s.timingCalls.close()
+	s.closePosta()
 	if s.events != nil {
 		s.events.Close()
 	}
@@ -565,6 +569,7 @@ func (s *Server) routes() {
 		{"GET /styles.css", "assets/styles.css", "text/css; charset=utf-8"},
 		{"GET /aurora.css", "assets/aurora.css", "text/css; charset=utf-8"},
 		{"GET /question_inbox.css", "assets/question_inbox.css", "text/css; charset=utf-8"},
+		{"GET /posta_invitations.css", "assets/posta_invitations.css", "text/css; charset=utf-8"},
 		{"GET /preload.js", "assets/preload.js", "application/javascript; charset=utf-8"},
 		{"GET /logo.svg", "assets/logo.svg", "image/svg+xml"},
 	} {
@@ -848,6 +853,7 @@ func (s *Server) routes() {
 	}
 	s.RegisterDriverAndMCPRoutes(s.mux)
 	s.registerWatchRoutes()
+	s.registerPostaRoutes()
 	s.registerReviewPortRoutes()
 	s.registerOptionalPprofRoutes()
 }

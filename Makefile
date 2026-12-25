@@ -41,6 +41,7 @@ define run-faricss
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/styles.css internal/server/styles; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/plan.css internal/server/styles/plan; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/question_inbox.css internal/server/assets/question_inbox.fari; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/posta_invitations.css internal/server/assets/posta_invitations.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2); \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o fariui/showcase-aurora.css fariui/themes/showcase.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o fariui/archive.css fariui/styles/archive; \

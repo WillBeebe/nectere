@@ -1,0 +1,127 @@
+fari 4
+export stylesheet posta_invitations
+
+# Inbox -> Invitations tab for sealed Posta mail. Shares the question inbox parts.
+
+rule ".pi-tab.hidden"
+  display = "none"
+end
+
+rule ".pi-tab .qi-badge.hidden"
+  display = "none"
+end
+
+rule ".pi-badge"
+  background = "var(--info-tint)"
+  border = "1px solid var(--info-border)"
+  color = "var(--info-fg)"
+end
+
+rule ".pi-badge.hidden"
+  display = "none"
+end
+
+rule ".pi-view"
+  display = "none"
+end
+
+rule ".qi-panel.is-invitations > .pi-view"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-3)"
+  min_height = "0"
+end
+
+rule ".qi-panel.is-invitations > .qi-mesh-bar"
+  display = "none"
+end
+
+rule ".qi-panel.is-invitations > .qi-filters"
+  display = "none"
+end
+
+rule ".qi-panel.is-invitations > .qi-banner"
+  display = "none"
+end
+
+rule ".qi-panel.is-invitations > .qi-body"
+  display = "none"
+end
+
+rule ".pi-toolbar"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "var(--sp-2)"
+end
+
+rule ".pi-list"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-3)"
+  min_height = "120px"
+  overflow_y = "auto"
+  padding_right = "2px"
+end
+
+rule ".pi-sender"
+  color = "var(--ink-fg)"
+  font_size = "var(--text-sm)"
+  overflow_wrap = "anywhere"
+end
+
+rule ".pi-row"
+  display = "flex"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+  font_size = "var(--text-xs)"
+end
+
+rule ".pi-label"
+  min_width = "88px"
+  color = "var(--ink-muted)"
+end
+
+rule ".pi-value"
+  flex = "1 1 200px"
+  min_width = "0"
+  color = "var(--ink-secondary)"
+  overflow_wrap = "anywhere"
+end
+
+rule ".pi-mono"
+  font_family = "var(--font-mono, ui-monospace, monospace)"
+end
+
+rule ".pi-blocked"
+  margin = "0"
+  font_size = "var(--text-sm)"
+  color = "var(--err-fg)"
+end
+
+rule ".pi-message"
+  display = "flex"
+  flex_direction = "column"
+  align_items = "stretch"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-3)"
+  background = "var(--surface-secondary)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-sm)"
+end
+
+rule ".pi-summary"
+  margin = "0"
+  font_size = "var(--text-sm)"
+  color = "var(--ink-fg)"
+  white_space = "pre-wrap"
+  overflow_wrap = "anywhere"
+end
+
+rule ".pi-note"
+  margin = "0"
+  font_size = "var(--text-xs)"
+  color = "var(--ink-muted)"
+end
+
+end

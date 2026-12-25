@@ -59,7 +59,8 @@ func cmdInbox(args []string, out io.Writer) error {
 const inboxUsage = `usage:
   dag-ctl inbox list [--swarm <id>] [--status <status>] [--include-answered] [--json]
   dag-ctl inbox show <id> [--swarm <id>] [--json]
-  dag-ctl inbox answer <id> --swarm <id> --revision <n> --answer <text> [--status answered|dismissed] [--request-id <id>] [--json]`
+  dag-ctl inbox answer <id> --swarm <id> --revision <n> --answer <text> [--status answered|dismissed] [--request-id <id>] [--json]
+  dag-ctl inbox invitations list|show|open|decide|continue`
 
 func runInboxWithDeps(args []string, out io.Writer, deps inboxDeps) error {
 	if out == nil {
@@ -75,11 +76,13 @@ func runInboxWithDeps(args []string, out io.Writer, deps inboxDeps) error {
 		return runInboxShow(args[1:], out, deps)
 	case "answer":
 		return runInboxAnswer(args[1:], out, deps)
+	case "invitations":
+		return runInboxInvitations(args[1:], out, deps)
 	case "-h", "--help", "help":
 		_, _ = fmt.Fprintln(out, inboxUsage)
 		return flag.ErrHelp
 	default:
-		return fmt.Errorf("unknown inbox subcommand %q (expected list, show, or answer)\n%s", args[0], inboxUsage)
+		return fmt.Errorf("unknown inbox subcommand %q (expected list, show, answer, or invitations)\n%s", args[0], inboxUsage)
 	}
 }
 
@@ -104,9 +107,12 @@ func (d inboxDeps) doRequest(ctx context.Context, method, pathAndQuery string, b
 	}
 	var rdr io.Reader
 	if body != nil {
-		raw, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
+		raw, isRaw := body.([]byte) // Sealed mail must arrive byte for byte.
+		if !isRaw {
+			var err error
+			if raw, err = json.Marshal(body); err != nil {
+				return nil, err
+			}
 		}
 		rdr = bytes.NewReader(raw)
 	}

@@ -44,6 +44,7 @@
     "js/05_question_inbox.js",
     "js/05_swarm_events.js",
     "js/06_workspace_graph.js",
+    "js/06_posta_invitations.js",
     "js/06_workspace_graph_render.js",
     "js/07_timeline.js",
     "js/07_evidence.js",
@@ -90,6 +91,7 @@
       "js/05_decision_cards.js",
       "js/05_question_inbox.js",
       "js/05_swarm_events.js",
+      "js/06_posta_invitations.js",
       "js/07_boot.js"
     ],
     "/app-example.js": [
@@ -175,6 +177,7 @@
     "js/05_swarm_timeline_policy.fari",
     "js/05_task_steps.js",
     "js/05_task_steps_policy.fari",
+    "js/06_posta_invitations.js",
     "js/06_workspace_graph.js",
     "js/06_workspace_graph_policy.fari",
     "js/06_workspace_graph_render.js",
@@ -187,6 +190,8 @@
     "js/07_timeline_policy.fari",
     "logo.svg",
     "plan.css",
+    "posta_invitations.css",
+    "posta_invitations.fari",
     "preload.js",
     "question_inbox.css",
     "question_inbox.fari",

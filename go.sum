@@ -14,6 +14,8 @@ github.com/WillBeebe/nectere-extensions v1.3.0 h1:Khx2m0ed2Cxwach0MvEkNBThA0t091
 github.com/WillBeebe/nectere-extensions v1.3.0/go.mod h1:4gEmSN5+gh5YvCgiDplc3RNL2ulU102AwJZrpxqlTmM=
 github.com/WillBeebe/nexum/v3 v3.10.1 h1:K58o78zrxvtF+j5B/l4yy/hnTIkid3sI+dg8/oHUHA8=
 github.com/WillBeebe/nexum/v3 v3.10.1/go.mod h1:0ksbOnhXFtjbDvaE72p7gzo8XjcN/lWOdPxCkhXcrOQ=
+github.com/WillBeebe/posta v0.0.0-20261213220523-b3b79fc5f181 h1:vUbK8BxJWNy9sDsAPdwpQFhydZbp+oR0M0t6kbmeLCE=
+github.com/WillBeebe/posta v0.0.0-20261213220523-b3b79fc5f181/go.mod h1:5PuWOKeHmxxeO34oibdXIqSwFKhpAnL89TnkfkKmhoI=
 github.com/WillBeebe/speculum v0.1.0 h1:0QgPYuE1Q+VHYtWnw0KY5VE8yH02A4cd7aaKMEXsayg=
 github.com/WillBeebe/speculum v0.1.0/go.mod h1:hONEYwVYXRVy6IiT9xgyc5VTDjgEDfJVvG3WRuj9N8Y=
 github.com/WillBeebe/vestigium v0.1.0 h1:VA5esglq6emyJWqbxUnzAelSAgbkt7SQTJMQG+a2otc=

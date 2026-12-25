@@ -158,6 +158,10 @@ func main() {
 		if err := cmdInbox(args, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fatalf("%v", err)
 		}
+	case "posta":
+		if err := cmdPosta(args, os.Stdin, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fatalf("%v", err)
+		}
 	case "context-serve":
 		cmdContextServe(args)
 	case "export":
@@ -264,6 +268,10 @@ Commands:
   inbox show <id> [--swarm ID] [--json]  Show a single unified inbox question and revision
   inbox answer <id> --swarm ID --revision R --answer "..." [--json]
                                          Answer a question with an optimistic revision guard
+  inbox invitations list|show|open|decide|continue
+                                         Review sealed Posta invitations; list and show never open them
+  posta contacts|invite|outbox|sync|status|receive
+                                         Manage opt-in Posta contacts and mail; invite queues, sync sends
   context-serve                          Serve @nectere ContextProviderService over stdio JSON-RPC 2.0
   export <--html|--validate|--repro|--demo> [flags] [files...]
                                          Validate agent-report/v1 audits (-no-duplicates, -strict-events, -at) or render offline strict-CSP HTML`)

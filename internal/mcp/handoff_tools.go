@@ -129,6 +129,11 @@ func (e *Executor) dispatchInbox(ctx context.Context, callerConvID string, args 
 	if action == "" {
 		return nil, "", errors.New("action is required for nex_inbox (list, get, answer)")
 	}
+	if invitations, err := postaInboxView(args); err != nil {
+		return nil, "", err
+	} else if invitations {
+		return e.dispatchPostaInbox(ctx, callerConvID, action)
+	}
 	swarmID, boundSwarm, isExec, err := e.enforceExecSwarmFilter(ctx, strArg(args, "swarm_id"))
 	if err != nil {
 		return nil, "", err
