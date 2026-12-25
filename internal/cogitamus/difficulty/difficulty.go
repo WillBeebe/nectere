@@ -12,6 +12,9 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 )
 
 //go:embed difficulty_v1.f32
@@ -81,16 +84,132 @@ var (
 	embeddedModelOnce = sync.OnceValues(func() (*Model, error) {
 		return DecodeModel(embeddedDifficultyV1)
 	})
+
+	difficultyReloadMu sync.Mutex
+	activeDifficulty   atomic.Pointer[runtimeDifficultyState]
 )
+
+const (
+	// RuntimeModelFilename is the Layer 3 runtime override filename checked in
+	// $NECTERE_MODEL_DIR / ~/.config/nectere/models/.
+	RuntimeModelFilename = "difficulty_v1.f32"
+)
+
+type runtimeDifficultyState struct {
+	model  *Model
+	status overlay.F32LoadStatus
+	sha256 string
+}
+
+func init() {
+	overlay.RegisterF32Reloader(RuntimeModelFilename, Reload)
+}
 
 // FeatureNames returns the canonical ordered names of the 18 input features.
 func FeatureNames() [NumFeatures]string { return featureNames }
 
-// ModelSHA256 returns the lowercase hex SHA-256 digest of the embedded weights.
-func ModelSHA256() string { return embeddedSHA256Once() }
+// EmbeddedModelSHA256 returns the lowercase hex SHA-256 digest of the compiled-in weights.
+func EmbeddedModelSHA256() string { return embeddedSHA256Once() }
 
-// ModelID returns a stable identifier binding format version and weight digest.
+// ModelSHA256 returns the lowercase hex SHA-256 digest of the currently active weights.
+func ModelSHA256() string {
+	if st := activeState(); st != nil && st.sha256 != "" {
+		return st.sha256
+	}
+	return embeddedSHA256Once()
+}
+
+// ModelID returns a stable identifier binding format version and active weight digest.
 func ModelID() string { return "cogitamus-difficulty-v1-" + ModelSHA256()[:12] }
+
+// RuntimeStatus returns redacted provenance telemetry for the active difficulty model.
+func RuntimeStatus() overlay.F32LoadStatus {
+	if st := activeState(); st != nil {
+		return st.status
+	}
+	return overlay.F32LoadStatus{
+		ModelName: RuntimeModelFilename,
+		Source:    overlay.SourceEmbeddedPinned,
+		SHA256:    embeddedSHA256Once(),
+		Verified:  true,
+	}
+}
+
+func activeState() *runtimeDifficultyState {
+	if s := activeDifficulty.Load(); s != nil {
+		if s.status.UsingOverride && s.status.ExpiresAtUnix > 0 && overlay.CurrentNowUnix() >= s.status.ExpiresAtUnix {
+			difficultyReloadMu.Lock()
+			defer difficultyReloadMu.Unlock()
+			if cur := activeDifficulty.Load(); cur != nil && cur.status.UsingOverride && cur.status.ExpiresAtUnix > 0 && overlay.CurrentNowUnix() >= cur.status.ExpiresAtUnix {
+				emb := buildEmbeddedState("expired")
+				activeDifficulty.Store(emb)
+				return emb
+			}
+			return activeDifficulty.Load()
+		}
+		return s
+	}
+	difficultyReloadMu.Lock()
+	defer difficultyReloadMu.Unlock()
+	if s := activeDifficulty.Load(); s != nil {
+		return s
+	}
+	_, _ = reloadLocked()
+	return activeDifficulty.Load()
+}
+
+func buildEmbeddedState(fallbackReason string) *runtimeDifficultyState {
+	m, _ := embeddedModelOnce()
+	embSHA := embeddedSHA256Once()
+	return &runtimeDifficultyState{
+		model:  m,
+		sha256: embSHA,
+		status: overlay.F32LoadStatus{
+			ModelName:      RuntimeModelFilename,
+			Source:         overlay.SourceEmbeddedPinned,
+			SHA256:         embSHA,
+			FallbackReason: fallbackReason,
+			UsingOverride:  false,
+			Verified:       true,
+		},
+	}
+}
+
+// Reload resolves $NECTERE_MODEL_DIR / ~/.config/nectere/models/difficulty_v1.f32,
+// verifies trust anchors and DecodeModel structure, and atomically swaps the
+// active difficulty model (failing closed onto embedded weights on any error).
+func Reload(opts ...overlay.VerifyOption) (overlay.F32LoadStatus, error) {
+	difficultyReloadMu.Lock()
+	defer difficultyReloadMu.Unlock()
+	return reloadLocked(opts...)
+}
+
+func reloadLocked(opts ...overlay.VerifyOption) (overlay.F32LoadStatus, error) {
+	raw, st, loadErr := overlay.LoadF32Model(RuntimeModelFilename, opts...)
+	if loadErr != nil {
+		emb := buildEmbeddedState(st.FallbackReason)
+		activeDifficulty.Store(emb)
+		return emb.status, loadErr
+	}
+	if !st.UsingOverride || len(raw) == 0 {
+		emb := buildEmbeddedState(st.FallbackReason)
+		activeDifficulty.Store(emb)
+		return emb.status, nil
+	}
+	m, decErr := DecodeModel(raw)
+	if decErr != nil {
+		emb := buildEmbeddedState("decode_invalid")
+		activeDifficulty.Store(emb)
+		return emb.status, decErr
+	}
+	next := &runtimeDifficultyState{
+		model:  m,
+		status: st,
+		sha256: m.SHA256,
+	}
+	activeDifficulty.Store(next)
+	return next.status, nil
+}
 
 // PolicySourceSHA256 returns the SHA-256 digest of the checked Fari policy source.
 func PolicySourceSHA256() string { return policySHA256Once() }
@@ -347,19 +466,16 @@ func DecodeModel(data []byte) (*Model, error) {
 	return m, nil
 }
 
-// Predict evaluates pre-dispatch task difficulty using embedded difficulty_v1.f32
-// and the checked Fari policy guard, falling back deterministically if weights
-// are corrupt or absent.
+// Predict evaluates pre-dispatch task difficulty using the active runtime
+// difficulty_v1.f32 override (when verified and valid) or embedded weights and
+// the checked Fari policy guard, falling back deterministically if weights are
+// corrupt or absent.
 func Predict(f Features) (Result, error) {
-	m, err := embeddedModelOnce()
-	if err != nil || m == nil {
-		reason := "missing embedded weights"
-		if err != nil {
-			reason = err.Error()
-		}
-		return predictFallback(f, reason), nil
+	st := activeState()
+	if st == nil || st.model == nil {
+		return predictFallback(f, "missing embedded weights"), nil
 	}
-	return PredictWithModel(m, f)
+	return PredictWithModel(st.model, f)
 }
 
 // PredictFromBytes decodes raw .f32 weights and evaluates Features with

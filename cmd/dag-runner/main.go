@@ -944,21 +944,25 @@ func main() {
 	initiateShutdown := func(reason string, timeout time.Duration) {
 		shutdownOnce.Do(func() {
 			defer close(shutdownDone)
-			closeWatcher()
-			if eventumRec != nil {
-				eventumRec.Stop()
-			}
-			if eventumProvRec != nil {
-				eventumProvRec.Stop()
-			}
-			srv.Close()
-			ctx, cancel := context.WithTimeout(context.Background(), timeout)
-			defer cancel()
-			if err := mgr.Shutdown(ctx); err != nil {
-				log.Printf("[dag-runner] DAG shutdown: %v", err)
-			}
-			_ = httpSrv.Shutdown(ctx)
-			shutdownSwarms(reason)
+			runWithShutdownWatchdog(reason, shutdownWatchdogConfig{
+				HardDeadline: resolveShutdownHardDeadline(timeout),
+			}, func() {
+				closeWatcher()
+				if eventumRec != nil {
+					eventumRec.Stop()
+				}
+				if eventumProvRec != nil {
+					eventumProvRec.Stop()
+				}
+				srv.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), timeout)
+				defer cancel()
+				if err := mgr.Shutdown(ctx); err != nil {
+					log.Printf("[dag-runner] DAG shutdown: %v", err)
+				}
+				_ = httpSrv.Shutdown(ctx)
+				shutdownSwarms(reason)
+			})
 		})
 	}
 	runtimeVersionPath := strings.TrimSpace(os.Getenv("NECTERE_RUNTIME_VERSION_FILE"))

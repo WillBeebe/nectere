@@ -1,0 +1,31 @@
+scenario meshbalance_invariants
+  entry spec_eviction_order_valid
+  seed 42
+  given progress 50
+  at 0ms spec_eviction_order_valid
+  expect fill_skip spec_eager_action(0, 4, 4, true, 50) == 0 "zero ready tasks yields skip"
+  expect fill_heavy_remote spec_eager_action(4, 2, 4, true, 60) == 2 "compile-heavy busy local prefers remote mesh"
+  expect fill_light_local spec_eager_action(2, 4, 2, false, 10) == 1 "light task on cool local node uses local"
+  expect hedge_no_surplus spec_hedge_allowed(2, 2, 90, true, false, false) == false "no idle surplus disables hedging"
+  expect hedge_conflict_off spec_hedge_allowed(6, 2, 90, true, false, true) == false "path conflict disables hedging"
+  expect hedge_ro_trivial spec_hedge_allowed(6, 2, 20, false, true, false) == false "trivial read-only does not hedge"
+  expect hedge_crit_on spec_hedge_allowed(6, 2, 85, true, false, false) == true "critical task with surplus enables hedging"
+  expect conflict_same_dir guard_path_conflict("nectere", "internal/cogitamus", "nectere", "internal/cogitamus/meshbalance") == true "parent dir overlaps child"
+  expect conflict_diff_repo guard_path_conflict("nectere", "internal/cogitamus", "fari", "internal/cogitamus") == false "distinct repos are disjoint"
+  expect conflict_diff_file guard_path_conflict("nectere", "internal/swarm/a.go", "nectere", "internal/swarm/b.go") == false "distinct sibling files are disjoint"
+  expect evict_order spec_eviction_order_valid(90) == true "duplicate hedge always outranks low-prio and unique is protected"
+end
+
+generator gen_progress
+  kind int_range
+  output Int64
+  min_int 0
+  max_int 100
+end
+
+property hedge_always_outranks_low_prio_and_protects_unique
+  forall progress: Int64 from gen_progress
+  max_cases 32
+  shrink_max_steps 8
+  expect spec_eviction_order_valid(progress) == true
+end

@@ -449,3 +449,185 @@ func TestQuotaTurnGuard_ConcurrentRaceSafety(t *testing.T) {
 		wantTrue(t, !strings.Contains(b.Text, "/usr/local/"), "no internal path in board entry: %q", b.Text)
 	}
 }
+
+func countPreflightSwitchesForMember(t *testing.T, h *testHarness, f *swarmFixture, memberName string) int {
+	t.Helper()
+	board, _, err := h.mgr.ReadBoard(f.id, f.coordConv, 0, "", "", "", 200)
+	noErr(t, err, "ReadBoard")
+	count := 0
+	for _, b := range board {
+		if b.Kind == BoardKindSystem && b.Action == BoardActionQuotaPreflightSwitched && b.Meta["member"] == memberName {
+			count++
+		}
+	}
+	return count
+}
+
+func TestQuotaTurnGuard_VerifierFamilyGuard(t *testing.T) {
+	t0 := time.Date(2026, 12, 24, 6, 0, 0, 0, time.UTC)
+	h := newTestHarness(t, withClock(t0), withStoppedWaker(), withStoppedPromptSupervisor())
+	h.mgr.BucketController().SetClockForTests(h.now)
+
+	// Generic public fixture models across distinct provider families.
+	openaiA := lsclient.ModelInfo{ModelEnum: "MODEL_OPENAI_FIXTURE_A", Label: "openai-fixture-a", BucketID: "pool-openai-a", QuotaKnown: true, QuotaPct: 0}
+	openaiB := lsclient.ModelInfo{ModelEnum: "MODEL_OPENAI_FIXTURE_B", Label: "openai-fixture-b", BucketID: "pool-openai-b", QuotaKnown: true, QuotaPct: 50}
+	googleA := lsclient.ModelInfo{ModelEnum: "MODEL_GOOGLE_FIXTURE_A", Label: "google-fixture-a", BucketID: "pool-google-a", QuotaKnown: true, QuotaPct: 95}
+	googleB := lsclient.ModelInfo{ModelEnum: "MODEL_GOOGLE_FLASH_B", Label: "google-flash-b", BucketID: "pool-google-b", QuotaKnown: true, QuotaPct: 90}
+	anthA := lsclient.ModelInfo{ModelEnum: "MODEL_ANTHROPIC_FIXTURE_A", Label: "anthropic-fixture-a", BucketID: "pool-anth-a", QuotaKnown: true, QuotaPct: 85}
+	customA := lsclient.ModelInfo{ModelEnum: "MODEL_CUSTOM_FIXTURE_A", Label: "custom-fixture-a", BucketID: "pool-custom-a", QuotaKnown: true, QuotaPct: 0}
+
+	wantEq(t, inferModelFamily(openaiA.Label, openaiA.ModelEnum, ""), "openai", "openaiA family")
+	wantEq(t, inferModelFamily(openaiB.Label, openaiB.ModelEnum, ""), "openai", "openaiB family")
+	wantEq(t, inferModelFamily(googleA.Label, googleA.ModelEnum, ""), "google", "googleA family")
+	wantEq(t, inferModelFamily(googleB.Label, googleB.ModelEnum, ""), "google", "googleB family")
+	wantEq(t, inferModelFamily(anthA.Label, anthA.ModelEnum, ""), "anthropic", "anthA family")
+
+	crossOnlyCatalog := []lsclient.ModelInfo{openaiA, googleA, googleB, anthA, customA}
+	h.ls.setModels(crossOnlyCatalog)
+	h.mgr.BucketController().UpdateFromModels(crossOnlyCatalog)
+
+	f := h.initSwarm("conv-coord-vf", "Verifier Family Guard", "verify verifier same-provider-family guard")
+	ls := f.live()
+
+	vFlex := f.spawn("v-flex", RoleVerifier, "flash-next", func(r *SpawnMemberRequest) {
+		r.AllowSpillover = true
+	})
+	vStrict := f.spawn("v-strict", RoleVerifier, openaiA.ModelEnum, func(r *SpawnMemberRequest) {
+		r.StrictModelPin = true
+		r.AllowSpillover = false
+	})
+	vUnknown := f.spawn("v-unknown", RoleVerifier, "flash-next", func(r *SpawnMemberRequest) {
+		r.AllowSpillover = true
+	})
+	wFlex := f.spawn("w-flex", RoleWorker, "flash-next", func(r *SpawnMemberRequest) {
+		r.AllowSpillover = true
+	})
+
+	setMemberModelForGuardTest(t, ls, vFlex.Name, openaiA, t0)
+	setMemberModelForGuardTest(t, ls, vUnknown.Name, customA, t0)
+	setMemberModelForGuardTest(t, ls, wFlex.Name, openaiA, t0)
+
+	// vStrict is spawned with StrictModelPin=true on openaiA; persist updated fixture fields on the aggregate.
+	wantTrue(t, vStrict.ExplicitModelPin && !vStrict.AllowSpillover, "vStrict must persist ExplicitModelPin=true and AllowSpillover=false")
+	ls.mu.Lock()
+	members := ls.aggregate.Members()
+	if vf := members[vFlex.Name]; vf != nil {
+		vf.ProviderFamily = "openai"
+	}
+	if vs := members[vStrict.Name]; vs != nil {
+		vs.ModelEnum = openaiA.ModelEnum
+		vs.ModelLabel = openaiA.Label
+		vs.ModelFamily = "openai"
+		vs.ProviderFamily = "openai"
+		vs.BucketID = openaiA.BucketID
+		vs.CostTier = CostTierFromRank(InferModelCostRank(openaiA.Label, openaiA.ModelEnum, ""))
+	}
+	if vu := members[vUnknown.Name]; vu != nil {
+		vu.ProviderFamily = ""
+		vu.ModelFamily = "other"
+	}
+	if wf := members[wFlex.Name]; wf != nil {
+		wf.ProviderFamily = "openai"
+	}
+	ls.aggregate.RestoreMembers(members)
+	ls.mu.Unlock()
+
+	sod, err := h.mgr.NewV3CausalSoDManager(f.id)
+	noErr(t, err, "NewV3CausalSoDManager")
+
+	// Case 1: Only cross-family pools healthy -> verifier has zero eligible candidates and escalates cleanly.
+	ls.mu.Lock()
+	curMem := ls.aggregate.Member(vFlex.Name)
+	curTier := CostTierFromRank(InferModelCostRank(curMem.ModelLabel, curMem.ModelEnum, curMem.ModelRequested))
+	sameCand, nextCand := h.mgr.selectFallbackCandidatesLocked(ls, curMem, "t-vf", "pool-openai-a", curTier, crossOnlyCatalog, t0)
+	ls.mu.Unlock()
+	wantTrue(t, sameCand == nil && nextCand == nil, "verifier must see zero cross-family candidates")
+
+	escRes := h.mgr.GuardPreTurnDispatch(h.ctx, QuotaTurnGuardRequest{
+		SwarmID: f.id, MemberName: vFlex.Name, TaskName: "t-vf", Models: crossOnlyCatalog, Now: t0,
+		StrictModelPinOverride: ptrBool(false), AllowSpilloverOverride: ptrBool(true),
+	})
+	wantEq(t, escRes.Action, QuotaGuardActionEscalate, "verifier escalates when only cross-family pools are healthy")
+	wantTrue(t, !escRes.Switched && escRes.ShouldEscalate && escRes.Exhausted && !escRes.BoardEmitted, "escalate flags without switch or board event")
+	wantEq(t, countPreflightSwitchesForMember(t, h, f, vFlex.Name), 0, "no quota_preflight_switched board event on escalation")
+	wantEq(t, f.state().Members[vFlex.Name].ModelEnum, openaiA.ModelEnum, "verifier model unchanged")
+	wantEq(t, f.state().Members[vFlex.Name].ModelFamily, "openai", "verifier family unchanged")
+	wantTrue(t, !sod.HasMemberFamilyDrift(f.state()), "no HasMemberFamilyDrift after verifier escalation")
+
+	// HandleMemberQuota429AndFailover also escalates without cross-family drift.
+	cd, failRes := h.mgr.HandleMemberQuota429AndFailover(
+		h.ctx, f.id, vFlex.Name, "t-vf", "HTTP 429 reset after 2m", "", t0,
+		WithGuardModels(crossOnlyCatalog), WithGuardNow(t0), WithGuardStrictPin(false), WithGuardAllowSpillover(true),
+	)
+	wantTrue(t, cd.Active, "429 cooldown armed for verifier pool")
+	wantEq(t, failRes.Action, QuotaGuardActionEscalate, "429 failover escalates for verifier when only cross-family healthy")
+	wantTrue(t, !failRes.Switched && failRes.ShouldEscalate, "429 failover must not switch verifier cross-family")
+	wantEq(t, countPreflightSwitchesForMember(t, h, f, vFlex.Name), 0, "still zero preflight switch events")
+	wantTrue(t, !sod.HasMemberFamilyDrift(f.state()), "no HasMemberFamilyDrift after 429 failover escalation")
+
+	// Unknown-family verifier fails closed rather than jumping into a known family pool.
+	unkRes := h.mgr.GuardPreTurnDispatch(h.ctx, QuotaTurnGuardRequest{
+		SwarmID: f.id, MemberName: vUnknown.Name, TaskName: "t-vf", Models: crossOnlyCatalog, Now: t0,
+		StrictModelPinOverride: ptrBool(false), AllowSpilloverOverride: ptrBool(true),
+	})
+	wantEq(t, unkRes.Action, QuotaGuardActionEscalate, "unknown-family verifier fails closed")
+	wantTrue(t, !unkRes.Switched && unkRes.ShouldEscalate, "unknown-family verifier must not switch")
+
+	// Stall watchdog also refuses to switch a stalled verifier across provider families.
+	h.mgr.RecordMemberModelStep(f.id, vFlex.Name, t0, 10000)
+	wdCross := h.mgr.EvaluateStallWatchdog(h.ctx, StallWatchdogRequest{
+		SwarmID: f.id, MemberName: vFlex.Name, TaskName: "t-vf", Models: crossOnlyCatalog,
+		Now: t0.Add(130 * time.Second), SkipAutoSwitch: true,
+	})
+	wantTrue(t, !wdCross.Switched && !sod.HasMemberFamilyDrift(f.state()), "stall watchdog must not switch verifier cross-family")
+
+	// Defense-in-depth: direct applyPoolSwitchPreservingHistoryLocked rejects cross-family and spoofed-family candidates.
+	ls.mu.Lock()
+	vRec := ls.aggregate.Member(vFlex.Name)
+	_, okCross := h.mgr.applyPoolSwitchPreservingHistoryLocked(ls, vRec, "t-vf", "pre_turn", "same_tier", "pool-openai-a", 0, time.Time{}, poolFallbackCandidate{
+		model: googleA, poolID: "pool-google-a", bucketID: "pool-google-a", family: "google", tier: curTier,
+	}, t0)
+	_, okSpoof := h.mgr.applyPoolSwitchPreservingHistoryLocked(ls, vRec, "t-vf", "pre_turn", "same_tier", "pool-openai-a", 0, time.Time{}, poolFallbackCandidate{
+		model: googleA, poolID: "pool-google-a", bucketID: "pool-google-a", family: "openai", tier: curTier,
+	}, t0)
+	ls.mu.Unlock()
+	wantTrue(t, !okCross, "applyPoolSwitchPreservingHistoryLocked rejects cross-family verifier switch")
+	wantTrue(t, !okSpoof, "applyPoolSwitchPreservingHistoryLocked rejects spoofed-family cross-family verifier switch")
+	wantEq(t, countPreflightSwitchesForMember(t, h, f, vFlex.Name), 0, "defense-in-depth emits no board event")
+	wantEq(t, f.state().Members[vFlex.Name].ModelEnum, openaiA.ModelEnum, "defense-in-depth leaves member untouched")
+	wantTrue(t, !sod.HasMemberFamilyDrift(f.state()), "no HasMemberFamilyDrift after rejected direct switch")
+
+	// Case 2: Same-family switching remains allowed (even when cross-family has higher quota), unless strict_model_pin blocks it.
+	mixedCatalog := []lsclient.ModelInfo{openaiA, openaiB, googleA, googleB, anthA, customA}
+	h.ls.setModels(mixedCatalog)
+	h.mgr.BucketController().UpdateFromModels(mixedCatalog)
+
+	strictRes := h.mgr.GuardPreTurnDispatch(h.ctx, QuotaTurnGuardRequest{
+		SwarmID: f.id, MemberName: vStrict.Name, TaskName: "t-vf", Models: mixedCatalog, Now: t0,
+	})
+	wantEq(t, strictRes.Action, QuotaGuardActionStrictPin, "strict_model_pin still blocks same-family switch")
+	wantTrue(t, !strictRes.Switched && strictRes.BlockedByStrictPin, "strict pin blocks verifier switch")
+	wantEq(t, f.state().Members[vStrict.Name].ModelEnum, openaiA.ModelEnum, "strict pinned verifier model preserved")
+
+	sameRes := h.mgr.GuardPreTurnDispatch(h.ctx, QuotaTurnGuardRequest{
+		SwarmID: f.id, MemberName: vFlex.Name, TaskName: "t-vf", Models: mixedCatalog, Now: t0,
+		StrictModelPinOverride: ptrBool(false), AllowSpilloverOverride: ptrBool(true),
+	})
+	wantEq(t, sameRes.Action, QuotaGuardActionSwitchPool, "verifier switches to healthy same-family backup")
+	wantTrue(t, sameRes.Switched && sameRes.HistoryPreserved && sameRes.BoardEmitted, "same-family switch succeeds and preserves history")
+	wantEq(t, sameRes.ToPool, "pool-openai-b", "verifier chooses same-family pool-openai-b over higher-quota cross-family pool-google-a")
+	wantEq(t, f.state().Members[vFlex.Name].ModelFamily, "openai", "verifier stays in openai family")
+	wantEq(t, f.state().Members[vFlex.Name].ConversationID, vFlex.ConversationID, "verifier ConversationID preserved")
+	wantTrue(t, !sod.HasMemberFamilyDrift(f.state()), "no HasMemberFamilyDrift after same-family verifier switch")
+
+	// Case 3: Worker cross-family spillover remains unchanged.
+	workerRes := h.mgr.GuardPreTurnDispatch(h.ctx, QuotaTurnGuardRequest{
+		SwarmID: f.id, MemberName: wFlex.Name, TaskName: "t-w", Models: crossOnlyCatalog, Now: t0,
+		StrictModelPinOverride: ptrBool(false), AllowSpilloverOverride: ptrBool(true),
+	})
+	wantEq(t, workerRes.Action, QuotaGuardActionSwitchPool, "worker may still spill across provider families")
+	wantTrue(t, workerRes.Switched && workerRes.HistoryPreserved, "worker cross-family switch succeeds")
+	wantEq(t, workerRes.ToPool, "pool-google-a", "worker picked highest-quota cross-family pool-google-a")
+}
+
+func ptrBool(v bool) *bool { return &v }

@@ -17,8 +17,8 @@ func TestToolDefinitions_SchemaDeduplicationSizeBudget(t *testing.T) {
 	t.Parallel()
 
 	defs := ToolDefinitions()
-	if len(defs) != 35 {
-		t.Fatalf("ToolDefinitions() count = %d, want 35", len(defs))
+	if len(defs) != 38 {
+		t.Fatalf("ToolDefinitions() count = %d, want 38", len(defs))
 	}
 
 	const baselineBytes = 143353

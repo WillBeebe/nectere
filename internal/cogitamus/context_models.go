@@ -3,7 +3,6 @@ package cogitamus
 import (
 	_ "embed"
 	"errors"
-	"sync"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/routingf5"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -54,25 +53,13 @@ var (
 	})
 )
 
-// Model IDs binding each Context Elasticity specialist version and embedded weights.
-func ContextAdmissionModelID() string {
-	return "cogitamus-context-admission-v1-" + contextAdmissionVocabulary[:12]
-}
-func ContextValueModelID() string {
-	return "cogitamus-context-value-v1-" + contextValueVocabulary[:12]
-}
-func ContextTaperModelID() string {
-	return "cogitamus-context-taper-v1-" + contextTaperVocabulary[:12]
-}
-func ContextRestoreModelID() string {
-	return "cogitamus-context-restore-v1-" + contextRestoreVocabulary[:12]
-}
-func ContextAffinityModelID() string {
-	return "cogitamus-context-affinity-v1-" + contextAffinityVocabulary[:12]
-}
-func ContextArbiterV2ModelID() string {
-	return "cogitamus-context-arbiter-v2-" + contextArbiterV2Vocabulary[:12]
-}
+// Model IDs binding each Context Elasticity specialist version and active weights.
+func ContextAdmissionModelID() string { return contextAdmissionSlot.modelID() }
+func ContextValueModelID() string     { return contextValueSlot.modelID() }
+func ContextTaperModelID() string     { return contextTaperSlot.modelID() }
+func ContextRestoreModelID() string   { return contextRestoreSlot.modelID() }
+func ContextAffinityModelID() string  { return contextAffinitySlot.modelID() }
+func ContextArbiterV2ModelID() string { return contextArbiterV2Slot.modelID() }
 
 func probToQ16(p float64) uint16 {
 	return routingf5.ProbToQ16(p)
@@ -138,9 +125,17 @@ type contextAdmissionNetwork struct {
 	BSplit [1]float32
 }
 
-var contextAdmissionModel = sync.OnceValue(func() *contextAdmissionNetwork {
-	return taperWeights[contextAdmissionNetwork](contextAdmissionCheckpoint)
-})
+var contextAdmissionSlot = newF32Slot[contextAdmissionNetwork](
+	"context_admission_v1.f32",
+	contextAdmissionCheckpoint,
+	"nectere/cogitamus/context_admission/v1: (kind,size,press,budget,flagsA,flagsB)->(act,conf,size_cls,split_prob)",
+	"cogitamus-context-admission-v1-",
+	func(raw []byte) (*contextAdmissionNetwork, error) {
+		return decodeTaperModel[contextAdmissionNetwork]("context_admission_v1", raw)
+	},
+)
+
+func contextAdmissionModel() *contextAdmissionNetwork { return contextAdmissionSlot.get() }
 
 func validateContextAdmissionTokens(t []uint16) error {
 	return checkF5Tokens(t, routingf5.ValidateContextAdmissionTokens,
@@ -262,9 +257,17 @@ type contextValueNetwork struct {
 	BRestore [4]float32
 }
 
-var contextValueModel = sync.OnceValue(func() *contextValueNetwork {
-	return taperWeights[contextValueNetwork](contextValueCheckpoint)
-})
+var contextValueSlot = newF32Slot[contextValueNetwork](
+	"context_value_v1.f32",
+	contextValueCheckpoint,
+	"nectere/cogitamus/context_value/v1: (tier,kind,size,age,reuse,cons,dep,err,cpos,rcost,flags)->(r1,r4,r16,miss,rcls,rconf)",
+	"cogitamus-context-value-v1-",
+	func(raw []byte) (*contextValueNetwork, error) {
+		return decodeTaperModel[contextValueNetwork]("context_value_v1", raw)
+	},
+)
+
+func contextValueModel() *contextValueNetwork { return contextValueSlot.get() }
 
 func validateContextValueTokens(t []uint16) error {
 	return checkF5Tokens(t, routingf5.ValidateContextValueTokens,
@@ -408,9 +411,17 @@ type contextTaperNetwork struct {
 	BUrg [4]float32
 }
 
-var contextTaperModel = sync.OnceValue(func() *contextTaperNetwork {
-	return taperWeights[contextTaperNetwork](contextTaperCheckpoint)
-})
+var contextTaperSlot = newF32Slot[contextTaperNetwork](
+	"context_taper_v1.f32",
+	contextTaperCheckpoint,
+	"nectere/cogitamus/context_taper/v1: (ctx,cache,kvecon,rem,dormant,err,budget,quota,stakes,state,cap)->(act,conf,urg,urg_conf)",
+	"cogitamus-context-taper-v1-",
+	func(raw []byte) (*contextTaperNetwork, error) {
+		return decodeTaperModel[contextTaperNetwork]("context_taper_v1", raw)
+	},
+)
+
+func contextTaperModel() *contextTaperNetwork { return contextTaperSlot.get() }
 
 func validateContextTaperTokens(t []uint16) error {
 	return checkF5Tokens(t, routingf5.ValidateContextTaperTokens,
@@ -535,9 +546,17 @@ type contextRestoreNetwork struct {
 	BWiden [1]float32
 }
 
-var contextRestoreModel = sync.OnceValue(func() *contextRestoreNetwork {
-	return taperWeights[contextRestoreNetwork](contextRestoreCheckpoint)
-})
+var contextRestoreSlot = newF32Slot[contextRestoreNetwork](
+	"context_restore_v1.f32",
+	contextRestoreCheckpoint,
+	"nectere/cogitamus/context_restore/v1: (miss_cnt,size,headroom,trust,auth,sig)->(act,conf,rank,rconf,widen_prob)",
+	"cogitamus-context-restore-v1-",
+	func(raw []byte) (*contextRestoreNetwork, error) {
+		return decodeTaperModel[contextRestoreNetwork]("context_restore_v1", raw)
+	},
+)
+
+func contextRestoreModel() *contextRestoreNetwork { return contextRestoreSlot.get() }
 
 func validateContextRestoreTokens(t []uint16) error {
 	return checkF5Tokens(t, routingf5.ValidateContextRestoreTokens,
@@ -663,9 +682,17 @@ type contextAffinityNetwork struct {
 	BRisk   [1]float32
 }
 
-var contextAffinityModel = sync.OnceValue(func() *contextAffinityNetwork {
-	return taperWeights[contextAffinityNetwork](contextAffinityCheckpoint)
-})
+var contextAffinitySlot = newF32Slot[contextAffinityNetwork](
+	"context_affinity_v1.f32",
+	contextAffinityCheckpoint,
+	"nectere/cogitamus/context_affinity/v1: (overlap,baggage,cache_compat,startup,queue,proj_sav,flags)->(choice,conf,sav_bin,risk,sav_conf)",
+	"cogitamus-context-affinity-v1-",
+	func(raw []byte) (*contextAffinityNetwork, error) {
+		return decodeTaperModel[contextAffinityNetwork]("context_affinity_v1", raw)
+	},
+)
+
+func contextAffinityModel() *contextAffinityNetwork { return contextAffinitySlot.get() }
 
 func validateContextAffinityTokens(t []uint16) error {
 	return checkF5Tokens(t, routingf5.ValidateContextAffinityTokens,
@@ -802,9 +829,17 @@ type contextArbiterV2Network struct {
 	BEff [4]float32
 }
 
-var contextArbiterV2Model = sync.OnceValue(func() *contextArbiterV2Network {
-	return taperWeights[contextArbiterV2Network](contextArbiterV2Checkpoint)
-})
+var contextArbiterV2Slot = newF32Slot[contextArbiterV2Network](
+	"context_arbiter_v2.f32",
+	contextArbiterV2Checkpoint,
+	"nectere/cogitamus/context_arbiter/v2: (arm,adm,ctx,mod,kvecon,budget,quota,distress,stakes,flags)->(dir,conf,cap,eff)",
+	"cogitamus-context-arbiter-v2-",
+	func(raw []byte) (*contextArbiterV2Network, error) {
+		return decodeTaperModel[contextArbiterV2Network]("context_arbiter_v2", raw)
+	},
+)
+
+func contextArbiterV2Model() *contextArbiterV2Network { return contextArbiterV2Slot.get() }
 
 func validateContextArbiterV2Tokens(t []uint16) error {
 	return checkF5Tokens(t, routingf5.ValidateContextArbiterV2Tokens,

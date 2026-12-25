@@ -20,8 +20,8 @@ import (
 
 func TestToolDefinitions_EagerAlwaysLoadAndMCPApps(t *testing.T) {
 	defs := ToolDefinitions()
-	if len(defs) != 35 {
-		t.Fatalf("expected 35 tools, got %d", len(defs))
+	if len(defs) != 38 {
+		t.Fatalf("expected 38 tools, got %d", len(defs))
 	}
 
 	wantEager := map[string]bool{

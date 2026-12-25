@@ -4,10 +4,12 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"slices"
 	"strings"
-	"sync"
 	"unicode"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 )
 
 // Frozen semantic and dependency heads trained on authored lessons.
@@ -32,34 +34,73 @@ type planNetwork struct {
 	OrderBias  [2]float32
 }
 
-var planDecoder = sync.OnceValue(func() *planNetwork {
-	header, weights, ok := bytes.Cut(planCheckpoint, []byte{10})
+var planSlot = newF32Slot[planNetwork](
+	"plan.f32",
+	planCheckpoint,
+	"nectere/cogitamus/plan/v1: vocab->(intent,pair,order)",
+	"cogitamus-plan-v1-",
+	decodePlanNetwork,
+)
+
+// PlanModelID returns a stable identifier binding the active planner weights.
+func PlanModelID() string { return planSlot.modelID() }
+
+// PlanModelStatus returns redacted Layer 3 provenance telemetry for plan.f32.
+func PlanModelStatus() overlay.F32LoadStatus { return planSlot.slotStatus() }
+
+func planDecoder() *planNetwork {
+	return planSlot.get()
+}
+
+func decodePlanNetwork(raw []byte) (*planNetwork, error) {
+	header, weights, ok := bytes.Cut(raw, []byte{10})
 	if !ok {
-		panic("missing Cogitamus planner vocabulary")
+		return nil, errors.New("cogitamus: missing planner vocabulary")
 	}
+	toks := strings.Fields(string(header))
+	if len(toks) == 0 || len(toks) > 65535 {
+		return nil, errors.New("cogitamus: invalid planner vocabulary size")
+	}
+	floatCount := len(toks)*16 +
+		int(roleCount)*16 + int(roleCount) +
+		16*(2*int(roleCount)+1) + 16 +
+		2*16 + 2
+	if len(weights) != floatCount*4 {
+		return nil, errors.New("cogitamus: invalid planner weights size")
+	}
+	if err := validateFiniteFloat32Slice(weights); err != nil {
+		return nil, err
+	}
+
 	r := bytes.NewReader(weights)
-	n := &planNetwork{words: make(map[string]planWord)}
-	read := func(v any) {
+	n := &planNetwork{words: make(map[string]planWord, len(toks))}
+	read := func(v any) error {
 		if err := binary.Read(r, binary.LittleEndian, v); err != nil {
-			panic("invalid Cogitamus planner checkpoint")
+			return errors.New("cogitamus: invalid planner checkpoint binary")
+		}
+		return nil
+	}
+	for _, tok := range toks {
+		word := planWord{verb: tok[0] >= 'A' && tok[0] <= 'Z'}
+		if err := read(&word.projection); err != nil {
+			return nil, err
+		}
+		key := strings.ToLower(tok)
+		if _, dup := n.words[key]; dup {
+			return nil, errors.New("cogitamus: duplicate planner vocab word")
+		}
+		n.words[key] = word
+	}
+	for _, dst := range []any{&n.Intent, &n.IntentBias, &n.Pair, &n.PairBias, &n.Order, &n.OrderBias} {
+		if err := read(dst); err != nil {
+			return nil, err
 		}
 	}
-	for _, tok := range strings.Fields(string(header)) {
-		word := planWord{verb: tok[0] >= 'A' && tok[0] <= 'Z'}
-		read(&word.projection)
-		n.words[strings.ToLower(tok)] = word
-	}
-	read(&n.Intent)
-	read(&n.IntentBias)
-	read(&n.Pair)
-	read(&n.PairBias)
-	read(&n.Order)
-	read(&n.OrderBias)
 	if r.Len() != 0 {
-		panic("unexpected Cogitamus planner weights")
+		return nil, errors.New("cogitamus: unexpected planner weights")
 	}
-	return n
-})
+	return n, nil
+}
 
 type prediction struct {
 	role                  planRole
@@ -103,7 +144,11 @@ func (n *planNetwork) predictRole(text string) prediction {
 	for i, w := range n.Intent {
 		scores[i] = dot(w[:], cue[:], n.IntentBias[i])
 	}
-	out.role = planRole(slices.Index(scores[:], slices.Max(scores[:])))
+	bestIdx := slices.Index(scores[:], slices.Max(scores[:]))
+	if bestIdx < 0 {
+		bestIdx = 0
+	}
+	out.role = planRole(bestIdx)
 	return out
 }
 

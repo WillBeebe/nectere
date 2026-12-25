@@ -1,0 +1,21 @@
+generator unrelated_q_gen
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 16
+end
+
+property handoff_policy_invariants_hold
+    forall unrelated_q: Int64 from unrelated_q_gen
+    max_cases 17
+    shrink_max_steps 4
+    expect spec_verify_handoff_policy(unrelated_q) == true
+end
+
+scenario handoff_policy_sanity
+    entry spec_verify_handoff_policy
+    seed 42
+    given unrelated_q 3
+    at 0ms spec_verify_handoff_policy
+    expect handoff_ok spec_verify_handoff_policy(unrelated_q) == true "question-independent follow-ups chain immediately, dependent follow-ups park, and revision guards fail closed"
+end

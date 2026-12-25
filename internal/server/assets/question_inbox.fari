@@ -1,0 +1,377 @@
+fari 4
+export stylesheet question_inbox
+
+# All-Swarms Question Inbox and Continuity Chain panel
+
+rule ".qi-badge"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  min_width = "18px"
+  height = "18px"
+  padding = "0 6px"
+  margin_left = "6px"
+  border_radius = "var(--radius-pill)"
+  background = "var(--warn-tint)"
+  border = "1px solid var(--warn-border)"
+  color = "var(--warn-fg)"
+  font_size = "var(--text-xs)"
+  font_weight = "600"
+  line_height = "1"
+end
+
+rule ".qi-panel"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-3)"
+  margin = "var(--sp-3)"
+  padding = "var(--sp-4)"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-lg)"
+  color = "var(--ink-fg)"
+  max_height = "calc(100vh - 96px)"
+  overflow = "hidden"
+  box_shadow = "0 12px 32px rgba(0, 0, 0, 0.28)"
+  z_index = "40"
+end
+
+rule ".qi-panel.hidden"
+  display = "none"
+end
+
+rule ".qi-head"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  padding_bottom = "var(--sp-2)"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".qi-title-group"
+  display = "flex"
+  flex_direction = "column"
+  gap = "2px"
+end
+
+rule ".qi-title"
+  margin = "0"
+  font_size = "var(--text-lg)"
+  font_weight = "600"
+  color = "var(--ink-fg)"
+end
+
+rule ".qi-subtitle"
+  margin = "0"
+  font_size = "var(--text-xs)"
+  color = "var(--ink-muted)"
+end
+
+rule ".qi-head-actions"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "var(--sp-2)"
+end
+
+rule ".qi-tabs"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "4px"
+  padding = "2px"
+  background = "var(--surface-secondary)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+end
+
+rule ".qi-tab"
+  border = "0"
+  background = "transparent"
+  color = "var(--ink-secondary)"
+  font_size = "var(--text-xs)"
+  font_weight = "600"
+  padding = "6px 10px"
+  border_radius = "var(--radius-sm)"
+  cursor = "pointer"
+end
+
+rule ".qi-tab.is-active"
+  background = "var(--surface-card)"
+  color = "var(--ink-fg)"
+  box_shadow = "inset 0 0 0 1px var(--line-card)"
+end
+
+rule ".qi-mesh-bar"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-2) var(--sp-3)"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+  font_size = "var(--text-xs)"
+  color = "var(--ink-secondary)"
+end
+
+rule ".qi-filters"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "var(--sp-2)"
+end
+
+rule ".qi-input"
+  min_height = "30px"
+  padding = "4px 8px"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-sm)"
+  color = "var(--ink-fg)"
+  font_size = "var(--text-sm)"
+end
+
+rule ".qi-select"
+  min_height = "30px"
+  padding = "4px 8px"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-sm)"
+  color = "var(--ink-fg)"
+  font_size = "var(--text-sm)"
+end
+
+rule ".qi-check"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "6px"
+  font_size = "var(--text-xs)"
+  color = "var(--ink-secondary)"
+  cursor = "pointer"
+end
+
+rule ".qi-banner"
+  padding = "var(--sp-2) var(--sp-3)"
+  border_radius = "var(--radius-md)"
+  font_size = "var(--text-sm)"
+  border = "1px solid var(--line)"
+  background = "var(--info-tint)"
+  color = "var(--info-fg)"
+end
+
+rule ".qi-banner.is-warn"
+  background = "var(--warn-tint)"
+  border_color = "var(--warn-border)"
+  color = "var(--warn-fg)"
+end
+
+rule ".qi-banner.is-err"
+  background = "var(--err-tint)"
+  border_color = "var(--err-border)"
+  color = "var(--err-fg)"
+end
+
+rule ".qi-banner.is-ok"
+  background = "var(--ok-tint)"
+  border_color = "var(--ok-border)"
+  color = "var(--ok-fg)"
+end
+
+rule ".qi-body"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-3)"
+  overflow_y = "auto"
+  padding_right = "2px"
+  min_height = "120px"
+end
+
+rule ".qi-empty"
+  padding = "var(--sp-5)"
+  text_align = "center"
+  color = "var(--ink-muted)"
+  font_size = "var(--text-sm)"
+  background = "var(--surface-card)"
+  border = "1px dashed var(--line)"
+  border_radius = "var(--radius-md)"
+end
+
+rule ".qi-section"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+end
+
+rule ".qi-section-title"
+  margin = "0"
+  font_size = "var(--text-xs)"
+  font_weight = "600"
+  text_transform = "uppercase"
+  letter_spacing = "0.04em"
+  color = "var(--ink-muted)"
+end
+
+rule ".qi-list"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+end
+
+rule ".qi-card"
+  position = "relative"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-3)"
+  padding_left = "calc(var(--sp-3) + 4px)"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-md)"
+end
+
+rule ".qi-card::before"
+  content = "\"\""
+  position = "absolute"
+  left = "0"
+  top = "0"
+  bottom = "0"
+  width = "3px"
+  border_radius = "var(--radius-md) 0 0 var(--radius-md)"
+  background = "var(--qi-stripe, var(--stripe-muted))"
+end
+
+rule ".qi-card.is-unresolved"
+  token qi_stripe = "var(--stripe-warn)"
+end
+
+rule ".qi-card.is-answered"
+  token qi_stripe = "var(--stripe-ok)"
+end
+
+rule ".qi-card.is-dismissed"
+  token qi_stripe = "var(--stripe-muted)"
+end
+
+rule ".qi-card.is-blocked"
+  token qi_stripe = "var(--stripe-err)"
+end
+
+rule ".qi-card.is-waiting"
+  token qi_stripe = "var(--stripe-active)"
+end
+
+rule ".qi-card-top"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+end
+
+rule ".qi-meta"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "6px"
+  font_size = "var(--text-xs)"
+  color = "var(--ink-muted)"
+end
+
+rule ".qi-pill"
+  display = "inline-flex"
+  align_items = "center"
+  padding = "2px 8px"
+  border_radius = "var(--radius-pill)"
+  border = "1px solid var(--line)"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-secondary)"
+  font_size = "var(--text-xs)"
+  font_weight = "600"
+end
+
+rule ".qi-pill.is-warn"
+  background = "var(--warn-tint)"
+  border_color = "var(--warn-border)"
+  color = "var(--warn-fg)"
+end
+
+rule ".qi-pill.is-ok"
+  background = "var(--ok-tint)"
+  border_color = "var(--ok-border)"
+  color = "var(--ok-fg)"
+end
+
+rule ".qi-pill.is-err"
+  background = "var(--err-tint)"
+  border_color = "var(--err-border)"
+  color = "var(--err-fg)"
+end
+
+rule ".qi-pill.is-info"
+  background = "var(--info-tint)"
+  border_color = "var(--info-border)"
+  color = "var(--info-fg)"
+end
+
+rule ".qi-card-title"
+  margin = "0"
+  font_size = "var(--text-base)"
+  font_weight = "600"
+  color = "var(--ink-fg)"
+  word_break = "break-word"
+end
+
+rule ".qi-card-text"
+  margin = "0"
+  font_size = "var(--text-sm)"
+  color = "var(--ink-secondary)"
+  white_space = "pre-wrap"
+  word_break = "break-word"
+end
+
+rule ".qi-form"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  padding_top = "var(--sp-1)"
+  border_top = "1px solid var(--line)"
+end
+
+rule ".qi-textarea"
+  width = "100%"
+  min_height = "58px"
+  padding = "var(--sp-2)"
+  background = "var(--surface-secondary)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-sm)"
+  color = "var(--ink-fg)"
+  font_family = "inherit"
+  font_size = "var(--text-sm)"
+  resize = "vertical"
+  box_sizing = "border-box"
+end
+
+rule ".qi-form-actions"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+end
+
+rule ".qi-btn-row"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "var(--sp-2)"
+end
+
+rule ".qi-rev"
+  font_size = "var(--text-xs)"
+  color = "var(--ink-muted)"
+  font_family = "var(--font-mono, ui-monospace, monospace)"
+end
+
+end

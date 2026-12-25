@@ -241,6 +241,7 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 	if lin := ls.aggregate.Lineage(); lin != nil {
 		parentSwarmID = lin.ParentSwarmID
 	}
+	preCloseAttention := ls.aggregate.Attention()
 	memberConvs = ls.aggregate.FinishMembers(now)
 	acceptedTasks = ls.aggregate.FinishTaskReclaims(status, now)
 	ls.aggregate.CloseSwarmAttention(status)
@@ -285,6 +286,7 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 	if saved {
 		m.finishMemoryTrial(ls, snap)
 		m.rememberCompleted(snap)
+		m.recordSwarmHandoffOnClose(ls, snap, preCloseAttention)
 		if metricEligible {
 			m.notifyMetricRoot(sid)
 		}
@@ -357,6 +359,10 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 		m.scheduleDrainWaitingPathsAndDispatch(affectedSwarms)
 	}
 	m.syncActiveConvsIndex()
+	if saved && snap != nil {
+		m.notifyWaitForSwarmsOnClose(sid, status)
+		m.maybeAutoChainOnClose(snap)
+	}
 	if killErr != nil {
 		return snap, killErr
 	}
@@ -614,6 +620,7 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 	if len(affectedSwarms) > 0 {
 		m.scheduleDrainWaitingPathsAndDispatch(affectedSwarms)
 	}
+	m.notifyWaitForSwarmsOnClose(sid, SwarmStatusPruned)
 
 	// 6. Update parent TaskRecord.DelegatedChildSwarmID in a SEPARATE lock acquisition (preserving ChildSwarmIDs) and wake parent worker W.
 	if notifyParent && plan.ParentSwarmID != "" {

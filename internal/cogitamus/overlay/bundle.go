@@ -117,6 +117,18 @@ func WithTrustAnchor(anchor TrustAnchor) VerifyOption {
 		if len(anchor.PinnedDigests) > 0 {
 			dst.PinnedDigests = append([]string(nil), anchor.PinnedDigests...)
 		}
+		if len(anchor.ModelPins) > 0 {
+			if dst.ModelPins == nil {
+				dst.ModelPins = make(map[string]string, len(anchor.ModelPins))
+			}
+			for name, sum := range anchor.ModelPins {
+				normName := strings.TrimSpace(name)
+				normSum := strings.ToLower(strings.TrimSpace(sum))
+				if normName != "" && normSum != "" {
+					dst.ModelPins[normName] = normSum
+				}
+			}
+		}
 		if len(anchor.TrustedPublicKeys) > 0 {
 			for _, pk := range anchor.TrustedPublicKeys {
 				if len(pk) > 0 {
@@ -160,6 +172,22 @@ func WithPinnedDigest(sha256Hex string) VerifyOption {
 		if norm != "" {
 			dst.PinnedDigests = append(dst.PinnedDigests, norm)
 		}
+	}
+}
+
+// WithModelPin pins a specific runtime .f32 model filename (e.g.,
+// "difficulty_v1.f32") to an expected 64-hex SHA-256 digest.
+func WithModelPin(modelName, sha256Hex string) VerifyOption {
+	return func(dst *TrustAnchor) {
+		normName := strings.TrimSpace(modelName)
+		normSum := strings.ToLower(strings.TrimSpace(sha256Hex))
+		if normName == "" || normSum == "" {
+			return
+		}
+		if dst.ModelPins == nil {
+			dst.ModelPins = make(map[string]string)
+		}
+		dst.ModelPins[normName] = normSum
 	}
 }
 

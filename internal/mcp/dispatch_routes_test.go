@@ -207,8 +207,8 @@ func TestDispatchRoutes_MatchToolDefinitionsAndDashboardBoundary(t *testing.T) {
 	if preManagerTool != "nex_verify_run" {
 		t.Fatalf("pre-manager separate route = %q, want %q", preManagerTool, "nex_verify_run")
 	}
-	if len(switchCases) != 35 {
-		t.Fatalf("primary dispatch switch has %d cases, want 35", len(switchCases))
+	if len(switchCases) != 37 {
+		t.Fatalf("primary dispatch switch has %d cases, want 37", len(switchCases))
 	}
 
 	routed := append([]string{preManagerTool}, switchCases...)
@@ -296,6 +296,8 @@ func TestDispatchRoutes_EveryToolDefinitionIsRouted(t *testing.T) {
 		"nex_decision_eval":    {"swarm_id": sid},
 		"nex_compute":          {"action": "paired"},
 		"nex_tool_discover":    {"query": "swarm status"},
+		"nex_inbox":            {"action": "list"},
+		"nex_continuity":       {"action": "handoffs"},
 	}
 
 	for _, def := range ToolDefinitions() {

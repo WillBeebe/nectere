@@ -1,0 +1,411 @@
+fari 5
+export application weaverw5_app
+
+profile
+    max_loop_steps 65536
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 false
+end
+
+export record F5QuestionMergeOut
+    status: Utf8<0, 32>
+    is_open: Bool
+    source: Utf8<0, 32>
+    has_conflict: Bool
+end
+
+export record F5WeaveAttentionIn
+    has_live_attention: Bool
+    attention_pending: Bool
+    live_rev_match: Bool
+    has_memoria_question: Bool
+    memoria_unresolved: Bool
+    memoria_rev_match: Bool
+    req_id_present: Bool
+    expected_rev_present: Bool
+    same_req_same_decision: Bool
+    same_req_diff_decision: Bool
+    trusted_bypass: Bool
+end
+
+export record F5WeaveAttentionOut
+    allowed: Bool
+    idempotent_replay: Bool
+    not_found: Bool
+    already_answered: Bool
+    revision_conflict: Bool
+    resolve_live: Bool
+    update_memoria: Bool
+    reason: Utf8<0, 96>
+end
+
+export record F5WeaveDecisionIn
+    has_followup: Bool
+    skip_weave: Bool
+    already_chained_or_woven: Bool
+    all_question_deps_resolved: Bool
+    requires_clean_repos: Bool
+    repo_blocked: Bool
+    paths_valid: Bool
+    origin_swarm_exists: Bool
+    origin_swarm_active: Bool
+    origin_swarm_paused: Bool
+    origin_swarm_closing: Bool
+    origin_has_coordinator: Bool
+    paths_conflict_inflight: Bool
+    exceeds_live_task_budget: Bool
+    auto_spawn_continuation: Bool
+end
+
+export record F5WeaveDecisionOut
+    action: Utf8<0, 32>
+    wake_turnloop: Bool
+    mark_chained: Bool
+    wait_origin_conflict: Bool
+    blocked_by_paths: Bool
+    blocked_by_repos: Bool
+    reason: Utf8<0, 96>
+end
+
+export pure fn app_eval_question_source_merge(
+    has_live: Bool,
+    live_pending: Bool,
+    live_resolved_status: Utf8<0, 32>,
+    has_memoria: Bool,
+    memoria_status: Utf8<0, 32>
+) -> F5QuestionMergeOut
+    let src: Utf8<0, 32> = if has_live && has_memoria then "unified" else if has_live then "live_attention" else if has_memoria then "memoria_handoff" else "none" end end end
+    if !has_live && !has_memoria then
+        return F5QuestionMergeOut {
+            status: "missing",
+            is_open: false,
+            source: "none",
+            has_conflict: false
+        }
+    end
+    let mem_resolved: Bool = has_memoria && !memoria_status.eq("") && !memoria_status.eq("unresolved")
+    let live_resolved: Bool = has_live && !live_pending && !live_resolved_status.eq("") && !live_resolved_status.eq("unresolved")
+    if mem_resolved && live_resolved && !memoria_status.eq(live_resolved_status) then
+        return F5QuestionMergeOut {
+            status: memoria_status,
+            is_open: false,
+            source: src,
+            has_conflict: true
+        }
+    end
+    if mem_resolved then
+        return F5QuestionMergeOut {
+            status: memoria_status,
+            is_open: false,
+            source: src,
+            has_conflict: false
+        }
+    end
+    if live_resolved then
+        return F5QuestionMergeOut {
+            status: live_resolved_status,
+            is_open: false,
+            source: src,
+            has_conflict: false
+        }
+    end
+    F5QuestionMergeOut {
+        status: "unresolved",
+        is_open: true,
+        source: src,
+        has_conflict: false
+    }
+end
+
+export pure fn app_eval_weave_attention(in: F5WeaveAttentionIn) -> F5WeaveAttentionOut
+    let any_resolved: Bool = (in.has_live_attention && !in.attention_pending) || (in.has_memoria_question && !in.memoria_unresolved)
+    if in.same_req_diff_decision then
+        return F5WeaveAttentionOut {
+            allowed: false,
+            idempotent_replay: false,
+            not_found: false,
+            already_answered: any_resolved,
+            revision_conflict: true,
+            resolve_live: false,
+            update_memoria: false,
+            reason: "request_id reused with conflicting answer payload"
+        }
+    end
+    if in.same_req_same_decision then
+        return F5WeaveAttentionOut {
+            allowed: true,
+            idempotent_replay: true,
+            not_found: false,
+            already_answered: false,
+            revision_conflict: false,
+            resolve_live: false,
+            update_memoria: false,
+            reason: "idempotent replay of previously applied question answer"
+        }
+    end
+    if !in.has_live_attention && !in.has_memoria_question then
+        return F5WeaveAttentionOut {
+            allowed: false,
+            idempotent_replay: false,
+            not_found: true,
+            already_answered: false,
+            revision_conflict: false,
+            resolve_live: false,
+            update_memoria: false,
+            reason: "question not found in live attention or Memoria handoffs"
+        }
+    end
+    let need_live: Bool = in.has_live_attention && in.attention_pending
+    let need_mem: Bool = in.has_memoria_question && in.memoria_unresolved
+    if !need_live && !need_mem then
+        return F5WeaveAttentionOut {
+            allowed: false,
+            idempotent_replay: false,
+            not_found: false,
+            already_answered: true,
+            revision_conflict: true,
+            resolve_live: false,
+            update_memoria: false,
+            reason: "question has already been answered or dismissed"
+        }
+    end
+    if !in.trusted_bypass && (!in.req_id_present || !in.expected_rev_present) then
+        return F5WeaveAttentionOut {
+            allowed: false,
+            idempotent_replay: false,
+            not_found: false,
+            already_answered: false,
+            revision_conflict: true,
+            resolve_live: false,
+            update_memoria: false,
+            reason: "expected_revision and request_id are required"
+        }
+    end
+    if !in.trusted_bypass && ((need_live && !in.live_rev_match) || (need_mem && !in.memoria_rev_match)) then
+        return F5WeaveAttentionOut {
+            allowed: false,
+            idempotent_replay: false,
+            not_found: false,
+            already_answered: false,
+            revision_conflict: true,
+            resolve_live: false,
+            update_memoria: false,
+            reason: "stale question revision; refresh inbox before answering"
+        }
+    end
+    F5WeaveAttentionOut {
+        allowed: true,
+        idempotent_replay: false,
+        not_found: false,
+        already_answered: false,
+        revision_conflict: false,
+        resolve_live: need_live,
+        update_memoria: need_mem,
+        reason: "revision guard satisfied"
+    }
+end
+
+export pure fn app_decide_weave_action(in: F5WeaveDecisionIn) -> F5WeaveDecisionOut
+    if !in.has_followup then
+        return F5WeaveDecisionOut {
+            action: "noop",
+            wake_turnloop: false,
+            mark_chained: false,
+            wait_origin_conflict: false,
+            blocked_by_paths: false,
+            blocked_by_repos: false,
+            reason: "no follow-up task attached to resolved question"
+        }
+    end
+    if in.skip_weave then
+        return F5WeaveDecisionOut {
+            action: "noop",
+            wake_turnloop: false,
+            mark_chained: false,
+            wait_origin_conflict: false,
+            blocked_by_paths: false,
+            blocked_by_repos: false,
+            reason: "weaving explicitly suppressed by caller"
+        }
+    end
+    if in.already_chained_or_woven then
+        return F5WeaveDecisionOut {
+            action: "noop",
+            wake_turnloop: false,
+            mark_chained: false,
+            wait_origin_conflict: false,
+            blocked_by_paths: false,
+            blocked_by_repos: false,
+            reason: "follow-up already woven or chained"
+        }
+    end
+    if !in.all_question_deps_resolved then
+        return F5WeaveDecisionOut {
+            action: "noop",
+            wake_turnloop: false,
+            mark_chained: false,
+            wait_origin_conflict: false,
+            blocked_by_paths: false,
+            blocked_by_repos: false,
+            reason: "follow-up still has remaining unresolved question dependencies"
+        }
+    end
+    if !in.paths_valid then
+        return F5WeaveDecisionOut {
+            action: "park_blocked",
+            wake_turnloop: false,
+            mark_chained: false,
+            wait_origin_conflict: false,
+            blocked_by_paths: true,
+            blocked_by_repos: false,
+            reason: "follow-up contains invalid or out-of-scope owned_paths"
+        }
+    end
+    if in.requires_clean_repos && in.repo_blocked then
+        return F5WeaveDecisionOut {
+            action: "park_blocked",
+            wake_turnloop: false,
+            mark_chained: false,
+            wait_origin_conflict: false,
+            blocked_by_paths: false,
+            blocked_by_repos: true,
+            reason: "target repository state is dirty, failed, or unverified"
+        }
+    end
+    let can_weave_live: Bool = in.origin_swarm_exists && in.origin_swarm_active && !in.origin_swarm_paused && !in.origin_swarm_closing && in.origin_has_coordinator && !in.paths_conflict_inflight && !in.exceeds_live_task_budget
+    if can_weave_live then
+        return F5WeaveDecisionOut {
+            action: "weave_in_place",
+            wake_turnloop: true,
+            mark_chained: true,
+            wait_origin_conflict: false,
+            blocked_by_paths: false,
+            blocked_by_repos: false,
+            reason: "origin swarm active with disjoint paths: weaving into live DAG"
+        }
+    end
+    if in.auto_spawn_continuation then
+        let wait_origin: Bool = in.origin_swarm_exists && in.origin_swarm_active && !in.origin_swarm_closing && in.paths_conflict_inflight
+        return F5WeaveDecisionOut {
+            action: "spawn_continuation",
+            wake_turnloop: true,
+            mark_chained: true,
+            wait_origin_conflict: wait_origin,
+            blocked_by_paths: false,
+            blocked_by_repos: false,
+            reason: if wait_origin then "active in-flight leases conflict: spawning conflict-safe continuation" else "origin swarm non-live or paused: spawning continuation swarm" end
+        }
+    end
+    F5WeaveDecisionOut {
+        action: "park_ready",
+        wake_turnloop: false,
+        mark_chained: false,
+        wait_origin_conflict: false,
+        blocked_by_paths: false,
+        blocked_by_repos: false,
+        reason: "follow-up ready in weaving ledger with auto_chain disabled"
+    }
+end
+
+export pure fn spec_verify_weaver_policy(step_flag: Int64) -> Bool
+    let merge_open: F5QuestionMergeOut = app_eval_question_source_merge(true, true, "", true, "unresolved")
+    let merge_closed_mem: F5QuestionMergeOut = app_eval_question_source_merge(true, false, "answered", true, "answered")
+    let att_closed_mem_open: F5WeaveAttentionOut = app_eval_weave_attention(F5WeaveAttentionIn {
+        has_live_attention: true,
+        attention_pending: false,
+        live_rev_match: false,
+        has_memoria_question: true,
+        memoria_unresolved: true,
+        memoria_rev_match: true,
+        req_id_present: true,
+        expected_rev_present: true,
+        same_req_same_decision: false,
+        same_req_diff_decision: false,
+        trusted_bypass: false
+    })
+    let att_double: F5WeaveAttentionOut = app_eval_weave_attention(F5WeaveAttentionIn {
+        has_live_attention: true,
+        attention_pending: false,
+        live_rev_match: false,
+        has_memoria_question: true,
+        memoria_unresolved: false,
+        memoria_rev_match: false,
+        req_id_present: true,
+        expected_rev_present: true,
+        same_req_same_decision: false,
+        same_req_diff_decision: false,
+        trusted_bypass: false
+    })
+    let att_replay: F5WeaveAttentionOut = app_eval_weave_attention(F5WeaveAttentionIn {
+        has_live_attention: true,
+        attention_pending: false,
+        live_rev_match: false,
+        has_memoria_question: true,
+        memoria_unresolved: false,
+        memoria_rev_match: false,
+        req_id_present: true,
+        expected_rev_present: true,
+        same_req_same_decision: true,
+        same_req_diff_decision: false,
+        trusted_bypass: false
+    })
+    let weave_live: F5WeaveDecisionOut = app_decide_weave_action(F5WeaveDecisionIn {
+        has_followup: true,
+        skip_weave: false,
+        already_chained_or_woven: false,
+        all_question_deps_resolved: true,
+        requires_clean_repos: false,
+        repo_blocked: false,
+        paths_valid: true,
+        origin_swarm_exists: true,
+        origin_swarm_active: true,
+        origin_swarm_paused: false,
+        origin_swarm_closing: false,
+        origin_has_coordinator: true,
+        paths_conflict_inflight: false,
+        exceeds_live_task_budget: step_flag < 0i64,
+        auto_spawn_continuation: true
+    })
+    let weave_conflict: F5WeaveDecisionOut = app_decide_weave_action(F5WeaveDecisionIn {
+        has_followup: true,
+        skip_weave: false,
+        already_chained_or_woven: false,
+        all_question_deps_resolved: true,
+        requires_clean_repos: false,
+        repo_blocked: false,
+        paths_valid: true,
+        origin_swarm_exists: true,
+        origin_swarm_active: true,
+        origin_swarm_paused: false,
+        origin_swarm_closing: false,
+        origin_has_coordinator: true,
+        paths_conflict_inflight: true,
+        exceeds_live_task_budget: false,
+        auto_spawn_continuation: true
+    })
+    let weave_done: F5WeaveDecisionOut = app_decide_weave_action(F5WeaveDecisionIn {
+        has_followup: true,
+        skip_weave: false,
+        already_chained_or_woven: false,
+        all_question_deps_resolved: true,
+        requires_clean_repos: false,
+        repo_blocked: false,
+        paths_valid: true,
+        origin_swarm_exists: true,
+        origin_swarm_active: false,
+        origin_swarm_paused: false,
+        origin_swarm_closing: true,
+        origin_has_coordinator: false,
+        paths_conflict_inflight: false,
+        exceeds_live_task_budget: false,
+        auto_spawn_continuation: true
+    })
+    let ok1: Bool = merge_open.is_open && merge_open.source.eq("unified") && !merge_closed_mem.is_open
+    let ok2: Bool = att_closed_mem_open.allowed && !att_closed_mem_open.resolve_live && att_closed_mem_open.update_memoria
+    let ok3: Bool = !att_double.allowed && att_double.already_answered && att_double.revision_conflict
+    let ok4: Bool = att_replay.allowed && att_replay.idempotent_replay
+    let ok5: Bool = weave_live.action.eq("weave_in_place") && weave_live.wake_turnloop
+    let ok6: Bool = weave_conflict.action.eq("spawn_continuation") && weave_conflict.wait_origin_conflict && weave_done.action.eq("spawn_continuation") && !weave_done.wait_origin_conflict
+    ok1 && ok2 && ok3 && ok4 && ok5 && ok6
+end

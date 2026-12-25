@@ -154,6 +154,10 @@ func main() {
 		if err := cmdMemoria(args, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
 			fatalf("%v", err)
 		}
+	case "inbox":
+		if err := cmdInbox(args, os.Stdout); err != nil && !errors.Is(err, flag.ErrHelp) {
+			fatalf("%v", err)
+		}
 	case "context-serve":
 		cmdContextServe(args)
 	case "export":
@@ -255,6 +259,11 @@ Commands:
   daemon <start|status|stop|url> [--host auto|antigravity|codex|cursor] [--json]
                                          Manage self-hosted Nectere daemon (dag-runner) lifecycle
   memoria metrics [--since 24h] [--json] Query durable Memoria daemon & root metrics via running daemon
+  inbox list [--swarm ID] [--status S] [--include-answered] [--json]
+                                         List unified cross-swarm inbox questions
+  inbox show <id> [--swarm ID] [--json]  Show a single unified inbox question and revision
+  inbox answer <id> --swarm ID --revision R --answer "..." [--json]
+                                         Answer a question with an optimistic revision guard
   context-serve                          Serve @nectere ContextProviderService over stdio JSON-RPC 2.0
   export <--html|--validate|--repro|--demo> [flags] [files...]
                                          Validate agent-report/v1 audits (-no-duplicates, -strict-events, -at) or render offline strict-CSP HTML`)

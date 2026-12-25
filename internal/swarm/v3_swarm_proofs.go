@@ -594,10 +594,16 @@ func (m *Manager) BuildSwarmCausalSoD(swarmID string) (*V3CausalSoDManager, erro
 		return nil, err
 	}
 
-	for _, stage := range proof.ExtractCausalSoDInputs(snap) {
+	stages := proof.ExtractCausalSoDInputs(snap)
+	// Pass 1: register all stages before admitting reviewers or recording outcomes
+	// so any out-of-order parent references resolve during graph compilation.
+	for _, stage := range stages {
 		if err := sodMgr.EnsureStage(stage.Event); err != nil {
 			return nil, err
 		}
+	}
+	// Pass 2: admit reviewers and record review outcomes once every stage exists.
+	for _, stage := range stages {
 		for _, rv := range stage.Reviews {
 			if err := sodMgr.AdmitReviewer(stage.Event.StageID, rv.WitnessRef); err != nil {
 				return nil, err

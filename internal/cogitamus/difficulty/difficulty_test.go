@@ -1,12 +1,24 @@
 package difficulty
 
 import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"go/parser"
 	"go/token"
 	"math"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
+
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 )
 
 func TestEncodeFeaturesNormalizedAndZeroProse(t *testing.T) {
@@ -274,5 +286,233 @@ func BenchmarkPredict(b *testing.B) {
 		if err != nil || res.Tier == "" {
 			b.Fatalf("Predict failed: %v %+v", err, res)
 		}
+	}
+}
+
+func testSHA256Hex(raw []byte) string {
+	sum := sha256.Sum256(raw)
+	return hex.EncodeToString(sum[:])
+}
+
+func buildCustomDifficultyWeights(t *testing.T, scoreBias float32) []byte {
+	t.Helper()
+	base, err := DecodeModel(embeddedDifficultyV1)
+	if err != nil {
+		t.Fatalf("DecodeModel embedded: %v", err)
+	}
+	clone := &Model{
+		InDim:  base.InDim,
+		H1Dim:  base.H1Dim,
+		H2Dim:  base.H2Dim,
+		W1:     append([]float32(nil), base.W1...),
+		B1:     append([]float32(nil), base.B1...),
+		W2:     append([]float32(nil), base.W2...),
+		B2:     append([]float32(nil), base.B2...),
+		WScore: append([]float32(nil), base.WScore...),
+		BScore: [1]float32{scoreBias},
+		WTier:  append([]float32(nil), base.WTier...),
+		BTier:  base.BTier,
+		WHeavy: append([]float32(nil), base.WHeavy...),
+		BHeavy: base.BHeavy,
+		WDur:   append([]float32(nil), base.WDur...),
+		BDur:   base.BDur,
+		WSplit: append([]float32(nil), base.WSplit...),
+		BSplit: base.BSplit,
+	}
+	raw, err := EncodeModel(clone)
+	if err != nil {
+		t.Fatalf("EncodeModel clone: %v", err)
+	}
+	return raw
+}
+
+func writeSignedDifficultyManifest(t *testing.T, dir string, priv ed25519.PrivateKey, keyID string, now int64, raw []byte) {
+	t.Helper()
+	m := overlay.F32Manifest{
+		F32ManifestPayload: overlay.F32ManifestPayload{
+			SchemaVersion: overlay.F32ManifestSchemaVersion,
+			Source:        overlay.SourceSignedLocalOverlay,
+			KeyID:         keyID,
+			Models: []overlay.F32ManifestEntry{
+				{
+					Name:    RuntimeModelFilename,
+					SHA256:  testSHA256Hex(raw),
+					Bytes:   int64(len(raw)),
+					Version: "override-v1",
+				},
+			},
+			CreatedAtUnix: now,
+			ExpiresAtUnix: now + 3600,
+		},
+	}
+	if err := overlay.SignF32Manifest(&m, priv, keyID); err != nil {
+		t.Fatalf("SignF32Manifest: %v", err)
+	}
+	manBytes, err := m.CanonicalBytes()
+	if err != nil {
+		t.Fatalf("CanonicalBytes: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, overlay.F32ManifestFileName), manBytes, 0o600); err != nil {
+		t.Fatalf("write manifest: %v", err)
+	}
+}
+
+func TestRuntimeOverrideSignedKillSwitchFailuresAndConcurrentSIGHUP(t *testing.T) {
+	t.Cleanup(func() {
+		overlay.SetActive(nil)
+		_, _ = Reload(overlay.WithForceBuiltin(true))
+		_, _ = Reload()
+	})
+
+	dir := t.TempDir()
+	t.Setenv(overlay.EnvModelDir, dir)
+	t.Setenv(overlay.EnvModelPins, "")
+	t.Setenv(overlay.EnvModelPinSHA256, "")
+
+	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	_, wrongPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatalf("GenerateKey wrong: %v", err)
+	}
+	now := time.Now().Unix()
+
+	// Construct valid override weights with strong positive score bias so score shifts noticeably.
+	highRaw := buildCustomDifficultyWeights(t, 6.0)
+	lowRaw := buildCustomDifficultyWeights(t, -6.0)
+	modelPath := filepath.Join(dir, RuntimeModelFilename)
+	if err := os.WriteFile(modelPath, highRaw, 0o600); err != nil {
+		t.Fatalf("write override: %v", err)
+	}
+	writeSignedDifficultyManifest(t, dir, priv, "ops-diff-1", now, highRaw)
+
+	// 1. Valid signed override loads and affects predictions + ModelID.
+	st, err := Reload(overlay.WithTrustedKey("ops-diff-1", pub), overlay.WithNowUnix(now))
+	if err != nil {
+		t.Fatalf("Reload valid override: %v", err)
+	}
+	if !st.UsingOverride || !st.Signed || !st.Verified || st.SHA256 != testSHA256Hex(highRaw) {
+		t.Fatalf("unexpected override status: %+v", st)
+	}
+	if ModelSHA256() != testSHA256Hex(highRaw) || ModelSHA256() == EmbeddedModelSHA256() {
+		t.Fatalf("ModelSHA256 did not switch to override: got=%s emb=%s", ModelSHA256(), EmbeddedModelSHA256())
+	}
+	probe := Features{OwnedPathsCount: 1, DistinctSubreposCount: 1, ReadOnly: false}
+	highRes, err := Predict(probe)
+	if err != nil || highRes.FallbackUsed || highRes.ModelID != ModelID() || highRes.DifficultyScore < 90 {
+		t.Fatalf("expected high-biased override prediction, got %+v err=%v", highRes, err)
+	}
+
+	// 2. Builtin kill-switch forces immediate fallback to embedded weights.
+	t.Setenv(overlay.EnvModelDir, "builtin")
+	stBuiltin, err := Reload(overlay.WithTrustedKey("ops-diff-1", pub), overlay.WithNowUnix(now))
+	if err != nil || stBuiltin.UsingOverride || stBuiltin.FallbackReason != "forced_builtin" {
+		t.Fatalf("expected forced_builtin fallback, got st=%+v err=%v", stBuiltin, err)
+	}
+	if ModelSHA256() != EmbeddedModelSHA256() {
+		t.Fatalf("expected embedded sha after builtin kill-switch")
+	}
+	t.Setenv(overlay.EnvModelDir, dir)
+
+	// 3. Symlink rejection falls back cleanly to embedded weights.
+	outsidePath := filepath.Join(t.TempDir(), "outside.f32")
+	if err := os.WriteFile(outsidePath, highRaw, 0o600); err != nil {
+		t.Fatalf("write outside: %v", err)
+	}
+	_ = os.Remove(modelPath)
+	if err := os.Symlink(outsidePath, modelPath); err != nil {
+		t.Skipf("symlink unsupported: %v", err)
+	}
+	if stSym, err := Reload(overlay.WithTrustedKey("ops-diff-1", pub), overlay.WithNowUnix(now)); !errors.Is(err, overlay.ErrSymlinkRejected) || stSym.UsingOverride || ModelSHA256() != EmbeddedModelSHA256() {
+		t.Fatalf("expected symlink fallback: st=%+v err=%v", stSym, err)
+	}
+	_ = os.Remove(modelPath)
+	if err := os.WriteFile(modelPath, highRaw, 0o600); err != nil {
+		t.Fatalf("restore modelPath: %v", err)
+	}
+
+	// 4. Hash mismatch rejection falls back to embedded.
+	if err := os.WriteFile(modelPath, lowRaw, 0o600); err != nil {
+		t.Fatalf("write mismatched model: %v", err)
+	}
+	if stHash, err := Reload(overlay.WithTrustedKey("ops-diff-1", pub), overlay.WithNowUnix(now)); !errors.Is(err, overlay.ErrInvalidBundle) || stHash.UsingOverride || ModelSHA256() != EmbeddedModelSHA256() {
+		t.Fatalf("expected hash mismatch fallback: st=%+v err=%v", stHash, err)
+	}
+
+	// 5. Bad Ed25519 signature rejection falls back to embedded.
+	writeSignedDifficultyManifest(t, dir, wrongPriv, "ops-diff-1", now, lowRaw)
+	if stSig, err := Reload(overlay.WithTrustedKey("ops-diff-1", pub), overlay.WithNowUnix(now)); !errors.Is(err, overlay.ErrUntrustedBundle) || stSig.UsingOverride || ModelSHA256() != EmbeddedModelSHA256() {
+		t.Fatalf("expected signature rejection fallback: st=%+v err=%v", stSig, err)
+	}
+
+	// 6. DecodeModel rejection on validly pinned/signed corrupt .f32 weights falls back to embedded.
+	badMagic := []byte("BADMAGIC-CORRUPT-F32-PAYLOAD")
+	writeSignedDifficultyManifest(t, dir, priv, "ops-diff-1", now, badMagic)
+	if err := os.WriteFile(modelPath, badMagic, 0o600); err != nil {
+		t.Fatalf("write badMagic: %v", err)
+	}
+	if stDec, err := Reload(overlay.WithTrustedKey("ops-diff-1", pub), overlay.WithNowUnix(now)); !errors.Is(err, ErrInvalidWeights) || stDec.UsingOverride || stDec.FallbackReason != "decode_invalid" || ModelSHA256() != EmbeddedModelSHA256() {
+		t.Fatalf("expected DecodeModel rejection fallback: st=%+v err=%v", stDec, err)
+	}
+
+	// 7. Concurrent readers + SIGHUP hot-reload swap from highRaw -> lowRaw under -race.
+	if err := os.WriteFile(modelPath, highRaw, 0o600); err != nil {
+		t.Fatalf("write highRaw: %v", err)
+	}
+	writeSignedDifficultyManifest(t, dir, priv, "ops-diff-1", now, highRaw)
+	if _, err := Reload(overlay.WithTrustedKey("ops-diff-1", pub), overlay.WithNowUnix(now)); err != nil {
+		t.Fatalf("Reload highRaw: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	hupDone := make(chan error, 4)
+	go overlay.WatchF32SIGHUP(ctx, func(_ []overlay.F32LoadStatus, rErr error) {
+		hupDone <- rErr
+	}, overlay.WithTrustedKey("ops-diff-1", pub))
+
+	// Give signal.Notify a moment to register before sending SIGHUP.
+	time.Sleep(25 * time.Millisecond)
+
+	if err := os.WriteFile(modelPath, lowRaw, 0o600); err != nil {
+		t.Fatalf("write lowRaw: %v", err)
+	}
+	writeSignedDifficultyManifest(t, dir, priv, "ops-diff-1", time.Now().Unix(), lowRaw)
+
+	var wg sync.WaitGroup
+	for i := 0; i < 6; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 40; j++ {
+				res, pErr := Predict(probe)
+				if pErr != nil || res.Tier == "" || res.ModelID == "" {
+					t.Errorf("concurrent Predict failed: res=%+v err=%v", res, pErr)
+					return
+				}
+				_ = RuntimeStatus()
+				_ = ModelID()
+			}
+		}()
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatalf("send SIGHUP: %v", err)
+	}
+	select {
+	case rErr := <-hupDone:
+		if rErr != nil {
+			t.Fatalf("SIGHUP reload error: %v", rErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for SIGHUP reload")
+	}
+	wg.Wait()
+
+	lowRes, err := Predict(probe)
+	if err != nil || lowRes.DifficultyScore > 10 || ModelSHA256() != testSHA256Hex(lowRaw) {
+		t.Fatalf("expected low-biased override after SIGHUP, got %+v sha=%s", lowRes, ModelSHA256())
 	}
 }

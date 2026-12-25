@@ -28,7 +28,14 @@ var (
 
 	activeCatalog atomic.Pointer[Catalog]
 	clockFuncPtr  atomic.Pointer[func() int64]
+	activeF32Anchor atomic.Pointer[TrustAnchor]
 )
+
+// CurrentNowUnix returns the current Unix timestamp used by overlay expiry
+// checks, honoring SetClock overrides in tests.
+func CurrentNowUnix() int64 {
+	return currentNowUnix()
+}
 
 func currentNowUnix() int64 {
 	if p := clockFuncPtr.Load(); p != nil && *p != nil {
@@ -273,6 +280,9 @@ func initBuiltinCatalogOrMinimal() *Catalog {
 // invalid catalog, or an already-expired overlay fails closed to BuiltinCatalog().
 func SetActive(cat *Catalog) {
 	if cat == nil || !catalogValid(cat) {
+		if cat == nil {
+			activeF32Anchor.Store(nil)
+		}
 		if builtin, err := BuiltinCatalog(); err == nil {
 			activeCatalog.Store(builtin)
 			return
@@ -392,8 +402,10 @@ func Reload(path string, opts ...VerifyOption) (*Catalog, error) {
 	defer historyMu.Unlock()
 
 	anchor, explicitNow := resolveTrustAnchor(opts...)
+	setActiveF32Anchor(anchor)
 	if anchor.ForceBuiltin || IsForcedBuiltin() {
 		_, _ = evalGate(true, false, false, false, false, false, false, false, false)
+		reloadRegisteredF32Models(TrustAnchor{ForceBuiltin: true})
 		return installFallback("forced_builtin", 0, nil)
 	}
 	resolvedPath := path
@@ -402,6 +414,7 @@ func Reload(path string, opts ...VerifyOption) (*Catalog, error) {
 	}
 	if resolvedPath == "" {
 		_, _ = evalGate(true, false, false, false, false, false, false, false, false)
+		reloadRegisteredF32Models(TrustAnchor{ForceBuiltin: true})
 		return installFallback("forced_builtin", 0, nil)
 	}
 
@@ -410,43 +423,52 @@ func Reload(path string, opts ...VerifyOption) (*Catalog, error) {
 		historyCount := countVerifiedHistoryLocked(resolvedPath)
 		if errors.Is(statErr, os.ErrNotExist) {
 			_, _ = evalGate(false, false, false, false, false, false, false, false, false)
+			reloadRegisteredF32Models(anchor)
 			return installFallback("not_found", historyCount, nil)
 		}
 		_, _ = evalGate(false, true, false, false, false, false, false, false, false)
+		reloadRegisteredF32Models(anchor)
 		return installFallback("unreadable_file", historyCount, fmt.Errorf("%w: stat failed", ErrInvalidBundle))
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
 		_, err := evalGate(false, true, true, false, false, false, false, false, false)
+		reloadRegisteredF32Models(anchor)
 		return installFallback("symlink_rejected", 0, err)
 	}
 	historyCount := countVerifiedHistoryLocked(resolvedPath)
 	if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxBundleBytes {
 		_, err := evalGate(false, true, false, false, false, false, false, false, false)
+		reloadRegisteredF32Models(anchor)
 		return installFallback("schema_mismatch", historyCount, err)
 	}
 
 	raw, readErr := os.ReadFile(resolvedPath)
 	if readErr != nil {
 		_, _ = evalGate(false, true, false, false, false, false, false, false, false)
+		reloadRegisteredF32Models(anchor)
 		return installFallback("unreadable_file", historyCount, fmt.Errorf("%w: read failed", ErrInvalidBundle))
 	}
 
 	b, parseErr := ParseStrict(raw)
 	if parseErr != nil {
 		_, _ = evalGate(false, true, false, false, false, false, false, false, false)
+		reloadRegisteredF32Models(anchor)
 		return installFallback("schema_mismatch", historyCount, parseErr)
 	}
 
 	basis, gateErr := verifyParsedBundle(b, anchor, false)
 	if gateErr != nil {
+		reloadRegisteredF32Models(anchor)
 		return installFallback(basis, historyCount, gateErr)
 	}
 
 	cat, err := catalogFromBundle(b, anchor, historyCount, explicitNow && clockFuncPtr.Load() == nil)
 	if err != nil {
+		reloadRegisteredF32Models(anchor)
 		return installFallback("invalid_weights", historyCount, err)
 	}
 	SetActive(cat)
+	reloadRegisteredF32Models(anchor)
 	return cat, nil
 }
 

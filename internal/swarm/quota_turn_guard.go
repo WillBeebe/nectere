@@ -985,6 +985,49 @@ func absInt(v int) int {
 	return v
 }
 
+func normalizedKnownProviderFamily(fam, label, enum, requested string) string {
+	if norm := NormalizeProviderFamily(fam); norm != "" && norm != "other" {
+		return norm
+	}
+	if norm := inferModelIDProviderFamily(label, enum, requested); norm != "" && norm != "other" {
+		return norm
+	}
+	return ""
+}
+
+// verifierAllowsCandidateFamily enforces a fail-closed same-provider-family invariant
+// for verifiers so quota preflight, 429 failover, and stall watchdog switches never
+// move a verifier across provider families (workers and coordinators are unaffected).
+func verifierAllowsCandidateFamily(mem *MemberRecord, candLabel, candEnum, candFamily string) bool {
+	if mem == nil || mem.Role != RoleVerifier {
+		return true
+	}
+	inferredCand := inferModelIDProviderFamily(candLabel, candEnum, "")
+	explicitCand := NormalizeProviderFamily(candFamily)
+	if explicitCand == "other" {
+		explicitCand = ""
+	}
+	candNorm := cmp.Or(explicitCand, inferredCand)
+	if candNorm == "" || (explicitCand != "" && inferredCand != "" && explicitCand != inferredCand) {
+		return false
+	}
+	memProv := NormalizeProviderFamily(mem.ProviderFamily)
+	if memProv == "other" {
+		memProv = ""
+	}
+	memModel := normalizedKnownProviderFamily(mem.ModelFamily, mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)
+	if memProv != "" {
+		if candNorm != memProv {
+			return false
+		}
+		if memModel != "" && candNorm != memModel {
+			return false
+		}
+		return true
+	}
+	return memModel != "" && candNorm == memModel
+}
+
 func (m *Manager) selectFallbackCandidatesLocked(
 	ls *liveSwarm,
 	mem *MemberRecord,
@@ -1054,6 +1097,14 @@ func (m *Manager) selectFallbackCandidatesLocked(
 			continue
 		}
 		candFam := inferModelFamily(mod.Label, mod.ModelEnum, "")
+		if candFam == "" || candFam == "other" {
+			if provFam := inferModelIDProviderFamily(mod.Label, mod.ModelEnum, ""); provFam != "" {
+				candFam = provFam
+			}
+		}
+		if !verifierAllowsCandidateFamily(mem, mod.Label, mod.ModelEnum, candFam) {
+			continue
+		}
 		if strictCF && candFam != "" {
 			cp := InferModelCheckpoint(mod.Label, mod.ModelEnum, "")
 			if slices.Contains(avoidCheckpoints, cp) {
@@ -1117,6 +1168,21 @@ func (m *Manager) applyPoolSwitchPreservingHistoryLocked(
 	fromTier := nonEmpty(NormalizeCostTier(mem.CostTier), CostTierFromRank(InferModelCostRank(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested)))
 	newLabel := nonEmpty(chosen.model.Label, chosen.model.ModelEnum)
 	newFam := nonEmpty(chosen.family, inferModelFamily(newLabel, chosen.model.ModelEnum, chosen.model.ModelEnum))
+	if newFam == "" || newFam == "other" {
+		if provFam := inferModelIDProviderFamily(newLabel, chosen.model.ModelEnum, chosen.model.ModelEnum); provFam != "" {
+			newFam = provFam
+		}
+	}
+	if mem.Role == RoleVerifier {
+		if !verifierAllowsCandidateFamily(mem, newLabel, chosen.model.ModelEnum, newFam) {
+			return QuotaTurnGuardResult{}, false
+		}
+		prevRawFam := strings.ToLower(strings.TrimSpace(resolveMemberModelFamily(mem)))
+		nextRawFam := strings.ToLower(strings.TrimSpace(newFam))
+		if prevRawFam != "" && prevRawFam != "auto" && prevRawFam != "other" && prevRawFam != nextRawFam {
+			return QuotaTurnGuardResult{}, false
+		}
+	}
 	newBid := chosen.bucketID
 	if newBid == "" && m.bucketCtrl != nil {
 		newBid = m.bucketCtrl.BucketForModel(chosen.model.ModelEnum, newLabel)

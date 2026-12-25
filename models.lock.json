@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "models": [
+    {
+      "embed_path": "internal/cogitamus/arbiter.f32",
+      "sha256": "c1a4a0844befe02ef9da0c6bee05acc3f89a0d5665dc5856266dd6166c38daae",
+      "bytes": 14240,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "c1a4a0844befe02ef9da0c6bee05acc3f89a0d5665dc5856266dd6166c38daae"
+    },
+    {
+      "embed_path": "internal/cogitamus/context_admission_v1.f32",
+      "sha256": "91b547414cbf3acf5585090937ce2c4bdf0e7874190e66d7a544737c209992a4",
+      "bytes": 9636,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "91b547414cbf3acf5585090937ce2c4bdf0e7874190e66d7a544737c209992a4"
+    },
+    {
+      "embed_path": "internal/cogitamus/context_affinity_v1.f32",
+      "sha256": "4c2ae411e08d68b8333ada2866804fdef825ffef45f83af4d8855614a38613d9",
+      "bytes": 7524,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "4c2ae411e08d68b8333ada2866804fdef825ffef45f83af4d8855614a38613d9"
+    },
+    {
+      "embed_path": "internal/cogitamus/context_arbiter_v2.f32",
+      "sha256": "dc57941f1f79b664a3f5dcb040424005f2d794f2f90dd806c576d4d0cff07ccc",
+      "bytes": 16892,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "dc57941f1f79b664a3f5dcb040424005f2d794f2f90dd806c576d4d0cff07ccc"
+    },
+    {
+      "embed_path": "internal/cogitamus/context_restore_v1.f32",
+      "sha256": "da6715dd55276515ef5a762fd6f405419cd2a51e1c030a1460316b551878fbc5",
+      "bytes": 7140,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "da6715dd55276515ef5a762fd6f405419cd2a51e1c030a1460316b551878fbc5"
+    },
+    {
+      "embed_path": "internal/cogitamus/context_taper_v1.f32",
+      "sha256": "cdb0bbe1425316a6c76fe5b0d72fd934c4805aae85895ad9b99e33b7af3f8ac7",
+      "bytes": 16100,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "cdb0bbe1425316a6c76fe5b0d72fd934c4805aae85895ad9b99e33b7af3f8ac7"
+    },
+    {
+      "embed_path": "internal/cogitamus/context_value_v1.f32",
+      "sha256": "416b8d7e23417d072b5ed9aa55abaf8585ef9c68a02238a66fa132583d091274",
+      "bytes": 16160,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "416b8d7e23417d072b5ed9aa55abaf8585ef9c68a02238a66fa132583d091274"
+    },
+    {
+      "embed_path": "internal/cogitamus/cost_v2.f32",
+      "sha256": "64c2186f682017c80fd79aadfd7c0662e841a71836a55337cd25a13a28909e62",
+      "bytes": 7496,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "64c2186f682017c80fd79aadfd7c0662e841a71836a55337cd25a13a28909e62"
+    },
+    {
+      "embed_path": "internal/cogitamus/difficulty/difficulty_v1.f32",
+      "sha256": "15980f85f0dc7561b4b0c53b804e1626092ccf91a7c575ec0465b4c1bd2c1dcd",
+      "bytes": 4128,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "15980f85f0dc7561b4b0c53b804e1626092ccf91a7c575ec0465b4c1bd2c1dcd"
+    },
+    {
+      "embed_path": "internal/cogitamus/explorers.f32",
+      "sha256": "24686aba77f64dc0f7e9d93893c2bff201bda3e1de77bad5e137ea8882e766aa",
+      "bytes": 300,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "24686aba77f64dc0f7e9d93893c2bff201bda3e1de77bad5e137ea8882e766aa"
+    },
+    {
+      "embed_path": "internal/cogitamus/graph.f32",
+      "sha256": "f9be769f1c23a8284d33e115fb757d687f4b03801ca664b9e74481b3380660dc",
+      "bytes": 183431,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "f9be769f1c23a8284d33e115fb757d687f4b03801ca664b9e74481b3380660dc"
+    },
+    {
+      "embed_path": "internal/cogitamus/listener.f32",
+      "sha256": "12b49dad4a0945afe4b9544fab499b92374cee53a1290b44beb05b8f0c136727",
+      "bytes": 9836,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "12b49dad4a0945afe4b9544fab499b92374cee53a1290b44beb05b8f0c136727"
+    },
+    {
+      "embed_path": "internal/cogitamus/plan.f32",
+      "sha256": "4dce7e750baf474fd3745ed4900d0ad2c89318cffe5886e7abd4f0b3cf2850d6",
+      "bytes": 17371,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "4dce7e750baf474fd3745ed4900d0ad2c89318cffe5886e7abd4f0b3cf2850d6"
+    },
+    {
+      "embed_path": "internal/cogitamus/start.f32",
+      "sha256": "22eeb0c0cd213b190429287c25ea51f2a508e2555057391f9658008743d199a9",
+      "bytes": 1040,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "22eeb0c0cd213b190429287c25ea51f2a508e2555057391f9658008743d199a9"
+    },
+    {
+      "embed_path": "internal/cogitamus/start_v2.f32",
+      "sha256": "10f821ba103a1cf150dbd781cdf8f3444440d279d4802469af09f33946994f6c",
+      "bytes": 7624,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "10f821ba103a1cf150dbd781cdf8f3444440d279d4802469af09f33946994f6c"
+    },
+    {
+      "embed_path": "internal/cogitamus/taper_v2.f32",
+      "sha256": "e3d60d7e884330f50c6b57b8203764f92a77ec807af77dc058c1872834a3f4ee",
+      "bytes": 14312,
+      "url": "",
+      "model_version": "bootstrap-v1",
+      "bootstrap_sha256": "e3d60d7e884330f50c6b57b8203764f92a77ec807af77dc058c1872834a3f4ee"
+    }
+  ]
+}

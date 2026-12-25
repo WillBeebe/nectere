@@ -4,15 +4,16 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/binary"
+	"errors"
 	"math"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"sync"
 	"unicode"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/graphpolicy"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/planf5"
 )
 
@@ -33,40 +34,164 @@ type graphNetwork struct {
 	scores  []float32
 }
 
-var graphDecoder = sync.OnceValue(func() *graphNetwork {
-	vocab, rest, _ := bytes.Cut(graphCheckpoint, []byte{10})
-	header, weights, _ := bytes.Cut(rest, []byte{10})
-	n := &graphNetwork{words: make(map[string]int), tokens: strings.Fields(string(header))}
-	for i, w := range strings.Fields(string(vocab)) {
+var graphSlot = newF32Slot[graphNetwork](
+	"graph.f32",
+	graphCheckpoint,
+	"nectere/cogitamus/graph/v1: vocab,tokens->(actions,edges)",
+	"cogitamus-graph-v1-",
+	decodeGraphNetwork,
+)
+
+// GraphModelID returns a stable identifier binding the active graph decoder weights.
+func GraphModelID() string { return graphSlot.modelID() }
+
+// GraphModelStatus returns redacted Layer 3 provenance telemetry for graph.f32.
+func GraphModelStatus() overlay.F32LoadStatus { return graphSlot.slotStatus() }
+
+func graphDecoder() *graphNetwork {
+	return graphSlot.get()
+}
+
+func hasGraphAction(key string) bool {
+	if _, ok := graphActions[key]; ok {
+		return true
+	}
+	for _, spec := range deliverables {
+		if spec.name == key {
+			return true
+		}
+	}
+	return false
+}
+
+func decodeGraphNetwork(raw []byte) (*graphNetwork, error) {
+	vocab, rest, ok1 := bytes.Cut(raw, []byte{10})
+	header, weights, ok2 := bytes.Cut(rest, []byte{10})
+	if !ok1 || !ok2 {
+		return nil, errors.New("cogitamus: missing graph checkpoint header")
+	}
+	vocabWords := strings.Fields(string(vocab))
+	toks := strings.Fields(string(header))
+	if len(vocabWords) == 0 || len(vocabWords) > 65536 || len(toks) == 0 || len(toks) > 256 {
+		return nil, errors.New("cogitamus: invalid graph checkpoint dimensions")
+	}
+	n := &graphNetwork{
+		words:  make(map[string]int, len(vocabWords)),
+		tokens: toks,
+	}
+	for i, w := range vocabWords {
+		if _, dup := n.words[w]; dup {
+			return nil, errors.New("cogitamus: duplicate graph vocab word")
+		}
 		n.words[w] = int(roleCount) + i
 	}
+	for _, req := range []string{"@missing", "@pair", "@reviewlist", "@team"} {
+		if _, ok := n.words[req]; !ok {
+			return nil, errors.New("cogitamus: graph checkpoint missing required marker")
+		}
+	}
+	seenTokens := make(map[string]struct{}, len(n.tokens))
+	hasStop := false
 	for _, token := range n.tokens {
-		if token != "stop" {
-			actionFor(token[1:])
+		if _, dup := seenTokens[token]; dup {
+			return nil, errors.New("cogitamus: duplicate graph header token")
+		}
+		seenTokens[token] = struct{}{}
+		if token == "stop" {
+			hasStop = true
+			continue
+		}
+		if len(token) < 2 {
+			return nil, errors.New("cogitamus: invalid graph token")
+		}
+		if _, ok := edgeSymbol[token[0]]; !ok {
+			return nil, errors.New("cogitamus: invalid graph edge symbol")
+		}
+		if !hasGraphAction(token[1:]) {
+			return nil, errors.New("cogitamus: unknown graph action token")
 		}
 	}
+	if !hasStop {
+		return nil, errors.New("cogitamus: graph checkpoint missing stop token")
+	}
+
+	allowedLen := (len(n.tokens) + 1) * len(n.tokens)
+	inputDim := int(roleCount) + len(n.words) + len(n.tokens) + 12
+	floatCount := len(n.input)*inputDim + len(n.bias) + len(n.tokens)*len(n.bias) + len(n.tokens)
+	if len(weights) != allowedLen+floatCount*4 {
+		return nil, errors.New("cogitamus: invalid graph weights size")
+	}
+	if err := validateFiniteFloat32Slice(weights[allowedLen:]); err != nil {
+		return nil, err
+	}
+
 	r := bytes.NewReader(weights)
-	read := func(dst any) {
+	read := func(dst any) error {
 		if err := binary.Read(r, binary.LittleEndian, dst); err != nil {
-			panic("invalid graph checkpoint")
+			return errors.New("cogitamus: invalid graph checkpoint binary")
+		}
+		return nil
+	}
+	n.allowed = make([]byte, allowedLen)
+	if err := read(n.allowed); err != nil {
+		return nil, err
+	}
+	// Validate allowed transition matrix entries against edgeSymbol and
+	// graphpolicy.Resolve. At the start row (prev == len(n.tokens), empty == true),
+	// only root '.' actions are valid; non-root prefixes ('^', '>', '=', '+')
+	// and 'stop' are rejected, and at least one root transition must be enabled.
+	startHasRoot := false
+	for prev := 0; prev <= len(n.tokens); prev++ {
+		empty := prev == len(n.tokens)
+		row := prev * len(n.tokens)
+		for idx, token := range n.tokens {
+			if n.allowed[row+idx] == 0 {
+				continue
+			}
+			if token == "stop" {
+				if empty {
+					return nil, errors.New("cogitamus: invalid start-row stop transition in graph checkpoint")
+				}
+				continue
+			}
+			sym, ok := edgeSymbol[token[0]]
+			if !ok {
+				return nil, errors.New("cogitamus: invalid graph edge symbol")
+			}
+			resolved, err := graphpolicy.Resolve(sym, empty, false)
+			if err != nil || resolved != sym {
+				return nil, errors.New("cogitamus: invalid graph transition in checkpoint")
+			}
+			if empty {
+				startHasRoot = true
+			}
 		}
 	}
-	n.allowed = make([]byte, (len(n.tokens)+1)*len(n.tokens))
-	read(n.allowed)
-	for i := range n.input {
-		n.input[i] = make([]float32, int(roleCount)+len(n.words)+len(n.tokens)+12)
-		read(n.input[i])
+	if !startHasRoot {
+		return nil, errors.New("cogitamus: graph checkpoint has no valid start-row transition")
 	}
-	read(&n.bias)
+	for i := range n.input {
+		n.input[i] = make([]float32, inputDim)
+		if err := read(n.input[i]); err != nil {
+			return nil, err
+		}
+	}
+	if err := read(&n.bias); err != nil {
+		return nil, err
+	}
 	n.output = make([][64]float32, len(n.tokens))
 	n.scores = make([]float32, len(n.tokens))
-	read(n.output)
-	read(n.scores)
-	if r.Len() != 0 {
-		panic("unexpected graph weights")
+	if err := read(n.output); err != nil {
+		return nil, err
 	}
-	return n
-})
+	if err := read(n.scores); err != nil {
+		return nil, err
+	}
+	if r.Len() != 0 {
+		return nil, errors.New("cogitamus: unexpected trailing graph weights")
+	}
+	return n, nil
+}
 
 var (
 	// A count describes research branches, never a model selection, a tool
@@ -122,6 +247,10 @@ func interpret(goal string, role planRole) graphContext {
 	return c
 }
 
+func isFiniteFloat64(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
 func (n *graphNetwork) decode(c graphContext, constraints string) []string {
 	x := make([]float32, len(n.input[0]))
 	x[c.role] = 1
@@ -160,6 +289,9 @@ func (n *graphNetwork) decode(c graphContext, constraints string) []string {
 	var base [64]float32
 	for i, w := range n.input {
 		base[i] = dot(w[:prevBase], x[:prevBase], n.bias[i])
+		if !isFiniteFloat64(float64(base[i])) {
+			return []string{".scope", "+synthesize"}
+		}
 	}
 	type hypothesis struct {
 		path   [12]int
@@ -171,7 +303,8 @@ func (n *graphNetwork) decode(c graphContext, constraints string) []string {
 	var best hypothesis
 	best.score = math.Inf(-1)
 	logits := make([]float64, len(n.tokens))
-	for step := 0; step <= 12 && len(beam) > 0; step++ {
+	enabled := make([]bool, len(n.tokens))
+	for step := 0; step <= len(best.path) && len(beam) > 0; step++ {
 		next := make([]hypothesis, 0, width+1)
 		for _, prefix := range beam {
 			prev := len(n.tokens)
@@ -179,18 +312,23 @@ func (n *graphNetwork) decode(c graphContext, constraints string) []string {
 				prev = prefix.path[step-1]
 			}
 			h := base
-			if step < 12 {
+			if step < len(prefix.path) {
 				for i, w := range n.input {
 					if step > 0 {
 						h[i] += w[prevBase+prev]
 					}
 					h[i] = max(0, h[i]+w[stepBase+step])
+					if !isFiniteFloat64(float64(h[i])) {
+						return []string{".scope", "+synthesize"}
+					}
 				}
 			}
 			high := math.Inf(-1)
+			enabledCount := 0
 			for idx, t := range n.tokens {
+				enabled[idx] = false
 				logits[idx] = math.Inf(-1)
-				if n.allowed[prev*len(n.tokens)+idx] == 0 || (t == "stop" && step < 2) || (step == 12 && t != "stop") {
+				if n.allowed[prev*len(n.tokens)+idx] == 0 || (t == "stop" && step < 2) || (step >= len(prefix.path) && t != "stop") {
 					continue
 				}
 				if t != "stop" {
@@ -202,25 +340,46 @@ func (n *graphNetwork) decode(c graphContext, constraints string) []string {
 						continue
 					}
 				}
-				logits[idx] = float64(dot(n.output[idx][:], h[:], n.scores[idx]))
-				high = max(high, logits[idx])
+				logit := float64(dot(n.output[idx][:], h[:], n.scores[idx]))
+				if !isFiniteFloat64(logit) {
+					return []string{".scope", "+synthesize"}
+				}
+				enabled[idx] = true
+				enabledCount++
+				logits[idx] = logit
+				high = max(high, logit)
 			}
-			if math.IsInf(high, -1) {
+			if enabledCount == 0 {
 				continue
 			}
+			if !isFiniteFloat64(high) {
+				return []string{".scope", "+synthesize"}
+			}
 			var total float64
-			for _, v := range logits {
+			for idx, v := range logits {
+				if !enabled[idx] {
+					continue
+				}
 				total += math.Exp(v - high)
 			}
 			norm := high + math.Log(total)
+			if !isFiniteFloat64(total) || total <= 0 || !isFiniteFloat64(norm) {
+				return []string{".scope", "+synthesize"}
+			}
 			for idx, v := range logits {
+				if !enabled[idx] {
+					continue
+				}
 				score := prefix.score + v - norm
-				if score <= best.score {
+				if !isFiniteFloat64(score) || score <= best.score {
 					continue
 				}
 				if n.tokens[idx] == "stop" {
 					best = prefix
 					best.score = score
+					continue
+				}
+				if step >= len(prefix.path) {
 					continue
 				}
 				if len(next) == width && score <= next[width-1].score {
@@ -279,17 +438,30 @@ func (c graphContext) subject(key string) string {
 }
 
 func graphDeps(tok string, tasks []PlanTask, leaves []string, final bool) []string {
-	link, err := graphpolicy.Resolve(edgeSymbol[tok[0]], len(tasks) == 0, final)
+	if len(tok) == 0 {
+		return nil
+	}
+	sym, ok := edgeSymbol[tok[0]]
+	if !ok {
+		return nil
+	}
+	link, err := graphpolicy.Resolve(sym, len(tasks) == 0, final)
 	if err != nil {
-		panic("invalid embedded graph edge")
+		return nil
 	}
 	switch link {
 	case graphpolicy.LinkFirst:
-		return []string{tasks[0].Name}
+		if len(tasks) > 0 {
+			return []string{tasks[0].Name}
+		}
 	case graphpolicy.LinkPrevious:
-		return []string{tasks[len(tasks)-1].Name}
+		if len(tasks) > 0 {
+			return []string{tasks[len(tasks)-1].Name}
+		}
 	case graphpolicy.LinkSibling:
-		return tasks[len(tasks)-1].DependsOn
+		if len(tasks) > 0 {
+			return tasks[len(tasks)-1].DependsOn
+		}
 	case graphpolicy.LinkJoin:
 		return leaves
 	}

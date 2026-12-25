@@ -9,6 +9,7 @@
   <link rel="icon" type="image/svg+xml" href="/logo.svg">
   <link rel="stylesheet" href="/styles.css">
   <link rel="stylesheet" href="/aurora.css">
+  <link rel="stylesheet" href="/question_inbox.css">
   <link rel="preload" href="/app-core.js" as="script">
   <script src="/preload.js"></script>
 </head>
@@ -39,6 +40,9 @@
         </button>
         <button id="replay-open" class="btn-ghost btn-sm" type="button" aria-haspopup="dialog" aria-controls="replay">
           <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3v5h5M3 8a7.5 7.5 0 1 1 1 6M9 7l4 3-4 3Z"/></svg>Replay
+        </button>
+        <button id="btn-inbox-toggle" class="btn-ghost btn-sm" type="button" aria-expanded="false" aria-controls="all-swarms-inbox" title="Open All-Swarms Inbox and Continuity Chain">
+          <span>Inbox</span><span id="inbox-open-badge" class="qi-badge tnum hidden">0</span>
         </button>
         <button id="record-live" class="btn-ghost btn-sm" type="button" hidden>● Recording</button>
       </div>
@@ -71,6 +75,7 @@
     </div>
 
     <main>
+      <section id="all-swarms-inbox" class="qi-panel hidden" role="region" aria-label="All-Swarms Inbox and Continuity Chain"></section>
       <section id="tab-swarm" class="tab-panel active">
         <div id="swarm-loading" class="loading-state" role="status">
           <svg class="glyph tone-info is-spinning" width="14" height="14" aria-hidden="true"><use href="#g-running"/></svg>

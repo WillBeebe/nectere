@@ -1,0 +1,451 @@
+fari 5
+
+export application cogitamus_meshbalance
+
+profile
+    name "cogitamus_meshbalance_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record EagerFillGuardOut
+    action: Int64
+    target_slots: Int64
+    prefer_remote: Bool
+    saturate_turn1: Bool
+end
+
+export record SpeculativeHedgeGuardOut
+    allow_hedge: Bool
+    extra_arms: Int64
+    idle_surplus: Int64
+    critical_path: Bool
+end
+
+export record EvictionRankOut
+    evictable: Bool
+    tier_band: Int64
+    rank_score: Int64
+end
+
+export record EvictionSlotIn
+    orig_idx: Int64
+    slot_kind: Int64
+    conflicts_incoming: Bool
+    progress_pct: Int64
+    remaining_pct: Int64
+    model_shed_bps: Int64
+    is_critical_path: Bool
+end
+
+export record EvictionPlanOut
+    err_code: Int64
+    ranked_indices: Seq<Int64, 0, 256>
+    ranked_scores: Seq<Int64, 0, 256>
+    ranked_tiers: Seq<Int64, 0, 256>
+    shed_hedges: Int64
+    shed_low_prio: Int64
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a < b then a else b end
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a > b then a else b end
+end
+
+pure fn clamp_i64(v: Int64, lo: Int64, hi: Int64) -> Int64
+    if v < lo then
+        return lo
+    end
+    if v > hi then
+        return hi
+    end
+    v
+end
+
+pure fn append_i64_256(xs: Seq<Int64, 0, 256>, v: Int64) -> Seq<Int64, 0, 256>
+    let r: Result<Seq<Int64, 0, 256>, Unit> = xs.append(v)
+    match r
+        Ok(ns) -> ns
+        Err(_) -> xs
+    end
+end
+
+export pure fn prob_to_bps(p: Float64) -> Int64
+    if is_nan(p) || p <= 0.0 then
+        return 0i64
+    end
+    if is_inf(p) || p >= 1.0 then
+        return 10000i64
+    end
+    let scaled: Int64 = ((p * 10000.0) + 0.5) as Int64
+    clamp_i64(scaled, 0i64, 10000i64)
+end
+
+# Guard 1: Eager Turn-1 Capacity Filler.
+# Replaces conservative small-start ramp-up by saturating available healthy mesh
+# capacity immediately on Turn 1, routing compile-heavy work to high-capacity
+# remote peers and filling remaining capacity with light tasks.
+export pure fn guard_eager_fill(
+    ready_tasks: Int64,
+    local_free_slots: Int64,
+    remote_free_slots: Int64,
+    healthy_peers: Int64,
+    model_action: Int64,
+    compile_heavy: Bool,
+    local_busy_pct: Int64,
+    remote_cap_ok: Bool,
+    max_turn1_fanout: Int64
+) -> EagerFillGuardOut
+    let rt: Int64 = max_i64(0i64, ready_tasks)
+    let lf: Int64 = max_i64(0i64, local_free_slots)
+    let rf: Int64 = if healthy_peers > 0i64 then max_i64(0i64, remote_free_slots) else 0i64 end
+    let total_free: Int64 = lf + rf
+    let cap: Int64 = if max_turn1_fanout <= 0i64 then 16i64 else clamp_i64(max_turn1_fanout, 1i64, 256i64) end
+    if rt <= 0i64 || total_free <= 0i64 then
+        return EagerFillGuardOut {
+            action: 0i64,
+            target_slots: 0i64,
+            prefer_remote: false,
+            saturate_turn1: false
+        }
+    end
+
+    let target: Int64 = min_i64(rt, min_i64(total_free, cap))
+    let remote_ready: Bool = rf > 0i64 && healthy_peers > 0i64 && remote_cap_ok
+    let busy_pct: Int64 = clamp_i64(local_busy_pct, 0i64, 100i64)
+
+    let want_remote: Bool = if remote_ready then
+        if compile_heavy && (busy_pct >= 35i64 || model_action == 2i64 || lf == 0i64) then
+            true
+        else
+            if lf <= 0i64 || (model_action == 2i64 && busy_pct >= 50i64) then true else false end
+        end
+    else
+        false
+    end
+
+    let final_action: Int64 = if want_remote then
+        2i64
+    else
+        if lf > 0i64 then
+            1i64
+        else
+            if rf > 0i64 && healthy_peers > 0i64 then 2i64 else 0i64 end
+        end
+    end
+
+    let sat: Bool = final_action != 0i64 && target > 0i64
+    EagerFillGuardOut {
+        action: final_action,
+        target_slots: if sat then target else 0i64 end,
+        prefer_remote: final_action == 2i64,
+        saturate_turn1: sat
+    }
+end
+
+# Guard 2: Speculative Speed-Hedge Policy.
+# Combines difficulty.Predict score, articulation-point/fanout criticality,
+# idle mesh surplus, quota/conflict guards, and the neural hedge head.
+export pure fn guard_speculative_hedge(
+    idle_mesh_slots: Int64,
+    ready_non_hedged_tasks: Int64,
+    active_hedges: Int64,
+    max_active_hedges: Int64,
+    difficulty_score: Int64,
+    is_articulation_point: Bool,
+    downstream_fanout: Int64,
+    compile_heavy: Bool,
+    read_only: Bool,
+    quota_tight: Bool,
+    path_conflict_risk: Bool,
+    model_hedge_bps: Int64,
+    model_arms: Int64
+) -> SpeculativeHedgeGuardOut
+    let idle: Int64 = max_i64(0i64, idle_mesh_slots)
+    let ready: Int64 = max_i64(0i64, ready_non_hedged_tasks)
+    let surplus: Int64 = max_i64(0i64, idle - ready)
+    let act_h: Int64 = max_i64(0i64, active_hedges)
+    let max_h: Int64 = max_i64(0i64, max_active_hedges)
+    let diff: Int64 = clamp_i64(difficulty_score, 0i64, 100i64)
+    let fanout: Int64 = max_i64(0i64, downstream_fanout)
+    let crit: Bool = is_articulation_point || fanout >= 2i64 || diff >= 70i64
+
+    if surplus <= 0i64 || quota_tight || path_conflict_risk || act_h >= max_h then
+        return SpeculativeHedgeGuardOut {
+            allow_hedge: false,
+            extra_arms: 0i64,
+            idle_surplus: surplus,
+            critical_path: crit
+        }
+    end
+    if read_only && diff < 60i64 && !is_articulation_point then
+        return SpeculativeHedgeGuardOut {
+            allow_hedge: false,
+            extra_arms: 0i64,
+            idle_surplus: surplus,
+            critical_path: crit
+        }
+    end
+
+    let bps: Int64 = clamp_i64(model_hedge_bps, 0i64, 10000i64)
+    let qualifies: Bool = if crit && bps >= 3500i64 then
+        true
+    else
+        if (diff >= 65i64 || (compile_heavy && diff >= 55i64)) && bps >= 4500i64 then
+            true
+        else
+            false
+        end
+    end
+    if !qualifies then
+        return SpeculativeHedgeGuardOut {
+            allow_hedge: false,
+            extra_arms: 0i64,
+            idle_surplus: surplus,
+            critical_path: crit
+        }
+    end
+
+    let avail_hedge_cap: Int64 = min_i64(surplus, max_h - act_h)
+    let req_arms: Int64 = clamp_i64(max_i64(1i64, model_arms), 1i64, 2i64)
+    let final_arms: Int64 = min_i64(req_arms, avail_hedge_cap)
+    if final_arms <= 0i64 then
+        return SpeculativeHedgeGuardOut {
+            allow_hedge: false,
+            extra_arms: 0i64,
+            idle_surplus: surplus,
+            critical_path: crit
+        }
+    end
+    SpeculativeHedgeGuardOut {
+        allow_hedge: true,
+        extra_arms: final_arms,
+        idle_surplus: surplus,
+        critical_path: crit
+    }
+end
+
+# Guard 3: Normalized Repo/Path Conflict Check for DisjointPathEnvelope.
+export pure fn guard_path_conflict(
+    repo_a: Utf8<0, 128>,
+    path_a: Utf8<0, 512>,
+    repo_b: Utf8<0, 128>,
+    path_b: Utf8<0, 512>
+) -> Bool
+    if repo_a != "" && repo_b != "" && repo_a != repo_b then
+        return false
+    end
+    if path_a == "" || path_b == "" then
+        return false
+    end
+    if path_a == "." || path_b == "." || path_a == path_b then
+        return true
+    end
+    let la: Int64 = path_a.byte_len() as Int64
+    let lb: Int64 = path_b.byte_len() as Int64
+    if la < lb && path_b.starts_with(path_a) then
+        if path_b.byte_at(la as UInt64).unwrap_or(0u8) == 47u8 then
+            return true
+        end
+    end
+    if lb < la && path_a.starts_with(path_b) then
+        if path_a.byte_at(lb as UInt64).unwrap_or(0u8) == 47u8 then
+            return true
+        end
+    end
+    false
+end
+
+# Guard 4: Conflict-Aware Space-Maker Eviction Ranking.
+# Tier 2 = duplicate speculative hedge (shed FIRST).
+# Tier 1 = low-priority saturation slot (shed SECOND).
+# Tier 0 = unique primary in-flight work (NEVER evicted for non-conflicting space-making).
+export pure fn guard_eviction_rank(slot: EvictionSlotIn) -> EvictionRankOut
+    if slot.conflicts_incoming || slot.slot_kind == 0i64 then
+        return EvictionRankOut { evictable: false, tier_band: 0i64, rank_score: 0i64 }
+    end
+    let prog: Int64 = clamp_i64(slot.progress_pct, 0i64, 100i64)
+    let rem: Int64 = clamp_i64(slot.remaining_pct, 0i64, 100i64)
+    let shed_bps: Int64 = clamp_i64(slot.model_shed_bps, 0i64, 10000i64)
+    let crit_penalty: Int64 = if slot.is_critical_path then 400i64 else 0i64 end
+    let value_component: Int64 = ((100i64 - prog) * 20i64) + (rem * 10i64) + (shed_bps / 5i64) - crit_penalty
+    let clamped_val: Int64 = clamp_i64(value_component, 1i64, 9000i64)
+    if slot.slot_kind == 2i64 then
+        return EvictionRankOut {
+            evictable: true,
+            tier_band: 2i64,
+            rank_score: 20000i64 + clamped_val
+        }
+    end
+    if slot.slot_kind == 1i64 then
+        return EvictionRankOut {
+            evictable: true,
+            tier_band: 1i64,
+            rank_score: 10000i64 + clamped_val
+        }
+    end
+    EvictionRankOut { evictable: false, tier_band: 0i64, rank_score: 0i64 }
+end
+
+export pure fn guard_rank_eviction_slots(slots: Seq<EvictionSlotIn, 0, 256>, needed_slots: Int64) -> EvictionPlanOut
+    let n: Int64 = slots.len() as Int64
+    let empty: Seq<Int64, 0, 256> = []
+    if n > 256i64 || needed_slots < 0i64 then
+        return EvictionPlanOut {
+            err_code: 1i64,
+            ranked_indices: empty,
+            ranked_scores: empty,
+            ranked_tiers: empty,
+            shed_hedges: 0i64,
+            shed_low_prio: 0i64
+        }
+    end
+    if n == 0i64 || needed_slots == 0i64 then
+        return EvictionPlanOut {
+            err_code: 0i64,
+            ranked_indices: empty,
+            ranked_scores: empty,
+            ranked_tiers: empty,
+            shed_hedges: 0i64,
+            shed_low_prio: 0i64
+        }
+    end
+
+    let mut cand_idx: Seq<Int64, 0, 256> = []
+    let mut cand_score: Seq<Int64, 0, 256> = []
+    let mut cand_tier: Seq<Int64, 0, 256> = []
+    let def_slot: EvictionSlotIn = EvictionSlotIn {
+        orig_idx: -1i64, slot_kind: 0i64, conflicts_incoming: true,
+        progress_pct: 100i64, remaining_pct: 0i64, model_shed_bps: 0i64, is_critical_path: true
+    }
+
+    repeat max_iters 257 with i: Int64 = 0i64
+        if i >= n then
+            break
+        end
+        let s: EvictionSlotIn = slots.get(i as UInt64).unwrap_or(def_slot)
+        let r: EvictionRankOut = guard_eviction_rank(s)
+        if r.evictable then
+            cand_idx = append_i64_256(cand_idx, s.orig_idx)
+            cand_score = append_i64_256(cand_score, r.rank_score)
+            cand_tier = append_i64_256(cand_tier, r.tier_band)
+        end
+        let ni: Int64 = i + 1i64
+        continue(ni)
+    end
+
+    let m: Int64 = cand_idx.len() as Int64
+    let take_lim: Int64 = min_i64(m, needed_slots)
+    let mut used: Seq<Int64, 0, 256> = []
+    repeat max_iters 257 with u: Int64 = 0i64
+        if u >= m then
+            break
+        end
+        used = append_i64_256(used, 0i64)
+        let nu: Int64 = u + 1i64
+        continue(nu)
+    end
+
+    let mut out_idx: Seq<Int64, 0, 256> = []
+    let mut out_score: Seq<Int64, 0, 256> = []
+    let mut out_tier: Seq<Int64, 0, 256> = []
+    let mut hedges: Int64 = 0i64
+    let mut low_p: Int64 = 0i64
+
+    repeat max_iters 257 with step: Int64 = 0i64
+        if step >= take_lim then
+            break
+        end
+        let mut best_pos: Int64 = -1i64
+        let mut best_score: Int64 = -1i64
+        let mut best_orig: Int64 = 999999999i64
+        repeat max_iters 257 with j: Int64 = 0i64
+            if j >= m then
+                break
+            end
+            if used.get(j as UInt64).unwrap_or(1i64) == 0i64 then
+                let sc: Int64 = cand_score.get(j as UInt64).unwrap_or(0i64)
+                let oi: Int64 = cand_idx.get(j as UInt64).unwrap_or(0i64)
+                if best_pos < 0i64 || sc > best_score || (sc == best_score && oi < best_orig) then
+                    best_pos = j
+                    best_score = sc
+                    best_orig = oi
+                end
+            end
+            let nj: Int64 = j + 1i64
+            continue(nj)
+        end
+        if best_pos < 0i64 then
+            break
+        end
+        let bt: Int64 = cand_tier.get(best_pos as UInt64).unwrap_or(0i64)
+        out_idx = append_i64_256(out_idx, best_orig)
+        out_score = append_i64_256(out_score, best_score)
+        out_tier = append_i64_256(out_tier, bt)
+        if bt == 2i64 then
+            hedges = hedges + 1i64
+        else
+            if bt == 1i64 then
+                low_p = low_p + 1i64
+            end
+        end
+        let mut next_used: Seq<Int64, 0, 256> = []
+        repeat max_iters 257 with k: Int64 = 0i64
+            if k >= m then
+                break
+            end
+            let v: Int64 = if k == best_pos then 1i64 else used.get(k as UInt64).unwrap_or(0i64) end
+            next_used = append_i64_256(next_used, v)
+            let nk: Int64 = k + 1i64
+            continue(nk)
+        end
+        used = next_used
+        let nstep: Int64 = step + 1i64
+        continue(nstep)
+    end
+
+    EvictionPlanOut {
+        err_code: 0i64,
+        ranked_indices: out_idx,
+        ranked_scores: out_score,
+        ranked_tiers: out_tier,
+        shed_hedges: hedges,
+        shed_low_prio: low_p
+    }
+end
+
+# Helper predicates for faric test scenario/property specs.
+export pure fn spec_eager_action(ready: Int64, lf: Int64, rf: Int64, heavy: Bool, busy: Int64) -> Int64
+    let r: EagerFillGuardOut = guard_eager_fill(ready, lf, rf, 2i64, 2i64, heavy, busy, true, 16i64)
+    r.action
+end
+
+export pure fn spec_hedge_allowed(idle: Int64, ready: Int64, diff: Int64, art: Bool, ro: Bool, conflict: Bool) -> Bool
+    let r: SpeculativeHedgeGuardOut = guard_speculative_hedge(idle, ready, 0i64, 4i64, diff, art, 2i64, !ro, ro, false, conflict, 8000i64, 2i64)
+    r.allow_hedge
+end
+
+export pure fn spec_eviction_order_valid(progress: Int64) -> Bool
+    let p: Int64 = clamp_i64(progress, 0i64, 100i64)
+    let uniq: EvictionRankOut = guard_eviction_rank(EvictionSlotIn {
+        orig_idx: 0i64, slot_kind: 0i64, conflicts_incoming: false,
+        progress_pct: 0i64, remaining_pct: 100i64, model_shed_bps: 10000i64, is_critical_path: false
+    })
+    let low_p: EvictionRankOut = guard_eviction_rank(EvictionSlotIn {
+        orig_idx: 1i64, slot_kind: 1i64, conflicts_incoming: false,
+        progress_pct: 0i64, remaining_pct: 100i64, model_shed_bps: 10000i64, is_critical_path: false
+    })
+    let hedge: EvictionRankOut = guard_eviction_rank(EvictionSlotIn {
+        orig_idx: 2i64, slot_kind: 2i64, conflicts_incoming: false,
+        progress_pct: p, remaining_pct: 100i64 - p, model_shed_bps: 5000i64, is_critical_path: true
+    })
+    !uniq.evictable && low_p.evictable && hedge.evictable && hedge.rank_score > low_p.rank_score
+end

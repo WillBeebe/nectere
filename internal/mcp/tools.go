@@ -1568,5 +1568,30 @@ func buildToolDefinitions() []ToolDef {
 				"include_weak":   boolP("Include low-confidence fallback matches (default false)"),
 			}, "query"),
 		},
+		{
+			Name:        "nex_inbox",
+			Description: "List, inspect, or answer cross-swarm human questions with optimistic revision guards.",
+			InputSchema: obj(map[string]any{
+				"action":           enumStr("Inbox action", "list", "get", "answer"),
+				"swarm_id":         str("Filter or target swarm ID"),
+				"question_id":      str("Question ID or dedup key"),
+				"status":           enumStr("Status filter or answer target", "unresolved", "answered", "dismissed", "superseded", "all"),
+				"include_answered": boolP("Include resolved questions"),
+				"revision":         str("Expected revision guard (answer)"),
+				"answer":           str("Answer text (answer)"),
+				"answered_by":      str("Ignored; verified caller identity is used"),
+				"request_id":       str("Optional idempotency key (answer)"),
+			}, "action"),
+		},
+		{
+			Name:        "nex_continuity",
+			Description: "Read Memoria handoffs, manage wait_for_swarm_ids dependencies, and inspect read-only mesh capacity.",
+			InputSchema: obj(map[string]any{
+				"action":             enumStr("Continuity action", "handoffs", "handoff_get", "wait_for", "wait_status", "wait_list", "mesh_status"),
+				"swarm_id":           str("Filter or target swarm ID"),
+				"wait_for_swarm_ids": strArr("Upstream swarm IDs (wait_for)"),
+				"max_turn1_fanout":   intP("Bounded Turn-1 fanout (1..64, default 16)"),
+			}, "action"),
+		},
 	}
 }

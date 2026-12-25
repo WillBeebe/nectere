@@ -92,6 +92,7 @@ var appJSManifest = []appJSFamily{
 			"assets/js/05_swarm_timeline.js",
 			"assets/js/05_swarm_telemetry.js",
 			"assets/js/05_decision_cards.js",
+			"assets/js/05_question_inbox.js",
 			"assets/js/05_swarm_events.js",
 		},
 	},
@@ -139,6 +140,7 @@ var appJSChunkManifest = []appJSFamily{
 			"assets/js/05_swarm_timeline.js",
 			"assets/js/05_swarm_telemetry.js",
 			"assets/js/05_decision_cards.js",
+			"assets/js/05_question_inbox.js",
 			"assets/js/05_swarm_events.js",
 			"assets/js/07_boot.js",
 		},
@@ -808,11 +810,12 @@ func buildStaticAsset(raw []byte, ct string) cachedStaticAsset {
 }
 
 func buildStaticAssets() map[string]cachedStaticAsset {
-	assets := make(map[string]cachedStaticAsset, 7+len(appJSChunkManifest))
+	assets := make(map[string]cachedStaticAsset, 8+len(appJSChunkManifest))
 	for _, spec := range [][2]string{
 		{"assets/index.html", "text/html; charset=utf-8"},
 		{"assets/styles.css", "text/css; charset=utf-8"},
 		{"assets/aurora.css", "text/css; charset=utf-8"},
+		{"assets/question_inbox.css", "text/css; charset=utf-8"},
 		{"assets/preload.js", "application/javascript; charset=utf-8"},
 		{"assets/logo.svg", "image/svg+xml"},
 		{"assets/shared-worker.js", "application/javascript; charset=utf-8"},

@@ -1,0 +1,387 @@
+fari 5
+export application handoffw5_app
+
+profile
+    max_loop_steps 65536
+    max_alloc_bytes 2097152
+    max_call_depth 32
+    allow_float64 false
+end
+
+export record F5FollowUpDepEvalOut
+    total_deps: Int64
+    answered_deps: Int64
+    dismissed_deps: Int64
+    unresolved_deps: Int64
+    missing_deps: Int64
+    all_resolved: Bool
+end
+
+export record F5FollowUpClassifyIn
+    has_id: Bool
+    has_goal: Bool
+    already_chained: Bool
+    already_completed: Bool
+    already_cancelled: Bool
+    auto_chain: Bool
+    total_dep_questions: Int64
+    unresolved_dep_count: Int64
+    missing_dep_count: Int64
+    unrelated_unresolved_count: Int64
+    requires_clean_repos: Bool
+    dirty_target_repo_count: Int64
+    failed_test_repo_count: Int64
+    unknown_target_repo_count: Int64
+    has_invalid_owned_path: Bool
+end
+
+export record F5FollowUpClassifyOut
+    classification: Utf8<0, 32>
+    status: Utf8<0, 32>
+    immediate_chain: Bool
+    park_in_weaving: Bool
+    blocked_by_questions: Bool
+    blocked_by_repos: Bool
+    blocked_by_unrelated_questions: Bool
+    reason: Utf8<0, 96>
+end
+
+export record F5RevisionCheckOut
+    allowed: Bool
+    idempotent_replay: Bool
+    conflict: Bool
+    reason: Utf8<0, 96>
+end
+
+pure fn min_i64(a: Int64, b: Int64) -> Int64
+    if a <= b then a else b end
+end
+
+pure fn find_question_index(
+    target: Utf8<0, 128>,
+    q_ids: Seq<Utf8<0, 128>, 0, 128>,
+    q_dedups: Seq<Utf8<0, 128>, 0, 128>
+) -> Int64
+    let n: Int64 = min_i64(q_ids.len() as Int64, 128i64)
+    let nd: Int64 = q_dedups.len() as Int64
+    repeat max_iters 130 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n then
+            break
+        end
+        let qid: Utf8<0, 128> = q_ids.get(ci as UInt64).unwrap_or("")
+        if qid.eq(target) then
+            return ci
+        end
+        if ci < nd then
+            let dk: Utf8<0, 128> = q_dedups.get(ci as UInt64).unwrap_or("")
+            if !dk.eq("") && dk.eq(target) then
+                return ci
+            end
+        end
+        continue(ci + 1i64)
+    end
+    -1i64
+end
+
+export pure fn app_eval_followup_deps(
+    dep_ids: Seq<Utf8<0, 128>, 0, 64>,
+    q_ids: Seq<Utf8<0, 128>, 0, 128>,
+    q_dedups: Seq<Utf8<0, 128>, 0, 128>,
+    q_statuses: Seq<Utf8<0, 32>, 0, 128>
+) -> F5FollowUpDepEvalOut
+    let n_deps: Int64 = min_i64(dep_ids.len() as Int64, 64i64)
+    let mut total: Int64 = 0i64
+    let mut answered: Int64 = 0i64
+    let mut dismissed: Int64 = 0i64
+    let mut unresolved: Int64 = 0i64
+    let mut missing: Int64 = 0i64
+    repeat max_iters 66 with i: Int64 = 0i64
+        let ci: Int64 = i
+        if ci >= n_deps then
+            break
+        end
+        let dep: Utf8<0, 128> = dep_ids.get(ci as UInt64).unwrap_or("")
+        if !dep.eq("") then
+            total = total + 1i64
+            let qidx: Int64 = find_question_index(dep, q_ids, q_dedups)
+            if qidx < 0i64 then
+                missing = missing + 1i64
+            else
+                let st: Utf8<0, 32> = q_statuses.get(qidx as UInt64).unwrap_or("")
+                if st.eq("answered") then
+                    answered = answered + 1i64
+                else
+                    if st.eq("dismissed") then
+                        dismissed = dismissed + 1i64
+                    else
+                        unresolved = unresolved + 1i64
+                    end
+                end
+            end
+        end
+        continue(ci + 1i64)
+    end
+    let all_ok: Bool = unresolved == 0i64 && missing == 0i64
+    F5FollowUpDepEvalOut {
+        total_deps: total,
+        answered_deps: answered,
+        dismissed_deps: dismissed,
+        unresolved_deps: unresolved,
+        missing_deps: missing,
+        all_resolved: all_ok
+    }
+end
+
+export pure fn app_classify_followup(in: F5FollowUpClassifyIn) -> F5FollowUpClassifyOut
+    if in.already_completed then
+        return F5FollowUpClassifyOut {
+            classification: "completed",
+            status: "completed",
+            immediate_chain: false,
+            park_in_weaving: false,
+            blocked_by_questions: false,
+            blocked_by_repos: false,
+            blocked_by_unrelated_questions: false,
+            reason: "follow-up already completed"
+        }
+    end
+    if in.already_cancelled then
+        return F5FollowUpClassifyOut {
+            classification: "completed",
+            status: "cancelled",
+            immediate_chain: false,
+            park_in_weaving: false,
+            blocked_by_questions: false,
+            blocked_by_repos: false,
+            blocked_by_unrelated_questions: false,
+            reason: "follow-up cancelled"
+        }
+    end
+    if in.already_chained then
+        return F5FollowUpClassifyOut {
+            classification: "immediate_chain",
+            status: "chained",
+            immediate_chain: true,
+            park_in_weaving: false,
+            blocked_by_questions: false,
+            blocked_by_repos: false,
+            blocked_by_unrelated_questions: false,
+            reason: "follow-up already chained to successor swarm"
+        }
+    end
+    if !in.has_id || !in.has_goal then
+        return F5FollowUpClassifyOut {
+            classification: "blocked_invalid",
+            status: "parked",
+            immediate_chain: false,
+            park_in_weaving: true,
+            blocked_by_questions: false,
+            blocked_by_repos: false,
+            blocked_by_unrelated_questions: false,
+            reason: "follow-up missing follow_up_id or goal_purpose"
+        }
+    end
+    if in.has_invalid_owned_path then
+        return F5FollowUpClassifyOut {
+            classification: "blocked_invalid",
+            status: "parked",
+            immediate_chain: false,
+            park_in_weaving: true,
+            blocked_by_questions: false,
+            blocked_by_repos: false,
+            blocked_by_unrelated_questions: false,
+            reason: "follow-up contains invalid owned_path"
+        }
+    end
+    if in.unresolved_dep_count > 0i64 || in.missing_dep_count > 0i64 then
+        return F5FollowUpClassifyOut {
+            classification: "park_weaving",
+            status: "parked",
+            immediate_chain: false,
+            park_in_weaving: true,
+            blocked_by_questions: true,
+            blocked_by_repos: false,
+            blocked_by_unrelated_questions: false,
+            reason: "parked in weaving ledger: waiting on dependent human question(s)"
+        }
+    end
+    if in.requires_clean_repos && (in.dirty_target_repo_count > 0i64 || in.failed_test_repo_count > 0i64) then
+        return F5FollowUpClassifyOut {
+            classification: "park_weaving",
+            status: "parked",
+            immediate_chain: false,
+            park_in_weaving: true,
+            blocked_by_questions: false,
+            blocked_by_repos: true,
+            blocked_by_unrelated_questions: false,
+            reason: "parked in weaving ledger: target repo dirty or tests failed"
+        }
+    end
+    if in.requires_clean_repos && in.unknown_target_repo_count > 0i64 then
+        return F5FollowUpClassifyOut {
+            classification: "park_weaving",
+            status: "parked",
+            immediate_chain: false,
+            park_in_weaving: true,
+            blocked_by_questions: false,
+            blocked_by_repos: true,
+            blocked_by_unrelated_questions: false,
+            reason: "parked in weaving ledger: target repo clean state unknown"
+        }
+    end
+    if !in.auto_chain then
+        return F5FollowUpClassifyOut {
+            classification: "park_weaving",
+            status: "parked",
+            immediate_chain: false,
+            park_in_weaving: true,
+            blocked_by_questions: false,
+            blocked_by_repos: false,
+            blocked_by_unrelated_questions: false,
+            reason: "parked in weaving ledger: auto_chain=false"
+        }
+    end
+    F5FollowUpClassifyOut {
+        classification: "immediate_chain",
+        status: "ready_to_chain",
+        immediate_chain: true,
+        park_in_weaving: false,
+        blocked_by_questions: false,
+        blocked_by_repos: false,
+        blocked_by_unrelated_questions: false,
+        reason: "question-independent follow-up ready for immediate successor chaining"
+    }
+end
+
+export pure fn app_check_question_revision(
+    cur_status: Utf8<0, 32>,
+    cur_rev: Utf8<0, 128>,
+    expected_rev: Utf8<0, 128>,
+    req_id_present: Bool,
+    same_req_same_decision: Bool,
+    same_req_diff_decision: Bool,
+    trusted_bypass: Bool
+) -> F5RevisionCheckOut
+    if same_req_same_decision then
+        return F5RevisionCheckOut {
+            allowed: true,
+            idempotent_replay: true,
+            conflict: false,
+            reason: "idempotent replay of previously applied answer"
+        }
+    end
+    if same_req_diff_decision then
+        return F5RevisionCheckOut {
+            allowed: false,
+            idempotent_replay: false,
+            conflict: true,
+            reason: "request_id reused with conflicting answer payload"
+        }
+    end
+    if !cur_status.eq("unresolved") then
+        return F5RevisionCheckOut {
+            allowed: false,
+            idempotent_replay: false,
+            conflict: true,
+            reason: "question is no longer unresolved"
+        }
+    end
+    if !trusted_bypass && (!req_id_present || expected_rev.eq("") || !expected_rev.eq(cur_rev)) then
+        return F5RevisionCheckOut {
+            allowed: false,
+            idempotent_replay: false,
+            conflict: true,
+            reason: "stale or missing expected_question_rev / request_id"
+        }
+    end
+    F5RevisionCheckOut {
+        allowed: true,
+        idempotent_replay: false,
+        conflict: false,
+        reason: "revision guard satisfied"
+    }
+end
+
+export pure fn app_should_record_handoff(
+    is_child: Bool,
+    is_terminal: Bool,
+    traffic_live: Bool,
+    is_benchmark: Bool
+) -> Bool
+    !is_child && is_terminal && traffic_live && !is_benchmark
+end
+
+export pure fn spec_verify_handoff_policy(unrelated_q: Int64) -> Bool
+    let dep_blocked: F5FollowUpDepEvalOut = app_eval_followup_deps(
+        ["q-1", "q-2"],
+        ["q-1", "q-2"],
+        ["dk-1", "dk-2"],
+        ["answered", "unresolved"]
+    )
+    let dep_clear: F5FollowUpDepEvalOut = app_eval_followup_deps(
+        ["dk-1"],
+        ["q-1", "q-2"],
+        ["dk-1", "dk-2"],
+        ["answered", "unresolved"]
+    )
+    let indep: F5FollowUpClassifyOut = app_classify_followup(F5FollowUpClassifyIn {
+        has_id: true,
+        has_goal: true,
+        already_chained: false,
+        already_completed: false,
+        already_cancelled: false,
+        auto_chain: true,
+        total_dep_questions: dep_clear.total_deps,
+        unresolved_dep_count: dep_clear.unresolved_deps,
+        missing_dep_count: dep_clear.missing_deps,
+        unrelated_unresolved_count: unrelated_q,
+        requires_clean_repos: true,
+        dirty_target_repo_count: 0i64,
+        failed_test_repo_count: 0i64,
+        unknown_target_repo_count: 0i64,
+        has_invalid_owned_path: false
+    })
+    let blocked: F5FollowUpClassifyOut = app_classify_followup(F5FollowUpClassifyIn {
+        has_id: true,
+        has_goal: true,
+        already_chained: false,
+        already_completed: false,
+        already_cancelled: false,
+        auto_chain: true,
+        total_dep_questions: dep_blocked.total_deps,
+        unresolved_dep_count: dep_blocked.unresolved_deps,
+        missing_dep_count: dep_blocked.missing_deps,
+        unrelated_unresolved_count: unrelated_q,
+        requires_clean_repos: false,
+        dirty_target_repo_count: 0i64,
+        failed_test_repo_count: 0i64,
+        unknown_target_repo_count: 0i64,
+        has_invalid_owned_path: false
+    })
+    let unknown_repo: F5FollowUpClassifyOut = app_classify_followup(F5FollowUpClassifyIn {
+        has_id: true,
+        has_goal: true,
+        already_chained: false,
+        already_completed: false,
+        already_cancelled: false,
+        auto_chain: true,
+        total_dep_questions: 0i64,
+        unresolved_dep_count: 0i64,
+        missing_dep_count: 0i64,
+        unrelated_unresolved_count: 0i64,
+        requires_clean_repos: true,
+        dirty_target_repo_count: 0i64,
+        failed_test_repo_count: 0i64,
+        unknown_target_repo_count: 1i64,
+        has_invalid_owned_path: false
+    })
+    let rev_bad: F5RevisionCheckOut = app_check_question_revision("unresolved", "r1.abc", "r1.old", true, false, false, false)
+    let rev_ok: F5RevisionCheckOut = app_check_question_revision("unresolved", "r1.abc", "r1.abc", true, false, false, false)
+    let ok1: Bool = dep_clear.all_resolved && !dep_blocked.all_resolved
+    let ok2: Bool = indep.classification.eq("immediate_chain") && indep.immediate_chain && !indep.blocked_by_unrelated_questions
+    let ok3: Bool = blocked.classification.eq("park_weaving") && blocked.park_in_weaving && blocked.blocked_by_questions
+    let ok4: Bool = rev_bad.conflict && rev_ok.allowed && app_should_record_handoff(false, true, true, false) && !app_should_record_handoff(true, true, true, false)
+    let ok5: Bool = unknown_repo.classification.eq("park_weaving") && unknown_repo.park_in_weaving && unknown_repo.blocked_by_repos
+    ok1 && ok2 && ok3 && ok4 && ok5
+end

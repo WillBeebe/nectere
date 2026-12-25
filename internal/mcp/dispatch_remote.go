@@ -47,7 +47,7 @@ func (e *Executor) resolveRemoteAttachment(callerConvID, explicitSwarmID, toolNa
 		return swarm.RemoteAttachment{}, false
 	}
 	switch toolName {
-	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_federation_peers", "nex_workspace", "nex_verify_run", "nex_compute", "nex_tool_discover", DashboardLinkTool:
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_federation_peers", "nex_workspace", "nex_verify_run", "nex_compute", "nex_tool_discover", "nex_inbox", "nex_continuity", DashboardLinkTool:
 		return swarm.RemoteAttachment{}, false
 	}
 	store, err := e.Swarms.RemoteAttachmentStore()

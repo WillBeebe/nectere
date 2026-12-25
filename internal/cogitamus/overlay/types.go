@@ -77,6 +77,7 @@ type Bundle struct {
 type TrustAnchor struct {
 	// Pointer-containing fields first.
 	PinnedDigests     []string
+	ModelPins         map[string]string
 	TrustedPublicKeys []ed25519.PublicKey
 	TrustedKeys       map[string]ed25519.PublicKey
 	Env               startermemoria.CompatEnv
@@ -85,6 +86,50 @@ type TrustAnchor struct {
 	NowUnix      int64
 	MaxAge       time.Duration
 	ForceBuiltin bool
+}
+
+// F32ManifestEntry pins a single .f32 model artifact inside a runtime model
+// directory manifest.
+type F32ManifestEntry struct {
+	Name    string `json:"name"`
+	SHA256  string `json:"sha256"`
+	Version string `json:"version,omitempty"`
+	Bytes   int64  `json:"bytes"`
+}
+
+// F32ManifestPayload holds the canonical signed payload for a runtime .f32
+// model directory manifest (`manifest.json`).
+type F32ManifestPayload struct {
+	SchemaVersion string                   `json:"schema_version"`
+	Source        string                   `json:"source"`
+	KeyID         string                   `json:"key_id,omitempty"`
+	CompatEnv     startermemoria.CompatEnv `json:"compat_env"`
+	Models        []F32ManifestEntry       `json:"models"`
+	CreatedAtUnix int64                    `json:"created_at_unix"`
+	ExpiresAtUnix int64                    `json:"expires_at_unix,omitempty"`
+}
+
+// F32Manifest wraps an F32ManifestPayload with its canonical lowercase hex
+// SHA-256 digest and optional base64-encoded Ed25519 signature.
+type F32Manifest struct {
+	F32ManifestPayload
+	PayloadSHA256    string `json:"payload_sha256"`
+	SignatureEd25519 string `json:"signature_ed25519,omitempty"`
+}
+
+// F32LoadStatus reports redacted provenance telemetry for a runtime .f32 model
+// slot. It strictly omits filesystem paths and secret key material.
+type F32LoadStatus struct {
+	ModelName      string `json:"model_name"`
+	Source         string `json:"source"`
+	SHA256         string `json:"sha256,omitempty"`
+	KeyID          string `json:"key_id,omitempty"`
+	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
+	FallbackReason string `json:"fallback_reason,omitempty"`
+	ExpiresAtUnix  int64  `json:"expires_at_unix,omitempty"`
+	UsingOverride  bool   `json:"using_override"`
+	Signed         bool   `json:"signed"`
+	Verified       bool   `json:"verified"`
 }
 
 // VerifyOption configures a TrustAnchor for ParseAndVerify / Reload.

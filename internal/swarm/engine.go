@@ -202,6 +202,9 @@ type archiveTranscriptJob struct {
 // event-driven wake router, coalesced async persistence flusher, and Zero-HITL watchdog.
 type Manager struct {
 	memory         *swarmMemory
+	handoffs       *swarmHandoffStore
+	waitQueue      *swarmWaitQueue
+	chainer        *swarmFollowUpChainer
 	plannerLessons *cogitamus.LessonStore
 	// Pointer-containing fields first so Go GC skips the scalar/mutex/atomic tail.
 	v3Accords                 atomic.Pointer[v3.V3AccordManager]
@@ -701,6 +704,9 @@ func NewManager(ls lsclient.API, dataDir, pluginDataDir string, backend StoreBac
 	maxLocal := MaxLocalActiveFromEnv()
 	m := &Manager{
 		memory:            newSwarmMemory(dataDir),
+		handoffs:          newSwarmHandoffStore(dataDir),
+		waitQueue:         newSwarmWaitQueue(dataDir),
+		chainer:           newSwarmFollowUpChainer(),
 		plannerLessons:    cogitamus.NewLessonStore(dataDir),
 		ls:                ls,
 		hostRuntime:       host.New(ls),

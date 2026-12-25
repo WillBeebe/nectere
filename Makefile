@@ -28,13 +28,19 @@ all: build
 
 # Keep Fari's Go output in the build directory. Go sees the original package
 # filename, which also keeps the package and executable build IDs stable.
-FARI_OVERLAY := -overlay=internal/mcp/schedgen/overlay.json
+# Modelpack merges models.lock.json .f32 replacements with schedgen's overlay.
+MODELPACK_LOCK ?= models.lock.json
+MODELPACK_CACHE ?= dist/.cache/models
+MODELPACK_OVERLAY := $(MODELPACK_CACHE)/overlay.json
+MODELPACK_OFFLINE ?=
+FARI_OVERLAY := -overlay=$(MODELPACK_OVERLAY)
 FARIC ?=
 FARI_WIRE ?= ../fari/wire
 # Compile or verify every checked-in CSS asset from its Fari 4 stylesheet source.
 define run-faricss
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/styles.css internal/server/styles; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/plan.css internal/server/styles/plan; \
+	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o internal/server/assets/question_inbox.css internal/server/assets/question_inbox.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2); \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o fariui/showcase-aurora.css fariui/themes/showcase.fari; \
 	go run ./internal/faribuild/cmd/faricss -faric "$(1)" $(2) -o fariui/archive.css fariui/styles/archive; \
@@ -132,11 +138,28 @@ generate-model-guides check-model-guides:
 generate-model-tapers check-model-tapers:
 	go run ./internal/modeltaper/cmd/tapergen $(if $(FARIC),-faric "$(FARIC)") $(if $(filter check-model-tapers,$@),-check)
 
+.PHONY: prepare-model-overlay verify-model-lock prepare-models verify-models
+prepare-model-overlay:
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-modelpack resolve \
+		-lock "$(MODELPACK_LOCK)" \
+		-cache "$(MODELPACK_CACHE)" \
+		-base-overlay internal/mcp/schedgen/overlay.json \
+		-out "$(MODELPACK_OVERLAY)" \
+		$(if $(filter 1 true,$(MODELPACK_OFFLINE)),-offline)
+
+prepare-models: prepare-model-overlay
+
+verify-model-lock:
+	GOWORK=off GOCACHE=$(GOCACHE) go run ./cmd/nectere-modelpack verify -lock "$(MODELPACK_LOCK)"
+
+verify-models: verify-model-lock
+
 generate-fari:
 	GOCACHE=$(GOCACHE) go run ./internal/modelguide/cmd/guidegen -auto $(if $(FARIC),-faric "$(FARIC)")
 	GOCACHE=$(GOCACHE) go run ./internal/modeltaper/cmd/tapergen -auto $(if $(FARIC),-faric "$(FARIC)")
 	GOCACHE=$(GOCACHE) go run ./internal/mcp/schedgen $(if $(FARIC),-faric "$(FARIC)")
 	GOCACHE=$(GOCACHE) go run ./internal/faribuild/cmd/farigen -auto -v $(if $(FARIC),-faric "$(FARIC)") .
+	$(MAKE) prepare-model-overlay
 
 build-mcp: generate-fari
 	mkdir -p bin
@@ -152,7 +175,7 @@ build: build-mcp
 	GOCACHE=$(GOCACHE) go build -o bin/fides ./cmd/fides
 	GOCACHE=$(GOCACHE) go build -o bin/nectere-guides ./cmd/nectere-guides
 	GOCACHE=$(GOCACHE) go build -o bin/nectere-tapers ./cmd/nectere-tapers
-	GOCACHE=$(GOCACHE) go build -o bin/nectere-fari-gateway ./cmd/nectere-fari-gateway
+	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -o bin/nectere-fari-gateway ./cmd/nectere-fari-gateway
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-hook ./cmd/nectere-hook
 	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -ldflags="-s -w" -o bin/nectere-ext ./cmd/nectere-ext
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-proof-verifier ./cmd/nectere-proof-verifier
@@ -161,7 +184,7 @@ build: build-mcp
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-actuator ./cmd/nectere-actuator
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-mesh-broker ./cmd/nectere-mesh-broker
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-event-sentinel ./cmd/nectere-event-sentinel
-	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-compute ./cmd/nectere-compute
+	GOCACHE=$(GOCACHE) go build $(FARI_OVERLAY) -ldflags="-s -w" -o bin/nectere-compute ./cmd/nectere-compute
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-voice ./cmd/nectere-voice
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-obligations ./cmd/nectere-obligations
 	GOCACHE=$(GOCACHE) go build -ldflags="-s -w" -o bin/nectere-exec ./cmd/nectere-exec
@@ -315,7 +338,7 @@ DIST_CORE_CMDS := \
 	nectere-voice \
 	nectere-obligations \
 	nectere-exec
-DIST_CORE_OVERLAY_CMDS := dag-runner dag-ctl nectere-mcp nectere-ext
+DIST_CORE_OVERLAY_CMDS := dag-runner dag-ctl nectere-mcp nectere-ext nectere-fari-gateway nectere-compute
 DIST_CORE_STRIPPED_CMDS := \
 	nectere-hook \
 	nectere-ext \

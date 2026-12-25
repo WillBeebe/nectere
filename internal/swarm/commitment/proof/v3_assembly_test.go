@@ -9,6 +9,19 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
+func testCausalIdentity(t *testing.T, id string) (nex.Identity, nex.Public) {
+	t.Helper()
+	priv, err := nex.NewIdentity()
+	if err != nil {
+		t.Fatalf("nex.NewIdentity(%s): %v", id, err)
+	}
+	pub, err := priv.Public()
+	if err != nil {
+		t.Fatalf("pub(%s): %v", id, err)
+	}
+	return priv, pub
+}
+
 func TestNormalizeConsensusMode(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -137,6 +150,124 @@ func TestExtractCausalSoDInputsDeterministicAndPolicies(t *testing.T) {
 	// Explicit non-blocking dissent under record policy disables BlockOnCritical.
 	if child.Reviews[2].WitnessRef != "pub-v3" || child.Reviews[2].Approve || child.Reviews[2].Severity != nex.SeverityMajor || child.Reviews[2].Policy.BlockOnCritical {
 		t.Fatalf("unexpected review[2]: %+v", child.Reviews[2])
+	}
+}
+
+func TestExtractCausalSoDInputs_OutOfOrderDepsAndSkippedParents(t *testing.T) {
+	t.Parallel()
+	_, w1Pub := testCausalIdentity(t, "w1")
+	_, w2Pub := testCausalIdentity(t, "w2")
+	_, v1Pub := testCausalIdentity(t, "v1")
+
+	snap := &model.SwarmSnapshot{
+		Members: map[string]*model.MemberRecord{
+			"w1": {Name: "w1", PublicID: w1Pub.ID(), ModelFamily: "family-a"},
+			"w2": {Name: "w2", PublicID: w2Pub.ID(), ModelFamily: "family-b"},
+			"v1": {Name: "v1", PublicID: v1Pub.ID(), ModelFamily: "family-c"},
+		},
+		// t_earlier appears BEFORE t_newer_v2 in TaskOrder, yet depends on BOTH t_newer_v2 and t_skipped.
+		TaskOrder: []string{"t_skipped", "t_earlier", "t_root", "t_newer_v2"},
+		Tasks: map[string]*model.TaskRecord{
+			"t_skipped": {Name: "t_skipped"},
+			"t_earlier": {
+				Name:          "t_earlier",
+				CausalStageID: "stage-earlier",
+				Assignee:      "w1",
+				Generation:    1,
+				PendingDeps: []model.PendingTaskDep{
+					{TaskName: "t_skipped", OnSkip: "continue"},
+					{TaskName: "t_nonexistent"},
+					{TaskName: "t_newer_v2"},
+					{TaskName: "t_newer_v2"}, // duplicate dep must be deduplicated
+				},
+				Reviews: []model.ReviewRecord{
+					{Witness: "v1", WitnessID: v1Pub.ID(), Dissent: false, ReviewSeverity: nex.SeverityAdvisory},
+				},
+			},
+			"t_root": {
+				Name:          "t_root",
+				CausalStageID: "stage-root",
+				Assignee:      "w2",
+				Generation:    1,
+				PendingDeps:   []model.PendingTaskDep{{TaskName: "t_skipped"}},
+				Reviews: []model.ReviewRecord{
+					{Witness: "v1", WitnessID: v1Pub.ID(), Dissent: false, ReviewSeverity: nex.SeverityAdvisory},
+				},
+			},
+			"t_newer_v2": {
+				Name:          "t_newer_v2",
+				CausalStageID: "stage-newer-v2",
+				Assignee:      "w2",
+				Generation:    1,
+				PendingDeps:   []model.PendingTaskDep{{TaskName: "t_root"}},
+				Reviews: []model.ReviewRecord{
+					{Witness: "v1", WitnessID: v1Pub.ID(), Dissent: false, ReviewSeverity: nex.SeverityAdvisory},
+				},
+			},
+		},
+	}
+
+	stages := ExtractCausalSoDInputs(snap)
+	if len(stages) != 3 {
+		t.Fatalf("expected 3 emitted stages (omitting t_skipped), got %d", len(stages))
+	}
+	// Topological order with TaskOrder tie-break: t_root -> t_newer_v2 -> t_earlier.
+	wantOrder := []string{"stage-root", "stage-newer-v2", "stage-earlier"}
+	for i, wantID := range wantOrder {
+		if stages[i].Event.StageID != wantID {
+			t.Fatalf("stage[%d].StageID = %q, want %q (order=%+v)", i, stages[i].Event.StageID, wantID, stages)
+		}
+	}
+	if len(stages[0].Event.ParentStageIDs) != 0 {
+		t.Fatalf("expected skipped parent filtered out of t_root, got %v", stages[0].Event.ParentStageIDs)
+	}
+	if len(stages[2].Event.ParentStageIDs) != 1 || stages[2].Event.ParentStageIDs[0] != "stage-newer-v2" {
+		t.Fatalf("expected t_earlier ParentStageIDs=[stage-newer-v2] (skipped/missing/dup filtered), got %v", stages[2].Event.ParentStageIDs)
+	}
+
+	// Verify full nex.CausalSoDGraph compilation + offline proof verification succeeds.
+	g := nex.NewEmptyCausalSoDGraph()
+	for _, a := range []nex.ActorIdentity{
+		{ID: w1Pub.ID(), PubKey: w1Pub.Signing, ModelFamily: "family-a"},
+		{ID: w2Pub.ID(), PubKey: w2Pub.Signing, ModelFamily: "family-b"},
+		{ID: v1Pub.ID(), PubKey: v1Pub.Signing, ModelFamily: "family-c"},
+	} {
+		if err := g.RegisterActor(a); err != nil {
+			t.Fatalf("RegisterActor: %v", err)
+		}
+	}
+	for _, st := range stages {
+		if err := g.AddStage(st.Event); err != nil {
+			t.Fatalf("AddStage(%s): %v", st.Event.StageID, err)
+		}
+	}
+	for _, st := range stages {
+		for _, rv := range st.Reviews {
+			if err := g.AdmitStageAction(st.Event.StageID, rv.WitnessRef, nex.StageRoleReviewer); err != nil {
+				t.Fatalf("AdmitStageAction(%s): %v", st.Event.StageID, err)
+			}
+		}
+	}
+	bundle, err := g.ExportProofBundle()
+	if err != nil {
+		t.Fatalf("ExportProofBundle: %v", err)
+	}
+	if err := nex.VerifyCausalSoDProof(bundle); err != nil {
+		t.Fatalf("VerifyCausalSoDProof failed: %v", err)
+	}
+
+	// Cycles between emitted tasks must remain preserved so VerifyCausalSoDProof catches them.
+	cycSnap := &model.SwarmSnapshot{
+		Members: snap.Members,
+		TaskOrder: []string{"t_a", "t_b"},
+		Tasks: map[string]*model.TaskRecord{
+			"t_a": {Name: "t_a", Assignee: "w1", PendingDeps: []model.PendingTaskDep{{TaskName: "t_b"}}},
+			"t_b": {Name: "t_b", Assignee: "w2", PendingDeps: []model.PendingTaskDep{{TaskName: "t_a"}}},
+		},
+	}
+	cycStages := ExtractCausalSoDInputs(cycSnap)
+	if len(cycStages) != 2 {
+		t.Fatalf("expected cycle stages preserved for validator, got %d", len(cycStages))
 	}
 }
 

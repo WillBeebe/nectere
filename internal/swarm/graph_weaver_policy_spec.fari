@@ -1,0 +1,21 @@
+generator weaver_step_gen
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 16
+end
+
+property weaver_policy_invariants_hold
+    forall step_flag: Int64 from weaver_step_gen
+    max_cases 17
+    shrink_max_steps 4
+    expect spec_verify_weaver_policy(step_flag) == true
+end
+
+scenario weaver_policy_sanity
+    entry spec_verify_weaver_policy
+    seed 42
+    given step_flag 2
+    at 0ms spec_verify_weaver_policy
+    expect weaver_ok spec_verify_weaver_policy(step_flag) == true "live disjoint follow-ups weave in-place, closed/conflicting follow-ups spawn continuation, and revision/idempotency guards hold"
+end

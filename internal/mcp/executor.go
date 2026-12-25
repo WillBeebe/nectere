@@ -702,6 +702,20 @@ func (e *Executor) executeArgs(ctx context.Context, toolName string, args map[st
 					break
 				}
 				return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
+			case "nex_inbox":
+				switch unverifiedActionArg(args) {
+				case "list", "get":
+					break
+				default:
+					return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
+				}
+			case "nex_continuity":
+				switch unverifiedActionArg(args) {
+				case "handoffs", "handoff_get", "wait_status", "wait_list", "mesh_status":
+					break
+				default:
+					return errResult(errors.New("unverified caller identity: ensure Nectere hooks.json is enabled so PreToolUse stamps your conversation identity"))
+				}
 			case "nex_worker_manage":
 				if unverifiedActionArg(args) == "models" {
 					break
@@ -846,7 +860,7 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 
 	needsTopLevelResolve := true
 	switch name {
-	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_scriptum", "nex_federation_peers", "nex_compute", "nex_fari", "nex_tool_discover":
+	case "nex_swarm_init", "nex_swarm_join", "nex_decision_eval", "nex_workspace", "nex_scriptum", "nex_federation_peers", "nex_compute", "nex_fari", "nex_tool_discover", "nex_inbox", "nex_continuity":
 		needsTopLevelResolve = false
 	case "nex_worker_manage":
 		if strings.EqualFold(action, "models") {
@@ -968,6 +982,10 @@ func (e *Executor) dispatch(ctx context.Context, name, callerConvID, callerRootC
 		return e.dispatchCompute(ctx, args)
 	case "nex_tool_discover":
 		return e.dispatchToolDiscover(ctx, callerConvID, args)
+	case "nex_inbox":
+		return e.dispatchInbox(ctx, callerConvID, args)
+	case "nex_continuity":
+		return e.dispatchContinuity(ctx, callerConvID, args)
 	default:
 		return nil, "", fmt.Errorf("unknown nectere MCP tool %q", name)
 	}

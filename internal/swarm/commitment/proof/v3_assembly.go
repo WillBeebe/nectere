@@ -1,6 +1,7 @@
 package proof
 
 import (
+	"container/heap"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -102,14 +103,45 @@ type CausalSoDStageInput struct {
 	Reviews []CausalSoDReviewInput
 }
 
+type intMinHeap []int
+
+func (h intMinHeap) Len() int           { return len(h) }
+func (h intMinHeap) Less(i, j int) bool { return h[i] < h[j] }
+func (h intMinHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *intMinHeap) Push(x any)        { *h = append(*h, x.(int)) }
+func (h *intMinHeap) Pop() any {
+	old := *h
+	n := len(old)
+	v := old[n-1]
+	*h = old[:n-1]
+	return v
+}
+
 // ExtractCausalSoDInputs deterministically derives stage artifact events and graded
 // review outcomes from a detached SwarmSnapshot without touching live locks or stores.
+// Skipped tasks (no resolved worker PublicID, no reviews, and no CausalStageID) are
+// omitted and filtered out of downstream ParentStageIDs, and emitted stages are
+// topologically ordered parents-before-children using TaskOrder index as tie-breaker.
 func ExtractCausalSoDInputs(snap *model.SwarmSnapshot) []CausalSoDStageInput {
 	if snap == nil || len(snap.TaskOrder) == 0 {
 		return nil
 	}
-	out := make([]CausalSoDStageInput, 0, len(snap.TaskOrder))
+
+	type stageCandidate struct {
+		input       CausalSoDStageInput
+		pendingDeps []model.PendingTaskDep
+	}
+
+	candidates := make([]stageCandidate, 0, len(snap.TaskOrder))
+	stageIDByTaskName := make(map[string]string, len(snap.TaskOrder))
+	idxByStageID := make(map[string]int, len(snap.TaskOrder))
+	seenTasks := make(map[string]bool, len(snap.TaskOrder))
+
 	for _, tn := range snap.TaskOrder {
+		if tn == "" || seenTasks[tn] {
+			continue
+		}
+		seenTasks[tn] = true
 		t := snap.Tasks[tn]
 		if t == nil {
 			continue
@@ -123,12 +155,9 @@ func ExtractCausalSoDInputs(snap *model.SwarmSnapshot) []CausalSoDStageInput {
 		if workerID == "" && len(t.Reviews) == 0 && t.CausalStageID == "" {
 			continue
 		}
-		stageID := nonEmpty(t.CausalStageID, t.Name)
-		var parents []string
-		for _, pd := range t.PendingDeps {
-			if pt := snap.Tasks[pd.TaskName]; pt != nil {
-				parents = append(parents, nonEmpty(pt.CausalStageID, pt.Name))
-			}
+		stageID := nonEmpty(t.CausalStageID, nonEmpty(t.Name, tn))
+		if stageID == "" {
+			continue
 		}
 		artDigest := firstArtifactDigestDeterministic(t.Artifacts)
 		stage := CausalSoDStageInput{
@@ -136,7 +165,6 @@ func ExtractCausalSoDInputs(snap *model.SwarmSnapshot) []CausalSoDStageInput {
 				StageID:           stageID,
 				Generation:        max(int(t.Generation), 1),
 				WorkerID:          workerID,
-				ParentStageIDs:    parents,
 				ArtifactLineageID: artDigest,
 			},
 			Reviews: make([]CausalSoDReviewInput, 0, len(t.Reviews)),
@@ -155,7 +183,76 @@ func ExtractCausalSoDInputs(snap *model.SwarmSnapshot) []CausalSoDStageInput {
 				Policy:     pol,
 			})
 		}
-		out = append(out, stage)
+
+		idx := len(candidates)
+		candidates = append(candidates, stageCandidate{
+			input:       stage,
+			pendingDeps: t.PendingDeps,
+		})
+		stageIDByTaskName[tn] = stageID
+		if t.Name != "" && t.Name != tn {
+			stageIDByTaskName[t.Name] = stageID
+		}
+		if _, exists := idxByStageID[stageID]; !exists {
+			idxByStageID[stageID] = idx
+		}
+	}
+
+	n := len(candidates)
+	if n == 0 {
+		return nil
+	}
+
+	children := make([][]int, n)
+	inDeg := make([]int, n)
+	for i := range candidates {
+		if len(candidates[i].pendingDeps) == 0 {
+			continue
+		}
+		var parents []string
+		for _, pd := range candidates[i].pendingDeps {
+			pid, ok := stageIDByTaskName[pd.TaskName]
+			if !ok || pid == "" || slices.Contains(parents, pid) {
+				continue
+			}
+			parents = append(parents, pid)
+			if pIdx, hasIdx := idxByStageID[pid]; hasIdx {
+				children[pIdx] = append(children[pIdx], i)
+				inDeg[i]++
+			}
+		}
+		candidates[i].input.Event.ParentStageIDs = parents
+	}
+
+	ready := &intMinHeap{}
+	heap.Init(ready)
+	for i := 0; i < n; i++ {
+		if inDeg[i] == 0 {
+			heap.Push(ready, i)
+		}
+	}
+
+	out := make([]CausalSoDStageInput, 0, n)
+	emitted := make([]bool, n)
+	for ready.Len() > 0 {
+		u := heap.Pop(ready).(int)
+		emitted[u] = true
+		out = append(out, candidates[u].input)
+		for _, v := range children[u] {
+			inDeg[v]--
+			if inDeg[v] == 0 {
+				heap.Push(ready, v)
+			}
+		}
+	}
+	// Preserve any cyclic nodes deterministically so downstream VerifyCausalSoDProof
+	// still detects and rejects the cycle rather than dropping stages silently.
+	if len(out) < n {
+		for i := 0; i < n; i++ {
+			if !emitted[i] {
+				out = append(out, candidates[i].input)
+			}
+		}
 	}
 	return out
 }
