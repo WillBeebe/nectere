@@ -187,6 +187,7 @@ type hookInput struct {
 }
 
 func main() {
+	loadDefaultHookEnv()
 	registerProfileHostAliasesFromEnv()
 	format, _, rawEvent, showVersion := parseHookCLI(os.Args[1:])
 	if showVersion {
