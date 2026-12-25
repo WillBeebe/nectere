@@ -1,0 +1,1102 @@
+fari 5
+
+export application posta_policy
+
+profile
+    name "nectere_posta_policy_v1"
+    max_loop_steps 65536
+    max_alloc_bytes 16777216
+    max_call_depth 32
+    max_type_nodes 65536
+    allow_float64 false
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+# ==============================================================================
+# Pilot Defaults & Core Helpers
+# ==============================================================================
+
+export record PilotConfig
+    max_envelope_bytes: Int64
+    max_invitation_bytes: Int64
+    default_ttl_sec: Int64
+    max_ttl_sec: Int64
+    max_clock_skew_sec: Int64
+    contact_cap: Int64
+    contact_reserved: Int64
+    global_cap: Int64
+    global_reserved: Int64
+    scan_batch_limit: Int64
+    reconcile_interval_sec: Int64
+    min_retry_backoff_sec: Int64
+    max_retry_backoff_sec: Int64
+    max_trust_age_sec: Int64
+end
+
+export pure fn default_pilot_config() -> PilotConfig
+    PilotConfig {
+        max_envelope_bytes: 65536i64,
+        max_invitation_bytes: 16384i64,
+        default_ttl_sec: 86400i64,
+        max_ttl_sec: 604800i64,
+        max_clock_skew_sec: 300i64,
+        contact_cap: 100i64,
+        contact_reserved: 10i64,
+        global_cap: 1000i64,
+        global_reserved: 100i64,
+        scan_batch_limit: 50i64,
+        reconcile_interval_sec: 30i64,
+        min_retry_backoff_sec: 60i64,
+        max_retry_backoff_sec: 3600i64,
+        max_trust_age_sec: 86400i64,
+    }
+end
+
+pure fn max_i64(a: Int64, b: Int64) -> Int64
+    if a >= b then a else b end
+end
+
+pure fn clamp_i64(v: Int64, lo: Int64, hi: Int64) -> Int64
+    if v < lo then
+        return lo
+    end
+    if v > hi then
+        return hi
+    end
+    v
+end
+
+# ==============================================================================
+# 1. Quota & Reserved Receipt/Refusal Headroom
+# ==============================================================================
+
+export record QuotaIn
+    is_receipt_or_refusal: Bool
+    contact_queued: Int64
+    contact_cap: Int64
+    contact_reserved: Int64
+    global_queued: Int64
+    global_cap: Int64
+    global_reserved: Int64
+end
+
+export record QuotaOut
+    allowed: Bool
+    used_reserved_headroom: Bool
+    reason: Utf8<0, 64>
+    eff_contact_cap: Int64
+    eff_contact_reserved: Int64
+    eff_global_cap: Int64
+    eff_global_reserved: Int64
+    contact_normal_rem: Int64
+    global_normal_rem: Int64
+    contact_total_rem: Int64
+    global_total_rem: Int64
+end
+
+pure fn quota_result(
+    allowed: Bool,
+    used_res: Bool,
+    reason: Utf8<0, 64>,
+    c_cap: Int64,
+    c_res: Int64,
+    g_cap: Int64,
+    g_res: Int64,
+    c_norm_rem: Int64,
+    g_norm_rem: Int64,
+    c_tot_rem: Int64,
+    g_tot_rem: Int64,
+) -> QuotaOut
+    QuotaOut {
+        allowed: allowed,
+        used_reserved_headroom: used_res,
+        reason: reason,
+        eff_contact_cap: c_cap,
+        eff_contact_reserved: c_res,
+        eff_global_cap: g_cap,
+        eff_global_reserved: g_res,
+        contact_normal_rem: c_norm_rem,
+        global_normal_rem: g_norm_rem,
+        contact_total_rem: c_tot_rem,
+        global_total_rem: g_tot_rem,
+    }
+end
+
+pure fn quota_err(reason: Utf8<0, 64>) -> QuotaOut
+    quota_result(false, false, reason, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64, 0i64)
+end
+
+export pure fn eval_quota(in: QuotaIn) -> QuotaOut
+    if in.contact_queued < 0i64 || in.global_queued < 0i64 then
+        return quota_err("invalid_quota_count")
+    end
+    if in.contact_cap < 0i64 || in.contact_reserved < 0i64 || in.global_cap < 0i64 || in.global_reserved < 0i64 then
+        return quota_err("invalid_quota_config")
+    end
+    let eff_c_cap: Int64 = if in.contact_cap == 0i64 then 100i64 else in.contact_cap end
+    let eff_c_res: Int64 = if in.contact_cap == 0i64 && in.contact_reserved == 0i64 then 10i64 else in.contact_reserved end
+    let eff_g_cap: Int64 = if in.global_cap == 0i64 then 1000i64 else in.global_cap end
+    let eff_g_res: Int64 = if in.global_cap == 0i64 && in.global_reserved == 0i64 then 100i64 else in.global_reserved end
+    if eff_c_res > eff_c_cap || eff_g_res > eff_g_cap then
+        return quota_err("invalid_quota_config")
+    end
+
+    let g_norm_cap: Int64 = eff_g_cap - eff_g_res
+    let c_norm_cap: Int64 = eff_c_cap - eff_c_res
+    let g_norm_rem: Int64 = max_i64(0i64, g_norm_cap - in.global_queued)
+    let c_norm_rem: Int64 = max_i64(0i64, c_norm_cap - in.contact_queued)
+    let g_tot_rem: Int64 = max_i64(0i64, eff_g_cap - in.global_queued)
+    let c_tot_rem: Int64 = max_i64(0i64, eff_c_cap - in.contact_queued)
+
+    if in.global_queued >= eff_g_cap then
+        return quota_result(false, false, "global_quota_full", eff_c_cap, eff_c_res, eff_g_cap, eff_g_res, c_norm_rem, g_norm_rem, c_tot_rem, g_tot_rem)
+    end
+    if !in.is_receipt_or_refusal && in.global_queued >= g_norm_cap then
+        return quota_result(false, false, "global_quota_reserved", eff_c_cap, eff_c_res, eff_g_cap, eff_g_res, c_norm_rem, g_norm_rem, c_tot_rem, g_tot_rem)
+    end
+    if in.contact_queued >= eff_c_cap then
+        return quota_result(false, false, "contact_quota_full", eff_c_cap, eff_c_res, eff_g_cap, eff_g_res, c_norm_rem, g_norm_rem, c_tot_rem, g_tot_rem)
+    end
+    if !in.is_receipt_or_refusal && in.contact_queued >= c_norm_cap then
+        return quota_result(false, false, "contact_quota_reserved", eff_c_cap, eff_c_res, eff_g_cap, eff_g_res, c_norm_rem, g_norm_rem, c_tot_rem, g_tot_rem)
+    end
+    let used_res: Bool = in.is_receipt_or_refusal && ((in.global_queued >= g_norm_cap) || (in.contact_queued >= c_norm_cap))
+    let r_msg: Utf8<0, 64> = if used_res then "ok_reserved_headroom" else "ok" end
+    quota_result(true, used_res, r_msg, eff_c_cap, eff_c_res, eff_g_cap, eff_g_res, c_norm_rem, g_norm_rem, c_tot_rem, g_tot_rem)
+end
+
+# ==============================================================================
+# 2. Key Generation, Grace, Revocation, Freshness & Rotation Rules
+# ==============================================================================
+
+export record KeyTrustIn
+    operation: Utf8<0, 32>
+    role: Utf8<0, 16>
+    key_gen: Int64
+    active_gen: Int64
+    rollback_checkpoint_gen: Int64
+    key_known: Bool
+    key_revoked: Bool
+    key_locked: Bool
+    key_state: Utf8<0, 16>
+    rotation_confirmed: Bool
+    verified_before_cutoff: Bool
+    now_sec: Int64
+    activated_at_sec: Int64
+    retired_at_sec: Int64
+    grace_until_sec: Int64
+    last_trust_refresh_sec: Int64
+    max_trust_age_sec: Int64
+    require_fresh_trust: Bool
+    needs_repin: Bool
+end
+
+export record KeyTrustOut
+    allowed: Bool
+    action: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    invalidate_pending: Bool
+    stop_sends: Bool
+    needs_trust_refresh: Bool
+end
+
+pure fn kt_res(allowed: Bool, act: Utf8<0, 32>, reason: Utf8<0, 64>, inv: Bool, stop: Bool, refresh: Bool) -> KeyTrustOut
+    KeyTrustOut {
+        allowed: allowed, action: act, reason: reason,
+        invalidate_pending: inv, stop_sends: stop, needs_trust_refresh: refresh,
+    }
+end
+
+pure fn is_valid_key_op(op: Utf8<0, 32>) -> Bool
+    op == "send" || op == "deposit" || op == "open" || op == "continue" || op == "reconcile"
+end
+
+export pure fn eval_key_trust(in: KeyTrustIn) -> KeyTrustOut
+    if !is_valid_key_op(in.operation) || (in.role != "sender" && in.role != "recipient") then
+        return kt_res(false, "deny", "invalid_key_operation", false, false, false)
+    end
+    if in.now_sec < 0i64 || in.key_gen < 0i64 || in.active_gen < 0i64 || in.rollback_checkpoint_gen < 0i64 || in.max_trust_age_sec < 0i64 then
+        return kt_res(false, "deny", "invalid_key_params", false, false, false)
+    end
+    if in.active_gen < in.rollback_checkpoint_gen then
+        return kt_res(false, "deny", "keyring_rollback_detected", true, true, false)
+    end
+    if !in.key_known || in.key_state == "unknown" then
+        return kt_res(false, "deny", "unknown_key_generation", false, false, false)
+    end
+    if in.key_revoked || in.key_state == "revoked" then
+        return kt_res(false, "require_repin", "key_revoked", true, true, false)
+    end
+    if in.needs_repin then
+        return kt_res(false, "require_repin", "needs_out_of_band_repin", true, true, false)
+    end
+    if (in.operation == "send" || in.operation == "open") && in.key_locked then
+        return kt_res(false, "key_locked", "key_locked", false, false, false)
+    end
+    if in.key_gen > 0i64 && !in.rotation_confirmed then
+        return kt_res(false, "deny", "rotation_unconfirmed", false, false, false)
+    end
+    if in.key_state == "pending" || (in.activated_at_sec > 0i64 && in.now_sec < in.activated_at_sec) then
+        return kt_res(false, "deny", "key_not_yet_active", false, false, false)
+    end
+
+    if in.operation == "send" then
+        if in.key_state != "active" || in.key_gen != in.active_gen then
+            return kt_res(false, "require_reissue", "send_requires_active_key", false, true, false)
+        end
+    else
+        let grace_ok: Bool = in.grace_until_sec > 0i64 && in.now_sec < in.grace_until_sec && (in.retired_at_sec <= 0i64 || in.grace_until_sec >= in.retired_at_sec)
+        let prior_ok: Bool = in.verified_before_cutoff && (in.operation == "open" || in.operation == "continue" || in.operation == "reconcile")
+        if in.key_state == "active" then
+            if in.key_gen != in.active_gen then
+                let m_reason: Utf8<0, 64> = if in.role == "recipient" then "recipient_generation_mismatch" else "sender_generation_mismatch" end
+                return kt_res(false, "require_reissue", m_reason, false, false, false)
+            end
+        else
+            if in.key_state == "grace" then
+                if !grace_ok && (in.role == "recipient" || !prior_ok) then
+                    let g_reason: Utf8<0, 64> = if in.role == "recipient" then "recipient_grace_expired" else "sender_grace_expired" end
+                    return kt_res(false, "require_reissue", g_reason, false, false, false)
+                end
+            else
+                if in.key_state == "retired" then
+                    if in.role == "recipient" then
+                        if !prior_ok then
+                            return kt_res(false, "require_reissue", "recipient_key_retired", false, false, false)
+                        end
+                    else
+                        if in.operation == "deposit" then
+                            return kt_res(false, "require_reissue", "sender_key_retired_late_arrival", false, false, false)
+                        end
+                        if !in.verified_before_cutoff then
+                            return kt_res(false, "require_reissue", "sender_key_retired", false, false, false)
+                        end
+                    end
+                else
+                    return kt_res(false, "deny", "invalid_key_state", false, false, false)
+                end
+            end
+        end
+    end
+
+    let eff_max_age: Int64 = if in.max_trust_age_sec == 0i64 then 86400i64 else in.max_trust_age_sec end
+    let stale: Bool = in.last_trust_refresh_sec <= 0i64 || in.now_sec < in.last_trust_refresh_sec || (in.now_sec - in.last_trust_refresh_sec) > eff_max_age
+    if stale then
+        if in.require_fresh_trust || in.operation == "open" || in.operation == "continue" || in.operation == "send" then
+            return kt_res(false, "needs_trust_refresh", "needs_trust_refresh", false, false, true)
+        end
+        return kt_res(true, "allow", "ok_trust_refresh_recommended", false, false, true)
+    end
+    kt_res(true, "allow", "ok", false, false, false)
+end
+
+export record RotationTransitionIn
+    current_gen: Int64
+    next_gen: Int64
+    rollback_checkpoint_gen: Int64
+    fingerprints_distinct: Bool
+    proof_old_valid: Bool
+    proof_new_valid: Bool
+    signing_material_valid: Bool
+    encryption_material_valid: Bool
+    operator_confirmed: Bool
+    activation_sec: Int64
+    retirement_sec: Int64
+    grace_until_sec: Int64
+end
+
+export record RotationTransitionOut
+    allowed: Bool
+    next_checkpoint_gen: Int64
+    reason: Utf8<0, 64>
+end
+
+export pure fn eval_rotation_transition(in: RotationTransitionIn) -> RotationTransitionOut
+    if in.current_gen < 0i64 || in.rollback_checkpoint_gen < 0i64 then
+        return RotationTransitionOut { allowed: false, next_checkpoint_gen: in.rollback_checkpoint_gen, reason: "invalid_generation" }
+    end
+    if in.next_gen != in.current_gen + 1i64 || in.next_gen <= in.rollback_checkpoint_gen then
+        return RotationTransitionOut { allowed: false, next_checkpoint_gen: in.rollback_checkpoint_gen, reason: "non_monotonic_generation" }
+    end
+    if !in.fingerprints_distinct then
+        return RotationTransitionOut { allowed: false, next_checkpoint_gen: in.rollback_checkpoint_gen, reason: "rotation_same_fingerprint" }
+    end
+    if !in.proof_old_valid || !in.proof_new_valid then
+        return RotationTransitionOut { allowed: false, next_checkpoint_gen: in.rollback_checkpoint_gen, reason: "missing_dual_key_proof" }
+    end
+    if !in.signing_material_valid || !in.encryption_material_valid then
+        return RotationTransitionOut { allowed: false, next_checkpoint_gen: in.rollback_checkpoint_gen, reason: "invalid_key_material" }
+    end
+    if !in.operator_confirmed then
+        return RotationTransitionOut { allowed: false, next_checkpoint_gen: in.rollback_checkpoint_gen, reason: "operator_confirmation_required" }
+    end
+    if in.activation_sec <= 0i64 || (in.retirement_sec > 0i64 && in.retirement_sec <= in.activation_sec) then
+        return RotationTransitionOut { allowed: false, next_checkpoint_gen: in.rollback_checkpoint_gen, reason: "invalid_rotation_schedule" }
+    end
+    if in.grace_until_sec > 0i64 && in.retirement_sec > 0i64 && in.grace_until_sec < in.retirement_sec then
+        return RotationTransitionOut { allowed: false, next_checkpoint_gen: in.rollback_checkpoint_gen, reason: "invalid_grace_window" }
+    end
+    RotationTransitionOut { allowed: true, next_checkpoint_gen: in.next_gen, reason: "ok" }
+end
+
+# ==============================================================================
+# 3. Admission Gate (Size, Schema/Sig, Idempotency/Conflict, TTL, Trust, Quotas)
+# ==============================================================================
+
+export record AdmissionIn
+    service_enabled: Bool
+    envelope_bytes: Int64
+    max_envelope_bytes: Int64
+    invitation_bytes: Int64
+    schema_valid: Bool
+    recipient_match: Bool
+    sender_pinned: Bool
+    signature_valid: Bool
+    same_id_exists: Bool
+    same_digest_matches: Bool
+    already_replayed: Bool
+    created_at_sec: Int64
+    expires_at_sec: Int64
+    now_sec: Int64
+    max_ttl_sec: Int64
+    max_clock_skew_sec: Int64
+    clock_rollback_detected: Bool
+    sender_trust: KeyTrustIn
+    check_recipient_key: Bool
+    recipient_trust: KeyTrustIn
+    quota: QuotaIn
+end
+
+export record AdmissionOut
+    admitted: Bool
+    outcome: Utf8<0, 32>
+    reason: Utf8<0, 64>
+    used_reserved_headroom: Bool
+    needs_trust_refresh: Bool
+    invalidate_pending: Bool
+end
+
+pure fn admit_deny(reason: Utf8<0, 64>, refresh: Bool, inv: Bool) -> AdmissionOut
+    AdmissionOut {
+        admitted: false, outcome: "deny", reason: reason,
+        used_reserved_headroom: false, needs_trust_refresh: refresh, invalidate_pending: inv,
+    }
+end
+
+export pure fn eval_admission(in: AdmissionIn) -> AdmissionOut
+    if !in.service_enabled then
+        return admit_deny("feature_disabled", false, false)
+    end
+    if in.max_envelope_bytes < 0i64 || in.max_ttl_sec < 0i64 || in.max_clock_skew_sec < 0i64 then
+        return admit_deny("invalid_policy_config", false, false)
+    end
+    let eff_max_env: Int64 = if in.max_envelope_bytes == 0i64 then 65536i64 else in.max_envelope_bytes end
+    if in.envelope_bytes <= 0i64 then
+        return admit_deny("invalid_size", false, false)
+    end
+    if in.envelope_bytes > eff_max_env then
+        return admit_deny("envelope_too_large", false, false)
+    end
+    if in.invitation_bytes < 0i64 || in.invitation_bytes > 16384i64 then
+        return admit_deny("invitation_too_large", false, false)
+    end
+    if !in.schema_valid then
+        return admit_deny("invalid_schema", false, false)
+    end
+    if !in.recipient_match then
+        return admit_deny("wrong_recipient", false, false)
+    end
+    if !in.sender_pinned then
+        return admit_deny("sender_not_pinned", false, false)
+    end
+    if !in.signature_valid then
+        return admit_deny("invalid_signature", false, false)
+    end
+
+    let s_kt: KeyTrustOut = eval_key_trust(in.sender_trust)
+    if !s_kt.allowed then
+        return admit_deny(s_kt.reason, s_kt.needs_trust_refresh, s_kt.invalidate_pending)
+    end
+    let mut need_refresh: Bool = s_kt.needs_trust_refresh
+    if in.check_recipient_key then
+        let r_kt: KeyTrustOut = eval_key_trust(in.recipient_trust)
+        if !r_kt.allowed then
+            return admit_deny(r_kt.reason, r_kt.needs_trust_refresh, r_kt.invalidate_pending)
+        end
+        need_refresh = need_refresh || r_kt.needs_trust_refresh
+    end
+
+    if in.same_id_exists then
+        if !in.same_digest_matches then
+            return admit_deny("id_digest_conflict", need_refresh, false)
+        end
+        return AdmissionOut {
+            admitted: true, outcome: "existing_receipt", reason: "idempotent_duplicate",
+            used_reserved_headroom: false, needs_trust_refresh: need_refresh, invalidate_pending: false,
+        }
+    end
+    if in.already_replayed then
+        return admit_deny("replay_suppressed", need_refresh, false)
+    end
+
+    if in.now_sec < 0i64 || in.created_at_sec < 0i64 || in.expires_at_sec < 0i64 then
+        return admit_deny("invalid_timestamp", need_refresh, false)
+    end
+    if in.expires_at_sec <= in.created_at_sec then
+        return admit_deny("invalid_ttl", need_refresh, false)
+    end
+    let eff_max_ttl: Int64 = if in.max_ttl_sec == 0i64 then 604800i64 else in.max_ttl_sec end
+    if (in.expires_at_sec - in.created_at_sec) > eff_max_ttl then
+        return admit_deny("ttl_exceeds_max", need_refresh, false)
+    end
+    if in.now_sec >= in.expires_at_sec then
+        return admit_deny("expired", need_refresh, false)
+    end
+    if in.clock_rollback_detected then
+        return admit_deny("clock_rollback", need_refresh, false)
+    end
+    let eff_skew: Int64 = if in.max_clock_skew_sec == 0i64 then 300i64 else in.max_clock_skew_sec end
+    if in.created_at_sec > in.now_sec + eff_skew then
+        return admit_deny("not_yet_valid", need_refresh, false)
+    end
+
+    let q_out: QuotaOut = eval_quota(in.quota)
+    if !q_out.allowed then
+        return admit_deny(q_out.reason, need_refresh, false)
+    end
+
+    AdmissionOut {
+        admitted: true, outcome: "admit", reason: q_out.reason,
+        used_reserved_headroom: q_out.used_reserved_headroom,
+        needs_trust_refresh: need_refresh, invalidate_pending: false,
+    }
+end
+
+# ==============================================================================
+# 4. Profile Routing, Effective Expiry & Reply Eligibility
+# ==============================================================================
+
+export record ProfileRouteIn
+    profile: Utf8<0, 64>
+    action: Utf8<0, 32>
+    has_work_ref: Bool
+    has_forbidden_key: Bool
+    has_contradictory_fields: Bool
+    has_required_bindings: Bool
+    has_artifact_digests: Bool
+    has_raw_rows_or_command: Bool
+    separate_proposal_digest: Bool
+    predecessor_bound: Bool
+    revision: Int64
+    competing_revisions: Bool
+    auto_respond_requested: Bool
+end
+
+export record ProfileRouteOut
+    routable: Bool
+    manual_readable_only: Bool
+    requires_review: Bool
+    route_target: Utf8<0, 64>
+    allow_auto_reply: Bool
+    reason: Utf8<0, 64>
+end
+
+pure fn is_valid_posta_action(act: Utf8<0, 32>) -> Bool
+    act == "attest" || act == "audit" || act == "handoff" || act == "implement" || act == "review" || act == "triage" || act == "verify"
+end
+
+pure fn route_out(routable: Bool, manual: Bool, review: Bool, target: Utf8<0, 64>, reason: Utf8<0, 64>) -> ProfileRouteOut
+    ProfileRouteOut {
+        routable: routable, manual_readable_only: manual, requires_review: review,
+        route_target: target, allow_auto_reply: false, reason: reason,
+    }
+end
+
+export pure fn eval_profile_route(in: ProfileRouteIn) -> ProfileRouteOut
+    if !is_valid_posta_action(in.action) then
+        return route_out(false, false, false, "reject", "invalid_action")
+    end
+    if !in.has_work_ref then
+        return route_out(false, false, false, "reject", "missing_work_ref")
+    end
+    if in.has_forbidden_key then
+        return route_out(false, false, false, "reject", "forbidden_profile_key")
+    end
+    if in.has_raw_rows_or_command then
+        return route_out(false, false, false, "reject", "forbidden_payload_content")
+    end
+    if in.has_contradictory_fields then
+        return route_out(false, false, false, "reject", "contradictory_fields")
+    end
+    if in.profile == "" then
+        return route_out(false, true, true, "manual_legacy", "legacy_unprofiled_manual_only")
+    end
+    if in.profile == "contact.v1" then
+        if in.action != "review" || !in.has_required_bindings then
+            return route_out(false, false, false, "reject", "profile_binding_mismatch")
+        end
+        return route_out(true, false, true, "contact_review", "ok")
+    end
+    if in.profile == "reproduce.v1" then
+        if in.action != "verify" || !in.has_required_bindings || !in.has_artifact_digests then
+            return route_out(false, false, false, "reject", "profile_binding_mismatch")
+        end
+        return route_out(true, false, true, "speculum_verify", "ok")
+    end
+    if in.profile == "study.v1" then
+        if in.action != "attest" || !in.has_required_bindings then
+            return route_out(false, false, false, "reject", "profile_binding_mismatch")
+        end
+        return route_out(true, false, true, "concordia_attest", "ok")
+    end
+    if in.profile == "recheck.v1" then
+        if in.action != "verify" || !in.has_required_bindings || !in.has_artifact_digests then
+            return route_out(false, false, false, "reject", "profile_binding_mismatch")
+        end
+        let r_msg: Utf8<0, 64> = if in.competing_revisions then "competing_revisions_require_review" else "ok" end
+        return route_out(true, false, true, "vestigium_recheck", r_msg)
+    end
+    if in.profile == "peer-card.v1" then
+        if in.action != "review" || !in.has_required_bindings || !in.separate_proposal_digest then
+            return route_out(false, false, false, "reject", "profile_binding_mismatch")
+        end
+        return route_out(true, false, true, "compute_peer_card", "ok")
+    end
+    if in.profile == "compute.v1" then
+        if in.action != "review" || !in.has_required_bindings || !in.separate_proposal_digest then
+            return route_out(false, false, false, "reject", "profile_binding_mismatch")
+        end
+        if in.revision <= 0i64 || (in.revision > 1i64 && !in.predecessor_bound) then
+            return route_out(false, false, false, "reject", "missing_predecessor_binding")
+        end
+        let c_msg: Utf8<0, 64> = if in.competing_revisions then "competing_revisions_require_review" else "ok" end
+        return route_out(true, false, true, "compute_proposal", c_msg)
+    end
+    if in.profile == "response.v1" then
+        if in.action != "handoff" || !in.has_required_bindings then
+            return route_out(false, false, false, "reject", "profile_binding_mismatch")
+        end
+        if in.auto_respond_requested then
+            return route_out(false, false, false, "reject", "no_auto_response_to_response")
+        end
+        return route_out(true, false, true, "reply_handoff", "ok")
+    end
+    route_out(false, false, false, "reject", "unknown_profile_or_version")
+end
+
+pure fn min_pos_i64(cur: Int64, cand: Int64) -> Int64
+    if cand <= 0i64 then
+        return cur
+    end
+    if cur <= 0i64 || cand < cur then
+        return cand
+    end
+    cur
+end
+
+export record EffectiveExpiryOut
+    valid: Bool
+    effective_expires_at_sec: Int64
+    reason: Utf8<0, 64>
+end
+
+export pure fn eval_effective_expiry(
+    invitation_exp_sec: Int64,
+    proposal_exp_sec: Int64,
+    task_exp_sec: Int64,
+    challenge_exp_sec: Int64,
+    parent_exp_sec: Int64,
+) -> EffectiveExpiryOut
+    if invitation_exp_sec < 0i64 || proposal_exp_sec < 0i64 || task_exp_sec < 0i64 || challenge_exp_sec < 0i64 || parent_exp_sec < 0i64 then
+        return EffectiveExpiryOut { valid: false, effective_expires_at_sec: 0i64, reason: "invalid_expiry" }
+    end
+    let e1: Int64 = min_pos_i64(0i64, invitation_exp_sec)
+    let e2: Int64 = min_pos_i64(e1, proposal_exp_sec)
+    let e3: Int64 = min_pos_i64(e2, task_exp_sec)
+    let e4: Int64 = min_pos_i64(e3, challenge_exp_sec)
+    let e5: Int64 = min_pos_i64(e4, parent_exp_sec)
+    if e5 <= 0i64 then
+        return EffectiveExpiryOut { valid: false, effective_expires_at_sec: 0i64, reason: "missing_expiry" }
+    end
+    EffectiveExpiryOut { valid: true, effective_expires_at_sec: e5, reason: "ok" }
+end
+
+export record ReplyEligibilityIn
+    original_profile: Utf8<0, 64>
+    addressed_recipient_id: Utf8<0, 64>
+    responder_id: Utf8<0, 64>
+    reply_route_mapped_locally: Bool
+    reply_policy_enabled: Bool
+    operator_approved: Bool
+    sender_key_active: Bool
+    now_sec: Int64
+    parent_expires_at_sec: Int64
+    reply_expires_at_sec: Int64
+    is_auto_triggered: Bool
+end
+
+export record ReplyEligibilityOut
+    eligible: Bool
+    effective_expiry_sec: Int64
+    reason: Utf8<0, 64>
+end
+
+export pure fn eval_reply_eligibility(in: ReplyEligibilityIn) -> ReplyEligibilityOut
+    if in.original_profile == "response.v1" && in.is_auto_triggered then
+        return ReplyEligibilityOut { eligible: false, effective_expiry_sec: 0i64, reason: "no_auto_response_to_response" }
+    end
+    if in.addressed_recipient_id == "" || in.responder_id == "" || in.addressed_recipient_id != in.responder_id then
+        return ReplyEligibilityOut { eligible: false, effective_expiry_sec: 0i64, reason: "not_addressed_peer" }
+    end
+    if !in.reply_policy_enabled || !in.operator_approved then
+        return ReplyEligibilityOut { eligible: false, effective_expiry_sec: 0i64, reason: "reply_not_authorized" }
+    end
+    if !in.reply_route_mapped_locally then
+        return ReplyEligibilityOut { eligible: false, effective_expiry_sec: 0i64, reason: "reply_route_unmapped" }
+    end
+    if !in.sender_key_active then
+        return ReplyEligibilityOut { eligible: false, effective_expiry_sec: 0i64, reason: "sender_key_not_active" }
+    end
+    if in.now_sec <= 0i64 || in.parent_expires_at_sec <= 0i64 || in.now_sec >= in.parent_expires_at_sec then
+        return ReplyEligibilityOut { eligible: false, effective_expiry_sec: 0i64, reason: "parent_expired" }
+    end
+    if in.reply_expires_at_sec > in.parent_expires_at_sec then
+        return ReplyEligibilityOut { eligible: false, effective_expiry_sec: in.parent_expires_at_sec, reason: "reply_extends_expiry" }
+    end
+    let eff_exp: Int64 = if in.reply_expires_at_sec <= 0i64 then in.parent_expires_at_sec else in.reply_expires_at_sec end
+    if eff_exp <= in.now_sec then
+        return ReplyEligibilityOut { eligible: false, effective_expiry_sec: 0i64, reason: "reply_expired" }
+    end
+    ReplyEligibilityOut { eligible: true, effective_expiry_sec: eff_exp, reason: "ok" }
+end
+
+# ==============================================================================
+# 5. Retry Backoff Bounds (1m..1h with jitter, stop at expiry)
+# ==============================================================================
+
+export record RetryBackoffIn
+    attempt: Int64
+    now_sec: Int64
+    expires_at_sec: Int64
+    min_backoff_sec: Int64
+    max_backoff_sec: Int64
+    jitter_bps: Int64
+    delivery_uncertain: Bool
+    key_revoked_or_needs_repin: Bool
+    clock_rollback_detected: Bool
+    route_disabled: Bool
+end
+
+export record RetryBackoffOut
+    should_retry: Bool
+    action: Utf8<0, 32>
+    delay_sec: Int64
+    next_retry_sec: Int64
+    reason: Utf8<0, 64>
+end
+
+export pure fn eval_retry_backoff(in: RetryBackoffIn) -> RetryBackoffOut
+    if in.key_revoked_or_needs_repin then
+        return RetryBackoffOut { should_retry: false, action: "stop", delay_sec: 0i64, next_retry_sec: 0i64, reason: "key_blocked" }
+    end
+    if in.route_disabled then
+        return RetryBackoffOut { should_retry: false, action: "stop", delay_sec: 0i64, next_retry_sec: 0i64, reason: "route_disabled" }
+    end
+    if in.now_sec < 0i64 || in.expires_at_sec <= 0i64 || in.now_sec >= in.expires_at_sec then
+        return RetryBackoffOut { should_retry: false, action: "expire", delay_sec: 0i64, next_retry_sec: 0i64, reason: "expired" }
+    end
+    if in.clock_rollback_detected then
+        return RetryBackoffOut { should_retry: false, action: "pause", delay_sec: 0i64, next_retry_sec: 0i64, reason: "clock_rollback" }
+    end
+    if in.delivery_uncertain then
+        return RetryBackoffOut { should_retry: false, action: "reconcile", delay_sec: 0i64, next_retry_sec: 0i64, reason: "delivery_uncertain_reconcile_first" }
+    end
+    if in.min_backoff_sec < 0i64 || in.max_backoff_sec < 0i64 then
+        return RetryBackoffOut { should_retry: false, action: "stop", delay_sec: 0i64, next_retry_sec: 0i64, reason: "invalid_backoff_bounds" }
+    end
+
+    let raw_min: Int64 = if in.min_backoff_sec == 0i64 then 60i64 else in.min_backoff_sec end
+    let raw_max: Int64 = if in.max_backoff_sec == 0i64 then 3600i64 else in.max_backoff_sec end
+    let eff_min: Int64 = clamp_i64(raw_min, 60i64, 3600i64)
+    let eff_max: Int64 = clamp_i64(raw_max, eff_min, 3600i64)
+
+    let eff_attempt: Int64 = if in.attempt < 1i64 then 1i64 else in.attempt end
+    let exp: Int64 = clamp_i64(eff_attempt - 1i64, 0i64, 10i64)
+    let base: Int64 = repeat max_iters 12 with acc: Int64 = eff_min, rem: Int64 = exp
+        if rem <= 0i64 then
+            break acc
+        end
+        let doubled: Int64 = acc * 2i64
+        if doubled >= eff_max then
+            break eff_max
+        end
+        continue(doubled, rem - 1i64)
+    end
+    let clamped_jitter: Int64 = clamp_i64(in.jitter_bps, -2500i64, 2500i64)
+    let jittered: Int64 = clamp_i64(base + ((base * clamped_jitter) / 10000i64), eff_min, eff_max)
+    let next_at: Int64 = in.now_sec + jittered
+    if next_at >= in.expires_at_sec then
+        return RetryBackoffOut { should_retry: false, action: "expire", delay_sec: 0i64, next_retry_sec: in.expires_at_sec, reason: "next_retry_past_expiry" }
+    end
+    RetryBackoffOut { should_retry: true, action: "retry", delay_sec: jittered, next_retry_sec: next_at, reason: "ok" }
+end
+
+# ==============================================================================
+# 6. CAS Decision & Outbox State-Machine Transitions
+# ==============================================================================
+
+export record DecisionTransitionIn
+    current_state: Utf8<0, 32>
+    target_state: Utf8<0, 32>
+    expected_revision: Int64
+    current_revision: Int64
+    request_id: Utf8<0, 128>
+    last_request_id: Utf8<0, 128>
+    actor_is_human: Bool
+    service_enabled: Bool
+    review_only_mode: Bool
+    key_revoked_or_untrusted: Bool
+    needs_trust_refresh: Bool
+    key_locked: Bool
+    now_sec: Int64
+    expires_at_sec: Int64
+    duplicate_logical_request: Bool
+    has_operation_binding: Bool
+    has_reply_intent: Bool
+end
+
+export record DecisionTransitionOut
+    allowed: Bool
+    idempotent_replay: Bool
+    next_state: Utf8<0, 32>
+    next_revision: Int64
+    persist_reply_intent: Bool
+    expire_local_review_copy: Bool
+    reason: Utf8<0, 64>
+end
+
+pure fn is_valid_decision_state(s: Utf8<0, 32>) -> Bool
+    s == "received" || s == "opened_review" || s == "deferred" || s == "declined" || s == "accepted_offline" || s == "accepted_live" || s == "countered" || s == "expired" || s == "invalidated"
+end
+
+pure fn is_terminal_decision_state(s: Utf8<0, 32>) -> Bool
+    s == "declined" || s == "accepted_offline" || s == "accepted_live" || s == "countered" || s == "expired" || s == "invalidated"
+end
+
+pure fn dec_out(allowed: Bool, replay: Bool, state: Utf8<0, 32>, rev: Int64, reply: Bool, exp_copy: Bool, reason: Utf8<0, 64>) -> DecisionTransitionOut
+    DecisionTransitionOut {
+        allowed: allowed, idempotent_replay: replay, next_state: state,
+        next_revision: rev, persist_reply_intent: reply,
+        expire_local_review_copy: exp_copy, reason: reason,
+    }
+end
+
+export pure fn eval_decision_transition(in: DecisionTransitionIn) -> DecisionTransitionOut
+    if !is_valid_decision_state(in.current_state) || !is_valid_decision_state(in.target_state) then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "invalid_state")
+    end
+    if !in.service_enabled then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "feature_disabled")
+    end
+    if in.current_revision < 0i64 || in.expected_revision < 0i64 then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "invalid_revision")
+    end
+    if in.request_id != "" && in.request_id == in.last_request_id then
+        if in.current_state == in.target_state then
+            return dec_out(true, true, in.current_state, in.current_revision, false, false, "idempotent_request_replay")
+        end
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "request_id_conflict")
+    end
+    if in.expected_revision != in.current_revision then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "cas_revision_mismatch")
+    end
+    if is_terminal_decision_state(in.current_state) then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "terminal_state_locked")
+    end
+    if in.current_state == in.target_state then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "noop_transition")
+    end
+
+    let is_sys_target: Bool = in.target_state == "expired" || in.target_state == "invalidated"
+    if !is_sys_target && !in.actor_is_human then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "human_actor_required")
+    end
+
+    # Only opened_review may commit (accept or counter). A deferred invitation must
+    # be reopened, which reruns the key-lock and trust-freshness checks.
+    let is_commit_target: Bool = in.target_state == "accepted_offline" || in.target_state == "accepted_live" || in.target_state == "countered"
+    let edge_ok: Bool = if in.current_state == "opened_review" then
+        in.target_state == "deferred" || in.target_state == "declined" || is_commit_target || is_sys_target
+    else
+        if in.current_state == "deferred" then
+            in.target_state == "opened_review" || in.target_state == "declined" || is_sys_target
+        else
+            in.current_state == "received" && (in.target_state == "opened_review" || in.target_state == "deferred" || in.target_state == "declined" || is_sys_target)
+        end
+    end
+    if !edge_ok then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "illegal_state_transition")
+    end
+
+    if in.target_state == "invalidated" then
+        return dec_out(true, false, "invalidated", in.current_revision + 1i64, false, true, "ok")
+    end
+    if in.target_state == "expired" then
+        if in.now_sec < 0i64 || in.expires_at_sec <= 0i64 || in.now_sec < in.expires_at_sec then
+            return dec_out(false, false, in.current_state, in.current_revision, false, false, "not_yet_expired")
+        end
+        return dec_out(true, false, "expired", in.current_revision + 1i64, false, true, "ok")
+    end
+
+    if in.now_sec < 0i64 || in.expires_at_sec <= 0i64 || in.now_sec >= in.expires_at_sec then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "expired")
+    end
+    if in.target_state != "declined" && in.key_revoked_or_untrusted then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "key_revoked_or_untrusted")
+    end
+    if in.target_state == "opened_review" then
+        if in.key_locked then
+            return dec_out(false, false, in.current_state, in.current_revision, false, false, "key_locked")
+        end
+        if in.needs_trust_refresh then
+            return dec_out(false, false, in.current_state, in.current_revision, false, false, "needs_trust_refresh")
+        end
+        return dec_out(true, false, "opened_review", in.current_revision + 1i64, false, false, "ok")
+    end
+    if in.target_state == "deferred" then
+        return dec_out(true, false, "deferred", in.current_revision + 1i64, false, false, "ok")
+    end
+    if in.target_state == "declined" then
+        let send_reply: Bool = in.has_reply_intent && !in.review_only_mode && !in.key_revoked_or_untrusted
+        return dec_out(true, false, "declined", in.current_revision + 1i64, send_reply, true, "ok")
+    end
+
+    if in.review_only_mode then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "review_only_mode")
+    end
+    if in.needs_trust_refresh then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "needs_trust_refresh")
+    end
+    if in.duplicate_logical_request then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "duplicate_logical_request")
+    end
+    if !in.has_operation_binding then
+        return dec_out(false, false, in.current_state, in.current_revision, false, false, "missing_operation_binding")
+    end
+    dec_out(true, false, in.target_state, in.current_revision + 1i64, in.has_reply_intent, true, "ok")
+end
+
+export record OutboxTransitionIn
+    current_state: Utf8<0, 32>
+    target_state: Utf8<0, 32>
+    expected_revision: Int64
+    current_revision: Int64
+    key_blocked: Bool
+    now_sec: Int64
+    expires_at_sec: Int64
+end
+
+export record OutboxTransitionOut
+    allowed: Bool
+    next_state: Utf8<0, 32>
+    next_revision: Int64
+    reason: Utf8<0, 64>
+end
+
+pure fn is_valid_outbox_state(s: Utf8<0, 32>) -> Bool
+    s == "queued" || s == "transferring" || s == "staged_drop" || s == "delivery_uncertain" || s == "deposited" || s == "expired" || s == "cancelled" || s == "failed_key_blocked"
+end
+
+pure fn is_terminal_outbox_state(s: Utf8<0, 32>) -> Bool
+    s == "deposited" || s == "expired" || s == "cancelled" || s == "failed_key_blocked"
+end
+
+export pure fn eval_outbox_transition(in: OutboxTransitionIn) -> OutboxTransitionOut
+    if !is_valid_outbox_state(in.current_state) || !is_valid_outbox_state(in.target_state) then
+        return OutboxTransitionOut { allowed: false, next_state: in.current_state, next_revision: in.current_revision, reason: "invalid_state" }
+    end
+    if in.current_revision < 0i64 || in.expected_revision != in.current_revision then
+        return OutboxTransitionOut { allowed: false, next_state: in.current_state, next_revision: in.current_revision, reason: "cas_revision_mismatch" }
+    end
+    if is_terminal_outbox_state(in.current_state) then
+        return OutboxTransitionOut { allowed: false, next_state: in.current_state, next_revision: in.current_revision, reason: "terminal_state_locked" }
+    end
+    if in.target_state == "failed_key_blocked" then
+        return OutboxTransitionOut { allowed: true, next_state: "failed_key_blocked", next_revision: in.current_revision + 1i64, reason: "ok" }
+    end
+    if in.target_state == "expired" then
+        if in.now_sec < 0i64 || in.expires_at_sec <= 0i64 || in.now_sec < in.expires_at_sec then
+            return OutboxTransitionOut { allowed: false, next_state: in.current_state, next_revision: in.current_revision, reason: "not_yet_expired" }
+        end
+        return OutboxTransitionOut { allowed: true, next_state: "expired", next_revision: in.current_revision + 1i64, reason: "ok" }
+    end
+    if in.key_blocked && in.target_state != "cancelled" then
+        return OutboxTransitionOut { allowed: false, next_state: in.current_state, next_revision: in.current_revision, reason: "key_blocked" }
+    end
+    let edge_ok: Bool = if in.current_state == "queued" then
+        in.target_state == "transferring" || in.target_state == "cancelled"
+    else
+        if in.current_state == "transferring" then
+            in.target_state == "deposited" || in.target_state == "staged_drop" || in.target_state == "delivery_uncertain" || in.target_state == "queued"
+        else
+            if in.current_state == "staged_drop" then
+                in.target_state == "deposited" || in.target_state == "delivery_uncertain" || in.target_state == "cancelled"
+            else
+                in.target_state == "deposited" || in.target_state == "staged_drop" || in.target_state == "queued" || in.target_state == "cancelled"
+            end
+        end
+    end
+    if !edge_ok then
+        return OutboxTransitionOut { allowed: false, next_state: in.current_state, next_revision: in.current_revision, reason: "illegal_state_transition" }
+    end
+    if in.target_state == "transferring" && (in.now_sec < 0i64 || in.expires_at_sec <= 0i64 || in.now_sec >= in.expires_at_sec) then
+        return OutboxTransitionOut { allowed: false, next_state: in.current_state, next_revision: in.current_revision, reason: "expired" }
+    end
+    OutboxTransitionOut { allowed: true, next_state: in.target_state, next_revision: in.current_revision + 1i64, reason: "ok" }
+end
+
+# ==============================================================================
+# 7. Spec Helpers & Property Predicates for `faric test`
+# ==============================================================================
+
+export pure fn spec_quota_reserved(is_rr: Bool, c_q: Int64, g_q: Int64) -> Bool
+    let out: QuotaOut = eval_quota(QuotaIn {
+        is_receipt_or_refusal: is_rr, contact_queued: c_q, contact_cap: 100i64,
+        contact_reserved: 10i64, global_queued: g_q, global_cap: 1000i64, global_reserved: 100i64,
+    })
+    out.allowed
+end
+
+export pure fn spec_backoff_delay(attempt: Int64, now_s: Int64, exp_s: Int64, jitter_bps: Int64) -> Int64
+    let out: RetryBackoffOut = eval_retry_backoff(RetryBackoffIn {
+        attempt: attempt, now_sec: now_s, expires_at_sec: exp_s,
+        min_backoff_sec: 60i64, max_backoff_sec: 3600i64, jitter_bps: jitter_bps,
+        delivery_uncertain: false, key_revoked_or_needs_repin: false,
+        clock_rollback_detected: false, route_disabled: false,
+    })
+    if out.should_retry then out.delay_sec else -1i64 end
+end
+
+export pure fn spec_profile_route_is(prof: Utf8<0, 64>, act: Utf8<0, 32>, auto_resp: Bool, want_target: Utf8<0, 64>) -> Bool
+    let out: ProfileRouteOut = eval_profile_route(ProfileRouteIn {
+        profile: prof, action: act, has_work_ref: true, has_forbidden_key: false,
+        has_contradictory_fields: false, has_required_bindings: true, has_artifact_digests: true,
+        has_raw_rows_or_command: false, separate_proposal_digest: true, predecessor_bound: true,
+        revision: 1i64, competing_revisions: false, auto_respond_requested: auto_resp,
+    })
+    out.route_target == want_target
+end
+
+export pure fn spec_key_trust_is(op: Utf8<0, 32>, role: Utf8<0, 16>, key_state: Utf8<0, 16>, revoked: Bool, fresh_age: Int64, verified_before: Bool, want_action: Utf8<0, 32>) -> Bool
+    let kg: Int64 = if key_state == "active" then 2i64 else 1i64 end
+    let out: KeyTrustOut = eval_key_trust(KeyTrustIn {
+        operation: op, role: role, key_gen: kg, active_gen: 2i64,
+        rollback_checkpoint_gen: 1i64, key_known: true, key_revoked: revoked,
+        key_locked: false, key_state: key_state, rotation_confirmed: true,
+        verified_before_cutoff: verified_before, now_sec: 1000i64,
+        activated_at_sec: 100i64, retired_at_sec: 900i64, grace_until_sec: 1200i64,
+        last_trust_refresh_sec: 1000i64 - fresh_age, max_trust_age_sec: 300i64,
+        require_fresh_trust: true, needs_repin: false,
+    })
+    out.action == want_action
+end
+
+export pure fn spec_admission_outcome_is(enabled: Bool, env_bytes: Int64, same_id: Bool, same_dig: Bool, now_s: Int64, exp_s: Int64, want_outcome: Utf8<0, 32>, want_reason: Utf8<0, 64>) -> Bool
+    let cfg: PilotConfig = default_pilot_config()
+    let kt: KeyTrustIn = KeyTrustIn {
+        operation: "deposit", role: "sender", key_gen: 1i64, active_gen: 1i64,
+        rollback_checkpoint_gen: 0i64, key_known: true, key_revoked: false,
+        key_locked: false, key_state: "active", rotation_confirmed: true,
+        verified_before_cutoff: false, now_sec: now_s, activated_at_sec: 100i64,
+        retired_at_sec: 0i64, grace_until_sec: 0i64, last_trust_refresh_sec: now_s - 10i64,
+        max_trust_age_sec: cfg.max_trust_age_sec, require_fresh_trust: true, needs_repin: false,
+    }
+    let out: AdmissionOut = eval_admission(AdmissionIn {
+        service_enabled: enabled, envelope_bytes: env_bytes, max_envelope_bytes: cfg.max_envelope_bytes,
+        invitation_bytes: 512i64, schema_valid: true, recipient_match: true,
+        sender_pinned: true, signature_valid: true, same_id_exists: same_id,
+        same_digest_matches: same_dig, already_replayed: false,
+        created_at_sec: 1000i64, expires_at_sec: exp_s, now_sec: now_s,
+        max_ttl_sec: cfg.max_ttl_sec, max_clock_skew_sec: cfg.max_clock_skew_sec,
+        clock_rollback_detected: false, sender_trust: kt, check_recipient_key: false, recipient_trust: kt,
+        quota: QuotaIn {
+            is_receipt_or_refusal: false, contact_queued: 0i64, contact_cap: cfg.contact_cap,
+            contact_reserved: cfg.contact_reserved, global_queued: 0i64,
+            global_cap: cfg.global_cap, global_reserved: cfg.global_reserved,
+        },
+    })
+    out.outcome == want_outcome && out.reason == want_reason
+end
+
+export pure fn spec_reply_ok(orig_prof: Utf8<0, 64>, addr_id: Utf8<0, 64>, resp_id: Utf8<0, 64>, parent_exp: Int64, reply_exp: Int64, auto_trig: Bool) -> Bool
+    let out: ReplyEligibilityOut = eval_reply_eligibility(ReplyEligibilityIn {
+        original_profile: orig_prof, addressed_recipient_id: addr_id, responder_id: resp_id,
+        reply_route_mapped_locally: true, reply_policy_enabled: true, operator_approved: true,
+        sender_key_active: true, now_sec: 1100i64, parent_expires_at_sec: parent_exp,
+        reply_expires_at_sec: reply_exp, is_auto_triggered: auto_trig,
+    })
+    out.eligible
+end
+
+export pure fn spec_cas_transition_ok(cur: Utf8<0, 32>, tgt: Utf8<0, 32>, exp_rev: Int64, cur_rev: Int64, human: Bool) -> Bool
+    let out: DecisionTransitionOut = eval_decision_transition(DecisionTransitionIn {
+        current_state: cur, target_state: tgt, expected_revision: exp_rev,
+        current_revision: cur_rev, request_id: "req-1", last_request_id: "",
+        actor_is_human: human, service_enabled: true, review_only_mode: false,
+        key_revoked_or_untrusted: false, needs_trust_refresh: false, key_locked: false,
+        now_sec: 1000i64, expires_at_sec: 2000i64, duplicate_logical_request: false,
+        has_operation_binding: true, has_reply_intent: true,
+    })
+    out.allowed
+end
+
+export pure fn spec_posta_policy_smoke(seed: Int64) -> Bool
+    let cfg: PilotConfig = default_pilot_config()
+    let adm_ok: Bool = spec_admission_outcome_is(true, 2048i64, false, false, 1100i64, 87400i64, "admit", "ok")
+    let rep_ok: Bool = spec_reply_ok("reproduce.v1", "bob", "bob", 5000i64, 4000i64, false)
+    let exp_ok: EffectiveExpiryOut = eval_effective_expiry(5000i64, 4200i64, 4800i64, 0i64, 5000i64)
+    let ob_ok: OutboxTransitionOut = eval_outbox_transition(OutboxTransitionIn {
+        current_state: "queued", target_state: "transferring", expected_revision: 0i64,
+        current_revision: 0i64, key_blocked: false, now_sec: 1100i64, expires_at_sec: 5000i64,
+    })
+    let rot_ok: RotationTransitionOut = eval_rotation_transition(RotationTransitionIn {
+        current_gen: 0i64, next_gen: 1i64, rollback_checkpoint_gen: 0i64,
+        fingerprints_distinct: true, proof_old_valid: true, proof_new_valid: true,
+        signing_material_valid: true, encryption_material_valid: true, operator_confirmed: true,
+        activation_sec: 1000i64, retirement_sec: 2000i64, grace_until_sec: 2600i64,
+    })
+    seed >= 0i64 && cfg.max_envelope_bytes == 65536i64 && adm_ok && rep_ok && exp_ok.valid && exp_ok.effective_expires_at_sec == 4200i64 && ob_ok.allowed && rot_ok.allowed
+end
+
+export pure fn prop_backoff_bounded_and_stops_at_expiry(attempt: Int64, jitter: Int64) -> Bool
+    let out_live: RetryBackoffOut = eval_retry_backoff(RetryBackoffIn {
+        attempt: attempt, now_sec: 1000i64, expires_at_sec: 10000i64,
+        min_backoff_sec: 60i64, max_backoff_sec: 3600i64, jitter_bps: jitter,
+        delivery_uncertain: false, key_revoked_or_needs_repin: false,
+        clock_rollback_detected: false, route_disabled: false,
+    })
+    let live_ok: Bool = out_live.should_retry && out_live.delay_sec >= 60i64 && out_live.delay_sec <= 3600i64 && out_live.next_retry_sec < 10000i64
+    let out_exp: RetryBackoffOut = eval_retry_backoff(RetryBackoffIn {
+        attempt: attempt, now_sec: 1000i64, expires_at_sec: 1030i64,
+        min_backoff_sec: 60i64, max_backoff_sec: 3600i64, jitter_bps: jitter,
+        delivery_uncertain: false, key_revoked_or_needs_repin: false,
+        clock_rollback_detected: false, route_disabled: false,
+    })
+    live_ok && !out_exp.should_retry
+end
+
+export pure fn prop_quota_headroom_invariant(q: Int64) -> Bool
+    let norm: QuotaOut = eval_quota(QuotaIn {
+        is_receipt_or_refusal: false, contact_queued: q, contact_cap: 100i64,
+        contact_reserved: 10i64, global_queued: q, global_cap: 1000i64, global_reserved: 100i64,
+    })
+    let rr: QuotaOut = eval_quota(QuotaIn {
+        is_receipt_or_refusal: true, contact_queued: q, contact_cap: 100i64,
+        contact_reserved: 10i64, global_queued: q, global_cap: 1000i64, global_reserved: 100i64,
+    })
+    let norm_want: Bool = q >= 0i64 && q < 90i64
+    let rr_want: Bool = q >= 0i64 && q < 100i64
+    norm.allowed == norm_want && rr.allowed == rr_want
+end
