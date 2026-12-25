@@ -1,7 +1,7 @@
 {
   "name": "cursor-nectere",
   "displayName": "Nectere",
-  "version": "2.5.3",
+  "version": "2.5.4",
   "description": "Run coordinated multi-agent swarms directly inside Cursor. Launch parallel specialist agents in one shared codebase without worktree sprawl, share single-flight builds and tests, adapt graphs mid-flight, and verify deliverables with independent cross-family reviewers.",
   "author": {
     "name": "Will Beebe"

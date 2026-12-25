@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nectere engineering: between two model calls</title>
-<meta name="description" content="How Nectere works: seventeen embedded models, the thinking loop and its eight questions, four-track Fari 5 calls, storage, shared checkouts, several machines, measurements and all 36 tools.">
+<meta name="description" content="How Nectere works: seventeen embedded models, the thinking loop and its eight questions, four-track Fari 5 calls, storage, shared checkouts, several machines, measurements and all 38 tools.">
 <meta name="theme-color" content="#002e28">
 <link rel="canonical" href="https://nectere.fyi/engineering.html">
 <link rel="icon" type="image/svg+xml" href="./favicon.svg">
@@ -28,7 +28,7 @@
 <header class="w eh split lean end">
 <h1>Between two model calls</h1>
 <div><p class="lede mut">Seventeen small models run in-process here, and none of them calls an LLM. Thread width follows file size, and all seventeen come to 365,486 bytes.</p>
-<nav class="jump" aria-label="On this page"><a href="#loop">Thinking loop</a><a href="#second-look">Second look</a><a href="#advisers">Advisers</a><a href="#four-track">Four-track calls</a><a href="#dwg-01">Planning</a><a href="#dwg-02">Storage</a><a href="#dwg-03">Shared checkout</a><a href="#dwg-04">Other machines</a><a href="#benchmarks">Measurements</a><a href="#mcp-tools">36 tools</a></nav></div>
+<nav class="jump" aria-label="On this page"><a href="#loop">Thinking loop</a><a href="#second-look">Second look</a><a href="#advisers">Advisers</a><a href="#four-track">Four-track calls</a><a href="#dwg-01">Planning</a><a href="#dwg-02">Storage</a><a href="#dwg-03">Shared checkout</a><a href="#dwg-04">Other machines</a><a href="#benchmarks">Measurements</a><a href="#mcp-tools">38 tools</a></nav></div>
 </header>
 <section id="models" aria-label="The seventeen models">
 <figure class="fig">
@@ -357,7 +357,7 @@ make check-fari5</code></pre>
 </section>
 
 <section class="sec raise" id="mcp-tools">
-<h2>All 36 tools</h2>
+<h2>All 38 tools</h2>
 <p class="lede mut">Every <code>nex_*</code> tool the MCP server registers, with the first line of its own description.</p>
 <h3 class="gap">Swarms, workers and tasks (10)</h3>
 <ul class="tools">
@@ -389,7 +389,7 @@ make check-fari5</code></pre>
 <li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/mcp/tools.go#L1353"><code>nex_proof_export</code></a><p>Read-only offline-verifiable V3 cryptographic proof export (TaskHandoffV3, V3AccordExportBundle, ProtocolV3EvidenceBundle, streaming/causal/epoch/threshold proofs).</p></li>
 <li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/mcp/tools.go#L1376"><code>nex_external_effect</code></a><p>Execute, inspect, and crash-reconcile capability-fenced external effects via AEAD Outbox (coordinator, actuator, or external_effects-scoped worker only).</p></li>
 </ul>
-<h3 class="gap">Messages, workspaces and other machines (12)</h3>
+<h3 class="gap">Messages, workspaces and other machines (14)</h3>
 <ul class="tools">
 <li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/mcp/tools.go#L1117"><code>nex_codex</code></a><p>Keep one immutable signed UTF-8 record (1–8192 B) per writer in a local in-memory Codex session (coordinator opens/closes; writers put; participants/coordinator get).</p></li>
 <li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/mcp/tools.go#L1130"><code>nex_fari</code></a><p>Exchange signed private Fari frames (fari/stream/v1) with an active swarm member (up to 4096 tokens/bytes per frame, 65536 tokens/stream, 2048 threads, 65536 frames/swarm).</p></li>
@@ -403,6 +403,8 @@ make check-fari5</code></pre>
 <li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/mcp/tools.go#L1508"><code>nex_swarm_join</code></a><p>List, join, or leave swarms hosted on remote Comlink peers over the composable mesh control plane.</p></li>
 <li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/mcp/tools.go#L1528"><code>nex_decision_eval</code></a><p>Run a bounded Beyond Decisions evaluation locally or over a Comlink decisions_api peer.</p></li>
 <li><a href="https://github.com/WillBeebe/nectere/blob/v2.5.2/internal/mcp/tools.go#L1546"><code>nex_compute</code></a><p>Interact with the local shared compute exchange over compute.sock (discover peers, quotes/profiles, balances, and run/fetch leased jobs).</p></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/main/internal/mcp/tools.go#L1572"><code>nex_inbox</code></a><p>List, inspect, or answer cross-swarm human questions with optimistic revision guards.</p></li>
+<li><a href="https://github.com/WillBeebe/nectere/blob/main/internal/mcp/tools.go#L1587"><code>nex_continuity</code></a><p>Read Memoria handoffs, manage wait_for_swarm_ids dependencies, and inspect read-only mesh capacity.</p></li>
 </ul>
 </section>
 </main>

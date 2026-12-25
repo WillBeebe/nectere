@@ -980,16 +980,29 @@ func TestPlacementPolicyModeA_AutoDispatchComlinkPathAndAIMDExemptions(t *testin
 		t.Fatalf("RemoteActiveTaskCount(peer-1) after ReportWork = %d, want 0", got)
 	}
 
-	// Also verify ClaimNextReady on w-rem succeeds while local "google" AIMD is still frozen & localActive saturated!
-	res, err := h.mgr.ClaimNextReady(ClaimTaskRequest{
-		SwarmID:      snap.SwarmID,
-		CallerConvID: wRem.ConversationID,
-	})
-	if err != nil {
-		t.Fatalf("ClaimNextReady(w-rem): %v", err)
-	}
-	if !res.Claimed || res.Task == nil || res.Task.Name != "t_light_next" {
-		t.Fatalf("ClaimNextReady(w-rem) = %+v, want t_light_next claimed despite local freeze", res)
+	// w-rem must get t_light_next while local "google" AIMD is still frozen and localActive saturated.
+	// ReportWork also starts an auto-dispatch pass, which may hand w-rem the task before this claim does.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		res, claimErr := h.mgr.ClaimNextReady(ClaimTaskRequest{
+			SwarmID:      snap.SwarmID,
+			CallerConvID: wRem.ConversationID,
+		})
+		cur, ok := h.mgr.GetSwarm(snap.SwarmID)
+		if !ok {
+			t.Fatal("GetSwarm after ClaimNextReady returned false")
+		}
+		light := cur.Tasks["t_light_next"]
+		if light.Status == TaskStatusActive {
+			if light.Assignee != "w-rem" {
+				t.Fatalf("t_light_next assigned to %q, want w-rem", light.Assignee)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("t_light_next = %+v, want active on w-rem despite local freeze (claim=%+v err=%v)", light, res, claimErr)
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 	if got := h.mgr.RemoteActiveTaskCount("peer-1"); got != 1 {
 		t.Fatalf("RemoteActiveTaskCount(peer-1) after ClaimNextReady = %d, want 1", got)

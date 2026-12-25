@@ -21,7 +21,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/difficulty"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
-	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training"
+	"github.com/WillBeebe/nectere/v2/internal/cogitamus/training/difficultytrain"
 )
 
 const (
@@ -42,7 +42,7 @@ type keyFilePayload struct {
 }
 
 type cliReport struct {
-	training.TrainReport
+	difficultytrain.TrainReport
 	LocalRuntimePath string `json:"local_runtime_path,omitempty"`
 	ManifestPath     string `json:"manifest_path,omitempty"`
 	ManifestSHA256   string `json:"manifest_sha256,omitempty"`
@@ -73,8 +73,8 @@ func run(args []string, stdout io.Writer) error {
 		signKeyPath  = fs.String("sign-key", "", "optional Ed25519 keyfile path to sign <runtime_dir>/manifest.json alongside -local-runtime")
 		keyID        = fs.String("key-id", "", "optional signer key_id slug for -sign-key")
 		expiresDays  = fs.Int("expires-days", defaultExpiresDays, "validity lifetime in days for signed runtime manifest")
-		seed         = fs.Uint64("seed", training.DefaultDifficultyTrainSeed, "deterministic training PRNG seed")
-		epochs       = fs.Int("epochs", training.DefaultDifficultyTrainEpochs, "training epochs")
+		seed         = fs.Uint64("seed", difficultytrain.DefaultDifficultyTrainSeed, "deterministic training PRNG seed")
+		epochs       = fs.Int("epochs", difficultytrain.DefaultDifficultyTrainEpochs, "training epochs")
 		verify       = fs.Bool("verify", false, "verify output bytes match deterministic training without writing")
 	)
 	if err := fs.Parse(args); err != nil {
@@ -103,19 +103,19 @@ func run(args []string, stdout io.Writer) error {
 		return fmt.Errorf("train-difficulty: -expires-days must be in [1,%d], got %d", maxExpiresDays, *expiresDays)
 	}
 
-	var samples []training.DifficultySample
+	var samples []difficultytrain.DifficultySample
 	if *bootstrap {
-		samples = append(samples, training.DefaultDifficultyBootstrapSamples()...)
+		samples = append(samples, difficultytrain.DefaultDifficultyBootstrapSamples()...)
 	}
 	if *jsonPath != "" {
-		extra, err := training.LoadDifficultySamplesFromJSON(*jsonPath)
+		extra, err := difficultytrain.LoadDifficultySamplesFromJSON(*jsonPath)
 		if err != nil {
 			return fmt.Errorf("train-difficulty: load json %q: %w", *jsonPath, err)
 		}
 		samples = append(samples, extra...)
 	}
 	if *dbPath != "" {
-		extra, err := training.LoadDifficultySamplesFromSQLite(*dbPath)
+		extra, err := difficultytrain.LoadDifficultySamplesFromSQLite(*dbPath)
 		if err != nil {
 			return fmt.Errorf("train-difficulty: load sqlite %q: %w", *dbPath, err)
 		}
@@ -125,7 +125,7 @@ func run(args []string, stdout io.Writer) error {
 		return errors.New("train-difficulty: 0 samples loaded (enable -bootstrap or pass -json/-db)")
 	}
 
-	raw, rep, err := training.TrainDifficultyModel(samples, training.DifficultyTrainConfig{
+	raw, rep, err := difficultytrain.TrainDifficultyModel(samples, difficultytrain.DifficultyTrainConfig{
 		Seed:   *seed,
 		Epochs: *epochs,
 	})

@@ -103,9 +103,13 @@ var toolPolicies = map[string]toolScopePolicy{
 	"nex_verify_run":      toolScopeCoord,
 	"nex_swarm_join":      toolScopeCoord,
 
-	// 3 hard-blocked tools
+	// 6 hard-blocked tools. nex_tool_discover lists plugins installed on this computer;
+	// nex_inbox and nex_continuity operate across all local swarms/repos and stay local-only until explicitly relay-scoped.
 	"nex_decision_eval":   toolScopeHardBlocked,
 	"nex_compute":         toolScopeHardBlocked,
+	"nex_tool_discover":   toolScopeHardBlocked,
+	"nex_inbox":           toolScopeHardBlocked,
+	"nex_continuity":      toolScopeHardBlocked,
 	mcp.DashboardLinkTool: toolScopeHardBlocked,
 }
 

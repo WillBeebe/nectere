@@ -219,8 +219,8 @@ func TestWave2Integration_CL2_CL3_CL4_FederationActionCardAndStyle3Engines(t *te
 		seen[d.Name] = true
 		delete(needTools, d.Name)
 	}
-	if len(defs) != 35 || len(seen) != 35 || len(needTools) != 0 {
-		t.Fatalf("MCP tools len=%d unique=%d want=35 missing=%v", len(defs), len(seen), needTools)
+	if len(defs) != 38 || len(seen) != 38 || len(needTools) != 0 {
+		t.Fatalf("MCP tools len=%d unique=%d want=38 missing=%v", len(defs), len(seen), needTools)
 	}
 	if reg, err := swarm.LoadAgentRegistry(filepath.Join("..", "..", "agents")); err != nil || reg.Len() != 43 {
 		t.Fatalf("LoadAgentRegistry: err=%v len=%d", err, reg.Len())

@@ -10,8 +10,8 @@ import (
 
 func TestScopes_AllToolsPlusDashboardLinkClassified(t *testing.T) {
 	baseDefs := mcp.ToolDefinitions()
-	if len(baseDefs) != 35 {
-		t.Fatalf("expected 35 canonical MCP tools, got %d", len(baseDefs))
+	if len(baseDefs) != 38 {
+		t.Fatalf("expected 38 canonical MCP tools, got %d", len(baseDefs))
 	}
 	appDefs := mcp.AppToolDefinitions()
 	if len(appDefs) != len(baseDefs)+1 {
@@ -42,8 +42,8 @@ func TestScopes_AllToolsPlusDashboardLinkClassified(t *testing.T) {
 	if len(seen) != len(appDefs) || len(seen) != len(toolPolicies) {
 		t.Fatalf("expected one policy per unique app tool, got %d tools and %d policies", len(seen), len(toolPolicies))
 	}
-	if readCount != 6 || actionCount != 2 || coordCount != 25 || blockedCount != 3 {
-		t.Fatalf("unexpected scope counts: read=%d action=%d coord=%d blocked=%d (want 6, 2, 25, 3)",
+	if readCount != 6 || actionCount != 2 || coordCount != 25 || blockedCount != 6 {
+		t.Fatalf("unexpected scope counts: read=%d action=%d coord=%d blocked=%d (want 6, 2, 25, 6)",
 			readCount, actionCount, coordCount, blockedCount)
 	}
 }
@@ -82,11 +82,11 @@ func TestFilterToolsForScopes(t *testing.T) {
 	}
 
 	coordOnly := FilterToolsForScopes(all, []string{ScopeCoord})
-	if len(coordOnly) != len(all)-3 {
-		t.Fatalf("mcp:coord should exclude exactly 3 hard-blocked tools, got %d", len(coordOnly))
+	if len(coordOnly) != len(all)-6 {
+		t.Fatalf("mcp:coord should exclude exactly 6 hard-blocked tools, got %d", len(coordOnly))
 	}
 	for _, td := range coordOnly {
-		if td.Name == "nex_decision_eval" || td.Name == "nex_compute" || td.Name == "nex_dashboard_link" {
+		if td.Name == "nex_decision_eval" || td.Name == "nex_compute" || td.Name == "nex_tool_discover" || td.Name == "nex_inbox" || td.Name == "nex_continuity" || td.Name == "nex_dashboard_link" {
 			t.Fatalf("hard-blocked tool %q leaked into FilterToolsForScopes", td.Name)
 		}
 	}
@@ -105,7 +105,7 @@ func TestAuthorizeToolCall(t *testing.T) {
 		"nex_accord_promote", "nex_external_effect", "nex_budget_transfer", "nex_steer",
 		"nex_verify_run", "nex_swarm_join", "nex_codex", "nex_fari", "nex_scriptum",
 	}
-	hardBlocked := []string{"nex_decision_eval", "nex_compute", "nex_dashboard_link"}
+	hardBlocked := []string{"nex_decision_eval", "nex_compute", "nex_tool_discover", "nex_inbox", "nex_continuity", "nex_dashboard_link"}
 
 	for _, name := range fullRead {
 		if err := AuthorizeToolCall([]string{ScopeRead}, name, nil); err != nil {

@@ -1,6 +1,6 @@
 # Specialist Agents (`43` Shipped), Starting Roles, Protocol Discipline & Kernel Enforcement
 
-Operational specialist reference supporting [SKILL.md](../SKILL.md). The packaged inventory covers `6` core agents + `27` specialist LLM agents + `10` zero-token exec agents = **`43` shipped agents** (`NC-1..NC-4`, `NX-1..NX-6`, `CL-1..CL-4`, `35` MCP tools, and all P0 safety/liveness fixes live). The per-entry default role, support status, signed-extension badge and fallback are authoritative in `docs/agent-catalog.md`, which `TestAgentCatalog_MatchesShippedRegistry` checks against `AgentRegistry`.
+Operational specialist reference supporting [SKILL.md](../SKILL.md). The packaged inventory covers `6` core agents + `27` specialist LLM agents + `10` zero-token exec agents = **`43` shipped agents** (`NC-1..NC-4`, `NX-1..NX-6`, `CL-1..CL-4`, `36` MCP tools, and all P0 safety/liveness fixes live). The per-entry default role, support status, signed-extension badge and fallback are authoritative in `docs/agent-catalog.md`, which `TestAgentCatalog_MatchesShippedRegistry` checks against `AgentRegistry`.
 
 > **Baseline Context:** Across 144 historical local swarms (`838` tasks, `1,050` members), `99.23%` (`899/906`) of non-coordinators spawned as generic `nexum-worker` or `nexum-verifier`, resulting in `77.0%` member idle time, `51.28x` storage amplification, `268` MCP schema errors, and `0/838` `specification_defect_reported` / `0/51` `interface_reservation` / `0/51` `promote_to_parent` usage.
 >

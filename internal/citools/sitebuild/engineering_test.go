@@ -230,8 +230,8 @@ func TestEngineeringAll35MCPToolsDocumented(t *testing.T) {
 	for _, m := range mcpToolRe.FindAllStringSubmatch(string(toolsBytes), -1) {
 		reg[m[1]] = true
 	}
-	if len(reg) != 36 {
-		t.Fatalf("registered MCP tool count = %d, want 36", len(reg))
+	if len(reg) != 38 {
+		t.Fatalf("registered MCP tool count = %d, want 38", len(reg))
 	}
 	var names []string
 	for name := range reg {

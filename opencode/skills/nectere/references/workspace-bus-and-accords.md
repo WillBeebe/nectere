@@ -62,9 +62,9 @@ Coordinates concurrent sessions in the same repository (sibling `/nectere` swarm
   - **Raft / HotStuff BFT Go Engine APIs:** `nex_swarm_init` accepts `protocol_version` (`2` | `3`) and `consensus_mode` (`"single"` | `"majority"` Raft | `"bft"` HotStuff BFT, `authority_members`, `threshold_t`, `threshold_n`). `EpochCommit` anchoring requires authority-held Ed25519 signers through the Go engine API (`AnchorSwarmStreamingWorkReport`, `AnchorSwarmProtocolV3Transcript`, `AnchorSwarmTwoPhaseThresholdAccord`).
 - **Two-stage promotion & Proof Export:** `nex_accord_promote` promotes a decided Stage-1 public brainstorm Accord into a fixed-option Stage-2 Accord (default `privacy: "sealed_paillier"`), committing Stage-1 lineage into Stage-2 `PolicyHash` (`source_gate_id`, `target_gate_id`, `top_k`, `option_ids`, `derive_from_tasks`, `carry_guards=true`, `privacy="sealed_paillier"`). Export v2+v3 proofs anytime via `nex_proof_export(task_names=[...], accord_gate_ids=[...], include_children=true, include_v3_proofs=true)`.
 
-## Extended MCP Tools (`35` Total Across Core, Wave-2 & Protocol Surfaces)
+## Extended MCP Tools (`36` Total Across Core, Wave-2 & Protocol Surfaces)
 
-The full `nectere` MCP server exports **`35` `nex_*` tools** (`ToolDefinitions()`), filterable per role via `NECTERE_MCP_PROFILE=worker|verifier|coordinator|all` (default `all`). Highlighted Wave-2 & protocol tools:
+The full `nectere` MCP server exports **`36` `nex_*` tools** (`ToolDefinitions()`), filterable per role via `NECTERE_MCP_PROFILE=worker|verifier|coordinator|all` (default `all`). Highlighted Wave-2 & protocol tools:
 
 | Tool | Role & Access Gate | Purpose & Key Parameters |
 | --- | --- | --- |
