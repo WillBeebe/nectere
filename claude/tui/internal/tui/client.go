@@ -411,11 +411,11 @@ func loadHMACKey(dataDir string, rt *RuntimeInfo) string {
 		}
 	}
 	if rt != nil {
+		// SECURITY: the key is no longer published in runtime.json. Prefer the
+		// persisted 0600 key file; fall back to an in-memory value only (never
+		// to the worker-distributed sidecar token).
 		if k := strings.TrimSpace(rt.HMACKey); k != "" {
 			return k
-		}
-		if tok := strings.TrimSpace(rt.Token); tok != "" {
-			return tok
 		}
 	}
 	return ""

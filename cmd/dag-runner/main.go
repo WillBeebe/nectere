@@ -886,12 +886,17 @@ func main() {
 		Token:                  token,
 		PreviousToken:          prevToken,
 		PreviousTokenExpiresAt: prevExpiresAt,
-		HMACKey:                hmacKey,
 		Host:                   host,
 		PID:                    os.Getpid(),
 		PIDNamespaced:          os.Getpid() <= 2,
 		StartedAt:              now,
 	}
+	// SECURITY: the daemon HMAC key is deliberately NOT written to runtime.json.
+	// runtime.json lives in the plugin data directory, which every spawned
+	// worker can read, and the sidecar token in the same file is already a
+	// bearer credential handed to every worker. Publishing the HMAC key there
+	// would let any worker sign requests as another member. The key lives in
+	// the separate 0600 file <data_dir>/hmac.key.
 	rtBytes, err := json.MarshalIndent(rt, "", "  ")
 	if err != nil {
 		log.Fatalf("marshal runtime.json: %v", err)

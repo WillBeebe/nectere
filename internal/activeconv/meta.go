@@ -91,13 +91,37 @@ type RuntimeInfo struct {
 	Token                  string    `json:"token"`
 	PreviousToken          string    `json:"previous_token,omitempty"`
 	PreviousTokenExpiresAt time.Time `json:"previous_token_expires_at,omitempty"`
-	HMACKey                string    `json:"hmac_key,omitempty"`
-	Host                   string    `json:"host,omitempty"`
-	PID                    int       `json:"pid"`
-	PIDNamespaced          bool      `json:"pid_namespaced,omitempty"`
-	StartedAt              time.Time `json:"started_at"`
+	// HMACKey is the daemon caller-signing secret.
+	//
+	// SECURITY: this field is NEVER written to runtime.json. runtime.json is a
+	// worker-readable file: every spawned worker can read the plugin data
+	// directory, and the sidecar token in the same file is handed to every
+	// worker as a bearer credential. Publishing the HMAC key there made
+	// "sign a request as any member of the swarm" available to every worker.
+	//
+	// The key is read from the separate 0600 file at <data_dir>/hmac.key (see
+	// LoadOrCreateHMACKey). This field is retained only so that a daemon
+	// process can pass the key in memory, and so that an old runtime.json
+	// written before this change is still understood when read from a trusted
+	// (non-worker) location.
+	HMACKey       string    `json:"hmac_key,omitempty"`
+	Host          string    `json:"host,omitempty"`
+	PID           int       `json:"pid"`
+	PIDNamespaced bool      `json:"pid_namespaced,omitempty"`
+	StartedAt     time.Time `json:"started_at"`
 }
 
+// EffectiveHMACKey returns the caller-signing secret to use.
+//
+// SECURITY: the sidecar token is NOT a valid substitute for the HMAC key. The
+// sidecar token is a bearer credential distributed to EVERY worker, so falling
+// back to it would let any worker forge a caller stamp (or a member header)
+// for any other member of the swarm.
+//
+// The token fallback is retained ONLY for the single-daemon bootstrap case
+// where no persisted HMAC key file exists yet (LoadOrCreateHMACKey failure
+// fallback in cmd/dag-runner). Callers that need a strict guarantee must check
+// HMACKey directly.
 func (r *RuntimeInfo) EffectiveHMACKey() string {
 	if r == nil {
 		return ""
@@ -176,6 +200,40 @@ func RuntimePaths() []string {
 		paths = addCleanUniquePath(paths, p)
 	}
 	return appendFallbackDataFilePaths(paths, "runtime.json")
+}
+
+// HMACKeyDataDirs returns candidate directories that may hold the persisted
+// caller-signing key, in the same priority order as RuntimePaths.
+//
+// The key lives in a 0600 file inside the daemon's own data directory
+// (<data_dir>/hmac.key), NOT in runtime.json, because runtime.json is
+// readable by every spawned worker.
+func HMACKeyDataDirs() []string {
+	var dirs []string
+	for _, key := range []string{"NECTERE_DATA_DIR", "PLUGIN_DATA", "ANTIGRAVITY_EXECUTABLE_DATA_DIR"} {
+		if d := strings.TrimSpace(os.Getenv(key)); d != "" {
+			dirs = addCleanUniquePath(dirs, d)
+		}
+	}
+	for _, p := range envDataFilePaths("runtime.json") {
+		dirs = addCleanUniquePath(dirs, filepath.Dir(p))
+	}
+	return dirs
+}
+
+// LoadHMACKeyFromSearchPaths searches the standard data directories for the
+// persisted caller-signing key and returns the first one found.
+//
+// Returns "" when no key file exists (for example before the daemon has
+// created one, or when running against a daemon that uses the legacy
+// token-as-key bootstrap).
+func LoadHMACKeyFromSearchPaths() string {
+	for _, dir := range HMACKeyDataDirs() {
+		if key := LoadPersistedHMACKey(dir); key != "" {
+			return key
+		}
+	}
+	return ""
 }
 
 // ActiveConvsPaths returns candidate active_convs.json locations for fast-path hook checks.
@@ -1014,6 +1072,49 @@ func readHMACKey(path string) (string, error) {
 		return "", fmt.Errorf("invalid hmac key %q: expected at least 32 bytes after trimming whitespace", path)
 	}
 	return key, nil
+}
+
+// HMACKeyFileNames lists the accepted file names for the persisted caller-signing key.
+var HMACKeyFileNames = []string{"hmac.key", "hmac_key"}
+
+// LoadPersistedHMACKey reads the daemon caller-signing key from the 0600 key
+// file inside dir.
+//
+// SECURITY: this replaces reading the key out of runtime.json. runtime.json
+// lives in the plugin data directory that every spawned worker can read, so
+// publishing the HMAC key there handed every worker the ability to sign a
+// request as any member of the swarm. The key file is written 0600 inside the
+// daemon's own data directory.
+//
+// Returns "" when no key file exists.
+func LoadPersistedHMACKey(dir string) string {
+	dir = strings.TrimSpace(dir)
+	if dir == "" {
+		return ""
+	}
+	for _, name := range HMACKeyFileNames {
+		key, err := readHMACKey(filepath.Join(dir, name))
+		if err == nil {
+			return key
+		}
+	}
+	return ""
+}
+
+// ResolveHMACKey returns the caller-signing key for a runtime, preferring the
+// persisted 0600 key file over any value embedded in the RuntimeInfo.
+//
+// Callers that must sign caller stamps or member headers use this instead of
+// RuntimeInfo.EffectiveHMACKey so that they never silently fall back to the
+// worker-distributed sidecar token.
+func ResolveHMACKey(rt *RuntimeInfo, dataDir string) string {
+	if key := LoadPersistedHMACKey(dataDir); key != "" {
+		return key
+	}
+	if rt == nil {
+		return ""
+	}
+	return strings.TrimSpace(rt.HMACKey)
 }
 
 // RotateRuntimeTokens computes PreviousToken and 60s grace expiry from prior RuntimeInfo.
