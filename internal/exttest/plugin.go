@@ -61,7 +61,7 @@ func PluginWithOverlay(t *testing.T, host string, sources map[string]string) str
 	write(overlay, extension.Format(map[string]any{"Replace": files}))
 	build := func(dest, pkg string) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
 		cmd := exec.CommandContext(ctx, "go", "build", "-overlay", overlay, "-o", dest, pkg)
 		cmd.Dir = repo

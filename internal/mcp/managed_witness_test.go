@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/eventum/reviewwatch"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/exttest"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
@@ -85,6 +86,13 @@ func launchPackagedDaemon(t *testing.T, root, dir string, liveTurnLoop bool) (*p
 			data, err := os.ReadFile(filepath.Join(dir, "runtime.json"))
 			var rt mcp.RuntimeInfo
 			if err == nil && json.Unmarshal(data, &rt) == nil && rt.PID == cmd.Process.Pid && rt.Port > 0 {
+				if rt.HMACKey != "" {
+					t.Fatal("runtime.json must not publish the caller-signing key")
+				}
+				// Sign as trusted clients do: with the key from the 0600 key file.
+				if rt.HMACKey = activeconv.LoadPersistedHMACKey(dir); rt.HMACKey == "" {
+					t.Fatal("dag-runner did not persist its caller-signing key")
+				}
 				return &packagedDaemon{rt}, stop
 			}
 		}
