@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
 
+	sdkexthelper "github.com/WillBeebe/nectere/sdk/exthelper"
 	"github.com/WillBeebe/nectere/v2/exthelper"
+	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 )
 
 type echo struct{}
@@ -59,5 +62,107 @@ func TestSubprocessEnv(t *testing.T) {
 	in := []string{"PATH=/bin", "NECTERE_EXEC_AUTH_ENVELOPE=x", "nectere_exec_token=y", "ANTIGRAVITY_CSRF_TOKEN=z"}
 	if got := exthelper.SubprocessEnv(in); !slices.Equal(got, []string{"PATH=/bin"}) {
 		t.Fatalf("unexpected child environment %q", got)
+	}
+}
+
+type versionedEcho struct{ echo }
+
+func (versionedEcho) HelperVersion() string { return "9.8.7" }
+
+func TestShimTypeIdentityAndHostVersionSeparation(t *testing.T) {
+	// Concrete type identity across exthelper, activeconv, and sdk/exthelper.
+	if reflect.TypeFor[exthelper.ExecAuthEnvelope]() != reflect.TypeFor[sdkexthelper.ExecAuthEnvelope]() ||
+		reflect.TypeFor[activeconv.ExecAuthEnvelope]() != reflect.TypeFor[sdkexthelper.ExecAuthEnvelope]() ||
+		reflect.TypeFor[exthelper.TurnRequest]() != reflect.TypeFor[sdkexthelper.TurnRequest]() ||
+		reflect.TypeFor[exthelper.TurnResponse]() != reflect.TypeFor[sdkexthelper.TurnResponse]() ||
+		reflect.TypeFor[exthelper.IncomingMessage]() != reflect.TypeFor[sdkexthelper.IncomingMessage]() ||
+		reflect.TypeFor[exthelper.OutgoingMessage]() != reflect.TypeFor[sdkexthelper.OutgoingMessage]() ||
+		reflect.TypeFor[exthelper.Runner]() != reflect.TypeFor[sdkexthelper.Runner]() ||
+		reflect.TypeFor[exthelper.HTTPClient]() != reflect.TypeFor[sdkexthelper.HTTPClient]() ||
+		reflect.TypeFor[exthelper.MCPContentBlock]() != reflect.TypeFor[sdkexthelper.MCPContentBlock]() ||
+		reflect.TypeFor[exthelper.MCPCallResult]() != reflect.TypeFor[sdkexthelper.MCPCallResult]() {
+		t.Fatal("forwarding shim broke concrete type identity with sdk/exthelper")
+	}
+
+	var sdkEng sdkexthelper.Engine = echo{}
+	var legacyEng exthelper.Engine = sdkEng
+	if legacyEng.Name() != "echo" {
+		t.Fatalf("unexpected Engine Name: %q", legacyEng.Name())
+	}
+
+	// Host RunCLI preserves activeconv.BinaryVersion for --version while
+	// reporting sdk_version and host_version distinctly in --version-json.
+	var out, errBuf bytes.Buffer
+	if code := exthelper.RunCLI("nectere-echo", echo{}, []string{"--version"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("--version exit %d: %s", code, errBuf.String())
+	}
+	if got := strings.TrimSpace(out.String()); got != "nectere-echo "+activeconv.BinaryVersion {
+		t.Fatalf("--version = %q, want %q", got, "nectere-echo "+activeconv.BinaryVersion)
+	}
+
+	out.Reset()
+	if code := exthelper.RunCLI("nectere-echo", echo{}, []string{"--version-json"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("--version-json exit %d: %s", code, errBuf.String())
+	}
+	var vi sdkexthelper.VersionInfo
+	if err := json.Unmarshal(out.Bytes(), &vi); err != nil {
+		t.Fatalf("decode --version-json: %v", err)
+	}
+	if vi.HostVersion != activeconv.BinaryVersion || vi.SDKVersion != sdkexthelper.EffectiveSDKVersion() || vi.HelperVersion != "" {
+		t.Fatalf("expected separate host (%q) and sdk (%q) versions, got %+v", activeconv.BinaryVersion, sdkexthelper.EffectiveSDKVersion(), vi)
+	}
+
+	// VersionedEngine reports its own HelperVersion distinctly from SDK and host versions.
+	out.Reset()
+	if code := exthelper.RunCLI("nectere-echo", versionedEcho{}, []string{"--version"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("versioned --version exit %d: %s", code, errBuf.String())
+	}
+	if got := strings.TrimSpace(out.String()); got != "nectere-echo 9.8.7" {
+		t.Fatalf("versioned --version = %q, want %q", got, "nectere-echo 9.8.7")
+	}
+	out.Reset()
+	if code := exthelper.RunCLI("nectere-echo", versionedEcho{}, []string{"--version-json"}, strings.NewReader(""), &out, &errBuf); code != 0 {
+		t.Fatalf("versioned --version-json exit %d: %s", code, errBuf.String())
+	}
+	vi = sdkexthelper.VersionInfo{}
+	if err := json.Unmarshal(out.Bytes(), &vi); err != nil {
+		t.Fatalf("decode versioned --version-json: %v", err)
+	}
+	if vi.HelperVersion != "9.8.7" || vi.HostVersion != activeconv.BinaryVersion || vi.SDKVersion != sdkexthelper.EffectiveSDKVersion() {
+		t.Fatalf("expected distinct helper/host/sdk versions, got %+v", vi)
+	}
+
+	// Envelope round-trip across activeconv and exthelper without type conversion.
+	orig := exthelper.ExecAuthEnvelope{
+		SidecarURL: "http://127.0.0.1:18765/",
+		ExecToken:  "tok-abc",
+		SwarmID:    "swm-1",
+		MemberName: "m-1",
+		Role:       "verifier",
+		PublicID:   "pub-1",
+	}
+	encoded, err := activeconv.MarshalExecAuthEnvelope(orig)
+	if err != nil {
+		t.Fatalf("MarshalExecAuthEnvelope: %v", err)
+	}
+	parsed, err := activeconv.ParseExecAuthEnvelope([]byte(encoded))
+	if err != nil {
+		t.Fatalf("ParseExecAuthEnvelope: %v", err)
+	}
+	if parsed.SidecarURL != "http://127.0.0.1:18765" || parsed.ConversationID != "exec:swm-1:m-1" {
+		t.Fatalf("unexpected parsed envelope: %+v", parsed)
+	}
+
+	// Error identity preserved across shim boundary.
+	_, err = exthelper.NewHTTPClient(exthelper.ExecAuthEnvelope{
+		SidecarURL: "https://remote.example.com",
+		ExecToken:  "tok",
+		SwarmID:    "s",
+		MemberName: "m",
+		Role:       "r",
+		PublicID:   "p",
+	})
+	if !errors.Is(err, activeconv.ErrInvalidExecAuthEnvelope) || !errors.Is(err, sdkexthelper.ErrInvalidExecAuthEnvelope) {
+		t.Fatalf("expected ErrInvalidExecAuthEnvelope identity across shim, got %v", err)
 	}
 }

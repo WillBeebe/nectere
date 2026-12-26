@@ -1,5 +1,4 @@
-// Package exttest builds disposable signed plugins for integration tests.
-package exttest
+package main
 
 import (
 	"context"
@@ -16,17 +15,10 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/extension"
 )
 
-// Plugin builds the requested host command and its companion helpers. The
-// overlay pins a fresh public key in this test binary only. No runtime option
-// can substitute trust roots in a distributed installation.
-func Plugin(t *testing.T, host string) string {
-	t.Helper()
-	return PluginWithOverlay(t, host, nil)
-}
-
-// PluginWithOverlay compiles additional or replacement Go sources into the
-// disposable plugin. Keys are repository-relative paths, values are Go source.
-func PluginWithOverlay(t *testing.T, host string, sources map[string]string) string {
+// buildIsolatedMulticallPlugin compiles cmd/nectere-exec with an ephemeral
+// extension trust root and two minimal signed fake helper binaries so host tests
+// verify external binary signing and delegation without requiring nectere-extensions.
+func buildIsolatedMulticallPlugin(t *testing.T) string {
 	t.Helper()
 	root, scratch := t.TempDir(), t.TempDir()
 	repo, err := filepath.Abs("../..")
@@ -48,23 +40,20 @@ func PluginWithOverlay(t *testing.T, host string, sources map[string]string) str
 	}
 	original, replacement := filepath.Join(repo, "internal/extension/key.go"), filepath.Join(scratch, "key.go")
 	write(replacement, fmt.Appendf(nil, "package extension\nconst PublicKey = \"%x\"\n", pub))
-	files := map[string]string{original: replacement}
-	for path, source := range sources {
-		target := filepath.Join(repo, path)
-		if !filepath.IsLocal(path) || files[target] != "" {
-			t.Fatalf("invalid plugin overlay path %q", path)
-		}
-		files[target] = filepath.Join(scratch, "src", path)
-		write(files[target], []byte(source))
-	}
 	overlay := filepath.Join(scratch, "overlay.json")
-	write(overlay, extension.Format(map[string]any{"Replace": files}))
-	build := func(dest, pkg string) {
+	write(overlay, extension.Format(map[string]any{"Replace": map[string]string{original: replacement}}))
+
+	buildCmd := func(dir, dest, pkg string, useOverlay bool) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "go", "build", "-overlay", overlay, "-o", dest, pkg)
-		cmd.Dir = repo
+		args := []string{"build"}
+		if useOverlay {
+			args = append(args, "-overlay", overlay)
+		}
+		args = append(args, "-o", dest, pkg)
+		cmd := exec.CommandContext(ctx, "go", args...)
+		cmd.Dir = dir
 		if out, err := cmd.CombinedOutput(); err != nil {
 			t.Fatalf("build %s: %v %s", pkg, err, out)
 		}
@@ -72,20 +61,13 @@ func PluginWithOverlay(t *testing.T, host string, sources map[string]string) str
 			t.Fatalf("chmod %s: %v", dest, err)
 		}
 	}
-	hostPath := filepath.Join(root, "bin", host)
-	if host == "dag-runner" {
-		hostPath = filepath.Join(root, "sidecars/dag_runner", host)
-	}
-	build(hostPath, "./cmd/"+host)
+	buildCmd(repo, filepath.Join(root, "bin", "nectere-exec"), "./cmd/nectere-exec", true)
 
 	var dirs []string
-	for _, helper := range []struct{ name, cmd string }{
-		{"zero-token-gate-witness", "nectere-gate-witness"},
-		{"throughput-pacer-daemon", "nectere-pacer"},
+	for _, helper := range []struct{ name, cmd, agentName string }{
+		{"zero-token-gate-witness", "nectere-gate-witness", "zero-token-gate-witness"},
+		{"throughput-pacer-daemon", "nectere-pacer", "throughput-pacer-daemon"},
 	} {
-		if host == "dag-runner" && helper.cmd == "nectere-pacer" {
-			continue
-		}
 		dir := filepath.Join(scratch, helper.name)
 		entry := "agents/" + helper.name + "/agent.json"
 		desc, err := os.ReadFile(filepath.Join(repo, entry))
@@ -94,8 +76,32 @@ func PluginWithOverlay(t *testing.T, host string, sources map[string]string) str
 		}
 		write(filepath.Join(dir, entry), desc)
 		write(filepath.Join(root, "sidecars/dag_runner/executable-agents", helper.name, "agent.json"), desc)
+
+		srcDir := filepath.Join(scratch, "fake-"+helper.cmd)
+		write(filepath.Join(srcDir, "main.go"), []byte(fmt.Sprintf(`package main
+
+import (
+	"context"
+	"os"
+
+	"github.com/WillBeebe/nectere/v2/exthelper"
+)
+
+type fakeEngine struct{}
+
+func (fakeEngine) Name() string           { return %q }
+func (fakeEngine) Capabilities() []string { return []string{"helper/fake"} }
+func (fakeEngine) HelperVersion() string  { return "0.1.0-fake" }
+func (fakeEngine) HandleTurn(_ context.Context, _ exthelper.SidecarClient, _ exthelper.ExecAuthEnvelope, _ exthelper.TurnRequest) (exthelper.TurnResponse, error) {
+	return exthelper.TurnResponse{Action: "ok", Summary: "fake helper"}, nil
+}
+
+func main() {
+	os.Exit(exthelper.RunCLI(%q, fakeEngine{}, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
+`, helper.agentName, helper.cmd)))
 		bin := extension.File{Path: "bin/" + helper.cmd, Target: extension.Target()}
-		build(filepath.Join(dir, bin.Source()), "github.com/WillBeebe/nectere-extensions/cmd/"+helper.cmd)
+		buildCmd(repo, filepath.Join(dir, bin.Source()), filepath.Join(srcDir, "main.go"), false)
 		compat := extension.Range{Min: "0.0.0", Max: "999.0.0"}
 		m := extension.Manifest{
 			Schema: 1, Name: helper.name, Version: "1.0.0", Revision: strings.Repeat("1", 40),

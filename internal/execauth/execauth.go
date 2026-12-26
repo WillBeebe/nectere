@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	sdkexthelper "github.com/WillBeebe/nectere/sdk/exthelper"
 )
 
 const (
@@ -28,8 +30,8 @@ const (
 	DefaultTTL       = 15 * time.Minute
 	MaxTTL           = 24 * time.Hour
 	DefaultClockSkew = 5 * time.Second
-	HeaderExecToken  = "X-Nectere-Exec-Token"
-	EnvExecToken     = "NECTERE_EXEC_TOKEN"
+	HeaderExecToken  = sdkexthelper.HeaderExecToken
+	EnvExecToken     = sdkexthelper.EnvExecToken
 )
 
 var (

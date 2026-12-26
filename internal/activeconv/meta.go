@@ -22,27 +22,29 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	sdkexthelper "github.com/WillBeebe/nectere/sdk/exthelper"
 )
 
 const (
 	CallerConvField      = "_caller_conv_id"
 	CallerStepField      = "_caller_step_idx"
 	CallerSigField       = "_caller_sig"
-	CallerExecTokenField = "_caller_exec_token"
+	CallerExecTokenField = sdkexthelper.CallerExecTokenField
 
-	ExecConvIDPrefix        = "exec:"
+	ExecConvIDPrefix        = sdkexthelper.ExecConvIDPrefix
 	RelayConvIDPrefix       = "relay:"
-	ExecAuthEnvelopeVersion = 1
+	ExecAuthEnvelopeVersion = sdkexthelper.ExecAuthEnvelopeVersion
 
-	EnvExecAuthEnvelope  = "NECTERE_EXEC_AUTH_ENVELOPE"
-	EnvExecSidecarURL    = "NECTERE_SIDECAR_URL"
-	EnvExecToken         = "NECTERE_EXEC_TOKEN"
-	EnvExecSwarmID       = "NECTERE_SWARM_ID"
-	EnvExecMemberName    = "NECTERE_MEMBER_NAME"
-	EnvExecRole          = "NECTERE_MEMBER_ROLE"
-	EnvExecPublicID      = "NECTERE_PUBLIC_ID"
-	EnvExecConvID        = "NECTERE_CONV_ID"
-	EnvExecWorkspaceRoot = "NECTERE_WORKSPACE_ROOT"
+	EnvExecAuthEnvelope  = sdkexthelper.EnvExecAuthEnvelope
+	EnvExecSidecarURL    = sdkexthelper.EnvExecSidecarURL
+	EnvExecToken         = sdkexthelper.EnvExecToken
+	EnvExecSwarmID       = sdkexthelper.EnvExecSwarmID
+	EnvExecMemberName    = sdkexthelper.EnvExecMemberName
+	EnvExecRole          = sdkexthelper.EnvExecRole
+	EnvExecPublicID      = sdkexthelper.EnvExecPublicID
+	EnvExecConvID        = sdkexthelper.EnvExecConvID
+	EnvExecWorkspaceRoot = sdkexthelper.EnvExecWorkspaceRoot
 
 	// AntigravityHostID is the persisted host ID and the historical data directory name.
 	AntigravityHostID = "jetski"
@@ -54,7 +56,7 @@ const (
 var (
 	shardTmpSeq                atomic.Uint64
 	ErrInvalidCallerSig        = errors.New("nectere mcp: invalid caller identity signature")
-	ErrInvalidExecAuthEnvelope = errors.New("nectere execauth: invalid Style #3 executable auth envelope")
+	ErrInvalidExecAuthEnvelope = sdkexthelper.ErrInvalidExecAuthEnvelope
 	knownAppDataDirs           = []string{"antigravity", AntigravityHostID, "antigravity-ide", "antigravity-cli"}
 )
 
@@ -325,16 +327,10 @@ func IsSyntheticConvID(convID string) bool {
 	return trimmed == "" || strings.HasPrefix(trimmed, "comlink:") || strings.HasPrefix(trimmed, ExecConvIDPrefix) || strings.HasPrefix(trimmed, RelayConvIDPrefix)
 }
 
-func IsExecConvID(convID string) bool {
-	return strings.HasPrefix(strings.TrimSpace(convID), ExecConvIDPrefix)
-}
+func IsExecConvID(convID string) bool { return sdkexthelper.IsExecConvID(convID) }
 
 func ExecConvID(swarmID, memberName string) string {
-	s, m := strings.TrimSpace(swarmID), strings.TrimSpace(memberName)
-	if s == "" || m == "" {
-		return ""
-	}
-	return ExecConvIDPrefix + s + ":" + m
+	return sdkexthelper.ExecConvID(swarmID, memberName)
 }
 
 func sha256JSONName(key string) string {
@@ -1196,24 +1192,7 @@ func SignCaller(token, convID string, stepIdx int, toolName string) string {
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func NormalizeToolName(name string) string {
-	n := strings.TrimSpace(name)
-	if strings.HasPrefix(n, "mcp_") {
-		if idx := strings.Index(n, "_nex_"); idx >= 0 {
-			return n[idx+1:]
-		}
-		return strings.TrimPrefix(n, "mcp_nectere_")
-	}
-	if strings.HasPrefix(n, "nectere_nex_") {
-		return n[len("nectere_"):]
-	}
-	for _, sep := range []string{"_nectere_nex_", "-nectere_nex_"} {
-		if idx := strings.Index(n, sep); idx >= 0 {
-			return n[idx+len("_nectere_"):]
-		}
-	}
-	return n
-}
+func NormalizeToolName(name string) string { return sdkexthelper.NormalizeToolName(name) }
 
 func VerifyAndStripCaller(token, toolName string, args map[string]any) (string, bool, error) {
 	return VerifyCallerWithFallback(token, "", time.Time{}, toolName, args)
@@ -1271,148 +1250,24 @@ func intFromAny(v any) int {
 	}
 }
 
-type ExecAuthEnvelope struct {
-	Version        int       `json:"version"`
-	SidecarURL     string    `json:"sidecar_url"`
-	ExecToken      string    `json:"exec_token"`
-	SwarmID        string    `json:"swarm_id"`
-	MemberName     string    `json:"member_name"`
-	Role           string    `json:"role"`
-	PublicID       string    `json:"public_id"`
-	ConversationID string    `json:"conversation_id,omitempty"`
-	WorkspaceRoot  string    `json:"workspace_root,omitempty"`
-	ExpiresAt      time.Time `json:"expires_at,omitempty"`
-}
-
-func (e ExecAuthEnvelope) Normalize() ExecAuthEnvelope {
-	for _, p := range []*string{&e.SidecarURL, &e.ExecToken, &e.SwarmID, &e.MemberName, &e.Role, &e.PublicID, &e.ConversationID, &e.WorkspaceRoot} {
-		*p = strings.TrimSpace(*p)
-	}
-	e.SidecarURL = strings.TrimRight(e.SidecarURL, "/")
-	if e.Version == 0 {
-		e.Version = ExecAuthEnvelopeVersion
-	}
-	if e.ConversationID == "" && e.SwarmID != "" && e.MemberName != "" {
-		e.ConversationID = ExecConvID(e.SwarmID, e.MemberName)
-	}
-	return e
-}
+// ExecAuthEnvelope aliases the canonical member-scoped identity envelope in github.com/WillBeebe/nectere/sdk/exthelper.
+type ExecAuthEnvelope = sdkexthelper.ExecAuthEnvelope
 
 func ValidateExecAuthEnvelope(env ExecAuthEnvelope) error {
-	if env.Version != 0 && env.Version != ExecAuthEnvelopeVersion {
-		return fmt.Errorf("%w: unsupported version %d", ErrInvalidExecAuthEnvelope, env.Version)
-	}
-	for _, s := range []string{env.SidecarURL, env.ExecToken, env.SwarmID, env.MemberName, env.Role, env.PublicID, env.ConversationID} {
-		if strings.ContainsFunc(s, func(r rune) bool { return r < 0x20 || r == 0x7f }) {
-			return fmt.Errorf("%w: control character in auth envelope", ErrInvalidExecAuthEnvelope)
-		}
-	}
-	n := env.Normalize()
-	if n.SidecarURL == "" || !IsLoopbackURL(n.SidecarURL) {
-		return fmt.Errorf("%w: sidecar_url %q must be a valid loopback URL", ErrInvalidExecAuthEnvelope, n.SidecarURL)
-	}
-	if n.ExecToken == "" || n.SwarmID == "" || n.MemberName == "" || n.Role == "" || n.PublicID == "" {
-		return fmt.Errorf("%w: exec_token, swarm_id, member_name, role, and public_id are required", ErrInvalidExecAuthEnvelope)
-	}
-	return nil
+	return sdkexthelper.ValidateExecAuthEnvelope(env)
 }
-
 func MarshalExecAuthEnvelope(env ExecAuthEnvelope) (string, error) {
-	if err := ValidateExecAuthEnvelope(env); err != nil {
-		return "", err
-	}
-	b, err := json.Marshal(env.Normalize())
-	if err != nil {
-		return "", fmt.Errorf("%w: %v", ErrInvalidExecAuthEnvelope, err)
-	}
-	return string(b), nil
+	return sdkexthelper.MarshalExecAuthEnvelope(env)
 }
-
 func ParseExecAuthEnvelope(raw []byte) (ExecAuthEnvelope, error) {
-	trimmed := strings.TrimSpace(string(raw))
-	if trimmed == "" {
-		return ExecAuthEnvelope{}, fmt.Errorf("%w: empty payload", ErrInvalidExecAuthEnvelope)
-	}
-	var env ExecAuthEnvelope
-	var wrapper struct {
-		ExecAuth *ExecAuthEnvelope `json:"exec_auth"`
-	}
-	if err := json.Unmarshal([]byte(trimmed), &wrapper); err == nil && wrapper.ExecAuth != nil {
-		env = *wrapper.ExecAuth
-	} else if err := json.Unmarshal([]byte(trimmed), &env); err != nil {
-		return ExecAuthEnvelope{}, fmt.Errorf("%w: %v", ErrInvalidExecAuthEnvelope, err)
-	}
-	if err := ValidateExecAuthEnvelope(env); err != nil {
-		return ExecAuthEnvelope{}, err
-	}
-	return env.Normalize(), nil
+	return sdkexthelper.ParseExecAuthEnvelope(raw)
 }
-
 func ExecAuthEnvelopeToEnv(env ExecAuthEnvelope) ([]string, error) {
-	raw, err := MarshalExecAuthEnvelope(env)
-	if err != nil {
-		return nil, err
-	}
-	n := env.Normalize()
-	out := []string{
-		EnvExecAuthEnvelope + "=" + raw,
-		EnvExecSidecarURL + "=" + n.SidecarURL,
-		EnvExecToken + "=" + n.ExecToken,
-		EnvExecSwarmID + "=" + n.SwarmID,
-		EnvExecMemberName + "=" + n.MemberName,
-		EnvExecRole + "=" + n.Role,
-		EnvExecPublicID + "=" + n.PublicID,
-		EnvExecConvID + "=" + n.ConversationID,
-	}
-	if n.WorkspaceRoot != "" {
-		out = append(out, EnvExecWorkspaceRoot+"="+n.WorkspaceRoot)
-	}
-	return out, nil
+	return sdkexthelper.ExecAuthEnvelopeToEnv(env)
 }
-
 func ParseExecAuthEnvelopeFromEnv(getenv func(string) string) (ExecAuthEnvelope, bool, error) {
-	if getenv == nil {
-		getenv = os.Getenv
-	}
-	rawEnv := strings.TrimSpace(getenv(EnvExecAuthEnvelope))
-	if rawEnv == "" && strings.TrimSpace(getenv(EnvExecSidecarURL)) == "" && strings.TrimSpace(getenv(EnvExecToken)) == "" {
-		return ExecAuthEnvelope{}, false, nil
-	}
-	var env ExecAuthEnvelope
-	if rawEnv != "" {
-		if err := json.Unmarshal([]byte(rawEnv), &env); err != nil {
-			return ExecAuthEnvelope{}, true, fmt.Errorf("%w: parse %s: %v", ErrInvalidExecAuthEnvelope, EnvExecAuthEnvelope, err)
-		}
-	}
-	for _, kv := range []struct {
-		key string
-		dst *string
-	}{
-		{EnvExecSidecarURL, &env.SidecarURL}, {EnvExecToken, &env.ExecToken},
-		{EnvExecSwarmID, &env.SwarmID}, {EnvExecMemberName, &env.MemberName},
-		{EnvExecRole, &env.Role}, {EnvExecPublicID, &env.PublicID},
-		{EnvExecConvID, &env.ConversationID}, {EnvExecWorkspaceRoot, &env.WorkspaceRoot},
-	} {
-		if v := strings.TrimSpace(getenv(kv.key)); v != "" {
-			*kv.dst = v
-		}
-	}
-	if err := ValidateExecAuthEnvelope(env); err != nil {
-		return ExecAuthEnvelope{}, true, err
-	}
-	return env.Normalize(), true, nil
+	return sdkexthelper.ParseExecAuthEnvelopeFromEnv(getenv)
 }
-
 func ExtractAndStripExecToken(args map[string]any) (string, bool) {
-	if args == nil {
-		return "", false
-	}
-	raw, ok := args[CallerExecTokenField]
-	if !ok {
-		return "", false
-	}
-	delete(args, CallerExecTokenField)
-	s, _ := raw.(string)
-	s = strings.TrimSpace(s)
-	return s, s != ""
+	return sdkexthelper.ExtractAndStripExecToken(args)
 }

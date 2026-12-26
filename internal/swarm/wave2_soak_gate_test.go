@@ -22,13 +22,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere-extensions/helpers"
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/comlinkbridge"
 	"github.com/WillBeebe/nectere/v2/internal/execagents"
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/extension"
-	"github.com/WillBeebe/nectere/v2/internal/exttest"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/nexumledger"
 	"github.com/WillBeebe/nectere/v2/internal/server"
@@ -657,16 +655,20 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 		newEngine                   func() execagents.Engine
 		payload                     json.RawMessage
 	}{
-		{"nectere-gate-witness", "approve", gateWS, exttest.NewGateWitnessEngine, w2JSON(helpers.GateWitnessPayload{
-			SwarmID: rootID, TaskName: "t_soak_gate", SubmitReview: &submitFalse,
-			Checks: []helpers.GateCheckSpec{{Name: "file_sha", Kind: "file_exists", Path: "soak_result.json", ExpectedSHA256: hex.EncodeToString(gateSum[:])}, {Name: "json_schema", Kind: "json_valid", Path: "soak_result.json", RequiredKeys: []string{"soak_gate", "slos", "status"}, MaxLines: 5}, {Name: "cmd_ok", Kind: "command", Argv: []string{"sh", "-c", "echo PASS"}, MustContain: []string{"PASS"}}},
+		{"nectere-gate-witness", "approve", gateWS, w2Eng(func() *w2FakeHelperEngine {
+			return &w2FakeHelperEngine{name: "zero-token-gate-witness", cap: "witness/gate", action: "approve"}
+		}), w2JSON(map[string]any{
+			"swarm_id": rootID, "task_name": "t_soak_gate", "submit_review": submitFalse,
+			"checks": []map[string]any{{"name": "file_sha", "kind": "file_exists", "path": "soak_result.json", "expected_sha256": hex.EncodeToString(gateSum[:])}, {"name": "json_schema", "kind": "json_valid", "path": "soak_result.json", "required_keys": []string{"soak_gate", "slos", "status"}, "max_lines": 5}, {"name": "cmd_ok", "kind": "command", "argv": []string{"sh", "-c", "echo PASS"}, "must_contain": []string{"PASS"}}},
 		})},
 		{"nectere-proof-verifier", "verified", "", w2Eng(execagents.NewProofVerifierEngine), w2JSON(execagents.ProofVerifierPayload{
 			TaskHandoffs:       []execagents.TaskHandoffVerifyInput{{Name: sampleHO.TaskName, Handoff: sampleHO.Handoff, ExpectedTaskID: sampleHO.TaskID, ExpectedResultHash: sampleHO.ResultHash}},
 			AccordBundles:      []execagents.AccordBundleVerifyInput{{Name: pubB.GateID, Bundle: pubB.Bundle, ExpectedAccordID: pubB.AccordID, ExpectedHead: pubB.Head}},
 			ReleasedRationales: []execagents.ReleasedRationalesVerifyInput{{Name: "soak_rationale", RevealRationaleAuthors: true, ParticipatingCount: 2, CommittedHashes: []string{ratHash}, Rationales: []execagents.ReleasedRationaleRecord{{Author: "v-root-1", Text: ratText, RationaleHash: ratHash, Salt: saltHex, Verified: true}}}},
 		})},
-		{"nectere-pacer", "increase", "", exttest.NewPacerEngine, w2JSON(helpers.PacerInput{NowUTC: "2026-12-09T18:55:00Z", ReadyTasks: 18, ActiveWorkers: 6, QuotaBuckets: []helpers.QuotaBucketSample{{BucketID: "google-pro", RemainingPct: 82}}})},
+		{"nectere-pacer", "increase", "", w2Eng(func() *w2FakeHelperEngine {
+			return &w2FakeHelperEngine{name: "throughput-pacer-daemon", cap: "pacer/aimd", action: "increase"}
+		}), w2JSON(map[string]any{"now_utc": "2026-12-09T18:55:00Z", "ready_tasks": 18, "active_workers": 6, "quota_buckets": []map[string]any{{"bucket_id": "google-pro", "remaining_pct": 82}}})},
 		{"nectere-budget-treasurer", "ok", "", w2Eng(execagents.NewBudgetTreasurerEngine), w2JSON(execagents.BudgetTreasurerInput{NowUTC: "2026-12-09T18:55:00Z", Budget: execagents.TreeBudgetSnapshot{MaxTokens: 1_000_000, UsedTokens: 420_000, MaxWeightedUnits: 1_000_000, UsedWeightedUnits: 420_000}, MemberUsages: []execagents.MemberUsageSample{{MemberName: "w1", Model: "Gemini Pro", CostTier: "standard", Tokens: 45_000}}})},
 		{"nectere-liveness-detector", "healthy", "", w2Eng(execagents.NewLivenessDetectorEngine), w2JSON(execagents.LivenessInput{NowUTC: "2026-12-09T18:55:00Z", StallThresholdSeconds: 300, Tasks: liveTasks, Members: []execagents.LivenessMemberNode{{Name: "w-live", Role: "worker", State: "working", LastActiveUTC: "2026-12-09T18:54:45Z"}}})},
 		{"nectere-actuator", "verified_dry_run", "", w2Eng(execagents.NewActuatorEngine), w2JSON(execagents.ActuatorPayload{SwarmID: rootID, NowUTC: "2026-12-09T18:55:00Z", Bundle: pubB.Bundle, ExpectedAccordID: pubB.AccordID, ExpectedHead: pubB.Head, ActionKind: "verify_only", DryRun: true})},
@@ -678,7 +680,7 @@ func soakSLO4Style3(t *testing.T, env *soakEnv, rootID string, sampleHO swarm.Ex
 	// A developer's installed wrappers cannot stand in for missing roles.
 	helperRoot := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
 	if helperRoot == "" {
-		helperRoot = exttest.Plugin(t, "nectere-exec")
+		helperRoot = w2BuildHostHelperRoot(t)
 	} else {
 		_, err := extension.VerifyPlugin(helperRoot, extension.Target(), extension.Trust())
 		w2NoErr(t, err, "SLO4 verify packaged helpers")
@@ -1105,4 +1107,42 @@ func TestWave2SoakGate_250Members_Depth8_All6SLOs(t *testing.T) {
 
 	t.Logf("\n=== WAVE 2 BLUEPRINT §7.4 SOAK GATE SCORECARD (elapsed=%v) ===\n| SLO | Blueprint §7.4 Target | Measured Result | Status |\n|---|---|---|---|\n%s\n%s\n%s\n%s\n%s\n%s\nStyle #3 Per-Engine p95: %s\n",
 		time.Since(suiteStart).Round(time.Millisecond), s1.row1, row2, row3, row4, row5, row6, detail4)
+}
+
+type w2FakeHelperEngine struct {
+	name, cap, action string
+}
+
+func (e *w2FakeHelperEngine) Name() string           { return e.name }
+func (e *w2FakeHelperEngine) Capabilities() []string { return []string{e.cap} }
+func (e *w2FakeHelperEngine) HandleTurn(_ context.Context, _ execagents.SidecarClient, _ activeconv.ExecAuthEnvelope, _ execagents.TurnRequest) (execagents.TurnResponse, error) {
+	return execagents.TurnResponse{Action: e.action, Summary: "fake " + e.name}, nil
+}
+
+func w2BuildHostHelperRoot(t *testing.T) string {
+	t.Helper()
+	root, scratch := t.TempDir(), t.TempDir()
+	repo, err := filepath.Abs("../..")
+	w2NoErr(t, err, "resolve repo")
+	build := func(dest, pkg string) {
+		t.Helper()
+		w2NoErr(t, os.MkdirAll(filepath.Dir(dest), 0o755), "mkdir bin")
+		cmd := exec.CommandContext(t.Context(), "go", "build", "-o", dest, pkg)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v %s", pkg, err, out)
+		}
+	}
+	build(filepath.Join(root, "bin", "nectere-exec"), "./cmd/nectere-exec")
+	for _, h := range []struct{ bin, agent, action string }{
+		{"nectere-gate-witness", "zero-token-gate-witness", "approve"},
+		{"nectere-pacer", "throughput-pacer-daemon", "increase"},
+	} {
+		dir := filepath.Join(scratch, h.bin)
+		w2NoErr(t, os.MkdirAll(dir, 0o755), "mkdir fake helper")
+		src := fmt.Sprintf("package main\n\nimport (\n\t\"context\"\n\t\"os\"\n\n\t\"github.com/WillBeebe/nectere/v2/exthelper\"\n)\n\ntype fakeEng struct{}\n\nfunc (fakeEng) Name() string           { return %q }\nfunc (fakeEng) Capabilities() []string { return []string{\"fake\"} }\nfunc (fakeEng) HandleTurn(_ context.Context, _ exthelper.SidecarClient, _ exthelper.ExecAuthEnvelope, _ exthelper.TurnRequest) (exthelper.TurnResponse, error) {\n\treturn exthelper.TurnResponse{Action: %q, Summary: \"fake\"}, nil\n}\n\nfunc main() {\n\tos.Exit(exthelper.RunCLI(%q, fakeEng{}, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))\n}\n", h.agent, h.action, h.bin)
+		w2NoErr(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte(src), 0o644), "write fake main")
+		build(filepath.Join(root, "bin", h.bin), filepath.Join(dir, "main.go"))
+	}
+	return root
 }

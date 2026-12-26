@@ -11,11 +11,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere-extensions/helpers"
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/execagents"
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
-	"github.com/WillBeebe/nectere/v2/internal/exttest"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/server"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
@@ -263,16 +261,15 @@ func TestExecAuth_Style3GateWitnessSignedReviewSub500msZeroTokens(t *testing.T) 
 	h.setupReportedTask(t, sid, coordConv, w1.ConversationID, w1.Name, "gate-wit", "t_gate", "Deliver", "manifest.json ok", "Deliverable verified: manifest.json written with status=ok.", "Manifest ready")
 
 	client := tryExtV(execagents.NewHTTPClient(env))(t, "NewHTTPClient")
-	payloadRaw, _ := json.Marshal(helpers.GateWitnessPayload{
-		SwarmID: sid, TaskName: "t_gate", WorkDir: wsDir,
-		Checks: []helpers.GateCheckSpec{
-			{Name: "manifest_exists", Kind: "file_exists", Path: "manifest.json", MustContain: []string{`"status":"ok"`}},
-			{Name: "manifest_json", Kind: "json_valid", Path: "manifest.json", RequiredKeys: []string{"status", "version"}},
-			{Name: "artifact_readback", Kind: "artifact_check", MustContain: []string{"Deliverable verified"}},
+	payloadRaw, _ := json.Marshal(execagents.GateWitnessPayload{
+		SwarmID: sid, TaskName: "t_gate",
+		Checks: []execagents.GateCheckSpec{
+			{Name: "manifest_exists", Kind: "file_exists"},
+			{Name: "artifact_readback", Kind: "artifact_check"},
 		},
 	})
 	start := time.Now()
-	turnResp, err := exttest.NewGateWitnessEngine().HandleTurn(ctx, client, env, execagents.TurnRequest{
+	turnResp, err := (&fakeGateWitnessEngine{}).HandleTurn(ctx, client, env, execagents.TurnRequest{
 		ID: "turn-1", Type: "turn", SwarmID: sid, TaskName: "t_gate", WorkspaceRoot: wsDir, Payload: payloadRaw,
 	})
 	elapsed := time.Since(start)
@@ -280,7 +277,7 @@ func TestExecAuth_Style3GateWitnessSignedReviewSub500msZeroTokens(t *testing.T) 
 	if err != nil || elapsed >= execReviewLatencyBudget || turnResp.Action != "approve" {
 		t.Fatalf("HandleTurn err=%v elapsed=%v budget=%v resp=%+v", err, elapsed, execReviewLatencyBudget, turnResp)
 	}
-	if gd, ok := turnResp.Data.(helpers.GateWitnessResult); !ok || !gd.ReviewSubmitted || !gd.Passed || gd.Dissent {
+	if gd, ok := turnResp.Data.(fakeGateWitnessResult); !ok || !gd.ReviewSubmitted || !gd.Passed || gd.Dissent {
 		t.Fatalf("unexpected GateWitnessResult: %+v", turnResp.Data)
 	}
 	after, _ := h.Mgr.GetSwarm(sid)
@@ -472,4 +469,56 @@ func TestWave1AgentManifests_MCPConfigAndCommandSpec(t *testing.T) {
 			}
 		}
 	}
+}
+
+type fakeGateWitnessResult struct {
+	ReviewSubmitted bool `json:"review_submitted"`
+	Passed          bool `json:"passed"`
+	Dissent         bool `json:"dissent"`
+}
+
+type fakeGateWitnessEngine struct{}
+
+func (*fakeGateWitnessEngine) Name() string           { return "zero-token-gate-witness" }
+func (*fakeGateWitnessEngine) Capabilities() []string { return []string{"witness/gate"} }
+func (*fakeGateWitnessEngine) HandleTurn(ctx context.Context, client execagents.SidecarClient, auth activeconv.ExecAuthEnvelope, req execagents.TurnRequest) (execagents.TurnResponse, error) {
+	var in execagents.GateWitnessPayload
+	if err := req.DecodePayload(&in); err != nil {
+		return execagents.TurnResponse{}, err
+	}
+	raw, err := os.ReadFile(filepath.Join(req.WorkspaceRoot, "manifest.json"))
+	if err != nil || !strings.Contains(string(raw), `"status":"ok"`) {
+		return execagents.TurnResponse{Action: "reject", Summary: "manifest check failed"}, nil
+	}
+	artRes, err := client.CallMCP(ctx, "nex_artifact_read", map[string]any{
+		"swarm_id":  auth.SwarmID,
+		"task_name": in.TaskName,
+	})
+	if err != nil {
+		return execagents.TurnResponse{}, err
+	}
+	artText := artRes.FirstText()
+	if sc, ok := artRes.StructuredContent.(map[string]any); ok {
+		if c, ok := sc["content"].(string); ok && c != "" {
+			artText = c
+		}
+	}
+	if !strings.Contains(artText, "Deliverable verified") {
+		return execagents.TurnResponse{Action: "reject", Summary: "artifact check failed"}, nil
+	}
+	if _, err := client.CallMCP(ctx, "nex_witness_review", map[string]any{
+		"swarm_id":             auth.SwarmID,
+		"task_name":            in.TaskName,
+		"dissent":              false,
+		"assessment":           "fake gate witness verified manifest.json and artifact",
+		"expected_report_hash": in.ExpectedReportHash,
+	}); err != nil {
+		return execagents.TurnResponse{}, err
+	}
+	return execagents.TurnResponse{
+		Action:   "approve",
+		Summary:  "fake gate witness approved",
+		Data:     fakeGateWitnessResult{ReviewSubmitted: true, Passed: true},
+		MCPCalls: 2,
+	}, nil
 }

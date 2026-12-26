@@ -13,7 +13,6 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
 	"github.com/WillBeebe/nectere/v2/internal/execagents"
-	"github.com/WillBeebe/nectere/v2/internal/exttest"
 )
 
 var expected12Roles = []string{
@@ -286,7 +285,7 @@ func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping signed binary builds under -short")
 	}
-	root := exttest.Plugin(t, "nectere-exec")
+	root := buildIsolatedMulticallPlugin(t)
 	tmpDir := t.TempDir()
 	binPath := filepath.Join(root, "bin", "nectere-exec")
 
@@ -310,10 +309,11 @@ func TestMulticall_SymlinkBinaryDispatch(t *testing.T) {
 			t.Fatalf("%s --version: %v\n%s", role, err, out)
 		}
 		want := role + " " + activeconv.BinaryVersion + "\n"
-		// The two signed v1.2.0 helpers delegate --version to the v1.29.0 SDK.
+		// The two isolated signed fake helpers report their own HelperVersion
+		// ("0.1.0-fake"); real external helper builds live in integration/extcompat.
 		// Keep their direct CLI and all three dispatch paths in lockstep.
 		if role == "nectere-gate-witness" || role == "nectere-pacer" {
-			want = role + " 1.29.0\n"
+			want = role + " 0.1.0-fake\n"
 			direct, err := exec.Command(filepath.Join(root, "bin", role), "--version").CombinedOutput()
 			if err != nil || string(direct) != want {
 				t.Fatalf("direct %s --version = %q, %v, want %q", role, direct, err, want)

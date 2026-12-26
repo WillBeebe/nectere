@@ -6,13 +6,13 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/WillBeebe/nectere/v2/internal/exttest"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -23,30 +23,45 @@ func freeformPlugin(t *testing.T) string {
 	t.Helper()
 	const file = "internal/swarm/cogitamus_learning.go"
 	const method = "func (m *Manager) initialPlannerDraft("
-	src := string(mustReadExt(t, filepath.Join("../..", file)))
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := string(mustReadExt(t, filepath.Join(repo, file)))
 	if strings.Count(src, method) != 1 {
 		t.Fatal("expected a single initialPlannerDraft method")
 	}
-	return exttest.PluginWithOverlay(t, "dag-runner", map[string]string{
-		file: strings.Replace(src, method, "func (m *Manager) releasePlannerDraft(", 1),
-		"internal/swarm/freeform_experiment.go": `package swarm
-
-import (
-	"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/freeform/training"
-	"github.com/WillBeebe/nectere/v2/internal/cogitamus"
-)
-
-var student, trainErr = training.Full()
-
-func (m *Manager) initialPlannerDraft(req InitSwarmRequest) ([]cogitamus.PlanTask, plannerDraft, error) {
-	if trainErr != nil {
-		return nil, plannerDraft{}, trainErr
+	root, scratch := t.TempDir(), t.TempDir()
+	overlaySrc := filepath.Join(scratch, "cogitamus_learning.go")
+	expSrc := filepath.Join(scratch, "freeform_experiment.go")
+	if err := os.WriteFile(overlaySrc, []byte(strings.Replace(src, method, "func (m *Manager) releasePlannerDraft(", 1)), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	tasks, err := student.Plan(req.GoalPurpose, req.Constraints)
-	return tasks, plannerDraft{}, err
-}
-`,
-	})
+	expCode := "package swarm\n\nimport (\n\t\"github.com/WillBeebe/nectere/v2/experiments/latent-coordination/cogito/lessons/freeform/training\"\n\t\"github.com/WillBeebe/nectere/v2/internal/cogitamus\"\n)\n\nvar student, trainErr = training.Full()\n\nfunc (m *Manager) initialPlannerDraft(req InitSwarmRequest) ([]cogitamus.PlanTask, plannerDraft, error) {\n\tif trainErr != nil {\n\t\treturn nil, plannerDraft{}, trainErr\n\t}\n\ttasks, err := student.Plan(req.GoalPurpose, req.Constraints)\n\treturn tasks, plannerDraft{}, err\n}\n"
+	if err := os.WriteFile(expSrc, []byte(expCode), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	overlayJSON, err := json.Marshal(map[string]any{"Replace": map[string]string{
+		filepath.Join(repo, file):                                    overlaySrc,
+		filepath.Join(repo, "internal/swarm/freeform_experiment.go"): expSrc,
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	overlayPath := filepath.Join(scratch, "overlay.json")
+	if err := os.WriteFile(overlayPath, overlayJSON, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(root, "sidecars", "dag_runner", "dag-runner")
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-overlay", overlayPath, "-o", dest, "./cmd/dag-runner")
+	cmd.Dir = repo
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build dag-runner: %v %s", err, out)
+	}
+	return root
 }
 
 type freeformForecast struct {

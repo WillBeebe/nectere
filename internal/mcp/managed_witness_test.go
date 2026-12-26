@@ -3,6 +3,8 @@ package mcp_test
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -21,7 +23,7 @@ import (
 
 	"github.com/WillBeebe/eventum/reviewwatch"
 	"github.com/WillBeebe/nectere/v2/internal/activeconv"
-	"github.com/WillBeebe/nectere/v2/internal/exttest"
+	"github.com/WillBeebe/nectere/v2/internal/extension"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nexum/v3/nex"
@@ -420,7 +422,7 @@ func isolatedWitnessPlugin(t *testing.T) string {
 	t.Helper()
 	source := os.Getenv("NECTERE_SMOKE_PLUGIN_ROOT")
 	if source == "" {
-		return exttest.Plugin(t, "dag-runner")
+		return buildIsolatedWitnessPlugin(t)
 	}
 	root := t.TempDir()
 	for _, tree := range []string{"extensions", "sidecars/dag_runner/executable-agents"} {
@@ -784,4 +786,175 @@ func TestPackagedBrokeredVerifyWorkerLaunchAndRestart(t *testing.T) {
 		}
 	}
 	stop()
+}
+
+func buildIsolatedWitnessPlugin(t *testing.T) string {
+	t.Helper()
+	root, scratch := t.TempDir(), t.TempDir()
+	repo, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write := func(path string, b []byte) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, b, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	original, replacement := filepath.Join(repo, "internal/extension/key.go"), filepath.Join(scratch, "key.go")
+	write(replacement, fmt.Appendf(nil, "package extension\nconst PublicKey = \"%x\"\n", pub))
+	overlay := filepath.Join(scratch, "overlay.json")
+	write(overlay, extension.Format(map[string]any{"Replace": map[string]string{original: replacement}}))
+
+	buildCmd := func(dest, pkg string, useOverlay bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Minute)
+		defer cancel()
+		args := []string{"build"}
+		if useOverlay {
+			args = append(args, "-overlay", overlay)
+		}
+		args = append(args, "-o", dest, pkg)
+		cmd := exec.CommandContext(ctx, "go", args...)
+		cmd.Dir = repo
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("build %s: %v %s", pkg, err, out)
+		}
+		if err := os.Chmod(dest, 0755); err != nil {
+			t.Fatalf("chmod %s: %v", dest, err)
+		}
+	}
+	buildCmd(filepath.Join(root, "sidecars/dag_runner/dag-runner"), "./cmd/dag-runner", true)
+
+	const helperName, helperCmd = "zero-token-gate-witness", "nectere-gate-witness"
+	dir := filepath.Join(scratch, helperName)
+	entry := "agents/" + helperName + "/agent.json"
+	desc := mustReadExt(t, filepath.Join(repo, entry))
+	write(filepath.Join(dir, entry), desc)
+	write(filepath.Join(root, "sidecars/dag_runner/executable-agents", helperName, "agent.json"), desc)
+
+	fakeSrc := filepath.Join(scratch, "fake-gate-witness")
+	fakeMain := strings.ReplaceAll(strings.Join([]string{
+		"package main",
+		"",
+		"import (",
+		"\t\"context\"",
+		"\t\"crypto/sha256\"",
+		"\t\"encoding/hex\"",
+		"\t\"encoding/json\"",
+		"\t\"os\"",
+		"",
+		"\t\"github.com/WillBeebe/nectere/v2/exthelper\"",
+		")",
+		"",
+		"type checkSpec struct {",
+		"\tKind           string ~json:\"kind\"~",
+		"\tSlot           string ~json:\"slot\"~",
+		"\tExpectedSHA256 string ~json:\"expected_sha256\"~",
+		"}",
+		"",
+		"type payload struct {",
+		"\tExpectedReportHash string      ~json:\"expected_report_hash\"~",
+		"\tSwarmID            string      ~json:\"swarm_id\"~",
+		"\tTaskName           string      ~json:\"task_name\"~",
+		"\tChecks             []checkSpec ~json:\"checks\"~",
+		"}",
+		"",
+		"type fakeGateEngine struct{}",
+		"",
+		"func (fakeGateEngine) Name() string           { return \"zero-token-gate-witness\" }",
+		"func (fakeGateEngine) Capabilities() []string { return []string{\"witness/gate\"} }",
+		"func (fakeGateEngine) HandleTurn(ctx context.Context, cli exthelper.SidecarClient, auth exthelper.ExecAuthEnvelope, req exthelper.TurnRequest) (exthelper.TurnResponse, error) {",
+		"\tvar in payload",
+		"\tif err := req.DecodePayload(&in); err != nil {",
+		"\t\treturn exthelper.TurnResponse{}, err",
+		"\t}",
+		"\tslot, wantSHA := \"output\", \"\"",
+		"\tif len(in.Checks) > 0 {",
+		"\t\tif in.Checks[0].Slot != \"\" {",
+		"\t\t\tslot = in.Checks[0].Slot",
+		"\t\t}",
+		"\t\twantSHA = in.Checks[0].ExpectedSHA256",
+		"\t}",
+		"\tres, err := cli.CallMCP(ctx, \"nex_artifact_read\", map[string]any{",
+		"\t\t\"swarm_id\":  auth.SwarmID,",
+		"\t\t\"task_name\": in.TaskName,",
+		"\t\t\"slot\":      slot,",
+		"\t})",
+		"\tif err != nil {",
+		"\t\treturn exthelper.TurnResponse{}, err",
+		"\t}",
+		"\tvar content string",
+		"\tif sc, ok := res.StructuredContent.(map[string]any); ok {",
+		"\t\tif c, ok := sc[\"content\"].(string); ok {",
+		"\t\t\tcontent = c",
+		"\t\t}",
+		"\t}",
+		"\tif content == \"\" {",
+		"\t\traw, _ := json.Marshal(res.StructuredContent)",
+		"\t\tvar parsed struct {",
+		"\t\t\tContent string ~json:\"content\"~",
+		"\t\t}",
+		"\t\tif json.Unmarshal(raw, &parsed) == nil && parsed.Content != \"\" {",
+		"\t\t\tcontent = parsed.Content",
+		"\t\t} else {",
+		"\t\t\tcontent = res.FirstText()",
+		"\t\t}",
+		"\t}",
+		"\tsum := sha256.Sum256([]byte(content))",
+		"\tgotSHA := hex.EncodeToString(sum[:])",
+		"\tdissent := wantSHA != \"\" && gotSHA != wantSHA",
+		"\t_, err = cli.CallMCP(ctx, \"nex_witness_review\", map[string]any{",
+		"\t\t\"swarm_id\":             auth.SwarmID,",
+		"\t\t\"task_name\":            in.TaskName,",
+		"\t\t\"dissent\":              dissent,",
+		"\t\t\"assessment\":           \"fake gate witness digest check\",",
+		"\t\t\"expected_report_hash\": in.ExpectedReportHash,",
+		"\t})",
+		"\tif err != nil {",
+		"\t\treturn exthelper.TurnResponse{}, err",
+		"\t}",
+		"\taction := \"approve\"",
+		"\tif dissent {",
+		"\t\taction = \"reject\"",
+		"\t}",
+		"\treturn exthelper.TurnResponse{Action: action, Summary: \"fake gate review submitted\", MCPCalls: 2}, nil",
+		"}",
+		"",
+		"func main() {",
+		"\tos.Exit(exthelper.RunCLI(\"nectere-gate-witness\", fakeGateEngine{}, os.Args[1:], os.Stdin, os.Stdout, os.Stderr))",
+		"}",
+	}, "\n"), "~", "`")
+	write(filepath.Join(fakeSrc, "main.go"), []byte(fakeMain))
+	bin := extension.File{Path: "bin/" + helperCmd, Target: extension.Target()}
+	buildCmd(filepath.Join(dir, bin.Source()), filepath.Join(fakeSrc, "main.go"), false)
+	compat := extension.Range{Min: "0.0.0", Max: "999.0.0"}
+	m := extension.Manifest{
+		Schema: 1, Name: helperName, Version: "1.0.0", Revision: strings.Repeat("1", 40),
+		Nectere: compat, Nexum: compat, Capabilities: []string{extension.Helper, extension.Witness},
+		Entry: entry, Protocol: 1, Files: []extension.File{{Path: entry}, bin},
+	}
+	write(filepath.Join(dir, extension.ManifestName), extension.Format(m))
+
+	registry := filepath.Join(scratch, "registry")
+	lock, err := extension.Publish(registry, []string{dir}, 1, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := filepath.Join(scratch, "pinned")
+	if err := extension.Pin(registry, pinned, lock, pub); err != nil {
+		t.Fatal(err)
+	}
+	cache := filepath.Join(registry, "v1", "objects")
+	if err := extension.Stage(pinned, root, extension.Target(), cache, true, pub); err != nil {
+		t.Fatal(err)
+	}
+	return root
 }

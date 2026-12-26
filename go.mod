@@ -3,16 +3,17 @@ module github.com/WillBeebe/nectere/v2
 go 1.26.0
 
 require (
+	github.com/WillBeebe/ada-conversation v0.2.0
 	github.com/WillBeebe/comlink v1.7.0
-	github.com/WillBeebe/eventum v0.4.0
+	github.com/WillBeebe/eventum v0.5.0
 	github.com/WillBeebe/fabrica v0.2.0
-	github.com/WillBeebe/fari/wire v0.0.0-20261224044103-598c5406e254
-	github.com/WillBeebe/mater v0.3.0
-	github.com/WillBeebe/memoria v0.2.0
-	github.com/WillBeebe/nectere-extensions v1.3.0
-	github.com/WillBeebe/nexum/v3 v3.10.1
+	github.com/WillBeebe/fari/wire v0.2.0
+	github.com/WillBeebe/mater v0.4.0
+	github.com/WillBeebe/memoria v0.2.1-0.20261225181841-48678821fb09
+	github.com/WillBeebe/nectere/sdk v0.1.0
+	github.com/WillBeebe/nexum/v3 v3.11.0
 	github.com/WillBeebe/posta v0.0.0-20261225221110-e72e5df77944
-	github.com/WillBeebe/speculum v0.1.0
+	github.com/WillBeebe/speculum v0.2.0
 	github.com/WillBeebe/vestigium v0.1.0
 	golang.org/x/sys v0.49.0
 	gopkg.in/yaml.v3 v3.0.1
@@ -20,6 +21,8 @@ require (
 )
 
 require (
+	github.com/WillBeebe/fari/file v0.1.0 // indirect
+	github.com/WillBeebe/pgwire v0.1.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/jsonschema-go v0.4.2 // indirect
 	github.com/google/uuid v1.6.0 // indirect

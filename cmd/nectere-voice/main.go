@@ -63,21 +63,28 @@ type voiceResp struct {
 
 func main() {
 	var (
-		nectereURL = flag.String("nectere", "http://127.0.0.1:4173", "Nectere HTTP server base URL")
-		swarmID    = flag.String("swarm", "", "Target swarm ID (if empty, uses first active swarm or -seed)")
-		seedDemo   = flag.Bool("seed", false, "Seed a fresh 5-node demo swarm before listening")
-		token      = flag.String("token", os.Getenv("NECTERE_TOKEN"), "Optional Nectere operator Bearer token")
-		adaKey     = flag.String("ada-key", os.Getenv("ADA_API_KEY"), "Ada API key (forwarded via X-Ada-Api-Key if set)")
-		audioModel = flag.String("audio-model", "groq/whisper-large-v3-turbo", "Ada audio transcription model on ada.containerlabs.io")
-		device     = flag.String("device", "default", "Audio input device for ffmpeg (Pulse/ALSA/AVFoundation)")
-		inputFmt   = flag.String("format", "", "Override ffmpeg input format (default: pulse/alsa on linux, avfoundation on darwin)")
-		threshold  = flag.Float64("vad-rms", 0.018, "RMS energy threshold (0..1) for voice activity detection")
-		silenceMs  = flag.Int("silence-ms", 260, "Trailing silence (ms) before committing <end> frame")
-		partMs     = flag.Int("part-ms", 420, "Interval (ms) during speech to emit provisional <part> ghost frames (0 disables)")
-		stdinMode  = flag.Bool("stdin", false, "Read spoken commands from stdin instead of microphone")
-		wavFile    = flag.String("wav", "", "Send a single WAV file and exit")
-		timingFile = flag.String("timing", "", "Read one Fari 5 timing conversation as JSON lines from a file or - for stdin")
-		holdIfYes  = flag.String("hold-if-yes", "", "Authorize a hold on this task only for a final yes from -timing")
+		nectereURL      = flag.String("nectere", "http://127.0.0.1:4173", "Nectere HTTP server base URL")
+		swarmID         = flag.String("swarm", "", "Target swarm ID (if empty, uses first active swarm or -seed)")
+		seedDemo        = flag.Bool("seed", false, "Seed a fresh 5-node demo swarm before listening")
+		token           = flag.String("token", os.Getenv("NECTERE_TOKEN"), "Optional Nectere operator Bearer token")
+		adaKey          = flag.String("ada-key", os.Getenv("ADA_API_KEY"), "Ada API key (forwarded via X-Ada-Api-Key if set)")
+		audioModel      = flag.String("audio-model", "groq/whisper-large-v3-turbo", "Ada audio transcription model on ada.containerlabs.io")
+		device          = flag.String("device", "default", "Audio input device for ffmpeg (Pulse/ALSA/AVFoundation)")
+		inputFmt        = flag.String("format", "", "Override ffmpeg input format (default: pulse/alsa on linux, avfoundation on darwin)")
+		threshold       = flag.Float64("vad-rms", 0.018, "RMS energy threshold (0..1) for voice activity detection")
+		silenceMs       = flag.Int("silence-ms", 260, "Trailing silence (ms) before committing <end> frame")
+		partMs          = flag.Int("part-ms", 420, "Interval (ms) during speech to emit provisional <part> ghost frames (0 disables)")
+		stdinMode       = flag.Bool("stdin", false, "Read spoken commands from stdin instead of microphone")
+		wavFile         = flag.String("wav", "", "Send a single WAV file and exit")
+		timingFile      = flag.String("timing", "", "Read one Fari 5 timing conversation as JSON lines from a file or - for stdin")
+		holdIfYes       = flag.String("hold-if-yes", "", "Authorize a hold on this task only for a final yes from -timing")
+		adapterMode     = flag.String("adapter", "legacy", "Voice capture/turn adapter: legacy|ada-conversation")
+		adapterRollback = flag.Bool("adapter-rollback", false, "Force rollback to the legacy voice adapter")
+		adapterFallback = flag.Bool("adapter-fallback", false, "Fall back to legacy /voice-audio pre-commit if local ada-conversation is unavailable")
+		adaConvURL      = flag.String("ada-conv-url", os.Getenv("NECTERE_VOICE_CONVERSATION_URL"), "Checked loopback ada-conversation HTTP base URL")
+		adaConvToken    = flag.String("ada-conv-token", os.Getenv("NECTERE_VOICE_CONVERSATION_TOKEN"), "Bearer token for local ada-conversation HTTP transport")
+		adaConvArm      = flag.String("ada-conv-arm", "S0", "ada-conversation capture arm (S0 baseline default)")
+		adaConvSpec     = flag.Bool("ada-conv-speculation", false, "Opt into speculative capture previews when using -adapter=ada-conversation")
 	)
 	flag.Parse()
 
@@ -88,10 +95,25 @@ func main() {
 	defer stop()
 
 	targetSwarm := strings.TrimSpace(*swarmID)
+	adapterCfg := voiceAdapterConfig{
+		Mode:              *adapterMode,
+		Rollback:          *adapterRollback,
+		FallbackToLegacy:  *adapterFallback,
+		ConversationURL:   *adaConvURL,
+		ConversationToken: *adaConvToken,
+		Arm:               *adaConvArm,
+		Speculation:       *adaConvSpec,
+		Threshold:         *threshold,
+		SilenceMs:         *silenceMs,
+	}
+	resolvedAdapter, err := resolveVoiceAdapterMode(adapterCfg)
+	if err != nil {
+		log.Fatalf("adapter config: %v", err)
+	}
 	if *timingFile != "" || *holdIfYes != "" {
 		if *timingFile == "" || strings.TrimSpace(*holdIfYes) == "" || targetSwarm == "" || strings.TrimSpace(*token) == "" ||
-			*seedDemo || *stdinMode || *wavFile != "" {
-			log.Fatal("timing requires -timing FILE|- -swarm ID -hold-if-yes TASK and NECTERE_TOKEN or -token, and excludes -seed, -stdin and -wav")
+			*seedDemo || *stdinMode || *wavFile != "" || resolvedAdapter != "legacy" {
+			log.Fatal("timing requires -timing FILE|- -swarm ID -hold-if-yes TASK and NECTERE_TOKEN or -token, and excludes -seed, -stdin, -wav and -adapter=ada-conversation")
 		}
 		if err := runTimingFile(ctx, hc, base, targetSwarm, *token, *holdIfYes, *timingFile); err != nil {
 			log.Fatalf("timing: %v", err)
@@ -120,6 +142,16 @@ func main() {
 		if err != nil {
 			log.Fatalf("read wav: %v", err)
 		}
+		if resolvedAdapter == "ada-conversation" {
+			tr, err := newAdaConversationClient(adapterCfg, hc)
+			if err != nil {
+				log.Fatalf("init ada-conversation adapter: %v", err)
+			}
+			if err := tr.sendWAV(ctx, new(draft), hc, base, targetSwarm, *token, *adaKey, *audioModel, "", 1, raw); err != nil {
+				log.Fatalf("send wav (ada-conversation): %v", err)
+			}
+			return
+		}
 		if err := new(draft).sendAudio(ctx, hc, base, targetSwarm, *token, *adaKey, *audioModel, "say", raw); err != nil {
 			log.Fatalf("send wav: %v", err)
 		}
@@ -128,6 +160,13 @@ func main() {
 
 	if *stdinMode {
 		runStdinLoop(ctx, hc, base, targetSwarm, *token, *adaKey)
+		return
+	}
+
+	if resolvedAdapter == "ada-conversation" {
+		if err := runAdaConversationMicLoop(ctx, hc, base, targetSwarm, *token, *adaKey, *audioModel, *inputFmt, *device, adapterCfg); err != nil {
+			log.Fatalf("ada-conversation mic loop: %v", err)
+		}
 		return
 	}
 
