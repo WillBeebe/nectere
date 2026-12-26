@@ -296,6 +296,9 @@ func (m *Manager) SpawnMemberBatch(ctx context.Context, req SpawnMemberBatchRequ
 		}
 	}
 	m.coalesceBatchFlush(ls, len(succeeded) > 0)
+	if len(succeeded) > 0 {
+		m.onTurnLoopMembersSpawned(ls.swarmID, succeeded)
+	}
 	if firstErr != nil {
 		return succeeded, fmt.Errorf("spawned %d/%d members; first error: %w", len(succeeded), count, firstErr)
 	}
@@ -570,6 +573,9 @@ func (m *Manager) SpawnMembersMixed(ctx context.Context, req SpawnMembersMixedRe
 		}
 	}
 	m.coalesceBatchFlush(ls, len(succeeded) > 0)
+	if len(succeeded) > 0 {
+		m.onTurnLoopMembersSpawned(ls.swarmID, succeeded)
+	}
 	if firstErr != nil {
 		return succeeded, fmt.Errorf("spawned %d/%d mixed members; first error: %w", len(succeeded), len(req.Members), firstErr)
 	}

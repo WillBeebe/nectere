@@ -796,6 +796,7 @@ type SwarmSnapshot struct {
 	ThresholdN               int    `json:"threshold_n,omitempty"`
 	AutoSettle               bool   `json:"auto_settle,omitempty"`
 	AutoDispatch             bool   `json:"auto_dispatch,omitempty"`
+	AutoDispatchExplicit     bool   `json:"auto_dispatch_explicit,omitempty"`
 	AutoEscalate             bool   `json:"auto_escalate,omitempty"`
 	AutoDepthDecay           bool   `json:"auto_depth_decay,omitempty"`
 	RequireStrictCrossFamily bool   `json:"require_strict_cross_family,omitempty"`

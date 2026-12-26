@@ -1456,6 +1456,9 @@ func (m *Manager) spawnMemberInternalWithHints(ctx context.Context, req SpawnMem
 		execReady = true
 		m.onTurnLoopExecInit(swarmID, cp, "spawn", nil)
 	}
+	if !deferPersist && process == nil && cp != nil && cp.Role == RoleWorker {
+		m.onTurnLoopMemberSpawned(swarmID, cp)
+	}
 	m.RecordMCPActivity(req.CallerConvID)
 	return cp, nil
 }

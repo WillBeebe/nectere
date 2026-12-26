@@ -225,9 +225,17 @@ type swarmTurnLoopState struct {
 	deferredWitness map[string]bool
 	// invokedHelpers records "decisionID|actionID" -> exec helper name so
 	// post-visibility retries before ledger seal never double-wake an exec helper.
-	invokedHelpers map[string]string
-	waitSinceBoot  map[string]time.Duration
-	lastAgingTrig  time.Duration
+	invokedHelpers          map[string]string
+	waitSinceBoot           map[string]time.Duration
+	lastAgingTrig           time.Duration
+	expandGateAnchorUTC     time.Time
+	expandGraceDeadline     time.Time
+	expandGraceTimerDue     time.Time
+	expandGraceLastEarlyUTC time.Time
+	expandGraceEarlyStreak  int
+	expandGracePending      bool
+	expandGraceTimer        *time.Timer
+	expandGraceGen          uint64
 }
 
 type defaultManagerClock struct {
@@ -289,6 +297,11 @@ type TurnLoopController struct {
 	ingestCancel        context.CancelFunc
 	ingestWG            sync.WaitGroup
 	droppedDriverEvents atomic.Uint64
+
+	// Cancellable background execution for elastic-expand startup grace wake timers.
+	graceCtx    context.Context
+	graceCancel context.CancelFunc
+	graceWG     sync.WaitGroup
 }
 
 // EnableTurnLoop initializes and attaches the production native reasoning loop
@@ -319,6 +332,7 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 	}
 
 	ingestCtx, ingestCancel := context.WithCancel(context.Background())
+	graceCtx, graceCancel := context.WithCancel(context.Background())
 	ctrl := &TurnLoopController{
 		mgr:           m,
 		cfg:           normCfg,
@@ -337,6 +351,8 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		ingestCh:      make(chan driverIngestItem, 512),
 		ingestStop:    make(chan struct{}),
 		ingestCancel:  ingestCancel,
+		graceCtx:      graceCtx,
+		graceCancel:   graceCancel,
 	}
 
 	var rtFaults *turnloopruntime.FaultHooks
@@ -398,6 +414,7 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 	})
 	if err != nil {
 		ingestCancel()
+		graceCancel()
 		_ = ledger.Close()
 		return nil, fmt.Errorf("open turnloop runtime service: %w", err)
 	}
@@ -413,6 +430,7 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 
 	if !m.turnLoop.CompareAndSwap(nil, ctrl) {
 		ingestCancel()
+		graceCancel()
 		_ = svc.Close()
 		_ = ledger.Close()
 		return nil, ErrTurnLoopAlreadyEnabled
@@ -429,6 +447,7 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		// Recovery errors on startup should not leave an unattached leaked controller.
 		m.turnLoop.CompareAndSwap(ctrl, nil)
 		ingestCancel()
+		graceCancel()
 		_ = svc.Close()
 		_ = ledger.Close()
 		return nil, fmt.Errorf("recover turnloop outbox on startup: %w", recErr)
@@ -687,6 +706,15 @@ func (c *TurnLoopController) Close() error {
 	if c == nil || !c.closed.CompareAndSwap(false, true) {
 		return nil
 	}
+	if c.graceCancel != nil {
+		c.graceCancel()
+	}
+	c.mu.Lock()
+	for _, st := range c.swarms {
+		clearElasticExpandGraceLocked(st)
+	}
+	c.mu.Unlock()
+	c.graceWG.Wait()
 	if c.ingestStop != nil {
 		close(c.ingestStop)
 	}

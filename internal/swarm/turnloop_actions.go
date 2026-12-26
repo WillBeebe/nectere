@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -502,43 +504,52 @@ func (c *TurnLoopController) execExpand(
 	}
 
 	spawnedCount := 0
-	// Gate ONLY elastic @tlw-* worker SpawnMemberBatch on ls.aggregate.AutoDispatch().
+	deferredReason := ""
+	gate := c.evaluateElasticExpandGate(swarmID)
+	// Gate elastic @tlw-* worker SpawnMemberBatch on AutoDispatch AND initial-pool gate
+	// (explicit opt-in, >=1 seeded RoleWorker record, coordinator WaitingExplicit, or startup grace elapsed).
 	// Idle-worker reuse (Step 2), ReadyTasks visibility, and ProbeWakeEligibility stay active.
-	if spawnCap > 0 && c.autoDispatchEnabled(swarmID) {
-		spawnTasks := remainingTasks
-		if len(spawnTasks) > spawnCap {
-			spawnTasks = spawnTasks[:spawnCap]
-		}
-		baseName := plan.SpawnBaseName
-		if baseName == "" {
-			baseName = "tlw-" + shortSHA256Hex(decisionID, action.ActionID)[:8]
-		}
-		wsDec := c.mgr.ResolveMemberWorkspaceMode(ctx, WorkspaceModePlacementRequest{
-			SwarmID:       swarmID,
-			Role:          RoleWorker,
-			TaskNames:     spawnTasks,
-			TransportMode: TransportAuto,
-		})
-		c.adjustStarting(swarmID, spawnCap)
-		spawned, spawnErr := c.mgr.SpawnMemberBatch(ctx, SpawnMemberBatchRequest{
-			SwarmID:         swarmID,
-			CallerConvID:    coordConv,
-			Name:            baseName,
-			N:               spawnCap,
-			Tasks:           spawnTasks,
-			Role:            RoleWorker,
-			Workspace:       wsDec.Mode,
-			PlacementPolicy: policy,
-			Brief:           fmt.Sprintf("Authorized elastic worker expansion (decision %s). Execute assigned task and submit verified report.", sanitizeTurnLoopToken(decisionID, 24)),
-		})
-		c.adjustStarting(swarmID, -spawnCap)
-		spawnedCount = len(spawned)
-		if spawnErr != nil && spawnedCount == 0 && reused == 0 {
-			return contract.ActionResult{
-				Status:     contract.ApplyRejected,
-				Reason:     reasonForManagerActionErr(spawnErr),
-				RecordedAt: c.clk.NowUTC(),
-			}, nil
+	if spawnCap > 0 && gate.AutoDispatchEnabled {
+		if !gate.Allowed {
+			deferredReason = "initial_pool_grace"
+			c.scheduleElasticExpandGraceTimer(swarmID, gate.RemainingGrace, gate.GraceDeadlineUTC)
+		} else {
+			c.cancelElasticExpandGraceTimer(swarmID)
+			spawnTasks := remainingTasks
+			if len(spawnTasks) > spawnCap {
+				spawnTasks = spawnTasks[:spawnCap]
+			}
+			baseName := plan.SpawnBaseName
+			if baseName == "" {
+				baseName = "tlw-" + shortSHA256Hex(decisionID, action.ActionID)[:8]
+			}
+			wsDec := c.mgr.ResolveMemberWorkspaceMode(ctx, WorkspaceModePlacementRequest{
+				SwarmID:       swarmID,
+				Role:          RoleWorker,
+				TaskNames:     spawnTasks,
+				TransportMode: TransportAuto,
+			})
+			c.adjustStarting(swarmID, spawnCap)
+			spawned, spawnErr := c.mgr.SpawnMemberBatch(ctx, SpawnMemberBatchRequest{
+				SwarmID:         swarmID,
+				CallerConvID:    coordConv,
+				Name:            baseName,
+				N:               spawnCap,
+				Tasks:           spawnTasks,
+				Role:            RoleWorker,
+				Workspace:       wsDec.Mode,
+				PlacementPolicy: policy,
+				Brief:           fmt.Sprintf("Authorized elastic worker expansion (decision %s). Execute assigned task and submit verified report.", sanitizeTurnLoopToken(decisionID, 24)),
+			})
+			c.adjustStarting(swarmID, -spawnCap)
+			spawnedCount = len(spawned)
+			if spawnErr != nil && spawnedCount == 0 && reused == 0 {
+				return contract.ActionResult{
+					Status:     contract.ApplyRejected,
+					Reason:     reasonForManagerActionErr(spawnErr),
+					RecordedAt: c.clk.NowUTC(),
+				}, nil
+			}
 		}
 	}
 
@@ -549,15 +560,261 @@ func (c *TurnLoopController) execExpand(
 	demandRev := c.recordDemandTarget(ctx, swarmID, action.Params.TargetSlots, false)
 	wfRev := c.bumpWorkforceRev(swarmID)
 
+	receipt := fmt.Sprintf("expand:reused=%d,spawned=%d", reused, spawnedCount)
+	if deferredReason != "" {
+		receipt += ",deferred=" + deferredReason
+	}
+
 	return contract.ActionResult{
 		Status:                contract.ApplyApplied,
 		Reason:                contract.ReasonOK,
-		ReceiptRef:            fmt.Sprintf("expand:reused=%d,spawned=%d", reused, spawnedCount),
+		ReceiptRef:            receipt,
 		PendingLaunchCount:    spawnedCount,
 		ResultingWorkforceRev: wfRev,
 		ResultingDemandRev:    demandRev,
 		RecordedAt:            c.clk.NowUTC(),
 	}, nil
+}
+
+const (
+	// EnvElasticExpandGraceSec configures the startup grace window (in seconds)
+	// before implicit AutoSettle=true elastic @tlw-* expansion can claim tasks
+	// ahead of the coordinator's initial worker pool. Set to "0" to disable the
+	// gate. Invalid or negative values safely fall back to the 30s default.
+	EnvElasticExpandGraceSec          = "NECTERE_ELASTIC_EXPAND_GRACE_SEC"
+	defaultElasticExpandGraceSec      = 30
+	maxElasticExpandGraceSec          = 86400
+	minElasticExpandGraceRearm        = 50 * time.Millisecond
+	maxElasticExpandGraceRearmBackoff = 500 * time.Millisecond
+)
+
+func elasticExpandGraceDuration() time.Duration {
+	raw := strings.TrimSpace(os.Getenv(EnvElasticExpandGraceSec))
+	if raw == "" {
+		return time.Duration(defaultElasticExpandGraceSec) * time.Second
+	}
+	sec, err := strconv.Atoi(raw)
+	if err != nil || sec < 0 {
+		return time.Duration(defaultElasticExpandGraceSec) * time.Second
+	}
+	if sec == 0 {
+		return 0
+	}
+	if sec > maxElasticExpandGraceSec {
+		sec = maxElasticExpandGraceSec
+	}
+	return time.Duration(sec) * time.Second
+}
+
+type elasticExpandGateDecision struct {
+	AutoDispatchEnabled bool
+	Allowed             bool
+	Deferred            bool
+	RemainingGrace      time.Duration
+	GraceDeadlineUTC    time.Time
+}
+
+// evalElasticExpandGateLocked evaluates the initial elastic @tlw-* expansion gate.
+// Caller MUST hold ls.mu and c.mu (in ls.mu -> c.mu lock order, or nil swSt under ls.mu).
+func (c *TurnLoopController) evalElasticExpandGateLocked(ls *liveSwarm, swSt *swarmTurnLoopState, nowUTC time.Time) elasticExpandGateDecision {
+	if ls == nil || !ls.aggregate.Hydrated() || !ls.aggregate.AutoDispatch() {
+		return elasticExpandGateDecision{}
+	}
+	if ls.aggregate.AutoDispatchExplicit() {
+		return elasticExpandGateDecision{AutoDispatchEnabled: true, Allowed: true}
+	}
+	for _, mem := range ls.aggregate.Members() {
+		if mem != nil && mem.Role == RoleWorker {
+			return elasticExpandGateDecision{AutoDispatchEnabled: true, Allowed: true}
+		}
+	}
+	if coord := ls.aggregate.Member(RoleCoordinator); coord != nil && coord.State != MemberStateKilled && coord.WaitingExplicit {
+		return elasticExpandGateDecision{AutoDispatchEnabled: true, Allowed: true}
+	}
+	grace := elasticExpandGraceDuration()
+	if grace <= 0 {
+		return elasticExpandGateDecision{AutoDispatchEnabled: true, Allowed: true}
+	}
+	anchor := ls.aggregate.CreatedAt().UTC()
+	if anchor.IsZero() || nowUTC.Before(anchor) {
+		if swSt != nil {
+			if swSt.expandGateAnchorUTC.IsZero() {
+				swSt.expandGateAnchorUTC = nowUTC
+			}
+			anchor = swSt.expandGateAnchorUTC
+		} else {
+			anchor = nowUTC
+		}
+	}
+	deadline := anchor.Add(grace)
+	if !nowUTC.Before(deadline) {
+		return elasticExpandGateDecision{AutoDispatchEnabled: true, Allowed: true}
+	}
+	return elasticExpandGateDecision{
+		AutoDispatchEnabled: true,
+		Allowed:             false,
+		Deferred:            true,
+		RemainingGrace:      deadline.Sub(nowUTC),
+		GraceDeadlineUTC:    deadline,
+	}
+}
+
+func (c *TurnLoopController) evaluateElasticExpandGate(swarmID string) elasticExpandGateDecision {
+	if c == nil || c.mgr == nil || strings.TrimSpace(swarmID) == "" {
+		return elasticExpandGateDecision{}
+	}
+	ls, err := c.mgr.getLive(swarmID)
+	if err != nil {
+		return elasticExpandGateDecision{}
+	}
+	if err := c.mgr.lockHydrated(ls); err != nil {
+		return elasticExpandGateDecision{}
+	}
+	defer ls.mu.Unlock()
+	c.mu.Lock()
+	swSt := c.ensureSwarmStateLocked(swarmID)
+	dec := c.evalElasticExpandGateLocked(ls, swSt, c.clk.NowUTC())
+	c.mu.Unlock()
+	return dec
+}
+
+// clearElasticExpandGraceLocked stops any pending grace timer and clears timer
+// state so Close, cancellation, and timer/periodic takeovers share one invariant:
+// while !c.closed.Load(), expandGracePending == true iff expandGraceTimer is a
+// live un-fired timer for expandGraceGen toward expandGraceDeadline.
+// Caller MUST hold c.mu.
+func clearElasticExpandGraceLocked(st *swarmTurnLoopState) {
+	if st == nil {
+		return
+	}
+	if st.expandGraceTimer != nil {
+		st.expandGraceTimer.Stop()
+		st.expandGraceTimer = nil
+	}
+	st.expandGracePending = false
+	st.expandGraceTimerDue = time.Time{}
+	st.expandGraceLastEarlyUTC = time.Time{}
+	st.expandGraceEarlyStreak = 0
+	st.expandGraceGen++
+}
+
+// armElasticExpandGraceTimerLocked replaces any existing grace timer with a new
+// generation-tagged AfterFunc firing after at least minElasticExpandGraceRearm.
+// Caller MUST hold c.mu and have verified !c.closed.Load().
+func (c *TurnLoopController) armElasticExpandGraceTimerLocked(swarmID string, st *swarmTurnLoopState, delay time.Duration, deadline time.Time) {
+	if st.expandGraceTimer != nil {
+		st.expandGraceTimer.Stop()
+		st.expandGraceTimer = nil
+	}
+	if delay < minElasticExpandGraceRearm {
+		delay = minElasticExpandGraceRearm
+	}
+	st.expandGraceGen++
+	gen := st.expandGraceGen
+	st.expandGraceDeadline = deadline
+	st.expandGracePending = true
+	st.expandGraceTimerDue = time.Now().Add(delay)
+	st.expandGraceTimer = time.AfterFunc(delay, func() {
+		c.onElasticExpandGraceTimer(swarmID, gen)
+	})
+}
+
+func (c *TurnLoopController) scheduleElasticExpandGraceTimer(swarmID string, remaining time.Duration, deadline time.Time) {
+	if c == nil || c.closed.Load() || remaining <= 0 || strings.TrimSpace(swarmID) == "" {
+		return
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed.Load() {
+		return
+	}
+	st := c.ensureSwarmStateLocked(swarmID)
+	delay := max(remaining, minElasticExpandGraceRearm)
+	due := time.Now().Add(delay)
+	if st.expandGracePending && st.expandGraceTimer != nil &&
+		!deadline.Before(st.expandGraceDeadline) &&
+		deadline.Sub(st.expandGraceDeadline) < 10*time.Millisecond &&
+		!due.Before(st.expandGraceTimerDue.Add(-10*time.Millisecond)) {
+		return
+	}
+	st.expandGraceEarlyStreak = 0
+	st.expandGraceLastEarlyUTC = time.Time{}
+	c.armElasticExpandGraceTimerLocked(swarmID, st, delay, deadline)
+}
+
+func (c *TurnLoopController) cancelElasticExpandGraceTimer(swarmID string) {
+	if c == nil || strings.TrimSpace(swarmID) == "" {
+		return
+	}
+	c.mu.Lock()
+	if st, ok := c.swarms[swarmID]; ok {
+		clearElasticExpandGraceLocked(st)
+	}
+	c.mu.Unlock()
+}
+
+func (c *TurnLoopController) onElasticExpandGraceTimer(swarmID string, gen uint64) {
+	if c == nil || c.closed.Load() {
+		return
+	}
+	c.mu.Lock()
+	if c.closed.Load() {
+		c.mu.Unlock()
+		return
+	}
+	st, ok := c.swarms[swarmID]
+	if !ok || st == nil || st.expandGraceGen != gen || !st.expandGracePending {
+		c.mu.Unlock()
+		return
+	}
+	// Stop and clear the triggering/spent timer immediately so it can never be
+	// mistaken for a live timer by scheduleElasticExpandGraceTimer.
+	if st.expandGraceTimer != nil {
+		st.expandGraceTimer.Stop()
+		st.expandGraceTimer = nil
+	}
+	nowUTC := c.clk.NowUTC()
+	if nowUTC.Before(st.expandGraceDeadline) {
+		rem := st.expandGraceDeadline.Sub(nowUTC)
+		minDelay := minElasticExpandGraceRearm
+		if !st.expandGraceLastEarlyUTC.IsZero() && !nowUTC.After(st.expandGraceLastEarlyUTC) {
+			st.expandGraceEarlyStreak++
+			shift := min(st.expandGraceEarlyStreak, 4)
+			minDelay = min(minElasticExpandGraceRearm<<shift, maxElasticExpandGraceRearmBackoff)
+		} else {
+			st.expandGraceEarlyStreak = 0
+		}
+		st.expandGraceLastEarlyUTC = nowUTC
+		c.armElasticExpandGraceTimerLocked(swarmID, st, max(rem, minDelay), st.expandGraceDeadline)
+		c.mu.Unlock()
+		return
+	}
+	clearElasticExpandGraceLocked(st)
+	c.graceWG.Add(1)
+	c.mu.Unlock()
+	defer c.graceWG.Done()
+	c.fireElasticExpandGraceWake(swarmID)
+}
+
+func (c *TurnLoopController) fireElasticExpandGraceWake(swarmID string) {
+	if c == nil || c.closed.Load() || c.svc == nil || (c.mgr != nil && c.mgr.closing.Load()) {
+		return
+	}
+	if c.isActuating(swarmID) {
+		// Grace deadline already elapsed; preserve current UTC as deadline so a
+		// paused fake clock does not defer the retry indefinitely.
+		c.scheduleElasticExpandGraceTimer(swarmID, minElasticExpandGraceRearm, c.clk.NowUTC())
+		return
+	}
+	parentCtx := c.graceCtx
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, defaultTurnLoopHookTimeout)
+	defer cancel()
+	_, _ = c.TriggerBetweenTurnEvent(ctx, swarmID, contract.PhaseDemandChange, "", 0, []contract.EvidenceRef{
+		{Kind: "expand_grace_elapsed", RefID: redactedSwarmTag(swarmID)},
+	})
 }
 
 func (c *TurnLoopController) autoDispatchEnabled(swarmID string) bool {

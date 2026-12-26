@@ -299,8 +299,10 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		}
 	}
 	autoDispatch := req.AutoSettle
+	autoDispatchExplicit := false
 	if req.AutoDispatch != nil {
 		autoDispatch = *req.AutoDispatch
+		autoDispatchExplicit = *req.AutoDispatch
 	}
 	autoEscalate := req.AutoSettle
 	if req.AutoEscalate != nil {
@@ -349,6 +351,7 @@ func (m *Manager) InitSwarm(ctx context.Context, req InitSwarmRequest) (*SwarmSn
 		PlacementPolicy:          swarmPlacementPolicy,
 		AutoSettle:               req.AutoSettle,
 		AutoDispatch:             autoDispatch,
+		AutoDispatchExplicit:     autoDispatchExplicit,
 		AutoEscalate:             autoEscalate,
 		EscalationLadder:         escalationLadder,
 		MaxAutoRework:            maxAutoRework,

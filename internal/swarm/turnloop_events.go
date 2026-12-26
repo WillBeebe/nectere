@@ -1024,12 +1024,26 @@ func (m *Manager) onTurnLoopTasksResolvedBatch(swarmID string, resolved []*TaskR
 
 // onTurnLoopMemberParked normalizes MarkWait as a safe handoff/yield boundary.
 // Parking a verifier NEVER triggers a token-spending wake or poll.
+// Parking @coordinator via nex_wait opens the startup elastic-expand gate and
+// triggers a zero-turn opportunity cycle so waiting tasks can dispatch.
 func (m *Manager) onTurnLoopMemberParked(swarmID, memberName string, mem *MemberRecord, hasActiveLease bool) {
-	if mem == nil || mem.Role == RoleCoordinator {
+	if mem == nil {
 		return
 	}
 	ctrl := m.activeAutoTurnLoop(swarmID)
 	if ctrl == nil {
+		return
+	}
+	if mem.Role == RoleCoordinator {
+		if !mem.WaitingExplicit {
+			return
+		}
+		ctrl.cancelElasticExpandGraceTimer(swarmID)
+		ctx, cancel := m.turnLoopHookContext()
+		defer cancel()
+		_, _ = ctrl.TriggerBetweenTurnEvent(ctx, swarmID, contract.PhaseDemandChange, "", 0, []contract.EvidenceRef{
+			{Kind: "coordinator_parked", RefID: sanitizeTurnLoopToken(memberName, 32)},
+		})
 		return
 	}
 	ctrl.clearDrainingIfIdle(swarmID, memberName)
@@ -1059,6 +1073,40 @@ func (m *Manager) onTurnLoopMemberParked(swarmID, memberName string, mem *Member
 		EvidenceRefs: []contract.EvidenceRef{
 			{Kind: "member_parked", RefID: sanitizeTurnLoopToken(memberName, 32)},
 		},
+	})
+}
+
+// onTurnLoopMemberSpawned notifies TurnLoop when a single RoleWorker is seeded
+// outside TurnLoop actuation so the initial elastic-expand gate re-evaluates.
+func (m *Manager) onTurnLoopMemberSpawned(swarmID string, mem *MemberRecord) {
+	if mem == nil || mem.Role != RoleWorker {
+		return
+	}
+	m.onTurnLoopMembersSpawned(swarmID, []*MemberRecord{mem})
+}
+
+// onTurnLoopMembersSpawned notifies TurnLoop once when a SpawnMemberBatch or
+// SpawnMemberBatchMixed seeds >= 1 RoleWorker outside TurnLoop actuation.
+func (m *Manager) onTurnLoopMembersSpawned(swarmID string, members []*MemberRecord) {
+	var firstWorker string
+	for _, mem := range members {
+		if mem != nil && mem.Role == RoleWorker {
+			firstWorker = mem.Name
+			break
+		}
+	}
+	if firstWorker == "" {
+		return
+	}
+	ctrl := m.activeAutoTurnLoop(swarmID)
+	if ctrl == nil {
+		return
+	}
+	ctrl.cancelElasticExpandGraceTimer(swarmID)
+	ctx, cancel := m.turnLoopHookContext()
+	defer cancel()
+	_, _ = ctrl.TriggerBetweenTurnEvent(ctx, swarmID, contract.PhaseDemandChange, "", 0, []contract.EvidenceRef{
+		{Kind: "worker_pool_seeded", RefID: sanitizeTurnLoopToken(firstWorker, 32)},
 	})
 }
 
@@ -1203,9 +1251,19 @@ func (m *Manager) onTurnLoopPeriodic(ctx context.Context) {
 		agingInterval = ctrl.cfg.ContentionPolicy.WaitAgingInterval
 	}
 	nowBoot := ctrl.clk.BootElapsed()
+	nowUTC := ctrl.clk.NowUTC()
 	var agedSwarms []string
+	var graceExpiredSwarms []string
 	ctrl.mu.Lock()
+	if ctrl.closed.Load() {
+		ctrl.mu.Unlock()
+		return
+	}
 	for sid, st := range ctrl.swarms {
+		if st.expandGracePending && !nowUTC.Before(st.expandGraceDeadline) {
+			clearElasticExpandGraceLocked(st)
+			graceExpiredSwarms = append(graceExpiredSwarms, sid)
+		}
 		if len(st.waitSinceBoot) == 0 {
 			continue
 		}
@@ -1220,8 +1278,17 @@ func (m *Manager) onTurnLoopPeriodic(ctx context.Context) {
 			}
 		}
 	}
+	if len(graceExpiredSwarms) > 0 {
+		ctrl.graceWG.Add(len(graceExpiredSwarms))
+	}
 	ctrl.mu.Unlock()
 
+	if len(graceExpiredSwarms) > 0 {
+		defer ctrl.graceWG.Add(-len(graceExpiredSwarms))
+		for _, sid := range graceExpiredSwarms {
+			ctrl.fireElasticExpandGraceWake(sid)
+		}
+	}
 	for _, sid := range agedSwarms {
 		if ctrl.isActuating(sid) {
 			continue

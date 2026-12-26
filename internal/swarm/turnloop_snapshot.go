@@ -70,6 +70,7 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 	// Capture controller-owned per-swarm tracking fields before scanning aggregate.
 	c.mu.Lock()
 	swSt := c.ensureSwarmStateLocked(swarmID)
+	expandGate := c.evalElasticExpandGateLocked(ls, swSt, nowUTC)
 	starting := swSt.starting
 	drainingCopy := make(map[string]bool, len(swSt.drainingMembers))
 	for k, v := range swSt.drainingMembers {
@@ -154,7 +155,7 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 	drainingCount := 0
 	var pinnedMembers []string
 	var activeWorkerModels []struct{ bid, fam string }
-	var wfFingerprintParts []string
+	wfFingerprintParts := []string{fmt.Sprintf("expand_gate:%t", expandGate.Allowed)}
 
 	memberNames := make([]string, 0, len(members))
 	for name := range members {

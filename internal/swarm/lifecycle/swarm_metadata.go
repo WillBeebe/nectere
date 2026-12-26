@@ -175,6 +175,8 @@ func (a *Aggregate) AutoSettle() bool { return a.meta.AutoSettle }
 
 func (a *Aggregate) AutoDispatch() bool { return a.meta.AutoDispatch }
 
+func (a *Aggregate) AutoDispatchExplicit() bool { return a.meta.AutoDispatchExplicit }
+
 func (a *Aggregate) AutoEscalate() bool { return a.meta.AutoEscalate }
 
 func (a *Aggregate) EscalationLadder() []string { return slices.Clone(a.meta.EscalationLadder) }
