@@ -200,6 +200,9 @@ func (swm *scheduledWakeManager) runSweep() {
 			ctx, cancel := context.WithTimeout(context.Background(), scheduledWakeOpTimeout)
 			_ = swm.Reload(ctx)
 			swm.maybeReconcileIdleQuota(ctx)
+			if swm.mgr != nil {
+				swm.mgr.sweepExpiredMaxWait(ctx)
+			}
 			cancel()
 		}
 	}

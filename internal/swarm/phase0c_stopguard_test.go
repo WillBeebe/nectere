@@ -152,8 +152,11 @@ func TestPhase0C_StopGuardCircuitBreaker_3StrikesAndReset(t *testing.T) {
 	cont4, msg4 := h.mgr.CheckStopGuard(w1.ConversationID)
 	wantTrue(t, !cont4 && msg4 == "", "strike 4 should keep fail-open")
 
-	// Future intervening MCP call recovers member state and re-enables StopGuard.
+	// Future intervening MCP call recovers member state, auto-resolves pending mcp_detached AttentionEvents, and re-enables StopGuard.
 	h.mgr.RecordMCPActivity(w1.ConversationID)
+	wantTrue(t, !slices.ContainsFunc(f.state().Attention, func(a AttentionEvent) bool {
+		return a.Kind == "mcp_detached" && a.Pending && a.MemberName == "w1"
+	}), "pending mcp_detached AttentionEvent should auto-resolve after RecordMCPActivity: %+v", f.state().Attention)
 	cont5, msg5 := h.mgr.CheckStopGuard(w1.ConversationID)
 	wantTrue(t, cont5 && !strings.Contains(msg5, "NECTERE_EXEC_TOKEN"), "MCP recovery should restore Strike 1 StopGuard, got %q", msg5)
 	wantEq(t, f.state().Members["w1"].State, MemberStateWorking, "recovered member returns to working state")

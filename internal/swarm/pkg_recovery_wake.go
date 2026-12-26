@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -993,4 +994,168 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 		m.waker.ScheduleEvent(wk)
 	}
 	return true
+}
+
+const maxWaitSecOverflowCap = math.MaxInt64 / int64(time.Second)
+
+func isMemberMaxWaitExpired(mem *MemberRecord, now time.Time) bool {
+	if mem == nil || !mem.WaitingExplicit || mem.State == MemberStateKilled || mem.State == MemberStateMCPDetached {
+		return false
+	}
+	if mem.MaxWaitSec <= 0 || mem.ParkedSince.IsZero() {
+		return false
+	}
+	if int64(mem.MaxWaitSec) > maxWaitSecOverflowCap {
+		return false
+	}
+	return now.Sub(mem.ParkedSince) >= time.Duration(mem.MaxWaitSec)*time.Second
+}
+
+// sweepExpiredMaxWait enforces MaxWaitSec > 0 universally across ALL parked
+// WaitingExplicit members (with or without blocked_on_pkg or an active lease)
+// once now - ParkedSince >= MaxWaitSec. Before expiration, waits and any
+// blocked_on_pkg probe policy are left untouched. At or after expiration, the
+// TTL wake takes unconditional precedence over probe cooldown, failure-cap,
+// and deferral gates.
+func (m *Manager) sweepExpiredMaxWait(ctx context.Context) int {
+	if m == nil || m.closing.Load() {
+		return 0
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return 0
+	}
+	now := m.nowForLineage().UTC()
+	m.mu.RLock()
+	swarms := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls != nil && ls.active.Load() {
+			swarms = append(swarms, ls)
+		}
+	}
+	m.mu.RUnlock()
+
+	type maxWaitCandidate struct {
+		ls         *liveSwarm
+		swarmID    string
+		memberName string
+	}
+	var candidates []maxWaitCandidate
+
+	for _, ls := range swarms {
+		if m.rlockHydrated(ls) != nil {
+			continue
+		}
+		if ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
+			ls.mu.RUnlock()
+			continue
+		}
+		swarmID := ls.aggregate.SwarmID()
+		for _, mem := range ls.aggregate.Members() {
+			if !isMemberMaxWaitExpired(mem, now) {
+				continue
+			}
+			parkedKey := mem.ParkedSince.UnixNano()
+			evID := fmt.Sprintf("max-wait-expired-%s-%d", mem.Name, parkedKey)
+			if !ls.aggregate.HasAttentionID(evID) {
+				candidates = append(candidates, maxWaitCandidate{ls: ls, swarmID: swarmID, memberName: mem.Name})
+			}
+		}
+		ls.mu.RUnlock()
+	}
+
+	woken := 0
+	for _, cand := range candidates {
+		if m.closing.Load() || (ctx != nil && ctx.Err() != nil) {
+			break
+		}
+		if m.lockHydrated(cand.ls) != nil {
+			continue
+		}
+		if !cand.ls.active.Load() || cand.ls.aggregate.Status() != SwarmStatusActive || cand.ls.aggregate.Paused() {
+			cand.ls.mu.Unlock()
+			continue
+		}
+		mem := cand.ls.aggregate.Member(cand.memberName)
+		if !isMemberMaxWaitExpired(mem, now) {
+			cand.ls.mu.Unlock()
+			continue
+		}
+		memberName := mem.Name
+		parkedKey := mem.ParkedSince.UnixNano()
+		maxWaitSec := mem.MaxWaitSec
+		blockedPkg := strings.TrimSpace(mem.BlockedOnPkg)
+		evID := fmt.Sprintf("max-wait-expired-%s-%d", memberName, parkedKey)
+		if cand.ls.aggregate.HasAttentionID(evID) {
+			cand.ls.mu.Unlock()
+			continue
+		}
+		activeTask := firstActiveTaskForMemberLocked(cand.ls, memberName)
+		resumed, rErr := cand.ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), true, now)
+		if rErr != nil {
+			cand.ls.mu.Unlock()
+			continue
+		}
+		msg := fmt.Sprintf("Wait TTL expired (max_wait_sec=%ds) for parked @%s", maxWaitSec, memberName)
+		meta := map[string]string{
+			"member":       memberName,
+			"max_wait_sec": fmt.Sprintf("%d", maxWaitSec),
+		}
+		if blockedPkg != "" {
+			msg += fmt.Sprintf(" (blocked_on_pkg=%s)", blockedPkg)
+			meta["blocked_on_pkg"] = blockedPkg
+		}
+		entry, _ := m.appendBoardLocked(cand.ls, BoardEntry{
+			Kind:     BoardKindSystem,
+			Action:   "wait_ttl_expired",
+			Author:   RoleCoordinator,
+			Mentions: []string{memberName},
+			TaskName: activeTask,
+			Text:     msg,
+			Meta:     meta,
+		})
+		cand.ls.aggregate.AppendAttention(AttentionEvent{
+			ID:         evID,
+			Timestamp:  now,
+			MemberName: memberName,
+			TaskName:   activeTask,
+			Kind:       "wait_ttl_expired",
+			Summary:    truncateText(msg, 180),
+			Pending:    false,
+		})
+		cand.ls.aggregate.Touch(now)
+		m.dirtySetMarkMemberAndMetaLocked(cand.ls, memberName)
+		m.scheduleDirtyFlushLocked(cand.ls)
+		convID := resumed.ConversationID
+		modelEnum := resumed.ModelEnum
+		eff := cand.ls.takePostUnlockEffectsLocked()
+		cand.ls.mu.Unlock()
+		m.runPostUnlockEffects(eff)
+		m.scheduleActiveConvsSync()
+
+		if convID != "" && m.waker != nil {
+			actionPrompt := fmt.Sprintf("- [WAIT TTL EXPIRED] max_wait_sec=%ds elapsed while parked.", maxWaitSec)
+			if blockedPkg != "" {
+				actionPrompt = fmt.Sprintf("- [WAIT TTL EXPIRED] max_wait_sec=%ds elapsed while parked (blocked_on_pkg=%s).", maxWaitSec, blockedPkg)
+			}
+			if activeTask != "" {
+				actionPrompt += fmt.Sprintf(" Check active TaskLease %q and continue or submit via `nex_work_report(swarm_id=%q, task_name=%q, ...)`.", activeTask, cand.swarmID, activeTask)
+			} else {
+				actionPrompt += fmt.Sprintf(" Check swarm status (`nex_swarm_status(swarm_id=%q)`) or `nex_task_claim(next_ready=true)`.", cand.swarmID)
+			}
+			m.waker.ScheduleEvent(wakeRequest{
+				swarmID:      cand.swarmID,
+				memberName:   memberName,
+				convID:       convID,
+				modelEnum:    modelEnum,
+				seq:          entry.Seq,
+				deliveryKey:  fmt.Sprintf("maxwait-%s-%d", memberName, parkedKey),
+				reason:       fmt.Sprintf("max_wait_sec (%ds) elapsed", maxWaitSec),
+				actionPrompt: actionPrompt,
+				urgent:       true,
+				commitment:   true,
+			})
+		}
+		woken++
+	}
+	return woken
 }

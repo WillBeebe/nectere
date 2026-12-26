@@ -67,7 +67,7 @@ func (b promptBridge) Observe(context.Context) swarmruntime.PromptSnapshot {
 	}
 }
 
-func (b promptBridge) Apply(_ context.Context, c swarmruntime.PromptCommand) {
+func (b promptBridge) Apply(ctx context.Context, c swarmruntime.PromptCommand) {
 	m := b.mgr
 	if m == nil {
 		return
@@ -77,6 +77,7 @@ func (b promptBridge) Apply(_ context.Context, c swarmruntime.PromptCommand) {
 		if m.dynamicModel != nil && m.promptSupervisor != nil {
 			m.dynamicModel.maybeFlushPendingSwitches(m.promptSupervisor)
 		}
+		m.sweepExpiredMaxWait(ctx)
 	case swarmruntime.PromptTouchSubtree:
 		m.touchSubtreeActivity(c.SwarmID, c.Now)
 	case swarmruntime.PromptTouchMember:

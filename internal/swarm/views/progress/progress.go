@@ -423,25 +423,23 @@ func ComputeEffectiveTaskStats(snap *model.SwarmSnapshot) model.EffectiveTaskSta
 
 		bucket := ""
 		omitted := false
-		if !hasAttn {
-			switch {
-			case st == model.TaskStatusSkipped:
-				bucket = "skipped"
-				omitted = true
-			case st == model.TaskStatusCancelled:
-				bucket = "cancelled"
-				omitted = true
-			case st == model.TaskStatusSuperseded || lineage.SupersededBy[t.Name] != "":
-				bucket = "superseded"
-				omitted = true
-			case st == model.TaskStatusBypassed:
+		switch {
+		case st == model.TaskStatusSkipped:
+			bucket = "skipped"
+			omitted = true
+		case st == model.TaskStatusCancelled:
+			bucket = "cancelled"
+			omitted = true
+		case st == model.TaskStatusSuperseded || lineage.SupersededBy[t.Name] != "":
+			bucket = "superseded"
+			omitted = true
+		case st == model.TaskStatusBypassed:
+			bucket = "bypassed"
+			omitted = true
+		default:
+			if _, ok := lineage.BypassedBy[t.Name]; ok {
 				bucket = "bypassed"
 				omitted = true
-			default:
-				if _, ok := lineage.BypassedBy[t.Name]; ok {
-					bucket = "bypassed"
-					omitted = true
-				}
 			}
 		}
 
@@ -451,16 +449,24 @@ func ComputeEffectiveTaskStats(snap *model.SwarmSnapshot) model.EffectiveTaskSta
 			continue
 		}
 
+		assigneeWorking := false
+		if t.Assignee != "" && snap.Members != nil {
+			if mem := snap.Members[t.Assignee]; mem != nil && mem.State == model.MemberStateWorking {
+				assigneeWorking = true
+			}
+		}
+		attnBlocks := hasAttn && !((st == model.TaskStatusActive || st == "leased") && assigneeWorking)
+
 		switch {
-		case st == model.TaskStatusRejected || st == "breached" || st == "failed" || ((st == model.TaskStatusReported || st == model.TaskStatusReviewed) && hasBlockingDissent):
-			bucket = "failed"
-			stats.Failed++
-		case st == model.TaskStatusIncomplete || st == model.TaskStatusBlocked || hasAttn:
-			bucket = "blocked"
-			stats.Blocked++
 		case st == model.TaskStatusAccepted:
 			bucket = "ok"
 			stats.Accepted++
+		case st == model.TaskStatusRejected || st == "breached" || st == "failed" || ((st == model.TaskStatusReported || st == model.TaskStatusReviewed) && hasBlockingDissent):
+			bucket = "failed"
+			stats.Failed++
+		case st == model.TaskStatusIncomplete || st == model.TaskStatusBlocked || attnBlocks:
+			bucket = "blocked"
+			stats.Blocked++
 		case st == model.TaskStatusActive || st == "leased" || st == model.TaskStatusReported || st == model.TaskStatusReviewed || st == model.TaskStatusWaitingGate:
 			bucket = "running"
 			stats.Active++

@@ -2,6 +2,7 @@ package swarm
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
+	swarmruntime "github.com/WillBeebe/nectere/v2/internal/swarm/runtime"
 )
 
 func TestTypedWait_RequestFieldsDefaultsAndBackwardCompat(t *testing.T) {
@@ -221,4 +223,189 @@ func TestPkgRecovery_BuildBrokerProbe(t *testing.T) {
 	}
 	green := probePackageWithBuildBroker(context.Background(), broker, wsDir, "./pkg/b")
 	wantTrue(t, green.Err == nil && green.Green && green.ExitCode == 0, "expected green BuildBroker probe, got %+v", green)
+}
+
+func TestN1_UniversalMaxWaitSecAndSwarmHeldCoordinatorWake(t *testing.T) {
+	t.Run("universal_max_wait_sec_without_pkg_or_lease", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 26, 5, 0, 0, 0, time.UTC)
+		h := newFastHarness(t, withClock(t0), withStoppedPromptSupervisor())
+		f := h.initSwarm("coord-n1a", "Universal MaxWaitSec", "Wake parked member after MaxWaitSec without blocked_on_pkg")
+		wIdle := f.spawn("w-idle", RoleWorker, "")
+
+		wr, err := h.mgr.MarkWaitWithOptions(f.id, wIdle.ConversationID, WakeModeMentions, WaitOptions{
+			MaxWaitSec: 10,
+		})
+		noErr(t, err, "MarkWaitWithOptions(MaxWaitSec=10)")
+		wantTrue(t, wr.Parked && wr.WaitingExplicit && wr.MaxWaitSec == 10, "w-idle parked with MaxWaitSec=10")
+
+		before := len(h.ls.sentFor(wIdle.ConversationID))
+		// Before TTL -> zero wakes.
+		h.advance(5 * time.Second)
+		wantEq(t, h.mgr.sweepExpiredMaxWait(h.ctx), 0, "before TTL expires")
+		wantTrue(t, f.state().Members["w-idle"].WaitingExplicit, "still parked before TTL")
+
+		// Past TTL -> auto-wake + wait barrier cleared + idempotent on repeat tick.
+		h.advance(6 * time.Second)
+		wantEq(t, h.mgr.sweepExpiredMaxWait(h.ctx), 1, "at TTL expiry")
+		h.ls.waitSentContains(t, wIdle.ConversationID, "WAIT TTL EXPIRED", 2*time.Second)
+		wantEq(t, len(h.ls.sentFor(wIdle.ConversationID)), before+1, "exactly one wake")
+		stMem := f.state().Members["w-idle"]
+		wantTrue(t, !stMem.WaitingExplicit && stMem.MaxWaitSec == 0, "wait state cleared")
+
+		wantEq(t, h.mgr.sweepExpiredMaxWait(h.ctx), 0, "repeat tick must not spam")
+	})
+
+	t.Run("blocked_on_pkg_probe_gates_yield_at_exact_deadline", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			seed func(ls *liveSwarm, memName, taskName string, gen uint64, parkedSince time.Time)
+			wantRed int
+		}{
+			{
+				name: "capped_red_probes",
+				seed: func(ls *liveSwarm, memName, _ string, _ uint64, _ time.Time) {
+					mutateMemberForTest(ls, memName, func(m *MemberRecord) {
+						m.RedProbeFailures = swarmruntime.MaxPkgProbeRedFailures
+					})
+				},
+				wantRed: swarmruntime.MaxPkgProbeRedFailures,
+			},
+			{
+				name: "recently_probed",
+				seed: func(ls *liveSwarm, memName, _ string, _ uint64, parkedSince time.Time) {
+					mutateMemberForTest(ls, memName, func(m *MemberRecord) {
+						m.RedProbeFailures = 1
+						m.LastPkgProbeAt = parkedSince.Add(8 * time.Second)
+					})
+				},
+				wantRed: 1,
+			},
+			{
+				name: "deferred_probe",
+				seed: func(ls *liveSwarm, memName, taskName string, gen uint64, parkedSince time.Time) {
+					ls.aggregate.AppendAttention(AttentionEvent{
+						ID:         fmt.Sprintf("pkg-probe-deferred-%s-%d-%s-%d", taskName, gen, memName, parkedSince.UnixNano()),
+						Timestamp:  parkedSince.Add(2 * time.Second),
+						MemberName: memName,
+						TaskName:   taskName,
+						Kind:       "package_probe_deferred",
+						Summary:    "deferred",
+						Pending:    true,
+					})
+				},
+				wantRed: 0,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				t0 := time.Date(2026, 12, 26, 5, 0, 0, 0, time.UTC)
+				h := newFastHarness(t, withClock(t0), withStoppedPromptSupervisor())
+				f := h.initSwarm("coord-n1a-"+tc.name, "MaxWait Gate "+tc.name, "Expired TTL supersedes probe gates")
+				w := f.spawn("w-pkg", RoleWorker, "")
+				f.spawn("v1", RoleVerifier, "", parked)
+				f.task("t_pkg", "Blocked task", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
+				claimed := f.selfClaim("t_pkg", w.Name)
+
+				wr, err := h.mgr.MarkWaitWithOptions(f.id, w.ConversationID, WakeModeMentions, WaitOptions{
+					AllowParkWithActiveLease: true,
+					BlockedOnPkg:             "./pkg/b",
+					MaxWaitSec:               10,
+				})
+				noErr(t, err, "MarkWaitWithOptions")
+				wantTrue(t, wr.Parked && wr.WaitingExplicit, "expected w-pkg parked: %+v", wr)
+
+				ls := f.live()
+				ls.mu.Lock()
+				tc.seed(ls, w.Name, claimed.Name, claimed.Generation, wr.ParkedSince)
+				ls.mu.Unlock()
+
+				before := len(h.ls.sentFor(w.ConversationID))
+				// 1ns before exact deadline: probe state & parked wait remain untouched.
+				h.advance(10*time.Second - time.Nanosecond)
+				wantEq(t, h.mgr.sweepExpiredMaxWait(h.ctx), 0, "must not fire before exact deadline")
+				pre := f.state().Members[w.Name]
+				wantTrue(t, pre.WaitingExplicit && pre.MaxWaitSec == 10 && pre.BlockedOnPkg == "./pkg/b", "wait preserved pre-deadline: %+v", pre)
+				wantEq(t, pre.RedProbeFailures, tc.wantRed, "RedProbeFailures preserved pre-deadline")
+				wantEq(t, len(h.ls.sentFor(w.ConversationID)), before, "no wake before deadline")
+
+				// At exact deadline (now - ParkedSince == MaxWaitSec): wakes once, clears wait state.
+				h.advance(time.Nanosecond)
+				wantEq(t, h.mgr.sweepExpiredMaxWait(h.ctx), 1, "must wake at exact deadline")
+				h.ls.waitSentContains(t, w.ConversationID, "WAIT TTL EXPIRED", 2*time.Second)
+				msgs := h.ls.sentFor(w.ConversationID)[before:]
+				wantEq(t, len(msgs), 1, "exactly one TTL wake")
+				wantContains(t, msgs[0].Prompt, "blocked_on_pkg=./pkg/b", "wake prompt mentions blocked_on_pkg")
+				post := f.state().Members[w.Name]
+				wantTrue(t, !post.WaitingExplicit && post.MaxWaitSec == 0 && post.ParkedSince.IsZero() &&
+					post.BlockedOnPkg == "" && post.RedProbeFailures == 0 && post.LastPkgProbeAt.IsZero() &&
+					post.State == MemberStateWorking, "wait state cleared at deadline: %+v", post)
+
+				// Immediate and delayed repeat ticks emit zero additional wakes.
+				wantEq(t, h.mgr.sweepExpiredMaxWait(h.ctx), 0, "no immediate repeat wake")
+				h.advance(30 * time.Second)
+				wantEq(t, h.mgr.sweepExpiredMaxWait(h.ctx), 0, "no delayed repeat wake")
+				time.Sleep(25 * time.Millisecond)
+				wantEq(t, len(h.ls.sentFor(w.ConversationID)), before+1, "still exactly one wake after repeats")
+			})
+		}
+	})
+
+	t.Run("prompt_supervisor_tick_and_dedup_evid", func(t *testing.T) {
+		t0 := time.Date(2026, 12, 26, 5, 0, 0, 0, time.UTC)
+		h := newFastHarness(t, withClock(t0), withTiming(time.Hour, 5*time.Millisecond))
+		f := h.initSwarm("coord-n1a-tick", "Tick MaxWaitSec", "Verify promptSupervisor.tick invokes sweep and respects evID dedup")
+		wr, err := h.mgr.MarkWaitWithOptions(f.id, f.coordConv, WakeModeEvents, WaitOptions{MaxWaitSec: 5})
+		noErr(t, err, "MarkWaitWithOptions(coordinator)")
+		wantTrue(t, wr.Parked && wr.WaitingExplicit, "coordinator parked")
+
+		before := len(h.ls.sentFor(f.coordConv))
+		h.advance(5 * time.Second)
+		// Calling promptSupervisor.tick() directly exercises the HostPromptSupervisor hook.
+		h.mgr.promptSupervisor.tick()
+		h.ls.waitSentContains(t, f.coordConv, "WAIT TTL EXPIRED", 2*time.Second)
+		wantEq(t, len(h.ls.sentFor(f.coordConv)), before+1, "coordinator woken once via tick")
+
+		// Pre-seeded evID dedup prevents duplicate wake even if WaitingExplicit were somehow still set.
+		w2 := f.spawn("w-dedup", RoleWorker, "")
+		wr2, err := h.mgr.MarkWaitWithOptions(f.id, w2.ConversationID, WakeModeMentions, WaitOptions{MaxWaitSec: 5})
+		noErr(t, err, "MarkWaitWithOptions(w-dedup)")
+		ls := f.live()
+		ls.mu.Lock()
+		ls.aggregate.AppendAttention(AttentionEvent{
+			ID:         fmt.Sprintf("max-wait-expired-%s-%d", w2.Name, wr2.ParkedSince.UnixNano()),
+			Timestamp:  wr2.ParkedSince.Add(5 * time.Second),
+			MemberName: w2.Name,
+			Kind:       "wait_ttl_expired",
+			Summary:    "already fired",
+			Pending:    false,
+		})
+		ls.mu.Unlock()
+		beforeW2 := len(h.ls.sentFor(w2.ConversationID))
+		h.advance(5 * time.Second)
+		wantEq(t, h.mgr.sweepExpiredMaxWait(h.ctx), 0, "pre-existing evID deduplicates wake")
+		wantEq(t, len(h.ls.sentFor(w2.ConversationID)), beforeW2, "no wake for deduplicated evID")
+	})
+
+	t.Run("auto_settle_accept_wakes_coordinator_swarm_held", func(t *testing.T) {
+		h := newFastHarness(t, withStoppedPromptSupervisor())
+		f := h.initSwarm("coord-n1b", "AutoSettle Swarm Held", "Wake coordinator with SWARM HELD when only ready held tasks remain", func(r *InitSwarmRequest) {
+			r.AutoSettle = true
+		})
+		w1 := f.spawn("w1", RoleWorker, "")
+		f.spawn("v1", RoleVerifier, "", parked)
+		f.task("t_work", "Initial task", func(r *CreateTaskRequest) { r.Witnesses = []string{"v1"} })
+		f.task("t_held", "Held downstream", func(r *CreateTaskRequest) {
+			r.Witnesses = []string{"v1"}
+			r.DependsOn = []PendingTaskDep{{TaskName: "t_work"}}
+		})
+		_, err := h.mgr.HoldTask(HoldTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_held"})
+		noErr(t, err, "HoldTask(t_held)")
+		f.claim("t_work", w1.Name)
+		f.report(w1.Name, "t_work", "done")
+		beforeCoord := len(h.ls.sentFor(f.coordConv))
+		_ = f.review("v1", "t_work", false, "approved")
+
+		h.ls.waitSentContains(t, f.coordConv, "SWARM HELD", 2*time.Second)
+		msgs := h.ls.sentFor(f.coordConv)[beforeCoord:]
+		wantContains(t, msgs[len(msgs)-1].Prompt, "t_held", "SWARM HELD lists ready held task")
+	})
 }

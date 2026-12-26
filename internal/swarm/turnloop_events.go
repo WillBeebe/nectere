@@ -1182,6 +1182,7 @@ func (m *Manager) onTurnLoopRateLimit(modelEnum, _ string) {
 // and emits PhaseDeadlineAging ONLY when ready waiting tasks have aged past
 // ContentionPolicy.WaitAgingInterval.
 func (m *Manager) onTurnLoopPeriodic(ctx context.Context) {
+	m.sweepExpiredMaxWait(ctx)
 	ctrl := m.activeAutoTurnLoop("")
 	if ctrl == nil {
 		return

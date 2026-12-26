@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/faribuild"
 )
@@ -41,6 +42,8 @@ func TestWatchPort_FariCheckGeneratedAndDecisions(t *testing.T) {
 		WatchEscalationDispatchUnmatchable,
 		WatchEscalationDispatchPaused,
 		WatchEscalationRemoteLeaseOrphaned,
+		WatchEscalationHeldFrontierIdle,
+		WatchEscalationLocalLeaseUnstarted,
 		WatchEscalationReviewStalled,
 		WatchEscalationBridgeUnavailable,
 		WatchEscalationBridgeZeroOnlinePeers,
@@ -450,4 +453,119 @@ func TestProbeWatchObligation_ErrorPropagatesSanitizedAndPreservesLSError(t *tes
 			t.Fatalf("ProbeWatchObligation error leaked %q: %v", secret, err)
 		}
 	}
+}
+
+func TestWatchPort_E1MetaAndE2HeldFrontierAndLocalLeaseProbe(t *testing.T) {
+	h := newFastHarness(t)
+	f := h.initSwarm("coord-e1e2", "E1 E2 Test", "Verify E1 metadata resolution and E2 held/local-lease obligations")
+	wLocal := f.spawn("w-local", RoleWorker, "pro")
+	v1 := f.spawn("v1", RoleVerifier, "opus-high", parked)
+
+	f.task("t_local_lease", "active local lease task", func(r *CreateTaskRequest) {
+		r.Witnesses = []string{v1.Name}
+	})
+	_, claimErr := h.mgr.ClaimTask(ClaimTaskRequest{
+		SwarmID:      f.id,
+		CallerConvID: f.coordConv,
+		TaskName:     "t_local_lease",
+		Assignee:     wLocal.Name,
+		SuppressWake: true,
+	})
+	noErr(t, claimErr, "ClaimTask(t_local_lease)")
+
+	// Simulate an unstarted/waiting local member holding an active lease.
+	ls := f.live()
+	ls.mu.Lock()
+	members := ls.aggregate.Members()
+	if m := members[wLocal.Name]; m != nil {
+		m.State = MemberStateWaiting
+		ls.aggregate.RestoreMembers(members)
+	}
+	ls.mu.Unlock()
+
+	f.task("t_held_ready", "ready held task", func(r *CreateTaskRequest) {
+		r.Witnesses = []string{v1.Name}
+	})
+	_, err := h.mgr.HoldTask(HoldTaskRequest{SwarmID: f.id, CallerConvID: f.coordConv, TaskName: "t_held_ready"})
+	noErr(t, err, "HoldTask(t_held_ready)")
+
+	obSnap, err := h.mgr.WatchObligations(h.ctx, f.id, nil)
+	noErr(t, err, "WatchObligations(E2)")
+	wantEq(t, obSnap.HeldReadyCount, 1, "held_ready_count")
+
+	var localOb, heldOb WatchObligation
+	for _, ob := range obSnap.Obligations {
+		if ob.LeaseActive {
+			localOb = ob
+		}
+		if ob.HeldReady {
+			heldOb = ob
+		}
+	}
+	wantTrue(t, localOb.ObligationID != "" && !localOb.MemberWorking && localOb.ProbeEligible && localOb.ReasonCode == WatchEscalationLocalLeaseUnstarted, "local lease obligation: %+v", localOb)
+	wantTrue(t, heldOb.ObligationID != "" && heldOb.State == "waiting_hold" && heldOb.ReasonCode == WatchEscalationHeldFrontierIdle, "held ready obligation: %+v", heldOb)
+
+	// Probe active local task lease -> re-delivers deduplicated claim wake without swapping lease.
+	beforeWakes := len(h.ls.sentFor(wLocal.ConversationID))
+	pRes, err := h.mgr.ProbeWatchObligation(h.ctx, f.id, localOb.ObligationID, localOb.Generation, localOb.Epoch, "probe-local-1")
+	noErr(t, err, "ProbeWatchObligation(local lease)")
+	wantEq(t, pRes.Action, "rewoken", "local lease probe action")
+	wantEq(t, f.state().Tasks["t_local_lease"].Assignee, wLocal.Name, "lease assignee preserved")
+	h.ls.waitSentContains(t, wLocal.ConversationID, "WATCH LEASE PROBE", 2*time.Second)
+	wantTrue(t, len(h.ls.sentFor(wLocal.ConversationID)) > beforeWakes, "claim wake delivered")
+
+	// When member is working or killed, local lease probe must conflict cleanly.
+	ls.mu.Lock()
+	members2 := ls.aggregate.Members()
+	if m := members2[wLocal.Name]; m != nil {
+		m.State = MemberStateWorking
+		ls.aggregate.RestoreMembers(members2)
+	}
+	ls.mu.Unlock()
+	if _, err := h.mgr.ProbeWatchObligation(h.ctx, f.id, localOb.ObligationID, localOb.Generation, localOb.Epoch, "probe-local-working"); !errors.Is(err, ErrWatchConflict) {
+		t.Fatalf("working local lease probe err = %v, want ErrWatchConflict", err)
+	}
+	ls.mu.Lock()
+	members3 := ls.aggregate.Members()
+	if m := members3[wLocal.Name]; m != nil {
+		m.State = MemberStateKilled
+		ls.aggregate.RestoreMembers(members3)
+	}
+	ls.mu.Unlock()
+	if _, err := h.mgr.ProbeWatchObligation(h.ctx, f.id, localOb.ObligationID, localOb.Generation, localOb.Epoch, "probe-local-killed"); !errors.Is(err, ErrWatchConflict) {
+		t.Fatalf("killed local lease probe err = %v, want ErrWatchConflict", err)
+	}
+
+	// E1 metadata validation + local obligation resolution into Detail and coordinator actionPrompt.
+	if _, err := h.mgr.EscalateWatchAttentionWithMeta(h.ctx, f.id, WatchEscalationHeldFrontierIdle, "", strings.Repeat("a", 64), WatchEscalateMeta{ObligationID: "bad"}); !errors.Is(err, ErrWatchInvalidInput) {
+		t.Fatalf("bad obligation_id err = %v, want ErrWatchInvalidInput", err)
+	}
+	if _, err := h.mgr.EscalateWatchAttentionWithMeta(h.ctx, f.id, WatchEscalationHeldFrontierIdle, "", strings.Repeat("a", 64), WatchEscalateMeta{Watcher: "bad"}); !errors.Is(err, ErrWatchInvalidInput) {
+		t.Fatalf("bad watcher err = %v, want ErrWatchInvalidInput", err)
+	}
+	gen, epoch, attempt := uint64(1), uint64(1), uint64(2)
+	eff := strings.Repeat("c", 64)
+	beforeCoord := len(h.ls.sentFor(f.coordConv))
+	_, err = h.mgr.EscalateWatchAttentionWithMeta(h.ctx, f.id, WatchEscalationHeldFrontierIdle, "", eff, WatchEscalateMeta{
+		ObligationID: heldOb.ObligationID,
+		Watcher:      "dispatchwatch",
+		Generation:   &gen,
+		Epoch:        &epoch,
+		Attempt:      &attempt,
+	})
+	noErr(t, err, "EscalateWatchAttentionWithMeta")
+	h.ls.waitSentContains(t, f.coordConv, "reason_code=held_frontier_idle", 2*time.Second)
+	h.ls.waitSentContains(t, f.coordConv, "t_held_ready", 2*time.Second)
+	wantTrue(t, len(h.ls.sentFor(f.coordConv)) > beforeCoord, "coordinator woken")
+	st := f.state()
+	var escEv AttentionEvent
+	for _, a := range st.Attention {
+		if a.ID == "watch-esc-"+eff[:24] {
+			escEv = a
+			break
+		}
+	}
+	wantContains(t, escEv.Detail, "watcher=dispatchwatch", "detail includes watcher")
+	wantContains(t, escEv.Detail, "task=t_held_ready", "detail resolves held task")
+	wantContains(t, escEv.Detail, "attempt=2", "detail includes attempt")
 }

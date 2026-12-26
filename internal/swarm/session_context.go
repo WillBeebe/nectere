@@ -707,6 +707,11 @@ func (m *Manager) CheckStopGuard(convID string) (bool, string) {
 			if updated, err := ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), false, m.nowForLineage().UTC()); err == nil {
 				mem = updated
 			}
+			for _, ev := range ls.aggregate.Attention() {
+				if ev.Pending && ev.Kind == "mcp_detached" && ev.MemberName == mem.Name {
+					_, _ = ls.aggregate.ResolveAttention(ev, " [auto-resolved: member MCP activity resumed]")
+				}
+			}
 			m.markDirtyLocked(ls)
 		}
 

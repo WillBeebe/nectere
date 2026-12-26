@@ -170,12 +170,79 @@ func (ls *liveSwarm) appendSwarmRejectedWakeIfStalledLocked(wakes []wakeRequest,
 	})
 }
 
+func (ls *liveSwarm) readyHeldTasksOnlyLocked() []string {
+	if ls == nil || !ls.aggregate.Hydrated() {
+		return nil
+	}
+	var heldReady []string
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil {
+			continue
+		}
+		if t.PendingReclaim != nil {
+			return nil
+		}
+		switch t.Status {
+		case TaskStatusWaitingHold:
+			if ls.heldTaskDepsReadyLocked(t) {
+				heldReady = append(heldReady, t.Name)
+			}
+		case TaskStatusWaitingDeps, TaskStatusRejected:
+			// Downstream waiting_deps or rejected tasks without pending reclaim cannot advance autonomously.
+		default:
+			if !IsTaskTerminalStatus(t.Status) {
+				return nil
+			}
+		}
+	}
+	return heldReady
+}
+
+func (ls *liveSwarm) appendSwarmHeldWakeIfStalledLocked(wakes []wakeRequest, latestTask, latestAction string) []wakeRequest {
+	if !ls.aggregate.AutoSettle() || ls.hasOpenAccordsLocked() {
+		return wakes
+	}
+	held := ls.readyHeldTasksOnlyLocked()
+	if len(held) == 0 {
+		return wakes
+	}
+	coordMem := ls.aggregate.Member(RoleCoordinator)
+	if coordMem == nil || coordMem.State == MemberStateKilled || coordMem.ConversationID == "" {
+		return wakes
+	}
+	for _, wk := range wakes {
+		if wk.memberName == RoleCoordinator && (strings.Contains(wk.actionPrompt, "SWARM COMPLETE") ||
+			strings.Contains(wk.actionPrompt, "SWARM NEEDS ATTENTION") ||
+			strings.Contains(wk.actionPrompt, "SWARM HELD")) {
+			return wakes
+		}
+	}
+	heldList := strings.Join(held, ", ")
+	reason := fmt.Sprintf("no active or unclaimed tasks remain (%d ready waiting_hold task(s): %s)", len(held), heldList)
+	prompt := fmt.Sprintf("- SWARM HELD: no active, reported, reviewed, unclaimed, or pending-reclaim tasks remain (latest %s: %q); %d held task(s) have all dependencies satisfied and await resume: %s. Resume via `nex_task_mutate(action=\"resume\", task_name=\"...\")` or cancel/finish if no longer needed.",
+		latestAction, latestTask, len(held), heldList)
+	return append(wakes, wakeRequest{
+		swarmID:      ls.aggregate.SwarmID(),
+		memberName:   RoleCoordinator,
+		convID:       coordMem.ConversationID,
+		modelEnum:    coordMem.ModelEnum,
+		seq:          ls.aggregate.BoardSeq(),
+		deliveryKey:  fmt.Sprintf("swarm-held-%s-%d", ls.aggregate.SwarmID(), ls.aggregate.BoardSeq()),
+		reason:       reason,
+		actionPrompt: prompt,
+		urgent:       true,
+		commitment:   true,
+	})
+}
+
 func (ls *liveSwarm) appendSwarmCompleteWakeIfDoneLocked(wakes []wakeRequest, latestTask string) []wakeRequest {
 	if !ls.aggregate.AutoSettle() || ls.hasOpenAccordsLocked() {
 		return wakes
 	}
 	if !allTasksTerminalWithSurgeryLocked(ls) {
-		return ls.appendSwarmRejectedWakeIfStalledLocked(wakes, latestTask, "terminal update")
+		wakes = ls.appendSwarmRejectedWakeIfStalledLocked(wakes, latestTask, "terminal update")
+		return ls.appendSwarmHeldWakeIfStalledLocked(wakes, latestTask, "terminal update")
 	}
 	coordMem := ls.aggregate.Member(RoleCoordinator)
 	if coordMem == nil || coordMem.State == MemberStateKilled || coordMem.ConversationID == "" {

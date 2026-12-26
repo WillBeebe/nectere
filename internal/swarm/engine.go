@@ -465,6 +465,62 @@ func (m *Manager) RecordMCPActivity(convID string) {
 	m.stopGuardMu.Lock()
 	delete(m.stopGuard, cid)
 	m.stopGuardMu.Unlock()
+
+	for _, cm := range m.MembershipsForConversation(cid) {
+		ls, err := m.getLiveShallow(cm.SwarmID)
+		if err != nil || ls == nil || !ls.active.Load() {
+			continue
+		}
+		if m.rlockHydrated(ls) != nil {
+			continue
+		}
+		mem := ls.aggregate.Member(cm.MemberName)
+		needsRecovery := mem != nil && mem.State == MemberStateMCPDetached
+		if !needsRecovery {
+			for _, ev := range ls.aggregate.Attention() {
+				if ev.Pending && ev.Kind == "mcp_detached" && ev.MemberName == cm.MemberName {
+					needsRecovery = true
+					break
+				}
+			}
+		}
+		ls.mu.RUnlock()
+		if !needsRecovery {
+			continue
+		}
+		if m.lockHydrated(ls) != nil {
+			continue
+		}
+		if !ls.active.Load() || ls.aggregate.Status() != SwarmStatusActive {
+			ls.mu.Unlock()
+			continue
+		}
+		changed := false
+		if mem = ls.aggregate.Member(cm.MemberName); mem != nil && mem.State != MemberStateKilled && mem.ConversationID == cid {
+			if mem.State == MemberStateMCPDetached {
+				if _, rErr := ls.aggregate.ResumeMemberForWork(lifecycle.ObserveEnrollment(mem), false, now); rErr == nil {
+					changed = true
+				}
+			}
+			for _, ev := range ls.aggregate.Attention() {
+				if ev.Pending && ev.Kind == "mcp_detached" && ev.MemberName == mem.Name {
+					if _, rErr := ls.aggregate.ResolveAttention(ev, " [auto-resolved: member MCP activity resumed]"); rErr == nil {
+						changed = true
+					}
+				}
+			}
+		}
+		if changed {
+			ls.aggregate.Touch(now)
+			m.markDirtyLocked(ls)
+		}
+		eff := ls.takePostUnlockEffectsLocked()
+		ls.mu.Unlock()
+		m.runPostUnlockEffects(eff)
+		if changed {
+			m.scheduleActiveConvsSync()
+		}
+	}
 }
 
 // RemoteTaskReworkDispatcher is an optional backward-compatible extension of

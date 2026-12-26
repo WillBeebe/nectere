@@ -24,9 +24,14 @@ type (
 	}
 
 	watchEscalateRequest struct {
-		EffectKey     string `json:"effect_key"`
-		ReasonCode    string `json:"reason_code"`
-		ParentSwarmID string `json:"parent_swarm_id,omitempty"`
+		EffectKey     string  `json:"effect_key"`
+		ReasonCode    string  `json:"reason_code"`
+		ParentSwarmID string  `json:"parent_swarm_id,omitempty"`
+		ObligationID  string  `json:"obligation_id,omitempty"`
+		Watcher       string  `json:"watcher,omitempty"`
+		Generation    *uint64 `json:"generation,omitempty"`
+		Epoch         *uint64 `json:"epoch,omitempty"`
+		Attempt       *uint64 `json:"attempt,omitempty"`
 	}
 
 	watchReconnectRequest struct {
@@ -250,6 +255,14 @@ func (s *Server) handleWatchEscalate(w http.ResponseWriter, r *http.Request, swa
 		writeErr(w, http.StatusBadRequest, "invalid effect_key")
 		return
 	}
+	if req.ObligationID != "" && !swarm.IsLowerHex64(req.ObligationID) {
+		writeErr(w, http.StatusBadRequest, "invalid obligation_id")
+		return
+	}
+	if !swarm.IsValidWatchWatcher(req.Watcher) {
+		writeErr(w, http.StatusBadRequest, "invalid watcher")
+		return
+	}
 	if fRes, fErr := swarm.WatchPortEscalationReason(swarm.WatchPortEscalationReasonInput{ReasonCode: req.ReasonCode}); fErr != nil || fRes.Ruling != "grant" || fRes.Value != "allow" {
 		writeErr(w, http.StatusBadRequest, "invalid reason_code")
 		return
@@ -287,7 +300,13 @@ func (s *Server) handleWatchEscalate(w http.ResponseWriter, r *http.Request, swa
 		return
 	}
 
-	res, eErr := s.cfg.Swarms.EscalateWatchAttention(r.Context(), swarmID, req.ReasonCode, req.ParentSwarmID, req.EffectKey)
+	res, eErr := s.cfg.Swarms.EscalateWatchAttentionWithMeta(r.Context(), swarmID, req.ReasonCode, req.ParentSwarmID, req.EffectKey, swarm.WatchEscalateMeta{
+		ObligationID: req.ObligationID,
+		Watcher:      req.Watcher,
+		Generation:   req.Generation,
+		Epoch:        req.Epoch,
+		Attempt:      req.Attempt,
+	})
 	if eErr != nil {
 		s.watchEffects.abortPending(req.EffectKey, canonDig)
 		switch {

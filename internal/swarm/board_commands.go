@@ -1080,7 +1080,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 		return nil, fmt.Errorf("member @%s is killed", caller)
 	}
 	pending, maxMentionSeq := collectPendingForWaitLocked(mem)
-	now := time.Now().UTC()
+	now := m.nowForLineage().UTC()
 	if pending.HasBlocking() {
 		return refuseBlockingLocked(mem, pending, maxMentionSeq, now)
 	}
@@ -1168,7 +1168,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 				}
 			}
 			if unlockedForStartEval {
-				now = time.Now().UTC()
+				now = m.nowForLineage().UTC()
 				pending, maxMentionSeq = collectPendingForWaitLocked(mem)
 				if pending.HasBlocking() {
 					return refuseBlockingLocked(mem, pending, maxMentionSeq, now)
@@ -1244,7 +1244,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 					m.runPostUnlockEffects(eff)
 					return nil, fmt.Errorf("member @%s is no longer active", caller)
 				}
-				now = time.Now().UTC()
+				now = m.nowForLineage().UTC()
 				pending, maxMentionSeq = collectPendingForWaitLocked(mem)
 				if pending.HasBlocking() {
 					return refuseBlockingLocked(mem, pending, maxMentionSeq, now)

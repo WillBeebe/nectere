@@ -188,14 +188,36 @@ func TestWatchPort_EndpointsStrictValidationRedactionAndLineage(t *testing.T) {
 		t.Fatalf("probe response leaked reviewer name: %s", probeRec.Body.String())
 	}
 
-	// 4. POST /escalate rejects invalid reason_code (400) and forged parent_swarm_id (403).
+	// 4. POST /escalate rejects invalid reason_code (400), bad obligation_id/watcher (400), forged parent_swarm_id (403),
+	// and enforces canonicalEffectDigest conflict detection across optional E1 metadata fields.
 	badEsc := []byte(`{"effect_key":"` + strings.Repeat("d", 64) + `","reason_code":"free_text_reason"}`)
 	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+root.SwarmID+"/escalate", badEsc); rec.Code != http.StatusBadRequest {
 		t.Fatalf("bad reason_code got %d, want 400", rec.Code)
 	}
+	badObEsc := []byte(`{"effect_key":"` + strings.Repeat("d", 64) + `","reason_code":"review_stalled","obligation_id":"not-hex"}`)
+	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+root.SwarmID+"/escalate", badObEsc); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad obligation_id got %d, want 400", rec.Code)
+	}
+	badWatcherEsc := []byte(`{"effect_key":"` + strings.Repeat("d", 64) + `","reason_code":"review_stalled","watcher":"unknown_watcher"}`)
+	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+root.SwarmID+"/escalate", badWatcherEsc); rec.Code != http.StatusBadRequest {
+		t.Fatalf("bad watcher got %d, want 400", rec.Code)
+	}
 	forgedEsc := []byte(`{"effect_key":"` + strings.Repeat("d", 64) + `","reason_code":"review_stalled","parent_swarm_id":"` + unrelated.SwarmID + `"}`)
 	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+root.SwarmID+"/escalate", forgedEsc); rec.Code != http.StatusForbidden {
 		t.Fatalf("forged parent got %d, want 403 (body=%s)", rec.Code, rec.Body.String())
+	}
+	effMeta := strings.Repeat("9", 64)
+	goodMetaEsc := []byte(fmt.Sprintf(`{"effect_key":"%s","reason_code":"review_stalled","obligation_id":"%s","watcher":"reviewwatch","generation":1,"epoch":1,"attempt":2}`, effMeta, revOb.ObligationID))
+	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+unrelated.SwarmID+"/escalate", goodMetaEsc); rec.Code != http.StatusOK {
+		t.Fatalf("good metadata escalate got %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	// Identical replay returns 200; differing attempt with same effect_key conflicts (409).
+	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+unrelated.SwarmID+"/escalate", goodMetaEsc); rec.Code != http.StatusOK {
+		t.Fatalf("replay metadata escalate got %d, want 200 (body=%s)", rec.Code, rec.Body.String())
+	}
+	diffMetaEsc := []byte(fmt.Sprintf(`{"effect_key":"%s","reason_code":"review_stalled","obligation_id":"%s","watcher":"reviewwatch","generation":1,"epoch":1,"attempt":3}`, effMeta, revOb.ObligationID))
+	if rec := doReq(http.MethodPost, "/api/watch/swarms/"+unrelated.SwarmID+"/escalate", diffMetaEsc); rec.Code != http.StatusConflict {
+		t.Fatalf("conflicting metadata escalate got %d, want 409 (body=%s)", rec.Code, rec.Body.String())
 	}
 
 	// 5. POST /api/watch/bridge/reconnect rejects URL injection (400) and invokes pinned callback without raw error leaks.

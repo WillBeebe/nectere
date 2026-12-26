@@ -51,3 +51,37 @@ func TestOrderedTasksLineageAndSummaryFastPaths(t *testing.T) {
 		t.Fatalf("summary mismatch: fromState=%+v withStats=%+v", sumA, sumB)
 	}
 }
+
+func TestComputeEffectiveTaskStats_AcceptedTerminalAndWorkingActiveIgnoreStaleAttention(t *testing.T) {
+	snap := &model.SwarmSnapshot{
+		SwarmID:   "swm-attn",
+		TaskOrder: []string{"t_acc", "t_skip", "t_can", "t_sup", "t_byp", "t_act_work", "t_act_det"},
+		Members: map[string]*model.MemberRecord{
+			"w1": {Name: "w1", State: model.MemberStateWorking},
+			"w2": {Name: "w2", State: "mcp_detached"},
+		},
+		Attention: []model.AttentionEvent{
+			{ID: "att-1", MemberName: "w1", Kind: "mcp_detached", Pending: true},
+			{ID: "att-2", MemberName: "w2", Kind: "mcp_detached", Pending: true},
+		},
+		Tasks: map[string]*model.TaskRecord{
+			"t_acc":      {Name: "t_acc", Status: model.TaskStatusAccepted, Assignee: "w1"},
+			"t_skip":     {Name: "t_skip", Status: model.TaskStatusSkipped, Assignee: "w1"},
+			"t_can":      {Name: "t_can", Status: model.TaskStatusCancelled, Assignee: "w1"},
+			"t_sup":      {Name: "t_sup", Status: model.TaskStatusSuperseded, Assignee: "w1"},
+			"t_byp":      {Name: "t_byp", Status: model.TaskStatusBypassed, Assignee: "w1"},
+			"t_act_work": {Name: "t_act_work", Status: model.TaskStatusActive, Assignee: "w1"},
+			"t_act_det":  {Name: "t_act_det", Status: model.TaskStatusActive, Assignee: "w2"},
+		},
+	}
+	stats := ComputeEffectiveTaskStats(snap)
+	if stats.Accepted != 1 || stats.Skipped != 4 || stats.Active != 1 || stats.Blocked != 1 {
+		t.Fatalf("unexpected effective stats: %+v", stats)
+	}
+	if stats.AllTaskBuckets["t_acc"] != "ok" || stats.AllTaskBuckets["t_skip"] != "skipped" ||
+		stats.AllTaskBuckets["t_can"] != "cancelled" || stats.AllTaskBuckets["t_sup"] != "superseded" ||
+		stats.AllTaskBuckets["t_byp"] != "bypassed" || stats.AllTaskBuckets["t_act_work"] != "running" ||
+		stats.AllTaskBuckets["t_act_det"] != "blocked" {
+		t.Fatalf("unexpected buckets: %+v", stats.AllTaskBuckets)
+	}
+}

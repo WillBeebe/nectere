@@ -713,6 +713,18 @@ func (ls *liveSwarm) taskDepsAndGatesReadyLocked(rec *TaskRecord) bool {
 	return gReady && !gMismatch
 }
 
+func (ls *liveSwarm) heldTaskDepsReadyLocked(rec *TaskRecord) bool {
+	if rec == nil || rec.Status != TaskStatusWaitingHold || !ls.aggregate.Hydrated() {
+		return false
+	}
+	_, ready, _, _, err := ls.resolveDepsWithOnSkipLocked(rec)
+	if err != nil || !ready {
+		return false
+	}
+	gReady, gMismatch := ls.evaluateGateDepsLocked(rec)
+	return gReady && !gMismatch
+}
+
 // tryRegisterTaskInPlanLocked anchors a single task into Nexum GoalStore once its upstream pins exist.
 func (m *Manager) tryRegisterTaskInPlanLocked(ls *liveSwarm, rec *TaskRecord) error {
 	_, err := m.tryRegisterTasksInPlanLocked(ls, []*TaskRecord{rec})

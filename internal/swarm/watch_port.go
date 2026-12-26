@@ -45,6 +45,8 @@ const (
 	WatchEscalationDispatchUnmatchable       = "dispatch_unmatchable"
 	WatchEscalationDispatchPaused            = "dispatch_paused"
 	WatchEscalationRemoteLeaseOrphaned       = "remote_lease_orphaned"
+	WatchEscalationHeldFrontierIdle          = "held_frontier_idle"
+	WatchEscalationLocalLeaseUnstarted       = "local_lease_unstarted"
 	WatchEscalationReviewStalled             = "review_stalled"
 	WatchEscalationBridgeUnavailable         = "bridge_unavailable"
 	WatchEscalationBridgeZeroOnlinePeers     = "bridge_zero_online_peers"
@@ -126,15 +128,39 @@ type WatchObligation struct {
 	AccordCapable        *bool          `json:"accord_capable,omitempty"`
 	EligibleWorkers      int            `json:"eligible_workers"`
 	RejectedReasonCounts map[string]int `json:"rejected_reason_counts,omitempty"`
+	LeaseActive          bool           `json:"lease_active,omitempty"`
+	MemberWorking        bool           `json:"member_working,omitempty"`
+	LeasedAtUnix         int64          `json:"leased_at_unix,omitempty"`
+	HeldReady            bool           `json:"held_ready,omitempty"`
 }
 
 // WatchObligationsSnapshot is returned by Manager.WatchObligations.
 type WatchObligationsSnapshot struct {
-	SwarmID     string            `json:"swarm_id"`
-	Status      string            `json:"status"`
-	Paused      bool              `json:"paused"`
-	Bridge      WatchBridgeStatus `json:"bridge"`
-	Obligations []WatchObligation `json:"obligations"`
+	SwarmID        string            `json:"swarm_id"`
+	Status         string            `json:"status"`
+	Paused         bool              `json:"paused"`
+	HeldReadyCount int               `json:"held_ready_count,omitempty"`
+	Bridge         WatchBridgeStatus `json:"bridge"`
+	Obligations    []WatchObligation `json:"obligations"`
+}
+
+// WatchEscalateMeta carries optional redacted WatchPort escalation metadata.
+type WatchEscalateMeta struct {
+	ObligationID string
+	Watcher      string
+	Generation   *uint64
+	Epoch        *uint64
+	Attempt      *uint64
+}
+
+// IsValidWatchWatcher reports whether watcher is empty or in the closed Eventum allowlist.
+func IsValidWatchWatcher(watcher string) bool {
+	switch watcher {
+	case "", "reviewwatch", "dispatchwatch", "accordwatch", "treewatch", "bridgewatch", "supervisor":
+		return true
+	default:
+		return false
+	}
 }
 
 // WatchProbeResult is the redacted result of Manager.ProbeWatchObligation.
@@ -701,6 +727,7 @@ func (m *Manager) WatchObligations(
 	stealEnabled := ls.aggregate.AllowPrefixStealAfterSec() > 0
 
 	obligations := make([]WatchObligation, 0, 16)
+	heldReadyCount := 0
 
 	for _, tn := range ls.aggregate.TaskOrder() {
 		tk := ls.aggregate.Task(tn)
@@ -792,7 +819,7 @@ func (m *Manager) WatchObligations(
 			}
 		}
 
-		// 2. Remote active task lease obligations.
+		// 2. Active task lease obligations (remote Comlink & local unstarted/active).
 		if (tk.Status == TaskStatusActive || tk.Status == TaskStatusReported || tk.Status == TaskStatusReviewed) && tk.Assignee != "" {
 			mem := ls.aggregate.Member(tk.Assignee)
 			if mem != nil && isRemoteSwarmMember(mem) {
@@ -813,10 +840,49 @@ func (m *Manager) WatchObligations(
 					ReasonCode:   rReason,
 					Orphaned:     orphaned,
 				})
+			} else if tk.Status == TaskStatusActive && mem != nil && !isRemoteSwarmMember(mem) {
+				memberWorking := mem.State == MemberStateWorking
+				var leasedAtUnix int64
+				if tk.ClaimedAt != nil && !tk.ClaimedAt.IsZero() {
+					leasedAtUnix = max(tk.ClaimedAt.UTC().Unix(), 0)
+				} else if tk.PhaseEnteredAt != nil && !tk.PhaseEnteredAt.IsZero() {
+					leasedAtUnix = max(tk.PhaseEnteredAt.UTC().Unix(), 0)
+				}
+				rCode := ""
+				if !memberWorking {
+					rCode = WatchEscalationLocalLeaseUnstarted
+				}
+				obligations = append(obligations, WatchObligation{
+					ObligationID:  WatchObligationID(WatchClassReadyTask, swarmID, tk.Name),
+					Class:         WatchClassReadyTask,
+					Generation:    gen,
+					Epoch:         max(uint64(1), tk.EpochHeight),
+					State:         "active",
+					Transport:     classifyWatchTransport(mem),
+					ReasonCode:    rCode,
+					ProbeEligible: swarmActive && !paused && mem.State != MemberStateKilled && !memberWorking && mem.ConversationID != "",
+					LeaseActive:   true,
+					MemberWorking: memberWorking,
+					LeasedAtUnix:  leasedAtUnix,
+				})
 			}
 		}
 
-		// 3. Ready task eligibility including capability tag mismatch.
+		// 3. Ready held tasks (waiting_hold with all depends_on/gates satisfied).
+		if tk.Status == TaskStatusWaitingHold && ls.heldTaskDepsReadyLocked(tk) {
+			heldReadyCount++
+			obligations = append(obligations, WatchObligation{
+				ObligationID: WatchObligationID(WatchClassReadyTask, swarmID, tk.Name),
+				Class:        WatchClassReadyTask,
+				Generation:   gen,
+				Epoch:        max(uint64(1), tk.EpochHeight),
+				State:        "waiting_hold",
+				ReasonCode:   WatchEscalationHeldFrontierIdle,
+				HeldReady:    true,
+			})
+		}
+
+		// 4. Ready task eligibility including capability tag mismatch.
 		if tk.Status == TaskStatusUnclaimed && tk.PlanRegistered && ls.taskDepsAndGatesReadyLocked(tk) {
 			taskRequiresExec := false
 			if tk.RequiredAgent != "" {
@@ -968,11 +1034,12 @@ func (m *Manager) WatchObligations(
 	})
 
 	return WatchObligationsSnapshot{
-		SwarmID:     swarmID,
-		Status:      status,
-		Paused:      paused,
-		Bridge:      bridge,
-		Obligations: obligations,
+		SwarmID:        swarmID,
+		Status:         status,
+		Paused:         paused,
+		HeldReadyCount: heldReadyCount,
+		Bridge:         bridge,
+		Obligations:    obligations,
 	}, nil
 }
 
@@ -1005,9 +1072,17 @@ func (m *Manager) ProbeWatchObligation(
 
 	var matchedTask *TaskRecord
 	var matchedSlot *model.ReviewSlotAssignmentRef
+	var matchedLeaseTask *TaskRecord
 	for _, tn := range ls.aggregate.TaskOrder() {
 		tk := ls.aggregate.Task(tn)
-		if tk == nil || tk.ReviewSlotState == nil {
+		if tk == nil {
+			continue
+		}
+		if obligationID == WatchObligationID(WatchClassReadyTask, swarmID, tk.Name) {
+			matchedLeaseTask = tk
+			break
+		}
+		if tk.ReviewSlotState == nil {
 			continue
 		}
 		for i := range tk.ReviewSlotState.Slots {
@@ -1023,6 +1098,50 @@ func (m *Manager) ProbeWatchObligation(
 		if matchedSlot != nil {
 			break
 		}
+	}
+
+	if matchedLeaseTask != nil && matchedSlot == nil {
+		swarmActive := ls.active.Load() && ls.aggregate.Status() == SwarmStatusActive && !ls.aggregate.Paused()
+		taskGen := max(uint64(1), matchedLeaseTask.Generation)
+		taskEpoch := max(uint64(1), matchedLeaseTask.EpochHeight)
+		mem := ls.aggregate.Member(matchedLeaseTask.Assignee)
+		eligible := swarmActive &&
+			matchedLeaseTask.Status == TaskStatusActive &&
+			matchedLeaseTask.Assignee != "" &&
+			taskGen == generation &&
+			taskEpoch == epoch &&
+			mem != nil &&
+			!isRemoteSwarmMember(mem) &&
+			mem.State != MemberStateKilled &&
+			mem.State != MemberStateWorking &&
+			mem.ConversationID != ""
+		if !eligible {
+			ls.mu.RUnlock()
+			return WatchProbeResult{}, fmt.Errorf("%w: local task lease not eligible for probe", ErrWatchConflict)
+		}
+		wk := wakeRequest{
+			swarmID:      swarmID,
+			memberName:   mem.Name,
+			convID:       mem.ConversationID,
+			modelEnum:    mem.ModelEnum,
+			seq:          ls.aggregate.BoardSeq(),
+			deliveryKey:  nonEmpty(probeID, fmt.Sprintf("probe-lease-%s-%d-%d", matchedLeaseTask.Name, generation, epoch)),
+			reason:       fmt.Sprintf("re-deliver claim wake for active task %q (gen %d)", matchedLeaseTask.Name, generation),
+			actionPrompt: fmt.Sprintf("- [WATCH LEASE PROBE] Active Task %q (gen=%d) is leased to you. Purpose: %s | Criteria: %s -> resume work and submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", matchedLeaseTask.Name, generation, truncateWakeTaskText(matchedLeaseTask.Purpose, maxWakeTaskTextLen), truncateWakeTaskText(matchedLeaseTask.AcceptanceCriteria, maxWakeTaskTextLen), swarmID, matchedLeaseTask.Name),
+			urgent:       true,
+			commitment:   true,
+		}
+		ls.mu.RUnlock()
+		if m.waker != nil {
+			m.waker.ScheduleEvent(wk)
+		}
+		return WatchProbeResult{
+			SwarmID:      swarmID,
+			ObligationID: obligationID,
+			Generation:   generation,
+			Epoch:        epoch,
+			Action:       "rewoken",
+		}, nil
 	}
 
 	if matchedTask == nil || matchedSlot == nil {
@@ -1102,11 +1221,98 @@ func (m *Manager) EscalateWatchAttention(
 	ctx context.Context,
 	swarmID, reasonCode, parentSwarmID, effectKey string,
 ) (WatchEscalateResult, error) {
+	return m.EscalateWatchAttentionWithMeta(ctx, swarmID, reasonCode, parentSwarmID, effectKey, WatchEscalateMeta{})
+}
+
+func resolveWatchObligationMetaLocked(ls *liveSwarm, swarmID, obligationID string) string {
+	if ls == nil || obligationID == "" {
+		return ""
+	}
+	for _, tn := range ls.aggregate.TaskOrder() {
+		tk := ls.aggregate.Task(tn)
+		if tk == nil {
+			continue
+		}
+		if obligationID == WatchObligationID(WatchClassReadyTask, swarmID, tk.Name) ||
+			obligationID == WatchObligationID(WatchClassRemoteLease, swarmID, "task\x00"+tk.Name) {
+			if tk.Assignee != "" {
+				return fmt.Sprintf("task=%s member=@%s", tk.Name, tk.Assignee)
+			}
+			return "task=" + tk.Name
+		}
+		if tk.ReviewSlotState != nil {
+			for _, sl := range tk.ReviewSlotState.Slots {
+				if obligationID == WatchObligationID(WatchClassReviewSlot, swarmID, tk.Name+"\x00"+sl.SlotID) ||
+					obligationID == WatchObligationID(WatchClassRemoteLease, swarmID, "review\x00"+tk.Name+"\x00"+sl.SlotID) {
+					if sl.CurrentMember != "" {
+						return fmt.Sprintf("task=%s slot=%s member=@%s", tk.Name, sl.SlotID, sl.CurrentMember)
+					}
+					return fmt.Sprintf("task=%s slot=%s", tk.Name, sl.SlotID)
+				}
+			}
+		}
+	}
+	for _, gid := range ls.aggregate.Accords().Order() {
+		if obligationID == WatchObligationID(WatchClassAccordVoter, swarmID, gid) {
+			return "gate=" + gid
+		}
+	}
+	for name := range ls.aggregate.Members() {
+		if obligationID == WatchObligationID(WatchClassAccordVoter, swarmID, "member\x00"+name) {
+			return "member=@" + name
+		}
+	}
+	if obligationID == WatchObligationID(WatchClassBridge, swarmID, "comlink") {
+		return "bridge=comlink"
+	}
+	return ""
+}
+
+func formatWatchEscalateMeta(ls *liveSwarm, swarmID, reasonCode string, meta WatchEscalateMeta) string {
+	parts := []string{reasonCode}
+	if meta.Watcher != "" {
+		parts = append(parts, "watcher="+meta.Watcher)
+	}
+	if meta.ObligationID != "" {
+		prefix := meta.ObligationID
+		if len(prefix) > 12 {
+			prefix = prefix[:12]
+		}
+		parts = append(parts, "obligation_id="+prefix)
+		if resolved := resolveWatchObligationMetaLocked(ls, swarmID, meta.ObligationID); resolved != "" {
+			parts = append(parts, resolved)
+		}
+	}
+	if meta.Generation != nil {
+		parts = append(parts, fmt.Sprintf("gen=%d", *meta.Generation))
+	}
+	if meta.Epoch != nil {
+		parts = append(parts, fmt.Sprintf("epoch=%d", *meta.Epoch))
+	}
+	if meta.Attempt != nil {
+		parts = append(parts, fmt.Sprintf("attempt=%d", *meta.Attempt))
+	}
+	return strings.Join(parts, " ")
+}
+
+// EscalateWatchAttentionWithMeta records a typed coordinator-only AttentionEvent on swarmID
+// with optional Eventum obligation/watcher metadata and wakes @coordinator once.
+func (m *Manager) EscalateWatchAttentionWithMeta(
+	ctx context.Context,
+	swarmID, reasonCode, parentSwarmID, effectKey string,
+	meta WatchEscalateMeta,
+) (WatchEscalateResult, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return WatchEscalateResult{}, ctx.Err()
 	}
 	if !IsLowerHex64(effectKey) {
 		return WatchEscalateResult{}, fmt.Errorf("%w: effect_key must be 64 lowercase hex", ErrWatchInvalidInput)
+	}
+	if meta.ObligationID != "" && !IsLowerHex64(meta.ObligationID) {
+		return WatchEscalateResult{}, fmt.Errorf("%w: obligation_id must be 64 lowercase hex", ErrWatchInvalidInput)
+	}
+	if !IsValidWatchWatcher(meta.Watcher) {
+		return WatchEscalateResult{}, fmt.Errorf("%w: invalid watcher %q", ErrWatchInvalidInput, meta.Watcher)
 	}
 	fariRes, fErr := WatchPortEscalationReason(WatchPortEscalationReasonInput{ReasonCode: reasonCode})
 	if fErr != nil || fariRes.Ruling != "grant" || fariRes.Value != "allow" {
@@ -1142,6 +1348,7 @@ func (m *Manager) EscalateWatchAttention(
 	now := m.nowForLineage().UTC()
 	evID := "watch-esc-" + effectKey[:24]
 	already := ls.aggregate.HasAttentionID(evID)
+	detailMeta := formatWatchEscalateMeta(ls, swarmID, reasonCode, meta)
 	var coordConv, coordModel string
 	boardSeq := ls.aggregate.BoardSeq()
 	if coordMem := ls.aggregate.Member(RoleCoordinator); coordMem != nil && coordMem.State != MemberStateKilled && coordMem.ConversationID != "" {
@@ -1154,7 +1361,7 @@ func (m *Manager) EscalateWatchAttention(
 			Timestamp: now,
 			Kind:      "watch_coordinator_attention",
 			Summary:   "watch_escalation:" + reasonCode,
-			Detail:    reasonCode,
+			Detail:    detailMeta,
 			Pending:   false,
 		})
 		m.markDirtyLocked(ls)
@@ -1165,6 +1372,7 @@ func (m *Manager) EscalateWatchAttention(
 
 	woken := false
 	if coordConv != "" && m.waker != nil {
+		prompt := fmt.Sprintf("- [WATCH COORDINATOR ESCALATION] reason_code=%s swarm_id=%s", detailMeta, swarmID)
 		m.waker.ScheduleEvent(wakeRequest{
 			swarmID:      swarmID,
 			memberName:   RoleCoordinator,
@@ -1173,7 +1381,7 @@ func (m *Manager) EscalateWatchAttention(
 			seq:          boardSeq,
 			deliveryKey:  "wesc-" + effectKey[:16],
 			reason:       "watch escalation: " + reasonCode,
-			actionPrompt: fmt.Sprintf("- [WATCH COORDINATOR ESCALATION] reason_code=%s swarm_id=%s", reasonCode, swarmID),
+			actionPrompt: prompt,
 			urgent:       true,
 			commitment:   true,
 		})
@@ -1196,7 +1404,7 @@ func (m *Manager) EscalateWatchAttention(
 						Timestamp: now,
 						Kind:      "watch_coordinator_attention",
 						Summary:   fmt.Sprintf("watch_child_escalation:%s:%s", reasonCode, swarmID),
-						Detail:    reasonCode,
+						Detail:    detailMeta,
 						Pending:   false,
 					})
 					m.markDirtyLocked(parentLS)
@@ -1205,6 +1413,7 @@ func (m *Manager) EscalateWatchAttention(
 				parentLS.mu.Unlock()
 				m.runPostUnlockEffects(pEff)
 				if pCoordConv != "" && m.waker != nil {
+					pPrompt := fmt.Sprintf("- [WATCH CHILD ESCALATION] reason_code=%s child_swarm_id=%s", detailMeta, swarmID)
 					m.waker.ScheduleEvent(wakeRequest{
 						swarmID:      parentSwarmID,
 						memberName:   RoleCoordinator,
@@ -1213,7 +1422,7 @@ func (m *Manager) EscalateWatchAttention(
 						seq:          pSeq,
 						deliveryKey:  "wescp-" + effectKey[:16],
 						reason:       "watch child escalation: " + reasonCode,
-						actionPrompt: fmt.Sprintf("- [WATCH CHILD ESCALATION] reason_code=%s child_swarm_id=%s", reasonCode, swarmID),
+						actionPrompt: pPrompt,
 						urgent:       true,
 						commitment:   true,
 					})

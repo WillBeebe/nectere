@@ -1057,6 +1057,7 @@ func appendAutoSettleAcceptWakesLocked(ls *liveSwarm, wakes []wakeRequest, taskN
 		}
 	} else if wakeAfter == "check_stalled_rejected" {
 		wakes = ls.appendSwarmRejectedWakeIfStalledLocked(wakes, taskName, "auto-accepted")
+		wakes = ls.appendSwarmHeldWakeIfStalledLocked(wakes, taskName, "auto-accepted")
 	}
 	return wakes
 }
@@ -1111,6 +1112,7 @@ func (m *Manager) settleExhaustedIncompleteLocked(ls *liveSwarm, rec *TaskRecord
 			resWakes = append(resWakes, wk)
 		}
 	}
+	resWakes = ls.appendSwarmHeldWakeIfStalledLocked(resWakes, taskName, "auto-settled incomplete")
 	return settledRec, resWakes, resAffected, nil, true
 }
 
