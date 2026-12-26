@@ -13,10 +13,20 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/leaseworker"
 )
 
-func resolveLinuxSandboxEnv(wsDir string, callerEnv map[string]string) (effectiveSubset map[string]string, extraEnv map[string]string, err error) {
-	effectiveSubset = LinuxSandboxEnvSubset()
+type resolvedLinuxSandboxEnv struct {
+	effectiveSubset map[string]string
+	extraEnv        map[string]string
+	fariWireDir     string
+}
+
+func resolveLinuxSandboxEnv(wsDir string, callerEnv map[string]string) (resolvedLinuxSandboxEnv, error) {
+	effectiveSubset := LinuxSandboxEnvSubset()
+	var (
+		extraEnv    map[string]string
+		fariWireDir string
+	)
 	if len(callerEnv) == 0 {
-		return effectiveSubset, nil, nil
+		return resolvedLinuxSandboxEnv{effectiveSubset: effectiveSubset}, nil
 	}
 	fixed := LinuxSandboxEnvSubset()
 	keys := make([]string, 0, len(callerEnv))
@@ -28,7 +38,7 @@ func resolveLinuxSandboxEnv(wsDir string, callerEnv map[string]string) (effectiv
 		v := callerEnv[k]
 		if expected, ok := fixed[k]; ok {
 			if v != expected {
-				return nil, nil, fmt.Errorf("%w: %q cannot be applied inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
+				return resolvedLinuxSandboxEnv{}, fmt.Errorf("%w: %q cannot be applied inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
 			}
 			continue
 		}
@@ -36,16 +46,29 @@ func resolveLinuxSandboxEnv(wsDir string, callerEnv map[string]string) (effectiv
 		case "GOWORK":
 			resolved, ok := resolveLinuxSandboxGoWork(wsDir, v)
 			if !ok {
-				return nil, nil, fmt.Errorf("%w: %q value %q cannot be applied inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k, v)
+				return resolvedLinuxSandboxEnv{}, fmt.Errorf("%w: %q value %q cannot be applied inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k, v)
 			}
 			if extraEnv == nil {
 				extraEnv = make(map[string]string)
 			}
 			extraEnv[k] = resolved
 			effectiveSubset[k] = resolved
+		case "FARI_WIRE":
+			subsetVal, extraVal, wireDir, ok := resolveLinuxSandboxFariWire(wsDir, v)
+			if !ok {
+				return resolvedLinuxSandboxEnv{}, fmt.Errorf("%w: %q value %q cannot be applied inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k, v)
+			}
+			effectiveSubset[k] = subsetVal
+			if extraVal != "" {
+				if extraEnv == nil {
+					extraEnv = make(map[string]string)
+				}
+				extraEnv[k] = extraVal
+			}
+			fariWireDir = wireDir
 		case "GOPROXY":
 			if v != "off" {
-				return nil, nil, fmt.Errorf("%w: %q only supports \"off\" inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
+				return resolvedLinuxSandboxEnv{}, fmt.Errorf("%w: %q only supports \"off\" inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
 			}
 			if extraEnv == nil {
 				extraEnv = make(map[string]string)
@@ -54,7 +77,7 @@ func resolveLinuxSandboxEnv(wsDir string, callerEnv map[string]string) (effectiv
 			effectiveSubset[k] = "off"
 		case "GOENV":
 			if v != "off" {
-				return nil, nil, fmt.Errorf("%w: %q only supports \"off\" inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
+				return resolvedLinuxSandboxEnv{}, fmt.Errorf("%w: %q only supports \"off\" inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
 			}
 			if extraEnv == nil {
 				extraEnv = make(map[string]string)
@@ -63,7 +86,7 @@ func resolveLinuxSandboxEnv(wsDir string, callerEnv map[string]string) (effectiv
 			effectiveSubset[k] = "off"
 		case "GOTOOLCHAIN":
 			if v != "local" {
-				return nil, nil, fmt.Errorf("%w: %q only supports \"local\" inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
+				return resolvedLinuxSandboxEnv{}, fmt.Errorf("%w: %q only supports \"local\" inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
 			}
 			if extraEnv == nil {
 				extraEnv = make(map[string]string)
@@ -73,7 +96,7 @@ func resolveLinuxSandboxEnv(wsDir string, callerEnv map[string]string) (effectiv
 		case "GOMAXPROCS":
 			n, pErr := strconv.Atoi(strings.TrimSpace(v))
 			if pErr != nil || n < 1 {
-				return nil, nil, fmt.Errorf("%w: invalid %q value %q inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k, v)
+				return resolvedLinuxSandboxEnv{}, fmt.Errorf("%w: invalid %q value %q inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k, v)
 			}
 			if n > buildbroker.DefaultGOMAXPROCS {
 				n = buildbroker.DefaultGOMAXPROCS
@@ -85,20 +108,117 @@ func resolveLinuxSandboxEnv(wsDir string, callerEnv map[string]string) (effectiv
 			extraEnv[k] = val
 			effectiveSubset[k] = val
 		default:
-			return nil, nil, fmt.Errorf("%w: %q cannot be applied inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
+			return resolvedLinuxSandboxEnv{}, fmt.Errorf("%w: %q cannot be applied inside Linux --clearenv systemd+bwrap sandbox", buildbroker.ErrUnsupportedManagedEnv, k)
 		}
 	}
-	return effectiveSubset, extraEnv, nil
+	return resolvedLinuxSandboxEnv{
+		effectiveSubset: effectiveSubset,
+		extraEnv:        extraEnv,
+		fariWireDir:     fariWireDir,
+	}, nil
+}
+
+func resolveLinuxSandboxFariWire(wsDir, raw string) (subsetVal, extraEnvVal, fariWireDir string, ok bool) {
+	if hasNULOrControl(raw) || hasNULOrControl(wsDir) {
+		return "", "", "", false
+	}
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || strings.TrimSpace(wsDir) == "" {
+		return "", "", "", false
+	}
+	cleanWS := filepath.Clean(wsDir)
+	if !filepath.IsAbs(cleanWS) || cleanWS == "/" {
+		return "", "", "", false
+	}
+	evalWS, err := filepath.EvalSymlinks(cleanWS)
+	if err != nil || evalWS == "/" {
+		return "", "", "", false
+	}
+	wsInfo, err := os.Stat(evalWS)
+	if err != nil || !wsInfo.IsDir() {
+		return "", "", "", false
+	}
+
+	cleanParent := filepath.Dir(cleanWS)
+	evalParent := filepath.Dir(evalWS)
+	evalCleanParent, cleanParentErr := filepath.EvalSymlinks(cleanParent)
+
+	var joined string
+	if filepath.IsAbs(trimmed) {
+		joined = filepath.Clean(trimmed)
+	} else {
+		joined = filepath.Join(cleanWS, trimmed)
+	}
+	if !candidateWithinWSOrSibling(joined, cleanWS, cleanParent) && !candidateWithinWSOrSibling(joined, evalWS, evalParent) {
+		return "", "", "", false
+	}
+
+	evalTarget, err := filepath.EvalSymlinks(joined)
+	if err != nil || evalTarget == "/" || leaseworker.IsRuntimePath(evalTarget) {
+		return "", "", "", false
+	}
+	info, err := os.Stat(evalTarget)
+	if err != nil || !info.IsDir() {
+		return "", "", "", false
+	}
+
+	if pathWithin(evalWS, evalTarget) {
+		rel, rErr := filepath.Rel(evalWS, evalTarget)
+		if rErr != nil || !filepath.IsLocal(rel) {
+			return "", "", "", false
+		}
+		sandboxVal := "/workspace"
+		if rel != "." {
+			sandboxVal = path.Join("/workspace", filepath.ToSlash(rel))
+		}
+		return sandboxVal, sandboxVal, "", true
+	}
+
+	if cleanParent == "/" || cleanParent == cleanWS || evalParent == "/" || evalParent == evalWS || cleanParentErr != nil {
+		return "", "", "", false
+	}
+	if evalTarget == evalParent || evalTarget == evalCleanParent {
+		return "", "", "", false
+	}
+	if !pathWithin(evalParent, evalTarget) || !pathWithin(evalCleanParent, evalTarget) {
+		return "", "", "", false
+	}
+	if pathWithin(evalTarget, evalWS) || pathWithin(cleanWS, evalTarget) || pathWithin(evalTarget, cleanWS) {
+		return "", "", "", false
+	}
+	relToParent, err := filepath.Rel(evalParent, evalTarget)
+	if err != nil || !filepath.IsLocal(relToParent) || relToParent == "." {
+		return "", "", "", false
+	}
+	return evalTarget, "", evalTarget, true
+}
+
+func candidateWithinWSOrSibling(candidate, ws, parent string) bool {
+	if pathWithin(ws, candidate) {
+		return true
+	}
+	if parent == "" || parent == "/" || parent == ws {
+		return false
+	}
+	rel, err := filepath.Rel(parent, candidate)
+	return err == nil && filepath.IsLocal(rel) && rel != "."
+}
+
+func hasNULOrControl(s string) bool {
+	if strings.IndexByte(s, 0) >= 0 {
+		return true
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7f {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveLinuxSandboxGoWork(wsDir, raw string) (string, bool) {
-	if strings.IndexByte(raw, 0) >= 0 {
+	if hasNULOrControl(raw) {
 		return "", false
-	}
-	for i := 0; i < len(raw); i++ {
-		if raw[i] < 0x20 || raw[i] == 0x7f {
-			return "", false
-		}
 	}
 	trimmed := strings.TrimSpace(raw)
 	switch trimmed {

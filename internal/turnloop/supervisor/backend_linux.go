@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/sys/unix"
 
@@ -335,6 +336,19 @@ func (b *LinuxSystemdBackend) Execute(ctx context.Context, scope contract.Prepar
 	wallDur := b.clock.NowUTC().Sub(startWall)
 	if wallDur >= 0 {
 		usage.WallDuration = wallDur
+	}
+
+	if runErr != nil {
+		if diag := boundedRunErrDiagnostic(runErr); diag != "" {
+			if strings.TrimSpace(out) == "" {
+				out = diag
+			} else if !strings.Contains(out, strings.TrimSpace(diag)) {
+				if !strings.HasSuffix(out, "\n") {
+					out += "\n"
+				}
+				out += diag
+			}
+		}
 	}
 
 	res := ExecutionOutcome{
@@ -907,6 +921,28 @@ func exitCodeFromErr(err error) int {
 		return exitErr.ExitCode()
 	}
 	return 1
+}
+
+func boundedRunErrDiagnostic(err error) string {
+	if err == nil {
+		return ""
+	}
+	s := strings.TrimSpace(err.Error())
+	if s == "" {
+		return ""
+	}
+	const maxDiagBytes = 4096
+	if len(s) > maxDiagBytes {
+		raw := []byte(s[:maxDiagBytes])
+		for i := max(0, len(raw)-utf8.UTFMax+1); i < len(raw); i++ {
+			if utf8.RuneStart(raw[i]) && !utf8.FullRune(raw[i:]) {
+				raw = raw[:i]
+				break
+			}
+		}
+		s = string(raw) + "..."
+	}
+	return s + "\n"
 }
 
 func executionReceiptDigest(scopeName, nonce, output string) string {

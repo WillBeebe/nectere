@@ -180,6 +180,7 @@ type hookInput struct {
 	LastUserInput         string        `json:"lastUserInput,omitempty"`
 	ArtifactDirectoryPath string        `json:"artifactDirectoryPath,omitempty"`
 	PromptSubmitUnixNano  int64         `json:"promptSubmitUnixNano,omitempty"`
+	FullyIdle             *bool         `json:"fullyIdle,omitempty"`
 	additionalEdits       []string      // local size checks only, never forwarded to the sidecar
 	codex                 bool
 	claude                bool
@@ -376,7 +377,7 @@ func handleHook(event string, in hookInput) map[string]any {
 		}
 		return map[string]any{}
 	case "stop":
-		if in.ContinuationActive || !isNormalStopReason(in.TerminationReason) {
+		if shouldSkipStopHook(in) {
 			return map[string]any{}
 		}
 		if _, ok := lookupActiveConv(in.ConversationID); !ok {
@@ -386,6 +387,20 @@ func handleHook(event string, in hookInput) map[string]any {
 	default:
 		return map[string]any{}
 	}
+}
+
+// shouldSkipStopHook returns true when a Stop event must return {} locally
+// without calling /api/hooks/stop: continuation loops, abnormal terminations,
+// errored turns, or non-idle reactive waits (fullyIdle=false while active
+// background tasks, child agents, or pending messages remain).
+func shouldSkipStopHook(in hookInput) bool {
+	if in.ContinuationActive || !isNormalStopReason(in.TerminationReason) {
+		return true
+	}
+	if in.FullyIdle != nil && !*in.FullyIdle {
+		return true
+	}
+	return strings.TrimSpace(in.Error) != ""
 }
 
 func handlePreToolUse(in hookInput) map[string]any {

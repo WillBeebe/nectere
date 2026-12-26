@@ -392,7 +392,7 @@ func (m *Manager) WatchSwarms(ctx context.Context) (WatchSwarmsSnapshot, error) 
 	if ctx != nil && ctx.Err() != nil {
 		return WatchSwarmsSnapshot{}, ctx.Err()
 	}
-	snaps := m.ListSwarms()
+	snaps := m.ListActiveSwarms()
 	activeByID := make(map[string]*SwarmSnapshot, len(snaps))
 	activeIDs := make([]string, 0, len(snaps))
 	for _, snap := range snaps {
@@ -1127,7 +1127,7 @@ func (m *Manager) ProbeWatchObligation(
 			seq:          ls.aggregate.BoardSeq(),
 			deliveryKey:  nonEmpty(probeID, fmt.Sprintf("probe-lease-%s-%d-%d", matchedLeaseTask.Name, generation, epoch)),
 			reason:       fmt.Sprintf("re-deliver claim wake for active task %q (gen %d)", matchedLeaseTask.Name, generation),
-			actionPrompt: fmt.Sprintf("- [WATCH LEASE PROBE] Active Task %q (gen=%d) is leased to you. Purpose: %s | Criteria: %s -> resume work and submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", matchedLeaseTask.Name, generation, truncateWakeTaskText(matchedLeaseTask.Purpose, maxWakeTaskTextLen), truncateWakeTaskText(matchedLeaseTask.AcceptanceCriteria, maxWakeTaskTextLen), swarmID, matchedLeaseTask.Name),
+			actionPrompt: fmt.Sprintf("- [WATCH LEASE PROBE] Active Task %q (gen=%d) is leased to you. Purpose: %s | Criteria: %s -> resume work and submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.", matchedLeaseTask.Name, generation, truncateWakeTaskText(matchedLeaseTask.Purpose, maxWakeTaskTextLen), formatWakeAcceptanceCriteria(ls, matchedLeaseTask.Name, matchedLeaseTask.AcceptanceCriteria, maxWakeTaskTextLen), swarmID, matchedLeaseTask.Name),
 			urgent:       true,
 			commitment:   true,
 		}

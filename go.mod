@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/WillBeebe/comlink v1.7.0
-	github.com/WillBeebe/eventum v0.3.0
+	github.com/WillBeebe/eventum v0.4.0
 	github.com/WillBeebe/fabrica v0.2.0
 	github.com/WillBeebe/fari/wire v0.0.0-20261224044103-598c5406e254
 	github.com/WillBeebe/mater v0.3.0

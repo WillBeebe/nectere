@@ -271,6 +271,29 @@ func (f *RemoteOperations) swarmMetadata(swarmID string) (workspaceURIs []string
 	return workspaceURIs, snap.PermissionPolicy
 }
 
+func (f *RemoteOperations) swarmSiblingScopes(swarmID, excludeTaskName string) []swarm.SiblingTaskScope {
+	if f == nil || f.swarms == nil || swarmID == "" {
+		return nil
+	}
+	if rv := reflect.ValueOf(f.swarms); rv.Kind() == reflect.Ptr && rv.IsNil() {
+		return nil
+	}
+	getter, ok := f.swarms.(swarmSnapshotGetter)
+	if !ok {
+		return nil
+	}
+	snap, found := getter.GetSwarm(swarmID)
+	if !found || snap == nil {
+		return nil
+	}
+	scopes := swarm.CollectSiblingTaskScopesFromSnapshot(snap, excludeTaskName)
+	const maxWireSiblingScopes = 16
+	if len(scopes) > maxWireSiblingScopes {
+		scopes = scopes[:maxWireSiblingScopes]
+	}
+	return scopes
+}
+
 // authorizeWorkReportCodeSync fails closed unless f.swarms authoritatively confirms
 // that memberName is an active TransportComlink member holding the live TaskLease
 // for taskName in an active swarm, that the task is writable (!ReadOnly), that wireGen

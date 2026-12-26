@@ -123,7 +123,7 @@ func resolvePendingProbeTargetLocked(
 		assignee:   rec.Assignee,
 		outcomeStr: nonEmpty(string(rec.ReportOutcome), "completed"),
 		summary:    truncateText(rec.ReportSummary, 160),
-		criteria:   truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen),
+		criteria:   formatWakeAcceptanceCriteria(ls, tn, rec.AcceptanceCriteria, maxWakeTaskTextLen) + buildLocalWitnessReviewSuffixLocked(ls, rec),
 		primaryDig: primaryDig,
 		recGen:     rec.Generation,
 	}, ""

@@ -124,7 +124,7 @@ func handleOpenCodePostToolUse(in hookInput, extra snakeExtraInput, baseCWD stri
 }
 
 func handleOpenCodeStop(in hookInput, extra snakeExtraInput) map[string]any {
-	if extra.StopHookActive || in.ContinuationActive || extra.LoopCount >= cursorMaxLoops || !isNormalStopReason(in.TerminationReason) {
+	if extra.StopHookActive || extra.LoopCount >= cursorMaxLoops || shouldSkipStopHook(in) {
 		return map[string]any{}
 	}
 	if _, ok := lookupActiveConv(in.ConversationID); !ok {

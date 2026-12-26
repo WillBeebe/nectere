@@ -3,6 +3,7 @@ package collaboration
 import (
 	"crypto/sha256"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"hash"
 	"slices"
@@ -13,7 +14,10 @@ import (
 	"github.com/WillBeebe/nexum/v3/nex"
 )
 
-const maxCachedSteerSwarms = 512
+const (
+	maxCachedSteerSwarms = 512
+	nexSteerBatchCap     = 4096
+)
 
 type SteeringFacts struct {
 	SwarmID              string
@@ -25,6 +29,8 @@ type SteeringFacts struct {
 type cachedSteerStack struct {
 	effHash, rendered string
 	layers            []ComposedSteerLayer
+	telemetry         *SteerTelemetry
+	warnings          []string
 }
 
 type cachedSteerEpoch struct {
@@ -32,6 +38,8 @@ type cachedSteerEpoch struct {
 	epoch, maxExpiredHeight, nextExpiryHeight uint64
 	dirsFingerprint, authFingerprint          [32]byte
 	verified                                  []nex.SteerDirective
+	verifyDropped                             []SteerShadowedDirective
+	expiredCount                              int
 	contentByKey                              map[string]string
 	memberStacks                              map[string]cachedSteerStack
 }
@@ -100,9 +108,195 @@ func fingerprintSteerDirectives(dirs []PersistedSteerDirective, currentHeight ui
 	return fp, maxExpired, nextExpiry
 }
 
+func cloneSteerTelemetry(t *SteerTelemetry) *SteerTelemetry {
+	if t == nil {
+		return nil
+	}
+	cp := *t
+	cp.LayerStats = slices.Clone(t.LayerStats)
+	cp.ShadowedDirectives = slices.Clone(t.ShadowedDirectives)
+	return &cp
+}
+
+func FormatSteerTelemetryWarning(sw SteerShadowedDirective) string {
+	targetDesc := fmt.Sprintf("directive %q (L%d op=%s pri=%d)", sw.DirectiveID, sw.Layer, sw.Op, sw.Priority)
+	byDesc := ""
+	if sw.ShadowedByDirectiveID != "" {
+		byDesc = fmt.Sprintf(" by %q (op=%s pri=%d)", sw.ShadowedByDirectiveID, sw.ShadowedByOp, sw.ShadowedByPriority)
+	}
+	remedy := ""
+	switch {
+	case sw.Reason == "shadowed_by_replace" || sw.ShadowedByDirectiveID != "":
+		remedy = fmt.Sprintf("; multiple op=%q directives on the same layer shadow all but one - use op=%q or distinct layers",
+			nex.SteerReplace, nex.SteerAppend)
+	case sw.Reason == "invalid_signature":
+		remedy = "; directive signature or issuer authority verification failed"
+	case sw.Reason == "non_coordinator_protected_layer":
+		remedy = "; non-coordinator issuers cannot steer protected layers 1..2"
+	}
+	if sw.HighPriority {
+		return fmt.Sprintf("HIGH-PRIORITY STEERING DROPPED (pri=%d): %s was %s%s%s",
+			sw.Priority, targetDesc, sw.Reason, byDesc, remedy)
+	}
+	return fmt.Sprintf("STEERING DIRECTIVE DROPPED: %s was %s%s%s", targetDesc, sw.Reason, byDesc, remedy)
+}
+
+func analyzeSteeringComposition(
+	totalPersisted int,
+	verified []nex.SteerDirective,
+	verifyDropped []SteerShadowedDirective,
+	expiredCount int,
+	rawLayers []nex.ContextLayer,
+	layerBytes [6]int,
+	layerMaxPri [6]int,
+	rendered string,
+	profile nex.AgentProfile,
+) (*SteerTelemetry, []string) {
+	revokedEpoch := make(map[string]uint64)
+	latestByID := make(map[string]nex.SteerDirective)
+	for _, d := range verified {
+		if d.Op == nex.SteerRevoke {
+			if prev, ok := revokedEpoch[d.DirectiveID]; !ok || d.Epoch > prev {
+				revokedEpoch[d.DirectiveID] = d.Epoch
+			}
+			continue
+		}
+		if cur, ok := latestByID[d.DirectiveID]; !ok || d.Epoch >= cur.Epoch {
+			latestByID[d.DirectiveID] = d
+		}
+	}
+
+	activeList := make([]nex.SteerDirective, 0, len(latestByID))
+	matchedActive := make([]nex.SteerDirective, 0, len(latestByID))
+	activeByID := make(map[string]nex.SteerDirective, len(latestByID))
+	for id, d := range latestByID {
+		if re, revoked := revokedEpoch[id]; revoked && d.Epoch <= re {
+			continue
+		}
+		activeList = append(activeList, d)
+		activeByID[id] = d
+		if d.Selector.Matches(profile) {
+			matchedActive = append(matchedActive, d)
+		}
+	}
+
+	composedIDs := make(map[string]bool, len(rawLayers))
+	composedCountByLayer := make(map[int]int, 5)
+	replaceWinnerByLayer := make(map[int]nex.SteerDirective, 5)
+	for _, cl := range rawLayers {
+		composedIDs[cl.DirectiveID] = true
+		composedCountByLayer[cl.Layer]++
+		if d, ok := activeByID[cl.DirectiveID]; ok && d.Op == nex.SteerReplace {
+			if _, exists := replaceWinnerByLayer[cl.Layer]; !exists {
+				replaceWinnerByLayer[cl.Layer] = d
+			}
+		}
+	}
+
+	slices.SortFunc(matchedActive, func(a, b nex.SteerDirective) int {
+		if a.Layer != b.Layer {
+			if a.Layer < b.Layer {
+				return -1
+			}
+			return 1
+		}
+		if a.Priority != b.Priority {
+			if a.Priority > b.Priority {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.DirectiveID, b.DirectiveID)
+	})
+
+	shadowed := make([]SteerShadowedDirective, 0, len(verifyDropped))
+	shadowedCountByLayer := make(map[int]int, 5)
+	for _, vd := range verifyDropped {
+		shadowed = append(shadowed, vd)
+		if vd.Layer >= 1 && vd.Layer <= 5 {
+			shadowedCountByLayer[vd.Layer]++
+		}
+	}
+	for _, d := range matchedActive {
+		if composedIDs[d.DirectiveID] {
+			continue
+		}
+		sw := SteerShadowedDirective{
+			DirectiveID:  d.DirectiveID,
+			Layer:        d.Layer,
+			Op:           d.Op,
+			Priority:     d.Priority,
+			HighPriority: d.Priority >= 100,
+			Reason:       "evicted_by_composer",
+		}
+		if win, ok := replaceWinnerByLayer[d.Layer]; ok && win.DirectiveID != d.DirectiveID {
+			sw.Reason = "shadowed_by_replace"
+			sw.ShadowedByDirectiveID = win.DirectiveID
+			sw.ShadowedByPriority = win.Priority
+			sw.ShadowedByOp = win.Op
+		}
+		shadowed = append(shadowed, sw)
+		shadowedCountByLayer[d.Layer]++
+	}
+
+	highPriShadowed := 0
+	warnings := make([]string, 0, len(shadowed)+2)
+	for _, sw := range shadowed {
+		if sw.HighPriority {
+			highPriShadowed++
+		}
+		warnings = append(warnings, FormatSteerTelemetryWarning(sw))
+	}
+
+	layerStats := make([]SteerLayerBudgetStats, 0, 5)
+	for layer := 1; layer <= 5; layer++ {
+		cCount := composedCountByLayer[layer]
+		sCount := shadowedCountByLayer[layer]
+		if cCount == 0 && sCount == 0 {
+			continue
+		}
+		layerStats = append(layerStats, SteerLayerBudgetStats{
+			Layer:          layer,
+			DirectiveCount: cCount,
+			ShadowedCount:  sCount,
+			Bytes:          layerBytes[layer],
+			MaxPriority:    layerMaxPri[layer],
+		})
+	}
+
+	renderedBytes := len(rendered)
+	overBudget := renderedBytes > DefaultSteeringSoftBudgetBytes
+	if overBudget {
+		warnings = append(warnings, fmt.Sprintf("STEERING BUDGET WARNING: composed context rendered %d bytes (soft_byte_budget=%d bytes across %d layer(s)); directives kept verbatim",
+			renderedBytes, DefaultSteeringSoftBudgetBytes, len(layerStats)))
+	}
+
+	tel := &SteerTelemetry{
+		TotalPersistedDirectives: totalPersisted,
+		ActiveDirectives:         len(activeList),
+		MatchedDirectives:        len(matchedActive),
+		ComposedDirectives:       len(rawLayers),
+		ShadowedCount:            len(shadowed),
+		HighPriorityShadowed:     highPriShadowed,
+		ExpiredDirectives:        expiredCount,
+		RenderedBytes:            renderedBytes,
+		SoftByteBudget:           DefaultSteeringSoftBudgetBytes,
+		OverByteBudget:           overBudget,
+		BatchInputCap:            nexSteerBatchCap,
+		LayerStats:               layerStats,
+		ShadowedDirectives:       shadowed,
+	}
+	return tel, warnings
+}
+
 func (c *SteeringComposer) Compose(facts SteeringFacts, l0Text, l0Hash string, profile nex.AgentProfile) (effHash string, layers []ComposedSteerLayer, rendered string) {
+	rep := c.ComposeReport(facts, l0Text, l0Hash, profile)
+	return rep.EffHash, rep.Layers, rep.Rendered
+}
+
+func (c *SteeringComposer) ComposeReport(facts SteeringFacts, l0Text, l0Hash string, profile nex.AgentProfile) SteeringComposeReport {
 	if facts.SwarmID == "" {
-		return "", nil, ""
+		return SteeringComposeReport{}
 	}
 	curH, epoch := facts.Height, facts.Epoch
 	dirsFP, maxExpH, nextExpH := fingerprintSteerDirectives(facts.Directives, curH)
@@ -113,15 +307,23 @@ func (c *SteeringComposer) Compose(facts SteeringFacts, l0Text, l0Hash string, p
 	}, profile.Tags...), "\x00")
 
 	var verified []nex.SteerDirective
+	var verifyDropped []SteerShadowedDirective
+	var expiredCount int
 	var contentByKey map[string]string
 	var haveVerified bool
 	c.mu.Lock()
 	if ce := c.bySwarm[facts.SwarmID]; ce.matches(facts.SwarmID, epoch, l0Hash, dirsFP, authFP, curH) {
 		if stack, ok := ce.memberStacks[profKey]; ok {
 			c.mu.Unlock()
-			return stack.effHash, slices.Clone(stack.layers), stack.rendered
+			return SteeringComposeReport{
+				EffHash:   stack.effHash,
+				Layers:    slices.Clone(stack.layers),
+				Rendered:  stack.rendered,
+				Telemetry: cloneSteerTelemetry(stack.telemetry),
+				Warnings:  slices.Clone(stack.warnings),
+			}
 		}
-		verified, contentByKey, haveVerified = ce.verified, ce.contentByKey, true
+		verified, verifyDropped, expiredCount, contentByKey, haveVerified = ce.verified, ce.verifyDropped, ce.expiredCount, ce.contentByKey, true
 	}
 	c.mu.Unlock()
 
@@ -130,6 +332,21 @@ func (c *SteeringComposer) Compose(facts SteeringFacts, l0Text, l0Hash string, p
 		contentByKey = make(map[string]string, len(facts.Directives))
 		VerifySteerDirectives(facts.Directives, facts.Authorities, curH, func(entry PersistedSteerDirective, err error) {
 			if err != nil {
+				d := entry.Signed.Directive
+				if errors.Is(err, nex.ErrSteerExpired) {
+					expiredCount++
+					return
+				}
+				if d.Op != nex.SteerRevoke {
+					verifyDropped = append(verifyDropped, SteerShadowedDirective{
+						DirectiveID:  d.DirectiveID,
+						Layer:        d.Layer,
+						Op:           d.Op,
+						Priority:     d.Priority,
+						HighPriority: d.Priority >= 100,
+						Reason:       "invalid_signature",
+					})
+				}
 				return
 			}
 			// Verified cache entries must own the selector slices: a caller may
@@ -148,12 +365,22 @@ func (c *SteeringComposer) Compose(facts SteeringFacts, l0Text, l0Hash string, p
 	if len(rawLayers) > 0 {
 		fmt.Fprintf(&b, "[Nectere Steering Context L0=%.12s eff=%.12s]\n", l0Hash, effHash)
 	}
+	var layerBytes [6]int
+	var layerMaxPri [6]int
 	for _, cl := range rawLayers {
 		content := contentByKey[cl.DirectiveID+"|"+cl.PayloadSHA256]
 		out = append(out, ComposedSteerLayer{Layer: cl.Layer, DirectiveID: cl.DirectiveID, PayloadSHA256: cl.PayloadSHA256, Priority: cl.Priority, Content: content})
-		fmt.Fprintf(&b, "- [L%d pri=%d id=%s] %s\n", cl.Layer, cl.Priority, cl.DirectiveID, content)
+		line := fmt.Sprintf("- [L%d pri=%d id=%s] %s\n", cl.Layer, cl.Priority, cl.DirectiveID, content)
+		b.WriteString(line)
+		if cl.Layer >= 1 && cl.Layer <= 5 {
+			layerBytes[cl.Layer] += len(line)
+			if cl.Priority > layerMaxPri[cl.Layer] {
+				layerMaxPri[cl.Layer] = cl.Priority
+			}
+		}
 	}
-	rendered = strings.TrimRight(b.String(), "\n")
+	rendered := strings.TrimRight(b.String(), "\n")
+	tel, warnings := analyzeSteeringComposition(len(facts.Directives), verified, verifyDropped, expiredCount, rawLayers, layerBytes, layerMaxPri, rendered, profile)
 
 	c.mu.Lock()
 	if len(c.bySwarm) >= maxCachedSteerSwarms {
@@ -163,7 +390,7 @@ func (c *SteeringComposer) Compose(facts SteeringFacts, l0Text, l0Hash string, p
 	if !ce.matches(facts.SwarmID, epoch, l0Hash, dirsFP, authFP, curH) {
 		ce = &cachedSteerEpoch{
 			swarmID: facts.SwarmID, epoch: epoch, l0Hash: l0Hash, dirsFingerprint: dirsFP, authFingerprint: authFP,
-			maxExpiredHeight: maxExpH, nextExpiryHeight: nextExpH, verified: verified, contentByKey: contentByKey,
+			maxExpiredHeight: maxExpH, nextExpiryHeight: nextExpH, verified: verified, verifyDropped: verifyDropped, expiredCount: expiredCount, contentByKey: contentByKey,
 			memberStacks: make(map[string]cachedSteerStack, 8),
 		}
 		c.bySwarm[facts.SwarmID] = ce
@@ -171,9 +398,21 @@ func (c *SteeringComposer) Compose(facts SteeringFacts, l0Text, l0Hash string, p
 	if len(ce.memberStacks) >= 128 {
 		clear(ce.memberStacks)
 	}
-	ce.memberStacks[profKey] = cachedSteerStack{effHash: effHash, layers: slices.Clone(out), rendered: rendered}
+	ce.memberStacks[profKey] = cachedSteerStack{
+		effHash:   effHash,
+		layers:    slices.Clone(out),
+		rendered:  rendered,
+		telemetry: cloneSteerTelemetry(tel),
+		warnings:  slices.Clone(warnings),
+	}
 	c.mu.Unlock()
-	return effHash, out, rendered
+	return SteeringComposeReport{
+		EffHash:   effHash,
+		Layers:    out,
+		Rendered:  rendered,
+		Telemetry: tel,
+		Warnings:  warnings,
+	}
 }
 func FingerprintFields(fields ...string) (out [32]byte) {
 	w := &sha256FieldWriter{h: sha256.New()}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strings"
 	"sync"
 	"time"
 
@@ -14,7 +15,10 @@ import (
 )
 
 type terminalAttentionEntry struct {
-	Pending bool `json:"pending,omitempty"`
+	Kind          string `json:"kind,omitempty"`
+	DecisionState string `json:"decision_state,omitempty"`
+	Summary       string `json:"summary,omitempty"`
+	Pending       bool   `json:"pending,omitempty"`
 }
 
 type terminalMetaHeader struct {
@@ -91,6 +95,7 @@ type TerminalHeader struct {
 	Metadata                                                     model.SwarmSnapshot
 	Members                                                      []TerminalMember
 	Tasks, AcceptedTasks, Accords, OpenAccords, PendingAttention int
+	HasClosedQuestion                                            bool
 }
 
 // Read returns nil for an active swarm, which requires a full projection on
@@ -135,9 +140,13 @@ func ReadTerminalHeaderFromDB(ctx context.Context, db *sql.DB, swarmID string) (
 		meta.UpdatedAt, _ = time.Parse(time.RFC3339Nano, updated)
 	}
 	pendingAtt := 0
+	hasClosedQuestion := false
 	for _, ev := range meta.Attention {
 		if ev.Pending {
 			pendingAtt++
+		} else if ev.Kind == "pending_question" &&
+			(ev.DecisionState != "" || strings.Contains(ev.Summary, "[SWARM ")) {
+			hasClosedQuestion = true
 		}
 	}
 	var attnStubs []model.AttentionEvent
@@ -173,7 +182,8 @@ func ReadTerminalHeaderFromDB(ctx context.Context, db *sql.DB, swarmID string) (
 			Archived:          meta.Archived,
 			Paused:            meta.Paused,
 		},
-		PendingAttention: pendingAtt,
+		PendingAttention:  pendingAtt,
+		HasClosedQuestion: hasClosedQuestion,
 	}
 	err := backend.IterRows(ctx, db, "SELECT name, conv_id, role, state FROM swarm_members WHERE swarm_id = ?", []any{swarmID}, func(rows *sql.Rows) error {
 		var m TerminalMember

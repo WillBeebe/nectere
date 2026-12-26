@@ -26,6 +26,14 @@ Coordinates concurrent sessions in the same repository (sibling `/nectere` swarm
 - **Advisory overlap notices:** `PostToolUse` / `PostToolUseFailure` emits `<nectere_workspace_advisory>` on peer overlap or edits outside `owned_paths` without blocking edits or `Stop`.
 - **Comlink Workspace Mesh env vars:** Configure symmetric cross-host peers via `NECTERE_COMLINK_WORKSPACE_PEERS` (disjoint from `NECTERE_COMLINK_ALLOWED_PARENTS`) and `NECTERE_HOST_LABEL`.
 
+### Cross-Conversation Artifact Staging Convention
+
+Because each session's host conversation artifact directory is isolated and read-only witnesses cannot write outside their own session, multi-member swarms follow a three-step artifact staging handoff:
+
+1. **Worker authoring & staging:** Author conversation artifacts inside the worker's own conversation artifact directory, and mirror reviewable deliverables (patches, status snapshots, test logs, or reports) to `/tmp/<task>-stage/` (or `/tmp/<task>-{diff.patch,status.txt,test.log}`) together with SHA-256 checksums (`sha256sums`). Keep `nex_work_report.content` `<=200 lines` and reference the staged paths and digests.
+2. **Witness verification:** Read-only witnesses inspect `nex_artifact_read(task_name=...)` and verify staged files in `/tmp/<task>-stage/` against their `sha256sums` before submitting `nex_witness_review`.
+3. **Coordinator promotion & cleanup:** Only after acceptance (`nex_task_resolve(..., outcome="accept")`), the coordinator copies verified outputs from `/tmp/<task>-stage/` into the coordinator's target location and registers final artifact metadata, removing temporary staging files at swarm closeout.
+
 ## Collaborative File Editing (`nex_scriptum`), Codex Memory (`nex_codex`), Fari (`nex_fari`) & Cooperation
 
 - **Scriptum (`nex_scriptum`, 8 actions: `open`, `read`, `edit`, `sync`, `resolve`, `report`, `apply`, `discard`):** Dedicated local-member-only tool for collaborative in-memory file edits bound to a task lease (legacy `nex_workspace(action="scriptum_*")` callers remain routed transparently for backward compatibility).

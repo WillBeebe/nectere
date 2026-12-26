@@ -822,7 +822,7 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			reason = fmt.Sprintf("leased task %q (gen %d)", taskName, nextGen)
 		}
 		actionPrompt := fmt.Sprintf("- Task %q (gen=%d, witness=@%s) leased to you. Purpose: %s | Criteria: %s",
-			taskName, nextGen, strings.Join(witnessNames, ",@"), truncateWakeTaskText(rec.Purpose, maxWakeTaskTextLen), truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen))
+			taskName, nextGen, strings.Join(witnessNames, ",@"), truncateWakeTaskText(rec.Purpose, maxWakeTaskTextLen), formatWakeAcceptanceCriteria(ls, taskName, rec.AcceptanceCriteria, maxWakeTaskTextLen))
 		if len(rec.OwnedPaths) > 0 {
 			actionPrompt += fmt.Sprintf(" | Owned paths: %s", strings.Join(rec.OwnedPaths, ", "))
 		}
@@ -845,10 +845,12 @@ func (m *Manager) claimTaskLocked(ls *liveSwarm, caller string, req ClaimTaskReq
 			convID:       assigneeConvID,
 			modelEnum:    assigneeModelEnum,
 			seq:          entry.Seq,
+			deliveryKey:  fmt.Sprintf("claim-%s-g%d", sanitizeTurnLoopToken(taskName, 32), nextGen),
 			reason:       reason,
 			actionPrompt: actionPrompt,
 			urgent:       wakeReasonOverride != "",
 			commitment:   true,
+			freshStatus:  true,
 		}
 	}
 	return cloneTask(rec), wake, nil

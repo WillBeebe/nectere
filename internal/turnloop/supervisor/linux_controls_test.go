@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -524,4 +525,82 @@ func TestProcessGroupBackend_ExplicitOptInIsolatedProcess(t *testing.T) {
 			t.Fatalf("final cleanup drain failed: probe=%+v err=%v", probe, drainErr)
 		}
 	})
+}
+
+func TestLinuxSystemdBackend_FariWireAndNonZeroDiagnosticOutput(t *testing.T) {
+	ctx := context.Background()
+	g, clk := fixtureGrant(t, contract.EnforcementCgroupV2SystemdBwrap)
+	parent := t.TempDir()
+	ws := filepath.Join(parent, "nectere")
+	wire := filepath.Join(parent, "fari", "wire")
+	for _, d := range []string{ws, wire} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	env := newFakeLinuxEnv(t)
+	ops := env.ops()
+	var (
+		capturedSpec leaseworker.Spec
+		nextOut      string
+		nextErr      error
+	)
+	ops.RunWithGrant = func(_ context.Context, spec leaseworker.Spec, _ string, _ time.Time, _ leaseworker.RuntimeGrant) (string, error) {
+		capturedSpec = spec
+		return nextOut, nextErr
+	}
+	backend, err := NewLinuxSystemdBackend(clk, ops)
+	if err != nil {
+		t.Fatalf("NewLinuxSystemdBackend: %v", err)
+	}
+	scope := contract.PreparedScope{
+		ScopeName:       g.ScopeName,
+		PoolID:          g.Key.Authority.PoolID,
+		BootID:          g.BootID,
+		EnforcementMode: contract.EnforcementCgroupV2SystemdBwrap,
+		Grant:           g,
+		VerifiedLimits:  g.GrantedVector.Clone(),
+	}
+	auth := contract.StartAuthorization{Authorized: true, Grant: g, Nonce: "n4-wire-diag"}
+
+	// 1. Valid FariWireDir threads cleanly into leaseworker.Spec.
+	nextOut, nextErr = "ok-out\n", nil
+	res, err := backend.Execute(ctx, scope, auth, WorkloadPayload{
+		Command: &CommandPayload{
+			Workspace:   ws,
+			Command:     []string{"/usr/bin/go", "test", "."},
+			FariWireDir: wire,
+			Timeout:     10 * time.Second,
+		},
+	})
+	if err != nil || capturedSpec.FariWireDir != wire || res.Output != "ok-out\n" {
+		t.Fatalf("FariWireDir Execute failed: res=%+v spec=%+v err=%v", res, capturedSpec, err)
+	}
+
+	// 2. Non-zero exit with empty stdout surfaces bounded runErr diagnostic in Output.
+	nextOut, nextErr = "", errors.New("exit status 1: \"worker command exited with status 1: \\\"stderr diagnostic\\\"\"")
+	resErrOnly, execErr := backend.Execute(ctx, scope, auth, WorkloadPayload{
+		Command: &CommandPayload{
+			Workspace: ws,
+			Command:   []string{"/usr/bin/go", "build", "."},
+			Timeout:   10 * time.Second,
+		},
+	})
+	if execErr == nil || resErrOnly.ExitCode == 0 || !strings.Contains(resErrOnly.Output, "stderr diagnostic") || resErrOnly.ExecutionReceiptRef == "" {
+		t.Fatalf("expected non-zero outcome with bounded diagnostic output, got res=%+v err=%v", resErrOnly, execErr)
+	}
+
+	// 3. Non-zero exit with BOTH stdout and stderr preserves both.
+	nextOut, nextErr = "step 1 ok\n", errors.New("exit status 1: \"stderr boom\"")
+	resBoth, execErrBoth := backend.Execute(ctx, scope, auth, WorkloadPayload{
+		Command: &CommandPayload{
+			Workspace: ws,
+			Command:   []string{"/usr/bin/go", "build", "."},
+			Timeout:   10 * time.Second,
+		},
+	})
+	if execErrBoth == nil || !strings.Contains(resBoth.Output, "step 1 ok") || !strings.Contains(resBoth.Output, "stderr boom") {
+		t.Fatalf("expected both stdout and stderr diagnostic preserved, got res=%+v err=%v", resBoth, execErrBoth)
+	}
 }

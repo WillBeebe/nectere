@@ -14,6 +14,7 @@ const (
 	maxTasks                 = 64
 	sandboxGoModCacheMount   = "/go/pkg/mod"
 	sandboxGoBuildCacheMount = "/gocache"
+	sandboxFariWireMount     = "/fari-wire"
 )
 
 // verifyCgroupValues checks a single unified cgroup v2 line from /proc/self/cgroup
@@ -177,6 +178,14 @@ func verifySandboxMountInfoForSpec(mountinfo string, spec Spec) error {
 		}
 	} else if _, leaked := mounts[sandboxGoBuildCacheMount]; leaked {
 		return fmt.Errorf("sandbox exposes unexpected Go build cache mount %q", sandboxGoBuildCacheMount)
+	}
+	if spec.FariWireDir != "" {
+		entry, ok := mounts[sandboxFariWireMount]
+		if !ok || !entry.isReadOnly() {
+			return fmt.Errorf("sandbox FARI_WIRE mount %q is missing or not read-only", sandboxFariWireMount)
+		}
+	} else if _, leaked := mounts[sandboxFariWireMount]; leaked {
+		return fmt.Errorf("sandbox exposes unexpected FARI_WIRE mount %q", sandboxFariWireMount)
 	}
 	forbiddenPrefixes := []string{"/home", "/root", "/etc", "/var", "/run", "/sys"}
 	roSystemPaths := map[string]bool{

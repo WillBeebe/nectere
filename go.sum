@@ -2,6 +2,8 @@ github.com/WillBeebe/comlink v1.7.0 h1:y8sXKvG4bTqRnub4lpY2WgWJN6JY/EXzDEzEWBqN3
 github.com/WillBeebe/comlink v1.7.0/go.mod h1:YgVtgLCTqdxpK5PHM8gU/1RMSySZ9zxyPUTEB2ZL7s8=
 github.com/WillBeebe/eventum v0.3.0 h1:4Y2fDiLzqVeGCcsnjtG+VuaJj2z519KfZFK/PqWusa8=
 github.com/WillBeebe/eventum v0.3.0/go.mod h1:EwmchRj2BWTcgRd2MXWFIcPLGQSEGGM1rvUlrBTRer4=
+github.com/WillBeebe/eventum v0.4.0 h1:v5w33z2gZ+y2sbEDCiqJhQlkKBEfjyUSdE6GBqy6Rk4=
+github.com/WillBeebe/eventum v0.4.0/go.mod h1:EwmchRj2BWTcgRd2MXWFIcPLGQSEGGM1rvUlrBTRer4=
 github.com/WillBeebe/fabrica v0.2.0 h1:y0uOrPz61OpsZZqESSFnGpCVtvAlpuTezrdN2iIwXNU=
 github.com/WillBeebe/fabrica v0.2.0/go.mod h1:JKr+G17zHJnKh/2QgMzLgXZzB5+HQron/HIQHDCv1lY=
 github.com/WillBeebe/fari/wire v0.0.0-20261224044103-598c5406e254 h1:ybUT68SkBdftrPQpsAJ9e02Y51CVrgx0cCbzczikl0M=

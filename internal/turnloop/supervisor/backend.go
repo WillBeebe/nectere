@@ -36,6 +36,7 @@ type CommandPayload struct {
 	Env             map[string]string
 	GoModCacheDir   string
 	GoBuildCacheDir string
+	FariWireDir     string
 	MaxOpenFiles    uint64
 	Timeout         time.Duration
 }

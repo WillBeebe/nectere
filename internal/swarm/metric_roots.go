@@ -274,20 +274,21 @@ func resolveSafeSwarmsDir(dataDir string) (string, bool, error) {
 }
 
 // checkMetricSQLiteFiles verifies the database and any SQLite side files are
-// regular files (never symlinks) without rejecting active WAL files.
-func checkMetricSQLiteFiles(dbPath string) (exists bool, err error) {
+// regular files (never symlinks) without rejecting active WAL files, and reports
+// whether any -wal/-shm/-journal sidecar file is present on disk.
+func checkMetricSQLiteFiles(dbPath string) (exists bool, hasSidecar bool, err error) {
 	main, err := os.Lstat(dbPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, errMetricRootDeferred
+		return false, false, errMetricRootDeferred
 	}
 	if main.Mode()&os.ModeSymlink != 0 {
-		return false, errMetricRootUnsafePath
+		return false, false, errMetricRootUnsafePath
 	}
 	if !main.Mode().IsRegular() || main.Size() == 0 {
-		return false, nil
+		return false, false, nil
 	}
 	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
 		info, sErr := os.Lstat(dbPath + suffix)
@@ -295,16 +296,17 @@ func checkMetricSQLiteFiles(dbPath string) (exists bool, err error) {
 			continue
 		}
 		if sErr != nil {
-			return false, errMetricRootDeferred
+			return false, false, errMetricRootDeferred
 		}
 		if info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			return false, errMetricRootUnsafePath
+			return false, false, errMetricRootUnsafePath
 		}
+		hasSidecar = true
 	}
-	return true, nil
+	return true, hasSidecar, nil
 }
 
-func metricRootSQLiteURI(dbPath string) (string, error) {
+func metricRootSQLiteURI(dbPath string, immutable bool) (string, error) {
 	absPath, err := filepath.Abs(dbPath)
 	if err != nil {
 		return "", errMetricRootUnsafePath
@@ -317,6 +319,9 @@ func metricRootSQLiteURI(dbPath string) (string, error) {
 		"mode=ro&_pragma=busy_timeout(%d)&_pragma=query_only(ON)&_pragma=temp_store(MEMORY)&_pragma=cache_size(%d)&_pragma=trusted_schema(OFF)",
 		metricRootBusyTimeoutMS, metricRootSQLCachePages,
 	)
+	if immutable {
+		rawQuery += "&immutable=1"
+	}
 	return (&url.URL{Scheme: "file", Path: slashPath, RawQuery: rawQuery}).String(), nil
 }
 
@@ -328,7 +333,7 @@ func readMetricRootFromDB(ctx context.Context, dbPath, id string, key []byte) (m
 	if err != nil {
 		return metrics.Root{}, false, err
 	}
-	exists, err := checkMetricSQLiteFiles(dbPath)
+	exists, hasSidecar, err := checkMetricSQLiteFiles(dbPath)
 	if err != nil || !exists {
 		return metrics.Root{}, false, err
 	}
@@ -336,7 +341,7 @@ func readMetricRootFromDB(ctx context.Context, dbPath, id string, key []byte) (m
 	if driver == "" {
 		return metrics.Root{}, false, errMetricRootNoDriver
 	}
-	dsn, err := metricRootSQLiteURI(dbPath)
+	dsn, err := metricRootSQLiteURI(dbPath, !hasSidecar)
 	if err != nil {
 		return metrics.Root{}, false, err
 	}

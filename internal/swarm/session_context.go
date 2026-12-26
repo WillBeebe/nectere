@@ -278,8 +278,9 @@ func (m *Manager) BuildPreInvocationDelta(convID string) string {
 						sz = ref.Size
 					}
 					cal := ls.formatSplitCalibrationForWitnessLocked(t, mem.Name)
-					lines = append(lines, fmt.Sprintf("- [ACTION NEEDED] Task %q (assignee=@%s, sha256=%s, %d bytes) awaits your WitnessReview. Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.%s",
-						t.Name, t.Assignee, dig, sz, truncateWakeTaskText(t.AcceptanceCriteria, maxWakeTaskTextLen), sid, t.Name, sid, t.Name, cal))
+					n6Suffix := buildLocalWitnessReviewSuffixLocked(ls, t)
+					lines = append(lines, fmt.Sprintf("- [ACTION NEEDED] Task %q (assignee=@%s, sha256=%s, %d bytes) awaits your WitnessReview. Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.%s%s",
+						t.Name, t.Assignee, dig, sz, formatWakeAcceptanceCriteria(ls, t.Name, t.AcceptanceCriteria, maxWakeTaskTextLen), sid, t.Name, sid, t.Name, cal, n6Suffix))
 				}
 			}
 		}

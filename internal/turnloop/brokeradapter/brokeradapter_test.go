@@ -1612,4 +1612,314 @@ func TestEndToEnd_DissentBlockers_SponsorWaitSameKeyRetryUnstartedStateAndLinuxE
 			t.Fatalf("expected TerminationNoStart/ReasonNoChange cleanup receipt, got %+v", recs)
 		}
 	})
+
+	t.Run("linux_systemd_fari_wire_validation_cache_keys_and_stderr_surfacing", func(t *testing.T) {
+		if runtime.GOOS != "linux" {
+			t.Skip("LinuxSystemdBackend isolated fixture requires linux build")
+		}
+		multiParent := t.TempDir()
+		wsDir := filepath.Join(multiParent, "nectere")
+		wsWireDir := filepath.Join(wsDir, "wire")
+		sibWireDir := filepath.Join(multiParent, "fari", "wire")
+		sibAltWireDir := filepath.Join(multiParent, "fari-alt", "wire")
+		outsideDir := t.TempDir()
+		for _, d := range []string{wsDir, wsWireDir, sibWireDir, sibAltWireDir, outsideDir} {
+			if err := os.MkdirAll(d, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wsFile := filepath.Join(wsDir, "regular.txt")
+		sibFile := filepath.Join(multiParent, "fari", "file.txt")
+		for _, f := range []string{wsFile, sibFile} {
+			if err := os.WriteFile(f, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(wsDir, "ws-escape-link")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outsideDir, filepath.Join(multiParent, "fari", "sib-escape-link")); err != nil {
+			t.Fatal(err)
+		}
+
+		// Ensure Resolve/LookPath finds sh/go cleanly regardless of previous subtests.
+		clk := contract.NewFakeClock(time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC), "boot-01")
+		cgRoot := t.TempDir()
+		subtree := filepath.Join(cgRoot, "user.slice", "user-1000.slice", "user@1000.service")
+		if err := os.MkdirAll(filepath.Join(subtree, "app.slice"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(subtree, "cgroup.controllers"), []byte("cpu memory pids\n"), 0o644)
+
+		var (
+			mu         sync.Mutex
+			unitStates = make(map[string]string)
+			runCalls   int
+			lastSpec   leaseworker.Spec
+			nextOut    = "ok\n"
+			nextErr    error
+		)
+		linuxBackend, err := supervisor.NewLinuxSystemdBackend(clk, &supervisor.LinuxSystemdOps{
+			HostOS: "linux", CgroupRoot: cgRoot, GetEUID: func() int { return 1000 },
+			VerifyBinaries: func() error { return nil }, VerifyCgroupV2: func() error { return nil },
+			UserCgroupSubtree: func(context.Context) (string, error) { return subtree, nil },
+			Probe:             func(context.Context, leaseworker.Spec) error { return nil },
+			RunWithGrant: func(_ context.Context, spec leaseworker.Spec, _ string, _ time.Time, grant leaseworker.RuntimeGrant) (string, error) {
+				mu.Lock()
+				runCalls++
+				lastSpec = spec.Clone()
+				out, rErr := nextOut, nextErr
+				unitStates[grant.Unit] = "LoadState=loaded\nActiveState=active\nSubState=running\nMainPID=6767\n"
+				mu.Unlock()
+				dir := filepath.Join(subtree, "app.slice", grant.Unit)
+				_ = os.MkdirAll(dir, 0o755)
+				_ = os.WriteFile(filepath.Join(dir, "cgroup.events"), []byte("populated 1\n"), 0o644)
+				_ = os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte("6767\n"), 0o644)
+				return out, rErr
+			},
+			StopUnit: func(_ context.Context, unit string) error {
+				mu.Lock()
+				unitStates[unit] = "LoadState=not-found\nActiveState=inactive\nSubState=dead\nMainPID=0\n"
+				mu.Unlock()
+				dir := filepath.Join(subtree, "app.slice", unit)
+				if _, err := os.Stat(dir); err == nil {
+					_ = os.WriteFile(filepath.Join(dir, "cgroup.events"), []byte("populated 0\n"), 0o644)
+					_ = os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(""), 0o644)
+				}
+				return nil
+			},
+			ShowUnit: func(_ context.Context, unit string) (string, error) {
+				mu.Lock()
+				defer mu.Unlock()
+				if st, ok := unitStates[unit]; ok {
+					return st, nil
+				}
+				return "LoadState=not-found\nActiveState=inactive\nSubState=dead\nMainPID=0\n", nil
+			},
+			ListUnits: func(context.Context) ([]string, error) { return nil, nil },
+		})
+		if err != nil {
+			t.Fatalf("NewLinuxSystemdBackend: %v", err)
+		}
+
+		coord, _ := openTestCoordinator(t, clk, linuxBackend, contract.ResourceVector{CPUMilli: 4000, MemoryMiB: 4096}, "", nil)
+		resolver, _ := brokeradapter.NewLocalRunAuthResolver(brokeradapter.LocalRunAuthConfig{
+			PoolID: "pool-local", PoolIncarnation: "inc-01", ExpectedRunnerID: "runner-linux",
+			OperatorPrincipal: "op-local", DefaultRootSwarmID: "local-root", DefaultProfileID: "build-std",
+			Profiles: standardProfiles(), PermittedWorkspaceRoots: []string{wsDir},
+			DefaultBoundedLocalRun: &brokeradapter.BoundedLocalRunDefaults{
+				LocalRunID: "lr-wire", AuthorizedBy: "op-local", RunExpiresAt: clk.NowUTC().Add(time.Hour),
+			},
+		})
+		adapter, err := brokeradapter.NewCoordinatorAdapter(coord, brokeradapter.Config{
+			Clock:           clk,
+			AuthResolver:    resolver,
+			Strategy:        brokeradapter.StrategyAuto,
+			EnforcementMode: contract.EnforcementCgroupV2SystemdBwrap,
+		})
+		if err != nil {
+			t.Fatalf("NewCoordinatorAdapter: %v", err)
+		}
+		broker, err := brokeradapter.NewManagedBroker(adapter, buildbroker.Config{
+			HomeDir: t.TempDir(), RunnerID: "runner-linux",
+		})
+		if err != nil {
+			t.Fatalf("NewManagedBroker: %v", err)
+		}
+		defer broker.Close()
+
+		tree := strings.Repeat("e", 64)
+		envSubset := adapter.EnvSubsetFunc()
+
+		// 1. Reject unsafe/missing/non-dir/escaping FARI_WIRE paths fail-closed before execution.
+		for _, badWire := range []string{
+			"",
+			"   ",
+			"wire\x00evil",
+			"wire\nline",
+			"wire\x7f",
+			"..",
+			"../..",
+			"../../etc",
+			"../fari/../../etc",
+			"/etc",
+			outsideDir,
+			"missing-wire",
+			"../fari/missing-wire",
+			"regular.txt",
+			"../fari/file.txt",
+			"ws-escape-link",
+			"../fari/sib-escape-link",
+		} {
+			if _, eErr := envSubset(ctx, buildbroker.ManagedAuthorizeRequest{
+				WorkspaceDir: wsDir,
+				CallerEnv:    map[string]string{"FARI_WIRE": badWire},
+			}); !errors.Is(eErr, buildbroker.ErrUnsupportedManagedEnv) {
+				t.Fatalf("EnvSubsetFunc FARI_WIRE=%q expected ErrUnsupportedManagedEnv, got %v", badWire, eErr)
+			}
+			if badWire != "wire\x00evil" {
+				if _, rErr := broker.Run(ctx, buildbroker.RunRequest{
+					WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+					Env: map[string]string{"FARI_WIRE": badWire},
+				}); !errors.Is(rErr, buildbroker.ErrUnsupportedManagedEnv) {
+					t.Fatalf("broker.Run FARI_WIRE=%q expected ErrUnsupportedManagedEnv, got %v", badWire, rErr)
+				}
+			}
+		}
+		if runCalls != 0 {
+			t.Fatalf("rejected FARI_WIRE values must never invoke RunWithGrant, got %d", runCalls)
+		}
+
+		// 2. Valid in-workspace FARI_WIRE maps to /workspace/wire, includes FARI_WIRE in cache key, and deduplicates rel vs abs.
+		resWSRel, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+			Env: map[string]string{"FARI_WIRE": "wire"},
+		})
+		if err != nil || resWSRel.CacheHit || runCalls != 1 {
+			t.Fatalf("in-workspace relative FARI_WIRE run failed: res=%+v err=%v calls=%d", resWSRel, err, runCalls)
+		}
+		mu.Lock()
+		gotWSSpec := lastSpec.Clone()
+		mu.Unlock()
+		if gotWSSpec.FariWireDir != "" || gotWSSpec.Env["FARI_WIRE"] != "/workspace/wire" {
+			t.Fatalf("expected in-workspace FARI_WIRE in Spec.Env without FariWireDir, got %+v", gotWSSpec)
+		}
+		resWSAbs, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+			Env: map[string]string{"FARI_WIRE": wsWireDir},
+		})
+		if err != nil || !resWSAbs.CacheHit || resWSAbs.CacheKey != resWSRel.CacheKey || runCalls != 1 {
+			t.Fatalf("absolute in-workspace FARI_WIRE must hit same cache key: res=%+v err=%v calls=%d", resWSAbs, err, runCalls)
+		}
+
+		// 3. Valid immediate sibling FARI_WIRE (../fari/wire and abs sibWireDir) populates FariWireDir, excludes Spec.Env spoofing, and isolates cache keys per sibling.
+		resSibRel, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+			Env: map[string]string{"FARI_WIRE": "../fari/wire"},
+		})
+		if err != nil || resSibRel.CacheHit || runCalls != 2 {
+			t.Fatalf("sibling relative FARI_WIRE failed: res=%+v err=%v calls=%d", resSibRel, err, runCalls)
+		}
+		if resSibRel.CacheKey == resWSRel.CacheKey {
+			t.Fatal("sibling FARI_WIRE cache key must differ from in-workspace FARI_WIRE")
+		}
+		mu.Lock()
+		gotSibSpec := lastSpec.Clone()
+		mu.Unlock()
+		if gotSibSpec.FariWireDir != sibWireDir {
+			t.Fatalf("expected FariWireDir=%q, got %q", sibWireDir, gotSibSpec.FariWireDir)
+		}
+		if _, has := gotSibSpec.Env["FARI_WIRE"]; has {
+			t.Fatalf("Spec.Env must not duplicate FARI_WIRE when FariWireDir is set: %+v", gotSibSpec.Env)
+		}
+		resSibAbs, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+			Env: map[string]string{"FARI_WIRE": sibWireDir},
+		})
+		if err != nil || !resSibAbs.CacheHit || resSibAbs.CacheKey != resSibRel.CacheKey || runCalls != 2 {
+			t.Fatalf("absolute sibling FARI_WIRE must hit same cache key: res=%+v err=%v calls=%d", resSibAbs, err, runCalls)
+		}
+		resSibAlt, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+			Env: map[string]string{"FARI_WIRE": "../fari-alt/wire"},
+		})
+		if err != nil || resSibAlt.CacheHit || resSibAlt.CacheKey == resSibRel.CacheKey || runCalls != 3 {
+			t.Fatalf("different sibling FARI_WIRE must miss cache with distinct key: res=%+v err=%v calls=%d", resSibAlt, err, runCalls)
+		}
+
+		// 4. Non-zero exit with empty RunWithGrant stdout must surface bounded stderr diagnostic in failure receipt.
+		mu.Lock()
+		nextOut = ""
+		nextErr = errors.New("lease worker service: exit status 1: \"lease worker: worker command exited with status 1: \\\"faric: unknown wire file\\\"\"")
+		mu.Unlock()
+		resFail, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./fail"},
+			Env: map[string]string{"FARI_WIRE": "../fari/wire"},
+		})
+		if err != nil {
+			t.Fatalf("TerminationFailed Linux command expected signed failure receipt, got err=%v", err)
+		}
+		if resFail.Receipt.ExitCode == 0 || !strings.Contains(resFail.Receipt.StdoutTail, "faric: unknown wire file") {
+			t.Fatalf("expected non-zero receipt with non-empty stderr diagnostic tail, got %+v", resFail.Receipt)
+		}
+
+		// 5. Non-zero exit with BOTH stdout and stderr preserves both in failure receipt.
+		mu.Lock()
+		nextOut = "partial stdout line\n"
+		nextErr = errors.New("lease worker service: exit status 1: \"lease worker: worker command exited with status 1: \\\"stderr detail\\\"\"")
+		mu.Unlock()
+		resFailBoth, err := broker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./failboth"},
+			Env: map[string]string{"FARI_WIRE": "../fari/wire"},
+		})
+		if err != nil {
+			t.Fatalf("TerminationFailed (both) expected signed failure receipt, got err=%v", err)
+		}
+		if resFailBoth.Receipt.ExitCode == 0 || !strings.Contains(resFailBoth.Receipt.StdoutTail, "partial stdout line") || !strings.Contains(resFailBoth.Receipt.StdoutTail, "stderr detail") {
+			t.Fatalf("expected non-zero receipt with both stdout and stderr diagnostic, got %+v", resFailBoth.Receipt)
+		}
+
+		// 6. When AuthResolution grants WriteDirs=["out"], in-workspace FARI_WIRE overlapping
+		// WriteDirs (equal, descendant, ancestor ".", or symlink into out) is rejected fail-closed
+		// without executing RunWithGrant, while disjoint in-workspace "wire" succeeds.
+		wsOutWire := filepath.Join(wsDir, "out", "wire")
+		if err := os.MkdirAll(wsOutWire, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(wsOutWire, filepath.Join(wsDir, "link-to-out-wire")); err != nil {
+			t.Fatal(err)
+		}
+		wdResolver := func(rCtx context.Context, req buildbroker.ManagedAuthorizeRequest) (brokeradapter.AuthResolution, error) {
+			ar, rErr := resolver(rCtx, req)
+			if rErr != nil {
+				return ar, rErr
+			}
+			ar.WriteDirs = []string{"out"}
+			return ar, nil
+		}
+		wdAdapter, err := brokeradapter.NewCoordinatorAdapter(coord, brokeradapter.Config{
+			Clock:           clk,
+			AuthResolver:    wdResolver,
+			Strategy:        brokeradapter.StrategyAuto,
+			EnforcementMode: contract.EnforcementCgroupV2SystemdBwrap,
+		})
+		if err != nil {
+			t.Fatalf("NewCoordinatorAdapter(wd): %v", err)
+		}
+		wdBroker, err := brokeradapter.NewManagedBroker(wdAdapter, buildbroker.Config{
+			HomeDir: t.TempDir(), RunnerID: "runner-linux",
+		})
+		if err != nil {
+			t.Fatalf("NewManagedBroker(wd): %v", err)
+		}
+		defer wdBroker.Close()
+		mu.Lock()
+		nextOut, nextErr = "ok-disjoint\n", nil
+		callsBeforeWD := runCalls
+		mu.Unlock()
+		for _, overlapWire := range []string{"out", "out/wire", ".", "link-to-out-wire"} {
+			if _, oErr := wdBroker.Run(ctx, buildbroker.RunRequest{
+				WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+				Env: map[string]string{"FARI_WIRE": overlapWire},
+			}); !errors.Is(oErr, contract.ErrInvalidGrant) {
+				t.Fatalf("WriteDirs=[out] FARI_WIRE=%q expected ErrInvalidGrant, got %v", overlapWire, oErr)
+			}
+		}
+		mu.Lock()
+		callsAfterOverlap := runCalls
+		mu.Unlock()
+		if callsAfterOverlap != callsBeforeWD {
+			t.Fatalf("overlapping FARI_WIRE with WriteDirs must not execute RunWithGrant: before=%d after=%d", callsBeforeWD, callsAfterOverlap)
+		}
+		resDisjoint, err := wdBroker.Run(ctx, buildbroker.RunRequest{
+			WorkspaceDir: wsDir, TreeSHA256: tree, Argv: []string{"go", "test", "./..."},
+			Env: map[string]string{"FARI_WIRE": "wire"},
+		})
+		if err != nil || resDisjoint.Receipt.ExitCode != 0 {
+			t.Fatalf("WriteDirs=[out] disjoint FARI_WIRE=wire failed: res=%+v err=%v", resDisjoint, err)
+		}
+		if st, _ := coord.Status(ctx); st.HeldCount+st.StartingCount+st.RunningCount+st.DrainingCount+st.QuarantinedCount != 0 {
+			t.Fatalf("leaked pool hold after WriteDirs overlap rejection: %+v", st)
+		}
+	})
 }

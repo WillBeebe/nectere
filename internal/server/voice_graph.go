@@ -137,14 +137,11 @@ func (s *Server) handleVoiceDemoConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	var swarms []swarmOpt
 	if s.cfg.Swarms != nil {
-		for _, sn := range s.cfg.Swarms.ListSwarms() {
-			if sn == nil {
-				continue
-			}
+		for _, sum := range s.cfg.Swarms.ListSwarmSummaries() {
 			swarms = append(swarms, swarmOpt{
-				SwarmID: sn.SwarmID,
-				Title:   sn.Title,
-				Status:  string(sn.Status),
+				SwarmID: sum.SwarmID,
+				Title:   sum.Title,
+				Status:  string(sum.Status),
 			})
 		}
 	}

@@ -222,7 +222,6 @@ func (m *Manager) collectUnifiedQuestionsLocked(sidFilter string) ([]*unifiedQue
 }
 
 func (m *Manager) collectUnifiedQuestionsWithLocked(sidFilter string, wsLocked bool) ([]*unifiedQuestionEntry, error) {
-	snaps := m.ListSwarms()
 	var handoffs []*memoria.SwarmHandoffRecord
 	if m.handoffs != nil && m.handoffs.store != nil {
 		var err error
@@ -283,6 +282,15 @@ func (m *Manager) collectUnifiedQuestionsWithLocked(sidFilter string, wsLocked b
 			}
 		}
 	}
+
+	var fallbackIDs []string
+	if sidFilter == "" {
+		fallbackIDs = ws.indexedSwarmIDs(wsLocked)
+		for sid := range stagedFollowUps {
+			fallbackIDs = append(fallbackIDs, sid)
+		}
+	}
+	snaps := m.collectInboxSwarmSnapshots(sidFilter, hasMemSwarm, fallbackIDs)
 
 	now := m.nowForLineage().UTC()
 	for _, snap := range snaps {
@@ -1286,6 +1294,44 @@ func (s *managerWeaverState) lookupWovenFollowUpLocked(sid, fuID string) (WeaveO
 		return WeaveOutcome{}, false
 	}
 	return cloneWeaveOutcome(out), true
+}
+
+func (s *managerWeaverState) indexedSwarmIDs(wsLocked bool) []string {
+	if s == nil {
+		return nil
+	}
+	if !wsLocked {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+	}
+	seen := make(map[string]bool)
+	var out []string
+	add := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	for _, rec := range s.resolvedLive {
+		add(rec.SwarmID)
+	}
+	for _, ent := range s.journal {
+		if ent == nil {
+			continue
+		}
+		for _, t := range ent.Targets {
+			add(t.SwarmID)
+		}
+	}
+	for _, r := range s.followUpResv {
+		if r == nil {
+			continue
+		}
+		add(r.OriginSwarmID)
+		add(r.TargetSwarmID)
+	}
+	return out
 }
 
 func (s *managerWeaverState) recordWovenFollowUpLocked(sid, fuID string, out WeaveOutcome) {

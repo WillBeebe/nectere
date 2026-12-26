@@ -413,7 +413,7 @@ func handleClaudePostToolUseFailure(in hookInput, extra snakeExtraInput) map[str
 }
 
 func handleClaudeStop(in hookInput) map[string]any {
-	if in.ContinuationActive || !isNormalStopReason(in.TerminationReason) {
+	if shouldSkipStopHook(in) {
 		return map[string]any{}
 	}
 	if _, ok := lookupActiveConv(in.ConversationID); !ok {

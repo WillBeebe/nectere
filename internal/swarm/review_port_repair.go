@@ -594,7 +594,7 @@ func (p *nectereReviewPort) repairPendingSlot(ctx context.Context, req evnectere
 
 	actionHint := fmt.Sprintf("- Review task %q on repaired slot %s (epoch %d, assignee=@%s, outcome=%s, sha256=%s): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
 		taskName, sl.SlotID, nextEpoch, taskAssignee, nonEmpty(string(taskOutcome), "completed"), primaryDig,
-		truncateText(taskSummary, 160), truncateWakeTaskText(taskCriteria, maxWakeTaskTextLen),
+		truncateText(taskSummary, 160), formatWakeAcceptanceCriteria(ls, taskName, taskCriteria, maxWakeTaskTextLen),
 		swarmID, taskName, swarmID, taskName)
 
 	res := evnectere.RepairPendingSlotResult{

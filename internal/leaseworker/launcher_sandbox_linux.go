@@ -37,30 +37,11 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 		return err
 	}
 	defer closeFiles(extra)
+	if err := validateWorkspaceFariWireBinding(spec); err != nil {
+		return err
+	}
 
-	args := []string{
-		"--unshare-user", "--disable-userns", "--unshare-pid", "--as-pid-1",
-		"--unshare-ipc", "--unshare-net", "--unshare-uts", "--unshare-cgroup",
-		"--new-session", "--die-with-parent", "--cap-drop", "ALL",
-		"--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
-		"--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C",
-		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
-	}
-	if len(spec.Env) > 0 {
-		keys := make([]string, 0, len(spec.Env))
-		for k := range spec.Env {
-			keys = append(keys, k)
-		}
-		slices.Sort(keys)
-		for _, k := range keys {
-			args = append(args, "--setenv", k, spec.Env[k])
-		}
-	}
-	// Pin CUDA_VISIBLE_DEVICES solely from the admitted reservation grant.
-	// Host GPU device nodes (/dev/nvidia*) are intentionally not auto-mounted.
-	if cudaVisible != "" {
-		args = append(args, "--setenv", "CUDA_VISIBLE_DEVICES", cudaVisible)
-	}
+	args := buildSandboxBaseArgs(spec, cudaVisible)
 	// Provide only installed runtime binaries, libraries, headers, and shared
 	// toolchain data (such as /usr/share/go-* and /usr/share/zoneinfo). User
 	// homes, runtime sockets, /etc, and the host's cgroup hierarchy stay outside.
@@ -82,28 +63,12 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 		args = append(args, "--ro-bind", path, path)
 	}
 	args = append(args, mountArgs...)
-	var cacheFiles []*os.File
-	defer func() { closeFiles(cacheFiles) }()
-	if spec.GoModCacheDir != "" {
-		f, err := openCacheDirBinding(spec.GoModCacheDir, spec.Workspace, false)
-		if err != nil {
-			return fmt.Errorf("open go_mod_cache_dir %q: %w", spec.GoModCacheDir, err)
-		}
-		cacheFiles = append(cacheFiles, f)
-		args = append(args, "--ro-bind-fd", strconv.Itoa(3+len(extra)), sandboxGoModCacheMount,
-			"--setenv", "GOMODCACHE", sandboxGoModCacheMount)
-		extra = append(extra, f)
+	args, extraMounts, err := appendSandboxExtraMountArgs(args, spec, len(extra))
+	if err != nil {
+		return err
 	}
-	if spec.GoBuildCacheDir != "" {
-		f, err := openCacheDirBinding(spec.GoBuildCacheDir, spec.Workspace, true)
-		if err != nil {
-			return fmt.Errorf("open go_build_cache_dir %q: %w", spec.GoBuildCacheDir, err)
-		}
-		cacheFiles = append(cacheFiles, f)
-		args = append(args, "--bind-fd", strconv.Itoa(3+len(extra)), sandboxGoBuildCacheMount,
-			"--setenv", "GOCACHE", sandboxGoBuildCacheMount)
-		extra = append(extra, f)
-	}
+	defer func() { closeFiles(extraMounts) }()
+	extra = append(extra, extraMounts...)
 	filter, err := workerSocketFilter()
 	if err != nil {
 		return err
@@ -132,7 +97,148 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 	}
 	// Only bubblewrap holds the status writer, which emits two small records.
 	// An exit-code record means exec succeeded. Worker stderr never enters a
-	// successful result or an ordinary command-failure assessment.
+	// successful (exit 0) result, while non-zero exits surface bounded stderr
+	// diagnostics so failures never collapse into empty error messages.
+	return interpretSandboxStatus(status, runErr, diagnostic)
+}
+
+func buildSandboxBaseArgs(spec Spec, cudaVisible string) []string {
+	args := []string{
+		"--unshare-user", "--disable-userns", "--unshare-pid", "--as-pid-1",
+		"--unshare-ipc", "--unshare-net", "--unshare-uts", "--unshare-cgroup",
+		"--new-session", "--die-with-parent", "--cap-drop", "ALL",
+		"--clearenv", "--setenv", "PATH", "/usr/bin:/bin", "--setenv", "HOME", "/tmp",
+		"--setenv", "TMPDIR", "/tmp", "--setenv", "LANG", "C",
+		"--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp",
+	}
+	if len(spec.Env) > 0 {
+		keys := make([]string, 0, len(spec.Env))
+		for k := range spec.Env {
+			keys = append(keys, k)
+		}
+		slices.Sort(keys)
+		for _, k := range keys {
+			args = append(args, "--setenv", k, spec.Env[k])
+		}
+	}
+	// Pin CUDA_VISIBLE_DEVICES solely from the admitted reservation grant.
+	// Host GPU device nodes (/dev/nvidia*) are intentionally not auto-mounted.
+	if cudaVisible != "" {
+		args = append(args, "--setenv", "CUDA_VISIBLE_DEVICES", cudaVisible)
+	}
+	return args
+}
+
+func appendSandboxExtraMountArgs(args []string, spec Spec, existingExtra int) ([]string, []*os.File, error) {
+	mounts := []struct {
+		hostDir    string
+		writable   bool
+		bindFlag   string
+		mountPoint string
+		envKey     string
+		label      string
+	}{
+		{spec.GoModCacheDir, false, "--ro-bind-fd", sandboxGoModCacheMount, "GOMODCACHE", "go_mod_cache_dir"},
+		{spec.GoBuildCacheDir, true, "--bind-fd", sandboxGoBuildCacheMount, "GOCACHE", "go_build_cache_dir"},
+		{spec.FariWireDir, false, "--ro-bind-fd", sandboxFariWireMount, "FARI_WIRE", "fari_wire_dir"},
+	}
+	type resolvedMount struct {
+		label     string
+		canonical string
+		dev       uint64
+		ino       uint64
+	}
+	var (
+		opened []*os.File
+		seen   []resolvedMount
+	)
+	for _, m := range mounts {
+		if m.hostDir == "" {
+			continue
+		}
+		f, canonical, st, err := openCacheDirBinding(m.hostDir, spec.Workspace, m.writable)
+		if err != nil {
+			closeFiles(opened)
+			return nil, nil, fmt.Errorf("open %s %q: %w", m.label, m.hostDir, err)
+		}
+		for _, prev := range seen {
+			if within(prev.canonical, canonical) || within(canonical, prev.canonical) || (st.Dev == prev.dev && st.Ino == prev.ino) {
+				_ = f.Close()
+				closeFiles(opened)
+				return nil, nil, fmt.Errorf("%s %q canonically overlaps %s %q", m.label, canonical, prev.label, prev.canonical)
+			}
+		}
+		seen = append(seen, resolvedMount{label: m.label, canonical: canonical, dev: st.Dev, ino: st.Ino})
+		fdNum := 3 + existingExtra + len(opened)
+		opened = append(opened, f)
+		args = append(args, m.bindFlag, strconv.Itoa(fdNum), m.mountPoint, "--setenv", m.envKey, m.mountPoint)
+	}
+	return args, opened, nil
+}
+
+func validateWorkspaceFariWireBinding(spec Spec) error {
+	if len(spec.Env) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(spec.Env))
+	for k := range spec.Env {
+		if strings.ToUpper(k) == "FARI_WIRE" {
+			keys = append(keys, k)
+		}
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	slices.Sort(keys)
+	for _, k := range keys {
+		v := spec.Env[k]
+		rel := strings.TrimPrefix(strings.TrimPrefix(v, "/workspace"), "/")
+		hostPath := spec.Workspace
+		if rel != "" {
+			hostPath = filepath.Join(spec.Workspace, filepath.FromSlash(rel))
+		}
+		canonical, err := filepath.EvalSymlinks(hostPath)
+		if err != nil {
+			return fmt.Errorf("resolve workspace %s %q: %w", k, v, err)
+		}
+		info, err := os.Stat(canonical)
+		if err != nil {
+			return fmt.Errorf("stat workspace %s %q: %w", k, v, err)
+		}
+		if !info.IsDir() {
+			return fmt.Errorf("workspace %s %q is not a directory", k, v)
+		}
+		if !within(spec.Workspace, canonical) {
+			return fmt.Errorf("workspace %s %q escapes workspace via symlink", k, v)
+		}
+		for _, wd := range spec.WriteDirs {
+			wPath := filepath.Join(spec.Workspace, wd)
+			if evalW, eErr := filepath.EvalSymlinks(wPath); eErr == nil {
+				wPath = evalW
+			}
+			if within(wPath, canonical) || within(canonical, wPath) {
+				return fmt.Errorf("workspace %s %q canonically overlaps writable write_dirs entry %q", k, v, wd)
+			}
+		}
+		if spec.WorkspaceScopes != nil {
+			for _, sc := range *spec.WorkspaceScopes {
+				if sc.Access != "read_write" {
+					continue
+				}
+				wPath := sc.Path
+				if evalW, eErr := filepath.EvalSymlinks(wPath); eErr == nil {
+					wPath = evalW
+				}
+				if within(wPath, canonical) || within(canonical, wPath) {
+					return fmt.Errorf("workspace %s %q canonically overlaps writable workspace scope %q", k, v, sc.Path)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func interpretSandboxStatus(status io.Reader, runErr error, diagnostic *boundedOutput) error {
 	decoder := json.NewDecoder(io.LimitReader(status, 16<<10))
 	for {
 		var record struct {
@@ -143,7 +249,7 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 		}
 		if record.ExitCode != nil {
 			if *record.ExitCode != 0 {
-				return fmt.Errorf("worker command exited with status %d", *record.ExitCode)
+				return fmt.Errorf("worker command exited with status %d%s", *record.ExitCode, diagnostic.summary())
 			}
 			return runErr
 		}
@@ -207,40 +313,49 @@ func closeFiles(files []*os.File) {
 	}
 }
 
-func openCacheDirBinding(hostDir, workspace string, writable bool) (*os.File, error) {
+func openCacheDirBinding(hostDir, workspace string, writable bool) (*os.File, string, unix.Stat_t, error) {
+	var zeroSt unix.Stat_t
 	canonical, err := filepath.EvalSymlinks(hostDir)
 	if err != nil {
-		return nil, err
+		return nil, "", zeroSt, err
 	}
 	info, err := os.Stat(canonical)
 	if err != nil {
-		return nil, err
+		return nil, "", zeroSt, err
 	}
 	if !info.IsDir() {
-		return nil, fmt.Errorf("cache path %q is not a directory", canonical)
+		return nil, "", zeroSt, fmt.Errorf("cache path %q is not a directory", canonical)
 	}
 	if within(workspace, canonical) || within(canonical, workspace) {
-		return nil, fmt.Errorf("cache path %q overlaps workspace", canonical)
+		return nil, "", zeroSt, fmt.Errorf("cache path %q overlaps workspace", canonical)
+	}
+	if evalWS, wsErr := filepath.EvalSymlinks(workspace); wsErr == nil && (within(evalWS, canonical) || within(canonical, evalWS)) {
+		return nil, "", zeroSt, fmt.Errorf("cache path %q overlaps canonical workspace", canonical)
 	}
 	for _, rt := range runtimePaths {
 		if within(rt, canonical) || within(canonical, rt) {
-			return nil, fmt.Errorf("cache path %q overlaps runtime mount %q", canonical, rt)
+			return nil, "", zeroSt, fmt.Errorf("cache path %q overlaps runtime mount %q", canonical, rt)
 		}
 	}
 	if writable {
 		executable, err := os.Executable()
 		if err != nil {
-			return nil, err
+			return nil, "", zeroSt, err
 		}
 		if within(canonical, executable) {
-			return nil, errors.New("writable cache directory contains the lease worker launcher")
+			return nil, "", zeroSt, errors.New("writable cache directory contains the lease worker launcher")
 		}
 	}
-	fd, err := unix.Open(canonical, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	fd, err := unix.Open(canonical, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
 	if err != nil {
-		return nil, err
+		return nil, "", zeroSt, err
 	}
-	return os.NewFile(uintptr(fd), canonical), nil
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = unix.Close(fd)
+		return nil, "", zeroSt, err
+	}
+	return os.NewFile(uintptr(fd), canonical), canonical, st, nil
 }
 
 // Shared locks on ancestors and an exclusive lock on the workspace prevent

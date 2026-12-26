@@ -402,6 +402,17 @@ func (m *Manager) resolveTaskWithSpecCleanupLocked(ls *liveSwarm, caller string,
 			ObservedAt:       now,
 		})
 	}
+	// Re-check guided auto_reclaim witnesses after RecordDelta (and after the
+	// unlocked Nexum I/O window) so a rejection that just raised the assignee's
+	// standing floor expands the witness set before persisting PendingReclaim.
+	if outcome == "reject" && req.AutoReclaim && !deferRework && guidedReviewEnabledForSwarm(ls) {
+		if _, vErr := m.selectWitnessesWithPolicyLocked(ls, cloneTask(rec), autoReclaimAssignee, ClaimTaskRequest{Witnesses: autoReclaimWitnesses}); vErr != nil {
+			if expanded, ok, _ := m.selectIndependentReworkWitnessesWithErrLocked(ls, rec, autoReclaimAssignee); ok && len(expanded) > 0 {
+				autoReclaimWitnesses = expanded
+				settlementIntent.ReclaimWitnesses = slices.Clone(expanded)
+			}
+		}
+	}
 	if outcome != "incomplete" && finalizeH >= ls.aggregate.Height() {
 		ls.aggregate.AdvanceCommitmentHeight(finalizeH + 1)
 	}
@@ -711,6 +722,31 @@ func (m *Manager) autoReclaimRejectedTaskLocked(ls *liveSwarm, caller, taskName,
 			}
 		}
 	}
+	if guidedReviewEnabledForSwarm(ls) {
+		if _, vErr := m.selectWitnessesWithPolicyLocked(ls, cloneTask(rec), autoReclaimAssignee, ClaimTaskRequest{Witnesses: autoReclaimWitnesses}); vErr != nil {
+			expanded, ok, wErr := m.selectIndependentReworkWitnessesWithErrLocked(ls, rec, autoReclaimAssignee)
+			if ok && len(expanded) > 0 {
+				autoReclaimWitnesses = expanded
+			} else {
+				affectedSwarms = append(affectedSwarms, m.releaseTaskPathsAndNotifyLocked(ls, taskName)...)
+				if rec != nil && rec.PendingReclaim != nil {
+					if cleared, cErr := ls.aggregate.RecordReclaimIntent(taskName, lifecycle.VersionOf(rec), opTok, nil); cErr == nil && cleared != nil {
+						rec = cleared
+					}
+				}
+				ls.dirtySet.MarkTask(taskName)
+				ls.aggregate.Touch(now)
+				if !deferPersist {
+					m.scheduleDirtyFlushLocked(ls)
+				}
+				blockErr := wErr
+				if blockErr == nil {
+					blockErr = vErr
+				}
+				return nil, unlocked, wakes, affectedSwarms, fmt.Errorf("resolved %q as reject, but auto_reclaim failed: %w", taskName, blockErr)
+			}
+		}
+	}
 	leaseHeld := false
 	if am := ls.aggregate.Member(autoReclaimAssignee); !memberBypassesLocalPathIndex(am) && m != nil && m.pathIndex != nil && (len(rec.OwnedPaths) > 0 || len(rec.ReadPaths) > 0) {
 		acquired, conflict, aff, pErr := m.pathIndex.ReclaimOrQueueWrite(ls.aggregate.WorkspaceURIs(), ls.buildPathLeaseReqLocked(rec, autoReclaimAssignee))
@@ -819,9 +855,18 @@ func (m *Manager) selectIndependentReworkWitnessesWithErrLocked(ls *liveSwarm, r
 	}
 	var wits []string
 	if guidedReviewEnabledForSwarm(ls) {
-		// Rework must satisfy the same named reviewers and quorum as a claim.
-		// Never retry with a partial set of the surviving pinned witnesses.
-		selected, err := m.selectWitnessesWithPolicyLocked(ls, rec, assignee, ClaimTaskRequest{})
+		// Rework must preserve every pinned/prior eligible reviewer (never drop
+		// or replace a pin). When required quorum, all_verifiers, or strict
+		// cross-family exceeds the existing pin set (e.g. standing floor or
+		// swarm quorum escalation), deterministically expand from the eligible
+		// verifier pool up to minCount; fail closed with
+		// GuidedVerificationBlockedError if insufficient eligible verifiers
+		// exist or any pinned witness is killed/ineligible.
+		var recSnap *TaskRecord
+		if rec != nil {
+			recSnap = cloneTask(rec)
+		}
+		selected, err := m.selectWitnessesWithPolicyOptionsLocked(ls, recSnap, assignee, ClaimTaskRequest{}, true)
 		if err != nil {
 			return nil, false, err
 		}

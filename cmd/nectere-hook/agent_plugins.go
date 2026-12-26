@@ -16,6 +16,7 @@ type agentPluginsEvent struct {
 	ToolUseID          string          `json:"tool_use_id"`
 	ToolResult         json.RawMessage `json:"tool_result"`
 	ContinuationActive bool            `json:"continuation_active"`
+	FullyIdle          *bool           `json:"fully_idle,omitempty"`
 	ToolProfile        *struct {
 		Name  string `json:"name"`
 		Input struct {
@@ -47,8 +48,17 @@ func handleAgentPluginsHook(cliEvent string, raw []byte) (map[string]any, error)
 	if !ok || normalizeHookEvent(cliEvent) != normalized {
 		return nil, fmt.Errorf("unexpected event %q for %q", event.Event, cliEvent)
 	}
+	fullyIdle := event.FullyIdle
+	if fullyIdle == nil {
+		var camel struct {
+			FullyIdle *bool `json:"fullyIdle"`
+		}
+		if json.Unmarshal(raw, &camel) == nil && camel.FullyIdle != nil {
+			fullyIdle = camel.FullyIdle
+		}
+	}
 	in := hookInput{agentPlugins: true, ConversationID: event.SessionID, WorkspacePaths: []string{event.CWD},
-		HookEventName: event.Event, ContinuationActive: event.ContinuationActive}
+		HookEventName: event.Event, ContinuationActive: event.ContinuationActive, FullyIdle: fullyIdle}
 	switch event.Event {
 	case "SessionStart":
 		out := map[string]any{}

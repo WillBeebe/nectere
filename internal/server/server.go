@@ -106,6 +106,7 @@ type (
 		EventSeq       string `json:"eventSeq,omitempty"`
 		LogicalTurnID  string `json:"logicalTurnId,omitempty"`
 		StepIdx        int    `json:"stepIdx,omitempty"`
+		FullyIdle      *bool  `json:"fullyIdle,omitempty"`
 	}
 	hookPostToolReq struct {
 		hookSessionReq

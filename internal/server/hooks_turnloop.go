@@ -115,9 +115,19 @@ func (s *Server) handleHookStop(w http.ResponseWriter, r *http.Request) {
 	if m := s.cfg.Swarms; m != nil {
 		var req hookStopReq
 		if decodeJSON(r, &req) == nil {
+			// Skip StopGuard, step-activity clearing, and terminal stop events when
+			// fullyIdle=false indicates a reactive wakeup pause with active background
+			// tasks, child agents, or pending messages.
+			if req.FullyIdle != nil && !*req.FullyIdle {
+				writeJSON(w, http.StatusOK, out)
+				return
+			}
 			s.clearStepActivity(req.ConversationID)
-			if block, reason := m.CheckStopGuard(req.ConversationID); block {
+			block, reason := m.CheckStopGuard(req.ConversationID)
+			if block {
 				out = map[string]any{"decision": "continue", "reason": reason}
+			} else {
+				m.FlushPendingMemberWake(req.ConversationID)
 			}
 			eventSeq := firstNonEmpty(req.EventSeq, req.LogicalTurnID)
 			if eventSeq == "" && req.StepIdx > 0 {

@@ -44,6 +44,7 @@ type codexHookInput struct {
 	Prompt               string   `json:"prompt,omitempty"`
 	StopHookActive       bool     `json:"stop_hook_active,omitempty"`
 	ContinuationActive   bool     `json:"continuation_active,omitempty"`
+	FullyIdle            *bool    `json:"fully_idle,omitempty"`
 	TerminationReason    string   `json:"termination_reason,omitempty"`
 	Reason               string   `json:"reason,omitempty"`
 	ToolName             string   `json:"tool_name,omitempty"`
@@ -333,9 +334,18 @@ func parseCodexInput(raw []byte) (hookInput, string, error) {
 		HookEventName:        strings.TrimSpace(cin.HookEventName),
 		TerminationReason:    firstNonEmptyStr(cin.TerminationReason, cin.Reason),
 		ContinuationActive:   cin.StopHookActive || cin.ContinuationActive,
+		FullyIdle:            cin.FullyIdle,
 		Result:               resultStr,
 		Error:                errStr,
 		ReadOnly:             cin.ReadOnly || strings.EqualFold(strings.TrimSpace(cin.PermissionMode), "plan"),
+	}
+	if in.FullyIdle == nil {
+		var camel struct {
+			FullyIdle *bool `json:"fullyIdle"`
+		}
+		if json.Unmarshal(raw, &camel) == nil && camel.FullyIdle != nil {
+			in.FullyIdle = camel.FullyIdle
+		}
 	}
 
 	if strings.TrimSpace(cin.ToolName) != "" || cin.ToolInput != nil {
@@ -614,6 +624,14 @@ func handleHookWithFormatAndExit(format, event string, raw []byte) (map[string]a
 	} else {
 		if err := json.Unmarshal(raw, &in); err != nil {
 			return map[string]any{}, 0
+		}
+		if in.FullyIdle == nil {
+			var snake struct {
+				FullyIdle *bool `json:"fully_idle"`
+			}
+			if json.Unmarshal(raw, &snake) == nil && snake.FullyIdle != nil {
+				in.FullyIdle = snake.FullyIdle
+			}
 		}
 	}
 

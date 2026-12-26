@@ -186,15 +186,17 @@ type ApplyMultiRepoCodeSyncRequest struct {
 
 // AppliedMultiRepoMount describes one materialized repository directory.
 type AppliedMultiRepoMount struct {
-	RelMount       string
-	BaseRepoDir    string
-	MountDir       string
-	RepoFP         string
-	CommitSHA      string
-	Worktree       bool
-	Backend        string
-	OverlaySlotDir string
-	ReleaseBase    func()
+	RelMount            string
+	BaseRepoDir         string
+	MountDir            string
+	RepoFP              string
+	CommitSHA           string
+	ChildRepoPrefix     string
+	FromMultiRepoParent bool
+	Worktree            bool
+	Backend             string
+	OverlaySlotDir      string
+	ReleaseBase         func()
 }
 
 // AppliedMultiRepoCodeSync describes the materialized multi-repo workspace and optional go.work.
@@ -374,14 +376,16 @@ func ApplyMultiRepoCodeSync(ctx context.Context, req ApplyMultiRepoCodeSyncReque
 		}
 
 		mountRec := AppliedMultiRepoMount{
-			RelMount:       normMounts[i],
-			BaseRepoDir:    baseRepoDir,
-			MountDir:       mountDir,
-			RepoFP:         localFP,
-			Worktree:       isWT,
-			Backend:        backendUsed,
-			OverlaySlotDir: overlaySlotDir,
-			ReleaseBase:    releaseBase,
+			RelMount:            normMounts[i],
+			BaseRepoDir:         baseRepoDir,
+			MountDir:            mountDir,
+			RepoFP:              localFP,
+			ChildRepoPrefix:     sanitizeChildRepoPrefix(entry.Spec.ChildRepoPrefix),
+			FromMultiRepoParent: entry.Spec.FromMultiRepoParent,
+			Worktree:            isWT,
+			Backend:             backendUsed,
+			OverlaySlotDir:      overlaySlotDir,
+			ReleaseBase:         releaseBase,
 		}
 		applied.Mounts = append(applied.Mounts, mountRec)
 

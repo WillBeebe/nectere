@@ -382,6 +382,7 @@ func (m *Manager) checkStrandedSwarms(ctx context.Context, now time.Time) {
 	}
 
 	candidates := make(map[string]strandedSwarmCandidate)
+	var recoverWorkerWakes []wakeRequest
 	for _, ls := range activeList {
 		if !ls.active.Load() {
 			continue
@@ -392,10 +393,16 @@ func (m *Manager) checkStrandedSwarms(ctx context.Context, now time.Time) {
 		}
 		ls.mu.RLock()
 		cand, ok := m.inspectStrandedSwarmLocked(ls, hasActiveChild[ls.swarmID], anyOtherWorking)
+		if !ok && m.waker != nil {
+			recoverWorkerWakes = append(recoverWorkerWakes, m.collectMissedWorkerWakesLocked(ls)...)
+		}
 		ls.mu.RUnlock()
 		if ok {
 			candidates[cand.swarmID] = cand
 		}
+	}
+	for _, wk := range recoverWorkerWakes {
+		m.waker.ScheduleEvent(wk)
 	}
 
 	var due []dueStrandedSwarm
@@ -722,4 +729,98 @@ func (m *Manager) handleStrandedCancel(ctx context.Context, item dueStrandedSwar
 		delete(m.stranded.entries, cur.swarmID)
 		m.stranded.mu.Unlock()
 	}
+}
+
+func (m *Manager) buildRecoveredPendingWakeLocked(ls *liveSwarm, mem *MemberRecord) wakeRequest {
+	sid := ls.aggregate.SwarmID()
+	seq := mem.PendingWakeSeq
+	reason := fmt.Sprintf("pending wake #%d missed delivery", seq)
+	var prompt string
+	for _, tn := range ls.aggregate.TaskOrder() {
+		t := ls.aggregate.Task(tn)
+		if t == nil || t.Assignee != mem.Name || t.Status != TaskStatusActive {
+			continue
+		}
+		reason = fmt.Sprintf("pending lease wake #%d for task %q (gen %d)", seq, t.Name, t.Generation)
+		prompt = fmt.Sprintf("- Task %q (gen=%d, witness=@%s) is leased to you. Purpose: %s | Criteria: %s -> resume work and submit via `nex_work_report(swarm_id=%q, task_name=%q, content=\"...\", summary=\"...\", park=true)`.",
+			t.Name, t.Generation, strings.Join(t.RequiredWitnesses, ",@"),
+			truncateWakeTaskText(t.Purpose, maxWakeTaskTextLen),
+			formatWakeAcceptanceCriteria(ls, t.Name, t.AcceptanceCriteria, maxWakeTaskTextLen),
+			sid, t.Name)
+		if len(t.OwnedPaths) > 0 {
+			prompt += fmt.Sprintf(" | Owned paths: %s", strings.Join(t.OwnedPaths, ", "))
+		}
+		break
+	}
+	if prompt == "" {
+		prompt = fmt.Sprintf("- Pending swarm notification #%d was deferred while busy. Call `nex_board_read(swarm_id=%q, unread_only=true)` and continue your assigned work.", seq, sid)
+	}
+	return wakeRequest{
+		swarmID:      sid,
+		memberName:   mem.Name,
+		convID:       mem.ConversationID,
+		modelEnum:    mem.ModelEnum,
+		seq:          seq,
+		deliveryKey:  fmt.Sprintf("recover-wake-%d", seq),
+		reason:       reason,
+		actionPrompt: prompt,
+		urgent:       true,
+		commitment:   true,
+		freshStatus:  true,
+	}
+}
+
+func (m *Manager) collectMissedWorkerWakesLocked(ls *liveSwarm) []wakeRequest {
+	if m == nil || m.waker == nil || ls == nil || !ls.active.Load() || !ls.aggregate.Hydrated() || ls.aggregate.Status() != SwarmStatusActive || ls.aggregate.Paused() {
+		return nil
+	}
+	sid := ls.aggregate.SwarmID()
+	var wakes []wakeRequest
+	for _, mem := range ls.aggregate.Members() {
+		if mem == nil || mem.Name == RoleCoordinator || mem.State == MemberStateKilled || isRemoteSwarmMember(mem) || mem.ConversationID == "" {
+			continue
+		}
+		if memberHasPendingWake(mem) && !m.waker.Pending(sid, mem.Name) {
+			wakes = append(wakes, m.buildRecoveredPendingWakeLocked(ls, mem))
+		}
+	}
+	return wakes
+}
+
+// FlushPendingMemberWake flushes a deferred wake timer (or re-schedules an
+// exhausted/dropped PendingWakeSeq commitment) when a local member transitions
+// to idle (e.g. on a Stop hook without explicit nex_wait).
+func (m *Manager) FlushPendingMemberWake(convID string) bool {
+	convID = strings.TrimSpace(convID)
+	if m == nil || m.closing.Load() || m.waker == nil || convID == "" {
+		return false
+	}
+	sid, ok := m.SwarmIDForConversation(convID)
+	if !ok || sid == "" {
+		return false
+	}
+	ls, err := m.getLiveShallow(sid)
+	if err != nil || ls == nil || !ls.active.Load() {
+		return false
+	}
+	var wk *wakeRequest
+	ls.mu.RLock()
+	if ls.active.Load() && ls.aggregate.Hydrated() && ls.aggregate.Status() == SwarmStatusActive && !ls.aggregate.Paused() {
+		for _, mem := range ls.aggregate.Members() {
+			if mem != nil && mem.ConversationID == convID && mem.State != MemberStateKilled && !isRemoteSwarmMember(mem) && memberHasPendingWake(mem) {
+				req := m.buildRecoveredPendingWakeLocked(ls, mem)
+				wk = &req
+				break
+			}
+		}
+	}
+	ls.mu.RUnlock()
+	if wk == nil {
+		return false
+	}
+	if m.waker.FlushDeferredForMember(wk.swarmID, wk.memberName) {
+		return true
+	}
+	m.waker.ScheduleEvent(*wk)
+	return true
 }

@@ -86,6 +86,56 @@ type SteerDirectiveStatusEntry struct {
 	VerifyError   string `json:"verify_error,omitempty"`
 	Content       string `json:"content,omitempty"`
 }
+
+// DefaultSteeringSoftBudgetBytes is the soft warning threshold for a member's
+// composed steering context stack. Exceeding it emits structured telemetry and
+// warnings without silently dropping directives.
+const DefaultSteeringSoftBudgetBytes = 8192
+
+type SteerShadowedDirective struct {
+	DirectiveID           string `json:"directive_id"`
+	Layer                 int    `json:"layer"`
+	Op                    string `json:"op"`
+	Priority              int    `json:"priority"`
+	HighPriority          bool   `json:"high_priority,omitempty"`
+	Reason                string `json:"reason"`
+	ShadowedByDirectiveID string `json:"shadowed_by_directive_id,omitempty"`
+	ShadowedByPriority    int    `json:"shadowed_by_priority,omitempty"`
+	ShadowedByOp          string `json:"shadowed_by_op,omitempty"`
+}
+
+type SteerLayerBudgetStats struct {
+	Layer          int `json:"layer"`
+	DirectiveCount int `json:"directive_count"`
+	ShadowedCount  int `json:"shadowed_count,omitempty"`
+	Bytes          int `json:"bytes"`
+	MaxPriority    int `json:"max_priority,omitempty"`
+}
+
+type SteerTelemetry struct {
+	TotalPersistedDirectives int                      `json:"total_persisted_directives"`
+	ActiveDirectives         int                      `json:"active_directives"`
+	MatchedDirectives        int                      `json:"matched_directives"`
+	ComposedDirectives       int                      `json:"composed_directives"`
+	ShadowedCount            int                      `json:"shadowed_count,omitempty"`
+	HighPriorityShadowed     int                      `json:"high_priority_shadowed,omitempty"`
+	ExpiredDirectives        int                      `json:"expired_directives,omitempty"`
+	RenderedBytes            int                      `json:"rendered_bytes"`
+	SoftByteBudget           int                      `json:"soft_byte_budget"`
+	OverByteBudget           bool                     `json:"over_byte_budget,omitempty"`
+	BatchInputCap            int                      `json:"batch_input_cap"`
+	LayerStats               []SteerLayerBudgetStats  `json:"layer_stats,omitempty"`
+	ShadowedDirectives       []SteerShadowedDirective `json:"shadowed_directives,omitempty"`
+}
+
+type SteeringComposeReport struct {
+	EffHash   string
+	Layers    []ComposedSteerLayer
+	Rendered  string
+	Telemetry *SteerTelemetry
+	Warnings  []string
+}
+
 type SteerResult struct {
 	Action               string                      `json:"action"`
 	SwarmID              string                      `json:"swarm_id"`
@@ -98,4 +148,6 @@ type SteerResult struct {
 	Layers               []ComposedSteerLayer        `json:"layers,omitempty"`
 	EffectiveContextHash string                      `json:"effective_context_hash,omitempty"`
 	RenderedContext      string                      `json:"rendered_context,omitempty"`
+	Telemetry            *SteerTelemetry             `json:"telemetry,omitempty"`
+	Warnings             []string                    `json:"warnings,omitempty"`
 }

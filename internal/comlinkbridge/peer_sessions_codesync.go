@@ -166,6 +166,7 @@ func (f *PeerSessions) prepareCommittedBundleSingleFlight(
 			TaskName:                 taskName,
 			Generation:               gen,
 			Direction:                CodeSyncDirectionIn,
+			BaseSHA:                  resolveTrueBaseSHA(ctx, repoDir, commitSHA),
 			PeerTips:                 peerTips,
 			TargetRev:                commitSHA,
 			AutoCheckpoint:           false,
@@ -394,13 +395,19 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 			peerTips = f.augmentPeerTipsForCommit(ctx, peerNum, repoDir, repoFP, commitSHA, peerTips)
 		}
 
+		trueBaseSHA := resolveTrueBaseSHA(ctx, repoDir, commitSHA)
+
 		// Zero-commit fast-path when peer already advertises commitSHA in its probed tips.
 		if slices.Contains(peerTips, commitSHA) {
-			finishLeader(CodeSyncModeGitBundle, commitSHA, "", true, nil)
+			fastBase := trueBaseSHA
+			if fastBase == "" {
+				fastBase = commitSHA
+			}
+			finishLeader(CodeSyncModeGitBundle, fastBase, "", true, nil)
 			return CodeSyncSpec{
 				Mode:            CodeSyncModeGitBundle,
 				RepoFingerprint: repoFP,
-				BaseSHA:         commitSHA,
+				BaseSHA:         fastBase,
 				CommitSHA:       commitSHA,
 				TransferID:      "",
 			}, "", noop, nil
@@ -419,6 +426,9 @@ func (f *PeerSessions) syncCommittedRepoToPeerSingleFlight(
 		specCopy := prepared.Spec
 		if specCopy.RepoFingerprint == "" {
 			specCopy.RepoFingerprint = repoFP
+		}
+		if trueBaseSHA != "" {
+			specCopy.BaseSHA = trueBaseSHA
 		}
 		if len(prepared.BundleBytes) == 0 {
 			// Either commonBase == commitSHA (zero-commit fast-path) or CodeSyncModeGitRef.

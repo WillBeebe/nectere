@@ -1,10 +1,13 @@
 package comlinkbridge
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"regexp"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
@@ -122,6 +125,10 @@ func buildInboundReviewPrompt(op remoteOpMessage, effectivePolicy string, review
 	if len(op.ReadPaths) > 0 {
 		fmt.Fprintf(&b, "## Task Read Paths\n%s\n\n", strings.Join(op.ReadPaths, ", "))
 	}
+	if len(op.SiblingScopes) > 0 {
+		b.WriteString(swarm.FormatTaskOwnedPathsContext(op.TaskName, op.OwnedPaths, op.SiblingScopes))
+		b.WriteByte('\n')
+	}
 	fmt.Fprintf(&b, "## Effective Permission Policy\n%s (strictly read-only)\n\n", effectivePolicy)
 	if reviewWT != nil {
 		b.WriteString("## Deliverable Git Worktree (Read-Only Inspection)\n")
@@ -146,6 +153,18 @@ func buildInboundReviewPrompt(op remoteOpMessage, effectivePolicy string, review
 			fmt.Fprintf(&b, "- Mounted Worktree `%s`: `%s`\n", m.RelMount, m.MountDir)
 		}
 		b.WriteString("- Inspect the files and git diff directly inside this worktree (read-only) to independently verify every acceptance criterion.\n\n")
+		diffBundle := reviewWT.diffBundle
+		if diffBundle == nil && strings.TrimSpace(reviewWT.path) != "" {
+			if st, statErr := os.Stat(reviewWT.path); statErr == nil && st.IsDir() {
+				bCtx, bCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				diffBundle = buildRemoteReviewDiffBundle(bCtx, op, reviewWT)
+				bCancel()
+			}
+		}
+		if diffBundle != nil {
+			b.WriteString(diffBundle.FormatPromptSection())
+			b.WriteByte('\n')
+		}
 	}
 	b.WriteString("## Full Deliverable Content\n")
 	if op.ArtifactPreview != "" {

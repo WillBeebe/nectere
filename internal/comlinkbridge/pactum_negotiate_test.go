@@ -635,4 +635,3 @@ func TestPactumBoundary_PolicyCoveredByTermsAndPermanentErrors(t *testing.T) {
 	sErr := &PermanentPactumError{Err: pactum.ErrStaleAmendment}
 	check(t, errors.Is(sErr, ErrStaleAmendment) && errors.Is(sErr, pactum.ErrStaleAmendment) && sErr.Permanent(), "PermanentPactumError unwrap/permanent failed")
 }
-

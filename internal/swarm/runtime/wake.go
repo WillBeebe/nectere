@@ -113,22 +113,24 @@ type WakeRequest struct {
 }
 
 type wakeTarget struct {
-	swarmID       string
-	memberName    string
-	convID        string
-	modelEnum     string
-	reasons       []string
-	actionPrompts []string
-	latestSeq     uint64
-	deliveryKey   string
-	commitment    bool
-	freshStatus   bool
-	urgent        bool
-	urgentPeer    bool
-	fanIn         bool
-	retryCount    int
-	firstQueuedAt time.Time
-	urgentSince   time.Time
+	swarmID        string
+	memberName     string
+	convID         string
+	modelEnum      string
+	reasons        []string
+	actionPrompts  []string
+	latestSeq      uint64
+	deliveryKey    string
+	commitment     bool
+	freshStatus    bool
+	urgent         bool
+	urgentPeer     bool
+	fanIn          bool
+	retryCount     int
+	firstQueuedAt  time.Time
+	urgentSince    time.Time
+	notBefore      time.Time
+	precondDelayed bool
 }
 
 // WakeRouter coalesces rapid bursts of Nexum events / @mentions and wakes
@@ -385,26 +387,37 @@ func (w *WakeRouter) SetPreconditionBackoffForTests(base, maxDelay time.Duration
 	w.precondMu.Unlock()
 }
 
-func (w *WakeRouter) isPrecondBackedOff(convID string, seq uint64, now time.Time) bool {
+// precondScheduleDecision reports whether convID is inside an HTTP 400
+// failed_precondition backoff window for seq.
+//   - If seq <= b.seq (same/older watchdog retry), suppress=true (existing behavior).
+//   - If seq > b.seq (a newer board event such as auto-reclaim #214 arrived
+//     during the base backoff floor), do NOT drop it: return suppress=false and
+//     delayFloor = remaining until b.lastFail + base so ScheduleEvent queues and
+//     fires the wake once the backoff floor expires.
+func (w *WakeRouter) precondScheduleDecision(convID string, seq uint64, now time.Time) (delayFloor time.Duration, suppress bool) {
 	w.precondMu.Lock()
 	defer w.precondMu.Unlock()
 	b, ok := w.precondBackoff[convID]
-	if !ok {
-		return false
+	if !ok || !now.Before(b.nextAllowed) {
+		return 0, false
 	}
-	if !now.Before(b.nextAllowed) {
-		return false
-	}
-	// Even when a newer board seq arrives, honor at least the base backoff floor
-	// while the conversation remains blocked by a precondition error.
 	if seq > b.seq {
 		base := w.precondBase
 		if base <= 0 {
 			base = defaultPrecondBackoffBase
 		}
-		return now.Before(b.lastFail.Add(base))
+		until := b.lastFail.Add(base)
+		if now.Before(until) {
+			return until.Sub(now), false
+		}
+		return 0, false
 	}
-	return true
+	return 0, true
+}
+
+func (w *WakeRouter) isPrecondBackedOff(convID string, seq uint64, now time.Time) bool {
+	delayFloor, suppress := w.precondScheduleDecision(convID, seq, now)
+	return suppress || delayFloor > 0
 }
 
 func (w *WakeRouter) precondDelayFor(failures int) time.Duration {
@@ -751,9 +764,14 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 	}
 
 	now := w.clock.Now()
-	if strings.TrimSpace(req.DeliveryKey) == "" && w.isPrecondBackedOff(convID, req.Seq, now) {
-		w.mu.Unlock()
-		return
+	var precondFloor time.Duration
+	if strings.TrimSpace(req.DeliveryKey) == "" {
+		delayFloor, suppress := w.precondScheduleDecision(convID, req.Seq, now)
+		if suppress {
+			w.mu.Unlock()
+			return
+		}
+		precondFloor = delayFloor
 	}
 	delay := w.resolveDebounceLocked(req)
 	coalesced := false
@@ -772,20 +790,26 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		if req.Urgent {
 			urgentSince = now
 		}
+		var notBefore time.Time
+		if precondFloor > 0 {
+			notBefore = now.Add(precondFloor)
+		}
 		t = &wakeTarget{
-			swarmID:       req.SwarmID,
-			memberName:    req.MemberName,
-			convID:        req.ConvID,
-			modelEnum:     req.ModelEnum,
-			latestSeq:     req.Seq,
-			deliveryKey:   strings.TrimSpace(req.DeliveryKey),
-			commitment:    req.Commitment,
-			freshStatus:   req.FreshStatus,
-			urgent:        req.Urgent,
-			urgentPeer:    req.UrgentPeer,
-			fanIn:         req.FanIn,
-			firstQueuedAt: now,
-			urgentSince:   urgentSince,
+			swarmID:        req.SwarmID,
+			memberName:     req.MemberName,
+			convID:         req.ConvID,
+			modelEnum:      req.ModelEnum,
+			latestSeq:      req.Seq,
+			deliveryKey:    strings.TrimSpace(req.DeliveryKey),
+			commitment:     req.Commitment,
+			freshStatus:    req.FreshStatus,
+			urgent:         req.Urgent,
+			urgentPeer:     req.UrgentPeer,
+			fanIn:          req.FanIn,
+			firstQueuedAt:  now,
+			urgentSince:    urgentSince,
+			notBefore:      notBefore,
+			precondDelayed: precondFloor > 0,
 		}
 		w.pending[key] = t
 	} else {
@@ -830,9 +854,21 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		} else if t.fanIn {
 			delay = w.fanInDebounce
 		}
+		if precondFloor > 0 {
+			t.precondDelayed = true
+			nb := now.Add(precondFloor)
+			if nb.After(t.notBefore) {
+				t.notBefore = nb
+			}
+		}
 	}
 	if req.Debounce == 0 {
 		delay = w.clampCoalesceDelayLocked(t, delay, now)
+	}
+	if !t.notBefore.IsZero() {
+		if rem := t.notBefore.Sub(now); rem > delay {
+			delay = rem
+		}
 	}
 	if req.Reason != "" && len(t.reasons) < maxWakeTargetReasons && !slices.Contains(t.reasons, req.Reason) {
 		t.reasons = append(t.reasons, req.Reason)
@@ -847,7 +883,26 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 			w.flush(key)
 		})
 	}
+	var deferCb func(swarmID, memberName string, seq uint64, reason string)
+	var deferObs func(WakeObservation)
+	var deferTarget *wakeTarget
+	if precondFloor > 0 && (t.commitment || t.urgentPeer) {
+		cp := *t
+		cp.reasons = slices.Clone(t.reasons)
+		cp.actionPrompts = slices.Clone(t.actionPrompts)
+		deferTarget = &cp
+		deferCb = w.onWakeDeferred
+		deferObs = w.observer
+	}
 	w.mu.Unlock()
+	if deferTarget != nil {
+		msg := "deferred during precondition backoff window"
+		if deferObs != nil {
+			deferObs(deferTarget.observation(WakeDeferred, msg))
+		} else if deferCb != nil {
+			deferCb(deferTarget.swarmID, deferTarget.memberName, deferTarget.latestSeq, msg)
+		}
+	}
 	if coalesced {
 		w.wakeMetrics().ObserveCoalesced(1)
 	}
@@ -1083,14 +1138,29 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 		if existing.retryCount < target.retryCount {
 			existing.retryCount = target.retryCount
 		}
+		if target.precondDelayed {
+			existing.precondDelayed = true
+		}
+		if target.notBefore.After(existing.notBefore) {
+			existing.notBefore = target.notBefore
+		}
+		if target.freshStatus {
+			existing.freshStatus = true
+		}
+		now := w.clock.Now()
 		retryDelay := delay
-		if existing.freshStatus {
+		if existing.freshStatus && existing.notBefore.IsZero() {
 			ud := w.urgentDebounce
 			if ud <= 0 {
 				ud = urgentWakeDebounce
 			}
 			if ud < retryDelay {
 				retryDelay = ud
+			}
+		}
+		if !existing.notBefore.IsZero() {
+			if rem := existing.notBefore.Sub(now); rem > retryDelay {
+				retryDelay = rem
 			}
 		}
 		if timer, exists := w.timers[key]; exists {
@@ -1103,6 +1173,11 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 		w.mu.Unlock()
 		w.wakeMetrics().ObserveCoalesced(1)
 		return
+	}
+	if !target.notBefore.IsZero() {
+		if rem := target.notBefore.Sub(w.clock.Now()); rem > delay {
+			delay = rem
+		}
 	}
 	w.pending[key] = target
 	w.timers[key] = w.clock.AfterFunc(delay, func() {
@@ -1232,6 +1307,9 @@ func (w *WakeRouter) flush(key string) {
 	}
 	if steeringPrefix != nil {
 		prefixes.Steering = steeringPrefix(target.swarmID, target.memberName)
+		if len(prefixes.Steering) > 8192 {
+			log.Printf("[nectere/wake] large_steering_prefix swarm=%s member=%s bytes=%d (preserved verbatim)", target.swarmID, target.memberName, len(prefixes.Steering))
+		}
 	}
 	if kickoffPrefix != nil {
 		prefixes.Kickoff = kickoffPrefix(target.swarmID, target.memberName)
@@ -1279,9 +1357,23 @@ func (w *WakeRouter) flush(key string) {
 		} else if lsclient.IsWakePreconditionBlockedErr(err) {
 			m.ObserveDeferral(wakeReasonSendError)
 			m.ObserveDispatch(wakeOutcomeSendError)
-			waitFor, failures := w.recordPrecondFailure(target.convID, target.latestSeq, w.clock.Now())
+			failNow := w.clock.Now()
+			waitFor, failures := w.recordPrecondFailure(target.convID, target.latestSeq, failNow)
 			log.Printf("[nectere/wake] precondition_blocked swarm=%s member=%s seq=%d failures=%d next_retry_in=%s err=%v",
 				target.swarmID, target.memberName, target.latestSeq, failures, waitFor, err)
+			// Keyed claims (deliveryKey != "") and delayed newer-seq commitment wakes must
+			// schedule a bounded, backoff-respecting retry instead of dropping silently on
+			// transient HTTP 400 failed_precondition, while keeping unkeyed same-seq
+			// watchdog retries suppressed until the next scheduled event.
+			if (strings.TrimSpace(target.deliveryKey) != "" || target.precondDelayed) && target.retryCount < len(backoffs) {
+				retryTarget := *target
+				retryTarget.retryCount++
+				retryTarget.precondDelayed = true
+				retryTarget.freshStatus = true
+				retryTarget.notBefore = failNow.Add(waitFor)
+				w.requeueRetry(key, &retryTarget, waitFor)
+				m.ObserveRetry(wakeReasonSendError)
+			}
 		} else {
 			m.ObserveDeferral(wakeReasonSendError)
 			m.ObserveDispatch(wakeOutcomeSendError)

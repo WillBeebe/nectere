@@ -25,6 +25,38 @@ func shortSeedSHA(sha string) string {
 	return sha
 }
 
+// resolveTrueBaseSHA resolves the repository's true base commit SHA relative to
+// local HEAD (never a remote peer's stale refs/heads/main). When targetCommitSHA
+// is empty or equals HEAD, it returns HEAD; otherwise it returns
+// merge-base(HEAD, targetCommitSHA), falling back to "" if unavailable.
+func resolveTrueBaseSHA(ctx context.Context, repoDir, targetCommitSHA string) string {
+	if strings.TrimSpace(repoDir) == "" {
+		return ""
+	}
+	headSHA, err := resolveCommitSHA(ctx, repoDir, "HEAD")
+	if err != nil || headSHA == "" {
+		return ""
+	}
+	target := strings.TrimSpace(targetCommitSHA)
+	if target == "" || target == headSHA {
+		return headSHA
+	}
+	if ValidateGitSHA(target) != nil {
+		return ""
+	}
+	out, err := runHardenedGit(ctx, repoDir, "merge-base", "--", headSHA, target)
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(out, "\n") {
+		cand := strings.TrimSpace(line)
+		if ValidateGitSHA(cand) == nil {
+			return cand
+		}
+	}
+	return ""
+}
+
 // ValidateCodeSyncSeed verifies the optional gen+1 seed provenance carried on a forward
 // CodeSyncSpec. SeedRef and SeedGeneration must be set together, SeedGeneration must be a
 // strictly prior generation (1 <= SeedGeneration < generation), and SeedRef must be exactly
@@ -201,6 +233,13 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	defer releaseLock()
 
 	var headSHA string
+	var explicitBaseSHA string
+	if trimmedBase := strings.TrimSpace(req.BaseSHA); trimmedBase != "" {
+		if err := ValidateGitSHA(trimmedBase); err != nil {
+			return nil, err
+		}
+		explicitBaseSHA = trimmedBase
+	}
 	cleanExcluded, exErr := sanitizeSyncExcludePaths(req.ExcludePaths)
 	if exErr != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidGitSpec, exErr)
@@ -285,6 +324,18 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 		return nil, err
 	}
 
+	resolveSpecBaseSHA := func(commonBase string) string {
+		if explicitBaseSHA != "" {
+			return explicitBaseSHA
+		}
+		if req.Direction == CodeSyncDirectionIn {
+			if tb := resolveTrueBaseSHA(ctx, req.RepoDir, headSHA); tb != "" {
+				return tb
+			}
+		}
+		return commonBase
+	}
+
 	canUseGitRef := localRemote != "" && req.PeerSupportsGitRefRemote
 
 	if mode == CodeSyncModeGitRef {
@@ -292,8 +343,9 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 			return nil, ErrGitRefRemoteDisabled
 		}
 		commonBase, _ := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
+		specBaseSHA := resolveSpecBaseSHA(commonBase)
 		releaseLock()
-		return pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+		return pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, specBaseSHA, headSHA)
 	}
 
 	// Default mode: "git_bundle" (or explicit "packet_mesh" bundle transport)
@@ -302,11 +354,13 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	commonBase, baseErr := findCommonBaseForRev(ctx, req.RepoDir, headSHA, req.PeerTips)
 	if baseErr != nil {
 		if !isPacketMesh && errors.Is(baseErr, ErrNoCommonGitBase) && !req.DisableGitRefFallback && canFallbackGitRef {
+			specBaseSHA := resolveSpecBaseSHA("")
 			releaseLock()
-			return pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, "", headSHA)
+			return pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, specBaseSHA, headSHA)
 		}
 		return nil, baseErr
 	}
+	specBaseSHA := resolveSpecBaseSHA(commonBase)
 
 	// Zero-commit fast-path: skip git bundle create (which exits 128 on empty ranges)
 	// and return TransferID="" so receiver branches directly at verified CommitSHA.
@@ -315,7 +369,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 			Spec: CodeSyncSpec{
 				Mode:            mode,
 				RepoFingerprint: fp,
-				BaseSHA:         commonBase,
+				BaseSHA:         specBaseSHA,
 				CommitSHA:       headSHA,
 				TransferID:      "",
 			},
@@ -356,7 +410,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 	promoteToGitRef := info.Size() > maxBytes || (!preferBundle && info.Size() > gitRefThreshold && remoteHealthy)
 	if !isPacketMesh && !req.DisableGitRefFallback && canFallbackGitRef && promoteToGitRef {
 		releaseLock()
-		pushed, pushErr := pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, commonBase, headSHA)
+		pushed, pushErr := pushDisjointGitRef(ctx, req.RepoDir, localRemote, req.SwarmID, req.TaskName, req.Generation, req.Direction, fp, specBaseSHA, headSHA)
 		if pushErr == nil {
 			clearGitRefRemoteFailure(cooldownKey, localRemote, localRemoteURL)
 			return pushed, nil
@@ -386,7 +440,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 			Spec: CodeSyncSpec{
 				Mode:            CodeSyncModePacketMesh,
 				RepoFingerprint: fp,
-				BaseSHA:         commonBase,
+				BaseSHA:         specBaseSHA,
 				CommitSHA:       headSHA,
 				BundleSHA256:    hex.EncodeToString(bundleSum[:]),
 			},
@@ -398,7 +452,7 @@ func PrepareCodeSync(ctx context.Context, req PrepareCodeSyncRequest) (*Prepared
 		Spec: CodeSyncSpec{
 			Mode:            CodeSyncModeGitBundle,
 			RepoFingerprint: fp,
-			BaseSHA:         commonBase,
+			BaseSHA:         specBaseSHA,
 			CommitSHA:       headSHA,
 			TransferID:      transferID,
 		},

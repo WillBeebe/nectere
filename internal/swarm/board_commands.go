@@ -776,7 +776,7 @@ func (ls *liveSwarm) collectPendingWorkLocked(mem *MemberRecord) (*PendingWork, 
 					Digest:             dig,
 					Size:               sz,
 					Summary:            truncateText(t.ReportSummary, 160),
-					AcceptanceCriteria: truncateWakeTaskText(t.AcceptanceCriteria, maxWakeTaskTextLen),
+					AcceptanceCriteria: formatWakeAcceptanceCriteria(ls, t.Name, t.AcceptanceCriteria, maxWakeTaskTextLen),
 				})
 			}
 		}
@@ -1207,6 +1207,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 				ls.dirtySet.MarkMeta()
 				m.markDirtyMemberLocked(ls, mem.Name)
 				ctxSnippet := ls.formatContextRefsSnippetLocked(claimed)
+				claimedCriteria := formatWakeAcceptanceCriteria(ls, claimed.Name, claimed.AcceptanceCriteria, maxWakeTaskTextLen)
 				cp := cloneMember(mem)
 				eff := ls.takePostUnlockEffectsLocked()
 				ls.mu.Unlock()
@@ -1214,7 +1215,7 @@ func (m *Manager) MarkWaitWithOptions(swarmID, callerConvID, wakeMode string, op
 				m.scheduleActiveConvsSync()
 				reason := fmt.Sprintf("auto-dispatched next ready task %q (gen=%d, witness=@%s) -- Purpose: %s | Criteria: %s",
 					claimed.Name, claimed.Generation, strings.Join(claimed.RequiredWitnesses, ",@"),
-					truncateWakeTaskText(claimed.Purpose, maxWakeTaskTextLen), truncateWakeTaskText(claimed.AcceptanceCriteria, maxWakeTaskTextLen))
+					truncateWakeTaskText(claimed.Purpose, maxWakeTaskTextLen), claimedCriteria)
 				if len(claimed.OwnedPaths) > 0 {
 					reason += fmt.Sprintf(" | Owned paths: %s", strings.Join(claimed.OwnedPaths, ", "))
 				}

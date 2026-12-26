@@ -55,7 +55,7 @@ const (
 	defaultCompactBoardCap        = 240
 	defaultReadOptionsLimit       = 50
 	maxWakeTaskTextLen            = 2000
-	wakeTaskTextTruncatedSuffix   = "...[truncated; call nex_swarm_status for full task]"
+	wakeTaskTextTruncatedSuffix   = "...[truncated; call nex_artifact_read or inspect nex_swarm_status structuredContent for full task]"
 	MemberStateMCPDetached        = "mcp_detached"
 )
 

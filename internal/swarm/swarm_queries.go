@@ -4,11 +4,61 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"runtime"
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+	"weak"
 )
+
+var (
+	closedQuestionMarkersMu sync.Mutex
+	closedQuestionMarkers   = make(map[weak.Pointer[liveSwarm]]struct{})
+)
+
+func hasClosedQuestionForAttention(events []AttentionEvent) bool {
+	for _, ev := range events {
+		if !ev.Pending && ev.Kind == EscalationKindPendingQuestion &&
+			(ev.DecisionState != "" || strings.Contains(ev.Summary, "[SWARM ")) {
+			return true
+		}
+	}
+	return false
+}
+
+func setClosedQuestionMarker(ls *liveSwarm, has bool) {
+	if ls == nil {
+		return
+	}
+	wp := weak.Make(ls)
+	closedQuestionMarkersMu.Lock()
+	defer closedQuestionMarkersMu.Unlock()
+	if !has {
+		delete(closedQuestionMarkers, wp)
+		return
+	}
+	if _, exists := closedQuestionMarkers[wp]; !exists {
+		closedQuestionMarkers[wp] = struct{}{}
+		runtime.AddCleanup(ls, func(key weak.Pointer[liveSwarm]) {
+			closedQuestionMarkersMu.Lock()
+			delete(closedQuestionMarkers, key)
+			closedQuestionMarkersMu.Unlock()
+		}, wp)
+	}
+}
+
+func hasClosedQuestionMarker(ls *liveSwarm) bool {
+	if ls == nil {
+		return false
+	}
+	wp := weak.Make(ls)
+	closedQuestionMarkersMu.Lock()
+	_, ok := closedQuestionMarkers[wp]
+	closedQuestionMarkersMu.Unlock()
+	return ok
+}
 
 // ResolveCaller maps a conversationID (or explicit swarmID + memberName fallback) to hydrated liveSwarm + memberName.
 func (m *Manager) resolveSwarmAndMember(swarmID, callerConvID string) (*liveSwarm, string, error) {
@@ -152,6 +202,172 @@ func (m *Manager) ResolveByConversation(convID string) (*SwarmSnapshot, string, 
 		m.recordHistoricalLRUHit(ls)
 	}
 	return snap, member, true
+}
+
+// ListActiveSwarms returns deep-cloned snapshots of active swarms sorted newest first,
+// filtering ls.active.Load() before hydrating so historical/terminal nexum.db files
+// are never opened or evicted.
+func (m *Manager) ListActiveSwarms() []*SwarmSnapshot {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	list := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls != nil && ls.active.Load() {
+			list = append(list, ls)
+		}
+	}
+	m.mu.RUnlock()
+
+	out := make([]*SwarmSnapshot, 0, len(list))
+	for _, ls := range list {
+		if !ls.active.Load() {
+			continue
+		}
+		if err := m.ensureSnapshotHydrated(ls); err != nil {
+			continue
+		}
+		if err := m.rlockHydrated(ls); err != nil {
+			continue
+		}
+		if !ls.active.Load() {
+			ls.mu.RUnlock()
+			continue
+		}
+		snap := ls.snapshotLocked()
+		ls.mu.RUnlock()
+		if snap != nil && snap.Status == SwarmStatusActive {
+			out = append(out, snap)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
+// listResidentNonActiveSwarms returns snapshots for non-active swarms whose
+// projections are already resident in RAM, without hydrating cold historical DBs
+// or recording historical LRU hits. Callers MUST NOT mutate returned snapshots.
+func (m *Manager) listResidentNonActiveSwarms(skip map[string]bool) []*SwarmSnapshot {
+	if m == nil {
+		return nil
+	}
+	m.mu.RLock()
+	list := make([]*liveSwarm, 0, len(m.swarms))
+	for _, ls := range m.swarms {
+		if ls == nil || ls.active.Load() || skip[ls.swarmID] {
+			continue
+		}
+		list = append(list, ls)
+	}
+	m.mu.RUnlock()
+
+	out := make([]*SwarmSnapshot, 0, len(list))
+	for _, ls := range list {
+		if ls.active.Load() {
+			continue
+		}
+		if pub := ls.snapshots.loadPublished(); pub != nil {
+			out = append(out, pub)
+			continue
+		}
+		ls.mu.RLock()
+		if ls.active.Load() {
+			ls.mu.RUnlock()
+			continue
+		}
+		if pub := ls.snapshots.loadPublished(); pub != nil {
+			ls.mu.RUnlock()
+			out = append(out, pub)
+			continue
+		}
+		if !ls.aggregate.Hydrated() {
+			ls.mu.RUnlock()
+			continue
+		}
+		snap := ls.snapshotLocked()
+		ls.mu.RUnlock()
+		if snap != nil {
+			out = append(out, snap)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out
+}
+
+// collectInboxSwarmSnapshots collects swarm snapshots for unified question inbox queries:
+//   - targeted lookup when sidFilter != ""
+//   - otherwise: active fast path plus already-resident non-active snapshots (zero cold DB opens or LRU churn),
+//     supplemented by targeted cold lookups for PendingAttention > 0 summaries, persisted cold
+//     HasClosedQuestion header markers missing Memoria handoffs, or explicit fallback swarm IDs.
+func (m *Manager) collectInboxSwarmSnapshots(sidFilter string, hasMemSwarm map[string]bool, fallbackIDs []string) []*SwarmSnapshot {
+	if m == nil {
+		return nil
+	}
+	if sidFilter != "" {
+		if snap, ok := m.GetSwarmReadOnly(sidFilter); ok && snap != nil {
+			return []*SwarmSnapshot{snap}
+		}
+		return nil
+	}
+	activeSnaps := m.ListActiveSwarms()
+	seen := make(map[string]bool, len(activeSnaps))
+	out := make([]*SwarmSnapshot, 0, len(activeSnaps))
+	for _, snap := range activeSnaps {
+		if snap == nil {
+			continue
+		}
+		out = append(out, snap)
+		seen[snap.SwarmID] = true
+	}
+	for _, snap := range m.listResidentNonActiveSwarms(seen) {
+		if snap == nil || seen[snap.SwarmID] {
+			continue
+		}
+		out = append(out, snap)
+		seen[snap.SwarmID] = true
+	}
+	coldCandidates := make(map[string]bool)
+	m.mu.RLock()
+	for sid, ls := range m.swarms {
+		if ls == nil || seen[sid] || ls.active.Load() {
+			continue
+		}
+		if lv := ls.lightView.Load(); lv != nil && lv.Summary.Status != SwarmStatusActive && lv.Summary.PendingAttention > 0 {
+			coldCandidates[sid] = true
+			continue
+		}
+		if !hasMemSwarm[sid] && hasClosedQuestionMarker(ls) {
+			coldCandidates[sid] = true
+		}
+	}
+	m.mu.RUnlock()
+	for _, sum := range m.ListSwarmSummaries() {
+		sid := strings.TrimSpace(sum.SwarmID)
+		if sid == "" || seen[sid] || sum.Status == SwarmStatusActive {
+			continue
+		}
+		if sum.PendingAttention > 0 {
+			coldCandidates[sid] = true
+		}
+	}
+	for _, sid := range fallbackIDs {
+		sid = strings.TrimSpace(sid)
+		if sid != "" && !seen[sid] && !hasMemSwarm[sid] {
+			coldCandidates[sid] = true
+		}
+	}
+	for sid := range coldCandidates {
+		if snap, ok := m.GetSwarmReadOnly(sid); ok && snap != nil {
+			out = append(out, snap)
+			seen[sid] = true
+		}
+	}
+	return out
 }
 
 // ListSwarms returns deep-cloned snapshots of all swarms sorted newest first.
@@ -540,9 +756,18 @@ func (m *Manager) DiscoverSwarmGoal(swarmID string) (*SwarmGoalDiscovery, error)
 		height = 1
 	}
 	byID := make(map[string]string, ls.aggregate.TaskCount())
+	statusByID := make(map[string]string, ls.aggregate.TaskCount())
+	statusByName := make(map[string]string, ls.aggregate.TaskCount())
 	for _, t := range ls.aggregate.Tasks() {
-		if t != nil && t.TaskID != "" {
+		if t == nil {
+			continue
+		}
+		if t.Name != "" {
+			statusByName[t.Name] = t.Status
+		}
+		if t.TaskID != "" {
 			byID[t.TaskID] = t.Name
+			statusByID[t.TaskID] = t.Status
 		}
 	}
 	ls.mu.RUnlock()
@@ -581,7 +806,11 @@ func (m *Manager) DiscoverSwarmGoal(swarmID string) (*SwarmGoalDiscovery, error)
 			GatesMismatch:        d.GatesMismatch,
 		}
 		out.Tasks = append(out.Tasks, info)
-		if d.Status == "reclaimable" {
+		taskStatus, ok := statusByID[d.TaskID]
+		if !ok {
+			taskStatus = statusByName[name]
+		}
+		if d.Status == "reclaimable" && !IsTaskTerminalStatus(taskStatus) {
 			out.Reclaimable = append(out.Reclaimable, name)
 		}
 		if d.DependenciesMismatch {

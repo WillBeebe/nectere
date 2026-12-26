@@ -274,12 +274,53 @@ func (m *Manager) selectWitnessesLocked(ls *liveSwarm, rec *TaskRecord, assignee
 	return witnessNames
 }
 
+// evalReviewGuide wraps reviewGuide for deterministic unit-test overrides of model-guide exclusions.
+var evalReviewGuide = reviewGuide
+
+func (m *Manager) scoreLocalVerifierLocked(ls *liveSwarm, name string, loads, guideScores map[string]int) float64 {
+	// Lower cost wins. Keep equal/neutral scores unchanged and let
+	// queue pressure outweigh even a strong review preference.
+	guideWeight := 1 + float64(50-guideScores[name])/100
+	mem := ls.aggregate.Member(name)
+	fam := "other"
+	revDone := 0
+	if mem != nil {
+		fam = nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
+		if mem.ReviewsCompleted >= 2 {
+			revDone = mem.ReviewsCompleted
+		}
+	}
+	if m != nil && m.latencyTracker != nil {
+		return m.latencyTracker.Score(fam, loads[name], revDone) * guideWeight
+	}
+	return float64(loads[name]+1) * 1000.0 * (1.0 + 0.05*float64(revDone)) * guideWeight
+}
+
+func releaseUnusedPoolVerifiersLocked(ls *liveSwarm, poolPicked, selectedWitnesses []string) {
+	if len(poolPicked) == 0 || ls.treeTracker == nil || ls.aggregate.Lineage() == nil {
+		return
+	}
+	poolID := ls.aggregate.Lineage().VerifierPoolSwarmID
+	if poolID == "" {
+		return
+	}
+	for _, pn := range poolPicked {
+		if !slices.Contains(selectedWitnesses, pn) {
+			ls.treeTracker.AdjustPoolVerifierInFlight(poolID, pn, -1)
+		}
+	}
+}
+
 // selectWitnessesWithPolicyLocked resolves required witnesses and, when
 // NECTERE_GUIDED_REVIEW=1 or swarm guided_review=true is active, returns a
 // structured actionable GuidedVerificationBlockedError whenever implicit
 // fallback, count clipping, or strict family/quorum weakening would otherwise
 // occur.
 func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord, assignee string, req ClaimTaskRequest) ([]string, error) {
+	return m.selectWitnessesWithPolicyOptionsLocked(ls, rec, assignee, req, false)
+}
+
+func (m *Manager) selectWitnessesWithPolicyOptionsLocked(ls *liveSwarm, rec *TaskRecord, assignee string, req ClaimTaskRequest, allowGuidedPinExpansion bool) ([]string, error) {
 	guided := guidedReviewEnabledForSwarm(ls)
 	guidedSource := guidedReviewSource(ls)
 	taskName := ""
@@ -397,25 +438,14 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 		verifiers := eligibleLocalVerifiersLocked(ls, assignee)
 		guideScores := make(map[string]int, len(verifiers))
 		verifiers = slices.DeleteFunc(verifiers, func(name string) bool {
-			a := reviewGuide(ls.aggregate.Member(name), rec)
+			a := evalReviewGuide(ls.aggregate.Member(name), rec)
 			guideScores[name] = a.Score
 			return !a.Allowed
 		})
 		var poolPicked []string
 		var selectedWitnesses []string
 		defer func() {
-			if len(poolPicked) == 0 || ls.treeTracker == nil || ls.aggregate.Lineage() == nil {
-				return
-			}
-			poolID := ls.aggregate.Lineage().VerifierPoolSwarmID
-			if poolID == "" {
-				return
-			}
-			for _, pn := range poolPicked {
-				if !slices.Contains(selectedWitnesses, pn) {
-					ls.treeTracker.AdjustPoolVerifierInFlight(poolID, pn, -1)
-				}
-			}
+			releaseUnusedPoolVerifiersLocked(ls, poolPicked, selectedWitnesses)
 		}()
 		hadLocalVerifiers := len(verifiers) > 0
 		if len(verifiers) < wantCount {
@@ -429,7 +459,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 					if slices.Contains(verifiers, name) {
 						continue
 					}
-					a := reviewGuide(ls.aggregate.Member(name), rec)
+					a := evalReviewGuide(ls.aggregate.Member(name), rec)
 					guideScores[name] = a.Score
 					if a.Allowed {
 						verifiers = append(verifiers, name)
@@ -494,22 +524,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				return ls.aggregate.WitnessLoads(verifiers)
 			}
 			scoreLocalVerifier := func(name string, loads map[string]int) float64 {
-				// Lower cost wins. Keep equal/neutral scores unchanged and let
-				// queue pressure outweigh even a strong review preference.
-				guideWeight := 1 + float64(50-guideScores[name])/100
-				mem := ls.aggregate.Member(name)
-				fam := "other"
-				revDone := 0
-				if mem != nil {
-					fam = nonEmpty(mem.ModelFamily, inferModelFamily(mem.ModelLabel, mem.ModelEnum, mem.ModelRequested))
-					if mem.ReviewsCompleted >= 2 {
-						revDone = mem.ReviewsCompleted
-					}
-				}
-				if m != nil && m.latencyTracker != nil {
-					return m.latencyTracker.Score(fam, loads[name], revDone) * guideWeight
-				}
-				return float64(loads[name]+1) * 1000.0 * (1.0 + 0.05*float64(revDone)) * guideWeight
+				return m.scoreLocalVerifierLocked(ls, name, loads, guideScores)
 			}
 
 			switch strategy {
@@ -859,7 +874,7 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 			}
 		}
 		for _, name := range witnessNames {
-			if a := reviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
+			if a := evalReviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
 				return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
 			}
 		}
@@ -903,6 +918,24 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 			}
 		}
 		minCount := max(swarmMinCount, req.WitnessCount, standingFloor.MinWitnessCount)
+		needAllVerifiers := swarmDefaultStrategy == "all_verifiers" || strings.EqualFold(strings.TrimSpace(req.WitnessStrategy), "all_verifiers")
+		if allowGuidedPinExpansion && len(explicitPlural) == 0 && singular == "" && len(pinnedWitnesses) > 0 {
+			for _, name := range witnessNames {
+				if a := evalReviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
+					return nil, &GuidedVerificationBlockedError{
+						TaskName:       taskName,
+						ReasonCode:     "ineligible_witness",
+						Reason:         fmt.Sprintf("model guide excludes reviewer @%s: %s", name, a.Reason),
+						ActionRequired: fmt.Sprintf("update the model guide or explicitly revise the assignment to replace @%s", name),
+					}
+				}
+			}
+			expanded, expErr := m.expandGuidedPinnedWitnessesLocked(ls, rec, taskName, assignee, assigneeMem, witnessNames, minCount, swarmDefaultStrategy, needAllVerifiers, strictCF, guidedSource)
+			if expErr != nil {
+				return nil, expErr
+			}
+			witnessNames = expanded
+		}
 		if len(witnessNames) < minCount {
 			description := fmt.Sprintf("named witnesses (%d)", len(witnessNames))
 			if len(explicitPlural) == 0 && len(pinnedWitnesses) == 0 {
@@ -914,8 +947,11 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 				ActionRequired: guidedUnblockHint(minCount, swarmDefaultStrategy, strictCF),
 			}
 		}
-		if swarmDefaultStrategy == "all_verifiers" || strings.EqualFold(strings.TrimSpace(req.WitnessStrategy), "all_verifiers") {
+		if needAllVerifiers {
 			for _, verifier := range eligibleLocalVerifiersLocked(ls, assignee) {
+				if a := evalReviewGuide(ls.aggregate.Member(verifier), rec); !a.Allowed {
+					continue
+				}
 				if !slices.Contains(witnessNames, verifier) {
 					return nil, &GuidedVerificationBlockedError{
 						TaskName: taskName, ReasonCode: "policy_weakening_blocked",
@@ -932,12 +968,217 @@ func (m *Manager) selectWitnessesWithPolicyLocked(ls *liveSwarm, rec *TaskRecord
 		}
 	}
 	for _, name := range witnessNames {
-		if a := reviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
+		if a := evalReviewGuide(ls.aggregate.Member(name), rec); !a.Allowed {
 			return nil, fmt.Errorf("model guide excludes reviewer @%s: %s", name, a.Reason)
 		}
 	}
 	applyStandingBlockFastUpgrade(rec, standingFloor)
 	return witnessNames, nil
+}
+
+// expandGuidedPinnedWitnessesLocked preserves every validated pinned witness in
+// order (never dropping or replacing a pin) and deterministically expands the set
+// from eligible independent verifiers during guided auto_reclaim when required
+// quorum, all_verifiers, or require_strict_cross_family exceeds the existing pins.
+func (m *Manager) expandGuidedPinnedWitnessesLocked(ls *liveSwarm, rec *TaskRecord, taskName, assignee string, assigneeMem *MemberRecord, pinned []string, minCount int, swarmDefaultStrategy string, needAllVerifiers, strictCF bool, guidedSource string) ([]string, error) {
+	out := slices.Clone(pinned)
+	strategy := swarmDefaultStrategy
+	if strictCF && strategy == "" {
+		strategy = "cross_family"
+	}
+	requireConcrete := strictCF || strategy == "cross_family"
+
+	local := eligibleLocalVerifiersLocked(ls, assignee)
+	guideScores := make(map[string]int, len(local))
+	allowedLocal := make([]string, 0, len(local))
+	for _, name := range local {
+		a := evalReviewGuide(ls.aggregate.Member(name), rec)
+		guideScores[name] = a.Score
+		if a.Allowed {
+			allowedLocal = append(allowedLocal, name)
+		}
+	}
+	if needAllVerifiers {
+		for _, name := range allowedLocal {
+			if !slices.Contains(out, name) {
+				out = append(out, name)
+			}
+		}
+	}
+
+	famSet := make(map[string]bool, max(minCount, len(out)))
+	hasHealthy3P := false
+	hasAuto := false
+	recordMember := func(name string) {
+		mem := ls.aggregate.Member(name)
+		fam := witnessModelFamily(mem)
+		if fam == "auto" {
+			hasAuto = true
+			return
+		}
+		famSet[fam] = true
+		if Is3PQuotaFamily(fam) && mem != nil && !mem.FallbackFrom3P {
+			hasHealthy3P = true
+		}
+	}
+	for _, name := range out {
+		recordMember(name)
+	}
+
+	threePExhausted := m != nil && m.bucketCtrl != nil && m.bucketCtrl.Is3PExhausted()
+	if strictCF && threePExhausted {
+		return nil, m.validateGuidedStrictCrossFamilyLocked(ls, taskName, out, max(minCount, len(out)))
+	}
+	needsMore := func() bool {
+		if len(out) < minCount {
+			return true
+		}
+		if strictCF && !hasAuto {
+			if !hasHealthy3P || (max(minCount, len(out)) >= 2 && len(famSet) < 2) {
+				return true
+			}
+		}
+		return false
+	}
+	if !needsMore() {
+		return out, nil
+	}
+
+	candidates := make([]string, 0, len(allowedLocal))
+	for _, name := range allowedLocal {
+		if slices.Contains(out, name) {
+			continue
+		}
+		if requireConcrete && witnessModelFamily(ls.aggregate.Member(name)) == "auto" {
+			continue
+		}
+		candidates = append(candidates, name)
+	}
+
+	isHealthy3P := func(name string) bool {
+		mem := ls.aggregate.Member(name)
+		return mem != nil && !mem.FallbackFrom3P && Is3PQuotaFamily(witnessModelFamily(mem))
+	}
+	isNewConcreteFam := func(name string) bool {
+		fam := witnessModelFamily(ls.aggregate.Member(name))
+		return fam != "auto" && !famSet[fam]
+	}
+
+	var poolPicked []string
+	var selectedWitnesses []string
+	defer func() {
+		releaseUnusedPoolVerifiersLocked(ls, poolPicked, selectedWitnesses)
+	}()
+	poolTried := false
+	var loads map[string]int
+	if len(candidates) > 0 {
+		loads = ls.aggregate.WitnessLoads(candidates)
+	}
+
+	for needsMore() {
+		needPairFam := max(minCount, len(out)+1) >= 2 && len(famSet) < 2
+		canAdvanceStrict := !strictCF ||
+			(hasHealthy3P || slices.ContainsFunc(candidates, isHealthy3P)) &&
+				(!needPairFam || slices.ContainsFunc(candidates, isNewConcreteFam))
+		if !poolTried && (len(candidates) == 0 || !canAdvanceStrict) {
+			poolTried = true
+			poolReq := ClaimTaskRequest{WitnessStrategy: strategy, WitnessCount: max(minCount, len(out)+1)}
+			poolPicked = m.attachLazyPoolVerifiersLocked(ls, assignee, assigneeMem, poolReq)
+			added := false
+			for _, pn := range poolPicked {
+				if slices.Contains(out, pn) || slices.Contains(candidates, pn) {
+					continue
+				}
+				a := evalReviewGuide(ls.aggregate.Member(pn), rec)
+				guideScores[pn] = a.Score
+				if !a.Allowed {
+					continue
+				}
+				if requireConcrete && witnessModelFamily(ls.aggregate.Member(pn)) == "auto" {
+					continue
+				}
+				candidates = append(candidates, pn)
+				added = true
+			}
+			if added {
+				sort.Strings(candidates)
+				loads = ls.aggregate.WitnessLoads(candidates)
+			}
+		}
+		if len(candidates) == 0 {
+			break
+		}
+		if len(out) >= minCount && strictCF {
+			if (!hasHealthy3P && !slices.ContainsFunc(candidates, isHealthy3P)) ||
+				(hasHealthy3P && len(famSet) < 2 && !slices.ContainsFunc(candidates, isNewConcreteFam)) {
+				break
+			}
+		}
+
+		sort.Slice(candidates, func(i, j int) bool {
+			ci, cj := candidates[i], candidates[j]
+			if strictCF {
+				hi, hj := isHealthy3P(ci), isHealthy3P(cj)
+				ni, nj := isNewConcreteFam(ci), isNewConcreteFam(cj)
+				if !hasHealthy3P {
+					if needPairFam && (hi && ni) != (hj && nj) {
+						return hi && ni
+					}
+					if hi != hj {
+						return hi
+					}
+				}
+				if needPairFam && ni != nj {
+					return ni
+				}
+			} else if strategy == "cross_family" {
+				ni, nj := isNewConcreteFam(ci), isNewConcreteFam(cj)
+				if len(famSet) < 2 && ni != nj {
+					return ni
+				}
+				if !hasHealthy3P && !threePExhausted {
+					if hi, hj := isHealthy3P(ci), isHealthy3P(cj); hi != hj {
+						return hi
+					}
+				}
+				mi, mj := ls.aggregate.Member(ci), ls.aggregate.Member(cj)
+				fi := mi != nil && mi.FallbackFrom3P
+				fj := mj != nil && mj.FallbackFrom3P
+				if fi != fj {
+					return !fi
+				}
+			}
+			if si, sj := m.scoreLocalVerifierLocked(ls, ci, loads, guideScores), m.scoreLocalVerifierLocked(ls, cj, loads, guideScores); si != sj {
+				return si < sj
+			}
+			return ci < cj
+		})
+
+		best := candidates[0]
+		candidates = candidates[1:]
+		out = append(out, best)
+		recordMember(best)
+		if loads == nil {
+			loads = make(map[string]int)
+		}
+		loads[best]++
+	}
+
+	if len(out) < minCount {
+		return nil, &GuidedVerificationBlockedError{
+			TaskName:       taskName,
+			ReasonCode:     "insufficient_verifiers",
+			Reason:         fmt.Sprintf("only %d eligible independent verifier(s) available after preserving pinned witnesses (%s), fewer than required %d (silent witness count clipping is disabled under %s)", len(out), strings.Join(out, ", "), minCount, guidedSource),
+			ActionRequired: guidedUnblockHint(minCount-len(out), strategy, strictCF),
+		}
+	}
+	if strictCF {
+		if err := m.validateGuidedStrictCrossFamilyLocked(ls, taskName, out, max(minCount, len(out))); err != nil {
+			return nil, err
+		}
+	}
+	selectedWitnesses = out
+	return out, nil
 }
 
 func eligibleLocalVerifiersLocked(ls *liveSwarm, assignee string) []string {

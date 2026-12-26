@@ -811,6 +811,9 @@ func (m *Manager) findSwarmsByReservationTokenStrict(token string) ([]*SwarmSnap
 	}
 	seen := make(map[string]bool)
 	var matches []*SwarmSnapshot
+	// Crash recovery of a pre-spawn chain_reservation genuinely needs non-active history
+	// (including already-completed swarms whose SwarmSummary omits Constraints) to prevent
+	// double-spawning an interrupted follow-up swarm.
 	for _, snap := range m.ListSwarms() {
 		if snap == nil || snap.SwarmID == "" {
 			continue

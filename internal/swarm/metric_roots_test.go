@@ -938,3 +938,93 @@ func TestMetricRootsQueueOverflowAndExistingPredictionUnchanged(t *testing.T) {
 		t.Fatalf("metrics capture failed when NECTERE_COGITAMUS_MEMORIA=off: ok=%v root=%+v", ok, r2)
 	}
 }
+
+func TestMetricRootsImmutableOnlyWithoutSidecar(t *testing.T) {
+	key := metricTestKey()
+	dataDir := t.TempDir()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+
+	idCold := "swm-cold-wal-clean"
+	dbPath := writeMetricRootFixtureDB(t, dataDir, idCold, map[string]any{
+		"swarm_id":   idCold,
+		"status":     SwarmStatusCompleted,
+		"created_at": now,
+		"metric_root_outcome": map[string]any{
+			"version": 1, "end_ms": now.Add(time.Minute).UnixMilli(),
+			"tasks": 1, "accepted": 1,
+			"elapsed": [4]uint64{1, 0, 0, 0},
+			"rework":  [4]uint64{1, 0, 0, 0},
+		},
+	}, SwarmStatusCompleted, map[string]any{"conversation_id": "conv-local"})
+
+	// Put DB into WAL mode and close cleanly so WAL header persists with zero sidecars.
+	db, err := sql.Open("sqlite", dbPath)
+	noErr(t, err)
+	_, err = db.Exec(`PRAGMA journal_mode=WAL`)
+	noErr(t, err)
+	noErr(t, db.Close())
+
+	exists, hasSidecar, err := checkMetricSQLiteFiles(dbPath)
+	noErr(t, err)
+	if !exists || hasSidecar {
+		t.Fatalf("expected clean cold DB without sidecars, got exists=%v hasSidecar=%v", exists, hasSidecar)
+	}
+	immDSN, err := metricRootSQLiteURI(dbPath, true)
+	noErr(t, err)
+	if !strings.Contains(immDSN, "immutable=1") {
+		t.Fatalf("expected immutable=1 in URI when immutable=true: %s", immDSN)
+	}
+	mutDSN, err := metricRootSQLiteURI(dbPath, false)
+	noErr(t, err)
+	if strings.Contains(mutDSN, "immutable=1") {
+		t.Fatalf("expected no immutable=1 in URI when immutable=false: %s", mutDSN)
+	}
+
+	// Read-only swarm directory proves SQLite immutable=1 does not create -shm/-wal or touch dir.
+	swarmDir := filepath.Dir(dbPath)
+	noErr(t, os.Chmod(swarmDir, 0o555))
+	t.Cleanup(func() { _ = os.Chmod(swarmDir, 0o755) })
+	beforeDirInfo, err := os.Stat(swarmDir)
+	noErr(t, err)
+
+	var walked []metrics.Root
+	noErr(t, WalkMetricRoots(t.Context(), dataDir, key, func(r metrics.Root) error {
+		walked = append(walked, r)
+		return nil
+	}))
+	if len(walked) != 1 || walked[0].Tasks != 1 {
+		t.Fatalf("WalkMetricRoots on read-only cold WAL dir got %+v", walked)
+	}
+	afterDirInfo, err := os.Stat(swarmDir)
+	noErr(t, err)
+	if !beforeDirInfo.ModTime().Equal(afterDirInfo.ModTime()) {
+		t.Fatal("WalkMetricRoots modified cold swarm directory mtime")
+	}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		if _, statErr := os.Stat(dbPath + suffix); !errors.Is(statErr, os.ErrNotExist) {
+			t.Fatalf("WalkMetricRoots left unexpected sidecar %s (err=%v)", suffix, statErr)
+		}
+	}
+
+	// Restore writable dir and open live WAL transaction: checkMetricSQLiteFiles detects sidecar
+	// so immutable=1 is NOT used and live uncommitted/uncheckpointed WAL rows stay readable.
+	noErr(t, os.Chmod(swarmDir, 0o755))
+	liveDB, err := sql.Open("sqlite", dbPath)
+	noErr(t, err)
+	defer liveDB.Close()
+	_, err = liveDB.Exec(`PRAGMA journal_mode=WAL`)
+	noErr(t, err)
+	_, err = liveDB.Exec(`UPDATE swarm_meta SET board_seq = board_seq + 1 WHERE swarm_id = ?`, idCold)
+	noErr(t, err)
+
+	exists2, hasSidecar2, err := checkMetricSQLiteFiles(dbPath)
+	noErr(t, err)
+	if !exists2 || !hasSidecar2 {
+		t.Fatalf("expected active WAL sidecar detected, got exists=%v hasSidecar=%v", exists2, hasSidecar2)
+	}
+	gotLive, ok, err := ReadMetricRoot(t.Context(), dataDir, idCold, key)
+	noErr(t, err)
+	if !ok || gotLive.Tasks != 1 {
+		t.Fatalf("ReadMetricRoot with active WAL sidecar failed: ok=%v root=%+v", ok, gotLive)
+	}
+}

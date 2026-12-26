@@ -94,6 +94,7 @@ func (ls *liveSwarm) refreshLightViewLocked() {
 	}
 	ls.snapshots.invalidatePublished()
 	pendingAtt := ls.aggregate.PendingAttentionCount()
+	setClosedQuestionMarker(ls, hasClosedQuestionForAttention(ls.aggregate.Attention()))
 	curSeq := ls.taskMutationSeq.Load()
 	var eff EffectiveTaskStats
 	if ls.cachedEffValid && ls.cachedEffSeq == curSeq && ls.cachedPendingAtt == pendingAtt {
@@ -235,6 +236,7 @@ func restoreTerminalHeader(header *sqlstore.TerminalHeader, dir, statePath strin
 		ls.v3AuthorityMembers = slices.Clone(authCfg.Members)
 	}
 	ls.active.Store(false)
+	setClosedQuestionMarker(ls, header.HasClosedQuestion)
 	ls.lightView.Store(&swarmLightView{
 		Summary:       sum,
 		Lineage:       metaSnap.Lineage,

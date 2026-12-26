@@ -294,18 +294,20 @@ var (
 
 // CodeSyncSpec describes the hybrid Option E2 code-sync handoff carried on v2 Comlink frames.
 type CodeSyncSpec struct {
-	Mode               string `json:"mode"` // "none" | "git_bundle" | "git_ref" | "packet_mesh"
-	RepoFingerprint    string `json:"repo_fingerprint,omitempty"`
-	BaseSHA            string `json:"base_sha,omitempty"`
-	CommitSHA          string `json:"commit_sha,omitempty"`
-	RefName            string `json:"ref_name,omitempty"`
-	TransferID         string `json:"transfer_id,omitempty"`
-	RelMount           string `json:"rel_mount,omitempty"`
-	PacketStreamID     string `json:"packet_stream_id,omitempty"`
-	PacketMerkleRoot   string `json:"packet_merkle_root,omitempty"`
-	PacketTotalPackets uint64 `json:"packet_total_packets,omitempty"`
-	PacketAuthorPubHex string `json:"packet_author_pub_hex,omitempty"`
-	BundleSHA256       string `json:"bundle_sha256,omitempty"`
+	Mode                string `json:"mode"` // "none" | "git_bundle" | "git_ref" | "packet_mesh"
+	RepoFingerprint     string `json:"repo_fingerprint,omitempty"`
+	BaseSHA             string `json:"base_sha,omitempty"`
+	CommitSHA           string `json:"commit_sha,omitempty"`
+	RefName             string `json:"ref_name,omitempty"`
+	TransferID          string `json:"transfer_id,omitempty"`
+	RelMount            string `json:"rel_mount,omitempty"`
+	PacketStreamID      string `json:"packet_stream_id,omitempty"`
+	PacketMerkleRoot    string `json:"packet_merkle_root,omitempty"`
+	PacketTotalPackets  uint64 `json:"packet_total_packets,omitempty"`
+	PacketAuthorPubHex  string `json:"packet_author_pub_hex,omitempty"`
+	BundleSHA256        string `json:"bundle_sha256,omitempty"`
+	ChildRepoPrefix     string `json:"child_repo_prefix,omitempty"`
+	FromMultiRepoParent bool   `json:"from_multi_repo_parent,omitempty"`
 	// SeedRef / SeedGeneration are stamped on forward (Direction="in") task_dispatch specs
 	// when a gen+1 worktree is pre-seeded from the prior clean deliverable ref
 	// refs/nectere/<swarm>/<task>/g<SeedGeneration>/out; CommitSHA is then that deliverable
@@ -330,6 +332,7 @@ type PrepareCodeSyncRequest struct {
 	TaskName                 string
 	Generation               int
 	Direction                string // "in" (dispatch) | "out" (return)
+	BaseSHA                  string // optional: true parent base commit SHA propagated on CodeSyncSpec.BaseSHA (while PeerTips commonBase still bounds git bundle deltas)
 	PeerTips                 []string
 	TargetRev                string   // optional: explicit git rev/ref/SHA to bundle (e.g., refs/nectere/.../out); skips dirty checks and leaves HEAD/.git/index untouched
 	ScopedPaths              []string // optional: check/snapshot only these repo-relative paths without mutating HEAD or .git/index

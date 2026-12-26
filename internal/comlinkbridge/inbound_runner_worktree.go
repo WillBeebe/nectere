@@ -7,34 +7,84 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/worktree"
 )
 
 type remoteTaskWorktree struct {
-	repoDir        string
-	repoFP         string
-	path           string
-	wsRoot         string
-	uri            string
-	wsURIs         []string
-	baseSHA        string
-	gen            int
-	goCacheDir     string
-	goWorkPath     string
-	backend        string
-	overlaySlotDir string
-	releaseBase    func()
-	readOnly       bool
-	releaseRO      func()
-	mounts         []AppliedMultiRepoMount
+	repoDir             string
+	repoFP              string
+	path                string
+	wsRoot              string
+	uri                 string
+	wsURIs              []string
+	baseSHA             string
+	gen                 int
+	goCacheDir          string
+	goWorkPath          string
+	backend             string
+	overlaySlotDir      string
+	releaseBase         func()
+	readOnly            bool
+	releaseRO           func()
+	mounts              []AppliedMultiRepoMount
+	childRepoPrefix     string
+	fromMultiRepoParent bool
+	scopedPaths         []string
+	diffBundle          *swarm.ReviewDiffBundle
 	// seedRef / seedGen are set when this writable worktree was pre-seeded at baseSHA from the
 	// prior deliverable refs/nectere/<swarm>/<task>/g<seedGen>/out (gen+1 rework dispatch).
 	seedRef string
 	seedGen int
+}
+
+func resolveInboundMultiRepoScope(ctx context.Context, op remoteOpMessage, spec *CodeSyncSpec, baseRepoDir, baseRepoFP string) (childPrefix string, fromMultiRepo bool, strippedScoped []string) {
+	if spec != nil && (spec.FromMultiRepoParent || strings.TrimSpace(spec.ChildRepoPrefix) != "") {
+		fromMultiRepo = true
+		childPrefix = sanitizeChildRepoPrefix(spec.ChildRepoPrefix)
+		if childPrefix == "" && strings.TrimSpace(spec.RelMount) != "" {
+			childPrefix = sanitizeChildRepoPrefix(spec.RelMount)
+		}
+		if childPrefix == "" && strings.TrimSpace(baseRepoDir) != "" {
+			childPrefix = sanitizeChildRepoPrefix(filepath.Base(filepath.Clean(baseRepoDir)))
+		}
+	} else if len(op.OwnedPaths) > 0 && len(op.WorkspaceURIs) > 0 && strings.TrimSpace(baseRepoFP) != "" {
+		if pfx, ok := resolveChildRepoPrefixFromURIs(ctx, op.WorkspaceURIs, baseRepoFP); ok {
+			fromMultiRepo = true
+			childPrefix = pfx
+		}
+	}
+	if fromMultiRepo && len(op.OwnedPaths) > 0 && childPrefix != "" {
+		strippedScoped = stripChildRepoScopedPaths(op.OwnedPaths, childPrefix)
+	} else if len(op.OwnedPaths) > 0 {
+		strippedScoped, _ = sanitizeSyncScopedPaths(op.OwnedPaths)
+	}
+	return childPrefix, fromMultiRepo, strippedScoped
+}
+
+func formatZeroMatchDirtyWarning(dirtyFiles, scopedPaths []string, childPrefix string) string {
+	const maxListed = 5
+	shownDirty := dirtyFiles
+	dirtySuffix := ""
+	if len(shownDirty) > maxListed {
+		dirtySuffix = fmt.Sprintf(", +%d more", len(shownDirty)-maxListed)
+		shownDirty = shownDirty[:maxListed]
+	}
+	scopeDesc := "(none for this repo)"
+	if len(scopedPaths) > 0 {
+		scopeDesc = strings.Join(scopedPaths, ", ")
+	}
+	if childPrefix != "" {
+		return fmt.Sprintf("reverse code_sync skipped: worktree has %d dirty non-excluded file(s) [%s%s] matching 0 of scoped_paths [%s] (child_repo_prefix=%q)",
+			len(dirtyFiles), strings.Join(shownDirty, ", "), dirtySuffix, scopeDesc, childPrefix)
+	}
+	return fmt.Sprintf("reverse code_sync skipped: worktree has %d dirty non-excluded file(s) [%s%s] matching 0 of scoped_paths [%s]",
+		len(dirtyFiles), strings.Join(shownDirty, ", "), dirtySuffix, scopeDesc)
 }
 
 // inboundTaskSeed extracts validated gen+1 seed provenance from an incoming task_dispatch
@@ -293,13 +343,15 @@ func (h *InboundDaemonHandler) acquireSharedROWorktrees(
 			relMount = filepath.Base(baseRepoDir)
 		}
 		mounts = append(mounts, AppliedMultiRepoMount{
-			RelMount:    relMount,
-			BaseRepoDir: baseRepoDir,
-			MountDir:    absRO,
-			RepoFP:      baseRepoFP,
-			CommitSHA:   b.Spec.CommitSHA,
-			Worktree:    true,
-			Backend:     "ro-cache",
+			RelMount:            relMount,
+			BaseRepoDir:         baseRepoDir,
+			MountDir:            absRO,
+			RepoFP:              baseRepoFP,
+			CommitSHA:           b.Spec.CommitSHA,
+			ChildRepoPrefix:     sanitizeChildRepoPrefix(b.Spec.ChildRepoPrefix),
+			FromMultiRepoParent: b.Spec.FromMultiRepoParent,
+			Worktree:            true,
+			Backend:             "ro-cache",
 		})
 	}
 	if len(mounts) == 0 {
@@ -341,19 +393,35 @@ func (h *InboundDaemonHandler) acquireSharedROWorktrees(
 	combinedRelease := func() {
 		combinedOnce.Do(releaseAll)
 	}
+	var primarySpec *CodeSyncSpec
+	for i := range workBundles {
+		if workBundles[i].Spec.RepoFingerprint == primary.RepoFP || primarySpec == nil {
+			primarySpec = &workBundles[i].Spec
+			if workBundles[i].Spec.RepoFingerprint == primary.RepoFP {
+				break
+			}
+		}
+	}
+	if primarySpec == nil {
+		primarySpec = op.CodeSync
+	}
+	childPrefix, fromMultiRepo, strippedScoped := resolveInboundMultiRepoScope(ctx, op, primarySpec, primary.BaseRepoDir, primary.RepoFP)
 	wt := &remoteTaskWorktree{
-		repoDir:    primary.BaseRepoDir,
-		repoFP:     primary.RepoFP,
-		path:       primary.MountDir,
-		uri:        "file://" + primary.MountDir,
-		wsURIs:     wsURIs,
-		baseSHA:    primary.CommitSHA,
-		gen:        gen,
-		goCacheDir: goCacheDir,
-		goWorkPath: goWorkPath,
-		backend:    "ro-cache",
-		readOnly:   true,
-		releaseRO:  combinedRelease,
+		repoDir:             primary.BaseRepoDir,
+		repoFP:              primary.RepoFP,
+		path:                primary.MountDir,
+		uri:                 "file://" + primary.MountDir,
+		wsURIs:              wsURIs,
+		baseSHA:             primary.CommitSHA,
+		gen:                 gen,
+		goCacheDir:          goCacheDir,
+		goWorkPath:          goWorkPath,
+		backend:             "ro-cache",
+		readOnly:            true,
+		releaseRO:           combinedRelease,
+		childRepoPrefix:     childPrefix,
+		fromMultiRepoParent: fromMultiRepo,
+		scopedPaths:         strippedScoped,
 	}
 	if multi {
 		wt.mounts = mounts
@@ -489,27 +557,36 @@ func (h *InboundDaemonHandler) createRemoteMultiRepoWorktree(
 	goCacheDir := ensureRemoteGoCacheDir(primary.RepoFP)
 	var seedRef string
 	var seedGen int
+	var primarySpec *CodeSyncSpec
 	for i := range bundles {
 		spec := &bundles[i].Spec
 		if spec.CommitSHA == primary.CommitSHA && (spec.RepoFingerprint == "" || spec.RepoFingerprint == primary.RepoFP) {
 			seedRef, seedGen = inboundTaskSeed(op, spec, gen)
+			primarySpec = spec
 			break
 		}
 	}
+	if primarySpec == nil {
+		primarySpec = op.CodeSync
+	}
+	childPrefix, fromMultiRepo, strippedScoped := resolveInboundMultiRepoScope(ctx, op, primarySpec, primary.BaseRepoDir, primary.RepoFP)
 	return &remoteTaskWorktree{
-		repoDir:    primary.BaseRepoDir,
-		repoFP:     primary.RepoFP,
-		path:       primary.MountDir,
-		wsRoot:     wsRoot,
-		uri:        "file://" + primary.MountDir,
-		wsURIs:     wsURIs,
-		baseSHA:    primary.CommitSHA,
-		gen:        gen,
-		goCacheDir: goCacheDir,
-		goWorkPath: applied.GoWorkPath,
-		mounts:     applied.Mounts,
-		seedRef:    seedRef,
-		seedGen:    seedGen,
+		repoDir:             primary.BaseRepoDir,
+		repoFP:              primary.RepoFP,
+		path:                primary.MountDir,
+		wsRoot:              wsRoot,
+		uri:                 "file://" + primary.MountDir,
+		wsURIs:              wsURIs,
+		baseSHA:             primary.CommitSHA,
+		gen:                 gen,
+		goCacheDir:          goCacheDir,
+		goWorkPath:          applied.GoWorkPath,
+		mounts:              applied.Mounts,
+		childRepoPrefix:     childPrefix,
+		fromMultiRepoParent: fromMultiRepo,
+		scopedPaths:         strippedScoped,
+		seedRef:             seedRef,
+		seedGen:             seedGen,
 	}, nil
 }
 
@@ -662,21 +739,25 @@ func (h *InboundDaemonHandler) createRemoteTaskWorktree(
 		}
 	}
 
+	childPrefix, fromMultiRepo, strippedScoped := resolveInboundMultiRepoScope(ctx, op, op.CodeSync, baseRepoDir, baseRepoFP)
 	return &remoteTaskWorktree{
-		repoDir:        baseRepoDir,
-		repoFP:         baseRepoFP,
-		path:           workPath,
-		uri:            "file://" + absWT,
-		wsURIs:         []string{"file://" + absWT},
-		baseSHA:        targetSHA,
-		gen:            gen,
-		goCacheDir:     goCacheDir,
-		goWorkPath:     goWorkPath,
-		backend:        backendUsed,
-		overlaySlotDir: overlaySlotDir,
-		releaseBase:    releaseBase,
-		seedRef:        seedRef,
-		seedGen:        seedGen,
+		repoDir:             baseRepoDir,
+		repoFP:              baseRepoFP,
+		path:                workPath,
+		uri:                 "file://" + absWT,
+		wsURIs:              []string{"file://" + absWT},
+		baseSHA:             targetSHA,
+		gen:                 gen,
+		goCacheDir:          goCacheDir,
+		goWorkPath:          goWorkPath,
+		backend:             backendUsed,
+		overlaySlotDir:      overlaySlotDir,
+		releaseBase:         releaseBase,
+		childRepoPrefix:     childPrefix,
+		fromMultiRepoParent: fromMultiRepo,
+		scopedPaths:         strippedScoped,
+		seedRef:             seedRef,
+		seedGen:             seedGen,
 	}, nil
 }
 
@@ -685,20 +766,20 @@ func (h *InboundDaemonHandler) captureRemoteTaskReverseCodeSync(
 	meta InboundMessageContext,
 	op remoteOpMessage,
 	wt *remoteTaskWorktree,
-) (*PreparedCodeSync, error) {
+) (*PreparedCodeSync, string, error) {
 	if wt == nil || strings.TrimSpace(wt.path) == "" {
-		return nil, nil
+		return nil, "", nil
 	}
 	dirty, err := IsWorktreeDirty(ctx, wt.path)
 	if err != nil {
-		return nil, fmt.Errorf("inspect isolated worktree dirty state: %w", err)
+		return nil, "", fmt.Errorf("inspect isolated worktree dirty state: %w", err)
 	}
 	headSHA, err := resolveCommitSHA(ctx, wt.path, "HEAD")
 	if err != nil {
-		return nil, fmt.Errorf("resolve isolated worktree HEAD: %w", err)
+		return nil, "", fmt.Errorf("resolve isolated worktree HEAD: %w", err)
 	}
 	if !dirty && headSHA == wt.baseSHA {
-		return nil, nil
+		return nil, "", nil
 	}
 
 	maxTips := MaxRepoSyncTipsFromEnv()
@@ -738,9 +819,91 @@ func (h *InboundDaemonHandler) captureRemoteTaskReverseCodeSync(
 		}
 	}
 
-	scopedPaths := append([]string(nil), op.OwnedPaths...)
+	hasExplicitOwnedScope := len(op.OwnedPaths) > 0
+	var scopedPaths []string
+	childPrefix := wt.childRepoPrefix
+	fromMultiRepo := wt.fromMultiRepoParent
+	switch {
+	case fromMultiRepo || childPrefix != "":
+		if len(wt.scopedPaths) > 0 {
+			scopedPaths = slices.Clone(wt.scopedPaths)
+		} else if hasExplicitOwnedScope {
+			pfx := nonEmptyString(childPrefix, sanitizeChildRepoPrefix(filepath.Base(filepath.Clean(wt.repoDir))))
+			scopedPaths = stripChildRepoScopedPaths(op.OwnedPaths, pfx)
+			childPrefix = pfx
+		}
+	case len(wt.scopedPaths) > 0:
+		scopedPaths = slices.Clone(wt.scopedPaths)
+	case hasExplicitOwnedScope:
+		pfx, multi, stripped := resolveInboundMultiRepoScope(ctx, op, op.CodeSync, wt.repoDir, wt.repoFP)
+		fromMultiRepo = multi
+		childPrefix = pfx
+		if multi {
+			scopedPaths = stripped
+		} else {
+			scopedPaths = append([]string(nil), op.OwnedPaths...)
+		}
+	}
+
 	excludePaths := append(append([]string(nil), DefaultArtifactExcludePaths...), "go.work", "go.work.sum")
+	var dirtyWarn string
+	if hasExplicitOwnedScope && dirty {
+		dirtyPaths, hasUnmerged, dErr := worktree.DirtyPaths(ctx, wt.path)
+		if dErr == nil && !hasUnmerged {
+			cleanExcluded, exErr := sanitizeSyncExcludePaths(excludePaths)
+			nonExcludedDirty := dirtyPaths
+			if exErr == nil && len(cleanExcluded) > 0 {
+				nonExcludedDirty = filterOutExcludedSyncPaths(nonExcludedDirty, cleanExcluded)
+			}
+			if len(nonExcludedDirty) > 0 {
+				var matchedDirty []string
+				if len(scopedPaths) > 0 {
+					if cleanScoped, sErr := sanitizeSyncScopedPaths(scopedPaths); sErr == nil {
+						matchedDirty = filterDirtyByScopedPaths(nonExcludedDirty, cleanScoped)
+					}
+				}
+				if len(matchedDirty) == 0 {
+					warnScope := scopedPaths
+					if len(warnScope) == 0 && fromMultiRepo {
+						warnScope = op.OwnedPaths
+					}
+					dirtyWarn = formatZeroMatchDirtyWarning(nonExcludedDirty, warnScope, childPrefix)
+				}
+			}
+		}
+	}
+
 	checkpointMsg := fmt.Sprintf("nectere: remote worker %s/%s/g%d", op.SwarmID, op.TaskName, wt.gen)
+	// Never fall back to AutoCheckpointWorkspace when explicit OwnedPaths exist
+	// (including when stripping left 0 owned paths for this child repo).
+	if hasExplicitOwnedScope && len(scopedPaths) == 0 {
+		if headSHA == wt.baseSHA {
+			return nil, dirtyWarn, nil
+		}
+		prepared, cErr := PrepareCodeSync(ctx, PrepareCodeSyncRequest{
+			Mode:                     CodeSyncModeGitBundle,
+			RepoDir:                  wt.path,
+			SwarmID:                  op.SwarmID,
+			TaskName:                 op.TaskName,
+			Generation:               wt.gen,
+			Direction:                CodeSyncDirectionOut,
+			PeerTips:                 peerTips,
+			TargetRev:                headSHA,
+			AutoCheckpoint:           false,
+			MaxBundleBytes:           h.maxTransferBytes,
+			LocalGitRemote:           h.gitRemote,
+			PeerSupportsGitRefRemote: peerSupportsGitRef,
+		})
+		if cErr != nil {
+			return nil, dirtyWarn, cErr
+		}
+		if prepared != nil && prepared.Spec.Mode == CodeSyncModeGitBundle &&
+			prepared.Spec.CommitSHA == wt.baseSHA && prepared.Spec.TransferID == "" && len(prepared.BundleBytes) == 0 {
+			return nil, dirtyWarn, nil
+		}
+		return prepared, dirtyWarn, nil
+	}
+
 	prepared, err := PrepareWorkspaceSnapshot(ctx, PrepareWorkspaceSnapshotRequest{
 		Mode:                     CodeSyncModeGitBundle,
 		RepoDir:                  wt.path,
@@ -752,22 +915,118 @@ func (h *InboundDaemonHandler) captureRemoteTaskReverseCodeSync(
 		ScopedPaths:              scopedPaths,
 		ExcludePaths:             excludePaths,
 		AutoCheckpoint:           true,
-		AutoCheckpointWorkspace:  len(scopedPaths) == 0,
+		AutoCheckpointWorkspace:  !hasExplicitOwnedScope && len(scopedPaths) == 0,
 		CheckpointMessage:        checkpointMsg,
 		MaxBundleBytes:           h.maxTransferBytes,
 		LocalGitRemote:           h.gitRemote,
 		PeerSupportsGitRefRemote: peerSupportsGitRef,
 	})
 	if err != nil {
-		return nil, err
+		return nil, dirtyWarn, err
 	}
 	// If only excluded artifacts (bin/, dist/, sidecars/) or out-of-scope files were dirty
 	// and HEAD never moved past baseSHA, skip reverse sync cleanly.
 	if prepared != nil && prepared.Spec.Mode == CodeSyncModeGitBundle &&
 		prepared.Spec.CommitSHA == wt.baseSHA && prepared.Spec.TransferID == "" && len(prepared.BundleBytes) == 0 {
-		return nil, nil
+		return nil, dirtyWarn, nil
 	}
-	return prepared, nil
+	return prepared, dirtyWarn, nil
+}
+
+func buildRemoteReviewDiffBundle(ctx context.Context, op remoteOpMessage, reviewWT *remoteTaskWorktree) *swarm.ReviewDiffBundle {
+	if reviewWT == nil || strings.TrimSpace(reviewWT.path) == "" {
+		return nil
+	}
+	baseSHAForSpec := func(spec *CodeSyncSpec, fallback string) string {
+		if spec != nil {
+			if b := strings.TrimSpace(spec.BaseSHA); ValidateGitSHA(b) == nil {
+				return b
+			}
+		}
+		if fb := strings.TrimSpace(fallback); ValidateGitSHA(fb) == nil {
+			return fb
+		}
+		return ""
+	}
+	findSpecForMount := func(m AppliedMultiRepoMount) *CodeSyncSpec {
+		for i := range op.CodeSyncs {
+			sp := &op.CodeSyncs[i]
+			if m.RepoFP != "" && sp.RepoFingerprint == m.RepoFP {
+				return sp
+			}
+			if m.RelMount != "" && sp.RelMount == m.RelMount {
+				return sp
+			}
+		}
+		if op.CodeSync != nil {
+			if (m.RepoFP != "" && op.CodeSync.RepoFingerprint == m.RepoFP) ||
+				(m.RelMount != "" && op.CodeSync.RelMount == m.RelMount) {
+				return op.CodeSync
+			}
+		}
+		return nil
+	}
+
+	if len(reviewWT.mounts) > 1 {
+		targets := make([]swarm.ReviewDiffTarget, 0, len(reviewWT.mounts))
+		for _, m := range reviewWT.mounts {
+			spec := findSpecForMount(m)
+			var scoped []string
+			if len(op.OwnedPaths) == 0 {
+				scoped = []string{"."}
+			} else if m.FromMultiRepoParent || m.ChildRepoPrefix != "" {
+				pfx := nonEmptyString(m.ChildRepoPrefix, sanitizeChildRepoPrefix(m.RelMount))
+				scoped = stripChildRepoScopedPaths(op.OwnedPaths, pfx)
+				if len(scoped) == 0 {
+					continue
+				}
+			} else {
+				scoped = append([]string(nil), op.OwnedPaths...)
+			}
+			targets = append(targets, swarm.ReviewDiffTarget{
+				Prefix:      nonEmptyString(m.ChildRepoPrefix, m.RelMount),
+				RepoDir:     m.MountDir,
+				BaseRef:     baseSHAForSpec(spec, m.CommitSHA),
+				HeadRef:     "HEAD",
+				ScopedPaths: scoped,
+			})
+		}
+		if len(targets) > 0 {
+			bundle, err := swarm.BuildReviewDiffBundle(ctx, swarm.ReviewDiffBundleRequest{
+				Targets: targets,
+			})
+			if err == nil {
+				return bundle
+			}
+		}
+		return nil
+	}
+
+	var spec *CodeSyncSpec
+	if len(reviewWT.mounts) == 1 {
+		spec = findSpecForMount(reviewWT.mounts[0])
+	}
+	if spec == nil {
+		spec = op.CodeSync
+	}
+	scoped := slices.Clone(reviewWT.scopedPaths)
+	if len(op.OwnedPaths) > 0 && len(scoped) == 0 {
+		if reviewWT.fromMultiRepoParent || reviewWT.childRepoPrefix != "" {
+			scoped = stripChildRepoScopedPaths(op.OwnedPaths, reviewWT.childRepoPrefix)
+		} else {
+			scoped = append([]string(nil), op.OwnedPaths...)
+		}
+	}
+	bundle, err := swarm.BuildReviewDiffBundle(ctx, swarm.ReviewDiffBundleRequest{
+		WorkspaceRoot: reviewWT.path,
+		BaseRef:       baseSHAForSpec(spec, reviewWT.baseSHA),
+		HeadRef:       "HEAD",
+		OwnedPaths:    scoped,
+	})
+	if err != nil {
+		return nil
+	}
+	return bundle
 }
 
 func appendCodeSyncSummaryLine(summary, swarmID, taskName string, gen int, spec CodeSyncSpec) string {
@@ -815,6 +1074,12 @@ func collectInboundTaskCodeSyncSpecs(op remoteOpMessage) []CodeSyncSpec {
 				}
 				if prev.TransferID == "" && cand.TransferID != "" {
 					prev.TransferID = cand.TransferID
+				}
+				if prev.ChildRepoPrefix == "" && cand.ChildRepoPrefix != "" {
+					prev.ChildRepoPrefix = cand.ChildRepoPrefix
+				}
+				if cand.FromMultiRepoParent {
+					prev.FromMultiRepoParent = true
 				}
 				return
 			}

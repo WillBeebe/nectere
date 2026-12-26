@@ -231,7 +231,7 @@ func (m *Manager) CollectMeshNodes(ctx context.Context) ([]MeshNodeDescriptor, e
 	}}
 
 	snap, err := m.ListFederationPeers(ctx, FederationPeerQuery{RequireOnline: true})
-	allSnaps := m.ListSwarms()
+	allSnaps := m.ListActiveSwarms()
 	liveLocalActive, livePeerActive := countLiveActiveTasksByNode(allSnaps)
 	effectiveLocalActive := max(localActive, liveLocalActive)
 	nodes[0].ActiveWorkers = effectiveLocalActive
@@ -636,7 +636,7 @@ func swapEnvelopeIndexLocked(st *multiSwarmSchedulerState, idx map[string][]cach
 }
 
 func (m *Manager) buildMeshEnvelopeIndex() map[string][]cachedEnvelopeEntry {
-	allSnaps := m.ListSwarms()
+	allSnaps := m.ListActiveSwarms()
 	idx := make(map[string][]cachedEnvelopeEntry, len(allSnaps))
 	for _, s := range allSnaps {
 		if s == nil || s.Status != SwarmStatusActive {
@@ -1297,7 +1297,7 @@ func isLiveInFlightTaskStatus(status string) bool {
 }
 
 func (m *Manager) collectInFlightSlots(incomingSwarmID, excludeSwarmID string) ([]meshbalance.InFlightSlot, map[string]string, map[string]meshCancelPrecondition) {
-	allSnaps := m.ListSwarms()
+	allSnaps := m.ListActiveSwarms()
 	st := meshSchedulerStateForManager(m)
 	st.mu.Lock()
 	satMarks := make(map[string]bool, len(st.saturationSlots))

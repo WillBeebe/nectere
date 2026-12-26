@@ -170,9 +170,22 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 	var specs []CodeSyncSpec
 	var shaMap map[string]string
 	var releases []func(error)
+	firstWritableIdx := -1
 	abortReleases := func(err error) {
 		if rel := combineReleaseFuncs(releases); rel != nil {
 			rel(err)
+		}
+	}
+
+	stampRepoSpec := func(spec *CodeSyncSpec, repo resolvedGitRepo) {
+		if spec.RepoFingerprint == "" {
+			spec.RepoFingerprint = repo.fp
+		}
+		if repo.fromMultiRepoParent {
+			spec.FromMultiRepoParent = true
+			if spec.ChildRepoPrefix == "" {
+				spec.ChildRepoPrefix = repo.childPrefix
+			}
 		}
 	}
 
@@ -184,6 +197,7 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			probeURIs = append([]string{(&url.URL{Scheme: "file", Path: filepath.ToSlash(repo.dir)}).String()}, wsURIs...)
 		}
 		repoReadOnly := task.ReadOnly || (repo.fromMultiRepoParent && len(repoOwned) == 0)
+		isWritableRepo := !repoReadOnly && len(repoOwned) > 0
 		needsScopedSnapshot := len(repoOwned) > 0 && (len(repos) == 1 || repo.fromMultiRepoParent || repoHasOwnedPathCandidate(repo.dir, repoOwned))
 		var (
 			priorCand        *PriorOutSeed
@@ -225,11 +239,15 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			if specCopy.Mode == "" || specCopy.Mode == CodeSyncModeNone {
 				continue
 			}
+			stampRepoSpec(&specCopy, repo)
 			if specCopy.TransferID != "" && totalSHA != "" {
 				if shaMap == nil {
 					shaMap = make(map[string]string, len(repos))
 				}
 				shaMap[specCopy.TransferID] = totalSHA
+			}
+			if isWritableRepo && firstWritableIdx < 0 {
+				firstWritableIdx = len(specs)
 			}
 			specs = append(specs, specCopy)
 			continue
@@ -272,6 +290,7 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			} else if cand != nil {
 				seedReq := prepReq
 				seedReq.TargetRev = cand.RefName
+				seedReq.BaseSHA = resolveTrueBaseSHA(ctx, repo.dir, cand.CommitSHA)
 				seedReq.AutoCheckpoint = false
 				seeded, seededErr := PrepareCodeSync(ctx, seedReq)
 				switch {
@@ -294,6 +313,7 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 		}
 		if seed == nil {
 			// Gen 1, or no prior clean out ref: base HEAD (+ optional ephemeral scoped snapshot).
+			prepReq.BaseSHA = resolveTrueBaseSHA(ctx, repo.dir, "")
 			switch {
 			case len(repoOwned) > 0 && (len(repos) == 1 || repo.fromMultiRepoParent || repoHasOwnedPathCandidate(repo.dir, repoOwned)):
 				// ScopedPaths uses worktree.BuildScopedSnapshotCommit (ephemeral temp GIT_INDEX_FILE + commit-tree),
@@ -317,9 +337,7 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 			continue
 		}
 		specCopy := prepared.Spec
-		if specCopy.RepoFingerprint == "" {
-			specCopy.RepoFingerprint = repo.fp
-		}
+		stampRepoSpec(&specCopy, repo)
 		if seed != nil {
 			// Seed provenance travels on the spec so the remote host can tell the worker its
 			// worktree is pre-seeded from g<prev>/out (validated by ValidateCodeSyncSeed).
@@ -340,11 +358,17 @@ func (f *RemoteOperations) prepareTaskForwardCodeSyncWithRelease(
 				shaMap[xferID] = totalSHA
 			}
 		}
+		if isWritableRepo && firstWritableIdx < 0 {
+			firstWritableIdx = len(specs)
+		}
 		specs = append(specs, specCopy)
 	}
 	if len(specs) == 0 {
 		abortReleases(nil)
 		return nil, "", nil, nil, nil, nil
+	}
+	if firstWritableIdx > 0 {
+		specs[0], specs[firstWritableIdx] = specs[firstWritableIdx], specs[0]
 	}
 	primary := specs[0]
 	var primarySHA string
@@ -684,9 +708,22 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 	var specs []CodeSyncSpec
 	var shaMap map[string]string
 	var releases []func(error)
+	firstWritableIdx := -1
 	abortReleases := func(err error) {
 		if rel := combineReleaseFuncs(releases); rel != nil {
 			rel(err)
+		}
+	}
+
+	stampReviewRepoSpec := func(spec *CodeSyncSpec, repo resolvedGitRepo) {
+		if spec.RepoFingerprint == "" {
+			spec.RepoFingerprint = repo.fp
+		}
+		if repo.fromMultiRepoParent {
+			spec.FromMultiRepoParent = true
+			if spec.ChildRepoPrefix == "" {
+				spec.ChildRepoPrefix = repo.childPrefix
+			}
 		}
 	}
 
@@ -698,6 +735,7 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 			probeURIs = append([]string{(&url.URL{Scheme: "file", Path: filepath.ToSlash(repo.dir)}).String()}, wsURIs...)
 		}
 		repoReadOnly := task.ReadOnly || (repo.fromMultiRepoParent && len(repoOwned) == 0)
+		isWritableRepo := !repoReadOnly && len(repoOwned) > 0
 		// Worker deliverable for this generation; if swap_stalled_witness rolled task generation
 		// forward (g1 -> g2) without a new worker run, the newest prior landed out ref (g<gen-1>..g1).
 		targetSHA := resolveReviewDeliverableSHA(ctx, repo.dir, swarmID, task.Name, gen)
@@ -719,6 +757,7 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 				TaskName:                 task.Name,
 				Generation:               gen,
 				Direction:                CodeSyncDirectionIn,
+				BaseSHA:                  resolveTrueBaseSHA(ctx, repo.dir, ""),
 				PeerTips:                 peerTips,
 				ScopedPaths:              append([]string(nil), repoOwned...),
 				AutoCheckpoint:           true,
@@ -734,9 +773,7 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 				continue
 			}
 			specCopy := prepared.Spec
-			if specCopy.RepoFingerprint == "" {
-				specCopy.RepoFingerprint = repo.fp
-			}
+			stampReviewRepoSpec(&specCopy, repo)
 			if len(prepared.BundleBytes) > 0 {
 				xferID, totalSHA, sErr := f.delivery.SendTransfer(ctx, peerNum, swarmID, normMem, task.Name, ChunkKindGitBundle, prepared.BundleBytes)
 				if sErr != nil {
@@ -750,6 +787,9 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 					}
 					shaMap[xferID] = totalSHA
 				}
+			}
+			if isWritableRepo && firstWritableIdx < 0 {
+				firstWritableIdx = len(specs)
 			}
 			specs = append(specs, specCopy)
 			continue
@@ -779,17 +819,24 @@ func (f *RemoteOperations) prepareReviewForwardCodeSyncWithRelease(
 		if specCopy.Mode == "" || specCopy.Mode == CodeSyncModeNone {
 			continue
 		}
+		stampReviewRepoSpec(&specCopy, repo)
 		if specCopy.TransferID != "" && totalSHA != "" {
 			if shaMap == nil {
 				shaMap = make(map[string]string, len(repos))
 			}
 			shaMap[specCopy.TransferID] = totalSHA
 		}
+		if isWritableRepo && firstWritableIdx < 0 {
+			firstWritableIdx = len(specs)
+		}
 		specs = append(specs, specCopy)
 	}
 	if len(specs) == 0 {
 		abortReleases(nil)
 		return nil, "", nil, nil, nil, nil
+	}
+	if firstWritableIdx > 0 {
+		specs[0], specs[firstWritableIdx] = specs[firstWritableIdx], specs[0]
 	}
 	primary := specs[0]
 	var primarySHA string
@@ -901,6 +948,7 @@ func (f *RemoteOperations) DispatchRemoteReview(ctx context.Context, swarmID str
 		WorkspaceURIs:      wsURIs,
 		OwnedPaths:         append([]string(nil), task.OwnedPaths...),
 		ReadPaths:          append([]string(nil), task.ReadPaths...),
+		SiblingScopes:      f.swarmSiblingScopes(swarmID, task.Name),
 		ReadOnly:           task.ReadOnly,
 		CodeSync:           codeSyncSpec,
 		CodeSyncSHA256:     codeSyncSHA,

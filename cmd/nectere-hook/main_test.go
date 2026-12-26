@@ -496,3 +496,87 @@ func TestPreInvocation_FirstTimeSwarmPillNotSkippedAndUserMarkdownPreserved(t *t
 	hso, _ := out["hookSpecificOutput"].(map[string]any)
 	hookReq(t, hits.Load() == 1 && hso["additionalContext"] == mdCtx, "expected one hit and the fixture Markdown context, got hits=%d", hits.Load())
 }
+
+func TestStopHook_FullyIdleAndErrorAcrossHosts(t *testing.T) {
+	baseDir, rtPath := setupHookEnv(t)
+	t.Setenv("CLAUDE_PLUGIN_DATA", baseDir)
+	t.Setenv("CODEX_HOME", baseDir)
+	t.Setenv("NECTERE_DATA_DIR", baseDir)
+	wsDir := t.TempDir()
+
+	port, hits, lastPath := startHookListener(t, `{"decision":"continue","reason":"Complete leased task first"}`)
+	writeRuntimeJSON(t, rtPath, activeconv.RuntimeInfo{Port: port, Token: "tok-stop-idle", PID: os.Getpid()})
+
+	const convID = "conv-stop-idle"
+	hookReq(t, activeconv.WriteConvMeta(baseDir, convID, activeconv.Meta{
+		SwarmID: "swm-stop-idle", MemberName: "@w-idle", Role: "worker", Status: "active", BoardSeq: 2, LastSeenSeq: 2,
+	}) == nil, "WriteConvMeta")
+
+	// 1. fullyIdle=false (camelCase and snake_case) and non-empty error must return {}
+	// without dialing /api/hooks/stop across all host formats.
+	skipCases := []struct {
+		name    string
+		format  string
+		event   string
+		payload string
+	}{
+		{"antigravity_fullyIdle_false", hookFormatAntigravity, "stop", `{"conversationId":"` + convID + `","terminationReason":"NO_TOOL_CALL","fullyIdle":false}`},
+		{"antigravity_fully_idle_false", hookFormatAntigravity, "stop", `{"conversationId":"` + convID + `","terminationReason":"NO_TOOL_CALL","fully_idle":false}`},
+		{"antigravity_error_nonempty", hookFormatAntigravity, "stop", `{"conversationId":"` + convID + `","terminationReason":"NO_TOOL_CALL","error":"rate limit"}`},
+		{"codex_fully_idle_false", hookFormatCodex, "stop", `{"session_id":"` + convID + `","stop_hook_active":false,"fully_idle":false}`},
+		{"codex_error_nonempty", hookFormatCodex, "stop", `{"session_id":"` + convID + `","stop_hook_active":false,"error":"transport failure"}`},
+		{"claude_fully_idle_false", hookFormatClaude, "Stop", `{"session_id":"` + convID + `","stop_hook_active":false,"fully_idle":false}`},
+		{"claude_error_nonempty", hookFormatClaude, "Stop", `{"session_id":"` + convID + `","stop_hook_active":false,"error_message":"429"}`},
+		{"opencode_fully_idle_false", hookFormatOpenCode, "stop", `{"session_id":"` + convID + `","stop_hook_active":false,"loop_count":0,"fully_idle":false}`},
+		{"opencode_error_nonempty", hookFormatOpenCode, "stop", `{"session_id":"` + convID + `","stop_hook_active":false,"loop_count":0,"error":"aborted"}`},
+		{"cursor_fully_idle_false", hookFormatCursor, "stop", `{"conversation_id":"` + convID + `","status":"completed","loop_count":0,"fully_idle":false}`},
+		{"cursor_error_nonempty", hookFormatCursor, "stop", `{"conversation_id":"` + convID + `","status":"completed","loop_count":0,"error_message":"timeout"}`},
+	}
+	for _, tc := range skipCases {
+		out := handleHookWithFormat(tc.format, tc.event, []byte(tc.payload))
+		hookReq(t, len(out) == 0, "%s: expected {}, got %v", tc.name, out)
+	}
+	apSkipOut, apSkipErr := handleAgentPluginsHook("Stop", []byte(`{"hook_event_name":"Stop","session_id":"`+convID+`","cwd":"`+wsDir+`","fully_idle":false}`))
+	hookReq(t, apSkipErr == nil && len(apSkipOut) == 0, "agent_plugins fully_idle=false: out=%v err=%v", apSkipOut, apSkipErr)
+	hookReq(t, hits.Load() == 0, "expected 0 /api/hooks/stop hits when fullyIdle=false or error is set, got %d", hits.Load())
+
+	// 2. fullyIdle=true and omitted/nil preserve exact existing StopGuard behavior.
+	passCases := []struct {
+		name      string
+		format    string
+		event     string
+		payload   string
+		wantKey   string
+		wantValue string
+	}{
+		{"antigravity_fullyIdle_true", hookFormatAntigravity, "stop", `{"conversationId":"` + convID + `","terminationReason":"NO_TOOL_CALL","fullyIdle":true}`, "decision", "continue"},
+		{"antigravity_omitted", hookFormatAntigravity, "stop", `{"conversationId":"` + convID + `","terminationReason":"NO_TOOL_CALL"}`, "decision", "continue"},
+		{"codex_fully_idle_true", hookFormatCodex, "stop", `{"session_id":"` + convID + `","stop_hook_active":false,"fully_idle":true}`, "decision", "block"},
+		{"codex_omitted", hookFormatCodex, "stop", `{"session_id":"` + convID + `","stop_hook_active":false}`, "decision", "block"},
+		{"claude_fully_idle_true", hookFormatClaude, "Stop", `{"session_id":"` + convID + `","stop_hook_active":false,"fully_idle":true}`, "decision", "block"},
+		{"opencode_fully_idle_true", hookFormatOpenCode, "stop", `{"session_id":"` + convID + `","stop_hook_active":false,"loop_count":0,"fully_idle":true}`, "decision", "block"},
+		{"cursor_fully_idle_true", hookFormatCursor, "stop", `{"conversation_id":"` + convID + `","status":"completed","loop_count":0,"fully_idle":true}`, "followup_message", "Complete leased task first"},
+	}
+	for i, tc := range passCases {
+		out := handleHookWithFormat(tc.format, tc.event, []byte(tc.payload))
+		hookReq(t, out[tc.wantKey] == tc.wantValue && hits.Load() == int64(i+1) && lastPath.Load() == "/api/hooks/stop",
+			"%s: out=%v hits=%d wantHits=%d", tc.name, out, hits.Load(), i+1)
+	}
+
+	apDir := t.TempDir()
+	t.Setenv("NECTERE_DATA_DIR", apDir)
+	writeRuntimeJSON(t, filepath.Join(apDir, "runtime.json"), activeconv.RuntimeInfo{
+		Port: port, Token: "tok-stop-idle", PID: os.Getpid(), Host: hookFormatAgentPlugins,
+	})
+	hookReq(t, activeconv.WriteConvMeta(apDir, convID, activeconv.Meta{
+		SwarmID: "swm-stop-idle", MemberName: "@w-idle", Role: "worker", Status: "active", BoardSeq: 2, LastSeenSeq: 2,
+	}) == nil, "WriteConvMeta apDir")
+
+	beforeAP := hits.Load()
+	apSkip2, apSkipErr2 := handleAgentPluginsHook("Stop", []byte(`{"hook_event_name":"Stop","session_id":"`+convID+`","cwd":"`+wsDir+`","fully_idle":false}`))
+	hookReq(t, apSkipErr2 == nil && len(apSkip2) == 0 && hits.Load() == beforeAP, "agent_plugins fully_idle=false with live runtime: out=%v err=%v hits=%d", apSkip2, apSkipErr2, hits.Load())
+
+	apPassOut, apPassErr := handleAgentPluginsHook("Stop", []byte(`{"hook_event_name":"Stop","session_id":"`+convID+`","cwd":"`+wsDir+`","fully_idle":true}`))
+	hookReq(t, apPassErr == nil && apPassOut["decision"] == "continue" && hits.Load() == beforeAP+1,
+		"agent_plugins fully_idle=true: out=%v err=%v hits=%d", apPassOut, apPassErr, hits.Load())
+}

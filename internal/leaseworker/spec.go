@@ -71,6 +71,7 @@ type Spec struct {
 	Env             map[string]string `json:"env,omitempty"`
 	GoModCacheDir   string            `json:"go_mod_cache_dir,omitempty"`
 	GoBuildCacheDir string            `json:"go_build_cache_dir,omitempty"`
+	FariWireDir     string            `json:"fari_wire_dir,omitempty"`
 }
 
 func (s Spec) Validate() error {
@@ -132,6 +133,28 @@ func (s Spec) Validate() error {
 		if err := validateSpecEnvEntry(k, v); err != nil {
 			return err
 		}
+		if strings.ToUpper(k) == "FARI_WIRE" {
+			if s.FariWireDir != "" {
+				return errors.New("fari_wire_dir cannot be combined with explicit FARI_WIRE env override")
+			}
+			for _, rel := range s.WriteDirs {
+				writeMount := path.Join("/workspace", filepath.ToSlash(rel))
+				if posixWithin(writeMount, v) || posixWithin(v, writeMount) {
+					return fmt.Errorf("sandbox env %q (%q) must not overlap writable write_dirs entry %q", k, v, rel)
+				}
+			}
+			if s.WorkspaceScopes != nil {
+				for _, sc := range *s.WorkspaceScopes {
+					if sc.Access != "read_write" {
+						continue
+					}
+					writeMount := s.sandboxPath(sc)
+					if posixWithin(writeMount, v) || posixWithin(v, writeMount) {
+						return fmt.Errorf("sandbox env %q (%q) must not overlap writable workspace scope %q", k, v, sc.Path)
+					}
+				}
+			}
+		}
 	}
 	if err := s.validateCacheDir("go_mod_cache_dir", s.GoModCacheDir); err != nil {
 		return err
@@ -139,9 +162,20 @@ func (s Spec) Validate() error {
 	if err := s.validateCacheDir("go_build_cache_dir", s.GoBuildCacheDir); err != nil {
 		return err
 	}
+	if err := s.validateCacheDir("fari_wire_dir", s.FariWireDir); err != nil {
+		return err
+	}
 	if s.GoModCacheDir != "" && s.GoBuildCacheDir != "" {
 		if within(s.GoModCacheDir, s.GoBuildCacheDir) || within(s.GoBuildCacheDir, s.GoModCacheDir) {
 			return errors.New("go_mod_cache_dir and go_build_cache_dir must not overlap")
+		}
+	}
+	if s.FariWireDir != "" {
+		if s.GoModCacheDir != "" && (within(s.FariWireDir, s.GoModCacheDir) || within(s.GoModCacheDir, s.FariWireDir)) {
+			return errors.New("fari_wire_dir and go_mod_cache_dir must not overlap")
+		}
+		if s.GoBuildCacheDir != "" && (within(s.FariWireDir, s.GoBuildCacheDir) || within(s.GoBuildCacheDir, s.FariWireDir)) {
+			return errors.New("fari_wire_dir and go_build_cache_dir must not overlap")
 		}
 	}
 	return nil
@@ -196,6 +230,16 @@ func validateSpecEnvEntry(k, v string) error {
 	case "GOTOOLCHAIN":
 		if v != "local" {
 			return fmt.Errorf("sandbox env %q only permits \"local\"", k)
+		}
+		return nil
+	case "FARI_WIRE":
+		for i := 0; i < len(v); i++ {
+			if v[i] < 0x20 || v[i] == 0x7f {
+				return fmt.Errorf("invalid sandbox env %q control character", k)
+			}
+		}
+		if !path.IsAbs(v) || path.Clean(v) != v || (v != "/workspace" && !strings.HasPrefix(v, "/workspace/")) {
+			return fmt.Errorf("sandbox env %q only permits clean /workspace paths directly", k)
 		}
 		return nil
 	case "PATH", "HOME", "TMPDIR", "LANG", "CUDA_VISIBLE_DEVICES",
@@ -267,6 +311,10 @@ func (s Spec) Digest(workspace string) string {
 
 func within(root, candidate string) bool {
 	return root == candidate || strings.HasPrefix(candidate, root+string(filepath.Separator))
+}
+
+func posixWithin(root, candidate string) bool {
+	return root == candidate || strings.HasPrefix(candidate, root+"/")
 }
 
 func localWorkspace(raw string) (string, error) {

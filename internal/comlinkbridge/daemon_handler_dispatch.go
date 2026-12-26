@@ -732,6 +732,9 @@ func (h *InboundDaemonHandler) HandleChildSwarmDispatch(
 		}
 		csMode = codeSync.Mode
 		csBaseSHA = codeSync.CommitSHA
+		if csBaseSHA == "" {
+			csBaseSHA = codeSync.BaseSHA
+		}
 	}
 
 	coordConvID := strings.TrimSpace(payload.CoordinatorConvID)

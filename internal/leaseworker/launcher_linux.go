@@ -155,7 +155,11 @@ func RunWithGrant(ctx context.Context, spec Spec, workspace string, deadline tim
 		return "", ctx.Err()
 	}
 	if err != nil {
-		return "", fmt.Errorf("lease worker service: %w%s", err, diagnostic.summary())
+		result := output.String()
+		if !utf8.ValidString(result) {
+			result = ""
+		}
+		return result, fmt.Errorf("lease worker service: %w%s", err, diagnostic.summary())
 	}
 	if writeErr != nil {
 		return "", writeErr
@@ -179,27 +183,32 @@ func (b *boundedOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+func trimTrailingPartialRune(raw []byte) []byte {
+	for i := max(0, len(raw)-utf8.UTFMax+1); i < len(raw); i++ {
+		if utf8.RuneStart(raw[i]) && !utf8.FullRune(raw[i:]) {
+			return raw[:i]
+		}
+	}
+	return raw
+}
+
 func (b *boundedOutput) String() string {
 	if b.truncated {
-		prefix := b.buf.Bytes()
-		for i := max(0, len(prefix)-utf8.UTFMax+1); i < len(prefix); i++ {
-			if utf8.RuneStart(prefix[i]) && !utf8.FullRune(prefix[i:]) {
-				prefix = prefix[:i]
-				break
-			}
-		}
-		return string(prefix) + "\n[output truncated]"
+		return string(trimTrailingPartialRune(b.buf.Bytes())) + "\n[output truncated]"
 	}
 	return b.buf.String()
 }
 
 func (b *boundedOutput) summary() string {
+	if b == nil {
+		return ""
+	}
 	s := strings.TrimSpace(b.buf.String())
 	if s == "" {
 		return ""
 	}
 	if len(s) > 1024 {
-		s = s[:1024] + "..."
+		s = string(trimTrailingPartialRune([]byte(s[:1024]))) + "..."
 	}
 	return ": " + strconv.QuoteToASCII(s)
 }

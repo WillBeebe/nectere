@@ -176,22 +176,33 @@ func (e *Executor) dispatchVerifyRun(ctx context.Context, explicitSwarmID, calle
 			var memberMatches []matchedMember
 			var coordMatches []matchedMember
 			if e.Swarms != nil {
-				for _, snap := range e.Swarms.ListSwarms() {
-					if snap == nil {
-						continue
-					}
-					if name, role, killed, found := findMemberInSnap(snap); found {
-						m := matchedMember{
-							sid:    snap.SwarmID,
-							name:   name,
-							role:   role,
-							killed: killed,
-							active: snap.Status == swarm.SwarmStatusActive,
+				// Use ListActiveSwarms first so active callers never hydrate cold historical DBs (N2).
+				collectMatchesFromSnaps := func(snaps []*swarm.SwarmSnapshot) {
+					for _, snap := range snaps {
+						if snap == nil {
+							continue
 						}
-						if role == swarm.RoleCoordinator {
-							coordMatches = append(coordMatches, m)
-						} else {
-							memberMatches = append(memberMatches, m)
+						if name, role, killed, found := findMemberInSnap(snap); found {
+							m := matchedMember{
+								sid:    snap.SwarmID,
+								name:   name,
+								role:   role,
+								killed: killed,
+								active: snap.Status == swarm.SwarmStatusActive,
+							}
+							if role == swarm.RoleCoordinator {
+								coordMatches = append(coordMatches, m)
+							} else {
+								memberMatches = append(memberMatches, m)
+							}
+						}
+					}
+				}
+				collectMatchesFromSnaps(e.Swarms.ListActiveSwarms())
+				if len(memberMatches) == 0 && len(coordMatches) == 0 {
+					if sidHint, ok := e.Swarms.SwarmIDForConversation(callerID); ok && sidHint != "" {
+						if snap, sOK := e.Swarms.GetSwarm(sidHint); sOK && snap != nil {
+							collectMatchesFromSnaps([]*swarm.SwarmSnapshot{snap})
 						}
 					}
 				}
@@ -959,6 +970,9 @@ func (e *Executor) dispatchSteer(swarmID, callerConvID string, args map[string]a
 		d := res.Directive.Signed.Directive
 		txt = fmt.Sprintf("Signed steering directive `%s` (L%d op=%s epoch=%d pri=%d, payload=`%.12s`, L0=`%.12s`).",
 			d.DirectiveID, d.Layer, d.Op, d.Epoch, d.Priority, d.PayloadSHA256, res.ConstitutionalL0Hash)
+		if summary := formatSteerTelemetrySummary(res.Telemetry); summary != "" {
+			txt += "\n" + summary
+		}
 	case "revoke":
 		d := res.Directive.Signed.Directive
 		txt = fmt.Sprintf("Revoked steering directive `%s` (L%d epoch=%d, L0=`%.12s`).",
@@ -966,6 +980,9 @@ func (e *Executor) dispatchSteer(swarmID, callerConvID string, args map[string]a
 	case "compose":
 		txt = fmt.Sprintf("Composed steering context stack: **%d** active layer(s), eff=`%.12s`, L0=`%.12s`.",
 			len(res.Layers), res.EffectiveContextHash, res.ConstitutionalL0Hash)
+		if summary := formatSteerTelemetrySummary(res.Telemetry); summary != "" {
+			txt += "\n" + summary
+		}
 		if res.RenderedContext != "" {
 			txt += "\n" + res.RenderedContext
 		}
@@ -973,7 +990,31 @@ func (e *Executor) dispatchSteer(swarmID, callerConvID string, args map[string]a
 		txt = fmt.Sprintf("Steering directives for `%s`: **%d** persisted (epoch=%d, L0=`%.12s`).",
 			res.SwarmID, len(res.Directives), res.SteeringEpoch, res.ConstitutionalL0Hash)
 	}
+	for _, w := range res.Warnings {
+		txt += "\n[STEERING WARNING] " + w
+	}
 	return res, txt, nil
+}
+
+func formatSteerTelemetrySummary(tel *swarm.SteerTelemetry) string {
+	if tel == nil {
+		return ""
+	}
+	var layerParts []string
+	for _, ls := range tel.LayerStats {
+		part := fmt.Sprintf("L%d:%d(%dB)", ls.Layer, ls.DirectiveCount, ls.Bytes)
+		if ls.ShadowedCount > 0 {
+			part += fmt.Sprintf("[shadowed=%d]", ls.ShadowedCount)
+		}
+		layerParts = append(layerParts, part)
+	}
+	layerText := "none"
+	if len(layerParts) > 0 {
+		layerText = strings.Join(layerParts, ",")
+	}
+	return fmt.Sprintf("Telemetry: composed=%d/%d active=%d shadowed=%d (pri>=100:%d) bytes=%d/%d layers=[%s]",
+		tel.ComposedDirectives, tel.MatchedDirectives, tel.ActiveDirectives, tel.ShadowedCount, tel.HighPriorityShadowed,
+		tel.RenderedBytes, tel.SoftByteBudget, layerText)
 }
 
 func (e *Executor) dispatchDecisionEval(ctx context.Context, swarmID, callerConvID string, args map[string]any) (any, string, error) {

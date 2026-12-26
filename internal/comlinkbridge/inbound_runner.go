@@ -433,8 +433,18 @@ func (h *InboundDaemonHandler) executeInboundTask(meta InboundMessageContext, op
 	var preparedCS *PreparedCodeSync
 	if !op.ReadOnly && taskWT != nil && !taskWT.readOnly && (outcome == nex.WorkCompleted || outcome == nex.WorkAttempted || outcome == nex.WorkSpecDefect) {
 		syncCtx, syncCancel := context.WithTimeout(h.execCtx, defaultInboundCodeSyncSendTimeout)
-		cs, syncErr := h.captureRemoteTaskReverseCodeSync(syncCtx, meta, op, taskWT)
+		cs, syncWarn, syncErr := h.captureRemoteTaskReverseCodeSync(syncCtx, meta, op, taskWT)
 		syncCancel()
+		if syncWarn != "" {
+			log.Printf("[comlinkbridge/inbound_runner] WARNING %s (swarm=%s member=%s task=%s)",
+				syncWarn, op.SwarmID, memberNorm, op.TaskName)
+			warnLine := fmt.Sprintf("[code_sync warning: %s]", syncWarn)
+			if trimmed := strings.TrimSpace(summary); trimmed != "" {
+				summary = trimmed + "\n" + warnLine
+			} else {
+				summary = warnLine
+			}
+		}
 		if syncErr != nil {
 			if h.isClosing() || h.isRunCanceled(handle) {
 				return false
@@ -631,6 +641,9 @@ func (h *InboundDaemonHandler) executeInboundReview(meta InboundMessageContext, 
 			} else if reviewWT.uri != "" {
 				wsURIs = []string{reviewWT.uri}
 			}
+			bundleCtx, bundleCancel := context.WithTimeout(runCtx, 5*time.Second)
+			reviewWT.diffBundle = buildRemoteReviewDiffBundle(bundleCtx, op, reviewWT)
+			bundleCancel()
 		}
 	}
 

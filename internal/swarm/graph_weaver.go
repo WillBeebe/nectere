@@ -1278,9 +1278,15 @@ func chooseContinuationCoordConvID(m *Manager, originSwarmID, originCoordConv, c
 		existing.Status != SwarmStatusCancelled && !swarmMatchesOperation(existing, originSwarmID, fuID, opID) {
 		return fmt.Sprintf("%s:weave:%s:%s", base, sanitizeName(fuID), opID)
 	}
-	for _, s := range m.ListSwarms() {
-		if s != nil && s.CoordinatorConvID == base && s.Status != SwarmStatusCancelled &&
-			!swarmMatchesOperation(s, originSwarmID, fuID, opID) {
+	// Filter lightweight summaries first so unrelated cold historical swarms are never
+	// hydrated; only inspect non-cancelled historical/active swarms whose CoordinatorConvID
+	// matches base (non-active history must still be checked to avoid reusing a retired coordinator conv).
+	for _, sum := range m.ListSwarmSummaries() {
+		if sum.SwarmID == "" || sum.CoordinatorConvID != base || sum.Status == SwarmStatusCancelled {
+			continue
+		}
+		if s, ok := m.GetSwarmReadOnly(sum.SwarmID); ok && s != nil &&
+			s.Status != SwarmStatusCancelled && !swarmMatchesOperation(s, originSwarmID, fuID, opID) {
 			return fmt.Sprintf("%s:weave:%s:%s", base, sanitizeName(fuID), opID)
 		}
 	}
@@ -1327,7 +1333,27 @@ func findVerifiedContinuationByOpID(m *Manager, originSwarmID, fuID, opID, coord
 			fallback = snap
 		}
 	}
-	for _, s := range m.ListSwarms() {
+	var candidates []*SwarmSnapshot
+	if coordConvID != "" {
+		// Filter summaries first so unrelated cold historical swarms are never hydrated,
+		// while still recovering completed/historical continuations matching coordConvID.
+		for _, sum := range m.ListSwarmSummaries() {
+			if sum.SwarmID != "" && sum.CoordinatorConvID == coordConvID && sum.Status != SwarmStatusCancelled {
+				if s, ok := m.GetSwarmReadOnly(sum.SwarmID); ok && s != nil {
+					candidates = append(candidates, s)
+				}
+			}
+		}
+	} else {
+		// Empty coordConvID prefers active swarms; fall back to full history only if no active match exists.
+		candidates = m.ListActiveSwarms()
+		if !slices.ContainsFunc(candidates, func(s *SwarmSnapshot) bool {
+			return swarmMatchesOperation(s, originSwarmID, fuID, opID)
+		}) {
+			candidates = m.ListSwarms()
+		}
+	}
+	for _, s := range candidates {
 		if !swarmMatchesOperation(s, originSwarmID, fuID, opID) {
 			continue
 		}

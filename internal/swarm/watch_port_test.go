@@ -569,3 +569,44 @@ func TestWatchPort_E1MetaAndE2HeldFrontierAndLocalLeaseProbe(t *testing.T) {
 	wantContains(t, escEv.Detail, "task=t_held_ready", "detail resolves held task")
 	wantContains(t, escEv.Detail, "attempt=2", "detail includes attempt")
 }
+
+func TestWatchSwarms_DoesNotHydrateColdTerminalSwarms(t *testing.T) {
+	h := newTestHarness(t)
+	done := h.initSwarm("coord-ws-cold", "Cold Watch Swarm", "Must not hydrate on WatchSwarms", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	spawnParked(done, "w1", RoleWorker, "auto")
+	spawnParked(done, "v1", RoleVerifier, "auto")
+	done.task("t1", "done work", func(r *CreateTaskRequest) { r.ReadOnly = true })
+	done.claim("t1", "w1")
+	done.complete("t1", "w1", "v1", "ok")
+	done.finish(SwarmStatusCompleted, true)
+
+	live := h.initSwarm("coord-ws-live", "Live Watch Swarm", "Remains visible in WatchSwarms", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+	})
+	live.task("t_live", "active", func(r *CreateTaskRequest) { r.ReadOnly = true })
+
+	h.reopen()
+
+	coldLS, err := h.mgr.getLiveRaw(done.id)
+	noErr(t, err, "getLiveRaw(cold)")
+	coldLS.mu.RLock()
+	wantTrue(t, !coldLS.aggregate.Hydrated(), "cold swarm must start unhydrated")
+	coldLS.mu.RUnlock()
+
+	snap, err := h.mgr.WatchSwarms(h.ctx)
+	noErr(t, err, "WatchSwarms")
+	wantEq(t, len(snap.Swarms), 1, "WatchSwarms active count")
+	wantEq(t, snap.Swarms[0].SwarmID, live.id, "WatchSwarms active ID")
+
+	coldLS.mu.RLock()
+	hydratedAfter := coldLS.aggregate.Hydrated()
+	coldLS.mu.RUnlock()
+	wantTrue(t, !hydratedAfter, "WatchSwarms must not hydrate cold historical swarm")
+
+	h.mgr.histLRUMu.Lock()
+	lruLen := len(h.mgr.histLRU)
+	h.mgr.histLRUMu.Unlock()
+	wantEq(t, lruLen, 0, "WatchSwarms must not populate historical LRU")
+}

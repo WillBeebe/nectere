@@ -221,4 +221,35 @@ func TestSandboxEnvAndTZ(t *testing.T) {
 	if err != nil || !strings.Contains(out, "PASS") {
 		t.Fatalf("go test inside bwrap failed: err=%v output=%q", err, out)
 	}
+
+	// Verify read-only sibling FARI_WIRE mount via --ro-bind-fd and non-zero stderr surfacing.
+	wireParent := t.TempDir()
+	wireDir := filepath.Join(wireParent, "fari", "wire")
+	if err := os.MkdirAll(wireDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(wireDir, "wire.txt"), []byte("wire-ok"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wireSpec := integrationSpec(t)
+	wireSpec.FariWireDir = wireDir
+	wireSpec.Command = []string{"/bin/sh", "-ec", `
+		test "$FARI_WIRE" = /fari-wire
+		test "$(cat "$FARI_WIRE/wire.txt")" = wire-ok
+		if (echo no > "$FARI_WIRE/write-attempt") 2>/dev/null; then exit 1; fi
+		echo wire-ro-ok
+	`}
+	if err := Probe(t.Context(), wireSpec); err != nil {
+		t.Fatalf("Probe with FariWireDir failed: %v", err)
+	}
+	wireOut, err := Run(t.Context(), wireSpec, wireSpec.Workspace, time.Now().Add(15*time.Second))
+	if err != nil || !strings.Contains(wireOut, "wire-ro-ok") {
+		t.Fatalf("FARI_WIRE bwrap run failed: err=%v out=%q", err, wireOut)
+	}
+
+	failSpec := integrationSpec(t)
+	failSpec.Command = []string{"/bin/sh", "-ec", `echo "stderr diagnostic marker" >&2; exit 1`}
+	if _, failErr := Run(t.Context(), failSpec, failSpec.Workspace, time.Now().Add(15*time.Second)); failErr == nil || !strings.Contains(failErr.Error(), "stderr diagnostic marker") {
+		t.Fatalf("expected non-zero exit error to surface stderr diagnostic, got %v", failErr)
+	}
 }

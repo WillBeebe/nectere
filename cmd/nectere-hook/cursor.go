@@ -82,6 +82,7 @@ type cursorHookInput struct {
 	// stop
 	Status    string `json:"status"`
 	LoopCount int    `json:"loop_count"`
+	FullyIdle *bool  `json:"fully_idle,omitempty"`
 
 	// Step/invocation compatibility
 	StepIdx           int    `json:"step_idx"`
@@ -155,9 +156,18 @@ func parseCursorInput(raw []byte, cliEvent string) (cursorHookInput, hookInput, 
 		InvocationNum:        cin.InvocationNum,
 		HookEventName:        strings.TrimSpace(cin.HookEventName),
 		TerminationReason:    strings.TrimSpace(cin.TerminationReason),
+		FullyIdle:            cin.FullyIdle,
 		Result:               resultStr,
 		Error:                errStr,
 		ReadOnly:             cin.ReadOnly || isCursorReadOnlyMode(cin.ComposerMode),
+	}
+	if in.FullyIdle == nil {
+		var camel struct {
+			FullyIdle *bool `json:"fullyIdle"`
+		}
+		if json.Unmarshal(raw, &camel) == nil && camel.FullyIdle != nil {
+			in.FullyIdle = camel.FullyIdle
+		}
 	}
 
 	baseCWD := strings.TrimSpace(cin.CWD)
@@ -451,10 +461,7 @@ func handleCursorPostToolUseFailure(cin cursorHookInput, in hookInput) map[strin
 }
 
 func handleCursorStop(cin cursorHookInput, in hookInput) map[string]any {
-	if !strings.EqualFold(strings.TrimSpace(cin.Status), "completed") {
-		return map[string]any{}
-	}
-	if cin.LoopCount >= cursorMaxLoops {
+	if !strings.EqualFold(strings.TrimSpace(cin.Status), "completed") || cin.LoopCount >= cursorMaxLoops || shouldSkipStopHook(in) {
 		return map[string]any{}
 	}
 	if _, ok := lookupActiveConv(in.ConversationID); !ok {

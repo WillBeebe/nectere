@@ -660,6 +660,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	autoVerifyWorkspace, autoVerifyBaseRef := resolveTaskWorkspaceAndBaseRefLocked(ls, callerMem)
 	autoVerifyOwnedPaths := slices.Clone(rec.OwnedPaths)
 	autoVerifyReadOnly := rec.ReadOnly
+	reportSiblingScopes := CollectSiblingTaskScopesLocked(ls, taskName)
 	autoReproTask := &TaskRecord{
 		Name:               rec.Name,
 		ReproductionSHA256: rec.ReproductionSHA256,
@@ -763,10 +764,16 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		}
 	}
 	var wakeDiffSummary string
-	if ioErr == nil && workOutcome == nex.WorkCompleted && !autoVerifyReadOnly && len(autoVerifyOwnedPaths) > 0 && autoVerifyWorkspace != "" {
+	var witnessDiffCtx localWitnessDiffContext
+	if ioErr == nil && workOutcome == nex.WorkCompleted {
 		diffCtx, diffCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		wakeDiffSummary = ComputeScopedDiffSummary(diffCtx, autoVerifyWorkspace, autoVerifyBaseRef, autoVerifyOwnedPaths)
+		if !autoVerifyReadOnly && len(autoVerifyOwnedPaths) > 0 && autoVerifyWorkspace != "" {
+			wakeDiffSummary = ComputeScopedDiffSummary(diffCtx, autoVerifyWorkspace, autoVerifyBaseRef, autoVerifyOwnedPaths)
+		}
+		witnessDiffCtx = buildLocalWitnessDiffContext(diffCtx, arts, parentSwarmID, autoVerifyWorkspace, autoVerifyBaseRef, taskName, autoVerifyReadOnly, autoVerifyOwnedPaths, reportSiblingScopes)
 		diffCancel()
+	} else if len(reportSiblingScopes) > 0 {
+		witnessDiffCtx.SiblingSummary = formatCompactSiblingOwnedPaths(reportSiblingScopes)
 	}
 	var preCriticRes critic.Result
 	var preCriticOK bool
@@ -1144,6 +1151,18 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	if wakeDiffSummary != "" {
 		reportMeta["scoped_diff_summary"] = wakeDiffSummary
 	}
+	if witnessDiffCtx.CompactWake != "" {
+		reportMeta["review_diff_wake"] = witnessDiffCtx.CompactWake
+	}
+	if witnessDiffCtx.DiffStatBrief != "" {
+		reportMeta["review_diff_stat"] = witnessDiffCtx.DiffStatBrief
+	}
+	if witnessDiffCtx.BundleDigest != "" {
+		reportMeta["review_diff_bundle_digest"] = witnessDiffCtx.BundleDigest
+	}
+	if witnessDiffCtx.BundleSHA256 != "" {
+		reportMeta["review_diff_bundle_sha256"] = witnessDiffCtx.BundleSHA256
+	}
 	if preCriticOK {
 		annotateEvidenceCriticMeta(reportMeta, preCriticRes)
 	}
@@ -1210,8 +1229,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 					wm = updated
 				}
 			}
+			formattedCriteria := formatWakeAcceptanceCriteriaWithStore(arts, swarmID, taskName, rec.AcceptanceCriteria, maxWakeTaskTextLen)
 			actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
-				taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen), swarmID, taskName, swarmID, taskName)
+				taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), formattedCriteria, swarmID, taskName, swarmID, taskName)
 			if req.scriptum != nil {
 				actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", swarmID, taskName)
 			}
@@ -1226,6 +1246,9 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			}
 			if wakeDiffSummary != "" {
 				actionHint += " | Scoped Diff: " + wakeDiffSummary
+			}
+			if n6Suffix := witnessDiffCtx.FormatWakeSuffix(swarmID); n6Suffix != "" {
+				actionHint += n6Suffix
 			}
 			if wn == RoleCoordinator && !slices.Contains(rec.RequiredWitnesses, RoleCoordinator) {
 				if workOutcome == nex.WorkSpecDefect {

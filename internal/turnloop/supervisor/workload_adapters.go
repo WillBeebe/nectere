@@ -162,6 +162,7 @@ func SpecFromCommandAndGrant(cmd CommandPayload, grant contract.ComputeGrant) (l
 		Env:             maps.Clone(cmd.Env),
 		GoModCacheDir:   cmd.GoModCacheDir,
 		GoBuildCacheDir: cmd.GoBuildCacheDir,
+		FariWireDir:     cmd.FariWireDir,
 	}
 	if err := spec.Validate(); err != nil {
 		return leaseworker.Spec{}, fmt.Errorf("%w: invalid command spec: %v", contract.ErrInvalidGrant, err)

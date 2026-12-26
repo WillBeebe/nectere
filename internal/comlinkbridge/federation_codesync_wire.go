@@ -89,6 +89,80 @@ type resolvedGitRepo struct {
 	fp                  string
 	scopedPaths         []string
 	fromMultiRepoParent bool
+	childPrefix         string
+}
+
+func sanitizeChildRepoPrefix(raw string) string {
+	s := strings.TrimSpace(strings.ReplaceAll(raw, `\`, "/"))
+	s = strings.Trim(s, "/")
+	if s == "" || s == "." || s == ".." || strings.Contains(s, "/") || strings.ContainsAny(s, "*?[{\x00") {
+		return ""
+	}
+	return s
+}
+
+func stripChildRepoScopedPaths(ownedPaths []string, childPrefix string) []string {
+	prefix := sanitizeChildRepoPrefix(childPrefix)
+	if prefix == "" || len(ownedPaths) == 0 {
+		return nil
+	}
+	var stripped []string
+	for _, rawP := range ownedPaths {
+		clean, err := sanitizeSyncScopedPattern(rawP)
+		if err != nil {
+			continue
+		}
+		if clean == "." {
+			stripped = append(stripped, ".")
+			continue
+		}
+		head, rest, hasSlash := strings.Cut(clean, "/")
+		if head != prefix {
+			continue
+		}
+		if !hasSlash || rest == "" {
+			stripped = append(stripped, ".")
+		} else {
+			stripped = append(stripped, rest)
+		}
+	}
+	return dedupScopedPaths(stripped)
+}
+
+func resolveChildRepoPrefixFromURIs(ctx context.Context, wsURIs []string, wantFP string) (string, bool) {
+	wantFP = strings.TrimSpace(wantFP)
+	if wantFP == "" || len(wsURIs) == 0 {
+		return "", false
+	}
+	for _, raw := range wsURIs {
+		localPath := workspaceURIToLocalPath(raw)
+		if localPath == "" {
+			continue
+		}
+		st, statErr := os.Stat(localPath)
+		if statErr != nil || !st.IsDir() {
+			continue
+		}
+		if pathHasGitAncestor(localPath) {
+			continue
+		}
+		if dir, fp := resolveLocalGitRepoDir(ctx, localPath); dir != "" && fp != "" {
+			continue
+		}
+		children, cErr := worktree.DiscoverChildGitRepos(localPath)
+		if cErr != nil || len(children) == 0 {
+			continue
+		}
+		for _, child := range children {
+			if ctx != nil && ctx.Err() != nil {
+				return "", false
+			}
+			if cDir, cFP := resolveLocalGitRepoDir(ctx, filepath.Join(localPath, child)); cDir != "" && cFP == wantFP {
+				return child, true
+			}
+		}
+	}
+	return "", false
 }
 
 func dedupScopedPaths(paths []string) []string {
@@ -133,6 +207,9 @@ func resolveTaskLocalGitReposFromURIs(ctx context.Context, wsURIs, ownedPaths, r
 		if idx, dup := seenFP[r.fp]; dup {
 			if out[idx].fromMultiRepoParent && len(r.scopedPaths) > 0 {
 				out[idx].scopedPaths = dedupScopedPaths(append(out[idx].scopedPaths, r.scopedPaths...))
+			}
+			if out[idx].childPrefix == "" && r.childPrefix != "" {
+				out[idx].childPrefix = r.childPrefix
 			}
 			return
 		}
@@ -227,6 +304,7 @@ func resolveTaskLocalGitReposFromURIs(ctx context.Context, wsURIs, ownedPaths, r
 					fp:                  cFP,
 					scopedPaths:         dedupScopedPaths(ownedByChild[child]),
 					fromMultiRepoParent: true,
+					childPrefix:         child,
 				})
 			}
 			continue

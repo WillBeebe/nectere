@@ -30,6 +30,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/admission"
@@ -408,11 +409,11 @@ func (a *Adapter) EnvSubsetFunc() buildbroker.ManagedEnvSubsetFunc {
 		if !a.usesLinuxSandboxEnv() {
 			return nil, nil
 		}
-		effectiveSubset, _, err := resolveLinuxSandboxEnv(req.WorkspaceDir, req.CallerEnv)
+		resolved, err := resolveLinuxSandboxEnv(req.WorkspaceDir, req.CallerEnv)
 		if err != nil {
 			return nil, err
 		}
-		return effectiveSubset, nil
+		return resolved.effectiveSubset, nil
 	}
 }
 
@@ -583,16 +584,13 @@ func (a *Adapter) LaunchFunc() buildbroker.ManagedLaunchFunc {
 			linuxEffectiveEnvSub map[string]string
 		)
 		if useLinuxCommand {
-			var (
-				extraEnv map[string]string
-				envErr   error
-			)
-			linuxEffectiveEnvSub, extraEnv, envErr = resolveLinuxSandboxEnv(req.Spec.Dir, req.CallerEnv)
+			resolvedEnv, envErr := resolveLinuxSandboxEnv(req.Spec.Dir, req.CallerEnv)
 			if envErr != nil {
 				_, _, _, closeErr := a.settleUnstarted(grant, contract.TerminationNoStart)
 				a.failures.Add(1)
 				return buildbroker.ExecOutput{}, joinErr(envErr, closeErr)
 			}
+			linuxEffectiveEnvSub = resolvedEnv.effectiveSubset
 			absExe, lookErr := resolveAbsoluteExecutable(req.Spec.Argv)
 			if lookErr != nil {
 				_, _, _, closeErr := a.settleUnstarted(grant, contract.TerminationNoStart)
@@ -606,9 +604,10 @@ func (a *Adapter) LaunchFunc() buildbroker.ManagedLaunchFunc {
 					Workspace:       req.Spec.Dir,
 					Command:         cmdArgv,
 					WriteDirs:       append([]string(nil), res.WriteDirs...),
-					Env:             extraEnv,
+					Env:             resolvedEnv.extraEnv,
 					GoModCacheDir:   goModCacheDir,
 					GoBuildCacheDir: goBuildCacheDir,
+					FariWireDir:     resolvedEnv.fariWireDir,
 					Timeout:         req.Timeout,
 				},
 			}
@@ -677,7 +676,11 @@ func (a *Adapter) LaunchFunc() buildbroker.ManagedLaunchFunc {
 		if directExecuted {
 			a.executed.Add(1)
 			durMs := max(int64(0), managed.Launch.Usage.WallDuration.Milliseconds())
-			capturedOut = buildbroker.ExecOutputFromBytes(managed.Launch.ExitCode, []byte(managed.Output), durMs)
+			rawOutput := managed.Output
+			if runErr != nil && managed.Launch.ExitCode != 0 && strings.TrimSpace(rawOutput) == "" {
+				rawOutput = boundedDiagnosticString(runErr.Error())
+			}
+			capturedOut = buildbroker.ExecOutputFromBytes(managed.Launch.ExitCode, []byte(rawOutput), durMs)
 			capturedOut.Executed = true
 			if linuxEffectiveEnvSub != nil {
 				capturedOut.EffectiveEnvSubset = linuxEffectiveEnvSub
@@ -1070,4 +1073,23 @@ func ParseOptionalAttempt(meta map[string]string, key string) (uint64, error) {
 		return 0, fmt.Errorf("%w: invalid positive attempt %q", contract.ErrInvalidExecutionKey, raw)
 	}
 	return v, nil
+}
+
+func boundedDiagnosticString(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	const maxBytes = 4096
+	if len(s) > maxBytes {
+		b := []byte(s[:maxBytes])
+		for i := max(0, len(b)-utf8.UTFMax+1); i < len(b); i++ {
+			if utf8.RuneStart(b[i]) && !utf8.FullRune(b[i:]) {
+				b = b[:i]
+				break
+			}
+		}
+		s = string(b) + "..."
+	}
+	return s + "\n"
 }

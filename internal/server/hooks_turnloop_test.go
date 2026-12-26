@@ -874,3 +874,288 @@ func TestHookTurnCommitSurvivesDisconnectButStopsOnShutdown(t *testing.T) {
 		t.Fatalf("request after shutdown changed revision %d to %d", before, got)
 	}
 }
+
+func TestHandleHookStop_FullyIdleBehavior(t *testing.T) {
+	const sidecarTok = "tok-stop-fully-idle"
+	h := newServerTestHarness(t, true, func(c *Config) {
+		c.LS = &hookTestLS{}
+		c.Token = sidecarTok
+	})
+	ts := mustLiveServer(t, h.Handler)
+
+	coordConv := "conv-coord-fully-idle"
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Stop FullyIdle Guard", GoalPurpose: "Verify fullyIdle=false skips StopGuard, step clearing, and stop turn event",
+		CoordinatorConvID: coordConv,
+	})
+	w1, err := h.Swarms.SpawnMember(context.Background(), swarm.SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w1",
+		Role: swarm.RoleWorker, Brief: "Worker holding active lease",
+	})
+	if err != nil {
+		t.Fatalf("SpawnMember(w1): %v", err)
+	}
+	if _, err := h.Swarms.CreateTask(swarm.CreateTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "t_reactive", Purpose: "Wait on background task", ReadOnly: true,
+	}); err != nil {
+		t.Fatalf("CreateTask: %v", err)
+	}
+	if _, err := h.Swarms.ClaimTask(swarm.ClaimTaskRequest{
+		SwarmID: snap.SwarmID, CallerConvID: w1.ConversationID, TaskName: "t_reactive",
+	}); err != nil {
+		t.Fatalf("ClaimTask: %v", err)
+	}
+
+	recEval := &recordingHookCogitoEval{inner: cogito.NewEvaluator(cogito.EvaluatorConfig{})}
+	clk := contract.NewFakeClock(time.Date(2026, 12, 26, 13, 0, 0, 0, time.UTC), "boot-stop-idle")
+	if _, err := h.Swarms.EnableTurnLoop(context.Background(), swarm.TurnLoopConfig{
+		DBPath:           filepath.Join(t.TempDir(), "tl-stop-idle.sqlite"),
+		Clock:            clk,
+		HostRuntime:      contract.RuntimeAntigravity,
+		DriverHooksWired: false,
+		CogitoEvaluator:  recEval,
+		DisableAutoHooks: true,
+	}); err != nil {
+		t.Fatalf("EnableTurnLoop: %v", err)
+	}
+
+	hdrs := map[string]string{"X-Sidecar-Token": sidecarTok}
+	seedStep := func() {
+		t.Helper()
+		code, _, raw := postRawJSON(t, ts.URL+"/api/hooks/post-tool-use", map[string]any{
+			"conversationId": w1.ConversationID,
+			"toolCall": map[string]any{
+				"name": "edit_file",
+				"args": map[string]any{"Path": "/workspace/repo/foo.go"},
+			},
+		}, hdrs)
+		if code != http.StatusOK {
+			t.Fatalf("post-tool-use failed: %d (%s)", code, raw)
+		}
+	}
+	getW1Summary := func() (state, summary string) {
+		t.Helper()
+		rec := h.doRec(http.MethodGet, "/api/swarms/"+snap.SwarmID+"?view=ui", nil)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET ui status=%d body=%s", rec.Code, rec.Body.String())
+		}
+		var ui struct {
+			Swarm struct {
+				Members map[string]struct {
+					State           string `json:"state"`
+					LastStepSummary string `json:"last_step_summary"`
+				} `json:"members"`
+			} `json:"swarm"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &ui); err != nil {
+			t.Fatalf("decode ui: %v", err)
+		}
+		m := ui.Swarm.Members["w1"]
+		return m.State, m.LastStepSummary
+	}
+
+	seedStep()
+	if _, sum := getW1Summary(); sum != "Editing foo.go…" {
+		t.Fatalf("expected seeded step summary Editing foo.go…, got %q", sum)
+	}
+
+	// (a) Repeated fullyIdle=false calls skip CheckStopGuard (no strikes/mcp_detached),
+	// skip clearStepActivity, and skip terminal stop lifecycle turn events.
+	for i := range 4 {
+		code, resp, raw := postRawJSON(t, ts.URL+"/api/hooks/stop", map[string]any{
+			"conversationId": w1.ConversationID,
+			"host":           activeconv.AntigravityHostID,
+			"eventSeq":       "stop-nonidle-" + strconv.Itoa(i),
+			"fullyIdle":      false,
+		}, hdrs)
+		if code != http.StatusOK || len(resp) != 0 {
+			t.Fatalf("iter %d fullyIdle=false expected 200 {}, got %d (%s)", i, code, raw)
+		}
+	}
+	state, sum := getW1Summary()
+	if state == string(swarm.MemberStateMCPDetached) {
+		t.Fatalf("fullyIdle=false must not mark member mcp_detached")
+	}
+	if sum != "Editing foo.go…" {
+		t.Fatalf("fullyIdle=false must not clear step activity, got %q", sum)
+	}
+	if got := recEval.filter(func(ev contract.TurnEvent) bool { return ev.Phase == contract.PhasePostTurn }); len(got) != 0 {
+		t.Fatalf("fullyIdle=false must not emit stop PhasePostTurn event, got %+v", got)
+	}
+
+	// (b1) fullyIdle=true preserves exact existing behavior: runs CheckStopGuard (Strike 1,
+	// proving earlier fullyIdle=false calls did not count), clears step activity, and emits stop event.
+	code, resp, raw := postRawJSON(t, ts.URL+"/api/hooks/stop", map[string]any{
+		"conversationId": w1.ConversationID,
+		"host":           activeconv.AntigravityHostID,
+		"eventSeq":       "stop-idle-true",
+		"fullyIdle":      true,
+	}, hdrs)
+	reasonTrue, _ := resp["reason"].(string)
+	if code != http.StatusOK || resp["decision"] != "continue" || reasonTrue == "" || strings.Contains(reasonTrue, "Strike 2/3") {
+		t.Fatalf("fullyIdle=true expected Strike 1 continue decision, got %d (%s)", code, raw)
+	}
+	if _, sum := getW1Summary(); sum != "" {
+		t.Fatalf("fullyIdle=true must clear step activity, got %q", sum)
+	}
+	if got := recEval.filter(func(ev contract.TurnEvent) bool { return ev.Phase == contract.PhasePostTurn }); len(got) != 1 {
+		t.Fatalf("fullyIdle=true expected 1 PhasePostTurn event, got %d", len(got))
+	}
+
+	// (b2) Omitted fullyIdle (nil) preserves exact existing behavior (advances to Strike 2,
+	// clears step activity, and emits stop event).
+	seedStep()
+	code, resp, raw = postRawJSON(t, ts.URL+"/api/hooks/stop", map[string]any{
+		"conversationId": w1.ConversationID,
+		"host":           activeconv.AntigravityHostID,
+		"eventSeq":       "stop-idle-omitted",
+	}, hdrs)
+	reasonNil, _ := resp["reason"].(string)
+	if code != http.StatusOK || resp["decision"] != "continue" || !strings.Contains(reasonNil, "Strike 2/3") {
+		t.Fatalf("omitted fullyIdle expected Strike 2/3 continue decision, got %d (%s)", code, raw)
+	}
+	if _, sum := getW1Summary(); sum != "" {
+		t.Fatalf("omitted fullyIdle must clear step activity, got %q", sum)
+	}
+	if got := recEval.filter(func(ev contract.TurnEvent) bool { return ev.Phase == contract.PhasePostTurn }); len(got) != 2 {
+		t.Fatalf("omitted fullyIdle expected 2 PhasePostTurn events, got %d", len(got))
+	}
+}
+
+type stopFlushWakeLS struct {
+	hookTestLS
+	mu      sync.Mutex
+	sent    []lsclient.SendMessageParams
+	status  string
+	target  string
+	started []string
+}
+
+func (f *stopFlushWakeLS) StartCascade(ctx context.Context, p lsclient.StartCascadeParams) (string, error) {
+	id, err := f.hookTestLS.StartCascade(ctx, p)
+	if err == nil {
+		f.mu.Lock()
+		f.started = append(f.started, id)
+		f.mu.Unlock()
+	}
+	return id, err
+}
+
+func (f *stopFlushWakeLS) GetAllCascadeTrajectories(_ context.Context) (map[string]lsclient.TrajectorySummary, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	st := f.status
+	if st == "" {
+		st = "CASCADE_RUN_STATUS_IDLE"
+	}
+	out := make(map[string]lsclient.TrajectorySummary, len(f.started)+1)
+	for _, cid := range f.started {
+		out[cid] = lsclient.TrajectorySummary{CascadeID: cid, Status: st}
+	}
+	if f.target != "" {
+		out[f.target] = lsclient.TrajectorySummary{CascadeID: f.target, Status: st}
+	}
+	return out, nil
+}
+
+func (f *stopFlushWakeLS) SendUserCascadeMessage(_ context.Context, p lsclient.SendMessageParams) error {
+	f.mu.Lock()
+	f.sent = append(f.sent, p)
+	f.mu.Unlock()
+	return nil
+}
+
+func (f *stopFlushWakeLS) sentFor(convID string) []lsclient.SendMessageParams {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []lsclient.SendMessageParams
+	for _, m := range f.sent {
+		if m.CascadeID == convID {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+func TestHandleHookStop_FlushesPendingWakeOnlyWhenIdle(t *testing.T) {
+	const sidecarTok = "tok-stop-flush-wake"
+	recLS := &stopFlushWakeLS{status: "CASCADE_RUN_STATUS_RUNNING"}
+	h := newServerTestHarness(t, true, func(c *Config) {
+		c.LS = recLS
+		c.Token = sidecarTok
+	})
+	ts := mustLiveServer(t, h.Handler)
+
+	coordConv := "conv-coord-stop-flush"
+	snap := mustInitSwarm(t, h.Swarms, swarm.InitSwarmRequest{
+		Title: "Stop Pending Wake Flush", GoalPurpose: "Flush PendingWakeSeq when local worker stops idle",
+		CoordinatorConvID: coordConv,
+	})
+	w1, err := h.Swarms.SpawnMember(context.Background(), swarm.SpawnMemberRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "w1",
+		Role: swarm.RoleWorker, Brief: "Idle wake target",
+	})
+	if err != nil {
+		t.Fatalf("SpawnMember(w1): %v", err)
+	}
+	recLS.mu.Lock()
+	recLS.target = w1.ConversationID
+	recLS.mu.Unlock()
+
+	if _, err := h.Swarms.MarkWait(snap.SwarmID, w1.ConversationID, "mentions"); err != nil {
+		t.Fatalf("MarkWait: %v", err)
+	}
+	if _, err := h.Swarms.PostBoard(swarm.PostBoardRequest{
+		SwarmID: snap.SwarmID, CallerConvID: coordConv, Text: "@w1 auto-reclaim ready #214",
+	}); err != nil {
+		t.Fatalf("PostBoard: %v", err)
+	}
+	// Wait until WakeRouter observes RUNNING and records PendingWakeSeq on w1.
+	pendDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(pendDeadline) {
+		cur, ok := h.Swarms.GetSwarm(snap.SwarmID)
+		if ok && cur != nil && cur.Members["w1"] != nil && cur.Members["w1"].PendingWakeSeq > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	recLS.mu.Lock()
+	beforeSent := len(recLS.sent)
+	recLS.status = "CASCADE_RUN_STATUS_IDLE"
+	recLS.mu.Unlock()
+
+	hdrs := map[string]string{"X-Sidecar-Token": sidecarTok}
+	// fullyIdle=false must NOT flush or alter stop handling.
+	code, _, raw := postRawJSON(t, ts.URL+"/api/hooks/stop", map[string]any{
+		"conversationId": w1.ConversationID,
+		"host":           activeconv.AntigravityHostID,
+		"eventSeq":       "stop-flush-nonidle",
+		"fullyIdle":      false,
+	}, hdrs)
+	if code != http.StatusOK {
+		t.Fatalf("fullyIdle=false stop expected 200, got %d (%s)", code, raw)
+	}
+	time.Sleep(40 * time.Millisecond)
+	if got := len(recLS.sentFor(w1.ConversationID)); got != beforeSent {
+		t.Fatalf("fullyIdle=false unexpectedly flushed pending wake: sent %d -> %d", beforeSent, got)
+	}
+
+	// Real idle Stop (fullyIdle=true, no blocking StopGuard lease) must flush the pending wake.
+	code, _, raw = postRawJSON(t, ts.URL+"/api/hooks/stop", map[string]any{
+		"conversationId": w1.ConversationID,
+		"host":           activeconv.AntigravityHostID,
+		"eventSeq":       "stop-flush-idle",
+		"fullyIdle":      true,
+	}, hdrs)
+	if code != http.StatusOK {
+		t.Fatalf("fullyIdle=true stop expected 200, got %d (%s)", code, raw)
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(recLS.sentFor(w1.ConversationID)) > beforeSent {
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatalf("expected FlushPendingMemberWake on idle Stop to deliver wake for %s", w1.ConversationID)
+}

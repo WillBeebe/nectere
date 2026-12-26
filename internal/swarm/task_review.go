@@ -1012,7 +1012,7 @@ func (m *Manager) handlePrecheckDeferredWitnessesLocked(ls *liveSwarm, rec *Task
 			cascadedDeferred, wm = true, cmp.Or(ls.aggregate.Member(dn), wm)
 		}
 		actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
-			taskName, rec.Assignee, outcomeStr, dig, artSize, truncateText(rec.ReportSummary, 160), truncateWakeTaskText(rec.AcceptanceCriteria, maxWakeTaskTextLen), precheckSwarmID, taskName, precheckSwarmID, taskName)
+			taskName, rec.Assignee, outcomeStr, dig, artSize, truncateText(rec.ReportSummary, 160), formatWakeAcceptanceCriteria(ls, taskName, rec.AcceptanceCriteria, maxWakeTaskTextLen), precheckSwarmID, taskName, precheckSwarmID, taskName)
 		if poppedEnt.hasScriptum {
 			actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", precheckSwarmID, taskName)
 		}
@@ -1020,6 +1020,7 @@ func (m *Manager) handlePrecheckDeferredWitnessesLocked(ls *liveSwarm, rec *Task
 			actionHint += reviewGuide(wm, rec).Prompt()
 		}
 		actionHint += ls.formatSplitCalibrationForWitnessLocked(rec, dn)
+		actionHint += buildLocalWitnessReviewSuffixLocked(ls, rec)
 		if wk, ok := newCommitmentWake(precheckSwarmID, dn, wm, entrySeq, fmt.Sprintf("pre-check passed; review requested on task %q (digest %.12s)", taskName, dig), actionHint, true, false); ok {
 			precheckWakes = append(precheckWakes, wk)
 		}

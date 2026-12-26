@@ -177,9 +177,9 @@ type RemoteChildDispatchPayload struct {
 	AutoDispatch       *bool                   `json:"auto_dispatch,omitempty"`
 	WorkspaceURIs      []string                `json:"workspace_uris,omitempty"`
 	CoordinatorConvID  string                  `json:"coordinator_conversation_id,omitempty"`
-	AncestorWitnessIDs []string          `json:"ancestor_witness_ids,omitempty"`
-	RepoDir            string            `json:"repo_dir,omitempty"`
-	PactumAgreement    *pactum.Agreement `json:"pactum_agreement,omitempty"`
+	AncestorWitnessIDs []string                `json:"ancestor_witness_ids,omitempty"`
+	RepoDir            string                  `json:"repo_dir,omitempty"`
+	PactumAgreement    *pactum.Agreement       `json:"pactum_agreement,omitempty"`
 }
 
 // InboundDaemonHandler wires concrete *swarm.Manager nested child swarms,

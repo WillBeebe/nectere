@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strings"
 	"time"
@@ -433,26 +434,253 @@ func verifySteerDirectives(dirs []PersistedSteerDirective, authorities []nex.Ste
 	collaboration.VerifySteerDirectivesWithCoordinator(dirs, authorities, coordIssuerID, height, each)
 }
 
+type (
+	SteerShadowedDirective = collaboration.SteerShadowedDirective
+	SteerLayerBudgetStats  = collaboration.SteerLayerBudgetStats
+	SteerTelemetry         = collaboration.SteerTelemetry
+	SteeringComposeReport  = collaboration.SteeringComposeReport
+)
+
 // composeVerifiedStackReadOnlyLocked composes and caches verified L0-L5 context stacks under ls.mu.RLock.
 var sharedSteeringComposer = collaboration.NewSteeringComposer()
 
 func (ls *liveSwarm) composeVerifiedStackReadOnlyLocked(l0Text, l0Hash string, profile nex.AgentProfile) (string, []ComposedSteerLayer, string) {
+	rep := ls.composeVerifiedStackReportReadOnlyLocked(l0Text, l0Hash, profile)
+	return rep.EffHash, rep.Layers, rep.Rendered
+}
+
+func (ls *liveSwarm) composeVerifiedStackReportReadOnlyLocked(l0Text, l0Hash string, profile nex.AgentProfile) SteeringComposeReport {
 	if ls == nil || !ls.aggregate.Hydrated() {
-		return "", nil, ""
+		return SteeringComposeReport{}
 	}
 	dirs := ls.aggregate.SteeringDirectives()
+	var filteredL12 []SteerShadowedDirective
 	if coordID := ls.coordinatorSteerIssuerIDLocked(); coordID != "" && len(dirs) > 0 {
 		filtered := make([]PersistedSteerDirective, 0, len(dirs))
 		for _, entry := range dirs {
 			d := entry.Signed.Directive
 			if d.Issuer != coordID && (d.Layer < 3 || d.Layer > 5) {
+				if d.Op != nex.SteerRevoke && d.Selector.Matches(profile) {
+					filteredL12 = append(filteredL12, SteerShadowedDirective{
+						DirectiveID:  d.DirectiveID,
+						Layer:        d.Layer,
+						Op:           d.Op,
+						Priority:     d.Priority,
+						HighPriority: d.Priority >= 100,
+						Reason:       "non_coordinator_protected_layer",
+					})
+				}
 				continue
 			}
 			filtered = append(filtered, entry)
 		}
 		dirs = filtered
 	}
-	return sharedSteeringComposer.Compose(collaboration.SteeringFacts{SwarmID: ls.swarmID, Height: ls.aggregate.Height(), Epoch: ls.aggregate.SteeringEpoch(), Directives: dirs, Authorities: ls.collectSteerAuthoritiesLocked(), AuthorityFingerprint: fingerprintSteerAuthoritiesLocked(ls)}, l0Text, l0Hash, profile)
+	rep := sharedSteeringComposer.ComposeReport(collaboration.SteeringFacts{SwarmID: ls.swarmID, Height: ls.aggregate.Height(), Epoch: ls.aggregate.SteeringEpoch(), Directives: dirs, Authorities: ls.collectSteerAuthoritiesLocked(), AuthorityFingerprint: fingerprintSteerAuthoritiesLocked(ls)}, l0Text, l0Hash, profile)
+	if len(filteredL12) > 0 && rep.Telemetry != nil {
+		for _, sw := range filteredL12 {
+			rep.Telemetry.ShadowedDirectives = append(rep.Telemetry.ShadowedDirectives, sw)
+			rep.Telemetry.ShadowedCount++
+			if sw.HighPriority {
+				rep.Telemetry.HighPriorityShadowed++
+			}
+			rep.Warnings = append(rep.Warnings, collaboration.FormatSteerTelemetryWarning(sw))
+		}
+	}
+	return rep
+}
+
+func syntheticSteerProfileForSelector(sel nex.SteerSelector) nex.AgentProfile {
+	p := nex.AgentProfile{FailStreak: sel.MinFailStreak}
+	if len(sel.AgentIDs) > 0 {
+		p.AgentID = sel.AgentIDs[0]
+	}
+	if len(sel.Roles) > 0 {
+		p.Role = sel.Roles[0]
+	} else {
+		p.Role = RoleWorker
+	}
+	if len(sel.MicroRoles) > 0 {
+		p.MicroRole = sel.MicroRoles[0]
+	}
+	if len(sel.Subsystems) > 0 {
+		p.Subsystem = sel.Subsystems[0]
+	}
+	if len(sel.ModelFamilies) > 0 {
+		p.ModelFamily = sel.ModelFamilies[0]
+	}
+	if len(sel.Shards) > 0 {
+		p.Shard = sel.Shards[0]
+	}
+	if len(sel.Tags) > 0 {
+		p.Tags = slices.Clone(sel.Tags)
+	}
+	return p
+}
+
+func (ls *liveSwarm) evaluateSteerSetReportLocked(l0Text, l0Hash string, req SteerRequest, d nex.SteerDirective) SteeringComposeReport {
+	var profiles []nex.AgentProfile
+	if norm := normalizeMemberName(req.Member); norm != "" || req.Profile != nil {
+		profiles = append(profiles, buildMemberAgentProfile(ls.aggregate.Member(norm), req.Profile))
+	} else {
+		var matching []*MemberRecord
+		for _, mem := range ls.aggregate.Members() {
+			if mem == nil || mem.State == MemberStateKilled {
+				continue
+			}
+			prof := buildMemberAgentProfile(mem, nil)
+			if d.Selector.Matches(prof) {
+				matching = append(matching, mem)
+			}
+		}
+		slices.SortFunc(matching, func(a, b *MemberRecord) int {
+			return strings.Compare(a.Name, b.Name)
+		})
+		for _, mem := range matching {
+			profiles = append(profiles, buildMemberAgentProfile(mem, nil))
+		}
+		if len(profiles) == 0 {
+			profiles = append(profiles, syntheticSteerProfileForSelector(d.Selector))
+		}
+	}
+
+	var primary SteeringComposeReport
+	seenShadow := make(map[string]bool)
+	seenWarn := make(map[string]bool)
+	var allShadowed []SteerShadowedDirective
+	var mergedWarnings []string
+	var maxRenderedBytes, softByteBudget, batchInputCap int
+	var totalPersisted, activeDirectives, expiredDirectives int
+	composedIDs := make(map[string]bool)
+	matchedIDs := make(map[string]bool)
+	var layerComposedMax, layerBytesMax, layerMaxPri, layerShadowedCount [6]int
+
+	for i, prof := range profiles {
+		rep := ls.composeVerifiedStackReportReadOnlyLocked(l0Text, l0Hash, prof)
+		if i == 0 {
+			primary = rep
+		}
+		for _, cl := range rep.Layers {
+			composedIDs[cl.DirectiveID] = true
+			matchedIDs[cl.DirectiveID] = true
+		}
+		if rep.Telemetry != nil {
+			tel := rep.Telemetry
+			if tel.TotalPersistedDirectives > totalPersisted {
+				totalPersisted = tel.TotalPersistedDirectives
+			}
+			if tel.ActiveDirectives > activeDirectives {
+				activeDirectives = tel.ActiveDirectives
+			}
+			if tel.ExpiredDirectives > expiredDirectives {
+				expiredDirectives = tel.ExpiredDirectives
+			}
+			if tel.SoftByteBudget > 0 {
+				softByteBudget = tel.SoftByteBudget
+			}
+			if tel.BatchInputCap > 0 {
+				batchInputCap = tel.BatchInputCap
+			}
+			if tel.RenderedBytes > maxRenderedBytes {
+				maxRenderedBytes = tel.RenderedBytes
+			}
+			for _, st := range tel.LayerStats {
+				if st.Layer < 1 || st.Layer > 5 {
+					continue
+				}
+				if st.DirectiveCount > layerComposedMax[st.Layer] {
+					layerComposedMax[st.Layer] = st.DirectiveCount
+				}
+				if st.Bytes > layerBytesMax[st.Layer] {
+					layerBytesMax[st.Layer] = st.Bytes
+				}
+				if st.MaxPriority > layerMaxPri[st.Layer] {
+					layerMaxPri[st.Layer] = st.MaxPriority
+				}
+			}
+			for _, sw := range tel.ShadowedDirectives {
+				matchedIDs[sw.DirectiveID] = true
+				k := fmt.Sprintf("%d|%s|%s|%s", sw.Layer, sw.DirectiveID, sw.Reason, sw.ShadowedByDirectiveID)
+				if !seenShadow[k] {
+					seenShadow[k] = true
+					allShadowed = append(allShadowed, sw)
+					if sw.Layer >= 1 && sw.Layer <= 5 {
+						layerShadowedCount[sw.Layer]++
+					}
+				}
+			}
+		}
+		for _, w := range rep.Warnings {
+			if !seenWarn[w] {
+				seenWarn[w] = true
+				mergedWarnings = append(mergedWarnings, w)
+			}
+		}
+	}
+
+	slices.SortFunc(allShadowed, func(a, b SteerShadowedDirective) int {
+		if a.Layer != b.Layer {
+			if a.Layer < b.Layer {
+				return -1
+			}
+			return 1
+		}
+		if a.Priority != b.Priority {
+			if a.Priority > b.Priority {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a.DirectiveID, b.DirectiveID)
+	})
+	highPriShadowed := 0
+	for _, sw := range allShadowed {
+		if sw.HighPriority {
+			highPriShadowed++
+		}
+	}
+	layerStats := make([]SteerLayerBudgetStats, 0, 5)
+	for layer := 1; layer <= 5; layer++ {
+		if layerComposedMax[layer] == 0 && layerShadowedCount[layer] == 0 {
+			continue
+		}
+		layerStats = append(layerStats, SteerLayerBudgetStats{
+			Layer:          layer,
+			DirectiveCount: layerComposedMax[layer],
+			ShadowedCount:  layerShadowedCount[layer],
+			Bytes:          layerBytesMax[layer],
+			MaxPriority:    layerMaxPri[layer],
+		})
+	}
+	if softByteBudget <= 0 {
+		softByteBudget = collaboration.DefaultSteeringSoftBudgetBytes
+	}
+	overBudget := maxRenderedBytes > softByteBudget
+	// Keep composed/matched counts consistent even when multiple distinct
+	// member profiles see different slices of active directives.
+	matchedCount := len(matchedIDs)
+	composedCount := len(composedIDs)
+	if len(profiles) == 1 && primary.Telemetry != nil {
+		matchedCount = primary.Telemetry.MatchedDirectives
+		composedCount = primary.Telemetry.ComposedDirectives
+	}
+	primary.Telemetry = &SteerTelemetry{
+		TotalPersistedDirectives: totalPersisted,
+		ActiveDirectives:         activeDirectives,
+		MatchedDirectives:        matchedCount,
+		ComposedDirectives:       composedCount,
+		ShadowedCount:            len(allShadowed),
+		HighPriorityShadowed:     highPriShadowed,
+		ExpiredDirectives:        expiredDirectives,
+		RenderedBytes:            maxRenderedBytes,
+		SoftByteBudget:           softByteBudget,
+		OverByteBudget:           overBudget,
+		BatchInputCap:            batchInputCap,
+		LayerStats:               layerStats,
+		ShadowedDirectives:       allShadowed,
+	}
+	primary.Warnings = mergedWarnings
+	return primary
 }
 
 func (m *Manager) applySignedSteerLocked(ls *liveSwarm, req SteerRequest, action, callerName, callerRole, l0Hash string, now time.Time) (*SteerResult, error) {
@@ -488,15 +716,25 @@ func (m *Manager) applySignedSteerLocked(ls *liveSwarm, req SteerRequest, action
 	if fErr := ls.flushDirtyLocked(); fErr != nil {
 		return nil, fErr
 	}
-	return &SteerResult{Action: action, SwarmID: ls.swarmID, ConstitutionalL0Hash: l0Hash, SteeringEpoch: nextEpoch, Directive: &persisted}, nil
+	outRes := &SteerResult{Action: action, SwarmID: ls.swarmID, ConstitutionalL0Hash: l0Hash, SteeringEpoch: nextEpoch, Directive: &persisted}
+	if action == "set" {
+		l0Text := ls.aggregate.ConstitutionalL0()
+		rep := ls.evaluateSteerSetReportLocked(l0Text, l0Hash, req, prepared.Directive)
+		outRes.Layers = rep.Layers
+		outRes.EffectiveContextHash = rep.EffHash
+		outRes.Telemetry = rep.Telemetry
+		outRes.Warnings = rep.Warnings
+	}
+	return outRes, nil
 }
 
 func (ls *liveSwarm) buildComposedSteerResultLocked(l0Text, l0Hash string, profile nex.AgentProfile) *SteerResult {
-	effHash, layers, rendered := ls.composeVerifiedStackReadOnlyLocked(l0Text, l0Hash, profile)
+	rep := ls.composeVerifiedStackReportReadOnlyLocked(l0Text, l0Hash, profile)
 	profile.Tags = slices.Clone(profile.Tags)
 	return &SteerResult{
 		Action: "compose", SwarmID: ls.swarmID, ConstitutionalL0Hash: l0Hash, ConstitutionalL0: l0Text,
-		SteeringEpoch: ls.aggregate.SteeringEpoch(), Profile: &profile, Layers: layers, EffectiveContextHash: effHash, RenderedContext: rendered,
+		SteeringEpoch: ls.aggregate.SteeringEpoch(), Profile: &profile, Layers: rep.Layers, EffectiveContextHash: rep.EffHash, RenderedContext: rep.Rendered,
+		Telemetry: rep.Telemetry, Warnings: rep.Warnings,
 	}
 }
 
@@ -587,8 +825,13 @@ func (m *Manager) buildMemberSteeringWakeContext(swarmID, memberName string) str
 	if !hasDirectives {
 		return ""
 	}
-	if res, err := m.ComposeMemberContextStack(swarmID, memberName); err == nil && res != nil && len(res.Layers) > 0 {
-		return res.RenderedContext
+	if res, err := m.ComposeMemberContextStack(swarmID, memberName); err == nil && res != nil {
+		if len(res.Warnings) > 0 {
+			log.Printf("[swarm] steering compose warning for %s/%s: %s", swarmID, memberName, strings.Join(res.Warnings, "; "))
+		}
+		if len(res.Layers) > 0 {
+			return res.RenderedContext
+		}
 	}
 	return ""
 }
