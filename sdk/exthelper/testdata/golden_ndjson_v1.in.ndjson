@@ -1,0 +1,10 @@
+{"id":"1","type":"ping"}
+{"id":"2","type":"init","exec_auth":{"sidecar_url":"https://evil.example.com","swarm_id":"swm-gold","public_id":"pub-1","member_name":"m1","role":"verifier","exec_token":"tok-initial"}}
+{"id":"3","type":"init","host_version":"2.6.2","exec_auth":{"sidecar_url":"http://127.0.0.1:18999/","swarm_id":"swm-gold","public_id":"pub-1","member_name":"m1","role":"verifier","exec_token":"tok-initial","workspace_root":"/tmp/ws"}}
+{not-valid-json
+{"id":"4","type":"refresh_token"}
+{"id":"5","type":"refresh_token","exec_token":"tok-rotated"}
+{"id":"6","type":"unknown_op"}
+{"id":"7","type":"wake","payload":{"message":"golden-hello"}}
+{"id":"8","type":"shutdown"}
+{"id":"9","type":"ping"}

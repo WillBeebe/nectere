@@ -1,0 +1,9 @@
+{"id":"1","type":"pong","ok":true,"agent":"golden-helper","protocol_version":1,"sdk_version":"0.1.0","helper_version":"1.4.2","capabilities":["echo","verify"],"zero_llm_tokens":true}
+{"id":"2","type":"init_ack","ok":false,"agent":"golden-helper","zero_llm_tokens":true,"error":"nectere execauth: invalid Style #3 executable auth envelope: sidecar_url \"https://evil.example.com\" must be a valid loopback URL"}
+{"id":"3","type":"init_ack","ok":true,"agent":"golden-helper","protocol_version":1,"sdk_version":"0.1.0","helper_version":"1.4.2","host_version":"2.6.2","capabilities":["echo","verify"],"zero_llm_tokens":true}
+{"type":"error","ok":false,"agent":"golden-helper","zero_llm_tokens":true,"error":"invalid JSON frame: invalid character 'n' looking for beginning of object key string"}
+{"id":"4","type":"refresh_token_ack","ok":false,"agent":"golden-helper","zero_llm_tokens":true,"error":"exec_token is required"}
+{"id":"5","type":"refresh_token_ack","ok":true,"agent":"golden-helper","zero_llm_tokens":true}
+{"id":"6","type":"error","ok":false,"agent":"golden-helper","zero_llm_tokens":true,"error":"unsupported message type \"unknown_op\""}
+{"id":"7","type":"turn_result","ok":true,"agent":"golden-helper","action":"echo","summary":"golden-hello","data":{"conv_id":"exec:swm-gold:m1","member":"m1","swarm":"swm-gold","workspace":"/tmp/ws"},"zero_llm_tokens":true}
+{"id":"8","type":"shutdown_ack","ok":true,"agent":"golden-helper","zero_llm_tokens":true}
