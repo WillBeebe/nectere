@@ -173,11 +173,11 @@ end
 
 export pure fn dock_prog_color(b: Utf8<0, 16>) -> Utf8<0, 96>
     match b
-        "ok"      -> "var(--ok-fg, #22c55e)"
-        "running" -> "var(--accent-primary, #4f8cff)"
-        "blocked" -> "var(--warn-fg, #f59e0b)"
-        "failed"  -> "var(--err-fg, #ef4444)"
-        _         -> "color-mix(in srgb, var(--ink-muted, #9aa0a6) 24%, transparent)"
+        "ok"      -> "var(--ok-fg, #5dd5b0)"
+        "running" -> "var(--accent-primary, #ad9aff)"
+        "blocked" -> "var(--warn-fg, #ffc67c)"
+        "failed"  -> "var(--err-fg, #ff8996)"
+        _         -> "color-mix(in srgb, var(--ink-muted, #a0a4bd) 24%, transparent)"
     end
 end
 

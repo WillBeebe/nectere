@@ -4,7 +4,7 @@
   const {
     HAS_CANVAS, LA_CHANNEL_NAME, LA_STORAGE_KEY,
     LA_TEX_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_THEME_ALIASES, getPlasmaBrightnessFactor,
-    gyroSchedule, isLightMode, isLowPowerMode, isPlanDetailOpen, isUiPaused,
+    gyroSchedule, isLowPowerMode, isPlanDetailOpen, isUiPaused,
     normalizeGraphBgTexture, normalizeGraphBgTheme, prefersReducedMotion, setLowPowerMode,
     subscribeDetail, visibilityApi, getLivingAsciiAtlas, resolveElementSpectrum, resolveThemeRgb,
     syncTextureButtons, syncBackdropSettingsButtons, bindBackdropPrefControls,
@@ -230,19 +230,16 @@
 
     // Theme cache
     let themeCache = {
-      light: false,
-      baseBg: [0.082, 0.094, 0.125],
-      accent: [0.31, 0.55, 1.0],
-      okHue: [0.133, 0.773, 0.369],
+      baseBg: [0.063, 0.067, 0.11],
+      accent: [0.678, 0.604, 1.0],
+      okHue: [0.365, 0.835, 0.69],
     };
 
     function refreshTheme() {
-      const light = isLightMode();
       themeCache = {
-        light,
-        baseBg: resolveThemeRgb(surface, '--surface-content', light ? [0.965, 0.969, 0.976] : [0.082, 0.094, 0.125]),
-        accent: resolveThemeRgb(surface, '--accent-primary', light ? [0.102, 0.451, 0.91] : [0.31, 0.55, 1.0]),
-        okHue: resolveThemeRgb(surface, '--stripe-ok', [0.133, 0.773, 0.369]),
+        baseBg: resolveThemeRgb(surface, '--surface-content', [0.063, 0.067, 0.11]),
+        accent: resolveThemeRgb(surface, '--accent-primary', [0.678, 0.604, 1.0]),
+        okHue: resolveThemeRgb(surface, '--stripe-ok', [0.365, 0.835, 0.69]),
       };
       drawDirty = true;
     }
@@ -767,7 +764,7 @@
         gl.uniform1f(glState.ufDpr, dpr);
         gl.uniform1f(glState.ufZoom, zoom);
         gl.uniform1f(glState.ufTime, frame.simTime);
-        gl.uniform1f(glState.ufLight, themeCache.light ? 1.0 : 0.0);
+        gl.uniform1f(glState.ufLight, 0.0);
         gl.uniform1f(glState.ufCalm, frame.calmCur);
         gl.uniform3f(glState.ufBaseBg, bg[0], bg[1], bg[2]);
         gl.uniform3f(glState.ufOkHue, ok[0], ok[1], ok[2]);
@@ -798,7 +795,7 @@
         gl.uniform2f(glState.ubOrigin, originX, originY);
         gl.uniform1f(glState.ubDpr, dpr);
         gl.uniform1f(glState.ubZoom, zoom);
-        gl.uniform1f(glState.ubLight, themeCache.light ? 1.0 : 0.0);
+        gl.uniform1f(glState.ubLight, 0.0);
         gl.uniform1f(glState.ubBrightness, frame.curBright);
         gl.uniform3f(glState.ubBaseBg, bg[0], bg[1], bg[2]);
         gl.uniform3f(glState.ubCoreCol, curCore[0], curCore[1], curCore[2]);
@@ -817,7 +814,7 @@
         gl.uniform1f(glState.uDpr, dpr);
         gl.uniform1f(glState.uZoom, zoom);
         gl.uniform1f(glState.uTime, frame.simTime);
-        gl.uniform1f(glState.uLight, themeCache.light ? 1.0 : 0.0);
+        gl.uniform1f(glState.uLight, 0.0);
         gl.uniform1f(glState.uCalm, frame.calmCur);
         gl.uniform1f(glState.uBrightness, frame.curBright);
         gl.uniform3f(glState.uBaseBg, bg[0], bg[1], bg[2]);
@@ -843,7 +840,7 @@
       syncOriginAndNodes();
       const stateArg = {
         ...frame,
-        baseBg: themeCache.baseBg, light: themeCache.light,
+        baseBg: themeCache.baseBg, light: false,
         cssW, cssH, backingW: canvas.width, backingH: canvas.height,
         dpr, zoom, curPri, curSec, lut2d, strokeBins, imgCache,
         originX, originY, texture, activeAtlas: ensureAtlas(),
@@ -1195,7 +1192,7 @@
       }
     }
 
-    // Observe surface resizes, theme mutations, and tab visibility
+    // Observe surface resizes and tab visibility
     let ro = null;
     if (typeof root.ResizeObserver === 'function') {
       ro = new root.ResizeObserver(() => {
@@ -1223,23 +1220,6 @@
         if (isSurfaceVisible()) schedule();
       });
       ro.observe(surface);
-    }
-    let mo = null;
-    if (typeof root.MutationObserver === 'function' && document.documentElement) {
-      mo = new root.MutationObserver(() => {
-        refreshTheme();
-        applyThemeVisuals();
-        if (theme !== 'off') {
-          drawDirty = true;
-          if (isUiPaused() && hasRenderer && isSurfaceLaidOutVisible(false)) {
-            syncOriginAndNodes();
-            drawFrame();
-          } else {
-            schedule();
-          }
-        }
-      });
-      mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
     }
     let surfaceIO = null;
     if (typeof root.IntersectionObserver === 'function') {
@@ -1463,7 +1443,6 @@
         }
         boundPrefListeners.length = 0;
         ro?.disconnect();
-        mo?.disconnect();
         visDomMo?.disconnect();
         surfaceIO?.disconnect();
         unsubVis?.();

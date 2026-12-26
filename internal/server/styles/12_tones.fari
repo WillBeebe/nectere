@@ -9,6 +9,12 @@ rule ".freshness-btn.is-err, .mesh-badge.is-err, .btn-danger-soft"
   color = "var(--err-fg)"
 end
 
+rule ".freshness-btn.is-err:hover"
+  background = "color-mix(in srgb, var(--err-hue) 20%, var(--surface-card))"
+  border_color = "color-mix(in srgb, var(--err-hue) 65%, var(--line))"
+  color = "var(--err-fg)"
+end
+
 rule ".btn-danger-soft:hover:not(:disabled)"
   background = "color-mix(in srgb, var(--err-hue) 20%, var(--surface-card))"
 end
@@ -39,6 +45,18 @@ rule ".inline-banner.warn, .inspector-callout.warn"
   border_left_color = "var(--warn-hue)"
   background = "var(--warn-tint)"
   color = "var(--warn-fg)"
+end
+
+rule ".inline-banner.info"
+  border_left_color = "var(--active-hue)"
+  background = "var(--info-tint)"
+  color = "var(--info-fg)"
+end
+
+rule ".inline-banner.ok"
+  border_left_color = "var(--ok-hue)"
+  background = "var(--ok-tint)"
+  color = "var(--ok-fg)"
 end
 
 rule ".compact-search:focus, .title-switcher:hover, .menu-item:hover:not(:disabled), .q-opt:hover:not(:disabled), .flat-row:hover"

@@ -3830,10 +3830,10 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     }
   }
 
-  function getGyroPlateSprite(spec, s, isLight, bKey, c1, c2, b, hi) {
+  function getGyroPlateSprite(spec, s, _isLight, bKey, c1, c2, b, hi) {
     const sq = Math.max(12, Math.round(s / 4) * 4);
     const px = Math.max(24, Math.min(96, Math.round(sq * 1.5)));
-    const key = `p|${spec.key}|${px}|${isLight ? 1 : 0}|${bKey}`;
+    const key = `p|${spec.key}|${px}|0|${bKey}`;
     return gyroSpriteGet(key, () => {
       const off = document.createElement('canvas');
       off.width = px;
@@ -3844,7 +3844,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       octx.setTransform(sc, 0, 0, sc, 0, 0);
       const [cx, cy, pad, rad] = [s / 2, s / 2, s * 0.035, s * 0.20];
       gyroRoundRect(octx, pad, pad, s - pad * 2, s - pad * 2, rad);
-      octx.fillStyle = isLight ? '#0f131d' : '#090c14';
+      octx.fillStyle = '#090c14';
       octx.fill();
       const isLite = spec.key === 'flash-lite';
       const glowMul = isLite ? 0.65 : 1;
@@ -4010,24 +4010,24 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     }
   }
   const gyroPtPool = [];
-  function drawGyroElement(ctx, s, spec, t, isLight, brightArg, sharedT) {
+  function drawGyroElement(ctx, s, spec, t, _isLight, brightArg, sharedT) {
     const b = Math.max(0.2, Math.min(2.0, Number(brightArg) > 0 ? Number(brightArg) : getPlasmaBrightnessFactor()));
     const st = sharedT !== undefined ? sharedT : t;
     if (spec.cathedral) {
-      if (N._graphCathedral?.draw?.(ctx, s, spec.key, st, isLight, b)) {
+      if (N._graphCathedral?.draw?.(ctx, s, spec.key, st, false, b)) {
         if (spec.isNext) N._graphCathedral.drawCornerFold(ctx, s, liftPlasmaRgb(spec.c1, b));
         return;
       }
     }
     if (spec.key === 'pro-next') {
-      if (N._graphCathedral?.drawQuasar?.(ctx, s, st, isLight, b)) {
+      if (N._graphCathedral?.drawQuasar?.(ctx, s, st, false, b)) {
         if (spec.isNext) N._graphCathedral.drawCornerFold(ctx, s, [251, 191, 36]);
         return;
       }
     }
     if (spec.celestial) {
-      const drew = Boolean(N._graphCelestial?.draw?.(ctx, s, spec.key, st, t, isLight, b))
-        || Boolean(!N._graphCelestial?.draw && N.celestial?.draw?.(ctx, spec.key, s, st, isLight, b));
+      const drew = Boolean(N._graphCelestial?.draw?.(ctx, s, spec.key, st, t, false, b))
+        || Boolean(!N._graphCelestial?.draw && N.celestial?.draw?.(ctx, spec.key, s, st, false, b));
       if (drew) {
         if (spec.isNext) N._graphCathedral?.drawCornerFold?.(ctx, s, liftPlasmaRgb(spec.c1, b));
         return;
@@ -4044,7 +4044,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     const cy = s * 0.5;
 
     const isLite = spec.key === 'flash-lite';
-    const plate = getGyroPlateSprite(spec, s, isLight, bKey, c1, c2, b, hi);
+    const plate = getGyroPlateSprite(spec, s, false, bKey, c1, c2, b, hi);
     if (plate && typeof ctx.drawImage === 'function') {
       ctx.drawImage(plate, 0, 0, s, s);
     } else {
@@ -4053,7 +4053,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       const glowMul = isLite ? 0.65 : 1;
       ctx.save();
       gyroRoundRect(ctx, pad, pad, s - pad * 2, s - pad * 2, rad);
-      ctx.fillStyle = isLight ? '#0f131d' : '#090c14';
+      ctx.fillStyle = '#090c14';
       ctx.fill();
       if (typeof ctx.transform === 'function') {
         const sc = (s * 0.54) / GYRO_GRAD_REF;
@@ -4215,12 +4215,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       return ok;
     } catch (_) { return false; }
   })();
-  const isLightMode = () => {
-    const theme = document.documentElement?.getAttribute?.('data-theme');
-    if (theme === 'aurora') return false;
-    return Boolean(theme === 'light' || document.documentElement?.classList?.contains?.('light')
-      || ((!theme || theme === 'classic') && root.matchMedia?.('(prefers-color-scheme: light)').matches));
-  };
+  const isLightMode = () => false;
   const prefersReducedMotion = () => Boolean(
     typeof root.matchMedia === 'function' && root.matchMedia('(prefers-reduced-motion: reduce)').matches
   );
@@ -4556,7 +4551,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
         svg.style.pointerEvents = 'none';
       }
       if (spec.cathedral) {
-        const bg = isLightMode() ? '#120e1a' : '#08060d';
+        const bg = '#08060d';
         const rim = rgbA(spec.c1, 0.34);
         const core = spec.coreHex || '#fef3c7';
         const shapes = [['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: bg, stroke: rim, 'stroke-width': 0.9 }]];
@@ -4598,13 +4593,13 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
         addSpecs(svg, shapes);
       } else if (key === 'pro-next') {
         addSpecs(svg, [
-          ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: isLightMode() ? '#0f111b' : '#06070e', stroke: 'rgba(245,178,52,0.34)', 'stroke-width': 0.9 }],
+          ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: '#06070e', stroke: 'rgba(245,178,52,0.34)', 'stroke-width': 0.9 }],
           ['line', { x1: 7.0, y1: 3.3, x2: 17.0, y2: 20.7, stroke: 'rgba(125,211,252,0.78)', 'stroke-width': 1.4, 'stroke-linecap': 'round' }],
           ['ellipse', { cx: 12, cy: 12, rx: 8.6, ry: 2.6, fill: 'none', stroke: '#fbbf24', 'stroke-width': 1.45, transform: 'rotate(-30 12 12)' }],
           ['circle', { cx: 12, cy: 12, r: 3.5, fill: '#04050a', stroke: '#fef08a', 'stroke-width': 0.95 }],
         ]);
       } else if (spec.celestial) {
-        const bg = isLightMode() ? '#0d1220' : '#060911';
+        const bg = '#060911';
         const rim = rgbA(spec.c1, 0.30);
         const core = spec.coreHex || '#e0f2fe';
         const shapes = [['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: bg, stroke: rim, 'stroke-width': 0.9 }]];
@@ -4641,7 +4636,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
         addSpecs(svg, shapes);
       } else {
         addSpecs(svg, [
-          ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: isLightMode() ? '#0f131d' : '#090c14', stroke: c1, 'stroke-width': 1.1 }],
+          ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: '#090c14', stroke: c1, 'stroke-width': 1.1 }],
           ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c2, 'stroke-width': 0.9, transform: 'rotate(-32 12 12)' }],
           ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c1, 'stroke-width': 0.9, transform: 'rotate(32 12 12)' }],
           ['circle', { cx: 12, cy: 12, r: 2.5, fill: spec.coreHex || '#fff3c4' }],
@@ -4869,7 +4864,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
         ctx.save();
         ctx.beginPath();
         ctx.roundRect(0.5, 0.5, drawSz - 1, drawSz - 1, Math.max(4, Math.round(drawSz * 0.2)));
-        ctx.strokeStyle = light ? 'rgba(26,115,232,0.82)' : 'rgba(148,187,255,0.86)';
+        ctx.strokeStyle = 'rgba(148,187,255,0.86)';
         ctx.lineWidth = 1.5;
         ctx.stroke();
         ctx.restore();
@@ -4885,7 +4880,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
 
   function tickOverlay(hostKey) {
     if (!HAS_CANVAS || isUiOffscreen()) return 0;
-    const light = isLightMode(), bright = getPlasmaBrightnessFactor(), detailOpen = isPlanDetailOpen();
+    const light = false, bright = getPlasmaBrightnessFactor(), detailOpen = isPlanDetailOpen();
     let drawn = 0;
     if (hostKey !== undefined) {
       const host = gyroOverlayHosts.get(String(hostKey));
@@ -5003,7 +4998,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       if (gyroLastTs) gyroSimTime += Math.min(0.08, Math.max(0, (ts - gyroLastTs) / 1000));
       gyroLastTs = ts;
       gyroLastDrawTs = ts;
-      const light = isLightMode();
+      const light = false;
       const bright = getPlasmaBrightnessFactor();
       const wall = Date.now();
       const detailOpen = isPlanDetailOpen();
@@ -5082,7 +5077,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       try { gyroIO.observe(cv); } catch (_) {}
     }
     ctx.clearRect(0, 0, s, s);
-    drawGyroElement(ctx, s, spec, gyroSimTime * item.speedMul + item.tOffset, isLightMode(), undefined, gyroSimTime);
+    drawGyroElement(ctx, s, spec, gyroSimTime * item.speedMul + item.tOffset, false, undefined, gyroSimTime);
     gyroSchedule();
     return true;
   }
@@ -5176,7 +5171,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
   }
   function redrawAllGyroCanvases() {
     if (!HAS_CANVAS || !hasGyroWork()) return;
-    const light = isLightMode(), bright = getPlasmaBrightnessFactor(), detailOpen = isPlanDetailOpen();
+    const light = false, bright = getPlasmaBrightnessFactor(), detailOpen = isPlanDetailOpen();
     for (const [cv, item] of gyroItems.entries()) {
       if (!cv.isConnected || isGyroHidden(cv, detailOpen)) continue;
       const ctx = ensureGyroCanvasSized(item);
@@ -5230,7 +5225,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     const overhang = Math.max(2, Math.round(base * 0.12));
     return { d, r, cx: r - overhang, cy: bh - r + overhang, iconSize: Math.max(6, Math.round(d * 0.68)) };
   }
-  function drawProviderChitCanvas(ctx, w, h, provider, isLight) {
+  function drawProviderChitCanvas(ctx, w, h, provider, _isLight) {
     if (!ctx || !provider) return;
     if (provider !== 'gemini' && provider !== 'claude' && provider !== 'openai') return;
     const g = providerChitGeometry(w, h);
@@ -5240,9 +5235,9 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     ctx.save();
     ctx.beginPath();
     ctx.arc(g.cx, g.cy, g.r, 0, Math.PI * 2);
-    ctx.fillStyle = isLight ? '#ffffff' : '#11151d';
+    ctx.fillStyle = '#11151d';
     ctx.fill();
-    ctx.strokeStyle = isLight ? 'rgba(15,23,42,0.2)' : 'rgba(255,255,255,0.24)';
+    ctx.strokeStyle = 'rgba(255,255,255,0.24)';
     ctx.lineWidth = 1.1;
     ctx.stroke();
     if (provider === 'gemini') {
@@ -5276,7 +5271,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       ctx.fillStyle = '#e07a5f';
       ctx.fill();
     } else {
-      ctx.strokeStyle = isLight ? '#1f2328' : '#e8eaed';
+      ctx.strokeStyle = '#e8eaed';
       ctx.lineWidth = Math.max(0.8, 1.85 * sc);
       ctx.lineCap = 'round';
       ctx.lineJoin = 'round';

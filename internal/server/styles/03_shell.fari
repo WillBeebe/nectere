@@ -22,22 +22,31 @@ rule ".topbar"
 end
 
 rule ".segmented"
-  padding = "calc(2px * var(--ui-scale))"
+  gap = "var(--seg-gap)"
+  padding = "var(--seg-pad)"
+  background = "var(--seg-bg)"
+  border = "1px solid var(--seg-border)"
+  border_radius = "var(--seg-radius)"
 end
 
 rule ".seg-btn"
   min_height = "calc(24px * var(--ui-scale))"
   padding = "0 var(--sp-2)"
+  background = "transparent"
+  border = "1px solid transparent"
+  border_radius = "var(--seg-item-radius)"
+  color = "var(--seg-fg)"
 end
 
 rule ".seg-btn:hover"
-  color = "var(--ink-fg)"
+  background = "var(--seg-hover-bg)"
+  color = "var(--seg-hover-fg)"
 end
 
 rule ".seg-btn.active"
-  background = "var(--surface-card)"
-  color = "var(--ink-fg)"
-  box_shadow = "0 1px 2px color-mix(in srgb, #000 14%, transparent)"
+  background = "var(--seg-active-bg)"
+  color = "var(--seg-active-fg)"
+  border_color = "var(--seg-active-border)"
 end
 
 rule ".tab-panel, .subtab-panel"
@@ -58,15 +67,27 @@ rule ".freshness-btn"
   color = "var(--ink-fg)"
 end
 
-rule ".freshness-btn.is-ok:hover, .freshness-btn:hover"
+rule ".freshness-btn:hover"
   background = "var(--surface-secondary)"
-  border_color = "color-mix(in srgb, #22c55e 50%, var(--line))"
+  border_color = "color-mix(in srgb, var(--ink-muted) 45%, var(--line))"
+  color = "var(--ink-fg)"
+end
+
+rule ".freshness-btn.is-ok:hover"
+  background = "var(--surface-secondary)"
+  border_color = "color-mix(in srgb, var(--ok-hue) 50%, var(--line))"
   color = "var(--ink-fg)"
 end
 
 rule ".freshness-btn.is-warn"
   background = "var(--warn-tint)"
   border_color = "var(--warn-border)"
+  color = "var(--warn-fg)"
+end
+
+rule ".freshness-btn.is-warn:hover"
+  background = "color-mix(in srgb, var(--warn-hue) 20%, var(--surface-card))"
+  border_color = "color-mix(in srgb, var(--warn-hue) 65%, var(--line))"
   color = "var(--warn-fg)"
 end
 
@@ -93,19 +114,19 @@ end
 rule ".freshness-btn .mesh-badge.is-ok"
   background = "transparent"
   border_color = "transparent"
-  color = "color-mix(in srgb, #22c55e 82%, var(--ink-fg))"
+  color = "var(--ok-fg)"
 end
 
 rule ".freshness-btn .mesh-badge.is-warn"
   background = "transparent"
   border_color = "transparent"
-  color = "color-mix(in srgb, #f59e0b 84%, var(--ink-fg))"
+  color = "var(--warn-fg)"
 end
 
 rule ".freshness-btn .mesh-badge.is-err"
   background = "transparent"
   border_color = "transparent"
-  color = "color-mix(in srgb, #ef4444 84%, var(--ink-fg))"
+  color = "var(--err-fg)"
 end
 
 rule "button"
@@ -133,6 +154,34 @@ rule ".btn-icon"
   padding = "0"
 end
 
+rule ".btn-close, .btn-icon[aria-label^=\"Close\"]"
+  width = "var(--close-size)"
+  height = "var(--close-size)"
+  min_width = "var(--close-size)"
+  min_height = "var(--close-size)"
+  padding = "0"
+  background = "var(--close-bg)"
+  border = "1px solid var(--close-border)"
+  border_radius = "var(--close-radius)"
+  color = "var(--close-fg)"
+  font_size = "var(--close-font-size)"
+  line_height = "1"
+  flex_shrink = "0"
+end
+
+rule ".btn-sm[data-tel-action=\"close\"], .btn-sm[aria-label^=\"Close\"]"
+  background = "var(--close-bg)"
+  border = "1px solid var(--close-border)"
+  border_radius = "var(--close-radius)"
+  color = "var(--close-fg)"
+end
+
+rule ".btn-close:hover:not(:disabled), .btn-ghost.btn-close:hover:not(:disabled), .btn-icon[aria-label^=\"Close\"]:hover:not(:disabled), .btn-sm[data-tel-action=\"close\"]:hover:not(:disabled), .btn-sm[aria-label^=\"Close\"]:hover:not(:disabled)"
+  background = "var(--close-hover-bg)"
+  border_color = "var(--close-hover-border)"
+  color = "var(--close-hover-fg)"
+end
+
 rule ".btn-primary"
   background = "var(--accent-primary)"
   color = "var(--accent-primary-fg)"
@@ -152,11 +201,11 @@ end
 
 rule ".btn-danger"
   background = "var(--err-hue)"
-  color = "#ffffff"
+  color = "var(--accent-primary-fg)"
 end
 
 rule ".btn-danger:hover:not(:disabled)"
-  background = "color-mix(in srgb, var(--err-hue) 84%, #000000)"
+  background = "color-mix(in srgb, var(--err-hue) 86%, var(--ink-fg))"
 end
 
 rule ".btn-link"

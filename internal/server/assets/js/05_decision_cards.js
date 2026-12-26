@@ -3769,7 +3769,7 @@ globalScope["__nectereDecisionCardsPolicy"] = Object.freeze({
       appendChildCompat(body, h.el('div', { className: 'inline-banner', text: 'Loading full turn disposition and outcome detail...' }));
     }
     if (detailEntry && detailEntry.error) {
-      appendChildCompat(body, h.el('div', { className: 'inline-banner' }, [
+      appendChildCompat(body, h.el('div', { className: 'inline-banner err', attrs: { role: 'alert' } }, [
         h.el('span', { text: 'Detail load error: ' + detailEntry.error + ' ' }),
         typeof onRetryDetail === 'function'
           ? h.el('button', { className: 'btn-ghost btn-sm', text: 'Retry detail (' + card.decision_id + ')', onClick: () => onRetryDetail(card.decision_id) })
@@ -3983,7 +3983,7 @@ globalScope["__nectereDecisionCardsPolicy"] = Object.freeze({
           ]),
         ]),
         h.el('div', { className: 'dc-live-status', attrs: { role: 'status', 'aria-live': 'polite' }, text: state.statusText }),
-        state.error ? h.el('div', { className: 'inline-banner dc-error-banner', attrs: { role: 'alert' }, text: state.error }) : null,
+        state.error ? h.el('div', { className: 'inline-banner err dc-error-banner', attrs: { role: 'alert' }, text: state.error }) : null,
       ]);
 
       if (!committed) {
@@ -4077,7 +4077,8 @@ globalScope["__nectereDecisionCardsPolicy"] = Object.freeze({
 
       if (typeof section.addEventListener === 'function') {
         section.addEventListener('keydown', (ev) => {
-          if (ev && ev.key === 'Escape' && state.selectedDecisionId) {
+          if (ev && ev.key === 'Escape' && state.selectedDecisionId && !ev.ctrlKey && !ev.metaKey && !ev.altKey) {
+            if (typeof ev.stopPropagation === 'function') ev.stopPropagation();
             const prevId = state.selectedDecisionId;
             state.selectedDecisionId = '';
             state.statusText = 'Collapsed turn ' + prevId + '.';

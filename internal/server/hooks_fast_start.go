@@ -464,13 +464,13 @@ func renderFastStartGraphHTML(snap *swarm.SwarmSnapshot, readyTasks []string) st
 	}
 
 	return fmt.Sprintf(`<!doctype html>
-<html>
+<html lang="en" data-theme="aurora">
 <head>
 <meta charset="utf-8">
+<meta name="color-scheme" content="dark">
 <title>%s — Nectere DAG</title>
 <style>
-:root{color-scheme:light dark;--bg:#0f172a;--card:#1e293b;--border:#334155;--fg:#e2e8f0;--muted:#94a3b8;--ready:#10b981;--ready-bg:rgba(16,185,129,.12)}
-@media (prefers-color-scheme:light){:root{--bg:#f8fafc;--card:#ffffff;--border:#cbd5e1;--fg:#0f172a;--muted:#64748b;--ready:#059669;--ready-bg:rgba(5,150,105,.10)}}
+:root{color-scheme:dark;--bg:#0c0d16;--card:#181a2a;--border:#32344c;--fg:#f2f2fc;--muted:#a0a4bd;--ready:#ad9aff;--ready-bg:rgba(173,154,255,.12)}
 *{box-sizing:border-box;margin:0;padding:0}
 body{font:12px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:var(--bg);color:var(--fg);padding:10px 12px}
 .hdr{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;font-size:12px}

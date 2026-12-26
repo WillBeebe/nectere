@@ -5241,7 +5241,7 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
   const qs = (id) => document.getElementById(id);
   const pad2 = (n) => String(n).padStart(2, '0');
   const ESC_HTML = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
-  const esc = (s) => String(s || '').replace(/[&<>"']/g, (c) => ESC_HTML[c]);
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ESC_HTML[c]);
   const trim = (s, max) => {
     const str = String(s || '');
     return str.length > max ? str.slice(0, Math.max(1, max - 1)) + '…' : str;

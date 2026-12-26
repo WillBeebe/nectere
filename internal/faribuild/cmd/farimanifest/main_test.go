@@ -48,8 +48,11 @@ func TestBuildIncludesSharedAndServerSurfaces(t *testing.T) {
 	if len(m.AppJSChunks["/app-fari.js"]) == 0 {
 		t.Fatal("expected /app-fari.js chunk in app_js_chunks")
 	}
-	if m.ControlPlans["theme_picker"] != "theme_picker" {
-		t.Fatalf("theme_picker missing from control_plans: %#v", m.ControlPlans)
+	if _, hasThemePicker := m.ControlPlans["theme_picker"]; hasThemePicker {
+		t.Fatalf("theme_picker should be omitted from dashboard control_plans: %#v", m.ControlPlans)
+	}
+	if m.ControlPlans["member_filter"] != "member_filter" || m.ControlPlans["style_picker"] != "style_picker" {
+		t.Fatalf("expected member_filter and style_picker in control_plans: %#v", m.ControlPlans)
 	}
 	if len(m.HTTPPlans) == 0 || m.HTTPPlans[0].URL != "/assets/fari/task-steps.v2.json" {
 		t.Fatalf("unexpected http_plans: %#v", m.HTTPPlans)

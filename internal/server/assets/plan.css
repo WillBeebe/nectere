@@ -3,8 +3,9 @@
   background: url('/logo.svg') center / 56% no-repeat;
 }
 .board-header-shell {
-  padding-block: 6px 9px;
-  gap: 6px;
+  background: var(--surface-bg);
+  padding-block: var(--sp-2) var(--sp-3);
+  gap: var(--sp-2);
 }
 .board-subtab-row {
   border: none;
@@ -12,23 +13,29 @@
 }
 .board-metrics {
   padding: 0;
+  letter-spacing: 0.005em;
 }
 .board-subtab-actions {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
-#sw-outcome-toggle {
+#sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle {
   padding: 0 6px;
-  color: var(--ink-muted);
+  color: var(--info-fg);
+}
+#sw-outcome-toggle:hover, #btn-swarm-team:hover, #sw-decision-cards-toggle:hover {
+  color: var(--seg-hover-fg);
+  background: var(--seg-hover-bg);
+}
+#sw-outcome-toggle[aria-expanded="true"], #btn-swarm-team[aria-expanded="true"], #sw-decision-cards-toggle[aria-expanded="true"] {
+  color: var(--seg-active-fg);
+  background: var(--seg-active-bg);
+  border-color: var(--seg-active-border);
 }
 #sw-outcome-toggle::after {
   content: ' ›';
   margin-left: 4px;
-}
-#btn-swarm-team {
-  padding: 0 6px;
-  color: var(--info-fg);
 }
 #sw-ov-orient-pill button {
   font-size: var(--text-lg);
@@ -43,22 +50,30 @@
     display: none;
   }
 }
-.graph-surface[data-living-grid] .g-node.is-dense:not(.is-selected,:hover,.is-ghost) .node-bg {
+:where(.graph-surface[data-living-grid]:not([data-living-grid="off"])) .g-node.is-dense:where(:not(.is-selected, [aria-pressed="true"], :hover, [data-hover="true"], .is-ghost, [data-bucket], [data-kind="cluster"])) .node-bg {
   fill: color-mix(in srgb, var(--surface-card) 94%, transparent);
 }
-.graph-surface .dag-svg .g-edge path:not(.edge-halo) {
-  stroke-width: 2;
+:where(.graph-surface .dag-svg) .g-edge:not(.is-feeding, .is-issue, .is-blocked, .is-recovery, .is-bypassed, .is-highlighted, [data-hover="true"]) path:not(.edge-halo) {
+  stroke: color-mix(in srgb, var(--ink-muted) 68%, var(--line));
+  stroke-opacity: 0.8;
+  stroke-width: 1.5;
 }
-.graph-surface .dag-svg .g-edge:not(.is-blocked,.is-issue,.is-bypassed,.is-recovery,.is-feeding) path:not(.edge-halo) {
-  stroke: var(--ink-fg);
-  stroke-opacity: .84;
+:where(.graph-surface[data-living-grid]:not([data-living-grid="off"]) .dag-svg) .g-edge:not(.is-feeding, .is-issue, .is-blocked, .is-recovery, .is-bypassed, .is-highlighted, [data-hover="true"], [data-edge-kind="preview"]) path:not(.edge-halo) {
+  stroke: color-mix(in srgb, var(--ink-fg) 48%, var(--line));
+  stroke-opacity: 0.86;
+  stroke-width: 1.6;
 }
-.graph-surface .dag-svg .g-edge:is([data-edge-kind="dispatch"],[data-edge-kind="origin"]):not(.is-blocked,.is-issue,.is-feeding) path:not(.edge-halo) {
-  stroke-opacity: .62;
+:where(.graph-surface .dag-svg) .g-edge:is([data-edge-kind="dispatch"], [data-edge-kind="origin"]):not(.is-blocked, .is-issue, .is-bypassed, .is-recovery, .is-feeding, .is-highlighted, [data-hover="true"]) path:not(.edge-halo) {
+  stroke: color-mix(in srgb, var(--ink-muted) 62%, var(--accent-subtle));
+  stroke-opacity: 0.7;
 }
-.graph-surface .dag-svg .g-edge.is-feeding path:not(.edge-halo) {
-  stroke: var(--info-fg);
-  stroke-width: 2.5;
+:where(.graph-surface .dag-svg) .g-edge[data-edge-kind="preview"]:not(.is-blocked, .is-issue, .is-bypassed, .is-recovery, .is-feeding, .is-highlighted, [data-hover="true"]) path:not(.edge-halo) {
+  stroke: color-mix(in srgb, var(--accent-primary) 48%, var(--ink-muted));
+  stroke-opacity: 0.66;
+}
+:where(.graph-surface .dag-svg) .g-edge.is-feeding:where(:not(.is-issue, .is-blocked, .is-recovery, .is-bypassed, .is-highlighted, [data-hover="true"])) path:not(.edge-halo) {
+  stroke: var(--stripe-active);
+  stroke-width: 1.8;
 }
 .graph-surface .dag-svg .g-edge .edge-halo {
   display: none;
@@ -144,7 +159,7 @@
   #sw-summary-agents {
     display: none;
   }
-  #sw-outcome-toggle, #btn-swarm-team {
+  #sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle {
     padding: 0;
   }
   .graph-float-bar {
@@ -192,9 +207,6 @@
 }
 #example-graph .is-dimmed {
   opacity: 1;
-}
-#swarm-svg .g-node.is-dimmed:not(.is-ghost) {
-  opacity: .72;
 }
 .start-composer {
   width: min(700px, 100%);
@@ -255,7 +267,7 @@
   border-radius: var(--radius-md);
   background: var(--surface-card);
   border: 1px solid var(--line-card);
-  box-shadow: 0 10px 24px #0003;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.42);
   font: inherit;
   line-height: 1.55;
   white-space: pre-wrap;
@@ -880,7 +892,8 @@
 }
 #tape-symbols mark {
   background: var(--accent-primary);
-  color: white;
+  color: var(--accent-primary-fg);
+  border-radius: 3px;
 }
 .tape-readout {
   display: grid;

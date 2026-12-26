@@ -824,10 +824,31 @@
     });
   }
 
+  const MODAL_DIALOG_IDS = ['confirm-dialog', 'replay', 'plan-detail', 'sw-outcome', 'nectere-transcript-dialog'];
+
+  function isDialogElOpen(dlg) {
+    if (!dlg || dlg.isConnected === false) return false;
+    if (dlg.open) return true;
+    const openAttr = typeof dlg.getAttribute === 'function' ? dlg.getAttribute('open') : null;
+    return openAttr !== null && openAttr !== undefined;
+  }
+
+  function hasOpenDialog() {
+    for (let i = 0; i < MODAL_DIALOG_IDS.length; i += 1) {
+      if (isDialogElOpen(qs(MODAL_DIALOG_IDS[i]))) return true;
+    }
+    if (typeof document !== 'undefined' && typeof document.querySelector === 'function') {
+      try {
+        if (isDialogElOpen(document.querySelector('dialog[open]'))) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
   function bindEscapeHandler(onDismissSurface) {
     document.addEventListener('keydown', (e) => {
       if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (qs('confirm-dialog')?.open || qs('replay')?.open) return;
+      if (hasOpenDialog()) return;
       if (hasOpenPopover()) {
         closeAllPopovers();
         return;
@@ -853,7 +874,7 @@
     formatBytesCompact, formatPeerDisplayName, computeFederationSummary, syncConnectionBanner,
     setAuthExpired, setOutage, renderFederationMesh, updateFreshnessUI, syncSheetBodyPadding,
     clampPopover, closeAllPopovers, bindPopovers, openConfirmDialog, bindConfirmDialog,
-    bindTablistKeyboard, bindEscapeHandler,
+    bindTablistKeyboard, hasOpenDialog, bindEscapeHandler,
     MODEL_ICON_PACK_KEY, MESH_PLACEMENT_POLICY_KEY, GRAPH_ORIENTATION_KEY, PROGRESS_STYLE_KEY,
     GRAPH_BG_TEXTURE_KEY, PLASMA_BRIGHTNESS_KEY, UI_SCALE_KEY,
     MIN_PLASMA_BRIGHTNESS, MAX_PLASMA_BRIGHTNESS, DEFAULT_PLASMA_BRIGHTNESS, DEFAULT_UI_SCALE,

@@ -1,8 +1,8 @@
 fari 4
 export stylesheet aurora
 
-# The host's variables remain intact when the user returns to Classic.
-rule "html[data-theme=aurora]"
+# Canonical Aurora palette, surface tokens, and backdrop contour rules.
+rule ":root, html[data-theme=aurora]"
   color_scheme = "dark"
   token fb_bg = "#0c0d16"
   token fb_content = "#10111c"
@@ -42,15 +42,15 @@ rule "html[data-theme=aurora]"
   token radius_lg = "calc(18px * var(--ui-scale))"
 end
 
-rule "html[data-theme=aurora] .graph-surface .living-grid-canvas"
+rule ".graph-surface .living-grid-canvas"
   opacity = "0.26"
 end
 
-rule "html[data-theme=aurora] .graph-surface[data-living-grid=off] .aurora-contours"
+rule ".graph-surface[data-living-grid=\"off\"] .aurora-contours"
   display = "none"
 end
 
-rule "html[data-theme=aurora] .aurora-contours"
+rule ".aurora-contours"
   display = "block"
   pointer_events = "none"
   position = "absolute"
@@ -61,93 +61,16 @@ rule "html[data-theme=aurora] .aurora-contours"
   opacity = "0.28"
 end
 
-rule "html[data-theme=aurora] .contour-dusk"
+rule ".contour-dusk"
   stop_color = "#9475ff"
 end
-rule "html[data-theme=aurora] .contour-mid"
+
+rule ".contour-mid"
   stop_color = "#7973ca"
   stop_opacity = "0.42"
 end
-rule "html[data-theme=aurora] .contour-dawn"
+
+rule ".contour-dawn"
   stop_color = "#50d4de"
-end
-
-rule "html[data-theme=aurora] .topic-title"
-  font_size = "calc(19px * var(--ui-scale))"
-  letter_spacing = "-0.035em"
-end
-
-rule "html[data-theme=aurora] .board-surface"
-  background = "var(--surface-content)"
-  border_color = "var(--line-card)"
-end
-
-rule "html[data-theme=aurora] .board-header-shell"
-  background = "var(--surface-bg)"
-  padding = "var(--sp-2) var(--sp-4) var(--sp-3)"
-  gap = "var(--sp-2)"
-end
-
-rule "html[data-theme=aurora] .board-subtab-row"
-  border_bottom = "0"
-end
-
-rule "html[data-theme=aurora] .popover"
-  background = "var(--surface-content)"
-  border_color = "var(--line)"
-  box_shadow = "0 12px 48px #0008"
-end
-
-rule "html[data-theme=aurora] .seg-btn.active"
-  background = "#30294c"
-  color = "#ded4ff"
-  border_color = "#594c88"
-end
-
-rule "html[data-theme=aurora] .board-metrics"
-  letter_spacing = "0.005em"
-end
-
-rule "html[data-theme=aurora] #sw-step-bar .board-step-bar"
-  gap = "var(--sp-1)"
-  background = "transparent"
-  border = "0"
-  border_radius = "0"
-  padding = "4px"
-  box_shadow = "none"
-end
-
-rule "html[data-theme=aurora] #sw-step-bar .board-step-seg"
-  border_radius = "var(--radius-pill)"
-end
-
-rule "html[data-theme=aurora] #sw-step-bar .board-step-seg.is-ok"
-  background = "var(--stripe-ok)"
-  box_shadow = "none"
-end
-
-rule "html[data-theme=aurora] #sw-step-bar .board-step-seg.is-wait"
-  background = "#343549"
-  box_shadow = "none"
-end
-
-rule "html[data-theme=aurora] #sw-step-bar.fari-steps .board-step-bar.style-breakout .board-step-seg.is-work"
-  background = "repeating-linear-gradient(-48deg, var(--stripe-active) 0 5px, #725abc 5px 9px)"
-  box_shadow = "none"
-end
-
-rule "html[data-theme=aurora] #sw-step-bar .board-step-seg.is-selected"
-  outline = "1px solid var(--ink-fg)"
-  outline_offset = "2px"
-end
-
-media "(max-width: 720px)"
-  rule "html[data-theme=aurora] .topic-title"
-    font_size = "var(--text-lg)"
-  end
-  rule "html[data-theme=aurora] .board-header-shell"
-    padding = "var(--sp-1) var(--sp-2) var(--sp-2)"
-    gap = "var(--sp-1)"
-  end
 end
 end

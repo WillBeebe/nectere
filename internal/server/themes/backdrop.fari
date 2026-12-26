@@ -1,6 +1,6 @@
 fari 4
 export stylesheet backdrop
-    rule "html[data-theme=aurora]"
+    rule ":root, html[data-theme=aurora]"
         token graph_kr_primary = "#34d399"
         token graph_kr_secondary = "#c084fc"
         token graph_kr_core = "#e6fbff"

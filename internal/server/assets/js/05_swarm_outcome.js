@@ -2590,7 +2590,7 @@ globalScope["__nectereSwarmOutcomePolicy"] = Object.freeze({
   const line = (key, value) => `<div class="work-row"><span>${esc(key)}</span><strong>${esc(value)}</strong></div>`;
   const btn = (label, action) => `<button type="button" class="btn-secondary btn-sm" data-work="${action}">${esc(label)}</button>`;
   const actionableKind = (kind) => P.is_actionable_kind(clampUtf8(String(kind ?? '').trim().toLowerCase(), 64));
-  const actionableCount = (o) => (Array.isArray(o?.attention) ? o.attention.filter((a) => actionableKind(a?.kind)).length : 0);
+  const actionableCount = (o) => (Array.isArray(o?.attention) ? o.attention.filter((a) => a && a.pending !== false && actionableKind(a?.kind)).length : 0);
   const displaySummary = (o) => {
     const raw = String(o?.summary || '');
     if (raw.length > 500 && (!raw.startsWith('Needs attention · ') || actionableCount(o))) return raw;
@@ -2810,7 +2810,11 @@ globalScope["__nectereSwarmOutcomePolicy"] = Object.freeze({
     const seq = ++sequence;
     const url = `/api/swarms/${encodeURIComponent(sw.swarm_id)}/routing`;
     panel.innerHTML = '<p>Checking the local catalog…</p>';
-    const [data, inventory] = await Promise.allSettled([N.api.fetch(url), N.api.fetch('/api/agents/inventory')]);
+    const remote = Boolean(C.isRemoteSwarm?.(sw));
+    const [data, inventory] = await Promise.allSettled([
+      N.api.fetch(url),
+      remote ? Promise.resolve(null) : N.api.fetch('/api/agents/inventory'),
+    ]);
     if (!opened || seq !== sequence || current !== sw.swarm_id) return;
     const view = data.value?.routing;
     const rows = view?.decisions || [];
@@ -2835,9 +2839,10 @@ globalScope["__nectereSwarmOutcomePolicy"] = Object.freeze({
           ${remObs > 0 ? `<button type="button" class="btn-secondary btn-sm" data-routing-more="observations">Show more (${remObs} remaining)</button>` : ''}
           <small>Local observations expire after seven days. A recommendation does not confirm a start.</small></details>` : '') +
         (view?.dropped ? `<small>${view.dropped} observations dropped or evicted</small>` : '') +
-        (Array.isArray(profiles) ? '<label class="work-search">Find a profile<input type="search" data-filter placeholder="Search by capability, role or ID"></label><div data-profiles></div>'
-          : '<p>No installed inventory was returned. Check the host plugin version.</p>');
-      if (Array.isArray(profiles) && !C.isRemoteSwarm?.(sw)) renderProfiles(panel, profiles, p => handoff(sw, p.id), P.routing_discuss_label(Boolean(N.api.isSidecarHosted?.())));
+        (remote ? '<p class="muted-text">Profile search and handoff are unavailable on remote swarms.</p>'
+          : (Array.isArray(profiles) ? '<label class="work-search">Find a profile<input type="search" data-filter placeholder="Search by capability, role or ID"></label><div data-profiles></div>'
+            : '<p>No installed inventory was returned. Check the host plugin version.</p>'));
+      if (!remote && Array.isArray(profiles)) renderProfiles(panel, profiles, p => handoff(sw, p.id), P.routing_discuss_label(Boolean(N.api.isSidecarHosted?.())));
     }
     panel.onclick = e => {
       const more = e.target.closest?.('[data-routing-more]')?.dataset?.routingMore;
@@ -2922,7 +2927,7 @@ globalScope["__nectereSwarmOutcomePolicy"] = Object.freeze({
         </details>` : ''}
       ${task ? btn(`Inspect ${task}`, 'task') : ''}
       ${decision ? `<div class="work-advice"><strong>${esc(decision.suggested_id || 'Profile unavailable')}</strong>
-        <p>${esc(decision.task)} · ${esc(decision.reason)}</p>${P.should_enable_suggest_decline(Boolean(decision.suggested_id), Boolean(sw.tasks?.[decision.task]?.required_agent))
+        <p>${esc(decision.task)} · ${esc(decision.reason)}</p>${!C.isRemoteSwarm?.(sw) && P.should_enable_suggest_decline(Boolean(decision.suggested_id), Boolean(sw.tasks?.[decision.task]?.required_agent))
           ? btn(P.routing_discuss_label(Boolean(N.api.isSidecarHosted?.())), 'suggest') + btn('Keep current team', 'decline') : ''}</div>` : ''}`;
     if (focus) Array.from(body.querySelectorAll('[data-work]')).find(b => b.dataset.work === focus)?.focus();
     body.onclick = async e => {
@@ -2943,7 +2948,10 @@ globalScope["__nectereSwarmOutcomePolicy"] = Object.freeze({
           qs('sw-outcome').close();
           C.selectAndFocusSwarmTask(sw, task);
           break;
-        case 'suggest': handoff(sw, decision.suggested_id); break;
+        case 'suggest':
+          if (C.isRemoteSwarm?.(sw)) return;
+          handoff(sw, decision.suggested_id);
+          break;
         case 'decline': {
           if (C.isRemoteSwarm?.(sw)) return;
           target.disabled = true;

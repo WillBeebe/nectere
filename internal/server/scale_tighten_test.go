@@ -123,8 +123,8 @@ runPromise((async () => {
   const n2 = byName.get('t2_dep_upper');
   const n3 = byName.get('t3_dep_lower');
   assert(n2 && n2.depends_on.length === 1, 't2_dep_upper should resolve TaskID via Map');
-  assert(n2.depends_on[0] && n2.depends_on[0].name === 't1_seed', 'expected t1_seed dep, got ' + JSON.stringify(n2.depends_on));
-  assert(n3 && n3.depends_on.length === 1 && n3.depends_on[0].name === 't2_dep_upper', 'expected t2_dep_upper dep via lowercase task_id');
+  assert(n2.depends_on[0] === 't1_seed', 'expected t1_seed dep string, got ' + JSON.stringify(n2.depends_on));
+  assert(n3 && n3.depends_on.length === 1 && n3.depends_on[0] === 't2_dep_upper', 'expected t2_dep_upper dep string via lowercase task_id');
 
   // Verify buildFallbackWorkspaceGraph edges extracted dep names cleanly.
   assert(sw.edges.some((e) => e.from && e.from.name === 't1_seed' && e.to === 't2_dep_upper')

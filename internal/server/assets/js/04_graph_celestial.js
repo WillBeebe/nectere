@@ -1044,12 +1044,12 @@
     return out;
   }
 
-  function buildVoidGrad(ctx, s, isLight) {
+  function buildVoidGrad(ctx, s) {
     const c = s * 0.5;
     const vg = ctx.createRadialGradient(c, c, s * 0.05, c, c, s * 0.56);
-    vg.addColorStop(0, isLight ? '#101626' : '#0a0f1c');
-    vg.addColorStop(0.8, isLight ? '#090c14' : '#05070d');
-    vg.addColorStop(1, isLight ? '#060910' : '#04060b');
+    vg.addColorStop(0, '#0a0f1c');
+    vg.addColorStop(0.8, '#05070d');
+    vg.addColorStop(1, '#04060b');
     return vg;
   }
   function buildStarHaloGrad(ctx, glowCol, b) {
@@ -1176,11 +1176,11 @@
     ctx.restore();
   }
 
-  function drawDiffractionStar(ctx, cx, cy, r, spikes, rot, coreCol, glowCol, b, bKey, lBit) {
+  function drawDiffractionStar(ctx, cx, cy, r, spikes, rot, coreCol, glowCol, b, bKey) {
     ctx.save();
     ctx.translate(cx, cy);
     ctx.rotate(rot);
-    fillScaledRadial(ctx, `sh|${lBit}|${bKey}|${glowCol}`, 0, 0, r * 1.15, buildStarHaloGrad, glowCol, b);
+    fillScaledRadial(ctx, `sh|${bKey}|${glowCol}`, 0, 0, r * 1.15, buildStarHaloGrad, glowCol, b);
 
     ctx.globalCompositeOperation = 'lighter';
     const sg = getCtxGrad(ctx, 'sp', buildSpikeGrad);
@@ -1205,12 +1205,12 @@
     ctx.restore();
   }
 
-  function drawBoundedSolCorona(ctx, cx, cy, r, s, sKey, t, b, bKey, lBit) {
+  function drawBoundedSolCorona(ctx, cx, cy, r, s, sKey, t, b, bKey) {
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const cR = Math.min(r * 1.46, s * 0.458);
     const innerFrac = clamp((r * 0.76) / Math.max(0.001, cR), 0, 0.99);
-    fillScaledRadial(ctx, `sc|${lBit}|${bKey}|${Math.round(innerFrac * 20)}`, cx, cy, cR, buildSolCoronaGrad, innerFrac, b);
+    fillScaledRadial(ctx, `sc|${bKey}|${Math.round(innerFrac * 20)}`, cx, cy, cR, buildSolCoronaGrad, innerFrac, b);
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -1305,7 +1305,6 @@
 
     const b = clamp(Number(bright) > 0 ? Number(bright) : 1, 0.2, 2.0);
     const bKey = Math.round(b * 20);
-    const lBit = isLight ? 1 : 0;
     const sKey = Math.max(12, Math.round(s / 4) * 4);
     const c1 = liftRgbInto(tmpC1, pal[0], b);
     const c2 = liftRgbInto(tmpC2, pal[1], b);
@@ -1321,10 +1320,10 @@
     const pad = s * 0.035;
     ctx.save();
     roundRectPath(ctx, pad, pad, s - pad * 2, s - pad * 2, s * 0.20);
-    ctx.fillStyle = getCtxGrad(ctx, `v|${sKey}|${lBit}`, buildVoidGrad, sKey, isLight);
+    ctx.fillStyle = getCtxGrad(ctx, `v|${sKey}`, buildVoidGrad, sKey);
     ctx.fill();
     ctx.lineWidth = Math.max(0.75, s * 0.011);
-    ctx.strokeStyle = rgbA(c1, (isLight ? 0.30 : 0.20) * b);
+    ctx.strokeStyle = rgbA(c1, 0.20 * b);
     ctx.stroke();
     ctx.restore();
 
@@ -1355,7 +1354,7 @@
       drawOrbitHalf(ctx, cx, cy, orbitR, tiltX, tiltZ, c2, Math.max(0.5, s * 0.010), isTiny ? 0.18 : 0.24, false);
       if (tmpMoonPt.z < 0) drawTerraMiniMoon(ctx, s, orbitR, isTiny, tmpMoonPt);
 
-      fillScaledRadial(ctx, `th|${lBit}|${bKey}`, cx, cy, s * 0.455, buildTerraHaloGrad, b);
+      fillScaledRadial(ctx, `th|${bKey}`, cx, cy, s * 0.455, buildTerraHaloGrad, b);
       const terraCv = renderTerraBuf(st, tSphere, frameKey);
       if (terraCv) ctx.drawImage(terraCv, cx - baseR, cy - baseR, baseR * 2, baseR * 2);
       drawOrbitHalf(ctx, cx, cy, orbitR, tiltX, tiltZ, c2, Math.max(0.55, s * 0.011), isTiny ? 0.42 : 0.56, true);
@@ -1381,7 +1380,7 @@
         }
       }
 
-      drawBoundedSolCorona(ctx, cx, cy, baseR, s, sKey, tSphere, b, bKey, lBit);
+      drawBoundedSolCorona(ctx, cx, cy, baseR, s, sKey, tSphere, b, bKey);
       const solCv = renderSolBuf(st, tSphere, frameKey);
       if (solCv) ctx.drawImage(solCv, cx - baseR, cy - baseR, baseR * 2, baseR * 2);
       for (let i = startIdx; i < SOL_INNER_PLANETS.length; i += 1) {
@@ -1396,13 +1395,13 @@
       const baseR = s * 0.342;
       const bx = cx - s * 0.028;
       const by = cy + s * 0.028;
-      fillScaledRadial(ctx, `lh|${lBit}|${bKey}`, bx, by, s * 0.44, buildLunaHaloGrad, b);
+      fillScaledRadial(ctx, `lh|${bKey}`, bx, by, s * 0.44, buildLunaHaloGrad, b);
 
       // Live distant Earthrise tucked in the upper-right sky pocket.
       const ex = cx + s * 0.295;
       const ey = cy - s * 0.295;
       const er = Math.max(isTiny ? 1.9 : 2.2, s * 0.076);
-      fillScaledRadial(ctx, `eh|${lBit}|${bKey}`, ex, ey, er * 1.55, buildEarthriseHaloGrad, b);
+      fillScaledRadial(ctx, `eh|${bKey}`, ex, ey, er * 1.55, buildEarthriseHaloGrad, b);
       const terraCv = renderTerraBuf(st, tSphere, frameKey);
       if (terraCv) ctx.drawImage(terraCv, ex - er, ey - er, er * 2, er * 2);
 
@@ -1417,7 +1416,7 @@
         const gx = cx + item[0] * s + Math.sin(tSphere * 0.42 + i * 1.7) * s * 0.014;
         const gy = cy + item[1] * s + Math.cos(tSphere * 0.36 + i * 2.1) * s * 0.012;
         const grR = Math.min(item[2] * s, Math.max(s * 0.08, s * 0.462 - Math.hypot(gx - cx, gy - cy)));
-        fillScaledRadial(ctx, `an|${i}|${lBit}|${bKey}`, gx, gy, grR, buildNebulaGrad, item[3], item[4], b);
+        fillScaledRadial(ctx, `an|${i}|${bKey}`, gx, gy, grR, buildNebulaGrad, item[3], item[4], b);
       }
       ctx.restore();
 
@@ -1432,7 +1431,7 @@
           const sx = cx + xShift + item[0] * s * spread;
           const sy = cy + yShift + item[1] * s * spread;
           const vr = Math.min(s * 0.16 * item[2], Math.max(s * 0.05, s * 0.46 - Math.hypot(sx - cx, sy - cy)));
-          fillScaledRadial(ctx, `av|${lBit}|${bKey}`, sx, sy, vr, buildVeilGrad, b);
+          fillScaledRadial(ctx, `av|${bKey}`, sx, sy, vr, buildVeilGrad, b);
         }
         ctx.restore();
       }
@@ -1443,7 +1442,7 @@
         const sy = cy + yShift + item[1] * s * spread;
         const tw = 0.92 + 0.10 * Math.sin(tOrb * 2.4 + i * 1.3);
         const sr = s * (isTiny ? 0.145 : 0.128) * item[2] * tw;
-        drawDiffractionStar(ctx, sx, sy, sr, item[2] >= 1.0 ? 3 : 2, tOrb * 0.07 + i * 0.22, item[3], 'rgba(56,189,248,0.58)', b, bKey, lBit);
+        drawDiffractionStar(ctx, sx, sy, sr, item[2] >= 1.0 ? 3 : 2, tOrb * 0.07 + i * 0.22, item[3], 'rgba(56,189,248,0.58)', b, bKey);
       }
     }
 

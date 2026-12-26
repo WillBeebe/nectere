@@ -678,8 +678,8 @@
     if (!qs('sw-outcome')?.open) {
       if (typeof N.swarm?.onOutcomeClosed === 'function') {
         N.swarm.onOutcomeClosed();
-      } else if (typeof N.outcome?.onClosed === 'function') {
-        N.outcome.onClosed();
+      } else if (typeof N.outcome?.onOutcomeClosed === 'function') {
+        N.outcome.onOutcomeClosed();
       } else {
         const bodyEl = qs('sw-outcome-body');
         const routeEl = qs('sw-outcome-routing');
@@ -1077,6 +1077,7 @@
   if (deepLinkSubTab === 'board') switchSubTab('board');
   eventStream.start();
   N.swarm.refresh({ priority: 'high' }).then(() => {
+    if (!N.store) N.swarm?.renderChrome?.();
     void hydrateWorkspaceUrisFallback();
     if (detailTitles[deepLinkSubTab]) switchSubTab(deepLinkSubTab);
   });

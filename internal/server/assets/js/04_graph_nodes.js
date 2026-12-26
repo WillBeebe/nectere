@@ -41,26 +41,28 @@
   }
 
   const NODE_STATUS_COLORS = Object.freeze({
-    running: '#4f8cff',
-    waiting: '#38bdf8',
-    ok: '#22c55e',
-    blocked: '#f59e0b',
-    failed: '#ef4444',
-    waiting_hold: '#f59e0b',
+    running: '#ab98ff',
+    waiting: '#7cc4fa',
+    ok: '#5dd5b0',
+    blocked: '#ffc67c',
+    failed: '#ff8996',
+    waiting_hold: '#ffc67c',
+    sealed: '#c084fc',
     pending: '#64748b',
-    superseded: '#4b8a8e',
+    superseded: '#397c78',
     skipped: '#64748b',
     cancelled: '#64748b',
     bypassed: '#64748b',
   });
   const ACTIVITY_DOT_COLORS = Object.freeze({
-    running: '#4f8cff',
-    waiting: '#f59e0b',
-    ok: '#22c55e',
-    blocked: '#f59e0b',
-    waiting_hold: '#f59e0b',
-    failed: '#ef4444',
-    superseded: '#4b8a8e',
+    running: '#ab98ff',
+    waiting: '#7cc4fa',
+    ok: '#5dd5b0',
+    blocked: '#ffc67c',
+    waiting_hold: '#ffc67c',
+    failed: '#ff8996',
+    sealed: '#c084fc',
+    superseded: '#397c78',
     pending: '#64748b',
     skipped: '#64748b',
     cancelled: '#64748b',
@@ -203,19 +205,19 @@
     let hatchPatId = '';
     let chargeGradId = '';
     if (isBreakout && hasRun) {
-      const hex = elHex || '#4f8cff';
+      const hex = elHex || '#ab98ff';
       runGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-crun`, `crun-${cleanDefKey(hex)}`, 'linearGradient',
         { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#3b82f6' });
-          addSvg(g, 'stop', { offset: '62%', 'stop-color': '#4f8cff' });
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#725abc' });
+          addSvg(g, 'stop', { offset: '62%', 'stop-color': '#ab98ff' });
           addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
         });
     }
     if (hasOk && !isEq) {
-      const hex = elHex || '#22c55e';
+      const hex = elHex || '#5dd5b0';
       okGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-cok`, `cok-${cleanDefKey(hex)}`, 'linearGradient',
         { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#22c55e' });
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#5dd5b0' });
           addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
         });
     }
@@ -224,15 +226,15 @@
         class: 'node-crown-hatch-pat', width: 8, height: 8,
         patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
       }, (pat) => {
-        addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#1d4ed8' : '#2563eb' });
-        addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#3b82f6' : '#60a5fa' });
+        addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#584499' : '#725abc' });
+        addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#8b74e0' : '#ab98ff' });
       });
     }
     if (isCharge && hasRun) {
       chargeGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-cchg`, 'cchg', 'linearGradient',
         { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#4f8cff' });
-          addSvg(g, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#ab98ff' });
+          addSvg(g, 'stop', { offset: '100%', 'stop-color': '#7cc4fa' });
         });
     }
 
@@ -282,7 +284,7 @@
           addSvg(crownHost, 'rect', {
             class: 'node-crown-charge', x: Number((sx + 0.8).toFixed(2)), y: 1.3,
             width: Number(Math.max(4, (sw - 1.6) * 0.68).toFixed(2)), height: 3.4, rx: 1.4,
-            fill: chargeGradId ? `url(#${chargeGradId})` : '#60a5fa',
+            fill: chargeGradId ? `url(#${chargeGradId})` : '#ab98ff',
           });
         }
       }
@@ -540,18 +542,18 @@
         cp = addSvg(defs, 'clipPath', { id: clipId });
         addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
         const mg = addSvg(defs, 'radialGradient', { id: mistGradId, cx: '94%', cy: '30%', r: '64%' });
-        mistStop0 = addSvg(mg, 'stop', { offset: '0%', 'stop-color': '#f59e0b', 'stop-opacity': '0.24' });
-        addSvg(mg, 'stop', { offset: '74%', 'stop-color': '#f59e0b', 'stop-opacity': '0' });
+        mistStop0 = addSvg(mg, 'stop', { offset: '0%', 'stop-color': '#ffc67c', 'stop-opacity': '0.24' });
+        addSvg(mg, 'stop', { offset: '74%', 'stop-color': '#ffc67c', 'stop-opacity': '0' });
         const tg = addSvg(defs, 'linearGradient', { id: topGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
-        topStop0 = addSvg(tg, 'stop', { offset: '0%', 'stop-color': '#4f8cff', 'stop-opacity': '0.12' });
-        addSvg(tg, 'stop', { offset: '48%', 'stop-color': '#4f8cff', 'stop-opacity': '0' });
+        topStop0 = addSvg(tg, 'stop', { offset: '0%', 'stop-color': '#ab98ff', 'stop-opacity': '0.12' });
+        addSvg(tg, 'stop', { offset: '48%', 'stop-color': '#ab98ff', 'stop-opacity': '0' });
       }
 
       bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
       clipBodyEl = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${clipId})` });
       topWashEl = addSvg(clipBodyEl, 'rect', { class: 'node-top-wash', x: 0, y: 0, width: box.w, height: box.h, ...(topGradId ? { fill: `url(#${topGradId})` } : {}) });
       mistEl = addSvg(clipBodyEl, 'rect', { class: 'node-mist', x: 0, y: 0, width: box.w, height: box.h, ...(mistGradId ? { fill: `url(#${mistGradId})` } : {}) });
-      accentEl = addSvg(clipBodyEl, 'rect', { class: 'node-accent', x: 0, y: 6, width: 3, height: Math.max(10, box.h - 6), fill: '#4f8cff' });
+      accentEl = addSvg(clipBodyEl, 'rect', { class: 'node-accent', x: 0, y: 6, width: 3, height: Math.max(10, box.h - 6), fill: '#ab98ff' });
       crownEl = addSvg(clipBodyEl, 'g', { class: 'node-crown' });
       echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 12 });
     } else {
@@ -824,8 +826,8 @@
     if (isStudio) {
       addSvg(barG, 'rect', {
         class: 'dock-prog-rail', x: 0, y: 0, width: barW, height: 8, rx: 4,
-        fill: 'color-mix(in srgb, var(--surface-bg, #111318) 68%, var(--surface-content, #151820))',
-        stroke: 'var(--line, #2a303d)', 'stroke-width': 0.9,
+        fill: 'color-mix(in srgb, var(--surface-bg, #0c0d16) 68%, var(--surface-content, #10111c))',
+        stroke: 'var(--line, #32344c)', 'stroke-width': 0.9,
       });
     }
 
@@ -836,7 +838,7 @@
         patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
       }, (pat) => {
         addSvg(pat, 'rect', { width: 6, height: 6, fill: DOCK_PROG_COLORS.running });
-        addSvg(pat, 'rect', { width: 3, height: 6, fill: '#38bdf8' });
+        addSvg(pat, 'rect', { width: 3, height: 6, fill: '#7cc4fa' });
       });
     }
 
@@ -845,7 +847,7 @@
       chargeGradId = resolveDef(sharedDefs, ensureDefs, `dock-charge-${++dockClipSeq}`, 'dchg', 'linearGradient',
         { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (grad) => {
           addSvg(grad, 'stop', { offset: '0%', 'stop-color': DOCK_PROG_COLORS.running });
-          addSvg(grad, 'stop', { offset: '100%', 'stop-color': '#38bdf8' });
+          addSvg(grad, 'stop', { offset: '100%', 'stop-color': '#7cc4fa' });
         });
     }
 
@@ -878,7 +880,7 @@
             class: 'dock-prog-eq-bar', 'data-bar': bi, x: bx, y: by, width: mbW, height: bh, rx: 0.9,
           };
           if (b === 'running') {
-            if (bi === 1) attrs.fill = '#38bdf8';
+            if (bi === 1) attrs.fill = '#7cc4fa';
             attrs.style = `animation-delay:${((idx * 0.14) + bi * 0.16).toFixed(2)}s`;
           }
           addSvg(sg, 'rect', attrs);
@@ -894,13 +896,13 @@
         fill: DOCK_PROG_COLORS[b] || DOCK_PROG_COLORS.pending,
       };
       if (isBreakout && b === 'running') {
-        rectAttrs.fill = 'color-mix(in srgb, var(--accent-primary, #4f8cff) 28%, transparent)';
+        rectAttrs.fill = 'color-mix(in srgb, var(--accent-primary, #ab98ff) 28%, transparent)';
         rectAttrs.stroke = DOCK_PROG_COLORS.running;
         rectAttrs['stroke-width'] = 0.85;
       } else if (isHatch && b === 'running' && hatchPatId) {
         rectAttrs.fill = `url(#${hatchPatId})`;
       } else if (isCharge && b === 'running') {
-        rectAttrs.fill = 'color-mix(in srgb, var(--accent-primary, #4f8cff) 20%, transparent)';
+        rectAttrs.fill = 'color-mix(in srgb, var(--accent-primary, #ab98ff) 20%, transparent)';
         rectAttrs.stroke = DOCK_PROG_COLORS.running;
         rectAttrs['stroke-width'] = 0.85;
       }
@@ -913,7 +915,7 @@
         const travel = Math.max(0, Number((sw - padBall * 2).toFixed(2)));
         const cx = Number((travel > 0 ? sx + padBall : sx + sw / 2).toFixed(2));
         addSvg(barG, 'circle', {
-          class: 'dock-prog-ball', cx, cy: 4, r: Number(r.toFixed(2)), fill: '#38bdf8',
+          class: 'dock-prog-ball', cx, cy: 4, r: Number(r.toFixed(2)), fill: '#7cc4fa',
           style: `--dock-ball-dx:${travel}px;animation-delay:${delay}`,
         });
       } else if (isCharge && b === 'running' && sw > 3) {
@@ -921,14 +923,14 @@
         addSvg(barG, 'rect', {
           class: 'dock-prog-charge-fill', x: Number((sx + 0.8).toFixed(2)), y: 2.2,
           width: fillW, height: 3.6, rx: 1,
-          fill: chargeGradId ? `url(#${chargeGradId})` : '#38bdf8',
+          fill: chargeGradId ? `url(#${chargeGradId})` : '#7cc4fa',
           style: `animation-delay:${delay}`,
         });
       } else if (isStudio && b === 'running' && sw > 4) {
         addSvg(barG, 'rect', {
           class: 'dock-prog-sheen', x: Number((sx + 0.8).toFixed(2)), y: 2.4,
           width: Number(Math.max(2, sw * 0.42).toFixed(2)), height: 3.2, rx: 1.5,
-          fill: '#38bdf8', opacity: 0.55, style: `animation-delay:${delay}`,
+          fill: '#7cc4fa', opacity: 0.55, style: `animation-delay:${delay}`,
         });
       }
     });
@@ -987,7 +989,7 @@
       ['rect', { class: 'dock-task-accent', x: 0, y: 0, width: 3.5, height: DOCK.TASK_H, 'clip-path': `url(#${clipId})` }],
     ]);
     const gHost = addSvg(tg, 'g', {
-      class: 'dock-task-glyph', transform: 'translate(10,9)', style: `color:${DOCK_GLYPH_COLORS[t.bucket] || 'var(--ink-muted)'}`,
+      class: 'dock-task-glyph', transform: 'translate(10,9)', style: `color:${DOCK_GLYPH_COLORS[effBucket] || 'var(--ink-muted)'}`,
     });
     const glyphId = glyphIdForNode(effBucket);
     populateGlyphHost(gHost, glyphId);
@@ -1234,7 +1236,7 @@
       p.el.setAttribute('class', `dock-task is-dense${lbl.dockGhost ? ' is-ghost' : ''}${lbl.dockHold ? ' is-hold' : ''}`);
       p.el.setAttribute('data-bucket', lbl.effBucket);
       p.el.setAttribute('data-ghost', lbl.dockGhost ? 'true' : 'false');
-      p.gHost.setAttribute('style', `color:${DOCK_GLYPH_COLORS[t.bucket] || 'var(--ink-muted)'}`);
+      p.gHost.setAttribute('style', `color:${DOCK_GLYPH_COLORS[lbl.effBucket] || 'var(--ink-muted)'}`);
       const nextGlyph = glyphIdForNode(lbl.effBucket);
       if (nextGlyph !== p.glyphId) {
         p.glyphId = nextGlyph;
@@ -1410,28 +1412,7 @@
     return g;
   }
   function ensureGraphHoverStyles() {
-    if (typeof document === 'undefined' || !document.head || !document.getElementById) return;
-    if (document.getElementById('nectere-graph-hover-css')) return;
-    const s = document.createElement('style');
-    s.id = 'nectere-graph-hover-css';
-    s.textContent = [
-      'svg[data-hovering="true"]:not([data-selected="true"]) .g-node:not([data-hover="true"]),',
-      'svg[data-hovering="true"]:not([data-selected="true"]) .g-dock:not([data-hover="true"]),',
-      'svg[data-hovering="true"]:not([data-selected="true"]) .g-edge:not([data-hover="true"]){opacity:.42}',
-      'svg[data-hovering="true"]:not([data-selected="true"]) .g-node[data-hover="true"],',
-      'svg[data-hovering="true"]:not([data-selected="true"]) .g-dock[data-hover="true"],',
-      'svg[data-hovering="true"]:not([data-selected="true"]) .g-edge[data-hover="true"]{opacity:1}',
-      '.g-node[data-hover="true"] .node-bg{stroke:var(--accent-primary)}',
-      '.g-node .node-hop{pointer-events:none}',
-      '.g-node[data-has-hop="true"]:not([data-has-model-badge="true"])[data-hover="true"] .node-hop,',
-      '.g-node[data-has-hop="true"][data-hop-always="true"] .node-hop{opacity:1;pointer-events:auto}',
-      '.g-node[data-has-hop="true"][data-hover="true"]:not([data-hop-always="true"]) .node-token{opacity:0}',
-      '.g-edge[data-hover="true"] path:not(.edge-halo){stroke:var(--ink-fg);stroke-opacity:.78;stroke-width:1.6}',
-      '.edge-label-group[data-hover="true"]{opacity:1}',
-      '.g-node.is-proxy .node-proxy-title{font-size:12px;pointer-events:none}',
-      '.g-node.is-proxy .node-proxy-stripe{pointer-events:none}',
-    ].join('');
-    document.head.appendChild(s);
+    // Graph hover and dimming rules live in internal/server/styles/08_graph.fari.
   }
 
 

@@ -663,7 +663,7 @@
       scene: {
         kind: 'workspace', width, height, nodes, edges, pos,
         orientation: layout === 'metro' ? 'TD' : 'LR',
-        theme: root.document?.documentElement?.getAttribute?.('data-theme') === 'light' ? 'light' : 'dark',
+        theme: 'dark',
         livingGridOn: N.livingGrid?.getTheme?.() !== 'off',
       },
       width,
@@ -685,7 +685,7 @@
     const swarmParts = model.swarms.map((sw) => {
       const nodeSig = (sw.nodes || []).map((n) => [n.name, n.wave, (n.depends_on || []).join(',')].join(F)).join(';');
       const edgeSig = (sw.edges || []).map((e) => `${e.from}>${e.to}`).join(';');
-      return [sw.swarm_id, sw.parent_swarm_id, sw.branch, sw.isolated_worktree ? 1 : 0, sw.element_key, sw.element?.id || '', nodeSig, edgeSig].join(F);
+      return [sw.swarm_id, sw.parent_swarm_id, sw.branch, sw.isolated_worktree ? 1 : 0, sw.element_key, sw.element?.key || '', nodeSig, edgeSig].join(F);
     }).join(R);
     const lnkTopo = model.links.map((l) => `${l.from}>${l.to}:${l.kind}`).join(';');
     if (useCanvas) {
@@ -704,7 +704,7 @@
         sw.swarm_id, sw.parent_swarm_id, sw.title, sw.goal, sw.status, sw.branch,
         sw.isolated_worktree ? 1 : 0, sw.active_agents, sw.total_agents,
         sw.effective_pct, sw.done_tasks, sw.total_tasks, sw.total_tokens,
-        sw.dominant_model, sw.element_key, sw.element?.id || '', nodeSig, edgeSig,
+        sw.dominant_model, sw.element_key, sw.element?.key || '', nodeSig, edgeSig,
       ].join(F);
     }).join(R);
     return [layout, Math.round(rectW), waveOffset, useCanvas ? 1 : 0, model.wsKey, model.repoName, model.branch, model.headSha, model.dirtyUnmerged ? 1 : 0, swarmParts, ...computeModelTailSigs(model, F, R)].join('||');
@@ -794,7 +794,7 @@
         width: rect.width,
         height: rect.height,
         selectedKey: mount.focusId,
-        theme: root.document?.documentElement?.getAttribute?.('data-theme') === 'light' ? 'light' : 'dark',
+        theme: 'dark',
         livingGridOn: N.livingGrid?.getTheme?.() !== 'off',
       });
     }
@@ -1162,7 +1162,8 @@
         h.overlapEl.textContent = ovTxt;
       }
     } else if (h.overlapEl) {
-      h.overlapEl.remove?.() || h.stats.removeChild?.(h.overlapEl);
+      if (typeof h.overlapEl.remove === 'function') h.overlapEl.remove();
+      else if (h.overlapEl.parentNode === h.stats || h.overlapEl.parentNode === undefined) h.stats.removeChild?.(h.overlapEl);
       h.overlapEl = null;
     }
 
@@ -1172,7 +1173,8 @@
         h.stats.insertBefore(h.dirtyEl, h.layoutEl);
       }
     } else if (h.dirtyEl) {
-      h.dirtyEl.remove?.() || h.stats.removeChild?.(h.dirtyEl);
+      if (typeof h.dirtyEl.remove === 'function') h.dirtyEl.remove();
+      else if (h.dirtyEl.parentNode === h.stats || h.dirtyEl.parentNode === undefined) h.stats.removeChild?.(h.dirtyEl);
       h.dirtyEl = null;
     }
   }

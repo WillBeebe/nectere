@@ -202,8 +202,7 @@
   ],
   "control_plans": {
     "member_filter": "member_filter",
-    "style_picker": "style_picker",
-    "theme_picker": "theme_picker"
+    "style_picker": "style_picker"
   },
   "task_links_surface": "task_links",
   "http_plans": [
@@ -249,6 +248,8 @@
     "internal/server/styles/12_tones.fari",
     "internal/server/styles/13_responsive.fari",
     "internal/server/styles/14_scale.fari",
+    "internal/server/styles/15_decision_cards.fari",
+    "internal/server/styles/16_transcript.fari",
     "internal/server/styles/plan/plan.fari"
   ],
   "shared_stylesheets": [
@@ -856,7 +857,7 @@
       "abi": "fari.html/2",
       "contract_sha256": "0243bd7233fec567ee1ad5279ce686f8f63603a5990d04ff798c6e75f0432ee4",
       "source_sha256": "bb3dd66eaa272e268fa38c3419efa6c36d44e8f614ee5e86914e50d2c83fde28",
-      "role": "control"
+      "role": "server"
     },
     {
       "name": "voice_hud",

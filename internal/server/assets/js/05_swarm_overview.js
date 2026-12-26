@@ -161,7 +161,7 @@
   }
 
   const RING_TONE_COLORS = {
-    ok: '#22c55e', info: '#4f8cff', warn: '#f59e0b', err: '#ef4444', muted: 'var(--ink-muted)',
+    ok: 'var(--stripe-ok)', info: 'var(--stripe-active)', warn: 'var(--stripe-warn)', err: 'var(--stripe-err)', muted: 'var(--ink-muted)',
   };
   function swarmProgressRingHtml(pct, size = 26, tone = 'ok', titleOverride = '') {
     const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
@@ -296,7 +296,7 @@
         const t = tasksObj[name];
         return {
           name, label: humanizeTaskTitle(name), status: t?.status || 'pending', assignee: t?.assignee || '', host: t?.host || '',
-          wave: 0, depends_on: taskUpstreamDeps(t, taskById), generation: t?.generation || 1,
+          wave: 0, depends_on: taskUpstreamDeps(t, taskById).map((d) => (d && typeof d === 'object' ? (d.name || d.task_name || '') : String(d ?? ''))).filter(Boolean), generation: t?.generation || 1,
           owned_paths: Array.isArray(t?.owned_paths) ? t.owned_paths : [],
         };
       }) : [];

@@ -856,8 +856,8 @@ for (const skin of ['breakout', 'studio', 'pulse', 'equalizer', 'hatch', 'charge
   assert(swHtml.includes('board-step-bar is-mini style-' + skin), 'switcher renders skin ' + skin);
   assert(swHtml.includes('is-failed') && swHtml.includes('is-issue') && !swHtml.includes('is-skipped'), 'switcher renders failed & blocked segments and omits ghost skipped segments for ' + skin);
   if (skin === 'equalizer') assert(swHtml.includes('is-ok"><span class="ps-eq-p3"'), 'completed/paused equalizer bars still render stacked eq bars');
-  assert(swHtml.includes('pill-err') && swHtml.includes('1 fail') && swHtml.includes('#ef4444'), 'switcher error ring & pill');
-  assert(swHtml.includes('pill-warn') && swHtml.includes('1 block') && swHtml.includes('#f59e0b'), 'switcher warn ring & pill');
+  assert(swHtml.includes('pill-err') && swHtml.includes('1 fail') && swHtml.includes('stroke="var(--stripe-err)"'), 'switcher error ring & pill');
+  assert(swHtml.includes('pill-warn') && swHtml.includes('1 block') && swHtml.includes('stroke="var(--stripe-warn)"'), 'switcher warn ring & pill');
   assert(swHtml.includes('pill-ok') && swHtml.includes('100%'), 'switcher done pill');
   assert(domIds['sw-step-bar'].classList.contains('style-' + skin), 'hero step bar renders skin ' + skin);
 }
@@ -1164,9 +1164,30 @@ tasks13.t_act_9.status = 'accepted';
 tasks13.t_act_10.status = 'accepted';
 N.swarm.renderChrome();
 assert(domIds['sw-summary-text'].innerHTML.includes('10/10 · 3 skipped') && domIds['sw-summary-text'].innerHTML.includes('100%'), '100% effective completion text');
-assert(domIds['swarm-status-glyph'].innerHTML.includes('#22c55e'), 'hero ring turns 100% green (#22c55e)');
+assert(domIds['swarm-status-glyph'].innerHTML.includes('stroke="var(--stripe-ok)"'), 'hero ring turns 100% Aurora ok (var(--stripe-ok))');
 assert(domIds['sw-step-bar'].getAttribute('aria-valuenow') === '100', 'step bar reaches 100%');
 assert(domIds['sw-step-bar'].querySelectorAll('.is-ok').length === 10 && !domIds['sw-step-bar'].innerHTML.includes('is-skipped'), 'all 10 step segments green with 0 ghost segments');
+// 1d. Cancelled swarm with failed tasks renders muted ring & pill-cancelled in both hero and switcher.
+const prevSwarmStatus = sw.status;
+const prevSwarmList = N.state.swarms;
+const prevTask9Status = tasks13.t_act_9.status;
+sw.status = 'cancelled';
+tasks13.t_act_9.status = 'failed';
+N.state.swarms = [{
+  swarm_id: sw.swarm_id, title: sw.title, status: 'cancelled',
+  task_count: 10, accepted_tasks: 8, active_tasks: 0, blocked_tasks: 0, failed_tasks: 1,
+  member_count: 1, task_buckets: ['ok', 'failed'],
+}];
+N.swarm.renderChrome();
+assert(domIds['swarm-status-glyph'].innerHTML.includes('stroke="var(--ink-muted)"') && !domIds['swarm-status-glyph'].innerHTML.includes('var(--stripe-err)'), 'cancelled+failed hero ring uses muted tone');
+domIds['swarm-switcher-popover'].classList.remove('hidden');
+N.state.switcherFilter = 'all';
+N.swarm.renderSwitcherList();
+const cancelHtml = domIds['swarm-switcher-list'].innerHTML;
+assert(cancelHtml.includes('pill-cancelled') && cancelHtml.includes('stroke="var(--ink-muted)"') && !cancelHtml.includes('stroke="var(--stripe-err)"'), 'cancelled+failed switcher card uses muted ring and pill-cancelled');
+sw.status = prevSwarmStatus;
+tasks13.t_act_9.status = prevTask9Status;
+N.state.swarms = prevSwarmList;
 tasks13.t_act_9.status = 'active';
 tasks13.t_act_10.status = 'reported';
 

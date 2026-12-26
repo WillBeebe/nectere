@@ -38,9 +38,11 @@ for (const [name, {elKey}] of Object.entries(LA_THEMES)) {
   }
 }
 assert.strictEqual(resolve('off'),null);
-const auroraCore = resolve('krypton')[2].join(',');
-html.dataset.theme='classic'; const before=reads; const classicCore=resolve('krypton')[2].join(',');
-assert.strictEqual(reads,before); assert.notStrictEqual(auroraCore,classicCore); assert.strictEqual(resolve('off'),null);
+const before=reads;
+const auroraCore=resolve('krypton')[2].join(',');
+assert(reads > before, 'Aurora spectrum samples computed CSS tokens');
+assert(auroraCore.length > 0, 'Aurora krypton core resolved');
+assert.strictEqual(resolve('off'),null);
 `
 	cmd := exec.Command(node, "-e", script)
 	if output, err := cmd.CombinedOutput(); err != nil {

@@ -34,34 +34,28 @@
     skipped: 7,
     cancelled: 7,
     bypassed: 7,
+    sealed: 8,
   });
 
   const STATUS_COLOR = [
     '#64748b', // 0 pending
-    '#22c55e', // 1 ok
-    '#4f8cff', // 2 running
-    '#38bdf8', // 3 waiting
-    '#f59e0b', // 4 blocked / hold
-    '#ef4444', // 5 failed
-    '#4b8a8e', // 6 superseded
+    '#5dd5b0', // 1 ok
+    '#ab98ff', // 2 running
+    '#7cc4fa', // 3 waiting
+    '#ffc67c', // 4 blocked / hold
+    '#ff8996', // 5 failed
+    '#397c78', // 6 superseded
     '#64748b', // 7 ghost
+    '#c084fc', // 8 sealed
   ];
 
   const EDGE_COLOR_DARK = [
-    'rgba(226,232,240,0.48)', // 0 normal
-    '#38bdf8',                // 1 feeding / bus
-    '#ef4444',                // 2 issue
-    '#f59e0b',                // 3 blocked / overlap
-    '#a78bfa',                // 4 lineage / recovery
-    'rgba(148,163,184,0.28)', // 5 bypassed / ghost
-  ];
-  const EDGE_COLOR_LIGHT = [
-    'rgba(30,41,59,0.42)',    // 0 normal
-    '#0284c7',                // 1 feeding / bus
-    '#dc2626',                // 2 issue
-    '#d97706',                // 3 blocked / overlap
-    '#7c3aed',                // 4 lineage / recovery
-    'rgba(100,116,139,0.32)', // 5 bypassed / ghost
+    'rgba(199,201,220,0.48)', // 0 normal
+    '#7cc4fa',                // 1 feeding / bus
+    '#ff8996',                // 2 issue
+    '#ffc67c',                // 3 blocked / overlap
+    '#ab98ff',                // 4 lineage / recovery
+    'rgba(160,164,189,0.28)', // 5 bypassed / ghost
   ];
 
   function zeroCanvas(cv) {
@@ -196,7 +190,6 @@
     let destroyed = false;
     let active = false;
     let sceneKind = 'dag';
-    let isLight = false;
     let livingGridOn = false;
     let palette = null;
     let selectedKey = '';
@@ -343,7 +336,8 @@
       const kindCode = nd.shape === 'cluster' ? 1 : nd.shape === 'hex' ? 2 : (sceneKind === 'workspace' ? 3 : 0);
       const denseBit = nd.dense ? 64 : 0;
       const ghostBit = (sc === 6 || sc === 7) ? 128 : 0;
-      nodeFlags[outIdx] = (sc & 7) | ((kindCode & 3) << 4) | denseBit | ghostBit;
+      // Bit layout (Uint8): 0..3 status code (0..15), 4..5 kind (0..3), 6 dense, 7 ghost.
+      nodeFlags[outIdx] = (sc & 15) | ((kindCode & 3) << 4) | denseBit | ghostBit;
       nodeProg[outIdx] = Math.max(0, Math.min(100, Math.round(Number(nd.progress) || 0)));
       nodeKeys[outIdx] = String(nd.key);
       nodeTitles[outIdx] = String(nd.title || nd.label || nd.id || nd.key);
@@ -366,7 +360,7 @@
         else if (db === 5) ec = 2;
         else if (db === 4) ec = 3;
         else if (e.kind === 'superseded' || e.isRecovery) { ec = 4; dashed = 16; }
-        else if (db >= 6 || sb >= 6) { ec = 5; dashed = 16; }
+        else if (db === 6 || db === 7 || sb === 6 || sb === 7) { ec = 5; dashed = 16; }
         if (e.kind === 'dispatch' || e.kind === 'origin') dashed = 16;
       }
       return (ec & 7) | dashed | 32;
@@ -379,7 +373,6 @@
         return;
       }
       sceneKind = scene.kind === 'workspace' ? 'workspace' : 'dag';
-      isLight = scene.theme === 'light';
       livingGridOn = Boolean(scene.livingGridOn);
       palette = scene.palette || null;
       selectedKey = String(scene.selectedKey || '');
@@ -514,7 +507,6 @@
         setScene(scene);
         return true;
       }
-      if (scene.theme !== undefined) isLight = scene.theme === 'light';
       if (scene.livingGridOn !== undefined) livingGridOn = Boolean(scene.livingGridOn);
       if (scene.palette !== undefined) palette = scene.palette || null;
       if (scene.selectedKey !== undefined) selectedKey = String(scene.selectedKey || '');
@@ -627,7 +619,6 @@
       if (w < 1 || h < 1) return;
       resize(w, h, vp.dpr);
       if (!canvas.width || !canvas.height) return;
-      if (vp.theme !== undefined) isLight = vp.theme === 'light';
       if (vp.livingGridOn !== undefined) livingGridOn = Boolean(vp.livingGridOn);
       if (vp.selectedKey !== undefined) selectedKey = String(vp.selectedKey || '');
       if (vp.hoveredKey !== undefined) hoveredKey = String(vp.hoveredKey || '');
@@ -649,12 +640,12 @@
       const vx1 = (w - tx) / k + 32;
       const vy1 = (h - ty) / k + 32;
 
-      const surfaceBg = palette?.surfaceBg || (isLight ? '#f4f6f9' : '#0f131a');
-      const cardBg = palette?.cardBg || (isLight ? 'rgba(255,255,255,0.96)' : 'rgba(22,27,36,0.94)');
-      const cardBorder = palette?.cardBorder || (isLight ? 'rgba(15,23,42,0.16)' : 'rgba(148,163,184,0.24)');
-      const inkFg = palette?.inkFg || (isLight ? '#0f172a' : '#e6edf3');
-      const mutedFg = palette?.mutedFg || (isLight ? '#475569' : '#94a3b8');
-      const edgeColors = isLight ? EDGE_COLOR_LIGHT : EDGE_COLOR_DARK;
+      const surfaceBg = palette?.surfaceBg || '#0c0d16';
+      const cardBg = palette?.cardBg || 'rgba(24,26,42,0.94)';
+      const cardBorder = palette?.cardBorder || '#32344c';
+      const inkFg = palette?.inkFg || '#f2f2fc';
+      const mutedFg = palette?.mutedFg || '#a0a4bd';
+      const edgeColors = EDGE_COLOR_DARK;
 
       // 1. Zero-filter 2-pass contrast stroke halo + foreground edges
       if (edgeCount > 0) {
@@ -783,7 +774,7 @@
         const nw = nodeRects[o + 2];
         const nh = nodeRects[o + 3];
         const fl = nodeFlags[i];
-        const sc = fl & 7;
+        const sc = fl & 15;
         const kindCode = (fl >> 4) & 3;
         const isGhost = Boolean(fl & 128);
         const accent = nodeColors[i] || STATUS_COLOR[sc] || STATUS_COLOR[0];
@@ -797,7 +788,7 @@
         ctx.fillStyle = cardBg;
         ctx.fill();
         ctx.lineWidth = (isSel || isHov || isFoc) ? 2 : 1;
-        ctx.strokeStyle = isSel ? accent : (isHov || isFoc) ? '#4f8cff' : cardBorder;
+        ctx.strokeStyle = isSel ? accent : (isHov || isFoc) ? '#ab98ff' : cardBorder;
         ctx.stroke();
 
         // Status / element stripe
@@ -1096,13 +1087,13 @@
       scene = factory({ container: viewport.parentElement || viewport, viewport, className: 'dag-canvas-layer', maxDpr: 1.5 });
       return scene;
     };
-    const isLight = () => Boolean(typeof G.isLightMode === 'function' && G.isLightMode());
     let auroraPalette;
     function palette() {
       const html = root.document?.documentElement;
-      if (html?.getAttribute?.('data-theme') !== 'aurora' || !root.getComputedStyle) return null;
+      if (!html || typeof root.getComputedStyle !== 'function') return null;
       if (!auroraPalette) {
         const styles = root.getComputedStyle(html);
+        if (typeof styles?.getPropertyValue !== 'function') return null;
         const color = key => styles.getPropertyValue('--fb-' + key).trim();
         auroraPalette = {surfaceBg:color('bg'), cardBg:color('card'), cardBorder:color('border'),
           inkFg:color('fg'), mutedFg:color('muted-fg')};
@@ -1111,10 +1102,10 @@
     }
     return {
       ensureSupported: () => Boolean(ensure()?.isSupported),
-      setScene(payload) { ensure()?.setScene({ kind: 'dag', theme: isLight() ? 'light' : 'dark', palette: palette(), ...payload }); },
-      updateVisuals(payload) { return ensure()?.updateVisuals?.({ kind: 'dag', theme: isLight() ? 'light' : 'dark', palette: palette(), ...payload }) ?? false; },
-      render(vp) { scene?.isSupported && scene.render({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp }); },
-      requestDraw(vp) { scene?.isSupported && (scene.requestDraw ? scene.requestDraw({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp }) : scene.render({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: isLight() ? 'light' : 'dark', ...vp })); },
+      setScene(payload) { ensure()?.setScene({ kind: 'dag', theme: 'dark', palette: palette(), ...payload }); },
+      updateVisuals(payload) { return ensure()?.updateVisuals?.({ kind: 'dag', theme: 'dark', palette: palette(), ...payload }) ?? false; },
+      render(vp) { scene?.isSupported && scene.render({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: 'dark', ...vp }); },
+      requestDraw(vp) { scene?.isSupported && (scene.requestDraw ? scene.requestDraw({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: 'dark', ...vp }) : scene.render({ scrollLeft: viewport.scrollLeft || 0, scrollTop: viewport.scrollTop || 0, theme: 'dark', ...vp })); },
       hitTest(clientX, clientY, offL, offT, k) {
         if (!scene?.isSupported) return null;
         const r = viewport.getBoundingClientRect();

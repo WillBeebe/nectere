@@ -125,7 +125,7 @@ rule "body, .btn-icon, select, input[type=\"text\"], input[type=\"search\"], tex
   font_size = "var(--text-base)"
 end
 
-rule ".seg-btn, .freshness-btn, .mesh-badge, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-sep, .tree-toggle, .tree-branch-mark, .btn-ghost, .mesh-peer-id, .legend-popover, .popover-head, .menu-prefs-label, .loading-state, .empty-hint, .q-pager-meta, .q-dot, .q-hint, .q-num, .subtab, .count-tag, .goal-caption, .goal-constraints, .summary-meta, .token-chip, .token-th, .inspector-callout.info-bypassed, .kv-k, .sub-heading, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-time, .member-role, .member-sub-line, .disclosure-summary, .event-detail, .modal-body, .peer-card-meta, .peers-none-inline, .peers-section-label"
+rule ".freshness-btn, .mesh-badge, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-sep, .tree-toggle, .tree-branch-mark, .btn-ghost, .mesh-peer-id, .legend-popover, .popover-head, .menu-prefs-label, .loading-state, .empty-hint, .q-pager-meta, .q-dot, .q-hint, .q-num, .subtab, .count-tag, .goal-caption, .goal-constraints, .summary-meta, .token-chip, .token-th, .inspector-callout.info-bypassed, .kv-k, .sub-heading, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-time, .member-role, .member-sub-line, .disclosure-summary, .event-detail, .modal-body, .peer-card-meta, .peers-none-inline, .peers-section-label"
   color = "var(--ink-muted)"
 end
 
@@ -133,11 +133,11 @@ rule ".title-switcher, .mesh-summary-head, .mesh-peer-label, .crumb-current, .bl
   color = "var(--ink-fg)"
 end
 
-rule ".seg-btn, .btn-link, .menu-item, .q-opt, .subtab, .goal-caption, .member-toggle"
+rule ".btn-link, .menu-item, .q-opt, .subtab, .goal-caption, .member-toggle"
   border = "none"
 end
 
-rule ".seg-btn, .freshness-btn, .btn-ghost, .btn-link, .compact-search, .title-switcher, .goal-inline-btn, .tree-toggle, .menu-item, .q-opt, .q-indicator, .subtab, .goal-caption, .gc-btn, .member-toggle"
+rule ".freshness-btn, .btn-ghost, .btn-link, .compact-search, .title-switcher, .goal-inline-btn, .tree-toggle, .menu-item, .q-opt, .q-indicator, .subtab, .goal-caption, .gc-btn, .member-toggle"
   background = "transparent"
 end
 
@@ -145,11 +145,11 @@ rule ".freshness-btn"
   background = "var(--surface-content)"
 end
 
-rule ".segmented, .mesh-badge, .btn-secondary, select, input[type=\"text\"], input[type=\"search\"], textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill"
+rule ".mesh-badge, .btn-secondary, select, input[type=\"text\"], input[type=\"search\"], textarea, .crumb-btn, .inline-banner, .token-chip, .path-chip, .pill"
   background = "var(--surface-secondary)"
 end
 
-rule ".popover, .q-dot, .q-list, .q-other-input, .q-free-input, .blocker-controls input[type=\"text\"], .inspector-surface, .dock-stack-layer, .dock-card-bg, .dock-task .dock-task-bg, .dock-task.is-dense .dock-task-bg, .model-select, .modal-dialog, .toast, .peer-card, .peers-select, .peers-input"
+rule ".q-dot, .q-list, .q-other-input, .q-free-input, .blocker-controls input[type=\"text\"], .inspector-surface, .dock-stack-layer, .dock-card-bg, .dock-task .dock-task-bg, .dock-task.is-dense .dock-task-bg, .model-select, .modal-dialog, .toast, .peer-card, .peers-select, .peers-input"
   background = "var(--surface-card)"
 end
 
@@ -161,11 +161,11 @@ rule ".mesh-section, .popover-foot, .menu-prefs-group, .token-table, .disclosure
   border_top = "1px solid var(--line)"
 end
 
-rule ".segmented, button, select, input[type=\"text\"], input[type=\"search\"], textarea, .compact-search, .title-switcher, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .graph-controls, .peers-overlap-item, .peers-event, .peers-select, .peers-input"
+rule "button, select, input[type=\"text\"], input[type=\"search\"], textarea, .compact-search, .title-switcher, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .graph-controls, .peers-overlap-item, .peers-event, .peers-select, .peers-input"
   border_radius = "var(--radius-sm)"
 end
 
-rule ".seg-btn, .crumb-btn, .tree-toggle, .menu-item, .path-chip, .gc-btn"
+rule ".crumb-btn, .tree-toggle, .menu-item, .path-chip, .gc-btn"
   border_radius = "calc(4px * var(--ui-scale))"
 end
 

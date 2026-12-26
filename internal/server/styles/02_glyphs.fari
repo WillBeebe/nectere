@@ -90,17 +90,17 @@ rule ".status-dot"
 end
 
 rule ".status-dot.ok"
-  background = "#22c55e"
-  box_shadow = "0 0 0 2px color-mix(in srgb, #22c55e 22%, transparent)"
+  background = "var(--stripe-ok)"
+  box_shadow = "0 0 0 2px color-mix(in srgb, var(--stripe-ok) 22%, transparent)"
   animation = "live-pulse 2.2s ease-in-out infinite"
 end
 
 rule ".status-dot.warn"
-  background = "#f59e0b"
+  background = "var(--stripe-warn)"
 end
 
 rule ".status-dot.err"
-  background = "#ef4444"
+  background = "var(--stripe-err)"
 end
 
 rule ".status-dot.muted"

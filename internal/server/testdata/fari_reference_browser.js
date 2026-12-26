@@ -22,9 +22,10 @@
   await waitFor(() => N?.store?.getState().prefs.loaded && N._swarmInternals?.view().activeSwarm &&
     N.fariControls && N.fariControlPlans, 'dashboard and reference controls boot');
   const state = () => N.store.getState();
-  const names = ['member_filter', 'style_picker', 'theme_picker'];
-  await waitFor(() => names.every(name => root(name)?.querySelector('button')), 'three controls render while Fari steps are off');
+  const names = ['member_filter', 'style_picker'];
+  await waitFor(() => names.every(name => root(name)?.querySelector('button')), 'two controls render while Fari steps are off');
   for (const name of names) check(N.fariControlPlans[name], 'missing generated plan ' + name);
+  check(!root('theme_picker') && !N.fariControlPlans.theme_picker, 'retired theme_picker absent');
   check(!document.querySelector('#subtab-board, #subtab-blackboard, #subtab-proofs, #btn-run-verify'), 'retired panels absent');
 
   click('member_filter', Array.from(root('member_filter').querySelectorAll('button'))[1].textContent.trim());
@@ -73,6 +74,6 @@
   return 'ok';
 })().catch(error => JSON.stringify({message:String(error), stack:error.stack,
   controls:window.__nectere?.fariControls && Object.keys(window.__nectere.fariControls),
-  roots:['member_filter','style_picker','theme_picker'].map(name =>
+  roots:['member_filter','style_picker'].map(name =>
     document.getElementById('fari-'+name)?.outerHTML.slice(0,1000))
 })).then(body => fetch('/test-result', {method:'POST', body}));

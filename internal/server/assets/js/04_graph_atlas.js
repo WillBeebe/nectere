@@ -382,9 +382,10 @@
       parseCssRgb(cols[2], [0.941, 0.992, 0.957]),
     ];
     // Sample authored theme tokens only when the spectrum is resolved, never per frame.
-    if (root.document?.documentElement?.dataset?.theme !== 'aurora' || typeof root.getComputedStyle !== 'function') return fallback;
+    if (!root.document?.documentElement || typeof root.getComputedStyle !== 'function') return fallback;
     try {
       const css = root.getComputedStyle(root.document.documentElement);
+      if (typeof css?.getPropertyValue !== 'function') return fallback;
       return ['primary', 'secondary', 'core'].map((part, i) =>
         parseCssRgb(css.getPropertyValue(`--graph-${entry.elKey}-${part}`), fallback[i]));
     } catch (_) { return fallback; }
@@ -618,14 +619,14 @@
     }
   }
 
-  function ensureBackdropPalette(lut2d, baseBg, curPri, curSec, curBright, light) {
+  function ensureBackdropPalette(lut2d, baseBg, curPri, curSec, curBright, _light) {
     const brR = Math.max(0, Math.min(255, Math.round(baseBg[0] * 255)));
     const brG = Math.max(0, Math.min(255, Math.round(baseBg[1] * 255)));
     const brB = Math.max(0, Math.min(255, Math.round(baseBg[2] * 255)));
     const p0 = Math.round(curPri[0] * 255), p1 = Math.round(curPri[1] * 255), p2 = Math.round(curPri[2] * 255);
     const s0 = Math.round(curSec[0] * 255), s1 = Math.round(curSec[1] * 255), s2 = Math.round(curSec[2] * 255);
     const bQ = Math.round(curBright * 100);
-    const palKey = `${brR},${brG},${brB}|${p0},${p1},${p2}|${s0},${s1},${s2}|${bQ}|${light ? 1 : 0}`;
+    const palKey = `${brR},${brG},${brB}|${p0},${p1},${p2}|${s0},${s1},${s2}|${bQ}|0`;
     if (lut2d._palKey === palKey && typeof lut2d[0] === 'string' && lut2d._lut32) {
       return lut2d;
     }
@@ -634,14 +635,13 @@
     lut2d._bgU32 = packRgba32(brR, brG, brB, 255);
     if (!lut2d._lut32) lut2d._lut32 = new Uint32Array(16);
     const brGain = curBright > 1 ? (1 + (curBright - 1) * 0.38) : 1;
-    const lMul = light ? 0.72 : 1;
     for (let bi = 0; bi < 16; bi++) {
       const fv = (bi + 0.5) / 16;
       const mixS = Math.min(1, fv * 0.55);
-      const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * lMul * brGain) * 255));
-      const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * lMul * brGain) * 255));
-      const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * lMul * brGain) * 255));
-      const alphaNum = Math.max(0.03, Math.min(1, (light ? (0.14 + 0.32 * fv) : (0.18 + 0.46 * fv)) * curBright));
+      const cr = Math.min(255, Math.round(((curPri[0] * (1 - mixS) + curSec[0] * mixS) * brGain) * 255));
+      const cg = Math.min(255, Math.round(((curPri[1] * (1 - mixS) + curSec[1] * mixS) * brGain) * 255));
+      const cb = Math.min(255, Math.round(((curPri[2] * (1 - mixS) + curSec[2] * mixS) * brGain) * 255));
+      const alphaNum = Math.max(0.03, Math.min(1, (0.18 + 0.46 * fv) * curBright));
       lut2d[bi] = `rgba(${cr},${cg},${cb},${alphaNum.toFixed(2)})`;
       const invA = 1 - alphaNum;
       const outR = Math.min(255, Math.round(brR * invA + cr * alphaNum));

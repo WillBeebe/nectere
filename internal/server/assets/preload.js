@@ -137,13 +137,8 @@
     installSharedWorkerPrefetchBridge();
   }
 
-  // Resolve before first paint. Sidecars inherit their host palette by default.
-  let theme = isHosted ? 'classic' : 'aurora';
-  try {
-    const saved = window.localStorage?.getItem('nectere.dashboard.theme');
-    if (saved === 'classic' || saved === 'aurora') theme = saved;
-  } catch (_) { /* Storage can be disabled in an embedded browser. */ }
-  window.document?.documentElement?.setAttribute?.('data-theme', theme);
+  // Lock Aurora dark before first paint regardless of any persisted legacy theme.
+  window.document?.documentElement?.setAttribute?.('data-theme', 'aurora');
 
   let currentWorkspaceUris = [];
   let hasInitialWorkspace = false;

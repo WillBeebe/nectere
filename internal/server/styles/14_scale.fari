@@ -151,6 +151,10 @@ rule ".flat-row"
   contain_intrinsic_size = "auto 48px"
 end
 
+rule "#swarm-telemetry-drawer"
+  contain = "layout style paint"
+end
+
 rule "dialog:not([open]) *, dialog:not([open]) *::before, dialog:not([open]) *::after, .hidden *, .hidden *::before, .hidden *::after, .subtab-panel:not(.active) *, .subtab-panel:not(.active) *::before, .subtab-panel:not(.active) *::after"
   animation = "none" important
 end

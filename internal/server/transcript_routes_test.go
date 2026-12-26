@@ -546,7 +546,7 @@ runPromise((async () => {
 
   const dlg = domById['nectere-transcript-dialog'];
   assert(dlg && dlg.open === true, 'standalone openConversation opened transcript dialog');
-  assert(appendedStyles.length === 1 && !/font-size\s*:\s*(?:[0-9]|1[01])(?:\.\d+)?px/i.test(appendedStyles[0].textContent), 'injected styles respect >=12px font size');
+  assert(appendedStyles.length === 0, 'ensureTranscriptViewerStyles() is a no-op; transcript styles live in compiled styles.css');
   assert(domById['tx-viewer-title'].textContent.includes('<script>alert(1)</script>') === true, 'textContent safely stores title (got: ' + domById['tx-viewer-title'].textContent + ', body: ' + domById['tx-viewer-body'].innerHTML + ')');
   assert(domById['tx-viewer-pills'].innerHTML.toLowerCase().includes('cursor') && domById['tx-viewer-pills'].innerHTML.includes('running'), 'pills render driver and status');
   const bodyMarkup = domById['tx-viewer-body'].innerHTML;
@@ -619,6 +619,16 @@ runPromise((async () => {
 	runJSHarness(t, "transcript_viewer_ui",
 		appJSFixtureAssets("assets/preload.js", "format", "api"),
 		true, prelude, body)
+	cssRaw, err := embeddedAssets.ReadFile("assets/styles.css")
+	if err != nil {
+		t.Fatalf("read embedded styles.css: %v", err)
+	}
+	cssText := string(cssRaw)
+	for _, wantSel := range []string{".modal-dialog.tx-dialog", ".tx-dialog .tx-body", ".tx-dialog .tx-item"} {
+		if !strings.Contains(cssText, wantSel) {
+			t.Errorf("compiled styles.css missing transcript selector %q", wantSel)
+		}
+	}
 }
 
 func TestTranscriptPreloadHostedDetection(t *testing.T) {

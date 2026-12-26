@@ -52,33 +52,45 @@ rule ".pill"
 end
 
 rule ".pill-ok"
-  background = "color-mix(in srgb, #22c55e 14%, transparent)"
-  color = "color-mix(in srgb, #22c55e 80%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #22c55e 34%, transparent)"
+  background = "var(--ok-tint)"
+  color = "var(--ok-fg)"
+  border_color = "var(--ok-border)"
+end
+
+rule ".pill-active"
+  background = "var(--info-tint)"
+  color = "var(--active-fg)"
+  border_color = "var(--info-border)"
 end
 
 rule ".pill-warn"
-  background = "color-mix(in srgb, #f59e0b 15%, transparent)"
-  color = "color-mix(in srgb, #f59e0b 82%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #f59e0b 36%, transparent)"
+  background = "var(--warn-tint)"
+  color = "var(--warn-fg)"
+  border_color = "var(--warn-border)"
 end
 
 rule ".pill-err"
-  background = "color-mix(in srgb, #ef4444 15%, transparent)"
-  color = "color-mix(in srgb, #ef4444 82%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #ef4444 36%, transparent)"
+  background = "var(--err-tint)"
+  color = "var(--err-fg)"
+  border_color = "var(--err-border)"
 end
 
 rule ".pill-info"
-  background = "color-mix(in srgb, #4f8cff 15%, transparent)"
-  color = "color-mix(in srgb, #4f8cff 82%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #4f8cff 36%, transparent)"
+  background = "var(--info-tint)"
+  color = "var(--info-fg)"
+  border_color = "var(--info-border)"
 end
 
 rule ".pill-sealed"
-  background = "color-mix(in srgb, #a855f7 15%, transparent)"
-  color = "color-mix(in srgb, #a855f7 82%, var(--ink-fg))"
-  border_color = "color-mix(in srgb, #a855f7 36%, transparent)"
+  background = "var(--sealed-tint)"
+  color = "var(--sealed-fg)"
+  border_color = "var(--sealed-border)"
+end
+
+rule ".pill-muted"
+  background = "var(--surface-secondary)"
+  color = "var(--ink-muted)"
+  border_color = "var(--line)"
 end
 
 rule ".pill-superseded"

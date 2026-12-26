@@ -2,7 +2,6 @@
   'use strict';
   const N = (root.__nectere = root.__nectere || {});
   const definitions = {
-    theme_picker: { aurora:'Aurora', classic:'Classic' },
     member_filter: { all:'All', working:'Working' },
     style_picker: { breakout:'Breakout', studio:'Studio', pulse:'Pulse', equalizer:'Equalizer', hatch:'Hatch', charge:'Charge' },
   };
@@ -17,7 +16,6 @@
   }
   function selected(name, v, st) {
     switch (name) {
-      case 'theme_picker': return root.document.documentElement?.getAttribute?.('data-theme') || 'classic';
       case 'member_filter': return v.memberStateFilter || st.ui?.memberStateFilter || 'all';
       case 'style_picker': return st.prefs?.progressStyle || N.ui?.getProgressStyle?.() || 'breakout';
     }
@@ -41,11 +39,6 @@
     switch (name) {
       case 'member_filter': N.store.dispatch(N.actions.uiUpdated({memberStateFilter:value})); break;
       case 'style_picker': N.ui.setProgressStyle(value, {persist:false}); break;
-      case 'theme_picker':
-        root.document.documentElement.setAttribute('data-theme', value);
-        try { root.localStorage.setItem('nectere.dashboard.theme', value); } catch (_) {}
-        root.dispatchEvent(new Event('nectere-theme-change'));
-        break;
     }
   }
   const effects = Object.fromEntries(Object.entries(definitions.style_picker).map(([value, tag]) =>

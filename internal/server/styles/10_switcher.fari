@@ -41,17 +41,18 @@ rule ".run-picker-item.active"
 end
 
 rule ".run-picker-item.is-err"
-  border_color = "var(--line)"
-  background = "var(--surface-content)"
+  border_color = "var(--err-border)"
+  background = "var(--err-tint)"
 end
 
 rule ".run-picker-item.is-err:hover"
-  background = "color-mix(in srgb, var(--surface-secondary) 75%, var(--surface-content))"
+  background = "color-mix(in srgb, var(--err-hue) 18%, var(--surface-content))"
+  border_color = "color-mix(in srgb, var(--err-hue) 62%, var(--line))"
 end
 
 rule ".run-picker-item.is-err.active"
-  background = "var(--info-tint)"
-  border_color = "var(--info-border)"
+  background = "color-mix(in srgb, var(--err-hue) 22%, var(--surface-card))"
+  border_color = "var(--err-hue)"
 end
 
 rule ".run-picker-item.is-cancelled, .run-picker-item.is-archived"
@@ -110,8 +111,8 @@ rule ".switcher-sec-dot"
   width = "6px"
   height = "6px"
   border_radius = "999px"
-  background = "var(--ok-hue)"
-  box_shadow = "0 0 0 2px color-mix(in srgb, var(--ok-hue) 22%, transparent)"
+  background = "var(--stripe-active)"
+  box_shadow = "0 0 0 2px color-mix(in srgb, var(--stripe-active) 22%, transparent)"
   flex_shrink = "0"
 end
 
@@ -167,10 +168,10 @@ rule ".switcher-card-right"
   flex_shrink = "0"
 end
 
-rule ".switcher-cancelled-stack"
+rule ".switcher-cancel-stack"
   display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
+  flex_direction = "column"
+  align_items = "stretch"
   gap = "var(--sp-2)"
   padding = "calc(5px * var(--ui-scale)) calc(10px * var(--ui-scale))"
   border_radius = "var(--radius-md)"
@@ -179,16 +180,17 @@ rule ".switcher-cancelled-stack"
   color = "var(--ink-muted)"
   font_size = "calc(var(--text-xs) * var(--ui-scale))"
   cursor = "pointer"
-  transition = "background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease"
+  transition = "opacity 0.14s ease, background-color 0.12s ease, border-color 0.12s ease, color 0.12s ease"
 end
 
-rule ".switcher-cancelled-stack:hover, .switcher-cancelled-stack[aria-expanded=\"true\"]"
+rule ".switcher-cancel-stack:hover, .switcher-cancel-stack[aria-expanded=\"true\"]"
+  opacity = "0.9"
   background = "color-mix(in srgb, var(--surface-secondary) 75%, var(--surface-content))"
   border_color = "color-mix(in srgb, var(--ink-muted) 45%, var(--line))"
   color = "var(--ink-fg)"
 end
 
-rule ".switcher-stack-pill, .cancelled-stack-pill"
+rule ".switcher-cancel-stack-pill"
   display = "inline-flex"
   align_items = "center"
   gap = "var(--sp-1)"
@@ -204,7 +206,7 @@ rule ".switcher-stack-pill, .cancelled-stack-pill"
   flex_shrink = "0"
 end
 
-rule ".switcher-cancelled-stack:hover .switcher-stack-pill, .switcher-stack-pill:hover, .cancelled-stack-pill:hover"
+rule ".switcher-cancel-stack:hover .switcher-cancel-stack-pill, .switcher-cancel-stack-pill:hover"
   color = "var(--ink-fg)"
   border_color = "color-mix(in srgb, var(--ink-muted) 55%, var(--line))"
 end
@@ -319,5 +321,13 @@ end
 
 rule ".toast.warn"
   border_left_color = "var(--warn-hue)"
+end
+
+rule ".toast.err"
+  border_left_color = "var(--err-hue)"
+end
+
+rule ".toast.info"
+  border_left_color = "var(--accent-primary)"
 end
 end

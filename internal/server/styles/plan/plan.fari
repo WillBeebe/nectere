@@ -8,8 +8,9 @@ rule "#swarm-status-glyph .swarm-progress-ring"
 end
 
 rule ".board-header-shell"
-  padding_block = "6px 9px"
-  gap = "6px"
+  background = "var(--surface-bg)"
+  padding_block = "var(--sp-2) var(--sp-3)"
+  gap = "var(--sp-2)"
 end
 
 rule ".board-subtab-row"
@@ -19,6 +20,7 @@ end
 
 rule ".board-metrics"
   padding = "0"
+  letter_spacing = "0.005em"
 end
 
 rule ".board-subtab-actions"
@@ -27,19 +29,25 @@ rule ".board-subtab-actions"
   gap = "6px"
 end
 
-rule "#sw-outcome-toggle"
+rule "#sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle"
   padding = "0 6px"
-  color = "var(--ink-muted)"
+  color = "var(--info-fg)"
+end
+
+rule "#sw-outcome-toggle:hover, #btn-swarm-team:hover, #sw-decision-cards-toggle:hover"
+  color = "var(--seg-hover-fg)"
+  background = "var(--seg-hover-bg)"
+end
+
+rule "#sw-outcome-toggle[aria-expanded=\"true\"], #btn-swarm-team[aria-expanded=\"true\"], #sw-decision-cards-toggle[aria-expanded=\"true\"]"
+  color = "var(--seg-active-fg)"
+  background = "var(--seg-active-bg)"
+  border_color = "var(--seg-active-border)"
 end
 
 rule "#sw-outcome-toggle::after"
   content = "' \u203a'"
   margin_left = "4px"
-end
-
-rule "#btn-swarm-team"
-  padding = "0 6px"
-  color = "var(--info-fg)"
 end
 
 rule "#sw-ov-orient-pill button"
@@ -58,26 +66,35 @@ container "(width < 452px)"
   end
 end
 
-rule ".graph-surface[data-living-grid] .g-node.is-dense:not(.is-selected,:hover,.is-ghost) .node-bg"
+rule ":where(.graph-surface[data-living-grid]:not([data-living-grid=\"off\"])) .g-node.is-dense:where(:not(.is-selected, [aria-pressed=\"true\"], :hover, [data-hover=\"true\"], .is-ghost, [data-bucket], [data-kind=\"cluster\"])) .node-bg"
   fill = "color-mix(in srgb, var(--surface-card) 94%, transparent)"
 end
 
-rule ".graph-surface .dag-svg .g-edge path:not(.edge-halo)"
-  stroke_width = "2"
+rule ":where(.graph-surface .dag-svg) .g-edge:not(.is-feeding, .is-issue, .is-blocked, .is-recovery, .is-bypassed, .is-highlighted, [data-hover=\"true\"]) path:not(.edge-halo)"
+  stroke = "color-mix(in srgb, var(--ink-muted) 68%, var(--line))"
+  stroke_opacity = "0.8"
+  stroke_width = "1.5"
 end
 
-rule ".graph-surface .dag-svg .g-edge:not(.is-blocked,.is-issue,.is-bypassed,.is-recovery,.is-feeding) path:not(.edge-halo)"
-  stroke = "var(--ink-fg)"
-  stroke_opacity = ".84"
+rule ":where(.graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .dag-svg) .g-edge:not(.is-feeding, .is-issue, .is-blocked, .is-recovery, .is-bypassed, .is-highlighted, [data-hover=\"true\"], [data-edge-kind=\"preview\"]) path:not(.edge-halo)"
+  stroke = "color-mix(in srgb, var(--ink-fg) 48%, var(--line))"
+  stroke_opacity = "0.86"
+  stroke_width = "1.6"
 end
 
-rule ".graph-surface .dag-svg .g-edge:is([data-edge-kind=\"dispatch\"],[data-edge-kind=\"origin\"]):not(.is-blocked,.is-issue,.is-feeding) path:not(.edge-halo)"
-  stroke_opacity = ".62"
+rule ":where(.graph-surface .dag-svg) .g-edge:is([data-edge-kind=\"dispatch\"], [data-edge-kind=\"origin\"]):not(.is-blocked, .is-issue, .is-bypassed, .is-recovery, .is-feeding, .is-highlighted, [data-hover=\"true\"]) path:not(.edge-halo)"
+  stroke = "color-mix(in srgb, var(--ink-muted) 62%, var(--accent-subtle))"
+  stroke_opacity = "0.7"
 end
 
-rule ".graph-surface .dag-svg .g-edge.is-feeding path:not(.edge-halo)"
-  stroke = "var(--info-fg)"
-  stroke_width = "2.5"
+rule ":where(.graph-surface .dag-svg) .g-edge[data-edge-kind=\"preview\"]:not(.is-blocked, .is-issue, .is-bypassed, .is-recovery, .is-feeding, .is-highlighted, [data-hover=\"true\"]) path:not(.edge-halo)"
+  stroke = "color-mix(in srgb, var(--accent-primary) 48%, var(--ink-muted))"
+  stroke_opacity = "0.66"
+end
+
+rule ":where(.graph-surface .dag-svg) .g-edge.is-feeding:where(:not(.is-issue, .is-blocked, .is-recovery, .is-bypassed, .is-highlighted, [data-hover=\"true\"])) path:not(.edge-halo)"
+  stroke = "var(--stripe-active)"
+  stroke_width = "1.8"
 end
 
 rule ".graph-surface .dag-svg .g-edge .edge-halo"
@@ -176,7 +193,7 @@ media "(max-width: 540px)"
   rule "#sw-summary-agents"
     display = "none"
   end
-  rule "#sw-outcome-toggle, #btn-swarm-team"
+  rule "#sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle"
     padding = "0"
   end
   rule ".graph-float-bar"
@@ -233,10 +250,6 @@ end
 
 rule "#example-graph .is-dimmed"
   opacity = "1"
-end
-
-rule "#swarm-svg .g-node.is-dimmed:not(.is-ghost)"
-  opacity = ".72"
 end
 
 rule ".start-composer"
@@ -309,7 +322,7 @@ rule "#start-text, #start-inventory"
   border_radius = "var(--radius-md)"
   background = "var(--surface-card)"
   border = "1px solid var(--line-card)"
-  box_shadow = "0 10px 24px #0003"
+  box_shadow = "0 10px 24px rgba(0, 0, 0, 0.42)"
   font = "inherit"
   line_height = "1.55"
   white_space = "pre-wrap"
@@ -1050,7 +1063,8 @@ end
 
 rule "#tape-symbols mark"
   background = "var(--accent-primary)"
-  color = "white"
+  color = "var(--accent-primary-fg)"
+  border_radius = "3px"
 end
 
 rule ".tape-readout"

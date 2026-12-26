@@ -1,0 +1,489 @@
+fari 4
+export stylesheet base_decision_cards
+
+# Native turn-loop decision cards panel (read-only)
+
+rule "#sw-decision-cards"
+  max_height = "52vh"
+  overflow_y = "auto"
+  padding = "var(--sp-3) var(--sp-4)"
+  margin_bottom = "0"
+  border_top = "1px solid var(--line-card)"
+  border_bottom = "none"
+  background = "var(--surface-content)"
+  scrollbar_width = "thin"
+  scrollbar_color = "var(--line) transparent"
+end
+
+rule ".dc-aux-root"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-3)"
+  color = "var(--ink-fg)"
+  min_width = "0"
+end
+
+rule ".dc-header-row"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+  min_width = "0"
+end
+
+rule ".dc-title"
+  margin = "0"
+  font_size = "var(--text-lg)"
+  font_weight = "650"
+  letter_spacing = "-0.02em"
+  color = "var(--ink-fg)"
+  min_width = "0"
+end
+
+rule ".dc-badges"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "var(--sp-1)"
+end
+
+rule ".dc-live-status"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  line_height = "1.35"
+  min_height = "0"
+end
+
+rule ".dc-live-status:empty"
+  display = "none"
+end
+
+rule ".dc-error-banner"
+  margin_bottom = "0"
+  border = "1px solid var(--err-border)"
+  border_left = "3px solid var(--err-hue)"
+  background = "var(--err-tint)"
+  color = "var(--err-fg)"
+end
+
+rule ".dc-bounded-notice"
+  margin_bottom = "0"
+  border = "1px solid var(--info-border)"
+  border_left = "3px solid var(--accent-primary)"
+  background = "var(--info-tint)"
+  color = "var(--info-fg)"
+end
+
+rule ".dc-unavailable-card"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-1)"
+  color = "var(--ink-secondary)"
+  font_size = "var(--text-sm)"
+  line_height = "1.45"
+end
+
+rule ".dc-unavailable-card p"
+  margin = "0"
+  color = "var(--ink-secondary)"
+end
+
+rule ".dc-section-title"
+  margin = "0"
+  font_size = "var(--text-sm)"
+  font_weight = "600"
+  color = "var(--ink-fg)"
+  letter_spacing = "-0.01em"
+end
+
+rule ".dc-overview-metrics"
+  display = "grid"
+  grid_template_columns = "repeat(auto-fit, minmax(180px, 1fr))"
+  align_items = "stretch"
+  gap = "var(--sp-2)"
+  color = "var(--ink-fg)"
+end
+
+rule ".dc-metric"
+  display = "flex"
+  flex_direction = "column"
+  align_items = "flex-start"
+  gap = "var(--sp-1)"
+  padding = "var(--sp-2) var(--sp-3)"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-md)"
+  min_width = "0"
+end
+
+rule ".dc-overview-metrics > .dc-metric"
+  padding = "var(--sp-2) var(--sp-3)"
+  border = "1px solid var(--line-card)"
+  white_space = "normal"
+  min_width = "0"
+end
+
+rule ".dc-metric-sub"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  line_height = "1.35"
+  word_break = "break-word"
+end
+
+rule ".dc-coverage-wrap"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-3)"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-md)"
+  min_width = "0"
+end
+
+rule ".dc-coverage-pills"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "var(--sp-1)"
+end
+
+rule ".dc-chart-wrap"
+  margin = "0"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-3)"
+  background = "var(--surface-card)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-md)"
+  min_width = "0"
+end
+
+rule ".dc-chart-header"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+end
+
+rule ".dc-chart-legend"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "var(--sp-1)"
+end
+
+rule ".dc-chart-svg"
+  display = "block"
+  width = "100%"
+  height = "auto"
+  max_height = "calc(128px * var(--ui-scale))"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-sm)"
+  shape_rendering = "geometricPrecision"
+end
+
+rule ".dc-bar-active"
+  fill = "var(--stripe-ok)"
+end
+
+rule ".dc-bar-pending"
+  fill = "var(--stripe-active)"
+end
+
+rule ".dc-bar-draining"
+  fill = "var(--stripe-warn)"
+end
+
+rule ".dc-line-ready"
+  fill = "none"
+  stroke = "var(--accent-primary)"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+end
+
+rule ".dc-line-target"
+  fill = "none"
+  stroke = "var(--ink-secondary)"
+  stroke_linecap = "round"
+  stroke_linejoin = "round"
+  opacity = "0.85"
+end
+
+rule ".dc-chart-caption"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-secondary)"
+  font_variant_numeric = "tabular-nums"
+  line_height = "1.4"
+end
+
+rule ".dc-chart-details"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  border_top = "1px solid var(--line-card)"
+  padding_top = "var(--sp-2)"
+end
+
+rule ".dc-chart-details summary"
+  cursor = "pointer"
+  font_weight = "500"
+  color = "var(--ink-secondary)"
+  user_select = "none"
+end
+
+rule ".dc-chart-details summary:hover"
+  color = "var(--ink-fg)"
+end
+
+rule ".dc-chart-list"
+  margin = "var(--sp-1) 0 0"
+  padding_left = "var(--sp-4)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "2px"
+  font_variant_numeric = "tabular-nums"
+  color = "var(--ink-secondary)"
+  line_height = "1.4"
+end
+
+rule ".dc-toolbar"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+end
+
+rule ".dc-filter-group"
+  display = "inline-flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "var(--sp-1)"
+end
+
+rule ".dc-filter-group button[aria-pressed=\"true\"]"
+  background = "var(--info-tint)"
+  border_color = "var(--info-border)"
+  color = "var(--active-fg)"
+end
+
+rule ".dc-cards-list"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  min_width = "0"
+end
+
+rule ".dc-card"
+  display = "flex"
+  flex_direction = "column"
+  gap = "calc(6px * var(--ui-scale))"
+  min_width = "0"
+end
+
+rule ".dc-card-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+  min_width = "0"
+end
+
+rule ".dc-card-toggle"
+  flex = "1 1 auto"
+  min_width = "0"
+  justify_content = "flex-start"
+  text_align = "left"
+  white_space = "normal"
+  padding = "calc(2px * var(--ui-scale)) var(--sp-1)"
+  color = "var(--ink-fg)"
+  font_weight = "600"
+  font_size = "var(--text-sm)"
+  word_break = "break-word"
+end
+
+rule ".dc-card-pills"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "var(--sp-1)"
+  flex_shrink = "0"
+end
+
+rule ".dc-card-kpis"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-secondary)"
+  line_height = "1.4"
+end
+
+rule ".dc-card-why"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  line_height = "1.4"
+  word_break = "break-word"
+end
+
+rule ".dc-card-outcome"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-secondary)"
+  line_height = "1.4"
+  word_break = "break-word"
+end
+
+rule ".dc-disp-strip"
+  display = "flex"
+  flex_wrap = "wrap"
+  align_items = "center"
+  gap = "var(--sp-1)"
+  min_width = "0"
+end
+
+rule ".dc-disp-chip"
+  max_width = "100%"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+end
+
+rule ".dc-disp-grid"
+  display = "grid"
+  grid_template_columns = "repeat(auto-fit, minmax(200px, 1fr))"
+  gap = "var(--sp-2)"
+  min_width = "0"
+end
+
+rule ".dc-disp-cell"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-1)"
+  padding = "var(--sp-2) var(--sp-3)"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-sm)"
+  min_width = "0"
+end
+
+rule ".dc-disp-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-fg)"
+end
+
+rule ".dc-disp-meta"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  word_break = "break-word"
+  line_height = "1.35"
+end
+
+rule ".dc-disp-sum"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-secondary)"
+  word_break = "break-word"
+  line_height = "1.4"
+end
+
+rule ".dc-disp-refs"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  overflow_wrap = "anywhere"
+  line_height = "1.35"
+end
+
+rule ".dc-detail-panel"
+  margin_top = "var(--sp-1)"
+  padding_top = "var(--sp-2)"
+  border_top = "1px solid var(--line-card)"
+  min_width = "0"
+end
+
+rule ".dc-detail-body"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  min_width = "0"
+end
+
+rule ".dc-subhead"
+  margin = "var(--sp-1) 0 0"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+  color = "var(--ink-secondary)"
+  letter_spacing = "0.02em"
+  text_transform = "uppercase"
+end
+
+rule ".dc-why-grid"
+  grid_template_columns = "minmax(112px, 148px) minmax(0, 1fr)"
+  gap = "var(--sp-2) var(--sp-3)"
+  margin_bottom = "0"
+  padding = "var(--sp-2) var(--sp-3)"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-sm)"
+end
+
+rule ".dc-detail-list"
+  list_style = "none"
+  margin = "0"
+  padding = "0"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-1)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-secondary)"
+end
+
+rule ".dc-action-row"
+  display = "flex"
+  align_items = "baseline"
+  flex_wrap = "wrap"
+  gap = "var(--sp-1)"
+  padding = "var(--sp-1) var(--sp-2)"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-sm)"
+  line_height = "1.45"
+  word_break = "break-word"
+end
+
+rule ".dc-outcome-row"
+  display = "flex"
+  align_items = "baseline"
+  flex_wrap = "wrap"
+  gap = "var(--sp-1)"
+  padding = "var(--sp-1) var(--sp-2)"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-sm)"
+  line_height = "1.45"
+  word_break = "break-word"
+end
+
+rule ".dc-card-pre"
+  margin = "0"
+  max_height = "calc(300px * var(--ui-scale))"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-sm)"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+end
+
+media "(max-width: 520px)"
+  rule "#sw-decision-cards"
+    padding = "var(--sp-2) var(--sp-3)"
+  end
+  rule ".dc-disp-grid"
+    grid_template_columns = "minmax(0, 1fr)"
+  end
+  rule ".dc-why-grid"
+    grid_template_columns = "minmax(0, 1fr)"
+  end
+end
+end

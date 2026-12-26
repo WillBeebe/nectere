@@ -1113,6 +1113,53 @@ N.graph.computeLayout = function (...args) {
   G.createLivingAsciiGrid = savedCreateLg;
   N.chunks = savedChunks;
   localStorage.removeItem(G.LA_STORAGE_KEY);
+
+  // (f) Canvas status encoding maps sealed (#c084fc), waiting (#7cc4fa), and blocked (#ffc67c) without explicit colors.
+  {
+    const rects = [], strokes = [];
+    let curDash = [];
+    const recCtx = makeMock2D();
+    recCtx.setLineDash = (d) => { curDash = Array.from(d || []); };
+    recCtx.fillRect = (x, y, w, h) => { rects.push({ x, y, w, h, fill: recCtx.fillStyle, alpha: recCtx.globalAlpha }); };
+    recCtx.stroke = () => { strokes.push({ stroke: recCtx.strokeStyle, lw: recCtx.lineWidth, dash: curDash.slice() }); };
+    document.createElement = (tag) => {
+      const el = origCreateEl(tag);
+      if (String(tag).toLowerCase() === 'canvas') el.getContext = (k) => (k === '2d' ? recCtx : null);
+      return el;
+    };
+    const sc = G.createCanvasGraphScene({ container: makeNode('div', true) });
+    document.createElement = origCreateEl;
+    const cases = [
+      { key: 'n-sealed', node: { key: 'n-sealed', bucket: 'sealed', title: 'S' }, x: 10, y: 10, color: '#c084fc', alpha: 1 },
+      { key: 'n-sealed-st', node: { key: 'n-sealed-st', status: 'sealed', title: 'SS' }, x: 10, y: 70, color: '#c084fc', alpha: 1 },
+      { key: 'n-sealed-dense', node: { key: 'n-sealed-dense', bucket: 'sealed', dense: true, shape: 'cluster', title: 'SD' }, x: 10, y: 130, color: '#c084fc', alpha: 1, dense: true },
+      { key: 'n-sealed-ovr', node: { key: 'n-sealed-ovr', bucket: 'sealed', color: '#112233', title: 'SO' }, x: 10, y: 190, color: '#112233', alpha: 1 },
+      { key: 'n-waiting', node: { key: 'n-waiting', bucket: 'waiting', title: 'W' }, x: 10, y: 250, color: '#7cc4fa', alpha: 1 },
+      { key: 'n-blocked', node: { key: 'n-blocked', bucket: 'blocked', title: 'B' }, x: 10, y: 310, color: '#ffc67c', alpha: 1 },
+      { key: 'n-superseded', node: { key: 'n-superseded', bucket: 'superseded', title: 'U' }, x: 260, y: 10, color: '#397c78', alpha: 0.56 },
+      { key: 'n-pending', node: { key: 'n-pending', bucket: 'pending', title: 'P' }, x: 260, y: 70, color: '#64748b', alpha: 1 },
+    ];
+    const pos = new Map(cases.map((c) => [c.key, { x: c.x, y: c.y, w: 120, h: 40 }]));
+    sc.setScene({
+      nodes: cases.map((c) => c.node), pos,
+      edges: [{ key: 's->p', from: 'n-sealed', to: 'n-pending' }, { key: 'u->p', from: 'n-superseded', to: 'n-pending' }],
+    });
+    sc.render({ width: 1000, height: 600, k: 1, tx: 0, ty: 0 });
+    for (const c of cases) {
+      const st = rects.find((r) => r.x === c.x && r.y === c.y + 2 && r.w === 3);
+      assert(st && st.fill === c.color && st.alpha === c.alpha, c.key + ': want ' + c.color + '@' + c.alpha + ', got ' + JSON.stringify(st));
+      if (c.dense) assert(rects.some((r) => r.x === c.x + 2 && r.y === c.y && r.h === 4 && r.fill === c.color), c.key + ': dense top bar');
+    }
+    assert(strokes.some((s) => s.stroke === 'rgba(199,201,220,0.48)' && s.dash.length === 0), 'sealed->pending edge stays normal solid');
+    assert(strokes.some((s) => s.stroke === 'rgba(160,164,189,0.28)' && s.dash.length === 2), 'superseded->pending edge stays ghost dashed');
+    rects.length = 0; strokes.length = 0;
+    const updated = cases.map((c) => c.key === 'n-sealed' ? { ...c.node, bucket: 'ok' } : c.key === 'n-pending' ? { ...c.node, bucket: 'sealed' } : c.node);
+    assert(sc.updateVisuals({ nodes: updated, edges: [{ key: 'p->o', from: 'n-pending', to: 'n-sealed' }, { key: 's->p', from: 'n-sealed', to: 'n-pending' }] }), 'updateVisuals');
+    sc.render({ width: 1000, height: 600, k: 1, tx: 0, ty: 0 });
+    assert(rects.find((r) => r.x === 10 && r.y === 12 && r.w === 3)?.fill === '#5dd5b0', 'sealed -> ok');
+    assert(rects.find((r) => r.x === 260 && r.y === 72 && r.w === 3)?.fill === '#c084fc', 'pending -> sealed');
+    sc.destroy();
+  }
 }
 
 // 8. Pixel area cap, #replay controller occlusion flush, dockSig volatility filtering, and in-place dock patching.

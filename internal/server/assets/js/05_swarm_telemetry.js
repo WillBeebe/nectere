@@ -2979,13 +2979,14 @@ globalScope["__nectereSwarmTelemetryPolicy"] = Object.freeze({
 
     const updatedStr = state.lastUpdatedAt && N.fmt?.formatShortTime
       ? `Updated ${N.fmt.formatShortTime(new Date(state.lastUpdatedAt).toISOString())}`
-      : (state.fetching ? 'Fetching…' : '15s poll');
+      : (state.fetching ? 'Fetching…' : '');
+    const pollMetaStr = ['15s slow poll', updatedStr].filter(Boolean).join(' · ');
 
     const headHtml = '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap;">'
       + `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">`
       + `<span class="sub-heading" style="margin:0;">Health &amp; Telemetry</span>`
       + (sid ? pill('mono', sid) : pill('', 'global'))
-      + `<span class="muted-text tnum" style="font-size:12px;">15s slow poll · ${esc(updatedStr)}</span>`
+      + `<span class="muted-text tnum" style="font-size:12px;">${esc(pollMetaStr)}</span>`
       + '</div>'
       + '<div style="display:flex;align-items:center;gap:6px;">'
       + `<button id="btn-telemetry-refresh" type="button" class="btn-ghost btn-sm" data-tel-action="refresh"${state.fetching ? ' disabled' : ''}>${P.telemetry_poll_button_label(Boolean(state.fetching))}</button>`
@@ -3081,8 +3082,21 @@ globalScope["__nectereSwarmTelemetryPolicy"] = Object.freeze({
           refreshNow({ background: true });
         }
       });
+      const hasOpenModalDialog = () => {
+        if (N.ui?.hasOpenDialog?.()) return true;
+        if (!doc) return false;
+        if (typeof doc.querySelector === 'function' && doc.querySelector('dialog[open]')) return true;
+        if (typeof doc.getElementById === 'function') {
+          for (const id of ['confirm-dialog', 'replay', 'plan-detail', 'sw-outcome', 'nectere-transcript-dialog']) {
+            const dlg = doc.getElementById(id);
+            const openAttr = dlg?.getAttribute?.('open');
+            if (dlg && (dlg.open || (openAttr !== null && openAttr !== undefined))) return true;
+          }
+        }
+        return false;
+      };
       doc.addEventListener('keydown', (e) => {
-        if (state.open && e?.key === 'Escape') closeDrawer();
+        if (state.open && e?.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !hasOpenModalDialog()) closeDrawer();
       });
     }
     if (typeof root.addEventListener === 'function') {

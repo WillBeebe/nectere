@@ -11,17 +11,16 @@
     }
   };
   const root = document.documentElement;
-  const picker = document.getElementById('fari-theme_picker');
   const menu = document.getElementById('swarm-more-menu');
   const toggle = document.getElementById('btn-swarm-more');
-  const button = label => picker.querySelector(`button[aria-label="${label}"]`);
   await waitFor(() => C.view().activeSwarm && N.store.getState().prefs.loaded, 'dashboard boot');
   await waitFor(() => Array.from(document.styleSheets).some(sheet => {
     try { return sheet.href && new URL(sheet.href).pathname === '/aurora.css' && sheet.cssRules.length > 0; }
     catch (_) { return false; }
   }), 'Aurora stylesheet loaded');
   check(performance.getEntriesByType('resource').some(r => new URL(r.name).pathname === '/aurora.css'), 'real Aurora CSS requested');
-  check(root.dataset.theme === 'aurora', 'default theme is Aurora');
+  check(root.dataset.theme === 'aurora', 'dashboard theme is locked to Aurora');
+  check(!document.getElementById('fari-theme_picker'), 'retired theme picker absent');
   check(getComputedStyle(root).getPropertyValue('--fb-bg').trim().toLowerCase() === '#0c0d16', 'Aurora background token');
 
   N.ui.setProgressStyle('hatch', {persist:false});
@@ -36,19 +35,10 @@
   await waitFor(selectionIntact, 'selected task inspector');
 
   toggle.click();
-  await waitFor(() => !menu.classList.contains('hidden') && button('Aurora') && button('Classic'), 'theme picker opened');
-  check(button('Aurora').getAttribute('aria-pressed') === 'true' && button('Classic').getAttribute('aria-pressed') === 'false', 'initial pressed state');
-  button('Classic').click();
-  await waitFor(() => root.dataset.theme === 'classic' && localStorage.getItem('nectere.dashboard.theme') === 'classic' &&
-    button('Classic')?.getAttribute('aria-pressed') === 'true' && button('Aurora')?.getAttribute('aria-pressed') === 'false', 'switch to Classic');
-  check(C.view().selectedSwarmItem?.id === 'review_api', 'Classic preserves selection');
-  await waitFor(selectionIntact, 'Classic graph and inspector agree');
-  if (menu.classList.contains('hidden')) toggle.click();
-  await waitFor(() => !menu.classList.contains('hidden') && button('Aurora'), 'reopen theme picker');
-  button('Aurora').click();
-  await waitFor(() => root.dataset.theme === 'aurora' && localStorage.getItem('nectere.dashboard.theme') === 'aurora' &&
-    button('Aurora')?.getAttribute('aria-pressed') === 'true' && button('Classic')?.getAttribute('aria-pressed') === 'false', 'restore Aurora');
-  check(getComputedStyle(root).getPropertyValue('--fb-bg').trim().toLowerCase() === '#0c0d16', 'restored Aurora token');
+  await waitFor(() => !menu.classList.contains('hidden'), 'more menu opened');
+  check(!document.getElementById('fari-theme_picker'), 'more menu omits retired theme picker');
+  check(root.dataset.theme === 'aurora', 'Aurora theme remains active');
+  check(getComputedStyle(root).getPropertyValue('--fb-bg').trim().toLowerCase() === '#0c0d16', 'Aurora token intact');
   check(C.view().selectedSwarmItem?.id === 'review_api', 'Aurora preserves selection');
   await waitFor(selectionIntact, 'Aurora graph and inspector agree');
   toggle.click();
@@ -65,5 +55,5 @@
 })().catch(error => {
   const N = window.__nectere;
   return JSON.stringify({message:String(error), stack:error.stack, theme:document.documentElement.dataset.theme,
-    selected:N?._swarmInternals?.view().selectedSwarmItem, picker:document.getElementById('fari-theme_picker')?.outerHTML});
+    selected:N?._swarmInternals?.view().selectedSwarmItem});
 }).then(body => fetch('/test-result', {method:'POST', body}));

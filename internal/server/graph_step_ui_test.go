@@ -41,7 +41,7 @@ const card = step('t1_api');
 assert(card.querySelector('.node-title').textContent === 'Build the API', 'short work summary keeps the original task key');
 assert(card.querySelector('.node-sub').style.display === 'none' && card.querySelector('.node-sub').textContent === '', 'dense task card drops redundant row-2 subtitle');
 assert(card.querySelector('.node-glyph').style.display === 'none', 'dense task card hides row-2 glyph in favor of footer status dot');
-assert(card.querySelector('.node-activity-dot') !== null && card.querySelector('.node-activity-dot').getAttribute('fill') === '#4f8cff', 'running task shows blue activity dot');
+assert(card.querySelector('.node-activity-dot') !== null && card.querySelector('.node-activity-dot').getAttribute('fill') === '#ab98ff', 'running task shows Aurora lavender activity dot');
 assert(card.querySelector('.node-activity-halo').classList.contains('is-pulsing'), 'running task pulses activity halo');
 const pill = card.querySelector('.node-model-pill');
 assert(pill.children.length > 0 && card.getAttribute('data-has-model-badge') === 'true', 'model artwork is still mounted');
@@ -69,12 +69,12 @@ const wrapLines = step('t3_wrap').querySelectorAll('.node-title-line');
 assert(wrapLines.length === 2, 'long concise task title wraps across 2 lines, got ' + wrapLines.length);
 setSurfaceDims(390, 620);
 render();
-// Reported status switches dot to static amber & updates footer activity text; token count belongs in hover tooltip.
+// Reported status switches dot to static Aurora sky & updates footer activity text; token count belongs in hover tooltip.
 sw.tasks.t1_api.status = 'reported';
 N.state.swarmUsage = { breakdown: [{ label: '@builder', input_tokens: 123 }] };
 render();
 assert(step('t1_api').querySelector('.node-footer-tok').textContent === 'In review', 'status updates footer activity label');
-assert(step('t1_api').querySelector('.node-activity-dot').getAttribute('fill') === '#f59e0b', 'waiting/review task shows amber dot');
+assert(step('t1_api').querySelector('.node-activity-dot').getAttribute('fill') === '#7cc4fa', 'waiting/review task shows Aurora sky dot');
 assert(!step('t1_api').querySelector('.node-activity-halo').classList.contains('is-pulsing'), 'waiting/review dot is static');
 // Hovering .node-model-pill reveals progressive tooltip with model, effort, tokens, quota, and Open chat action.
 const withSelClosest = (el) => ({

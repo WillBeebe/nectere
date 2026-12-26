@@ -101,24 +101,49 @@ rule ".peers-head-icon"
   font_size = "calc(var(--text-xs) * var(--ui-scale))"
 end
 
+rule "#btn-close-swarm-peers"
+  width = "var(--close-size)"
+  min_width = "var(--close-size)"
+  height = "var(--close-size)"
+  min_height = "var(--close-size)"
+  padding = "0"
+  border_radius = "var(--close-radius)"
+  background = "var(--close-bg)"
+  border = "1px solid var(--close-border)"
+  color = "var(--close-fg)"
+  font_size = "var(--close-font-size)"
+  line_height = "1"
+  flex_shrink = "0"
+end
+
+rule "#btn-close-swarm-peers:hover:not(:disabled)"
+  background = "var(--close-hover-bg)"
+  border_color = "var(--close-hover-border)"
+  color = "var(--close-hover-fg)"
+end
+
+rule "#btn-close-swarm-peers:active:not(:disabled)"
+  background = "var(--surface-muted)"
+end
+
 rule ".peers-tabs"
   display = "grid"
   grid_template_columns = "repeat(3, minmax(0, 1fr))"
-  gap = "2px"
-  padding = "2px"
-  border_radius = "var(--radius-md)"
-  background = "color-mix(in srgb, var(--surface-bg) 78%, var(--surface-content))"
-  border = "1px solid var(--line)"
+  gap = "var(--seg-gap)"
+  padding = "var(--seg-pad)"
+  border_radius = "var(--seg-radius)"
+  background = "var(--seg-bg)"
+  border = "1px solid var(--seg-border)"
 end
 
 rule ".peers-tab-btn"
   padding = "calc(4px * var(--ui-scale)) calc(6px * var(--ui-scale))"
-  border_radius = "var(--radius-sm)"
+  border_radius = "var(--seg-item-radius)"
   font_size = "calc(var(--text-xs) * var(--ui-scale))"
   font_weight = "600"
   border = "1px solid transparent"
   background = "transparent"
-  color = "var(--ink-muted)"
+  color = "var(--seg-fg)"
   cursor = "pointer"
   white_space = "nowrap"
   text_align = "center"
@@ -126,13 +151,14 @@ rule ".peers-tab-btn"
 end
 
 rule ".peers-tab-btn:hover"
-  color = "var(--ink-fg)"
+  background = "var(--seg-hover-bg)"
+  color = "var(--seg-hover-fg)"
 end
 
 rule ".peers-tab-btn.active"
-  background = "color-mix(in srgb, var(--accent-primary) 18%, var(--surface-card))"
-  border_color = "color-mix(in srgb, var(--accent-primary) 48%, transparent)"
-  color = "var(--ink-fg)"
+  background = "var(--seg-active-bg)"
+  border_color = "var(--seg-active-border)"
+  color = "var(--seg-active-fg)"
 end
 
 rule ".peers-ov-banner"

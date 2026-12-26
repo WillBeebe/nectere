@@ -1,0 +1,194 @@
+fari 4
+export stylesheet base_transcript
+
+# Conversation transcript viewer dialog
+# Scoped under .modal-dialog.tx-dialog / .tx-dialog so Aurora rules out-specify
+# the fallback <style> appended later by ensureTranscriptViewerStyles() in 02_api.js.
+
+rule ".modal-dialog.tx-dialog"
+  width = "min(840px, 94vw)"
+  max_height = "86vh"
+  padding = "0"
+  border = "1px solid var(--line-card)"
+  border_radius = "var(--radius-lg)"
+  background = "var(--surface-card)"
+  color = "var(--ink-fg)"
+  overflow = "hidden"
+end
+
+rule ".tx-dialog .tx-shell"
+  display = "flex"
+  flex_direction = "column"
+  max_height = "86vh"
+  min_height = "260px"
+end
+
+rule ".tx-dialog .tx-head"
+  display = "flex"
+  align_items = "flex-start"
+  justify_content = "space-between"
+  gap = "var(--sp-3)"
+  padding = "calc(14px * var(--ui-scale)) var(--sp-4)"
+  border_bottom = "1px solid var(--line-card)"
+  background = "var(--surface-secondary)"
+end
+
+rule ".tx-dialog .tx-head-main"
+  min_width = "0"
+  flex = "1 1 auto"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-1)"
+end
+
+rule ".tx-dialog .tx-title-row"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+  min_width = "0"
+end
+
+rule ".tx-dialog .tx-title"
+  margin = "0"
+  font_size = "var(--text-lg)"
+  font_weight = "650"
+  color = "var(--ink-fg)"
+  word_break = "break-word"
+end
+
+rule ".tx-dialog .tx-sub"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+  display = "flex"
+  flex_wrap = "wrap"
+  gap = "var(--sp-2)"
+  align_items = "center"
+end
+
+rule ".tx-dialog .tx-actions"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "calc(6px * var(--ui-scale))"
+  flex_shrink = "0"
+end
+
+rule ".tx-dialog .tx-actions .btn-secondary.active"
+  background = "var(--info-tint)"
+  border_color = "var(--info-border)"
+  color = "var(--active-fg)"
+end
+
+rule "#btn-tx-close"
+  width = "var(--close-size)"
+  min_width = "var(--close-size)"
+  height = "var(--close-size)"
+  min_height = "var(--close-size)"
+  padding = "0"
+  border_radius = "var(--close-radius)"
+  background = "var(--close-bg)"
+  border = "1px solid var(--close-border)"
+  color = "var(--close-fg)"
+  font_size = "var(--close-font-size)"
+  line_height = "1"
+  flex_shrink = "0"
+end
+
+rule "#btn-tx-close:hover:not(:disabled)"
+  background = "var(--close-hover-bg)"
+  border_color = "var(--close-hover-border)"
+  color = "var(--close-hover-fg)"
+end
+
+rule "#btn-tx-close:active:not(:disabled)"
+  background = "var(--surface-muted)"
+end
+
+rule ".tx-dialog .tx-body"
+  flex = "1 1 auto"
+  overflow_y = "auto"
+  padding = "calc(14px * var(--ui-scale)) var(--sp-4)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "calc(10px * var(--ui-scale))"
+  background = "var(--surface-content)"
+  scrollbar_width = "thin"
+  scrollbar_color = "var(--line) transparent"
+end
+
+rule ".tx-dialog .tx-item"
+  border = "1px solid var(--line-card)"
+  border_left = "3px solid var(--accent-primary)"
+  border_radius = "var(--radius-sm)"
+  padding = "calc(10px * var(--ui-scale)) var(--sp-3)"
+  background = "var(--surface-card)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "calc(6px * var(--ui-scale))"
+end
+
+rule ".tx-dialog .tx-item.role-user"
+  border_left_color = "var(--info-fg)"
+end
+
+rule ".tx-dialog .tx-item.role-assistant"
+  border_left_color = "var(--ok-hue)"
+end
+
+rule ".tx-dialog .tx-item.role-tool"
+  border_left_color = "var(--warn-hue)"
+end
+
+rule ".tx-dialog .tx-item.role-system"
+  border_left_color = "var(--err-hue)"
+end
+
+rule ".tx-dialog .tx-item-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  flex_wrap = "wrap"
+  gap = "calc(6px * var(--ui-scale))"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-secondary)"
+end
+
+rule ".tx-dialog .tx-item-tags"
+  display = "flex"
+  align_items = "center"
+  flex_wrap = "wrap"
+  gap = "calc(6px * var(--ui-scale))"
+end
+
+rule ".tx-dialog .tx-item-text"
+  margin = "0"
+  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  line_height = "1.5"
+  white_space = "pre-wrap"
+  word_break = "break-word"
+  color = "var(--ink-fg)"
+end
+
+rule ".tx-dialog .tx-empty"
+  padding = "var(--sp-6) var(--sp-3)"
+  text_align = "center"
+  font_size = "var(--text-sm)"
+  color = "var(--ink-muted)"
+end
+
+rule ".tx-dialog .tx-err"
+  padding = "calc(10px * var(--ui-scale)) var(--sp-3)"
+  border = "1px solid var(--err-border)"
+  border_left = "3px solid var(--err-hue)"
+  border_radius = "var(--radius-sm)"
+  background = "var(--err-tint)"
+  color = "var(--err-fg)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+end
+end

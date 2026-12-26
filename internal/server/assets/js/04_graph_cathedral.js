@@ -2786,25 +2786,19 @@ globalScope["__nectereGraphCathedralPolicy"] = Object.freeze({
     ctx.fill();
   }
 
-  function drawWhisperHousing(ctx, s, c1, isLight, b) {
+  function drawWhisperHousing(ctx, s, c1, _isLight, b) {
     const pad = s * 0.035;
     const cx = s * 0.5;
     ctx.save();
     roundRectPath(ctx, pad, pad, s - pad * 2, s - pad * 2, s * 0.20);
     const vg = ctx.createRadialGradient(cx, cx, s * 0.05, cx, cx, s * 0.56);
-    if (isLight) {
-      vg.addColorStop(0, '#16131f');
-      vg.addColorStop(0.8, '#0b0c14');
-      vg.addColorStop(1, '#080910');
-    } else {
-      vg.addColorStop(0, '#100c14');
-      vg.addColorStop(0.8, '#06060b');
-      vg.addColorStop(1, '#040509');
-    }
+    vg.addColorStop(0, '#100c14');
+    vg.addColorStop(0.8, '#06060b');
+    vg.addColorStop(1, '#040509');
     ctx.fillStyle = vg;
     ctx.fill();
     ctx.lineWidth = Math.max(0.75, s * 0.011);
-    ctx.strokeStyle = rgbA(c1, (isLight ? 0.34 : 0.24) * b);
+    ctx.strokeStyle = rgbA(c1, 0.24 * b);
     ctx.stroke();
     ctx.restore();
   }
@@ -3155,7 +3149,7 @@ globalScope["__nectereGraphCathedralPolicy"] = Object.freeze({
     const cx = s * 0.5;
     const cy = s * 0.5;
 
-    drawWhisperHousing(ctx, s, liftRgb(au.c1, b), Boolean(isLight), b);
+    drawWhisperHousing(ctx, s, liftRgb(au.c1, b), false, b);
     ctx.save();
     roundRectPath(ctx, s * 0.042, s * 0.042, s * 0.916, s * 0.916, s * 0.19);
     ctx.clip();
@@ -3192,7 +3186,7 @@ globalScope["__nectereGraphCathedralPolicy"] = Object.freeze({
     const sky = [96, 185, 255];
     const iris = [148, 128, 255];
 
-    drawWhisperHousing(ctx, s, liftRgb(gold, b), Boolean(isLight), b);
+    drawWhisperHousing(ctx, s, liftRgb(gold, b), false, b);
     ctx.save();
     roundRectPath(ctx, s * 0.042, s * 0.042, s * 0.916, s * 0.916, s * 0.19);
     ctx.clip();

@@ -761,7 +761,7 @@
             ? btnHtml('btn-primary btn-sm', 'id="btn-sw-task-resume" data-task-action="resume"', 'Resume')
             : btnHtml('btn-ghost btn-sm', 'id="btn-sw-task-hold" data-task-action="hold"', 'Hold'))
           + `</div>`
-          + `<label class="surgery-check"><input id="chk-sw-task-cascade" type="checkbox"> <span>Also bypass downstream</span></label>`
+          + `<label class="inspector-surgery-check"><input id="chk-sw-task-cascade" type="checkbox"> <span>Also bypass downstream</span></label>`
           + `${holdNote}</div>`;
       } else if (canMutateTask && isCancelEligible) {
         surgeryHtml = `<div class="inspector-section inspector-surgery-bar" id="sw-task-surgery-bar">`
@@ -770,7 +770,7 @@
           + `</div>`
           + `<div id="sw-task-cancel-confirm" class="inspector-cancel-confirm hidden">`
           + `<div class="inspector-cancel-msg">Release active lease${t.assignee ? ` held by @${esc(t.assignee)}` : ''} and mark task cancelled?</div>`
-          + `<label class="surgery-check"><input id="chk-sw-task-cancel-cascade" type="checkbox"> <span>Also bypass downstream</span></label>`
+          + `<label class="inspector-surgery-check"><input id="chk-sw-task-cancel-cascade" type="checkbox"> <span>Also bypass downstream</span></label>`
           + `<div class="inspector-surgery-actions">`
           + btnHtml('btn-danger btn-sm', 'id="btn-sw-task-cancel-confirm" data-task-action="cancel-confirm"', 'Cancel &amp; release leases')
           + btnHtml('btn-ghost btn-sm', 'id="btn-sw-task-cancel-abort" data-task-action="cancel-abort"', 'Keep running')
@@ -995,7 +995,7 @@
     const { accord: a, loading: accLoading, rev: accRev } = resolveAccordForInspector(sw, item);
     const [isS, win, b] = [isSealedAccordPrivacy(a.privacy), accordWinner(a), accordBucket(a)];
     const accSig = [
-      itemPrefix, detailCacheRev, accRev, accLoading ? 1 : 0,
+      itemPrefix, detailCacheRev, accRev, accLoading ? 1 : 0, remoteRun ? 1 : 0,
       a.phase || '', win, a.privacy || '', (a.voters || []).length,
       (a.options || []).length, (a.ballots || []).length, (a.vetoes || []).length,
       (a.released_rationales || []).length, accordOutcomeHash(a),
@@ -1085,12 +1085,12 @@
     const loadingHint = accLoading ? '<div class="inspector-loading-hint" role="status">Loading full details...</div>' : '';
     const callout = b === 'failed' ? tag('div', 'inspector-callout',
       `<span>Accord ${esc(formatStatusLabel(a.phase).toLowerCase())}.</span>`
-      + btnHtml('btn-secondary btn-sm', 'id="btn-sw-accord-diagnose"', 'Ask Antigravity to diagnose')) : '';
+      + (remoteRun ? '' : btnHtml('btn-secondary btn-sm', 'id="btn-sw-accord-diagnose"', 'Ask Antigravity to diagnose'))) : '';
     body.innerHTML = callout + loadingHint + kvGrid(prim, '') + votersFoot + purposeHtml + optHtml + balHtml + vetoHtml + subList('Verified rationales', ratItems)
       + techDetails([['Gate ID', a.gate_id], ['Outcome hash', accordOutcomeHash(a) || '—'], ['Rules', rulesStr]]);
     body.onclick = (e) => {
       if (handleInspectorCommonClick(e)) return;
-      if (!e.target.closest('#btn-sw-accord-diagnose')) return;
+      if (remoteRun || !e.target.closest('#btn-sw-accord-diagnose')) return;
       handoff(
         `Diagnose ${a.phase} Accord "${a.gate_id}" in swarm "${sw.title || sw.swarm_id}" `
           + `(${a.purpose || 'decision gate'}). Summarize ballot/veto conflicts and suggest how to resolve.`,
@@ -1269,7 +1269,7 @@
       return;
     }
     const usageIdx = buildUsageIndex(v.swarmUsage);
-    const renderMemberRow = (mRaw) => {
+    const renderMemberRow = (mRaw, index) => {
       const exp = hasFlag(v.expandedMembers, mRaw.name);
       const { member: m, loading: memLoading } = exp
         ? resolveMemberDetail(sw, mRaw)
@@ -1336,7 +1336,7 @@
             + `title="Open @${esc(m.name)} chat"`, 'Chat ↗') : '';
       return `<div class="member-item stripe-card ${stripeCls} state-${esc(m.state || 'waiting')}"><div class="member-summary">`
         + btnHtml('member-toggle', `data-mem-toggle="${esc(m.name)}" aria-expanded="${exp}"`,
-            `${memberModelBadgeHtml(m)}<div class="member-summary-main"><div class="member-top-line">`
+            `${memberModelBadgeHtml(m, { index })}<div class="member-summary-main"><div class="member-top-line">`
             + `<span class="member-name">@${esc(m.name)}</span>${statePill}${!isCoord && m.role !== 'verifier' ? `<span class="member-role">${esc(sentenceCase(m.role))}</span>` : ''}${fbBadge}</div>`
             + `${hMetricsHtml(metricItems)}</div>`)
         + `${hopBtn}</div>${drawerHtml}</div>`;

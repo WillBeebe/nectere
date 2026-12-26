@@ -636,8 +636,18 @@
     setChildren(els.body, children);
   }
 
+  function syncFilterControls() {
+    if (els.statusSelect) {
+      els.statusSelect.value = state.statusFilter;
+    }
+    if (els.includeCheck) {
+      els.includeCheck.checked = Boolean(state.includeAnswered);
+    }
+  }
+
   function renderAll() {
     updateBadge();
+    syncFilterControls();
     if (!state.open || !els.panel) {
       return;
     }
@@ -949,8 +959,13 @@
       }
       statusSelect.appendChild(opt);
     }
+    function isExpandedStatus(status) {
+      return status === 'answered' || status === 'dismissed' || status === 'superseded' || status === 'all';
+    }
     addListener(statusSelect, 'change', function () {
       state.statusFilter = statusSelect.value;
+      state.includeAnswered = isExpandedStatus(state.statusFilter);
+      includeCheck.checked = state.includeAnswered;
       refresh();
     });
     filters.appendChild(statusSelect);
@@ -961,10 +976,10 @@
     includeCheck.checked = state.includeAnswered;
     addListener(includeCheck, 'change', function () {
       state.includeAnswered = Boolean(includeCheck.checked);
-      if (state.includeAnswered && state.statusFilter === 'unresolved') {
+      if (state.includeAnswered && !isExpandedStatus(state.statusFilter)) {
         state.statusFilter = 'all';
         statusSelect.value = 'all';
-      } else if (!state.includeAnswered && state.statusFilter === 'all') {
+      } else if (!state.includeAnswered && isExpandedStatus(state.statusFilter)) {
         state.statusFilter = 'unresolved';
         statusSelect.value = 'unresolved';
       }
@@ -1093,8 +1108,27 @@
     if (els.toggleBtn) {
       addListener(els.toggleBtn, 'click', function () { toggle(); });
     }
+    function hasOpenModalDialog() {
+      if (N.ui && typeof N.ui.hasOpenDialog === 'function' && N.ui.hasOpenDialog()) {
+        return true;
+      }
+      if (typeof doc.querySelector === 'function' && doc.querySelector('dialog[open]')) {
+        return true;
+      }
+      if (typeof doc.getElementById === 'function') {
+        var ids = ['confirm-dialog', 'replay', 'plan-detail', 'sw-outcome', 'nectere-transcript-dialog'];
+        for (var j = 0; j < ids.length; j += 1) {
+          var dlg = doc.getElementById(ids[j]);
+          var openAttr = dlg && typeof dlg.getAttribute === 'function' ? dlg.getAttribute('open') : null;
+          if (dlg && (dlg.open || (openAttr !== null && openAttr !== undefined))) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
     addListener(doc, 'keydown', function (ev) {
-      if (state.open && ev.key === 'Escape') {
+      if (state.open && ev && ev.key === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !hasOpenModalDialog()) {
         close();
       }
     });

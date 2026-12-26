@@ -43,6 +43,7 @@
   const swarmDetailsPageState = new Map();
   const swarmDetailsTextExp = new Set();
   let swarmDetailsRev = 0;
+  let swarmLoadingWasError = false;
 
   function normalizeBucketName(b) {
     const lo = String(b || '').toLowerCase();
@@ -755,7 +756,7 @@
         ? `${pct}% accepted${skippedCount > 0 ? ` (${accCount}/${tCount} · ${skippedCount} skipped)` : ''}`
         : (isDone ? 'Completed' : formatStatusLabel(sw.status || 'active'));
       const leadRing = C.swarmProgressRingHtml(ringPct, 20, ringTone, ringTitle);
-      let rightPillCls = (isDone || (!isCancelled && tCount > 0 && accCount >= tCount)) ? 'pill-ok' : (isCancelled ? '' : 'pill-info');
+      let rightPillCls = (isDone || (!isCancelled && tCount > 0 && accCount >= tCount)) ? 'pill-ok' : (isCancelled ? 'pill-cancelled' : 'pill-info');
       let stLbl = isDone ? '100%'
         : sw.status === 'pruned' ? 'Pruned'
         : sw.status === 'cancelled' ? 'Cancelled'
@@ -1168,6 +1169,34 @@
     const has = Boolean(sw);
     syncFreshnessPlacement(loaded && has);
     const firstVisit = loaded && !has && !v.selectedSwarmId && !v.swarms?.length;
+    const healthSt = hasStore() ? (v.st?.health || {}) : null;
+    const authExpired = Boolean(healthSt?.authExpired);
+    const outageMsg = String(healthSt?.outageMessage || '').trim();
+    const loadFailed = Boolean(!has && !firstVisit && ((v.consecutiveErrors || 0) > 0 || authExpired || outageMsg));
+    const loadingEl = qs('swarm-loading');
+    if (loadingEl) {
+      const errMsg = authExpired
+        ? 'Session credentials expired. Refresh credentials or retry.'
+        : (outageMsg ? redactPaths(outageMsg) : 'Could not load swarms. Check connection and retry.');
+      const loadKey = (has || firstVisit) ? 'hidden' : (loadFailed ? `err:${errMsg}` : 'loading');
+      if (!sameDomKey(loadingEl, 'loadState', loadKey)) {
+        loadingEl.classList?.toggle?.('is-error', loadFailed);
+        loadingEl.setAttribute?.('role', loadFailed ? 'alert' : 'status');
+        if (loadFailed) {
+          swarmLoadingWasError = true;
+          const icon = typeof glyphHtml === 'function' ? glyphHtml('g-failed', 'tone-err', 14) : '';
+          const retryBtnHtml = typeof btnHtml === 'function'
+            ? btnHtml('btn-secondary btn-sm', 'id="btn-swarm-load-retry"', 'Retry')
+            : '<button id="btn-swarm-load-retry" type="button" class="btn-secondary btn-sm">Retry</button>';
+          loadingEl.innerHTML = `${icon}<span>${esc(errMsg)}</span>${retryBtnHtml}`;
+          const retryBtn = loadingEl.querySelector?.('#btn-swarm-load-retry') || qs('btn-swarm-load-retry');
+          if (retryBtn) retryBtn.onclick = () => refreshSwarmView({ priority: 'high', abortInFlight: true });
+        } else if (swarmLoadingWasError) {
+          swarmLoadingWasError = false;
+          loadingEl.innerHTML = '<svg class="glyph tone-info is-spinning" width="14" height="14" aria-hidden="true"><use href="#g-running"/></svg><span>Loading swarms…</span>';
+        }
+      }
+    }
     hide('swarm-loading', has || firstVisit);
     hide('swarm-empty', !firstVisit);
     hide('swarm-workspace', !loaded || !has);
@@ -1223,14 +1252,16 @@
     const prog = computeEffectiveProgress(sw);
     const hasFailed = prog.failed > 0;
     const hasBlocked = prog.blocked > 0;
-    const hb = sw.status === 'completed' ? 'ok' : (sw.status === 'cancelled' || sw.status === 'pruned') ? 'cancelled'
+    const isCancelled = sw.status === 'cancelled' || sw.status === 'pruned';
+    const hb = sw.status === 'completed' ? 'ok' : isCancelled ? 'cancelled'
       : hasFailed ? 'failed' : (pendingAttns > 0 || hasBlocked) ? 'blocked' : (workingCount > 0 || prog.runningOnly > 0) ? 'running' : 'waiting';
     if (qs('swarm-status-glyph')) {
       if (prog.effectiveTotal > 0 || prog.totalTasks > 0) {
-        const ringTone = hasFailed ? 'err'
+        const ringTone = isCancelled ? 'muted'
+          : hasFailed ? 'err'
           : (pendingAttns > 0 || hasBlocked) ? 'warn'
           : (sw.status === 'completed' || (prog.effectiveTotal > 0 && prog.accepted >= prog.effectiveTotal)) ? 'ok'
-          : (sw.status === 'cancelled' || sw.status === 'pruned' || prog.effectiveTotal === 0) ? 'muted'
+          : prog.effectiveTotal === 0 ? 'muted'
           : 'info';
         const ringTitle = prog.effectiveTotal > 0
           ? `${prog.pct}% (${prog.accepted}/${prog.effectiveTotal}${prog.skipped > 0 ? ` · ${prog.skipped} skipped` : ''})`

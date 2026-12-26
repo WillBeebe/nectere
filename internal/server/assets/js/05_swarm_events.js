@@ -260,35 +260,50 @@
     N.ui.closeAllPopovers();
     const sw = view().activeSwarm;
     if (!sw || isRemoteSwarm(sw)) return;
-    const actM = Object.values(sw.members || {}).filter((m) => m.state !== 'killed' && m.name !== 'coordinator').length;
-    const openT = Object.values(sw.tasks || {}).filter((t) => t && !['accepted', 'incomplete', 'blocked'].includes(t.status)).length;
-    const openA = Object.values(sw.accords || {}).filter((a) => a?.phase === 'open').length;
-    const notes = [
-      actM && `${actM} active member${actM === 1 ? '' : 's'} will stop receiving wakes`,
-      openT && `${openT} non-terminal task${openT === 1 ? '' : 's'} remain`,
-      openA && `${openA} open accord${openA === 1 ? '' : 's'} remain`,
-    ].filter(Boolean);
-    const url = `/api/swarms/${encodeURIComponent(sw.swarm_id)}/finish?view=ui`;
-    const name = sw.title || sw.swarm_id;
-    confirmWithEscalation({
-      title: 'Complete swarm?', confirmLabel: 'Complete swarm',
-      body: `Marks "${name}" completed and detaches it from live chat hooks${notes.length ? ` (${notes.join('; ')})` : ''}. `
-        + 'History stays readable.',
-      exec: (force) => N.api.fetch(url, {
-        method: 'POST', body: JSON.stringify(force ? { status: 'completed', force: true } : { status: 'completed' }),
-      }),
-      shouldEscalate: (_err, msg) => /force=true|non-terminal task|open accord/i.test(msg),
-      escalateOpts: () => ({
-        title: 'Force complete swarm?', confirmLabel: 'Force complete swarm',
-        body: `Swarm "${name}" still has unfinished tasks or open Accord gates. `
-          + 'Force completing will finalize the swarm immediately without waiting for remaining work or witness reviews.',
-      }),
-      fallbackErr: 'Could not complete swarm.',
-      onDone: async (forced) => {
-        N.ui.showToast(`${forced ? 'Force-c' : 'C'}ompleted "${name}".`, { variant: forced ? 'warn' : 'ok' });
-        await refreshSwarmView({ priority: 'high' });
-      },
-    });
+    const openFinishConfirm = (targetSw) => {
+      if (!targetSw || isRemoteSwarm(targetSw)) return;
+      const actM = Object.values(targetSw.members || {}).filter((m) => m.state !== 'killed' && m.name !== 'coordinator').length;
+      const openT = Object.values(targetSw.tasks || {}).filter((t) => t && !['accepted', 'incomplete', 'blocked'].includes(t.status)).length;
+      const openA = Object.values(targetSw.accords || {}).filter((a) => a?.phase === 'open').length;
+      const notes = [
+        actM && `${actM} active member${actM === 1 ? '' : 's'} will stop receiving wakes`,
+        openT && `${openT} non-terminal task${openT === 1 ? '' : 's'} remain`,
+        openA && `${openA} open accord${openA === 1 ? '' : 's'} remain`,
+      ].filter(Boolean);
+      const url = `/api/swarms/${encodeURIComponent(targetSw.swarm_id)}/finish?view=ui`;
+      const name = targetSw.title || targetSw.swarm_id;
+      confirmWithEscalation({
+        title: 'Complete swarm?', confirmLabel: 'Complete swarm',
+        body: `Marks "${name}" completed and detaches it from live chat hooks${notes.length ? ` (${notes.join('; ')})` : ''}. `
+          + 'History stays readable.',
+        exec: (force) => N.api.fetch(url, {
+          method: 'POST', body: JSON.stringify(force ? { status: 'completed', force: true } : { status: 'completed' }),
+        }),
+        shouldEscalate: (_err, msg) => /force=true|non-terminal task|open accord/i.test(msg),
+        escalateOpts: () => ({
+          title: 'Force complete swarm?', confirmLabel: 'Force complete swarm',
+          body: `Swarm "${name}" still has unfinished tasks or open Accord gates. `
+            + 'Force completing will finalize the swarm immediately without waiting for remaining work or witness reviews.',
+        }),
+        fallbackErr: 'Could not complete swarm.',
+        onDone: async (forced) => {
+          N.ui.showToast(`${forced ? 'Force-c' : 'C'}ompleted "${name}".`, { variant: forced ? 'warn' : 'ok' });
+          await refreshSwarmView({ priority: 'high' });
+        },
+      });
+    };
+    if (N.chunks && !N.chunks.isLoaded('panels')) {
+      const targetId = sw.swarm_id;
+      return N.chunks.load('panels').then((ok) => {
+        if (!ok) {
+          N.ui?.showToast?.('Could not load confirmation dialog.', { variant: 'err' });
+          return;
+        }
+        const cur = view().activeSwarm;
+        if (cur && cur.swarm_id === targetId) openFinishConfirm(cur);
+      });
+    }
+    openFinishConfirm(sw);
   }
 
   function modelsContentSig(models) {
@@ -426,13 +441,18 @@
         const ui = selectUI(st);
         const ws = selectWorkspace(st);
         const rootId = selectRootSwarmId(st);
+        const h = st.health;
+        const needErr = !sws.loaded || !sw;
         d.push(
           sws.loaded, sws.list, sel.selectedSwarmId, sel.chatSwarmId, sel.autoFollowConv,
           sel.selectedItem, ui.swarmDetailsOpen, N.ui?.getProgressStyle?.() || 'breakout',
           (rootId && st.treeByRoot?.[rootId]?.key) || '',
           selectActiveTree(st), selectWorkspaceUris(st), ws.activeReport, ws.workspaces,
           sw, sw?.board_seq || 0, sw?.updated_at || '', sw?.status || '', sw?.archived ? 1 : 0, sw?.members, sw?.tasks, sw?.accords,
-          st.active?.readyTasks, st.active?.orphanHints, st.active?.effectiveStats
+          st.active?.readyTasks, st.active?.orphanHints, st.active?.effectiveStats,
+          needErr ? (h?.consecutiveErrors || 0) : 0,
+          needErr ? (h?.authExpired ? 1 : 0) : 0,
+          needErr ? (h?.outageMessage || '') : ''
         );
       }, (st) => {
         const sw = selectActiveSwarm(st);
@@ -441,6 +461,10 @@
         const ui = selectUI(st);
         const ws = selectWorkspace(st);
         const rootId = selectRootSwarmId(st);
+        const h = st.health;
+        const errSig = (!sws.loaded || !sw)
+          ? `${h?.consecutiveErrors || 0}:${h?.authExpired ? 1 : 0}:${h?.outageMessage || ''}`
+          : '';
         const treeKey = (rootId && st.treeByRoot?.[rootId]?.key) || '';
         const rep = ws.activeReport || resolveActiveWorkspaceReport(sw, ws.workspaces);
         const peersTot = sw ? partitionWorkspacePeers(sw, rep).total : 0;
@@ -455,7 +479,7 @@
             sws.loaded ? 1 : 0, (sws.list || []).length > 1 ? 1 : 0, getHistoryMeta?.()?.configured ? 1 : 0, listChromeSig,
             sel.selectedSwarmId || '', sel.chatSwarmId || '', sel.autoFollowConv ? 1 : 0,
             ui.swarmDetailsOpen ? 1 : 0, style, selKey,
-            treeKey, originSig, (selectWorkspaceUris(st) || []).join(','), peersTot, swSig,
+            treeKey, originSig, (selectWorkspaceUris(st) || []).join(','), peersTot, swSig, errSig,
           ].join('#'),
         };
       }), () => renderSwarmChrome()),
@@ -672,7 +696,7 @@
         const ui = selectUI(st);
         const rootId = selectRootSwarmId(st);
         const treeKey = (rootId && st.treeByRoot?.[rootId]?.key) || '';
-        const listSig = (sws.list || []).map((s) => `${s.swarm_id}:${s.status}:${s.archived ? 1 : 0}:${s.paused ? 1 : 0}:${s.is_remote ? 1 : 0}:${s.origin_host || ''}:${s.synced_at || ''}:${s.updated_at || ''}:${s.accepted_tasks || 0}/${s.effective_task_count ?? s.task_count ?? 0}:${s.skipped_tasks || 0}:${s.issue_count ?? ''}:${s.pending_attention || 0}:${(s.task_buckets || []).join(',')}`).join(';');
+        const listSig = (sws.list || []).map((s) => `${s.swarm_id}:${s.status}:${s.archived ? 1 : 0}:${s.paused ? 1 : 0}:${s.is_remote ? 1 : 0}:${s.origin_host || ''}:${s.synced_at || ''}:${s.updated_at || ''}:${s.accepted_tasks || 0}/${s.effective_task_count ?? s.task_count ?? 0}:${s.skipped_tasks || 0}:${s.issue_count ?? ''}:${s.pending_actions || 0}:${(s.task_buckets || []).join(',')}`).join(';');
         const usageSig = Object.entries(st.usageBySwarm?.byId || {}).map(([id, u]) => `${id}:${u?.data?.total?.input_tokens || 0}`).sort().join(',');
         return {
           key: [
