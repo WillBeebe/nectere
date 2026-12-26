@@ -804,6 +804,8 @@ msgHandler({
 });
 assert(elMap.content.innerHTML.includes('data-progress-style="charge"'), "mesh-card adopted _meta progress_style=charge");
 assert(elMap.content.innerHTML.includes('stripe-ok'), "mesh-card rendered stripe-ok");
+assert(elMap.content.innerHTML.includes('is-ok'), "mesh-card rendered step-seg is-ok");
+assert(elMap.content.innerHTML.includes('>Auto<') && elMap.content.innerHTML.includes('>Mesh<') && elMap.content.innerHTML.includes('>Local<') && elMap.content.innerHTML.includes('>Only<'), "mesh-card uses Auto/Mesh/Local/Only labels");
 assert(elMap.content.innerHTML.includes('aria-label="Open Nectere Board"'), "mesh-card Open aria-label");
 assert(!elMap.content.innerHTML.includes('<footer class="actions">'), "mesh-card has no footer.actions");
 posted.length = 0;
@@ -1271,9 +1273,11 @@ func TestSwarmCard_EffectiveStatsGhostAndHoldRuntimeJS(t *testing.T) {
 		"stroke-dasharray:4 3",
 		"text-decoration:line-through",
 		".pill-ghost",
-		`.g-node[data-bucket="held"]`,
+		`.g-node[data-bucket="waiting_hold"]`,
 		".node-pause",
 		".step-seg.is-held",
+		`[data-model-tone="he"]{--mh:#fbbf24}`,
+		`.wit-pip[data-verdict="approve"]`,
 	} {
 		if !strings.Contains(swarmRes.Text, cssTok) {
 			t.Errorf("swarm-card.html missing ghost/hold CSS contract %q", cssTok)
@@ -1486,7 +1490,7 @@ for (const [k, st, badge] of [
   assert(badgeTxt.length === 1 && badgeTxt[0].textContent === badge, k + " badge=" + (badgeTxt[0] && badgeTxt[0].textContent) + " want " + badge);
 }
 const gHold = byKey.get("task:t_hold");
-assert(gHold && gHold.classList.contains("is-held") && gHold.getAttribute("data-bucket") === "held" && gHold.getAttribute("data-status") === "waiting_hold", "waiting_hold SVG node attrs missing");
+assert(gHold && gHold.classList.contains("is-held") && gHold.getAttribute("data-bucket") === "waiting_hold" && gHold.getAttribute("data-status") === "waiting_hold", "waiting_hold SVG node attrs missing");
 assert(findAll(gHold, (c) => c.tagName === "path" && c.getAttribute("class") === "node-pause").length === 1, "waiting_hold missing SVG pause bars (.node-pause)");
 const holdBadge = findAll(gHold, (c) => c.tagName === "text" && (c.getAttribute("class") || "").includes("node-badge-txt"));
 assert(holdBadge.length === 1 && holdBadge[0].textContent === "⏸ On hold", "waiting_hold badge must show '⏸ On hold'");

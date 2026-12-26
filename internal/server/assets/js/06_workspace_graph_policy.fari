@@ -138,7 +138,7 @@ end
 export pure fn fallback_plasma_spec(key: Utf8<0, 16>) -> WsElementSpec
     match key
         "ti"         -> WsElementSpec { found: true, key: "ti", symbol: "Ti", z: 22i32, shells: 2i32, c1: "#38bdf8", c2: "#818cf8", core: "#e0f2fe" }
-        "kr"         -> WsElementSpec { found: true, key: "kr", symbol: "Kr", z: 36i32, shells: 2i32, c1: "#a78bfa", c2: "#c084fc", core: "#f3e8ff" }
+        "kr"         -> WsElementSpec { found: true, key: "kr", symbol: "Kr", z: 36i32, shells: 2i32, c1: "#34d399", c2: "#c084fc", core: "#f0fdf4" }
         "ar"         -> WsElementSpec { found: true, key: "ar", symbol: "Ar", z: 18i32, shells: 2i32, c1: "#22d3ee", c2: "#38bdf8", core: "#cffafe" }
         "xe"         -> WsElementSpec { found: true, key: "xe", symbol: "Xe", z: 54i32, shells: 2i32, c1: "#60a5fa", c2: "#6366f1", core: "#dbeafe" }
         "c"          -> WsElementSpec { found: true, key: "c", symbol: "C", z: 6i32, shells: 1i32, c1: "#34d399", c2: "#10b981", core: "#d1fae5" }

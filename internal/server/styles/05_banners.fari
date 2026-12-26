@@ -8,6 +8,15 @@ rule ".loading-state"
   font_size = "var(--text-sm)"
 end
 
+rule ".loading-state.is-error"
+  color = "var(--err-fg)"
+  background = "var(--err-tint)"
+  border = "1px solid var(--err-border)"
+  border_radius = "var(--radius-sm)"
+  margin = "var(--sp-3)"
+  padding = "var(--sp-3) var(--sp-4)"
+end
+
 rule ".empty-hero"
   max_width = "360px"
   margin = "40px auto"

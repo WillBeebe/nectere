@@ -549,14 +549,6 @@ rule ".tokens-popover"
   padding = "var(--sp-3)"
 end
 
-rule ".legend-popover"
-  top = "auto"
-  bottom = "calc(52px * var(--ui-scale))"
-  right = "var(--sp-4)"
-  min_width = "calc(176px * var(--ui-scale))"
-  padding = "var(--sp-2) var(--sp-3)"
-end
-
 rule ".popover-head"
   padding = "calc(2px * var(--ui-scale)) var(--sp-2) var(--sp-2)"
   border_bottom = "1px solid var(--line)"

@@ -210,7 +210,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		`id="freshness-btn"`, `id="swarm-loading"`, `id="swarm-blockers"`, `id="swarm-title"`, `id="btn-swarm-switcher"`,
 		`id="swarm-lineage-bar"`, `id="swarm-breadcrumb"`, `id="btn-prune-branch"`, `id="menu-swarm-archive"`, `id="menu-swarm-prune"`,
 		`id="confirm-dialog"`, `id="graph-live-region"`, `id="toast-region"`,
-		`data-pref-icon-pack="elements"`, `data-pref-icon-pack="physics"`, `data-pref-icon-pack="text"`,
+		`id="fari-icon_pack"`, `id="fari-bg_theme"`, `id="fari-bg_texture"`, `id="fari-scale_picker"`,
 		`id="fari-style_picker"`, `id="swarm-switcher-bar"`,
 		`id="btn-ov-orient-td"`, `aria-label="Top to bottom"`, `id="btn-ov-orient-lr"`, `aria-label="Left to right"`,
 	)

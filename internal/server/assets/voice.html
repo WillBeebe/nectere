@@ -6,27 +6,27 @@
   <title>Fari 4 · Live Voice-Graph Surgery (Nectere + Ada)</title>
   <style>
     :root {
-      --bg: #080b14;
-      --panel: #0f1526;
-      --panel-2: #141c33;
-      --border: rgba(125, 165, 255, 0.16);
-      --text: #e8eefc;
-      --muted: #8fa3c8;
-      --cyan: #38e8ff;
-      --emerald: #34d399;
-      --amber: #fbbf24;
-      --rose: #fb7185;
-      --violet: #a78bfa;
+      --bg: #0c0d16;
+      --panel: #181a2a;
+      --panel-2: #222436;
+      --border: #32344c;
+      --text: #f2f2fc;
+      --muted: #a0a4bd;
+      --cyan: #7cc4fa;
+      --emerald: #5dd5b0;
+      --amber: #ffc67c;
+      --rose: #ff8996;
+      --violet: #ad9aff;
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-      --sans: Inter, ui-sans-serif, system-ui, -apple-system, sans-serif;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
     }
     * { box-sizing: border-box; }
     body {
       margin: 0;
       height: 100vh;
       overflow: hidden;
-      background: radial-gradient(1200px 600px at 20% -10%, rgba(56, 232, 255, 0.11), transparent 60%),
-                  radial-gradient(900px 500px at 85% 0%, rgba(167, 139, 250, 0.10), transparent 55%),
+      background: radial-gradient(1200px 600px at 20% -10%, rgba(124, 196, 250, 0.11), transparent 60%),
+                  radial-gradient(900px 500px at 85% 0%, rgba(173, 154, 255, 0.10), transparent 55%),
                   var(--bg);
       color: var(--text);
       font-family: var(--sans);
@@ -40,7 +40,7 @@
       gap: 12px;
       padding: 12px 20px;
       border-bottom: 1px solid var(--border);
-      background: rgba(15, 21, 38, 0.86);
+      background: rgba(16, 17, 28, 0.88);
       backdrop-filter: blur(12px);
       flex-wrap: wrap;
     }
@@ -97,7 +97,7 @@
     #fari-hud-host {
       padding: 10px 20px;
       border-bottom: 1px solid var(--border);
-      background: rgba(10, 14, 26, 0.76);
+      background: rgba(16, 17, 28, 0.78);
     }
     .vh-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
     .vh-status-group { display: flex; align-items: center; gap: 10px; }
@@ -178,7 +178,7 @@
       background: rgba(56, 232, 255, 0.08); padding: 1px 5px; border-radius: 4px;
     }
     .chk-lbl { font-size: 12px; color: var(--muted); display: flex; align-items: center; gap: 5px; cursor: pointer; }
-    aside { display: flex; flex-direction: column; background: rgba(11, 16, 30, 0.72); min-height: 0; overflow: hidden; }
+    aside { display: flex; flex-direction: column; background: rgba(16, 17, 28, 0.72); min-height: 0; overflow: hidden; }
     .aside-head {
       padding: 12px 16px; border-bottom: 1px solid var(--border);
       font-size: 12px; font-weight: 650; text-transform: uppercase;

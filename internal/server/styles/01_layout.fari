@@ -21,7 +21,7 @@ rule ".inspector-body, .events-list"
   min_height = "0"
 end
 
-rule ".app, .topic-header, .field, .mesh-section, .mesh-summary, .mesh-peers-list, .mesh-peer-row, .legend-popover, .popover-body, .menu-popover, .menu-prefs-group, .empty-hero, .blocker-region, .blocker-card, .q-fieldset, .q-list, .goal-expanded, .inspector-surface, .flat-row-main, .members-list, .member-summary-main, .member-drawer, .runs-list, .modal-content, .toast-region, .peers-drawer, .peers-drawer-body, .peers-list, .peers-overlap-list, .peers-feed, .peer-card, .peers-section, .peers-overlap-item, .peers-event, .peers-composer"
+rule ".app, .topic-header, .field, .mesh-section, .mesh-summary, .mesh-peers-list, .mesh-peer-row, .popover-body, .menu-popover, .menu-prefs-group, .empty-hero, .blocker-region, .blocker-card, .q-fieldset, .q-list, .goal-expanded, .inspector-surface, .flat-row-main, .members-list, .member-summary-main, .member-drawer, .runs-list, .modal-content, .toast-region, .peers-drawer, .peers-drawer-body, .peers-list, .peers-overlap-list, .peers-feed, .peer-card, .peers-section, .peers-overlap-item, .peers-event, .peers-composer"
   display = "flex"
   flex_direction = "column"
 end
@@ -38,7 +38,7 @@ rule ".topic-title-wrap, .header-actions, .detached-bar, .blocker-head-main, .me
   align_items = "center"
 end
 
-rule ".segmented, .freshness-btn, .mesh-badge, button, .title-switcher, .popover-anchor, .mesh-summary-title, .mesh-peer-name, .banner-actions, .q-pager-meta, .q-dots, .q-dot, .q-indicator, .q-foot-nav, .inspector-callout-actions, .graph-controls, .leg-item, .pill, .peers-drawer-head-actions, .child-swarm-chip-wrap, .glyph-slot, .tree-branch-mark"
+rule ".segmented, .freshness-btn, .mesh-badge, button, .title-switcher, .popover-anchor, .mesh-summary-title, .mesh-peer-name, .banner-actions, .q-pager-meta, .q-dots, .q-dot, .q-indicator, .q-foot-nav, .inspector-callout-actions, .leg-item, .pill, .peers-drawer-head-actions, .child-swarm-chip-wrap, .glyph-slot, .tree-branch-mark"
   display = "inline-flex"
   align_items = "center"
 end
@@ -101,7 +101,7 @@ rule ".mesh-section, .loading-state, .empty-hero, .empty-actions, .blocker-regio
   gap = "var(--sp-2)"
 end
 
-rule ".freshness-btn, .mesh-summary, .mesh-summary-title, .mesh-peers-list, .mesh-peer-name, .legend-popover, .menu-prefs-group, .blocker-head-main, .member-top-line, .q-fieldset, .q-foot-nav, .goal-expanded, .summary-meta, .flat-row-right, .board-head-left"
+rule ".freshness-btn, .mesh-summary, .mesh-summary-title, .mesh-peers-list, .mesh-peer-name, .menu-prefs-group, .blocker-head-main, .member-top-line, .q-fieldset, .q-foot-nav, .goal-expanded, .summary-meta, .flat-row-right, .board-head-left"
   gap = "calc(6px * var(--ui-scale))"
 end
 
@@ -117,7 +117,7 @@ rule ".topic-header, .details-drawer, .blocker-region, .inline-banner, .subtabs,
   flex = "0 0 auto"
 end
 
-rule ".freshness-btn, .mesh-badge, button, .compact-search, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-btn, .crumb-current, .crumb-sep, .tree-toggle, .tree-branch-mark, .mesh-summary-head, .mesh-peer-label, .mesh-peer-id, .mesh-peer-state, .legend-popover, .popover-head, .menu-prefs-label, .empty-hint, .inline-banner, .q-pager-meta, .q-dot, .q-hint, .q-opt, .q-num, .q-other-input, .q-free-input, .blocker-detail, .blocker-controls input[type=\"text\"], .blocker-validation, .goal-caption, .goal-expanded, .summary-meta, .token-chip, .token-totals, .token-table, .inspector-callout, .kv-grid, .path-chip, .sub-heading, .output-pre, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-author, .board-time, .member-role, .member-sub-line, .model-select, .disclosure-summary, .disclosure-link, .event-row, .event-detail, .toast, .peers-chip, .peers-drawer-meta, .peer-card-meta, .peers-none-inline, .peer-card-goal, .peers-section-label, .peers-event-head, .peers-event-body, .peers-select, .peers-input, .count-tag"
+rule ".freshness-btn, .mesh-badge, button, .compact-search, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-btn, .crumb-current, .crumb-sep, .tree-toggle, .tree-branch-mark, .mesh-summary-head, .mesh-peer-label, .mesh-peer-id, .mesh-peer-state, .popover-head, .menu-prefs-label, .empty-hint, .inline-banner, .q-pager-meta, .q-dot, .q-hint, .q-opt, .q-num, .q-other-input, .q-free-input, .blocker-detail, .blocker-controls input[type=\"text\"], .blocker-validation, .goal-caption, .goal-expanded, .summary-meta, .token-chip, .token-totals, .token-table, .inspector-callout, .kv-grid, .path-chip, .sub-heading, .output-pre, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-author, .board-time, .member-role, .member-sub-line, .model-select, .disclosure-summary, .disclosure-link, .event-row, .event-detail, .toast, .peers-chip, .peers-drawer-meta, .peer-card-meta, .peers-none-inline, .peer-card-goal, .peers-section-label, .peers-event-head, .peers-event-body, .peers-select, .peers-input, .count-tag"
   font_size = "calc(var(--text-xs) * var(--ui-scale))"
 end
 
@@ -125,7 +125,7 @@ rule "body, .btn-icon, select, input[type=\"text\"], input[type=\"search\"], tex
   font_size = "var(--text-base)"
 end
 
-rule ".freshness-btn, .mesh-badge, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-sep, .tree-toggle, .tree-branch-mark, .btn-ghost, .mesh-peer-id, .legend-popover, .popover-head, .menu-prefs-label, .loading-state, .empty-hint, .q-pager-meta, .q-dot, .q-hint, .q-num, .subtab, .count-tag, .goal-caption, .goal-constraints, .summary-meta, .token-chip, .token-th, .inspector-callout.info-bypassed, .kv-k, .sub-heading, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-time, .member-role, .member-sub-line, .disclosure-summary, .event-detail, .modal-body, .peer-card-meta, .peers-none-inline, .peers-section-label"
+rule ".freshness-btn, .mesh-badge, label, .switcher-caret, .goal-inline-btn, .breadcrumb-strip, .crumb-sep, .tree-toggle, .tree-branch-mark, .btn-ghost, .mesh-peer-id, .popover-head, .menu-prefs-label, .loading-state, .empty-hint, .q-pager-meta, .q-dot, .q-hint, .q-num, .subtab, .count-tag, .goal-caption, .goal-constraints, .summary-meta, .token-chip, .token-th, .inspector-callout.info-bypassed, .kv-k, .sub-heading, .graph-empty, .gc-btn, .list-group-label, .flat-row-sub, .flat-row-right, .pill, .board-time, .member-role, .member-sub-line, .disclosure-summary, .event-detail, .modal-body, .peer-card-meta, .peers-none-inline, .peers-section-label"
   color = "var(--ink-muted)"
 end
 
@@ -161,7 +161,7 @@ rule ".mesh-section, .popover-foot, .menu-prefs-group, .token-table, .disclosure
   border_top = "1px solid var(--line)"
 end
 
-rule "button, select, input[type=\"text\"], input[type=\"search\"], textarea, .compact-search, .title-switcher, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .graph-controls, .peers-overlap-item, .peers-event, .peers-select, .peers-input"
+rule "button, select, input[type=\"text\"], input[type=\"search\"], textarea, .compact-search, .title-switcher, .mesh-peer-row, .inline-banner, .blocker-card, .q-list, .inspector-callout, .output-pre, .peers-overlap-item, .peers-event, .peers-select, .peers-input"
   border_radius = "var(--radius-sm)"
 end
 

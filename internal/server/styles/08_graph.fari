@@ -45,53 +45,54 @@ rule ".graph-bg-grid .seg-btn"
   font_size = "calc(12px * var(--ui-scale))"
 end
 
-rule ".graph-bg-swatch"
+rule ".graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before"
+  content = "\"\""
   width = "calc(7px * var(--ui-scale))"
   height = "calc(7px * var(--ui-scale))"
   border_radius = "999px"
   flex_shrink = "0"
 end
 
-rule ".graph-bg-swatch[data-bg-tone]:not([data-bg-tone=\"off\"])"
+rule ".graph-bg-grid .seg-btn[class*=\"bg-tone-\"]:not(.bg-tone-off)::before"
   filter = "brightness(var(--plasma-badge-bright)) saturate(var(--plasma-badge-sat))"
 end
 
-rule ".graph-bg-swatch[data-bg-tone=\"kr\"]"
+rule ".graph-bg-grid .seg-btn.bg-tone-kr::before"
   background = "var(--graph-kr-primary)"
   box_shadow = "0 0 5px color-mix(in srgb, var(--graph-kr-primary) 72%, transparent)"
 end
 
-rule ".graph-bg-swatch[data-bg-tone=\"h\"]"
+rule ".graph-bg-grid .seg-btn.bg-tone-h::before"
   background = "var(--graph-h-primary)"
   box_shadow = "0 0 5px color-mix(in srgb, var(--graph-h-primary) 72%, transparent)"
 end
 
-rule ".graph-bg-swatch[data-bg-tone=\"he\"]"
+rule ".graph-bg-grid .seg-btn.bg-tone-he::before"
   background = "var(--graph-he-primary)"
   box_shadow = "0 0 5px color-mix(in srgb, var(--graph-he-primary) 72%, transparent)"
 end
 
-rule ".graph-bg-swatch[data-bg-tone=\"ne\"]"
+rule ".graph-bg-grid .seg-btn.bg-tone-ne::before"
   background = "var(--graph-ne-primary)"
   box_shadow = "0 0 5px color-mix(in srgb, var(--graph-ne-primary) 72%, transparent)"
 end
 
-rule ".graph-bg-swatch[data-bg-tone=\"ti\"]"
+rule ".graph-bg-grid .seg-btn.bg-tone-ti::before"
   background = "var(--graph-ti-primary)"
   box_shadow = "0 0 5px color-mix(in srgb, var(--graph-ti-primary) 72%, transparent)"
 end
 
-rule ".graph-bg-swatch[data-bg-tone=\"ar\"]"
+rule ".graph-bg-grid .seg-btn.bg-tone-ar::before"
   background = "var(--graph-ar-primary)"
   box_shadow = "0 0 5px color-mix(in srgb, var(--graph-ar-primary) 72%, transparent)"
 end
 
-rule ".graph-bg-swatch[data-bg-tone=\"off\"]"
+rule ".graph-bg-grid .seg-btn.bg-tone-off::before"
   background = "transparent"
   border = "1.5px solid var(--ink-muted)"
 end
 
-rule ".graph-bg-grid .seg-btn[data-pref-graph-bg=\"off\"]"
+rule ".graph-bg-grid .seg-btn.bg-tone-span"
   grid_column = "1 / -1"
   justify_content = "center"
 end
@@ -111,7 +112,7 @@ rule ".graph-tex-grid .seg-btn"
   font_size = "calc(12px * var(--ui-scale))"
 end
 
-rule ".graph-tex-glyph"
+rule ".graph-tex-grid .seg-btn[class*=\"tex-glyph-\"]::before"
   display = "inline-flex"
   align_items = "center"
   justify_content = "center"
@@ -122,6 +123,46 @@ rule ".graph-tex-glyph"
   line_height = "1"
   color = "var(--plasma-slider-hue)"
   flex_shrink = "0"
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-strokes::before"
+  content = "\"\u2571\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-ascii::before"
+  content = "\"@\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-braille::before"
+  content = "\"\u28ff\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-hex::before"
+  content = "\"0F\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-katakana::before"
+  content = "\"\uff76\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-circuit::before"
+  content = "\"\u253c\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-halftone::before"
+  content = "\"\u25c9\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-blocks::before"
+  content = "\"\u2593\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-runes::before"
+  content = "\"\u2726\""
+end
+
+rule ".graph-tex-grid .seg-btn.tex-glyph-topo::before"
+  content = "\"\u224b\""
 end
 
 rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .g-node:not(.is-selected, [aria-pressed=\"true\"], :focus-visible) .node-bg"
@@ -1111,23 +1152,6 @@ rule ".graph-empty"
   text_align = "center"
 end
 
-rule ".graph-controls"
-  position = "absolute"
-  right = "var(--sp-4)"
-  bottom = "var(--sp-4)"
-  z_index = "5"
-  gap = "calc(2px * var(--ui-scale))"
-  padding = "calc(2px * var(--ui-scale))"
-  background = "color-mix(in srgb, var(--surface-card) 92%, transparent)"
-  border = "1px solid color-mix(in srgb, var(--ink-fg) 14%, var(--line))"
-  border_radius = "var(--radius-sm)"
-  box_shadow = "0 8px 26px rgba(0, 0, 0, 0.4)"
-end
-
-rule ".graph-controls:empty"
-  display = "none"
-end
-
 rule ".gc-btn"
   min_width = "calc(26px * var(--ui-scale))"
   min_height = "calc(26px * var(--ui-scale))"
@@ -1221,14 +1245,6 @@ rule ".g-edge path:not(.edge-halo)"
   stroke_opacity = "0.78"
   stroke_width = "1.45"
   transition = "stroke 240ms ease, stroke-opacity 160ms ease, stroke-width 160ms ease"
-end
-
-rule ".g-edge[data-edge-kind=\"continue\"] path:not(.edge-halo)"
-  stroke_dasharray = "5 4"
-end
-
-rule ".g-edge[data-edge-kind=\"fork\"] path:not(.edge-halo)"
-  stroke_dasharray = "2 3.5"
 end
 
 rule ".g-edge[data-edge-kind=\"evidence\"] path:not(.edge-halo)"
@@ -2316,10 +2332,6 @@ end
 
 rule "[data-model-tone=\"haiku\"]"
   token model_hue = "#2dd4bf"
-end
-
-rule "[data-model-tone=\"el\"]"
-  token model_hue = "#06b6d4"
 end
 
 rule "[data-model-tone=\"pro\"]"

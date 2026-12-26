@@ -200,11 +200,11 @@ rule "html[data-low-power=\"1\"] .g-node.state-echo .node-echo"
   opacity = "0" important
 end
 
-rule "html[data-low-power=\"1\"] :is( .node-model-pill, .dock-task-model-badge, .el-badge, .g-node .node-bg, .g-node .node-accent, .g-edge, .graph-bg-swatch ), html[data-low-power=\"1\"][data-plasma-boost=\"1\"] :is( .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone], .el-badge[data-model-tone], .g-node.is-dense .node-accent )"
+rule "html[data-low-power=\"1\"] :is( .node-model-pill, .dock-task-model-badge, .el-badge, .g-node .node-bg, .g-node .node-accent, .g-edge ), html[data-low-power=\"1\"] .graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before, html[data-low-power=\"1\"][data-plasma-boost=\"1\"] :is( .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone], .el-badge[data-model-tone], .g-node.is-dense .node-accent )"
   filter = "none" important
 end
 
-rule "html[data-low-power=\"1\"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-pip, .ps-eq-p3, .el-badge, .graph-bg-swatch, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power=\"1\"] .ps-ball::after, html[data-low-power=\"1\"] .ps-orb::after"
+rule "html[data-low-power=\"1\"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-pip, .ps-eq-p3, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power=\"1\"] .graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before, html[data-low-power=\"1\"] .ps-ball::after, html[data-low-power=\"1\"] .ps-orb::after"
   box_shadow = "none" important
 end
 

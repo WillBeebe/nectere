@@ -149,13 +149,9 @@
                   <button id="menu-swarm-archive" type="button" class="menu-item hidden" role="menuitem">Archive swarm</button>
                   <button id="menu-swarm-prune" type="button" class="menu-item danger hidden" role="menuitem">Prune branch…</button>
                   <button id="menu-swarm-finish" type="button" class="menu-item danger hidden" role="menuitem">Complete swarm…</button>
-                  <div class="menu-prefs-group" role="group" aria-label="Model icons">
+                  <div class="menu-prefs-group" role="group" aria-label="Model icons" title="Elements: element tiles · Elemental: animated orbital badges · Text: plain labels">
                     <span class="menu-prefs-label">Model icons</span>
-                    <div class="segmented" role="group" aria-label="Model icon pack">
-                      <button type="button" class="seg-btn active" data-pref-icon-pack="elements" aria-pressed="true">Elements</button>
-                      <button type="button" class="seg-btn" data-pref-icon-pack="physics" aria-pressed="false">Elemental</button>
-                      <button type="button" class="seg-btn" data-pref-icon-pack="text" aria-pressed="false">Text</button>
-                    </div>
+                    <div id="fari-icon_pack" class="fari-control"></div>
                   </div>
                   <div class="menu-prefs-group" role="group" aria-label="Progress style">
                     <span class="menu-prefs-label">Progress style</span>
@@ -171,30 +167,11 @@
                   </div>
                   <div class="menu-prefs-group" role="group" aria-label="Graph background">
                     <span class="menu-prefs-label">Graph background</span>
-                    <div class="segmented graph-bg-grid" role="group" aria-label="Graph background element">
-                      <button type="button" class="seg-btn active" data-pref-graph-bg="krypton" aria-pressed="true"><span class="graph-bg-swatch" data-bg-tone="kr" aria-hidden="true"></span>Krypton</button>
-                      <button type="button" class="seg-btn" data-pref-graph-bg="hydrogen" aria-pressed="false"><span class="graph-bg-swatch" data-bg-tone="h" aria-hidden="true"></span>Hydrogen</button>
-                      <button type="button" class="seg-btn" data-pref-graph-bg="helium" aria-pressed="false"><span class="graph-bg-swatch" data-bg-tone="he" aria-hidden="true"></span>Helium</button>
-                      <button type="button" class="seg-btn" data-pref-graph-bg="neon" aria-pressed="false"><span class="graph-bg-swatch" data-bg-tone="ne" aria-hidden="true"></span>Neon</button>
-                      <button type="button" class="seg-btn" data-pref-graph-bg="titanium" aria-pressed="false"><span class="graph-bg-swatch" data-bg-tone="ti" aria-hidden="true"></span>Titanium</button>
-                      <button type="button" class="seg-btn" data-pref-graph-bg="argon" aria-pressed="false"><span class="graph-bg-swatch" data-bg-tone="ar" aria-hidden="true"></span>Argon</button>
-                      <button type="button" class="seg-btn" data-pref-graph-bg="off" aria-pressed="false"><span class="graph-bg-swatch" data-bg-tone="off" aria-hidden="true"></span>Off</button>
-                    </div>
+                    <div id="fari-bg_theme" class="fari-control"></div>
                   </div>
                   <div class="menu-prefs-group" role="group" aria-label="Graph texture">
                     <span class="menu-prefs-label">Graph texture</span>
-                    <div class="segmented graph-tex-grid" role="group" aria-label="Graph background texture">
-                      <button type="button" class="seg-btn active" data-pref-graph-texture="strokes" aria-pressed="true"><span class="graph-tex-glyph" aria-hidden="true">╱</span>Strokes</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="ascii" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">@</span>ASCII</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="braille" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">⣿</span>Braille</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="hex" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">0F</span>Hex</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="katakana" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">ｶ</span>Katakana</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="circuit" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">┼</span>Circuit</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="halftone" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">◉</span>Halftone</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="blocks" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">▓</span>Blocks</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="runes" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">✦</span>Runes</button>
-                      <button type="button" class="seg-btn" data-pref-graph-texture="topo" aria-pressed="false"><span class="graph-tex-glyph" aria-hidden="true">≋</span>Topo</button>
-                    </div>
+                    <div id="fari-bg_texture" class="fari-control"></div>
                   </div>
                   <div class="menu-prefs-group" role="group" aria-label="Elemental brightness">
                     <div class="menu-prefs-head">
@@ -207,12 +184,7 @@
                   </div>
                   <div class="menu-prefs-group" role="group" aria-label="Display scale">
                     <span class="menu-prefs-label">Display scale</span>
-                    <div class="segmented" role="group" aria-label="Display scale">
-                      <button type="button" class="seg-btn active" data-pref-ui-scale="auto" aria-pressed="true">Auto</button>
-                      <button type="button" class="seg-btn" data-pref-ui-scale="100" aria-pressed="false">100%</button>
-                      <button type="button" class="seg-btn" data-pref-ui-scale="125" aria-pressed="false">125%</button>
-                      <button type="button" class="seg-btn" data-pref-ui-scale="150" aria-pressed="false">150%</button>
-                    </div>
+                    <div id="fari-scale_picker" class="fari-control"></div>
                   </div>
                 </div>
               </div>

@@ -387,7 +387,7 @@ media "(max-width: 520px)"
     gap = "4px"
     font_size = "12px"
   end
-  rule ".graph-tex-glyph"
+  rule ".graph-tex-grid .seg-btn[class*=\"tex-glyph-\"]::before"
     width = "16px"
     min_width = "16px"
     font_size = "12px"

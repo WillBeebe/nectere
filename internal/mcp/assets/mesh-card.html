@@ -47,10 +47,10 @@
 
   const POLICIES = ["auto_resource", "prefer_mesh", "local_only", "mesh_only"];
   const POLICY_LABELS = {
-    auto_resource: "Auto Resource",
-    prefer_mesh: "Prefer Mesh",
-    local_only: "Local Only",
-    mesh_only: "Mesh Only"
+    auto_resource: "Auto",
+    prefer_mesh: "Mesh",
+    local_only: "Local",
+    mesh_only: "Only"
   };
   const VALID_POLICIES = new Set(POLICIES);
   const DEGRADED_REASONS = new Set(["stale_capacity", "hello_unverified", "no_circuit", "inbound_unallowlisted", "unallowlisted_worker", "workspace_only_peer", "peer_rejects_self"]);
@@ -218,7 +218,7 @@
 
   function renderLoading() {
     appHost.contentEl.innerHTML = '<section class="nc-card"><header class="nc-header"><div class="nc-header-top"><div class="nc-header-left">' +
-      ringSVGHTML(0, { color: "#4f8cff", label: "…" }) +
+      ringSVGHTML(0, { color: "var(--c-info)", label: "…" }) +
       '<div class="nc-title-block"><div class="nc-title-row"><h1 class="hdr-title">Comlink Federation Mesh</h1>' +
       pillHTML("Probing peers…", "pill-info") + '</div><div class="h-metrics"><span>Querying Comlink federation directory…</span></div></div></div></div></header></section>';
     appHost.scheduleSizeReport();
@@ -347,28 +347,28 @@
       if (rtt > 0 && (bestRTT === 0 || rtt < bestRTT)) bestRTT = rtt;
       if (p.supports_git_ref_remote) gitRefCount++;
       const online = isPeerOnline(p), degraded = isPeerDegraded(p);
-      const cls = !online ? "is-failed" : ((degraded || !p.eligible) ? "is-blocked" : "is-done");
+      const cls = !online ? "is-failed" : ((degraded || !p.eligible) ? "is-issue" : "is-ok");
       const nm = p.host_label || p.profile_name || p.peer_short_id || shortMiddle(p.peer_number, 8, 4) || "peer";
       peerSegs.push({ cls, title: nm + " (" + (p.eligible ? "eligible" : (p.ineligible_reason || p.state || "offline")) + ")" });
     }
     if (peerSegs.length === 0) {
-      peerSegs.push({ cls: isBridgeUnavailable ? "is-failed" : (isBridgeReconnecting ? "is-blocked" : (configured ? "is-running" : "")) });
+      peerSegs.push({ cls: isBridgeUnavailable ? "is-failed" : (isBridgeReconnecting ? "is-issue" : (configured ? "is-work" : "")) });
     }
 
     let healthPct = !configured ? 0 : (totalCount > 0 ? Math.round((eligibleCount / totalCount) * 100) : 100);
-    let ringColor = !configured ? "#64748b" : (eligibleCount === 0 && totalCount > 0 ? "#ef4444" : (isDegraded ? "#f59e0b" : "#22c55e"));
+    let ringColor = !configured ? "#64748b" : (eligibleCount === 0 && totalCount > 0 ? "var(--c-err)" : (isDegraded ? "var(--c-warn)" : "var(--c-ok)"));
     let summaryTone = !configured ? "" : (isDegraded || eligibleCount === 0 ? "pill-warn" : "pill-ok");
     let summaryTxt = configured ? (eligibleCount + "/" + totalCount + " eligible (" + onlineCount + " online)") : "unconfigured";
     let bridgeMsg = "";
     if (isBridgeConnecting) {
       healthPct = totalCount > 0 ? Math.round((eligibleCount / totalCount) * 100) : 0;
-      ringColor = "#4f8cff";
+      ringColor = "var(--c-info)";
       summaryTone = "pill-info";
       summaryTxt = "connecting…";
       bridgeMsg = "Comlink federation bridge is connecting…";
     } else if (isBridgeReconnecting) {
       healthPct = totalCount > 0 ? Math.round((eligibleCount / totalCount) * 100) : 0;
-      ringColor = "#f59e0b";
+      ringColor = "var(--c-warn)";
       summaryTone = "pill-warn";
       summaryTxt = reconnectAttempt > 0 ? ("reconnecting (attempt " + reconnectAttempt + ")") : "reconnecting";
       const bParts = [
@@ -379,7 +379,7 @@
       bridgeMsg = "Comlink federation bridge is reconnecting" + (bParts.length ? " (" + bParts.join(", ") + ")" : "") + ".";
     } else if (isBridgeUnavailable) {
       healthPct = 0;
-      ringColor = "#ef4444";
+      ringColor = "var(--c-err)";
       summaryTone = "pill-err";
       summaryTxt = "unavailable";
       bridgeMsg = "Comlink federation bridge is unavailable" + (lastError ? " (last error: " + lastError + ")" : "") + ".";

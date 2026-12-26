@@ -1,36 +1,37 @@
 fari 4
 export stylesheet dashboard
   rule ":root"
-    token bg_page = "#f6f8fa"
-    token bg_surface = "#ffffff"
-    token bg_subtle = "#f0f3f6"
-    token bg_code = "#f6f8fa"
-    token border = "#d0d7de"
-    token border_strong = "#afb8c1"
-    token text_primary = "#1f2328"
-    token text_secondary = "#59636e"
-    token accent = "#0969da"
-    token accent_bg = "#ddf4ff"
-    token accent_border = "#80ccff"
-    token ok_text = "#116329"
-    token ok_bg = "#dafbe1"
-    token ok_border = "#82e596"
-    token attn_text = "#7d4e00"
-    token attn_bg = "#fff8c5"
-    token attn_border = "#e3c159"
-    token err_text = "#a40e26"
-    token err_bg = "#ffebe9"
-    token err_border = "#ff9c98"
-    token dup_text = "#3b4998"
-    token dup_bg = "#edf2ff"
-    token dup_border = "#b3c4ff"
-    token inv_text = "#9a2c1f"
-    token inv_bg = "#fff1ee"
-    token inv_border = "#f3b3a8"
-    token radius_sm = "6px"
-    token radius_md = "10px"
-    token radius_lg = "14px"
-    token shadow_sm = "0 1px 2px rgba(31, 35, 40, 0.05)"
+    color_scheme = "dark"
+    token bg_page = "#0c0d16"
+    token bg_surface = "#181a2a"
+    token bg_subtle = "#222436"
+    token bg_code = "#10111c"
+    token border = "#32344c"
+    token border_strong = "#464968"
+    token text_primary = "#f2f2fc"
+    token text_secondary = "#a0a4bd"
+    token accent = "#ad9aff"
+    token accent_bg = "color-mix(in srgb, #ad9aff 12%, #181a2a)"
+    token accent_border = "color-mix(in srgb, #ad9aff 48%, #32344c)"
+    token ok_text = "#5dd5b0"
+    token ok_bg = "color-mix(in srgb, #5dd5b0 11%, #181a2a)"
+    token ok_border = "color-mix(in srgb, #5dd5b0 44%, #32344c)"
+    token attn_text = "#ffc67c"
+    token attn_bg = "color-mix(in srgb, #ffc67c 12%, #181a2a)"
+    token attn_border = "color-mix(in srgb, #ffc67c 48%, #32344c)"
+    token err_text = "#ff8996"
+    token err_bg = "color-mix(in srgb, #ff8996 12%, #181a2a)"
+    token err_border = "color-mix(in srgb, #ff8996 48%, #32344c)"
+    token dup_text = "#7cc4fa"
+    token dup_bg = "color-mix(in srgb, #7cc4fa 11%, #181a2a)"
+    token dup_border = "color-mix(in srgb, #7cc4fa 46%, #32344c)"
+    token inv_text = "#ff8996"
+    token inv_bg = "color-mix(in srgb, #ff8996 14%, #181a2a)"
+    token inv_border = "color-mix(in srgb, #ff8996 48%, #32344c)"
+    token radius_sm = "9px"
+    token radius_md = "13px"
+    token radius_lg = "18px"
+    token shadow_sm = "0 1px 2px rgba(0, 0, 0, 0.28)"
     token font_sans = "-apple-system, BlinkMacSystemFont, \"Segoe UI\", Roboto, Helvetica, Arial, sans-serif"
     token font_mono = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, \"Liberation Mono\", monospace"
   end
@@ -55,8 +56,8 @@ export stylesheet dashboard
     position = "absolute"
     left = "0.75rem"
     top = "-4rem"
-    background = "var(--text-primary)"
-    color = "#ffffff"
+    background = "var(--accent)"
+    color = "#130e25"
     padding = "0.5rem 0.875rem"
     border_radius = "var(--radius-sm)"
     font_weight = "600"
@@ -205,15 +206,15 @@ export stylesheet dashboard
   end
 
   rule ".badge-verify-current"
-    color = "#0f5132"
-    background = "#e6f9ee"
-    border_color = "#6fd098"
+    color = "var(--ok-text)"
+    background = "var(--ok-bg)"
+    border_color = "var(--ok-border)"
   end
 
   rule ".badge-verify-historical_only"
-    color = "#0c4a6e"
-    background = "#e0f2fe"
-    border_color = "#7dd3fc"
+    color = "#7cc4fa"
+    background = "color-mix(in srgb, #7cc4fa 11%, #181a2a)"
+    border_color = "color-mix(in srgb, #7cc4fa 46%, #32344c)"
   end
 
   rule ".badge-verify-unsigned"
@@ -241,17 +242,17 @@ export stylesheet dashboard
   end
 
   rule ".repro-card.repro-reproduced"
-    border_left_color = "#2da44e"
+    border_left_color = "#5dd5b0"
   end
 
   rule ".badge.repro-signed_mismatch"
-    color = "#9a3412"
-    background = "#ffedd5"
-    border_color = "#fdba74"
+    color = "var(--attn-text)"
+    background = "var(--attn-bg)"
+    border_color = "var(--attn-border)"
   end
 
   rule ".repro-card.repro-signed_mismatch"
-    border_left_color = "#ea580c"
+    border_left_color = "#ffc67c"
   end
 
   rule ".badge.repro-unverifiable"
@@ -261,13 +262,13 @@ export stylesheet dashboard
   end
 
   rule ".repro-card.repro-unverifiable"
-    border_left_color = "#cf222e"
+    border_left_color = "#ff8996"
   end
 
   rule ".badge.repro-unavailable"
-    color = "#334155"
-    background = "#f1f5f9"
-    border_color = "#cbd5e1"
+    color = "var(--text-secondary)"
+    background = "var(--bg-subtle)"
+    border_color = "var(--border-strong)"
   end
 
   rule ".repro-card.repro-unavailable"
@@ -275,13 +276,13 @@ export stylesheet dashboard
   end
 
   rule ".badge.repro-inconclusive"
-    color = "#5b21b6"
-    background = "#f3e8ff"
-    border_color = "#d8b4fe"
+    color = "#c084fc"
+    background = "color-mix(in srgb, #c084fc 12%, #181a2a)"
+    border_color = "color-mix(in srgb, #c084fc 46%, #32344c)"
   end
 
   rule ".repro-card.repro-inconclusive"
-    border_left_color = "#7c3aed"
+    border_left_color = "#c084fc"
   end
 
   rule ".badge.repro-stale"
@@ -291,27 +292,27 @@ export stylesheet dashboard
   end
 
   rule ".repro-card.repro-stale"
-    border_left_color = "#bf8700"
+    border_left_color = "#ffc67c"
   end
 
   rule ".badge.repro-expired"
-    color = "#9f1239"
-    background = "#ffe4e6"
-    border_color = "#fda4af"
+    color = "var(--err-text)"
+    background = "var(--err-bg)"
+    border_color = "var(--err-border)"
   end
 
   rule ".repro-card.repro-expired"
-    border_left_color = "#e11d48"
+    border_left_color = "#ff8996"
   end
 
   rule ".badge.repro-revoked"
-    color = "#7f1d1d"
-    background = "#fee2e2"
-    border_color = "#f87171"
+    color = "var(--err-text)"
+    background = "var(--err-bg)"
+    border_color = "var(--err-border)"
   end
 
   rule ".repro-card.repro-revoked"
-    border_left_color = "#991b1b"
+    border_left_color = "#ff8996"
   end
 
   rule ".repro-kpi-grid"
@@ -349,9 +350,9 @@ export stylesheet dashboard
   end
 
   rule ".pill-flip"
-    color = "#9a3412"
-    background = "#ffedd5"
-    border_color = "#fdba74"
+    color = "var(--attn-text)"
+    background = "var(--attn-bg)"
+    border_color = "var(--attn-border)"
   end
 
   rule ".pill-regress"
@@ -361,9 +362,9 @@ export stylesheet dashboard
   end
 
   rule ".pill-drift"
-    color = "#5b21b6"
-    background = "#f3e8ff"
-    border_color = "#d8b4fe"
+    color = "#c084fc"
+    background = "color-mix(in srgb, #c084fc 12%, #181a2a)"
+    border_color = "color-mix(in srgb, #c084fc 46%, #32344c)"
   end
 
   rule ".history-card"
@@ -376,15 +377,15 @@ export stylesheet dashboard
   end
 
   rule ".history-card.history-regressed"
-    border_left_color = "#cf222e"
+    border_left_color = "#ff8996"
   end
 
   rule ".history-card.history-improved"
-    border_left_color = "#2da44e"
+    border_left_color = "#5dd5b0"
   end
 
   rule ".history-card.history-flip"
-    border_left_color = "#ea580c"
+    border_left_color = "#ffc67c"
   end
 
   rule ".change-list"
@@ -430,7 +431,7 @@ export stylesheet dashboard
   end
 
   rule ".cell-alert"
-    background = "#fff7ed"
+    background = "var(--attn-bg)"
   end
 
   rule ".mini-flag"
@@ -601,9 +602,9 @@ export stylesheet dashboard
   end
 
   rule ".btn[aria-pressed=\"true\"]"
-    background = "var(--text-primary)"
-    color = "#ffffff"
-    border_color = "var(--text-primary)"
+    background = "#30294c"
+    color = "#ded4ff"
+    border_color = "#594c88"
   end
 
   rule ".toolbar-footer"
@@ -674,15 +675,15 @@ export stylesheet dashboard
   end
 
   rule ".report-card.status-ok"
-    border_left_color = "#2da44e"
+    border_left_color = "#5dd5b0"
   end
 
   rule ".report-card.status-attention"
-    border_left_color = "#bf8700"
+    border_left_color = "#ffc67c"
   end
 
   rule ".report-card.status-error"
-    border_left_color = "#cf222e"
+    border_left_color = "#ff8996"
   end
 
   rule ".card-header"
@@ -888,7 +889,7 @@ export stylesheet dashboard
   rule ".invalid-card"
     background = "var(--bg-surface)"
     border = "1px solid var(--inv-border)"
-    border_left = "4px solid #cf222e"
+    border_left = "4px solid #ff8996"
     border_radius = "var(--radius-md)"
     padding = "0.95rem 1.1rem"
     box_shadow = "var(--shadow-sm)"

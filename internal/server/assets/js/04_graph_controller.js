@@ -7,7 +7,7 @@
     buildSpatialIndex, clampNum, clearDockPages, clusterGraph, computeLayout, computeTaskRecoveryLineage, edgeGeometry,
     extractTaskDeps, getDockProgressStyle, humanizeTaskTitle, optionCScaleMetrics, readUIScalePref, setDockBranchPage,
     createDockElement, createEdgeElement, createNodeElement, createProxyNodeElement,
-    denseCardMetrics, dockContentSig, ensureGraphHoverStyles, patchDockElement, patchNodeElement,
+    denseCardMetrics, dockContentSig, patchDockElement, patchNodeElement,
     updateEdgeGeometry, updateNodeGeometry,
     buildAdjacencyMaps, buildGraphControlsHTML, buildLayerIndex, computeDockLayoutSig,
     createGraphCanvasHost, createGyroOverlayBridge, edgeEndpointSig,
@@ -33,7 +33,6 @@
     svg, viewport, emptyEl, controlsEl, legendEl, prefix, preferCanvas,
     onSelect, onOpenChat, onOpenSubSwarm, onToggleSubSwarm, onToggleFoldedDone,
   }) {
-    ensureGraphHoverStyles();
     const markerId = `${prefix}-arrow`;
     const expandedClusters = new Set();
     const [nodeEls, dockEls, edgeEls, prevBuckets, echoTimers] = [new Map(), new Map(), new Map(), new Map(), new Map()];

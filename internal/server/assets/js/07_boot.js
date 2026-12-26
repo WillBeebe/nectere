@@ -415,7 +415,7 @@
   let surfaceRevision = 0;
   async function configureSurface(config) {
     const revision = ++surfaceRevision;
-    if (qs('fari-style_picker') || config?.mode === 'steps' || config?.mode === 'compare') {
+    if (qs('fari-style_picker') || qs('fari-icon_pack') || qs('fari-bg_theme') || qs('fari-bg_texture') || qs('fari-scale_picker') || config?.mode === 'steps' || config?.mode === 'compare') {
       if (!await ensureChunk('fari')) return;
     }
     if (streamTornDown || revision !== surfaceRevision) return;

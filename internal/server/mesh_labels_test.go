@@ -86,10 +86,7 @@ func TestOptionC_EmbeddedUIContracts(t *testing.T) {
 	indexHTML, stylesCSS := fetchLiveText(t, ts.URL, "/"), fetchLiveText(t, ts.URL, "/styles.css")
 	assertContainsAll(t, "index.html", indexHTML,
 		`aria-label="Display scale"`,
-		`data-pref-ui-scale="auto"`,
-		`data-pref-ui-scale="100"`,
-		`data-pref-ui-scale="125"`,
-		`data-pref-ui-scale="150"`,
+		`id="fari-scale_picker"`,
 	)
 	importRepl := []string{": ", ":", ", ", ",", " { ", "{", " {", "{", "{ ", "{", "; }", "}", " }", "}"}
 	normCSS := func(s string) string {

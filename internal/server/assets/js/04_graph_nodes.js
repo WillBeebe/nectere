@@ -1411,10 +1411,6 @@
     };
     return g;
   }
-  function ensureGraphHoverStyles() {
-    // Graph hover and dimming rules live in internal/server/styles/08_graph.fari.
-  }
-
 
   function setAttrIf(el, k, v) {
     const s = String(v);
@@ -1865,7 +1861,7 @@
 
   Object.assign(G, {
     createDockElement, createEdgeElement, createNodeElement, createProxyNodeElement,
-    denseCardMetrics, dockContentSig, dockStructuralSig, ensureGraphHoverStyles, patchDockElement, patchNodeElement,
+    denseCardMetrics, dockContentSig, dockStructuralSig, patchDockElement, patchNodeElement,
     updateEdgeGeometry, updateNodeGeometry,
   });
 })(window);

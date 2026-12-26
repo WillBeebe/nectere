@@ -22,8 +22,8 @@
   await waitFor(() => N?.store?.getState().prefs.loaded && N._swarmInternals?.view().activeSwarm &&
     N.fariControls && N.fariControlPlans, 'dashboard and reference controls boot');
   const state = () => N.store.getState();
-  const names = ['member_filter', 'style_picker'];
-  await waitFor(() => names.every(name => root(name)?.querySelector('button')), 'two controls render while Fari steps are off');
+  const names = ['member_filter', 'style_picker', 'icon_pack', 'bg_theme', 'bg_texture', 'scale_picker'];
+  await waitFor(() => names.every(name => root(name)?.querySelector('button')), 'six controls render while Fari steps are off');
   for (const name of names) check(N.fariControlPlans[name], 'missing generated plan ' + name);
   check(!root('theme_picker') && !N.fariControlPlans.theme_picker, 'retired theme_picker absent');
   check(!document.querySelector('#subtab-board, #subtab-blackboard, #subtab-proofs, #btn-run-verify'), 'retired panels absent');
@@ -70,10 +70,21 @@
   await tick();
   check(saved.length === 2, 'restart has no duplicate handlers');
   check((await N.api.getPrefs()).progress_style === 'charge', 'Charge persisted after restart');
+  click('icon_pack', 'Elemental');
+  click('bg_theme', 'Ne');
+  click('bg_texture', 'ASCII');
+  click('scale_picker', '125%');
+  await waitFor(() => state().prefs.modelIconPack === 'physics' && pressed('icon_pack', 'Elemental') &&
+    state().prefs.graphBgTheme === 'neon' && pressed('bg_theme', 'Ne') &&
+    state().prefs.graphBgTexture === 'ascii' && pressed('bg_texture', 'ASCII') &&
+    state().prefs.uiScale === '125' && pressed('scale_picker', '125%') &&
+    document.documentElement.getAttribute('data-ui-scale') === '125' &&
+    document.getElementById('sw-ov-graph-view')?.getAttribute('data-living-texture') === 'ascii' &&
+    saved.length === 6, 'settings controls update store, DOM and savePrefs');
   N.api.savePrefs = originalSave;
   return 'ok';
 })().catch(error => JSON.stringify({message:String(error), stack:error.stack,
   controls:window.__nectere?.fariControls && Object.keys(window.__nectere.fariControls),
-  roots:['member_filter','style_picker'].map(name =>
+  roots:['member_filter','style_picker','icon_pack','bg_theme','bg_texture','scale_picker'].map(name =>
     document.getElementById('fari-'+name)?.outerHTML.slice(0,1000))
 })).then(body => fetch('/test-result', {method:'POST', body}));

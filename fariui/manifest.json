@@ -201,7 +201,11 @@
     "voice.js"
   ],
   "control_plans": {
+    "bg_texture": "bg_texture",
+    "bg_theme": "bg_theme",
+    "icon_pack": "icon_pack",
     "member_filter": "member_filter",
+    "scale_picker": "scale_picker",
     "style_picker": "style_picker"
   },
   "task_links_surface": "task_links",

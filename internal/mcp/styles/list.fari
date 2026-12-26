@@ -44,6 +44,27 @@ rule ".nc-toolbar"
   gap = "8px"
 end
 
+rule ".nc-ring-btn"
+  padding = "0"
+  border = "none"
+  background = "transparent"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  border_radius = "999px"
+  flex_shrink = "0"
+end
+
+rule ".nc-ring-btn:hover"
+  background = "transparent"
+  opacity = ".88"
+end
+
+rule ".m-sealed"
+  color = "var(--fb-sealed-fg)"
+  font_weight = "600"
+end
+
 rule ".stripe-card"
   position = "relative"
   background = "var(--c-bg2)"
@@ -55,6 +76,9 @@ rule ".stripe-card"
   flex_direction = "column"
   gap = "4px"
   transition = "border-color .14s ease,background-color .14s ease"
+  content_visibility = "auto"
+  contain_intrinsic_size = "auto 56px"
+  contain = "layout style paint"
 end
 
 rule ".stripe-card::before"
@@ -68,27 +92,27 @@ rule ".stripe-card::before"
 end
 
 rule ".stripe-card:hover"
-  border_color = "color-mix(in srgb,var(--stripe,#4f8cff) 45%,var(--c-bd1))"
+  border_color = "color-mix(in srgb,var(--stripe,var(--c-info)) 45%,var(--c-bd1))"
 end
 
 rule ".stripe-ok"
-  token stripe = "#22c55e"
+  token stripe = "var(--c-ok)"
 end
 
 rule ".stripe-active"
-  token stripe = "#4f8cff"
+  token stripe = "var(--c-info)"
 end
 
 rule ".stripe-warn"
-  token stripe = "#f59e0b"
+  token stripe = "var(--c-warn)"
 end
 
 rule ".stripe-err"
-  token stripe = "#ef4444"
+  token stripe = "var(--c-err)"
 end
 
 rule ".stripe-sealed"
-  token stripe = "#a855f7"
+  token stripe = "var(--fb-sealed-fg)"
 end
 
 rule ".stripe-muted"

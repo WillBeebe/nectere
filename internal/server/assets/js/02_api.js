@@ -3638,8 +3638,6 @@ globalScope["__nectereApiPolicy"] = Object.freeze({
     driver: null,
   };
 
-  function ensureTranscriptViewerStyles() {}
-
   function stopTranscriptPolling() {
     if (txState.pollTimer) {
       clearInterval(txState.pollTimer);
@@ -3825,7 +3823,6 @@ globalScope["__nectereApiPolicy"] = Object.freeze({
 
   function ensureTranscriptDialog() {
     if (typeof document === 'undefined' || !document.body || typeof document.createElement !== 'function') return null;
-    ensureTranscriptViewerStyles();
     let dlg = document.getElementById(TX_DIALOG_ID);
     if (dlg) return dlg;
     dlg = document.createElement('dialog');

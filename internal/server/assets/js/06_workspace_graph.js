@@ -1,5 +1,5 @@
 /* BEGIN faric app -experimental-app -profile js -global __nectereWorkspaceGraphPolicy 06_workspace_graph_policy.fari */
-// Source SHA256: c15e76a4b473824141329a241094253c5dde74617fe8ed05cd1f4aee0141c7fc
+// Source SHA256: aab6bfacba70022c4b4ee3f41fbfb0ae600457904cabd97b95a6d60584699a3e
 (function (globalScope) {
 'use strict';
 
@@ -738,32 +738,40 @@ function _fariSeqGet(seq, idx, mode, errVal) {
   if (!ok) _fariFail("F5-BOUND", "seq_get index out of bounds: " + i);
   return seq[i];
 }
-function _fariSeqSlice(seq, sIdx, eIdx, outMax, mode, errVal) {
-  const s = _fariIdx(sIdx, "seq_slice");
-  const e = _fariIdx(eIdx, "seq_slice");
-  const valid = s >= 0 && e >= s && e <= seq.length && (outMax <= 0 || (e - s) <= outMax);
-  if (!valid) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "seq_slice out of bounds [" + s + ":" + e + "] on len " + seq.length);
+// A broken bound is Err for a Result output and an F5-BOUND trap for a plain one.
+function _fariOutOfBounds(mode, errVal, msg) {
+  if (mode === "result") return _fariErr(errVal);
+  _fariFail("F5-BOUND", msg);
+}
+function _fariBounded(out, len, outMin, outMax, mode, errVal, op) {
+  if (len < outMin || (outMax > 0 && len > outMax)) {
+    return _fariOutOfBounds(mode, errVal, op + " length " + len + " outside " + outMin + ".." + outMax);
   }
-  const out = seq.slice(s, e);
   return mode === "result" ? _fariOk(out) : out;
 }
-function _fariSeqAppend(seq, elem, outMax, mode, errVal) {
-  if (outMax > 0 && seq.length + 1 > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "seq_append exceeds max capacity " + outMax);
-  }
-  const out = seq.concat([elem]);
-  return mode === "result" ? _fariOk(out) : out;
+// Clamps slice indices to len; null means the range is inverted.
+function _fariRange(sIdx, eIdx, len, op) {
+  // _fariIdx reports a UInt64 above 2^53 as -1, but for a slice it only means "past the end".
+  const clamp = (idx) => {
+    const i = _fariIdx(idx, op);
+    return idx > len ? len : i;
+  };
+  const lo = clamp(sIdx), hi = clamp(eIdx);
+  return lo < 0 || hi < 0 || sIdx > eIdx ? null : [lo, hi];
 }
-function _fariSeqConcat(a, b, outMax, mode, errVal) {
-  if (outMax > 0 && a.length + b.length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "seq_concat exceeds max capacity " + outMax);
-  }
-  const out = a.concat(b);
-  return mode === "result" ? _fariOk(out) : out;
+function _fariInverted(sIdx, eIdx, mode, errVal, op) {
+  return _fariOutOfBounds(mode, errVal, op + " inverted range [" + sIdx + ":" + eIdx + "]");
+}
+function _fariSeqSlice(seq, sIdx, eIdx, outMin, outMax, mode, errVal) {
+  const r = _fariRange(sIdx, eIdx, seq.length, "seq_slice");
+  if (r === null) return _fariInverted(sIdx, eIdx, mode, errVal, "seq_slice");
+  return _fariBounded(seq.slice(r[0], r[1]), r[1] - r[0], outMin, outMax, mode, errVal, "seq_slice");
+}
+function _fariSeqAppend(seq, elem, outMin, outMax, mode, errVal) {
+  return _fariBounded(seq.concat([elem]), seq.length + 1, outMin, outMax, mode, errVal, "seq_append");
+}
+function _fariSeqConcat(a, b, outMin, outMax, mode, errVal) {
+  return _fariBounded(a.concat(b), a.length + b.length, outMin, outMax, mode, errVal, "seq_concat");
 }
 function _fariSeqReverse(seq) { return seq.slice().reverse(); }
 function _fariSeqDistinct(seq, elemSchema) {
@@ -919,7 +927,7 @@ function _fariSetUnion(a, b, outMax, mode, errVal, elemSchema) {
   const res = _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
   return mode === "result" ? _fariOk(res) : res;
 }
-function _fariSetIntersect(a, b, outMax, elemSchema) {
+function _fariSetIntersect(a, b, outMax, mode, errVal, elemSchema) {
   const cap = outMax > 0 ? outMax : Math.min(a.max, b.max);
   const es = elemSchema || a[_FARI_SCHEMA] || b[_FARI_SCHEMA];
   const next = [];
@@ -930,9 +938,10 @@ function _fariSetIntersect(a, b, outMax, elemSchema) {
     else if (c > 0) j++;
     else { next.push(a.items[i++]); j++; }
   }
-  return _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
+  const res = _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
+  return _fariBounded(res, next.length, 0, cap, mode, errVal, "set_intersect");
 }
-function _fariSetDiff(a, b, outMax, elemSchema) {
+function _fariSetDiff(a, b, outMax, mode, errVal, elemSchema) {
   const cap = outMax > 0 ? outMax : a.max;
   const es = elemSchema || a[_FARI_SCHEMA] || b[_FARI_SCHEMA];
   const next = [];
@@ -944,7 +953,8 @@ function _fariSetDiff(a, b, outMax, elemSchema) {
     else if (c > 0) j++;
     else { i++; j++; }
   }
-  return _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
+  const res = _fariAttachSchema(_fariBrand("set", { kind: "set", max: cap, items: next }), es);
+  return _fariBounded(res, next.length, 0, cap, mode, errVal, "set_diff");
 }
 function _fariSetItems(s) { return s.items.slice(); }
 function _fariSetLen(s) { return BigInt(s.items.length); }
@@ -1066,41 +1076,23 @@ function _fariStrScalarAt(s, idx, mode, errVal) {
   if (!ok) _fariFail("F5-BOUND", "scalar_at out of bounds: " + i);
   return sc[i];
 }
-function _fariStrByteSlice(s, sIdx, eIdx, outMax, mode, errVal) {
+function _fariStrByteSlice(s, sIdx, eIdx, outMin, outMax, mode, errVal) {
   const b = _fariUtf8Encode(s);
-  let lo = _fariIdx(sIdx, "byte_slice"), hi = _fariIdx(eIdx, "byte_slice");
-  if (lo < 0 || hi < lo) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "byte_slice inverted range [" + lo + ":" + hi + "]");
-  }
-  if (lo > b.length) lo = b.length;
-  if (hi > b.length) hi = b.length;
-  if (outMax > 0 && hi - lo > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "byte_slice exceeds max bytes " + outMax);
-  }
-  const dec = _fariUtf8DecodeStrict(b.slice(lo, hi));
+  const r = _fariRange(sIdx, eIdx, b.length, "byte_slice");
+  if (r === null) return _fariInverted(sIdx, eIdx, mode, errVal, "byte_slice");
+  const dec = _fariUtf8DecodeStrict(b.slice(r[0], r[1]));
   if (dec === null) {
     if (mode === "result") return _fariErr(errVal);
     _fariFail("F5-UTF8", "byte_slice does not fall on valid UTF-8 boundary");
   }
-  return mode === "result" ? _fariOk(dec) : dec;
+  return _fariBounded(dec, r[1] - r[0], outMin, outMax, mode, errVal, "byte_slice");
 }
-function _fariStrScalarSlice(s, sIdx, eIdx, outMax, mode, errVal) {
+function _fariStrScalarSlice(s, sIdx, eIdx, outMin, outMax, mode, errVal) {
   const sc = _fariScalars(s);
-  let lo = _fariIdx(sIdx, "scalar_slice"), hi = _fariIdx(eIdx, "scalar_slice");
-  if (lo < 0 || hi < lo) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "scalar_slice inverted range [" + lo + ":" + hi + "]");
-  }
-  if (lo > sc.length) lo = sc.length;
-  if (hi > sc.length) hi = sc.length;
-  const sub = String.fromCodePoint(...sc.slice(lo, hi));
-  if (outMax > 0 && _fariUtf8Encode(sub).length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "scalar_slice exceeds max UTF-8 bytes " + outMax);
-  }
-  return mode === "result" ? _fariOk(sub) : sub;
+  const r = _fariRange(sIdx, eIdx, sc.length, "scalar_slice");
+  if (r === null) return _fariInverted(sIdx, eIdx, mode, errVal, "scalar_slice");
+  const sub = String.fromCodePoint(...sc.slice(r[0], r[1]));
+  return _fariBounded(sub, _fariUtf8Encode(sub).length, outMin, outMax, mode, errVal, "scalar_slice");
 }
 function _fariIsTrimSpace(c) {
   return (c >= 0x09 && c <= 0x0d) || c === 0x20 || c === 0x85 || c === 0xa0 ||
@@ -1135,27 +1127,18 @@ function _fariStrSplit(s, sep, maxSeq, maxElemBytes, mode, errVal) {
   }
   return mode === "result" ? _fariOk(parts) : parts;
 }
-function _fariStrJoin(seq, sep, outMax, mode, errVal) {
+function _fariStrJoin(seq, sep, outMin, outMax, mode, errVal) {
   const joined = seq.join(sep);
-  if (outMax > 0 && _fariUtf8Encode(joined).length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "str_join exceeds max bytes " + outMax);
-  }
-  return mode === "result" ? _fariOk(joined) : joined;
+  return _fariBounded(joined, _fariUtf8Encode(joined).length, outMin, outMax, mode, errVal, "str_join");
 }
-function _fariStrConcat(a, b, outMax, mode, errVal) {
+function _fariStrConcat(a, b, outMin, outMax, mode, errVal) {
   const cat = a + b;
-  if (outMax > 0 && _fariUtf8Encode(cat).length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "str_concat exceeds max bytes " + outMax);
-  }
-  return mode === "result" ? _fariOk(cat) : cat;
+  return _fariBounded(cat, _fariUtf8Encode(cat).length, outMin, outMax, mode, errVal, "str_concat");
 }
-function _fariStrFromBytes(bytes, outMax, errVal) {
+function _fariStrFromBytes(bytes, outMin, outMax, errVal) {
   const s = _fariUtf8DecodeStrict(bytes);
   if (s === null) return _fariErr(errVal);
-  if (outMax > 0 && bytes.length > outMax) return _fariErr(errVal);
-  return _fariOk(s);
+  return _fariBounded(s, bytes.length, outMin, outMax, "result", errVal, "str_from_bytes");
 }
 function _fariBytesAt(b, idx, mode, errVal) {
   const i = _fariIdx(idx, "bytes_at");
@@ -1165,41 +1148,23 @@ function _fariBytesAt(b, idx, mode, errVal) {
   if (!ok) _fariFail("F5-BOUND", "bytes_at out of bounds: " + i);
   return b[i];
 }
-function _fariBytesSlice(b, sIdx, eIdx, outMax, mode, errVal) {
-  let lo = _fariIdx(sIdx, "bytes_slice"), hi = _fariIdx(eIdx, "bytes_slice");
-  if (lo < 0 || hi < lo) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_slice inverted range");
-  }
-  if (lo > b.length) lo = b.length;
-  if (hi > b.length) hi = b.length;
-  if (outMax > 0 && hi - lo > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_slice exceeds max bytes " + outMax);
-  }
-  const out = b.slice(lo, hi);
-  return mode === "result" ? _fariOk(out) : out;
+function _fariBytesSlice(b, sIdx, eIdx, outMin, outMax, mode, errVal) {
+  const r = _fariRange(sIdx, eIdx, b.length, "bytes_slice");
+  if (r === null) return _fariInverted(sIdx, eIdx, mode, errVal, "bytes_slice");
+  return _fariBounded(b.slice(r[0], r[1]), r[1] - r[0], outMin, outMax, mode, errVal, "bytes_slice");
 }
-function _fariBytesConcat(a, b, outMax, mode, errVal) {
-  if (outMax > 0 && a.length + b.length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_concat exceeds max bytes");
-  }
+function _fariBytesConcat(a, b, outMin, outMax, mode, errVal) {
   const out = new Uint8Array(a.length + b.length);
   out.set(a, 0);
   out.set(b, a.length);
-  return mode === "result" ? _fariOk(out) : out;
+  return _fariBounded(out, out.length, outMin, outMax, mode, errVal, "bytes_concat");
 }
-function _fariBytesHexEncode(b, outMax, mode, errVal) {
+function _fariBytesHexEncode(b, outMin, outMax, mode, errVal) {
   let hex = "";
   for (let i = 0; i < b.length; i++) hex += b[i].toString(16).padStart(2, "0");
-  if (outMax > 0 && hex.length > outMax) {
-    if (mode === "result") return _fariErr(errVal);
-    _fariFail("F5-BOUND", "bytes_hex_encode exceeds max bytes");
-  }
-  return mode === "result" ? _fariOk(hex) : hex;
+  return _fariBounded(hex, hex.length, outMin, outMax, mode, errVal, "bytes_hex_encode");
 }
-function _fariBytesHexDecode(s, outMax, errVal) {
+function _fariBytesHexDecode(s, outMin, outMax, errVal) {
   if (typeof s !== "string" || s.length % 2 !== 0) return _fariErr(errVal);
   const out = new Uint8Array(s.length / 2);
   for (let i = 0; i < out.length; i++) {
@@ -1207,8 +1172,7 @@ function _fariBytesHexDecode(s, outMax, errVal) {
     if (!/^[0-9a-fA-F]{2}$/.test(chunk)) return _fariErr(errVal);
     out[i] = parseInt(chunk, 16);
   }
-  if (outMax > 0 && out.length > outMax) return _fariErr(errVal);
-  return _fariOk(out);
+  return _fariBounded(out, out.length, outMin, outMax, "result", errVal, "bytes_hex_decode");
 }
 
 // --- Bounded Regex helpers ---
@@ -1725,7 +1689,7 @@ function _fariToJsonPlain(val, schema) {
     case "Timestamp": case "Duration":
       return _fariJsonRawToken(val.value.toString());
     case "Bytes":
-      return _fariBytesHexEncode(val, 0, "plain", null);
+      return _fariBytesHexEncode(val, 0, 0, "plain", null);
     case "Seq":
       return val.map((x) => _fariToJsonPlain(x, s.elem));
     case "Set": case "Queue":
@@ -1845,9 +1809,8 @@ function _fariDecodeJsonAst(ast, schema) {
     }
     case "Bytes": {
       if (ast.kind !== "string") throw "expected JSON hex string for Bytes";
-      const res = _fariBytesHexDecode(ast.value, s.max, "hex");
+      const res = _fariBytesHexDecode(ast.value, s.min, s.max, "hex");
       if (!res.ok) throw "invalid hex bytes";
-      if (res.value.length < s.min) throw "bytes shorter than min";
       return res.value;
     }
     case "Fixed": {
@@ -2681,7 +2644,7 @@ function fallback_plasma_spec(key) {
     if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "kr")) {
       if (true) {
         _fari_mmatched_105 = true;
-        const _fari_rec_107 = _fariBrand("record", { found: true, key: "kr", symbol: "Kr", z: 36, shells: 2, c1: "#a78bfa", c2: "#c084fc", core: "#f3e8ff" });
+        const _fari_rec_107 = _fariBrand("record", { found: true, key: "kr", symbol: "Kr", z: 36, shells: 2, c1: "#34d399", c2: "#c084fc", core: "#f0fdf4" });
         _fari_mr_104 = _fari_rec_107;
       }
     }
