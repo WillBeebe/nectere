@@ -28,6 +28,85 @@
   }
 
   let toastSeq = 0;
+  let meshProtoOpen = false;
+  const expandedMeshPeers = new Set();
+  const boundMeshEls = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
+
+  function findMeshPeerToggle(target) {
+    if (!target || typeof target !== 'object') return null;
+    if (typeof target.closest === 'function') {
+      const found = target.closest('[data-mesh-peer-toggle]');
+      if (found) return found;
+    }
+    let cur = target;
+    while (cur && typeof cur === 'object') {
+      if (cur.dataset?.meshPeerToggle !== undefined && cur.dataset.meshPeerToggle !== '') return cur;
+      const attr = typeof cur.getAttribute === 'function' ? cur.getAttribute('data-mesh-peer-toggle') : null;
+      if (attr) return cur;
+      cur = cur.parentNode || null;
+    }
+    return null;
+  }
+
+  function findMeshPeerRow(toggleEl, stopAt) {
+    if (!toggleEl || typeof toggleEl !== 'object') return null;
+    if (typeof toggleEl.closest === 'function') {
+      const found = toggleEl.closest('.mesh-peer-row');
+      if (found) return found;
+    }
+    let cur = toggleEl.parentNode || null;
+    while (cur && cur !== stopAt) {
+      if (cur.classList?.contains?.('mesh-peer-row')) return cur;
+      cur = cur.parentNode || null;
+    }
+    return null;
+  }
+
+  function toggleMeshPeerFromEl(toggleEl, peersEl) {
+    const row = findMeshPeerRow(toggleEl, peersEl);
+    const peerKey = String(
+      toggleEl?.dataset?.meshPeerToggle
+      || (typeof toggleEl?.getAttribute === 'function' ? toggleEl.getAttribute('data-mesh-peer-toggle') : '')
+      || row?.dataset?.peerKey
+      || (typeof row?.getAttribute === 'function' ? row.getAttribute('data-peer-key') : '')
+      || ''
+    );
+    if (!peerKey) return;
+    const nextExpanded = !expandedMeshPeers.has(peerKey);
+    if (nextExpanded) expandedMeshPeers.add(peerKey);
+    else expandedMeshPeers.delete(peerKey);
+    row?.classList?.toggle?.('is-expanded', nextExpanded);
+    toggleEl?.setAttribute?.('aria-expanded', String(nextExpanded));
+    const popover = qs('freshness-popover');
+    if (popover && !popover.classList?.contains?.('hidden')) {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => clampPopover(popover));
+      } else {
+        clampPopover(popover);
+      }
+    }
+  }
+
+  function bindMeshPeersToggle(peersEl) {
+    if (!peersEl || typeof peersEl.addEventListener !== 'function') return;
+    if (boundMeshEls?.has(peersEl)) return;
+    boundMeshEls?.add(peersEl);
+    peersEl.addEventListener('click', (e) => {
+      const toggleEl = findMeshPeerToggle(e?.target);
+      if (!toggleEl) return;
+      e?.stopPropagation?.();
+      toggleMeshPeerFromEl(toggleEl, peersEl);
+    });
+    peersEl.addEventListener('keydown', (e) => {
+      if (!e || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+      const toggleEl = findMeshPeerToggle(e.target);
+      if (!toggleEl) return;
+      e.preventDefault?.();
+      e.stopPropagation?.();
+      toggleMeshPeerFromEl(toggleEl, peersEl);
+    });
+  }
   function showToast(message, opts = {}) {
     const region = qs('toast-region');
     if (!region) return;
@@ -332,6 +411,27 @@
     if (popover) popover.classList.add('has-mesh');
 
     if (summaryEl) {
+      if (!boundMeshEls?.has(summaryEl) && typeof summaryEl.addEventListener === 'function') {
+        boundMeshEls?.add(summaryEl);
+        summaryEl.addEventListener('toggle', (e) => {
+          const det = e?.target;
+          if (det && (det.classList?.contains?.('mesh-proto-details') || det.tagName?.toLowerCase?.() === 'details')) {
+            meshProtoOpen = Boolean(det.open);
+          }
+        }, true);
+        summaryEl.addEventListener('click', (e) => {
+          const sum = typeof e?.target?.closest === 'function' ? e.target.closest('.mesh-proto-summary') : null;
+          if (sum || e?.target?.classList?.contains?.('mesh-proto-summary')) {
+            e.stopPropagation?.();
+          }
+        });
+      }
+      const existingProto = typeof summaryEl.querySelector === 'function'
+        ? summaryEl.querySelector('.mesh-proto-details')
+        : null;
+      if (existingProto && typeof existingProto.open === 'boolean') {
+        meshProtoOpen = existingProto.open;
+      }
       const selfHost = String(mesh.snap?.host_label || '').trim()
         || (mesh.snap?.self_number ? compactPeerId(mesh.snap.self_number) : '');
       const dotTone = isErr ? 'err' : (isWarn ? 'warn' : 'ok');
@@ -390,13 +490,17 @@
         ${capParts.length ? `<div class="mesh-summary-caps mesh-cap-line mono tnum">${esc(capParts.join(' · '))}</div>` : ''}
         <div class="mesh-policy-seg" role="group" aria-label="Mesh placement policy" data-mesh-policy-row>${policyButtons}</div>
         <div class="mesh-policy-desc">${esc(MESH_POLICY_DESC[meshPolicy] || '')}</div>
-        <div class="mesh-proto-line mono">${esc(protoParts.join(' · '))}</div>
+        <details class="mesh-proto-details"${meshProtoOpen ? ' open' : ''}>
+          <summary class="mesh-proto-summary">Protocol details</summary>
+          <div class="mesh-proto-line mono">${esc(protoParts.join(' · '))}</div>
+        </details>
       `;
       setHtmlIfChanged(summaryEl, nextSummaryHtml);
       bindMeshPolicyControls(summaryEl);
     }
 
     if (peersEl) {
+      bindMeshPeersToggle(peersEl);
       if (popover && popover.classList.contains('hidden')) {
         if (!uiDomKeyCache || uiDomKeyCache.has(peersEl)) clearHtml(peersEl);
       } else {
@@ -444,7 +548,12 @@
           const rowTone = isDown
             ? 'is-auth-err'
             : (peerDegraded ? 'is-degraded' : (busySlots > 0 ? 'is-busy' : 'is-idle'));
-          const rowClass = `mesh-peer-row is-crown-card ${rowTone}`;
+          const peerKey = String(p.peer_number || shortId || primary);
+          const isExpanded = expandedMeshPeers.has(peerKey);
+          const compactRightText = (!isDown && !peerDegraded)
+            ? (maxWorkers > 0 ? `${freeSlots}/${maxWorkers}` : `${freeSlots} free`)
+            : (stateReason || 'offline');
+          const rowClass = `mesh-peer-row is-crown-card ${rowTone}${isExpanded ? ' is-expanded' : ''}`;
           const titleParts = [
             hostLabel ? `Host: ${hostLabel}` : '',
             shortId ? `ID: ${shortId}` : '',
@@ -482,16 +591,20 @@
             crownHtml += `<span class="mesh-slot-pip${pipStyleCls}${lit ? ` ${pipCls}` : ''}${chgCls}"></span>`;
           }
           return `
-            <div class="${rowClass}" title="${esc(titleParts.join(' · '))}">
+            <div class="${rowClass}" data-peer-key="${esc(peerKey)}" title="${esc(titleParts.join(' · '))}">
               <div class="mesh-slot-crown" data-progress-style="${esc(progressStyle)}" aria-hidden="true">${crownHtml}</div>
               <div class="mesh-card-body">
                 ${heatPct > 0 ? `<div class="mesh-heat-wash" style="width:${heatPct}%;" aria-hidden="true"></div>` : ''}
                 <span class="mesh-card-edge" aria-hidden="true"></span>
-                <div class="mesh-peer-top">
+                <div class="mesh-peer-top" role="button" tabindex="0" aria-expanded="${isExpanded ? 'true' : 'false'}" data-mesh-peer-toggle="${esc(peerKey)}">
                   <span class="mesh-peer-name">
                     <span class="mesh-peer-label">${esc(primary)}</span>
                   </span>
-                  <span class="mesh-peer-state ${rightTone} mono tnum">${esc(rightText)}</span>
+                  <span class="mesh-peer-summary-right">
+                    <span class="mesh-peer-summary-slots ${rightTone} mono tnum">${esc(compactRightText)}</span>
+                    <span class="mesh-peer-state ${rightTone} mono tnum">${esc(rightText)}</span>
+                    <span class="mesh-peer-chev" aria-hidden="true">▾</span>
+                  </span>
                 </div>
                 <div class="mesh-peer-meta mono tnum">
                   <span class="mesh-peer-slots">${esc(slotsLabel)}</span>
@@ -502,7 +615,21 @@
             </div>
           `;
         }).join('');
-      setHtmlIfChanged(peersEl, nextPeersHtml);
+      const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+      const activePeerKey = (activeEl && typeof peersEl.contains === 'function' && peersEl.contains(activeEl))
+        ? (activeEl.dataset?.meshPeerToggle || activeEl.getAttribute?.('data-mesh-peer-toggle') || '')
+        : '';
+      const peersChanged = setHtmlIfChanged(peersEl, nextPeersHtml);
+      if (peersChanged && activePeerKey && typeof peersEl.querySelectorAll === 'function') {
+        const toggles = peersEl.querySelectorAll('[data-mesh-peer-toggle]');
+        for (let i = 0; i < toggles.length; i += 1) {
+          const t = toggles[i];
+          if ((t.dataset?.meshPeerToggle || t.getAttribute?.('data-mesh-peer-toggle')) === activePeerKey) {
+            t.focus?.();
+            break;
+          }
+        }
+      }
       }
     }
 
@@ -754,7 +881,24 @@
           if (p.panel === 'freshness-popover') renderFederationMesh();
           else if (p.panel === 'swarm-switcher-popover') N.swarm?.renderSwitcherList?.();
           else if (p.panel === 'sw-tokens-popover') N.swarm?.renderTokenPopover?.(true);
-          requestAnimationFrame(() => clampPopover(panel));
+          const focusSwitcherFilter = p.panel === 'swarm-switcher-popover';
+          const afterOpen = () => {
+            clampPopover(panel);
+            if (focusSwitcherFilter && !panel.classList?.contains?.('hidden')) {
+              const filterInput = qs('switcher-filter-text');
+              const searchWrap = qs('swarm-switcher-search-wrap') || filterInput?.parentNode || null;
+              if (
+                filterInput &&
+                typeof filterInput.focus === 'function' &&
+                !filterInput.classList?.contains?.('hidden') &&
+                (!searchWrap || !searchWrap.classList?.contains?.('hidden'))
+              ) {
+                filterInput.focus();
+              }
+            }
+          };
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(afterOpen);
+          else afterOpen();
         } else {
           resetPopoverClamp(panel);
           clearPopoverContent(p.panel);

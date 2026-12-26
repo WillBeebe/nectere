@@ -24,6 +24,23 @@
   background: var(--seg-active-bg);
   border-color: var(--seg-active-border);
 }
+#sw-outcome-toggle.is-result-ready {
+  padding: 0 var(--sp-2);
+  background: color-mix(in srgb, var(--accent-primary) 18%, var(--surface-card));
+  border-color: color-mix(in srgb, var(--accent-primary) 55%, var(--line));
+  color: var(--ink-fg);
+  font-weight: 600;
+}
+#sw-outcome-toggle.is-result-ready:hover {
+  background: color-mix(in srgb, var(--accent-primary) 26%, var(--surface-card));
+  border-color: color-mix(in srgb, var(--accent-primary) 72%, var(--line));
+  color: var(--ink-fg);
+}
+#sw-outcome-toggle.is-result-ready[aria-expanded="true"] {
+  background: color-mix(in srgb, var(--accent-primary) 28%, var(--surface-card));
+  border-color: color-mix(in srgb, var(--accent-primary) 78%, var(--line));
+  color: var(--ink-fg);
+}
 .goal-bar {
   display: flex;
   flex-direction: column;

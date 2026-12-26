@@ -34,6 +34,26 @@ rule "#btn-swarm-plan.active, #btn-swarm-plan[aria-pressed=\"true\"], #sw-outcom
   border_color = "var(--seg-active-border)"
 end
 
+rule "#sw-outcome-toggle.is-result-ready"
+  padding = "0 var(--sp-2)"
+  background = "color-mix(in srgb, var(--accent-primary) 18%, var(--surface-card))"
+  border_color = "color-mix(in srgb, var(--accent-primary) 55%, var(--line))"
+  color = "var(--ink-fg)"
+  font_weight = "600"
+end
+
+rule "#sw-outcome-toggle.is-result-ready:hover"
+  background = "color-mix(in srgb, var(--accent-primary) 26%, var(--surface-card))"
+  border_color = "color-mix(in srgb, var(--accent-primary) 72%, var(--line))"
+  color = "var(--ink-fg)"
+end
+
+rule "#sw-outcome-toggle.is-result-ready[aria-expanded=\"true\"]"
+  background = "color-mix(in srgb, var(--accent-primary) 28%, var(--surface-card))"
+  border_color = "color-mix(in srgb, var(--accent-primary) 78%, var(--line))"
+  color = "var(--ink-fg)"
+end
+
 rule ".goal-bar"
   display = "flex"
   flex_direction = "column"

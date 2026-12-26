@@ -235,6 +235,50 @@ rule ".mesh-proto-line"
   line_height = "1.25"
 end
 
+rule "details.mesh-proto-details"
+  margin_top = "calc(2px * var(--ui-scale))"
+end
+
+rule "summary.mesh-proto-summary"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  padding = "calc(2px * var(--ui-scale)) 0"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "500"
+  color = "var(--ink-muted)"
+  cursor = "pointer"
+  user_select = "none"
+  list_style = "none"
+end
+
+rule "summary.mesh-proto-summary::-webkit-details-marker"
+  display = "none"
+end
+
+rule "summary.mesh-proto-summary:hover"
+  color = "var(--ink-fg)"
+end
+
+rule "summary.mesh-proto-summary::after"
+  content = "\"\u25b8\""
+  color = "var(--ink-muted)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  line_height = "1"
+  transition = "transform 0.14s ease"
+end
+
+rule "details.mesh-proto-details[open] > summary.mesh-proto-summary::after"
+  transform = "rotate(90deg)"
+end
+
+rule "details.mesh-proto-details .mesh-proto-line"
+  margin_top = "calc(3px * var(--ui-scale))"
+  padding_top = "calc(3px * var(--ui-scale))"
+  border_top = "1px solid color-mix(in srgb, var(--line-card) 80%, transparent)"
+end
+
 rule ".mesh-policy-seg"
   display = "grid"
   grid_template_columns = "repeat(4, minmax(0, 1fr))"
@@ -463,6 +507,105 @@ rule ".mesh-peer-name"
   flex = "1 1 auto"
 end
 
+rule ".mesh-peer-top"
+  cursor = "pointer"
+  user_select = "none"
+  border_radius = "calc(6px * var(--ui-scale))"
+  transition = "background-color 0.12s ease"
+end
+
+rule ".mesh-peer-top:hover"
+  background = "color-mix(in srgb, var(--surface-secondary) 52%, transparent)"
+end
+
+rule ".mesh-peer-top:focus-visible"
+  outline = "2px solid var(--accent-primary)"
+  outline_offset = "-2px"
+end
+
+rule ".mesh-peer-summary-right"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "calc(5px * var(--ui-scale))"
+  flex_shrink = "0"
+  white_space = "nowrap"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  color = "var(--ink-muted)"
+end
+
+rule ".mesh-peer-summary-slots"
+  flex_shrink = "0"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  font_weight = "600"
+end
+
+rule ".mesh-peer-summary-slots.tone-info"
+  color = "var(--info-fg)"
+end
+
+rule ".mesh-peer-chev"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  flex_shrink = "0"
+  color = "var(--ink-muted)"
+  font_size = "calc(var(--text-xs) * var(--ui-scale))"
+  line_height = "1"
+  transform = "rotate(-90deg)"
+  transition = "transform 0.14s ease, color 0.12s ease"
+end
+
+rule ".mesh-peer-chev:empty::before"
+  content = "\"\u25be\""
+end
+
+rule ".mesh-peer-top:hover .mesh-peer-chev"
+  color = "var(--ink-fg)"
+end
+
+rule ".mesh-peer-row.is-expanded .mesh-peer-chev"
+  transform = "rotate(0deg)"
+end
+
+rule ".mesh-peer-row:not(.is-expanded) .mesh-slot-crown, .mesh-peer-row:not(.is-expanded) .mesh-heat-wash, .mesh-peer-row:not(.is-expanded) .mesh-peer-state, .mesh-peer-row:not(.is-expanded) .mesh-peer-meta, .mesh-peer-row:not(.is-expanded) .mesh-peer-inelig"
+  display = "none"
+end
+
+rule ".mesh-peer-row.is-expanded .mesh-peer-summary-slots"
+  display = "none"
+end
+
+rule ".mesh-peer-row.is-crown-card:not(.is-expanded) .mesh-card-body"
+  padding = "0 0 0 3px"
+  gap = "0"
+end
+
+rule ".mesh-peer-row.is-crown-card:not(.is-expanded) .mesh-peer-top"
+  padding = "calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale))"
+  border_radius = "0"
+end
+
+rule ".mesh-peer-row.is-crown-card.is-expanded .mesh-peer-top"
+  margin = "calc(-2px * var(--ui-scale)) calc(-4px * var(--ui-scale))"
+  padding = "calc(2px * var(--ui-scale)) calc(4px * var(--ui-scale))"
+end
+
+rule ".mesh-peer-row.is-degraded:not(.is-expanded)"
+  border_color = "var(--warn-border)"
+  background = "color-mix(in srgb, var(--warn-tint) 65%, var(--surface-content))"
+end
+
+rule ".mesh-peer-row.is-auth-err:not(.is-expanded)"
+  border_color = "var(--err-border)"
+  background = "color-mix(in srgb, var(--err-tint) 65%, var(--surface-content))"
+end
+
+media "(prefers-reduced-motion: reduce)"
+  rule "summary.mesh-proto-summary::after, .mesh-peer-chev"
+    transition = "none"
+  end
+end
+
 rule ".runs-popover, #swarm-switcher-popover"
   width = "min(440px, calc(100vw - 16px))"
   max_width = "calc(100vw - 16px)"
@@ -543,6 +686,47 @@ rule ".filter-chip.is-archived.active, .filter-chip[data-switcher-filter=\"archi
   color = "var(--seg-active-fg)"
   border_style = "solid"
   border_color = "var(--seg-active-border)"
+end
+
+rule ".switcher-triage-bar .filter-chip"
+  background = "transparent"
+  border_color = "transparent"
+  color = "var(--seg-fg)"
+  font_weight = "500"
+end
+
+rule ".switcher-triage-bar .filter-chip:hover"
+  background = "var(--seg-hover-bg)"
+  border_color = "color-mix(in srgb, var(--seg-border) 55%, transparent)"
+  color = "var(--seg-hover-fg)"
+end
+
+rule ".switcher-triage-bar .filter-chip.active"
+  background = "var(--seg-active-bg)"
+  border_color = "var(--seg-active-border)"
+  color = "var(--seg-active-fg)"
+  font_weight = "600"
+end
+
+rule ".switcher-triage-bar .filter-chip.is-archived, .switcher-triage-bar .filter-chip[data-switcher-filter=\"archived\"]"
+  background = "transparent"
+  border_style = "dashed"
+  border_color = "color-mix(in srgb, var(--seg-border) 45%, transparent)"
+  color = "var(--seg-fg)"
+end
+
+rule ".switcher-triage-bar .filter-chip.is-archived:hover, .switcher-triage-bar .filter-chip[data-switcher-filter=\"archived\"]:hover"
+  background = "var(--seg-hover-bg)"
+  border_color = "var(--seg-border)"
+  color = "var(--seg-hover-fg)"
+end
+
+rule ".switcher-triage-bar .filter-chip.is-archived.active, .switcher-triage-bar .filter-chip[data-switcher-filter=\"archived\"].active"
+  background = "var(--seg-active-bg)"
+  border_style = "solid"
+  border_color = "var(--seg-active-border)"
+  color = "var(--seg-active-fg)"
+  font_weight = "600"
 end
 
 rule ".chip-issue-dot"

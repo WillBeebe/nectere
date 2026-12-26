@@ -7,6 +7,38 @@ rule ".disclosure-summary > .count-tag, .peers-event-time"
   margin_left = "auto"
 end
 
+rule "#swarm-switcher-popover .switcher-search-wrap"
+  flex = "0 0 auto"
+  padding = "calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(6px * var(--ui-scale))"
+  background = "var(--surface-content)"
+  border_bottom = "1px solid color-mix(in srgb, var(--line) 65%, transparent)"
+end
+
+rule "#swarm-switcher-popover .switcher-search-input"
+  width = "100%"
+  min_height = "calc(28px * var(--ui-scale))"
+  height = "calc(28px * var(--ui-scale))"
+  padding = "0 calc(9px * var(--ui-scale))"
+  font_size = "var(--text-sm)"
+  background = "var(--surface-bg)"
+  border = "1px solid color-mix(in srgb, var(--line) 80%, transparent)"
+  border_radius = "var(--seg-item-radius)"
+  color = "var(--ink-fg)"
+  transition = "border-color 0.12s ease, background-color 0.12s ease"
+end
+
+rule "#swarm-switcher-popover .switcher-search-input:focus"
+  border_color = "color-mix(in srgb, var(--accent-primary) 65%, var(--line))"
+  background = "var(--surface-card)"
+  outline = "none"
+end
+
+rule "#swarm-switcher-popover .switcher-search-input:focus-visible"
+  border_color = "color-mix(in srgb, var(--accent-primary) 75%, var(--line))"
+  outline = "2px solid color-mix(in srgb, var(--accent-primary) 45%, transparent)"
+  outline_offset = "0"
+end
+
 rule ".runs-list, #swarm-switcher-list"
   display = "flex"
   flex_direction = "column"

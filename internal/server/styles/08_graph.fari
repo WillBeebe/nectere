@@ -2417,6 +2417,19 @@ rule ".node-footer-gen.is-retry, .dock-task-gen.is-retry"
   font_weight = "600"
 end
 
+rule ".g-node.is-dense .node-wit-pips, .g-node.is-dense .node-footer-line, .g-node.is-dense .node-footer-tok, .g-node.is-dense .node-footer-meta"
+  opacity = "0"
+  transition = "opacity 140ms ease"
+end
+
+rule ".g-node.is-dense:is(:hover, :focus-visible, .is-selected, [aria-pressed=\"true\"], [data-hover=\"true\"], [data-bucket=\"err\"], [data-bucket=\"issue\"], [data-bucket=\"blocked\"], [data-bucket=\"warn\"], [data-bucket=\"sealed\"], [data-bucket=\"failed\"], [data-accord=\"sealed\"]) :is(.node-wit-pips, .node-footer-line, .node-footer-tok, .node-footer-meta)"
+  opacity = "1"
+end
+
+rule ".g-node.is-dense:has(.node-wit-pip[data-verdict=\"dissent\"], .node-footer-gen.is-retry) :is(.node-wit-pips, .node-footer-line, .node-footer-tok, .node-footer-meta)"
+  opacity = "1"
+end
+
 rule ".g-dock"
   transition = "opacity 160ms ease"
 end
@@ -2814,6 +2827,9 @@ media "(prefers-reduced-motion: reduce)"
   rule ".node-activity-halo.is-pulsing"
     animation = "none"
     opacity = "0.28"
+  end
+  rule ".g-node.is-dense .node-wit-pips, .g-node.is-dense .node-footer-line, .g-node.is-dense .node-footer-tok, .g-node.is-dense .node-footer-meta"
+    transition = "none"
   end
 end
 

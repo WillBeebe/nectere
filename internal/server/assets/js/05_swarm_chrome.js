@@ -201,8 +201,12 @@
   }
 
   function clearSwarmSwitcherList() {
+    switcherQuery = '';
+    switcherWinKey = '';
     switcherListCache = null;
     lastSwitcherWin = null;
+    const inp = qs('switcher-filter-text');
+    if (inp && inp.value) inp.value = '';
     const list = qs('swarm-switcher-list');
     if (list) {
       domKeyCache?.delete(list);
@@ -249,21 +253,59 @@
     };
   }
 
+  function isNodeBefore(parent, node, ref) {
+    if (!node || !parent || node.parentNode !== parent) return false;
+    if (!ref || node === ref) return true;
+    if (typeof node.compareDocumentPosition === 'function') {
+      return (node.compareDocumentPosition(ref) & 4) !== 0;
+    }
+    if (parent.children && typeof parent.children.indexOf === 'function') {
+      const ni = parent.children.indexOf(node);
+      const ri = parent.children.indexOf(ref);
+      if (ni >= 0 && ri >= 0) return ni < ri;
+    }
+    if (typeof node.nextElementSibling !== 'undefined') {
+      let cur = node.nextElementSibling;
+      while (cur) {
+        if (cur === ref) return true;
+        cur = cur.nextElementSibling;
+      }
+      return false;
+    }
+    return true;
+  }
+
   function ensureSwitcherSearchInput(list, totalCount, multiMachine = false) {
     let inp = qs('switcher-filter-text');
     let wrap = qs('swarm-switcher-search-wrap');
-    if (!inp && list?.parentNode && typeof document?.createElement === 'function') {
+    const bar = qs('swarm-switcher-bar');
+    const parent = (bar && bar.parentNode) || list?.parentNode || null;
+    if (!wrap && !inp && parent && typeof document?.createElement === 'function') {
       wrap = document.createElement('div');
       wrap.id = 'swarm-switcher-search-wrap';
       wrap.className = 'switcher-search-wrap';
+    }
+    if (!inp && wrap && typeof document?.createElement === 'function') {
       inp = document.createElement('input');
       inp.id = 'switcher-filter-text';
       inp.type = 'search';
       inp.className = 'compact-search switcher-search-input';
       inp.placeholder = 'Filter swarms by title or ID…';
-      inp.setAttribute('aria-label', 'Filter swarms by title or ID');
+      inp.setAttribute?.('aria-label', 'Filter swarms by title or ID');
       wrap.appendChild(inp);
-      list.parentNode.insertBefore(wrap, list);
+    }
+    if (wrap && parent && typeof parent.insertBefore === 'function') {
+      const ref = (bar && bar.parentNode === parent) ? bar : (list && list.parentNode === parent ? list : null);
+      if (!isNodeBefore(parent, wrap, ref)) {
+        if (wrap.parentNode && typeof wrap.parentNode.removeChild === 'function') {
+          wrap.parentNode.removeChild(wrap);
+        }
+        if (typeof insertBeforeFirstChild === 'function') {
+          insertBeforeFirstChild(parent, wrap, bar, list);
+        } else {
+          parent.insertBefore(wrap, ref);
+        }
+      }
     }
     if (inp) {
       const ph = multiMachine ? 'Filter by title, ID, or machine…' : 'Filter swarms by title or ID…';

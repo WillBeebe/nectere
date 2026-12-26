@@ -2982,9 +2982,18 @@ globalScope["__nectereSwarmOutcomePolicy"] = Object.freeze({
       current = id;
       onOutcomeClosed();
     }
-    if (!enabled) return;
+    if (!enabled) {
+      if (typeof toggle.classList?.remove === 'function') toggle.classList.remove('is-result-ready');
+      else toggle.classList?.toggle?.('is-result-ready', false);
+      if (toggle.dataset) delete toggle.dataset.outcomeState;
+      return;
+    }
     const why = qs('sw-outcome-team');
-    toggle.textContent = P.toggle_outcome_label(actionableCount(o), clampUtf8(o.work, 64), clampUtf8(o.acceptance, 64));
+    const label = P.toggle_outcome_label(actionableCount(o), clampUtf8(o.work, 64), clampUtf8(o.acceptance, 64));
+    const isResultReady = label === 'Result';
+    toggle.textContent = label;
+    toggle.classList?.toggle?.('is-result-ready', isResultReady);
+    if (toggle.dataset) toggle.dataset.outcomeState = isResultReady ? 'result' : 'progress';
     toggle.title = displaySummary(o) || 'Plan progress';
     toggle.onclick = () => {
       host.showModal();
