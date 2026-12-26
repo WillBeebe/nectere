@@ -516,27 +516,41 @@
     }
   }
 
+  function syncInspectorVisibility(open) {
+    const panel = qs('sw-inspector-panel');
+    if (open) {
+      if (panel?.classList.contains('hidden')) {
+        if (typeof N.ui?.openRightRail === 'function') N.ui.openRightRail('sw-inspector-panel');
+        else { panel.classList.remove('hidden'); qs('sw-workspace-split')?.classList.add('has-inspector'); }
+      }
+      return N.ui.syncSheetBodyPadding();
+    }
+    const wasVisible = Boolean(panel && !panel.classList?.contains('hidden'));
+    panel?.classList.add('hidden');
+    if (wasVisible) {
+      if (typeof N.ui?.syncRightRail === 'function') N.ui.syncRightRail();
+      else qs('sw-workspace-split')?.classList.remove('has-inspector');
+    }
+    return N.ui.syncSheetBodyPadding();
+  }
+
   function renderSwarmDetailInspector() {
     ensureUiState();
     const v = view();
     const sw = v.activeSwarm;
-    const [split, panel, head, title, statusPill, hMetrics, body, chatBtn] = [
-      qs('sw-workspace-split'), qs('sw-inspector-panel'), qs('sw-inspector-head'), qs('sw-detail-title'),
+    const [panel, head, title, statusPill, hMetrics, body, chatBtn] = [
+      qs('sw-inspector-panel'), qs('sw-inspector-head'), qs('sw-detail-title'),
       qs('sw-detail-status-pill'), qs('sw-detail-hmetrics'), qs('sw-detail-body'), qs('btn-sw-inspector-chat'),
     ];
     const sel = v.selectedSwarmItem;
     const item = sel && sw ? (sel.kind === 'task' ? sw.tasks?.[sel.id] : sel.kind === 'accord' ? sw.accords?.[sel.id] : sel.kind === 'member' ? sw.members?.[sel.id] : null) : null;
     if (!item || !panel || !body) {
-      panel?.classList.add('hidden');
       chatBtn?.classList.add('hidden');
-      split?.classList.remove('has-inspector');
       clearInspectorDom();
-      return N.ui.syncSheetBodyPadding();
+      return syncInspectorVisibility(false);
     }
-    panel.classList.remove('hidden');
     if (sel.kind !== 'task') detachTaskLinks();
-    split?.classList.add('has-inspector');
-    N.ui.syncSheetBodyPadding();
+    syncInspectorVisibility(true);
     const techDetails = (rows, extra = '') => disclosure('Technical details', kvGrid(rows, 'mono', 'margin-top:8px;margin-bottom:0;'), extra);
     const chipRow = (lbl, html, foot = '') => (html ? `<div class="inspector-section"><div class="inspector-label">${esc(lbl)}</div><div class="path-chips">${html}</div>${foot}</div>` : '');
     const setHeadChrome = (stripeCls, pillCls, statusText, metrics) => {
@@ -1102,13 +1116,19 @@
   function closeSwarmInspector() {
     ensureUiState();
     const v = view();
+    const wasVisible = Boolean(qs('sw-inspector-panel') && !qs('sw-inspector-panel').classList.contains('hidden'));
     clearInspectorDom();
-    if (!v.selectedSwarmItem) return false;
+    if (!v.selectedSwarmItem) {
+      if (!wasVisible) return false;
+      syncInspectorVisibility(false);
+      return true;
+    }
     if (!C.fariSteps?.clearSelection()) {
       if (hasStore()) dispatch(N.actions.itemSelected(null));
       else C.S.selectedSwarmItem = null;
       ensureGraph().setSelectedKey(null);
     }
+    syncInspectorVisibility(false);
     if (!isStoreSubscribed()) {
       renderSwarmDetailInspector();
       if (v.overviewMode === 'list') renderSwarmList(v.activeSwarm);

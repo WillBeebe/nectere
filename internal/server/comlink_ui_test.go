@@ -401,21 +401,20 @@ assert(domIds['peers-drawer-body'].classList.contains('hidden') && !domIds['peer
 N.ui.closeAllPopovers();
 assert(drawer.classList.contains('hidden'), 'closeAllPopovers closes peers dropdown');
 
-// Regression: moving #freshness-anchor into #swarm-hero-actions when #btn-swarm-peers is nested inside #swarm-peers-anchor
-// must insert before #swarm-peers-anchor instead of calling insertBefore with a non-child ref (#btn-swarm-peers).
+// Regression: Band 1 keeps #freshness-anchor pinned in #app-topbar (never reparented into #swarm-hero-actions)
+// across active -> cleared -> reload transitions, while #btn-swarm-peers stays nested inside #swarm-peers-anchor.
 store.dispatch(N.actions.swarmsLoaded([{ swarm_id: 'swm-self', title: 'Self Swarm', status: 'active' }]));
-assert(domIds['freshness-anchor'].parentNode === domIds['swarm-hero-actions'], 'freshness-anchor moved to swarm-hero-actions even when btn-swarm-peers already exists inside swarm-peers-anchor');
-assert(domIds['swarm-hero-actions'].children.indexOf(domIds['freshness-anchor']) < domIds['swarm-hero-actions'].children.indexOf(domIds['swarm-peers-anchor']), 'freshness-anchor placed before swarm-peers-anchor');
+assert(domIds['freshness-anchor'].parentNode === domIds['app-topbar'], 'freshness-anchor stays in app-topbar when swarm is active');
+assert(!domIds['app-topbar'].classList.contains('hidden'), 'app-topbar remains visible when swarm is active');
 
-// Regression: empty -> active transition with existing #swarm-peers-anchor preserves valid DOM order without NotFoundError.
 store.dispatch(N.actions.activeSwarmCleared());
-assert(domIds['freshness-anchor'].parentNode === domIds['app-topbar'], 'freshness-anchor returns to app-topbar when swarm clears');
+assert(domIds['freshness-anchor'].parentNode === domIds['app-topbar'], 'freshness-anchor stays in app-topbar when swarm clears');
 store.dispatch(N.actions.swarmDetailLoaded({
   swarm_id: 'swm-self', title: 'Self Swarm', status: 'active', board_seq: 5, workspace_dir: wsKey,
   tasks: { t1: { name: 't1', status: 'active' } }, members: { coordinator: { name: 'coordinator', state: 'working' } },
   accords: {}, attention: [],
 }, [], { activate: true }));
-assert(domIds['freshness-anchor'].parentNode === domIds['swarm-hero-actions'], 'freshness-anchor returns cleanly to swarm-hero-actions on reload');
+assert(domIds['freshness-anchor'].parentNode === domIds['app-topbar'], 'freshness-anchor stays in app-topbar on reload');
 assert(domIds['btn-swarm-peers'].parentNode && domIds['btn-swarm-peers'].parentNode.id === 'swarm-peers-anchor', 'btn-swarm-peers stays nested in swarm-peers-anchor');
 `
 	runJSHarness(t, "peers_dropdown_p1_runtime",

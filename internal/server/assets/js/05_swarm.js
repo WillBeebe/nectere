@@ -35,6 +35,8 @@
     resolveActiveWorkspaceReport: () => null,
     partitionWorkspacePeers: () => emptyPeerPartition,
     clearWorkspacePeersDrawerBody: lazyNoop,
+    openWorkspacePeersDrawer: lazyFalse,
+    toggleWorkspacePeersDrawer: lazyFalse,
     closeWorkspacePeersDrawer: lazyFalse,
     hideWorkspacePeersUI: lazyNoop,
     renderWorkspacePeersChip: lazyNoop,
@@ -289,8 +291,19 @@
   const optTag = (v, lbl, sel = false, tip = '') =>
     `<option value="${esc(v)}"${sel ? ' selected' : ''}${tip ? ` title="${esc(tip)}"` : ''}>${esc(lbl)}</option>`;
   const kvDivs = (rows) => rows.map(([k, v]) => `<div class="kv-k">${esc(k)}</div><div class="kv-v">${v}</div>`).join('');
-  const isSubTabVisible = (id) => (!qs('tab-swarm') || qs('tab-swarm').classList.contains('active'))
-    && (!qs(id) || qs(id).classList.contains('active'));
+  const isSubTabVisible = (id) => {
+    if (qs('tab-swarm') && !qs('tab-swarm').classList.contains('active')) return false;
+    const el = qs(id);
+    if (id === 'subtab-members') {
+      const pd = qs('plan-detail');
+      if (pd) {
+        if (pd.classList?.contains('hidden')) return false;
+        if (pd.tagName === 'DIALOG' && !pd.open) return false;
+        if (pd.tagName !== 'DIALOG') return true;
+      }
+    }
+    return !el || el.classList.contains('active');
+  };
   const accordVoterCount = (a) => new Set((a?.ballots || []).map((b) => b.voter).filter(Boolean)).size;
   const accordWinner = (a) => a?.outcome?.winning_option_id || a?.gate_resolution?.winning_option_id || '';
   const accordOutcomeHash = (a) => a?.gate_resolution?.outcome_hash || a?.head || '';
@@ -386,7 +399,8 @@
         hide('swarm-graph-box', v.overviewMode !== 'graph');
       }
       N.syncSseSwarmId?.();
-      hide('swarm-details-drawer', true);
+      if (typeof N.ui?.closeRightRail === 'function') N.ui.closeRightRail();
+      else hide('swarm-details-drawer', true);
       hide('swarm-peers-drawer', true);
       qs('btn-swarm-peers')?.setAttribute('aria-expanded', 'false');
       const pendingSw = v.swarms.find((s) => s.swarm_id === swarmId) || null;
@@ -421,7 +435,8 @@
     hide('workspace-graph-box', true);
     hide('swarm-graph-box', C.S.overviewMode !== 'graph');
     N.syncSseSwarmId?.();
-    hide('swarm-details-drawer', true);
+    if (typeof N.ui?.closeRightRail === 'function') N.ui.closeRightRail();
+    else hide('swarm-details-drawer', true);
     hide('swarm-peers-drawer', true);
     qs('btn-swarm-peers')?.setAttribute('aria-expanded', 'false');
     const pendingSw = C.S.swarms.find((s) => s.swarm_id === swarmId) || null;

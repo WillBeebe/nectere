@@ -830,12 +830,13 @@ await N.swarm.refresh();
 assert(!domIds['app-topbar'].classList.contains('hidden'), 'empty state keeps topbar visible');
 assert(domIds['freshness-anchor'].parentNode === domIds['app-topbar'], 'empty state keeps freshness in topbar');
 
-// 2. Active swarm folds #freshness-btn + #freshness-popover into unified hero bar
+// 2. Active swarm keeps #app-topbar and #freshness-anchor pinned in Band 1
 apiMode = 'active';
 N.state.selectedSwarmId = 'swm-main';
 await N.swarm.refresh();
-assert(domIds['app-topbar'].classList.contains('hidden'), 'active swarm hides stacked topbar');
-assert(domIds['freshness-anchor'].parentNode === domIds['swarm-hero-actions'], 'active swarm moves freshness into hero actions');
+assert(!domIds['app-topbar'].classList.contains('hidden'), 'active swarm keeps topbar visible');
+assert(domIds['freshness-anchor'].parentNode === domIds['app-topbar'], 'active swarm keeps freshness in topbar');
+assert(!domIds['swarm-identity'].classList.contains('hidden'), 'active swarm unhides swarm identity in topbar');
 N.ui.updateFreshnessUI();
 N.ui.renderFederationMesh();
 assert(domIds['freshness-mesh-badge'].textContent === 'Mesh 3/3' && domIds['freshness-mesh-badge'].classList.contains('is-ok'), 'unified live mesh badge');
@@ -877,6 +878,7 @@ const activateSub = (id) => {
   for (const s of ['overview', 'members']) {
     domIds['subtab-' + s].classList.toggle('active', 'subtab-' + s === id);
   }
+  getOrMake('plan-detail').classList.toggle('hidden', id !== 'subtab-members');
 };
 activateSub('subtab-members');
 N.swarm.renderSubTab('members');

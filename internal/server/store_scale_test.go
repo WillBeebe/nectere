@@ -1492,10 +1492,12 @@ runPromise((async () => {
   __rafQueue[0]();
   assert(st.reflows === 1, 'coalesced resize rAF ran reflow once');
 
-  // 6. #plan-detail and #sw-outcome close events release team and outcome panels.
+  // 6. Closing #plan-detail right-rail pane and #sw-outcome dialog releases team and outcome panels.
   const pd = document.getElementById('plan-detail');
-  pd.open = false;
-  pd.dispatchEvent({ type: 'close' });
+  N.switchSubTab('members');
+  assert(!pd.classList.contains('hidden'), '#plan-detail opened as rail pane');
+  N.switchSubTab('overview');
+  assert(pd.classList.contains('hidden'), '#plan-detail hidden after closing');
   assert(st.overlayClosed.includes('plan-detail'), '#plan-detail close invoked onOverlayClosed');
 
   const out = document.getElementById('sw-outcome');
@@ -2022,7 +2024,9 @@ runPromise((async () => {
   pollIv.fn();
   assert(st.refreshes === 0, '1500ms poll paused while isPlanDetailOpen() is true');
   st.detailOpen = false;
-  document.getElementById('plan-detail').dispatchEvent({ type: 'close' });
+  const outDlg = document.getElementById('sw-outcome');
+  outDlg.open = false;
+  outDlg.dispatchEvent({ type: 'close' });
   assert(st.refreshes === 1, 'closing modal dialog flushed deferred refresh once, got ' + st.refreshes);
 
   // 4. pagehide clears all intervals & timers and disconnects MutationObserver + ResizeObserver.

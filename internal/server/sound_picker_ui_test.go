@@ -14,21 +14,21 @@ globalThis.localStorage={
 };
 `, `
 const {bind,caption}=window.__nectere.soundPicker;
-const pref=get('pref-sound-style'), picker=get('replay-sound-style');
+const pref=get('pref-sound-style'), replayPicker=get('replay-sound-style');
 const read=get('tape-read-text'), label=get('tape-read-label');
 const change=(node,value)=>{node.value=value;node.onchange()};
 const init=()=>bind(mode=>changes.push(mode));
 read.checked=true;
-assert(init()==='classic' && pref.value===picker.value && label.hidden && !read.checked,
-  'invalid preference falls back to Classic, no private permission');
+assert(init()==='classic' && pref.value==='classic' && replayPicker.onchange===undefined && label.hidden && !read.checked,
+  'invalid preference falls back to Classic, no private permission, no replay picker wired');
 change(pref,'symphony');
-assert(picker.value==='symphony' && label.hidden,'menu sets replay style');
-change(picker,'spoken');
+assert(pref.value==='symphony' && label.hidden,'settings picker sets symphony style');
+change(pref,'spoken');
 assert(pref.value==='spoken' && !label.hidden && !read.checked,'Spoken makes private reading opt-in');
 read.checked=true;
 assert(init()==='spoken' && !read.checked && changes.join()==='symphony,spoken','restoring a style cannot enable audio');
-change(picker,'unrecognized');
-assert(picker.value==='spoken' && changes.length===2,'invalid option ignored');
+change(pref,'unrecognized');
+assert(pref.value==='spoken' && changes.length===2,'invalid option ignored');
 
 const board=get('board-caption'), replay=get('replay-caption'), tape=get('tape-caption');
 const cleared=()=>[board,replay,tape].every(n=>n.hidden && !n.textContent);
@@ -62,7 +62,7 @@ assert(JSON.stringify(writes)===JSON.stringify([['nectere.soundStyle','symphony'
   'only chosen style names are persisted');
 globalThis.localStorage={getItem(){throw Error('blocked')},setItem(){throw Error('blocked')}};
 assert(init()==='classic','blocked storage defaults to Classic');
-change(picker,'symphony');
+change(pref,'symphony');
 assert(pref.value==='symphony' && changes.at(-1)==='symphony','styles work without storage');
 
 // Coalesced rAF word scroll (no sync reflow on word boundary; cancelled on clear/hide).

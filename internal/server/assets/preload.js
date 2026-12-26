@@ -545,7 +545,7 @@
         const saved = window.localStorage?.getItem('nectere.soundStyle');
         if (SOUND_STYLES.includes(saved)) savedStyle = saved;
       } catch (_) {}
-      for (const id of ['pref-sound-style', 'replay-sound-style']) {
+      for (const id of ['pref-sound-style']) {
         const ctrl = doc.getElementById(id);
         if (ctrl && ctrl.value !== savedStyle) ctrl.value = savedStyle;
       }
@@ -583,7 +583,7 @@
     }
   }
   const LAZY_CLICK_SELECTOR = '#replay-open, #listen-live, #listen-ada, #record-live';
-  const LAZY_CHANGE_SELECTOR = '#pref-sound-style, #replay-sound-style';
+  const LAZY_CHANGE_SELECTOR = '#pref-sound-style';
   function matchLazyControl(ev, selector) {
     const t = ev?.target;
     if (!t || typeof t.closest !== 'function') return null;

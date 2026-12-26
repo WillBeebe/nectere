@@ -32,7 +32,7 @@ end
 
 rule ".graph-bg-grid"
   display = "grid"
-  grid_template_columns = "repeat(2, minmax(0, 1fr))"
+  grid_template_columns = "repeat(3, minmax(0, 1fr))"
   gap = "calc(2px * var(--ui-scale))"
 end
 
@@ -203,30 +203,6 @@ rule ".board-surface"
   min_height = "0"
 end
 
-rule ".board-header-shell"
-  padding = "var(--sp-2) var(--sp-4) var(--sp-3)"
-  border_bottom = "1px solid var(--line-card)"
-  background = "var(--surface-bg)"
-  display = "flex"
-  flex_direction = "column"
-  gap = "var(--sp-2)"
-  flex = "none"
-end
-
-rule ".board-subtab-row"
-  display = "flex"
-  align_items = "center"
-  justify_content = "space-between"
-  gap = "var(--sp-3)"
-  flex_wrap = "wrap"
-  border_bottom = "0"
-end
-
-rule ".board-subtab-row .subtabs"
-  border_bottom = "none"
-  margin_bottom = "0"
-end
-
 rule ".board-metrics"
   display = "inline-flex"
   align_items = "center"
@@ -259,7 +235,7 @@ rule ".board-metrics .m-warn"
   font_weight = "600"
 end
 
-rule ".board-metrics .summary-stat, .board-metrics .summary-elapsed"
+rule ".board-metrics .summary-elapsed"
   white_space = "nowrap"
 end
 
@@ -267,7 +243,7 @@ media "(min-width: 721px)"
   rule ".board-metrics"
     gap = "var(--sp-2)"
   end
-  rule ".board-metrics .summary-elapsed:not(.hidden)::before, .board-metrics .summary-stat:not(.hidden)::before"
+  rule ".board-metrics .summary-elapsed:not(.hidden)::before"
     content = "\"\""
     display = "inline-block"
     width = "1px"
@@ -299,23 +275,6 @@ media "(max-width: 720px)"
   rule "#swarm-hero-actions .freshness-btn, #swarm-hero-actions .btn-sm, #swarm-hero-actions .peers-chip"
     min_height = "calc(26px * var(--ui-scale))"
     padding = "0 var(--sp-2)"
-  end
-  rule ".board-header-shell"
-    padding = "var(--sp-1) var(--sp-2) var(--sp-2)"
-    gap = "var(--sp-1)"
-  end
-  rule ".board-subtab-row"
-    gap = "var(--sp-1)"
-  end
-  rule ".board-subtab-row .subtabs"
-    width = "100%"
-    gap = "calc(2px * var(--ui-scale))"
-  end
-  rule ".board-subtab-row .subtab"
-    padding = "0 calc(7px * var(--ui-scale))"
-    font_size = "calc(12px * var(--ui-scale))"
-    gap = "calc(3px * var(--ui-scale))"
-    flex_shrink = "0"
   end
   rule ".board-metrics"
     width = "100%"
@@ -360,6 +319,8 @@ end
 
 rule "#sw-step-bar.fari-steps"
   min_width = "0"
+  width = "100%"
+  line_height = "0"
 end
 
 rule "#sw-step-bar.fari-steps:empty"
@@ -487,6 +448,24 @@ end
 rule ".board-step-bar.is-mini:is([data-progress-style=\"studio\"], .style-studio, [data-progress-style=\"breakout\"], .style-breakout, [data-progress-style=\"equalizer\"], .style-equalizer, [data-progress-style=\"hatch\"], .style-hatch)"
   border_radius = "calc(4px * var(--ui-scale))"
   padding = "calc(2px * var(--ui-scale)) calc(3px * var(--ui-scale))"
+end
+
+rule "#sw-step-bar.board-step-bar, #sw-step-bar.fari-steps .board-step-bar"
+  height = "3px"
+  min_height = "3px"
+  padding = "0"
+  gap = "1px"
+  border = "none"
+  border_radius = "0"
+  box_shadow = "none"
+  overflow_y = "hidden"
+  background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg))"
+end
+
+rule "#sw-step-bar .board-step-seg"
+  height = "3px"
+  min_height = "3px"
+  border_radius = "0"
 end
 
 rule ".board-step-seg"

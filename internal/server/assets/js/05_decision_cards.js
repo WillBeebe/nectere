@@ -3980,6 +3980,15 @@ globalScope["__nectereDecisionCardsPolicy"] = Object.freeze({
             committed && committed.history_bounded ? h.pillEl('pill-info', 'Bounded ' + committed.cards.length + '/' + committed.retained_turn_cap) : null,
             committed && committed.forecasts_excluded > 0 ? h.pillEl('pill-ok', committed.forecasts_excluded + ' forecasts excluded') : null,
             committed && committed.held_out_excluded > 0 ? h.pillEl('pill-ok', committed.held_out_excluded + ' held-out excluded') : null,
+            typeof options.onClose === 'function'
+              ? h.el('button', {
+                  id: 'btn-decision-cards-close',
+                  className: 'btn-ghost btn-icon',
+                  attrs: { 'aria-label': 'Close turn decision cards', title: 'Close' },
+                  text: '✕',
+                  onClick: () => options.onClose(),
+                })
+              : null,
           ]),
         ]),
         h.el('div', { className: 'dc-live-status', attrs: { role: 'status', 'aria-live': 'polite' }, text: state.statusText }),

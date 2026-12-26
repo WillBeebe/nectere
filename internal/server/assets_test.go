@@ -1124,7 +1124,6 @@ const __els = {
   'replay-open': { id: 'replay-open', dataset: {}, closest: (s) => (s.includes('#replay-open') ? __els['replay-open'] : null) },
   'listen-live': { id: 'listen-live', dataset: {}, closest: (s) => (s.includes('#listen-live') ? __els['listen-live'] : null) },
   'pref-sound-style': { id: 'pref-sound-style', value: 'classic', dataset: {}, closest: (s) => (s.includes('#pref-sound-style') ? __els['pref-sound-style'] : null) },
-  'replay-sound-style': { id: 'replay-sound-style', value: 'classic', dataset: {}, closest: (s) => (s.includes('#replay-sound-style') ? __els['replay-sound-style'] : null) },
   'tape-read-label': { id: 'tape-read-label', hidden: true },
   'tape-read-text': { id: 'tape-read-text', checked: true },
 };
@@ -1175,7 +1174,7 @@ globalThis.__NECTERE_DISABLE_HEAD_PREFETCH__ = true;
 runPromise((async () => {
   // DOMContentLoaded hydrates soundStyle + unhides #listen-ada immediately without eager chunk load.
   for (const fn of (__docLs.DOMContentLoaded || [])) fn();
-  assert(__els['pref-sound-style'].value === 'spoken' && __els['replay-sound-style'].value === 'spoken', 'restored saved soundStyle before chunk load');
+  assert(__els['pref-sound-style'].value === 'spoken', 'restored saved soundStyle before chunk load');
   assert(__els['tape-read-label'].hidden === false && __els['tape-read-text'].checked === false, 'synced spoken caption controls');
   assert(__els['listen-ada'].hidden === false, 'unhid #listen-ada on standalone loopback');
   assert(__appendedScripts.length === 0, 'cold boot did not eagerly load lazy chunks');

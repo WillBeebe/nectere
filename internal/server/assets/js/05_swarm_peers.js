@@ -174,18 +174,52 @@
     try { await N.refreshFederationPeers(force); } catch (_) {}
     if (view().wsPeersOpen) renderWorkspacePeersDrawer(true);
   }
+  function setWorkspacePeersOpen(nextOpen) {
+    ensureUiState();
+    const v = view();
+    N.ui?.closeAllPopovers?.(nextOpen ? 'swarm-peers-drawer' : null);
+    if (hasStore()) {
+      dispatch(N.actions.workspacePeersOpenSet(nextOpen));
+      if (nextOpen && v.swarmDetailsOpen) {
+        dispatch(N.actions.uiUpdated({ swarmDetailsOpen: false }));
+        C.clearSwarmDetailsDrawer?.();
+      }
+      if (!isStoreSubscribed()) {
+        renderWorkspacePeersChip();
+        renderWorkspacePeersDrawer(true);
+      }
+    } else {
+      C.S.wsPeersOpen = nextOpen;
+      if (C.S.wsPeersOpen && C.S.swarmDetailsOpen) {
+        C.S.swarmDetailsOpen = false;
+        C.clearSwarmDetailsDrawer?.();
+      }
+      renderWorkspacePeersChip();
+      renderWorkspacePeersDrawer(true);
+    }
+    if (nextOpen) {
+      refreshWorkspacePeers(true);
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => N.ui?.clampPopover?.(qs('swarm-peers-drawer')));
+      }
+    }
+  }
+
   function ensureWorkspacePeersButton() {
     let btn = qs('btn-swarm-peers');
     if (btn) return btn;
-    const actions = qs('swarm-hero-actions') || document.querySelector('#swarm-hero-header .header-actions');
-    if (!actions) return null;
     let anchor = qs('swarm-peers-anchor');
     if (!anchor) {
+      const actions = document.querySelector?.('#app-topbar .topbar-right')
+        || qs('swarm-hero-actions')
+        || document.querySelector?.('#swarm-hero-header .header-actions')
+        || qs('app-topbar');
+      if (!actions) return null;
       anchor = Object.assign(document.createElement('div'), {
         id: 'swarm-peers-anchor',
         className: 'popover-anchor peers-popover-anchor',
       });
-      insertBeforeFirstChild(actions, anchor, qs('btn-swarm-peek-coord'), actions.firstChild);
+      insertBeforeFirstChild(actions, anchor, qs('freshness-anchor'), qs('btn-swarm-peek-coord'), actions.firstChild);
     }
     btn = Object.assign(document.createElement('button'), {
       id: 'btn-swarm-peers', type: 'button', className: 'btn-ghost btn-sm peers-chip tnum hidden',
@@ -195,35 +229,29 @@
     btn.addEventListener('click', (e) => {
       e?.stopPropagation?.();
       ensureUiState();
-      const v = view();
-      const nextOpen = !v.wsPeersOpen;
-      N.ui.closeAllPopovers(nextOpen ? 'swarm-peers-drawer' : null);
-      if (hasStore()) {
-        dispatch(N.actions.workspacePeersOpenSet(nextOpen));
-        if (nextOpen && v.swarmDetailsOpen) {
-          dispatch(N.actions.uiUpdated({ swarmDetailsOpen: false }));
-          hide('swarm-details-drawer');
-        }
-        if (!isStoreSubscribed()) {
-          renderWorkspacePeersChip();
-          renderWorkspacePeersDrawer(true);
-        }
-      } else {
-        C.S.wsPeersOpen = nextOpen;
-        if (C.S.wsPeersOpen && C.S.swarmDetailsOpen) {
-          C.S.swarmDetailsOpen = false;
-          hide('swarm-details-drawer');
-        }
-        renderWorkspacePeersChip();
-        renderWorkspacePeersDrawer(true);
-      }
-      if (nextOpen) {
-        refreshWorkspacePeers(true);
-        requestAnimationFrame(() => N.ui?.clampPopover?.(qs('swarm-peers-drawer')));
-      }
+      setWorkspacePeersOpen(!view().wsPeersOpen);
     });
     anchor.appendChild(btn);
     return btn;
+  }
+
+  function openWorkspacePeersDrawer() {
+    ensureUiState();
+    const v = view();
+    if (!v.activeSwarm || v.activeSwarm.status !== 'active') return false;
+    setWorkspacePeersOpen(true);
+    return true;
+  }
+
+  function toggleWorkspacePeersDrawer() {
+    ensureUiState();
+    const v = view();
+    if (!v.activeSwarm || v.activeSwarm.status !== 'active') {
+      if (v.wsPeersOpen) closeWorkspacePeersDrawer();
+      return false;
+    }
+    if (v.wsPeersOpen) return closeWorkspacePeersDrawer();
+    return openWorkspacePeersDrawer();
   }
 
   const PEER_INTENTS = [
@@ -392,9 +420,17 @@
     return true;
   }
 
+  function syncMeshOpenPeersButton(active) {
+    const meshOpenBtn = qs('btn-mesh-open-peers');
+    if (!meshOpenBtn) return;
+    meshOpenBtn.classList.toggle('hidden', !active);
+    meshOpenBtn.disabled = !active;
+  }
+
   function hideWorkspacePeersUI() {
     ensureUiState();
     if (!hasStore()) Object.assign(C.S, { wsActiveReport: null, wsPeersOpen: false });
+    syncMeshOpenPeersButton(false);
     const btn = qs('btn-swarm-peers');
     if (btn) {
       btn.classList.add('hidden');
@@ -402,7 +438,6 @@
     }
     hide('swarm-peers-drawer');
     clearWorkspacePeersDrawerBody();
-    qs('sw-summary-peers')?.classList.add('hidden');
   }
 
   function renderPeerPathChips(items, maxVisible = 8) {
@@ -416,9 +451,12 @@
   function renderWorkspacePeersChip() {
     ensureUiState();
     const v = view();
-    const [sw, btn] = [v.activeSwarm, ensureWorkspacePeersButton()];
+    const sw = v.activeSwarm;
+    const active = Boolean(sw && sw.status === 'active');
+    syncMeshOpenPeersButton(active);
+    const btn = ensureWorkspacePeersButton();
     if (!btn) return;
-    if (!sw || sw.status !== 'active') {
+    if (!active) {
       btn.classList.add('hidden');
       btn.setAttribute('aria-expanded', 'false');
       return;
@@ -427,20 +465,15 @@
     if (!hasStore()) C.S.wsActiveReport = report;
     const { total } = partitionWorkspacePeers(sw, report);
     const hasLoaded = Boolean(v.wsPeersAt);
-    btn.classList.toggle('hidden', !(total > 0 || v.wsPeersOpen || !hasLoaded));
     const hasOverlap = Boolean(report?.dirty_unmerged
       || (report?.ws_key && v.wsEventsWsKey === report.ws_key && (v.wsEvents || []).some((ev) => ev?.kind === 'overlap_notice')));
+    btn.classList.toggle('hidden', !hasOverlap);
     btn.textContent = hasLoaded ? `Peers (${total}) ▾` : 'Peers ▾';
     btn.title = !hasLoaded ? 'Workspace peers — click to inspect and message'
       : `${total} active workspace peer${total === 1 ? '' : 's'} — click to inspect and message`;
     btn.setAttribute('aria-expanded', String(Boolean(v.wsPeersOpen)));
     btn.classList.toggle('active', Boolean(v.wsPeersOpen));
     btn.classList.toggle('has-overlap', hasOverlap);
-    const peersSummaryEl = qs('sw-summary-peers');
-    if (peersSummaryEl) {
-      peersSummaryEl.textContent = `${total} peer${total === 1 ? '' : 's'}`;
-      peersSummaryEl.classList.toggle('hidden', total <= 0);
-    }
   }
 
   function renderWorkspacePeersDrawer(force = false) {
@@ -698,12 +731,14 @@
 
 
   Object.assign(C, {
-    resolveActiveWorkspaceReport, partitionWorkspacePeers, clearWorkspacePeersDrawerBody, closeWorkspacePeersDrawer, hideWorkspacePeersUI, renderWorkspacePeersChip, renderWorkspacePeersDrawer, refreshWorkspacePeers,
+    resolveActiveWorkspaceReport, partitionWorkspacePeers, clearWorkspacePeersDrawerBody, openWorkspacePeersDrawer, toggleWorkspacePeersDrawer, closeWorkspacePeersDrawer, hideWorkspacePeersUI, renderWorkspacePeersChip, renderWorkspacePeersDrawer, refreshWorkspacePeers,
     renderMeshPeersSection, loadMeshPeerDetails,
   });
   if (N.swarm) {
     Object.assign(N.swarm, {
       refreshPeers: refreshWorkspacePeers,
+      openWorkspacePeersDrawer,
+      toggleWorkspacePeersDrawer,
       closeWorkspacePeersDrawer,
     });
   }

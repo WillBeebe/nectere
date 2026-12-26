@@ -44,12 +44,12 @@ end
 
 export surface bg_theme(m: Model) emits Intent using update from Argon
     group(class=classes("segmented", "graph-bg-grid"), label="Graph background element")
-        button(class=classes("seg-btn", "bg-tone-kr", flag(m.krypton, "active")), label="Krypton", text="Krypton", pressed=m.krypton, activate=PickKrypton)
+        button(class=classes("seg-btn", "bg-tone-kr", flag(m.krypton, "active")), label="Kr", text="Kr", pressed=m.krypton, activate=PickKrypton)
         button(class=classes("seg-btn", "bg-tone-h", flag(m.h, "active")), label="H", text="H", pressed=m.h, activate=PickH)
-        button(class=classes("seg-btn", "bg-tone-he", flag(m.helium, "active")), label="Helium", text="Helium", pressed=m.helium, activate=PickHelium)
+        button(class=classes("seg-btn", "bg-tone-he", flag(m.helium, "active")), label="He", text="He", pressed=m.helium, activate=PickHelium)
         button(class=classes("seg-btn", "bg-tone-ne", flag(m.ne, "active")), label="Ne", text="Ne", pressed=m.ne, activate=PickNe)
-        button(class=classes("seg-btn", "bg-tone-ti", flag(m.titanium, "active")), label="Titanium", text="Titanium", pressed=m.titanium, activate=PickTitanium)
-        button(class=classes("seg-btn", "bg-tone-ar", flag(m.argon, "active")), label="Argon", text="Argon", pressed=m.argon, activate=PickArgon)
+        button(class=classes("seg-btn", "bg-tone-ti", flag(m.titanium, "active")), label="Ti", text="Ti", pressed=m.titanium, activate=PickTitanium)
+        button(class=classes("seg-btn", "bg-tone-ar", flag(m.argon, "active")), label="Ar", text="Ar", pressed=m.argon, activate=PickArgon)
         button(class=classes("seg-btn", "bg-tone-off", "bg-tone-span", flag(m.off, "active")), label="Off", text="Off", pressed=m.off, activate=PickOff)
     end
 end

@@ -361,11 +361,17 @@
         `dual_lane:${dualLaneLabel}`,
         mesh.outcomesNegotiated ? 'v1' : '',
       ].filter(Boolean);
+      const MESH_POLICY_DESC = {
+        auto_resource: 'Balances work across local and healthy mesh peers automatically.',
+        prefer_mesh: 'Prefers eligible mesh peers; falls back to local when unavailable.',
+        local_only: 'Runs all tasks locally on this host; never places work on mesh peers.',
+        mesh_only: 'Places work only on eligible mesh peers; never falls back to local.',
+      };
       const policyButtons = [
         ['auto_resource', 'Auto'],
         ['prefer_mesh', 'Mesh'],
         ['local_only', 'Local'],
-        ['mesh_only', 'Only'],
+        ['mesh_only', 'Mesh only'],
       ].map(([val, lbl]) => {
         const active = meshPolicy === val;
         return `<button type="button" class="mesh-pol-btn${active ? ' active' : ''}" data-pref-mesh-policy="${val}" aria-pressed="${active ? 'true' : 'false'}" title="Placement policy: ${val}">${lbl}</button>`;
@@ -383,6 +389,7 @@
         </div>
         ${capParts.length ? `<div class="mesh-summary-caps mesh-cap-line mono tnum">${esc(capParts.join(' · '))}</div>` : ''}
         <div class="mesh-policy-seg" role="group" aria-label="Mesh placement policy" data-mesh-policy-row>${policyButtons}</div>
+        <div class="mesh-policy-desc">${esc(MESH_POLICY_DESC[meshPolicy] || '')}</div>
         <div class="mesh-proto-line mono">${esc(protoParts.join(' · '))}</div>
       `;
       setHtmlIfChanged(summaryEl, nextSummaryHtml);
@@ -565,10 +572,77 @@
     btn.title = `Connecting to Nectere sidecar${meshSuffix}`;
   }
 
+  const RIGHT_RAIL_PANES = [
+    'sw-inspector-panel',
+    'plan-detail',
+    'sw-decision-cards',
+    'swarm-details-drawer',
+    'swarm-telemetry-drawer',
+  ];
+
+  function hasOpenRightRail() {
+    for (let i = 0; i < RIGHT_RAIL_PANES.length; i += 1) {
+      const el = qs(RIGHT_RAIL_PANES[i]);
+      if (el && !el.classList.contains('hidden')) return true;
+    }
+    return false;
+  }
+
+  function syncRightRail() {
+    const anyOpen = hasOpenRightRail();
+    qs('sw-right-rail')?.classList.toggle('hidden', !anyOpen);
+    const split = qs('sw-workspace-split');
+    if (split) {
+      split.classList.toggle('has-rail', anyOpen);
+      split.classList.toggle('has-inspector', anyOpen);
+    }
+    const isOpen = (id) => {
+      const el = qs(id);
+      return Boolean(el && !el.classList.contains('hidden'));
+    };
+    const planBtn = qs('btn-swarm-plan');
+    if (planBtn) {
+      planBtn.classList.toggle('active', !anyOpen);
+      planBtn.setAttribute('aria-pressed', String(!anyOpen));
+    }
+    qs('btn-swarm-team')?.setAttribute('aria-expanded', String(isOpen('plan-detail')));
+    qs('sw-decision-cards-toggle')?.setAttribute('aria-expanded', String(isOpen('sw-decision-cards')));
+    qs('menu-swarm-telemetry')?.setAttribute('aria-expanded', String(isOpen('swarm-telemetry-drawer')));
+  }
+
+  function openRightRail(paneId) {
+    for (let i = 0; i < RIGHT_RAIL_PANES.length; i += 1) {
+      const id = RIGHT_RAIL_PANES[i];
+      if (id === paneId) continue;
+      const el = qs(id);
+      if (el && !el.classList.contains('hidden')) {
+        el.classList.add('hidden');
+        N.swarm?.onRailPaneClosed?.(id);
+      }
+    }
+    if (paneId) qs(paneId)?.classList.remove('hidden');
+    syncRightRail();
+    syncSheetBodyPadding();
+  }
+
+  function closeRightRail(exceptPaneId = null) {
+    for (let i = 0; i < RIGHT_RAIL_PANES.length; i += 1) {
+      const id = RIGHT_RAIL_PANES[i];
+      if (id === exceptPaneId) continue;
+      const el = qs(id);
+      if (el && !el.classList.contains('hidden')) {
+        el.classList.add('hidden');
+        N.swarm?.onRailPaneClosed?.(id);
+      }
+    }
+    syncRightRail();
+    syncSheetBodyPadding();
+  }
+
   function syncSheetBodyPadding() {
     const app = document.querySelector('.app');
     if (!app) return;
-    const swOpen = !qs('sw-inspector-panel')?.classList.contains('hidden');
+    const swOpen = hasOpenRightRail();
     const isNarrow = window.innerWidth < 900;
     app.classList.toggle('has-sheet', Boolean(isNarrow && swOpen));
   }
@@ -608,14 +682,19 @@
     { btn: 'freshness-btn', panel: 'freshness-popover' },
     { btn: 'btn-swarm-switcher', panel: 'swarm-switcher-popover' },
     { btn: 'btn-swarm-more', panel: 'swarm-more-menu' },
+    { btn: 'btn-global-settings', panel: 'global-settings-popover' },
     { btn: 'btn-sw-tokens', panel: 'sw-tokens-popover' },
   ];
 
+  const isElOpen = (el) => Boolean(el && !el.classList?.contains?.('hidden'));
+
   function hasOpenPopover() {
     for (const p of staticPopovers) {
-      if (!qs(p.panel)?.classList.contains('hidden')) return true;
+      if (isElOpen(qs(p.panel))) return true;
     }
-    return Boolean(document.querySelector('.legend-popover:not(.hidden), .details-popover[open]'));
+    if (isElOpen(qs('swarm-peers-drawer'))) return true;
+    if (isElOpen(qs('all-swarms-inbox'))) return true;
+    return Boolean(document.querySelector?.('.legend-popover:not(.hidden), .details-popover[open]'));
   }
 
   function clearPopoverContent(panelId) {
@@ -643,6 +722,14 @@
     }
     if (exceptPanelId !== 'swarm-peers-drawer') {
       N.swarm?.closeWorkspacePeersDrawer?.();
+    }
+    if (exceptPanelId !== 'all-swarms-inbox') {
+      if (typeof N.inbox?.close === 'function') {
+        N.inbox.close();
+      } else {
+        qs('all-swarms-inbox')?.classList.add('hidden');
+        qs('btn-inbox-toggle')?.setAttribute('aria-expanded', 'false');
+      }
     }
     document.querySelectorAll('.legend-popover').forEach((el) => {
       if (el.id !== exceptPanelId) el.classList.add('hidden');
@@ -824,7 +911,7 @@
     });
   }
 
-  const MODAL_DIALOG_IDS = ['confirm-dialog', 'replay', 'plan-detail', 'sw-outcome', 'nectere-transcript-dialog'];
+  const MODAL_DIALOG_IDS = ['confirm-dialog', 'replay', 'sw-outcome', 'nectere-transcript-dialog'];
 
   function isDialogElOpen(dlg) {
     if (!dlg || dlg.isConnected === false) return false;
@@ -846,14 +933,49 @@
   }
 
   function bindEscapeHandler(onDismissSurface) {
+    let escapePre = null;
     document.addEventListener('keydown', (e) => {
-      if (e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (hasOpenDialog()) return;
-      if (hasOpenPopover()) {
-        closeAllPopovers();
+      if (!e || e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) {
+        escapePre = null;
         return;
       }
-      if (typeof onDismissSurface === 'function') onDismissSurface();
+      escapePre = {
+        event: e,
+        hadDialog: hasOpenDialog(),
+        hadPopover: hasOpenPopover(),
+        hadRail: hasOpenRightRail(),
+      };
+    }, true);
+
+    document.addEventListener('keydown', (e) => {
+      if (!e || e.key !== 'Escape' || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.defaultPrevented) return;
+      const pre = escapePre && escapePre.event === e ? escapePre : null;
+      escapePre = null;
+      if (hasOpenDialog() || pre?.hadDialog) return;
+      if (hasOpenPopover() || pre?.hadPopover) {
+        closeAllPopovers();
+        e.preventDefault?.();
+        e.stopImmediatePropagation?.();
+        return;
+      }
+      if (pre?.hadRail && !hasOpenRightRail()) {
+        e.preventDefault?.();
+        e.stopImmediatePropagation?.();
+        return;
+      }
+      if (hasOpenRightRail()) {
+        closeRightRail();
+        e.preventDefault?.();
+        e.stopImmediatePropagation?.();
+        return;
+      }
+      if (typeof onDismissSurface === 'function') {
+        if (onDismissSurface()) {
+          e.preventDefault?.();
+          e.stopImmediatePropagation?.();
+        }
+      }
     });
   }
 
@@ -869,14 +991,36 @@
   const DEFAULT_PLASMA_BRIGHTNESS = 100;
   const DEFAULT_UI_SCALE = 'auto';
 
+  const railApi = {
+    RIGHT_RAIL_PANES, syncRightRail, openRightRail, closeRightRail, hasOpenRightRail, hasOpenPopover,
+  };
+
   Object.assign(U, {
     showToast, announceMilestone, isCredentialErrorText, isPeerAuthError, isPeerDegraded,
     formatBytesCompact, formatPeerDisplayName, computeFederationSummary, syncConnectionBanner,
     setAuthExpired, setOutage, renderFederationMesh, updateFreshnessUI, syncSheetBodyPadding,
     clampPopover, closeAllPopovers, bindPopovers, openConfirmDialog, bindConfirmDialog,
     bindTablistKeyboard, hasOpenDialog, bindEscapeHandler,
+    ...railApi,
     MODEL_ICON_PACK_KEY, MESH_PLACEMENT_POLICY_KEY, GRAPH_ORIENTATION_KEY, PROGRESS_STYLE_KEY,
     GRAPH_BG_TEXTURE_KEY, PLASMA_BRIGHTNESS_KEY, UI_SCALE_KEY,
     MIN_PLASMA_BRIGHTNESS, MAX_PLASMA_BRIGHTNESS, DEFAULT_PLASMA_BRIGHTNESS, DEFAULT_UI_SCALE,
+  });
+
+  // Ensure unified right-rail helpers remain present on N.ui when 03_ui_prefs.js assigns N.ui.
+  let _uiObj = Object.assign(N.ui || {}, railApi);
+  Object.defineProperty(N, 'ui', {
+    configurable: true,
+    enumerable: true,
+    get() { return _uiObj; },
+    set(val) {
+      _uiObj = Object.assign(val || {}, railApi);
+      Object.defineProperty(N, 'ui', {
+        value: _uiObj,
+        writable: true,
+        configurable: true,
+        enumerable: true,
+      });
+    },
   });
 })(window);

@@ -1,7 +1,72 @@
 fari 4
 export stylesheet base_workspace
 
-# Dual-geometry workspace split
+# Dual-geometry workspace split & unified right rail
+
+rule ".right-rail"
+  position = "fixed"
+  left = "0"
+  right = "0"
+  bottom = "0"
+  z_index = "35"
+  max_height = "62vh"
+  display = "flex"
+  flex_direction = "column"
+  background = "var(--surface-content)"
+  border_top = "1px solid var(--line-card)"
+  border_radius = "var(--radius-lg) var(--radius-lg) 0 0"
+  box_shadow = "0 -10px 32px color-mix(in srgb, #000 28%, transparent)"
+  overflow = "hidden"
+end
+
+rule ".right-rail.hidden"
+  display = "none"
+end
+
+rule ".rail-pane"
+  display = "flex"
+  flex_direction = "column"
+  flex = "1 1 0"
+  min_height = "0"
+  overflow = "hidden"
+end
+
+rule ".rail-pane.hidden"
+  display = "none"
+end
+
+rule ".rail-pane-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-2) var(--sp-3)"
+  border_bottom = "1px solid var(--line-card)"
+  flex_shrink = "0"
+end
+
+rule ".rail-pane-body"
+  flex = "1 1 auto"
+  min_height = "0"
+  overflow_y = "auto"
+  padding = "var(--sp-3)"
+end
+
+rule ".right-rail > .inspector-surface, .right-rail > #sw-inspector-panel, .right-rail > #plan-detail, .right-rail > #sw-decision-cards, .right-rail > #swarm-details-drawer, .right-rail > #swarm-telemetry-drawer"
+  position = "static"
+  inset = "auto"
+  height = "100%"
+  max_height = "100%"
+  border = "none"
+  border_radius = "0"
+  box_shadow = "none"
+  margin = "0"
+end
+
+rule ".right-rail > #swarm-details-drawer, .right-rail > #swarm-telemetry-drawer"
+  overflow_y = "auto"
+  padding = "var(--sp-3)"
+end
 
 rule ".inspector-surface"
   position = "fixed"
@@ -52,7 +117,7 @@ rule "#sw-inspector-panel .inspector-head::before"
   background = "var(--stripe)"
 end
 
-rule "#btn-sw-inspector-close, #btn-close-swarm-details"
+rule "#btn-sw-inspector-close, #btn-close-swarm-details, #btn-plan-detail-close, .rail-pane-head .btn-icon"
   width = "var(--close-size)"
   min_width = "var(--close-size)"
   height = "var(--close-size)"
@@ -67,13 +132,13 @@ rule "#btn-sw-inspector-close, #btn-close-swarm-details"
   flex_shrink = "0"
 end
 
-rule "#btn-sw-inspector-close:hover:not(:disabled), #btn-close-swarm-details:hover:not(:disabled)"
+rule "#btn-sw-inspector-close:hover:not(:disabled), #btn-close-swarm-details:hover:not(:disabled), #btn-plan-detail-close:hover:not(:disabled), .rail-pane-head .btn-icon:hover:not(:disabled)"
   background = "var(--close-hover-bg)"
   border_color = "var(--close-hover-border)"
   color = "var(--close-hover-fg)"
 end
 
-rule "#btn-sw-inspector-close:active:not(:disabled), #btn-close-swarm-details:active:not(:disabled)"
+rule "#btn-sw-inspector-close:active:not(:disabled), #btn-close-swarm-details:active:not(:disabled), #btn-plan-detail-close:active:not(:disabled), .rail-pane-head .btn-icon:active:not(:disabled)"
   background = "var(--surface-muted)"
 end
 

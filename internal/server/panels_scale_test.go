@@ -659,8 +659,11 @@ N.state.wsActiveReport = {
 };
 N.swarm.renderBoardHeaderBar(sw);
 N.swarm.renderBoardHeaderBar(sw);
-assert(byIdMap['sw-summary-peers'].textContent === '2 peers',
-  'partitionWorkspacePeers accurately excludes member conv-500 and counts 2 external peers, got: ' + byIdMap['sw-summary-peers'].textContent);
+const part = N._swarmInternals.partitionWorkspacePeers(sw, N.state.wsActiveReport);
+assert(part.total === 2 && part.swarms.length === 1 && part.solos.length === 1 && part.remotes.length === 0,
+  'partitionWorkspacePeers accurately excludes member conv-500 and counts 2 external peers, got: ' + JSON.stringify(part));
+assert(byIdMap['sw-summary-peers'].textContent === '' && byIdMap['sw-summary-peers'].classList.contains('hidden'),
+  'dropped #sw-summary-peers stays unused');
 
 // 3. Inspector review cap + lazy task hydration + stale async race safety
 const bodyEl = byIdMap['sw-detail-body'];

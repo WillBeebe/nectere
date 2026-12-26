@@ -70,11 +70,11 @@
   await tick();
   check(saved.length === 2, 'restart has no duplicate handlers');
   check((await N.api.getPrefs()).progress_style === 'charge', 'Charge persisted after restart');
-  click('icon_pack', 'Elemental');
+  click('icon_pack', 'Orbital');
   click('bg_theme', 'Ne');
   click('bg_texture', 'ASCII');
   click('scale_picker', '125%');
-  await waitFor(() => state().prefs.modelIconPack === 'physics' && pressed('icon_pack', 'Elemental') &&
+  await waitFor(() => state().prefs.modelIconPack === 'physics' && pressed('icon_pack', 'Orbital') &&
     state().prefs.graphBgTheme === 'neon' && pressed('bg_theme', 'Ne') &&
     state().prefs.graphBgTexture === 'ascii' && pressed('bg_texture', 'ASCII') &&
     state().prefs.uiScale === '125' && pressed('scale_picker', '125%') &&

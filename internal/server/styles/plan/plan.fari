@@ -7,17 +7,6 @@ rule "#swarm-status-glyph .swarm-progress-ring"
   background = "url('/logo.svg') center / 56% no-repeat"
 end
 
-rule ".board-header-shell"
-  background = "var(--surface-bg)"
-  padding_block = "var(--sp-2) var(--sp-3)"
-  gap = "var(--sp-2)"
-end
-
-rule ".board-subtab-row"
-  border = "none"
-  gap = "5px"
-end
-
 rule ".board-metrics"
   padding = "0"
   letter_spacing = "0.005em"
@@ -29,20 +18,33 @@ rule ".board-subtab-actions"
   gap = "6px"
 end
 
-rule "#sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle"
+rule "#btn-swarm-plan, #sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle"
   padding = "0 6px"
   color = "var(--info-fg)"
 end
 
-rule "#sw-outcome-toggle:hover, #btn-swarm-team:hover, #sw-decision-cards-toggle:hover"
+rule "#btn-swarm-plan:hover, #sw-outcome-toggle:hover, #btn-swarm-team:hover, #sw-decision-cards-toggle:hover"
   color = "var(--seg-hover-fg)"
   background = "var(--seg-hover-bg)"
 end
 
-rule "#sw-outcome-toggle[aria-expanded=\"true\"], #btn-swarm-team[aria-expanded=\"true\"], #sw-decision-cards-toggle[aria-expanded=\"true\"]"
+rule "#btn-swarm-plan.active, #btn-swarm-plan[aria-pressed=\"true\"], #sw-outcome-toggle[aria-expanded=\"true\"], #btn-swarm-team[aria-expanded=\"true\"], #sw-decision-cards-toggle[aria-expanded=\"true\"]"
   color = "var(--seg-active-fg)"
   background = "var(--seg-active-bg)"
   border_color = "var(--seg-active-border)"
+end
+
+rule ".goal-bar"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-1)"
+  padding = "var(--sp-1) 0"
+end
+
+media "(max-width: 640px)"
+  rule ".goal-bar"
+    display = "none"
+  end
 end
 
 rule "#sw-outcome-toggle::after"
@@ -144,13 +146,15 @@ rule ".plan-dialog-head form"
   margin = "0 0 0 auto"
 end
 
-rule "#plan-detail[open]"
+rule "#plan-detail"
   display = "flex"
   flex_direction = "column"
-  height = "min(720px, 85dvh)"
+  min_height = "0"
 end
 
 rule "#plan-detail .subtab-panel"
+  flex = "1 1 auto"
+  min_height = "0"
   overflow = "auto"
 end
 
@@ -179,21 +183,7 @@ media "(pointer: coarse)"
 end
 
 media "(max-width: 540px)"
-  rule ".board-subtab-row .board-metrics"
-    width = "auto"
-    padding = "0"
-    gap = "4px"
-  end
-  rule "#swarm-workspace .board-subtab-row"
-    gap = "0 4px"
-  end
-  rule "#swarm-workspace .board-header-shell"
-    padding = "4px 8px 8px"
-  end
-  rule "#sw-summary-agents"
-    display = "none"
-  end
-  rule "#sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle"
+  rule "#btn-swarm-plan, #sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle"
     padding = "0"
   end
   rule ".graph-float-bar"
@@ -501,22 +491,6 @@ rule "#pref-sound-style"
   width = "100%"
   min_width = "0"
   font_size = "var(--text-sm)"
-end
-
-rule ".replay-sound"
-  display = "flex"
-  align_items = "center"
-  gap = "6px"
-  flex = "none"
-  max_width = "100%"
-  font_size = "var(--text-sm)"
-  color = "var(--ink-muted)"
-end
-
-rule "#replay-sound-style"
-  field_sizing = "content"
-  min_width = "0"
-  color = "var(--ink-fg)"
 end
 
 rule ".sound-caption"
@@ -930,9 +904,6 @@ media "(max-width: 560px)"
   end
   rule ".replay-head form"
     margin_left = "auto"
-  end
-  rule ".replay-sound"
-    order = "4"
   end
   rule "#replay-source"
     order = "3"

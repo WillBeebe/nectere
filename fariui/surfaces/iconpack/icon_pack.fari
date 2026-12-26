@@ -28,8 +28,8 @@ end
 
 export surface icon_pack(m: Model) emits Intent using update from Elemental
     group(class="segmented", label="Model icon pack")
-        button(class=classes("seg-btn", flag(m.elemental, "active")), label="Elemental", text="Elemental", pressed=m.elemental, activate=PickElemental)
-        button(class=classes("seg-btn", flag(m.elements, "active")), label="Elements", text="Elements", pressed=m.elements, activate=PickElements)
+        button(class=classes("seg-btn", flag(m.elemental, "active")), label="Orbital", text="Orbital", pressed=m.elemental, activate=PickElemental)
+        button(class=classes("seg-btn", flag(m.elements, "active")), label="Tiles", text="Tiles", pressed=m.elements, activate=PickElements)
         button(class=classes("seg-btn", flag(m.text_pack, "active")), label="Text", text="Text", pressed=m.text_pack, activate=PickText)
     end
 end

@@ -95,7 +95,7 @@
       const saved = root.localStorage?.getItem(styleKey);
       if (styles.includes(saved)) style = saved;
     } catch (_) { /* Storage may be disabled. */ }
-    const controls = [byID('pref-sound-style'), byID('replay-sound-style')].filter(Boolean);
+    const controls = [byID('pref-sound-style')].filter(Boolean);
     function sync() {
       for (const control of controls) control.value = style;
       const label = byID('tape-read-label');

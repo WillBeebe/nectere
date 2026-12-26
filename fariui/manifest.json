@@ -418,8 +418,8 @@
       "module": "fariui/esm/bg_theme.mjs",
       "dts": "fariui/esm/bg_theme.d.ts",
       "abi": "fari.html/2",
-      "contract_sha256": "8bd35e0bf1351aaf0f0080b7406d1a14b69ff0251ffc57d93776ae79516b6577",
-      "source_sha256": "a05f370877678c5807e312431a850f5701452f4b4d6184cd07e72f1b9e2b75a7"
+      "contract_sha256": "9ebda687d516d53b63ad9a76c3d9e8d2fe675daeebc1ba41ca650d42ca7ddf4a",
+      "source_sha256": "5260f31705a3c45d4c73886b29baee4a91cebb1827db8c4cddfe35fd12b85c64"
     },
     {
       "name": "classic_scheme",
@@ -454,8 +454,8 @@
       "module": "fariui/esm/icon_pack.mjs",
       "dts": "fariui/esm/icon_pack.d.ts",
       "abi": "fari.html/2",
-      "contract_sha256": "9189c81d4f931c226c9eef6d1c438d2597cfaf0aef09412e693d0a18a719eeec",
-      "source_sha256": "15f23f48904e1a138ed79bbb2719531b16e9605de598b34c5277bad0089fbaab"
+      "contract_sha256": "e251f4251e673c52d958bc900c33c82504a4b0ea2a4a32c06d13b2fb243f5a26",
+      "source_sha256": "0e41ab07b38f6ae13851c99f9f6f3254a22e469b4b7b7b92620e15327932b542"
     },
     {
       "name": "index",
@@ -719,8 +719,8 @@
       "go_dir": "fariui/surfaces/bgtheme",
       "source": "fariui/surfaces/bgtheme/bg_theme.fari",
       "abi": "fari.html/2",
-      "contract_sha256": "8bd35e0bf1351aaf0f0080b7406d1a14b69ff0251ffc57d93776ae79516b6577",
-      "source_sha256": "a05f370877678c5807e312431a850f5701452f4b4d6184cd07e72f1b9e2b75a7",
+      "contract_sha256": "9ebda687d516d53b63ad9a76c3d9e8d2fe675daeebc1ba41ca650d42ca7ddf4a",
+      "source_sha256": "5260f31705a3c45d4c73886b29baee4a91cebb1827db8c4cddfe35fd12b85c64",
       "role": "shared_control"
     },
     {
@@ -749,8 +749,8 @@
       "go_dir": "fariui/surfaces/iconpack",
       "source": "fariui/surfaces/iconpack/icon_pack.fari",
       "abi": "fari.html/2",
-      "contract_sha256": "9189c81d4f931c226c9eef6d1c438d2597cfaf0aef09412e693d0a18a719eeec",
-      "source_sha256": "15f23f48904e1a138ed79bbb2719531b16e9605de598b34c5277bad0089fbaab",
+      "contract_sha256": "e251f4251e673c52d958bc900c33c82504a4b0ea2a4a32c06d13b2fb243f5a26",
+      "source_sha256": "0e41ab07b38f6ae13851c99f9f6f3254a22e469b4b7b7b92620e15327932b542",
       "role": "shared_control"
     },
     {

@@ -2925,11 +2925,19 @@ globalScope["__nectereSwarmTelemetryPolicy"] = Object.freeze({
     const drawer = domQs('swarm-telemetry-drawer');
     if (!drawer) return;
     if (!state.open) {
+      const wasVisible = !drawer.classList?.contains?.('hidden');
       hideEl(drawer, true);
       drawer.innerHTML = '';
+      if (wasVisible) {
+        N.ui?.syncRightRail?.();
+        N.ui?.syncSheetBodyPadding?.();
+      }
       return;
     }
-    drawer.classList.remove('hidden');
+    if (drawer.classList?.contains?.('hidden')) {
+      if (typeof N.ui?.openRightRail === 'function') N.ui.openRightRail('swarm-telemetry-drawer');
+      else drawer.classList.remove('hidden');
+    }
 
     const sid = state.swarmId || currentLocalSwarmId();
     const sw = state.swarmData;
@@ -2990,7 +2998,7 @@ globalScope["__nectereSwarmTelemetryPolicy"] = Object.freeze({
       + '</div>'
       + '<div style="display:flex;align-items:center;gap:6px;">'
       + `<button id="btn-telemetry-refresh" type="button" class="btn-ghost btn-sm" data-tel-action="refresh"${state.fetching ? ' disabled' : ''}>${P.telemetry_poll_button_label(Boolean(state.fetching))}</button>`
-      + '<button id="btn-telemetry-close" type="button" class="btn-ghost btn-sm" data-tel-action="close" aria-label="Close health and telemetry drawer">Close ×</button>'
+      + '<button id="btn-telemetry-close" type="button" class="btn-ghost btn-icon" data-tel-action="close" aria-label="Close health and telemetry" title="Close">✕</button>'
       + '</div></div>';
 
     const rows = [
@@ -3087,7 +3095,7 @@ globalScope["__nectereSwarmTelemetryPolicy"] = Object.freeze({
         if (!doc) return false;
         if (typeof doc.querySelector === 'function' && doc.querySelector('dialog[open]')) return true;
         if (typeof doc.getElementById === 'function') {
-          for (const id of ['confirm-dialog', 'replay', 'plan-detail', 'sw-outcome', 'nectere-transcript-dialog']) {
+          for (const id of ['confirm-dialog', 'replay', 'sw-outcome', 'nectere-transcript-dialog']) {
             const dlg = doc.getElementById(id);
             const openAttr = dlg?.getAttribute?.('open');
             if (dlg && (dlg.open || (openAttr !== null && openAttr !== undefined))) return true;
@@ -3096,7 +3104,7 @@ globalScope["__nectereSwarmTelemetryPolicy"] = Object.freeze({
         return false;
       };
       doc.addEventListener('keydown', (e) => {
-        if (state.open && e?.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !hasOpenModalDialog()) closeDrawer();
+        if (state.open && e?.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !hasOpenModalDialog() && !N.ui?.hasOpenPopover?.()) closeDrawer();
       });
     }
     if (typeof root.addEventListener === 'function') {
@@ -3120,7 +3128,7 @@ globalScope["__nectereSwarmTelemetryPolicy"] = Object.freeze({
       }
       el.addEventListener('click', handler);
     };
-    bindOnce('menu-swarm-telemetry', () => toggleDrawer());
+    bindOnce('menu-swarm-telemetry', () => { N.ui?.closeAllPopovers?.(); toggleDrawer(); });
     bindOnce('menu-swarm-details', () => { if (state.open) closeDrawer(); });
   }
 

@@ -153,7 +153,8 @@ const mkBtn = id => {
 const coordBtn = mkBtn('btn-swarm-peek-coord');
 const originBtn = mkBtn('btn-swarm-peek-origin');
 const outcomeDlg = { id: 'sw-outcome', open: false, close() { this.open = false; }, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } };
-const detailDlg = { id: 'plan-detail', open: false, close() { this.open = false; }, classList: { toggle() {}, add() {}, remove() {}, contains: () => false } };
+const detailCls = new Set(['hidden']);
+const detailDlg = { id: 'plan-detail', classList: { toggle(c, f) { const on = f === undefined ? !detailCls.has(c) : Boolean(f); if (on) detailCls.add(c); else detailCls.delete(c); }, add(...cs) { cs.forEach(c => detailCls.add(c)); }, remove(...cs) { cs.forEach(c => detailCls.delete(c)); }, contains: c => detailCls.has(c) } };
 Object.assign(byIdMap, {
   'swarm-svg': svgEl, 'swarm-graph-box': vpEl, 'swarm-graph-empty': emptyEl,
   'btn-swarm-peek-coord': coordBtn, 'btn-swarm-peek-origin': originBtn,
@@ -299,15 +300,15 @@ N.state.selectedSwarmId = 'sw-done';
 render();
 assert(svgEl.querySelector('[data-node-key="coordinator:sw-done"]'), 'coordinator stays unclustered in completed chains');
 
-// 6. Clearing active swarm still closes open sw-outcome and plan-detail dialogs (and N.planChat is removed).
+// 6. Clearing active swarm still closes open sw-outcome dialog and plan-detail right-rail pane (and N.planChat is removed).
 assert(N.planChat === undefined, 'planChat module removed');
 outcomeDlg.open = true;
-detailDlg.open = true;
+detailDlg.classList.remove('hidden');
 N.state.activeSwarm = null;
 N.state.selectedSwarmId = '';
 N.state.swarms = [];
 render();
-assert(outcomeDlg.open === false && detailDlg.open === false, 'open dialogs close when no swarm is selected');
+assert(outcomeDlg.open === false && detailDlg.classList.contains('hidden'), 'open dialog and rail pane close when no swarm is selected');
 `
 	runJSHarness(t, "graph_coord_origin_links", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, graphDOMShim, body)
 }

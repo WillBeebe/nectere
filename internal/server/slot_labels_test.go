@@ -103,8 +103,9 @@ store.dispatch(N.actions.swarmDetailLoaded({
 }, [], { activate: true }));
 const syncedSum = store.getState().swarms.summaryById['swm-mem'];
 assert(syncedSum.member_count === 5 && syncedSum.active_members === 3 && syncedSum.working_members === 2, 'store synced member_count=5, active_members=3, working_members=2: ' + JSON.stringify(syncedSum));
-assert(domIds['sw-summary-agents'].textContent === '2/3 running', 'hero header shows 2/3 running (excluding killed ghosts), got: ' + domIds['sw-summary-agents'].textContent);
-assert(domIds['sw-summary-agents'].title.includes('2 running · 1 parked · 2 killed'), 'hero header tooltip includes breakdown: ' + domIds['sw-summary-agents'].title);
+N.swarm.renderSwitcherList();
+assert(domIds['swarm-switcher-list'].innerHTML.includes('2/3 running'), 'switcher shows synced 2/3 running (excluding killed ghosts), got: ' + domIds['swarm-switcher-list'].innerHTML);
+assert(domIds['sw-summary-agents'].textContent === '' && domIds['sw-summary-agents'].classList.contains('hidden'), 'dropped #sw-summary-agents stays unused');
 `
 	runJSHarness(t, "slot_labels_runtime_test",
 		appJSFamilyModules("store", "format", "api", "ui", "swarm"),

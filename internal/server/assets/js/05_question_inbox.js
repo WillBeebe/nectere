@@ -1023,6 +1023,9 @@
     if (state.destroyed || !els.panel) {
       return;
     }
+    if (N.ui && typeof N.ui.closeAllPopovers === 'function') {
+      N.ui.closeAllPopovers('all-swarms-inbox');
+    }
     if (!state.open) {
       state.open = true;
       els.panel.classList.remove('hidden');
@@ -1106,8 +1109,18 @@
     mounted = true;
     buildPanelSkeleton(els.panel);
     if (els.toggleBtn) {
-      addListener(els.toggleBtn, 'click', function () { toggle(); });
+      addListener(els.toggleBtn, 'click', function (ev) {
+        if (ev && typeof ev.stopPropagation === 'function') {
+          ev.stopPropagation();
+        }
+        toggle();
+      });
     }
+    addListener(els.panel, 'click', function (ev) {
+      if (ev && typeof ev.stopPropagation === 'function') {
+        ev.stopPropagation();
+      }
+    });
     function hasOpenModalDialog() {
       if (N.ui && typeof N.ui.hasOpenDialog === 'function' && N.ui.hasOpenDialog()) {
         return true;
@@ -1116,7 +1129,7 @@
         return true;
       }
       if (typeof doc.getElementById === 'function') {
-        var ids = ['confirm-dialog', 'replay', 'plan-detail', 'sw-outcome', 'nectere-transcript-dialog'];
+        var ids = ['confirm-dialog', 'replay', 'sw-outcome', 'nectere-transcript-dialog'];
         for (var j = 0; j < ids.length; j += 1) {
           var dlg = doc.getElementById(ids[j]);
           var openAttr = dlg && typeof dlg.getAttribute === 'function' ? dlg.getAttribute('open') : null;
@@ -1156,6 +1169,9 @@
     destroy: destroy,
     getState: getState,
   };
+  if (!N.inbox) {
+    N.inbox = N.questionInbox;
+  }
 
   if (doc.readyState === 'loading') {
     addListener(doc, 'DOMContentLoaded', mount, { once: true });

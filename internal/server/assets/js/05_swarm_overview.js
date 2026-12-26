@@ -574,31 +574,6 @@
     ].filter(Boolean);
     if (qs('sw-summary-text')) qs('sw-summary-text').innerHTML = summarySegs.join('<span class="v-sep" aria-hidden="true"></span>');
     syncElapsed('sw-summary-elapsed', sw.created_at, sw.status === 'active' ? '' : (sw.updated_at || ''));
-    const memberList = Object.values(sw.members || {}).filter(Boolean);
-    const totalAgents = memberList.length;
-    const liveAgents = memberList.filter((m) => m.state !== 'killed').length;
-    const workingAgents = memberList.filter((m) => m.state === 'working').length;
-    const killedAgents = Math.max(0, totalAgents - liveAgents);
-    const parkedAgents = Math.max(0, liveAgents - workingAgents);
-    const agentsEl = qs('sw-summary-agents');
-    if (agentsEl) {
-      if (sw.status === 'active') {
-        agentsEl.textContent = `${workingAgents}/${liveAgents} running`;
-        agentsEl.title = `${workingAgents} running · ${parkedAgents} parked${killedAgents > 0 ? ` · ${killedAgents} killed` : ''} (${totalAgents} total roster)`;
-      } else {
-        agentsEl.textContent = `${totalAgents} agent${totalAgents === 1 ? '' : 's'}`;
-        agentsEl.title = killedAgents > 0 ? `${liveAgents} live · ${killedAgents} killed (${totalAgents} total)` : '';
-      }
-      agentsEl.classList.toggle('hidden', totalAgents === 0);
-    }
-    const v = view();
-    const rep = v.wsActiveReport || C.resolveActiveWorkspaceReport(sw, v.wsWorkspaces);
-    const { total: peerTotal } = C.partitionWorkspacePeers(sw, rep);
-    const peersEl = qs('sw-summary-peers');
-    if (peersEl) {
-      peersEl.textContent = `${peerTotal} peer${peerTotal === 1 ? '' : 's'}`;
-      peersEl.classList.toggle('hidden', peerTotal <= 0);
-    }
     renderSwarmStepBar(prog.allTasks, prog.pendingSet, prog.lineage, prog);
   }
 

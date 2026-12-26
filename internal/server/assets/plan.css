@@ -2,15 +2,6 @@
 #swarm-status-glyph .swarm-progress-ring {
   background: url('/logo.svg') center / 56% no-repeat;
 }
-.board-header-shell {
-  background: var(--surface-bg);
-  padding-block: var(--sp-2) var(--sp-3);
-  gap: var(--sp-2);
-}
-.board-subtab-row {
-  border: none;
-  gap: 5px;
-}
 .board-metrics {
   padding: 0;
   letter-spacing: 0.005em;
@@ -20,18 +11,29 @@
   align-items: center;
   gap: 6px;
 }
-#sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle {
+#btn-swarm-plan, #sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle {
   padding: 0 6px;
   color: var(--info-fg);
 }
-#sw-outcome-toggle:hover, #btn-swarm-team:hover, #sw-decision-cards-toggle:hover {
+#btn-swarm-plan:hover, #sw-outcome-toggle:hover, #btn-swarm-team:hover, #sw-decision-cards-toggle:hover {
   color: var(--seg-hover-fg);
   background: var(--seg-hover-bg);
 }
-#sw-outcome-toggle[aria-expanded="true"], #btn-swarm-team[aria-expanded="true"], #sw-decision-cards-toggle[aria-expanded="true"] {
+#btn-swarm-plan.active, #btn-swarm-plan[aria-pressed="true"], #sw-outcome-toggle[aria-expanded="true"], #btn-swarm-team[aria-expanded="true"], #sw-decision-cards-toggle[aria-expanded="true"] {
   color: var(--seg-active-fg);
   background: var(--seg-active-bg);
   border-color: var(--seg-active-border);
+}
+.goal-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-1) 0;
+}
+@media (max-width: 640px) {
+  .goal-bar {
+    display: none;
+  }
 }
 #sw-outcome-toggle::after {
   content: ' ›';
@@ -115,12 +117,14 @@
 .plan-dialog-head form {
   margin: 0 0 0 auto;
 }
-#plan-detail[open] {
+#plan-detail {
   display: flex;
   flex-direction: column;
-  height: min(720px, 85dvh);
+  min-height: 0;
 }
 #plan-detail .subtab-panel {
+  flex: 1 1 auto;
+  min-height: 0;
   overflow: auto;
 }
 #swarm-empty :is(textarea, input) {
@@ -145,21 +149,7 @@
   }
 }
 @media (max-width: 540px) {
-  .board-subtab-row .board-metrics {
-    width: auto;
-    padding: 0;
-    gap: 4px;
-  }
-  #swarm-workspace .board-subtab-row {
-    gap: 0 4px;
-  }
-  #swarm-workspace .board-header-shell {
-    padding: 4px 8px 8px;
-  }
-  #sw-summary-agents {
-    display: none;
-  }
-  #sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle {
+  #btn-swarm-plan, #sw-outcome-toggle, #btn-swarm-team, #sw-decision-cards-toggle {
     padding: 0;
   }
   .graph-float-bar {
@@ -419,20 +409,6 @@
   width: 100%;
   min-width: 0;
   font-size: var(--text-sm);
-}
-.replay-sound {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  max-width: 100%;
-  font-size: var(--text-sm);
-  color: var(--ink-muted);
-}
-#replay-sound-style {
-  field-sizing: content;
-  min-width: 0;
-  color: var(--ink-fg);
 }
 .sound-caption {
   flex: none;
@@ -781,9 +757,6 @@
   }
   .replay-head form {
     margin-left: auto;
-  }
-  .replay-sound {
-    order: 4;
   }
   #replay-source {
     order: 3;

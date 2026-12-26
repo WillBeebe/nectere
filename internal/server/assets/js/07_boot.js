@@ -204,21 +204,66 @@
   }
   N.ensurePlayback = ensurePlaybackChunks;
 
-  // Historical section URLs open secondary records over the live plan.
+  // Historical section URLs open secondary records in the docked right rail.
   // The graph keeps its position and continues to receive updates.
-  const detailTitles = {members:'Team'};
+  const detailTitles = { members: 'Team' };
+  function isTeamPaneOpen() {
+    const pane = qs('plan-detail');
+    return Boolean(pane && !pane.classList?.contains?.('hidden'));
+  }
+  function syncPlanButtonState() {
+    const planBtn = qs('btn-swarm-plan');
+    if (!planBtn) return;
+    const railOpen = typeof N.ui?.hasOpenRightRail === 'function' ? N.ui.hasOpenRightRail() : isTeamPaneOpen();
+    planBtn.classList.toggle('active', !railOpen);
+    planBtn.setAttribute('aria-pressed', String(!railOpen));
+  }
   function showDetail(name) {
     N.ui.closeAllPopovers();
+    const membersWasActive = Boolean(qs('subtab-members')?.classList?.contains?.('active'));
+    const teamWasOpen = isTeamPaneOpen();
+    const wasOpen = teamWasOpen || membersWasActive;
     document.querySelectorAll('.subtab-panel').forEach(p => {
       p.classList.toggle('active', p.id === 'subtab-overview' || p.id === 'subtab-' + name);
     });
-    const dialog = qs('plan-detail');
+    const pane = qs('plan-detail');
     if (name === 'overview') {
-      if (dialog?.open) dialog.close();
-    } else if (dialog?.showModal) {
-      qs('plan-detail-title').textContent = detailTitles[name];
-      if (!dialog.open) dialog.showModal();
+      if (teamWasOpen) {
+        if (typeof N.ui?.closeRightRail === 'function') {
+          N.ui.closeRightRail();
+          if (typeof N.swarm?.onRailPaneClosed !== 'function') {
+            N.swarm?.onOverlayClosed?.('plan-detail');
+            N.swarm?.resetDetailWindows?.();
+          }
+        } else {
+          pane?.classList?.add?.('hidden');
+          qs('btn-swarm-team')?.setAttribute?.('aria-expanded', 'false');
+          if (typeof N.swarm?.onRailPaneClosed === 'function') {
+            N.swarm.onRailPaneClosed('plan-detail');
+          } else {
+            N.swarm?.onOverlayClosed?.('plan-detail');
+            N.swarm?.resetDetailWindows?.();
+          }
+        }
+      } else if (wasOpen) {
+        N.ui?.syncRightRail?.();
+        if (typeof N.swarm?.onRailPaneClosed !== 'function') {
+          N.swarm?.onOverlayClosed?.('plan-detail');
+          N.swarm?.resetDetailWindows?.();
+        }
+      }
+      if (wasOpen) flushModalClose();
+    } else if (pane) {
+      const titleEl = qs('plan-detail-title');
+      if (titleEl) titleEl.textContent = detailTitles[name] || 'Team';
+      if (typeof N.ui?.openRightRail === 'function') {
+        N.ui.openRightRail('plan-detail');
+      } else {
+        pane.classList?.remove?.('hidden');
+        qs('btn-swarm-team')?.setAttribute?.('aria-expanded', 'true');
+      }
     }
+    syncPlanButtonState();
     N.ui.syncSheetBodyPadding();
   }
   function switchSubTab(name) {
@@ -230,7 +275,7 @@
     showDetail(next);
     const finishSubTab = () => {
       N.swarm.renderSubTab?.(next);
-      if (next === 'overview') requestAnimationFrame(() => N.swarm.reflow());
+      requestAnimationFrame(() => N.swarm.reflow());
     };
     if (next !== 'overview' && N.chunks && !N.chunks.isLoaded('panels')) {
       void ensureChunk('panels', finishSubTab);
@@ -601,6 +646,12 @@
     N.store.subscribe((st) => meshDiscoveryReason(st), (reason) => {
       if (reason === 'placement' || reason === 'remote_work') void refreshFederationPeers(false);
     }, Object.is);
+    N.store.subscribe((st) => st.ui?.activeSubTab || 'overview', (sub) => {
+      if (sub !== 'overview') return;
+      qs('subtab-members')?.classList?.remove?.('active');
+      syncPlanButtonState();
+      flushModalClose();
+    }, Object.is);
     // Lazy-load secondary JS chunks only on demand when running from /app-core.js.
     N.store.subscribe(
       (st) => ({
@@ -665,14 +716,23 @@
     swPopObserver.observe(swPop, { attributes: true, attributeFilter: ['class'] });
   };
   bindSwPopObserver();
-  N.ui.bindEscapeHandler(() => (N.swarm.closeInspector() || N.swarm.closeDetails()));
-  qs('plan-detail')?.addEventListener('close', () => {
-    if (!qs('plan-detail')?.open) {
+  N.ui.bindEscapeHandler(() => {
+    if (N.swarm.closeInspector()) return true;
+    if (N.swarm.closeDetails()) return true;
+    if (isTeamPaneOpen()) {
       switchSubTab('overview');
-      N.swarm?.onOverlayClosed?.('plan-detail');
-      N.swarm?.resetDetailWindows?.();
-      flushModalClose();
+      return true;
     }
+    if (N.ui?.hasOpenRightRail?.()) {
+      if (N.swarm?.isDecisionCardsOpen?.()) return false;
+      N.ui.closeRightRail();
+      syncPlanButtonState();
+      return true;
+    }
+    return false;
+  });
+  qs('btn-plan-detail-close')?.addEventListener('click', () => {
+    switchSubTab('overview');
   });
   qs('sw-outcome')?.addEventListener('close', () => {
     if (!qs('sw-outcome')?.open) {
@@ -733,8 +793,48 @@
     });
   };
   ['replay-open', 'listen-live', 'listen-ada', 'record-live'].forEach((id) => wireLazyPlaybackControl(id, 'click'));
-  ['pref-sound-style', 'replay-sound-style'].forEach((id) => wireLazyPlaybackControl(id, 'change'));
-  qs('btn-swarm-team')?.addEventListener('click', () => switchSubTab('members'));
+  wireLazyPlaybackControl('pref-sound-style', 'change');
+  qs('btn-swarm-plan')?.addEventListener('click', () => {
+    N.ui?.closeAllPopovers?.();
+    const outDlg = qs('sw-outcome');
+    if (outDlg?.open && typeof outDlg.close === 'function') outDlg.close();
+    if (isTeamPaneOpen()) {
+      switchSubTab('overview');
+      return;
+    }
+    if (typeof N.ui?.closeRightRail === 'function') {
+      N.ui.closeRightRail();
+    } else {
+      N.swarm?.closeInspector?.();
+      N.swarm?.closeDetails?.();
+    }
+    switchSubTab('overview');
+  });
+  qs('btn-swarm-team')?.addEventListener('click', () => {
+    switchSubTab(isTeamPaneOpen() ? 'overview' : 'members');
+  });
+  qs('btn-mesh-open-peers')?.addEventListener('click', (e) => {
+    e?.stopPropagation?.();
+    N.ui?.closeAllPopovers?.('swarm-peers-drawer');
+    const openPeers = () => {
+      if (typeof N.swarm?.openWorkspacePeersDrawer === 'function') {
+        N.swarm.openWorkspacePeersDrawer();
+        return;
+      }
+      if (N.store && N.actions?.workspacePeersOpenSet) {
+        N.store.dispatch(N.actions.workspacePeersOpenSet(true));
+      } else if (S) {
+        S.wsPeersOpen = true;
+      }
+      N.swarm?.refreshPeers?.(true);
+      requestAnimationFrame(() => N.ui?.clampPopover?.(qs('swarm-peers-drawer')));
+    };
+    if (N.chunks && !N.chunks.isLoaded('panels')) {
+      void ensureChunk('panels', openPeers);
+      return;
+    }
+    openPeers();
+  });
   [
     ['btn-manual-sync', () => syncNow(true, { mesh: 'explicit' })],
     ['btn-retry-connection', () => syncNow(true, { mesh: 'explicit' })], ['btn-refresh-creds', () => N.api.requestCredentialRefresh()],

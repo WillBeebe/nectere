@@ -16,7 +16,8 @@ rule ".app.has-sheet"
 end
 
 rule ".topbar"
-  justify_content = "flex-end"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
   padding_bottom = "var(--sp-1)"
   margin_bottom = "var(--sp-1)"
 end

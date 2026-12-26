@@ -966,9 +966,14 @@
     swarmDetailsTextExp.clear();
     const drawer = qs('swarm-details-drawer');
     if (!drawer) return;
+    const wasVisible = !drawer.classList?.contains?.('hidden');
     drawer.classList.add('hidden');
     domKeyCache?.delete(drawer);
     if (drawer.innerHTML) drawer.innerHTML = '';
+    if (wasVisible) {
+      N.ui?.syncRightRail?.();
+      N.ui?.syncSheetBodyPadding?.();
+    }
   }
 
   function swarmNeedsDetailsHydration(sw) {
@@ -1029,7 +1034,10 @@
       clearSwarmDetailsDrawer();
       return;
     }
-    drawer.classList.remove('hidden');
+    if (drawer.classList.contains('hidden')) {
+      if (typeof N.ui?.openRightRail === 'function') N.ui.openRightRail('swarm-details-drawer');
+      else drawer.classList.remove('hidden');
+    }
     const { details, loading } = resolveSwarmDetails(sw);
     const l0 = details?.constitutional_l0 ?? sw.constitutional_l0 ?? '';
     const directives = Array.isArray(details?.steering_directives)
@@ -1121,22 +1129,9 @@
   }
 
   function syncFreshnessPlacement(swarmActive) {
-    const anchor = qs('freshness-anchor');
+    hide('swarm-identity', !swarmActive);
     const topbar = qs('app-topbar');
-    const heroActions = qs('swarm-hero-actions');
-    const playback = qs('playback-tools');
-    const host = swarmActive ? qs('board-actions') : topbar;
-    if (playback && host && playback.parentNode !== host) host.appendChild(playback);
-    if (!anchor) return;
-    if (swarmActive && heroActions) {
-      if (anchor.parentNode !== heroActions) {
-        insertBeforeFirstChild(heroActions, anchor, qs('swarm-peers-anchor'), qs('btn-swarm-peers'), qs('btn-swarm-peek-coord'), heroActions.firstChild);
-      }
-      topbar?.classList.add('hidden');
-    } else if (topbar) {
-      if (anchor.parentNode !== topbar) topbar.appendChild(anchor);
-      topbar.classList.remove('hidden');
-    }
+    if (topbar) topbar.classList.remove('hidden');
   }
 
   function renderSubtabBadges(countsOverride = null) {
@@ -1223,9 +1218,21 @@
     }
     if (!loaded || !has) {
       if (loaded && !v.selectedSwarmId) {
-        for (const id of ['sw-outcome', 'plan-detail']) if (qs(id)?.open) qs(id).close();
+        if (qs('sw-outcome')?.open) qs('sw-outcome').close();
       }
+      if (typeof N.ui?.closeRightRail === 'function') {
+        N.ui.closeRightRail(has ? 'sw-inspector-panel' : null);
+      } else {
+        const pd = qs('plan-detail');
+        const wasOpen = Boolean(pd && !pd.classList?.contains?.('hidden'));
+        hide('plan-detail', true);
+        qs('subtab-members')?.classList?.remove?.('active');
+        qs('btn-swarm-team')?.setAttribute?.('aria-expanded', 'false');
+        if (wasOpen) N.swarm?.onRailPaneClosed?.('plan-detail');
+      }
+      hide('sw-ov-scope-pill');
       hide('swarm-blockers');
+      hide('sw-ov-goal-bar');
       hide('menu-swarm-archive');
       hide('menu-swarm-finish');
       clearSwarmDetailsDrawer();
@@ -1291,6 +1298,7 @@
     C.renderWorkspacePeersChip();
     renderSubtabBadges();
     syncFilterControlsDom(v);
+    C.syncOverviewBoardControls?.(v);
     if (v.swarmDetailsOpen) renderSwarmDetailsDrawer();
     else clearSwarmDetailsDrawer();
     C.renderBoardHeaderBar(sw);
@@ -1794,24 +1802,19 @@
 
   function syncGoalCaption(sw) {
     const v = view();
-    const [nBtn, wBtn, exp] = [qs('sw-ov-goal'), qs('sw-ov-goal-wide'), qs('sw-ov-goal-expanded')];
+    const [bar, nBtn, exp] = [qs('sw-ov-goal-bar'), qs('sw-ov-goal'), qs('sw-ov-goal-expanded')];
     const [goal, cons] = [(sw?.goal_purpose || '').trim(), (sw?.constraints || '').trim()];
     if (!goal && !cons) {
-      [nBtn, wBtn, exp].forEach((el) => el?.classList.add('hidden'));
+      [bar, nBtn, exp].forEach((el) => el?.classList.add('hidden'));
       return;
     }
     const text = goal || `Constraints: ${cons}`;
+    if (bar) bar.classList.remove('hidden');
     if (nBtn) {
       nBtn.textContent = text;
+      nBtn.title = text;
       nBtn.classList.remove('hidden');
-      nBtn.classList.add('has-inline-mirror');
       nBtn.setAttribute('aria-expanded', String(v.goalExpanded));
-    }
-    if (wBtn) {
-      wBtn.textContent = `— ${text}`;
-      wBtn.title = text;
-      wBtn.classList.remove('hidden');
-      wBtn.setAttribute('aria-expanded', String(v.goalExpanded));
     }
     if (exp) {
       exp.classList.toggle('hidden', !v.goalExpanded);

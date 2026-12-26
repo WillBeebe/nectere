@@ -805,7 +805,7 @@ msgHandler({
 assert(elMap.content.innerHTML.includes('data-progress-style="charge"'), "mesh-card adopted _meta progress_style=charge");
 assert(elMap.content.innerHTML.includes('stripe-ok'), "mesh-card rendered stripe-ok");
 assert(elMap.content.innerHTML.includes('is-ok'), "mesh-card rendered step-seg is-ok");
-assert(elMap.content.innerHTML.includes('>Auto<') && elMap.content.innerHTML.includes('>Mesh<') && elMap.content.innerHTML.includes('>Local<') && elMap.content.innerHTML.includes('>Only<'), "mesh-card uses Auto/Mesh/Local/Only labels");
+assert(elMap.content.innerHTML.includes('>Auto<') && elMap.content.innerHTML.includes('>Mesh<') && elMap.content.innerHTML.includes('>Local<') && elMap.content.innerHTML.includes('>Mesh only<'), "mesh-card uses Auto/Mesh/Local/Mesh only labels");
 assert(elMap.content.innerHTML.includes('aria-label="Open Nectere Board"'), "mesh-card Open aria-label");
 assert(!elMap.content.innerHTML.includes('<footer class="actions">'), "mesh-card has no footer.actions");
 posted.length = 0;
