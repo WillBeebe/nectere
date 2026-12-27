@@ -8,7 +8,7 @@ require (
 	github.com/WillBeebe/eventum v0.5.0
 	github.com/WillBeebe/fabrica v0.2.0
 	github.com/WillBeebe/fari/wire v0.2.0
-	github.com/WillBeebe/mater v0.4.0
+	github.com/WillBeebe/mater v0.5.0
 	github.com/WillBeebe/memoria v0.2.1-0.20261225181841-48678821fb09
 	github.com/WillBeebe/nectere/sdk v0.1.0
 	github.com/WillBeebe/nexum/v3 v3.11.0

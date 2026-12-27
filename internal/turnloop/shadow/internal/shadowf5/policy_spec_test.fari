@@ -1,0 +1,20 @@
+generator gen_pct
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 100
+end
+
+property shadowf5_absent_quota_safe
+    forall pct: Int64 from gen_pct
+    invariant prop_quota_absent_never_exhausted(pct)
+    max_cases 32
+    shrink_max_steps 8
+end
+
+scenario shadowf5_smoke
+    entry spec_shadowf5_smoke
+    seed 1
+    event at 0ms call 1
+    assert smoke_pass spec_shadowf5_smoke(1) == true "shadowf5 baseline policy checks pass"
+end

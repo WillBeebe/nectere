@@ -1,0 +1,309 @@
+fari 5
+
+export application turnloop_shadow_f5
+
+profile
+    name "turnloop_shadow_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 4194304
+    max_call_depth 32
+    max_type_nodes 65536
+    allow_float64 false
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record QuotaStateOut
+    budget_exhausted: Bool
+    quota_exhausted: Bool
+    budget_tight: Bool
+    quota_tight: Bool
+    within_budget: Bool
+    pool_blocked: Bool
+end
+
+export record AuthorityOut
+    role_valid: Bool
+    authority_mode: Utf8<0, 32>
+    deny_authority: Bool
+    reason: Utf8<0, 64>
+end
+
+export record ReviewEligOut
+    disp_status: Utf8<0, 16>
+    disp_reason: Utf8<0, 64>
+    disp_lim_dim: Utf8<0, 128>
+    disp_summary_tag: Utf8<0, 32>
+    role_valid: Bool
+    authority_mode: Utf8<0, 32>
+    deny_authority: Bool
+    should_emit_slot: Bool
+    domain_unknown_progress: Bool
+    emits_eight_dispositions: Bool
+end
+
+export pure fn classify_quota_state(
+    quota_configured: Bool,
+    budget_pct: Int64,
+    quota_pct: Int64,
+    budget_tight_pct: Int64,
+    quota_tight_pct: Int64,
+    has_helpers: Bool,
+    contracting: Bool,
+    has_demand: Bool,
+    pack_pool_blocked: Bool
+) -> QuotaStateOut
+    let budget_exh: Bool = quota_configured && budget_pct <= 0i64
+    let quota_exh: Bool = quota_configured && quota_pct <= 0i64
+    let b_tight: Bool = quota_configured && budget_pct > 0i64 && budget_pct <= budget_tight_pct
+    let q_tight: Bool = quota_configured && quota_pct > 0i64 && quota_pct <= quota_tight_pct
+    let within_b: Bool = !budget_exh && !quota_exh
+    let p_blocked: Bool = pack_pool_blocked || ((budget_exh || quota_exh) && !has_helpers && !contracting && has_demand)
+    QuotaStateOut {
+        budget_exhausted: budget_exh,
+        quota_exhausted: quota_exh,
+        budget_tight: b_tight,
+        quota_tight: q_tight,
+        within_budget: within_b,
+        pool_blocked: p_blocked
+    }
+end
+
+export record ResourceDispOut
+    status: Utf8<0, 16>
+    reason: Utf8<0, 64>
+    lim_dim: Utf8<0, 128>
+    summary_tag: Utf8<0, 32>
+end
+
+export pure fn classify_resource_disposition(
+    cordoned: Bool,
+    cordon_reason: Utf8<0, 64>,
+    cordon_valid: Bool,
+    pause_starts: Bool,
+    budget_exhausted: Bool,
+    quota_exhausted: Bool,
+    impossible_profile: Bool,
+    has_demand: Bool,
+    fit_count_zero: Bool,
+    partial_fit: Bool,
+    pack_lim_dim: Utf8<0, 128>,
+    pack_lim_reason: Utf8<0, 64>,
+    pack_lim_valid: Bool
+) -> ResourceDispOut
+    if cordoned then
+        let r: Utf8<0, 64> = if cordon_valid then cordon_reason else "pool_cordoned" end
+        return ResourceDispOut { status: "blocked", reason: r, lim_dim: "pool_cordoned", summary_tag: "blocked_cordoned" }
+    end
+    if pause_starts then
+        return ResourceDispOut { status: "blocked", reason: "waiting_capacity", lim_dim: "pressure_pause", summary_tag: "blocked_pressure" }
+    end
+    if budget_exhausted && has_demand then
+        return ResourceDispOut { status: "blocked", reason: "budget_exhausted", lim_dim: "budget", summary_tag: "blocked_budget" }
+    end
+    if quota_exhausted && has_demand then
+        return ResourceDispOut { status: "blocked", reason: "quota_exhausted", lim_dim: "quota", summary_tag: "blocked_quota" }
+    end
+    if impossible_profile && has_demand && fit_count_zero then
+        return ResourceDispOut { status: "blocked", reason: "impossible_profile", lim_dim: "impossible_profile", summary_tag: "blocked_impossible" }
+    end
+    if has_demand && fit_count_zero then
+        let d: Utf8<0, 128> = if pack_lim_dim.eq("") then "capacity" else pack_lim_dim end
+        let r: Utf8<0, 64> = if pack_lim_valid then pack_lim_reason else "waiting_capacity" end
+        return ResourceDispOut { status: "blocked", reason: r, lim_dim: d, summary_tag: "blocked_capacity" }
+    end
+    if has_demand && !fit_count_zero && partial_fit then
+        let r: Utf8<0, 64> = if pack_lim_valid then pack_lim_reason else "waiting_capacity" end
+        return ResourceDispOut { status: "blocked", reason: r, lim_dim: pack_lim_dim, summary_tag: "blocked_partial" }
+    end
+    if has_demand && !fit_count_zero && !partial_fit then
+        return ResourceDispOut { status: "act", reason: "ok", lim_dim: "", summary_tag: "act_fit" }
+    end
+    ResourceDispOut { status: "keep", reason: "ok", lim_dim: "", summary_tag: "keep_fit" }
+end
+
+export pure fn workforce_mode(
+    serial_frontier: Bool,
+    pool_blocked: Bool,
+    has_ready: Bool,
+    has_reviews: Bool,
+    has_openings: Bool,
+    has_fit: Bool,
+    over_target: Bool,
+    yield_preferred: Bool
+) -> Utf8<0, 32>
+    if over_target then
+        return "contract"
+    end
+    if pool_blocked && (has_ready || has_reviews) then
+        return "blocked"
+    end
+    if (has_ready || has_reviews) && has_openings && has_fit then
+        return "expand"
+    end
+    if (has_ready || has_reviews) && has_openings && !has_fit then
+        return "blocked"
+    end
+    if (has_ready || has_reviews) && !has_openings then
+        return "at_capacity"
+    end
+    if yield_preferred then
+        return "yield"
+    end
+    if serial_frontier then
+        return "serial_restraint"
+    end
+    "keep"
+end
+
+export pure fn role_is_valid(role: Utf8<0, 32>) -> Bool
+    role.eq("coordinator") || role.eq("worker") || role.eq("verifier") || role.eq("exec")
+end
+
+export pure fn classify_actor_authority(
+    actor_role: Utf8<0, 32>,
+    within_budget: Bool,
+    within_scope: Bool
+) -> AuthorityOut
+    if !role_is_valid(actor_role) then
+        return AuthorityOut {
+            role_valid: false,
+            authority_mode: "",
+            deny_authority: true,
+            reason: "authority_exceeded"
+        }
+    end
+    if actor_role.eq("coordinator") then
+        if within_budget && within_scope then
+            return AuthorityOut {
+                role_valid: true,
+                authority_mode: "auto_apply",
+                deny_authority: false,
+                reason: "ok"
+            }
+        end
+        return AuthorityOut {
+            role_valid: true,
+            authority_mode: "proposal_only",
+            deny_authority: false,
+            reason: "exceeds_budget_or_scope"
+        }
+    end
+    AuthorityOut {
+        role_valid: true,
+        authority_mode: "proposal_only",
+        deny_authority: false,
+        reason: "non_coordinator"
+    }
+end
+
+export pure fn evaluate_review_eligibility(
+    eligible_review_count: Int64,
+    fitting_review_count: Int64,
+    deferred_review_count: Int64,
+    contracting: Bool,
+    pool_blocked: Bool,
+    started_verify: Bool,
+    res_lim_dim: Utf8<0, 128>,
+    res_lim_reason: Utf8<0, 64>,
+    res_lim_valid: Bool,
+    actor_role: Utf8<0, 32>,
+    within_budget: Bool,
+    within_scope: Bool,
+    progress_status: Utf8<0, 32>,
+    proposed_action_count: Int64,
+    readonly_rebuild: Bool
+) -> ReviewEligOut
+    let auth: AuthorityOut = classify_actor_authority(actor_role, within_budget, within_scope)
+    let dom_unk: Bool = progress_status.eq("unknown")
+    let emits_eight: Bool = true
+    let emit_slot: Bool = !auth.deny_authority && !readonly_rebuild && proposed_action_count > 0i64
+
+    if eligible_review_count <= 0i64 then
+        return ReviewEligOut {
+            disp_status: "keep",
+            disp_reason: "no_change",
+            disp_lim_dim: "",
+            disp_summary_tag: "none",
+            role_valid: auth.role_valid,
+            authority_mode: auth.authority_mode,
+            deny_authority: auth.deny_authority,
+            should_emit_slot: emit_slot,
+            domain_unknown_progress: dom_unk,
+            emits_eight_dispositions: emits_eight
+        }
+    end
+    if contracting then
+        return ReviewEligOut {
+            disp_status: "keep",
+            disp_reason: "no_change",
+            disp_lim_dim: "",
+            disp_summary_tag: "contracting",
+            role_valid: auth.role_valid,
+            authority_mode: auth.authority_mode,
+            deny_authority: auth.deny_authority,
+            should_emit_slot: emit_slot,
+            domain_unknown_progress: dom_unk,
+            emits_eight_dispositions: emits_eight
+        }
+    end
+    if started_verify || fitting_review_count > 0i64 then
+        return ReviewEligOut {
+            disp_status: "act",
+            disp_reason: "ok",
+            disp_lim_dim: "",
+            disp_summary_tag: "start_rev",
+            role_valid: auth.role_valid,
+            authority_mode: auth.authority_mode,
+            deny_authority: auth.deny_authority,
+            should_emit_slot: emit_slot,
+            domain_unknown_progress: dom_unk,
+            emits_eight_dispositions: emits_eight
+        }
+    end
+    if pool_blocked || deferred_review_count > 0i64 then
+        let rsn: Utf8<0, 64> = if res_lim_valid && !res_lim_reason.eq("ok") then res_lim_reason else "waiting_capacity" end
+        return ReviewEligOut {
+            disp_status: "blocked",
+            disp_reason: rsn,
+            disp_lim_dim: res_lim_dim,
+            disp_summary_tag: "def_rev",
+            role_valid: auth.role_valid,
+            authority_mode: auth.authority_mode,
+            deny_authority: auth.deny_authority,
+            should_emit_slot: emit_slot,
+            domain_unknown_progress: dom_unk,
+            emits_eight_dispositions: emits_eight
+        }
+    end
+    ReviewEligOut {
+        disp_status: "keep",
+        disp_reason: "no_change",
+        disp_lim_dim: "",
+        disp_summary_tag: "covered",
+        role_valid: auth.role_valid,
+        authority_mode: auth.authority_mode,
+        deny_authority: auth.deny_authority,
+        should_emit_slot: emit_slot,
+        domain_unknown_progress: dom_unk,
+        emits_eight_dispositions: emits_eight
+    }
+end
+
+export pure fn prop_quota_absent_never_exhausted(pct: Int64) -> Bool
+    let q: QuotaStateOut = classify_quota_state(false, pct, pct, 20i64, 20i64, false, false, true, false)
+    !q.budget_exhausted && !q.quota_exhausted && q.within_budget
+end
+
+export pure fn spec_shadowf5_smoke(seed: Int64) -> Bool
+    let q_unset: QuotaStateOut = classify_quota_state(false, 0i64, 0i64, 20i64, 20i64, false, false, true, false)
+    let q_zero: QuotaStateOut = classify_quota_state(true, 0i64, 100i64, 20i64, 20i64, false, false, true, false)
+    let r_act: ReviewEligOut = evaluate_review_eligibility(2i64, 2i64, 0i64, false, false, true, "", "", false, "coordinator", true, true, "unknown", 1i64, false)
+    let r_deny: ReviewEligOut = evaluate_review_eligibility(1i64, 1i64, 0i64, false, false, true, "", "", false, "unknown_role", true, true, "keep", 1i64, false)
+    let rd_exh: ResourceDispOut = classify_resource_disposition(false, "", false, false, false, true, false, true, false, false, "", "", false)
+    let ok_q: Bool = seed >= 0i64 && q_unset.within_budget && q_zero.budget_exhausted && q_zero.pool_blocked && rd_exh.reason.eq("quota_exhausted")
+    let ok_a: Bool = r_act.disp_status.eq("act") && r_act.should_emit_slot && r_act.domain_unknown_progress && r_act.emits_eight_dispositions
+    let ok_d: Bool = r_deny.deny_authority && !r_deny.should_emit_slot
+    ok_q && ok_a && ok_d
+end
