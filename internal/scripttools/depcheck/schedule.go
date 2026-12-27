@@ -5,9 +5,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"go/parser"
+	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -15,6 +20,7 @@ const (
 	SiblingPrefix        = "github.com/WillBeebe/"
 	RootModulePath       = "github.com/WillBeebe/nectere/v2"
 	TUIModulePath        = "github.com/WillBeebe/nectere/claude/tui"
+	SDKModulePath        = "github.com/WillBeebe/nectere/sdk"
 	NexumModulePath      = "github.com/WillBeebe/nexum/v3"
 	ExtensionsModulePath = "github.com/WillBeebe/nectere-extensions"
 
@@ -31,7 +37,7 @@ const (
 )
 
 var (
-	binaryVersionRe = regexp.MustCompile(`BinaryVersion\s*=\s*"([^"]+)"`)
+	binaryVersionRe        = regexp.MustCompile(`BinaryVersion\s*=\s*"([^"]+)"`)
 	approvalsDocCandidates = []string{
 		"docs/2.0-approvals.md",
 		"docs/v2-approvals.md",
@@ -127,6 +133,16 @@ type ApprovalsResult struct {
 	GateReason   string   `json:"gate_reason"`
 	ApprovalDoc  string   `json:"approval_doc,omitempty"`
 	Errors       []string `json:"errors,omitempty"`
+}
+
+// SDKClosureCheckResult reports isolation and stdlib-only closure checks for github.com/WillBeebe/nectere/sdk.
+type SDKClosureCheckResult struct {
+	OK                  bool     `json:"ok"`
+	Module              string   `json:"module"`
+	ExternalModules     []string `json:"external_modules,omitempty"`
+	HostInternalImports []string `json:"host_internal_imports,omitempty"`
+	CheckedClosure      bool     `json:"checked_closure"`
+	Errors              []string `json:"errors,omitempty"`
 }
 
 // ParseScheduleDoc extracts the sibling module pin table from docs/dependencies.md.
@@ -462,6 +478,128 @@ func CheckExtensions(repoRoot string, rootMod GoModData, nectereVer string) Exte
 
 	res.OK = len(res.Errors) == 0
 	return res
+}
+
+// CheckSDKModule verifies static isolation of sdk/go.mod and sdk/*.go imports:
+// zero replace directives, zero external module requirements, and zero host/internal imports.
+func CheckSDKModule(repoRoot string, sdkMod GoModData) SDKClosureCheckResult {
+	res := SDKClosureCheckResult{
+		OK:     true,
+		Module: sdkMod.Module,
+	}
+	if sdkMod.Module != SDKModulePath {
+		res.Errors = append(res.Errors, fmt.Sprintf("sdk/go.mod module = %q, want %q", sdkMod.Module, SDKModulePath))
+	}
+	if len(sdkMod.Replacements) > 0 {
+		res.Errors = append(res.Errors, fmt.Sprintf("sdk/go.mod must not contain replace directives (found %d)", len(sdkMod.Replacements)))
+	}
+	if len(sdkMod.AllRequires) > 0 {
+		mods := make([]string, 0, len(sdkMod.AllRequires))
+		for mod := range sdkMod.AllRequires {
+			mods = append(mods, mod)
+		}
+		sort.Strings(mods)
+		for _, mod := range mods {
+			res.recordDisallowedSDKImport("sdk/go.mod require", mod)
+		}
+	}
+
+	sdkDir := filepath.Join(repoRoot, "sdk")
+	if info, err := os.Stat(sdkDir); err == nil && info.IsDir() {
+		fset := token.NewFileSet()
+		walkErr := filepath.WalkDir(sdkDir, func(path string, d fs.DirEntry, err error) error {
+			if err != nil {
+				return err
+			}
+			if d.IsDir() {
+				name := d.Name()
+				if name == ".git" || name == "testdata" {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !strings.HasSuffix(d.Name(), ".go") {
+				return nil
+			}
+			parsed, pErr := parser.ParseFile(fset, path, nil, parser.ImportsOnly)
+			if pErr != nil {
+				return fmt.Errorf("parse %s: %w", path, pErr)
+			}
+			rel, rErr := filepath.Rel(repoRoot, path)
+			if rErr != nil {
+				rel = path
+			}
+			rel = filepath.ToSlash(rel)
+			for _, imp := range parsed.Imports {
+				impPath, uErr := strconv.Unquote(imp.Path.Value)
+				if uErr != nil {
+					continue
+				}
+				switch classifySDKPackage(impPath) {
+				case "stdlib", "sdk":
+				default:
+					res.recordDisallowedSDKImport(rel, impPath)
+				}
+			}
+			return nil
+		})
+		if walkErr != nil {
+			res.Errors = append(res.Errors, fmt.Sprintf("scan sdk imports: %v", walkErr))
+		}
+	}
+
+	res.finalize()
+	return res
+}
+
+func classifySDKPackage(pkg string) string {
+	firstSeg, _, _ := strings.Cut(pkg, "/")
+	if !strings.Contains(firstSeg, ".") {
+		return "stdlib"
+	}
+	if pkg == SDKModulePath || strings.HasPrefix(pkg, SDKModulePath+"/") {
+		return "sdk"
+	}
+	if pkg == RootModulePath || strings.HasPrefix(pkg, RootModulePath+"/") ||
+		pkg == ExtensionsModulePath || strings.HasPrefix(pkg, ExtensionsModulePath+"/") ||
+		strings.Contains(pkg, "/internal/") {
+		return "host_internal"
+	}
+	return "external"
+}
+
+func (r *SDKClosureCheckResult) recordDisallowedSDKImport(source, pkg string) {
+	switch classifySDKPackage(pkg) {
+	case "host_internal":
+		r.HostInternalImports = append(r.HostInternalImports, pkg)
+		r.Errors = append(r.Errors, fmt.Sprintf("%s references host/internal package %q", source, pkg))
+	default:
+		r.ExternalModules = append(r.ExternalModules, pkg)
+		r.Errors = append(r.Errors, fmt.Sprintf("%s references non-stdlib external package %q", source, pkg))
+	}
+}
+
+func (r *SDKClosureCheckResult) finalize() {
+	r.ExternalModules = uniqueSortedStrings(r.ExternalModules)
+	r.HostInternalImports = uniqueSortedStrings(r.HostInternalImports)
+	r.OK = len(r.Errors) == 0
+}
+
+func uniqueSortedStrings(in []string) []string {
+	if len(in) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, s := range in {
+		if _, ok := seen[s]; ok {
+			continue
+		}
+		seen[s] = struct{}{}
+		out = append(out, s)
+	}
+	sort.Strings(out)
+	return out
 }
 
 func sha256Hex(b []byte) string {

@@ -54,6 +54,11 @@ func DefaultTestSuites() []TestSuiteSpec {
 			Dir:  "claude/tui",
 			Args: []string{"test", "-mod=readonly", "-count=1", "./..."},
 		},
+		{
+			Name: "sdk",
+			Dir:  "sdk",
+			Args: []string{"test", "-mod=readonly", "-count=1", "./..."},
+		},
 	}
 }
 
@@ -109,6 +114,8 @@ type Report struct {
 	ExtLockDiff   *ExtensionLockDiff    `json:"extensions_lock_diff,omitempty"`
 	RootModule    ModuleVerifySummary   `json:"root_module"`
 	TUIModule     ModuleVerifySummary   `json:"tui_module"`
+	SDKModule     ModuleVerifySummary   `json:"sdk_module"`
+	SDKClosure    SDKClosureCheckResult `json:"sdk_closure"`
 	Suites        []SuiteResult         `json:"suites,omitempty"`
 	Errors        []string              `json:"errors,omitempty"`
 }
@@ -184,6 +191,10 @@ func Run(opts Options) (Report, error) {
 	if err != nil {
 		return report, fmt.Errorf("read claude/tui/go.mod: %w", err)
 	}
+	sdkModRaw, err := os.ReadFile(filepath.Join(repoRoot, "sdk", "go.mod"))
+	if err != nil {
+		return report, fmt.Errorf("read sdk/go.mod: %w", err)
+	}
 	schedRaw, err := os.ReadFile(filepath.Join(repoRoot, ScheduleDoc))
 	if err != nil {
 		return report, fmt.Errorf("read %s: %w", ScheduleDoc, err)
@@ -191,20 +202,24 @@ func Run(opts Options) (Report, error) {
 
 	rootMod := ParseGoMod(string(rootModRaw))
 	tuiMod := ParseGoMod(string(tuiModRaw))
+	sdkMod := ParseGoMod(string(sdkModRaw))
 	schedRows := ParseScheduleDoc(string(schedRaw))
 
 	report.Schedule = CheckScheduleAlignment(rootMod, tuiMod, schedRows)
 	report.Versions = ReadNectereVersions(repoRoot, opts.IsTag, opts.ExtensionsMode)
 	report.Approvals = Check20Approvals(repoRoot, opts.Mode, report.Versions, false)
 	report.Extensions = CheckExtensions(repoRoot, rootMod, report.Versions.RuntimeVersion)
+	report.SDKClosure = CheckSDKModule(repoRoot, sdkMod)
 
 	report.Errors = append(report.Errors, report.Schedule.Errors...)
 	report.Errors = append(report.Errors, report.Versions.Errors...)
 	report.Errors = append(report.Errors, report.Approvals.Errors...)
 	report.Errors = append(report.Errors, report.Extensions.Errors...)
+	report.Errors = append(report.Errors, report.SDKClosure.Errors...)
 
 	report.RootModule = ModuleVerifySummary{Module: rootMod.Module, Dir: ".", Selected: map[string]ModuleEntry{}}
 	report.TUIModule = ModuleVerifySummary{Module: tuiMod.Module, Dir: "claude/tui", Selected: map[string]ModuleEntry{}}
+	report.SDKModule = ModuleVerifySummary{Module: sdkMod.Module, Dir: "sdk", Selected: map[string]ModuleEntry{}}
 
 	if opts.CompareBase != "" {
 		var headLock ExtensionLock
@@ -283,7 +298,7 @@ func Run(opts Options) (Report, error) {
 		return report, nil
 	}
 
-	var rootErr, tuiErr error
+	var rootErr, tuiErr, sdkErr error
 	report.RootModule, rootErr = VerifyModule(repoRoot, ".", rootMod.Module, opts.Mode, goEnv)
 	if rootErr != nil {
 		report.Errors = append(report.Errors, fmt.Sprintf("root module verify: %v", rootErr))
@@ -291,6 +306,24 @@ func Run(opts Options) (Report, error) {
 	report.TUIModule, tuiErr = VerifyModule(repoRoot, "claude/tui", tuiMod.Module, opts.Mode, goEnv)
 	if tuiErr != nil {
 		report.Errors = append(report.Errors, fmt.Sprintf("tui module verify: %v", tuiErr))
+	}
+	report.SDKModule, sdkErr = VerifyModule(repoRoot, "sdk", sdkMod.Module, opts.Mode, goEnv)
+	if sdkErr != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("sdk module verify: %v", sdkErr))
+	} else if len(report.SDKModule.Selected) > 0 {
+		mods := make([]string, 0, len(report.SDKModule.Selected))
+		for mod := range report.SDKModule.Selected {
+			mods = append(mods, mod)
+		}
+		sort.Strings(mods)
+		for _, mod := range mods {
+			report.SDKClosure.recordDisallowedSDKImport("sdk go list -m all", mod)
+		}
+		report.SDKClosure.finalize()
+		report.Errors = append(report.Errors, fmt.Sprintf("sdk module selected %d non-stdlib module(s): %s", len(mods), strings.Join(mods, ", ")))
+	}
+	if closureErrs := VerifySDKClosure(repoRoot, goEnv, &report.SDKClosure); len(closureErrs) > 0 {
+		report.Errors = append(report.Errors, closureErrs...)
 	}
 
 	if opts.CompareManifest != "" {
@@ -308,6 +341,13 @@ func Run(opts Options) (Report, error) {
 		} else {
 			report.Errors = append(report.Errors, fmt.Sprintf("read compare-manifest tui: %v", err))
 		}
+		if baseSDK, err := ParseManifestModuleMap(opts.CompareManifest, "sdk_module"); err == nil {
+			d := DiffModuleMaps(baseSDK, report.SDKModule.Selected)
+			report.SDKModule.BaseGraphSource = "manifest"
+			report.SDKModule.DiffFromBase = &d
+		} else {
+			report.Errors = append(report.Errors, fmt.Sprintf("read compare-manifest sdk: %v", err))
+		}
 	} else if opts.CompareBase != "" {
 		if baseRoot, src, err := ResolveBaseModuleGraph(repoRoot, ".", opts.CompareBase, opts.Mode, goProxy, goEnv); err != nil {
 			report.Errors = append(report.Errors, err.Error())
@@ -322,6 +362,13 @@ func Run(opts Options) (Report, error) {
 			d := DiffModuleMaps(baseTUI, report.TUIModule.Selected)
 			report.TUIModule.BaseGraphSource = src
 			report.TUIModule.DiffFromBase = &d
+		}
+		if baseSDK, src, err := ResolveBaseModuleGraph(repoRoot, "sdk", opts.CompareBase, opts.Mode, goProxy, goEnv); err == nil {
+			d := DiffModuleMaps(baseSDK, report.SDKModule.Selected)
+			report.SDKModule.BaseGraphSource = src
+			report.SDKModule.DiffFromBase = &d
+		} else if _, showErr := gitShowFile(repoRoot, opts.CompareBase, "sdk/go.mod"); showErr == nil {
+			report.Errors = append(report.Errors, err.Error())
 		}
 	}
 
@@ -369,6 +416,51 @@ func removeModCache(dir string) error {
 		return os.Chmod(path, 0o700)
 	})
 	return errors.Join(err, os.RemoveAll(dir))
+}
+
+// VerifySDKClosure verifies `go vet` and stdlib-only closure (`go list -deps -test`) inside sdk/.
+func VerifySDKClosure(repoRoot string, goEnv []string, res *SDKClosureCheckResult) []string {
+	sdkDir := filepath.Join(repoRoot, "sdk")
+	sdkEnv := mergeEnv(goEnv, map[string]string{
+		"GOWORK":  "off",
+		"GOPROXY": "off",
+		"GOSUMDB": "off",
+	})
+	var newErrors []string
+	if _, err := runGoCmd(sdkDir, sdkEnv, "vet", "-mod=readonly", "./..."); err != nil {
+		msg := fmt.Sprintf("sdk go vet: %v", err)
+		res.Errors = append(res.Errors, msg)
+		newErrors = append(newErrors, msg)
+	}
+	listOut, err := runGoCmd(sdkDir, sdkEnv, "list", "-mod=readonly", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "-deps", "-test", "./...")
+	if err != nil {
+		msg := fmt.Sprintf("sdk closure go list: %v", err)
+		res.Errors = append(res.Errors, msg)
+		newErrors = append(newErrors, msg)
+		res.finalize()
+		return newErrors
+	}
+	before := len(res.Errors)
+	validateSDKClosureOutput(listOut, res)
+	if len(res.Errors) > before {
+		newErrors = append(newErrors, res.Errors[before:]...)
+	}
+	res.CheckedClosure = true
+	res.finalize()
+	return newErrors
+}
+
+func validateSDKClosureOutput(listOut string, res *SDKClosureCheckResult) {
+	for _, rawLine := range strings.Split(listOut, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		pkg, _, _ := strings.Cut(line, " ")
+		if classifySDKPackage(pkg) != "sdk" {
+			res.recordDisallowedSDKImport("sdk closure", pkg)
+		}
+	}
 }
 
 // VerifyModule runs go mod download (clean-cache), verify, tidy -diff, and list -m all.
@@ -467,6 +559,8 @@ func FormatMarkdownReport(report Report) string {
 		report.Schedule.OK, report.Schedule.SiblingCount)
 	fmt.Fprintf(&b, "- **Signed Extensions:** %v (%d packages, index `%s`)\n",
 		report.Extensions.OK, report.Extensions.Packages, report.Extensions.IndexSHA256)
+	fmt.Fprintf(&b, "- **SDK Isolation:** %v (`%s`, closure_checked=%v)\n",
+		report.SDKClosure.OK, report.SDKClosure.Module, report.SDKClosure.CheckedClosure)
 	if report.CompareBase != "" {
 		fmt.Fprintf(&b, "- **Compare Base:** `%s`\n", report.CompareBase)
 	}
@@ -479,6 +573,11 @@ func FormatMarkdownReport(report Report) string {
 		d := report.TUIModule.DiffFromBase
 		fmt.Fprintf(&b, "- **TUI Graph Diff (%s):** +%d / -%d / ~%d (unchanged %d)\n",
 			report.TUIModule.BaseGraphSource, len(d.Added), len(d.Removed), len(d.Changed), d.UnchangedCount)
+	}
+	if report.SDKModule.DiffFromBase != nil {
+		d := report.SDKModule.DiffFromBase
+		fmt.Fprintf(&b, "- **SDK Graph Diff (%s):** +%d / -%d / ~%d (unchanged %d)\n",
+			report.SDKModule.BaseGraphSource, len(d.Added), len(d.Removed), len(d.Changed), d.UnchangedCount)
 	}
 	if len(report.Suites) > 0 {
 		b.WriteString("\n## Test Suites\n\n| Suite | Dir | Status |\n| --- | --- | --- |\n")
@@ -510,6 +609,7 @@ func WriteArtifacts(outDir string, report Report) error {
 		"dependencies-report.md":     []byte(FormatMarkdownReport(report)),
 		"root-modules.txt":           []byte(report.RootModule.RawListOutput),
 		"claude-tui-modules.txt":     []byte(report.TUIModule.RawListOutput),
+		"sdk-modules.txt":            []byte(report.SDKModule.RawListOutput),
 	}
 
 	names := make([]string, 0, len(files))

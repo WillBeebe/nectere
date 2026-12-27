@@ -183,8 +183,14 @@ func TestLiveRepoScheduleAndExtensionsStatic(t *testing.T) {
 	if err != nil {
 		t.Fatalf("depcheck.Run(static) error: %v", err)
 	}
-	if !report.OK || !report.Schedule.OK || !report.Extensions.OK {
+	if !report.OK || !report.Schedule.OK || !report.Extensions.OK || !report.SDKClosure.OK {
 		t.Fatalf("live repo static check failed: %+v errors=%v", report, report.Errors)
+	}
+	if report.SDKClosure.Module != SDKModulePath || len(report.SDKClosure.ExternalModules) != 0 || len(report.SDKClosure.HostInternalImports) != 0 {
+		t.Fatalf("unexpected live repo SDKClosure: %+v", report.SDKClosure)
+	}
+	if report.SDKModule.Module != SDKModulePath || report.SDKModule.Dir != "sdk" {
+		t.Fatalf("unexpected live repo SDKModule summary: %+v", report.SDKModule)
 	}
 	written, err := os.ReadFile(filepath.Join(outDir, "dependencies-report.md"))
 	if err != nil {
@@ -269,4 +275,128 @@ require (
 func sha256HexString(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])
+}
+
+func TestDefaultTestSuitesIncludesSDK(t *testing.T) {
+	var found bool
+	for _, spec := range DefaultTestSuites() {
+		if spec.Name == "sdk" {
+			found = true
+			if spec.Dir != "sdk" {
+				t.Fatalf("sdk suite Dir = %q, want %q", spec.Dir, "sdk")
+			}
+			got := strings.Join(spec.Args, " ")
+			want := "test -mod=readonly -count=1 ./..."
+			if got != want {
+				t.Fatalf("sdk suite Args = %q, want %q", got, want)
+			}
+		}
+	}
+	if !found {
+		t.Fatal("DefaultTestSuites missing sdk module suite")
+	}
+}
+
+func TestLiveRepoOfflineDryRunIncludesSDK(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := DiscoverRepoRoot(wd)
+	report, err := Run(Options{
+		RepoRoot: repoRoot,
+		Mode:     ModeOffline,
+		DryRun:   true,
+	})
+	if err != nil {
+		t.Fatalf("depcheck.Run(offline, dry_run) error: %v", err)
+	}
+	if !report.OK {
+		t.Fatalf("depcheck.Run(offline, dry_run) not OK: errors=%v", report.Errors)
+	}
+	var sawSDK bool
+	for _, sr := range report.Suites {
+		if sr.Name == "sdk" && sr.Dir == "sdk" && sr.Status == "dry_run" {
+			sawSDK = true
+		}
+	}
+	if !sawSDK {
+		t.Fatalf("expected dry_run sdk suite in report.Suites, got %+v", report.Suites)
+	}
+}
+
+func TestSDKModuleIsolation_StaticAndClosure(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := DiscoverRepoRoot(wd)
+	sdkModRaw, err := os.ReadFile(filepath.Join(repoRoot, "sdk", "go.mod"))
+	if err != nil {
+		t.Fatalf("read live sdk/go.mod: %v", err)
+	}
+	liveRes := CheckSDKModule(repoRoot, ParseGoMod(string(sdkModRaw)))
+	if !liveRes.OK || len(liveRes.ExternalModules) != 0 || len(liveRes.HostInternalImports) != 0 {
+		t.Fatalf("live CheckSDKModule failed: %+v", liveRes)
+	}
+	if closureErrs := VerifySDKClosure(repoRoot, os.Environ(), &liveRes); len(closureErrs) != 0 || !liveRes.OK || !liveRes.CheckedClosure {
+		t.Fatalf("live VerifySDKClosure failed: errs=%v res=%+v", closureErrs, liveRes)
+	}
+
+	// Negative static checks: require/replace in sdk/go.mod and host-internal/external imports in sdk/*.go.
+	badRepo := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(badRepo, "sdk", "exthelper"), 0o755)
+	_ = os.WriteFile(filepath.Join(badRepo, "sdk", "exthelper", "bad.go"), []byte(`package exthelper
+
+import (
+	_ "github.com/WillBeebe/nectere/v2/internal/activeconv"
+	_ "github.com/example/ext"
+)
+`), 0o644)
+	badMod := ParseGoMod(`module github.com/WillBeebe/nectere/sdk
+
+go 1.26.0
+
+require github.com/example/mod v0.1.0
+
+replace github.com/example/mod => ../mod
+`)
+	badRes := CheckSDKModule(badRepo, badMod)
+	if badRes.OK {
+		t.Fatalf("expected CheckSDKModule failure for impure sdk fixture, got OK")
+	}
+	joinedErrs := strings.Join(badRes.Errors, "\n")
+	for _, want := range []string{
+		"replace directives",
+		"github.com/example/mod",
+		"github.com/WillBeebe/nectere/v2/internal/activeconv",
+		"github.com/example/ext",
+	} {
+		if !strings.Contains(joinedErrs, want) {
+			t.Errorf("missing %q in CheckSDKModule errors:\n%s", want, joinedErrs)
+		}
+	}
+	if len(badRes.HostInternalImports) != 1 || badRes.HostInternalImports[0] != "github.com/WillBeebe/nectere/v2/internal/activeconv" {
+		t.Fatalf("unexpected HostInternalImports: %v", badRes.HostInternalImports)
+	}
+	if len(badRes.ExternalModules) != 2 {
+		t.Fatalf("unexpected ExternalModules: %v", badRes.ExternalModules)
+	}
+
+	// Negative closure check: simulated `go list` output containing non-SDK / host-internal packages.
+	closureRes := SDKClosureCheckResult{OK: true, Module: SDKModulePath}
+	validateSDKClosureOutput(strings.Join([]string{
+		"github.com/WillBeebe/nectere/sdk/exthelper",
+		"github.com/WillBeebe/nectere/sdk/exthelper [github.com/WillBeebe/nectere/sdk/exthelper.test]",
+		"github.com/WillBeebe/nectere/v2/internal/execauth",
+		"github.com/WillBeebe/nectere-extensions/helpers",
+		"gopkg.in/yaml.v3",
+	}, "\n"), &closureRes)
+	closureRes.finalize()
+	if closureRes.OK {
+		t.Fatal("expected validateSDKClosureOutput to fail on host-internal and external packages")
+	}
+	if len(closureRes.HostInternalImports) != 2 || len(closureRes.ExternalModules) != 1 {
+		t.Fatalf("unexpected closure classification: host=%v ext=%v", closureRes.HostInternalImports, closureRes.ExternalModules)
+	}
 }

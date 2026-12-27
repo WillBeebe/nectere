@@ -22,7 +22,7 @@ DIST_TARBALL := $(DIST_DIR)/nectere-$(TARGET_OS)-$(TARGET_ARCH).tar.gz
 DIST_PLATFORMS := darwin-arm64 darwin-amd64 linux-amd64 linux-arm64
 DIST_ARCHIVES := $(foreach platform,$(DIST_PLATFORMS),nectere-$(platform).tar.gz codex-nectere-$(platform).tar.gz cursor-nectere-$(platform).tar.gz claude-nectere-$(platform).tar.gz claude-nectere-$(platform).mcpb opencode-nectere-$(platform).tar.gz agent-plugins-nectere-$(platform).tar.gz)
 
-.PHONY: all build build-tui build-relay test test-race itest-offline itest-live tidy install dist dist-all dist-hosts dist-host-agents dist-relay dist-checksums verify-dist-platform verify-dist-core verify-dist-hosts dist-darwin-arm64 dist-darwin clean
+.PHONY: all build build-tui build-relay test test-runtime test-claude-tui vet-sdk test-sdk test-sdk-race test-race dep-check depcheck itest-offline itest-live tidy install dist dist-all dist-hosts dist-host-agents dist-relay dist-checksums verify-dist-platform verify-dist-core verify-dist-hosts dist-darwin-arm64 dist-darwin clean
 
 all: build
 
@@ -219,7 +219,24 @@ test-claude-tui:
 	GOCACHE=$(GOCACHE) GOWORK=off go -C claude/tui vet -mod=readonly ./...
 	GOCACHE=$(GOCACHE) GOWORK=off go -C claude/tui test -mod=readonly -count=1 ./...
 
-test: test-runtime test-claude-tui
+.PHONY: vet-sdk test-sdk test-sdk-race
+vet-sdk:
+	GOCACHE=$(GOCACHE) GOWORK=off GOPROXY=off go -C sdk vet -mod=readonly ./...
+
+test-sdk: vet-sdk
+	GOCACHE=$(GOCACHE) GOWORK=off GOPROXY=off go -C sdk test -mod=readonly -count=1 ./...
+
+test-sdk-race:
+	GOCACHE=$(GOCACHE) GOWORK=off GOPROXY=off go -C sdk test -race -mod=readonly -count=1 ./...
+
+.PHONY: dep-check depcheck
+dep-check: vet-sdk
+	GOCACHE=$(GOCACHE) GOWORK=off go test -mod=readonly -count=1 ./internal/scripttools/depcheck/... ./cmd/depcheck/...
+	GOCACHE=$(GOCACHE) GOWORK=off go run -mod=readonly ./cmd/depcheck --mode static
+
+depcheck: dep-check
+
+test: test-runtime test-claude-tui test-sdk
 	GOCACHE=$(GOCACHE) go test -timeout 45m -v ./...
 
 # Run before a demo that stops or kills the daemon.
@@ -230,6 +247,7 @@ restart-drill:
 test-race:
 	GOCACHE=$(GOCACHE) GOWORK=off go -C runtime test -race -mod=readonly -count=1 ./...
 	GOCACHE=$(GOCACHE) GOWORK=off go -C claude/tui test -race -mod=readonly -count=1 ./...
+	GOCACHE=$(GOCACHE) GOWORK=off GOPROXY=off go -C sdk test -race -mod=readonly -count=1 ./...
 	GOCACHE=$(GOCACHE) go test -race -timeout 45m -v ./...
 
 NECTERE_VERTEX_MAAS_LIVE_ITEST ?= 1
