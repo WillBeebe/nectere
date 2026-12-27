@@ -1,0 +1,45 @@
+{
+  "description": "Synthetic S00 negative-control fixture asserting comparator detection of broken protocol fields.",
+  "expected_init_ack": {
+    "id": "f04",
+    "type": "init_ack",
+    "ok": true,
+    "agent": "compat-freeze-helper",
+    "protocol_version": 1,
+    "sdk_version": "0.1.0",
+    "helper_version": "1.0.0-freeze",
+    "host_version": "2.7.0",
+    "capabilities": ["compat/freeze", "mcp/echo"],
+    "zero_llm_tokens": true
+  },
+  "deliberately_mismatched_init_ack": {
+    "id": "f04",
+    "type": "init_ack",
+    "ok": true,
+    "agent": "compat-freeze-helper",
+    "protocol_version": 2,
+    "sdk_version": "0.1.0",
+    "helper_version": "1.0.0-freeze",
+    "host_version": "2.7.0",
+    "capabilities": ["compat/freeze", "mcp/echo"],
+    "zero_llm_tokens": false
+  },
+  "expected_turn_result": {
+    "id": "f08",
+    "type": "turn_result",
+    "ok": true,
+    "agent": "compat-freeze-helper",
+    "action": "echo",
+    "summary": "hello-turn",
+    "zero_llm_tokens": true
+  },
+  "deliberately_mismatched_turn_result": {
+    "id": "f08",
+    "type": "turn_output_v2",
+    "ok": true,
+    "agent": "compat-freeze-helper",
+    "action": "echo",
+    "summary": "hello-turn",
+    "zero_llm_tokens": true
+  }
+}

@@ -1,0 +1,16 @@
+{"id":"f01","type":"ping"}
+{"id":"f02","type":"health"}
+{"id":"f03","type":"init","exec_auth":{"sidecar_url":"https://nonloopback.example.invalid","swarm_id":"swm-compat-v1","public_id":"pub-compat-1","member_name":"compat-m1","role":"verifier","exec_token":"__SYNTH_BAD_HOST_TOKEN__"}}
+{"id":"f04","type":"init","host_version":"2.7.0","workspace_root":"  /tmp/compat-ws  ","exec_auth":{"version":0,"sidecar_url":"  http://127.0.0.1:18999///  ","swarm_id":" swm-compat-v1 ","public_id":" pub-compat-1 ","member_name":" compat-m1 ","role":" verifier ","exec_token":"__SYNTH_INIT_TOKEN__"}}
+{invalid-json-frame
+{"id":"f05","type":"refresh_token"}
+{"id":"f06","type":"refresh_token","exec_token":"__SYNTH_ROTATED_TOKEN__"}
+{"id":"f07","type":"unknown_compat_op"}
+{"id":"f08","type":"turn","swarm_id":"swm-override","task_name":"  task-turn  ","board_seq":42,"park":true,"meta":{"k":"v"},"payload":{"op":"echo","msg":"hello-turn"}}
+{"id":"f09","type":"PROMPT","prompt":"{\"op\":\"echo\",\"msg\":\"prompt-json-fallback\"}"}
+{"id":"f10","type":"  wake  ","payload":{"op":"echo","msg":"wake-ok"}}
+{"id":"f11","type":"event","payload":{"op":"echo","msg":"event-ok"}}
+{"id":"f12","type":"dispatch","exec_token":"__SYNTH_INLINE_TURN_TOKEN__","payload":{"op":"fail","msg":"intentional engine error"}}
+{"id":"f13","type":"turn","payload":{"op":"panic"}}
+{"id":"f14","type":"shutdown"}
+{"id":"f15","type":"ping"}
