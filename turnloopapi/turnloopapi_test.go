@@ -1,9 +1,13 @@
 package turnloopapi_test
 
 import (
+	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -104,6 +108,218 @@ func TestOutboxStoreRealRoundTripAndCompositePK(t *testing.T) {
 	if got := turnloopapi.ClassifyRecovery(effect.ProvenAbsent, effect.Replay{GateCurrent: true}); got != effect.RetrySame {
 		t.Fatalf("ClassifyRecovery(ProvenAbsent, GateCurrent) = %q, want %q", got, effect.RetrySame)
 	}
+
+	type outboxReceiverSnapshot struct {
+		obsCount      int
+		decCount      int
+		actionCount   int
+		totalAttempts int
+		terminalCount int
+	}
+	snapshotOutbox := func(t *testing.T, s *turnloopapi.OutboxStore, swarmID string) outboxReceiverSnapshot {
+		t.Helper()
+		obs, err := s.LoadTurnObservations(t.Context(), swarmID)
+		if err != nil {
+			t.Fatalf("LoadTurnObservations(%q): %v", swarmID, err)
+		}
+		decs, err := s.LoadDecisions(t.Context(), swarmID)
+		if err != nil {
+			t.Fatalf("LoadDecisions(%q): %v", swarmID, err)
+		}
+		acts, err := s.LoadOutboxActions(t.Context(), swarmID)
+		if err != nil {
+			t.Fatalf("LoadOutboxActions(%q): %v", swarmID, err)
+		}
+		var snap outboxReceiverSnapshot
+		snap.obsCount = len(obs)
+		snap.decCount = len(decs)
+		snap.actionCount = len(acts)
+		for _, a := range acts {
+			snap.totalAttempts += a.Attempts
+			if a.Status.IsTerminal() {
+				snap.terminalCount++
+			}
+		}
+		return snap
+	}
+
+	t.Run("pre_visibility_zero_mutations", func(t *testing.T) {
+		swarmID := "swm-outbox-previs"
+		preCalls := 0
+		mutations := 0
+		before := snapshotOutbox(t, reopened, swarmID)
+
+		preCtx, cancel := context.WithCancel(t.Context())
+		cancel()
+
+		preCalls++
+		if err := reopened.CommitTurnObservation(preCtx, turnloopapi.TurnObservation{
+			EventID: "evt-pre-cancel", SwarmID: swarmID, SessionIncarnation: "inc-pre", MemberName: "w1", ObservedAt: now, RecordedAt: now,
+		}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled CommitTurnObservation err = %v, want context.Canceled", err)
+		}
+
+		preCalls++
+		if _, _, err := reopened.CommitVerificationAction(preCtx, turnloopapi.VerificationActionSpec{
+			DecisionID: "dec-pre-cancel", ActionID: "act-pre-cancel", SwarmID: swarmID, Now: now,
+		}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("canceled CommitVerificationAction err = %v, want context.Canceled", err)
+		}
+
+		after := snapshotOutbox(t, reopened, swarmID)
+		if after != before {
+			mutations++
+		}
+		if preCalls != 2 || mutations != 0 {
+			t.Fatalf("pre-visibility invariant violated: calls=%d mutations=%d before=%+v after=%+v", preCalls, mutations, before, after)
+		}
+		if got := turnloopapi.ClassifyRecovery(effect.ProvenAbsent, effect.Replay{GateCurrent: true}); got != effect.RetrySame {
+			t.Fatalf("ClassifyRecovery(ProvenAbsent) = %q, want %q", got, effect.RetrySame)
+		}
+	})
+
+	t.Run("post_visibility_idempotent_calls_vs_mutations", func(t *testing.T) {
+		swarmID := "swm-outbox-postvis"
+		calls := 0
+		mutations := 0
+		snapPrev := snapshotOutbox(t, reopened, swarmID)
+		measureDelta := func() {
+			cur := snapshotOutbox(t, reopened, swarmID)
+			if cur != snapPrev {
+				mutations++
+				snapPrev = cur
+			}
+		}
+
+		// Observation committed once, repeated idempotently -> 2 calls, 1 mutation.
+		for i := 0; i < 2; i++ {
+			calls++
+			if err := reopened.CommitTurnObservation(t.Context(), turnloopapi.TurnObservation{
+				EventID: "evt-post-vis", SwarmID: swarmID, SessionIncarnation: "inc-post", MemberName: "w1", ObservedAt: now, RecordedAt: now,
+			}); err != nil {
+				t.Fatalf("CommitTurnObservation[%d]: %v", i, err)
+			}
+			measureDelta()
+		}
+
+		// Decision committed once, repeated idempotently -> created=false on 2nd call, 0 new mutations.
+		spec := turnloopapi.VerificationActionSpec{
+			DecisionID: "dec-post-vis", ActionID: "act-post-vis", SwarmID: swarmID, Now: now,
+		}
+		calls++
+		_, created1, err := reopened.CommitVerificationAction(t.Context(), spec)
+		if err != nil || !created1 {
+			t.Fatalf("CommitVerificationAction(1) = (%v, %v), want created=true", created1, err)
+		}
+		measureDelta()
+
+		calls++
+		_, created2, err := reopened.CommitVerificationAction(t.Context(), spec)
+		if err != nil || created2 {
+			t.Fatalf("CommitVerificationAction(2) = (%v, %v), want created=false", created2, err)
+		}
+		measureDelta()
+
+		calls++
+		if attempts, err := reopened.MarkActionDispatched(t.Context(), "dec-post-vis", "act-post-vis", now.Add(time.Second)); err != nil || attempts != 1 {
+			t.Fatalf("MarkActionDispatched = (%d, %v), want (1, nil)", attempts, err)
+		}
+		measureDelta()
+
+		// Record outcome twice -> settles once, repeat leaves DB untouched.
+		for i := 0; i < 2; i++ {
+			calls++
+			if err := reopened.RecordActionOutcome(t.Context(), turnloopapi.ActionOutcome{
+				DecisionID: "dec-post-vis", ActionID: "act-post-vis", Status: turnloopapi.ApplyApplied, ReceiptRef: "rcpt-post-1", RecordedAt: now.Add(2 * time.Second),
+			}); err != nil {
+				t.Fatalf("RecordActionOutcome[%d]: %v", i, err)
+			}
+			measureDelta()
+		}
+
+		if calls != 7 || mutations != 4 {
+			t.Fatalf("calls vs receiver mutations mismatch: calls=%d mutations=%d", calls, mutations)
+		}
+	})
+
+	t.Run("lost_response_recovery_and_composite_pk_isolation", func(t *testing.T) {
+		lostPath := filepath.Join(t.TempDir(), "lost_response.db")
+		s1, err := turnloopapi.OpenOutboxStore(t.Context(), lostPath)
+		if err != nil {
+			t.Fatalf("OpenOutboxStore(lost): %v", err)
+		}
+		swarmID := "swm-outbox-lost"
+		storeCalls := 0
+		receiverMutations := 0
+		prev := snapshotOutbox(t, s1, swarmID)
+		stepMut := func(s *turnloopapi.OutboxStore) {
+			cur := snapshotOutbox(t, s, swarmID)
+			if cur != prev {
+				receiverMutations++
+				prev = cur
+			}
+		}
+
+		for _, decID := range []string{"dec-lost-1", "dec-lost-2"} {
+			storeCalls++
+			if _, created, err := s1.CommitVerificationAction(t.Context(), turnloopapi.VerificationActionSpec{
+				DecisionID: decID, ActionID: "shared-lost-act", SwarmID: swarmID, Now: now,
+			}); err != nil || !created {
+				t.Fatalf("CommitVerificationAction(%s): created=%v err=%v", decID, created, err)
+			}
+			stepMut(s1)
+		}
+		storeCalls++
+		if attempts, err := s1.MarkActionDispatched(t.Context(), "dec-lost-1", "shared-lost-act", now.Add(time.Second)); err != nil || attempts != 1 {
+			t.Fatalf("MarkActionDispatched(dec-lost-1) = (%d, %v), want (1, nil)", attempts, err)
+		}
+		stepMut(s1)
+		// Simulate caller losing response / restarting before seeing dispatch confirmation.
+		if err := s1.Close(); err != nil {
+			t.Fatalf("Close(lost): %v", err)
+		}
+
+		s2, err := turnloopapi.OpenOutboxStore(t.Context(), lostPath)
+		if err != nil {
+			t.Fatalf("Reopen(lost): %v", err)
+		}
+		defer func() { _ = s2.Close() }()
+
+		row1, ok1, err := s2.LookupAction(t.Context(), "dec-lost-1", "shared-lost-act")
+		if err != nil || !ok1 || row1.Status != turnloopapi.OutboxDispatched || row1.Attempts != 1 {
+			t.Fatalf("LookupAction(dec-lost-1) = (%+v, %v, %v), want dispatched attempts=1", row1, ok1, err)
+		}
+		row2, ok2, err := s2.LookupAction(t.Context(), "dec-lost-2", "shared-lost-act")
+		if err != nil || !ok2 || row2.Status != turnloopapi.OutboxPending || row2.Attempts != 0 {
+			t.Fatalf("LookupAction(dec-lost-2) = (%+v, %v, %v), want pending attempts=0", row2, ok2, err)
+		}
+		if d := turnloopapi.ClassifyRecovery(effect.Pending, effect.Replay{GateCurrent: true}); d != effect.Observe {
+			t.Fatalf("ClassifyRecovery(Pending) = %q, want %q", d, effect.Observe)
+		}
+		if d := turnloopapi.ClassifyRecovery(effect.Uncertain, effect.Replay{GateCurrent: true, DurableDeduplication: true}); d != effect.RetrySame {
+			t.Fatalf("ClassifyRecovery(Uncertain+Dedupe) = %q, want %q", d, effect.RetrySame)
+		}
+		if d := turnloopapi.ClassifyRecovery(effect.Uncertain, effect.Replay{GateCurrent: true, DurableDeduplication: false}); d != effect.Hold {
+			t.Fatalf("ClassifyRecovery(Uncertain+NoDedupe) = %q, want %q", d, effect.Hold)
+		}
+
+		// Lost outcome write settles once even if retried twice.
+		for i := 0; i < 2; i++ {
+			storeCalls++
+			if err := s2.RecordActionOutcome(t.Context(), turnloopapi.ActionOutcome{
+				DecisionID: "dec-lost-1", ActionID: "shared-lost-act", Status: turnloopapi.ApplyApplied, ReceiptRef: "rcpt-lost-ok", RecordedAt: now.Add(2 * time.Second),
+			}); err != nil {
+				t.Fatalf("RecordActionOutcome[%d]: %v", i, err)
+			}
+			stepMut(s2)
+		}
+		if d := turnloopapi.ClassifyRecovery(effect.Applied, effect.Replay{GateCurrent: true}); d != effect.RecordApplied {
+			t.Fatalf("ClassifyRecovery(Applied) = %q, want %q", d, effect.RecordApplied)
+		}
+		if storeCalls != 5 || receiverMutations != 4 {
+			t.Fatalf("lost-response calls vs mutations mismatch: calls=%d mutations=%d", storeCalls, receiverMutations)
+		}
+	})
 }
 
 func TestReviewHostRealHTTPWatchAndRepairPort(t *testing.T) {
@@ -186,4 +402,245 @@ func TestReviewHostRealHTTPWatchAndRepairPort(t *testing.T) {
 	if _, err := client.LookupRepair(t.Context(), evnectere.ReviewScope{SwarmID: sw.SwarmID}, "eff-turnloopapi-1", "deadbeef"); evcontract.ErrorKindOf(err) != evcontract.ErrKindConflict {
 		t.Fatalf("LookupRepair(mismatch) err = %v (kind=%s), want ErrKindConflict", err, evcontract.ErrorKindOf(err))
 	}
+
+	// Instrument HTTP transport calls vs actual receiver slot mutations separately.
+	type slotState struct {
+		epoch    uint64
+		reviewer string
+	}
+
+	type testRT struct {
+		base         http.RoundTripper
+		httpCalls    *atomic.Int64
+		dropNextResp *atomic.Bool
+	}
+	rtFunc := func(rt *testRT, req *http.Request) (*http.Response, error) {
+		rt.httpCalls.Add(1)
+		resp, err := rt.base.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		if rt.dropNextResp.CompareAndSwap(true, false) {
+			if resp.Body != nil {
+				_ = resp.Body.Close()
+			}
+			return nil, io.ErrUnexpectedEOF
+		}
+		return resp, nil
+	}
+
+	newTrackedClient := func(t *testing.T, baseURL, caller, tok string, baseClient *http.Client) (evnectere.ReviewPort, *atomic.Int64, *atomic.Bool) {
+		t.Helper()
+		calls := &atomic.Int64{}
+		drop := &atomic.Bool{}
+		baseRT := baseClient.Transport
+		if baseRT == nil {
+			baseRT = http.DefaultTransport
+		}
+		rt := &testRT{base: baseRT, httpCalls: calls, dropNextResp: drop}
+		httpCli := &http.Client{
+			Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				return rtFunc(rt, r)
+			}),
+		}
+		c, err := evnectere.NewHTTPReviewClient(evnectere.HTTPReviewConfig{
+			BaseURL:         baseURL,
+			BearerToken:     tok,
+			CallerPrincipal: caller,
+			HTTPClient:      httpCli,
+		})
+		if err != nil {
+			t.Fatalf("NewHTTPReviewClient(%q): %v", caller, err)
+		}
+		return c, calls, drop
+	}
+
+	openSubHost := func(t *testing.T, title string) (*turnloopapi.ReviewHost, turnloopapi.LocalSwarm, *httptest.Server) {
+		t.Helper()
+		h, err := turnloopapi.OpenReviewHost(t.TempDir())
+		if err != nil {
+			t.Fatalf("OpenReviewHost(%s): %v", title, err)
+		}
+		t.Cleanup(func() { _ = h.Close() })
+		locSw, err := h.InitLocalSwarm(t.Context(), title, "Verify Watch & Repair Port visibility boundary")
+		if err != nil {
+			t.Fatalf("InitLocalSwarm(%s): %v", title, err)
+		}
+		hdr, closeFn, err := h.NewHTTPHandler(bearer, map[string][]string{principal: {locSw.SwarmID}})
+		if err != nil {
+			t.Fatalf("NewHTTPHandler(%s): %v", title, err)
+		}
+		t.Cleanup(closeFn)
+		srv := httptest.NewServer(hdr)
+		t.Cleanup(srv.Close)
+		return h, locSw, srv
+	}
+
+	readSubSlotState := func(t *testing.T, h *turnloopapi.ReviewHost, swarmID, taskName string, slotRef evnectere.ReviewSlotRef) slotState {
+		t.Helper()
+		snap, err := h.ReviewPort().SnapshotReviews(t.Context(), evnectere.ReviewScope{
+			SwarmID: swarmID, CallerPrincipal: principal,
+		})
+		if err != nil {
+			t.Fatalf("SnapshotReviews(%q): %v", taskName, err)
+		}
+		for _, sl := range snap.Slots {
+			if sl.Subject.TaskName == taskName && sl.Slot == slotRef && sl.CurrentAssignment != nil {
+				return slotState{epoch: sl.Epoch, reviewer: sl.CurrentAssignment.Reviewer.MemberName}
+			}
+		}
+		t.Fatalf("slot (%q, %+v) not found in swarm %q", taskName, slotRef, swarmID)
+		return slotState{}
+	}
+
+	t.Run("pre_visibility_zero_mutations", func(t *testing.T) {
+		h, subSw, subSrv := openSubHost(t, "SubHost PreVisibility")
+		preSlot, err := h.CreateRepairableSlot(t.Context(), subSw.SwarmID, "task-rp-previs", "deliverable-pre", "worker_exited")
+		if err != nil {
+			t.Fatalf("CreateRepairableSlot(pre): %v", err)
+		}
+		before := readSubSlotState(t, h, subSw.SwarmID, "task-rp-previs", preSlot.Slot)
+		mutations := 0
+
+		// 1. Wrong caller principal -> 403 denied pre-mutation.
+		unauthCli, unauthCalls, _ := newTrackedClient(t, subSrv.URL, "unlisted-caller", bearer, subSrv.Client())
+		preReq, err := evnectere.NewRepairPendingSlotRequest(
+			"eff-pre-unauth-1", preSlot.Subject, preSlot.Slot, preSlot.Epoch, preSlot.CurrentAssignment.AssignmentID, "worker_exited",
+		)
+		if err != nil {
+			t.Fatalf("NewRepairPendingSlotRequest: %v", err)
+		}
+		preReq.ReasonCode = evnectere.RepairReasonConfirmedTerminalLoss
+		if _, err := unauthCli.RepairPendingSlot(t.Context(), preReq); evcontract.ErrorKindOf(err) != evcontract.ErrKindDenied {
+			t.Fatalf("unallowlisted caller err = %v (kind=%s), want ErrKindDenied", err, evcontract.ErrorKindOf(err))
+		}
+
+		// 2. Stale/mismatched epoch (Epoch+99) rejected before mutating receiver.
+		authCli, authCalls, _ := newTrackedClient(t, subSrv.URL, principal, bearer, subSrv.Client())
+		staleReq, err := evnectere.NewRepairPendingSlotRequest(
+			"eff-pre-stale-1", preSlot.Subject, preSlot.Slot, preSlot.Epoch+99, preSlot.CurrentAssignment.AssignmentID, "worker_exited",
+		)
+		if err != nil {
+			t.Fatalf("NewRepairPendingSlotRequest(stale): %v", err)
+		}
+		staleReq.ReasonCode = evnectere.RepairReasonConfirmedTerminalLoss
+		if staleRes, err := authCli.RepairPendingSlot(t.Context(), staleReq); err == nil && staleRes.Outcome == evnectere.RepairApplied {
+			t.Fatalf("stale epoch MUST NOT apply repair: %+v", staleRes)
+		}
+
+		after := readSubSlotState(t, h, subSw.SwarmID, "task-rp-previs", preSlot.Slot)
+		if after != before {
+			mutations++
+		}
+		totalCalls := unauthCalls.Load() + authCalls.Load()
+		if totalCalls < 2 || mutations != 0 {
+			t.Fatalf("pre-visibility invariant violated: http_calls=%d mutations=%d before=%+v after=%+v", totalCalls, mutations, before, after)
+		}
+	})
+
+	t.Run("post_visibility_idempotent_calls_vs_mutations", func(t *testing.T) {
+		h, subSw, subSrv := openSubHost(t, "SubHost PostVisibility")
+		postSlot, err := h.CreateRepairableSlot(t.Context(), subSw.SwarmID, "task-rp-postvis", "deliverable-post", "worker_exited")
+		if err != nil {
+			t.Fatalf("CreateRepairableSlot(post): %v", err)
+		}
+		prev := readSubSlotState(t, h, subSw.SwarmID, "task-rp-postvis", postSlot.Slot)
+		mutations := 0
+		checkMut := func() {
+			cur := readSubSlotState(t, h, subSw.SwarmID, "task-rp-postvis", postSlot.Slot)
+			if cur != prev {
+				mutations++
+				prev = cur
+			}
+		}
+
+		cli, calls, _ := newTrackedClient(t, subSrv.URL, principal, bearer, subSrv.Client())
+		req, err := evnectere.NewRepairPendingSlotRequest(
+			"eff-post-vis-1", postSlot.Subject, postSlot.Slot, postSlot.Epoch, postSlot.CurrentAssignment.AssignmentID, "worker_exited",
+		)
+		if err != nil {
+			t.Fatalf("NewRepairPendingSlotRequest: %v", err)
+		}
+		req.ReasonCode = evnectere.RepairReasonConfirmedTerminalLoss
+
+		res1, err := cli.RepairPendingSlot(t.Context(), req)
+		if err != nil || res1.Outcome != evnectere.RepairApplied || res1.Epoch != 2 || res1.ReviewerID != subSw.ReplacementWitness {
+			t.Fatalf("RepairPendingSlot(1) = (%+v, %v), want applied epoch=2", res1, err)
+		}
+		checkMut()
+
+		// Replay identical request -> server watch-effect fence returns cached result without mutating slot again.
+		res2, err := cli.RepairPendingSlot(t.Context(), req)
+		if err != nil || res2.Outcome != evnectere.RepairApplied || res2.Epoch != 2 || res2.ReviewerID != subSw.ReplacementWitness {
+			t.Fatalf("RepairPendingSlot(2 replay) = (%+v, %v), want applied epoch=2", res2, err)
+		}
+		checkMut()
+
+		if calls.Load() != 2 || mutations != 1 {
+			t.Fatalf("post-visibility calls vs mutations mismatch: http_calls=%d mutations=%d", calls.Load(), mutations)
+		}
+	})
+
+	t.Run("lost_response_recovery_and_zero_double_mutation", func(t *testing.T) {
+		h, subSw, subSrv := openSubHost(t, "SubHost LostResponse")
+		lostSlot, err := h.CreateRepairableSlot(t.Context(), subSw.SwarmID, "task-rp-lost", "deliverable-lost", "worker_exited")
+		if err != nil {
+			t.Fatalf("CreateRepairableSlot(lost): %v", err)
+		}
+		prev := readSubSlotState(t, h, subSw.SwarmID, "task-rp-lost", lostSlot.Slot)
+		mutations := 0
+		checkMut := func() {
+			cur := readSubSlotState(t, h, subSw.SwarmID, "task-rp-lost", lostSlot.Slot)
+			if cur != prev {
+				mutations++
+				prev = cur
+			}
+		}
+
+		cli, calls, dropNext := newTrackedClient(t, subSrv.URL, principal, bearer, subSrv.Client())
+		req, err := evnectere.NewRepairPendingSlotRequest(
+			"eff-lost-vis-1", lostSlot.Subject, lostSlot.Slot, lostSlot.Epoch, lostSlot.CurrentAssignment.AssignmentID, "worker_exited",
+		)
+		if err != nil {
+			t.Fatalf("NewRepairPendingSlotRequest(lost): %v", err)
+		}
+		req.ReasonCode = evnectere.RepairReasonConfirmedTerminalLoss
+		canon, err := req.CanonicalDigest()
+		if err != nil {
+			t.Fatalf("CanonicalDigest: %v", err)
+		}
+
+		// Drop HTTP response on the wire AFTER server handler commits the repair mutation.
+		dropNext.Store(true)
+		if _, err := cli.RepairPendingSlot(t.Context(), req); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("expected wire-lost io.ErrUnexpectedEOF, got %v", err)
+		}
+		checkMut()
+		if mutations != 1 {
+			t.Fatalf("expected server receiver mutation == 1 despite lost HTTP response, got %d", mutations)
+		}
+
+		// Caller reconciles via LookupRepair and retries safely without double-mutating.
+		lookup, err := cli.LookupRepair(t.Context(), evnectere.ReviewScope{SwarmID: subSw.SwarmID}, "eff-lost-vis-1", canon)
+		if err != nil || !lookup.Found || lookup.Result == nil || lookup.Result.Outcome != evnectere.RepairApplied || lookup.Result.Epoch != 2 {
+			t.Fatalf("LookupRepair after lost response = (%+v, %v), want found+applied epoch=2", lookup, err)
+		}
+		checkMut()
+
+		retryRes, err := cli.RepairPendingSlot(t.Context(), req)
+		if err != nil || retryRes.Outcome != evnectere.RepairApplied || retryRes.Epoch != 2 || retryRes.ReviewerID != subSw.ReplacementWitness {
+			t.Fatalf("retry RepairPendingSlot after lost response = (%+v, %v), want identical applied epoch=2", retryRes, err)
+		}
+		checkMut()
+
+		if calls.Load() != 3 || mutations != 1 {
+			t.Fatalf("lost-response calls vs mutations mismatch: http_calls=%d mutations=%d", calls.Load(), mutations)
+		}
+	})
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
 }
