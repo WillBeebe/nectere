@@ -21,6 +21,7 @@ const (
 	RootModulePath       = "github.com/WillBeebe/nectere/v2"
 	TUIModulePath        = "github.com/WillBeebe/nectere/claude/tui"
 	SDKModulePath        = "github.com/WillBeebe/nectere/sdk"
+	ExtCompatModulePath  = "github.com/WillBeebe/nectere/v2/integration/extcompat"
 	NexumModulePath      = "github.com/WillBeebe/nexum/v3"
 	ExtensionsModulePath = "github.com/WillBeebe/nectere-extensions"
 
@@ -550,6 +551,23 @@ func CheckSDKModule(repoRoot string, sdkMod GoModData) SDKClosureCheckResult {
 
 	res.finalize()
 	return res
+}
+
+// CheckExtCompatModule verifies that the root module does not require
+// nectere-extensions and that integration/extcompat declares its canonical
+// module path without replace directives.
+func CheckExtCompatModule(rootMod, extCompatMod GoModData) []string {
+	var errs []string
+	if ver, hasExt := rootMod.AllRequires[ExtensionsModulePath]; hasExt {
+		errs = append(errs, fmt.Sprintf("root go.mod must not require %s (found %s)", ExtensionsModulePath, ver))
+	}
+	if extCompatMod.Module != ExtCompatModulePath {
+		errs = append(errs, fmt.Sprintf("integration/extcompat/go.mod module = %q, want %q", extCompatMod.Module, ExtCompatModulePath))
+	}
+	if len(extCompatMod.Replacements) > 0 {
+		errs = append(errs, fmt.Sprintf("integration/extcompat/go.mod must not contain replace directives (found %d)", len(extCompatMod.Replacements)))
+	}
+	return errs
 }
 
 func classifySDKPackage(pkg string) string {

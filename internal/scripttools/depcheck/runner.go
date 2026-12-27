@@ -59,6 +59,11 @@ func DefaultTestSuites() []TestSuiteSpec {
 			Dir:  "sdk",
 			Args: []string{"test", "-mod=readonly", "-count=1", "./..."},
 		},
+		{
+			Name: "extcompat",
+			Dir:  "integration/extcompat",
+			Args: []string{"test", "-mod=readonly", "-count=1", "./..."},
+		},
 	}
 }
 
@@ -100,24 +105,25 @@ type SuiteResult struct {
 
 // Report is the full structured manifest emitted as dependencies-manifest.json.
 type Report struct {
-	SchemaVersion string                `json:"schema_version"`
-	GeneratedAt   string                `json:"generated_at_utc"`
-	Mode          string                `json:"mode"`
-	DryRun        bool                  `json:"dry_run"`
-	OK            bool                  `json:"ok"`
-	CompareBase   string                `json:"compare_base,omitempty"`
-	Environment   map[string]string     `json:"environment"`
-	Versions      VersionAlignment      `json:"versions"`
-	Approvals     ApprovalsResult       `json:"approvals"`
-	Schedule      ScheduleCheckResult   `json:"schedule"`
-	Extensions    ExtensionsCheckResult `json:"extensions"`
-	ExtLockDiff   *ExtensionLockDiff    `json:"extensions_lock_diff,omitempty"`
-	RootModule    ModuleVerifySummary   `json:"root_module"`
-	TUIModule     ModuleVerifySummary   `json:"tui_module"`
-	SDKModule     ModuleVerifySummary   `json:"sdk_module"`
-	SDKClosure    SDKClosureCheckResult `json:"sdk_closure"`
-	Suites        []SuiteResult         `json:"suites,omitempty"`
-	Errors        []string              `json:"errors,omitempty"`
+	SchemaVersion   string                `json:"schema_version"`
+	GeneratedAt     string                `json:"generated_at_utc"`
+	Mode            string                `json:"mode"`
+	DryRun          bool                  `json:"dry_run"`
+	OK              bool                  `json:"ok"`
+	CompareBase     string                `json:"compare_base,omitempty"`
+	Environment     map[string]string     `json:"environment"`
+	Versions        VersionAlignment      `json:"versions"`
+	Approvals       ApprovalsResult       `json:"approvals"`
+	Schedule        ScheduleCheckResult   `json:"schedule"`
+	Extensions      ExtensionsCheckResult `json:"extensions"`
+	ExtLockDiff     *ExtensionLockDiff    `json:"extensions_lock_diff,omitempty"`
+	RootModule      ModuleVerifySummary   `json:"root_module"`
+	TUIModule       ModuleVerifySummary   `json:"tui_module"`
+	SDKModule       ModuleVerifySummary   `json:"sdk_module"`
+	ExtCompatModule ModuleVerifySummary   `json:"extcompat_module"`
+	SDKClosure      SDKClosureCheckResult `json:"sdk_closure"`
+	Suites          []SuiteResult         `json:"suites,omitempty"`
+	Errors          []string              `json:"errors,omitempty"`
 }
 
 // DiscoverRepoRoot walks upward from startDir to find the nectere repository root.
@@ -195,6 +201,10 @@ func Run(opts Options) (Report, error) {
 	if err != nil {
 		return report, fmt.Errorf("read sdk/go.mod: %w", err)
 	}
+	extCompatModRaw, err := os.ReadFile(filepath.Join(repoRoot, "integration", "extcompat", "go.mod"))
+	if err != nil {
+		return report, fmt.Errorf("read integration/extcompat/go.mod: %w", err)
+	}
 	schedRaw, err := os.ReadFile(filepath.Join(repoRoot, ScheduleDoc))
 	if err != nil {
 		return report, fmt.Errorf("read %s: %w", ScheduleDoc, err)
@@ -203,6 +213,7 @@ func Run(opts Options) (Report, error) {
 	rootMod := ParseGoMod(string(rootModRaw))
 	tuiMod := ParseGoMod(string(tuiModRaw))
 	sdkMod := ParseGoMod(string(sdkModRaw))
+	extCompatMod := ParseGoMod(string(extCompatModRaw))
 	schedRows := ParseScheduleDoc(string(schedRaw))
 
 	report.Schedule = CheckScheduleAlignment(rootMod, tuiMod, schedRows)
@@ -216,10 +227,12 @@ func Run(opts Options) (Report, error) {
 	report.Errors = append(report.Errors, report.Approvals.Errors...)
 	report.Errors = append(report.Errors, report.Extensions.Errors...)
 	report.Errors = append(report.Errors, report.SDKClosure.Errors...)
+	report.Errors = append(report.Errors, CheckExtCompatModule(rootMod, extCompatMod)...)
 
 	report.RootModule = ModuleVerifySummary{Module: rootMod.Module, Dir: ".", Selected: map[string]ModuleEntry{}}
 	report.TUIModule = ModuleVerifySummary{Module: tuiMod.Module, Dir: "claude/tui", Selected: map[string]ModuleEntry{}}
 	report.SDKModule = ModuleVerifySummary{Module: sdkMod.Module, Dir: "sdk", Selected: map[string]ModuleEntry{}}
+	report.ExtCompatModule = ModuleVerifySummary{Module: extCompatMod.Module, Dir: "integration/extcompat", Selected: map[string]ModuleEntry{}}
 
 	if opts.CompareBase != "" {
 		var headLock ExtensionLock
@@ -298,10 +311,12 @@ func Run(opts Options) (Report, error) {
 		return report, nil
 	}
 
-	var rootErr, tuiErr, sdkErr error
+	var rootErr, tuiErr, sdkErr, extCompatErr error
 	report.RootModule, rootErr = VerifyModule(repoRoot, ".", rootMod.Module, opts.Mode, goEnv)
 	if rootErr != nil {
 		report.Errors = append(report.Errors, fmt.Sprintf("root module verify: %v", rootErr))
+	} else if entry, hasExt := report.RootModule.Selected[ExtensionsModulePath]; hasExt {
+		report.Errors = append(report.Errors, fmt.Sprintf("root module must not select %s (found %s)", ExtensionsModulePath, entry.Version))
 	}
 	report.TUIModule, tuiErr = VerifyModule(repoRoot, "claude/tui", tuiMod.Module, opts.Mode, goEnv)
 	if tuiErr != nil {
@@ -321,6 +336,10 @@ func Run(opts Options) (Report, error) {
 		}
 		report.SDKClosure.finalize()
 		report.Errors = append(report.Errors, fmt.Sprintf("sdk module selected %d non-stdlib module(s): %s", len(mods), strings.Join(mods, ", ")))
+	}
+	report.ExtCompatModule, extCompatErr = VerifyModule(repoRoot, "integration/extcompat", extCompatMod.Module, opts.Mode, goEnv)
+	if extCompatErr != nil {
+		report.Errors = append(report.Errors, fmt.Sprintf("extcompat module verify: %v", extCompatErr))
 	}
 	if closureErrs := VerifySDKClosure(repoRoot, goEnv, &report.SDKClosure); len(closureErrs) > 0 {
 		report.Errors = append(report.Errors, closureErrs...)
@@ -348,6 +367,13 @@ func Run(opts Options) (Report, error) {
 		} else {
 			report.Errors = append(report.Errors, fmt.Sprintf("read compare-manifest sdk: %v", err))
 		}
+		if baseExtCompat, err := ParseManifestModuleMap(opts.CompareManifest, "extcompat_module"); err == nil {
+			d := DiffModuleMaps(baseExtCompat, report.ExtCompatModule.Selected)
+			report.ExtCompatModule.BaseGraphSource = "manifest"
+			report.ExtCompatModule.DiffFromBase = &d
+		} else {
+			report.Errors = append(report.Errors, fmt.Sprintf("read compare-manifest extcompat: %v", err))
+		}
 	} else if opts.CompareBase != "" {
 		if baseRoot, src, err := ResolveBaseModuleGraph(repoRoot, ".", opts.CompareBase, opts.Mode, goProxy, goEnv); err != nil {
 			report.Errors = append(report.Errors, err.Error())
@@ -368,6 +394,13 @@ func Run(opts Options) (Report, error) {
 			report.SDKModule.BaseGraphSource = src
 			report.SDKModule.DiffFromBase = &d
 		} else if _, showErr := gitShowFile(repoRoot, opts.CompareBase, "sdk/go.mod"); showErr == nil {
+			report.Errors = append(report.Errors, err.Error())
+		}
+		if baseExtCompat, src, err := ResolveBaseModuleGraph(repoRoot, "integration/extcompat", opts.CompareBase, opts.Mode, goProxy, goEnv); err == nil {
+			d := DiffModuleMaps(baseExtCompat, report.ExtCompatModule.Selected)
+			report.ExtCompatModule.BaseGraphSource = src
+			report.ExtCompatModule.DiffFromBase = &d
+		} else if _, showErr := gitShowFile(repoRoot, opts.CompareBase, "integration/extcompat/go.mod"); showErr == nil {
 			report.Errors = append(report.Errors, err.Error())
 		}
 	}
@@ -579,6 +612,11 @@ func FormatMarkdownReport(report Report) string {
 		fmt.Fprintf(&b, "- **SDK Graph Diff (%s):** +%d / -%d / ~%d (unchanged %d)\n",
 			report.SDKModule.BaseGraphSource, len(d.Added), len(d.Removed), len(d.Changed), d.UnchangedCount)
 	}
+	if report.ExtCompatModule.DiffFromBase != nil {
+		d := report.ExtCompatModule.DiffFromBase
+		fmt.Fprintf(&b, "- **ExtCompat Graph Diff (%s):** +%d / -%d / ~%d (unchanged %d)\n",
+			report.ExtCompatModule.BaseGraphSource, len(d.Added), len(d.Removed), len(d.Changed), d.UnchangedCount)
+	}
 	if len(report.Suites) > 0 {
 		b.WriteString("\n## Test Suites\n\n| Suite | Dir | Status |\n| --- | --- | --- |\n")
 		for _, s := range report.Suites {
@@ -610,6 +648,7 @@ func WriteArtifacts(outDir string, report Report) error {
 		"root-modules.txt":           []byte(report.RootModule.RawListOutput),
 		"claude-tui-modules.txt":     []byte(report.TUIModule.RawListOutput),
 		"sdk-modules.txt":            []byte(report.SDKModule.RawListOutput),
+		"extcompat-modules.txt":      []byte(report.ExtCompatModule.RawListOutput),
 	}
 
 	names := make([]string, 0, len(files))

@@ -21,7 +21,7 @@ The root module now uses `github.com/WillBeebe/nectere/v2`. Select the release w
 | Proof verification | `github.com/WillBeebe/nectere/v2/fides` |
 | Ring database | `github.com/WillBeebe/nectere/v2/codex` |
 
-The separate `runtime`, `claude/tui` and `tools/decisionfs` modules keep their module paths. The executable helper protocol remains NDJSON v1. In-process engines and clients must use the same SDK major because Go assigns distinct types to each import path. Tests also exercise the published v1 helpers through an adapter in `internal/exttest`.
+The separate `sdk`, `runtime`, `claude/tui` and `tools/decisionfs` modules keep their independent module paths (helpers import `github.com/WillBeebe/nectere/sdk/exthelper`, with `github.com/WillBeebe/nectere/v2/exthelper` kept as a source-compatible forwarding shim). The executable helper protocol remains NDJSON v1. In-process engines and clients using either `nectere/sdk/exthelper` or `nectere/v2/exthelper` share identical concrete types via Go type aliases. Dual-module integration tests exercise the published helpers through the standalone `integration/extcompat` module.
 
 ## HTTP clients
 

@@ -192,6 +192,9 @@ func TestLiveRepoScheduleAndExtensionsStatic(t *testing.T) {
 	if report.SDKModule.Module != SDKModulePath || report.SDKModule.Dir != "sdk" {
 		t.Fatalf("unexpected live repo SDKModule summary: %+v", report.SDKModule)
 	}
+	if report.ExtCompatModule.Module != ExtCompatModulePath || report.ExtCompatModule.Dir != "integration/extcompat" {
+		t.Fatalf("unexpected live repo ExtCompatModule summary: %+v", report.ExtCompatModule)
+	}
 	written, err := os.ReadFile(filepath.Join(outDir, "dependencies-report.md"))
 	if err != nil {
 		t.Fatal(err)
@@ -278,22 +281,30 @@ func sha256HexString(b []byte) string {
 }
 
 func TestDefaultTestSuitesIncludesSDK(t *testing.T) {
-	var found bool
+	wantSuites := map[string]string{
+		"sdk":       "sdk",
+		"extcompat": "integration/extcompat",
+	}
+	found := map[string]bool{}
 	for _, spec := range DefaultTestSuites() {
-		if spec.Name == "sdk" {
-			found = true
-			if spec.Dir != "sdk" {
-				t.Fatalf("sdk suite Dir = %q, want %q", spec.Dir, "sdk")
-			}
-			got := strings.Join(spec.Args, " ")
-			want := "test -mod=readonly -count=1 ./..."
-			if got != want {
-				t.Fatalf("sdk suite Args = %q, want %q", got, want)
-			}
+		wantDir, ok := wantSuites[spec.Name]
+		if !ok {
+			continue
+		}
+		found[spec.Name] = true
+		if spec.Dir != wantDir {
+			t.Fatalf("%s suite Dir = %q, want %q", spec.Name, spec.Dir, wantDir)
+		}
+		got := strings.Join(spec.Args, " ")
+		want := "test -mod=readonly -count=1 ./..."
+		if got != want {
+			t.Fatalf("%s suite Args = %q, want %q", spec.Name, got, want)
 		}
 	}
-	if !found {
-		t.Fatal("DefaultTestSuites missing sdk module suite")
+	for name := range wantSuites {
+		if !found[name] {
+			t.Fatalf("DefaultTestSuites missing %s module suite", name)
+		}
 	}
 }
 
@@ -314,14 +325,17 @@ func TestLiveRepoOfflineDryRunIncludesSDK(t *testing.T) {
 	if !report.OK {
 		t.Fatalf("depcheck.Run(offline, dry_run) not OK: errors=%v", report.Errors)
 	}
-	var sawSDK bool
+	var sawSDK, sawExtCompat bool
 	for _, sr := range report.Suites {
 		if sr.Name == "sdk" && sr.Dir == "sdk" && sr.Status == "dry_run" {
 			sawSDK = true
 		}
+		if sr.Name == "extcompat" && sr.Dir == "integration/extcompat" && sr.Status == "dry_run" {
+			sawExtCompat = true
+		}
 	}
-	if !sawSDK {
-		t.Fatalf("expected dry_run sdk suite in report.Suites, got %+v", report.Suites)
+	if !sawSDK || !sawExtCompat {
+		t.Fatalf("expected dry_run sdk and extcompat suites in report.Suites, got %+v", report.Suites)
 	}
 }
 
@@ -398,5 +412,42 @@ replace github.com/example/mod => ../mod
 	}
 	if len(closureRes.HostInternalImports) != 2 || len(closureRes.ExternalModules) != 1 {
 		t.Fatalf("unexpected closure classification: host=%v ext=%v", closureRes.HostInternalImports, closureRes.ExternalModules)
+	}
+}
+
+func TestExtCompatAndRootBoundary(t *testing.T) {
+	wd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	repoRoot := DiscoverRepoRoot(wd)
+	rootRaw, err := os.ReadFile(filepath.Join(repoRoot, "go.mod"))
+	if err != nil {
+		t.Fatalf("read live go.mod: %v", err)
+	}
+	extCompatRaw, err := os.ReadFile(filepath.Join(repoRoot, "integration", "extcompat", "go.mod"))
+	if err != nil {
+		t.Fatalf("read live integration/extcompat/go.mod: %v", err)
+	}
+	if errs := CheckExtCompatModule(ParseGoMod(string(rootRaw)), ParseGoMod(string(extCompatRaw))); len(errs) != 0 {
+		t.Fatalf("live CheckExtCompatModule failed: %v", errs)
+	}
+
+	badRoot := ParseGoMod(`module github.com/WillBeebe/nectere/v2
+require github.com/WillBeebe/nectere-extensions v1.4.0 // indirect
+`)
+	badExtCompat := ParseGoMod(`module github.com/example/wrong
+replace github.com/WillBeebe/nectere/v2 => ../..
+`)
+	errs := CheckExtCompatModule(badRoot, badExtCompat)
+	joined := strings.Join(errs, "\n")
+	for _, want := range []string{
+		"must not require github.com/WillBeebe/nectere-extensions",
+		"integration/extcompat/go.mod module =",
+		"replace directives",
+	} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("missing %q in CheckExtCompatModule errors:\n%s", want, joined)
+		}
 	}
 }

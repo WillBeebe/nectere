@@ -1,0 +1,93 @@
+name: Extension Compatibility
+
+on:
+  workflow_call:
+  pull_request:
+    paths:
+      - "integration/extcompat/**"
+      - "sdk/**"
+      - "exthelper/**"
+      - "cmd/nectere-ext/**"
+      - "cmd/nectere-exec/**"
+      - "cmd/dag-runner/**"
+      - "internal/extension/**"
+      - "internal/extcheck/**"
+      - "internal/execagents/**"
+      - "internal/execauth/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/extcompat.yml"
+  push:
+    branches: [main]
+    paths:
+      - "integration/extcompat/**"
+      - "sdk/**"
+      - "exthelper/**"
+      - "cmd/nectere-ext/**"
+      - "cmd/nectere-exec/**"
+      - "cmd/dag-runner/**"
+      - "internal/extension/**"
+      - "internal/extcheck/**"
+      - "internal/execagents/**"
+      - "internal/execauth/**"
+      - "go.mod"
+      - "go.sum"
+      - "Makefile"
+      - ".github/workflows/extcompat.yml"
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOWORK: "off"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  extcompat:
+    name: Dual-module extension compatibility & security
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: integration/extcompat/go.mod
+          cache: true
+          cache-dependency-path: |
+            go.sum
+            sdk/go.mod
+            integration/extcompat/go.sum
+      - name: Verify module boundaries and module tidiness
+        run: |
+          set -euo pipefail
+          if GOWORK=off go list -mod=readonly -m all | grep -q '^github\.com/WillBeebe/nectere-extensions\b'; then
+            echo "::error::Root module graph must not depend on github.com/WillBeebe/nectere-extensions"
+            exit 1
+          fi
+          if grep -Eq '^[[:space:]]*replace([[:space:]]|\()' go.mod sdk/go.mod integration/extcompat/go.mod; then
+            echo "::error::Committed go.mod files must remain replace-free"
+            exit 1
+          fi
+          for module in . integration/extcompat; do
+            (cd "$module" && go mod download && go mod verify && go mod tidy -diff)
+          done
+      - name: Vet and run integration/extcompat with race detector
+        run: |
+          set -euo pipefail
+          tmpdir="$(mktemp -d /tmp/nectere-extcompat.XXXXXX)"
+          trap 'rm -rf "$tmpdir"' EXIT
+          GOWORK=off go -C "$tmpdir" mod download github.com/WillBeebe/nectere-extensions@v1.3.0
+          make vet-extcompat
+          TMPDIR="$tmpdir" GOWORK=off NECTERE_EXTCOMPAT_REQUIRE_MATRIX=1 go -C integration/extcompat test -mod=readonly -race -count=1 -v ./...

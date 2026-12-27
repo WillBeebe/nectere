@@ -12,6 +12,7 @@ on:
       - "claude/tui/go.mod"
       - "claude/tui/go.sum"
       - "sdk/**"
+      - "integration/extcompat/**"
       - "extensions.lock.json"
       - "extensions/**"
       - "docs/dependencies.md"
@@ -65,6 +66,7 @@ jobs:
             go.sum
             claude/tui/go.sum
             sdk/go.mod
+            integration/extcompat/go.sum
       - name: Run dependency checker unit tests
         run: GOWORK=off go test -count=1 ./internal/scripttools/depcheck/... ./cmd/depcheck/...
       - name: Run static dependency & extension manifest checks
@@ -104,15 +106,16 @@ jobs:
             go.sum
             claude/tui/go.sum
             sdk/go.mod
+            integration/extcompat/go.sum
       - name: Populate module caches before disabling downloads
         if: matrix.mode == 'offline'
         run: |
           set -euo pipefail
-          for module in . claude/tui sdk; do
+          for module in . claude/tui sdk integration/extcompat; do
             (cd "$module" && go mod download && go mod verify && go mod tidy -diff && go list -mod=readonly -m all >/dev/null)
           done
           test ! -e sdk/go.sum
-          git diff --exit-code -- go.mod go.sum claude/tui/go.mod claude/tui/go.sum sdk/go.mod
+          git diff --exit-code -- go.mod go.sum claude/tui/go.mod claude/tui/go.sum sdk/go.mod integration/extcompat/go.mod integration/extcompat/go.sum
       - name: Verify pins, compare module graphs and run consumer tests
         env:
           COMPARE_BASE: ${{ inputs.compare_base || github.event.pull_request.base.sha || github.event.before }}
