@@ -67,12 +67,14 @@ type Service struct {
 	faults     *FaultHooks
 
 	// Real composed C / D / E / H modules (zero duplicated decision logic).
-	observer     *cogito.Observer
-	index        *collective.FrontierIndex
-	evaluator    contract.NativeLoopEvaluator
-	deliberative *collective.DeliberativeEvaluator
-	cogitamus    *collective.CogitamusEvaluator
-	evidence     *evidence.Store
+	observer          *cogito.Observer
+	index             *collective.FrontierIndex
+	evaluator         contract.NativeLoopEvaluator
+	deliberative      *collective.DeliberativeEvaluator
+	cogitamus         *collective.CogitamusEvaluator
+	evidence          *evidence.Store
+	disableCoalescing bool
+	shadow            *WholeTurnShadowRunner
 
 	// One serialized writer per swarm; distinct swarms run concurrently.
 	writersMu sync.Mutex
@@ -154,21 +156,22 @@ func OpenService(ctx context.Context, cfg Config) (*Service, error) {
 	}
 
 	svc := &Service{
-		outbox:         outbox,
-		state:          cfg.StateProvider,
-		actuator:       cfg.Actuator,
-		lister:         lister,
-		poolOwner:      cfg.PoolOwner,
-		clock:          clk,
-		actorRole:      actorRole,
-		authorizer:     cfg.Authorizer,
-		maxRebases:     maxRebases,
-		faults:         cfg.Faults,
-		index:          collective.NewFrontierIndex(),
-		evidence:       evStore,
-		writers:        make(map[string]*sync.Mutex),
-		evalExtras:     make(map[string]swarmEvalExtras),
-		streamProfiles: make(map[string]cogito.StreamProfileContext),
+		outbox:            outbox,
+		state:             cfg.StateProvider,
+		actuator:          cfg.Actuator,
+		lister:            lister,
+		poolOwner:         cfg.PoolOwner,
+		clock:             clk,
+		actorRole:         actorRole,
+		authorizer:        cfg.Authorizer,
+		maxRebases:        maxRebases,
+		faults:            cfg.Faults,
+		index:             collective.NewFrontierIndex(),
+		evidence:          evStore,
+		disableCoalescing: cfg.DisableCoalescing,
+		writers:           make(map[string]*sync.Mutex),
+		evalExtras:        make(map[string]swarmEvalExtras),
+		streamProfiles:    make(map[string]cogito.StreamProfileContext),
 	}
 
 	// Compose real Package E (elastic.Arbitrator) unless caller injects one.
@@ -274,10 +277,20 @@ func OpenService(ctx context.Context, cfg Config) (*Service, error) {
 		return nil, err
 	}
 
+	if cfg.WholeTurnShadow != nil && cfg.WholeTurnShadow.Enabled {
+		runner, err := newWholeTurnShadowRunner(*cfg.WholeTurnShadow, resolveRuntimeShadowBaseConfig(svc))
+		if err != nil {
+			_ = outbox.Close()
+			return nil, err
+		}
+		svc.shadow = runner
+	}
+
 	return svc, nil
 }
 
-// Close marks the service closed and closes the durable SQLite WAL store.
+// Close marks the service closed, stops any opt-in shadow runner without
+// blocking on stalled hooks, and closes the durable SQLite WAL store.
 func (s *Service) Close() error {
 	s.closedMu.Lock()
 	if s.closed {
@@ -286,7 +299,22 @@ func (s *Service) Close() error {
 	}
 	s.closed = true
 	s.closedMu.Unlock()
+	if s.shadow != nil {
+		s.shadow.Close()
+	}
 	return s.outbox.Close()
+}
+
+// WholeTurnShadowStats returns current counters for the opt-in N02 runtime
+// shadow runner (zero value with Enabled=false when disabled).
+func (s *Service) WholeTurnShadowStats() WholeTurnShadowStats {
+	return s.shadow.Stats()
+}
+
+// DrainWholeTurnShadow waits until all currently queued and in-flight opt-in
+// N02 shadow comparisons finish or ctx expires. Returns nil when disabled.
+func (s *Service) DrainWholeTurnShadow(ctx context.Context) error {
+	return s.shadow.Drain(ctx)
 }
 
 // Evidence exposes the composed Package H evidence.Store (which also satisfies
@@ -334,6 +362,11 @@ func (s *Service) Stats() ServiceStats {
 	if s.deliberative != nil {
 		delibMetrics = s.deliberative.Metrics()
 	}
+	var shadowStats *WholeTurnShadowStats
+	if s.shadow != nil {
+		st := s.shadow.Stats()
+		shadowStats = &st
+	}
 	return ServiceStats{
 		Observer:             s.observer.Stats(),
 		Collective:           colMetrics,
@@ -346,6 +379,7 @@ func (s *Service) Stats() ServiceStats {
 		PartialFailures:      s.partialFailures.Load(),
 		OutboxRecoveries:     s.outboxRecoveries.Load(),
 		ExtraInferenceCalls:  0,
+		WholeTurnShadow:      shadowStats,
 	}
 }
 
@@ -541,8 +575,37 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 		if err != nil {
 			return TurnCycleResult{}, err
 		}
+		var shadowCap *wholeTurnShadowCapture
+		if s.shadow != nil {
+			shadowCap = s.captureWholeTurnShadowLocked(builtSnap)
+		}
+		var (
+			evaluated contract.DecisionBatch
+			evalTrace *collective.InferenceTrace
+			detTrace  *collective.EvaluationTrace
+		)
 		evalStart := time.Now()
-		evaluated, err := s.evaluator.Evaluate(ctx, builtSnap)
+		if shadowCap != nil && shadowCap.traceRequested() {
+			switch ev := s.evaluator.(type) {
+			case *collective.CogitamusEvaluator:
+				var tr collective.InferenceTrace
+				evaluated, tr, err = ev.EvaluateWithInferenceTrace(ctx, builtSnap)
+				if err == nil {
+					evalTrace = &tr
+					detTrace = &tr.Evaluation
+				}
+			case *collective.DeterministicEvaluator:
+				var tr collective.EvaluationTrace
+				evaluated, tr, err = ev.EvaluateWithTrace(ctx, builtSnap)
+				if err == nil {
+					detTrace = &tr
+				}
+			default:
+				evaluated, err = s.evaluator.Evaluate(ctx, builtSnap)
+			}
+		} else {
+			evaluated, err = s.evaluator.Evaluate(ctx, builtSnap)
+		}
 		if err != nil {
 			return TurnCycleResult{}, err
 		}
@@ -558,6 +621,9 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 			return TurnCycleResult{}, err
 		}
 		evaluated.Actions = sorted
+		if s.shadow != nil && shadowCap != nil {
+			s.shadow.Enqueue(s.buildWholeTurnShadowJob(shadowCap, evaluated, evalTrace, detTrace))
+		}
 
 		// Check live authoritative revisions BEFORE crossing the SQLite WAL
 		// visibility boundary so stale snapshots rebase before committing.

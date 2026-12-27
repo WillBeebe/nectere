@@ -249,6 +249,11 @@ func (c *CogitamusEvaluator) PolicyVersion() string {
 	return c.det.cfg.PolicyVersion
 }
 
+// Settings returns a copy of the underlying normalized deterministic configuration.
+func (c *CogitamusEvaluator) Settings() Config {
+	return c.det.cfg
+}
+
 // Metrics returns a snapshot of successful vs fallback evaluation counts.
 // ExtraProviderCalls is structurally guaranteed to remain 0.
 func (c *CogitamusEvaluator) Metrics() EvaluatorMetrics {
@@ -282,6 +287,16 @@ type InferenceTrace struct {
 	// PostCallTimeout means that the evaluator discarded a returned result
 	// at its deadline check. A model observer can finish before that check.
 	PostCallTimeout bool
+	// HasAdvice and Advice capture the accepted advisory output passed into the
+	// deterministic evaluator when a caller requests an InferenceTrace, so
+	// read-only shadow comparison can observe it without a second model call.
+	HasAdvice bool
+	Advice    InferenceAdvice
+	// Fallback reports whether local inference degraded to deterministic fallback.
+	Fallback bool
+	// Evaluation captures the exact optional callback outputs observed during the
+	// underlying DeterministicEvaluator pass when a trace is requested.
+	Evaluation EvaluationTrace
 }
 
 // EvaluateWithInferenceTrace exposes the evaluator's own deadline observation
@@ -353,11 +368,22 @@ func (c *CogitamusEvaluator) evaluate(ctx context.Context, snap contract.Decisio
 	}
 	c.mu.Unlock()
 
+	var detTrace *EvaluationTrace
+	if trace != nil {
+		detTrace = &trace.Evaluation
+	}
 	if degraded {
-		return c.det.evaluate(ctx, snap, &pack, nil, true, contract.ReasonFallbackDeterministic)
+		if trace != nil {
+			trace.Fallback = true
+		}
+		return c.det.evaluate(ctx, snap, &pack, nil, true, contract.ReasonFallbackDeterministic, detTrace)
 	}
 	advice.PolicyVersionOverride = c.det.cfg.PolicyVersion
-	return c.det.evaluate(ctx, snap, &pack, &advice, false, "")
+	if trace != nil {
+		trace.HasAdvice = true
+		trace.Advice = advice
+	}
+	return c.det.evaluate(ctx, snap, &pack, &advice, false, "", detTrace)
 }
 
 func (c *CogitamusEvaluator) runBoundedInference(ctx context.Context, features CollectiveFeatures, trace *InferenceTrace) (out InferenceAdvice, err error) {

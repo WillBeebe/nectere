@@ -1,0 +1,27 @@
+generator gen_cap
+    kind int_range
+    output Int64
+    min_int 0
+    max_int 128
+end
+
+property wholeturnf5_zero_effect_slots
+    forall seed: Int64 from gen_cap
+    invariant prop_zero_effect_slots_always(seed)
+    max_cases 32
+    shrink_max_steps 8
+end
+
+property wholeturnf5_full_queue_drops_safely
+    forall cap: Int64 from gen_cap
+    invariant prop_full_queue_drops_without_promote(cap)
+    max_cases 32
+    shrink_max_steps 8
+end
+
+scenario wholeturnf5_smoke
+    entry spec_wholeturnf5_smoke
+    seed 1
+    event at 0ms call 1
+    assert smoke_pass spec_wholeturnf5_smoke(1) == true "wholeturnf5 baseline policy checks pass"
+end

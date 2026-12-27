@@ -109,10 +109,25 @@ func (e *DeterministicEvaluator) PolicyVersion() string {
 	return e.cfg.PolicyVersion
 }
 
+// Settings returns a copy of the normalized evaluator configuration.
+func (e *DeterministicEvaluator) Settings() Config {
+	return e.cfg
+}
+
 // Evaluate evaluates all eight Revision 5 dimensions on snap and returns a
 // validated, compatibility-checked, deterministically sorted DecisionBatch.
 func (e *DeterministicEvaluator) Evaluate(ctx context.Context, snap contract.DecisionSnapshot) (contract.DecisionBatch, error) {
-	return e.evaluate(ctx, snap, nil, nil, false, "")
+	return e.evaluate(ctx, snap, nil, nil, false, "", nil)
+}
+
+// EvaluateWithTrace behaves identically to Evaluate while recording deep-cloned
+// outputs of optional host callbacks (WorkforceArbitrator, CandidateSplits,
+// CandidateMerges, and GraphMutationValidator) invoked during the pass so a
+// read-only shadow runner can observe them without making extra callback calls.
+func (e *DeterministicEvaluator) EvaluateWithTrace(ctx context.Context, snap contract.DecisionSnapshot) (contract.DecisionBatch, EvaluationTrace, error) {
+	var trace EvaluationTrace
+	batch, err := e.evaluate(ctx, snap, nil, nil, false, "", &trace)
+	return batch, trace, err
 }
 
 // evaluate is shared by DeterministicEvaluator and CogitamusEvaluator (with
@@ -124,6 +139,7 @@ func (e *DeterministicEvaluator) evaluate(
 	advice *InferenceAdvice,
 	fallback bool,
 	fallbackReason contract.ReasonCode,
+	trace *EvaluationTrace,
 ) (contract.DecisionBatch, error) {
 	if err := ctx.Err(); err != nil {
 		return contract.DecisionBatch{}, err
@@ -161,6 +177,9 @@ func (e *DeterministicEvaluator) evaluate(
 		if cached, ok := e.cfg.Index.lookupCachedBatch(snap.SwarmID, policyVer, e.cfg.ActorRole, snapDigest, idxCtx.indexEpoch); ok {
 			cached.EvaluatedAt = nowUTC
 			cached.EvaluationLatency = time.Since(start)
+			if trace != nil {
+				trace.CoalescedHit = true
+			}
 			return cached, nil
 		}
 	}
@@ -185,7 +204,7 @@ func (e *DeterministicEvaluator) evaluate(
 	withinBudget := !budgetExhausted && !quotaExhausted
 
 	// Evaluate all eight dimensions in dependency-safe order.
-	progressDisp := e.evaluateProgress(snap, idxCtx)
+	progressDisp := e.evaluateProgressWithTrace(snap, idxCtx, trace)
 
 	contracting := isContractionRequested(snap, pack.EffectiveOpenings)
 	hasDemand := !contracting && pack.EligibleDemandCount > 0
@@ -202,6 +221,14 @@ func (e *DeterministicEvaluator) evaluate(
 
 	if e.cfg.WorkforceArbitrator != nil {
 		plan, arbErr := e.cfg.WorkforceArbitrator.PlanWorkforce(snap, e.cfg.ContentionPolicy)
+		if trace != nil {
+			trace.ArbitratorCalled = true
+			if arbErr != nil {
+				trace.ArbitratorErrored = true
+			} else {
+				trace.ArbitratorPlan = cloneWorkforcePlan(plan)
+			}
+		}
 		if arbErr == nil {
 			targetActive, unusedExplanation, workforceDisp, verifyDisp, direction, expandingWorkers, actions =
 				e.integrateWorkforcePlan(snap, pack, plan, poolBlocked, resLimitingDim, resLimitingReason, snapTag)
@@ -230,7 +257,7 @@ func (e *DeterministicEvaluator) evaluate(
 		verifyDisp.Status == contract.DispositionUnknown ||
 		coopDisp.Status == contract.DispositionUnknown
 
-	graphDisp, graphActions := e.evaluateGraph(snap, idxCtx, fallback, hasUnknownPreGraph, withinBudget, snapTag, advice)
+	graphDisp, graphActions := e.evaluateGraph(snap, idxCtx, fallback, hasUnknownPreGraph, withinBudget, snapTag, advice, trace)
 	actions = append(actions, graphActions...)
 
 	hasUnknown := hasUnknownPreGraph || graphDisp.Status == contract.DispositionUnknown

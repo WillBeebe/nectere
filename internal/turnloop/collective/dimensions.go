@@ -10,6 +10,7 @@ func (e *DeterministicEvaluator) willProposeSpeculativeOrSettlement(
 	snap contract.DecisionSnapshot,
 	cov contract.ScopedCoverageAssessment,
 	hasVerified bool,
+	trace *EvaluationTrace,
 ) bool {
 	noReady := len(snap.Frontier.ReadyTasks) == 0
 	noReviews := len(snap.Frontier.EligibleReviews) == 0
@@ -28,11 +29,25 @@ func (e *DeterministicEvaluator) willProposeSpeculativeOrSettlement(
 	// GraphValidator-checked splits/merges proceed while settlement and
 	// explicit Speculation specs remain blocked under any coverage gap.
 	if !hasVerified {
-		if e.cfg.CandidateSplits != nil && len(e.cfg.CandidateSplits(snap)) > 0 {
-			return true
+		if e.cfg.CandidateSplits != nil {
+			splits := e.cfg.CandidateSplits(snap)
+			if trace != nil {
+				trace.ProbeSplitsCalled = true
+				trace.ProbeSplitsNonEmpty = len(splits) > 0
+			}
+			if len(splits) > 0 {
+				return true
+			}
 		}
-		if e.cfg.CandidateMerges != nil && len(e.cfg.CandidateMerges(snap)) > 0 {
-			return true
+		if e.cfg.CandidateMerges != nil {
+			merges := e.cfg.CandidateMerges(snap)
+			if trace != nil {
+				trace.ProbeMergesCalled = true
+				trace.ProbeMergesNonEmpty = len(merges) > 0
+			}
+			if len(merges) > 0 {
+				return true
+			}
 		}
 	}
 	return false
@@ -49,11 +64,15 @@ func eventHasVerifiedProgress(idxCtx indexContextSnapshot) bool {
 }
 
 func (e *DeterministicEvaluator) evaluateProgress(snap contract.DecisionSnapshot, idxCtx indexContextSnapshot) contract.DimensionDisposition {
+	return e.evaluateProgressWithTrace(snap, idxCtx, nil)
+}
+
+func (e *DeterministicEvaluator) evaluateProgressWithTrace(snap contract.DecisionSnapshot, idxCtx indexContextSnapshot, trace *EvaluationTrace) contract.DimensionDisposition {
 	cov := contract.AssessScopedCoverage(snap.TriggerPhase, idxCtx.latestEvent, snap.DriverCoverage)
 	hasVerified := eventHasVerifiedProgress(idxCtx)
 	proposedSpecOrSettle := false
 	if cov.ScopedCoverageGap || cov.GlobalCoverageGap {
-		proposedSpecOrSettle = e.willProposeSpeculativeOrSettlement(snap, cov, hasVerified)
+		proposedSpecOrSettle = e.willProposeSpeculativeOrSettlement(snap, cov, hasVerified, trace)
 	}
 	return e.evaluateProgressWithScope(snap, idxCtx, cov, proposedSpecOrSettle)
 }
@@ -1045,6 +1064,7 @@ func (e *DeterministicEvaluator) evaluateGraph(
 	fallback, hasUnknown, withinBudget bool,
 	snapTag string,
 	advice *InferenceAdvice,
+	trace *EvaluationTrace,
 ) (contract.DimensionDisposition, []contract.Action) {
 	var actions []contract.Action
 	activeLeaseTasks := make(map[string]bool, len(snap.Frontier.ActiveLeases))
@@ -1057,6 +1077,16 @@ func (e *DeterministicEvaluator) evaluateGraph(
 
 	if !fallback && !hasUnknown && e.cfg.CandidateSplits != nil {
 		splits := e.cfg.CandidateSplits(snap)
+		var tracedSplits []TracedSplitCandidate
+		if trace != nil {
+			trace.GraphSplitsCalled = true
+			if len(splits) > 0 {
+				tracedSplits = make([]TracedSplitCandidate, len(splits))
+				for i, sp := range splits {
+					tracedSplits[i] = TracedSplitCandidate{Spec: cloneSplitSpec(sp)}
+				}
+			}
+		}
 		for i, sp := range splits {
 			if advice != nil && advice.SuppressGraphSplits {
 				break
@@ -1078,9 +1108,18 @@ func (e *DeterministicEvaluator) evaluateGraph(
 			}
 			if e.cfg.GraphValidator != nil {
 				if err := e.cfg.GraphValidator.ValidateSplit(snap, sp); err != nil {
+					reason := mapGraphErrToReason(err)
+					if trace != nil {
+						tracedSplits[i].ValidatorCalled = true
+						tracedSplits[i].ValidatorRejected = true
+						tracedSplits[i].ValidatorRejectReason = reason
+					}
 					rejectedMutations++
-					lastRejectReason = mapGraphErrToReason(err)
+					lastRejectReason = reason
 					continue
+				}
+				if trace != nil {
+					tracedSplits[i].ValidatorCalled = true
 				}
 			}
 			authMode, err := contract.CheckActionAuthority(contract.ActionSplitTask, e.cfg.ActorRole, withinBudget, true, false)
@@ -1105,10 +1144,23 @@ func (e *DeterministicEvaluator) evaluateGraph(
 				Params: contract.ActionParams{Split: &spCopy},
 			})
 		}
+		if trace != nil {
+			trace.GraphSplits = tracedSplits
+		}
 	}
 
 	if !fallback && !hasUnknown && e.cfg.CandidateMerges != nil {
 		merges := e.cfg.CandidateMerges(snap)
+		var tracedMerges []TracedMergeCandidate
+		if trace != nil {
+			trace.GraphMergesCalled = true
+			if len(merges) > 0 {
+				tracedMerges = make([]TracedMergeCandidate, len(merges))
+				for i, mg := range merges {
+					tracedMerges[i] = TracedMergeCandidate{Spec: cloneMergeSpec(mg)}
+				}
+			}
+		}
 		for i, mg := range merges {
 			if err := mg.Validate(); err != nil {
 				rejectedMutations++
@@ -1129,9 +1181,18 @@ func (e *DeterministicEvaluator) evaluateGraph(
 			}
 			if e.cfg.GraphValidator != nil {
 				if err := e.cfg.GraphValidator.ValidateMerge(snap, mg); err != nil {
+					reason := mapGraphErrToReason(err)
+					if trace != nil {
+						tracedMerges[i].ValidatorCalled = true
+						tracedMerges[i].ValidatorRejected = true
+						tracedMerges[i].ValidatorRejectReason = reason
+					}
 					rejectedMutations++
-					lastRejectReason = mapGraphErrToReason(err)
+					lastRejectReason = reason
 					continue
+				}
+				if trace != nil {
+					tracedMerges[i].ValidatorCalled = true
 				}
 			}
 			authMode, err := contract.CheckActionAuthority(contract.ActionMergeTasks, e.cfg.ActorRole, withinBudget, true, false)
@@ -1154,6 +1215,9 @@ func (e *DeterministicEvaluator) evaluateGraph(
 				Reason: contract.ReasonOK,
 				Params: contract.ActionParams{Merge: &mgCopy},
 			})
+		}
+		if trace != nil {
+			trace.GraphMerges = tracedMerges
 		}
 	}
 

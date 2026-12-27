@@ -11,6 +11,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/revision"
+	"github.com/WillBeebe/nectere/v2/internal/turnloop/shadow"
 )
 
 // Sentinel errors returned by Package I runtime orchestration and recovery.
@@ -231,6 +232,120 @@ type Config struct {
 
 	// Faults injects deterministic pre/post-visibility test faults.
 	Faults *FaultHooks
+
+	// WholeTurnShadow enables the opt-in bounded, nonblocking, read-only N02
+	// whole-turn Mater shadow evaluator. Nil or Enabled=false keeps shadow off
+	// with zero worker goroutines and unchanged hot-path behavior.
+	WholeTurnShadow *WholeTurnShadowConfig
+}
+
+// WholeTurnShadowConfig configures the opt-in, bounded, nonblocking, read-only
+// N02 runtime shadow runner. Feature default is OFF (nil or Enabled=false).
+type WholeTurnShadowConfig struct {
+	// Enabled turns on background shadow evaluation when true (default false).
+	Enabled bool
+
+	// QueueSize sets the bounded FIFO queue capacity (defaults to 64 when <= 0).
+	// When full, new shadow work is dropped immediately without blocking the
+	// active writer and recorded as an explicit comparison gap.
+	QueueSize int
+
+	// OnResult optionally receives completed, dropped, or skipped comparison
+	// observations asynchronously from a single dedicated background observation
+	// goroutine (not started when nil) fed by a bounded FIFO buffer of capacity
+	// QueueSize. It is never invoked inline on the active writer or shadow
+	// evaluator goroutine, and no internal runner lock is held during the call
+	// (so reading Stats is safe, and a stalled callback never blocks the active
+	// writer or evaluator). If the buffer is full or the runner is closed, the
+	// observation is dropped immediately without blocking, incrementing
+	// DroppedObservations and forcing Promotable to false.
+	//
+	// Shutdown contract: Close cancels unstarted queued observations (counting
+	// them in DroppedObservations) and waits on obsDone for any currently
+	// executing OnResult invocation to return. OnResult MUST NOT synchronously
+	// call Close or DrainWholeTurnShadow/Drain on its own Service or runner
+	// (doing so will self-deadlock), and callers must release any blocked
+	// callback so Close can finish without leaking the observation goroutine.
+	OnResult func(WholeTurnShadowObservation)
+
+	// MaxTrackedGapSwarms bounds the per-swarm gap-tracking map (defaults to
+	// DefaultWholeTurnShadowMaxTrackedGapSwarms when <= 0). When a new distinct
+	// gapped swarm exceeds this cap, the map is cleared and the runner switches
+	// to a conservative sticky GlobalGapUnknown state.
+	MaxTrackedGapSwarms int
+
+	// BeforeEvaluate is an optional hook run inside the background shadow worker
+	// before evaluating a dequeued job (used in tests to stall the consumer and
+	// prove nonblocking queue drops and clean Close interruption).
+	BeforeEvaluate func(ctx context.Context)
+
+	// Evaluator optionally overrides the constructed shadow.WholeTurnEvaluator
+	// (primarily for negative-control divergence tests). When nil, Service builds
+	// one matching its configured evaluator parameters.
+	Evaluator *shadow.WholeTurnEvaluator
+}
+
+// WholeTurnShadowObservation records one completed, dropped, or skipped shadow
+// comparison captured at the instant it was queued. Because delivery to
+// OnResult is asynchronous, an observation can be stale by the time it is
+// received (for example, after a later admission, gap, overflow, or divergence)
+// and NEVER authorizes promotion. Inspect WholeTurnShadowRunner.Stats /
+// Service.WholeTurnShadowStats for a coherent global snapshot.
+type WholeTurnShadowObservation struct {
+	SwarmID    string                     `json:"swarm_id"`
+	SnapshotID string                     `json:"snapshot_id"`
+	DecisionID string                     `json:"decision_id"`
+	State      string                     `json:"state"`
+	CacheMode  string                     `json:"cache_mode,omitempty"`
+	Diff       *shadow.WholeTurnFieldDiff `json:"diff,omitempty"`
+	Err        error                      `json:"-"`
+	// AllowPromote is a per-comparison, point-in-time snapshot computed when
+	// this observation was enqueued (not a global or live readiness signal).
+	// It can be stale upon asynchronous delivery and never authorizes
+	// promotion; use Stats().Promotable for coherent runner-wide completeness.
+	AllowPromote bool                        `json:"allow_promote"`
+	HasGap       bool                        `json:"has_gap"`
+	EffectSlots  int                         `json:"effect_slots"`
+	Metrics      shadow.WholeTurnPassMetrics `json:"metrics"`
+	Duration     time.Duration               `json:"duration_ns"`
+}
+
+// WholeTurnShadowStats reports a single coherent, mutex-guarded point-in-time
+// snapshot of read-only counters for the N02 runtime shadow runner. A lost,
+// unsupported, or undelivered comparison prevents Promotable from becoming
+// true. Promotable reflects only runner comparison-completeness (all submitted
+// turns matched with zero pending work, gaps, or effect slots), not release or
+// latency promotion eligibility.
+type WholeTurnShadowStats struct {
+	Enabled             bool   `json:"enabled"`
+	QueueCapacity       int    `json:"queue_capacity"`
+	QueueDepth          int    `json:"queue_depth"`
+	Pending             int    `json:"pending"`
+	PendingObservations int    `json:"pending_observations"`
+	Submitted           uint64 `json:"submitted"`
+	Completed           uint64 `json:"completed"`
+	Matched             uint64 `json:"matched"`
+	Diverged            uint64 `json:"diverged"`
+	Errors              uint64 `json:"errors"`
+	DroppedQueueFull    uint64 `json:"dropped_queue_full"`
+	DroppedClosed       uint64 `json:"dropped_closed"`
+	DroppedObservations uint64 `json:"dropped_observations"`
+	SkippedDeliberated  uint64 `json:"skipped_deliberated"`
+	SkippedUnsupported  uint64 `json:"skipped_unsupported"`
+	ComparisonGaps      uint64 `json:"comparison_gaps"`
+	TrackedGapSwarms    int    `json:"tracked_gap_swarms"`
+	GlobalGapUnknown    bool   `json:"global_gap_unknown"`
+	ColdPasses          uint64 `json:"cold_passes"`
+	IncrementalPasses   uint64 `json:"incremental_passes"`
+	CoalescedPasses     uint64 `json:"coalesced_passes"`
+	IdlePasses          uint64 `json:"idle_passes"`
+	NodesEvaluated      uint64 `json:"nodes_evaluated"`
+	CachedViewHits      uint64 `json:"cached_view_hits"`
+	SourceChanges       uint64 `json:"source_changes"`
+	SupportChanges      uint64 `json:"support_changes"`
+	EffectSlotsSeen     uint64 `json:"effect_slots_seen"`
+	TotalDurationNs     uint64 `json:"total_duration_ns"`
+	Promotable          bool   `json:"promotable"`
 }
 
 // DecisionStatus tracks the durable lifecycle of one committed DecisionBatch.
@@ -364,4 +479,5 @@ type ServiceStats struct {
 	PartialFailures      uint64                         `json:"partial_failures"`
 	OutboxRecoveries     uint64                         `json:"outbox_recoveries"`
 	ExtraInferenceCalls  uint64                         `json:"extra_inference_calls"`
+	WholeTurnShadow      *WholeTurnShadowStats          `json:"whole_turn_shadow,omitempty"`
 }

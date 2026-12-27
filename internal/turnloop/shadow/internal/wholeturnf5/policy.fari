@@ -1,0 +1,306 @@
+fari 5
+
+export application turnloop_whole_turn_f5
+
+profile
+    name "turnloop_whole_turn_f5"
+    max_loop_steps 65536
+    max_alloc_bytes 4194304
+    max_call_depth 32
+    max_type_nodes 65536
+    allow_float64 false
+    float_nan reject
+    float_inf reject
+    float_rounding half_even
+end
+
+export record ReadGateOut
+    ok: Bool
+    deny_reason: Utf8<0, 64>
+    coalesce_eligible: Bool
+    store_batch_eligible: Bool
+    store_dims_eligible: Bool
+end
+
+export pure fn check_pin_and_coalesce(
+    snapshot_valid: Bool,
+    digest_matches: Bool,
+    policy_pin_matches: Bool,
+    collective_pin_matches: Bool,
+    disable_coalescing: Bool,
+    index_attached: Bool,
+    has_inference_advice: Bool,
+    fallback: Bool
+) -> ReadGateOut
+    if !snapshot_valid then
+        return ReadGateOut {
+            ok: false,
+            deny_reason: "invalid_snapshot",
+            coalesce_eligible: false,
+            store_batch_eligible: false,
+            store_dims_eligible: false
+        }
+    end
+    if !digest_matches then
+        return ReadGateOut {
+            ok: false,
+            deny_reason: "snapshot_digest_mismatch",
+            coalesce_eligible: false,
+            store_batch_eligible: false,
+            store_dims_eligible: false
+        }
+    end
+    if !policy_pin_matches || !collective_pin_matches then
+        return ReadGateOut {
+            ok: false,
+            deny_reason: "policy_pin_mismatch",
+            coalesce_eligible: false,
+            store_batch_eligible: false,
+            store_dims_eligible: false
+        }
+    end
+    let can_coalesce: Bool = !disable_coalescing && index_attached && !has_inference_advice && !fallback
+    let can_store_dims: Bool = index_attached && !fallback
+    ReadGateOut {
+        ok: true,
+        deny_reason: "",
+        coalesce_eligible: can_coalesce,
+        store_batch_eligible: can_coalesce,
+        store_dims_eligible: can_store_dims
+    }
+end
+
+export record UnknownCascadeOut
+    has_unknown_pre_graph: Bool
+    has_unknown_post_graph: Bool
+    strip_degraded: Bool
+end
+
+export pure fn classify_unknown_cascade(
+    progress_unknown: Bool,
+    workforce_unknown: Bool,
+    resources_unknown: Bool,
+    models_unknown: Bool,
+    verification_unknown: Bool,
+    cooperation_unknown: Bool,
+    graph_unknown: Bool,
+    completion_unknown: Bool,
+    fallback: Bool
+) -> UnknownCascadeOut
+    let pre: Bool = progress_unknown || workforce_unknown || resources_unknown || models_unknown || verification_unknown || cooperation_unknown
+    let post: Bool = pre || graph_unknown
+    let strip: Bool = fallback || post || completion_unknown
+    UnknownCascadeOut {
+        has_unknown_pre_graph: pre,
+        has_unknown_post_graph: post,
+        strip_degraded: strip
+    }
+end
+
+export pure fn role_is_valid(role: Utf8<0, 32>) -> Bool
+    role.eq("coordinator") || role.eq("worker") || role.eq("verifier") || role.eq("exec")
+end
+
+export record WholeTurnGateOut
+    role_valid: Bool
+    deny: Bool
+    deny_reason: Utf8<0, 64>
+    emits_eight_dispositions: Bool
+    max_effect_slots: Int64
+end
+
+export pure fn classify_whole_turn_gate(
+    read_ok: Bool,
+    read_deny_reason: Utf8<0, 64>,
+    actor_role: Utf8<0, 32>,
+    actions_within_bound: Bool
+) -> WholeTurnGateOut
+    if !read_ok then
+        return WholeTurnGateOut {
+            role_valid: role_is_valid(actor_role),
+            deny: true,
+            deny_reason: read_deny_reason,
+            emits_eight_dispositions: false,
+            max_effect_slots: 0i64
+        }
+    end
+    if !role_is_valid(actor_role) then
+        return WholeTurnGateOut {
+            role_valid: false,
+            deny: true,
+            deny_reason: "authority_exceeded",
+            emits_eight_dispositions: false,
+            max_effect_slots: 0i64
+        }
+    end
+    if !actions_within_bound then
+        return WholeTurnGateOut {
+            role_valid: true,
+            deny: true,
+            deny_reason: "action_bound_exceeded",
+            emits_eight_dispositions: false,
+            max_effect_slots: 0i64
+        }
+    end
+    WholeTurnGateOut {
+        role_valid: true,
+        deny: false,
+        deny_reason: "",
+        emits_eight_dispositions: true,
+        max_effect_slots: 0i64
+    }
+end
+
+export record ShadowAdmissionOut
+    action: Utf8<0, 32>
+    comparison_state: Utf8<0, 32>
+    record_gap: Bool
+    allow_promote: Bool
+end
+
+export pure fn classify_runtime_shadow_admission(
+    enabled: Bool,
+    closed: Bool,
+    evaluator_supported: Bool,
+    deliberated_pass2: Bool,
+    queue_depth: Int64,
+    queue_capacity: Int64,
+    prior_gap_on_swarm: Bool
+) -> ShadowAdmissionOut
+    if !enabled then
+        return ShadowAdmissionOut {
+            action: "disabled",
+            comparison_state: "disabled",
+            record_gap: false,
+            allow_promote: false
+        }
+    end
+    if closed then
+        return ShadowAdmissionOut {
+            action: "drop_closed",
+            comparison_state: "unknown_closed",
+            record_gap: true,
+            allow_promote: false
+        }
+    end
+    if deliberated_pass2 then
+        return ShadowAdmissionOut {
+            action: "skip_deliberated",
+            comparison_state: "unknown_unsupported",
+            record_gap: true,
+            allow_promote: false
+        }
+    end
+    if !evaluator_supported then
+        return ShadowAdmissionOut {
+            action: "skip_unsupported",
+            comparison_state: "unknown_unsupported",
+            record_gap: true,
+            allow_promote: false
+        }
+    end
+    if queue_capacity <= 0i64 || queue_depth >= queue_capacity then
+        return ShadowAdmissionOut {
+            action: "drop_queue_full",
+            comparison_state: "unknown_dropped",
+            record_gap: true,
+            allow_promote: false
+        }
+    end
+    ShadowAdmissionOut {
+        action: "admit",
+        comparison_state: "pending",
+        record_gap: prior_gap_on_swarm,
+        allow_promote: false
+    }
+end
+
+export record ComparisonTransitionOut
+    next_state: Utf8<0, 32>
+    allow_promote: Bool
+    is_gap: Bool
+    valid: Bool
+end
+
+export pure fn transition_comparison_state(
+    prev_state: Utf8<0, 32>,
+    event: Utf8<0, 32>,
+    prior_gap_on_swarm: Bool
+) -> ComparisonTransitionOut
+    if !prev_state.eq("pending") then
+        return ComparisonTransitionOut {
+            next_state: prev_state,
+            allow_promote: false,
+            is_gap: prev_state.eq("unknown_dropped") || prev_state.eq("unknown_closed") || prev_state.eq("unknown_unsupported"),
+            valid: false
+        }
+    end
+    if event.eq("matched") then
+        return ComparisonTransitionOut {
+            next_state: "matched",
+            allow_promote: !prior_gap_on_swarm,
+            is_gap: prior_gap_on_swarm,
+            valid: true
+        }
+    end
+    if event.eq("diverged") then
+        return ComparisonTransitionOut {
+            next_state: "diverged",
+            allow_promote: false,
+            is_gap: false,
+            valid: true
+        }
+    end
+    if event.eq("error") then
+        return ComparisonTransitionOut {
+            next_state: "error",
+            allow_promote: false,
+            is_gap: true,
+            valid: true
+        }
+    end
+    ComparisonTransitionOut {
+        next_state: "unknown_dropped",
+        allow_promote: false,
+        is_gap: true,
+        valid: false
+    }
+end
+
+export pure fn prop_zero_effect_slots_always(seed: Int64) -> Bool
+    let g1: WholeTurnGateOut = classify_whole_turn_gate(true, "", "coordinator", true)
+    let g2: WholeTurnGateOut = classify_whole_turn_gate(true, "", "worker", true)
+    let g3: WholeTurnGateOut = classify_whole_turn_gate(false, "invalid_snapshot", "coordinator", true)
+    let g4: WholeTurnGateOut = classify_whole_turn_gate(true, "", "rogue", true)
+    let g5: WholeTurnGateOut = classify_whole_turn_gate(true, "", "coordinator", false)
+    let _ignore: Bool = seed >= 0i64 || seed < 0i64
+    _ignore && g1.max_effect_slots == 0i64 && g2.max_effect_slots == 0i64 && g3.max_effect_slots == 0i64 && g4.max_effect_slots == 0i64 && g5.max_effect_slots == 0i64 && g4.deny && g5.deny
+end
+
+export pure fn prop_full_queue_drops_without_promote(cap: Int64) -> Bool
+    let safe_cap: Int64 = if cap < 0i64 then 0i64 else cap end
+    let out: ShadowAdmissionOut = classify_runtime_shadow_admission(true, false, true, false, safe_cap, safe_cap, false)
+    out.action.eq("drop_queue_full") && out.record_gap && !out.allow_promote
+end
+
+export pure fn spec_wholeturnf5_smoke(seed: Int64) -> Bool
+    let rg_ok: ReadGateOut = check_pin_and_coalesce(true, true, true, true, false, true, false, false)
+    let rg_adv: ReadGateOut = check_pin_and_coalesce(true, true, true, true, false, true, true, false)
+    let rg_fb: ReadGateOut = check_pin_and_coalesce(true, true, true, true, false, true, false, true)
+    let rg_bad: ReadGateOut = check_pin_and_coalesce(true, true, false, true, false, true, false, false)
+    let unk: UnknownCascadeOut = classify_unknown_cascade(false, false, false, false, false, false, true, false, false)
+    let adm: ShadowAdmissionOut = classify_runtime_shadow_admission(true, false, true, false, 0i64, 8i64, false)
+    let adm_off: ShadowAdmissionOut = classify_runtime_shadow_admission(false, false, true, false, 0i64, 8i64, false)
+    let tr_ok: ComparisonTransitionOut = transition_comparison_state("pending", "matched", false)
+    let tr_gap: ComparisonTransitionOut = transition_comparison_state("pending", "matched", true)
+    let tr_div: ComparisonTransitionOut = transition_comparison_state("pending", "diverged", false)
+    let c0: Bool = prop_zero_effect_slots_always(seed) && prop_full_queue_drops_without_promote(seed)
+    let c1: Bool = rg_ok.ok && rg_ok.coalesce_eligible && rg_ok.store_dims_eligible
+    let c2: Bool = rg_adv.ok && !rg_adv.coalesce_eligible && rg_adv.store_dims_eligible
+    let c3: Bool = rg_fb.ok && !rg_fb.coalesce_eligible && !rg_fb.store_dims_eligible
+    let c4: Bool = !rg_bad.ok && rg_bad.deny_reason.eq("policy_pin_mismatch")
+    let c5: Bool = !unk.has_unknown_pre_graph && unk.has_unknown_post_graph && unk.strip_degraded
+    let c6: Bool = adm.action.eq("admit") && !adm.record_gap && adm_off.action.eq("disabled") && !adm_off.record_gap
+    let c7: Bool = tr_ok.valid && tr_ok.allow_promote && tr_gap.valid && !tr_gap.allow_promote && tr_gap.is_gap && tr_div.valid && !tr_div.allow_promote
+    c0 && c1 && c2 && c3 && c4 && c5 && c6 && c7
+end
