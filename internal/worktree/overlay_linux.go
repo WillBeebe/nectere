@@ -171,6 +171,18 @@ func mountOverlayWithBin(ctx context.Context, fuseBin string, spec OverlayMountS
 // UnmountOverlay cleanly unmounts mergedDir via fusermount3 -u, escalating to lazy unmount
 // (-u -z) on EBUSY, and waits briefly until /proc/self/mountinfo confirms unmount completion.
 func UnmountOverlay(ctx context.Context, mergedDir string) error {
+	trimmed := strings.TrimSpace(mergedDir)
+	if trimmed == "" {
+		return nil
+	}
+	absMerged, err := filepath.Abs(trimmed)
+	if err != nil {
+		return err
+	}
+	absMerged = filepath.Clean(absMerged)
+	if !isOverlayMounted(absMerged) {
+		return nil
+	}
 	_, unmountBin, reason := detectOverlayTools()
 	if reason != "" {
 		// Still try standard fusermount3/fusermount paths even if fuse-overlayfs is absent.
@@ -182,7 +194,7 @@ func UnmountOverlay(ctx context.Context, mergedDir string) error {
 			return fmt.Errorf("%w: %s", ErrOverlayUnsupported, reason)
 		}
 	}
-	return unmountOverlayWithBin(ctx, unmountBin, mergedDir)
+	return unmountOverlayWithBin(ctx, unmountBin, absMerged)
 }
 
 func unmountOverlayWithBin(ctx context.Context, unmountBin, mergedDir string) error {

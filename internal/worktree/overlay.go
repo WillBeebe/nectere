@@ -949,6 +949,35 @@ func TeardownOverlayGitWorktree(ctx context.Context, req TeardownOverlayWorktree
 		mergedDir = filepath.Join(slotDir, "merged")
 	}
 
+	baseRepoDir := strings.TrimSpace(req.BaseRepoDir)
+	if baseRepoDir == "" && slotDir != "" {
+		if sidecar, ok := ReadOverlaySidecar(slotDir); ok && strings.TrimSpace(sidecar.BaseRepoDir) != "" {
+			baseRepoDir = strings.TrimSpace(sidecar.BaseRepoDir)
+		}
+	}
+	if baseRepoDir == "" {
+		var cands []string
+		if slotDir != "" {
+			cands = append(cands, filepath.Join(slotDir, "upper"))
+		}
+		if mergedDir != "" {
+			cands = append(cands, mergedDir)
+		}
+		for _, cand := range cands {
+			if gitDir, isPtr := readGitDirPointer(cand); isPtr {
+				// Linked worktrees point to <commonGitDir>/worktrees/<name>.
+				wtDir := filepath.Dir(filepath.Clean(gitDir))
+				if filepath.Base(wtDir) == "worktrees" {
+					commonDir := filepath.Dir(wtDir)
+					if filepath.Base(commonDir) == ".git" {
+						baseRepoDir = filepath.Dir(commonDir)
+						break
+					}
+				}
+			}
+		}
+	}
+
 	var firstErr error
 	if mergedDir != "" {
 		umCtx, umCancel := context.WithTimeout(ctx, defaultOverlayUnmountTimeout)
@@ -956,14 +985,14 @@ func TeardownOverlayGitWorktree(ctx context.Context, req TeardownOverlayWorktree
 			firstErr = err
 		}
 		umCancel()
-		if slotDir == "" || filepath.Clean(mergedDir) != filepath.Join(filepath.Clean(slotDir), "merged") {
+		if firstErr == nil && (slotDir == "" || filepath.Clean(mergedDir) != filepath.Join(filepath.Clean(slotDir), "merged")) {
 			makeTreeWritable(mergedDir)
 			if err := os.RemoveAll(mergedDir); err != nil && firstErr == nil {
 				firstErr = err
 			}
 		}
 	}
-	if slotDir != "" {
+	if slotDir != "" && firstErr == nil {
 		makeTreeWritable(slotDir)
 		if err := os.RemoveAll(slotDir); err != nil && firstErr == nil {
 			firstErr = err
@@ -971,8 +1000,7 @@ func TeardownOverlayGitWorktree(ctx context.Context, req TeardownOverlayWorktree
 		_ = os.Remove(filepath.Dir(slotDir))
 	}
 
-	baseRepoDir := strings.TrimSpace(req.BaseRepoDir)
-	if baseRepoDir != "" {
+	if baseRepoDir != "" && IsGitRepoDir(baseRepoDir) {
 		flags := req.GitFlags
 		if len(flags) == 0 {
 			flags = UntrustedGitFlags

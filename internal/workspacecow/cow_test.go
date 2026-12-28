@@ -322,4 +322,130 @@ func TestCoW_ProvisionOverlayAndFallbackCleanup(t *testing.T) {
 			t.Fatalf("expected 0 leaked fuse-overlayfs mounts under %s, got %+v", root, mounts)
 		}
 	})
+
+	t.Run("teardown_by_request_damaged_post_restart_missing_and_non_cow", func(t *testing.T) {
+		root := t.TempDir()
+		mgr1, err := NewManager(Config{RootDir: root, Backend: BackendAuto})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+
+		// Provision an active CoW slot (overlay on Linux when supported, else worktree fallback),
+		// damage its .git pointer, and tear down via a fresh post-restart Manager.
+		ws1, err := mgr1.Provision(ctx, ProvisionRequest{
+			RepoDir: repoDir, SwarmID: "swm-rec-1", WorkerName: "w1", TaskName: "t_dmg",
+		})
+		if err != nil {
+			t.Fatalf("Provision ws1: %v", err)
+		}
+		if err := os.RemoveAll(filepath.Join(ws1.Path, ".git")); err != nil {
+			t.Fatalf("remove .git to simulate damaged dir: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(ws1.Path, "non-git.txt"), []byte("damaged\n"), 0o644); err != nil {
+			t.Fatalf("write non-git.txt: %v", err)
+		}
+
+		mgr2, err := NewManager(Config{RootDir: root, Backend: BackendAuto})
+		if err != nil {
+			t.Fatalf("NewManager post-restart: %v", err)
+		}
+		t.Cleanup(func() { _ = mgr2.Close(context.Background()) })
+
+		handled, err := mgr2.TeardownByRequest(ctx, TeardownRequest{
+			RepoRoot: repoDir,
+			Path:     ws1.Path,
+		})
+		if !handled || err != nil {
+			t.Fatalf("TeardownByRequest(damaged post-restart) = (%v, %v), want (true, nil)", handled, err)
+		}
+		if _, err := os.Stat(ws1.SlotDir); !os.IsNotExist(err) {
+			t.Fatalf("expected damaged SlotDir removed, stat err=%v", err)
+		}
+
+		// Missing / already-unmounted CoW path under <root>/slots/<id>/merged returns handled=true, nil.
+		missingMerged := filepath.Join(root, "slots", "gone-slot", "merged")
+		handled, err = TeardownCoWSlot(ctx, TeardownRequest{
+			RepoRoot: repoDir,
+			Path:     missingMerged,
+			RootDir:  root,
+		})
+		if !handled || err != nil {
+			t.Fatalf("TeardownCoWSlot(missing) = (%v, %v), want (true, nil)", handled, err)
+		}
+
+		// Genuine non-CoW worktree path is not claimed by DetectCoWSlot / TeardownByRequest.
+		genuineWT := filepath.Join(t.TempDir(), "worktrees", "swm-1", "w-git")
+		if err := os.MkdirAll(genuineWT, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		handled, err = mgr2.TeardownByRequest(ctx, TeardownRequest{
+			RepoRoot: repoDir,
+			Path:     genuineWT,
+		})
+		if handled || err != nil {
+			t.Fatalf("TeardownByRequest(genuine worktree) = (%v, %v), want (false, nil)", handled, err)
+		}
+
+		// Genuine directory named merged next to unrelated work/ and upper/ outside rootDirs
+		// must not be misclassified by DetectCoWSlot or torn down by TeardownByRequest.
+		outsideParent := t.TempDir()
+		outsideMerged := filepath.Join(outsideParent, "merged")
+		outsideWork := filepath.Join(outsideParent, "work")
+		outsideUpper := filepath.Join(outsideParent, "upper")
+		for _, d := range []string{outsideMerged, outsideWork, outsideUpper} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		outsideSentinel := filepath.Join(outsideParent, "sentinel.txt")
+		if err := os.WriteFile(outsideSentinel, []byte("keep-sibling\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if slot, backend, ok := DetectCoWSlot(outsideMerged, root); ok {
+			t.Fatalf("DetectCoWSlot(outside merged) = (%q, %q, true), want false", slot, backend)
+		}
+		if slot, backend, ok := DetectCoWSlot(outsideParent, root); ok {
+			t.Fatalf("DetectCoWSlot(outside parent with upper+work) = (%q, %q, true), want false", slot, backend)
+		}
+		handled, err = mgr2.TeardownByRequest(ctx, TeardownRequest{
+			RepoRoot: repoDir,
+			Path:     outsideMerged,
+		})
+		if handled || err != nil {
+			t.Fatalf("TeardownByRequest(outside merged) = (%v, %v), want (false, nil)", handled, err)
+		}
+		if got, err := os.ReadFile(outsideSentinel); err != nil || string(got) != "keep-sibling\n" {
+			t.Fatalf("expected outside sentinel preserved, got (%q, %v)", string(got), err)
+		}
+		if _, err := os.Stat(outsideMerged); err != nil {
+			t.Fatalf("expected outside merged dir preserved, stat err=%v", err)
+		}
+
+		// Unrecoverable slot removal error (non-root EACCES on parent slots dir) surfaces cleanly.
+		if os.Geteuid() != 0 {
+			errRoot := t.TempDir()
+			errMgr, err := NewManager(Config{RootDir: errRoot, Backend: BackendWorktree})
+			if err != nil {
+				t.Fatal(err)
+			}
+			wsErr, err := errMgr.Provision(ctx, ProvisionRequest{
+				RepoDir: repoDir, SwarmID: "swm-err", WorkerName: "w1", TaskName: "t_err",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			slotsParent := filepath.Dir(wsErr.SlotDir)
+			if err := os.Chmod(slotsParent, 0o555); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				_ = os.Chmod(slotsParent, 0o700)
+				_ = errMgr.Close(context.Background())
+			})
+			if err := errMgr.Teardown(ctx, wsErr.ID); err == nil {
+				t.Fatal("expected unrecoverable permission error during Teardown, got nil")
+			}
+			_ = os.Chmod(slotsParent, 0o700)
+		}
+	})
 }

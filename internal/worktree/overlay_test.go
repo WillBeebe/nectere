@@ -398,3 +398,52 @@ func TestOverlayProvisionCoWIsolationGitCommitAndSweep(t *testing.T) {
 		t.Fatalf("expected 0 leaked mounts after teardown, got %+v (err=%v)", remaining, err)
 	}
 }
+
+func TestTeardownOverlayGitWorktree_DamagedAndAlreadyUnmounted(t *testing.T) {
+	ctx := context.Background()
+	t.Setenv(EnvFuseOverlayFSBin, "/nonexistent/fuse-overlayfs")
+	t.Setenv(EnvFusermountBin, "/nonexistent/fusermount3")
+	ResetOverlayProbeCache()
+	t.Cleanup(ResetOverlayProbeCache)
+
+	repoDir := t.TempDir()
+	runGitTest(t, repoDir, "init", "-b", "main")
+	if err := os.WriteFile(filepath.Join(repoDir, "README.md"), []byte("hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGitTest(t, repoDir, "add", "-A")
+	runGitTest(t, repoDir, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "init")
+
+	slotDir := filepath.Join(t.TempDir(), "slots", "damaged-slot")
+	mergedDir := filepath.Join(slotDir, "merged")
+	upperDir := filepath.Join(slotDir, "upper")
+	if err := os.MkdirAll(mergedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(upperDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mergedDir, "stray.txt"), []byte("no git\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteOverlaySidecar(slotDir, OverlaySidecarMeta{
+		Backend:     BackendOverlay,
+		SlotDir:     slotDir,
+		MergedDir:   mergedDir,
+		BaseRepoDir: repoDir,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := UnmountOverlay(ctx, mergedDir); err != nil {
+		t.Fatalf("UnmountOverlay on already-unmounted dir should succeed even without FUSE tools, got: %v", err)
+	}
+	if err := TeardownOverlayGitWorktree(ctx, TeardownOverlayWorktreeRequest{
+		MergedDir: mergedDir,
+	}); err != nil {
+		t.Fatalf("TeardownOverlayGitWorktree on damaged unmounted slot failed: %v", err)
+	}
+	if _, err := os.Stat(slotDir); !os.IsNotExist(err) {
+		t.Fatalf("expected damaged slotDir removed, stat err=%v", err)
+	}
+}

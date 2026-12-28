@@ -6,6 +6,7 @@ package workspacecow
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -527,6 +528,13 @@ func (m *Manager) provisionWorktreeFallback(ctx context.Context, repoRoot, commo
 		_ = os.RemoveAll(slotDir)
 		return "", fmt.Errorf("workspacecow: git worktree fallback add: %w", err)
 	}
+	_ = worktree.WriteOverlaySidecar(slotDir, worktree.OverlaySidecarMeta{
+		Backend:     BackendWorktree,
+		SlotDir:     slotDir,
+		MergedDir:   wtDir,
+		BaseRepoDir: repoRoot,
+		CommitSHA:   baseCommit,
+	})
 	return wtDir, nil
 }
 
@@ -581,14 +589,19 @@ func (m *Manager) Teardown(ctx context.Context, id string) error {
 	}
 	m.mu.Lock()
 	ws, ok := m.workspaces[id]
-	if ok {
-		delete(m.workspaces, id)
-	}
 	m.mu.Unlock()
 	if !ok {
 		return ErrNotFound
 	}
-	return m.teardownWorkspaceInternal(ctx, ws)
+	err := m.teardownWorkspaceInternal(ctx, ws)
+	if err == nil {
+		m.mu.Lock()
+		if cur, ok := m.workspaces[id]; ok && cur == ws {
+			delete(m.workspaces, id)
+		}
+		m.mu.Unlock()
+	}
+	return err
 }
 
 // TeardownWorkspace idempotently unmounts and cleans up ws.
@@ -596,12 +609,15 @@ func (m *Manager) TeardownWorkspace(ctx context.Context, ws *Workspace) error {
 	if m == nil || ws == nil {
 		return nil
 	}
-	m.mu.Lock()
-	if cur, ok := m.workspaces[ws.ID]; ok && cur == ws {
-		delete(m.workspaces, ws.ID)
+	err := m.teardownWorkspaceInternal(ctx, ws)
+	if err == nil {
+		m.mu.Lock()
+		if cur, ok := m.workspaces[ws.ID]; ok && cur == ws {
+			delete(m.workspaces, ws.ID)
+		}
+		m.mu.Unlock()
 	}
-	m.mu.Unlock()
-	return m.teardownWorkspaceInternal(ctx, ws)
+	return err
 }
 
 func (m *Manager) teardownWorkspaceInternal(ctx context.Context, ws *Workspace) error {
@@ -609,12 +625,10 @@ func (m *Manager) teardownWorkspaceInternal(ctx context.Context, ws *Workspace) 
 		return nil
 	}
 	ws.teardownMu.Lock()
+	defer ws.teardownMu.Unlock()
 	if ws.tornDown {
-		ws.teardownMu.Unlock()
 		return nil
 	}
-	ws.tornDown = true
-	ws.teardownMu.Unlock()
 
 	if ctx == nil {
 		ctx = context.Background()
@@ -624,8 +638,9 @@ func (m *Manager) teardownWorkspaceInternal(ctx context.Context, ws *Workspace) 
 			_ = os.Remove(linkPath)
 		}
 	}
+	var err error
 	if ws.Backend == BackendOverlay {
-		return worktree.TeardownOverlayGitWorktree(ctx, worktree.TeardownOverlayWorktreeRequest{
+		err = worktree.TeardownOverlayGitWorktree(ctx, worktree.TeardownOverlayWorktreeRequest{
 			BaseRepoDir:      ws.RepoRoot,
 			SlotDir:          ws.SlotDir,
 			MergedDir:        ws.MergedDir,
@@ -634,30 +649,374 @@ func (m *Manager) teardownWorkspaceInternal(ctx context.Context, ws *Workspace) 
 			LockCommonGitDir: m.lockCommonDir(ws.CommonGitDir),
 			ReleaseBase:      ws.releaseBase,
 		})
+	} else {
+		err = teardownFallbackWorktreeSlot(ctx, m.lockCommonDir(ws.CommonGitDir), m.gitFlags, ws.RepoRoot, ws.SlotDir, ws.Path, ws.Branch)
+	}
+	if err == nil {
+		ws.tornDown = true
+	}
+	return err
+}
+
+// TeardownRequest describes a live, persisted, or post-restart CoW workspace
+// teardown by ID, checkout path, or slot metadata.
+type TeardownRequest struct {
+	ID           string
+	RepoRoot     string
+	CommonGitDir string
+	Path         string
+	Branch       string
+	Backend      string
+	SlotDir      string
+	MergedDir    string
+	RootDir      string
+	ForceOverlay bool
+}
+
+// DetectCoWSlot inspects path (and optional CoW root directories) to determine
+// whether path belongs to a CoW slot rather than a standard git worktree.
+func DetectCoWSlot(path string, rootDirs ...string) (slotDir, backend string, ok bool) {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return "", "", false
+	}
+	cleanPath := filepath.Clean(trimmed)
+	if abs, err := filepath.Abs(cleanPath); err == nil {
+		cleanPath = filepath.Clean(abs)
 	}
 
-	var firstErr error
-	lk := m.repoMutex(ws.CommonGitDir)
-	lk.Lock()
-	if ws.Path != "" {
-		if _, err := m.runGit(ctx, ws.RepoRoot, nil, nil, "worktree", "remove", "--force", "--", ws.Path); err != nil {
-			// Fallback to direct remove + prune if git worktree remove errored (e.g., already partially removed).
-			if rmErr := os.RemoveAll(ws.Path); rmErr != nil && firstErr == nil {
-				firstErr = rmErr
+	base := filepath.Base(cleanPath)
+	if base == "merged" || base == "wt" {
+		candSlot := filepath.Dir(cleanPath)
+		if meta, has := worktree.ReadOverlaySidecar(candSlot); has {
+			b := strings.TrimSpace(meta.Backend)
+			if b == "" {
+				if base == "wt" {
+					b = BackendWorktree
+				} else {
+					b = BackendOverlay
+				}
+			}
+			return cmp.Or(strings.TrimSpace(meta.SlotDir), candSlot), b, true
+		}
+		for _, rd := range rootDirs {
+			if slot, kind, matched := matchCoWSlotsLayout(cleanPath, rd); matched {
+				b := BackendOverlay
+				if kind == "wt" || base == "wt" {
+					b = BackendWorktree
+				}
+				return slot, b, true
+			}
+		}
+	} else {
+		if meta, has := worktree.ReadOverlaySidecar(cleanPath); has {
+			return cmp.Or(strings.TrimSpace(meta.SlotDir), cleanPath), cmp.Or(strings.TrimSpace(meta.Backend), BackendOverlay), true
+		}
+		for _, rd := range rootDirs {
+			if slot, kind, matched := matchCoWSlotsLayout(cleanPath, rd); matched && kind == "" {
+				b := BackendOverlay
+				if isExistingDir(filepath.Join(slot, "wt")) && !isExistingDir(filepath.Join(slot, "upper")) {
+					b = BackendWorktree
+				}
+				return slot, b, true
 			}
 		}
 	}
-	if ws.SlotDir != "" {
-		if err := os.RemoveAll(ws.SlotDir); err != nil && firstErr == nil {
+
+	if mounts, err := worktree.ListMountedOverlays([]string{cleanPath}); err == nil {
+		for _, mt := range mounts {
+			if filepath.Clean(mt.MountPoint) == cleanPath {
+				candSlot := ""
+				if base == "merged" {
+					candSlot = filepath.Dir(cleanPath)
+				}
+				return candSlot, BackendOverlay, true
+			}
+		}
+	}
+	return "", "", false
+}
+
+func matchCoWSlotsLayout(cleanPath, rootDir string) (slotDir, kind string, ok bool) {
+	tr := strings.TrimSpace(rootDir)
+	if tr == "" {
+		return "", "", false
+	}
+	slotsDir := filepath.Join(filepath.Clean(tr), "slots")
+	if abs, err := filepath.Abs(slotsDir); err == nil {
+		slotsDir = filepath.Clean(abs)
+	}
+	rel, err := filepath.Rel(slotsDir, cleanPath)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", "", false
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) == 1 && parts[0] != "" {
+		return filepath.Join(slotsDir, parts[0]), "", true
+	}
+	if len(parts) == 2 && parts[0] != "" && (parts[1] == "merged" || parts[1] == "wt") {
+		return filepath.Join(slotsDir, parts[0]), parts[1], true
+	}
+	return "", "", false
+}
+
+func isExistingDir(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.IsDir()
+}
+
+// TeardownByRequest tears down a CoW workspace tracked by this Manager or
+// discovered via persisted/slot metadata. Returns handled=false for non-CoW paths.
+func (m *Manager) TeardownByRequest(ctx context.Context, req TeardownRequest) (bool, error) {
+	if m != nil {
+		if id := strings.TrimSpace(req.ID); id != "" {
+			if _, ok := m.Lookup(id); ok {
+				return true, m.Teardown(ctx, id)
+			}
+		}
+		if p := strings.TrimSpace(req.Path); p != "" {
+			cleanP := filepath.Clean(p)
+			if abs, err := filepath.Abs(cleanP); err == nil {
+				cleanP = filepath.Clean(abs)
+			}
+			var matchedID string
+			m.mu.Lock()
+			for id, ws := range m.workspaces {
+				for _, cand := range []string{ws.Path, ws.MergedDir, ws.SlotDir} {
+					if strings.TrimSpace(cand) == "" {
+						continue
+					}
+					cleanCand := filepath.Clean(cand)
+					if abs, err := filepath.Abs(cleanCand); err == nil {
+						cleanCand = filepath.Clean(abs)
+					}
+					if cleanCand == cleanP {
+						matchedID = id
+						break
+					}
+				}
+				if matchedID != "" {
+					break
+				}
+			}
+			m.mu.Unlock()
+			if matchedID != "" {
+				return true, m.Teardown(ctx, matchedID)
+			}
+		}
+	}
+	return teardownCoWSlotWithManager(ctx, m, req)
+}
+
+// TeardownCoWSlot detects and tears down a persisted, damaged, or post-restart CoW
+// slot without requiring an active Manager instance. Returns handled=false for non-CoW paths.
+func TeardownCoWSlot(ctx context.Context, req TeardownRequest) (bool, error) {
+	return teardownCoWSlotWithManager(ctx, nil, req)
+}
+
+func teardownCoWSlotWithManager(ctx context.Context, m *Manager, req TeardownRequest) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	cleanPath := strings.TrimSpace(req.Path)
+	if cleanPath != "" {
+		cleanPath = filepath.Clean(cleanPath)
+	}
+	var rootDirs []string
+	if m != nil && strings.TrimSpace(m.rootDir) != "" {
+		rootDirs = append(rootDirs, m.rootDir)
+	}
+	if strings.TrimSpace(req.RootDir) != "" {
+		rootDirs = append(rootDirs, req.RootDir)
+	}
+
+	slotDir := strings.TrimSpace(req.SlotDir)
+	backend := strings.TrimSpace(req.Backend)
+	detected := false
+
+	if cleanPath != "" {
+		dSlot, dBackend, ok := DetectCoWSlot(cleanPath, rootDirs...)
+		if ok {
+			detected = true
+			if slotDir == "" {
+				slotDir = dSlot
+			}
+			if backend == "" {
+				backend = dBackend
+			}
+		}
+	}
+	if !detected && (slotDir != "" || backend != "" || req.ForceOverlay) {
+		detected = true
+	}
+	if !detected {
+		return false, nil
+	}
+
+	if slotDir == "" && cleanPath != "" && (filepath.Base(cleanPath) == "merged" || filepath.Base(cleanPath) == "wt") {
+		slotDir = filepath.Dir(cleanPath)
+	}
+	repoRoot := strings.TrimSpace(req.RepoRoot)
+	mergedDir := strings.TrimSpace(req.MergedDir)
+	if slotDir != "" {
+		if sidecar, ok := worktree.ReadOverlaySidecar(slotDir); ok {
+			repoRoot = cmp.Or(repoRoot, strings.TrimSpace(sidecar.BaseRepoDir))
+			mergedDir = cmp.Or(mergedDir, strings.TrimSpace(sidecar.MergedDir))
+			backend = cmp.Or(strings.TrimSpace(sidecar.Backend), backend)
+		}
+	}
+	if backend == "" {
+		if cleanPath != "" && filepath.Base(cleanPath) == "wt" {
+			backend = BackendWorktree
+		} else {
+			backend = BackendOverlay
+		}
+	}
+
+	var lockFn func(context.Context) (func(), error)
+	flags := worktree.LocalSafeGitFlags
+	if m != nil {
+		flags = m.gitFlags
+		commonDir := strings.TrimSpace(req.CommonGitDir)
+		if commonDir == "" && repoRoot != "" {
+			commonDir = filepath.Join(repoRoot, ".git")
+		}
+		lockFn = m.lockCommonDir(commonDir)
+	}
+
+	if backend == BackendWorktree {
+		wtPath := cleanPath
+		if wtPath == "" && slotDir != "" {
+			wtPath = filepath.Join(slotDir, "wt")
+		}
+		if repoRoot == "" && wtPath != "" {
+			repoRoot = recoverRepoRootFromGitDirPointer(wtPath)
+		}
+		return true, teardownFallbackWorktreeSlot(ctx, lockFn, flags, repoRoot, slotDir, wtPath, strings.TrimSpace(req.Branch))
+	}
+
+	if mergedDir == "" {
+		if cleanPath != "" && (slotDir == "" || cleanPath != filepath.Clean(slotDir)) {
+			mergedDir = cleanPath
+		} else if slotDir != "" {
+			mergedDir = filepath.Join(slotDir, "merged")
+		}
+	}
+	return true, worktree.TeardownOverlayGitWorktree(ctx, worktree.TeardownOverlayWorktreeRequest{
+		BaseRepoDir:      repoRoot,
+		SlotDir:          slotDir,
+		MergedDir:        mergedDir,
+		Branch:           strings.TrimSpace(req.Branch),
+		GitFlags:         flags,
+		LockCommonGitDir: lockFn,
+	})
+}
+
+func recoverRepoRootFromGitDirPointer(dir string) string {
+	raw, err := os.ReadFile(filepath.Join(dir, ".git"))
+	if err != nil {
+		return ""
+	}
+	rest, ok := strings.CutPrefix(strings.TrimSpace(string(raw)), "gitdir:")
+	if !ok {
+		return ""
+	}
+	gd := strings.TrimSpace(rest)
+	if gd == "" {
+		return ""
+	}
+	if !filepath.IsAbs(gd) {
+		gd = filepath.Join(dir, gd)
+	}
+	gd = filepath.Clean(gd)
+	wtAdmin := filepath.Dir(gd)
+	if filepath.Base(wtAdmin) == "worktrees" {
+		commonDir := filepath.Dir(wtAdmin)
+		if filepath.Base(commonDir) == ".git" {
+			return filepath.Dir(commonDir)
+		}
+	}
+	return ""
+}
+
+func teardownFallbackWorktreeSlot(ctx context.Context, lockFn func(context.Context) (func(), error), gitFlags []string, repoRoot, slotDir, wtPath, branch string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var unlock func()
+	if lockFn != nil {
+		if u, lErr := lockFn(ctx); lErr == nil {
+			unlock = u
+		}
+	}
+	if unlock != nil {
+		defer unlock()
+	}
+
+	var firstErr error
+	if wtPath != "" && (slotDir == "" || filepath.Clean(wtPath) != filepath.Join(filepath.Clean(slotDir), "wt")) {
+		if err := removeTreeAllowWritable(wtPath); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	_, _ = m.runGit(ctx, ws.RepoRoot, nil, nil, "worktree", "prune")
-	if ws.Branch != "" {
-		_, _ = m.runGit(ctx, ws.RepoRoot, nil, nil, "branch", "-D", "--", ws.Branch)
+	if slotDir != "" {
+		if err := removeTreeAllowWritable(slotDir); err != nil && firstErr == nil {
+			firstErr = err
+		}
+		_ = os.Remove(filepath.Dir(slotDir))
 	}
-	lk.Unlock()
+	if repoRoot != "" && worktree.IsGitRepoDir(repoRoot) {
+		if len(gitFlags) == 0 {
+			gitFlags = worktree.LocalSafeGitFlags
+		}
+		_, _ = runGitWithFlags(ctx, repoRoot, gitFlags, "worktree", "prune")
+		if branch != "" {
+			_, _ = runGitWithFlags(ctx, repoRoot, gitFlags, "branch", "-D", "--", branch)
+		}
+	}
 	return firstErr
+}
+
+func removeTreeAllowWritable(root string) error {
+	if strings.TrimSpace(root) == "" {
+		return nil
+	}
+	_ = filepath.Walk(root, func(p string, info os.FileInfo, err error) error {
+		if err != nil || info == nil {
+			return nil
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return nil
+		}
+		if info.IsDir() {
+			_ = os.Chmod(p, info.Mode().Perm()|0o700)
+		} else {
+			_ = os.Chmod(p, info.Mode().Perm()|0o600)
+		}
+		return nil
+	})
+	return os.RemoveAll(root)
+}
+
+func runGitWithFlags(ctx context.Context, dir string, flags []string, args ...string) ([]byte, error) {
+	if ctx == nil || ctx.Err() != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(context.Background(), defaultGitOpTimeout)
+		defer cancel()
+	}
+	fullArgs := make([]string, 0, len(flags)+len(args))
+	fullArgs = append(fullArgs, flags...)
+	fullArgs = append(fullArgs, args...)
+	cmd := exec.CommandContext(ctx, "git", fullArgs...)
+	cmd.Dir = dir
+	cmd.Env = sanitizedGitEnv(os.Environ(), nil)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return nil, &gitExecError{args: args, err: err, stdout: stdout.String(), stderr: stderr.String()}
+	}
+	return stdout.Bytes(), nil
 }
 
 // TeardownSwarm tears down all workspaces belonging to swarmID.

@@ -314,6 +314,11 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 		} else if kRes != nil && len(kRes.Errors) > 0 {
 			killErr = fmt.Errorf("kill members during swarm %s: %s", status, strings.Join(kRes.Errors, "; "))
 		}
+		if killErr == nil {
+			if cowErr := m.TeardownSwarmCoW(ctx, sid); cowErr != nil {
+				killErr = cowErr
+			}
+		}
 		ls.mu.RLock()
 		if ls.aggregate.Hydrated() {
 			snap = ls.snapshotLocked()
@@ -343,6 +348,7 @@ func (m *Manager) finishSwarmInternal(ctx context.Context, swarmID, callerConvID
 		// Remove terminal child swarm from byConv so parent worker/verifiers route back cleanly.
 		m.removeSwarmFromByConv(sid, memberConvs)
 	}
+	_ = m.TeardownSwarmCoW(ctx, sid)
 	if m.wt != nil {
 		_ = m.workspaceCoordinator().CleanupSwarmDir(sid)
 	}
@@ -519,8 +525,13 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 		}
 	}
 	for _, mem := range plan.OwnedMembers {
-		if mem.Worktree != nil {
-			_, _ = m.workspaceCoordinator().Remove(ctx, mem.Worktree.RepoRoot, mem.Worktree.Path, mem.Worktree.BaseCommit, true)
+		isCoW := mem.WorkspaceMode == WorkspaceCoW
+		if mem.Worktree != nil || isCoW {
+			var repoRoot, wtPath, baseCommit string
+			if mem.Worktree != nil {
+				repoRoot, wtPath, baseCommit = mem.Worktree.RepoRoot, mem.Worktree.Path, mem.Worktree.BaseCommit
+			}
+			_, _ = m.workspaceCoordinator().RemoveMemberWorkspace(ctx, repoRoot, wtPath, baseCommit, true, isCoW, sid, mem.Name)
 		}
 		if mem.Transport == TransportComlink {
 			if disp := m.getFederationDispatcher(); disp != nil {
@@ -593,6 +604,7 @@ func (m *Manager) pruneSingleSwarmWithParent(ctx context.Context, node *liveSwar
 	m.revokeExecSwarm(sid)
 	_ = m.ResolveSwarmWorkspaceNotes(sid, SwarmStatusCancelled)
 	m.unregisterSwarmWorkspace(sid)
+	_ = m.TeardownSwarmCoW(ctx, sid)
 	if m.wt != nil {
 		_ = m.workspaceCoordinator().CleanupSwarmDir(sid)
 	}

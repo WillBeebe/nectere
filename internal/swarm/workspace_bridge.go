@@ -1,18 +1,102 @@
 package swarm
 
 import (
+	"cmp"
+	"context"
+	"errors"
+	"path/filepath"
+	"slices"
+	"time"
+
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/model"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
-	"slices"
-	"time"
+	"github.com/WillBeebe/nectere/v2/internal/workspacecow"
 )
 
 type workspaceBus struct{ *workspace.Coordinator }
 
 func newWorkspaceBus(m *Manager) *workspaceBus {
 	b := workspaceBridge{manager: m}
-	return &workspaceBus{workspace.NewCoordinator(m.pluginDataDir, m.nowForLineage, m.pathIndex, m.wt, b, b, b, b, b)}
+	coord := workspace.NewCoordinator(m.pluginDataDir, m.nowForLineage, m.pathIndex, m.wt, b, b, b, b, b)
+	rt := workspaceBridgeCoWRuntime{manager: m}
+	coord.AttachCoWRuntime(rt)
+	coord.AttachCoWPathRuntime(rt)
+	return &workspaceBus{coord}
+}
+
+type workspaceBridgeCoWRuntime struct{ manager *Manager }
+
+func (r workspaceBridgeCoWRuntime) cowManager() *workspacecow.Manager {
+	if r.manager == nil {
+		return nil
+	}
+	ent, err := r.manager.cowEntry(false)
+	if err != nil || ent == nil {
+		return nil
+	}
+	ent.mu.Lock()
+	mgr := ent.mgr
+	ent.mu.Unlock()
+	return mgr
+}
+
+func (r workspaceBridgeCoWRuntime) TeardownWorkspace(ctx context.Context, wsID string) error {
+	mgr := r.cowManager()
+	if mgr == nil {
+		return nil
+	}
+	err := mgr.Teardown(ctx, wsID)
+	if errors.Is(err, workspacecow.ErrNotFound) {
+		return nil
+	}
+	return err
+}
+
+func (r workspaceBridgeCoWRuntime) TeardownSwarm(ctx context.Context, swarmID string) error {
+	mgr := r.cowManager()
+	if mgr == nil {
+		return nil
+	}
+	return mgr.TeardownSwarm(ctx, swarmID)
+}
+
+func (r workspaceBridgeCoWRuntime) Close(ctx context.Context) error {
+	mgr := r.cowManager()
+	if mgr == nil {
+		return nil
+	}
+	return mgr.Close(ctx)
+}
+
+func (r workspaceBridgeCoWRuntime) TeardownCoWPath(ctx context.Context, req workspace.CoWPathTeardownRequest) (bool, error) {
+	cowReq := workspacecow.TeardownRequest{
+		RepoRoot:     req.RepoRoot,
+		Path:         req.Path,
+		Branch:       req.Branch,
+		RootDir:      req.CoWRootDir,
+		ForceOverlay: req.ForceOverlay,
+	}
+	if req.Record != nil {
+		cowReq.ID = req.Record.ID
+		cowReq.RepoRoot = cmp.Or(cowReq.RepoRoot, req.Record.RepoRoot)
+		cowReq.CommonGitDir = req.Record.CommonGitDir
+		cowReq.Path = cmp.Or(cowReq.Path, req.Record.Path)
+		cowReq.Branch = cmp.Or(cowReq.Branch, req.Record.Branch)
+		cowReq.Backend = req.Record.Backend
+		if req.Record.OverlayUpperDir != "" {
+			cowReq.SlotDir = filepath.Dir(filepath.Clean(req.Record.OverlayUpperDir))
+		} else if req.Record.OverlayWorkDir != "" {
+			cowReq.SlotDir = filepath.Dir(filepath.Clean(req.Record.OverlayWorkDir))
+		}
+		if cowReq.Backend == workspacecow.BackendOverlay || filepath.Base(filepath.Clean(cowReq.Path)) == "merged" {
+			cowReq.MergedDir = cowReq.Path
+		}
+	}
+	if mgr := r.cowManager(); mgr != nil {
+		return mgr.TeardownByRequest(ctx, cowReq)
+	}
+	return workspacecow.TeardownCoWSlot(ctx, cowReq)
 }
 func (b *workspaceBus) close() {
 	if b != nil {

@@ -259,6 +259,6 @@ func (c *Coordinator) MergeChildWithOptions(ctx context.Context, parent string, 
 	return info, nil
 }
 func (c *Coordinator) Remove(ctx context.Context, repo, path, base string, force bool) (*worktree.Status, error) {
-	return c.trees.Remove(ctx, repo, path, base, force)
+	return c.RemoveMemberWorkspace(ctx, repo, path, base, force, false, "", "")
 }
 func (c *Coordinator) CleanupSwarmDir(id string) error { return c.trees.CleanupSwarmDir(id) }

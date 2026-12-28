@@ -685,8 +685,13 @@ func (m *Manager) killMemberEnrollmentWithOpts(ctx context.Context, swarmID, cal
 
 	if !isShared {
 		archCh := m.enqueueArchiveMemberTranscript(sid, target, convID)
-		if wtInfo != nil {
-			st, rmErr := m.workspaceCoordinator().Remove(ctx, wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit, forceWorktree)
+		isCoW := memCopy != nil && memCopy.WorkspaceMode == WorkspaceCoW
+		if wtInfo != nil || isCoW {
+			var repoRoot, wtPath, baseCommit string
+			if wtInfo != nil {
+				repoRoot, wtPath, baseCommit = wtInfo.RepoRoot, wtInfo.Path, wtInfo.BaseCommit
+			}
+			st, rmErr := m.workspaceCoordinator().RemoveMemberWorkspace(ctx, repoRoot, wtPath, baseCommit, forceWorktree, isCoW, sid, target)
 			wtStatus = st
 			if rmErr != nil {
 				if archCh != nil {
@@ -960,8 +965,13 @@ func (m *Manager) killMembersBatchInternal(ctx context.Context, req KillMembersB
 			}
 			archCh := m.enqueueArchiveMemberTranscript(sid, t.name, t.convID)
 			var wtSt *worktree.Status
-			if t.wtInfo != nil {
-				st, rmErr := m.workspaceCoordinator().Remove(ctx, t.wtInfo.RepoRoot, t.wtInfo.Path, t.wtInfo.BaseCommit, req.Force)
+			isCoW := t.member != nil && t.member.WorkspaceMode == WorkspaceCoW
+			if t.wtInfo != nil || isCoW {
+				var repoRoot, wtPath, baseCommit string
+				if t.wtInfo != nil {
+					repoRoot, wtPath, baseCommit = t.wtInfo.RepoRoot, t.wtInfo.Path, t.wtInfo.BaseCommit
+				}
+				st, rmErr := m.workspaceCoordinator().RemoveMemberWorkspace(ctx, repoRoot, wtPath, baseCommit, req.Force, isCoW, sid, t.name)
 				wtSt = st
 				if rmErr != nil {
 					var archived string
