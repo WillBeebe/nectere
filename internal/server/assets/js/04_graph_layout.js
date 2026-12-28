@@ -1,5 +1,5 @@
 /* BEGIN faric app -experimental-app -profile js -global __nectereGraphLayoutPolicy 04_graph_layout_policy.fari */
-// Source SHA256: ea121d8fb3359c0f4a1e63ce13ad5a44cc69fee4ae09df0f2e7733aeac99e64c
+// Source SHA256: c23159c7cde6ef9228e2641f6db62f6267f831fba1b348430ce3b578f361c04f
 (function (globalScope) {
 'use strict';
 
@@ -3073,7 +3073,7 @@ function option_c_scale_metrics(container_w, view_h, ui_scale) {
     const _fari_op_93 = w;
     const _fari_op_94 = h;
     const _fari_op_95 = _fariFloatGuard(0, "canonical", "reject");
-    const _fari_rec_96 = _fariBrand("record", { uiScale: _fari_op_92, containerW: _fari_op_93, viewH: _fari_op_94, t: _fari_op_95, cardWMin: 212, cardWMax: 256, cardH: 84, baseWMin: 166, baseWMax: 220, singleCapW: 296, denseLrMin: 216, baseLrMin: 172, baseLrMax: 212, gapX: 14, gapY: 34, subRowGap: 14, lrGapX: 44, lrGapXBranch: 82, lrGapY: 16, wideInfo: false, maxAutoK: _fariFloatGuard(1, "canonical", "reject") });
+    const _fari_rec_96 = _fariBrand("record", { uiScale: _fari_op_92, containerW: _fari_op_93, viewH: _fari_op_94, t: _fari_op_95, cardWMin: 212, cardWMax: 256, cardH: 114, baseWMin: 166, baseWMax: 220, singleCapW: 296, denseLrMin: 216, baseLrMin: 172, baseLrMax: 212, gapX: 14, gapY: 34, subRowGap: 14, lrGapX: 44, lrGapXBranch: 82, lrGapY: 16, wideInfo: false, maxAutoK: _fariFloatGuard(1, "canonical", "reject") });
     return _fari_rec_96;
   }
   const _fari_op_97 = _fariFloatGuard(0, "canonical", "reject");
@@ -3169,8 +3169,8 @@ function option_c_scale_metrics(container_w, view_h, ui_scale) {
   const _fari_call_137 = lerp_f64(_fari_op_135, _fari_op_136, t);
   const _fari_call_138 = round_pos_i32(_fari_call_137);
   const _fari_op_139 = _fari_call_138;
-  const _fari_op_140 = _fariFloatGuard(84, "canonical", "reject");
-  const _fari_op_141 = _fariFloatGuard(102, "canonical", "reject");
+  const _fari_op_140 = _fariFloatGuard(114, "canonical", "reject");
+  const _fari_op_141 = _fariFloatGuard(138, "canonical", "reject");
   const _fari_call_142 = lerp_f64(_fari_op_140, _fari_op_141, t);
   const _fari_call_143 = round_pos_i32(_fari_call_142);
   const _fari_op_144 = _fari_call_143;

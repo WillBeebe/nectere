@@ -5,7 +5,7 @@
   const isActionableAttn = (a) => (N.fmt?.isActionableAttention ? N.fmt.isActionableAttention(a)
     : Boolean(a && a.pending && (a.kind === 'pending_permission'
       || (String(a.kind || '').includes('question') && a.kind !== 'question_answered'))));
-  const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, providerChitSvg, hasKnownQuota, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag } = N.fmt;
+  const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, providerChitSvg, hasKnownQuota, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag, redactPaths } = N.fmt;
   const { tag, pill, hide, emptyHint, flatRow, syncElapsed, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
   const { isRemoteSwarm, swarmHostLabel, WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, resolveRootOrigin, syncGoalCaption } = C;
@@ -91,8 +91,9 @@
       const t = tasks[i];
       const am = t.assignee ? sw.members?.[t.assignee] : null;
       const revLen = Array.isArray(t.reviews) ? t.reviews.length : 0;
+      const revVerdicts = revLen ? t.reviews.map((r) => `${r?.generation ?? ''}:${r?.verdict || ''}:${r?.dissent ? 1 : 0}`).join(',') : '';
       const cids = Array.isArray(t.child_swarm_ids) ? t.child_swarm_ids.join(',') : '';
-      const line = `${t.name}|${t.status || ''}|${t.assignee || ''}|${t.generation || 1}|${revLen}|${hasBlockingDissent(t) ? 1 : 0}|${t.delegated_child_swarm_id || ''}|${cids}|${(t.purpose || '').length}|${t.superseded_by?.length || 0}|${t.bypassed_by_task || ''}|${t.bypassed_by_gate || ''}|${readySet?.has(t.name) ? 1 : 0}|${t.last_step_summary || ''}|${am?.state || ''}|${am?.model_enum || ''}|${am?.model_label || ''}|${am?.bucket_id || ''}|${am?.provider_family || ''}|${am?.model_family || ''}|${am?.last_step_summary || ''}|${am?.transport || ''}|${am?.comlink_peer || ''}`;
+      const line = `${t.name}|${t.status || ''}|${t.assignee || ''}|${t.generation || 1}|${revLen}|${revVerdicts}|${hasBlockingDissent(t) ? 1 : 0}|${t.delegated_child_swarm_id || ''}|${cids}|${(t.purpose || '').length}|${t.superseded_by?.length || 0}|${t.superseded_from || ''}|${t.bypassed_by_task || ''}|${t.bypassed_by_gate || ''}|${readySet?.has(t.name) ? 1 : 0}|${t.claimed_at || ''}|${t.completed_at || ''}|${t.last_step_summary || ''}|${t.resolution_reason || ''}|${t.hold_reason || ''}|${t.detail_omitted ? 1 : 0}|${am?.state || ''}|${am?.model_enum || ''}|${am?.model_label || ''}|${am?.bucket_id || ''}|${am?.provider_family || ''}|${am?.model_family || ''}|${am?.last_step_summary || ''}|${am?.transport || ''}|${am?.comlink_peer || ''}`;
       h1 = fnvMixStr(h1, line);
       h2 = fnvMixStr(h2 ^ (i + 1), `${t.name}:${t.status || ''}:${revLen}`);
     }
@@ -602,8 +603,9 @@
     const { tasks, accords, allTasks, allAccords, pendingSet, lineage } = sw
       ? filteredSwarmItems(sw)
       : { tasks: [], accords: [], allTasks: [], allAccords: [], pendingSet: new Set(), lineage: { supersededBy: new Map(), bypassedBy: new Map() } };
+    const ovAttnIndex = buildAttentionIndex(sw, allTasks);
     const issueTs = allTasks.filter((t) => ['failed', 'blocked'].includes(
-      effectiveTaskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage)
+      effectiveTaskBucket(t, Boolean(resolveTaskAttention(t, ovAttnIndex, lineage)), lineage)
     ));
     const issueAs = allAccords.filter((a) => accordBucket(a) === 'failed');
     const pendingAttns = sw ? (sw.attention || []).filter(isActionableAttn) : [];
@@ -639,7 +641,7 @@
             r?.querySelector('input, button')?.focus();
           });
         } else if (issueTs.length || issueAs.length) {
-          const target = pickRootBlockerIssueTarget(sw, allTasks, allAccords, issueTs, issueAs, pendingSet, lineage);
+          const target = pickRootBlockerIssueTarget(sw, allTasks, allAccords, issueTs, issueAs, ovAttnIndex, lineage);
           setCta('Inspect issue', 'btn-danger-soft btn-sm', () => {
             if (hasStore()) {
               dispatch(N.actions.itemSelected(target));
@@ -694,14 +696,17 @@
     }
   }
 
-  function pickRootBlockerIssueTarget(sw, allTasks, allAccords, issueTs, issueAs, pendingSet, lineage) {
+  function pickRootBlockerIssueTarget(sw, allTasks, allAccords, issueTs, issueAs, attnIndexOrPendingSet, lineage) {
+    const attnIndex = attnIndexOrPendingSet && typeof attnIndexOrPendingSet.byTask === 'object'
+      ? attnIndexOrPendingSet
+      : buildAttentionIndex(sw, allTasks);
     const [taskByName, taskById, taskOrderIdx, bucketOf] = [new Map(), new Map(), new Map(), new Map()];
     allTasks.forEach((t, idx) => {
       if (!t?.name) return;
       taskByName.set(t.name, t);
       taskOrderIdx.set(t.name, idx);
       if (t.task_id) taskById.set(t.task_id, t.name);
-      bucketOf.set(t.name, effectiveTaskBucket(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage));
+      bucketOf.set(t.name, effectiveTaskBucket(t, Boolean(resolveTaskAttention(t, attnIndex, lineage)), lineage));
     });
     const [accordById, accordOrderIdx, upBlockers, downCount] = [new Map(), new Map(), new Map(), new Map()];
     allAccords.forEach((a, idx) => { if (a?.gate_id) { accordById.set(a.gate_id, a); accordOrderIdx.set(a.gate_id, idx); } });
@@ -996,6 +1001,7 @@
   function buildWitnessPips(task) {
     if (!task || typeof task !== 'object') return [];
     const byName = new Map();
+    const taskGen = Number(task.generation);
     const addW = (w) => {
       const n = String(typeof w === 'object' && w ? (w.name || w.witness || '') : w || '').trim().replace(/^@+/, '');
       if (n && !byName.has(n)) byName.set(n, { state: 'pending', ts: NaN });
@@ -1004,6 +1010,7 @@
     (task.witnesses || []).forEach(addW);
     for (const r of (task.reviews || [])) {
       if (!r || typeof r !== 'object') continue;
+      if (Number.isFinite(taskGen) && taskGen > 0 && r.generation != null && Number(r.generation) !== taskGen) continue;
       const n = String(r.witness || r.reviewer || r.name || '').trim().replace(/^@+/, '');
       if (!n) continue;
       const tsStr = validTimestamp(r.timestamp);
@@ -1041,47 +1048,117 @@
     return name;
   }
 
-  function taskActivityText(t, member, bucket, stWord, hasPendingAttn, witnessPips, sw, readySet, bypGate, bypTask) {
+  const LIVE_ATTN_STATUS_RANK = Object.freeze({
+    active: 2,
+    leased: 2,
+    blocked: 1,
+    waiting_hold: 1,
+  });
+
+  function buildAttentionIndex(sw, tasksList) {
+    const byTask = new Map();
+    const unscopedByMember = new Map();
+    for (const a of (sw?.attention || [])) {
+      if (!isActionableAttn(a)) continue;
+      const tName = String(a.task_name || '').trim();
+      if (tName) {
+        if (!byTask.has(tName)) byTask.set(tName, a);
+      } else {
+        const mName = String(a.member_name || '').trim();
+        if (mName && !unscopedByMember.has(mName)) unscopedByMember.set(mName, a);
+      }
+    }
+    const liveRankByMember = new Map();
+    const list = Array.isArray(tasksList) ? tasksList : Object.values(sw?.tasks || {});
+    for (let i = 0; i < list.length; i += 1) {
+      const t = list[i];
+      if (!t || !t.assignee) continue;
+      const st = String(t.status || '').trim().toLowerCase();
+      const r = LIVE_ATTN_STATUS_RANK[st] || 0;
+      if (r > (liveRankByMember.get(t.assignee) || 0)) liveRankByMember.set(t.assignee, r);
+    }
+    return { byTask, unscopedByMember, liveRankByMember };
+  }
+
+  function resolveTaskAttention(t, attnIndex, lineage) {
+    if (!t || typeof t !== 'object' || !attnIndex) return null;
+    if (t.name && attnIndex.byTask.has(t.name)) return attnIndex.byTask.get(t.name);
+    const mName = String(t.assignee || '').trim();
+    if (!mName || !attnIndex.unscopedByMember.has(mName)) return null;
+    const st = String(t.status || '').trim().toLowerCase();
+    const rank = LIVE_ATTN_STATUS_RANK[st] || 0;
+    if (rank <= 0) return null;
+    if (isGhostStatus?.(st) || lineage?.supersededBy?.has(t.name) || lineage?.bypassedBy?.has(t.name)) return null;
+    if (rank < (attnIndex.liveRankByMember.get(mName) || 0)) return null;
+    return attnIndex.unscopedByMember.get(mName);
+  }
+
+  function taskActivityText(t, _member, bucket, _stWord, hasPendingAttn, _witnessPips, sw, _readySet, _bypGate, _bypTask, isRecovering, attnEntry) {
     const st = String(t?.status || '').trim().toLowerCase();
-    if (bucket === 'superseded') return stWord || 'Superseded';
-    if (bucket === 'bypassed') return bypGate ? `Bypassed · ${bypGate}` : bypTask ? `Bypassed · ${bypTask}` : 'Bypassed';
+    if (bucket === 'superseded') return 'Superseded';
+    if (bucket === 'bypassed') return 'Bypassed';
     if (bucket === 'skipped') return 'Skipped';
     if (bucket === 'cancelled') return 'Cancelled';
-    if (hasPendingAttn) {
-      const hit = (sw?.attention || []).find((a) => isActionableAttn(a) && a.member_name === t?.assignee);
+    if (hasPendingAttn || attnEntry) {
+      const hit = attnEntry || resolveTaskAttention(t, buildAttentionIndex(sw));
       return hit?.kind === 'pending_permission' ? 'Needs approval' : 'Needs input';
     }
     if (bucket === 'waiting_hold') return 'On hold';
-    if (bucket === 'failed') return hasBlockingDissent(t) ? 'Witness dissent' : (stWord || 'Failed');
-    if (bucket === 'blocked') return stWord || 'Blocked';
-    if (bucket === 'ok') {
-      const approved = (witnessPips || []).some((p) => p?.state === 'approve');
-      return approved ? 'Verified' : 'Accepted';
-    }
+    if (bucket === 'failed') return 'Failed';
+    if (bucket === 'blocked') return 'Blocked';
+    if (bucket === 'ok') return 'Accepted';
+    if (isRecovering) return 'Recovering';
     if (bucket === 'waiting') {
-      if (st === 'reported' || st === 'reviewed') {
-        const pendingWit = (witnessPips || []).filter((p) => p?.state !== 'approve' && p?.state !== 'dissent').length;
-        if (pendingWit > 0) return pendingWit === 1 ? 'Awaiting 1 witness' : `Awaiting ${pendingWit} witnesses`;
-        return 'In review';
-      }
-      if (st === 'waiting_gate') return 'Waiting on gate';
-      if (st === 'waiting_paths') return 'Waiting on paths';
-      if (st === 'waiting_deps') return 'Waiting on deps';
-      return stWord || 'In review';
+      if (st === 'reported' || st === 'reviewed') return 'In review';
+      if (st === 'waiting_gate') return 'Waiting';
+      return 'In review';
     }
-    if (bucket === 'running') {
-      const mState = String(member?.state || '').trim().toLowerCase();
-      const live = (!mState || mState === 'working')
-        ? String(member?.last_step_summary || t?.last_step_summary || '').trim() : '';
-      if (live) return live;
-      if (st === 'active' || st === 'claimed') return 'Working…';
-      return stWord || 'Working…';
-    }
-    if (readySet?.has(t?.name)) return 'Ready';
-    if (st === 'waiting_deps') return 'Waiting on deps';
-    if (st === 'waiting_gate') return 'Waiting on gate';
-    if (st === 'waiting_paths') return 'Waiting on paths';
+    if (bucket === 'running') return 'Running';
     return 'Queued';
+  }
+
+  function cleanWhyText(raw) {
+    const src = typeof redactPaths === 'function' ? redactPaths(String(raw || ''), 240) : String(raw || '');
+    const single = src.replace(/\s+/g, ' ').trim();
+    return single ? trim(single, 96) : '';
+  }
+
+  function computeTaskWhyText(t, sw, bucket, hasPendingAttn, lineage, taskById, readySet, attnIndex, attnEntry) {
+    const st = String(t?.status || '').trim().toLowerCase();
+    if (attnEntry || hasPendingAttn || bucket === 'needs_input' || bucket === 'input') {
+      const hit = attnEntry || resolveTaskAttention(t, attnIndex, lineage);
+      if (hit) {
+        const q = hit.questions?.[0]?.question || hit.questions?.[0]?.header || '';
+        const clean = cleanWhyText(hit.summary || hit.detail || q);
+        if (clean) return clean;
+      }
+      return '';
+    }
+    if (bucket === 'failed') {
+      if (hasBlockingDissent(t)) return 'Witness dissent';
+      return t?.resolution_reason ? cleanWhyText(t.resolution_reason) : '';
+    }
+    if (bucket === 'waiting_hold' || st === 'waiting_hold') {
+      return t?.hold_reason ? cleanWhyText(t.hold_reason) : '';
+    }
+    if (bucket === 'pending') {
+      const deps = typeof taskUpstreamDeps === 'function' ? taskUpstreamDeps(t, taskById) : [];
+      const open = [];
+      for (const dep of deps) {
+        const up = sw?.tasks?.[dep.name] || null;
+        const upAttn = Boolean(resolveTaskAttention(up, attnIndex, lineage));
+        const upBk = up ? effectiveTaskBucket(up, upAttn, lineage) : 'pending';
+        if (upBk !== 'ok') open.push({ name: dep.name, up });
+      }
+      if (open.length === 1) {
+        const upTitle = open[0].up ? graphTaskTitle(open[0].up) : (N.graph?.humanizeTaskTitle?.(open[0].name) || humanizeTaskTitle(open[0].name));
+        return `Waits on ${upTitle}`;
+      }
+      if (open.length > 1) return `Waits on ${open.length} tasks`;
+      if (readySet?.has(t?.name)) return 'Ready to start';
+      return '';
+    }
+    return '';
   }
 
   function graphTaskSubtitle(task, state) {
@@ -1274,7 +1351,7 @@
       && (!(v.foldedDoneExpanded instanceof Set) ? gc.foldExpRef === v.foldedDoneExpanded : getFoldExpSig() === gc.foldExpSig)
     ) return applyCachedGraphModel(selKey, immediate, svgMounted);
     const readyKey = readyLen ? v.activeSwarmReady.join(',') : '';
-    const attnKey = (sw.attention || []).filter((a) => a && a.pending).map((a) => `${a.id}:${a.member_name || ''}`).join(',');
+    const attnKey = (sw.attention || []).filter((a) => a && a.pending).map((a) => `${a.id}:${a.kind || ''}:${a.task_name || ''}:${a.member_name || ''}:${a.summary || ''}:${a.detail || ''}:${a.questions?.[0]?.question || ''}`).join(',');
     const parentTreeNode = v.swarmTree ? findTreeNode(v.swarmTree, sw.swarm_id) : null;
     const treeChildrenByTask = new Map();
     for (const ch of (Array.isArray(parentTreeNode?.children) ? parentTreeNode.children : [])) {
@@ -1315,14 +1392,18 @@
     for (const t of tasks) if (t.assignee) memberTaskCounts.set(t.assignee, (memberTaskCounts.get(t.assignee) || 0) + 1);
     let hasSubSwarmDock = false;
     const readySet = readyLen ? new Set(v.activeSwarmReady) : null;
+    const attnIndex = buildAttentionIndex(sw, tasks);
     for (const t of tasks) {
-      const hasPendingAttn = Boolean(t.assignee && pendingSet.has(t.assignee));
+      const taskAttn = resolveTaskAttention(t, attnIndex, lineage);
+      const hasPendingAttn = Boolean(taskAttn);
       const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, bypSup, isGhost, stWord } = describeTaskLineage(
         t, hasPendingAttn, lineage, { readyList: v.activeSwarmReady }
       );
       const assigneeMember = t.assignee ? (sw.members?.[t.assignee] || null) : null;
       const tel = taskTelemetry(t, sw.status, assigneeMember);
-      const activityText = taskActivityText(t, assigneeMember, bucket, stWord, hasPendingAttn, tel.witnessPips, sw, readySet, bypGate, bypTask);
+      const isRecovering = Boolean((recoveringNames.has(t.name) || t.superseded_from) && (bucket === 'running' || bucket === 'pending'));
+      const activityText = taskActivityText(t, assigneeMember, bucket, stWord, hasPendingAttn, tel.witnessPips, sw, readySet, bypGate, bypTask, isRecovering, taskAttn);
+      const whyText = isGhost ? '' : computeTaskWhyText(t, sw, bucket, hasPendingAttn, lineage, taskById, readySet, attnIndex, taskAttn);
       const childIds = collectTaskChildSwarmIds(sw, t, parentTreeNode, treeChildrenByTask);
       const dock = childIds.length ? buildDockFromChildIds(t.name, childIds, sw, parentTreeNode, usageIdx, 4, new Set([sw.swarm_id])) : null;
       if (dock) hasSubSwarmDock = true;
@@ -1340,8 +1421,7 @@
         : (bucket === 'bypassed' && (bypGate || bypTask)) ? `\nBypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}; not blocking progress.` : '';
       const nodeConvId = remoteRun ? '' : tel.convId;
       const tooltip = [`${t.name} — ${t.assignee ? `@${t.assignee} · ` : ''}${tel.isRetry ? `${tel.genLabel} · ` : ''}${stWord}${lineageTip}`, telParts.length ? `\n${telParts.join(' · ')}` : '', tel.witnessPips.length ? `\nWitnesses: ${tel.witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}` : '', displayTok > 0 ? `\nTokens: ${tokenLabel}${tokNotes.length ? ` (${tokNotes.join('; ')})` : ''}` : '', childIds.length ? `\nChild swarms: ${childIds.length} (click dock below to expand inline)` : '', t.purpose ? `\n${trim(t.purpose, 140)}` : '', nodeConvId ? '\nDouble-click to open chat' : ''].join('');
-      const isRecovering = Boolean((recoveringNames.has(t.name) || t.superseded_from) && (bucket === 'running' || bucket === 'pending'));
-      nodes.push({ key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: graphTaskTitle(t), subtitle, activityText, assigneeLabel: t.assignee ? `@${t.assignee}` : '', tooltip, bucket, status: t.status || '', isGhost, needsInput: hasPendingAttn, isRecovering, convId: nodeConvId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, modelQuotaText: tel.quotaText, hostTag: tel.hostTag, hostFull: tel.hostFull, witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry, subSwarmId: dock ? '' : childId, subSwarmBadge, dock });
+      nodes.push({ key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: graphTaskTitle(t), subtitle, activityText, whyText, assigneeLabel: t.assignee ? `@${t.assignee}` : '', tooltip, bucket, status: t.status || '', isGhost, needsInput: hasPendingAttn, isRecovering, convId: nodeConvId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, modelQuotaText: tel.quotaText, hostTag: tel.hostTag, hostFull: tel.hostFull, witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry, subSwarmId: dock ? '' : childId, subSwarmBadge, dock });
     }
     for (const a of accords) {
       const [isSealed, win] = [isSealedAccordPrivacy(a.privacy), accordWinner(a)];
@@ -1450,8 +1530,9 @@
       });
     };
     const remTasks = tasks.length - shownTasks.length;
+    const listAttnIndex = buildAttentionIndex(sw, tasks);
     const taskHtml = shownTasks.map((t) => {
-      const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, isGhost, stWord } = describeTaskLineage(t, Boolean(t.assignee && pendingSet.has(t.assignee)), lineage, { trimSup: 22 });
+      const { bucket, sup, byp, supTargets, bypTask, bypGate, bypRec, isGhost, stWord } = describeTaskLineage(t, Boolean(resolveTaskAttention(t, listAttnIndex, lineage)), lineage, { trimSup: 22 });
       const tHost = compactHostTag(t.assignee ? sw.members?.[t.assignee] : null);
       const hostHtml = tHost ? ` ${pill('pill-host mono', tHost, 'Remote host (Comlink)')}` : '';
       const pTip = sup ? `Superseded — recovered by ${sup.name} (${formatStatusLabel(sup.status).toLowerCase()})`

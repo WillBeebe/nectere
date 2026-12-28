@@ -210,6 +210,7 @@ function makeSvgNode(tag) {
     dataset: {},
     style: { setProperty: (k, v) => { el.style[k] = v; } },
     children,
+    get firstChild() { return children[0] || null; },
     parentNode: null,
     parentElement: null,
     scrollLeft: 0,
@@ -328,20 +329,20 @@ func TestOptionC_GraphScalingAndTDLR_JSRuntimeBehavior(t *testing.T) {
 const N = window.__nectere;
 const { optionCScaleMetrics, denseCardMetrics, computeLayout, createGraphController } = N.graph;
 
-// 1. Mobile <=520px untouched at 1.00x (t=0, maxAutoK=1.0, wideInfo=false, 84px dense card, >=12px fonts).
+// 1. Mobile <=520px untouched at 1.00x (t=0, maxAutoK=1.0, wideInfo=false, 114px Stage 2 card, >=12px fonts).
 const mMobile = optionCScaleMetrics(390, 620, 'auto');
 assert(mMobile.t === 0 && mMobile.maxAutoK === 1.0 && mMobile.wideInfo === false, '390px mobile locked at 1.0x: ' + JSON.stringify(mMobile));
-assert(mMobile.cardWMin === 212 && mMobile.cardWMax === 256 && mMobile.cardH === 84, '390px dense card dimensions preserved');
+assert(mMobile.cardWMin === 212 && mMobile.cardWMax === 256 && mMobile.cardH === 114, '390px Stage 2 dense card height 114');
 const dmMobile = denseCardMetrics({ h: mMobile.cardH, wideInfo: mMobile.wideInfo });
-assert(dmMobile.titleFont === 13.5 && dmMobile.metaFont === 12 && dmMobile.iconSize === 28, '390px dense card typography & icon preserved');
+assert(dmMobile.titleFont === 14 && dmMobile.metaFont === 12 && dmMobile.iconSize === 32, '390px dense card typography & 32px icon preserved');
 
 // 2. Desktop 2560px & Ultrawide 3440px scale up cleanly with maxAutoK clamped.
 const m2560 = optionCScaleMetrics(2560, 1100, 'auto');
 assert(m2560.t > 0.8 && m2560.wideInfo === true && m2560.maxAutoK > 1.35 && m2560.maxAutoK <= 1.50, '2560px Option C scale: ' + JSON.stringify(m2560));
 const m3440 = optionCScaleMetrics(3440, 1200, 'auto');
-assert(m3440.t === 1 && m3440.cardWMin === 256 && m3440.cardWMax === 320 && m3440.cardH === 102 && m3440.maxAutoK === 1.50, '3440px Option C max metrics: ' + JSON.stringify(m3440));
+assert(m3440.t === 1 && m3440.cardWMin === 256 && m3440.cardWMax === 320 && m3440.cardH === 138 && m3440.maxAutoK === 1.50, '3440px Option C max metrics: ' + JSON.stringify(m3440));
 const dmWide = denseCardMetrics({ h: m3440.cardH, wideInfo: m3440.wideInfo });
-assert(dmWide.titleFont === 14.5 && dmWide.metaFont === 12.5 && dmWide.iconSize === 32, '3440px dense card scales typography & 32px gyro icon');
+assert(dmWide.titleFont === 14.5 && dmWide.metaFont === 12.5 && dmWide.iconSize === 36, '3440px dense card scales typography & 36px gyro icon');
 
 // 3. Flat parallel 1-layer swarm lays out horizontally left-to-right in LR mode (never stacked vertically).
 const flatNodes = ['t1', 't2', 't3', 't4'].map((id) => ({

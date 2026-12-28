@@ -1182,7 +1182,7 @@ rule ".leg-hex"
   margin = "0 4px"
 end
 
-rule ".edge-label-text, .g-node .node-sub, .g-node .node-token, .node-model-text, .dock-task-model-text, .node-model-symbol, .dock-task-model-symbol, .node-footer-tok, .dock-hdr-tok, .node-host-text, .dock-task-tok.is-host, .node-footer-meta, .dock-hdr-dur, .dock-task-meta, .dock-title, .dock-drawer-title, .dock-task-title, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .g-node .subswarm-badge-text, .dock-depth-text"
+rule ".edge-label-text, .g-node .node-sub, .g-node .node-worker-text, .g-node .node-token, .node-model-text, .dock-task-model-text, .node-model-symbol, .dock-task-model-symbol, .node-footer-tok, .dock-hdr-tok, .node-host-text, .dock-task-tok.is-host, .node-footer-meta, .dock-hdr-dur, .dock-task-meta, .dock-title, .dock-drawer-title, .dock-task-title, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .g-node .subswarm-badge-text, .dock-depth-text"
   font_size = "12px"
 end
 
@@ -1503,7 +1503,7 @@ rule ".g-node[data-bucket=\"waiting_hold\"] .node-title, .dock-task[data-bucket=
 end
 
 rule ".g-node[data-bucket=\"waiting_hold\"] .node-sub, .dock-task[data-bucket=\"waiting_hold\"] .dock-sub"
-  fill = "var(--ink-muted)"
+  fill = "var(--hold-fg)"
 end
 
 rule ".g-node[data-bucket=\"waiting\"]:where(:not([data-accord], [data-visual-state=\"review\"])) .node-bg, .g-node.is-dense[data-bucket=\"waiting\"]:where(:not([data-accord], [data-visual-state=\"review\"])) .node-bg"
@@ -1514,6 +1514,10 @@ end
 
 rule ".g-node[data-bucket=\"waiting\"]:where(:not([data-visual-state=\"review\"])) .node-glyph"
   color = "var(--stripe-waiting)"
+end
+
+rule ".g-node[data-bucket=\"waiting\"]:where(:not([data-visual-state=\"review\"], [data-accord])) .node-sub"
+  fill = "var(--waiting-fg)"
 end
 
 rule ".g-node[data-visual-state=\"review\"]:where(:not([data-accord])) .node-bg, .g-node.is-dense[data-visual-state=\"review\"]:where(:not([data-accord])) .node-bg"
@@ -1589,9 +1593,17 @@ rule ".g-node[data-bucket=\"blocked\"] .node-bg, .g-node.is-dense[data-bucket=\"
   stroke = "color-mix(in srgb, var(--stripe-warn) 56%, var(--line))"
 end
 
+rule ".g-node[data-bucket=\"blocked\"] .node-sub"
+  fill = "var(--warn-fg)"
+end
+
 rule ".g-node[data-bucket=\"failed\"] .node-bg, .g-node.is-dense[data-bucket=\"failed\"] .node-bg"
   fill = "color-mix(in srgb, var(--stripe-err) 5%, var(--surface-card))"
   stroke = "color-mix(in srgb, var(--stripe-err) 52%, var(--line))"
+end
+
+rule ".g-node[data-bucket=\"failed\"] .node-sub"
+  fill = "var(--err-fg)"
 end
 
 rule ".g-node:is([data-bucket=\"ok\"], [data-bucket=\"running\"], [data-bucket=\"blocked\"], [data-bucket=\"failed\"]) .node-glyph"
@@ -1615,13 +1627,66 @@ rule ".g-node.is-dense:is(:hover, [data-hover=\"true\"]):not(.is-selected, [aria
 end
 
 rule ".g-node.is-dense .node-title"
-  font_size = "13.5px"
+  font_size = "14px"
   font_weight = "600"
 end
 
-rule ".g-node.is-dense .node-footer-tok"
+rule ".g-node.is-dense .node-sub"
+  font_weight = "590"
+end
+
+rule ".g-node .node-worker-text"
   fill = "var(--ink-secondary)"
+  font_weight = "400"
+end
+
+rule ".g-node .node-worker-text.is-why"
+  font_family = "inherit"
+  fill = "#c3ccdf"
+end
+
+rule ".g-node[data-visual-state=\"needs_input\"] .node-worker-text.is-why"
+  fill = "color-mix(in srgb, var(--input-fg) 76%, #ffffff)"
+end
+
+rule ".g-node[data-bucket=\"failed\"] .node-worker-text.is-why"
+  fill = "color-mix(in srgb, var(--err-fg) 76%, #ffffff)"
+end
+
+rule ".g-node.is-dense .node-shelf"
+  fill = "color-mix(in srgb, var(--surface-bg) 72%, var(--surface-card))"
+  pointer_events = "none"
+end
+
+rule ".g-node.is-dense .node-meter-track"
+  fill = "color-mix(in srgb, var(--ink-fg) 13%, transparent)"
+  pointer_events = "none"
+end
+
+rule ".g-node.is-dense .node-meter-fill"
+  pointer_events = "none"
+end
+
+rule ".g-node.is-dense .node-meter-fill.is-indeterminate"
+  animation = "node-meter-sweep 1.65s ease-in-out infinite alternate"
+end
+
+keyframes "node-meter-sweep"
+  stop "from"
+    transform = "translateX(0px)"
+  end
+  stop "to"
+    transform = "translateX(var(--meter-travel))"
+  end
+end
+
+rule ".g-node.is-dense .node-footer-tok"
+  fill = "var(--ink-muted)"
   font_weight = "500"
+end
+
+rule ".g-node.is-dense:not([data-kind=\"task\"]) .node-footer-tok"
+  fill = "var(--ink-secondary)"
 end
 
 rule ".g-node.is-dense .node-mist"
@@ -1782,17 +1847,44 @@ rule ".node-retry-pill"
 end
 
 rule ".node-retry-bg"
-  fill = "color-mix(in srgb, var(--warn-hue) 14%, var(--surface-card))"
-  stroke = "color-mix(in srgb, var(--warn-hue) 34%, var(--line))"
+  fill = "#161d2c"
+  stroke = "#4a5570"
   stroke_width = "1"
 end
 
 rule ".node-retry-text"
-  fill = "var(--warn-fg)"
-  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  fill = "#c9d2e4"
+  font_family = "var(--font-mono)"
   font_size = "var(--text-xs)"
   font_weight = "600"
   user_select = "none"
+end
+
+rule ".g-node[data-visual-state=\"recovering\"] .node-retry-bg"
+  fill = "color-mix(in srgb, var(--recover-hue) 16%, var(--surface-bg))"
+  stroke = "color-mix(in srgb, var(--recover-hue) 62%, var(--line))"
+end
+
+rule ".g-node[data-visual-state=\"recovering\"] .node-retry-text"
+  fill = "var(--recover-fg)"
+end
+
+rule ".g-node[data-visual-state=\"needs_input\"] .node-retry-bg"
+  fill = "color-mix(in srgb, var(--input-hue) 16%, var(--surface-bg))"
+  stroke = "color-mix(in srgb, var(--input-hue) 62%, var(--line))"
+end
+
+rule ".g-node[data-visual-state=\"needs_input\"] .node-retry-text"
+  fill = "var(--input-fg)"
+end
+
+rule ".g-node:is([data-bucket=\"failed\"], :has(.node-wit-badge.is-dissent)) .node-retry-bg"
+  fill = "color-mix(in srgb, var(--err-hue) 16%, var(--surface-bg))"
+  stroke = "color-mix(in srgb, var(--err-hue) 62%, var(--line))"
+end
+
+rule ".g-node:is([data-bucket=\"failed\"], :has(.node-wit-badge.is-dissent)) .node-retry-text"
+  fill = "var(--err-fg)"
 end
 
 rule ".node-wit-badge"
@@ -1817,7 +1909,7 @@ end
 
 rule ".node-wit-badge.is-ok .node-wit-text"
   fill = "color-mix(in srgb, var(--stripe-ok) 78%, var(--ink-fg))"
-  font_family = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace"
+  font_family = "var(--font-mono)"
   font_size = "var(--text-xs)"
   font_weight = "600"
 end
@@ -1841,15 +1933,16 @@ rule ".node-wit-badge.is-review .node-wit-text"
   font_weight = "600"
 end
 
-rule ".node-wit-badge.is-dissent .node-wit-x"
+rule ".node-wit-badge:is(.is-dissent, .is-failed) .node-wit-x"
   fill = "none"
   stroke = "color-mix(in srgb, var(--stripe-err) 76%, var(--ink-fg))"
   stroke_width = "1.8"
   stroke_linecap = "round"
 end
 
-rule ".node-wit-badge.is-dissent .node-wit-text"
+rule ".node-wit-badge:is(.is-dissent, .is-failed) .node-wit-text"
   fill = "var(--err-fg)"
+  font_family = "inherit"
   font_size = "var(--text-xs)"
   font_weight = "600"
 end
@@ -2500,7 +2593,8 @@ rule ".node-wit-pip[data-verdict=\"pending\"]"
 end
 
 rule ".node-footer-line"
-  stroke = "color-mix(in srgb, var(--line) 72%, transparent)"
+  stroke = "color-mix(in srgb, var(--ink-fg) 10%, var(--line))"
+  pointer_events = "none"
 end
 
 rule ".dock-task-line"
@@ -2522,19 +2616,6 @@ end
 rule ".node-footer-gen.is-retry, .dock-task-gen.is-retry"
   fill = "var(--warn-fg)"
   font_weight = "600"
-end
-
-rule ".g-node.is-dense .node-wit-pips, .g-node.is-dense .node-footer-line, .g-node.is-dense .node-footer-tok, .g-node.is-dense .node-footer-meta"
-  opacity = "0"
-  transition = "opacity 140ms ease"
-end
-
-rule ".g-node.is-dense:is(:hover, :focus-visible, .is-selected, [aria-pressed=\"true\"], [data-hover=\"true\"], [data-bucket=\"err\"], [data-bucket=\"issue\"], [data-bucket=\"blocked\"], [data-bucket=\"warn\"], [data-bucket=\"sealed\"], [data-bucket=\"failed\"], [data-accord=\"sealed\"]) :is(.node-wit-pips, .node-footer-line, .node-footer-tok, .node-footer-meta)"
-  opacity = "1"
-end
-
-rule ".g-node.is-dense:has(.node-wit-pip[data-verdict=\"dissent\"], .node-footer-gen.is-retry) :is(.node-wit-pips, .node-footer-line, .node-footer-tok, .node-footer-meta)"
-  opacity = "1"
 end
 
 rule ".g-dock"
@@ -2935,8 +3016,9 @@ media "(prefers-reduced-motion: reduce)"
     animation = "none"
     opacity = "0.28"
   end
-  rule ".g-node.is-dense .node-wit-pips, .g-node.is-dense .node-footer-line, .g-node.is-dense .node-footer-tok, .g-node.is-dense .node-footer-meta"
-    transition = "none"
+  rule ".g-node.is-dense .node-meter-fill.is-indeterminate"
+    animation = "none"
+    opacity = "0.75"
   end
 end
 

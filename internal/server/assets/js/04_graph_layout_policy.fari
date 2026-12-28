@@ -268,7 +268,7 @@ export pure fn option_c_scale_metrics(container_w: Float64, view_h: Float64, ui_
     if w <= 520.0 && ui_scale == "auto" then
         return ScaleMetrics {
             uiScale: ui_scale, containerW: w, viewH: h, t: 0.0,
-            cardWMin: 212i32, cardWMax: 256i32, cardH: 84i32,
+            cardWMin: 212i32, cardWMax: 256i32, cardH: 114i32,
             baseWMin: 166i32, baseWMax: 220i32, singleCapW: 296i32,
             denseLrMin: 216i32, baseLrMin: 172i32, baseLrMax: 212i32,
             gapX: 14i32, gapY: 34i32, subRowGap: 14i32,
@@ -290,7 +290,7 @@ export pure fn option_c_scale_metrics(container_w: Float64, view_h: Float64, ui_
         uiScale: ui_scale, containerW: w, viewH: h, t: t_rounded,
         cardWMin: round_pos_i32(lerp_f64(212.0, 256.0, t)),
         cardWMax: round_pos_i32(lerp_f64(256.0, 320.0, t)),
-        cardH: round_pos_i32(lerp_f64(84.0, 102.0, t)),
+        cardH: round_pos_i32(lerp_f64(114.0, 138.0, t)),
         baseWMin: round_pos_i32(lerp_f64(166.0, 190.0, t)),
         baseWMax: round_pos_i32(lerp_f64(220.0, 252.0, t)),
         singleCapW: round_pos_i32(lerp_f64(296.0, 320.0, t)),

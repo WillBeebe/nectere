@@ -109,7 +109,7 @@ rule ".field, .header-actions, .banner-actions, .inspector-callout-actions, .pee
   gap = "var(--sp-1)"
 end
 
-rule ".node-sub, .node-token, .node-model-text, .dock-task-model-text, .subswarm-badge-text, .dock-depth-text, .node-footer-tok, .node-footer-meta, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .dock-hdr-tok, .dock-hdr-dur, .dock-task-meta"
+rule ".node-sub, .node-worker-text, .node-token, .node-model-text, .dock-task-model-text, .subswarm-badge-text, .dock-depth-text, .node-footer-tok, .node-footer-meta, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .dock-hdr-tok, .dock-hdr-dur, .dock-task-meta"
   font_variant_numeric = "tabular-nums"
 end
 

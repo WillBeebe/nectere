@@ -52,6 +52,7 @@ rule ":root"
   token input_hue = "#ff9551"
   token recover_hue = "#31f6e1"
   token dock_ball_dx = "10px"
+  token meter_travel = "96px"
   token surface_bg = "var(--fb-bg)"
   token surface_content = "var(--fb-content)"
   token surface_card = "var(--fb-card)"
@@ -235,7 +236,7 @@ rule ".tnum"
   font_variant_numeric = "tabular-nums"
 end
 
-rule ".mono, .output-pre, .node-model-text, .dock-task-model-text, .node-host-text, .dock-task-tok.is-host"
+rule ".mono, .output-pre, .node-model-text, .dock-task-model-text, .node-host-text, .dock-task-tok.is-host, .node-worker-text:not(.is-why), .g-node.is-dense[data-kind=\"task\"] .node-footer-tok, .node-retry-text, .node-wit-badge:not(.is-dissent, .is-failed) .node-wit-text, .graph-model-tooltip .gmt-meta, .graph-model-tooltip .gmt-ver"
   font_family = "var(--font-mono)"
 end
 

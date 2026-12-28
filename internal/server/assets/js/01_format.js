@@ -5641,9 +5641,14 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     return (clampUtf8(stripped, 4096) === stripped ? P.redact_workspace_uris(stripped) : stripped.replace(/\/[a-zA-Z0-9._-]+\/src\/cloud\/[^\s'",):]+/g, tailRedact)).trim();
   };
   const highlightMentions = (t) => t.replace(/(^|\s)(@[a-zA-Z0-9_-]+)/g, '$1<span class="mention">$2</span>');
-  const hasBlockingDissent = (task) => (task?.reviews || []).some((r) => (
-    typeof r.dissent === 'boolean' ? r.dissent : String(r.verdict || '').toLowerCase() === 'dissent'
-  ));
+  const hasBlockingDissent = (task) => {
+    const tGen = Number(task?.generation);
+    return (task?.reviews || []).some((r) => {
+      if (!r) return false;
+      if (Number.isFinite(tGen) && tGen > 0 && r.generation != null && Number(r.generation) !== tGen) return false;
+      return typeof r.dissent === 'boolean' ? r.dissent : String(r.verdict || '').toLowerCase() === 'dissent';
+    });
+  };
 
   const taskBucket = (task, hasPendingAttn) => !task ? 'pending'
     : P.classify_task_bucket(clampUtf8(String(task.status ?? '').trim().toLowerCase(), 64), Boolean(hasPendingAttn), hasBlockingDissent(task));

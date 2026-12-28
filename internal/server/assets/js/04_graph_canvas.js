@@ -219,9 +219,15 @@
     let nodeRects = EMPTY_F32;
     let nodeFlags = EMPTY_U8;
     let nodeProg = EMPTY_U8;
+    let nodeMetaFlags = EMPTY_U8;
     let nodeKeys = [];
     let nodeTitles = [];
     let nodeSubs = [];
+    let nodeRow3 = [];
+    let nodeElapsed = [];
+    let nodeHost = [];
+    let nodeGen = [];
+    let nodeWit = [];
     let nodeColors = [];
     let edgeCoords = EMPTY_F32;
     let edgeBounds = EMPTY_F32;
@@ -243,9 +249,15 @@
       nodeRects = EMPTY_F32;
       nodeFlags = EMPTY_U8;
       nodeProg = EMPTY_U8;
+      nodeMetaFlags = EMPTY_U8;
       nodeKeys = [];
       nodeTitles = [];
       nodeSubs = [];
+      nodeRow3 = [];
+      nodeElapsed = [];
+      nodeHost = [];
+      nodeGen = [];
+      nodeWit = [];
       nodeColors = [];
       edgeCoords = EMPTY_F32;
       edgeBounds = EMPTY_F32;
@@ -353,9 +365,33 @@
       // Bit layout (Uint8): 0..3 status code (0..15), 4..5 kind (0..3), 6 dense, 7 ghost.
       nodeFlags[outIdx] = (sc & 15) | ((kindCode & 3) << 4) | denseBit | ghostBit;
       nodeProg[outIdx] = Math.max(0, Math.min(100, Math.round(Number(nd.progress) || 0)));
+      const isDenseTask = Boolean(nd.dense && nd.kind === 'task' && kindCode === 0);
+      const isHold = sc === 12;
+      const isGhost = Boolean(ghostBit);
+      const why = (isDenseTask && !isGhost && nd.whyText) ? String(nd.whyText).trim() : '';
+      const meterIndet = !isGhost && !isHold && (sc === 2 || sc === 11);
+      const meterFull = !isGhost && !isHold && !meterIndet && (sc === 1 || sc === 9 || sc === 5 || sc === 4 || sc === 10);
+      const pips = Array.isArray(nd.witnessPips) ? nd.witnessPips : [];
+      let wOk = 0;
+      let wDis = 0;
+      for (let pi = 0; pi < pips.length; pi += 1) {
+        if (pips[pi]?.state === 'approve') wOk += 1;
+        else if (pips[pi]?.state === 'dissent') wDis += 1;
+      }
+      const inRev = Boolean(pips.length > 0 && wDis === 0 && sc !== 1 && sc !== 0 && (wOk > 0 || sc === 9 || sc === 3));
+      const hasDis = wDis > 0;
+      const isFail = !hasDis && sc === 5;
+      nodeMetaFlags[outIdx] = (isDenseTask ? 1 : 0) | (why ? 2 : 0) | (meterFull ? 4 : 0) | (meterIndet ? 8 : 0) | (hasDis ? 16 : 0) | (isFail ? 32 : 0);
       nodeKeys[outIdx] = String(nd.key);
       nodeTitles[outIdx] = String(nd.title || nd.label || nd.id || nd.key);
-      nodeSubs[outIdx] = String(nd.subtitle || nd.meta || '');
+      nodeSubs[outIdx] = String(isDenseTask ? (nd.activityText || nd.subtitle || '') : (nd.subtitle || nd.meta || ''));
+      nodeRow3[outIdx] = isDenseTask ? (why ? `↳ ${why}` : String(nd.assigneeLabel || '')) : '';
+      nodeElapsed[outIdx] = isDenseTask ? String(nd.durationLabel || '') : '';
+      nodeHost[outIdx] = (isDenseTask && !why) ? String(nd.hostTag || '') : '';
+      nodeGen[outIdx] = (isDenseTask && nd.isRetry && nd.genLabel) ? String(nd.genLabel) : '';
+      nodeWit[outIdx] = isDenseTask
+        ? (hasDis ? 'Dissent' : isFail ? 'Failed' : (pips.length > 0 && (sc === 1 || inRev) ? `${wOk}/${pips.length}` : ''))
+        : '';
       nodeColors[outIdx] = nd.color || '';
       bucketByKey.set(nd.key, sc);
     }
@@ -404,6 +440,7 @@
       if (nodeFlags.length < n || nodeFlags.length > Math.max(256, n * 2)) {
         nodeFlags = new Uint8Array(n);
         nodeProg = new Uint8Array(n);
+        nodeMetaFlags = new Uint8Array(n);
       }
       if (seenStamp.length < n || seenStamp.length > Math.max(256, n * 2)) {
         seenStamp = new Uint32Array(n);
@@ -412,6 +449,11 @@
       nodeKeys = new Array(n);
       nodeTitles = new Array(n);
       nodeSubs = new Array(n);
+      nodeRow3 = new Array(n);
+      nodeElapsed = new Array(n);
+      nodeHost = new Array(n);
+      nodeGen = new Array(n);
+      nodeWit = new Array(n);
       nodeColors = new Array(n);
 
       const bucketByKey = new Map();
@@ -448,6 +490,11 @@
       nodeKeys.length = packed;
       nodeTitles.length = packed;
       nodeSubs.length = packed;
+      nodeRow3.length = packed;
+      nodeElapsed.length = packed;
+      nodeHost.length = packed;
+      nodeGen.length = packed;
+      nodeWit.length = packed;
       nodeColors.length = packed;
 
       if (edgeCoords.length < m * 8 || edgeCoords.length > Math.max(2048, m * 16)) {
@@ -775,7 +822,11 @@
       const isProxy = k < 0.72 || visIndices.length > 64;
       const showText = k >= 0.45 && visIndices.length <= 280;
       const titleFont = '600 13px system-ui, sans-serif';
+      const denseTitleFont = '600 14px system-ui, sans-serif';
       const subFont = '400 12px system-ui, sans-serif';
+      const stateFont = '590 12px system-ui, sans-serif';
+      const monoFont = '600 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
+      const monoRegFont = '400 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace';
       ctx.textBaseline = 'middle';
 
       for (let vi = 0; vi < visIndices.length; vi += 1) {
@@ -824,21 +875,150 @@
         }
 
         if (showText) {
-          const padX = kindCode === 2 ? 16 : 12;
-          const avail = nw - padX * 2;
-          const title = clipLabel(nodeTitles[i], avail, 7.6);
-          if (title) {
-            ctx.fillStyle = inkFg;
-            ctx.font = titleFont;
-            const tyPos = (!isProxy && nh >= 48 && nodeSubs[i]) ? (y + Math.min(26, nh * 0.36)) : (y + nh * 0.5);
-            ctx.fillText(title, x + padX, tyPos);
-          }
-          if (!isProxy && nh >= 48 && nodeSubs[i]) {
-            const sub = clipLabel(nodeSubs[i], avail, 6.8);
-            if (sub) {
-              ctx.fillStyle = mutedFg;
-              ctx.font = subFont;
-              ctx.fillText(sub, x + padX, y + Math.min(46, nh * 0.68));
+          const mf = nodeMetaFlags[i] || 0;
+          const isDenseTaskCard = !isProxy && kindCode === 0 && (fl & 64) && nh >= 96 && (mf & 1);
+          if (isDenseTaskCard) {
+            const padX = 14;
+            const shelfY = y + Math.round((nh * 85) / 114);
+            const shelfH = Math.max(20, (y + nh) - shelfY);
+            ctx.fillStyle = 'rgba(7,11,21,0.78)';
+            ctx.fillRect(x + 3, shelfY, Math.max(4, nw - 5), Math.max(4, shelfH - 2));
+            ctx.fillStyle = 'rgba(242,242,252,0.10)';
+            ctx.fillRect(x + 1, shelfY, Math.max(4, nw - 2), 1);
+
+            const avail = Math.max(24, nw - padX * 2);
+            const title = clipLabel(nodeTitles[i], avail, 7.8);
+            if (title) {
+              ctx.fillStyle = inkFg;
+              ctx.font = denseTitleFont;
+              ctx.fillText(title, x + padX, y + Math.round((nh * 25) / 114));
+            }
+            const stateTxt = clipLabel(nodeSubs[i], avail - 14, 7.0);
+            const stateY = y + Math.round((nh * 48) / 114);
+            if (!isGhost) {
+              ctx.fillStyle = accent;
+              if (typeof ctx.arc === 'function') {
+                ctx.beginPath();
+                ctx.arc(x + padX + 3.5, stateY, 3, 0, Math.PI * 2);
+                ctx.fill();
+              } else {
+                ctx.fillRect(x + padX, stateY - 3, 6, 6);
+              }
+            }
+            if (stateTxt) {
+              ctx.fillStyle = accent;
+              ctx.font = stateFont;
+              ctx.fillText(stateTxt, x + padX + (isGhost ? 0 : 12), stateY);
+            }
+
+            const row3Y = y + Math.round((nh * 67) / 114);
+            const hostTxt = nodeHost[i];
+            let hostRes = 0;
+            if (hostTxt) {
+              const hLbl = clipLabel(`☁ ${hostTxt}`, 104, 7.4);
+              const hW = Math.max(44, Math.round(hLbl.length * 7.4 + 12));
+              const hx = x + nw - padX - hW;
+              drawRoundRect(ctx, hx, row3Y - 9, hW, 18, 4);
+              ctx.fillStyle = '#161d2c';
+              ctx.fill();
+              ctx.strokeStyle = '#4a5570';
+              ctx.lineWidth = 1;
+              ctx.stroke();
+              ctx.fillStyle = '#c9d2e4';
+              ctx.font = monoFont;
+              ctx.fillText(hLbl, hx + 6, row3Y);
+              hostRes = hW + 6;
+            }
+            if (nodeRow3[i]) {
+              const isWhy = Boolean(mf & 2);
+              const r3Txt = clipLabel(nodeRow3[i], Math.max(16, avail - hostRes), isWhy ? 6.8 : 7.5);
+              if (r3Txt) {
+                ctx.fillStyle = isWhy
+                  ? (sc === 10 ? '#ffd2b3' : sc === 5 ? '#ffc2cc' : '#c3ccdf')
+                  : mutedFg;
+                ctx.font = isWhy ? subFont : monoRegFont;
+                ctx.fillText(r3Txt, x + padX, row3Y);
+              }
+            }
+
+            const meterY = y + Math.round((nh * 77) / 114);
+            const trackW = Math.max(8, nw - padX * 2);
+            ctx.fillStyle = 'rgba(255,255,255,0.13)';
+            ctx.fillRect(x + padX, meterY, trackW, 4);
+            if (mf & 4) {
+              ctx.fillStyle = accent;
+              ctx.fillRect(x + padX, meterY, trackW, 4);
+            } else if (mf & 8) {
+              ctx.fillStyle = accent;
+              ctx.fillRect(x + padX, meterY, Math.max(20, Math.round(trackW * 0.36)), 4);
+            }
+
+            const footY = y + Math.round((nh * 101) / 114);
+            const rightEdge = x + nw - padX;
+            const shieldSlotW = 54;
+            if (nodeWit[i]) {
+              const wStr = nodeWit[i];
+              const isDisFail = Boolean((mf & 16) || (mf & 32));
+              if (!isDisFail) {
+                const wW = Math.max(44, Math.round(wStr.length * 7.4 + 20));
+                const wx = rightEdge - wW;
+                drawRoundRect(ctx, wx, footY - 9, wW, 18, 4);
+                ctx.fillStyle = 'rgba(24,26,42,0.85)';
+                ctx.fill();
+                ctx.strokeStyle = accent;
+                ctx.lineWidth = 1;
+                ctx.stroke();
+                ctx.fillStyle = accent;
+                ctx.font = monoFont;
+                ctx.fillText(wStr, wx + 8, footY);
+              } else {
+                const wW = wStr === 'Dissent' ? 54 : 50;
+                ctx.fillStyle = '#ff97a5';
+                ctx.font = stateFont;
+                ctx.fillText(wStr, rightEdge - wW + 8, footY);
+              }
+            }
+            if (nodeGen[i]) {
+              const gW = Math.max(26, Math.round(nodeGen[i].length * 7.4 + 12));
+              const gx = rightEdge - shieldSlotW - 6 - gW;
+              const isRec = sc === 11;
+              const isInp = sc === 10;
+              const isErr = sc === 5 || Boolean(mf & 16);
+              drawRoundRect(ctx, gx, footY - 9, gW, 18, 4);
+              ctx.fillStyle = isRec ? 'rgba(49,246,225,0.16)' : isInp ? 'rgba(255,149,81,0.16)' : isErr ? 'rgba(255,83,109,0.16)' : '#161d2c';
+              ctx.fill();
+              ctx.strokeStyle = isRec ? '#31f6e1' : isInp ? '#ff9551' : isErr ? '#ff536d' : '#4a5570';
+              ctx.lineWidth = 1;
+              ctx.stroke();
+              ctx.fillStyle = isRec ? '#31f6e1' : isInp ? '#ff9551' : isErr ? '#ff97a5' : '#c9d2e4';
+              ctx.font = monoFont;
+              ctx.fillText(nodeGen[i], gx + 6, footY);
+            }
+            if (nodeElapsed[i]) {
+              const eStr = clipLabel(nodeElapsed[i], Math.max(24, avail - shieldSlotW - 40), 7.5);
+              if (eStr) {
+                ctx.fillStyle = mutedFg;
+                ctx.font = monoRegFont;
+                ctx.fillText(eStr, x + padX, footY);
+              }
+            }
+          } else {
+            const padX = kindCode === 2 ? 16 : 12;
+            const avail = nw - padX * 2;
+            const title = clipLabel(nodeTitles[i], avail, 7.6);
+            if (title) {
+              ctx.fillStyle = inkFg;
+              ctx.font = titleFont;
+              const tyPos = (!isProxy && nh >= 48 && nodeSubs[i]) ? (y + Math.min(26, nh * 0.36)) : (y + nh * 0.5);
+              ctx.fillText(title, x + padX, tyPos);
+            }
+            if (!isProxy && nh >= 48 && nodeSubs[i]) {
+              const sub = clipLabel(nodeSubs[i], avail, 6.8);
+              if (sub) {
+                ctx.fillStyle = mutedFg;
+                ctx.font = subFont;
+                ctx.fillText(sub, x + padX, y + Math.min(46, nh * 0.68));
+              }
             }
           }
         }

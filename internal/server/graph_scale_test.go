@@ -1158,6 +1158,42 @@ N.graph.computeLayout = function (...args) {
     sc.render({ width: 1000, height: 600, k: 1, tx: 0, ty: 0 });
     assert(rects.find((r) => r.x === 10 && r.y === 12 && r.w === 3)?.fill === '#42ffc0', 'sealed -> ok');
     assert(rects.find((r) => r.x === 260 && r.y === 72 && r.w === 3)?.fill === '#df95ff', 'pending -> sealed');
+    rects.length = 0; strokes.length = 0;
+    const texts = [];
+    recCtx.fillText = (text, x, y) => { texts.push({ text: String(text), x, y, font: recCtx.font, fill: recCtx.fillStyle }); };
+    const s2Nodes = [
+      {
+        key: 'task:s2_ok', kind: 'task', id: 's2_ok', title: 'Ship M10', label: 'Ship M10',
+        status: 'reported', bucket: 'waiting', dense: true, shape: 'rect',
+        activityText: 'In review', assigneeLabel: '@w1', whyText: '', durationLabel: '2m10s',
+        genNum: 2, genLabel: 'g2', isRetry: true, hostTag: 'west-1',
+        witnessPips: [{ name: 'v1', state: 'approve' }, { name: 'v2', state: 'pending' }],
+      },
+      {
+        key: 'task:s2_why', kind: 'task', id: 's2_why', title: 'Fix test', label: 'Fix test',
+        status: 'rejected', bucket: 'failed', dense: true, shape: 'rect',
+        activityText: 'Failed', assigneeLabel: '@w2', whyText: 'Witness dissent', durationLabel: '45s',
+        genNum: 2, genLabel: 'g2', isRetry: true, hostTag: 'west-2',
+        witnessPips: [{ name: 'v1', state: 'dissent' }],
+      },
+    ];
+    const s2Pos = new Map([
+      ['task:s2_ok', { x: 10, y: 10, w: 220, h: 114 }],
+      ['task:s2_why', { x: 250, y: 10, w: 220, h: 114 }],
+    ]);
+    sc.setScene({ nodes: s2Nodes, pos: s2Pos, edges: [] });
+    sc.render({ width: 1000, height: 600, k: 1, tx: 0, ty: 0 });
+    assert(rects.some((r) => r.x === 13 && r.y === 95 && r.w === 215 && r.h === 27), 'Canvas2D renders Stage 2 shelf on 114px card');
+    assert(rects.some((r) => r.x === 11 && r.y === 95 && r.w === 218 && r.h === 1), 'Canvas2D renders shelf divider on 114px card');
+    assert(rects.some((r) => r.x === 24 && r.y === 87 && r.w === 192 && r.h === 4), 'Canvas2D renders 4px meter track on 114px card');
+    assert(texts.some((t) => t.text === '@w1' && /mono/i.test(t.font)), 'Canvas2D draws @worker in mono');
+    assert(texts.some((t) => t.text === '☁ west-1' && /mono/i.test(t.font)), 'Canvas2D draws remote host pill in mono');
+    assert(texts.some((t) => t.text === '2m10s' && /mono/i.test(t.font)), 'Canvas2D draws elapsed in mono');
+    assert(texts.some((t) => t.text === 'g2' && /mono/i.test(t.font)), 'Canvas2D draws attempt pill in mono');
+    assert(texts.some((t) => t.text === '1/2' && /mono/i.test(t.font)), 'Canvas2D draws witness shield count in mono');
+    assert(texts.some((t) => t.text === '↳ Witness dissent' && !/mono/i.test(t.font)), 'Canvas2D draws why-line in sans');
+    assert(!texts.some((t) => t.text.includes('west-2')), 'Canvas2D hides host pill when why-line is shown');
+    assert(texts.some((t) => t.text === 'Dissent' && !/mono/i.test(t.font)), 'Canvas2D draws Dissent shield in sans');
     sc.destroy();
   }
 }

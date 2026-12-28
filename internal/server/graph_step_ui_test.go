@@ -39,20 +39,24 @@ const step = id => svgEl.querySelector('[data-node-key="task:' + id + '"]');
 render();
 const card = step('t1_api');
 assert(card.querySelector('.node-title').textContent === 'Build the API', 'short work summary keeps the original task key');
-assert(card.querySelector('.node-sub').style.display === 'none' && card.querySelector('.node-sub').textContent === '', 'dense task card drops redundant row-2 subtitle');
-assert(card.querySelector('.node-glyph').style.display === 'none', 'dense task card hides row-2 glyph in favor of footer status dot');
+assert(card.querySelector('.node-sub').style.display !== 'none' && card.querySelector('.node-sub').textContent === 'Running', 'dense task card shows plain Running state on row 2');
+assert(card.querySelector('.node-glyph').style.display === 'none', 'dense task card hides row-2 glyph in favor of row-2 state dot');
 assert(card.querySelector('.node-activity-dot') !== null && card.querySelector('.node-activity-dot').getAttribute('fill') === '#c097ff', 'running task shows Aurora violet activity dot');
 assert(card.querySelector('.node-activity-halo').classList.contains('is-pulsing'), 'running task pulses activity halo');
+assert(card.querySelector('.node-meter-track') !== null && card.querySelector('.node-meter-fill').classList.contains('is-indeterminate'), 'running task shows indeterminate 4px execution meter');
+assert(card.querySelector('.node-shelf') !== null && card.querySelector('.node-footer-line').style.display !== 'none', 'dense task card renders permanent darker shelf');
+assert(card.querySelector('.node-worker-text').textContent === '@builder' && !card.querySelector('.node-worker-text').classList.contains('is-why'), 'row 3 shows monospace @worker when healthy');
 const pill = card.querySelector('.node-model-pill');
 assert(pill.children.length > 0 && card.getAttribute('data-has-model-badge') === 'true', 'model artwork is still mounted');
 assert(pill.querySelector('.node-provider-chit')?.getAttribute('data-provider') === 'claude', 'Claude orbital corner pip mounted');
 assert(pill.querySelector('.node-model-hit') !== null, 'model pill mounts transparent hover hit rect');
 assert(card.querySelector('.node-hop').getAttribute('data-hop-conv') === 'chat', 'card still links to the model conversation');
-assert(card.querySelector('.node-footer-tok').textContent === 'Editing api.go…', 'footer left shows live activity step instead of duplicated model label');
-assert(card.querySelector('.node-footer-meta').textContent.includes('@builder'), 'footer right carries @worker');
+assert(!card.querySelector('.node-sub').textContent.includes('Editing api.go') && !card.querySelector('.node-footer-tok').textContent.includes('Editing api.go'), 'live step chatter moved out of card rows');
+assert(card.querySelector('.node-footer-tok').textContent === '' && card.querySelector('.node-footer-meta').textContent === '', 'shelf elapsed stays blank without timestamps and omits duplicated @worker');
 assert(card.getAttribute('aria-label').includes('Active · @builder, Claude Opus (High)'), 'accessible state, worker and model');
 assert(step('t2_test_api').querySelector('.node-title').textContent === 'Test API', 'long instructions stay in the tooltip');
-assert(step('t2_test_api').querySelector('.node-footer-tok').textContent === 'Waiting on deps', 'unassigned waiting task shows state-aware footer label');
+assert(step('t2_test_api').querySelector('.node-sub').textContent === 'Queued', 'unassigned waiting task shows plain Queued state word');
+assert(step('t2_test_api').querySelector('.node-meter-fill').classList.contains('is-empty'), 'queued task keeps execution meter empty');
 assert(step('t2_test_api').querySelector('.node-footer-meta').textContent === '', 'no invented assignee or duplicate queued tag');
 // Provider resolution: Gemini, OpenAI, and unknown (omits chit).
 assert(step('t3_wrap').querySelector('.node-provider-chit')?.getAttribute('data-provider') === 'gemini', 'Gemini orbital corner pip mounted');
@@ -73,7 +77,8 @@ render();
 sw.tasks.t1_api.status = 'reported';
 N.state.swarmUsage = { breakdown: [{ label: '@builder', input_tokens: 123 }] };
 render();
-assert(step('t1_api').querySelector('.node-footer-tok').textContent === 'In review', 'status updates footer activity label');
+assert(step('t1_api').querySelector('.node-sub').textContent === 'In review', 'status updates plain row-2 state word');
+assert(step('t1_api').querySelector('.node-meter-fill').classList.contains('is-full'), 'reported task shows full 4px execution meter');
 assert(step('t1_api').querySelector('.node-activity-dot').getAttribute('fill') === '#ffcf4b', 'waiting/review task shows gold review dot');
 assert(!step('t1_api').querySelector('.node-activity-halo').classList.contains('is-pulsing'), 'waiting/review dot is static');
 // Hovering .node-model-pill reveals progressive tooltip with model, effort, tokens, quota, and Open chat action.
@@ -103,10 +108,103 @@ tipEl.dispatchEvent({
 });
 assert(opened.length === 1 && opened[0] === 'chat', 'clicking tooltip Open chat opens worker conversation');
 assert(tipEl.getAttribute('data-open') === 'false', 'tooltip closes after opening chat');
-// Pending attention surfaces Needs approval.
+// Active task with pending permission surfaces Needs approval.
+sw.tasks.t1_api.status = 'active';
 sw.attention = [{ kind: 'pending_permission', pending: true, member_name: 'builder' }];
 render();
-assert(step('t1_api').querySelector('.node-footer-tok').textContent === 'Needs approval', 'attention shows Needs approval in footer');
+assert(step('t1_api').querySelector('.node-sub').textContent === 'Needs approval', 'attention shows Needs approval on row 2');
+// Stage 2 facts + why-line coverage:
+// 1. Remote host pill (comlink only) + shelf elapsed + fixed g2 settled attempt + witness 1/2 shield + generation vote filter.
+const bumpRender = () => { sw.board_seq = (sw.board_seq || 0) + 1; render(); };
+sw.attention = [];
+sw.members.builder.transport = 'comlink';
+sw.members.builder.comlink_peer = 'gpu-west-1.internal';
+sw.tasks.t1_api.status = 'accepted';
+sw.tasks.t1_api.generation = 2;
+sw.tasks.t1_api.claimed_at = '2026-12-28T17:00:00Z';
+sw.tasks.t1_api.resolved_at = '2026-12-28T17:04:12Z';
+sw.tasks.t1_api.required_witnesses = ['v1', 'v2'];
+sw.tasks.t1_api.reviews = [
+  { reviewer: 'v1', verdict: 'dissent', generation: 1 }, // stale gen 1 vote must be filtered out
+  { reviewer: 'v1', verdict: 'approve', generation: 2 },
+];
+bumpRender();
+const revCard = step('t1_api');
+assert(revCard.querySelector('.node-sub').textContent === 'Accepted', 'accepted task shows plain Accepted state');
+assert(revCard.querySelector('.node-worker-text').textContent === '@builder', 'healthy row 3 shows @worker');
+assert(revCard.querySelector('.node-host-text').textContent === '☁ gpu-west-1' && revCard.querySelector('.node-host-pill').style.display !== 'none', 'remote comlink worker shows host pill on row 3');
+assert(revCard.querySelector('.node-footer-tok').textContent === '4m12s', 'shelf left shows compact elapsed duration');
+assert(revCard.querySelector('.node-retry-text').textContent === 'g2' && revCard.getAttribute('data-bucket') === 'ok', 'settled g2 accepted card renders neutral attempt pill');
+assert(!revCard.querySelector('.node-wit-badge').classList.contains('is-dissent') && revCard.querySelector('.node-wit-text').textContent === '1/2', 'stale gen 1 dissent filtered; shield shows 1/2');
+// 2. Active dissent / failure hides host pill behind '↳ ' why-line and labels shield Dissent/Failed.
+sw.tasks.t1_api.status = 'reported';
+sw.tasks.t1_api.reviews = [{ reviewer: 'v1', verdict: 'dissent', generation: 2 }];
+bumpRender();
+assert(step('t1_api').querySelector('.node-worker-text').textContent === '↳ Witness dissent' && step('t1_api').querySelector('.node-worker-text').classList.contains('is-why'), 'dissent task shows sans ↳ Witness dissent');
+assert(step('t1_api').querySelector('.node-host-pill').style.display === 'none', 'why-line hides row-3 host pill');
+assert(step('t1_api').querySelector('.node-wit-text').textContent === 'Dissent' && step('t1_api').querySelector('.node-wit-badge').classList.contains('is-dissent'), 'dissent shield reads Dissent');
+sw.tasks.t1_api.status = 'rejected';
+sw.tasks.t1_api.reviews = [];
+sw.tasks.t1_api.resolution_reason = 'panic in /home/user/repo/foo.go\n  on line 9';
+bumpRender();
+assert(step('t1_api').querySelector('.node-sub').textContent === 'Failed', 'rejected task shows Failed state');
+assert(step('t1_api').querySelector('.node-worker-text').textContent.startsWith('↳ panic in ') && !step('t1_api').querySelector('.node-worker-text').textContent.includes('/home/user'), 'failed reason is redacted and flattened on why-line');
+assert(step('t1_api').querySelector('.node-wit-text').textContent === 'Failed' && step('t1_api').querySelector('.node-wit-badge').classList.contains('is-failed'), 'failed shield reads Failed');
+// 3. Pending dependency why-lines ('Waits on <title>', 'Waits on N tasks', 'Ready to start') and hold_reason.
+sw.tasks.t1_api.status = 'active';
+sw.tasks.t1_api.superseded_from = 't0_old';
+bumpRender();
+assert(step('t1_api').querySelector('.node-sub').textContent === 'Recovering' && step('t1_api').getAttribute('data-visual-state') === 'recovering', 'recovering task uses teal recovering visual state');
+sw.tasks.t2_test_api.depends_on = ['t1_api'];
+bumpRender();
+assert(step('t2_test_api').querySelector('.node-worker-text').textContent === '↳ Waits on Build the API', 'single unmet dep explains Waits on <title>');
+sw.tasks.t2_test_api.depends_on = ['t1_api', 't3_wrap'];
+bumpRender();
+assert(step('t2_test_api').querySelector('.node-worker-text').textContent === '↳ Waits on 2 tasks', 'multiple unmet deps explain Waits on N tasks');
+sw.tasks.t2_test_api.depends_on = [];
+N.state.activeSwarmReady = ['t2_test_api'];
+bumpRender();
+assert(step('t2_test_api').querySelector('.node-worker-text').textContent === '↳ Ready to start', 'ready unassigned task shows ↳ Ready to start');
+N.state.activeSwarmReady = [];
+sw.tasks.t2_test_api.status = 'waiting_hold';
+sw.tasks.t2_test_api.hold_reason = 'Blocked on CI green';
+bumpRender();
+assert(step('t2_test_api').querySelector('.node-sub').textContent === 'On hold' && step('t2_test_api').querySelector('.node-worker-text').textContent === '↳ Blocked on CI green', 'held task surfaces hold_reason');
+sw.tasks.t2_test_api.detail_omitted = true;
+sw.tasks.t2_test_api.hold_reason = '';
+bumpRender();
+assert(step('t2_test_api').querySelector('.node-worker-text').textContent === '', 'DetailOmitted/missing hold_reason falls back silently');
+// 4. Shared-assignee regression: completed/failed A must NOT inherit B's scoped or unscoped attention.
+sw.tasks.t1_api.status = 'accepted';
+sw.tasks.t1_api.superseded_from = '';
+sw.tasks.t1_api.reviews = [{ reviewer: 'v1', verdict: 'approve', generation: 2 }];
+sw.tasks.t4_followup = { name: 't4_followup', purpose: 'Deploy canary', status: 'active', assignee: 'builder' };
+sw.task_order = ['t1_api', 't2_test_api', 't3_wrap', 't4_followup'];
+sw.attention = [{ id: 'q-b', kind: 'pending_question', pending: true, member_name: 'builder', task_name: 't4_followup', summary: 'Deploy to canary?' }];
+bumpRender();
+assert(step('t1_api').querySelector('.node-sub').textContent === 'Accepted', 'accepted task A stays Accepted when shared assignee asks on B');
+assert(step('t1_api').querySelector('.node-worker-text').textContent === '@builder' && !step('t1_api').querySelector('.node-worker-text').classList.contains('is-why'), 'accepted task A keeps @worker instead of B question');
+assert(step('t1_api').getAttribute('data-visual-state') !== 'needs_input', 'accepted task A does not get needs_input visual state');
+assert(step('t4_followup').querySelector('.node-sub').textContent === 'Needs input' && step('t4_followup').getAttribute('data-visual-state') === 'needs_input', 'active task B gets Needs input');
+assert(step('t4_followup').querySelector('.node-worker-text').textContent === '↳ Deploy to canary?', 'active task B shows scoped question summary');
+// Scoped attention on B also leaves failed A showing A's own failure reason, and unscoped member fallback targets live B only.
+sw.tasks.t1_api.status = 'rejected';
+sw.tasks.t1_api.resolution_reason = 'unit test failed';
+sw.tasks.t1_api.reviews = [];
+bumpRender();
+assert(step('t1_api').querySelector('.node-sub').textContent === 'Failed' && step('t1_api').querySelector('.node-worker-text').textContent === '↳ unit test failed', 'failed task A retains own failure reason instead of B question');
+sw.tasks.t1_api.status = 'accepted';
+sw.tasks.t1_api.resolution_reason = '';
+sw.attention = [{ id: 'q-unscoped', kind: 'pending_question', pending: true, member_name: 'builder', summary: 'Confirm rollback plan?' }];
+bumpRender();
+assert(step('t1_api').querySelector('.node-worker-text').textContent === '@builder' && step('t1_api').getAttribute('data-visual-state') !== 'needs_input', 'unscoped attention skips settled task A');
+assert(step('t4_followup').querySelector('.node-worker-text').textContent === '↳ Confirm rollback plan?' && step('t4_followup').getAttribute('data-visual-state') === 'needs_input', 'unscoped attention targets live active task B');
+sw.attention = [];
+sw.task_order = ['t1_api', 't2_test_api', 't3_wrap'];
+delete sw.tasks.t4_followup;
+delete sw.members.builder.transport;
+delete sw.members.builder.comlink_peer;
+N.state.activeSwarmReady = undefined;
 sw.tasks = {}; sw.task_order = []; sw.title = 'Plan the launch';
 render();
 assert(svgEl.querySelector('[data-node-key="goal:plan"]').querySelector('.node-title').textContent === sw.title, 'real goal appears while planning');

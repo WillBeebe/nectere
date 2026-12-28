@@ -234,6 +234,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		"--text-xs:12px;", "--text-lg:", "tabular-nums", ":focus-visible", "prefers-reduced-motion", "color-mix(",
 		".workspace-split", ".g-dock", ".dock-stack-layer", ".dock-drawer-bg", ".node-token", ".g-node.is-dense",
 		".node-model-pill", ".node-model-bg", ".node-host-bg", ".node-wit-pip", ".node-footer-line", ".node-footer-gen.is-retry",
+		".node-shelf", ".node-meter-track", ".node-meter-fill", ".node-worker-text",
 		".dock-chevron", ".dock-task.is-dense", `[data-model-tone="h"]`, `[data-model-tone="ne"]`, `[data-model-tone="ti"]`,
 		`[data-model-tone="kr"]`, `[data-model-tone="xe"]`, `[data-model-tone="pro"]`, `[data-model-tone="flash"]`,
 		"#f43f5e", "#ff5722", "#60a5fa", "#34d399", "#818cf8", ".gyro-atom-canvas", ".el-badge.is-gyro",

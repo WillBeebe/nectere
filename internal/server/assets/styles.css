@@ -48,6 +48,7 @@
   --input-hue: #ff9551;
   --recover-hue: #31f6e1;
   --dock-ball-dx: 10px;
+  --meter-travel: 96px;
   --surface-bg: var(--fb-bg);
   --surface-content: var(--fb-content);
   --surface-card: var(--fb-card);
@@ -214,7 +215,7 @@ body {
 .tnum {
   font-variant-numeric: tabular-nums;
 }
-.mono, .output-pre, .node-model-text, .dock-task-model-text, .node-host-text, .dock-task-tok.is-host {
+.mono, .output-pre, .node-model-text, .dock-task-model-text, .node-host-text, .dock-task-tok.is-host, .node-worker-text:not(.is-why), .g-node.is-dense[data-kind="task"] .node-footer-tok, .node-retry-text, .node-wit-badge:not(.is-dissent, .is-failed) .node-wit-text, .graph-model-tooltip .gmt-meta, .graph-model-tooltip .gmt-ver {
   font-family: var(--font-mono);
 }
 .muted-text {
@@ -309,7 +310,7 @@ body, .muted-text, .topic-title, .empty-title, .empty-hint, .q-fieldset, .q-prom
 .field, .header-actions, .banner-actions, .inspector-callout-actions, .peer-card, .peers-section, .peers-overlap-item, .peers-event, .peers-event-head, .peers-drawer-head-actions {
   gap: var(--sp-1);
 }
-.node-sub, .node-token, .node-model-text, .dock-task-model-text, .subswarm-badge-text, .dock-depth-text, .node-footer-tok, .node-footer-meta, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .dock-hdr-tok, .dock-hdr-dur, .dock-task-meta {
+.node-sub, .node-worker-text, .node-token, .node-model-text, .dock-task-model-text, .subswarm-badge-text, .dock-depth-text, .node-footer-tok, .node-footer-meta, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .dock-hdr-tok, .dock-hdr-dur, .dock-task-meta {
   font-variant-numeric: tabular-nums;
 }
 .topic-header, .details-drawer, .blocker-region, .inline-banner, .subtabs, .goal-caption, .goal-expanded, .control-row, .topbar, .disclosure-section, .disclosure-summary {
@@ -3131,7 +3132,7 @@ details.mesh-proto-details .mesh-proto-line {
   border: 1.4px solid var(--warn-fg);
   margin: 0 4px;
 }
-.edge-label-text, .g-node .node-sub, .g-node .node-token, .node-model-text, .dock-task-model-text, .node-model-symbol, .dock-task-model-symbol, .node-footer-tok, .dock-hdr-tok, .node-host-text, .dock-task-tok.is-host, .node-footer-meta, .dock-hdr-dur, .dock-task-meta, .dock-title, .dock-drawer-title, .dock-task-title, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .g-node .subswarm-badge-text, .dock-depth-text {
+.edge-label-text, .g-node .node-sub, .g-node .node-worker-text, .g-node .node-token, .node-model-text, .dock-task-model-text, .node-model-symbol, .dock-task-model-symbol, .node-footer-tok, .dock-hdr-tok, .node-host-text, .dock-task-tok.is-host, .node-footer-meta, .dock-hdr-dur, .dock-task-meta, .dock-title, .dock-drawer-title, .dock-task-title, .dock-depth, .dock-sub, .dock-folded-label, .dock-task-tok, .dock-stat, .g-node .subswarm-badge-text, .dock-depth-text {
   font-size: 12px;
 }
 .edge-label-text {
@@ -3392,7 +3393,7 @@ svg[data-hovering="true"]:not([data-selected="true"]) .g-node[data-hover="true"]
   fill: var(--ink-secondary);
 }
 .g-node[data-bucket="waiting_hold"] .node-sub, .dock-task[data-bucket="waiting_hold"] .dock-sub {
-  fill: var(--ink-muted);
+  fill: var(--hold-fg);
 }
 .g-node[data-bucket="waiting"]:where(:not([data-accord], [data-visual-state="review"])) .node-bg, .g-node.is-dense[data-bucket="waiting"]:where(:not([data-accord], [data-visual-state="review"])) .node-bg {
   fill: color-mix(in srgb, var(--surface-card) 86%, var(--surface-content));
@@ -3401,6 +3402,9 @@ svg[data-hovering="true"]:not([data-selected="true"]) .g-node[data-hover="true"]
 }
 .g-node[data-bucket="waiting"]:where(:not([data-visual-state="review"])) .node-glyph {
   color: var(--stripe-waiting);
+}
+.g-node[data-bucket="waiting"]:where(:not([data-visual-state="review"], [data-accord])) .node-sub {
+  fill: var(--waiting-fg);
 }
 .g-node[data-visual-state="review"]:where(:not([data-accord])) .node-bg, .g-node.is-dense[data-visual-state="review"]:where(:not([data-accord])) .node-bg {
   fill: color-mix(in srgb, var(--review-hue) 6%, var(--surface-card));
@@ -3459,9 +3463,15 @@ svg[data-hovering="true"]:not([data-selected="true"]) .g-node[data-hover="true"]
   fill: color-mix(in srgb, var(--stripe-warn) 5%, var(--surface-card));
   stroke: color-mix(in srgb, var(--stripe-warn) 56%, var(--line));
 }
+.g-node[data-bucket="blocked"] .node-sub {
+  fill: var(--warn-fg);
+}
 .g-node[data-bucket="failed"] .node-bg, .g-node.is-dense[data-bucket="failed"] .node-bg {
   fill: color-mix(in srgb, var(--stripe-err) 5%, var(--surface-card));
   stroke: color-mix(in srgb, var(--stripe-err) 52%, var(--line));
+}
+.g-node[data-bucket="failed"] .node-sub {
+  fill: var(--err-fg);
 }
 .g-node:is([data-bucket="ok"], [data-bucket="running"], [data-bucket="blocked"], [data-bucket="failed"]) .node-glyph {
   color: var(--bk-fg);
@@ -3479,12 +3489,54 @@ svg[data-hovering="true"]:not([data-selected="true"]) .g-node[data-hover="true"]
   filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.34));
 }
 .g-node.is-dense .node-title {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
 }
-.g-node.is-dense .node-footer-tok {
+.g-node.is-dense .node-sub {
+  font-weight: 590;
+}
+.g-node .node-worker-text {
   fill: var(--ink-secondary);
+  font-weight: 400;
+}
+.g-node .node-worker-text.is-why {
+  font-family: inherit;
+  fill: #c3ccdf;
+}
+.g-node[data-visual-state="needs_input"] .node-worker-text.is-why {
+  fill: color-mix(in srgb, var(--input-fg) 76%, #ffffff);
+}
+.g-node[data-bucket="failed"] .node-worker-text.is-why {
+  fill: color-mix(in srgb, var(--err-fg) 76%, #ffffff);
+}
+.g-node.is-dense .node-shelf {
+  fill: color-mix(in srgb, var(--surface-bg) 72%, var(--surface-card));
+  pointer-events: none;
+}
+.g-node.is-dense .node-meter-track {
+  fill: color-mix(in srgb, var(--ink-fg) 13%, transparent);
+  pointer-events: none;
+}
+.g-node.is-dense .node-meter-fill {
+  pointer-events: none;
+}
+.g-node.is-dense .node-meter-fill.is-indeterminate {
+  animation: node-meter-sweep 1.65s ease-in-out infinite alternate;
+}
+@keyframes node-meter-sweep {
+  from {
+    transform: translateX(0px);
+  }
+  to {
+    transform: translateX(var(--meter-travel));
+  }
+}
+.g-node.is-dense .node-footer-tok {
+  fill: var(--ink-muted);
   font-weight: 500;
+}
+.g-node.is-dense:not([data-kind="task"]) .node-footer-tok {
+  fill: var(--ink-secondary);
 }
 .g-node.is-dense .node-mist {
   pointer-events: none;
@@ -3608,16 +3660,37 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
   pointer-events: none;
 }
 .node-retry-bg {
-  fill: color-mix(in srgb, var(--warn-hue) 14%, var(--surface-card));
-  stroke: color-mix(in srgb, var(--warn-hue) 34%, var(--line));
+  fill: #161d2c;
+  stroke: #4a5570;
   stroke-width: 1;
 }
 .node-retry-text {
-  fill: var(--warn-fg);
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  fill: #c9d2e4;
+  font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 600;
   user-select: none;
+}
+.g-node[data-visual-state="recovering"] .node-retry-bg {
+  fill: color-mix(in srgb, var(--recover-hue) 16%, var(--surface-bg));
+  stroke: color-mix(in srgb, var(--recover-hue) 62%, var(--line));
+}
+.g-node[data-visual-state="recovering"] .node-retry-text {
+  fill: var(--recover-fg);
+}
+.g-node[data-visual-state="needs_input"] .node-retry-bg {
+  fill: color-mix(in srgb, var(--input-hue) 16%, var(--surface-bg));
+  stroke: color-mix(in srgb, var(--input-hue) 62%, var(--line));
+}
+.g-node[data-visual-state="needs_input"] .node-retry-text {
+  fill: var(--input-fg);
+}
+.g-node:is([data-bucket="failed"], :has(.node-wit-badge.is-dissent)) .node-retry-bg {
+  fill: color-mix(in srgb, var(--err-hue) 16%, var(--surface-bg));
+  stroke: color-mix(in srgb, var(--err-hue) 62%, var(--line));
+}
+.g-node:is([data-bucket="failed"], :has(.node-wit-badge.is-dissent)) .node-retry-text {
+  fill: var(--err-fg);
 }
 .node-wit-badge {
   pointer-events: none;
@@ -3637,7 +3710,7 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
 }
 .node-wit-badge.is-ok .node-wit-text {
   fill: color-mix(in srgb, var(--stripe-ok) 78%, var(--ink-fg));
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: var(--font-mono);
   font-size: var(--text-xs);
   font-weight: 600;
 }
@@ -3657,14 +3730,15 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
   font-size: var(--text-xs);
   font-weight: 600;
 }
-.node-wit-badge.is-dissent .node-wit-x {
+.node-wit-badge:is(.is-dissent, .is-failed) .node-wit-x {
   fill: none;
   stroke: color-mix(in srgb, var(--stripe-err) 76%, var(--ink-fg));
   stroke-width: 1.8;
   stroke-linecap: round;
 }
-.node-wit-badge.is-dissent .node-wit-text {
+.node-wit-badge:is(.is-dissent, .is-failed) .node-wit-text {
   fill: var(--err-fg);
+  font-family: inherit;
   font-size: var(--text-xs);
   font-weight: 600;
 }
@@ -4182,7 +4256,8 @@ html[data-plasma-boost="1"] .node-model-pill.is-gyro[data-model-tone], html[data
   stroke: var(--review-hue);
 }
 .node-footer-line {
-  stroke: color-mix(in srgb, var(--line) 72%, transparent);
+  stroke: color-mix(in srgb, var(--ink-fg) 10%, var(--line));
+  pointer-events: none;
 }
 .dock-task-line {
   stroke: color-mix(in srgb, var(--line) 68%, transparent);
@@ -4200,16 +4275,6 @@ html[data-plasma-boost="1"] .node-model-pill.is-gyro[data-model-tone], html[data
 .node-footer-gen.is-retry, .dock-task-gen.is-retry {
   fill: var(--warn-fg);
   font-weight: 600;
-}
-.g-node.is-dense .node-wit-pips, .g-node.is-dense .node-footer-line, .g-node.is-dense .node-footer-tok, .g-node.is-dense .node-footer-meta {
-  opacity: 0;
-  transition: opacity 140ms ease;
-}
-.g-node.is-dense:is(:hover, :focus-visible, .is-selected, [aria-pressed="true"], [data-hover="true"], [data-bucket="err"], [data-bucket="issue"], [data-bucket="blocked"], [data-bucket="warn"], [data-bucket="sealed"], [data-bucket="failed"], [data-accord="sealed"]) :is(.node-wit-pips, .node-footer-line, .node-footer-tok, .node-footer-meta) {
-  opacity: 1;
-}
-.g-node.is-dense:has(.node-wit-pip[data-verdict="dissent"], .node-footer-gen.is-retry) :is(.node-wit-pips, .node-footer-line, .node-footer-tok, .node-footer-meta) {
-  opacity: 1;
 }
 .g-dock {
   transition: opacity 160ms ease;
@@ -4533,8 +4598,9 @@ html[data-plasma-boost="1"] .node-model-pill.is-gyro[data-model-tone], html[data
     animation: none;
     opacity: 0.28;
   }
-  .g-node.is-dense .node-wit-pips, .g-node.is-dense .node-footer-line, .g-node.is-dense .node-footer-tok, .g-node.is-dense .node-footer-meta {
-    transition: none;
+  .g-node.is-dense .node-meter-fill.is-indeterminate {
+    animation: none;
+    opacity: 0.75;
   }
 }
 .graph-model-tooltip {
@@ -6098,7 +6164,7 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
 dialog:not([open]) *, dialog:not([open]) *::before, dialog:not([open]) *::after, .hidden *, .hidden *::before, .hidden *::after, .subtab-panel:not(.active) *, .subtab-panel:not(.active) *::before, .subtab-panel:not(.active) *::after {
   animation: none !important;
 }
-html:is([data-ui-paused="1"], [data-host-occluded="1"]) :is( .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html:is([data-ui-paused="1"], [data-host-occluded="1"]) .board-step-seg.is-work::before {
+html:is([data-ui-paused="1"], [data-host-occluded="1"]) :is( .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html:is([data-ui-paused="1"], [data-host-occluded="1"]) .board-step-seg.is-work::before {
   animation: none !important;
 }
 html:is([data-ui-paused="1"], [data-host-occluded="1"]) .glyph-spinner-arc {
@@ -6116,7 +6182,7 @@ html:is([data-ui-paused="1"], [data-host-occluded="1"]) .g-node.state-echo .node
   animation: none !important;
   opacity: 0 !important;
 }
-html[data-low-power="1"] :is( .status-dot.ok, svg.glyph.is-spinning, .glyph-spinner-arc, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html[data-low-power="1"] .board-step-seg.is-work::before {
+html[data-low-power="1"] :is( .status-dot.ok, svg.glyph.is-spinning, .glyph-spinner-arc, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html[data-low-power="1"] .board-step-seg.is-work::before {
   animation: none !important;
 }
 html[data-low-power="1"] .glyph-spinner-static {
@@ -6143,7 +6209,7 @@ html[data-low-power="1"] .prefs-slider::-moz-range-thumb {
   box-shadow: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .board-step-seg.is-work::before, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 {
+  .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .board-step-seg.is-work::before, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 {
     animation: none !important;
   }
   .glyph-spinner-arc {
