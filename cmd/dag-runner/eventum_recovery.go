@@ -24,18 +24,29 @@ func recoverSettledReviewsInto(
 	clk contract.Clock,
 	scope ev.ReviewScope,
 ) error {
+	return recoverSettledReviewsFrom(ctx, port, store, clk, scope, 0)
+}
+
+func recoverSettledReviewsFrom(
+	ctx context.Context,
+	port ev.ReviewPort,
+	store *reviewwatch.SQLiteStore,
+	clk contract.Clock,
+	scope ev.ReviewScope,
+	afterFloor uint64,
+) error {
 	cursor, ok, err := store.LoadCursor(ctx, reviewwatch.ScopeKey(scope))
 	if err != nil || !ok {
 		return err
 	}
 	target, err := ev.ParseReviewCursorSeq(cursor)
-	if err != nil || target == 0 {
+	if err != nil || target == 0 || target <= afterFloor {
 		return err
 	}
 	// The port retains at most 4096 events in pages of 128. Stop at the
 	// completed pass's high water even if more reviews arrive during recovery.
 	bySlot := map[string][]ev.ReviewEvent{}
-	var after uint64
+	after := afterFloor
 	for page := 0; page < 32 && after < target; page++ {
 		batch, err := port.ObserveReviews(ctx, scope, ev.FormatReviewCursorSeq(after))
 		if err != nil {
@@ -43,6 +54,9 @@ func recoverSettledReviewsInto(
 		}
 		if !validReviewPage(scope, after, batch) {
 			return fmt.Errorf("incomplete or unordered retained review page after cursor %d", after)
+		}
+		if pErr := probeZeroCursorRetention(ctx, port, scope, after, target, batch, nil, nil); pErr != nil {
+			return fmt.Errorf("incomplete retained review history after cursor %d: %w", after, pErr)
 		}
 		for _, e := range batch.Events {
 			if e.Seq > target {

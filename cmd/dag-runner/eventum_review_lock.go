@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	evnectere "github.com/WillBeebe/eventum/adapter/nectere"
@@ -294,12 +295,16 @@ func wrapFencedProbeHook(
 }
 
 // boundedReviewPort constrains ObserveReviews/SnapshotReviews strictly to a max source sequence
-// so Eventum WakePort page boundaries cannot fast-forward ahead of (since_seq, through_seq].
+// so Eventum WakePort page boundaries cannot fast-forward ahead of (since_seq, through_seq],
+// and fails closed on cursor expiry, missing expected sequences, or unverifiable/future snapshots.
 type boundedReviewPort struct {
-	inner      evnectere.ReviewPort
-	maxSeq     uint64
-	enforceCap bool
-	metrics    *eventumReviewMetrics
+	inner        evnectere.ReviewPort
+	swarmID      string
+	maxSeq       uint64
+	enforceCap   bool
+	expectedSeqs []uint64
+	metrics      *eventumReviewMetrics
+	gapObserved  atomic.Bool
 }
 
 func (b *boundedReviewPort) ReviewCapabilities(ctx context.Context) (evnectere.ReviewPortCapabilities, error) {
@@ -312,16 +317,44 @@ func (b *boundedReviewPort) ObserveReviews(ctx context.Context, scope evnectere.
 	}
 	resp, err := b.inner.ObserveReviews(ctx, scope, afterCursor)
 	if err != nil {
+		if isReviewGapOrBoundaryError(err) {
+			b.gapObserved.Store(true)
+		}
 		return evnectere.ObserveReviewsResponse{}, err
 	}
 	if !b.enforceCap && b.maxSeq == 0 {
 		return resp, nil
 	}
-	filtered := make([]evnectere.ReviewEvent, 0, len(resp.Events))
-	var maxObserved uint64
-	if afterSeq, pErr := evnectere.ParseReviewCursorSeq(afterCursor); pErr == nil {
-		maxObserved = afterSeq
+	afterSeq, pErr := evnectere.ParseReviewCursorSeq(afterCursor)
+	if pErr != nil {
+		b.gapObserved.Store(true)
+		return evnectere.ObserveReviewsResponse{}, &reviewCursorGapError{
+			Scope:        scope,
+			PageMaxSeq:   b.maxSeq,
+			HighWaterSeq: resp.HighWaterSeq,
+			Reason:       fmt.Sprintf("unparseable after_cursor %q: %v", afterCursor, pErr),
+		}
 	}
+	if gErr := validateObserveResponseIntegrity(scope, afterSeq, b.maxSeq, resp); gErr != nil {
+		b.gapObserved.Store(true)
+		return evnectere.ObserveReviewsResponse{}, gErr
+	}
+	if pErr := probeZeroCursorRetention(ctx, b.inner, scope, afterSeq, b.maxSeq, resp, b.metrics, nil); pErr != nil {
+		if isReviewGapOrBoundaryError(pErr) {
+			b.gapObserved.Store(true)
+		}
+		return evnectere.ObserveReviewsResponse{}, pErr
+	}
+	rawHigh := resp.HighWaterSeq
+	rawTruncated := resp.Truncated
+	origMinRetained := firstRetainedEventSeq(resp.Events)
+	checkExpected := len(b.expectedSeqs) > 0 && scopeMatchesSwarmWide(scope, b.swarmID)
+	var seenSeq map[uint64]bool
+	if checkExpected {
+		seenSeq = make(map[uint64]bool, len(resp.Events))
+	}
+	filtered := make([]evnectere.ReviewEvent, 0, len(resp.Events))
+	maxObserved := afterSeq
 	trimmed := false
 	for _, ev := range resp.Events {
 		if ev.Seq > b.maxSeq {
@@ -329,19 +362,79 @@ func (b *boundedReviewPort) ObserveReviews(ctx context.Context, scope evnectere.
 			continue
 		}
 		filtered = append(filtered, ev)
+		if checkExpected {
+			seenSeq[ev.Seq] = true
+		}
 		if ev.Seq > maxObserved {
 			maxObserved = ev.Seq
 		}
 	}
+	if checkExpected {
+		maxExpected := b.expectedSeqs[len(b.expectedSeqs)-1]
+		if !rawTruncated && maxExpected <= b.maxSeq && rawHigh < maxExpected {
+			b.gapObserved.Store(true)
+			return evnectere.ObserveReviewsResponse{}, &reviewCursorGapError{
+				Scope:          scope,
+				AfterSeq:       afterSeq,
+				PageMaxSeq:     b.maxSeq,
+				MinRetainedSeq: origMinRetained,
+				HighWaterSeq:   rawHigh,
+				Reason:         fmt.Sprintf("source high-water %d regressed below expected event seq %d", rawHigh, maxExpected),
+			}
+		}
+		coveredHigh := min(rawHigh, b.maxSeq)
+		for _, wantSeq := range b.expectedSeqs {
+			if wantSeq <= afterSeq || wantSeq > coveredHigh {
+				continue
+			}
+			if !seenSeq[wantSeq] {
+				b.gapObserved.Store(true)
+				return evnectere.ObserveReviewsResponse{}, &reviewCursorGapError{
+					Scope:          scope,
+					AfterSeq:       afterSeq,
+					PageMaxSeq:     b.maxSeq,
+					MinRetainedSeq: origMinRetained,
+					HighWaterSeq:   rawHigh,
+					Reason:         fmt.Sprintf("expected retained event seq %d missing after cursor %d", wantSeq, afterSeq),
+				}
+			}
+		}
+	}
+	if rawTruncated && !trimmed && rawHigh > b.maxSeq {
+		b.gapObserved.Store(true)
+		return evnectere.ObserveReviewsResponse{}, &reviewCursorGapError{
+			Scope:          scope,
+			AfterSeq:       afterSeq,
+			PageMaxSeq:     b.maxSeq,
+			MinRetainedSeq: origMinRetained,
+			HighWaterSeq:   rawHigh,
+			Reason:         fmt.Sprintf("truncated observe response high-water %d exceeds page max %d without reaching boundary event", rawHigh, b.maxSeq),
+		}
+	}
 	resp.Events = filtered
-	if resp.HighWaterSeq > b.maxSeq || trimmed {
-		high := min(resp.HighWaterSeq, b.maxSeq)
+	if afterSeq > b.maxSeq {
+		resp.Events = nil
+		resp.HighWaterSeq = afterSeq
+		resp.HighWaterCursor = evnectere.FormatReviewCursorSeq(afterSeq)
+		resp.Truncated = false
+		return resp, nil
+	}
+	if trimmed || (!rawTruncated && rawHigh > b.maxSeq) {
+		high := min(rawHigh, b.maxSeq)
 		if maxObserved > high && maxObserved <= b.maxSeq {
 			high = maxObserved
 		}
 		resp.HighWaterSeq = high
 		resp.HighWaterCursor = evnectere.FormatReviewCursorSeq(high)
 		resp.Truncated = false
+	} else if rawTruncated {
+		// Preserve Truncated=true when the backend batch cap cut below b.maxSeq so
+		// callers continue paginating strictly within the bounded window.
+		resp.Truncated = true
+		if maxObserved > resp.HighWaterSeq && maxObserved <= b.maxSeq {
+			resp.HighWaterSeq = maxObserved
+			resp.HighWaterCursor = evnectere.FormatReviewCursorSeq(maxObserved)
+		}
 	}
 	return resp, nil
 }
@@ -350,7 +443,77 @@ func (b *boundedReviewPort) SnapshotReviews(ctx context.Context, scope evnectere
 	if b.metrics != nil {
 		b.metrics.ReviewPortSnapshotCalls.Add(1)
 	}
-	return b.inner.SnapshotReviews(ctx, scope)
+	if (b.enforceCap || b.maxSeq > 0) && b.gapObserved.Load() {
+		return evnectere.ReviewSnapshot{}, &reviewBoundaryError{
+			Scope:  scope,
+			MaxSeq: b.maxSeq,
+			Reason: "refusing snapshot fallback after cursor gap on bounded page",
+		}
+	}
+	snap, err := b.inner.SnapshotReviews(ctx, scope)
+	if err != nil {
+		return evnectere.ReviewSnapshot{}, err
+	}
+	if !b.enforceCap && b.maxSeq == 0 {
+		return snap, nil
+	}
+	if b.gapObserved.Load() {
+		return evnectere.ReviewSnapshot{}, &reviewBoundaryError{
+			Scope:       scope,
+			MaxSeq:      b.maxSeq,
+			ObservedSeq: snap.HighWaterSeq,
+			Cursor:      snap.HighWaterCursor,
+			Reason:      "refusing snapshot fallback after cursor gap on bounded page",
+		}
+	}
+	trimmedCursor := strings.TrimSpace(string(snap.HighWaterCursor))
+	if trimmedCursor == "" {
+		return evnectere.ReviewSnapshot{}, &reviewBoundaryError{
+			Scope:       scope,
+			MaxSeq:      b.maxSeq,
+			ObservedSeq: snap.HighWaterSeq,
+			Cursor:      snap.HighWaterCursor,
+			Reason:      "snapshot missing high_water_cursor; cannot verify page boundary",
+		}
+	}
+	curSeq, pErr := evnectere.ParseReviewCursorSeq(snap.HighWaterCursor)
+	if pErr != nil {
+		return evnectere.ReviewSnapshot{}, &reviewBoundaryError{
+			Scope:       scope,
+			MaxSeq:      b.maxSeq,
+			ObservedSeq: snap.HighWaterSeq,
+			Cursor:      snap.HighWaterCursor,
+			Reason:      fmt.Sprintf("unparseable snapshot high_water_cursor: %v", pErr),
+		}
+	}
+	if curSeq != snap.HighWaterSeq {
+		return evnectere.ReviewSnapshot{}, &reviewBoundaryError{
+			Scope:       scope,
+			MaxSeq:      b.maxSeq,
+			ObservedSeq: max(snap.HighWaterSeq, curSeq),
+			Cursor:      snap.HighWaterCursor,
+			Reason:      fmt.Sprintf("snapshot high_water_cursor seq %d mismatches high_water_seq %d", curSeq, snap.HighWaterSeq),
+		}
+	}
+	if snap.HighWaterSeq > b.maxSeq || curSeq > b.maxSeq {
+		return evnectere.ReviewSnapshot{}, &reviewBoundaryError{
+			Scope:       scope,
+			MaxSeq:      b.maxSeq,
+			ObservedSeq: max(snap.HighWaterSeq, curSeq),
+			Cursor:      snap.HighWaterCursor,
+			Reason:      fmt.Sprintf("snapshot high-water seq %d exceeds page max seq %d", max(snap.HighWaterSeq, curSeq), b.maxSeq),
+		}
+	}
+	if b.enforceCap && snap.HighWaterSeq == 0 && (len(snap.Slots) > 0 || len(snap.Jobs) > 0) {
+		return evnectere.ReviewSnapshot{}, &reviewBoundaryError{
+			Scope:       scope,
+			MaxSeq:      b.maxSeq,
+			ObservedSeq: snap.HighWaterSeq,
+			Cursor:      snap.HighWaterCursor,
+			Reason:      "snapshot contains slots or jobs at sequence 0; cannot verify page boundary",
+		}
+	}
+	return snap, nil
 }
 
 func (b *boundedReviewPort) RepairPendingSlot(ctx context.Context, req evnectere.RepairPendingSlotRequest) (evnectere.RepairPendingSlotResult, error) {

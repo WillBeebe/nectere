@@ -96,6 +96,8 @@ type eventumReviewParityReport struct {
 	LegacyAttentionRows  int      `json:"legacy_attention_rows"`
 	ShadowAttentionRows  int      `json:"shadow_attention_rows"`
 	ShadowActuatorCalls  int64    `json:"shadow_actuator_calls"`
+	BlockedGap           bool     `json:"blocked_gap,omitempty"`
+	BlockedGapReason     string   `json:"blocked_gap_reason,omitempty"`
 	Mismatches           []string `json:"mismatches,omitempty"`
 }
 
@@ -215,14 +217,32 @@ func CompareReviewStores(
 
 	if port != nil {
 		batch, bErr := port.ObserveReviews(ctx, scope, evnectere.FormatReviewCursorSeq(0))
-		if bErr == nil {
+		if bErr != nil {
+			rep.BlockedGap = isReviewGapOrBoundaryError(bErr)
+			rep.BlockedGapReason = bErr.Error()
+			rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("retained review observe failed: %v", bErr))
+		} else if batch.GapDetected || batch.CursorExpired {
+			rep.BlockedGap = true
+			rep.BlockedGapReason = nonEmptyGapReason(batch)
 			rep.RetainedHighWaterSeq = batch.HighWaterSeq
-			legSeq, _ := evnectere.ParseReviewCursorSeq(legCur)
-			shdSeq, _ := evnectere.ParseReviewCursorSeq(shdCur)
-			if legSeq != batch.HighWaterSeq {
+			rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("retained review stream gap/expiry: %s (high_water_seq=%d)", rep.BlockedGapReason, batch.HighWaterSeq))
+		} else if pErr := probeZeroCursorRetention(ctx, port, scope, 0, batch.HighWaterSeq, batch, nil, nil); pErr != nil {
+			rep.BlockedGap = isReviewGapOrBoundaryError(pErr)
+			rep.BlockedGapReason = pErr.Error()
+			rep.RetainedHighWaterSeq = batch.HighWaterSeq
+			rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("retained review stream retention probe failed: %v", pErr))
+		} else {
+			rep.RetainedHighWaterSeq = batch.HighWaterSeq
+			legSeq, legErr := evnectere.ParseReviewCursorSeq(legCur)
+			shdSeq, shdErr := evnectere.ParseReviewCursorSeq(shdCur)
+			if legErr != nil {
+				rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("invalid legacy cursor %q: %v", legCur, legErr))
+			} else if legSeq != batch.HighWaterSeq {
 				rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("legacy cursor seq %d != retained high_water_seq %d", legSeq, batch.HighWaterSeq))
 			}
-			if shdSeq != batch.HighWaterSeq {
+			if shdErr != nil {
+				rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("invalid shadow cursor %q: %v", shdCur, shdErr))
+			} else if shdSeq != batch.HighWaterSeq {
 				rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("shadow cursor seq %d != retained high_water_seq %d", shdSeq, batch.HighWaterSeq))
 			}
 		}
@@ -664,6 +684,21 @@ func (r *eventumReviewReconciler) ReconcileShadow(ctx context.Context, swarmID s
 	}
 	outcome, err := r.shadow.bridge.ReconcileViaWakePort(ctx, swarmID)
 	if err != nil {
+		if outcome.BlockedGap != nil || isReviewGapOrBoundaryError(err) {
+			parity := eventumReviewParityReport{
+				SwarmID:          strings.TrimSpace(swarmID),
+				Matched:          false,
+				BlockedGap:       true,
+				BlockedGapReason: err.Error(),
+				Mismatches:       []string{fmt.Sprintf("shadow blocked gap: %v", err)},
+			}
+			if r.metrics != nil {
+				r.metrics.ShadowComparisons.Add(1)
+				r.metrics.ShadowDisagreements.Add(1)
+				parity.ShadowActuatorCalls = r.metrics.ShadowActuatorAttempts.Load()
+			}
+			return outcome, parity, err
+		}
 		return outcome, eventumReviewParityReport{}, err
 	}
 	scope := evnectere.ReviewScope{
@@ -1388,7 +1423,12 @@ func (r *eventumReviewReconciler) ReconcileViaScheduler(ctx context.Context, swa
 			_, vErr := r.verifyActiveScheduler(cCtx, sid, "eventum", epoch)
 			return vErr
 		})
-		if recErr := recoverSettledReviewsInto(ctx, fencedPort, r.store, r.clock, scope); recErr == nil {
+		resyncFloor, rfErr := r.wakeBridge.hostStore.GetLastGapResyncSeq(ctx, sid)
+		if rfErr != nil {
+			return outcome.Report, rfErr
+		}
+		recoverFloor := max(resyncFloor, st.HandoffSeq)
+		if recErr := recoverSettledReviewsFrom(ctx, fencedPort, r.store, r.clock, scope, recoverFloor); recErr == nil {
 			r.recovered[scope.SwarmID] = true
 		} else {
 			return outcome.Report, recErr

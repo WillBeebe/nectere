@@ -115,6 +115,9 @@ type eventumReviewMetrics struct {
 	AckDuplicates             atomic.Int64
 	AckRetries                atomic.Int64
 	BlockedRecords            atomic.Int64
+	BlockedGapDetections      atomic.Int64
+	BlockedGapReplays         atomic.Int64
+	BlockedGapResyncs         atomic.Int64
 	ReviewPortObserveCalls    atomic.Int64
 	ReviewPortSnapshotCalls   atomic.Int64
 	ReviewPortLookupCalls     atomic.Int64
@@ -150,6 +153,9 @@ type eventumReviewMetricsSnapshot struct {
 	AckDuplicates             int64 `json:"ack_duplicates"`
 	AckRetries                int64 `json:"ack_retries"`
 	BlockedRecords            int64 `json:"blocked_records"`
+	BlockedGapDetections      int64 `json:"blocked_gap_detections"`
+	BlockedGapReplays         int64 `json:"blocked_gap_replays"`
+	BlockedGapResyncs         int64 `json:"blocked_gap_resyncs"`
 	ReviewPortObserveCalls    int64 `json:"review_port_observe_calls"`
 	ReviewPortSnapshotCalls   int64 `json:"review_port_snapshot_calls"`
 	ReviewPortLookupCalls     int64 `json:"review_port_lookup_calls"`
@@ -189,6 +195,9 @@ func (m *eventumReviewMetrics) Snapshot() eventumReviewMetricsSnapshot {
 		AckDuplicates:             m.AckDuplicates.Load(),
 		AckRetries:                m.AckRetries.Load(),
 		BlockedRecords:            m.BlockedRecords.Load(),
+		BlockedGapDetections:      m.BlockedGapDetections.Load(),
+		BlockedGapReplays:         m.BlockedGapReplays.Load(),
+		BlockedGapResyncs:         m.BlockedGapResyncs.Load(),
 		ReviewPortObserveCalls:    m.ReviewPortObserveCalls.Load(),
 		ReviewPortSnapshotCalls:   m.ReviewPortSnapshotCalls.Load(),
 		ReviewPortLookupCalls:     m.ReviewPortLookupCalls.Load(),
@@ -525,6 +534,7 @@ type eventumReviewConsumeOutcome struct {
 	MaxSourceSeq     uint64
 	Report           reviewwatch.ReconcileReport
 	Blocked          bool
+	BlockedGap       *eventumReviewBlockedGap
 	DrainTime        time.Duration
 }
 
@@ -903,6 +913,11 @@ func (b *eventumReviewWakeBridge) ingestSwarmLocked(ctx context.Context, swarmID
 	if err != nil {
 		return 0, fmt.Errorf("encode consumer scope: %w", err)
 	}
+	if gap, blocked, gErr := b.hostStore.GetBlockedGap(ctx, sid, scopeKey); gErr != nil {
+		return 0, gErr
+	} else if blocked {
+		return 0, b.blockedGapError(gap)
+	}
 	if err := b.flushPendingIngressLocked(ctx, sid, scope, ownerID, epoch); err != nil {
 		return 0, err
 	}
@@ -923,7 +938,21 @@ func (b *eventumReviewWakeBridge) ingestSwarmLocked(ctx context.Context, swarmID
 		b.metrics.ReviewPortObserveCalls.Add(1)
 		batch, err := b.port.ObserveReviews(ctx, rScope, evnectere.FormatReviewCursorSeq(afterSeq))
 		if err != nil {
+			if isReviewGapOrBoundaryError(err) {
+				return submittedCount, b.recordAndReturnBlockedGapLocked(ctx, sid, scopeKey, afterSeq, afterSeq, err, "ingress", ownerID, epoch)
+			}
 			return submittedCount, err
+		}
+		if gErr := validateObserveResponseIntegrity(rScope, afterSeq, afterSeq, batch); gErr != nil {
+			return submittedCount, b.recordAndReturnBlockedGapLocked(ctx, sid, scopeKey, afterSeq, afterSeq, gErr, "ingress", ownerID, epoch)
+		}
+		if pErr := probeZeroCursorRetention(ctx, b.port, rScope, afterSeq, afterSeq, batch, b.metrics, func(cCtx context.Context) error {
+			return b.verifyOwner(cCtx, sid, epoch)
+		}); pErr != nil {
+			if isReviewGapOrBoundaryError(pErr) {
+				return submittedCount, b.recordAndReturnBlockedGapLocked(ctx, sid, scopeKey, afterSeq, afterSeq, pErr, "ingress", ownerID, epoch)
+			}
+			return submittedCount, pErr
 		}
 		if len(batch.Events) == 0 {
 			break
@@ -1009,7 +1038,7 @@ func (b *eventumReviewWakeBridge) RecoverPendingAcks(ctx context.Context) (int, 
 	for _, sid := range swarms {
 		_, ok, err := b.retryPendingAckOnlyLocked(ctx, sid, "", 0, false, false)
 		if err != nil {
-			if errors.Is(err, errReviewSchedulerFenced) {
+			if errors.Is(err, errReviewSchedulerFenced) || errors.Is(err, errReviewGapBlocked) {
 				if firstFenced == nil {
 					firstFenced = err
 				}
@@ -1069,6 +1098,11 @@ func (b *eventumReviewWakeBridge) retryPendingAckOnlyLocked(
 			scopeKey = enc
 		}
 	}
+	if gap, blocked, gErr := b.hostStore.GetBlockedGap(ctx, swarmID, scopeKey); gErr != nil {
+		return prog, false, gErr
+	} else if blocked {
+		return prog, false, b.blockedGapError(gap)
+	}
 	// Ack-only recovery MUST NOT re-read WakePort journal pages or re-run reviewwatch.
 	b.metrics.AckRetries.Add(1)
 	ackRes, ackGen, err := b.ackScopedWithRefreshLocked(
@@ -1110,34 +1144,6 @@ func (b *eventumReviewWakeBridge) hasOpenRepairIntents(ctx context.Context, swar
 		}
 	}
 	return false, nil
-}
-
-func (b *eventumReviewWakeBridge) ensureInitialCursorForBoundedPass(ctx context.Context, reviewScope evnectere.ReviewScope, epoch uint64) error {
-	scopeKey := reviewwatch.ScopeKey(reviewScope)
-	_, hasCursor, err := b.consumerStore.LoadCursor(ctx, scopeKey)
-	if err != nil || hasCursor {
-		return err
-	}
-	if err := b.verifyOwner(ctx, reviewScope.SwarmID, epoch); err != nil {
-		return err
-	}
-	b.metrics.ReviewPortObserveCalls.Add(1)
-	probe, err := b.port.ObserveReviews(ctx, evnectere.ReviewScope{
-		SwarmID:         reviewScope.SwarmID,
-		CallerPrincipal: b.principal,
-	}, evnectere.FormatReviewCursorSeq(0))
-	if err != nil {
-		return err
-	}
-	if !probe.GapDetected && !probe.CursorExpired {
-		if err := b.verifyOwner(ctx, reviewScope.SwarmID, epoch); err != nil {
-			return err
-		}
-		// Seed sequence 0 when retained history is intact so bounded WakePort pages
-		// advance incrementally up to each page's max source sequence instead of jumping ahead.
-		return b.consumerStore.SaveCursor(ctx, scopeKey, evnectere.FormatReviewCursorSeq(0), b.clock.Now().UTC())
-	}
-	return nil
 }
 
 // ReconcileViaWakePort performs one full bounded Eventum WakePort cycle for swarmID:
@@ -1198,6 +1204,21 @@ func (b *eventumReviewWakeBridge) reconcileViaWakePortLocked(
 	consumerPort := wrapFencedReviewPort(b.consumerPort, checkOwner)
 	probeHook := wrapFencedProbeHook(b.probeHook, checkOwner)
 
+	scope := b.consumerScope(sid)
+	scopeKey, err := scope.Encode()
+	if err != nil {
+		return out, err
+	}
+	// Step 0: Fail closed while a persisted blocked gap remains unresolved for this scope.
+	if gap, blocked, gErr := b.hostStore.GetBlockedGap(ctx, sid, scopeKey); gErr != nil {
+		return out, gErr
+	} else if blocked {
+		cp := gap
+		out.Blocked = true
+		out.BlockedGap = &cp
+		return out, b.blockedGapError(gap)
+	}
+
 	// Step 1: Crash recovery after consumer commit before AcknowledgeScoped retries ack alone.
 	if recProg, acked, err := b.retryPendingAckOnlyLocked(ctx, sid, ownerID, epoch, ownerVerified, true); err != nil {
 		return out, err
@@ -1214,12 +1235,9 @@ func (b *eventumReviewWakeBridge) reconcileViaWakePortLocked(
 
 	// Step 2: Replayable discovery + exact pending fact resubmission.
 	if _, err := b.ingestSwarmLocked(ctx, sid, ownerID, epoch); err != nil {
-		return out, err
-	}
-
-	scope := b.consumerScope(sid)
-	scopeKey, err := scope.Encode()
-	if err != nil {
+		if isReviewGapOrBoundaryError(err) {
+			b.attachBlockedGapToOutcome(ctx, &out, sid, scopeKey)
+		}
 		return out, err
 	}
 	ws, _, err := b.wakePort.LookupScopedWake(ctx, scope)
@@ -1355,30 +1373,11 @@ func (b *eventumReviewWakeBridge) reconcileViaWakePortLocked(
 				}
 			}
 
+			expectedSeqs := collectSortedUniqueSourceSeqs(res.Records)
 			if maxSourceSeq > 0 || openRepairs {
-				if err := b.ensureInitialCursorForBoundedPass(ctx, reviewScope, epoch); err != nil {
-					return out, err
-				}
-				if err := b.verifyOwner(ctx, sid, epoch); err != nil {
-					return out, err
-				}
-				portForPage := &boundedReviewPort{
-					inner:      consumerPort,
-					maxSeq:     maxSourceSeq,
-					enforceCap: true,
-					metrics:    b.metrics,
-				}
-				rec, err := reviewwatch.NewReconciler(reviewwatch.Config{
-					Clock:     b.clock,
-					Store:     b.consumerStore,
-					Port:      portForPage,
-					ProbeHook: probeHook,
-				})
-				if err != nil {
-					return out, err
-				}
-				b.metrics.ConsumerRuns.Add(1)
-				rep, err := rec.ReconcileScope(ctx, reviewScope)
+				rep, err := b.runBoundedConsumerReconcileLocked(
+					ctx, &out, sid, scopeKey, reviewScope, consumerPort, probeHook, maxSourceSeq, expectedSeqs, ownerID, epoch,
+				)
 				if err != nil {
 					return out, err
 				}
@@ -1451,18 +1450,11 @@ func (b *eventumReviewWakeBridge) reconcileViaWakePortLocked(
 			return out, err
 		}
 		// Reopen with pending repair intent even when no new change facts arrived:
-		// reconcile against Nectere port so LookupRepair settles or refreshes obligations.
-		rec, err := reviewwatch.NewReconciler(reviewwatch.Config{
-			Clock:     b.clock,
-			Store:     b.consumerStore,
-			Port:      consumerPort,
-			ProbeHook: probeHook,
-		})
-		if err != nil {
-			return out, err
-		}
-		b.metrics.ConsumerRuns.Add(1)
-		rep, err := rec.ReconcileScope(ctx, reviewScope)
+		// reconcile against a bounded port so LookupRepair settles obligations without
+		// consuming uningested events past the durable boundary.
+		rep, err := b.runBoundedConsumerReconcileLocked(
+			ctx, &out, sid, scopeKey, reviewScope, consumerPort, probeHook, 0, nil, ownerID, epoch,
+		)
 		if err != nil {
 			return out, err
 		}
