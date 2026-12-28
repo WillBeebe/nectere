@@ -768,19 +768,31 @@
     if (selectSwarmsSlice(N.store.getState()).loaded) renderSwarm(false);
   }
 
+  function setGoalExpanded(next) {
+    ensureUiState();
+    const want = Boolean(next);
+    if (Boolean(view().goalExpanded) === want) {
+      if (!want) {
+        qs('sw-ov-goal-expanded')?.classList?.add?.('hidden');
+        qs('sw-ov-goal')?.setAttribute?.('aria-expanded', 'false');
+        N.ui?.syncNoticeSlot?.();
+      }
+      return;
+    }
+    if (want) N.ui?.closeAllPopovers?.('sw-ov-goal-expanded');
+    if (hasStore()) {
+      dispatch(N.actions.uiUpdated({ goalExpanded: want }));
+      if (!isStoreSubscribed() && view().activeSwarm) syncGoalCaption(view().activeSwarm);
+    } else {
+      C.S.goalExpanded = want;
+      if (C.S.activeSwarm) syncGoalCaption(C.S.activeSwarm);
+    }
+  }
+
   function bindSwarmEvents() {
     ensureUiState();
     bindVisibilityRefresh?.();
-    const toggleGoal = () => {
-      const next = !view().goalExpanded;
-      if (hasStore()) {
-        dispatch(N.actions.uiUpdated({ goalExpanded: next }));
-        if (!isStoreSubscribed() && view().activeSwarm) syncGoalCaption(view().activeSwarm);
-      } else {
-        C.S.goalExpanded = next;
-        if (C.S.activeSwarm) syncGoalCaption(C.S.activeSwarm);
-      }
-    };
+    const toggleGoal = () => setGoalExpanded(!view().goalExpanded);
     const onPrune = () => {
       N.ui.closeAllPopovers();
       const sw = view().activeSwarm;
@@ -968,7 +980,7 @@
         members: renderSwarmMembers,
       })[name]?.();
     },
-    closeInspector: closeSwarmInspector, openWorkspacePeersDrawer, toggleWorkspacePeersDrawer, closeWorkspacePeersDrawer,
+    closeInspector: closeSwarmInspector, closeGoalExpanded: () => setGoalExpanded(false), openWorkspacePeersDrawer, toggleWorkspacePeersDrawer, closeWorkspacePeersDrawer,
     effectiveTaskBucket, computeSwarmLineage,
     computeEffectiveProgress, isGhostStatus, summarizeSwarmSwitcher, resolveSwitcherTaskBuckets,
     renderDetailInspector: renderSwarmDetailInspector, renderBoardHeaderBar, renderChrome: renderSwarmChrome,

@@ -178,35 +178,43 @@ rule ".qi-check"
 end
 
 rule ".qi-banner"
+  display = "flex"
+  align_items = "center"
+  gap = "var(--sp-2)"
   padding = "var(--sp-2) var(--sp-3)"
   border_radius = "var(--radius-md)"
   font_size = "var(--text-sm)"
   border = "1px solid var(--info-border)"
-  background = "var(--info-tint)"
+  border_left = "3px solid var(--accent-primary)"
+  background = "var(--info-solid)"
   color = "var(--info-fg)"
 end
 
 rule ".qi-banner.is-info"
-  background = "var(--info-tint)"
+  background = "var(--info-solid)"
   border_color = "var(--info-border)"
+  border_left_color = "var(--accent-primary)"
   color = "var(--info-fg)"
 end
 
 rule ".qi-banner.is-warn"
-  background = "var(--warn-tint)"
+  background = "var(--warn-solid)"
   border_color = "var(--warn-border)"
+  border_left_color = "var(--warn-hue)"
   color = "var(--warn-fg)"
 end
 
 rule ".qi-banner.is-err"
-  background = "var(--err-tint)"
+  background = "var(--err-solid)"
   border_color = "var(--err-border)"
-  color = "var(--err-fg)"
+  border_left_color = "var(--err-hue)"
+  color = "var(--err-solid-fg)"
 end
 
 rule ".qi-banner.is-ok"
-  background = "var(--ok-tint)"
+  background = "var(--ok-solid)"
   border_color = "var(--ok-border)"
+  border_left_color = "var(--ok-hue)"
   color = "var(--ok-fg)"
 end
 
@@ -254,6 +262,7 @@ rule ".qi-card"
   position = "relative"
   display = "flex"
   flex_direction = "column"
+  align_items = "stretch"
   gap = "var(--sp-2)"
   padding = "var(--sp-3)"
   padding_left = "calc(var(--sp-3) + 4px)"
@@ -274,23 +283,33 @@ rule ".qi-card::before"
 end
 
 rule ".qi-card.is-unresolved"
-  token qi_stripe = "var(--stripe-warn)"
+  token qi_stripe = "var(--input-hue)"
+  background = "var(--input-solid)"
+  border_color = "var(--input-border)"
 end
 
 rule ".qi-card.is-answered"
   token qi_stripe = "var(--stripe-ok)"
+  background = "var(--ok-solid)"
+  border_color = "var(--ok-border)"
 end
 
 rule ".qi-card.is-dismissed"
   token qi_stripe = "var(--stripe-muted)"
+  background = "var(--surface-secondary)"
+  border_color = "var(--line)"
 end
 
 rule ".qi-card.is-blocked"
   token qi_stripe = "var(--stripe-err)"
+  background = "var(--err-solid)"
+  border_color = "var(--err-border)"
 end
 
 rule ".qi-card.is-waiting"
   token qi_stripe = "var(--stripe-waiting)"
+  background = "var(--waiting-solid)"
+  border_color = "var(--waiting-border)"
 end
 
 rule ".qi-card-top"

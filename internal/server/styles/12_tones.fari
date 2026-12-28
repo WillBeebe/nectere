@@ -36,26 +36,51 @@ rule ".btn-ok-soft:hover:not(:disabled)"
 end
 
 rule ".inline-banner.err"
+  border_color = "var(--err-border)"
   border_left_color = "var(--err-hue)"
-  background = "var(--err-tint)"
-  color = "var(--err-fg)"
+  background = "var(--err-solid)"
+  color = "var(--err-solid-fg)"
+end
+
+rule ".inline-banner.input"
+  border_color = "var(--input-border)"
+  border_left_color = "var(--input-hue)"
+  background = "var(--input-solid)"
+  color = "var(--input-fg)"
+end
+
+rule ".inline-banner.recover"
+  border_color = "var(--recover-border)"
+  border_left_color = "var(--recover-hue)"
+  background = "var(--recover-solid)"
+  color = "var(--ink-fg)"
+end
+
+rule ".inline-banner.review"
+  border_color = "var(--review-border)"
+  border_left_color = "var(--review-hue)"
+  background = "var(--review-solid)"
+  color = "var(--review-fg)"
 end
 
 rule ".inline-banner.warn, .inspector-callout.warn"
+  border_color = "var(--warn-border)"
   border_left_color = "var(--warn-hue)"
-  background = "var(--warn-tint)"
+  background = "var(--warn-solid)"
   color = "var(--warn-fg)"
 end
 
 rule ".inline-banner.info"
+  border_color = "var(--info-border)"
   border_left_color = "var(--accent-primary)"
-  background = "var(--info-tint)"
+  background = "var(--info-solid)"
   color = "var(--info-fg)"
 end
 
 rule ".inline-banner.ok"
+  border_color = "var(--ok-border)"
   border_left_color = "var(--ok-hue)"
-  background = "var(--ok-tint)"
+  background = "var(--ok-solid)"
   color = "var(--ok-fg)"
 end
 

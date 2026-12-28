@@ -331,6 +331,59 @@
     }
   }
 
+  var QI_GLYPHS = {
+    err: ['g-err', 'tone-err'],
+    warn: ['g-warn', 'tone-warn'],
+    ok: ['g-ok', 'tone-ok'],
+    input: ['g-input', 'tone-input'],
+    waiting: ['g-waiting', 'tone-waiting'],
+    info: ['g-info', 'tone-info'],
+    muted: ['g-info', 'tone-muted'],
+  };
+
+  function qiCalloutTone(tone) {
+    if (tone === 'is-err') return 'err';
+    if (tone === 'is-warn') return 'warn';
+    if (tone === 'is-ok') return 'ok';
+    return 'info';
+  }
+
+  function qiCardToneKey(status) {
+    var stripe = cardStripeClass(status);
+    if (stripe === 'is-unresolved') return 'input';
+    if (stripe === 'is-blocked') return 'err';
+    if (stripe === 'is-answered') return 'ok';
+    if (stripe === 'is-waiting') return 'waiting';
+    var stTone = statusTone(status);
+    if (stTone === 'is-warn') return 'warn';
+    if (stTone === 'is-ok') return 'ok';
+    if (stTone === 'is-err') return 'err';
+    return 'muted';
+  }
+
+  function qiCardCalloutTone(status) {
+    return 'callout-' + qiCardToneKey(status);
+  }
+
+  function createCalloutGlyph(tone) {
+    var g = el('span', 'callout-glyph');
+    g.setAttribute('aria-hidden', 'true');
+    if (typeof doc.createElementNS === 'function') {
+      var pair = QI_GLYPHS[tone] || QI_GLYPHS.info;
+      var svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'glyph ' + pair[1]);
+      svg.setAttribute('width', '14');
+      svg.setAttribute('height', '14');
+      svg.setAttribute('viewBox', '0 0 12 12');
+      svg.setAttribute('aria-hidden', 'true');
+      var use = doc.createElementNS('http://www.w3.org/2000/svg', 'use');
+      use.setAttribute('href', '#' + pair[0]);
+      svg.appendChild(use);
+      g.appendChild(svg);
+    }
+    return g;
+  }
+
   function renderBanner() {
     if (!els.banner) {
       return;
@@ -340,8 +393,9 @@
       els.banner.textContent = '';
       return;
     }
-    els.banner.className = 'qi-banner ' + state.banner.tone;
-    els.banner.textContent = state.banner.message;
+    var cTone = qiCalloutTone(state.banner.tone);
+    els.banner.className = 'qi-banner ' + state.banner.tone + ' callout callout-' + cTone;
+    setChildren(els.banner, [createCalloutGlyph(cTone), el('span', 'callout-body', state.banner.message)]);
   }
 
   function renderMeshBar() {
@@ -381,12 +435,13 @@
   function buildQuestionCard(q) {
     var key = questionKey(q);
     var status = String(q.status || 'unresolved');
-    var card = el('article', 'qi-card ' + cardStripeClass(status));
+    var card = el('article', 'qi-card ' + cardStripeClass(status) + ' callout ' + qiCardCalloutTone(status));
     card.setAttribute('data-question-id', String(q.question_id || ''));
     card.setAttribute('data-swarm-id', String(q.swarm_id || ''));
 
     var top = el('div', 'qi-card-top');
     var metaLeft = el('div', 'qi-meta');
+    metaLeft.appendChild(createCalloutGlyph(qiCardToneKey(status)));
     metaLeft.appendChild(el('span', 'qi-pill ' + statusTone(status), status));
     if (q.swarm_id) {
       metaLeft.appendChild(el('span', '', q.swarm_title ? (q.swarm_title + ' (' + q.swarm_id + ')') : q.swarm_id));
@@ -518,9 +573,10 @@
   function buildFollowUpCard(view) {
     var fu = (view && view.follow_up) || {};
     var status = fu.status || fu.classification || 'pending';
-    var card = el('article', 'qi-card ' + cardStripeClass(status));
+    var card = el('article', 'qi-card ' + cardStripeClass(status) + ' callout ' + qiCardCalloutTone(status));
     var top = el('div', 'qi-card-top');
     var meta = el('div', 'qi-meta');
+    meta.appendChild(createCalloutGlyph(qiCardToneKey(status)));
     meta.appendChild(el('span', 'qi-pill ' + statusTone(status), status));
     if (fu.classification && fu.classification !== status) {
       meta.appendChild(el('span', 'qi-pill ' + statusTone(fu.classification), fu.classification));
@@ -555,10 +611,12 @@
       if (!ws) {
         continue;
       }
-      var wCard = el('article', 'qi-card ' + cardStripeClass(ws.status));
+      var wStatus = ws.status || 'waiting';
+      var wCard = el('article', 'qi-card ' + cardStripeClass(wStatus) + ' callout ' + qiCardCalloutTone(wStatus));
       var wTop = el('div', 'qi-card-top');
       var wMeta = el('div', 'qi-meta');
-      wMeta.appendChild(el('span', 'qi-pill ' + statusTone(ws.status), ws.status || 'waiting'));
+      wMeta.appendChild(createCalloutGlyph(qiCardToneKey(wStatus)));
+      wMeta.appendChild(el('span', 'qi-pill ' + statusTone(wStatus), wStatus));
       wMeta.appendChild(el('strong', '', ws.swarm_id || ''));
       wTop.appendChild(wMeta);
       var wTs = formatTime(ws.updated_at);
@@ -598,9 +656,10 @@
       if (!rec) {
         continue;
       }
-      var hCard = el('article', 'qi-card ' + cardStripeClass(rec.final_status));
+      var hCard = el('article', 'qi-card ' + cardStripeClass(rec.final_status) + ' callout ' + qiCardCalloutTone(rec.final_status));
       var hTop = el('div', 'qi-card-top');
       var hMeta = el('div', 'qi-meta');
+      hMeta.appendChild(createCalloutGlyph(qiCardToneKey(rec.final_status)));
       hMeta.appendChild(el('span', 'qi-pill ' + statusTone(rec.final_status), rec.final_status || 'recorded'));
       hMeta.appendChild(el('span', '', rec.swarm_id || ''));
       if (rec.parent_swarm_id) {

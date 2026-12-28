@@ -4773,8 +4773,23 @@ globalScope["__nectereApiPolicy"] = Object.freeze({
       + (subHtml ? tag('div', 'flat-row-sub tnum', subHtml, subAttr) : (sub ? tag('div', 'flat-row-sub tnum', esc(sub), subAttr) : ''))
     )}`) + right, attrs);
   const disclosure = (summary, innerHtml, extraHtml = '') => tag('details', 'disclosure-inline', `${tag('summary', 'disclosure-link', summary)}${innerHtml}${extraHtml}`);
-  const diagCallout = (id, msgHtml, cls = '') => tag('div', `inspector-callout${cls ? ` ${cls}` : ''}`,
-    `${msgHtml}${btnHtml('btn-secondary btn-sm', `id="${id}"`, 'Ask Antigravity to diagnose')}`);
+  const CALLOUT_GLYPHS = {
+    ok: ['g-ok', 'tone-ok'], warn: ['g-warn', 'tone-warn'], err: ['g-err', 'tone-err'],
+    input: ['g-input', 'tone-input'], recover: ['g-recover', 'tone-recover'], review: ['g-waiting', 'tone-review'],
+    sealed: ['g-sealed', 'tone-sealed'], active: ['g-running', 'tone-active'], waiting: ['g-waiting', 'tone-waiting'],
+    info: ['g-info', 'tone-info'], muted: ['g-info', 'tone-muted'],
+  };
+  const calloutGlyphSvg = (tone = 'info', size = 14) => {
+    const [gid, tCls] = CALLOUT_GLYPHS[tone] || CALLOUT_GLYPHS.info;
+    return N.fmt?.glyphHtml ? N.fmt.glyphHtml(gid, tCls, size)
+      : `<svg class="glyph ${tCls}" width="${size}" height="${size}" viewBox="0 0 12 12" aria-hidden="true"><use href="#${gid}"/></svg>`;
+  };
+  const calloutGlyphHtml = (tone = 'info', size = 14) => `<span class="callout-glyph" aria-hidden="true">${calloutGlyphSvg(tone, size)}</span>`;
+  const diagCallout = (id, msgHtml, cls = '') => {
+    const tone = cls.includes('warn') ? 'warn' : (cls.includes('recovery') ? 'recover' : 'err');
+    return tag('div', `inspector-callout${cls ? ` ${cls}` : ''} callout callout-${tone}`,
+      `${calloutGlyphHtml(tone, 14)}${msgHtml}${btnHtml('btn-secondary btn-sm', `id="${id}"`, 'Ask Antigravity to diagnose')}`);
+  };
   const syncElapsed = (id, startTs, endTs) => {
     const el = N.fmt.qs(id);
     if (!el) return;
@@ -4809,7 +4824,7 @@ globalScope["__nectereApiPolicy"] = Object.freeze({
 
   N.dom = {
     svgEl, setAttrs, kvRows, tag, pill, btnHtml, optTag, hide, emptyHint, kvGrid, evRow,
-    subList, flatRow, disclosure, diagCallout, er, toggleSet, syncElapsed, delegateClick, bindActivatedRows, bindSeg,
+    subList, flatRow, disclosure, calloutGlyphSvg, calloutGlyphHtml, diagCallout, er, toggleSet, syncElapsed, delegateClick, bindActivatedRows, bindSeg,
   };
   N.api = {
     urlParams, isAuxView, initialSwarmId, initialSubTab, initialTaskName, currentConvId, isSidecarHosted, isHostOccluded,

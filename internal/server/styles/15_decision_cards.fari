@@ -63,15 +63,15 @@ rule ".dc-error-banner"
   margin_bottom = "0"
   border = "1px solid var(--err-border)"
   border_left = "3px solid var(--err-hue)"
-  background = "var(--err-tint)"
-  color = "var(--err-fg)"
+  background = "var(--err-solid)"
+  color = "var(--err-solid-fg)"
 end
 
 rule ".dc-bounded-notice"
   margin_bottom = "0"
   border = "1px solid var(--info-border)"
   border_left = "3px solid var(--accent-primary)"
-  background = "var(--info-tint)"
+  background = "var(--info-solid)"
   color = "var(--info-fg)"
 end
 

@@ -284,9 +284,38 @@
     return bar;
   }
 
+  var PI_GLYPHS = {
+    err: ['g-err', 'tone-err'],
+    warn: ['g-warn', 'tone-warn'],
+    ok: ['g-ok', 'tone-ok'],
+    input: ['g-input', 'tone-input'],
+    info: ['g-info', 'tone-info'],
+  };
+
+  function createCalloutGlyph(tone) {
+    var g = el('span', 'callout-glyph');
+    g.setAttribute('aria-hidden', 'true');
+    if (typeof doc.createElementNS === 'function') {
+      var pair = PI_GLYPHS[tone] || PI_GLYPHS.info;
+      var svg = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('class', 'glyph ' + pair[1]);
+      svg.setAttribute('width', '14');
+      svg.setAttribute('height', '14');
+      svg.setAttribute('viewBox', '0 0 12 12');
+      svg.setAttribute('aria-hidden', 'true');
+      var use = doc.createElementNS('http://www.w3.org/2000/svg', 'use');
+      use.setAttribute('href', '#' + pair[0]);
+      svg.appendChild(use);
+      g.appendChild(svg);
+    }
+    return g;
+  }
+
   function renderItem(it) {
-    var card = el('article', 'qi-card' + (it.blocked ? ' is-blocked' : ' is-unresolved'));
+    var cardTone = it.blocked ? 'err' : 'input';
+    var card = el('article', 'qi-card' + (it.blocked ? ' is-blocked' : ' is-unresolved') + ' callout callout-' + cardTone);
     var top = el('div', 'qi-card-top');
+    top.appendChild(createCalloutGlyph(cardTone));
     top.appendChild(foreign('strong', 'pi-sender', it.contact_name || it.sender_id));
     top.appendChild(el('span', 'qi-pill ' + (it.contact_verified ? 'is-ok' : 'is-err'), it.contact_verified ? 'Approved contact' : 'Not approved'));
     top.appendChild(el('span', 'qi-pill is-info', STATE_LABELS[it.state] || it.state));
@@ -342,8 +371,11 @@
       parts.push(renderToolbar());
     }
     if (state.notice) {
-      var n = el('div', 'qi-banner is-' + state.notice.tone, state.notice.text);
+      var nTone = PI_GLYPHS[state.notice.tone] ? state.notice.tone : 'info';
+      var n = el('div', 'qi-banner is-' + state.notice.tone + ' callout callout-' + nTone);
       n.setAttribute('role', 'status');
+      n.appendChild(createCalloutGlyph(nTone));
+      n.appendChild(el('span', 'callout-body', state.notice.text));
       parts.push(n);
     }
     var list = el('div', 'pi-list');

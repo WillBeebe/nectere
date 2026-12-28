@@ -123,12 +123,20 @@
       else break;
     }
     const { variant = 'info', undoLabel = '', onUndo = null, durationMs = 4600 } = opts;
+    const tone = ['ok', 'warn', 'err', 'input', 'recover', 'review', 'info', 'active', 'sealed', 'muted'].includes(variant) ? variant : 'info';
     const id = ++toastSeq;
     const el = document.createElement('div');
-    el.className = `toast ${variant}`;
+    el.className = `toast ${variant} callout callout-${tone}`;
     el.dataset.toastId = String(id);
 
+    const glyphWrap = document.createElement('span');
+    glyphWrap.className = 'callout-glyph';
+    glyphWrap.setAttribute?.('aria-hidden', 'true');
+    if (N.dom?.calloutGlyphSvg) glyphWrap.innerHTML = N.dom.calloutGlyphSvg(tone, 14);
+    el.appendChild(glyphWrap);
+
     const text = document.createElement('span');
+    text.className = 'callout-body';
     text.textContent = message;
     el.appendChild(text);
 
@@ -295,34 +303,183 @@
     return '';
   }
 
+  const NOTICE_SLOT_ITEMS = [
+    { key: 'connection', id: 'connection-banner' },
+    { key: 'input', id: 'swarm-input-bar', fallbackId: 'swarm-blockers' },
+    { key: 'failed', id: 'swarm-failed-bar' },
+    { key: 'detached', id: 'swarm-detached-bar' },
+    { key: 'lineage', id: 'swarm-lineage-bar' },
+    { key: 'goal', id: 'sw-ov-goal-bar' },
+    { key: 'caption', id: 'board-caption' },
+  ];
+  const boundNoticeControls = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+  function resolveNoticeEl(item) {
+    return qs(item.id) || (item.fallbackId ? qs(item.fallbackId) : null);
+  }
+
+  function isNoticeWanted(el) {
+    if (!el || el.isConnected === false) return false;
+    if (el.hidden || (typeof el.getAttribute === 'function' && el.getAttribute('hidden') !== null)) return false;
+    if (el.classList?.contains?.('hidden')) return false;
+    if (el.id === 'board-caption' && !String(el.textContent || '').trim()) return false;
+    return true;
+  }
+
+  function bindNoticeControls() {
+    const revBtn = qs('btn-review-input');
+    if (revBtn && boundNoticeControls && !boundNoticeControls.has(revBtn) && typeof revBtn.addEventListener === 'function') {
+      boundNoticeControls.add(revBtn);
+      revBtn.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        const panel = qs('swarm-blockers-panel');
+        setBlockersPanelOpen(Boolean(panel && panel.classList?.contains?.('hidden')), { focus: true, restoreFocus: false });
+      });
+    }
+    const closeBtn = qs('btn-close-blockers-panel');
+    if (closeBtn && boundNoticeControls && !boundNoticeControls.has(closeBtn) && typeof closeBtn.addEventListener === 'function') {
+      boundNoticeControls.add(closeBtn);
+      closeBtn.addEventListener('click', (e) => {
+        e?.stopPropagation?.();
+        setBlockersPanelOpen(false, { restoreFocus: true });
+        const ib = qs('swarm-input-bar');
+        if (ib && !ib.classList?.contains?.('hidden') && !ib.classList?.contains?.('notice-suppressed')) {
+          qs('btn-review-input')?.focus?.();
+        }
+      });
+    }
+  }
+
+  function setBlockersPanelOpen(open, opts = {}) {
+    const { focus = true, restoreFocus = true } = opts;
+    const panel = qs('swarm-blockers-panel');
+    const region = qs('swarm-blockers');
+    const hasBlockers = Boolean(region && !region.classList?.contains?.('hidden'));
+    const want = Boolean(open && hasBlockers);
+    if (!panel) {
+      if (want && region) {
+        region.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+        if (focus) region.querySelector?.('input, button')?.focus?.();
+      }
+      return false;
+    }
+    const wasOpen = !panel.classList?.contains?.('hidden');
+    if (want && !wasOpen) closeAllPopovers('swarm-blockers-panel');
+    const hadFocusInside = Boolean(
+      wasOpen && typeof document !== 'undefined' && document.activeElement
+      && (panel === document.activeElement || panel.contains?.(document.activeElement))
+    );
+    panel.classList?.toggle?.('hidden', !want);
+    const winnerKey = syncNoticeSlot();
+    if (want && focus && winnerKey === 'input') {
+      (region?.querySelector?.('input, button') || qs('btn-close-blockers-panel'))?.focus?.();
+    } else if (!want && wasOpen && restoreFocus && hadFocusInside && winnerKey === 'input') {
+      qs('btn-review-input')?.focus?.();
+    }
+    return want;
+  }
+
+  function applyNoticeSuppressed(el, suppress) {
+    el.classList?.toggle?.('notice-suppressed', suppress);
+    if (suppress) {
+      if ('inert' in el) el.inert = true;
+      el.setAttribute?.('aria-hidden', 'true');
+    } else {
+      if ('inert' in el) el.inert = false;
+      if (el.getAttribute?.('aria-hidden') === 'true') el.removeAttribute?.('aria-hidden');
+    }
+  }
+
+  function syncNoticeSlot() {
+    bindNoticeControls();
+    const slot = qs('swarm-notice-slot');
+    let winner = null;
+    for (let i = 0; i < NOTICE_SLOT_ITEMS.length; i += 1) {
+      const item = NOTICE_SLOT_ITEMS[i];
+      if (!winner && isNoticeWanted(resolveNoticeEl(item))) winner = item;
+    }
+    for (let i = 0; i < NOTICE_SLOT_ITEMS.length; i += 1) {
+      const item = NOTICE_SLOT_ITEMS[i];
+      const el = resolveNoticeEl(item);
+      if (!el) continue;
+      const wanted = isNoticeWanted(el);
+      const suppress = Boolean(wanted && winner && winner.key !== item.key);
+      applyNoticeSuppressed(el, suppress);
+      if (wanted && winner && winner.key === item.key) el.setAttribute?.('data-notice-winner', '1');
+      else el.removeAttribute?.('data-notice-winner');
+    }
+    const slotWinner = winner && winner.key !== 'connection' ? winner.key : '';
+    const bPanel = qs('swarm-blockers-panel');
+    const bBtn = qs('btn-review-input');
+    const bRegion = qs('swarm-blockers');
+    const bHas = Boolean(bRegion && !bRegion.classList?.contains?.('hidden'));
+    if (bPanel && !bHas && !bPanel.classList?.contains?.('hidden')) bPanel.classList.add('hidden');
+    const bOpen = Boolean(bPanel && bHas && !bPanel.classList?.contains?.('hidden'));
+    const bSuppress = Boolean(bOpen && slotWinner !== 'input');
+    const bVisible = Boolean(bOpen && !bSuppress);
+    if (bPanel) applyNoticeSuppressed(bPanel, bSuppress);
+    if (bBtn) {
+      bBtn.setAttribute?.('aria-expanded', String(bVisible));
+      bBtn.textContent = bVisible ? 'Hide' : (bBtn.dataset?.closedLabel || 'Review');
+    }
+    if (slot) {
+      if (slotWinner) {
+        slot.setAttribute?.('data-notice-active', slotWinner);
+        slot.removeAttribute?.('data-notice-empty');
+        slot.classList?.remove?.('hidden');
+      } else {
+        slot.removeAttribute?.('data-notice-active');
+        slot.setAttribute?.('data-notice-empty', '1');
+        slot.classList?.add?.('hidden');
+      }
+      const goalExp = qs('sw-ov-goal-expanded');
+      const expanded = Boolean(slotWinner === 'goal' && goalExp && !goalExp.classList?.contains?.('hidden'));
+      if (expanded) slot.setAttribute?.('data-notice-expanded', '1');
+      else slot.removeAttribute?.('data-notice-expanded');
+      if (bVisible || expanded) slot.setAttribute?.('data-notice-overlay', '1');
+      else slot.removeAttribute?.('data-notice-overlay');
+    }
+    return winner ? winner.key : '';
+  }
+
   function syncConnectionBanner() {
     const banner = qs('connection-banner');
     const text = qs('connection-banner-text');
     const refreshBtn = qs('btn-refresh-creds');
     const retryBtn = qs('btn-retry-connection');
-    if (!banner || !text) return;
+    if (!banner || !text) {
+      syncNoticeSlot();
+      return;
+    }
 
     const { authExpired, outageMessage } = getHealthSlice();
 
     if (authExpired) {
-      banner.className = 'inline-banner err';
-      text.textContent = 'Session credentials expired. Refresh credentials to resume live updates.';
+      const msg = 'Session credentials expired. Refresh credentials to resume live updates.';
+      banner.className = 'inline-banner err callout callout-err';
+      text.textContent = msg;
+      text.title = msg;
       refreshBtn?.classList.remove('hidden');
       retryBtn?.classList.add('hidden');
       banner.classList.remove('hidden');
+      syncNoticeSlot();
       return;
     }
     if (outageMessage) {
-      banner.className = 'inline-banner err';
+      banner.className = 'inline-banner err callout callout-err';
       text.textContent = outageMessage;
+      text.title = outageMessage;
       refreshBtn?.classList.toggle('hidden', !isCredentialErrorText(outageMessage));
       retryBtn?.classList.remove('hidden');
       banner.classList.remove('hidden');
+      syncNoticeSlot();
       return;
     }
     refreshBtn?.classList.add('hidden');
     retryBtn?.classList.add('hidden');
-    banner.className = 'inline-banner err hidden';
+    text.title = '';
+    banner.className = 'inline-banner err callout callout-err hidden';
+    syncNoticeSlot();
   }
 
   function setAuthExpired(expired) {
@@ -943,6 +1100,7 @@
   ];
 
   const isElOpen = (el) => Boolean(el && !el.classList?.contains?.('hidden'));
+  const isUnSuppressedOpen = (el) => Boolean(isElOpen(el) && !el.classList?.contains?.('notice-suppressed'));
 
   function hasOpenPopover() {
     for (const p of staticPopovers) {
@@ -950,6 +1108,8 @@
     }
     if (isElOpen(qs('swarm-peers-drawer'))) return true;
     if (isElOpen(qs('all-swarms-inbox'))) return true;
+    if (isUnSuppressedOpen(qs('swarm-blockers-panel'))) return true;
+    if (isUnSuppressedOpen(qs('sw-ov-goal-bar')) && isElOpen(qs('sw-ov-goal-expanded'))) return true;
     return Boolean(document.querySelector?.('.legend-popover:not(.hidden), .details-popover[open]'));
   }
 
@@ -995,6 +1155,22 @@
         qs('btn-inbox-toggle')?.setAttribute('aria-expanded', 'false');
       }
     }
+    if (exceptPanelId !== 'swarm-blockers-panel' && isUnSuppressedOpen(qs('swarm-blockers-panel'))) {
+      setBlockersPanelOpen(false, { restoreFocus: true });
+    }
+    if (exceptPanelId !== 'sw-ov-goal-expanded' && isUnSuppressedOpen(qs('sw-ov-goal-bar')) && isElOpen(qs('sw-ov-goal-expanded'))) {
+      const gExp = qs('sw-ov-goal-expanded');
+      const gBtn = qs('sw-ov-goal');
+      const hadGFocus = Boolean(typeof document !== 'undefined' && document.activeElement && (gExp === document.activeElement || gExp.contains?.(document.activeElement)));
+      if (typeof N.swarm?.closeGoalExpanded === 'function') {
+        N.swarm.closeGoalExpanded();
+      } else {
+        gExp.classList.add('hidden');
+        gBtn?.setAttribute?.('aria-expanded', 'false');
+        syncNoticeSlot();
+      }
+      if (hadGFocus) gBtn?.focus?.();
+    }
     document.querySelectorAll('.legend-popover').forEach((el) => {
       if (el.id !== exceptPanelId) el.classList.add('hidden');
     });
@@ -1004,6 +1180,7 @@
   }
 
   function bindPopovers(onBeforeOpen) {
+    bindNoticeControls();
     for (const p of staticPopovers) {
       qs(p.btn)?.addEventListener('click', (e) => {
         e.stopPropagation();
@@ -1043,7 +1220,7 @@
         }
       });
     }
-    const keepOpenSel = '.popover-anchor, .graph-controls, .legend-popover, .details-popover, dialog[open], #sw-outcome[open], .picker10';
+    const keepOpenSel = '.popover-anchor, .graph-controls, .legend-popover, .details-popover, dialog[open], #sw-outcome[open], .picker10, #swarm-blockers-panel, #swarm-input-bar, #sw-ov-goal-bar';
     document.addEventListener('click', (e) => {
       const target = e?.target;
       if (!target) return;
@@ -1060,7 +1237,10 @@
             node.classList?.contains?.('details-popover') ||
             node.classList?.contains?.('popover-anchor') ||
             node.classList?.contains?.('legend-popover') ||
-            node.classList?.contains?.('graph-controls')
+            node.classList?.contains?.('graph-controls') ||
+            node.id === 'swarm-blockers-panel' ||
+            node.id === 'swarm-input-bar' ||
+            node.id === 'sw-ov-goal-bar'
           )
         )) {
           return;
@@ -1112,10 +1292,10 @@
       okBtn.disabled = false;
       cancelBtn.disabled = false;
       if (c.error) {
-        errEl.textContent = N.fmt.redactPaths(c.error);
+        (qs('confirm-error-text') || errEl).textContent = N.fmt.redactPaths(c.error);
         errEl.classList.remove('hidden');
       } else {
-        errEl.textContent = '';
+        (qs('confirm-error-text') || errEl).textContent = '';
         errEl.classList.add('hidden');
       }
       activeConfirm = c.onConfirm || null;
@@ -1163,7 +1343,7 @@
           if (dlg.open) dlg.close();
         },
         setError: (msg) => {
-          errEl.textContent = N.fmt.redactPaths(msg);
+          (qs('confirm-error-text') || errEl).textContent = N.fmt.redactPaths(msg);
           errEl.classList.remove('hidden');
           okBtn.disabled = false;
           cancelBtn.disabled = false;
@@ -1285,7 +1465,7 @@
 
   const railApi = {
     RIGHT_RAIL_PANES, syncRightRail, openRightRail, closeRightRail, hasOpenRightRail, hasOpenPopover,
-    renderGraphKeyPopover,
+    renderGraphKeyPopover, syncNoticeSlot, setBlockersPanelOpen,
   };
 
   Object.assign(U, {

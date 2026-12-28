@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, elapsedBetween, formatTokens, shortModelLabel, resolveModelMeta, resolveModelBadge, providerChitSvg, hasKnownQuota, shortWorkspaceName, hasBlockingDissent, accordBucket, glyphIdForBucket, toneForBucket, pillClassForBucket, glyphHtml, compactModelTag: fmtCompactModelTag, redactPaths } = N.fmt;
   const { tag, pill, hide, emptyHint, flatRow, syncElapsed, bindActivatedRows } = N.dom || {};
   const C = N._swarmInternals;
-  const { isRemoteSwarm, swarmHostLabel, WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, resolveRootOrigin, syncGoalCaption } = C;
+  const { isRemoteSwarm, swarmHostLabel, WS_GRAPH_DEBOUNCE_MS, childFetchInFlight, renderedBranchExpanded, isGhostStatus, isGhostOrRecoveredTask, collectActionableAttention, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sameDomKey, domKeyCache, usagePayloadSig, ensureUiState, view, toggleSet, handoff, isSubTabVisible, accordVoterCount, accordWinner, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, selectSwarm, ensureGraph, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, pendingMembersSet, findTreeNode, resolveRootOrigin, syncGoalCaption } = C;
   let wsGraphReqSeq = 0;
   let wsGraphTimer = null;
 
@@ -179,7 +179,7 @@
     const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
     const strokeColor = RING_TONE_COLORS[tone] || RING_TONE_COLORS.ok;
     const c = size / 2, sw = size <= 20 ? 2.2 : 2.6, r = c - sw - 0.8, circ = 2 * Math.PI * r, off = circ * (1 - clamped / 100);
-    return `<span class="swarm-progress-ring" title="${esc(titleOverride || `${clamped}% accepted`)}"><svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">`
+    return `<span class="swarm-progress-ring" title="${esc(titleOverride || 'Swarm progress')}"><svg width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" aria-hidden="true">`
       + `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="color-mix(in srgb, var(--ink-fg) 16%, transparent)" stroke-width="${sw}"></circle>`
       + `<circle cx="${c}" cy="${c}" r="${r}" fill="none" stroke="${strokeColor}" stroke-width="${sw}" stroke-linecap="round"`
       + ` stroke-dasharray="${circ.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}" transform="rotate(-90 ${c} ${c})"></circle></svg></span>`;
@@ -908,9 +908,184 @@
     }).join('');
   }
 
+  const boundHeaderAttnEls = typeof WeakSet === 'function' ? new WeakSet() : null;
+
+  function collectRecoveringTaskNames(lineage) {
+    const names = new Set();
+    if (lineage?.supersededBy) {
+      for (const rec of lineage.supersededBy.values()) if (rec?.name) names.add(rec.name);
+    }
+    if (lineage?.bypassedBy) {
+      for (const byp of lineage.bypassedBy.values()) {
+        const recName = byp?.recoveryTask?.name || '';
+        if (recName) names.add(recName);
+      }
+    }
+    return names;
+  }
+
+  function resolveHeaderAttention(sw, prog) {
+    const isCancelled = sw.status === 'cancelled' || sw.status === 'pruned';
+    const filteredAttn = isCancelled ? [] : collectActionableAttention(sw, prog.lineage);
+    const byTask = new Map();
+    const unscopedByMember = new Map();
+    for (let i = 0; i < filteredAttn.length; i += 1) {
+      const ev = filteredAttn[i];
+      const tName = String(ev.task_name || '').trim();
+      if (tName) {
+        if (!byTask.has(tName)) byTask.set(tName, ev);
+      } else {
+        const mName = String(ev.member_name || '').trim();
+        if (mName && !unscopedByMember.has(mName)) unscopedByMember.set(mName, ev);
+      }
+    }
+    const liveRankByMember = new Map();
+    const attnIndex = { byTask, unscopedByMember, liveRankByMember };
+    const unscopedTaskByAttn = new Map();
+    if (unscopedByMember.size > 0) {
+      for (let i = 0; i < prog.allTasks.length; i += 1) {
+        const t = prog.allTasks[i];
+        const mName = t?.assignee ? String(t.assignee).trim() : '';
+        if (!mName || !unscopedByMember.has(mName)) continue;
+        const r = LIVE_ATTN_STATUS_RANK[String(t.status || '').trim().toLowerCase()] || 0;
+        if (r > (liveRankByMember.get(mName) || 0)) liveRankByMember.set(mName, r);
+      }
+      if (liveRankByMember.size > 0) {
+        for (let i = 0; i < prog.allTasks.length; i += 1) {
+          const t = prog.allTasks[i];
+          const mName = t?.assignee ? String(t.assignee).trim() : '';
+          if (!mName || !unscopedByMember.has(mName)) continue;
+          if (isGhostOrRecoveredTask(t, prog.lineage)) continue;
+          const hit = resolveTaskAttention(t, attnIndex, prog.lineage);
+          if (hit && !unscopedTaskByAttn.has(hit)) unscopedTaskByAttn.set(hit, t.name);
+        }
+      }
+    }
+    const actionable = [];
+    for (let i = 0; i < filteredAttn.length; i += 1) {
+      const ev = filteredAttn[i];
+      const explicitName = String(ev.task_name || '').trim();
+      const explicitTask = explicitName ? (sw.tasks?.[explicitName] || null) : null;
+      const targetTask = explicitTask
+        ? explicitTask.name
+        : (!explicitName ? (unscopedTaskByAttn.get(ev) || '') : '');
+      actionable.push({ ev, targetTask });
+    }
+    const firstInputTarget = actionable.find((entry) => entry.targetTask)?.targetTask || '';
+    const failedTs = prog.effectiveTasks.filter((t) => {
+      const b = prog.bucketOf(t);
+      if (b === 'failed') return true;
+      return b === 'blocked' && Boolean(t?.assignee && prog.pendingSet.has(t.assignee))
+        && effectiveTaskBucket(t, false, prog.lineage) === 'failed';
+    });
+    const failedAs = prog.allAccords.filter((a) => accordBucket(a) === 'failed');
+    const failedCount = Math.max(prog.failed, failedTs.length + failedAs.length);
+    const failedTarget = (failedTs.length || failedAs.length)
+      ? (prog.allTasks.length <= 64
+        ? pickRootBlockerIssueTarget(sw, prog.allTasks, prog.allAccords, failedTs, failedAs, attnIndex, prog.lineage)
+        : (failedTs[0] ? { kind: 'task', id: failedTs[0].name } : { kind: 'accord', id: failedAs[0].gate_id }))
+      : null;
+
+    let itemHtml = '';
+    if (!isCancelled && actionable.length > 0) {
+      const attrs = firstInputTarget
+        ? `data-header-attn="input" data-attn-kind="task" data-attn-target="${esc(firstInputTarget)}"`
+        : 'data-header-attn="input"';
+      itemHtml = `<button type="button" class="m-attn m-input" ${attrs}>${actionable.length} needs input</button>`;
+    } else if (!isCancelled && failedCount > 0) {
+      if (failedTarget?.kind && failedTarget?.id) {
+        itemHtml = `<button type="button" class="m-attn m-err" data-header-attn="failed" data-attn-kind="${esc(failedTarget.kind)}" data-attn-target="${esc(failedTarget.id)}">${failedCount} failed</button>`;
+      } else {
+        itemHtml = `<span class="m-err">${failedCount} failed</span>`;
+      }
+    } else {
+      const recoveringNames = collectRecoveringTaskNames(prog.lineage);
+      const recoveringCount = prog.effectiveTasks.filter((t) => {
+        if (!t) return false;
+        const b = prog.bucketOf(t);
+        return Boolean((recoveringNames.has(t.name) || t.superseded_from) && (b === 'running' || b === 'pending'));
+      }).length;
+      const leasedCount = prog.effectiveTasks.filter((t) => String(t?.status || '').toLowerCase() === 'leased').length;
+      const runningCount = prog.runningOnly > 0 ? prog.runningOnly : (leasedCount > 0 ? leasedCount : (prog.allTasks.length === 0 ? prog.active : 0));
+      if (recoveringCount > 0) itemHtml = `<span class="m-recover">${recoveringCount} recovering</span>`;
+      else if (runningCount > 0) itemHtml = `<span class="m-active">${runningCount} running</span>`;
+      else if (prog.inReview > 0) itemHtml = `<span class="m-review">${prog.inReview} in review</span>`;
+    }
+    return { isCancelled, actionableCount: actionable.length, firstInputTarget, failedCount, failedTarget, itemHtml };
+  }
+
+  function activateHeaderAttentionTarget(el) {
+    if (!el) return false;
+    const curSw = view().activeSwarm;
+    const kind = el.dataset?.attnKind || el.getAttribute?.('data-attn-kind') || '';
+    const target = el.dataset?.attnTarget || el.getAttribute?.('data-attn-target') || '';
+    if (curSw && kind === 'task' && target && curSw.tasks?.[target]) {
+      C.selectAndFocusSwarmTask?.(curSw, target);
+      return false;
+    }
+    if (curSw && kind === 'accord' && target && curSw.accords?.[target]) {
+      C.selectAndFocusSwarmAccord?.(curSw, target);
+      return false;
+    }
+    const attnType = el.dataset?.headerAttn || el.getAttribute?.('data-header-attn') || '';
+    if (attnType === 'input') {
+      if (typeof N.ui?.setBlockersPanelOpen === 'function') {
+        return Boolean(N.ui.setBlockersPanelOpen(true, { focus: true }));
+      }
+      const r = qs('swarm-blockers');
+      r?.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      r?.querySelector?.('input, button')?.focus?.();
+    }
+    return false;
+  }
+
+  function syncFailedNoticeBar(sw, prog, attn) {
+    const bar = qs('swarm-failed-bar');
+    const txt = qs('swarm-failed-text');
+    const btn = qs('btn-inspect-failed');
+    if (!bar) {
+      N.ui?.syncNoticeSlot?.();
+      return;
+    }
+    const show = Boolean(sw && !attn.isCancelled && attn.failedCount > 0);
+    if (!show) {
+      bar.classList?.add?.('hidden');
+      if (txt) { txt.textContent = ''; txt.title = ''; }
+      if (btn) btn.classList?.add?.('hidden');
+      N.ui?.syncNoticeSlot?.();
+      return;
+    }
+    const ft = attn.failedTarget;
+    const msg = attn.failedCount === 1 && ft?.id
+      ? `1 failed — ${ft.kind === 'task' ? humanizeTaskTitle(ft.id) : ft.id}`
+      : `${attn.failedCount} failed`;
+    if (txt && txt.textContent !== msg) txt.textContent = msg;
+    if (txt) txt.title = msg;
+    if (btn) {
+      const hasTarget = Boolean(ft?.kind && ft?.id);
+      btn.classList?.toggle?.('hidden', !hasTarget);
+      if (hasTarget) {
+        if (btn.dataset) { btn.dataset.attnKind = ft.kind; btn.dataset.attnTarget = ft.id; }
+        btn.setAttribute?.('data-attn-kind', ft.kind);
+        btn.setAttribute?.('data-attn-target', ft.id);
+      } else {
+        if (btn.dataset) { delete btn.dataset.attnKind; delete btn.dataset.attnTarget; }
+        btn.removeAttribute?.('data-attn-kind');
+        btn.removeAttribute?.('data-attn-target');
+      }
+      if (boundHeaderAttnEls && !boundHeaderAttnEls.has(btn) && typeof btn.addEventListener === 'function') {
+        boundHeaderAttnEls.add(btn);
+        btn.addEventListener('click', () => activateHeaderAttentionTarget(btn));
+      }
+    }
+    bar.classList?.remove?.('hidden');
+    N.ui?.syncNoticeSlot?.();
+  }
+
   function renderBoardHeaderBar(sw) {
     if (!sw) return;
     const prog = computeEffectiveProgress(sw);
+    const attn = resolveHeaderAttention(sw, prog);
     const summarySegs = [
       prog.effectiveTotal > 0
         ? (prog.skipped > 0
@@ -919,15 +1094,21 @@
         : (prog.skipped > 0
           ? `<span class="m-muted">0/0 · ${prog.skipped} skipped</span>`
           : `<span class="m-active">${esc(formatStatusLabel(sw.status || 'active'))}</span>`),
-      prog.effectiveTotal > 0 ? `<span class="m-pct muted-text">${prog.pct}%</span>` : '',
-      prog.issueCount > 0
-        ? `<span class="m-warn">${prog.issueCount} issue${prog.issueCount === 1 ? '' : 's'}</span>`
-        : (prog.runningOnly > 0 ? `<span class="m-active">${prog.runningOnly} active</span>`
-          : (prog.inReview > 0 ? `<span class="m-active">${prog.inReview} in review</span>`
-            : (prog.active > 0 ? `<span class="m-active">${prog.active} active</span>` : ''))),
-      prog.held > 0 ? `<span class="m-muted">${prog.held} held</span>` : '',
+      attn.itemHtml,
     ].filter(Boolean);
-    if (qs('sw-summary-text')) qs('sw-summary-text').innerHTML = summarySegs.join('<span class="v-sep" aria-hidden="true"></span>');
+    const sumEl = qs('sw-summary-text');
+    if (sumEl) {
+      const nextHtml = summarySegs.join('<span class="v-sep" aria-hidden="true"></span>');
+      if (sumEl.innerHTML !== nextHtml) sumEl.innerHTML = nextHtml;
+      if (boundHeaderAttnEls && !boundHeaderAttnEls.has(sumEl) && typeof sumEl.addEventListener === 'function') {
+        boundHeaderAttnEls.add(sumEl);
+        sumEl.addEventListener('click', (e) => {
+          const btn = e.target?.closest?.('[data-header-attn]');
+          if (btn && activateHeaderAttentionTarget(btn)) e?.stopPropagation?.();
+        });
+      }
+    }
+    syncFailedNoticeBar(sw, prog, attn);
     syncElapsed('sw-summary-elapsed', sw.created_at, sw.status === 'active' ? '' : (sw.updated_at || ''));
     renderSwarmStepBar(prog.allTasks, prog.pendingSet, prog.lineage, prog);
   }
@@ -955,7 +1136,7 @@
       effectiveTaskBucket(t, Boolean(resolveTaskAttention(t, ovAttnIndex, lineage)), lineage)
     ));
     const issueAs = allAccords.filter((a) => accordBucket(a) === 'failed');
-    const pendingAttns = sw ? (sw.attention || []).filter(isActionableAttn) : [];
+    const pendingAttns = sw ? collectActionableAttention(sw, lineage) : [];
     if (sw) renderBoardHeaderBar(sw);
     syncOverviewBoardControls(v);
     const isGraph = v.overviewMode === 'graph';
@@ -982,10 +1163,14 @@
           showCta = Boolean(txt);
         };
         if (pendingAttns.length) {
-          setCta('Jump to blocker', 'btn-secondary btn-sm', () => {
-            const r = qs('swarm-blockers');
-            r?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-            r?.querySelector('input, button')?.focus();
+          setCta('Jump to blocker', 'btn-secondary btn-sm', (e) => {
+            if (typeof N.ui?.setBlockersPanelOpen === 'function') {
+              if (N.ui.setBlockersPanelOpen(true, { focus: true })) e?.stopPropagation?.();
+            } else {
+              const r = qs('swarm-blockers');
+              r?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+              r?.querySelector('input, button')?.focus();
+            }
           });
         } else if (issueTs.length || issueAs.length) {
           const target = pickRootBlockerIssueTarget(sw, allTasks, allAccords, issueTs, issueAs, ovAttnIndex, lineage);
@@ -1724,16 +1909,7 @@
     const [nodes, edges] = [[], []];
     const pushEdge = (from, to, kind, label, isBranchCondition = false) => edges.push({ key: `${from}->${to}:${kind}`, from, to, kind, label, isBranchCondition });
     const [lineage, usageIdx] = [lineageArg || computeSwarmLineage(sw), buildUsageIndex(v.swarmUsage)];
-    const recoveringNames = new Set();
-    if (lineage?.supersededBy) {
-      for (const rec of lineage.supersededBy.values()) if (rec?.name) recoveringNames.add(rec.name);
-    }
-    if (lineage?.bypassedBy) {
-      for (const byp of lineage.bypassedBy.values()) {
-        const recName = byp?.recoveryTask?.name || '';
-        if (recName) recoveringNames.add(recName);
-      }
-    }
+    const recoveringNames = collectRecoveringTaskNames(lineage);
     const taskById = new Map(Object.values(sw.tasks || {}).filter((t) => t?.task_id && t?.name).map((t) => [t.task_id, t.name]));
     const memberTaskCounts = new Map();
     for (const t of tasks) if (t.assignee) memberTaskCounts.set(t.assignee, (memberTaskCounts.get(t.assignee) || 0) + 1);

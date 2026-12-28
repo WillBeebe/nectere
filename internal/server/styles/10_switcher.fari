@@ -344,18 +344,44 @@ rule ".toast"
 end
 
 rule ".toast.ok"
+  background = "var(--ok-solid)"
+  border_color = "var(--ok-border)"
   border_left_color = "var(--ok-hue)"
+  color = "var(--ok-fg)"
 end
 
 rule ".toast.warn"
+  background = "var(--warn-solid)"
+  border_color = "var(--warn-border)"
   border_left_color = "var(--warn-hue)"
+  color = "var(--warn-fg)"
+end
+
+rule ".toast.input"
+  background = "var(--input-solid)"
+  border_color = "var(--input-border)"
+  border_left_color = "var(--input-hue)"
+  color = "var(--input-fg)"
+end
+
+rule ".toast.recover"
+  background = "var(--recover-solid)"
+  border_color = "var(--recover-border)"
+  border_left_color = "var(--recover-hue)"
+  color = "var(--ink-fg)"
 end
 
 rule ".toast.err"
+  background = "var(--err-solid)"
+  border_color = "var(--err-border)"
   border_left_color = "var(--err-hue)"
+  color = "var(--err-solid-fg)"
 end
 
 rule ".toast.info"
+  background = "var(--info-solid)"
+  border_color = "var(--info-border)"
   border_left_color = "var(--accent-primary)"
+  color = "var(--info-fg)"
 end
 end

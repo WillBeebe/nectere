@@ -1,7 +1,7 @@
 (function (root) {
   const N = (root.__nectere = root.__nectere || {});
   const { qs, trim, esc, sentenceCase, formatStatusLabel, formatTokens, shortModelLabel, formatModelMetaCompact, formatModelOptionLabel, formatModelTooltip, resolveModelMeta, redactPaths, hasBlockingDissent, accordBucket, pillClassForBucket } = N.fmt;
-  const { tag, pill, btnHtml, hide, emptyHint, kvGrid, evRow, subList, disclosure } = N.dom || {};
+  const { tag, pill, btnHtml, hide, emptyHint, kvGrid, evRow, subList, disclosure, calloutGlyphHtml } = N.dom || {};
   const C = N._swarmInternals;
   const { isRemoteSwarm, swarmHostLabel, domKeyCache, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, hasStore, dispatch, isStoreSubscribed, hasFlag, sortedKeys, sameDomKey, ensureUiState, view, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, computeSwarmLineage, usagePayloadSig, selectSwarm, ensureGraph, getActiveOrphanHints, describeTaskLineage, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, refreshSwarmView, applySurgeryResponse, promptPruneSwarm, humanizeTaskTitle, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList } = C;
 
@@ -691,8 +691,8 @@
         const msg = sup
           ? `Superseded — recovered by <strong>${esc(humanizeTaskTitle(sup.name))}</strong> (${esc(formatStatusLabel(sup.status).toLowerCase())}). Not blocking progress.`
           : `Bypassed — replaced by live lane via <strong>${esc(humanizeTaskTitle(bypRec))}</strong>${bypSup ? ` (supersedes ${esc(bypSup)})` : ''}.`;
-        calloutHtml = tag('div', `inspector-callout ${sup ? 'info-recovery' : 'info-bypassed'}`,
-          tag('span', 'inspector-callout-msg', msg)
+        calloutHtml = tag('div', `inspector-callout ${sup ? 'info-recovery callout callout-recover' : 'info-bypassed callout callout-muted'}`,
+          (calloutGlyphHtml?.(sup ? 'recover' : 'muted', 14) || '') + tag('span', 'inspector-callout-msg', msg)
           + tag('div', 'inspector-callout-actions', btnHtml('btn-secondary btn-sm', `data-jump-task="${esc(jumpId)}" title="${esc(jumpId)}"`, `Open ${esc(humanizeTaskTitle(jumpId))}`)));
       } else if (bucket === 'superseded') {
         const links = supTargets.map(renderTaskJumpLink).join(', ');
@@ -700,8 +700,8 @@
           ? `Superseded by ${links}. Not blocking progress.`
           : 'Superseded. Not blocking progress.';
         const primaryTarget = supTargets.find((tn) => sw.tasks?.[tn]);
-        calloutHtml = tag('div', 'inspector-callout info-recovery',
-          tag('span', 'inspector-callout-msg', msg)
+        calloutHtml = tag('div', 'inspector-callout info-recovery callout callout-recover',
+          (calloutGlyphHtml?.('recover', 14) || '') + tag('span', 'inspector-callout-msg', msg)
           + (primaryTarget ? tag('div', 'inspector-callout-actions', btnHtml('btn-secondary btn-sm', `data-jump-task="${esc(primaryTarget)}" title="${esc(primaryTarget)}"`, `Open ${esc(humanizeTaskTitle(primaryTarget) || primaryTarget)}`)) : ''));
       } else if (bucket === 'bypassed') {
         const bypParts = [
@@ -716,13 +716,13 @@
           : (bypGate && sw.accords?.[bypGate])
             ? btnHtml('btn-secondary btn-sm', `data-jump-accord="${esc(bypGate)}" title="${esc(bypGate)}"`, `Open ${esc(bypGate)}`)
             : '';
-        calloutHtml = tag('div', 'inspector-callout info-bypassed',
-          tag('span', 'inspector-callout-msg', msg)
+        calloutHtml = tag('div', 'inspector-callout info-bypassed callout callout-muted',
+          (calloutGlyphHtml?.('muted', 14) || '') + tag('span', 'inspector-callout-msg', msg)
           + (jumpBtn ? tag('div', 'inspector-callout-actions', jumpBtn) : ''));
       } else if (bucket === 'skipped' || bucket === 'cancelled') {
         const reasonTxt = t.resolution_reason ? redactPaths(t.resolution_reason, 1024) : `Task was ${bucket}.`;
-        calloutHtml = tag('div', 'inspector-callout info-bypassed',
-          tag('span', 'inspector-callout-msg', `${esc(formatStatusLabel(bucket))} — ${esc(reasonTxt)} Not blocking progress.`));
+        calloutHtml = tag('div', 'inspector-callout info-bypassed callout callout-muted',
+          (calloutGlyphHtml?.('muted', 14) || '') + tag('span', 'inspector-callout-msg', `${esc(formatStatusLabel(bucket))} — ${esc(reasonTxt)} Not blocking progress.`));
       } else if (bucket === 'failed' || bucket === 'blocked' || ['waiting_deps', 'waiting_gate', 'waiting_paths'].includes(stLower)) {
         const msg = hasBlockingDissent(t) ? 'Blocking witness dissent recorded.'
           : (t.resolution_reason ? redactPaths(t.resolution_reason, 1024) : `Task is ${formatStatusLabel(t.status).toLowerCase()}.`);
@@ -736,8 +736,8 @@
           gateLinks && `<div class="inspector-callout-links">Pending gates: ${gateLinks}</div>`,
           leaseLinks && `<div class="inspector-callout-links">Lease holders: ${leaseLinks}</div>`,
         ].filter(Boolean).join('');
-        calloutHtml = tag('div', `inspector-callout${bucket === 'failed' ? '' : ' warn'}`,
-          tag('span', 'inspector-callout-msg', `<span>${esc(msg)}</span>${linkLines}`)
+        calloutHtml = tag('div', `inspector-callout${bucket === 'failed' ? ' callout callout-err' : ' warn callout callout-warn'}`,
+          (calloutGlyphHtml?.(bucket === 'failed' ? 'err' : 'warn', 14) || '') + tag('span', 'inspector-callout-msg', `<span>${esc(msg)}</span>${linkLines}`)
           + (remoteRun ? '' : tag('div', 'inspector-callout-actions', btnHtml('btn-secondary btn-sm', 'id="btn-sw-diagnose"', 'Ask Antigravity to diagnose'))));
       }
       let orphanBannerHtml = '';
@@ -752,8 +752,8 @@
           ? ` (${visCovPaths.map((p) => `<code class="mono">${esc(p)}</code>`).join(', ')}${covPaths.length > visCovPaths.length ? `, +${covPaths.length - visCovPaths.length} more` : ''})`
           : '';
         const covFoot = renderPagedFoot(covKey, visCovPaths.length, covPaths.length, 'covered paths');
-        orphanBannerHtml = tag('div', 'inspector-callout info-recovery inspector-orphan-banner',
-          tag('span', 'inspector-callout-msg', `Owned paths already covered by ${covTasksHtml}${covPathsHtml}.`)
+        orphanBannerHtml = tag('div', 'inspector-callout info-recovery inspector-orphan-banner callout callout-recover',
+          (calloutGlyphHtml?.('recover', 14) || '') + tag('span', 'inspector-callout-msg', `Owned paths already covered by ${covTasksHtml}${covPathsHtml}.`)
           + covFoot
           + (remoteRun ? '' : tag('div', 'inspector-callout-actions', btnHtml('btn-primary btn-sm',
             `id="btn-sw-skip-superseded" data-task-action="skip-superseded" data-superseded-by="${esc(covTasks.join(','))}"`,
@@ -1086,7 +1086,7 @@
     const visRats = allRats.slice(0, ratLim);
     const ratItems = [
       a.rationale_release_suppressed_reason ? tag('div', 'muted-text', esc(a.rationale_release_suppressed_reason)) : '',
-      tampMsg ? tag('div', 'inline-banner err', tampMsg, 'style="margin:6px 0;"') : '',
+      tampMsg ? tag('div', 'inline-banner err callout callout-err', `${calloutGlyphHtml?.('err', 14) || ''}<span class="callout-body">${tampMsg}</span>`, 'style="margin:6px 0;"') : '',
       ...visRats.map((r, i) => evRow(
         r.author ? `@${esc(r.author)}` : `Voter #${i + 1}`, r.verified ? 'Hash verified' : 'Unverified',
         renderTruncatedText(`${itemPrefix}rat:${i}`, r.text || '', false), `pill ${r.verified ? 'pill-ok' : 'pill-err'}`
@@ -1097,8 +1097,8 @@
       `veto=${Boolean(a.allow_veto)}`, `proposals=${Boolean(a.allow_proposals)}`,
     ].filter(Boolean).join(' · ');
     const loadingHint = accLoading ? '<div class="inspector-loading-hint" role="status">Loading full details...</div>' : '';
-    const callout = b === 'failed' ? tag('div', 'inspector-callout',
-      `<span>Accord ${esc(formatStatusLabel(a.phase).toLowerCase())}.</span>`
+    const callout = b === 'failed' ? tag('div', 'inspector-callout callout callout-err',
+      `${calloutGlyphHtml?.('err', 14) || ''}<span class="callout-body">Accord ${esc(formatStatusLabel(a.phase).toLowerCase())}.</span>`
       + (remoteRun ? '' : btnHtml('btn-secondary btn-sm', 'id="btn-sw-accord-diagnose"', 'Ask Antigravity to diagnose'))) : '';
     body.innerHTML = callout + loadingHint + kvGrid(prim, '') + votersFoot + purposeHtml + optHtml + balHtml + vetoHtml + subList('Verified rationales', ratItems)
       + techDetails([['Gate ID', a.gate_id], ['Outcome hash', accordOutcomeHash(a) || '—'], ['Rules', rulesStr]]);

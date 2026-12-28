@@ -2938,10 +2938,15 @@ globalScope["__nectereSwarmOutcomePolicy"] = Object.freeze({
         case 'more-evidence': e.stopPropagation?.(); evidLimit += OUTCOME_LIST_CAP; draw(sw, o, body); break;
         case 'patch': await inspectPatch(sw, o, patch, target, body.querySelector('[data-patch]')); break;
         case 'attention': {
+          e.stopPropagation?.();
           qs('sw-outcome').close();
-          const region = qs('swarm-blockers');
-          region?.scrollIntoView({block:'nearest'});
-          region?.querySelector('input, button')?.focus();
+          if (typeof N.ui?.setBlockersPanelOpen === 'function') {
+            N.ui.setBlockersPanelOpen(true, { focus: true });
+          } else {
+            const region = qs('swarm-blockers');
+            region?.scrollIntoView({block:'nearest'});
+            region?.querySelector('input, button')?.focus();
+          }
           break;
         }
         case 'task':

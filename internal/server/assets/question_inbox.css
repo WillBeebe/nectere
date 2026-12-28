@@ -154,31 +154,39 @@
   cursor: pointer;
 }
 .qi-banner {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
   padding: var(--sp-2) var(--sp-3);
   border-radius: var(--radius-md);
   font-size: var(--text-sm);
   border: 1px solid var(--info-border);
-  background: var(--info-tint);
+  border-left: 3px solid var(--accent-primary);
+  background: var(--info-solid);
   color: var(--info-fg);
 }
 .qi-banner.is-info {
-  background: var(--info-tint);
+  background: var(--info-solid);
   border-color: var(--info-border);
+  border-left-color: var(--accent-primary);
   color: var(--info-fg);
 }
 .qi-banner.is-warn {
-  background: var(--warn-tint);
+  background: var(--warn-solid);
   border-color: var(--warn-border);
+  border-left-color: var(--warn-hue);
   color: var(--warn-fg);
 }
 .qi-banner.is-err {
-  background: var(--err-tint);
+  background: var(--err-solid);
   border-color: var(--err-border);
-  color: var(--err-fg);
+  border-left-color: var(--err-hue);
+  color: var(--err-solid-fg);
 }
 .qi-banner.is-ok {
-  background: var(--ok-tint);
+  background: var(--ok-solid);
   border-color: var(--ok-border);
+  border-left-color: var(--ok-hue);
   color: var(--ok-fg);
 }
 .qi-body {
@@ -220,6 +228,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   gap: var(--sp-2);
   padding: var(--sp-3);
   padding-left: calc(var(--sp-3) + 4px);
@@ -238,19 +247,29 @@
   background: var(--qi-stripe, var(--stripe-muted));
 }
 .qi-card.is-unresolved {
-  --qi-stripe: var(--stripe-warn);
+  --qi-stripe: var(--input-hue);
+  background: var(--input-solid);
+  border-color: var(--input-border);
 }
 .qi-card.is-answered {
   --qi-stripe: var(--stripe-ok);
+  background: var(--ok-solid);
+  border-color: var(--ok-border);
 }
 .qi-card.is-dismissed {
   --qi-stripe: var(--stripe-muted);
+  background: var(--surface-secondary);
+  border-color: var(--line);
 }
 .qi-card.is-blocked {
   --qi-stripe: var(--stripe-err);
+  background: var(--err-solid);
+  border-color: var(--err-border);
 }
 .qi-card.is-waiting {
   --qi-stripe: var(--stripe-waiting);
+  background: var(--waiting-solid);
+  border-color: var(--waiting-border);
 }
 .qi-card-top {
   display: flex;

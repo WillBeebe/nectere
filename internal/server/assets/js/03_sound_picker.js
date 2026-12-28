@@ -27,7 +27,7 @@
       scrollRaf = null;
       const b = scrollBox, m = scrollMark;
       scrollBox = scrollMark = null;
-      if (!b || !m || b.hidden || isHidden() || !active || byID(active) !== b) return;
+      if (!b || !m || b.hidden || b.classList?.contains?.('notice-suppressed') || isHidden() || !active || byID(active) !== b) return;
       if (m.isConnected === false) return;
       if (b.scrollHeight > b.clientHeight) m.scrollIntoView({block: 'nearest'});
     });
@@ -61,6 +61,7 @@
       }
       box.hidden = !next;
     }
+    N.ui?.syncNoticeSlot?.();
   }
 
   // On-device voices can provide word offsets within the spoken sentence.

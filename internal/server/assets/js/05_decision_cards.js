@@ -3763,14 +3763,24 @@ globalScope["__nectereDecisionCardsPolicy"] = Object.freeze({
     }));
   }
 
+  function dcCalloutGlyph(h, tone) {
+    const g = h.el('span', { className: 'callout-glyph', attrs: { 'aria-hidden': 'true' } });
+    if (N.dom?.calloutGlyphSvg) g.innerHTML = N.dom.calloutGlyphSvg(tone, 14);
+    return g;
+  }
+
   function renderTurnDetailBody(h, card, detailEntry, onRetryDetail) {
     const body = h.el('div', { className: 'dc-detail-body' });
     if (detailEntry && detailEntry.loading) {
-      appendChildCompat(body, h.el('div', { className: 'inline-banner', text: 'Loading full turn disposition and outcome detail...' }));
+      appendChildCompat(body, h.el('div', { className: 'inline-banner callout callout-info' }, [
+        dcCalloutGlyph(h, 'info'),
+        h.el('span', { className: 'callout-body', text: 'Loading full turn disposition and outcome detail...' }),
+      ]));
     }
     if (detailEntry && detailEntry.error) {
-      appendChildCompat(body, h.el('div', { className: 'inline-banner err', attrs: { role: 'alert' } }, [
-        h.el('span', { text: 'Detail load error: ' + detailEntry.error + ' ' }),
+      appendChildCompat(body, h.el('div', { className: 'inline-banner err callout callout-err', attrs: { role: 'alert' } }, [
+        dcCalloutGlyph(h, 'err'),
+        h.el('span', { className: 'callout-body', text: 'Detail load error: ' + detailEntry.error + ' ' }),
         typeof onRetryDetail === 'function'
           ? h.el('button', { className: 'btn-ghost btn-sm', text: 'Retry detail (' + card.decision_id + ')', onClick: () => onRetryDetail(card.decision_id) })
           : null,
@@ -3827,9 +3837,11 @@ globalScope["__nectereDecisionCardsPolicy"] = Object.freeze({
       }));
       if (detail.forecasts_excluded > 0) {
         appendChildCompat(body, h.el('div', {
-          className: 'inline-banner',
-          text: detail.forecasts_excluded + ' forecast / predicted entries strictly excluded from observed outcomes.',
-        }));
+          className: 'inline-banner callout callout-info',
+        }, [
+          dcCalloutGlyph(h, 'info'),
+          h.el('span', { className: 'callout-body', text: detail.forecasts_excluded + ' forecast / predicted entries strictly excluded from observed outcomes.' }),
+        ]));
       }
       if (detail.outcomes.length === 0) {
         appendChildCompat(body, h.el('div', {
@@ -3992,7 +4004,10 @@ globalScope["__nectereDecisionCardsPolicy"] = Object.freeze({
           ]),
         ]),
         h.el('div', { className: 'dc-live-status', attrs: { role: 'status', 'aria-live': 'polite' }, text: state.statusText }),
-        state.error ? h.el('div', { className: 'inline-banner err dc-error-banner', attrs: { role: 'alert' }, text: state.error }) : null,
+        state.error ? h.el('div', { className: 'inline-banner err dc-error-banner callout callout-err', attrs: { role: 'alert' } }, [
+          dcCalloutGlyph(h, 'err'),
+          h.el('span', { className: 'callout-body', text: state.error }),
+        ]) : null,
       ]);
 
       if (!committed) {
@@ -4030,10 +4045,15 @@ globalScope["__nectereDecisionCardsPolicy"] = Object.freeze({
       const evictedTotal = committed.evicted_turn_count + committed.client_evicted_count;
       if (committed.delta_truncated || committed.timeline_truncated || evictedTotal > 0) {
         appendChildCompat(section, h.el('div', {
-          className: 'inline-banner dc-bounded-notice',
-          text: 'Bounded history active' + (evictedTotal > 0 ? ': ' + evictedTotal + ' older turns evicted.' : '.') +
-            (committed.delta_truncated ? ' Delta resynced from bounded window.' : ''),
-        }));
+          className: 'inline-banner dc-bounded-notice callout callout-info',
+        }, [
+          dcCalloutGlyph(h, 'info'),
+          h.el('span', {
+            className: 'callout-body',
+            text: 'Bounded history active' + (evictedTotal > 0 ? ': ' + evictedTotal + ' older turns evicted.' : '.') +
+              (committed.delta_truncated ? ' Delta resynced from bounded window.' : ''),
+          }),
+        ]));
       }
 
       appendChildCompat(section, renderChartSection(h, committed, scopePrefix));

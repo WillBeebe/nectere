@@ -10,7 +10,7 @@ end
 
 rule ".loading-state.is-error"
   color = "var(--err-fg)"
-  background = "var(--err-tint)"
+  background = "var(--err-solid)"
   border = "1px solid var(--err-border)"
   border_radius = "var(--radius-sm)"
   margin = "var(--sp-3)"
@@ -33,10 +33,299 @@ rule ".empty-hint"
   padding = "var(--sp-3) 0"
 end
 
+rule ".notice-suppressed, .notice-slot > [hidden], .notice-slot > .hidden"
+  display = "none" important
+end
+
+rule ".notice-slot"
+  display = "flex"
+  align_items = "center"
+  height = "calc(38px * var(--ui-scale))"
+  min_height = "calc(38px * var(--ui-scale))"
+  max_height = "calc(38px * var(--ui-scale))"
+  flex = "0 0 auto"
+  min_width = "0"
+  margin_bottom = "var(--sp-2)"
+  overflow = "visible"
+  position = "relative"
+end
+
+rule ".notice-slot[data-notice-overlay=\"1\"]"
+  z_index = "40"
+end
+
+rule ".notice-slot[data-notice-empty=\"1\"]"
+  display = "none" important
+end
+
+rule "#connection-banner"
+  height = "calc(38px * var(--ui-scale))"
+  min_height = "calc(38px * var(--ui-scale))"
+  max_height = "calc(38px * var(--ui-scale))"
+  flex = "0 0 auto"
+  flex_wrap = "nowrap"
+  padding = "0 var(--sp-3)"
+  margin_bottom = "var(--sp-2)"
+  overflow = "hidden"
+end
+
+rule "#connection-banner-text, #swarm-input-text, #swarm-failed-text, #swarm-detached-text"
+  flex = "1 1 auto"
+  min_width = "0"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule "#connection-banner .banner-actions, #swarm-input-bar .banner-actions, #swarm-failed-bar .banner-actions"
+  flex = "0 0 auto"
+  flex_wrap = "nowrap"
+  white_space = "nowrap"
+end
+
+rule ".notice-slot > #swarm-input-bar, .notice-slot > #swarm-failed-bar, .notice-slot > .detached-bar, .notice-slot > .lineage-bar"
+  flex = "1 1 auto"
+  width = "100%"
+  min_width = "0"
+  height = "calc(38px * var(--ui-scale))"
+  min_height = "calc(38px * var(--ui-scale))"
+  max_height = "calc(38px * var(--ui-scale))"
+  margin = "0"
+  padding = "0 var(--sp-3)"
+  flex_wrap = "nowrap"
+  align_items = "center"
+  overflow = "hidden"
+  box_sizing = "border-box"
+end
+
+rule ".notice-slot > .lineage-bar .breadcrumb-strip"
+  flex = "1 1 auto"
+  min_width = "0"
+  flex_wrap = "nowrap"
+  overflow_x = "auto"
+  scrollbar_width = "none"
+  white_space = "nowrap"
+end
+
+rule ".notice-slot > .lineage-bar #btn-prune-branch, .notice-slot > .detached-bar .btn-link"
+  flex = "0 0 auto"
+  white_space = "nowrap"
+end
+
+rule ".notice-slot > .goal-bar"
+  position = "relative"
+  display = "flex"
+  flex = "1 1 auto"
+  width = "100%"
+  min_width = "0"
+  height = "calc(38px * var(--ui-scale))"
+  min_height = "calc(38px * var(--ui-scale))"
+  max_height = "calc(38px * var(--ui-scale))"
+  justify_content = "center"
+  margin = "0"
+  padding = "0 var(--sp-1)"
+  overflow = "visible"
+  box_sizing = "border-box"
+end
+
+rule ".notice-slot > .goal-bar .goal-caption"
+  width = "100%"
+  height = "calc(38px * var(--ui-scale))"
+  max_height = "calc(38px * var(--ui-scale))"
+  line_height = "calc(38px * var(--ui-scale))"
+  padding = "0"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule ".notice-slot > .goal-bar > .goal-expanded"
+  position = "absolute"
+  top = "calc(100% + var(--sp-1))"
+  left = "0"
+  right = "0"
+  z_index = "40"
+  max_height = "min(45vh, 320px)"
+  overflow_y = "auto"
+  margin = "0"
+  padding = "var(--sp-3)"
+  background = "var(--surface-content)"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-md)"
+  box_shadow = "0 12px 48px #0008"
+  color = "var(--ink-secondary)"
+  box_sizing = "border-box"
+end
+
+rule ".notice-slot > .goal-bar > .goal-expanded.hidden"
+  display = "none" important
+end
+
+rule ".notice-slot > .sound-caption"
+  display = "block"
+  flex = "1 1 auto"
+  width = "100%"
+  min_width = "0"
+  height = "calc(38px * var(--ui-scale))"
+  max_height = "calc(38px * var(--ui-scale))"
+  margin = "0"
+  padding = "calc(5px * var(--ui-scale)) calc(10px * var(--ui-scale))"
+  line_height = "calc(26px * var(--ui-scale))"
+  white_space = "nowrap"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+end
+
+rule ".notice-overlay"
+  position = "absolute"
+  top = "calc(100% + var(--sp-1))"
+  left = "0"
+  right = "0"
+  z_index = "40"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-2)"
+  max_height = "min(55vh, 420px)"
+  overflow_y = "auto"
+  padding = "var(--sp-3)"
+  background = "var(--surface-content)"
+  border = "1px solid var(--input-border)"
+  border_radius = "var(--radius-md)"
+  box_shadow = "0 12px 48px #0008"
+  box_sizing = "border-box"
+end
+
+rule ".notice-overlay-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+end
+
+rule ".notice-overlay-title"
+  font_size = "var(--text-sm)"
+  font_weight = "600"
+  color = "var(--ink-fg)"
+end
+
+rule ".notice-overlay > .blocker-region"
+  width = "100%"
+  min_width = "0"
+  margin = "0"
+end
+
+rule ".callout"
+  display = "flex"
+  align_items = "center"
+  gap = "var(--sp-2)"
+  padding = "var(--sp-2) var(--sp-3)"
+  border = "1px solid var(--line)"
+  border_left = "3px solid var(--line)"
+  border_radius = "var(--radius-sm)"
+  background = "var(--callout-bg)"
+  color = "var(--ink-fg)"
+  font_size = "var(--text-sm)"
+  line_height = "1.4"
+  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 6%, transparent)"
+end
+
+rule ".callout-glyph"
+  display = "inline-grid"
+  place_items = "center"
+  flex = "0 0 auto"
+  width = "calc(18px * var(--ui-scale))"
+  height = "calc(18px * var(--ui-scale))"
+end
+
+rule ".callout-body"
+  flex = "1 1 auto"
+  min_width = "0"
+end
+
+rule ".callout-ok"
+  background = "var(--ok-solid)"
+  border_color = "var(--ok-border)"
+  border_left_color = "var(--ok-hue)"
+  color = "var(--ok-fg)"
+end
+
+rule ".callout-active"
+  background = "var(--active-solid)"
+  border_color = "var(--active-border)"
+  border_left_color = "var(--active-hue)"
+  color = "var(--active-fg)"
+end
+
+rule ".callout-waiting"
+  background = "var(--waiting-solid)"
+  border_color = "var(--waiting-border)"
+  border_left_color = "var(--waiting-hue)"
+  color = "var(--ink-fg)"
+end
+
+rule ".callout-review"
+  background = "var(--review-solid)"
+  border_color = "var(--review-border)"
+  border_left_color = "var(--review-hue)"
+  color = "var(--review-fg)"
+end
+
+rule ".callout-input"
+  background = "var(--input-solid)"
+  border_color = "var(--input-border)"
+  border_left_color = "var(--input-hue)"
+  color = "var(--ink-fg)"
+end
+
+rule ".callout-recover"
+  background = "var(--recover-solid)"
+  border_color = "var(--recover-border)"
+  border_left_color = "var(--recover-hue)"
+  color = "var(--ink-fg)"
+end
+
+rule ".callout-warn"
+  background = "var(--warn-solid)"
+  border_color = "var(--warn-border)"
+  border_left_color = "var(--warn-hue)"
+  color = "var(--warn-fg)"
+end
+
+rule ".callout-err"
+  background = "var(--err-solid)"
+  border_color = "var(--err-border)"
+  border_left_color = "var(--err-hue)"
+  color = "var(--err-solid-fg)"
+end
+
+rule ".callout-sealed"
+  background = "var(--sealed-solid)"
+  border_color = "var(--sealed-border)"
+  border_left_color = "var(--sealed-hue)"
+  color = "var(--sealed-fg)"
+end
+
+rule ".callout-info"
+  background = "var(--info-solid)"
+  border_color = "var(--info-border)"
+  border_left_color = "var(--accent-primary)"
+  color = "var(--info-fg)"
+end
+
+rule ".callout-muted"
+  background = "var(--callout-bg)"
+  border_color = "var(--line)"
+  border_left_color = "var(--line)"
+  color = "var(--ink-secondary)"
+end
+
 rule ".inline-banner"
   padding = "var(--sp-2) var(--sp-3)"
   margin_bottom = "var(--sp-3)"
+  border = "1px solid var(--line)"
   border_left = "3px solid var(--line)"
+  background = "var(--callout-bg)"
+  color = "var(--ink-fg)"
 end
 
 rule ".banner-actions"
@@ -54,9 +343,25 @@ rule ".blocker-region"
 end
 
 rule ".blocker-card"
-  background = "var(--warn-tint)"
-  border_left = "3px solid var(--warn-hue)"
+  flex_direction = "column"
+  align_items = "stretch"
+  background = "var(--input-solid)"
+  border = "1px solid var(--input-border)"
+  border_left = "3px solid var(--input-hue)"
+  color = "var(--ink-fg)"
   padding = "var(--sp-3)"
+end
+
+rule ".blocker-card.callout-waiting"
+  background = "var(--waiting-solid)"
+  border_color = "var(--waiting-border)"
+  border_left_color = "var(--waiting-hue)"
+end
+
+rule ".blocker-card.callout-warn"
+  background = "var(--warn-solid)"
+  border_color = "var(--warn-border)"
+  border_left_color = "var(--warn-hue)"
 end
 
 rule ".q-pager-meta"

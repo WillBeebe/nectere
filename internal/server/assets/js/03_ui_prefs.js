@@ -6,7 +6,7 @@
   const U = (N._uiInternals = N._uiInternals || {});
   const {
     showToast, announceMilestone, isCredentialErrorText, isPeerAuthError, isPeerDegraded,
-    formatBytesCompact, formatPeerDisplayName, computeFederationSummary, syncConnectionBanner,
+    formatBytesCompact, formatPeerDisplayName, computeFederationSummary, syncConnectionBanner, syncNoticeSlot, setBlockersPanelOpen,
     setAuthExpired, setOutage, renderFederationMesh, updateFreshnessUI, syncSheetBodyPadding,
     clampPopover, closeAllPopovers, bindPopovers, openConfirmDialog, bindConfirmDialog,
     bindTablistKeyboard, bindEscapeHandler,
@@ -1022,6 +1022,8 @@
     setAuthExpired,
     setOutage,
     syncConnectionBanner,
+    syncNoticeSlot,
+    setBlockersPanelOpen,
     renderFederationMesh,
     computeFederationSummary,
     formatPeerDisplayName,

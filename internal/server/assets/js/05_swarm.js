@@ -98,11 +98,21 @@
   }
 
   const GHOST_TASK_STATUSES = new Set(['skipped', 'cancelled', 'superseded', 'bypassed', 'pruned']);
-  const isGhostStatus = (status) => (
-    typeof N.fmt?.isGhostTaskStatus === 'function'
-      ? Boolean(N.fmt.isGhostTaskStatus(status))
-      : GHOST_TASK_STATUSES.has(String(status || '').toLowerCase())
-  );
+  const ghostStatusCache = new Map();
+  let ghostStatusFnRef = null;
+  const isGhostStatus = (status) => {
+    const raw = (status && typeof status === 'object') ? status.status : status;
+    const key = String(raw ?? '').trim().toLowerCase();
+    const fn = typeof N.fmt?.isGhostTaskStatus === 'function' ? N.fmt.isGhostTaskStatus : null;
+    if (fn !== ghostStatusFnRef) {
+      ghostStatusFnRef = fn;
+      ghostStatusCache.clear();
+    }
+    if (ghostStatusCache.has(key)) return ghostStatusCache.get(key);
+    const res = fn ? Boolean(fn(key)) : GHOST_TASK_STATUSES.has(key);
+    if (ghostStatusCache.size < 128) ghostStatusCache.set(key, res);
+    return res;
+  };
   const apiSkipTask = (swarmId, taskName, { reason = '', cascade = false, supersededBy = [] } = {}) => {
     const sup = Array.isArray(supersededBy) ? supersededBy.filter(Boolean) : [];
     const body = { reason, cascade: Boolean(cascade), superseded_by: sup };
@@ -493,11 +503,13 @@
       } else {
         txt.textContent = 'Pinned to another swarm';
       }
+      txt.title = txt.textContent;
     }
     const followBtn = qs('btn-follow-chat-inline');
     if (followBtn) {
       followBtn.classList.toggle('hidden', !chatSwarmId);
     }
+    N.ui?.syncNoticeSlot?.();
   }
 
   function ensureGraph() {
@@ -630,14 +642,20 @@
     const es = (effectiveStatsArg && typeof effectiveStatsArg === 'object') ? effectiveStatsArg : getActiveEffectiveStats(sw);
     const { allTasks, allAccords, pendingSet, lineage } = C.filteredSwarmItems(sw);
     const allMap = es?.all_task_buckets && typeof es.all_task_buckets === 'object' ? es.all_task_buckets : null;
+    const bucketCache = new Map();
     const bucketOf = (t) => {
       if (!t) return 'pending';
+      if (bucketCache.has(t)) return bucketCache.get(t);
       const hasAttn = Boolean(t.assignee && pendingSet.has(t.assignee));
-      if (hasAttn) return 'blocked';
-      if (allMap && Object.prototype.hasOwnProperty.call(allMap, t.name)) {
-        return String(allMap[t.name] || 'pending').toLowerCase();
+      let res;
+      if (hasAttn) res = 'blocked';
+      else if (allMap && Object.prototype.hasOwnProperty.call(allMap, t.name)) {
+        res = String(allMap[t.name] || 'pending').toLowerCase();
+      } else {
+        res = effectiveTaskBucket(t, false, lineage);
       }
-      return effectiveTaskBucket(t, false, lineage);
+      bucketCache.set(t, res);
+      return res;
     };
     const isTaskGhost = (t) => {
       if (!t) return true;
@@ -734,6 +752,36 @@
   function attentionMilestoneText(ev) {
     if (isMemberApprovalAttention(ev) || ev.member_name) return `Action needed for @${ev.member_name || 'worker'}`;
     return ev.summary || 'Swarm attention needed';
+  }
+
+  const isGhostOrRecoveredTask = (t, lineage) => Boolean(
+    t && (isGhostStatus(t.status) || lineage?.supersededBy?.has(t.name) || lineage?.bypassedBy?.has(t.name))
+  );
+
+  function collectActionableAttention(sw, lineageArg = null) {
+    if (!sw || sw.status === 'cancelled' || sw.status === 'pruned') return [];
+    const rawAttn = sw.attention;
+    if (!Array.isArray(rawAttn) || !rawAttn.length) return [];
+    const seen = new Set();
+    let lineage = lineageArg || null;
+    const out = [];
+    for (let i = 0; i < rawAttn.length; i += 1) {
+      const ev = rawAttn[i];
+      if (!isActionableAttn(ev)) continue;
+      const dedupKey = ev.id ? `id:${ev.id}` : `ev:${ev.kind || ''}:${ev.task_name || ''}:${ev.member_name || ''}:${ev.summary || ''}`;
+      if (seen.has(dedupKey)) continue;
+      seen.add(dedupKey);
+      const explicitName = String(ev.task_name || '').trim();
+      if (explicitName) {
+        const explicitTask = sw.tasks?.[explicitName] || null;
+        if (explicitTask) {
+          if (!lineage) lineage = computeSwarmLineage(sw);
+          if (isGhostOrRecoveredTask(explicitTask, lineage)) continue;
+        }
+      }
+      out.push(ev);
+    }
+    return out;
   }
 
   const pendingMembersSet = (sw) => {
@@ -1779,6 +1827,6 @@
   Object.assign(C, {
     isRemoteSwarm, swarmHostLabel, getHistoryMeta, getLocalHostLabel, updateDetachedBar,
     memberNeedsHydration, onColdCachePrune, needsPlaybackBoard, syncBoardForActiveSwarm,
-    WS_GRAPH_DEBOUNCE_MS, BOARD_RETAIN_CAP, childFetchInFlight, renderedBranchExpanded, domKeyCache, isGhostStatus, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, subscribeKeyed, ensureUiState, view, toggleSet, insertBeforeFirstChild, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, usagePayloadSig, applySwarmUsage, selectSwarm, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, findTreeNode, buildTreePath, resolveRootOrigin, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, applySurgeryResponse,
+    WS_GRAPH_DEBOUNCE_MS, BOARD_RETAIN_CAP, childFetchInFlight, renderedBranchExpanded, domKeyCache, isGhostStatus, isGhostOrRecoveredTask, collectActionableAttention, apiSkipTask, apiCancelTask, apiHoldTask, apiResumeTask, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, subscribeKeyed, ensureUiState, view, toggleSet, insertBeforeFirstChild, handoff, optTag, kvDivs, isSubTabVisible, accordVoterCount, accordWinner, accordOutcomeHash, isSealedAccordPrivacy, normalizeWsKey, computeSwarmLineage, taskUpstreamDeps, usagePayloadSig, applySwarmUsage, selectSwarm, ensureGraph, getActiveOrphanHints, effectiveTaskBucket, describeTaskLineage, computeEffectiveProgress, taskGlyphHtml, taskPillClass, selectAndFocusSwarmTask, selectAndFocusSwarmAccord, pendingMembersSet, updateSwarmTabTitle, refreshSwarmUsage, findTreeNode, buildTreePath, resolveRootOrigin, refreshSwarmView, getSwarmScaleCount, adaptiveRefreshDelayMs, cacheInspectedDetail, preserveInspectedDetail, bindVisibilityRefresh, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, applySurgeryResponse,
   });
 })(window);

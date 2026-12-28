@@ -235,6 +235,62 @@ rule ".board-metrics .m-warn"
   font_weight = "600"
 end
 
+rule ".board-metrics .m-input"
+  color = "var(--input-fg)"
+  font_weight = "600"
+end
+
+rule ".board-metrics .m-err"
+  color = "var(--err-solid-fg)"
+  font_weight = "600"
+end
+
+rule ".board-metrics .m-recover"
+  color = "var(--recover-fg)"
+  font_weight = "600"
+end
+
+rule ".board-metrics .m-review"
+  color = "var(--review-fg)"
+  font_weight = "600"
+end
+
+rule ".board-metrics .m-attn"
+  display = "inline-flex"
+  align_items = "center"
+  gap = "calc(4px * var(--ui-scale))"
+  min_height = "calc(22px * var(--ui-scale))"
+  padding = "0 calc(8px * var(--ui-scale))"
+  border_radius = "var(--radius-pill)"
+  border = "1px solid transparent"
+  background = "transparent"
+  font_size = "calc(12px * var(--ui-scale))"
+  font_weight = "600"
+  line_height = "1.2"
+  cursor = "pointer"
+  white_space = "nowrap"
+end
+
+rule ".board-metrics .m-attn.m-input"
+  background = "var(--input-solid)"
+  border_color = "var(--input-border)"
+  color = "var(--input-fg)"
+end
+
+rule ".board-metrics .m-attn.m-input:hover"
+  border_color = "var(--input-hue)"
+end
+
+rule ".board-metrics .m-attn.m-err"
+  background = "var(--err-solid)"
+  border_color = "var(--err-border)"
+  color = "var(--err-solid-fg)"
+end
+
+rule ".board-metrics .m-attn.m-err:hover"
+  border_color = "var(--err-hue)"
+end
+
 rule ".board-metrics .summary-elapsed"
   white_space = "nowrap"
 end

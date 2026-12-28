@@ -447,7 +447,7 @@
     for (let i = 0; i < taskOrder.length; i += 1) {
       const n = taskOrder[i];
       const t = sw.tasks?.[n];
-      taskParts[i] = `${n}:${t?.status || ''}:${t?.assignee || ''}`;
+      taskParts[i] = `${n}:${t?.status || ''}:${t?.assignee || ''}:${t?.superseded_from || ''}:${t?.superseded_by?.length || 0}:${t?.bypassed_by_task || ''}:${t?.bypassed_by_gate || ''}`;
     }
     const accordOrder = sw.accord_order || [];
     const accParts = new Array(accordOrder.length);
@@ -459,7 +459,7 @@
     }
     const attnParts = [];
     for (const a of (sw.attention || [])) {
-      if (isActionableAttnSel(a)) attnParts.push(`${a.id}:${a.revision}:${a.decision_state}:${a.member_name || ''}:${a.kind || ''}`);
+      if (isActionableAttnSel(a)) attnParts.push(`${a.id}:${a.revision}:${a.decision_state}:${a.member_name || ''}:${a.task_name || ''}:${a.kind || ''}`);
     }
     return [
       sw.swarm_id, sw.status || '', sw.archived ? 1 : 0, sw.title || '', sw.created_at || '', sw.board_seq || 0, sw.outcome?.view_token || '',

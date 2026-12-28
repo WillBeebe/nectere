@@ -6,10 +6,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"html"
 	"io"
 	"log"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -214,6 +218,8 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		`id="fari-style_picker"`, `id="swarm-switcher-bar"`,
 		`id="btn-ov-orient-td"`, `aria-label="Top to bottom"`, `id="btn-ov-orient-lr"`, `aria-label="Left to right"`,
 		`id="sw-ov-key-pill"`, `id="btn-graph-key"`, `aria-label="How to read a task"`, `aria-expanded="false"`, `id="graph-key-popover"`,
+		`id="swarm-notice-slot"`, `id="swarm-input-bar"`, `id="swarm-input-text"`, `id="btn-review-input"`, `id="swarm-blockers-panel"`, `id="btn-close-blockers-panel"`, `id="swarm-failed-bar"`, `id="btn-inspect-failed"`, `id="confirm-error-text"`,
+		`id="g-recover"`, `id="g-input"`, `id="g-sealed"`, `id="g-info"`,
 	)
 	for _, removed := range []string{
 		`data-tab="compose"`, `data-tab="history"`, `data-tab="run"`, `data-tab="swarm"`, `id="tab-run"`,
@@ -246,6 +252,8 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		".stripe-ok", ".stripe-active", ".stripe-warn", ".stripe-err", ".stripe-sealed", ".stripe-muted",
 		".inspector-meta-grid", ".dock-prog-bar", ".dock-prog-seg", ".dock-prog-rail", ".dock-prog-ball", ".dock-task-accent",
 		".step-mark", ".is-pointed", "#graph-key-popover", ".key-card", ".key-pin", ".key-list",
+		"--err-solid:", "--input-solid:", "--warn-solid:", "--ok-solid:", "--recover-solid:", "--review-solid:", "--info-solid:", "--sealed-solid:", "--err-solid-fg:#ff97a5",
+		".notice-slot", ".notice-suppressed", ".notice-overlay", "#swarm-input-bar", ".callout", ".callout-glyph", ".callout-err", ".callout-input", ".callout-recover", ".callout-waiting", ".tone-review", ".tone-input", ".tone-recover",
 	)
 	for _, check := range []struct {
 		name, body string
@@ -862,7 +870,10 @@ for (const skin of ['breakout', 'studio', 'pulse', 'equalizer', 'hatch', 'charge
   if (skin === 'equalizer') assert(swHtml.includes('is-ok') && swHtml.includes('class="ps-eq-bar"'), 'completed/paused equalizer bars still render eq bars');
   assert(swHtml.includes('pill-err') && swHtml.includes('1 fail') && swHtml.includes('stroke="var(--stripe-err)"'), 'switcher error ring & pill');
   assert(swHtml.includes('pill-warn') && swHtml.includes('1 block') && swHtml.includes('stroke="var(--stripe-warn)"'), 'switcher warn ring & pill');
-  assert(swHtml.includes('pill-ok') && swHtml.includes('100%'), 'switcher done pill');
+  assert(swHtml.includes('pill-ok') && swHtml.includes('>Done<'), 'switcher done pill without percent: ' + swHtml);
+  const swTextOnly = swHtml.replace(/<[^>]+>/g, ' ');
+  const swTitles = Array.from(swHtml.matchAll(/title="([^"]*)"/g), (m) => m[1]).join(' | ');
+  assert(!swTextOnly.includes('%') && !swTitles.includes('%'), 'switcher rows contain no progress percent: text=' + swTextOnly + ' titles=' + swTitles);
   assert(domIds['sw-step-bar'].classList.contains('style-' + skin), 'hero step bar renders skin ' + skin);
 }
 N.state.switcherFilter = 'issues';
@@ -1151,8 +1162,9 @@ N.state.activeEffectiveStats = {
 N.swarm.renderChrome();
 N.swarm.renderSubTab('overview');
 assert(domIds['sw-summary-text'].innerHTML.includes('8/10 · 3 skipped'), 'metrics row renders 8/10 · 3 skipped, got: ' + domIds['sw-summary-text'].innerHTML);
-assert(domIds['sw-summary-text'].innerHTML.includes('80%'), 'metrics row renders 80%');
-assert(domIds['swarm-status-glyph'].innerHTML.includes('80% (8/10 · 3 skipped)'), 'hero ring title uses effective_stats');
+assert(!domIds['sw-summary-text'].innerHTML.includes('m-pct') && !domIds['sw-summary-text'].innerHTML.includes('%'), 'metrics row omits m-pct and percent: ' + domIds['sw-summary-text'].innerHTML);
+assert(domIds['sw-summary-text'].innerHTML.includes('1 running'), 'metrics row shows plain running count: ' + domIds['sw-summary-text'].innerHTML);
+assert(domIds['swarm-status-glyph'].innerHTML.includes('8/10 accepted · 3 skipped') && !Array.from(domIds['swarm-status-glyph'].innerHTML.matchAll(/title="([^"]*)"/g), (m) => m[1]).join(' ').includes('%'), 'hero ring title uses fraction without percent: ' + domIds['swarm-status-glyph'].innerHTML);
 const stepBtns = domIds['sw-step-bar'].querySelectorAll('[data-step-task]');
 assert(stepBtns.length === 10, 'step bar omits 3 ghost tasks (expected 10 segments, got ' + stepBtns.length + ')');
 assert(!domIds['sw-step-bar'].innerHTML.includes('is-skipped'), 'step bar contains zero ghost segments');
@@ -1168,7 +1180,7 @@ assert(domIds['sw-step-bar'].querySelectorAll('[data-step-task]').length === 10,
 tasks13.t_act_9.status = 'accepted';
 tasks13.t_act_10.status = 'accepted';
 N.swarm.renderChrome();
-assert(domIds['sw-summary-text'].innerHTML.includes('10/10 · 3 skipped') && domIds['sw-summary-text'].innerHTML.includes('100%'), '100% effective completion text');
+assert(domIds['sw-summary-text'].innerHTML.includes('10/10 · 3 skipped') && !domIds['sw-summary-text'].innerHTML.includes('%'), '100% effective completion text omits percent: ' + domIds['sw-summary-text'].innerHTML);
 assert(domIds['swarm-status-glyph'].innerHTML.includes('stroke="var(--stripe-ok)"'), 'hero ring turns 100% Aurora ok (var(--stripe-ok))');
 assert(domIds['sw-step-bar'].getAttribute('aria-valuenow') === '100', 'step bar reaches 100%');
 assert(domIds['sw-step-bar'].querySelectorAll('.is-ok').length === 10 && !domIds['sw-step-bar'].innerHTML.includes('is-skipped'), 'all 10 step segments green with 0 ghost segments');
@@ -1327,7 +1339,10 @@ runAsync(async () => {
   const barEl = domIds['swarm-switcher-bar'];
   const listEl = domIds['swarm-switcher-list'];
   assert(barEl.innerHTML.includes('All 5') && barEl.innerHTML.includes('Issues 0') && barEl.innerHTML.includes('Done 1') && barEl.innerHTML.includes('Archived (1)'), 'switcher triage bar shows Archived (1) and excludes archived from All');
-  assert(listEl.innerHTML.includes('8/10 · 3 skipped') && listEl.innerHTML.includes('80%'), 'switcher card shows effective_task_count 8/10 · 3 skipped');
+  assert(listEl.innerHTML.includes('8/10 · 3 skipped') && listEl.innerHTML.includes('>8/10<'), 'switcher card shows effective_task_count 8/10 · 3 skipped and fraction pill');
+  assert(listEl.innerHTML.includes('title="8/10 accepted · 3 skipped"'), 'switcher ring tooltip shows fraction without percentage');
+  assert(!listEl.innerHTML.replace(/<[^>]+>/g, ' ').includes('%'), 'switcher visible text omits percentage');
+  assert(!Array.from(listEl.innerHTML.matchAll(/\btitle="([^"]*)"/g), (m) => m[1]).some((v) => v.includes('%')), 'switcher tooltips omit percentage');
   assert(!listEl.innerHTML.includes('Old Archived Run'), 'archived swarm hidden from All filter');
   assert(!listEl.innerHTML.includes('<bad>') && listEl.innerHTML.includes('&lt;bad&gt;'), 'folded cancel title strictly escaped');
   assert(listEl.innerHTML.includes('×3 cancelled') && !listEl.innerHTML.includes('data-switch-swarm="swm-c2"'), '3 consecutive same-title cancelled runs folded into ×3 cancelled stack pill');
@@ -2238,4 +2253,1341 @@ func TestServer_MCPHTTPDoneChannelAndCacheInvalidation(t *testing.T) {
 	if lRec2.Code != http.StatusOK {
 		t.Fatalf("expected 200 after MCP blackboard put invalidated swarmListCache, got %d", lRec2.Code)
 	}
+}
+
+func TestStage7HeaderNoticeSlotAndCallouts(t *testing.T) {
+	solidTokens := []string{
+		"ok_solid", "active_solid", "waiting_solid", "hold_solid",
+		"review_solid", "input_solid", "recover_solid", "warn_solid",
+		"err_solid", "err_solid_fg", "sealed_solid", "info_solid",
+		"superseded_solid", "callout_bg",
+	}
+	for _, fariPath := range []string{"styles/00_tokens.fari", "themes/aurora.fari"} {
+		raw, err := os.ReadFile(fariPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", fariPath, err)
+		}
+		txt := string(raw)
+		for _, tok := range solidTokens {
+			if !strings.Contains(txt, "token "+tok+" =") {
+				t.Fatalf("%s missing Stage 7 token %q", fariPath, tok)
+			}
+		}
+	}
+	for _, cssPath := range []string{"assets/styles.css", "assets/aurora.css"} {
+		raw, err := os.ReadFile(cssPath)
+		if err != nil {
+			t.Fatalf("read %s: %v", cssPath, err)
+		}
+		txt := strings.Join(strings.Fields(string(raw)), " ")
+		if !strings.Contains(txt, "--err-solid:") || !strings.Contains(txt, "--err-solid-fg: #ff97a5;") {
+			t.Fatalf("%s missing compiled --err-solid / --err-solid-fg: #ff97a5", cssPath)
+		}
+		if !strings.Contains(txt, "--input-solid:") || !strings.Contains(txt, "--recover-solid:") || !strings.Contains(txt, "--review-solid:") {
+			t.Fatalf("%s missing compiled input/recover/review solid tokens", cssPath)
+		}
+	}
+	qiCSSRaw, err := os.ReadFile("assets/question_inbox.css")
+	if err != nil {
+		t.Fatalf("read assets/question_inbox.css: %v", err)
+	}
+	qiCSS := string(qiCSSRaw)
+	for _, want := range []string{"var(--info-solid)", "var(--warn-solid)", "var(--err-solid)", "var(--ok-solid)", "var(--input-solid)", "var(--waiting-solid)"} {
+		if !strings.Contains(qiCSS, want) {
+			t.Fatalf("question_inbox.css missing opaque token %q", want)
+		}
+	}
+	idxRaw, err := os.ReadFile("assets/index.html")
+	if err != nil {
+		t.Fatalf("read assets/index.html: %v", err)
+	}
+	idx := string(idxRaw)
+	for _, sym := range []string{`id="g-recover"`, `id="g-input"`, `id="g-sealed"`, `id="g-info"`, `id="swarm-notice-slot"`, `id="swarm-input-bar"`, `id="btn-review-input"`, `id="swarm-blockers-panel"`, `id="btn-close-blockers-panel"`, `id="swarm-failed-bar"`, `id="btn-inspect-failed"`} {
+		if !strings.Contains(idx, sym) {
+			t.Fatalf("index.html missing %s", sym)
+		}
+	}
+
+	prelude := `
+function assert(cond, msg) { if (!cond) throw new Error('ASSERT FAILED: ' + msg); }
+const domIds = {};
+class CL {
+  constructor(init) { this.s = new Set(String(init || '').split(/\s+/).filter(Boolean)); }
+  add(...xs) { for (const x of xs) if (x) this.s.add(x); }
+  remove(...xs) { for (const x of xs) this.s.delete(x); }
+  toggle(x, f) { const on = f === undefined ? !this.s.has(x) : Boolean(f); if (on) this.s.add(x); else this.s.delete(x); return on; }
+  contains(x) { return this.s.has(x); }
+  toString() { return Array.from(this.s).join(' '); }
+}
+let summaryWrites = 0;
+function mkEl(id, cls = '', tag = 'div') {
+  const el = {
+    id, tagName: tag.toUpperCase(), nodeType: 1, hidden: false, isConnected: true, inert: false,
+    classList: new CL(cls), dataset: {}, style: { setProperty() {}, removeProperty() {} },
+    _attrs: new Map(), _text: '', _html: '', _listeners: new Map(), children: [], parentNode: null,
+    get className() { return this.classList.toString(); },
+    set className(v) { this.classList = new CL(v); },
+    get textContent() { return this.children.length ? this.children.map(c => c.textContent).join('') : this._text; },
+    set textContent(v) { this.children = []; this._text = String(v ?? ''); },
+    get innerHTML() { return this._html; },
+    set innerHTML(v) {
+      if (this.id === 'sw-summary-text') summaryWrites += 1;
+      this._html = String(v ?? '');
+      if (!this._html) this.children = [];
+    },
+    setAttribute(k, v) { this._attrs.set(k, String(v)); if (k === 'hidden') this.hidden = true; if (k === 'role') this.role = String(v); },
+    getAttribute(k) { return this._attrs.has(k) ? this._attrs.get(k) : null; },
+    removeAttribute(k) { this._attrs.delete(k); if (k === 'hidden') this.hidden = false; },
+    addEventListener(ev, fn) { const l = this._listeners.get(ev) || []; l.push(fn); this._listeners.set(ev, l); },
+    removeEventListener(ev, fn) { this._listeners.set(ev, (this._listeners.get(ev) || []).filter(f => f !== fn)); },
+    dispatchClick(target) { for (const fn of (this._listeners.get('click') || [])) fn({ target: target || this, preventDefault() {}, stopPropagation() {} }); },
+    appendChild(c) { c.parentNode = this; this.children.push(c); return c; },
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); c.parentNode = null; return c; },
+    remove() { if (this.parentNode) this.parentNode.removeChild(this); },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    closest() { return null; },
+    contains(n) { let c = n; while (c) { if (c === this) return true; c = c.parentNode; } return false; },
+    scrollIntoView() {},
+    focus() { el._focused = true; if (globalThis.document) globalThis.document.activeElement = el; },
+  };
+  if (id) domIds[id] = el;
+  return el;
+}
+for (const [id, cls, tag] of [
+  ['connection-banner', 'inline-banner err callout callout-err hidden', 'div'],
+  ['connection-banner-text', 'callout-body', 'span'],
+  ['btn-refresh-creds', 'btn-primary btn-sm hidden', 'button'],
+  ['btn-retry-connection', 'btn-secondary btn-sm', 'button'],
+  ['swarm-notice-slot', 'notice-slot hidden', 'div'],
+  ['swarm-input-bar', 'inline-banner input callout callout-input hidden', 'div'],
+  ['swarm-input-text', 'callout-body', 'span'],
+  ['btn-review-input', 'btn-secondary btn-sm', 'button'],
+  ['swarm-blockers-panel', 'notice-overlay hidden', 'div'],
+  ['btn-close-blockers-panel', 'btn-ghost btn-icon', 'button'],
+  ['swarm-blockers', 'blocker-region hidden', 'section'],
+  ['swarm-failed-bar', 'inline-banner err callout callout-err hidden', 'div'],
+  ['swarm-failed-text', 'callout-body', 'span'],
+  ['btn-inspect-failed', 'btn-secondary btn-sm hidden', 'button'],
+  ['swarm-detached-bar', 'detached-bar hidden', 'div'],
+  ['swarm-detached-text', 'muted-text', 'span'],
+  ['btn-follow-chat-inline', 'btn-link', 'button'],
+  ['swarm-lineage-bar', 'lineage-bar hidden', 'div'],
+  ['swarm-breadcrumb', 'breadcrumb-strip', 'nav'],
+  ['btn-prune-branch', 'btn-danger-soft btn-sm hidden', 'button'],
+  ['sw-ov-goal-bar', 'goal-bar hidden', 'div'],
+  ['sw-ov-goal', 'goal-caption hidden', 'button'],
+  ['sw-ov-goal-expanded', 'goal-expanded hidden', 'div'],
+  ['board-caption', 'sound-caption', 'div'],
+  ['replay-caption', 'sound-caption', 'div'],
+  ['tape-caption', 'sound-caption', 'div'],
+  ['sw-summary-text', 'summary-text', 'span'],
+  ['sw-summary-elapsed', 'summary-elapsed hidden', 'span'],
+  ['sw-step-bar', 'board-step-bar hidden', 'div'],
+  ['swarm-status-glyph', 'glyph-slot', 'span'],
+  ['swarm-title', 'topic-title', 'h1'],
+  ['btn-swarm-switcher', 'title-switcher hidden', 'button'],
+  ['swarm-switcher-text', 'topic-title', 'span'],
+  ['swarm-switcher-popover', 'popover runs-popover', 'div'],
+  ['swarm-switcher-bar', 'switcher-triage-bar', 'div'],
+  ['swarm-switcher-list', 'runs-list', 'div'],
+  ['swarm-loading', 'hidden', 'div'],
+  ['swarm-empty', 'hidden', 'section'],
+  ['swarm-workspace', '', 'div'],
+  ['swarm-hero-header', '', 'div'],
+  ['swarm-identity', '', 'div'],
+  ['swarm-host-badge', 'hidden', 'span'],
+  ['tab-swarm', 'tab-panel active', 'section'],
+  ['subtab-overview', 'subtab-panel active', 'div'],
+  ['subtab-members', 'subtab-panel', 'div'],
+  ['graph-live-region', 'sr-only', 'div'],
+  ['toast-region', 'toast-region', 'div'],
+  ['freshness-dot', 'status-dot muted', 'span'],
+  ['freshness-label', 'freshness-label', 'span'],
+  ['freshness-btn', 'freshness-btn', 'button'],
+  ['freshness-popover-body', 'popover-body', 'div'],
+  ['freshness-mesh-badge', 'hidden', 'span'],
+  ['freshness-mesh-section', 'hidden', 'div'],
+]) mkEl(id, cls, tag);
+domIds['connection-banner'].setAttribute('role', 'alert');
+domIds['swarm-input-bar'].setAttribute('role', 'status');
+domIds['swarm-input-bar'].setAttribute('aria-live', 'polite');
+domIds['swarm-failed-bar'].setAttribute('role', 'alert');
+domIds['board-caption'].hidden = true;
+domIds['replay-caption'].hidden = true;
+domIds['tape-caption'].hidden = true;
+domIds['swarm-notice-slot'].setAttribute('data-notice-empty', '1');
+domIds['swarm-blockers-panel'].appendChild(domIds['btn-close-blockers-panel']);
+domIds['swarm-blockers-panel'].appendChild(domIds['swarm-blockers']);
+domIds['sw-ov-goal-bar'].appendChild(domIds['sw-ov-goal']);
+domIds['sw-ov-goal-bar'].appendChild(domIds['sw-ov-goal-expanded']);
+domIds['swarm-detached-bar'].appendChild(domIds['swarm-detached-text']);
+domIds['swarm-detached-bar'].appendChild(domIds['btn-follow-chat-inline']);
+domIds['sw-step-bar'].setAttribute('aria-valuenow', '0');
+
+const docRoot = mkEl('__html', '', 'html');
+globalThis.window = globalThis;
+globalThis.document = {
+  hidden: false, title: '', activeElement: null, documentElement: docRoot, body: mkEl('__body', '', 'body'),
+  getElementById: (id) => domIds[id] || null,
+  querySelector: () => null,
+  querySelectorAll: () => [],
+  addEventListener: () => {},
+  createElement: (tag) => mkEl('', '', tag),
+};
+globalThis.location = { search: '', pathname: '/', href: 'http://localhost/' };
+globalThis.addEventListener = () => {};
+globalThis.removeEventListener = () => {};
+globalThis.innerWidth = 1024;
+globalThis.innerHeight = 768;
+globalThis.navigator = { onLine: true };
+globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
+globalThis.fetch = () => Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+globalThis.setTimeout = (fn) => 1;
+globalThis.clearTimeout = () => {};
+const focusedKeys = [];
+window.__nectere = {
+  graph: {
+    createGraphController: () => ({
+      setModel() {}, setSelectedKey(k) { focusedKeys.push('sel:' + k); }, focusNode(k) { focusedKeys.push('foc:' + k); },
+      setOrientation() {}, setPointedKey() {}, clearManualOrientation() {},
+    }),
+  },
+};
+`
+	script := `
+const N = window.__nectere;
+const C = N._swarmInternals;
+C.renderSwarmDetailInspector = () => {};
+C.renderSwarmList = () => {};
+C.renderWorkspacePeersChip = () => {};
+C.hideWorkspacePeersUI = () => {};
+C.renderSwarmMembers = () => {};
+C.syncDecisionCardsPanel = () => {};
+
+const visibleText = (h) => String(h || '').replace(/<[^>]+>/g, ' ');
+const titleTexts = (h) => Array.from(String(h || '').matchAll(/title="([^"]*)"/g), (m) => m[1]).join(' | ');
+const hasVisiblePct = (h) => visibleText(h).includes('%') || titleTexts(h).includes('%');
+
+// 1. No visible progress % including default swarmProgressRingHtml title and switcher rows.
+const defaultRing = C.swarmProgressRingHtml(42);
+assert(!hasVisiblePct(defaultRing) && defaultRing.includes('title="Swarm progress"'), 'default ring title omits %: ' + defaultRing);
+
+const sw = {
+  swarm_id: 'swm-s7', title: 'Stage 7', status: 'active', goal_purpose: 'Ship clean header notices',
+  lineage: { depth: 1, parent_swarm_id: 'swm-root', child_swarm_ids: [] },
+  task_order: ['t_ok', 't_old', 't_beta', 't_gamma', 't_done_w2', 't_hold'],
+  tasks: {
+    t_ok: { name: 't_ok', status: 'accepted', assignee: 'w1' },
+    t_old: { name: 't_old', status: 'superseded', superseded_by: ['t_beta'], assignee: '' },
+    t_beta: { name: 't_beta', status: 'active', assignee: 'w1' },
+    t_gamma: { name: 't_gamma', status: 'active', assignee: 'w2' },
+    t_done_w2: { name: 't_done_w2', status: 'accepted', assignee: 'w2' },
+    t_hold: { name: 't_hold', status: 'waiting_hold' },
+  },
+  members: {
+    w1: { name: 'w1', role: 'worker', state: 'working' },
+    w2: { name: 'w2', role: 'worker', state: 'working' },
+  },
+  accords: {},
+  attention: [
+    { id: 'ev-stale', kind: 'pending_question', pending: true, revision: 'r0', member_name: 'w0', task_name: 't_old', summary: 'stale on superseded' },
+    { id: 'ev-auto', kind: 'recovery_started', pending: true, revision: 'ra', member_name: 'w1', task_name: 't_beta', summary: 'silent recovery' },
+    { id: 'ev-1', kind: 'pending_question', pending: true, revision: 'r1', member_name: 'w1', task_name: 't_beta', summary: 'Confirm schema' },
+    { id: 'ev-1', kind: 'pending_question', pending: true, revision: 'r1', member_name: 'w1', task_name: 't_beta', summary: 'Confirm schema' },
+    { id: 'ev-2', kind: 'pending_permission', pending: true, revision: 'r2', member_name: 'w2', summary: 'Run tool' },
+  ],
+};
+const swRoot = { swarm_id: 'swm-root', title: 'Root', status: 'active', task_count: 5, accepted_tasks: 2, active_tasks: 2, blocked_tasks: 0, failed_tasks: 0, member_count: 2 };
+const swDone = { swarm_id: 'swm-done', title: 'Finished', status: 'completed', task_count: 4, accepted_tasks: 4, active_tasks: 0, blocked_tasks: 0, failed_tasks: 0, member_count: 1 };
+Object.assign(C.S, {
+  swarmsLoaded: true, swarms: [swRoot, sw, swDone], activeSwarm: sw, selectedSwarmId: 'swm-s7',
+  chatSwarmId: 'swm-root', autoFollowConv: false, switcherFilter: 'all', overviewMode: 'graph',
+});
+
+C.renderSwarmChrome();
+const sumHtml = domIds['sw-summary-text'].innerHTML;
+assert(!sumHtml.includes('m-pct') && !sumHtml.includes('%'), 'header omits m-pct and %: ' + sumHtml);
+assert(!sumHtml.includes('issue') && !sumHtml.includes('held'), 'header omits issues/held: ' + sumHtml);
+assert(sumHtml.includes('>2 needs input</button>'), 'deduped actionable count excludes duplicate, superseded, and silent recovery: ' + sumHtml);
+assert(sumHtml.includes('data-attn-target="t_beta"'), 'header target matches first pending task t_beta: ' + sumHtml);
+assert(domIds['sw-step-bar'].getAttribute('aria-valuenow') === '40', 'step bar aria-valuenow preserved: ' + domIds['sw-step-bar'].getAttribute('aria-valuenow'));
+assert(!hasVisiblePct(domIds['swarm-status-glyph'].innerHTML) && domIds['swarm-status-glyph'].innerHTML.includes('2/5 accepted · 1 skipped'), 'hero ring title omits %: ' + domIds['swarm-status-glyph'].innerHTML);
+
+// Duplicate cached render must not rewrite #sw-summary-text DOM.
+const writesBefore = summaryWrites;
+C.renderBoardHeaderBar(sw);
+assert(summaryWrites === writesBefore, 'duplicate cached render avoids rewriting #sw-summary-text');
+
+// Click selects matching pending task t_beta.
+const fakeBtn = { closest: () => ({ dataset: { headerAttn: 'input', attnKind: 'task', attnTarget: 't_beta' }, getAttribute: () => '' }) };
+domIds['sw-summary-text'].dispatchClick(fakeBtn);
+assert(C.S.selectedSwarmItem?.kind === 'task' && C.S.selectedSwarmItem?.id === 't_beta', 'click selects t_beta: ' + JSON.stringify(C.S.selectedSwarmItem));
+
+// Stale click target does not overwrite selection.
+const staleBtn = { closest: () => ({ dataset: { headerAttn: 'input', attnKind: 'task', attnTarget: 't_missing' }, getAttribute: () => '' }) };
+domIds['sw-summary-text'].dispatchClick(staleBtn);
+assert(C.S.selectedSwarmItem?.id === 't_beta', 'stale target ignored');
+
+// Unscoped attention on w2 resolves to active t_gamma (not accepted t_done_w2).
+sw.attention = [{ id: 'ev-2', kind: 'pending_permission', pending: true, revision: 'r2', member_name: 'w2', summary: 'Run tool' }];
+C.renderBoardHeaderBar(sw);
+assert(domIds['sw-summary-text'].innerHTML.includes('>1 needs input</button>') && domIds['sw-summary-text'].innerHTML.includes('data-attn-target="t_gamma"'),
+  'unscoped attention matches active t_gamma: ' + domIds['sw-summary-text'].innerHTML);
+
+// Switcher rows omit % for both active and completed swarms.
+C.renderSwarmSwitcherList();
+const swListHtml = domIds['swarm-switcher-list'].innerHTML;
+assert(!hasVisiblePct(swListHtml), 'switcher rows contain zero %: text=' + visibleText(swListHtml) + ' titles=' + titleTexts(swListHtml));
+assert(swListHtml.includes('>2/5<') && swListHtml.includes('>Done<'), 'switcher shows fraction for active and Done for completed: ' + swListHtml);
+
+// 2. Failed -> silent recovery -> running -> in review -> clean completion transitions.
+sw.attention = [];
+sw.tasks.t_gamma.status = 'rejected';
+sw.tasks.t_gamma.resolution_reason = 'boom';
+C.renderBoardHeaderBar(sw);
+assert(domIds['sw-summary-text'].innerHTML.includes('>1 failed</button>') && domIds['sw-summary-text'].innerHTML.includes('data-attn-target="t_gamma"'),
+  'failed task renders actionable 1 failed: ' + domIds['sw-summary-text'].innerHTML);
+assert(!domIds['swarm-failed-bar'].classList.contains('hidden'), 'failed notice bar becomes wanted');
+
+// Silent recovery: t_gamma superseded by t_rec -> plain text 1 recovering (no button, no failed notice).
+sw.tasks.t_gamma.status = 'superseded';
+sw.tasks.t_gamma.superseded_by = ['t_rec'];
+sw.task_order.push('t_rec');
+sw.tasks.t_rec = { name: 't_rec', status: 'active', assignee: 'w2', superseded_from: 't_gamma' };
+C.renderBoardHeaderBar(sw);
+const recHtml = domIds['sw-summary-text'].innerHTML;
+assert(recHtml.includes('<span class="m-recover">1 recovering</span>') && !recHtml.includes('<button'), 'silent recovery is plain text, never actionable: ' + recHtml);
+assert(domIds['swarm-failed-bar'].classList.contains('hidden'), 'failed notice clears on silent recovery');
+
+// Running only (t_rec accepted, t_beta active).
+sw.tasks.t_rec.status = 'accepted';
+C.renderBoardHeaderBar(sw);
+assert(domIds['sw-summary-text'].innerHTML.includes('<span class="m-active">1 running</span>'), 'running state shown: ' + domIds['sw-summary-text'].innerHTML);
+
+// In review only.
+sw.tasks.t_beta.status = 'reported';
+C.renderBoardHeaderBar(sw);
+assert(domIds['sw-summary-text'].innerHTML.includes('<span class="m-review">1 in review</span>'), 'in review state shown: ' + domIds['sw-summary-text'].innerHTML);
+
+// All accepted -> no attention item.
+sw.tasks.t_beta.status = 'accepted';
+sw.tasks.t_hold.status = 'accepted';
+C.renderBoardHeaderBar(sw);
+assert(!domIds['sw-summary-text'].innerHTML.includes('v-sep'), 'all accepted omits attention item: ' + domIds['sw-summary-text'].innerHTML);
+
+// 3. Single priority-ordered notice slot across all 7 tiers + out-of-flow overlays.
+const noticeIds = ['connection-banner', 'swarm-input-bar', 'swarm-failed-bar', 'swarm-detached-bar', 'swarm-lineage-bar', 'sw-ov-goal-bar', 'board-caption'];
+const assertWinner = (wantId, label) => {
+  for (const id of noticeIds) {
+    const el = domIds[id];
+    const isWin = id === wantId;
+    const isSup = el.classList.contains('notice-suppressed');
+    const isOwnHidden = el.hidden || el.classList.contains('hidden');
+    if (isWin) assert(!isOwnHidden && !isSup && el.getAttribute('aria-hidden') !== 'true' && el.getAttribute('data-notice-winner') === '1', label + ': expected winner ' + id);
+    else assert(isOwnHidden || (isSup && el.getAttribute('aria-hidden') === 'true'), label + ': expected ' + id + ' hidden or suppressed');
+  }
+};
+sw.tasks.t_beta.status = 'rejected';
+sw.attention = [{ id: 'ev-9', kind: 'pending_permission', pending: true, revision: 'r9', member_name: 'w1', task_name: 't_beta', summary: 'Approve' }];
+C.renderSwarmChrome();
+C.renderSwarmBlockers(sw);
+C.syncGoalCaption(sw);
+N.soundPicker.caption('Live narration line');
+N.ui.setOutage('Lost sidecar connection');
+assertWinner('connection-banner', 'tier 1 connection');
+assert(domIds['swarm-notice-slot'].classList.contains('hidden') && domIds['swarm-notice-slot'].getAttribute('data-notice-empty') === '1', 'slot collapsed when connection banner wins');
+assert(!domIds['swarm-detached-bar'].classList.contains('hidden'), 'producer own hidden state preserved while suppressed');
+assert(domIds['connection-banner'].getAttribute('role') === 'alert' && domIds['swarm-failed-bar'].getAttribute('role') === 'alert', 'alert roles preserved');
+
+// Disconnected element ignored by coordinator.
+domIds['connection-banner'].isConnected = false;
+assert(N.ui.syncNoticeSlot() === 'input', 'disconnected banner ignored');
+domIds['connection-banner'].isConnected = true;
+N.ui.syncNoticeSlot();
+
+N.ui.setOutage('');
+assertWinner('swarm-input-bar', 'tier 2 input');
+assert(domIds['swarm-notice-slot'].getAttribute('data-notice-active') === 'input', 'slot tracks active input');
+assert(domIds['swarm-input-text'].textContent.includes('1 needs input') && domIds['swarm-input-text'].textContent.includes('@w1'), 'input summary text shown: ' + domIds['swarm-input-text'].textContent);
+assert(domIds['swarm-blockers-panel'].classList.contains('hidden') && domIds['btn-review-input'].getAttribute('aria-expanded') === 'false', 'blockers overlay starts closed');
+domIds['btn-review-input'].dispatchClick();
+assert(!domIds['swarm-blockers-panel'].classList.contains('hidden') && domIds['btn-review-input'].getAttribute('aria-expanded') === 'true', 'Review opens blockers overlay');
+assert(domIds['swarm-notice-slot'].getAttribute('data-notice-overlay') === '1', 'open blockers overlay marks data-notice-overlay');
+assert(N.ui.hasOpenPopover(), 'hasOpenPopover includes open blockers overlay');
+// Connection outage suppresses open overlay without losing open state; clearing restores it.
+N.ui.setOutage('Transient drop');
+assert(domIds['swarm-blockers-panel'].classList.contains('notice-suppressed') && domIds['swarm-blockers-panel'].inert === true && domIds['btn-review-input'].getAttribute('aria-expanded') === 'false', 'outage suppresses open blockers overlay');
+N.ui.setOutage('');
+assert(!domIds['swarm-blockers-panel'].classList.contains('notice-suppressed') && domIds['btn-review-input'].getAttribute('aria-expanded') === 'true', 'clearing outage restores blockers overlay');
+// Close button closes overlay and returns focus to Review button.
+domIds['btn-close-blockers-panel'].dispatchClick();
+assert(domIds['swarm-blockers-panel'].classList.contains('hidden') && domIds['btn-review-input'].getAttribute('aria-expanded') === 'false' && globalThis.document.activeElement === domIds['btn-review-input'], 'Close button closes overlay and restores focus');
+// Duplicate pending IDs yield matching 1-count across header, input summary, and blocker cards.
+sw.attention = [
+  { id: 'ev-9', kind: 'pending_permission', pending: true, revision: 'r9', member_name: 'w1', task_name: 't_beta', summary: 'Approve' },
+  { id: 'ev-9', kind: 'pending_permission', pending: true, revision: 'r9', member_name: 'w1', task_name: 't_beta', summary: 'Approve dup' },
+];
+C.renderBoardHeaderBar(sw);
+C.renderSwarmBlockers(sw);
+assert(domIds['sw-summary-text'].innerHTML.includes('1 needs input') && !domIds['sw-summary-text'].innerHTML.includes('2 needs input'), 'header deduplicates duplicate pending IDs: ' + domIds['sw-summary-text'].innerHTML);
+assert(domIds['swarm-input-text'].textContent.includes('1 needs input') && !domIds['swarm-input-text'].textContent.includes('2 needs input'), 'input summary matches deduplicated header count: ' + domIds['swarm-input-text'].textContent);
+assert(domIds['swarm-blockers'].children.length === 1, 'blocker list deduplicates duplicate pending IDs, got ' + domIds['swarm-blockers'].children.length);
+assertWinner('swarm-input-bar', 'tier 2 input (dedup)');
+// Stale attention on a superseded task must not suppress a current failure or contradict header.
+const origBetaAssignee = sw.tasks.t_beta.assignee;
+sw.tasks.t_beta.assignee = 'w1';
+sw.tasks.t_sup_stale = { name: 't_sup_stale', status: 'superseded', assignee: '' };
+sw.attention = [
+  { id: 'ev-stale-sup', kind: 'pending_permission', pending: true, revision: 'rs', member_name: 'w1', task_name: 't_sup_stale', summary: 'Stale prompt' },
+];
+C.renderBoardHeaderBar(sw);
+C.renderSwarmBlockers(sw);
+assert(domIds['sw-summary-text'].innerHTML.includes('1 failed') && !domIds['sw-summary-text'].innerHTML.includes('needs input'), 'header ignores superseded task attention: ' + domIds['sw-summary-text'].innerHTML);
+assert(domIds['swarm-input-bar'].classList.contains('hidden') && domIds['swarm-blockers'].classList.contains('hidden') && domIds['swarm-blockers'].children.length === 0 && domIds['swarm-blockers-panel'].classList.contains('hidden'), 'input bar and blockers ignore superseded task attention');
+assertWinner('swarm-failed-bar', 'superseded attention yields to current failure');
+// In-place lineage recovery (status still incomplete/active, superseded via superseded_from) also updates blockerContentSig and yields to current failure.
+const prevLineageFn = N.graph.computeTaskRecoveryLineage;
+const origTaskOrder = sw.task_order.slice();
+sw.tasks.t_sup_stale = { name: 't_sup_stale', status: 'incomplete', assignee: '' };
+sw.task_order = [...origTaskOrder, 't_sup_stale'];
+N.graph.computeTaskRecoveryLineage = (s) => {
+  const supersededBy = new Map();
+  for (const t of Object.values(s?.tasks || {})) if (t?.superseded_from) supersededBy.set(t.superseded_from, t);
+  return { supersededBy, bypassedBy: new Map() };
+};
+assert(C.blockerContentSig(sw) !== '', 'active/incomplete target keeps non-empty blockerContentSig');
+sw.tasks.t_rec_new = { name: 't_rec_new', status: 'active', assignee: 'w2', superseded_from: 't_sup_stale' };
+sw.task_order = [...origTaskOrder, 't_sup_stale', 't_rec_new'];
+assert(C.blockerContentSig(sw) === '', 'adding superseding recovery task clears blockerContentSig: ' + C.blockerContentSig(sw));
+C.renderBoardHeaderBar(sw);
+C.renderSwarmBlockers(sw);
+assert(domIds['sw-summary-text'].innerHTML.includes('1 failed') && !domIds['sw-summary-text'].innerHTML.includes('needs input'), 'header ignores lineage-recovered task attention: ' + domIds['sw-summary-text'].innerHTML);
+assert(domIds['swarm-input-bar'].classList.contains('hidden') && domIds['swarm-blockers'].children.length === 0, 'input bar and blockers ignore lineage-recovered task attention');
+assertWinner('swarm-failed-bar', 'lineage-recovered attention yields to current failure');
+N.graph.computeTaskRecoveryLineage = prevLineageFn;
+sw.task_order = origTaskOrder;
+// Cancelled swarm hides both header needs-input and input notice/blockers.
+sw.attention = [{ id: 'ev-9', kind: 'pending_permission', pending: true, revision: 'r9', member_name: 'w1', task_name: 't_beta', summary: 'Approve' }];
+const origStatus = sw.status;
+sw.status = 'cancelled';
+C.renderBoardHeaderBar(sw);
+C.renderSwarmBlockers(sw);
+assert(!domIds['sw-summary-text'].innerHTML.includes('needs input') && domIds['swarm-input-bar'].classList.contains('hidden') && domIds['swarm-blockers'].children.length === 0, 'cancelled swarm hides needs-input in header and notice slot');
+sw.status = origStatus;
+delete sw.tasks.t_sup_stale;
+delete sw.tasks.t_rec_new;
+sw.tasks.t_beta.assignee = origBetaAssignee;
+C.renderBoardHeaderBar(sw);
+C.renderSwarmBlockers(sw);
+// Re-open, then clear blockers -> auto-hides bar and auto-closes overlay.
+domIds['btn-review-input'].dispatchClick();
+sw.attention = [];
+C.renderSwarmBlockers(sw);
+assert(domIds['swarm-input-bar'].classList.contains('hidden') && domIds['swarm-blockers-panel'].classList.contains('hidden'), 'clearing attention auto-hides input bar and closes overlay');
+assertWinner('swarm-failed-bar', 'tier 3 failed');
+domIds['btn-inspect-failed'].dispatchClick();
+assert(C.S.selectedSwarmItem?.kind === 'task' && C.S.selectedSwarmItem?.id === 't_beta', 'inspect failed button selects failed task');
+
+sw.tasks.t_beta.status = 'accepted';
+C.renderBoardHeaderBar(sw);
+assertWinner('swarm-detached-bar', 'tier 4 detached');
+
+C.updateDetachedBar(sw, 'swm-s7', 'swm-s7');
+assertWinner('swarm-lineage-bar', 'tier 5 lineage');
+
+sw.lineage = { depth: 0, parent_swarm_id: '', child_swarm_ids: [] };
+C.renderSwarmBreadcrumb(sw);
+assertWinner('sw-ov-goal-bar', 'tier 6 goal');
+C.S.goalExpanded = true;
+C.syncGoalCaption(sw);
+assert(domIds['swarm-notice-slot'].getAttribute('data-notice-expanded') === '1', 'expanded goal sets data-notice-expanded');
+C.S.goalExpanded = false;
+C.syncGoalCaption(sw);
+assert(domIds['swarm-notice-slot'].getAttribute('data-notice-expanded') === null, 'collapsed goal clears data-notice-expanded');
+
+sw.goal_purpose = '';
+C.syncGoalCaption(sw);
+assertWinner('board-caption', 'tier 7 caption');
+
+N.soundPicker.caption('');
+assert(domIds['swarm-notice-slot'].classList.contains('hidden') && domIds['swarm-notice-slot'].getAttribute('data-notice-empty') === '1', 'empty slot hides when all clear');
+
+// 4. Toasts remain separate with shared callout class and glyph slot.
+N.ui.showToast('Disk full', { variant: 'err' });
+assert(domIds['toast-region'].children.length === 1, 'toast rendered in separate toast-region');
+const tEl = domIds['toast-region'].children[0];
+assert(tEl.classList.contains('toast') && tEl.classList.contains('callout') && tEl.classList.contains('callout-err'), 'toast uses shared callout-err class: ' + tEl.className);
+assert(tEl.children[0].classList.contains('callout-glyph') && tEl.children[0].innerHTML.includes('g-err'), 'toast prepends callout glyph: ' + tEl.children[0].innerHTML);
+assert(tEl.children[1].textContent === 'Disk full', 'toast body preserved');
+`
+	runJSHarness(t, t.Name(), []string{
+		"assets/js/01_format.js",
+		"assets/js/02_api.js",
+		"assets/js/03_ui.js",
+		"assets/js/03_ui_prefs.js",
+		"assets/js/03_sound_picker.js",
+		"assets/js/05_swarm.js",
+		"assets/js/05_swarm_chrome.js",
+		"assets/js/05_swarm_overview.js",
+	}, false, prelude, script)
+}
+
+func TestStage7NoticeSlotAndCalloutsChromeLayout(t *testing.T) {
+	browser := os.Getenv("NECTERE_TEST_CHROME")
+	if browser == "" {
+		t.Skip("set NECTERE_TEST_CHROME to run 400px notice-slot and callout layout checks")
+	}
+	dir := t.TempDir()
+	for _, f := range []string{"styles.css", "plan.css", "aurora.css", "question_inbox.css"} {
+		data, err := os.ReadFile(filepath.Join("assets", f))
+		if err != nil {
+			t.Fatalf("read assets/%s: %v", f, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, f), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{
+		"01_format.js", "02_api.js", "03_ui.js", "03_ui_prefs.js",
+		"05_swarm.js", "05_swarm_chrome.js", "05_swarm_outcome.js", "05_swarm_overview.js",
+	} {
+		data, err := os.ReadFile(filepath.Join("assets", "js", f))
+		if err != nil {
+			t.Fatalf("read assets/js/%s: %v", f, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, f), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := `<!doctype html><html lang="en" data-theme="aurora"><head><meta charset="utf-8">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="plan.css">
+<link rel="stylesheet" href="aurora.css">
+<link rel="stylesheet" href="question_inbox.css">
+</head><body>
+<div class="app">
+  <div id="connection-banner" class="inline-banner err callout callout-err" role="alert">
+    <span class="callout-glyph" aria-hidden="true"></span>
+    <span id="connection-banner-text" class="callout-body">Very long sidecar disconnection error message that would normally wrap across three lines at 400px width.</span>
+    <div class="banner-actions"><button type="button" class="btn-secondary btn-sm">Retry</button></div>
+  </div>
+  <main>
+    <section id="tab-swarm" class="tab-panel active">
+      <div id="swarm-notice-slot" class="notice-slot" data-notice-active="">
+        <div id="board-caption" class="sound-caption" dir="auto" role="region">Very long live audio caption text that must stay on one line at 400px width without resizing the header slot.</div>
+        <div id="swarm-lineage-bar" class="lineage-bar"><nav id="swarm-breadcrumb" class="breadcrumb-strip"><button class="crumb-btn">Root Swarm Name</button><span class="crumb-sep">›</span><span class="crumb-current">Child Branch [d=1]</span></nav><button id="btn-prune-branch" class="btn-danger-soft btn-sm">Prune Branch</button></div>
+        <div id="swarm-detached-bar" class="detached-bar"><span id="swarm-detached-text" class="muted-text">Viewing run from very-long-remote-host.example (read-only · cached)</span><button id="btn-follow-chat-inline" class="btn-link">Follow active chat</button></div>
+        <div id="swarm-failed-bar" class="inline-banner err callout callout-err" role="alert"><span class="callout-glyph" aria-hidden="true"></span><span id="swarm-failed-text" class="callout-body">3 failed — very long task title that must truncate cleanly at 400px</span><div class="banner-actions"><button id="btn-inspect-failed" class="btn-secondary btn-sm">Inspect</button></div></div>
+        <div id="swarm-input-bar" class="inline-banner input callout callout-input hidden" role="status" aria-live="polite" aria-atomic="true"><span class="callout-glyph" aria-hidden="true"></span><span id="swarm-input-text" class="callout-body">5 needs input — @w1: Approve very long command that must stay on one line at 400px width</span><div class="banner-actions"><button id="btn-review-input" type="button" class="btn-secondary btn-sm" aria-expanded="false" aria-controls="swarm-blockers-panel">Review</button></div></div>
+        <div id="swarm-blockers-panel" class="notice-overlay hidden" role="region" aria-label="Pending input requests"><div class="notice-overlay-head"><span class="notice-overlay-title">Action needed</span><button id="btn-close-blockers-panel" type="button" class="btn-ghost btn-icon" aria-label="Close pending input">✕</button></div><section id="swarm-blockers" class="blocker-region hidden" aria-label="Action needed"><div class="blocker-card callout callout-input"><div class="blocker-head"><span class="blocker-head-main">@w1 needs permission</span></div><div class="blocker-detail">Run command 1</div><div class="blocker-controls"><button id="allow-btn" class="btn-ok-soft btn-sm">Allow</button><button class="btn-danger-soft btn-sm">Deny</button></div></div><div class="blocker-card callout callout-input"><div class="blocker-head"><span class="blocker-head-main">@w2 needs permission</span></div><div class="blocker-detail">Run command 2</div><div class="blocker-controls"><button class="btn-ok-soft btn-sm">Allow</button></div></div><div class="blocker-card callout callout-input"><div class="blocker-head"><span class="blocker-head-main">@w3 needs permission</span></div><div class="blocker-detail">Run command 3</div><div class="blocker-controls"><button class="btn-ok-soft btn-sm">Allow</button></div></div><div class="blocker-card callout callout-input"><div class="blocker-head"><span class="blocker-head-main">@w4 needs permission</span></div><div class="blocker-detail">Run command 4</div><div class="blocker-controls"><button class="btn-ok-soft btn-sm">Allow</button></div></div><div class="blocker-card callout callout-input"><div class="blocker-head"><span class="blocker-head-main">@w5 needs permission</span></div><div class="blocker-detail">Run command 5</div><div class="blocker-controls"><button class="btn-ok-soft btn-sm">Allow</button></div></div></section></div>
+        <div id="sw-ov-goal-bar" class="goal-bar"><button id="sw-ov-goal" type="button" class="goal-caption" aria-expanded="false" aria-controls="sw-ov-goal-expanded">Very long swarm goal description that must stay visible on one line at 400px inside the notice slot.</button><div id="sw-ov-goal-expanded" class="goal-expanded hidden" role="region" aria-label="Swarm goal details"><div>Full multi-line swarm goal text explaining every requirement and constraint across several wrapped lines at 400px viewport width so we verify the expanded overlay never displaces the graph canvas below.</div><div class="goal-constraints">Constraints: zero layout shift, fixed 38px slot, accessible overlay dismissal.</div></div></div>
+      </div>
+      <div id="swarm-workspace" style="height:200px"></div>
+      <div id="samples">
+        <div id="c-err" class="callout callout-err">Err</div>
+        <div id="c-info" class="callout callout-info">Info</div>
+        <div id="c-input" class="callout callout-input">Input</div>
+        <div id="c-toast" class="toast err callout callout-err">Toast</div>
+        <div id="c-qi" class="qi-banner is-err callout callout-err">QI</div>
+        <div id="c-qicard" class="qi-card is-unresolved callout callout-input">QICard</div>
+        <div id="c-dc" class="inline-banner err dc-error-banner callout callout-err">DC</div>
+        <div id="c-insp" class="inspector-callout callout callout-err">Insp</div>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="01_format.js"></script>
+<script>window.__nectere.api = {}; window.__nectere.dom = {};</script>
+<script src="03_ui.js"></script>
+<script>
+const N = window.__nectere;
+const ids = ['connection-banner', 'swarm-input-bar', 'swarm-failed-bar', 'swarm-detached-bar', 'swarm-lineage-bar', 'sw-ov-goal-bar', 'board-caption'];
+const slot = document.getElementById('swarm-notice-slot');
+const panel = document.getElementById('swarm-blockers-panel');
+const region = document.getElementById('swarm-blockers');
+const inputBar = document.getElementById('swarm-input-bar');
+const revBtn = document.getElementById('btn-review-input');
+const goalExp = document.getElementById('sw-ov-goal-expanded');
+const goalBtn = document.getElementById('sw-ov-goal');
+const ws = document.getElementById('swarm-workspace');
+const conn = document.getElementById('connection-banner');
+const measureSlot = (curId) => (curId === 'connection-banner' ? conn : slot).getBoundingClientRect();
+
+// First verify transition from caption-only -> 5 pending inputs -> overlay open -> overlay closed without shifting graph.
+for (const id of ids) { if (id !== 'board-caption') document.getElementById(id).classList.add('hidden'); }
+N.ui.syncNoticeSlot();
+const capSlotR = slot.getBoundingClientRect();
+const capWsTop = ws.getBoundingClientRect().top;
+region.classList.remove('hidden');
+inputBar.classList.remove('hidden');
+N.ui.syncNoticeSlot();
+const inpClosedSlotR = slot.getBoundingClientRect();
+const inpClosedWsTop = ws.getBoundingClientRect().top;
+revBtn.click();
+const inpOpenSlotR = slot.getBoundingClientRect();
+const inpOpenWsTop = ws.getBoundingClientRect().top;
+const panelR = panel.getBoundingClientRect();
+const panelCS = getComputedStyle(panel);
+const allowR = document.getElementById('allow-btn').getBoundingClientRect();
+const inputOpen = {
+  slotH: inpOpenSlotR.height, wsTop: inpOpenWsTop, expanded: revBtn.getAttribute('aria-expanded'),
+  panelH: panelR.height, panelTop: panelR.top, slotBottom: inpOpenSlotR.bottom,
+  panelLeft: panelR.left, panelRight: panelR.right, pos: panelCS.position, ovY: panelCS.overflowY, allowH: allowR.height,
+};
+// Outage interrupts while blocker overlay is open.
+conn.classList.remove('hidden');
+N.ui.syncNoticeSlot();
+const outageDuringOverlay = {
+  panelDisplay: getComputedStyle(panel).display,
+  expanded: revBtn.getAttribute('aria-expanded'),
+  wsTop: ws.getBoundingClientRect().top,
+  connH: conn.getBoundingClientRect().height,
+};
+conn.classList.add('hidden');
+N.ui.syncNoticeSlot();
+document.getElementById('btn-close-blockers-panel').click();
+const inpReclosedDisplay = getComputedStyle(panel).display;
+
+// Now enable all 7 tiers and walk highest -> lowest.
+for (const id of ids) document.getElementById(id).classList.remove('hidden');
+const tiers = [];
+let goalOpen = null;
+for (const curId of ids) {
+  const key = N.ui.syncNoticeSlot();
+  const visible = ids.filter(id => getComputedStyle(document.getElementById(id)).display !== 'none');
+  const r = measureSlot(curId);
+  const wsTop = ws.getBoundingClientRect().top;
+  tiers.push({ curId, key, visible, h: r.height, wsTop });
+  if (curId === 'sw-ov-goal-bar') {
+    goalExp.classList.remove('hidden');
+    goalBtn.setAttribute('aria-expanded', 'true');
+    N.ui.syncNoticeSlot();
+    const gSlotR = slot.getBoundingClientRect();
+    const gExpR = goalExp.getBoundingClientRect();
+    const gExpCS = getComputedStyle(goalExp);
+    goalOpen = {
+      slotH: gSlotR.height, wsTop: ws.getBoundingClientRect().top,
+      expH: gExpR.height, expTop: gExpR.top, slotBottom: gSlotR.bottom,
+      expLeft: gExpR.left, expRight: gExpR.right, pos: gExpCS.position,
+    };
+    goalExp.classList.add('hidden');
+    goalBtn.setAttribute('aria-expanded', 'false');
+    N.ui.syncNoticeSlot();
+  }
+  if (curId === 'board-caption') document.getElementById(curId).hidden = true;
+  else {
+    document.getElementById(curId).classList.add('hidden');
+    if (curId === 'swarm-input-bar') region.classList.add('hidden');
+  }
+}
+const colors = {};
+for (const sid of ['c-err', 'c-info', 'c-input', 'c-toast', 'c-qi', 'c-qicard', 'c-dc', 'c-insp']) {
+  const cs = getComputedStyle(document.getElementById(sid));
+  colors[sid] = { bg: cs.backgroundColor, fg: cs.color };
+}
+document.title = 'S7_LAYOUT:' + JSON.stringify({
+  vw: window.innerWidth,
+  capToInput: { capH: capSlotR.height, capWsTop, inpH: inpClosedSlotR.height, inpWsTop: inpClosedWsTop, reclosed: inpReclosedDisplay },
+  inputOpen, outageDuringOverlay, goalOpen, tiers, colors,
+});
+</script></body></html>`
+	p := filepath.Join(dir, "s7.html")
+	if err := os.WriteFile(p, []byte(page), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(browser, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+		"--window-size=400,800", "--user-data-dir="+filepath.Join(dir, "prof"), "--dump-dom", "file://"+p).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Chrome S7 layout run: %v\n%s", err, out)
+	}
+	raw := string(out)
+	const marker = "<title>S7_LAYOUT:"
+	s := strings.Index(raw, marker)
+	if s < 0 {
+		t.Fatalf("missing S7_LAYOUT marker:\n%s", raw)
+	}
+	rest := raw[s+len(marker):]
+	e := strings.Index(rest, "</title>")
+	var res struct {
+		VW         int `json:"vw"`
+		CapToInput struct {
+			CapH     float64 `json:"capH"`
+			CapWSTop float64 `json:"capWsTop"`
+			InpH     float64 `json:"inpH"`
+			InpWSTop float64 `json:"inpWsTop"`
+			Reclosed string  `json:"reclosed"`
+		} `json:"capToInput"`
+		InputOpen struct {
+			SlotH      float64 `json:"slotH"`
+			WSTop      float64 `json:"wsTop"`
+			Expanded   string  `json:"expanded"`
+			PanelH     float64 `json:"panelH"`
+			PanelTop   float64 `json:"panelTop"`
+			SlotBottom float64 `json:"slotBottom"`
+			PanelLeft  float64 `json:"panelLeft"`
+			PanelRight float64 `json:"panelRight"`
+			Pos        string  `json:"pos"`
+			OvY        string  `json:"ovY"`
+			AllowH     float64 `json:"allowH"`
+		} `json:"inputOpen"`
+		OutageDuringOverlay struct {
+			PanelDisplay string  `json:"panelDisplay"`
+			Expanded     string  `json:"expanded"`
+			WSTop        float64 `json:"wsTop"`
+			ConnH        float64 `json:"connH"`
+		} `json:"outageDuringOverlay"`
+		GoalOpen struct {
+			SlotH      float64 `json:"slotH"`
+			WSTop      float64 `json:"wsTop"`
+			ExpH       float64 `json:"expH"`
+			ExpTop     float64 `json:"expTop"`
+			SlotBottom float64 `json:"slotBottom"`
+			ExpLeft    float64 `json:"expLeft"`
+			ExpRight   float64 `json:"expRight"`
+			Pos        string  `json:"pos"`
+		} `json:"goalOpen"`
+		Tiers []struct {
+			CurID   string   `json:"curId"`
+			Key     string   `json:"key"`
+			Visible []string `json:"visible"`
+			H       float64  `json:"h"`
+			WSTop   float64  `json:"wsTop"`
+		} `json:"tiers"`
+		Colors map[string]struct {
+			BG string `json:"bg"`
+			FG string `json:"fg"`
+		} `json:"colors"`
+	}
+	if err := json.Unmarshal([]byte(html.UnescapeString(rest[:e])), &res); err != nil {
+		t.Fatalf("decode S7_LAYOUT: %v", err)
+	}
+	var refH, refWSTop float64
+	checkFixed := func(label string, h, wsTop float64) {
+		if math.Abs(h-38) > 1.5 {
+			t.Fatalf("%s height=%.2f at 400px, want ~38px", label, h)
+		}
+		if refH == 0 {
+			refH, refWSTop = h, wsTop
+		} else if math.Abs(h-refH) > 1 || math.Abs(wsTop-refWSTop) > 1 {
+			t.Fatalf("%s resized/shifted at 400px: h=%.2f (ref %.2f) wsTop=%.2f (ref %.2f)", label, h, refH, wsTop, refWSTop)
+		}
+	}
+	checkFixed("caption-only", res.CapToInput.CapH, res.CapToInput.CapWSTop)
+	checkFixed("caption->5-inputs", res.CapToInput.InpH, res.CapToInput.InpWSTop)
+	checkFixed("input-overlay-open", res.InputOpen.SlotH, res.InputOpen.WSTop)
+	checkFixed("outage-during-overlay", res.OutageDuringOverlay.ConnH, res.OutageDuringOverlay.WSTop)
+	checkFixed("goal-expanded-open", res.GoalOpen.SlotH, res.GoalOpen.WSTop)
+	if res.InputOpen.Pos != "absolute" || res.InputOpen.Expanded != "true" || res.InputOpen.PanelH < 100 || res.InputOpen.PanelTop < res.InputOpen.SlotBottom || res.InputOpen.PanelLeft < 0 || res.InputOpen.PanelRight > float64(res.VW)+0.5 || res.InputOpen.AllowH < 20 {
+		t.Fatalf("blockers overlay layout broken at 400px: %+v", res.InputOpen)
+	}
+	if res.OutageDuringOverlay.PanelDisplay != "none" || res.OutageDuringOverlay.Expanded != "false" || res.CapToInput.Reclosed != "none" {
+		t.Fatalf("blockers overlay suppression/close broken: outage=%+v reclosed=%q", res.OutageDuringOverlay, res.CapToInput.Reclosed)
+	}
+	if res.GoalOpen.Pos != "absolute" || res.GoalOpen.ExpH < 40 || res.GoalOpen.ExpTop < res.GoalOpen.SlotBottom || res.GoalOpen.ExpLeft < 0 || res.GoalOpen.ExpRight > float64(res.VW)+0.5 {
+		t.Fatalf("goal expanded overlay layout broken at 400px: %+v", res.GoalOpen)
+	}
+	for _, tr := range res.Tiers {
+		if len(tr.Visible) != 1 || tr.Visible[0] != tr.CurID {
+			t.Fatalf("tier %s stacked or wrong winner: visible=%v key=%q", tr.CurID, tr.Visible, tr.Key)
+		}
+		checkFixed("tier "+tr.CurID, tr.H, tr.WSTop)
+	}
+	for id, c := range res.Colors {
+		if strings.Contains(c.BG, "rgba(") && !strings.HasSuffix(c.BG, ", 1)") {
+			t.Fatalf("callout %s background is not opaque: %q", id, c.BG)
+		}
+		if c.BG == "" || c.BG == "transparent" || c.BG == "rgb(12, 13, 22)" {
+			t.Fatalf("callout %s missing saturated fill: %q", id, c.BG)
+		}
+	}
+	if res.Colors["c-err"].FG != "rgb(255, 151, 165)" {
+		t.Fatalf("c-err fg=%q, want rgb(255, 151, 165) (#ff97a5)", res.Colors["c-err"].FG)
+	}
+	if res.Colors["c-err"].BG == res.Colors["c-info"].BG || res.Colors["c-err"].BG == res.Colors["c-input"].BG {
+		t.Fatalf("callout tones collided: %+v", res.Colors)
+	}
+	t.Logf("Stage 7 400px layout OK: capToInput=%+v inputOpen=%+v outage=%+v goalOpen=%+v tiers=%+v colors=%+v", res.CapToInput, res.InputOpen, res.OutageDuringOverlay, res.GoalOpen, res.Tiers, res.Colors)
+
+	// Verify real bindPopovers() + bindEscapeHandler() with bubbling clicks on all 3 external
+	// blockers-panel triggers plus scoped header selection, outside-click dismissal, and Escape.
+	trigPage := `<!doctype html><html lang="en" data-theme="aurora"><head><meta charset="utf-8">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="plan.css">
+<link rel="stylesheet" href="aurora.css">
+</head><body>
+<div class="app">
+  <div id="connection-banner" class="inline-banner err callout callout-err hidden" role="alert"><span id="connection-banner-text" class="callout-body"></span></div>
+  <main>
+    <section id="tab-swarm" class="tab-panel active">
+      <div class="topic-header">
+        <div class="popover-anchor">
+          <button id="btn-swarm-switcher" type="button" aria-expanded="false" aria-controls="swarm-switcher-popover">Swarm</button>
+          <div id="swarm-switcher-popover" class="popover runs-popover hidden"><div id="swarm-switcher-bar"></div><div id="swarm-switcher-list"></div></div>
+        </div>
+        <div id="swarm-hero-actions" class="header-actions">
+          <button id="sw-outcome-toggle" type="button" class="btn-ghost btn-sm hidden">Progress</button>
+          <div class="summary-meta board-metrics tnum">
+            <span id="sw-summary-text" class="summary-text"></span>
+            <span id="sw-summary-elapsed" class="summary-elapsed hidden"></span>
+          </div>
+        </div>
+        <div id="sw-step-bar" class="board-step-bar hidden" role="progressbar" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100"></div>
+      </div>
+      <div id="swarm-notice-slot" class="notice-slot hidden" data-notice-empty="1">
+        <div id="board-caption" class="sound-caption" hidden></div>
+        <div id="swarm-lineage-bar" class="lineage-bar hidden"><nav id="swarm-breadcrumb" class="breadcrumb-strip"></nav><button id="btn-prune-branch" class="hidden"></button></div>
+        <div id="swarm-detached-bar" class="detached-bar hidden"><span id="swarm-detached-text"></span><button id="btn-follow-chat-inline" class="hidden"></button></div>
+        <div id="swarm-failed-bar" class="inline-banner err callout callout-err hidden" role="alert"><span id="swarm-failed-text" class="callout-body"></span><div class="banner-actions"><button id="btn-inspect-failed" class="btn-secondary btn-sm hidden">Inspect</button></div></div>
+        <div id="swarm-input-bar" class="inline-banner input callout callout-input hidden" role="status" aria-live="polite" aria-atomic="true">
+          <span class="callout-glyph" aria-hidden="true"></span>
+          <span id="swarm-input-text" class="callout-body"></span>
+          <div class="banner-actions"><button id="btn-review-input" type="button" class="btn-secondary btn-sm" aria-expanded="false" aria-controls="swarm-blockers-panel">Review</button></div>
+        </div>
+        <div id="swarm-blockers-panel" class="notice-overlay hidden" role="region" aria-label="Pending input requests">
+          <div class="notice-overlay-head"><span class="notice-overlay-title">Action needed</span><button id="btn-close-blockers-panel" type="button" class="btn-ghost btn-icon" aria-label="Close pending input">✕</button></div>
+          <section id="swarm-blockers" class="blocker-region hidden" aria-label="Action needed"></section>
+        </div>
+        <div id="sw-ov-goal-bar" class="goal-bar hidden"><button id="sw-ov-goal" type="button" class="goal-caption hidden" aria-expanded="false" aria-controls="sw-ov-goal-expanded"></button><div id="sw-ov-goal-expanded" class="goal-expanded hidden" role="region" aria-label="Swarm goal details"></div></div>
+      </div>
+      <div id="swarm-workspace" style="height:200px">
+        <div id="subtab-overview" class="subtab-panel active">
+          <dialog id="sw-outcome" class="plan-dialog" aria-label="Plan progress">
+            <div class="plan-dialog-head"><button id="sw-outcome-team" type="button" class="btn-ghost" aria-expanded="false">Why?</button></div>
+            <div id="sw-outcome-routing" class="hidden"></div>
+            <div id="sw-outcome-body"></div>
+          </dialog>
+          <div id="sw-ov-right-pill" class="graph-glass-pill"><button id="btn-sw-contextual" type="button" class="hidden"></button></div>
+        </div>
+      </div>
+      <div id="outside-target" style="height:40px" tabindex="0">outside</div>
+      <div id="toast-region" class="toast-region"></div>
+      <div id="graph-live-region" class="sr-only"></div>
+    </section>
+  </main>
+</div>
+<script src="01_format.js"></script>
+<script src="02_api.js"></script>
+<script src="03_ui.js"></script>
+<script src="03_ui_prefs.js"></script>
+<script src="05_swarm.js"></script>
+<script src="05_swarm_chrome.js"></script>
+<script src="05_swarm_outcome.js"></script>
+<script src="05_swarm_overview.js"></script>
+<script>
+try {
+  const N = window.__nectere;
+  const C = N._swarmInternals;
+  const selected = [];
+  N.graph = {
+    createGraphController: () => ({
+      setModel() {}, setSelectedKey() {}, focusNode() {}, setOrientation() {}, setPointedKey() {}, clearManualOrientation() {}, resize() {}, update() {},
+    }),
+    computeTaskRecoveryLineage: () => ({ supersededBy: new Map(), bypassedBy: new Map() }),
+    extractTaskDeps: () => [],
+  };
+  C.renderSwarmDetailInspector = () => {};
+  C.renderSwarmList = () => {};
+  C.renderWorkspacePeersChip = () => {};
+  C.hideWorkspacePeersUI = () => {};
+  C.renderSwarmMembers = () => {};
+  C.syncDecisionCardsPanel = () => {};
+  C.selectAndFocusSwarmTask = (_sw, id) => { selected.push(id); };
+
+  N.ui.bindPopovers();
+  N.ui.bindEscapeHandler();
+
+  const sw = {
+    swarm_id: 'swm-trig', title: 'Triggers', status: 'active', board_seq: 1,
+    task_order: ['t_a'],
+    tasks: { t_a: { name: 't_a', status: 'active', assignee: 'w1' } },
+    members: { w1: { name: 'w1', role: 'worker', state: 'working' } },
+    accords: {},
+    attention: [{ id: 'att-u1', kind: 'pending_permission', pending: true, revision: 'r1', member_name: 'w_unscoped', summary: 'Approve command' }],
+    outcome: {
+      version: 1, work: 'running', acceptance: 'pending', verification: 'pending',
+      summary: 'Waiting on approval', view_token: 'v1',
+      attention: [{ id: 'att-u1', kind: 'pending_permission', pending: true }],
+    },
+  };
+  C.S.activeSwarm = sw;
+  C.S.selectedSwarmId = sw.swarm_id;
+  C.renderSwarmBlockers(sw);
+  C.renderSwarmOverview(true);
+
+  const panel = document.getElementById('swarm-blockers-panel');
+  const revBtn = document.getElementById('btn-review-input');
+  const outside = document.getElementById('outside-target');
+  const switcher = document.getElementById('swarm-switcher-popover');
+  const outcomeDlg = document.getElementById('sw-outcome');
+  const outcomeToggle = document.getElementById('sw-outcome-toggle');
+  const clickBubble = (el) => el.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));
+  const snap = () => ({
+    visible: getComputedStyle(panel).display !== 'none' && !panel.classList.contains('hidden'),
+    expanded: revBtn.getAttribute('aria-expanded'),
+    focusInPanel: panel.contains(document.activeElement),
+    focusOnRev: document.activeElement === revBtn,
+    switcherHidden: switcher.classList.contains('hidden'),
+    dlgOpen: Boolean(outcomeDlg.open),
+    selected: selected.slice(),
+  });
+
+  // 1. #btn-sw-contextual ("Jump to blocker")
+  switcher.classList.remove('hidden');
+  const cta = document.getElementById('btn-sw-contextual');
+  clickBubble(cta);
+  const ctaOpen = snap();
+  clickBubble(outside);
+  const ctaAfterOutside = snap();
+
+  // 2. Unscoped header [data-header-attn="input"] + Escape dismissal
+  const hdrBtn = document.querySelector('#sw-summary-text [data-header-attn="input"]');
+  if (!hdrBtn || hdrBtn.getAttribute('data-attn-target')) throw new Error('expected unscoped header attn button');
+  clickBubble(hdrBtn);
+  const hdrOpen = snap();
+  (document.activeElement || document.body).dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  const hdrAfterEsc = snap();
+
+  // 3. #sw-outcome [data-work="attention"] (real showModal -> close -> open panel)
+  clickBubble(outcomeToggle);
+  if (!outcomeDlg.open) throw new Error('expected sw-outcome dialog open');
+  const outBtn = document.querySelector('#sw-outcome-body [data-work="attention"]');
+  if (!outBtn) throw new Error('expected sw-outcome [data-work="attention"] button');
+  clickBubble(outBtn);
+  const outOpen = snap();
+  clickBubble(outside);
+  const outAfterOutside = snap();
+
+  // 4. Scoped header [data-header-attn="input"][data-attn-target="t_a"]
+  sw.board_seq = 2;
+  sw.attention = [{ id: 'att-s1', kind: 'pending_permission', pending: true, revision: 'r2', member_name: 'w1', task_name: 't_a', summary: 'Approve scoped' }];
+  C.renderSwarmBlockers(sw);
+  C.renderBoardHeaderBar(sw);
+  switcher.classList.remove('hidden');
+  const scopedBtn = document.querySelector('#sw-summary-text [data-header-attn="input"]');
+  if (!scopedBtn || scopedBtn.getAttribute('data-attn-target') !== 't_a') throw new Error('expected scoped header attn button');
+  clickBubble(scopedBtn);
+  const scopedAfter = snap();
+
+  document.title = 'S7_TRIG:' + JSON.stringify({ ctaLabel: cta.textContent, ctaOpen, ctaAfterOutside, hdrOpen, hdrAfterEsc, outOpen, outAfterOutside, scopedAfter });
+} catch (err) {
+  document.title = 'S7_TRIG_ERR:' + String(err && err.stack || err);
+}
+</script></body></html>`
+	tp := filepath.Join(dir, "s7_triggers.html")
+	if err := os.WriteFile(tp, []byte(trigPage), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tOut, err := exec.Command(browser, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+		"--window-size=800,800", "--user-data-dir="+filepath.Join(dir, "prof-trig"), "--dump-dom", "file://"+tp).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Chrome S7 triggers run: %v\n%s", err, tOut)
+	}
+	tRaw := string(tOut)
+	if es := strings.Index(tRaw, "<title>S7_TRIG_ERR:"); es >= 0 {
+		ee := strings.Index(tRaw[es:], "</title>")
+		t.Fatalf("S7 triggers JS error: %s", html.UnescapeString(tRaw[es:es+ee]))
+	}
+	const tMarker = "<title>S7_TRIG:"
+	tsIdx := strings.Index(tRaw, tMarker)
+	if tsIdx < 0 {
+		t.Fatalf("missing S7_TRIG marker:\n%s", tRaw)
+	}
+	tRest := tRaw[tsIdx+len(tMarker):]
+	teIdx := strings.Index(tRest, "</title>")
+	type trigSnap struct {
+		Visible        bool     `json:"visible"`
+		Expanded       string   `json:"expanded"`
+		FocusInPanel   bool     `json:"focusInPanel"`
+		FocusOnRev     bool     `json:"focusOnRev"`
+		SwitcherHidden bool     `json:"switcherHidden"`
+		DlgOpen        bool     `json:"dlgOpen"`
+		Selected       []string `json:"selected"`
+	}
+	var tRes struct {
+		CTALabel        string   `json:"ctaLabel"`
+		CTAOpen         trigSnap `json:"ctaOpen"`
+		CTAAfterOutside trigSnap `json:"ctaAfterOutside"`
+		HDROpen         trigSnap `json:"hdrOpen"`
+		HDRAfterEsc     trigSnap `json:"hdrAfterEsc"`
+		OutOpen         trigSnap `json:"outOpen"`
+		OutAfterOutside trigSnap `json:"outAfterOutside"`
+		ScopedAfter     trigSnap `json:"scopedAfter"`
+	}
+	if err := json.Unmarshal([]byte(html.UnescapeString(tRest[:teIdx])), &tRes); err != nil {
+		t.Fatalf("decode S7_TRIG: %v", err)
+	}
+	checkOpen := func(name string, s trigSnap) {
+		if !s.Visible || s.Expanded != "true" || !s.FocusInPanel || !s.SwitcherHidden || s.DlgOpen {
+			t.Fatalf("%s did not stay open with focus after bubbling click: %+v", name, s)
+		}
+	}
+	checkClosed := func(name string, s trigSnap) {
+		if s.Visible || s.Expanded != "false" {
+			t.Fatalf("%s did not close cleanly: %+v", name, s)
+		}
+	}
+	if tRes.CTALabel != "Jump to blocker" {
+		t.Fatalf("expected Jump to blocker CTA, got %q", tRes.CTALabel)
+	}
+	checkOpen("btn-sw-contextual", tRes.CTAOpen)
+	checkClosed("btn-sw-contextual outside", tRes.CTAAfterOutside)
+	if !tRes.CTAAfterOutside.FocusOnRev {
+		t.Fatalf("expected focus restored to btn-review-input on outside close: %+v", tRes.CTAAfterOutside)
+	}
+	checkOpen("header-attn-unscoped", tRes.HDROpen)
+	checkClosed("header-attn-unscoped escape", tRes.HDRAfterEsc)
+	if !tRes.HDRAfterEsc.FocusOnRev {
+		t.Fatalf("expected focus restored to btn-review-input on Escape: %+v", tRes.HDRAfterEsc)
+	}
+	checkOpen("outcome-attention", tRes.OutOpen)
+	checkClosed("outcome-attention outside", tRes.OutAfterOutside)
+	if tRes.ScopedAfter.Visible || tRes.ScopedAfter.Expanded != "false" || !tRes.ScopedAfter.SwitcherHidden || len(tRes.ScopedAfter.Selected) != 1 || tRes.ScopedAfter.Selected[0] != "t_a" {
+		t.Fatalf("scoped header click broken: %+v", tRes.ScopedAfter)
+	}
+	t.Logf("Stage 7 external triggers OK: %+v", tRes)
+}
+
+func TestStage7CalloutGlyphsChrome(t *testing.T) {
+	browser := os.Getenv("NECTERE_TEST_CHROME")
+	if browser == "" {
+		t.Skip("set NECTERE_TEST_CHROME to run Stage 7 rendered callout glyph checks")
+	}
+	idxRaw, err := os.ReadFile(filepath.Join("assets", "index.html"))
+	if err != nil {
+		t.Fatalf("read assets/index.html: %v", err)
+	}
+	validSymbols := map[string]bool{}
+	for _, m := range regexp.MustCompile(`<symbol\s+id="([^"]+)"`).FindAllSubmatch(idxRaw, -1) {
+		validSymbols["#"+string(m[1])] = true
+	}
+	dir := t.TempDir()
+	for _, f := range []string{"styles.css", "plan.css", "aurora.css", "question_inbox.css", "posta_invitations.css"} {
+		data, err := os.ReadFile(filepath.Join("assets", f))
+		if err != nil {
+			t.Fatalf("read assets/%s: %v", f, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, f), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{
+		"01_format.js", "02_api.js", "03_ui.js", "03_ui_prefs.js",
+		"05_swarm.js", "05_swarm_chrome.js", "05_question_inbox.js", "06_posta_invitations.js",
+	} {
+		data, err := os.ReadFile(filepath.Join("assets", "js", f))
+		if err != nil {
+			t.Fatalf("read assets/js/%s: %v", f, err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, f), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := `<!doctype html><html lang="en" data-theme="aurora"><head><meta charset="utf-8">
+<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="plan.css">
+<link rel="stylesheet" href="aurora.css">
+<link rel="stylesheet" href="question_inbox.css">
+<link rel="stylesheet" href="posta_invitations.css">
+</head><body>
+<div class="app">
+  <button id="btn-inbox-toggle" type="button" aria-expanded="false">Inbox <span id="inbox-open-badge" class="hidden">0</span></button>
+  <section id="all-swarms-inbox" class="qi-panel hidden"></section>
+  <div id="swarm-notice-slot" class="notice-slot hidden" data-notice-empty="1">
+    <div id="swarm-input-bar" class="inline-banner input callout callout-input hidden"><span id="swarm-input-text"></span><button id="btn-review-input" type="button">Review</button></div>
+    <div id="swarm-blockers-panel" class="notice-overlay hidden"><button id="btn-close-blockers-panel" type="button">✕</button><section id="swarm-blockers" class="blocker-region hidden"></section></div>
+  </div>
+  <dialog id="confirm-dialog">
+    <h3 id="confirm-title"></h3>
+    <p id="confirm-body"></p>
+    <div id="confirm-error" class="inline-banner err callout callout-err hidden" role="alert"><span class="callout-glyph" aria-hidden="true"><svg class="glyph tone-err" width="14" height="14" viewBox="0 0 12 12"><use href="#g-err"/></svg></span><span id="confirm-error-text" class="callout-body"></span></div>
+    <button id="btn-confirm-cancel" type="button">Cancel</button>
+    <button id="btn-confirm-ok" type="button">OK</button>
+  </dialog>
+  <div id="toast-region" class="toast-region"></div>
+  <div id="graph-live-region" class="sr-only"></div>
+</div>
+<script src="01_format.js"></script>
+<script src="02_api.js"></script>
+<script src="03_ui.js"></script>
+<script src="03_ui_prefs.js"></script>
+<script src="05_swarm.js"></script>
+<script src="05_swarm_chrome.js"></script>
+<script>
+const N = window.__nectere;
+let failInbox = false;
+let failPostaSync = false;
+const fixtures = {
+  questions: [
+    { swarm_id: 's1', swarm_title: 'Alpha', question_id: 'q1', status: 'unresolved', revision: 'rev1', summary: 'Need choice', prompt: 'Pick one' },
+    { swarm_id: 's1', swarm_title: 'Alpha', question_id: 'q2', status: 'answered', revision: 'rev2', summary: 'Done choice', answer: 'Yes' },
+    { swarm_id: 's1', swarm_title: 'Alpha', question_id: 'q3', status: 'dismissed', revision: 'rev3', summary: 'Skipped choice' },
+  ],
+  continuity: {
+    waiting_swarms: [
+      { swarm_id: 'sw-wait-default', wait_for_swarm_ids: ['s1'] },
+      { swarm_id: 'sw-wait-blocked', status: 'blocked_upstream_failed', wait_for_swarm_ids: ['s1'], block_reason: 'upstream failed' },
+    ],
+    immediate_follow_ups: [
+      { swarm_id: 's1', follow_up: { follow_up_id: 'fu1', title: 'Pending FU', status: 'pending' } },
+    ],
+    weaving_follow_ups: [
+      { swarm_id: 's1', follow_up: { follow_up_id: 'fu2', title: 'Ready FU', status: 'ready_to_chain' } },
+    ],
+    handoffs: [
+      { swarm_id: 'h-ok', title: 'Completed HO', final_status: 'completed', revision: 1 },
+      { swarm_id: 'h-fail', title: 'Failed HO', final_status: 'failed', revision: 2 },
+      { swarm_id: 'h-rec', title: 'Recorded HO', revision: 3 },
+    ],
+  },
+  invitations: {
+    enabled: true, pending: 2,
+    invitations: [
+      { envelope_id: 'e1', sender_id: 'alice', contact_name: 'Alice', contact_verified: true, state: 'received', sender_fingerprint: 'aa:bb', effective_expires_at: '2027-01-01T00:00:00Z', actions: [] },
+      { envelope_id: 'e2', sender_id: 'bob', contact_name: 'Bob', contact_verified: false, state: 'received', blocked: 'contact_not_approved', sender_fingerprint: 'cc:dd', effective_expires_at: '2027-01-01T00:00:00Z', actions: [] },
+    ],
+  },
+};
+const routeData = (url) => {
+  if (url.includes('/api/inbox/questions')) {
+    if (failInbox) return Promise.reject(new Error('inbox fetch boom'));
+    return Promise.resolve({ questions: fixtures.questions });
+  }
+  if (url.includes('/api/continuity/handoffs')) return Promise.resolve(fixtures.continuity);
+  if (url.includes('/api/mesh/saturation')) return Promise.resolve({ total_nodes: 1, healthy_nodes: 1, total_active_workers: 0, total_max_workers: 4, total_free_slots: 4, waiting_swarms: [] });
+  if (url.includes('/api/inbox/invitations/sync')) {
+    if (failPostaSync) return Promise.reject(new Error('sync boom'));
+    return Promise.resolve(fixtures.invitations);
+  }
+  if (url.includes('/api/inbox/invitations')) return Promise.resolve(fixtures.invitations);
+  if (url.includes('/api/posta/outbox')) return Promise.resolve({ outbox: [] });
+  return Promise.resolve({});
+};
+N.api.fetch = (url) => routeData(String(url));
+N.api.getJson = (url) => routeData(String(url));
+N.api.postJson = (url) => routeData(String(url));
+N.api.isHostOccluded = () => false;
+window.fetch = (url) => routeData(String(url)).then((d) => ({ ok: true, status: 200, text: () => Promise.resolve(JSON.stringify(d)) }));
+</script>
+<script src="05_question_inbox.js"></script>
+<script src="06_posta_invitations.js"></script>
+<script>
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const inspectGlyphs = (el) => {
+  const wraps = el.querySelectorAll('.callout-glyph');
+  const uses = el.querySelectorAll('.callout-glyph svg use');
+  const hrefs = Array.from(uses, (u) => u.getAttribute('href') || '');
+  return { wraps: wraps.length, hrefs, cls: el.className, text: (el.textContent || '').trim().slice(0, 120) };
+};
+const assertOne = (el, wantHref, label) => {
+  if (!el) throw new Error(label + ': missing element');
+  const info = inspectGlyphs(el);
+  if (info.wraps !== 1 || info.hrefs.length !== 1 || info.hrefs[0] !== wantHref) {
+    throw new Error(label + ': want 1 glyph ' + wantHref + ', got ' + JSON.stringify(info));
+  }
+  return info;
+};
+(async () => {
+  try {
+    if (document.readyState === 'loading') {
+      await new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }));
+    }
+    await sleep(20);
+    const seen = [];
+    const check = (el, href, label) => { const i = assertOne(el, href, label); seen.push({ label, href: i.hrefs[0], wraps: i.wraps }); return i; };
+
+    // 1. Question inbox: questions tab (unresolved, answered, dismissed) + rerender.
+    N.questionInbox.open();
+    const sel = document.querySelector('#all-swarms-inbox select');
+    if (sel) { sel.value = ''; sel.dispatchEvent(new Event('change', { bubbles: true })); }
+    await N.questionInbox.refresh();
+    await sleep(20);
+    const checkQuestions = (phase) => {
+      const cards = document.querySelectorAll('#all-swarms-inbox .qi-card');
+      if (cards.length !== 3) throw new Error(phase + ': expected 3 question cards, got ' + cards.length);
+      check(cards[0], '#g-input', phase + '.q.unresolved');
+      check(cards[1], '#g-ok', phase + '.q.answered');
+      check(cards[2], '#g-info', phase + '.q.dismissed');
+    };
+    checkQuestions('init');
+    await N.questionInbox.refresh();
+    await sleep(20);
+    checkQuestions('rerender');
+
+    // 2. Question inbox: continuity tab (waiting swarms, immediate/weaving follow-ups, handoffs) + rerender.
+    N.questionInbox.setTab('continuity');
+    await sleep(20);
+    const checkContinuity = (phase) => {
+      const cards = document.querySelectorAll('#all-swarms-inbox .qi-card');
+      if (cards.length !== 7) throw new Error(phase + ': expected 7 continuity cards, got ' + cards.length);
+      check(cards[0], '#g-waiting', phase + '.wait.default');
+      check(cards[1], '#g-err', phase + '.wait.blocked');
+      check(cards[2], '#g-warn', phase + '.fu.pending');
+      check(cards[3], '#g-ok', phase + '.fu.ready');
+      check(cards[4], '#g-ok', phase + '.ho.completed');
+      check(cards[5], '#g-err', phase + '.ho.failed');
+      check(cards[6], '#g-info', phase + '.ho.recorded');
+    };
+    checkContinuity('init');
+    await N.questionInbox.refresh();
+    await sleep(20);
+    checkContinuity('rerender');
+
+    // 3. Question inbox error banner + rerender.
+    failInbox = true;
+    await N.questionInbox.refresh();
+    await sleep(20);
+    check(document.querySelector('#all-swarms-inbox .qi-banner'), '#g-err', 'qi.banner.err');
+    await N.questionInbox.refresh();
+    await sleep(20);
+    check(document.querySelector('#all-swarms-inbox .qi-banner'), '#g-err', 'qi.banner.err.rerender');
+    failInbox = false;
+
+    // 4. Posta invitations tab cards + notice banner + rerender.
+    const invTab = Array.from(document.querySelectorAll('#all-swarms-inbox button')).find((b) => (b.textContent || '').includes('Invitations'));
+    if (!invTab) throw new Error('missing Posta Invitations tab button');
+    invTab.click();
+    await N.postaInvitations.refresh();
+    await sleep(20);
+    const piCards = document.querySelectorAll('#all-swarms-inbox .pi-list .qi-card');
+    if (piCards.length !== 2) throw new Error('expected 2 posta cards, got ' + piCards.length + ' html=' + (document.querySelector('.pi-view')?.innerHTML || '').slice(0, 200));
+    check(piCards[0], '#g-input', 'pi.card.unblocked');
+    check(piCards[1], '#g-err', 'pi.card.blocked');
+    failPostaSync = true;
+    const syncBtn = Array.from(document.querySelectorAll('#all-swarms-inbox .pi-toolbar button')).find((b) => (b.textContent || '').includes('Check for mail'));
+    if (!syncBtn) throw new Error('missing Posta Check for mail button');
+    syncBtn.click();
+    await sleep(40);
+    const piBanner = document.querySelector('#all-swarms-inbox .pi-view .qi-banner');
+    if (!piBanner) throw new Error('expected posta error banner after sync failure');
+    check(piBanner, '#g-err', 'pi.banner.err');
+    const piCards2 = document.querySelectorAll('#all-swarms-inbox .pi-list .qi-card');
+    check(piCards2[0], '#g-input', 'pi.card.unblocked.rerender');
+    check(piCards2[1], '#g-err', 'pi.card.blocked.rerender');
+
+    // 5. Blocker cards: perm, multi-step question (incl. redraw rerenders), no-rev, submitting, unknown actionable, remote.
+    const C = N._swarmInternals;
+    const region = document.getElementById('swarm-blockers');
+    const origAct = N.fmt.isActionableAttention;
+    N.fmt.isActionableAttention = (ev) => Boolean(ev && ev.pending && (origAct(ev) || ev.kind === 'pending_custom'));
+    const sw = {
+      swarm_id: 'sw-blk', status: 'active', board_seq: 1, tasks: {}, members: {}, accords: {},
+      attention: [
+        { id: 'b-perm', kind: 'pending_permission', pending: true, revision: 'r1', member_name: 'w1', summary: 'Run cmd' },
+        { id: 'b-q', kind: 'pending_question', pending: true, revision: 'r2', member_name: 'w2', summary: 'Two questions', questions: [
+          { question: 'Step 1?', options: [{ id: 'a', text: 'Opt A' }] },
+          { question: 'Step 2?', options: [{ id: 'b', text: 'Opt B' }] },
+        ] },
+        { id: 'b-norev', kind: 'pending_permission', pending: true, revision: '', member_name: 'w3', summary: 'No rev' },
+        { id: 'b-sub', kind: 'pending_permission', pending: true, revision: 'r4', decision_state: 'submitting', member_name: 'w4', summary: 'Sending' },
+        { id: 'b-unk', kind: 'pending_custom', pending: true, revision: 'r5', member_name: 'w5', summary: 'Custom prompt' },
+      ],
+    };
+    C.S.activeSwarm = sw;
+    const checkLocalBlockers = (phase) => {
+      const cards = region.querySelectorAll('.blocker-card');
+      if (cards.length !== 5) throw new Error(phase + ': expected 5 blocker cards, got ' + cards.length);
+      check(cards[0], '#g-input', phase + '.blk.perm');
+      check(cards[1], '#g-input', phase + '.blk.question');
+      const nr = check(cards[2], '#g-warn', phase + '.blk.norev');
+      if (!nr.text.includes('Refresh this request or answer in the originating chat.') || !cards[2].classList.contains('callout-warn')) {
+        throw new Error(phase + '.blk.norev mismatch: ' + JSON.stringify(nr));
+      }
+      const sub = check(cards[3], '#g-waiting', phase + '.blk.submitting');
+      if (!sub.text.includes('Waiting for confirmation. This action will not be sent twice.') || !cards[3].classList.contains('callout-waiting')) {
+        throw new Error(phase + '.blk.submitting mismatch: ' + JSON.stringify(sub));
+      }
+      check(cards[4], '#g-input', phase + '.blk.custom');
+    };
+    C.renderSwarmBlockers(sw);
+    checkLocalBlockers('init');
+    // Interact with mountQuestionCard to trigger internal redraw rerenders.
+    const qCard = region.querySelectorAll('.blocker-card')[1];
+    qCard.querySelector('[data-q-opt="a"]').click();
+    check(qCard, '#g-input', 'blk.question.after_opt');
+    qCard.querySelector('[data-q-next]').click();
+    check(qCard, '#g-input', 'blk.question.after_next');
+    qCard.querySelector('[data-q-submit]').click();
+    check(qCard, '#g-input', 'blk.question.after_validation');
+    // Full blocker rerender on summary update.
+    sw.board_seq = 2;
+    sw.attention[0].summary = 'Run cmd 2';
+    C.renderSwarmBlockers(sw);
+    checkLocalBlockers('rerender');
+    // Remote read-only blocker card.
+    const remSw = {
+      swarm_id: 'sw-rem', status: 'active', is_remote: true, origin_host: 'remote-box', board_seq: 1, tasks: {}, members: {}, accords: {},
+      attention: [{ id: 'b-r1', kind: 'pending_permission', pending: true, revision: 'rr1', member_name: 'wr', summary: 'Remote ask' }],
+    };
+    C.S.activeSwarm = remSw;
+    C.renderSwarmBlockers(remSw);
+    const remCards = region.querySelectorAll('.blocker-card');
+    if (remCards.length !== 1) throw new Error('expected 1 remote blocker card, got ' + remCards.length);
+    check(remCards[0], '#g-input', 'blk.remote');
+    N.fmt.isActionableAttention = origAct;
+
+    // 6. Confirm dialog error callout + toasts (incl. rerender).
+    N.ui.openConfirmDialog({ title: 'Delete', body: 'Sure?', error: 'First failure' });
+    const ce1 = check(document.getElementById('confirm-error'), '#g-err', 'confirm.err.1');
+    if (!ce1.text.includes('First failure')) throw new Error('confirm error text missing: ' + ce1.text);
+    N.ui.openConfirmDialog({ title: 'Delete', body: 'Sure?', error: 'Second failure' });
+    const ce2 = check(document.getElementById('confirm-error'), '#g-err', 'confirm.err.2');
+    if (!ce2.text.includes('Second failure')) throw new Error('confirm error rerender text missing: ' + ce2.text);
+    N.ui.showToast('Saved', { variant: 'ok' });
+    N.ui.showToast('Broken', { variant: 'err' });
+    const toasts = document.querySelectorAll('#toast-region .toast');
+    if (toasts.length !== 2) throw new Error('expected 2 toasts, got ' + toasts.length);
+    check(toasts[0], '#g-ok', 'toast.ok');
+    check(toasts[1], '#g-err', 'toast.err');
+
+    document.title = 'S7_GLYPHS:' + JSON.stringify({ count: seen.length, seen });
+  } catch (err) {
+    document.title = 'S7_GLYPHS_ERR:' + String(err && err.stack || err);
+  }
+})();
+</script></body></html>`
+	cp := filepath.Join(dir, "s7_callouts.html")
+	if err := os.WriteFile(cp, []byte(page), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := exec.Command(browser, "--headless", "--disable-gpu", "--no-first-run", "--no-default-browser-check",
+		"--window-size=900,800", "--virtual-time-budget=3000", "--user-data-dir="+filepath.Join(dir, "prof"), "--dump-dom", "file://"+cp).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Chrome S7 glyphs run: %v\n%s", err, out)
+	}
+	raw := string(out)
+	if es := strings.Index(raw, "<title>S7_GLYPHS_ERR:"); es >= 0 {
+		ee := strings.Index(raw[es:], "</title>")
+		t.Fatalf("S7 glyphs JS error: %s", html.UnescapeString(raw[es:es+ee]))
+	}
+	const marker = "<title>S7_GLYPHS:"
+	si := strings.Index(raw, marker)
+	if si < 0 {
+		t.Fatalf("missing S7_GLYPHS marker:\n%s", raw)
+	}
+	rest := raw[si+len(marker):]
+	ei := strings.Index(rest, "</title>")
+	var res struct {
+		Count int `json:"count"`
+		Seen  []struct {
+			Label string `json:"label"`
+			Href  string `json:"href"`
+			Wraps int    `json:"wraps"`
+		} `json:"seen"`
+	}
+	if err := json.Unmarshal([]byte(html.UnescapeString(rest[:ei])), &res); err != nil {
+		t.Fatalf("decode S7_GLYPHS: %v", err)
+	}
+	if res.Count < 35 {
+		t.Fatalf("expected >=35 glyph assertions, got %d", res.Count)
+	}
+	for _, s := range res.Seen {
+		if s.Wraps != 1 {
+			t.Fatalf("%s wraps=%d, want 1", s.Label, s.Wraps)
+		}
+		if !validSymbols[s.Href] {
+			t.Fatalf("%s references missing SVG symbol %q (not in index.html)", s.Label, s.Href)
+		}
+	}
+	t.Logf("Stage 7 rendered callout glyphs OK: count=%d", res.Count)
 }

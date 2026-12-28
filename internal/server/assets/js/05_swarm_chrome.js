@@ -8,7 +8,7 @@
   const { qs, trim, esc, formatStatusLabel, formatShortTime, formatDateTime, formatTokens, shortWorkspaceName, redactPaths, glyphIdForBucket, toneForBucket, glyphHtml } = N.fmt;
   const { tag, pill, btnHtml, hide, emptyHint, kvGrid, delegateClick } = N.dom || {};
   const C = N._swarmInternals;
-  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
+  const { isRemoteSwarm, swarmHostLabel, getHistoryMeta, updateDetachedBar, domKeyCache, isGhostStatus, collectActionableAttention, apiArchiveSwarm, hasStore, storeState, dispatch, isStoreSubscribed, hasFlag, getEntry, sortedKeys, sameDomKey, ensureUiState, view, toggleSet, insertBeforeFirstChild, isSubTabVisible, selectSwarm, computeEffectiveProgress, updateSwarmTabTitle, buildTreePath, resolveRootOrigin, refreshSwarmView, isCancelStackExpanded, toggleCancelStackExpanded, applySwarmSummaryPatch, initDom } = C;
 
   const SWITCHER_BUCKET_CAP = 48;
   const SWITCHER_ROW_H = 68;
@@ -759,7 +759,7 @@
       const tokNum = cachedUsage?.total
         ? (cachedUsage.total.input_tokens || 0) + (cachedUsage.total.cache_read_tokens || 0) + (cachedUsage.total.output_tokens || 0)
         : Number(u.sw.total_tokens || u.sw.tokens || 0);
-      return `n:${u.sw.swarm_id}:${u.sw.title || ''}:${u.depth}:${u.sw.status}:${u.sw.updated_at || ''}:${u.sw.paused ? 1 : 0}:${u.sw.archived ? 1 : 0}:${isRemoteSwarm(u.sw) ? 1 : 0}:${u.sw.origin_host || ''}:${u.sw.synced_at || ''}:${hasFlag(v.collapsedTreeNodes, u.sw.swarm_id) ? 1 : 0}:${m.mCount}:${m.liveCount}:${m.attnCount}:${tokNum}:${m.accCount}/${m.tCount}:${m.failedCount}:${m.blockedCount}:${m.workingCount}:${buckets.join('')}`;
+      return `n:${u.sw.swarm_id}:${u.sw.title || ''}:${u.depth}:${u.sw.status}:${u.sw.updated_at || ''}:${u.sw.paused ? 1 : 0}:${u.sw.archived ? 1 : 0}:${isRemoteSwarm(u.sw) ? 1 : 0}:${u.sw.origin_host || ''}:${u.sw.synced_at || ''}:${hasFlag(v.collapsedTreeNodes, u.sw.swarm_id) ? 1 : 0}:${m.mCount}:${m.liveCount}:${m.attnCount}:${tokNum}:${m.accCount}/${m.tCount}:${m.skippedCount}:${m.failedCount}:${m.blockedCount}:${m.workingCount}:${buckets.join('')}`;
     };
     const listSig = [
       filter, rawSq, style, showHosts ? 1 : 0, v.selectedSwarmId || '',
@@ -795,14 +795,15 @@
         : (depth > 0 ? '<span class="tree-branch-mark" aria-hidden="true">└</span>' : '');
       const ringPct = tCount > 0 ? pct : (isDone ? 100 : (isCancelled ? 0 : 25));
       const ringTitle = tCount > 0
-        ? `${pct}% accepted${skippedCount > 0 ? ` (${accCount}/${tCount} · ${skippedCount} skipped)` : ''}`
+        ? `${accCount}/${tCount} accepted${skippedCount > 0 ? ` · ${skippedCount} skipped` : ''}`
         : (isDone ? 'Completed' : formatStatusLabel(sw.status || 'active'));
       const leadRing = C.swarmProgressRingHtml(ringPct, 20, ringTone, ringTitle);
       let rightPillCls = (isDone || (!isCancelled && tCount > 0 && accCount >= tCount)) ? 'pill-ok' : (isCancelled ? 'pill-cancelled' : 'pill-active');
-      let stLbl = isDone ? '100%'
+      let stLbl = isDone ? 'Done'
         : sw.status === 'pruned' ? 'Pruned'
         : sw.status === 'cancelled' ? 'Cancelled'
-        : (tCount > 0 ? `${pct}%` : formatStatusLabel(sw.status || 'active'));
+        : (tCount > 0 && accCount >= tCount ? 'Done'
+          : (tCount > 0 ? `${accCount}/${tCount}` : formatStatusLabel(sw.status || 'active')));
       if (!isCancelled && hasErr) {
         rightPillCls = 'pill-err';
         stLbl = failedCount > 0 ? `${failedCount} fail` : (attnCount > 0 ? `${attnCount} attn` : `${swIssueCount} issue${swIssueCount === 1 ? '' : 's'}`);
@@ -916,6 +917,7 @@
     if (!sw || (!isChild && !hasKids)) {
       bar.classList.add('hidden');
       nav.innerHTML = '';
+      N.ui?.syncNoticeSlot?.();
       return;
     }
     let chain = v.swarmTree ? buildTreePath(v.swarmTree, sw.swarm_id)?.map((n) => ({
@@ -956,6 +958,7 @@
       return idx > 0 ? `<span class="crumb-sep" aria-hidden="true">›</span>${el}` : el;
     }).join('');
     nav.querySelectorAll('[data-crumb-swarm]').forEach((b) => b.addEventListener('click', () => selectSwarm(b.dataset.crumbSwarm)));
+    N.ui?.syncNoticeSlot?.();
   }
 
   function promptPruneSwarm(swarmId, title, parentSwarmID) {
@@ -1275,6 +1278,10 @@
       }
       hide('sw-ov-scope-pill');
       hide('swarm-blockers');
+      hide('swarm-input-bar');
+      lastBlockersSwarmId = '';
+      N.ui?.setBlockersPanelOpen?.(false, { restoreFocus: false });
+      hide('swarm-failed-bar');
       hide('sw-ov-goal-bar');
       hide('menu-swarm-archive');
       hide('menu-swarm-finish');
@@ -1282,6 +1289,7 @@
       C.hideWorkspacePeersUI();
       renderSwarmBreadcrumb(null);
       renderSubtabBadges({ members: 0 });
+      N.ui?.syncNoticeSlot?.();
       return N.ui?.syncSheetBodyPadding?.();
     }
     renderSwarmBreadcrumb(sw);
@@ -1314,7 +1322,7 @@
           : prog.effectiveTotal === 0 ? 'muted'
           : 'active';
         const ringTitle = prog.effectiveTotal > 0
-          ? `${prog.pct}% (${prog.accepted}/${prog.effectiveTotal}${prog.skipped > 0 ? ` · ${prog.skipped} skipped` : ''})`
+          ? `${prog.accepted}/${prog.effectiveTotal} accepted${prog.skipped > 0 ? ` · ${prog.skipped} skipped` : ''}`
           : `${prog.skipped} skipped`;
         qs('swarm-status-glyph').innerHTML = C.swarmProgressRingHtml(prog.pct, 28, ringTone, ringTitle);
       } else {
@@ -1471,7 +1479,7 @@
       ? btnHtml('btn-primary btn-sm', 'data-q-submit="1"', total > 1 ? 'Submit answers' : 'Send answer')
       : btnHtml('btn-primary btn-sm', 'data-q-next="1"', 'Next →');
     const errCls = `blocker-validation${draft.error ? '' : ' hidden'}`;
-    return `<div class="blocker-head"><span class="blocker-head-main">${glyphHtml('g-warn', 'tone-warn', 14)}`
+    return `<div class="blocker-head"><span class="blocker-head-main">${blockerGlyphHtml('input')}`
       + `<span>@${esc(member)} needs ${total > 1 ? 'input' : 'an answer'}</span></span>${pager}</div>`
       + `<fieldset class="q-fieldset"><legend class="q-prompt">${esc(redactPaths(q.question))}</legend>`
       + `${hasOpts && isMulti ? '<span class="q-hint">Select all that apply</span>' : ''}`
@@ -1604,11 +1612,18 @@
     resolveAttention(ev.id, { allow: true, answers }, triggerBtn, qsList.length > 1 ? 'Answers sent.' : 'Answer sent.');
   }
 
-  const blockerShell = (heading, summary, detail, controlsHtml) =>
-    `<div class="blocker-head"><span class="blocker-head-main">${glyphHtml('g-warn', 'tone-warn', 14)}`
+  const blockerGlyphHtml = (tone = 'input') => {
+    if (N.dom?.calloutGlyphHtml) return N.dom.calloutGlyphHtml(tone, 14);
+    const gid = tone === 'waiting' ? 'g-waiting' : (tone === 'warn' ? 'g-warn' : 'g-input');
+    const tCls = tone === 'waiting' ? 'tone-waiting' : (tone === 'warn' ? 'tone-warn' : 'tone-input');
+    return `<span class="callout-glyph" aria-hidden="true">${glyphHtml(gid, tCls, 14)}</span>`;
+  };
+
+  const blockerShell = (heading, summary, detail, controlsHtml, tone = 'input') =>
+    `<div class="blocker-head"><span class="blocker-head-main">${blockerGlyphHtml(tone)}`
     + `<span>${esc(heading)}</span></span></div>`
-    + `<div class="blocker-detail">${esc(redactPaths(summary))}${detail ? esc(`\n${redactPaths(detail)}`) : ''}</div>`
-    + `<div class="blocker-controls">${controlsHtml}</div>`;
+    + (summary || detail ? `<div class="blocker-detail">${esc(redactPaths(summary || ''))}${detail ? esc(`\n${redactPaths(detail)}`) : ''}</div>` : '')
+    + (controlsHtml ? `<div class="blocker-controls">${controlsHtml}</div>` : '');
 
   function getBlockerLimit(swarmId) {
     return Math.max(BLOCKER_CAP, Number(blockersLimitState.get(swarmId) || BLOCKER_CAP));
@@ -1638,44 +1653,100 @@
     return sig;
   }
 
-  function blockerContentSig(sw) {
+  function blockerContentSig(sw, pendingArg = null) {
     if (!sw) return '';
     const allAttn = sw.attention || [];
     const cap = getBlockerLimit(sw.swarm_id);
-    if (blockerSigCache) {
-      const cached = blockerSigCache.get(sw);
-      if (cached && cached.attnRef === allAttn && cached.attnLen === allAttn.length
-        && cached.status === (sw.status || '') && cached.total === (sw.attention_total || 0)
-        && cached.cap === cap) {
-        return cached.sig;
+    const status = sw.status || '';
+    let explicitTaskSig = '';
+    if (!Array.isArray(pendingArg)) {
+      const seenNames = new Set();
+      const parts = [];
+      for (let i = 0; i < allAttn.length; i += 1) {
+        const n = String(allAttn[i]?.task_name || '').trim();
+        if (!n || seenNames.has(n)) continue;
+        seenNames.add(n);
+        const t = sw.tasks?.[n];
+        parts.push(`${n}:${t?.status || ''}:${t?.superseded_by?.length || 0}:${t?.bypassed_by_task || ''}:${t?.bypassed_by_gate || ''}`);
+      }
+      if (parts.length) {
+        const tKeys = sw.tasks && typeof sw.tasks === 'object' ? Object.keys(sw.tasks).length : 0;
+        explicitTaskSig = `${tKeys}|${parts.join(',')}|${sw.board_seq || 0}`;
+      }
+      if (blockerSigCache) {
+        const cached = blockerSigCache.get(sw);
+        if (cached && cached.attnRef === allAttn && cached.attnLen === allAttn.length
+          && cached.tasksRef === sw.tasks && cached.status === status && cached.total === (sw.attention_total || 0)
+          && cached.cap === cap && cached.explicitTaskSig === explicitTaskSig) {
+          return cached.sig;
+        }
       }
     }
-    const pending = allAttn.filter(isActionableAttn);
+    const pending = Array.isArray(pendingArg) ? pendingArg : collectActionableAttention(sw);
     let sig = '';
     if (pending.length) {
       const visCap = Math.min(pending.length, cap);
       const visSig = pending.slice(0, visCap).map(
-        (ev) => `${ev.id}:${ev.revision}:${ev.decision_state}:${ev.kind}:${ev.summary}:${ev.detail || ''}:${questionsSig(ev.questions)}`
+        (ev) => `${ev.id}:${ev.revision}:${ev.decision_state}:${ev.kind}:${ev.member_name || ''}:${ev.task_name || ''}:${ev.summary}:${ev.detail || ''}:${questionsSig(ev.questions)}`
       ).join('|');
       const tailSig = pending.length > visCap ? `|more:${pending.length}:${pending.slice(visCap).map((ev) => `${ev.id}:${ev.revision}:${ev.decision_state}`).join(',')}` : '';
-      sig = `${sw.swarm_id || ''}|${sw.status || ''}|${cap}|${allAttn.length}|${sw.attention_total || 0}|${visSig}${tailSig}`;
+      sig = `${sw.swarm_id || ''}|${status}|${cap}|${allAttn.length}|${sw.attention_total || 0}|${visSig}${tailSig}`;
     }
-    blockerSigCache?.set(sw, {
-      attnRef: allAttn,
-      attnLen: allAttn.length,
-      status: sw.status || '',
-      total: sw.attention_total || 0,
-      cap,
-      sig,
-    });
+    if (!Array.isArray(pendingArg)) {
+      blockerSigCache?.set(sw, {
+        attnRef: allAttn,
+        attnLen: allAttn.length,
+        tasksRef: sw.tasks,
+        status,
+        total: sw.attention_total || 0,
+        cap,
+        explicitTaskSig,
+        sig,
+      });
+    }
     return sig;
+  }
+
+  let lastBlockersSwarmId = '';
+  function syncInputNoticeBar(pendingList, remote, swObj) {
+    const bar = qs('swarm-input-bar');
+    if (!bar) return;
+    const txt = qs('swarm-input-text');
+    const btn = qs('btn-review-input');
+    if (!pendingList.length) {
+      bar.classList.add('hidden');
+      if (txt) { txt.textContent = ''; txt.title = ''; }
+      N.ui?.setBlockersPanelOpen?.(false, { restoreFocus: false });
+      return;
+    }
+    const first = pendingList[0] || {};
+    const who = first.member_name ? `@${first.member_name}` : '';
+    const rawSum = redactPaths(String(first.summary || '').trim().replace(/\s+/g, ' '));
+    const host = remote ? (swarmHostLabel(swObj) || 'remote') : '';
+    const detail = [who, rawSum].filter(Boolean).join(': ');
+    const msg = `${pendingList.length} needs input${detail ? ` — ${detail}` : ''}${host ? ` (${host})` : ''}`;
+    if (txt && txt.textContent !== msg) txt.textContent = msg;
+    if (txt) txt.title = msg;
+    if (btn) {
+      const closedLabel = remote ? 'View' : 'Review';
+      if (btn.dataset) btn.dataset.closedLabel = closedLabel;
+      const panel = qs('swarm-blockers-panel');
+      const panelOpen = Boolean(panel && !panel.classList?.contains?.('hidden') && !panel.classList?.contains?.('notice-suppressed'));
+      btn.textContent = panelOpen ? 'Hide' : closedLabel;
+    }
+    bar.classList.remove('hidden');
   }
 
   function renderSwarmBlockers(sw) {
     ensureUiState();
     const region = qs('swarm-blockers');
     if (!region) return;
-    const pending = (sw?.attention || []).filter(isActionableAttn);
+    const curSwId = sw?.swarm_id || '';
+    if (lastBlockersSwarmId && curSwId !== lastBlockersSwarmId) {
+      N.ui?.setBlockersPanelOpen?.(false, { restoreFocus: false });
+    }
+    lastBlockersSwarmId = curSwId;
+    const pending = collectActionableAttention(sw);
     if (!hasStore()) {
       const ids = new Set(pending.map((ev) => C.attentionKey(sw.swarm_id, ev)));
       for (const k of Object.keys(C.S.attentionDrafts || {})) if (!ids.has(k)) delete C.S.attentionDrafts[k];
@@ -1684,12 +1755,18 @@
       domKeyCache?.delete(region);
       region.classList.add('hidden');
       region.innerHTML = '';
+      syncInputNoticeBar([], false, sw);
+      N.ui?.syncNoticeSlot?.();
       return;
     }
     region.classList.remove('hidden');
     const remote = isRemoteSwarm(sw);
-    const sig = `${blockerContentSig(sw)}|${remote ? 1 : 0}|${swarmHostLabel(sw)}`;
-    if (sameDomKey(region, 'blockers', sig)) return;
+    syncInputNoticeBar(pending, remote, sw);
+    const sig = `${blockerContentSig(sw, pending)}|${remote ? 1 : 0}|${swarmHostLabel(sw)}`;
+    if (sameDomKey(region, 'blockers', sig)) {
+      N.ui?.syncNoticeSlot?.();
+      return;
+    }
     const curLimit = getBlockerLimit(sw.swarm_id);
     const visiblePending = pending.slice(0, curLimit);
     const activeEl = document.activeElement;
@@ -1698,7 +1775,7 @@
     region.innerHTML = '';
     for (const ev of visiblePending) {
       const card = document.createElement('div');
-      card.className = 'blocker-card';
+      card.className = 'blocker-card callout callout-input';
       card.dataset.attnId = ev.id;
       card.dataset.draftKey = C.attentionKey(sw.swarm_id, ev);
       card.dataset.revision = ev.revision || '';
@@ -1715,9 +1792,18 @@
         continue;
       }
       if (!ev.revision || ev.decision_state === 'submitting') {
-        card.textContent = ev.decision_state === 'submitting'
-          ? 'Waiting for confirmation. This action will not be sent twice.'
-          : 'Refresh this request or answer in the originating chat.';
+        const submitting = ev.decision_state === 'submitting';
+        const tone = submitting ? 'waiting' : 'warn';
+        card.className = `blocker-card callout callout-${tone}`;
+        card.innerHTML = blockerShell(
+          submitting ? 'Submitting response' : 'Refresh required',
+          submitting
+            ? 'Waiting for confirmation. This action will not be sent twice.'
+            : 'Refresh this request or answer in the originating chat.',
+          '',
+          '',
+          tone
+        );
         region.appendChild(card);
         continue;
       }
@@ -1734,6 +1820,13 @@
           ['[data-attn-allow]', (el) => resolveAttention(ev.id, { allow: true, answer: '' }, el, 'Permission granted.')],
           ['[data-attn-deny]', (el) => resolveAttention(ev.id, { allow: false, answer: '' }, el, 'Permission denied.')],
         ]);
+      } else {
+        card.innerHTML = blockerShell(
+          `@${ev.member_name || 'worker'} needs input`,
+          ev.summary || 'Review this request in the originating chat.',
+          ev.detail,
+          ''
+        );
       }
       region.appendChild(card);
     }
@@ -1795,6 +1888,7 @@
         if (typeof ps === 'number' && typeof pe === 'number') try { r.setSelectionRange(ps, pe); } catch (_) {}
       }
     }
+    N.ui?.syncNoticeSlot?.();
   }
 
   const submissionIds = new WeakMap();
@@ -1849,6 +1943,7 @@
     const [goal, cons] = [(sw?.goal_purpose || '').trim(), (sw?.constraints || '').trim()];
     if (!goal && !cons) {
       [bar, nBtn, exp].forEach((el) => el?.classList.add('hidden'));
+      N.ui?.syncNoticeSlot?.();
       return;
     }
     const text = goal || `Constraints: ${cons}`;
@@ -1865,6 +1960,7 @@
         exp.innerHTML = `${goal ? `<div>${esc(goal)}</div>` : ''}${cons ? `<div class="goal-constraints">Constraints: ${esc(cons)}</div>` : ''}`;
       }
     }
+    N.ui?.syncNoticeSlot?.();
   }
 
 
