@@ -74,6 +74,18 @@ type Spec struct {
 	FariWireDir     string            `json:"fari_wire_dir,omitempty"`
 }
 
+func (s Spec) hasWriteGrant() bool {
+	if s.WorkspaceScopes == nil {
+		return len(s.WriteDirs) > 0
+	}
+	for _, sc := range *s.WorkspaceScopes {
+		if sc.Access == "read_write" {
+			return true
+		}
+	}
+	return false
+}
+
 func (s Spec) Validate() error {
 	if !filepath.IsAbs(s.Workspace) || filepath.Clean(s.Workspace) != s.Workspace || s.Workspace == "/" || strings.IndexByte(s.Workspace, 0) >= 0 {
 		return errors.New("workspace must be a clean absolute directory below /")

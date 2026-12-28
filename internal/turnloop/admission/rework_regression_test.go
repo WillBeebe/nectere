@@ -982,3 +982,114 @@ func TestCancelExecutionAsOwnerValidatesBeforeSealingGate(t *testing.T) {
 		t.Fatalf("CleanupAndClose: %v", err)
 	}
 }
+
+func TestAwaitGrantDeadlineUnreachableErrorClassification(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	clk := contract.NewFakeClock(time.Date(2026, 12, 20, 8, 0, 0, 0, time.UTC), "boot-dl-1")
+	backend := supervisor.NewTestDoubleBackend(supervisor.TestDoubleFaults{})
+	p1 := testProfile("p-dl", 1000, 1024, time.Minute)
+
+	coord, _, err := OpenAndCutover(ctx, Config{
+		DBPath:          filepath.Join(dir, "deadline.db"),
+		PoolID:          "pool-dl",
+		PoolIncarnation: "inc-1",
+		OperatorCaps:    contract.ResourceVector{CPUMilli: 1000, MemoryMiB: 1024},
+		ParentLimits:    contract.ResourceVector{CPUMilli: 1000, MemoryMiB: 1024},
+		Clock:           clk,
+		Backend:         backend,
+		Profiles:        map[string]contract.ResourceProfile{p1.ProfileID: p1},
+		StartWindow:     10 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("OpenAndCutover: %v", err)
+	}
+	defer coord.Close(ctx)
+
+	// 1. Direct terminal receipt with ReasonDeadlineUnreachable must NOT match ErrStaleAuthority.
+	for _, reason := range []contract.TerminationReason{contract.TerminationNoStart, contract.TerminationCancelled} {
+		term := &contract.TerminalReceipt{
+			SchemaVersion:     contract.SchemaVersion,
+			ReceiptID:         "rcpt-dl-" + string(reason),
+			FinalState:        contract.ExecClosed,
+			TerminationReason: reason,
+			Disposition:       contract.ReasonDeadlineUnreachable,
+		}
+		_, gotErr := AwaitGrant(ctx, coord, coord.Supervisor(), contract.ExecutionRequest{}, contract.SubmitReceipt{
+			State:    contract.ExecClosed,
+			Terminal: term,
+		})
+		if gotErr == nil {
+			t.Fatalf("expected error for %s/%s", reason, contract.ReasonDeadlineUnreachable)
+		}
+		if errors.Is(gotErr, contract.ErrStaleAuthority) {
+			t.Fatalf("ReasonDeadlineUnreachable (%s) misclassified as ErrStaleAuthority: %v", reason, gotErr)
+		}
+		if !errors.Is(gotErr, ErrGrantWaitAborted) || !errors.Is(gotErr, context.DeadlineExceeded) {
+			t.Fatalf("expected ErrGrantWaitAborted + context.DeadlineExceeded for %s, got %v", reason, gotErr)
+		}
+	}
+
+	// 2. End-to-end queued request whose StartWindow expires while waiting behind an active grant
+	// must surface ErrGrantWaitAborted + context.DeadlineExceeded, NOT contract.ErrStaleAuthority.
+	auth1 := testLeaseAuth("pool-dl", "inc-1", "runner-dl", "swm-dl", "swm-dl", "t-1", "l-1")
+	req1, err := supervisor.NewExecutionRequest(supervisor.ExecutionRequestParams{
+		Key:                 contract.ExecutionKey{Authority: auth1, InvocationID: "inv-dl-1", Attempt: 1},
+		Profile:             p1,
+		RecipeDigest:        strings.Repeat("a", 64),
+		InputSnapshotDigest: strings.Repeat("b", 64),
+		PermittedScope:      dir,
+		PriorityBand:        contract.PriorityNormal,
+		Clock:               clk,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutionRequest 1: %v", err)
+	}
+	sub1, err := coord.Submit(ctx, req1)
+	if err != nil || sub1.Grant == nil {
+		t.Fatalf("Submit 1: sub=%+v err=%v", sub1, err)
+	}
+	defer func() { _, _ = coord.CleanupAndClose(ctx, *sub1.Grant, contract.TerminationCancelled) }()
+
+	auth2 := testLeaseAuth("pool-dl", "inc-1", "runner-dl", "swm-dl", "swm-dl", "t-2", "l-2")
+	req2, err := supervisor.NewExecutionRequest(supervisor.ExecutionRequestParams{
+		Key:                 contract.ExecutionKey{Authority: auth2, InvocationID: "inv-dl-2", Attempt: 1},
+		Profile:             p1,
+		RecipeDigest:        strings.Repeat("c", 64),
+		InputSnapshotDigest: strings.Repeat("d", 64),
+		PermittedScope:      dir,
+		PriorityBand:        contract.PriorityNormal,
+		StartWindow:         10 * time.Second,
+		Clock:               clk,
+	})
+	if err != nil {
+		t.Fatalf("NewExecutionRequest 2: %v", err)
+	}
+	sub2, err := coord.Submit(ctx, req2)
+	if err != nil || sub2.State != contract.ExecQueued {
+		t.Fatalf("Submit 2 expected queued, got sub=%+v err=%v", sub2, err)
+	}
+
+	errCh := make(chan error, 1)
+	go func() {
+		_, aErr := AwaitGrant(ctx, coord, coord.Supervisor(), req2, sub2)
+		errCh <- aErr
+	}()
+
+	// Advance clock past StartWindow while pool capacity remains occupied by req1, then pump admission.
+	clk.Advance(15 * time.Second)
+	if _, err := coord.AdmitNext(ctx); err != nil {
+		t.Fatalf("AdmitNext: %v", err)
+	}
+
+	gotErr := <-errCh
+	if gotErr == nil {
+		t.Fatal("expected AwaitGrant error when queued request exceeds deadline")
+	}
+	if errors.Is(gotErr, contract.ErrStaleAuthority) {
+		t.Fatalf("queued deadline expiry misclassified as ErrStaleAuthority: %v", gotErr)
+	}
+	if !errors.Is(gotErr, ErrGrantWaitAborted) || !errors.Is(gotErr, context.DeadlineExceeded) {
+		t.Fatalf("expected ErrGrantWaitAborted + context.DeadlineExceeded, got %v", gotErr)
+	}
+}

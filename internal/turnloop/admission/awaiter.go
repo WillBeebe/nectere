@@ -184,7 +184,7 @@ func errorForTerminal(term *contract.TerminalReceipt) error {
 		return fmt.Errorf("%w: execution revoked (%s)", supervisor.ErrSponsorRevoked, term.Disposition)
 	case contract.TerminationCancelled, contract.TerminationNoStart:
 		if term.Disposition == contract.ReasonDeadlineUnreachable {
-			return fmt.Errorf("%w: deadline unreachable before admission", contract.ErrStaleAuthority)
+			return fmt.Errorf("%w: %w: deadline unreachable before admission", ErrGrantWaitAborted, context.DeadlineExceeded)
 		}
 		return fmt.Errorf("%w: execution closed without start (%s)", context.Canceled, term.Disposition)
 	case contract.TerminationQuarantined:

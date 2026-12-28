@@ -1246,7 +1246,7 @@ print("mock-run-ok")
 		ex, err := NewSandboxExecutor(SandboxConfig{
 			SignerPriv:     priv,
 			MaxOutputBytes: 64,
-			Timeout:        150 * time.Millisecond,
+			Timeout:        2 * time.Second,
 			UnshareBinary:  shim,
 		})
 		if err != nil {
@@ -1305,6 +1305,7 @@ print("mock-run-ok")
 		_, _, toErr := ex.Run(context.Background(), SandboxRunRequest{
 			BundleTar: bundle,
 			Argv:      []string{"python3", "-c", "import time; time.sleep(5)"},
+			Timeout:   150 * time.Millisecond,
 		})
 		if !errors.Is(toErr, context.DeadlineExceeded) {
 			t.Fatalf("timeout expected context.DeadlineExceeded, got %v", toErr)
@@ -1434,5 +1435,53 @@ else:
 	})
 	if err != nil || !strings.Contains(recOther.StdoutTail, "CACHE_MISS") {
 		t.Fatalf("other repo run = (%q, %v), want isolated CACHE_MISS", recOther.StdoutTail, err)
+	}
+}
+
+func TestSandboxExecutorSilentNonZeroExitSurfacesDiagnostic(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("linux sandbox test")
+	}
+	const emptySHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	priv, pub, err := GenerateSigningKeyPair()
+	if err != nil {
+		t.Fatal(err)
+	}
+	shimPath := filepath.Join(t.TempDir(), "silent-fail-unshare")
+	script := `#!/bin/sh
+for arg in "$@"; do
+  case "$arg" in
+    true|*/true) exit 0 ;;
+  esac
+done
+exit 1
+`
+	if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ex, err := NewSandboxExecutor(SandboxConfig{
+		RunnerID:      "silent-sandbox-tester",
+		SignerPriv:    priv,
+		UnshareBinary: shimPath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bundle := buildTestTar(t, false, []tarTestEntry{{name: "go.mod", body: []byte("module example.com/silent\n\ngo 1.22\n")}})
+	rcpt, _, runErr := ex.Run(context.Background(), SandboxRunRequest{
+		BundleTar: bundle,
+		Argv:      []string{"go", "test", "./..."},
+	})
+	if !errors.Is(runErr, ErrSandboxExecutionFailed) {
+		t.Fatalf("expected ErrSandboxExecutionFailed, got %v", runErr)
+	}
+	if !strings.Contains(runErr.Error(), "exited with status 1") {
+		t.Fatalf("expected non-empty diagnostic in error, got %v", runErr)
+	}
+	if rcpt.ExitCode != 1 || strings.TrimSpace(rcpt.StdoutTail) == "" || rcpt.StdoutBytes == 0 || rcpt.StdoutSHA256 == emptySHA {
+		t.Fatalf("sandbox silent exit-1 produced blank stdout receipt: %+v", rcpt)
+	}
+	if err := VerifyExecutionReceipt(rcpt, pub); err != nil {
+		t.Fatalf("VerifyExecutionReceipt(sandbox silent): %v", err)
 	}
 }

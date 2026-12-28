@@ -17,6 +17,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	"golang.org/x/sys/unix"
 )
@@ -26,7 +29,7 @@ func runSandbox(ctx context.Context, spec Spec, visibleDevices []int64) error {
 	if err != nil {
 		return err
 	}
-	locked, err := lockWorkspace(spec.Workspace)
+	locked, err := lockWorkspaceForSpec(spec)
 	if err != nil {
 		return err
 	}
@@ -309,6 +312,18 @@ func workerSocketFilter() (*os.File, error) {
 
 func closeFiles(files []*os.File) {
 	for _, f := range files {
+		if f == nil {
+			continue
+		}
+		wsIntentMu.Lock()
+		claimPath, isClaim := activeClaimPaths[f]
+		if isClaim {
+			delete(activeClaimPaths, f)
+		}
+		wsIntentMu.Unlock()
+		if isClaim && claimPath != "" {
+			_ = os.Remove(claimPath)
+		}
 		_ = f.Close()
 	}
 }
@@ -358,16 +373,45 @@ func openCacheDirBinding(hostDir, workspace string, writable bool) (*os.File, st
 	return os.NewFile(uintptr(fd), canonical), canonical, st, nil
 }
 
-// Shared locks on ancestors and an exclusive lock on the workspace prevent
-// overlapping configured roots from being leased concurrently. The operator
-// must keep other host processes from changing the tree or mounting aliases.
+type wsFileID struct {
+	Dev uint64 `json:"dev"`
+	Ino uint64 `json:"ino"`
+}
+
+type wsIntentClaim struct {
+	Mode      string     `json:"mode"`
+	Leaf      wsFileID   `json:"leaf"`
+	Ancestors []wsFileID `json:"ancestors,omitempty"`
+}
+
+var (
+	wsIntentMu       sync.Mutex
+	wsIntentSeq      atomic.Uint64
+	activeClaimPaths = make(map[*os.File]string)
+)
+
+// Shared locks on ancestors and either a shared lock (read-only specs) or an
+// exclusive lock (writable specs) on the workspace leaf, paired with a
+// hierarchical intent claim table, prevent conflicting overlapping mounts
+// (including parent-reader vs child-writer in either order) while allowing
+// concurrent same-root and ancestor/child read-only verifications and disjoint
+// sibling writers.
 func lockWorkspace(workspace string) ([]*os.File, error) {
+	return lockWorkspaceAccess(workspace, true)
+}
+
+func lockWorkspaceForSpec(spec Spec) ([]*os.File, error) {
+	return lockWorkspaceAccess(spec.Workspace, spec.hasWriteGrant())
+}
+
+func lockWorkspaceAccess(workspace string, exclusive bool) ([]*os.File, error) {
 	if !filepath.IsAbs(workspace) || workspace == "/" || filepath.Clean(workspace) != workspace {
 		return nil, errors.New("workspace must be a canonical directory below /")
 	}
 	names := append([]string{"/"}, strings.Split(workspace[1:], "/")...)
 	fd := unix.AT_FDCWD
-	var locked []*os.File
+	locked := make([]*os.File, 0, len(names)+1)
+	ids := make([]wsFileID, 0, len(names))
 	for i, name := range names {
 		next, err := unix.Openat(fd, name, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 		if err != nil {
@@ -375,8 +419,14 @@ func lockWorkspace(workspace string) ([]*os.File, error) {
 			return nil, fmt.Errorf("open workspace component %q: %w", name, err)
 		}
 		locked = append(locked, os.NewFile(uintptr(next), name))
+		var st unix.Stat_t
+		if err := unix.Fstat(next, &st); err != nil {
+			closeFiles(locked)
+			return nil, fmt.Errorf("stat workspace component %q: %w", name, err)
+		}
+		ids = append(ids, wsFileID{Dev: uint64(st.Dev), Ino: uint64(st.Ino)})
 		mode := unix.LOCK_SH
-		if i == len(names)-1 {
+		if exclusive && i == len(names)-1 {
 			mode = unix.LOCK_EX
 		}
 		if err := unix.Flock(next, mode|unix.LOCK_NB); err != nil {
@@ -385,7 +435,180 @@ func lockWorkspace(workspace string) ([]*os.File, error) {
 		}
 		fd = next
 	}
-	return locked, nil
+	claimFile, err := registerWorkspaceIntentClaim(exclusive, ids[len(ids)-1], ids[:len(ids)-1])
+	if err != nil {
+		closeFiles(locked)
+		return nil, fmt.Errorf("lock workspace %s: %w", workspace, err)
+	}
+	// Prepend claimFile so locked[len(locked)-1] remains the workspace root directory fd.
+	return append([]*os.File{claimFile}, locked...), nil
+}
+
+func defaultWorkspaceIntentLockDir() string {
+	return fmt.Sprintf("/tmp/nx-lease-locks-%d", os.Getuid())
+}
+
+func openWorkspaceIntentLockDirAt(dir string) (*os.File, error) {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir || dir == "/" {
+		return nil, fmt.Errorf("workspace intent lock dir %q must be a clean absolute path", dir)
+	}
+	if err := unix.Mkdir(dir, 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
+		return nil, fmt.Errorf("create workspace intent lock dir %q: %w", dir, err)
+	}
+	fd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open workspace intent lock dir %q: %w", dir, err)
+	}
+	dirFile := os.NewFile(uintptr(fd), dir)
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		_ = dirFile.Close()
+		return nil, fmt.Errorf("stat workspace intent lock dir %q: %w", dir, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFDIR {
+		_ = dirFile.Close()
+		return nil, fmt.Errorf("workspace intent lock dir %q is not a directory", dir)
+	}
+	if int(st.Uid) != os.Getuid() {
+		_ = dirFile.Close()
+		return nil, fmt.Errorf("workspace intent lock dir %q owned by uid %d (want %d)", dir, st.Uid, os.Getuid())
+	}
+	if st.Mode&0o777 != 0o700 {
+		_ = dirFile.Close()
+		return nil, fmt.Errorf("workspace intent lock dir %q has unsafe permissions %#o (want 0700)", dir, st.Mode&0o777)
+	}
+	return dirFile, nil
+}
+
+func verifyOwnedPrivateRegularFile(fd int, label string) error {
+	var st unix.Stat_t
+	if err := unix.Fstat(fd, &st); err != nil {
+		return fmt.Errorf("stat %s: %w", label, err)
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return fmt.Errorf("%s is not a regular file", label)
+	}
+	if int(st.Uid) != os.Getuid() {
+		return fmt.Errorf("%s owned by uid %d (want %d)", label, st.Uid, os.Getuid())
+	}
+	if st.Mode&0o077 != 0 {
+		return fmt.Errorf("%s has unsafe permissions %#o", label, st.Mode&0o777)
+	}
+	return nil
+}
+
+func workspaceIntentOverlaps(exclusive bool, leaf wsFileID, ancestors []wsFileID, existing wsIntentClaim) bool {
+	if !exclusive && existing.Mode != "rw" {
+		return false
+	}
+	if leaf == existing.Leaf {
+		return true
+	}
+	return slices.Contains(ancestors, existing.Leaf) || slices.Contains(existing.Ancestors, leaf)
+}
+
+func registerWorkspaceIntentClaim(exclusive bool, leaf wsFileID, ancestors []wsFileID) (*os.File, error) {
+	lockDir := defaultWorkspaceIntentLockDir()
+	dirFile, err := openWorkspaceIntentLockDirAt(lockDir)
+	if err != nil {
+		return nil, err
+	}
+	defer dirFile.Close()
+	dirFD := int(dirFile.Fd())
+
+	wsIntentMu.Lock()
+	defer wsIntentMu.Unlock()
+
+	tableFD, err := unix.Openat(dirFD, "table.lock", unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("open workspace intent table lock: %w", err)
+	}
+	tableFile := os.NewFile(uintptr(tableFD), filepath.Join(lockDir, "table.lock"))
+	defer tableFile.Close()
+	if err := verifyOwnedPrivateRegularFile(tableFD, "workspace intent table lock"); err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(tableFD, unix.LOCK_EX); err != nil {
+		return nil, fmt.Errorf("acquire workspace intent table lock: %w", err)
+	}
+	defer func() { _ = unix.Flock(tableFD, unix.LOCK_UN) }()
+
+	entries, err := dirFile.ReadDir(-1)
+	if err != nil {
+		return nil, fmt.Errorf("scan workspace intent claims: %w", err)
+	}
+	for _, ent := range entries {
+		name := ent.Name()
+		if !strings.HasPrefix(name, "claim-") || ent.IsDir() {
+			continue
+		}
+		cfFD, oErr := unix.Openat(dirFD, name, unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
+		if oErr != nil {
+			if errors.Is(oErr, unix.ENOENT) {
+				continue
+			}
+			return nil, fmt.Errorf("open workspace intent claim %q: %w", name, oErr)
+		}
+		cf := os.NewFile(uintptr(cfFD), filepath.Join(lockDir, name))
+		if vErr := verifyOwnedPrivateRegularFile(cfFD, fmt.Sprintf("workspace intent claim %q", name)); vErr != nil {
+			_ = cf.Close()
+			return nil, vErr
+		}
+		if fErr := unix.Flock(cfFD, unix.LOCK_EX|unix.LOCK_NB); fErr == nil {
+			_ = unix.Unlinkat(dirFD, name, 0)
+			_ = unix.Flock(cfFD, unix.LOCK_UN)
+			_ = cf.Close()
+			continue
+		} else if !errors.Is(fErr, unix.EWOULDBLOCK) && !errors.Is(fErr, unix.EAGAIN) {
+			_ = cf.Close()
+			return nil, fmt.Errorf("probe workspace intent claim %q: %w", name, fErr)
+		}
+		raw, rErr := io.ReadAll(io.LimitReader(cf, 64<<10))
+		_ = cf.Close()
+		if rErr != nil {
+			return nil, fmt.Errorf("read workspace intent claim %q: %w", name, rErr)
+		}
+		var existing wsIntentClaim
+		if jErr := json.Unmarshal(raw, &existing); jErr != nil {
+			return nil, fmt.Errorf("decode workspace intent claim %q: %w", name, jErr)
+		}
+		if workspaceIntentOverlaps(exclusive, leaf, ancestors, existing) {
+			return nil, unix.EAGAIN
+		}
+	}
+
+	mode := "ro"
+	if exclusive {
+		mode = "rw"
+	}
+	payload, err := json.Marshal(wsIntentClaim{
+		Mode:      mode,
+		Leaf:      leaf,
+		Ancestors: ancestors,
+	})
+	if err != nil {
+		return nil, err
+	}
+	seq := wsIntentSeq.Add(1)
+	claimName := fmt.Sprintf("claim-%d-%d-%d.json", os.Getpid(), time.Now().UnixNano(), seq)
+	claimFD, err := unix.Openat(dirFD, claimName, unix.O_CREAT|unix.O_EXCL|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("create workspace intent claim: %w", err)
+	}
+	claimFile := os.NewFile(uintptr(claimFD), filepath.Join(lockDir, claimName))
+	if err := unix.Flock(claimFD, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = unix.Unlinkat(dirFD, claimName, 0)
+		_ = claimFile.Close()
+		return nil, fmt.Errorf("lock workspace intent claim: %w", err)
+	}
+	if _, err := claimFile.Write(payload); err != nil {
+		_ = unix.Unlinkat(dirFD, claimName, 0)
+		_ = unix.Flock(claimFD, unix.LOCK_UN)
+		_ = claimFile.Close()
+		return nil, fmt.Errorf("write workspace intent claim: %w", err)
+	}
+	activeClaimPaths[claimFile] = filepath.Join(lockDir, claimName)
+	return claimFile, nil
 }
 
 func inspectWorkspace(ctx context.Context, spec Spec) error {

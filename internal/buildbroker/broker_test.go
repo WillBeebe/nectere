@@ -1774,3 +1774,81 @@ func TestDefaultBrokerGoCacheDir(t *testing.T) {
 		t.Fatalf("invalid Config.GoCacheDir err = %v, want ErrForbiddenEnv", err)
 	}
 }
+
+func TestBrokerSurfacesDiagnosticOnSilentNonZeroExit(t *testing.T) {
+	const emptySHA = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+	wsDir := t.TempDir()
+
+	// Unmanaged Runner returning exit=1 with blank stdout must sign a non-empty diagnostic.
+	bSilent, err := NewBroker(Config{
+		HomeDir: t.TempDir(),
+		Runner: func(_ context.Context, _ ExecSpec) (ExecOutput, error) {
+			return ExecOutput{
+				ExitCode:     1,
+				StdoutSHA256: emptySHA,
+				StdoutTail:   "",
+				StdoutBytes:  0,
+				DurationMs:   5,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBroker silent: %v", err)
+	}
+	defer bSilent.Close()
+
+	res, err := bSilent.Run(context.Background(), RunRequest{
+		WorkspaceDir: wsDir,
+		Argv:         []string{"go", "vet", "./..."},
+	})
+	if err != nil {
+		t.Fatalf("Broker.Run silent exit-1 returned error: %v", err)
+	}
+	if res.Receipt.ExitCode != 1 {
+		t.Fatalf("ExitCode = %d, want 1", res.Receipt.ExitCode)
+	}
+	if strings.TrimSpace(res.Receipt.StdoutTail) == "" || res.Receipt.StdoutBytes == 0 || res.Receipt.StdoutSHA256 == emptySHA {
+		t.Fatalf("silent exit-1 produced blank stdout receipt: %+v", res.Receipt)
+	}
+	if !strings.Contains(res.Receipt.StdoutTail, "exited with status 1") {
+		t.Fatalf("expected surfaced exit-1 diagnostic in StdoutTail, got %q", res.Receipt.StdoutTail)
+	}
+	if err := VerifyExecutionReceipt(res.Receipt, bSilent.PublicKey()); err != nil {
+		t.Fatalf("VerifyExecutionReceipt(silent): %v", err)
+	}
+
+	// ManagedLaunch returning exit=1 with blank StdoutTail and blank StdoutSHA256 must also sign cleanly without ErrInvalidReceipt.
+	bManaged, err := NewBroker(Config{
+		HomeDir:              t.TempDir(),
+		RequireManagedLaunch: true,
+		RequireManagedAuth:   true,
+		ManagedAuthorize: func(_ context.Context, _ ManagedAuthorizeRequest) (string, error) {
+			return "scope-silent", nil
+		},
+		ManagedLaunch: func(_ context.Context, _ ManagedLaunchRequest, _ CommandRunner) (ExecOutput, error) {
+			return ExecOutput{
+				ExitCode:   1,
+				Executed:   true,
+				DurationMs: 4,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewBroker managed: %v", err)
+	}
+	defer bManaged.Close()
+
+	mRes, err := bManaged.Run(context.Background(), RunRequest{
+		WorkspaceDir: wsDir,
+		Argv:         []string{"go", "test", "./..."},
+	})
+	if err != nil {
+		t.Fatalf("Managed Broker.Run silent exit-1 returned error: %v", err)
+	}
+	if mRes.Receipt.ExitCode != 1 || strings.TrimSpace(mRes.Receipt.StdoutTail) == "" || mRes.Receipt.StdoutSHA256 == emptySHA {
+		t.Fatalf("managed silent exit-1 produced blank stdout receipt: %+v", mRes.Receipt)
+	}
+	if err := VerifyExecutionReceipt(mRes.Receipt, bManaged.PublicKey()); err != nil {
+		t.Fatalf("VerifyExecutionReceipt(managed silent): %v", err)
+	}
+}

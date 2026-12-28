@@ -1562,6 +1562,8 @@ func (b *Broker) runFlight(
 		}
 	}
 
+	out = ensureNonEmptyFailureOutput(out, norm.Argv)
+
 	finalManifestDigest := finalManifest.Digest()
 	reusable = canCacheWrite && finalManifest.Reusable()
 
@@ -1662,6 +1664,27 @@ func (b *Broker) recordRejected() {
 	b.statsMu.Lock()
 	b.rejectedCmds++
 	b.statsMu.Unlock()
+}
+
+func ensureNonEmptyFailureOutput(out ExecOutput, argv []string) ExecOutput {
+	if out.ExitCode == 0 || (strings.TrimSpace(out.StdoutTail) != "" && strings.TrimSpace(out.StdoutSHA256) != "") {
+		return out
+	}
+	if strings.TrimSpace(out.StdoutTail) != "" {
+		norm := ExecOutputFromBytes(out.ExitCode, []byte(out.StdoutTail), out.DurationMs)
+		norm.Executed = out.Executed
+		norm.EffectiveEnvSubset = out.EffectiveEnvSubset
+		return norm
+	}
+	cmdLabel := "command"
+	if len(argv) > 0 && strings.TrimSpace(argv[0]) != "" {
+		cmdLabel = strings.Join(argv, " ")
+	}
+	diag := fmt.Sprintf("buildbroker: %s exited with status %d (no stdout/stderr output)\n", cmdLabel, out.ExitCode)
+	norm := ExecOutputFromBytes(out.ExitCode, []byte(diag), out.DurationMs)
+	norm.Executed = out.Executed
+	norm.EffectiveEnvSubset = out.EffectiveEnvSubset
+	return norm
 }
 
 func defaultCommandRunner(ctx context.Context, spec ExecSpec) (ExecOutput, error) {

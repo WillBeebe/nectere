@@ -24,6 +24,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -412,6 +413,18 @@ func (e *SandboxExecutor) Run(ctx context.Context, req SandboxRunRequest) (Execu
 
 	// f. Require exit_code == 0, while signing non-zero exit receipts for custody auditability.
 	if exitCode != 0 {
+		if strings.TrimSpace(stdoutTail) == "" {
+			cmdLabel := "command"
+			if len(normArgv) > 0 && strings.TrimSpace(normArgv[0]) != "" {
+				cmdLabel = strings.Join(normArgv, " ")
+			}
+			diag := fmt.Sprintf("buildbroker: sandbox %s exited with status %d (no stdout/stderr output)\n", cmdLabel, exitCode)
+			normOut := ExecOutputFromBytes(exitCode, []byte(diag), durMs)
+			stdoutSHA256 = normOut.StdoutSHA256
+			stdoutTail = normOut.StdoutTail
+			stdoutBytes = normOut.StdoutBytes
+			stdoutTruncated = normOut.StdoutTruncated
+		}
 		outDigest := ""
 		if cleanOutputRel == "" {
 			outDigest = inputBundleSHA256
@@ -438,7 +451,18 @@ func (e *SandboxExecutor) Run(ctx context.Context, req SandboxRunRequest) (Execu
 		if signErr != nil {
 			return ExecutionReceipt{}, nil, signErr
 		}
-		return signed, nil, fmt.Errorf("%w: command exited with code %d", ErrSandboxExecutionFailed, exitCode)
+		detail := strings.TrimSpace(stdoutTail)
+		if len(detail) > 512 {
+			raw := []byte(detail[:512])
+			for i := max(0, len(raw)-utf8.UTFMax+1); i < len(raw); i++ {
+				if utf8.RuneStart(raw[i]) && !utf8.FullRune(raw[i:]) {
+					raw = raw[:i]
+					break
+				}
+			}
+			detail = strings.ToValidUTF8(string(raw), "\ufffd") + "..."
+		}
+		return signed, nil, fmt.Errorf("%w: command exited with code %d: %s", ErrSandboxExecutionFailed, exitCode, detail)
 	}
 
 	// Read and hash OutputRelPath safely (or bind OutputArtifactSHA256 = InputBundleSHA256 if empty).

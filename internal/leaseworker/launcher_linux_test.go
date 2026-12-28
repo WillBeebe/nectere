@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -439,4 +440,313 @@ func TestInterpretSandboxStatusSurfacesBoundedStderrOnNonZeroExit(t *testing.T) 
 	if errEmpty == nil || errEmpty.Error() != "worker command exited with status 1" {
 		t.Fatalf("unexpected empty-stderr exit error: %v", errEmpty)
 	}
+}
+
+func TestWorkspaceLockReadOnlySharedVsExclusiveWrite(t *testing.T) {
+	const helperEnv = "NECTERE_TEST_WS_LOCK_HELPER"
+	if raw := os.Getenv(helperEnv); raw != "" {
+		var req struct {
+			Workspace string   `json:"workspace"`
+			WriteDirs []string `json:"write_dirs,omitempty"`
+		}
+		if err := json.Unmarshal([]byte(raw), &req); err != nil {
+			t.Fatal(err)
+		}
+		spec := Spec{
+			Workspace:      req.Workspace,
+			WriteDirs:      req.WriteDirs,
+			Command:        []string{"/usr/bin/true"},
+			MemoryBytes:    64 << 20,
+			CPUPercent:     100,
+			TimeoutSeconds: 10,
+		}
+		files, err := lockWorkspaceForSpec(spec)
+		if err != nil {
+			t.Fatalf("helper lockWorkspaceForSpec: %v", err)
+		}
+		defer closeFiles(files)
+		_, _ = io.WriteString(os.Stdout, "LOCKED\n")
+		_, _ = io.ReadAll(os.Stdin)
+		return
+	}
+
+	// Ensure mixed runtime/temp env across parent and child processes does not split the lock namespace.
+	t.Setenv("XDG_RUNTIME_DIR", filepath.Join(t.TempDir(), "xdg-parent"))
+	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "tmp-parent"))
+
+	root := t.TempDir()
+	ws := filepath.Join(root, "ws")
+	sub := filepath.Join(ws, "sub")
+	sib := filepath.Join(ws, "sib")
+	out := filepath.Join(ws, "out")
+	for _, dir := range []string{ws, sub, sib, out, filepath.Join(sub, "out")} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	roSpec := Spec{Workspace: ws, Command: []string{"/usr/bin/true"}, MemoryBytes: 64 << 20, CPUPercent: 100, TimeoutSeconds: 10}
+	roChildSpec := Spec{Workspace: sub, Command: []string{"/usr/bin/true"}, MemoryBytes: 64 << 20, CPUPercent: 100, TimeoutSeconds: 10}
+	roSibSpec := Spec{Workspace: sib, Command: []string{"/usr/bin/true"}, MemoryBytes: 64 << 20, CPUPercent: 100, TimeoutSeconds: 10}
+	roScopes := []WorkspaceScope{{Kind: "directory", Path: ws, Access: "read"}}
+	roScopedSpec := Spec{Workspace: ws, WorkspaceScopes: &roScopes, Command: []string{"/usr/bin/true"}, MemoryBytes: 64 << 20, CPUPercent: 100, TimeoutSeconds: 10}
+	rwSpec := Spec{Workspace: ws, WriteDirs: []string{"out"}, Command: []string{"/usr/bin/true"}, MemoryBytes: 64 << 20, CPUPercent: 100, TimeoutSeconds: 10}
+	rwChildSpec := Spec{Workspace: sub, WriteDirs: []string{"out"}, Command: []string{"/usr/bin/true"}, MemoryBytes: 64 << 20, CPUPercent: 100, TimeoutSeconds: 10}
+	rwScopes := []WorkspaceScope{{Kind: "directory", Path: out, Access: "read_write"}}
+	rwScopedSpec := Spec{Workspace: ws, WorkspaceScopes: &rwScopes, Command: []string{"/usr/bin/true"}, MemoryBytes: 64 << 20, CPUPercent: 100, TimeoutSeconds: 10}
+
+	// 1. Concurrent read-only locks on the same workspace and child directory must all succeed.
+	const nReaders = 6
+	var wg sync.WaitGroup
+	held := make([][]*os.File, nReaders)
+	errs := make([]error, nReaders)
+	ready := make(chan struct{})
+	for i := 0; i < nReaders; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			<-ready
+			spec := roSpec
+			switch idx % 3 {
+			case 1:
+				spec = roChildSpec
+			case 2:
+				spec = roScopedSpec
+			}
+			held[idx], errs[idx] = lockWorkspaceForSpec(spec)
+		}(i)
+	}
+	close(ready)
+	wg.Wait()
+	for i := range held {
+		if errs[i] != nil {
+			for _, f := range held {
+				closeFiles(f)
+			}
+			t.Fatalf("concurrent read-only lock %d failed: %v", i, errs[i])
+		}
+	}
+
+	// 2. While parent read-only locks are active, writable same-root AND writable child MUST be rejected.
+	for _, tc := range []struct {
+		name string
+		spec Spec
+	}{
+		{"write_same_root", rwSpec},
+		{"write_scoped", rwScopedSpec},
+		{"write_child", rwChildSpec},
+	} {
+		if files, err := lockWorkspaceForSpec(tc.spec); err == nil {
+			closeFiles(files)
+			t.Fatalf("%s acquired lock while read-only shared locks were held", tc.name)
+		}
+	}
+	for i := range held {
+		closeFiles(held[i])
+		held[i] = nil
+	}
+
+	// 3. Exclusive parent write lock rejects read-only same-root, read-only child, and write locks.
+	rwFiles, err := lockWorkspaceForSpec(rwSpec)
+	if err != nil {
+		t.Fatalf("lockWorkspaceForSpec(rw): %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		spec Spec
+	}{
+		{"read_only_same_root", roSpec},
+		{"read_only_child", roChildSpec},
+		{"read_only_scoped", roScopedSpec},
+		{"write_same_root", rwSpec},
+		{"write_scoped", rwScopedSpec},
+		{"write_child", rwChildSpec},
+	} {
+		if files, err := lockWorkspaceForSpec(tc.spec); err == nil {
+			closeFiles(files)
+			t.Fatalf("%s unexpectedly acquired lock against active writable root", tc.name)
+		}
+	}
+	closeFiles(rwFiles)
+
+	// 4. Child writer active -> parent reader MUST be rejected, while disjoint sibling reader succeeds.
+	rwChildFiles, err := lockWorkspaceForSpec(rwChildSpec)
+	if err != nil {
+		t.Fatalf("lockWorkspaceForSpec(rwChild): %v", err)
+	}
+	if files, err := lockWorkspaceForSpec(roSpec); err == nil {
+		closeFiles(files)
+		t.Fatal("parent read-only lock succeeded while child writer held lock")
+	}
+	if files, err := lockWorkspaceForSpec(roScopedSpec); err == nil {
+		closeFiles(files)
+		t.Fatal("parent scoped read-only lock succeeded while child writer held lock")
+	}
+	sibFiles, err := lockWorkspaceForSpec(roSibSpec)
+	if err != nil {
+		closeFiles(rwChildFiles)
+		t.Fatalf("disjoint sibling read-only lock failed while child writer active: %v", err)
+	}
+	closeFiles(sibFiles)
+	closeFiles(rwChildFiles)
+
+	// 5. Cross-process verification with mixed env (interactive XDG_RUNTIME_DIR set vs service XDG unset + distinct TMPDIR).
+	buildHelperEnv := func(payload string, xdgDir, tmpDir string) []string {
+		env := make([]string, 0, len(os.Environ())+3)
+		for _, kv := range os.Environ() {
+			if strings.HasPrefix(kv, "XDG_RUNTIME_DIR=") || strings.HasPrefix(kv, "TMPDIR=") || strings.HasPrefix(kv, helperEnv+"=") {
+				continue
+			}
+			env = append(env, kv)
+		}
+		if xdgDir != "" {
+			env = append(env, "XDG_RUNTIME_DIR="+xdgDir)
+		}
+		if tmpDir != "" {
+			env = append(env, "TMPDIR="+tmpDir)
+		}
+		return append(env, helperEnv+"="+payload)
+	}
+	startHelper := func(targetWS string, writeDirs []string, xdgDir, tmpDir string) (*exec.Cmd, io.WriteCloser) {
+		t.Helper()
+		payload, _ := json.Marshal(struct {
+			Workspace string   `json:"workspace"`
+			WriteDirs []string `json:"write_dirs,omitempty"`
+		}{Workspace: targetWS, WriteDirs: writeDirs})
+		cmd := exec.Command(os.Args[0], "-test.run=^TestWorkspaceLockReadOnlySharedVsExclusiveWrite$")
+		cmd.Env = buildHelperEnv(string(payload), xdgDir, tmpDir)
+		stdin, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		buf := make([]byte, len("LOCKED\n"))
+		if _, err := io.ReadFull(stdout, buf); err != nil || string(buf) != "LOCKED\n" {
+			_ = cmd.Process.Kill()
+			_ = cmd.Wait()
+			t.Fatalf("helper failed to report LOCKED: %q err=%v", string(buf), err)
+		}
+		return cmd, stdin
+	}
+	runLockAttemptHelper := func(targetWS string, writeDirs []string, xdgDir, tmpDir string) error {
+		t.Helper()
+		payload, _ := json.Marshal(struct {
+			Workspace string   `json:"workspace"`
+			WriteDirs []string `json:"write_dirs,omitempty"`
+		}{Workspace: targetWS, WriteDirs: writeDirs})
+		cmd := exec.Command(os.Args[0], "-test.run=^TestWorkspaceLockReadOnlySharedVsExclusiveWrite$")
+		cmd.Env = buildHelperEnv(string(payload), xdgDir, tmpDir)
+		cmd.Stdin = strings.NewReader("")
+		return cmd.Run()
+	}
+
+	xdgHelper := filepath.Join(root, "xdg-helper")
+	tmpHelper := filepath.Join(root, "tmp-helper")
+	for _, d := range []string{xdgHelper, tmpHelper} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Order A: Subprocess with XDG_RUNTIME_DIR set holds parent read-only -> child writer with XDG unset MUST reject, reader with XDG unset MUST succeed.
+	cmdParentRO, inParentRO := startHelper(ws, nil, xdgHelper, tmpHelper)
+	if err := runLockAttemptHelper(sub, []string{"out"}, "", filepath.Join(root, "tmp-service")); err == nil {
+		_ = inParentRO.Close()
+		_ = cmdParentRO.Wait()
+		t.Fatal("child writer (XDG unset) succeeded across processes against parent reader (XDG set)")
+	}
+	if err := runLockAttemptHelper(ws, nil, "", filepath.Join(root, "tmp-service")); err != nil {
+		_ = inParentRO.Close()
+		_ = cmdParentRO.Wait()
+		t.Fatalf("cross-process shared reader (XDG unset) failed against parent reader (XDG set): %v", err)
+	}
+	_ = inParentRO.Close()
+	if err := cmdParentRO.Wait(); err != nil {
+		t.Fatalf("parent reader helper exited with %v", err)
+	}
+
+	// Order B: Subprocess with XDG unset holds child writer -> parent reader with XDG set MUST reject; after SIGKILL, stale claim is reaped.
+	cmdChildRW, _ := startHelper(sub, []string{"out"}, "", filepath.Join(root, "tmp-service"))
+	if err := runLockAttemptHelper(ws, nil, xdgHelper, tmpHelper); err == nil {
+		_ = cmdChildRW.Process.Kill()
+		_ = cmdChildRW.Wait()
+		t.Fatal("parent reader (XDG set) succeeded across processes against child writer (XDG unset)")
+	}
+	_ = cmdChildRW.Process.Kill()
+	_ = cmdChildRW.Wait()
+	afterKillRO, err := lockWorkspaceForSpec(roSpec)
+	if err != nil {
+		t.Fatalf("parent reader failed to reap killed child writer claim: %v", err)
+	}
+	closeFiles(afterKillRO)
+
+	// 6. Symlink traversal remains rejected for read-only locking.
+	alias := filepath.Join(root, "ws-link")
+	if err := os.Symlink(ws, alias); err != nil {
+		t.Fatal(err)
+	}
+	roAlias := roSpec
+	roAlias.Workspace = alias
+	if files, err := lockWorkspaceForSpec(roAlias); err == nil {
+		closeFiles(files)
+		t.Fatal("read-only lock accepted symlink workspace")
+	}
+}
+
+func TestWorkspaceIntentLockDirRejectsUnsafeModeAndSymlink(t *testing.T) {
+	base := t.TempDir()
+
+	// Unsafe 0755 directory must fail closed without chmodding existing permissions.
+	unsafeDir := filepath.Join(base, "unsafe-755")
+	if err := os.Mkdir(unsafeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(unsafeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if df, err := openWorkspaceIntentLockDirAt(unsafeDir); err == nil {
+		_ = df.Close()
+		t.Fatal("openWorkspaceIntentLockDirAt accepted unsafe 0755 directory")
+	}
+	if fi, err := os.Stat(unsafeDir); err != nil || fi.Mode().Perm() != 0o755 {
+		t.Fatalf("openWorkspaceIntentLockDirAt mutated permissions on %q: perm=%v err=%v", unsafeDir, fi.Mode().Perm(), err)
+	}
+
+	// Symlink to a 0700 directory must fail closed.
+	realDir := filepath.Join(base, "real-700")
+	if err := os.Mkdir(realDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "link-dir")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if df, err := openWorkspaceIntentLockDirAt(linkDir); err == nil {
+		_ = df.Close()
+		t.Fatal("openWorkspaceIntentLockDirAt accepted symlink directory")
+	}
+
+	// Regular file at lock dir path must fail closed.
+	regFile := filepath.Join(base, "regular-file")
+	if err := os.WriteFile(regFile, []byte("x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if df, err := openWorkspaceIntentLockDirAt(regFile); err == nil {
+		_ = df.Close()
+		t.Fatal("openWorkspaceIntentLockDirAt accepted regular file")
+	}
+
+	// Valid 0700 directory owned by current uid opens cleanly.
+	validDir := filepath.Join(base, "valid-700")
+	df, err := openWorkspaceIntentLockDirAt(validDir)
+	if err != nil {
+		t.Fatalf("openWorkspaceIntentLockDirAt(valid): %v", err)
+	}
+	_ = df.Close()
 }
