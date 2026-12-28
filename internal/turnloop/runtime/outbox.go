@@ -1063,8 +1063,11 @@ WHERE decision_id = ? AND action_id = ?`,
 }
 
 // RecordActionOutcome durably records a terminal or pending ActionResult for
-// one outbox entry. Actions bound to an opt-in N04 local review cannot bypass
-// Service-level receiver verification through this lower-layer helper.
+// one outbox entry. Settled terminal outcomes (Applied, Rejected, Stale) only
+// allow exact idempotent replay; OutboxUnknown may also resolve strictly
+// forward to Applied, Rejected, or Stale. Actions bound to an opt-in N04 local
+// review cannot bypass Service-level receiver verification through this
+// lower-layer helper.
 func (s *OutboxStore) RecordActionOutcome(ctx context.Context, res contract.ActionResult, nowUTC time.Time) error {
 	return s.recordActionOutcome(ctx, res, nowUTC, false)
 }
@@ -1134,7 +1137,9 @@ WHERE decision_id = ? AND action_id = ?`,
 	}
 	if OutboxActionStatus(curStatus).IsTerminal() {
 		// Preserve existing idempotent replay when the terminal outcome matches
-		// exactly without mutating the DB; fail closed on any conflicting write.
+		// exactly without mutating the DB; allow strictly forward resolution
+		// from OutboxUnknown to a settled terminal outcome (Applied, Rejected,
+		// or Stale), and fail closed on any other conflicting write.
 		if curStatus == string(outStatus) &&
 			curReason == string(res.Reason) &&
 			curReceipt == res.ReceiptRef &&
@@ -1144,7 +1149,11 @@ WHERE decision_id = ? AND action_id = ?`,
 			curWfRev == int64(res.ResultingWorkforceRev) {
 			return nil
 		}
-		return fmt.Errorf("%w: action %s/%s already terminal (%s)", ErrStaleOutcomeWrite, res.DecisionID, res.ActionID, curStatus)
+		isUnknownForwardResolution := curStatus == string(OutboxUnknown) &&
+			(outStatus == OutboxApplied || outStatus == OutboxRejected || outStatus == OutboxStale)
+		if !isUnknownForwardResolution {
+			return fmt.Errorf("%w: action %s/%s already terminal (%s)", ErrStaleOutcomeWrite, res.DecisionID, res.ActionID, curStatus)
+		}
 	}
 	mapState := mapApplyStatusToMappingState(res.Status)
 	if res.Status == contract.ApplyPending && (curStatus == string(OutboxCandidatePending) || curStatus == string(OutboxCandidateSending)) {

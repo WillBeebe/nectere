@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -637,6 +638,72 @@ func TestReviewHostRealHTTPWatchAndRepairPort(t *testing.T) {
 			t.Fatalf("lost-response calls vs mutations mismatch: http_calls=%d mutations=%d", calls.Load(), mutations)
 		}
 	})
+}
+
+func TestOutboxStoreUnknownForwardResolution(t *testing.T) {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 28, 16, 40, 0, 0, time.UTC)
+	store, err := turnloopapi.OpenOutboxStore(ctx, filepath.Join(t.TempDir(), "turnloop.db"))
+	if err != nil {
+		t.Fatalf("OpenOutboxStore: %v", err)
+	}
+	defer func() { _ = store.Close() }()
+
+	cases := []struct {
+		id     string
+		next   turnloopapi.ApplyStatus
+		want   turnloopapi.OutboxStatus
+		reject turnloopapi.ApplyStatus
+	}{
+		{id: "applied", next: turnloopapi.ApplyApplied, want: turnloopapi.OutboxApplied, reject: turnloopapi.ApplyRejected},
+		{id: "rejected", next: turnloopapi.ApplyRejected, want: turnloopapi.OutboxRejected, reject: turnloopapi.ApplyApplied},
+		{id: "stale", next: turnloopapi.ApplyStale, want: turnloopapi.OutboxStale, reject: turnloopapi.ApplyApplied},
+	}
+	for _, tc := range cases {
+		decID := "dec-api-unk-" + tc.id
+		actID := "act-api-unk-" + tc.id
+		if _, _, err := store.CommitVerificationAction(ctx, turnloopapi.VerificationActionSpec{
+			DecisionID:     decID,
+			ActionID:       actID,
+			SwarmID:        "swm-api-unk",
+			TaskName:       "task-" + tc.id,
+			ReviewID:       "slot-" + tc.id,
+			PlanHead:       "head-" + tc.id,
+			TriggerEventID: "trig-" + tc.id,
+			SubjectDigest:  "sha256:sub-" + tc.id,
+			Now:            now,
+		}); err != nil {
+			t.Fatalf("CommitVerificationAction(%s): %v", tc.id, err)
+		}
+		if err := store.RecordActionOutcome(ctx, turnloopapi.ActionOutcome{
+			DecisionID: decID, ActionID: actID, Status: turnloopapi.ApplyUnknown, RecordedAt: now.Add(time.Second),
+		}); err != nil {
+			t.Fatalf("RecordActionOutcome(unknown, %s): %v", tc.id, err)
+		}
+		if err := store.RecordActionOutcome(ctx, turnloopapi.ActionOutcome{
+			DecisionID: decID, ActionID: actID, Status: turnloopapi.ApplyPending, RecordedAt: now.Add(2 * time.Second),
+		}); err == nil || !strings.Contains(err.Error(), "already terminal") {
+			t.Fatalf("unknown->pending(%s) err = %v, want already terminal", tc.id, err)
+		}
+		healed := turnloopapi.ActionOutcome{
+			DecisionID: decID, ActionID: actID, Status: tc.next, ReceiptRef: "rcpt-healed-" + tc.id, RecordedAt: now.Add(3 * time.Second),
+		}
+		if err := store.RecordActionOutcome(ctx, healed); err != nil {
+			t.Fatalf("unknown->%s: %v", tc.id, err)
+		}
+		if err := store.RecordActionOutcome(ctx, healed); err != nil {
+			t.Fatalf("idempotent replay(%s): %v", tc.id, err)
+		}
+		got, found, err := store.LookupAction(ctx, decID, actID)
+		if err != nil || !found || got.Status != tc.want || got.ReceiptRef != healed.ReceiptRef {
+			t.Fatalf("LookupAction(%s) = (%+v, %v, %v), want %s/%s", tc.id, got, found, err, tc.want, healed.ReceiptRef)
+		}
+		if err := store.RecordActionOutcome(ctx, turnloopapi.ActionOutcome{
+			DecisionID: decID, ActionID: actID, Status: tc.reject, ReceiptRef: "rcpt-bad", RecordedAt: now.Add(4 * time.Second),
+		}); err == nil || !strings.Contains(err.Error(), "already terminal") {
+			t.Fatalf("%s->%s err = %v, want already terminal", tc.id, tc.reject, err)
+		}
+	}
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
