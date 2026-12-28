@@ -34,8 +34,8 @@ rule "#swarm-switcher-popover .switcher-search-input:focus"
 end
 
 rule "#swarm-switcher-popover .switcher-search-input:focus-visible"
-  border_color = "color-mix(in srgb, var(--accent-primary) 75%, var(--line))"
-  outline = "2px solid color-mix(in srgb, var(--accent-primary) 45%, transparent)"
+  border_color = "var(--select-ring)"
+  outline = "2px solid color-mix(in srgb, var(--select-ring) 55%, transparent)"
   outline_offset = "0"
 end
 

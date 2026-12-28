@@ -785,7 +785,7 @@
       const pct = tCount > 0 ? Math.min(100, Math.round((accCount / tCount) * 100)) : (isDone ? 100 : 0);
       const ringTone = isCancelled ? 'muted'
         : hasErr ? 'err' : hasWarn ? 'warn'
-        : (isDone || (tCount > 0 && accCount >= tCount)) ? 'ok' : 'info';
+        : (isDone || (tCount > 0 && accCount >= tCount)) ? 'ok' : 'active';
       const children = kidsMap.get(sw.swarm_id) || [];
       const collapsed = hasFlag(v.collapsedTreeNodes, sw.swarm_id);
       const ctxTag = sw.parent_task_name ? `d=${sw.depth || depth} · ${C.humanizeTaskTitle(sw.parent_task_name)} · ` : (depth > 0 ? `d=${sw.depth || depth} · ` : '');
@@ -798,7 +798,7 @@
         ? `${pct}% accepted${skippedCount > 0 ? ` (${accCount}/${tCount} · ${skippedCount} skipped)` : ''}`
         : (isDone ? 'Completed' : formatStatusLabel(sw.status || 'active'));
       const leadRing = C.swarmProgressRingHtml(ringPct, 20, ringTone, ringTitle);
-      let rightPillCls = (isDone || (!isCancelled && tCount > 0 && accCount >= tCount)) ? 'pill-ok' : (isCancelled ? 'pill-cancelled' : 'pill-info');
+      let rightPillCls = (isDone || (!isCancelled && tCount > 0 && accCount >= tCount)) ? 'pill-ok' : (isCancelled ? 'pill-cancelled' : 'pill-active');
       let stLbl = isDone ? '100%'
         : sw.status === 'pruned' ? 'Pruned'
         : sw.status === 'cancelled' ? 'Cancelled'
@@ -1230,7 +1230,7 @@
           if (retryBtn) retryBtn.onclick = () => refreshSwarmView({ priority: 'high', abortInFlight: true });
         } else if (swarmLoadingWasError) {
           swarmLoadingWasError = false;
-          loadingEl.innerHTML = '<svg class="glyph tone-info is-spinning" width="14" height="14" aria-hidden="true"><use href="#g-running"/></svg><span>Loading swarms…</span>';
+          loadingEl.innerHTML = '<svg class="glyph tone-active is-spinning" width="14" height="14" aria-hidden="true"><use href="#g-running"/></svg><span>Loading swarms…</span>';
         }
       }
     }
@@ -1311,7 +1311,7 @@
           : (pendingAttns > 0 || hasBlocked) ? 'warn'
           : (sw.status === 'completed' || (prog.effectiveTotal > 0 && prog.accepted >= prog.effectiveTotal)) ? 'ok'
           : prog.effectiveTotal === 0 ? 'muted'
-          : 'info';
+          : 'active';
         const ringTitle = prog.effectiveTotal > 0
           ? `${prog.pct}% (${prog.accepted}/${prog.effectiveTotal}${prog.skipped > 0 ? ` · ${prog.skipped} skipped` : ''})`
           : `${prog.skipped} skipped`;

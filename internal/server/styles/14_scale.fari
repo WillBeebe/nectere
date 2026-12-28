@@ -79,7 +79,7 @@ rule ".g-node.is-proxy .node-proxy-bg"
 end
 
 rule ".g-node.is-proxy:hover .node-proxy-bg, .g-node.is-proxy.is-selected .node-proxy-bg"
-  stroke = "var(--accent-primary)"
+  stroke = "var(--select-ring)"
   stroke_width = "1.5"
   filter = "none"
 end

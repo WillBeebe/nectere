@@ -41,13 +41,18 @@
   }
 
   const NODE_STATUS_COLORS = Object.freeze({
-    running: '#ab98ff',
-    waiting: '#7cc4fa',
-    ok: '#5dd5b0',
-    blocked: '#ffc67c',
-    failed: '#ff8996',
-    waiting_hold: '#ffc67c',
-    sealed: '#c084fc',
+    running: '#c097ff',
+    waiting: '#a3afc7',
+    review: '#ffcf4b',
+    ok: '#42ffc0',
+    blocked: '#ff9c42',
+    needs_input: '#ff9551',
+    input: '#ff9551',
+    failed: '#ff536d',
+    waiting_hold: '#aab8d6',
+    recovering: '#31f6e1',
+    recover: '#31f6e1',
+    sealed: '#df95ff',
     pending: '#64748b',
     superseded: '#397c78',
     skipped: '#64748b',
@@ -55,13 +60,18 @@
     bypassed: '#64748b',
   });
   const ACTIVITY_DOT_COLORS = Object.freeze({
-    running: '#ab98ff',
-    waiting: '#7cc4fa',
-    ok: '#5dd5b0',
-    blocked: '#ffc67c',
-    waiting_hold: '#ffc67c',
-    failed: '#ff8996',
-    sealed: '#c084fc',
+    running: '#c097ff',
+    waiting: '#a3afc7',
+    review: '#ffcf4b',
+    ok: '#42ffc0',
+    blocked: '#ff9c42',
+    needs_input: '#ff9551',
+    input: '#ff9551',
+    waiting_hold: '#aab8d6',
+    recovering: '#31f6e1',
+    recover: '#31f6e1',
+    failed: '#ff536d',
+    sealed: '#df95ff',
     superseded: '#397c78',
     pending: '#64748b',
     skipped: '#64748b',
@@ -139,21 +149,24 @@
     );
     return { tot, ok, dissent, inReview };
   }
-  function nodeCrownSegments(node, effectiveBucket, wit) {
+  function nodeCrownSegments(node, effectiveBucket, wit, visualState) {
     if (isGhostBucket(effectiveBucket) || effectiveBucket === 'pending') return ['pending'];
-    if (effectiveBucket === 'waiting_hold') return ['blocked'];
+    if (effectiveBucket === 'waiting_hold') return ['waiting_hold'];
+    if (visualState === 'recovering') return ['recovering'];
+    if (visualState === 'needs_input') return ['needs_input'];
     if (effectiveBucket === 'running' && !wit.inReview && wit.dissent === 0) return ['running'];
     if (wit.tot > 0 && (effectiveBucket === 'ok' || wit.inReview || wit.dissent > 0 || effectiveBucket === 'blocked' || effectiveBucket === 'failed')) {
       const segs = [];
       for (let i = 0; i < wit.tot; i += 1) {
         if (i < wit.ok) segs.push('ok');
         else if (i < wit.ok + wit.dissent) segs.push('failed');
-        else if (wit.inReview) segs.push('running');
+        else if (wit.inReview) segs.push('review');
         else segs.push('blocked');
       }
       return segs;
     }
-    return [effectiveBucket === 'waiting' ? 'running' : effectiveBucket];
+    if (visualState === 'review') return ['review'];
+    return [effectiveBucket];
   }
   function cleanDefKey(val) {
     return String(val || '').replace(/[^a-zA-Z0-9_-]/g, '_');
@@ -205,19 +218,19 @@
     let hatchPatId = '';
     let chargeGradId = '';
     if (isBreakout && hasRun) {
-      const hex = elHex || '#ab98ff';
+      const hex = elHex || '#c097ff';
       runGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-crun`, `crun-${cleanDefKey(hex)}`, 'linearGradient',
         { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#725abc' });
-          addSvg(g, 'stop', { offset: '62%', 'stop-color': '#ab98ff' });
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#7b58b8' });
+          addSvg(g, 'stop', { offset: '62%', 'stop-color': '#c097ff' });
           addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
         });
     }
     if (hasOk && !isEq) {
-      const hex = elHex || '#5dd5b0';
+      const hex = elHex || '#42ffc0';
       okGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-cok`, `cok-${cleanDefKey(hex)}`, 'linearGradient',
         { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#5dd5b0' });
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#42ffc0' });
           addSvg(g, 'stop', { offset: '100%', 'stop-color': hex });
         });
     }
@@ -226,15 +239,15 @@
         class: 'node-crown-hatch-pat', width: 8, height: 8,
         patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
       }, (pat) => {
-        addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#584499' : '#725abc' });
-        addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#8b74e0' : '#ab98ff' });
+        addSvg(pat, 'rect', { width: 8, height: 8, fill: isStudio ? '#6648a8' : '#7b58b8' });
+        addSvg(pat, 'rect', { width: 4, height: 8, fill: isStudio ? '#9e7ce8' : '#c097ff' });
       });
     }
     if (isCharge && hasRun) {
       chargeGradId = resolveDef(sharedDefs, ensureDefs, `${idSeed}-cchg`, 'cchg', 'linearGradient',
         { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (g) => {
-          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#ab98ff' });
-          addSvg(g, 'stop', { offset: '100%', 'stop-color': '#7cc4fa' });
+          addSvg(g, 'stop', { offset: '0%', 'stop-color': '#c097ff' });
+          addSvg(g, 'stop', { offset: '100%', 'stop-color': '#e5d4ff' });
         });
     }
 
@@ -284,7 +297,7 @@
           addSvg(crownHost, 'rect', {
             class: 'node-crown-charge', x: Number((sx + 0.8).toFixed(2)), y: 1.3,
             width: Number(Math.max(4, (sw - 1.6) * 0.68).toFixed(2)), height: 3.4, rx: 1.4,
-            fill: chargeGradId ? `url(#${chargeGradId})` : '#ab98ff',
+            fill: chargeGradId ? `url(#${chargeGradId})` : '#c097ff',
           });
         }
       }
@@ -542,18 +555,18 @@
         cp = addSvg(defs, 'clipPath', { id: clipId });
         addSvg(cp, 'rect', { width: box.w, height: box.h, rx: 10 });
         const mg = addSvg(defs, 'radialGradient', { id: mistGradId, cx: '94%', cy: '30%', r: '64%' });
-        mistStop0 = addSvg(mg, 'stop', { offset: '0%', 'stop-color': '#ffc67c', 'stop-opacity': '0.24' });
-        addSvg(mg, 'stop', { offset: '74%', 'stop-color': '#ffc67c', 'stop-opacity': '0' });
+        mistStop0 = addSvg(mg, 'stop', { offset: '0%', 'stop-color': '#ff9c42', 'stop-opacity': '0.24' });
+        addSvg(mg, 'stop', { offset: '74%', 'stop-color': '#ff9c42', 'stop-opacity': '0' });
         const tg = addSvg(defs, 'linearGradient', { id: topGradId, x1: '0%', y1: '0%', x2: '0%', y2: '100%' });
-        topStop0 = addSvg(tg, 'stop', { offset: '0%', 'stop-color': '#ab98ff', 'stop-opacity': '0.12' });
-        addSvg(tg, 'stop', { offset: '48%', 'stop-color': '#ab98ff', 'stop-opacity': '0' });
+        topStop0 = addSvg(tg, 'stop', { offset: '0%', 'stop-color': '#c097ff', 'stop-opacity': '0.12' });
+        addSvg(tg, 'stop', { offset: '48%', 'stop-color': '#c097ff', 'stop-opacity': '0' });
       }
 
       bgEl = addSvg(g, 'rect', { class: 'node-bg', width: box.w, height: box.h, rx: 10 });
       clipBodyEl = addSvg(g, 'g', { class: 'node-clip-body', 'clip-path': `url(#${clipId})` });
       topWashEl = addSvg(clipBodyEl, 'rect', { class: 'node-top-wash', x: 0, y: 0, width: box.w, height: box.h, ...(topGradId ? { fill: `url(#${topGradId})` } : {}) });
       mistEl = addSvg(clipBodyEl, 'rect', { class: 'node-mist', x: 0, y: 0, width: box.w, height: box.h, ...(mistGradId ? { fill: `url(#${mistGradId})` } : {}) });
-      accentEl = addSvg(clipBodyEl, 'rect', { class: 'node-accent', x: 0, y: 6, width: 3, height: Math.max(10, box.h - 6), fill: '#ab98ff' });
+      accentEl = addSvg(clipBodyEl, 'rect', { class: 'node-accent', x: 0, y: 6, width: 3, height: Math.max(10, box.h - 6), fill: '#c097ff' });
       crownEl = addSvg(clipBodyEl, 'g', { class: 'node-crown' });
       echoEl = addSvg(g, 'rect', { class: 'node-echo', x: -2, y: -2, width: box.w + 4, height: box.h + 4, rx: 12 });
     } else {
@@ -668,6 +681,7 @@
       node.tokenLabel || '', node.statusPillLabel || '',
       node.hostTag || '', node.hostFull || '',
       node.isRetry ? 1 : 0, node.genLabel || '', node.durationLabel || '',
+      node.needsInput ? 1 : 0, node.isRecovering ? 1 : 0,
       node.count ?? '', node.children?.length ?? '',
       refs.boxW, refs.boxH, refs.wideInfo ? 1 : 0, allowGyro ? 1 : 0, useSharedOverlay ? 1 : 0,
     ].join('\x1f');
@@ -795,8 +809,9 @@
   }
 
   const DOCK_GLYPH_COLORS = {
-    running: 'var(--info-fg)', waiting: 'var(--info-fg)', ok: 'var(--ok-fg)',
-    waiting_hold: 'var(--ink-muted)', blocked: 'var(--warn-fg)', failed: 'var(--err-fg)',
+    running: 'var(--active-fg)', waiting: 'var(--waiting-fg)', review: 'var(--review-fg)',
+    ok: 'var(--ok-fg)', waiting_hold: 'var(--hold-fg)', blocked: 'var(--warn-fg)',
+    needs_input: 'var(--input-fg)', recovering: 'var(--recover-fg)', failed: 'var(--err-fg)',
     superseded: 'var(--superseded-fg, var(--ink-muted))',
     skipped: 'var(--ink-muted)', cancelled: 'var(--ink-muted)', bypassed: 'var(--ink-muted)',
   };
@@ -838,7 +853,7 @@
         patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)',
       }, (pat) => {
         addSvg(pat, 'rect', { width: 6, height: 6, fill: DOCK_PROG_COLORS.running });
-        addSvg(pat, 'rect', { width: 3, height: 6, fill: '#7cc4fa' });
+        addSvg(pat, 'rect', { width: 3, height: 6, fill: '#e5d4ff' });
       });
     }
 
@@ -847,7 +862,7 @@
       chargeGradId = resolveDef(sharedDefs, ensureDefs, `dock-charge-${++dockClipSeq}`, 'dchg', 'linearGradient',
         { x1: '0%', y1: '0%', x2: '100%', y2: '0%' }, (grad) => {
           addSvg(grad, 'stop', { offset: '0%', 'stop-color': DOCK_PROG_COLORS.running });
-          addSvg(grad, 'stop', { offset: '100%', 'stop-color': '#7cc4fa' });
+          addSvg(grad, 'stop', { offset: '100%', 'stop-color': '#e5d4ff' });
         });
     }
 
@@ -880,7 +895,7 @@
             class: 'dock-prog-eq-bar', 'data-bar': bi, x: bx, y: by, width: mbW, height: bh, rx: 0.9,
           };
           if (b === 'running') {
-            if (bi === 1) attrs.fill = '#7cc4fa';
+            if (bi === 1) attrs.fill = '#e5d4ff';
             attrs.style = `animation-delay:${((idx * 0.14) + bi * 0.16).toFixed(2)}s`;
           }
           addSvg(sg, 'rect', attrs);
@@ -896,13 +911,13 @@
         fill: DOCK_PROG_COLORS[b] || DOCK_PROG_COLORS.pending,
       };
       if (isBreakout && b === 'running') {
-        rectAttrs.fill = 'color-mix(in srgb, var(--accent-primary, #ab98ff) 28%, transparent)';
+        rectAttrs.fill = 'color-mix(in srgb, var(--stripe-active, #c097ff) 28%, transparent)';
         rectAttrs.stroke = DOCK_PROG_COLORS.running;
         rectAttrs['stroke-width'] = 0.85;
       } else if (isHatch && b === 'running' && hatchPatId) {
         rectAttrs.fill = `url(#${hatchPatId})`;
       } else if (isCharge && b === 'running') {
-        rectAttrs.fill = 'color-mix(in srgb, var(--accent-primary, #ab98ff) 20%, transparent)';
+        rectAttrs.fill = 'color-mix(in srgb, var(--stripe-active, #c097ff) 20%, transparent)';
         rectAttrs.stroke = DOCK_PROG_COLORS.running;
         rectAttrs['stroke-width'] = 0.85;
       }
@@ -915,7 +930,7 @@
         const travel = Math.max(0, Number((sw - padBall * 2).toFixed(2)));
         const cx = Number((travel > 0 ? sx + padBall : sx + sw / 2).toFixed(2));
         addSvg(barG, 'circle', {
-          class: 'dock-prog-ball', cx, cy: 4, r: Number(r.toFixed(2)), fill: '#7cc4fa',
+          class: 'dock-prog-ball', cx, cy: 4, r: Number(r.toFixed(2)), fill: '#ffffff',
           style: `--dock-ball-dx:${travel}px;animation-delay:${delay}`,
         });
       } else if (isCharge && b === 'running' && sw > 3) {
@@ -923,14 +938,14 @@
         addSvg(barG, 'rect', {
           class: 'dock-prog-charge-fill', x: Number((sx + 0.8).toFixed(2)), y: 2.2,
           width: fillW, height: 3.6, rx: 1,
-          fill: chargeGradId ? `url(#${chargeGradId})` : '#7cc4fa',
+          fill: chargeGradId ? `url(#${chargeGradId})` : '#c097ff',
           style: `animation-delay:${delay}`,
         });
       } else if (isStudio && b === 'running' && sw > 4) {
         addSvg(barG, 'rect', {
           class: 'dock-prog-sheen', x: Number((sx + 0.8).toFixed(2)), y: 2.4,
           width: Number(Math.max(2, sw * 0.42).toFixed(2)), height: 3.2, rx: 1.5,
-          fill: '#7cc4fa', opacity: 0.55, style: `animation-delay:${delay}`,
+          fill: '#e5d4ff', opacity: 0.55, style: `animation-delay:${delay}`,
         });
       }
     });
@@ -1434,12 +1449,20 @@
     const isGhost = node.shape !== 'cluster' && (isGhostBucket(node.bucket) || isGhostBucket(rawStatus));
     const isHold = node.shape !== 'cluster' && (node.bucket === 'waiting_hold' || rawStatus === 'waiting_hold');
     const effectiveBucket = isHold ? 'waiting_hold' : node.bucket;
+    const witSummary = computeWitnessSummary(node.witnessPips, effectiveBucket, rawStatus);
+    const isReviewState = !isGhost && (effectiveBucket === 'review' || witSummary.inReview || (effectiveBucket === 'waiting' && (rawStatus === 'reported' || rawStatus === 'reviewed')));
+    const isInputState = !isGhost && (effectiveBucket === 'needs_input' || effectiveBucket === 'input' || Boolean(node.needsInput) || (effectiveBucket === 'blocked' && (node.activityText === 'Needs input' || node.activityText === 'Needs approval' || rawStatus === 'waiting_input')));
+    const isRecoveringState = !isGhost && (effectiveBucket === 'recovering' || effectiveBucket === 'recover' || Boolean(node.isRecovering));
+    const visualState = isRecoveringState ? 'recovering' : isInputState ? 'needs_input' : isReviewState ? 'review' : '';
+    const colorKey = visualState || effectiveBucket;
     if (refs.isProxy) {
-      const pSig = `P\x1f${effectiveBucket || ''}\x1f${isGhost ? 1 : 0}\x1f${isHold ? 1 : 0}\x1f${node.accordType || ''}\x1f${node.title || ''}\x1f${node.subtitle || ''}\x1f${refs.boxW}`;
+      const pSig = `P\x1f${effectiveBucket || ''}\x1f${visualState}\x1f${isGhost ? 1 : 0}\x1f${isHold ? 1 : 0}\x1f${node.accordType || ''}\x1f${node.title || ''}\x1f${node.subtitle || ''}\x1f${refs.boxW}`;
       if (refs.stateSig === pSig) return false;
       refs.stateSig = pSig;
       applyNodeBaseAttrs(el, node, effectiveBucket, isGhost, isHold, false);
-      if (refs.stripeEl) setAttrIf(refs.stripeEl, 'fill', NODE_STATUS_COLORS[effectiveBucket] || '#64748b');
+      if (visualState) setAttrIf(el, 'data-visual-state', visualState);
+      else if (el.getAttribute('data-visual-state') !== null) el.removeAttribute('data-visual-state');
+      if (refs.stripeEl) setAttrIf(refs.stripeEl, 'fill', NODE_STATUS_COLORS[colorKey] || '#64748b');
       if (refs.titleEl) {
         const shortTitle = trim(node.title || node.id || '', proxyNodeTitleMaxChars(refs.boxW));
         if (refs.titleEl.textContent !== shortTitle) refs.titleEl.textContent = shortTitle;
@@ -1456,6 +1479,8 @@
     if (refs.stateSig === nextSig) return false;
     refs.stateSig = nextSig;
     applyNodeBaseAttrs(el, node, effectiveBucket, isGhost, isHold, true);
+    if (visualState) setAttrIf(el, 'data-visual-state', visualState);
+    else if (el.getAttribute('data-visual-state') !== null) el.removeAttribute('data-visual-state');
     const nextTip = node.tooltip || `${node.title} — ${node.subtitle}`;
     if (refs._savedTip !== undefined) refs._savedTip = nextTip;
     else if (refs.tip.textContent !== nextTip) refs.tip.textContent = nextTip;
@@ -1499,9 +1524,8 @@
         showEl(refs.glyphHost, !isGhost);
       }
     }
-    const witSummary = computeWitnessSummary(node.witnessPips, effectiveBucket, rawStatus);
     if (refs.isDense) {
-      const stHex = NODE_STATUS_COLORS[effectiveBucket] || '#64748b';
+      const stHex = NODE_STATUS_COLORS[colorKey] || '#64748b';
       const elHex = isGhost ? stHex : resolveNodeElementHex(resolvedBadge, stHex);
       const gradSig = `${stHex}|${elHex}|${isGhost ? 1 : 0}|${effectiveBucket === 'pending' ? 1 : 0}`;
       if (refs.gradSig !== gradSig) {
@@ -1533,7 +1557,7 @@
         }
       }
       if (refs.crownEl) {
-        const cSegs = nodeCrownSegments(node, effectiveBucket, witSummary);
+        const cSegs = nodeCrownSegments(node, effectiveBucket, witSummary, visualState);
         const cSig = `${skin}|${cSegs.join(',')}|${stHex}|${refs.boxW}`;
         if (refs.crownSig !== cSig) {
           refs.crownSig = cSig;
@@ -1700,7 +1724,7 @@
       } else if (refs.retryPillEl) showEl(refs.retryPillEl, false);
       if (isDenseTask) {
         const dotEl = ensureActivityDot(el, refs);
-        const dotColor = ACTIVITY_DOT_COLORS[effectiveBucket] || '#64748b';
+        const dotColor = ACTIVITY_DOT_COLORS[colorKey] || '#64748b';
         const pulse = effectiveBucket === 'running' || effectiveBucket === 'blocked' || effectiveBucket === 'failed';
         const dotSig = `${dotColor}|${pulse ? 1 : 0}|${dm.padX}|${dm.footerY}`;
         if (refs.actDotSig !== dotSig) {

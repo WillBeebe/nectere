@@ -1,5 +1,5 @@
 /* BEGIN faric app -experimental-app -profile js -global __nectereWorkspaceGraphPolicy 06_workspace_graph_policy.fari */
-// Source SHA256: aab6bfacba70022c4b4ee3f41fbfb0ae600457904cabd97b95a6d60584699a3e
+// Source SHA256: 252f0e3ef0ccfaec53b9df32feb4046e451ffa73abf91b3a534b1767c0975583
 (function (globalScope) {
 'use strict';
 
@@ -2291,193 +2291,228 @@ function resolve_ws_status_style(st) {
     _fari_or_12 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_13, "settled"));
   }
   if (_fari_or_12) {
-    const _fari_rec_14 = _fariBrand("record", { key: "done", color: "#34d399", tint: "rgba(52, 211, 153, 0.16)", text: "#a7f3d0", label: "Done" });
+    const _fari_rec_14 = _fariBrand("record", { key: "done", color: "#42ffc0", tint: "rgba(66, 255, 192, 0.16)", text: "#a7f3d0", label: "Done" });
     return _fari_rec_14;
   }
   const _fari_op_15 = st;
   let _fari_or_16 = true;
-  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_15, "running"))) {
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_15, "recovering"))) {
     const _fari_op_17 = st;
-    _fari_or_16 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_17, "active"));
+    _fari_or_16 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_17, "recover"));
   }
-  let _fari_or_18 = true;
-  if (!(_fari_or_16)) {
-    const _fari_op_19 = st;
-    _fari_or_18 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_19, "claimed"));
+  if (_fari_or_16) {
+    const _fari_rec_18 = _fariBrand("record", { key: "recovering", color: "#31f6e1", tint: "rgba(49, 246, 225, 0.16)", text: "#b8fff6", label: "Recovering" });
+    return _fari_rec_18;
   }
+  const _fari_op_19 = st;
   let _fari_or_20 = true;
-  if (!(_fari_or_18)) {
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_19, "running"))) {
     const _fari_op_21 = st;
-    _fari_or_20 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_21, "in_progress"));
+    _fari_or_20 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_21, "active"));
   }
   let _fari_or_22 = true;
   if (!(_fari_or_20)) {
     const _fari_op_23 = st;
-    _fari_or_22 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_23, "working"));
+    _fari_or_22 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_23, "claimed"));
   }
   let _fari_or_24 = true;
   if (!(_fari_or_22)) {
     const _fari_op_25 = st;
-    _fari_or_24 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_25, "leased"));
+    _fari_or_24 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_25, "in_progress"));
   }
-  if (_fari_or_24) {
-    const _fari_rec_26 = _fariBrand("record", { key: "active", color: "#60a5fa", tint: "rgba(96, 165, 250, 0.18)", text: "#bfdbfe", label: "Active" });
-    return _fari_rec_26;
+  let _fari_or_26 = true;
+  if (!(_fari_or_24)) {
+    const _fari_op_27 = st;
+    _fari_or_26 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_27, "working"));
   }
-  const _fari_op_27 = st;
   let _fari_or_28 = true;
-  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_27, "waiting_hold"))) {
+  if (!(_fari_or_26)) {
     const _fari_op_29 = st;
-    _fari_or_28 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_29, "hold"));
+    _fari_or_28 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_29, "leased"));
   }
-  let _fari_or_30 = true;
-  if (!(_fari_or_28)) {
-    const _fari_op_31 = st;
-    _fari_or_30 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_31, "paused"));
+  if (_fari_or_28) {
+    const _fari_rec_30 = _fariBrand("record", { key: "active", color: "#c097ff", tint: "rgba(192, 151, 255, 0.18)", text: "#e5d4ff", label: "Active" });
+    return _fari_rec_30;
   }
-  if (_fari_or_30) {
-    const _fari_rec_32 = _fariBrand("record", { key: "waiting_hold", color: "#eab308", tint: "rgba(234, 179, 8, 0.16)", text: "#fef08a", label: "On hold" });
-    return _fari_rec_32;
+  const _fari_op_31 = st;
+  let _fari_or_32 = true;
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_31, "needs_input"))) {
+    const _fari_op_33 = st;
+    _fari_or_32 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_33, "input"));
   }
-  const _fari_op_33 = st;
   let _fari_or_34 = true;
-  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_33, "blocked"))) {
+  if (!(_fari_or_32)) {
     const _fari_op_35 = st;
-    _fari_or_34 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_35, "incomplete"));
+    _fari_or_34 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_35, "waiting_input"));
   }
-  if (_fari_or_34) {
-    const _fari_rec_36 = _fariBrand("record", { key: "blocked", color: "#f59e0b", tint: "rgba(245, 158, 11, 0.18)", text: "#fde68a", label: "Blocked" });
-    return _fari_rec_36;
+  let _fari_or_36 = true;
+  if (!(_fari_or_34)) {
+    const _fari_op_37 = st;
+    _fari_or_36 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_37, "pending_permission"));
   }
-  const _fari_op_37 = st;
-  let _fari_or_38 = true;
-  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_37, "waiting"))) {
-    const _fari_op_39 = st;
-    _fari_or_38 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_39, "reported"));
+  if (_fari_or_36) {
+    const _fari_rec_38 = _fariBrand("record", { key: "needs_input", color: "#ff9551", tint: "rgba(255, 149, 81, 0.18)", text: "#ffd2b3", label: "Needs input" });
+    return _fari_rec_38;
   }
+  const _fari_op_39 = st;
   let _fari_or_40 = true;
-  if (!(_fari_or_38)) {
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_39, "reported"))) {
     const _fari_op_41 = st;
     _fari_or_40 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_41, "reviewed"));
   }
   let _fari_or_42 = true;
   if (!(_fari_or_40)) {
     const _fari_op_43 = st;
-    _fari_or_42 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_43, "waiting_gate"));
+    _fari_or_42 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_43, "review"));
   }
-  let _fari_or_44 = true;
-  if (!(_fari_or_42)) {
-    const _fari_op_45 = st;
-    _fari_or_44 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_45, "parked"));
+  if (_fari_or_42) {
+    const _fari_rec_44 = _fariBrand("record", { key: "review", color: "#ffcf4b", tint: "rgba(255, 207, 75, 0.16)", text: "#ffebb3", label: "In review" });
+    return _fari_rec_44;
   }
-  if (_fari_or_44) {
-    const _fari_rec_46 = _fariBrand("record", { key: "waiting", color: "#fbbf24", tint: "rgba(251, 191, 36, 0.16)", text: "#fde68a", label: "Waiting" });
-    return _fari_rec_46;
+  const _fari_op_45 = st;
+  let _fari_or_46 = true;
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_45, "waiting_hold"))) {
+    const _fari_op_47 = st;
+    _fari_or_46 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_47, "hold"));
   }
-  const _fari_op_47 = st;
   let _fari_or_48 = true;
-  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_47, "failed"))) {
+  if (!(_fari_or_46)) {
     const _fari_op_49 = st;
-    _fari_or_48 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_49, "rejected"));
+    _fari_or_48 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_49, "paused"));
   }
-  let _fari_or_50 = true;
-  if (!(_fari_or_48)) {
-    const _fari_op_51 = st;
-    _fari_or_50 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_51, "breached"));
+  if (_fari_or_48) {
+    const _fari_rec_50 = _fariBrand("record", { key: "waiting_hold", color: "#aab8d6", tint: "rgba(170, 184, 214, 0.16)", text: "#dbe3f4", label: "On hold" });
+    return _fari_rec_50;
   }
+  const _fari_op_51 = st;
   let _fari_or_52 = true;
-  if (!(_fari_or_50)) {
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_51, "blocked"))) {
     const _fari_op_53 = st;
-    _fari_or_52 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_53, "error"));
+    _fari_or_52 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_53, "incomplete"));
   }
-  let _fari_or_54 = true;
-  if (!(_fari_or_52)) {
-    const _fari_op_55 = st;
-    _fari_or_54 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_55, "failed_safely"));
+  if (_fari_or_52) {
+    const _fari_rec_54 = _fariBrand("record", { key: "blocked", color: "#ff9c42", tint: "rgba(255, 156, 66, 0.18)", text: "#ffd6ad", label: "Blocked" });
+    return _fari_rec_54;
   }
+  const _fari_op_55 = st;
   let _fari_or_56 = true;
-  if (!(_fari_or_54)) {
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_55, "waiting"))) {
     const _fari_op_57 = st;
-    _fari_or_56 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_57, "specification_defect_reported"));
+    _fari_or_56 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_57, "waiting_gate"));
   }
-  if (_fari_or_56) {
-    const _fari_rec_58 = _fariBrand("record", { key: "failed", color: "#f87171", tint: "rgba(248, 113, 113, 0.18)", text: "#fecaca", label: "Issue" });
-    return _fari_rec_58;
+  let _fari_or_58 = true;
+  if (!(_fari_or_56)) {
+    const _fari_op_59 = st;
+    _fari_or_58 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_59, "parked"));
   }
-  const _fari_op_59 = st;
-  let _fari_or_60 = true;
-  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_59, "skipped"))) {
-    const _fari_op_61 = st;
-    _fari_or_60 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_61, "cancelled"));
+  if (_fari_or_58) {
+    const _fari_rec_60 = _fariBrand("record", { key: "waiting", color: "#a3afc7", tint: "rgba(163, 175, 199, 0.16)", text: "#dce2ef", label: "Waiting" });
+    return _fari_rec_60;
   }
+  const _fari_op_61 = st;
   let _fari_or_62 = true;
-  if (!(_fari_or_60)) {
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_61, "failed"))) {
     const _fari_op_63 = st;
-    _fari_or_62 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_63, "pruned"));
+    _fari_or_62 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_63, "rejected"));
   }
   let _fari_or_64 = true;
   if (!(_fari_or_62)) {
     const _fari_op_65 = st;
-    _fari_or_64 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_65, "superseded"));
+    _fari_or_64 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_65, "breached"));
   }
   let _fari_or_66 = true;
   if (!(_fari_or_64)) {
     const _fari_op_67 = st;
-    _fari_or_66 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_67, "bypassed"));
+    _fari_or_66 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_67, "error"));
   }
-  if (_fari_or_66) {
-    const _fari_op_68 = st;
-    let _fari_if_69;
-    if (_fariEqTyped(_FARI_SCH_1, _fari_op_68, "superseded")) {
-      _fari_if_69 = "#4b8a8e";
+  let _fari_or_68 = true;
+  if (!(_fari_or_66)) {
+    const _fari_op_69 = st;
+    _fari_or_68 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_69, "failed_safely"));
+  }
+  let _fari_or_70 = true;
+  if (!(_fari_or_68)) {
+    const _fari_op_71 = st;
+    _fari_or_70 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_71, "specification_defect_reported"));
+  }
+  if (_fari_or_70) {
+    const _fari_rec_72 = _fariBrand("record", { key: "failed", color: "#ff536d", tint: "rgba(255, 83, 109, 0.18)", text: "#ff97a5", label: "Issue" });
+    return _fari_rec_72;
+  }
+  const _fari_op_73 = st;
+  let _fari_or_74 = true;
+  if (!(_fariEqTyped(_FARI_SCH_1, _fari_op_73, "skipped"))) {
+    const _fari_op_75 = st;
+    _fari_or_74 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_75, "cancelled"));
+  }
+  let _fari_or_76 = true;
+  if (!(_fari_or_74)) {
+    const _fari_op_77 = st;
+    _fari_or_76 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_77, "pruned"));
+  }
+  let _fari_or_78 = true;
+  if (!(_fari_or_76)) {
+    const _fari_op_79 = st;
+    _fari_or_78 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_79, "superseded"));
+  }
+  let _fari_or_80 = true;
+  if (!(_fari_or_78)) {
+    const _fari_op_81 = st;
+    _fari_or_80 = Boolean(_fariEqTyped(_FARI_SCH_1, _fari_op_81, "bypassed"));
+  }
+  if (_fari_or_80) {
+    const _fari_op_82 = st;
+    let _fari_if_83;
+    if (_fariEqTyped(_FARI_SCH_1, _fari_op_82, "superseded")) {
+      _fari_if_83 = "#4b8a8e";
     } else {
-      _fari_if_69 = "#64748b";
+      _fari_if_83 = "#64748b";
     }
-    const col = _fari_if_69;
-    const _fari_op_70 = col;
-    const _fari_rec_71 = _fariBrand("record", { key: "pending", color: _fari_op_70, tint: "rgba(100, 116, 139, 0.16)", text: "#cbd5e1", label: "" });
-    return _fari_rec_71;
+    const col = _fari_if_83;
+    const _fari_op_84 = col;
+    const _fari_rec_85 = _fariBrand("record", { key: "pending", color: _fari_op_84, tint: "rgba(100, 116, 139, 0.16)", text: "#cbd5e1", label: "" });
+    return _fari_rec_85;
   }
-  const _fari_rec_72 = _fariBrand("record", { key: "pending", color: "#94a3b8", tint: "rgba(148, 163, 184, 0.14)", text: "#cbd5e1", label: "Pending" });
-  return _fari_rec_72;
+  const _fari_rec_86 = _fariBrand("record", { key: "pending", color: "#94a3b8", tint: "rgba(148, 163, 184, 0.14)", text: "#cbd5e1", label: "Pending" });
+  return _fari_rec_86;
 }
 
 function infer_model_element_key(model_lower) {
   model_lower = _fariValidate(_FARI_SCH_2, model_lower, "model_lower");
-  const _fari_op_73 = model_lower;
-  let _fari_or_74 = true;
-  if (!(_fari_op_73.includes("flash-lite"))) {
-    const _fari_op_75 = model_lower;
-    _fari_or_74 = Boolean(_fari_op_75.includes("lite"));
+  const _fari_op_87 = model_lower;
+  let _fari_or_88 = true;
+  if (!(_fari_op_87.includes("flash-lite"))) {
+    const _fari_op_89 = model_lower;
+    _fari_or_88 = Boolean(_fari_op_89.includes("lite"));
   }
-  if (_fari_or_74) {
+  if (_fari_or_88) {
     return "flash-lite";
   }
-  const _fari_op_76 = model_lower;
-  if (_fari_op_76.includes("flash")) {
+  const _fari_op_90 = model_lower;
+  if (_fari_op_90.includes("flash")) {
     return "flash-next";
   }
-  const _fari_op_77 = model_lower;
-  if (_fari_op_77.includes("pro")) {
+  const _fari_op_91 = model_lower;
+  if (_fari_op_91.includes("pro")) {
     return "pro-next";
   }
-  const _fari_op_78 = model_lower;
-  let _fari_or_79 = true;
-  if (!(_fari_op_78.includes("claude"))) {
-    const _fari_op_80 = model_lower;
-    _fari_or_79 = Boolean(_fari_op_80.includes("gpt"));
+  const _fari_op_92 = model_lower;
+  let _fari_or_93 = true;
+  if (!(_fari_op_92.includes("claude"))) {
+    const _fari_op_94 = model_lower;
+    _fari_or_93 = Boolean(_fari_op_94.includes("gpt"));
   }
-  let _fari_or_81 = true;
-  if (!(_fari_or_79)) {
-    const _fari_op_82 = model_lower;
-    _fari_or_81 = Boolean(_fari_op_82.includes("sonnet"));
+  let _fari_or_95 = true;
+  if (!(_fari_or_93)) {
+    const _fari_op_96 = model_lower;
+    _fari_or_95 = Boolean(_fari_op_96.includes("sonnet"));
   }
-  let _fari_or_83 = true;
-  if (!(_fari_or_81)) {
-    const _fari_op_84 = model_lower;
-    _fari_or_83 = Boolean(_fari_op_84.includes("opus"));
+  let _fari_or_97 = true;
+  if (!(_fari_or_95)) {
+    const _fari_op_98 = model_lower;
+    _fari_or_97 = Boolean(_fari_op_98.includes("opus"));
   }
-  if (_fari_or_83) {
+  if (_fari_or_97) {
     return "3p";
   }
   return "";
@@ -2489,303 +2524,303 @@ function fallback_element_by_hash(seed) {
   const n = _fariCastNumeric(BigInt(bs.length), "UInt64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
   let i = 0;
   let h = 2166136261n;
-  let _fari_rep_res_85 = null;
-  let _fari_rep_brk_86 = false;
-  _fari_rep_1: for (let _fari_rit_87 = 0n; _fari_rit_87 < 520n; _fari_rit_87++) {
-    const _fari_op_88 = i;
-    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_88, n) >= 0)) {
-      _fari_rep_res_85 = h;
-      _fari_rep_brk_86 = true;
+  let _fari_rep_res_99 = null;
+  let _fari_rep_brk_100 = false;
+  _fari_rep_1: for (let _fari_rit_101 = 0n; _fari_rit_101 < 520n; _fari_rit_101++) {
+    const _fari_op_102 = i;
+    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_102, n) >= 0)) {
+      _fari_rep_res_99 = h;
+      _fari_rep_brk_100 = true;
       break _fari_rep_1;
     }
-    const _fari_op_89 = bs;
-    const _fari_op_90 = _fariBytesAt(_fari_op_89, _fariCastNumeric(i, "Int32", "UInt64", 0, 0, "half_even", "checked", "reject", "reject"), "option", null);
-    let _fari_uwo_91;
-    if (_fari_op_90 && (_fariBrandOf(_fari_op_90) === "option" || _fariBrandOf(_fari_op_90) === undefined) && _fari_op_90.tag === "some") {
-      _fari_uwo_91 = _fari_op_90.value;
+    const _fari_op_103 = bs;
+    const _fari_op_104 = _fariBytesAt(_fari_op_103, _fariCastNumeric(i, "Int32", "UInt64", 0, 0, "half_even", "checked", "reject", "reject"), "option", null);
+    let _fari_uwo_105;
+    if (_fari_op_104 && (_fariBrandOf(_fari_op_104) === "option" || _fariBrandOf(_fari_op_104) === undefined) && _fari_op_104.tag === "some") {
+      _fari_uwo_105 = _fari_op_104.value;
     } else {
-      _fari_uwo_91 = 0;
+      _fari_uwo_105 = 0;
     }
-    const ch = _fariCastNumeric(_fari_uwo_91, "UInt8", "UInt64", 0, 0, "half_even", "checked", "reject", "reject");
-    const _fari_op_92 = h;
-    const _fari_op_93 = _fariBitXor("UInt64", _fari_op_92, ch);
-    const _fari_op_94 = _fariIntMul("UInt64", _fari_op_93, 16777619n, "checked");
-    const next_h = _fariBitAnd("UInt64", _fari_op_94, 4294967295n);
-    const _fari_op_95 = i;
-    const _fari_cont_96 = _fariIntAdd("Int32", _fari_op_95, 1, "checked");
-    const _fari_cont_97 = next_h;
-    i = _fari_cont_96;
-    h = _fari_cont_97;
+    const ch = _fariCastNumeric(_fari_uwo_105, "UInt8", "UInt64", 0, 0, "half_even", "checked", "reject", "reject");
+    const _fari_op_106 = h;
+    const _fari_op_107 = _fariBitXor("UInt64", _fari_op_106, ch);
+    const _fari_op_108 = _fariIntMul("UInt64", _fari_op_107, 16777619n, "checked");
+    const next_h = _fariBitAnd("UInt64", _fari_op_108, 4294967295n);
+    const _fari_op_109 = i;
+    const _fari_cont_110 = _fariIntAdd("Int32", _fari_op_109, 1, "checked");
+    const _fari_cont_111 = next_h;
+    i = _fari_cont_110;
+    h = _fari_cont_111;
     continue _fari_rep_1;
   }
-  if (!_fari_rep_brk_86) _fariFail("F5-BOUND", "repeat exited after MaxIters without break value");
-  const h_final = _fari_rep_res_85;
-  const _fari_op_98 = h_final;
-  const _fari_op_99 = _fariBitAnd("UInt64", _fari_op_98, 4294967295n);
-  const idx = _fariIntMod("UInt64", _fari_op_99, 12n, "checked");
-  const _fari_ms_100 = idx;
-  let _fari_mr_101 = undefined;
-  let _fari_mmatched_102 = false;
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 0n)) {
+  if (!_fari_rep_brk_100) _fariFail("F5-BOUND", "repeat exited after MaxIters without break value");
+  const h_final = _fari_rep_res_99;
+  const _fari_op_112 = h_final;
+  const _fari_op_113 = _fariBitAnd("UInt64", _fari_op_112, 4294967295n);
+  const idx = _fariIntMod("UInt64", _fari_op_113, 12n, "checked");
+  const _fari_ms_114 = idx;
+  let _fari_mr_115 = undefined;
+  let _fari_mmatched_116 = false;
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 0n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "ti";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "ti";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 1n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 1n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "kr";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "kr";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 2n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 2n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "ar";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "ar";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 3n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 3n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "xe";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "xe";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 4n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 4n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "c";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "c";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 5n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 5n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "b";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "b";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 6n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 6n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "si";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "si";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 7n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 7n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "ga";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "ga";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 8n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 8n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "he";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "he";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 9n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 9n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "li";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "li";
       }
     }
   }
-  if (!_fari_mmatched_102) {
-    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_100, 10n)) {
+  if (!_fari_mmatched_116) {
+    if (_fariEqTyped(_FARI_SCH_5, _fari_ms_114, 10n)) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "h";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "h";
       }
     }
   }
-  if (!_fari_mmatched_102) {
+  if (!_fari_mmatched_116) {
     if (true) {
       if (true) {
-        _fari_mmatched_102 = true;
-        _fari_mr_101 = "ne";
+        _fari_mmatched_116 = true;
+        _fari_mr_115 = "ne";
       }
     }
   }
-  if (!_fari_mmatched_102) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_101;
+  if (!_fari_mmatched_116) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_115;
 }
 
 function fallback_plasma_spec(key) {
   key = _fariValidate(_FARI_SCH_6, key, "key");
-  const _fari_ms_103 = key;
-  let _fari_mr_104 = undefined;
-  let _fari_mmatched_105 = false;
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "ti")) {
+  const _fari_ms_117 = key;
+  let _fari_mr_118 = undefined;
+  let _fari_mmatched_119 = false;
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "ti")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_106 = _fariBrand("record", { found: true, key: "ti", symbol: "Ti", z: 22, shells: 2, c1: "#38bdf8", c2: "#818cf8", core: "#e0f2fe" });
-        _fari_mr_104 = _fari_rec_106;
+        _fari_mmatched_119 = true;
+        const _fari_rec_120 = _fariBrand("record", { found: true, key: "ti", symbol: "Ti", z: 22, shells: 2, c1: "#38bdf8", c2: "#818cf8", core: "#e0f2fe" });
+        _fari_mr_118 = _fari_rec_120;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "kr")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "kr")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_107 = _fariBrand("record", { found: true, key: "kr", symbol: "Kr", z: 36, shells: 2, c1: "#34d399", c2: "#c084fc", core: "#f0fdf4" });
-        _fari_mr_104 = _fari_rec_107;
+        _fari_mmatched_119 = true;
+        const _fari_rec_121 = _fariBrand("record", { found: true, key: "kr", symbol: "Kr", z: 36, shells: 2, c1: "#34d399", c2: "#c084fc", core: "#f0fdf4" });
+        _fari_mr_118 = _fari_rec_121;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "ar")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "ar")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_108 = _fariBrand("record", { found: true, key: "ar", symbol: "Ar", z: 18, shells: 2, c1: "#22d3ee", c2: "#38bdf8", core: "#cffafe" });
-        _fari_mr_104 = _fari_rec_108;
+        _fari_mmatched_119 = true;
+        const _fari_rec_122 = _fariBrand("record", { found: true, key: "ar", symbol: "Ar", z: 18, shells: 2, c1: "#22d3ee", c2: "#38bdf8", core: "#cffafe" });
+        _fari_mr_118 = _fari_rec_122;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "xe")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "xe")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_109 = _fariBrand("record", { found: true, key: "xe", symbol: "Xe", z: 54, shells: 2, c1: "#60a5fa", c2: "#6366f1", core: "#dbeafe" });
-        _fari_mr_104 = _fari_rec_109;
+        _fari_mmatched_119 = true;
+        const _fari_rec_123 = _fariBrand("record", { found: true, key: "xe", symbol: "Xe", z: 54, shells: 2, c1: "#60a5fa", c2: "#6366f1", core: "#dbeafe" });
+        _fari_mr_118 = _fari_rec_123;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "c")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "c")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_110 = _fariBrand("record", { found: true, key: "c", symbol: "C", z: 6, shells: 1, c1: "#34d399", c2: "#10b981", core: "#d1fae5" });
-        _fari_mr_104 = _fari_rec_110;
+        _fari_mmatched_119 = true;
+        const _fari_rec_124 = _fariBrand("record", { found: true, key: "c", symbol: "C", z: 6, shells: 1, c1: "#34d399", c2: "#10b981", core: "#d1fae5" });
+        _fari_mr_118 = _fari_rec_124;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "b")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "b")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_111 = _fariBrand("record", { found: true, key: "b", symbol: "B", z: 5, shells: 1, c1: "#f59e0b", c2: "#fbbf24", core: "#fef3c7" });
-        _fari_mr_104 = _fari_rec_111;
+        _fari_mmatched_119 = true;
+        const _fari_rec_125 = _fariBrand("record", { found: true, key: "b", symbol: "B", z: 5, shells: 1, c1: "#f59e0b", c2: "#fbbf24", core: "#fef3c7" });
+        _fari_mr_118 = _fari_rec_125;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "si")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "si")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_112 = _fariBrand("record", { found: true, key: "si", symbol: "Si", z: 14, shells: 2, c1: "#2dd4bf", c2: "#14b8a6", core: "#ccfbf1" });
-        _fari_mr_104 = _fari_rec_112;
+        _fari_mmatched_119 = true;
+        const _fari_rec_126 = _fariBrand("record", { found: true, key: "si", symbol: "Si", z: 14, shells: 2, c1: "#2dd4bf", c2: "#14b8a6", core: "#ccfbf1" });
+        _fari_mr_118 = _fari_rec_126;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "ga")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "ga")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_113 = _fariBrand("record", { found: true, key: "ga", symbol: "Ga", z: 31, shells: 2, c1: "#f472b6", c2: "#ec4899", core: "#fce7f3" });
-        _fari_mr_104 = _fari_rec_113;
+        _fari_mmatched_119 = true;
+        const _fari_rec_127 = _fariBrand("record", { found: true, key: "ga", symbol: "Ga", z: 31, shells: 2, c1: "#f472b6", c2: "#ec4899", core: "#fce7f3" });
+        _fari_mr_118 = _fari_rec_127;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "he")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "he")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_114 = _fariBrand("record", { found: true, key: "he", symbol: "He", z: 2, shells: 1, c1: "#fde047", c2: "#facc15", core: "#fef9c3" });
-        _fari_mr_104 = _fari_rec_114;
+        _fari_mmatched_119 = true;
+        const _fari_rec_128 = _fariBrand("record", { found: true, key: "he", symbol: "He", z: 2, shells: 1, c1: "#fde047", c2: "#facc15", core: "#fef9c3" });
+        _fari_mr_118 = _fari_rec_128;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "li")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "li")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_115 = _fariBrand("record", { found: true, key: "li", symbol: "Li", z: 3, shells: 1, c1: "#fb7185", c2: "#f43f5e", core: "#ffe4e6" });
-        _fari_mr_104 = _fari_rec_115;
+        _fari_mmatched_119 = true;
+        const _fari_rec_129 = _fariBrand("record", { found: true, key: "li", symbol: "Li", z: 3, shells: 1, c1: "#fb7185", c2: "#f43f5e", core: "#ffe4e6" });
+        _fari_mr_118 = _fari_rec_129;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "h")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "h")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_116 = _fariBrand("record", { found: true, key: "h", symbol: "H", z: 1, shells: 1, c1: "#93c5fd", c2: "#60a5fa", core: "#eff6ff" });
-        _fari_mr_104 = _fari_rec_116;
+        _fari_mmatched_119 = true;
+        const _fari_rec_130 = _fariBrand("record", { found: true, key: "h", symbol: "H", z: 1, shells: 1, c1: "#93c5fd", c2: "#60a5fa", core: "#eff6ff" });
+        _fari_mr_118 = _fari_rec_130;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "ne")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "ne")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_117 = _fariBrand("record", { found: true, key: "ne", symbol: "Ne", z: 10, shells: 2, c1: "#fb923c", c2: "#f97316", core: "#ffedd5" });
-        _fari_mr_104 = _fari_rec_117;
+        _fari_mmatched_119 = true;
+        const _fari_rec_131 = _fariBrand("record", { found: true, key: "ne", symbol: "Ne", z: 10, shells: 2, c1: "#fb923c", c2: "#f97316", core: "#ffedd5" });
+        _fari_mr_118 = _fari_rec_131;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "pro-next")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "pro-next")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_118 = _fariBrand("record", { found: true, key: "pro-next", symbol: "Pr", z: 74, shells: 2, c1: "#818cf8", c2: "#a855f7", core: "#ede9fe" });
-        _fari_mr_104 = _fari_rec_118;
+        _fari_mmatched_119 = true;
+        const _fari_rec_132 = _fariBrand("record", { found: true, key: "pro-next", symbol: "Pr", z: 74, shells: 2, c1: "#818cf8", c2: "#a855f7", core: "#ede9fe" });
+        _fari_mr_118 = _fari_rec_132;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "flash-next")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "flash-next")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_119 = _fariBrand("record", { found: true, key: "flash-next", symbol: "Fl", z: 15, shells: 2, c1: "#38bdf8", c2: "#22d3ee", core: "#e0f2fe" });
-        _fari_mr_104 = _fari_rec_119;
+        _fari_mmatched_119 = true;
+        const _fari_rec_133 = _fariBrand("record", { found: true, key: "flash-next", symbol: "Fl", z: 15, shells: 2, c1: "#38bdf8", c2: "#22d3ee", core: "#e0f2fe" });
+        _fari_mr_118 = _fari_rec_133;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "flash-lite")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "flash-lite")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_120 = _fariBrand("record", { found: true, key: "flash-lite", symbol: "Lt", z: 3, shells: 1, c1: "#2dd4bf", c2: "#34d399", core: "#ccfbf1" });
-        _fari_mr_104 = _fari_rec_120;
+        _fari_mmatched_119 = true;
+        const _fari_rec_134 = _fariBrand("record", { found: true, key: "flash-lite", symbol: "Lt", z: 3, shells: 1, c1: "#2dd4bf", c2: "#34d399", core: "#ccfbf1" });
+        _fari_mr_118 = _fari_rec_134;
       }
     }
   }
-  if (!_fari_mmatched_105) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_103, "3p")) {
+  if (!_fari_mmatched_119) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_117, "3p")) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_121 = _fariBrand("record", { found: true, key: "3p", symbol: "3P", z: 46, shells: 2, c1: "#f59e0b", c2: "#f97316", core: "#fef3c7" });
-        _fari_mr_104 = _fari_rec_121;
+        _fari_mmatched_119 = true;
+        const _fari_rec_135 = _fariBrand("record", { found: true, key: "3p", symbol: "3P", z: 46, shells: 2, c1: "#f59e0b", c2: "#f97316", core: "#fef3c7" });
+        _fari_mr_118 = _fari_rec_135;
       }
     }
   }
-  if (!_fari_mmatched_105) {
+  if (!_fari_mmatched_119) {
     if (true) {
       if (true) {
-        _fari_mmatched_105 = true;
-        const _fari_rec_122 = _fariBrand("record", { found: false, key: "", symbol: "", z: 22, shells: 2, c1: "#38bdf8", c2: "#818cf8", core: "#e0f2fe" });
-        _fari_mr_104 = _fari_rec_122;
+        _fari_mmatched_119 = true;
+        const _fari_rec_136 = _fariBrand("record", { found: false, key: "", symbol: "", z: 22, shells: 2, c1: "#38bdf8", c2: "#818cf8", core: "#e0f2fe" });
+        _fari_mr_118 = _fari_rec_136;
       }
     }
   }
-  if (!_fari_mmatched_105) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_104;
+  if (!_fari_mmatched_119) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_118;
 }
 
 function compute_crown_counts_summary(total_tasks, done_tasks, active_agents, effective_pct) {
@@ -2793,228 +2828,228 @@ function compute_crown_counts_summary(total_tasks, done_tasks, active_agents, ef
   done_tasks = _fariValidate(_FARI_SCH_4, done_tasks, "done_tasks");
   active_agents = _fariValidate(_FARI_SCH_4, active_agents, "active_agents");
   effective_pct = _fariValidate(_FARI_SCH_4, effective_pct, "effective_pct");
-  const _fari_op_123 = total_tasks;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_123, 0) > 0)) {
-    const _fari_op_124 = done_tasks;
-    let _fari_if_125;
-    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_124, 0) < 0)) {
-      _fari_if_125 = 0;
+  const _fari_op_137 = total_tasks;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_137, 0) > 0)) {
+    const _fari_op_138 = done_tasks;
+    let _fari_if_139;
+    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_138, 0) < 0)) {
+      _fari_if_139 = 0;
     } else {
-      _fari_if_125 = done_tasks;
+      _fari_if_139 = done_tasks;
     }
-    const d0 = _fari_if_125;
-    const _fari_op_126 = d0;
-    let _fari_if_127;
-    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_126, total_tasks) > 0)) {
-      _fari_if_127 = total_tasks;
+    const d0 = _fari_if_139;
+    const _fari_op_140 = d0;
+    let _fari_if_141;
+    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_140, total_tasks) > 0)) {
+      _fari_if_141 = total_tasks;
     } else {
-      _fari_if_127 = d0;
+      _fari_if_141 = d0;
     }
-    const done = _fari_if_127;
-    const _fari_op_128 = total_tasks;
-    const rem = _fariIntSub("Int32", _fari_op_128, done, "checked");
-    const _fari_op_129 = active_agents;
-    let _fari_if_130;
-    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_129, 0) > 0)) {
-      const _fari_op_131 = rem;
-      let _fari_if_132;
-      if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_131, active_agents) < 0)) {
-        _fari_if_132 = rem;
+    const done = _fari_if_141;
+    const _fari_op_142 = total_tasks;
+    const rem = _fariIntSub("Int32", _fari_op_142, done, "checked");
+    const _fari_op_143 = active_agents;
+    let _fari_if_144;
+    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_143, 0) > 0)) {
+      const _fari_op_145 = rem;
+      let _fari_if_146;
+      if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_145, active_agents) < 0)) {
+        _fari_if_146 = rem;
       } else {
-        _fari_if_132 = active_agents;
+        _fari_if_146 = active_agents;
       }
-      _fari_if_130 = _fari_if_132;
+      _fari_if_144 = _fari_if_146;
     } else {
-      _fari_if_130 = 0;
+      _fari_if_144 = 0;
     }
-    const act = _fari_if_130;
-    const _fari_op_133 = done;
-    const _fari_op_134 = act;
-    const _fari_op_135 = total_tasks;
-    const _fari_op_136 = _fariIntSub("Int32", _fari_op_135, done, "checked");
-    const _fari_rec_137 = _fariBrand("record", { done: _fari_op_133, active: _fari_op_134, pending: _fariIntSub("Int32", _fari_op_136, act, "checked") });
-    return _fari_rec_137;
+    const act = _fari_if_144;
+    const _fari_op_147 = done;
+    const _fari_op_148 = act;
+    const _fari_op_149 = total_tasks;
+    const _fari_op_150 = _fariIntSub("Int32", _fari_op_149, done, "checked");
+    const _fari_rec_151 = _fariBrand("record", { done: _fari_op_147, active: _fari_op_148, pending: _fariIntSub("Int32", _fari_op_150, act, "checked") });
+    return _fari_rec_151;
   }
-  const _fari_op_138 = effective_pct;
-  let _fari_if_139;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_138, 0) < 0)) {
-    _fari_if_139 = 0;
+  const _fari_op_152 = effective_pct;
+  let _fari_if_153;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_152, 0) < 0)) {
+    _fari_if_153 = 0;
   } else {
-    _fari_if_139 = effective_pct;
+    _fari_if_153 = effective_pct;
   }
-  const p0 = _fari_if_139;
-  const _fari_op_140 = p0;
-  let _fari_if_141;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_140, 100) > 0)) {
-    _fari_if_141 = 100;
+  const p0 = _fari_if_153;
+  const _fari_op_154 = p0;
+  let _fari_if_155;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_154, 100) > 0)) {
+    _fari_if_155 = 100;
   } else {
-    _fari_if_141 = p0;
+    _fari_if_155 = p0;
   }
-  const pct = _fari_if_141;
-  const _fari_op_142 = pct;
-  const _fari_rec_143 = _fariBrand("record", { done: _fari_op_142, active: 0, pending: _fariIntSub("Int32", 100, pct, "checked") });
-  return _fari_rec_143;
+  const pct = _fari_if_155;
+  const _fari_op_156 = pct;
+  const _fari_rec_157 = _fariBrand("record", { done: _fari_op_156, active: 0, pending: _fariIntSub("Int32", 100, pct, "checked") });
+  return _fari_rec_157;
 }
 
 function measure_mini_dag_height(node_count, max_rows) {
   node_count = _fariValidate(_FARI_SCH_4, node_count, "node_count");
   max_rows = _fariValidate(_FARI_SCH_4, max_rows, "max_rows");
-  const _fari_op_144 = node_count;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_144, 0) <= 0)) {
+  const _fari_op_158 = node_count;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_158, 0) <= 0)) {
     return 52;
   }
-  const _fari_op_145 = node_count;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_145, 24) > 0)) {
+  const _fari_op_159 = node_count;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_159, 24) > 0)) {
     return 106;
   }
-  const _fari_op_146 = max_rows;
-  let _fari_if_147;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_146, 1) > 0)) {
-    _fari_if_147 = max_rows;
+  const _fari_op_160 = max_rows;
+  let _fari_if_161;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_160, 1) > 0)) {
+    _fari_if_161 = max_rows;
   } else {
-    _fari_if_147 = 1;
+    _fari_if_161 = 1;
   }
-  const mr = _fari_if_147;
-  const _fari_op_148 = mr;
-  const _fari_op_149 = _fariIntAdd("Int32", 22, _fariIntMul("Int32", _fari_op_148, 44, "checked"), "checked");
-  const _fari_op_150 = mr;
-  const _fari_op_151 = _fariIntSub("Int32", _fari_op_150, 1, "checked");
-  return _fariIntAdd("Int32", _fari_op_149, _fariIntMul("Int32", _fari_op_151, 10, "checked"), "checked");
+  const mr = _fari_if_161;
+  const _fari_op_162 = mr;
+  const _fari_op_163 = _fariIntAdd("Int32", 22, _fariIntMul("Int32", _fari_op_162, 44, "checked"), "checked");
+  const _fari_op_164 = mr;
+  const _fari_op_165 = _fariIntSub("Int32", _fari_op_164, 1, "checked");
+  return _fariIntAdd("Int32", _fari_op_163, _fariIntMul("Int32", _fari_op_165, 10, "checked"), "checked");
 }
 
 function dock_chip_accent(typ) {
   typ = _fariValidate(_FARI_SCH_6, typ, "typ");
-  const _fari_ms_152 = typ;
-  let _fari_mr_153 = undefined;
-  let _fari_mmatched_154 = false;
-  if (!_fari_mmatched_154) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_152, "overflow")) {
+  const _fari_ms_166 = typ;
+  let _fari_mr_167 = undefined;
+  let _fari_mmatched_168 = false;
+  if (!_fari_mmatched_168) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_166, "overflow")) {
       if (true) {
-        _fari_mmatched_154 = true;
-        _fari_mr_153 = "#94a3b8";
+        _fari_mmatched_168 = true;
+        _fari_mr_167 = "#a3afc7";
       }
     }
   }
-  if (!_fari_mmatched_154) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_152, "overlap")) {
+  if (!_fari_mmatched_168) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_166, "overlap")) {
       if (true) {
-        _fari_mmatched_154 = true;
-        _fari_mr_153 = "#f59e0b";
+        _fari_mmatched_168 = true;
+        _fari_mr_167 = "#ff9c42";
       }
     }
   }
-  if (!_fari_mmatched_154) {
-    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_152, "remote")) {
+  if (!_fari_mmatched_168) {
+    if (_fariEqTyped(_FARI_SCH_6, _fari_ms_166, "remote")) {
       if (true) {
-        _fari_mmatched_154 = true;
-        _fari_mr_153 = "#a78bfa";
+        _fari_mmatched_168 = true;
+        _fari_mr_167 = "#df95ff";
       }
     }
   }
-  if (!_fari_mmatched_154) {
+  if (!_fari_mmatched_168) {
     if (true) {
       if (true) {
-        _fari_mmatched_154 = true;
-        _fari_mr_153 = "#38bdf8";
+        _fari_mmatched_168 = true;
+        _fari_mr_167 = "#7cc7ff";
       }
     }
   }
-  if (!_fari_mmatched_154) _fariFail("F5-COVER", "non-exhaustive match at runtime");
-  return _fari_mr_153;
+  if (!_fari_mmatched_168) _fariFail("F5-COVER", "non-exhaustive match at runtime");
+  return _fari_mr_167;
 }
 
 function compute_cross_link_style(kind_raw, has_focus, in_focus) {
   kind_raw = _fariValidate(_FARI_SCH_7, kind_raw, "kind_raw");
   has_focus = _fariValidate(_FARI_SCH_8, has_focus, "has_focus");
   in_focus = _fariValidate(_FARI_SCH_8, in_focus, "in_focus");
-  const _fari_op_155 = kind_raw;
-  let _fari_if_156;
-  if (_fariEqTyped(_FARI_SCH_7, _fari_op_155, "overlap")) {
-    _fari_if_156 = "overlap";
+  const _fari_op_169 = kind_raw;
+  let _fari_if_170;
+  if (_fariEqTyped(_FARI_SCH_7, _fari_op_169, "overlap")) {
+    _fari_if_170 = "overlap";
   } else {
-    const _fari_op_157 = kind_raw;
-    let _fari_if_158;
-    if (_fariEqTyped(_FARI_SCH_7, _fari_op_157, "lineage")) {
-      _fari_if_158 = "lineage";
+    const _fari_op_171 = kind_raw;
+    let _fari_if_172;
+    if (_fariEqTyped(_FARI_SCH_7, _fari_op_171, "lineage")) {
+      _fari_if_172 = "lineage";
     } else {
-      _fari_if_158 = "bus";
+      _fari_if_172 = "bus";
     }
-    _fari_if_156 = _fari_if_158;
+    _fari_if_170 = _fari_if_172;
   }
-  const kind = _fari_if_156;
-  const _fari_op_159 = kind;
-  let _fari_if_160;
-  if (_fariEqTyped(_FARI_SCH_6, _fari_op_159, "overlap")) {
-    _fari_if_160 = "#f59e0b";
+  const kind = _fari_if_170;
+  const _fari_op_173 = kind;
+  let _fari_if_174;
+  if (_fariEqTyped(_FARI_SCH_6, _fari_op_173, "overlap")) {
+    _fari_if_174 = "#ff9c42";
   } else {
-    const _fari_op_161 = kind;
-    let _fari_if_162;
-    if (_fariEqTyped(_FARI_SCH_6, _fari_op_161, "lineage")) {
-      _fari_if_162 = "#a78bfa";
+    const _fari_op_175 = kind;
+    let _fari_if_176;
+    if (_fariEqTyped(_FARI_SCH_6, _fari_op_175, "lineage")) {
+      _fari_if_176 = "#df95ff";
     } else {
-      _fari_if_162 = "#38bdf8";
+      _fari_if_176 = "#7cc7ff";
     }
-    _fari_if_160 = _fari_if_162;
+    _fari_if_174 = _fari_if_176;
   }
-  const color = _fari_if_160;
-  let _fari_and_163 = false;
+  const color = _fari_if_174;
+  let _fari_and_177 = false;
   if (has_focus) {
-    _fari_and_163 = Boolean((!(in_focus)));
+    _fari_and_177 = Boolean((!(in_focus)));
   }
-  const dimmed = _fari_and_163;
-  let _fari_and_164 = false;
+  const dimmed = _fari_and_177;
+  let _fari_and_178 = false;
   if (has_focus) {
-    _fari_and_164 = Boolean(in_focus);
+    _fari_and_178 = Boolean(in_focus);
   }
-  const active = _fari_and_164;
-  const _fari_op_165 = kind;
-  const _fari_op_166 = color;
-  let _fari_if_167;
+  const active = _fari_and_178;
+  const _fari_op_179 = kind;
+  const _fari_op_180 = color;
+  let _fari_if_181;
   if (dimmed) {
-    _fari_if_167 = _fariFloatGuard(0.12, "canonical", "reject");
+    _fari_if_181 = _fariFloatGuard(0.12, "canonical", "reject");
   } else {
-    _fari_if_167 = _fariFloatGuard(0.22, "canonical", "reject");
+    _fari_if_181 = _fariFloatGuard(0.22, "canonical", "reject");
   }
-  const _fari_op_168 = _fari_if_167;
-  let _fari_if_169;
+  const _fari_op_182 = _fari_if_181;
+  let _fari_if_183;
   if (active) {
-    _fari_if_169 = _fariFloatGuard(7, "canonical", "reject");
+    _fari_if_183 = _fariFloatGuard(7, "canonical", "reject");
   } else {
-    _fari_if_169 = _fariFloatGuard(5, "canonical", "reject");
+    _fari_if_183 = _fariFloatGuard(5, "canonical", "reject");
   }
-  const _fari_op_170 = _fari_if_169;
-  let _fari_if_171;
+  const _fari_op_184 = _fari_if_183;
+  let _fari_if_185;
   if (dimmed) {
-    _fari_if_171 = _fariFloatGuard(0.28, "canonical", "reject");
+    _fari_if_185 = _fariFloatGuard(0.28, "canonical", "reject");
   } else {
-    _fari_if_171 = _fariFloatGuard(0.92, "canonical", "reject");
+    _fari_if_185 = _fariFloatGuard(0.92, "canonical", "reject");
   }
-  const _fari_op_172 = _fari_if_171;
-  let _fari_if_173;
+  const _fari_op_186 = _fari_if_185;
+  let _fari_if_187;
   if (active) {
-    _fari_if_173 = _fariFloatGuard(2.6, "canonical", "reject");
+    _fari_if_187 = _fariFloatGuard(2.6, "canonical", "reject");
   } else {
-    _fari_if_173 = _fariFloatGuard(2, "canonical", "reject");
+    _fari_if_187 = _fariFloatGuard(2, "canonical", "reject");
   }
-  const _fari_op_174 = _fari_if_173;
-  const _fari_op_175 = kind;
-  let _fari_if_176;
-  if (_fariEqTyped(_FARI_SCH_6, _fari_op_175, "lineage")) {
-    _fari_if_176 = "none";
+  const _fari_op_188 = _fari_if_187;
+  const _fari_op_189 = kind;
+  let _fari_if_190;
+  if (_fariEqTyped(_FARI_SCH_6, _fari_op_189, "lineage")) {
+    _fari_if_190 = "none";
   } else {
-    _fari_if_176 = "8 6";
+    _fari_if_190 = "8 6";
   }
-  const _fari_op_177 = _fari_if_176;
-  const _fari_op_178 = kind;
-  const _fari_op_179 = _fariEqTyped(_FARI_SCH_6, _fari_op_178, "lineage");
-  let _fari_if_180;
+  const _fari_op_191 = _fari_if_190;
+  const _fari_op_192 = kind;
+  const _fari_op_193 = _fariEqTyped(_FARI_SCH_6, _fari_op_192, "lineage");
+  let _fari_if_194;
   if (dimmed) {
-    _fari_if_180 = _fariFloatGuard(0.28, "canonical", "reject");
+    _fari_if_194 = _fariFloatGuard(0.28, "canonical", "reject");
   } else {
-    _fari_if_180 = _fariFloatGuard(0.78, "canonical", "reject");
+    _fari_if_194 = _fariFloatGuard(0.78, "canonical", "reject");
   }
-  const _fari_rec_181 = _fariBrand("record", { kind: _fari_op_165, color: _fari_op_166, halo_opacity: _fari_op_168, halo_width: _fari_op_170, flow_opacity: _fari_op_172, flow_width: _fari_op_174, dasharray: _fari_op_177, is_lineage: _fari_op_179, pill_stroke_opacity: _fari_if_180 });
-  return _fari_rec_181;
+  const _fari_rec_195 = _fariBrand("record", { kind: _fari_op_179, color: _fari_op_180, halo_opacity: _fari_op_182, halo_width: _fari_op_184, flow_opacity: _fari_op_186, flow_width: _fari_op_188, dasharray: _fari_op_191, is_lineage: _fari_op_193, pill_stroke_opacity: _fari_if_194 });
+  return _fari_rec_195;
 }
 
 function compute_portal_card_metrics(swarm_count, viewport_w, node_count, distinct_waves, mini_h) {
@@ -3023,182 +3058,182 @@ function compute_portal_card_metrics(swarm_count, viewport_w, node_count, distin
   node_count = _fariValidate(_FARI_SCH_4, node_count, "node_count");
   distinct_waves = _fariValidate(_FARI_SCH_4, distinct_waves, "distinct_waves");
   mini_h = _fariValidate(_FARI_SCH_4, mini_h, "mini_h");
-  const _fari_op_182 = swarm_count;
-  let _fari_and_183 = false;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_182, 1) > 0)) {
-    const _fari_op_184 = viewport_w;
-    _fari_and_183 = Boolean(_fariFloatRel(">=", _fari_op_184, _fariFloatGuard(820, "canonical", "reject"), "canonical"));
+  const _fari_op_196 = swarm_count;
+  let _fari_and_197 = false;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_196, 1) > 0)) {
+    const _fari_op_198 = viewport_w;
+    _fari_and_197 = Boolean(_fariFloatRel(">=", _fari_op_198, _fariFloatGuard(820, "canonical", "reject"), "canonical"));
   }
-  let _fari_if_185;
-  if (_fari_and_183) {
-    _fari_if_185 = 2;
+  let _fari_if_199;
+  if (_fari_and_197) {
+    _fari_if_199 = 2;
   } else {
-    _fari_if_185 = 1;
+    _fari_if_199 = 1;
   }
-  const cols = _fari_if_185;
-  const _fari_op_186 = distinct_waves;
-  let _fari_if_187;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_186, 1) > 0)) {
-    _fari_if_187 = distinct_waves;
+  const cols = _fari_if_199;
+  const _fari_op_200 = distinct_waves;
+  let _fari_if_201;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_200, 1) > 0)) {
+    _fari_if_201 = distinct_waves;
   } else {
-    _fari_if_187 = 1;
+    _fari_if_201 = 1;
   }
-  const raw_w = _fari_if_187;
-  const _fari_op_188 = node_count;
-  let _fari_and_189 = false;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_188, 24) > 0)) {
-    const _fari_op_190 = raw_w;
-    _fari_and_189 = Boolean((_fariCmpTyped(_FARI_SCH_4, _fari_op_190, 4) > 0));
+  const raw_w = _fari_if_201;
+  const _fari_op_202 = node_count;
+  let _fari_and_203 = false;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_202, 24) > 0)) {
+    const _fari_op_204 = raw_w;
+    _fari_and_203 = Boolean((_fariCmpTyped(_FARI_SCH_4, _fari_op_204, 4) > 0));
   }
-  let _fari_if_191;
-  if (_fari_and_189) {
-    _fari_if_191 = 4;
-  } else {
-    _fari_if_191 = raw_w;
-  }
-  const eff_w = _fari_if_191;
-  const _fari_op_192 = eff_w;
-  const _fari_op_193 = _fariIntAdd("Int32", 36, _fariIntMul("Int32", _fari_op_192, 156, "checked"), "checked");
-  const _fari_op_194 = eff_w;
-  const _fari_op_195 = _fariIntSub("Int32", _fari_op_194, 1, "checked");
-  const min_waves = _fariIntAdd("Int32", _fari_op_193, _fariIntMul("Int32", _fari_op_195, 24, "checked"), "checked");
-  const _fari_op_196 = viewport_w;
-  const _fari_op_197 = _fariFloatGuard((_fari_op_196) - (_fariFloatGuard(64, "canonical", "reject")), "canonical", "reject");
-  const _fari_op_198 = _fariFloatGuard(460, "canonical", "reject");
-  const _fari_call_199 = clamp_f64(_fari_op_197, _fari_op_198, _fariFloatGuard(740, "canonical", "reject"));
-  const bw_raw = _fari_call_199;
-  const _fari_op_200 = bw_raw;
-  const bw_xp = _fariFloatGuard((_fari_op_200) + (_fariFloatGuard(0.5, "canonical", "reject")), "canonical", "reject");
-  const bw_t = _fariCastNumeric(bw_xp, "Float64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
-  const _fari_op_201 = _fariCastNumeric(bw_t, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
-  let _fari_if_202;
-  if (_fariFloatRel(">", _fari_op_201, bw_xp, "canonical")) {
-    const _fari_op_203 = bw_t;
-    _fari_if_202 = _fariIntSub("Int32", _fari_op_203, 1, "checked");
-  } else {
-    _fari_if_202 = bw_t;
-  }
-  const bw_rnd = _fari_if_202;
-  const _fari_op_204 = cols;
   let _fari_if_205;
-  if (_fariEqTyped(_FARI_SCH_4, _fari_op_204, 1)) {
-    _fari_if_205 = bw_rnd;
+  if (_fari_and_203) {
+    _fari_if_205 = 4;
   } else {
-    _fari_if_205 = 480;
+    _fari_if_205 = raw_w;
   }
-  const base_w = _fari_if_205;
-  const _fari_op_206 = cols;
-  const _fari_op_207 = base_w;
-  const _fari_op_208 = base_w;
-  let _fari_if_209;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_208, min_waves) > 0)) {
-    _fari_if_209 = base_w;
+  const eff_w = _fari_if_205;
+  const _fari_op_206 = eff_w;
+  const _fari_op_207 = _fariIntAdd("Int32", 36, _fariIntMul("Int32", _fari_op_206, 156, "checked"), "checked");
+  const _fari_op_208 = eff_w;
+  const _fari_op_209 = _fariIntSub("Int32", _fari_op_208, 1, "checked");
+  const min_waves = _fariIntAdd("Int32", _fari_op_207, _fariIntMul("Int32", _fari_op_209, 24, "checked"), "checked");
+  const _fari_op_210 = viewport_w;
+  const _fari_op_211 = _fariFloatGuard((_fari_op_210) - (_fariFloatGuard(64, "canonical", "reject")), "canonical", "reject");
+  const _fari_op_212 = _fariFloatGuard(460, "canonical", "reject");
+  const _fari_call_213 = clamp_f64(_fari_op_211, _fari_op_212, _fariFloatGuard(740, "canonical", "reject"));
+  const bw_raw = _fari_call_213;
+  const _fari_op_214 = bw_raw;
+  const bw_xp = _fariFloatGuard((_fari_op_214) + (_fariFloatGuard(0.5, "canonical", "reject")), "canonical", "reject");
+  const bw_t = _fariCastNumeric(bw_xp, "Float64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
+  const _fari_op_215 = _fariCastNumeric(bw_t, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
+  let _fari_if_216;
+  if (_fariFloatRel(">", _fari_op_215, bw_xp, "canonical")) {
+    const _fari_op_217 = bw_t;
+    _fari_if_216 = _fariIntSub("Int32", _fari_op_217, 1, "checked");
   } else {
-    _fari_if_209 = min_waves;
+    _fari_if_216 = bw_t;
   }
-  const _fari_op_210 = _fari_if_209;
-  const _fari_rec_211 = _fariBrand("record", { cols: _fari_op_206, base_w: _fari_op_207, card_w: _fari_op_210, card_h: _fariIntAdd("Int32", 90, mini_h, "checked") });
-  return _fari_rec_211;
+  const bw_rnd = _fari_if_216;
+  const _fari_op_218 = cols;
+  let _fari_if_219;
+  if (_fariEqTyped(_FARI_SCH_4, _fari_op_218, 1)) {
+    _fari_if_219 = bw_rnd;
+  } else {
+    _fari_if_219 = 480;
+  }
+  const base_w = _fari_if_219;
+  const _fari_op_220 = cols;
+  const _fari_op_221 = base_w;
+  const _fari_op_222 = base_w;
+  let _fari_if_223;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_222, min_waves) > 0)) {
+    _fari_if_223 = base_w;
+  } else {
+    _fari_if_223 = min_waves;
+  }
+  const _fari_op_224 = _fari_if_223;
+  const _fari_rec_225 = _fariBrand("record", { cols: _fari_op_220, base_w: _fari_op_221, card_w: _fari_op_224, card_h: _fariIntAdd("Int32", 90, mini_h, "checked") });
+  return _fari_rec_225;
 }
 
 function compute_metro_wave_off(distinct_count, raw_off) {
   distinct_count = _fariValidate(_FARI_SCH_4, distinct_count, "distinct_count");
   raw_off = _fariValidate(_FARI_SCH_4, raw_off, "raw_off");
-  const _fari_op_212 = distinct_count;
-  const mo0 = _fariIntSub("Int32", _fari_op_212, 32, "checked");
-  const _fari_op_213 = mo0;
-  let _fari_if_214;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_213, 0) > 0)) {
-    _fari_if_214 = mo0;
+  const _fari_op_226 = distinct_count;
+  const mo0 = _fariIntSub("Int32", _fari_op_226, 32, "checked");
+  const _fari_op_227 = mo0;
+  let _fari_if_228;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_227, 0) > 0)) {
+    _fari_if_228 = mo0;
   } else {
-    _fari_if_214 = 0;
+    _fari_if_228 = 0;
   }
-  const max_off = _fari_if_214;
-  const _fari_op_215 = raw_off;
-  let _fari_if_216;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_215, 0) < 0)) {
-    _fari_if_216 = 0;
+  const max_off = _fari_if_228;
+  const _fari_op_229 = raw_off;
+  let _fari_if_230;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_229, 0) < 0)) {
+    _fari_if_230 = 0;
   } else {
-    const _fari_op_217 = raw_off;
-    let _fari_if_218;
-    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_217, max_off) > 0)) {
-      _fari_if_218 = max_off;
+    const _fari_op_231 = raw_off;
+    let _fari_if_232;
+    if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_231, max_off) > 0)) {
+      _fari_if_232 = max_off;
     } else {
-      _fari_if_218 = raw_off;
+      _fari_if_232 = raw_off;
     }
-    _fari_if_216 = _fari_if_218;
+    _fari_if_230 = _fari_if_232;
   }
-  return _fari_if_216;
+  return _fari_if_230;
 }
 
 function compute_metro_lane_height(max_in_wave) {
   max_in_wave = _fariValidate(_FARI_SCH_4, max_in_wave, "max_in_wave");
-  const _fari_op_219 = max_in_wave;
-  let _fari_if_220;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_219, 1) > 0)) {
-    _fari_if_220 = max_in_wave;
+  const _fari_op_233 = max_in_wave;
+  let _fari_if_234;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_233, 1) > 0)) {
+    _fari_if_234 = max_in_wave;
   } else {
-    _fari_if_220 = 1;
+    _fari_if_234 = 1;
   }
-  const m = _fari_if_220;
-  const _fari_op_221 = m;
-  const _fari_op_222 = _fariIntAdd("Int32", 28, _fariIntMul("Int32", _fari_op_221, 34, "checked"), "checked");
-  const _fari_op_223 = m;
-  const _fari_op_224 = _fariIntSub("Int32", _fari_op_223, 1, "checked");
-  const h = _fariIntAdd("Int32", _fari_op_222, _fariIntMul("Int32", _fari_op_224, 8, "checked"), "checked");
-  const _fari_op_225 = h;
-  let _fari_if_226;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_225, 106) > 0)) {
-    _fari_if_226 = h;
+  const m = _fari_if_234;
+  const _fari_op_235 = m;
+  const _fari_op_236 = _fariIntAdd("Int32", 28, _fariIntMul("Int32", _fari_op_235, 34, "checked"), "checked");
+  const _fari_op_237 = m;
+  const _fari_op_238 = _fariIntSub("Int32", _fari_op_237, 1, "checked");
+  const h = _fariIntAdd("Int32", _fari_op_236, _fariIntMul("Int32", _fari_op_238, 8, "checked"), "checked");
+  const _fari_op_239 = h;
+  let _fari_if_240;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_239, 106) > 0)) {
+    _fari_if_240 = h;
   } else {
-    _fari_if_226 = 106;
+    _fari_if_240 = 106;
   }
-  return _fari_if_226;
+  return _fari_if_240;
 }
 
 function compute_canvas_portal_grid(swarm_count, viewport_w) {
   swarm_count = _fariValidate(_FARI_SCH_4, swarm_count, "swarm_count");
   viewport_w = _fariValidate(_FARI_SCH_0, viewport_w, "viewport_w");
-  const _fari_op_227 = viewport_w;
-  let _fari_if_228;
-  if (_fariFloatRel(">=", _fari_op_227, _fariFloatGuard(1200, "canonical", "reject"), "canonical")) {
-    _fari_if_228 = 3;
+  const _fari_op_241 = viewport_w;
+  let _fari_if_242;
+  if (_fariFloatRel(">=", _fari_op_241, _fariFloatGuard(1200, "canonical", "reject"), "canonical")) {
+    _fari_if_242 = 3;
   } else {
-    const _fari_op_229 = viewport_w;
-    let _fari_if_230;
-    if (_fariFloatRel(">=", _fari_op_229, _fariFloatGuard(780, "canonical", "reject"), "canonical")) {
-      _fari_if_230 = 2;
+    const _fari_op_243 = viewport_w;
+    let _fari_if_244;
+    if (_fariFloatRel(">=", _fari_op_243, _fariFloatGuard(780, "canonical", "reject"), "canonical")) {
+      _fari_if_244 = 2;
     } else {
-      _fari_if_230 = 1;
+      _fari_if_244 = 1;
     }
-    _fari_if_228 = _fari_if_230;
+    _fari_if_242 = _fari_if_244;
   }
-  const cols = _fari_if_228;
-  const _fari_op_231 = swarm_count;
-  const _fari_op_232 = _fariIntAdd("Int32", _fari_op_231, cols, "checked");
-  const _fari_op_233 = _fariIntSub("Int32", _fari_op_232, 1, "checked");
-  const r0 = _fariIntDiv("Int32", _fari_op_233, cols, "checked");
-  const _fari_op_234 = r0;
-  let _fari_if_235;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_234, 1) > 0)) {
-    _fari_if_235 = r0;
+  const cols = _fari_if_242;
+  const _fari_op_245 = swarm_count;
+  const _fari_op_246 = _fariIntAdd("Int32", _fari_op_245, cols, "checked");
+  const _fari_op_247 = _fariIntSub("Int32", _fari_op_246, 1, "checked");
+  const r0 = _fariIntDiv("Int32", _fari_op_247, cols, "checked");
+  const _fari_op_248 = r0;
+  let _fari_if_249;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_248, 1) > 0)) {
+    _fari_if_249 = r0;
   } else {
-    _fari_if_235 = 1;
+    _fari_if_249 = 1;
   }
-  const rows = _fari_if_235;
-  const _fari_op_236 = cols;
-  const _fari_op_237 = rows;
-  const _fari_op_238 = cols;
-  const _fari_op_239 = _fariIntAdd("Int32", 56, _fariIntMul("Int32", _fari_op_238, 320, "checked"), "checked");
-  const _fari_op_240 = cols;
-  const _fari_op_241 = _fariIntSub("Int32", _fari_op_240, 1, "checked");
-  const _fari_op_242 = _fariIntAdd("Int32", _fari_op_239, _fariIntMul("Int32", _fari_op_241, 36, "checked"), "checked");
-  const _fari_op_243 = rows;
-  const _fari_op_244 = _fariIntAdd("Int32", 56, _fariIntMul("Int32", _fari_op_243, 104, "checked"), "checked");
-  const _fari_op_245 = rows;
-  const _fari_op_246 = _fariIntSub("Int32", _fari_op_245, 1, "checked");
-  const _fari_rec_247 = _fariBrand("record", { cols: _fari_op_236, rows: _fari_op_237, width: _fari_op_242, height: _fariIntAdd("Int32", _fari_op_244, _fariIntMul("Int32", _fari_op_246, 28, "checked"), "checked") });
-  return _fari_rec_247;
+  const rows = _fari_if_249;
+  const _fari_op_250 = cols;
+  const _fari_op_251 = rows;
+  const _fari_op_252 = cols;
+  const _fari_op_253 = _fariIntAdd("Int32", 56, _fariIntMul("Int32", _fari_op_252, 320, "checked"), "checked");
+  const _fari_op_254 = cols;
+  const _fari_op_255 = _fariIntSub("Int32", _fari_op_254, 1, "checked");
+  const _fari_op_256 = _fariIntAdd("Int32", _fari_op_253, _fariIntMul("Int32", _fari_op_255, 36, "checked"), "checked");
+  const _fari_op_257 = rows;
+  const _fari_op_258 = _fariIntAdd("Int32", 56, _fariIntMul("Int32", _fari_op_257, 104, "checked"), "checked");
+  const _fari_op_259 = rows;
+  const _fari_op_260 = _fariIntSub("Int32", _fari_op_259, 1, "checked");
+  const _fari_rec_261 = _fariBrand("record", { cols: _fari_op_250, rows: _fari_op_251, width: _fari_op_256, height: _fariIntAdd("Int32", _fari_op_258, _fariIntMul("Int32", _fari_op_260, 28, "checked"), "checked") });
+  return _fari_rec_261;
 }
 
 function compute_cross_link_arc_coords(is_metro, lane_slot, s_left, s_right, s_top, s_bot, s_cx, s_cy, d_left, d_right, d_top, d_bot, d_cx, d_cy, s_ry, d_ry) {
@@ -3219,234 +3254,234 @@ function compute_cross_link_arc_coords(is_metro, lane_slot, s_left, s_right, s_t
   s_ry = _fariValidate(_FARI_SCH_0, s_ry, "s_ry");
   d_ry = _fariValidate(_FARI_SCH_0, d_ry, "d_ry");
   if (is_metro) {
-    const _fari_op_248 = lane_slot;
-    const _fari_op_249 = _fariIntMod("Int32", _fari_op_248, 5, "checked");
-    const bow = _fariCastNumeric(_fariIntAdd("Int32", 46, _fariIntMul("Int32", _fari_op_249, 28, "checked"), "checked"), "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
-    const _fari_op_250 = s_right;
-    let _fari_if_251;
-    if (_fariFloatRel(">", _fari_op_250, d_right, "canonical")) {
-      _fari_if_251 = s_right;
+    const _fari_op_262 = lane_slot;
+    const _fari_op_263 = _fariIntMod("Int32", _fari_op_262, 5, "checked");
+    const bow = _fariCastNumeric(_fariIntAdd("Int32", 46, _fariIntMul("Int32", _fari_op_263, 28, "checked"), "checked"), "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
+    const _fari_op_264 = s_right;
+    let _fari_if_265;
+    if (_fariFloatRel(">", _fari_op_264, d_right, "canonical")) {
+      _fari_if_265 = s_right;
     } else {
-      _fari_if_251 = d_right;
+      _fari_if_265 = d_right;
     }
-    const _fari_op_252 = _fari_if_251;
-    const max_x = _fariFloatGuard((_fari_op_252) + (bow), "canonical", "reject");
+    const _fari_op_266 = _fari_if_265;
+    const max_x = _fariFloatGuard((_fari_op_266) + (bow), "canonical", "reject");
     const x1 = s_right;
     const y1 = s_ry;
     const x2 = d_right;
     const y2 = d_ry;
-    const _fari_op_253 = x1;
-    const _fari_op_254 = y1;
-    const _fari_op_255 = x2;
-    const _fari_op_256 = y2;
-    const _fari_op_257 = max_x;
-    const _fari_op_258 = y1;
-    const _fari_op_259 = max_x;
-    const _fari_op_260 = y2;
-    const _fari_op_261 = _fariFloatGuard(0.125, "canonical", "reject");
-    const _fari_op_262 = _fariFloatGuard((_fari_op_261) * (x1), "canonical", "reject");
-    const _fari_op_263 = _fariFloatGuard(0.375, "canonical", "reject");
-    const _fari_op_264 = _fariFloatGuard((_fari_op_262) + (_fariFloatGuard((_fari_op_263) * (max_x), "canonical", "reject")), "canonical", "reject");
-    const _fari_op_265 = _fariFloatGuard(0.375, "canonical", "reject");
-    const _fari_op_266 = _fariFloatGuard((_fari_op_264) + (_fariFloatGuard((_fari_op_265) * (max_x), "canonical", "reject")), "canonical", "reject");
-    const _fari_op_267 = _fariFloatGuard(0.125, "canonical", "reject");
-    const _fari_op_268 = _fariFloatGuard((_fari_op_266) + (_fariFloatGuard((_fari_op_267) * (x2), "canonical", "reject")), "canonical", "reject");
-    const _fari_op_269 = y1;
-    const _fari_op_270 = _fariFloatGuard((_fari_op_269) + (y2), "canonical", "reject");
-    const _fari_rec_271 = _fariBrand("record", { x1: _fari_op_253, y1: _fari_op_254, x2: _fari_op_255, y2: _fari_op_256, cx1: _fari_op_257, cy1: _fari_op_258, cx2: _fari_op_259, cy2: _fari_op_260, mid_x: _fari_op_268, mid_y: _fariFloatDiv(_fari_op_270, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject") });
-    return _fari_rec_271;
+    const _fari_op_267 = x1;
+    const _fari_op_268 = y1;
+    const _fari_op_269 = x2;
+    const _fari_op_270 = y2;
+    const _fari_op_271 = max_x;
+    const _fari_op_272 = y1;
+    const _fari_op_273 = max_x;
+    const _fari_op_274 = y2;
+    const _fari_op_275 = _fariFloatGuard(0.125, "canonical", "reject");
+    const _fari_op_276 = _fariFloatGuard((_fari_op_275) * (x1), "canonical", "reject");
+    const _fari_op_277 = _fariFloatGuard(0.375, "canonical", "reject");
+    const _fari_op_278 = _fariFloatGuard((_fari_op_276) + (_fariFloatGuard((_fari_op_277) * (max_x), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_279 = _fariFloatGuard(0.375, "canonical", "reject");
+    const _fari_op_280 = _fariFloatGuard((_fari_op_278) + (_fariFloatGuard((_fari_op_279) * (max_x), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_281 = _fariFloatGuard(0.125, "canonical", "reject");
+    const _fari_op_282 = _fariFloatGuard((_fari_op_280) + (_fariFloatGuard((_fari_op_281) * (x2), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_283 = y1;
+    const _fari_op_284 = _fariFloatGuard((_fari_op_283) + (y2), "canonical", "reject");
+    const _fari_rec_285 = _fariBrand("record", { x1: _fari_op_267, y1: _fari_op_268, x2: _fari_op_269, y2: _fari_op_270, cx1: _fari_op_271, cy1: _fari_op_272, cx2: _fari_op_273, cy2: _fari_op_274, mid_x: _fari_op_282, mid_y: _fariFloatDiv(_fari_op_284, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject") });
+    return _fari_rec_285;
   }
-  const _fari_op_272 = d_cx;
-  const dx = _fariFloatGuard((_fari_op_272) - (s_cx), "canonical", "reject");
-  const _fari_op_273 = d_cy;
-  const dy = _fariFloatGuard((_fari_op_273) - (s_cy), "canonical", "reject");
-  const _fari_op_274 = dx;
-  let _fari_if_275;
-  if (_fariFloatRel("<", _fari_op_274, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-    _fari_if_275 = _fariFloatGuard(-(dx), "canonical", "reject");
+  const _fari_op_286 = d_cx;
+  const dx = _fariFloatGuard((_fari_op_286) - (s_cx), "canonical", "reject");
+  const _fari_op_287 = d_cy;
+  const dy = _fariFloatGuard((_fari_op_287) - (s_cy), "canonical", "reject");
+  const _fari_op_288 = dx;
+  let _fari_if_289;
+  if (_fariFloatRel("<", _fari_op_288, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+    _fari_if_289 = _fariFloatGuard(-(dx), "canonical", "reject");
   } else {
-    _fari_if_275 = dx;
+    _fari_if_289 = dx;
   }
-  const abs_dx = _fari_if_275;
-  const _fari_op_276 = dy;
-  let _fari_if_277;
-  if (_fariFloatRel("<", _fari_op_276, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-    _fari_if_277 = _fariFloatGuard(-(dy), "canonical", "reject");
+  const abs_dx = _fari_if_289;
+  const _fari_op_290 = dy;
+  let _fari_if_291;
+  if (_fariFloatRel("<", _fari_op_290, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+    _fari_if_291 = _fariFloatGuard(-(dy), "canonical", "reject");
   } else {
-    _fari_if_277 = dy;
+    _fari_if_291 = dy;
   }
-  const abs_dy = _fari_if_277;
-  const _fari_op_278 = lane_slot;
-  const _fari_op_279 = _fariIntMod("Int32", _fari_op_278, 2, "checked");
-  let _fari_if_280;
-  if (_fariEqTyped(_FARI_SCH_4, _fari_op_279, 0)) {
-    _fari_if_280 = _fariFloatGuard(1, "canonical", "reject");
+  const abs_dy = _fari_if_291;
+  const _fari_op_292 = lane_slot;
+  const _fari_op_293 = _fariIntMod("Int32", _fari_op_292, 2, "checked");
+  let _fari_if_294;
+  if (_fariEqTyped(_FARI_SCH_4, _fari_op_293, 0)) {
+    _fari_if_294 = _fariFloatGuard(1, "canonical", "reject");
   } else {
-    _fari_if_280 = _fariFloatGuard(-(_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
+    _fari_if_294 = _fariFloatGuard(-(_fariFloatGuard(1, "canonical", "reject")), "canonical", "reject");
   }
-  const sign = _fari_if_280;
-  const _fari_op_281 = lane_slot;
-  const half_slot = _fariCastNumeric(_fariIntDiv("Int32", _fari_op_281, 2, "checked"), "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
-  const _fari_op_282 = abs_dx;
-  if (_fariFloatRel(">=", _fari_op_282, abs_dy, "canonical")) {
-    const _fari_op_283 = dx;
-    let _fari_if_284;
-    if (_fariFloatRel(">=", _fari_op_283, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-      _fari_if_284 = s_right;
+  const sign = _fari_if_294;
+  const _fari_op_295 = lane_slot;
+  const half_slot = _fariCastNumeric(_fariIntDiv("Int32", _fari_op_295, 2, "checked"), "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
+  const _fari_op_296 = abs_dx;
+  if (_fariFloatRel(">=", _fari_op_296, abs_dy, "canonical")) {
+    const _fari_op_297 = dx;
+    let _fari_if_298;
+    if (_fariFloatRel(">=", _fari_op_297, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+      _fari_if_298 = s_right;
     } else {
-      _fari_if_284 = s_left;
+      _fari_if_298 = s_left;
     }
-    const x1_2 = _fari_if_284;
+    const x1_2 = _fari_if_298;
     const y1_2 = s_cy;
-    const _fari_op_285 = dx;
-    let _fari_if_286;
-    if (_fariFloatRel(">=", _fari_op_285, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-      _fari_if_286 = d_left;
+    const _fari_op_299 = dx;
+    let _fari_if_300;
+    if (_fariFloatRel(">=", _fari_op_299, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+      _fari_if_300 = d_left;
     } else {
-      _fari_if_286 = d_right;
+      _fari_if_300 = d_right;
     }
-    const x2_2 = _fari_if_286;
+    const x2_2 = _fari_if_300;
     const y2_2 = d_cy;
-    const _fari_op_287 = sign;
-    const _fari_op_288 = _fariFloatGuard(18, "canonical", "reject");
-    const _fari_op_289 = half_slot;
-    const spread = _fariFloatGuard((_fari_op_287) * (_fariFloatGuard((_fari_op_288) + (_fariFloatGuard((_fari_op_289) * (_fariFloatGuard(14, "canonical", "reject")), "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
-    const _fari_op_290 = x1_2;
-    const _fari_op_291 = _fariFloatGuard((_fari_op_290) + (x2_2), "canonical", "reject");
-    const mx = _fariFloatDiv(_fari_op_291, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject");
-    const _fari_op_292 = y1_2;
-    const cy1 = _fariFloatGuard((_fari_op_292) + (spread), "canonical", "reject");
-    const _fari_op_293 = y2_2;
-    const cy2 = _fariFloatGuard((_fari_op_293) + (spread), "canonical", "reject");
-    const _fari_op_294 = x1_2;
-    const _fari_op_295 = y1_2;
-    const _fari_op_296 = x2_2;
-    const _fari_op_297 = y2_2;
-    const _fari_op_298 = mx;
-    const _fari_op_299 = cy1;
-    const _fari_op_300 = mx;
-    const _fari_op_301 = cy2;
-    const _fari_op_302 = _fariFloatGuard(0.125, "canonical", "reject");
-    const _fari_op_303 = _fariFloatGuard((_fari_op_302) * (x1_2), "canonical", "reject");
-    const _fari_op_304 = _fariFloatGuard(0.375, "canonical", "reject");
-    const _fari_op_305 = _fariFloatGuard((_fari_op_303) + (_fariFloatGuard((_fari_op_304) * (mx), "canonical", "reject")), "canonical", "reject");
-    const _fari_op_306 = _fariFloatGuard(0.375, "canonical", "reject");
-    const _fari_op_307 = _fariFloatGuard((_fari_op_305) + (_fariFloatGuard((_fari_op_306) * (mx), "canonical", "reject")), "canonical", "reject");
-    const _fari_op_308 = _fariFloatGuard(0.125, "canonical", "reject");
-    const _fari_op_309 = _fariFloatGuard((_fari_op_307) + (_fariFloatGuard((_fari_op_308) * (x2_2), "canonical", "reject")), "canonical", "reject");
-    const _fari_op_310 = _fariFloatGuard(0.125, "canonical", "reject");
-    const _fari_op_311 = _fariFloatGuard((_fari_op_310) * (y1_2), "canonical", "reject");
-    const _fari_op_312 = _fariFloatGuard(0.375, "canonical", "reject");
-    const _fari_op_313 = _fariFloatGuard((_fari_op_311) + (_fariFloatGuard((_fari_op_312) * (cy1), "canonical", "reject")), "canonical", "reject");
-    const _fari_op_314 = _fariFloatGuard(0.375, "canonical", "reject");
-    const _fari_op_315 = _fariFloatGuard((_fari_op_313) + (_fariFloatGuard((_fari_op_314) * (cy2), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_301 = sign;
+    const _fari_op_302 = _fariFloatGuard(18, "canonical", "reject");
+    const _fari_op_303 = half_slot;
+    const spread = _fariFloatGuard((_fari_op_301) * (_fariFloatGuard((_fari_op_302) + (_fariFloatGuard((_fari_op_303) * (_fariFloatGuard(14, "canonical", "reject")), "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_304 = x1_2;
+    const _fari_op_305 = _fariFloatGuard((_fari_op_304) + (x2_2), "canonical", "reject");
+    const mx = _fariFloatDiv(_fari_op_305, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject");
+    const _fari_op_306 = y1_2;
+    const cy1 = _fariFloatGuard((_fari_op_306) + (spread), "canonical", "reject");
+    const _fari_op_307 = y2_2;
+    const cy2 = _fariFloatGuard((_fari_op_307) + (spread), "canonical", "reject");
+    const _fari_op_308 = x1_2;
+    const _fari_op_309 = y1_2;
+    const _fari_op_310 = x2_2;
+    const _fari_op_311 = y2_2;
+    const _fari_op_312 = mx;
+    const _fari_op_313 = cy1;
+    const _fari_op_314 = mx;
+    const _fari_op_315 = cy2;
     const _fari_op_316 = _fariFloatGuard(0.125, "canonical", "reject");
-    const _fari_rec_317 = _fariBrand("record", { x1: _fari_op_294, y1: _fari_op_295, x2: _fari_op_296, y2: _fari_op_297, cx1: _fari_op_298, cy1: _fari_op_299, cx2: _fari_op_300, cy2: _fari_op_301, mid_x: _fari_op_309, mid_y: _fariFloatGuard((_fari_op_315) + (_fariFloatGuard((_fari_op_316) * (y2_2), "canonical", "reject")), "canonical", "reject") });
-    return _fari_rec_317;
+    const _fari_op_317 = _fariFloatGuard((_fari_op_316) * (x1_2), "canonical", "reject");
+    const _fari_op_318 = _fariFloatGuard(0.375, "canonical", "reject");
+    const _fari_op_319 = _fariFloatGuard((_fari_op_317) + (_fariFloatGuard((_fari_op_318) * (mx), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_320 = _fariFloatGuard(0.375, "canonical", "reject");
+    const _fari_op_321 = _fariFloatGuard((_fari_op_319) + (_fariFloatGuard((_fari_op_320) * (mx), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_322 = _fariFloatGuard(0.125, "canonical", "reject");
+    const _fari_op_323 = _fariFloatGuard((_fari_op_321) + (_fariFloatGuard((_fari_op_322) * (x2_2), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_324 = _fariFloatGuard(0.125, "canonical", "reject");
+    const _fari_op_325 = _fariFloatGuard((_fari_op_324) * (y1_2), "canonical", "reject");
+    const _fari_op_326 = _fariFloatGuard(0.375, "canonical", "reject");
+    const _fari_op_327 = _fariFloatGuard((_fari_op_325) + (_fariFloatGuard((_fari_op_326) * (cy1), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_328 = _fariFloatGuard(0.375, "canonical", "reject");
+    const _fari_op_329 = _fariFloatGuard((_fari_op_327) + (_fariFloatGuard((_fari_op_328) * (cy2), "canonical", "reject")), "canonical", "reject");
+    const _fari_op_330 = _fariFloatGuard(0.125, "canonical", "reject");
+    const _fari_rec_331 = _fariBrand("record", { x1: _fari_op_308, y1: _fari_op_309, x2: _fari_op_310, y2: _fari_op_311, cx1: _fari_op_312, cy1: _fari_op_313, cx2: _fari_op_314, cy2: _fari_op_315, mid_x: _fari_op_323, mid_y: _fariFloatGuard((_fari_op_329) + (_fariFloatGuard((_fari_op_330) * (y2_2), "canonical", "reject")), "canonical", "reject") });
+    return _fari_rec_331;
   }
   const x1_3 = s_cx;
-  const _fari_op_318 = dy;
-  let _fari_if_319;
-  if (_fariFloatRel(">=", _fari_op_318, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-    _fari_if_319 = s_bot;
+  const _fari_op_332 = dy;
+  let _fari_if_333;
+  if (_fariFloatRel(">=", _fari_op_332, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+    _fari_if_333 = s_bot;
   } else {
-    _fari_if_319 = s_top;
+    _fari_if_333 = s_top;
   }
-  const y1_3 = _fari_if_319;
+  const y1_3 = _fari_if_333;
   const x2_3 = d_cx;
-  const _fari_op_320 = dy;
-  let _fari_if_321;
-  if (_fariFloatRel(">=", _fari_op_320, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
-    _fari_if_321 = d_top;
+  const _fari_op_334 = dy;
+  let _fari_if_335;
+  if (_fariFloatRel(">=", _fari_op_334, _fariFloatGuard(0, "canonical", "reject"), "canonical")) {
+    _fari_if_335 = d_top;
   } else {
-    _fari_if_321 = d_bot;
+    _fari_if_335 = d_bot;
   }
-  const y2_3 = _fari_if_321;
-  const _fari_op_322 = sign;
-  const _fari_op_323 = _fariFloatGuard(24, "canonical", "reject");
-  const _fari_op_324 = half_slot;
-  const spread_2 = _fariFloatGuard((_fari_op_322) * (_fariFloatGuard((_fari_op_323) + (_fariFloatGuard((_fari_op_324) * (_fariFloatGuard(16, "canonical", "reject")), "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
-  const _fari_op_325 = y1_3;
-  const _fari_op_326 = _fariFloatGuard((_fari_op_325) + (y2_3), "canonical", "reject");
-  const my = _fariFloatDiv(_fari_op_326, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject");
-  const _fari_op_327 = x1_3;
-  const cx1 = _fariFloatGuard((_fari_op_327) + (spread_2), "canonical", "reject");
-  const _fari_op_328 = x2_3;
-  const cx2 = _fariFloatGuard((_fari_op_328) + (spread_2), "canonical", "reject");
-  const _fari_op_329 = x1_3;
-  const _fari_op_330 = y1_3;
-  const _fari_op_331 = x2_3;
-  const _fari_op_332 = y2_3;
-  const _fari_op_333 = cx1;
-  const _fari_op_334 = my;
-  const _fari_op_335 = cx2;
-  const _fari_op_336 = my;
-  const _fari_op_337 = _fariFloatGuard(0.125, "canonical", "reject");
-  const _fari_op_338 = _fariFloatGuard((_fari_op_337) * (x1_3), "canonical", "reject");
-  const _fari_op_339 = _fariFloatGuard(0.375, "canonical", "reject");
-  const _fari_op_340 = _fariFloatGuard((_fari_op_338) + (_fariFloatGuard((_fari_op_339) * (cx1), "canonical", "reject")), "canonical", "reject");
-  const _fari_op_341 = _fariFloatGuard(0.375, "canonical", "reject");
-  const _fari_op_342 = _fariFloatGuard((_fari_op_340) + (_fariFloatGuard((_fari_op_341) * (cx2), "canonical", "reject")), "canonical", "reject");
-  const _fari_op_343 = _fariFloatGuard(0.125, "canonical", "reject");
-  const _fari_op_344 = _fariFloatGuard((_fari_op_342) + (_fariFloatGuard((_fari_op_343) * (x2_3), "canonical", "reject")), "canonical", "reject");
-  const _fari_op_345 = _fariFloatGuard(0.125, "canonical", "reject");
-  const _fari_op_346 = _fariFloatGuard((_fari_op_345) * (y1_3), "canonical", "reject");
-  const _fari_op_347 = _fariFloatGuard(0.375, "canonical", "reject");
-  const _fari_op_348 = _fariFloatGuard((_fari_op_346) + (_fariFloatGuard((_fari_op_347) * (my), "canonical", "reject")), "canonical", "reject");
-  const _fari_op_349 = _fariFloatGuard(0.375, "canonical", "reject");
-  const _fari_op_350 = _fariFloatGuard((_fari_op_348) + (_fariFloatGuard((_fari_op_349) * (my), "canonical", "reject")), "canonical", "reject");
+  const y2_3 = _fari_if_335;
+  const _fari_op_336 = sign;
+  const _fari_op_337 = _fariFloatGuard(24, "canonical", "reject");
+  const _fari_op_338 = half_slot;
+  const spread_2 = _fariFloatGuard((_fari_op_336) * (_fariFloatGuard((_fari_op_337) + (_fariFloatGuard((_fari_op_338) * (_fariFloatGuard(16, "canonical", "reject")), "canonical", "reject")), "canonical", "reject")), "canonical", "reject");
+  const _fari_op_339 = y1_3;
+  const _fari_op_340 = _fariFloatGuard((_fari_op_339) + (y2_3), "canonical", "reject");
+  const my = _fariFloatDiv(_fari_op_340, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject");
+  const _fari_op_341 = x1_3;
+  const cx1 = _fariFloatGuard((_fari_op_341) + (spread_2), "canonical", "reject");
+  const _fari_op_342 = x2_3;
+  const cx2 = _fariFloatGuard((_fari_op_342) + (spread_2), "canonical", "reject");
+  const _fari_op_343 = x1_3;
+  const _fari_op_344 = y1_3;
+  const _fari_op_345 = x2_3;
+  const _fari_op_346 = y2_3;
+  const _fari_op_347 = cx1;
+  const _fari_op_348 = my;
+  const _fari_op_349 = cx2;
+  const _fari_op_350 = my;
   const _fari_op_351 = _fariFloatGuard(0.125, "canonical", "reject");
-  const _fari_rec_352 = _fariBrand("record", { x1: _fari_op_329, y1: _fari_op_330, x2: _fari_op_331, y2: _fari_op_332, cx1: _fari_op_333, cy1: _fari_op_334, cx2: _fari_op_335, cy2: _fari_op_336, mid_x: _fari_op_344, mid_y: _fariFloatGuard((_fari_op_350) + (_fariFloatGuard((_fari_op_351) * (y2_3), "canonical", "reject")), "canonical", "reject") });
-  return _fari_rec_352;
+  const _fari_op_352 = _fariFloatGuard((_fari_op_351) * (x1_3), "canonical", "reject");
+  const _fari_op_353 = _fariFloatGuard(0.375, "canonical", "reject");
+  const _fari_op_354 = _fariFloatGuard((_fari_op_352) + (_fariFloatGuard((_fari_op_353) * (cx1), "canonical", "reject")), "canonical", "reject");
+  const _fari_op_355 = _fariFloatGuard(0.375, "canonical", "reject");
+  const _fari_op_356 = _fariFloatGuard((_fari_op_354) + (_fariFloatGuard((_fari_op_355) * (cx2), "canonical", "reject")), "canonical", "reject");
+  const _fari_op_357 = _fariFloatGuard(0.125, "canonical", "reject");
+  const _fari_op_358 = _fariFloatGuard((_fari_op_356) + (_fariFloatGuard((_fari_op_357) * (x2_3), "canonical", "reject")), "canonical", "reject");
+  const _fari_op_359 = _fariFloatGuard(0.125, "canonical", "reject");
+  const _fari_op_360 = _fariFloatGuard((_fari_op_359) * (y1_3), "canonical", "reject");
+  const _fari_op_361 = _fariFloatGuard(0.375, "canonical", "reject");
+  const _fari_op_362 = _fariFloatGuard((_fari_op_360) + (_fariFloatGuard((_fari_op_361) * (my), "canonical", "reject")), "canonical", "reject");
+  const _fari_op_363 = _fariFloatGuard(0.375, "canonical", "reject");
+  const _fari_op_364 = _fariFloatGuard((_fari_op_362) + (_fariFloatGuard((_fari_op_363) * (my), "canonical", "reject")), "canonical", "reject");
+  const _fari_op_365 = _fariFloatGuard(0.125, "canonical", "reject");
+  const _fari_rec_366 = _fariBrand("record", { x1: _fari_op_343, y1: _fari_op_344, x2: _fari_op_345, y2: _fari_op_346, cx1: _fari_op_347, cy1: _fari_op_348, cx2: _fari_op_349, cy2: _fari_op_350, mid_x: _fari_op_358, mid_y: _fariFloatGuard((_fari_op_364) + (_fariFloatGuard((_fari_op_365) * (y2_3), "canonical", "reject")), "canonical", "reject") });
+  return _fari_rec_366;
 }
 
 function compute_portal_text_metrics(w) {
   w = _fariValidate(_FARI_SCH_0, w, "w");
-  const _fari_op_353 = w;
-  const _fari_op_354 = _fariFloatGuard((_fari_op_353) - (_fariFloatGuard(178, "canonical", "reject")), "canonical", "reject");
-  const t_raw = _fariCastNumeric(_fariFloatDiv(_fari_op_354, _fariFloatGuard(8.2, "canonical", "reject"), "canonical", "reject"), "Float64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
-  const _fari_op_355 = _fariCastNumeric(t_raw, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
-  const _fari_op_356 = w;
-  const _fari_op_357 = _fariFloatGuard((_fari_op_356) - (_fariFloatGuard(178, "canonical", "reject")), "canonical", "reject");
-  let _fari_if_358;
-  if (_fariFloatRel(">", _fari_op_355, _fariFloatDiv(_fari_op_357, _fariFloatGuard(8.2, "canonical", "reject"), "canonical", "reject"), "canonical")) {
-    const _fari_op_359 = t_raw;
-    _fari_if_358 = _fariIntSub("Int32", _fari_op_359, 1, "checked");
+  const _fari_op_367 = w;
+  const _fari_op_368 = _fariFloatGuard((_fari_op_367) - (_fariFloatGuard(178, "canonical", "reject")), "canonical", "reject");
+  const t_raw = _fariCastNumeric(_fariFloatDiv(_fari_op_368, _fariFloatGuard(8.2, "canonical", "reject"), "canonical", "reject"), "Float64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
+  const _fari_op_369 = _fariCastNumeric(t_raw, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
+  const _fari_op_370 = w;
+  const _fari_op_371 = _fariFloatGuard((_fari_op_370) - (_fariFloatGuard(178, "canonical", "reject")), "canonical", "reject");
+  let _fari_if_372;
+  if (_fariFloatRel(">", _fari_op_369, _fariFloatDiv(_fari_op_371, _fariFloatGuard(8.2, "canonical", "reject"), "canonical", "reject"), "canonical")) {
+    const _fari_op_373 = t_raw;
+    _fari_if_372 = _fariIntSub("Int32", _fari_op_373, 1, "checked");
   } else {
-    _fari_if_358 = t_raw;
+    _fari_if_372 = t_raw;
   }
-  const t0 = _fari_if_358;
-  const _fari_op_360 = w;
-  const _fari_op_361 = _fariFloatGuard((_fari_op_360) - (_fariFloatGuard(176, "canonical", "reject")), "canonical", "reject");
-  const m_raw = _fariCastNumeric(_fariFloatDiv(_fari_op_361, _fariFloatGuard(6.8, "canonical", "reject"), "canonical", "reject"), "Float64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
-  const _fari_op_362 = _fariCastNumeric(m_raw, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
-  const _fari_op_363 = w;
-  const _fari_op_364 = _fariFloatGuard((_fari_op_363) - (_fariFloatGuard(176, "canonical", "reject")), "canonical", "reject");
-  let _fari_if_365;
-  if (_fariFloatRel(">", _fari_op_362, _fariFloatDiv(_fari_op_364, _fariFloatGuard(6.8, "canonical", "reject"), "canonical", "reject"), "canonical")) {
-    const _fari_op_366 = m_raw;
-    _fari_if_365 = _fariIntSub("Int32", _fari_op_366, 1, "checked");
+  const t0 = _fari_if_372;
+  const _fari_op_374 = w;
+  const _fari_op_375 = _fariFloatGuard((_fari_op_374) - (_fariFloatGuard(176, "canonical", "reject")), "canonical", "reject");
+  const m_raw = _fariCastNumeric(_fariFloatDiv(_fari_op_375, _fariFloatGuard(6.8, "canonical", "reject"), "canonical", "reject"), "Float64", "Int32", 0, 0, "half_even", "checked", "reject", "reject");
+  const _fari_op_376 = _fariCastNumeric(m_raw, "Int32", "Float64", 0, 0, "half_even", "checked", "canonical", "reject");
+  const _fari_op_377 = w;
+  const _fari_op_378 = _fariFloatGuard((_fari_op_377) - (_fariFloatGuard(176, "canonical", "reject")), "canonical", "reject");
+  let _fari_if_379;
+  if (_fariFloatRel(">", _fari_op_376, _fariFloatDiv(_fari_op_378, _fariFloatGuard(6.8, "canonical", "reject"), "canonical", "reject"), "canonical")) {
+    const _fari_op_380 = m_raw;
+    _fari_if_379 = _fariIntSub("Int32", _fari_op_380, 1, "checked");
   } else {
-    _fari_if_365 = m_raw;
+    _fari_if_379 = m_raw;
   }
-  const m0 = _fari_if_365;
-  const _fari_op_367 = t0;
-  let _fari_if_368;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_367, 16) > 0)) {
-    _fari_if_368 = t0;
+  const m0 = _fari_if_379;
+  const _fari_op_381 = t0;
+  let _fari_if_382;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_381, 16) > 0)) {
+    _fari_if_382 = t0;
   } else {
-    _fari_if_368 = 16;
+    _fari_if_382 = 16;
   }
-  const _fari_op_369 = _fari_if_368;
-  const _fari_op_370 = m0;
-  let _fari_if_371;
-  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_370, 24) > 0)) {
-    _fari_if_371 = m0;
+  const _fari_op_383 = _fari_if_382;
+  const _fari_op_384 = m0;
+  let _fari_if_385;
+  if ((_fariCmpTyped(_FARI_SCH_4, _fari_op_384, 24) > 0)) {
+    _fari_if_385 = m0;
   } else {
-    _fari_if_371 = 24;
+    _fari_if_385 = 24;
   }
-  const _fari_rec_372 = _fariBrand("record", { title_limit: _fari_op_369, meta_limit: _fari_if_371 });
-  return _fari_rec_372;
+  const _fari_rec_386 = _fariBrand("record", { title_limit: _fari_op_383, meta_limit: _fari_if_385 });
+  return _fari_rec_386;
 }
 
 function compute_fit_view(cw_in, ch_in, rw, rh) {
@@ -3454,77 +3489,77 @@ function compute_fit_view(cw_in, ch_in, rw, rh) {
   ch_in = _fariValidate(_FARI_SCH_0, ch_in, "ch_in");
   rw = _fariValidate(_FARI_SCH_0, rw, "rw");
   rh = _fariValidate(_FARI_SCH_0, rh, "rh");
-  const _fari_op_373 = cw_in;
-  let _fari_if_374;
-  if (_fariFloatRel(">", _fari_op_373, _fariFloatGuard(320, "canonical", "reject"), "canonical")) {
-    _fari_if_374 = cw_in;
-  } else {
-    _fari_if_374 = _fariFloatGuard(320, "canonical", "reject");
-  }
-  const cw = _fari_if_374;
-  const _fari_op_375 = ch_in;
-  let _fari_if_376;
-  if (_fariFloatRel(">", _fari_op_375, _fariFloatGuard(200, "canonical", "reject"), "canonical")) {
-    _fari_if_376 = ch_in;
-  } else {
-    _fari_if_376 = _fariFloatGuard(200, "canonical", "reject");
-  }
-  const ch = _fari_if_376;
-  const _fari_op_377 = rw;
-  const _fari_op_378 = _fariFloatGuard((_fari_op_377) - (_fariFloatGuard(36, "canonical", "reject")), "canonical", "reject");
-  let _fari_if_379;
-  if (_fariFloatRel(">", _fari_op_378, _fariFloatGuard(240, "canonical", "reject"), "canonical")) {
-    const _fari_op_380 = rw;
-    _fari_if_379 = _fariFloatGuard((_fari_op_380) - (_fariFloatGuard(36, "canonical", "reject")), "canonical", "reject");
-  } else {
-    _fari_if_379 = _fariFloatGuard(240, "canonical", "reject");
-  }
-  const avail_w = _fari_if_379;
-  const _fari_op_381 = rh;
-  const _fari_op_382 = _fariFloatGuard((_fari_op_381) - (_fariFloatGuard(84, "canonical", "reject")), "canonical", "reject");
-  let _fari_if_383;
-  if (_fariFloatRel(">", _fari_op_382, _fariFloatGuard(180, "canonical", "reject"), "canonical")) {
-    const _fari_op_384 = rh;
-    _fari_if_383 = _fariFloatGuard((_fari_op_384) - (_fariFloatGuard(84, "canonical", "reject")), "canonical", "reject");
-  } else {
-    _fari_if_383 = _fariFloatGuard(180, "canonical", "reject");
-  }
-  const avail_h = _fari_if_383;
-  const _fari_op_385 = avail_w;
-  const r_w = _fariFloatDiv(_fari_op_385, cw, "canonical", "reject");
-  const _fari_op_386 = avail_h;
-  const r_h = _fariFloatDiv(_fari_op_386, ch, "canonical", "reject");
-  const _fari_op_387 = r_w;
+  const _fari_op_387 = cw_in;
   let _fari_if_388;
-  if (_fariFloatRel("<", _fari_op_387, r_h, "canonical")) {
-    _fari_if_388 = r_w;
+  if (_fariFloatRel(">", _fari_op_387, _fariFloatGuard(320, "canonical", "reject"), "canonical")) {
+    _fari_if_388 = cw_in;
   } else {
-    _fari_if_388 = r_h;
+    _fari_if_388 = _fariFloatGuard(320, "canonical", "reject");
   }
-  const _fari_op_389 = _fari_if_388;
-  const _fari_op_390 = _fariFloatGuard(0.35, "canonical", "reject");
-  const _fari_call_391 = clamp_f64(_fari_op_389, _fari_op_390, _fariFloatGuard(1.15, "canonical", "reject"));
-  const fit_scale = _fari_call_391;
-  const _fari_op_392 = rw;
-  const _fari_op_393 = cw;
-  const _fari_op_394 = _fariFloatGuard((_fari_op_392) - (_fariFloatGuard((_fari_op_393) * (fit_scale), "canonical", "reject")), "canonical", "reject");
-  const tx = _fariFloatDiv(_fari_op_394, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject");
+  const cw = _fari_if_388;
+  const _fari_op_389 = ch_in;
+  let _fari_if_390;
+  if (_fariFloatRel(">", _fari_op_389, _fariFloatGuard(200, "canonical", "reject"), "canonical")) {
+    _fari_if_390 = ch_in;
+  } else {
+    _fari_if_390 = _fariFloatGuard(200, "canonical", "reject");
+  }
+  const ch = _fari_if_390;
+  const _fari_op_391 = rw;
+  const _fari_op_392 = _fariFloatGuard((_fari_op_391) - (_fariFloatGuard(36, "canonical", "reject")), "canonical", "reject");
+  let _fari_if_393;
+  if (_fariFloatRel(">", _fari_op_392, _fariFloatGuard(240, "canonical", "reject"), "canonical")) {
+    const _fari_op_394 = rw;
+    _fari_if_393 = _fariFloatGuard((_fari_op_394) - (_fariFloatGuard(36, "canonical", "reject")), "canonical", "reject");
+  } else {
+    _fari_if_393 = _fariFloatGuard(240, "canonical", "reject");
+  }
+  const avail_w = _fari_if_393;
   const _fari_op_395 = rh;
-  const _fari_op_396 = _fariFloatGuard((_fari_op_395) - (_fariFloatGuard(54, "canonical", "reject")), "canonical", "reject");
-  const _fari_op_397 = ch;
-  const _fari_op_398 = _fariFloatGuard((_fari_op_396) - (_fariFloatGuard((_fari_op_397) * (fit_scale), "canonical", "reject")), "canonical", "reject");
-  const ty_raw = _fariFloatDiv(_fari_op_398, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject");
-  const _fari_op_399 = fit_scale;
-  const _fari_op_400 = tx;
-  const _fari_op_401 = ty_raw;
-  let _fari_if_402;
-  if (_fariFloatRel(">", _fari_op_401, _fariFloatGuard(14, "canonical", "reject"), "canonical")) {
-    _fari_if_402 = ty_raw;
+  const _fari_op_396 = _fariFloatGuard((_fari_op_395) - (_fariFloatGuard(84, "canonical", "reject")), "canonical", "reject");
+  let _fari_if_397;
+  if (_fariFloatRel(">", _fari_op_396, _fariFloatGuard(180, "canonical", "reject"), "canonical")) {
+    const _fari_op_398 = rh;
+    _fari_if_397 = _fariFloatGuard((_fari_op_398) - (_fariFloatGuard(84, "canonical", "reject")), "canonical", "reject");
   } else {
-    _fari_if_402 = _fariFloatGuard(14, "canonical", "reject");
+    _fari_if_397 = _fariFloatGuard(180, "canonical", "reject");
   }
-  const _fari_rec_403 = _fariBrand("record", { fit_scale: _fari_op_399, tx: _fari_op_400, ty: _fari_if_402 });
-  return _fari_rec_403;
+  const avail_h = _fari_if_397;
+  const _fari_op_399 = avail_w;
+  const r_w = _fariFloatDiv(_fari_op_399, cw, "canonical", "reject");
+  const _fari_op_400 = avail_h;
+  const r_h = _fariFloatDiv(_fari_op_400, ch, "canonical", "reject");
+  const _fari_op_401 = r_w;
+  let _fari_if_402;
+  if (_fariFloatRel("<", _fari_op_401, r_h, "canonical")) {
+    _fari_if_402 = r_w;
+  } else {
+    _fari_if_402 = r_h;
+  }
+  const _fari_op_403 = _fari_if_402;
+  const _fari_op_404 = _fariFloatGuard(0.35, "canonical", "reject");
+  const _fari_call_405 = clamp_f64(_fari_op_403, _fari_op_404, _fariFloatGuard(1.15, "canonical", "reject"));
+  const fit_scale = _fari_call_405;
+  const _fari_op_406 = rw;
+  const _fari_op_407 = cw;
+  const _fari_op_408 = _fariFloatGuard((_fari_op_406) - (_fariFloatGuard((_fari_op_407) * (fit_scale), "canonical", "reject")), "canonical", "reject");
+  const tx = _fariFloatDiv(_fari_op_408, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject");
+  const _fari_op_409 = rh;
+  const _fari_op_410 = _fariFloatGuard((_fari_op_409) - (_fariFloatGuard(54, "canonical", "reject")), "canonical", "reject");
+  const _fari_op_411 = ch;
+  const _fari_op_412 = _fariFloatGuard((_fari_op_410) - (_fariFloatGuard((_fari_op_411) * (fit_scale), "canonical", "reject")), "canonical", "reject");
+  const ty_raw = _fariFloatDiv(_fari_op_412, _fariFloatGuard(2, "canonical", "reject"), "canonical", "reject");
+  const _fari_op_413 = fit_scale;
+  const _fari_op_414 = tx;
+  const _fari_op_415 = ty_raw;
+  let _fari_if_416;
+  if (_fariFloatRel(">", _fari_op_415, _fariFloatGuard(14, "canonical", "reject"), "canonical")) {
+    _fari_if_416 = ty_raw;
+  } else {
+    _fari_if_416 = _fariFloatGuard(14, "canonical", "reject");
+  }
+  const _fari_rec_417 = _fariBrand("record", { fit_scale: _fari_op_413, tx: _fari_op_414, ty: _fari_if_416 });
+  return _fari_rec_417;
 }
 
 globalScope["__nectereWorkspaceGraphPolicy"] = Object.freeze({
@@ -3742,18 +3777,21 @@ globalScope["__nectereWorkspaceGraphPolicy"] = Object.freeze({
   }
 
   const CROWN_ORDER = [
-    { key: 'done', color: '#34d399' },
-    { key: 'active', color: '#60a5fa' },
-    { key: 'waiting', color: '#fbbf24' },
-    { key: 'waiting_hold', color: '#eab308' },
-    { key: 'blocked', color: '#f59e0b' },
-    { key: 'failed', color: '#f87171' },
+    { key: 'done', color: '#42ffc0' },
+    { key: 'active', color: '#c097ff' },
+    { key: 'recovering', color: '#31f6e1' },
+    { key: 'review', color: '#ffcf4b' },
+    { key: 'needs_input', color: '#ff9551' },
+    { key: 'waiting', color: '#a3afc7' },
+    { key: 'waiting_hold', color: '#aab8d6' },
+    { key: 'blocked', color: '#ff9c42' },
+    { key: 'failed', color: '#ff536d' },
     { key: 'pending', color: 'rgba(148, 163, 184, 0.34)' },
   ];
 
   function computeCrownCounts(swarm) {
     const nodes = swarm.nodes || [];
-    const counts = { done: 0, active: 0, waiting: 0, waiting_hold: 0, blocked: 0, failed: 0, pending: 0 };
+    const counts = { done: 0, active: 0, recovering: 0, review: 0, needs_input: 0, waiting: 0, waiting_hold: 0, blocked: 0, failed: 0, pending: 0 };
     if (nodes.length > 0) {
       for (const n of nodes) {
         const st = resolveStatusStyle(n.status).key;
@@ -3768,7 +3806,7 @@ globalScope["__nectereWorkspaceGraphPolicy"] = Object.freeze({
 
   function renderCrownSlices(segWrap, x, y, width, height, swarm) {
     const counts = computeCrownCounts(swarm);
-    const total = counts.done + counts.active + counts.waiting + counts.waiting_hold + counts.blocked + counts.failed + counts.pending;
+    const total = counts.done + counts.active + counts.recovering + counts.review + counts.needs_input + counts.waiting + counts.waiting_hold + counts.blocked + counts.failed + counts.pending;
     clearChildren(segWrap);
     if (total <= 0) return;
     let cursor = x;
@@ -4052,10 +4090,10 @@ globalScope["__nectereWorkspaceGraphPolicy"] = Object.freeze({
       for (const n of swarm.nodes) {
         const k = resolveStatusStyle(n.status).key;
         if (k === 'done') counts.done += 1;
-        else if (k === 'active') counts.active += 1;
-        else if (k === 'blocked') counts.blocked += 1;
+        else if (k === 'active' || k === 'recovering') counts.active += 1;
+        else if (k === 'blocked' || k === 'needs_input') counts.blocked += 1;
         else if (k === 'failed') counts.failed += 1;
-        else if (k === 'waiting' || k === 'waiting_hold') counts.waiting += 1;
+        else if (k === 'waiting' || k === 'review' || k === 'waiting_hold') counts.waiting += 1;
         else counts.pending += 1;
       }
       const headLine = `${swarm.nodes.length} tasks · ${waveCount} wave${waveCount === 1 ? '' : 's'} · Open ↗ for full DAG`;
@@ -4085,10 +4123,10 @@ globalScope["__nectereWorkspaceGraphPolicy"] = Object.freeze({
           const sk = resolveStatusStyle(n.status).key;
           if (sk === 'done') wDone += 1;
           else if (sk === 'failed') wFailed += 1;
-          else if (sk === 'blocked') wBlocked += 1;
-          else if (sk === 'active') wActive += 1;
+          else if (sk === 'blocked' || sk === 'needs_input') wBlocked += 1;
+          else if (sk === 'active' || sk === 'recovering') wActive += 1;
         }
-        const stColor = wFailed ? '#f87171' : (wBlocked ? '#f59e0b' : (wActive ? '#60a5fa' : (wDone === wNodes.length ? '#34d399' : '#94a3b8')));
+        const stColor = wFailed ? '#ff536d' : (wBlocked ? '#ff9c42' : (wActive ? '#c097ff' : (wDone === wNodes.length ? '#42ffc0' : '#a3afc7')));
         g.appendChild(svgNode('rect', {
           x: px,
           y: py,
@@ -4550,9 +4588,9 @@ globalScope["__nectereWorkspaceGraphPolicy"] = Object.freeze({
       lineage: `${uid}-arrow-lineage`,
     };
     const specs = [
-      { id: markerIds.bus, color: '#38bdf8' },
-      { id: markerIds.overlap, color: '#f59e0b' },
-      { id: markerIds.lineage, color: '#a78bfa' },
+      { id: markerIds.bus, color: '#7cc7ff' },
+      { id: markerIds.overlap, color: '#ff9c42' },
+      { id: markerIds.lineage, color: '#df95ff' },
     ];
     const defs = svgNode('defs');
     for (const sp of specs) {

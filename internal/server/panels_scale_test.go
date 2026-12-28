@@ -1068,7 +1068,7 @@ func TestPanels_Opt6PanelsChromeCssPerf_JSRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read index.html: %v", err)
 	}
-	if !strings.Contains(string(idxBytes), `class="glyph tone-info is-spinning"`) {
+	if !strings.Contains(string(idxBytes), `class="glyph tone-active is-spinning"`) {
 		t.Fatalf("index.html #swarm-loading spinner must rotate outer svg.glyph.is-spinning")
 	}
 

@@ -594,7 +594,7 @@
       const isWorking = m.state === 'working';
       const isKilled = m.state === 'killed';
       setHeadChrome(isKilled ? 'stripe-muted' : isWorking ? 'stripe-active' : 'stripe-muted',
-        isWorking ? 'pill-info' : m.role === 'verifier' ? 'pill-ok' : '',
+        isWorking ? 'pill-active' : m.role === 'verifier' ? 'pill-ok' : '',
         formatStatusLabel(m.state || 'waiting'), [
           `<span>${esc(sentenceCase(m.role || 'worker'))}</span>`,
           m.model_label && `<span>${esc(shortModelLabel(m.model_label))}</span>`,
@@ -1302,16 +1302,16 @@
       const mDisp = shortModelLabel(curM);
       const mTok = usageIdx.byMember.get(m.name) || 0;
       const stripeCls = !isAlive ? 'stripe-muted'
-        : hasAttn ? 'stripe-warn'
+        : hasAttn ? 'stripe-input'
         : m.state === 'working' ? 'stripe-active'
         : m.role === 'verifier' ? 'stripe-ok'
         : (isCoord && sw.status === 'active') ? 'stripe-active'
         : 'stripe-muted';
       const statePill = !isAlive ? pill('', 'Removed')
-        : hasAttn ? pill('pill-warn', 'Needs input')
-        : m.state === 'working' ? pill('pill-info', 'Working')
+        : hasAttn ? pill('pill-input', 'Needs input')
+        : m.state === 'working' ? pill('pill-active', 'Working')
         : m.role === 'verifier' ? pill('pill-ok', 'Verifier · Idle')
-        : isCoord ? pill(sw.status === 'active' ? 'pill-info' : '', 'Coordinator')
+        : isCoord ? pill(sw.status === 'active' ? 'pill-active' : '', 'Coordinator')
         : pill('', 'Parked');
       const fbBadge = m.fallback_from_3p
         ? pill('pill-warn', '3P→G', `Fallback from ${m.original_model || '3P'} to Google (${curM}) due to 3P quota exhaustion`) : '';

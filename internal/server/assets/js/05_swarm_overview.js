@@ -161,7 +161,9 @@
   }
 
   const RING_TONE_COLORS = {
-    ok: 'var(--stripe-ok)', info: 'var(--stripe-active)', warn: 'var(--stripe-warn)', err: 'var(--stripe-err)', muted: 'var(--ink-muted)',
+    ok: 'var(--stripe-ok)', active: 'var(--stripe-active)', info: 'var(--info-fg)',
+    review: 'var(--review-fg)', input: 'var(--input-fg)', recover: 'var(--recover-fg)',
+    warn: 'var(--stripe-warn)', err: 'var(--stripe-err)', muted: 'var(--ink-muted)',
   };
   function swarmProgressRingHtml(pct, size = 26, tone = 'ok', titleOverride = '') {
     const clamped = Math.max(0, Math.min(100, Number(pct) || 0));
@@ -176,7 +178,12 @@
   function stripeClassForBucket(b, opts = {}) {
     if (opts.sealed && (b === 'waiting' || b === 'ok' || b === 'running')) return 'stripe-sealed';
     if (b === 'ok') return 'stripe-ok';
-    if (b === 'running' || b === 'waiting') return 'stripe-active';
+    if (b === 'running') return 'stripe-active';
+    if (b === 'review') return 'stripe-review';
+    if (b === 'waiting') return 'stripe-waiting';
+    if (b === 'waiting_hold' || b === 'hold') return 'stripe-hold';
+    if (b === 'needs_input' || b === 'input') return 'stripe-input';
+    if (b === 'recovering' || b === 'recover') return 'stripe-recover';
     if (b === 'blocked' || b === 'warn') return 'stripe-warn';
     if (b === 'failed' || b === 'err') return 'stripe-err';
     return 'stripe-muted';
@@ -1293,6 +1300,16 @@
     const [nodes, edges] = [[], []];
     const pushEdge = (from, to, kind, label, isBranchCondition = false) => edges.push({ key: `${from}->${to}:${kind}`, from, to, kind, label, isBranchCondition });
     const [lineage, usageIdx] = [lineageArg || computeSwarmLineage(sw), buildUsageIndex(v.swarmUsage)];
+    const recoveringNames = new Set();
+    if (lineage?.supersededBy) {
+      for (const rec of lineage.supersededBy.values()) if (rec?.name) recoveringNames.add(rec.name);
+    }
+    if (lineage?.bypassedBy) {
+      for (const byp of lineage.bypassedBy.values()) {
+        const recName = byp?.recoveryTask?.name || '';
+        if (recName) recoveringNames.add(recName);
+      }
+    }
     const taskById = new Map(Object.values(sw.tasks || {}).filter((t) => t?.task_id && t?.name).map((t) => [t.task_id, t.name]));
     const memberTaskCounts = new Map();
     for (const t of tasks) if (t.assignee) memberTaskCounts.set(t.assignee, (memberTaskCounts.get(t.assignee) || 0) + 1);
@@ -1323,7 +1340,8 @@
         : (bucket === 'bypassed' && (bypGate || bypTask)) ? `\nBypassed by ${bypGate ? `Accord ${bypGate}` : bypTask}; not blocking progress.` : '';
       const nodeConvId = remoteRun ? '' : tel.convId;
       const tooltip = [`${t.name} — ${t.assignee ? `@${t.assignee} · ` : ''}${tel.isRetry ? `${tel.genLabel} · ` : ''}${stWord}${lineageTip}`, telParts.length ? `\n${telParts.join(' · ')}` : '', tel.witnessPips.length ? `\nWitnesses: ${tel.witnessPips.map((p) => `@${p.name} (${p.state})`).join(', ')}` : '', displayTok > 0 ? `\nTokens: ${tokenLabel}${tokNotes.length ? ` (${tokNotes.join('; ')})` : ''}` : '', childIds.length ? `\nChild swarms: ${childIds.length} (click dock below to expand inline)` : '', t.purpose ? `\n${trim(t.purpose, 140)}` : '', nodeConvId ? '\nDouble-click to open chat' : ''].join('');
-      nodes.push({ key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: graphTaskTitle(t), subtitle, activityText, assigneeLabel: t.assignee ? `@${t.assignee}` : '', tooltip, bucket, status: t.status || '', isGhost, convId: nodeConvId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, modelQuotaText: tel.quotaText, hostTag: tel.hostTag, hostFull: tel.hostFull, witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry, subSwarmId: dock ? '' : childId, subSwarmBadge, dock });
+      const isRecovering = Boolean((recoveringNames.has(t.name) || t.superseded_from) && (bucket === 'running' || bucket === 'pending'));
+      nodes.push({ key: `task:${t.name}`, kind: 'task', id: t.name, shape: 'rect', dense: true, title: graphTaskTitle(t), subtitle, activityText, assigneeLabel: t.assignee ? `@${t.assignee}` : '', tooltip, bucket, status: t.status || '', isGhost, needsInput: hasPendingAttn, isRecovering, convId: nodeConvId, modelTag: tel.modelTag, modelBadge: tel.modelBadge, modelQuotaText: tel.quotaText, hostTag: tel.hostTag, hostFull: tel.hostFull, witnessPips: tel.witnessPips, tokenLabel, durationLabel: tel.durationLabel, genLabel: tel.genLabel, isRetry: tel.isRetry, subSwarmId: dock ? '' : childId, subSwarmBadge, dock });
     }
     for (const a of accords) {
       const [isSealed, win] = [isSealedAccordPrivacy(a.privacy), accordWinner(a)];

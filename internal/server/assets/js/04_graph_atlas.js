@@ -32,7 +32,7 @@
     argon:    { id: 'argon',    elKey: 'ar', label: 'Argon',    colors: ['#a855f7', '#6366f1', '#f3e8ff'] },
     off:      { id: 'off',      elKey: '',   label: 'Off',      colors: null },
   };
-  const BACKDROP_NODE_PRIO = Object.freeze({ running: 5, failed: 4, blocked: 3, waiting: 2, ok: 1 });
+  const BACKDROP_NODE_PRIO = Object.freeze({ running: 5, failed: 4, needs_input: 4, recovering: 4, blocked: 3, review: 3, waiting: 2, ok: 1 });
   const BACKDROP_MAX_SYNC_NODES = 128;
 
   const LA_EXTRA_ASCII = {

@@ -188,11 +188,16 @@ end
 
 export pure fn bucket_style(b: Utf8<0, 64>, is_cluster: Bool, is_sealed: Bool, is_accord: Bool) -> BucketStyle
     let base: BucketStyle = match b
-        "running"      -> BucketStyle { glyph_id: "g-running",    tone_class: "tone-info",       pill_class: "pill-info" }
+        "running"      -> BucketStyle { glyph_id: "g-running",    tone_class: "tone-active",     pill_class: "pill-active" }
         "ok"           -> BucketStyle { glyph_id: "g-ok",         tone_class: "tone-ok",         pill_class: "pill-ok" }
-        "waiting"      -> BucketStyle { glyph_id: "g-waiting",    tone_class: "tone-info",       pill_class: "pill-info" }
-        "waiting_hold" -> BucketStyle { glyph_id: "g-hold",       tone_class: "tone-muted",      pill_class: "pill-hold" }
-        "hold"         -> BucketStyle { glyph_id: "g-hold",       tone_class: "tone-muted",      pill_class: "pill-hold" }
+        "review"       -> BucketStyle { glyph_id: "g-waiting",    tone_class: "tone-review",     pill_class: "pill-review" }
+        "waiting"      -> BucketStyle { glyph_id: "g-waiting",    tone_class: "tone-waiting",    pill_class: "pill-waiting" }
+        "waiting_hold" -> BucketStyle { glyph_id: "g-hold",       tone_class: "tone-hold",       pill_class: "pill-hold" }
+        "hold"         -> BucketStyle { glyph_id: "g-hold",       tone_class: "tone-hold",       pill_class: "pill-hold" }
+        "needs_input"  -> BucketStyle { glyph_id: "g-warn",       tone_class: "tone-input",      pill_class: "pill-input" }
+        "input"        -> BucketStyle { glyph_id: "g-warn",       tone_class: "tone-input",      pill_class: "pill-input" }
+        "recovering"   -> BucketStyle { glyph_id: "g-running",    tone_class: "tone-recover",    pill_class: "pill-recover" }
+        "recover"      -> BucketStyle { glyph_id: "g-running",    tone_class: "tone-recover",    pill_class: "pill-recover" }
         "blocked"      -> BucketStyle { glyph_id: "g-warn",       tone_class: "tone-warn",       pill_class: "pill-warn" }
         "failed"       -> BucketStyle { glyph_id: "g-err",        tone_class: "tone-err",        pill_class: "pill-err" }
         "skipped"      -> BucketStyle { glyph_id: "g-skipped",    tone_class: "tone-muted",      pill_class: "pill-skipped" }

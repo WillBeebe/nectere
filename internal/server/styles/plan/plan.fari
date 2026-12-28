@@ -723,7 +723,7 @@ rule ".replay-row"
 end
 
 rule "#replay [data-kind=running]"
-  token rp_color = "var(--info-fg)"
+  token rp_color = "var(--active-fg)"
 end
 
 rule "#replay [data-kind=completed]"

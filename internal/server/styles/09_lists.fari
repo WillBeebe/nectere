@@ -58,9 +58,33 @@ rule ".pill-ok"
 end
 
 rule ".pill-active"
-  background = "var(--info-tint)"
+  background = "var(--active-tint)"
   color = "var(--active-fg)"
-  border_color = "var(--info-border)"
+  border_color = "var(--active-border)"
+end
+
+rule ".pill-waiting"
+  background = "var(--waiting-tint)"
+  color = "var(--waiting-fg)"
+  border_color = "var(--waiting-border)"
+end
+
+rule ".pill-review"
+  background = "var(--review-tint)"
+  color = "var(--review-fg)"
+  border_color = "var(--review-border)"
+end
+
+rule ".pill-input"
+  background = "var(--input-tint)"
+  color = "var(--input-fg)"
+  border_color = "var(--input-border)"
+end
+
+rule ".pill-recover"
+  background = "var(--recover-tint)"
+  color = "var(--recover-fg)"
+  border_color = "var(--recover-border)"
 end
 
 rule ".pill-warn"
@@ -106,9 +130,9 @@ rule ".pill-bypassed, .pill-ghost, .pill-skipped, .pill-cancelled"
 end
 
 rule ".pill-hold, .pill-waiting-hold, .pill[data-status=\"waiting_hold\"]"
-  background = "color-mix(in srgb, var(--warn-hue) 10%, var(--surface-secondary))"
-  color = "var(--ink-secondary)"
-  border = "1px solid color-mix(in srgb, var(--warn-hue) 34%, var(--line))"
+  background = "var(--hold-tint)"
+  color = "var(--hold-fg)"
+  border = "1px solid var(--hold-border)"
 end
 
 rule ".h-metrics"
@@ -202,6 +226,26 @@ end
 
 rule ".stripe-muted"
   token stripe = "var(--stripe-muted)"
+end
+
+rule ".stripe-waiting"
+  token stripe = "var(--stripe-waiting)"
+end
+
+rule ".stripe-hold"
+  token stripe = "var(--stripe-hold)"
+end
+
+rule ".stripe-review"
+  token stripe = "var(--review-hue)"
+end
+
+rule ".stripe-input"
+  token stripe = "var(--input-hue)"
+end
+
+rule ".stripe-recover"
+  token stripe = "var(--recover-hue)"
 end
 
 rule ".el-badge"

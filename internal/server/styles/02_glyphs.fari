@@ -22,6 +22,30 @@ rule ".tone-info"
   color = "var(--info-fg)"
 end
 
+rule ".tone-active"
+  color = "var(--active-fg)"
+end
+
+rule ".tone-waiting"
+  color = "var(--waiting-fg)"
+end
+
+rule ".tone-hold"
+  color = "var(--hold-fg)"
+end
+
+rule ".tone-review"
+  color = "var(--review-fg)"
+end
+
+rule ".tone-input"
+  color = "var(--input-fg)"
+end
+
+rule ".tone-recover"
+  color = "var(--recover-fg)"
+end
+
 rule ".tone-ok"
   color = "var(--ok-fg)"
 end

@@ -1,5 +1,5 @@
 /* BEGIN faric app -experimental-app -profile js -global __nectereGraphLayoutPolicy 04_graph_layout_policy.fari */
-// Source SHA256: 7a09f9fd58a2aeafae6ae2f8e859f546dfb301e4566d06870cc86c18fb310764
+// Source SHA256: ea121d8fb3359c0f4a1e63ce13ad5a44cc69fee4ae09df0f2e7733aeac99e64c
 (function (globalScope) {
 'use strict';
 
@@ -2523,7 +2523,7 @@ function dock_prog_color(b) {
     if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "ok")) {
       if (true) {
         _fari_mmatched_34 = true;
-        _fari_mr_33 = "var(--ok-fg, #5dd5b0)";
+        _fari_mr_33 = "var(--ok-fg, #42ffc0)";
       }
     }
   }
@@ -2531,7 +2531,47 @@ function dock_prog_color(b) {
     if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "running")) {
       if (true) {
         _fari_mmatched_34 = true;
-        _fari_mr_33 = "var(--accent-primary, #ad9aff)";
+        _fari_mr_33 = "var(--active-fg, #c097ff)";
+      }
+    }
+  }
+  if (!_fari_mmatched_34) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "review")) {
+      if (true) {
+        _fari_mmatched_34 = true;
+        _fari_mr_33 = "var(--review-fg, #ffcf4b)";
+      }
+    }
+  }
+  if (!_fari_mmatched_34) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "waiting")) {
+      if (true) {
+        _fari_mmatched_34 = true;
+        _fari_mr_33 = "var(--waiting-fg, #a3afc7)";
+      }
+    }
+  }
+  if (!_fari_mmatched_34) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "waiting_hold")) {
+      if (true) {
+        _fari_mmatched_34 = true;
+        _fari_mr_33 = "var(--hold-fg, #aab8d6)";
+      }
+    }
+  }
+  if (!_fari_mmatched_34) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "needs_input")) {
+      if (true) {
+        _fari_mmatched_34 = true;
+        _fari_mr_33 = "var(--input-fg, #ff9551)";
+      }
+    }
+  }
+  if (!_fari_mmatched_34) {
+    if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "recovering")) {
+      if (true) {
+        _fari_mmatched_34 = true;
+        _fari_mr_33 = "var(--recover-fg, #31f6e1)";
       }
     }
   }
@@ -2539,7 +2579,7 @@ function dock_prog_color(b) {
     if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "blocked")) {
       if (true) {
         _fari_mmatched_34 = true;
-        _fari_mr_33 = "var(--warn-fg, #ffc67c)";
+        _fari_mr_33 = "var(--warn-fg, #ff9c42)";
       }
     }
   }
@@ -2547,7 +2587,7 @@ function dock_prog_color(b) {
     if (_fariEqTyped(_FARI_SCH_2, _fari_ms_32, "failed")) {
       if (true) {
         _fari_mmatched_34 = true;
-        _fari_mr_33 = "var(--err-fg, #ff8996)";
+        _fari_mr_33 = "var(--stripe-err, #ff536d)";
       }
     }
   }
@@ -4903,6 +4943,11 @@ globalScope["__nectereGraphLayoutPolicy"] = Object.freeze({
   const DOCK_PROG_COLORS = {
     ok: P.dock_prog_color('ok'),
     running: P.dock_prog_color('running'),
+    review: P.dock_prog_color('review'),
+    waiting: P.dock_prog_color('waiting'),
+    waiting_hold: P.dock_prog_color('waiting_hold'),
+    needs_input: P.dock_prog_color('needs_input'),
+    recovering: P.dock_prog_color('recovering'),
     blocked: P.dock_prog_color('blocked'),
     failed: P.dock_prog_color('failed'),
     pending: P.dock_prog_color('pending'),

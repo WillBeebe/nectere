@@ -266,9 +266,9 @@ rule ".dc-filter-group"
 end
 
 rule ".dc-filter-group button[aria-pressed=\"true\"]"
-  background = "var(--info-tint)"
-  border_color = "var(--info-border)"
-  color = "var(--active-fg)"
+  background = "var(--seg-active-bg)"
+  border_color = "var(--seg-active-border)"
+  color = "var(--seg-active-fg)"
 end
 
 rule ".dc-cards-list"

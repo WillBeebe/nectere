@@ -605,7 +605,7 @@
   contain: layout style paint;
 }
 #replay [data-kind=running] {
-  --rp-color: var(--info-fg);
+  --rp-color: var(--active-fg);
 }
 #replay [data-kind=completed] {
   --rp-color: var(--ok-fg);

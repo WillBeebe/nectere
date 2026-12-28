@@ -22,11 +22,7 @@
     running: 2,
     active: 2,
     waiting: 3,
-    reported: 3,
-    reviewed: 3,
     blocked: 4,
-    waiting_hold: 4,
-    hold: 4,
     failed: 5,
     rejected: 5,
     error: 5,
@@ -35,26 +31,40 @@
     cancelled: 7,
     bypassed: 7,
     sealed: 8,
+    review: 9,
+    reported: 9,
+    reviewed: 9,
+    needs_input: 10,
+    input: 10,
+    waiting_input: 10,
+    recovering: 11,
+    recover: 11,
+    waiting_hold: 12,
+    hold: 12,
   });
 
   const STATUS_COLOR = [
     '#64748b', // 0 pending
-    '#5dd5b0', // 1 ok
-    '#ab98ff', // 2 running
-    '#7cc4fa', // 3 waiting
-    '#ffc67c', // 4 blocked / hold
-    '#ff8996', // 5 failed
+    '#42ffc0', // 1 ok
+    '#c097ff', // 2 running
+    '#a3afc7', // 3 waiting
+    '#ff9c42', // 4 blocked
+    '#ff536d', // 5 failed
     '#397c78', // 6 superseded
     '#64748b', // 7 ghost
-    '#c084fc', // 8 sealed
+    '#df95ff', // 8 sealed
+    '#ffcf4b', // 9 review
+    '#ff9551', // 10 needs_input
+    '#31f6e1', // 11 recovering
+    '#aab8d6', // 12 waiting_hold
   ];
 
   const EDGE_COLOR_DARK = [
     'rgba(199,201,220,0.48)', // 0 normal
-    '#7cc4fa',                // 1 feeding / bus
-    '#ff8996',                // 2 issue
-    '#ffc67c',                // 3 blocked / overlap
-    '#ab98ff',                // 4 lineage / recovery
+    '#c097ff',                // 1 feeding / bus
+    '#ff536d',                // 2 issue
+    '#ff9c42',                // 3 blocked / overlap
+    '#31f6e1',                // 4 lineage / recovery
     'rgba(160,164,189,0.28)', // 5 bypassed / ghost
   ];
 
@@ -332,7 +342,11 @@
 
     function packNodeVisual(nd, outIdx, bucketByKey) {
       const bucket = String(nd.bucket || nd.status || 'pending').trim().toLowerCase();
-      const sc = STATUS_CODE[bucket] ?? 0;
+      const rawStatus = String(nd.status || '').trim().toLowerCase();
+      const sc = nd.isRecovering ? 11
+        : nd.needsInput ? 10
+        : (bucket === 'waiting' && (rawStatus === 'reported' || rawStatus === 'reviewed')) ? 9
+        : (STATUS_CODE[bucket] ?? 0);
       const kindCode = nd.shape === 'cluster' ? 1 : nd.shape === 'hex' ? 2 : (sceneKind === 'workspace' ? 3 : 0);
       const denseBit = nd.dense ? 64 : 0;
       const ghostBit = (sc === 6 || sc === 7) ? 128 : 0;
@@ -788,7 +802,7 @@
         ctx.fillStyle = cardBg;
         ctx.fill();
         ctx.lineWidth = (isSel || isHov || isFoc) ? 2 : 1;
-        ctx.strokeStyle = isSel ? accent : (isHov || isFoc) ? '#ab98ff' : cardBorder;
+        ctx.strokeStyle = (isSel || isHov || isFoc) ? '#8fd3ff' : cardBorder;
         ctx.stroke();
 
         // Status / element stripe

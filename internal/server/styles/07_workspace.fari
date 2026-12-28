@@ -240,8 +240,8 @@ rule ".inspector-callout"
 end
 
 rule ".inspector-callout.info-recovery"
-  border_left_color = "var(--superseded-hue)"
-  background = "var(--superseded-tint)"
+  border_left_color = "var(--recover-hue)"
+  background = "var(--recover-tint)"
   color = "var(--ink-secondary)"
 end
 
@@ -251,8 +251,8 @@ rule ".inspector-callout.info-bypassed"
 end
 
 rule ".inspector-callout.info-hold"
-  border_left_color = "color-mix(in srgb, var(--warn-hue) 52%, var(--line))"
-  background = "color-mix(in srgb, var(--warn-hue) 8%, var(--surface-secondary))"
+  border_left_color = "color-mix(in srgb, var(--hold-hue) 52%, var(--line))"
+  background = "color-mix(in srgb, var(--hold-hue) 8%, var(--surface-secondary))"
   color = "var(--ink-secondary)"
 end
 
@@ -358,8 +358,8 @@ rule ".inspector-surgery-btn:hover:not(:disabled)"
 end
 
 rule ".inspector-surgery-btn.is-hold"
-  background = "color-mix(in srgb, var(--warn-hue) 10%, var(--surface-secondary))"
-  border_color = "color-mix(in srgb, var(--warn-hue) 34%, var(--line))"
+  background = "color-mix(in srgb, var(--hold-hue) 10%, var(--surface-secondary))"
+  border_color = "color-mix(in srgb, var(--hold-hue) 34%, var(--line))"
   color = "var(--ink-fg)"
 end
 

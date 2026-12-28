@@ -48,7 +48,7 @@ rule ".inline-banner.warn, .inspector-callout.warn"
 end
 
 rule ".inline-banner.info"
-  border_left_color = "var(--active-hue)"
+  border_left_color = "var(--accent-primary)"
   background = "var(--info-tint)"
   color = "var(--info-fg)"
 end

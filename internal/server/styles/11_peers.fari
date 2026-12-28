@@ -22,7 +22,7 @@ rule ".peers-chip.active"
 end
 
 rule ".peers-chip:focus-visible, .peers-select:focus-visible, .peers-input:focus-visible, .peers-tab-btn:focus-visible"
-  outline = "2px solid var(--accent-primary)"
+  outline = "2px solid var(--select-ring)"
   outline_offset = "1px"
 end
 
