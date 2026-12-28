@@ -25,6 +25,7 @@ type voiceFrameReq struct {
 	Transcript string                 `json:"transcript,omitempty"` // spoken text to parse
 	Edit       *voicegraph.GraphEdit  `json:"edit,omitempty"`       // optional single pre-parsed edit
 	Ops        []voicegraph.GraphEdit `json:"ops,omitempty"`        // optional multi-op pre-parsed batch
+	Confirm    bool                   `json:"confirm,omitempty"`
 	UseAdaLLM  bool                   `json:"use_ada_llm,omitempty"`
 	Source     string                 `json:"source,omitempty"` // path_a_daemon | path_b_browser | speech_rec | text_sim | dag_batch
 	ClientMs   float64                `json:"client_ms,omitempty"`
@@ -66,18 +67,19 @@ type voicePreviewSummary struct {
 }
 
 type voiceFrameResp struct {
-	SwarmID      string                 `json:"swarm_id"`
-	Applied      bool                   `json:"applied"`
-	Action       string                 `json:"action"`
-	Source       string                 `json:"source"`
-	Transcript   string                 `json:"transcript"`
-	AudioModel   string                 `json:"audio_model,omitempty"`
-	Frame        voicegraph.FrameResult `json:"frame"`
-	Preview      *voicePreviewSummary   `json:"preview,omitempty"`
-	BatchResults []voiceOpOutcome       `json:"batch_results,omitempty"`
-	Timing       voiceTiming            `json:"timing"`
-	Error        string                 `json:"error,omitempty"`
-	Swarm        any                    `json:"swarm,omitempty"`
+	ReviewRequired bool                   `json:"review_required,omitempty"`
+	SwarmID        string                 `json:"swarm_id"`
+	Applied        bool                   `json:"applied"`
+	Action         string                 `json:"action"`
+	Source         string                 `json:"source"`
+	Transcript     string                 `json:"transcript"`
+	AudioModel     string                 `json:"audio_model,omitempty"`
+	Frame          voicegraph.FrameResult `json:"frame"`
+	Preview        *voicePreviewSummary   `json:"preview,omitempty"`
+	BatchResults   []voiceOpOutcome       `json:"batch_results,omitempty"`
+	Timing         voiceTiming            `json:"timing"`
+	Error          string                 `json:"error,omitempty"`
+	Swarm          any                    `json:"swarm,omitempty"`
 }
 
 func (s *Server) ensureVoiceHub() *voicegraph.SessionHub {
@@ -430,9 +432,21 @@ func (s *Server) processVoiceEdit(
 	}
 	existingTasks := sortedTaskNames(snap)
 
+	// Browser speech is evidence, never permission to guess a graph edit.
+	browser := req.Source == "speech_rec" || req.Source == "local_stt" || req.Source == "local_whisper" || req.Source == "path_b_browser"
 	var edits []voicegraph.GraphEdit
 	var parseMs float64
 	switch {
+	case req.Confirm:
+		if req.Kind != "end" || req.Transcript != "" || req.Edit != nil || len(req.Ops) > 0 {
+			return voiceFrameResp{}, http.StatusBadRequest, errors.New("confirm the existing draft without replacement edits")
+		}
+		// Position.Check above and Deliver below bind the same verified prefix.
+		edits = vs.Drafts()
+		if err := voicegraph.CheckSpokenDraft(edits, existingTasks); err != nil {
+			return voiceFrameResp{}, http.StatusConflict, err
+		}
+		req.Source = "voice_confirmation"
 	case len(req.Ops) > 0:
 		edits = make([]voicegraph.GraphEdit, len(req.Ops))
 		copy(edits, req.Ops)
@@ -460,7 +474,7 @@ func (s *Server) processVoiceEdit(
 		}
 		// Only invoke Ada semantic LLM fallback on final commits (not rapid <part> keystrokes/interim speech).
 		mayCommit := req.Kind == "say" || req.Kind == "end"
-		if mayCommit && (len(edits) == 0 || edits[0].Op == "noop") && req.UseAdaLLM && strings.TrimSpace(req.Transcript) != "" {
+		if mayCommit && !browser && (len(edits) == 0 || edits[0].Op == "noop") && req.UseAdaLLM && strings.TrimSpace(req.Transcript) != "" {
 			release, err := req.position.ReserveRecognition()
 			if err != nil {
 				return voiceFrameResp{}, voiceErrorStatus(err), err
@@ -476,9 +490,19 @@ func (s *Server) processVoiceEdit(
 		}
 	}
 
+	var review bool
+	var rejection string
+	if browser && !req.Confirm && (req.Kind == "say" || req.Kind == "end") {
+		if err := voicegraph.CheckSpokenDraft(edits, existingTasks); err != nil {
+			req.Kind = "cancel"
+			rejection = err.Error() + " — please repeat"
+		} else if !voicegraph.SafeSpokenMatch(edits, vs.Drafts()) {
+			req.Kind, review = "part", true
+		}
+	}
 	var resp voiceFrameResp
 	_, err = vs.Deliver(ctx, req.position, req.Kind, edits, func(frame voicegraph.FrameResult) {
-		resp = s.applyVerifiedVoice(swarmID, req, frame, transcribeMs, parseMs, audioModel, totalStart, r)
+		resp = s.applyVerifiedVoice(swarmID, req, frame, transcribeMs, parseMs, audioModel, totalStart, r, review, rejection)
 	})
 	if err != nil {
 		return voiceFrameResp{}, voiceErrorStatus(err), err
@@ -501,7 +525,7 @@ func voiceErrorStatus(err error) int {
 
 // Read the current graph under the session's delivery gate. A concurrent
 // voice turn may have committed while this one was being parsed.
-func (s *Server) applyVerifiedVoice(swarmID string, req voiceFrameReq, frameRes voicegraph.FrameResult, transcribeMs, parseMs float64, audioModel string, totalStart time.Time, r *http.Request) voiceFrameResp {
+func (s *Server) applyVerifiedVoice(swarmID string, req voiceFrameReq, frameRes voicegraph.FrameResult, transcribeMs, parseMs float64, audioModel string, totalStart time.Time, r *http.Request, review bool, rejection string) voiceFrameResp {
 	m := s.cfg.Swarms
 
 	source := req.Source
@@ -514,6 +538,7 @@ func (s *Server) applyVerifiedVoice(swarmID string, req voiceFrameReq, frameRes 
 	}
 
 	resp := voiceFrameResp{
+		ReviewRequired: review, Error: rejection,
 		SwarmID:    swarmID,
 		Source:     source,
 		Transcript: transcript,

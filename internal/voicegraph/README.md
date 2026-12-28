@@ -8,6 +8,25 @@ The delivery gate covers signing, verification, preview or graph mutation, and p
 
 The host captures the session and verified stream root before reading the request body. A newer frame, including a cancellation, invalidates an upload or recognition in progress. Up to eight recognitions can run per session. The ninth receives HTTP 429 before transcription starts. This limit also covers semantic parsing. Recognition runs outside the delivery gate, so cancellation remains available while all eight slots are occupied.
 
+## Browser speech
+
+Push-to-Talk and voice activity detection can use a local Parakeet recognizer. Install `numpy` and `sherpa-onnx` in a Python environment. Set `PARAKEET_MODEL_DIR` to the Sherpa ONNX Parakeet TDT English v2 directory containing `encoder.int8.onnx`, `decoder.int8.onnx`, `joiner.int8.onnx` and `tokens.txt`. From the repository root, run the loopback server in one terminal.
+
+```sh
+python3 sidecars/voice/transcribe.py "$PARAKEET_MODEL_DIR" --port 4189
+```
+
+Start the demo in a second terminal and open [the voice graph](http://127.0.0.1:4188/voice).
+
+```sh
+NECTERE_VOICE_STT_URL=http://127.0.0.1:4189/v1 ADA_AUDIO_MODEL=parakeet-tdt \
+  go run ./cmd/nectere-voice-demo
+```
+
+Hold Space while speaking. The browser sends 16 kHz mono WAV previews and submits the whole utterance on release. The separate Live Stream control uses browser speech recognition.
+
+For browser speech, only one clear hold or simple task addition matching the preceding preview can apply automatically. Incomplete commands and unclear targets prompt a repeat. Other valid edits, including skip and cancel, return `review_required: true` and stay in preview. To accept, send an `end` frame with `confirm: true` and both identifiers from that preview, omitting the transcript and edit fields. To discard, send `cancel` with both identifiers.
+
 ## HTTP continuations
 
 Clients sending `POST /api/swarms/{id}/voice-frame` or `voice-audio` must choose a kind.

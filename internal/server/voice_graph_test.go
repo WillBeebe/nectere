@@ -205,8 +205,14 @@ func TestVoiceGraphDemoEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &audioResp); err != nil {
 		t.Fatalf("decode audioResp: %v", err)
 	}
-	if !audioResp.Applied || audioResp.Action != "task_held" || audioResp.Frame.Edit.Task != "security_audit" {
+	if audioResp.Applied || !audioResp.ReviewRequired || audioResp.Frame.Edit.Task != "security_audit" {
 		t.Fatalf("unexpected audio response: %+v", audioResp)
+	}
+	var confirmed voiceFrameResp
+	if code := h.recJSON(t, http.MethodPost, "/api/swarms/"+swarmID+"/voice-frame", voiceFrameReq{
+		Kind: "end", Continuation: audioResp.Frame.Continuation, Confirm: true,
+	}, &confirmed); code != 200 || !confirmed.Applied || confirmed.Action != "task_held" {
+		t.Fatalf("confirmation: %d %+v", code, confirmed)
 	}
 }
 
@@ -508,5 +514,64 @@ global.fetch = async (_, req) => {
 `
 	if out, err := exec.CommandContext(t.Context(), node, "-e", script).CombinedOutput(); err != nil {
 		t.Fatalf("browser continuations: %v\n%s", err, out)
+	}
+}
+
+func TestVoiceBrowserPushToTalk(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node unavailable")
+	}
+	if out, err := exec.CommandContext(t.Context(), node, "testdata/voice_ptt.js").CombinedOutput(); err != nil {
+		t.Fatalf("browser push-to-talk: %v\n%s", err, out)
+	}
+}
+
+func TestVoiceBrowserSafety(t *testing.T) {
+	h, id := seedVoiceSession(t)
+	path := "/api/swarms/" + id + "/voice-frame"
+	send := func(kind, transcript string, draft voicegraph.Continuation) voiceFrameResp {
+		t.Helper()
+		var out voiceFrameResp
+		req := voiceFrameReq{Kind: kind, Source: "speech_rec", Transcript: transcript, Continuation: draft, UseAdaLLM: true}
+		if code := h.recJSON(t, http.MethodPost, path, req, &out); code != http.StatusOK {
+			t.Fatalf("%s: %d %+v", transcript, code, out)
+		}
+		return out
+	}
+	none := voicegraph.Continuation{}
+	for _, bad := range []string{"Harold release", "How old release", "add security scan after", "hold build", "hold release now please cancel", "replace release with", "split release into", "add new test after build"} {
+		pre := send("part", bad, none)
+		out := send("end", bad, pre.Frame.Continuation)
+		if out.Applied || out.ReviewRequired || out.Frame.Pending || out.Error == "" {
+			t.Fatalf("unsafe %q: %+v", bad, out)
+		}
+	}
+	preview := send("part", "hold release", none)
+	if out := send("end", "Hold release.", preview.Frame.Continuation); !out.Applied || out.Action != "task_held" {
+		t.Fatal(out)
+	}
+	preview = send("part", "add security scan after", none)
+	review := send("end", "add security scan after release", preview.Frame.Continuation)
+	if !review.ReviewRequired || review.Applied {
+		t.Fatalf("changed target: %+v", review)
+	}
+	send("cancel", "", review.Frame.Continuation)
+	preview = send("part", "skip ui build", none)
+	review = send("end", "skip ui build", preview.Frame.Continuation)
+	if !review.ReviewRequired || review.Applied || !review.Frame.Pending {
+		t.Fatal(review)
+	}
+	var out voiceFrameResp
+	request := voiceFrameReq{Kind: "end", Confirm: true, Continuation: review.Frame.Continuation, Transcript: "cancel release"}
+	if code := h.recJSON(t, http.MethodPost, path, request, &out); code != 400 {
+		t.Fatalf("substitution returned %d", code)
+	}
+	request.Transcript = ""
+	if code := h.recJSON(t, http.MethodPost, path, request, &out); code != 200 || !out.Applied || out.Action != "task_skipped" || out.Frame.Edit.Task != "ui_build" {
+		t.Fatalf("confirmation: %d %+v", code, out)
+	}
+	if code := h.recJSON(t, http.MethodPost, path, request, &out); code != 409 {
+		t.Fatalf("replay returned %d", code)
 	}
 }

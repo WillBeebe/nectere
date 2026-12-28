@@ -162,6 +162,8 @@
       background: var(--panel); display: flex; flex-direction: column; gap: 10px;
     }
     .dock-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    #voice-review { padding: 10px; border: 1px solid #fbbf24; border-radius: 10px; }
+    #review-detail { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 8em; overflow: auto; font: 13px var(--mono); }
     .meter-wrap {
       width: 110px; height: 8px; border-radius: 999px;
       background: rgba(255, 255, 255, 0.08); overflow: hidden;
@@ -209,14 +211,14 @@
       <div class="brand-dot"></div>
       <div>
         <h1>Fari 4 · Live Voice-Graph</h1>
-        <span>Sub-100ms Dual-Path Stream + Multi-Op DAG Surgery + Transactional Preview* → Nectere &amp; Ada</span>
+        <span>Live speech previews · Review uncertain and destructive edits before applying</span>
       </div>
     </div>
     <div class="toolbar">
       <select id="swarm-select" title="Active Nectere Swarm"></select>
       <button id="btn-seed" class="primary">+ Seed 5-Node Demo</button>
       <select id="voice-mode" title="Voice input path">
-        <option value="instant">Instant Stream (&lt;100ms) + Ada Fallback</option>
+        <option value="instant">Browser speech + audio fallback</option>
         <option value="ada_audio">Ada Whisper Audio (16kbps Opus)</option>
       </select>
       <input id="ada-model" type="text" value="groq/whisper-large-v3-turbo" style="width:205px" title="Ada audio model" />
@@ -236,8 +238,14 @@
         <svg id="dag-svg" viewBox="0 0 960 440" preserveAspectRatio="xMidYMid meet"></svg>
       </div>
       <div class="voice-dock">
+        <div id="voice-review" hidden>
+          <strong>Review spoken edit</strong>
+          <div id="review-detail" role="status"></div>
+          <button id="review-confirm" class="primary">Apply shown edit</button>
+          <button id="review-discard">Discard</button>
+        </div>
         <div class="dock-row">
-          <button id="btn-live" class="primary">⚡ Start Live Voice (&lt;100ms)</button>
+          <button id="btn-live" class="primary">⚡ Live browser speech</button>
           <button id="btn-ptt">Ada Push-to-Talk (Space)</button>
           <button id="btn-vad">Ada VAD: Off</button>
           <div class="meter-wrap" title="Mic energy"><div id="mic-meter"></div></div>

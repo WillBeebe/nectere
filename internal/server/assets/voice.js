@@ -20,6 +20,8 @@
     },
     audioCtx: null,
     micStream: null,
+    micOpening: null,
+    micIdleTimer: 0,
     analyser: null,
     meterBuf: null,
     meterRAF: 0,
@@ -31,8 +33,9 @@
     liveRec: null,
     liveActive: false,
     pttRec: null,
-    pttTranscript: '',
-    pttGotInterim: false,
+    draining: null,
+    review: null,
+    pttAudioStarted: false,
     pttPartInterval: 0,
     turnGen: 0,
     lastInterimSent: '',
@@ -68,6 +71,10 @@
     liveCaption: document.getElementById('live-caption'),
     previewBanner: document.getElementById('preview-banner'),
     btnLive: document.getElementById('btn-live'),
+    review: document.getElementById('voice-review'),
+    reviewDetail: document.getElementById('review-detail'),
+    reviewConfirm: document.getElementById('review-confirm'),
+    reviewDiscard: document.getElementById('review-discard'),
     btnPtt: document.getElementById('btn-ptt'),
     btnVad: document.getElementById('btn-vad'),
     micMeter: document.getElementById('mic-meter'),
@@ -163,10 +170,12 @@
     state.localSTT = Boolean(cfg.local_stt);
     if (cfg.ada_audio_model) els.adaModel.value = cfg.ada_audio_model;
     if (state.localSTT) {
-      state.lastMetrics.backend = 'local whisper · on-box ✓';
+      state.lastMetrics.backend = cfg.ada_audio_model + ' · local';
       els.voiceMode.value = 'ada_audio';
       const opt = els.voiceMode.querySelector('option[value="ada_audio"]');
-      if (opt) opt.textContent = 'Local Metal Whisper (Full Speed)';
+      if (opt) opt.textContent = 'Local speech · ' + cfg.ada_audio_model;
+      els.voiceMode.disabled = true;
+      els.adaModel.hidden = els.adaKey.hidden = true;
       els.btnPtt.textContent = 'Local Push-to-Talk (Space)';
       els.btnVad.textContent = state.vadEnabled ? 'Local VAD: ON' : 'Local VAD: Off';
     } else {
@@ -686,9 +695,37 @@
   // other clients' previews and must never choose what this client commits.
   const voiceTurns = new Map();
   const pendingVoice = new Map();
+  function showReview(data, key) {
+    const { stream_generation, draft_id } = data.frame;
+    if (!stream_generation || !draft_id) throw new Error('Missing review continuation');
+    state.review = {key, draft: {stream_generation, draft_id}};
+    const details = data.frame.edits.map(edit => {
+      const {op, task, source, reason, transcript, provisional, parse_ms, ...fields} = edit;
+      return [op, task, ...Object.entries(fields).map(([k,v]) => k + ' = ' + JSON.stringify(v))].filter(Boolean).join(' · ');
+    });
+    els.reviewDetail.textContent = ['“' + data.transcript + '”', ...details, data.preview?.error].filter(Boolean).join('\n');
+    els.reviewConfirm.disabled = !data.preview?.valid;
+    els.review.hidden = false;
+    if (state.liveRec) stopLiveStream();
+  }
+
+  function resolveReview(apply) {
+    const review = state.review;
+    if (!review || (apply && els.reviewConfirm.disabled)) return;
+    state.review = null;
+    els.review.hidden = true;
+    const kind = apply ? 'end' : 'cancel';
+    return sendTurn(kind, review.key, swarm => fetch(`/api/swarms/${swarm}/voice-frame`, {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({...review.draft, kind, confirm: apply, source: 'voice_review'}),
+    }));
+  }
+
   function sendTurn(kind, key, post, abortable) {
     const swarm = state.swarmId;
     if (!swarm) return;
+    const inputKey = key;
     key = swarm + '/' + key;
     const turn = voiceTurns.get(key) || {};
     if (kind === 'part') {
@@ -732,6 +769,16 @@
         turn.draft = { stream_generation, draft_id };
         if (voiceTurns.get(key) !== turn) return;
       }
+      if (data.review_required) {
+        if (state.swarmId !== swarm || state.review) {
+          await fetch(`/api/swarms/${encodeURIComponent(swarm)}/voice-frame`, {
+            method: 'POST', headers: authHeaders({'Content-Type':'application/json'}),
+            body: JSON.stringify({kind:'cancel', stream_generation:data.frame.stream_generation, draft_id:data.frame.draft_id}),
+          });
+          return;
+        }
+        showReview(data, inputKey);
+      }
       if (state.swarmId === swarm) handleVoiceEvent(data);
     }).catch(async e => {
       turn.failed = true;
@@ -764,7 +811,7 @@
         kind: wireKind,
         transcript,
         source,
-        use_ada_llm: kind !== 'part',
+        use_ada_llm: source === 'text_sim' && kind !== 'part',
       }),
     }));
   }
@@ -782,7 +829,7 @@
 
   // --- Dual-Path Mode 1: Instant Sub-100ms Live Stream (Web Speech API -> <part> Preview* -> <end> Commit + Ada LLM fallback) ---
   function startLiveStream() {
-    if (!SpeechRec || state.liveActive) return;
+    if (!SpeechRec || state.liveActive || state.review || state.recording) return;
     const rec = new SpeechRec();
     rec.continuous = true;
     rec.interimResults = true;
@@ -791,7 +838,7 @@
       state.liveActive = true;
       els.btnLive.classList.add('live-stream');
       els.btnLive.textContent = '⚡ Live Voice ON (Click to Stop)';
-      state.lastMetrics.status = 'Live <100ms stream active — speak any DAG edit';
+      state.lastMetrics.status = 'Live stream active — speak any DAG edit';
       renderHUD();
     };
     rec.onresult = ev => {
@@ -847,8 +894,9 @@
       state.liveRec = null;
     }
     els.btnLive.classList.remove('live-stream');
-    els.btnLive.textContent = '⚡ Start Live Voice (<100ms)';
+    els.btnLive.textContent = '⚡ Live browser speech';
     state.lastMetrics.status = 'Live stream stopped';
+    scheduleMicRelease();
     renderHUD();
   }
 
@@ -952,7 +1000,7 @@
     const model = (els.adaModel.value || '').trim();
     if (targetKind !== 'part') {
       state.lastMetrics.status = state.localSTT
-        ? `Local Whisper (${(blob.size / 1024).toFixed(0)} KB WAV)…`
+        ? `Local speech (${(blob.size / 1024).toFixed(0)} KB WAV)…`
         : `Transcribing via Ada (${(blob.size / 1024).toFixed(1)} KB)…`;
       renderHUD();
     }
@@ -961,10 +1009,10 @@
       const fd = new FormData();
       fd.append('file', blob, 'utterance.' + ext);
       fd.append('kind', wireKind);
-      fd.append('source', state.localSTT ? 'local_whisper' : 'path_b_browser');
+      fd.append('source', state.localSTT ? 'local_stt' : 'path_b_browser');
       if (model) fd.append('model', model);
       for (const [field, value] of Object.entries(draft)) fd.append(field, value);
-      return fetch(`/api/swarms/${swarm}/voice-audio?use_ada_llm=${targetKind === 'part' ? '0' : '1'}`, {
+      return fetch(`/api/swarms/${swarm}/voice-audio`, {
         method: 'POST',
         headers: authHeaders(),
         signal,
@@ -973,18 +1021,44 @@
     }, true);
   }
 
-  async function ensureMic() {
-    if (state.micStream && state.analyser) return true;
+  // Keep the input warm between nearby presses, without recording between turns.
+  function releaseIdleMic() {
+    if (state.recording || state.vadEnabled || state.liveRec) return;
+    state.micStream?.getTracks().forEach(track => track.stop());
+    state.pcmNode?.disconnect();
+    state.pcmSink?.disconnect();
+    state.micStream = state.analyser = state.pcmNode = state.pcmSink = null;
+    cancelAnimationFrame(state.meterRAF);
+    state.meterRAF = 0;
+    els.micMeter.style.width = '0%';
+  }
+
+  function scheduleMicRelease() {
+    clearTimeout(state.micIdleTimer);
+    state.micIdleTimer = setTimeout(releaseIdleMic, 15000);
+  }
+
+  function ensureMic() {
+    clearTimeout(state.micIdleTimer);
+    if (state.micOpening) return state.micOpening;
+    state.micOpening = openMic().finally(() => { state.micOpening = null; });
+    return state.micOpening;
+  }
+
+  async function openMic() {
+    let stream;
     try {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
         throw new Error('Browser mic requires HTTPS or localhost');
       }
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-      });
       const Ctx = window.AudioContext || window.webkitAudioContext;
       if (!state.audioCtx) state.audioCtx = new Ctx();
-      if (state.audioCtx.state === 'suspended') await state.audioCtx.resume();
+      // Resume inside the input gesture. MediaRecorder needs only the stream.
+      if (state.audioCtx.state === 'suspended') state.audioCtx.resume().catch(() => {});
+      if (state.micStream?.getAudioTracks()[0]?.readyState === 'live') return true;
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
       const src = state.audioCtx.createMediaStreamSource(stream);
       const analyser = state.audioCtx.createAnalyser();
       analyser.fftSize = 512;
@@ -1010,6 +1084,7 @@
       startMeterLoop();
       return true;
     } catch (e) {
+      stream?.getTracks().forEach(track => track.stop());
       state.lastMetrics.status = 'Mic error: ' + e.message;
       renderHUD();
       return false;
@@ -1030,7 +1105,13 @@
       const rms = Math.sqrt(sum / state.meterBuf.length);
       els.micMeter.style.width = Math.min(100, Math.round(rms * 420)) + '%';
 
-      if (state.vadEnabled && !state.recording) {
+      // If speech preceded Web Speech's audio capture, only the recording
+      // contains the whole command. Never commit a recognized suffix alone.
+      if (state.recording && state.pttRec && !state.pttAudioStarted && state.recorder && rms > 0.014) {
+        useRecordedSpeech();
+      }
+
+      if (state.vadEnabled && !state.recording && !state.review) {
         const now = performance.now();
         if (rms > 0.014) {
           state.vadSilenceStart = 0;
@@ -1065,7 +1146,7 @@
     const swarm = state.swarmId;
     clearPartInterval();
 
-    // Fast path when local Metal Whisper is configured: stream raw 16kHz PCM WAV (zero ffmpeg overhead!)
+    // Fast path when local recognition is configured: stream raw 16kHz PCM WAV (zero ffmpeg overhead!)
     if (state.localSTT && state.pcmNode && state.audioCtx) {
       pcm16kReset(state.audioCtx.sampleRate);
       state.pcmGen = gen;
@@ -1085,11 +1166,11 @@
         state.pcmLastSamples = count;
         state.pcmPartInFlight = true;
         Promise.resolve(uploadAudioBlob(snap.blob, 'part', gen)).finally(() => { state.pcmPartInFlight = false; });
-      }, 350);
+      }, 210);
 
       state.lastMetrics.status = mode === 'vad'
-        ? 'Local Whisper VAD streaming <part> shadows…'
-        : 'Local Whisper 16kHz WAV — streaming <part> shadows…';
+        ? 'Local speech VAD streaming <part> shadows…'
+        : 'Local speech 16kHz WAV — streaming <part> shadows…';
       renderHUD();
       return;
     }
@@ -1105,29 +1186,33 @@
     }
     const chunks = [];
     let partInFlight = false;
-    let lastChunkCount = 0;
-    rec.ondataavailable = e => { if (e.data && e.data.size > 0) chunks.push(e.data); };
+    rec.ondataavailable = e => {
+      if (!e.data || !e.data.size) return;
+      chunks.push(e.data);
+      // Preview as soon as two 300 ms chunks arrive. Polling can miss the
+      // second chunk and delay the first preview by another full interval.
+      if (state.recorder !== rec || partInFlight || state.pttRec || swarm !== state.swarmId) return;
+      if (chunks.length % 2 || (mode === 'ptt' && gen !== state.turnGen)) return;
+      const snap = new Blob(chunks, { type: rec.mimeType || mimeType || 'audio/webm' });
+      if (snap.size < 512) return;
+      partInFlight = true;
+      uploadAudioBlob(snap, 'part', gen).finally(() => { partInFlight = false; });
+    };
     rec.onstop = () => {
-      state.recorder = null;
-      clearPartInterval();
+      if (state.recorder === rec) {
+        // A device disconnect is not a release-to-commit gesture.
+        state.recorder = null;
+        if (mode === 'ptt') stopPTT(true);
+        else if (voiceTurns.has(swarm + '/vad')) sendVoiceFrame('cancel', '', 'vad');
+        return;
+      }
       if (rec._cancelOnly) return;
       const blob = new Blob(chunks, { type: rec.mimeType || mimeType || 'audio/webm' });
-      if (swarm === state.swarmId) uploadAudioBlob(blob, 'end', gen);
+      if (rec._finalSpeech) rec._finalSpeech(blob);
+      else if (swarm === state.swarmId) uploadAudioBlob(blob, 'end', gen);
     };
-    state.recorder = rec;
     rec.start(300);
-
-    state.pttPartInterval = setInterval(() => {
-      const active = mode === 'vad' ? state.vadSpeaking : state.recording;
-      if (!active || partInFlight || state.pttGotInterim || swarm !== state.swarmId) return;
-      if (mode === 'ptt' && gen !== state.turnGen) return;
-      if (chunks.length < 2 || chunks.length === lastChunkCount) return;
-      const snap = new Blob(chunks.slice(), { type: rec.mimeType || mimeType || 'audio/webm' });
-      if (snap.size < 1024) return;
-      lastChunkCount = chunks.length;
-      partInFlight = true;
-      Promise.resolve(uploadAudioBlob(snap, 'part', gen)).finally(() => { partInFlight = false; });
-    }, 700);
+    state.recorder = rec;
 
     state.lastMetrics.status = mode === 'vad'
       ? 'Ada VAD streaming <part> shadows…'
@@ -1151,7 +1236,7 @@
         uploadAudioBlob(snap.blob, 'end', gen);
       } else {
         if (gen !== undefined && voiceTurns.has(swarm + '/ptt/' + gen)) {
-          sendVoiceFrame('cancel', '', 'local_whisper', gen);
+          sendVoiceFrame('cancel', '', 'local_stt', gen);
         } else if (gen === undefined && voiceTurns.has(swarm + '/vad')) {
           sendVoiceFrame('cancel', '', 'vad');
         }
@@ -1161,10 +1246,17 @@
       }
       return;
     }
-    if (state.recorder && state.recorder.state !== 'inactive') {
-      state.recorder._cancelOnly = Boolean(cancelOnly);
-      state.recorder.stop();
+    if (state.recorder) {
+      const rec = state.recorder;
+      state.recorder = null;
+      rec._cancelOnly = Boolean(cancelOnly);
+      if (rec.state !== 'inactive') rec.stop();
     }
+  }
+
+  function useRecordedSpeech() {
+    stopPTTSpeechPreview();
+    showLiveCaption('🎙 Listening · Ada Whisper');
   }
 
   function startPTTSpeechPreview(gen) {
@@ -1174,17 +1266,23 @@
       rec.continuous = true;
       rec.interimResults = true;
       rec.lang = 'en-US';
+      const current = () => state.pttRec === rec && gen === state.turnGen && state.recording;
+      state.pttAudioStarted = false;
+      rec.onaudiostart = () => {
+        if (current()) state.pttAudioStarted = true;
+      };
       rec.onresult = ev => {
-        if (!state.recording || gen !== state.turnGen) return;
+        const drain = state.draining;
+        if (!current() && drain?.rec !== rec) return;
         let combined = '';
         for (let i = 0; i < ev.results.length; i++) {
           const r = ev.results[i];
           const txt = (r[0] && r[0].transcript) ? r[0].transcript.trim() : '';
           if (txt) combined += (combined ? ' ' : '') + txt;
         }
-        if (!combined) return;
-        state.pttTranscript = combined;
-        state.pttGotInterim = true;
+        rec._finalText = Array.from(ev.results).every(r => r.isFinal) ? combined : '';
+        if (!current() || !combined) return;
+        state.pttAudioStarted = true;
         showLiveCaption('🎙 "' + combined + '…"');
         const now = performance.now();
         if (combined !== state.lastInterimSent && now - state.lastInterimAt > 65) {
@@ -1193,76 +1291,121 @@
           sendVoiceFrame('part', combined, 'speech_rec', gen);
         }
       };
-      rec.onerror = e => {
-        if (!state.recording || gen !== state.turnGen) return;
-        if (e.error && e.error !== 'no-speech' && e.error !== 'aborted') {
-          // SpeechRecognition unavailable/blocked -> seamlessly fall back to Ada MediaRecorder!
-          showLiveCaption('🎙 SpeechRec (' + e.error + ') — using Ada Whisper');
-          ensureMic().then(ok => { if (ok && gen === state.turnGen && state.recording && !state.recorder) beginRecorder('ptt'); });
-        }
+      rec.onerror = () => {
+        rec._failed = true;
+        if (state.draining?.rec === rec) state.draining.finish();
+        else if (current() && state.recorder) useRecordedSpeech();
+      };
+      rec.onend = () => {
+        if (state.draining?.rec === rec) state.draining.finish();
+        else if (current() && state.recorder) useRecordedSpeech();
       };
       state.pttRec = rec;
-      rec.start();
+      // Reuse the recorder's input in browsers supporting start(audioTrack).
+      rec.start(state.micStream.getAudioTracks()[0]);
       return true;
     } catch (_) {
+      state.pttRec = null;
       return false;
     }
   }
 
   function stopPTTSpeechPreview() {
     if (state.pttRec) {
-      try { state.pttRec.stop(); } catch (_) {}
+      const rec = state.pttRec;
       state.pttRec = null;
+      try { rec.stop(); } catch (_) {}
     }
+  }
+
+  // Stop capture at key-up, but allow Web Speech to deliver its final words.
+  // Never turn an interim prefix into a command, even on timeout.
+  function drainRecognition(gen) {
+    const rec = state.pttRec;
+    state.pttRec = null;
+    let audio, ended = false;
+    const drain = state.draining = {rec, finish};
+    const timer = setTimeout(() => finish(), 500);
+    function finish(cancel = false) {
+      if (state.draining !== drain) return;
+      ended = true;
+      if (!cancel && !rec._finalText && audio === undefined) return;
+      clearTimeout(timer);
+      state.draining = null;
+      if (!cancel && !rec._failed && rec._finalText) {
+        sendVoiceFrame('end', rec._finalText, 'speech_rec', gen);
+      } else if (!cancel && audio) {
+        uploadAudioBlob(audio, 'end', gen);
+      } else if (voiceTurns.has(state.swarmId + '/ptt/' + gen)) {
+        sendVoiceFrame('cancel', '', 'speech_rec', gen);
+      }
+    }
+    if (state.recorder) {
+      state.recorder._finalSpeech = blob => {
+        audio = blob;
+        if (ended) finish();
+      };
+      finishRecorder(false);
+    } else audio = null;
+    try { rec.stop(); } catch (_) { finish(); }
   }
 
   async function startPTT() {
-    if (state.recording) return;
+    if (state.recording || state.vadSpeaking || state.review || state.liveRec) return;
+    state.draining?.finish(true);
     state.turnGen++;
     const gen = state.turnGen;
     state.recording = true;
-    state.pttTranscript = '';
-    state.pttGotInterim = false;
     state.lastInterimSent = '';
-    els.btnPtt.classList.add('recording');
-    els.btnPtt.textContent = 'Listening… (Release Space to Commit)';
-    showLiveCaption('🎙 Listening… speak to see live shadow elements');
+    state.lastInterimAt = -Infinity;
+    els.btnPtt.textContent = 'Opening microphone…';
+    showLiveCaption('Opening microphone…');
 
-    // In Instant mode (remote), run SpeechRecognition cleanly WITHOUT opening a competing MediaRecorder on the same mic!
-    if (!state.localSTT && SpeechRec && els.voiceMode.value !== 'ada_audio') {
-      const started = startPTTSpeechPreview(gen);
-      if (started) {
-        state.lastMetrics.status = 'Live <part> shadow stream active — hold Space & speak';
-        renderHUD();
-        return;
-      }
-    }
-    // Local Metal Whisper or Ada Whisper Audio mode (or browsers without SpeechRecognition):
-    if (!(await ensureMic())) {
-      state.recording = false;
-      els.btnPtt.classList.remove('recording');
-      els.btnPtt.textContent = state.localSTT ? 'Local Push-to-Talk (Space)' : 'Ada Push-to-Talk (Space)';
-      showLiveCaption('');
+    const ready = await ensureMic();
+    if (!state.recording || gen !== state.turnGen) {
+      if (!state.recording) releaseIdleMic();
       return;
     }
-    if (state.recording && gen === state.turnGen) beginRecorder('ptt');
+    if (!ready) {
+      stopPTT();
+      return;
+    }
+    // Capture from the first available sample, including during recognition
+    // startup. A successful instant turn discards its local backup.
+    try {
+      beginRecorder('ptt');
+    } catch (e) {
+      state.lastMetrics.status = 'Recorder error: ' + e.message;
+      renderHUD();
+    }
+    if (!state.localSTT && startPTTSpeechPreview(gen)) {
+      state.lastMetrics.status = 'Listening · instant speech';
+      renderHUD();
+    } else if (!state.recorder && !state.pcmRecording) {
+      stopPTT();
+      return;
+    }
+    els.btnPtt.classList.add('recording');
+    els.btnPtt.textContent = 'Listening… (Click or release Space to commit)';
+    showLiveCaption('🎙 Listening…');
   }
 
-  function stopPTT() {
+  function stopPTT(cancelOnly = false) {
     if (!state.recording) return;
     state.recording = false;
-    const transcript = (state.pttTranscript || '').trim();
     const hadRecorder = Boolean(state.recorder || state.pcmRecording);
     const commitGen = state.turnGen++;
-    stopPTTSpeechPreview();
+    scheduleMicRelease();
     showLiveCaption('');
     els.btnPtt.classList.remove('recording');
     els.btnPtt.textContent = state.localSTT ? 'Local Push-to-Talk (Space)' : 'Ada Push-to-Talk (Space)';
-    if (hadRecorder) {
+    if (!cancelOnly && state.pttRec) {
+      drainRecognition(commitGen);
+    } else if (!cancelOnly && hadRecorder) {
       finishRecorder(false);
-    } else if (transcript.length > 0) {
-      sendVoiceFrame('end', transcript, 'speech_rec', commitGen);
     } else {
+      stopPTTSpeechPreview();
+      finishRecorder(true);
       if (voiceTurns.has(state.swarmId + '/ptt/' + commitGen)) {
         sendVoiceFrame('cancel', '', 'speech_rec', commitGen);
       }
@@ -1273,25 +1416,22 @@
   }
 
   function leaveVoiceSwarm() {
+    resolveReview(false);
+    state.draining?.finish(true);
     clearTimeout(state.partTimer);
     clearPartInterval();
     if (state.liveActive) stopLiveStream();
     if (voiceTurns.has(state.swarmId + '/text_sim')) sendVoiceFrame('cancel', '', 'text_sim');
     if (voiceTurns.has(state.swarmId + '/vad')) sendVoiceFrame('cancel', '', 'vad');
-    if (state.recording) {
-      state.recording = false;
-      const gen = state.turnGen++;
-      stopPTTSpeechPreview();
-      if (voiceTurns.has(state.swarmId + '/ptt/' + gen)) sendVoiceFrame('cancel', '', 'speech_rec', gen);
-      els.btnPtt.classList.remove('recording');
-      els.btnPtt.textContent = state.localSTT ? 'Local Push-to-Talk (Space)' : 'Ada Push-to-Talk (Space)';
-      showLiveCaption('');
-    }
-    finishRecorder(true);
+    if (state.recording) stopPTT(true);
+    else finishRecorder(true);
+    scheduleMicRelease();
     els.cmdInput.value = '';
   }
 
   // --- Wire UI events ---
+  els.reviewConfirm.addEventListener('click', () => resolveReview(true));
+  els.reviewDiscard.addEventListener('click', () => resolveReview(false));
   els.btnSeed.addEventListener('click', seedDemo);
   els.swarmSelect.addEventListener('change', () => {
     leaveVoiceSwarm();
@@ -1307,11 +1447,33 @@
     else startLiveStream();
   });
 
-  els.btnPtt.addEventListener('click', () => {
+  // Start on contact, not after the user releases the mouse or touchscreen.
+  // Keep click-to-toggle and keyboard/assistive activation.
+  let startedOnPress = false;
+  els.btnPtt.addEventListener('pointerdown', e => {
+    if (e.button !== 0 || !e.isPrimary) return;
+    startedOnPress = !state.recording;
+    if (startedOnPress) startPTT();
+  });
+  els.btnPtt.addEventListener('pointercancel', e => {
+    if (!e.isPrimary || !startedOnPress) return;
+    startedOnPress = false;
+    stopPTT(true);
+  });
+  els.btnPtt.addEventListener('click', e => {
+    if (startedOnPress && e.detail > 0) {
+      startedOnPress = false;
+      return;
+    }
     if (state.recording) stopPTT();
     else startPTT();
   });
   window.addEventListener('keydown', e => {
+    if (e.code === 'Escape' && state.review) {
+      e.preventDefault();
+      resolveReview(false);
+      return;
+    }
     if (e.code === 'Space' && !e.repeat && document.activeElement !== els.cmdInput && document.activeElement !== els.adaKey && document.activeElement !== els.adaModel) {
       e.preventDefault();
       startPTT();
@@ -1331,13 +1493,14 @@
       els.btnVad.textContent = state.localSTT ? 'Local VAD: ON' : 'Ada VAD: ON';
       els.btnVad.classList.add('recording');
       state.lastMetrics.status = state.localSTT
-        ? 'Local Whisper VAD listening — speak any command'
+        ? 'Local speech VAD listening — speak any command'
         : 'Ada VAD listening (16kbps Opus) — speak a command';
       renderHUD();
     } else {
       state.vadEnabled = false;
       state.vadSpeaking = false;
       finishRecorder(false);
+      scheduleMicRelease();
       els.btnVad.textContent = state.localSTT ? 'Local VAD: Off' : 'Ada VAD: Off';
       els.btnVad.classList.remove('recording');
       state.lastMetrics.status = state.localSTT ? 'Local VAD off' : 'Ada VAD off';
