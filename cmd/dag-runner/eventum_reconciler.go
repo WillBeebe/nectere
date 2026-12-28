@@ -45,8 +45,11 @@ type eventumReviewConfig struct {
 	HTTPClient      *http.Client
 	Port            evnectere.ReviewPort // optional override for in-process testing
 	Clock           contract.Clock
+	LoopClock       activity.Clock // optional deterministic ticker clock for testing
 	SweepInterval   time.Duration
 	SwarmMgr        *swarm.Manager
+	Mode            eventumReviewMode         // disabled ("") by default; opt-in "shadow" or "eventum_scheduler"
+	Wake            *eventumReviewWakeOptions // optional WakePort / shadow / handoff settings
 }
 
 // eventumReviewReconciler runs Eventum's durable reviewwatch observer & conditional
@@ -64,6 +67,12 @@ type eventumReviewReconciler struct {
 	swarmMgr      *swarm.Manager
 	principal     string
 	sweepInterval time.Duration
+
+	mode        eventumReviewMode
+	autoHandoff bool
+	metrics     *eventumReviewMetrics
+	wakeBridge  *eventumReviewWakeBridge
+	shadow      *eventumReviewShadowRunner
 
 	lastAttMu           sync.Mutex
 	lastLoggedAttention map[string]int
@@ -87,12 +96,12 @@ func startEventumReviewReconciler(cfg eventumReviewConfig) (*eventumReviewReconc
 }
 
 func newEventumReviewReconciler(cfg eventumReviewConfig) (*eventumReviewReconciler, error) {
-	dbPath := strings.TrimSpace(cfg.DBPath)
-	if dbPath == "" {
-		if strings.TrimSpace(cfg.DataDir) == "" {
-			return nil, fmt.Errorf("eventum reviewwatch requires DataDir or DBPath")
-		}
-		dbPath = filepath.Join(cfg.DataDir, "eventum", "reviewwatch.db")
+	dbPath, err := resolveLegacyReviewDBPath(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateEventumReviewDBIsolation(cfg); err != nil {
+		return nil, err
 	}
 	principal := strings.TrimSpace(cfg.CallerPrincipal)
 	if principal == "" {
@@ -178,6 +187,17 @@ func newEventumReviewReconciler(cfg eventumReviewConfig) (*eventumReviewReconcil
 		return nil, fmt.Errorf("init eventum reviewwatch reconciler: %w", err)
 	}
 
+	metrics, wakeBridge, shadow, autoHandoff, err := initEventumReviewModes(cfg, dbPath, port, store, probeHook)
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+
+	loop := activity.New()
+	if cfg.LoopClock != nil {
+		loop = activity.NewWithClock(cfg.LoopClock)
+	}
+
 	return &eventumReviewReconciler{
 		port:                port,
 		clock:               clk,
@@ -187,9 +207,14 @@ func newEventumReviewReconciler(cfg eventumReviewConfig) (*eventumReviewReconcil
 		swarmMgr:            cfg.SwarmMgr,
 		principal:           principal,
 		sweepInterval:       sweep,
+		mode:                cfg.Mode,
+		autoHandoff:         autoHandoff,
+		metrics:             metrics,
+		wakeBridge:          wakeBridge,
+		shadow:              shadow,
 		lastLoggedAttention: make(map[string]int),
 		pending:             make(map[string]struct{}),
-		loop:                activity.New(),
+		loop:                loop,
 	}, nil
 }
 
@@ -235,7 +260,18 @@ func (r *eventumReviewReconciler) NotifySwarm(swarmID string) {
 
 // ReconcileSwarm runs one synchronous reconciliation pass for swarmID against
 // Nectere's authenticated Watch & Repair Port and returns the Eventum report.
+// When an active WakePort scheduler holds ownership for swarmID, it dispatches
+// through the WakePort path while fencing the legacy path for that scope.
 func (r *eventumReviewReconciler) ReconcileSwarm(ctx context.Context, swarmID string) (reviewwatch.ReconcileReport, error) {
+	if r == nil || r.reconciler == nil {
+		return reviewwatch.ReconcileReport{}, fmt.Errorf("eventum review reconciler unavailable")
+	}
+	return r.dispatchSwarmReconcile(ctx, strings.TrimSpace(swarmID))
+}
+
+// ReconcileLegacySwarm executes the legacy single-sweep reconciler pass for swarmID
+// and refuses to run when the scope has handed off to Eventum's WakePort scheduler.
+func (r *eventumReviewReconciler) ReconcileLegacySwarm(ctx context.Context, swarmID string) (reviewwatch.ReconcileReport, error) {
 	if r == nil || r.reconciler == nil {
 		return reviewwatch.ReconcileReport{}, fmt.Errorf("eventum review reconciler unavailable")
 	}
@@ -245,6 +281,9 @@ func (r *eventumReviewReconciler) ReconcileSwarm(ctx context.Context, swarmID st
 	}
 	r.reconcileMu.Lock()
 	defer r.reconcileMu.Unlock()
+	if _, err := r.verifyActiveSchedulerLocked(ctx, scope.SwarmID, "legacy"); err != nil {
+		return reviewwatch.ReconcileReport{}, err
+	}
 	report, err := r.reconciler.ReconcileScope(ctx, scope)
 	if err != nil || report.SnapshotUsed {
 		delete(r.recovered, scope.SwarmID)
@@ -280,6 +319,7 @@ func (r *eventumReviewReconciler) Stop() {
 	if started && done != nil {
 		<-done
 	}
+	r.closeReviewModes()
 	if r.store != nil {
 		if err := r.store.Close(); err != nil {
 			log.Printf("[dag-runner] warning: close eventum reviewwatch store: %v", err)
@@ -289,6 +329,7 @@ func (r *eventumReviewReconciler) Stop() {
 
 func (r *eventumReviewReconciler) run(ctx context.Context) {
 	defer close(r.doneCh)
+	r.recoverPendingWakeAcks(ctx)
 	_ = r.loop.Run(ctx, r.sweepInterval, func(ctx context.Context, cause activity.Cause) {
 		if cause == activity.Reconcile {
 			r.sweepActiveSwarms(ctx)
@@ -314,10 +355,21 @@ func (r *eventumReviewReconciler) drainPending(ctx context.Context) {
 }
 
 func (r *eventumReviewReconciler) sweepActiveSwarms(ctx context.Context) {
-	if r.swarmMgr == nil {
-		return
+	active := map[string]bool{}
+	if r.swarmMgr != nil {
+		active = collectActiveSwarmIDs(r.swarmMgr)
 	}
-	active := collectActiveSwarmIDs(r.swarmMgr)
+	// When WakePort scheduler is active, also discover any persisted scopes with lost
+	// wakes or unacknowledged completions even if an in-memory notification was missed.
+	if r.mode == eventumReviewModeEventumScheduler && r.wakeBridge != nil && r.wakeBridge.hostStore != nil {
+		if known, err := r.wakeBridge.hostStore.ListKnownSwarms(ctx); err == nil {
+			for _, sid := range known {
+				if sid != "" {
+					active[sid] = true
+				}
+			}
+		}
+	}
 	for sid := range active {
 		if ctx.Err() != nil {
 			return
@@ -339,9 +391,11 @@ func (r *eventumReviewReconciler) sweepActiveSwarms(ctx context.Context) {
 	}
 	r.reconcileMu.Unlock()
 
-	recCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	r.swarmMgr.RecoverQuotaAndGhostMembers(recCtx, r.clock.Now().UTC())
-	cancel()
+	if r.swarmMgr != nil {
+		recCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		r.swarmMgr.RecoverQuotaAndGhostMembers(recCtx, r.clock.Now().UTC())
+		cancel()
+	}
 }
 
 func (r *eventumReviewReconciler) reconcileOne(ctx context.Context, swarmID string) {
@@ -396,6 +450,9 @@ func (r *eventumReviewReconciler) reconcileOne(ctx context.Context, swarmID stri
 	if rep.RepairsApplied > 0 || rep.ProbesSent > 0 || surfaced > 0 || attChanged || (rep.EventsConsumed > 0 && attCount > 0) {
 		log.Printf("[dag-runner] eventum_reviewwatch swarm=%s events=%d snapshot=%v probes=%d repairs_applied=%d attention=%d surfaced=%d",
 			swarmID, rep.EventsConsumed, rep.SnapshotUsed, rep.ProbesSent, rep.RepairsApplied, attCount, surfaced)
+	}
+	if r.shadow != nil {
+		r.logShadowParity(ctx, swarmID)
 	}
 }
 

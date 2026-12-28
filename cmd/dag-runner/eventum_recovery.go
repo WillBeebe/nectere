@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	ev "github.com/WillBeebe/eventum/adapter/nectere"
+	"github.com/WillBeebe/eventum/contract"
 	"github.com/WillBeebe/eventum/reviewwatch"
 )
 
@@ -13,7 +14,17 @@ import (
 // an interrupted write between Eventum's processed marker and the obligation.
 // The ordinary live cursor and repair decisions remain Eventum's responsibility.
 func (r *eventumReviewReconciler) recoverSettledReviews(ctx context.Context, scope ev.ReviewScope) error {
-	cursor, ok, err := r.store.LoadCursor(ctx, reviewwatch.ScopeKey(scope))
+	return recoverSettledReviewsInto(ctx, r.port, r.store, r.clock, scope)
+}
+
+func recoverSettledReviewsInto(
+	ctx context.Context,
+	port ev.ReviewPort,
+	store *reviewwatch.SQLiteStore,
+	clk contract.Clock,
+	scope ev.ReviewScope,
+) error {
+	cursor, ok, err := store.LoadCursor(ctx, reviewwatch.ScopeKey(scope))
 	if err != nil || !ok {
 		return err
 	}
@@ -26,7 +37,7 @@ func (r *eventumReviewReconciler) recoverSettledReviews(ctx context.Context, sco
 	bySlot := map[string][]ev.ReviewEvent{}
 	var after uint64
 	for page := 0; page < 32 && after < target; page++ {
-		batch, err := r.port.ObserveReviews(ctx, scope, ev.FormatReviewCursorSeq(after))
+		batch, err := port.ObserveReviews(ctx, scope, ev.FormatReviewCursorSeq(after))
 		if err != nil {
 			return err
 		}
@@ -58,7 +69,7 @@ func (r *eventumReviewReconciler) recoverSettledReviews(ctx context.Context, sco
 	// or repair hooks can act on an obsolete generation.
 	mem := reviewwatch.NewMemoryStore(nil)
 	defer mem.Close()
-	offline, err := reviewwatch.NewReconciler(reviewwatch.Config{Clock: r.clock, Store: mem})
+	offline, err := reviewwatch.NewReconciler(reviewwatch.Config{Clock: clk, Store: mem})
 	if err != nil {
 		return err
 	}
@@ -72,7 +83,7 @@ func (r *eventumReviewReconciler) recoverSettledReviews(ctx context.Context, sco
 			(!row.Verdicts[0].Approve && row.State != reviewwatch.StateSafetyHold && row.State != reviewwatch.StateSuperseded) {
 			continue
 		}
-		old, found, err := r.store.GetObligation(ctx, row.SlotKey)
+		old, found, err := store.GetObligation(ctx, row.SlotKey)
 		if err != nil {
 			return err
 		}
@@ -100,7 +111,7 @@ func (r *eventumReviewReconciler) recoverSettledReviews(ctx context.Context, sco
 			}
 			row = old
 		}
-		if err := r.store.UpsertObligation(ctx, row); err != nil {
+		if err := store.UpsertObligation(ctx, row); err != nil {
 			return err
 		}
 	}
