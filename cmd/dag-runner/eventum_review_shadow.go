@@ -582,53 +582,11 @@ func validateDistinctEventumDBRoles(roles []eventumReviewDBRole) error {
 }
 
 func validateEventumReviewDBIsolation(cfg eventumReviewConfig) error {
-	switch cfg.Mode {
-	case eventumReviewModeLegacy, eventumReviewModeShadow, eventumReviewModeEventumScheduler:
-	default:
-		return fmt.Errorf("unsupported eventum review mode %q", cfg.Mode)
-	}
-	shadowEnabled := cfg.Mode == eventumReviewModeShadow || (cfg.Wake != nil && cfg.Wake.EnableShadow)
-	schedulerEnabled := cfg.Mode == eventumReviewModeEventumScheduler
-	if !shadowEnabled && !schedulerEnabled {
-		return nil
-	}
-	legacyDBPath, err := resolveLegacyReviewDBPath(cfg)
+	roles, err := collectEventumReviewActiveDBRoles(cfg)
 	if err != nil {
 		return err
 	}
-	roles := []eventumReviewDBRole{
-		{role: "legacy reviewwatch DB", path: legacyDBPath},
-	}
-	if schedulerEnabled {
-		hostDBPath, err := resolveWakeHostDBPath(cfg, false)
-		if err != nil {
-			return err
-		}
-		roles = append(roles, eventumReviewDBRole{role: "wake host DB", path: hostDBPath})
-		if wakeDBPath, needsFile, err := resolveWakePortDBPath(cfg, false); err != nil {
-			return err
-		} else if needsFile {
-			roles = append(roles, eventumReviewDBRole{role: "wake port DB", path: wakeDBPath})
-		}
-	}
-	if shadowEnabled {
-		shadowDBPath, err := resolveShadowReviewDBPath(cfg)
-		if err != nil {
-			return err
-		}
-		roles = append(roles, eventumReviewDBRole{role: "shadow reviewwatch DB", path: shadowDBPath})
-		shadowHostDBPath, err := resolveWakeHostDBPath(cfg, true)
-		if err != nil {
-			return err
-		}
-		roles = append(roles, eventumReviewDBRole{role: "shadow host DB", path: shadowHostDBPath})
-		if shadowWakeDBPath, needsFile, err := resolveWakePortDBPath(cfg, true); err != nil {
-			return err
-		} else if needsFile {
-			roles = append(roles, eventumReviewDBRole{role: "shadow wake DB", path: shadowWakeDBPath})
-		}
-	}
-	return validateDistinctEventumDBRoles(roles)
+	return validateDistinctEventumDBRolesWithReserved(roles, defaultEventumProvenanceReservedRoles(cfg.DataDir))
 }
 
 func openEventumReviewShadowRunner(
@@ -658,11 +616,13 @@ func openEventumReviewShadowRunner(
 		return nil, err
 	} else if needsFile {
 		roles = append(roles, eventumReviewDBRole{role: "shadow wake DB", path: shadowWakeDBPath})
+	} else if cfg.Wake != nil && cfg.Wake.WakePort != nil {
+		roles = appendConfiguredInjectedWakeRoles(roles, "shadow review ", cfg.Wake.WakePort, cfg.Wake.WakeDBPath)
 	}
 	if trimmedLegacy := strings.TrimSpace(legacyDBPath); trimmedLegacy != "" {
 		roles = append([]eventumReviewDBRole{{role: "legacy reviewwatch DB", path: trimmedLegacy}}, roles...)
 	}
-	if err := validateDistinctEventumDBRoles(roles); err != nil {
+	if err := validateDistinctEventumDBRolesWithReserved(roles, defaultEventumProvenanceReservedRoles(cfg.DataDir)); err != nil {
 		return nil, err
 	}
 	shadowStore, err := reviewwatch.OpenSQLite(ctx, shadowDBPath, reviewwatch.SQLiteOptions{Clock: clk})

@@ -2,12 +2,12 @@ package main
 
 import (
 	"context"
-	"encoding/json"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -20,9 +20,7 @@ import (
 	"github.com/WillBeebe/eventum/reviewwatch"
 	"github.com/WillBeebe/mater/activity"
 	"github.com/WillBeebe/nectere/v2/internal/buildbroker"
-	"github.com/WillBeebe/nectere/v2/internal/provenance"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
-	"github.com/WillBeebe/nexum/v3/nex"
 	"github.com/WillBeebe/vestigium"
 )
 
@@ -485,6 +483,7 @@ type eventumProvenanceConfig struct {
 	DBPath        string
 	Namespace     string
 	Clock         contract.Clock
+	LoopClock     activity.Clock // optional deterministic ticker clock for testing
 	SweepInterval time.Duration
 	DefaultTTLS   int64
 	SwarmMgr      *swarm.Manager
@@ -492,20 +491,25 @@ type eventumProvenanceConfig struct {
 	AutoVerify    provenanceAutoVerifyFunc
 	Faults        contract.CrashHook
 	OnRescan      func(swarmID string, outcome contract.ApplyOutcome)
+	Mode          eventumProvenanceMode         // disabled ("") by default; opt-in "shadow" or "eventum_scheduler"
+	Wake          *eventumProvenanceWakeOptions // optional WakePort / shadow / handoff settings
+	OnPassDone    func(cause activity.Cause, remainingPending int)
+	OnObserve     func(swarmID string)
 }
 
 type provenanceReconcileReport struct {
-	SwarmID            string
-	GraphPath          string
-	ObservedClaims     int
-	AffectedClaims     int
-	RecoveredApplied   int
-	RecoveredPostimage int
-	Applied            int
-	Superseded         int
-	Quarantined        int
-	Unknown            int
-	AttentionSurfaced  int
+	SwarmID             string
+	GraphPath           string
+	ObservedClaims      int
+	AffectedClaims      int
+	WaitingDependencies int
+	RecoveredApplied    int
+	RecoveredPostimage  int
+	Applied             int
+	Superseded          int
+	Quarantined         int
+	Unknown             int
+	AttentionSurfaced   int
 }
 
 // eventumProvenanceReconciler closes the Vestigium -> Eventum -> Nectere
@@ -529,14 +533,30 @@ type eventumProvenanceReconciler struct {
 	defaultTTLS      int64
 	policyDigest     contract.Digest
 	onRescanHook     func(swarmID string, outcome contract.ApplyOutcome)
+	onPassDoneHook   func(cause activity.Cause, remainingPending int)
+	onObserveHook    func(swarmID string)
+	beforeLockHook   func(swarmID string) // optional test hook invoked right before AcquireSchedulerLock
 
-	mu       sync.Mutex
-	started  bool
-	stopped  bool
-	pending  map[string]struct{}
-	loop     *activity.Loop
-	cancelFn context.CancelFunc
-	doneCh   chan struct{}
+	mode                eventumProvenanceMode
+	autoHandoff         bool
+	defaultLegacyOwner  string
+	explicitLegacyOwner bool
+	useWallExpiryTimer  bool
+	expiryWakeCh        chan struct{}
+	legacyLeasesMu      sync.Mutex
+	legacyLeases        map[string]provenanceScopeLease
+	metrics             *eventumProvenanceMetrics
+	wakeBridge          *eventumProvenanceWakeBridge
+	shadow              *shadowProvenanceRunner
+
+	mu               sync.Mutex
+	started          bool
+	stopped          bool
+	pending          map[string]struct{}
+	graphIDToSwarmID map[string]string
+	loop             *activity.Loop
+	cancelFn         context.CancelFunc
+	doneCh           chan struct{}
 }
 
 func startEventumProvenanceReconciler(cfg eventumProvenanceConfig) (*eventumProvenanceReconciler, error) {
@@ -549,12 +569,12 @@ func startEventumProvenanceReconciler(cfg eventumProvenanceConfig) (*eventumProv
 }
 
 func newEventumProvenanceReconciler(cfg eventumProvenanceConfig) (*eventumProvenanceReconciler, error) {
-	dbPath := strings.TrimSpace(cfg.DBPath)
-	if dbPath == "" {
-		if strings.TrimSpace(cfg.DataDir) == "" {
-			return nil, fmt.Errorf("eventum provenance reconciler requires DataDir or DBPath")
-		}
-		dbPath = filepath.Join(cfg.DataDir, "eventum", "provenance_recheck.db")
+	dbPath, err := resolveLegacyProvenanceDBPath(cfg)
+	if err != nil {
+		return nil, err
+	}
+	if err := validateEventumProvenanceDBIsolation(cfg); err != nil {
+		return nil, err
 	}
 	ns := strings.TrimSpace(cfg.Namespace)
 	if ns == "" {
@@ -594,20 +614,31 @@ func newEventumProvenanceReconciler(cfg eventumProvenanceConfig) (*eventumProven
 		autoVerify = buildBrokerProvenanceVerifier(cfg.BuildBroker)
 	}
 
+	loop := activity.New()
+	if cfg.LoopClock != nil {
+		loop = activity.NewWithClock(cfg.LoopClock)
+	}
+
 	rec := &eventumProvenanceReconciler{
-		namespace:        ns,
-		clock:            clk,
-		store:            st,
-		observer:         evobserve.New(evobserve.Config{ConditionalApplySupported: true}),
-		swarmMgr:         cfg.SwarmMgr,
-		autoVerify:       autoVerify,
-		customAutoVerify: customAutoVerify,
-		sweepInterval:    sweep,
-		defaultTTLS:      ttls,
-		policyDigest:     policyDigest,
-		onRescanHook:     cfg.OnRescan,
-		pending:          make(map[string]struct{}),
-		loop:             activity.New(),
+		namespace:          ns,
+		clock:              clk,
+		store:              st,
+		observer:           evobserve.New(evobserve.Config{ConditionalApplySupported: true}),
+		swarmMgr:           cfg.SwarmMgr,
+		autoVerify:         autoVerify,
+		customAutoVerify:   customAutoVerify,
+		sweepInterval:      sweep,
+		defaultTTLS:        ttls,
+		policyDigest:       policyDigest,
+		onRescanHook:       cfg.OnRescan,
+		onPassDoneHook:     cfg.OnPassDone,
+		onObserveHook:      cfg.OnObserve,
+		useWallExpiryTimer: cfg.LoopClock == nil && cfg.Clock == nil,
+		expiryWakeCh:       make(chan struct{}, 1),
+		legacyLeases:       make(map[string]provenanceScopeLease),
+		pending:            make(map[string]struct{}),
+		graphIDToSwarmID:   make(map[string]string),
+		loop:               loop,
 	}
 
 	applier, err := evapply.New(evapply.Config{
@@ -621,7 +652,7 @@ func newEventumProvenanceReconciler(cfg eventumProvenanceConfig) (*eventumProven
 			// Re-queue swarm so downstream claims invalidated or unblocked by an
 			// apply/conflict/recovery pass converge promptly.
 			if outcome.Status == contract.ApplySuperseded || outcome.Status == contract.ApplyObsolete || outcome.Status == contract.ApplyApplied || outcome.Status == contract.ApplyPostimageObserved {
-				rec.NotifySwarm(ref.GraphID)
+				rec.NotifySwarm(rec.resolveSwarmIDForGraph(ref.GraphID))
 			}
 		},
 	})
@@ -630,6 +661,10 @@ func newEventumProvenanceReconciler(cfg eventumProvenanceConfig) (*eventumProven
 		return nil, fmt.Errorf("init eventum vestigium applier: %w", err)
 	}
 	rec.applier = applier
+	if err := rec.initEventumProvenanceModes(cfg, dbPath); err != nil {
+		_ = st.Close()
+		return nil, err
+	}
 	return rec, nil
 }
 
@@ -697,6 +732,7 @@ func (r *eventumProvenanceReconciler) Stop() {
 	if started && done != nil {
 		<-done
 	}
+	r.closeProvenanceModes()
 	if r.store != nil {
 		if err := r.store.Close(); err != nil {
 			log.Printf("[dag-runner] warning: close eventum provenance store: %v", err)
@@ -706,41 +742,103 @@ func (r *eventumProvenanceReconciler) Stop() {
 
 func (r *eventumProvenanceReconciler) run(ctx context.Context) {
 	defer close(r.doneCh)
+	r.recoverPendingWakeAcks(ctx)
+	r.enqueueDurablePendingWork(ctx)
+	if r.useWallExpiryTimer && r.wakeBridge != nil {
+		expiryDone := make(chan struct{})
+		go r.runExpiryTimer(ctx, expiryDone)
+		defer func() { <-expiryDone }()
+	}
 	_ = r.loop.Run(ctx, r.sweepInterval, func(ctx context.Context, cause activity.Cause) {
 		if cause == activity.Reconcile {
 			r.sweepActiveSwarms(ctx)
 		} else {
 			r.drainPending(ctx)
 		}
+		if r.onPassDoneHook != nil {
+			r.mu.Lock()
+			remaining := len(r.pending)
+			r.mu.Unlock()
+			r.onPassDoneHook(cause, remaining)
+		}
 	})
 }
 
 func (r *eventumProvenanceReconciler) drainPending(ctx context.Context) {
 	r.mu.Lock()
-	batch := r.pending
+	batch := make([]string, 0, len(r.pending))
+	for sid := range r.pending {
+		batch = append(batch, sid)
+	}
 	r.pending = make(map[string]struct{})
 	r.mu.Unlock()
-	for sid := range batch {
+	slices.Sort(batch)
+	for _, sid := range batch {
 		if ctx.Err() != nil {
 			return
 		}
-		r.reconcileOne(ctx, sid)
+		r.reconcileOne(ctx, sid, false)
 	}
 }
 
 func (r *eventumProvenanceReconciler) sweepActiveSwarms(ctx context.Context) {
-	if r.swarmMgr == nil {
-		return
+	active := map[string]bool{}
+	if r.swarmMgr != nil {
+		active = collectActiveSwarmIDs(r.swarmMgr)
 	}
-	for sid := range collectActiveSwarmIDs(r.swarmMgr) {
+	if r.mode == eventumProvenanceModeEventumScheduler && r.wakeBridge != nil && r.wakeBridge.hostStore != nil {
+		if known, err := r.wakeBridge.hostStore.ListKnownSwarms(ctx); err == nil {
+			for _, sid := range known {
+				if sid != "" {
+					active[sid] = true
+				}
+			}
+		}
+	}
+	sids := make([]string, 0, len(active))
+	for sid := range active {
+		sids = append(sids, sid)
+	}
+	slices.Sort(sids)
+	for _, sid := range sids {
 		if ctx.Err() != nil {
 			return
 		}
-		r.reconcileOne(ctx, sid)
+		if r.mode == eventumProvenanceModeEventumScheduler && r.wakeBridge != nil && r.wakeBridge.hostStore != nil {
+			st, found, err := r.wakeBridge.hostStore.GetSchedulerState(ctx, sid)
+			if err != nil {
+				log.Printf("[dag-runner] eventum_provenance_scheduler_state swarm=%s err=%v", sid, err)
+				continue
+			}
+			if !found && r.autoHandoff {
+				st, err = r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, "eventum", r.wakeBridge.defaultWriterID)
+				if err != nil {
+					log.Printf("[dag-runner] eventum_provenance_scheduler_state swarm=%s err=%v", sid, err)
+					continue
+				}
+			}
+			if st.AdmissionFrozen {
+				continue
+			}
+			if st.ActiveScheduler == "eventum" {
+				// Competing normal 30s sweep is disabled for Eventum-owned scopes;
+				// run only the lightweight bounded recovery check.
+				r.boundedRecoveryOne(ctx, sid)
+				continue
+			}
+		}
+		r.reconcileOne(ctx, sid, true)
 	}
+	r.mu.Lock()
+	for gid, sid := range r.graphIDToSwarmID {
+		if !active[sid] {
+			delete(r.graphIDToSwarmID, gid)
+		}
+	}
+	r.mu.Unlock()
 }
 
-func (r *eventumProvenanceReconciler) reconcileOne(ctx context.Context, swarmID string) {
+func (r *eventumProvenanceReconciler) reconcileOne(ctx context.Context, swarmID string, isPeriodic bool) {
 	reqCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	rep, err := r.ReconcileSwarm(reqCtx, swarmID)
@@ -750,9 +848,15 @@ func (r *eventumProvenanceReconciler) reconcileOne(ctx context.Context, swarmID 
 		}
 		return
 	}
+	if isPeriodic && r.metrics != nil && rep.AffectedClaims == 0 && rep.Applied == 0 && rep.RecoveredApplied == 0 && rep.RecoveredPostimage == 0 {
+		r.metrics.IdleScans.Add(1)
+	}
 	if rep.Applied > 0 || rep.RecoveredApplied > 0 || rep.RecoveredPostimage > 0 || rep.Quarantined > 0 || rep.Unknown > 0 || rep.AttentionSurfaced > 0 {
 		log.Printf("[dag-runner] eventum_provenance swarm=%s claims=%d affected=%d applied=%d recovered_applied=%d recovered_postimage=%d quarantined=%d unknown=%d attention=%d",
 			swarmID, rep.ObservedClaims, rep.AffectedClaims, rep.Applied, rep.RecoveredApplied, rep.RecoveredPostimage, rep.Quarantined, rep.Unknown, rep.AttentionSurfaced)
+	}
+	if r.shadow != nil {
+		r.logShadowParity(ctx, swarmID)
 	}
 }
 
@@ -773,26 +877,29 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 	if sid == "" {
 		return provenanceReconcileReport{}, fmt.Errorf("swarm_id must not be empty")
 	}
-	if r.swarmMgr == nil {
-		return provenanceReconcileReport{SwarmID: sid}, nil
-	}
+	return r.dispatchProvenanceReconcile(ctx, sid)
+}
 
-	r.reconcileMu.Lock()
-	defer r.reconcileMu.Unlock()
-
+func (r *eventumProvenanceReconciler) reconcileSwarmDomainLocked(
+	ctx context.Context,
+	sid, expectedScheduler string,
+	expectedEpoch uint64,
+	needPostDigest bool,
+) (provenanceConsumeResult, error) {
 	target, ok := r.swarmMgr.ProvenanceGraphTarget(sid)
 	if !ok {
-		return provenanceReconcileReport{SwarmID: sid}, nil
+		return provenanceConsumeResult{Report: provenanceReconcileReport{SwarmID: sid}}, nil
 	}
 	rep := provenanceReconcileReport{
 		SwarmID:   sid,
 		GraphPath: target.GraphPath,
 	}
 	if _, statErr := os.Lstat(target.GraphPath); os.IsNotExist(statErr) {
-		return rep, nil
+		return provenanceConsumeResult{Report: rep, UpdateNextExpiry: needPostDigest}, nil
 	}
 
 	graphID := sanitizeProvenanceGraphID(sid)
+	r.recordGraphSwarmMapping(graphID, sid)
 	ref := contract.GraphRef{
 		Namespace:    r.namespace,
 		GraphID:      graphID,
@@ -801,11 +908,19 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 		ResolvedPath: target.GraphPath,
 	}
 
+	if r.beforeLockHook != nil {
+		r.beforeLockHook(sid)
+	}
 	lock, err := r.applier.AcquireSchedulerLock(ctx, target.GraphPath)
 	if err != nil {
-		return rep, fmt.Errorf("acquire provenance scheduler lock (%s): %w", target.GraphPath, err)
+		return provenanceConsumeResult{Report: rep}, fmt.Errorf("acquire provenance scheduler lock (%s): %w", target.GraphPath, err)
 	}
 	defer func() { _ = lock.Release() }()
+	if expectedEpoch > 0 {
+		if _, fErr := r.verifyActiveScheduler(ctx, sid, expectedScheduler, expectedEpoch); fErr != nil {
+			return provenanceConsumeResult{Report: rep}, fErr
+		}
+	}
 
 	now := r.clock.Now().UTC()
 	var attention []swarm.ProvenanceAttentionItem
@@ -852,25 +967,70 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 		if len(attention) > 0 {
 			rep.AttentionSurfaced = r.swarmMgr.SurfaceProvenanceAttention(ctx, sid, attention)
 		}
-		return rep, recErr
+		return provenanceConsumeResult{Report: rep}, recErr
+	}
+
+	// Capture the exact pre-observe graph snapshot so any post-apply digest is
+	// derived strictly from proven processed state + our own applied intents
+	// (never re-sampled from disk or swarmMgr, which could mask unrelated drift
+	// introduced concurrently during Verify).
+	var (
+		preGraph             *vestigium.Graph
+		preGraphSHA          string
+		preObsDigest         contract.Digest
+		preRepro             vestigium.ReproPlan
+		preGraphReady        bool
+		preGraphMatched      bool
+		expectedGraph        *vestigium.Graph
+		expectedGraphMutated bool
+	)
+	if needPostDigest {
+		if raw, shaHex, present, rErr := readRegularFileBytesNoFollow(target.GraphPath); rErr == nil && present {
+			if parsed, uErr := vestigium.UnmarshalJSONGraph(raw); uErr == nil {
+				if preSnap, oErr := evobserve.ObserveGraph(parsed, ref, now, defaultProvenanceClaimCapabilities()); oErr == nil {
+					if pr, pErr := evobserve.BuildReproPlan(parsed, now, vestigium.ReproPlanOptions{}); pErr == nil {
+						preGraph = parsed
+						preGraphSHA = shaHex
+						preObsDigest = preSnap.GraphDigest
+						preRepro = pr
+						preGraphReady = true
+					}
+				}
+			}
+		}
 	}
 
 	// Step 2: Authoritative read-only observation + selective BuildReproPlan.
+	if expectedEpoch > 0 {
+		if _, fErr := r.verifyActiveScheduler(ctx, sid, expectedScheduler, expectedEpoch); fErr != nil {
+			return provenanceConsumeResult{Report: rep}, fErr
+		}
+	}
+	if r.metrics != nil {
+		r.metrics.ObserveCalls.Add(1)
+	}
+	if r.onObserveHook != nil {
+		r.onObserveHook(sid)
+	}
 	snap, err := r.applier.Observe(ctx, ref, now)
 	if err != nil {
-		return rep, err
+		return provenanceConsumeResult{Report: rep}, err
 	}
 	rep.ObservedClaims = len(snap.Claims)
 	for _, cv := range snap.Claims {
 		if uErr := r.store.UpsertObservation(ctx, ref.Namespace, ref.GraphID, ref.Epoch, cv, now); uErr != nil {
-			return rep, fmt.Errorf("persist provenance observation (%s): %w", cv.ID, uErr)
+			return provenanceConsumeResult{Report: rep}, fmt.Errorf("persist provenance observation (%s): %w", cv.ID, uErr)
 		}
 	}
 	reproPlan, err := r.observer.BuildReproPlan(ctx, ref, now, vestigium.ReproPlanOptions{})
 	if err != nil {
-		return rep, err
+		return provenanceConsumeResult{Report: rep}, err
 	}
 	rep.AffectedClaims = reproPlan.AffectedCount
+	if preGraphReady && snap.GraphDigest == preObsDigest && reproPlansMatch(preRepro, reproPlan) {
+		preGraphMatched = true
+		expectedGraph = preGraph.Clone()
+	}
 
 	candidatesByClaim := indexLatestRecheckCandidates(target.RecheckCandidates)
 	bindings := make(map[string]contract.MaintenanceSpec, len(reproPlan.Queue))
@@ -900,7 +1060,7 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 
 	planReport, err := evobserve.ProjectReproPlan(snap, reproPlan, bindings)
 	if err != nil {
-		return rep, err
+		return provenanceConsumeResult{Report: rep}, err
 	}
 
 	var vg *vestigium.Graph
@@ -933,6 +1093,7 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 				NextAction: "Inspect revocation/quarantine evidence before scheduling replacement work.",
 			})
 		case "waiting_dependency":
+			rep.WaitingDependencies++
 			continue
 		case "manual":
 			attention = append(attention, swarm.ProvenanceAttentionItem{
@@ -947,16 +1108,16 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 		case "ready":
 			g, gErr := loadGraph()
 			if gErr != nil {
-				return rep, gErr
+				return provenanceConsumeResult{Report: rep}, gErr
 			}
 			prePin, ancPins, pinErr := evobserve.BuildClaimPins(g, pc.ClaimID, now)
 			if pinErr != nil {
-				return rep, pinErr
+				return provenanceConsumeResult{Report: rep}, pinErr
 			}
 			binding := bindings[pc.ClaimID]
 			bindingDigest, bErr := contract.CanonicalDigest(binding)
 			if bErr != nil {
-				return rep, bErr
+				return provenanceConsumeResult{Report: rep}, bErr
 			}
 
 			var (
@@ -966,7 +1127,7 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 			if cand, hasCand := candidatesByClaim[pc.ClaimID]; hasCand {
 				applyReq, err = r.buildCandidateApplyRequest(ref, pc, cv, prePin, ancPins, binding, bindingDigest, cand, now)
 				if err != nil {
-					return rep, err
+					return provenanceConsumeResult{Report: rep}, err
 				}
 			} else if refTask, hasTask := target.AcceptedTasksByClaimID[pc.ClaimID]; hasTask && r.autoVerify != nil {
 				autoRes, aErr := r.autoVerify(ctx, sid, refTask, cv)
@@ -990,7 +1151,7 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 				} else {
 					applyReq, err = r.buildAutoVerifyApplyRequest(ref, pc, cv, prePin, ancPins, binding, bindingDigest, refTask, autoRes, now)
 					if err != nil {
-						return rep, err
+						return provenanceConsumeResult{Report: rep}, err
 					}
 				}
 			} else {
@@ -1000,14 +1161,34 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 				continue
 			}
 
+			if expectedEpoch > 0 {
+				if _, fErr := r.verifyActiveScheduler(ctx, sid, expectedScheduler, expectedEpoch); fErr != nil {
+					return provenanceConsumeResult{Report: rep}, fErr
+				}
+			}
 			applyRes, applyErr := r.applier.VerifyAndApply(ctx, applyReq)
 			switch applyRes.Outcome.Status {
 			case contract.ApplyApplied:
 				rep.Applied++
 				vg = nil // reload on any subsequent ready claim in the same pass
+				if expectedGraph != nil {
+					if applyIntentToExpectedGraph(expectedGraph, applyRes.Intent) {
+						expectedGraphMutated = true
+					} else {
+						expectedGraph = nil
+					}
+				}
 			case contract.ApplyPostimageObserved:
 				rep.RecoveredPostimage++
 				vg = nil
+				if expectedGraph != nil {
+					okPost, mutated := applyOrVerifyPostimageOnExpectedGraph(expectedGraph, applyRes.Intent)
+					if !okPost {
+						expectedGraph = nil
+					} else if mutated {
+						expectedGraphMutated = true
+					}
+				}
 			case contract.ApplySuperseded, contract.ApplyObsolete:
 				rep.Superseded++
 			case contract.ApplyQuarantined:
@@ -1037,7 +1218,7 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 				if len(attention) > 0 {
 					rep.AttentionSurfaced = r.swarmMgr.SurfaceProvenanceAttention(ctx, sid, attention)
 				}
-				return rep, applyErr
+				return provenanceConsumeResult{Report: rep}, applyErr
 			}
 		}
 	}
@@ -1045,435 +1226,31 @@ func (r *eventumProvenanceReconciler) ReconcileSwarm(ctx context.Context, swarmI
 	if len(attention) > 0 {
 		rep.AttentionSurfaced = r.swarmMgr.SurfaceProvenanceAttention(ctx, sid, attention)
 	}
-	return rep, nil
-}
-
-type provenanceApplyInput struct {
-	repairKey     contract.Key
-	evidenceSHA   string
-	taskID        string
-	protocolID    string
-	head          string
-	generation    uint64
-	artifacts     []nex.TaskArtifact
-	completedAt   time.Time
-	handlePrefix  string
-	handleSubject string
-	stepID        string
-	runDomain     string
-	effectDomain  string
-	receiptRef    string
-}
-
-func (r *eventumProvenanceReconciler) buildCandidateApplyRequest(
-	ref contract.GraphRef,
-	pc contract.PlannedClaim,
-	cv contract.ClaimView,
-	prePin contract.ClaimPinEntry,
-	ancPins []contract.ClaimPinEntry,
-	binding contract.MaintenanceSpec,
-	bindingDigest contract.Digest,
-	cand swarm.ProvenanceRecheckCandidate,
-	now time.Time,
-) (evapply.ApplyRequest, error) {
-	repairKey := pc.RepairKey
-	if cand.RecheckRepairKey != "" {
-		if err := contract.ValidateKey(contract.Key(cand.RecheckRepairKey)); err == nil {
-			repairKey = contract.Key(cand.RecheckRepairKey)
-		}
-	}
-	return r.buildProvenanceApplyRequest(ref, pc, cv, prePin, ancPins, binding, bindingDigest, provenanceApplyInput{
-		repairKey:     repairKey,
-		evidenceSHA:   cand.ResultHash,
-		taskID:        cand.TaskID,
-		protocolID:    cand.ProtocolID,
-		head:          cand.Head,
-		generation:    cand.Generation,
-		artifacts:     cand.Artifacts,
-		completedAt:   cand.CompletedAt,
-		handlePrefix:  "recheck:",
-		handleSubject: cand.TaskName,
-		stepID:        "recheck",
-		runDomain:     "provenance_recheck_run",
-		effectDomain:  "provenance_recheck_effect",
-		receiptRef:    "nectere-recheck:" + cand.TaskName + ":" + cand.ResultHash[:16],
-	}, now)
-}
-
-func (r *eventumProvenanceReconciler) buildAutoVerifyApplyRequest(
-	ref contract.GraphRef,
-	pc contract.PlannedClaim,
-	cv contract.ClaimView,
-	prePin contract.ClaimPinEntry,
-	ancPins []contract.ClaimPinEntry,
-	binding contract.MaintenanceSpec,
-	bindingDigest contract.Digest,
-	refTask swarm.ProvenanceTaskRef,
-	autoRes provenanceAutoVerifyResult,
-	now time.Time,
-) (evapply.ApplyRequest, error) {
-	receiptRef := strings.TrimSpace(autoRes.ReceiptRef)
-	if receiptRef == "" {
-		receiptRef = "buildbroker:" + autoRes.EvidenceSHA256[:16]
-	}
-	return r.buildProvenanceApplyRequest(ref, pc, cv, prePin, ancPins, binding, bindingDigest, provenanceApplyInput{
-		repairKey:     pc.RepairKey,
-		evidenceSHA:   autoRes.EvidenceSHA256,
-		taskID:        refTask.TaskID,
-		completedAt:   autoRes.CompletedAt,
-		handlePrefix:  "buildbroker:",
-		handleSubject: refTask.TaskName,
-		stepID:        "auto-verify",
-		runDomain:     "provenance_auto_run",
-		effectDomain:  "provenance_auto_effect",
-		receiptRef:    receiptRef,
-	}, now)
-}
-
-func (r *eventumProvenanceReconciler) buildProvenanceApplyRequest(
-	ref contract.GraphRef,
-	pc contract.PlannedClaim,
-	cv contract.ClaimView,
-	prePin contract.ClaimPinEntry,
-	ancPins []contract.ClaimPinEntry,
-	binding contract.MaintenanceSpec,
-	bindingDigest contract.Digest,
-	in provenanceApplyInput,
-	now time.Time,
-) (evapply.ApplyRequest, error) {
-	if err := contract.ValidateKey(in.repairKey); err != nil {
-		return evapply.ApplyRequest{}, fmt.Errorf("invalid repair key for %s: %w", pc.ClaimID, err)
-	}
-	completedAt := in.completedAt.UTC()
-	if completedAt.IsZero() {
-		completedAt = now
-	}
-	proposedStmt, err := buildInPlaceRevisedStatement(cv.Statement, in.evidenceSHA, in.protocolID, in.head, in.generation, in.artifacts)
-	if err != nil {
-		return evapply.ApplyRequest{}, err
-	}
-	handle := contract.Handle(sanitizeProvenanceToken(in.handlePrefix+in.handleSubject, true, "recheck:handle"))
-	runKey, err := contract.CanonicalDigest([]any{in.runDomain, ref.Namespace, ref.GraphID, pc.ClaimID, string(in.repairKey)})
-	if err != nil {
-		return evapply.ApplyRequest{}, err
-	}
-	effectKey, err := contract.CanonicalDigest([]any{in.effectDomain, string(in.repairKey), in.taskID, in.evidenceSHA})
-	if err != nil {
-		return evapply.ApplyRequest{}, err
-	}
-	exec := &nectereProvenanceExecutor{
-		clock:          r.clock,
-		expectedHandle: handle,
-		expectedOutput: contract.Digest(in.evidenceSHA),
-		expectedTaskID: in.taskID,
-		expectedFP:     pc.InputFingerprint,
-		policyDigest:   r.policyDigest,
-		completedAt:    completedAt,
-		receiptRef:     in.receiptRef,
-	}
-	return evapply.ApplyRequest{
-		Executor:       exec,
-		RecordedHandle: handle,
-		Pins: contract.Pins{
-			Namespace:        ref.Namespace,
-			RunKey:           contract.Key(runKey),
-			EffectKey:        contract.Key(effectKey),
-			StepID:           in.stepID,
-			Attempt:          1,
-			Handle:           handle,
-			TargetID:         binding.Target,
-			Pipeline:         "vestigium-recheck",
-			EvidenceNode:     binding.Node,
-			RequiredLevel:    contract.VerifyAccepted,
-			InputFingerprint: pc.InputFingerprint,
-			PolicyDigest:     r.policyDigest,
-		},
-		Observation: contract.Observation{
-			Handle:       handle,
-			EffectKey:    contract.Key(effectKey),
-			Status:       contract.EffectCompleted,
-			ObservedAt:   now,
-			CompletedAt:  &completedAt,
-			NodeID:       binding.Node,
-			TaskID:       in.taskID,
-			ProtocolID:   in.protocolID,
-			ResultHash:   contract.Digest(in.evidenceSHA),
-			OutputDigest: contract.Digest(in.evidenceSHA),
-		},
-		RepairKey:                  in.repairKey,
-		Attempt:                    1,
-		Graph:                      ref,
-		ClaimID:                    pc.ClaimID,
-		ExpectedPreimage:           prePin,
-		ExpectedAncestors:          ancPins,
-		ExpectedFingerprint:        pc.InputFingerprint,
-		TargetWasExpiredAtDispatch: cv.Expired,
-		Binding:                    binding,
-		BindingDigest:              bindingDigest,
-		PolicyDigest:               r.policyDigest,
-		ProposedStatement:          proposedStmt,
-		ProposedAuthor:             nonEmptyStr(cv.Author, "nectere/nexum"),
-		WriteTime:                  now,
-	}, nil
-}
-
-// buildInPlaceRevisedStatement updates a recorded provenance.HandoffEvidence
-// JSON statement in place while preserving original TaskID, bounded TaskName,
-// and uncompacted ArtifactPins within Vestigium's 4096-byte limit. Non-JSON
-// statements are preserved verbatim (returning nil).
-func buildInPlaceRevisedStatement(
-	existingStatement, newEvidenceSHA, newProtocolID, newHead string,
-	newGeneration uint64,
-	newArtifacts []nex.TaskArtifact,
-) (*string, error) {
-	prev, err := provenance.ParseHandoffEvidence(existingStatement)
-	if err != nil || prev.TaskID == "" {
-		return nil, nil
-	}
-	prev.ResultHash = newEvidenceSHA
-	if newProtocolID != "" {
-		prev.ProtocolID = newProtocolID
-	}
-	if newHead != "" {
-		prev.Head = newHead
-	}
-	if newGeneration > prev.Generation {
-		prev.Generation = newGeneration
-	} else {
-		prev.Generation++
-	}
-	if len(newArtifacts) > 0 {
-		pins := make([]string, 0, len(newArtifacts))
-		for _, a := range newArtifacts {
-			pins = append(pins, nex.Hash(a))
-		}
-		prev.ArtifactPins = pins
-	}
-	raw, err := json.Marshal(prev)
-	if err != nil {
-		return nil, fmt.Errorf("encode revised handoff evidence: %w", err)
-	}
-	if len(raw) > provenance.MaxStatementBytes {
-		return nil, fmt.Errorf("revised handoff evidence (%d bytes) exceeds Vestigium %d-byte limit", len(raw), provenance.MaxStatementBytes)
-	}
-	s := string(raw)
-	return &s, nil
-}
-
-// nectereProvenanceExecutor implements Eventum's contract.Executor.Verify gate
-// for verified Nectere BuildBroker receipts and settled Nexum recheck tasks.
-type nectereProvenanceExecutor struct {
-	clock          contract.Clock
-	expectedHandle contract.Handle
-	expectedOutput contract.Digest
-	expectedTaskID string
-	expectedFP     contract.Digest
-	policyDigest   contract.Digest
-	completedAt    time.Time
-	receiptRef     string
-}
-
-func (e *nectereProvenanceExecutor) Capabilities(_ context.Context) (contract.ExecutorCapabilities, error) {
-	return contract.ExecutorCapabilities{
-		Adapter:      "nectere-provenance-recheck",
-		Version:      defaultProvenancePolicyVersion,
-		VerifyLevels: []contract.VerifyLevel{contract.VerifyAccepted},
-	}, nil
-}
-
-func (e *nectereProvenanceExecutor) Start(_ context.Context, _ contract.Command) (contract.Handle, error) {
-	return "", contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing, "verify-only provenance executor does not start jobs")
-}
-
-func (e *nectereProvenanceExecutor) Lookup(_ context.Context, _ contract.Key) (contract.Observation, error) {
-	return contract.Observation{}, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing, "verify-only provenance executor does not support lookup")
-}
-
-func (e *nectereProvenanceExecutor) Inspect(_ context.Context, _ contract.Handle) (contract.Observation, error) {
-	return contract.Observation{}, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing, "verify-only provenance executor does not support inspect")
-}
-
-func (e *nectereProvenanceExecutor) Cancel(_ context.Context, _ contract.Handle) (contract.Observation, error) {
-	return contract.Observation{}, contract.NewError(contract.ErrKindUnsupported, contract.ReasonCapabilityMissing, "verify-only provenance executor does not support cancel")
-}
-
-func (e *nectereProvenanceExecutor) Verify(_ context.Context, expected contract.Pins, obs contract.Observation) (contract.Evidence, error) {
-	if obs.Status != contract.EffectCompleted {
-		return contract.Evidence{}, contract.NewError(contract.ErrKindPermanent, contract.ReasonProofInvalid,
-			fmt.Sprintf("provenance verify requires completed observation, got %q", obs.Status))
-	}
-	if obs.Handle != e.expectedHandle || expected.Handle != e.expectedHandle {
-		return contract.Evidence{}, contract.NewError(contract.ErrKindPermanent, contract.ReasonReceiptMismatch, "observation handle mismatch")
-	}
-	if obs.OutputDigest != e.expectedOutput {
-		return contract.Evidence{}, contract.NewError(contract.ErrKindPermanent, contract.ReasonReceiptMismatch, "observation output digest mismatch")
-	}
-	if e.expectedTaskID != "" && obs.TaskID != e.expectedTaskID {
-		return contract.Evidence{}, contract.NewError(contract.ErrKindPermanent, contract.ReasonReceiptMismatch, "observation task_id mismatch")
-	}
-	if expected.PolicyDigest != e.policyDigest {
-		return contract.Evidence{}, contract.NewError(contract.ErrKindPermanent, contract.ReasonReceiptMismatch, "policy digest mismatch")
-	}
-	if e.expectedFP != "" && expected.InputFingerprint != e.expectedFP {
-		return contract.Evidence{}, contract.NewError(contract.ErrKindPermanent, contract.ReasonReceiptMismatch, "input fingerprint mismatch")
-	}
-	now := time.Now().UTC()
-	if e.clock != nil {
-		now = e.clock.Now().UTC()
-	}
-	return contract.Evidence{
-		Verified:         true,
-		Level:            contract.VerifyAccepted,
-		ReceiptRef:       e.receiptRef,
-		Handle:           e.expectedHandle,
-		EffectKey:        expected.EffectKey,
-		RunKey:           expected.RunKey,
-		NodeID:           expected.EvidenceNode,
-		TaskID:           obs.TaskID,
-		ResultHash:       obs.ResultHash,
-		OutputDigest:     e.expectedOutput,
-		CompletedAt:      e.completedAt.UTC(),
-		VerifiedAt:       now,
-		PolicyVersion:    defaultProvenancePolicyVersion,
-		PolicyDigest:     expected.PolicyDigest,
-		InputFingerprint: expected.InputFingerprint,
-	}, nil
-}
-
-func buildBrokerProvenanceVerifier(broker *buildbroker.Broker) provenanceAutoVerifyFunc {
-	return func(ctx context.Context, swarmID string, ref swarm.ProvenanceTaskRef, _ contract.ClaimView) (provenanceAutoVerifyResult, error) {
-		if broker == nil || strings.TrimSpace(ref.WorkspaceRoot) == "" || len(ref.VerifyPackages) == 0 {
-			return provenanceAutoVerifyResult{}, nil
-		}
-		argv := append([]string{"go", "test", "-count=1", "-short"}, ref.VerifyPackages...)
-		res, err := broker.Run(ctx, buildbroker.RunRequest{
-			WorkspaceDir: ref.WorkspaceRoot,
-			Argv:         argv,
-			Scope:        "provenance-recheck:" + swarmID + ":" + ref.TaskName,
-			Principal:    defaultEventumReviewPrincipal,
-		})
-		if err != nil {
-			return provenanceAutoVerifyResult{}, err
-		}
-		if res.Receipt.ExitCode != 0 {
-			return provenanceAutoVerifyResult{
-				Verified: false,
-				Summary:  fmt.Sprintf("buildbroker exit_code=%d", res.Receipt.ExitCode),
-			}, nil
-		}
-		if err := buildbroker.VerifyExecutionReceipt(res.Receipt, broker.PublicKey()); err != nil {
-			return provenanceAutoVerifyResult{}, err
-		}
-		receiptDigest := nex.Hash(res.Receipt)
-		completedAt := res.Receipt.TimestampUTC.UTC()
-		if completedAt.IsZero() {
-			completedAt = time.Now().UTC()
-		}
-		return provenanceAutoVerifyResult{
-			Verified:           true,
-			EvidenceSHA256:     receiptDigest,
-			VerificationMethod: "provenance",
-			CompletedAt:        completedAt,
-			ReceiptRef:         "buildbroker:" + receiptDigest[:16],
-			Summary:            fmt.Sprintf("buildbroker passed %d package(s)", len(ref.VerifyPackages)),
-		}, nil
-	}
-}
-
-func indexLatestRecheckCandidates(cands []swarm.ProvenanceRecheckCandidate) map[string]swarm.ProvenanceRecheckCandidate {
-	out := make(map[string]swarm.ProvenanceRecheckCandidate, len(cands))
-	sorted := slices.Clone(cands)
-	slices.SortFunc(sorted, func(a, b swarm.ProvenanceRecheckCandidate) int {
-		if a.RecheckTargetClaimID != b.RecheckTargetClaimID {
-			return strings.Compare(a.RecheckTargetClaimID, b.RecheckTargetClaimID)
-		}
-		if !a.CompletedAt.Equal(b.CompletedAt) {
-			if a.CompletedAt.Before(b.CompletedAt) {
-				return -1
+	res := provenanceConsumeResult{Report: rep}
+	if needPostDigest && preGraphMatched && expectedGraph != nil {
+		res.NextExpiryAt = earliestFutureExpiry(expectedGraph, now)
+		res.UpdateNextExpiry = true
+		if (rep.Applied > 0 || rep.RecoveredApplied > 0 || rep.RecoveredPostimage > 0) && rep.WaitingDependencies == 0 && rep.Superseded == 0 {
+			var (
+				provenGraphSHA string
+				shaOK          bool
+			)
+			if expectedGraphMutated {
+				if marshaled, mErr := vestigium.MarshalJSONGraph(expectedGraph); mErr == nil {
+					sum := sha256.Sum256(marshaled)
+					provenGraphSHA = hex.EncodeToString(sum[:])
+					shaOK = true
+				}
+			} else {
+				provenGraphSHA = preGraphSHA
+				shaOK = true
 			}
-			return 1
-		}
-		if a.Generation != b.Generation {
-			if a.Generation < b.Generation {
-				return -1
+			if shaOK {
+				if sd, _, hasState, dErr := computeProvenanceStateDigestFromGraph(true, provenGraphSHA, target); dErr == nil && hasState {
+					res.PostDigest = string(sd)
+				}
 			}
-			return 1
-		}
-		return strings.Compare(a.TaskName, b.TaskName)
-	})
-	for _, c := range sorted {
-		out[c.RecheckTargetClaimID] = c
-	}
-	return out
-}
-
-func provenancePolicyDigest(namespace string, ttls int64) (contract.Digest, error) {
-	return contract.CanonicalDigest(map[string]any{
-		"policy_version": defaultProvenancePolicyVersion,
-		"namespace":      namespace,
-		"default_ttls":   ttls,
-	})
-}
-
-func sanitizeProvenanceGraphID(swarmID string) string {
-	return sanitizeProvenanceToken(swarmID, false, "swarm-graph")
-}
-
-func sanitizeProvenanceToken(raw string, allowColon bool, fallback string) string {
-	var b strings.Builder
-	for _, r := range raw {
-		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '.' || r == '_' || r == '-' || (allowColon && r == ':') {
-			b.WriteRune(r)
-		} else {
-			b.WriteByte('-')
-		}
-		if b.Len() >= 120 {
-			break
 		}
 	}
-	s := strings.Trim(b.String(), "-:")
-	if s == "" {
-		return fallback
-	}
-	return s
-}
-
-func provenanceTaskNameForClaim(target swarm.SwarmProvenanceTarget, claimID string) string {
-	if ref, ok := target.AcceptedTasksByClaimID[claimID]; ok && ref.TaskName != "" {
-		return ref.TaskName
-	}
-	return ""
-}
-
-func staleReasonCodeForClaim(cv contract.ClaimView) string {
-	if cv.Revoked {
-		return string(contract.ReasonClaimRevoked)
-	}
-	if cv.Expired {
-		return string(contract.ReasonClaimExpired)
-	}
-	if len(cv.StaleReasons) > 0 && cv.StaleReasons[0].Kind != "" {
-		return "claim_" + cv.StaleReasons[0].Kind
-	}
-	return "claim_stale"
-}
-
-func nonEmptyStr(a, b string) string {
-	if strings.TrimSpace(a) != "" {
-		return a
-	}
-	return b
-}
-
-func isHex64Str(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for i := range len(s) {
-		c := s[i]
-		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
-			return false
-		}
-	}
-	return true
+	return res, nil
 }

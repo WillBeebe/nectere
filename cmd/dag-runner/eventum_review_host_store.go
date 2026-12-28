@@ -83,8 +83,11 @@ func validateEventumReviewDBPathSyntax(raw string) (string, error) {
 		return "", fmt.Errorf("empty database path")
 	}
 	lower := strings.ToLower(trimmed)
-	if strings.HasPrefix(lower, "file:") || strings.Contains(lower, ":memory:") || strings.ContainsAny(trimmed, "?\x00") {
+	if strings.HasPrefix(lower, "file:") || strings.Contains(lower, ":memory:") || strings.ContainsAny(trimmed, "?\x00\r\n") {
 		return "", fmt.Errorf("unsupported SQLite URI, query parameter, or in-memory database path %q", raw)
+	}
+	if strings.HasSuffix(trimmed, string(os.PathSeparator)) {
+		return "", fmt.Errorf("refusing directory database path %q", raw)
 	}
 	return filepath.Clean(trimmed), nil
 }
@@ -98,6 +101,9 @@ func rejectSymlinksInPath(path string) error {
 		if info, lerr := os.Lstat(candidate); lerr == nil {
 			if info.Mode()&os.ModeSymlink != 0 {
 				return fmt.Errorf("refusing symlink database path %q", candidate)
+			}
+			if info.IsDir() {
+				return fmt.Errorf("refusing directory database path %q", candidate)
 			}
 		} else if !errors.Is(lerr, os.ErrNotExist) {
 			return lerr
