@@ -232,6 +232,7 @@
     let edgeCoords = EMPTY_F32;
     let edgeBounds = EMPTY_F32;
     let edgeFlags = EMPTY_U8;
+    let edgeKeys = [];
 
     let gridMinX = 0;
     let gridMinY = 0;
@@ -262,6 +263,7 @@
       edgeCoords = EMPTY_F32;
       edgeBounds = EMPTY_F32;
       edgeFlags = EMPTY_U8;
+      edgeKeys = [];
       gridOffsets = EMPTY_I32;
       gridItems = EMPTY_I32;
       overflowNodes = [];
@@ -543,9 +545,11 @@
         edgeBounds[bo + 3] = Math.max(y1, cy1, cy2, y2) + 8;
 
         edgeFlags[ePacked] = computeEdgeFlag(e, bucketByKey);
+        edgeKeys[ePacked] = String(e.key || `${e.from}->${e.to}`);
         ePacked += 1;
       }
       edgeCount = ePacked;
+      edgeKeys.length = ePacked;
 
       if (packed > 0) buildGrid(minX, minY, maxX, maxY);
       active = packed > 0;
@@ -683,6 +687,8 @@
       if (vp.livingGridOn !== undefined) livingGridOn = Boolean(vp.livingGridOn);
       if (vp.selectedKey !== undefined) selectedKey = String(vp.selectedKey || '');
       if (vp.hoveredKey !== undefined) hoveredKey = String(vp.hoveredKey || '');
+      const chainNodes = vp.chainNodes || null;
+      const chainEdges = vp.chainEdges || null;
       const focusedKey = String(vp.focusedKey || '');
       const skipKeys = vp.skipKeys || null;
 
@@ -753,6 +759,25 @@
           if (count > 0) {
             if (hasDash) ctx.setLineDash(wantDash ? [6, 5] : []);
             ctx.strokeStyle = edgeColors[wantCol] || edgeColors[0];
+            ctx.stroke();
+          }
+        }
+        if (chainEdges && chainEdges.size > 0) {
+          if (hasDash) ctx.setLineDash([]);
+          ctx.beginPath();
+          let chainCount = 0;
+          for (let i = 0; i < edgeCount; i += 1) {
+            if (!chainEdges.has(edgeKeys[i])) continue;
+            const bo = i * 4;
+            if (edgeBounds[bo + 2] < vx0 || edgeBounds[bo] > vx1 || edgeBounds[bo + 3] < vy0 || edgeBounds[bo + 1] > vy1) continue;
+            const eo = i * 8;
+            ctx.moveTo(edgeCoords[eo], edgeCoords[eo + 1]);
+            ctx.bezierCurveTo(edgeCoords[eo + 2], edgeCoords[eo + 3], edgeCoords[eo + 4], edgeCoords[eo + 5], edgeCoords[eo + 6], edgeCoords[eo + 7]);
+            chainCount += 1;
+          }
+          if (chainCount > 0) {
+            ctx.strokeStyle = '#8fd3ff';
+            ctx.lineWidth = Math.max(lw, 2.0);
             ctx.stroke();
           }
         }
@@ -846,14 +871,15 @@
         const isSel = Boolean(selectedKey && key === selectedKey);
         const isHov = Boolean(hoveredKey && key === hoveredKey);
         const isFoc = Boolean(focusedKey && key === focusedKey);
+        const isChain = Boolean(chainNodes && chainNodes.has(key));
 
         ctx.globalAlpha = isGhost ? 0.56 : 1;
         if (kindCode === 2) drawHex(ctx, x, y, nw, nh);
         else drawRoundRect(ctx, x, y, nw, nh, (kindCode === 3 || kindCode === 1 || (fl & 64)) ? 10 : 7);
         ctx.fillStyle = cardBg;
         ctx.fill();
-        ctx.lineWidth = (isSel || isHov || isFoc) ? 2 : 1;
-        ctx.strokeStyle = (isSel || isHov || isFoc) ? '#8fd3ff' : cardBorder;
+        ctx.lineWidth = (isSel || isHov || isFoc) ? 2 : isChain ? 1.75 : 1;
+        ctx.strokeStyle = (isSel || isHov || isFoc || isChain) ? '#8fd3ff' : cardBorder;
         ctx.stroke();
 
         // Status / element stripe

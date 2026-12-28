@@ -81,33 +81,121 @@ assert(step('t1_api').querySelector('.node-sub').textContent === 'In review', 's
 assert(step('t1_api').querySelector('.node-meter-fill').classList.contains('is-full'), 'reported task shows full 4px execution meter');
 assert(step('t1_api').querySelector('.node-activity-dot').getAttribute('fill') === '#ffcf4b', 'waiting/review task shows gold review dot');
 assert(!step('t1_api').querySelector('.node-activity-halo').classList.contains('is-pulsing'), 'waiting/review dot is static');
-// Hovering .node-model-pill reveals progressive tooltip with model, effort, tokens, quota, and Open chat action.
-const withSelClosest = (el) => ({
-  closest(sel) {
-    const parts = String(sel).split(',').map(s => s.trim()).filter(Boolean);
-    for (let cur = el; cur; cur = cur.parentNode) {
-      for (const p of parts) {
-        if (p.startsWith('.') && cur.classList?.contains(p.slice(1))) return cur;
-        const am = p.match(/^\[([^\]=]+)\]$/);
-        if (am && cur.getAttribute?.(am[1]) !== null) return cur;
-      }
+// Whole-card 250 ms hover & keyboard focus open the two-line model sheet (44 px icon, name+version, effort+tokens, no quota/chat button) and light the chain without dimming.
+{
+  const origSetTimeout = globalThis.setTimeout;
+  const origClearTimeout = globalThis.clearTimeout;
+  let fakeNow = 1000, nextTid = 1;
+  const timers = new Map();
+  globalThis.setTimeout = (fn, ms) => { const id = nextTid++; timers.set(id, { fn, at: fakeNow + (Number(ms) || 0) }); return id; };
+  globalThis.clearTimeout = (id) => { timers.delete(id); };
+  const advanceClock = (ms) => {
+    fakeNow += ms;
+    for (const [id, ent] of [...timers.entries()]) {
+      if (ent.at <= fakeNow) { timers.delete(id); ent.fn(); }
     }
-    return null;
-  },
-});
-svgEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: withSelClosest(step('t1_api').querySelector('.node-model-pill')) });
-const tipEl = surfaceEl.querySelector('.graph-model-tooltip');
-assert(tipEl && tipEl.getAttribute('data-open') === 'true', 'hovering model pill opens floating tooltip');
-assert(tipEl.innerHTML.includes('Claude Opus') && tipEl.innerHTML.includes('High'), 'tooltip shows model name and effort');
-assert(tipEl.innerHTML.includes(N.fmt.formatTokens(123)) && tipEl.innerHTML.includes('82% left'), 'tooltip shows tokens and quota');
-assert(tipEl.innerHTML.includes('data-tip-open-chat="chat"') && tipEl.innerHTML.includes('Open chat'), 'tooltip includes Open chat button');
-tipEl.dispatchEvent({
-  type: 'click',
-  target: { closest: s => (s === '[data-tip-open-chat]' ? { getAttribute: () => 'chat' } : null) },
-  stopPropagation() {}, preventDefault() {},
-});
-assert(opened.length === 1 && opened[0] === 'chat', 'clicking tooltip Open chat opens worker conversation');
-assert(tipEl.getAttribute('data-open') === 'false', 'tooltip closes after opening chat');
+  };
+  const withSelClosest = (el) => ({
+    closest(sel) {
+      const parts = String(sel).split(',').map(s => s.trim()).filter(Boolean);
+      for (let cur = el; cur; cur = cur.parentNode) {
+        for (const p of parts) {
+          if (p.startsWith('.') && cur.classList?.contains(p.slice(1))) return cur;
+          const am = p.match(/^\[([^\]=]+)\]$/);
+          if (am && cur.getAttribute?.(am[1]) !== null) return cur;
+        }
+      }
+      return null;
+    },
+  });
+  sw.tasks.t2_test_api.depends_on = ['t1_api'];
+  sw.board_seq = (sw.board_seq || 0) + 1;
+  N.state.models = [{ label: 'Claude Opus (High)', quota_pct: 82, version: '4.6' }];
+  render();
+  // Hovering card body waits 250 ms (moving within same card keeps timer intact).
+  svgEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: withSelClosest(step('t1_api').querySelector('.node-title')) });
+  assert(svgEl.getAttribute('data-hovering') === null, 'hover never sets data-hovering for dimming');
+  advanceClock(200);
+  assert(!surfaceEl.querySelector('.graph-model-tooltip') || surfaceEl.querySelector('.graph-model-tooltip').getAttribute('data-open') === 'false', 'sheet stays closed before 250 ms');
+  svgEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: withSelClosest(step('t1_api').querySelector('.node-sub')) });
+  advanceClock(60);
+  const tipEl = surfaceEl.querySelector('.graph-model-tooltip');
+  assert(tipEl && tipEl.getAttribute('data-open') === 'true', '250 ms whole-card hover opens model sheet');
+  assert(tipEl.querySelector('.gmt-icon')?.getAttribute('width') === '44' && tipEl.querySelector('.gmt-icon')?.getAttribute('height') === '44', 'sheet renders 44x44 model icon');
+  assert(tipEl.querySelector('.gmt-name')?.textContent === 'Claude Opus' && tipEl.querySelector('.gmt-ver')?.textContent === 'v4.6', 'sheet line 1 shows model name and mono version');
+  assert(tipEl.querySelector('.gmt-effort-text')?.textContent === 'High' && tipEl.querySelector('.gmt-effort')?.getAttribute('aria-label') === 'Thinking: High' && tipEl.querySelector('.gmt-tokens')?.textContent === N.fmt.formatTokens(123) + ' tok', 'sheet line 2 shows thinking level and mono tokens');
+  assert(!tipEl.querySelector('.gmt-chit') && !tipEl.querySelector('.gmt-meta') && !tipEl.querySelector('[data-tip-open-chat]'), 'provider chip, quota row, and chat button removed from sheet');
+  assert(step('t2_test_api').classList.contains('is-chain'), 'downstream dependent card gets .is-chain on hover');
+  assert(svgEl.querySelector('[data-edge-key="task:t1_api->task:t2_test_api:handoff"]').classList.contains('is-highlighted'), 'chain edge highlighted on hover');
+  assert(!step('t3_wrap').classList.contains('is-dimmed'), 'unrelated sibling never gets .is-dimmed');
+  // Hover-gap bridge: pointerleave schedules hide; entering sheet keeps it open; leaving sheet closes it + clears chain.
+  svgEl.dispatchEvent({ type: 'pointerleave', pointerType: 'mouse' });
+  tipEl.dispatchEvent({ type: 'pointerenter' });
+  advanceClock(200);
+  assert(tipEl.getAttribute('data-open') === 'true' && step('t2_test_api').classList.contains('is-chain'), 'hover-gap bridge keeps sheet & chain open when entering sheet');
+  tipEl.dispatchEvent({ type: 'pointerleave' });
+  advanceClock(150);
+  assert(tipEl.getAttribute('data-open') === 'false' && !step('t2_test_api').classList.contains('is-chain'), 'leaving sheet clears tooltip and chain');
+  // Host without version omits .gmt-ver, and focusin/focusout opens and blurs immediately (0 ms).
+  N.state.models = [{ label: 'Claude Opus (High)', quota_pct: 82 }];
+  sw.board_seq = (sw.board_seq || 0) + 1;
+  render();
+  svgEl.dispatchEvent({ type: 'focusin', target: withSelClosest(step('t1_api')) });
+  assert(tipEl.getAttribute('data-open') === 'true' && !tipEl.querySelector('.gmt-ver'), 'focusin opens sheet immediately and omits absent version');
+  assert(step('t2_test_api').classList.contains('is-chain'), 'focusin immediately highlights chain');
+  svgEl.dispatchEvent({ type: 'focusout', relatedTarget: null });
+  assert(tipEl.getAttribute('data-open') === 'false' && !step('t2_test_api').classList.contains('is-chain'), 'focusout clears sheet and chain');
+  // Shift-click opens worker conversation without needing sheet button.
+  svgEl.dispatchEvent({ type: 'click', target: withSelClosest(step('t1_api')), detail: 1, clientX: 20, clientY: 20, shiftKey: true, stopPropagation() {} });
+  assert(opened.length === 1 && opened[0] === 'chat', 'Shift-click still opens worker conversation');
+  // Escape dismisses focused sheet & chain.
+  svgEl.dispatchEvent({ type: 'focusin', target: withSelClosest(step('t1_api')) });
+  assert(tipEl.getAttribute('data-open') === 'true', 'focusin re-opens sheet');
+  svgEl.dispatchEvent({ type: 'keydown', key: 'Escape', target: withSelClosest(step('t1_api')) });
+  assert(tipEl.getAttribute('data-open') === 'false' && !step('t2_test_api').classList.contains('is-chain'), 'Escape dismisses sheet and chain');
+  // Focus A -> hover disconnected B -> leave -> blur A: completed hover wins and gap leave restores A.
+  sw.tasks.t4_other = { name: 't4_other', purpose: 'Compare OpenAI plan', status: 'active', assignee: 'oai', depends_on: ['t3_wrap'] };
+  sw.task_order = ['t1_api', 't2_test_api', 't3_wrap', 't4_other'];
+  sw.board_seq = (sw.board_seq || 0) + 1;
+  render();
+  svgEl.dispatchEvent({ type: 'focusin', target: withSelClosest(step('t1_api')) });
+  assert(tipEl.getAttribute('data-open') === 'true' && tipEl.getAttribute('data-node-key') === 'task:t1_api', 'focus A opens A sheet');
+  assert(step('t2_test_api').classList.contains('is-chain') && !step('t3_wrap').classList.contains('is-chain'), 'focus A lights only A chain');
+  svgEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: withSelClosest(step('t4_other').querySelector('.node-title')) });
+  advanceClock(200);
+  assert(tipEl.getAttribute('data-node-key') === 'task:t1_api' && step('t2_test_api').classList.contains('is-chain'), 'focused A stays open before B completes 250 ms hover');
+  advanceClock(60);
+  assert(tipEl.getAttribute('data-open') === 'true' && tipEl.getAttribute('data-node-key') === 'task:t4_other', 'completed hover B switches sheet to B even while A is focused');
+  assert(tipEl.querySelector('.gmt-name')?.textContent === 'GPT-5 Codex', 'sheet body updates to hovered card model');
+  assert(step('t3_wrap').classList.contains('is-chain') && svgEl.querySelector('[data-edge-key="task:t3_wrap->task:t4_other:handoff"]').classList.contains('is-highlighted'), 'completed hover B lights B chain');
+  assert(!step('t2_test_api').classList.contains('is-chain') && !step('t1_api').classList.contains('is-chain'), 'completed hover B clears A chain while active');
+  svgEl.dispatchEvent({ type: 'pointerleave', pointerType: 'mouse' });
+  advanceClock(200);
+  assert(tipEl.getAttribute('data-open') === 'true' && tipEl.getAttribute('data-node-key') === 'task:t1_api', 'leaving B restores focused A sheet after gap timeout');
+  assert(step('t2_test_api').classList.contains('is-chain') && !step('t3_wrap').classList.contains('is-chain'), 'leaving B restores focused A chain');
+  svgEl.dispatchEvent({ type: 'focusout', relatedTarget: null });
+  assert(tipEl.getAttribute('data-open') === 'false' && !step('t2_test_api').classList.contains('is-chain') && !step('t3_wrap').classList.contains('is-chain'), 'blurring A closes sheet and clears all chains');
+  // Reverse order: hover B for 250 ms -> leave SVG -> focus A before 180 ms hide timeout -> blur A (B must not win/resurrect).
+  svgEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: withSelClosest(step('t4_other').querySelector('.node-title')) });
+  advanceClock(260);
+  assert(tipEl.getAttribute('data-open') === 'true' && tipEl.getAttribute('data-node-key') === 'task:t4_other' && step('t3_wrap').classList.contains('is-chain'), 'hover B opens B sheet & chain');
+  svgEl.dispatchEvent({ type: 'pointerleave', pointerType: 'mouse' });
+  advanceClock(80);
+  svgEl.dispatchEvent({ type: 'focusin', target: withSelClosest(step('t1_api')) });
+  assert(tipEl.getAttribute('data-open') === 'true' && tipEl.getAttribute('data-node-key') === 'task:t1_api', 'focus A before hover hide timeout switches sheet immediately to A');
+  assert(step('t2_test_api').classList.contains('is-chain') && !step('t3_wrap').classList.contains('is-chain'), 'focus A before hover hide timeout lights A chain and clears B chain');
+  advanceClock(200);
+  assert(tipEl.getAttribute('data-open') === 'true' && tipEl.getAttribute('data-node-key') === 'task:t1_api' && step('t2_test_api').classList.contains('is-chain'), 'focused A remains open after original leave window');
+  svgEl.dispatchEvent({ type: 'focusout', relatedTarget: null });
+  assert(tipEl.getAttribute('data-open') === 'false' && !step('t2_test_api').classList.contains('is-chain') && !step('t3_wrap').classList.contains('is-chain'), 'blurring A closes sheet and never resurrects stale hover B');
+  delete sw.tasks.t4_other;
+  sw.task_order = ['t1_api', 't2_test_api', 't3_wrap'];
+  sw.tasks.t2_test_api.depends_on = [];
+  sw.board_seq = (sw.board_seq || 0) + 1;
+  render();
+  globalThis.setTimeout = origSetTimeout;
+  globalThis.clearTimeout = origClearTimeout;
+}
 // Active task with pending permission surfaces Needs approval.
 sw.tasks.t1_api.status = 'active';
 sw.attention = [{ kind: 'pending_permission', pending: true, member_name: 'builder' }];

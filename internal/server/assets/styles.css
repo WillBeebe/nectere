@@ -3225,15 +3225,6 @@ details.mesh-proto-details .mesh-proto-line {
   stroke-opacity: 0.95;
   stroke-width: 1.9;
 }
-.g-edge.is-dimmed, .edge-label-group.is-branch.is-dimmed, .g-dock.is-dimmed {
-  opacity: 0.48;
-}
-svg[data-hovering="true"]:not([data-selected="true"]) .g-node:not([data-hover="true"]), svg[data-hovering="true"]:not([data-selected="true"]) .g-dock:not([data-hover="true"]), svg[data-hovering="true"]:not([data-selected="true"]) .g-edge:not([data-hover="true"]) {
-  opacity: 0.48;
-}
-svg[data-hovering="true"]:not([data-selected="true"]) .g-node[data-hover="true"], svg[data-hovering="true"]:not([data-selected="true"]) .g-dock[data-hover="true"], svg[data-hovering="true"]:not([data-selected="true"]) .g-edge[data-hover="true"] {
-  opacity: 1;
-}
 .edge-label-group {
   opacity: 0;
   transition: opacity 140ms ease;
@@ -3257,9 +3248,6 @@ svg[data-hovering="true"]:not([data-selected="true"]) .g-node[data-hover="true"]
 .g-node {
   outline: none;
   transition: opacity 160ms ease;
-}
-.g-node.is-dimmed {
-  opacity: 0.48;
 }
 .g-node .node-bg {
   fill: var(--surface-card);
@@ -3758,9 +3746,6 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
 .dock-task.is-ghost:hover, .dock-task[data-bucket="bypassed"]:hover {
   opacity: 0.98;
 }
-.g-node.is-ghost.is-dimmed, .g-node[data-bucket="skipped"].is-dimmed, .g-node[data-bucket="cancelled"].is-dimmed, .g-node[data-bucket="superseded"].is-dimmed, .g-node[data-bucket="bypassed"].is-dimmed {
-  opacity: 0.48;
-}
 .g-node.is-ghost:not([data-bucket="superseded"]) .node-bg, .g-node[data-bucket="skipped"] .node-bg, .g-node.is-dense[data-bucket="skipped"] .node-bg, .g-node[data-bucket="cancelled"] .node-bg, .g-node.is-dense[data-bucket="cancelled"] .node-bg, .g-node[data-bucket="bypassed"] .node-bg, .g-node.is-dense[data-bucket="bypassed"] .node-bg {
   fill: color-mix(in srgb, var(--surface-card) 82%, var(--surface-bg));
   stroke: color-mix(in srgb, var(--ink-muted) 32%, var(--line));
@@ -4044,6 +4029,15 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
   stroke: var(--select-ring);
   stroke-width: 2;
   filter: drop-shadow(0 0 10px color-mix(in srgb, var(--select-ring) 60%, transparent));
+}
+.dag-svg .g-node.is-chain:not(.is-selected, [aria-pressed="true"]) .node-bg, .dag-svg .g-node.is-dense.is-chain:not(.is-selected, [aria-pressed="true"]) .node-bg {
+  stroke: var(--select-ring);
+  stroke-width: 1.75;
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--select-ring) 46%, transparent));
+}
+.dag-svg .g-node.is-proxy.is-chain:not(.is-selected, [aria-pressed="true"]) .node-proxy-bg {
+  stroke: var(--select-ring);
+  stroke-width: 1.75;
 }
 .dag-svg .g-node[data-kind="cluster"].is-selected .node-bg, .dag-svg .g-node[data-kind="cluster"][aria-pressed="true"] .node-bg {
   stroke: var(--select-ring);
@@ -4606,17 +4600,17 @@ html[data-plasma-boost="1"] .node-model-pill.is-gyro[data-model-tone], html[data
 .graph-model-tooltip {
   position: absolute;
   z-index: 30;
-  min-width: 196px;
-  max-width: 292px;
-  padding: 9px 11px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--surface-content) 96%, var(--surface-bg));
-  border: 1px solid color-mix(in srgb, var(--accent-primary) 22%, var(--line));
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.52);
+  min-width: 204px;
+  max-width: 280px;
+  padding: 10px;
+  border-radius: 11px;
+  background: linear-gradient(165deg, color-mix(in srgb, var(--surface-content) 96%, #181e31), color-mix(in srgb, var(--surface-bg) 98%, #090c17));
+  border: 1px solid color-mix(in srgb, var(--accent-primary) 42%, var(--line));
+  box-shadow: 0 12px 28px rgba(5, 6, 19, 0.56), inset 0 1px 0 rgba(255, 255, 255, 0.1);
   color: var(--ink-fg);
   font-size: 12px;
   line-height: 1.35;
-  backdrop-filter: blur(10px);
+  backdrop-filter: blur(14px);
   pointer-events: auto;
 }
 .graph-model-tooltip::after {
@@ -4624,81 +4618,91 @@ html[data-plasma-boost="1"] .node-model-pill.is-gyro[data-model-tone], html[data
   position: absolute;
   left: 0;
   right: 0;
-  bottom: -10px;
+  top: -10px;
   height: 10px;
 }
-.graph-model-tooltip[data-placement="below"]::after {
-  bottom: auto;
-  top: -10px;
+.graph-model-tooltip[data-placement="above"]::after {
+  top: auto;
+  bottom: -10px;
 }
-.graph-model-tooltip .gmt-head {
+.graph-model-tooltip .gmt-sheet {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.graph-model-tooltip .gmt-icon {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  display: block;
+  overflow: visible;
+}
+.graph-model-tooltip .gmt-info {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  flex: 1;
+}
+.graph-model-tooltip .gmt-line1, .graph-model-tooltip .gmt-line2 {
   display: flex;
   align-items: center;
   gap: 6px;
   min-width: 0;
-}
-.graph-model-tooltip .gmt-chit {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  color: var(--ink-fg);
+  white-space: nowrap;
 }
 .graph-model-tooltip .gmt-name {
-  font-size: 13px;
-  font-weight: 600;
+  font-size: 14px;
+  font-weight: 630;
   color: var(--ink-fg);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.graph-model-tooltip .gmt-effort {
-  margin-left: auto;
+.graph-model-tooltip .gmt-ver {
   flex-shrink: 0;
   padding: 1px 6px;
   border-radius: 4px;
+  font-family: var(--font-mono);
   font-size: 12px;
   font-weight: 600;
   color: var(--ink-secondary);
-  background: var(--surface-secondary);
-  border: 1px solid var(--line);
+  background: #161b28;
+  border: 1px solid #485069;
+  letter-spacing: -0.01em;
 }
-.graph-model-tooltip .gmt-divider {
-  height: 1px;
-  margin: 7px -11px;
-  background: var(--line-card);
-}
-.graph-model-tooltip .gmt-foot {
-  display: flex;
+.graph-model-tooltip .gmt-effort {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  gap: 5px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 560;
+  color: var(--ink-secondary);
 }
-.graph-model-tooltip .gmt-meta {
+.graph-model-tooltip .gmt-pips {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.graph-model-tooltip .gmt-pips i {
+  display: block;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink-muted) 32%, transparent);
+}
+.graph-model-tooltip .gmt-pips i.is-on {
+  background: var(--accent-primary);
+}
+.graph-model-tooltip .gmt-tokens {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--ink-muted);
   white-space: nowrap;
-}
-.graph-model-tooltip .gmt-chat-btn {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 2px 6px;
-  border-radius: 5px;
-  border: none;
-  background: transparent;
-  color: var(--info-fg);
-  font-size: 12px;
-  font-weight: 600;
-  cursor: pointer;
-  white-space: nowrap;
-  transition: background 120ms ease, color 120ms ease;
-}
-.graph-model-tooltip .gmt-chat-btn:hover, .graph-model-tooltip .gmt-chat-btn:focus-visible {
-  background: var(--seg-hover-bg);
-  color: var(--seg-active-fg);
-  outline: none;
+  letter-spacing: -0.01em;
 }
 .list-group-label {
   padding: var(--sp-2) 0 var(--sp-1);

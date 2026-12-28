@@ -2,8 +2,8 @@
   const N = (root.__nectere = root.__nectere || {});
   const G = N._graphInternals;
   const {
-    GYRO_MAX_ACTIVE, addSvg, gyroPrune, gyroSchedule, gyroUnregisterSubtree,
-    isGhostBucket, isGyroHidden, normalizeGraphBgTexture, populateModelBadge, setAttrs, tx, visibilityApi,
+    GYRO_MAX_ACTIVE, addSvg, clearEl, gyroPrune, gyroSchedule, gyroUnregisterSubtree,
+    isGhostBucket, isGyroHidden, normalizeGraphBgTexture, populateModelBadge, setAttrs, svgEl, tx, visibilityApi,
     buildSpatialIndex, clampNum, clearDockPages, clusterGraph, computeLayout, computeTaskRecoveryLineage, edgeGeometry,
     extractTaskDeps, getDockProgressStyle, humanizeTaskTitle, optionCScaleMetrics, readUIScalePref, setDockBranchPage,
     createDockElement, createEdgeElement, createNodeElement, createProxyNodeElement,
@@ -61,7 +61,12 @@
     let tipBadgeEl = null;
     let tipHostRefs = null;
     let tipHideTimer = null;
+    let tipOpenTimer = null;
+    let tipOpenTimerKey = '';
     let tipHovered = false;
+    let hoverChainKey = '';
+    let focusChainKey = '';
+    let activeChainResult = null;
     let viewH = 240;
     let containerW = 360;
     let vp = { tx: 0, ty: 0, k: 1, autoFitK: 1, userControlled: false, followActive: false };
@@ -166,6 +171,8 @@
         offsetLeft: cachedSvgOffL, offsetTop: cachedSvgOffT,
         width: containerW || viewport.clientWidth || 0, height: viewH || viewport.clientHeight || 0,
         k: vp.k, selectedKey, hoveredKey: hoveredNodeKey, focusedKey,
+        chainNodes: activeChainResult?.activeNodes || null,
+        chainEdges: activeChainResult?.activeEdges || null,
         skipKeys: skipKeysArg || mountedCanvasKeys, livingGridOn: livingGrid.getTheme?.() !== 'off',
       };
       if (deferred && typeof canvasHost.requestDraw === 'function') canvasHost.requestDraw(vpArgs);
@@ -329,6 +336,10 @@
     const cancelTipHide = () => {
       if (tipHideTimer) { clearTimeout(tipHideTimer); tipHideTimer = null; }
     };
+    const cancelTipOpen = () => {
+      if (tipOpenTimer) { clearTimeout(tipOpenTimer); tipOpenTimer = null; }
+      tipOpenTimerKey = '';
+    };
     const restoreHostTip = () => {
       if (tipHostRefs && tipHostRefs.tip && tipHostRefs._savedTip !== undefined) {
         if (tipHostRefs.tip.textContent === '') tipHostRefs.tip.textContent = tipHostRefs._savedTip;
@@ -336,10 +347,13 @@
       }
       tipHostRefs = null;
     };
-    const hideModelTip = (immediate = false) => {
-      cancelTipHide();
-      if (!immediate && tipHovered) return;
-      tipHovered = false;
+    const effectiveTipKey = () => hoverChainKey || focusChainKey || '';
+    const syncActiveChain = () => {
+      const prevSig = lastHighlightSig;
+      applyHighlights();
+      if (useCanvasScene && lastHighlightSig !== prevSig) renderCanvasScene(mountedCanvasKeys, true);
+    };
+    const clearTipDom = () => {
       const hadKey = Boolean(tipNodeKey);
       tipNodeKey = '';
       if (tipBadgeEl) {
@@ -348,31 +362,39 @@
       }
       restoreHostTip();
       if (tipEl) {
+        gyroUnregisterSubtree(tipEl);
+        clearEl(tipEl);
         if (tipEl.style) tipEl.style.display = 'none';
         tipEl.setAttribute?.('data-open', 'false');
         tipEl.removeAttribute?.('data-node-key');
       }
       if (hadKey && !destroyed) overlay.scheduleTick();
     };
+    const hideModelTip = (immediate = false) => {
+      cancelTipHide();
+      if (immediate) cancelTipOpen();
+      if (!immediate && tipHovered) return;
+      tipHovered = false;
+      const hadHoverChain = Boolean(hoverChainKey);
+      hoverChainKey = '';
+      clearTipDom();
+      if (hadHoverChain) syncActiveChain();
+    };
     const scheduleTipHide = (ms = 160) => {
       cancelTipHide();
-      if (!tipNodeKey) return;
+      if (!hoverChainKey) return;
       tipHideTimer = setTimeout(() => {
         tipHideTimer = null;
-        if (!destroyed && !tipHovered) hideModelTip(true);
+        if (!destroyed && !tipHovered && hoverChainKey) {
+          hoverChainKey = '';
+          syncSheetAndChain();
+        }
       }, ms);
     };
     const onTipPointerEnter = () => { tipHovered = true; cancelTipHide(); };
-    const onTipPointerLeave = () => { tipHovered = false; scheduleTipHide(120); };
-    const onTipClick = (e) => {
-      const btn = e.target?.closest?.('[data-tip-open-chat]');
-      if (!btn) return;
-      const cid = btn.getAttribute('data-tip-open-chat');
-      if (!cid) return;
-      e.stopPropagation?.();
-      e.preventDefault?.();
-      hideModelTip(true);
-      onOpenChat?.(cid);
+    const onTipPointerLeave = () => {
+      tipHovered = false;
+      if (hoverChainKey) scheduleTipHide(120);
     };
     const ensureTipEl = () => {
       if (tipEl || typeof document?.createElement !== 'function') return tipEl;
@@ -383,7 +405,6 @@
       if (el.style) el.style.display = 'none';
       el.addEventListener?.('pointerenter', onTipPointerEnter);
       el.addEventListener?.('pointerleave', onTipPointerLeave);
-      el.addEventListener?.('click', onTipClick);
       const surface = viewport.parentElement || viewport;
       surface.appendChild?.(el);
       tipEl = el;
@@ -391,84 +412,164 @@
     };
     const positionModelTip = (key) => {
       if (!tipEl || !key) return;
-      const nodeEl = nodeEls.get(key);
-      const refs = nodeEl?._refs;
       const box = layout.pos.get(key);
-      if (!refs || !box) return;
+      if (!box) return;
       const surface = viewport.parentElement || viewport;
       const surfW = Math.max(0, surface.clientWidth || containerW || 360);
       const surfH = Math.max(0, surface.clientHeight || viewH || 240);
-      const ax = cachedSvgOffL + (box.x + (refs.overlayX || 0)) * vp.k - (viewport.scrollLeft || 0);
-      const ay = cachedSvgOffT + (box.y + (refs.overlayY || 0)) * vp.k - (viewport.scrollTop || 0);
-      const bw = (refs.modelBadgeW || 24) * vp.k;
-      const bh = (refs.modelBadgeH || 24) * vp.k;
+      const ax = cachedSvgOffL + box.x * vp.k - (viewport.scrollLeft || 0);
+      const ay = cachedSvgOffT + box.y * vp.k - (viewport.scrollTop || 0);
+      const ch = box.h * vp.k;
       const rect = typeof tipEl.getBoundingClientRect === 'function' ? tipEl.getBoundingClientRect() : null;
-      const tipW = (tipEl.offsetWidth || rect?.width || 228);
-      const tipH = (tipEl.offsetHeight || rect?.height || 70);
-      const placeBelow = ay < (tipH + 14) && (ay + bh + tipH + 14) <= Math.max(surfH, tipH + bh + 40);
-      const top = placeBelow ? Math.round(ay + bh + 8) : Math.max(8, Math.round(ay - tipH - 8));
-      const left = Math.max(8, Math.min(Math.max(8, surfW - tipW - 8), Math.round(ax + bw - tipW + 4)));
-      tipEl.setAttribute?.('data-placement', placeBelow ? 'below' : 'above');
+      const tipW = (tipEl.offsetWidth || rect?.width || 232);
+      const tipH = (tipEl.offsetHeight || rect?.height || 72);
+      const placeAbove = (ay + ch + tipH + 10) > Math.max(surfH, tipH + 20) && ay >= (tipH + 10);
+      const top = placeAbove ? Math.max(8, Math.round(ay - tipH - 8)) : Math.round(ay + ch + 8);
+      const left = Math.max(8, Math.min(Math.max(8, surfW - tipW - 8), Math.round(ax)));
+      tipEl.setAttribute?.('data-placement', placeAbove ? 'above' : 'below');
       if (tipEl.style) {
         tipEl.style.left = `${left}px`;
         tipEl.style.top = `${top}px`;
       }
     };
     const showModelTip = (key) => {
-      if (destroyed || !key) return;
+      if (destroyed || !key) { clearTipDom(); return; }
       const node = nodeByKey.get(key);
+      if (!node || !layout.pos.has(key)) { clearTipDom(); return; }
       const nodeEl = nodeEls.get(key);
       const refs = nodeEl?._refs;
-      if (!node || !refs || refs.isProxy || !refs.modelPillEl) return;
+      if (!useCanvasScene && refs?.isProxy) { clearTipDom(); return; }
       const badge = node.modelBadge || (node.modelTag ? N.fmt?.resolveModelBadge?.(node.modelTag, N.state?.models) : null);
-      if (!badge || (!badge.fullLabel && !badge.text)) return;
+      if (!badge || (!badge.fullLabel && !badge.text)) { clearTipDom(); return; }
       cancelTipHide();
       if (tipNodeKey === key && tipEl?.getAttribute?.('data-open') === 'true') {
         positionModelTip(key);
         return;
       }
-      if (tipBadgeEl && tipBadgeEl !== refs.modelPillEl) tipBadgeEl.classList?.remove('is-tip-open');
+      if (tipBadgeEl && tipBadgeEl !== refs?.modelPillEl) tipBadgeEl.classList?.remove('is-tip-open');
       restoreHostTip();
-      if (refs.tip && refs.tip.textContent) {
+      if (refs?.tip && refs.tip.textContent) {
         refs._savedTip = refs.tip.textContent;
         refs.tip.textContent = '';
         tipHostRefs = refs;
       }
       const el = ensureTipEl();
       if (!el) return;
-      const escFn = N.fmt?.esc || ((s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
-      const chitHtml = (badge.provider && typeof N.fmt?.providerChitSvg === 'function')
-        ? `<span class="gmt-chit">${N.fmt.providerChitSvg(badge.provider, 14)}</span>` : '';
-      const nameTxt = badge.baseName || badge.fullLabel || badge.text;
-      const effortHtml = badge.effort ? `<span class="gmt-effort">${escFn(badge.effort)}</span>` : '';
-      const metaParts = [node.tokenLabel ? String(node.tokenLabel) : '', node.modelQuotaText ? String(node.modelQuotaText) : ''].filter(Boolean);
-      const canChat = Boolean(node.convId);
-      const hasFoot = metaParts.length > 0 || canChat;
-      const footHtml = hasFoot
-        ? '<div class="gmt-divider"></div><div class="gmt-foot">'
-          + `<span class="gmt-meta tnum">${metaParts.length ? escFn(metaParts.join(' · ')) : ''}</span>`
-          + (canChat ? `<button type="button" class="gmt-chat-btn" data-tip-open-chat="${escFn(node.convId)}">Open chat <span aria-hidden="true">↗</span></button>` : '')
-          + '</div>'
-        : '';
-      el.innerHTML = `<div class="gmt-head">${chitHtml}<span class="gmt-name">${escFn(nameTxt)}</span>${effortHtml}</div>${footHtml}`;
+      gyroUnregisterSubtree(el);
+      clearEl(el);
+      el.textContent = '';
+      const sheet = document.createElement('div');
+      sheet.className = 'gmt-sheet';
+      el.appendChild(sheet);
+      const iconSvg = svgEl('svg', { class: 'gmt-icon', width: 44, height: 44, viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+      sheet.appendChild(iconSvg);
+      const dims = populateModelBadge(iconSvg, badge, {
+        variant: 'sheet', size: 44, allowGyro: true, hideChit: true, suppressHitRect: true, suppressNativeTip: true,
+      });
+      if (dims?.rawW && dims?.rawH && (dims.rawW !== 24 || dims.rawH !== 24)) {
+        iconSvg.setAttribute('viewBox', `0 0 ${dims.rawW} ${dims.rawH}`);
+      }
+      const info = document.createElement('div');
+      info.className = 'gmt-info';
+      const line1 = document.createElement('div');
+      line1.className = 'gmt-line1';
+      const nameSpan = document.createElement('span');
+      nameSpan.className = 'gmt-name';
+      nameSpan.textContent = String(badge.baseName || badge.fullLabel || badge.text || '');
+      line1.appendChild(nameSpan);
+      const rawVer = String(node.modelVersion || badge.version || '').trim();
+      if (rawVer) {
+        const verSpan = document.createElement('span');
+        verSpan.className = 'gmt-ver mono';
+        verSpan.textContent = /^v/i.test(rawVer) ? rawVer : `v${rawVer}`;
+        line1.appendChild(verSpan);
+      }
+      info.appendChild(line1);
+      const effortStr = String(badge.effort || '').trim();
+      const tokStr = node.tokenLabel ? String(node.tokenLabel).trim() : '';
+      if (effortStr || tokStr) {
+        const line2 = document.createElement('div');
+        line2.className = 'gmt-line2';
+        if (effortStr) {
+          const effKey = effortStr.toLowerCase();
+          const pipCount = (effKey === 'high' || effKey === 'xhigh' || effKey === 'max' || effKey === 'highest' || effKey === 'thinking') ? 3
+            : (effKey === 'medium' || effKey === 'med') ? 2 : 1;
+          const effSpan = document.createElement('span');
+          effSpan.className = 'gmt-effort';
+          effSpan.setAttribute?.('aria-label', `Thinking: ${effortStr}`);
+          const pipsSpan = document.createElement('span');
+          pipsSpan.className = 'gmt-pips';
+          pipsSpan.setAttribute?.('aria-hidden', 'true');
+          for (let pi = 0; pi < 3; pi += 1) {
+            const dotEl = document.createElement('i');
+            if (pi < pipCount) dotEl.className = 'is-on';
+            pipsSpan.appendChild(dotEl);
+          }
+          effSpan.appendChild(pipsSpan);
+          const effTxt = document.createElement('span');
+          effTxt.className = 'gmt-effort-text';
+          effTxt.textContent = effortStr;
+          effSpan.appendChild(effTxt);
+          line2.appendChild(effSpan);
+        }
+        if (tokStr) {
+          const tokSpan = document.createElement('span');
+          tokSpan.className = 'gmt-tokens mono';
+          tokSpan.textContent = `${tokStr} tok`;
+          line2.appendChild(tokSpan);
+        }
+        info.appendChild(line2);
+      }
+      sheet.appendChild(info);
       el.setAttribute('data-node-key', key);
       el.setAttribute('data-open', 'true');
       if (el.style) el.style.display = '';
       tipNodeKey = key;
-      tipBadgeEl = refs.modelPillEl;
-      tipBadgeEl.classList?.add('is-tip-open');
+      tipBadgeEl = refs?.modelPillEl || null;
+      tipBadgeEl?.classList?.add('is-tip-open');
       positionModelTip(key);
       overlay.scheduleTick();
+    };
+    const syncSheetAndChain = () => {
+      syncActiveChain();
+      const want = effectiveTipKey();
+      if (want) showModelTip(want);
+      else clearTipDom();
+    };
+    const dismissHoverAndFocusTip = () => {
+      cancelTipOpen();
+      focusChainKey = '';
+      hoverChainKey = '';
+      hideModelTip(true);
+      syncActiveChain();
+    };
+    const startHoverSheetTimer = (key) => {
+      cancelTipHide();
+      if (!key) return;
+      if (hoverChainKey && hoverChainKey !== key) {
+        hoverChainKey = '';
+        syncSheetAndChain();
+      }
+      if (tipOpenTimerKey === key) return;
+      cancelTipOpen();
+      tipOpenTimerKey = key;
+      if (hoverChainKey === key) {
+        syncSheetAndChain();
+        return;
+      }
+      tipOpenTimer = setTimeout(() => {
+        tipOpenTimer = null;
+        if (destroyed || tipOpenTimerKey !== key) return;
+        hoverChainKey = key;
+        syncSheetAndChain();
+      }, 250);
     };
     const clearHoverAttrs = (skipSync = false) => {
       for (const el of [hoveredNodeEl, hoveredDockEl, hoveredEdgeEl, hoveredEdgeLabelEl]) el?.removeAttribute('data-hover');
       hoveredNodeEl = hoveredDockEl = hoveredEdgeEl = hoveredEdgeLabelEl = null;
       const prevHK = hoveredNodeKey;
       hoveredNodeKey = '';
-      if (hoveredHoverKey) {
-        hoveredHoverKey = '';
-        svg.removeAttribute('data-hovering');
-      }
+      hoveredHoverKey = '';
       if (!skipSync && prevHK && !destroyed) {
         if ((isVirtualized && useProxyLod) || useCanvasScene) syncVirtualWindow({ force: true });
         overlay.scheduleTick();
@@ -521,11 +622,13 @@
     };
 
     function applyHighlights() {
-      const anchor = selectedKey && nodeEls.has(selectedKey) ? selectedKey : null;
-      const hSig = `${selectedKey || ''}|${anchor || ''}|${topoSig}|${mountedEpoch}`;
+      const candAnchor = hoverChainKey || focusChainKey || selectedKey;
+      const anchor = candAnchor && (useCanvasScene ? nodeByKey.has(candAnchor) : nodeEls.has(candAnchor)) ? candAnchor : null;
+      const hSig = `${selectedKey || ''}|${hoverChainKey || ''}|${focusChainKey || ''}|${anchor || ''}|${topoSig}|${mountedEpoch}`;
       if (hSig === lastHighlightSig) return;
       lastHighlightSig = hSig;
       const chain = anchor ? walkGraphChain(anchor, adjUp, adjDown) : null;
+      activeChainResult = chain;
       const svgSel = chain ? 'true' : 'false';
       if (lastSvgSelected !== svgSel) {
         lastSvgSelected = svgSel;
@@ -533,36 +636,25 @@
       }
       for (const [k, el] of nodeEls) {
         const isSel = k === selectedKey;
-        const isDim = Boolean(chain && !chain.activeNodes.has(k));
-        const sig = `${isSel ? 1 : 0}|${isDim ? 1 : 0}`;
+        const isChain = Boolean(!isSel && chain?.activeNodes.has(k));
+        const sig = `${isSel ? 1 : 0}|${isChain ? 1 : 0}`;
         if (el._refs) {
           if (el._refs.hiSig === sig) continue;
           el._refs.hiSig = sig;
         }
         el.classList.toggle('is-selected', isSel);
         el.setAttribute('aria-pressed', String(isSel));
-        el.classList.toggle('is-dimmed', isDim);
-      }
-      for (const [k, el] of dockEls) {
-        const isDim = Boolean(chain && !chain.activeNodes.has(k));
-        if (el._dockMeta) {
-          if (el._dockMeta.isDim === isDim) continue;
-          el._dockMeta.isDim = isDim;
-        }
-        el.classList.toggle('is-dimmed', isDim);
+        el.classList.toggle('is-chain', isChain);
       }
       for (const [k, el] of edgeEls) {
         const hi = Boolean(chain?.activeEdges.has(k));
-        const dim = Boolean(chain && !hi);
-        const sig = `${hi ? 1 : 0}|${dim ? 1 : 0}`;
+        const sig = hi ? '1' : '0';
         if (el._refs) {
           if (el._refs.hiSig === sig) continue;
           el._refs.hiSig = sig;
         }
         el.classList.toggle('is-highlighted', hi);
-        el.classList.toggle('is-dimmed', dim);
         el._refs?.lblGroup?.classList.toggle('is-highlighted', hi);
-        el._refs?.lblGroup?.classList.toggle('is-dimmed', dim);
       }
     }
 
@@ -1064,7 +1156,12 @@
       topoSig = nextTopoSig;
       if (hoveredNodeKey && !nodeByKey.has(hoveredNodeKey)) clearHoverAttrs(true);
       else if (hoveredHoverKey.startsWith('e:') && !edgeByKey.has(hoveredHoverKey.slice(2))) clearHoverAttrs(true);
-      if (tipNodeKey && !nodeByKey.has(tipNodeKey)) hideModelTip(true);
+      const staleHover = Boolean(hoverChainKey && !nodeByKey.has(hoverChainKey));
+      const staleFocus = Boolean(focusChainKey && !nodeByKey.has(focusChainKey));
+      if (staleHover) { cancelTipOpen(); hoverChainKey = ''; }
+      if (staleFocus) focusChainKey = '';
+      const restoreFocusTipAfterCommit = staleHover && Boolean(focusChainKey) && tipNodeKey !== focusChainKey;
+      if (tipNodeKey && (!nodeByKey.has(tipNodeKey) || staleHover)) clearTipDom();
       const prevVirt = isVirtualized;
       const prevCanvas = useCanvasScene;
       isVirtualized = cNodes.length > VIRTUAL_NODE_THRESHOLD;
@@ -1125,6 +1222,7 @@
         for (let i = 0; i < cEdges.length; i++) { allEdgeKeyList[i] = cEdges[i].key; allEdgeKeys.add(cEdges[i].key); }
         reconcileAndPatch(allNodeKeyList, allNodeKeys, allEdgeKeyList, allEdgeKeys, null, false, allowEcho);
       }
+      if (restoreFocusTipAfterCommit && effectiveTipKey()) showModelTip(effectiveTipKey());
       for (let i = 0; i < model.nodes.length; i++) prevBuckets.set(model.nodes[i].key, model.nodes[i].bucket);
       for (let i = 0; i < cNodes.length; i++) prevBuckets.set(cNodes[i].key, cNodes[i].bucket);
       if (legendEl) {
@@ -1269,10 +1367,14 @@
       if (!drag || e.pointerId !== drag.id) {
         if (useCanvasScene && e.pointerType !== 'touch' && !e.target?.closest?.('[data-node-key]')) {
           const hit = canvasHost.hitTest(e.clientX, e.clientY, cachedSvgOffL, cachedSvgOffT, vp.k) || '';
+          if (hit) startHoverSheetTimer(hit);
+          else {
+            cancelTipOpen();
+            if (hoverChainKey) scheduleTipHide(150);
+          }
           if (hit !== hoveredNodeKey) {
             clearHoverAttrs(true);
-            if (tipNodeKey) hideModelTip(true);
-            if (hit) { hoveredNodeKey = hit; hoveredHoverKey = `n:${hit}`; svg.setAttribute('data-hovering', 'true'); }
+            if (hit) { hoveredNodeKey = hit; hoveredHoverKey = `n:${hit}`; }
             syncVirtualWindow({ force: true });
           }
         }
@@ -1303,7 +1405,12 @@
       viewport.classList.remove('is-dragging');
       drag = null;
     };
-    const onVpPointerLeave = () => { livingGrid.onPointerLeave(); if (useCanvasScene && hoveredNodeKey) clearHoverAttrs(false); };
+    const onVpPointerLeave = () => {
+      livingGrid.onPointerLeave();
+      cancelTipOpen();
+      if (useCanvasScene && hoveredNodeKey) clearHoverAttrs(false);
+      if (useCanvasScene && hoverChainKey) scheduleTipHide(180);
+    };
     viewport.addEventListener('pointerup', endDrag);
     viewport.addEventListener('pointercancel', endDrag);
     viewport.addEventListener('pointerleave', onVpPointerLeave);
@@ -1441,27 +1548,26 @@
     const onSvgPointerOver = (e) => {
       if (e.pointerType === 'touch') return;
       const g = e.target?.closest?.('[data-node-key]') || null;
-      const pill = g ? (e.target?.closest?.('.node-model-pill') || null) : null;
-      if (pill && g) {
-        showModelTip(g.getAttribute('data-node-key'));
-      } else if (tipNodeKey) {
-        scheduleTipHide(150);
+      const kCard = g ? g.getAttribute('data-node-key') : '';
+      if (kCard) startHoverSheetTimer(kCard);
+      else {
+        cancelTipOpen();
+        if (hoverChainKey) scheduleTipHide(150);
       }
       const dockG = !g ? (e.target?.closest?.('[data-dock-for]') || null) : null;
       const edgeG = (!g && !dockG) ? (e.target?.closest?.('[data-edge-key]') || null) : null;
-      const nextKey = g ? `n:${g.getAttribute('data-node-key')}`
+      const nextKey = g ? `n:${kCard}`
         : dockG ? `d:${dockG.getAttribute('data-dock-for')}` : edgeG ? `e:${edgeG.getAttribute('data-edge-key')}` : '';
       if (nextKey === hoveredHoverKey) return;
       const prevHK = hoveredNodeKey;
       clearHoverAttrs(true);
       if (!nextKey) {
-        if (prevHK && isVirtualized && useProxyLod) syncVirtualWindow({ force: true });
+        if (prevHK && ((isVirtualized && useProxyLod) || useCanvasScene)) syncVirtualWindow({ force: true });
         return;
       }
       hoveredHoverKey = nextKey;
-      svg.setAttribute('data-hovering', 'true');
       if (g || dockG) {
-        const k = g ? g.getAttribute('data-node-key') : dockG.getAttribute('data-dock-for');
+        const k = g ? kCard : dockG.getAttribute('data-dock-for');
         hoveredNodeKey = k || '';
         if (((isVirtualized && useProxyLod) || useCanvasScene) && (prevHK !== hoveredNodeKey)) syncVirtualWindow({ force: true });
         overlay.scheduleTick();
@@ -1487,13 +1593,36 @@
       }
     };
     const onSvgPointerLeave = () => {
+      cancelTipOpen();
       clearHoverAttrs(false);
-      if (tipNodeKey) scheduleTipHide(180);
+      if (hoverChainKey) scheduleTipHide(180);
+    };
+    const onSvgFocusIn = (e) => {
+      const k = e.target?.closest?.('[data-node-key]')?.getAttribute?.('data-node-key');
+      if (!k) return;
+      focusedKey = k;
+      cancelTipOpen();
+      cancelTipHide();
+      tipHovered = false;
+      hoverChainKey = '';
+      focusChainKey = k;
+      syncSheetAndChain();
+    };
+    const onSvgFocusOut = (e) => {
+      const rel = e?.relatedTarget || null;
+      if (rel && (tipEl?.contains?.(rel) || rel.closest?.('[data-node-key]'))) return;
+      focusChainKey = '';
+      syncSheetAndChain();
     };
     svg.addEventListener('pointerover', onSvgPointerOver);
     svg.addEventListener('pointerleave', onSvgPointerLeave);
+    svg.addEventListener('focusin', onSvgFocusIn);
+    svg.addEventListener('focusout', onSvgFocusOut);
     const onSvgKeyDown = (e) => {
-      if (e.key === 'Escape' && tipNodeKey) { hideModelTip(true); return; }
+      if (e.key === 'Escape' && (tipNodeKey || hoverChainKey || focusChainKey || tipOpenTimerKey)) {
+        dismissHoverAndFocusTip();
+        return;
+      }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       const key = e.target.closest('[data-node-key]')?.getAttribute('data-node-key');
       if (!key || !layout.layers.length) return;
@@ -1689,14 +1818,21 @@
         controlsEl?.removeEventListener?.('click', onControlsClick);
         svg.removeEventListener?.('click', onSvgClick);
         svg.removeEventListener?.('dblclick', onSvgDblClick);
+        cancelTipOpen();
+        cancelTipHide();
+        hoverChainKey = '';
+        focusChainKey = '';
+        activeChainResult = null;
         svg.removeEventListener?.('pointerover', onSvgPointerOver);
         svg.removeEventListener?.('pointerleave', onSvgPointerLeave);
+        svg.removeEventListener?.('focusin', onSvgFocusIn);
+        svg.removeEventListener?.('focusout', onSvgFocusOut);
         svg.removeEventListener?.('keydown', onSvgKeyDown);
         clearLayers();
         if (tipEl) {
+          gyroUnregisterSubtree(tipEl);
           tipEl.removeEventListener?.('pointerenter', onTipPointerEnter);
           tipEl.removeEventListener?.('pointerleave', onTipPointerLeave);
-          tipEl.removeEventListener?.('click', onTipClick);
           removeEl(tipEl);
           tipEl = null;
         }

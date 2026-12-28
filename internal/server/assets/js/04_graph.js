@@ -5337,6 +5337,9 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       return { w: 0, h: 0 };
     }
     const isDock = opts.variant === 'dock';
+    const isSheet = opts.variant === 'sheet';
+    const hideChit = Boolean(opts.hideChit || isSheet);
+    const suppressHit = Boolean(opts.suppressHitRect || isDock || isSheet);
     const pfx = isDock ? 'dock-task-model-' : 'node-model-';
     const maxH = opts.maxHeight > 0 ? opts.maxHeight : 0;
     const useVec = Boolean(isDock || (maxH && maxH < 24));
@@ -5376,7 +5379,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       const seed = opts.seed || badge.seed || host.closest?.('[data-key]')?.getAttribute?.('data-key') || '';
       if (kind === 'celestial' || resolveGyroSpec(gyroKey).celestial) maybeLoadCelestialChunk(gyroKey);
       host.classList?.add('is-gyro');
-      if (!isDock) {
+      if (!suppressHit) {
         addSvg(host, 'rect', { class: 'node-model-hit', x: -4, y: 0, width: foSize + 4, height: foSize + 4, rx: 6, fill: 'transparent' });
       }
       return { w: foSize, h: foSize, rawW: foSize, rawH: foSize, scale: 1, overlayBadge: { elKey: gyroKey, size: foSize, seed, provider } };
@@ -5568,7 +5571,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       outH = maxH;
       const art = addSvg(host, 'g', { transform: `scale(${scale.toFixed(4)})` });
       elems.forEach((el) => art.appendChild(el));
-    } else if (!host.classList?.contains('is-gyro') && kind !== 'pill' && opts.size > 28 && rawH > 0) {
+    } else if (!isSheet && !host.classList?.contains('is-gyro') && kind !== 'pill' && opts.size > 28 && rawH > 0) {
       scale = opts.size / 28;
       outW = Number((rawW * scale).toFixed(2));
       outH = Number((rawH * scale).toFixed(2));
@@ -5577,8 +5580,8 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     } else {
       elems.forEach((el) => host.appendChild(el));
     }
-    if (kind !== 'pill' && provider) appendProviderChitSvg(host, outW, outH, provider, isDock);
-    if (!isDock) {
+    if (kind !== 'pill' && provider && !hideChit) appendProviderChitSvg(host, outW, outH, provider, isDock);
+    if (!suppressHit) {
       addSvg(host, 'rect', {
         class: 'node-model-hit', x: kind === 'pill' ? 0 : -4, y: 0,
         width: Number((outW + (kind === 'pill' ? 0 : 4)).toFixed(2)),

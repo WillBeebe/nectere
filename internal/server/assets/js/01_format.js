@@ -5541,12 +5541,14 @@ globalScope["__nectereFormatPolicy"] = Object.freeze({
     const text = fullLabel ? (compactModelTag(fullLabel, modelList) || trim(shortModelLabel(fullLabel), 7)) : '';
     const provider = fullLabel ? resolveModelProvider(modelDisplay, fullLabel, enumHint, meta, key) : '';
     const { baseName, effort } = splitModelEffort(fullLabel);
+    const rawVer = (modelDisplay && typeof modelDisplay === 'object' ? (modelDisplay.model_version || modelDisplay.version) : '') || meta?.version || '';
+    const version = String(rawVer || '').trim();
     const kind = (resolvedPack === 'text' || !key) ? 'pill'
       : ELEMENT_PLASMA[key]?.celestial ? 'celestial'
       : ELEMENT_PLASMA[key]?.cathedral ? 'cathedral'
       : (key === 'pro-next' || key === 'flash-next' || key === '3p') ? key : 'element';
-    return { sig: `${resolvedPack}:${key}:${tone}:${text}${isNext ? ':next' : ''}${provider ? `:${provider}` : ''}`, pack: resolvedPack, kind, key, tone,
-      isNext, provider, effort, baseName, symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };
+    return { sig: `${resolvedPack}:${key}:${tone}:${text}${isNext ? ':next' : ''}${provider ? `:${provider}` : ''}${version ? `:v=${version}` : ''}`, pack: resolvedPack, kind, key, tone,
+      isNext, provider, effort, baseName, version, symbol: spec.symbol || '', atomicNum: spec.atomicNum ?? '', text, fullLabel };
   }
 
   const shortBucketLabel = (bucketId) => P.short_bucket_label(clampUtf8(String(bucketId ?? '').trim().toLowerCase(), 256));

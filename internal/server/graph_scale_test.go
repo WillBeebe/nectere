@@ -730,15 +730,15 @@ N.graph.computeLayout = function (...args) {
   flushRaf();
   assert(h.svg.querySelector('[data-node-key="task:n500"]') !== null, 'after width round-trip, n500 must be mounted at its 1000w coordinate');
 
-  // Hovering an edge and scrolling it out clears data-hovering cleanly.
+  // Hovering an edge sets data-hover without data-hovering dimming, and scrolling it out clears data-hover cleanly.
   const anyEdge = h.svg.querySelector('.g-edge');
   assert(anyEdge !== null, 'expected a mounted edge');
   h.svg.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: anyEdge });
-  assert(h.svg.getAttribute('data-hovering') === 'true', 'hovering edge sets data-hovering');
+  assert(anyEdge.getAttribute('data-hover') === 'true' && h.svg.getAttribute('data-hovering') === null, 'hovering edge sets data-hover without svg data-hovering');
   h.viewport.scrollTop = 0;
   h.viewport.dispatchEvent({ type: 'scroll' });
   flushRaf();
-  assert(h.svg.getAttribute('data-hovering') === null, 'scrolling hovered edge out must clear data-hovering');
+  assert(anyEdge.getAttribute('data-hover') === null && h.svg.getAttribute('data-hovering') === null, 'scrolling hovered edge out clears data-hover');
 
   // Empty model clears all mounted nodes and Gyro entries.
   h.ctrl.focusNode('task:n995');
@@ -1054,6 +1054,134 @@ N.graph.computeLayout = function (...args) {
   h.ctrl.destroy();
   globalThis.devicePixelRatio = prevDpr;
 
+  {
+    // Canvas2D onPointerMove path: focus A (task:n0) -> hover B (task:n1) -> leave -> blur.
+    const origSetTimeout = globalThis.setTimeout;
+    const origClearTimeout = globalThis.clearTimeout;
+    const origCreateEl = document.createElement;
+    const localTimers = new Map();
+    let localTid = 1;
+    let chainEdgeStarts = [];
+    globalThis.setTimeout = (fn, ms = 0) => {
+      const id = localTid++;
+      localTimers.set(id, { fn, at: fakeNow + (Number(ms) || 0) });
+      return id;
+    };
+    globalThis.clearTimeout = (id) => { localTimers.delete(id); };
+    const advanceClock = (ms) => {
+      fakeNow += ms;
+      for (const [id, ent] of [...localTimers.entries()]) {
+        if (ent.at <= fakeNow) { localTimers.delete(id); ent.fn(); }
+      }
+    };
+    document.createElement = function (tag) {
+      const el = origCreateEl.call(this, tag);
+      if (String(tag).toLowerCase() === 'canvas') {
+        const origGetCtx = el.getContext;
+        let cachedCtx = null;
+        el.getContext = function (kind) {
+          if (kind === '2d') {
+            if (!cachedCtx) {
+              cachedCtx = origGetCtx.call(this, kind);
+              const origBegin = cachedCtx.beginPath;
+              const origMove = cachedCtx.moveTo;
+              const origStroke = cachedCtx.stroke;
+              let curMoves = [];
+              cachedCtx.beginPath = function () { curMoves = []; return origBegin.apply(this, arguments); };
+              cachedCtx.moveTo = function (x, y) { curMoves.push({ x, y }); return origMove.apply(this, arguments); };
+              cachedCtx.stroke = function () {
+                if (this.strokeStyle === '#8fd3ff' && this.lineWidth >= 2 && curMoves.length) {
+                  chainEdgeStarts.push(...curMoves);
+                }
+                return origStroke.apply(this, arguments);
+              };
+            }
+            return cachedCtx;
+          }
+          return origGetCtx.call(this, kind);
+        };
+      }
+      return el;
+    };
+    const h2 = makeHarness(1000, 600, {});
+    const mCanvas = makeLayeredGraph(20, 3, { graphId: 'swm-canvas-hover', physics: true });
+    mCanvas.nodes[1].modelBadge = {
+      pack: 'physics', key: 'o', kind: 'element', tone: 'o', text: 'O', fullLabel: 'Oxygen', effort: 'Medium',
+    };
+    h2.ctrl.update(mCanvas, { immediate: true });
+    flushRaf();
+    const layC = origComputeLayout(mCanvas.nodes, mCanvas.edges, 992, 'TD', 608, 'auto', 992);
+    const b0 = layC.pos.get('task:n0');
+    const b1 = layC.pos.get('task:n1');
+    const cx0 = b0.x + b0.w / 2;
+    const cx1 = b1.x + b1.w / 2;
+    const hasChainCol = (cx) => chainEdgeStarts.some((pt) => Math.abs(pt.x - cx) <= 2);
+    const n0El = h2.svg.querySelector('[data-node-key="task:n0"]');
+    assert(n0El !== null, 'Canvas2D mounts initial focus target task:n0');
+
+    chainEdgeStarts = [];
+    h2.svg.dispatchEvent({ type: 'focusin', target: n0El });
+    flushRaf();
+    const tipEl2 = h2.surface.querySelector('.graph-model-tooltip');
+    assert(tipEl2 && tipEl2.getAttribute('data-open') === 'true' && tipEl2.getAttribute('data-node-key') === 'task:n0', 'Canvas focusin opens task:n0 sheet');
+    assert(tipEl2.querySelector('.gmt-name')?.textContent === 'Titanium', 'Canvas focusin renders task:n0 model');
+    assert(hasChainCol(cx0) && !hasChainCol(cx1), 'Canvas focusin highlights only task:n0 chain');
+
+    h2.viewport.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', target: h2.svg, clientX: cx1, clientY: b1.y + b1.h / 2 });
+    chainEdgeStarts = [];
+    advanceClock(200);
+    flushRaf();
+    assert(tipEl2.getAttribute('data-node-key') === 'task:n0', 'Canvas hover keeps focused task:n0 before 250 ms');
+
+    chainEdgeStarts = [];
+    advanceClock(60);
+    flushRaf();
+    assert(tipEl2.getAttribute('data-open') === 'true' && tipEl2.getAttribute('data-node-key') === 'task:n1', 'Canvas 250 ms hover switches sheet to task:n1');
+    assert(tipEl2.querySelector('.gmt-name')?.textContent === 'Oxygen', 'Canvas hover updates sheet body to Oxygen');
+    assert(hasChainCol(cx1) && !hasChainCol(cx0), 'Canvas completed hover switches highlighted chain to task:n1');
+
+    h2.viewport.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', target: h2.svg, clientX: 995, clientY: 595 });
+    chainEdgeStarts = [];
+    advanceClock(160);
+    flushRaf();
+    assert(tipEl2.getAttribute('data-open') === 'true' && tipEl2.getAttribute('data-node-key') === 'task:n0', 'Canvas pointer leave restores focused task:n0 sheet');
+    assert(tipEl2.querySelector('.gmt-name')?.textContent === 'Titanium', 'Canvas pointer leave restores Titanium sheet');
+    assert(hasChainCol(cx0) && !hasChainCol(cx1), 'Canvas pointer leave restores task:n0 chain');
+
+    chainEdgeStarts = [];
+    h2.svg.dispatchEvent({ type: 'focusout', relatedTarget: null });
+    flushRaf();
+    assert(tipEl2.getAttribute('data-open') === 'false' && chainEdgeStarts.length === 0, 'Canvas focusout closes sheet and clears all chains');
+
+    // Reverse order in Canvas2D: hover B (task:n1) -> leave -> focus A (task:n0) before 180 ms timeout -> blur.
+    h2.viewport.dispatchEvent({ type: 'pointermove', pointerType: 'mouse', target: h2.svg, clientX: cx1, clientY: b1.y + b1.h / 2 });
+    chainEdgeStarts = [];
+    advanceClock(260);
+    flushRaf();
+    assert(tipEl2.getAttribute('data-open') === 'true' && tipEl2.getAttribute('data-node-key') === 'task:n1' && hasChainCol(cx1), 'Canvas reverse hover B opens B sheet & chain');
+    h2.viewport.dispatchEvent({ type: 'pointerleave', pointerType: 'mouse' });
+    advanceClock(80);
+    const n0FocusEl = h2.svg.querySelector('[data-node-key="task:n0"]');
+    assert(n0FocusEl !== null, 'Canvas retains mount for focus target task:n0');
+    chainEdgeStarts = [];
+    h2.svg.dispatchEvent({ type: 'focusin', target: n0FocusEl });
+    flushRaf();
+    assert(tipEl2.getAttribute('data-open') === 'true' && tipEl2.getAttribute('data-node-key') === 'task:n0', 'Canvas focus A before timeout switches sheet immediately to A');
+    assert(hasChainCol(cx0) && !hasChainCol(cx1), 'Canvas focus A clears B chain and highlights A chain');
+    advanceClock(200);
+    flushRaf();
+    assert(tipEl2.getAttribute('data-open') === 'true' && tipEl2.getAttribute('data-node-key') === 'task:n0' && hasChainCol(cx0), 'Canvas A stays active past leave timeout');
+    chainEdgeStarts = [];
+    h2.svg.dispatchEvent({ type: 'focusout', relatedTarget: null });
+    flushRaf();
+    assert(tipEl2.getAttribute('data-open') === 'false' && chainEdgeStarts.length === 0, 'Canvas blur closes sheet without resurrecting B');
+
+    h2.ctrl.destroy();
+    document.createElement = origCreateEl;
+    globalThis.setTimeout = origSetTimeout;
+    globalThis.clearTimeout = origClearTimeout;
+  }
+
   // (d) Lazy sub-elements appear when populated, and dock drawer windows at 24 tasks with paging & shared clipPath/defs.
   const hd = makeHarness(1000, 700, { preferCanvas: false });
   const dockTasks = [];
@@ -1194,6 +1322,20 @@ N.graph.computeLayout = function (...args) {
     assert(texts.some((t) => t.text === '↳ Witness dissent' && !/mono/i.test(t.font)), 'Canvas2D draws why-line in sans');
     assert(!texts.some((t) => t.text.includes('west-2')), 'Canvas2D hides host pill when why-line is shown');
     assert(texts.some((t) => t.text === 'Dissent' && !/mono/i.test(t.font)), 'Canvas2D draws Dissent shield in sans');
+    // Stage 3 Canvas2D chain highlight uses #8fd3ff with zero node/edge dimming.
+    rects.length = 0; strokes.length = 0;
+    sc.setScene({
+      nodes: s2Nodes, pos: s2Pos,
+      edges: [{ key: 's2_ok->s2_why', from: 'task:s2_ok', to: 'task:s2_why' }],
+    });
+    sc.render({
+      width: 1000, height: 600, k: 1, tx: 0, ty: 0,
+      chainNodes: new Set(['task:s2_ok', 'task:s2_why']),
+      chainEdges: new Set(['s2_ok->s2_why']),
+    });
+    assert(strokes.some((s) => s.stroke === '#8fd3ff' && s.lw >= 2), 'Canvas2D highlights chain edges with select_ring #8fd3ff');
+    assert(strokes.some((s) => s.stroke === '#8fd3ff' && s.lw === 1.75), 'Canvas2D rings chain nodes with select_ring #8fd3ff');
+    assert(!rects.some((r) => r.alpha < 1), 'Canvas2D never dims unrelated nodes');
     sc.destroy();
   }
 }
