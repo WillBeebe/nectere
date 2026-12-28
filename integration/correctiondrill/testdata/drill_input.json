@@ -1,0 +1,156 @@
+{
+  "schema": "nectere/l03-correction-drill-input/v1",
+  "tenant": "t1",
+  "policy_revision": "l03-policy-v1",
+  "initial_time_utc": "2026-12-28T09:00:00Z",
+  "correct_time_utc": "2026-12-28T09:05:00Z",
+  "rebuild_time_utc": "2026-12-28T09:10:00Z",
+  "alpha_scope": "alpha",
+  "beta_scope": "beta",
+  "alpha_room": "alpha-obs-room",
+  "beta_room": "beta-obs-room",
+  "advice_room": "advisory-votes-room",
+  "alpha_branches": [
+    "alpha-b1",
+    "alpha-b2"
+  ],
+  "beta_branches": [
+    "beta-b1"
+  ],
+  "claims": [
+    {
+      "claim_id": "alpha-root",
+      "scope": "alpha",
+      "initial_payload": "alpha-source-v1",
+      "rebuilt_payload": "alpha-source-v2",
+      "ttl_hours": 24,
+      "bound_to_branches": [
+        "alpha-b1",
+        "alpha-b2"
+      ]
+    },
+    {
+      "claim_id": "alpha-left",
+      "scope": "alpha",
+      "initial_payload": "alpha-left-v1",
+      "rebuilt_payload": "alpha-left-v2",
+      "dependencies": [
+        "alpha-root"
+      ],
+      "ttl_hours": 24,
+      "bound_to_branches": [
+        "alpha-b1",
+        "alpha-b2"
+      ]
+    },
+    {
+      "claim_id": "alpha-right",
+      "scope": "alpha",
+      "initial_payload": "alpha-right-v1",
+      "rebuilt_payload": "alpha-right-v2",
+      "dependencies": [
+        "alpha-root"
+      ],
+      "ttl_hours": 24,
+      "bound_to_branches": [
+        "alpha-b1",
+        "alpha-b2"
+      ]
+    },
+    {
+      "claim_id": "alpha-join",
+      "scope": "alpha",
+      "initial_payload": "alpha-join-v1",
+      "rebuilt_payload": "alpha-join-v2",
+      "dependencies": [
+        "alpha-left",
+        "alpha-right"
+      ],
+      "ttl_hours": 24,
+      "bound_to_branches": [
+        "alpha-b1",
+        "alpha-b2"
+      ]
+    },
+    {
+      "claim_id": "alpha-b1",
+      "scope": "alpha",
+      "initial_payload": "alpha-branch-1-v1",
+      "rebuilt_payload": "alpha-branch-1-v2",
+      "dependencies": [
+        "alpha-join"
+      ],
+      "ttl_hours": 24,
+      "bound_to_branches": [
+        "alpha-b1"
+      ]
+    },
+    {
+      "claim_id": "alpha-b2",
+      "scope": "alpha",
+      "initial_payload": "alpha-branch-2-v1",
+      "rebuilt_payload": "alpha-branch-2-v2",
+      "dependencies": [
+        "alpha-join"
+      ],
+      "ttl_hours": 24,
+      "bound_to_branches": [
+        "alpha-b2"
+      ]
+    },
+    {
+      "claim_id": "beta-root",
+      "scope": "beta",
+      "initial_payload": "beta-source-v1",
+      "ttl_hours": 24,
+      "bound_to_branches": [
+        "beta-b1"
+      ]
+    },
+    {
+      "claim_id": "beta-b1",
+      "scope": "beta",
+      "initial_payload": "beta-branch-1-v1",
+      "dependencies": [
+        "beta-root"
+      ],
+      "ttl_hours": 24,
+      "bound_to_branches": [
+        "beta-b1"
+      ]
+    }
+  ],
+  "correction": {
+    "intent_id": "intent-alpha-root-rev2",
+    "source_claim_id": "alpha-root",
+    "corrected_payload": "alpha-source-v2",
+    "reason": "alpha_root_corrected",
+    "v01_page_size": 2,
+    "initial_vote_choice": 2,
+    "rebuilt_vote_choice": 0
+  },
+  "observations": {
+    "cell_a": 1,
+    "cell_b": 2,
+    "alpha_initial_a": 4,
+    "alpha_initial_c": 8,
+    "alpha_correct_c_to_a": 3,
+    "alpha_duplicates": 1,
+    "alpha_forecasts": 1,
+    "alpha_held_out": 2,
+    "beta_initial_b": 12,
+    "rebuild_extra_dupes": 0
+  },
+  "faults": {
+    "lesson_expires_at_unix": 1798450200,
+    "lost_wake_intent_id": "intent-lost-wake-alpha",
+    "uncertain_slot_id": "slot-alpha-b1-uncertain",
+    "uncertain_decision_id": "dec-alpha-b1-uncertain",
+    "uncertain_action_id": "act-alpha-b1-uncertain",
+    "denied_grant_branch_id": "alpha-b2",
+    "denied_grant_decision_id": "dec-alpha-b2-denied",
+    "denied_grant_slot_id": "slot-alpha-b2-denied",
+    "partition_branch_id": "alpha-part-b1",
+    "partition_intent_id": "intent-alpha-partition"
+  }
+}

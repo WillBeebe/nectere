@@ -1,0 +1,344 @@
+{
+  "schema": "nectere/l03-correction-drill-output/v1",
+  "tenant": "t1",
+  "exact_sets": {
+    "invalidated_views": [
+      "alpha-b1",
+      "alpha-b2"
+    ],
+    "revisited_decisions": [
+      "dec-alpha-b1-g2",
+      "dec-alpha-b2-g2"
+    ],
+    "emitted_slots": [
+      "slot-alpha-b1-g1",
+      "slot-alpha-b1-g2",
+      "slot-alpha-b1-nonconflict-g2",
+      "slot-alpha-b1-uncertain",
+      "slot-alpha-b2-g1",
+      "slot-alpha-b2-g2",
+      "slot-beta-b1-g1",
+      "slot-early-ok",
+      "slot-late-orig-g1"
+    ],
+    "settled_effects": [
+      "slot-alpha-b1-g1",
+      "slot-alpha-b1-g2",
+      "slot-alpha-b1-nonconflict-g2",
+      "slot-alpha-b2-g1",
+      "slot-alpha-b2-g2",
+      "slot-beta-b1-g1",
+      "slot-early-ok",
+      "slot-late-orig-g1"
+    ],
+    "held_uncertain_slots": [
+      "slot-alpha-b1-uncertain"
+    ],
+    "unchanged_branches": [
+      "beta-b1"
+    ]
+  },
+  "v01_pages_read": 3,
+  "v01_changes": [
+    {
+      "claim_id": "alpha-root",
+      "kind": "updated_current",
+      "current": true,
+      "stale": false,
+      "prior_revision": 1,
+      "current_revision": 2,
+      "root_claim_ids": [
+        "alpha-root"
+      ],
+      "prior_evidence_sha256": "b0538a60cde538a3dd23bb26d889f5b118de71630239783c8d5d56502831045a",
+      "current_evidence_sha256": "f295417292e903dde6824ef263c135d6abea9f85c392a08a37c2cec6f830cbcc"
+    },
+    {
+      "claim_id": "alpha-left",
+      "kind": "stale_descendant",
+      "current": false,
+      "stale": true,
+      "prior_revision": 1,
+      "current_revision": 1,
+      "immediate_causes": [
+        "alpha-root"
+      ],
+      "root_claim_ids": [
+        "alpha-root"
+      ],
+      "reason_kinds": [
+        "upstream_revised"
+      ],
+      "prior_evidence_sha256": "d76210ca7c3fa0e0b52c4f747d65bbed7725bbdcf984cd1b6fbbe30abcf2591e",
+      "current_evidence_sha256": "d76210ca7c3fa0e0b52c4f747d65bbed7725bbdcf984cd1b6fbbe30abcf2591e"
+    },
+    {
+      "claim_id": "alpha-right",
+      "kind": "stale_descendant",
+      "current": false,
+      "stale": true,
+      "prior_revision": 1,
+      "current_revision": 1,
+      "immediate_causes": [
+        "alpha-root"
+      ],
+      "root_claim_ids": [
+        "alpha-root"
+      ],
+      "reason_kinds": [
+        "upstream_revised"
+      ],
+      "prior_evidence_sha256": "49497cf158581c2d406b2aad0c8b468acb4c8bd01439f6a32f84b991b7198472",
+      "current_evidence_sha256": "49497cf158581c2d406b2aad0c8b468acb4c8bd01439f6a32f84b991b7198472"
+    },
+    {
+      "claim_id": "alpha-join",
+      "kind": "stale_descendant",
+      "current": false,
+      "stale": true,
+      "prior_revision": 1,
+      "current_revision": 1,
+      "immediate_causes": [
+        "alpha-left",
+        "alpha-right"
+      ],
+      "root_claim_ids": [
+        "alpha-root"
+      ],
+      "reason_kinds": [
+        "upstream_stale"
+      ],
+      "prior_evidence_sha256": "d98c8fbe51163f9502cf8df8371bd31d99b877a907d2a8846c84cf0c6bede2d4",
+      "current_evidence_sha256": "d98c8fbe51163f9502cf8df8371bd31d99b877a907d2a8846c84cf0c6bede2d4"
+    },
+    {
+      "claim_id": "alpha-b1",
+      "kind": "stale_descendant",
+      "current": false,
+      "stale": true,
+      "prior_revision": 1,
+      "current_revision": 1,
+      "immediate_causes": [
+        "alpha-join"
+      ],
+      "root_claim_ids": [
+        "alpha-root"
+      ],
+      "reason_kinds": [
+        "upstream_stale"
+      ],
+      "prior_evidence_sha256": "be0b8d86a627535c09a661ba5fca25ccbd8eaf0fd66a3733f524494703d2c421",
+      "current_evidence_sha256": "be0b8d86a627535c09a661ba5fca25ccbd8eaf0fd66a3733f524494703d2c421"
+    },
+    {
+      "claim_id": "alpha-b2",
+      "kind": "stale_descendant",
+      "current": false,
+      "stale": true,
+      "prior_revision": 1,
+      "current_revision": 1,
+      "immediate_causes": [
+        "alpha-join"
+      ],
+      "root_claim_ids": [
+        "alpha-root"
+      ],
+      "reason_kinds": [
+        "upstream_stale"
+      ],
+      "prior_evidence_sha256": "133b6cbc2f28ad74949dcfdcaa2e74f6307bbe593e3dfa07ec8b4243c4405950",
+      "current_evidence_sha256": "133b6cbc2f28ad74949dcfdcaa2e74f6307bbe593e3dfa07ec8b4243c4405950"
+    }
+  ],
+  "pre_branches": [
+    {
+      "scope": "alpha",
+      "branch_id": "alpha-b1",
+      "observed_generation": 1,
+      "advisory_generation": 1,
+      "policy_revision": "l03-policy-v1",
+      "decision_id": "dec-alpha-b1-g1",
+      "claim_revisions": {
+        "alpha-b1": 1,
+        "alpha-join": 1,
+        "alpha-left": 1,
+        "alpha-right": 1,
+        "alpha-root": 1
+      },
+      "prediction": "C",
+      "refresh_count": 0
+    },
+    {
+      "scope": "alpha",
+      "branch_id": "alpha-b2",
+      "observed_generation": 1,
+      "advisory_generation": 1,
+      "policy_revision": "l03-policy-v1",
+      "decision_id": "dec-alpha-b2-g1",
+      "claim_revisions": {
+        "alpha-b2": 1,
+        "alpha-join": 1,
+        "alpha-left": 1,
+        "alpha-right": 1,
+        "alpha-root": 1
+      },
+      "prediction": "C",
+      "refresh_count": 0
+    },
+    {
+      "scope": "beta",
+      "branch_id": "beta-b1",
+      "observed_generation": 1,
+      "advisory_generation": 1,
+      "policy_revision": "l03-policy-v1",
+      "decision_id": "dec-beta-b1-g1",
+      "claim_revisions": {
+        "beta-b1": 1,
+        "beta-root": 1
+      },
+      "prediction": "B",
+      "refresh_count": 0
+    }
+  ],
+  "post_branches": [
+    {
+      "scope": "alpha",
+      "branch_id": "alpha-b1",
+      "observed_generation": 2,
+      "advisory_generation": 2,
+      "policy_revision": "l03-policy-v1",
+      "decision_id": "dec-alpha-b1-g2",
+      "claim_revisions": {
+        "alpha-b1": 2,
+        "alpha-join": 2,
+        "alpha-left": 2,
+        "alpha-right": 2,
+        "alpha-root": 2
+      },
+      "prediction": "A",
+      "refresh_count": 1
+    },
+    {
+      "scope": "alpha",
+      "branch_id": "alpha-b2",
+      "observed_generation": 2,
+      "advisory_generation": 2,
+      "policy_revision": "l03-policy-v1",
+      "decision_id": "dec-alpha-b2-g2",
+      "claim_revisions": {
+        "alpha-b2": 2,
+        "alpha-join": 2,
+        "alpha-left": 2,
+        "alpha-right": 2,
+        "alpha-root": 2
+      },
+      "prediction": "A",
+      "refresh_count": 1
+    },
+    {
+      "scope": "beta",
+      "branch_id": "beta-b1",
+      "observed_generation": 1,
+      "advisory_generation": 1,
+      "policy_revision": "l03-policy-v1",
+      "decision_id": "dec-beta-b1-g1",
+      "claim_revisions": {
+        "beta-b1": 1,
+        "beta-root": 1
+      },
+      "prediction": "B",
+      "refresh_count": 0
+    }
+  ],
+  "l01": {
+    "pre_correction_prediction": "C",
+    "post_correction_prediction": "A",
+    "beta_prediction": "B",
+    "pre_counts_cell": [
+      4,
+      0,
+      8
+    ],
+    "post_counts_cell": [
+      7,
+      0,
+      5
+    ],
+    "beta_counts_cell": [
+      0,
+      12,
+      0
+    ],
+    "accepted_observed": 15,
+    "superseded_events": 3,
+    "source_duplicates": 1,
+    "excluded_forecasts": 1,
+    "excluded_held_out": 2,
+    "contested_inputs": 0,
+    "active_observed": 12,
+    "stale_pre_pin_rejected": true,
+    "generation_rollback_rejected": true,
+    "beta_refresh_count": 0,
+    "retained_subscriptions_on_close": 0
+  },
+  "l02": {
+    "quarantined_advice_ids": [
+      "advice-alpha-b1",
+      "advice-alpha-b2"
+    ],
+    "rebuilt_advice_ids": [
+      "advice-alpha-b1",
+      "advice-alpha-b2"
+    ],
+    "untouched_advice_ids": [
+      "advice-beta-b1"
+    ],
+    "no_silent_last_known_good": true,
+    "historical_replay_marked": true,
+    "historical_decisions_preserved": 2,
+    "frozen_weights_unchanged": true,
+    "vote_bank_isolation_verified": true,
+    "zero_observed_count_mutation": true
+  },
+  "e01": {
+    "alpha_facts_recorded": 1,
+    "alpha_pages_read": 1,
+    "alpha_acked_seq": 1,
+    "beta_facts_recorded": 0,
+    "beta_wakes_emitted": 0,
+    "duplicate_fact_coalesced": true
+  },
+  "partition": {
+    "partition_uncertainty": true,
+    "claimed_instant_cross_host_invalidation": false,
+    "abstained_while_partitioned": true,
+    "unverified_reuse_rejected": true,
+    "verified_version_recovered": true
+  },
+  "faults": {
+    "lost_wake_converged_no_dupes": true,
+    "expired_lesson_abstain_reason": "stale_revision",
+    "expired_lesson_no_fallback": true,
+    "early_receipt_rejected_cleanly": true,
+    "early_receipt_settled_after_dispatch": true,
+    "late_receipt_settled_original_id": true,
+    "late_receipt_did_not_authorize_new": true,
+    "denied_grant_zero_effects": true,
+    "denied_grant_refusal_recorded": true,
+    "uncertain_slot_held_reservation": true,
+    "uncertain_slot_new_work_non_conflict": true,
+    "uncertain_slot_zero_duplicate_cost": true,
+    "restart_recovered_durable_state": true
+  },
+  "clean_rebuild": {
+    "evidence_head_matches": true,
+    "claim_digests_match": true,
+    "l01_counts_match": true,
+    "l01_pin_matches": true,
+    "l02_active_matches": true,
+    "branch_states_match": true,
+    "no_training_leakage": true,
+    "no_duplicate_cost": true,
+    "no_silent_last_known_good": true
+  }
+}
