@@ -881,9 +881,39 @@
       });
     });
     qs('btn-ws-clear-focus')?.addEventListener('click', () => setWsGraphFocus(''));
-    delegateClick(qs('sw-step-bar'), [['[data-step-task]', el => {
+    const stepBar = qs('sw-step-bar');
+    delegateClick(stepBar, [['[data-step-task]', el => {
       if (!C.fariSteps?.mounted()) C.toggleStepTask(el.dataset.stepTask);
     }]]);
+    if (stepBar) {
+      let pointedTask = '';
+      const setPointedTask = (taskName) => {
+        const next = taskName || '';
+        if (next === pointedTask) return;
+        pointedTask = next;
+        C.swarmGraph?.setPointedKey?.(next ? `task:${next}` : null);
+      };
+      stepBar.addEventListener('pointerover', (e) => {
+        if (e.pointerType === 'touch') return;
+        const seg = e.target?.closest?.('.board-step-seg');
+        if (!seg || (typeof stepBar.contains === 'function' && !stepBar.contains(seg))) {
+          setPointedTask('');
+          return;
+        }
+        setPointedTask(C.resolveTaskFromStepSegment?.(seg) || seg.dataset?.stepTask || seg.getAttribute?.('data-step-task') || '');
+      });
+      stepBar.addEventListener('pointerout', (e) => {
+        if (e.pointerType === 'touch') return;
+        const rel = e.relatedTarget || null;
+        const nextSeg = rel?.closest?.('.board-step-seg');
+        if (nextSeg && (typeof stepBar.contains !== 'function' || stepBar.contains(nextSeg))) {
+          setPointedTask(C.resolveTaskFromStepSegment?.(nextSeg) || nextSeg.dataset?.stepTask || nextSeg.getAttribute?.('data-step-task') || '');
+          return;
+        }
+        setPointedTask('');
+      });
+      stepBar.addEventListener('pointerleave', () => setPointedTask(''));
+    }
     for (let i = 0; i < MODAL_DIALOG_IDS.length; i += 1) {
       const dlg = qs(MODAL_DIALOG_IDS[i]);
       if (dlg && boundDialogCloseEls && !boundDialogCloseEls.has(dlg)) {

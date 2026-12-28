@@ -2280,7 +2280,7 @@ details.mesh-proto-details .mesh-proto-line {
 .graph-tex-grid .seg-btn.tex-glyph-topo::before {
   content: "≋";
 }
-.graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node:not(.is-selected, [aria-pressed="true"], :focus-visible) .node-bg {
+.graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node:not(.is-selected, .is-pointed, [aria-pressed="true"], :focus-visible) .node-bg {
   stroke-width: 1.15;
 }
 .graph-surface[data-living-grid]:not([data-living-grid="off"]) .g-node:is(:hover, [data-hover="true"]):not(.is-selected, [aria-pressed="true"]) .node-bg {
@@ -2489,6 +2489,19 @@ details.mesh-proto-details .mesh-proto-line {
 .board-step-seg > * {
   pointer-events: none;
   flex-shrink: 0;
+}
+.step-mark {
+  position: absolute;
+  top: calc(2px * var(--ui-scale));
+  bottom: calc(2px * var(--ui-scale));
+  box-sizing: content-box;
+  padding: 0 2px;
+  margin-left: -3.5px;
+  border-radius: calc(5px * var(--ui-scale));
+  border: 1.5px solid var(--select-ring);
+  box-shadow: 0 0 6px color-mix(in srgb, var(--select-ring) 68%, transparent), inset 0 0 6px color-mix(in srgb, var(--select-ring) 25%, transparent);
+  pointer-events: none;
+  z-index: 3;
 }
 .board-step-bar.is-mini .board-step-seg {
   height: calc(8px * var(--ui-scale));
@@ -2874,6 +2887,130 @@ details.mesh-proto-details .mesh-proto-line {
   background: var(--seg-active-bg);
   border: 1px solid var(--seg-active-border);
   color: var(--seg-active-fg);
+}
+.graph-glass-pill .graph-key-btn {
+  min-width: calc(28px * var(--ui-scale));
+  height: calc(28px * var(--ui-scale));
+  padding: 0 calc(6px * var(--ui-scale));
+  border: 1px solid transparent;
+  border-radius: var(--seg-item-radius);
+  background: transparent;
+  color: var(--seg-fg);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  cursor: pointer;
+}
+.graph-glass-pill .graph-key-btn:hover {
+  color: var(--seg-hover-fg);
+  background: var(--seg-hover-bg);
+}
+.graph-glass-pill .graph-key-btn[aria-expanded="true"] {
+  background: var(--seg-active-bg);
+  border: 1px solid var(--seg-active-border);
+  color: var(--seg-active-fg);
+}
+#graph-key-popover {
+  left: 0;
+  right: auto;
+  width: min(calc(376px * var(--ui-scale)), calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  padding: 0;
+  overflow: hidden;
+}
+#graph-key-popover.hidden {
+  display: none;
+}
+.key-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  padding: calc(10px * var(--ui-scale)) var(--sp-3);
+  border-bottom: 1px solid var(--line);
+}
+.key-title {
+  margin: 0;
+  font-size: var(--text-sm);
+  font-weight: 650;
+  color: var(--ink-fg);
+}
+.key-body {
+  padding: var(--sp-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  max-height: min(76vh, 640px);
+  overflow-y: auto;
+}
+.key-card {
+  position: relative;
+  width: 220px;
+  height: 114px;
+  margin: calc(22px * var(--ui-scale)) auto calc(24px * var(--ui-scale));
+  flex-shrink: 0;
+}
+.key-svg {
+  display: block;
+  width: 220px;
+  height: 114px;
+  overflow: visible;
+  pointer-events: none;
+}
+.key-pin {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  background: var(--accent-primary);
+  color: var(--accent-primary-fg);
+  border: 1.5px solid var(--surface-content);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+.key-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: calc(7px * var(--ui-scale));
+}
+.key-list li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--ink-secondary);
+}
+.key-list .key-num {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 700;
+  background: var(--surface-secondary);
+  border: 1px solid var(--line);
+  color: var(--accent-primary);
+}
+.key-list .key-label {
+  color: var(--ink-fg);
+  font-weight: 650;
 }
 .seg-btn .ws-scope-badge {
   min-height: 0;
@@ -3993,6 +4130,16 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
 .dag-svg .g-node.is-proxy.is-chain:not(.is-selected, [aria-pressed="true"]) .node-proxy-bg {
   stroke: var(--select-ring);
   stroke-width: 1.75;
+}
+.dag-svg .g-node.is-pointed .node-bg, .dag-svg .g-node.is-dense.is-pointed .node-bg {
+  stroke: var(--select-ring);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 12px color-mix(in srgb, var(--select-ring) 64%, transparent));
+}
+.dag-svg .g-node.is-proxy.is-pointed .node-proxy-bg {
+  stroke: var(--select-ring);
+  stroke-width: 2;
+  filter: drop-shadow(0 0 8px color-mix(in srgb, var(--select-ring) 52%, transparent));
 }
 .dag-svg .g-node[data-kind="cluster"].is-selected .node-bg, .dag-svg .g-node[data-kind="cluster"][aria-pressed="true"] .node-bg {
   stroke: var(--select-ring);
@@ -6169,7 +6316,7 @@ html[data-low-power="1"] .g-node.state-echo .node-echo {
 html[data-low-power="1"] :is( .node-model-pill, .dock-task-model-badge, .el-badge, .g-node .node-bg, .g-node .node-accent, .g-edge, .ps-heartbeat ), html[data-low-power="1"] .graph-bg-grid .seg-btn[class*="bg-tone-"]::before, html[data-low-power="1"][data-plasma-boost="1"] :is( .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone], .el-badge[data-model-tone], .g-node.is-dense .node-accent ) {
   filter: none !important;
 }
-html[data-low-power="1"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-ball, .ps-wave, .ps-cell, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power="1"] .graph-bg-grid .seg-btn[class*="bg-tone-"]::before {
+html[data-low-power="1"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .step-mark, .ps-ball, .ps-wave, .ps-cell, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power="1"] .graph-bg-grid .seg-btn[class*="bg-tone-"]::before {
   box-shadow: none !important;
 }
 html[data-low-power="1"] .prefs-slider::-webkit-slider-thumb {

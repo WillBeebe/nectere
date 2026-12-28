@@ -222,7 +222,7 @@ rule "html[data-low-power=\"1\"] :is( .node-model-pill, .dock-task-model-badge, 
   filter = "none" important
 end
 
-rule "html[data-low-power=\"1\"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-ball, .ps-wave, .ps-cell, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power=\"1\"] .graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before"
+rule "html[data-low-power=\"1\"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .step-mark, .ps-ball, .ps-wave, .ps-cell, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power=\"1\"] .graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before"
   box_shadow = "none" important
 end
 

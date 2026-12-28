@@ -529,6 +529,13 @@
       onOpenSubSwarm: (cid) => selectSwarm(cid),
       onToggleSubSwarm: (cid) => C.toggleSubSwarmDock(cid),
       onToggleFoldedDone: (tn) => C.toggleFoldedDoneDock(tn),
+      onCardHover: (nodeOrKey) => {
+        const kind = typeof nodeOrKey === 'object' ? nodeOrKey?.kind : '';
+        const id = typeof nodeOrKey === 'object' ? nodeOrKey?.id : '';
+        const k = typeof nodeOrKey === 'string' ? nodeOrKey : (nodeOrKey?.key || '');
+        const taskName = kind === 'task' ? id : (k.startsWith('task:') ? k.slice(5) : '');
+        C.markStepSegment?.(taskName || null);
+      },
     });
     return C.swarmGraph;
   }

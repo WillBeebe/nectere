@@ -31,7 +31,7 @@
   };
   function createGraphController({
     svg, viewport, emptyEl, controlsEl, legendEl, prefix, preferCanvas,
-    onSelect, onOpenChat, onOpenSubSwarm, onToggleSubSwarm, onToggleFoldedDone,
+    onSelect, onOpenChat, onOpenSubSwarm, onToggleSubSwarm, onToggleFoldedDone, onCardHover,
   }) {
     const markerId = `${prefix}-arrow`;
     const expandedClusters = new Set();
@@ -53,8 +53,10 @@
     let manualOrientation = null;
     let selectedKey = null;
     let focusedKey = null;
+    let pointedKey = null;
     let hoveredHoverKey = '';
     let hoveredNodeKey = '';
+    let lastLinkedCardKey = '';
     let [hoveredNodeEl, hoveredDockEl, hoveredEdgeEl, hoveredEdgeLabelEl] = [null, null, null, null];
     let tipEl = null;
     let tipNodeKey = '';
@@ -170,7 +172,7 @@
       const vpArgs = {
         offsetLeft: cachedSvgOffL, offsetTop: cachedSvgOffT,
         width: containerW || viewport.clientWidth || 0, height: viewH || viewport.clientHeight || 0,
-        k: vp.k, selectedKey, hoveredKey: hoveredNodeKey, focusedKey,
+        k: vp.k, selectedKey, hoveredKey: hoveredNodeKey, focusedKey, pointedKey,
         chainNodes: activeChainResult?.activeNodes || null,
         chainEdges: activeChainResult?.activeEdges || null,
         skipKeys: skipKeysArg || mountedCanvasKeys, livingGridOn: livingGrid.getTheme?.() !== 'off',
@@ -536,12 +538,22 @@
       if (want) showModelTip(want);
       else clearTipDom();
     };
+    const notifyCardLink = (forceEmpty = false) => {
+      const k = forceEmpty ? '' : (hoveredNodeKey || focusChainKey || '');
+      if (k === lastLinkedCardKey) return;
+      lastLinkedCardKey = k;
+      if (typeof onCardHover !== 'function') return;
+      if (!k) { onCardHover(null); return; }
+      const node = findNode(k);
+      onCardHover(node || { key: k, kind: k.startsWith('task:') ? 'task' : '', id: k.startsWith('task:') ? k.slice(5) : '' });
+    };
     const dismissHoverAndFocusTip = () => {
       cancelTipOpen();
       focusChainKey = '';
       hoverChainKey = '';
       hideModelTip(true);
       syncActiveChain();
+      notifyCardLink();
     };
     const startHoverSheetTimer = (key) => {
       cancelTipHide();
@@ -570,9 +582,12 @@
       const prevHK = hoveredNodeKey;
       hoveredNodeKey = '';
       hoveredHoverKey = '';
-      if (!skipSync && prevHK && !destroyed) {
-        if ((isVirtualized && useProxyLod) || useCanvasScene) syncVirtualWindow({ force: true });
-        overlay.scheduleTick();
+      if (!skipSync) {
+        notifyCardLink();
+        if (prevHK && !destroyed) {
+          if ((isVirtualized && useProxyLod) || useCanvasScene) syncVirtualWindow({ force: true });
+          overlay.scheduleTick();
+        }
       }
     };
     const dropDock = (k, ex) => {
@@ -637,7 +652,8 @@
       for (const [k, el] of nodeEls) {
         const isSel = k === selectedKey;
         const isChain = Boolean(!isSel && chain?.activeNodes.has(k));
-        const sig = `${isSel ? 1 : 0}|${isChain ? 1 : 0}`;
+        const isPointed = Boolean(pointedKey && k === pointedKey);
+        const sig = `${isSel ? 1 : 0}|${isChain ? 1 : 0}|${isPointed ? 1 : 0}`;
         if (el._refs) {
           if (el._refs.hiSig === sig) continue;
           el._refs.hiSig = sig;
@@ -645,6 +661,7 @@
         el.classList.toggle('is-selected', isSel);
         el.setAttribute('aria-pressed', String(isSel));
         el.classList.toggle('is-chain', isChain);
+        el.classList.toggle('is-pointed', isPointed);
       }
       for (const [k, el] of edgeEls) {
         const hi = Boolean(chain?.activeEdges.has(k));
@@ -1375,6 +1392,7 @@
           if (hit !== hoveredNodeKey) {
             clearHoverAttrs(true);
             if (hit) { hoveredNodeKey = hit; hoveredHoverKey = `n:${hit}`; }
+            notifyCardLink();
             syncVirtualWindow({ force: true });
           }
         }
@@ -1562,6 +1580,7 @@
       const prevHK = hoveredNodeKey;
       clearHoverAttrs(true);
       if (!nextKey) {
+        notifyCardLink();
         if (prevHK && ((isVirtualized && useProxyLod) || useCanvasScene)) syncVirtualWindow({ force: true });
         return;
       }
@@ -1569,6 +1588,7 @@
       if (g || dockG) {
         const k = g ? kCard : dockG.getAttribute('data-dock-for');
         hoveredNodeKey = k || '';
+        notifyCardLink();
         if (((isVirtualized && useProxyLod) || useCanvasScene) && (prevHK !== hoveredNodeKey)) syncVirtualWindow({ force: true });
         overlay.scheduleTick();
         hoveredNodeEl = nodeEls.get(k) || g || null;
@@ -1585,6 +1605,7 @@
           if (nr.width > 0) livingGrid.emitPulse(nr.left + nr.width * 0.5, nr.top + nr.height * 0.5, 0.42, false);
         }
       } else if (edgeG) {
+        notifyCardLink();
         if (prevHK && isVirtualized && useProxyLod) syncVirtualWindow({ force: true });
         hoveredEdgeEl = edgeG;
         hoveredEdgeLabelEl = edgeG._refs?.lblGroup || null;
@@ -1607,12 +1628,14 @@
       hoverChainKey = '';
       focusChainKey = k;
       syncSheetAndChain();
+      notifyCardLink();
     };
     const onSvgFocusOut = (e) => {
       const rel = e?.relatedTarget || null;
       if (rel && (tipEl?.contains?.(rel) || rel.closest?.('[data-node-key]'))) return;
       focusChainKey = '';
       syncSheetAndChain();
+      notifyCardLink();
     };
     svg.addEventListener('pointerover', onSvgPointerOver);
     svg.addEventListener('pointerleave', onSvgPointerLeave);
@@ -1752,6 +1775,29 @@
         if (prevSel !== selectedKey && nodeEls.size > GYRO_MAX_ACTIVE) patchStates(false);
         else if (prevSel !== selectedKey) overlay.scheduleTick();
       },
+      setPointedKey(k) {
+        if (destroyed) return;
+        const next = k ? String(k) : null;
+        if (next === pointedKey) return;
+        const prev = pointedKey;
+        pointedKey = next;
+        if (prev) {
+          const prevEl = nodeEls.get(prev);
+          if (prevEl) {
+            prevEl.classList?.remove?.('is-pointed');
+            if (prevEl._refs) prevEl._refs.hiSig = '';
+          }
+        }
+        if (next) {
+          const nextEl = nodeEls.get(next);
+          if (nextEl) {
+            nextEl.classList?.add?.('is-pointed');
+            if (nextEl._refs) nextEl._refs.hiSig = '';
+          }
+        }
+        lastHighlightSig = '';
+        if (useCanvasScene && !isOccluded()) syncVirtualWindow({ force: true });
+      },
       resize() {
         rectDirty = true;
         cachedVpRect = null;
@@ -1822,6 +1868,9 @@
         cancelTipHide();
         hoverChainKey = '';
         focusChainKey = '';
+        pointedKey = null;
+        hoveredNodeKey = '';
+        notifyCardLink(true);
         activeChainResult = null;
         svg.removeEventListener?.('pointerover', onSvgPointerOver);
         svg.removeEventListener?.('pointerleave', onSvgPointerLeave);
@@ -1876,7 +1925,8 @@
   };
   N.graph = {
     ...(N.graph || {}),
-    createGraphController, extractTaskDeps, computeTaskRecoveryLineage, populateModelBadge, humanizeTaskTitle,
+    createGraphController, createNodeElement, patchNodeElement,
+    extractTaskDeps, computeTaskRecoveryLineage, populateModelBadge, humanizeTaskTitle,
     optionCScaleMetrics, computeLayout, denseCardMetrics,
     isPlanDetailOpen: G.isPlanDetailOpen, subscribeDetail: G.subscribeDetail,
     getLivingAsciiAtlas, normalizeGraphBgTexture, getGraphBgTexture, setGraphBgTexture,

@@ -687,6 +687,7 @@
       if (vp.livingGridOn !== undefined) livingGridOn = Boolean(vp.livingGridOn);
       if (vp.selectedKey !== undefined) selectedKey = String(vp.selectedKey || '');
       if (vp.hoveredKey !== undefined) hoveredKey = String(vp.hoveredKey || '');
+      const pointedKey = String(vp.pointedKey || '');
       const chainNodes = vp.chainNodes || null;
       const chainEdges = vp.chainEdges || null;
       const focusedKey = String(vp.focusedKey || '');
@@ -871,6 +872,7 @@
         const isSel = Boolean(selectedKey && key === selectedKey);
         const isHov = Boolean(hoveredKey && key === hoveredKey);
         const isFoc = Boolean(focusedKey && key === focusedKey);
+        const isPointed = Boolean(pointedKey && key === pointedKey);
         const isChain = Boolean(chainNodes && chainNodes.has(key));
 
         ctx.globalAlpha = isGhost ? 0.56 : 1;
@@ -878,8 +880,8 @@
         else drawRoundRect(ctx, x, y, nw, nh, (kindCode === 3 || kindCode === 1 || (fl & 64)) ? 10 : 7);
         ctx.fillStyle = cardBg;
         ctx.fill();
-        ctx.lineWidth = (isSel || isHov || isFoc) ? 2 : isChain ? 1.75 : 1;
-        ctx.strokeStyle = (isSel || isHov || isFoc || isChain) ? '#8fd3ff' : cardBorder;
+        ctx.lineWidth = (isSel || isHov || isFoc || isPointed) ? 2 : isChain ? 1.75 : 1;
+        ctx.strokeStyle = (isSel || isHov || isFoc || isChain || isPointed) ? '#8fd3ff' : cardBorder;
         ctx.stroke();
 
         // Status / element stripe

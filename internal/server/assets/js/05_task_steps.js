@@ -2549,20 +2549,59 @@ globalScope["__nectereTaskStepsPolicy"] = Object.freeze({
 
   function buildModel(state, style, pct, rows) {
     const handles = new Map(), targets = new Map();
-    const segments = rows.map(({task, bucket, label, selected, grouped}, i) => {
+    const segIndexByKey = new Map(), groupKeyByTask = new Map(), taskByIndex = [];
+    const segments = rows.map(({task, bucket, label, selected, grouped, groupNames}, i) => {
       const facts = { bucket: P.step_bucket_label(_cu(bucket, 32)), label: boundedLabel(label), selected };
-      if (!task) return { ...facts, key: 'b'+i, target: {tag:'Passive'} };
+      if (!task) {
+        segIndexByKey.set('b'+i, i);
+        taskByIndex.push('');
+        return { ...facts, key: 'b'+i, target: {tag:'Passive'} };
+      }
       const name = task.name;
       if (!name || handles.has(name)) throw Error('Ambiguous task');
       const id = state.handles.get(name) || 't' + (++state.nextID);
       const key = grouped ? 'g'+i : id;
       handles.set(name, id);
       targets.set(id, {name, key});
+      segIndexByKey.set(key, i);
+      taskByIndex.push(name);
+      if (grouped && Array.isArray(groupNames)) {
+        for (const gn of groupNames) if (gn) groupKeyByTask.set(gn, key);
+      }
       return { ...facts, key, target: {tag:'Task', id, generation:generation(task)} };
     });
     state.handles = handles;
     state.targets = targets;
+    state.segIndexByKey = segIndexByKey;
+    state.groupKeyByTask = groupKeyByTask;
+    state.taskByIndex = taskByIndex;
     return { percent:pct, style:P.step_style_label(_cu(style, 32)), segments };
+  }
+
+  function barSegments(bar) {
+    if (!bar) return [];
+    const barEl = bar.classList?.contains?.('board-step-bar')
+      ? bar
+      : (bar.querySelector?.('.board-step-bar')
+        || Array.from(bar.children || []).find(c => c.classList?.contains?.('board-step-bar')));
+    if (!barEl) return [];
+    return Array.from(barEl.children || []).filter(c => c.classList?.contains?.('board-step-seg'));
+  }
+
+  function segmentFor(taskName) {
+    if (!active?.host || !active?.bar || !taskName) return null;
+    const id = active.handles?.get(taskName);
+    const key = (id && active.targets?.get(id)?.key) || active.groupKeyByTask?.get(taskName) || '';
+    if (!key) return null;
+    const idx = active.segIndexByKey?.get(key);
+    if (!Number.isInteger(idx) || idx < 0) return null;
+    return barSegments(active.bar)[idx] || null;
+  }
+
+  function taskForSegment(segEl) {
+    if (!segEl || !active?.host || !active?.bar) return '';
+    const idx = barSegments(active.bar).indexOf(segEl);
+    return (idx >= 0 && Array.isArray(active.taskByIndex)) ? (active.taskByIndex[idx] || '') : '';
   }
 
   // Controlled state. Read the shared selection at the point of the gesture,
@@ -2729,7 +2768,7 @@ globalScope["__nectereTaskStepsPolicy"] = Object.freeze({
   }
 
   C.fariSteps = {
-    configure, render,
+    configure, render, segmentFor, taskForSegment,
     mounted: () => !!active?.host,
     clearSelection: () => transition(active, {tag:'ClearSelection'}),
     setVisible: value => active?.host?.setVisible(value),

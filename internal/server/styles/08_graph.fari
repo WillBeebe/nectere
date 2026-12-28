@@ -165,7 +165,7 @@ rule ".graph-tex-grid .seg-btn.tex-glyph-topo::before"
   content = "\"\u224b\""
 end
 
-rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .g-node:not(.is-selected, [aria-pressed=\"true\"], :focus-visible) .node-bg"
+rule ".graph-surface[data-living-grid]:not([data-living-grid=\"off\"]) .g-node:not(.is-selected, .is-pointed, [aria-pressed=\"true\"], :focus-visible) .node-bg"
   stroke_width = "1.15"
 end
 
@@ -404,6 +404,20 @@ end
 rule ".board-step-seg > *"
   pointer_events = "none"
   flex_shrink = "0"
+end
+
+rule ".step-mark"
+  position = "absolute"
+  top = "calc(2px * var(--ui-scale))"
+  bottom = "calc(2px * var(--ui-scale))"
+  box_sizing = "content-box"
+  padding = "0 2px"
+  margin_left = "-3.5px"
+  border_radius = "calc(5px * var(--ui-scale))"
+  border = "1.5px solid var(--select-ring)"
+  box_shadow = "0 0 6px color-mix(in srgb, var(--select-ring) 68%, transparent), inset 0 0 6px color-mix(in srgb, var(--select-ring) 25%, transparent)"
+  pointer_events = "none"
+  z_index = "3"
 end
 
 rule ".board-step-bar.is-mini .board-step-seg"
@@ -865,6 +879,145 @@ rule ".glass-seg .seg-btn.active"
   background = "var(--seg-active-bg)"
   border = "1px solid var(--seg-active-border)"
   color = "var(--seg-active-fg)"
+end
+
+rule ".graph-glass-pill .graph-key-btn"
+  min_width = "calc(28px * var(--ui-scale))"
+  height = "calc(28px * var(--ui-scale))"
+  padding = "0 calc(6px * var(--ui-scale))"
+  border = "1px solid transparent"
+  border_radius = "var(--seg-item-radius)"
+  background = "transparent"
+  color = "var(--seg-fg)"
+  font_size = "var(--text-sm)"
+  font_weight = "700"
+  cursor = "pointer"
+end
+
+rule ".graph-glass-pill .graph-key-btn:hover"
+  color = "var(--seg-hover-fg)"
+  background = "var(--seg-hover-bg)"
+end
+
+rule ".graph-glass-pill .graph-key-btn[aria-expanded=\"true\"]"
+  background = "var(--seg-active-bg)"
+  border = "1px solid var(--seg-active-border)"
+  color = "var(--seg-active-fg)"
+end
+
+rule "#graph-key-popover"
+  left = "0"
+  right = "auto"
+  width = "min(calc(376px * var(--ui-scale)), calc(100vw - 24px))"
+  max_width = "calc(100vw - 24px)"
+  padding = "0"
+  overflow = "hidden"
+end
+
+rule "#graph-key-popover.hidden"
+  display = "none"
+end
+
+rule ".key-head"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  gap = "var(--sp-2)"
+  padding = "calc(10px * var(--ui-scale)) var(--sp-3)"
+  border_bottom = "1px solid var(--line)"
+end
+
+rule ".key-title"
+  margin = "0"
+  font_size = "var(--text-sm)"
+  font_weight = "650"
+  color = "var(--ink-fg)"
+end
+
+rule ".key-body"
+  padding = "var(--sp-3)"
+  display = "flex"
+  flex_direction = "column"
+  gap = "var(--sp-3)"
+  max_height = "min(76vh, 640px)"
+  overflow_y = "auto"
+end
+
+rule ".key-card"
+  position = "relative"
+  width = "220px"
+  height = "114px"
+  margin = "calc(22px * var(--ui-scale)) auto calc(24px * var(--ui-scale))"
+  flex_shrink = "0"
+end
+
+rule ".key-svg"
+  display = "block"
+  width = "220px"
+  height = "114px"
+  overflow = "visible"
+  pointer_events = "none"
+end
+
+rule ".key-pin"
+  position = "absolute"
+  transform = "translate(-50%, -50%)"
+  min_width = "20px"
+  height = "20px"
+  padding = "0 4px"
+  border_radius = "999px"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  font_family = "var(--font-mono)"
+  font_size = "12px"
+  font_weight = "700"
+  line_height = "1"
+  background = "var(--accent-primary)"
+  color = "var(--accent-primary-fg)"
+  border = "1.5px solid var(--surface-content)"
+  box_shadow = "0 2px 8px rgba(0, 0, 0, 0.45)"
+  pointer_events = "none"
+  box_sizing = "border-box"
+end
+
+rule ".key-list"
+  list_style = "none"
+  margin = "0"
+  padding = "0"
+  display = "flex"
+  flex_direction = "column"
+  gap = "calc(7px * var(--ui-scale))"
+end
+
+rule ".key-list li"
+  display = "grid"
+  grid_template_columns = "20px minmax(0, 1fr)"
+  align_items = "baseline"
+  gap = "var(--sp-2)"
+  font_size = "var(--text-xs)"
+  line_height = "1.4"
+  color = "var(--ink-secondary)"
+end
+
+rule ".key-list .key-num"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "center"
+  width = "20px"
+  height = "20px"
+  border_radius = "999px"
+  font_family = "var(--font-mono)"
+  font_size = "12px"
+  font_weight = "700"
+  background = "var(--surface-secondary)"
+  border = "1px solid var(--line)"
+  color = "var(--accent-primary)"
+end
+
+rule ".key-list .key-label"
+  color = "var(--ink-fg)"
+  font_weight = "650"
 end
 
 rule ".seg-btn .ws-scope-badge"
@@ -2255,6 +2408,18 @@ end
 rule ".dag-svg .g-node.is-proxy.is-chain:not(.is-selected, [aria-pressed=\"true\"]) .node-proxy-bg"
   stroke = "var(--select-ring)"
   stroke_width = "1.75"
+end
+
+rule ".dag-svg .g-node.is-pointed .node-bg, .dag-svg .g-node.is-dense.is-pointed .node-bg"
+  stroke = "var(--select-ring)"
+  stroke_width = "2"
+  filter = "drop-shadow(0 0 12px color-mix(in srgb, var(--select-ring) 64%, transparent))"
+end
+
+rule ".dag-svg .g-node.is-proxy.is-pointed .node-proxy-bg"
+  stroke = "var(--select-ring)"
+  stroke_width = "2"
+  filter = "drop-shadow(0 0 8px color-mix(in srgb, var(--select-ring) 52%, transparent))"
 end
 
 rule ".dag-svg .g-node[data-kind=\"cluster\"].is-selected .node-bg, .dag-svg .g-node[data-kind=\"cluster\"][aria-pressed=\"true\"] .node-bg"

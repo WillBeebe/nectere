@@ -270,6 +270,26 @@ runPromise((async () => {
   flush(); fireMutations();
   assert(!bar.classList.contains('is-sweeping'), 'prefers-reduced-motion suppresses completion sweep');
 
+  // Stage 5: C.fariSteps.segmentFor(taskName) & taskForSegment(seg) (including grouped >64 tasks and silent misses).
+  const gTasks = {}, gOrder = [];
+  for (let i = 1; i <= 128; i += 1) {
+    const nm = 'gt_' + i;
+    gOrder.push(nm);
+    gTasks[nm] = { name: nm, status: i === 2 ? 'active' : 'accepted', generation: 1 };
+  }
+  const swGrouped = { swarm_id: 'sw-grouped', status: 'active', task_order: gOrder, tasks: gTasks, members: {}, accords: {}, attention: [] };
+  N.state.activeSwarm = swGrouped;
+  N.swarm.renderBoardHeaderBar(swGrouped);
+  flush(); fireMutations();
+  const segs128 = bar.querySelectorAll('.board-step-seg');
+  assert(segs128.length === 64, '128-task Fari step bar groups to 64 segments');
+  const firstSeg = C.fariSteps.segmentFor('gt_1');
+  const secondSeg = C.fariSteps.segmentFor('gt_2');
+  assert(firstSeg === segs128[0] && secondSeg === segs128[0], 'segmentFor resolves grouped tasks to their shared group segment');
+  assert(C.fariSteps.taskForSegment(segs128[0]) === 'gt_2', 'taskForSegment resolves grouped segment to its active representative task');
+  assert(C.fariSteps.segmentFor('nonexistent_task') === null, 'segmentFor fails silently on missing task');
+  assert(C.fariSteps.taskForSegment(null) === '', 'taskForSegment fails silently on null element');
+
   C.fariSteps.configure(null);
 })());`)
 }

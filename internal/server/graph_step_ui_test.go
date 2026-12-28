@@ -498,3 +498,270 @@ assert(outcomeDlg.open === false && detailDlg.classList.contains('hidden'), 'ope
 `
 	runJSHarness(t, "graph_coord_origin_links", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, graphDOMShim, body)
 }
+
+func TestSwarmGraphStepHoverLinkAndKey_JSRuntime(t *testing.T) {
+	body := `
+const N = window.__nectere;
+const docListeners = {};
+document.addEventListener = (ev, fn, cap) => {
+  const key = ev + (cap ? ':cap' : '');
+  (docListeners[key] = docListeners[key] || []).push(fn);
+};
+const fireDoc = (ev, capFirst = false) => {
+  if (capFirst) {
+    for (const fn of (docListeners[ev.type + ':cap'] || [])) fn(ev);
+  }
+  for (const fn of (docListeners[ev.type] || [])) fn(ev);
+};
+const containsNode = (root, target) => {
+  for (let cur = target; cur; cur = cur.parentNode) {
+    if (cur === root) return true;
+  }
+  return false;
+};
+const origCreateEl = document.createElement;
+const wrapDomEl = (el) => {
+  if (!el || el.__s5Wrapped) return el;
+  el.__s5Wrapped = true;
+  el.contains = (t) => containsNode(el, t);
+  el.closest = (sel) => {
+    const parts = String(sel).split(',').map(s => s.trim()).filter(Boolean);
+    for (let cur = el; cur; cur = cur.parentNode) {
+      for (const p of parts) {
+        if (p.startsWith('.') && cur.classList?.contains?.(p.slice(1))) return cur;
+        const am = p.match(/^\[([^\]=]+)(?:="([^"]*)")?\]$/);
+        if (am) {
+          const val = cur.getAttribute?.(am[1]);
+          if (val !== null && val !== undefined && (am[2] === undefined || val === am[2])) return cur;
+        }
+      }
+    }
+    return null;
+  };
+  el.remove = () => { el.parentNode?.removeChild?.(el); };
+  const origAppend = el.appendChild;
+  el.appendChild = (c) => {
+    wrapDomEl(c);
+    return origAppend.call(el, c);
+  };
+  return el;
+};
+document.createElement = (tag) => wrapDomEl(origCreateEl(tag));
+
+const origCreateElForBar = document.createElement;
+const barAttrs = {}, barListeners = {}, barChildren = [];
+const stepBarEl = wrapDomEl({
+  tagName: 'DIV',
+  id: 'sw-step-bar',
+  dataset: {},
+  style: { setProperty: (k, v) => { stepBarEl.style[k] = v; } },
+  children: barChildren,
+  clientWidth: 300,
+  classList: makeClassList(''),
+  get className() { return stepBarEl.classList.toString(); },
+  set className(v) { stepBarEl.classList = makeClassList(v); },
+  setAttribute(k, v) { barAttrs[k] = String(v); if (k === 'class') stepBarEl.classList = makeClassList(v); },
+  getAttribute(k) { return Object.prototype.hasOwnProperty.call(barAttrs, k) ? barAttrs[k] : null; },
+  removeAttribute(k) { delete barAttrs[k]; },
+  addEventListener(ev, fn) { (barListeners[ev] = barListeners[ev] || []).push(fn); },
+  removeEventListener() {},
+  dispatchEvent(ev) { for (const fn of (barListeners[ev.type] || [])) fn(ev); },
+  appendChild(c) { barChildren.push(c); c.parentNode = c.parentElement = stepBarEl; return c; },
+  removeChild(c) { const i = barChildren.indexOf(c); if (i >= 0) barChildren.splice(i, 1); return c; },
+  querySelector(sel) { return stepBarEl.querySelectorAll(sel)[0] || null; },
+  querySelectorAll(sel) {
+    const cls = sel.startsWith('.') ? sel.slice(1) : '';
+    return cls ? barChildren.filter(c => c.classList?.contains?.(cls)) : [];
+  },
+  get innerHTML() { return stepBarEl._rawHTML || ''; },
+  set innerHTML(v) {
+    stepBarEl._rawHTML = String(v || '');
+    barChildren.length = 0;
+    const re = /<(button|span)\b([^>]*)data-step-task="([^"]+)"([^>]*)>/g;
+    let idx = 0, m;
+    while ((m = re.exec(stepBarEl._rawHTML))) {
+      const seg = origCreateElForBar(m[1]);
+      seg.className = 'board-step-seg is-work';
+      seg.setAttribute('data-step-task', m[3]);
+      seg.offsetLeft = idx * 100;
+      seg.offsetWidth = 96;
+      stepBarEl.appendChild(seg);
+      idx++;
+    }
+    if (idx === 0 && stepBarEl._rawHTML) {
+      const seg = origCreateElForBar('span');
+      seg.className = 'board-step-seg is-wait';
+      stepBarEl.appendChild(seg);
+    }
+  },
+});
+
+const keyPillEl = wrapDomEl(makeSvgNode('div'));
+keyPillEl.id = 'sw-ov-key-pill';
+keyPillEl.className = 'graph-glass-pill popover-anchor';
+let keyFocusCount = 0;
+const keyBtn = wrapDomEl(makeSvgNode('button'));
+keyBtn.id = 'btn-graph-key';
+keyBtn.setAttribute('aria-label', 'How to read a task');
+keyBtn.setAttribute('aria-expanded', 'false');
+keyBtn.focus = () => { keyFocusCount++; document.activeElement = keyBtn; };
+const keyPop = wrapDomEl(makeSvgNode('div'));
+keyPop.id = 'graph-key-popover';
+keyPop.className = 'popover graph-key-popover hidden';
+keyPillEl.appendChild(keyBtn);
+keyPillEl.appendChild(keyPop);
+
+Object.assign(byIdMap, {
+  'swarm-svg': wrapDomEl(svgEl),
+  'swarm-graph-box': wrapDomEl(vpEl),
+  'swarm-graph-empty': emptyEl,
+  'sw-step-bar': stepBarEl,
+  'sw-ov-key-pill': keyPillEl,
+  'btn-graph-key': keyBtn,
+  'graph-key-popover': keyPop,
+});
+document.getElementById = (id) => (byIdMap[id] ? wrapDomEl(byIdMap[id]) : null);
+setSurfaceDims(900, 700);
+const origCreate = N.graph.createGraphController;
+let lastCtrl = null;
+let focusNodeCalls = 0;
+N.graph.createGraphController = (opts) => {
+  const ctrl = origCreate(opts);
+  const origFocus = ctrl.focusNode;
+  lastCtrl = {
+    ...ctrl,
+    update: payload => ctrl.update(payload, { immediate: true }),
+    focusNode: (k) => { focusNodeCalls++; return origFocus(k); },
+  };
+  return lastCtrl;
+};
+
+let applySelCalls = 0;
+const origApplySel = N._swarmInternals.applyStepSelection;
+N._swarmInternals.applyStepSelection = (res) => { applySelCalls++; return origApplySel?.(res); };
+
+const sw = {
+  swarm_id: 'sw-s5', status: 'active',
+  coordinator_conversation_id: 'conv-coord',
+  members: { w1: { name: 'w1', role: 'worker', state: 'working', model_label: 'Gemini 2.5 Pro (High)' } },
+  task_order: ['t1', 't2', 't3'],
+  tasks: {
+    t1: { name: 't1', purpose: 'Design schema', status: 'active', assignee: 'w1' },
+    t2: { name: 't2', purpose: 'Implement server', status: 'reported', assignee: 'w1' },
+    t3: { name: 't3', purpose: 'Run checks', status: 'waiting_deps', depends_on: ['t2'] },
+  },
+};
+N.state = { models: [], swarmsLoaded: true, swarms: [sw], activeSwarm: sw, selectedSwarmId: 'sw-s5', overviewMode: 'graph' };
+N.ui.bindPopovers();
+N.ui.bindEscapeHandler();
+N.swarm.bindEvents();
+N.swarm.renderBoardHeaderBar(sw);
+N.swarm.renderSubTab('overview');
+
+const card = (name) => svgEl.querySelector('[data-node-key="task:' + name + '"]');
+assert(card('t1') && card('t2') && stepBarEl.querySelectorAll('.board-step-seg').length === 3, 'setup renders graph cards and step segments');
+
+// 1. Card -> Segment: immediate hover & focus mark placement in %, removed on leave/blur, silent misses.
+svgEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: wrapDomEl(card('t1').querySelector('.node-title')) });
+let marks = stepBarEl.querySelectorAll('.step-mark');
+assert(marks.length === 1 && !marks[0].classList.contains('board-step-seg'), 'card hover places one .step-mark without .board-step-seg');
+assert(marks[0].style.left.endsWith('%') && marks[0].style.width.endsWith('%'), '.step-mark positioned in %: ' + marks[0].style.left + ' ' + marks[0].style.width);
+assert(marks[0].style.left === '0.0000%' && marks[0].style.width === '32.0000%', '.step-mark matches t1 segment percentage coords');
+svgEl.dispatchEvent({ type: 'pointerleave', pointerType: 'mouse' });
+assert(stepBarEl.querySelectorAll('.step-mark').length === 0, 'card pointerleave removes .step-mark');
+
+svgEl.dispatchEvent({ type: 'focusin', target: wrapDomEl(card('t2')) });
+marks = stepBarEl.querySelectorAll('.step-mark');
+assert(marks.length === 1 && marks[0].style.left === '33.3333%', 'card focusin places .step-mark over t2 segment');
+svgEl.dispatchEvent({ type: 'focusout', relatedTarget: null });
+assert(stepBarEl.querySelectorAll('.step-mark').length === 0, 'card focusout removes .step-mark');
+
+// Silent misses for virtualized/missing task or non-task card.
+N._swarmInternals.markStepSegment('nonexistent_virtualized');
+assert(stepBarEl.querySelectorAll('.step-mark').length === 0, 'missing task fails silently without .step-mark');
+svgEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: wrapDomEl(svgEl.querySelector('[data-node-key="coordinator:sw-s5"]')) });
+assert(stepBarEl.querySelectorAll('.step-mark').length === 0, 'coordinator hover places no step-mark');
+svgEl.dispatchEvent({ type: 'pointerleave', pointerType: 'mouse' });
+
+// 2. Segment -> Card: pointerover/pointerout toggles .is-pointed without applyStepSelection, focusNode, or scroll change.
+vpEl.scrollLeft = 42; vpEl.scrollTop = 18;
+const segs = stepBarEl.querySelectorAll('.board-step-seg');
+stepBarEl.dispatchEvent({ type: 'pointerover', pointerType: 'mouse', target: segs[0] });
+assert(card('t1').classList.contains('is-pointed') && !card('t2').classList.contains('is-pointed'), 'segment pointerover toggles .is-pointed on card t1');
+assert(applySelCalls === 0 && focusNodeCalls === 0 && vpEl.scrollLeft === 42 && vpEl.scrollTop === 18, 'segment hover causes zero selection or camera movement');
+assert(!N.state.selectedSwarmItem, 'selectedSwarmItem stays empty on segment hover');
+stepBarEl.dispatchEvent({ type: 'pointerout', pointerType: 'mouse', relatedTarget: segs[1] });
+assert(!card('t1').classList.contains('is-pointed') && card('t2').classList.contains('is-pointed'), 'moving to next segment updates .is-pointed to t2');
+stepBarEl.dispatchEvent({ type: 'pointerleave', pointerType: 'mouse' });
+assert(!card('t1').classList.contains('is-pointed') && !card('t2').classList.contains('is-pointed'), 'segment pointerleave clears .is-pointed');
+lastCtrl.setPointedKey('task:virtualized_absent');
+assert(applySelCalls === 0 && focusNodeCalls === 0 && vpEl.scrollLeft === 42, 'setPointedKey on missing/virtualized node fails silently');
+
+// 3. Key button & Key popover: open, live sample card via createNodeElement+patchNodeElement, 7 pins, 7 rows, close on Escape/click/outside + restore focus.
+keyBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+assert(!keyPop.classList.contains('hidden') && keyBtn.getAttribute('aria-expanded') === 'true', '? button opens graph-key-popover');
+const keyTitleEl = keyPop.querySelector('.key-title');
+assert(keyTitleEl && keyTitleEl.id === 'graph-key-title' && keyTitleEl.textContent === 'How to read a task', 'popover shows How to read a task heading');
+const keySvg = keyPop.querySelector('.key-svg');
+const keyCardNode = keySvg?.querySelector('.g-node');
+assert(keySvg && keySvg.classList.contains('dag-svg') && keyCardNode && keyCardNode.classList.contains('is-dense'), 'popover renders sample card via createNodeElement + patchNodeElement');
+assert(keySvg.querySelector('.node-crown') && keySvg.querySelector('.node-worker-text')?.textContent === '@builder' && keySvg.querySelector('.node-retry-text')?.textContent === 'g2', 'sample card renders crown, worker, and g2 attempt pill');
+const crownSegs = keySvg.querySelectorAll('.node-crown-seg');
+assert(crownSegs.length === 2 && crownSegs[0].classList.contains('is-ok') && crownSegs[1].classList.contains('is-review'), 'sample crown splits into signed (.is-ok) + pending (.is-review) segments');
+assert(keySvg.querySelector('.node-wit-text')?.textContent === '1/2', 'sample shield renders 1/2 reviews signed');
+const pins = keyPop.querySelectorAll('.key-pin');
+assert(pins.length === 7 && pins[0].style.left === '110px' && pins[0].style.top === '-10px' && pins[6].style.left === '174px' && pins[6].style.top === '124px', 'renders all 7 numbered pins at plan coordinates');
+const items = keyPop.querySelector('.key-list')?.children || [];
+assert(items.length === 7, 'renders 7-row legend');
+const expectRows = [
+  ['Crown: ', 'Lifecycle. In review it splits into one segment per reviewer and lights as each one signs.'],
+  ['Task and state: ', 'What the task does, then where it stands.'],
+  ['Model: ', 'Point at the card for version, thinking level and tokens.'],
+  ['Worker and host: ', 'Who has it and where it runs. If nobody has it, the reason.'],
+  ['Meter: ', 'Execution progress. It moves without a number when there is no estimate.'],
+  ['Elapsed: ', 'Time spent on this attempt.'],
+  ['Attempt and reviews: ', 'g2 is the second attempt. The shield counts reviews signed.'],
+];
+for (let i = 0; i < expectRows.length; i += 1) {
+  assert(items[i].querySelector('.key-label')?.textContent === expectRows[i][0] && items[i].querySelector('.key-desc')?.textContent === expectRows[i][1], 'legend row ' + (i + 1) + ' matches Stage 5 copy');
+}
+
+// Escape closes and returns focus to ? button.
+const beforeEsc = keyFocusCount;
+document.activeElement = document.body;
+fireDoc({ type: 'keydown', key: 'Escape', defaultPrevented: false, preventDefault() {}, stopImmediatePropagation() {} }, true);
+assert(keyPop.classList.contains('hidden') && keyBtn.getAttribute('aria-expanded') === 'false' && keyFocusCount > beforeEsc && document.activeElement === keyBtn, 'Escape closes Key popover and restores focus to ?');
+
+// Re-open and close via close button restores focus to ? button.
+keyBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+assert(!keyPop.classList.contains('hidden'), 're-opens on second click');
+const beforeCloseBtn = keyFocusCount;
+const closeBtnEl = keyPop.querySelector('.btn-icon');
+assert(closeBtnEl && closeBtnEl.id === 'btn-graph-key-close', 'close button present with id');
+document.activeElement = closeBtnEl;
+closeBtnEl.dispatchEvent({ type: 'click', stopPropagation() {} });
+assert(keyPop.classList.contains('hidden') && keyBtn.getAttribute('aria-expanded') === 'false' && keyFocusCount > beforeCloseBtn && document.activeElement === keyBtn, 'close button closes Key popover and restores focus to ?');
+
+// Re-open and close via outside click on non-focusable blank background:
+// real browser mouse press blurs trigger/popover to document.body before click fires,
+// so outside dismissal must restore focus to ? without stealing focus from other inputs.
+keyBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+const blankBg = wrapDomEl(origCreateEl('div'));
+const beforeBlank = keyFocusCount;
+document.activeElement = document.body; // simulates browser mousedown on nonfocusable background
+fireDoc({ type: 'click', target: blankBg, composedPath: () => [blankBg] });
+assert(keyPop.classList.contains('hidden') && keyBtn.getAttribute('aria-expanded') === 'false', 'outside click on blank background closes Key popover');
+assert(keyFocusCount > beforeBlank && document.activeElement === keyBtn, 'outside click on blank background restores focus to ? when activeElement is body');
+
+// Outside click onto another focusable input/control must close Key without stealing focus from that control.
+keyBtn.dispatchEvent({ type: 'click', stopPropagation() {} });
+assert(!keyPop.classList.contains('hidden'), 're-opens Key popover before input click');
+const otherInput = wrapDomEl(origCreateEl('input'));
+const beforeOtherClick = keyFocusCount;
+document.activeElement = otherInput; // simulates browser focusing the clicked input before click
+fireDoc({ type: 'click', target: otherInput, composedPath: () => [otherInput] });
+assert(keyPop.classList.contains('hidden') && keyBtn.getAttribute('aria-expanded') === 'false', 'outside click on other input closes Key popover');
+assert(keyFocusCount === beforeOtherClick && document.activeElement === otherInput, 'outside click on other input does not steal focus back to ?');
+`
+	runJSHarness(t, "graph_step_hover_link_and_key", appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"), false, graphDOMShim, body)
+}

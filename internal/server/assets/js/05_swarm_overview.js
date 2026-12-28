@@ -336,6 +336,82 @@
     return spec;
   }
 
+  const stepSegIndexByTask = new Map();
+  let stepSegTaskByIndex = [];
+
+  function stepBarInnerEl(hostEl) {
+    if (!hostEl) return null;
+    if (hostEl.classList?.contains?.('board-step-bar')) return hostEl;
+    return hostEl.querySelector?.('.board-step-bar')
+      || Array.from(hostEl.children || []).find((c) => c.classList?.contains?.('board-step-bar'))
+      || null;
+  }
+
+  function stepBarSegEls(barEl) {
+    return barEl ? Array.from(barEl.children || []).filter((c) => c.classList?.contains?.('board-step-seg')) : [];
+  }
+
+  function clearStepMarks(hostEl) {
+    const barEl = stepBarInnerEl(hostEl || qs('sw-step-bar'));
+    if (!barEl) return;
+    const prev = Array.from(barEl.children || []).filter((c) => c.classList?.contains?.('step-mark'));
+    for (let i = 0; i < prev.length; i += 1) {
+      if (typeof prev[i].remove === 'function') prev[i].remove();
+      else prev[i].parentNode?.removeChild?.(prev[i]);
+    }
+  }
+
+  function findStepSegmentForTask(hostEl, taskName) {
+    if (!hostEl || !taskName) return null;
+    if (C.fariSteps?.mounted?.()) {
+      return C.fariSteps.segmentFor?.(taskName) || null;
+    }
+    const segs = stepBarSegEls(stepBarInnerEl(hostEl));
+    const direct = segs.find((s) => (s.dataset?.stepTask || s.getAttribute?.('data-step-task') || '') === taskName);
+    if (direct) return direct;
+    const idx = stepSegIndexByTask.get(taskName);
+    return (typeof idx === 'number' && idx >= 0 && idx < segs.length) ? segs[idx] : null;
+  }
+
+  function resolveTaskFromStepSegment(segEl) {
+    if (!segEl) return '';
+    if (C.fariSteps?.mounted?.()) {
+      return C.fariSteps.taskForSegment?.(segEl) || '';
+    }
+    const direct = segEl.dataset?.stepTask || segEl.getAttribute?.('data-step-task') || '';
+    if (direct) return direct;
+    const idx = stepBarSegEls(segEl.parentNode).indexOf(segEl);
+    return (idx >= 0 && idx < stepSegTaskByIndex.length) ? (stepSegTaskByIndex[idx] || '') : '';
+  }
+
+  function markStepSegment(taskName) {
+    const host = qs('sw-step-bar');
+    if (!host) return;
+    const barEl = stepBarInnerEl(host);
+    if (!barEl) return;
+    clearStepMarks(host);
+    if (!taskName) return;
+    const seg = findStepSegmentForTask(host, taskName);
+    if (!seg) return;
+    const mark = document.createElement('span');
+    mark.className = 'step-mark';
+    mark.setAttribute('aria-hidden', 'true');
+    const bw = Number(barEl.clientWidth) || Number(barEl.scrollWidth) || 0;
+    const sw = Number(seg.offsetWidth) || 0;
+    const sl = Number(seg.offsetLeft) || 0;
+    if (bw > 0 && sw > 0) {
+      mark.style.left = `${((sl / bw) * 100).toFixed(4)}%`;
+      mark.style.width = `${((sw / bw) * 100).toFixed(4)}%`;
+    } else {
+      const segs = stepBarSegEls(barEl);
+      const idx = segs.indexOf(seg);
+      const n = Math.max(1, segs.length);
+      mark.style.left = `${((Math.max(0, idx) / n) * 100).toFixed(4)}%`;
+      mark.style.width = `${(100 / n).toFixed(4)}%`;
+    }
+    barEl.appendChild(mark);
+  }
+
   function stepToneFromElement(el) {
     for (let i = 0; i < STEP_TONE_CLASSES.length; i += 1) {
       if (el.classList?.contains?.(STEP_TONE_CLASSES[i])) return STEP_TONE_CLASSES[i];
@@ -726,9 +802,11 @@
         continue;
       }
       const counts = { failed: 0, blocked: 0, running: 0, waiting: 0, pending: 0, ok: 0 };
+      const groupNames = [];
       let representative, picked, best = STEP_PRIORITY.length;
       for (let j = start; j < end; j++) {
         const t = tasks[j];
+        if (t?.name) groupNames.push(t.name);
         const raw = t ? bucketOf(t) : fallback[j];
         const bucket = Object.prototype.hasOwnProperty.call(counts, raw) ? raw : 'pending';
         counts[bucket]++;
@@ -739,7 +817,7 @@
       const task = picked || representative;
       const parts = STEP_PRIORITY.filter(k => counts[k]).map(k => `${counts[k]} ${k}`);
       const label = `${end - start} steps (${parts.join(', ')})` + (task ? ` — click to inspect ${task.name}` : '');
-      rows.push({ task, bucket: STEP_PRIORITY[best], label, selected: Boolean(picked), grouped: true });
+      rows.push({ task, bucket: STEP_PRIORITY[best], label, selected: Boolean(picked), grouped: true, groupNames });
     }
     return rows;
   }
@@ -756,6 +834,18 @@
     const pct = prog ? prog.pct : Math.round(100 * tasks.filter(t => t.status === 'accepted').length / (tasks.length || 1));
     const style = N.ui?.getProgressStyle?.() || 'breakout';
     const rows = stepRows(tasks, prog?.taskBuckets || [], bucketOf, sel?.kind === 'task' ? sel.id : '');
+    stepSegIndexByTask.clear();
+    stepSegTaskByIndex = [];
+    for (let i = 0; i < rows.length; i += 1) {
+      const r = rows[i];
+      stepSegTaskByIndex.push(r.task?.name || '');
+      if (r.task?.name) stepSegIndexByTask.set(r.task.name, i);
+      if (r.grouped && Array.isArray(r.groupNames)) {
+        for (const gn of r.groupNames) {
+          if (gn && !stepSegIndexByTask.has(gn)) stepSegIndexByTask.set(gn, i);
+        }
+      }
+    }
     const sid = sw?.swarm_id || '';
     const isSweeping = syncStepBarSweep(bar, sw, prog, style);
     if (C.fariSteps?.render(bar, sw, style, pct, rows)) {
@@ -764,6 +854,7 @@
     }
     if (!rows.length) {
       domKeyCache?.delete?.(bar);
+      clearStepMarks(bar);
       bar.classList.add('hidden');
       bar.classList.remove('is-sweeping');
       bar.innerHTML = '';
@@ -775,7 +866,7 @@
     const crowdedCls = rows.length > 24 ? ' crowded' : '';
     const sweepCls = isSweeping ? ' is-sweeping' : '';
     const nextBarCls = `board-step-bar style-${style}${crowdedCls}${sweepCls}`;
-    const kids = bar.children;
+    const kids = stepBarSegEls(bar);
     const canPatch = Boolean(
       kids && kids.length === rows.length && rows.length > 0
       && rows.every((r, idx) => {
@@ -1849,6 +1940,6 @@
 
 
   Object.assign(C, {
-    clearGraphModelCache, filteredSwarmItems, humanizeTaskTitle, swarmProgressRingHtml, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, stepSegClassForBucket, stepSegHtml, decorateStepSegment, decorateStepBar, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, toggleSubSwarmDock, toggleFoldedDoneDock, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList,
+    clearGraphModelCache, filteredSwarmItems, humanizeTaskTitle, swarmProgressRingHtml, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, stepSegClassForBucket, stepSegHtml, decorateStepSegment, decorateStepBar, findStepSegmentForTask, resolveTaskFromStepSegment, markStepSegment, clearStepMarks, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, toggleSubSwarmDock, toggleFoldedDoneDock, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList,
   });
 })(window);

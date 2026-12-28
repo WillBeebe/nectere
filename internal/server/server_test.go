@@ -213,6 +213,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		`id="fari-icon_pack"`, `id="fari-bg_theme"`, `id="fari-bg_texture"`, `id="fari-scale_picker"`,
 		`id="fari-style_picker"`, `id="swarm-switcher-bar"`,
 		`id="btn-ov-orient-td"`, `aria-label="Top to bottom"`, `id="btn-ov-orient-lr"`, `aria-label="Left to right"`,
+		`id="sw-ov-key-pill"`, `id="btn-graph-key"`, `aria-label="How to read a task"`, `aria-expanded="false"`, `id="graph-key-popover"`,
 	)
 	for _, removed := range []string{
 		`data-tab="compose"`, `data-tab="history"`, `data-tab="run"`, `data-tab="swarm"`, `id="tab-run"`,
@@ -244,6 +245,7 @@ func TestServer_EmbeddedUIDistilledContracts(t *testing.T) {
 		".style-breakout", ".style-studio", ".style-pulse", ".style-equalizer", ".style-hatch", ".style-charge",
 		".stripe-ok", ".stripe-active", ".stripe-warn", ".stripe-err", ".stripe-sealed", ".stripe-muted",
 		".inspector-meta-grid", ".dock-prog-bar", ".dock-prog-seg", ".dock-prog-rail", ".dock-prog-ball", ".dock-task-accent",
+		".step-mark", ".is-pointed", "#graph-key-popover", ".key-card", ".key-pin", ".key-list",
 	)
 	for _, check := range []struct {
 		name, body string

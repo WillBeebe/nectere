@@ -805,12 +805,141 @@
     }
   }
 
+  const GRAPH_KEY_ROWS = [
+    ['Crown', 'Lifecycle. In review it splits into one segment per reviewer and lights as each one signs.', 110, -10],
+    ['Task and state', 'What the task does, then where it stands.', -11, 27],
+    ['Model', 'Point at the card for version, thinking level and tokens.', 231, 27],
+    ['Worker and host', 'Who has it and where it runs. If nobody has it, the reason.', -11, 59],
+    ['Meter', 'Execution progress. It moves without a number when there is no estimate.', 231, 80],
+    ['Elapsed', 'Time spent on this attempt.', 34, 124],
+    ['Attempt and reviews', 'g2 is the second attempt. The shield counts reviews signed.', 174, 124],
+  ];
+
+  function buildKeySampleNode() {
+    const badge = N.fmt?.resolveModelBadge?.({ model_label: 'Gemini 2.5 Pro (High)' }, N.state?.models)
+      || { symbol: 'Pr', tone: 'pro', provider: 'gemini', family: 'Gemini', version: '2.5', short: 'Pro', effort: 'high' };
+    return {
+      key: 'task:key-sample',
+      id: 'key-sample',
+      kind: 'task',
+      shape: 'rect',
+      dense: true,
+      title: 'Verify rollout',
+      status: 'reported',
+      bucket: 'review',
+      activityText: 'In review',
+      modelBadge: badge,
+      assigneeLabel: '@builder',
+      hostTag: 'heavy-2',
+      hostFull: 'heavy-2',
+      durationLabel: '3m 42s',
+      genLabel: 'g2',
+      isRetry: true,
+      witnessPips: [{ name: 'v-1', state: 'approve' }, { name: 'v-2', state: 'pending' }],
+      progress: 100,
+    };
+  }
+
+  function renderGraphKeyPopover(panelArg) {
+    const panel = panelArg || qs('graph-key-popover');
+    if (!panel) return;
+    clearHtml(panel);
+
+    const head = document.createElement('div');
+    head.className = 'key-head';
+    const title = document.createElement('h3');
+    title.id = 'graph-key-title';
+    title.className = 'key-title';
+    title.textContent = 'How to read a task';
+    const closeBtn = document.createElement('button');
+    closeBtn.id = 'btn-graph-key-close';
+    closeBtn.type = 'button';
+    closeBtn.className = 'btn-ghost btn-icon';
+    closeBtn.setAttribute('aria-label', 'Close key');
+    closeBtn.textContent = '✕';
+    closeBtn.addEventListener('click', (e) => {
+      e?.stopPropagation?.();
+      closeAllPopovers();
+      qs('btn-graph-key')?.focus?.();
+    });
+    head.appendChild(title);
+    head.appendChild(closeBtn);
+    panel.appendChild(head);
+
+    const body = document.createElement('div');
+    body.className = 'key-body';
+
+    const cardWrap = document.createElement('div');
+    cardWrap.className = 'key-card';
+    const svg = typeof document.createElementNS === 'function'
+      ? document.createElementNS('http://www.w3.org/2000/svg', 'svg')
+      : document.createElement('svg');
+    svg.setAttribute('class', 'dag-svg key-svg');
+    svg.setAttribute('viewBox', '0 0 220 114');
+    svg.setAttribute('width', '220');
+    svg.setAttribute('height', '114');
+    svg.setAttribute('aria-hidden', 'true');
+    if (typeof N.graph?.createNodeElement === 'function' && typeof N.graph?.patchNodeElement === 'function') {
+      const sample = buildKeySampleNode();
+      const cardEl = N.graph.createNodeElement(sample, { x: 0, y: 0, w: 220, h: 114 }, 'key', null);
+      if (cardEl) {
+        const style = N.ui?.getProgressStyle?.() || 'breakout';
+        N.graph.patchNodeElement(sample, cardEl, style, false, null, new Map(), {});
+        cardEl.removeAttribute?.('tabindex');
+        svg.appendChild(cardEl);
+      }
+    }
+    cardWrap.appendChild(svg);
+
+    for (let i = 0; i < GRAPH_KEY_ROWS.length; i += 1) {
+      const [label, , x, y] = GRAPH_KEY_ROWS[i];
+      const pin = document.createElement('span');
+      pin.className = 'key-pin';
+      if (pin.style) {
+        pin.style.left = `${x}px`;
+        pin.style.top = `${y}px`;
+      }
+      pin.setAttribute('aria-hidden', 'true');
+      pin.title = label;
+      pin.textContent = String(i + 1);
+      cardWrap.appendChild(pin);
+    }
+    body.appendChild(cardWrap);
+
+    const list = document.createElement('ol');
+    list.className = 'key-list';
+    for (let i = 0; i < GRAPH_KEY_ROWS.length; i += 1) {
+      const [label, desc] = GRAPH_KEY_ROWS[i];
+      const li = document.createElement('li');
+      const num = document.createElement('span');
+      num.className = 'key-num';
+      num.setAttribute('aria-hidden', 'true');
+      num.textContent = String(i + 1);
+      const textWrap = document.createElement('div');
+      textWrap.className = 'key-row-text';
+      const strong = document.createElement('strong');
+      strong.className = 'key-label';
+      strong.textContent = `${label}: `;
+      const span = document.createElement('span');
+      span.className = 'key-desc';
+      span.textContent = desc;
+      textWrap.appendChild(strong);
+      textWrap.appendChild(span);
+      li.appendChild(num);
+      li.appendChild(textWrap);
+      list.appendChild(li);
+    }
+    body.appendChild(list);
+    panel.appendChild(body);
+  }
+
   const staticPopovers = [
     { btn: 'freshness-btn', panel: 'freshness-popover' },
     { btn: 'btn-swarm-switcher', panel: 'swarm-switcher-popover' },
     { btn: 'btn-swarm-more', panel: 'swarm-more-menu' },
     { btn: 'btn-global-settings', panel: 'global-settings-popover' },
     { btn: 'btn-sw-tokens', panel: 'sw-tokens-popover' },
+    { btn: 'btn-graph-key', panel: 'graph-key-popover' },
   ];
 
   const isElOpen = (el) => Boolean(el && !el.classList?.contains?.('hidden'));
@@ -832,6 +961,8 @@
       else clearHtml(qs('swarm-switcher-list'));
     } else if (panelId === 'sw-tokens-popover') {
       clearHtml(qs('sw-tokens-popover'));
+    } else if (panelId === 'graph-key-popover') {
+      clearHtml(qs('graph-key-popover'));
     }
   }
 
@@ -840,11 +971,16 @@
       if (p.panel === exceptPanelId) continue;
       const panel = qs(p.panel);
       const wasOpen = Boolean(panel && !panel.classList.contains('hidden'));
+      const hadFocusInside = Boolean(
+        wasOpen && typeof document !== 'undefined' && document.activeElement
+        && (panel === document.activeElement || panel.contains?.(document.activeElement))
+      );
       panel?.classList.add('hidden');
       qs(p.btn)?.setAttribute('aria-expanded', 'false');
       if (wasOpen) {
         resetPopoverClamp(panel);
         clearPopoverContent(p.panel);
+        if (hadFocusInside) qs(p.btn)?.focus?.();
       }
     }
     if (exceptPanelId !== 'swarm-peers-drawer') {
@@ -881,6 +1017,7 @@
           if (p.panel === 'freshness-popover') renderFederationMesh();
           else if (p.panel === 'swarm-switcher-popover') N.swarm?.renderSwitcherList?.();
           else if (p.panel === 'sw-tokens-popover') N.swarm?.renderTokenPopover?.(true);
+          else if (p.panel === 'graph-key-popover') renderGraphKeyPopover(panel);
           const focusSwitcherFilter = p.panel === 'swarm-switcher-popover';
           const afterOpen = () => {
             clampPopover(panel);
@@ -935,7 +1072,14 @@
       if (openOutcome?.open && (target === openOutcome || openOutcome.contains?.(target))) {
         return;
       }
+      const keyWasOpen = isElOpen(qs('graph-key-popover'));
       closeAllPopovers();
+      if (keyWasOpen) {
+        const ae = typeof document !== 'undefined' ? document.activeElement : null;
+        if (!ae || ae === document.body || ae === document.documentElement) {
+          qs('btn-graph-key')?.focus?.();
+        }
+      }
     });
   }
 
@@ -1087,6 +1231,7 @@
         event: e,
         hadDialog: hasOpenDialog(),
         hadPopover: hasOpenPopover(),
+        hadKeyPopover: isElOpen(qs('graph-key-popover')),
         hadRail: hasOpenRightRail(),
       };
     }, true);
@@ -1098,7 +1243,9 @@
       escapePre = null;
       if (hasOpenDialog() || pre?.hadDialog) return;
       if (hasOpenPopover() || pre?.hadPopover) {
+        const restoreKeyFocus = Boolean(isElOpen(qs('graph-key-popover')) || pre?.hadKeyPopover);
         closeAllPopovers();
+        if (restoreKeyFocus) qs('btn-graph-key')?.focus?.();
         e.preventDefault?.();
         e.stopImmediatePropagation?.();
         return;
@@ -1137,6 +1284,7 @@
 
   const railApi = {
     RIGHT_RAIL_PANES, syncRightRail, openRightRail, closeRightRail, hasOpenRightRail, hasOpenPopover,
+    renderGraphKeyPopover,
   };
 
   Object.assign(U, {
@@ -1144,7 +1292,7 @@
     formatBytesCompact, formatPeerDisplayName, computeFederationSummary, syncConnectionBanner,
     setAuthExpired, setOutage, renderFederationMesh, updateFreshnessUI, syncSheetBodyPadding,
     clampPopover, closeAllPopovers, bindPopovers, openConfirmDialog, bindConfirmDialog,
-    bindTablistKeyboard, hasOpenDialog, bindEscapeHandler,
+    bindTablistKeyboard, hasOpenDialog, bindEscapeHandler, renderGraphKeyPopover,
     ...railApi,
     MODEL_ICON_PACK_KEY, MESH_PLACEMENT_POLICY_KEY, GRAPH_ORIENTATION_KEY, PROGRESS_STYLE_KEY,
     GRAPH_BG_TEXTURE_KEY, PLASMA_BRIGHTNESS_KEY, UI_SCALE_KEY,
