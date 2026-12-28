@@ -150,6 +150,8 @@ type WakeRouter struct {
 	retryBackoffs  []time.Duration
 	sessions       map[string]string
 	pending        map[string]*wakeTarget // key: swarmID + ":" + memberName
+	inFlight       map[string]*wakeTarget // key: swarmID + ":" + memberName
+	flushReset     map[string]bool        // key: swarmID + ":" + memberName
 	timers         map[string]Timer
 	observer       func(WakeObservation)
 	onWake         func(swarmID, memberName string, seq uint64, reason string)
@@ -201,6 +203,8 @@ func NewWakeRouter(ls host.WakeHost, debounce time.Duration, onWake func(swarmID
 		fanInDebounce:  fanInWakeDebounce,
 		retryBackoffs:  slices.Clone(defaultRunningRetryBackoffs),
 		pending:        make(map[string]*wakeTarget),
+		inFlight:       make(map[string]*wakeTarget),
+		flushReset:     make(map[string]bool),
 		sessions:       make(map[string]string),
 		timers:         make(map[string]Timer),
 		onWake:         onWake,
@@ -352,11 +356,15 @@ func (w *WakeRouter) FlushDeferredForMember(swarmID, memberName string) bool {
 	}
 	t, ok := w.pending[key]
 	if !ok || t == nil {
+		if w.inFlight[key] != nil {
+			w.flushReset[key] = true
+		}
 		return false
 	}
 	t.retryCount = 0
 	t.urgent = true
 	t.freshStatus = true
+	t.notBefore = time.Time{}
 	delay := w.urgentDebounce
 	if delay <= 0 {
 		delay = urgentWakeDebounce
@@ -394,6 +402,28 @@ func (w *WakeRouter) SetPreconditionBackoffForTests(base, maxDelay time.Duration
 //     during the base backoff floor), do NOT drop it: return suppress=false and
 //     delayFloor = remaining until b.lastFail + base so ScheduleEvent queues and
 //     fires the wake once the backoff floor expires.
+func (w *WakeRouter) precondBaseFloorLocked(b precondBackoffEntry, now time.Time) time.Duration {
+	base := w.precondBase
+	if base <= 0 {
+		base = defaultPrecondBackoffBase
+	}
+	until := b.lastFail.Add(base)
+	if now.Before(until) {
+		return until.Sub(now)
+	}
+	return 0
+}
+
+func (w *WakeRouter) precondBaseFloor(convID string, now time.Time) time.Duration {
+	w.precondMu.Lock()
+	defer w.precondMu.Unlock()
+	b, ok := w.precondBackoff[convID]
+	if !ok || !now.Before(b.nextAllowed) {
+		return 0
+	}
+	return w.precondBaseFloorLocked(b, now)
+}
+
 func (w *WakeRouter) precondScheduleDecision(convID string, seq uint64, now time.Time) (delayFloor time.Duration, suppress bool) {
 	w.precondMu.Lock()
 	defer w.precondMu.Unlock()
@@ -402,15 +432,7 @@ func (w *WakeRouter) precondScheduleDecision(convID string, seq uint64, now time
 		return 0, false
 	}
 	if seq > b.seq {
-		base := w.precondBase
-		if base <= 0 {
-			base = defaultPrecondBackoffBase
-		}
-		until := b.lastFail.Add(base)
-		if now.Before(until) {
-			return until.Sub(now), false
-		}
-		return 0, false
+		return w.precondBaseFloorLocked(b, now), false
 	}
 	return 0, true
 }
@@ -481,8 +503,9 @@ func (w *WakeRouter) IsPrecondBackedOff(convID string, seq uint64) bool {
 }
 
 // ShouldDeferReconcile reports whether WakeRouter already owns an active queued
-// wake/retry timer for (swarmID, memberName, seq) or an active precondition backoff
-// window for convID, so Watchdog.reconcilePendingWakes shares WakeRouter backoff state.
+// wake/retry timer (or in-flight flush) for (swarmID, memberName, seq) or an active
+// suppression backoff window for (convID, seq), so reconcilers never defer newer
+// unqueued board events that ScheduleEvent would accept.
 func (w *WakeRouter) ShouldDeferReconcile(swarmID, memberName, convID string, seq uint64) bool {
 	if w == nil || convID == "" {
 		return false
@@ -497,13 +520,19 @@ func (w *WakeRouter) ShouldDeferReconcile(swarmID, memberName, convID string, se
 		w.mu.Unlock()
 		return true
 	}
+	if inf := w.inFlight[key]; inf != nil && inf.convID == convID && inf.latestSeq >= seq {
+		w.mu.Unlock()
+		return true
+	}
 	w.mu.Unlock()
-	return w.isPrecondBackedOff(convID, seq, w.clock.Now())
+	_, suppress := w.precondScheduleDecision(convID, seq, w.clock.Now())
+	return suppress
 }
 
 // CancelStale cancels any pending debounced wake timer for (swarmID, memberName)
 // whose latestSeq is already covered by readSeq, preventing a stale timer from
 // firing after MarkWait parks the member and flipping its state back to working.
+// Commitment, urgent-peer, and delivery-keyed wakes are preserved unless readSeq == ^uint64(0).
 func (w *WakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 	if w == nil || readSeq == 0 {
 		return
@@ -511,7 +540,7 @@ func (w *WakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 	key := swarmID + ":" + memberName
 	canceled := false
 	w.mu.Lock()
-	if t, ok := w.pending[key]; ok && t.latestSeq <= readSeq && (t.deliveryKey == "" || readSeq == ^uint64(0)) {
+	if t, ok := w.pending[key]; ok && t.latestSeq <= readSeq && ((t.deliveryKey == "" && !t.commitment && !t.urgentPeer) || readSeq == ^uint64(0)) {
 		if timer, exists := w.timers[key]; exists {
 			timer.Stop()
 			delete(w.timers, key)
@@ -522,6 +551,7 @@ func (w *WakeRouter) CancelStale(swarmID, memberName string, readSeq uint64) {
 	sessConv := w.sessions[key]
 	if readSeq == ^uint64(0) {
 		delete(w.sessions, key)
+		delete(w.flushReset, key)
 	}
 	w.mu.Unlock()
 	if readSeq == ^uint64(0) && sessConv != "" {
@@ -547,6 +577,8 @@ func (w *WakeRouter) Stop() {
 		delete(w.timers, k)
 	}
 	clear(w.sessions)
+	clear(w.inFlight)
+	clear(w.flushReset)
 	for k := range w.pending {
 		delete(w.pending, k)
 	}
@@ -564,15 +596,27 @@ func (w *WakeRouter) Stop() {
 	w.trajMu.Unlock()
 }
 
+// IsCommitmentWakeReason reports whether a WakeRouter.Schedule reason string
+// represents a lifecycle or commitment event rather than casual chatter.
+func IsCommitmentWakeReason(reason string) bool {
+	low := strings.ToLower(reason)
+	for _, tok := range []string{
+		"accord", "ballot", "review", "leased", "resolved", "dissent",
+		"upstream", "resumed", "completed", "blocked", "veto", "partial",
+		"claim", "reclaim", "cancel", "supersed", "report",
+	} {
+		if strings.Contains(low, tok) {
+			return true
+		}
+	}
+	return false
+}
+
 // Schedule preserves backward compatibility with existing callers (including accords.go).
 func (w *WakeRouter) Schedule(swarmID, memberName, convID, modelEnum string, seq uint64, reason string) {
-	low := strings.ToLower(reason)
-	isCommitment := strings.Contains(low, "accord") ||
-		strings.Contains(low, "ballot") ||
-		strings.Contains(low, "review") ||
-		strings.Contains(low, "leased") ||
-		strings.Contains(low, "resolved") ||
-		strings.Contains(low, "dissent")
+	if w == nil {
+		return
+	}
 	w.ScheduleEvent(WakeRequest{
 		SwarmID:    swarmID,
 		MemberName: memberName,
@@ -580,7 +624,7 @@ func (w *WakeRouter) Schedule(swarmID, memberName, convID, modelEnum string, seq
 		ModelEnum:  modelEnum,
 		Seq:        seq,
 		Reason:     reason,
-		Commitment: isCommitment,
+		Commitment: IsCommitmentWakeReason(reason),
 	})
 }
 
@@ -765,13 +809,20 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 
 	now := w.clock.Now()
 	var precondFloor time.Duration
+	var precondDelayed bool
 	if strings.TrimSpace(req.DeliveryKey) == "" {
 		delayFloor, suppress := w.precondScheduleDecision(convID, req.Seq, now)
 		if suppress {
-			w.mu.Unlock()
-			return
+			if !req.FreshStatus {
+				w.mu.Unlock()
+				return
+			}
+			precondFloor = w.precondBaseFloor(convID, now)
+			precondDelayed = true
+		} else {
+			precondFloor = delayFloor
+			precondDelayed = delayFloor > 0
 		}
-		precondFloor = delayFloor
 	}
 	delay := w.resolveDebounceLocked(req)
 	coalesced := false
@@ -809,7 +860,7 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 			firstQueuedAt:  now,
 			urgentSince:    urgentSince,
 			notBefore:      notBefore,
-			precondDelayed: precondFloor > 0,
+			precondDelayed: precondDelayed,
 		}
 		w.pending[key] = t
 	} else {
@@ -845,8 +896,8 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		} else if req.FanIn && !t.urgent {
 			t.fanIn = true
 		}
-		// Reset retry count when fresh events arrive.
-		if req.Seq > 0 {
+		// Reset retry count when fresh events or explicit fresh-status flushes arrive.
+		if req.Seq > 0 || req.FreshStatus {
 			t.retryCount = 0
 		}
 		if t.urgent {
@@ -854,8 +905,10 @@ func (w *WakeRouter) ScheduleEvent(req WakeRequest) {
 		} else if t.fanIn {
 			delay = w.fanInDebounce
 		}
-		if precondFloor > 0 {
+		if precondDelayed {
 			t.precondDelayed = true
+		}
+		if precondFloor > 0 {
 			nb := now.Add(precondFloor)
 			if nb.After(t.notBefore) {
 				t.notBefore = nb
@@ -1105,8 +1158,30 @@ func (w *WakeRouter) clampCoalesceDelayLocked(t *wakeTarget, delay time.Duration
 func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Duration) {
 	w.mu.Lock()
 	if w.closed || (w.sessions[key] != "" && w.sessions[key] != target.convID) {
+		if w.inFlight[key] == target {
+			delete(w.inFlight, key)
+			delete(w.flushReset, key)
+		}
 		w.mu.Unlock()
 		return
+	}
+	if w.inFlight[key] == target {
+		delete(w.inFlight, key)
+	}
+	flushedInFlight := w.flushReset[key]
+	if flushedInFlight {
+		delete(w.flushReset, key)
+		target.retryCount = 0
+		target.urgent = true
+		target.freshStatus = true
+		target.notBefore = time.Time{}
+		ud := w.urgentDebounce
+		if ud <= 0 {
+			ud = urgentWakeDebounce
+		}
+		if ud < delay {
+			delay = ud
+		}
 	}
 	if existing, ok := w.pending[key]; ok {
 		// Merge any newer pending target that arrived while flushing.
@@ -1135,13 +1210,14 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 				existing.actionPrompts = append(existing.actionPrompts, ap)
 			}
 		}
-		if existing.retryCount < target.retryCount {
+		staleRetry := existing.latestSeq > target.latestSeq || (existing.freshStatus && !target.freshStatus)
+		if !staleRetry && existing.retryCount < target.retryCount {
 			existing.retryCount = target.retryCount
 		}
 		if target.precondDelayed {
 			existing.precondDelayed = true
 		}
-		if target.notBefore.After(existing.notBefore) {
+		if !staleRetry && target.notBefore.After(existing.notBefore) {
 			existing.notBefore = target.notBefore
 		}
 		if target.freshStatus {
@@ -1186,6 +1262,28 @@ func (w *WakeRouter) requeueRetry(key string, target *wakeTarget, delay time.Dur
 	w.mu.Unlock()
 }
 
+func (w *WakeRouter) consumeInFlightFlushReset(key string, target *wakeTarget) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed || !w.flushReset[key] {
+		return false
+	}
+	delete(w.flushReset, key)
+	if w.inFlight[key] == target {
+		delete(w.inFlight, key)
+	}
+	return true
+}
+
+func (w *WakeRouter) clearInFlight(key string, target *wakeTarget) {
+	w.mu.Lock()
+	if w.inFlight[key] == target {
+		delete(w.inFlight, key)
+		delete(w.flushReset, key)
+	}
+	w.mu.Unlock()
+}
+
 func (w *WakeRouter) flush(key string) {
 	w.mu.Lock()
 	if w.closed {
@@ -1199,6 +1297,8 @@ func (w *WakeRouter) flush(key string) {
 		w.mu.Unlock()
 		return
 	}
+	w.inFlight[key] = target
+	delete(w.flushReset, key)
 	observer := w.observer
 	hostDelivery := w.hostDelivery
 	execWake := w.execWake
@@ -1213,6 +1313,7 @@ func (w *WakeRouter) flush(key string) {
 	w.wg.Add(1)
 	w.mu.Unlock()
 	defer w.wg.Done()
+	defer w.clearInFlight(key, target)
 
 	// Bound concurrent LS wake RPCs to avoid thundering-herd spikes across 50+ members.
 	select {
@@ -1285,6 +1386,19 @@ func (w *WakeRouter) flush(key string) {
 					retryTarget := *target
 					retryTarget.retryCount++
 					retryTarget.freshStatus = false
+					w.requeueRetry(key, &retryTarget, delay)
+					m.ObserveRetry(wakeReasonRunning)
+					m.ObserveDispatch(wakeOutcomeDeferredRetry)
+				} else if w.consumeInFlightFlushReset(key, target) {
+					retryTarget := *target
+					retryTarget.retryCount = 0
+					retryTarget.urgent = true
+					retryTarget.freshStatus = true
+					retryTarget.notBefore = time.Time{}
+					delay := w.urgentDebounce
+					if delay <= 0 {
+						delay = urgentWakeDebounce
+					}
 					w.requeueRetry(key, &retryTarget, delay)
 					m.ObserveRetry(wakeReasonRunning)
 					m.ObserveDispatch(wakeOutcomeDeferredRetry)
@@ -1387,6 +1501,18 @@ func (w *WakeRouter) flush(key string) {
 				retryTarget := *target
 				retryTarget.retryCount++
 				retryTarget.freshStatus = false
+				w.requeueRetry(key, &retryTarget, delay)
+				m.ObserveRetry(wakeReasonSendError)
+			} else if w.consumeInFlightFlushReset(key, target) {
+				retryTarget := *target
+				retryTarget.retryCount = 0
+				retryTarget.urgent = true
+				retryTarget.freshStatus = true
+				retryTarget.notBefore = time.Time{}
+				delay := w.urgentDebounce
+				if delay <= 0 {
+					delay = urgentWakeDebounce
+				}
 				w.requeueRetry(key, &retryTarget, delay)
 				m.ObserveRetry(wakeReasonSendError)
 			}

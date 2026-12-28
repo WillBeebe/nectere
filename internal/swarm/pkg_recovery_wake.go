@@ -595,10 +595,12 @@ func (m *Manager) wakeMatchingParkedMembers(ls *liveSwarm, triggerTask string, t
 				convID:       mem.ConversationID,
 				modelEnum:    mem.ModelEnum,
 				seq:          entry.Seq,
+				deliveryKey:  fmt.Sprintf("pkg-recover-%s-%d", sanitizeTurnLoopToken(mem.Name, 24), entry.Seq),
 				reason:       matchReason,
 				actionPrompt: actionPrompt,
 				urgent:       true,
 				commitment:   true,
+				freshStatus:  true,
 			})
 		}
 	}
@@ -626,6 +628,7 @@ func (m *Manager) dirtySetMarkMemberAndMetaLocked(ls *liveSwarm, memberName stri
 	ls.dirtySet.MarkMeta()
 	m.markDirtyMemberLocked(ls, memberName)
 }
+
 type stalledActiveTask struct {
 	swarmID            string
 	taskName           string
@@ -850,10 +853,12 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 				convID:       convID,
 				modelEnum:    modelEnum,
 				seq:          entry.Seq,
+				deliveryKey:  fmt.Sprintf("pkg-green-%s-%d", sanitizeTurnLoopToken(sa.assignee, 24), entry.Seq),
 				reason:       fmt.Sprintf("package build recovered for %s (task %q)", blockedPkg, sa.taskName),
 				actionPrompt: fmt.Sprintf("- [PACKAGE BUILD RECOVERED] Watchdog BuildBroker probe confirmed `go build %s` passed (receipt=%.12s). Resume active TaskLease %q and submit via `nex_work_report(swarm_id=%q, task_name=%q, ...)`.", blockedPkg, probeRes.ReceiptHash, sa.taskName, sa.swarmID, sa.taskName),
 				urgent:       true,
 				commitment:   true,
+				freshStatus:  true,
 			})
 		}
 		return true
@@ -971,10 +976,12 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 			convID:       peerConvID,
 			modelEnum:    peerModel,
 			seq:          seq,
+			deliveryKey:  fmt.Sprintf("pkg-esc-%s-%d", sanitizeTurnLoopToken(breakingPeer, 24), seq),
 			reason:       fmt.Sprintf("breaking package %s stalled @%s (%d red probes)", blockedPkg, sa.assignee, failures),
 			actionPrompt: fmt.Sprintf("- [BREAKING PACKAGE BUILD ESCALATION] Parked teammate @%s (task %q) waited past MaxWaitSec and hit %d consecutive RED BuildBroker `go build %s` probes (blocking task=%q). Fix compilation in %s and verify via `nex_verify_run` or report status immediately. Output: %s", sa.assignee, sa.taskName, failures, blockedPkg, nonEmpty(breakingTask, "unknown"), blockedPkg, nonEmpty(tail, "exit non-zero")),
 			urgent:       true,
 			commitment:   true,
+			freshStatus:  true,
 		})
 	}
 	if coordConvID != "" && m.waker != nil {
@@ -984,10 +991,12 @@ func (m *Manager) runWaitingPkgProbeDecision(sa stalledActiveTask, fromEscalate 
 			convID:       coordConvID,
 			modelEnum:    coordModel,
 			seq:          seq,
+			deliveryKey:  fmt.Sprintf("pkg-esc-coord-%d", seq),
 			reason:       fmt.Sprintf("typed wait TTL expired with %d red BuildBroker probes on %s (@%s stalled)", failures, blockedPkg, sa.assignee),
 			actionPrompt: fmt.Sprintf("- [TYPED WAIT ESCALATION] Worker @%s (task %q, gen=%d) waited past MaxWaitSec on BlockedOnPkg=%s with %d consecutive RED BuildBroker probes (breaking_peer=%s, blocked_on_task=%q). Repair/unblock %s or resolve/re-assign via `nex_task_resolve`. Output: %s", sa.assignee, sa.taskName, sa.generation, blockedPkg, failures, peerTag, nonEmpty(blockedTask, "none"), blockedPkg, nonEmpty(tail, "exit non-zero")),
 			urgent:       true,
 			commitment:   true,
+			freshStatus:  true,
 		})
 	}
 	for _, wk := range wakes {
@@ -1153,6 +1162,7 @@ func (m *Manager) sweepExpiredMaxWait(ctx context.Context) int {
 				actionPrompt: actionPrompt,
 				urgent:       true,
 				commitment:   true,
+				freshStatus:  true,
 			})
 		}
 		woken++

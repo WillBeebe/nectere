@@ -2,7 +2,6 @@ package swarm
 
 import (
 	"context"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -126,13 +125,6 @@ func (w *wakeRouter) Schedule(swarmID, memberName, convID, modelEnum string, seq
 	if w == nil {
 		return
 	}
-	low := strings.ToLower(reason)
-	isCommitment := strings.Contains(low, "accord") ||
-		strings.Contains(low, "ballot") ||
-		strings.Contains(low, "review") ||
-		strings.Contains(low, "leased") ||
-		strings.Contains(low, "resolved") ||
-		strings.Contains(low, "dissent")
 	w.ScheduleEvent(wakeRequest{
 		swarmID:    swarmID,
 		memberName: memberName,
@@ -140,7 +132,7 @@ func (w *wakeRouter) Schedule(swarmID, memberName, convID, modelEnum string, seq
 		modelEnum:  modelEnum,
 		seq:        seq,
 		reason:     reason,
-		commitment: isCommitment,
+		commitment: swarmruntime.IsCommitmentWakeReason(reason),
 	})
 }
 

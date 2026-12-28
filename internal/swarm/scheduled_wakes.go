@@ -752,14 +752,12 @@ func (swm *scheduledWakeManager) wakeSwarmMember(wake decisions.ScheduledWake, b
 	}
 	convID := mem.ConversationID
 	modelEnum := mem.ModelEnum
-	seq := ls.aggregate.BoardSeq()
 	swarmID := ls.aggregate.SwarmID()
 	if swarmID == "" {
 		swarmID = ls.swarmID
 	}
-	ls.mu.Unlock()
-
 	if m.waker == nil || (convID == "" && !m.waker.extSet.Load()) {
+		ls.mu.Unlock()
 		return "skipped:no_wake_target", false
 	}
 
@@ -775,16 +773,45 @@ func (swm *scheduledWakeManager) wakeSwarmMember(wake decisions.ScheduledWake, b
 			actionPrompt = body
 		}
 	}
+	seq := ls.aggregate.BoardSeq()
+	now := m.nowForLineage().UTC()
+	if entry, bErr := m.appendBoardLocked(ls, BoardEntry{
+		Kind:     BoardKindSystem,
+		Action:   "scheduled_wake_fired",
+		Author:   RoleCoordinator,
+		Mentions: []string{target},
+		Channel:  "lifecycle",
+		Text:     reason,
+		Meta: map[string]string{
+			"schedule_id":  wake.ScheduleID,
+			"trigger_kind": string(wake.TriggerKind),
+			"member":       target,
+		},
+	}); bErr == nil && entry.Seq > 0 {
+		seq = entry.Seq
+		ls.aggregate.Touch(now)
+		m.dirtySetMarkMemberAndMetaLocked(ls, target)
+		m.scheduleDirtyFlushLocked(ls)
+	}
+	ls.mu.Unlock()
+
+	m.scheduleActiveConvsSync()
+	deliveryKey := fmt.Sprintf("sched-%s-%d", sanitizeTurnLoopToken(wake.ScheduleID, 32), max(uint64(1), seq))
+	if seq == 0 {
+		deliveryKey = fmt.Sprintf("sched-%s-%d", sanitizeTurnLoopToken(wake.ScheduleID, 32), now.UnixNano())
+	}
 	m.waker.ScheduleEvent(wakeRequest{
 		swarmID:      swarmID,
 		memberName:   target,
 		convID:       convID,
 		modelEnum:    modelEnum,
 		seq:          seq,
+		deliveryKey:  deliveryKey,
 		reason:       reason,
 		actionPrompt: actionPrompt,
 		urgent:       true,
 		commitment:   true,
+		freshStatus:  true,
 	})
 	return fmt.Sprintf("woke:@%s", target), false
 }
