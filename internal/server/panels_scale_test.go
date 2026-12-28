@@ -459,9 +459,83 @@ swFilter.dispatchEvent({ type: 'input' });
 const stepBar = byIdMap['sw-step-bar'];
 N.swarm.renderBoardHeaderBar(activeSw);
 assert(stepBar.querySelectorAll('.board-step-seg').length === 64, 'step bar capped <= 64 segments on 801 tasks, got ' + stepBar.querySelectorAll('.board-step-seg').length);
+assert(stepBar.classList.contains('crowded'), '801-task grouped step bar sets .crowded');
+assert(Array.from(cards1[0].querySelectorAll('.board-step-seg')).every((s) => s.querySelectorAll('.board-step-seg').length === 0), 'switcher decoration children never carry .board-step-seg');
 const stepSetsBefore = stepBar._setHtmlCount;
 N.swarm.renderBoardHeaderBar(activeSw);
 assert(stepBar._setHtmlCount === stepSetsBefore, 'step bar signature cache skips repeat DOM update');
+
+// Verify 63 / 64 / 65 / 100 tasks: 64-segment grouping preserved, >24 gets .crowded, eq=3 cols, charge=3 cells
+N.ui.setProgressStyle('equalizer', { persist: false });
+for (const [nTasks, wantSegs] of [[63, 63], [64, 64], [65, 64], [100, 64]]) {
+  const tMap = {};
+  const tOrd = [];
+  for (let i = 1; i <= nTasks; i += 1) {
+    const nm = 't_d_' + i;
+    tOrd.push(nm);
+    tMap[nm] = { name: nm, status: i === nTasks ? 'active' : 'accepted', assignee: 'worker-1' };
+  }
+  const swN = { ...swarms[0], swarm_id: 'swm-dens-' + nTasks, task_count: nTasks, accepted_tasks: nTasks - 1, active_tasks: 1, task_buckets: [], tasks: tMap, task_order: tOrd, accords: {}, members: {}, attention: [] };
+  N.store.dispatch(N.actions.swarmDetailLoaded(swN));
+  N.swarm.renderBoardHeaderBar(swN);
+  const segs = stepBar.querySelectorAll('.board-step-seg');
+  assert(segs.length === wantSegs, nTasks + ' tasks -> ' + wantSegs + ' segments, got ' + segs.length);
+  assert(stepBar.classList.contains('crowded'), nTasks + ' tasks sets .crowded');
+  assert(segs[0].querySelectorAll('.ps-eq-bar').length === 3, nTasks + ' tasks equalizer renders 3 columns per segment');
+  assert(segs[0].querySelectorAll('.board-step-seg').length === 0, nTasks + ' tasks decoration omits .board-step-seg');
+}
+N.ui.setProgressStyle('charge', { persist: false });
+N.swarm.renderBoardHeaderBar(N.selectors.selectActiveSwarm(N.store.getState()));
+assert(stepBar.querySelectorAll('.board-step-seg')[0].querySelectorAll('.ps-cell').length === 3, '100-task charge renders 3 cells per segment');
+N.ui.setProgressStyle('breakout', { persist: false });
+
+// JS fallback in-place patching: unchanged running segment C retains animated child DOM identity
+// across A->B selection changes and sibling A tone transitions.
+for (const [skin, animCls] of [['breakout', 'ps-ball'], ['equalizer', 'ps-eq-bar']]) {
+  const swPatchA = {
+    ...swarms[0], swarm_id: 'swm-patch-' + skin, board_seq: 1, task_count: 3, accepted_tasks: 1, active_tasks: 2,
+    task_buckets: [],
+    task_order: ['tA', 'tB', 'tC'],
+    tasks: {
+      tA: { name: 'tA', status: 'active', assignee: 'worker-1' },
+      tB: { name: 'tB', status: 'accepted', assignee: 'worker-1' },
+      tC: { name: 'tC', status: 'active', assignee: 'worker-2' },
+    },
+    accords: {}, members: {}, attention: [],
+  };
+  N.ui.setProgressStyle(skin, { persist: false });
+  N.store.dispatch(N.actions.swarmDetailLoaded(swPatchA));
+  N.store.dispatch(N.actions.itemSelected({ kind: 'task', id: 'tA' }));
+  N.swarm.renderBoardHeaderBar(swPatchA);
+  const segs1 = stepBar.querySelectorAll('.board-step-seg');
+  const cChild = segs1[2].children[0];
+  assert(segs1[0].classList.contains('is-selected') && cChild && cChild.classList.contains(animCls), skin + ' initial C child rendered');
+  const setsAfterInit = stepBar._setHtmlCount;
+
+  // Switch selection A -> B
+  N.store.dispatch(N.actions.itemSelected({ kind: 'task', id: 'tB' }));
+  N.swarm.renderBoardHeaderBar(swPatchA);
+  const segs2 = stepBar.querySelectorAll('.board-step-seg');
+  assert(stepBar._setHtmlCount === setsAfterInit, skin + ' A->B selection patches in place without bar.innerHTML rebuild');
+  assert(!segs2[0].classList.contains('is-selected') && segs2[1].classList.contains('is-selected'), skin + ' selection moved A -> B');
+  assert(segs2[2].children[0] === cChild, skin + ' C animated child retains DOM identity across A->B selection');
+
+  // Sibling A tone change active -> accepted while C stays running
+  const swPatchB = {
+    ...swPatchA, board_seq: 2, accepted_tasks: 2, active_tasks: 1,
+    tasks: {
+      ...swPatchA.tasks,
+      tA: { name: 'tA', status: 'accepted', assignee: 'worker-1' },
+    },
+  };
+  N.store.dispatch(N.actions.swarmDetailLoaded(swPatchB));
+  N.swarm.renderBoardHeaderBar(swPatchB);
+  const segs3 = stepBar.querySelectorAll('.board-step-seg');
+  assert(stepBar._setHtmlCount === setsAfterInit, skin + ' sibling tone change patches in place without bar.innerHTML rebuild');
+  assert(segs3[0].classList.contains('is-ok'), skin + ' A transitioned to is-ok');
+  if (skin === 'breakout') assert(segs3[0].children.length === 0, 'breakout A cleared ball on ok');
+  assert(segs3[2].children[0] === cChild, skin + ' C animated child retains DOM identity across sibling tone change');
+}
 
 // Blockers caps to <= 15 and pages by +25 instead of expand-all
 const blockersEl = byIdMap['swarm-blockers'];

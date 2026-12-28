@@ -159,8 +159,17 @@ rule "dialog:not([open]) *, dialog:not([open]) *::before, dialog:not([open]) *::
   animation = "none" important
 end
 
-rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) :is( .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .board-step-seg.is-work::before"
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) :is( .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-wave, .ps-heartbeat, .ps-eq-bar, .ps-stripes, .ps-cell ), html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .board-step-bar.is-sweeping::after, html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) #sw-step-bar.is-sweeping .board-step-bar::after"
   animation = "none" important
+end
+
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) :is(.board-step-bar.is-sweeping::after, #sw-step-bar.is-sweeping .board-step-bar::after)"
+  display = "none" important
+end
+
+rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .ps-ball"
+  left = "48%"
+  transform = "translateX(-48%)"
 end
 
 rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .glyph-spinner-arc"
@@ -182,8 +191,17 @@ rule "html:is([data-ui-paused=\"1\"], [data-host-occluded=\"1\"]) .g-node.state-
   opacity = "0" important
 end
 
-rule "html[data-low-power=\"1\"] :is( .status-dot.ok, svg.glyph.is-spinning, .glyph-spinner-arc, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html[data-low-power=\"1\"] .board-step-seg.is-work::before"
+rule "html[data-low-power=\"1\"] :is( .status-dot.ok, svg.glyph.is-spinning, .glyph-spinner-arc, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-wave, .ps-heartbeat, .ps-eq-bar, .ps-stripes, .ps-cell ), html[data-low-power=\"1\"] .board-step-bar.is-sweeping::after, html[data-low-power=\"1\"] #sw-step-bar.is-sweeping .board-step-bar::after"
   animation = "none" important
+end
+
+rule "html[data-low-power=\"1\"] :is(.board-step-bar.is-sweeping::after, #sw-step-bar.is-sweeping .board-step-bar::after)"
+  display = "none" important
+end
+
+rule "html[data-low-power=\"1\"] .ps-ball"
+  left = "48%"
+  transform = "translateX(-48%)"
 end
 
 rule "html[data-low-power=\"1\"] .glyph-spinner-static"
@@ -200,11 +218,11 @@ rule "html[data-low-power=\"1\"] .g-node.state-echo .node-echo"
   opacity = "0" important
 end
 
-rule "html[data-low-power=\"1\"] :is( .node-model-pill, .dock-task-model-badge, .el-badge, .g-node .node-bg, .g-node .node-accent, .g-edge ), html[data-low-power=\"1\"] .graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before, html[data-low-power=\"1\"][data-plasma-boost=\"1\"] :is( .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone], .el-badge[data-model-tone], .g-node.is-dense .node-accent )"
+rule "html[data-low-power=\"1\"] :is( .node-model-pill, .dock-task-model-badge, .el-badge, .g-node .node-bg, .g-node .node-accent, .g-edge, .ps-heartbeat ), html[data-low-power=\"1\"] .graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before, html[data-low-power=\"1\"][data-plasma-boost=\"1\"] :is( .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone], .el-badge[data-model-tone], .g-node.is-dense .node-accent )"
   filter = "none" important
 end
 
-rule "html[data-low-power=\"1\"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-pip, .ps-eq-p3, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power=\"1\"] .graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before, html[data-low-power=\"1\"] .ps-ball::after, html[data-low-power=\"1\"] .ps-orb::after"
+rule "html[data-low-power=\"1\"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-ball, .ps-wave, .ps-cell, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power=\"1\"] .graph-bg-grid .seg-btn[class*=\"bg-tone-\"]::before"
   box_shadow = "none" important
 end
 
@@ -217,8 +235,15 @@ rule "html[data-low-power=\"1\"] .prefs-slider::-moz-range-thumb"
 end
 
 media "(prefers-reduced-motion: reduce)"
-  rule ".status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .board-step-seg.is-work::before, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3"
+  rule ".status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-wave, .ps-heartbeat, .ps-eq-bar, .ps-stripes, .ps-cell, .board-step-bar.is-sweeping::after, #sw-step-bar.is-sweeping .board-step-bar::after"
     animation = "none" important
+  end
+  rule ".board-step-bar.is-sweeping::after, #sw-step-bar.is-sweeping .board-step-bar::after"
+    display = "none" important
+  end
+  rule ".ps-ball"
+    left = "48%"
+    transform = "translateX(-48%)"
   end
   rule ".glyph-spinner-arc"
     animation = "none" important

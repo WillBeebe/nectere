@@ -31,12 +31,20 @@ func TestAllDashboardCSSGeneratedByFaricss(t *testing.T) {
 }
 
 type fariSegmentLayout struct {
-	Widths       []float64 `json:"widths"`
-	Scroll       float64   `json:"scroll"`
-	Client       float64   `json:"client"`
-	Border       string    `json:"border"`
-	FirstClicked bool      `json:"firstClicked"`
-	LastClicked  bool      `json:"lastClicked"`
+	Widths        []float64          `json:"widths"`
+	Scroll        float64            `json:"scroll"`
+	Client        float64            `json:"client"`
+	Border        string             `json:"border"`
+	FirstClicked  bool               `json:"firstClicked"`
+	LastClicked   bool               `json:"lastClicked"`
+	SkinHeights   map[string]float64 `json:"skinHeights"`
+	MiniHeights   map[string]float64 `json:"miniHeights"`
+	WidthHeights  map[string]float64 `json:"widthHeights"`
+	EqBarBg       string             `json:"eqBarBg"`
+	EqSegBg       string             `json:"eqSegBg"`
+	EqBarShadow   string             `json:"eqBarShadow"`
+	ChargeBorder  string             `json:"chargeBorder"`
+	OutlinesClip  bool               `json:"outlinesClip"`
 }
 
 func TestFariKeyedProgressStylesLayout(t *testing.T) {
@@ -50,10 +58,51 @@ func TestFariKeyedProgressStylesLayout(t *testing.T) {
 	}
 	html := `<!doctype html><html><head><meta charset="utf-8"><style>` + string(css) + `</style></head><body>
 <div id="sw-step-bar" class="fari-steps" style="width:300px"><div id="one" class="board-step-bar style-pulse"></div><div id="many" class="board-step-bar style-pulse" style="width:200px"></div></div>
+<div id="skins-probe"></div><div id="widths-probe"></div>
 <script>
 for (const [id,n] of [['one',1],['many',64]]) { const bar=document.getElementById(id); for(let i=0;i<n;i++){const s=document.createElement('button');s.className='board-step-seg '+(i===0?'is-work':'is-ok');bar.append(s)} }
 const many=document.getElementById('many'), buttons=[...many.querySelectorAll('button')], clicked=new Set(); many.addEventListener('click',e=>clicked.add(e.target)); buttons[0].click(); many.scrollLeft=many.scrollWidth; buttons[63].click();
-const result={}; for(const id of ['one','many']) { const b=document.getElementById(id), ss=[...b.querySelectorAll('button')], cs=getComputedStyle(ss[0]); result[id]={widths:ss.map(s=>s.getBoundingClientRect().width),scroll:b.scrollWidth,client:b.clientWidth,border:cs.borderLeftWidth,firstClicked:clicked.has(buttons[0]),lastClicked:clicked.has(buttons[63])}; }
+const result={skinHeights:{},miniHeights:{},widthHeights:{}};
+for(const id of ['one','many']) { const b=document.getElementById(id), ss=[...b.querySelectorAll('button')], cs=getComputedStyle(ss[0]); result[id]={widths:ss.map(s=>s.getBoundingClientRect().width),scroll:b.scrollWidth,client:b.clientWidth,border:cs.borderLeftWidth,firstClicked:clicked.has(buttons[0]),lastClicked:clicked.has(buttons[63])}; }
+const probe=document.getElementById('skins-probe');
+const skins=['breakout','studio','pulse','equalizer','hatch','charge'];
+let eqBarRef=null, eqSegRef=null, chgSegRef=null, selSegRef=null, selBarRef=null;
+for (const skin of skins) {
+  const wrap=document.createElement('div'); wrap.id='sw-step-bar'; wrap.className='fari-steps'; wrap.style.width='800px';
+  const bar=document.createElement('div'); bar.className='board-step-bar style-'+skin;
+  for (let i=0;i<4;i++) {
+    const seg=document.createElement('button'); seg.className='board-step-seg '+(i===0?'is-work is-selected':'is-ok');
+    if (skin==='equalizer') seg.innerHTML='<span class="ps-eq-bar" style="--ps-high:0.7"></span><span class="ps-eq-bar" style="--ps-high:0.9"></span>';
+    else if (skin==='charge') seg.innerHTML='<span class="ps-cell"></span><span class="ps-cell"></span>';
+    else if (skin==='studio') seg.innerHTML='<span class="ps-wave"></span>';
+    else if (skin==='hatch') seg.innerHTML='<span class="ps-stripes"></span>';
+    else if (skin==='pulse') seg.innerHTML='<svg class="ps-heartbeat" viewBox="0 0 100 18"><path d="M0 10H100"/></svg>';
+    else if (i===0) seg.innerHTML='<span class="ps-ball"></span>';
+    bar.append(seg);
+  }
+  wrap.append(bar); probe.append(wrap);
+  result.skinHeights[skin]=bar.getBoundingClientRect().height;
+  if (skin==='equalizer') { eqBarRef=bar; eqSegRef=bar.firstChild; }
+  if (skin==='charge') chgSegRef=bar.firstChild;
+  if (skin==='breakout') { selBarRef=bar; selSegRef=bar.firstChild; }
+  const mini=document.createElement('div'); mini.className='board-step-bar is-mini style-'+skin; mini.style.width='200px';
+  const ms=document.createElement('span'); ms.className='board-step-seg is-work'; mini.append(ms);
+  probe.append(mini);
+  result.miniHeights[skin]=mini.getBoundingClientRect().height;
+}
+const wp=document.getElementById('widths-probe');
+for (const w of [400, 800, 1400]) {
+  const b=document.createElement('div'); b.className='board-step-bar style-breakout'; b.style.width=w+'px'; b.style.gridTemplateColumns='repeat(8,minmax(0,1fr))';
+  for (let i=0;i<8;i++) { const s=document.createElement('button'); s.className='board-step-seg '+(i===0?'is-work':'is-ok'); b.append(s); }
+  wp.append(b);
+  result.widthHeights[String(w)]=b.getBoundingClientRect().height;
+}
+result.eqBarBg=getComputedStyle(eqBarRef).backgroundColor;
+result.eqSegBg=getComputedStyle(eqSegRef).backgroundColor;
+result.eqBarShadow=getComputedStyle(eqBarRef).boxShadow;
+result.chargeBorder=getComputedStyle(chgSegRef).borderTopWidth;
+const barR=selBarRef.getBoundingClientRect(), segR=selSegRef.getBoundingClientRect();
+result.outlinesClip = (segR.top - barR.top) < 3 || (barR.bottom - segR.bottom) < 3;
 document.title='LAYOUT_RESULT:'+JSON.stringify(result);
 </script></body></html>`
 	path := filepath.Join(t.TempDir(), "layout.html")
@@ -69,21 +118,54 @@ document.title='LAYOUT_RESULT:'+JSON.stringify(result);
 	if len(match) != 2 {
 		t.Fatal("Chrome did not return computed layout measurements")
 	}
-	var layouts map[string]fariSegmentLayout
-	if err = json.Unmarshal(match[1], &layouts); err != nil {
+	var res struct {
+		One          fariSegmentLayout  `json:"one"`
+		Many         fariSegmentLayout  `json:"many"`
+		SkinHeights  map[string]float64 `json:"skinHeights"`
+		MiniHeights  map[string]float64 `json:"miniHeights"`
+		WidthHeights map[string]float64 `json:"widthHeights"`
+		EqBarBg      string             `json:"eqBarBg"`
+		EqSegBg      string             `json:"eqSegBg"`
+		EqBarShadow  string             `json:"eqBarShadow"`
+		ChargeBorder string             `json:"chargeBorder"`
+		OutlinesClip bool               `json:"outlinesClip"`
+	}
+	if err = json.Unmarshal(match[1], &res); err != nil {
 		t.Fatalf("parse Chrome measurements: %v", err)
 	}
-	one, many := layouts["one"], layouts["many"]
-	if len(one.Widths) != 1 || one.Widths[0] < 290 || one.Border != "1px" {
-		t.Errorf("one pulse segment should fill its group and retain border: %+v", one)
+	one, many := res.One, res.Many
+	if len(one.Widths) != 1 || one.Widths[0] < 290 || one.Border != "0px" {
+		t.Errorf("one pulse segment should fill its group cleanly: %+v", one)
 	}
-	if len(many.Widths) != 64 || many.Scroll <= many.Client || many.Border != "1px" || !many.FirstClicked || !many.LastClicked {
-		t.Errorf("64 pulse buttons should overflow, retain borders, and receive first/last clicks after scrolling: %+v", many)
+	if len(many.Widths) != 64 || many.Scroll <= many.Client || many.Border != "0px" || !many.FirstClicked || !many.LastClicked {
+		t.Errorf("64 pulse buttons should overflow and receive first/last clicks after scrolling: %+v", many)
 	}
 	for i, w := range many.Widths {
 		if w < 24 {
 			t.Errorf("button %d hit target %.2fpx is below 24px", i, w)
 			break
 		}
+	}
+	for _, skin := range []string{"breakout", "studio", "pulse", "equalizer", "hatch", "charge"} {
+		if h := res.SkinHeights[skin]; h != 24 {
+			t.Errorf("header outer height for %s = %.2f, want 24", skin, h)
+		}
+		if mh := res.MiniHeights[skin]; mh != 12 {
+			t.Errorf("mini switcher outer height for %s = %.2f, want 12", skin, mh)
+		}
+	}
+	for _, w := range []string{"400", "800", "1400"} {
+		if h := res.WidthHeights[w]; h != 24 {
+			t.Errorf("header outer height at width %spx = %.2f, want 24", w, h)
+		}
+	}
+	if res.EqBarBg != "rgba(0, 0, 0, 0)" || res.EqSegBg != "rgba(0, 0, 0, 0)" || res.EqBarShadow != "none" {
+		t.Errorf("equalizer must have transparent track/segment and no shadow, got barBg=%q segBg=%q shadow=%q", res.EqBarBg, res.EqSegBg, res.EqBarShadow)
+	}
+	if res.ChargeBorder != "1px" {
+		t.Errorf("charge segment border = %q, want 1px", res.ChargeBorder)
+	}
+	if res.OutlinesClip {
+		t.Errorf("24px bar does not leave >=3px vertical room around kinetic segment for outline/glow")
 	}
 }

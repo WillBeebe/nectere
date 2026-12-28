@@ -2476,7 +2476,38 @@ globalScope["__nectereTaskStepsPolicy"] = Object.freeze({
   const N = root.__nectere;
   const C = N._swarmInternals;
   const P = root.__nectereTaskStepsPolicy;
-  let pilot = null, active = null;
+  let pilot = null, active = null, observer = null, observerBar = null, decorating = false;
+
+  function decorateMountedBar(bar, styleHint) {
+    if (decorating || !bar || typeof C.decorateStepBar !== 'function') return;
+    decorating = true;
+    try {
+      C.decorateStepBar(bar, styleHint);
+    } finally {
+      observer?.takeRecords?.();
+      decorating = false;
+    }
+  }
+
+  function ensureBarObserver(bar) {
+    if (observer && observerBar === bar) return;
+    observer?.disconnect?.();
+    observer = null;
+    observerBar = null;
+    if (!bar || typeof root.MutationObserver !== 'function') return;
+    observer = new root.MutationObserver(() => {
+      if (!decorating && active?.bar === bar && active?.host) {
+        decorateMountedBar(bar, active.style);
+      }
+    });
+    observer.observe(bar, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class'],
+    });
+    observerBar = bar;
+  }
 
   // A delayed response may finish after a dashboard or server switch. Its
   // scope never includes user data, and only the current configuration may mount it.
@@ -2576,6 +2607,9 @@ globalScope["__nectereTaskStepsPolicy"] = Object.freeze({
     if (!active) return;
     const {bar, host} = active;
     active = null;
+    observer?.disconnect?.();
+    observer = null;
+    observerBar = null;
     if (!host) return; // Comparison never takes the mount.
     host.detach();
     C.domKeyCache?.delete(bar);
@@ -2668,7 +2702,8 @@ globalScope["__nectereTaskStepsPolicy"] = Object.freeze({
     const scope = scopeOf(sw);
     if (active && (active.scope !== scope || active.bar !== bar)) release();
     try {
-      const state = active ||= {bar, scope, nextID:0, handles:new Map()};
+      const state = active ||= {bar, scope, style, nextID:0, handles:new Map()};
+      state.style = style;
       const model = buildModel(state,style,pct,rows);
       if (current.mode === 'compare') { compare(state,model,rows); return false; }
       if (!state.host) {
@@ -2682,6 +2717,7 @@ globalScope["__nectereTaskStepsPolicy"] = Object.freeze({
         for (const attr of ['role','aria-label','aria-valuemin','aria-valuemax','aria-valuenow','data-progress-style']) bar.removeAttribute(attr);
         bar.style.removeProperty('grid-template-columns');
         bar.dataset.fariSurface = 'task_steps';
+        ensureBarObserver(bar);
         state.host.setVisible(!document.hidden && !N.api?.isHostOccluded?.());
       }
       state.host.stage(model);

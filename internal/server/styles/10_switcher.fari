@@ -101,17 +101,13 @@ rule ".board-step-bar.is-paused, .board-step-bar.is-paused *, .board-step-bar.is
   animation = "none" important
 end
 
-rule ".board-step-bar.is-paused .ps-ball, .board-step-bar.is-paused .ps-orb"
+rule ".board-step-bar.is-paused.is-sweeping::after, #sw-step-bar.is-paused.is-sweeping .board-step-bar::after"
   display = "none" important
 end
 
-rule ".board-step-bar.is-paused .board-step-seg.is-work .ps-eq-p3"
-  background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg))"
-  box_shadow = "none"
-end
-
-rule ".board-step-bar.is-paused .board-step-seg.is-work .ps-chg-3"
-  opacity = "0.2"
+rule ".board-step-bar.is-paused .ps-ball"
+  left = "48%"
+  transform = "translateX(-48%)"
 end
 
 rule ".board-step-bar.is-cancelled"

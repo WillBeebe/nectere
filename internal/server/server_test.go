@@ -857,7 +857,7 @@ for (const skin of ['breakout', 'studio', 'pulse', 'equalizer', 'hatch', 'charge
   assert(swHtml.includes('width="20" height="20"'), 'switcher 20px radial progress rings');
   assert(swHtml.includes('board-step-bar is-mini style-' + skin), 'switcher renders skin ' + skin);
   assert(swHtml.includes('is-failed') && swHtml.includes('is-issue') && !swHtml.includes('is-skipped'), 'switcher renders failed & blocked segments and omits ghost skipped segments for ' + skin);
-  if (skin === 'equalizer') assert(swHtml.includes('is-ok"><span class="ps-eq-p3"'), 'completed/paused equalizer bars still render stacked eq bars');
+  if (skin === 'equalizer') assert(swHtml.includes('is-ok') && swHtml.includes('class="ps-eq-bar"'), 'completed/paused equalizer bars still render eq bars');
   assert(swHtml.includes('pill-err') && swHtml.includes('1 fail') && swHtml.includes('stroke="var(--stripe-err)"'), 'switcher error ring & pill');
   assert(swHtml.includes('pill-warn') && swHtml.includes('1 block') && swHtml.includes('stroke="var(--stripe-warn)"'), 'switcher warn ring & pill');
   assert(swHtml.includes('pill-ok') && swHtml.includes('100%'), 'switcher done pill');
@@ -1170,6 +1170,12 @@ assert(domIds['sw-summary-text'].innerHTML.includes('10/10 · 3 skipped') && dom
 assert(domIds['swarm-status-glyph'].innerHTML.includes('stroke="var(--stripe-ok)"'), 'hero ring turns 100% Aurora ok (var(--stripe-ok))');
 assert(domIds['sw-step-bar'].getAttribute('aria-valuenow') === '100', 'step bar reaches 100%');
 assert(domIds['sw-step-bar'].querySelectorAll('.is-ok').length === 10 && !domIds['sw-step-bar'].innerHTML.includes('is-skipped'), 'all 10 step segments green with 0 ghost segments');
+assert(domIds['sw-step-bar'].classList.contains('is-sweeping') && domIds['sw-step-bar'].getAttribute('data-swept-swarm') === 'swm-dag', 'live active->complete transition runs one-shot sweep');
+N.ui.setProgressStyle = (s) => { N.state._pStyle = s; };
+N.ui.getProgressStyle = () => N.state._pStyle || 'breakout';
+N.ui.setProgressStyle('studio');
+N.swarm.renderChrome();
+assert(!domIds['sw-step-bar'].classList.contains('is-sweeping') && domIds['sw-step-bar'].getAttribute('data-swept-swarm') === 'swm-dag', 'one-shot sweep does not replay on style change and keeps swept swarm attribute');
 // 1d. Cancelled swarm with failed tasks renders muted ring & pill-cancelled in both hero and switcher.
 const prevSwarmStatus = sw.status;
 const prevSwarmList = N.state.swarms;

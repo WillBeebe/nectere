@@ -18,17 +18,26 @@
   const CHILD_CACHE_FALLBACK_MAX = 16;
   const MEMBER_GYRO_BADGE_CAP = 24;
   const STEP_PRIORITY = ['failed', 'blocked', 'running', 'waiting', 'pending', 'ok'];
+  const STEP_STYLES = new Set(['breakout', 'studio', 'pulse', 'equalizer', 'hatch', 'charge']);
+  const STEP_EQ_PEAKS = [0.57, 0.98, 0.74, 0.48, 0.86, 0.98, 0.61, 0.85, 0.36, 0.81, 0.55, 0.97, 0.46];
+  const STEP_TONE_CLASSES = ['is-ok', 'is-work', 'is-recover', 'is-recovering', 'is-review', 'is-input', 'is-needs_input', 'is-hold', 'is-waiting_hold', 'is-issue', 'is-blocked', 'is-failed', 'is-skipped', 'is-cancelled', 'is-superseded', 'is-wait'];
+  const SWARM_PHASE_CACHE_MAX = 64;
   const swarmsByIdCache = new WeakMap();
   const usageIndexCache = new WeakMap();
   const filteredItemsCache = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   const childCacheSigWeak = typeof WeakMap !== 'undefined' ? new WeakMap() : null;
   const listViewLimitState = new Map();
+  const swarmPhaseById = new Map();
+  const sweptSwarmIds = new Set();
   const boundListViewEls = typeof WeakSet !== 'undefined' ? new WeakSet() : null;
   let modelTelCache = { modelsRef: null, len: -1, pack: '', map: new Map() };
   let modelsSigCache = { ref: null, len: -1, sig: '' };
   let graphModelCache = null;
   let wsGraphChunkLoading = false;
   let lastOverviewViewKind = '';
+  let activeSweepSwarmId = '';
+  let activeSweepTimer = 0;
+  let stepReconnectBaselinePending = false;
 
   function clearGraphModelCache() {
     graphModelCache = null;
@@ -231,20 +240,228 @@
     if (b === 'skipped' || b === 'cancelled' || b === 'superseded' || b === 'bypassed') return 'is-skipped';
     return 'is-wait';
   }
-  function buildStepBarInnerHtml(stCls, style, idx) {
-    const d = ((idx % 4) * 0.28).toFixed(2);
-    if ((style === 'studio' || style === 'breakout') && stCls === 'is-work') {
-      return `<span class="ps-ball" style="animation-delay:${d}s;"></span>`;
+
+  function normalizeStepStyle(raw) {
+    const s = String(raw || '').trim().toLowerCase();
+    return STEP_STYLES.has(s) ? s : 'breakout';
+  }
+
+  function stepCapacityForCount(count) {
+    const n = Math.max(0, Number(count) || 0);
+    return n > 48 ? 3 : n > 22 ? 5 : n > 10 ? 8 : n > 3 ? 13 : 23;
+  }
+
+  function stepToneKeyFromClass(stCls) {
+    const s = String(stCls || '');
+    if (s === 'is-work' || s === 'running' || s === 'waiting') return 'work';
+    if (s === 'is-recover' || s === 'is-recovering' || s === 'recovering' || s === 'recover') return 'recover';
+    if (s === 'is-ok' || s === 'ok') return 'ok';
+    if (s === 'is-review' || s === 'review') return 'review';
+    if (s === 'is-input' || s === 'is-needs_input' || s === 'needs_input' || s === 'input') return 'input';
+    if (s === 'is-hold' || s === 'is-waiting_hold' || s === 'waiting_hold' || s === 'hold') return 'hold';
+    if (s === 'is-issue' || s === 'is-blocked' || s === 'blocked') return 'issue';
+    if (s === 'is-failed' || s === 'failed') return 'failed';
+    if (s === 'is-skipped' || s === 'is-cancelled' || s === 'is-superseded' || s === 'skipped' || s === 'cancelled' || s === 'superseded' || s === 'bypassed') return 'skipped';
+    return 'wait';
+  }
+
+  function stepSegDecorationSpec(stCls, style, idx, count = 1) {
+    const st = normalizeStepStyle(style);
+    const tone = stepToneKeyFromClass(stCls);
+    const live = tone === 'work' || tone === 'recover';
+    const cap = stepCapacityForCount(count);
+    const phase = `${-(idx * 173)}ms`;
+    let html = '';
+    if (st === 'equalizer') {
+      const bars = [];
+      for (let i = 0; i < cap; i += 1) {
+        const k = (i * 7 + idx * 11) % 23;
+        const peak = STEP_EQ_PEAKS[k % STEP_EQ_PEAKS.length];
+        const h = live ? peak : tone === 'ok' ? 0.68 : tone === 'wait' ? 0.16 : tone === 'review' ? (i % 2 ? 0.43 : 0.78) : 0.84;
+        const period = 440 + ((k * 89) % 630);
+        const offset = -(k * 191);
+        bars.push(`<span class="ps-eq-bar" style="--ps-high:${h};--ps-period:${period}ms;--ps-offset:${offset}ms;"></span>`);
+      }
+      html = bars.join('');
+    } else if (st === 'charge') {
+      const num = Math.min(9, cap);
+      const cells = [];
+      for (let i = 0; i < num; i += 1) {
+        const delay = Math.round(-735 + 720 * (i + 1) / num);
+        const lit = !live || i < num * 0.62 ? 1 : 0.2;
+        cells.push(`<span class="ps-cell" style="--ps-delay:${delay}ms;--ps-lit:${lit};"></span>`);
+      }
+      html = cells.join('');
+    } else if (st === 'pulse') {
+      html = '<svg class="ps-heartbeat" viewBox="0 0 100 18" preserveAspectRatio="none"><path d="M0 10H29L34 6L39 12L45 1L52 17L59 6L64 10H100" vector-effect="non-scaling-stroke"/></svg>';
+    } else if (st === 'hatch') {
+      html = '<span class="ps-stripes"></span>';
+    } else if (st === 'studio') {
+      html = '<span class="ps-wave"></span>';
+    } else if (live) {
+      html = '<span class="ps-ball"></span>';
     }
-    if (style === 'pulse') {
-      if (stCls === 'is-work') return `<span class="ps-orb" style="animation-delay:${d}s;"></span>`;
-      if (stCls === 'is-issue' || stCls === 'is-failed') return '<span class="ps-pip"></span><span class="ps-pip"></span>';
-    } else if (style === 'equalizer') {
-      return `<span class="ps-eq-p3" style="animation-delay:${d}s;"></span><span class="ps-eq-p2" style="animation-delay:${d}s;"></span><span class="ps-eq-p1"></span>`;
-    } else if (style === 'charge' && stCls === 'is-work') {
-      return `<span class="ps-chg-1" style="animation-delay:${d}s;"></span><span class="ps-chg-2" style="animation-delay:${d}s;"></span><span class="ps-chg-3" style="animation-delay:${d}s;"></span>`;
+    const eqStamp = st === 'equalizer' ? `|${idx}` : '';
+    return { style: st, tone, cap, phase, html, stamp: `${st}|${tone}|${cap}${eqStamp}` };
+  }
+
+  function stepSegHtml(tagName, cls, extraAttrs, stCls, style, idx, count = 1) {
+    const { phase, html, stamp } = stepSegDecorationSpec(stCls, style, idx, count);
+    const tail = extraAttrs ? ` ${extraAttrs}` : '';
+    return `<${tagName} class="${cls}" style="--ps-phase:${phase};" data-ps-decorated="${esc(stamp)}"${tail}>${html}</${tagName}>`;
+  }
+
+  function setSegPhaseVar(seg, phase) {
+    if (!seg) return;
+    if (seg.style && typeof seg.style.setProperty === 'function') {
+      if (seg.style.getPropertyValue('--ps-phase') !== phase) {
+        seg.style.setProperty('--ps-phase', phase);
+      }
+      return;
     }
-    return '';
+    if (seg.style) seg.style['--ps-phase'] = phase;
+  }
+
+  function decorateStepSegment(seg, style, stCls, idx, count = 1) {
+    const spec = stepSegDecorationSpec(stCls, style, idx, count);
+    if (!seg) return spec;
+    setSegPhaseVar(seg, spec.phase);
+    const prevStamp = seg.getAttribute?.('data-ps-decorated') || seg.dataset?.psDecorated || '';
+    if (prevStamp === spec.stamp && (!spec.html || (seg.children && seg.children.length > 0))) {
+      return spec;
+    }
+    if (typeof seg.setAttribute === 'function') seg.setAttribute('data-ps-decorated', spec.stamp);
+    else if (seg.dataset) seg.dataset.psDecorated = spec.stamp;
+    seg.innerHTML = spec.html;
+    return spec;
+  }
+
+  function stepToneFromElement(el) {
+    for (let i = 0; i < STEP_TONE_CLASSES.length; i += 1) {
+      if (el.classList?.contains?.(STEP_TONE_CLASSES[i])) return STEP_TONE_CLASSES[i];
+    }
+    const raw = String(el.className || '');
+    return STEP_TONE_CLASSES.find((c) => raw.includes(c)) || 'is-wait';
+  }
+
+  function stepStyleFromBar(barEl, styleHint = '') {
+    const dStyle = barEl?.dataset?.progressStyle || barEl?.getAttribute?.('data-progress-style');
+    if (dStyle) return normalizeStepStyle(dStyle);
+    const cls = String(barEl?.className || '');
+    for (const s of STEP_STYLES) {
+      if (cls.includes(`style-${s}`)) return s;
+    }
+    return normalizeStepStyle(styleHint || N.ui?.getProgressStyle?.() || 'breakout');
+  }
+
+  function decorateStepBar(hostEl, styleHint = '') {
+    if (!hostEl) return;
+    const barEl = hostEl.classList?.contains?.('board-step-bar')
+      ? hostEl
+      : (hostEl.querySelector?.('.board-step-bar')
+        || Array.from(hostEl.children || []).find((c) => c.classList?.contains?.('board-step-bar')));
+    if (!barEl) return;
+    const style = stepStyleFromBar(barEl, styleHint);
+    const segs = Array.from(barEl.children || []).filter((c) => c.classList?.contains?.('board-step-seg'));
+    barEl.classList?.toggle?.('crowded', segs.length > 24);
+    for (let i = 0; i < segs.length; i += 1) {
+      decorateStepSegment(segs[i], style, stepToneFromElement(segs[i]), i, segs.length);
+    }
+  }
+
+  function isStepMotionDisabled() {
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    if (docEl?.getAttribute?.('data-ui-paused') === '1'
+      || docEl?.getAttribute?.('data-host-occluded') === '1'
+      || docEl?.getAttribute?.('data-low-power') === '1') return true;
+    return typeof root.matchMedia === 'function'
+      && Boolean(root.matchMedia('(prefers-reduced-motion: reduce)')?.matches);
+  }
+
+  function stepSwarmPhase(sw, prog) {
+    if (!sw) return '';
+    const st = String(sw.status || '').toLowerCase();
+    if (st === 'cancelled' || st === 'pruned') return 'cancelled';
+    const hasIssues = (prog?.failed || 0) > 0 || (prog?.blocked || 0) > 0;
+    const isComplete = !hasIssues && (st === 'completed' || (prog?.effectiveTotal > 0 && prog.accepted >= prog.effectiveTotal));
+    return isComplete ? 'complete' : 'active';
+  }
+
+  function clearStepSweepTimer() {
+    if (activeSweepTimer && typeof root.clearTimeout === 'function') root.clearTimeout(activeSweepTimer);
+    activeSweepTimer = 0;
+  }
+
+  function lruSetSwarmPhase(sid, phase) {
+    if (!sid) return;
+    if (swarmPhaseById.has(sid)) swarmPhaseById.delete(sid);
+    else if (swarmPhaseById.size >= SWARM_PHASE_CACHE_MAX) {
+      swarmPhaseById.delete(swarmPhaseById.keys().next().value);
+    }
+    swarmPhaseById.set(sid, phase);
+  }
+
+  function syncStepBarSweep(bar, sw, prog, style = '') {
+    const sid = sw?.swarm_id || '';
+    const healthObj = hasStore() ? storeState()?.health : N.state?.health;
+    if (Number(healthObj?.consecutiveErrors || 0) > 0) stepReconnectBaselinePending = true;
+    if (!sid || !bar) {
+      if (activeSweepSwarmId) {
+        activeSweepSwarmId = '';
+        clearStepSweepTimer();
+      }
+      return false;
+    }
+    if (activeSweepSwarmId && activeSweepSwarmId !== sid) {
+      activeSweepSwarmId = '';
+      clearStepSweepTimer();
+      bar.classList?.remove?.('is-sweeping');
+    } else if (activeSweepSwarmId === sid && !bar.classList?.contains?.('is-sweeping')) {
+      activeSweepSwarmId = '';
+      clearStepSweepTimer();
+    } else if (activeSweepSwarmId === sid && style && bar.dataset?.psSweepStyle && bar.dataset.psSweepStyle !== style) {
+      activeSweepSwarmId = '';
+      clearStepSweepTimer();
+      bar.classList?.remove?.('is-sweeping');
+    }
+    const nextPhase = stepSwarmPhase(sw, prog);
+    const prevPhase = swarmPhaseById.get(sid);
+    const baselineOnly = stepReconnectBaselinePending;
+    if (baselineOnly && Number(healthObj?.consecutiveErrors || 0) === 0) {
+      stepReconnectBaselinePending = false;
+    }
+    lruSetSwarmPhase(sid, nextPhase);
+    const sweptAttr = bar.getAttribute?.('data-swept-swarm') || bar.dataset?.sweptSwarm || '';
+    const shouldSweep = !baselineOnly
+      && prevPhase === 'active'
+      && nextPhase === 'complete'
+      && !sweptSwarmIds.has(sid)
+      && sweptAttr !== sid;
+    if (shouldSweep) {
+      sweptSwarmIds.add(sid);
+      if (typeof bar.setAttribute === 'function') bar.setAttribute('data-swept-swarm', sid);
+      if (bar.dataset) bar.dataset.sweptSwarm = sid;
+      if (!isStepMotionDisabled() && !bar.classList?.contains?.('is-paused')) {
+        activeSweepSwarmId = sid;
+        if (bar.dataset && style) bar.dataset.psSweepStyle = style;
+        clearStepSweepTimer();
+        if (typeof root.setTimeout === 'function') {
+          activeSweepTimer = root.setTimeout(() => {
+            activeSweepTimer = 0;
+            if (activeSweepSwarmId === sid) {
+              activeSweepSwarmId = '';
+              bar.classList?.remove?.('is-sweeping');
+            }
+          }, 1650);
+          if (typeof process !== 'undefined' && process?.versions?.node && typeof activeSweepTimer?.unref === 'function') {
+            activeSweepTimer.unref();
+          }
+        }
+      }
+    }
+    const isSweeping = activeSweepSwarmId === sid;
+    bar.classList?.toggle?.('is-sweeping', isSweeping);
+    return isSweeping;
   }
 
   function activeWorkspaceReport(v = view()) {
@@ -539,25 +756,64 @@
     const pct = prog ? prog.pct : Math.round(100 * tasks.filter(t => t.status === 'accepted').length / (tasks.length || 1));
     const style = N.ui?.getProgressStyle?.() || 'breakout';
     const rows = stepRows(tasks, prog?.taskBuckets || [], bucketOf, sel?.kind === 'task' ? sel.id : '');
-    if (C.fariSteps?.render(bar, sw, style, pct, rows)) return;
+    const sid = sw?.swarm_id || '';
+    const isSweeping = syncStepBarSweep(bar, sw, prog, style);
+    if (C.fariSteps?.render(bar, sw, style, pct, rows)) {
+      bar.classList?.toggle?.('is-sweeping', isSweeping);
+      return;
+    }
     if (!rows.length) {
       domKeyCache?.delete?.(bar);
       bar.classList.add('hidden');
+      bar.classList.remove('is-sweeping');
       bar.innerHTML = '';
       bar.setAttribute('aria-valuenow', String(pct));
       return;
     }
-    const sig = JSON.stringify([sw?.swarm_id, pct, style, rows.map(r => [r.task?.name, r.bucket, r.selected, r.label])]);
+    const sig = JSON.stringify([sid, sw?.status, pct, style, isSweeping, rows.map(r => [r.task?.name, r.bucket, r.selected, r.label])]);
     if (sameDomKey?.(bar, 'stepbar', sig)) return;
-    bar.className = `board-step-bar style-${style}`;
+    const crowdedCls = rows.length > 24 ? ' crowded' : '';
+    const sweepCls = isSweeping ? ' is-sweeping' : '';
+    const nextBarCls = `board-step-bar style-${style}${crowdedCls}${sweepCls}`;
+    const kids = bar.children;
+    const canPatch = Boolean(
+      kids && kids.length === rows.length && rows.length > 0
+      && rows.every((r, idx) => {
+        const el = kids[idx];
+        const wantTag = r.task ? 'BUTTON' : 'SPAN';
+        return el && String(el.tagName || '').toUpperCase() === wantTag
+          && el.classList?.contains?.('board-step-seg');
+      })
+    );
+    if (bar.className !== nextBarCls) bar.className = nextBarCls;
     bar.dataset.progressStyle = style;
     bar.setAttribute('aria-valuenow', String(pct));
     bar.style.gridTemplateColumns = `repeat(${rows.length}, minmax(0, 1fr))`;
+    if (canPatch) {
+      for (let idx = 0; idx < rows.length; idx += 1) {
+        const { task, bucket, label, selected } = rows[idx];
+        const seg = kids[idx];
+        const stCls = stepSegClassForBucket(bucket);
+        const nextSegCls = `board-step-seg ${stCls}${selected ? ' is-selected' : ''}`;
+        if (seg.className !== nextSegCls) {
+          seg.className = nextSegCls;
+          if (seg.getAttribute?.('class') !== nextSegCls) seg.setAttribute?.('class', nextSegCls);
+        }
+        if (task) {
+          if (seg.getAttribute?.('data-step-task') !== task.name) seg.setAttribute?.('data-step-task', task.name);
+          if (seg.title !== label) seg.title = label;
+          if (seg.getAttribute?.('title') !== label) seg.setAttribute?.('title', label);
+          if (seg.getAttribute?.('aria-label') !== label) seg.setAttribute?.('aria-label', label);
+        }
+        decorateStepSegment(seg, style, stCls, idx, rows.length);
+      }
+      return;
+    }
     bar.innerHTML = rows.map(({ task, bucket, label, selected }, idx) => {
       const stCls = stepSegClassForBucket(bucket);
-      const decoration = buildStepBarInnerHtml(stCls, style, idx);
-      if (!task) return `<span class="board-step-seg ${stCls}">${decoration}</span>`;
-      return `<button type="button" class="board-step-seg ${stCls}${selected ? ' is-selected' : ''}" data-step-task="${esc(task.name)}" title="${esc(label)}" aria-label="${esc(label)}">${decoration}</button>`;
+      if (!task) return stepSegHtml('span', `board-step-seg ${stCls}`, '', stCls, style, idx, rows.length);
+      const attrs = `data-step-task="${esc(task.name)}" title="${esc(label)}" aria-label="${esc(label)}"`;
+      return stepSegHtml('button', `board-step-seg ${stCls}${selected ? ' is-selected' : ''}`, `type="button" ${attrs}`, stCls, style, idx, rows.length);
     }).join('');
   }
 
@@ -1593,6 +1849,6 @@
 
 
   Object.assign(C, {
-    clearGraphModelCache, filteredSwarmItems, humanizeTaskTitle, swarmProgressRingHtml, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, stepSegClassForBucket, buildStepBarInnerHtml, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, toggleSubSwarmDock, toggleFoldedDoneDock, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList,
+    clearGraphModelCache, filteredSwarmItems, humanizeTaskTitle, swarmProgressRingHtml, stripeClassForBucket, hMetricsHtml, shortHexEdge, memberModelBadgeHtml, stepSegClassForBucket, stepSegHtml, decorateStepSegment, decorateStepBar, setWsGraphFocus, setWsGraphLayout, openWorkspaceGraph, refreshWorkspaceGraph, scheduleWorkspaceGraphRefresh, setGraphScope, syncOverviewBoardControls, renderSwarmStepBar, renderBoardHeaderBar, renderSwarmOverview, resolveChildSummary, formatSubSwarmBadge, buildUsageIndex, toggleSubSwarmDock, toggleFoldedDoneDock, validTimestamp, compactHostTag, isReviewDissent, taskDurationLabel, taskTelemetry, renderSwarmList,
   });
 })(window);

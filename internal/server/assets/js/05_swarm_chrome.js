@@ -836,11 +836,12 @@
         }
       }
       const metaLine = `${ctxTag}${taskFrag} · ${agentFrag}${tokStr}${attnStr}`;
+      const crowdedCls = buckets.length > 24 ? ' crowded' : '';
       const barHtml = buckets.length > 0
-        ? `<div class="board-step-bar is-mini style-${esc(style)}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}" data-progress-style="${esc(style)}" style="grid-template-columns:repeat(${buckets.length}, minmax(0, 1fr));" aria-hidden="true">`
+        ? `<div class="board-step-bar is-mini style-${esc(style)}${crowdedCls}${isPaused ? ' is-paused' : ''}${isCancelled ? ' is-cancelled' : ''}" data-progress-style="${esc(style)}" style="grid-template-columns:repeat(${buckets.length}, minmax(0, 1fr));" aria-hidden="true">`
           + buckets.map((b, idx) => {
             const stCls = C.stepSegClassForBucket(b);
-            return `<span class="board-step-seg ${stCls}">${C.buildStepBarInnerHtml(stCls, style, idx)}</span>`;
+            return C.stepSegHtml('span', `board-step-seg ${stCls}`, '', stCls, style, idx, buckets.length);
           }).join('') + '</div>'
         : '';
       const titleText = sw.title || sw.swarm_id;

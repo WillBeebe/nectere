@@ -308,12 +308,22 @@ end
 
 rule ".board-step-bar"
   display = "grid"
+  align_items = "center"
   gap = "var(--sp-1)"
   width = "100%"
+  height = "calc(24px * var(--ui-scale))"
+  min_height = "calc(24px * var(--ui-scale))"
+  padding = "calc(4px * var(--ui-scale))"
+  position = "relative"
+  isolation = "isolate"
+  background = "transparent"
+  border = "0"
+  border_radius = "var(--radius-sm)"
+  box_shadow = "none"
   box_sizing = "border-box"
 end
 
-rule ".board-step-bar.is-mini"
+rule ".board-step-bar.crowded"
   gap = "calc(2px * var(--ui-scale))"
 end
 
@@ -327,167 +337,88 @@ rule "#sw-step-bar.fari-steps:empty"
   display = "none"
 end
 
-rule "#sw-step-bar .board-step-bar"
-  gap = "var(--sp-1)"
-  background = "transparent"
-  border = "0"
-  border_radius = "0"
-  padding = "4px"
-  box_shadow = "none"
-end
-
 rule "#sw-step-bar.fari-steps .board-step-bar"
   grid_auto_flow = "column"
   grid_auto_columns = "minmax(24px, 1fr)"
-  gap = "var(--sp-1)"
   overflow_x = "auto"
+  overflow_y = "hidden"
   overscroll_behavior_x = "contain"
+  scrollbar_width = "none"
 end
 
-rule "#sw-step-bar.fari-steps .board-step-bar.style-hatch .board-step-seg.is-work::before"
-  animation = "none"
+rule "#sw-step-bar.is-sweeping, #sw-step-bar.is-sweeping .board-step-bar"
+  overflow = "hidden"
 end
 
-rule "#sw-step-bar.fari-steps .board-step-bar.style-hatch .board-step-seg.is-work::after"
-  content = "none"
-end
-
-rule "#sw-step-bar.fari-steps button:focus-visible"
-  outline = "2px solid var(--select-ring)"
-  outline_offset = "-2px"
-end
-
-rule "#sw-step-bar.fari-steps [role=\"img\"]"
-  cursor = "default"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar.style-pulse .board-step-seg.is-work, #sw-step-bar.fari-steps .board-step-bar.style-charge .board-step-seg.is-work, #sw-step-bar.fari-steps .board-step-bar.style-equalizer .board-step-seg.is-work"
-  animation = "ps-eq2 1.5s ease-in-out infinite"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar.style-charge .board-step-seg.is-work"
-  background = "linear-gradient(90deg, var(--stripe-active) 0 35%, color-mix(in srgb, var(--stripe-active) 60%, var(--ink-fg)) 35% 68%, var(--ink-fg) 68% 76%, var(--stripe-active) 76%)"
-  background_size = "200% 100%"
-  animation = "ps-chg1 2s steps(1) infinite"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar.style-equalizer .board-step-seg.is-work"
-  background = "repeating-linear-gradient(90deg, var(--stripe-active) 0 3px, color-mix(in srgb, var(--stripe-active) 60%, var(--ink-fg)) 3px 5px, transparent 5px 7px)"
-  background_size = "14px 100%"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar.style-breakout .board-step-seg.is-work"
-  background = "repeating-linear-gradient(-48deg, var(--stripe-active) 0 5px, color-mix(in srgb, var(--stripe-active) 62%, var(--surface-bg)) 5px 9px)"
-  box_shadow = "none"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar.style-studio .board-step-seg.is-work::after"
+rule ".board-step-bar.is-sweeping::after, #sw-step-bar.fari-steps.is-sweeping .board-step-bar::after"
   content = "\"\""
   position = "absolute"
-  inset = "0"
-  pointer_events = "none"
-  background = "linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink-fg) 70%, transparent), transparent)"
-  animation = "ps-hatch 1.25s linear infinite"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar:is(.style-pulse,.style-charge,.style-equalizer,.style-breakout,.style-studio,.style-hatch) .board-step-seg"
-  min_width = "0"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar .board-step-seg"
-  box_sizing = "border-box"
-end
-
-rule "#sw-step-bar .board-step-seg"
+  top = "calc(5px * var(--ui-scale))"
+  left = "0"
+  width = "21%"
+  height = "calc(14px * var(--ui-scale))"
+  z_index = "2"
   border_radius = "var(--radius-pill)"
+  background = "linear-gradient(90deg, transparent, color-mix(in srgb, var(--stripe-ok) 18%, var(--ink-fg)), transparent)"
+  filter = "drop-shadow(0 0 6px color-mix(in srgb, var(--stripe-ok) 65%, var(--ink-fg)))"
+  animation = "ps-sweep 1.55s cubic-bezier(0.35, 0.05, 0.4, 1) 1 both"
+  pointer_events = "none"
 end
 
-rule "#sw-step-bar.fari-steps .board-step-seg.is-ok"
-  background = "var(--stripe-ok)"
-  box_shadow = "none"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-seg.is-wait"
-  background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-muted))"
-  box_shadow = "none"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar:is(.style-pulse, .style-equalizer) .board-step-seg:is(.is-issue, .is-blocked)"
-  background = "var(--stripe-warn)"
-  box_shadow = "none"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar:is(.style-pulse, .style-equalizer) .board-step-seg.is-failed"
-  background = "var(--stripe-err)"
-  box_shadow = "none"
-end
-
-rule "#sw-step-bar.fari-steps .board-step-bar.style-equalizer .board-step-seg.is-skipped"
-  background = "color-mix(in srgb, var(--ink-muted) 56%, var(--surface-bg))"
-end
-
-rule "#sw-step-bar .board-step-seg.is-selected"
-  outline = "1px solid var(--select-ring)"
-  outline_offset = "2px"
-end
-
-media "(prefers-reduced-motion: reduce)"
-  rule "#sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work, #sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work::before, #sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work::after"
-    animation = "none" important
-  end
-end
-
-rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio, [data-progress-style=\"breakout\"], .style-breakout, [data-progress-style=\"equalizer\"], .style-equalizer, [data-progress-style=\"hatch\"], .style-hatch)"
-  background = "color-mix(in srgb, var(--ink-fg) 5%, var(--surface-bg))"
-  border = "1px solid color-mix(in srgb, var(--ink-fg) 12%, transparent)"
-  border_radius = "var(--radius-sm)"
-  padding = "calc(5px * var(--ui-scale)) calc(6px * var(--ui-scale))"
-  box_shadow = "inset 0 1px 2px rgba(0, 0, 0, 0.24)"
-end
-
-rule ".board-step-bar.is-mini:is([data-progress-style=\"studio\"], .style-studio, [data-progress-style=\"breakout\"], .style-breakout, [data-progress-style=\"equalizer\"], .style-equalizer, [data-progress-style=\"hatch\"], .style-hatch)"
-  border_radius = "calc(4px * var(--ui-scale))"
+rule ".board-step-bar.is-mini"
+  height = "calc(12px * var(--ui-scale))"
+  min_height = "calc(12px * var(--ui-scale))"
   padding = "calc(2px * var(--ui-scale)) calc(3px * var(--ui-scale))"
+  gap = "calc(2px * var(--ui-scale))"
+  border_radius = "calc(4px * var(--ui-scale))"
 end
 
-rule "#sw-step-bar.board-step-bar, #sw-step-bar.fari-steps .board-step-bar"
-  height = "3px"
-  min_height = "3px"
-  padding = "0"
+rule ".board-step-bar.is-mini.crowded"
   gap = "1px"
-  border = "none"
-  border_radius = "0"
-  box_shadow = "none"
-  overflow_y = "hidden"
-  background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg))"
 end
 
-rule "#sw-step-bar .board-step-seg"
-  height = "3px"
-  min_height = "3px"
-  border_radius = "0"
+rule ".board-step-bar.is-mini.is-sweeping::after"
+  top = "calc(2px * var(--ui-scale))"
+  height = "calc(8px * var(--ui-scale))"
 end
 
 rule ".board-step-seg"
-  min_height = "0"
-  height = "calc(6px * var(--ui-scale))"
-  width = "100%"
-  padding = "0"
-  border = "none"
-  border_radius = "calc(2px * var(--ui-scale))"
-  cursor = "pointer"
   position = "relative"
-  overflow = "hidden"
-  display = "block"
-  background = "color-mix(in srgb, var(--ink-fg) 9%, var(--surface-bg))"
+  display = "flex"
+  align_items = "center"
+  justify_content = "space-between"
+  min_width = "0"
+  min_height = "0"
+  width = "100%"
+  height = "calc(14px * var(--ui-scale))"
+  padding = "0"
+  border = "0"
+  border_radius = "calc(3px * var(--ui-scale))"
+  background = "transparent"
+  color = "color-mix(in srgb, var(--waiting-hue) 58%, var(--surface-muted))"
+  cursor = "pointer"
+  box_sizing = "border-box"
   transition = "opacity 120ms ease"
 end
 
+rule ".board-step-seg > *"
+  pointer_events = "none"
+  flex_shrink = "0"
+end
+
 rule ".board-step-bar.is-mini .board-step-seg"
-  min_height = "0"
-  height = "calc(4px * var(--ui-scale))"
-  border_radius = "1.5px"
+  height = "calc(8px * var(--ui-scale))"
+  border_radius = "calc(2px * var(--ui-scale))"
   cursor = "inherit"
+end
+
+rule "#sw-step-bar button:focus-visible"
+  outline = "2px solid var(--select-ring)"
+  outline_offset = "1px"
+end
+
+rule "#sw-step-bar [role=\"img\"]"
+  cursor = "default"
 end
 
 rule ".board-step-seg:hover"
@@ -499,363 +430,374 @@ rule ".board-step-seg.is-selected"
   outline_offset = "1px"
 end
 
-rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio, [data-progress-style=\"breakout\"], .style-breakout, [data-progress-style=\"hatch\"], .style-hatch) .board-step-seg.is-ok"
-  background = "var(--stripe-ok)"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 32%, transparent), 0 0 5px color-mix(in srgb, var(--stripe-ok) 40%, transparent)"
+rule ".board-step-seg.is-ok"
+  color = "var(--stripe-ok)"
 end
 
-rule ".board-step-bar:is([data-progress-style=\"breakout\"], .style-breakout) .board-step-seg.is-work"
-  background = "color-mix(in srgb, var(--stripe-active) 84%, var(--surface-bg))"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 30%, transparent), 0 0 8px color-mix(in srgb, var(--stripe-active) 48%, transparent)"
+rule ".board-step-seg.is-work"
+  color = "var(--stripe-active)"
 end
 
-rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio, [data-progress-style=\"hatch\"], .style-hatch) .board-step-seg.is-work"
-  background = "color-mix(in srgb, var(--stripe-active) 44%, var(--surface-bg))"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 28%, transparent), 0 0 8px color-mix(in srgb, var(--stripe-active) 50%, transparent)"
+rule ".board-step-seg:is(.is-recover, .is-recovering)"
+  color = "var(--recover-hue)"
 end
 
-rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio, [data-progress-style=\"hatch\"], .style-hatch) .board-step-seg.is-work::before"
+rule ".board-step-seg.is-review"
+  color = "var(--review-hue)"
+end
+
+rule ".board-step-seg:is(.is-input, .is-needs_input)"
+  color = "var(--input-hue)"
+end
+
+rule ".board-step-seg:is(.is-hold, .is-waiting_hold)"
+  color = "var(--hold-hue)"
+end
+
+rule ".board-step-seg:is(.is-issue, .is-blocked)"
+  color = "var(--stripe-warn)"
+end
+
+rule ".board-step-seg.is-failed"
+  color = "var(--stripe-err)"
+end
+
+rule ".board-step-seg:is(.is-skipped, .is-cancelled, .is-superseded)"
+  color = "color-mix(in srgb, var(--ink-muted) 72%, var(--surface-bg))"
+end
+
+# Breakout: static bricks and kinetic bumper court + rallying ball
+rule ".board-step-bar:is([data-progress-style=\"breakout\"], .style-breakout) .board-step-seg"
+  height = "calc(9px * var(--ui-scale))"
+  border_radius = "calc(3px * var(--ui-scale))"
+  background = "currentColor"
+  box_shadow = "0 0 8px color-mix(in srgb, currentColor 33%, transparent), inset 0 1px color-mix(in srgb, var(--ink-fg) 28%, transparent)"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"breakout\"], .style-breakout) .board-step-seg.is-wait"
+  box_shadow = "none"
+end
+
+rule ".board-step-bar.is-mini:is([data-progress-style=\"breakout\"], .style-breakout) .board-step-seg"
+  height = "calc(5px * var(--ui-scale))"
+  border_radius = "calc(2px * var(--ui-scale))"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"breakout\"], .style-breakout) .board-step-seg:is(.is-work, .is-recover, .is-recovering)"
+  height = "calc(14px * var(--ui-scale))"
+  border_radius = "calc(3px * var(--ui-scale))"
+  background = "linear-gradient(180deg, color-mix(in srgb, currentColor 10%, var(--surface-bg)), color-mix(in srgb, currentColor 18%, var(--surface-card)))"
+  box_shadow = "inset 0 0 0 1px color-mix(in srgb, currentColor 42%, var(--surface-bg))"
+  border_left = "calc(3px * var(--ui-scale)) solid currentColor"
+  border_right = "calc(3px * var(--ui-scale)) solid currentColor"
+  overflow = "visible"
+end
+
+rule ".board-step-bar.is-mini:is([data-progress-style=\"breakout\"], .style-breakout) .board-step-seg:is(.is-work, .is-recover, .is-recovering)"
+  height = "calc(8px * var(--ui-scale))"
+  border_left_width = "calc(2px * var(--ui-scale))"
+  border_right_width = "calc(2px * var(--ui-scale))"
+end
+
+rule ".board-step-bar.crowded:is([data-progress-style=\"breakout\"], .style-breakout) .board-step-seg:is(.is-work, .is-recover, .is-recovering)"
+  border_left_width = "0"
+  border_right_width = "0"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"breakout\"], .style-breakout) .board-step-seg:is(.is-work, .is-recover, .is-recovering)::before"
   content = "\"\""
   position = "absolute"
-  inset = "0 0 0 -16px"
+  inset = "44% 8%"
+  background = "repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 6px)"
+  opacity = "0.62"
   pointer_events = "none"
-  background_image = "repeating-linear-gradient(-55deg, var(--stripe-active) 0px, var(--stripe-active) 4px, color-mix(in srgb, var(--stripe-active) 46%, var(--surface-bg)) 4px, color-mix(in srgb, var(--stripe-active) 46%, var(--surface-bg)) 8px)"
-  background_size = "16px 16px"
-  animation = "ps-hatch 1.25s linear infinite"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"breakout\"], .style-breakout, [data-progress-style=\"hatch\"], .style-hatch) .board-step-seg:is(.is-issue, .is-blocked)"
-  background = "var(--stripe-warn)"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 28%, transparent)"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio) .board-step-seg:is(.is-issue, .is-blocked)"
-  border = "1px solid var(--stripe-warn)"
-  background = "repeating-linear-gradient(-45deg, color-mix(in srgb, var(--stripe-warn) 22%, transparent) 0 2.5px, var(--stripe-warn) 2.5px 4px)"
-end
-
-rule ".board-step-bar .board-step-seg.is-failed"
-  background = "var(--stripe-err)"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 26%, transparent), 0 0 5px color-mix(in srgb, var(--stripe-err) 42%, transparent)"
-end
-
-rule ".board-step-bar:not([data-progress-style=\"equalizer\"]):not(.style-equalizer) .board-step-seg.is-skipped"
-  border = "none"
-  background = "color-mix(in srgb, var(--ink-muted) 56%, var(--surface-bg))"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 18%, transparent)"
 end
 
 rule ".ps-ball"
-  token ps_ball_w = "calc(7px * var(--ui-scale))"
+  display = "block"
   position = "absolute"
-  top = "50%"
-  left = "4%"
-  right = "calc(4% + var(--ps-ball-w))"
-  min_width = "0"
-  height = "calc(3.5px * var(--ui-scale))"
-  min_height = "0"
+  left = "48%"
+  width = "auto"
+  max_width = "100%"
+  height = "82%"
+  aspect_ratio = "1"
   z_index = "1"
-  pointer_events = "none"
-  transform = "translate3d(0, -50%, 0)"
-  animation = "ps-bounce 1.55s ease-in-out infinite"
+  border_radius = "var(--radius-pill)"
+  background = "radial-gradient(circle at 40% 32%, var(--ink-fg) 0 25%, currentColor 67%)"
+  box_shadow = "0 0 5px var(--ink-fg), 0 0 10px currentColor"
+  animation = "ps-rally 1.38s linear var(--ps-phase) infinite alternate"
 end
 
-rule ".ps-ball::after"
-  content = "\"\""
-  position = "absolute"
-  left = "0"
-  top = "0"
-  width = "var(--ps-ball-w)"
-  height = "100%"
-  border_radius = "999px"
-  background = "var(--ink-fg)"
-  box_shadow = "0 0 6px var(--ink-fg), 0 0 10px var(--stripe-active)"
+# Studio: glass ribbon rail
+rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio) .ps-wave"
+  display = "block"
+  width = "100%"
+  height = "calc(10px * var(--ui-scale))"
+  border_radius = "var(--radius-pill)"
+  background = "linear-gradient(180deg, color-mix(in srgb, var(--ink-fg) 56%, transparent), currentColor 48%, color-mix(in srgb, currentColor 65%, var(--surface-bg)))"
+  box_shadow = "0 0 10px color-mix(in srgb, currentColor 34%, transparent)"
 end
 
-rule ".board-step-bar.is-mini .ps-ball"
-  token ps_ball_w = "calc(4.5px * var(--ui-scale))"
-  height = "calc(2.5px * var(--ui-scale))"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg"
-  min_height = "0"
-  height = "calc(7px * var(--ui-scale))"
-  border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent)"
-end
-
-rule ".board-step-bar.is-mini:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg"
+rule ".board-step-bar.is-mini:is([data-progress-style=\"studio\"], .style-studio) .ps-wave"
   height = "calc(5px * var(--ui-scale))"
 end
 
-rule ".board-step-bar:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg.is-ok"
-  border = "none"
-  background = "var(--stripe-ok)"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 30%, transparent)"
+rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio) .board-step-seg.is-wait .ps-wave"
+  box_shadow = "none"
 end
 
-rule ".board-step-bar:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg.is-work"
-  border_color = "var(--stripe-active)"
-  background = "color-mix(in srgb, var(--stripe-active) 22%, var(--surface-bg))"
-  box_shadow = "0 0 6px color-mix(in srgb, var(--stripe-active) 38%, transparent)"
+rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio) .board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-wave"
+  height = "calc(14px * var(--ui-scale))"
+  background = "linear-gradient(100deg, currentColor 0%, var(--accent-primary) 10%, var(--recover-hue) 20%, var(--ink-fg) 24%, var(--stripe-sealed) 31%, currentColor 42%, currentColor 50%, var(--accent-primary) 60%, var(--recover-hue) 70%, var(--ink-fg) 74%, var(--stripe-sealed) 81%, currentColor 92%, currentColor 100%)"
+  background_size = "200% 100%"
+  box_shadow = "0 0 11px color-mix(in srgb, currentColor 56%, transparent), inset 0 1px color-mix(in srgb, var(--ink-fg) 76%, transparent)"
+  animation = "ps-pan 2.4s linear var(--ps-phase) infinite"
 end
 
-rule ".board-step-bar:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg:is(.is-issue, .is-blocked, .is-failed)"
-  border = "none"
-  background = "transparent"
-  display = "flex"
-  align_items = "center"
-  gap = "2px"
+rule ".board-step-bar.is-mini:is([data-progress-style=\"studio\"], .style-studio) .board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-wave"
+  height = "calc(8px * var(--ui-scale))"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"studio\"], .style-studio) .board-step-seg:is(.is-recover, .is-recovering) .ps-wave"
+  background_image = "linear-gradient(95deg, currentColor, color-mix(in srgb, var(--stripe-ok) 30%, var(--ink-fg)) 18%, var(--accent-primary) 33%, currentColor 50%, color-mix(in srgb, var(--stripe-ok) 30%, var(--ink-fg)) 68%, var(--accent-primary) 83%, currentColor 100%)"
+end
+
+# Pulse: double-peak ECG heartbeat trace
+rule ".board-step-bar:is([data-progress-style=\"pulse\"], .style-pulse) .ps-heartbeat"
+  display = "block"
+  width = "100%"
+  height = "95%"
   overflow = "visible"
+  fill = "none"
+  stroke = "currentColor"
+  stroke_width = "2.4"
+  stroke_linejoin = "round"
+  filter = "drop-shadow(0 0 3px currentColor)"
 end
 
-rule ".ps-pip"
-  flex = "1"
-  min_height = "0"
-  height = "5px"
-  border_radius = "1.5px"
-  background = "var(--stripe-warn)"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 28%, transparent)"
+rule ".board-step-bar.is-mini:is([data-progress-style=\"pulse\"], .style-pulse) .ps-heartbeat"
+  stroke_width = "1.7"
 end
 
-rule ".board-step-bar.is-mini .ps-pip"
-  height = "3px"
+rule ".board-step-bar:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg:not(.is-work, .is-recover, .is-recovering) .ps-heartbeat"
+  height = "28%"
+  filter = "none"
+  stroke_width = "2.1"
 end
 
-rule ".board-step-seg.is-failed .ps-pip"
-  background = "var(--stripe-err)"
+rule ".board-step-bar.is-mini:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg:not(.is-work, .is-recover, .is-recovering) .ps-heartbeat"
+  height = "36%"
+  stroke_width = "1.5"
 end
 
-rule ".ps-orb"
-  token ps_orb_w = "calc(5px * var(--ui-scale))"
-  position = "absolute"
-  top = "50%"
-  left = "2px"
-  right = "calc(2px + var(--ps-orb-w))"
-  min_width = "0"
-  height = "var(--ps-orb-w)"
-  min_height = "0"
-  z_index = "1"
-  pointer_events = "none"
-  transform = "translate3d(0, -50%, 0)"
-  animation = "ps-orb-bounce 1.45s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite"
+rule ".board-step-bar:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg.is-wait .ps-heartbeat"
+  stroke_dasharray = "3 3"
 end
 
-rule ".ps-orb::after"
-  content = "\"\""
-  position = "absolute"
-  left = "0"
-  top = "0"
-  width = "var(--ps-orb-w)"
-  height = "100%"
-  border_radius = "999px"
-  background = "color-mix(in srgb, var(--stripe-active) 72%, var(--ink-fg))"
-  box_shadow = "0 0 7px var(--stripe-active), 0 0 3px var(--ink-fg)"
+rule ".board-step-bar:is([data-progress-style=\"pulse\"], .style-pulse) .board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-heartbeat"
+  transform_origin = "center"
+  animation = "ps-beat 1.85s ease-out var(--ps-phase) infinite"
 end
 
-rule ".board-step-bar.is-mini .ps-orb"
-  token ps_orb_w = "calc(3.5px * var(--ui-scale))"
+# Equalizer: bare columns with zero track or fill behind them
+rule ".board-step-bar:is([data-progress-style=\"equalizer\"], .style-equalizer), .board-step-bar:is([data-progress-style=\"equalizer\"], .style-equalizer) .board-step-seg"
+  background = "transparent"
+  box_shadow = "none"
+  border = "0"
 end
 
 rule ".board-step-bar:is([data-progress-style=\"equalizer\"], .style-equalizer) .board-step-seg"
-  min_height = "0"
-  height = "calc(13px * var(--ui-scale))"
-  background = "transparent"
-  box_shadow = "none"
-  display = "flex"
-  flex_direction = "column"
-  justify_content = "flex-end"
-  gap = "calc(2px * var(--ui-scale))"
-  overflow = "visible"
+  align_items = "flex-end"
+  gap = "clamp(1px, 0.16vw, 3px)"
+  overflow = "hidden"
 end
 
-rule ".board-step-bar.is-mini:is([data-progress-style=\"equalizer\"], .style-equalizer) .board-step-seg"
-  height = "calc(9px * var(--ui-scale))"
-  gap = "1.5px"
+rule ".board-step-bar:is(.crowded, .is-mini):is([data-progress-style=\"equalizer\"], .style-equalizer) .board-step-seg"
+  gap = "1px"
 end
 
-rule ".ps-eq-p1, .ps-eq-p2, .ps-eq-p3"
+rule ".ps-eq-bar"
+  flex = "1"
+  min_width = "0"
+  height = "calc(100% * var(--ps-high))"
+  border_radius = "1.5px 1.5px 0 0"
+  background = "currentColor"
+end
+
+rule ".board-step-seg:not(.is-work, .is-recover, .is-recovering) .ps-eq-bar"
+  opacity = "0.92"
+end
+
+rule ".board-step-seg.is-wait .ps-eq-bar"
+  height = "max(2px, 14%)"
+end
+
+rule ".board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-eq-bar"
+  transform_origin = "center bottom"
+  background = "linear-gradient(to top, currentColor 0 36%, var(--accent-primary) 68%, var(--recover-hue) 90%, var(--ink-fg) 92%)"
+  animation = "ps-level var(--ps-period) ease-in-out var(--ps-offset) infinite alternate"
+end
+
+rule ".board-step-seg:is(.is-recover, .is-recovering) .ps-eq-bar"
+  background = "linear-gradient(to top, var(--superseded-hue), currentColor 50%, color-mix(in srgb, var(--stripe-ok) 45%, var(--ink-fg)))"
+end
+
+# Hatch: angled slat conveyor
+rule ".board-step-bar:is([data-progress-style=\"hatch\"], .style-hatch) .board-step-seg"
+  overflow = "hidden"
+  border_radius = "calc(2px * var(--ui-scale))"
+  height = "calc(10px * var(--ui-scale))"
+  transform = "skew(-12deg)"
+end
+
+rule ".board-step-bar.is-mini:is([data-progress-style=\"hatch\"], .style-hatch) .board-step-seg"
+  height = "calc(6px * var(--ui-scale))"
+end
+
+rule ".board-step-bar:is([data-progress-style=\"hatch\"], .style-hatch) .board-step-seg:is(.is-work, .is-recover, .is-recovering)"
+  height = "calc(14px * var(--ui-scale))"
+end
+
+rule ".board-step-bar.is-mini:is([data-progress-style=\"hatch\"], .style-hatch) .board-step-seg:is(.is-work, .is-recover, .is-recovering)"
+  height = "calc(8px * var(--ui-scale))"
+end
+
+rule ".ps-stripes"
   display = "block"
   width = "100%"
-  min_height = "0"
-  height = "calc(3px * var(--ui-scale))"
-  border_radius = "1px"
-  background = "color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg))"
+  height = "100%"
+  background = "repeating-linear-gradient(105deg, currentColor 0 5.66px, transparent 5.66px 7.72px)"
 end
 
-rule ".board-step-bar.is-mini :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
-  height = "calc(2px * var(--ui-scale))"
+rule ".board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-stripes"
+  background = "repeating-linear-gradient(120deg, currentColor 0px 6.93px, var(--ink-fg) 6.93px 8.66px, transparent 8.66px 13.856px)"
+  animation = "ps-chevron 0.88s linear var(--ps-phase) infinite"
 end
 
-rule ".board-step-seg.is-ok :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
-  background = "var(--stripe-ok)"
-end
-
-rule ".board-step-seg.is-ok .ps-eq-p3"
-  box_shadow = "0 0 4px color-mix(in srgb, var(--stripe-ok) 55%, transparent)"
-end
-
-rule ".board-step-seg:is(.is-issue, .is-blocked) :is(.ps-eq-p1, .ps-eq-p2)"
-  background = "var(--stripe-warn)"
-end
-
-rule ".board-step-seg.is-failed :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
-  background = "var(--stripe-err)"
-end
-
-rule ".board-step-seg.is-failed .ps-eq-p3"
-  box_shadow = "0 0 4px color-mix(in srgb, var(--stripe-err) 48%, transparent)"
-end
-
-rule ".board-step-seg.is-skipped :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3)"
-  background = "color-mix(in srgb, var(--ink-muted) 62%, var(--surface-bg))"
-end
-
-rule ".board-step-seg.is-work .ps-eq-p1"
-  background = "var(--stripe-active)"
-end
-
-rule ".board-step-seg.is-work .ps-eq-p2"
-  background = "color-mix(in srgb, var(--stripe-active) 80%, var(--ink-fg))"
-  animation = "ps-eq2 1.5s ease-in-out infinite"
-end
-
-rule ".board-step-seg.is-work .ps-eq-p3"
-  background = "color-mix(in srgb, var(--stripe-active) 56%, var(--ink-fg))"
-  box_shadow = "0 0 5px var(--stripe-active)"
-  animation = "ps-eq3 1.5s ease-in-out infinite"
-end
-
+# Charge: sequential latched cells
 rule ".board-step-bar:is([data-progress-style=\"charge\"], .style-charge) .board-step-seg"
-  min_height = "0"
-  height = "calc(7px * var(--ui-scale))"
-  border = "1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent)"
+  height = "calc(13px * var(--ui-scale))"
+  padding = "calc(2px * var(--ui-scale))"
+  gap = "calc(2px * var(--ui-scale))"
+  border = "1px solid color-mix(in srgb, currentColor 75%, var(--surface-bg))"
+  border_radius = "calc(4px * var(--ui-scale))"
 end
 
 rule ".board-step-bar.is-mini:is([data-progress-style=\"charge\"], .style-charge) .board-step-seg"
-  height = "calc(5px * var(--ui-scale))"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"charge\"], .style-charge) .board-step-seg.is-ok"
-  border = "none"
-  background = "var(--stripe-ok)"
-  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 30%, transparent)"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"charge\"], .style-charge) .board-step-seg.is-work"
-  border_color = "var(--stripe-active)"
+  height = "calc(8px * var(--ui-scale))"
   padding = "1px"
-  display = "grid"
-  grid_template_columns = "repeat(3, minmax(0, 1fr))"
-  gap = "1.5px"
+  gap = "1px"
+  border_radius = "calc(2px * var(--ui-scale))"
 end
 
-rule ".ps-chg-1, .ps-chg-2, .ps-chg-3"
-  display = "block"
-  min_height = "0"
+rule ".board-step-bar.crowded:is([data-progress-style=\"charge\"], .style-charge) .board-step-seg"
+  padding = "0"
+  gap = "1px"
+  border_width = "0"
+end
+
+rule ".ps-cell"
+  flex = "1"
+  min_width = "0"
   height = "100%"
+  background = "currentColor"
   border_radius = "1px"
+  box_shadow = "0 0 4px color-mix(in srgb, currentColor 48%, transparent)"
+  opacity = "var(--ps-lit)"
 end
 
-rule ".ps-chg-1"
-  background = "var(--stripe-active)"
-  animation = "ps-chg1 2s steps(1) infinite"
+rule ".board-step-seg.is-wait .ps-cell"
+  opacity = "0.38"
+  box_shadow = "none"
 end
 
-rule ".ps-chg-2"
-  background = "color-mix(in srgb, var(--stripe-active) 64%, var(--ink-fg))"
-  animation = "ps-chg2 2s steps(1) infinite"
+rule ".board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-cell"
+  background = "linear-gradient(to top, currentColor, color-mix(in srgb, currentColor 72%, var(--ink-fg)))"
+  animation = "ps-latch 2.1s steps(1, end) var(--ps-delay) infinite"
 end
 
-rule ".ps-chg-3"
-  background = "var(--ink-fg)"
-  animation = "ps-chg3 2s steps(1) infinite"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"charge\"], .style-charge) .board-step-seg:is(.is-issue, .is-blocked)"
-  border_color = "var(--stripe-warn)"
-  background = "repeating-linear-gradient(-45deg, transparent 0 2px, color-mix(in srgb, var(--stripe-warn) 70%, transparent) 2px 3.5px)"
-end
-
-rule ".board-step-bar:is([data-progress-style=\"charge\"], .style-charge) .board-step-seg.is-failed"
-  border_color = "var(--stripe-err)"
-  background = "var(--stripe-err)"
-end
-
-keyframes "ps-bounce"
-  stop "0%, 100%"
-    transform = "translate3d(0, -50%, 0)"
+keyframes "ps-rally"
+  stop "0%"
+    left = "0%"
+    transform = "translateX(0) scale(1.22, .85)"
   end
-  stop "50%"
-    transform = "translate3d(100%, -50%, 0)"
+  stop "6%"
+    left = "6%"
+    transform = "translateX(-6%) scale(1)"
+  end
+  stop "94%"
+    left = "94%"
+    transform = "translateX(-94%) scale(1)"
+  end
+  stop "100%"
+    left = "100%"
+    transform = "translateX(-100%) scale(1.22, .85)"
   end
 end
 
-keyframes "ps-orb-bounce"
-  stop "0%, 100%"
-    transform = "translate3d(0, -50%, 0)"
-  end
-  stop "50%"
-    transform = "translate3d(100%, -50%, 0)"
-  end
-end
-
-keyframes "ps-hatch"
+keyframes "ps-pan"
   stop "from"
-    transform = "translate3d(0, 0, 0)"
+    background_position = "0% 50%"
   end
   stop "to"
-    transform = "translate3d(16px, 0, 0)"
+    background_position = "100% 50%"
   end
 end
 
-keyframes "ps-eq2"
-  stop "0%, 100%"
-    opacity = "0.2"
+keyframes "ps-beat"
+  stop "0%, 48%, 100%"
+    transform = "scaleY(0.48)"
+    opacity = "0.66"
   end
-  stop "35%, 75%"
+  stop "10%, 31%"
+    transform = "scaleY(1)"
     opacity = "1"
+  end
+  stop "20%"
+    transform = "scaleY(0.62)"
+    opacity = "0.80"
   end
 end
 
-keyframes "ps-eq3"
-  stop "0%, 30%, 100%"
-    opacity = "0.14"
+keyframes "ps-level"
+  stop "0%"
+    transform = "scaleY(0.23)"
   end
-  stop "55%, 75%"
-    opacity = "1"
+  stop "38%"
+    transform = "scaleY(0.92)"
   end
-end
-
-keyframes "ps-chg1"
-  stop "0%, 15%"
-    opacity = "0.25"
-  end
-  stop "25%, 100%"
-    opacity = "1"
-  end
-end
-
-keyframes "ps-chg2"
-  stop "0%, 40%"
-    opacity = "0.2"
-  end
-  stop "55%, 95%"
-    opacity = "1"
+  stop "64%"
+    transform = "scaleY(0.46)"
   end
   stop "100%"
-    opacity = "0.2"
+    transform = "scaleY(1)"
   end
 end
 
-keyframes "ps-chg3"
-  stop "0%, 68%"
-    opacity = "0.15"
+keyframes "ps-chevron"
+  stop "from"
+    background_position = "0 0"
   end
-  stop "82%, 95%"
+  stop "to"
+    background_position = "32px 0"
+  end
+end
+
+keyframes "ps-latch"
+  stop "0%, 34%"
+    opacity = "0.16"
+  end
+  stop "35%, 100%"
     opacity = "1"
   end
-  stop "100%"
-    opacity = "0.15"
+end
+
+keyframes "ps-sweep"
+  stop "from"
+    transform = "translateX(-120%)"
+  end
+  stop "to"
+    transform = "translateX(510%)"
   end
 end
 

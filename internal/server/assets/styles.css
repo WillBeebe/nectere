@@ -49,6 +49,12 @@
   --recover-hue: #31f6e1;
   --dock-ball-dx: 10px;
   --meter-travel: 96px;
+  --ps-phase: 0ms;
+  --ps-high: 0.6;
+  --ps-period: 800ms;
+  --ps-offset: 0ms;
+  --ps-delay: 0ms;
+  --ps-lit: 1;
   --surface-bg: var(--fb-bg);
   --surface-content: var(--fb-content);
   --surface-card: var(--fb-card);
@@ -2398,11 +2404,21 @@ details.mesh-proto-details .mesh-proto-line {
 }
 .board-step-bar {
   display: grid;
+  align-items: center;
   gap: var(--sp-1);
   width: 100%;
+  height: calc(24px * var(--ui-scale));
+  min-height: calc(24px * var(--ui-scale));
+  padding: calc(4px * var(--ui-scale));
+  position: relative;
+  isolation: isolate;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
   box-sizing: border-box;
 }
-.board-step-bar.is-mini {
+.board-step-bar.crowded {
   gap: calc(2px * var(--ui-scale));
 }
 #sw-step-bar.fari-steps {
@@ -2413,141 +2429,78 @@ details.mesh-proto-details .mesh-proto-line {
 #sw-step-bar.fari-steps:empty {
   display: none;
 }
-#sw-step-bar .board-step-bar {
-  gap: var(--sp-1);
-  background: transparent;
-  border: 0;
-  border-radius: 0;
-  padding: 4px;
-  box-shadow: none;
-}
 #sw-step-bar.fari-steps .board-step-bar {
   grid-auto-flow: column;
   grid-auto-columns: minmax(24px, 1fr);
-  gap: var(--sp-1);
   overflow-x: auto;
+  overflow-y: hidden;
   overscroll-behavior-x: contain;
+  scrollbar-width: none;
 }
-#sw-step-bar.fari-steps .board-step-bar.style-hatch .board-step-seg.is-work::before {
-  animation: none;
+#sw-step-bar.is-sweeping, #sw-step-bar.is-sweeping .board-step-bar {
+  overflow: hidden;
 }
-#sw-step-bar.fari-steps .board-step-bar.style-hatch .board-step-seg.is-work::after {
-  content: none;
-}
-#sw-step-bar.fari-steps button:focus-visible {
-  outline: 2px solid var(--select-ring);
-  outline-offset: -2px;
-}
-#sw-step-bar.fari-steps [role="img"] {
-  cursor: default;
-}
-#sw-step-bar.fari-steps .board-step-bar.style-pulse .board-step-seg.is-work, #sw-step-bar.fari-steps .board-step-bar.style-charge .board-step-seg.is-work, #sw-step-bar.fari-steps .board-step-bar.style-equalizer .board-step-seg.is-work {
-  animation: ps-eq2 1.5s ease-in-out infinite;
-}
-#sw-step-bar.fari-steps .board-step-bar.style-charge .board-step-seg.is-work {
-  background: linear-gradient(90deg, var(--stripe-active) 0 35%, color-mix(in srgb, var(--stripe-active) 60%, var(--ink-fg)) 35% 68%, var(--ink-fg) 68% 76%, var(--stripe-active) 76%);
-  background-size: 200% 100%;
-  animation: ps-chg1 2s steps(1) infinite;
-}
-#sw-step-bar.fari-steps .board-step-bar.style-equalizer .board-step-seg.is-work {
-  background: repeating-linear-gradient(90deg, var(--stripe-active) 0 3px, color-mix(in srgb, var(--stripe-active) 60%, var(--ink-fg)) 3px 5px, transparent 5px 7px);
-  background-size: 14px 100%;
-}
-#sw-step-bar.fari-steps .board-step-bar.style-breakout .board-step-seg.is-work {
-  background: repeating-linear-gradient(-48deg, var(--stripe-active) 0 5px, color-mix(in srgb, var(--stripe-active) 62%, var(--surface-bg)) 5px 9px);
-  box-shadow: none;
-}
-#sw-step-bar.fari-steps .board-step-bar.style-studio .board-step-seg.is-work::after {
+.board-step-bar.is-sweeping::after, #sw-step-bar.fari-steps.is-sweeping .board-step-bar::after {
   content: "";
   position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--ink-fg) 70%, transparent), transparent);
-  animation: ps-hatch 1.25s linear infinite;
-}
-#sw-step-bar.fari-steps .board-step-bar:is(.style-pulse,.style-charge,.style-equalizer,.style-breakout,.style-studio,.style-hatch) .board-step-seg {
-  min-width: 0;
-}
-#sw-step-bar.fari-steps .board-step-bar .board-step-seg {
-  box-sizing: border-box;
-}
-#sw-step-bar .board-step-seg {
+  top: calc(5px * var(--ui-scale));
+  left: 0;
+  width: 21%;
+  height: calc(14px * var(--ui-scale));
+  z-index: 2;
   border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--stripe-ok) 18%, var(--ink-fg)), transparent);
+  filter: drop-shadow(0 0 6px color-mix(in srgb, var(--stripe-ok) 65%, var(--ink-fg)));
+  animation: ps-sweep 1.55s cubic-bezier(0.35, 0.05, 0.4, 1) 1 both;
+  pointer-events: none;
 }
-#sw-step-bar.fari-steps .board-step-seg.is-ok {
-  background: var(--stripe-ok);
-  box-shadow: none;
-}
-#sw-step-bar.fari-steps .board-step-seg.is-wait {
-  background: color-mix(in srgb, var(--ink-fg) 8%, var(--surface-muted));
-  box-shadow: none;
-}
-#sw-step-bar.fari-steps .board-step-bar:is(.style-pulse, .style-equalizer) .board-step-seg:is(.is-issue, .is-blocked) {
-  background: var(--stripe-warn);
-  box-shadow: none;
-}
-#sw-step-bar.fari-steps .board-step-bar:is(.style-pulse, .style-equalizer) .board-step-seg.is-failed {
-  background: var(--stripe-err);
-  box-shadow: none;
-}
-#sw-step-bar.fari-steps .board-step-bar.style-equalizer .board-step-seg.is-skipped {
-  background: color-mix(in srgb, var(--ink-muted) 56%, var(--surface-bg));
-}
-#sw-step-bar .board-step-seg.is-selected {
-  outline: 1px solid var(--select-ring);
-  outline-offset: 2px;
-}
-@media (prefers-reduced-motion: reduce) {
-  #sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work, #sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work::before, #sw-step-bar.fari-steps .board-step-bar .board-step-seg.is-work::after {
-    animation: none !important;
-  }
-}
-.board-step-bar:is([data-progress-style="studio"], .style-studio, [data-progress-style="breakout"], .style-breakout, [data-progress-style="equalizer"], .style-equalizer, [data-progress-style="hatch"], .style-hatch) {
-  background: color-mix(in srgb, var(--ink-fg) 5%, var(--surface-bg));
-  border: 1px solid color-mix(in srgb, var(--ink-fg) 12%, transparent);
-  border-radius: var(--radius-sm);
-  padding: calc(5px * var(--ui-scale)) calc(6px * var(--ui-scale));
-  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.24);
-}
-.board-step-bar.is-mini:is([data-progress-style="studio"], .style-studio, [data-progress-style="breakout"], .style-breakout, [data-progress-style="equalizer"], .style-equalizer, [data-progress-style="hatch"], .style-hatch) {
-  border-radius: calc(4px * var(--ui-scale));
+.board-step-bar.is-mini {
+  height: calc(12px * var(--ui-scale));
+  min-height: calc(12px * var(--ui-scale));
   padding: calc(2px * var(--ui-scale)) calc(3px * var(--ui-scale));
+  gap: calc(2px * var(--ui-scale));
+  border-radius: calc(4px * var(--ui-scale));
 }
-#sw-step-bar.board-step-bar, #sw-step-bar.fari-steps .board-step-bar {
-  height: 3px;
-  min-height: 3px;
-  padding: 0;
+.board-step-bar.is-mini.crowded {
   gap: 1px;
-  border: none;
-  border-radius: 0;
-  box-shadow: none;
-  overflow-y: hidden;
-  background: color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg));
 }
-#sw-step-bar .board-step-seg {
-  height: 3px;
-  min-height: 3px;
-  border-radius: 0;
+.board-step-bar.is-mini.is-sweeping::after {
+  top: calc(2px * var(--ui-scale));
+  height: calc(8px * var(--ui-scale));
 }
 .board-step-seg {
-  min-height: 0;
-  height: calc(6px * var(--ui-scale));
-  width: 100%;
-  padding: 0;
-  border: none;
-  border-radius: calc(2px * var(--ui-scale));
-  cursor: pointer;
   position: relative;
-  overflow: hidden;
-  display: block;
-  background: color-mix(in srgb, var(--ink-fg) 9%, var(--surface-bg));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-width: 0;
+  min-height: 0;
+  width: 100%;
+  height: calc(14px * var(--ui-scale));
+  padding: 0;
+  border: 0;
+  border-radius: calc(3px * var(--ui-scale));
+  background: transparent;
+  color: color-mix(in srgb, var(--waiting-hue) 58%, var(--surface-muted));
+  cursor: pointer;
+  box-sizing: border-box;
   transition: opacity 120ms ease;
 }
+.board-step-seg > * {
+  pointer-events: none;
+  flex-shrink: 0;
+}
 .board-step-bar.is-mini .board-step-seg {
-  min-height: 0;
-  height: calc(4px * var(--ui-scale));
-  border-radius: 1.5px;
+  height: calc(8px * var(--ui-scale));
+  border-radius: calc(2px * var(--ui-scale));
   cursor: inherit;
+}
+#sw-step-bar button:focus-visible {
+  outline: 2px solid var(--select-ring);
+  outline-offset: 1px;
+}
+#sw-step-bar [role="img"] {
+  cursor: default;
 }
 .board-step-seg:hover {
   opacity: 0.88;
@@ -2556,311 +2509,313 @@ details.mesh-proto-details .mesh-proto-line {
   outline: 2px solid var(--select-ring);
   outline-offset: 1px;
 }
-.board-step-bar:is([data-progress-style="studio"], .style-studio, [data-progress-style="breakout"], .style-breakout, [data-progress-style="hatch"], .style-hatch) .board-step-seg.is-ok {
-  background: var(--stripe-ok);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 32%, transparent), 0 0 5px color-mix(in srgb, var(--stripe-ok) 40%, transparent);
+.board-step-seg.is-ok {
+  color: var(--stripe-ok);
 }
-.board-step-bar:is([data-progress-style="breakout"], .style-breakout) .board-step-seg.is-work {
-  background: color-mix(in srgb, var(--stripe-active) 84%, var(--surface-bg));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 30%, transparent), 0 0 8px color-mix(in srgb, var(--stripe-active) 48%, transparent);
+.board-step-seg.is-work {
+  color: var(--stripe-active);
 }
-.board-step-bar:is([data-progress-style="studio"], .style-studio, [data-progress-style="hatch"], .style-hatch) .board-step-seg.is-work {
-  background: color-mix(in srgb, var(--stripe-active) 44%, var(--surface-bg));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 28%, transparent), 0 0 8px color-mix(in srgb, var(--stripe-active) 50%, transparent);
+.board-step-seg:is(.is-recover, .is-recovering) {
+  color: var(--recover-hue);
 }
-.board-step-bar:is([data-progress-style="studio"], .style-studio, [data-progress-style="hatch"], .style-hatch) .board-step-seg.is-work::before {
+.board-step-seg.is-review {
+  color: var(--review-hue);
+}
+.board-step-seg:is(.is-input, .is-needs_input) {
+  color: var(--input-hue);
+}
+.board-step-seg:is(.is-hold, .is-waiting_hold) {
+  color: var(--hold-hue);
+}
+.board-step-seg:is(.is-issue, .is-blocked) {
+  color: var(--stripe-warn);
+}
+.board-step-seg.is-failed {
+  color: var(--stripe-err);
+}
+.board-step-seg:is(.is-skipped, .is-cancelled, .is-superseded) {
+  color: color-mix(in srgb, var(--ink-muted) 72%, var(--surface-bg));
+}
+.board-step-bar:is([data-progress-style="breakout"], .style-breakout) .board-step-seg {
+  height: calc(9px * var(--ui-scale));
+  border-radius: calc(3px * var(--ui-scale));
+  background: currentColor;
+  box-shadow: 0 0 8px color-mix(in srgb, currentColor 33%, transparent), inset 0 1px color-mix(in srgb, var(--ink-fg) 28%, transparent);
+}
+.board-step-bar:is([data-progress-style="breakout"], .style-breakout) .board-step-seg.is-wait {
+  box-shadow: none;
+}
+.board-step-bar.is-mini:is([data-progress-style="breakout"], .style-breakout) .board-step-seg {
+  height: calc(5px * var(--ui-scale));
+  border-radius: calc(2px * var(--ui-scale));
+}
+.board-step-bar:is([data-progress-style="breakout"], .style-breakout) .board-step-seg:is(.is-work, .is-recover, .is-recovering) {
+  height: calc(14px * var(--ui-scale));
+  border-radius: calc(3px * var(--ui-scale));
+  background: linear-gradient(180deg, color-mix(in srgb, currentColor 10%, var(--surface-bg)), color-mix(in srgb, currentColor 18%, var(--surface-card)));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 42%, var(--surface-bg));
+  border-left: calc(3px * var(--ui-scale)) solid currentColor;
+  border-right: calc(3px * var(--ui-scale)) solid currentColor;
+  overflow: visible;
+}
+.board-step-bar.is-mini:is([data-progress-style="breakout"], .style-breakout) .board-step-seg:is(.is-work, .is-recover, .is-recovering) {
+  height: calc(8px * var(--ui-scale));
+  border-left-width: calc(2px * var(--ui-scale));
+  border-right-width: calc(2px * var(--ui-scale));
+}
+.board-step-bar.crowded:is([data-progress-style="breakout"], .style-breakout) .board-step-seg:is(.is-work, .is-recover, .is-recovering) {
+  border-left-width: 0;
+  border-right-width: 0;
+}
+.board-step-bar:is([data-progress-style="breakout"], .style-breakout) .board-step-seg:is(.is-work, .is-recover, .is-recovering)::before {
   content: "";
   position: absolute;
-  inset: 0 0 0 -16px;
+  inset: 44% 8%;
+  background: repeating-linear-gradient(90deg, currentColor 0 2px, transparent 2px 6px);
+  opacity: 0.62;
   pointer-events: none;
-  background-image: repeating-linear-gradient(-55deg, var(--stripe-active) 0px, var(--stripe-active) 4px, color-mix(in srgb, var(--stripe-active) 46%, var(--surface-bg)) 4px, color-mix(in srgb, var(--stripe-active) 46%, var(--surface-bg)) 8px);
-  background-size: 16px 16px;
-  animation: ps-hatch 1.25s linear infinite;
-}
-.board-step-bar:is([data-progress-style="breakout"], .style-breakout, [data-progress-style="hatch"], .style-hatch) .board-step-seg:is(.is-issue, .is-blocked) {
-  background: var(--stripe-warn);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 28%, transparent);
-}
-.board-step-bar:is([data-progress-style="studio"], .style-studio) .board-step-seg:is(.is-issue, .is-blocked) {
-  border: 1px solid var(--stripe-warn);
-  background: repeating-linear-gradient(-45deg, color-mix(in srgb, var(--stripe-warn) 22%, transparent) 0 2.5px, var(--stripe-warn) 2.5px 4px);
-}
-.board-step-bar .board-step-seg.is-failed {
-  background: var(--stripe-err);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 26%, transparent), 0 0 5px color-mix(in srgb, var(--stripe-err) 42%, transparent);
-}
-.board-step-bar:not([data-progress-style="equalizer"]):not(.style-equalizer) .board-step-seg.is-skipped {
-  border: none;
-  background: color-mix(in srgb, var(--ink-muted) 56%, var(--surface-bg));
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 18%, transparent);
 }
 .ps-ball {
-  --ps-ball-w: calc(7px * var(--ui-scale));
+  display: block;
   position: absolute;
-  top: 50%;
-  left: 4%;
-  right: calc(4% + var(--ps-ball-w));
-  min-width: 0;
-  height: calc(3.5px * var(--ui-scale));
-  min-height: 0;
+  left: 48%;
+  width: auto;
+  max-width: 100%;
+  height: 82%;
+  aspect-ratio: 1;
   z-index: 1;
-  pointer-events: none;
-  transform: translate3d(0, -50%, 0);
-  animation: ps-bounce 1.55s ease-in-out infinite;
+  border-radius: var(--radius-pill);
+  background: radial-gradient(circle at 40% 32%, var(--ink-fg) 0 25%, currentColor 67%);
+  box-shadow: 0 0 5px var(--ink-fg), 0 0 10px currentColor;
+  animation: ps-rally 1.38s linear var(--ps-phase) infinite alternate;
 }
-.ps-ball::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: var(--ps-ball-w);
-  height: 100%;
-  border-radius: 999px;
-  background: var(--ink-fg);
-  box-shadow: 0 0 6px var(--ink-fg), 0 0 10px var(--stripe-active);
-}
-.board-step-bar.is-mini .ps-ball {
-  --ps-ball-w: calc(4.5px * var(--ui-scale));
-  height: calc(2.5px * var(--ui-scale));
-}
-.board-step-bar:is([data-progress-style="pulse"], .style-pulse) .board-step-seg {
-  min-height: 0;
-  height: calc(7px * var(--ui-scale));
-  border: 1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent);
-}
-.board-step-bar.is-mini:is([data-progress-style="pulse"], .style-pulse) .board-step-seg {
-  height: calc(5px * var(--ui-scale));
-}
-.board-step-bar:is([data-progress-style="pulse"], .style-pulse) .board-step-seg.is-ok {
-  border: none;
-  background: var(--stripe-ok);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 30%, transparent);
-}
-.board-step-bar:is([data-progress-style="pulse"], .style-pulse) .board-step-seg.is-work {
-  border-color: var(--stripe-active);
-  background: color-mix(in srgb, var(--stripe-active) 22%, var(--surface-bg));
-  box-shadow: 0 0 6px color-mix(in srgb, var(--stripe-active) 38%, transparent);
-}
-.board-step-bar:is([data-progress-style="pulse"], .style-pulse) .board-step-seg:is(.is-issue, .is-blocked, .is-failed) {
-  border: none;
-  background: transparent;
-  display: flex;
-  align-items: center;
-  gap: 2px;
-  overflow: visible;
-}
-.ps-pip {
-  flex: 1;
-  min-height: 0;
-  height: 5px;
-  border-radius: 1.5px;
-  background: var(--stripe-warn);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 28%, transparent);
-}
-.board-step-bar.is-mini .ps-pip {
-  height: 3px;
-}
-.board-step-seg.is-failed .ps-pip {
-  background: var(--stripe-err);
-}
-.ps-orb {
-  --ps-orb-w: calc(5px * var(--ui-scale));
-  position: absolute;
-  top: 50%;
-  left: 2px;
-  right: calc(2px + var(--ps-orb-w));
-  min-width: 0;
-  height: var(--ps-orb-w);
-  min-height: 0;
-  z-index: 1;
-  pointer-events: none;
-  transform: translate3d(0, -50%, 0);
-  animation: ps-orb-bounce 1.45s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
-}
-.ps-orb::after {
-  content: "";
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: var(--ps-orb-w);
-  height: 100%;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--stripe-active) 72%, var(--ink-fg));
-  box-shadow: 0 0 7px var(--stripe-active), 0 0 3px var(--ink-fg);
-}
-.board-step-bar.is-mini .ps-orb {
-  --ps-orb-w: calc(3.5px * var(--ui-scale));
-}
-.board-step-bar:is([data-progress-style="equalizer"], .style-equalizer) .board-step-seg {
-  min-height: 0;
-  height: calc(13px * var(--ui-scale));
-  background: transparent;
-  box-shadow: none;
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
-  gap: calc(2px * var(--ui-scale));
-  overflow: visible;
-}
-.board-step-bar.is-mini:is([data-progress-style="equalizer"], .style-equalizer) .board-step-seg {
-  height: calc(9px * var(--ui-scale));
-  gap: 1.5px;
-}
-.ps-eq-p1, .ps-eq-p2, .ps-eq-p3 {
+.board-step-bar:is([data-progress-style="studio"], .style-studio) .ps-wave {
   display: block;
   width: 100%;
-  min-height: 0;
-  height: calc(3px * var(--ui-scale));
-  border-radius: 1px;
-  background: color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg));
+  height: calc(10px * var(--ui-scale));
+  border-radius: var(--radius-pill);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--ink-fg) 56%, transparent), currentColor 48%, color-mix(in srgb, currentColor 65%, var(--surface-bg)));
+  box-shadow: 0 0 10px color-mix(in srgb, currentColor 34%, transparent);
 }
-.board-step-bar.is-mini :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3) {
-  height: calc(2px * var(--ui-scale));
-}
-.board-step-seg.is-ok :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3) {
-  background: var(--stripe-ok);
-}
-.board-step-seg.is-ok .ps-eq-p3 {
-  box-shadow: 0 0 4px color-mix(in srgb, var(--stripe-ok) 55%, transparent);
-}
-.board-step-seg:is(.is-issue, .is-blocked) :is(.ps-eq-p1, .ps-eq-p2) {
-  background: var(--stripe-warn);
-}
-.board-step-seg.is-failed :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3) {
-  background: var(--stripe-err);
-}
-.board-step-seg.is-failed .ps-eq-p3 {
-  box-shadow: 0 0 4px color-mix(in srgb, var(--stripe-err) 48%, transparent);
-}
-.board-step-seg.is-skipped :is(.ps-eq-p1, .ps-eq-p2, .ps-eq-p3) {
-  background: color-mix(in srgb, var(--ink-muted) 62%, var(--surface-bg));
-}
-.board-step-seg.is-work .ps-eq-p1 {
-  background: var(--stripe-active);
-}
-.board-step-seg.is-work .ps-eq-p2 {
-  background: color-mix(in srgb, var(--stripe-active) 80%, var(--ink-fg));
-  animation: ps-eq2 1.5s ease-in-out infinite;
-}
-.board-step-seg.is-work .ps-eq-p3 {
-  background: color-mix(in srgb, var(--stripe-active) 56%, var(--ink-fg));
-  box-shadow: 0 0 5px var(--stripe-active);
-  animation: ps-eq3 1.5s ease-in-out infinite;
-}
-.board-step-bar:is([data-progress-style="charge"], .style-charge) .board-step-seg {
-  min-height: 0;
-  height: calc(7px * var(--ui-scale));
-  border: 1px solid color-mix(in srgb, var(--ink-fg) 16%, transparent);
-}
-.board-step-bar.is-mini:is([data-progress-style="charge"], .style-charge) .board-step-seg {
+.board-step-bar.is-mini:is([data-progress-style="studio"], .style-studio) .ps-wave {
   height: calc(5px * var(--ui-scale));
 }
-.board-step-bar:is([data-progress-style="charge"], .style-charge) .board-step-seg.is-ok {
-  border: none;
-  background: var(--stripe-ok);
-  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 30%, transparent);
+.board-step-bar:is([data-progress-style="studio"], .style-studio) .board-step-seg.is-wait .ps-wave {
+  box-shadow: none;
 }
-.board-step-bar:is([data-progress-style="charge"], .style-charge) .board-step-seg.is-work {
-  border-color: var(--stripe-active);
-  padding: 1px;
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 1.5px;
+.board-step-bar:is([data-progress-style="studio"], .style-studio) .board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-wave {
+  height: calc(14px * var(--ui-scale));
+  background: linear-gradient(100deg, currentColor 0%, var(--accent-primary) 10%, var(--recover-hue) 20%, var(--ink-fg) 24%, var(--stripe-sealed) 31%, currentColor 42%, currentColor 50%, var(--accent-primary) 60%, var(--recover-hue) 70%, var(--ink-fg) 74%, var(--stripe-sealed) 81%, currentColor 92%, currentColor 100%);
+  background-size: 200% 100%;
+  box-shadow: 0 0 11px color-mix(in srgb, currentColor 56%, transparent), inset 0 1px color-mix(in srgb, var(--ink-fg) 76%, transparent);
+  animation: ps-pan 2.4s linear var(--ps-phase) infinite;
 }
-.ps-chg-1, .ps-chg-2, .ps-chg-3 {
+.board-step-bar.is-mini:is([data-progress-style="studio"], .style-studio) .board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-wave {
+  height: calc(8px * var(--ui-scale));
+}
+.board-step-bar:is([data-progress-style="studio"], .style-studio) .board-step-seg:is(.is-recover, .is-recovering) .ps-wave {
+  background-image: linear-gradient(95deg, currentColor, color-mix(in srgb, var(--stripe-ok) 30%, var(--ink-fg)) 18%, var(--accent-primary) 33%, currentColor 50%, color-mix(in srgb, var(--stripe-ok) 30%, var(--ink-fg)) 68%, var(--accent-primary) 83%, currentColor 100%);
+}
+.board-step-bar:is([data-progress-style="pulse"], .style-pulse) .ps-heartbeat {
   display: block;
-  min-height: 0;
+  width: 100%;
+  height: 95%;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2.4;
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 3px currentColor);
+}
+.board-step-bar.is-mini:is([data-progress-style="pulse"], .style-pulse) .ps-heartbeat {
+  stroke-width: 1.7;
+}
+.board-step-bar:is([data-progress-style="pulse"], .style-pulse) .board-step-seg:not(.is-work, .is-recover, .is-recovering) .ps-heartbeat {
+  height: 28%;
+  filter: none;
+  stroke-width: 2.1;
+}
+.board-step-bar.is-mini:is([data-progress-style="pulse"], .style-pulse) .board-step-seg:not(.is-work, .is-recover, .is-recovering) .ps-heartbeat {
+  height: 36%;
+  stroke-width: 1.5;
+}
+.board-step-bar:is([data-progress-style="pulse"], .style-pulse) .board-step-seg.is-wait .ps-heartbeat {
+  stroke-dasharray: 3 3;
+}
+.board-step-bar:is([data-progress-style="pulse"], .style-pulse) .board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-heartbeat {
+  transform-origin: center;
+  animation: ps-beat 1.85s ease-out var(--ps-phase) infinite;
+}
+.board-step-bar:is([data-progress-style="equalizer"], .style-equalizer), .board-step-bar:is([data-progress-style="equalizer"], .style-equalizer) .board-step-seg {
+  background: transparent;
+  box-shadow: none;
+  border: 0;
+}
+.board-step-bar:is([data-progress-style="equalizer"], .style-equalizer) .board-step-seg {
+  align-items: flex-end;
+  gap: clamp(1px, 0.16vw, 3px);
+  overflow: hidden;
+}
+.board-step-bar:is(.crowded, .is-mini):is([data-progress-style="equalizer"], .style-equalizer) .board-step-seg {
+  gap: 1px;
+}
+.ps-eq-bar {
+  flex: 1;
+  min-width: 0;
+  height: calc(100% * var(--ps-high));
+  border-radius: 1.5px 1.5px 0 0;
+  background: currentColor;
+}
+.board-step-seg:not(.is-work, .is-recover, .is-recovering) .ps-eq-bar {
+  opacity: 0.92;
+}
+.board-step-seg.is-wait .ps-eq-bar {
+  height: max(2px, 14%);
+}
+.board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-eq-bar {
+  transform-origin: center bottom;
+  background: linear-gradient(to top, currentColor 0 36%, var(--accent-primary) 68%, var(--recover-hue) 90%, var(--ink-fg) 92%);
+  animation: ps-level var(--ps-period) ease-in-out var(--ps-offset) infinite alternate;
+}
+.board-step-seg:is(.is-recover, .is-recovering) .ps-eq-bar {
+  background: linear-gradient(to top, var(--superseded-hue), currentColor 50%, color-mix(in srgb, var(--stripe-ok) 45%, var(--ink-fg)));
+}
+.board-step-bar:is([data-progress-style="hatch"], .style-hatch) .board-step-seg {
+  overflow: hidden;
+  border-radius: calc(2px * var(--ui-scale));
+  height: calc(10px * var(--ui-scale));
+  transform: skew(-12deg);
+}
+.board-step-bar.is-mini:is([data-progress-style="hatch"], .style-hatch) .board-step-seg {
+  height: calc(6px * var(--ui-scale));
+}
+.board-step-bar:is([data-progress-style="hatch"], .style-hatch) .board-step-seg:is(.is-work, .is-recover, .is-recovering) {
+  height: calc(14px * var(--ui-scale));
+}
+.board-step-bar.is-mini:is([data-progress-style="hatch"], .style-hatch) .board-step-seg:is(.is-work, .is-recover, .is-recovering) {
+  height: calc(8px * var(--ui-scale));
+}
+.ps-stripes {
+  display: block;
+  width: 100%;
   height: 100%;
+  background: repeating-linear-gradient(105deg, currentColor 0 5.66px, transparent 5.66px 7.72px);
+}
+.board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-stripes {
+  background: repeating-linear-gradient(120deg, currentColor 0px 6.93px, var(--ink-fg) 6.93px 8.66px, transparent 8.66px 13.856px);
+  animation: ps-chevron 0.88s linear var(--ps-phase) infinite;
+}
+.board-step-bar:is([data-progress-style="charge"], .style-charge) .board-step-seg {
+  height: calc(13px * var(--ui-scale));
+  padding: calc(2px * var(--ui-scale));
+  gap: calc(2px * var(--ui-scale));
+  border: 1px solid color-mix(in srgb, currentColor 75%, var(--surface-bg));
+  border-radius: calc(4px * var(--ui-scale));
+}
+.board-step-bar.is-mini:is([data-progress-style="charge"], .style-charge) .board-step-seg {
+  height: calc(8px * var(--ui-scale));
+  padding: 1px;
+  gap: 1px;
+  border-radius: calc(2px * var(--ui-scale));
+}
+.board-step-bar.crowded:is([data-progress-style="charge"], .style-charge) .board-step-seg {
+  padding: 0;
+  gap: 1px;
+  border-width: 0;
+}
+.ps-cell {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  background: currentColor;
   border-radius: 1px;
+  box-shadow: 0 0 4px color-mix(in srgb, currentColor 48%, transparent);
+  opacity: var(--ps-lit);
 }
-.ps-chg-1 {
-  background: var(--stripe-active);
-  animation: ps-chg1 2s steps(1) infinite;
+.board-step-seg.is-wait .ps-cell {
+  opacity: 0.38;
+  box-shadow: none;
 }
-.ps-chg-2 {
-  background: color-mix(in srgb, var(--stripe-active) 64%, var(--ink-fg));
-  animation: ps-chg2 2s steps(1) infinite;
+.board-step-seg:is(.is-work, .is-recover, .is-recovering) .ps-cell {
+  background: linear-gradient(to top, currentColor, color-mix(in srgb, currentColor 72%, var(--ink-fg)));
+  animation: ps-latch 2.1s steps(1, end) var(--ps-delay) infinite;
 }
-.ps-chg-3 {
-  background: var(--ink-fg);
-  animation: ps-chg3 2s steps(1) infinite;
-}
-.board-step-bar:is([data-progress-style="charge"], .style-charge) .board-step-seg:is(.is-issue, .is-blocked) {
-  border-color: var(--stripe-warn);
-  background: repeating-linear-gradient(-45deg, transparent 0 2px, color-mix(in srgb, var(--stripe-warn) 70%, transparent) 2px 3.5px);
-}
-.board-step-bar:is([data-progress-style="charge"], .style-charge) .board-step-seg.is-failed {
-  border-color: var(--stripe-err);
-  background: var(--stripe-err);
-}
-@keyframes ps-bounce {
-  0%, 100% {
-    transform: translate3d(0, -50%, 0);
+@keyframes ps-rally {
+  0% {
+    left: 0%;
+    transform: translateX(0) scale(1.22, .85);
   }
-  50% {
-    transform: translate3d(100%, -50%, 0);
+  6% {
+    left: 6%;
+    transform: translateX(-6%) scale(1);
   }
-}
-@keyframes ps-orb-bounce {
-  0%, 100% {
-    transform: translate3d(0, -50%, 0);
+  94% {
+    left: 94%;
+    transform: translateX(-94%) scale(1);
   }
-  50% {
-    transform: translate3d(100%, -50%, 0);
+  100% {
+    left: 100%;
+    transform: translateX(-100%) scale(1.22, .85);
   }
 }
-@keyframes ps-hatch {
+@keyframes ps-pan {
   from {
-    transform: translate3d(0, 0, 0);
+    background-position: 0% 50%;
   }
   to {
-    transform: translate3d(16px, 0, 0);
+    background-position: 100% 50%;
   }
 }
-@keyframes ps-eq2 {
-  0%, 100% {
-    opacity: 0.2;
+@keyframes ps-beat {
+  0%, 48%, 100% {
+    transform: scaleY(0.48);
+    opacity: 0.66;
   }
-  35%, 75% {
+  10%, 31% {
+    transform: scaleY(1);
     opacity: 1;
+  }
+  20% {
+    transform: scaleY(0.62);
+    opacity: 0.80;
   }
 }
-@keyframes ps-eq3 {
-  0%, 30%, 100% {
-    opacity: 0.14;
+@keyframes ps-level {
+  0% {
+    transform: scaleY(0.23);
   }
-  55%, 75% {
-    opacity: 1;
+  38% {
+    transform: scaleY(0.92);
   }
-}
-@keyframes ps-chg1 {
-  0%, 15% {
-    opacity: 0.25;
-  }
-  25%, 100% {
-    opacity: 1;
-  }
-}
-@keyframes ps-chg2 {
-  0%, 40% {
-    opacity: 0.2;
-  }
-  55%, 95% {
-    opacity: 1;
+  64% {
+    transform: scaleY(0.46);
   }
   100% {
-    opacity: 0.2;
+    transform: scaleY(1);
   }
 }
-@keyframes ps-chg3 {
-  0%, 68% {
-    opacity: 0.15;
+@keyframes ps-chevron {
+  from {
+    background-position: 0 0;
   }
-  82%, 95% {
+  to {
+    background-position: 32px 0;
+  }
+}
+@keyframes ps-latch {
+  0%, 34% {
+    opacity: 0.16;
+  }
+  35%, 100% {
     opacity: 1;
   }
-  100% {
-    opacity: 0.15;
+}
+@keyframes ps-sweep {
+  from {
+    transform: translateX(-120%);
+  }
+  to {
+    transform: translateX(510%);
   }
 }
 .board-surface > .subtab-panel {
@@ -5099,15 +5054,12 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
 .board-step-bar.is-paused, .board-step-bar.is-paused *, .board-step-bar.is-paused *::before, .board-step-bar.is-paused *::after {
   animation: none !important;
 }
-.board-step-bar.is-paused .ps-ball, .board-step-bar.is-paused .ps-orb {
+.board-step-bar.is-paused.is-sweeping::after, #sw-step-bar.is-paused.is-sweeping .board-step-bar::after {
   display: none !important;
 }
-.board-step-bar.is-paused .board-step-seg.is-work .ps-eq-p3 {
-  background: color-mix(in srgb, var(--ink-fg) 8%, var(--surface-bg));
-  box-shadow: none;
-}
-.board-step-bar.is-paused .board-step-seg.is-work .ps-chg-3 {
-  opacity: 0.2;
+.board-step-bar.is-paused .ps-ball {
+  left: 48%;
+  transform: translateX(-48%);
 }
 .board-step-bar.is-cancelled {
   filter: saturate(0.32) brightness(0.86);
@@ -6168,8 +6120,15 @@ html[data-plasma-boost="1"] .el-badge[data-model-tone]:not(.is-gyro) {
 dialog:not([open]) *, dialog:not([open]) *::before, dialog:not([open]) *::after, .hidden *, .hidden *::before, .hidden *::after, .subtab-panel:not(.active) *, .subtab-panel:not(.active) *::before, .subtab-panel:not(.active) *::after {
   animation: none !important;
 }
-html:is([data-ui-paused="1"], [data-host-occluded="1"]) :is( .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html:is([data-ui-paused="1"], [data-host-occluded="1"]) .board-step-seg.is-work::before {
+html:is([data-ui-paused="1"], [data-host-occluded="1"]) :is( .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-wave, .ps-heartbeat, .ps-eq-bar, .ps-stripes, .ps-cell ), html:is([data-ui-paused="1"], [data-host-occluded="1"]) .board-step-bar.is-sweeping::after, html:is([data-ui-paused="1"], [data-host-occluded="1"]) #sw-step-bar.is-sweeping .board-step-bar::after {
   animation: none !important;
+}
+html:is([data-ui-paused="1"], [data-host-occluded="1"]) :is(.board-step-bar.is-sweeping::after, #sw-step-bar.is-sweeping .board-step-bar::after) {
+  display: none !important;
+}
+html:is([data-ui-paused="1"], [data-host-occluded="1"]) .ps-ball {
+  left: 48%;
+  transform: translateX(-48%);
 }
 html:is([data-ui-paused="1"], [data-host-occluded="1"]) .glyph-spinner-arc {
   animation: none !important;
@@ -6186,8 +6145,15 @@ html:is([data-ui-paused="1"], [data-host-occluded="1"]) .g-node.state-echo .node
   animation: none !important;
   opacity: 0 !important;
 }
-html[data-low-power="1"] :is( .status-dot.ok, svg.glyph.is-spinning, .glyph-spinner-arc, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 ), html[data-low-power="1"] .board-step-seg.is-work::before {
+html[data-low-power="1"] :is( .status-dot.ok, svg.glyph.is-spinning, .glyph-spinner-arc, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-wave, .ps-heartbeat, .ps-eq-bar, .ps-stripes, .ps-cell ), html[data-low-power="1"] .board-step-bar.is-sweeping::after, html[data-low-power="1"] #sw-step-bar.is-sweeping .board-step-bar::after {
   animation: none !important;
+}
+html[data-low-power="1"] :is(.board-step-bar.is-sweeping::after, #sw-step-bar.is-sweeping .board-step-bar::after) {
+  display: none !important;
+}
+html[data-low-power="1"] .ps-ball {
+  left: 48%;
+  transform: translateX(-48%);
 }
 html[data-low-power="1"] .glyph-spinner-static {
   opacity: 1;
@@ -6200,10 +6166,10 @@ html[data-low-power="1"] .g-node.state-echo .node-echo {
   animation: none !important;
   opacity: 0 !important;
 }
-html[data-low-power="1"] :is( .node-model-pill, .dock-task-model-badge, .el-badge, .g-node .node-bg, .g-node .node-accent, .g-edge ), html[data-low-power="1"] .graph-bg-grid .seg-btn[class*="bg-tone-"]::before, html[data-low-power="1"][data-plasma-boost="1"] :is( .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone], .el-badge[data-model-tone], .g-node.is-dense .node-accent ) {
+html[data-low-power="1"] :is( .node-model-pill, .dock-task-model-badge, .el-badge, .g-node .node-bg, .g-node .node-accent, .g-edge, .ps-heartbeat ), html[data-low-power="1"] .graph-bg-grid .seg-btn[class*="bg-tone-"]::before, html[data-low-power="1"][data-plasma-boost="1"] :is( .node-model-pill[data-model-tone], .dock-task-model-badge[data-model-tone], .el-badge[data-model-tone], .g-node.is-dense .node-accent ) {
   filter: none !important;
 }
-html[data-low-power="1"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-pip, .ps-eq-p3, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power="1"] .graph-bg-grid .seg-btn[class*="bg-tone-"]::before, html[data-low-power="1"] .ps-ball::after, html[data-low-power="1"] .ps-orb::after {
+html[data-low-power="1"] :is( .status-dot.ok, .mesh-slot-pip.is-busy, .board-step-bar, .board-step-seg, .ps-ball, .ps-wave, .ps-cell, .el-badge, .graph-glass-pill, .popover, .inspector-surface, .toast, .modal-dialog ), html[data-low-power="1"] .graph-bg-grid .seg-btn[class*="bg-tone-"]::before {
   box-shadow: none !important;
 }
 html[data-low-power="1"] .prefs-slider::-webkit-slider-thumb {
@@ -6213,8 +6179,15 @@ html[data-low-power="1"] .prefs-slider::-moz-range-thumb {
   box-shadow: none !important;
 }
 @media (prefers-reduced-motion: reduce) {
-  .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-orb, .board-step-seg.is-work, .board-step-seg.is-work::before, .ps-eq-p2, .ps-eq-p3, .ps-chg-1, .ps-chg-2, .ps-chg-3 {
+  .status-dot.ok, svg.glyph.is-spinning, .dock-prog-ball, .dock-prog-seg, .dock-prog-eq-bar, .dock-prog-charge-fill, .dock-prog-sheen, .node-crown-spark, .node-crown-orb, .node-crown-charge, .node-crown-eq-tier, .node-meter-fill.is-indeterminate, .ws-arc-flow, .ps-ball, .ps-wave, .ps-heartbeat, .ps-eq-bar, .ps-stripes, .ps-cell, .board-step-bar.is-sweeping::after, #sw-step-bar.is-sweeping .board-step-bar::after {
     animation: none !important;
+  }
+  .board-step-bar.is-sweeping::after, #sw-step-bar.is-sweeping .board-step-bar::after {
+    display: none !important;
+  }
+  .ps-ball {
+    left: 48%;
+    transform: translateX(-48%);
   }
   .glyph-spinner-arc {
     animation: none !important;

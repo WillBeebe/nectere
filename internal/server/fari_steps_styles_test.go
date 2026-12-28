@@ -67,14 +67,209 @@ runPromise((async () => {
   C.fariSteps.configure({mode:'compare',steps_sha256:sha});
   await wait(() => C.fariSteps.status().comparisons > 0);
   assert(C.fariSteps.status().mismatches > 0, 'comparison detects wrong theme');
-  C.fariSteps.configure({mode:'steps',steps_sha256:'00'.repeat(32)});
-  await wait(() => C.fariSteps.status().failed);
-  assert(!C.fariSteps.mounted() && refreshes > 0, 'digest mismatch falls back');
-  C.fariSteps.configure(null);
-  body = JSON.stringify({...plan,abi:'incompatible'});
-  C.fariSteps.configure({mode:'steps',steps_sha256:sha});
-  await wait(() => C.fariSteps.status().failed);
-  assert(!C.fariSteps.mounted(), 'incompatible ABI falls back');
+	C.fariSteps.configure({mode:'steps',steps_sha256:'00'.repeat(32)});
+	await wait(() => C.fariSteps.status().failed);
+	assert(!C.fariSteps.mounted() && refreshes > 0, 'digest mismatch falls back');
+	C.fariSteps.configure(null);
+	body = JSON.stringify({...plan,abi:'incompatible'});
+	C.fariSteps.configure({mode:'steps',steps_sha256:sha});
+	await wait(() => C.fariSteps.status().failed);
+	assert(!C.fariSteps.mounted(), 'incompatible ABI falls back');
+	C.fariSteps.configure(null);
+})());`)
+}
+
+func TestFariTaskSteps_DecoratorMutationObserverAndSweep_JSRuntime(t *testing.T) {
+	runJSHarness(t, t.Name(), append(appJSFamilyModules("format", "api", "ui", "swarm"), "assets/js/03_fari_surface.js", "assets/js/05_task_steps.js"), true, fariSurfaceDOMHarness+`
+const lsStore = new Map();
+globalThis.localStorage = { getItem: k => (lsStore.has(k) ? lsStore.get(k) : null), setItem: (k, v) => lsStore.set(k, String(v)), removeItem: k => lsStore.delete(k) };
+const __observers = [];
+globalThis.MutationObserver = class {
+  constructor(cb) { this.cb = cb; this.target = null; this.disconnected = false; __observers.push(this); }
+  observe(target) { this.target = target; this.disconnected = false; }
+  disconnect() { this.disconnected = true; this.target = null; }
+  takeRecords() { return []; }
+};
+const fireMutations = () => {
+  for (const o of __observers) {
+    if (!o.disconnected && o.target) o.cb([{ target: o.target }]);
+  }
+};
+const attachDOMMethods = (el) => {
+  const props = new Map();
+  el.style = {
+    setProperty: (k, v) => props.set(k, String(v)),
+    getPropertyValue: (k) => props.get(k) || '',
+    removeProperty: (k) => props.delete(k),
+  };
+  const origSetAttr = el.setAttribute;
+  el.setAttribute = (k, v) => {
+    origSetAttr(k, v);
+    if (k === 'class') el.className = String(v ?? '');
+  };
+  if (!el.childNodes) Object.defineProperty(el, 'childNodes', { configurable: true, get: () => el.children });
+  if (!el.removeEventListener) el.removeEventListener = (type, fn) => { el.listeners[type] = (el.listeners[type] || []).filter(f => f !== fn); };
+  if (!el.replaceChildren) el.replaceChildren = () => { while (el.firstChild) el.removeChild(el.firstChild); };
+  const origInsert = el.insertBefore;
+  el.insertBefore = (n, ref) => {
+    if (n && n.parentNode) n.parentNode.removeChild(n);
+    return origInsert(n, ref);
+  };
+  return el;
+};
+const origCreateEl = document.createElement;
+document.createElement = (tag) => attachDOMMethods(origCreateEl(tag));
+for (const [id, cls] of [
+  ['tab-swarm', 'tab-panel active'],
+  ['subtab-overview', 'subtab-panel active'],
+  ['swarm-hero-header', 'topic-header'],
+  ['sw-summary-text', 'summary-text'],
+  ['sw-step-bar', 'board-step-bar hidden'],
+  ['swarm-switcher-list', 'runs-list'],
+]) attachDOMMethods(makeScaleEl('div', id, cls));
+`, `
+const plan = `+tasksteps.PlanJSON()+`;
+runPromise((async () => {
+  const N = window.__nectere, C = N._swarmInternals;
+  N.graph = {
+    createGraphController: () => ({ update: () => {}, resize: () => {}, focusNode: () => {}, setSelectedKey: () => {}, getOrientation: () => 'TD' }),
+    computeTaskRecoveryLineage: () => ({ supersededBy: new Map(), bypassedBy: new Map() }),
+    extractTaskDeps: () => [],
+  };
+  Object.defineProperty(globalThis, 'crypto', {configurable:true,value:{subtle:{digest:async () => new Uint8Array(32).fill(0xcd).buffer}}});
+  globalThis.fetch = async () => ({ok:true,arrayBuffer:async () => new TextEncoder().encode(JSON.stringify(plan)).buffer});
+  const sha = 'cd'.repeat(32);
+  const wait = async pred => { for (let i=0; i<30 && !pred(); i++) await Promise.resolve(); assert(pred(), 'async plan load'); };
+
+  const swDone = {
+    swarm_id: 'sw-done-init', status: 'completed',
+    task_order: ['d1', 'd2'],
+    tasks: { d1: { name: 'd1', status: 'accepted' }, d2: { name: 'd2', status: 'accepted' } },
+    members: {}, accords: {}, attention: [],
+  };
+  N.state = { activeSwarm: swDone, swarms: [swDone], selectedSwarmId: swDone.swarm_id, selectedSwarmItem: null };
+  C.fariSteps.configure({ mode: 'steps', steps_sha256: sha });
+  await wait(() => C.fariSteps.mounted());
+  flush(); fireMutations();
+  const bar = byIdMap['sw-step-bar'];
+  assert(C.fariSteps.mounted(), 'fariSteps mounted');
+  assert(!bar.classList.contains('is-sweeping') && !bar.getAttribute('data-swept-swarm'), 'initial completed load never triggers sweep');
+
+  const swRun = {
+    swarm_id: 'sw-live-run', status: 'active',
+    task_order: ['t1', 't2', 't3'],
+    tasks: {
+      t1: { name: 't1', status: 'accepted', assignee: 'w1', generation: 1 },
+      t2: { name: 't2', status: 'active', assignee: 'w2', generation: 1 },
+      t3: { name: 't3', status: 'unclaimed', generation: 1 },
+    },
+    members: { w1: { name: 'w1', role: 'worker', state: 'waiting' }, w2: { name: 'w2', role: 'worker', state: 'working' } },
+    accords: {}, attention: [],
+  };
+  N.state.activeSwarm = swRun;
+  N.state.selectedSwarmId = swRun.swarm_id;
+  for (const [skin, wantCls] of [
+    ['breakout', '.ps-ball'],
+    ['studio', '.ps-wave'],
+    ['pulse', '.ps-heartbeat'],
+    ['equalizer', '.ps-eq-bar'],
+    ['hatch', '.ps-stripes'],
+    ['charge', '.ps-cell'],
+  ]) {
+    N.ui.setProgressStyle(skin, { persist: false });
+    N.swarm.renderBoardHeaderBar(swRun);
+    flush(); fireMutations();
+    const segs = bar.querySelectorAll('.board-step-seg');
+    assert(segs.length === 3, 'fari renders 3 segments for ' + skin);
+    assert(segs[1].querySelectorAll(wantCls).length > 0, skin + ' decorates running segment via MutationObserver');
+    assert(Array.from(segs).every(s => s.querySelectorAll('.board-step-seg').length === 0), skin + ' children never carry .board-step-seg');
+    if (skin === 'equalizer') {
+      assert(segs[1].querySelectorAll('.ps-eq-bar').length === 23, '3-task equalizer uses 23 columns');
+    }
+    if (skin === 'charge') {
+      assert(segs[1].querySelectorAll('.ps-cell').length === 9, '3-task charge caps at 9 cells');
+    }
+  }
+
+  // Idempotency: selecting segment does not replace decoration DOM nodes on unchanged style+tone
+  N.ui.setProgressStyle('breakout', { persist: false });
+  N.swarm.renderBoardHeaderBar(swRun);
+  flush(); fireMutations();
+  const runningSeg = bar.querySelectorAll('.board-step-seg')[1];
+  const origBall = runningSeg.children[0];
+  assert(origBall && origBall.classList.contains('ps-ball'), 'breakout ball present');
+  runningSeg.click();
+  flush(); fireMutations();
+  assert(bar.querySelectorAll('.board-step-seg')[1].children[0] === origBall, 'selecting segment keeps same decoration DOM node without restarting animation');
+
+  // Density: >24 adds .crowded and scales down columns/cells; 25 tasks uses cap=5, 49 uses cap=3
+  const bigTasks = {}, bigOrder = [];
+  for (let i = 1; i <= 25; i += 1) {
+    const nm = 'bt_' + i;
+    bigOrder.push(nm);
+    bigTasks[nm] = { name: nm, status: i === 1 ? 'active' : 'accepted', generation: 1 };
+  }
+  const swBig = { swarm_id: 'sw-big', status: 'active', task_order: bigOrder, tasks: bigTasks, members: {}, accords: {}, attention: [] };
+  N.state.activeSwarm = swBig;
+  N.ui.setProgressStyle('equalizer', { persist: false });
+  N.swarm.renderBoardHeaderBar(swBig);
+  flush(); fireMutations();
+  const fariInner = bar.querySelector('.board-step-bar');
+  assert(fariInner.classList.contains('crowded'), '>24 tasks adds .crowded on Fari board-step-bar');
+  assert(bar.querySelectorAll('.board-step-seg')[0].querySelectorAll('.ps-eq-bar').length === 5, '25-task Fari equalizer uses 5 bars');
+
+  // Live active -> complete transition fires one-shot sweep on Fari header, never replays on redraw/pref change
+  N.ui.setProgressStyle('studio', { persist: false });
+  N.state.activeSwarm = swRun;
+  N.swarm.renderBoardHeaderBar(swRun);
+  flush(); fireMutations();
+  assert(!bar.classList.contains('is-sweeping'), 'active swarm does not sweep');
+  swRun.tasks.t2.status = 'accepted';
+  swRun.tasks.t3.status = 'accepted';
+  swRun.status = 'completed';
+  N.swarm.renderBoardHeaderBar(swRun);
+  flush(); fireMutations();
+  assert(bar.classList.contains('is-sweeping') && bar.getAttribute('data-swept-swarm') === 'sw-live-run', 'live active->complete sweeps once');
+  bar.classList.remove('is-sweeping');
+  N.ui.setProgressStyle('hatch', { persist: false });
+  N.swarm.renderBoardHeaderBar(swRun);
+  flush(); fireMutations();
+  assert(!bar.classList.contains('is-sweeping'), 'pref change after sweep never replays');
+
+  // Paused honors no-sweep on active -> complete
+  const docEl = { attrs: { 'data-ui-paused': '1' }, getAttribute(k) { return this.attrs[k] || null; } };
+  globalThis.document.documentElement = docEl;
+  const swPaused = {
+    swarm_id: 'sw-paused-fin', status: 'active',
+    task_order: ['p1'], tasks: { p1: { name: 'p1', status: 'active', generation: 1 } },
+    members: {}, accords: {}, attention: [],
+  };
+  N.state.activeSwarm = swPaused;
+  N.swarm.renderBoardHeaderBar(swPaused);
+  flush(); fireMutations();
+  swPaused.tasks.p1.status = 'accepted';
+  swPaused.status = 'completed';
+  N.swarm.renderBoardHeaderBar(swPaused);
+  flush(); fireMutations();
+  assert(!bar.classList.contains('is-sweeping'), 'paused UI suppresses completion sweep');
+  delete docEl.attrs['data-ui-paused'];
+
+  // Reduced motion honors no-sweep on active -> complete
+  globalThis.matchMedia = () => ({ matches: true });
+  const swRM = {
+    swarm_id: 'sw-rm-fin', status: 'active',
+    task_order: ['r1'], tasks: { r1: { name: 'r1', status: 'active', generation: 1 } },
+    members: {}, accords: {}, attention: [],
+  };
+  N.state.activeSwarm = swRM;
+  N.swarm.renderBoardHeaderBar(swRM);
+  flush(); fireMutations();
+  swRM.tasks.r1.status = 'accepted';
+  swRM.status = 'completed';
+  N.swarm.renderBoardHeaderBar(swRM);
+  flush(); fireMutations();
+  assert(!bar.classList.contains('is-sweeping'), 'prefers-reduced-motion suppresses completion sweep');
+
   C.fariSteps.configure(null);
 })());`)
 }
