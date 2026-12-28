@@ -77,21 +77,22 @@ func normalizeWakePageLimits(in eventumReviewPageLimits) eventumReviewPageLimits
 }
 
 type eventumReviewWakeOptions struct {
-	WakePort     trigger.WakePort // optional pre-opened WakePort for shared tests
-	WakeDBPath   string
-	HostDBPath   string
-	ShadowDBPath string
-	Namespace    string
-	Tenant       string
-	Application  string
-	FactSource   string
-	WriterID     string
-	PageLimits   eventumReviewPageLimits
-	CrashHook    func(ctx context.Context, point eventumReviewCrashPoint, detail string) error
-	IngressPort  trigger.WakePort // optional wrapper for ambiguous RecordChange tests
-	EnableShadow bool             // when Mode == shadow or explicitly paired with legacy
-	AutoHandoff  bool             // for eventum_scheduler mode: hand off from legacy on startup
-	DisableProbe bool             // override disabling ProbeHook on consumer
+	WakePort      trigger.WakePort // optional pre-opened WakePort for shared tests
+	WakeDBPath    string
+	HostDBPath    string
+	ShadowDBPath  string
+	Namespace     string
+	Tenant        string
+	Application   string
+	FactSource    string
+	WriterID      string
+	LegacyOwnerID string // optional legacy owner identity for restart binding (defaults to legacyEventumSchedulerOwner)
+	PageLimits    eventumReviewPageLimits
+	CrashHook     func(ctx context.Context, point eventumReviewCrashPoint, detail string) error
+	IngressPort   trigger.WakePort // optional wrapper for ambiguous RecordChange tests
+	EnableShadow  bool             // when Mode == shadow or explicitly paired with legacy
+	AutoHandoff   bool             // for eventum_scheduler mode: hand off from legacy on startup
+	DisableProbe  bool             // override disabling ProbeHook on consumer
 }
 
 type eventumReviewMetrics struct {
@@ -333,77 +334,6 @@ func (e *eventumReviewWakeExecutor) Verify(_ context.Context, expected contract.
 	}, nil
 }
 
-// boundedReviewPort constrains ObserveReviews/SnapshotReviews strictly to a max source sequence
-// so Eventum WakePort page boundaries cannot fast-forward ahead of (since_seq, through_seq].
-type boundedReviewPort struct {
-	inner      evnectere.ReviewPort
-	maxSeq     uint64
-	enforceCap bool
-	metrics    *eventumReviewMetrics
-}
-
-func (b *boundedReviewPort) ReviewCapabilities(ctx context.Context) (evnectere.ReviewPortCapabilities, error) {
-	return b.inner.ReviewCapabilities(ctx)
-}
-
-func (b *boundedReviewPort) ObserveReviews(ctx context.Context, scope evnectere.ReviewScope, afterCursor evnectere.ReviewCursor) (evnectere.ObserveReviewsResponse, error) {
-	if b.metrics != nil {
-		b.metrics.ReviewPortObserveCalls.Add(1)
-	}
-	resp, err := b.inner.ObserveReviews(ctx, scope, afterCursor)
-	if err != nil {
-		return evnectere.ObserveReviewsResponse{}, err
-	}
-	if !b.enforceCap && b.maxSeq == 0 {
-		return resp, nil
-	}
-	filtered := make([]evnectere.ReviewEvent, 0, len(resp.Events))
-	var maxObserved uint64
-	if afterSeq, pErr := evnectere.ParseReviewCursorSeq(afterCursor); pErr == nil {
-		maxObserved = afterSeq
-	}
-	trimmed := false
-	for _, ev := range resp.Events {
-		if ev.Seq > b.maxSeq {
-			trimmed = true
-			continue
-		}
-		filtered = append(filtered, ev)
-		if ev.Seq > maxObserved {
-			maxObserved = ev.Seq
-		}
-	}
-	resp.Events = filtered
-	if resp.HighWaterSeq > b.maxSeq || trimmed {
-		high := min(resp.HighWaterSeq, b.maxSeq)
-		if maxObserved > high && maxObserved <= b.maxSeq {
-			high = maxObserved
-		}
-		resp.HighWaterSeq = high
-		resp.HighWaterCursor = evnectere.FormatReviewCursorSeq(high)
-		resp.Truncated = false
-	}
-	return resp, nil
-}
-
-func (b *boundedReviewPort) SnapshotReviews(ctx context.Context, scope evnectere.ReviewScope) (evnectere.ReviewSnapshot, error) {
-	if b.metrics != nil {
-		b.metrics.ReviewPortSnapshotCalls.Add(1)
-	}
-	return b.inner.SnapshotReviews(ctx, scope)
-}
-
-func (b *boundedReviewPort) RepairPendingSlot(ctx context.Context, req evnectere.RepairPendingSlotRequest) (evnectere.RepairPendingSlotResult, error) {
-	return b.inner.RepairPendingSlot(ctx, req)
-}
-
-func (b *boundedReviewPort) LookupRepair(ctx context.Context, scope evnectere.ReviewScope, effectKey, expectedCanonicalDigest string) (evnectere.RepairLookupResult, error) {
-	if b.metrics != nil {
-		b.metrics.ReviewPortLookupCalls.Add(1)
-	}
-	return b.inner.LookupRepair(ctx, scope, effectKey, expectedCanonicalDigest)
-}
-
 func shortHexDigest(input string, n int) string {
 	sum := sha256.Sum256([]byte(input))
 	hexStr := hex.EncodeToString(sum[:])
@@ -552,28 +482,34 @@ func buildReviewChangeFact(
 // host durable cursor/receipt SQLite store, Eventum's WakePort, and a target
 // reviewwatch consumer SQLiteStore + Reconciler.
 type eventumReviewWakeBridge struct {
-	mu            sync.Mutex
-	namespace     string
-	tenant        string
-	application   string
-	factSource    string
-	writerID      string
-	principal     string
-	clock         contract.Clock
-	limits        eventumReviewPageLimits
-	port          evnectere.ReviewPort
-	consumerPort  evnectere.ReviewPort
-	consumerStore *reviewwatch.SQLiteStore
-	probeHook     func(ctx context.Context, ob reviewwatch.ReviewObligation, probeID string) error
-	wakePort      trigger.WakePort
-	ingressPort   trigger.WakePort
-	ownsWakePort  bool
-	hostStore     *eventumReviewHostStore
-	ownsHostStore bool
-	executor      *eventumReviewWakeExecutor
-	crashHook     func(ctx context.Context, point eventumReviewCrashPoint, detail string) error
-	metrics       *eventumReviewMetrics
-	isShadow      bool
+	mu               sync.Mutex // lock order: b.mu < reconciler.reconcileMu < scopeSchedulerLock < hostStore.mu
+	namespace        string
+	tenant           string
+	application      string
+	factSource       string
+	defaultWriterID  string
+	explicitWriterID bool
+	leasesMu         sync.RWMutex
+	leases           map[string]reviewScopeLease
+	principal        string
+	clock            contract.Clock
+	limits           eventumReviewPageLimits
+	port             evnectere.ReviewPort
+	consumerPort     evnectere.ReviewPort
+	consumerStore    *reviewwatch.SQLiteStore
+	probeHook        func(ctx context.Context, ob reviewwatch.ReviewObligation, probeID string) error
+	checkOwnerFn     func(ctx context.Context, swarmID string, expectedEpoch uint64) (eventumReviewSchedulerState, error)
+	acquireLockFn    func(ctx context.Context, swarmID string) (reviewScopeLock, error)
+	beforeLockHook   func(swarmID string) // optional unexported test hook before acquiring scope lock on direct bridge calls
+	wakePort         trigger.WakePort
+	ingressPort      trigger.WakePort
+	ownsWakePort     bool
+	hostStore        *eventumReviewHostStore
+	ownsHostStore    bool
+	executor         *eventumReviewWakeExecutor
+	crashHook        func(ctx context.Context, point eventumReviewCrashPoint, detail string) error
+	metrics          *eventumReviewMetrics
+	isShadow         bool
 }
 
 type eventumReviewConsumeOutcome struct {
@@ -599,6 +535,8 @@ func openEventumReviewWakeBridge(
 	consumerPort evnectere.ReviewPort,
 	consumerStore *reviewwatch.SQLiteStore,
 	probeHook func(ctx context.Context, ob reviewwatch.ReviewObligation, probeID string) error,
+	checkOwnerFn func(ctx context.Context, swarmID string, expectedEpoch uint64) (eventumReviewSchedulerState, error),
+	acquireLockFn func(ctx context.Context, swarmID string) (reviewScopeLock, error),
 	metrics *eventumReviewMetrics,
 	isShadow bool,
 ) (*eventumReviewWakeBridge, error) {
@@ -637,6 +575,7 @@ func openEventumReviewWakeBridge(
 		principal = defaultEventumReviewPrincipal
 	}
 	writerID := strings.TrimSpace(opts.WriterID)
+	explicitWriterID := writerID != ""
 	if writerID == "" {
 		role := "scheduler"
 		if isShadow {
@@ -701,28 +640,97 @@ func openEventumReviewWakeBridge(
 	}
 
 	return &eventumReviewWakeBridge{
-		namespace:     ns,
-		tenant:        tenant,
-		application:   app,
-		factSource:    factSrc,
-		writerID:      writerID,
-		principal:     principal,
-		clock:         clk,
-		limits:        normalizeWakePageLimits(opts.PageLimits),
-		port:          port,
-		consumerPort:  consumerPort,
-		consumerStore: consumerStore,
-		probeHook:     probeHook,
-		wakePort:      wakePort,
-		ingressPort:   ingressPort,
-		ownsWakePort:  ownsWakePort,
-		hostStore:     hostStore,
-		ownsHostStore: true,
-		executor:      exec,
-		crashHook:     opts.CrashHook,
-		metrics:       metrics,
-		isShadow:      isShadow,
+		namespace:        ns,
+		tenant:           tenant,
+		application:      app,
+		factSource:       factSrc,
+		defaultWriterID:  writerID,
+		explicitWriterID: explicitWriterID,
+		leases:           make(map[string]reviewScopeLease),
+		principal:        principal,
+		clock:            clk,
+		limits:           normalizeWakePageLimits(opts.PageLimits),
+		port:             port,
+		consumerPort:     consumerPort,
+		consumerStore:    consumerStore,
+		probeHook:        probeHook,
+		checkOwnerFn:     checkOwnerFn,
+		acquireLockFn:    acquireLockFn,
+		wakePort:         wakePort,
+		ingressPort:      ingressPort,
+		ownsWakePort:     ownsWakePort,
+		hostStore:        hostStore,
+		ownsHostStore:    true,
+		executor:         exec,
+		crashHook:        opts.CrashHook,
+		metrics:          metrics,
+		isShadow:         isShadow,
 	}, nil
+}
+
+// admitScope checks whether this live bridge instance is permitted to represent
+// the durable (ownerID, epoch) for swarmID. The SQLite registry remains the sole
+// authority; b.leases prevents a live instance from impersonating another owner
+// or silently surviving an epoch bump across ABA retirement.
+func (b *eventumReviewWakeBridge) scopeLease(swarmID string) (reviewScopeLease, bool) {
+	b.leasesMu.RLock()
+	defer b.leasesMu.RUnlock()
+	lease, ok := b.leases[swarmID]
+	return lease, ok
+}
+
+func (b *eventumReviewWakeBridge) ownsScopeReadOnly(swarmID, ownerID string, epoch uint64) bool {
+	b.leasesMu.RLock()
+	defer b.leasesMu.RUnlock()
+	if lease, ok := b.leases[swarmID]; ok {
+		return lease.ownerID == ownerID && lease.epoch == epoch
+	}
+	return ownerID == b.defaultWriterID
+}
+
+func (b *eventumReviewWakeBridge) admitScope(swarmID, ownerID string, epoch uint64) bool {
+	b.leasesMu.Lock()
+	defer b.leasesMu.Unlock()
+	if b.leases == nil {
+		b.leases = make(map[string]reviewScopeLease)
+	}
+	if lease, ok := b.leases[swarmID]; ok {
+		return lease.ownerID == ownerID && lease.epoch == epoch
+	}
+	if ownerID != b.defaultWriterID {
+		return false
+	}
+	b.leases[swarmID] = reviewScopeLease{ownerID: ownerID, epoch: epoch}
+	return true
+}
+
+func (b *eventumReviewWakeBridge) bindScopeAfterHandoff(swarmID, ownerID string, epoch uint64) {
+	b.leasesMu.Lock()
+	defer b.leasesMu.Unlock()
+	if b.explicitWriterID && ownerID != b.defaultWriterID {
+		// This instance explicitly represents defaultWriterID; transferring swarmID
+		// to a distinct owner leaves this instance retired for swarmID.
+		return
+	}
+	if b.leases == nil {
+		b.leases = make(map[string]reviewScopeLease)
+	}
+	b.leases[swarmID] = reviewScopeLease{ownerID: ownerID, epoch: epoch}
+}
+
+func (b *eventumReviewWakeBridge) verifyOwner(ctx context.Context, swarmID string, epoch uint64) error {
+	if b.checkOwnerFn == nil {
+		return nil
+	}
+	_, err := b.checkOwnerFn(ctx, swarmID, epoch)
+	return err
+}
+
+func (b *eventumReviewWakeBridge) acquireScopeLockIfNeeded(ctx context.Context, swarmID string, lockHeld bool) (reviewScopeLock, error) {
+	if lockHeld || b.acquireLockFn == nil {
+		return nil, nil
+	}
+	return b.acquireLockFn(ctx, swarmID)
 }
 
 func (b *eventumReviewWakeBridge) Close() error {
@@ -779,9 +787,10 @@ func (b *eventumReviewWakeBridge) emitWake(ctx context.Context, scope trigger.Co
 	return receipt, nil
 }
 
-// flushPendingIngress resolves any in-flight persisted fact BEFORE scanning newer
+// flushPendingIngressLocked resolves any in-flight persisted fact BEFORE scanning newer
 // Nectere events, guaranteeing that ambiguous delivery resubmits strictly the exact same fact.
-func (b *eventumReviewWakeBridge) flushPendingIngress(ctx context.Context, swarmID string, scope trigger.ConsumerScope) error {
+// Caller holds b.mu and (when acquireLockFn != nil) scopeSchedulerLock for swarmID.
+func (b *eventumReviewWakeBridge) flushPendingIngressLocked(ctx context.Context, swarmID string, scope trigger.ConsumerScope, ownerID string, epoch uint64) error {
 	st, ok, err := b.hostStore.GetIngress(ctx, swarmID)
 	if err != nil || !ok {
 		return err
@@ -802,6 +811,9 @@ func (b *eventumReviewWakeBridge) flushPendingIngress(ctx context.Context, swarm
 		if err := b.triggerCrash(ctx, reviewCrashAfterIngressIntent, fact.ID); err != nil {
 			return err
 		}
+		if err := b.verifyOwner(ctx, swarmID, epoch); err != nil {
+			return err
+		}
 		recpt, err := b.ingressPort.RecordChange(ctx, fact, trigger.WithDeferWake(true))
 		if err != nil {
 			return fmt.Errorf("resubmit pending fact %s: %w", fact.ID, err)
@@ -815,7 +827,7 @@ func (b *eventumReviewWakeBridge) flushPendingIngress(ctx context.Context, swarm
 		if err := b.triggerCrash(ctx, reviewCrashAfterRecordChange, fact.ID); err != nil {
 			return err
 		}
-		if err := b.hostStore.MarkIngressSubmitted(ctx, swarmID, fact.ID, st.PendingSourceSeq, true); err != nil {
+		if err := b.hostStore.MarkIngressSubmitted(ctx, swarmID, fact.ID, st.PendingSourceSeq, true, ownerID, epoch); err != nil {
 			return err
 		}
 		if err := b.triggerCrash(ctx, reviewCrashAfterSubmitBeforeWake, fact.ID); err != nil {
@@ -827,10 +839,13 @@ func (b *eventumReviewWakeBridge) flushPendingIngress(ctx context.Context, swarm
 		return err
 	}
 	if st.WakeNeeded {
+		if err := b.verifyOwner(ctx, swarmID, epoch); err != nil {
+			return err
+		}
 		if _, err := b.emitWake(ctx, scope); err != nil {
 			return err
 		}
-		if err := b.hostStore.ClearWakeNeeded(ctx, swarmID); err != nil {
+		if err := b.hostStore.ClearWakeNeeded(ctx, swarmID, ownerID, epoch); err != nil {
 			return err
 		}
 	}
@@ -845,12 +860,50 @@ func (b *eventumReviewWakeBridge) IngestSwarm(ctx context.Context, swarmID strin
 	if sid == "" {
 		return 0, fmt.Errorf("empty swarm_id")
 	}
+	if b.beforeLockHook != nil && b.checkOwnerFn != nil {
+		if _, err := b.checkOwnerFn(ctx, sid, 0); err != nil {
+			return 0, err
+		}
+		b.beforeLockHook(sid)
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	lock, err := b.acquireScopeLockIfNeeded(ctx, sid, false)
+	if err != nil {
+		return 0, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
+	var (
+		ownerID string
+		epoch   uint64
+	)
+	if b.checkOwnerFn != nil {
+		st, err := b.checkOwnerFn(ctx, sid, 0)
+		if err != nil {
+			return 0, err
+		}
+		ownerID = st.OwnerID
+		epoch = st.SchedulerEpoch
+	}
+	return b.ingestSwarmLocked(ctx, sid, ownerID, epoch)
+}
+
+func (b *eventumReviewWakeBridge) ingestSwarmLocked(ctx context.Context, swarmID, ownerID string, epoch uint64) (int, error) {
+	sid := strings.TrimSpace(swarmID)
+	if sid == "" {
+		return 0, fmt.Errorf("empty swarm_id")
+	}
+	if err := b.verifyOwner(ctx, sid, epoch); err != nil {
+		return 0, err
+	}
 	scope := b.consumerScope(sid)
 	scopeKey, err := scope.Encode()
 	if err != nil {
 		return 0, fmt.Errorf("encode consumer scope: %w", err)
 	}
-	if err := b.flushPendingIngress(ctx, sid, scope); err != nil {
+	if err := b.flushPendingIngressLocked(ctx, sid, scope, ownerID, epoch); err != nil {
 		return 0, err
 	}
 	ing, _, err := b.hostStore.GetIngress(ctx, sid)
@@ -864,6 +917,9 @@ func (b *eventumReviewWakeBridge) IngestSwarm(ctx context.Context, swarmID strin
 	}
 	submittedCount := 0
 	for page := 0; page < 64; page++ {
+		if err := b.verifyOwner(ctx, sid, epoch); err != nil {
+			return submittedCount, err
+		}
 		b.metrics.ReviewPortObserveCalls.Add(1)
 		batch, err := b.port.ObserveReviews(ctx, rScope, evnectere.FormatReviewCursorSeq(afterSeq))
 		if err != nil {
@@ -886,11 +942,14 @@ func (b *eventumReviewWakeBridge) IngestSwarm(ctx context.Context, swarmID strin
 				return submittedCount, err
 			}
 			if err := b.hostStore.RecordIngressIntent(
-				ctx, sid, scopeKey, fact.ID, ev.Seq, string(fact.PayloadDigest), string(factDigest), string(rawFact),
+				ctx, sid, scopeKey, fact.ID, ev.Seq, string(fact.PayloadDigest), string(factDigest), string(rawFact), ownerID, epoch,
 			); err != nil {
 				return submittedCount, err
 			}
 			if err := b.triggerCrash(ctx, reviewCrashAfterIngressIntent, fact.ID); err != nil {
+				return submittedCount, err
+			}
+			if err := b.verifyOwner(ctx, sid, epoch); err != nil {
 				return submittedCount, err
 			}
 			recpt, err := b.ingressPort.RecordChange(ctx, fact, trigger.WithDeferWake(true))
@@ -906,7 +965,7 @@ func (b *eventumReviewWakeBridge) IngestSwarm(ctx context.Context, swarmID strin
 			if err := b.triggerCrash(ctx, reviewCrashAfterRecordChange, fact.ID); err != nil {
 				return submittedCount, err
 			}
-			if err := b.hostStore.MarkIngressSubmitted(ctx, sid, fact.ID, ev.Seq, false); err != nil {
+			if err := b.hostStore.MarkIngressSubmitted(ctx, sid, fact.ID, ev.Seq, false, ownerID, epoch); err != nil {
 				return submittedCount, err
 			}
 			afterSeq = ev.Seq
@@ -922,60 +981,106 @@ func (b *eventumReviewWakeBridge) IngestSwarm(ctx context.Context, swarmID strin
 		if err := b.triggerCrash(ctx, reviewCrashAfterSubmitBeforeWake, sid); err != nil {
 			return submittedCount, err
 		}
+		if err := b.verifyOwner(ctx, sid, epoch); err != nil {
+			return submittedCount, err
+		}
 		if _, err := b.emitWake(ctx, scope); err != nil {
 			return submittedCount, err
 		}
-		if err := b.hostStore.ClearWakeNeeded(ctx, sid); err != nil {
+		if err := b.hostStore.ClearWakeNeeded(ctx, sid, ownerID, epoch); err != nil {
 			return submittedCount, err
 		}
 	}
 	return submittedCount, nil
 }
 
-// RecoverPendingAcks retries ONLY WakePort.AcknowledgeScoped for any scope that
-// durably saved its consumer result and receipt before crashing prior to ack.
+// RecoverPendingAcks retries ONLY WakePort.AcknowledgeScoped for every scope
+// owned by this instance that durably saved its consumer result and receipt
+// before crashing prior to ack.
 func (b *eventumReviewWakeBridge) RecoverPendingAcks(ctx context.Context) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	swarms, err := b.hostStore.ListAllPendingAckSwarms(ctx)
 	if err != nil {
 		return 0, err
 	}
 	recovered := 0
+	var firstFenced error
 	for _, sid := range swarms {
-		_, ok, err := b.retryPendingAckOnly(ctx, sid)
+		_, ok, err := b.retryPendingAckOnlyLocked(ctx, sid, "", 0, false, false)
 		if err != nil {
+			if errors.Is(err, errReviewSchedulerFenced) {
+				if firstFenced == nil {
+					firstFenced = err
+				}
+				continue
+			}
 			return recovered, err
 		}
 		if ok {
 			recovered++
 		}
 	}
-	return recovered, nil
+	return recovered, firstFenced
 }
 
-func (b *eventumReviewWakeBridge) retryPendingAckOnly(ctx context.Context, swarmID string) (eventumReviewConsumerState, bool, error) {
+func (b *eventumReviewWakeBridge) retryPendingAckOnlyLocked(
+	ctx context.Context,
+	swarmID, ownerID string,
+	epoch uint64,
+	ownerVerified, lockHeld bool,
+) (eventumReviewConsumerState, bool, error) {
+	lock, err := b.acquireScopeLockIfNeeded(ctx, swarmID, lockHeld)
+	if err != nil {
+		return eventumReviewConsumerState{}, false, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
+	if !ownerVerified && b.checkOwnerFn != nil {
+		st, err := b.checkOwnerFn(ctx, swarmID, 0)
+		if err != nil {
+			return eventumReviewConsumerState{}, false, err
+		}
+		ownerID = st.OwnerID
+		epoch = st.SchedulerEpoch
+	}
 	prog, ok, err := b.hostStore.GetConsumerProgress(ctx, swarmID)
 	if err != nil || !ok || prog.PendingAckThroughSeq == 0 || prog.PendingAckReceiptRef == "" {
 		return eventumReviewConsumerState{}, false, err
 	}
+	expectedWriterID := b.defaultWriterID
+	if b.checkOwnerFn != nil {
+		expectedWriterID = reviewScopedEpochWriterID(ownerID, epoch)
+	}
+	if strings.TrimSpace(prog.PendingAckWriterID) == "" {
+		return prog, false, fmt.Errorf("%w: pending ack for %s missing writer_id", errReviewSchedulerFenced, swarmID)
+	}
+	if prog.PendingAckWriterID != expectedWriterID {
+		if dErr := b.hostStore.DiscardStalePendingScopedAck(ctx, swarmID, prog.PendingAckWriterID, ownerID, epoch); dErr != nil {
+			return prog, false, dErr
+		}
+		return prog, false, nil
+	}
 	scope := b.consumerScope(swarmID)
-	writerID := prog.PendingAckWriterID
-	if writerID == "" {
-		writerID = b.writerID
+	scopeKey := prog.ScopeKey
+	if scopeKey == "" {
+		if enc, encErr := scope.Encode(); encErr == nil {
+			scopeKey = enc
+		}
 	}
 	// Ack-only recovery MUST NOT re-read WakePort journal pages or re-run reviewwatch.
 	b.metrics.AckRetries.Add(1)
-	b.metrics.AckCalls.Add(1)
-	ackRes, err := b.wakePort.AcknowledgeScoped(ctx, trigger.ScopedAckRequest{
-		Scope:      scope,
-		Generation: prog.PendingAckGeneration,
-		ThroughSeq: prog.PendingAckThroughSeq,
-		ReceiptRef: prog.PendingAckReceiptRef,
-		WriterID:   writerID,
-	})
+	ackRes, ackGen, err := b.ackScopedWithRefreshLocked(
+		ctx, swarmID, scopeKey, scope,
+		prog.PendingAckGeneration, prog.PendingAckThroughSeq, prog.PendingAckSourceSeq,
+		prog.PendingAckReceiptRef, expectedWriterID, prog.PendingAckReportJSON, ownerID, epoch,
+		"ack-only retry for",
+	)
 	if err != nil {
-		return prog, false, fmt.Errorf("ack-only retry for %s (gen=%d through=%d): %w",
-			swarmID, prog.PendingAckGeneration, prog.PendingAckThroughSeq, err)
+		return prog, false, err
 	}
+	prog.PendingAckGeneration = ackGen
 	if ackRes.Duplicate {
 		b.metrics.AckDuplicates.Add(1)
 	}
@@ -984,7 +1089,7 @@ func (b *eventumReviewWakeBridge) retryPendingAckOnly(ctx context.Context, swarm
 	}
 	if err := b.hostStore.ClearPendingScopedAck(
 		ctx, swarmID, prog.PendingAckGeneration, prog.PendingAckThroughSeq, prog.PendingAckSourceSeq,
-		prog.PendingAckReceiptRef, prog.PendingAckReportJSON,
+		prog.PendingAckReceiptRef, expectedWriterID, prog.PendingAckReportJSON,
 	); err != nil {
 		return prog, false, err
 	}
@@ -1007,10 +1112,13 @@ func (b *eventumReviewWakeBridge) hasOpenRepairIntents(ctx context.Context, swar
 	return false, nil
 }
 
-func (b *eventumReviewWakeBridge) ensureInitialCursorForBoundedPass(ctx context.Context, reviewScope evnectere.ReviewScope) error {
+func (b *eventumReviewWakeBridge) ensureInitialCursorForBoundedPass(ctx context.Context, reviewScope evnectere.ReviewScope, epoch uint64) error {
 	scopeKey := reviewwatch.ScopeKey(reviewScope)
 	_, hasCursor, err := b.consumerStore.LoadCursor(ctx, scopeKey)
 	if err != nil || hasCursor {
+		return err
+	}
+	if err := b.verifyOwner(ctx, reviewScope.SwarmID, epoch); err != nil {
 		return err
 	}
 	b.metrics.ReviewPortObserveCalls.Add(1)
@@ -1022,6 +1130,9 @@ func (b *eventumReviewWakeBridge) ensureInitialCursorForBoundedPass(ctx context.
 		return err
 	}
 	if !probe.GapDetected && !probe.CursorExpired {
+		if err := b.verifyOwner(ctx, reviewScope.SwarmID, epoch); err != nil {
+			return err
+		}
 		// Seed sequence 0 when retained history is intact so bounded WakePort pages
 		// advance incrementally up to each page's max source sequence instead of jumping ahead.
 		return b.consumerStore.SaveCursor(ctx, scopeKey, evnectere.FormatReviewCursorSeq(0), b.clock.Now().UTC())
@@ -1030,24 +1141,65 @@ func (b *eventumReviewWakeBridge) ensureInitialCursorForBoundedPass(ctx context.
 }
 
 // ReconcileViaWakePort performs one full bounded Eventum WakePort cycle for swarmID:
-//  1. Retry any saved pre-ack receipt alone (without re-consuming).
-//  2. Discover & durably ingest new ReviewEvents from Nectere after submitted_seq.
-//  3. Emit/drain coalesced Eventum wake, fence writer, read bounded pages within
-//     (since_seq, through_seq], execute reviewwatch up to each page's maxSourceSeq,
-//     save consumer result + stable receipt before calling AcknowledgeScoped.
-//  4. Also reconcile reopened pending repair intents if any remain open.
+//  1. Acquire b.mu and scopeSchedulerLock, verifying active per-scope owner/epoch.
+//  2. Retry any saved pre-ack receipt alone (without re-consuming).
+//  3. Discover & durably ingest new ReviewEvents from Nectere after submitted_seq.
+//  4. Emit/drain coalesced Eventum wake, fence epoch-bound writer, read bounded pages
+//     within (since_seq, through_seq], execute reviewwatch up to each page's
+//     maxSourceSeq, save consumer result + stable receipt before calling AcknowledgeScoped.
+//  5. Also reconcile reopened pending repair intents if any remain open.
 func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swarmID string) (eventumReviewConsumeOutcome, error) {
+	sid := strings.TrimSpace(swarmID)
+	if sid != "" && b.beforeLockHook != nil && b.checkOwnerFn != nil {
+		if _, err := b.checkOwnerFn(ctx, sid, 0); err != nil {
+			return eventumReviewConsumeOutcome{SwarmID: sid}, err
+		}
+		b.beforeLockHook(sid)
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	return b.reconcileViaWakePortLocked(ctx, sid, "", 0, false, false)
+}
+
+func (b *eventumReviewWakeBridge) reconcileViaWakePortLocked(
+	ctx context.Context,
+	swarmID, ownerID string,
+	epoch uint64,
+	ownerVerified, lockHeld bool,
+) (eventumReviewConsumeOutcome, error) {
 	startTime := b.clock.Now().UTC()
 	sid := strings.TrimSpace(swarmID)
 	out := eventumReviewConsumeOutcome{SwarmID: sid}
 	if sid == "" {
 		return out, fmt.Errorf("empty swarm_id")
 	}
+	lock, err := b.acquireScopeLockIfNeeded(ctx, sid, lockHeld)
+	if err != nil {
+		return out, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
+	if !ownerVerified && b.checkOwnerFn != nil {
+		st, err := b.checkOwnerFn(ctx, sid, 0)
+		if err != nil {
+			return out, err
+		}
+		ownerID = st.OwnerID
+		epoch = st.SchedulerEpoch
+		ownerVerified = true
+	}
+	writerID := b.defaultWriterID
+	var checkOwner func(context.Context) error
+	if b.checkOwnerFn != nil {
+		writerID = reviewScopedEpochWriterID(ownerID, epoch)
+		checkOwner = func(cCtx context.Context) error { return b.verifyOwner(cCtx, sid, epoch) }
+	}
+	consumerPort := wrapFencedReviewPort(b.consumerPort, checkOwner)
+	probeHook := wrapFencedProbeHook(b.probeHook, checkOwner)
 
 	// Step 1: Crash recovery after consumer commit before AcknowledgeScoped retries ack alone.
-	if recProg, acked, err := b.retryPendingAckOnly(ctx, sid); err != nil {
+	if recProg, acked, err := b.retryPendingAckOnlyLocked(ctx, sid, ownerID, epoch, ownerVerified, true); err != nil {
 		return out, err
 	} else if acked {
 		out.AckOnlyRecovered = true
@@ -1061,7 +1213,7 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 	}
 
 	// Step 2: Replayable discovery + exact pending fact resubmission.
-	if _, err := b.IngestSwarm(ctx, sid); err != nil {
+	if _, err := b.ingestSwarmLocked(ctx, sid, ownerID, epoch); err != nil {
 		return out, err
 	}
 
@@ -1085,6 +1237,9 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 	// generation is still in bounded consumption or awaiting ack, so reuse its generation
 	// and saved page_scan_cursor without minting a new generation.
 	if !ws.WakeActive && ws.HighestFactSeq > ws.DeliveredThroughSeq {
+		if err := b.verifyOwner(ctx, sid, epoch); err != nil {
+			return out, err
+		}
 		recpt, err := b.emitWake(ctx, scope)
 		if err != nil {
 			return out, err
@@ -1109,6 +1264,9 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 
 	if ws.WakeActive {
 		if err := b.triggerCrash(ctx, reviewCrashOnWakeExecutorBeforeDrain, sid); err != nil {
+			return out, err
+		}
+		if err := b.verifyOwner(ctx, sid, epoch); err != nil {
 			return out, err
 		}
 		b.metrics.WakeDrainCalls.Add(1)
@@ -1143,9 +1301,10 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 	}
 
 	if throughSeq > sinceSeq && wakeGen > 0 {
-		// Fence this consumer writer so stale previous owners cannot acknowledge this generation.
-		if _, err := b.wakePort.FenceScopedWriter(ctx, scope, wakeGen, b.writerID); err != nil {
-			return out, fmt.Errorf("fence scoped writer %q gen=%d: %w", b.writerID, wakeGen, err)
+		// Fence this epoch-bound consumer writer so stale previous owners cannot acknowledge this generation.
+		wakeGen, err = b.fenceWakeGenerationLocked(ctx, sid, scope, wakeGen, sinceSeq, throughSeq, writerID, epoch)
+		if err != nil {
+			return out, err
 		}
 
 		pageAfter := sinceSeq
@@ -1159,6 +1318,9 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 
 		var combined reviewwatch.ReconcileReport
 		for {
+			if err := b.verifyOwner(ctx, sid, epoch); err != nil {
+				return out, err
+			}
 			b.metrics.WakeReadCalls.Add(1)
 			res, err := b.wakePort.ReadChanges(ctx, trigger.ScopedReadRequest{
 				Scope:             scope,
@@ -1194,11 +1356,14 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 			}
 
 			if maxSourceSeq > 0 || openRepairs {
-				if err := b.ensureInitialCursorForBoundedPass(ctx, reviewScope); err != nil {
+				if err := b.ensureInitialCursorForBoundedPass(ctx, reviewScope, epoch); err != nil {
+					return out, err
+				}
+				if err := b.verifyOwner(ctx, sid, epoch); err != nil {
 					return out, err
 				}
 				portForPage := &boundedReviewPort{
-					inner:      b.consumerPort,
+					inner:      consumerPort,
 					maxSeq:     maxSourceSeq,
 					enforceCap: true,
 					metrics:    b.metrics,
@@ -1207,7 +1372,7 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 					Clock:     b.clock,
 					Store:     b.consumerStore,
 					Port:      portForPage,
-					ProbeHook: b.probeHook,
+					ProbeHook: probeHook,
 				})
 				if err != nil {
 					return out, err
@@ -1225,7 +1390,7 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 			if nextScan == 0 || nextScan <= pageAfter {
 				nextScan = throughSeq
 			}
-			if err := b.hostStore.SavePageCheckpoint(ctx, sid, scopeKey, wakeGen, throughSeq, nextScan, maxSourceSeq); err != nil {
+			if err := b.hostStore.SavePageCheckpoint(ctx, sid, scopeKey, wakeGen, throughSeq, nextScan, maxSourceSeq, ownerID, epoch); err != nil {
 				return out, err
 			}
 			if err := b.triggerCrash(ctx, reviewCrashAfterPage, fmt.Sprintf("%s:scan=%d", sid, nextScan)); err != nil {
@@ -1237,6 +1402,9 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 			pageAfter = nextScan
 		}
 
+		if err := b.verifyOwner(ctx, sid, epoch); err != nil {
+			return out, err
+		}
 		// Save consumer result + stable receipt in review_host.db BEFORE WakePort.AcknowledgeScoped.
 		reportJSONBytes, err := json.Marshal(combined)
 		if err != nil {
@@ -1245,25 +1413,23 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 		tag := shortHexDigest(fmt.Sprintf("%s|%d|%d|%d|%x", sid, wakeGen, throughSeq, maxSourceSeq, sha256.Sum256(reportJSONBytes)), 16)
 		receiptRef := trigger.FormatScopedAckReceipt(ws.ScopeKey, wakeGen, throughSeq, tag)
 		if err := b.hostStore.SavePendingScopedAck(
-			ctx, sid, scopeKey, wakeGen, throughSeq, maxSourceSeq, receiptRef, b.writerID, string(reportJSONBytes),
+			ctx, sid, scopeKey, wakeGen, throughSeq, maxSourceSeq, receiptRef, writerID, string(reportJSONBytes), ownerID, epoch,
 		); err != nil {
 			return out, err
 		}
 		if err := b.triggerCrash(ctx, reviewCrashAfterConsumerCommitNoAck, receiptRef); err != nil {
 			return out, err
 		}
-
-		b.metrics.AckCalls.Add(1)
-		ackRes, err := b.wakePort.AcknowledgeScoped(ctx, trigger.ScopedAckRequest{
-			Scope:      scope,
-			Generation: wakeGen,
-			ThroughSeq: throughSeq,
-			ReceiptRef: receiptRef,
-			WriterID:   b.writerID,
-		})
+		ackRes, ackGen, err := b.ackScopedWithRefreshLocked(
+			ctx, sid, scopeKey, scope,
+			wakeGen, throughSeq, maxSourceSeq,
+			receiptRef, writerID, string(reportJSONBytes), ownerID, epoch,
+			"AcknowledgeScoped",
+		)
 		if err != nil {
-			return out, fmt.Errorf("AcknowledgeScoped %s gen=%d through=%d: %w", sid, wakeGen, throughSeq, err)
+			return out, err
 		}
+		wakeGen = ackGen
 		if ackRes.Duplicate {
 			b.metrics.AckDuplicates.Add(1)
 		}
@@ -1271,7 +1437,7 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 			return out, err
 		}
 		if err := b.hostStore.ClearPendingScopedAck(
-			ctx, sid, wakeGen, throughSeq, maxSourceSeq, receiptRef, string(reportJSONBytes),
+			ctx, sid, wakeGen, throughSeq, maxSourceSeq, receiptRef, writerID, string(reportJSONBytes),
 		); err != nil {
 			return out, err
 		}
@@ -1281,13 +1447,16 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 		out.MaxSourceSeq = maxSourceSeq
 		out.Report = combined
 	} else if openRepairs {
+		if err := b.verifyOwner(ctx, sid, epoch); err != nil {
+			return out, err
+		}
 		// Reopen with pending repair intent even when no new change facts arrived:
 		// reconcile against Nectere port so LookupRepair settles or refreshes obligations.
 		rec, err := reviewwatch.NewReconciler(reviewwatch.Config{
 			Clock:     b.clock,
 			Store:     b.consumerStore,
-			Port:      b.consumerPort,
-			ProbeHook: b.probeHook,
+			Port:      consumerPort,
+			ProbeHook: probeHook,
 		})
 		if err != nil {
 			return out, err
@@ -1305,30 +1474,4 @@ func (b *eventumReviewWakeBridge) ReconcileViaWakePort(ctx context.Context, swar
 		out.DrainTime = 0
 	}
 	return out, nil
-}
-
-func mergeReconcileReports(prev, next reviewwatch.ReconcileReport) reviewwatch.ReconcileReport {
-	out := next
-	out.SnapshotUsed = prev.SnapshotUsed || next.SnapshotUsed
-	out.EventsConsumed = prev.EventsConsumed + next.EventsConsumed
-	out.DeduplicatedEvents = prev.DeduplicatedEvents + next.DeduplicatedEvents
-	out.ActualExecutions = prev.ActualExecutions + next.ActualExecutions
-	out.DistinctReviews = prev.DistinctReviews + next.DistinctReviews
-	out.RepeatAttestations = prev.RepeatAttestations + next.RepeatAttestations
-	out.FencedStaleVerdicts = prev.FencedStaleVerdicts + next.FencedStaleVerdicts
-	out.SignatureChecksTotal = prev.SignatureChecksTotal + next.SignatureChecksTotal
-	out.SignatureChecksValid = prev.SignatureChecksValid + next.SignatureChecksValid
-	out.SignatureChecksInvalid = prev.SignatureChecksInvalid + next.SignatureChecksInvalid
-	out.ModelWakes = prev.ModelWakes + next.ModelWakes
-	out.ProbesSent = prev.ProbesSent + next.ProbesSent
-	out.RepairsAttempted = prev.RepairsAttempted + next.RepairsAttempted
-	out.RepairsApplied = prev.RepairsApplied + next.RepairsApplied
-	out.ShadowRecommendations = prev.ShadowRecommendations + next.ShadowRecommendations
-	if len(prev.Decisions) > 0 {
-		combinedDecisions := make([]reviewwatch.DecisionRecord, 0, len(prev.Decisions)+len(next.Decisions))
-		combinedDecisions = append(combinedDecisions, prev.Decisions...)
-		combinedDecisions = append(combinedDecisions, next.Decisions...)
-		out.Decisions = combinedDecisions
-	}
-	return out
 }

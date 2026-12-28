@@ -630,7 +630,7 @@ func openEventumReviewShadowRunner(
 		return nil, fmt.Errorf("open shadow reviewwatch store (%s): %w", shadowDBPath, err)
 	}
 	shadowPort := newShadowReadOnlyReviewPort(basePort, metrics)
-	bridge, err := openEventumReviewWakeBridge(ctx, cfg, shadowPort, shadowPort, shadowStore, nil, metrics, true)
+	bridge, err := openEventumReviewWakeBridge(ctx, cfg, shadowPort, shadowPort, shadowStore, nil, nil, nil, metrics, true)
 	if err != nil {
 		_ = shadowStore.Close()
 		return nil, err
@@ -688,47 +688,67 @@ func (r *eventumReviewReconciler) MetricsSnapshot() eventumReviewMetricsSnapshot
 	return r.metrics.Snapshot()
 }
 
-func initEventumReviewModes(
+func (r *eventumReviewReconciler) initEventumReviewModes(
 	cfg eventumReviewConfig,
 	legacyDBPath string,
-	port evnectere.ReviewPort,
-	store *reviewwatch.SQLiteStore,
 	probeHook func(ctx context.Context, ob reviewwatch.ReviewObligation, probeID string) error,
-) (*eventumReviewMetrics, *eventumReviewWakeBridge, *eventumReviewShadowRunner, bool, error) {
-	metrics := &eventumReviewMetrics{}
-	autoHandoff := cfg.Wake != nil && cfg.Wake.AutoHandoff
-	var wakeBridge *eventumReviewWakeBridge
-	var shadow *eventumReviewShadowRunner
-	var err error
+) error {
+	r.metrics = &eventumReviewMetrics{}
+	r.mode = cfg.Mode
+	r.autoHandoff = cfg.Wake != nil && cfg.Wake.AutoHandoff
+	r.defaultLegacyOwner = legacyEventumSchedulerOwner
+	r.explicitLegacyOwner = false
+	if cfg.Wake != nil {
+		if trimmed := strings.TrimSpace(cfg.Wake.LegacyOwnerID); trimmed != "" {
+			r.defaultLegacyOwner = trimmed
+			r.explicitLegacyOwner = true
+		}
+	}
 	switch cfg.Mode {
 	case eventumReviewModeLegacy:
 		if cfg.Wake != nil && cfg.Wake.EnableShadow {
-			shadow, err = openEventumReviewShadowRunner(context.Background(), cfg, legacyDBPath, port, metrics)
+			shadow, err := openEventumReviewShadowRunner(context.Background(), cfg, legacyDBPath, r.port, r.metrics)
 			if err != nil {
-				return nil, nil, nil, false, fmt.Errorf("init eventum shadow runner: %w", err)
+				return fmt.Errorf("init eventum shadow runner: %w", err)
 			}
+			r.shadow = shadow
 		}
 	case eventumReviewModeShadow:
-		shadow, err = openEventumReviewShadowRunner(context.Background(), cfg, legacyDBPath, port, metrics)
+		shadow, err := openEventumReviewShadowRunner(context.Background(), cfg, legacyDBPath, r.port, r.metrics)
 		if err != nil {
-			return nil, nil, nil, false, fmt.Errorf("init eventum shadow runner: %w", err)
+			return fmt.Errorf("init eventum shadow runner: %w", err)
 		}
+		r.shadow = shadow
 	case eventumReviewModeEventumScheduler:
-		wakeBridge, err = openEventumReviewWakeBridge(context.Background(), cfg, port, port, store, probeHook, metrics, false)
-		if err != nil {
-			return nil, nil, nil, false, fmt.Errorf("init eventum review wake bridge: %w", err)
+		checkOwner := func(cCtx context.Context, sid string, expectedEpoch uint64) (eventumReviewSchedulerState, error) {
+			return r.verifyActiveScheduler(cCtx, sid, "eventum", expectedEpoch)
 		}
-		if cfg.Wake != nil && cfg.Wake.EnableShadow {
-			shadow, err = openEventumReviewShadowRunner(context.Background(), cfg, legacyDBPath, port, metrics)
-			if err != nil {
-				_ = wakeBridge.Close()
-				return nil, nil, nil, false, fmt.Errorf("init eventum shadow runner: %w", err)
+		acquireLock := func(cCtx context.Context, sid string) (reviewScopeLock, error) {
+			if err := r.preCheckActiveSchedulerReadOnly(cCtx, sid, "eventum"); err != nil {
+				return nil, err
 			}
+			return r.acquireScopeSchedulerLock(cCtx, sid)
+		}
+		wb, err := openEventumReviewWakeBridge(
+			context.Background(), cfg, r.port, r.port, r.store, probeHook, checkOwner, acquireLock, r.metrics, false,
+		)
+		if err != nil {
+			return fmt.Errorf("init eventum review wake bridge: %w", err)
+		}
+		r.wakeBridge = wb
+		if cfg.Wake != nil && cfg.Wake.EnableShadow {
+			shadow, err := openEventumReviewShadowRunner(context.Background(), cfg, legacyDBPath, r.port, r.metrics)
+			if err != nil {
+				_ = wb.Close()
+				r.wakeBridge = nil
+				return fmt.Errorf("init eventum shadow runner: %w", err)
+			}
+			r.shadow = shadow
 		}
 	default:
-		return nil, nil, nil, false, fmt.Errorf("unsupported eventum review mode %q", cfg.Mode)
+		return fmt.Errorf("unsupported eventum review mode %q", cfg.Mode)
 	}
-	return metrics, wakeBridge, shadow, autoHandoff, nil
+	return nil
 }
 
 func (r *eventumReviewReconciler) closeReviewModes() {
@@ -746,7 +766,7 @@ func (r *eventumReviewReconciler) closeReviewModes() {
 
 func (r *eventumReviewReconciler) recoverPendingWakeAcks(ctx context.Context) {
 	if r.wakeBridge != nil {
-		if _, err := r.wakeBridge.RecoverPendingAcks(ctx); err != nil && ctx.Err() == nil {
+		if _, err := r.wakeBridge.RecoverPendingAcks(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, errReviewSchedulerFenced) {
 			log.Printf("[dag-runner] warning: recover pending eventum wake acks: %v", err)
 		}
 	}
@@ -757,17 +777,191 @@ func (r *eventumReviewReconciler) recoverPendingWakeAcks(ctx context.Context) {
 	}
 }
 
+func (r *eventumReviewReconciler) RecoverPendingAcks(ctx context.Context) (int, error) {
+	if r == nil || r.wakeBridge == nil {
+		return 0, nil
+	}
+	return r.wakeBridge.RecoverPendingAcks(ctx)
+}
+
+func (r *eventumReviewReconciler) acquireScopeSchedulerLock(ctx context.Context, sid string) (reviewScopeLock, error) {
+	if r == nil || r.wakeBridge == nil || r.wakeBridge.hostStore == nil {
+		return nil, nil
+	}
+	return r.wakeBridge.hostStore.AcquireScopeLock(ctx, sid)
+}
+
+func (r *eventumReviewReconciler) legacyOwnerOrDefault() string {
+	if r != nil && r.defaultLegacyOwner != "" {
+		return r.defaultLegacyOwner
+	}
+	return legacyEventumSchedulerOwner
+}
+
+func (r *eventumReviewReconciler) defaultSchedulerOwner() (string, string) {
+	if r.mode == eventumReviewModeEventumScheduler && r.autoHandoff && r.wakeBridge != nil {
+		return "eventum", r.wakeBridge.defaultWriterID
+	}
+	return "legacy", r.legacyOwnerOrDefault()
+}
+
+func (r *eventumReviewReconciler) legacyScopeLease(swarmID string) (reviewScopeLease, bool) {
+	r.legacyLeasesMu.Lock()
+	defer r.legacyLeasesMu.Unlock()
+	lease, ok := r.legacyLeases[swarmID]
+	return lease, ok
+}
+
+func (r *eventumReviewReconciler) ownsLegacyScopeReadOnly(swarmID, ownerID string, epoch uint64) bool {
+	r.legacyLeasesMu.Lock()
+	defer r.legacyLeasesMu.Unlock()
+	if lease, ok := r.legacyLeases[swarmID]; ok {
+		return lease.ownerID == ownerID && lease.epoch == epoch
+	}
+	return ownerID == r.legacyOwnerOrDefault()
+}
+
+// preCheckActiveSchedulerReadOnly fails fast before polling scopeSchedulerLock
+// when the durable registry row already shows the caller is frozen, inactive,
+// or unbound/retired, without inserting rows or mutating local lease bindings.
+func (r *eventumReviewReconciler) preCheckActiveSchedulerReadOnly(ctx context.Context, swarmID, expectedScheduler string) error {
+	if r == nil || r.wakeBridge == nil || r.wakeBridge.hostStore == nil {
+		if expectedScheduler == "legacy" {
+			return nil
+		}
+		return fmt.Errorf("%w: wake host unavailable", errReviewSchedulerFenced)
+	}
+	sid := strings.TrimSpace(swarmID)
+	if sid == "" {
+		return nil
+	}
+	st, found, err := r.wakeBridge.hostStore.GetSchedulerState(ctx, sid)
+	if err != nil || !found {
+		return err
+	}
+	reject := func(reason string) error {
+		r.metrics.FencedRejections.Add(1)
+		if expectedScheduler == "legacy" {
+			r.metrics.LegacySuppressed.Add(1)
+		}
+		return fmt.Errorf("%w: scope %s active=%s frozen=%t owner=%s epoch=%d (%s)",
+			errReviewSchedulerFenced, sid, st.ActiveScheduler, st.AdmissionFrozen, st.OwnerID, st.SchedulerEpoch, reason)
+	}
+	if st.AdmissionFrozen || st.ActiveScheduler != expectedScheduler {
+		return reject("scheduler inactive or frozen")
+	}
+	if expectedScheduler == "eventum" {
+		_, evHeld := r.wakeBridge.scopeLease(sid)
+		_, legHeld := r.legacyScopeLease(sid)
+		if (!evHeld && legHeld) || !r.wakeBridge.ownsScopeReadOnly(sid, st.OwnerID, st.SchedulerEpoch) {
+			return reject("owner or epoch not held by this instance")
+		}
+	}
+	if expectedScheduler == "legacy" {
+		_, evHeld := r.wakeBridge.scopeLease(sid)
+		_, legHeld := r.legacyScopeLease(sid)
+		if (!legHeld && evHeld) || !r.ownsLegacyScopeReadOnly(sid, st.OwnerID, st.SchedulerEpoch) {
+			return reject("legacy owner or epoch not held by this instance")
+		}
+	}
+	return nil
+}
+
+func (r *eventumReviewReconciler) admitLegacyScope(swarmID, ownerID string, epoch uint64) bool {
+	r.legacyLeasesMu.Lock()
+	defer r.legacyLeasesMu.Unlock()
+	if r.legacyLeases == nil {
+		r.legacyLeases = make(map[string]reviewScopeLease)
+	}
+	if lease, ok := r.legacyLeases[swarmID]; ok {
+		return lease.ownerID == ownerID && lease.epoch == epoch
+	}
+	if ownerID != r.legacyOwnerOrDefault() {
+		return false
+	}
+	r.legacyLeases[swarmID] = reviewScopeLease{ownerID: ownerID, epoch: epoch}
+	return true
+}
+
+func (r *eventumReviewReconciler) bindLegacyScopeAfterRollback(swarmID, ownerID string, epoch uint64) {
+	r.legacyLeasesMu.Lock()
+	defer r.legacyLeasesMu.Unlock()
+	if r.explicitLegacyOwner && ownerID != r.defaultLegacyOwner {
+		// This instance explicitly represents defaultLegacyOwner; transferring
+		// swarmID to a distinct legacy owner leaves this instance retired for it.
+		return
+	}
+	if r.legacyLeases == nil {
+		r.legacyLeases = make(map[string]reviewScopeLease)
+	}
+	r.legacyLeases[swarmID] = reviewScopeLease{ownerID: ownerID, epoch: epoch}
+}
+
+// BindLegacyScope explicitly binds a restarted/unbound reconciler instance to
+// an active durable legacy (ownerID, expectedEpoch) for swarmID without bumping
+// ownership or epochs. Fails closed on empty IDs, zero epoch, explicit
+// LegacyOwnerID mismatch, missing/frozen/non-legacy state, mismatched/retired/
+// future owner or epoch, or an already-bound retired live instance.
+func (r *eventumReviewReconciler) BindLegacyScope(ctx context.Context, swarmID, ownerID string, expectedEpoch uint64) (eventumReviewSchedulerState, error) {
+	if r == nil || r.wakeBridge == nil || r.wakeBridge.hostStore == nil {
+		return eventumReviewSchedulerState{}, fmt.Errorf("eventum review scheduler bridge unavailable")
+	}
+	sid := strings.TrimSpace(swarmID)
+	if sid == "" {
+		return eventumReviewSchedulerState{}, fmt.Errorf("empty swarm_id")
+	}
+	owner := strings.TrimSpace(ownerID)
+	if owner == "" {
+		return eventumReviewSchedulerState{}, fmt.Errorf("empty legacy owner_id")
+	}
+	if expectedEpoch == 0 {
+		return eventumReviewSchedulerState{}, fmt.Errorf("expected legacy scheduler epoch must be > 0")
+	}
+	reject := func(st eventumReviewSchedulerState, reason string) (eventumReviewSchedulerState, error) {
+		r.metrics.FencedRejections.Add(1)
+		r.metrics.LegacySuppressed.Add(1)
+		return st, fmt.Errorf("%w: bind legacy scope %s owner=%s epoch=%d (%s)",
+			errReviewSchedulerFenced, sid, owner, expectedEpoch, reason)
+	}
+	if r.explicitLegacyOwner && owner != r.defaultLegacyOwner {
+		return reject(eventumReviewSchedulerState{}, fmt.Sprintf("instance configured for legacy owner %s", r.defaultLegacyOwner))
+	}
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
+	st, found, err := r.wakeBridge.hostStore.GetSchedulerState(ctx, sid)
+	if err != nil {
+		return eventumReviewSchedulerState{}, err
+	}
+	if !found {
+		return reject(eventumReviewSchedulerState{}, "scheduler state not initialized")
+	}
+	if st.AdmissionFrozen || st.ActiveScheduler != "legacy" || st.OwnerID != owner || st.SchedulerEpoch != expectedEpoch {
+		return reject(st, fmt.Sprintf("durable active=%s frozen=%t owner=%s epoch=%d",
+			st.ActiveScheduler, st.AdmissionFrozen, st.OwnerID, st.SchedulerEpoch))
+	}
+	evLease, evHeld := r.wakeBridge.scopeLease(sid)
+	r.legacyLeasesMu.Lock()
+	defer r.legacyLeasesMu.Unlock()
+	if lease, ok := r.legacyLeases[sid]; ok {
+		if lease.ownerID != owner || lease.epoch != expectedEpoch {
+			return reject(st, fmt.Sprintf("instance already bound to legacy owner=%s epoch=%d", lease.ownerID, lease.epoch))
+		}
+		return st, nil
+	}
+	if evHeld {
+		return reject(st, fmt.Sprintf("instance already bound to eventum owner=%s epoch=%d", evLease.ownerID, evLease.epoch))
+	}
+	if r.legacyLeases == nil {
+		r.legacyLeases = make(map[string]reviewScopeLease)
+	}
+	r.legacyLeases[sid] = reviewScopeLease{ownerID: owner, epoch: expectedEpoch}
+	return st, nil
+}
+
 func (r *eventumReviewReconciler) dispatchSwarmReconcile(ctx context.Context, sid string) (reviewwatch.ReconcileReport, error) {
 	if r.mode == eventumReviewModeEventumScheduler && r.wakeBridge != nil && r.wakeBridge.hostStore != nil {
-		r.reconcileMu.Lock()
-		defaultOwner := "legacy"
-		defaultID := legacyEventumSchedulerOwner
-		if r.autoHandoff {
-			defaultOwner = "eventum"
-			defaultID = r.wakeBridge.writerID
-		}
+		defaultOwner, defaultID := r.defaultSchedulerOwner()
 		st, err := r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, defaultOwner, defaultID)
-		r.reconcileMu.Unlock()
 		if err != nil {
 			return reviewwatch.ReconcileReport{}, err
 		}
@@ -782,40 +976,120 @@ func (r *eventumReviewReconciler) dispatchSwarmReconcile(ctx context.Context, si
 	return r.ReconcileLegacySwarm(ctx, sid)
 }
 
-func (r *eventumReviewReconciler) verifyActiveSchedulerLocked(ctx context.Context, swarmID, expectedScheduler string) (eventumReviewSchedulerState, error) {
+func (r *eventumReviewReconciler) verifyActiveScheduler(ctx context.Context, swarmID, expectedScheduler string, expectedEpoch uint64) (eventumReviewSchedulerState, error) {
 	if r.wakeBridge == nil || r.wakeBridge.hostStore == nil {
 		if expectedScheduler == "legacy" {
 			return eventumReviewSchedulerState{ActiveScheduler: "legacy"}, nil
 		}
 		return eventumReviewSchedulerState{}, fmt.Errorf("%w: wake host unavailable", errReviewSchedulerFenced)
 	}
-	defaultOwner := "legacy"
-	defaultID := legacyEventumSchedulerOwner
-	if r.mode == eventumReviewModeEventumScheduler && r.autoHandoff {
-		defaultOwner = "eventum"
-		defaultID = r.wakeBridge.writerID
-	}
-	st, err := r.wakeBridge.hostStore.EnsureSchedulerState(ctx, swarmID, defaultOwner, defaultID)
+	sid := strings.TrimSpace(swarmID)
+	defaultOwner, defaultID := r.defaultSchedulerOwner()
+	st, err := r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, defaultOwner, defaultID)
 	if err != nil {
 		return eventumReviewSchedulerState{}, err
 	}
-	if st.AdmissionFrozen || st.ActiveScheduler != expectedScheduler {
+	reject := func(reason string) (eventumReviewSchedulerState, error) {
 		r.metrics.FencedRejections.Add(1)
 		if expectedScheduler == "legacy" {
 			r.metrics.LegacySuppressed.Add(1)
 		}
-		return st, fmt.Errorf("%w: scope %s active=%s frozen=%t owner=%s",
-			errReviewSchedulerFenced, swarmID, st.ActiveScheduler, st.AdmissionFrozen, st.OwnerID)
+		return st, fmt.Errorf("%w: scope %s active=%s frozen=%t owner=%s epoch=%d (%s)",
+			errReviewSchedulerFenced, sid, st.ActiveScheduler, st.AdmissionFrozen, st.OwnerID, st.SchedulerEpoch, reason)
+	}
+	if st.AdmissionFrozen || st.ActiveScheduler != expectedScheduler {
+		return reject("scheduler inactive or frozen")
+	}
+	if expectedEpoch > 0 && st.SchedulerEpoch != expectedEpoch {
+		return reject(fmt.Sprintf("epoch mismatch want=%d", expectedEpoch))
+	}
+	switch expectedScheduler {
+	case "eventum":
+		if _, evHeld := r.wakeBridge.scopeLease(sid); !evHeld {
+			if _, legHeld := r.legacyScopeLease(sid); legHeld {
+				return reject("instance retired from legacy lease for this scope")
+			}
+		}
+		if !r.wakeBridge.admitScope(sid, st.OwnerID, st.SchedulerEpoch) {
+			return reject("owner or epoch not held by this instance")
+		}
+	case "legacy":
+		if _, legHeld := r.legacyScopeLease(sid); !legHeld {
+			if _, evHeld := r.wakeBridge.scopeLease(sid); evHeld {
+				return reject("instance retired from eventum lease for this scope")
+			}
+		}
+		if !r.admitLegacyScope(sid, st.OwnerID, st.SchedulerEpoch) {
+			return reject("legacy owner or epoch not held by this instance")
+		}
 	}
 	return st, nil
 }
 
+// verifyCallerUnboundForMissingScope rejects an instance that already holds any
+// in-memory lease for sid if the durable registry row is absent, preventing a
+// retired instance from re-initializing a missing row.
+func (r *eventumReviewReconciler) verifyCallerUnboundForMissingScope(sid, targetScheduler string) error {
+	_, evHeld := r.wakeBridge.scopeLease(sid)
+	_, legHeld := r.legacyScopeLease(sid)
+	if !evHeld && !legHeld {
+		return nil
+	}
+	r.metrics.FencedRejections.Add(1)
+	if targetScheduler == "legacy" {
+		r.metrics.LegacySuppressed.Add(1)
+	}
+	return fmt.Errorf("%w: scope %s caller holds existing lease while durable scheduler state is absent (eventum_held=%t legacy_held=%t)",
+		errReviewSchedulerFenced, sid, evHeld, legHeld)
+}
+
+// verifyCallerMayTransitionScope ensures an instance that already holds a
+// per-scope lease for sid (Eventum or legacy) matches the active durable source
+// (ActiveScheduler, OwnerID, SchedulerEpoch) before freezing or committing a
+// transition — even when requesting a different target owner that bypasses the
+// idempotent early return. Unbound instances holding neither lease for sid are
+// permitted as controller/recovery callers. Administrative override from an
+// already-bound retired instance is intentionally unsupported; use a fresh
+// unbound reconciler instance instead.
+func (r *eventumReviewReconciler) verifyCallerMayTransitionScope(sid string, cur eventumReviewSchedulerState, targetScheduler string) error {
+	evLease, evHeld := r.wakeBridge.scopeLease(sid)
+	legLease, legHeld := r.legacyScopeLease(sid)
+	if !evHeld && !legHeld {
+		return nil
+	}
+	switch cur.ActiveScheduler {
+	case "eventum":
+		if evHeld && evLease.ownerID == cur.OwnerID && evLease.epoch == cur.SchedulerEpoch {
+			return nil
+		}
+	case "legacy":
+		if legHeld && legLease.ownerID == cur.OwnerID && legLease.epoch == cur.SchedulerEpoch {
+			return nil
+		}
+	}
+	r.metrics.FencedRejections.Add(1)
+	if targetScheduler == "legacy" {
+		r.metrics.LegacySuppressed.Add(1)
+	}
+	return fmt.Errorf("%w: scope %s caller holds stale lease for active=%s owner=%s epoch=%d (eventum_held=%t legacy_held=%t)",
+		errReviewSchedulerFenced, sid, cur.ActiveScheduler, cur.OwnerID, cur.SchedulerEpoch, evHeld, legHeld)
+}
+
 // SchedulerHandoffToEventum enforces single active scheduler per scope:
-// 1. Freeze previous legacy scheduler admission cleanly.
-// 2. Wait for any in-flight legacy ReconcileSwarm pass to quiesce via reconcileMu.
-// 3. Capture the last durable reviewwatch cursor.
-// 4. Fence the previous legacy owner in review_host.db and WakePort (if wake active).
-// 5. Seed WakePort ingress floor to handoffSeq so Eventum resumes strictly after that cursor.
+//  1. Reject callers that already hold a mismatched in-memory lease for swarmID
+//     (Eventum or legacy) before freezing or creating state. Unbound instances
+//     holding neither lease for swarmID act as legitimate controller callers;
+//     administrative override from an already-bound retired instance is
+//     intentionally unsupported (use a fresh unbound reconciler instance).
+//  2. Freeze previous scheduler admission via epoch CAS.
+//  3. Quiesce any in-flight same-instance and cross-instance pass using strict
+//     lock order wakeBridge.mu -> reconcileMu -> scopeSchedulerLock.
+//  4. Re-verify frozen (ActiveScheduler, SchedulerEpoch) and caller lease under lock.
+//  5. Capture the last durable reviewwatch cursor (failing closed on parse error).
+//  6. Fence the previous owner in WakePort with reviewFencedEpochWriterID.
+//  7. Atomically advance the registry row and seed the review_ingress_scopes
+//     floor inside CommitSchedulerHandoff, then bind this instance's per-scope
+//     lease without mutating any bridge-global writer ID.
 func (r *eventumReviewReconciler) SchedulerHandoffToEventum(ctx context.Context, swarmID, newOwnerID string) (eventumReviewSchedulerState, error) {
 	if r == nil || r.wakeBridge == nil || r.wakeBridge.hostStore == nil {
 		return eventumReviewSchedulerState{}, fmt.Errorf("eventum scheduler bridge unavailable")
@@ -824,34 +1098,71 @@ func (r *eventumReviewReconciler) SchedulerHandoffToEventum(ctx context.Context,
 	if sid == "" {
 		return eventumReviewSchedulerState{}, fmt.Errorf("empty swarm_id")
 	}
-	if strings.TrimSpace(newOwnerID) == "" {
-		newOwnerID = r.wakeBridge.writerID
+	targetOwner := strings.TrimSpace(newOwnerID)
+	if targetOwner == "" {
+		targetOwner = r.wakeBridge.defaultWriterID
 	}
 
-	// Step 1: Ensure legacy row exists and freeze admission BEFORE taking reconcileMu
-	// so any newly arriving legacy request rejects while waiting for in-flight pass.
-	cur, err := r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, "legacy", legacyEventumSchedulerOwner)
+	cur, found, err := r.wakeBridge.hostStore.GetSchedulerState(ctx, sid)
 	if err != nil {
 		return eventumReviewSchedulerState{}, err
 	}
-	if cur.ActiveScheduler == "eventum" && !cur.AdmissionFrozen {
-		return cur, nil
-	}
-	if cur.ActiveScheduler == "legacy" && !cur.AdmissionFrozen {
-		cur, err = r.wakeBridge.hostStore.FreezeSchedulerAdmission(ctx, sid, "legacy")
+	if !found {
+		if err := r.verifyCallerUnboundForMissingScope(sid, "eventum"); err != nil {
+			return eventumReviewSchedulerState{}, err
+		}
+		cur, err = r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, "legacy", r.legacyOwnerOrDefault())
 		if err != nil {
 			return eventumReviewSchedulerState{}, err
 		}
 	}
+	if err := r.verifyCallerMayTransitionScope(sid, cur, "eventum"); err != nil {
+		return cur, err
+	}
+	if cur.ActiveScheduler == "eventum" && !cur.AdmissionFrozen && cur.OwnerID == targetOwner {
+		if !r.wakeBridge.admitScope(sid, cur.OwnerID, cur.SchedulerEpoch) {
+			r.metrics.FencedRejections.Add(1)
+			return cur, fmt.Errorf("%w: scope %s already owned by %s at epoch %d (instance retired)",
+				errReviewSchedulerFenced, sid, cur.OwnerID, cur.SchedulerEpoch)
+		}
+		return cur, nil
+	}
+	if !cur.AdmissionFrozen {
+		if _, err := r.wakeBridge.hostStore.FreezeSchedulerAdmission(ctx, sid, cur.ActiveScheduler, cur.SchedulerEpoch); err != nil {
+			return eventumReviewSchedulerState{}, err
+		}
+	}
+	expectedScheduler := cur.ActiveScheduler
+	expectedEpoch := cur.SchedulerEpoch
+	if r.afterFreezeHook != nil {
+		r.afterFreezeHook(sid, "handoff")
+	}
 
-	// Step 2: Quiesce any active legacy reconciler pass for this scope.
+	r.wakeBridge.mu.Lock()
+	defer r.wakeBridge.mu.Unlock()
 	r.reconcileMu.Lock()
 	defer r.reconcileMu.Unlock()
+	lock, err := r.acquireScopeSchedulerLock(ctx, sid)
+	if err != nil {
+		return eventumReviewSchedulerState{}, fmt.Errorf("quiesce review scheduler lock for handoff (%s): %w", sid, err)
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
 
-	// Step 3: Capture last durable cursor from legacy reviewwatch store.
+	fresh, found, err := r.wakeBridge.hostStore.GetSchedulerState(ctx, sid)
+	if err != nil {
+		return eventumReviewSchedulerState{}, err
+	}
+	if !found || !fresh.AdmissionFrozen || fresh.ActiveScheduler != expectedScheduler || fresh.SchedulerEpoch != expectedEpoch {
+		return eventumReviewSchedulerState{}, fmt.Errorf("%w: scope %s scheduler state changed during handoff", errReviewSchedulerFenced, sid)
+	}
+	if err := r.verifyCallerMayTransitionScope(sid, fresh, "eventum"); err != nil {
+		return fresh, err
+	}
+
 	scope := evnectere.ReviewScope{SwarmID: sid, CallerPrincipal: r.principal}
-	scopeKey := reviewwatch.ScopeKey(scope)
-	durCur, hasCur, err := r.store.LoadCursor(ctx, scopeKey)
+	durCur, hasCur, err := r.store.LoadCursor(ctx, reviewwatch.ScopeKey(scope))
 	if err != nil {
 		return eventumReviewSchedulerState{}, err
 	}
@@ -864,7 +1175,6 @@ func (r *eventumReviewReconciler) SchedulerHandoffToEventum(ctx context.Context,
 		handoffSeq = parsed
 	}
 
-	// Step 4: Fence Eventum WakePort active generation (if already exists) for newOwnerID.
 	cScope := r.wakeBridge.consumerScope(sid)
 	cScopeKey, err := cScope.Encode()
 	if err != nil {
@@ -875,34 +1185,34 @@ func (r *eventumReviewReconciler) SchedulerHandoffToEventum(ctx context.Context,
 		return eventumReviewSchedulerState{}, err
 	}
 	if ws.ActiveGeneration > 0 {
-		if _, err := r.wakeBridge.wakePort.FenceScopedWriter(ctx, cScope, ws.ActiveGeneration, newOwnerID); err != nil {
+		fencedID := reviewFencedEpochWriterID(fresh.OwnerID, fresh.SchedulerEpoch)
+		if _, err := r.wakeBridge.wakePort.FenceScopedWriter(ctx, cScope, ws.ActiveGeneration, fencedID); err != nil {
 			return eventumReviewSchedulerState{}, fmt.Errorf("fence scoped writer at handoff: %w", err)
 		}
 	}
 
-	// Step 5: Seed Eventum ingress floor at handoffSeq so WakePort consumes only events > handoffSeq.
-	if err := r.wakeBridge.hostStore.SeedIngressBaseline(ctx, sid, cScopeKey, handoffSeq); err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-
-	r.wakeBridge.mu.Lock()
-	r.wakeBridge.writerID = newOwnerID
-	r.wakeBridge.mu.Unlock()
-
+	baseline := &reviewHandoffBaseline{ScopeKey: cScopeKey, FloorSeq: handoffSeq}
 	st, err := r.wakeBridge.hostStore.CommitSchedulerHandoff(
-		ctx, sid, "eventum", newOwnerID, cur.OwnerID, cur.SchedulerEpoch, string(durCur), handoffSeq, ws.ActiveGeneration,
+		ctx, sid, "eventum", targetOwner, fresh.OwnerID, fresh.SchedulerEpoch, string(durCur), handoffSeq, ws.ActiveGeneration, baseline,
 	)
 	if err != nil {
 		return eventumReviewSchedulerState{}, err
 	}
+	r.wakeBridge.bindScopeAfterHandoff(sid, st.OwnerID, st.SchedulerEpoch)
 	r.metrics.HandoffsCompleted.Add(1)
 	log.Printf("[dag-runner] eventum_review_handoff swarm=%s from=%s(epoch=%d) to=%s(epoch=%d) cursor=%s seq=%d",
-		sid, cur.OwnerID, cur.SchedulerEpoch, st.OwnerID, st.SchedulerEpoch, st.HandoffCursor, st.HandoffSeq)
+		sid, fresh.OwnerID, fresh.SchedulerEpoch, st.OwnerID, st.SchedulerEpoch, st.HandoffCursor, st.HandoffSeq)
 	return st, nil
 }
 
-// RollbackToLegacy freezes the active Eventum WakePort scheduler for swarmID,
-// captures the last durable cursor, fences the Eventum writer, and restores legacy.
+// RollbackToLegacy rejects callers already holding a mismatched in-memory lease
+// for swarmID (Eventum or legacy) before freezing or creating state (unbound
+// instances may perform controller rollbacks; administrative override from an
+// already-bound retired instance is intentionally unsupported — use a fresh
+// unbound instance), freezes the active review scheduler via epoch CAS,
+// CAS, quiesces in-flight same- and cross-instance passes under
+// wakeBridge.mu -> reconcileMu -> scopeSchedulerLock, validates the durable
+// cursor, fences the retired epoch-bound Eventum writer, and restores legacy.
 func (r *eventumReviewReconciler) RollbackToLegacy(ctx context.Context, swarmID, legacyOwnerID string) (eventumReviewSchedulerState, error) {
 	if r == nil || r.wakeBridge == nil || r.wakeBridge.hostStore == nil {
 		return eventumReviewSchedulerState{}, fmt.Errorf("eventum scheduler bridge unavailable")
@@ -911,8 +1221,9 @@ func (r *eventumReviewReconciler) RollbackToLegacy(ctx context.Context, swarmID,
 	if sid == "" {
 		return eventumReviewSchedulerState{}, fmt.Errorf("empty swarm_id")
 	}
-	if strings.TrimSpace(legacyOwnerID) == "" {
-		legacyOwnerID = legacyEventumSchedulerOwner
+	targetLegacyOwner := strings.TrimSpace(legacyOwnerID)
+	if targetLegacyOwner == "" {
+		targetLegacyOwner = r.legacyOwnerOrDefault()
 	}
 
 	cur, found, err := r.wakeBridge.hostStore.GetSchedulerState(ctx, sid)
@@ -920,20 +1231,67 @@ func (r *eventumReviewReconciler) RollbackToLegacy(ctx context.Context, swarmID,
 		return eventumReviewSchedulerState{}, err
 	}
 	if !found {
-		return r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, "legacy", legacyOwnerID)
-	}
-	if cur.ActiveScheduler == "legacy" && !cur.AdmissionFrozen {
-		return cur, nil
-	}
-	if cur.ActiveScheduler == "eventum" && !cur.AdmissionFrozen {
-		cur, err = r.wakeBridge.hostStore.FreezeSchedulerAdmission(ctx, sid, "eventum")
+		if r.afterRollbackLookupNotFoundHook != nil {
+			r.afterRollbackLookupNotFoundHook(sid)
+		}
+		if err := r.verifyCallerUnboundForMissingScope(sid, "legacy"); err != nil {
+			return eventumReviewSchedulerState{}, err
+		}
+		st, err := r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, "legacy", targetLegacyOwner)
 		if err != nil {
 			return eventumReviewSchedulerState{}, err
 		}
+		if st.ActiveScheduler == "legacy" && !st.AdmissionFrozen && st.OwnerID == targetLegacyOwner {
+			r.bindLegacyScopeAfterRollback(sid, st.OwnerID, st.SchedulerEpoch)
+			return st, nil
+		}
+		cur = st
+	}
+	if err := r.verifyCallerMayTransitionScope(sid, cur, "legacy"); err != nil {
+		return cur, err
+	}
+	if cur.ActiveScheduler == "legacy" && !cur.AdmissionFrozen && cur.OwnerID == targetLegacyOwner {
+		if !r.admitLegacyScope(sid, cur.OwnerID, cur.SchedulerEpoch) {
+			r.metrics.FencedRejections.Add(1)
+			r.metrics.LegacySuppressed.Add(1)
+			return cur, fmt.Errorf("%w: scope %s already legacy-owned by %s at epoch %d (instance retired)",
+				errReviewSchedulerFenced, sid, cur.OwnerID, cur.SchedulerEpoch)
+		}
+		return cur, nil
+	}
+	if !cur.AdmissionFrozen {
+		if _, err := r.wakeBridge.hostStore.FreezeSchedulerAdmission(ctx, sid, cur.ActiveScheduler, cur.SchedulerEpoch); err != nil {
+			return eventumReviewSchedulerState{}, err
+		}
+	}
+	expectedScheduler := cur.ActiveScheduler
+	expectedEpoch := cur.SchedulerEpoch
+	if r.afterFreezeHook != nil {
+		r.afterFreezeHook(sid, "rollback")
 	}
 
+	r.wakeBridge.mu.Lock()
+	defer r.wakeBridge.mu.Unlock()
 	r.reconcileMu.Lock()
 	defer r.reconcileMu.Unlock()
+	lock, err := r.acquireScopeSchedulerLock(ctx, sid)
+	if err != nil {
+		return eventumReviewSchedulerState{}, fmt.Errorf("quiesce review scheduler lock for rollback (%s): %w", sid, err)
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
+
+	fresh, found, err := r.wakeBridge.hostStore.GetSchedulerState(ctx, sid)
+	if err != nil {
+		return eventumReviewSchedulerState{}, err
+	}
+	if !found || !fresh.AdmissionFrozen || fresh.ActiveScheduler != expectedScheduler || fresh.SchedulerEpoch != expectedEpoch {
+		return eventumReviewSchedulerState{}, fmt.Errorf("%w: scope %s scheduler state changed during rollback", errReviewSchedulerFenced, sid)
+	}
+	if err := r.verifyCallerMayTransitionScope(sid, fresh, "legacy"); err != nil {
+		return fresh, err
+	}
 
 	scope := evnectere.ReviewScope{SwarmID: sid, CallerPrincipal: r.principal}
 	durCur, hasCur, err := r.store.LoadCursor(ctx, reviewwatch.ScopeKey(scope))
@@ -942,9 +1300,11 @@ func (r *eventumReviewReconciler) RollbackToLegacy(ctx context.Context, swarmID,
 	}
 	var handoffSeq uint64
 	if hasCur {
-		if parsed, pErr := evnectere.ParseReviewCursorSeq(durCur); pErr == nil {
-			handoffSeq = parsed
+		parsed, pErr := evnectere.ParseReviewCursorSeq(durCur)
+		if pErr != nil {
+			return eventumReviewSchedulerState{}, fmt.Errorf("parse rollback cursor %q: %w", durCur, pErr)
 		}
+		handoffSeq = parsed
 	}
 
 	cScope := r.wakeBridge.consumerScope(sid)
@@ -953,51 +1313,82 @@ func (r *eventumReviewReconciler) RollbackToLegacy(ctx context.Context, swarmID,
 		return eventumReviewSchedulerState{}, err
 	}
 	if ws.ActiveGeneration > 0 {
-		// Fence away the retired Eventum writer so any late stale ack is rejected.
-		if _, err := r.wakeBridge.wakePort.FenceScopedWriter(ctx, cScope, ws.ActiveGeneration, "fenced:"+cur.OwnerID); err != nil {
+		fencedID := reviewFencedEpochWriterID(fresh.OwnerID, fresh.SchedulerEpoch)
+		if _, err := r.wakeBridge.wakePort.FenceScopedWriter(ctx, cScope, ws.ActiveGeneration, fencedID); err != nil {
 			return eventumReviewSchedulerState{}, fmt.Errorf("fence retired Eventum writer on rollback: %w", err)
 		}
 	}
 
 	st, err := r.wakeBridge.hostStore.CommitSchedulerHandoff(
-		ctx, sid, "legacy", legacyOwnerID, cur.OwnerID, cur.SchedulerEpoch, string(durCur), handoffSeq, ws.ActiveGeneration,
+		ctx, sid, "legacy", targetLegacyOwner, fresh.OwnerID, fresh.SchedulerEpoch, string(durCur), handoffSeq, ws.ActiveGeneration, nil,
 	)
 	if err != nil {
 		return eventumReviewSchedulerState{}, err
 	}
+	r.bindLegacyScopeAfterRollback(sid, st.OwnerID, st.SchedulerEpoch)
 	r.metrics.RollbacksCompleted.Add(1)
 	return st, nil
 }
 
-// ReconcileViaScheduler dispatches one reconciliation pass honoring the single active
-// scheduler registered for swarmID (enforcing fencing between legacy and Eventum).
+// ReconcileViaScheduler dispatches one reconciliation pass honoring the single
+// active scheduler registered for swarmID. It holds wakeBridge.mu, reconcileMu,
+// and the cross-instance scopeSchedulerLock continuously from admission
+// verification through WakePort consumption, acknowledgment, and settled-review fill.
 func (r *eventumReviewReconciler) ReconcileViaScheduler(ctx context.Context, swarmID string) (reviewwatch.ReconcileReport, error) {
 	if r == nil || r.wakeBridge == nil {
 		return reviewwatch.ReconcileReport{}, fmt.Errorf("eventum scheduler bridge unavailable")
 	}
 	sid := strings.TrimSpace(swarmID)
-	r.reconcileMu.Lock()
-	st, err := r.verifyActiveSchedulerLocked(ctx, sid, "eventum")
-	if err != nil {
+	if sid == "" {
+		return reviewwatch.ReconcileReport{}, fmt.Errorf("empty swarm_id")
+	}
+	if r.beforeDispatchLockHook != nil {
+		r.reconcileMu.Lock()
+		_, preErr := r.verifyActiveScheduler(ctx, sid, "eventum", 0)
 		r.reconcileMu.Unlock()
+		if preErr != nil {
+			return reviewwatch.ReconcileReport{}, preErr
+		}
+		r.beforeDispatchLockHook(sid)
+	}
+	r.wakeBridge.mu.Lock()
+	defer r.wakeBridge.mu.Unlock()
+	r.reconcileMu.Lock()
+	defer r.reconcileMu.Unlock()
+	if err := r.preCheckActiveSchedulerReadOnly(ctx, sid, "eventum"); err != nil {
 		return reviewwatch.ReconcileReport{}, err
 	}
-	_ = st
-	r.reconcileMu.Unlock()
-
-	outcome, err := r.wakeBridge.ReconcileViaWakePort(ctx, sid)
+	lock, err := r.acquireScopeSchedulerLock(ctx, sid)
+	if err != nil {
+		return reviewwatch.ReconcileReport{}, err
+	}
+	if lock != nil {
+		defer func() { _ = lock.Release() }()
+	}
+	st, err := r.verifyActiveScheduler(ctx, sid, "eventum", 0)
+	if err != nil {
+		return reviewwatch.ReconcileReport{}, err
+	}
+	outcome, err := r.wakeBridge.reconcileViaWakePortLocked(ctx, sid, st.OwnerID, st.SchedulerEpoch, true, true)
 	if err != nil {
 		return outcome.Report, err
 	}
-	// Run offline settled-review fill only after successful WakePort commit.
-	r.reconcileMu.Lock()
-	defer r.reconcileMu.Unlock()
+	// Run offline settled-review fill only after successful WakePort commit, still
+	// holding scopeSchedulerLock and re-verifying the exact active epoch.
 	scope := evnectere.ReviewScope{SwarmID: sid, CallerPrincipal: r.principal}
 	if outcome.Report.SnapshotUsed {
 		delete(r.recovered, scope.SwarmID)
 	}
 	if !r.recovered[scope.SwarmID] {
-		if recErr := r.recoverSettledReviews(ctx, scope); recErr == nil {
+		epoch := st.SchedulerEpoch
+		if _, vErr := r.verifyActiveScheduler(ctx, sid, "eventum", epoch); vErr != nil {
+			return outcome.Report, vErr
+		}
+		fencedPort := wrapFencedReviewPort(r.port, func(cCtx context.Context) error {
+			_, vErr := r.verifyActiveScheduler(cCtx, sid, "eventum", epoch)
+			return vErr
+		})
+		if recErr := recoverSettledReviewsInto(ctx, fencedPort, r.store, r.clock, scope); recErr == nil {
 			r.recovered[scope.SwarmID] = true
 		} else {
 			return outcome.Report, recErr

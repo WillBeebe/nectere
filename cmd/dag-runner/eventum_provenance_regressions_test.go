@@ -1205,11 +1205,16 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		clk.Advance(time.Second)
 		reviseClaimSHAForTest(t, graphPath, upID, "xrb1-up-v2", clk.Now())
 
+		var relPreOnce sync.Once
+		releasePre := func() { relPreOnce.Do(func() { close(releasePreCommit) }) }
 		rec1ErrCh := make(chan error, 1)
+		rec1Done := make(chan struct{})
 		go func() {
+			defer close(rec1Done)
 			_, err := rec1.ReconcileViaScheduler(ctx, fix.swarmID)
 			rec1ErrCh <- err
 		}()
+		t.Cleanup(func() { releasePre(); <-rec1Done })
 		select {
 		case <-enteredPreCommit:
 		case err := <-rec1ErrCh:
@@ -1232,10 +1237,13 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 			err error
 		}
 		rbCh := make(chan rbRes, 1)
+		rbDoneCh := make(chan struct{})
 		go func() {
+			defer close(rbDoneCh)
 			st, err := rec2.RollbackToLegacy(ctx, fix.swarmID, "legacy-xrb")
 			rbCh <- rbRes{st: st, err: err}
 		}()
+		t.Cleanup(func() { releasePre(); <-rbDoneCh })
 
 		stFrozen := waitForSchedulerState(t, ctx, rec3.wakeBridge.hostStore, fix.swarmID, "admission_frozen", func(st provenanceSchedulerState) bool {
 			return st.AdmissionFrozen
@@ -1263,7 +1271,7 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		}
 
 		// Resume rec1: finishes VerifyAndApply under epoch 2, releases lock; rec2 commits rollback (epoch 3) under lock.
-		close(releasePreCommit)
+		releasePre()
 		res := <-rbCh
 		if res.err != nil || res.st.ActiveScheduler != "legacy" || res.st.OwnerID != "legacy-xrb" || res.st.SchedulerEpoch != 3 || res.st.AdmissionFrozen {
 			t.Fatalf("rec2 rollback after rec1 release failed: %+v", res)
@@ -1354,6 +1362,24 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		rec2 := open("owner-xrb", "legacy-xrb", false)
 		rec3 := open("owner-xrb", "legacy-xrb", false)
 
+		spawnJoin := func(release func(), fn func()) {
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				fn()
+			}()
+			t.Cleanup(func() {
+				if release != nil {
+					release()
+				}
+				<-done
+			})
+		}
+		onceClose := func(ch chan struct{}) func() {
+			var once sync.Once
+			return func() { once.Do(func() { close(ch) }) }
+		}
+
 		// A: Paused in AutoVerify (before VerifyAndApply recheck) -> rollback freezes & waits; rec1 aborts before VerifyAndApply.
 		if _, err := rec1.SchedulerHandoffToEventum(ctx, fix.swarmID, "owner-xrb"); err != nil {
 			t.Fatal(err)
@@ -1361,14 +1387,15 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		clk.Advance(time.Second)
 		reviseClaimSHAForTest(t, graphPath, upID, "xrb2-up-v2", clk.Now())
 		avEntered, avRelease := make(chan struct{}), make(chan struct{})
+		relAV := onceClose(avRelease)
 		setAutoHook(func() { close(avEntered); <-avRelease })
 		errCh := make(chan error, 1)
-		go func() { _, err := rec1.ReconcileViaScheduler(ctx, fix.swarmID); errCh <- err }()
+		spawnJoin(relAV, func() { _, err := rec1.ReconcileViaScheduler(ctx, fix.swarmID); errCh <- err })
 		<-avEntered
 		rbDone := make(chan error, 1)
-		go func() { _, err := rec2.RollbackToLegacy(ctx, fix.swarmID, "legacy-xrb"); rbDone <- err }()
+		spawnJoin(relAV, func() { _, err := rec2.RollbackToLegacy(ctx, fix.swarmID, "legacy-xrb"); rbDone <- err })
 		waitForSchedulerState(t, ctx, rec3.wakeBridge.hostStore, fix.swarmID, "frozen-in-autoverify", func(st provenanceSchedulerState) bool { return st.AdmissionFrozen })
-		close(avRelease)
+		relAV()
 		setAutoHook(nil)
 		if err := <-errCh; !errors.Is(err, errProvenanceSchedulerFenced) {
 			t.Fatalf("subcase A: expected rec1 fenced after AutoVerify, got %v", err)
@@ -1388,17 +1415,20 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		if st, err := rec1b.SchedulerHandoffToEventum(ctx, fix.swarmID, "owner-xrb"); err != nil || st.SchedulerEpoch != 4 {
 			t.Fatalf("subcase B: handoff st=%+v err=%v", st, err)
 		}
+		// rec2 was retired at legacy-xrb/3 when rec1b took epoch 4; open a fresh unbound handle.
+		rec2 = open("owner-xrb", "legacy-xrb", false)
 		clk.Advance(time.Second)
 		reviseClaimSHAForTest(t, graphPath, upID, "xrb2-up-v3", clk.Now())
 		blEntered, blRelease := make(chan struct{}), make(chan struct{})
+		relBL := onceClose(blRelease)
 		rec1b.beforeLockHook = func(string) { close(blEntered); <-blRelease }
 		obsBefore, verBefore := rec1b.MetricsSnapshot().ObserveCalls, verifyCalls.Load()
-		go func() { _, err := rec1b.ReconcileViaScheduler(ctx, fix.swarmID); errCh <- err }()
+		spawnJoin(relBL, func() { _, err := rec1b.ReconcileViaScheduler(ctx, fix.swarmID); errCh <- err })
 		<-blEntered
 		if st, err := rec2.RollbackToLegacy(ctx, fix.swarmID, "legacy-xrb"); err != nil || st.SchedulerEpoch != 5 {
 			t.Fatalf("subcase B: rollback st=%+v err=%v", st, err)
 		}
-		close(blRelease)
+		relBL()
 		if err := <-errCh; !errors.Is(err, errProvenanceSchedulerFenced) {
 			t.Fatalf("subcase B: expected rec1b fenced under lock, got %v", err)
 		}
@@ -1409,14 +1439,15 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		// C: Legacy paused before AcquireSchedulerLock -> handoff commits epoch 6; legacy rechecks under lock & skips Observe.
 		rec1c := open("owner-xrb", "legacy-xrb", true)
 		blEntered, blRelease = make(chan struct{}), make(chan struct{})
+		relBLC := onceClose(blRelease)
 		rec1c.beforeLockHook = func(string) { close(blEntered); <-blRelease }
 		obsBefore, verBefore = rec1c.MetricsSnapshot().ObserveCalls, verifyCalls.Load()
-		go func() { _, err := rec1c.ReconcileLegacySwarm(ctx, fix.swarmID); errCh <- err }()
+		spawnJoin(relBLC, func() { _, err := rec1c.ReconcileLegacySwarm(ctx, fix.swarmID); errCh <- err })
 		<-blEntered
 		if st, err := rec2.SchedulerHandoffToEventum(ctx, fix.swarmID, "owner-xrb"); err != nil || st.SchedulerEpoch != 6 {
 			t.Fatalf("subcase C: handoff st=%+v err=%v", st, err)
 		}
-		close(blRelease)
+		relBLC()
 		if err := <-errCh; !errors.Is(err, errProvenanceSchedulerFenced) {
 			t.Fatalf("subcase C: expected legacy rec1c fenced under lock, got %v", err)
 		}
@@ -1427,6 +1458,7 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		// D: Eventum crashes at FaultBeforeGraphCommit while rollback waits -> rollback commits epoch 7; legacy recovers prepared intent.
 		rec1d := open("owner-xrb", "legacy-xrb", true)
 		fEntered, fRelease := make(chan struct{}), make(chan struct{})
+		relFD := onceClose(fRelease)
 		boom := errors.New("crash-pre-commit")
 		setFaultFn(func(pt contract.FaultPoint) error {
 			if pt == contract.FaultBeforeGraphCommit {
@@ -1436,11 +1468,11 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 			}
 			return nil
 		})
-		go func() { _, err := rec1d.ReconcileViaScheduler(ctx, fix.swarmID); errCh <- err }()
+		spawnJoin(relFD, func() { _, err := rec1d.ReconcileViaScheduler(ctx, fix.swarmID); errCh <- err })
 		<-fEntered
-		go func() { _, err := rec2.RollbackToLegacy(ctx, fix.swarmID, "legacy-xrb"); rbDone <- err }()
+		spawnJoin(relFD, func() { _, err := rec2.RollbackToLegacy(ctx, fix.swarmID, "legacy-xrb"); rbDone <- err })
 		waitForSchedulerState(t, ctx, rec3.wakeBridge.hostStore, fix.swarmID, "frozen-for-abort", func(st provenanceSchedulerState) bool { return st.AdmissionFrozen })
-		close(fRelease)
+		relFD()
 		setFaultFn(nil)
 		if err := <-errCh; !errors.Is(err, boom) {
 			t.Fatalf("subcase D: expected boom from rec1d, got %v", err)
@@ -1457,6 +1489,7 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		clk.Advance(time.Second)
 		reviseClaimSHAForTest(t, graphPath, upID, "xrb2-up-v4", clk.Now())
 		fEntered, fRelease = make(chan struct{}), make(chan struct{})
+		relFE := onceClose(fRelease)
 		setFaultFn(func(pt contract.FaultPoint) error {
 			if pt == contract.FaultBeforeGraphCommit {
 				close(fEntered)
@@ -1464,10 +1497,10 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 			}
 			return nil
 		})
-		go func() { _, err := rec1e.ReconcileLegacySwarm(ctx, fix.swarmID); errCh <- err }()
+		spawnJoin(relFE, func() { _, err := rec1e.ReconcileLegacySwarm(ctx, fix.swarmID); errCh <- err })
 		<-fEntered
 		hoDone := make(chan error, 1)
-		go func() { _, err := rec2.SchedulerHandoffToEventum(ctx, fix.swarmID, "owner-xrb"); hoDone <- err }()
+		spawnJoin(relFE, func() { _, err := rec2.SchedulerHandoffToEventum(ctx, fix.swarmID, "owner-xrb"); hoDone <- err })
 		waitForSchedulerState(t, ctx, rec3.wakeBridge.hostStore, fix.swarmID, "frozen-for-handoff", func(st provenanceSchedulerState) bool { return st.AdmissionFrozen })
 		shortCtx, cancel := context.WithTimeout(ctx, 40*time.Millisecond)
 		_, shortErr := rec3.SchedulerHandoffToEventum(shortCtx, fix.swarmID, "owner-xrb")
@@ -1475,7 +1508,7 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 		if shortErr == nil || !contract.IsReason(shortErr, contract.ReasonLockHeld) || !errors.Is(shortErr, context.DeadlineExceeded) {
 			t.Fatalf("subcase E: expected handoff blocked on ReasonLockHeld+DeadlineExceeded, got %v", shortErr)
 		}
-		close(fRelease)
+		relFE()
 		setFaultFn(nil)
 		if err := <-errCh; err != nil {
 			t.Fatalf("subcase E: legacy rec1e finish failed: %v", err)
@@ -1487,4 +1520,144 @@ func TestEventumProvenanceWake_CrossInstanceRollbackQuiescesGraphLockAndRechecks
 			t.Fatal("subcase E: expected down claim at rev 4")
 		}
 	})
+}
+
+// TestEventumProvenanceWake_StaleBoundCallerTakeoverRejectedBeforeFreeze mirrors
+// the review-side #437 contract on the provenance reconciler: retired instances
+// holding a mismatched in-memory Eventum or legacy lease cannot bypass
+// idempotent admitScope by requesting a different target owner (handoff or
+// rollback), leave durable state unfrozen and unchanged, and cannot sneak back
+// via cross-side BindLegacyScope or dispatch — while unbound controllers and
+// unaffected scopes remain permitted.
+func TestEventumProvenanceWake_StaleBoundCallerTakeoverRejectedBeforeFreeze(t *testing.T) {
+	t.Setenv(swarm.EnvGuidedReview, "")
+	ctx := context.Background()
+	t0 := time.Date(2026, 12, 28, 8, 50, 0, 0, time.UTC)
+	clk := newWakeTestClock(t0)
+	fix := setupProvenanceSwarmFixture(t, t0)
+	up := fix.settleTask(t, "up_task", "up-v1", "", "")
+	down := fix.settleTask(t, "down_task", "down-v1", "", "")
+	tgt, _ := fix.mgr.ProvenanceGraphTarget(fix.swarmID)
+	seedProvenanceGraphClaims(t, tgt.GraphPath, t0, up, down, vestigium.DigestString("cap-st"), "provenance")
+	wp := openTestProvWakePort(t, ctx, filepath.Join(fix.dir, "eventum", "st_wake.db"), defaultProvenanceNamespace, "owner-A", clk, []string{"provenance."})
+	t.Cleanup(func() { _ = wp.Close() })
+
+	open := func(writerID, legacyOwner string) *eventumProvenanceReconciler {
+		t.Helper()
+		r, err := newEventumProvenanceReconciler(eventumProvenanceConfig{
+			DataDir: fix.dir, Clock: clk, SwarmMgr: fix.mgr, Mode: eventumProvenanceModeEventumScheduler,
+			Wake: &eventumProvenanceWakeOptions{
+				WakePort: wp, Namespace: defaultProvenanceNamespace,
+				WriterID: writerID, LegacyOwnerID: legacyOwner, AutoHandoff: false,
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(r.Stop)
+		return r
+	}
+	assertDurable := func(label string, hs *eventumProvenanceHostStore, sid, wantSched, wantOwner string, wantEpoch uint64, wantFrozen bool) {
+		t.Helper()
+		st, found, err := hs.GetSchedulerState(ctx, sid)
+		if err != nil || !found {
+			t.Fatalf("%s: GetSchedulerState found=%t err=%v", label, found, err)
+		}
+		if st.ActiveScheduler != wantSched || st.OwnerID != wantOwner || st.SchedulerEpoch != wantEpoch || st.AdmissionFrozen != wantFrozen {
+			t.Fatalf("%s: got %+v, want active=%s owner=%s epoch=%d frozen=%t",
+				label, st, wantSched, wantOwner, wantEpoch, wantFrozen)
+		}
+	}
+
+	sid := fix.swarmID
+	recL1 := open("owner-A", "legacy-A")
+	recA := open("owner-A", "legacy-A")
+	recB := open("owner-B", "legacy-B")
+	recCtrl := open("ctrl-id", "ctrl-leg")
+	hs := recCtrl.wakeBridge.hostStore
+
+	if _, err := recL1.ReconcileLegacySwarm(ctx, sid); err != nil {
+		t.Fatalf("recL1 epoch 1: %v", err)
+	}
+	if st, err := recA.SchedulerHandoffToEventum(ctx, sid, "owner-A"); err != nil || st.SchedulerEpoch != 2 {
+		t.Fatalf("handoff A/2: st=%+v err=%v", st, err)
+	}
+	// Retired legacy L1 cannot reclaim, hand off, or adopt A/2 even with matching WriterID.
+	for _, fn := range []func() error{
+		func() error { _, err := recL1.RollbackToLegacy(ctx, sid, "legacy-A"); return err },
+		func() error { _, err := recL1.RollbackToLegacy(ctx, sid, "legacy-Z"); return err },
+		func() error { _, err := recL1.SchedulerHandoffToEventum(ctx, sid, "owner-A"); return err },
+		func() error { _, err := recL1.SchedulerHandoffToEventum(ctx, sid, "owner-Z"); return err },
+		func() error { _, err := recL1.ReconcileViaScheduler(ctx, sid); return err },
+	} {
+		if err := fn(); !errors.Is(err, errProvenanceSchedulerFenced) {
+			t.Fatalf("expected recL1 fenced, got %v", err)
+		}
+		assertDurable("recL1 blocked", hs, sid, "eventum", "owner-A", 2, false)
+	}
+
+	// Unbound B takes epoch 3.
+	if st, err := recB.SchedulerHandoffToEventum(ctx, sid, "owner-B"); err != nil || st.OwnerID != "owner-B" || st.SchedulerEpoch != 3 {
+		t.Fatalf("handoff B/3: st=%+v err=%v", st, err)
+	}
+	// Retired Eventum A/2 cannot hijack B/3 via different target "owner-A", "owner-C", or rollback.
+	for _, fn := range []func() error{
+		func() error { _, err := recA.SchedulerHandoffToEventum(ctx, sid, "owner-A"); return err },
+		func() error { _, err := recA.SchedulerHandoffToEventum(ctx, sid, "owner-C"); return err },
+		func() error { _, err := recA.RollbackToLegacy(ctx, sid, "legacy-A"); return err },
+		func() error { _, err := recA.ReconcileViaScheduler(ctx, sid); return err },
+	} {
+		if err := fn(); !errors.Is(err, errProvenanceSchedulerFenced) {
+			t.Fatalf("expected recA fenced over B/3, got %v", err)
+		}
+		assertDurable("recA blocked over B/3", hs, sid, "eventum", "owner-B", 3, false)
+	}
+
+	// Unbound explicit-ID controller transfers B/3 -> C/4 -> legacy-A/5 without self-binding.
+	if st, err := recCtrl.SchedulerHandoffToEventum(ctx, sid, "owner-C"); err != nil || st.OwnerID != "owner-C" || st.SchedulerEpoch != 4 {
+		t.Fatalf("ctrl C/4: st=%+v err=%v", st, err)
+	}
+	if rb, err := recCtrl.RollbackToLegacy(ctx, sid, "legacy-A"); err != nil || rb.OwnerID != "legacy-A" || rb.SchedulerEpoch != 5 {
+		t.Fatalf("ctrl legacy-A/5: st=%+v err=%v", rb, err)
+	}
+	// Retired A/2 cannot rebind, adopt, or hijack legacy-A/5.
+	for _, fn := range []func() error{
+		func() error { _, err := recA.SchedulerHandoffToEventum(ctx, sid, "owner-A"); return err },
+		func() error { _, err := recA.RollbackToLegacy(ctx, sid, "legacy-Z"); return err },
+		func() error { _, err := recA.BindLegacyScope(ctx, sid, "legacy-A", 5); return err },
+		func() error { _, err := recA.ReconcileLegacySwarm(ctx, sid); return err },
+	} {
+		if err := fn(); !errors.Is(err, errProvenanceSchedulerFenced) {
+			t.Fatalf("expected recA fenced over legacy-A/5, got %v", err)
+		}
+		assertDurable("recA blocked over legacy-A/5", hs, sid, "legacy", "legacy-A", 5, false)
+	}
+	// Unbound fresh instance with explicit LegacyOwnerID="legacy-L2" cannot assume legacy-A/5
+	// idempotently, via bind, or reconcile, but CAN transition to legacy-L2/6 as replacement.
+	recL2 := open("owner-L2", "legacy-L2")
+	for _, fn := range []func() error{
+		func() error { _, err := recL2.ReconcileLegacySwarm(ctx, sid); return err },
+		func() error { _, err := recL2.BindLegacyScope(ctx, sid, "legacy-A", 5); return err },
+		func() error { _, err := recL2.RollbackToLegacy(ctx, sid, "legacy-A"); return err },
+	} {
+		if err := fn(); !errors.Is(err, errProvenanceSchedulerFenced) {
+			t.Fatalf("expected explicit legacy-L2 fenced on legacy-A/5, got %v", err)
+		}
+		assertDurable("legacy-A/5 unchanged", hs, sid, "legacy", "legacy-A", 5, false)
+	}
+	if rb, err := recL2.RollbackToLegacy(ctx, sid, "legacy-L2"); err != nil || rb.OwnerID != "legacy-L2" || rb.SchedulerEpoch != 6 {
+		t.Fatalf("unbound legacy-L2 replacement rollback: st=%+v err=%v", rb, err)
+	}
+	// Missing durable row with held in-memory lease does not insert a row.
+	sidGhost := "swm-prov-ghost"
+	recB.wakeBridge.bindScopeAfterHandoff(sidGhost, "owner-B", 3)
+	if _, err := recB.SchedulerHandoffToEventum(ctx, sidGhost, "owner-B"); !errors.Is(err, errProvenanceSchedulerFenced) {
+		t.Fatalf("expected ghost handoff fenced, got %v", err)
+	}
+	if _, err := recB.RollbackToLegacy(ctx, sidGhost, "legacy-B"); !errors.Is(err, errProvenanceSchedulerFenced) {
+		t.Fatalf("expected ghost rollback fenced, got %v", err)
+	}
+	if _, found, err := hs.GetSchedulerState(ctx, sidGhost); err != nil || found {
+		t.Fatalf("stale caller inserted missing row: found=%t err=%v", found, err)
+	}
 }

@@ -433,6 +433,20 @@ func (r *eventumProvenanceReconciler) defaultSchedulerOwner() (string, string) {
 	return "legacy", r.legacyOwnerOrDefault()
 }
 
+func (r *eventumProvenanceReconciler) eventumScopeLease(swarmID string) (provenanceScopeLease, bool) {
+	r.wakeBridge.leasesMu.RLock()
+	defer r.wakeBridge.leasesMu.RUnlock()
+	lease, ok := r.wakeBridge.leases[swarmID]
+	return lease, ok
+}
+
+func (r *eventumProvenanceReconciler) legacyScopeLease(swarmID string) (provenanceScopeLease, bool) {
+	r.legacyLeasesMu.Lock()
+	defer r.legacyLeasesMu.Unlock()
+	lease, ok := r.legacyLeases[swarmID]
+	return lease, ok
+}
+
 func (r *eventumProvenanceReconciler) admitLegacyScope(swarmID, ownerID string, epoch uint64) bool {
 	r.legacyLeasesMu.Lock()
 	defer r.legacyLeasesMu.Unlock()
@@ -505,6 +519,7 @@ func (r *eventumProvenanceReconciler) BindLegacyScope(ctx context.Context, swarm
 		return reject(st, fmt.Sprintf("durable active=%s frozen=%t owner=%s epoch=%d",
 			st.ActiveScheduler, st.AdmissionFrozen, st.OwnerID, st.SchedulerEpoch))
 	}
+	evLease, evHeld := r.eventumScopeLease(sid)
 	r.legacyLeasesMu.Lock()
 	defer r.legacyLeasesMu.Unlock()
 	if lease, ok := r.legacyLeases[sid]; ok {
@@ -512,6 +527,9 @@ func (r *eventumProvenanceReconciler) BindLegacyScope(ctx context.Context, swarm
 			return reject(st, fmt.Sprintf("instance already bound to legacy owner=%s epoch=%d", lease.ownerID, lease.epoch))
 		}
 		return st, nil
+	}
+	if evHeld {
+		return reject(st, fmt.Sprintf("instance already bound to eventum owner=%s epoch=%d", evLease.ownerID, evLease.epoch))
 	}
 	if r.legacyLeases == nil {
 		r.legacyLeases = make(map[string]provenanceScopeLease)
@@ -548,15 +566,71 @@ func (r *eventumProvenanceReconciler) verifyActiveScheduler(ctx context.Context,
 	}
 	switch expectedScheduler {
 	case "eventum":
+		if _, evHeld := r.eventumScopeLease(swarmID); !evHeld {
+			if _, legHeld := r.legacyScopeLease(swarmID); legHeld {
+				return reject("instance retired from legacy lease for this scope")
+			}
+		}
 		if !r.wakeBridge.admitScope(swarmID, st.OwnerID, st.SchedulerEpoch) {
 			return reject("owner or epoch not held by this instance")
 		}
 	case "legacy":
+		if _, legHeld := r.legacyScopeLease(swarmID); !legHeld {
+			if _, evHeld := r.eventumScopeLease(swarmID); evHeld {
+				return reject("instance retired from eventum lease for this scope")
+			}
+		}
 		if !r.admitLegacyScope(swarmID, st.OwnerID, st.SchedulerEpoch) {
 			return reject("legacy owner or epoch not held by this instance")
 		}
 	}
 	return st, nil
+}
+
+func (r *eventumProvenanceReconciler) verifyCallerUnboundForMissingScope(sid, targetScheduler string) error {
+	_, evHeld := r.eventumScopeLease(sid)
+	_, legHeld := r.legacyScopeLease(sid)
+	if !evHeld && !legHeld {
+		return nil
+	}
+	r.metrics.FencedRejections.Add(1)
+	if targetScheduler == "legacy" {
+		r.metrics.LegacySuppressed.Add(1)
+	}
+	return fmt.Errorf("%w: scope %s caller holds existing lease while durable scheduler state is absent (eventum_held=%t legacy_held=%t)",
+		errProvenanceSchedulerFenced, sid, evHeld, legHeld)
+}
+
+// verifyCallerMayTransitionScope ensures an instance holding an in-memory
+// per-scope lease for sid (Eventum or legacy) matches the active durable source
+// (ActiveScheduler, OwnerID, SchedulerEpoch) before freezing or committing a
+// transition — even when requesting a different target owner that bypasses the
+// idempotent early return. Unbound instances holding neither lease for sid may
+// perform controller/recovery transfers; administrative override from an
+// already-bound retired instance is intentionally unsupported (use a fresh
+// unbound instance).
+func (r *eventumProvenanceReconciler) verifyCallerMayTransitionScope(sid string, cur provenanceSchedulerState, targetScheduler string) error {
+	evLease, evHeld := r.eventumScopeLease(sid)
+	legLease, legHeld := r.legacyScopeLease(sid)
+	if !evHeld && !legHeld {
+		return nil
+	}
+	switch cur.ActiveScheduler {
+	case "eventum":
+		if evHeld && evLease.ownerID == cur.OwnerID && evLease.epoch == cur.SchedulerEpoch {
+			return nil
+		}
+	case "legacy":
+		if legHeld && legLease.ownerID == cur.OwnerID && legLease.epoch == cur.SchedulerEpoch {
+			return nil
+		}
+	}
+	r.metrics.FencedRejections.Add(1)
+	if targetScheduler == "legacy" {
+		r.metrics.LegacySuppressed.Add(1)
+	}
+	return fmt.Errorf("%w: scope %s caller holds stale lease for active=%s owner=%s epoch=%d (eventum_held=%t legacy_held=%t)",
+		errProvenanceSchedulerFenced, sid, cur.ActiveScheduler, cur.OwnerID, cur.SchedulerEpoch, evHeld, legHeld)
 }
 
 func (r *eventumProvenanceReconciler) dispatchProvenanceReconcile(ctx context.Context, sid string) (provenanceReconcileReport, error) {
@@ -744,19 +818,39 @@ func (r *eventumProvenanceReconciler) acquireGraphSchedulerLock(ctx context.Cont
 		ctx = context.Background()
 	}
 	const pollInterval = 2 * time.Millisecond
-	var timer *time.Timer
+	var (
+		timer        *time.Timer
+		lastLockHeld error
+	)
 	defer func() {
 		if timer != nil {
 			timer.Stop()
 		}
 	}()
+	busyErr := func(fallback error) error {
+		ctxErr := ctx.Err()
+		if ctxErr == nil {
+			ctxErr = fallback
+		}
+		return fmt.Errorf("provenance scheduler lock busy (%s): %w (%w)", graphPath, lastLockHeld, ctxErr)
+	}
 	for {
+		if lastLockHeld != nil && ctx.Err() != nil {
+			return nil, busyErr(nil)
+		}
 		lock, err := r.applier.AcquireSchedulerLock(ctx, graphPath)
-		if err == nil || !contract.IsReason(err, contract.ReasonLockHeld) {
+		if err == nil {
+			return lock, nil
+		}
+		if !contract.IsReason(err, contract.ReasonLockHeld) {
+			if lastLockHeld != nil && (ctx.Err() != nil || contract.IsReason(err, contract.ReasonCancelled)) {
+				return nil, busyErr(err)
+			}
 			return lock, err
 		}
+		lastLockHeld = err
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("provenance scheduler lock busy (%s): %w (%w)", graphPath, err, ctx.Err())
+			return nil, busyErr(err)
 		}
 		if timer == nil {
 			timer = time.NewTimer(pollInterval)
@@ -765,7 +859,7 @@ func (r *eventumProvenanceReconciler) acquireGraphSchedulerLock(ctx context.Cont
 		}
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("provenance scheduler lock busy (%s): %w (%w)", graphPath, err, ctx.Err())
+			return nil, busyErr(err)
 		case <-timer.C:
 		}
 	}
@@ -926,9 +1020,21 @@ func (r *eventumProvenanceReconciler) SchedulerHandoffToEventum(ctx context.Cont
 		targetOwner = r.wakeBridge.defaultWriterID
 	}
 
-	cur, err := r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, "legacy", r.legacyOwnerOrDefault())
+	cur, found, err := r.wakeBridge.hostStore.GetSchedulerState(ctx, sid)
 	if err != nil {
 		return provenanceSchedulerState{}, err
+	}
+	if !found {
+		if err := r.verifyCallerUnboundForMissingScope(sid, "eventum"); err != nil {
+			return provenanceSchedulerState{}, err
+		}
+		cur, err = r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, "legacy", r.legacyOwnerOrDefault())
+		if err != nil {
+			return provenanceSchedulerState{}, err
+		}
+	}
+	if err := r.verifyCallerMayTransitionScope(sid, cur, "eventum"); err != nil {
+		return cur, err
 	}
 	if cur.ActiveScheduler == "eventum" && !cur.AdmissionFrozen && cur.OwnerID == targetOwner {
 		if !r.wakeBridge.admitScope(sid, cur.OwnerID, cur.SchedulerEpoch) {
@@ -977,6 +1083,10 @@ func (r *eventumProvenanceReconciler) SchedulerHandoffToEventum(ctx context.Cont
 		}
 		if !found || !fresh.AdmissionFrozen || fresh.ActiveScheduler != expectedScheduler || fresh.SchedulerEpoch != expectedEpoch {
 			handoffErr = fmt.Errorf("%w: scope %s scheduler state changed during handoff", errProvenanceSchedulerFenced, sid)
+			return
+		}
+		if vErr := r.verifyCallerMayTransitionScope(sid, fresh, "eventum"); vErr != nil {
+			handoffErr = vErr
 			return
 		}
 		prevOwner = fresh.OwnerID
@@ -1062,6 +1172,9 @@ func (r *eventumProvenanceReconciler) RollbackToLegacy(ctx context.Context, swar
 		return provenanceSchedulerState{}, err
 	}
 	if !found {
+		if err := r.verifyCallerUnboundForMissingScope(sid, "legacy"); err != nil {
+			return provenanceSchedulerState{}, err
+		}
 		st, err := r.wakeBridge.hostStore.EnsureSchedulerState(ctx, sid, "legacy", targetLegacyOwner)
 		if err != nil {
 			return provenanceSchedulerState{}, err
@@ -1071,6 +1184,9 @@ func (r *eventumProvenanceReconciler) RollbackToLegacy(ctx context.Context, swar
 			return st, nil
 		}
 		cur = st
+	}
+	if err := r.verifyCallerMayTransitionScope(sid, cur, "legacy"); err != nil {
+		return cur, err
 	}
 	if cur.ActiveScheduler == "legacy" && !cur.AdmissionFrozen && cur.OwnerID == targetLegacyOwner {
 		if !r.admitLegacyScope(sid, cur.OwnerID, cur.SchedulerEpoch) {
@@ -1107,6 +1223,9 @@ func (r *eventumProvenanceReconciler) RollbackToLegacy(ctx context.Context, swar
 	}
 	if !found || !fresh.AdmissionFrozen || fresh.ActiveScheduler != expectedScheduler || fresh.SchedulerEpoch != expectedEpoch {
 		return provenanceSchedulerState{}, fmt.Errorf("%w: scope %s scheduler state changed during rollback", errProvenanceSchedulerFenced, sid)
+	}
+	if err := r.verifyCallerMayTransitionScope(sid, fresh, "legacy"); err != nil {
+		return fresh, err
 	}
 	stateDigest, _, _, _, _ := r.provenanceStateDigestForSwarm(sid)
 	cScope := r.wakeBridge.consumerScope(sid)

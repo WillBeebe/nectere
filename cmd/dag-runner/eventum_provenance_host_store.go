@@ -203,6 +203,9 @@ func ensureProvenanceIngressColumns(db *sql.DB) error {
 }
 
 func (s *eventumProvenanceHostStore) withImmediateTx(ctx context.Context, fn func(conn *sql.Conn) error) error {
+	if s == nil {
+		return fmt.Errorf("provenance host store is closed")
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -271,12 +274,21 @@ func (s *eventumProvenanceHostStore) Close() error {
 }
 
 func (s *eventumProvenanceHostStore) nowRFC3339() string {
+	if s == nil {
+		return ""
+	}
 	return s.clock.Now().UTC().Format(time.RFC3339Nano)
 }
 
 func (s *eventumProvenanceHostStore) GetIngress(ctx context.Context, swarmID string) (eventumProvenanceIngressState, bool, error) {
+	if s == nil {
+		return eventumProvenanceIngressState{}, false, fmt.Errorf("provenance host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return eventumProvenanceIngressState{}, false, fmt.Errorf("provenance host store is closed")
+	}
 	var st eventumProvenanceIngressState
 	var wakeInt, initInt, expKnownInt int
 	err := s.db.QueryRowContext(ctx, `
@@ -438,8 +450,14 @@ UPDATE provenance_ingress_scopes SET wake_needed = 0, updated_at = ? WHERE swarm
 }
 
 func (s *eventumProvenanceHostStore) GetConsumerProgress(ctx context.Context, swarmID string) (eventumReviewConsumerState, bool, error) {
+	if s == nil {
+		return eventumReviewConsumerState{}, false, fmt.Errorf("provenance host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return eventumReviewConsumerState{}, false, fmt.Errorf("provenance host store is closed")
+	}
 	var st eventumReviewConsumerState
 	err := s.db.QueryRowContext(ctx, `
 SELECT swarm_id, scope_key,
@@ -620,8 +638,14 @@ WHERE swarm_id = ? AND pending_ack_writer_id = ?`, now, swarmID, staleWriterID)
 }
 
 func (s *eventumProvenanceHostStore) ListAllPendingAckSwarms(ctx context.Context) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("provenance host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil, fmt.Errorf("provenance host store is closed")
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT swarm_id FROM provenance_consumer_progress
 WHERE pending_ack_through_seq > 0 AND pending_ack_receipt_ref <> ''
@@ -642,8 +666,14 @@ ORDER BY swarm_id ASC`)
 }
 
 func (s *eventumProvenanceHostStore) ListKnownSwarms(ctx context.Context) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("provenance host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil, fmt.Errorf("provenance host store is closed")
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT swarm_id FROM provenance_ingress_scopes
 UNION
@@ -672,8 +702,14 @@ SELECT swarm_id, active_scheduler, scheduler_epoch, owner_id, fenced_owner_id, f
 FROM provenance_scheduler_registry WHERE swarm_id = ?`
 
 func (s *eventumProvenanceHostStore) GetSchedulerState(ctx context.Context, swarmID string) (provenanceSchedulerState, bool, error) {
+	if s == nil {
+		return provenanceSchedulerState{}, false, fmt.Errorf("provenance host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return provenanceSchedulerState{}, false, fmt.Errorf("provenance host store is closed")
+	}
 	st, err := scanSchedulerStateRow(s.db.QueryRowContext(ctx, selectProvenanceSchedulerRegistrySQL, swarmID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return provenanceSchedulerState{}, false, nil
@@ -685,8 +721,14 @@ func (s *eventumProvenanceHostStore) GetSchedulerState(ctx context.Context, swar
 }
 
 func (s *eventumProvenanceHostStore) EnsureSchedulerState(ctx context.Context, swarmID, defaultScheduler, ownerID string) (provenanceSchedulerState, error) {
+	if s == nil {
+		return provenanceSchedulerState{}, fmt.Errorf("provenance host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return provenanceSchedulerState{}, fmt.Errorf("provenance host store is closed")
+	}
 	now := s.nowRFC3339()
 	_, err := s.db.ExecContext(ctx, `
 INSERT INTO provenance_scheduler_registry(
@@ -710,6 +752,9 @@ type provenancePendingWorkEntry struct {
 }
 
 func (s *eventumProvenanceHostStore) ListEventumIngressSchedule(ctx context.Context) ([]provenancePendingWorkEntry, error) {
+	if s == nil {
+		return nil, fmt.Errorf("provenance host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.db == nil {

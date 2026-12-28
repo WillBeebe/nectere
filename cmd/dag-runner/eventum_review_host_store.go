@@ -68,13 +68,20 @@ type eventumReviewSchedulerState struct {
 	UpdatedAt           string
 }
 
+type reviewHandoffBaseline struct {
+	ScopeKey string
+	FloorSeq uint64
+}
+
 // eventumReviewHostStore persists host-owned ingress, page-checkpoint,
 // pending-ack receipt, and single-scheduler fencing state in SQLite WAL
 // completely separate from Eventum's WakePort SQLite DB and reviewwatch.SQLiteStore.
 type eventumReviewHostStore struct {
-	db    *sql.DB
-	clock contract.Clock
-	mu    sync.Mutex
+	db                      *sql.DB
+	canonPath               string
+	clock                   contract.Clock
+	mu                      sync.Mutex
+	beforeCommitHandoffHook func(swarmID string) error // optional unexported test hook before CommitSchedulerHandoff COMMIT
 }
 
 func validateEventumReviewDBPathSyntax(raw string) (string, error) {
@@ -123,6 +130,13 @@ func rejectSymlinksInPath(path string) error {
 func openEventumReviewHostStore(path string, clk contract.Clock) (*eventumReviewHostStore, error) {
 	if err := rejectSymlinksInPath(path); err != nil {
 		return nil, err
+	}
+	if _, lerr := os.Lstat(path); lerr == nil {
+		if err := ensureSingleHardlink(path); err != nil {
+			return nil, fmt.Errorf("review host db %q: %w", path, err)
+		}
+	} else if !errors.Is(lerr, os.ErrNotExist) {
+		return nil, fmt.Errorf("lstat review host db %q: %w", path, lerr)
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return nil, fmt.Errorf("mkdir host db dir: %w", err)
@@ -214,27 +228,131 @@ CREATE TABLE IF NOT EXISTS review_scheduler_registry (
 		_ = db.Close()
 		return nil, fmt.Errorf("init host db schema: %w", err)
 	}
-	return &eventumReviewHostStore{db: db, clock: clk}, nil
+	res, err := resolveCanonicalDBPath("review wake host DB", path)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
+	}
+	if err := ensureSingleHardlink(res.canon); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("review host db %q: %w", res.canon, err)
+	}
+	return &eventumReviewHostStore{db: db, canonPath: res.canon, clock: clk}, nil
+}
+
+func (s *eventumReviewHostStore) Path() string {
+	if s == nil {
+		return ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.canonPath
+}
+
+// AcquireScopeLock acquires the cross-instance OS lock keyed by (canonPath, swarmID).
+// It reads canonPath under s.mu and releases s.mu before acquiring the OS lock
+// to preserve strict lock order: scopeSchedulerLock < hostStore.mu.
+func (s *eventumReviewHostStore) AcquireScopeLock(ctx context.Context, swarmID string) (reviewScopeLock, error) {
+	if s == nil {
+		return nil, fmt.Errorf("review host store unavailable")
+	}
+	s.mu.Lock()
+	closed := s.db == nil
+	canon := s.canonPath
+	s.mu.Unlock()
+	if closed {
+		return nil, fmt.Errorf("review host store is closed")
+	}
+	return acquireReviewScopeLock(ctx, canon, swarmID)
+}
+
+func (s *eventumReviewHostStore) withImmediateTx(ctx context.Context, fn func(conn *sql.Conn) error) error {
+	if s == nil {
+		return fmt.Errorf("review host store is closed")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.db == nil {
+		return fmt.Errorf("review host store is closed")
+	}
+	conn, err := s.db.Conn(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(ctx, `BEGIN IMMEDIATE;`); err != nil {
+		return err
+	}
+	if err := fn(conn); err != nil {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK;`)
+		return err
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT;`); err != nil {
+		_, _ = conn.ExecContext(context.WithoutCancel(ctx), `ROLLBACK;`)
+		return err
+	}
+	return nil
+}
+
+func assertReviewSchedulerOwnerTx(ctx context.Context, conn *sql.Conn, swarmID, ownerID string, epoch uint64) error {
+	if epoch == 0 {
+		return nil
+	}
+	var (
+		active   string
+		curOwner string
+		curEpoch uint64
+		frozen   int
+	)
+	err := conn.QueryRowContext(ctx, `
+SELECT active_scheduler, owner_id, scheduler_epoch, admission_frozen
+FROM review_scheduler_registry WHERE swarm_id = ?`, swarmID).Scan(&active, &curOwner, &curEpoch, &frozen)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: scope %s missing scheduler registry row", errReviewSchedulerFenced, swarmID)
+	}
+	if err != nil {
+		return err
+	}
+	if frozen != 0 || active != "eventum" || curOwner != ownerID || curEpoch != epoch {
+		return fmt.Errorf("%w: scope %s active=%s frozen=%t owner=%s epoch=%d (want eventum owner=%s epoch=%d)",
+			errReviewSchedulerFenced, swarmID, active, frozen != 0, curOwner, curEpoch, ownerID, epoch)
+	}
+	return nil
 }
 
 func (s *eventumReviewHostStore) Close() error {
-	if s == nil || s.db == nil {
+	if s == nil {
 		return nil
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil
+	}
 	err := s.db.Close()
 	s.db = nil
 	return err
 }
 
 func (s *eventumReviewHostStore) nowRFC3339() string {
+	if s == nil {
+		return ""
+	}
 	return s.clock.Now().UTC().Format(time.RFC3339Nano)
 }
 
 func (s *eventumReviewHostStore) GetIngress(ctx context.Context, swarmID string) (eventumReviewIngressState, bool, error) {
+	if s == nil {
+		return eventumReviewIngressState{}, false, fmt.Errorf("review host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return eventumReviewIngressState{}, false, fmt.Errorf("review host store is closed")
+	}
 	var st eventumReviewIngressState
 	var wakeInt int
 	err := s.db.QueryRowContext(ctx, `
@@ -254,39 +372,20 @@ FROM review_ingress_scopes WHERE swarm_id = ?`, swarmID).Scan(
 	return st, true, nil
 }
 
-func (s *eventumReviewHostStore) SeedIngressBaseline(ctx context.Context, swarmID, scopeKey string, floorSeq uint64) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	now := s.nowRFC3339()
-	_, err := s.db.ExecContext(ctx, `
-INSERT INTO review_ingress_scopes(
-	swarm_id, scope_key, discovered_seq, submitted_seq, wake_needed, updated_at
-) VALUES(?, ?, ?, ?, 0, ?)
-ON CONFLICT(swarm_id) DO UPDATE SET
-	scope_key = CASE WHEN review_ingress_scopes.scope_key = '' THEN excluded.scope_key ELSE review_ingress_scopes.scope_key END,
-	discovered_seq = MAX(review_ingress_scopes.discovered_seq, excluded.discovered_seq),
-	submitted_seq = MAX(review_ingress_scopes.submitted_seq, excluded.submitted_seq),
-	updated_at = excluded.updated_at`,
-		swarmID, scopeKey, int64(floorSeq), int64(floorSeq), now)
-	return err
-}
-
 func (s *eventumReviewHostStore) RecordIngressIntent(
 	ctx context.Context,
 	swarmID, scopeKey, eventID string,
 	sourceSeq uint64,
 	payloadDigest, factDigest, factJSON string,
+	ownerID string,
+	epoch uint64,
 ) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.nowRFC3339()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	_, err = tx.ExecContext(ctx, `
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := assertReviewSchedulerOwnerTx(ctx, conn, swarmID, ownerID, epoch); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `
 INSERT INTO review_ingress_scopes(
 	swarm_id, scope_key, discovered_seq, submitted_seq, wake_needed,
 	pending_event_id, pending_source_seq, pending_fact_json, pending_fact_digest, updated_at
@@ -300,35 +399,39 @@ ON CONFLICT(swarm_id) DO UPDATE SET
 	pending_fact_json = excluded.pending_fact_json,
 	pending_fact_digest = excluded.pending_fact_digest,
 	updated_at = excluded.updated_at`,
-		swarmID, scopeKey, int64(sourceSeq), eventID, int64(sourceSeq), factJSON, factDigest, now)
-	if err != nil {
-		return err
-	}
+			swarmID, scopeKey, int64(sourceSeq), eventID, int64(sourceSeq), factJSON, factDigest, now); err != nil {
+			return err
+		}
 
-	_, err = tx.ExecContext(ctx, `
+		_, err := conn.ExecContext(ctx, `
 INSERT INTO review_ingress_facts(
 	swarm_id, event_id, source_seq, payload_digest, fact_digest, fact_json, submitted, resubmitted, created_at, updated_at
 ) VALUES(?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
 ON CONFLICT(swarm_id, event_id) DO UPDATE SET
 	updated_at = excluded.updated_at`,
-		swarmID, eventID, int64(sourceSeq), payloadDigest, factDigest, factJSON, now, now)
-	if err != nil {
+			swarmID, eventID, int64(sourceSeq), payloadDigest, factDigest, factJSON, now, now)
 		return err
-	}
-	return tx.Commit()
+	})
 }
 
-func (s *eventumReviewHostStore) MarkIngressSubmitted(ctx context.Context, swarmID, eventID string, sourceSeq uint64, resubmitted bool) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *eventumReviewHostStore) MarkIngressSubmitted(
+	ctx context.Context,
+	swarmID, eventID string,
+	sourceSeq uint64,
+	resubmitted bool,
+	ownerID string,
+	epoch uint64,
+) error {
 	now := s.nowRFC3339()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
+	resubInc := 0
+	if resubmitted {
+		resubInc = 1
 	}
-	defer func() { _ = tx.Rollback() }()
-
-	_, err = tx.ExecContext(ctx, `
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := assertReviewSchedulerOwnerTx(ctx, conn, swarmID, ownerID, epoch); err != nil {
+			return err
+		}
+		if _, err := conn.ExecContext(ctx, `
 UPDATE review_ingress_scopes SET
 	discovered_seq = MAX(discovered_seq, ?),
 	submitted_seq = MAX(submitted_seq, ?),
@@ -339,48 +442,56 @@ UPDATE review_ingress_scopes SET
 	pending_fact_digest = '',
 	updated_at = ?
 WHERE swarm_id = ? AND (pending_event_id = ? OR pending_event_id = '')`,
-		int64(sourceSeq), int64(sourceSeq), now, swarmID, eventID)
-	if err != nil {
-		return err
-	}
-
-	resubInc := 0
-	if resubmitted {
-		resubInc = 1
-	}
-	_, err = tx.ExecContext(ctx, `
+			int64(sourceSeq), int64(sourceSeq), now, swarmID, eventID); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `
 UPDATE review_ingress_facts SET
 	submitted = 1,
 	resubmitted = resubmitted + ?,
 	updated_at = ?
 WHERE swarm_id = ? AND event_id = ?`,
-		resubInc, now, swarmID, eventID)
-	if err != nil {
+			resubInc, now, swarmID, eventID)
 		return err
-	}
-	return tx.Commit()
+	})
 }
 
-func (s *eventumReviewHostStore) ClearWakeNeeded(ctx context.Context, swarmID string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, err := s.db.ExecContext(ctx, `
+func (s *eventumReviewHostStore) ClearWakeNeeded(ctx context.Context, swarmID, ownerID string, epoch uint64) error {
+	now := s.nowRFC3339()
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := assertReviewSchedulerOwnerTx(ctx, conn, swarmID, ownerID, epoch); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `
 UPDATE review_ingress_scopes SET wake_needed = 0, updated_at = ? WHERE swarm_id = ?`,
-		s.nowRFC3339(), swarmID)
-	return err
+			now, swarmID)
+		return err
+	})
 }
 
 func (s *eventumReviewHostStore) CountPendingResubmits(ctx context.Context, swarmID string) (int, error) {
+	if s == nil {
+		return 0, fmt.Errorf("review host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return 0, fmt.Errorf("review host store is closed")
+	}
 	var total int
 	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(SUM(resubmitted), 0) FROM review_ingress_facts WHERE swarm_id = ?`, swarmID).Scan(&total)
 	return total, err
 }
 
 func (s *eventumReviewHostStore) GetConsumerProgress(ctx context.Context, swarmID string) (eventumReviewConsumerState, bool, error) {
+	if s == nil {
+		return eventumReviewConsumerState{}, false, fmt.Errorf("review host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return eventumReviewConsumerState{}, false, fmt.Errorf("review host store is closed")
+	}
 	var st eventumReviewConsumerState
 	err := s.db.QueryRowContext(ctx, `
 SELECT swarm_id, scope_key,
@@ -406,11 +517,15 @@ func (s *eventumReviewHostStore) SavePageCheckpoint(
 	ctx context.Context,
 	swarmID, scopeKey string,
 	generation, throughSeq, scanCursor, sourceSeq uint64,
+	ownerID string,
+	epoch uint64,
 ) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.nowRFC3339()
-	_, err := s.db.ExecContext(ctx, `
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := assertReviewSchedulerOwnerTx(ctx, conn, swarmID, ownerID, epoch); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `
 INSERT INTO review_consumer_progress(
 	swarm_id, scope_key, page_scan_cursor, page_cursor_generation, page_cursor_through_seq, page_consumer_source_seq, updated_at
 ) VALUES(?, ?, ?, ?, ?, ?, ?)
@@ -421,8 +536,9 @@ ON CONFLICT(swarm_id) DO UPDATE SET
 	page_cursor_through_seq = excluded.page_cursor_through_seq,
 	page_consumer_source_seq = MAX(review_consumer_progress.page_consumer_source_seq, excluded.page_consumer_source_seq),
 	updated_at = excluded.updated_at`,
-		swarmID, scopeKey, int64(scanCursor), int64(generation), int64(throughSeq), int64(sourceSeq), now)
-	return err
+			swarmID, scopeKey, int64(scanCursor), int64(generation), int64(throughSeq), int64(sourceSeq), now)
+		return err
+	})
 }
 
 func (s *eventumReviewHostStore) SavePendingScopedAck(
@@ -430,11 +546,15 @@ func (s *eventumReviewHostStore) SavePendingScopedAck(
 	swarmID, scopeKey string,
 	generation, throughSeq, sourceSeq uint64,
 	receiptRef, writerID, reportJSON string,
+	ownerID string,
+	epoch uint64,
 ) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.nowRFC3339()
-	_, err := s.db.ExecContext(ctx, `
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := assertReviewSchedulerOwnerTx(ctx, conn, swarmID, ownerID, epoch); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `
 INSERT INTO review_consumer_progress(
 	swarm_id, scope_key,
 	page_scan_cursor, page_cursor_generation, page_cursor_through_seq, page_consumer_source_seq,
@@ -454,21 +574,21 @@ ON CONFLICT(swarm_id) DO UPDATE SET
 	pending_ack_source_seq = excluded.pending_ack_source_seq,
 	pending_ack_report_json = excluded.pending_ack_report_json,
 	updated_at = excluded.updated_at`,
-		swarmID, scopeKey, int64(sourceSeq),
-		int64(throughSeq), int64(generation), receiptRef, writerID, int64(sourceSeq), reportJSON, now)
-	return err
+			swarmID, scopeKey, int64(sourceSeq),
+			int64(throughSeq), int64(generation), receiptRef, writerID, int64(sourceSeq), reportJSON, now)
+		return err
+	})
 }
 
 func (s *eventumReviewHostStore) ClearPendingScopedAck(
 	ctx context.Context,
 	swarmID string,
 	generation, throughSeq, sourceSeq uint64,
-	receiptRef, reportJSON string,
+	receiptRef, writerID, reportJSON string,
 ) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.nowRFC3339()
-	_, err := s.db.ExecContext(ctx, `
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		_, err := conn.ExecContext(ctx, `
 UPDATE review_consumer_progress SET
 	pending_ack_through_seq = 0,
 	pending_ack_generation = 0,
@@ -482,16 +602,52 @@ UPDATE review_consumer_progress SET
 	last_acked_source_seq = MAX(last_acked_source_seq, ?),
 	last_consumer_report_json = CASE WHEN ? <> '' THEN ? ELSE last_consumer_report_json END,
 	updated_at = ?
-WHERE swarm_id = ?`,
-		int64(throughSeq), int64(generation), receiptRef, int64(sourceSeq), reportJSON, reportJSON, now, swarmID)
-	return err
+WHERE swarm_id = ? AND pending_ack_receipt_ref = ? AND pending_ack_writer_id = ?`,
+			int64(throughSeq), int64(generation), receiptRef, int64(sourceSeq), reportJSON, reportJSON, now, swarmID, receiptRef, writerID)
+		return err
+	})
+}
+
+// DiscardStalePendingScopedAck clears a superseded retired writer's staged
+// pending ack without advancing last_acked_* watermarks so the active epoch
+// owner can reconcile and acknowledge under its own epoch-bound writer ID.
+func (s *eventumReviewHostStore) DiscardStalePendingScopedAck(
+	ctx context.Context,
+	swarmID, staleWriterID, activeOwnerID string,
+	activeEpoch uint64,
+) error {
+	now := s.nowRFC3339()
+	return s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if err := assertReviewSchedulerOwnerTx(ctx, conn, swarmID, activeOwnerID, activeEpoch); err != nil {
+			return err
+		}
+		_, err := conn.ExecContext(ctx, `
+UPDATE review_consumer_progress SET
+	pending_ack_through_seq = 0,
+	pending_ack_generation = 0,
+	pending_ack_receipt_ref = '',
+	pending_ack_writer_id = '',
+	pending_ack_source_seq = 0,
+	pending_ack_report_json = '',
+	updated_at = ?
+WHERE swarm_id = ? AND pending_ack_writer_id = ?`, now, swarmID, staleWriterID)
+		return err
+	})
 }
 
 func (s *eventumReviewHostStore) ListAllPendingAckSwarms(ctx context.Context) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("review host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil, fmt.Errorf("review host store is closed")
+	}
 	rows, err := s.db.QueryContext(ctx, `
-SELECT swarm_id FROM review_consumer_progress WHERE pending_ack_through_seq > 0 AND pending_ack_receipt_ref <> ''`)
+SELECT swarm_id FROM review_consumer_progress
+WHERE pending_ack_through_seq > 0 AND pending_ack_receipt_ref <> ''
+ORDER BY swarm_id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -508,14 +664,21 @@ SELECT swarm_id FROM review_consumer_progress WHERE pending_ack_through_seq > 0 
 }
 
 func (s *eventumReviewHostStore) ListKnownSwarms(ctx context.Context) ([]string, error) {
+	if s == nil {
+		return nil, fmt.Errorf("review host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return nil, fmt.Errorf("review host store is closed")
+	}
 	rows, err := s.db.QueryContext(ctx, `
 SELECT swarm_id FROM review_ingress_scopes
 UNION
 SELECT swarm_id FROM review_consumer_progress
 UNION
-SELECT swarm_id FROM review_scheduler_registry`)
+SELECT swarm_id FROM review_scheduler_registry
+ORDER BY swarm_id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -552,8 +715,14 @@ func scanSchedulerStateRow(row *sql.Row) (eventumReviewSchedulerState, error) {
 }
 
 func (s *eventumReviewHostStore) GetSchedulerState(ctx context.Context, swarmID string) (eventumReviewSchedulerState, bool, error) {
+	if s == nil {
+		return eventumReviewSchedulerState{}, false, fmt.Errorf("review host store is closed")
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.db == nil {
+		return eventumReviewSchedulerState{}, false, fmt.Errorf("review host store is closed")
+	}
 	st, err := scanSchedulerStateRow(s.db.QueryRowContext(ctx, selectSchedulerRegistrySQL, swarmID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return eventumReviewSchedulerState{}, false, nil
@@ -565,93 +734,112 @@ func (s *eventumReviewHostStore) GetSchedulerState(ctx context.Context, swarmID 
 }
 
 func (s *eventumReviewHostStore) EnsureSchedulerState(ctx context.Context, swarmID, defaultScheduler, ownerID string) (eventumReviewSchedulerState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.nowRFC3339()
-	_, err := s.db.ExecContext(ctx, `
+	var st eventumReviewSchedulerState
+	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		if _, err := conn.ExecContext(ctx, `
 INSERT INTO review_scheduler_registry(
 	swarm_id, active_scheduler, scheduler_epoch, owner_id, admission_frozen, updated_at
 ) VALUES(?, ?, 1, ?, 0, ?)
-ON CONFLICT(swarm_id) DO NOTHING`, swarmID, defaultScheduler, ownerID, now)
-	if err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-	return scanSchedulerStateRow(s.db.QueryRowContext(ctx, selectSchedulerRegistrySQL, swarmID))
+ON CONFLICT(swarm_id) DO NOTHING`, swarmID, defaultScheduler, ownerID, now); err != nil {
+			return err
+		}
+		var err error
+		st, err = scanSchedulerStateRow(conn.QueryRowContext(ctx, selectSchedulerRegistrySQL, swarmID))
+		return err
+	})
+	return st, err
 }
 
-func (s *eventumReviewHostStore) FreezeSchedulerAdmission(ctx context.Context, swarmID, expectedScheduler string) (eventumReviewSchedulerState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *eventumReviewHostStore) FreezeSchedulerAdmission(ctx context.Context, swarmID, expectedScheduler string, expectedEpoch uint64) (eventumReviewSchedulerState, error) {
 	now := s.nowRFC3339()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	res, err := tx.ExecContext(ctx, `
+	var st eventumReviewSchedulerState
+	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `
 UPDATE review_scheduler_registry SET admission_frozen = 1, updated_at = ?
-WHERE swarm_id = ? AND active_scheduler = ?`, now, swarmID, expectedScheduler)
-	if err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-	if rows, _ := res.RowsAffected(); rows == 0 {
-		return eventumReviewSchedulerState{}, fmt.Errorf("%w: cannot freeze %q for %s", errReviewSchedulerFenced, expectedScheduler, swarmID)
-	}
-	st, err := scanSchedulerStateRow(tx.QueryRowContext(ctx, selectSchedulerRegistrySQL, swarmID))
-	if err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-	return st, nil
+WHERE swarm_id = ? AND active_scheduler = ? AND scheduler_epoch = ? AND admission_frozen = 0`,
+			now, swarmID, expectedScheduler, int64(expectedEpoch))
+		if err != nil {
+			return err
+		}
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			return fmt.Errorf("%w: cannot freeze %q at epoch %d for %s", errReviewSchedulerFenced, expectedScheduler, expectedEpoch, swarmID)
+		}
+		st, err = scanSchedulerStateRow(conn.QueryRowContext(ctx, selectSchedulerRegistrySQL, swarmID))
+		return err
+	})
+	return st, err
 }
 
+// CommitSchedulerHandoff atomically advances the frozen scheduler registry row
+// via epoch CAS and (when handing off to "eventum" with baseline != nil) seeds
+// the review_ingress_scopes sequence floor inside the same BEGIN IMMEDIATE
+// transaction so a failed or aborted handoff cannot leave stray ingress state.
 func (s *eventumReviewHostStore) CommitSchedulerHandoff(
 	ctx context.Context,
 	swarmID, targetScheduler, newOwnerID, prevOwnerID string,
 	prevEpoch uint64,
 	handoffCursor string,
 	handoffSeq, wakeGenFloor uint64,
+	baseline *reviewHandoffBaseline,
 ) (eventumReviewSchedulerState, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
 	now := s.nowRFC3339()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
-
-	_, err = tx.ExecContext(ctx, `
-INSERT INTO review_scheduler_registry(
-	swarm_id, active_scheduler, scheduler_epoch, owner_id, fenced_owner_id, fenced_epoch,
-	admission_frozen, handoff_cursor, handoff_seq, wake_generation_floor, updated_at
-) VALUES(?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
-ON CONFLICT(swarm_id) DO UPDATE SET
-	active_scheduler = excluded.active_scheduler,
-	scheduler_epoch = review_scheduler_registry.scheduler_epoch + 1,
-	owner_id = excluded.owner_id,
-	fenced_owner_id = excluded.fenced_owner_id,
-	fenced_epoch = excluded.fenced_epoch,
+	var st eventumReviewSchedulerState
+	err := s.withImmediateTx(ctx, func(conn *sql.Conn) error {
+		res, err := conn.ExecContext(ctx, `
+UPDATE review_scheduler_registry SET
+	active_scheduler = ?,
+	scheduler_epoch = ?,
+	owner_id = ?,
+	fenced_owner_id = ?,
+	fenced_epoch = ?,
 	admission_frozen = 0,
-	handoff_cursor = excluded.handoff_cursor,
-	handoff_seq = excluded.handoff_seq,
-	wake_generation_floor = excluded.wake_generation_floor,
+	handoff_cursor = ?,
+	handoff_seq = ?,
+	wake_generation_floor = ?,
+	updated_at = ?
+WHERE swarm_id = ? AND scheduler_epoch = ? AND admission_frozen = 1`,
+			targetScheduler, int64(prevEpoch+1), newOwnerID, prevOwnerID, int64(prevEpoch),
+			handoffCursor, int64(handoffSeq), int64(wakeGenFloor), now,
+			swarmID, int64(prevEpoch))
+		if err != nil {
+			return err
+		}
+		if rows, _ := res.RowsAffected(); rows == 0 {
+			return fmt.Errorf("%w: scheduler handoff CAS failed for %s at epoch %d", errReviewSchedulerFenced, swarmID, prevEpoch)
+		}
+		if targetScheduler == "eventum" && baseline != nil {
+			if _, err := conn.ExecContext(ctx, `
+INSERT INTO review_ingress_scopes(
+	swarm_id, scope_key, discovered_seq, submitted_seq, wake_needed, updated_at
+) VALUES(?, ?, ?, ?, 0, ?)
+ON CONFLICT(swarm_id) DO UPDATE SET
+	scope_key = CASE WHEN review_ingress_scopes.scope_key = '' THEN excluded.scope_key ELSE review_ingress_scopes.scope_key END,
+	discovered_seq = MAX(review_ingress_scopes.discovered_seq, excluded.discovered_seq),
+	submitted_seq = MAX(review_ingress_scopes.submitted_seq, excluded.submitted_seq),
+	wake_needed = CASE
+		WHEN review_ingress_scopes.discovered_seq <= excluded.submitted_seq AND review_ingress_scopes.pending_source_seq <= excluded.submitted_seq THEN 0
+		ELSE review_ingress_scopes.wake_needed
+	END,
+	pending_event_id = CASE WHEN review_ingress_scopes.pending_source_seq <= excluded.submitted_seq THEN '' ELSE review_ingress_scopes.pending_event_id END,
+	pending_fact_json = CASE WHEN review_ingress_scopes.pending_source_seq <= excluded.submitted_seq THEN '' ELSE review_ingress_scopes.pending_fact_json END,
+	pending_fact_digest = CASE WHEN review_ingress_scopes.pending_source_seq <= excluded.submitted_seq THEN '' ELSE review_ingress_scopes.pending_fact_digest END,
+	pending_source_seq = CASE WHEN review_ingress_scopes.pending_source_seq <= excluded.submitted_seq THEN 0 ELSE review_ingress_scopes.pending_source_seq END,
 	updated_at = excluded.updated_at`,
-		swarmID, targetScheduler, int64(prevEpoch+1), newOwnerID, prevOwnerID, int64(prevEpoch),
-		handoffCursor, int64(handoffSeq), int64(wakeGenFloor), now)
-	if err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-
-	st, err := scanSchedulerStateRow(tx.QueryRowContext(ctx, selectSchedulerRegistrySQL, swarmID))
-	if err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-	if err := tx.Commit(); err != nil {
-		return eventumReviewSchedulerState{}, err
-	}
-	return st, nil
+				swarmID, baseline.ScopeKey, int64(baseline.FloorSeq), int64(baseline.FloorSeq), now); err != nil {
+				return err
+			}
+		}
+		st, err = scanSchedulerStateRow(conn.QueryRowContext(ctx, selectSchedulerRegistrySQL, swarmID))
+		if err != nil {
+			return err
+		}
+		if s.beforeCommitHandoffHook != nil {
+			if hErr := s.beforeCommitHandoffHook(swarmID); hErr != nil {
+				return hErr
+			}
+		}
+		return nil
+	})
+	return st, err
 }
