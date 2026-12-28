@@ -30,6 +30,13 @@ func newShadowReadOnlyReviewPort(inner evnectere.ReviewPort, metrics *eventumRev
 	return &shadowReadOnlyReviewPort{inner: inner, metrics: metrics}
 }
 
+func (s *shadowReadOnlyReviewPort) Unwrap() evnectere.ReviewPort {
+	if s == nil {
+		return nil
+	}
+	return s.inner
+}
+
 func (s *shadowReadOnlyReviewPort) ReviewCapabilities(ctx context.Context) (evnectere.ReviewPortCapabilities, error) {
 	caps, err := s.inner.ReviewCapabilities(ctx)
 	if err != nil {
@@ -230,6 +237,10 @@ func CompareReviewStores(
 			rep.BlockedGap = isReviewGapOrBoundaryError(pErr)
 			rep.BlockedGapReason = pErr.Error()
 			rep.RetainedHighWaterSeq = batch.HighWaterSeq
+			var ge *reviewCursorGapError
+			if errors.As(pErr, &ge) && ge != nil && ge.HighWaterSeq > rep.RetainedHighWaterSeq {
+				rep.RetainedHighWaterSeq = ge.HighWaterSeq
+			}
 			rep.Mismatches = append(rep.Mismatches, fmt.Sprintf("retained review stream retention probe failed: %v", pErr))
 		} else {
 			rep.RetainedHighWaterSeq = batch.HighWaterSeq

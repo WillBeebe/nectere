@@ -230,16 +230,87 @@ func validateObserveResponseIntegrity(
 	return nil
 }
 
+const (
+	// defaultReviewPortMaxRingSize matches internal/swarm.reviewPortMaxRingSize
+	// for external or opaque ReviewPort implementations (such as the loopback
+	// HTTP client) that do not expose ReviewRetentionWindow directly.
+	defaultReviewPortMaxRingSize uint64 = 4096
+	maxReviewPortUnwrapDepth            = 32
+)
+
+type reviewRetentionWindowProvider interface {
+	ReviewRetentionWindow() (minRetainedSeq, highWaterSeq, capacity uint64)
+}
+
+type reviewPortUnwrapper interface {
+	Unwrap() evnectere.ReviewPort
+}
+
+func unwrapReviewRetentionWindow(port evnectere.ReviewPort) (reviewRetentionWindowProvider, bool) {
+	cur := port
+	for depth := 0; cur != nil && depth < maxReviewPortUnwrapDepth; depth++ {
+		if p, ok := cur.(reviewRetentionWindowProvider); ok {
+			return p, true
+		}
+		u, ok := cur.(reviewPortUnwrapper)
+		if !ok {
+			return nil, false
+		}
+		next := u.Unwrap()
+		if next == nil {
+			return nil, false
+		}
+		cur = next
+	}
+	return nil, false
+}
+
+func unwrapBaseReviewPort(port evnectere.ReviewPort) evnectere.ReviewPort {
+	cur := port
+	for depth := 0; cur != nil && depth < maxReviewPortUnwrapDepth; depth++ {
+		u, ok := cur.(reviewPortUnwrapper)
+		if !ok {
+			return cur
+		}
+		next := u.Unwrap()
+		if next == nil {
+			return cur
+		}
+		cur = next
+	}
+	return port
+}
+
+func checkReviewPortFences(ctx context.Context, port evnectere.ReviewPort) error {
+	cur := port
+	for depth := 0; cur != nil && depth < maxReviewPortUnwrapDepth; depth++ {
+		if f, ok := cur.(*fencedReviewPort); ok {
+			if err := f.checkReviewPortOwner(ctx); err != nil {
+				return err
+			}
+		}
+		u, ok := cur.(reviewPortUnwrapper)
+		if !ok {
+			return nil
+		}
+		next := u.Unwrap()
+		if next == nil {
+			return nil
+		}
+		cur = next
+	}
+	return nil
+}
+
 // needsZeroCursorRetentionProbe reports whether an unflagged ObserveReviews
-// response starting at cursor 0 must be corroborated by probing cursor 1.
+// response starting at cursor 0 omits sequence 1 and therefore must be checked
+// against the port's retained window before being treated as complete or idle.
 // Nectere's local ReviewPort skips its retention-window check when afterSeq==0,
-// so when HighWaterSeq >= 2 and seq 1 is absent (empty response or suffix),
-// probing after=1 detects any ring rotation with minRetainedSeq >= 3 (1+1 < 3).
-// Note: the single-slot boundary minRetainedSeq == 2 (1+1 == 2) cannot be
-// distinguished from an unrotated window via ObserveReviews(after=1) alone when
-// a scope has no prior durably ingested sequence or handoff baseline.
+// and probing after=1 alone misses both minRetainedSeq == 2 (since 1+1 == 2)
+// and truncated suffix pages whose page high-water stays within ring capacity
+// while the global high-water has already exceeded it.
 func needsZeroCursorRetentionProbe(afterSeq uint64, resp evnectere.ObserveReviewsResponse) bool {
-	return afterSeq == 0 && resp.HighWaterSeq >= 2 && (len(resp.Events) == 0 || resp.Events[0].Seq > 1)
+	return afterSeq == 0 && (len(resp.Events) == 0 || resp.Events[0].Seq > 1)
 }
 
 func probeZeroCursorRetention(
@@ -253,6 +324,64 @@ func probeZeroCursorRetention(
 ) error {
 	if !needsZeroCursorRetentionProbe(afterSeq, resp) {
 		return nil
+	}
+	if port == nil {
+		return fmt.Errorf("zero-cursor retention probe requires non-nil ReviewPort")
+	}
+	if provider, ok := unwrapReviewRetentionWindow(port); ok {
+		if ctx != nil {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+		}
+		if beforeProbe != nil {
+			if err := beforeProbe(ctx); err != nil {
+				return err
+			}
+		}
+		if err := checkReviewPortFences(ctx, port); err != nil {
+			return err
+		}
+		minRetained, highWater, capacity := provider.ReviewRetentionWindow()
+		if highWater < resp.HighWaterSeq {
+			return &reviewCursorGapError{
+				Scope:          scope,
+				AfterSeq:       0,
+				PageMaxSeq:     pageMaxSeq,
+				MinRetainedSeq: minRetained,
+				HighWaterSeq:   resp.HighWaterSeq,
+				Reason:         fmt.Sprintf("zero-cursor retention window high-water %d regressed below observed %d", highWater, resp.HighWaterSeq),
+			}
+		}
+		if minRetained > 1 || (capacity > 0 && highWater > capacity) {
+			return &reviewCursorGapError{
+				Scope:          scope,
+				AfterSeq:       0,
+				PageMaxSeq:     pageMaxSeq,
+				MinRetainedSeq: max(minRetained, 2),
+				HighWaterSeq:   max(highWater, resp.HighWaterSeq),
+				Reason:         fmt.Sprintf("zero-cursor first read ambiguous: retention window [%d,%d] (capacity %d) may have evicted seq 1; require explicit fenced resync", minRetained, highWater, capacity),
+			}
+		}
+		if (highWater > 0 && minRetained == 0) || minRetained > highWater {
+			return &reviewCursorGapError{
+				Scope:          scope,
+				AfterSeq:       0,
+				PageMaxSeq:     pageMaxSeq,
+				MinRetainedSeq: max(minRetained, 2),
+				HighWaterSeq:   max(highWater, resp.HighWaterSeq),
+				Reason:         fmt.Sprintf("zero-cursor first read ambiguous: inconsistent retention window [%d,%d] (capacity %d); require explicit fenced resync", minRetained, highWater, capacity),
+			}
+		}
+		return nil
+	}
+	if !resp.Truncated && resp.HighWaterSeq < 2 {
+		return nil
+	}
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 	}
 	if beforeProbe != nil {
 		if err := beforeProbe(ctx); err != nil {
@@ -278,7 +407,7 @@ func probeZeroCursorRetention(
 		}
 		return gErr
 	}
-	if !probe.Truncated && !resp.Truncated && probe.HighWaterSeq < resp.HighWaterSeq {
+	if !probe.Truncated && probe.HighWaterSeq < resp.HighWaterSeq {
 		return &reviewCursorGapError{
 			Scope:          scope,
 			AfterSeq:       0,
@@ -286,6 +415,82 @@ func probeZeroCursorRetention(
 			MinRetainedSeq: firstRetainedEventSeq(resp.Events),
 			HighWaterSeq:   resp.HighWaterSeq,
 			Reason:         fmt.Sprintf("zero-cursor retention probe (after=1) high-water %d regressed below %d", probe.HighWaterSeq, resp.HighWaterSeq),
+		}
+	}
+	authHigh := max(resp.HighWaterSeq, probe.HighWaterSeq)
+	if resp.Truncated || probe.Truncated {
+		if beforeProbe != nil {
+			if err := beforeProbe(ctx); err != nil {
+				return err
+			}
+		}
+		if err := checkReviewPortFences(ctx, port); err != nil {
+			return err
+		}
+		basePort := unwrapBaseReviewPort(port)
+		if metrics != nil {
+			metrics.ReviewPortSnapshotCalls.Add(1)
+		}
+		snap, sErr := basePort.SnapshotReviews(ctx, scope)
+		// Discard payload slices immediately; this snapshot is read solely for
+		// its authoritative high-water cursor and sequence watermark.
+		snap.Slots = nil
+		snap.Jobs = nil
+		if sErr != nil {
+			return sErr
+		}
+		trimmedCursor := strings.TrimSpace(string(snap.HighWaterCursor))
+		if trimmedCursor == "" {
+			return &reviewCursorGapError{
+				Scope:          scope,
+				AfterSeq:       0,
+				PageMaxSeq:     pageMaxSeq,
+				MinRetainedSeq: firstRetainedEventSeq(resp.Events),
+				HighWaterSeq:   max(authHigh, snap.HighWaterSeq),
+				Reason:         "zero-cursor authoritative snapshot missing high_water_cursor; cannot verify truncated first read",
+			}
+		}
+		curSeq, cErr := evnectere.ParseReviewCursorSeq(snap.HighWaterCursor)
+		if cErr != nil {
+			return &reviewCursorGapError{
+				Scope:          scope,
+				AfterSeq:       0,
+				PageMaxSeq:     pageMaxSeq,
+				MinRetainedSeq: firstRetainedEventSeq(resp.Events),
+				HighWaterSeq:   max(authHigh, snap.HighWaterSeq),
+				Reason:         fmt.Sprintf("zero-cursor authoritative snapshot high_water_cursor %q unparseable: %v", snap.HighWaterCursor, cErr),
+			}
+		}
+		if curSeq != snap.HighWaterSeq {
+			return &reviewCursorGapError{
+				Scope:          scope,
+				AfterSeq:       0,
+				PageMaxSeq:     pageMaxSeq,
+				MinRetainedSeq: firstRetainedEventSeq(resp.Events),
+				HighWaterSeq:   max(authHigh, snap.HighWaterSeq, curSeq),
+				Reason:         fmt.Sprintf("zero-cursor authoritative snapshot high_water_cursor seq %d mismatches high_water_seq %d", curSeq, snap.HighWaterSeq),
+			}
+		}
+		if snap.HighWaterSeq < authHigh {
+			return &reviewCursorGapError{
+				Scope:          scope,
+				AfterSeq:       0,
+				PageMaxSeq:     pageMaxSeq,
+				MinRetainedSeq: firstRetainedEventSeq(resp.Events),
+				HighWaterSeq:   authHigh,
+				Reason:         fmt.Sprintf("zero-cursor authoritative snapshot high-water %d regressed below observed %d", snap.HighWaterSeq, authHigh),
+			}
+		}
+		authHigh = max(authHigh, snap.HighWaterSeq)
+	}
+	if authHigh > defaultReviewPortMaxRingSize {
+		return &reviewCursorGapError{
+			Scope:          scope,
+			AfterSeq:       0,
+			PageMaxSeq:     pageMaxSeq,
+			MinRetainedSeq: max(uint64(2), authHigh-defaultReviewPortMaxRingSize+1),
+			HighWaterSeq:   authHigh,
+			Reason:         fmt.Sprintf("zero-cursor first read ambiguous: authoritative high-water %d exceeds default ring capacity %d and seq 1 is absent; require explicit fenced resync", authHigh, defaultReviewPortMaxRingSize),
 		}
 	}
 	return nil
@@ -555,6 +760,13 @@ type resyncSnapshotReviewPort struct {
 	inner      evnectere.ReviewPort
 	snap       evnectere.ReviewSnapshot
 	syncServed bool
+}
+
+func (p *resyncSnapshotReviewPort) Unwrap() evnectere.ReviewPort {
+	if p == nil {
+		return nil
+	}
+	return p.inner
 }
 
 func (p *resyncSnapshotReviewPort) ReviewCapabilities(ctx context.Context) (evnectere.ReviewPortCapabilities, error) {

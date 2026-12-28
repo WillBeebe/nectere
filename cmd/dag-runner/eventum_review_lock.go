@@ -244,6 +244,20 @@ func wrapFencedReviewPort(inner evnectere.ReviewPort, checkOwner func(ctx contex
 	return &fencedReviewPort{inner: inner, checkOwner: checkOwner}
 }
 
+func (f *fencedReviewPort) Unwrap() evnectere.ReviewPort {
+	if f == nil {
+		return nil
+	}
+	return f.inner
+}
+
+func (f *fencedReviewPort) checkReviewPortOwner(ctx context.Context) error {
+	if f == nil || f.checkOwner == nil {
+		return nil
+	}
+	return f.checkOwner(ctx)
+}
+
 func (f *fencedReviewPort) ReviewCapabilities(ctx context.Context) (evnectere.ReviewPortCapabilities, error) {
 	if err := f.checkOwner(ctx); err != nil {
 		return evnectere.ReviewPortCapabilities{}, err
@@ -305,6 +319,13 @@ type boundedReviewPort struct {
 	expectedSeqs []uint64
 	metrics      *eventumReviewMetrics
 	gapObserved  atomic.Bool
+}
+
+func (b *boundedReviewPort) Unwrap() evnectere.ReviewPort {
+	if b == nil {
+		return nil
+	}
+	return b.inner
 }
 
 func (b *boundedReviewPort) ReviewCapabilities(ctx context.Context) (evnectere.ReviewPortCapabilities, error) {

@@ -24,12 +24,62 @@ import (
 type gapInjectReviewPort struct {
 	evnectere.ReviewPort
 	mu            sync.Mutex
+	opaque        bool
 	observeFn     func(scope evnectere.ReviewScope, after evnectere.ReviewCursor) (evnectere.ObserveReviewsResponse, bool, error)
 	snapshotFn    func(scope evnectere.ReviewScope) (evnectere.ReviewSnapshot, bool, error)
 	observeCalls  atomic.Int64
 	snapshotCalls atomic.Int64
 	repairCalls   atomic.Int64
 	lastSnapSlots atomic.Int64
+}
+
+func (p *gapInjectReviewPort) Unwrap() evnectere.ReviewPort {
+	if p == nil {
+		return nil
+	}
+	p.mu.Lock()
+	intercepted := p.opaque || p.observeFn != nil || p.snapshotFn != nil
+	p.mu.Unlock()
+	if intercepted {
+		return nil
+	}
+	return p.ReviewPort
+}
+
+type opaqueReviewPort struct {
+	inner evnectere.ReviewPort
+}
+
+func (o *opaqueReviewPort) ReviewCapabilities(ctx context.Context) (evnectere.ReviewPortCapabilities, error) {
+	return o.inner.ReviewCapabilities(ctx)
+}
+
+func (o *opaqueReviewPort) ObserveReviews(ctx context.Context, scope evnectere.ReviewScope, afterCursor evnectere.ReviewCursor) (evnectere.ObserveReviewsResponse, error) {
+	return o.inner.ObserveReviews(ctx, scope, afterCursor)
+}
+
+func (o *opaqueReviewPort) SnapshotReviews(ctx context.Context, scope evnectere.ReviewScope) (evnectere.ReviewSnapshot, error) {
+	return o.inner.SnapshotReviews(ctx, scope)
+}
+
+func (o *opaqueReviewPort) RepairPendingSlot(ctx context.Context, req evnectere.RepairPendingSlotRequest) (evnectere.RepairPendingSlotResult, error) {
+	return o.inner.RepairPendingSlot(ctx, req)
+}
+
+func (o *opaqueReviewPort) LookupRepair(ctx context.Context, scope evnectere.ReviewScope, effectKey, expectedCanonicalDigest string) (evnectere.RepairLookupResult, error) {
+	return o.inner.LookupRepair(ctx, scope, effectKey, expectedCanonicalDigest)
+}
+
+type cycleReviewPort struct {
+	evnectere.ReviewPort
+	next evnectere.ReviewPort
+}
+
+func (c *cycleReviewPort) Unwrap() evnectere.ReviewPort {
+	if c == nil {
+		return nil
+	}
+	return c.next
 }
 
 func (p *gapInjectReviewPort) ObserveReviews(ctx context.Context, scope evnectere.ReviewScope, afterCursor evnectere.ReviewCursor) (evnectere.ObserveReviewsResponse, error) {
@@ -950,6 +1000,9 @@ func TestEventumReviewGap_CaseD_ExplicitFencedResyncAndBoundedReplay(t *testing.
 func appendNoiseReviewEventsJSONL(t *testing.T, dataDir string, startSeq, endSeq uint64, ts time.Time) {
 	t.Helper()
 	path := filepath.Join(dataDir, "review_port", "events.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
@@ -980,6 +1033,40 @@ func appendNoiseReviewEventsJSONL(t *testing.T, dataDir string, startSeq, endSeq
 	}
 	if err := f.Close(); err != nil {
 		t.Fatalf("close noise events: %v", err)
+	}
+}
+
+func appendScopedReviewEventsJSONL(t *testing.T, dataDir, swarmID string, startSeq, endSeq uint64, ts time.Time) {
+	t.Helper()
+	path := filepath.Join(dataDir, "review_port", "events.jsonl")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatalf("mkdir %s: %v", filepath.Dir(path), err)
+	}
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		t.Fatalf("open %s: %v", path, err)
+	}
+	bw := bufio.NewWriterSize(f, 256*1024)
+	enc := json.NewEncoder(bw)
+	for seq := startSeq; seq <= endSeq; seq++ {
+		ev := newWakeReviewEvent(
+			"nectere-local", swarmID, fmt.Sprintf("t_suf_%d", seq), "slot-1",
+			seq, 1, evnectere.EventSlotOpened, evnectere.SlotPending,
+			ts, "ver-a", fmt.Sprintf("asg-suf-%d", seq), nil, false,
+		)
+		ev.Slot.PinnedReviewer = ""
+		ev.Slot.PolicyAllowsSubstitution = true
+		if err := enc.Encode(ev); err != nil {
+			_ = f.Close()
+			t.Fatalf("encode scoped event %d: %v", seq, err)
+		}
+	}
+	if err := bw.Flush(); err != nil {
+		_ = f.Close()
+		t.Fatalf("flush scoped events: %v", err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatalf("close scoped events: %v", err)
 	}
 }
 
@@ -1440,46 +1527,734 @@ func TestEventumReviewGap_FirstIngressZeroCursorRetentionProbeRealRing(t *testin
 		}
 	})
 
-	// Subtest 3: Unrotated cross-scope prefix (minRetained=1, B seq 1, A seq 2) passes after=1 probe cleanly,
-	// and documents the exact minRetained=2 boundary on read-only internal/swarm ReviewPort.
-	t.Run("unrotated_cross_scope_passes_and_min_retained_2_documented_boundary", func(t *testing.T) {
+	// Subtest 3: Empty suffix at exact minRetained=2 (A has seq 1, B emits 2..4097, hw=4097).
+	// Both raw ObserveReviews probes (after=0 and after=1) return empty and unflagged, yet
+	// reconciliation (ingress, shadow, consumer, recovery) must fail closed, persist the gap
+	// across restart without advancing cursor/acks, and recover A's seq-1 work via fenced resync.
+	t.Run("empty_after_zero_min_retained_2_blocks_persists_and_resyncs", func(t *testing.T) {
 		dataDir := t.TempDir()
 		fakeLS := newRealRingTestLS()
 		mgr := openRealMgr(t, dataDir, fakeLS)
-		setupRealSwarmWithTask(t, mgr, "SwarmB1", "coord-b1", "t_b1", false)
-		sidA, _ := setupRealSwarmWithTask(t, mgr, "SwarmA2", "coord-a2", "t_a2", false)
+		sidA, vAName := setupRealSwarmWithTask(t, mgr, "SwarmA_m2_empty", "coord-am2e", "t_am2e", true)
+		mgr.Close()
 
-		rec, err := newEventumReviewReconciler(eventumReviewConfig{
-			DataDir: t.TempDir(), Port: mgr.ReviewPort(), Clock: clk, Mode: eventumReviewModeEventumScheduler,
-			Wake: &eventumReviewWakeOptions{WriterID: "owner-ok", AutoHandoff: true},
+		appendNoiseReviewEventsJSONL(t, dataDir, 2, 4096, clk.Now())
+		mgr2 := openRealMgr(t, dataDir, fakeLS)
+		t.Cleanup(mgr2.Close)
+		// Live append seq 4097 for B triggers real ring rotation to minRetained=2, high=4097.
+		setupRealSwarmWithTask(t, mgr2, "SwarmB_m2_empty", "coord-bm2e", "t_bm2e", false)
+
+		scopeA := evnectere.ReviewScope{SwarmID: sidA, CallerPrincipal: defaultEventumReviewPrincipal}
+		raw0, err := mgr2.ReviewPort().ObserveReviews(ctx, scopeA, "0")
+		if err != nil || len(raw0.Events) != 0 || raw0.GapDetected || raw0.CursorExpired || raw0.HighWaterSeq != 4097 {
+			t.Fatalf("expected unflagged empty after=0 hw=4097, got %+v err=%v", raw0, err)
+		}
+		raw1, err := mgr2.ReviewPort().ObserveReviews(ctx, scopeA, "1")
+		if err != nil || len(raw1.Events) != 0 || raw1.GapDetected || raw1.CursorExpired || raw1.HighWaterSeq != 4097 {
+			t.Fatalf("expected unflagged empty after=1 hw=4097, got %+v err=%v", raw1, err)
+		}
+		prov, ok := unwrapReviewRetentionWindow(mgr2.ReviewPort())
+		if !ok {
+			t.Fatal("real ReviewPort must expose reviewRetentionWindowProvider")
+		}
+		if minR, hw, capR := prov.ReviewRetentionWindow(); minR != 2 || hw != 4097 || capR != defaultReviewPortMaxRingSize {
+			t.Fatalf("ReviewRetentionWindow=(%d,%d,%d), want (2,4097,%d)", minR, hw, capR, defaultReviewPortMaxRingSize)
+		}
+
+		recDir := t.TempDir()
+		portA := &gapInjectReviewPort{ReviewPort: mgr2.ReviewPort()}
+		if _, ok := unwrapReviewRetentionWindow(portA); !ok {
+			t.Fatal("counting gapInjectReviewPort must unwrap to real reviewRetentionWindowProvider")
+		}
+		rec1, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: recDir, Port: portA, Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-m2e", AutoHandoff: true},
 		})
 		if err != nil {
-			mgr.Close()
+			t.Fatalf("rec1: %v", err)
+		}
+		if _, err := rec1.ReconcileViaScheduler(ctx, sidA); !errors.Is(err, errReviewGapBlocked) || !errors.Is(err, errReviewCursorGap) {
+			rec1.Stop()
+			t.Fatalf("first ingress with minRetained=2 must block (not idle), got %v", err)
+		}
+		m1 := rec1.MetricsSnapshot()
+		if m1.BlockedGapDetections != 1 || m1.FactsSubmitted != 0 || m1.WakesEmitted != 0 || m1.AckCalls != 0 ||
+			portA.repairCalls.Load() != 0 || portA.snapshotCalls.Load() != 0 {
+			rec1.Stop()
+			t.Fatalf("unexpected side effects on minRetained=2 block: metrics=%+v repairs=%d snaps=%d",
+				m1, portA.repairCalls.Load(), portA.snapshotCalls.Load())
+		}
+		if ing, ok, _ := rec1.wakeBridge.hostStore.GetIngress(ctx, sidA); ok && ing.SubmittedSeq != 0 {
+			rec1.Stop()
+			t.Fatalf("SubmittedSeq must stay 0, got %d", ing.SubmittedSeq)
+		}
+		if _, ok, _ := rec1.store.LoadCursor(ctx, reviewScopeKeyFor(sidA)); ok {
+			rec1.Stop()
+			t.Fatal("reviewwatch cursor must stay unset on minRetained=2 block")
+		}
+		if obs, err := rec1.store.ListObligations(ctx, sidA); err != nil || len(obs) != 0 {
+			rec1.Stop()
+			t.Fatalf("expected 0 obligations before recovery, got len=%d err=%v", len(obs), err)
+		}
+		if ws, found, err := rec1.wakeBridge.wakePort.LookupScopedWake(ctx, rec1.wakeBridge.consumerScope(sidA)); err != nil || (found && (ws.HighestFactSeq != 0 || ws.AckedThroughSeq != 0)) {
+			rec1.Stop()
+			t.Fatalf("unexpected wake progress before recovery: found=%t ws=%+v err=%v", found, ws, err)
+		}
+		gap1, ok, err := rec1.BlockedReviewGap(ctx, sidA)
+		if err != nil || !ok || gap1.Source != "ingress" || gap1.ExpectedAfterSeq != 0 || gap1.PageMaxSeq != 0 ||
+			gap1.MinRetainedSeq != 2 || gap1.ObservedHighWaterSeq != 4097 {
+			rec1.Stop()
+			t.Fatalf("unexpected blocked gap: ok=%t gap=%+v err=%v", ok, gap1, err)
+		}
+
+		// Shadow mode, CompareReviewStores, and consumer boundedReviewPort also fail closed.
+		shRec, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: mgr2.ReviewPort(), Clock: clk, Mode: eventumReviewModeShadow,
+		})
+		if err != nil {
+			rec1.Stop()
 			t.Fatal(err)
 		}
-		defer rec.Stop()
-		if _, err := rec.ReconcileViaScheduler(ctx, sidA); err != nil {
-			mgr.Close()
-			t.Fatalf("unrotated cross-scope suffix [2] must not falsely block: %v", err)
+		out, parity, sErr := shRec.ReconcileShadow(ctx, sidA)
+		if !errors.Is(sErr, errReviewGapBlocked) || !out.Blocked || !parity.BlockedGap || parity.Matched ||
+			shRec.MetricsSnapshot().ShadowActuatorAttempts != 0 {
+			shRec.Stop()
+			rec1.Stop()
+			t.Fatalf("shadow must block on minRetained=2 empty: out=%+v parity=%+v err=%v", out, parity, sErr)
 		}
-		if cur, ok, _ := rec.store.LoadCursor(ctx, reviewScopeKeyFor(sidA)); !ok || string(cur) != "2" {
-			mgr.Close()
+		if _, ok, _ := shRec.shadow.store.LoadCursor(ctx, reviewScopeKeyFor(sidA)); ok {
+			shRec.Stop()
+			rec1.Stop()
+			t.Fatal("shadow cursor must stay unset on minRetained=2 block")
+		}
+		cmpRep, cmpErr := CompareReviewStores(ctx, shRec.store, shRec.shadow.store, mgr2.ReviewPort(), scopeA, shRec.metrics)
+		if cmpErr != nil || cmpRep.Matched || !cmpRep.BlockedGap || cmpRep.RetainedHighWaterSeq != 4097 {
+			shRec.Stop()
+			rec1.Stop()
+			t.Fatalf("CompareReviewStores must block on minRetained=2 empty: rep=%+v err=%v", cmpRep, cmpErr)
+		}
+		if err := shRec.store.SaveCursor(ctx, reviewScopeKeyFor(sidA), "4097", clk.Now()); err != nil {
+			shRec.Stop()
+			rec1.Stop()
+			t.Fatal(err)
+		}
+		if rErr := recoverSettledReviewsFrom(ctx, mgr2.ReviewPort(), shRec.store, clk, scopeA, 0); !errors.Is(rErr, errReviewCursorGap) {
+			shRec.Stop()
+			rec1.Stop()
+			t.Fatalf("recoverSettledReviewsFrom must fail closed on minRetained=2, got %v", rErr)
+		}
+		shRec.Stop()
+		bp := &boundedReviewPort{
+			inner:      wrapFencedReviewPort(portA, func(context.Context) error { return nil }),
+			swarmID:    sidA,
+			maxSeq:     1,
+			enforceCap: true,
+		}
+		if _, bErr := bp.ObserveReviews(ctx, scopeA, "0"); !errors.Is(bErr, errReviewCursorGap) || !bp.gapObserved.Load() {
+			rec1.Stop()
+			t.Fatalf("boundedReviewPort must fail closed on minRetained=2 empty, got err=%v gapObserved=%t", bErr, bp.gapObserved.Load())
+		}
+		if portA.snapshotCalls.Load() != 0 {
+			rec1.Stop()
+			t.Fatalf("provider path must not call SnapshotReviews, got %d", portA.snapshotCalls.Load())
+		}
+
+		// Reopen/restart: gap remains durably blocked; normal tick does not silently succeed or advance.
+		obsBeforeRestart := portA.observeCalls.Load()
+		rec1.Stop()
+		rec2, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: recDir, Port: portA, Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-m2e", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatalf("rec2: %v", err)
+		}
+		defer rec2.Stop()
+		gap2, ok, err := rec2.BlockedReviewGap(ctx, sidA)
+		if err != nil || !ok || gap2.MinRetainedSeq != 2 || gap2.ObservedHighWaterSeq != 4097 {
+			t.Fatalf("blocked gap did not survive restart intact: ok=%t gap=%+v err=%v", ok, gap2, err)
+		}
+		if _, err := rec2.ReconcileViaScheduler(ctx, sidA); !errors.Is(err, errReviewGapBlocked) {
+			t.Fatalf("post-restart normal reconcile must stay blocked, got %v", err)
+		}
+		if portA.observeCalls.Load() != obsBeforeRestart || rec2.MetricsSnapshot().AckCalls != 0 || portA.repairCalls.Load() != 0 {
+			t.Fatalf("blocked post-restart tick touched port or acked: obs=%d->%d acks=%d repairs=%d",
+				obsBeforeRestart, portA.observeCalls.Load(), rec2.MetricsSnapshot().AckCalls, portA.repairCalls.Load())
+		}
+		if _, ok, _ := rec2.store.LoadCursor(ctx, reviewScopeKeyFor(sidA)); ok {
+			t.Fatal("cursor must stay unset after post-restart blocked tick")
+		}
+		if _, err := rec2.ResyncBlockedReviewGap(ctx, sidA, false); !errors.Is(err, errReviewGapBlocked) {
+			t.Fatalf("allowSnapshotResync=false must stay blocked at minRetained=2, got %v", err)
+		}
+
+		// Explicit fenced resync clears the gap and recovers A's missing seq-1 pending work.
+		res, err := rec2.ResyncBlockedReviewGap(ctx, sidA, true)
+		if err != nil || !res.Recovered || res.Method != "fenced_snapshot_resync" || res.ToSeq != 4097 {
+			t.Fatalf("explicit fenced resync failed: res=%+v err=%v", res, err)
+		}
+		if _, ok, _ := rec2.BlockedReviewGap(ctx, sidA); ok {
+			t.Fatal("blocked gap must be cleared after resync")
+		}
+		if cur, ok, _ := rec2.store.LoadCursor(ctx, reviewScopeKeyFor(sidA)); !ok || string(cur) != "4097" {
+			t.Fatalf("cursor after resync=(%t,%q), want 4097", ok, cur)
+		}
+		if ing, ok, _ := rec2.wakeBridge.hostStore.GetIngress(ctx, sidA); !ok || ing.SubmittedSeq != 4097 {
+			t.Fatalf("SubmittedSeq after resync=(%t,%d), want 4097", ok, ing.SubmittedSeq)
+		}
+		obs, err := rec2.store.ListObligations(ctx, sidA)
+		if err != nil || len(obs) != 1 || obs[0].Subject.TaskName != "t_am2e" {
+			t.Fatalf("expected missing seq-1 obligation t_am2e recovered from snapshot, got %+v err=%v", obs, err)
+		}
+
+		// Subsequent normal work for A (seq 4098) reconciles cleanly.
+		if err := mgr2.MarkReviewerConfirmedLoss(sidA, "t_am2e", vAName, "post_resync_loss", nex.TransitionReasonConfirmedTerminalLoss); err != nil {
+			t.Fatalf("MarkReviewerConfirmedLoss: %v", err)
+		}
+		if _, err := rec2.ReconcileViaScheduler(ctx, sidA); err != nil {
+			t.Fatalf("post-resync normal reconcile failed: %v", err)
+		}
+		if portA.repairCalls.Load() != 1 {
+			t.Fatalf("expected 1 repair for post-resync loss, got %d", portA.repairCalls.Load())
+		}
+		if cur, ok, _ := rec2.store.LoadCursor(ctx, reviewScopeKeyFor(sidA)); !ok || string(cur) != "4098" {
+			t.Fatalf("cursor after normal work=(%t,%q), want 4098", ok, cur)
+		}
+	})
+
+	// Subtest 4: Truncated suffix at exact minRetained=2 (A seq 1, B 2..3960, A 3961..4097 [137 > 128]).
+	// ObserveReviews(0) and (1) return 128 events with Truncated=true and HighWaterSeq=4088 (<= 4096).
+	// Reconciliation must block BEFORE ingesting/submitting/repairing/acking any of 3961..4088,
+	// persist minRetained=2 and high=4097 across restart, and recover cleanly on fenced resync.
+	t.Run("truncated_suffix_min_retained_2_blocks_before_ingest_and_resyncs", func(t *testing.T) {
+		dataDir := t.TempDir()
+		fakeLS := newRealRingTestLS()
+		mgr := openRealMgr(t, dataDir, fakeLS)
+		sidA, vAName := setupRealSwarmWithTask(t, mgr, "SwarmA_m2_trunc", "coord-am2t", "t_am2t", true)
+		mgr.Close()
+
+		appendNoiseReviewEventsJSONL(t, dataDir, 2, 3960, clk.Now())
+		appendScopedReviewEventsJSONL(t, dataDir, sidA, 3961, 4096, clk.Now())
+		mgr2 := openRealMgr(t, dataDir, fakeLS)
+		t.Cleanup(mgr2.Close)
+		// Live seq 4097 on A completes the 137-event suffix (3961..4097) and rotates ring to minRetained=2.
+		if err := mgr2.MarkReviewerConfirmedLoss(sidA, "t_am2t", vAName, "trunc_loss", nex.TransitionReasonConfirmedTerminalLoss); err != nil {
+			t.Fatalf("MarkReviewerConfirmedLoss: %v", err)
+		}
+
+		scopeA := evnectere.ReviewScope{SwarmID: sidA, CallerPrincipal: defaultEventumReviewPrincipal}
+		raw0, err := mgr2.ReviewPort().ObserveReviews(ctx, scopeA, "0")
+		if err != nil || len(raw0.Events) != 128 || !raw0.Truncated || raw0.HighWaterSeq != 4088 ||
+			raw0.Events[0].Seq != 3961 || raw0.GapDetected || raw0.CursorExpired {
+			t.Fatalf("expected truncated unflagged after=0 [3961..4088], got len=%d trunc=%t hw=%d gap=%t exp=%t err=%v",
+				len(raw0.Events), raw0.Truncated, raw0.HighWaterSeq, raw0.GapDetected, raw0.CursorExpired, err)
+		}
+		raw1, err := mgr2.ReviewPort().ObserveReviews(ctx, scopeA, "1")
+		if err != nil || len(raw1.Events) != 128 || !raw1.Truncated || raw1.HighWaterSeq != 4088 ||
+			raw1.GapDetected || raw1.CursorExpired {
+			t.Fatalf("expected truncated unflagged after=1 [3961..4088], got len=%d trunc=%t hw=%d gap=%t exp=%t err=%v",
+				len(raw1.Events), raw1.Truncated, raw1.HighWaterSeq, raw1.GapDetected, raw1.CursorExpired, err)
+		}
+
+		recDir := t.TempDir()
+		portA := &gapInjectReviewPort{ReviewPort: mgr2.ReviewPort()}
+		rec1, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: recDir, Port: portA, Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-m2t", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatalf("rec1: %v", err)
+		}
+		if _, err := rec1.ReconcileViaScheduler(ctx, sidA); !errors.Is(err, errReviewGapBlocked) || !errors.Is(err, errReviewCursorGap) {
+			rec1.Stop()
+			t.Fatalf("truncated suffix at minRetained=2 must block before ingest, got %v", err)
+		}
+		m1 := rec1.MetricsSnapshot()
+		if m1.EventsDiscovered != 0 || m1.FactsSubmitted != 0 || m1.WakesEmitted != 0 || m1.AckCalls != 0 ||
+			portA.repairCalls.Load() != 0 || portA.snapshotCalls.Load() != 0 {
+			rec1.Stop()
+			t.Fatalf("truncated suffix leaked side effects before resync: metrics=%+v repairs=%d snaps=%d",
+				m1, portA.repairCalls.Load(), portA.snapshotCalls.Load())
+		}
+		if seqs, err := rec1.wakeBridge.hostStore.ListIngestedSourceSeqs(ctx, sidA, 0, 5000); err != nil || len(seqs) != 0 {
+			rec1.Stop()
+			t.Fatalf("expected 0 ingested source seqs, got %v err=%v", seqs, err)
+		}
+		if obs, err := rec1.store.ListObligations(ctx, sidA); err != nil || len(obs) != 0 {
+			rec1.Stop()
+			t.Fatalf("expected 0 consumer obligations before resync, got %d err=%v", len(obs), err)
+		}
+		if ing, ok, _ := rec1.wakeBridge.hostStore.GetIngress(ctx, sidA); ok && ing.SubmittedSeq != 0 {
+			rec1.Stop()
+			t.Fatalf("SubmittedSeq must stay 0, got %d", ing.SubmittedSeq)
+		}
+		if _, ok, _ := rec1.store.LoadCursor(ctx, reviewScopeKeyFor(sidA)); ok {
+			rec1.Stop()
+			t.Fatal("cursor must stay unset on truncated minRetained=2 block")
+		}
+		gap1, ok, err := rec1.BlockedReviewGap(ctx, sidA)
+		if err != nil || !ok || gap1.Source != "ingress" || gap1.ExpectedAfterSeq != 0 ||
+			gap1.MinRetainedSeq != 2 || gap1.ObservedHighWaterSeq != 4097 {
+			rec1.Stop()
+			t.Fatalf("expected blocked gap minRetained=2 high=4097, got ok=%t gap=%+v err=%v", ok, gap1, err)
+		}
+
+		// Shadow, CompareReviewStores, and consumer boundedReviewPort all fail closed with high=4097.
+		shRec, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: mgr2.ReviewPort(), Clock: clk, Mode: eventumReviewModeShadow,
+		})
+		if err != nil {
+			rec1.Stop()
+			t.Fatal(err)
+		}
+		out, parity, sErr := shRec.ReconcileShadow(ctx, sidA)
+		if !errors.Is(sErr, errReviewGapBlocked) || !out.Blocked || !parity.BlockedGap || parity.Matched ||
+			shRec.MetricsSnapshot().ShadowActuatorAttempts != 0 {
+			shRec.Stop()
+			rec1.Stop()
+			t.Fatalf("shadow must block on truncated minRetained=2: out=%+v parity=%+v err=%v", out, parity, sErr)
+		}
+		if obs, err := shRec.shadow.store.ListObligations(ctx, sidA); err != nil || len(obs) != 0 {
+			shRec.Stop()
+			rec1.Stop()
+			t.Fatalf("shadow ingested truncated suffix before resync: len=%d err=%v", len(obs), err)
+		}
+		cmpRep, cmpErr := CompareReviewStores(ctx, shRec.store, shRec.shadow.store, mgr2.ReviewPort(), scopeA, shRec.metrics)
+		shRec.Stop()
+		if cmpErr != nil || cmpRep.Matched || !cmpRep.BlockedGap || cmpRep.RetainedHighWaterSeq != 4097 {
+			rec1.Stop()
+			t.Fatalf("CompareReviewStores must report BlockedGap hw=4097 on truncated suffix: rep=%+v err=%v", cmpRep, cmpErr)
+		}
+		bp := &boundedReviewPort{
+			inner:      wrapFencedReviewPort(portA, func(context.Context) error { return nil }),
+			swarmID:    sidA,
+			maxSeq:     4088,
+			enforceCap: true,
+		}
+		var bge *reviewCursorGapError
+		if _, bErr := bp.ObserveReviews(ctx, scopeA, "0"); !errors.As(bErr, &bge) || bge.MinRetainedSeq != 2 || bge.HighWaterSeq != 4097 || !bp.gapObserved.Load() {
+			rec1.Stop()
+			t.Fatalf("boundedReviewPort must block truncated suffix with (2,4097), got err=%v", bErr)
+		}
+
+		// Restart: gap persists, normal reconcile stays blocked, allowSnapshotResync=false stays blocked.
+		rec1.Stop()
+		rec2, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: recDir, Port: portA, Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-m2t", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatalf("rec2: %v", err)
+		}
+		defer rec2.Stop()
+		if g2, ok, _ := rec2.BlockedReviewGap(ctx, sidA); !ok || g2.MinRetainedSeq != 2 || g2.ObservedHighWaterSeq != 4097 {
+			t.Fatalf("truncated blocked gap did not survive restart: ok=%t gap=%+v", ok, g2)
+		}
+		if _, err := rec2.ReconcileViaScheduler(ctx, sidA); !errors.Is(err, errReviewGapBlocked) {
+			t.Fatalf("post-restart normal reconcile must stay blocked, got %v", err)
+		}
+		if _, ok, _ := rec2.store.LoadCursor(ctx, reviewScopeKeyFor(sidA)); ok {
+			t.Fatal("cursor must remain unset after restart while blocked")
+		}
+		if _, err := rec2.ResyncBlockedReviewGap(ctx, sidA, false); !errors.Is(err, errReviewGapBlocked) {
+			t.Fatalf("allowSnapshotResync=false must stay blocked on truncated minRetained=2, got %v", err)
+		}
+
+		// Explicit fenced resync repairs t_am2t once and clears the block; subsequent reconcile does not duplicate.
+		res, err := rec2.ResyncBlockedReviewGap(ctx, sidA, true)
+		if err != nil || !res.Recovered || res.Method != "fenced_snapshot_resync" || res.ToSeq != 4097 || portA.repairCalls.Load() != 1 {
+			t.Fatalf("truncated suffix resync failed: res=%+v repairs=%d err=%v", res, portA.repairCalls.Load(), err)
+		}
+		if _, ok, _ := rec2.BlockedReviewGap(ctx, sidA); ok {
+			t.Fatal("blocked gap must be cleared after truncated suffix resync")
+		}
+		if _, err := rec2.ReconcileViaScheduler(ctx, sidA); err != nil {
+			t.Fatalf("post-resync reconcile failed: %v", err)
+		}
+		if portA.repairCalls.Load() != 1 {
+			t.Fatalf("expected 0 duplicate repairs after resync, got %d", portA.repairCalls.Load())
+		}
+	})
+
+	// Subtest 5: Unrotated cross-scope controls (small prefix, exact 4096 boundary single/empty/truncated)
+	// must NOT produce false blocked gaps and must reconcile cleanly.
+	t.Run("unrotated_cross_scope_controls_pass", func(t *testing.T) {
+		// Control A: B seq 1, A seq 2.
+		dirSmall := t.TempDir()
+		mgrS := openRealMgr(t, dirSmall, newRealRingTestLS())
+		t.Cleanup(mgrS.Close)
+		setupRealSwarmWithTask(t, mgrS, "SwarmB1", "coord-b1", "t_b1", false)
+		sidS, _ := setupRealSwarmWithTask(t, mgrS, "SwarmA2", "coord-a2", "t_a2", false)
+		recS, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: mgrS.ReviewPort(), Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-ok-s", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(recS.Stop)
+		if _, err := recS.ReconcileViaScheduler(ctx, sidS); err != nil {
+			t.Fatalf("unrotated cross-scope suffix [2] falsely blocked: %v", err)
+		}
+		if cur, ok, _ := recS.store.LoadCursor(ctx, reviewScopeKeyFor(sidS)); !ok || string(cur) != "2" {
 			t.Fatalf("expected cursor 2, got (%t,%q)", ok, cur)
+		}
+
+		initIdleSwarm := func(t *testing.T, mgr *swarm.Manager, title, coord string) (string, string) {
+			t.Helper()
+			sw, err := mgr.InitSwarm(ctx, swarm.InitSwarmRequest{Title: title, GoalPurpose: title, CoordinatorConvID: coord})
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
+				SwarmID: sw.SwarmID, CallerConvID: coord, Name: "w1", Role: swarm.RoleWorker, Model: "pro", Brief: "w1", StartParked: true,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.SpawnMember(ctx, swarm.SpawnMemberRequest{
+				SwarmID: sw.SwarmID, CallerConvID: coord, Name: "ver-a", Role: swarm.RoleVerifier, Model: "opus-high", Brief: "vA", StartParked: true,
+			}); err != nil {
+				t.Fatal(err)
+			}
+			return sw.SwarmID, w.ConversationID
+		}
+		emitTaskEvent := func(t *testing.T, mgr *swarm.Manager, sid, coord, wConv, taskName string) {
+			t.Helper()
+			if _, err := mgr.CreateTask(swarm.CreateTaskRequest{
+				SwarmID: sid, CallerConvID: coord, Name: taskName, Purpose: taskName, Witnesses: []string{"ver-a"},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.ClaimTask(swarm.ClaimTaskRequest{
+				SwarmID: sid, CallerConvID: coord, TaskName: taskName, Assignee: "w1",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := mgr.ReportWork(swarm.ReportWorkRequest{
+				SwarmID: sid, CallerConvID: wConv, TaskName: taskName, Content: "art-" + taskName,
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// Control B: B emits 1..4095, A has seq 4096 (minRetained=1, high=4096).
+		dir4096 := t.TempDir()
+		ls4096 := newRealRingTestLS()
+		mB := openRealMgr(t, dir4096, ls4096)
+		sid4096, w4096 := initIdleSwarm(t, mB, "SwarmA_4096", "coord-a4096")
+		mB.Close()
+		appendNoiseReviewEventsJSONL(t, dir4096, 1, 4095, clk.Now())
+		mB2 := openRealMgr(t, dir4096, ls4096)
+		t.Cleanup(mB2.Close)
+		emitTaskEvent(t, mB2, sid4096, "coord-a4096", w4096, "t_4096")
+		rec4096, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: mB2.ReviewPort(), Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-4096", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(rec4096.Stop)
+		if _, err := rec4096.ReconcileViaScheduler(ctx, sid4096); err != nil {
+			t.Fatalf("unrotated B=1..4095 A=4096 falsely blocked: %v", err)
+		}
+		if _, ok, _ := rec4096.BlockedReviewGap(ctx, sid4096); ok {
+			t.Fatal("unexpected blocked gap at exact capacity 4096")
+		}
+		if cur, ok, _ := rec4096.store.LoadCursor(ctx, reviewScopeKeyFor(sid4096)); !ok || string(cur) != "4096" {
+			t.Fatalf("expected cursor 4096, got (%t,%q)", ok, cur)
+		}
+
+		// Control C: B emits 1..4096, A has 0 events (minRetained=1, high=4096).
+		dirEmpty := t.TempDir()
+		lsEmpty := newRealRingTestLS()
+		mC := openRealMgr(t, dirEmpty, lsEmpty)
+		sidEmpty, _ := initIdleSwarm(t, mC, "SwarmA_empty4096", "coord-ae4096")
+		mC.Close()
+		appendNoiseReviewEventsJSONL(t, dirEmpty, 1, 4096, clk.Now())
+		mC2 := openRealMgr(t, dirEmpty, lsEmpty)
+		t.Cleanup(mC2.Close)
+		recEmpty, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: mC2.ReviewPort(), Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-e4096", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(recEmpty.Stop)
+		if _, err := recEmpty.ReconcileViaScheduler(ctx, sidEmpty); err != nil {
+			t.Fatalf("unrotated B=1..4096 A=empty falsely blocked: %v", err)
+		}
+		if _, ok, _ := recEmpty.BlockedReviewGap(ctx, sidEmpty); ok {
+			t.Fatal("unexpected blocked gap for empty A at capacity 4096")
+		}
+
+		// Control D: B emits 1..3900, A emits 3901..4096 (196 events, truncated, minRetained=1, high=4096).
+		dirTrunc := t.TempDir()
+		lsTrunc := newRealRingTestLS()
+		mD := openRealMgr(t, dirTrunc, lsTrunc)
+		sidTrunc, wTrunc := initIdleSwarm(t, mD, "SwarmA_trunc4096", "coord-at4096")
+		mD.Close()
+		appendNoiseReviewEventsJSONL(t, dirTrunc, 1, 3900, clk.Now())
+		appendScopedReviewEventsJSONL(t, dirTrunc, sidTrunc, 3901, 4095, clk.Now())
+		mD2 := openRealMgr(t, dirTrunc, lsTrunc)
+		t.Cleanup(mD2.Close)
+		emitTaskEvent(t, mD2, sidTrunc, "coord-at4096", wTrunc, "t_at4096")
+		scopeD := evnectere.ReviewScope{SwarmID: sidTrunc, CallerPrincipal: defaultEventumReviewPrincipal}
+		rawD0, err := mD2.ReviewPort().ObserveReviews(ctx, scopeD, "0")
+		if err != nil || len(rawD0.Events) != 128 || !rawD0.Truncated || rawD0.HighWaterSeq != 4028 {
+			t.Fatalf("expected truncated unrotated page [3901..4028], got len=%d trunc=%t hw=%d err=%v",
+				len(rawD0.Events), rawD0.Truncated, rawD0.HighWaterSeq, err)
+		}
+		recTrunc, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: mD2.ReviewPort(), Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-t4096", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(recTrunc.Stop)
+		if _, err := recTrunc.ReconcileViaScheduler(ctx, sidTrunc); err != nil {
+			t.Fatalf("unrotated truncated B=1..3900 A=3901..4096 falsely blocked: %v", err)
+		}
+		if _, ok, _ := recTrunc.BlockedReviewGap(ctx, sidTrunc); ok {
+			t.Fatal("unexpected blocked gap for unrotated truncated suffix at capacity 4096")
+		}
+		if cur, ok, _ := recTrunc.store.LoadCursor(ctx, reviewScopeKeyFor(sidTrunc)); !ok || string(cur) != "4096" {
+			t.Fatalf("expected cursor 4096 after truncated unrotated ingest, got (%t,%q)", ok, cur)
+		}
+		if got := recTrunc.MetricsSnapshot().FactsSubmitted; got != 196 {
+			t.Fatalf("FactsSubmitted=%d, want 196", got)
+		}
+		// Opaque non-provider fallback also permits unrotated truncated suffix at high=4096.
+		opD := &opaqueReviewPort{inner: mD2.ReviewPort()}
+		if err := probeZeroCursorRetention(ctx, opD, scopeD, 0, 4096, rawD0, nil, nil); err != nil {
+			t.Fatalf("opaque fallback falsely blocked unrotated truncated 4096: %v", err)
+		}
+	})
+
+	// Subtest 6: WAL-reloaded ring with minRetained=2 and high<=4096 still fails closed on provider path.
+	t.Run("wal_reloaded_min_retained_2_below_capacity_blocks", func(t *testing.T) {
+		dataDir := t.TempDir()
+		fakeLS := newRealRingTestLS()
+		mgr := openRealMgr(t, dataDir, fakeLS)
+		sw, err := mgr.InitSwarm(ctx, swarm.InitSwarmRequest{Title: "SwarmWAL", GoalPurpose: "WAL", CoordinatorConvID: "coord-wal"})
+		if err != nil {
+			t.Fatal(err)
 		}
 		mgr.Close()
 
-		// Separate ring at exact minRetained=2 (seq 1 for A, 2..4097 for B -> hw=4097):
-		// verify read-only ReviewPort's after=1 probe yields unflagged (1+1 == 2, not < 2).
-		dir2 := t.TempDir()
-		m2 := openRealMgr(t, dir2, newRealRingTestLS())
-		sidA2, _ := setupRealSwarmWithTask(t, m2, "SwarmA_m2", "coord-m2", "t_m2", false)
-		m2.Close()
-		appendNoiseReviewEventsJSONL(t, dir2, 2, 4097, clk.Now())
-		m2b := openRealMgr(t, dir2, newRealRingTestLS())
-		t.Cleanup(m2b.Close)
-		p1, err := m2b.ReviewPort().ObserveReviews(ctx, evnectere.ReviewScope{SwarmID: sidA2, CallerPrincipal: defaultEventumReviewPrincipal}, "1")
-		if err != nil || p1.GapDetected || p1.CursorExpired || p1.HighWaterSeq != 4097 {
-			t.Fatalf("expected documented unflagged minRetained=2 probe at after=1, got %+v err=%v", p1, err)
+		appendNoiseReviewEventsJSONL(t, dataDir, 2, 100, clk.Now())
+		mgr2 := openRealMgr(t, dataDir, fakeLS)
+		t.Cleanup(mgr2.Close)
+		rec, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: mgr2.ReviewPort(), Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-wal", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(rec.Stop)
+		if _, err := rec.ReconcileViaScheduler(ctx, sw.SwarmID); !errors.Is(err, errReviewGapBlocked) || !errors.Is(err, errReviewCursorGap) {
+			t.Fatalf("WAL-reloaded minRetained=2 (hw=100) must block, got %v", err)
+		}
+		if g, ok, _ := rec.BlockedReviewGap(ctx, sw.SwarmID); !ok || g.MinRetainedSeq != 2 || g.ObservedHighWaterSeq != 100 {
+			t.Fatalf("unexpected WAL-reloaded blocked gap: ok=%t gap=%+v", ok, g)
+		}
+	})
+
+	// Subtest 7: Non-provider wrapper fallback (empty & truncated high=4097), transient error controls,
+	// owner fencing across unwrapped wrappers, and unwrap nil/cycle guards.
+	t.Run("fallback_non_provider_and_transient_errors", func(t *testing.T) {
+		// Unwrap nil, typed-nil, full wrapper chain, and cycle guards.
+		var nilBP *boundedReviewPort
+		var nilFP *fencedReviewPort
+		var nilSP *shadowReadOnlyReviewPort
+		var nilRP *resyncSnapshotReviewPort
+		for _, p := range []evnectere.ReviewPort{nil, nilBP, nilFP, nilSP, nilRP} {
+			if got, ok := unwrapReviewRetentionWindow(p); ok || got != nil {
+				t.Fatalf("expected (nil,false) for %T, got (%v,%t)", p, got, ok)
+			}
+			_ = unwrapBaseReviewPort(p)
+		}
+		c1 := &cycleReviewPort{}
+		c2 := &cycleReviewPort{next: c1}
+		c1.next = c2
+		if got, ok := unwrapReviewRetentionWindow(c1); ok || got != nil {
+			t.Fatalf("expected cycle unwrap to return (nil,false), got (%v,%t)", got, ok)
+		}
+		if got := unwrapBaseReviewPort(c1); got != c1 {
+			t.Fatalf("expected cycle unwrapBaseReviewPort to return original port")
+		}
+
+		// Real ring at minRetained=2, truncated suffix [3961..4088], global high=4097.
+		dataDir := t.TempDir()
+		fakeLS := newRealRingTestLS()
+		mgr := openRealMgr(t, dataDir, fakeLS)
+		sidA, vAName := setupRealSwarmWithTask(t, mgr, "SwarmA_op", "coord-aop", "t_aop", true)
+		mgr.Close()
+		appendNoiseReviewEventsJSONL(t, dataDir, 2, 3960, clk.Now())
+		appendScopedReviewEventsJSONL(t, dataDir, sidA, 3961, 4096, clk.Now())
+		mgr2 := openRealMgr(t, dataDir, fakeLS)
+		t.Cleanup(mgr2.Close)
+		if err := mgr2.MarkReviewerConfirmedLoss(sidA, "t_aop", vAName, "op_loss", nex.TransitionReasonConfirmedTerminalLoss); err != nil {
+			t.Fatal(err)
+		}
+		scopeA := evnectere.ReviewScope{SwarmID: sidA, CallerPrincipal: defaultEventumReviewPrincipal}
+
+		// Full prod wrapper stack unwraps cleanly to the real provider.
+		stacked := &boundedReviewPort{
+			inner: wrapFencedReviewPort(
+				newShadowReadOnlyReviewPort(&resyncSnapshotReviewPort{inner: mgr2.ReviewPort()}, nil),
+				func(context.Context) error { return nil },
+			),
+			swarmID:    sidA,
+			maxSeq:     4088,
+			enforceCap: true,
+		}
+		if prov, ok := unwrapReviewRetentionWindow(stacked); !ok || prov == nil {
+			t.Fatal("expected full production wrapper chain to unwrap to reviewRetentionWindowProvider")
+		}
+		if base := unwrapBaseReviewPort(stacked); base != mgr2.ReviewPort() {
+			if _, ok := base.(reviewRetentionWindowProvider); !ok {
+				t.Fatalf("expected unwrapBaseReviewPort to reach provider, got %T", base)
+			}
+		}
+
+		// Empty high=4097 through opaque wrapper (no Unwrap / no ReviewRetentionWindow) fails closed without SnapshotReviews.
+		dirE := t.TempDir()
+		lsE := newRealRingTestLS()
+		mE := openRealMgr(t, dirE, lsE)
+		sidE, _ := setupRealSwarmWithTask(t, mE, "SwarmE_op", "coord-eop", "t_eop", false)
+		mE.Close()
+		appendNoiseReviewEventsJSONL(t, dirE, 2, 4097, clk.Now())
+		mE2 := openRealMgr(t, dirE, lsE)
+		t.Cleanup(mE2.Close)
+		injE := &gapInjectReviewPort{ReviewPort: mE2.ReviewPort(), opaque: true}
+		opE := &opaqueReviewPort{inner: injE}
+		recE, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: opE, Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-ope", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(recE.Stop)
+		if _, err := recE.ReconcileViaScheduler(ctx, sidE); !errors.Is(err, errReviewGapBlocked) || !errors.Is(err, errReviewCursorGap) {
+			t.Fatalf("opaque empty hw=4097 must block, got %v", err)
+		}
+		if injE.snapshotCalls.Load() != 0 {
+			t.Fatalf("opaque empty hw=4097 must not call SnapshotReviews, got %d", injE.snapshotCalls.Load())
+		}
+		if g, ok, _ := recE.BlockedReviewGap(ctx, sidE); !ok || g.MinRetainedSeq != 2 || g.ObservedHighWaterSeq != 4097 {
+			t.Fatalf("unexpected opaque empty blocked gap: ok=%t gap=%+v", ok, g)
+		}
+
+		// Truncated high=4097 through opaque wrapper: transient SnapshotReviews error must NOT persist a gap.
+		injT := &gapInjectReviewPort{ReviewPort: mgr2.ReviewPort(), opaque: true}
+		transientErr := errors.New("transient snapshot io error")
+		injT.mu.Lock()
+		injT.snapshotFn = func(evnectere.ReviewScope) (evnectere.ReviewSnapshot, bool, error) {
+			return evnectere.ReviewSnapshot{}, true, transientErr
+		}
+		injT.mu.Unlock()
+		opT := &opaqueReviewPort{inner: injT}
+		recT, err := newEventumReviewReconciler(eventumReviewConfig{
+			DataDir: t.TempDir(), Port: opT, Clock: clk, Mode: eventumReviewModeEventumScheduler,
+			Wake: &eventumReviewWakeOptions{WriterID: "owner-opt", AutoHandoff: true},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(recT.Stop)
+		if _, err := recT.ReconcileViaScheduler(ctx, sidA); !errors.Is(err, transientErr) || errors.Is(err, errReviewGapBlocked) {
+			t.Fatalf("expected transient snapshot error without blocked gap, got %v", err)
+		}
+		if _, ok, _ := recT.BlockedReviewGap(ctx, sidA); ok {
+			t.Fatal("transient SnapshotReviews error must not persist a false durable gap")
+		}
+		// Transient after=1 ObserveReviews error must NOT persist a gap.
+		injT.mu.Lock()
+		injT.snapshotFn = nil
+		probeErr := errors.New("transient after=1 probe error")
+		injT.observeFn = func(_ evnectere.ReviewScope, after evnectere.ReviewCursor) (evnectere.ObserveReviewsResponse, bool, error) {
+			if after == "1" {
+				return evnectere.ObserveReviewsResponse{}, true, probeErr
+			}
+			return evnectere.ObserveReviewsResponse{}, false, nil
+		}
+		injT.mu.Unlock()
+		if _, err := recT.ReconcileViaScheduler(ctx, sidA); !errors.Is(err, probeErr) || errors.Is(err, errReviewGapBlocked) {
+			t.Fatalf("expected transient after=1 probe error without blocked gap, got %v", err)
+		}
+		if _, ok, _ := recT.BlockedReviewGap(ctx, sidA); ok {
+			t.Fatal("transient after=1 probe error must not persist a false durable gap")
+		}
+
+		// Clear injected errors: opaque truncated hw=4097 reads snapshot watermark, discards slots, and blocks.
+		injT.mu.Lock()
+		injT.observeFn = nil
+		injT.mu.Unlock()
+		snapsBefore := injT.snapshotCalls.Load()
+		if _, err := recT.ReconcileViaScheduler(ctx, sidA); !errors.Is(err, errReviewGapBlocked) || !errors.Is(err, errReviewCursorGap) {
+			t.Fatalf("opaque truncated hw=4097 must block, got %v", err)
+		}
+		if injT.snapshotCalls.Load() != snapsBefore+1 || injT.lastSnapSlots.Load() == 0 {
+			t.Fatalf("expected 1 authoritative snapshot read with slots discarded, snaps=%d->%d slots=%d",
+				snapsBefore, injT.snapshotCalls.Load(), injT.lastSnapSlots.Load())
+		}
+		if obs, err := recT.store.ListObligations(ctx, sidA); err != nil || len(obs) != 0 {
+			t.Fatalf("opaque fallback leaked snapshot slots into store: len=%d err=%v", len(obs), err)
+		}
+		if recT.MetricsSnapshot().FactsSubmitted != 0 || injT.repairCalls.Load() != 0 {
+			t.Fatalf("opaque fallback submitted facts or repaired on block")
+		}
+		if g, ok, _ := recT.BlockedReviewGap(ctx, sidA); !ok || g.MinRetainedSeq != 2 || g.ObservedHighWaterSeq != 4097 {
+			t.Fatalf("unexpected opaque truncated blocked gap: ok=%t gap=%+v", ok, g)
+		}
+
+		// Transient beforeProbe and owner fencing are respected without calling SnapshotReviews or persisting a gap.
+		raw0, err := mgr2.ReviewPort().ObserveReviews(ctx, scopeA, "0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeErr := errors.New("transient beforeProbe")
+		for _, tc := range []struct {
+			name string
+			port evnectere.ReviewPort
+		}{
+			{"provider", mgr2.ReviewPort()},
+			{"opaque", opT},
+		} {
+			if err := probeZeroCursorRetention(ctx, tc.port, scopeA, 0, 4088, raw0, nil, func(context.Context) error {
+				return beforeErr
+			}); !errors.Is(err, beforeErr) || isReviewGapOrBoundaryError(err) {
+				t.Fatalf("%s: expected transient beforeProbe error, got %v", tc.name, err)
+			}
+			fenced := wrapFencedReviewPort(tc.port, func(context.Context) error { return errReviewSchedulerFenced })
+			sBefore := injT.snapshotCalls.Load()
+			if err := probeZeroCursorRetention(ctx, fenced, scopeA, 0, 4088, raw0, nil, nil); !errors.Is(err, errReviewSchedulerFenced) {
+				t.Fatalf("%s: expected errReviewSchedulerFenced, got %v", tc.name, err)
+			}
+			if injT.snapshotCalls.Load() != sBefore {
+				t.Fatalf("%s: fenced caller triggered SnapshotReviews", tc.name)
+			}
+		}
+		// boundedReviewPort wrapping fencedReviewPort wrapping opaqueReviewPort unwraps cleanly past boundedReviewPort.
+		sBefore := injT.snapshotCalls.Load()
+		bpOp := &boundedReviewPort{
+			inner:      wrapFencedReviewPort(opT, func(context.Context) error { return nil }),
+			swarmID:    sidA,
+			maxSeq:     4088,
+			enforceCap: true,
+		}
+		var opGE *reviewCursorGapError
+		if _, err := bpOp.ObserveReviews(ctx, scopeA, "0"); !errors.As(err, &opGE) || opGE.MinRetainedSeq != 2 || opGE.HighWaterSeq != 4097 {
+			t.Fatalf("bounded opaque truncated must return (2,4097), got %v", err)
+		}
+		if injT.snapshotCalls.Load() != sBefore+1 {
+			t.Fatalf("expected 1 snapshot call through unwrapped opaque base, got %d->%d", sBefore, injT.snapshotCalls.Load())
 		}
 	})
 }

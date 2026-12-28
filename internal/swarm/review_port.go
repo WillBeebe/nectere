@@ -27,10 +27,10 @@ const (
 )
 
 type confirmedSlotLoss struct {
-	ReasonCode nex.AssignmentTransitionReason `json:"reason_code"`
-	ReasonRef  string                         `json:"reason_ref"`
+	ReasonCode nex.AssignmentTransitionReason  `json:"reason_code"`
+	ReasonRef  string                          `json:"reason_ref"`
 	State      evnectere.ReviewAssignmentState `json:"state"`
-	RecordedAt time.Time                      `json:"recorded_at"`
+	RecordedAt time.Time                       `json:"recorded_at"`
 }
 
 type durableRepairReceipt struct {
@@ -1043,6 +1043,17 @@ func (p *nectereReviewPort) ReviewCapabilities(ctx context.Context) (evnectere.R
 	return evnectere.LiveReviewCapabilities(evnectere.DefaultReviewPortVersion, true), nil
 }
 
+// ReviewRetentionWindow reports the currently retained global sequence window
+// and ring capacity without mutating store state.
+func (p *nectereReviewPort) ReviewRetentionWindow() (minRetainedSeq, highWaterSeq, capacity uint64) {
+	if p == nil || p.store == nil {
+		return 0, 0, reviewPortMaxRingSize
+	}
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	return p.store.minRetainedSeq, p.store.seq, reviewPortMaxRingSize
+}
+
 func (p *nectereReviewPort) ObserveReviews(ctx context.Context, scope evnectere.ReviewScope, afterCursor evnectere.ReviewCursor) (evnectere.ObserveReviewsResponse, error) {
 	if err := ctx.Err(); err != nil {
 		return evnectere.ObserveReviewsResponse{}, err
@@ -1229,4 +1240,3 @@ func (p *nectereReviewPort) SnapshotReviews(ctx context.Context, scope evnectere
 	}
 	return snap, nil
 }
-
