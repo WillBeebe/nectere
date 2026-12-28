@@ -1,0 +1,130 @@
+fari 5
+export application eligpolicy
+
+# Versioned model eligibility facts contract (fari/model-eligibility/v1).
+# Pure, integer-only, fail-closed 8-row admission precedence.
+# Host canonicalization, catalog lookup, and legacy v1 guide evaluation remain in Go.
+
+profile
+  name "model_eligibility_v1"
+  max_loop_steps 128
+  max_alloc_bytes 4096
+  max_call_depth 8
+  allow_float64 false
+end
+
+export choice EligibilityOutcome
+  HoldUnresolvedFacts
+  DenyDomainExclusion
+  DenyAuthority
+  HoldMissingParent
+  DenyExistingPolicy
+  HoldUnattested
+  HoldUnavailable
+  Allow
+end
+
+# Authoritative 8-row fail-closed eligibility precedence (top-to-bottom):
+# 1. hold:unresolved_facts  - missing/stale policy, catalog conflict, unverified identity,
+#                             unknown class, unclassified/missing facts, unknown ML scope.
+# 2. deny:domain_exclusion  - ML involved (direct, domain, or inherited) and class not ML-allowed.
+# 3. deny:authority         - explorer-only class assigned non-explorer role, write access, or
+#                             authorizing/write operation.
+# 4. hold:missing_parent    - explorer lacks accepted, trusted, current upstream, bounded contract,
+#                             or independent trusted validator.
+# 5. deny:existing_policy   - guide denial, ineligible role, constraint/scope/data/quorum/separation
+#                             violation, disallowed fallback, or strict-pin spillover attempt.
+# 6. hold:unattested        - strict identity/effort mismatch, alias mismatch, policy digest mismatch,
+#                             unverified remote peer, unavailable boundary, mixed model chain, or
+#                             evidence changed after earlier approval.
+# 7. hold:unavailable       - unhealthy candidate, missing/failed budget, congestion, quota ceiling,
+#                             or unreserved slot.
+# 8. allow                  - all conditions satisfied.
+export pure fn evaluate_eligibility(
+  policy_missing: Bool,
+  policy_stale: Bool,
+  catalog_conflict: Bool,
+  identity_verified: Bool,
+  class_known: Bool,
+  classified: Bool,
+  required_fields_present: Bool,
+  ml_unknown: Bool,
+  touches_ml: Bool,
+  inherited_ml: Bool,
+  has_ml_domain: Bool,
+  ml_allowed: Bool,
+  explorer_only: Bool,
+  is_explorer_role: Bool,
+  read_only: Bool,
+  authorizing_or_write_op: Bool,
+  upstream_accepted: Bool,
+  upstream_trusted: Bool,
+  upstream_current: Bool,
+  bounded_contract: Bool,
+  independent_validator: Bool,
+  eligible_role: Bool,
+  constraints_ok: Bool,
+  guide_denies: Bool,
+  data_restricted: Bool,
+  scope_violation: Bool,
+  quorum_conflict: Bool,
+  separation_conflict: Bool,
+  strict_pin: Bool,
+  is_fallback: Bool,
+  fallback_allowed: Bool,
+  strict_match: Bool,
+  alias_mismatch: Bool,
+  effort_mismatch: Bool,
+  policy_digest_mismatch: Bool,
+  is_remote: Bool,
+  peer_verified: Bool,
+  boundary_available: Bool,
+  mixed_chain: Bool,
+  evidence_changed: Bool,
+  healthy: Bool,
+  budget_ok: Bool,
+  congested: Bool,
+  outside_quota_ceiling: Bool,
+  reserved: Bool
+) -> EligibilityOutcome
+  let unresolved: Bool = policy_missing || policy_stale || catalog_conflict || !identity_verified || !class_known || !classified || !required_fields_present || ml_unknown
+  let ml_involved: Bool = touches_ml || inherited_ml || has_ml_domain
+  let authority_violation: Bool = explorer_only && (!is_explorer_role || !read_only || authorizing_or_write_op)
+  let missing_parent: Bool = (explorer_only || is_explorer_role) && (!upstream_accepted || !upstream_trusted || !upstream_current || !bounded_contract || !independent_validator)
+  let strict_spill: Bool = strict_pin && is_fallback
+  let bad_fallback: Bool = is_fallback && !fallback_allowed
+  let existing_denied: Bool = !eligible_role || !constraints_ok || guide_denies || data_restricted || scope_violation || quorum_conflict || separation_conflict || strict_spill || bad_fallback
+  let remote_unverified: Bool = is_remote && !peer_verified
+  let unattested: Bool = !strict_match || alias_mismatch || effort_mismatch || policy_digest_mismatch || remote_unverified || !boundary_available || mixed_chain || evidence_changed
+  let unavailable: Bool = !healthy || !budget_ok || congested || outside_quota_ceiling || !reserved
+
+  if unresolved then
+    EligibilityOutcome.HoldUnresolvedFacts
+  else
+    if ml_involved && !ml_allowed then
+      EligibilityOutcome.DenyDomainExclusion
+    else
+      if authority_violation then
+        EligibilityOutcome.DenyAuthority
+      else
+        if missing_parent then
+          EligibilityOutcome.HoldMissingParent
+        else
+          if existing_denied then
+            EligibilityOutcome.DenyExistingPolicy
+          else
+            if unattested then
+              EligibilityOutcome.HoldUnattested
+            else
+              if unavailable then
+                EligibilityOutcome.HoldUnavailable
+              else
+                EligibilityOutcome.Allow
+              end
+            end
+          end
+        end
+      end
+    end
+  end
+end
