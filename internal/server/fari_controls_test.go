@@ -1,6 +1,8 @@
 package server
 
 import (
+	"io/fs"
+	"strings"
 	"testing"
 
 	"github.com/WillBeebe/nectere/v2/fariui/surfaces/bgtexture"
@@ -140,4 +142,239 @@ N.store.dispatch(N.actions.prefsUpdated({uiScale:'auto'}, {fromServer:true})); f
 assert(button('member_filter',0).getAttribute('aria-pressed') === 'true' && button('scale_picker',0).getAttribute('aria-pressed') === 'true','real store subscription');
 N.fariControls.stop();
 `)
+}
+
+func TestFariControlsStylePickerSamples(t *testing.T) {
+	cssRaw, err := fs.ReadFile(embeddedAssets, "assets/styles.css")
+	if err != nil {
+		t.Fatalf("read embedded styles.css: %v", err)
+	}
+	cssText := string(cssRaw)
+	for _, want := range []string{
+		".progress-style-grid",
+		".progress-style-grid .seg-btn",
+		".style-picker-sample",
+		".style-picker-sample .board-step-bar.is-mini",
+	} {
+		if !strings.Contains(cssText, want) {
+			t.Fatalf("styles.css missing Stage 4 step 10 style picker rule %q", want)
+		}
+	}
+
+	plans := `const plans = ` + fariTestPlansJSON() + `;`
+	prelude := `
+function assert(c,m){if(!c)throw new Error(m);}
+function matchSel(el, sel) {
+  if (!el || el.nodeType !== 1) return false;
+  if (sel.includes(',')) return sel.split(',').some(s => matchSel(el, s.trim()));
+  if (sel.startsWith('#')) return el.id === sel.slice(1);
+  if (sel.startsWith('.')) return el.classList.contains(sel.slice(1));
+  return String(el.tagName || '').toLowerCase() === sel.toLowerCase();
+}
+function mkEl(tag) {
+  const attrs = {};
+  const ls = new Map();
+  let cls = new Set();
+  const children = [];
+  let text = '';
+  const el = {
+    tagName: String(tag).toUpperCase(),
+    nodeType: 1,
+    parentNode: null,
+    style: {},
+    children,
+    get childNodes() { return children; },
+    get firstChild() { return children[0] || null; },
+    insertBefore(c, ref) {
+      if (!c) return c;
+      if (c.parentNode) c.parentNode.removeChild(c);
+      c.parentNode = el;
+      const i = ref ? children.indexOf(ref) : -1;
+      if (i >= 0) children.splice(i, 0, c);
+      else children.push(c);
+      if (el.id === 'fari-style_picker' || el.closest?.('#fari-style_picker')) notifyStyleMut();
+      return c;
+    },
+    classList: {
+      add(...xs) { for (const x of xs) if (x) cls.add(x); attrs.class = Array.from(cls).join(' '); },
+      remove(...xs) { for (const x of xs) cls.delete(x); attrs.class = Array.from(cls).join(' '); },
+      contains(x) { return cls.has(x); },
+    },
+    dataset: new Proxy({}, {
+      get: (_, p) => attrs['data-' + String(p).replace(/[A-Z]/g, m => '-' + m.toLowerCase())],
+      set: (_, p, v) => { el.setAttribute('data-' + String(p).replace(/[A-Z]/g, m => '-' + m.toLowerCase()), String(v)); return true; },
+    }),
+    get id() { return attrs.id || ''; },
+    set id(v) { attrs.id = String(v); byId.set(String(v), el); },
+    get className() { return Array.from(cls).join(' '); },
+    set className(v) { cls = new Set(String(v || '').split(/\s+/).filter(Boolean)); attrs.class = Array.from(cls).join(' '); },
+    get textContent() {
+      if (this.nodeType === 3) return text;
+      return children.map(c => c.textContent || '').join('') + (children.length ? '' : text);
+    },
+    set textContent(v) { children.length = 0; text = String(v ?? ''); },
+    setAttribute(k, v) {
+      if (k === 'class') { this.className = v; return; }
+      if (k === 'id') { this.id = v; return; }
+      attrs[k] = String(v);
+    },
+    getAttribute(k) { return Object.prototype.hasOwnProperty.call(attrs, k) ? attrs[k] : null; },
+    removeAttribute(k) { delete attrs[k]; },
+    appendChild(c) {
+      if (!c) return c;
+      if (c.parentNode) c.parentNode.removeChild(c);
+      c.parentNode = el;
+      children.push(c);
+      if (el.id === 'fari-style_picker' || el.closest?.('#fari-style_picker')) notifyStyleMut();
+      return c;
+    },
+    removeChild(c) { const i = children.indexOf(c); if (i >= 0) { children.splice(i, 1); c.parentNode = null; } return c; },
+    remove() { if (el.parentNode) el.parentNode.removeChild(el); },
+    replaceChildren(...xs) { while (children.length) el.removeChild(children[0]); for (const x of xs) el.appendChild(x); },
+    contains(n) { let cur = n; while (cur) { if (cur === el) return true; cur = cur.parentNode; } return false; },
+    closest(sel) { let cur = el; while (cur && cur.nodeType === 1) { if (matchSel(cur, sel)) return cur; cur = cur.parentNode; } return null; },
+    querySelectorAll(sel) {
+      const out = [];
+      const walk = n => { for (const c of n.children || []) { if (c.nodeType === 1) { if (matchSel(c, sel)) out.push(c); walk(c); } } };
+      walk(el);
+      return out;
+    },
+    querySelector(sel) { return el.querySelectorAll(sel)[0] || null; },
+    addEventListener(t, fn) { if (!ls.has(t)) ls.set(t, []); ls.get(t).push(fn); },
+    removeEventListener(t, fn) { ls.set(t, (ls.get(t) || []).filter(f => f !== fn)); },
+    click() {
+      let stopped = false;
+      const ev = {
+        type: 'click',
+        bubbles: true,
+        target: el,
+        currentTarget: el,
+        stopPropagation() { stopped = true; },
+        preventDefault() {},
+      };
+      let cur = el;
+      while (cur && !stopped) {
+        ev.currentTarget = cur;
+        for (const fn of (cur._listeners?.get('click') || [])) fn(ev);
+        cur = cur.parentNode;
+      }
+    },
+    _listeners: ls,
+    focus() {},
+  };
+  return el;
+}
+const byId = new Map();
+const rootObservers = [];
+let pendingRecords = [];
+function notifyStyleMut() {
+  pendingRecords.push({ type: 'childList' });
+}
+globalThis.MutationObserver = class {
+  constructor(cb) { this.cb = cb; this.disconnected = false; rootObservers.push(this); }
+  observe(t) { this.target = t; }
+  disconnect() { this.disconnected = true; }
+  takeRecords() { const r = pendingRecords; pendingRecords = []; return r; }
+  flush() { if (!this.disconnected && pendingRecords.length) { pendingRecords = []; this.cb([{ type: 'childList' }]); } }
+};
+const docRoot = mkEl('html');
+const docBody = mkEl('body');
+docRoot.appendChild(docBody);
+globalThis.document = {
+  documentElement: docRoot,
+  body: docBody,
+  getElementById(id) { return byId.get(id) || null; },
+  createElement: mkEl,
+  createElementNS(ns, tag) { return mkEl(tag); },
+  createTextNode(t) { return { nodeType: 3, textContent: String(t ?? ''), parentNode: null, remove() { if (this.parentNode) this.parentNode.removeChild(this); } }; },
+  addEventListener() {},
+  removeEventListener() {},
+};
+globalThis.window = globalThis;
+globalThis.location = { search: '', href: 'http://localhost/', protocol: 'http:' };
+globalThis.fetch = () => Promise.resolve({ ok: true, json: async () => ({}) });
+globalThis.innerWidth = 1024;
+globalThis.innerHeight = 768;
+globalThis.AbortController = class {
+  constructor() { this.signal = { aborted: false, addEventListener() {}, removeEventListener() {} }; }
+  abort() { this.signal.aborted = true; }
+};
+globalThis.requestAnimationFrame = fn => { fn(0); return 1; };
+globalThis.cancelAnimationFrame = () => {};
+globalThis.localStorage = { getItem: () => null, setItem() {} };
+const queues = [];
+function flush() { while (queues.length) queues.shift()(); }
+globalThis.queueMicrotask = fn => queues.push(fn);
+`
+	body := plans + `
+const N = window.__nectere;
+N.fariControlPlans = plans;
+N.ui = {
+  setProgressStyle: (style, opts) => { assert(opts.persist === false, 'no duplicate save'); N.store.dispatch(N.actions.prefsUpdated({ progressStyle: style })); },
+  setModelIconPack: (pack) => N.store.dispatch(N.actions.prefsUpdated({ modelIconPack: pack })),
+  setGraphBgTexture: (tex) => N.store.dispatch(N.actions.prefsUpdated({ graphBgTexture: tex })),
+  setUIScale: (scale) => N.store.dispatch(N.actions.prefsUpdated({ uiScale: scale })),
+};
+N.api = { savePrefs: () => Promise.resolve() };
+for (const name of Object.keys(plans)) {
+  const h = document.createElement('div');
+  h.id = 'fari-' + name;
+  document.body.appendChild(h);
+}
+N.fariControls.start(); flush();
+
+const host = document.getElementById('fari-style_picker');
+const btns = host.querySelectorAll('button');
+const want = [
+  ['Breakout', 'breakout'],
+  ['Studio', 'studio'],
+  ['Pulse', 'pulse'],
+  ['Equalizer', 'equalizer'],
+  ['Hatch', 'hatch'],
+  ['Charge', 'charge'],
+];
+assert(btns.length === 6, 'expected 6 style picker buttons, got ' + btns.length);
+assert(typeof N._swarmInternals?.decorateStepBar === 'function', 'decorateStepBar loaded');
+const initialSamples = [];
+for (let i = 0; i < want.length; i++) {
+  const [label, style] = want[i];
+  const btn = btns[i];
+  assert(btn.textContent.trim() === label, 'button text preserved for aria/contracts: ' + btn.textContent);
+  assert(btn.getAttribute('aria-label') === label, 'aria-label preserved: ' + btn.getAttribute('aria-label'));
+  const sample = btn.querySelector('.style-picker-sample');
+  assert(sample && sample.getAttribute('aria-hidden') === 'true', 'sample aria-hidden');
+  const bar = sample.querySelector('.board-step-bar');
+  assert(bar && bar.classList.contains('is-mini') && bar.classList.contains('style-' + style), 'mini bar style-' + style);
+  const seg = bar.querySelector('.board-step-seg');
+  assert(seg && seg.classList.contains('is-work') && seg.getAttribute('data-ps-decorated'), 'segment decorated by shared Stage 4 decorator for ' + style);
+  initialSamples.push(sample);
+}
+
+btns[4].click(); flush();
+for (const obs of rootObservers) obs.flush();
+assert(N.store.getState().prefs.progressStyle === 'hatch', 'Hatch click updates store');
+for (let i = 0; i < want.length; i++) {
+  const btn = btns[i];
+  assert(btn.textContent.trim() === want[i][0], 'text unchanged after re-render');
+  const found = btn.querySelectorAll('.style-picker-sample');
+  assert(found.length === 1 && found[0] === initialSamples[i], 'sample reused idempotently without duplication');
+}
+
+N.fariControls.stop();
+const styleObs = rootObservers.find(o => o.target === host);
+assert(styleObs && styleObs.disconnected, 'stop() disconnects style picker observer');
+`
+	runJSHarness(t, t.Name(), []string{
+		"assets/js/00_store.js",
+		"assets/js/00_store_reducers.js",
+		"assets/js/00_store_selectors.js",
+		"assets/js/01_format.js",
+		"assets/js/02_api.js",
+		"assets/js/03_fari_surface.js",
+		"assets/js/03_fari_application.js",
+		"assets/js/05_swarm.js",
+		"assets/js/05_swarm_chrome.js",
+		"assets/js/05_swarm_overview.js",
+		"assets/js/05_fari_controls.js",
+	}, false, prelude, body)
 }

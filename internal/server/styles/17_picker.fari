@@ -1,0 +1,272 @@
+fari 4
+export stylesheet base_picker
+
+# Custom accessible select-only picker trigger and portalled listbox menu
+
+rule "select.picker-native"
+  position = "absolute" important
+  width = "1px" important
+  height = "1px" important
+  padding = "0" important
+  margin = "-1px" important
+  overflow = "hidden" important
+  clip = "rect(0, 0, 0, 0)" important
+  white_space = "nowrap" important
+  border = "0" important
+  pointer_events = "none" important
+  opacity = "0" important
+end
+
+rule ".choiceTrigger"
+  display = "inline-flex"
+  align_items = "center"
+  justify_content = "space-between"
+  min_height = "calc(34px * var(--ui-scale))"
+  min_width = "0"
+  gap = "calc(6px * var(--ui-scale))"
+  padding = "calc(5px * var(--ui-scale)) calc(9px * var(--ui-scale))"
+  border = "1px solid var(--line)"
+  border_radius = "var(--radius-sm)"
+  background = "linear-gradient(180deg, var(--surface-secondary), var(--surface-card))"
+  box_shadow = "inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 7%, transparent)"
+  color = "var(--ink-fg)"
+  font_family = "inherit"
+  font_size = "var(--text-sm)"
+  font_weight = "550"
+  line_height = "1.25"
+  text_align = "left"
+  cursor = "pointer"
+  transition = "border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease, color 0.14s ease"
+end
+
+rule ".choiceTrigger .triggerText"
+  min_width = "0"
+  flex = "1 1 auto"
+  overflow = "hidden"
+  text_overflow = "ellipsis"
+  white_space = "nowrap"
+end
+
+rule ".choiceTrigger .picker-chevron"
+  flex_shrink = "0"
+  color = "var(--select-ring)"
+  transition = "transform 0.18s ease"
+end
+
+rule ".choiceTrigger[aria-expanded=\"true\"] .picker-chevron"
+  transform = "rotate(180deg)"
+end
+
+rule ".choiceTrigger:hover:not(:disabled), .choiceTrigger:focus-visible, .choiceTrigger[aria-expanded=\"true\"]"
+  border_color = "var(--accent-primary)"
+  color = "var(--ink-fg)"
+  background = "color-mix(in srgb, var(--seg-active-bg) 42%, var(--surface-secondary))"
+  box_shadow = "0 0 0 2px color-mix(in srgb, var(--accent-primary) 16%, transparent)"
+end
+
+rule ".choiceTrigger:focus-visible"
+  outline = "2px solid var(--select-ring)"
+  outline_offset = "2px"
+end
+
+rule ".choiceTrigger:disabled"
+  opacity = "0.5"
+  cursor = "not-allowed"
+end
+
+rule ".choiceTrigger[data-picker-for=\"pref-sound-style\"]"
+  width = "100%"
+  min_width = "0"
+end
+
+rule ".choiceTrigger[data-picker-for=\"replay-source\"]"
+  min_width = "0"
+  margin_left = "auto"
+  max_width = "68%"
+end
+
+rule ".choiceTrigger[data-picker-for=\"replay-speed\"]"
+  min_width = "calc(72px * var(--ui-scale))"
+end
+
+rule ".choiceTrigger[data-picker-for=\"tape-call\"]"
+  flex = "1"
+  min_width = "128px"
+  max_width = "100%"
+end
+
+rule ".choiceTrigger[data-picker-for=\"tape-mix\"], .choiceTrigger[data-picker-for=\"tape-timing\"], .choiceTrigger[data-picker-for=\"tape-speed\"]"
+  min_width = "0"
+  max_width = "100%"
+end
+
+rule ".choiceTrigger[data-picker-role~=\"model-select\"]"
+  max_width = "240px"
+  min_width = "calc(160px * var(--ui-scale))"
+end
+
+rule ".choiceTrigger[data-picker-for=\"peers-msg-to\"]"
+  flex = "1 1 130px"
+  max_width = "100%"
+end
+
+rule ".choiceTrigger[data-picker-for=\"peers-msg-intent\"]"
+  flex = "0 1 130px"
+  max_width = "100%"
+end
+
+rule ".choiceTrigger[data-picker-role~=\"qi-select\"]"
+  min_width = "calc(140px * var(--ui-scale))"
+end
+
+rule ".choiceTrigger[data-picker-role~=\"flight-trial\"]"
+  width = "100%"
+  max_width = "100%"
+end
+
+media "(max-width: 560px)"
+  rule ".choiceTrigger[data-picker-for=\"replay-source\"]"
+    order = "3"
+    width = "100%"
+    max_width = "none"
+  end
+end
+
+rule ".picker10"
+  position = "fixed"
+  z_index = "9999"
+  overflow_y = "auto"
+  scrollbar_width = "thin"
+  scrollbar_color = "var(--line) transparent"
+  overscroll_behavior = "contain"
+  padding = "5px"
+  border = "1px solid color-mix(in srgb, var(--select-ring) 30%, var(--line))"
+  border_radius = "var(--radius-md)"
+  background = "linear-gradient(150deg, var(--surface-secondary), var(--surface-content) 84%)"
+  box_shadow = "0 12px 36px rgba(1, 4, 14, 0.79), 0 0 0 1px color-mix(in srgb, var(--ink-muted) 24%, transparent), inset 0 1px 0 color-mix(in srgb, var(--ink-fg) 9%, transparent)"
+end
+
+rule ".picker10:focus-visible"
+  outline = "2px solid var(--select-ring)"
+  outline_offset = "1px"
+end
+
+rule ".picker10-group"
+  padding = "calc(6px * var(--ui-scale)) calc(10px * var(--ui-scale)) calc(3px * var(--ui-scale))"
+  font_size = "calc(12px * var(--ui-scale))"
+  font_weight = "600"
+  color = "var(--ink-muted)"
+end
+
+rule ".picker10-empty"
+  color = "var(--ink-muted)"
+  cursor = "default"
+end
+
+rule ".picker10 [role=\"option\"]"
+  padding = "calc(8px * var(--ui-scale)) calc(10px * var(--ui-scale))"
+  min_height = "calc(36px * var(--ui-scale))"
+  border = "1px solid transparent"
+  cursor = "pointer"
+  display = "flex"
+  align_items = "center"
+  gap = "calc(9px * var(--ui-scale))"
+  justify_content = "space-between"
+  font_size = "var(--text-sm)"
+  color = "var(--ink-fg)"
+  border_radius = "calc(7px * var(--ui-scale))"
+  line_height = "1.4"
+end
+
+rule ".picker10 [role=\"option\"][aria-selected=\"true\"]"
+  color = "var(--seg-active-fg)"
+  background = "var(--seg-active-bg)"
+end
+
+rule ".picker10 [role=\"option\"].hot"
+  background = "var(--surface-muted)"
+  border_color = "color-mix(in srgb, var(--select-ring) 45%, var(--line))"
+  outline = "2px solid transparent"
+  outline_offset = "-2px"
+  color = "var(--ink-fg)"
+end
+
+rule ".picker10 [role=\"option\"].hot[aria-selected=\"true\"]"
+  color = "var(--ink-fg)"
+  background = "color-mix(in srgb, var(--seg-active-bg) 82%, var(--seg-active-border))"
+  border_color = "var(--seg-active-border)"
+end
+
+rule ".picker10 [role=\"option\"][aria-disabled=\"true\"]"
+  opacity = "0.45"
+  cursor = "not-allowed"
+  box_shadow = "none"
+end
+
+rule ".picker10 .optionMain"
+  display = "flex"
+  gap = "calc(9px * var(--ui-scale))"
+  align_items = "center"
+  flex = "1 1 auto"
+  min_width = "0"
+  overflow_wrap = "anywhere"
+end
+
+rule ".picker10 .chosenMark"
+  color = "var(--select-ring)"
+  display = "inline-grid"
+  place_items = "center"
+  width = "calc(16px * var(--ui-scale))"
+  flex = "none"
+end
+
+media "(max-width: 640px)"
+  rule ".choiceTrigger"
+    min_height = "calc(38px * var(--ui-scale))"
+  end
+  rule ".picker10 [role=\"option\"]"
+    min_height = "calc(44px * var(--ui-scale))"
+  end
+end
+
+media "(pointer: coarse)"
+  rule ".choiceTrigger"
+    min_height = "calc(44px * var(--ui-scale))"
+  end
+  rule ".picker10 [role=\"option\"]"
+    min_height = "calc(44px * var(--ui-scale))"
+  end
+end
+
+media "(prefers-reduced-motion: reduce)"
+  rule ".choiceTrigger, .choiceTrigger .picker-chevron"
+    transition = "none" important
+  end
+end
+
+rule "html:is([data-ui-paused=\"1\"], [data-low-power=\"1\"]) :is(.choiceTrigger, .choiceTrigger .picker-chevron)"
+  transition = "none" important
+end
+
+rule "html[data-forced-colors=\"1\"] :is(.choiceTrigger, .picker10, .picker10 [role=\"option\"].hot)"
+  border = "1px solid ButtonText"
+end
+
+rule "html[data-forced-colors=\"1\"] .picker10 [role=\"option\"][aria-selected=\"true\"]"
+  background = "Highlight"
+  color = "HighlightText"
+  border = "1px solid Highlight"
+end
+
+rule "html[data-forced-colors=\"1\"] .picker10 [role=\"option\"].hot"
+  outline = "2px solid Highlight"
+end
+
+rule "html[data-forced-colors=\"1\"] .picker10 .chosenMark"
+  color = "currentColor"
+end
+
+rule "html[data-forced-colors=\"1\"] :is(.choiceTrigger:focus-visible, .picker10:focus-visible)"
+  outline = "2px solid Highlight"
+end
+end

@@ -979,9 +979,11 @@
       if (state.includeAnswered && !isExpandedStatus(state.statusFilter)) {
         state.statusFilter = 'all';
         statusSelect.value = 'all';
+        N.picker?.sync?.(statusSelect);
       } else if (!state.includeAnswered && isExpandedStatus(state.statusFilter)) {
         state.statusFilter = 'unresolved';
         statusSelect.value = 'unresolved';
+        N.picker?.sync?.(statusSelect);
       }
       refresh();
     });
@@ -996,6 +998,7 @@
     var body = el('div', 'qi-body');
 
     setChildren(panel, [head, meshBar, filters, banner, body]);
+    N.picker?.scan?.(filters);
 
     els.tabQuestions = tabQ;
     els.tabContinuity = tabC;

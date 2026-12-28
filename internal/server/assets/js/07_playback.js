@@ -465,6 +465,7 @@
       el('play').disabled = dis;
       el('speed').disabled = dis;
       el('seek').disabled = dis;
+      N.picker?.sync?.(el('speed'));
     }
   }
 
@@ -851,6 +852,7 @@
     const addAda = () => list.add(new Option('Ada agents', N.recording.adaID));
     if (canRecord && (sw || ada)) addAda();
     if (ada) list.value = target;
+    N.picker?.sync?.(list);
     choose();
     if (target === 'swarm' && sw) recordingView();
     if (!sw && !ada) el('event').textContent = 'Loading run history…';
@@ -873,6 +875,7 @@
       if (canRecord) addAda();
       choose();
     }
+    N.picker?.sync?.(list);
     if (!runs) el('warning').textContent = 'Pipeline history is unavailable.';
   }
 
@@ -965,6 +968,7 @@
       controls();
     };
     el('source').onchange = choose;
+    N.picker?.scan?.(el('source')?.closest?.('dialog') || document.getElementById('replay') || document);
     el('audio').onclick = () => toggleAudio(false);
     el('volume').oninput = e => {
       const level = Number(e.target.value);

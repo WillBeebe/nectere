@@ -139,6 +139,7 @@
     trialSelect.onchange = select;
     select();
     host.replaceChildren(head,trialSelect,metrics,tail,status);
+    N.picker?.scan?.(host);
     return record;
   }
 

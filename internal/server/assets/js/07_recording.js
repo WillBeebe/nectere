@@ -257,6 +257,8 @@
       el('timing').title = timingTitle;
     }
     setDisabled('speed', timed() && live);
+    N.picker?.sync?.(el('timing'));
+    N.picker?.sync?.(el('speed'));
     show('live', active || live);
     setDisabled('record', actionBusy);
     setDisabled('key', actionBusy);
@@ -772,7 +774,10 @@
   }
   function beginTimed() {
     audible = null;
-    if (live) el('speed').value = '1';
+    if (live) {
+      el('speed').value = '1';
+      N.picker?.sync?.(el('speed'));
+    }
     pace = Number(el('speed').value);
     if (!live) enqueue(rows);
     waiting = live && (!clock || clock.position() >= clock.duration());
@@ -993,6 +998,7 @@
     all.value = ''; all.textContent = 'All calls';
     el('call').replaceChildren(all);
     el('call').value = '';
+    N.picker?.sync?.(el('call'));
     startMs = Infinity; endMs = session = cursor = base = 0; audible = null;
     prevSymKey = undefined;
     clearProof();
@@ -1054,6 +1060,7 @@
       }
       if (newOptions.length) el('call').append(...newOptions);
       for (const c of dirtyCalls) flushCallOption(c);
+      if (newOptions.length || dirtyCalls.length) N.picker?.sync?.(el('call'));
       if (incoming.length) {
         clearProof();
         const before = rows.length;
@@ -1323,6 +1330,7 @@
     el('verify').onclick = verify;
     el('content').ontoggle = inspect;
     el('call').onchange = () => redraw(false);
+    N.picker?.scan?.(el('call')?.closest?.('dialog') || document.getElementById('replay') || document);
     el('states').onchange = el('mix').onchange = () => redraw(true);
     el('timing').onchange = () => { pause(); showTime(); };
     el('position').oninput = e => {

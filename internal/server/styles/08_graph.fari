@@ -298,12 +298,32 @@ end
 rule ".progress-style-grid"
   display = "grid"
   grid_template_columns = "repeat(3, minmax(0, 1fr))"
-  gap = "calc(2px * var(--ui-scale))"
+  gap = "calc(4px * var(--ui-scale))"
 end
 
 rule ".progress-style-grid .seg-btn"
-  padding = "0 calc(6px * var(--ui-scale))"
+  display = "flex"
+  flex_direction = "column"
+  align_items = "stretch"
+  justify_content = "center"
+  gap = "calc(4px * var(--ui-scale))"
+  height = "auto"
+  min_height = "calc(42px * var(--ui-scale))"
+  padding = "calc(5px * var(--ui-scale)) calc(6px * var(--ui-scale))"
   font_size = "calc(12px * var(--ui-scale))"
+  line_height = "1.2"
+end
+
+rule ".style-picker-sample"
+  display = "block"
+  width = "100%"
+  pointer_events = "none"
+end
+
+rule ".style-picker-sample .board-step-bar.is-mini"
+  display = "grid"
+  width = "100%"
+  margin = "0"
 end
 
 rule ".board-step-bar"

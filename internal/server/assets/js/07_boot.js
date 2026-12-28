@@ -1169,6 +1169,7 @@
     N.runPlayback.bind();
     N.runPlayback._bound = true;
   }
+  N.picker?.scan?.();
   void configureSurface();
   N.api.getDriver?.().catch(() => {});
   refreshHealth(true);

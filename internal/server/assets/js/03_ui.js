@@ -967,6 +967,7 @@
   }
 
   function closeAllPopovers(exceptPanelId = null) {
+    N.picker?.close?.(false);
     for (const p of staticPopovers) {
       if (p.panel === exceptPanelId) continue;
       const panel = qs(p.panel);
@@ -1042,7 +1043,7 @@
         }
       });
     }
-    const keepOpenSel = '.popover-anchor, .graph-controls, .legend-popover, .details-popover, dialog[open], #sw-outcome[open]';
+    const keepOpenSel = '.popover-anchor, .graph-controls, .legend-popover, .details-popover, dialog[open], #sw-outcome[open], .picker10';
     document.addEventListener('click', (e) => {
       const target = e?.target;
       if (!target) return;

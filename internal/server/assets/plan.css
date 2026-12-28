@@ -526,7 +526,7 @@
   padding: 5px;
   font-size: var(--text-sm);
 }
-.replay-head button {
+.replay-head form button {
   font-size: 22px;
 }
 .replay-toolbar {

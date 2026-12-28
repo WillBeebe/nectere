@@ -58,7 +58,11 @@ rule ".tab-panel"
   contain = "style"
 end
 
-rule ".plan-dialog, #swarm-details-drawer, #sw-inspector-panel"
+rule ".plan-dialog"
+  contain = "style"
+end
+
+rule "#swarm-details-drawer, #sw-inspector-panel"
   contain = "layout style paint"
 end
 

@@ -83,6 +83,55 @@
   const handles = new Map();
   let running = false, subscribedStore = null, unsubscribe = null;
   let countScope = null, counts = null;
+  let decoratingStylePicker = false;
+  const STYLE_PICKER_KEYS = new Set(['breakout', 'studio', 'pulse', 'equalizer', 'hatch', 'charge']);
+
+  function styleKeyForButton(btn) {
+    if (!btn) return '';
+    const explicit = String(btn.dataset?.style || btn.getAttribute?.('data-style') || btn.getAttribute?.('data-value') || btn.value || '').trim().toLowerCase();
+    if (STYLE_PICKER_KEYS.has(explicit)) return explicit;
+    const label = String(btn.textContent || '').trim().toLowerCase();
+    return STYLE_PICKER_KEYS.has(label) ? label : '';
+  }
+
+  function decorateStylePickerHost(host, obs) {
+    const C = N._swarmInternals;
+    if (!host || typeof C?.decorateStepBar !== 'function' || decoratingStylePicker) return;
+    if (typeof host.querySelectorAll !== 'function' || !root.document?.createElement) return;
+    decoratingStylePicker = true;
+    try {
+      const buttons = host.querySelectorAll('button');
+      for (let i = 0; i < buttons.length; i += 1) {
+        const btn = buttons[i];
+        const style = styleKeyForButton(btn);
+        if (!style) continue;
+        let sample = btn.querySelector?.('.style-picker-sample');
+        if (sample && sample.getAttribute?.('data-style') !== style) {
+          sample.remove?.();
+          sample = null;
+        }
+        if (!sample) {
+          sample = root.document.createElement('span');
+          sample.className = 'style-picker-sample';
+          sample.setAttribute('aria-hidden', 'true');
+          sample.setAttribute('data-style', style);
+          const bar = root.document.createElement('span');
+          bar.className = `board-step-bar is-mini style-${style}`;
+          bar.setAttribute('data-progress-style', style);
+          bar.style.gridTemplateColumns = '1fr';
+          const seg = root.document.createElement('span');
+          seg.className = 'board-step-seg is-work';
+          bar.appendChild(seg);
+          sample.appendChild(bar);
+          btn.appendChild(sample);
+        }
+        C.decorateStepBar(sample, style);
+      }
+    } finally {
+      obs?.takeRecords?.();
+      decoratingStylePicker = false;
+    }
+  }
 
   function view() { return N._swarmInternals?.view?.() || {}; }
   function scope(v) { return String(v.activeSwarm?.swarm_id || ''); }
@@ -131,6 +180,7 @@
     }
   }
   function remove(name, item) {
+    item.styleObserver?.disconnect?.();
     item.handle.detach();
     item.host.removeEventListener('click', item.stopClick);
     handles.delete(name);
@@ -157,13 +207,24 @@
         });
         const stopClick = event => event.stopPropagation();
         host.addEventListener('click', stopClick);
-        handles.set(name, { host, handle, stopClick });
+        let styleObserver = null;
+        if (name === 'style_picker' && typeof root.MutationObserver === 'function' && typeof host.querySelectorAll === 'function') {
+          styleObserver = new root.MutationObserver(() => decorateStylePickerHost(host, styleObserver));
+          try {
+            styleObserver.observe(host, { childList: true, subtree: true });
+          } catch (_) {
+            styleObserver = null;
+          }
+        }
+        handles.set(name, { host, handle, stopClick, styleObserver });
         if (name === 'member_filter' && N._swarmInternals?.isSubTabVisible?.('subtab-members')) {
           N._swarmInternals.renderSwarmMembers?.();
         }
       } catch (error) { root.console?.warn?.('Fari control ' + name + ':', error); }
     }
     refresh();
+    const spItem = handles.get('style_picker');
+    if (spItem) decorateStylePickerHost(spItem.host, spItem.styleObserver);
     // A restored selection can precede the lazy-loaded Fari bundle.
     if (firstMount && view().selectedSwarmItem?.kind === 'task') N._swarmInternals?.renderSwarmDetailInspector?.();
   }

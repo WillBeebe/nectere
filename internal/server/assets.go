@@ -56,6 +56,7 @@ var appJSManifest = []appJSFamily{
 		name: "ui",
 		modules: []string{
 			"assets/js/03_ui.js",
+			"assets/js/03_picker.js",
 			"assets/js/03_fari_surface.js",
 			"assets/js/03_fari_application.js",
 			"assets/js/03_sound_picker.js",
@@ -128,6 +129,7 @@ var appJSChunkManifest = []appJSFamily{
 			"assets/js/01_format.js",
 			"assets/js/02_api.js",
 			"assets/js/03_ui.js",
+			"assets/js/03_picker.js",
 			"assets/js/03_ui_prefs.js",
 			"assets/js/04_graph.js",
 			"assets/js/04_graph_cathedral.js",

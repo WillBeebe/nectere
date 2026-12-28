@@ -1123,7 +1123,8 @@ func TestPanels_Opt6PanelsChromeCssPerf_JSRuntime(t *testing.T) {
 		`html:is([data-ui-paused="1"], [data-host-occluded="1"]) .g-node.state-echo .node-echo { animation: none !important; opacity: 0 !important; }`,
 		`html[data-low-power="1"]`,
 		"svg.glyph.is-spinning",
-		".plan-dialog, #swarm-details-drawer, #sw-inspector-panel { contain: layout style paint; }",
+		".plan-dialog { contain: style; }",
+		"#swarm-details-drawer, #sw-inspector-panel { contain: layout style paint; }",
 		".tab-panel { contain: style; }",
 	)
 	if strings.Contains(css, "dock-ball-bounce") {

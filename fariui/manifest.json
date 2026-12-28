@@ -15,6 +15,7 @@
     "js/01_listen.js",
     "js/02_api.js",
     "js/03_ui.js",
+    "js/03_picker.js",
     "js/03_fari_surface.js",
     "js/03_fari_application.js",
     "js/03_sound_picker.js",
@@ -76,6 +77,7 @@
       "js/01_format.js",
       "js/02_api.js",
       "js/03_ui.js",
+      "js/03_picker.js",
       "js/03_ui_prefs.js",
       "js/04_graph.js",
       "js/04_graph_cathedral.js",
@@ -142,6 +144,7 @@
     "js/02_api_policy_test.go",
     "js/03_fari_application.js",
     "js/03_fari_surface.js",
+    "js/03_picker.js",
     "js/03_sound_picker.js",
     "js/03_ui.js",
     "js/03_ui_prefs.js",
@@ -254,6 +257,7 @@
     "internal/server/styles/14_scale.fari",
     "internal/server/styles/15_decision_cards.fari",
     "internal/server/styles/16_transcript.fari",
+    "internal/server/styles/17_picker.fari",
     "internal/server/styles/plan/plan.fari"
   ],
   "shared_stylesheets": [

@@ -629,7 +629,7 @@ rule "#replay select"
   font_size = "var(--text-sm)"
 end
 
-rule ".replay-head button"
+rule ".replay-head form button"
   font_size = "22px"
 end
 

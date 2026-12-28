@@ -1364,6 +1364,7 @@
     const rowsHtml = visibleM.map(renderMemberRow).join('');
     list.innerHTML = `${spacerHtml(win, 'top')}${rowsHtml}${spacerHtml(win, 'bottom')}`;
     N.gyro?.scan?.(list);
+    N.picker?.scan?.(list);
   }
 
   function clearElDom(id) {

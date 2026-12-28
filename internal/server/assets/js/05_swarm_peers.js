@@ -379,6 +379,7 @@
         if (sendBtn) sendBtn.disabled = !curRep?.ws_key;
       }
     });
+    N.picker?.scan?.(drawer);
     return drawer;
   }
 
@@ -553,6 +554,7 @@
       const prev = toEl.value || 'all';
       toEl.innerHTML = opts.map((o) => optTag(o.value, o.label)).join('');
       toEl.value = opts.some((o) => o.value === prev) ? prev : 'all';
+      N.picker?.sync?.(toEl);
     }
     const sendBtn = qs('btn-peers-msg-send');
     if (sendBtn && (!report?.ws_key || !qs('peers-composer-form')?.dataset.sending)) sendBtn.disabled = !report?.ws_key;

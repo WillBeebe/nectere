@@ -97,7 +97,10 @@
     } catch (_) { /* Storage may be disabled. */ }
     const controls = [byID('pref-sound-style')].filter(Boolean);
     function sync() {
-      for (const control of controls) control.value = style;
+      for (const control of controls) {
+        control.value = style;
+        N.picker?.sync?.(control);
+      }
       const label = byID('tape-read-label');
       const read = byID('tape-read-text');
       if (label) label.hidden = style !== 'spoken';
