@@ -32,9 +32,31 @@ func (s *Service) ReconcileOutbox(ctx context.Context, swarmID string) (Recovery
 	return s.reconcileSwarmLocked(ctx, swarmID)
 }
 
+// DrainCandidateOutbox reconciles and drains pre-existing candidate-owned
+// outbox work under its original immutable assignment during rollback. It
+// requires CandidateDrainOnly or OwnerPathCandidate and never admits new
+// candidate work.
+func (s *Service) DrainCandidateOutbox(ctx context.Context, swarmID string) (RecoverySummary, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.checkOpen(); err != nil {
+		return RecoverySummary{}, err
+	}
+	if !s.ownership.CandidateDrainOnly && s.ownership.OwnerPath != OwnerPathCandidate {
+		return RecoverySummary{}, fmt.Errorf("%w: candidate drain requires CandidateDrainOnly or candidate owner", ErrOwnershipConflict)
+	}
+	if strings.TrimSpace(swarmID) == "" {
+		return RecoverySummary{}, fmt.Errorf("%w: swarm_id is required", ErrInvalidConfig)
+	}
+	unlock := s.lockSwarm(swarmID)
+	defer unlock()
+	return s.reconcileSwarmForOwnerLocked(ctx, swarmID, OwnerPathCandidate)
+}
+
 // RecoverAll reconciles every swarm that has incomplete (pending or in-flight
-// dispatched) outbox actions in SQLite WAL storage, acquiring each swarm's
-// serialized writer lock one swarm at a time.
+// dispatched) outbox actions in SQLite WAL storage for this service's owner
+// path, acquiring each swarm's serialized writer lock one swarm at a time.
 func (s *Service) RecoverAll(ctx context.Context) (RecoverySummary, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -43,7 +65,7 @@ func (s *Service) RecoverAll(ctx context.Context) (RecoverySummary, error) {
 		return RecoverySummary{}, err
 	}
 
-	incomplete, err := s.outbox.LoadIncompleteDecisions(ctx, "")
+	incomplete, err := s.outbox.LoadIncompleteDecisionsForOwner(ctx, "", s.ownership.OwnerPath)
 	if err != nil {
 		return RecoverySummary{}, err
 	}
@@ -83,6 +105,45 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 	rows, err := s.outbox.LoadOutboxActions(ctx, dec.DecisionID)
 	if err != nil {
 		return TurnCycleResult{}, err
+	}
+
+	// N03: Verify durable ownership assignment before any dispatch/reconciliation.
+	decAssign, hasAssign, err := s.outbox.LookupExecutionAssignment(ctx, dec.SwarmID, dec.TriggerSource, dec.TriggerEventID)
+	if err != nil {
+		return TurnCycleResult{}, err
+	}
+	isCandidateDec := dec.Status == DecisionCandidateCommitted || dec.Status == DecisionCandidateStalePendingRebase ||
+		(hasAssign && decAssign.OwnerPath == OwnerPathCandidate)
+	if !isCandidateDec {
+		for _, r := range rows {
+			if r.Status == OutboxCandidatePending || r.Status == OutboxCandidateSending {
+				isCandidateDec = true
+				break
+			}
+		}
+	}
+	if isCandidateDec {
+		if !hasAssign {
+			return TurnCycleResult{}, fmt.Errorf("%w: candidate decision %s missing execution assignment", ErrMalformedCandidateState, dec.DecisionID)
+		}
+		if err := decAssign.Validate(); err != nil {
+			return TurnCycleResult{}, err
+		}
+		if decAssign.OwnerPath != OwnerPathCandidate {
+			return TurnCycleResult{}, fmt.Errorf("%w: candidate decision %s has non-candidate assignment %s", ErrMalformedCandidateState, dec.DecisionID, decAssign.OwnerPath)
+		}
+		if s.ownership.OwnerPath != OwnerPathCandidate && !s.ownership.CandidateDrainOnly {
+			return TurnCycleResult{}, fmt.Errorf("%w: legacy service cannot dispatch candidate decision %s", ErrOwnershipConflict, dec.DecisionID)
+		}
+	} else if hasAssign && decAssign.OwnerPath != s.ownership.OwnerPath {
+		return TurnCycleResult{}, fmt.Errorf("%w: decision %s owned by %s (service owner %s)", ErrOwnershipConflict, dec.DecisionID, decAssign.OwnerPath, s.ownership.OwnerPath)
+	}
+
+	claimOwner := s.ownership.OwnerPath
+	claimEpoch := s.ownership.OwnerEpoch
+	if hasAssign {
+		claimOwner = decAssign.OwnerPath
+		claimEpoch = decAssign.OwnerEpoch
 	}
 
 	// Ensure Package H evidence.Store has the decision card before attaching
@@ -125,237 +186,31 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 			continue
 		}
 
-		// Reconcile ambiguous in-flight ("dispatched") rows via ActionID lookup
-		// BEFORE considering dispatch (Revision 5 §5:263: never retry an
-		// ambiguous spawn blindly).
-		if row.Status == OutboxDispatched {
-			reconciled, resolved, err := s.reconcileAmbiguousActionLocked(ctx, dec, row)
-			if err != nil {
-				return TurnCycleResult{
-					SwarmID:        dec.SwarmID,
-					TriggerEventID: baseTriggerEventID(dec.TriggerEventID),
-					TriggerPhase:   dec.Snapshot.TriggerPhase,
-					NonTurnTrigger: triggerEv.Phase.IsNonTurnTrigger(),
-					RebaseCount:    currentRebaseCount,
-					DecisionStatus: dec.Status,
-					Snapshot:       dec.Snapshot,
-					Batch:          dec.Batch,
-					ActionResults:  results,
-					PartialFailure: anyRejected || anyUnknown,
-					StaleDetected:  anyStale,
-				}, err
-			}
-			if resolved {
-				actionStatus[row.ActionID] = reconciled.Status
-				results = append(results, reconciled)
-				switch reconciled.Status {
-				case contract.ApplyApplied:
-					tracker.recordApplied(reconciled)
-				case contract.ApplyPending:
-					anyPending = true
-				case contract.ApplyRejected:
-					anyRejected = true
-				case contract.ApplyStale:
-					anyStale = true
-				case contract.ApplyUnknown:
-					anyUnknown = true
-				}
-				continue
-			}
-			// Lookup authoritatively confirmed the action never ran (found=false, err=nil);
-			// fall through to live precondition & authority verification before dispatch.
-		}
-
-		// Dependency check: if a prior dependency did not apply cleanly,
-		// propagate ApplyStale when the dependency was stale (preferring any
-		// direct stale precondition reason on this action) or mark ApplyRejected
-		// (waiting_dependency) when the dependency failed/unknown, while leaving
-		// independent actions free to proceed.
-		if depFailed, failedDepID, depStatus := failedDependency(row.Action.DependsOnActions, actionStatus); depFailed {
-			if depStatus == contract.ApplyPending {
-				// Prior dependency was accepted asynchronously and is still in
-				// flight; leave this dependent row pending until dependency settles.
+		// Acquire enforceable cross-connection / cross-process exclusive
+		// dispatch lease for the entire reconcile -> claim -> send -> persist
+		// window (zero SQLite lock held over I/O). If another live sender
+		// already holds the lease, conservatively hold without touching the
+		// receiver, reservation, or outbox row.
+		actionLease, leaseErr := s.outbox.AcquireActionDispatchLease(ctx, dec.DecisionID, row.ActionID)
+		if leaseErr != nil {
+			if errors.Is(leaseErr, ErrSenderActive) {
 				anyPending = true
 				continue
 			}
-			var res contract.ActionResult
-			if depStatus == contract.ApplyStale {
-				staleReason := contract.ReasonStaleWorkforceRev
-				if liveRevs, rErr := s.state.ReadLiveRevisions(ctx, dec.SwarmID); rErr == nil {
-					if preErr := contract.CheckActionPreconditions(tracker.adjustPreconditions(row.Action), liveRevs); preErr != nil {
-						staleReason = reasonForPreconditionError(preErr)
-					}
-				}
-				res = contract.ActionResult{
-					DecisionID: dec.DecisionID,
-					ActionID:   row.ActionID,
-					Status:     contract.ApplyStale,
-					Reason:     staleReason,
-					ReceiptRef: "dep-stale:" + failedDepID,
-					RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
-				}
-				anyStale = true
-			} else {
-				res = contract.ActionResult{
-					DecisionID: dec.DecisionID,
-					ActionID:   row.ActionID,
-					Status:     contract.ApplyRejected,
-					Reason:     contract.ReasonWaitingDependency,
-					ReceiptRef: "dep-failed:" + failedDepID,
-					RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
-				}
-				anyRejected = true
-			}
-			if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
-				return TurnCycleResult{}, err
-			}
-			actionStatus[row.ActionID] = res.Status
-			results = append(results, res)
-			continue
+			return TurnCycleResult{}, leaseErr
 		}
 
-		// Live revision check against authoritative StateProvider right before
-		// dispatching this action.
-		liveRevs, err := s.state.ReadLiveRevisions(ctx, dec.SwarmID)
-		if err != nil {
-			if errors.Is(err, ErrSwarmInactive) {
-				now := s.nowUTC(dec.Snapshot.ObservedAt)
-				for _, rem := range rows {
-					if rem.Status.IsTerminal() {
-						continue
-					}
-					if _, done := actionStatus[rem.ActionID]; done {
-						continue
-					}
-					res := contract.ActionResult{
-						DecisionID: dec.DecisionID,
-						ActionID:   rem.ActionID,
-						Status:     contract.ApplyStale,
-						Reason:     contract.ReasonStalePlanHead,
-						ReceiptRef: "swarm-inactive",
-						RecordedAt: now,
-					}
-					if pErr := s.persistAndRecordActionResultLocked(ctx, dec, rem.Action, res); pErr != nil {
-						return TurnCycleResult{}, pErr
-					}
-					actionStatus[rem.ActionID] = res.Status
-					results = append(results, res)
-				}
-				if uErr := s.outbox.UpdateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, now); uErr != nil {
-					return TurnCycleResult{}, uErr
-				}
-				return TurnCycleResult{
-					SwarmID:        dec.SwarmID,
-					TriggerEventID: triggerEv.EventID,
-					TriggerPhase:   triggerEv.Phase,
-					NonTurnTrigger: triggerEv.Phase.IsNonTurnTrigger(),
-					RebaseCount:    currentRebaseCount,
-					DecisionStatus: DecisionStaleExhausted,
-					Snapshot:       dec.Snapshot,
-					Batch:          dec.Batch,
-					ActionResults:  results,
-					StaleDetected:  true,
-				}, nil
-			}
-			return TurnCycleResult{}, err
+		stepDone, stepCycleRes, stepErr := s.dispatchLeasedActionStepLocked(
+			ctx, dec, triggerEv, currentRebaseCount, rows, row,
+			claimOwner, claimEpoch, actionLease,
+			tracker, actionStatus, &results,
+			&anyStale, &anyRejected, &anyUnknown, &anyPending,
+		)
+		if stepErr != nil {
+			return stepCycleRes, stepErr
 		}
-
-		// Authority check via frozen contract.CheckActionAuthority (+ optional hook).
-		if authErr := s.authorizeActionLocked(ctx, dec.SwarmID, dec.Snapshot, row.Action, liveRevs); authErr != nil {
-			res := contract.ActionResult{
-				DecisionID: dec.DecisionID,
-				ActionID:   row.ActionID,
-				Status:     contract.ApplyRejected,
-				Reason:     contract.ReasonAuthorityExceeded,
-				RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
-			}
-			if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
-				return TurnCycleResult{}, err
-			}
-			actionStatus[row.ActionID] = res.Status
-			results = append(results, res)
-			anyRejected = true
-			continue
-		}
-
-		adjusted := tracker.adjustPreconditions(row.Action)
-		if preErr := contract.CheckActionPreconditions(adjusted, liveRevs); preErr != nil {
-			res := contract.ActionResult{
-				DecisionID: dec.DecisionID,
-				ActionID:   row.ActionID,
-				Status:     contract.ApplyStale,
-				Reason:     reasonForPreconditionError(preErr),
-				RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
-			}
-			if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
-				return TurnCycleResult{}, err
-			}
-			actionStatus[row.ActionID] = res.Status
-			results = append(results, res)
-			anyStale = true
-			continue
-		}
-
-		if s.faults != nil && s.faults.BeforeActionDispatch != nil {
-			if err := s.faults.BeforeActionDispatch(ctx, dec.DecisionID, row.Action); err != nil {
-				return TurnCycleResult{}, fmt.Errorf("%w: %v", ErrInterruptedInFlight, err)
-			}
-		}
-
-		// Durably mark "dispatched" BEFORE invoking Actuator.ExecuteAction so any
-		// crash or lost reply is unambiguously detected on restart.
-		if _, err := s.outbox.MarkActionDispatched(ctx, dec.DecisionID, row.ActionID, s.nowUTC(dec.Snapshot.ObservedAt)); err != nil {
-			return TurnCycleResult{}, err
-		}
-
-		if s.faults != nil && s.faults.AfterMarkDispatched != nil {
-			if err := s.faults.AfterMarkDispatched(ctx, dec.DecisionID, row.Action); err != nil {
-				return TurnCycleResult{}, fmt.Errorf("%w: %v", ErrInterruptedInFlight, err)
-			}
-		}
-
-		execRes, execErr := s.actuator.ExecuteAction(ctx, dec.SwarmID, dec.DecisionID, row.Action)
-		if execErr != nil {
-			// Transport/runtime error: reconcile by ActionID once before deciding;
-			// if still unknown, record ApplyUnknown rather than blindly retrying.
-			if lookedUp, ok, lErr := s.actuator.LookupActionResult(ctx, dec.SwarmID, dec.DecisionID, row.ActionID); lErr == nil && ok {
-				execRes = normalizeActionResult(dec.DecisionID, row.ActionID, lookedUp, s.nowUTC(dec.Snapshot.ObservedAt))
-			} else {
-				execRes = contract.ActionResult{
-					DecisionID: dec.DecisionID,
-					ActionID:   row.ActionID,
-					Status:     contract.ApplyUnknown,
-					Reason:     contract.ReasonUnknownResult,
-					RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
-				}
-			}
-		} else {
-			execRes = normalizeActionResult(dec.DecisionID, row.ActionID, execRes, s.nowUTC(dec.Snapshot.ObservedAt))
-		}
-
-		if s.faults != nil && s.faults.AfterActuatorBeforePersist != nil {
-			if err := s.faults.AfterActuatorBeforePersist(ctx, execRes); err != nil {
-				return TurnCycleResult{}, fmt.Errorf("%w: %v", ErrInterruptedInFlight, err)
-			}
-		}
-
-		if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, execRes); err != nil {
-			return TurnCycleResult{}, err
-		}
-
-		actionStatus[row.ActionID] = execRes.Status
-		results = append(results, execRes)
-		switch execRes.Status {
-		case contract.ApplyApplied:
-			tracker.recordApplied(execRes)
-		case contract.ApplyPending:
-			anyPending = true
-		case contract.ApplyRejected:
-			anyRejected = true
-		case contract.ApplyStale:
-			anyStale = true
-		case contract.ApplyUnknown:
-			anyUnknown = true
+		if stepDone {
+			return stepCycleRes, nil
 		}
 	}
 
@@ -363,12 +218,20 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 	finalStatus := DecisionSettled
 	if anyStale {
 		if willRebase {
-			finalStatus = DecisionStalePendingRebase
+			if isCandidateDec {
+				finalStatus = DecisionCandidateStalePendingRebase
+			} else {
+				finalStatus = DecisionStalePendingRebase
+			}
 		} else {
 			finalStatus = DecisionStaleExhausted
 		}
 	} else if anyPending {
-		finalStatus = DecisionCommitted
+		if isCandidateDec {
+			finalStatus = DecisionCandidateCommitted
+		} else {
+			finalStatus = DecisionCommitted
+		}
 	} else if anyRejected || anyUnknown {
 		finalStatus = DecisionPartialFailure
 		s.partialFailures.Add(1)
@@ -381,7 +244,12 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 	// evaluate and commit a fresh rebased decision against current live state.
 	if willRebase {
 		s.staleRebases.Add(1)
-		rebasedRes, err := s.evaluateCommitAndDispatchLocked(ctx, triggerEv, currentRebaseCount+1, dec.DecisionID, nil)
+		var rebaseParent *ExecutionAssignment
+		if hasAssign {
+			cp := decAssign
+			rebaseParent = &cp
+		}
+		rebasedRes, err := s.evaluateCommitAndDispatchLocked(ctx, triggerEv, currentRebaseCount+1, dec.DecisionID, nil, rebaseParent)
 		if err != nil {
 			if errors.Is(err, ErrSwarmInactive) {
 				_ = s.outbox.UpdateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, s.nowUTC(dec.Snapshot.ObservedAt))
@@ -423,6 +291,323 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 	return cycleRes, nil
 }
 
+func (s *Service) dispatchLeasedActionStepLocked(
+	ctx context.Context,
+	dec CommittedDecision,
+	triggerEv contract.TurnEvent,
+	currentRebaseCount int,
+	rows []OutboxActionRecord,
+	initialRow OutboxActionRecord,
+	claimOwner ExecutionOwnerPath,
+	claimEpoch uint64,
+	actionLease *ActionDispatchLease,
+	tracker *batchRevisionTracker,
+	actionStatus map[string]contract.ActionApplyStatus,
+	results *[]contract.ActionResult,
+	anyStale *bool,
+	anyRejected *bool,
+	anyUnknown *bool,
+	anyPending *bool,
+) (bool, TurnCycleResult, error) {
+	// Always release the per-action dispatch lease on step exit, including
+	// recovered panics inside hooks or actuators.
+	defer func() { _ = actionLease.Release() }()
+
+	// Re-read the row strictly AFTER acquiring the exclusive ActionDispatchLease
+	// so we observe the latest durable state left by any prior sender.
+	row, foundRow, err := s.outbox.LoadOutboxAction(ctx, dec.DecisionID, initialRow.ActionID)
+	if err != nil {
+		return false, TurnCycleResult{}, err
+	}
+	if !foundRow {
+		return false, TurnCycleResult{}, fmt.Errorf("%w: outbox action %s/%s disappeared", ErrStorageFailure, dec.DecisionID, initialRow.ActionID)
+	}
+	if row.Status.IsTerminal() {
+		if row.Result != nil {
+			actionStatus[row.ActionID] = row.Result.Status
+			*results = append(*results, *row.Result)
+			if row.Result.Status == contract.ApplyApplied {
+				tracker.recordApplied(*row.Result)
+			}
+		}
+		switch row.Status {
+		case OutboxStale:
+			*anyStale = true
+		case OutboxRejected:
+			*anyRejected = true
+		case OutboxUnknown:
+			*anyUnknown = true
+		}
+		return false, TurnCycleResult{}, nil
+	}
+
+	// Reconcile ambiguous in-flight ("dispatched" / "candidate_sending") rows
+	// via ActionID lookup BEFORE considering dispatch (Revision 5 §5:263:
+	// never retry an ambiguous spawn blindly). Because actionLease is held
+	// exclusively here, no live sender exists for (decision_id, action_id).
+	reclaimAfterAbsence := false
+	priorAttempts := row.Attempts
+	priorReservationID := ""
+	var absenceProof ReceiverAbsenceProof
+	if row.Status == OutboxDispatched || row.Status == OutboxCandidateSending {
+		if m, hasM, mErr := s.outbox.LoadActionOperationMapping(ctx, dec.DecisionID, row.ActionID); mErr != nil {
+			return false, TurnCycleResult{}, mErr
+		} else if hasM {
+			priorReservationID = m.ReservationID
+		}
+		reconciled, proof, resolved, err := s.reconcileAmbiguousActionWithProofLocked(ctx, dec, row, priorAttempts, priorReservationID, actionLease)
+		if err != nil {
+			return false, TurnCycleResult{
+				SwarmID:        dec.SwarmID,
+				TriggerEventID: baseTriggerEventID(dec.TriggerEventID),
+				TriggerPhase:   dec.Snapshot.TriggerPhase,
+				NonTurnTrigger: triggerEv.Phase.IsNonTurnTrigger(),
+				RebaseCount:    currentRebaseCount,
+				DecisionStatus: dec.Status,
+				Snapshot:       dec.Snapshot,
+				Batch:          dec.Batch,
+				ActionResults:  *results,
+				PartialFailure: *anyRejected || *anyUnknown,
+				StaleDetected:  *anyStale,
+			}, err
+		}
+		if resolved {
+			actionStatus[row.ActionID] = reconciled.Status
+			*results = append(*results, reconciled)
+			switch reconciled.Status {
+			case contract.ApplyApplied:
+				tracker.recordApplied(reconciled)
+			case contract.ApplyPending:
+				*anyPending = true
+			case contract.ApplyRejected:
+				*anyRejected = true
+			case contract.ApplyStale:
+				*anyStale = true
+			case contract.ApplyUnknown:
+				*anyUnknown = true
+			}
+			return false, TurnCycleResult{}, nil
+		}
+		reclaimAfterAbsence = true
+		absenceProof = proof
+	}
+
+	// Dependency check.
+	if depFailed, failedDepID, depStatus := failedDependency(row.Action.DependsOnActions, actionStatus); depFailed {
+		if depStatus == contract.ApplyPending {
+			*anyPending = true
+			return false, TurnCycleResult{}, nil
+		}
+		var res contract.ActionResult
+		if depStatus == contract.ApplyStale {
+			staleReason := contract.ReasonStaleWorkforceRev
+			if liveRevs, rErr := s.state.ReadLiveRevisions(ctx, dec.SwarmID); rErr == nil {
+				if preErr := contract.CheckActionPreconditions(tracker.adjustPreconditions(row.Action), liveRevs); preErr != nil {
+					staleReason = reasonForPreconditionError(preErr)
+				}
+			}
+			res = contract.ActionResult{
+				DecisionID: dec.DecisionID,
+				ActionID:   row.ActionID,
+				Status:     contract.ApplyStale,
+				Reason:     staleReason,
+				ReceiptRef: "dep-stale:" + failedDepID,
+				RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
+			}
+			*anyStale = true
+		} else {
+			res = contract.ActionResult{
+				DecisionID: dec.DecisionID,
+				ActionID:   row.ActionID,
+				Status:     contract.ApplyRejected,
+				Reason:     contract.ReasonWaitingDependency,
+				ReceiptRef: "dep-failed:" + failedDepID,
+				RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
+			}
+			*anyRejected = true
+		}
+		if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
+			return false, TurnCycleResult{}, err
+		}
+		actionStatus[row.ActionID] = res.Status
+		*results = append(*results, res)
+		return false, TurnCycleResult{}, nil
+	}
+
+	// Live revision check right before dispatching.
+	liveRevs, err := s.state.ReadLiveRevisions(ctx, dec.SwarmID)
+	if err != nil {
+		if errors.Is(err, ErrSwarmInactive) {
+			now := s.nowUTC(dec.Snapshot.ObservedAt)
+			for _, rem := range rows {
+				if rem.Status.IsTerminal() {
+					continue
+				}
+				if _, done := actionStatus[rem.ActionID]; done {
+					continue
+				}
+				res := contract.ActionResult{
+					DecisionID: dec.DecisionID,
+					ActionID:   rem.ActionID,
+					Status:     contract.ApplyStale,
+					Reason:     contract.ReasonStalePlanHead,
+					ReceiptRef: "swarm-inactive",
+					RecordedAt: now,
+				}
+				if pErr := s.persistAndRecordActionResultLocked(ctx, dec, rem.Action, res); pErr != nil {
+					return false, TurnCycleResult{}, pErr
+				}
+				actionStatus[rem.ActionID] = res.Status
+				*results = append(*results, res)
+			}
+			if uErr := s.outbox.UpdateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, now); uErr != nil {
+				return false, TurnCycleResult{}, uErr
+			}
+			return true, TurnCycleResult{
+				SwarmID:        dec.SwarmID,
+				TriggerEventID: triggerEv.EventID,
+				TriggerPhase:   triggerEv.Phase,
+				NonTurnTrigger: triggerEv.Phase.IsNonTurnTrigger(),
+				RebaseCount:    currentRebaseCount,
+				DecisionStatus: DecisionStaleExhausted,
+				Snapshot:       dec.Snapshot,
+				Batch:          dec.Batch,
+				ActionResults:  *results,
+				StaleDetected:  true,
+			}, nil
+		}
+		return false, TurnCycleResult{}, err
+	}
+
+	// Authority check.
+	if authErr := s.authorizeActionLocked(ctx, dec.SwarmID, dec.Snapshot, row.Action, liveRevs); authErr != nil {
+		res := contract.ActionResult{
+			DecisionID: dec.DecisionID,
+			ActionID:   row.ActionID,
+			Status:     contract.ApplyRejected,
+			Reason:     contract.ReasonAuthorityExceeded,
+			RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
+		}
+		if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
+			return false, TurnCycleResult{}, err
+		}
+		actionStatus[row.ActionID] = res.Status
+		*results = append(*results, res)
+		*anyRejected = true
+		return false, TurnCycleResult{}, nil
+	}
+
+	adjusted := tracker.adjustPreconditions(row.Action)
+	if preErr := contract.CheckActionPreconditions(adjusted, liveRevs); preErr != nil {
+		res := contract.ActionResult{
+			DecisionID: dec.DecisionID,
+			ActionID:   row.ActionID,
+			Status:     contract.ApplyStale,
+			Reason:     reasonForPreconditionError(preErr),
+			RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
+		}
+		if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
+			return false, TurnCycleResult{}, err
+		}
+		actionStatus[row.ActionID] = res.Status
+		*results = append(*results, res)
+		*anyStale = true
+		return false, TurnCycleResult{}, nil
+	}
+
+	if s.faults != nil && s.faults.BeforeActionDispatch != nil {
+		if err := s.faults.BeforeActionDispatch(ctx, dec.DecisionID, row.Action); err != nil {
+			return false, TurnCycleResult{}, fmt.Errorf("%w: %v", ErrInterruptedInFlight, err)
+		}
+	}
+
+	// Durably claim and mark sending/dispatched under the held ActionDispatchLease.
+	claimNow := s.nowUTC(dec.Snapshot.ObservedAt)
+	expectedDigest, err := ComputeActionBindingDigest(dec.SwarmID, dec.DecisionID, row.Action)
+	if err != nil {
+		return false, TurnCycleResult{}, err
+	}
+	var claimReceipt ActionClaimReceipt
+	if reclaimAfterAbsence {
+		claimReceipt, err = s.outbox.ReclaimActionAfterProvenAbsence(ctx, ActionReclaimRequest{
+			DecisionID:            dec.DecisionID,
+			ActionID:              row.ActionID,
+			OwnerPath:             claimOwner,
+			OwnerEpoch:            claimEpoch,
+			ClaimantID:            s.ownership.ClaimantID,
+			ExpectedBindingDigest: expectedDigest,
+			PriorReservationID:    priorReservationID,
+			PriorAttempts:         priorAttempts,
+			Lease:                 actionLease,
+			AbsenceProof:          absenceProof,
+			NowUTC:                claimNow,
+		})
+	} else {
+		claimReceipt, err = s.outbox.ClaimActionForDispatch(ctx, ActionClaimRequest{
+			DecisionID:            dec.DecisionID,
+			ActionID:              row.ActionID,
+			OwnerPath:             claimOwner,
+			OwnerEpoch:            claimEpoch,
+			ClaimantID:            s.ownership.ClaimantID,
+			ExpectedBindingDigest: expectedDigest,
+			Lease:                 actionLease,
+			NowUTC:                claimNow,
+		})
+	}
+	if err != nil {
+		return false, TurnCycleResult{}, err
+	}
+
+	if s.faults != nil && s.faults.AfterMarkDispatched != nil {
+		if err := s.faults.AfterMarkDispatched(ctx, dec.DecisionID, row.Action); err != nil {
+			return false, TurnCycleResult{}, fmt.Errorf("%w: %v", ErrInterruptedInFlight, err)
+		}
+	}
+
+	execRes, execErr := s.actuator.ExecuteAction(ctx, dec.SwarmID, dec.DecisionID, row.Action)
+	if execErr != nil {
+		if lookedUp, ok, lErr := s.actuator.LookupActionResult(ctx, dec.SwarmID, dec.DecisionID, row.ActionID); lErr == nil && ok {
+			execRes = normalizeActionResult(dec.DecisionID, row.ActionID, lookedUp, s.nowUTC(dec.Snapshot.ObservedAt))
+		} else {
+			execRes = contract.ActionResult{
+				DecisionID: dec.DecisionID,
+				ActionID:   row.ActionID,
+				Status:     contract.ApplyUnknown,
+				Reason:     contract.ReasonUnknownResult,
+				RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
+			}
+		}
+	} else {
+		execRes = normalizeActionResult(dec.DecisionID, row.ActionID, execRes, s.nowUTC(dec.Snapshot.ObservedAt))
+	}
+
+	if s.faults != nil && s.faults.AfterActuatorBeforePersist != nil {
+		if err := s.faults.AfterActuatorBeforePersist(ctx, execRes); err != nil {
+			return false, TurnCycleResult{}, fmt.Errorf("%w: %v", ErrInterruptedInFlight, err)
+		}
+	}
+
+	if err := s.persistAndRecordFencedActionResultLocked(ctx, dec, row.Action, execRes, claimReceipt.Attempts, claimReceipt.ReservationID); err != nil {
+		return false, TurnCycleResult{}, err
+	}
+
+	actionStatus[row.ActionID] = execRes.Status
+	*results = append(*results, execRes)
+	switch execRes.Status {
+	case contract.ApplyApplied:
+		tracker.recordApplied(execRes)
+	case contract.ApplyPending:
+		*anyPending = true
+	case contract.ApplyRejected:
+		*anyRejected = true
+	case contract.ApplyStale:
+		*anyStale = true
+	case contract.ApplyUnknown:
+		*anyUnknown = true
+	}
+	return false, TurnCycleResult{}, nil
+}
+
 func (s *Service) reconcileAmbiguousActionLocked(
 	ctx context.Context,
 	dec CommittedDecision,
@@ -432,9 +617,34 @@ func (s *Service) reconcileAmbiguousActionLocked(
 	return s.reconcileLookupWithMaterLocked(ctx, dec, row, lookedUp, found, err)
 }
 
+func (s *Service) reconcileAmbiguousActionWithProofLocked(
+	ctx context.Context,
+	dec CommittedDecision,
+	row OutboxActionRecord,
+	priorAttempts int,
+	priorReservationID string,
+	actionLease *ActionDispatchLease,
+) (contract.ActionResult, ReceiverAbsenceProof, bool, error) {
+	proof, lookedUp, found, lookupErr := ProveReceiverAbsence(
+		ctx, s.actuator, dec.SwarmID, dec.DecisionID, row.ActionID, priorAttempts, priorReservationID, actionLease,
+	)
+	reconciled, resolved, rErr := s.reconcileLookupWithMaterLocked(ctx, dec, row, lookedUp, found, lookupErr)
+	if rErr != nil || resolved {
+		return reconciled, ReceiverAbsenceProof{}, resolved, rErr
+	}
+	if !proof.Matches(actionLease, dec.SwarmID, dec.DecisionID, row.ActionID, priorAttempts, priorReservationID) {
+		return contract.ActionResult{}, ReceiverAbsenceProof{}, false, fmt.Errorf("%w: receiver absence lookup did not yield a valid lease-bound proof", ErrClaimLost)
+	}
+	return contract.ActionResult{}, proof, false, nil
+}
+
 func (s *Service) reconcileSwarmLocked(ctx context.Context, swarmID string) (RecoverySummary, error) {
+	return s.reconcileSwarmForOwnerLocked(ctx, swarmID, s.ownership.OwnerPath)
+}
+
+func (s *Service) reconcileSwarmForOwnerLocked(ctx context.Context, swarmID string, owner ExecutionOwnerPath) (RecoverySummary, error) {
 	var summary RecoverySummary
-	incomplete, err := s.outbox.LoadIncompleteDecisions(ctx, swarmID)
+	incomplete, err := s.outbox.LoadIncompleteDecisionsForOwner(ctx, swarmID, owner)
 	if err != nil {
 		return summary, err
 	}
@@ -452,9 +662,9 @@ func (s *Service) reconcileSwarmLocked(ctx context.Context, swarmID string) (Rec
 		wasDispatched := make(map[string]bool, len(beforeRows))
 		wasPending := make(map[string]bool, len(beforeRows))
 		for _, r := range beforeRows {
-			if r.Status == OutboxDispatched {
+			if r.Status == OutboxDispatched || r.Status == OutboxCandidateSending {
 				wasDispatched[r.ActionID] = true
-			} else if r.Status == OutboxPending {
+			} else if r.Status == OutboxPending || r.Status == OutboxCandidatePending {
 				wasPending[r.ActionID] = true
 			}
 		}
@@ -517,6 +727,16 @@ func (s *Service) reconcileSwarmLocked(ctx context.Context, swarmID string) (Rec
 
 func (s *Service) persistAndRecordActionResultLocked(ctx context.Context, dec CommittedDecision, action contract.Action, res contract.ActionResult) error {
 	if err := s.outbox.RecordActionOutcome(ctx, res, s.nowUTC(res.RecordedAt)); err != nil {
+		return err
+	}
+	_ = s.index.ReconcileActionResult(dec.SwarmID, res)
+	s.recordWakeOutcomeInIndex(dec, action, res)
+	_ = s.evidence.RecordActionResult(ctx, res)
+	return nil
+}
+
+func (s *Service) persistAndRecordFencedActionResultLocked(ctx context.Context, dec CommittedDecision, action contract.Action, res contract.ActionResult, expectedAttempts int, expectedReservationID string) error {
+	if err := s.outbox.RecordActionOutcomeFenced(ctx, res, expectedAttempts, expectedReservationID, s.nowUTC(res.RecordedAt)); err != nil {
 		return err
 	}
 	_ = s.index.ReconcileActionResult(dec.SwarmID, res)

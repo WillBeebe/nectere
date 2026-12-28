@@ -107,10 +107,12 @@ CREATE TABLE IF NOT EXISTS pool_watch_cursors (
 // turn observations, atomic decision+outbox commits, idempotent action state
 // transitions, and pool watch cursors.
 type OutboxStore struct {
-	mu     sync.Mutex
-	db     *sql.DB
-	dbPath string
-	closed bool
+	mu               sync.Mutex
+	db               *sql.DB
+	dbPath           string
+	lockBasePath     string
+	osLeaseSupported bool
+	closed           bool
 }
 
 // sqliteCodedError narrows driver-specific SQLite error classification without
@@ -217,6 +219,10 @@ func verifyOutboxConnectionPragmas(ctx context.Context, db *sql.DB) error {
 // using the registered database/sql SQLite driver (registered in cmd/dag-runner
 // and *_test.go so CLI binaries stay free of modernc.org/sqlite).
 func OpenOutboxStore(ctx context.Context, dbPath string) (*OutboxStore, error) {
+	return openOutboxStoreInternal(ctx, dbPath, nil)
+}
+
+func openOutboxStoreInternal(ctx context.Context, dbPath string, beforeMigrationCommit func(*sql.Tx) error) (*OutboxStore, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -239,7 +245,12 @@ func OpenOutboxStore(ctx context.Context, dbPath string) (*OutboxStore, error) {
 		return nil, fmt.Errorf("%w: no registered SQLite database/sql driver (available: %v)", ErrStorageFailure, sql.Drivers())
 	}
 
-	slashPath := filepath.ToSlash(absPath)
+	preOpenPath, err := resolvePreOpenDBPath(absPath)
+	if err != nil {
+		return nil, err
+	}
+
+	slashPath := filepath.ToSlash(preOpenPath)
 	if !strings.HasPrefix(slashPath, "/") {
 		slashPath = "/" + slashPath
 	}
@@ -249,7 +260,7 @@ func OpenOutboxStore(ctx context.Context, dbPath string) (*OutboxStore, error) {
 		RawQuery: outboxPerConnQuery,
 	}).String()
 	if driverName != "sqlite" {
-		openDSN = absPath
+		openDSN = preOpenPath
 	}
 
 	db, err := sql.Open(driverName, openDSN)
@@ -263,6 +274,11 @@ func OpenOutboxStore(ctx context.Context, dbPath string) (*OutboxStore, error) {
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, wrapStorageErr("ping sqlite", err)
+	}
+	canonicalPath, err := canonicalizeDBIdentity(preOpenPath)
+	if err != nil {
+		_ = db.Close()
+		return nil, err
 	}
 	if driverName != "sqlite" {
 		for _, pragma := range []string{
@@ -285,9 +301,15 @@ func OpenOutboxStore(ctx context.Context, dbPath string) (*OutboxStore, error) {
 		_ = db.Close()
 		return nil, wrapStorageErr("init schema", err)
 	}
+	if err := applyOwnershipMigration(ctx, db, time.Now().UTC(), beforeMigrationCommit); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return &OutboxStore{
-		db:     db,
-		dbPath: absPath,
+		db:               db,
+		dbPath:           absPath,
+		lockBasePath:     canonicalPath,
+		osLeaseSupported: nativeOSLeaseSupported,
 	}, nil
 }
 
@@ -463,8 +485,46 @@ func (s *OutboxStore) CommitDecisionAndOutbox(
 	rebasedFromID string,
 	nowUTC time.Time,
 ) (CommittedDecision, bool, error) {
+	return s.CommitDecisionAndOutboxWithAssignment(
+		ctx,
+		triggerSource,
+		triggerEventID,
+		snap,
+		batch,
+		orderedActions,
+		rebaseCount,
+		rebasedFromID,
+		nil,
+		nowUTC,
+	)
+}
+
+// CommitDecisionAndOutboxWithAssignment atomically verifies or records the
+// execution assignment, re-checks duplicates, inserts the decision, outbox
+// rows, linked action_operation_mappings, and updates swarm_cursors in one
+// SQLite WAL transaction.
+func (s *OutboxStore) CommitDecisionAndOutboxWithAssignment(
+	ctx context.Context,
+	triggerSource contract.EventSource,
+	triggerEventID string,
+	snap contract.DecisionSnapshot,
+	batch contract.DecisionBatch,
+	orderedActions []contract.Action,
+	rebaseCount int,
+	rebasedFromID string,
+	assignment *ExecutionAssignment,
+	nowUTC time.Time,
+) (CommittedDecision, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if assignment != nil {
+		if err := assignment.Validate(); err != nil {
+			return CommittedDecision{}, false, err
+		}
+		if assignment.SwarmID != snap.SwarmID || assignment.TriggerSource != triggerSource || assignment.TriggerEventID != triggerEventID {
+			return CommittedDecision{}, false, fmt.Errorf("%w: assignment tuple does not match commit trigger", ErrAssignmentConflict)
+		}
 	}
 	snapJSON, err := json.Marshal(snap)
 	if err != nil {
@@ -486,9 +546,17 @@ func (s *OutboxStore) CommitDecisionAndOutbox(
 		actionJSONs[i] = string(raw)
 	}
 
+	isCandidate := assignment != nil && assignment.OwnerPath == OwnerPathCandidate
 	initialStatus := DecisionCommitted
+	if isCandidate {
+		initialStatus = DecisionCandidateCommitted
+	}
 	if len(orderedActions) == 0 {
 		initialStatus = DecisionSettled
+	}
+	initialOutboxStatus := OutboxPending
+	if isCandidate {
+		initialOutboxStatus = OutboxCandidatePending
 	}
 	ts := nowUTC.UTC().UnixNano()
 
@@ -496,6 +564,9 @@ func (s *OutboxStore) CommitDecisionAndOutbox(
 	defer s.mu.Unlock()
 	if s.closed {
 		return CommittedDecision{}, false, ErrServiceClosed
+	}
+	if isCandidate && !s.osLeaseSupported {
+		return CommittedDecision{}, false, fmt.Errorf("%w: candidate ownership commit requires native OS advisory dispatch lease support", ErrStorageFailure)
 	}
 
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -515,11 +586,48 @@ func (s *OutboxStore) CommitDecisionAndOutbox(
 		return CommittedDecision{}, false, err
 	}
 	if found {
+		if err := validateDuplicateCommitTx(ctx, tx, existing, orderedActions, assignment, s.osLeaseSupported); err != nil {
+			return CommittedDecision{}, false, err
+		}
 		if err := tx.Commit(); err != nil {
 			return CommittedDecision{}, false, wrapStorageErr("commit lookup tx", err)
 		}
 		tx = nil
 		return existing, false, nil
+	}
+
+	// Verify or insert execution assignment in the same transaction.
+	var effectiveAssign *ExecutionAssignment
+	if assignment != nil {
+		reqAssign := *assignment
+		if reqAssign.CreatedAtUTC.IsZero() {
+			reqAssign.CreatedAtUTC = nowUTC.UTC()
+		}
+		resolved, _, aErr := ensureExecutionAssignmentTx(ctx, tx, reqAssign)
+		if aErr != nil {
+			return CommittedDecision{}, false, aErr
+		}
+		effectiveAssign = &resolved
+	} else {
+		existingAssign, hasAssign, aErr := lookupExecutionAssignmentTx(ctx, tx, snap.SwarmID, triggerSource, triggerEventID)
+		if aErr != nil {
+			return CommittedDecision{}, false, aErr
+		}
+		if hasAssign {
+			if existingAssign.OwnerPath == OwnerPathCandidate {
+				return CommittedDecision{}, false, fmt.Errorf("%w: candidate-assigned trigger cannot commit without candidate assignment", ErrOwnershipConflict)
+			}
+			effectiveAssign = &existingAssign
+		}
+	}
+
+	var expectedRebaseParentStatus DecisionStatus
+	if rebasedFromID != "" {
+		var pErr error
+		expectedRebaseParentStatus, pErr = validateRebaseParentTx(ctx, tx, snap.SwarmID, triggerSource, triggerEventID, rebasedFromID, effectiveAssign)
+		if pErr != nil {
+			return CommittedDecision{}, false, pErr
+		}
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -558,19 +666,48 @@ INSERT INTO action_outbox (
 			snap.SwarmID,
 			i,
 			actionJSONs[i],
-			string(OutboxPending),
+			string(initialOutboxStatus),
 			ts,
 			ts,
 		); err != nil {
 			return CommittedDecision{}, false, wrapStorageErr("insert outbox action "+a.ActionID, err)
 		}
+
+		if effectiveAssign != nil {
+			bindingDigest, dErr := ComputeActionBindingDigest(snap.SwarmID, batchCopy.DecisionID, a)
+			if dErr != nil {
+				return CommittedDecision{}, false, dErr
+			}
+			mapping := ActionOperationMapping{
+				DecisionID:     batchCopy.DecisionID,
+				ActionID:       a.ActionID,
+				SwarmID:        snap.SwarmID,
+				MaterOpID:      DeriveMaterOperationID(snap.SwarmID, batchCopy.DecisionID, a.ActionID),
+				Slot:           DeriveActionSlot(a),
+				BindingDigest:  bindingDigest,
+				TaskGeneration: DeriveActionTaskGeneration(snap, a),
+				ConflictKey:    DeriveActionConflictKey(snap.SwarmID, a),
+				State:          MappingAdmitted,
+				OwnerPath:      effectiveAssign.OwnerPath,
+				OwnerEpoch:     effectiveAssign.OwnerEpoch,
+				CreatedAtUTC:   nowUTC.UTC(),
+				UpdatedAtUTC:   nowUTC.UTC(),
+			}
+			if err := insertActionOperationMappingTx(ctx, tx, mapping); err != nil {
+				return CommittedDecision{}, false, err
+			}
+		}
 	}
 
 	if rebasedFromID != "" {
-		if _, err := tx.ExecContext(ctx, `
-UPDATE decisions SET status = ?, updated_at_ns = ? WHERE decision_id = ?`,
-			string(DecisionStaleRebased), ts, rebasedFromID); err != nil {
+		tag, err := tx.ExecContext(ctx, `
+UPDATE decisions SET status = ?, updated_at_ns = ? WHERE decision_id = ? AND swarm_id = ? AND status = ?`,
+			string(DecisionStaleRebased), ts, rebasedFromID, snap.SwarmID, string(expectedRebaseParentStatus))
+		if err != nil {
 			return CommittedDecision{}, false, wrapStorageErr("mark parent decision rebased", err)
+		}
+		if n, _ := tag.RowsAffected(); n != 1 {
+			return CommittedDecision{}, false, fmt.Errorf("%w: rebase parent decision %s update affected %d rows", ErrAssignmentConflict, rebasedFromID, n)
 		}
 	}
 
@@ -908,7 +1045,58 @@ func (s *OutboxStore) RecordActionOutcome(ctx context.Context, res contract.Acti
 		return ErrServiceClosed
 	}
 
-	tag, err := s.db.ExecContext(ctx, `
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return wrapStorageErr("begin update outbox outcome tx", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+
+	var (
+		curStatus    string
+		curReason    string
+		curReceipt   string
+		curPending   int
+		curPlanHead  string
+		curDemandRev int64
+		curWfRev     int64
+	)
+	if err := tx.QueryRowContext(ctx, `
+SELECT status, reason, receipt_ref, pending_launch_count,
+	resulting_plan_head, resulting_demand_rev, resulting_workforce_rev
+FROM action_outbox
+WHERE decision_id = ? AND action_id = ?`,
+		res.DecisionID, res.ActionID).Scan(
+		&curStatus, &curReason, &curReceipt, &curPending,
+		&curPlanHead, &curDemandRev, &curWfRev,
+	); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return fmt.Errorf("%w: outbox action %s/%s not found", ErrStorageFailure, res.DecisionID, res.ActionID)
+		}
+		return wrapStorageErr("read outbox action status", err)
+	}
+	if OutboxActionStatus(curStatus).IsTerminal() {
+		// Preserve existing idempotent replay when the terminal outcome matches
+		// exactly without mutating the DB; fail closed on any conflicting write.
+		if curStatus == string(outStatus) &&
+			curReason == string(res.Reason) &&
+			curReceipt == res.ReceiptRef &&
+			curPending == res.PendingLaunchCount &&
+			curPlanHead == res.ResultingPlanHead &&
+			curDemandRev == int64(res.ResultingDemandRev) &&
+			curWfRev == int64(res.ResultingWorkforceRev) {
+			return nil
+		}
+		return fmt.Errorf("%w: action %s/%s already terminal (%s)", ErrStaleOutcomeWrite, res.DecisionID, res.ActionID, curStatus)
+	}
+	if res.Status == contract.ApplyPending && (curStatus == string(OutboxCandidatePending) || curStatus == string(OutboxCandidateSending)) {
+		outStatus = OutboxCandidateSending
+	}
+
+	tag, err := tx.ExecContext(ctx, `
 UPDATE action_outbox
 SET status = ?, reason = ?, receipt_ref = ?, pending_launch_count = ?,
 	resulting_plan_head = ?, resulting_demand_rev = ?, resulting_workforce_rev = ?,
@@ -933,6 +1121,20 @@ WHERE decision_id = ? AND action_id = ?`,
 	if rows == 0 {
 		return fmt.Errorf("%w: outbox action %s/%s not found", ErrStorageFailure, res.DecisionID, res.ActionID)
 	}
+
+	// Synchronize linked accounting state in action_operation_mappings when present.
+	if _, err := tx.ExecContext(ctx, `
+UPDATE action_operation_mappings
+SET state = ?, updated_at_ns = ?
+WHERE decision_id = ? AND action_id = ?`,
+		string(mapApplyStatusToMappingState(res.Status)), ts, res.DecisionID, res.ActionID); err != nil {
+		return wrapStorageErr("update action operation mapping state", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		return wrapStorageErr("commit outbox outcome tx", err)
+	}
+	tx = nil
 	return nil
 }
 

@@ -75,6 +75,7 @@ type Service struct {
 	evidence          *evidence.Store
 	disableCoalescing bool
 	shadow            *WholeTurnShadowRunner
+	ownership         OwnershipConfig
 
 	// One serialized writer per swarm; distinct swarms run concurrently.
 	writersMu sync.Mutex
@@ -272,6 +273,13 @@ func OpenService(ctx context.Context, cfg Config) (*Service, error) {
 		ProfileResolver: svc.profileForStream,
 	})
 
+	ownCfg, err := resolveOwnershipConfig(cfg.Ownership, svc.evaluator.PolicyVersion())
+	if err != nil {
+		_ = outbox.Close()
+		return nil, err
+	}
+	svc.ownership = ownCfg
+
 	if err := svc.rehydrateFromOutbox(ctx); err != nil {
 		_ = outbox.Close()
 		return nil, err
@@ -410,11 +418,18 @@ func (s *Service) ObserveTurnWithResult(ctx context.Context, ev contract.TurnEve
 		return TurnCycleResult{}, err
 	}
 
+	// Step 0 (N03): Enforce immutable execution assignment for the exact
+	// trigger tuple (swarm_id, source, event_id) before acknowledging new work.
+	assignment, err := s.resolveTriggerAssignmentLocked(ctx, ev, "")
+	if err != nil {
+		return TurnCycleResult{}, err
+	}
+
 	// Step 1: Check durable idempotency table FIRST for (swarm, source, event_id).
 	if existing, found, err := s.outbox.LookupDecisionByTrigger(ctx, ev.SwarmID, ev.Source, ev.EventID); err != nil {
 		return TurnCycleResult{}, err
 	} else if found {
-		return s.handleExistingTriggerLocked(ctx, ev, existing)
+		return s.handleExistingTriggerLocked(ctx, ev, existing, assignment)
 	}
 
 	// Step 2: Read live trusted state and refresh per-swarm eval extras (including
@@ -455,7 +470,7 @@ func (s *Service) ObserveTurnWithResult(ctx context.Context, ev contract.TurnEve
 
 	// Step 4: Evaluate all 8 dimensions, commit atomically to SQLite WAL outbox,
 	// and execute ordered actions with bounded stale-decision rebase.
-	res, err := s.evaluateCommitAndDispatchLocked(ctx, committedEv, 0, "", &initialLiveState)
+	res, err := s.evaluateCommitAndDispatchLocked(ctx, committedEv, 0, "", &initialLiveState, &assignment)
 	if err != nil {
 		return res, err
 	}
@@ -467,7 +482,31 @@ func (s *Service) ObserveTurnWithResult(ctx context.Context, ev contract.TurnEve
 	return res, nil
 }
 
-func (s *Service) handleExistingTriggerLocked(ctx context.Context, ev contract.TurnEvent, existing CommittedDecision) (TurnCycleResult, error) {
+func (s *Service) resolveTriggerAssignmentLocked(ctx context.Context, ev contract.TurnEvent, logicalParentID string) (ExecutionAssignment, error) {
+	if s.ownership.OwnerPath == OwnerPathCandidate && !slices.Contains(s.ownership.AllowedCandidateScopes, ev.SwarmID) {
+		return ExecutionAssignment{}, fmt.Errorf("%w: swarm %s is not in AllowedCandidateScopes", ErrOwnershipConflict, ev.SwarmID)
+	}
+	reqDigest, err := ComputeTriggerRequestDigest(ev)
+	if err != nil {
+		return ExecutionAssignment{}, err
+	}
+	req := ExecutionAssignment{
+		SwarmID:              ev.SwarmID,
+		TriggerSource:        ev.Source,
+		TriggerEventID:       ev.EventID,
+		RequestDigest:        reqDigest,
+		GraphPin:             s.ownership.GraphPin,
+		ProfilePin:           s.ownership.ProfilePin,
+		OwnerPath:            s.ownership.OwnerPath,
+		OwnerEpoch:           s.ownership.OwnerEpoch,
+		LogicalParentEventID: logicalParentID,
+		CreatedAtUTC:         s.nowUTC(ev.ObservedAt),
+	}
+	assigned, _, err := s.outbox.EnsureExecutionAssignment(ctx, req)
+	return assigned, err
+}
+
+func (s *Service) handleExistingTriggerLocked(ctx context.Context, ev contract.TurnEvent, existing CommittedDecision, assignment ExecutionAssignment) (TurnCycleResult, error) {
 	latest := existing
 	// Scan all possible rebase suffixes 1..maxRebases without stopping on a gap:
 	// pre-commit rebases keep the base trigger ID while advancing rebase_count,
@@ -506,9 +545,9 @@ func (s *Service) handleExistingTriggerLocked(ctx context.Context, ev contract.T
 	// If a crash occurred right after marking a stale decision pending rebase
 	// before its rebased decision could commit, finish that rebase while
 	// strictly enforcing total RebaseCount < maxRebases.
-	if !hasIncomplete && latest.Status == DecisionStalePendingRebase && latest.RebaseCount < s.maxRebases {
+	if !hasIncomplete && (latest.Status == DecisionStalePendingRebase || latest.Status == DecisionCandidateStalePendingRebase) && latest.RebaseCount < s.maxRebases {
 		s.outboxRecoveries.Add(1)
-		rebased, err := s.evaluateCommitAndDispatchLocked(ctx, ev, latest.RebaseCount+1, latest.DecisionID, nil)
+		rebased, err := s.evaluateCommitAndDispatchLocked(ctx, ev, latest.RebaseCount+1, latest.DecisionID, nil, &assignment)
 		if err != nil {
 			return rebased, err
 		}
@@ -539,6 +578,7 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 	rebaseIdx int,
 	rebasedFromID string,
 	preReadLive *LiveSwarmState,
+	parentAssign *ExecutionAssignment,
 ) (TurnCycleResult, error) {
 	dbTriggerID := ev.EventID
 	if rebaseIdx > 0 {
@@ -655,8 +695,19 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 
 	nowUTC := s.nowUTC(ev.ObservedAt)
 
+	var commitAssign *ExecutionAssignment
+	if parentAssign != nil {
+		ca := *parentAssign
+		ca.TriggerEventID = dbTriggerID
+		if rebaseIdx > 0 {
+			ca.LogicalParentEventID = baseTriggerEventID(ev.EventID)
+		}
+		ca.CreatedAtUTC = nowUTC
+		commitAssign = &ca
+	}
+
 	// ---- ATOMIC VISIBILITY COMMIT POINT (SQLite WAL) ----
-	committed, created, err := s.outbox.CommitDecisionAndOutbox(
+	committed, created, err := s.outbox.CommitDecisionAndOutboxWithAssignment(
 		ctx,
 		ev.Source,
 		dbTriggerID,
@@ -665,6 +716,7 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 		orderedActions,
 		rebaseIdx+preRebases,
 		rebasedFromID,
+		commitAssign,
 		nowUTC,
 	)
 	if err != nil {

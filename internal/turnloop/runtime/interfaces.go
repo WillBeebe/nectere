@@ -237,6 +237,11 @@ type Config struct {
 	// whole-turn Mater shadow evaluator. Nil or Enabled=false keeps shadow off
 	// with zero worker goroutines and unchanged hot-path behavior.
 	WholeTurnShadow *WholeTurnShadowConfig
+
+	// Ownership configures N03 durable execution ownership, fencing, and
+	// rollback drain behavior. Nil (default) keeps the legacy path authoritative
+	// with no enabled candidate writer.
+	Ownership *OwnershipConfig
 }
 
 // WholeTurnShadowConfig configures the opt-in, bounded, nonblocking, read-only
