@@ -154,6 +154,10 @@ type OwnershipConfig struct {
 	// candidate-owned triggers in isolated local drills/tests. Empty list
 	// refuses all candidate admissions (no mode silently claims an existing scope).
 	AllowedCandidateScopes []string
+
+	// LocalReview configures opt-in N04 single-independent-local-review
+	// execution. Nil or Enabled=false preserves legacy execution unchanged.
+	LocalReview *LocalReviewConfig
 }
 
 // ExecutionAssignment is the immutable durable ownership record keyed by
@@ -391,6 +395,9 @@ func applyOwnershipMigration(ctx context.Context, db *sql.DB, nowUTC time.Time, 
 	if _, err := tx.ExecContext(ctx, ownershipMigrationSQL); err != nil {
 		return wrapStorageErr("exec ownership migration DDL", err)
 	}
+	if _, err := tx.ExecContext(ctx, localReviewSchemaSQL); err != nil {
+		return wrapStorageErr("exec local review migration DDL", err)
+	}
 	var existing int
 	err = tx.QueryRowContext(ctx, `SELECT version FROM turnloop_schema_migrations WHERE version = ?`, ownershipMigrationVersion).Scan(&existing)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -543,18 +550,47 @@ WHERE swarm_id = ? AND trigger_source = ? AND trigger_event_id = ?`,
 
 	// Never silently claim a real existing legacy scope for candidate execution.
 	if req.OwnerPath == OwnerPathCandidate && req.LogicalParentEventID == "" {
-		var legacyCount int
-		if err := tx.QueryRowContext(ctx, `
+		var cutoverSeq sql.NullInt64
+		if err := tx.QueryRowContext(ctx, `SELECT cutover_decision_seq FROM turnloop_local_review_cutover WHERE id = 1`).Scan(&cutoverSeq); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return ExecutionAssignment{}, false, wrapStorageErr("query local review cutover in assignment", err)
+		}
+		if !cutoverSeq.Valid {
+			var legacyCount int
+			if err := tx.QueryRowContext(ctx, `
 SELECT COUNT(1) FROM decisions d
 LEFT JOIN execution_assignments ea
 	ON ea.swarm_id = d.swarm_id AND ea.trigger_source = d.trigger_source AND ea.trigger_event_id = d.trigger_event_id
 WHERE d.swarm_id = ? AND (ea.owner_path IS NULL OR ea.owner_path = 'legacy')`,
-			req.SwarmID).Scan(&legacyCount); err != nil {
-			return ExecutionAssignment{}, false, wrapStorageErr("check existing legacy scope", err)
-		}
-		if legacyCount > 0 {
-			return ExecutionAssignment{}, false, fmt.Errorf("%w: swarm %s already has %d legacy decisions; candidate cannot silently claim existing scope",
-				ErrOwnershipConflict, req.SwarmID, legacyCount)
+				req.SwarmID).Scan(&legacyCount); err != nil {
+				return ExecutionAssignment{}, false, wrapStorageErr("check existing legacy scope", err)
+			}
+			if legacyCount > 0 {
+				return ExecutionAssignment{}, false, fmt.Errorf("%w: swarm %s already has %d legacy decisions; candidate cannot silently claim existing scope",
+					ErrOwnershipConflict, req.SwarmID, legacyCount)
+			}
+		} else {
+			var blockedCount int
+			if err := tx.QueryRowContext(ctx, `
+SELECT COUNT(1) FROM decisions d
+LEFT JOIN execution_assignments ea
+	ON ea.swarm_id = d.swarm_id AND ea.trigger_source = d.trigger_source AND ea.trigger_event_id = d.trigger_event_id
+WHERE d.swarm_id = ?
+  AND (ea.owner_path IS NULL OR ea.owner_path = 'legacy')
+  AND (
+    d.seq_order <= ?
+    OR d.status IN ('committed', 'stale_pending_rebase')
+    OR EXISTS (
+      SELECT 1 FROM action_outbox a
+      WHERE a.decision_id = d.decision_id AND a.action_json LIKE '%"kind":"start_verification"%'
+    )
+  )`,
+				req.SwarmID, cutoverSeq.Int64).Scan(&blockedCount); err != nil {
+				return ExecutionAssignment{}, false, wrapStorageErr("check pre-cutover or conflicting legacy scope", err)
+			}
+			if blockedCount > 0 {
+				return ExecutionAssignment{}, false, fmt.Errorf("%w: swarm %s has %d pre-cutover/open/verification legacy decisions; candidate cannot claim existing legacy scope",
+					ErrOwnershipConflict, req.SwarmID, blockedCount)
+			}
 		}
 	}
 
@@ -1002,6 +1038,9 @@ WHERE decision_id = ? AND action_id = ? AND status = ? AND attempts = ?`,
 	if n != 1 {
 		return ActionClaimReceipt{}, fmt.Errorf("%w: conditional outbox claim affected %d rows", ErrClaimLost, n)
 	}
+	if err := claimLocalReviewBindingTx(ctx, tx, req.DecisionID, req.ActionID, nextAttempts, ts); err != nil {
+		return ActionClaimReceipt{}, err
+	}
 
 	if err := tx.Commit(); err != nil {
 		return ActionClaimReceipt{}, wrapStorageErr("commit claim action tx", err)
@@ -1173,8 +1212,8 @@ SELECT trigger_source, trigger_event_id FROM decisions WHERE decision_id = ?`, r
 		if mapping.BindingDigest != recomputedDigest {
 			return ActionClaimReceipt{}, fmt.Errorf("%w: mapping binding digest mismatch for reclaim %s/%s", ErrMalformedCandidateState, req.DecisionID, req.ActionID)
 		}
-		if mapping.State != MappingSending {
-			return ActionClaimReceipt{}, fmt.Errorf("%w: reclaim requires mapping state sending, got %s", ErrClaimLost, mapping.State)
+		if mapping.State != MappingSending && mapping.State != MappingHeld {
+			return ActionClaimReceipt{}, fmt.Errorf("%w: reclaim requires mapping state sending/held, got %s", ErrClaimLost, mapping.State)
 		}
 		if strings.TrimSpace(req.PriorReservationID) == "" || mapping.ReservationID != req.PriorReservationID {
 			return ActionClaimReceipt{}, fmt.Errorf("%w: reclaim prior_reservation_id mismatch (have %q, got %q)", ErrClaimLost, mapping.ReservationID, req.PriorReservationID)
@@ -1185,9 +1224,9 @@ SELECT trigger_source, trigger_event_id FROM decisions WHERE decision_id = ?`, r
 		var otherConflict int
 		if err := tx.QueryRowContext(ctx, `
 SELECT COUNT(1) FROM action_operation_mappings
-WHERE swarm_id = ? AND conflict_key = ? AND state = ?
+WHERE swarm_id = ? AND conflict_key = ? AND state IN (?, ?)
   AND NOT (decision_id = ? AND action_id = ?)`,
-			swarmID, mapping.ConflictKey, string(MappingSending), req.DecisionID, req.ActionID).Scan(&otherConflict); err != nil {
+			swarmID, mapping.ConflictKey, string(MappingSending), string(MappingHeld), req.DecisionID, req.ActionID).Scan(&otherConflict); err != nil {
 			return ActionClaimReceipt{}, wrapStorageErr("check other conflict key on reclaim", err)
 		}
 		if otherConflict > 0 {
@@ -1198,11 +1237,11 @@ UPDATE action_operation_mappings
 SET state = ?, reservation_id = ?, claimant_id = ?, attempt_count = attempt_count + 1, updated_at_ns = ?
 WHERE decision_id = ? AND action_id = ?
   AND owner_path = ? AND owner_epoch = ? AND binding_digest = ?
-  AND state = ? AND reservation_id = ?`,
+  AND state IN (?, ?) AND reservation_id = ?`,
 			string(MappingSending), req.ReservationID, req.ClaimantID, ts,
 			req.DecisionID, req.ActionID,
 			string(req.OwnerPath), int64(req.OwnerEpoch), recomputedDigest,
-			string(MappingSending), req.PriorReservationID)
+			string(MappingSending), string(MappingHeld), req.PriorReservationID)
 		if err != nil {
 			return ActionClaimReceipt{}, wrapStorageErr("conditional reclaim mapping update", err)
 		}
@@ -1225,6 +1264,9 @@ WHERE decision_id = ? AND action_id = ? AND status = ? AND attempts = ?`,
 	n, _ := tag.RowsAffected()
 	if n != 1 {
 		return ActionClaimReceipt{}, fmt.Errorf("%w: conditional outbox reclaim affected %d rows", ErrClaimLost, n)
+	}
+	if err := claimLocalReviewBindingTx(ctx, tx, req.DecisionID, req.ActionID, nextAttempts, ts); err != nil {
+		return ActionClaimReceipt{}, err
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -1391,6 +1433,7 @@ func resolveOwnershipConfig(cfg *OwnershipConfig, policyVersion string) (Ownersh
 	}
 	out.CandidateDrainOnly = cfg.CandidateDrainOnly
 	out.AllowedCandidateScopes = slices.Clone(cfg.AllowedCandidateScopes)
+	out.LocalReview = cloneLocalReviewConfig(cfg.LocalReview)
 	// In rollback drain mode, new admissions always stay on legacy.
 	if out.CandidateDrainOnly {
 		out.OwnerPath = OwnerPathLegacy

@@ -453,6 +453,7 @@ type RecoverySummary struct {
 	ActionsDispatched      int      `json:"actions_dispatched"`
 	ActionsMarkedStale     int      `json:"actions_marked_stale"`
 	ActionsMarkedUnknown   int      `json:"actions_marked_unknown"`
+	ActionsHeld            int      `json:"actions_held,omitempty"`
 	ActionsFailed          int      `json:"actions_failed"`
 	RebasedDecisions       int      `json:"rebased_decisions"`
 	SwarmsRecovered        []string `json:"swarms_recovered,omitempty"`

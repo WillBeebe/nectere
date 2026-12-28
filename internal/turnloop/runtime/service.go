@@ -279,6 +279,12 @@ func OpenService(ctx context.Context, cfg Config) (*Service, error) {
 		return nil, err
 	}
 	svc.ownership = ownCfg
+	if ownCfg.LocalReview != nil && ownCfg.LocalReview.Enabled {
+		if _, err := outbox.recordLocalReviewOptInCutover(ctx, clk.NowUTC()); err != nil {
+			_ = outbox.Close()
+			return nil, err
+		}
+	}
 
 	if err := svc.rehydrateFromOutbox(ctx); err != nil {
 		_ = outbox.Close()
@@ -418,9 +424,9 @@ func (s *Service) ObserveTurnWithResult(ctx context.Context, ev contract.TurnEve
 		return TurnCycleResult{}, err
 	}
 
-	// Step 0 (N03): Enforce immutable execution assignment for the exact
+	// Step 0 (N03/N04): Enforce immutable execution assignment for the exact
 	// trigger tuple (swarm_id, source, event_id) before acknowledging new work.
-	assignment, err := s.resolveTriggerAssignmentLocked(ctx, ev, "")
+	assignment, preReadLive, err := s.resolveLocalReviewIntakeLocked(ctx, ev)
 	if err != nil {
 		return TurnCycleResult{}, err
 	}
@@ -435,9 +441,15 @@ func (s *Service) ObserveTurnWithResult(ctx context.Context, ev contract.TurnEve
 	// Step 2: Read live trusted state and refresh per-swarm eval extras (including
 	// ProfileContext) BEFORE cogito.Observer.ObserveTurn runs so Turn 1 local
 	// Cogito evaluation sees the live ProfileContext and never reuses stale data.
-	initialLiveState, err := s.state.ReadSwarmState(ctx, ev.SwarmID)
-	if err != nil {
-		return TurnCycleResult{}, err
+	var initialLiveState LiveSwarmState
+	if preReadLive != nil {
+		initialLiveState = *preReadLive
+	} else {
+		var rErr error
+		initialLiveState, rErr = s.state.ReadSwarmState(ctx, ev.SwarmID)
+		if rErr != nil {
+			return TurnCycleResult{}, rErr
+		}
 	}
 	s.storeEvalExtras(ev.SwarmID, initialLiveState)
 
@@ -564,6 +576,15 @@ func (s *Service) handleExistingTriggerLocked(ctx context.Context, ev contract.T
 	// Crash occurred after durable visibility commit (or mid-dispatch): finish
 	// reconciling the committed outbox idempotently without re-minting decisions.
 	s.outboxRecoveries.Add(1)
+	for _, r := range rows {
+		b, hasB, bErr := s.outbox.LoadLocalReviewBinding(ctx, latest.DecisionID, r.ActionID)
+		if bErr != nil {
+			return TurnCycleResult{}, bErr
+		}
+		if hasB && b.State == localReviewBindingBlocked {
+			return buildCycleResultFromOutbox(latest, rows, true, true, ev.Phase.IsNonTurnTrigger(), ""), fmt.Errorf("%w: %s", ErrCandidateDutyBlocked, b.BlockedReason)
+		}
+	}
 	cycleRes, err := s.dispatchAndSettleDecisionLocked(ctx, latest, ev, latest.RebaseCount)
 	if err != nil {
 		return cycleRes, err
@@ -695,6 +716,15 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 
 	nowUTC := s.nowUTC(ev.ObservedAt)
 
+	var candidateBinding *LocalReviewBinding
+	if parentAssign != nil && parentAssign.OwnerPath == OwnerPathCandidate && s.localReviewEnabled() {
+		var blockErr error
+		candidateBinding, blockErr = s.validateCandidateLocalReviewBatchLocked(ctx, batch.DecisionID, ev.SwarmID, snap, orderedActions, nowUTC)
+		if blockErr != nil {
+			return s.commitBlockedCandidateDecisionLocked(ctx, ev, dbTriggerID, snap, batch, orderedActions, rebaseIdx+preRebases, rebasedFromID, parentAssign, nowUTC, blockErr)
+		}
+	}
+
 	var commitAssign *ExecutionAssignment
 	if parentAssign != nil {
 		ca := *parentAssign
@@ -706,8 +736,13 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 		commitAssign = &ca
 	}
 
+	var candidateBindings []LocalReviewBinding
+	if candidateBinding != nil {
+		candidateBindings = []LocalReviewBinding{*candidateBinding}
+	}
+
 	// ---- ATOMIC VISIBILITY COMMIT POINT (SQLite WAL) ----
-	committed, created, err := s.outbox.CommitDecisionAndOutboxWithAssignment(
+	committed, created, err := s.outbox.commitDecisionAndOutboxWithBindings(
 		ctx,
 		ev.Source,
 		dbTriggerID,
@@ -717,6 +752,7 @@ func (s *Service) evaluateCommitAndDispatchLocked(
 		rebaseIdx+preRebases,
 		rebasedFromID,
 		commitAssign,
+		candidateBindings,
 		nowUTC,
 	)
 	if err != nil {

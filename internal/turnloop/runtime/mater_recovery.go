@@ -158,6 +158,14 @@ func (s *Service) reconcileLookupWithMaterLocked(
 	found bool,
 	lookupErr error,
 ) (contract.ActionResult, bool, error) {
+	if b, hasB, bErr := s.outbox.LoadLocalReviewBinding(ctx, dec.DecisionID, row.ActionID); bErr != nil {
+		return contract.ActionResult{}, false, bErr
+	} else if hasB {
+		return s.reconcileLocalReviewLookupLocked(ctx, dec, row, b, lookedUp, found, lookupErr)
+	} else if s.isN04LocalReviewMode() && isCandidateDecisionStatus(dec.Status) {
+		return contract.ActionResult{}, false, fmt.Errorf("%w: candidate action %s/%s missing durable local review binding during recovery",
+			ErrMalformedCandidateState, dec.DecisionID, row.ActionID)
+	}
 	// TurnLoop's Actuator contract authoritatively confirms non-execution when
 	// found==false && err==nil (and dispatchAndSettleDecisionLocked immediately
 	// re-checks live revisions, authority, and preconditions before retry),

@@ -3,13 +3,9 @@ package swarm
 import (
 	"context"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -181,6 +177,10 @@ type TurnLoopConfig struct {
 
 	// Faults injects deterministic pre/post-visibility faults for recovery tests.
 	Faults *TurnLoopFaultHooks
+
+	// LocalReview configures opt-in N04 single-independent-local-review
+	// execution. Nil (default) keeps legacy execution authoritative everywhere.
+	LocalReview *LocalReviewConfig
 }
 
 // RuntimeCoverageEntry enumerates truthful per-runtime turn boundary coverage
@@ -264,15 +264,16 @@ func (c defaultManagerClock) BootElapsed() time.Duration { return time.Since(c.s
 // authorized Manager actuation, Manager-owned durable action idempotency, safe
 // graph revision validation, and redacted decision publication.
 type TurnLoopController struct {
-	mgr      *Manager
-	cfg      TurnLoopConfig
-	clk      contract.Clock
-	poolID   string
-	incID    string
-	hostRT   contract.RuntimeKind
-	svc      *turnloopruntime.Service
-	ledger   *managerActionLedger
-	coverage *cogito.CoverageRegistry
+	mgr         *Manager
+	cfg         TurnLoopConfig
+	clk         contract.Clock
+	poolID      string
+	incID       string
+	hostRT      contract.RuntimeKind
+	svc         *turnloopruntime.Service
+	ledger      *managerActionLedger
+	localReview *localReviewAdapter
+	coverage    *cogito.CoverageRegistry
 
 	mu            sync.Mutex
 	swarms        map[string]*swarmTurnLoopState
@@ -377,10 +378,31 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		}
 	}
 
+	var (
+		stateProv turnloopruntime.StateProvider    = ctrl
+		actuator  turnloopruntime.Actuator         = ctrl
+		authz     turnloopruntime.ActionAuthorizer = ctrl
+		ownCfg    *turnloopruntime.OwnershipConfig
+	)
+	if normCfg.LocalReview != nil && (normCfg.LocalReview.Enabled || normCfg.LocalReview.RollbackDrainOnly) {
+		lrAdapter, lrErr := newLocalReviewAdapter(ctx, m, ctrl, *normCfg.LocalReview)
+		if lrErr != nil {
+			ingestCancel()
+			graceCancel()
+			_ = ledger.Close()
+			return nil, fmt.Errorf("open local review adapter: %w", lrErr)
+		}
+		ctrl.localReview = lrAdapter
+		stateProv = lrAdapter
+		actuator = lrAdapter
+		authz = lrAdapter
+		ownCfg = lrAdapter.ownershipConfig(normCfg)
+	}
+
 	svc, err := turnloopruntime.OpenService(ctx, turnloopruntime.Config{
 		DBPath:               normCfg.DBPath,
-		StateProvider:        ctrl,
-		Actuator:             ctrl,
+		StateProvider:        stateProv,
+		Actuator:             actuator,
 		SwarmLister:          ctrl,
 		PoolOwner:            normCfg.PoolOwner,
 		Clock:                normCfg.Clock,
@@ -394,7 +416,7 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		GraphValidator:       normCfg.GraphValidator,
 		InferenceModel:       normCfg.InferenceModel,
 		Evidence:             normCfg.Evidence,
-		Authorizer:           ctrl,
+		Authorizer:           authz,
 		StarterBundle:        starterBundle,
 		StarterEnv:           normCfg.StarterEnv,
 		StarterBlendConfig:   normCfg.StarterBlendConfig,
@@ -411,10 +433,12 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		DisableCoalescing:    normCfg.DisableCoalescing,
 		OnGap:                normCfg.OnGap,
 		Faults:               rtFaults,
+		Ownership:            ownCfg,
 	})
 	if err != nil {
 		ingestCancel()
 		graceCancel()
+		_ = ctrl.localReview.Close()
 		_ = ledger.Close()
 		return nil, fmt.Errorf("open turnloop runtime service: %w", err)
 	}
@@ -432,6 +456,7 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		ingestCancel()
 		graceCancel()
 		_ = svc.Close()
+		_ = ctrl.localReview.Close()
 		_ = ledger.Close()
 		return nil, ErrTurnLoopAlreadyEnabled
 	}
@@ -449,8 +474,20 @@ func (m *Manager) EnableTurnLoop(ctx context.Context, cfg TurnLoopConfig) (*Turn
 		ingestCancel()
 		graceCancel()
 		_ = svc.Close()
+		_ = ctrl.localReview.Close()
 		_ = ledger.Close()
 		return nil, fmt.Errorf("recover turnloop outbox on startup: %w", recErr)
+	}
+	if normCfg.LocalReview != nil && normCfg.LocalReview.RollbackDrainOnly && !normCfg.LocalReview.Enabled {
+		if _, drainErr := svc.ReconcileLocalReviews(ctx); drainErr != nil {
+			m.turnLoop.CompareAndSwap(ctrl, nil)
+			ingestCancel()
+			graceCancel()
+			_ = svc.Close()
+			_ = ctrl.localReview.Close()
+			_ = ledger.Close()
+			return nil, fmt.Errorf("reconcile pending candidate local reviews on rollback startup: %w", drainErr)
+		}
 	}
 
 	ctrl.startDriverIngestLoop(ingestCtx)
@@ -468,6 +505,14 @@ func (m *Manager) normalizeTurnLoopConfig(cfg TurnLoopConfig) (TurnLoopConfig, e
 	}
 	if strings.TrimSpace(cfg.ActionLedgerPath) == "" {
 		cfg.ActionLedgerPath = filepath.Join(filepath.Dir(cfg.DBPath), defaultTurnLoopActionLedgerDB)
+	}
+	if cfg.LocalReview != nil {
+		cpLR := *cfg.LocalReview
+		cpLR.AllowedSwarmIDs = slices.Clone(cfg.LocalReview.AllowedSwarmIDs)
+		if (cpLR.Enabled || cpLR.RollbackDrainOnly) && strings.TrimSpace(cpLR.ReceiverDBPath) == "" {
+			cpLR.ReceiverDBPath = filepath.Join(filepath.Dir(cfg.DBPath), "local_review_receiver.sqlite")
+		}
+		cfg.LocalReview = &cpLR
 	}
 	if strings.TrimSpace(cfg.PoolID) == "" {
 		cfg.PoolID = defaultTurnLoopPoolID
@@ -730,6 +775,11 @@ func (c *TurnLoopController) Close() error {
 	}
 	if c.ledger != nil {
 		if err := c.ledger.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if c.localReview != nil {
+		if err := c.localReview.Close(); err != nil {
 			errs = append(errs, err)
 		}
 	}
@@ -1126,193 +1176,6 @@ func shortSHA256Hex(parts ...string) string {
 		_, _ = h.Write([]byte{0})
 	}
 	return hex.EncodeToString(h.Sum(nil))
-}
-
-// --- Manager-Owned Durable Action Idempotency Ledger (SQLite WAL) ---
-
-const managerActionLedgerSchema = `
-CREATE TABLE IF NOT EXISTS manager_action_executions (
-	swarm_id      TEXT NOT NULL,
-	decision_id   TEXT NOT NULL,
-	action_id     TEXT NOT NULL,
-	action_kind   TEXT NOT NULL,
-	status        TEXT NOT NULL,
-	plan_json     TEXT NOT NULL DEFAULT '{}',
-	result_json   TEXT NOT NULL DEFAULT '',
-	updated_at_ns INTEGER NOT NULL,
-	PRIMARY KEY (swarm_id, decision_id, action_id)
-);
-`
-
-const (
-	ledgerStatusInFlight = "in_flight"
-	ledgerStatusSettled  = "settled"
-)
-
-// actionExecPlan captures the deterministic planned Manager mutations persisted
-// BEFORE crossing the Manager visibility point so LookupActionResult can
-// prove whether an interrupted execution became visible on liveSwarm state.
-type actionExecPlan struct {
-	SpawnBaseName         string   `json:"spawn_base_name,omitempty"`
-	SpawnNames            []string `json:"spawn_names,omitempty"`
-	SpawnRole             string   `json:"spawn_role,omitempty"`
-	ClaimTasks            []string `json:"claim_tasks,omitempty"`
-	WakeMembers           []string `json:"wake_members,omitempty"`
-	ReviewTasks           []string `json:"review_tasks,omitempty"`
-	SplitParent           string   `json:"split_parent,omitempty"`
-	SplitChildren         []string `json:"split_children,omitempty"`
-	SplitJoinTask         string   `json:"split_join_task,omitempty"`
-	SwitchMember          string   `json:"switch_member,omitempty"`
-	SwitchTarget          string   `json:"switch_target,omitempty"`
-	RetireMember          string   `json:"retire_member,omitempty"`
-	HelperMember          string   `json:"helper_member,omitempty"`
-	TargetSlots           int      `json:"target_slots,omitempty"`
-	ContractTargetSet     bool     `json:"contract_target_set,omitempty"`
-	ContractRetireMembers []string `json:"contract_retire_members,omitempty"`
-	ContractDrainMembers  []string `json:"contract_drain_members,omitempty"`
-	ProposalTag           string   `json:"proposal_tag,omitempty"`
-	MergeSources          []string `json:"merge_sources,omitempty"`
-	MergeTarget           string   `json:"merge_target,omitempty"`
-}
-
-type ledgerRow struct {
-	SwarmID    string
-	DecisionID string
-	ActionID   string
-	ActionKind contract.ActionKind
-	Status     string
-	Plan       actionExecPlan
-	Result     *contract.ActionResult
-}
-
-type managerActionLedger struct {
-	mu     sync.Mutex
-	db     *sql.DB
-	closed bool
-}
-
-func openManagerActionLedger(ctx context.Context, dbPath string) (*managerActionLedger, error) {
-	cleanPath := strings.TrimSpace(dbPath)
-	if cleanPath == "" || cleanPath == ":memory:" || strings.HasPrefix(cleanPath, "file::memory:") {
-		return nil, fmt.Errorf("%w: durable action ledger path is required", ErrTurnLoopInvalidConfig)
-	}
-	if err := os.MkdirAll(filepath.Dir(cleanPath), 0o700); err != nil {
-		return nil, fmt.Errorf("mkdir action ledger dir: %w", err)
-	}
-	dsn := "file:" + (&url.URL{Path: cleanPath}).EscapedPath() + "?_pragma=journal_mode(WAL)&_pragma=synchronous(FULL)&_pragma=busy_timeout(5000)"
-	db, err := sql.Open("sqlite", dsn)
-	if err != nil {
-		return nil, err
-	}
-	db.SetMaxOpenConns(1)
-	db.SetMaxIdleConns(1)
-	if _, err := db.ExecContext(ctx, managerActionLedgerSchema); err != nil {
-		_ = db.Close()
-		return nil, fmt.Errorf("init manager action ledger schema: %w", err)
-	}
-	return &managerActionLedger{db: db}, nil
-}
-
-func (l *managerActionLedger) Close() error {
-	if l == nil {
-		return nil
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return nil
-	}
-	l.closed = true
-	return l.db.Close()
-}
-
-func (l *managerActionLedger) Get(ctx context.Context, swarmID, decisionID, actionID string) (ledgerRow, bool, error) {
-	if l == nil {
-		return ledgerRow{}, false, ErrTurnLoopDisabled
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return ledgerRow{}, false, ErrTurnLoopDisabled
-	}
-	var kindStr, status, planJSON, resJSON string
-	err := l.db.QueryRowContext(ctx,
-		`SELECT action_kind, status, plan_json, result_json FROM manager_action_executions WHERE swarm_id=? AND decision_id=? AND action_id=?`,
-		swarmID, decisionID, actionID,
-	).Scan(&kindStr, &status, &planJSON, &resJSON)
-	if errors.Is(err, sql.ErrNoRows) {
-		return ledgerRow{}, false, nil
-	}
-	if err != nil {
-		return ledgerRow{}, false, err
-	}
-	row := ledgerRow{
-		SwarmID:    swarmID,
-		DecisionID: decisionID,
-		ActionID:   actionID,
-		ActionKind: contract.ActionKind(kindStr),
-		Status:     status,
-	}
-	if planJSON != "" {
-		_ = json.Unmarshal([]byte(planJSON), &row.Plan)
-	}
-	if resJSON != "" {
-		var r contract.ActionResult
-		if err := json.Unmarshal([]byte(resJSON), &r); err == nil {
-			row.Result = &r
-		}
-	}
-	return row, true, nil
-}
-
-func (l *managerActionLedger) RecordInFlight(ctx context.Context, swarmID, decisionID string, action contract.Action, plan actionExecPlan, nowUTC time.Time) error {
-	if l == nil {
-		return ErrTurnLoopDisabled
-	}
-	planBytes, err := json.Marshal(plan)
-	if err != nil {
-		return err
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return ErrTurnLoopDisabled
-	}
-	_, err = l.db.ExecContext(ctx,
-		`INSERT INTO manager_action_executions (swarm_id, decision_id, action_id, action_kind, status, plan_json, result_json, updated_at_ns)
-		 VALUES (?, ?, ?, ?, ?, ?, '', ?)
-		 ON CONFLICT(swarm_id, decision_id, action_id) DO UPDATE SET
-		   plan_json=excluded.plan_json,
-		   updated_at_ns=excluded.updated_at_ns
-		 WHERE manager_action_executions.status != ?`,
-		swarmID, decisionID, action.ActionID, string(action.Kind), ledgerStatusInFlight, string(planBytes), nowUTC.UnixNano(), ledgerStatusSettled,
-	)
-	return err
-}
-
-func (l *managerActionLedger) SealResult(ctx context.Context, swarmID, decisionID string, actionKind contract.ActionKind, res contract.ActionResult, nowUTC time.Time) error {
-	if l == nil {
-		return ErrTurnLoopDisabled
-	}
-	resBytes, err := json.Marshal(res)
-	if err != nil {
-		return err
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if l.closed {
-		return ErrTurnLoopDisabled
-	}
-	_, err = l.db.ExecContext(ctx,
-		`INSERT INTO manager_action_executions (swarm_id, decision_id, action_id, action_kind, status, plan_json, result_json, updated_at_ns)
-		 VALUES (?, ?, ?, ?, ?, '{}', ?, ?)
-		 ON CONFLICT(swarm_id, decision_id, action_id) DO UPDATE SET
-		   status=excluded.status,
-		   result_json=excluded.result_json,
-		   updated_at_ns=excluded.updated_at_ns`,
-		swarmID, decisionID, res.ActionID, string(actionKind), ledgerStatusSettled, string(resBytes), nowUTC.UnixNano(),
-	)
-	return err
 }
 
 // recordDeferredReviewWitnesses marks assigned local verifiers whose direct

@@ -515,6 +515,34 @@ func (s *OutboxStore) CommitDecisionAndOutboxWithAssignment(
 	assignment *ExecutionAssignment,
 	nowUTC time.Time,
 ) (CommittedDecision, bool, error) {
+	return s.commitDecisionAndOutboxWithBindings(
+		ctx,
+		triggerSource,
+		triggerEventID,
+		snap,
+		batch,
+		orderedActions,
+		rebaseCount,
+		rebasedFromID,
+		assignment,
+		nil,
+		nowUTC,
+	)
+}
+
+func (s *OutboxStore) commitDecisionAndOutboxWithBindings(
+	ctx context.Context,
+	triggerSource contract.EventSource,
+	triggerEventID string,
+	snap contract.DecisionSnapshot,
+	batch contract.DecisionBatch,
+	orderedActions []contract.Action,
+	rebaseCount int,
+	rebasedFromID string,
+	assignment *ExecutionAssignment,
+	localReviewBindings []LocalReviewBinding,
+	nowUTC time.Time,
+) (CommittedDecision, bool, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -719,6 +747,17 @@ ON CONFLICT(swarm_id) DO UPDATE SET
 	updated_at_ns = excluded.updated_at_ns
 `, snap.SwarmID, batchCopy.DecisionID, ts); err != nil {
 		return CommittedDecision{}, false, wrapStorageErr("upsert swarm cursor", err)
+	}
+
+	for _, b := range localReviewBindings {
+		if err := insertLocalReviewBindingTx(ctx, tx, b); err != nil {
+			return CommittedDecision{}, false, err
+		}
+		if b.State == localReviewBindingBlocked {
+			if err := markLocalReviewDutyBlockedTx(ctx, tx, b.DecisionID, b.ActionID, b.BlockedReason, ts); err != nil {
+				return CommittedDecision{}, false, err
+			}
+		}
 	}
 
 	// ---- DURABLE VISIBILITY POINT ----
@@ -1024,8 +1063,13 @@ WHERE decision_id = ? AND action_id = ?`,
 }
 
 // RecordActionOutcome durably records a terminal or pending ActionResult for
-// one outbox entry.
+// one outbox entry. Actions bound to an opt-in N04 local review cannot bypass
+// Service-level receiver verification through this lower-layer helper.
 func (s *OutboxStore) RecordActionOutcome(ctx context.Context, res contract.ActionResult, nowUTC time.Time) error {
+	return s.recordActionOutcome(ctx, res, nowUTC, false)
+}
+
+func (s *OutboxStore) recordActionOutcome(ctx context.Context, res contract.ActionResult, nowUTC time.Time, allowLocalReview bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1054,6 +1098,16 @@ func (s *OutboxStore) RecordActionOutcome(ctx context.Context, res contract.Acti
 			_ = tx.Rollback()
 		}
 	}()
+
+	if !allowLocalReview {
+		hasBind, bErr := hasLocalReviewBindingTx(ctx, tx, res.DecisionID, res.ActionID)
+		if bErr != nil {
+			return bErr
+		}
+		if hasBind {
+			return fmt.Errorf("%w: direct RecordActionOutcome cannot bypass verified local review settlement for %s/%s", ErrReceiptConflict, res.DecisionID, res.ActionID)
+		}
+	}
 
 	var (
 		curStatus    string
@@ -1092,8 +1146,19 @@ WHERE decision_id = ? AND action_id = ?`,
 		}
 		return fmt.Errorf("%w: action %s/%s already terminal (%s)", ErrStaleOutcomeWrite, res.DecisionID, res.ActionID, curStatus)
 	}
+	mapState := mapApplyStatusToMappingState(res.Status)
 	if res.Status == contract.ApplyPending && (curStatus == string(OutboxCandidatePending) || curStatus == string(OutboxCandidateSending)) {
 		outStatus = OutboxCandidateSending
+	}
+	if ovOut, ovMap, sErr := syncLocalReviewOutcomeTx(ctx, tx, res, curStatus, ts); sErr != nil {
+		return sErr
+	} else {
+		if ovOut != nil {
+			outStatus = *ovOut
+		}
+		if ovMap != nil {
+			mapState = *ovMap
+		}
 	}
 
 	tag, err := tx.ExecContext(ctx, `
@@ -1127,7 +1192,7 @@ WHERE decision_id = ? AND action_id = ?`,
 UPDATE action_operation_mappings
 SET state = ?, updated_at_ns = ?
 WHERE decision_id = ? AND action_id = ?`,
-		string(mapApplyStatusToMappingState(res.Status)), ts, res.DecisionID, res.ActionID); err != nil {
+		string(mapState), ts, res.DecisionID, res.ActionID); err != nil {
 		return wrapStorageErr("update action operation mapping state", err)
 	}
 
@@ -1139,7 +1204,13 @@ WHERE decision_id = ? AND action_id = ?`,
 }
 
 // UpdateDecisionStatus updates the aggregate status of one decision row.
+// Decisions containing bound opt-in N04 local reviews cannot be mutated
+// directly outside Service settlement paths.
 func (s *OutboxStore) UpdateDecisionStatus(ctx context.Context, decisionID string, status DecisionStatus, nowUTC time.Time) error {
+	return s.updateDecisionStatus(ctx, decisionID, status, nowUTC, false)
+}
+
+func (s *OutboxStore) updateDecisionStatus(ctx context.Context, decisionID string, status DecisionStatus, nowUTC time.Time, allowLocalReview bool) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1148,12 +1219,43 @@ func (s *OutboxStore) UpdateDecisionStatus(ctx context.Context, decisionID strin
 	if s.closed {
 		return ErrServiceClosed
 	}
-	_, err := s.db.ExecContext(ctx, `
-UPDATE decisions SET status = ?, updated_at_ns = ? WHERE decision_id = ?`,
-		string(status), nowUTC.UTC().UnixNano(), decisionID)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return wrapStorageErr("begin update decision status tx", err)
+	}
+	defer func() {
+		if tx != nil {
+			_ = tx.Rollback()
+		}
+	}()
+	hasBind, bErr := hasDecisionLocalReviewBindingTx(ctx, tx, decisionID)
+	if bErr != nil {
+		return bErr
+	}
+	if hasBind {
+		if !allowLocalReview {
+			return fmt.Errorf("%w: direct UpdateDecisionStatus cannot mutate bound local review decision %s", ErrReceiptConflict, decisionID)
+		}
+		var curStatus string
+		if qErr := tx.QueryRowContext(ctx, `SELECT status FROM decisions WHERE decision_id = ?`, decisionID).Scan(&curStatus); qErr != nil && !errors.Is(qErr, sql.ErrNoRows) {
+			return wrapStorageErr("read decision status for update", qErr)
+		}
+		if curStatus == string(DecisionSettled) || curStatus == string(DecisionPartialFailure) || curStatus == string(DecisionStaleExhausted) {
+			if curStatus == string(status) {
+				return nil
+			}
+			return fmt.Errorf("%w: bound local review decision %s already terminal (%s)", ErrStaleOutcomeWrite, decisionID, curStatus)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `
+UPDATE decisions SET status = ?, updated_at_ns = ? WHERE decision_id = ?`,
+		string(status), nowUTC.UTC().UnixNano(), decisionID); err != nil {
 		return wrapStorageErr("update decision status", err)
 	}
+	if err := tx.Commit(); err != nil {
+		return wrapStorageErr("commit update decision status tx", err)
+	}
+	tx = nil
 	return nil
 }
 

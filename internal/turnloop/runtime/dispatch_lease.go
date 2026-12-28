@@ -281,13 +281,25 @@ WHERE decision_id = ? AND action_id = ?`, decisionID, actionID)
 
 // RecordActionOutcomeFenced durably records an ActionResult strictly fenced by
 // expectedAttempts and (for mapped rows) expectedReservationID, rejecting stale
-// or post-terminal overwrites with ErrStaleOutcomeWrite.
+// or post-terminal overwrites with ErrStaleOutcomeWrite. Actions bound to an
+// opt-in N04 local review cannot bypass Service settlement paths directly.
 func (s *OutboxStore) RecordActionOutcomeFenced(
 	ctx context.Context,
 	res contract.ActionResult,
 	expectedAttempts int,
 	expectedReservationID string,
 	nowUTC time.Time,
+) error {
+	return s.recordActionOutcomeFenced(ctx, res, expectedAttempts, expectedReservationID, nowUTC, false)
+}
+
+func (s *OutboxStore) recordActionOutcomeFenced(
+	ctx context.Context,
+	res contract.ActionResult,
+	expectedAttempts int,
+	expectedReservationID string,
+	nowUTC time.Time,
+	allowLocalReview bool,
 ) error {
 	if ctx == nil {
 		ctx = context.Background()
@@ -318,6 +330,16 @@ func (s *OutboxStore) RecordActionOutcomeFenced(
 		}
 	}()
 
+	if !allowLocalReview {
+		hasBind, bErr := hasLocalReviewBindingTx(ctx, tx, res.DecisionID, res.ActionID)
+		if bErr != nil {
+			return bErr
+		}
+		if hasBind {
+			return fmt.Errorf("%w: direct RecordActionOutcomeFenced cannot bypass verified local review settlement for %s/%s", ErrReceiptConflict, res.DecisionID, res.ActionID)
+		}
+	}
+
 	var curStatus string
 	var curAttempts int
 	if err := tx.QueryRowContext(ctx, `
@@ -345,8 +367,19 @@ SELECT status, attempts FROM action_outbox WHERE decision_id = ? AND action_id =
 			ErrStaleOutcomeWrite, res.DecisionID, res.ActionID, mapping.ReservationID, expectedReservationID)
 	}
 
+	mapState := mapApplyStatusToMappingState(res.Status)
 	if res.Status == contract.ApplyPending && (curStatus == string(OutboxCandidatePending) || curStatus == string(OutboxCandidateSending)) {
 		outStatus = OutboxCandidateSending
+	}
+	if ovOut, ovMap, sErr := syncLocalReviewOutcomeTx(ctx, tx, res, curStatus, ts); sErr != nil {
+		return sErr
+	} else {
+		if ovOut != nil {
+			outStatus = *ovOut
+		}
+		if ovMap != nil {
+			mapState = *ovMap
+		}
 	}
 
 	tag, err := tx.ExecContext(ctx, `
@@ -384,13 +417,13 @@ WHERE decision_id = ? AND action_id = ? AND attempts = ?
 UPDATE action_operation_mappings
 SET state = ?, updated_at_ns = ?
 WHERE decision_id = ? AND action_id = ? AND reservation_id = ?`,
-				string(mapApplyStatusToMappingState(res.Status)), ts, res.DecisionID, res.ActionID, expectedReservationID)
+				string(mapState), ts, res.DecisionID, res.ActionID, expectedReservationID)
 		} else {
 			mTag, err = tx.ExecContext(ctx, `
 UPDATE action_operation_mappings
 SET state = ?, updated_at_ns = ?
 WHERE decision_id = ? AND action_id = ?`,
-				string(mapApplyStatusToMappingState(res.Status)), ts, res.DecisionID, res.ActionID)
+				string(mapState), ts, res.DecisionID, res.ActionID)
 		}
 		if err != nil {
 			return wrapStorageErr("fenced update action operation mapping state", err)

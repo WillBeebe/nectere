@@ -29,7 +29,13 @@ func (s *Service) ReconcileOutbox(ctx context.Context, swarmID string) (Recovery
 	unlock := s.lockSwarm(swarmID)
 	defer unlock()
 
-	return s.reconcileSwarmLocked(ctx, swarmID)
+	summary, err := s.reconcileSwarmLocked(ctx, swarmID)
+	if err == nil && s.ownership.OwnerPath != OwnerPathCandidate && s.localReviewEnabled() {
+		cand, cErr := s.reconcileSwarmForOwnerLocked(ctx, swarmID, OwnerPathCandidate)
+		mergeRecoverySummary(&summary, cand)
+		err = cErr
+	}
+	return summary, err
 }
 
 // DrainCandidateOutbox reconciles and drains pre-existing candidate-owned
@@ -86,11 +92,19 @@ func (s *Service) RecoverAll(ctx context.Context) (RecoverySummary, error) {
 		total.ActionsDispatched += sub.ActionsDispatched
 		total.ActionsMarkedStale += sub.ActionsMarkedStale
 		total.ActionsMarkedUnknown += sub.ActionsMarkedUnknown
+		total.ActionsHeld += sub.ActionsHeld
 		total.ActionsFailed += sub.ActionsFailed
 		total.RebasedDecisions += sub.RebasedDecisions
 		total.SwarmsRecovered = append(total.SwarmsRecovered, sub.SwarmsRecovered...)
 		if err != nil {
 			return total, err
+		}
+	}
+	if s.ownership.OwnerPath != OwnerPathCandidate && s.localReviewEnabled() {
+		cand, cErr := s.ReconcileLocalReviews(ctx)
+		mergeRecoverySummary(&total, cand)
+		if cErr != nil {
+			return total, cErr
 		}
 	}
 	return total, nil
@@ -132,7 +146,7 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 		if decAssign.OwnerPath != OwnerPathCandidate {
 			return TurnCycleResult{}, fmt.Errorf("%w: candidate decision %s has non-candidate assignment %s", ErrMalformedCandidateState, dec.DecisionID, decAssign.OwnerPath)
 		}
-		if s.ownership.OwnerPath != OwnerPathCandidate && !s.ownership.CandidateDrainOnly {
+		if s.ownership.OwnerPath != OwnerPathCandidate && !s.ownership.CandidateDrainOnly && !s.localReviewEnabled() {
 			return TurnCycleResult{}, fmt.Errorf("%w: legacy service cannot dispatch candidate decision %s", ErrOwnershipConflict, dec.DecisionID)
 		}
 	} else if hasAssign && decAssign.OwnerPath != s.ownership.OwnerPath {
@@ -236,7 +250,7 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 		finalStatus = DecisionPartialFailure
 		s.partialFailures.Add(1)
 	}
-	if err := s.outbox.UpdateDecisionStatus(ctx, dec.DecisionID, finalStatus, s.nowUTC(dec.Snapshot.ObservedAt)); err != nil {
+	if err := s.outbox.updateDecisionStatus(ctx, dec.DecisionID, finalStatus, s.nowUTC(dec.Snapshot.ObservedAt), true); err != nil {
 		return TurnCycleResult{}, err
 	}
 
@@ -252,7 +266,7 @@ func (s *Service) dispatchAndSettleDecisionLocked(
 		rebasedRes, err := s.evaluateCommitAndDispatchLocked(ctx, triggerEv, currentRebaseCount+1, dec.DecisionID, nil, rebaseParent)
 		if err != nil {
 			if errors.Is(err, ErrSwarmInactive) {
-				_ = s.outbox.UpdateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, s.nowUTC(dec.Snapshot.ObservedAt))
+				_ = s.outbox.updateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, s.nowUTC(dec.Snapshot.ObservedAt), true)
 				return TurnCycleResult{
 					SwarmID:        dec.SwarmID,
 					TriggerEventID: triggerEv.EventID,
@@ -384,7 +398,11 @@ func (s *Service) dispatchLeasedActionStepLocked(
 			case contract.ApplyStale:
 				*anyStale = true
 			case contract.ApplyUnknown:
-				*anyUnknown = true
+				if isCandidateRowStatus(row.Status) {
+					*anyPending = true
+				} else {
+					*anyUnknown = true
+				}
 			}
 			return false, TurnCycleResult{}, nil
 		}
@@ -460,7 +478,7 @@ func (s *Service) dispatchLeasedActionStepLocked(
 				actionStatus[rem.ActionID] = res.Status
 				*results = append(*results, res)
 			}
-			if uErr := s.outbox.UpdateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, now); uErr != nil {
+			if uErr := s.outbox.updateDecisionStatus(ctx, dec.DecisionID, DecisionStaleExhausted, now, true); uErr != nil {
 				return false, TurnCycleResult{}, uErr
 			}
 			return true, TurnCycleResult{
@@ -481,11 +499,18 @@ func (s *Service) dispatchLeasedActionStepLocked(
 
 	// Authority check.
 	if authErr := s.authorizeActionLocked(ctx, dec.SwarmID, dec.Snapshot, row.Action, liveRevs); authErr != nil {
+		reason := contract.ReasonAuthorityExceeded
+		ref := ""
+		if errors.Is(authErr, ErrDutyLockedByPendingOp) {
+			reason = contract.ReasonRequestConflict
+			ref = "duty-locked:" + sanitizeReasonRef(authErr.Error())
+		}
 		res := contract.ActionResult{
 			DecisionID: dec.DecisionID,
 			ActionID:   row.ActionID,
 			Status:     contract.ApplyRejected,
-			Reason:     contract.ReasonAuthorityExceeded,
+			Reason:     reason,
+			ReceiptRef: ref,
 			RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
 		}
 		if err := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, res); err != nil {
@@ -494,6 +519,9 @@ func (s *Service) dispatchLeasedActionStepLocked(
 		actionStatus[row.ActionID] = res.Status
 		*results = append(*results, res)
 		*anyRejected = true
+		if errors.Is(authErr, ErrDutyLockedByPendingOp) {
+			return false, TurnCycleResult{}, authErr
+		}
 		return false, TurnCycleResult{}, nil
 	}
 
@@ -512,6 +540,29 @@ func (s *Service) dispatchLeasedActionStepLocked(
 		actionStatus[row.ActionID] = res.Status
 		*results = append(*results, res)
 		*anyStale = true
+		return false, TurnCycleResult{}, nil
+	}
+
+	if _, hasBinding, blkRes, blkErr := s.verifyLocalReviewBindingLiveLocked(ctx, dec, row.Action, liveRevs, row.Status == OutboxCandidatePending); blkErr != nil || blkRes != nil {
+		if blkRes != nil {
+			if !errors.Is(blkErr, ErrCandidateDutyBlocked) && !(errors.Is(blkErr, ErrReceiptConflict) && row.Status == OutboxCandidatePending) {
+				if pErr := s.persistAndRecordActionResultLocked(ctx, dec, row.Action, *blkRes); pErr != nil {
+					return false, TurnCycleResult{}, pErr
+				}
+			}
+			actionStatus[row.ActionID] = blkRes.Status
+			*results = append(*results, *blkRes)
+			if blkRes.Status == contract.ApplyStale {
+				*anyStale = true
+			} else if blkRes.Status == contract.ApplyUnknown && isCandidateRowStatus(row.Status) {
+				*anyPending = true
+			} else {
+				*anyRejected = true
+			}
+		}
+		if blkErr != nil && (hasBinding || errors.Is(blkErr, ErrDutyLockedByPendingOp) || errors.Is(blkErr, ErrCandidateDutyBlocked) || errors.Is(blkErr, ErrMalformedCandidateState)) {
+			return false, TurnCycleResult{}, blkErr
+		}
 		return false, TurnCycleResult{}, nil
 	}
 
@@ -564,16 +615,30 @@ func (s *Service) dispatchLeasedActionStepLocked(
 		}
 	}
 
+	_, hasLocalBinding, bErr := s.outbox.LoadLocalReviewBinding(ctx, dec.DecisionID, row.ActionID)
+	if bErr != nil {
+		return false, TurnCycleResult{}, bErr
+	}
 	execRes, execErr := s.actuator.ExecuteAction(ctx, dec.SwarmID, dec.DecisionID, row.Action)
 	if execErr != nil {
 		if lookedUp, ok, lErr := s.actuator.LookupActionResult(ctx, dec.SwarmID, dec.DecisionID, row.ActionID); lErr == nil && ok {
 			execRes = normalizeActionResult(dec.DecisionID, row.ActionID, lookedUp, s.nowUTC(dec.Snapshot.ObservedAt))
 		} else {
+			holdReason := contract.ReasonUnknownResult
+			holdRef := ""
+			if hasLocalBinding {
+				holdRef = "held:execute-error-uncertain"
+				if lErr != nil {
+					holdReason = contract.ReasonOwnerUnavailable
+					holdRef = "held:lookup-unavailable"
+				}
+			}
 			execRes = contract.ActionResult{
 				DecisionID: dec.DecisionID,
 				ActionID:   row.ActionID,
 				Status:     contract.ApplyUnknown,
-				Reason:     contract.ReasonUnknownResult,
+				Reason:     holdReason,
+				ReceiptRef: holdRef,
 				RecordedAt: s.nowUTC(dec.Snapshot.ObservedAt),
 			}
 		}
@@ -603,7 +668,11 @@ func (s *Service) dispatchLeasedActionStepLocked(
 	case contract.ApplyStale:
 		*anyStale = true
 	case contract.ApplyUnknown:
-		*anyUnknown = true
+		if hasLocalBinding {
+			*anyPending = true
+		} else {
+			*anyUnknown = true
+		}
 	}
 	return false, TurnCycleResult{}, nil
 }
@@ -660,8 +729,10 @@ func (s *Service) reconcileSwarmForOwnerLocked(ctx context.Context, swarmID stri
 			return summary, err
 		}
 		wasDispatched := make(map[string]bool, len(beforeRows))
+		beforeAttempts := make(map[string]int, len(beforeRows))
 		wasPending := make(map[string]bool, len(beforeRows))
 		for _, r := range beforeRows {
+			beforeAttempts[r.ActionID] = r.Attempts
 			if r.Status == OutboxDispatched || r.Status == OutboxCandidateSending {
 				wasDispatched[r.ActionID] = true
 			} else if r.Status == OutboxPending || r.Status == OutboxCandidatePending {
@@ -681,6 +752,12 @@ func (s *Service) reconcileSwarmForOwnerLocked(ctx context.Context, swarmID stri
 			BootElapsed:   s.clock.BootElapsed(),
 		}
 
+		if len(beforeRows) > 0 && s.decisionAllBlockedForLocalReview(ctx, dec.DecisionID, beforeRows) {
+			summary.DecisionsReconciled++
+			summary.ActionsHeld += len(beforeRows)
+			continue
+		}
+
 		res, err := s.dispatchAndSettleDecisionLocked(ctx, dec, triggerEv, dec.RebaseCount)
 		if err != nil {
 			return summary, err
@@ -698,11 +775,19 @@ func (s *Service) reconcileSwarmForOwnerLocked(ctx context.Context, swarmID stri
 			if wasDispatched[r.ActionID] {
 				if r.Status == OutboxUnknown {
 					summary.ActionsMarkedUnknown++
+				} else if r.Status == OutboxCandidateSending {
+					b, hasB, bErr := s.outbox.LoadLocalReviewBinding(ctx, dec.DecisionID, r.ActionID)
+					if bErr != nil {
+						return summary, bErr
+					}
+					if hasB && (b.State == localReviewBindingHeld || b.State == localReviewBindingBlocked) {
+						summary.ActionsHeld++
+					}
 				} else if r.Status == OutboxStale {
 					summary.ActionsMarkedStale++
-				} else if r.Attempts == 1 && (r.Status == OutboxApplied || r.Status == OutboxRejected) {
+				} else if r.Attempts == beforeAttempts[r.ActionID] && (r.Status == OutboxApplied || r.Status == OutboxRejected) {
 					summary.ActionsReconciledByID++
-				} else if r.Attempts > 1 {
+				} else if r.Attempts > beforeAttempts[r.ActionID] {
 					summary.ActionsDispatched++
 				}
 				if r.Status == OutboxRejected {
@@ -726,7 +811,7 @@ func (s *Service) reconcileSwarmForOwnerLocked(ctx context.Context, swarmID stri
 }
 
 func (s *Service) persistAndRecordActionResultLocked(ctx context.Context, dec CommittedDecision, action contract.Action, res contract.ActionResult) error {
-	if err := s.outbox.RecordActionOutcome(ctx, res, s.nowUTC(res.RecordedAt)); err != nil {
+	if err := s.outbox.recordActionOutcome(ctx, res, s.nowUTC(res.RecordedAt), true); err != nil {
 		return err
 	}
 	_ = s.index.ReconcileActionResult(dec.SwarmID, res)
@@ -736,7 +821,7 @@ func (s *Service) persistAndRecordActionResultLocked(ctx context.Context, dec Co
 }
 
 func (s *Service) persistAndRecordFencedActionResultLocked(ctx context.Context, dec CommittedDecision, action contract.Action, res contract.ActionResult, expectedAttempts int, expectedReservationID string) error {
-	if err := s.outbox.RecordActionOutcomeFenced(ctx, res, expectedAttempts, expectedReservationID, s.nowUTC(res.RecordedAt)); err != nil {
+	if err := s.outbox.recordActionOutcomeFenced(ctx, res, expectedAttempts, expectedReservationID, s.nowUTC(res.RecordedAt), true); err != nil {
 		return err
 	}
 	_ = s.index.ReconcileActionResult(dec.SwarmID, res)
@@ -799,6 +884,11 @@ func (s *Service) authorizeActionLocked(
 	}
 	if s.authorizer != nil {
 		if err := s.authorizer.AuthorizeAction(ctx, swarmID, s.actorRole, snap, action, live); err != nil {
+			return err
+		}
+	}
+	if s.ownership.LocalReview != nil && s.ownership.LocalReview.AuthorizeGate != nil {
+		if err := s.ownership.LocalReview.AuthorizeGate(ctx, swarmID, action, snap); err != nil {
 			return err
 		}
 	}
