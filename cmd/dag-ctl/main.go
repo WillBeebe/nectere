@@ -263,6 +263,7 @@ Commands:
   daemon <start|status|stop|url> [--host auto|antigravity|codex|cursor] [--json]
                                          Manage self-hosted Nectere daemon (dag-runner) lifecycle
   memoria metrics [--since 24h] [--json] Query durable Memoria daemon & root metrics via running daemon
+  memoria impact [--json]                Query process-local Memoria impact counters via running daemon
   inbox list [--swarm ID] [--status S] [--include-answered] [--json]
                                          List unified cross-swarm inbox questions
   inbox show <id> [--swarm ID] [--json]  Show a single unified inbox question and revision

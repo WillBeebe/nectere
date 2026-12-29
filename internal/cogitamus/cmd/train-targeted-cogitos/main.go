@@ -46,6 +46,10 @@ func run(args []string, defaultTarget string, stdout io.Writer) error {
 	if stdout == nil {
 		stdout = io.Discard
 	}
+	// Single starter-only subcommand entry point shared by B2 builder and B3 scoring.
+	if len(args) > 0 && args[0] == "starter" {
+		return runStarterCLI(args[1:], stdout)
+	}
 	fs := flag.NewFlagSet("train-targeted-cogitos", flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 

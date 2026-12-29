@@ -19,6 +19,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/WillBeebe/memoria/pinned"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/memoria"
 )
 
@@ -228,20 +229,19 @@ func PreviewSnapshot(room, previous string, epoch uint64, recs []DomainModelReco
 // It NEVER reads mutable <room>/current and rejects tampered, duplicate-key,
 // unknown-field, oversized, or noncanonical payloads.
 func OpenSnapshot(root fs.FS, room, versionPin string) (Snapshot, error) {
-	if root == nil || !roomNameRe.MatchString(room) || !digestRe.MatchString(versionPin) {
-		return Snapshot{}, errors.New("memrouting: invalid room or missing version pin")
-	}
-	f, err := root.Open(room + "/" + versionPin + ".json")
+	raw, err := pinned.Read(root, room, versionPin, pinned.Options{
+		MaxBytes:  MaxSnapshotBytes,
+		RoomCheck: roomNameRe.MatchString,
+	})
 	if err != nil {
-		return Snapshot{}, err
-	}
-	defer f.Close()
-	raw, err := io.ReadAll(io.LimitReader(f, MaxSnapshotBytes+1))
-	if err != nil {
-		return Snapshot{}, err
-	}
-	if len(raw) > MaxSnapshotBytes || sha256Hex(raw) != versionPin {
-		return Snapshot{}, errors.New("memrouting: snapshot digest mismatch or excessive size")
+		switch {
+		case errors.Is(err, pinned.ErrNilFS), errors.Is(err, pinned.ErrInvalidRoom), errors.Is(err, pinned.ErrInvalidPin):
+			return Snapshot{}, fmt.Errorf("memrouting: invalid room or missing version pin: %w", err)
+		case errors.Is(err, pinned.ErrTooLarge), errors.Is(err, pinned.ErrDigestMismatch):
+			return Snapshot{}, fmt.Errorf("memrouting: snapshot digest mismatch or excessive size: %w", err)
+		default:
+			return Snapshot{}, err
+		}
 	}
 	var s Snapshot
 	if err := json.Unmarshal(raw, &s); err != nil {

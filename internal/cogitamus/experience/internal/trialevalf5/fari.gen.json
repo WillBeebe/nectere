@@ -1,0 +1,10 @@
+{
+  "package": "trialevalf5",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "EvalTrialVerdict",
+      "output": "policy_gen.go"
+    }
+  ]
+}

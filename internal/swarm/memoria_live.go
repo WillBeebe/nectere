@@ -8,12 +8,14 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/experience"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/overlay"
 	"github.com/WillBeebe/nectere/v2/internal/cogitamus/startermemoria"
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/impact"
 	taperpolicy "github.com/WillBeebe/nectere/v2/internal/modeltaper/policy"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence"
 )
@@ -23,6 +25,17 @@ import (
 // priors. Starter prior weight NEVER counts toward real local Evidence >= 24
 // routing actuation thresholds.
 const EnvStarterMemoria = decisions.EnvStarterMemoria
+
+// MemoriaModeDurationUpTrial activates the isolated one-sided duration assist
+// experiment (memoria-duration-up-v1). It never aliases legacy "trial".
+const MemoriaModeDurationUpTrial = "duration-up-trial"
+
+// EnvMemoriaTrialRevision selects an explicit, opt-in immutable protocol
+// revision identifier (prefixed with "memoria-duration-up-", default
+// "memoria-duration-up-v1") when starting a new duration-up-trial after an
+// earlier revision stops. Revisions are never auto-created, and already-enrolled
+// roots continue to rejoin and record under their original revision.
+const EnvMemoriaTrialRevision = "NECTERE_COGITAMUS_MEMORIA_TRIAL_REVISION"
 
 func builtinOverlayCatalog() *overlay.Catalog {
 	cat, _ := overlay.BuiltinCatalog()
@@ -100,21 +113,32 @@ func starterOptionsForOverlay(cfg decisions.CogitoConfig, cat *overlay.Catalog) 
 // their root's version. Only terminal root tasks supply training outcomes.
 // Pointer-containing fields precede scalar fields.
 type swarmMemory struct {
-	store         *experience.Store
-	starterBundle *startermemoria.StarterBundle
-	starterOpts   experience.StarterOptions
-	dir           string
-	assist        bool
-	trial         bool
-	rework        bool
-	adaptive      bool
-	starterOn     bool
+	store            *experience.Store
+	starterBundle    *startermemoria.StarterBundle
+	starterOpts      experience.StarterOptions
+	dir              string
+	assist           bool
+	trial            bool
+	durationUpTrial  bool
+	rework           bool
+	adaptive         bool
+	starterOn        bool
+	durationUpMu     sync.Mutex
+	durationUpSpec   *experience.ProtocolSpec
+	durationUpNow    func() time.Time
+	durationUpBinary func() string
+	rootProtocols    map[string]string
+	lastSkipReason   string
+	skipCounts       map[string]int
+	costMeter        TrialCostMeter
+	rollout          *swarmMemoriaRollout
 }
 
 func newSwarmMemory(dir string) *swarmMemory {
 	mode := os.Getenv("NECTERE_COGITAMUS_MEMORIA")
 	adaptive := mode == "adaptive-trial"
-	if dir == "" || isBenchmarkJevEnv() || (mode != "" && mode != "forecast" && mode != "assist" && mode != "trial" && mode != "rework-trial" && !adaptive) {
+	durationUp := mode == MemoriaModeDurationUpTrial
+	if dir == "" || isBenchmarkJevEnv() || (mode != "" && mode != "forecast" && mode != "assist" && mode != "trial" && mode != "rework-trial" && !durationUp && !adaptive) {
 		return nil
 	}
 	path := filepath.Join(dir, "memoria", experience.Room)
@@ -122,15 +146,17 @@ func newSwarmMemory(dir string) *swarmMemory {
 	starterMode, bundle, starterOpts := starterOptionsForOverlay(cfg, cat)
 	starterOn := starterMode != taperpolicy.ModelModeOff
 	return &swarmMemory{
-		store:         experience.NewStore(path),
-		starterBundle: bundle,
-		starterOpts:   starterOpts,
-		dir:           path,
-		assist:        mode == "assist",
-		trial:         mode == "trial" || mode == "rework-trial" || adaptive,
-		rework:        mode == "rework-trial" || adaptive,
-		adaptive:      adaptive,
-		starterOn:     starterOn,
+		store:           experience.NewStore(path),
+		starterBundle:   bundle,
+		starterOpts:     starterOpts,
+		dir:             path,
+		assist:          mode == "assist",
+		trial:           mode == "trial" || mode == "rework-trial" || adaptive,
+		durationUpTrial: durationUp,
+		rework:          mode == "rework-trial" || adaptive,
+		adaptive:        adaptive,
+		starterOn:       starterOn,
+		rollout:         newSwarmMemoriaRollout(mode, path),
 	}
 }
 
@@ -175,12 +201,24 @@ func (m *Manager) pinSwarmMemory(ls *liveSwarm) {
 		st := buildStarterMemoriaStatusWithConfig(starterMode, liveBundle, liveOpts.Blend, model, dualPin, time.Now().UTC())
 		_, _ = evStore.RecordStarterMemoriaStatus(context.Background(), st)
 	}
-	if m.memory.trial {
+	if m.memory.durationUpTrial {
+		// A restart or child may only rejoin a previously enrolled root under
+		// its own immutable protocol revision (even after a stop or revision bump).
+		pid, arm, lErr := m.memory.store.LookupRootProtocol(root)
+		if lErr != nil {
+			log.Print("cogitamus: duration-up trial lookup failed, continuing without assistance")
+		} else if arm != "" && pid != "" {
+			m.setRootDurationUpProtocol(root, pid)
+			ls.memoryArm = arm
+		}
+	} else if m.memory.trial {
 		// A restart or a child may only rejoin a previously enrolled root.
 		ls.memoryArm, err = m.memory.store.Assign(root, time.Time{}, 0, false)
 		if err != nil {
 			log.Print("cogitamus: trial lookup failed, continuing without assistance")
 		}
+	} else if m.memory.rollout != nil {
+		m.assignMemoriaRolloutRoot(ls, starterMode, liveBundle, liveOpts)
 	}
 }
 
@@ -277,18 +315,83 @@ func (m *Manager) annotateDurationLocked(ls *liveSwarm, t *TaskRecord, meta map[
 // CRITICAL INVARIANT: Routing actuation gates strictly on real local
 // Evidence >= 24 (Starter Memoria prior weight NEVER counts toward Evidence).
 func (m *Manager) durationPriorLocked(ls *liveSwarm, t *TaskRecord, prior int) int {
-	if m.memory == nil || m.memory.rework || !(m.memory.assist || (m.memory.trial && ls.memoryArm == experience.AssistArm)) || t.Generation != 0 {
+	if m == nil || ls == nil || t == nil {
 		return prior
 	}
-	if starterMemoriaMode() == taperpolicy.ModelModeActive && ls.taskMemory != nil && ls.taskMemory.HasStarter() {
-		sf := m.taskStarterForecastLocked(ls, t)
-		if !sf.MeetsMinEvidence(24) {
+	live := !isBenchmarkJevEnv() &&
+		(!ls.aggregate.Hydrated() || (!isBenchmarkSoakTitle(ls.aggregate.Title()) && m.classifySwarmDecisionTrafficLocked(ls) == DecisionTrafficSourceLive))
+	record := func(d impact.Disposition, r impact.Reason) {
+		if live {
+			m.Impact().Record(impact.SurfaceDuration, d, r)
+		}
+	}
+	rolloutActive, rolloutTreat := m.memoriaRolloutEligibilityLocked(ls)
+	if m.memory == nil || m.memory.rework || !(m.memory.assist || m.memory.trial || m.memory.durationUpTrial || rolloutActive) {
+		record(impact.DispositionSkipped, impact.ReasonOff)
+		return prior
+	}
+	if !m.memory.assist && !rolloutTreat && !((m.memory.trial || m.memory.durationUpTrial) && ls.memoryArm == experience.AssistArm) {
+		record(impact.DispositionSkipped, impact.ReasonIneligible)
+		return prior
+	}
+	if t.Generation != 0 {
+		record(impact.DispositionSkipped, impact.ReasonIneligible)
+		return prior
+	}
+	var f experience.Forecast
+	if m.memory.durationUpTrial {
+		frozenState, frozenModel := m.loadDurationUpFrozenModelLocked(ls)
+		if frozenModel == nil {
+			record(impact.DispositionAbstained, impact.ReasonMissingPin)
 			return prior
 		}
-		return memoryPrior(sf.Forecast, t.ReadOnly, m.memory.trial, prior)
+		a, b := experience.Context(t.ReadOnly, len(t.OwnedPaths), len(t.PendingDeps))
+		if frozenState.Protocol.StarterMode == string(taperpolicy.ModelModeActive) && frozenModel.HasStarter() {
+			sf := frozenModel.ForecastWithStarterAt(a, b, m.durationUpTime())
+			if !sf.MeetsMinEvidence(24) {
+				record(impact.DispositionAbstained, impact.ReasonLowEvidence)
+				return prior
+			}
+			f = sf.Forecast
+		} else {
+			f = frozenModel.Forecast(a, b)
+			if f.Evidence < 24 {
+				record(impact.DispositionAbstained, impact.ReasonLowEvidence)
+				return prior
+			}
+		}
+	} else {
+		if ls.taskMemory == nil {
+			record(impact.DispositionAbstained, impact.ReasonMissingPin)
+			return prior
+		}
+		if starterMemoriaMode() == taperpolicy.ModelModeActive && ls.taskMemory.HasStarter() {
+			sf := m.taskStarterForecastLocked(ls, t)
+			if !sf.MeetsMinEvidence(24) {
+				record(impact.DispositionAbstained, impact.ReasonLowEvidence)
+				return prior
+			}
+			f = sf.Forecast
+		} else {
+			f = m.taskForecastLocked(ls, t)
+			if f.Evidence < 24 {
+				record(impact.DispositionAbstained, impact.ReasonLowEvidence)
+				return prior
+			}
+		}
 	}
-	f := m.taskForecastLocked(ls, t)
-	return memoryPrior(f, t.ReadOnly, m.memory.trial, prior)
+	next := memoryPrior(f, t.ReadOnly, m.memory.trial, prior)
+	if next != prior {
+		record(impact.DispositionChanged, impact.ReasonDifferent)
+		return next
+	}
+	wouldActuate := f.Probabilities[2] >= .65 || (m.memory.trial && t.ReadOnly && f.Probabilities[0] >= .65)
+	if wouldActuate {
+		record(impact.DispositionGuarded, impact.ReasonGuard)
+		return prior
+	}
+	record(impact.DispositionSame, impact.ReasonNoEffect)
+	return prior
 }
 
 func memoryPrior(f experience.Forecast, readOnly, trial bool, prior int) int {

@@ -1,0 +1,98 @@
+fari 2
+
+# One-sided duration-up rollout canary stage progression, monitoring floors,
+# and transition verdict policy. Compiled to policy_gen.go via farigen.
+# Defaults fail closed; Go owns JSON parsing, digests, and I/O.
+
+decision rollout_transition_policy
+    input current_stage ""
+    input requested_stage ""
+    input ack_ok false
+    input review_ok false
+    input not_future false
+    input safety_ok false
+    input elapsed_sec 0
+    input treated_roots 0
+    input holdback_roots 0
+    input holdback_monitored false
+    input metrics_complete false
+    input final_approval false
+
+    next_stage = match current_stage
+        "off"       -> "canary_5"
+        "canary_5"  -> "canary_25"
+        "canary_25" -> "full_100"
+        _           -> "none"
+    end
+
+    target_pct = match current_stage
+        "off"       -> "5"
+        "canary_5"  -> "25"
+        "canary_25" -> "100"
+        _           -> "0"
+    end
+
+    min_holdback_pct = match current_stage
+        "off"       -> "5"
+        "canary_5"  -> "25"
+        "canary_25" -> "0"
+        _           -> "0"
+    end
+
+    allow = match current_stage | requested_stage | ack_ok | review_ok | not_future | safety_ok | elapsed_sec | treated_roots | holdback_roots | holdback_monitored | metrics_complete | final_approval
+        "off"       | "canary_5"  | true | true | true | true | _        | _     | _     | _    | _    | _    -> "true"
+        "canary_5"  | "canary_25" | true | true | true | true | <= 86399 | _     | _     | _    | _    | _    -> "false"
+        "canary_5"  | "canary_25" | true | true | true | true | _        | <= 29 | _     | _    | _    | _    -> "false"
+        "canary_5"  | "canary_25" | true | true | true | true | _        | _     | <= 29 | _    | _    | _    -> "false"
+        "canary_5"  | "canary_25" | true | true | true | true | _        | _     | _     | true | true | _    -> "true"
+        "canary_25" | "full_100"  | true | true | true | true | <= 86399 | _     | _     | _    | _    | true -> "false"
+        "canary_25" | "full_100"  | true | true | true | true | _        | <= 29 | _     | _    | _    | true -> "false"
+        "canary_25" | "full_100"  | true | true | true | true | _        | _     | <= 29 | _    | _    | true -> "false"
+        "canary_25" | "full_100"  | true | true | true | true | _        | _     | _     | true | true | true -> "true"
+        _           | _           | _    | _    | _    | _    | _        | _     | _     | _    | _    | _    -> "false"
+    end
+
+    reason = match current_stage | requested_stage | ack_ok | review_ok | not_future | safety_ok | elapsed_sec | treated_roots | holdback_roots | holdback_monitored | metrics_complete | final_approval
+        "full_100"    | _           | _     | _     | _     | _     | _        | _     | _     | _     | _     | _     -> "terminal_stage"
+        "rolled_back" | _           | _     | _     | _     | _     | _        | _     | _     | _     | _     | _     -> "terminal_stage"
+        "off"         | "canary_5"  | false | _     | _     | _     | _        | _     | _     | _     | _     | _     -> "missing_ack"
+        "canary_5"    | "canary_25" | false | _     | _     | _     | _        | _     | _     | _     | _     | _     -> "missing_ack"
+        "canary_25"   | "full_100"  | false | _     | _     | _     | _        | _     | _     | _     | _     | _     -> "missing_ack"
+        "off"         | "canary_5"  | true  | false | _     | _     | _        | _     | _     | _     | _     | _     -> "precedes_review"
+        "canary_5"    | "canary_25" | true  | false | _     | _     | _        | _     | _     | _     | _     | _     -> "precedes_review"
+        "canary_25"   | "full_100"  | true  | false | _     | _     | _        | _     | _     | _     | _     | _     -> "precedes_review"
+        "off"         | "canary_5"  | true  | true  | false | _     | _        | _     | _     | _     | _     | _     -> "future_timestamp"
+        "canary_5"    | "canary_25" | true  | true  | false | _     | _        | _     | _     | _     | _     | _     -> "future_timestamp"
+        "canary_25"   | "full_100"  | true  | true  | false | _     | _        | _     | _     | _     | _     | _     -> "future_timestamp"
+        "off"         | "canary_5"  | true  | true  | true  | false | _        | _     | _     | _     | _     | _     -> "safety_or_guardrail_fault"
+        "canary_5"    | "canary_25" | true  | true  | true  | false | _        | _     | _     | _     | _     | _     -> "safety_or_guardrail_fault"
+        "canary_25"   | "full_100"  | true  | true  | true  | false | _        | _     | _     | _     | _     | _     -> "safety_or_guardrail_fault"
+        "off"         | "canary_5"  | true  | true  | true  | true  | _        | _     | _     | _     | _     | _     -> "allow_canary_5"
+        "canary_5"    | "canary_25" | true  | true  | true  | true  | <= 86399 | _     | _     | _     | _     | _     -> "insufficient_elapsed_24h"
+        "canary_5"    | "canary_25" | true  | true  | true  | true  | _        | <= 29 | _     | _     | _     | _     -> "insufficient_treated_roots"
+        "canary_5"    | "canary_25" | true  | true  | true  | true  | _        | _     | _     | false | _     | _     -> "holdback_not_monitored"
+        "canary_5"    | "canary_25" | true  | true  | true  | true  | _        | _     | <= 29 | true  | _     | _     -> "insufficient_holdback_roots"
+        "canary_5"    | "canary_25" | true  | true  | true  | true  | _        | _     | _     | true  | false | _     -> "incomplete_metrics"
+        "canary_5"    | "canary_25" | true  | true  | true  | true  | _        | _     | _     | true  | true  | _     -> "allow_canary_25"
+        "canary_25"   | "full_100"  | true  | true  | true  | true  | <= 86399 | _     | _     | _     | _     | _     -> "insufficient_elapsed_24h"
+        "canary_25"   | "full_100"  | true  | true  | true  | true  | _        | <= 29 | _     | _     | _     | _     -> "insufficient_treated_roots"
+        "canary_25"   | "full_100"  | true  | true  | true  | true  | _        | _     | _     | false | _     | _     -> "holdback_not_monitored"
+        "canary_25"   | "full_100"  | true  | true  | true  | true  | _        | _     | <= 29 | true  | _     | _     -> "insufficient_holdback_roots"
+        "canary_25"   | "full_100"  | true  | true  | true  | true  | _        | _     | _     | true  | false | _     -> "incomplete_metrics"
+        "canary_25"   | "full_100"  | true  | true  | true  | true  | _        | _     | _     | true  | true  | false -> "missing_final_approval"
+        "canary_25"   | "full_100"  | true  | true  | true  | true  | _        | _     | _     | true  | true  | true  -> "allow_full_100"
+        _             | _           | _     | _     | _     | _     | _        | _     | _     | _     | _     | _     -> "stage_mismatch_or_invalid"
+    end
+
+    out_next = a <say> $next_stage
+    out_pct = a <say> $target_pct
+    out_hb = a <say> $min_holdback_pct
+    out_allow = a <say> $allow
+    out_basis = a <say> $reason
+
+    serve /next $out_next
+    serve /target_pct $out_pct
+    serve /min_holdback_pct $out_hb
+    serve /allow $out_allow
+    serve /basis $out_basis
+end

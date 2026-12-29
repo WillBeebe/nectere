@@ -1,0 +1,133 @@
+name: Starter Memoria Freshness
+
+on:
+  schedule:
+    # Daily UTC advisory check (05:41 UTC, staggered from crypto and dependency schedules).
+    - cron: "41 5 * * *"
+  workflow_dispatch:
+  pull_request:
+    branches: [main]
+    paths:
+      - "internal/cogitamus/startermemoria/**"
+      - "internal/cogitamus/overlay/**"
+      - "internal/modeltaper/**"
+      - "cmd/starter-check/**"
+      - ".github/workflows/starter-freshness.yml"
+      - ".github/workflows/release.yml"
+      - ".github/workflows/native-release.yml"
+
+permissions: {}
+
+concurrency:
+  group: starter-freshness-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GOWORK: "off"
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  starter-freshness:
+    name: Check embedded starter freshness (report)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - name: Run starter-check unit tests
+        run: |
+          set -euo pipefail
+          go test -mod=readonly -count=1 ./cmd/starter-check/...
+      - name: Evaluate embedded starter freshness (report mode)
+        id: report
+        run: |
+          set -euo pipefail
+          raw="$RUNNER_TEMP/starter-report-raw.json"
+          rc=0
+          go run -mod=readonly ./cmd/starter-check --mode=report --json > "$raw" || rc=$?
+          if [ ! -s "$raw" ]; then
+            echo "::error::starter-check emitted an empty report (exit=${rc})"
+            exit "${rc:-1}"
+          fi
+          digest="$(jq -r '.full_bundle_sha256 // ""' "$raw" | tr -cd '0-9a-f')"
+          if [ -z "$digest" ]; then
+            digest="unknown"
+          fi
+          short_digest="${digest:0:12}"
+          out_dir="$RUNNER_TEMP/starter-freshness"
+          mkdir -p "$out_dir"
+          report_file="$out_dir/starter-freshness-${digest}.json"
+          jq -S . "$raw" > "$report_file"
+          (cd "$out_dir" && sha256sum "starter-freshness-${digest}.json" > SHA256SUMS)
+          {
+            echo "exit_code=${rc}"
+            echo "digest=${digest}"
+            echo "short_digest=${short_digest}"
+          } >> "$GITHUB_OUTPUT"
+      - name: Write advisory job summary
+        if: always() && steps.report.outputs.digest != ''
+        env:
+          DIGEST: ${{ steps.report.outputs.digest }}
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/starter-freshness/starter-freshness-${DIGEST}.json"
+          if [ ! -f "$report" ]; then
+            exit 0
+          fi
+          verdict="$(jq -r '.verdict // "unknown"' "$report")"
+          severity="$(jq -r '.severity // "unknown"' "$report")"
+          reason="$(jq -r '.reason // "unknown"' "$report")"
+          ok="$(jq -r '.ok // false' "$report")"
+          if [ "$ok" != "true" ]; then
+            echo "::error::starter freshness check failed (verdict=${verdict} severity=${severity} reason=${reason})"
+          elif [ "$verdict" = "warn" ]; then
+            echo "::warning::starter bundle is aging (verdict=${verdict} severity=${severity} reason=${reason})"
+          fi
+          {
+            echo "## Starter Memoria Freshness (Advisory Report)"
+            echo ""
+            echo "| Field | Value |"
+            echo "|---|---|"
+            jq -r '
+              ["Mode", (.mode // "-")],
+              ["Version", (.bundle_version // "-")],
+              ["Source", (.source // "-")],
+              ["Full SHA-256", ("`" + (.full_bundle_sha256 // "-") + "`")],
+              ["Payload SHA-256", ("`" + (.payload_sha256 // "-") + "`")],
+              ["Effective Deadline (Unix UTC)", ((.effective_deadline_unix // 0) | tostring)],
+              ["Seconds Remaining", ((.seconds_remaining // 0) | tostring)],
+              ["Severity", ("`" + (.severity // "unknown") + "`")],
+              ["Verdict", ("`" + (.verdict // "unknown") + "`")],
+              ["Reason", ("`" + (.reason // "unknown") + "`")],
+              ["OK", ((.ok // false) | tostring)]
+              | "| \(.[0]) | \(.[1]) |"
+            ' "$report"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload deterministic digest-keyed report
+        if: always() && steps.report.outputs.digest != '' && steps.report.outputs.short_digest != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: starter-freshness-${{ steps.report.outputs.short_digest }}
+          path: ${{ runner.temp }}/starter-freshness/
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+      - name: Enforce report-mode check outcome
+        if: always() && steps.report.outputs.exit_code != ''
+        env:
+          REPORT_EXIT: ${{ steps.report.outputs.exit_code }}
+        run: |
+          set -euo pipefail
+          if [ "$REPORT_EXIT" != "0" ]; then
+            echo "::error::starter-check report mode failed (exit=${REPORT_EXIT})"
+            exit 1
+          fi

@@ -500,11 +500,13 @@ func TestStoreConcurrentRaceSafety(t *testing.T) {
 
 func TestPackageDependencyHygiene(t *testing.T) {
 	// Package H must stay a clean leaf package depending ONLY on Go stdlib,
-	// github.com/WillBeebe/nectere/v2/internal/turnloop/contract, and its own
+	// github.com/WillBeebe/nectere/v2/internal/turnloop/contract, its own
 	// stdlib-only compiled Fari 5 subpackage
-	// github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5
+	// github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5,
+	// and stdlib-only github.com/WillBeebe/memoria/pinned (for bounded pinned reads)
 	// so Package I can wire it into server/telemetry/dag-runner without import cycles.
 	allowedImports := map[string]bool{
+		"github.com/WillBeebe/memoria/pinned":                                        true,
 		"github.com/WillBeebe/nectere/v2/internal/turnloop/contract":                 true,
 		"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5": true,
 	}

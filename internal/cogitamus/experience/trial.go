@@ -6,12 +6,18 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
 // One local publisher, shared by all roots in this population. Assignment
 // and the endpoint are independent of the prediction ledger.
-const TrialID = "memoria-start-v1"
+const (
+	TrialID               = "memoria-start-v1"
+	DurationUpTrialPrefix = "memoria-duration-up-"
+	DurationUpTrialID     = "memoria-duration-up-v1"
+)
+
 const (
 	ForecastArm = "forecast"
 	AssistArm   = "assist"
@@ -23,6 +29,11 @@ type Outcome struct {
 	Completed                                                                bool
 	Tasks, Accepted, FirstPass, InfraRetries, CodeReworks, Reworked, Reworks int
 	Evaluated, Raised, Lowered, Switched, EffortRequested, MissingBoard      int
+	WouldRaise                                                               int     `json:"would_raise,omitempty"`
+	Unknown                                                                  int     `json:"unknown,omitempty"`
+	CostKnown                                                                bool    `json:"cost_known"`
+	CostUnit                                                                 string  `json:"cost_unit,omitempty"`
+	CostValue                                                                float64 `json:"cost_value,omitempty"`
 }
 
 type enrollment struct {
@@ -33,8 +44,28 @@ type enrollment struct {
 	Members map[string]Outcome
 }
 
+func validTrialID(trialID string) error {
+	if trialID == "" || trialID == "." || trialID == ".." || filepath.Base(trialID) != trialID {
+		return errors.New("memoria: invalid trial identifier")
+	}
+	for _, r := range trialID {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.'
+		if !ok {
+			return errors.New("memoria: invalid trial identifier")
+		}
+	}
+	return nil
+}
+
 func (s *Store) trialRows() ([]enrollment, error) {
-	raw, err := os.ReadFile(filepath.Join(s.dir, TrialID+".json"))
+	return s.trialRowsForTrial(TrialID)
+}
+
+func (s *Store) trialRowsForTrial(trialID string) ([]enrollment, error) {
+	if err := validTrialID(trialID); err != nil {
+		return nil, err
+	}
+	raw, err := os.ReadFile(filepath.Join(s.dir, trialID+".json"))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -54,26 +85,82 @@ func (s *Store) trialRows() ([]enrollment, error) {
 	}
 	return rows, nil
 }
-func (s *Store) saveRows(rows []enrollment) error {
-	raw, err := json.Marshal(rows)
+
+func (s *Store) saveRowsForTrial(trialID string, rows []enrollment) error {
+	if err := validTrialID(trialID); err != nil {
+		return err
+	}
+	var payload any = rows
+	if trialID == TrialID {
+		// Preserve legacy memoria-start-v1.json serialization without injecting
+		// "cost_known":false onto existing legacy outcome records.
+		type legacyOutcome struct {
+			RepairLane                                                               string `json:",omitempty"`
+			Finished                                                                 time.Time
+			Completed                                                                bool
+			Tasks, Accepted, FirstPass, InfraRetries, CodeReworks, Reworked, Reworks int
+			Evaluated, Raised, Lowered, Switched, EffortRequested, MissingBoard      int
+			WouldRaise                                                               int     `json:"would_raise,omitempty"`
+			Unknown                                                                  int     `json:"unknown,omitempty"`
+			CostKnown                                                                bool    `json:"cost_known,omitempty"`
+			CostUnit                                                                 string  `json:"cost_unit,omitempty"`
+			CostValue                                                                float64 `json:"cost_value,omitempty"`
+		}
+		type legacyEnrollment struct {
+			Key     string
+			Arm     string
+			Started time.Time
+			Samples int
+			Members map[string]legacyOutcome
+		}
+		legacy := make([]legacyEnrollment, len(rows))
+		for i, r := range rows {
+			members := make(map[string]legacyOutcome, len(r.Members))
+			for k, v := range r.Members {
+				members[k] = legacyOutcome(v)
+			}
+			legacy[i] = legacyEnrollment{
+				Key:     r.Key,
+				Arm:     r.Arm,
+				Started: r.Started,
+				Samples: r.Samples,
+				Members: members,
+			}
+		}
+		payload = legacy
+	}
+	raw, err := json.Marshal(payload)
 	if err != nil {
 		return err
 	}
 	if err = os.MkdirAll(s.dir, 0700); err != nil {
 		return err
 	}
-	return writeFile(filepath.Join(s.dir, TrialID+".json"), raw)
+	return writeFile(filepath.Join(s.dir, trialID+".json"), raw)
 }
 
-// Assign only at new root admission. An empty start time is a lookup for
-// children and restored swarms. Never enroll a pre-trial root retroactively.
+// Assign only at new root admission for the legacy TrialID ledger. An empty start
+// time is a lookup for children and restored swarms.
 func (s *Store) Assign(root string, start time.Time, samples int, firstAssist bool) (string, error) {
+	return s.AssignForTrial(TrialID, root, start, samples, firstAssist)
+}
+
+// AssignForTrial pairs consecutive new roots into forecast/assist arms inside a
+// dedicated ledger identified by trialID.
+func (s *Store) AssignForTrial(trialID, root string, start time.Time, samples int, firstAssist bool) (string, error) {
 	if root == "" || s.dir == "" || samples < 0 {
 		return "", errors.New("memoria: invalid enrollment")
 	}
+	if err := validTrialID(trialID); err != nil {
+		return "", err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.trialRows()
+	return s.assignLocked(trialID, root, start, samples, firstAssist)
+}
+
+func (s *Store) assignLocked(trialID, root string, start time.Time, samples int, firstAssist bool) (string, error) {
+	rows, err := s.trialRowsForTrial(trialID)
 	if err != nil {
 		return "", err
 	}
@@ -96,19 +183,42 @@ func (s *Store) Assign(root string, start time.Time, samples int, firstAssist bo
 		a = AssistArm
 	}
 	rows = append(rows, enrollment{Key: id, Arm: a, Started: start.UTC(), Samples: samples, Members: make(map[string]Outcome)})
-	if err = s.saveRows(rows); err != nil {
+	if err = s.saveRowsForTrial(trialID, rows); err != nil {
 		return "", err
 	}
 	return a, nil
 }
 
+// Record stores terminal member outcomes in the legacy TrialID ledger.
 func (s *Store) Record(root, member string, out Outcome) error {
+	return s.RecordForTrial(TrialID, root, member, out)
+}
+
+// RecordForTrial records an idempotent terminal outcome keyed by (root, member)
+// inside the isolated trialID ledger.
+func (s *Store) RecordForTrial(trialID, root, member string, out Outcome) error {
 	if root == "" || member == "" || out.Finished.IsZero() || s.dir == "" {
 		return errors.New("memoria: invalid outcome")
 	}
+	if err := validTrialID(trialID); err != nil {
+		return err
+	}
+	if out.CostKnown {
+		unit := strings.TrimSpace(out.CostUnit)
+		if unit == "" || math.IsNaN(out.CostValue) || math.IsInf(out.CostValue, 0) || out.CostValue < 0 {
+			out.CostKnown = false
+			out.CostUnit = ""
+			out.CostValue = 0
+		} else {
+			out.CostUnit = unit
+		}
+	} else {
+		out.CostUnit = ""
+		out.CostValue = 0
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.trialRows()
+	rows, err := s.trialRowsForTrial(trialID)
 	if err != nil {
 		return err
 	}
@@ -124,7 +234,7 @@ func (s *Store) Record(root, member string, out Outcome) error {
 			return nil
 		}
 		r.Members[key] = out
-		return s.saveRows(rows)
+		return s.saveRowsForTrial(trialID, rows)
 	}
 	return errors.New("memoria: outcome missing enrollment")
 }
@@ -135,6 +245,11 @@ type ArmTotals struct {
 	Assigned, Completed, OtherTerminal, Open, OnTime                         int
 	Tasks, Accepted, FirstPass, InfraRetries, CodeReworks, Reworked, Reworks int
 	Evaluated, Raised, Lowered, Switched, EffortRequested, MissingBoard      int
+	WouldRaise, Unknown                                                      int
+	CostKnownRoots, CostUnknownRoots                                         int
+	CostUnit                                                                 string
+	CostValueTotal                                                           float64
+	CostMixedUnits                                                           bool
 	MeanPriorSamples                                                         float64
 	CompletedMeanSeconds                                                     *float64
 }
@@ -151,13 +266,17 @@ type Period struct {
 type TrialReport struct {
 	Trial          string
 	HorizonSeconds int
+	Protocol       *ProtocolState `json:"protocol,omitempty"`
 	Overall        Period
 	Blocks         []Period
 }
 
 const trialHorizon = time.Hour
 
-func (a *ArmTotals) count(r enrollment) {
+func (a *ArmTotals) count(r enrollment, horizon time.Duration) {
+	if horizon <= 0 {
+		horizon = trialHorizon
+	}
 	a.Assigned++
 	a.MeanPriorSamples += (float64(r.Samples) - a.MeanPriorSamples) / float64(a.Assigned)
 	root, done := r.Members[r.Key]
@@ -172,11 +291,28 @@ func (a *ArmTotals) count(r enrollment) {
 		}
 		elapsed := root.Finished.Sub(r.Started)
 		*a.CompletedMeanSeconds += (elapsed.Seconds() - *a.CompletedMeanSeconds) / float64(a.Completed)
-		if elapsed <= trialHorizon {
+		if elapsed <= horizon {
 			a.OnTime++
 		}
 	} else {
 		a.OtherTerminal++
+	}
+	if root.CostKnown && root.CostUnit != "" {
+		a.CostKnownRoots++
+		if !a.CostMixedUnits {
+			if a.CostUnit == "" {
+				a.CostUnit = root.CostUnit
+			}
+			if a.CostUnit == root.CostUnit {
+				a.CostValueTotal += root.CostValue
+			} else {
+				a.CostMixedUnits = true
+				a.CostUnit = ""
+				a.CostValueTotal = 0
+			}
+		}
+	} else {
+		a.CostUnknownRoots++
 	}
 	for _, x := range r.Members {
 		a.Tasks += x.Tasks
@@ -192,6 +328,8 @@ func (a *ArmTotals) count(r enrollment) {
 		a.Switched += x.Switched
 		a.EffortRequested += x.EffortRequested
 		a.MissingBoard += x.MissingBoard
+		a.WouldRaise += x.WouldRaise
+		a.Unknown += x.Unknown
 	}
 }
 
@@ -222,32 +360,35 @@ func paired(pairs [][2]float64) *Difference {
 	return d
 }
 
-func period(rows []enrollment, start int, asof time.Time) Period {
+func period(rows []enrollment, start int, asof time.Time, horizon time.Duration) Period {
+	if horizon <= 0 {
+		horizon = trialHorizon
+	}
 	p := Period{FirstPair: 1 + start/2}
 	var times, reworks [][2]float64
 	for i, r := range rows {
 		if r.Arm == ForecastArm {
-			p.Forecast.count(r)
+			p.Forecast.count(r, horizon)
 		} else {
-			p.Assist.count(r)
+			p.Assist.count(r, horizon)
 		}
 		if i%2 == 0 {
 			continue
 		}
-		// Wait the same full hour for both assignments. A cancellation or
+		// Wait the same full horizon for both assignments. A cancellation or
 		// failure cannot appear faster than a successful early completion.
 		f, a := rows[i-1], r
 		if f.Arm == AssistArm {
 			a, f = f, a
 		}
-		if asof.Sub(f.Started) < trialHorizon || asof.Sub(a.Started) < trialHorizon {
+		if asof.Sub(f.Started) < horizon || asof.Sub(a.Started) < horizon {
 			continue
 		}
 		var t, w [2]float64
 		ended := true
 		for j, x := range []enrollment{f, a} {
 			o, ok := x.Members[x.Key]
-			t[j] = trialHorizon.Seconds()
+			t[j] = horizon.Seconds()
 			if !ok {
 				ended = false
 				continue
@@ -269,18 +410,39 @@ func period(rows []enrollment, start int, asof time.Time) Period {
 	return p
 }
 
-// Report is a read-only look at current outcomes. A new block begins every
-// ten pairs, so earlier periods never shift as new swarms start.
+// Report is a read-only look at current legacy TrialID outcomes. A new block
+// begins every ten pairs, so earlier periods never shift as new swarms start.
 func (s *Store) Report(now time.Time) (TrialReport, error) {
+	return s.ReportForTrial(TrialID, now)
+}
+
+// ReportForTrial inspects current outcomes in the isolated trialID ledger.
+func (s *Store) ReportForTrial(trialID string, now time.Time) (TrialReport, error) {
+	if err := validTrialID(trialID); err != nil {
+		return TrialReport{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	rows, err := s.trialRows()
+	rows, err := s.trialRowsForTrial(trialID)
 	if err != nil {
 		return TrialReport{}, err
 	}
-	report := TrialReport{Trial: TrialID, HorizonSeconds: int(trialHorizon.Seconds()), Overall: period(rows, 0, now)}
+	protoState, pErr := s.readProtocolStateLocked(trialID)
+	if pErr != nil && !errors.Is(pErr, os.ErrNotExist) {
+		return TrialReport{}, pErr
+	}
+	horizon := trialHorizon
+	if protoState != nil && protoState.Protocol.HorizonSeconds > 0 {
+		horizon = time.Duration(protoState.Protocol.HorizonSeconds) * time.Second
+	}
+	report := TrialReport{
+		Trial:          trialID,
+		HorizonSeconds: int(horizon.Seconds()),
+		Protocol:       protoState,
+		Overall:        period(rows, 0, now, horizon),
+	}
 	for i := 0; i < len(rows); i += 20 {
-		report.Blocks = append(report.Blocks, period(rows[i:min(i+20, len(rows))], i, now))
+		report.Blocks = append(report.Blocks, period(rows[i:min(i+20, len(rows))], i, now, horizon))
 	}
 	return report, nil
 }

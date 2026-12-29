@@ -8,8 +8,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/WillBeebe/nectere/v2/internal/impact"
 	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/taskflow"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/lifecycle"
@@ -588,6 +590,152 @@ func buildDispatchIndex(m *Manager, ls *liveSwarm, members map[string]*MemberRec
 	return idx
 }
 
+const dispatchImpactMaxCandidates = 1024
+
+// dispatchShadowComparatorEnabled gates the second selectDispatchWithFari
+// counterfactual replay during live dispatch. Disabled by default after A5
+// interleaved benchmarks exceeded the 5% dispatch overhead budget at 8 and 64
+// candidates; zero-alloc counter and fast-path classifications remain active and
+// unmeasured scored contests emit unknown/unavailable.
+var dispatchShadowComparatorEnabled atomic.Bool
+
+func isEligibleDispatchCand(c taskflow.F5DispatchWorkerIn, dw *dispatchWorker) bool {
+	return dw != nil && dw.mem != nil && c.IsWaitingUnbusy && c.HasCaps && !c.ZeroTokenBlocked &&
+		c.GuideAllowed && !c.RoBlocked && !c.RankBlocked && !c.PathBlocked && c.PfxOk && c.ObligationOk
+}
+
+func sameDispatchWorkerPtr(a, b *dispatchWorker) bool {
+	var ma, mb *MemberRecord
+	if a != nil {
+		ma = a.mem
+	}
+	if b != nil {
+		mb = b.mem
+	}
+	if ma == mb {
+		return true
+	}
+	return ma != nil && mb != nil && ma.Name != "" && ma.Name == mb.Name
+}
+
+func sameDispatchWorker(aIdx, bIdx int, candDWs []*dispatchWorker) bool {
+	var a, b *dispatchWorker
+	if aIdx >= 0 && aIdx < len(candDWs) {
+		a = candDWs[aIdx]
+	}
+	if bIdx >= 0 && bIdx < len(candDWs) {
+		b = candDWs[bIdx]
+	}
+	return sameDispatchWorkerPtr(a, b)
+}
+
+func resolveDispatchImpactOutcome(prodS1, prodFinal, baseS1 int, stealable, stage2Built bool, candDWs []*dispatchWorker, baseS2 int) (impact.Disposition, impact.Reason, bool) {
+	if prodS1 >= 0 {
+		if baseS1 < 0 && stealable {
+			return impact.DispositionUnknown, impact.ReasonUnavailable, false
+		}
+		if sameDispatchWorker(prodFinal, baseS1, candDWs) {
+			return impact.DispositionSame, impact.ReasonNoEffect, false
+		}
+		return impact.DispositionChanged, impact.ReasonDifferent, false
+	}
+	if stealable && stage2Built && baseS1 < 0 {
+		if baseS2 == -2 {
+			return 0, 0, true // caller must replay stage 2
+		}
+		baseS1 = baseS2
+	}
+	if sameDispatchWorker(prodFinal, baseS1, candDWs) {
+		return impact.DispositionSame, impact.ReasonNoEffect, false
+	}
+	return impact.DispositionChanged, impact.ReasonDifferent, false
+}
+
+func classifyDispatchImpact(memStatus impact.DispatchStatus, memScores map[string]int, f5Cands []taskflow.F5DispatchWorkerIn, candDWs []*dispatchWorker, preStealLen int, stealable, stage2Built, isLowCostTask bool, prodS1, prodFinal int) (impact.Disposition, impact.Reason, bool) {
+	return classifyDispatchImpactWithMode(memStatus, memScores, f5Cands, candDWs, preStealLen, stealable, stage2Built, isLowCostTask, prodS1, prodFinal, true)
+}
+
+func classifyDispatchImpactWithMode(memStatus impact.DispatchStatus, memScores map[string]int, f5Cands []taskflow.F5DispatchWorkerIn, candDWs []*dispatchWorker, preStealLen int, stealable, stage2Built, isLowCostTask bool, prodS1, prodFinal int, shadowCompare bool) (impact.Disposition, impact.Reason, bool) {
+	if !memStatus.Scored {
+		return memStatus.Disposition, memStatus.Reason, false
+	}
+	evalLen := min(len(f5Cands), len(candDWs))
+	if !stage2Built {
+		evalLen = min(evalLen, preStealLen)
+	}
+	preStealLen = min(preStealLen, evalLen)
+	if evalLen > dispatchImpactMaxCandidates {
+		return impact.DispositionUnknown, impact.ReasonUnavailable, false
+	}
+	var firstElig *dispatchWorker
+	var firstBonus, maxBlockedBonus float64
+	var hasSecond, hasBonus, hasBonusDiff, hasBlocked, hasBlockedBonus bool
+	for i := range evalLen {
+		c, dw := f5Cands[i], candDWs[i]
+		if dw == nil || dw.mem == nil {
+			continue
+		}
+		if !isEligibleDispatchCand(c, dw) {
+			if c.IsWaitingUnbusy {
+				hasBlocked = true
+				if c.MemBonus != 0 && (!hasBlockedBonus || c.MemBonus > maxBlockedBonus) {
+					maxBlockedBonus, hasBlockedBonus = c.MemBonus, true
+				}
+			}
+			continue
+		}
+		if c.MemBonus != 0 {
+			hasBonus = true
+		}
+		if firstElig == nil {
+			firstElig, firstBonus = dw, c.MemBonus
+			continue
+		}
+		if c.MemBonus != firstBonus {
+			hasBonusDiff = true
+		}
+		if !sameDispatchWorkerPtr(firstElig, dw) {
+			hasSecond = true
+		}
+	}
+	if firstElig == nil {
+		if hasBlocked {
+			return impact.DispositionGuarded, impact.ReasonGuard, false
+		}
+		return impact.DispositionSkipped, impact.ReasonIneligible, false
+	}
+	if !hasSecond {
+		if hasBlockedBonus && maxBlockedBonus > firstBonus {
+			return impact.DispositionGuarded, impact.ReasonGuard, false
+		}
+		return impact.DispositionSkipped, impact.ReasonIneligible, false
+	}
+	if len(memScores) == 0 || !hasBonus || !hasBonusDiff {
+		return impact.DispositionSame, impact.ReasonNoEffect, false
+	}
+	if !shadowCompare {
+		return impact.DispositionUnknown, impact.ReasonUnavailable, false
+	}
+	var stackBuf [64]taskflow.F5DispatchWorkerIn
+	shadow := stackBuf[:0]
+	if evalLen <= len(stackBuf) {
+		shadow = stackBuf[:evalLen]
+	} else {
+		shadow = make([]taskflow.F5DispatchWorkerIn, evalLen)
+	}
+	copy(shadow, f5Cands[:evalLen])
+	for i := range shadow {
+		shadow[i].MemBonus = 0
+	}
+	baseS1, _ := selectDispatchWithFari(shadow[:preStealLen], isLowCostTask)
+	disp, reason, needS2 := resolveDispatchImpactOutcome(prodS1, prodFinal, baseS1, stealable, stage2Built, candDWs[:evalLen], -2)
+	if needS2 {
+		baseS2, _ := selectDispatchWithFari(shadow[:evalLen], isLowCostTask)
+		disp, reason, _ = resolveDispatchImpactOutcome(prodS1, prodFinal, baseS1, stealable, stage2Built, candDWs[:evalLen], baseS2)
+	}
+	return disp, reason, true
+}
+
 func selectDispatchWithFari(f5Cands []taskflow.F5DispatchWorkerIn, isLowCostTask bool) (int, int64) {
 	if len(f5Cands) == 0 {
 		return -1, 8
@@ -595,12 +743,18 @@ func selectDispatchWithFari(f5Cands []taskflow.F5DispatchWorkerIn, isLowCostTask
 	var winners []taskflow.F5DispatchWorkerIn
 	var bestCode int64 = 8
 	for start := 0; start < len(f5Cands); start += 512 {
-		out, err := taskflow.TryAppSelectDispatchWorker(f5Cands[start:min(len(f5Cands), start+512)], isLowCostTask)
+		end := min(len(f5Cands), start+512)
+		chunk := f5Cands[start:end]
+		out, err := taskflow.TryAppSelectDispatchWorker(chunk, isLowCostTask)
 		if err != nil {
 			continue
 		}
 		if out.PickedIdx >= 0 {
-			winners = append(winners, f5Cands[start+int(out.PickedIdx)])
+			if p := int(out.PickedIdx); p >= start && p < end && f5Cands[p].OrigIdx == out.PickedIdx {
+				winners = append(winners, f5Cands[p])
+			} else if idx := slices.IndexFunc(chunk, func(c taskflow.F5DispatchWorkerIn) bool { return c.OrigIdx == out.PickedIdx }); idx >= 0 {
+				winners = append(winners, chunk[idx])
+			}
 		} else if out.MismatchCode > 0 && (bestCode == 8 || out.MismatchCode < bestCode) {
 			bestCode = out.MismatchCode
 		}
@@ -609,9 +763,7 @@ func selectDispatchWithFari(f5Cands []taskflow.F5DispatchWorkerIn, isLowCostTask
 		return -1, bestCode
 	}
 	if len(winners) > 1 {
-		if fin, err := taskflow.TryAppSelectDispatchWorker(winners, isLowCostTask); err == nil && fin.PickedIdx >= 0 {
-			return int(winners[int(fin.PickedIdx)].OrigIdx), 0
-		}
+		return selectDispatchWithFari(winners, isLowCostTask)
 	}
 	return int(winners[0].OrigIdx), 0
 }
@@ -749,7 +901,20 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 			idleSamples = append(idleSamples, cur)
 		}
 	}
-	memScores := m.memroutingDispatchScoresLocked(ls, t, idleSamples)
+	rec := m.Impact()
+	if rec != nil && (ls == nil || !ls.aggregate.Hydrated()) {
+		rec = nil
+	}
+	memScores, memStatus := m.memroutingDispatchScoresWithStatusLocked(ls, t, idleSamples)
+	if rec != nil && !memStatus.Scored {
+		if memStatus.Reason == impact.ReasonOff {
+			rec = nil
+		} else if memStatus.Reason == impact.ReasonIneligible && (isBenchmarkJevEnv() ||
+			isBenchmarkSoakTitle(ls.aggregate.Title()) ||
+			m.classifySwarmDecisionTrafficLocked(ls) != DecisionTrafficSourceLive) {
+			rec = nil
+		}
+	}
 	var f5Cands []taskflow.F5DispatchWorkerIn
 	var candDWs []*dispatchWorker
 	var guideReason string
@@ -834,14 +999,22 @@ func (m *Manager) selectDispatchWorkerForTaskLocked(ls *liveSwarm, t *TaskRecord
 	if !hasDedicatedPool || stealable {
 		evalBucket(idx.byPrefix[""], false, -1)
 	}
-	chosenIdx, misCode := selectDispatchWithFari(f5Cands, isLowCostTask)
+	preStealLen := len(f5Cands)
+	stage1ChosenIdx, misCode := selectDispatchWithFari(f5Cands, isLowCostTask)
+	chosenIdx := stage1ChosenIdx
+	stage2Built := false
 	if stealable && chosenIdx < 0 {
+		stage2Built = true
 		for _, b := range idx.prefixedBuckets {
 			if !slices.Contains(matchedPrefixes, b.prefix) {
 				evalBucket(b, false, -2)
 			}
 		}
 		chosenIdx, misCode = selectDispatchWithFari(f5Cands, isLowCostTask)
+	}
+	if rec != nil {
+		disp, reason, _ := classifyDispatchImpactWithMode(memStatus, memScores, f5Cands, candDWs, preStealLen, stealable, stage2Built, isLowCostTask, stage1ChosenIdx, chosenIdx, dispatchShadowComparatorEnabled.Load())
+		rec.Record(impact.SurfaceDispatch, disp, reason)
 	}
 	if chosenIdx >= 0 && chosenIdx < len(candDWs) && candDWs[chosenIdx] != nil {
 		return candDWs[chosenIdx], reqRank

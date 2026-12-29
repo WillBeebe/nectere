@@ -72,21 +72,25 @@ func cmdMemoria(args []string, out io.Writer) error {
 	return runMemoriaWithDeps(args, out, defaultMemoriaDeps())
 }
 
+const memoriaUsage = "usage: dag-ctl memoria <metrics|impact> ...\n  dag-ctl memoria metrics [--since 24h] [--json]\n  dag-ctl memoria impact [--json]"
+
 func runMemoriaWithDeps(args []string, out io.Writer, deps memoriaDeps) error {
 	if out == nil {
 		out = io.Discard
 	}
 	if len(args) == 0 {
-		return errors.New("usage: dag-ctl memoria metrics [--since 24h] [--json]")
+		return errors.New(memoriaUsage)
 	}
 	switch args[0] {
 	case "metrics":
 		return runMemoriaMetrics(args[1:], out, deps)
+	case "impact":
+		return runMemoriaImpact(args[1:], out, deps)
 	case "-h", "--help", "help":
-		_, _ = fmt.Fprintln(out, "usage: dag-ctl memoria metrics [--since 24h] [--json]")
+		_, _ = fmt.Fprintln(out, memoriaUsage)
 		return flag.ErrHelp
 	default:
-		return fmt.Errorf("unknown memoria subcommand %q (expected metrics)", args[0])
+		return fmt.Errorf("unknown memoria subcommand %q (expected metrics or impact)", args[0])
 	}
 }
 

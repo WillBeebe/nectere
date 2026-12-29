@@ -251,6 +251,7 @@ type (
 		jevRunner          atomic.Pointer[decisions.ShadowRunner]
 		sharedHistory      atomic.Pointer[sharedHistoryHolder]
 		metricsHistory     atomic.Pointer[metricsHistoryHolder]
+		impactRecorder     atomic.Pointer[impactHolder]
 		graphsMu           sync.Mutex
 		graphsScanMu       sync.Mutex
 		graphsCache        map[graphsCacheKey]graphsCacheEntry
@@ -596,6 +597,7 @@ func (s *Server) routes() {
 		{"POST /api/prefs", s.handleSavePrefs},
 		{"GET /api/telemetry", s.handleTelemetry},
 		{"GET /api/memoria/metrics", s.handleMemoriaMetrics},
+		{"GET /api/memoria/impact", s.handleMemoriaImpact},
 		{"GET /api/telemetry/graphs", s.handleTelemetryGraphs},
 		{"GET /api/telemetry/graph-paint", s.handleGraphPaint},
 		{"POST /api/telemetry/graph-paint", s.handleGraphPaint},

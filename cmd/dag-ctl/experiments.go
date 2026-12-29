@@ -50,8 +50,8 @@ Subcommands:
       Read a pinned local Memoria forecast as JSON. No daemon or model required.
   memoria-recall --reader PATH --snapshot PATH --scope SCOPE [--list]
       Read local Memoria evidence for room selections on standard input (JSON lines).
-  memoria-trial --data-dir DIR
-      Compare assisted and forecast-only roots for the local routing trial.
+  memoria-trial --data-dir DIR [--protocol ID [--sign-off FILE] [--protocol-digest SHA256] [--as-of RFC3339] [--resamples N] [--seed N] [--cost-source NAME] [--pilot-only] [--fixture-only]]
+      Compare assisted and forecast-only roots for the local routing trial (omit --protocol for legacy only).
 `
 
 const expScheduleUsageText = `Usage: dag-ctl exp schedule <subcommand> [flags]

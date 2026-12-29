@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/WillBeebe/nectere/v2/internal/decisions"
+	"github.com/WillBeebe/nectere/v2/internal/impact"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/cascade"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/fari5wave4/costprof"
@@ -183,11 +184,16 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 	}
 	backend, trafficSrc := c.mgr.taperBackendLocked(ls)
 	pol = c.effectivePolicyLocked(ls)
+	liveTraffic := !isBenchmarkJevEnv() && !isBenchmarkSoakTitle(ls.aggregate.Title()) && trafficSrc == DecisionTrafficSourceLive
 	rec := ls.aggregate.Task(nonEmpty(sanitizeName(taskName), strings.TrimSpace(taskName)))
 	normMem := normalizeMemberName(memberName)
 	mem := ls.aggregate.Member(normMem)
 	if !backend.Available() || !isTaperEnabledMode(pol.Mode) || !pol.StartRoutingEnabled || rec == nil || mem == nil ||
 		isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem) || !isStartEvalClaimableStatus(rec.Status) || c.mgr.checkObligationLocked(ls, mem, rec) != nil {
+		if liveTraffic && backend.Available() && isTaperEnabledMode(pol.Mode) && pol.StartRoutingEnabled && rec != nil && mem != nil && isStartEvalClaimableStatus(rec.Status) &&
+			(isMemberProtectedFromStartTaper(mem) || isMemberHardPinnedFromTaper(mem)) {
+			c.mgr.Impact().Record(impact.SurfaceStartTaper, impact.DispositionGuarded, impact.ReasonGuard)
+		}
 		ls.mu.RUnlock()
 		return nil, nil
 	}
@@ -367,10 +373,14 @@ func (c *dynamicModelController) evaluateTaskStartInternal(
 		notes += " complexity=" + strings.Join(complexity.Signals, ",")
 	}
 	if c.mgr != nil {
-		if hint := c.mgr.memroutingTaperHint(swarmID, taskCostTier, readOnly, nonEmpty(curEnum, curLabel), nonEmpty(target.Enum, curEnum), "", memExplicit && !memAllowSpill); hint.Shifted {
+		hint := c.mgr.memroutingTaperHint(swarmID, taskCostTier, readOnly, nonEmpty(curEnum, curLabel), nonEmpty(target.Enum, curEnum), "", memExplicit && !memAllowSpill)
+		if hint.Shifted {
 			notes += " memrouting_shift=true"
 		} else if hint.RecommendHold && shouldSwitch && !hint.Abstained && hint.Reason != "" {
 			notes += " memrouting_hint=hold"
+		}
+		if liveTraffic {
+			recordStartTaperHintImpact(c.mgr.Impact(), hint, shouldSwitch)
 		}
 	}
 	prep := &startRouterPrepared{

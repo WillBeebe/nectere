@@ -1,0 +1,100 @@
+fari 2
+
+# Narrow Starter Memoria freshness alert severity and release verdict policy.
+# Compiled to policy_gen.go via fari.gen.json and farigen.
+
+decision starter_freshness_policy
+    input mode ""
+    input digest_ok false
+    input schema_ok false
+    input provenance_ok false
+    input env_ok false
+    input future_created false
+    input fresh_ok false
+    input remaining_sec 0
+
+    allow = match mode | digest_ok | schema_ok | provenance_ok | env_ok | future_created | fresh_ok | remaining_sec
+        "release" | true | true | true | true | false | true | <= 1209600 -> "false"
+        "release" | true | true | true | true | false | true | _          -> "true"
+        "report"  | true | true | true | true | false | true | _          -> "true"
+        _         | _    | _    | _    | _    | _     | _    | _          -> "false"
+    end
+
+    severity = match mode | digest_ok | schema_ok | provenance_ok | env_ok | future_created | fresh_ok | remaining_sec
+        "release" | false | _     | _     | _     | _     | _     | _          -> "critical"
+        "report"  | false | _     | _     | _     | _     | _     | _          -> "critical"
+        "release" | _     | false | _     | _     | _     | _     | _          -> "critical"
+        "report"  | _     | false | _     | _     | _     | _     | _          -> "critical"
+        "release" | _     | _     | false | _     | _     | _     | _          -> "critical"
+        "report"  | _     | _     | false | _     | _     | _     | _          -> "critical"
+        "release" | _     | _     | _     | false | _     | _     | _          -> "critical"
+        "report"  | _     | _     | _     | false | _     | _     | _          -> "critical"
+        "release" | _     | _     | _     | _     | true  | _     | _          -> "critical"
+        "report"  | _     | _     | _     | _     | true  | _     | _          -> "critical"
+        "release" | _     | _     | _     | _     | _     | false | _          -> "critical"
+        "report"  | _     | _     | _     | _     | _     | false | _          -> "critical"
+        "release" | true  | true  | true  | true  | false | true  | <= 1209600 -> "critical"
+        "release" | true  | true  | true  | true  | false | true  | <= 3888000 -> "warn"
+        "release" | true  | true  | true  | true  | false | true  | _          -> "ok"
+        "report"  | true  | true  | true  | true  | false | true  | <= 604800  -> "escalate"
+        "report"  | true  | true  | true  | true  | false | true  | <= 3888000 -> "warn"
+        "report"  | true  | true  | true  | true  | false | true  | _          -> "ok"
+        _         | _     | _     | _     | _     | _     | _     | _          -> "critical"
+    end
+
+    verdict = match mode | digest_ok | schema_ok | provenance_ok | env_ok | future_created | fresh_ok | remaining_sec
+        "release" | false | _     | _     | _     | _     | _     | _          -> "block"
+        "release" | _     | false | _     | _     | _     | _     | _          -> "block"
+        "release" | _     | _     | false | _     | _     | _     | _          -> "block"
+        "release" | _     | _     | _     | false | _     | _     | _          -> "block"
+        "release" | _     | _     | _     | _     | true  | _     | _          -> "block"
+        "release" | _     | _     | _     | _     | _     | false | _          -> "block"
+        "release" | true  | true  | true  | true  | false | true  | <= 1209600 -> "block"
+        "release" | true  | true  | true  | true  | false | true  | _          -> "allow"
+        "report"  | false | _     | _     | _     | _     | _     | _          -> "fail"
+        "report"  | _     | false | _     | _     | _     | _     | _          -> "fail"
+        "report"  | _     | _     | false | _     | _     | _     | _          -> "fail"
+        "report"  | _     | _     | _     | false | _     | _     | _          -> "fail"
+        "report"  | _     | _     | _     | _     | true  | _     | _          -> "fail"
+        "report"  | _     | _     | _     | _     | _     | false | _          -> "fail"
+        "report"  | true  | true  | true  | true  | false | true  | <= 3888000 -> "warn"
+        "report"  | true  | true  | true  | true  | false | true  | _          -> "allow"
+        _         | _     | _     | _     | _     | _     | _     | _          -> "fail"
+    end
+
+    reason = match mode | digest_ok | schema_ok | provenance_ok | env_ok | future_created | fresh_ok | remaining_sec
+        "release" | false | _     | _     | _     | _     | _     | _          -> "digest_mismatch"
+        "report"  | false | _     | _     | _     | _     | _     | _          -> "digest_mismatch"
+        "release" | _     | false | _     | _     | _     | _     | _          -> "schema_mismatch"
+        "report"  | _     | false | _     | _     | _     | _     | _          -> "schema_mismatch"
+        "release" | _     | _     | false | _     | _     | _     | _          -> "untrusted_source"
+        "report"  | _     | _     | false | _     | _     | _     | _          -> "untrusted_source"
+        "release" | _     | _     | _     | false | _     | _     | _          -> "env_mismatch"
+        "report"  | _     | _     | _     | false | _     | _     | _          -> "env_mismatch"
+        "release" | _     | _     | _     | _     | true  | _     | _          -> "future_creation"
+        "report"  | _     | _     | _     | _     | true  | _     | _          -> "future_creation"
+        "release" | _     | _     | _     | _     | _     | false | _          -> "expired_or_stale"
+        "report"  | _     | _     | _     | _     | _     | false | _          -> "expired_or_stale"
+        "release" | true  | true  | true  | true  | false | true  | <= 604800  -> "escalate_7d"
+        "report"  | true  | true  | true  | true  | false | true  | <= 604800  -> "escalate_7d"
+        "release" | true  | true  | true  | true  | false | true  | <= 1209600 -> "release_block_14d"
+        "report"  | true  | true  | true  | true  | false | true  | <= 1209600 -> "release_block_14d"
+        "release" | true  | true  | true  | true  | false | true  | <= 2592000 -> "candidate_due_30d"
+        "report"  | true  | true  | true  | true  | false | true  | <= 2592000 -> "candidate_due_30d"
+        "release" | true  | true  | true  | true  | false | true  | <= 3888000 -> "review_45d"
+        "report"  | true  | true  | true  | true  | false | true  | <= 3888000 -> "review_45d"
+        "release" | true  | true  | true  | true  | false | true  | _          -> "fresh"
+        "report"  | true  | true  | true  | true  | false | true  | _          -> "fresh"
+        _         | _     | _     | _     | _     | _     | _     | _          -> "invalid_mode"
+    end
+
+    out_allow = a <say> $allow
+    out_severity = a <say> $severity
+    out_verdict = a <say> $verdict
+    out_basis = a <say> $reason
+
+    serve /allow $out_allow
+    serve /severity $out_severity
+    serve /verdict $out_verdict
+    serve /basis $out_basis
+end

@@ -1,0 +1,10 @@
+{
+  "package": "freshnessf5",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "EvalFreshness",
+      "output": "policy_gen.go"
+    }
+  ]
+}

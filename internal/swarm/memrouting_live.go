@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/WillBeebe/nectere/v2/internal/impact"
 	"github.com/WillBeebe/nectere/v2/internal/memrouting"
 	"github.com/WillBeebe/nectere/v2/internal/modeltaper"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/workspace"
@@ -412,12 +413,30 @@ func (m *Manager) memroutingAdvisorForSwarm(ls *liveSwarm) *memrouting.Advisor {
 }
 
 func (m *Manager) memroutingDispatchScoresLocked(ls *liveSwarm, t *TaskRecord, workers []*dispatchWorker) map[string]int {
-	if m == nil || ls == nil || t == nil || len(workers) < 2 {
-		return nil
+	scores, _ := m.memroutingDispatchScoresWithStatusLocked(ls, t, workers)
+	return scores
+}
+
+func (m *Manager) memroutingDispatchScoresWithStatusLocked(ls *liveSwarm, t *TaskRecord, workers []*dispatchWorker) (map[string]int, impact.DispatchStatus) {
+	if m == nil || ls == nil || t == nil || len(workers) < 2 || !ls.aggregate.Hydrated() {
+		return nil, impact.DispatchStatus{
+			Disposition: impact.DispositionSkipped,
+			Reason:      impact.ReasonIneligible,
+		}
+	}
+	if isBenchmarkJevEnv() || isBenchmarkSoakTitle(ls.aggregate.Title()) ||
+		m.classifySwarmDecisionTrafficLocked(ls) != DecisionTrafficSourceLive {
+		return nil, impact.DispatchStatus{
+			Disposition: impact.DispositionSkipped,
+			Reason:      impact.ReasonOff,
+		}
 	}
 	adv := m.memroutingAdvisorForSwarm(ls)
 	if adv == nil || !adv.IsPinned() {
-		return nil
+		return nil, impact.DispatchStatus{
+			Disposition: impact.DispositionAbstained,
+			Reason:      impact.ReasonMissingPin,
+		}
 	}
 	domain := memroutingTaskDomain(t.CostTier, t.ReadOnly)
 	var specs []memrouting.CandidateSpec
@@ -438,7 +457,10 @@ func (m *Manager) memroutingDispatchScoresLocked(ls *liveSwarm, t *TaskRecord, w
 		})
 	}
 	if len(specs) < 2 {
-		return nil
+		return nil, impact.DispatchStatus{
+			Disposition: impact.DispositionSkipped,
+			Reason:      impact.ReasonIneligible,
+		}
 	}
 	ranking := adv.RankRoutes(domain, specs, "", modeltaper.State{
 		Direction:    "down",
@@ -448,7 +470,7 @@ func (m *Manager) memroutingDispatchScoresLocked(ls *liveSwarm, t *TaskRecord, w
 		RemainingBin: "long",
 	}, memrouting.CallerPolicy{})
 	if ranking.Abstained {
-		return nil
+		return nil, classifyRankingAbstention(ranking)
 	}
 	bonusByToken := make(map[string]int, len(ranking.Ranked))
 	if ranking.PreferredModel != "" {
@@ -462,7 +484,39 @@ func (m *Manager) memroutingDispatchScoresLocked(ls *liveSwarm, t *TaskRecord, w
 			bonusByToken[rc.Model] = len(ranking.Ranked) - i
 		}
 	}
-	return bonusByToken
+	if len(bonusByToken) == 0 {
+		return nil, impact.DispatchStatus{
+			Disposition: impact.DispositionAbstained,
+			Reason:      impact.ReasonLowEvidence,
+		}
+	}
+	return bonusByToken, impact.DispatchStatus{Scored: true}
+}
+
+func classifyRankingAbstention(ranking memrouting.AdvisoryRouteRanking) impact.DispatchStatus {
+	if ranking.OverriddenByGuard {
+		return impact.DispatchStatus{
+			Disposition: impact.DispositionGuarded,
+			Reason:      impact.ReasonGuard,
+		}
+	}
+	switch ranking.Reason {
+	case "unpinned_or_tampered_snapshot":
+		return impact.DispatchStatus{
+			Disposition: impact.DispositionAbstained,
+			Reason:      impact.ReasonMissingPin,
+		}
+	case "invalid_request":
+		return impact.DispatchStatus{
+			Disposition: impact.DispositionAbstained,
+			Reason:      impact.ReasonInvalid,
+		}
+	default:
+		return impact.DispatchStatus{
+			Disposition: impact.DispositionAbstained,
+			Reason:      impact.ReasonLowEvidence,
+		}
+	}
 }
 
 func (m *Manager) memroutingTaperHint(swarmID, costTier string, readOnly bool, curModel, targetModel, witnessFamily string, strictPin bool) memrouting.AdvisoryTaperHint {
@@ -499,16 +553,21 @@ func (m *Manager) memroutingTaperHint(swarmID, costTier string, readOnly bool, c
 }
 
 func (m *Manager) memroutingSelectPartner(swarmID, modelBucket string, heavy bool, rankedPeers []string) (string, bool) {
+	peer, ok, _, _ := m.memroutingSelectPartnerWithStatus(swarmID, modelBucket, heavy, rankedPeers)
+	return peer, ok
+}
+
+func (m *Manager) memroutingSelectPartnerWithStatus(swarmID, modelBucket string, heavy bool, rankedPeers []string) (string, bool, impact.Disposition, impact.Reason) {
 	if len(rankedPeers) < 2 {
-		return "", false
+		return "", false, impact.DispositionSkipped, impact.ReasonIneligible
 	}
 	store := m.ensureMemroutingStore()
 	if store == nil {
-		return "", false
+		return "", false, impact.DispositionAbstained, impact.ReasonMissingPin
 	}
 	adv := store.advisorForSwarm(swarmID)
 	if adv == nil || !adv.IsPinned() || adv.Partners == nil {
-		return "", false
+		return "", false, impact.DispositionAbstained, impact.ReasonMissingPin
 	}
 	peers := make([]memrouting.PartnerPeer, 0, len(rankedPeers))
 	tokToRaw := make(map[string]string, len(rankedPeers))
@@ -528,8 +587,11 @@ func (m *Manager) memroutingSelectPartner(swarmID, modelBucket string, heavy boo
 			FreeSlots:     1,
 		})
 	}
+	if len(peers) == 0 {
+		return "", false, impact.DispositionAbstained, impact.ReasonInvalid
+	}
 	if len(peers) < 2 {
-		return "", false
+		return "", false, impact.DispositionSkipped, impact.ReasonIneligible
 	}
 	tier := "standard"
 	if heavy {
@@ -538,22 +600,89 @@ func (m *Manager) memroutingSelectPartner(swarmID, modelBucket string, heavy boo
 		tier = "trivial"
 	}
 	dec := adv.Partners.SelectPartner(memroutingTaskDomain(tier, false), peers, sanitizeMemroutingToken(rankedPeers[0]), nil)
-	if dec.Abstained || dec.OverriddenByGuard || dec.PeerID == "" || dec.Credit <= 0 || (dec.Action != "keep" && dec.Action != "recall") {
-		return "", false
+	if dec.OverriddenByGuard || dec.Vetoed {
+		return "", false, impact.DispositionGuarded, impact.ReasonGuard
+	}
+	if dec.Abstained {
+		return "", false, impact.DispositionAbstained, impact.ReasonIneligible
+	}
+	if dec.PeerID == "" {
+		return "", false, impact.DispositionAbstained, impact.ReasonInvalid
+	}
+	if dec.Credit <= 0 || (dec.Action != "keep" && dec.Action != "recall") {
+		return "", false, impact.DispositionAbstained, impact.ReasonLowEvidence
 	}
 	if raw, ok := tokToRaw[dec.PeerID]; ok {
-		return raw, true
+		return raw, true, 0, 0
 	}
-	return "", false
+	return "", false, impact.DispositionAbstained, impact.ReasonInvalid
+}
+
+func recordStartTaperHintImpact(rec *impact.Recorder, hint memrouting.AdvisoryTaperHint, shouldSwitch bool) {
+	if rec == nil {
+		return
+	}
+	if hint.Shifted || (hint.RecommendHold && shouldSwitch && !hint.Abstained && hint.Reason != "") {
+		rec.Record(impact.SurfaceStartTaper, impact.DispositionAdviceOnly, impact.ReasonHint)
+		return
+	}
+	if hint.OverriddenByGuard {
+		rec.Record(impact.SurfaceStartTaper, impact.DispositionGuarded, impact.ReasonGuard)
+		return
+	}
+	if hint.Abstained {
+		switch hint.Reason {
+		case "", "unpinned_or_tampered_snapshot":
+			rec.Record(impact.SurfaceStartTaper, impact.DispositionAbstained, impact.ReasonMissingPin)
+		case "invalid_taper_hint_input":
+			rec.Record(impact.SurfaceStartTaper, impact.DispositionAbstained, impact.ReasonInvalid)
+		default:
+			rec.Record(impact.SurfaceStartTaper, impact.DispositionAbstained, impact.ReasonUnavailable)
+		}
+		return
+	}
+	rec.Record(impact.SurfaceStartTaper, impact.DispositionSame, impact.ReasonNoEffect)
 }
 
 func (m *Manager) applyMemroutingHostPartnerSelection(req RemoteHostProfileRequest, res RemoteHostProfileSelection) RemoteHostProfileSelection {
-	if res.FailClosedError == "" && !res.Local && !res.RetainedSticky && strings.TrimSpace(req.StickyPeer) == "" && len(res.RankedPeers) > 1 {
-		if prefPeer, ok := m.memroutingSelectPartner(req.SwarmID, req.ModelBucket, req.HeavyCompute, res.RankedPeers); ok && prefPeer != res.Peer {
-			res.Peer = prefPeer
-			res.Reason = nonEmpty(strings.TrimSpace(res.Reason), "selector") + "+memrouting"
+	if m == nil {
+		return res
+	}
+	live := !isBenchmarkJevEnv() && m.resolveDecisionTrafficSource(DecisionTrafficContext{SwarmID: req.SwarmID}) == DecisionTrafficSourceLive
+	record := func(d impact.Disposition, r impact.Reason) {
+		if live {
+			m.Impact().Record(impact.SurfacePartner, d, r)
 		}
 	}
+	origPeer := res.Peer
+	if res.FailClosedError != "" {
+		record(impact.DispositionGuarded, impact.ReasonGuard)
+		return res
+	}
+	if res.Local || res.RetainedSticky || strings.TrimSpace(req.StickyPeer) != "" {
+		record(impact.DispositionSkipped, impact.ReasonIneligible)
+		return res
+	}
+	if len(res.RankedPeers) == 0 {
+		record(impact.DispositionAbstained, impact.ReasonIneligible)
+		return res
+	}
+	if len(res.RankedPeers) == 1 {
+		record(impact.DispositionSkipped, impact.ReasonIneligible)
+		return res
+	}
+	prefPeer, ok, disp, reason := m.memroutingSelectPartnerWithStatus(req.SwarmID, req.ModelBucket, req.HeavyCompute, res.RankedPeers)
+	if !ok {
+		record(disp, reason)
+		return res
+	}
+	if prefPeer != origPeer {
+		res.Peer = prefPeer
+		res.Reason = nonEmpty(strings.TrimSpace(res.Reason), "selector") + "+memrouting"
+		record(impact.DispositionChanged, impact.ReasonDifferent)
+		return res
+	}
+	record(impact.DispositionSame, impact.ReasonNoEffect)
 	return res
 }
 

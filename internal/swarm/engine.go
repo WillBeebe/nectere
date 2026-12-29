@@ -23,6 +23,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/execauth"
 	"github.com/WillBeebe/nectere/v2/internal/execruntime"
 	"github.com/WillBeebe/nectere/v2/internal/farirecord"
+	"github.com/WillBeebe/nectere/v2/internal/impact"
 	"github.com/WillBeebe/nectere/v2/internal/latent"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/modelguide"
@@ -288,6 +289,7 @@ type Manager struct {
 	contextCompact            *contextCompactController
 	fariPool                  *fari.Pool
 	fariRecorder              atomic.Pointer[farirecord.Recorder]
+	impactRecorder            atomic.Pointer[impact.Recorder]
 	turnLoop                  atomic.Pointer[TurnLoopController]
 	latentProbes              *latent.ProbeStore
 	sessionEvaluations        sync.Map // convID -> struct{}; serialize taper and compact inspection through continuation
@@ -596,6 +598,25 @@ func (m *Manager) AgentRegistry() *AgentRegistry {
 		return nil
 	}
 	return m.agentRegistry.Load()
+}
+
+// Impact returns the Manager's in-process Memoria impact recorder, or nil when
+// none is attached (the default for tests and offline replay). Safe on a nil
+// Manager and never acquires Manager locks.
+func (m *Manager) Impact() *impact.Recorder {
+	if m == nil {
+		return nil
+	}
+	return m.impactRecorder.Load()
+}
+
+// SetImpactRecorder attaches or clears the Manager's Memoria impact recorder.
+// Intended for live daemon initialization; tests and replay leave it nil by default.
+func (m *Manager) SetImpactRecorder(rec *impact.Recorder) {
+	if m == nil {
+		return
+	}
+	m.impactRecorder.Store(rec)
 }
 
 // LoadAgentRegistry loads agents/*/{agent.json,config.yaml,agent.md} from pluginRoot/agents

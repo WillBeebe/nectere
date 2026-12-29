@@ -503,19 +503,31 @@ func buildSignedStarterBundle(
 	wake := mergeBinaryStarterTable(counts.EligibilityWake[:], base.EligibilityWake[:])
 	taper := mergeBinaryStarterTable(counts.TaperCache[:], base.TaperCache[:])
 
+	payload := startermemoria.StarterPayload{
+		SchemaVersion:   startermemoria.SchemaVersion,
+		BundleVersion:   bundleVersion,
+		Source:          startermemoria.SourceSignedLocal,
+		CompatEnv:       startermemoria.DefaultCompatEnv(),
+		CreatedAtUnix:   nowUnix,
+		ExpiresAtUnix:   expiresAtUnix,
+		Duration:        dur,
+		ReworkRisk:      toReworkRiskMatrix(rw),
+		EligibilityWake: toEligibilityWakeMatrix(wake),
+		TaperCache:      toTaperCacheMatrix(taper),
+	}
+	return sealSignedStarterPayload(payload, priv, keyID)
+}
+
+func sealSignedStarterPayload(
+	payload startermemoria.StarterPayload,
+	priv ed25519.PrivateKey,
+	keyID string,
+) (*startermemoria.StarterBundle, error) {
+	if payload.Source == startermemoria.SourceEmbeddedPinned {
+		return nil, fmt.Errorf("%w: cannot sign external bundle as %q", overlay.ErrInvalidBundle, startermemoria.SourceEmbeddedPinned)
+	}
 	sb := &startermemoria.StarterBundle{
-		StarterPayload: startermemoria.StarterPayload{
-			SchemaVersion:   startermemoria.SchemaVersion,
-			BundleVersion:   bundleVersion,
-			Source:          startermemoria.SourceSignedLocal,
-			CompatEnv:       startermemoria.DefaultCompatEnv(),
-			CreatedAtUnix:   nowUnix,
-			ExpiresAtUnix:   expiresAtUnix,
-			Duration:        dur,
-			ReworkRisk:      toReworkRiskMatrix(rw),
-			EligibilityWake: toEligibilityWakeMatrix(wake),
-			TaperCache:      toTaperCacheMatrix(taper),
-		},
+		StarterPayload: payload,
 	}
 	if err := sb.Sign(priv, keyID); err != nil {
 		return nil, fmt.Errorf("sign starter bundle: %w", err)
@@ -583,26 +595,31 @@ func mergeBinaryStarterTable(counts, base [][2]float64) [][2]float64 {
 	out := make([][2]float64, len(base))
 	copy(out, base)
 	for i := range counts {
-		c0 := maxFiniteNonNeg(counts[i][0])
-		c1 := maxFiniteNonNeg(counts[i][1])
-		if c0+c1 <= 0 {
-			continue
-		}
-		m0 := c0 + priorMass*base[i][0]
-		m1 := c1 + priorMass*base[i][1]
-		p0 := m0 / (m0 + m1)
-		if p0 < minProb {
-			p0 = minProb
-		}
-		if p0 > 1.0-minProb {
-			p0 = 1.0 - minProb
-		}
-		cand := [2]float64{p0, 1.0 - p0}
-		if !startermemoria.CheckTie(cand[:], startermemoria.TieEpsilon) {
-			out[i] = cand
-		}
+		out[i] = mergeBinaryStarterRow(counts[i], base[i], priorMass, minProb)
 	}
 	return out
+}
+
+func mergeBinaryStarterRow(count, base [2]float64, priorMass, minProb float64) [2]float64 {
+	c0 := maxFiniteNonNeg(count[0])
+	c1 := maxFiniteNonNeg(count[1])
+	if c0+c1 <= 0 {
+		return base
+	}
+	m0 := c0 + priorMass*base[0]
+	m1 := c1 + priorMass*base[1]
+	p0 := m0 / (m0 + m1)
+	if p0 < minProb {
+		p0 = minProb
+	}
+	if p0 > 1.0-minProb {
+		p0 = 1.0 - minProb
+	}
+	cand := [2]float64{p0, 1.0 - p0}
+	if startermemoria.CheckTie(cand[:], startermemoria.TieEpsilon) {
+		return base
+	}
+	return cand
 }
 
 func toReworkRiskMatrix(rows [][2]float64) [startermemoria.ReworkRiskContexts][startermemoria.ReworkRiskClasses]float64 {

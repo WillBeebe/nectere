@@ -40,6 +40,7 @@ import (
 	_ "github.com/WillBeebe/nectere/v2/internal/harness/cursor"
 	_ "github.com/WillBeebe/nectere/v2/internal/harness/opencode"
 	_ "github.com/WillBeebe/nectere/v2/internal/harness/vertexmaas"
+	"github.com/WillBeebe/nectere/v2/internal/impact"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
 	"github.com/WillBeebe/nectere/v2/internal/mcp"
 	"github.com/WillBeebe/nectere/v2/internal/metricmemory"
@@ -638,6 +639,8 @@ func main() {
 	swarmMgrRef.Store(swarmMgr)
 	wirePlacementPolicyProvider(swarmMgr, dataDir)
 	wireRemoteAttachmentStore(swarmMgr, dataDir)
+	impactRec := impact.New(time.Now().UTC())
+	swarmMgr.SetImpactRecorder(impactRec)
 	wtMgr := worktree.NewManager(filepath.Join(pluginDataDir, "worktrees"))
 	bootHygieneCtx, bootHygieneCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	runDaemonBootHygiene(bootHygieneCtx, dataDir, pluginDataDir, wtMgr, swarmMgr, comlinkbridge.DefaultStaleChunkDirMaxAge, 24*time.Hour)
@@ -839,6 +842,9 @@ func main() {
 	wireDagRunnerTurnLoopServer(turnloopStack, srv)
 	if metricsHistory != nil {
 		srv.SetMetricsHistory(metricsHistory.Query)
+	}
+	if rec := swarmMgr.Impact(); rec != nil {
+		srv.SetImpactRecorder(rec)
 	}
 	if broker != nil {
 		srv.SetBuildBroker(broker)

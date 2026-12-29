@@ -10,13 +10,13 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/WillBeebe/memoria/pinned"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/contract"
 	"github.com/WillBeebe/nectere/v2/internal/turnloop/evidence/internal/evidw5"
 )
@@ -244,63 +244,42 @@ func OpenPinnedOutcomeSnapshot(root fs.FS, pin *contract.MemoriaPin, nowUTC time
 	if check.Abstained {
 		return MemoriaOutcomeSnapshot{}, check
 	}
-	if root == nil {
-		return MemoriaOutcomeSnapshot{}, AdvisoryCheckResult{
-			Abstained:     true,
-			Reason:        contract.ReasonMissingEvidence,
-			Room:          pin.Room,
-			VersionSHA256: pin.VersionSHA256,
-			Detail:        "memoria snapshot filesystem is nil",
-		}
-	}
-
-	// Strictly pinned path: never open or follow <room>/current.
-	relPath := path.Join(pin.Room, pin.VersionSHA256+".json")
-	f, err := root.Open(relPath)
+	// Strictly pinned read: never open or follow <room>/current.
+	raw, err := pinned.Read(root, pin.Room, pin.VersionSHA256, pinned.Options{
+		MaxBytes: MaxMemoriaSnapshotBytes,
+		RoomCheck: func(room string) bool {
+			return validateRoomName(room) == nil
+		},
+	})
 	if err != nil {
-		return MemoriaOutcomeSnapshot{}, AdvisoryCheckResult{
+		res := AdvisoryCheckResult{
 			Abstained:     true,
 			Reason:        contract.ReasonMissingEvidence,
 			Room:          pin.Room,
 			VersionSHA256: pin.VersionSHA256,
-			Detail:        "pinned memoria snapshot unavailable",
 		}
-	}
-	defer f.Close()
-
-	limited := io.LimitReader(f, MaxMemoriaSnapshotBytes+1)
-	raw, err := io.ReadAll(limited)
-	if err != nil {
-		return MemoriaOutcomeSnapshot{}, AdvisoryCheckResult{
-			Abstained:     true,
-			Reason:        contract.ReasonMissingEvidence,
-			Room:          pin.Room,
-			VersionSHA256: pin.VersionSHA256,
-			Detail:        "failed reading pinned memoria snapshot",
+		var pe *pinned.Error
+		switch {
+		case errors.Is(err, pinned.ErrNilFS):
+			res.Detail = "memoria snapshot filesystem is nil"
+		case errors.Is(err, pinned.ErrInvalidRoom):
+			res.Room = ""
+			res.VersionSHA256 = ""
+			res.Detail = "invalid memoria room name"
+		case errors.Is(err, pinned.ErrTooLarge):
+			res.Tampered = true
+			res.Detail = "pinned memoria snapshot exceeds size limit"
+		case errors.Is(err, pinned.ErrDigestMismatch):
+			res.Tampered = true
+			res.Detail = "pinned memoria snapshot sha256 mismatch"
+		case errors.Is(err, pinned.ErrNotFound):
+			res.Detail = "pinned memoria snapshot unavailable"
+		case errors.As(err, &pe) && pe.Stage == pinned.StageRead:
+			res.Detail = "failed reading pinned memoria snapshot"
+		default:
+			res.Detail = "pinned memoria snapshot unavailable"
 		}
-	}
-	if len(raw) > MaxMemoriaSnapshotBytes {
-		return MemoriaOutcomeSnapshot{}, AdvisoryCheckResult{
-			Abstained:     true,
-			Reason:        contract.ReasonMissingEvidence,
-			Room:          pin.Room,
-			VersionSHA256: pin.VersionSHA256,
-			Tampered:      true,
-			Detail:        "pinned memoria snapshot exceeds size limit",
-		}
-	}
-
-	sum := sha256.Sum256(raw)
-	gotHex := hex.EncodeToString(sum[:])
-	if gotHex != pin.VersionSHA256 {
-		return MemoriaOutcomeSnapshot{}, AdvisoryCheckResult{
-			Abstained:     true,
-			Reason:        contract.ReasonMissingEvidence,
-			Room:          pin.Room,
-			VersionSHA256: pin.VersionSHA256,
-			Tampered:      true,
-			Detail:        "pinned memoria snapshot sha256 mismatch",
-		}
+		return MemoriaOutcomeSnapshot{}, res
 	}
 
 	var snap MemoriaOutcomeSnapshot

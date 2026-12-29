@@ -1,0 +1,10 @@
+{
+  "package": "rolloutf5",
+  "programs": [
+    {
+      "source": "policy.fari",
+      "func": "EvalRolloutPolicy",
+      "output": "policy_gen.go"
+    }
+  ]
+}
