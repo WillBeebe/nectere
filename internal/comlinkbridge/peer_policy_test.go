@@ -529,17 +529,17 @@ func TestPeerPolicyCrossOwnerFailClosedAndOptIn(t *testing.T) {
 			return `{"summary":"ok","outcome":"completed","content":"done"}`
 		}
 
-		must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("cross-ok-task"), remoteOpMessage{
+		must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("cross-ok-task"), withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpTaskDispatch, SwarmID: "sw-x-2", MemberName: "w1", TaskName: "t1", Generation: 1,
-		}))
+		}, false)))
 		mustRecv(t, h.ls.startedCh, 3*time.Second, "task StartCascade")
 		waitUntil(t, 3*time.Second, "task completes before review", func() bool {
 			return h.handler.PeerActiveCount(parentA) == 0
 		})
 
-		must(t, h.handler.HandleReviewRequest(ctx, h.metaA("cross-ok-rev"), remoteOpMessage{
+		must(t, h.handler.HandleReviewRequest(ctx, h.metaA("cross-ok-rev"), withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpReviewRequest, SwarmID: "sw-x-2", MemberName: "v1", TaskName: "t1", Generation: 1,
-		}))
+		}, true)))
 		mustRecv(t, h.ls.startedCh, 3*time.Second, "review StartCascade")
 		waitUntil(t, 3*time.Second, "review completes", func() bool {
 			return h.handler.PeerActiveCount(parentA) == 0
@@ -559,9 +559,9 @@ func TestPeerPolicyCrossOwnerFailClosedAndOptIn(t *testing.T) {
 		t.Setenv(EnvPeerPolicies, "")
 		t.Setenv(EnvAllowCrossOwnerDispatch, "")
 		h := newPolicyTestHarness(t, nil, schema.PermissionPolicyYOLO, nil, "")
-		must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("unset-ok"), remoteOpMessage{
+		must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("unset-ok"), withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpTaskDispatch, SwarmID: "sw-unset", MemberName: "w1", TaskName: "t1", Generation: 1,
-		}))
+		}, false)))
 		mustRecv(t, h.ls.startedCh, 3*time.Second, "unset policy StartCascade")
 
 		// Invalid NECTERE_COMLINK_PEER_POLICIES must fail closed in NewInboundDaemonHandler and Start().
@@ -618,10 +618,10 @@ func TestPeerPolicyMaxPolicyAllowedReposAndChildSwarms(t *testing.T) {
 		h.parentA = parentA
 		h.ls.pendingPermSpec = map[string]any{"tool": "run_command", "command": "rm -rf /tmp/nonexistent"}
 
-		must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("clamp-worker-1"), remoteOpMessage{
+		must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("clamp-worker-1"), withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpTaskDispatch, SwarmID: "sw-clamp", MemberName: "w1", TaskName: "t_clamp", Generation: 1,
 			PermissionPolicy: schema.PermissionPolicyYOLO,
-		}))
+		}, false)))
 		perm := mustRecv(t, h.ls.permCh, 3*time.Second, "worker HandlePermission")
 		check(t, !perm.Allow, "expected worker run_command denied under peer.MaxPolicy=strict, got %+v", perm)
 
@@ -680,18 +680,18 @@ func TestPeerPolicyMaxPolicyAllowedReposAndChildSwarms(t *testing.T) {
 		h.parentB = parentB
 
 		// 1. Clean basename match via WorkspaceURIs -> allowed.
-		must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("repo-ok-name"), remoteOpMessage{
+		must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("repo-ok-name"), withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpTaskDispatch, SwarmID: "sw-repo-1", MemberName: "w1", TaskName: "t1", Generation: 1,
 			WorkspaceURIs: []string{fmt.Sprintf("file://%s", filepath.ToSlash(allowedRepo))},
-		}))
+		}, false)))
 		mustRecv(t, h.ls.startedCh, 3*time.Second, "allowed-repo task started")
 
 		// 2. Fingerprint match from peer B -> allowed.
 		metaB := InboundMessageContext{PeerNumber: h.parentB, PeerPubID: h.pubB.ID(), ProtoVersion: ComlinkProtoV2, MsgID: "repo-ok-fp"}
-		must(t, h.handler.HandleTaskDispatch(ctx, metaB, remoteOpMessage{
+		must(t, h.handler.HandleTaskDispatch(ctx, metaB, withTestDispatchGuide(remoteOpMessage{
 			NectereOp: OpTaskDispatch, SwarmID: "sw-repo-2", MemberName: "w1", TaskName: "t2", Generation: 1,
 			RepoFingerprint: alphaFP,
-		}))
+		}, false)))
 		mustRecv(t, h.ls.startedCh, 3*time.Second, "allowed-fp task started")
 
 		// 3. Mismatched repo & missing repo metadata -> ErrPeerRepoNotAllowed.
@@ -756,20 +756,20 @@ func TestPeerPolicySlotCapBackpressureAndCancelRelease(t *testing.T) {
 	h.ls.blockUntilCancel = true
 
 	// Admit 2 blocking tasks -> consumes full 2 cross-owner headroom slots.
-	must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("slot-1"), remoteOpMessage{
+	must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("slot-1"), withTestDispatchGuide(remoteOpMessage{
 		NectereOp: OpTaskDispatch, SwarmID: "sw-cap", MemberName: "w1", TaskName: "t1", Generation: 1,
-	}))
+	}, false)))
 	cid1 := mustRecv(t, h.ls.waitEnterCh, 3*time.Second, "task 1 running")
 
 	// Redelivery of active task must deduplicate without consuming a second slot!
-	must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("slot-1-dup"), remoteOpMessage{
+	must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("slot-1-dup"), withTestDispatchGuide(remoteOpMessage{
 		NectereOp: OpTaskDispatch, SwarmID: "sw-cap", MemberName: "w1", TaskName: "t1", Generation: 1,
-	}))
+	}, false)))
 	check(t, h.handler.PeerActiveCount(parentA) == 1, "dedup must keep PeerActiveCount=1, got %d", h.handler.PeerActiveCount(parentA))
 
-	must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("slot-2"), remoteOpMessage{
+	must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("slot-2"), withTestDispatchGuide(remoteOpMessage{
 		NectereOp: OpTaskDispatch, SwarmID: "sw-cap", MemberName: "w2", TaskName: "t2", Generation: 1,
-	}))
+	}, false)))
 	cid2 := mustRecv(t, h.ls.waitEnterCh, 3*time.Second, "task 2 running")
 	check(t, h.handler.PeerActiveCount(parentA) == 2 && h.handler.CrossOwnerActiveCount() == 2,
 		"expected active=2/2, got peer=%d cross=%d", h.handler.PeerActiveCount(parentA), h.handler.CrossOwnerActiveCount())
@@ -797,9 +797,9 @@ func TestPeerPolicySlotCapBackpressureAndCancelRelease(t *testing.T) {
 	})
 
 	// Now 1 slot is free again; dispatch t4 cleanly and then complete t2 + t4 normally.
-	must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("slot-4"), remoteOpMessage{
+	must(t, h.handler.HandleTaskDispatch(ctx, h.metaA("slot-4"), withTestDispatchGuide(remoteOpMessage{
 		NectereOp: OpTaskDispatch, SwarmID: "sw-cap", MemberName: "w4", TaskName: "t4", Generation: 1,
-	}))
+	}, false)))
 	cid4 := mustRecv(t, h.ls.waitEnterCh, 3*time.Second, "task 4 running")
 
 	h.ls.mu.Lock()

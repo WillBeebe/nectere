@@ -21,6 +21,7 @@ import (
 	"github.com/WillBeebe/nectere/v2/internal/comlinkconfig"
 	"github.com/WillBeebe/nectere/v2/internal/compute"
 	"github.com/WillBeebe/nectere/v2/internal/lsclient"
+	"github.com/WillBeebe/nectere/v2/internal/modelguide"
 	"github.com/WillBeebe/nectere/v2/internal/swarm"
 	"github.com/WillBeebe/nectere/v2/internal/swarm/state"
 	statebackend "github.com/WillBeebe/nectere/v2/internal/swarm/state/backend"
@@ -483,6 +484,7 @@ type remoteOpMessage struct {
 	TaskName     string                    `json:"task_name,omitempty"`
 	TaskID       string                    `json:"task_id,omitempty"`
 	Generation   uint64                    `json:"generation,omitempty"`
+	SpecRevision int                       `json:"spec_revision,omitempty"`
 	Slot         string                    `json:"slot,omitempty"`
 	Content      string                    `json:"content,omitempty"`
 	Summary      string                    `json:"summary,omitempty"`
@@ -492,36 +494,37 @@ type remoteOpMessage struct {
 	Attestation  *nex.ExecutionAttestation `json:"attestation,omitempty"`
 
 	// Task & review dispatch fields
-	Purpose            string                   `json:"purpose,omitempty"`
-	AcceptanceCriteria string                   `json:"acceptance_criteria,omitempty"`
-	Outputs            []string                 `json:"outputs,omitempty"`
-	DissentPolicy      string                   `json:"dissent_policy,omitempty"`
-	Witnesses          []string                 `json:"witnesses,omitempty"`
-	Assignee           string                   `json:"assignee,omitempty"`
-	ReportSummary      string                   `json:"report_summary,omitempty"`
-	ArtifactDigest     string                   `json:"artifact_digest,omitempty"`
-	ArtifactPreview    string                   `json:"artifact_preview,omitempty"`
-	ArtifactTransferID string                   `json:"artifact_transfer_id,omitempty"`
-	ArtifactSHA256     string                   `json:"artifact_sha256,omitempty"`
-	Brief              string                   `json:"brief,omitempty"`
-	Agent              string                   `json:"agent,omitempty"`
-	ModelRequested     string                   `json:"model_requested,omitempty"`
-	GuideID            string                   `json:"guide_id,omitempty"`
-	GuideDigest        string                   `json:"guide_sha256,omitempty"`
-	GuideRole          string                   `json:"guide_role,omitempty"`
-	GuideTier          string                   `json:"guide_tier,omitempty"`
-	ModelEnum          string                   `json:"model_enum,omitempty"`
-	ModelLabel         string                   `json:"model_label,omitempty"`
-	CostTier           string                   `json:"cost_tier,omitempty"`
-	PermissionPolicy   string                   `json:"permission_policy,omitempty"`
-	WorkspaceURIs      []string                 `json:"workspace_uris,omitempty"`
-	OwnedPaths         []string                 `json:"owned_paths,omitempty"`
-	ReadPaths          []string                 `json:"read_paths,omitempty"`
-	SiblingScopes      []swarm.SiblingTaskScope `json:"sibling_scopes,omitempty"`
-	ReadOnly           bool                     `json:"read_only,omitempty"`
-	ReworkNotes        string                   `json:"rework_notes,omitempty"`
-	ConvID             string                   `json:"conv_id,omitempty"`
-	Dissenter          string                   `json:"dissenter,omitempty"`
+	Purpose            string                       `json:"purpose,omitempty"`
+	AcceptanceCriteria string                       `json:"acceptance_criteria,omitempty"`
+	Outputs            []string                     `json:"outputs,omitempty"`
+	DissentPolicy      string                       `json:"dissent_policy,omitempty"`
+	Witnesses          []string                     `json:"witnesses,omitempty"`
+	Assignee           string                       `json:"assignee,omitempty"`
+	ReportSummary      string                       `json:"report_summary,omitempty"`
+	ArtifactDigest     string                       `json:"artifact_digest,omitempty"`
+	ArtifactPreview    string                       `json:"artifact_preview,omitempty"`
+	ArtifactTransferID string                       `json:"artifact_transfer_id,omitempty"`
+	ArtifactSHA256     string                       `json:"artifact_sha256,omitempty"`
+	Brief              string                       `json:"brief,omitempty"`
+	Agent              string                       `json:"agent,omitempty"`
+	ModelRequested     string                       `json:"model_requested,omitempty"`
+	GuideID            string                       `json:"guide_id,omitempty"`
+	GuideDigest        string                       `json:"guide_sha256,omitempty"`
+	GuideRole          string                       `json:"guide_role,omitempty"`
+	GuideTier          string                       `json:"guide_tier,omitempty"`
+	Eligibility        *modelguide.EligibilityFacts `json:"eligibility,omitempty"`
+	ModelEnum          string                       `json:"model_enum,omitempty"`
+	ModelLabel         string                       `json:"model_label,omitempty"`
+	CostTier           string                       `json:"cost_tier,omitempty"`
+	PermissionPolicy   string                       `json:"permission_policy,omitempty"`
+	WorkspaceURIs      []string                     `json:"workspace_uris,omitempty"`
+	OwnedPaths         []string                     `json:"owned_paths,omitempty"`
+	ReadPaths          []string                     `json:"read_paths,omitempty"`
+	SiblingScopes      []swarm.SiblingTaskScope     `json:"sibling_scopes,omitempty"`
+	ReadOnly           bool                         `json:"read_only,omitempty"`
+	ReworkNotes        string                       `json:"rework_notes,omitempty"`
+	ConvID             string                       `json:"conv_id,omitempty"`
+	Dissenter          string                       `json:"dissenter,omitempty"`
 
 	// Signed host_hello challenge & heartbeat/capacity fields
 	DaemonPub         *nex.Public       `json:"daemon_pub,omitempty"`

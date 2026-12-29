@@ -71,9 +71,14 @@ func TestFederationRemoteWorkerAndVerifierEndToEnd(t *testing.T) {
 	}
 	rw := spawn("rem-w1", swarm.RoleWorker, "remote-worker", "flash-next", "Execute task")
 	rv := spawn("rem-v1", swarm.RoleVerifier, "remote-verifier", "opus-high", "Verify task")
-	for _, x := range []struct{ call, from string }{{rw.ComlinkCallID, workerNum}, {rv.ComlinkCallID, verNum}} {
-		srv.emitEvent(Event{Type: "answer", Call: x.call, From: x.from})
-		_ = waitForSayOp(t, srv, x.call, OpHostHello, 2*time.Second)
+	workerID, _ := mustID(t)
+	verifierID, _ := mustID(t)
+	for _, x := range []struct {
+		call, from string
+		id         nex.Identity
+	}{{rw.ComlinkCallID, workerNum, workerID}, {rv.ComlinkCallID, verNum, verifierID}} {
+		completeV2Hello(t, srv, nil, "answer", x.call, x.id, x.from, selfNum, nil)
+		waitCircuitOnline(t, br.Federation, x.from, ComlinkProtoV2, true)
 	}
 
 	_, err = mgr.CreateTask(swarm.CreateTaskRequest{SwarmID: snap.SwarmID, CallerConvID: coordConv, Name: "fed_task", Purpose: "Compute digest", AcceptanceCriteria: "SHA-256", Witnesses: []string{"rem-v1"}, DissentPolicy: "block_fast"})

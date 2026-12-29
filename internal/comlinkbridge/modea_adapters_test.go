@@ -797,14 +797,14 @@ func TestModeAAdapters_CancelRemoteTaskAndInboundCancellation(t *testing.T) {
 
 		// Start gen=2 task from parentA (occupies execSem capacity=1).
 		metaA := InboundMessageContext{PeerNumber: parentA, PeerPubID: parentAPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: "disp-gen2"}
-		must(t, dh.HandleTaskDispatch(ctx, metaA, remoteOpMessage{
+		must(t, dh.HandleTaskDispatch(ctx, metaA, withTestDispatchGuide(remoteOpMessage{
 			NectereOp:  OpTaskDispatch,
 			SwarmID:    "swm-sec",
 			MemberName: "w1",
 			TaskName:   "t_sec",
 			Generation: 2,
 			ReadOnly:   true,
-		}))
+		}, false)))
 		var runningCID string
 		select {
 		case runningCID = <-workerLS.waitEnterCh:
@@ -814,14 +814,14 @@ func TestModeAAdapters_CancelRemoteTaskAndInboundCancellation(t *testing.T) {
 
 		// Queue a second task from parentB behind execSem.
 		metaB := InboundMessageContext{PeerNumber: parentB, PeerPubID: parentBPub.ID(), ProtoVersion: ComlinkProtoV2, MsgID: "disp-queued"}
-		must(t, dh.HandleTaskDispatch(ctx, metaB, remoteOpMessage{
+		must(t, dh.HandleTaskDispatch(ctx, metaB, withTestDispatchGuide(remoteOpMessage{
 			NectereOp:  OpTaskDispatch,
 			SwarmID:    "swm-sec-b",
 			MemberName: "w2",
 			TaskName:   "t_queued",
 			Generation: 1,
 			ReadOnly:   true,
-		}))
+		}, false)))
 
 		// 1. Rogue peer direct HandleTaskCancel -> ErrPeerNotAllowed.
 		errRogue := dh.HandleTaskCancel(ctx, InboundMessageContext{PeerNumber: roguePeer, ProtoVersion: ComlinkProtoV2}, remoteOpMessage{
