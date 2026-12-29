@@ -3,6 +3,7 @@ package runtime_test
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
@@ -409,6 +410,218 @@ func TestN03AssignmentImmutabilityTupleAndConflict(t *testing.T) {
 	if _, err := svc.ObserveTurnWithResult(ctx, evSvcTampered); !errors.Is(err, runtime.ErrAssignmentConflict) {
 		t.Fatalf("expected ErrAssignmentConflict on replay with altered CorrectionOfEventID, got %v", err)
 	}
+}
+
+func TestEnrichedReplayAcceptsCommittedObservationAndRejectsTampering(t *testing.T) {
+	ctx := context.Background()
+	snap, _, _ := makeN03SampleSnapshotAndBatch("swm-enrich-replay", "dec-er-1", "act-er-1", "ev-er-1")
+	h := newHarness(t)
+	h.seedFromSnapshot(snap)
+
+	svc, err := runtime.OpenService(ctx, runtime.Config{
+		DBPath:        filepath.Join(t.TempDir(), "enriched_replay.db"),
+		StateProvider: h,
+		Actuator:      h,
+		Clock:         h.clock,
+	})
+	if err != nil {
+		t.Fatalf("open service: %v", err)
+	}
+	defer func() { _ = svc.Close() }()
+
+	ev := contract.TurnEvent{
+		SchemaVersion:      contract.SchemaVersion,
+		Source:             contract.SourceDriver,
+		EventID:            "ev-enrich-1",
+		LogicalTurnID:      "turn-enrich-1",
+		Runtime:            contract.RuntimeExec,
+		SessionIncarnation: "inc-boot-1",
+		SwarmID:            snap.SwarmID,
+		RootSwarmID:        snap.SwarmID,
+		MemberName:         "w1",
+		MemberRole:         contract.RoleWorker,
+		MonotonicSeq:       1,
+		Phase:              contract.PhasePostTurn,
+		TaskName:           "t1",
+		TaskGeneration:     1,
+		ObservedAt:         h.clock.NowUTC(),
+		BootElapsed:        time.Second,
+	}
+	if _, err := svc.ObserveTurnWithResult(ctx, ev); err != nil {
+		t.Fatalf("initial ObserveTurnWithResult: %v", err)
+	}
+
+	obs, found, err := svc.Outbox().LookupTurnObservation(ctx, ev.Source, ev.EventID)
+	if err != nil || !found {
+		t.Fatalf("LookupTurnObservation: found=%v err=%v", found, err)
+	}
+	if obs.Event.Cogito == nil {
+		t.Fatalf("expected committed observation to be enriched with Cogito")
+	}
+
+	// 1. Original un-enriched event replay is still accepted as duplicate.
+	origReplay, err := svc.ObserveTurnWithResult(ctx, ev)
+	if err != nil || !origReplay.Duplicate {
+		t.Fatalf("original replay: duplicate=%v err=%v", origReplay.Duplicate, err)
+	}
+
+	// 2. Exact committed enriched observation replay (across restart metadata) is accepted as duplicate.
+	enrichedReplay := obs.Event
+	enrichedReplay.SessionIncarnation = "inc-boot-2"
+	enrichedReplay.ObservedAt = h.clock.NowUTC().Add(time.Minute)
+	enrichedReplay.BootElapsed = 10 * time.Second
+	res, err := svc.ObserveTurnWithResult(ctx, enrichedReplay)
+	if err != nil || !res.Duplicate {
+		t.Fatalf("exact enriched replay: duplicate=%v err=%v", res.Duplicate, err)
+	}
+
+	// 3. Replay with tampered Cogito observation is rejected with ErrAssignmentConflict.
+	tamperedCogito := obs.Event
+	cogCopy := *obs.Event.Cogito
+	cogCopy.ChangedSinceCheckpoint = !cogCopy.ChangedSinceCheckpoint
+	cogCopy.Blocker = contract.BlockerEvidence
+	cogCopy.BlockerReason = contract.ReasonMissingEvidence
+	tamperedCogito.Cogito = &cogCopy
+	if _, err := svc.ObserveTurnWithResult(ctx, tamperedCogito); !errors.Is(err, runtime.ErrAssignmentConflict) {
+		t.Fatalf("expected ErrAssignmentConflict on tampered Cogito replay, got %v", err)
+	}
+
+	// 4. Replay with altered semantic field is rejected with ErrAssignmentConflict.
+	tamperedSemantic := obs.Event
+	tamperedSemantic.CorrectionOfEventID = "ev-forged-parent"
+	if _, err := svc.ObserveTurnWithResult(ctx, tamperedSemantic); !errors.Is(err, runtime.ErrAssignmentConflict) {
+		t.Fatalf("expected ErrAssignmentConflict on altered semantic field replay, got %v", err)
+	}
+}
+
+func TestEnrichedReplayRejectsInconsistentRowAndNilCogito(t *testing.T) {
+	ctx := context.Background()
+	rewriteObservationEvent := func(t *testing.T, dbPath string, src contract.EventSource, eventID string, mutate func(*contract.TurnEvent)) contract.TurnEvent {
+		t.Helper()
+		db := openRawSQLiteForTest(t, dbPath)
+		var raw string
+		if err := db.QueryRowContext(ctx, `SELECT record_json FROM turn_observations WHERE source = ? AND event_id = ?`, string(src), eventID).Scan(&raw); err != nil {
+			t.Fatalf("select turn_observations: %v", err)
+		}
+		var doc map[string]any
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			t.Fatalf("unmarshal record_json: %v", err)
+		}
+		evVal, ok := doc["Event"]
+		if !ok {
+			t.Fatalf("record_json missing Event key: %s", raw)
+		}
+		evRaw, err := json.Marshal(evVal)
+		if err != nil {
+			t.Fatalf("marshal event: %v", err)
+		}
+		var ev contract.TurnEvent
+		if err := json.Unmarshal(evRaw, &ev); err != nil {
+			t.Fatalf("unmarshal event: %v", err)
+		}
+		mutate(&ev)
+		doc["Event"] = ev
+		updated, err := json.Marshal(doc)
+		if err != nil {
+			t.Fatalf("marshal updated record_json: %v", err)
+		}
+		res, err := db.ExecContext(ctx, `UPDATE turn_observations SET record_json = ? WHERE source = ? AND event_id = ?`, string(updated), string(src), eventID)
+		if err != nil {
+			t.Fatalf("update turn_observations: %v", err)
+		}
+		if n, _ := res.RowsAffected(); n != 1 {
+			t.Fatalf("expected 1 updated row, got %d", n)
+		}
+		return ev
+	}
+
+	openSeeded := func(t *testing.T, name string) (string, *runtime.Service, contract.TurnEvent, contract.TurnEvent) {
+		t.Helper()
+		snap, _, _ := makeN03SampleSnapshotAndBatch("swm-"+name, "dec-"+name, "act-"+name, "ev-"+name)
+		h := newHarness(t)
+		h.seedFromSnapshot(snap)
+		dbPath := filepath.Join(t.TempDir(), name+".db")
+		svc, err := runtime.OpenService(ctx, runtime.Config{
+			DBPath:        dbPath,
+			StateProvider: h,
+			Actuator:      h,
+			Clock:         h.clock,
+		})
+		if err != nil {
+			t.Fatalf("open service: %v", err)
+		}
+		t.Cleanup(func() { _ = svc.Close() })
+		ev := contract.TurnEvent{
+			SchemaVersion:      contract.SchemaVersion,
+			Source:             contract.SourceDriver,
+			EventID:            "ev-" + name,
+			LogicalTurnID:      "turn-" + name,
+			Runtime:            contract.RuntimeExec,
+			SessionIncarnation: "inc-boot-1",
+			SwarmID:            snap.SwarmID,
+			RootSwarmID:        snap.SwarmID,
+			MemberName:         "w1",
+			MemberRole:         contract.RoleWorker,
+			MonotonicSeq:       1,
+			Phase:              contract.PhasePostTurn,
+			TaskName:           "t1",
+			TaskGeneration:     1,
+			ObservedAt:         h.clock.NowUTC(),
+			BootElapsed:        time.Second,
+		}
+		if _, err := svc.ObserveTurnWithResult(ctx, ev); err != nil {
+			t.Fatalf("initial ObserveTurnWithResult: %v", err)
+		}
+		obs, found, err := svc.Outbox().LookupTurnObservation(ctx, ev.Source, ev.EventID)
+		if err != nil || !found || obs.Event.Cogito == nil {
+			t.Fatalf("LookupTurnObservation: found=%v cogito=%v err=%v", found, obs.Event.Cogito, err)
+		}
+		return dbPath, svc, ev, obs.Event
+	}
+
+	t.Run("inconsistent_row_non_nil_cogito", func(t *testing.T) {
+		dbPath, svc, ev, _ := openSeeded(t, "inc-nonnil")
+		mutated := rewriteObservationEvent(t, dbPath, ev.Source, ev.EventID, func(e *contract.TurnEvent) {
+			e.CorrectionOfEventID = "other"
+		})
+		if mutated.Cogito == nil {
+			t.Fatalf("expected non-nil Cogito in mutated row")
+		}
+		if _, err := svc.ObserveTurnWithResult(ctx, mutated); !errors.Is(err, runtime.ErrAssignmentConflict) {
+			t.Fatalf("expected ErrAssignmentConflict on inconsistent row with non-nil Cogito, got %v", err)
+		}
+	})
+
+	t.Run("inconsistent_row_nil_cogito", func(t *testing.T) {
+		dbPath, svc, ev, _ := openSeeded(t, "inc-nil")
+		mutated := rewriteObservationEvent(t, dbPath, ev.Source, ev.EventID, func(e *contract.TurnEvent) {
+			e.CorrectionOfEventID = "other"
+			e.Cogito = nil
+		})
+		if _, err := svc.ObserveTurnWithResult(ctx, mutated); !errors.Is(err, runtime.ErrAssignmentConflict) {
+			t.Fatalf("expected ErrAssignmentConflict on inconsistent row with nil Cogito, got %v", err)
+		}
+	})
+
+	t.Run("nil_replay_cogito_with_altered_field", func(t *testing.T) {
+		_, svc, ev, _ := openSeeded(t, "nil-replay")
+		altered := ev
+		altered.CorrectionOfEventID = "other"
+		altered.Cogito = nil
+		if _, err := svc.ObserveTurnWithResult(ctx, altered); !errors.Is(err, runtime.ErrAssignmentConflict) {
+			t.Fatalf("expected ErrAssignmentConflict on nil-Cogito replay with altered field, got %v", err)
+		}
+	})
+
+	t.Run("nil_stored_cogito_with_non_nil_replay", func(t *testing.T) {
+		dbPath, svc, ev, enriched := openSeeded(t, "nil-stored")
+		rewriteObservationEvent(t, dbPath, ev.Source, ev.EventID, func(e *contract.TurnEvent) {
+			e.Cogito = nil
+		})
+		if _, err := svc.ObserveTurnWithResult(ctx, enriched); !errors.Is(err, runtime.ErrAssignmentConflict) {
+			t.Fatalf("expected ErrAssignmentConflict when stored observation has nil Cogito, got %v", err)
+		}
+	})
 }
 
 func TestN03ActionMappingUniquenessAndAccounting(t *testing.T) {

@@ -304,7 +304,27 @@ func (s *Service) resolveLocalReviewIntakeLocked(ctx context.Context, ev contrac
 			return ExecutionAssignment{}, nil, dErr
 		}
 		if existing.RequestDigest != reqDigest {
-			return ExecutionAssignment{}, nil, fmt.Errorf("%w: duplicate trigger %s/%s changed request digest", ErrAssignmentConflict, ev.Source, ev.EventID)
+			committedRec, obsFound, oErr := s.outbox.LookupTurnObservation(ctx, ev.Source, ev.EventID)
+			if oErr != nil {
+				return ExecutionAssignment{}, nil, oErr
+			}
+			matched := false
+			if obsFound && committedRec.Event.SwarmID == ev.SwarmID && ev.Cogito != nil && committedRec.Event.Cogito != nil {
+				base := committedRec.Event
+				base.Cogito = nil
+				baseDigest, bErr := ComputeTriggerRequestDigest(base)
+				if bErr != nil {
+					return ExecutionAssignment{}, nil, bErr
+				}
+				committedDigest, cErr := ComputeTriggerRequestDigest(committedRec.Event)
+				if cErr != nil {
+					return ExecutionAssignment{}, nil, cErr
+				}
+				matched = baseDigest == existing.RequestDigest && committedDigest == reqDigest
+			}
+			if !matched {
+				return ExecutionAssignment{}, nil, fmt.Errorf("%w: duplicate trigger %s/%s changed request digest", ErrAssignmentConflict, ev.Source, ev.EventID)
+			}
 		}
 		return existing, nil, nil
 	}
