@@ -1,0 +1,158 @@
+fari 5
+
+export application uicontract_measuref5
+
+profile
+    name "uicontract_measuref5_f5"
+    max_loop_steps 4096
+    max_alloc_bytes 1048576
+    max_call_depth 32
+    max_type_nodes 4096
+    allow_float64 true
+    float_nan canonical
+    float_inf allow
+    float_rounding half_even
+end
+
+export record EventClass
+    category: Utf8<0, 32>
+    verdict_kind: Utf8<0, 32>
+    is_operational_interruption: Bool
+    is_defect: Bool
+    is_skipped_or_superseded: Bool
+end
+
+pure fn is_verdict_delim(b: UInt8) -> Bool
+    b == 58u8 || b == 32u8 || b == 40u8 || b == 44u8 || b == 59u8 || b == 9u8
+end
+
+pure fn matches_leading_token(v: Utf8<0, 256>, tok: Utf8<0, 32>) -> Bool
+    if v.eq(tok) then
+        return true
+    end
+    let tl: UInt64 = tok.byte_len()
+    if v.byte_len() <= tl || !v.starts_with(tok) then
+        return false
+    end
+    let sep: UInt8 = v.byte_at(tl).unwrap_or(0u8)
+    is_verdict_delim(sep)
+end
+
+export pure fn classify_verdict(verdict_upper: Utf8<0, 256>) -> Utf8<0, 32>
+    if matches_leading_token(verdict_upper, "REJECTED") then
+        return "rejected"
+    end
+    if matches_leading_token(verdict_upper, "ACCEPTED") then
+        return "accepted"
+    end
+    if matches_leading_token(verdict_upper, "INCOMPLETE") then
+        return "incomplete"
+    end
+    if matches_leading_token(verdict_upper, "SUPERSEDED") then
+        return "superseded"
+    end
+    if matches_leading_token(verdict_upper, "SKIPPED") then
+        return "skipped"
+    end
+    "none"
+end
+
+export pure fn classify_event(action: Utf8<0, 64>, verdict_upper: Utf8<0, 256>) -> EventClass
+    let vk: Utf8<0, 32> = classify_verdict(verdict_upper)
+    if action.eq("goal_created") then
+        return EventClass {
+            category: "launch",
+            verdict_kind: "none",
+            is_operational_interruption: false,
+            is_defect: false,
+            is_skipped_or_superseded: false,
+        }
+    end
+    if action.eq("task_claimed") || action.eq("task_resumed") then
+        return EventClass {
+            category: "work_start",
+            verdict_kind: "none",
+            is_operational_interruption: false,
+            is_defect: false,
+            is_skipped_or_superseded: false,
+        }
+    end
+    if action.eq("work_reported") then
+        return EventClass {
+            category: "work_end",
+            verdict_kind: "none",
+            is_operational_interruption: false,
+            is_defect: false,
+            is_skipped_or_superseded: false,
+        }
+    end
+    if action.eq("witness_reviewed") || action.eq("witness_thread") then
+        return EventClass {
+            category: "review",
+            verdict_kind: "none",
+            is_operational_interruption: false,
+            is_defect: false,
+            is_skipped_or_superseded: false,
+        }
+    end
+    if action.eq("task_finalized") then
+        let is_inc: Bool = vk.eq("incomplete")
+        let is_rej: Bool = vk.eq("rejected")
+        let is_skip: Bool = vk.eq("skipped") || vk.eq("superseded")
+        return EventClass {
+            category: "finalized",
+            verdict_kind: vk,
+            is_operational_interruption: is_inc,
+            is_defect: is_rej,
+            is_skipped_or_superseded: is_skip,
+        }
+    end
+    if action.eq("member_mcp_detached") || action.eq("member_killed") then
+        return EventClass {
+            category: "interruption",
+            verdict_kind: "none",
+            is_operational_interruption: true,
+            is_defect: false,
+            is_skipped_or_superseded: false,
+        }
+    end
+    if action.eq("task_skipped") then
+        return EventClass {
+            category: "skip",
+            verdict_kind: "skipped",
+            is_operational_interruption: false,
+            is_defect: false,
+            is_skipped_or_superseded: true,
+        }
+    end
+    if action.eq("task_held") then
+        return EventClass {
+            category: "hold",
+            verdict_kind: "none",
+            is_operational_interruption: false,
+            is_defect: false,
+            is_skipped_or_superseded: false,
+        }
+    end
+    EventClass {
+        category: "other",
+        verdict_kind: vk,
+        is_operational_interruption: false,
+        is_defect: false,
+        is_skipped_or_superseded: false,
+    }
+end
+
+export pure fn classify_cost_status(measured_entries: Int64, total_entries: Int64, has_any_cost: Bool) -> Utf8<0, 16>
+    if !has_any_cost || measured_entries <= 0i64 then
+        return "unavailable"
+    end
+    if measured_entries < total_entries then
+        return "partial"
+    end
+    "measured"
+end
+
+export pure fn is_retry_claim(prior_rejections: Int64) -> Bool
+    prior_rejections > 0i64
+end

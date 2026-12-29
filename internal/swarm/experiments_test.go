@@ -767,8 +767,7 @@ func seedRampReadyExperiment(t *testing.T, ctx context.Context, reg *decisions.E
 			MSPRTTau:        0.05,
 		},
 	}, decisions.ExperimentManagementPolicy{
-		ManagedBy:         decisions.ExperimentManagedByTatrix,
-		Creator:           "tatrix",
+		Creator:           "test",
 		PolicyRev:         "rev-durability",
 		AllowedSourceKind: decisions.CompletionSourceProduct,
 	})
@@ -1830,4 +1829,321 @@ func TestExperimentFeed_CrossJobAndCrossGenAckRejectionPreservesHoldAndStartupRe
 		noErr(t, xErr, "GetExperiment after replay "+eid)
 		wantEq(t, sp.TreatmentPct, 75, eid+" must ramp 50->75% after replay")
 	}
+}
+
+func TestExperimentFeed_TatrixSingleControllerCutoverAndWTUValid(t *testing.T) {
+	ctx := context.Background()
+	h, _, _ := newTaperTestHarness(t, nil)
+	runner := newTestJevRunner(t, &taperTestTransport{})
+	h.mgr.SetJevRunner(runner)
+	reg := h.mgr.ExperimentRegistry()
+
+	seedTatrixExp := func(expID, flagKey string, hardDrop float64, treatAccept bool) {
+		_, _, err := reg.UpsertManagedExperiment(ctx, decisions.ExperimentSpec{
+			ID:            expID,
+			FlagKey:       flagKey,
+			Layer:         expID,
+			LayerMode:     decisions.LayerModeOrthogonal,
+			TreatmentPct:  50,
+			State:         decisions.ExperimentStateRunning,
+			PrimaryMetric: "accept_rate",
+			Config: decisions.ExperimentConfig{
+				MinTrialsPerArm:  10,
+				RampSteps:        []int{10, 25, 50, 75, 100},
+				MSPRTTau:         0.05,
+				HardAcceptDropPP: hardDrop,
+			},
+		}, decisions.ExperimentManagementPolicy{
+			ManagedBy:         decisions.ExperimentManagedByTatrix,
+			Creator:           "tatrix",
+			PolicyRev:         "rev-cutover",
+			AllowedSourceKind: decisions.CompletionSourceProduct,
+		})
+		noErr(t, err, "UpsertManagedExperiment "+expID)
+
+		nowNs := time.Now().UTC().UnixNano()
+		var ctrlKeys, treatKeys []string
+		for idx := 0; len(ctrlKeys) < 20 || len(treatKeys) < 20; idx++ {
+			uk := fmt.Sprintf("cut-%s:u-%d", expID, idx)
+			if decisions.HashExperimentBucket(expID, uk) < 50 {
+				if len(treatKeys) < 20 {
+					treatKeys = append(treatKeys, uk)
+				}
+			} else if len(ctrlKeys) < 20 {
+				ctrlKeys = append(ctrlKeys, uk)
+			}
+		}
+		for i, uk := range ctrlKeys {
+			res, eErr := reg.EvalExperiment(ctx, flagKey, uk)
+			noErr(t, eErr, "eval ctrl")
+			wantEq(t, res.Arm, decisions.ArmControl, "ctrl arm")
+			ctrlAcc := true
+			if treatAccept {
+				ctrlAcc = i < 6
+			}
+			noErr(t, reg.RecordExperimentTrial(ctx, decisions.ExperimentTrial{
+				TrialID: fmt.Sprintf("%s:c:%d", expID, i), UnitKey: uk, ExperimentID: expID,
+				StageAtNs: res.StageAtNs, TreatmentPct: 50, Arm: decisions.ArmControl, Mode: decisions.ExperimentStateRunning,
+				SwarmID: "seed-c", TaskName: fmt.Sprintf("tc-%d", i), Accepted: ctrlAcc, Gen1Accepted: ctrlAcc,
+				CostUSD: 0.1, CostValid: true, DurationMs: 120000, CreatedAtNs: nowNs - 1000,
+			}), "seed ctrl")
+		}
+		for i, uk := range treatKeys {
+			res, eErr := reg.EvalExperiment(ctx, flagKey, uk)
+			noErr(t, eErr, "eval treat")
+			wantEq(t, res.Arm, decisions.ArmTreatment, "treat arm")
+			noErr(t, reg.RecordExperimentTrial(ctx, decisions.ExperimentTrial{
+				TrialID: fmt.Sprintf("%s:t:%d", expID, i), UnitKey: uk, ExperimentID: expID,
+				StageAtNs: res.StageAtNs, TreatmentPct: 50, Arm: decisions.ArmTreatment, Mode: decisions.ExperimentStateRunning,
+				SwarmID: "seed-t", TaskName: fmt.Sprintf("tt-%d", i), Accepted: treatAccept, Gen1Accepted: treatAccept,
+				CostUSD: 0.1, CostValid: true, DurationMs: 120000, CreatedAtNs: nowNs - 1000,
+			}), "seed treat")
+		}
+	}
+
+	const winID = "exp-tatrix-cutover-win"
+	const hardID = "exp-tatrix-cutover-hard"
+	seedTatrixExp(winID, "ada.tatrix_win", 0, true)
+	seedTatrixExp(hardID, "ada.tatrix_hard", 0.10, false)
+
+	f := h.initSwarm("conv-tatrix-cutover", "Tatrix Cutover", "Verify single-controller cutover", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeShadow}
+	})
+	w1 := spawnTaperable(f, "w1", "pro-next")
+	spawnParked(f, "v1", RoleVerifier, "opus-high")
+
+	// Clear usageTracker so we also verify TaperWTU -> WTUValid=true when usage == nil.
+	origTracker := h.mgr.usageTracker
+	h.mgr.usageTracker = nil
+	defer func() { h.mgr.usageTracker = origTracker }()
+
+	taskWin := pickTreatmentTaskName(t, winID, f.id, "twin", 50)
+	f.task(taskWin, "Winning product completion", func(r *CreateTaskRequest) { r.Scope = "source_kind:product" })
+	f.claim(taskWin, w1.Name)
+	h.mgr.dynamicModel.mu.Lock()
+	h.mgr.dynamicModel.trials[taperTaskKey{swarmID: f.id, taskName: taskWin}] = &taperTrialState{TaskWTU: 9.25}
+	h.mgr.dynamicModel.mu.Unlock()
+	f.report(w1.Name, taskWin, "done")
+	f.review("v1", taskWin, false, "ok")
+	f.resolve(taskWin, "accept", "ok")
+
+	taskHard := pickTreatmentTaskName(t, hardID, f.id, "thard", 50)
+	f.task(taskHard, "Hard breach product completion", func(r *CreateTaskRequest) { r.Scope = "source_kind:product" })
+	f.claim(taskHard, w1.Name)
+	f.report(w1.Name, taskHard, "done")
+	f.review("v1", taskHard, false, "ok")
+	f.resolve(taskHard, "accept", "ok")
+
+	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments")
+
+	// 1. Winning Tatrix experiment MUST remain at 50% (inline promotion skipped; scheduled_wake also blocked).
+	winSpec, err := reg.GetExperiment(ctx, winID)
+	noErr(t, err, "GetExperiment win")
+	wantEq(t, winSpec.TreatmentPct, 50, "tatrix win must not inline-promote 50->75%")
+
+	evWin, err := reg.EvaluateExperiment(ctx, winID, time.Now().UTC())
+	noErr(t, err, "EvaluateExperiment win")
+	wantEq(t, evWin.Action, decisions.ExperimentActionRampUp, fmt.Sprintf("win still proposes ramp_up for tatrix (reason=%q breaches=%v ctrlP95=%.1f treatP95=%.1f)", evWin.Reason, evWin.GuardrailBreaches, evWin.Stats.Control.P95DurationMs, evWin.Stats.Treatment.P95DurationMs))
+	trWake, savedWake, err := reg.ApplyEvaluationAction(ctx, evWin, "scheduled_wake:sched-loop", time.Now().UTC())
+	noErr(t, err, "scheduled_wake apply")
+	wantTrue(t, trWake == nil && savedWake.TreatmentPct == 50, "scheduled_wake must be blocked for tatrix")
+
+	// 2. Hard guardrail breach on Tatrix experiment rolls back/kills immediately via hard-guardrail-guard.
+	hardSpec, err := reg.GetExperiment(ctx, hardID)
+	noErr(t, err, "GetExperiment hard")
+	wantTrue(t, hardSpec.State == decisions.ExperimentStateKilled || hardSpec.State == decisions.ExperimentStateRolledBack, "hard guardrail must kill or roll back immediately")
+	wantEq(t, hardSpec.TreatmentPct, 0, "hard guardrail rollback sets 0%")
+
+	// 3. TaperWTU propagates with WTUValid=true when usage == nil; 0/0 stays WTUValid=false.
+	trialsWin, err := reg.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: winID, SwarmID: f.id, Limit: 10})
+	noErr(t, err, "list win trials")
+	var gotWinTrial, gotHardTrial *decisions.ExperimentTrial
+	for i := range trialsWin {
+		if trialsWin[i].TaskName == taskWin {
+			gotWinTrial = &trialsWin[i]
+		}
+		if trialsWin[i].TaskName == taskHard {
+			gotHardTrial = &trialsWin[i]
+		}
+	}
+	wantTrue(t, gotWinTrial != nil && gotWinTrial.WTUValid && gotWinTrial.WTUConsumedEst == 9.25, "taper WTU with usage==nil must mark WTUValid=true")
+	wantTrue(t, gotHardTrial != nil && !gotHardTrial.WTUValid && gotHardTrial.WTUConsumedEst == 0, "0/0 without taper/usage must stay WTUValid=false")
+
+	feedPage, err := reg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{Limit: 20})
+	noErr(t, err, "list completions")
+	var gotWinComp, gotHardComp *decisions.ExperimentCompletionEvent
+	for i := range feedPage.Events {
+		if feedPage.Events[i].TaskName == taskWin {
+			gotWinComp = &feedPage.Events[i]
+		}
+		if feedPage.Events[i].TaskName == taskHard {
+			gotHardComp = &feedPage.Events[i]
+		}
+	}
+	wantTrue(t, gotWinComp != nil && gotWinComp.WTUValid && gotWinComp.WTUConsumedEst == 9.25, "completionEv taper WTU must propagate WTUValid=true")
+	wantTrue(t, gotHardComp != nil && !gotHardComp.WTUValid && gotHardComp.WTUConsumedEst == 0, "completionEv 0/0 without taper/usage must stay WTUValid=false")
+}
+
+func TestExperimentFeed_WTUValidCompleteRolesVsMissingVerifier(t *testing.T) {
+	withSyntheticMultiBucketProfile(t)
+	ctx := context.Background()
+	h, _, _ := newTaperTestHarness(t, &taperTestTransport{})
+	reg := h.mgr.ExperimentRegistry()
+	const id = "exp-wtu-roles-feed"
+	_, err := reg.UpsertExperiment(ctx, decisions.ExperimentSpec{
+		ID: id, FlagKey: "roles.feed.flag", TreatmentPct: 100, State: decisions.ExperimentStateRunning, PrimaryMetric: "wtu_consumed_est",
+	})
+	noErr(t, err, "upsert experiment")
+	f := h.initSwarm("conv-roles-feed", "Role usage feed", "Verify complete role totals vs missing verifier across trial and completion", func(r *InitSwarmRequest) {
+		r.AutoDispatch = boolPtr(false)
+		r.AutoSettle = false
+		r.DynamicModelPolicy = &DynamicModelPolicy{Mode: TaperModeOff}
+	})
+	w := spawnTaperable(f, "w", "opus-high")
+	v := spawnParked(f, "v", RoleVerifier, "peer2-low")
+	ls := f.live()
+	ls.mu.Lock()
+	mutateMemberForTest(ls, w.Name, func(m *MemberRecord) {
+		m.ModelEnum, m.ModelLabel = synthCodeOpusHigh, "Claude Opus (High)"
+	})
+	mutateMemberForTest(ls, v.Name, func(m *MemberRecord) {
+		m.ModelEnum, m.ModelLabel = synthCodePeer2Low, "Claude Peer2 (Low)"
+	})
+	ls.mu.Unlock()
+
+	worker, verifier := int64(500), int64(100)
+	h.mgr.usageTracker.ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: worker})
+	h.mgr.usageTracker.ApplyMonotonicUsage(v.ConversationID, lsclient.TokenUsage{OutputTokens: verifier})
+
+	// 1. Complete worker + verifier role totals (no taper) => WTUValid=true on both trial and completion.
+	f.task("complete-roles", "Complete worker and verifier role totals")
+	f.claim("complete-roles", w.Name)
+	worker += 1000
+	h.mgr.usageTracker.ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: worker})
+	f.report(w.Name, "complete-roles", "done")
+	verifier += 500
+	h.mgr.usageTracker.ApplyMonotonicUsage(v.ConversationID, lsclient.TokenUsage{OutputTokens: verifier})
+	f.review(v.Name, "complete-roles", false, "ok")
+	f.resolve("complete-roles", "accept", "ok")
+
+	// 2. Positive worker with missing verifier usage and no taper => WTUValid=false on both trial and completion.
+	f.task("missing-verifier", "Positive worker with missing verifier and no taper")
+	f.claim("missing-verifier", w.Name)
+	worker += 1000
+	h.mgr.usageTracker.ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: worker})
+	f.report(w.Name, "missing-verifier", "done")
+	h.mgr.usageTracker.ApplyMonotonicUsage(v.ConversationID, lsclient.TokenUsage{OutputTokens: verifier})
+	f.review(v.Name, "missing-verifier", false, "ok")
+	f.resolve("missing-verifier", "accept", "ok")
+
+	// 3. Partial usage with usage!=nil + TaperWTU>0 (missing verifier) must STILL stay WTUValid=false.
+	f.task("missing-verifier-taper", "Positive worker and taper with missing verifier")
+	f.claim("missing-verifier-taper", w.Name)
+	worker += 1000
+	h.mgr.usageTracker.ApplyMonotonicUsage(w.ConversationID, lsclient.TokenUsage{InputTokens: worker})
+	h.mgr.dynamicModel.mu.Lock()
+	h.mgr.dynamicModel.trials[taperTaskKey{swarmID: f.id, taskName: "missing-verifier-taper"}] = &taperTrialState{TaskWTU: 7.5}
+	h.mgr.dynamicModel.mu.Unlock()
+	f.report(w.Name, "missing-verifier-taper", "done")
+	h.mgr.usageTracker.ApplyMonotonicUsage(v.ConversationID, lsclient.TokenUsage{OutputTokens: verifier})
+	f.review(v.Name, "missing-verifier-taper", false, "ok")
+	f.resolve("missing-verifier-taper", "accept", "ok")
+
+	// 4. Parity edge (#169): HasUsage=true with both role totals zero and TaperWTU=5 must
+	// NOT substitute TaperWTU (leaving both completion and trial at (0, false)), whereas
+	// no-tracker fallback (HasUsage=false) substitutes TaperWTU=5 and marks both (5, true).
+	tr := h.mgr.ensureExperimentTracker()
+	nowFinalize := time.Now().UTC()
+	enqueueSyntheticFinalize := func(taskName string, hasUsage, workerValid, verifierValid bool, taperWTU float64) {
+		unitKey := f.id + ":" + taskName
+		_, eErr := reg.EvalAllExperiments(ctx, unitKey)
+		noErr(t, eErr, "EvalAllExperiments "+taskName)
+		fp := &expFinalizePayload{
+			Registry:      reg,
+			UnitKey:       unitKey,
+			SwarmID:       f.id,
+			TaskName:      taskName,
+			MemberName:    w.Name,
+			Role:          RoleWorker,
+			Outcome:       "accept",
+			SourceKind:    decisions.CompletionSourceProduct,
+			Generation:    1,
+			Accepted:      true,
+			HasUsage:      hasUsage,
+			WorkerWTU:     0,
+			VerifierWTU:   0,
+			WorkerValid:   workerValid,
+			VerifierValid: verifierValid,
+			TaperWTU:      taperWTU,
+			Now:           nowFinalize,
+		}
+		intentKey, iErr := tr.persistTerminalIntent(reg, fp)
+		noErr(t, iErr, "persistTerminalIntent "+taskName)
+		fp.IntentKey = intentKey
+		tr.enqueue(expAsyncEvent{kind: expEvFinalize, finalize: fp})
+	}
+	enqueueSyntheticFinalize("tracked-zeros-missing-worker", true, false, true, 5.0)
+	enqueueSyntheticFinalize("tracked-zeros-both-invalid", true, false, false, 5.0)
+	enqueueSyntheticFinalize("no-tracker-taper-zero-roles", false, false, false, 5.0)
+
+	noErr(t, h.mgr.FlushExperiments(ctx), "FlushExperiments roles")
+
+	trials, err := reg.ListExperimentTrials(ctx, decisions.ExperimentTrialFilter{ExperimentID: id, SwarmID: f.id, Limit: 20})
+	noErr(t, err, "ListExperimentTrials")
+	trialByTask := make(map[string]decisions.ExperimentTrial, len(trials))
+	for _, trRow := range trials {
+		trialByTask[trRow.TaskName] = trRow
+	}
+	compPage, err := reg.ListExperimentCompletions(ctx, decisions.ExperimentCompletionFilter{Limit: 20})
+	noErr(t, err, "ListExperimentCompletions")
+	compByTask := make(map[string]decisions.ExperimentCompletionEvent, len(compPage.Events))
+	for _, ev := range compPage.Events {
+		if ev.SwarmID == f.id {
+			compByTask[ev.TaskName] = ev
+		}
+	}
+
+	completeTr, ok := trialByTask["complete-roles"]
+	wantTrue(t, ok && completeTr.WTUValid && completeTr.WorkerWTU == 1000.0 && completeTr.VerifierWTU == 1000.0 && completeTr.WTUConsumedEst == 2000.0,
+		"complete-roles trial=%+v, want WTUValid=true total=2000", completeTr)
+	completeEv, ok := compByTask["complete-roles"]
+	wantTrue(t, ok && completeEv.WTUValid && completeEv.WTUConsumedEst == 2000.0,
+		"complete-roles completion=%+v, want WTUValid=true total=2000", completeEv)
+
+	missTr, ok := trialByTask["missing-verifier"]
+	wantTrue(t, ok && !missTr.WTUValid && missTr.WorkerWTU == 1000.0 && missTr.VerifierWTU == 0 && missTr.WTUConsumedEst == 1000.0,
+		"missing-verifier trial=%+v, want WTUValid=false worker=1000 total=1000", missTr)
+	missEv, ok := compByTask["missing-verifier"]
+	wantTrue(t, ok && !missEv.WTUValid && missEv.WTUConsumedEst == 1000.0,
+		"missing-verifier completion=%+v, want WTUValid=false total=1000", missEv)
+
+	taperMissTr, ok := trialByTask["missing-verifier-taper"]
+	wantTrue(t, ok && !taperMissTr.WTUValid && taperMissTr.WorkerWTU > 1000.0 && taperMissTr.VerifierWTU == 0 && taperMissTr.WTUConsumedEst == taperMissTr.WorkerWTU,
+		"missing-verifier-taper trial=%+v, want WTUValid=false WorkerWTU=WTUConsumedEst>1000 (taper must not mask missing verifier)", taperMissTr)
+	taperMissEv, ok := compByTask["missing-verifier-taper"]
+	wantTrue(t, ok && !taperMissEv.WTUValid && taperMissEv.WTUConsumedEst == taperMissTr.WTUConsumedEst,
+		"missing-verifier-taper completion=%+v, want WTUValid=false total=%v", taperMissEv, taperMissTr.WTUConsumedEst)
+
+	for _, zeroTask := range []string{"tracked-zeros-missing-worker", "tracked-zeros-both-invalid"} {
+		zTr, ok := trialByTask[zeroTask]
+		wantTrue(t, ok && !zTr.WTUValid && zTr.WTUConsumedEst == 0 && zTr.WorkerWTU == 0 && zTr.VerifierWTU == 0,
+			"%s trial=%+v, want WTUConsumedEst=0 WTUValid=false", zeroTask, zTr)
+		zEv, ok := compByTask[zeroTask]
+		wantTrue(t, ok && !zEv.WTUValid && zEv.WTUConsumedEst == 0,
+			"%s completion=%+v, want WTUConsumedEst=0 WTUValid=false", zeroTask, zEv)
+	}
+
+	noTrkTr, ok := trialByTask["no-tracker-taper-zero-roles"]
+	wantTrue(t, ok && noTrkTr.WTUValid && noTrkTr.WTUConsumedEst == 5.0,
+		"no-tracker-taper-zero-roles trial=%+v, want WTUConsumedEst=5 WTUValid=true", noTrkTr)
+	noTrkEv, ok := compByTask["no-tracker-taper-zero-roles"]
+	wantTrue(t, ok && noTrkEv.WTUValid && noTrkEv.WTUConsumedEst == 5.0,
+		"no-tracker-taper-zero-roles completion=%+v, want WTUConsumedEst=5 WTUValid=true", noTrkEv)
+
+	stats, err := reg.AggregateExperimentStats(ctx, id, 0)
+	noErr(t, err, "AggregateExperimentStats")
+	wantEq(t, stats.Treatment.WTUValidN, 2, "complete-roles + no-tracker-taper count toward WTUValidN")
+	wantEq(t, stats.Treatment.TotalWTUConsumed, 2005.0, "incomplete missing-verifier/tracked-zero trials excluded from TotalWTUConsumed")
 }

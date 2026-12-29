@@ -1,0 +1,54 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Keyless Extra Highlight Fixture</title>
+<style>
+  .cell { display: inline-block; margin: 4px; }
+  .node { display: inline-block; padding: 8px 12px; border: 1px solid #444; }
+  .node.show { border-color: #38bdf8; }
+  .path { stroke: #555; }
+  .path.traced { stroke: #38bdf8; }
+</style>
+</head>
+<body>
+<div id="stage" class="aurora">
+  <div id="frame">
+    <div id="viewport" style="width:600px;height:400px;overflow:auto;">
+      <div id="world">
+        <svg class="paths" width="400" height="120" viewBox="0 0 400 120">
+          <path class="path" data-edge="0-3" d="M20 20 L120 20"></path>
+          <path class="path" data-edge="3-6" d="M120 20 L220 20"></path>
+          <path class="path" data-edge="2-5" d="M20 80 L120 80"></path>
+          <path class="path" data-edge="5-7" d="M120 80 L220 80"></path>
+          <path id="keyless" class="path" d="M20 50 L220 50"></path>
+          <path id="emptykey" class="path" data-edge="" d="M20 100 L220 100"></path>
+        </svg>
+        <div class="cell"><button type="button" class="node" data-val="0">0</button></div>
+        <div class="cell"><button type="button" class="node" data-val="1">1</button></div>
+        <div class="cell"><button type="button" class="node" data-val="2">2</button></div>
+      </div>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  document.addEventListener('pointerover', e => {
+    const n = e.target.closest('.cell .node[data-val]');
+    if (!n) return;
+    if (n.dataset.val === '0') {
+      n.classList.add('show');
+      document.querySelector('[data-edge="0-3"]')?.classList.add('traced');
+      document.querySelector('[data-edge="3-6"]')?.classList.add('traced');
+      document.getElementById('keyless')?.classList.add('traced');
+    } else if (n.dataset.val === '2') {
+      document.querySelectorAll('.path').forEach(p => p.classList.remove('traced'));
+      document.querySelectorAll('.node').forEach(el => el.classList.remove('show'));
+      n.classList.add('show');
+      document.getElementById('emptykey')?.classList.add('traced');
+    }
+  });
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,24 @@
+{
+  "schema": "design-intent/v1",
+  "id": "focus_during_hover_gap",
+  "revision": 2,
+  "approval": {
+    "status": "approved",
+    "digest": "9c99b35c16bb96a401224b3a86a3ee2763ef9ec47d05b991900710fac6b559e5",
+    "revision": 2,
+    "fixture": "focus_during_hover_gap",
+    "approver": "design-owner"
+  },
+  "scene": "two-disjoint-chains-v1",
+  "clock": "virtual-ms",
+  "steps": [
+    {"at_ms":0,   "verb":"reset",          "target":"none", "expect":{"owner":"none","chain":"none","focus":"none","sheets":0,"dimmed":false,"camera_moved":false}},
+    {"at_ms":0,   "verb":"pointer_enter",  "target":"B",    "expect":{"owner":"none","chain":"none","focus":"none","sheets":0,"dimmed":false,"camera_moved":false}},
+    {"at_ms":249, "verb":"observe",        "target":"none", "expect":{"owner":"none","chain":"none","focus":"none","sheets":0,"dimmed":false,"camera_moved":false}},
+    {"at_ms":250, "verb":"observe",        "target":"none", "expect":{"owner":"B","chain":"B","focus":"none","sheets":1,"dimmed":false,"camera_moved":false}},
+    {"at_ms":260, "verb":"pointer_leave",  "target":"B",    "expect":{"owner":"B","chain":"B","focus":"none","sheets":1,"dimmed":false,"camera_moved":false}},
+    {"at_ms":340, "verb":"keyboard_focus", "target":"A",    "expect":{"owner":"A","chain":"A","focus":"A","sheets":1,"dimmed":false,"camera_moved":false}},
+    {"at_ms":540, "verb":"observe",        "target":"none", "expect":{"owner":"A","chain":"A","focus":"A","sheets":1,"dimmed":false,"camera_moved":false}},
+    {"at_ms":550, "verb":"keyboard_blur",  "target":"A",    "expect":{"owner":"none","chain":"none","focus":"none","sheets":0,"dimmed":false,"camera_moved":false}}
+  ]
+}

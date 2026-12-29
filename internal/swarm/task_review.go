@@ -989,8 +989,14 @@ func (m *Manager) handlePrecheckDeferredWitnessesLocked(ls *liveSwarm, rec *Task
 	outcomeStr := nonEmpty(string(rec.ReportOutcome), string(nex.WorkCompleted))
 	var precheckWakes []wakeRequest
 	var extraExec, extraRemote []*MemberRecord
+	var startedWitnesses []string
+	var deferredBusyWitnesses []string
+	ctrl := m.TurnLoop()
 	cascadedDeferred := false
 	for _, dn := range poppedEnt.witnessNames {
+		if slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Witness == dn }) {
+			continue
+		}
 		wm := ls.aggregate.Member(dn)
 		if wm == nil || wm.State == MemberStateKilled {
 			continue
@@ -1000,12 +1006,18 @@ func (m *Manager) handlePrecheckDeferredWitnessesLocked(ls *liveSwarm, rec *Task
 				cascadedDeferred, wm = true, cmp.Or(ls.aggregate.Member(dn), wm)
 			}
 			extraRemote = append(extraRemote, cloneMember(wm))
+			startedWitnesses = append(startedWitnesses, dn)
 			continue
 		}
 		if wm.Transport == TransportExec || activeconv.IsExecConvID(wm.ConversationID) {
 			if m.execProcesses.Load() != nil && slices.Contains(rec.RequiredWitnesses, dn) {
 				extraExec = append(extraExec, wm)
+				startedWitnesses = append(startedWitnesses, dn)
 			}
+			continue
+		}
+		if ctrl != nil && isTurnLoopManagedLocalVerifier(wm) && m.hasActiveExperimentReviewWindowLocked(ls, wm.ConversationID) {
+			deferredBusyWitnesses = append(deferredBusyWitnesses, dn)
 			continue
 		}
 		if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
@@ -1023,9 +1035,19 @@ func (m *Manager) handlePrecheckDeferredWitnessesLocked(ls *liveSwarm, rec *Task
 		actionHint += buildLocalWitnessReviewSuffixLocked(ls, rec)
 		if wk, ok := newCommitmentWake(precheckSwarmID, dn, wm, entrySeq, fmt.Sprintf("pre-check passed; review requested on task %q (digest %.12s)", taskName, dig), actionHint, true, false); ok {
 			precheckWakes = append(precheckWakes, wk)
+			startedWitnesses = append(startedWitnesses, dn)
+			if ctrl != nil && isTurnLoopManagedLocalVerifier(wm) {
+				ctrl.markReviewWitnessDispatched(precheckSwarmID, taskName, rec.Generation, dn)
+			}
 		}
 	}
-	m.startExperimentReviewsLocked(ls, rec, poppedEnt.witnessNames)
+	if len(startedWitnesses) == 0 && len(deferredBusyWitnesses) == 0 {
+		return nil
+	}
+	if len(deferredBusyWitnesses) > 0 && ctrl != nil {
+		ctrl.recordDeferredReviewWitnesses(precheckSwarmID, taskName, rec.Generation, deferredBusyWitnesses)
+	}
+	m.startExperimentReviewsLocked(ls, rec, startedWitnesses)
 	if cascadedDeferred {
 		m.scheduleDirtyFlushLocked(ls)
 	}

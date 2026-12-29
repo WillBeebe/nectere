@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Faithful Synthetic Contract Fixture</title>
+<style>
+  .node { display: inline-block; padding: 8px 12px; border: 1px solid #444; }
+  .node.show { border-color: #38bdf8; }
+  .edge { stroke: #555; }
+  .edge.traced { stroke: #38bdf8; }
+  [data-contract-sheet] { display: none; width: 120px; height: 40px; }
+  [data-contract-sheet].open { display: block; }
+</style>
+</head>
+<body>
+<div id="viewport" data-contract-camera style="width:600px;height:400px;overflow:auto;">
+  <svg width="400" height="120" viewBox="0 0 400 120">
+    <path class="edge" data-contract-edge="A->A1" d="M20 20 L120 20"></path>
+    <path class="edge" data-contract-edge="B->B1" d="M20 80 L120 80"></path>
+  </svg>
+  <button type="button" class="node" data-contract-node="A">A</button>
+  <button type="button" class="node" data-contract-node="A1">A1</button>
+  <button type="button" class="node" data-contract-node="B">B</button>
+  <button type="button" class="node" data-contract-node="B1">B1</button>
+  <button type="button" class="node" data-contract-node="sentinel">Sentinel</button>
+  <div data-contract-sheet role="tooltip">Sheet</div>
+</div>
+<script>
+(() => {
+  let target = null;
+  let openTimer = 0;
+  let closeTimer = 0;
+  const sheet = document.querySelector('[data-contract-sheet]');
+
+  function clearAll() {
+    clearTimeout(openTimer);
+    clearTimeout(closeTimer);
+    target = null;
+    document.querySelectorAll('[data-contract-node]').forEach(n => n.classList.remove('show'));
+    document.querySelectorAll('[data-contract-edge]').forEach(e => e.classList.remove('traced'));
+    sheet.classList.remove('open');
+  }
+
+  function openFor(key, delay) {
+    clearAll();
+    target = key;
+    openTimer = setTimeout(() => {
+      if (target !== key) return;
+      const node = document.querySelector(`[data-contract-node="${key}"]`);
+      if (node) node.classList.add('show');
+      const edge = document.querySelector(`[data-contract-edge="${key}->${key}1"]`);
+      if (edge) edge.classList.add('traced');
+      sheet.classList.add('open');
+    }, delay);
+  }
+
+  function scheduleClose() {
+    clearTimeout(openTimer);
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(clearAll, 135);
+  }
+
+  document.addEventListener('pointerover', e => {
+    const n = e.target.closest('[data-contract-node]');
+    if (n && (n.dataset.contractNode === 'A' || n.dataset.contractNode === 'B')) {
+      openFor(n.dataset.contractNode, 250);
+    }
+  });
+  document.addEventListener('pointerout', e => {
+    if (e.target.closest('[data-contract-node]')) scheduleClose();
+  });
+  document.addEventListener('focusin', e => {
+    const n = e.target.closest('[data-contract-node]');
+    if (n && n.matches(':focus-visible') && (n.dataset.contractNode === 'A' || n.dataset.contractNode === 'B')) {
+      openFor(n.dataset.contractNode, 0);
+    }
+  });
+  document.addEventListener('focusout', e => {
+    if (e.target.closest('[data-contract-node]')) scheduleClose();
+  });
+})();
+</script>
+</body>
+</html>

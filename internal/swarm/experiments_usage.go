@@ -786,6 +786,73 @@ func (m *Manager) experimentUsageLocked(ls *liveSwarm, rec *TaskRecord) (*expMan
 	return rt, u
 }
 
+// hasActiveExperimentReviewWindowLocked reports whether convID currently holds
+// an active, non-orphaned experiment usage window while an experiment registry
+// is loaded. Used to avoid dispatching overlapping review wakes onto a single
+// verifier conversation whose monotonic token counter cannot attribute split
+// per-task deltas. Caller must hold ls.mu when ls is non-nil.
+func (m *Manager) hasActiveExperimentReviewWindowLocked(ls *liveSwarm, convID string) bool {
+	if m == nil || m.experiments.Load() == nil || strings.TrimSpace(convID) == "" {
+		return false
+	}
+	rt := m.expRuntime()
+	if rt == nil {
+		return false
+	}
+	reg := rt.segments()
+	reg.mu.Lock()
+	active := reg.byConv[convID]
+	if len(active) == 0 {
+		reg.mu.Unlock()
+		return false
+	}
+	snapshot := slices.Clone(active)
+	reg.mu.Unlock()
+	for _, w := range snapshot {
+		if w == nil || w.closed || w.exec {
+			continue
+		}
+		if ls != nil && w.swarmID == ls.swarmID && w.roleGroup == UsageRoleVerifier && w.taskName != "" {
+			tk := ls.aggregate.Task(w.taskName)
+			if tk == nil || tk.Status != TaskStatusReported || tk.Generation != w.attemptGen {
+				continue
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// startExperimentReviewForWake opens a verifier's experiment usage window for
+// a TurnLoop-dispatched review wake immediately after turn-guard routing and
+// before ScheduleEvent, verifying the task is still reported at the same
+// generation and no longer deferred behind Flash pre-check. Caller must NOT
+// hold ls.mu.
+func (m *Manager) startExperimentReviewForWake(wk wakeRequest) {
+	if m == nil || m.experiments.Load() == nil || wk.swarmID == "" || wk.taskName == "" || wk.memberName == "" {
+		return
+	}
+	ls, err := m.getLive(wk.swarmID)
+	if err != nil {
+		return
+	}
+	if err := m.lockHydrated(ls); err != nil {
+		return
+	}
+	defer ls.mu.Unlock()
+	rec := ls.aggregate.Task(wk.taskName)
+	if rec == nil || rec.Status != TaskStatusReported {
+		return
+	}
+	if wk.generation > 0 && rec.Generation != wk.generation {
+		return
+	}
+	if m.IsPrecheckWitnessDeferred(wk.swarmID, rec.Name, rec.Generation, wk.memberName, m.nowForLineage().UTC()) {
+		return
+	}
+	m.startExperimentReviewsLocked(ls, rec, []string{wk.memberName})
+}
+
 // Record only witnesses actually dispatched, after any verifier tiering. A
 // deferred precheck witness gets a baseline only when subsequently released.
 func (m *Manager) startExperimentReviewsLocked(ls *liveSwarm, rec *TaskRecord, names []string) {
@@ -796,6 +863,9 @@ func (m *Manager) startExperimentReviewsLocked(ls *liveSwarm, rec *TaskRecord, n
 	now := m.expQuotaNow()
 	for _, name := range names {
 		if !slices.Contains(rec.RequiredWitnesses, name) || u.reviews[name] != nil {
+			continue
+		}
+		if slices.ContainsFunc(rec.Reviews, func(r ReviewRecord) bool { return r.Witness == name }) {
 			continue
 		}
 		mem := ls.aggregate.Member(name)

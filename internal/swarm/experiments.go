@@ -498,6 +498,7 @@ type expFinalizePayload struct {
 	CompactReported     bool
 	IsRemote            bool
 	FlashPrecheckCaught bool
+	HasUsage            bool
 }
 
 type expStickyPayload struct {
@@ -1494,10 +1495,22 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 		}
 	}
 	sourceKind := tr.resolveFinalizeSourceKind(p, primaryFlagKey)
+	finiteNonNeg := func(v float64) bool {
+		return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0
+	}
 	wtuVal := p.WorkerWTU + p.VerifierWTU
-	if wtuVal == 0 {
+	if wtuVal == 0 && !p.HasUsage {
 		wtuVal = p.TaperWTU
 	}
+	if !finiteNonNeg(wtuVal) {
+		wtuVal = 0
+	}
+	// Preserve role-completeness validity (TestExperimentWTURoleDeltas): when usage != nil
+	// (HasUsage=true), TaperWTU never masks a missingWorker/missingVerifier failure; only
+	// complete role totals (WorkerValid && VerifierValid) or no-tracker taper fallback
+	// (!HasUsage && TaperWTU > 0 && wtuVal > 0) mark WTUValid=true.
+	wtuValid := (p.WorkerValid && p.VerifierValid && finiteNonNeg(p.WorkerWTU) && finiteNonNeg(p.VerifierWTU)) ||
+		(!p.HasUsage && finiteNonNeg(p.TaperWTU) && p.TaperWTU > 0 && wtuVal > 0)
 	completionEv := decisions.ExperimentCompletionEvent{
 		ArmVector:           maps.Clone(armVector),
 		ExperimentIDs:       expIDs,
@@ -1536,7 +1549,7 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 		Accepted:            p.Accepted,
 		FirstPassAccepted:   gen1Accepted,
 		CostValid:           p.CostValid,
-		WTUValid:            p.WorkerValid && p.VerifierValid,
+		WTUValid:            wtuValid,
 		TelemetryComplete:   true,
 		PlanningEvent:       true,
 	}
@@ -1569,8 +1582,8 @@ func (tr *experimentTracker) handleFinalize(p *expFinalizePayload) {
 			CostUSD:             p.CostUSD,
 			WorkerWTU:           p.WorkerWTU,
 			VerifierWTU:         p.VerifierWTU,
-			WTUConsumedEst:      p.WorkerWTU + p.VerifierWTU,
-			WTUValid:            p.WorkerValid && p.VerifierValid,
+			WTUConsumedEst:      wtuVal,
+			WTUValid:            wtuValid,
 			QuotaPctAtClaim:     quotaPctAtClaim,
 			WTUAvoidedEst:       p.WTUAvoidedEst,
 			CostValid:           p.CostValid,
@@ -1764,8 +1777,26 @@ func (tr *experimentTracker) publishCompletionAndEval(ctx context.Context, reg *
 			}
 		}
 		if len(cleanIDs) > 0 {
-			trs, _ := reg.EvaluateScopedExperiments(evalCtx, cleanIDs, savedEv.SourceKind, "experiment-feed", time.Now().UTC())
-			if len(trs) > 0 && tr.mgr != nil {
+			var tatrixIDs, otherIDs []string
+			for _, eid := range cleanIDs {
+				if pol, pErr := reg.GetExperimentPolicy(evalCtx, eid); pErr == nil && pol != nil && pol.ManagedBy == decisions.ExperimentManagedByTatrix {
+					tatrixIDs = append(tatrixIDs, eid)
+				} else {
+					otherIDs = append(otherIDs, eid)
+				}
+			}
+			var refreshed bool
+			if len(tatrixIDs) > 0 {
+				trs, _ := reg.ApplyHardGuardrailsOnly(evalCtx, tatrixIDs, savedEv.SourceKind, "hard-guardrail-guard", time.Now().UTC())
+				refreshed = len(trs) > 0
+			}
+			if len(otherIDs) > 0 {
+				trs, _ := reg.EvaluateScopedExperiments(evalCtx, otherIDs, savedEv.SourceKind, "experiment-feed", time.Now().UTC())
+				if len(trs) > 0 {
+					refreshed = true
+				}
+			}
+			if refreshed && tr.mgr != nil {
 				_ = tr.mgr.RefreshExperimentCache(evalCtx)
 			}
 		}
@@ -2482,6 +2513,9 @@ func (m *Manager) onExperimentTaskFinalizedLocked(ls *liveSwarm, rec *TaskRecord
 	}
 
 	if usage != nil {
+		if m.usageTracker != nil || isRemote {
+			payload.HasUsage = true
+		}
 		payload.WorkerWTU, payload.VerifierWTU = usage.workerWTU, usage.verifierWTU
 		payload.WorkerValid, payload.VerifierValid = !usage.missingWorker, !usage.missingVerifier
 	}

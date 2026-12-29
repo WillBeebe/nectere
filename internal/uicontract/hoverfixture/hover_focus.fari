@@ -1,0 +1,68 @@
+fari 5
+export application hover_focus
+
+export record Action
+    at_ms: Int32
+    verb: Utf8<0, 20>
+    target: Utf8<0, 8>
+end
+
+export record Observation
+    owner: Utf8<0, 8>
+    chain: Utf8<0, 8>
+    focus: Utf8<0, 8>
+    sheets: Int32
+    dimmed: Bool
+    camera_moved: Bool
+end
+
+export pure fn action_count() -> Int32
+    8i32
+end
+
+export pure fn action_at(i: Int32) -> Action
+    match i
+        0i32 -> Action { at_ms: 0i32, verb: "reset", target: "none" }
+        1i32 -> Action { at_ms: 0i32, verb: "pointer_enter", target: "B" }
+        2i32 -> Action { at_ms: 249i32, verb: "observe", target: "none" }
+        3i32 -> Action { at_ms: 250i32, verb: "observe", target: "none" }
+        4i32 -> Action { at_ms: 260i32, verb: "pointer_leave", target: "B" }
+        5i32 -> Action { at_ms: 340i32, verb: "keyboard_focus", target: "A" }
+        6i32 -> Action { at_ms: 540i32, verb: "observe", target: "none" }
+        7i32 -> Action { at_ms: 550i32, verb: "keyboard_blur", target: "A" }
+        _ -> Action { at_ms: -1i32, verb: "invalid", target: "none" }
+    end
+end
+
+export pure fn scenario_event(index: Int64) -> Action
+    if index < 0i64 || index >= (action_count() as Int64) then
+        return action_at(-1i32)
+    end
+    action_at(index as Int32)
+end
+
+export pure fn accepts(i: Int32, o: Observation) -> Bool
+    match i
+        0i32 -> o.owner == "none" && o.chain == "none" && o.focus == "none" && o.sheets == 0i32 && o.dimmed == false && o.camera_moved == false
+        1i32 -> o.owner == "none" && o.chain == "none" && o.focus == "none" && o.sheets == 0i32 && o.dimmed == false && o.camera_moved == false
+        2i32 -> o.owner == "none" && o.chain == "none" && o.focus == "none" && o.sheets == 0i32 && o.dimmed == false && o.camera_moved == false
+        3i32 -> o.owner == "B" && o.chain == "B" && o.focus == "none" && o.sheets == 1i32 && o.dimmed == false && o.camera_moved == false
+        4i32 -> o.owner == "B" && o.chain == "B" && o.focus == "none" && o.sheets == 1i32 && o.dimmed == false && o.camera_moved == false
+        5i32 -> o.owner == "A" && o.chain == "A" && o.focus == "A" && o.sheets == 1i32 && o.dimmed == false && o.camera_moved == false
+        6i32 -> o.owner == "A" && o.chain == "A" && o.focus == "A" && o.sheets == 1i32 && o.dimmed == false && o.camera_moved == false
+        7i32 -> o.owner == "none" && o.chain == "none" && o.focus == "none" && o.sheets == 0i32 && o.dimmed == false && o.camera_moved == false
+        _ -> false
+    end
+end
+
+export pure fn oracle_examples() -> Bool
+    let s0: Observation = Observation { owner: "none", chain: "none", focus: "none", sheets: 0i32, dimmed: false, camera_moved: false }
+    let s1: Observation = Observation { owner: "none", chain: "none", focus: "none", sheets: 0i32, dimmed: false, camera_moved: false }
+    let s2: Observation = Observation { owner: "none", chain: "none", focus: "none", sheets: 0i32, dimmed: false, camera_moved: false }
+    let s3: Observation = Observation { owner: "B", chain: "B", focus: "none", sheets: 1i32, dimmed: false, camera_moved: false }
+    let s4: Observation = Observation { owner: "B", chain: "B", focus: "none", sheets: 1i32, dimmed: false, camera_moved: false }
+    let s5: Observation = Observation { owner: "A", chain: "A", focus: "A", sheets: 1i32, dimmed: false, camera_moved: false }
+    let s6: Observation = Observation { owner: "A", chain: "A", focus: "A", sheets: 1i32, dimmed: false, camera_moved: false }
+    let s7: Observation = Observation { owner: "none", chain: "none", focus: "none", sheets: 0i32, dimmed: false, camera_moved: false }
+    accepts(0i32, s0) && accepts(1i32, s1) && accepts(2i32, s2) && accepts(3i32, s3) && accepts(4i32, s4) && accepts(5i32, s5) && accepts(6i32, s6) && accepts(7i32, s7) && !accepts(0i32, Observation { owner: "A", chain: "none", focus: "none", sheets: 0i32, dimmed: false, camera_moved: false }) && !accepts(0i32, Observation { owner: "none", chain: "A", focus: "none", sheets: 0i32, dimmed: false, camera_moved: false }) && !accepts(0i32, Observation { owner: "none", chain: "none", focus: "A", sheets: 0i32, dimmed: false, camera_moved: false }) && !accepts(0i32, Observation { owner: "none", chain: "none", focus: "none", sheets: 1i32, dimmed: false, camera_moved: false }) && !accepts(0i32, Observation { owner: "none", chain: "none", focus: "none", sheets: 0i32, dimmed: true, camera_moved: false }) && !accepts(0i32, Observation { owner: "none", chain: "none", focus: "none", sheets: 0i32, dimmed: false, camera_moved: true }) && !accepts(8i32, s0) && !accepts(-1i32, s0)
+end

@@ -327,8 +327,12 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 				activeW := len(t.Reviews)
 				var missingWitnesses []string
 				deadMissing := 0
+				precheckNow := c.mgr.nowForLineage().UTC()
 				for _, wn := range t.RequiredWitnesses {
 					if wn == t.Assignee || slices.ContainsFunc(t.Reviews, func(r ReviewRecord) bool { return r.Witness == wn }) {
+						continue
+					}
+					if c.mgr != nil && c.mgr.IsPrecheckWitnessDeferred(ls.swarmID, tn, t.Generation, wn, precheckNow) {
 						continue
 					}
 					wKey := fmt.Sprintf("%s:%d:%s", tn, t.Generation, wn)
@@ -347,6 +351,9 @@ func (c *TurnLoopController) ReadSwarmState(ctx context.Context, swarmID string)
 					if !isTurnLoopManagedLocalVerifier(wm) {
 						// ReportWork directly wakes non-verifier, Comlink, and exec witnesses.
 						activeW++
+						continue
+					}
+					if c.mgr != nil && c.mgr.hasActiveExperimentReviewWindowLocked(ls, wm.ConversationID) {
 						continue
 					}
 					if deferredWitnessCopy[wKey] {

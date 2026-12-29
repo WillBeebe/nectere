@@ -1,0 +1,44 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Broken Synthetic Contract Fixture</title>
+<style>
+  .node { display: inline-block; padding: 8px 12px; }
+  [data-contract-sheet] { display: none; width: 120px; height: 40px; }
+  [data-contract-sheet].open { display: block; }
+</style>
+</head>
+<body>
+<div id="viewport" data-contract-camera style="width:600px;height:400px;overflow:auto;">
+  <svg width="400" height="120" viewBox="0 0 400 120">
+    <path class="edge" data-contract-edge="A->A1" d="M20 20 L120 20"></path>
+    <path class="edge" data-contract-edge="B->B1" d="M20 80 L120 80"></path>
+  </svg>
+  <button type="button" class="node" data-contract-node="A">A</button>
+  <button type="button" class="node" data-contract-node="A1">A1</button>
+  <button type="button" class="node" data-contract-node="B">B</button>
+  <button type="button" class="node" data-contract-node="B1">B1</button>
+  <button type="button" class="node" data-contract-node="sentinel">Sentinel</button>
+  <div data-contract-sheet role="tooltip">Sheet</div>
+</div>
+<script>
+(() => {
+  const cam = document.querySelector('[data-contract-camera]');
+  const sentinel = document.querySelector('[data-contract-node="sentinel"]');
+  const sheet = document.querySelector('[data-contract-sheet]');
+
+  document.addEventListener('pointerover', e => {
+    const n = e.target.closest('[data-contract-node]');
+    if (!n) return;
+    // Deliberate defects: instant open, mixed edges, dimmed sentinel, camera shift.
+    n.classList.add('show');
+    document.querySelectorAll('[data-contract-edge]').forEach(el => el.classList.add('traced'));
+    sheet.classList.add('open');
+    sentinel.style.opacity = '0.35';
+    cam.style.transform = 'translateX(24px)';
+  });
+})();
+</script>
+</body>
+</html>

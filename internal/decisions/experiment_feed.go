@@ -137,12 +137,13 @@ const experimentCompletionSelectCols = `seq, event_id, job_id, swarm_id, task_na
 
 const experimentPolicySelectCols = `experiment_id, managed_by, creator, policy_rev, allowed_source_kind, rollout_stage, outcome_classification, expiry_reason, rollout_stages_json, max_trials, max_cost_usd, max_duration_sec, auto_graduate_enabled, updated_at_ns`
 
-// Valid completion feed source_kind values, separating product outcomes from coding/eval/doc jobs.
+// Valid completion feed source_kind values, separating product outcomes from coding/eval/doc/self jobs.
 const (
-	CompletionSourceProduct = "product"
-	CompletionSourceCoding  = "coding"
-	CompletionSourceEval    = "eval"
-	CompletionSourceDoc     = "doc"
+	CompletionSourceProduct    = "product"
+	CompletionSourceCoding     = "coding"
+	CompletionSourceEval       = "eval"
+	CompletionSourceDoc        = "doc"
+	CompletionSourceTatrixSelf = "tatrix_self"
 )
 
 // Management & outcome classification constants for bounded no-win expiry and Tatrix rollouts.
@@ -401,15 +402,22 @@ func NormalizeCompletionSourceKind(raw string) (string, bool) {
 		return CompletionSourceEval, true
 	case CompletionSourceDoc, "docs", "documentation", "markdown":
 		return CompletionSourceDoc, true
+	case CompletionSourceTatrixSelf, "tatrix-self", "tatrix-delegation", "tatrix_delegation":
+		return CompletionSourceTatrixSelf, true
 	default:
 		return "", false
 	}
 }
 
-// ClassifyCompletionSourceKind infers product vs coding/eval/doc without retaining raw text.
+// ClassifyCompletionSourceKind infers product vs coding/eval/doc/tatrix_self without retaining raw text.
 func ClassifyCompletionSourceKind(explicit, flagHint, roleOrGoalHint string, ownedPaths []string) string {
 	if norm, ok := NormalizeCompletionSourceKind(explicit); ok {
 		return norm
+	}
+	joined := strings.ToLower(strings.TrimSpace(flagHint + " " + roleOrGoalHint))
+	if strings.Contains(joined, "tatrix_self") || strings.Contains(joined, "tatrix-self") ||
+		strings.Contains(joined, "tatrix-delegation") || strings.Contains(joined, "tatrix_delegation") {
+		return CompletionSourceTatrixSelf
 	}
 	for _, p := range ownedPaths {
 		lp := strings.ToLower(strings.TrimSpace(p))
@@ -421,7 +429,6 @@ func ClassifyCompletionSourceKind(explicit, flagHint, roleOrGoalHint string, own
 			return CompletionSourceCoding
 		}
 	}
-	joined := strings.ToLower(strings.TrimSpace(flagHint + " " + roleOrGoalHint))
 	switch {
 	case strings.Contains(joined, "eval") || strings.Contains(joined, "benchmark") || strings.Contains(joined, "replay"):
 		return CompletionSourceEval
@@ -770,6 +777,9 @@ func insertExperimentTrialTx(ctx context.Context, tx *sql.Tx, tr ExperimentTrial
 		tr.CostUSD = 0
 		tr.CostValid = false
 	}
+	// A caller supplying a role split (WorkerWTU/VerifierWTU) owns WTUValid so partial
+	// role measurements with VerifierValid=false are never promoted to WTUValid=true.
+	// Standalone feed inputs without a role split still infer WTUValid=true on WTUConsumedEst > 0.
 	tr.WTUVersion = ExperimentWTUVersion
 	if tr.WorkerWTU != 0 || tr.VerifierWTU != 0 {
 		tr.WTUConsumedEst = tr.WorkerWTU + tr.VerifierWTU
@@ -1969,10 +1979,12 @@ func validateAndNormalizePolicy(p ExperimentManagementPolicy) (ExperimentManagem
 	p.ExpiryReason = sanitizeFeedToken(p.ExpiryReason, 128)
 	if p.AllowedSourceKind != "" {
 		norm, ok := NormalizeCompletionSourceKind(p.AllowedSourceKind)
-		if !ok {
+		if !ok || (norm != CompletionSourceProduct && norm != CompletionSourceCoding) {
 			return ExperimentManagementPolicy{}, fmt.Errorf("%w: invalid allowed_source_kind %q", ErrInvalidExperiment, p.AllowedSourceKind)
 		}
 		p.AllowedSourceKind = norm
+	} else if p.ManagedBy == ExperimentManagedByTatrix {
+		p.AllowedSourceKind = CompletionSourceProduct
 	}
 	if p.ManagedBy == ExperimentManagedByTatrix {
 		if p.Creator == "" || p.PolicyRev == "" {
@@ -2072,6 +2084,9 @@ func getExperimentPolicyTx(ctx context.Context, tx *sql.Tx, experimentID string)
 		return nil, nil
 	}
 	if err != nil {
+		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
+			return nil, nil
+		}
 		return nil, err
 	}
 	return &p, nil

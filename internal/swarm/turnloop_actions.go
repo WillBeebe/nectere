@@ -1992,6 +1992,7 @@ func (c *TurnLoopController) collectPendingReviewTasksLocked(ls *liveSwarm, requ
 	}
 	c.mu.Unlock()
 
+	precheckNow := c.mgr.nowForLineage().UTC()
 	missingLocalVerifiers := func(tk *TaskRecord) []string {
 		var missing []string
 		for _, wn := range tk.RequiredWitnesses {
@@ -2001,7 +2002,14 @@ func (c *TurnLoopController) collectPendingReviewTasksLocked(ls *liveSwarm, requ
 			if dispatchedW[fmt.Sprintf("%s:%d:%s", tk.Name, tk.Generation, wn)] {
 				continue
 			}
-			if !isTurnLoopManagedLocalVerifier(ls.aggregate.Member(wn)) {
+			if c.mgr != nil && c.mgr.IsPrecheckWitnessDeferred(swarmID, tk.Name, tk.Generation, wn, precheckNow) {
+				continue
+			}
+			wm := ls.aggregate.Member(wn)
+			if !isTurnLoopManagedLocalVerifier(wm) {
+				continue
+			}
+			if c.mgr != nil && c.mgr.hasActiveExperimentReviewWindowLocked(ls, wm.ConversationID) {
 				continue
 			}
 			missing = append(missing, wn)
@@ -2138,6 +2146,8 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 
 	var tasks []*TaskRecord
 	witnesses := make(map[string]*MemberRecord)
+	busyReviewConvs := make(map[string]bool)
+	expActive := c.mgr != nil && c.mgr.experiments.Load() != nil
 	for _, tn := range orderedTasks {
 		tk := ls.aggregate.Task(tn)
 		if tk == nil {
@@ -2197,6 +2207,9 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 			}
 			if wm := ls.aggregate.Member(wn); wm != nil {
 				witnesses[wn] = cloneMember(wm)
+				if expActive && c.mgr.hasActiveExperimentReviewWindowLocked(ls, wm.ConversationID) {
+					busyReviewConvs[wm.ConversationID] = true
+				}
 			}
 		}
 	}
@@ -2205,6 +2218,8 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 	var wakes []wakeRequest
 	wokenVerifiers := make(map[string]bool)
 	wokenSlotVerifiers := make(map[string]bool)
+	busyConvThisWave := make(map[string]bool)
+	precheckNow := c.mgr.nowForLineage().UTC()
 	for _, tk := range tasks {
 		for _, wn := range tk.RequiredWitnesses {
 			if wn == tk.Assignee {
@@ -2233,6 +2248,15 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 					MemberName: wn,
 					Reason:     contract.EligibilityRejectNoIdleWorker,
 					Detail:     "assigned reviewer unavailable or inactive",
+				})
+				continue
+			}
+			if c.mgr != nil && c.mgr.IsPrecheckWitnessDeferred(swarmID, tk.Name, tk.Generation, wn, precheckNow) {
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectDependencyUnmet,
+					Detail:     "witness deferred pending flash pre-check",
 				})
 				continue
 			}
@@ -2267,6 +2291,15 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 				})
 				continue
 			}
+			if expActive && (busyReviewConvs[v.ConversationID] || busyConvThisWave[v.ConversationID]) {
+				appendRej(contract.PairRejection{
+					TaskName:   tk.Name,
+					MemberName: wn,
+					Reason:     contract.EligibilityRejectQuotaBlocked,
+					Detail:     "reviewer already has an active experiment usage window",
+				})
+				continue
+			}
 			needsSlot := v.State != MemberStateWorking
 			if needsSlot && !wokenSlotVerifiers[wn] && maxWakes > 0 && len(wokenSlotVerifiers) >= maxWakes {
 				appendRej(contract.PairRejection{
@@ -2288,6 +2321,9 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 				continue
 			}
 			wokenVerifiers[wn] = true
+			if expActive {
+				busyConvThisWave[v.ConversationID] = true
+			}
 			if needsSlot {
 				wokenSlotVerifiers[wn] = true
 			}
@@ -2307,10 +2343,8 @@ func (c *TurnLoopController) wakeIdleReviewersForTasks(swarmID string, taskNames
 		}
 	}
 
-	if c.mgr.waker != nil {
-		for _, wk := range wakes {
-			c.guardAndScheduleWake(context.Background(), wk)
-		}
+	for _, wk := range wakes {
+		c.guardAndScheduleReviewWake(context.Background(), wk)
 	}
 	return len(wokenVerifiers), raceWonCount > 0, rejections, nil
 }
@@ -2441,6 +2475,27 @@ func (c *TurnLoopController) effectiveMaxAutoSpawnPerBatchAndPolicy(swarmID stri
 func (c *TurnLoopController) EffectiveMaxAutoSpawnPerBatch(swarmID string) int {
 	n, _ := c.effectiveMaxAutoSpawnPerBatchAndPolicy(swarmID, nil)
 	return n
+}
+
+func (c *TurnLoopController) guardAndScheduleReviewWake(ctx context.Context, wk wakeRequest) {
+	if c == nil || c.mgr == nil {
+		return
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !wk.cancelRemote && wk.swarmID != "" && wk.memberName != "" {
+		res := c.mgr.GuardMemberTurn(ctx, wk.swarmID, wk.memberName, wk.taskName, WithGuardTrigger("wake"))
+		if res.Switched && res.ToEnum != "" {
+			wk.modelEnum = res.ToEnum
+		}
+	}
+	// Open the verifier's experiment usage window after GuardMemberTurn (so any
+	// model switch is reflected) and strictly before ScheduleEvent wakes it.
+	c.mgr.startExperimentReviewForWake(wk)
+	if c.mgr.waker != nil {
+		c.mgr.waker.ScheduleEvent(wk)
+	}
 }
 
 func (c *TurnLoopController) guardAndScheduleWake(ctx context.Context, wk wakeRequest) {

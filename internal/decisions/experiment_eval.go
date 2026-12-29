@@ -683,7 +683,9 @@ func (s *Store) EvaluateExperiment(ctx context.Context, experimentID string, now
 		eval.Action, eval.ToState, eval.ToPct, eval.GuardrailBreaches, eval.Reason = lc.Action, lc.ToState, int(lc.ToPct), soft, strings.Join(soft, "; ")
 	case "primary_win":
 		winReason := formatPrimaryWin(lc.Win)
-		if CogitamusEnabled() {
+		tatrixPol, tatrixPolErr := s.GetExperimentPolicy(ctx, exp.ID)
+		isTatrixManaged := tatrixPolErr == nil && tatrixPol != nil && tatrixPol.ManagedBy == ExperimentManagedByTatrix
+		if !isTatrixManaged && CogitamusEnabled() {
 			hold, receipt, err := cogitamusHoldPromotion(eval, cfg)
 			if err != nil && !CogitamusShadowOnly() {
 				return ExperimentEvaluation{}, err
@@ -796,6 +798,14 @@ func (s *Store) ApplyEvaluationAction(ctx context.Context, eval ExperimentEvalua
 		fromState := strings.ToLower(strings.TrimSpace(eval.FromState))
 		toState := strings.ToLower(strings.TrimSpace(eval.ToState))
 		if act == ExperimentActionHold || (fromState == toState && eval.FromPct == eval.ToPct) {
+			savedExp = *cur
+			return nil
+		}
+		trimmedActor := strings.TrimSpace(actor)
+		if pol, pErr := getExperimentPolicyTx(ctx, tx, id); pErr != nil {
+			return pErr
+		} else if pol != nil && pol.ManagedBy == ExperimentManagedByTatrix &&
+			(trimmedActor == "experiment-feed" || strings.HasPrefix(trimmedActor, "scheduled_wake:")) {
 			savedExp = *cur
 			return nil
 		}
@@ -1119,6 +1129,9 @@ func (s *Store) EvaluateScopedExperiments(ctx context.Context, experimentIDs []s
 		}
 		seen[id] = struct{}{}
 
+		if normSource == CompletionSourceTatrixSelf {
+			continue
+		}
 		if pol, pErr := s.GetExperimentPolicy(ctx, id); pErr == nil && pol != nil && pol.AllowedSourceKind != "" && normSource != "" && pol.AllowedSourceKind != normSource {
 			continue
 		}
@@ -1160,4 +1173,112 @@ func (r *ExperimentRegistry) EvaluateScopedExperiments(ctx context.Context, expe
 		return nil, err
 	}
 	return st.EvaluateScopedExperiments(ctx, experimentIDs, sourceKind, actor, now)
+}
+
+func hasHardGuardrailBreach(breaches []string) bool {
+	for _, b := range breaches {
+		tb := strings.ToLower(strings.TrimSpace(b))
+		if tb != "" && !strings.HasPrefix(tb, "soft_") {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyHardGuardrailsOnly evaluates experimentIDs for instant hard-guardrail emergency
+// rollbacks/kills only. It never applies promotions, ramp-downs, bakes, graduations,
+// soft-only breaches, or bounded expiry rollbacks, and excludes tatrix_self completions.
+func (s *Store) ApplyHardGuardrailsOnly(ctx context.Context, experimentIDs []string, sourceKind, actor string, now time.Time) ([]ExperimentTransition, error) {
+	ctx, err := s.ensureAllExperimentSchemas(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if len(experimentIDs) == 0 {
+		return nil, nil
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	normSource := ""
+	if trimmedSource := strings.TrimSpace(sourceKind); trimmedSource != "" {
+		if n, ok := NormalizeCompletionSourceKind(trimmedSource); ok {
+			normSource = n
+		} else {
+			normSource = trimmedSource
+		}
+	}
+	if normSource == CompletionSourceTatrixSelf {
+		return nil, nil
+	}
+	if strings.TrimSpace(actor) == "" {
+		actor = "hard-guardrail-guard"
+	}
+
+	seen := make(map[string]struct{}, len(experimentIDs))
+	cleanIDs := make([]string, 0, len(experimentIDs))
+	for _, raw := range experimentIDs {
+		id := strings.TrimSpace(raw)
+		if id == "" {
+			continue
+		}
+		if _, dup := seen[id]; dup {
+			continue
+		}
+		seen[id] = struct{}{}
+		cleanIDs = append(cleanIDs, id)
+	}
+	if len(cleanIDs) == 0 {
+		return nil, nil
+	}
+
+	var out []ExperimentTransition
+	for _, id := range cleanIDs {
+		if pol, pErr := s.GetExperimentPolicy(ctx, id); pErr == nil && pol != nil {
+			allowed := pol.AllowedSourceKind
+			if allowed == "" && pol.ManagedBy == ExperimentManagedByTatrix {
+				allowed = CompletionSourceProduct
+			}
+			if allowed != "" && normSource != "" && allowed != normSource {
+				continue
+			}
+		}
+		exp, gErr := s.GetExperiment(ctx, id)
+		if gErr != nil {
+			if errors.Is(gErr, ErrExperimentNotFound) {
+				continue
+			}
+			return out, gErr
+		}
+		if exp == nil || !IsActiveExperimentState(exp.State) {
+			continue
+		}
+		eval, eErr := s.EvaluateExperiment(ctx, id, now)
+		if eErr != nil {
+			return out, eErr
+		}
+		if (eval.Action != ExperimentActionKill && eval.Action != ExperimentActionRollBack) ||
+			!hasHardGuardrailBreach(eval.GuardrailBreaches) {
+			continue
+		}
+		tr, _, aErr := s.ApplyEvaluationAction(ctx, eval, actor, now)
+		if aErr != nil {
+			if errors.Is(aErr, ErrExperimentStateConflict) {
+				continue
+			}
+			return out, aErr
+		}
+		if tr != nil {
+			out = append(out, *tr)
+		}
+	}
+	return out, nil
+}
+
+// ApplyHardGuardrailsOnly delegates hard-guardrail-only evaluation to the underlying store.
+func (r *ExperimentRegistry) ApplyHardGuardrailsOnly(ctx context.Context, experimentIDs []string, sourceKind, actor string, now time.Time) ([]ExperimentTransition, error) {
+	st, err := r.requireStore()
+	if err != nil {
+		return nil, err
+	}
+	return st.ApplyHardGuardrailsOnly(ctx, experimentIDs, sourceKind, actor, now)
 }

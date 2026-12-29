@@ -1,0 +1,60 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>DOM Replacement Fixture</title>
+<style>
+  .cell { display: inline-block; margin: 4px; }
+  .node { display: inline-block; padding: 8px 12px; border: 1px solid #444; }
+  .node.show { border-color: #38bdf8; }
+  .path { stroke: #555; }
+  .path.traced { stroke: #38bdf8; }
+</style>
+</head>
+<body>
+<div id="stage" class="aurora">
+  <div id="frame">
+    <div id="viewport" style="width:600px;height:400px;overflow:auto;">
+      <div id="world"></div>
+    </div>
+  </div>
+</div>
+<script>
+(() => {
+  const world = document.getElementById('world');
+  function render(ownerVal, tracedEdges) {
+    const traced = new Set(tracedEdges);
+    const cls = (k) => 'path' + (traced.has(k) ? ' traced' : '');
+    const ncls = (v) => 'node' + (ownerVal === v ? ' show' : '');
+    world.innerHTML = `
+      <svg class="paths" width="400" height="120" viewBox="0 0 400 120">
+        <path class="${cls('0-3')}" data-edge="0-3" d="M20 20 L120 20"></path>
+        <path class="${cls('3-6')}" data-edge="3-6" d="M120 20 L220 20"></path>
+        <path class="${cls('2-5')}" data-edge="2-5" d="M20 80 L120 80"></path>
+        <path class="${cls('5-7')}" data-edge="5-7" d="M120 80 L220 80"></path>
+      </svg>
+      <div class="cell"><button type="button" class="${ncls('0')}" data-val="0">0</button></div>
+      <div class="cell"><button type="button" class="${ncls('1')}" data-val="1">1</button></div>
+      <div class="cell"><button type="button" class="${ncls('2')}" data-val="2">2</button></div>
+    `;
+  }
+  render(null, []);
+
+  document.addEventListener('pointerover', e => {
+    const n = e.target.closest('.cell .node[data-val]');
+    if (n && n.dataset.val === '0') {
+      render('0', ['0-3', '3-6']);
+    }
+  });
+  document.addEventListener('focusin', e => {
+    const n = e.target.closest('.cell .node[data-val]');
+    if (n && n.dataset.val === '2') {
+      render('2', ['2-5', '5-7']);
+      const freshB = world.querySelector('.cell .node[data-val="2"]');
+      if (freshB) freshB.focus({ preventScroll: true });
+    }
+  });
+})();
+</script>
+</body>
+</html>

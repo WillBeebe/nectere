@@ -490,6 +490,9 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 	if err := s.ensureExperimentEvalSchema(ctx); err != nil {
 		return ExperimentScheduleSyncResult{}, err
 	}
+	if err := s.ensureExperimentFeedSchema(ctx); err != nil {
+		return ExperimentScheduleSyncResult{}, err
+	}
 	if err := s.ensureExperimentScheduleSchema(ctx); err != nil {
 		return ExperimentScheduleSyncResult{}, err
 	}
@@ -573,7 +576,15 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 			if err != nil {
 				return fmt.Errorf("decisions: lookup experiment %q: %w", entry.ExperimentID, err)
 			}
+			pol, pErr := getExperimentPolicyTx(ctx, tx, entry.ExperimentID)
+			if pErr != nil {
+				return fmt.Errorf("decisions: lookup experiment policy %q: %w", entry.ExperimentID, pErr)
+			}
 			if existing == nil {
+				if pol != nil && pol.ManagedBy == ExperimentManagedByTatrix {
+					skipped = append(skipped, entry.ExperimentID)
+					continue
+				}
 				spec, err := normalizeAndValidateExperimentSpec(ExperimentSpec{
 					ID:            entry.ExperimentID,
 					FlagKey:       entry.FlagKey,
@@ -607,6 +618,11 @@ func (s *Store) SyncExperimentScheduleFromFari(ctx context.Context, now time.Tim
 			}
 
 			if !experimentDiffersFromSchedule(*existing, entry) {
+				continue
+			}
+
+			if pol != nil && pol.ManagedBy == ExperimentManagedByTatrix {
+				skipped = append(skipped, entry.ExperimentID)
 				continue
 			}
 

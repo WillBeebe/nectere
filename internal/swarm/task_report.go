@@ -1279,7 +1279,19 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 		m.scheduleDirtyFlushLocked(ls)
 	}
 	m.endExperimentWorkerLocked(ls, rec, ls.aggregate.Member(caller))
-	m.startExperimentReviewsLocked(ls, rec, mentions)
+	// Defer opening review usage windows for local verifiers handed to TurnLoop
+	// so windows open only when ActionStartVerification actually dispatches them.
+	if len(deferredLocalVerifiers) == 0 {
+		m.startExperimentReviewsLocked(ls, rec, mentions)
+	} else {
+		dispatchedMentions := make([]string, 0, len(mentions))
+		for _, wn := range mentions {
+			if !slices.Contains(deferredLocalVerifiers, wn) {
+				dispatchedMentions = append(dispatchedMentions, wn)
+			}
+		}
+		m.startExperimentReviewsLocked(ls, rec, dispatchedMentions)
+	}
 	jevSig := m.snapshotJevReportSignalLocked(ls, rec, caller, workOutcome, req.Content)
 	if m.dynamicModel != nil {
 		m.dynamicModel.onTaskReportedLocked(ls, rec, ls.aggregate.Member(caller), workOutcome)

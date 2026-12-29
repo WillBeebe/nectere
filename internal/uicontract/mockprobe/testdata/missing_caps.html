@@ -1,0 +1,30 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Missing Capabilities Synthetic Fixture</title>
+<style>
+  [data-contract-sheet] { display: none; width: 100px; height: 30px; }
+  [data-contract-sheet].open { display: block; }
+</style>
+</head>
+<body>
+<div>
+  <button type="button" data-contract-node="A">A</button>
+  <button type="button" data-contract-node="B">B</button>
+  <div data-contract-sheet role="tooltip">Sheet</div>
+</div>
+<script>
+(() => {
+  const sheet = document.querySelector('[data-contract-sheet]');
+  document.addEventListener('focusin', e => {
+    const n = e.target.closest('[data-contract-node]');
+    if (n) {
+      n.classList.add('show');
+      sheet.classList.add('open');
+    }
+  });
+})();
+</script>
+</body>
+</html>

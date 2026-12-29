@@ -1,0 +1,61 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Camera Loss And 1px Scroll Fixture</title>
+<style>
+  body { margin: 0; min-height: 2000px; }
+  .node { display: inline-block; padding: 8px 12px; border: 1px solid #444; }
+  .node.show { border-color: #38bdf8; }
+  .edge { stroke: #555; }
+  .edge.traced { stroke: #38bdf8; }
+  [data-contract-sheet] { display: none; width: 120px; height: 40px; }
+  [data-contract-sheet].open { display: block; }
+  .cam { width: 200px; height: 200px; overflow: auto; }
+  .cam-inner { width: 1000px; height: 1000px; }
+</style>
+</head>
+<body>
+<div id="cam-host">
+  <div id="cam-a" class="cam" data-contract-camera>
+    <div class="cam-inner"></div>
+  </div>
+</div>
+<div>
+  <svg width="400" height="40">
+    <path class="edge" data-contract-edge="A->A1" d="M20 20 L120 20"></path>
+    <path class="edge" data-contract-edge="B->B1" d="M140 20 L240 20"></path>
+  </svg>
+  <button type="button" class="node" data-contract-node="A">A</button>
+  <button type="button" class="node" data-contract-node="A1">A1</button>
+  <button type="button" class="node" data-contract-node="B">B</button>
+  <button type="button" class="node" data-contract-node="B1">B1</button>
+  <button type="button" class="node" data-contract-node="sentinel">Sentinel</button>
+  <div data-contract-sheet role="tooltip">Sheet</div>
+</div>
+<script>
+(() => {
+  const host = document.getElementById('cam-host');
+
+  document.addEventListener('pointerover', e => {
+    const n = e.target.closest('[data-contract-node]');
+    if (!n) return;
+    if (n.dataset.contractNode === 'A') {
+      const cam = document.getElementById('cam-a');
+      if (cam) cam.scrollLeft = 1;
+    } else if (n.dataset.contractNode === 'B') {
+      // Positive 1px window scroll while camera target ID comparison is lost.
+      window.scrollTo(0, 1);
+    }
+  });
+
+  document.addEventListener('pointerout', e => {
+    const n = e.target.closest('[data-contract-node]');
+    if (!n || n.dataset.contractNode !== 'A') return;
+    // Replace the only camera with a different ID (non-empty list, no comparable baseline key).
+    host.innerHTML = '<div id="cam-b" class="cam" data-contract-camera><div class="cam-inner"></div></div>';
+  });
+})();
+</script>
+</body>
+</html>

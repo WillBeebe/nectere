@@ -38,7 +38,12 @@ func noulAnswer(val bool, trueProb float64) *NoulAnswer {
 	}
 }
 
-// CogitamusEnabled reports explicit opt-in for experiment ramp advice.
+// CogitamusEnabled reports explicit opt-in for legacy Cogitamus experiment ramp advice.
+//
+// Deprecated: Ada Tatrix (managed_by=tatrix) is the sole autonomous controller for
+// experiment promotion and ramp progression; NECTERE_COGITAMUS_CONTROLLER and
+// cogitamusHoldPromotion are bypassed for tatrix-managed experiments.
+// NECTERE_COGITAMUS_MEMORIA, StartV2, TaperV2, and the planner .f32 model remain active.
 func CogitamusEnabled() bool {
 	mode := os.Getenv("NECTERE_COGITAMUS_CONTROLLER")
 	return mode == "1" || mode == "shadow"
@@ -538,6 +543,10 @@ func (b TaperBackend) predict(ctx context.Context, spec PromptSpec, meta ShadowM
 	return SyncDecisionResult{Observation: obs, DecisionID: receipt, Response: resp, UsedModel: model, LatencyMs: latency}, nil
 }
 
+// cogitamusHoldPromotion evaluates legacy Cogitamus soft-guardrail hold advice.
+//
+// Deprecated: Skipped when ExperimentManagementPolicy.ManagedBy == ExperimentManagedByTatrix,
+// where Ada Tatrix is the sole promotion controller.
 func cogitamusHoldPromotion(eval ExperimentEvaluation, cfg ExperimentConfig) (bool, string, error) {
 	// A bin of four represents half the configured soft guardrail.
 	bin := func(delta, limit float64) int {
