@@ -59,6 +59,30 @@
     '#aab8d6', // 12 waiting_hold
   ];
 
+  // Legible status text inks matching Aurora foreground tokens (00_tokens/aurora/08_graph.fari)
+  // so low-contrast lifecycle stripe hues (#64748b, #397c78, #ff536d) do not double as text ink.
+  const STATUS_TEXT_COLOR = [
+    '#a0a4bd', // 0 pending (--ink-muted)
+    '#42ffc0', // 1 ok (--ok-fg)
+    '#ceb0fe', // 2 running (72% active + ink-fg)
+    '#a3afc7', // 3 waiting (--waiting-fg)
+    '#ff9c42', // 4 blocked (--warn-fg)
+    '#ff97a5', // 5 failed (--err-fg)
+    '#70d8c4', // 6 superseded (--superseded-fg)
+    '#9599b2', // 7 ghost (90% ink-muted + line)
+    '#df95ff', // 8 sealed (--sealed-fg)
+    '#ffcf4b', // 9 review (--review-fg)
+    '#ff9551', // 10 needs_input (--input-fg)
+    '#31f6e1', // 11 recovering (--recover-fg)
+    '#aab8d6', // 12 waiting_hold (--hold-fg)
+  ];
+  const GHOST_CARD_BG = '#161826';
+  const GHOST_CARD_BORDER = '#555870';
+  const GHOST_TITLE_FG = '#d1d2e6';
+  const SUPERSEDED_CARD_BG = '#151e27';
+  const SUPERSEDED_CARD_BORDER = '#365c65';
+  const SUPERSEDED_TITLE_FG = '#dbedf2';
+
   const EDGE_COLOR_DARK = [
     'rgba(199,201,220,0.48)', // 0 normal
     '#c097ff',                // 1 feeding / bus
@@ -367,7 +391,8 @@
       // Bit layout (Uint8): 0..3 status code (0..15), 4..5 kind (0..3), 6 dense, 7 ghost.
       nodeFlags[outIdx] = (sc & 15) | ((kindCode & 3) << 4) | denseBit | ghostBit;
       nodeProg[outIdx] = Math.max(0, Math.min(100, Math.round(Number(nd.progress) || 0)));
-      const isDenseTask = Boolean(nd.dense && nd.kind === 'task' && kindCode === 0);
+      const isTask = Boolean(nd.kind === 'task' && kindCode === 0);
+      const isDenseTask = Boolean(nd.dense && isTask);
       const isHold = sc === 12;
       const isGhost = Boolean(ghostBit);
       const why = (isDenseTask && !isGhost && nd.whyText) ? String(nd.whyText).trim() : '';
@@ -383,7 +408,8 @@
       const inRev = Boolean(pips.length > 0 && wDis === 0 && sc !== 1 && sc !== 0 && (wOk > 0 || sc === 9 || sc === 3));
       const hasDis = wDis > 0;
       const isFail = !hasDis && sc === 5;
-      nodeMetaFlags[outIdx] = (isDenseTask ? 1 : 0) | (why ? 2 : 0) | (meterFull ? 4 : 0) | (meterIndet ? 8 : 0) | (hasDis ? 16 : 0) | (isFail ? 32 : 0);
+      // Bit layout (Uint8): 0 denseTask, 1 why, 2 meterFull, 3 meterIndet, 4 dissent, 5 failed, 6 task.
+      nodeMetaFlags[outIdx] = (isDenseTask ? 1 : 0) | (why ? 2 : 0) | (meterFull ? 4 : 0) | (meterIndet ? 8 : 0) | (hasDis ? 16 : 0) | (isFail ? 32 : 0) | (isTask ? 64 : 0);
       nodeKeys[outIdx] = String(nd.key);
       nodeTitles[outIdx] = String(nd.title || nd.label || nd.id || nd.key);
       nodeSubs[outIdx] = String(isDenseTask ? (nd.activityText || nd.subtitle || '') : (nd.subtitle || nd.meta || ''));
@@ -709,15 +735,15 @@
       const vy1 = (h - ty) / k + 32;
 
       const surfaceBg = palette?.surfaceBg || '#0c0d16';
-      const cardBg = palette?.cardBg || 'rgba(24,26,42,0.94)';
+      const cardBg = palette?.cardBg || '#181a2a';
       const cardBorder = palette?.cardBorder || '#32344c';
       const inkFg = palette?.inkFg || '#f2f2fc';
       const mutedFg = palette?.mutedFg || '#a0a4bd';
       const edgeColors = EDGE_COLOR_DARK;
+      const hasDash = typeof ctx.setLineDash === 'function';
 
       // 1. Zero-filter 2-pass contrast stroke halo + foreground edges
       if (edgeCount > 0) {
-        const hasDash = typeof ctx.setLineDash === 'function';
         ctx.lineCap = 'round';
         ctx.lineJoin = 'round';
         if (livingGridOn) {
@@ -875,18 +901,32 @@
         const isPointed = Boolean(pointedKey && key === pointedKey);
         const isChain = Boolean(chainNodes && chainNodes.has(key));
 
-        ctx.globalAlpha = isGhost ? 0.56 : 1;
+        const mf = nodeMetaFlags[i] || 0;
+        const isTask = Boolean(kindCode === 0 && (mf & 64));
+        const isWs = kindCode === 3;
+        const isSup = sc === 6;
+        const dagGhost = isGhost && !isWs;
+        const isLit = isSel || isHov || isFoc || isChain || isPointed;
+        const stateInk = STATUS_TEXT_COLOR[sc] || mutedFg;
+
+        // Keep DAG ghost surfaces opaque (differentiated via fill, dashed border, and muted ink)
+        // so bright plasma cannot bleed behind text; leave workspace nodes unchanged.
+        ctx.globalAlpha = (isGhost && isWs) ? 0.56 : 1;
         if (kindCode === 2) drawHex(ctx, x, y, nw, nh);
-        else drawRoundRect(ctx, x, y, nw, nh, (kindCode === 3 || kindCode === 1 || (fl & 64)) ? 10 : 7);
-        ctx.fillStyle = cardBg;
+        else drawRoundRect(ctx, x, y, nw, nh, (isWs || kindCode === 1 || (fl & 64)) ? 10 : 7);
+        ctx.fillStyle = dagGhost ? (isSup ? SUPERSEDED_CARD_BG : GHOST_CARD_BG) : cardBg;
         ctx.fill();
         ctx.lineWidth = (isSel || isHov || isFoc || isPointed) ? 2 : isChain ? 1.75 : 1;
-        ctx.strokeStyle = (isSel || isHov || isFoc || isChain || isPointed) ? '#8fd3ff' : cardBorder;
+        ctx.strokeStyle = isLit ? '#8fd3ff' : dagGhost ? (isSup ? SUPERSEDED_CARD_BORDER : GHOST_CARD_BORDER) : cardBorder;
+        const dashedGhost = dagGhost && !isLit && hasDash;
+        if (dashedGhost) ctx.setLineDash([4, 3]);
         ctx.stroke();
+        if (dashedGhost) ctx.setLineDash([]);
 
-        // Status / element stripe
+        // Status / element stripe (preserve 0.56 alpha on non-task ghost stripes).
+        if (dagGhost && !isTask) ctx.globalAlpha = 0.56;
         ctx.fillStyle = accent;
-        if (kindCode === 3) {
+        if (isWs) {
           ctx.fillRect(x + 2, y + 6, 4, Math.max(4, nh - 12));
           const prog = nodeProg[i];
           if (prog > 0) {
@@ -901,9 +941,9 @@
             ctx.fillRect(x + 2, y, Math.max(4, nw - 4), 4);
           }
         }
+        if (dagGhost && !isTask) ctx.globalAlpha = 1;
 
         if (showText) {
-          const mf = nodeMetaFlags[i] || 0;
           const isDenseTaskCard = !isProxy && kindCode === 0 && (fl & 64) && nh >= 96 && (mf & 1);
           if (isDenseTaskCard) {
             const padX = 14;
@@ -917,7 +957,7 @@
             const avail = Math.max(24, nw - padX * 2);
             const title = clipLabel(nodeTitles[i], avail, 7.8);
             if (title) {
-              ctx.fillStyle = inkFg;
+              ctx.fillStyle = dagGhost ? (isSup ? SUPERSEDED_TITLE_FG : GHOST_TITLE_FG) : inkFg;
               ctx.font = denseTitleFont;
               ctx.fillText(title, x + padX, y + Math.round((nh * 25) / 114));
             }
@@ -934,7 +974,7 @@
               }
             }
             if (stateTxt) {
-              ctx.fillStyle = accent;
+              ctx.fillStyle = stateInk;
               ctx.font = stateFont;
               ctx.fillText(stateTxt, x + padX + (isGhost ? 0 : 12), stateY);
             }
@@ -996,7 +1036,7 @@
                 ctx.strokeStyle = accent;
                 ctx.lineWidth = 1;
                 ctx.stroke();
-                ctx.fillStyle = accent;
+                ctx.fillStyle = stateInk;
                 ctx.font = monoFont;
                 ctx.fillText(wStr, wx + 8, footY);
               } else {
@@ -1035,7 +1075,7 @@
             const avail = nw - padX * 2;
             const title = clipLabel(nodeTitles[i], avail, 7.6);
             if (title) {
-              ctx.fillStyle = inkFg;
+              ctx.fillStyle = dagGhost ? (isSup ? SUPERSEDED_TITLE_FG : GHOST_TITLE_FG) : inkFg;
               ctx.font = titleFont;
               const tyPos = (!isProxy && nh >= 48 && nodeSubs[i]) ? (y + Math.min(26, nh * 0.36)) : (y + nh * 0.5);
               ctx.fillText(title, x + padX, tyPos);

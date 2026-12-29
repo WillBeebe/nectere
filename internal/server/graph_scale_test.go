@@ -1336,6 +1336,31 @@ N.graph.computeLayout = function (...args) {
     assert(strokes.some((s) => s.stroke === '#8fd3ff' && s.lw >= 2), 'Canvas2D highlights chain edges with select_ring #8fd3ff');
     assert(strokes.some((s) => s.stroke === '#8fd3ff' && s.lw === 1.75), 'Canvas2D rings chain nodes with select_ring #8fd3ff');
     assert(!rects.some((r) => r.alpha < 1), 'Canvas2D never dims unrelated nodes');
+    // Stage 9 contrast: task cards keep lifecycle stripes while using legible status inks & opaque dashed ghost surfaces.
+    rects.length = 0; strokes.length = 0; texts.length = 0;
+    const origFillText = recCtx.fillText;
+    recCtx.fillText = (text, x, y) => { texts.push({ text: String(text), x, y, fill: recCtx.fillStyle, alpha: recCtx.globalAlpha }); };
+    const s9Nodes = [
+      { key: 'task:p', kind: 'task', id: 'p', title: 'Queued task', status: 'pending', bucket: 'pending', dense: true, shape: 'rect', activityText: 'Queued' },
+      { key: 'task:f', kind: 'task', id: 'f', title: 'Failed task', status: 'rejected', bucket: 'failed', dense: true, shape: 'rect', activityText: 'Failed' },
+      { key: 'task:u', kind: 'task', id: 'u', title: 'Old task', status: 'superseded', bucket: 'superseded', dense: true, shape: 'rect', activityText: 'Superseded' },
+      { key: 'task:k', kind: 'task', id: 'k', title: 'Skip task', status: 'skipped', bucket: 'skipped', dense: true, shape: 'rect', activityText: 'Skipped' },
+    ];
+    const s9Pos = new Map(s9Nodes.map((n, idx) => [n.key, { x: 10 + idx * 240, y: 10, w: 220, h: 114 }]));
+    sc.setScene({ nodes: s9Nodes, pos: s9Pos, edges: [] });
+    sc.render({ width: 1200, height: 400, k: 1, tx: 0, ty: 0 });
+    assert(!texts.some((t) => t.alpha < 1), 'Canvas2D task text never uses lowered alpha');
+    assert(rects.find((r) => r.x === 10 && r.w === 3)?.fill === '#64748b', 'pending task keeps #64748b stripe');
+    assert(rects.find((r) => r.x === 250 && r.w === 3)?.fill === '#ff536d', 'failed task keeps #ff536d stripe');
+    assert(rects.find((r) => r.x === 490 && r.w === 3 && r.alpha === 1)?.fill === '#397c78', 'superseded task keeps opaque #397c78 stripe');
+    assert(rects.find((r) => r.x === 730 && r.w === 3 && r.alpha === 1)?.fill === '#64748b', 'skipped task keeps opaque #64748b stripe');
+    assert(texts.find((t) => t.text === 'Queued')?.fill === '#a0a4bd', 'pending task state ink uses #a0a4bd');
+    assert(texts.find((t) => t.text === 'Failed' && t.y < 80)?.fill === '#ff97a5', 'failed task state ink uses #ff97a5');
+    assert(texts.find((t) => t.text === 'Superseded')?.fill === '#70d8c4', 'superseded task state ink uses #70d8c4');
+    assert(texts.find((t) => t.text === 'Skipped')?.fill === '#9599b2', 'skipped task state ink uses #9599b2');
+    assert(strokes.some((s) => s.stroke === '#365c65' && s.dash.length === 2), 'superseded task uses dashed #365c65 border');
+    assert(strokes.some((s) => s.stroke === '#555870' && s.dash.length === 2), 'skipped task uses dashed #555870 border');
+    recCtx.fillText = origFillText;
     sc.destroy();
   }
 }

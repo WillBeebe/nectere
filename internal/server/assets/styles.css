@@ -4505,6 +4505,9 @@ html[data-plasma-boost="1"] .g-node.is-dense .node-accent {
   stroke-width: 2;
   filter: drop-shadow(0 0 10px color-mix(in srgb, var(--select-ring) 60%, transparent));
 }
+.dag-svg .g-node[data-kind="task"]:is(.is-selected, [aria-pressed="true"]) .node-bg, .dag-svg .g-node.is-dense[data-kind="task"]:is(.is-selected, [aria-pressed="true"]) .node-bg {
+  fill: color-mix(in srgb, var(--accent-primary) 10%, var(--surface-card));
+}
 .dag-svg .g-node.is-chain:not(.is-selected, [aria-pressed="true"]) .node-bg, .dag-svg .g-node.is-dense.is-chain:not(.is-selected, [aria-pressed="true"]) .node-bg {
   stroke: var(--select-ring);
   stroke-width: 1.75;
