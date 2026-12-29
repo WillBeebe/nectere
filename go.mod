@@ -7,12 +7,12 @@ require (
 	github.com/WillBeebe/comlink v1.8.1
 	github.com/WillBeebe/eventum v0.6.1
 	github.com/WillBeebe/fabrica v0.2.0
-	github.com/WillBeebe/fari/wire v0.3.1
+	github.com/WillBeebe/fari/wire v0.3.2
 	github.com/WillBeebe/mater v1.0.1
 	github.com/WillBeebe/memoria v0.3.1
 	github.com/WillBeebe/nectere/sdk v0.1.0
 	github.com/WillBeebe/nexum/v3 v3.12.1
-	github.com/WillBeebe/posta v0.0.0-20261225221110-e72e5df77944
+	github.com/WillBeebe/posta v0.1.0
 	github.com/WillBeebe/speculum v0.3.1
 	github.com/WillBeebe/vestigium v0.2.1
 	golang.org/x/sys v0.49.0
