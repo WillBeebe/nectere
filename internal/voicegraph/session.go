@@ -9,7 +9,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/WillBeebe/nectere/v2/fari"
+	"github.com/WillBeebe/nectere/v2/internal/faricore/stream"
 	"github.com/WillBeebe/nectere/v2/internal/voicegraph/internal/turnpolicy"
 	"github.com/WillBeebe/nexum/v3/nex"
 )
@@ -50,8 +50,8 @@ type VoiceSession struct {
 	micPub      nex.Public
 	nectereID   nex.Identity
 	necterePub  nex.Public
-	speaker     *fari.Stream
-	listener    *fari.Stream
+	speaker     *stream.Stream
+	listener    *stream.Stream
 	turn        turnpolicy.State
 	openPartID  string
 	draftEdits  []GraphEdit
@@ -77,11 +77,11 @@ func NewVoiceSession(swarmID string) (*VoiceSession, error) {
 	}
 	callID := "voice-graph:" + swarmID
 	bundle := nex.Hash("nectere.voice_graph.v1:" + swarmID)
-	speaker, err := fari.NewV1(callID, bundle, micPub, necterePub)
+	speaker, err := stream.NewV1(callID, bundle, micPub, necterePub)
 	if err != nil {
 		return nil, fmt.Errorf("init fari speaker stream: %w", err)
 	}
-	listener, err := fari.NewV1(callID, bundle, micPub, necterePub)
+	listener, err := stream.NewV1(callID, bundle, micPub, necterePub)
 	if err != nil {
 		return nil, fmt.Errorf("init fari listener stream: %w", err)
 	}
@@ -362,7 +362,7 @@ func (h *SessionHub) GetOrCreate(swarmID string) (*VoiceSession, error) {
 }
 
 // encodeBatchTokens deterministically packs 1..N compact JSON edits into Fari
-// uint16 wire tokens (2 bytes per token, capped well below fari.MaxTokensV1 = 4096).
+// uint16 wire tokens (2 bytes per token, capped well below stream.MaxTokensV1 = 4096).
 func encodeBatchTokens(edits []GraphEdit) []uint16 {
 	// Include every field consumed by the DAG executor. Keep absent and
 	// empty OwnedPaths distinct. The transcript stays outside the frame.
