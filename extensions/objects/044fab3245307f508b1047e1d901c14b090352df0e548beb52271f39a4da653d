@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "name": "federated-verifier-guild",
+  "version": "1.5.2",
+  "revision": "ee0482dcb984631b23789f4823128541d53e8c53",
+  "nectere": {
+    "min": "2.0.0",
+    "max_exclusive": "3.0.0"
+  },
+  "nexum": {
+    "min": "3.9.0",
+    "max_exclusive": "4.0.0"
+  },
+  "capabilities": [
+    "agent",
+    "verifier/witness"
+  ],
+  "entry": "agents/federated-verifier-guild/agent.md",
+  "files": [
+    {
+      "path": "agents/federated-verifier-guild/agent.md",
+      "sha256": "085addb4c1e43616e7a755837831859c59ed3ff11aec0abb90305a45b372bb3c"
+    }
+  ],
+  "signature": "ae3eee1eaa240f8d5eba434d0666727b5d27c250206848e59ffcef81a4c51a5c04df20af30adfe1ffdf61cd488c00f3d64fa66a69eb10b10e598fb2bc36e2305"
+}

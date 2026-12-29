@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "name": "emergent-knowledge-crystallizer",
+  "version": "1.5.2",
+  "revision": "ee0482dcb984631b23789f4823128541d53e8c53",
+  "nectere": {
+    "min": "2.0.0",
+    "max_exclusive": "3.0.0"
+  },
+  "nexum": {
+    "min": "3.9.0",
+    "max_exclusive": "4.0.0"
+  },
+  "capabilities": [
+    "agent"
+  ],
+  "entry": "agents/emergent-knowledge-crystallizer/agent.md",
+  "files": [
+    {
+      "path": "agents/emergent-knowledge-crystallizer/agent.md",
+      "sha256": "735d962d3a03c9b5f1079fb38f89dc1e375942531ca90b9ff6e3ebaf1d39be98"
+    }
+  ],
+  "signature": "4f59b407f90bbfce9b54db6715fd472f8e6bfa04a8b6e593b17f0b0f37200bb8ee67563c163860b15e807bab21178f036484c4d8880799e16dc6656f84fa590a"
+}

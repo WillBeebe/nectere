@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "name": "throughput-pacer-daemon",
+  "version": "1.5.2",
+  "revision": "ee0482dcb984631b23789f4823128541d53e8c53",
+  "nectere": {
+    "min": "2.0.0",
+    "max_exclusive": "3.0.0"
+  },
+  "nexum": {
+    "min": "3.9.0",
+    "max_exclusive": "4.0.0"
+  },
+  "capabilities": [
+    "zero-token-helper"
+  ],
+  "entry": "agents/throughput-pacer-daemon/agent.json",
+  "protocol": 1,
+  "files": [
+    {
+      "path": "agents/throughput-pacer-daemon/agent.json",
+      "sha256": "f6cd2cbc9011d44fd3fe9d22b549a8381782d5e480355d36d9e0ae6afd2d6e86"
+    },
+    {
+      "path": "bin/nectere-pacer",
+      "target": "darwin/amd64",
+      "sha256": "b02cb812d5d65392ddcd91ae439817f61b419a65d360c4f03e601f4ff441dac6"
+    },
+    {
+      "path": "bin/nectere-pacer",
+      "target": "darwin/arm64",
+      "sha256": "5c6047d6c97d1c9ce1ce72fc6c3dc3c26ec6e7073909a9712414fca9ee549880"
+    },
+    {
+      "path": "bin/nectere-pacer",
+      "target": "linux/amd64",
+      "sha256": "88c3ce5216518dfc8a24104464f88a0393f3b571713298edac1dfd040c6fec9a"
+    },
+    {
+      "path": "bin/nectere-pacer",
+      "target": "linux/arm64",
+      "sha256": "9a57df3dcd7987cfd3076efe9233500206ee30ad4c0956eea71592702b0128c5"
+    }
+  ],
+  "signature": "ac717a65340d99ca2a927f97e7306115d5b12d601c55ba01daa0350befaa10b174aa437cff9740ebbd3c69325d1afea4d8fab6877977f72c95113cef2a49cb06"
+}
