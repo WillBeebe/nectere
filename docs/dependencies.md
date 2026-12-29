@@ -47,18 +47,18 @@ The `obligation-handoff` suite runs the [two-way transfer and manager restart ch
 
 ## Signed extension compatibility
 
-Nectere pins the companion module at `v1.2.0` and five signed packages at registry sequence 3 in [extensions.lock.json](../extensions.lock.json) and [extensions/index.json](../extensions/index.json).
+Nectere pins the companion snapshot at `v1.5.2` and five signed packages at registry sequence 4 in [extensions.lock.json](../extensions.lock.json) and [extensions/index.json](../extensions/index.json).
 
-- `emergent-knowledge-crystallizer` (`1.2.0`, `agent`)
-- `federated-verifier-guild` (`1.2.0`, `agent`, `verifier/witness`)
-- `mobile-accord-concierge` (`1.2.0`, `agent`)
-- `throughput-pacer-daemon` (`1.2.0`, `zero-token-helper`)
-- `zero-token-gate-witness` (`1.2.0`, `zero-token-helper`, `verifier/witness`)
+- `emergent-knowledge-crystallizer` (`1.5.2`, `agent`)
+- `federated-verifier-guild` (`1.5.2`, `agent`, `verifier/witness`)
+- `mobile-accord-concierge` (`1.5.2`, `agent`)
+- `throughput-pacer-daemon` (`1.5.2`, `zero-token-helper`)
+- `zero-token-gate-witness` (`1.5.2`, `zero-token-helper`, `verifier/witness`)
 
-All five packages use the reviewed companion revision [`c03d2f938b61`](https://github.com/WillBeebe/nectere-extensions/commit/c03d2f938b61fc55e1fb21789489b3be2d3a11ff). Their manifests share these compatibility ranges.
+All five packages use the reviewed companion revision [`ee0482dcb984`](https://github.com/WillBeebe/nectere-extensions/commit/ee0482dcb984631b23789f4823128541d53e8c53). Their manifests share these compatibility ranges.
 
-- `nectere`: `min: 1.29.0`, `max_exclusive: 3.0.0` (checked against `.runtime_version` and `internal/activeconv.BinaryVersion`)
-- `nexum`: `min: 3.7.0`, `max_exclusive: 4.0.0` (checked against the selected `github.com/WillBeebe/nexum/v3` version)
+- `nectere`: `min: 2.0.0`, `max_exclusive: 3.0.0` (checked against `.runtime_version` and `internal/activeconv.BinaryVersion`)
+- `nexum`: `min: 3.9.0`, `max_exclusive: 4.0.0` (checked against the selected `github.com/WillBeebe/nexum/v3` version)
 
 Compatibility verification (`go run ./cmd/depcheck`) checks:
 

@@ -14,22 +14,22 @@ import (
 // Keep the reviewed selection in this opt-in release rehearsal. Normal
 // registry clients accept other releases within their declared ranges.
 func reviewedV2Candidate(m extension.Manifest) bool {
-	return m.Version == "1.2.0" && m.Revision == "c03d2f938b61fc55e1fb21789489b3be2d3a11ff" &&
-		m.Nectere == (extension.Range{Min: "1.29.0", Max: "3.0.0"}) &&
-		m.Nexum == (extension.Range{Min: "3.7.0", Max: "4.0.0"})
+	return m.Version == "1.5.2" && m.Revision == "ee0482dcb984631b23789f4823128541d53e8c53" &&
+		m.Nectere == (extension.Range{Min: "2.0.0", Max: "3.0.0"}) &&
+		m.Nexum == (extension.Range{Min: "3.9.0", Max: "4.0.0"})
 }
 
 func TestReviewedV2Candidate(t *testing.T) {
 	reviewed := extension.Manifest{
-		Version: "1.2.0", Revision: "c03d2f938b61fc55e1fb21789489b3be2d3a11ff",
-		Nectere: extension.Range{Min: "1.29.0", Max: "3.0.0"},
-		Nexum:   extension.Range{Min: "3.7.0", Max: "4.0.0"},
+		Version: "1.5.2", Revision: "ee0482dcb984631b23789f4823128541d53e8c53",
+		Nectere: extension.Range{Min: "2.0.0", Max: "3.0.0"},
+		Nexum:   extension.Range{Min: "3.9.0", Max: "4.0.0"},
 	}
 	if !reviewedV2Candidate(reviewed) {
 		t.Fatal("rejected reviewed release")
 	}
 	for name, edit := range map[string]func(*extension.Manifest){
-		"version":  func(m *extension.Manifest) { m.Version = "1.2.1" },
+		"version":  func(m *extension.Manifest) { m.Version = "1.5.3" },
 		"revision": func(m *extension.Manifest) { m.Revision = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
 		"nectere":  func(m *extension.Manifest) { m.Nectere.Min = "1.30.0" },
 		"nexum":    func(m *extension.Manifest) { m.Nexum.Max = "4.1.0" },
@@ -79,7 +79,7 @@ func TestV2ExtensionCandidates(t *testing.T) {
 		t.Fatal(err)
 	}
 	registry, root := filepath.Join(tmp, "registry"), filepath.Join(tmp, "root")
-	lock, err := extension.Publish(registry, dirs, 3, key)
+	lock, err := extension.Publish(registry, dirs, 4, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,14 +113,14 @@ func TestV2ExtensionCandidates(t *testing.T) {
 		baseline = append(baseline, dir)
 	}
 	previous := filepath.Join(tmp, "previous-registry")
-	oldLock, err := extension.Publish(previous, baseline, 2, key)
+	oldLock, err := extension.Publish(previous, baseline, 3, key)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := extension.Pin(previous, root, oldLock, pub); err != nil {
 		t.Fatal(err)
 	}
-	if err := extension.RefreshPin(registry, root, 3, lock.Index, pub); err != nil {
+	if err := extension.RefreshPin(registry, root, 4, lock.Index, pub); err != nil {
 		t.Fatal(err)
 	}
 	candidates, err := extension.Load(root, pub)
@@ -134,7 +134,7 @@ func TestV2ExtensionCandidates(t *testing.T) {
 			t.Fatalf("unexpected approval change for %s", m.Name)
 		}
 		if !reviewedV2Candidate(m) {
-			t.Fatalf("%s: version, revision or compatibility differs from reviewed v1.2.0", m.Name)
+			t.Fatalf("%s: version, revision or compatibility differs from reviewed v1.5.2", m.Name)
 		}
 	}
 	for _, target := range []string{"darwin/amd64", "darwin/arm64", "linux/amd64", "linux/arm64"} {

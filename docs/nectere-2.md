@@ -1,6 +1,6 @@
 # Upgrading to Nectere 2
 
-**Nectere 2.0.0** introduced [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) and Comlink 1.6.0; the current checkout (**2.8.2**) pins `github.com/WillBeebe/comlink` `v1.8.1` and `github.com/WillBeebe/fari/wire` `v0.3.2` in [go.mod](../go.mod). It pins [Nectere Extensions 1.2.0](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.2.0) at signed registry sequence 3. The five approvals and two witness assignments are unchanged. Apple Developer ID signing and notarization remain deferred.
+**Nectere 2.0.0** introduced [Fari 5.0.0](https://github.com/WillBeebe/fari/releases/tag/v5.0.0) and Comlink 1.6.0; the current checkout (**2.8.2**) pins `github.com/WillBeebe/comlink` `v1.8.1` and `github.com/WillBeebe/fari/wire` `v0.3.2` in [go.mod](../go.mod). It pins [Nectere Extensions 1.5.2](https://github.com/WillBeebe/nectere-extensions/releases/tag/v1.5.2) at signed registry sequence 4 (2.0.0 initially pinned 1.2.0 at sequence 3). The five approvals and two witness assignments are unchanged. Apple Developer ID signing and notarization remain deferred.
 
 Catena 1.0.0 pins Nectere 1.29.1. Keep that version and a matching store backup for a return to the previous major. The 1.29.0 Mac build fails at TurnLoop startup and is unsuitable for rollback on macOS.
 
@@ -29,7 +29,7 @@ Clients already using the 1.29 voice API can keep their requests. Older clients 
 
 ## Extension maintainers
 
-The [signed index](../extensions/index.json) has SHA-256 `cf9449668ee2dc8272b19d79e534a24c3b2dc6d4d11dd9a99f8f04d55dee1663`. It covers the [five reviewed packages](https://github.com/WillBeebe/nectere-extensions/tree/c03d2f938b61fc55e1fb21789489b3be2d3a11ff) for Nectere `[1.29.0, 3.0.0)` and Nexum `[3.7.0, 4.0.0)`. Only the verifier guild and gate witness carry witness authority.
+The [signed index](../extensions/index.json) has SHA-256 `8b9e0f70e048b71be157ed5c806edf79b907d1fb69cb618c371b4b41f41dd9ef` (sequence 4). It covers the [five reviewed packages](https://github.com/WillBeebe/nectere-extensions/tree/ee0482dcb984631b23789f4823128541d53e8c53) for Nectere `[2.0.0, 3.0.0)` and Nexum `[3.9.0, 4.0.0)`. Only the verifier guild and gate witness carry witness authority.
 
 ### Import the reviewed snapshot
 
@@ -56,7 +56,7 @@ go test -mod=readonly -count=1 -race ./internal/extension ./cmd/nectere-ext
 
 The Make target checks version fields, dependencies, all five host renderers and the MCP documentation count. It runs `go test -count=1 ./internal/swarm -run '^TestAgentInventory'` to detect stale inventory entries. It then stages and verifies each Linux and macOS architecture offline in temporary directories using the built-in trust anchor. It leaves tracked files unchanged and never runs the staged helpers.
 
-For stable 2.0.0 the static check also compares all five package versions, revisions and approvals against reviewed companion commit `c03d2f938b61fc55e1fb21789489b3be2d3a11ff`. Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
+For the current v1.5.2 snapshot (sequence 4), the opt-in `TestV2ExtensionCandidates` rehearsal in `cmd/nectere-ext` checks all five package approvals against the current lock and compares versions, revisions, and compatibility ranges against reviewed companion commit `ee0482dcb984631b23789f4823128541d53e8c53` (stable 2.0.0 originally pinned `c03d2f938b61fc55e1fb21789489b3be2d3a11ff` for v1.2.0 at sequence 3). Repeat the clean-cache and native workflows on the final commit before release. A rehearsal cannot authorize publication.
 
 ## Release maintainers
 
