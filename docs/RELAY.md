@@ -258,7 +258,7 @@ Templates live in [`deploy/relay/`](../deploy/relay/):
 
 ### Option B: Docker Multi-Stage Non-Root Build
 
-[`deploy/relay/Dockerfile`](../deploy/relay/Dockerfile) builds a static `CGO_ENABLED=0` binary inside `golang:1.26-alpine` and ships it on `gcr.io/distroless/static-debian12:nonroot` (`USER 65532:65532`):
+[`deploy/relay/Dockerfile`](../deploy/relay/Dockerfile) builds a static `CGO_ENABLED=0` binary inside `golang:1.27-alpine` and ships it on `gcr.io/distroless/static-debian12:nonroot` (`USER 65532:65532`):
 
 ```bash
 docker build -f deploy/relay/Dockerfile -t nectere-relay:latest .

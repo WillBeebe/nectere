@@ -33,7 +33,7 @@ Start with **one question before work begins**. Give the worker two plausible am
 
 ## Reproduce
 
-Use Go 1.26 with the repository modules cached, uv, Python 3.12 and NumPy 2.5.5. If needed, populate the Python cache with `uv run --python 3.12 --with numpy==2.5.5 python -c 'import numpy'`. From the Nectere repository root run the offline suite.
+Use Go 1.27 with the repository modules cached, uv, Python 3.12 and NumPy 2.5.5. If needed, populate the Python cache with `uv run --python 3.12 --with numpy==2.5.5 python -c 'import numpy'`. From the Nectere repository root run the offline suite.
 
 ```sh
 ./experiments/latent-coordination/verify.sh

@@ -6,7 +6,7 @@ The same pure `follow<K: Data, V: Data>` requires `Eq(K)` and has two explicit i
 
 ## Run
 
-Keep [Fari 9a34c50](https://github.com/WillBeebe/fari/tree/9a34c501fad65f8990e6ce69b242bfc4f9ad07a2) alongside Nectere. The local [Go workspace](go.work) uses this adapter and the sibling wire module. From this folder with Go 1.26 or newer, run `./verify.sh`. No installation, network, repository edits or user credentials are required.
+Keep [Fari 9a34c50](https://github.com/WillBeebe/fari/tree/9a34c501fad65f8990e6ce69b242bfc4f9ad07a2) alongside Nectere. The local [Go workspace](go.work) uses this adapter and the sibling wire module. From this folder with Go 1.27 or newer, run `./verify.sh`. No installation, network, repository edits or user credentials are required.
 
 ```sh
 printf '%s\n' '[1,3,1,3,42]' '[1,3,1,2,42]' '[1,3]' | ./run.sh

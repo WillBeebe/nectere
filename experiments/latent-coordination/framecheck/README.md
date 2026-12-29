@@ -8,7 +8,7 @@ The renderer copied the values and supplied the references. See the
 
 ## Reproduce
 
-Run from `experiments/latent-coordination` with Go 1.26, uv, Python 3.12
+Run from `experiments/latent-coordination` with Go 1.27, uv, Python 3.12
 and cached dependencies. To check the 24 saved examples, use the following
 commands. The report should count 80 frames.
 

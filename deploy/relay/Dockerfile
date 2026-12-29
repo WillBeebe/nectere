@@ -3,7 +3,7 @@
 # Multi-stage static build for nectere-relay (pure Go + modernc.org/sqlite, CGO_ENABLED=0).
 # Build from the repository root:
 #   docker build -f deploy/relay/Dockerfile -t nectere-relay:latest .
-FROM golang:1.26-alpine AS builder
+FROM golang:1.27-alpine AS builder
 
 ARG TARGETOS=linux
 ARG TARGETARCH

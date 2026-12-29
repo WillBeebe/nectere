@@ -43,7 +43,7 @@ The `obligation-handoff` suite runs the [two-way transfer and manager restart ch
 | Go Module | Direct Non-Sibling Dependencies | Policy |
 | --- | --- | --- |
 | Root (`go.mod`, Go `1.27.0`) | `golang.org/x/sys`, `gopkg.in/yaml.v3`, `modernc.org/sqlite` | Keep minimal; never pull TUI dependencies into the root module. |
-| Claude TUI (`claude/tui/go.mod`, Go `1.26.0`) | `github.com/charmbracelet/bubbles`, `github.com/charmbracelet/bubbletea`, `github.com/charmbracelet/lipgloss` | Keep isolated from root sibling modules (`github.com/WillBeebe/*` disallowed in `claude/tui/go.mod`). Always include `claude/tui` in clean-cache, offline, and release manifest checks. |
+| Claude TUI (`claude/tui/go.mod`, Go `1.27.0`) | `github.com/charmbracelet/bubbles`, `github.com/charmbracelet/bubbletea`, `github.com/charmbracelet/lipgloss` | Keep isolated from root sibling modules (`github.com/WillBeebe/*` disallowed in `claude/tui/go.mod`). Always include `claude/tui` in clean-cache, offline, and release manifest checks. |
 
 ## Signed extension compatibility
 
