@@ -3749,7 +3749,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     const preset = GP.gyro_preset_planes(_cu(key, 16));
     const spec = {
       key, rawKey: raw, isNext, z: plasma.z || 10, coreType: plasma.core || 'nucleus',
-      celestial: Boolean(plasma.celestial), cathedral: Boolean(plasma.cathedral),
+      celestial: Boolean(plasma.celestial), cathedral: Boolean(plasma.cathedral), emblem: Boolean(plasma.emblem),
       c1: hexRgb(c1Hex), c2: hexRgb(c2Hex), core: hexRgb(coreHex), coreHex,
       planes: preset.length ? preset.map(mapGyroPlane) : buildGyroPlanes(plasma.shells),
     };
@@ -4016,6 +4016,12 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     if (spec.cathedral) {
       if (N._graphCathedral?.draw?.(ctx, s, spec.key, st, false, b)) {
         if (spec.isNext) N._graphCathedral.drawCornerFold(ctx, s, liftPlasmaRgb(spec.c1, b));
+        return;
+      }
+    }
+    if (spec.emblem || spec.key === '3p') {
+      if (N._graphProviders?.draw?.(ctx, s, spec.key, st, false, b)) {
+        if (spec.isNext) N._graphCathedral?.drawCornerFold?.(ctx, s, liftPlasmaRgb(spec.c1, b));
         return;
       }
     }
@@ -4634,6 +4640,14 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
           );
         }
         addSpecs(svg, shapes);
+      } else if (spec.emblem || key === '3p') {
+        const shapes = N._graphProviders?.staticHtmlSpecs?.(key, spec);
+        addSpecs(svg, (Array.isArray(shapes) && shapes.length) ? shapes : [
+          ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: '#090c14', stroke: c1, 'stroke-width': 1.1 }],
+          ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c2, 'stroke-width': 0.9, transform: 'rotate(-32 12 12)' }],
+          ['ellipse', { cx: 12, cy: 12, rx: 8, ry: 3.4, fill: 'none', stroke: c1, 'stroke-width': 0.9, transform: 'rotate(32 12 12)' }],
+          ['circle', { cx: 12, cy: 12, r: 2.5, fill: spec.coreHex || '#fff3c4' }],
+        ]);
       } else {
         addSpecs(svg, [
           ['rect', { x: 0.8, y: 0.8, width: 22.4, height: 22.4, rx: 4.8, fill: '#090c14', stroke: c1, 'stroke-width': 1.1 }],
@@ -5227,7 +5241,8 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
   }
   function drawProviderChitCanvas(ctx, w, h, provider, _isLight) {
     if (!ctx || !provider) return;
-    if (provider !== 'gemini' && provider !== 'claude' && provider !== 'openai') return;
+    const isExtra = Boolean(N._graphProviders?.hasChit?.(provider));
+    if (provider !== 'gemini' && provider !== 'claude' && provider !== 'openai' && !isExtra) return;
     const g = providerChitGeometry(w, h);
     const sc = g.iconSize / 24;
     const ox = g.cx - g.iconSize / 2;
@@ -5270,7 +5285,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
       ctx.arc(ox + 12 * sc, oy + 12 * sc, Math.max(0.8, 2.2 * sc), 0, Math.PI * 2);
       ctx.fillStyle = '#e07a5f';
       ctx.fill();
-    } else {
+    } else if (provider === 'openai') {
       ctx.strokeStyle = '#e8eaed';
       ctx.lineWidth = Math.max(0.8, 1.85 * sc);
       ctx.lineCap = 'round';
@@ -5288,11 +5303,14 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
         ctx.lineTo(ox + a[10] * sc, oy + a[11] * sc);
         ctx.stroke();
       }
+    } else if (isExtra) {
+      N._graphProviders.drawChitCanvas(ctx, ox, oy, sc, provider);
     }
     ctx.restore();
   }
   function appendProviderChitSvg(host, w, h, provider, isDock) {
-    if (!host || (provider !== 'gemini' && provider !== 'claude' && provider !== 'openai')) return;
+    const isExtra = Boolean(N._graphProviders?.hasChit?.(provider));
+    if (!host || (provider !== 'gemini' && provider !== 'claude' && provider !== 'openai' && !isExtra)) return;
     const g = providerChitGeometry(w, h);
     const sc = g.iconSize / 24;
     const ox = g.cx - g.iconSize / 2;
@@ -5314,7 +5332,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
         addSvg(rays, 'line', { x1: r[0], y1: r[1], x2: r[2], y2: r[3] });
       }
       addSvg(mark, 'circle', { cx: 12, cy: 12, r: 2.2, fill: '#e07a5f' });
-    } else {
+    } else if (provider === 'openai') {
       const arms = addSvg(mark, 'g', {
         class: 'provider-chit-openai', fill: 'none', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
       });
@@ -5322,6 +5340,8 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
         const a = OPENAI_CHIT_ARMS[i];
         addSvg(arms, 'path', { d: `M${a[0]} ${a[1]} L${a[2]} ${a[3]} C${a[4]} ${a[5]} ${a[6]} ${a[7]} ${a[8]} ${a[9]} L${a[10]} ${a[11]}` });
       }
+    } else if (isExtra) {
+      addSpecs(mark, N._graphProviders.chitSvgSpecs(provider));
     }
   }
   function populateModelBadge(host, badge, opts = {}) {
@@ -5504,14 +5524,28 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
         add('path', { class: `${pfx}glyph`, d: 'M11.2,6.4 A6.2,6.2 0 1,1 11.2,18.8 A3.8,6.2 0 1,0 11.2,6.4 Z' });
         add('circle', { class: `${pfx}orbit`, cx: 11.2, cy: 12.6, r: 6.2, fill: 'none', 'stroke-width': 0.85, opacity: 0.55 });
       }
+    } else if (kind === 'emblem') {
+      add('rect', { class: `${pfx}bg`, x: 0.6, y: 0.6, width: 22.8, height: 22.8, rx: 5 });
+      if (!isPhys) add('rect', { class: `${pfx}sheen`, x: 2.2, y: 2.2, width: 19.6, height: 19.6, rx: 3.5, opacity: 0.24 });
+      const specs = N._graphProviders?.tileSvgSpecs?.(badge.key, pfx, isPhys);
+      if (Array.isArray(specs) && specs.length) {
+        specs.forEach(([tag, attrs, txt]) => add(tag, attrs, txt));
+      } else {
+        drawSym(badge.symbol || '3P', 12, 16.5);
+      }
     } else if (kind === '3p') {
       if (isPhys) {
         add('rect', { class: `${pfx}bg`, x: 0.6, y: 0.6, width: 22.8, height: 22.8, rx: 5 });
-        [-30, 60].forEach((a) => ell(8.8, 3.6, a));
-        add('path', {
-          class: `${pfx}orbit`, d: 'M12,7.6 V16.4 M8.2,9.8 L15.8,14.2 M15.8,9.8 L8.2,14.2',
-          'stroke-width': 1.5, 'stroke-linecap': 'round', style: VEC_STYLE,
-        });
+        const specs = N._graphProviders?.tileSvgSpecs?.('3p', pfx, true);
+        if (Array.isArray(specs) && specs.length) {
+          specs.forEach(([tag, attrs, txt]) => add(tag, attrs, txt));
+        } else {
+          [-30, 60].forEach((a) => ell(8.8, 3.6, a));
+          add('path', {
+            class: `${pfx}orbit`, d: 'M12,7.6 V16.4 M8.2,9.8 L15.8,14.2 M15.8,9.8 L8.2,14.2',
+            'stroke-width': 1.5, 'stroke-linecap': 'round', style: VEC_STYLE,
+          });
+        }
       } else {
         rawW = 26;
         add('rect', { class: `${pfx}bg`, x: 0.6, y: 0.6, width: 24.8, height: 22.8, rx: 5 });
@@ -5685,7 +5719,7 @@ globalScope["__nectereGraphPolicy"] = Object.freeze({
     showEl, glyphIdForNode, isHotBucket, tx, mkPill, rgbA, getGyroCtxGrad, fillScaledGyroRadial,
     populateGlyphHost, HAS_CANVAS, isLightMode, prefersReducedMotion, isLowPowerMode, setLowPowerMode, getPlasmaBrightnessFactor,
     GYRO_MAX_ACTIVE, gyroPrune, gyroSchedule, gyroUnregisterSubtree, isGyroHidden, isPlanDetailOpen, ensureDetailObserver,
-    isUiPaused, visibilityApi, subscribeDetail, populateModelBadge,
+    isUiPaused, visibilityApi, subscribeDetail, populateModelBadge, drawProviderChitCanvas,
     LA_THEME_ALIASES,
     LA_STORAGE_KEY, LA_CHANNEL_NAME, LA_TEX_STORAGE_KEY, LA_TEX_CHANNEL_NAME, LA_POOLS_STORAGE_KEY, LA_POOLS_CHANNEL_NAME, LA_TEXTURE_ORDER,
     LA_TEXTURE_ALIASES, cachedLivingAtlases, normalizeGraphBgTheme, normalizeGraphBgTexture, normalizeGraphStatePools,

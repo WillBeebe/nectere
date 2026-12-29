@@ -1764,6 +1764,134 @@ try {
 		false, graphDOMShim, body)
 }
 
+func TestProviderEmblemBadges_ResolutionRenderAndFallback(t *testing.T) {
+	body := `
+const N = window.__nectere;
+const fmt = N.fmt;
+const prov = N._graphProviders;
+assert(prov && typeof prov.draw === 'function' && typeof prov.drawChitCanvas === 'function', 'provider renderer exported');
+assert(fmt.ELEMENT_PLASMA['3p'].colors[0] === '#94a3b8', '3p fallback uses neutral slate');
+
+const cases = [
+  ['Grok', 'grok', 'xai', 'grok', 'Grok'],
+  ['xAI Grok 4', 'grok', 'xai', 'grok', 'xAI Grok 4'],
+  ['Grok 4 Heavy', 'grok-heavy', 'xai', 'grok-h', 'Grok 4 Heavy'],
+  ['Grok 4 Fast', 'grok-fast', 'xai', 'grok-f', 'Grok 4 Fast'],
+  ['Composer', 'composer', 'xai', 'comp', 'Composer'],
+  ['grok-composer-2.5', 'composer', 'xai', 'comp', 'grok-composer-2.5'],
+  ['composer-2-fast', 'composer-fast', 'xai', 'comp-f', 'composer-2-fast'],
+  ['DeepSeek', 'deepseek', 'deepseek', 'ds', 'DeepSeek'],
+  ['DeepSeek-V4-Pro', 'deepseek', 'deepseek', 'ds', 'DeepSeek-V4-Pro'],
+  ['DeepSeek-V4.1-Flash', 'deepseek-fast', 'deepseek', 'ds-fast', 'DeepSeek-V4.1-Flash'],
+  ['Qwen', 'qwen', 'qwen', 'qwen', 'Qwen'],
+  ['Qwen4-35B-A3B', 'qwen', 'qwen', 'qwen', 'Qwen4-35B-A3B'],
+  ['ollama/qwen2.5:32b', 'qwen', 'qwen', 'qwen', 'ollama/qwen2.5:32b'],
+  ['Kimi K3.1 Pro', 'kimi', 'kimi', 'kimi', 'Kimi K3.1 Pro'],
+  ['GLM-5.3-Flash', 'glm', 'glm', 'glm', 'GLM-5.3-Flash'],
+  ['MiniMax M3.1-Flash', 'minimax', 'minimax', 'minimax', 'MiniMax M3.1-Flash'],
+  ['Mistral Small 4', 'mistral', 'mistral', 'mistral', 'Mistral Small 4'],
+  ['Devstral', 'mistral', 'mistral', 'mistral', 'Devstral'],
+  ['Llama', 'llama', 'meta', 'llama', 'Llama'],
+  ['Llama 4 Maverick', 'llama', 'meta', 'llama', 'Llama 4 Maverick'],
+  ['Gemma 3', 'gemma', 'gemini', 'gemma', 'Gemma 3'],
+  ['openai/gpt-oss-120b-maas', 'gpt-oss', 'openai', 'gpt-oss', 'openai/gpt-oss-120b-maas'],
+  ['Nemotron', 'nemotron', 'nvidia', 'nemo', 'Nemotron'],
+];
+const seenKeys = new Set();
+for (const [label, wantKey, wantProv, wantTag, wantFull] of cases) {
+  const b = fmt.resolveModelBadge(label, [], 'physics');
+  assert(b.kind === 'emblem', label + ' kind=' + b.kind);
+  assert(b.key === wantKey && b.tone === wantKey, label + ' key=' + b.key);
+  assert(b.provider === wantProv, label + ' provider=' + b.provider);
+  assert(b.text === wantTag, label + ' tag=' + b.text);
+  assert(b.fullLabel === wantFull, label + ' fullLabel=' + b.fullLabel);
+  assert(fmt.ELEMENT_PLASMA[wantKey]?.emblem === true, wantKey + ' plasma.emblem');
+  seenKeys.add(wantKey);
+  const host = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+  const dims = N.graph.populateModelBadge(host, b, { variant: 'node', allowGyro: false });
+  assert(dims.w === 24 && dims.h === 24, label + ' static 24x24');
+  assert(host.getAttribute('data-model-tone') === wantKey, label + ' tone attr');
+  assert(host.getAttribute('data-provider') === wantProv, label + ' provider attr');
+  const chit = host.querySelector('.node-provider-chit');
+  assert(chit && chit.getAttribute('data-provider') === wantProv, label + ' mounts provider chit');
+}
+assert(seenKeys.size === 16, 'covered all 16 emblem keys, got ' + seenKeys.size);
+
+// Bare public model names keep their label; artwork-only keys stay masked.
+for (const name of ['Grok', 'Composer', 'DeepSeek', 'Qwen', 'Llama']) {
+  assert(fmt.isArtworkIconKey(name) === false, name + ' is not treated as artwork-only key');
+}
+for (const art of ['octagram', 'star-rose', 'h', 'pro-next']) {
+  assert(fmt.isArtworkIconKey(art) === true, art + ' stays artwork-only key');
+}
+
+// Local and unknown fallbacks.
+const bLocal = fmt.resolveModelBadge('ollama/custom-mix', [], 'physics');
+assert(bLocal.kind === '3p' && bLocal.key === '3p' && bLocal.provider === 'local', 'ollama unknown gets local chit');
+const bLocalQwen = fmt.resolveModelBadge({ provider_family: 'ollama', model_label: 'qwen2.5:32b' }, [], 'physics');
+assert(bLocalQwen.key === 'qwen' && bLocalQwen.provider === 'qwen', 'explicit local provider defers to specific model provider');
+const bLmStudio = fmt.resolveModelBadge({ provider_family: 'lmstudio', model_label: 'custom-mix' }, [], 'physics');
+assert(bLmStudio.key === '3p' && bLmStudio.provider === 'local', 'lmstudio unknown gets local chit');
+const bUnk = fmt.resolveModelBadge('Zorblax 42', [], 'physics');
+assert(bUnk.kind === '3p' && bUnk.key === '3p' && bUnk.symbol === '3P' && bUnk.provider === '', 'unknown model omits provider chit');
+const bGpt5 = fmt.resolveModelBadge('gpt-5.4', [], 'physics');
+assert(bGpt5.kind === '3p' && bGpt5.symbol === 'GP' && bGpt5.provider === 'openai', 'gpt-5.4 stays 3p GP openai');
+
+// Hover sheet hides corner chit; 3p keeps 24x24 orbital emblem and 26x24 tile.
+const sheetHost = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+N.graph.populateModelBadge(sheetHost, fmt.resolveModelBadge('Grok 4', [], 'physics'), { variant: 'sheet', size: 44, allowGyro: false, hideChit: true });
+assert(sheetHost.getAttribute('data-model-tone') === 'grok' && !sheetHost.querySelector('.node-provider-chit'), 'sheet variant omits corner chit');
+const p3Host = document.createElementNS('http://www.w3.org/2000/svg', 'g');
+const p3Dims = N.graph.populateModelBadge(p3Host, bUnk, { variant: 'node', allowGyro: false });
+assert(p3Dims.w === 24 && p3Dims.h === 24 && !p3Host.querySelector('.node-provider-chit'), '3p orbital fallback is 24x24 without chit');
+const p3TileDims = N.graph.populateModelBadge(p3Host, fmt.resolveModelBadge('Zorblax 42', [], 'elements'), { variant: 'node', allowGyro: false });
+assert(p3TileDims.w === 26 && p3TileDims.h === 24, '3p elements tile stays 26x24');
+
+// Canvas + SVG chit and emblem draw coverage.
+assert(prov.draw({}, 32, 'grok', 0, false, 1) === false, 'draw returns false on incomplete ctx');
+assert(prov.drawChitCanvas({}, 0, 0, 1, 'xai') === false, 'drawChitCanvas returns false on incomplete ctx');
+let ops = 0;
+const makeGrad = () => ({ addColorStop: () => { ops++; } });
+const mockCtx = {
+  save: () => { ops++; }, restore: () => { ops++; }, translate: () => { ops++; },
+  rotate: () => { ops++; }, scale: () => { ops++; }, transform: () => { ops++; },
+  beginPath: () => { ops++; }, closePath: () => { ops++; }, clip: () => { ops++; },
+  moveTo: () => { ops++; }, lineTo: () => { ops++; }, arc: () => { ops++; },
+  arcTo: () => { ops++; }, ellipse: () => { ops++; }, rect: () => { ops++; },
+  roundRect: () => { ops++; }, quadraticCurveTo: () => { ops++; }, bezierCurveTo: () => { ops++; },
+  fill: () => { ops++; }, stroke: () => { ops++; }, fillRect: () => { ops++; },
+  createRadialGradient: makeGrad, createLinearGradient: makeGrad,
+};
+assert(prov.draw(mockCtx, 32, 'nonexistent', 0, false, 1) === false, 'draw returns false on unknown key');
+const allKeys = [...seenKeys, '3p'];
+for (const k of allKeys) {
+  for (const sz of [24, 34, 44]) {
+    const before = ops;
+    assert(prov.draw(mockCtx, sz, k, 0.7, false, 1.15) === true, 'draw ' + k + ' @' + sz);
+    assert(ops > before, 'draw emitted canvas ops for ' + k);
+  }
+  assert(prov.staticHtmlSpecs(k, { c1: [148, 163, 184], c2: [203, 213, 225], coreHex: '#fff' }).length > 1, 'staticHtmlSpecs ' + k);
+}
+N.gyro.drawElement(mockCtx, 34, { key: 'grok', emblem: true, isNext: false, c1: [226, 232, 240], c2: [203, 213, 225], core: [255, 255, 255], coreHex: '#ffffff', planes: [] }, 0.5, false, 1);
+
+const allProviders = ['gemini', 'claude', 'openai', 'xai', 'deepseek', 'qwen', 'kimi', 'glm', 'minimax', 'mistral', 'meta', 'nvidia', 'local'];
+for (const p of allProviders) {
+  assert(fmt.providerLabel(p).length > 0, 'providerLabel ' + p);
+  const svg = fmt.providerChitSvg(p, 10);
+  assert(svg.includes('<svg') && svg.includes('is-' + p) && svg.includes('</svg>'), 'providerChitSvg ' + p);
+  const before = ops;
+  N._graphInternals.drawProviderChitCanvas(mockCtx, 32, 32, p, false);
+  assert(ops > before, 'drawProviderChitCanvas ' + p);
+  if (p !== 'gemini' && p !== 'claude' && p !== 'openai') {
+    assert(prov.hasChit(p) === true && prov.chitSvgSpecs(p).length > 0, 'extra chit specs ' + p);
+  }
+}
+`
+	runJSHarness(t, "provider_emblem_badges",
+		appJSFamilyModules("store", "format", "api", "ui", "graph", "swarm"),
+		false, graphDOMShim, body)
+}
+
 func decodeRecBody(t *testing.T, rec *httptest.ResponseRecorder) []byte {
 	t.Helper()
 	if strings.EqualFold(rec.Header().Get("Content-Encoding"), "gzip") {

@@ -124,7 +124,13 @@
     h: '#f43f5e', he: '#fbbf24', li: '#e11d48', b: '#22c55e', c: '#2dd4bf',
     ne: '#ff5722', si: '#93c5fd', ar: '#a855f7', ti: '#60a5fa', ga: '#8b5cf6',
     kr: '#34d399', xe: '#818cf8', el: '#06b6d4', pro: '#f59e0b', flash: '#fb923c',
-    lite: '#14b8a6', '3p': '#e07a5f',
+    lite: '#14b8a6', '3p': '#94a3b8',
+    grok: '#e2e8f0', 'grok-heavy': '#c7d2fe', 'grok-fast': '#cbd5e1',
+    composer: '#93c5fd', 'composer-fast': '#67e8f9',
+    deepseek: '#4d6bfe', 'deepseek-fast': '#38bdf8',
+    qwen: '#7c6cff', kimi: '#38bdf8', glm: '#10b981', minimax: '#f43f5e',
+    mistral: '#ff8205', llama: '#0082fb', gemma: '#67e8f9', 'gpt-oss': '#2dd4bf',
+    nemotron: '#76b900',
   });
   function resolveNodeElementHex(badge, fallbackHex) {
     if (!badge) return fallbackHex;

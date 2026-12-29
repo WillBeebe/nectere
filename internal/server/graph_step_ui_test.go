@@ -22,7 +22,7 @@ const sw = {
     builder: { name: 'builder', state: 'working', model_label: 'Claude Opus (High)', conversation_id: 'chat', last_step_summary: 'Editing api.go…' },
     gem: { name: 'gem', state: 'working', model_label: 'Gemini 3.1 Pro (Medium)', conversation_id: 'chat-gem' },
     oai: { name: 'oai', state: 'working', model_label: 'GPT-5 Codex', conversation_id: 'chat-oai' },
-    unk: { name: 'unk', state: 'working', model_label: 'Llama 3', conversation_id: 'chat-unk' },
+    unk: { name: 'unk', state: 'working', model_label: 'Zorblax 42', conversation_id: 'chat-unk' },
   },
   tasks: {
     t1_api: { name: 't1_api', purpose: 'Build the API. Keep v2 clients working.', status: 'active', assignee: 'builder' },
@@ -62,6 +62,8 @@ assert(step('t2_test_api').querySelector('.node-footer-meta').textContent === ''
 assert(step('t3_wrap').querySelector('.node-provider-chit')?.getAttribute('data-provider') === 'gemini', 'Gemini orbital corner pip mounted');
 assert(N.fmt.resolveModelBadge(sw.members.oai, N.state.models).provider === 'openai', 'OpenAI provider detected');
 assert(N.fmt.resolveModelBadge(sw.members.unk, N.state.models).provider === '', 'unknown provider omits chit');
+const llamaBadge = N.fmt.resolveModelBadge('Llama 3', N.state.models);
+assert(llamaBadge.provider === 'meta' && llamaBadge.kind === 'emblem' && llamaBadge.key === 'llama', 'Llama 3 resolves to meta llama emblem');
 const memberGemHtml = N._swarmInternals.memberModelBadgeHtml(sw.members.gem, { allowCanvas: false });
 const memberUnkHtml = N._swarmInternals.memberModelBadgeHtml(sw.members.unk, { allowCanvas: false });
 assert(memberGemHtml.includes('class="provider-chit" data-provider="gemini"'), 'member badge HTML includes orbital provider pip');

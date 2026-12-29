@@ -2729,12 +2729,76 @@ rule "[data-model-tone=\"lite\"]"
   token model_hue = "#14b8a6"
 end
 
+rule "[data-model-tone=\"grok\"]"
+  token model_hue = "#e2e8f0"
+end
+
+rule "[data-model-tone=\"grok-heavy\"]"
+  token model_hue = "#c7d2fe"
+end
+
+rule "[data-model-tone=\"grok-fast\"]"
+  token model_hue = "#cbd5e1"
+end
+
+rule "[data-model-tone=\"composer\"]"
+  token model_hue = "#93c5fd"
+end
+
+rule "[data-model-tone=\"composer-fast\"]"
+  token model_hue = "#67e8f9"
+end
+
+rule "[data-model-tone=\"deepseek\"]"
+  token model_hue = "#4d6bfe"
+end
+
+rule "[data-model-tone=\"deepseek-fast\"]"
+  token model_hue = "#38bdf8"
+end
+
+rule "[data-model-tone=\"qwen\"]"
+  token model_hue = "#7c6cff"
+end
+
+rule "[data-model-tone=\"kimi\"]"
+  token model_hue = "#38bdf8"
+end
+
+rule "[data-model-tone=\"glm\"]"
+  token model_hue = "#10b981"
+end
+
+rule "[data-model-tone=\"minimax\"]"
+  token model_hue = "#f43f5e"
+end
+
+rule "[data-model-tone=\"mistral\"]"
+  token model_hue = "#ff8205"
+end
+
+rule "[data-model-tone=\"llama\"]"
+  token model_hue = "#0082fb"
+end
+
+rule "[data-model-tone=\"gemma\"]"
+  token model_hue = "#67e8f9"
+end
+
+rule "[data-model-tone=\"gpt-oss\"]"
+  token model_hue = "#2dd4bf"
+end
+
+rule "[data-model-tone=\"nemotron\"]"
+  token model_hue = "#76b900"
+end
+
 rule "[data-model-tone=\"3p\"]"
-  token model_hue = "#e07a5f"
+  token model_hue = "#94a3b8"
 end
 
 rule ":is(.node-model-pill, .dock-task-model-badge)[data-model-tone=\"3p\"]"
-  token model_hue = "#e07a5f"
+  token model_hue = "#94a3b8"
   token model_fill = "color-mix(in srgb, var(--model-hue) 16%, var(--surface-card))"
   token model_stroke = "color-mix(in srgb, var(--model-hue) 56%, var(--line))"
   token model_ink = "color-mix(in srgb, var(--model-hue) 68%, var(--ink-fg))"
