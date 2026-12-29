@@ -28,11 +28,14 @@ func (e F5TrapError) Error() string { return f5fmt.Sprintf("%s: %s", e.Code, e.M
 const f5MaxCallDepth = 32
 
 func f5AssertDepth(depth int) int {
-	next := depth + 1
-	if next > f5MaxCallDepth {
-		panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", next, f5MaxCallDepth)})
+	if depth >= f5MaxCallDepth {
+		f5TrapDepth(depth + 1)
 	}
-	return next
+	return depth + 1
+}
+
+func f5TrapDepth(depth int) {
+	panic(F5TrapError{Code: "F5-BOUND", Message: f5fmt.Sprintf("call depth %d exceeds MaxCallDepth %d", depth, f5MaxCallDepth)})
 }
 
 type F5QuestionMergeOut struct {
@@ -104,16 +107,6 @@ func f5Valid_6(v string) error {
 	}
 	_ = v
 	return nil
-}
-
-func f5Cmp_150(a, b int64) int {
-	if a < b {
-		return -1
-	}
-	if a > b {
-		return 1
-	}
-	return 0
 }
 
 func f5Impl_app_eval_question_source_merge(f5Depth int, v_has_live_1 bool, v_live_pending_2 bool, v_live_resolved_status_3 string, v_has_memoria_4 bool, v_memoria_status_5 string) F5QuestionMergeOut {
@@ -504,90 +497,88 @@ func TryAppEvalWeaveAttention(v_in_35 F5WeaveAttentionIn) (ret F5WeaveAttentionO
 	return AppEvalWeaveAttention(v_in_35), nil
 }
 
-func f5Impl_app_decide_weave_action(f5Depth int, v_in_83 F5WeaveDecisionIn) F5WeaveDecisionOut {
+func f5Impl_app_decide_weave_action(f5Depth int, v_in_84 F5WeaveDecisionIn) F5WeaveDecisionOut {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
-	_ = v_in_83
-	var _f5Ret_85 F5WeaveDecisionOut
+	_ = v_in_84
+	var _f5Ret_86 F5WeaveDecisionOut
 	{
-		var _tmp_86 bool
-		_ = _tmp_86
 		var _tmp_87 bool
 		_ = _tmp_87
-		_tmp_87 = v_in_83.HasFollowup
-		_tmp_86 = !_tmp_87
-		if _tmp_86 {
-			var _tmp_88 F5WeaveDecisionOut
-			_ = _tmp_88
-			_tmp_88 = F5WeaveDecisionOut{Action: "noop", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "no follow-up task attached to resolved question"}
-			var _retV_89 F5WeaveDecisionOut = _tmp_88
-			return _retV_89
+		var _tmp_88 bool
+		_ = _tmp_88
+		_tmp_88 = v_in_84.HasFollowup
+		_tmp_87 = !_tmp_88
+		if _tmp_87 {
+			var _tmp_89 F5WeaveDecisionOut
+			_ = _tmp_89
+			_tmp_89 = F5WeaveDecisionOut{Action: "noop", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "no follow-up task attached to resolved question"}
+			var _retV_90 F5WeaveDecisionOut = _tmp_89
+			return _retV_90
 		}
-		var _tmp_90 bool
-		_ = _tmp_90
-		_tmp_90 = v_in_83.SkipWeave
-		if _tmp_90 {
-			var _tmp_91 F5WeaveDecisionOut
-			_ = _tmp_91
-			_tmp_91 = F5WeaveDecisionOut{Action: "noop", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "weaving explicitly suppressed by caller"}
-			var _retV_92 F5WeaveDecisionOut = _tmp_91
-			return _retV_92
+		var _tmp_91 bool
+		_ = _tmp_91
+		_tmp_91 = v_in_84.SkipWeave
+		if _tmp_91 {
+			var _tmp_92 F5WeaveDecisionOut
+			_ = _tmp_92
+			_tmp_92 = F5WeaveDecisionOut{Action: "noop", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "weaving explicitly suppressed by caller"}
+			var _retV_93 F5WeaveDecisionOut = _tmp_92
+			return _retV_93
 		}
-		var _tmp_93 bool
-		_ = _tmp_93
-		_tmp_93 = v_in_83.AlreadyChainedOrWoven
-		if _tmp_93 {
-			var _tmp_94 F5WeaveDecisionOut
-			_ = _tmp_94
-			_tmp_94 = F5WeaveDecisionOut{Action: "noop", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "follow-up already woven or chained"}
-			var _retV_95 F5WeaveDecisionOut = _tmp_94
-			return _retV_95
+		var _tmp_94 bool
+		_ = _tmp_94
+		_tmp_94 = v_in_84.AlreadyChainedOrWoven
+		if _tmp_94 {
+			var _tmp_95 F5WeaveDecisionOut
+			_ = _tmp_95
+			_tmp_95 = F5WeaveDecisionOut{Action: "noop", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "follow-up already woven or chained"}
+			var _retV_96 F5WeaveDecisionOut = _tmp_95
+			return _retV_96
 		}
-		var _tmp_96 bool
-		_ = _tmp_96
 		var _tmp_97 bool
 		_ = _tmp_97
-		_tmp_97 = v_in_83.AllQuestionDepsResolved
-		_tmp_96 = !_tmp_97
-		if _tmp_96 {
-			var _tmp_98 F5WeaveDecisionOut
-			_ = _tmp_98
-			_tmp_98 = F5WeaveDecisionOut{Action: "noop", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "follow-up still has remaining unresolved question dependencies"}
-			var _retV_99 F5WeaveDecisionOut = _tmp_98
-			return _retV_99
+		var _tmp_98 bool
+		_ = _tmp_98
+		_tmp_98 = v_in_84.AllQuestionDepsResolved
+		_tmp_97 = !_tmp_98
+		if _tmp_97 {
+			var _tmp_99 F5WeaveDecisionOut
+			_ = _tmp_99
+			_tmp_99 = F5WeaveDecisionOut{Action: "noop", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "follow-up still has remaining unresolved question dependencies"}
+			var _retV_100 F5WeaveDecisionOut = _tmp_99
+			return _retV_100
 		}
-		var _tmp_100 bool
-		_ = _tmp_100
 		var _tmp_101 bool
 		_ = _tmp_101
-		_tmp_101 = v_in_83.PathsValid
-		_tmp_100 = !_tmp_101
-		if _tmp_100 {
-			var _tmp_102 F5WeaveDecisionOut
-			_ = _tmp_102
-			_tmp_102 = F5WeaveDecisionOut{Action: "park_blocked", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: true, BlockedByRepos: false, Reason: "follow-up contains invalid or out-of-scope owned_paths"}
-			var _retV_103 F5WeaveDecisionOut = _tmp_102
-			return _retV_103
+		var _tmp_102 bool
+		_ = _tmp_102
+		_tmp_102 = v_in_84.PathsValid
+		_tmp_101 = !_tmp_102
+		if _tmp_101 {
+			var _tmp_103 F5WeaveDecisionOut
+			_ = _tmp_103
+			_tmp_103 = F5WeaveDecisionOut{Action: "park_blocked", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: true, BlockedByRepos: false, Reason: "follow-up contains invalid or out-of-scope owned_paths"}
+			var _retV_104 F5WeaveDecisionOut = _tmp_103
+			return _retV_104
 		}
-		var _tmp_104 bool
-		_ = _tmp_104
 		var _tmp_105 bool
 		_ = _tmp_105
-		_tmp_105 = v_in_83.RequiresCleanRepos
-		if _tmp_105 {
-			_tmp_104 = v_in_83.RepoBlocked
+		var _tmp_106 bool
+		_ = _tmp_106
+		_tmp_106 = v_in_84.RequiresCleanRepos
+		if _tmp_106 {
+			_tmp_105 = v_in_84.RepoBlocked
 		} else {
-			_tmp_104 = false
+			_tmp_105 = false
 		}
-		if _tmp_104 {
-			var _tmp_106 F5WeaveDecisionOut
-			_ = _tmp_106
-			_tmp_106 = F5WeaveDecisionOut{Action: "park_blocked", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: true, Reason: "target repository state is dirty, failed, or unverified"}
-			var _retV_107 F5WeaveDecisionOut = _tmp_106
-			return _retV_107
+		if _tmp_105 {
+			var _tmp_107 F5WeaveDecisionOut
+			_ = _tmp_107
+			_tmp_107 = F5WeaveDecisionOut{Action: "park_blocked", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: true, Reason: "target repository state is dirty, failed, or unverified"}
+			var _retV_108 F5WeaveDecisionOut = _tmp_107
+			return _retV_108
 		}
-		var _tmp_108 bool
-		_ = _tmp_108
 		var _tmp_109 bool
 		_ = _tmp_109
 		var _tmp_110 bool
@@ -600,115 +591,117 @@ func f5Impl_app_decide_weave_action(f5Depth int, v_in_83 F5WeaveDecisionIn) F5We
 		_ = _tmp_113
 		var _tmp_114 bool
 		_ = _tmp_114
-		_tmp_114 = v_in_83.OriginSwarmExists
+		var _tmp_115 bool
+		_ = _tmp_115
+		_tmp_115 = v_in_84.OriginSwarmExists
+		if _tmp_115 {
+			_tmp_114 = v_in_84.OriginSwarmActive
+		} else {
+			_tmp_114 = false
+		}
 		if _tmp_114 {
-			_tmp_113 = v_in_83.OriginSwarmActive
+			var _tmp_116 bool
+			_ = _tmp_116
+			_tmp_116 = v_in_84.OriginSwarmPaused
+			_tmp_113 = !_tmp_116
 		} else {
 			_tmp_113 = false
 		}
 		if _tmp_113 {
-			var _tmp_115 bool
-			_ = _tmp_115
-			_tmp_115 = v_in_83.OriginSwarmPaused
-			_tmp_112 = !_tmp_115
+			var _tmp_117 bool
+			_ = _tmp_117
+			_tmp_117 = v_in_84.OriginSwarmClosing
+			_tmp_112 = !_tmp_117
 		} else {
 			_tmp_112 = false
 		}
 		if _tmp_112 {
-			var _tmp_116 bool
-			_ = _tmp_116
-			_tmp_116 = v_in_83.OriginSwarmClosing
-			_tmp_111 = !_tmp_116
+			_tmp_111 = v_in_84.OriginHasCoordinator
 		} else {
 			_tmp_111 = false
 		}
 		if _tmp_111 {
-			_tmp_110 = v_in_83.OriginHasCoordinator
+			var _tmp_118 bool
+			_ = _tmp_118
+			_tmp_118 = v_in_84.PathsConflictInflight
+			_tmp_110 = !_tmp_118
 		} else {
 			_tmp_110 = false
 		}
 		if _tmp_110 {
-			var _tmp_117 bool
-			_ = _tmp_117
-			_tmp_117 = v_in_83.PathsConflictInflight
-			_tmp_109 = !_tmp_117
+			var _tmp_119 bool
+			_ = _tmp_119
+			_tmp_119 = v_in_84.ExceedsLiveTaskBudget
+			_tmp_109 = !_tmp_119
 		} else {
 			_tmp_109 = false
 		}
-		if _tmp_109 {
-			var _tmp_118 bool
-			_ = _tmp_118
-			_tmp_118 = v_in_83.ExceedsLiveTaskBudget
-			_tmp_108 = !_tmp_118
-		} else {
-			_tmp_108 = false
+		var v_can_weave_live_120 bool = _tmp_109
+		_ = v_can_weave_live_120
+		if v_can_weave_live_120 {
+			var _tmp_121 F5WeaveDecisionOut
+			_ = _tmp_121
+			_tmp_121 = F5WeaveDecisionOut{Action: "weave_in_place", WakeTurnloop: true, MarkChained: true, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "origin swarm active with disjoint paths: weaving into live DAG"}
+			var _retV_122 F5WeaveDecisionOut = _tmp_121
+			return _retV_122
 		}
-		var v_can_weave_live_119 bool = _tmp_108
-		_ = v_can_weave_live_119
-		if v_can_weave_live_119 {
-			var _tmp_120 F5WeaveDecisionOut
-			_ = _tmp_120
-			_tmp_120 = F5WeaveDecisionOut{Action: "weave_in_place", WakeTurnloop: true, MarkChained: true, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "origin swarm active with disjoint paths: weaving into live DAG"}
-			var _retV_121 F5WeaveDecisionOut = _tmp_120
-			return _retV_121
-		}
-		var _tmp_122 bool
-		_ = _tmp_122
-		_tmp_122 = v_in_83.AutoSpawnContinuation
-		if _tmp_122 {
-			var _tmp_123 bool
-			_ = _tmp_123
+		var _tmp_123 bool
+		_ = _tmp_123
+		_tmp_123 = v_in_84.AutoSpawnContinuation
+		if _tmp_123 {
 			var _tmp_124 bool
 			_ = _tmp_124
 			var _tmp_125 bool
 			_ = _tmp_125
 			var _tmp_126 bool
 			_ = _tmp_126
-			_tmp_126 = v_in_83.OriginSwarmExists
+			var _tmp_127 bool
+			_ = _tmp_127
+			_tmp_127 = v_in_84.OriginSwarmExists
+			if _tmp_127 {
+				_tmp_126 = v_in_84.OriginSwarmActive
+			} else {
+				_tmp_126 = false
+			}
 			if _tmp_126 {
-				_tmp_125 = v_in_83.OriginSwarmActive
+				var _tmp_128 bool
+				_ = _tmp_128
+				_tmp_128 = v_in_84.OriginSwarmClosing
+				_tmp_125 = !_tmp_128
 			} else {
 				_tmp_125 = false
 			}
 			if _tmp_125 {
-				var _tmp_127 bool
-				_ = _tmp_127
-				_tmp_127 = v_in_83.OriginSwarmClosing
-				_tmp_124 = !_tmp_127
+				_tmp_124 = v_in_84.PathsConflictInflight
 			} else {
 				_tmp_124 = false
 			}
-			if _tmp_124 {
-				_tmp_123 = v_in_83.PathsConflictInflight
-			} else {
-				_tmp_123 = false
-			}
-			var v_wait_origin_128 bool = _tmp_123
-			_ = v_wait_origin_128
-			var _tmp_129 F5WeaveDecisionOut
-			_ = _tmp_129
-			var _tmp_130 string
+			var v_wait_origin_129 bool = _tmp_124
+			_ = v_wait_origin_129
+			var _tmp_130 F5WeaveDecisionOut
 			_ = _tmp_130
-			if v_wait_origin_128 {
-				_tmp_130 = "active in-flight leases conflict: spawning conflict-safe continuation"
+			var _tmp_131 string
+			_ = _tmp_131
+			if v_wait_origin_129 {
+				_tmp_131 = "active in-flight leases conflict: spawning conflict-safe continuation"
 			} else {
-				_tmp_130 = "origin swarm non-live or paused: spawning continuation swarm"
+				_tmp_131 = "origin swarm non-live or paused: spawning continuation swarm"
 			}
-			_tmp_129 = F5WeaveDecisionOut{Action: "spawn_continuation", WakeTurnloop: true, MarkChained: true, WaitOriginConflict: v_wait_origin_128, BlockedByPaths: false, BlockedByRepos: false, Reason: _tmp_130}
-			var _retV_131 F5WeaveDecisionOut = _tmp_129
-			return _retV_131
+			_tmp_130 = F5WeaveDecisionOut{Action: "spawn_continuation", WakeTurnloop: true, MarkChained: true, WaitOriginConflict: v_wait_origin_129, BlockedByPaths: false, BlockedByRepos: false, Reason: _tmp_131}
+			var _retV_132 F5WeaveDecisionOut = _tmp_130
+			return _retV_132
 		}
-		_f5Ret_85 = F5WeaveDecisionOut{Action: "park_ready", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "follow-up ready in weaving ledger with auto_chain disabled"}
+		_f5Ret_86 = F5WeaveDecisionOut{Action: "park_ready", WakeTurnloop: false, MarkChained: false, WaitOriginConflict: false, BlockedByPaths: false, BlockedByRepos: false, Reason: "follow-up ready in weaving ledger with auto_chain disabled"}
 	}
-	return _f5Ret_85
+	return _f5Ret_86
 }
 
-func AppDecideWeaveAction(v_in_83 F5WeaveDecisionIn) F5WeaveDecisionOut {
-	return f5Impl_app_decide_weave_action(0, v_in_83)
+func AppDecideWeaveAction(v_in_84 F5WeaveDecisionIn) F5WeaveDecisionOut {
+	return f5Impl_app_decide_weave_action(0, v_in_84)
 }
 
 // TryAppDecideWeaveAction validates bounds before evaluation and converts runtime traps to error.
-func TryAppDecideWeaveAction(v_in_83 F5WeaveDecisionIn) (ret F5WeaveDecisionOut, err error) {
+func TryAppDecideWeaveAction(v_in_84 F5WeaveDecisionIn) (ret F5WeaveDecisionOut, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			if te, ok := r.(F5TrapError); ok {
@@ -718,250 +711,250 @@ func TryAppDecideWeaveAction(v_in_83 F5WeaveDecisionIn) (ret F5WeaveDecisionOut,
 			panic(r)
 		}
 	}()
-	return AppDecideWeaveAction(v_in_83), nil
+	return AppDecideWeaveAction(v_in_84), nil
 }
 
-func f5Impl_spec_verify_weaver_policy(f5Depth int, v_step_flag_132 int64) bool {
+func f5Impl_spec_verify_weaver_policy(f5Depth int, v_step_flag_134 int64) bool {
 	f5Depth = f5AssertDepth(f5Depth)
 	_ = f5Depth
-	_ = v_step_flag_132
-	var _f5Ret_133 bool
+	_ = v_step_flag_134
+	var _f5Ret_135 bool
 	{
-		var _tmp_134 F5QuestionMergeOut
-		_ = _tmp_134
-		_tmp_134 = f5Impl_app_eval_question_source_merge(f5Depth, true, true, "", true, "unresolved")
-		var v_merge_open_135 F5QuestionMergeOut = _tmp_134
-		_ = v_merge_open_135
 		var _tmp_136 F5QuestionMergeOut
 		_ = _tmp_136
-		_tmp_136 = f5Impl_app_eval_question_source_merge(f5Depth, true, false, "answered", true, "answered")
-		var v_merge_closed_mem_137 F5QuestionMergeOut = _tmp_136
-		_ = v_merge_closed_mem_137
-		var _tmp_138 F5WeaveAttentionOut
+		_tmp_136 = f5Impl_app_eval_question_source_merge(f5Depth, true, true, "", true, "unresolved")
+		var v_merge_open_137 F5QuestionMergeOut = _tmp_136
+		_ = v_merge_open_137
+		var _tmp_138 F5QuestionMergeOut
 		_ = _tmp_138
-		var _tmp_139 F5WeaveAttentionIn
-		_ = _tmp_139
-		_tmp_139 = F5WeaveAttentionIn{HasLiveAttention: true, AttentionPending: false, LiveRevMatch: false, HasMemoriaQuestion: true, MemoriaUnresolved: true, MemoriaRevMatch: true, ReqIdPresent: true, ExpectedRevPresent: true, SameReqSameDecision: false, SameReqDiffDecision: false, TrustedBypass: false}
-		_tmp_138 = f5Impl_app_eval_weave_attention(f5Depth, _tmp_139)
-		var v_att_closed_mem_open_140 F5WeaveAttentionOut = _tmp_138
-		_ = v_att_closed_mem_open_140
-		var _tmp_141 F5WeaveAttentionOut
+		_tmp_138 = f5Impl_app_eval_question_source_merge(f5Depth, true, false, "answered", true, "answered")
+		var v_merge_closed_mem_139 F5QuestionMergeOut = _tmp_138
+		_ = v_merge_closed_mem_139
+		var _tmp_140 F5WeaveAttentionOut
+		_ = _tmp_140
+		var _tmp_141 F5WeaveAttentionIn
 		_ = _tmp_141
-		var _tmp_142 F5WeaveAttentionIn
-		_ = _tmp_142
-		_tmp_142 = F5WeaveAttentionIn{HasLiveAttention: true, AttentionPending: false, LiveRevMatch: false, HasMemoriaQuestion: true, MemoriaUnresolved: false, MemoriaRevMatch: false, ReqIdPresent: true, ExpectedRevPresent: true, SameReqSameDecision: false, SameReqDiffDecision: false, TrustedBypass: false}
-		_tmp_141 = f5Impl_app_eval_weave_attention(f5Depth, _tmp_142)
-		var v_att_double_143 F5WeaveAttentionOut = _tmp_141
-		_ = v_att_double_143
-		var _tmp_144 F5WeaveAttentionOut
+		_tmp_141 = F5WeaveAttentionIn{HasLiveAttention: true, AttentionPending: false, LiveRevMatch: false, HasMemoriaQuestion: true, MemoriaUnresolved: true, MemoriaRevMatch: true, ReqIdPresent: true, ExpectedRevPresent: true, SameReqSameDecision: false, SameReqDiffDecision: false, TrustedBypass: false}
+		_tmp_140 = f5Impl_app_eval_weave_attention(f5Depth, _tmp_141)
+		var v_att_closed_mem_open_142 F5WeaveAttentionOut = _tmp_140
+		_ = v_att_closed_mem_open_142
+		var _tmp_143 F5WeaveAttentionOut
+		_ = _tmp_143
+		var _tmp_144 F5WeaveAttentionIn
 		_ = _tmp_144
-		var _tmp_145 F5WeaveAttentionIn
-		_ = _tmp_145
-		_tmp_145 = F5WeaveAttentionIn{HasLiveAttention: true, AttentionPending: false, LiveRevMatch: false, HasMemoriaQuestion: true, MemoriaUnresolved: false, MemoriaRevMatch: false, ReqIdPresent: true, ExpectedRevPresent: true, SameReqSameDecision: true, SameReqDiffDecision: false, TrustedBypass: false}
-		_tmp_144 = f5Impl_app_eval_weave_attention(f5Depth, _tmp_145)
-		var v_att_replay_146 F5WeaveAttentionOut = _tmp_144
-		_ = v_att_replay_146
-		var _tmp_147 F5WeaveDecisionOut
+		_tmp_144 = F5WeaveAttentionIn{HasLiveAttention: true, AttentionPending: false, LiveRevMatch: false, HasMemoriaQuestion: true, MemoriaUnresolved: false, MemoriaRevMatch: false, ReqIdPresent: true, ExpectedRevPresent: true, SameReqSameDecision: false, SameReqDiffDecision: false, TrustedBypass: false}
+		_tmp_143 = f5Impl_app_eval_weave_attention(f5Depth, _tmp_144)
+		var v_att_double_145 F5WeaveAttentionOut = _tmp_143
+		_ = v_att_double_145
+		var _tmp_146 F5WeaveAttentionOut
+		_ = _tmp_146
+		var _tmp_147 F5WeaveAttentionIn
 		_ = _tmp_147
-		var _tmp_148 F5WeaveDecisionIn
-		_ = _tmp_148
-		var _tmp_149 bool
+		_tmp_147 = F5WeaveAttentionIn{HasLiveAttention: true, AttentionPending: false, LiveRevMatch: false, HasMemoriaQuestion: true, MemoriaUnresolved: false, MemoriaRevMatch: false, ReqIdPresent: true, ExpectedRevPresent: true, SameReqSameDecision: true, SameReqDiffDecision: false, TrustedBypass: false}
+		_tmp_146 = f5Impl_app_eval_weave_attention(f5Depth, _tmp_147)
+		var v_att_replay_148 F5WeaveAttentionOut = _tmp_146
+		_ = v_att_replay_148
+		var _tmp_149 F5WeaveDecisionOut
 		_ = _tmp_149
-		_tmp_149 = f5Cmp_150(v_step_flag_132, int64(0)) < 0
-		_tmp_148 = F5WeaveDecisionIn{HasFollowup: true, SkipWeave: false, AlreadyChainedOrWoven: false, AllQuestionDepsResolved: true, RequiresCleanRepos: false, RepoBlocked: false, PathsValid: true, OriginSwarmExists: true, OriginSwarmActive: true, OriginSwarmPaused: false, OriginSwarmClosing: false, OriginHasCoordinator: true, PathsConflictInflight: false, ExceedsLiveTaskBudget: _tmp_149, AutoSpawnContinuation: true}
-		_tmp_147 = f5Impl_app_decide_weave_action(f5Depth, _tmp_148)
-		var v_weave_live_151 F5WeaveDecisionOut = _tmp_147
-		_ = v_weave_live_151
-		var _tmp_152 F5WeaveDecisionOut
-		_ = _tmp_152
-		var _tmp_153 F5WeaveDecisionIn
+		var _tmp_150 F5WeaveDecisionIn
+		_ = _tmp_150
+		var _tmp_151 bool
+		_ = _tmp_151
+		_tmp_151 = (v_step_flag_134 < int64(0))
+		_tmp_150 = F5WeaveDecisionIn{HasFollowup: true, SkipWeave: false, AlreadyChainedOrWoven: false, AllQuestionDepsResolved: true, RequiresCleanRepos: false, RepoBlocked: false, PathsValid: true, OriginSwarmExists: true, OriginSwarmActive: true, OriginSwarmPaused: false, OriginSwarmClosing: false, OriginHasCoordinator: true, PathsConflictInflight: false, ExceedsLiveTaskBudget: _tmp_151, AutoSpawnContinuation: true}
+		_tmp_149 = f5Impl_app_decide_weave_action(f5Depth, _tmp_150)
+		var v_weave_live_152 F5WeaveDecisionOut = _tmp_149
+		_ = v_weave_live_152
+		var _tmp_153 F5WeaveDecisionOut
 		_ = _tmp_153
-		_tmp_153 = F5WeaveDecisionIn{HasFollowup: true, SkipWeave: false, AlreadyChainedOrWoven: false, AllQuestionDepsResolved: true, RequiresCleanRepos: false, RepoBlocked: false, PathsValid: true, OriginSwarmExists: true, OriginSwarmActive: true, OriginSwarmPaused: false, OriginSwarmClosing: false, OriginHasCoordinator: true, PathsConflictInflight: true, ExceedsLiveTaskBudget: false, AutoSpawnContinuation: true}
-		_tmp_152 = f5Impl_app_decide_weave_action(f5Depth, _tmp_153)
-		var v_weave_conflict_154 F5WeaveDecisionOut = _tmp_152
-		_ = v_weave_conflict_154
-		var _tmp_155 F5WeaveDecisionOut
-		_ = _tmp_155
-		var _tmp_156 F5WeaveDecisionIn
+		var _tmp_154 F5WeaveDecisionIn
+		_ = _tmp_154
+		_tmp_154 = F5WeaveDecisionIn{HasFollowup: true, SkipWeave: false, AlreadyChainedOrWoven: false, AllQuestionDepsResolved: true, RequiresCleanRepos: false, RepoBlocked: false, PathsValid: true, OriginSwarmExists: true, OriginSwarmActive: true, OriginSwarmPaused: false, OriginSwarmClosing: false, OriginHasCoordinator: true, PathsConflictInflight: true, ExceedsLiveTaskBudget: false, AutoSpawnContinuation: true}
+		_tmp_153 = f5Impl_app_decide_weave_action(f5Depth, _tmp_154)
+		var v_weave_conflict_155 F5WeaveDecisionOut = _tmp_153
+		_ = v_weave_conflict_155
+		var _tmp_156 F5WeaveDecisionOut
 		_ = _tmp_156
-		_tmp_156 = F5WeaveDecisionIn{HasFollowup: true, SkipWeave: false, AlreadyChainedOrWoven: false, AllQuestionDepsResolved: true, RequiresCleanRepos: false, RepoBlocked: false, PathsValid: true, OriginSwarmExists: true, OriginSwarmActive: false, OriginSwarmPaused: false, OriginSwarmClosing: true, OriginHasCoordinator: false, PathsConflictInflight: false, ExceedsLiveTaskBudget: false, AutoSpawnContinuation: true}
-		_tmp_155 = f5Impl_app_decide_weave_action(f5Depth, _tmp_156)
-		var v_weave_done_157 F5WeaveDecisionOut = _tmp_155
-		_ = v_weave_done_157
-		var _tmp_158 bool
-		_ = _tmp_158
+		var _tmp_157 F5WeaveDecisionIn
+		_ = _tmp_157
+		_tmp_157 = F5WeaveDecisionIn{HasFollowup: true, SkipWeave: false, AlreadyChainedOrWoven: false, AllQuestionDepsResolved: true, RequiresCleanRepos: false, RepoBlocked: false, PathsValid: true, OriginSwarmExists: true, OriginSwarmActive: false, OriginSwarmPaused: false, OriginSwarmClosing: true, OriginHasCoordinator: false, PathsConflictInflight: false, ExceedsLiveTaskBudget: false, AutoSpawnContinuation: true}
+		_tmp_156 = f5Impl_app_decide_weave_action(f5Depth, _tmp_157)
+		var v_weave_done_158 F5WeaveDecisionOut = _tmp_156
+		_ = v_weave_done_158
 		var _tmp_159 bool
 		_ = _tmp_159
 		var _tmp_160 bool
 		_ = _tmp_160
-		_tmp_160 = v_merge_open_135.IsOpen
+		var _tmp_161 bool
+		_ = _tmp_161
+		_tmp_161 = v_merge_open_137.IsOpen
+		if _tmp_161 {
+			var _tmp_162 string
+			_ = _tmp_162
+			_tmp_162 = v_merge_open_137.Source
+			_tmp_160 = (_tmp_162 == "unified")
+		} else {
+			_tmp_160 = false
+		}
 		if _tmp_160 {
-			var _tmp_161 string
-			_ = _tmp_161
-			_tmp_161 = v_merge_open_135.Source
-			_tmp_159 = (_tmp_161 == "unified")
+			var _tmp_163 bool
+			_ = _tmp_163
+			_tmp_163 = v_merge_closed_mem_139.IsOpen
+			_tmp_159 = !_tmp_163
 		} else {
 			_tmp_159 = false
 		}
-		if _tmp_159 {
-			var _tmp_162 bool
-			_ = _tmp_162
-			_tmp_162 = v_merge_closed_mem_137.IsOpen
-			_tmp_158 = !_tmp_162
-		} else {
-			_tmp_158 = false
-		}
-		var v_ok1_163 bool = _tmp_158
-		_ = v_ok1_163
-		var _tmp_164 bool
-		_ = _tmp_164
+		var v_ok1_164 bool = _tmp_159
+		_ = v_ok1_164
 		var _tmp_165 bool
 		_ = _tmp_165
 		var _tmp_166 bool
 		_ = _tmp_166
-		_tmp_166 = v_att_closed_mem_open_140.Allowed
+		var _tmp_167 bool
+		_ = _tmp_167
+		_tmp_167 = v_att_closed_mem_open_142.Allowed
+		if _tmp_167 {
+			var _tmp_168 bool
+			_ = _tmp_168
+			_tmp_168 = v_att_closed_mem_open_142.ResolveLive
+			_tmp_166 = !_tmp_168
+		} else {
+			_tmp_166 = false
+		}
 		if _tmp_166 {
-			var _tmp_167 bool
-			_ = _tmp_167
-			_tmp_167 = v_att_closed_mem_open_140.ResolveLive
-			_tmp_165 = !_tmp_167
+			_tmp_165 = v_att_closed_mem_open_142.UpdateMemoria
 		} else {
 			_tmp_165 = false
 		}
-		if _tmp_165 {
-			_tmp_164 = v_att_closed_mem_open_140.UpdateMemoria
-		} else {
-			_tmp_164 = false
-		}
-		var v_ok2_168 bool = _tmp_164
-		_ = v_ok2_168
-		var _tmp_169 bool
-		_ = _tmp_169
+		var v_ok2_169 bool = _tmp_165
+		_ = v_ok2_169
 		var _tmp_170 bool
 		_ = _tmp_170
 		var _tmp_171 bool
 		_ = _tmp_171
 		var _tmp_172 bool
 		_ = _tmp_172
-		_tmp_172 = v_att_double_143.Allowed
-		_tmp_171 = !_tmp_172
+		var _tmp_173 bool
+		_ = _tmp_173
+		_tmp_173 = v_att_double_145.Allowed
+		_tmp_172 = !_tmp_173
+		if _tmp_172 {
+			_tmp_171 = v_att_double_145.AlreadyAnswered
+		} else {
+			_tmp_171 = false
+		}
 		if _tmp_171 {
-			_tmp_170 = v_att_double_143.AlreadyAnswered
+			_tmp_170 = v_att_double_145.RevisionConflict
 		} else {
 			_tmp_170 = false
 		}
-		if _tmp_170 {
-			_tmp_169 = v_att_double_143.RevisionConflict
-		} else {
-			_tmp_169 = false
-		}
-		var v_ok3_173 bool = _tmp_169
-		_ = v_ok3_173
-		var _tmp_174 bool
-		_ = _tmp_174
+		var v_ok3_174 bool = _tmp_170
+		_ = v_ok3_174
 		var _tmp_175 bool
 		_ = _tmp_175
-		_tmp_175 = v_att_replay_146.Allowed
-		if _tmp_175 {
-			_tmp_174 = v_att_replay_146.IdempotentReplay
+		var _tmp_176 bool
+		_ = _tmp_176
+		_tmp_176 = v_att_replay_148.Allowed
+		if _tmp_176 {
+			_tmp_175 = v_att_replay_148.IdempotentReplay
 		} else {
-			_tmp_174 = false
+			_tmp_175 = false
 		}
-		var v_ok4_176 bool = _tmp_174
-		_ = v_ok4_176
-		var _tmp_177 bool
-		_ = _tmp_177
+		var v_ok4_177 bool = _tmp_175
+		_ = v_ok4_177
 		var _tmp_178 bool
 		_ = _tmp_178
-		var _tmp_179 string
+		var _tmp_179 bool
 		_ = _tmp_179
-		_tmp_179 = v_weave_live_151.Action
-		_tmp_178 = (_tmp_179 == "weave_in_place")
-		if _tmp_178 {
-			_tmp_177 = v_weave_live_151.WakeTurnloop
+		var _tmp_180 string
+		_ = _tmp_180
+		_tmp_180 = v_weave_live_152.Action
+		_tmp_179 = (_tmp_180 == "weave_in_place")
+		if _tmp_179 {
+			_tmp_178 = v_weave_live_152.WakeTurnloop
 		} else {
-			_tmp_177 = false
+			_tmp_178 = false
 		}
-		var v_ok5_180 bool = _tmp_177
-		_ = v_ok5_180
-		var _tmp_181 bool
-		_ = _tmp_181
+		var v_ok5_181 bool = _tmp_178
+		_ = v_ok5_181
 		var _tmp_182 bool
 		_ = _tmp_182
 		var _tmp_183 bool
 		_ = _tmp_183
 		var _tmp_184 bool
 		_ = _tmp_184
-		var _tmp_185 string
+		var _tmp_185 bool
 		_ = _tmp_185
-		_tmp_185 = v_weave_conflict_154.Action
-		_tmp_184 = (_tmp_185 == "spawn_continuation")
+		var _tmp_186 string
+		_ = _tmp_186
+		_tmp_186 = v_weave_conflict_155.Action
+		_tmp_185 = (_tmp_186 == "spawn_continuation")
+		if _tmp_185 {
+			_tmp_184 = v_weave_conflict_155.WaitOriginConflict
+		} else {
+			_tmp_184 = false
+		}
 		if _tmp_184 {
-			_tmp_183 = v_weave_conflict_154.WaitOriginConflict
+			var _tmp_187 string
+			_ = _tmp_187
+			_tmp_187 = v_weave_done_158.Action
+			_tmp_183 = (_tmp_187 == "spawn_continuation")
 		} else {
 			_tmp_183 = false
 		}
 		if _tmp_183 {
-			var _tmp_186 string
-			_ = _tmp_186
-			_tmp_186 = v_weave_done_157.Action
-			_tmp_182 = (_tmp_186 == "spawn_continuation")
+			var _tmp_188 bool
+			_ = _tmp_188
+			_tmp_188 = v_weave_done_158.WaitOriginConflict
+			_tmp_182 = !_tmp_188
 		} else {
 			_tmp_182 = false
 		}
-		if _tmp_182 {
-			var _tmp_187 bool
-			_ = _tmp_187
-			_tmp_187 = v_weave_done_157.WaitOriginConflict
-			_tmp_181 = !_tmp_187
-		} else {
-			_tmp_181 = false
-		}
-		var v_ok6_188 bool = _tmp_181
-		_ = v_ok6_188
-		var _tmp_189 bool
-		_ = _tmp_189
+		var v_ok6_189 bool = _tmp_182
+		_ = v_ok6_189
 		var _tmp_190 bool
 		_ = _tmp_190
 		var _tmp_191 bool
 		_ = _tmp_191
 		var _tmp_192 bool
 		_ = _tmp_192
-		if v_ok1_163 {
-			_tmp_192 = v_ok2_168
+		var _tmp_193 bool
+		_ = _tmp_193
+		if v_ok1_164 {
+			_tmp_193 = v_ok2_169
+		} else {
+			_tmp_193 = false
+		}
+		if _tmp_193 {
+			_tmp_192 = v_ok3_174
 		} else {
 			_tmp_192 = false
 		}
 		if _tmp_192 {
-			_tmp_191 = v_ok3_173
+			_tmp_191 = v_ok4_177
 		} else {
 			_tmp_191 = false
 		}
 		if _tmp_191 {
-			_tmp_190 = v_ok4_176
+			_tmp_190 = v_ok5_181
 		} else {
 			_tmp_190 = false
 		}
 		if _tmp_190 {
-			_tmp_189 = v_ok5_180
+			_f5Ret_135 = v_ok6_189
 		} else {
-			_tmp_189 = false
-		}
-		if _tmp_189 {
-			_f5Ret_133 = v_ok6_188
-		} else {
-			_f5Ret_133 = false
+			_f5Ret_135 = false
 		}
 	}
-	return _f5Ret_133
+	return _f5Ret_135
 }
 
-func SpecVerifyWeaverPolicy(v_step_flag_132 int64) bool {
-	return f5Impl_spec_verify_weaver_policy(0, v_step_flag_132)
+func SpecVerifyWeaverPolicy(v_step_flag_134 int64) bool {
+	return f5Impl_spec_verify_weaver_policy(0, v_step_flag_134)
 }
 
 // TrySpecVerifyWeaverPolicy validates bounds before evaluation and converts runtime traps to error.
-func TrySpecVerifyWeaverPolicy(v_step_flag_132 int64) (ret bool, err error) {
+func TrySpecVerifyWeaverPolicy(v_step_flag_134 int64) (ret bool, err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			if te, ok := r.(F5TrapError); ok {
@@ -971,5 +964,5 @@ func TrySpecVerifyWeaverPolicy(v_step_flag_132 int64) (ret bool, err error) {
 			panic(r)
 		}
 	}()
-	return SpecVerifyWeaverPolicy(v_step_flag_132), nil
+	return SpecVerifyWeaverPolicy(v_step_flag_134), nil
 }
