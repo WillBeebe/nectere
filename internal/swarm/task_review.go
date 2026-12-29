@@ -714,26 +714,127 @@ func (m *Manager) dispatchPostUnlockSettlementWakes(ls *liveSwarm, callerConvID 
 			m.waker.ScheduleEvent(wk)
 		}
 	}
-	if len(coordWakes) == 1 {
-		m.waker.ScheduleEvent(coordWakes[0])
-	} else if len(coordWakes) > 1 {
-		merged, reasons, prompts := coordWakes[0], []string(nil), []string(nil)
-		for _, wk := range coordWakes {
-			merged.seq = max(merged.seq, wk.seq)
-			if wk.urgent {
-				merged.urgent, merged.fanIn = true, false
-			}
-			if wk.reason != "" && !slices.Contains(reasons, wk.reason) {
-				reasons = append(reasons, wk.reason)
-			}
-			if wk.actionPrompt != "" && !slices.Contains(prompts, wk.actionPrompt) {
-				prompts = append(prompts, wk.actionPrompt)
-			}
-		}
-		merged.reason, merged.actionPrompt = strings.Join(reasons, "; "), strings.Join(prompts, "\n")
-		m.waker.ScheduleEvent(merged)
+	for _, wk := range coalesceCoordWakes(coordWakes) {
+		m.waker.ScheduleEvent(wk)
 	}
 	m.RecordMCPActivity(callerConvID)
+}
+
+type coordWakeIdentity struct {
+	taskName    string
+	generation  uint64
+	deliveryKey string
+}
+
+func coordWakeIdentityOf(wk wakeRequest) coordWakeIdentity {
+	return coordWakeIdentity{
+		taskName:    strings.TrimSpace(wk.taskName),
+		generation:  wk.generation,
+		deliveryKey: strings.TrimSpace(wk.deliveryKey),
+	}
+}
+
+type coordWakeGroup struct {
+	id      coordWakeIdentity
+	merged  wakeRequest
+	reasons []string
+	prompts []string
+}
+
+// coalesceCoordWakes groups coordinator wakes in first-seen order by exact
+// normalized (taskName, generation, deliveryKey) identity (and compatible
+// non-empty swarmID/convID) so distinct tasks, generations, or delivery keys
+// are never cross-paired, fabricated, or dropped.
+func coalesceCoordWakes(coordWakes []wakeRequest) []wakeRequest {
+	if len(coordWakes) <= 1 {
+		return coordWakes
+	}
+	groups := make([]coordWakeGroup, 0, len(coordWakes))
+	for _, wk := range coordWakes {
+		id := coordWakeIdentityOf(wk)
+		wkSwarm := strings.TrimSpace(wk.swarmID)
+		wkConv := strings.TrimSpace(wk.convID)
+		wk.taskName = id.taskName
+		wk.deliveryKey = id.deliveryKey
+
+		idx := -1
+		for i := range groups {
+			g := &groups[i]
+			if g.id != id {
+				continue
+			}
+			gSwarm := strings.TrimSpace(g.merged.swarmID)
+			gConv := strings.TrimSpace(g.merged.convID)
+			if gSwarm != "" && wkSwarm != "" && gSwarm != wkSwarm {
+				continue
+			}
+			if gConv != "" && wkConv != "" && gConv != wkConv {
+				continue
+			}
+			idx = i
+			break
+		}
+		if idx < 0 {
+			g := coordWakeGroup{id: id, merged: wk}
+			if wk.urgent {
+				g.merged.fanIn = false
+			}
+			if wk.reason != "" {
+				g.reasons = append(g.reasons, wk.reason)
+			}
+			if wk.actionPrompt != "" {
+				g.prompts = append(g.prompts, wk.actionPrompt)
+			}
+			groups = append(groups, g)
+			continue
+		}
+		g := &groups[idx]
+		g.merged.seq = max(g.merged.seq, wk.seq)
+		if strings.TrimSpace(g.merged.swarmID) == "" && wkSwarm != "" {
+			g.merged.swarmID = wk.swarmID
+		}
+		if strings.TrimSpace(g.merged.convID) == "" && wkConv != "" {
+			g.merged.convID = wk.convID
+		}
+		if g.merged.modelEnum == "" && wk.modelEnum != "" {
+			g.merged.modelEnum = wk.modelEnum
+		}
+		if wk.urgent {
+			g.merged.urgent, g.merged.fanIn = true, false
+		}
+		if wk.urgentPeer {
+			g.merged.urgentPeer = true
+		}
+		if wk.commitment {
+			g.merged.commitment = true
+		}
+		if wk.freshStatus {
+			g.merged.freshStatus = true
+		}
+		if wk.cancelRemote {
+			g.merged.cancelRemote = true
+		}
+		if g.merged.dissenter == "" && wk.dissenter != "" {
+			g.merged.dissenter = wk.dissenter
+		}
+		if g.merged.peer == "" && wk.peer != "" {
+			g.merged.peer = wk.peer
+		}
+		if wk.reason != "" && !slices.Contains(g.reasons, wk.reason) {
+			g.reasons = append(g.reasons, wk.reason)
+		}
+		if wk.actionPrompt != "" && !slices.Contains(g.prompts, wk.actionPrompt) {
+			g.prompts = append(g.prompts, wk.actionPrompt)
+		}
+	}
+	out := make([]wakeRequest, len(groups))
+	for i := range groups {
+		g := &groups[i]
+		g.merged.reason = strings.Join(g.reasons, "; ")
+		g.merged.actionPrompt = strings.Join(g.prompts, "\n")
+		out[i] = g.merged
+	}
+	return out
 }
 
 func (m *Manager) finishReviewPostUnlock(ls *liveSwarm, callerConvID string, siblingCancels []siblingWitnessCancel, decEvents []reviewDecisionEvent, extraPrecheck []deferredPrecheckWakeExtra, wakes []wakeRequest, affectedSwarms []string, shouldPostDispatch, coalesceCoord, syncConvs bool) {

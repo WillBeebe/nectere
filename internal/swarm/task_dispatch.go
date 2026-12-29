@@ -48,6 +48,7 @@ func newCommitmentWake(swarmID, memberName string, mem *MemberRecord, seq uint64
 	return wakeRequest{
 		swarmID: swarmID, memberName: memberName, convID: mem.ConversationID, modelEnum: mem.ModelEnum,
 		seq: seq, reason: reason, actionPrompt: prompt, urgent: urgent, fanIn: fanIn, commitment: true,
+		freshStatus: true,
 	}, true
 }
 

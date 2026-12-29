@@ -1193,6 +1193,57 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	cascadedRemote := false
 	deferLocalVerifiers := m.hasActiveTurnLoop()
 	var deferredLocalVerifiers []string
+	var deferredLocalWakes map[string]wakeRequest
+	buildReviewWake := func(wn string, wm *MemberRecord) wakeRequest {
+		formattedCriteria := formatWakeAcceptanceCriteriaWithStore(arts, swarmID, taskName, rec.AcceptanceCriteria, maxWakeTaskTextLen)
+		actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
+			taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), formattedCriteria, swarmID, taskName, swarmID, taskName)
+		if req.scriptum != nil {
+			actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", swarmID, taskName)
+		}
+		if slices.Contains(rec.RequiredWitnesses, wn) {
+			actionHint += reviewGuide(wm, rec).Prompt()
+		}
+		if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
+			actionHint += cal
+		}
+		if autoVerifyHint := formatAutoVerifyWakeHint(autoVerifyReceipt, autoVerifyRef); autoVerifyHint != "" {
+			actionHint += autoVerifyHint
+		}
+		if wakeDiffSummary != "" {
+			actionHint += " | Scoped Diff: " + wakeDiffSummary
+		}
+		if n6Suffix := witnessDiffCtx.FormatWakeSuffix(swarmID); n6Suffix != "" {
+			actionHint += n6Suffix
+		}
+		if wn == RoleCoordinator && !slices.Contains(rec.RequiredWitnesses, RoleCoordinator) {
+			if workOutcome == nex.WorkSpecDefect {
+				actionHint = fmt.Sprintf("- Task %q reported specification_defect_reported by @%s (sha256=%s, %d bytes): %s -> after witness confirmation, renegotiate via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...], reason=\"...\")` (or `disposition=\"refuse\"`; AutoSettle will NOT blindly rework).",
+					taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+			} else if skipWitnessWakeOnInfraFailure {
+				actionHint = fmt.Sprintf("- Task %q reported failed_safely (infra/remote/code_sync failure) by @%s (sha256=%s, %d bytes): %s -> skipped LLM witness wakes to save quota; retry as gen+1 via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")` (closes this attempt as incomplete; no witness review needed) or close via `outcome=\"incomplete\"`.",
+					taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+			} else {
+				actionHint = fmt.Sprintf("- Task %q reported %s by @%s (sha256=%s, %d bytes): %s -> inspect and decide via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=..., reason=\"...\")`.",
+					taskName, workOutcome, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
+			}
+		}
+		return wakeRequest{
+			swarmID:      swarmID,
+			memberName:   wn,
+			convID:       wm.ConversationID,
+			modelEnum:    wm.ModelEnum,
+			seq:          entry.Seq,
+			reason:       fmt.Sprintf("review requested on task %q (digest %.12s)", taskName, artRef.Digest),
+			actionPrompt: actionHint,
+			urgent:       true, // 50ms urgent handoff to witness
+			commitment:   true,
+			freshStatus:  true,
+			taskName:     taskName,
+			generation:   rec.Generation,
+			deliveryKey:  reportWakeDeliveryKey(taskName, rec.Generation, entry.Seq),
+		}
+	}
 	for _, wn := range mentions {
 		if wn == caller {
 			continue
@@ -1216,6 +1267,10 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 			// unconditionally waking parked reviewers.
 			if deferLocalVerifiers && wm.Role == RoleVerifier && slices.Contains(rec.RequiredWitnesses, wn) {
 				deferredLocalVerifiers = append(deferredLocalVerifiers, wn)
+				if deferredLocalWakes == nil {
+					deferredLocalWakes = make(map[string]wakeRequest)
+				}
+				deferredLocalWakes[wn] = buildReviewWake(wn, wm)
 				continue
 			}
 			if m.maybeCascadeLocalVerifierForDispatchLocked(ls, wm, taskName) {
@@ -1229,50 +1284,7 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 					wm = updated
 				}
 			}
-			formattedCriteria := formatWakeAcceptanceCriteriaWithStore(arts, swarmID, taskName, rec.AcceptanceCriteria, maxWakeTaskTextLen)
-			actionHint := fmt.Sprintf("- Review task %q (assignee=@%s, outcome=%s, sha256=%s, %d bytes): %s | Criteria: %s -> call `nex_artifact_read(swarm_id=%q, task_name=%q)` then `nex_witness_review(swarm_id=%q, task_name=%q, dissent=false|true, assessment=\"...\")`.",
-				taskName, caller, workOutcome, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), formattedCriteria, swarmID, taskName, swarmID, taskName)
-			if req.scriptum != nil {
-				actionHint += fmt.Sprintf(" Use `nex_workspace(action=\"scriptum_read\", swarm_id=%q, task_name=%q)` to replay the submitted patch before review. The checkout still contains the base file.", swarmID, taskName)
-			}
-			if slices.Contains(rec.RequiredWitnesses, wn) {
-				actionHint += reviewGuide(wm, rec).Prompt()
-			}
-			if cal := ls.formatSplitCalibrationForWitnessLocked(rec, wn); cal != "" {
-				actionHint += cal
-			}
-			if autoVerifyHint := formatAutoVerifyWakeHint(autoVerifyReceipt, autoVerifyRef); autoVerifyHint != "" {
-				actionHint += autoVerifyHint
-			}
-			if wakeDiffSummary != "" {
-				actionHint += " | Scoped Diff: " + wakeDiffSummary
-			}
-			if n6Suffix := witnessDiffCtx.FormatWakeSuffix(swarmID); n6Suffix != "" {
-				actionHint += n6Suffix
-			}
-			if wn == RoleCoordinator && !slices.Contains(rec.RequiredWitnesses, RoleCoordinator) {
-				if workOutcome == nex.WorkSpecDefect {
-					actionHint = fmt.Sprintf("- Task %q reported specification_defect_reported by @%s (sha256=%s, %d bytes): %s -> after witness confirmation, renegotiate via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", disposition=\"renegotiate\", successor_specs=[...], reason=\"...\")` (or `disposition=\"refuse\"`; AutoSettle will NOT blindly rework).",
-						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
-				} else if skipWitnessWakeOnInfraFailure {
-					actionHint = fmt.Sprintf("- Task %q reported failed_safely (infra/remote/code_sync failure) by @%s (sha256=%s, %d bytes): %s -> skipped LLM witness wakes to save quota; retry as gen+1 via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=\"reject\", auto_reclaim=true, reason=\"...\")` (closes this attempt as incomplete; no witness review needed) or close via `outcome=\"incomplete\"`.",
-						taskName, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
-				} else {
-					actionHint = fmt.Sprintf("- Task %q reported %s by @%s (sha256=%s, %d bytes): %s -> inspect and decide via `nex_task_resolve(swarm_id=%q, task_name=%q, outcome=..., reason=\"...\")`.",
-						taskName, workOutcome, caller, artRef.Digest, artRef.Size, truncateText(rec.ReportSummary, 160), swarmID, taskName)
-				}
-			}
-			wakes = append(wakes, wakeRequest{
-				swarmID:      swarmID,
-				memberName:   wn,
-				convID:       wm.ConversationID,
-				modelEnum:    wm.ModelEnum,
-				seq:          entry.Seq,
-				reason:       fmt.Sprintf("review requested on task %q (digest %.12s)", taskName, artRef.Digest),
-				actionPrompt: actionHint,
-				urgent:       true, // 50ms urgent handoff to witness
-				commitment:   true,
-			})
+			wakes = append(wakes, buildReviewWake(wn, wm))
 		}
 	}
 	if cascadedRemote {
@@ -1337,12 +1349,45 @@ func (m *Manager) reportWorkWithExpectedGen(req ReportWorkRequest, expectedGen u
 	m.jevOnReportWork(jevSig)
 	m.NotifyTaskReportedOrAccepted(swarmID, taskName)
 	if len(deferredLocalVerifiers) > 0 {
-		if ctrl := m.TurnLoop(); ctrl != nil {
-			ctrl.recordDeferredReviewWitnesses(swarmID, taskName, cp.Generation, deferredLocalVerifiers)
+		for _, wn := range recordDeferredReviewWitnessesOrFallback(m.TurnLoop(), swarmID, taskName, cp.Generation, deferredLocalVerifiers) {
+			if wk, ok := deferredLocalWakes[wn]; ok {
+				m.waker.ScheduleEvent(wk)
+			}
 		}
 	}
 	m.onTurnLoopWorkReported(swarmID, caller, cp, workOutcome)
 	return cp, nil
+}
+
+func reportWakeDeliveryKey(taskName string, gen, seq uint64) string {
+	return fmt.Sprintf("report-%s-g%d-s%d", sanitizeTurnLoopToken(taskName, 32), gen, seq)
+}
+
+func recordDeferredReviewWitnessesOrFallback(ctrl *TurnLoopController, swarmID, taskName string, gen uint64, witnesses []string) []string {
+	if len(witnesses) == 0 {
+		return nil
+	}
+	if ctrl == nil || ctrl.closed.Load() {
+		return witnesses
+	}
+	ctrl.recordDeferredReviewWitnesses(swarmID, taskName, gen, witnesses)
+	ctrl.mu.Lock()
+	defer ctrl.mu.Unlock()
+	if ctrl.closed.Load() {
+		return witnesses
+	}
+	st := ctrl.swarms[swarmID]
+	if st == nil {
+		return witnesses
+	}
+	var missing []string
+	for _, wn := range witnesses {
+		wKey := fmt.Sprintf("%s:%d:%s", taskName, gen, wn)
+		if !st.deferredWitness[wKey] && !st.dispatchedWitness[wKey] {
+			missing = append(missing, wn)
+		}
+	}
+	return missing
 }
 
 // dispatchRemoteReviewsAsync delivers OpReviewRequest (including E2EE git_bundle CodeSync)
