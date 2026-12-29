@@ -333,11 +333,15 @@ media "(max-width: 720px)"
   end
   rule "#swarm-hero-actions"
     flex = "1 1 100%"
+    flex_wrap = "wrap"
+    min_width = "0"
+    max_width = "100%"
     justify_content = "flex-start"
     gap = "calc(6px * var(--ui-scale))"
   end
   rule "#swarm-hero-actions > .popover-anchor:last-child"
     margin_left = "auto"
+    flex_shrink = "0"
   end
   rule "#swarm-hero-actions .freshness-btn, #swarm-hero-actions .btn-sm, #swarm-hero-actions .peers-chip"
     min_height = "calc(26px * var(--ui-scale))"
@@ -347,6 +351,17 @@ media "(max-width: 720px)"
     width = "100%"
     padding = "calc(2px * var(--ui-scale)) 0 var(--sp-1)"
     gap = "var(--sp-1) calc(10px * var(--ui-scale))"
+  end
+  rule "#swarm-hero-actions .board-metrics"
+    flex = "1 1 auto"
+    width = "auto"
+    min_width = "0"
+    max_width = "100%"
+  end
+  rule "#swarm-hero-actions .board-metrics .summary-text"
+    flex_wrap = "wrap"
+    min_width = "0"
+    max_width = "100%"
   end
 end
 

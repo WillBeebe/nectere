@@ -386,6 +386,7 @@
     refs.wideInfo = dm.wideInfo;
     refs.textW = box.w - dm.padX - 10;
     setAttrs(refs.titleEl, { x: dm.padX, y: dm.titleY });
+    refs.titleWrapSig = '';
     setAttrs(refs.subEl, { x: dm.padX, y: dm.subY });
     setSvgFontSize(refs.titleEl, dm.titleFont);
     setSvgFontSize(refs.subEl, dm.metaFont);

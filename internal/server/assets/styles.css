@@ -2732,11 +2732,15 @@ details.mesh-proto-details .mesh-proto-line {
   }
   #swarm-hero-actions {
     flex: 1 1 100%;
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
     justify-content: flex-start;
     gap: calc(6px * var(--ui-scale));
   }
   #swarm-hero-actions > .popover-anchor:last-child {
     margin-left: auto;
+    flex-shrink: 0;
   }
   #swarm-hero-actions .freshness-btn, #swarm-hero-actions .btn-sm, #swarm-hero-actions .peers-chip {
     min-height: calc(26px * var(--ui-scale));
@@ -2746,6 +2750,17 @@ details.mesh-proto-details .mesh-proto-line {
     width: 100%;
     padding: calc(2px * var(--ui-scale)) 0 var(--sp-1);
     gap: var(--sp-1) calc(10px * var(--ui-scale));
+  }
+  #swarm-hero-actions .board-metrics {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  #swarm-hero-actions .board-metrics .summary-text {
+    flex-wrap: wrap;
+    min-width: 0;
+    max-width: 100%;
   }
 }
 .v-sep {
